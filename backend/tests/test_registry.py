@@ -99,8 +99,6 @@ async def test_http_route_created_and_perm_enforced(client, make_user) -> None:
     _, h_boss = await make_user("t5boss")
     pr = await client.post("/api/v1/projects", json={"name": "t5proj"}, headers=h_boss)
     pid = pr.json()["id"]
-    await client.put(f"/api/v1/projects/{pid}/members/{u_plain_id(h_plain)}", json={"role_code": "READONLY"},
-                     headers=h_boss) if False else None
     member = await make_user_named(client, h_boss, pid, "t5ro", "READONLY")
     r2b = await client.post("/api/v1/_t5/sample", json={"project_id": pid, "name": "ab", "count": 3}, headers=member)
     assert r2b.status_code == 403, r2b.text
@@ -114,9 +112,9 @@ async def test_http_route_created_and_perm_enforced(client, make_user) -> None:
 
 async def make_user_named(client, boss_headers, pid, account, role):
     """造用户并加为项目成员，返回其 headers。"""
+    from app.core.db import get_sessionmaker
     from app.core.security import create_access_token, hash_password
     from app.modules.iam.models import User
-    from app.core.db import get_sessionmaker
 
     async with get_sessionmaker()() as s:
         u = User(account=account, name=account, password_hash=hash_password("Passw0rd!"), status="active")

@@ -3,10 +3,9 @@ from __future__ import annotations
 
 import inspect
 import re
-from typing import Any, get_type_hints
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_type_hints
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -66,7 +65,6 @@ def service(
         model = hints.get(params[0].name, params[0].annotation)
         if not (isinstance(model, type) and issubclass(model, BaseModel)):
             raise ValueError(f"service payload 必须是 Pydantic 模型：{name}")
-        ret = hints.get("return", sig.return_annotation)
         http_conf: dict[str, Any] | None
         if http is ...:
             http_conf = {"method": "POST", "path": "/" + name, "tags": [perm.split(":")[0]], "status": 200}

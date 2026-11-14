@@ -1,7 +1,7 @@
 """core 底座：config / UtcDateTime / ApiError / paginate。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -32,7 +32,7 @@ async def test_settings_prefix_and_cache() -> None:
 async def test_utc_datetime_roundtrip(session) -> None:
     t = _probe_table()
     await session.run_sync(lambda sc: t.create(sc.get_bind(), checkfirst=True))
-    now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 14, 13, 0, 0, tzinfo=UTC)
     await session.execute(insert(t).values(id="p1", at=now))
     east = (now + timedelta(hours=8)).replace(tzinfo=timezone(timedelta(hours=8)))
     await session.execute(insert(t).values(id="p2", at=east))
@@ -47,8 +47,9 @@ async def test_utc_datetime_roundtrip(session) -> None:
 
 
 async def test_api_error_envelope_and_internal() -> None:
-    from app.core.errors import ApiError, install_error_handlers
     from fastapi import FastAPI
+
+    from app.core.errors import ApiError, install_error_handlers
 
     app = FastAPI()
     install_error_handlers(app)
@@ -74,9 +75,10 @@ async def test_api_error_envelope_and_internal() -> None:
 
 
 async def test_validation_error_envelope() -> None:
-    from app.core.errors import install_error_handlers
     from fastapi import FastAPI
     from pydantic import BaseModel
+
+    from app.core.errors import install_error_handlers
 
     app = FastAPI()
     install_error_handlers(app)
@@ -99,7 +101,7 @@ async def test_paginate_and_bad_cursor(session) -> None:
 
     t = _probe_table()
     await session.run_sync(lambda sc: t.create(sc.get_bind(), checkfirst=True))
-    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
     await session.execute(insert(t).values([{"id": f"i{i:02}", "at": now} for i in range(5)]))
     await session.commit()
     stmt = select(t.c.id).order_by(t.c.id)

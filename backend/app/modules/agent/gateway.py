@@ -11,7 +11,7 @@ from typing import Any, Protocol
 #   | {"type":"tool_call","id","name","args"} | {"type":"usage","input_tokens","output_tokens"}
 #   | {"type":"done","stop_reason"}
 
-FIXTURE_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "fake_model"
+FIXTURE_DIR = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fake_model"
 
 
 class ModelGateway(Protocol):

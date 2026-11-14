@@ -8,7 +8,7 @@ import pytest
 
 
 def env(seq: int, typ: str = "TEXT") -> dict:
-    return {"seq": seq, "ts": "2026-11-14T00:00:%02d+00:00" % seq, "type": typ, "payload": {"text": "e" + str(seq)}}
+    return {"seq": seq, "ts": f"2026-11-14T00:00:{seq:02d}+00:00", "type": typ, "payload": {"text": "e" + str(seq)}}
 
 
 async def _fake_redis():

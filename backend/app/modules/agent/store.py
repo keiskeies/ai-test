@@ -11,7 +11,7 @@ from app.modules.agent.models import AgentMessage, AgentSession
 
 
 def _now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).isoformat()
+    return dt.datetime.now(dt.UTC).isoformat()
 
 
 async def append_event(

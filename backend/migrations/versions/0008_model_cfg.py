@@ -31,13 +31,13 @@ def upgrade() -> None:
         sa.Column("thinking_levels", sa.JSON(), nullable=True),
         sa.Column("supports_vision", sa.Boolean(), nullable=False, server_default="0"),
         sa.Column("supports_tools", sa.Boolean(), nullable=False, server_default="1"),
-        sa.Column("temperature_default", sa.Numeric(3, 2), nullable=True),
+        sa.Column("temperature_default", sa.Float(), nullable=True),
         sa.Column("enabled", sa.Boolean(), nullable=False, server_default="1"),
         sa.Column("is_default", sa.Boolean(), nullable=False, server_default="0"),
         sa.Column("embed_dimensions", sa.Integer(), nullable=True),
         sa.Column("probe_result", sa.JSON(), nullable=True),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column("created_at", sa.DateTime(), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")),
+        sa.Column("updated_at", sa.DateTime(), nullable=False, server_default=sa.text("CURRENT_TIMESTAMP")),
     )
 
 

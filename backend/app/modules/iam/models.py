@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import JSON, Boolean, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, TimestampMixin, UtcDateTime, new_id
+from app.core.db import Base, TimestampMixin, new_id
 
 
 class User(TimestampMixin, Base):

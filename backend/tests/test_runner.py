@@ -1,7 +1,6 @@
 """T11 假模型回放 + ReAct Runner（金线闭环 + Review Focus 3 自纠）。"""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest_asyncio
@@ -47,9 +46,9 @@ def _fixture_for(name: str, pid: str, tmp_path) -> Path:
 
 async def _run(client, make_user, engine, bus, tmp_path, name, tag, mode="FULL"):
     from app.modules.agent import store
+    from app.modules.agent.dispatcher import ToolDispatcher
     from app.modules.agent.gateway import FakeGateway
     from app.modules.agent.runner import AgentRunner
-    from app.modules.agent.dispatcher import ToolDispatcher
 
     s2, sess, pid = await _mk(client, make_user, engine, tag, mode)
     fixture = _fixture_for(name, pid, tmp_path)

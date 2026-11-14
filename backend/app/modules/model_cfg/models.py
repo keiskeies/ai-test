@@ -1,13 +1,13 @@
 """模型配置（§4.8 S0 子集）：api_key Fernet 加密，CHAT 唯一默认。"""
 from __future__ import annotations
 
-from sqlalchemy import JSON, Boolean, Integer, String
+from sqlalchemy import JSON, Boolean, Float, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, new_id
 
 
-class ModelConfig(Base):
+class ModelConfig(TimestampMixin, Base):
     __tablename__ = "model_config"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -23,7 +23,7 @@ class ModelConfig(Base):
     thinking_levels: Mapped[list | None] = mapped_column(JSON, nullable=True)
     supports_vision: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     supports_tools: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    temperature_default: Mapped[float | None] = mapped_column(Integer, nullable=True)
+    temperature_default: Mapped[float | None] = mapped_column(Float, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     embed_dimensions: Mapped[int | None] = mapped_column(Integer, nullable=True)

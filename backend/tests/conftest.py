@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
@@ -17,7 +17,7 @@ _BASE = os.environ.get(
     "TP_DB_URL",
     "mysql+asyncmy://root:pojienimasiquanjia@192.168.1.5:3306/testpilot_test?charset=utf8mb4",
 )
-_SCHEMA = os.environ.get("TP_TEST_SCHEMA", "testpilot_t" + datetime.now(timezone.utc).strftime("%H%M%S"))
+_SCHEMA = os.environ.get("TP_TEST_SCHEMA", "testpilot_t" + datetime.now(UTC).strftime("%H%M%S"))
 _u = urlsplit(_BASE)
 os.environ["TP_DB_URL"] = urlunsplit(_u._replace(path="/" + _SCHEMA))
 os.environ.setdefault("TP_REDIS_URL", "redis://:123456@192.168.1.5:16379/6")

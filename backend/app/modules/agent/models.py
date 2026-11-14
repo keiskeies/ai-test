@@ -1,10 +1,16 @@
 """Agent 域模型（§4.10）：session / run / message(append-only) / approval。"""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import JSON, BigInteger, DateTime, Integer, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, new_id
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
 
 
 class AgentSession(Base):
@@ -18,7 +24,7 @@ class AgentSession(Base):
     model_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     thinking: Mapped[str] = mapped_column(String(8), nullable=False, default="medium")  # off/low/medium/high
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")  # active/archived
-    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, default=_now, server_default=func.now())
 
 
 class AgentRun(Base):
@@ -32,7 +38,7 @@ class AgentRun(Base):
     # RUNNING/WAIT_APPROVAL/DONE/CANCELLED/ERROR
     lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, default=_now, server_default=func.now())
 
 
 class AgentMessage(Base):
@@ -47,7 +53,7 @@ class AgentMessage(Base):
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
     type: Mapped[str] = mapped_column(String(24), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, server_default=func.now())
+    created_at: Mapped[str] = mapped_column(DateTime, nullable=False, default=_now, server_default=func.now())
 
 
 class AgentApproval(Base):

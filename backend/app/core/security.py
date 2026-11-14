@@ -8,6 +8,7 @@ import uuid
 import bcrypt
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
+
 from app.core.config import get_settings
 from app.core.errors import ApiError
 
@@ -27,7 +28,7 @@ def create_access_token(user_id: str) -> str:
     s = get_settings()
     import datetime as dt
 
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     payload = {
         "sub": str(user_id),
         "iat": int(now.timestamp()),

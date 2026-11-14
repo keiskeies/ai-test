@@ -16,7 +16,7 @@ ReplayFn = Callable[[int], "list[dict] | Awaitable[list[dict]]"]
 
 
 def _frame(ev: dict) -> str:
-    return "id: %s\nevent: %s\ndata: %s\n\n" % (ev.get("seq"), ev.get("type"), json.dumps(ev, ensure_ascii=False, default=str))
+    return "id: {}\nevent: {}\ndata: {}\n\n".format(ev.get("seq"), ev.get("type"), json.dumps(ev, ensure_ascii=False, default=str))
 
 
 def _cursor_from(request: Request, cursor: int | None) -> int:

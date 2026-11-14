@@ -29,19 +29,25 @@ SYSTEM_PROMPT = (
 
 
 class AgentRunner:
-    def __init__(self, *, gateway: Any, dispatcher: ToolDispatcher, max_iterations: int = 12) -> None:
+    def __init__(self, *, gateway: Any, dispatcher: ToolDispatcher, max_iterations: int = 12,
+                 model: Any = None, api_key: str = "") -> None:
         self.gateway = gateway
         self.dispatcher = dispatcher
         self.max_iterations = max_iterations
+        self.model = model
+        self.api_key = api_key
 
-    async def run_turn(self, session_id: str) -> None:
+    async def run_turn(self, session_id: str, run_id: str | None = None) -> None:
         db = self.dispatcher.db
         sess = (await db.execute(select(AgentSession).where(AgentSession.id == session_id))).scalar_one()
-        cur_seq = (await db.execute(
-            select(func.max(AgentRun.seq)).where(AgentRun.session_id == session_id))).scalar_one_or_none()
-        run = AgentRun(session_id=session_id, seq=int(cur_seq or 0) + 1, status="RUNNING")
-        db.add(run)
-        await db.commit()
+        if run_id is not None:  # 复用 accept_message 已建的 run
+            run = (await db.execute(select(AgentRun).where(AgentRun.id == run_id))).scalar_one()
+        else:
+            cur_seq = (await db.execute(
+                select(func.max(AgentRun.seq)).where(AgentRun.session_id == session_id))).scalar_one_or_none()
+            run = AgentRun(session_id=session_id, seq=int(cur_seq or 0) + 1, status="RUNNING")
+            db.add(run)
+            await db.commit()
         try:
             suspended = await self._loop(db, sess, run)
             run.status = "WAIT_APPROVAL" if suspended else "DONE"
@@ -64,33 +70,33 @@ class AgentRunner:
             think: list[str] = []
             text: list[str] = []
 
-            async def flush_think() -> None:
-                if think:
-                    await store.append_event(db, sess.id, run.id, "THINKING", {"text": "".join(think)})
-                    think.clear()
+            async def flush_think(buf: list[str]) -> None:
+                if buf:
+                    await store.append_event(db, sess.id, run.id, "THINKING", {"text": "".join(buf)})
+                    buf.clear()
 
-            async def flush_text() -> None:
-                if text:
-                    joined = "".join(text)
+            async def flush_text(buf: list[str]) -> None:
+                if buf:
+                    joined = "".join(buf)
                     await store.append_event(db, sess.id, run.id, "TEXT", {"text": joined})
                     msgs.append({"role": "assistant", "content": joined})
-                    text.clear()
+                    buf.clear()
 
-            async for ev in self.gateway.stream(messages=msgs, tools=tools, model=getattr(self, "model", None),
-                                                thinking=sess.thinking, api_key=""):
+            async for ev in self.gateway.stream(messages=msgs, tools=tools, model=self.model,
+                                                thinking=sess.thinking, api_key=self.api_key):
                 t = ev.get("type")
                 if t == "thinking_delta":
                     if text:
-                        await flush_text()
+                        await flush_text(text)
                     think.append(str(ev.get("text", "")))
                 elif t == "text_delta":
                     if think:
-                        await flush_think()
+                        await flush_think(think)
                     text.append(str(ev.get("text", "")))
                 elif t == "tool_call":
                     if think:
-                        await flush_think()
-                    await flush_text()
+                        await flush_think(think)
+                    await flush_text(text)
                     tc_id = str(ev.get("id") or ("call_" + str(len(msgs))))
                     name = str(ev.get("name") or "")
                     args = ev.get("args") or {}
@@ -121,14 +127,14 @@ class AgentRunner:
                     had_tool = True
                 elif t == "usage":
                     if think:
-                        await flush_think()
-                    await flush_text()
+                        await flush_think(think)
+                    await flush_text(text)
                     await store.append_event(db, sess.id, run.id, "USAGE", {
                         "input_tokens": ev.get("input_tokens", 0), "output_tokens": ev.get("output_tokens", 0)})
                 # done：仅收尾
             if think:
-                await flush_think()
-            await flush_text()
+                await flush_think(think)
+            await flush_text(text)
             if not had_tool:
                 return False
         raise RuntimeError("超过最大迭代次数（" + str(self.max_iterations) + "），已停止以防失控")

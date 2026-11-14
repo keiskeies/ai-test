@@ -26,7 +26,7 @@ async def get_current_user(
     except ApiError:
         raise
     except Exception:
-        raise ApiError("unauthorized", "凭证无效或已过期", 401)
+        raise ApiError("unauthorized", "凭证无效或已过期", 401) from None
     user = (await db.execute(select(User).where(User.id == str(user_id)))).scalar_one_or_none()
     if user is None or user.status != "active":
         raise ApiError("unauthorized", "账号不可用", 401)

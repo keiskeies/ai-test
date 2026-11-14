@@ -6,19 +6,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar
+from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-
-T = TypeVar("T")
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 class ApiError(Exception):
@@ -77,12 +75,13 @@ def install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def _internal(_: Request, exc: Exception) -> JSONResponse:
+    async def _internal(request: Request, exc: Exception) -> JSONResponse:
+        logging.getLogger("testpilot").exception("unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse(status_code=500, content={"code": "internal", "message": "服务内部错误", "details": {}})
 
 
 @dataclass
-class Page(Generic[T]):
+class Page[T]:
     items: list[T] = field(default_factory=list)
     next_cursor: str | None = None
 
