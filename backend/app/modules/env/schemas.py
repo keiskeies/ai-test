@@ -36,6 +36,32 @@ class OkOut(BaseModel):
     ok: bool = True
 
 
+class GlobalConfigGetIn(BaseModel):
+    project_id: str
+
+
+class GlobalConfigUpdateIn(BaseModel):
+    project_id: str
+    scope_type: str = Field(pattern="^(VAR|HEADER|ASSERT|EXTRACT)$")
+    items: list[list[str]] = []
+
+
+class GlobalConfigOut(BaseModel):
+    scopes: dict[str, list] = {}
+
+
+class EnvResolveIn(BaseModel):
+    project_id: str
+    env_id: str | None = None
+
+
+class EnvResolveOut(BaseModel):
+    vars: list[list[str]] = []
+    headers: list[list[str]] = []
+    timeout_ms: int | None = None
+    env_name: str | None = None
+
+
 class EnvOut(BaseModel):
     id: str
     project_id: str
