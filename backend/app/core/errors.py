@@ -32,14 +32,18 @@ class ApiError(Exception):
         super().__init__(f"{code}: {message}")
 
 
-def _jsonable(v: Any) -> Any:
-    import json
+_JSON_NATIVE = (str, int, float, bool, type(None))
 
-    try:
-        json.dumps(v, default=str)
+
+def _jsonable(v: Any) -> Any:
+    """深度转 JSON 原生：剔除 Pydantic v2 错误里的 ctx（含不可序列化异常对象）。"""
+    if isinstance(v, dict):
+        return {str(k): _jsonable(x) for k, x in v.items() if k != "ctx"}
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x) for x in v]
+    if isinstance(v, _JSON_NATIVE):
         return v
-    except Exception:  # pragma: no cover
-        return str(v)
+    return str(v)
 
 
 def install_error_handlers(app: FastAPI) -> None:
