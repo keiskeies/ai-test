@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
 from app.core.errors import Page
-from app.core.security import get_current_user
+from app.modules.iam.deps import get_current_user
 from app.modules.iam import project_services, schemas
 from app.modules.iam.models import User
 

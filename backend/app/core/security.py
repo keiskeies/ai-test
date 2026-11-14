@@ -1,23 +1,15 @@
-"""安全底座：bcrypt 口令、JWT、Fernet 密钥加密、当前用户依赖。"""
+"""安全底座：bcrypt 口令、JWT、Fernet 密钥加密（无任何模块层依赖）。"""
 from __future__ import annotations
 
 import base64
 import hashlib
 import uuid
-from typing import Annotated
 
 import bcrypt
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Depends, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
-from app.core.db import get_db
 from app.core.errors import ApiError
-
-_BEARER = HTTPBearer(auto_error=False)
 
 
 def hash_password(plain: str) -> str:
@@ -81,32 +73,3 @@ def mask_key(plain: str) -> str:
     if not plain:
         return ""
     return "****" + plain[-4:] if len(plain) > 4 else "****"
-
-
-async def get_current_user(
-    creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_BEARER)],
-    db: Annotated[AsyncSession, Depends(get_db)],
-):
-    """当前登录用户；失败一律 401 unauthorized（Review Focus 1）。"""
-    if creds is None or not creds.credentials:
-        raise ApiError("unauthorized", "需要登录", 401)
-    from sqlalchemy import select
-
-    from app.modules.iam.models import User
-
-    user_id = decode_access_token(creds.credentials)
-    user = (await db.execute(select(User).where(User.id == str(user_id)))).scalar_one_or_none()
-    if user is None or user.status != "active":
-        raise ApiError("unauthorized", "登录状态无效或已过期", 401)
-    return user
-
-
-CurrentUser = Annotated["User", Depends(get_current_user)]  # type: ignore[name-defined]
-DbDep = Annotated[AsyncSession, Depends(get_db)]
-
-
-def client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
-    return request.client.host if request.client else ""

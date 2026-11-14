@@ -108,7 +108,9 @@ async def paginate(
     if cursor:
         stmt = stmt.where(cursor_col > decode_cursor(cursor))
     stmt = stmt.limit(size + 1)
-    rows = list((await session.execute(stmt)).all())
+    res = await session.execute(stmt)
+    single = len(stmt.column_descriptions) == 1 and stmt.column_descriptions[0].get("entity") is not None
+    rows = list(res.scalars().unique().all()) if single else list(res.all())
     has_more = len(rows) > size
     rows = rows[:size]
     nxt = encode_cursor(str(row_key(rows[-1]))) if has_more and rows else None

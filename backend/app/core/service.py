@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import inspect
-from typing import get_type_hints
+import re
+from typing import Any, get_type_hints
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -30,7 +31,7 @@ class ServiceCtx:
     session_id: str | None = None  # agent 入口时的会话 id（审计关联）
 
     def require(self, perm: str) -> None:
-        from app.modules.iam.roles import match_perm
+        from app.core.permissions import match_perm
 
         if not match_perm(self.perms, perm):
             raise ApiError("insufficient_permission", "缺少权限：" + perm, 403)
@@ -148,34 +149,94 @@ async def ensure_project_access(ctx: ServiceCtx, project_id: str) -> None:
     ctx.perms = perms
 
 
-def build_router() -> APIRouter:
-    """由注册表生成全部 HTTP 路由（金线：路由=注册表的投影）。"""
-    from app.core.db import get_db
-    from app.core.security import get_current_user
+def build_router(*, get_db_dep, get_user_dep, user_model) -> APIRouter:
+    """由注册表生成全部 HTTP 路由（金线：路由=注册表的投影）。
 
+    依赖（get_db / get_current_user / User 模型）由组装层注入，
+    core 不 import modules（import-linter 契约）。
+    """
     router = APIRouter()
     for spec in REGISTRY.all():
         if spec.http is None:
             continue
-        _add_route(router, spec, get_db, get_current_user)
+        _add_route(router, spec, get_db_dep, get_user_dep, user_model)
     return router
 
 
-def _add_route(router: APIRouter, spec: ToolSpec, get_db_dep, get_user_dep) -> None:
+_BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _add_route(router: APIRouter, spec: ToolSpec, get_db_dep, get_user_dep, user_model) -> None:
+    """路由 = 注册表投影：
+    - body 方法（POST/PUT/PATCH/DELETE）→ payload 走 request body
+    - GET → 路径参数 {xxx}（与 payload 字段同名）+ 其余标量字段走 query
+    """
+    import inspect as _i
+
     method = spec.http["method"].upper()
     status = spec.http.get("status", 200)
-    ret = inspect.signature(spec.handler).return_annotation
-    response_model = ret if isinstance(ret, type) and issubclass(ret, BaseModel) else None
+    hints = get_type_hints(spec.handler)
+    ret = hints.get("return", inspect.signature(spec.handler).return_annotation)
+    response_model = (
+        ret
+        if isinstance(ret, type) and issubclass(ret, BaseModel) and ret not in (BaseModel,) and ret.__name__ != "Page"
+        else None
+    )
 
-    async def endpoint(payload, db=Depends(get_db_dep), user=Depends(get_user_dep)):
-        ctx = await build_ctx(db, user, payload, entry="http")
-        ctx.require(spec.perm)
-        result = await spec.handler(payload, ctx)
-        return result.model_dump() if isinstance(result, BaseModel) else result
+    path_params = re.findall(r"\{(\w+)\}", spec.http["path"])
+    model_fields = spec.model.model_fields
+    db_p = _i.Parameter("db", _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=AsyncSession, default=Depends(get_db_dep))
+    user_p = _i.Parameter("user", _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=user_model, default=Depends(get_user_dep))
 
-    from app.modules.iam.models import User as _User
+    if method in _BODY_METHODS:
+        inj = [pp for pp in path_params if pp in model_fields]
 
-    endpoint.__annotations__ = {"payload": spec.model, "db": AsyncSession, "user": _User, "return": dict}
+        async def endpoint(**kw):
+            db = kw.pop("db")
+            user = kw.pop("user")
+            body = kw.pop("payload", None) or {}
+            merged = dict(body)
+            merged.update(kw)  # 路径参数覆盖 body（path 为准）
+            payload = spec.model.model_validate(merged)
+            ctx = await build_ctx(db, user, merged, entry="http")
+            ctx.require(spec.perm)
+            return _dump(await spec.handler(payload, ctx))
+
+        endpoint.__name__ = method.lower() + "_" + spec.name
+        body_model = spec.model
+        if inj:  # 路径参数注入的字段从 body schema 中剔除（path 为准）
+            from pydantic import create_model
+
+            body_model = create_model(
+                spec.name + "_body",
+                **{k: (fi.annotation, fi) for k, fi in model_fields.items() if k not in inj},
+            )
+        if inj:
+            params = [_i.Parameter(pp, _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=str) for pp in inj]
+            params.append(_i.Parameter("payload", _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=body_model | None, default=None))
+        else:
+            params = [_i.Parameter("payload", _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=body_model, default=...)]
+        endpoint.__signature__ = _i.Signature(params + [db_p, user_p], return_annotation=dict)
+    else:  # GET：路径参数 + query 合并为 payload
+        async def endpoint(**kw):
+            db = kw.pop("db")
+            user = kw.pop("user")
+            ctx = await build_ctx(db, user, kw, entry="http")
+            ctx.require(spec.perm)
+            return _dump(await spec.handler(spec.model.model_validate(kw), ctx))
+
+        endpoint.__name__ = "get_" + spec.name
+        required, optional = [], []
+        for pp in path_params:
+            required.append(_i.Parameter(pp, _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=str))
+        for qname, f_ in model_fields.items():
+            if qname in path_params:
+                continue
+            if f_.is_required():
+                required.append(_i.Parameter(qname, _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=f_.annotation))
+            else:
+                optional.append(_i.Parameter(qname, _i.Parameter.POSITIONAL_OR_KEYWORD, annotation=f_.annotation, default=f_.default))
+        endpoint.__signature__ = _i.Signature(required + [db_p, user_p] + optional, return_annotation=dict)
 
     router.add_api_route(
         spec.http["path"],
@@ -186,3 +247,12 @@ def _add_route(router: APIRouter, spec: ToolSpec, get_db_dep, get_user_dep) -> N
         response_model=response_model,
         summary=spec.description,
     )
+
+
+def _dump(result: Any) -> Any:
+    from app.core.errors import Page as _Page
+
+    if isinstance(result, _Page):
+        return {"items": [_dump(x) for x in result.items], "next_cursor": result.next_cursor}
+    return result.model_dump() if isinstance(result, BaseModel) else result
+
