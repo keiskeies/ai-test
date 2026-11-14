@@ -131,3 +131,19 @@ async def client(app):
 
     async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t") as c2:
         yield c2
+
+
+@pytest_asyncio.fixture()
+async def make_user(session):
+    """造用户工具：make_user("a1", admin=False) -> (User, headers)。"""
+    from app.core.security import create_access_token, hash_password
+    from app.modules.iam.models import User
+
+    async def _make(account: str, *, admin: bool = False, name: str | None = None, password: str = "Passw0rd!"):
+        u = User(account=account, name=name or account, password_hash=hash_password(password),
+                 is_system_admin=admin, status="active")
+        session.add(u)
+        await session.commit()
+        return u, {"Authorization": "Bearer " + create_access_token(u.id)}
+
+    return _make
