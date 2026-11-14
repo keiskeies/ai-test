@@ -79,5 +79,12 @@ source_modules = [
   "app.modules.model_cfg",
 ]
 forbidden_modules = ["app.modules.agent"]
+[[tool.importlinter.contracts]]
+name = "execution 执行核依赖闭包最小（可被一切复用）"
+type = "forbidden"
+source_modules = ["app.modules.execution"]
+forbidden_modules = ["app.modules"]
+# ledger R28：执行核 = shared + stdlib + httpx；服务层需要跨模块信息时用 SQL 表名 join，
+# 不 import 领域模块。api_test → execution 的正向依赖不受本契约影响（execution 是底层）。
 # ledger R26：agent 是编排模块（与 main.py 装配层同类），可正向读取领域模块；
 # 反向（领域模块认识 agent）禁止 —— 保证业务模块可被 agent 之外的一切复用。
