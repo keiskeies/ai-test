@@ -11,8 +11,11 @@ from app.core.errors import install_error_handlers
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from app.core.db import get_sessionmaker
+    from app.core.eventbus import init_bus
     from app.modules.iam.bootstrap import run_bootstrap
     from app.modules.iam.registry_sync import sync_perm_points
+
+    init_bus()
 
     async with get_sessionmaker()() as db:
         result = await run_bootstrap(db)
