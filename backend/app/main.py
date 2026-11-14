@@ -14,6 +14,7 @@ async def lifespan(app: FastAPI):
     from app.core.eventbus import init_bus
     from app.modules.iam.bootstrap import run_bootstrap
     from app.modules.iam.registry_sync import sync_perm_points
+    from app.modules.model_cfg.seed import seed_default_model
 
     init_bus()
 
@@ -22,6 +23,7 @@ async def lifespan(app: FastAPI):
         if result["printed_password"]:
             print("[bootstrap] 已创建系统管理员 admin，初始密码（仅打印一次，请立即修改）：" + result["printed_password"])
         await sync_perm_points(db)
+        await seed_default_model(db)
     yield
 
 
@@ -30,6 +32,7 @@ def create_app() -> FastAPI:
     import app.modules.api_test.services  # noqa: F401
     import app.modules.env.services  # noqa: F401
     import app.modules.iam.services  # noqa: F401
+    import app.modules.model_cfg.services  # noqa: F401
     from app.core.service import set_perms_resolver
     from app.modules.iam.project_services import perms_for_user
 

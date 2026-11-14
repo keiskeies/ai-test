@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy import Select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -78,6 +79,12 @@ def install_error_handlers(app: FastAPI) -> None:
     async def _internal(request: Request, exc: Exception) -> JSONResponse:
         logging.getLogger("testpilot").exception("unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse(status_code=500, content={"code": "internal", "message": "服务内部错误", "details": {}})
+
+
+class OkOut(BaseModel):
+    """通用无害返回（删除/ack）：响应模型必须是具体类，不能是裸 BaseModel。"""
+
+    ok: bool = True
 
 
 @dataclass

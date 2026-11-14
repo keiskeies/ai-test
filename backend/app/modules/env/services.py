@@ -4,7 +4,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app.core.errors import ApiError, Page, paginate
+from app.core.errors import ApiError, OkOut, Page, paginate
 from app.core.service import ensure_project_access, service
 from app.modules.env import schemas
 from app.modules.env.models import Environment
@@ -91,7 +91,7 @@ async def env_update(payload: schemas.EnvUpdateIn, ctx) -> schemas.EnvOut:
     description="删除测试环境（不可逆；回收站 1A 起）",
     http={"method": "DELETE", "path": "/envs/{env_id}", "tags": ["env"], "status": 200},
 )
-async def env_delete(payload: schemas.EnvDeleteIn, ctx) -> schemas.OkOut:
+async def env_delete(payload: schemas.EnvDeleteIn, ctx) -> OkOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("env:config:delete")
     assert ctx.db is not None
@@ -102,4 +102,4 @@ async def env_delete(payload: schemas.EnvDeleteIn, ctx) -> schemas.OkOut:
         raise ApiError("not_found", "环境不存在", 404, {"env_id": payload.env_id})
     await ctx.db.delete(e)
     await ctx.db.commit()
-    return schemas.OkOut(ok=True)
+    return OkOut(ok=True)
