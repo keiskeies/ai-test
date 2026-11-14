@@ -1,0 +1,105 @@
+"""统一错误信封与游标分页（§12.1）。
+
+错误包 {code, message, details}；游标分页 {items, next_cursor}。
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+from dataclasses import dataclass, field
+from typing import Any, Generic, TypeVar
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy import Select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+T = TypeVar("T")
+
+
+class ApiError(Exception):
+    """业务错误：由全局 handler 输出统一信封。"""
+
+    def __init__(self, code: str, message: str, http_status: int = 400, details: dict[str, Any] | None = None) -> None:
+        self.code = code
+        self.message = message
+        self.http_status = http_status
+        self.details = details or {}
+        super().__init__(f"{code}: {message}")
+
+
+def _jsonable(v: Any) -> Any:
+    import json
+
+    try:
+        json.dumps(v, default=str)
+        return v
+    except Exception:  # pragma: no cover
+        return str(v)
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api_error(_: Request, exc: ApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.http_status,
+            content={"code": exc.code, "message": exc.message, "details": exc.details},
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "validation_failed", "message": "参数校验失败", "details": {"errors": _jsonable(exc.errors())}},
+        )
+
+    @app.exception_handler(IntegrityError)
+    async def _integrity(_: Request, exc: IntegrityError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={"code": "conflict", "message": "数据唯一性冲突", "details": {"detail": str(exc.orig)}},
+        )
+
+    @app.exception_handler(Exception)
+    async def _internal(_: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=500, content={"code": "internal", "message": "服务内部错误", "details": {}})
+
+
+@dataclass
+class Page(Generic[T]):
+    items: list[T] = field(default_factory=list)
+    next_cursor: str | None = None
+
+
+def encode_cursor(key: str) -> str:
+    return base64.urlsafe_b64encode(key.encode("utf-8")).decode("ascii")
+
+
+def decode_cursor(cursor: str) -> str:
+    try:
+        return base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError) as e:
+        raise ApiError("bad_cursor", "游标非法", 400, {"cursor": cursor}) from e
+
+
+async def paginate(
+    session: AsyncSession,
+    stmt: Select,
+    *,
+    cursor_col: Any,
+    row_key: Any,
+    cursor: str | None,
+    size: int = 20,
+) -> Page:
+    """键集分页：stmt 需按 cursor_col 升序；row_key(row) -> 游标值字符串。"""
+    size = max(1, min(int(size or 20), 200))
+    if cursor:
+        stmt = stmt.where(cursor_col > decode_cursor(cursor))
+    stmt = stmt.limit(size + 1)
+    rows = list((await session.execute(stmt)).all())
+    has_more = len(rows) > size
+    rows = rows[:size]
+    nxt = encode_cursor(str(row_key(rows[-1]))) if has_more and rows else None
+    return Page(items=rows, next_cursor=nxt)

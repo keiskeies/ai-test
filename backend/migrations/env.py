@@ -1,0 +1,56 @@
+"""Alembic 环境：URL 优先配置项，其次 TP_ALEMBIC_URL，最后 app 配置（async 驱动换 pymysql）。"""
+from __future__ import annotations
+
+import importlib
+import os
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy import engine_from_config, pool
+
+from app.core.db import Base
+
+# 导入各模块 models 以便 autogenerate 感知（模块尚未建立时跳过）
+for _m in ("iam", "env", "api_test", "audit", "model_cfg", "agent"):
+    try:
+        importlib.import_module(f"app.modules.{_m}.models")
+    except ImportError:
+        pass
+
+config = context.config
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+url = config.get_main_option("sqlalchemy.url") or ""
+if not url or url.startswith("driver://"):
+    url = os.environ.get("TP_ALEMBIC_URL", "")
+if not url:
+    from app.core.config import get_settings
+
+    url = get_settings().db_url.replace("+asyncmy", "+pymysql")
+config.set_main_option("sqlalchemy.url", url)
+
+target_metadata = Base.metadata
+
+
+def run_migrations_offline() -> None:
+    context.configure(url=url, target_metadata=target_metadata, literal_binds=True,
+                      dialect_opts={"paramstyle": "named"})
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}), prefix="sqlalchemy.", poolclass=pool.NullPool
+    )
+    with connectable.connect() as connection:
+        context.configure(connection=connection, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()
