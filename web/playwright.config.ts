@@ -1,7 +1,12 @@
+import path from "node:path";
 import { defineConfig } from "@playwright/test";
 
 const BACKEND = "http://127.0.0.1:8321";
 const FRONT = "http://127.0.0.1:5173";
+const HERE = import.meta.dirname;
+const ROOT = path.resolve(HERE, "..");
+// Windows 开发用 venv 绝对路径；CI(Linux) 设 TP_PYTHON=python（setup-python 已装依赖）
+const PY = process.env.TP_PYTHON ?? path.join(ROOT, "backend", ".venv", "Scripts", "python.exe");
 
 export default defineConfig({
   testDir: "./e2e",
@@ -14,12 +19,15 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "D:\\item\\ai-test\\backend\\.venv\\Scripts\\python.exe -m uvicorn app.server:app --port 8321",
-      cwd: "D:\\item\\ai-test\\backend",
+      command: `"${PY}" -m uvicorn app.server:app --port 8321`,
+      cwd: path.join(ROOT, "backend"),
       env: {
         TP_ENV: "e2e",
-        TP_DB_URL: "mysql+asyncmy://root:pojienimasiquanjia@192.168.1.5:3306/testpilot_e2e?charset=utf8mb4",
-        TP_REDIS_URL: "redis://:123456@192.168.1.5:16379/6",
+        TP_DB_URL:
+          process.env.TP_E2E_DB_URL ??
+          "mysql+asyncmy://root:pojienimasiquanjia@192.168.1.5:3306/testpilot_e2e?charset=utf8mb4",
+        TP_REDIS_URL:
+          process.env.TP_E2E_REDIS_URL ?? "redis://:123456@192.168.1.5:16379/6",
         TP_SECRET_KEY: "e2e-secret-key-0123456789abcdef0123456789",
         TP_BOOTSTRAP_ACCOUNT: "admin",
         TP_BOOTSTRAP_PASSWORD: "E2e@Pass123",
@@ -34,7 +42,7 @@ export default defineConfig({
     },
     {
       command: "npx vite preview --host 127.0.0.1 --port 5173 --strictPort",
-      cwd: "D:\\item\\ai-test\\web",
+      cwd: HERE,
       env: { TP_BACKEND: BACKEND },
       url: FRONT,
       timeout: 120_000,

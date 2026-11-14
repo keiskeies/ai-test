@@ -13,7 +13,7 @@ from app.core.eventbus import get_bus
 from app.core.security import dec_key
 from app.modules.agent import store
 from app.modules.agent.dispatcher import ToolDispatcher
-from app.modules.agent.gateway import build_gateway
+from app.modules.agent.gateway import FakeGateway, build_gateway
 from app.modules.agent.models import AgentRun, AgentSession
 from app.modules.model_cfg.models import ModelConfig
 
@@ -82,6 +82,8 @@ async def _execute(session_id: str, run_id: str) -> None:
                 await s.commit()
                 return
             gw = _gateway_factory(cfg) if _gateway_factory else build_gateway(cfg)
+            if type(gw) is FakeGateway:  # 测试子类（捕获 tools 等）原样保留
+                gw = FakeGateway(cfg.base_url, project_id=sess.project_id)
             from app.modules.agent.runner import AgentRunner
 
             runner = AgentRunner(gateway=gw, dispatcher=ToolDispatcher(s), model=cfg,

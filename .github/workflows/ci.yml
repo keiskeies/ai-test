@@ -37,14 +37,28 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: ruff check app tests
+      - run: ruff check app scripts tests
       - run: lint-imports
       - run: python -m pytest -q
+
   web:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
+    needs: backend   # 前端 e2e 依赖后端健康：先过全量后端门
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -53,5 +67,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # e2e 后端由 playwright webServer 自拉（8321）：需要 python 依赖 + 预建库
+      - run: pip install -r requirements.txt
+        working-directory: backend
+      - name: e2e database ready
+        working-directory: backend
+        env:
+          TP_DB_URL: mysql+asyncmy://root:ci@127.0.0.1:3306/testpilot_e2e?charset=utf8mb4
+        run: python scripts/e2e_db.py
       - run: pnpm install --frozen-lockfile
+        working-directory: web
       - run: pnpm build
+        working-directory: web
+      - run: pnpm exec playwright install --with-deps chromium
+        working-directory: web
+      - name: e2e
+        working-directory: web
+        env:
+          TP_PYTHON: python
+          TP_E2E_DB_URL: mysql+asyncmy://root:ci@127.0.0.1:3306/testpilot_e2e?charset=utf8mb4
+          TP_E2E_REDIS_URL: redis://127.0.0.1:6379/0
+        run: pnpm exec playwright test

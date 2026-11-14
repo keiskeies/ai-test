@@ -67,3 +67,17 @@ name = "core 不得依赖 modules"
 type = "forbidden"
 source_modules = ["app.core"]
 forbidden_modules = ["app.modules"]
+
+[[tool.importlinter.contracts]]
+name = "领域模块不得反向依赖 agent"
+type = "forbidden"
+source_modules = [
+  "app.modules.iam",
+  "app.modules.env",
+  "app.modules.api_test",
+  "app.modules.audit",
+  "app.modules.model_cfg",
+]
+forbidden_modules = ["app.modules.agent"]
+# ledger R26：agent 是编排模块（与 main.py 装配层同类），可正向读取领域模块；
+# 反向（领域模块认识 agent）禁止 —— 保证业务模块可被 agent 之外的一切复用。

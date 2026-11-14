@@ -104,6 +104,20 @@ def set_perms_resolver(fn: PermsResolver) -> None:
     _perms_resolver = fn
 
 
+_audit_writer = None
+
+
+def set_audit_writer(fn) -> None:
+    """审计写入口注入（core 不 import modules；组装层接 audit.services.record）。"""
+    global _audit_writer
+    _audit_writer = fn
+
+
+async def _http_audit(db, *, user_id, action, target, ok, diff=None) -> None:
+    if _audit_writer is None:  # pragma: no cover
+        return
+    await _audit_writer(db, user_id=user_id, entry="http", action=action, target=target, ok=ok, diff=diff)
+
 async def resolve_project_perms(db: AsyncSession, user_id: str, is_admin: bool, project_id: str) -> set[str] | None:
     if _perms_resolver is None:  # pragma: no cover
         raise RuntimeError("perms resolver 未注入")
@@ -192,14 +206,27 @@ def _add_route(router: APIRouter, spec: ToolSpec, get_db_dep, get_user_dep, user
         async def endpoint(**kw):
             db = kw.pop("db")
             user = kw.pop("user")
+            uid = user.id  # 先取标量：commit/rollback 会过期 ORM 实例，之后再触属性 = 同步 IO
             body = kw.pop("payload", None) or {}
             merged = dict(body)
             merged.update(kw)  # 路径参数覆盖 body（path 为准）
-            payload = spec.model.model_validate(merged)
-            ctx = await build_ctx(db, user, merged, entry="http")
-            ctx.require(spec.perm)
-            return _dump(await spec.handler(payload, ctx))
-
+            target = str(merged.get("project_id") or "")
+            try:
+                payload = spec.model.model_validate(merged)
+                ctx = await build_ctx(db, user, merged, entry="http")
+                ctx.require(spec.perm)
+                out = _dump(await spec.handler(payload, ctx))
+            except Exception as exc:  # 写入口全审计：失败也落（ok=False + 原因）
+                await db.rollback()
+                msg = getattr(exc, "message", None) or str(exc)
+                await _http_audit(db, user_id=uid, action=spec.name, target=target,
+                                  ok=False, diff={"error": str(msg)[:500]})
+                await db.commit()
+                raise
+            diff = {"produced": out["produced"]} if isinstance(out, dict) and out.get("produced") else None
+            await _http_audit(db, user_id=uid, action=spec.name, target=target, ok=True, diff=diff)
+            await db.commit()
+            return out
         endpoint.__name__ = method.lower() + "_" + spec.name
         body_model = spec.model
         if inj:  # 路径参数注入的字段从 body schema 中剔除（path 为准）

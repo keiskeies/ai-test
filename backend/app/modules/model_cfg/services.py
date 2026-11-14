@@ -17,6 +17,7 @@ from app.core.security import dec_key, enc_key, mask_key
 from app.core.service import service
 from app.modules.model_cfg import schemas
 from app.modules.model_cfg.models import ModelConfig
+from app.shared.fakeuri import fixture_path, is_fake
 
 
 def _mask(cfg: ModelConfig) -> str:
@@ -164,13 +165,9 @@ async def model_cfg_probe(payload: schemas.CfgIdIn, ctx) -> schemas.ProbeOut:
     assert ctx.db is not None
     cfg = await _get(ctx.db, payload.cfg_id)
     caps = {"tools": cfg.supports_tools, "thinking": cfg.supports_thinking, "vision": cfg.supports_vision}
-    if cfg.base_url.startswith("fake://"):  # 演示/测试模型：回放校验即算通
-        from app.modules.agent.gateway import FakeGateway
-
+    if is_fake(cfg.base_url):  # 演示/测试模型：脚本逐行可读即算通（不依赖 agent 网关，shared 约定）
         t0 = time.perf_counter()
-        n = 0
-        async for _ in FakeGateway(cfg.base_url).stream(messages=[], tools=[], model=cfg, thinking="off", api_key=""):
-            n += 1
+        n = len([ln for ln in fixture_path(cfg.base_url).read_text(encoding="utf-8").splitlines() if ln.strip()])
         latency = int((time.perf_counter() - t0) * 1000)
         result = {"ok": True, "latency_ms": latency, "events": n, "capabilities": caps,
                   "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S")}

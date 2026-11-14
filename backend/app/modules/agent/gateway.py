@@ -10,8 +10,7 @@ from typing import Any, Protocol
 #   {"type":"thinking_delta","text"} | {"type":"text_delta","text"}
 #   | {"type":"tool_call","id","name","args"} | {"type":"usage","input_tokens","output_tokens"}
 #   | {"type":"done","stop_reason"}
-
-FIXTURE_DIR = Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "fake_model"
+from app.shared.fakeuri import fixture_path as _fixture_path
 
 
 class ModelGateway(Protocol):
@@ -20,13 +19,17 @@ class ModelGateway(Protocol):
 
 
 class FakeGateway:
-    """JSONL 逐行回放。script_path 可为 Path，或 fake://<fixture 名>。"""
+    """JSONL 逐行回放。script_path 可为 Path，或 fake://<fixture 名>。
 
-    def __init__(self, script_path: str | Path) -> None:
+    {{PID}} 占位符在回放前替换为会话 project_id（演示/测试脚本无需预知项目 id）。
+    """
+
+    def __init__(self, script_path: str | Path, project_id: str | None = None) -> None:
         s = str(script_path)
         if s.startswith("fake://"):
-            s = str(FIXTURE_DIR / (s[len("fake://"):].split("?")[0] + ".jsonl"))
+            s = str(_fixture_path(s))
         self._lines = [ln for ln in Path(s).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self._project_id = project_id
         self._pos = 0
 
     async def stream(self, *, messages: list[dict], tools: list[dict], model: Any,
@@ -35,8 +38,9 @@ class FakeGateway:
         while self._pos < len(self._lines):
             line = self._lines[self._pos]
             self._pos += 1
+            if self._project_id:
+                line = line.replace("{{PID}}", self._project_id)
             yield json.loads(line)
-
 
 class OpenAICompatGateway:
     """openai SDK 流式；tool_calls 增量聚合后一次性产出；thinking 字段缺失则降级跳过。"""

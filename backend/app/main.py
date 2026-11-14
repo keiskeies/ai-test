@@ -33,10 +33,12 @@ def create_app() -> FastAPI:
     import app.modules.env.services  # noqa: F401
     import app.modules.iam.services  # noqa: F401
     import app.modules.model_cfg.services  # noqa: F401
-    from app.core.service import set_perms_resolver
+    from app.core.service import set_audit_writer, set_perms_resolver
+    from app.modules.audit import services as audit_services
     from app.modules.iam.project_services import perms_for_user
 
     set_perms_resolver(perms_for_user)
+    set_audit_writer(audit_services.record)
 
     app = FastAPI(
         title="TestPilot",

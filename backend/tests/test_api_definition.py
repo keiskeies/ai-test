@@ -87,3 +87,30 @@ async def test_registry_visibility_shape(client) -> None:
     spec = REGISTRY.get("api_definition_create")
     assert spec is not None and spec.tool is True and spec.effect == "write"
     assert match_perm({"*:read"}, "api:def:read") and not match_perm({"*:read"}, "api:def:create")
+
+
+async def test_http_entry_audit(client, make_user, session) -> None:
+    """判据 1 五路之审计：HTTP 写操作落 audit_log(entry=http)，GET 不落。"""
+    from sqlalchemy import select
+
+    from app.modules.audit.models import AuditLog
+
+    _, h = await make_user("auditboss")
+    r = await client.post("/api/v1/projects", json={"name": "auditproj"}, headers=h)
+    pid = r.json()["id"]
+    r2 = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "审计接口", "method": "GET", "path": "/a", "request": REQ}, headers=h)
+    assert r2.status_code == 201, r2.text
+    # 越权写也落（ok=False）；只读 GET 不落
+    _, h_outsider = await make_user("auditout")
+    r3 = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "y", "method": "GET", "path": "/b", "request": REQ}, headers=h_outsider)
+    assert r3.status_code == 403, r3.text
+    await client.get("/api/v1/api-definitions", params={"project_id": pid}, headers=h)
+
+    rows = (await session.execute(select(AuditLog).where(AuditLog.entry == "http"))).scalars().all()
+    ok_rows = [a for a in rows if a.action == "api_definition_create" and a.ok]
+    bad_rows = [a for a in rows if a.action == "api_definition_create" and not a.ok]
+    assert len(ok_rows) == 1 and ok_rows[0].user_id is not None
+    assert len(bad_rows) == 1 and bad_rows[0].diff and "error" in bad_rows[0].diff
+    assert not any(a.action.startswith("api_definition_list") for a in rows)  # 只读不审计
