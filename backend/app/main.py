@@ -12,15 +12,24 @@ from app.core.errors import install_error_handlers
 async def lifespan(app: FastAPI):
     from app.core.db import get_sessionmaker
     from app.modules.iam.bootstrap import run_bootstrap
+    from app.modules.iam.registry_sync import sync_perm_points
 
     async with get_sessionmaker()() as db:
         result = await run_bootstrap(db)
         if result["printed_password"]:
             print("[bootstrap] 已创建系统管理员 admin，初始密码（仅打印一次，请立即修改）：" + result["printed_password"])
+        await sync_perm_points(db)
     yield
 
 
 def create_app() -> FastAPI:
+    # 导入以触发 @service 注册（后续模块在此追加 import）
+    import app.modules.iam.services  # noqa: F401
+    from app.core.service import set_perms_resolver
+    from app.modules.iam.project_services import perms_for_user
+
+    set_perms_resolver(perms_for_user)
+
     app = FastAPI(
         title="TestPilot",
         version="0.1.0",
@@ -30,9 +39,11 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
 
+    from app.core.service import build_router
     from app.modules.iam.routes import router as iam_router
 
     app.include_router(iam_router, prefix="/api/v1")
+    app.include_router(build_router(), prefix="/api/v1")
 
     @app.get("/api/v1/healthz")
     async def healthz() -> dict[str, str]:
