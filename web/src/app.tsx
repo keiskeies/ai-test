@@ -1,0 +1,41 @@
+import { useEffect, type ReactNode } from "react";
+import { ConfigProvider, App as AntApp, Spin } from "antd";
+import zhCN from "antd/locale/zh_CN";
+import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
+import "antd/dist/reset.css";
+import "./styles.css";
+import { antdTheme } from "./theme";
+import { getToken } from "./api/client";
+import { useAuth } from "./auth/store";
+import LoginPage from "./pages/login";
+import Workbench from "./pages/workbench";
+import Bench from "./pages/bench";
+import Shell from "./layout/shell";
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, ready, bootstrap } = useAuth();
+  useEffect(() => { void bootstrap(); }, [bootstrap]);
+  if (!ready) return <Spin style={{ display: "block", margin: "20vh auto" }} />;
+  if (!user && getToken()) return <Spin style={{ display: "block", margin: "20vh auto" }} />;
+  if (!user) return <Navigate to="/login" replace />;
+  return <>{children}</>;
+}
+
+export default function App() {
+  return (
+    <ConfigProvider theme={antdTheme} locale={zhCN}>
+      <AntApp>
+        <HashRouter>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/" element={<RequireAuth><Shell /></RequireAuth>}>
+              <Route index element={<Workbench />} />
+              <Route path="bench" element={<Bench />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </HashRouter>
+      </AntApp>
+    </ConfigProvider>
+  );
+}
