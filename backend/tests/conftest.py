@@ -24,6 +24,8 @@ os.environ.setdefault("TP_REDIS_URL", "redis://:123456@192.168.1.5:16379/6")
 os.environ.setdefault("TP_SECRET_KEY", "test-secret-key-0123456789abcdef")
 os.environ.setdefault("TP_FERNET_KEY", "")
 os.environ.setdefault("TP_ENV", "test")
+os.environ.setdefault("TP_BOOTSTRAP_ACCOUNT", "admin")
+os.environ.setdefault("TP_BOOTSTRAP_PASSWORD", "Admin@12345")
 
 
 def _sync_url(url: str) -> str:
@@ -106,3 +108,26 @@ async def session(conn) -> AsyncIterator:
     s = AsyncSession(bind=conn, expire_on_commit=False, autoflush=False)
     yield s
     await s.rollback()
+
+
+@pytest_asyncio.fixture()
+async def app(session):
+    """应用实例，get_db 覆盖到测试会话。"""
+    from app.core.db import get_db
+    from app.main import create_app
+
+    a = create_app()
+
+    async def _override():
+        yield session
+
+    a.dependency_overrides[get_db] = _override
+    yield a
+
+
+@pytest_asyncio.fixture()
+async def client(app):
+    from httpx import ASGITransport, AsyncClient
+
+    async with AsyncClient(transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://t") as c2:
+        yield c2

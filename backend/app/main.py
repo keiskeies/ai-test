@@ -1,11 +1,38 @@
 """TestPilot 后端应用组装入口。"""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+
+from app.core.errors import install_error_handlers
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from app.core.db import get_sessionmaker
+    from app.modules.iam.bootstrap import run_bootstrap
+
+    async with get_sessionmaker()() as db:
+        result = await run_bootstrap(db)
+        if result["printed_password"]:
+            print("[bootstrap] 已创建系统管理员 admin，初始密码（仅打印一次，请立即修改）：" + result["printed_password"])
+    yield
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="TestPilot", version="0.1.0", docs_url="/api/docs", openapi_url="/api/v1/openapi.json")
+    app = FastAPI(
+        title="TestPilot",
+        version="0.1.0",
+        docs_url="/api/docs",
+        openapi_url="/api/v1/openapi.json",
+        lifespan=lifespan,
+    )
+    install_error_handlers(app)
+
+    from app.modules.iam.routes import router as iam_router
+
+    app.include_router(iam_router, prefix="/api/v1")
 
     @app.get("/api/v1/healthz")
     async def healthz() -> dict[str, str]:
