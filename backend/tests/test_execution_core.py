@@ -57,7 +57,8 @@ async def test_connect_error_not_raise():
 
 
 async def test_missing_var_raises_up():
-    from app.shared.vars import MissingVar
     import pytest
+
+    from app.shared.vars import MissingVar
     with pytest.raises(MissingVar):
         await run_api({"method": "GET", "url": "${nope}/x"}, transport=TR)

@@ -139,7 +139,9 @@ async def build_ctx(
         if perms is None:
             raise ApiError("forbidden", "无此项目权限", 403)
     else:
-        perms = {"*"} if user.is_system_admin else set()
+        # R30：平台级动作的基础位。任何认证用户都有 auth:*（自助改密这类"只作用于自己"的动作）；
+        # 系统管理员全局 *。项目级权限位必须带 project_id 走 resolver —— 平台级与项目级不互相渗漏。
+        perms = {"*"} if user.is_system_admin else {"auth:*"}
     return ServiceCtx(
         entry=entry,  # type: ignore[arg-type]
         user_id=user.id,

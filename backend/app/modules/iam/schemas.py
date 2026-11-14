@@ -33,6 +33,38 @@ class UserCreateIn(BaseModel):
     is_system_admin: bool = False
 
 
+class UserListIn(BaseModel):
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class UserStatusIn(BaseModel):
+    user_id: str
+    status: str = Field(pattern="^(active|disabled)$")
+
+
+class UserUpdateIn(BaseModel):
+    user_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    email: str | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=128)
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class RoleTemplateListIn(BaseModel):
+    pass
+
+
+class RoleTemplateOut(BaseModel):
+    code: str
+    name: str
+    perms: list[str] = []
+
+
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=1000)
