@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 Pair = list[str]  # ["k","v"]
 
-ASSERTION_TYPES = {"status_code", "json_path_equals", "body_contains", "header_exists", "response_time_lt"}
+ASSERTION_TYPES = {"status_code", "json_path_equals", "body_contains", "header_exists", "response_time_lt", "script"}
 BODY_TYPES = {"none", "json", "text", "form"}
 
 
