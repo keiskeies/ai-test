@@ -10,7 +10,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.registry import REGISTRY
-from app.core.service import ServiceCtx
+from app.core.service import ServiceCtx, _dump
 from app.modules.audit import services as audit
 
 TOOL_DENIED = "工具不存在或无权限"
@@ -68,7 +68,7 @@ class ToolDispatcher:
             result = await spec.handler(payload, ctx)
         except Exception as exc:  # noqa: BLE001 —— 工具异常必须回注而非炸掉 run
             return await self._audit(ctx, tool_name, args, ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}"))
-        content = result.model_dump() if isinstance(result, BaseModel) else result
+        content = _dump(result)  # Page/BaseModel → JSON 原生（与 HTTP 路同形）
         produced: list[dict] = []
         ui = None
         if isinstance(content, dict):
