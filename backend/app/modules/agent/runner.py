@@ -55,6 +55,8 @@ class AgentRunner:
             run.status = "ERROR"
             run.error = str(e)[:500]
             await store.append_event(db, session_id, run.id, "ERROR", {"message": str(e)[:500]})
+        # 轮次必须有终态事件：前端据此停止"进行中"指示（RUNNING→DONE/ERROR/WAIT_APPROVAL 均落）
+        await store.append_event(db, session_id, run.id, "RUN_END", {"status": run.status})
         await db.commit()
 
     async def _loop(self, db: AsyncSession, sess: AgentSession, run: AgentRun) -> bool:

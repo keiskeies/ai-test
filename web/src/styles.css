@@ -10,3 +10,8 @@ body { font-family: -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsof
 .tp-page-head { height: 64px; display: flex; align-items: center; justify-content: space-between; }
 .tp-page-title { font-size: 20px; font-weight: 600; color: #1F2833; }
 .tp-mono { font-family: "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.tp-evkind { font-size: 10px; color: #B4BBC2; letter-spacing: 1px; text-transform: uppercase; margin-right: 6px; }
+.tp-md p { margin: 0 0 8px; }
+.tp-md p:last-child { margin-bottom: 0; }
+.tp-md code { background: #F2F6F4; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.tp-md pre { background: #F6F8F7; padding: 10px; border-radius: 6px; overflow: auto; }

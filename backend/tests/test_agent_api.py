@@ -97,12 +97,14 @@ async def test_message_flow_and_history(client, make_user, bus) -> None:
     assert g.status_code == 200
     body = g.json()
     types = [e["type"] for e in body["items"]]
-    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE"]
+    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE", "RUN_END"]
+    # RUN_END 携带最终状态，供前端停止"进行中"指示（产品决策：轮次必须有终态事件）
+    assert body["items"][-1]["payload"]["status"] == "DONE"
     assert body["items"][0]["payload"]["text"] == "帮我建查询订单接口"
 
     # 游标续传：seq>3
     g2 = await client.get("/api/v1/agent/sessions/" + sid + "/messages", params={"cursor": 3}, headers=h)
-    assert [e["seq"] for e in g2.json()["items"]] == [4, 5, 6, 7, 8, 9]
+    assert [e["seq"] for e in g2.json()["items"]] == [4, 5, 6, 7, 8, 9, 10]
 
 
 async def test_session_busy_409(client, make_user, bus) -> None:
@@ -232,3 +234,22 @@ async def test_tool_visibility_readonly(client, make_user, bus) -> None:
     assert "env_list" in names and "api_definition_list" in names
     for w in ("env_create", "api_definition_create", "env_delete", "api_definition_update", "env_update"):
         assert w not in names
+
+
+async def test_tools_metadata_endpoint(client, make_user, bus) -> None:
+    """§12.3 试验台工具元数据：成员可见（name/effect 供前端着色），非成员 403。"""
+    pid, h, _ = await _mk(client, make_user, "tools")
+    r = await client.get("/api/v1/agent/tools", params={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    by_name = {t["name"]: t for t in items}
+    assert "api_definition_list" in by_name, sorted(by_name)
+    assert by_name["api_definition_list"]["effect"] == "read"
+    assert by_name["api_definition_create"]["effect"] == "write"
+    # 每条都有着色/展开所需字段
+    for t in items:
+        assert set(["name", "description", "effect", "perm"]) <= set(t)
+    # 非成员不可见
+    _, h2 = await make_user("api_tools_outsider")
+    r2 = await client.get("/api/v1/agent/tools", params={"project_id": pid}, headers=h2)
+    assert r2.status_code == 403 and r2.json()["code"] == "forbidden"

@@ -78,6 +78,7 @@ async def _execute(session_id: str, run_id: str) -> None:
                 run.status = "ERROR"
                 run.error = "未配置可用的对话模型"
                 await store.append_event(s, session_id, run_id, "ERROR", {"message": "未配置可用的对话模型"})
+                await store.append_event(s, session_id, run_id, "RUN_END", {"status": "ERROR"})
                 await s.commit()
                 return
             gw = _gateway_factory(cfg) if _gateway_factory else build_gateway(cfg)

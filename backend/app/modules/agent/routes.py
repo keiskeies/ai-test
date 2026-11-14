@@ -61,6 +61,19 @@ async def _visible(ctx: ServiceCtx, project_id: str) -> bool:
     return perms is not None
 
 
+@router.get("/agent/tools")
+async def list_agent_tools(project_id: str = Query(...), ctx: ServiceCtx = Depends(get_agent_ctx)) -> dict:
+    """工具元数据（§12.3 试验台）：与 Agent 可见性同一过滤器，READONLY 成员不见写工具。"""
+    from app.core.registry import REGISTRY
+
+    perms = await resolve_project_perms(ctx.db, ctx.user_id, ctx.is_system_admin, project_id)
+    if perms is None:
+        raise ApiError("forbidden", "无此项目权限", 403)
+    items = [{"name": t.name, "description": t.description, "effect": t.effect, "perm": t.perm}
+             for t in REGISTRY.list_tools(perms)]
+    return {"items": items}
+
+
 @router.post("/agent/sessions", status_code=201)
 async def create_session(body: SessionIn, ctx: ServiceCtx = Depends(get_agent_ctx)) -> dict:
     from sqlalchemy import select
@@ -108,6 +121,7 @@ async def interrupt(session_id: str, body: InterruptIn, ctx: ServiceCtx = Depend
         run.status = "CANCELLED"
         await ctx.db.commit()
         await store.append_event(ctx.db, sess.id, run.id, "ERROR", {"reason": "interrupted"})
+        await store.append_event(ctx.db, sess.id, run.id, "RUN_END", {"status": "CANCELLED"})
         tasks.cancel_task(session_id)
     return {"ok": True, "run_id": run.id, "status": run.status}
 

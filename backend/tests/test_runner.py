@@ -62,7 +62,8 @@ async def _run(client, make_user, engine, bus, tmp_path, name, tag, mode="FULL")
 async def test_basic_two_tools_sequence(client, session, engine, bus, make_user, tmp_path) -> None:
     s2, sess, pid, rows = await _run(client, make_user, engine, bus, tmp_path, "basic_two_tools", "basic")
     types = [m.type for m in rows]
-    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE"]
+    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE", "RUN_END"]
+    assert rows[9].payload == {"status": "DONE"}
     # 聚合：连续 delta 合并成一段
     assert rows[1].payload["text"] == "先看看项目里有哪些环境，再创建查询订单接口。"
     assert rows[7].payload["text"] == "已完成：查询到 1 个环境，并创建了接口「查询订单」。"
@@ -87,7 +88,7 @@ async def test_bad_args_then_fix(client, session, engine, bus, make_user, tmp_pa
     """【RF3】args 校验失败 → TOOL_RESULT ok=False 含字段名 → 模型自纠 → DONE。"""
     s2, sess, pid, rows = await _run(client, make_user, engine, bus, tmp_path, "bad_args_then_fix", "bad")
     types = [m.type for m in rows]
-    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE"]
+    assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE", "RUN_END"]
     bad = rows[3].payload
     assert bad["ok"] is False and bad["tool_call_id"] == "bad_1"
     for field in ("name", "method", "path"):
@@ -106,6 +107,7 @@ async def test_ask_mode_suspends_on_write(client, session, engine, bus, make_use
     assert types[:4] == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT"]  # env_list 只读直接过
     assert "APPROVAL_REQ" in types
     assert types.index("APPROVAL_REQ") == types.index("TOOL_CALL", 4) + 1
+    assert types[-1] == "RUN_END" and rows[-1].payload == {"status": "WAIT_APPROVAL"}
     run = (await s2.execute(select(AgentRun).where(AgentRun.session_id == sess.id))).scalars().one()
     assert run.status == "WAIT_APPROVAL"
     ap = rows[types.index("APPROVAL_REQ")]
