@@ -21,6 +21,11 @@ from app.modules.execution.timefmt import APP_USER, iso_dt
 LEASE_KEY_PREFIX = "run.lease."
 # T9 词表：queued/running 由 enqueue 写入，cancelled 由 runner 写入（1A 只有终态三态）
 RUN_STATUS_PATTERN = "^(queued|running|passed|failed|error|cancelled)$"
+# 1C T11（R112）：subject_type 词表。库里 run_record.subject_type 是自由 String，
+# 1B 只写过前三类，1C 起 ui_case 真会出现——列表不给这个条件，UI 运行就会
+# 「出现在列表里却筛不出来」。词表与前端 shared/runVocab 的 SUBJECT_TYPES 同源
+# （runVocab.test.ts 从本文件抠这条 pattern 对表）。
+SUBJECT_TYPE_PATTERN = "^(api_definition|api_case|scenario|ui_case)$"
 
 
 class RunListIn(BaseModel):
@@ -31,6 +36,9 @@ class RunListIn(BaseModel):
     trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
     # T9：执行链走 worker 后库里真会写 queued/running/cancelled——不放宽就筛不出「运行中」
     status: str | None = Field(default=None, pattern=RUN_STATUS_PATTERN)
+    # 1C T11：对象类型筛选（R112）；非法值 422，不静默忽略——静默忽略等于用户
+    # 以为筛过了，列表却还是全量，那是「筛了个寂寞」的假绿。
+    subject_type: str | None = Field(default=None, pattern=SUBJECT_TYPE_PATTERN)
     cursor: str | None = None
     size: int = Field(default=20, ge=1, le=200)
 
@@ -103,7 +111,7 @@ def _base_out(r: RunRecord, name: str | None) -> dict:
 
 @service(
     perm="api:run:read", effect="read", name="run_record_list",
-    description="分页查询运行记录（列表不带响应体；过滤 subject_id/trigger/status）",
+    description="分页查询运行记录（列表不带响应体；过滤 subject_id/subject_type/trigger/status）",
     http={"method": "GET", "path": "/runs", "tags": ["execution"]},
     resident=False,
 )
@@ -118,6 +126,8 @@ async def run_record_list(payload: RunListIn, ctx) -> BaseModel:
     )
     if payload.subject_id:
         stmt = stmt.where(RunRecord.subject_id == payload.subject_id)
+    if payload.subject_type:
+        stmt = stmt.where(RunRecord.subject_type == payload.subject_type)
     if payload.trigger:
         stmt = stmt.where(RunRecord.trigger == payload.trigger)
     if payload.status:

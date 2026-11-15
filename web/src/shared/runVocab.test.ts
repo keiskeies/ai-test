@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { STATUSES, STEP_STATUSES, TRIGGERS } from "./runVocab";
+import { STATUSES, STEP_STATUSES, SUBJECT_TYPES, TRIGGERS } from "./runVocab";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BACKEND_SVC = join(HERE, "../../../backend/app/modules/execution/services.py");
@@ -30,6 +30,9 @@ function patternValues(re: RegExp): string[] {
 
 const triggerPattern = patternValues(/trigger: str \| None = Field\(default=None, pattern="\^\(([^)]*)\)\$"/);
 const statusPattern = patternValues(/RUN_STATUS_PATTERN = "\^\(([^)]*)\)\$"/);
+// 1C T11（R112）：对象类型词表。runs.tsx 的对象标签查这张表——后端会写而表里没有的
+// 值必须渲染原文（不是回落成「接口」），但词表内四个值都要有中文名。
+const subjectTypePattern = patternValues(/SUBJECT_TYPE_PATTERN = "\^\(([^)]*)\)\$"/);
 
 /** 递归列出目录下的 .py（跳过 __pycache__）。 */
 function moduleFiles(dir: string): string[] {
@@ -54,6 +57,29 @@ describe("运行记录展示词表与后端 pattern 同源", () => {
 
   it("状态：六态一一对应（T9 起库里真会写 queued/running/cancelled）", () => {
     expect(Object.keys(STATUSES).sort()).toEqual([...statusPattern].sort());
+  });
+
+  it("对象类型：后端 pattern 的四个值都有中文文案（R112）", () => {
+    expect(Object.keys(SUBJECT_TYPES).sort()).toEqual([...subjectTypePattern].sort());
+    for (const [k, v] of Object.entries(SUBJECT_TYPES)) {
+      expect(v.label, k).toBeTruthy();
+      expect(v.color, k).toBeTruthy();
+    }
+  });
+
+  it("对象类型：库里会写但词表外的值（inline）渲染原文，词表不偷偷收编", () => {
+    // api_debug 裸请求跑出的 run 写 subject_type="inline"（api_test/services.py），
+    // 它**故意不在**筛选词表与 SUBJECT_TYPES 里：R112 对它的设计就是渲染原文，
+    // 绝不回落成「接口」（老 ternary 的错正是把所有非 api_case 都画成接口）。
+    // 这条钉两件事：① inline 确实被后端写入（扫描失效就红）；② 词表没把它收编。
+    const written = new Set<string>();
+    for (const rel of moduleFiles(join(HERE, "../../../backend/app/modules"))) {
+      // api_debug 用元组赋值写 subject_type（`subject_type, subject_id, subject_name = "inline", ...`），
+      // [^=\n]* 把逗号尾巴一起吃掉；比较用的 `== "..."` 因为等号后没有引号而不会误伤。
+      for (const m of readFileSync(rel, "utf8").matchAll(/subject_type[^=\n]*=\s*"([a-z_]+)"/g)) written.add(m[1]);
+    }
+    expect(written, "没扫到 inline 写入点，api_debug 语义变了（测试需跟进）").toContain("inline");
+    expect(SUBJECT_TYPES["inline"], "inline 被收编进词表——筛选词表也会跟着漂").toBeUndefined();
   });
 
   it("库里实际会写入的 trigger 值，前端都有文案", () => {

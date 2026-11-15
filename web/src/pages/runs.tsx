@@ -11,7 +11,7 @@ import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
 import { get } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
-import { STATUSES, TRIGGERS } from "../shared/runVocab";
+import { STATUSES, SUBJECT_TYPES, TRIGGERS } from "../shared/runVocab";
 import type { Page, RunRow } from "../api/api";
 import { useAuth } from "../auth/store";
 
@@ -57,6 +57,8 @@ function RunsWorkbench() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [trigger, setTrigger] = useState<string | undefined>(undefined);
   const [status, setStatus] = useState<string | undefined>(undefined);
+  // R112：UI 运行会出现在列表里——没有这个筛选，它就只能混在全量里看
+  const [subjectType, setSubjectType] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -65,6 +67,7 @@ function RunsWorkbench() {
     const q = new URLSearchParams({ project_id: pid, size: String(PAGE) });
     if (trigger) q.set("trigger", trigger);
     if (status) q.set("status", status);
+    if (subjectType) q.set("subject_type", subjectType);
     if (c) q.set("cursor", c);
     return "/runs?" + q.toString();
   }
@@ -84,7 +87,7 @@ function RunsWorkbench() {
     } finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(true); }, [pid, trigger, status]);
+  useEffect(() => { void load(true); }, [pid, trigger, status, subjectType]);
 
   async function openDetail(id: string): Promise<void> {
     setDetail(null);
@@ -102,7 +105,12 @@ function RunsWorkbench() {
       <Space size={4}>
         <Typography.Text data-testid="run-subject">{v ?? "（对象已删除）"}</Typography.Text>
         <Tooltip title={"对象类型：" + r.subject_type}>
-          <Tag style={{ marginInlineEnd: 0 }}>{r.subject_type === "api_case" ? "用例" : "接口"}</Tag>
+          {/* R112：词表查不到就渲染原文——老写法 `=== "api_case" ? "用例" : "接口"`
+              会把 ui_case 贴成「接口」，那是主动说错。宁可生码，不可撒谎。 */}
+          <Tag data-testid="run-subject-type" style={{ marginInlineEnd: 0 }}
+            color={(SUBJECT_TYPES[r.subject_type] ?? { color: "default" }).color}>
+            {(SUBJECT_TYPES[r.subject_type] ?? { label: r.subject_type }).label}
+          </Tag>
         </Tooltip>
       </Space>) },
     { title: "触发", dataIndex: "trigger", width: 92, render: (v: string) => <TriggerTag value={v} /> },
@@ -123,6 +131,9 @@ function RunsWorkbench() {
   return (
     <div data-testid="runs-body">
       <Space style={{ marginBottom: 12 }} wrap data-testid="runs-filters">
+        <Select allowClear placeholder="对象类型" style={{ width: 140 }} value={subjectType}
+          onChange={(v) => setSubjectType(v)} data-testid="runs-filter-subject-type"
+          options={Object.entries(SUBJECT_TYPES).map(([k, v]) => ({ value: k, label: v.label }))} />
         <Select allowClear placeholder="触发方式" style={{ width: 140 }} value={trigger}
           onChange={(v) => setTrigger(v)} data-testid="runs-filter-trigger"
           options={Object.entries(TRIGGERS).map(([k, v]) => ({ value: k, label: v.icon + " " + v.label }))} />

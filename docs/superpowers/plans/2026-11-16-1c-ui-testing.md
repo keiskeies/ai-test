@@ -62,7 +62,13 @@
      无头 → `401 {"code":"unauthorized"}`，坏 token → `401 登录状态无效或已过期`（进程内 ASGITransport 跑出来的，脚本 `D:/tmp/artifact_auth_probe.py`）。
      而 1B 报告页把制品渲染成 `<a target="_blank" href=/api/v1/artifacts/...>`（`reportDetail.tsx:361-366`），
      vite 代理也不注头（`vite.config.ts:31,35`），全站没有 cookie 会话（`iam/deps.py:17-34` 只读 bearer）。
-     **推断（尚未端到端验证，因为要起整套服务）**：那个链接点开会拿到 401。它没被发现是因为
+     **实测（T11 Step 0 端到端已验证，不再是推断）**：起整套服务（真实 uvicorn :8321 +
+     `vite preview` :5173，e2e 同库同配置），拿一条**真执行产生的制品**（真场景跑出 >64KB 响应体
+     → runner `offload_detail` 落的 RESPONSE 制品），对报告页渲染的那个 href 逐字 `curl -i`：
+     经 vite preview 代理**不带 header → `401 {"code":"unauthorized"}`**，带 `Bearer` → `200`
+     （content-length 104840 与制品字节一致），坏 token → `401 登录状态无效或已过期`；
+     直打后端 :8321 三档结果相同（脚本 `D:/tmp/t11probe/step0.py`）。
+     所以 `<a target="_blank">` 点开来确实是 401，R107 的前提成立。它没被发现是因为
      **e2e 里没有任何一条碰制品**（`grep -rn "artifact" web/e2e/*.mjs` → 0 命中）。
      截图若不能内联，1C 的核心卖点（失败截图）就是哑的，所以这条修复进 T21 且必须**先端到端实测再修**。
 

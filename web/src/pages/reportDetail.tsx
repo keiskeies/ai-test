@@ -15,6 +15,7 @@ import { sceneApi } from "../api/scene";
 import CodeEditor from "../components/CodeEditor";
 import { fmtTime } from "../shared/timefmt";
 import { STEP_STATUSES, STATUSES, TRIGGERS } from "../shared/runVocab";
+import { fetchArtifactBlob } from "../shared/artifactSrc";
 import { PassRing } from "./reports";
 import Canvas from "../scene/Canvas";
 import { useSceneStore } from "../scene/store";
@@ -87,6 +88,86 @@ function StepTree(props: { steps: ReportStepSummary[]; active: string | null; on
         );
       })}
     </div>
+  );
+}
+
+/** 制品取字节的三态：没取到 ≠ 取到了（装成绿图正是本任务要防的失败模式）。 */
+type BlobLoad = { kind: "loading" } | { kind: "ok"; url: string } | { kind: "error"; message: string };
+
+/**
+ * SCREENSHOT 制品：带鉴权 fetch → objectURL → <img> 内联（R107 + T8 魔数嗅探）。
+ * 裸 href 点开是 401（Step 0 实测），objectURL 是唯一既带 token 又能内联渲染的路。
+ * 取字节失败就如实报错 + 重试，**不许**留一张碎图标或装绿。
+ */
+function ArtifactImage({ runId, pid, name }: { runId: string; pid: string; name: string }) {
+  const [st, setSt] = useState<BlobLoad>({ kind: "loading" });
+  const urlRef = useRef<string | null>(null);
+  const load = useCallback(() => {
+    let dead = false;
+    setSt({ kind: "loading" });
+    fetchArtifactBlob(runId, name, { projectId: pid })
+      .then((url) => {
+        if (dead) { URL.revokeObjectURL(url); return; }
+        urlRef.current = url;
+        setSt({ kind: "ok", url });
+      })
+      .catch((e: unknown) => {
+        if (!dead) setSt({ kind: "error", message: (e as Error)?.message ?? "截图取不到" });
+      });
+    return () => { dead = true; };
+  }, [runId, pid, name]);
+  useEffect(() => load(), [load]);
+  // 卸载收尾：objectURL 的生命周期跟着这张图，不 leak 到整个报告页
+  useEffect(() => () => {
+    if (urlRef.current) URL.revokeObjectURL(urlRef.current);
+    urlRef.current = null;
+  }, []);
+  if (st.kind === "loading") {
+    return <Typography.Text type="secondary" data-testid="report-artifact-img-loading"
+      style={{ fontSize: 12 }}>截图加载中…</Typography.Text>;
+  }
+  if (st.kind === "error") {
+    return <Alert type="warning" showIcon data-testid="report-artifact-img-error"
+      message="截图取不到" description={st.message}
+      action={<Button size="small" onClick={() => load()}>重试</Button>} />;
+  }
+  return (
+    <a onClick={() => window.open(st.url, "_blank")}
+      title="点击看原图" data-testid="report-artifact-img-open">
+      {/* naturalWidth>0 由 e2e 钉：src 拼错的碎图标不许演绿（纪律 1） */}
+      <img data-testid="report-artifact-img" src={st.url} alt={"失败截图 " + name}
+        style={{ maxWidth: "100%", borderRadius: 6, display: "block" }} />
+    </a>
+  );
+}
+
+/**
+ * 非截图制品：仍是链接，但点击走同一个带鉴权 fetch（裸 href 点开就是 401）。
+ * objectURL 给新标签页留出加载时间后再回收——立刻 revoke 会把刚打开的标签页
+ * 变成 about:blank，那等于没修。
+ */
+function ArtifactLink({ runId, pid, name, label }:
+  { runId: string; pid: string; name: string; label: string }) {
+  const [busy, setBusy] = useState(false);
+  const open = async () => {
+    setBusy(true);
+    try {
+      const url = await fetchArtifactBlob(runId, name, { projectId: pid });
+      window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e: unknown) {
+      // 与 client.ts 同口径：取不到要 toast 说清楚；401 已在 fetchArtifactBlob 里登出
+      const m = (e as Error)?.message;
+      if (m) message.error(m);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <a data-testid="report-artifact-link" onClick={() => void open()}
+      style={busy ? { opacity: 0.5, pointerEvents: "none" } : undefined}>
+      {label}
+    </a>
   );
 }
 
@@ -356,14 +437,19 @@ function Detail() {
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>制品（超阈值外置的原始字节）</Typography.Text>
                     {stepArtifacts.map((a) => {
                       const name = String(a.ref).split("/").pop() ?? a.ref;
+                      const label = a.kind + " · " + name + "（" + (a.bytes ?? "?") + "B）";
                       return (
-                        <div key={a.ref} style={{ fontSize: 12 }}>
-                          <a data-testid="report-artifact-link"
-                            href={"/api/v1/artifacts/" + id + "/" + encodeURIComponent(name)
-                              + "?project_id=" + encodeURIComponent(pid)}
-                            target="_blank" rel="noreferrer">
-                            {a.kind} · {name}（{a.bytes ?? "?"}B）
-                          </a>
+                        <div key={a.ref} style={{ fontSize: 12, marginTop: 4 }}>
+                          {a.kind === "SCREENSHOT" ? (
+                            // R107：截图内联 = 带 token fetch → Blob → objectURL；
+                            // 裸 href 点开是 401（T11 Step 0 端到端实测），不能留。
+                            <>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>{label}</Typography.Text>
+                              <ArtifactImage runId={id!} pid={pid} name={name} />
+                            </>
+                          ) : (
+                            <ArtifactLink runId={id!} pid={pid} name={name} label={label} />
+                          )}
                         </div>
                       );
                     })}

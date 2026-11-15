@@ -13,7 +13,7 @@ import { reportApi, type ReportRow } from "../api/report";
 import { sceneApi } from "../api/scene";
 import { get } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
-import { STATUSES, TRIGGERS } from "../shared/runVocab";
+import { STATUSES, SUBJECT_TYPES, TRIGGERS } from "../shared/runVocab";
 import { useNavigate } from "react-router-dom";
 import type { EnvRow, Page } from "../api/api";
 
@@ -47,6 +47,8 @@ function daysAgoIso(days: number): string {
 interface Filters {
   days: number; // 7 / 30 / 0=不限
   subject: string; // 场景下拉（列表数据里出现的场景名；后端按 subject_id 筛）
+  // R112：对象类型（后端 subject_type 筛选；场景下拉只装场景，UI 运行以前筛不出来）
+  subjectType?: string;
   trigger?: string;
   status?: string;
   envId?: string;
@@ -91,6 +93,7 @@ function ReportsWorkbench() {
       const q: Record<string, unknown> = { project_id: pid, size: 20 };
       if (f.days > 0) q.since = daysAgoIso(f.days);
       if (f.subject) q.subject_id = f.subject;
+      if (f.subjectType) q.subject_type = f.subjectType;
       if (f.trigger) q.trigger = f.trigger;
       if (f.status) q.status = f.status;
       if (f.envId) q.env_id = f.envId;
@@ -152,6 +155,9 @@ function ReportsWorkbench() {
         <Select data-testid="reports-filter-scene" style={{ width: 180 }} allowClear showSearch
           optionFilterProp="label" placeholder="场景" value={f.subject || undefined}
           onChange={(v) => patch({ subject: v ?? "" })} options={subjectOpts} />
+        <Select data-testid="reports-filter-subject-type" style={{ width: 132 }} allowClear placeholder="对象类型"
+          value={f.subjectType} onChange={(v) => patch({ subjectType: v })}
+          options={Object.entries(SUBJECT_TYPES).map(([k, v]) => ({ value: k, label: v.label }))} />
         <Select data-testid="reports-filter-trigger" style={{ width: 128 }} allowClear placeholder="触发"
           value={f.trigger} onChange={(v) => patch({ trigger: v })}
           options={Object.entries(TRIGGERS).map(([k, v]) => ({ value: k, label: v.icon + " " + v.label }))} />

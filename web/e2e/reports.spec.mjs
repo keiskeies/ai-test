@@ -3,7 +3,7 @@
 // 数据从真实执行来：场景在编辑器里「执行」（trigger=manual 进报告）与「调试」
 // （trigger=debug 默认不进报告）各跑一遍——报告口径（Review Focus 11）两半边都要钉。
 import { expect, test } from "@playwright/test";
-import { asUser, seedProject } from "./helpers.mjs";
+import { asUser, insertRunDirect, seedProject } from "./helpers.mjs";
 
 const TARGET = "http://127.0.0.1:9999";
 
@@ -233,4 +233,44 @@ test("步骤详情取失败：如实报错 + 可重试 + 选中态不丢；重�
   await expect(page.getByTestId("report-step-error")).toHaveCount(0);
   // 重试成功后出的是真详情（请求/响应区回来了）
   await expect(page.getByTestId("report-step-detail")).toContainText("请求");
+});
+
+// 1C T11（R107 + R112）：报告详情里 SCREENSHOT 制品走带鉴权 fetch 内联渲染。
+// 1B 时代这里是裸 <a target="_blank">——Step 0 实测那个 href 不带 token 是 401，
+// 链接点开根本打不开。截图取不到必须说「取不到」，不许留碎图标装绿（纪律 1），
+// 所以断言钉 naturalWidth>0：真解码成功，不是 src 拼错也绿。
+test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非截图制品仍是链接且走带鉴权 fetch", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t11report");
+  const { run_id: runId, artifact_name: shot } = insertRunDirect({
+    project_id: projectId, subject_type: "ui_case", subject_name: "UI报告截图验证",
+    screenshot: true,
+  });
+
+  // 报告中心能按对象类型筛出这条（后端 where；R112 的前端可感知面）
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await page.getByTestId("reports-filter-subject-type").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
+  await expect(page.getByTestId("reports-row")).toHaveCount(1, { timeout: 10_000 });
+
+  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  // 单步自动选中：u1 就是这条用例自己（R102 的 summary_graph 单节点）
+  await expect(page.getByTestId("report-step-row")).toHaveCount(1);
+  await page.getByTestId("report-step-row").click();
+  const panel = page.getByTestId("report-step-detail");
+  // 截图渲染成 <img>，且浏览器**真解码成功**（真 PNG 字节 + 真 content-type 才会 >0）
+  const img = panel.getByTestId("report-artifact-img");
+  await expect(img).toBeVisible({ timeout: 15_000 });
+  await expect(img).toHaveJSProperty("naturalWidth", 1);
+  await expect(img).toHaveJSProperty("naturalHeight", 1);
+  // 不许同时存在老形状的裸 href 链接（<a href=/api/v1/artifacts/...> 点开必 401）
+  await expect(page.locator("a[href*='/api/v1/artifacts/']")).toHaveCount(0);
+  // 库里读回制品元数据（img 的 src 是 objectURL，不暴露 ref；ref 核对走 API）
+  const rep = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+  expect(rep.body.subject_type).toBe("ui_case");
+  expect(rep.body.artifacts.map((a) => a.kind)).toEqual(["SCREENSHOT"]);
+  expect(shot).toBeTruthy();
 });

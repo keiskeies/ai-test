@@ -2,7 +2,7 @@
 // 三种状态各造一条（通过 / 断言失败 / 请求失败），筛选才有东西可验——只有一条通过记录
 // 的测试等于什么都没测。
 import { test, expect } from "@playwright/test";
-import { asUser, seedProject, wallClock } from "./helpers.mjs";
+import { asUser, insertRunDirect, seedProject, wallClock } from "./helpers.mjs";
 
 // 靶场 /order/{id} 要 Bearer（与 api.spec.mjs 的靶场契约一致）
 const AUTH = [["Authorization", "Bearer tk-demo"]];
@@ -129,4 +129,51 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   expect(d.body.assertions.length).toBe(2);
   expect(d.body.response_snapshot.status).toBe(200);
   expect(d.body.trigger).toBe("debug");
+});
+
+// 1C T11（R112）：UI 运行进列表必须被诚实贴标。
+// ui_case 的**执行**（T7-T10）与本页并行开发，这里按后端同款约定直插 run 行
+// （helpers.insertRunDirect），测的是列表页的读侧语义，不是执行链。
+test("运行记录：ui_case 标签是「UI 用例」不是「接口」；未知类型渲染原文；对象类型筛选可用", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t11ui标签");
+  const uiRun = insertRunDirect({ project_id: projectId, subject_type: "ui_case",
+    subject_name: "UI登录冒烟" });
+  const weirdRun = insertRunDirect({ project_id: projectId, subject_type: "xxx",
+    subject_name: "遗留类型xxx" });
+  const apiRun = insertRunDirect({ project_id: projectId, subject_type: "api_case",
+    subject_name: "下单用例" });
+
+  await page.goto("/#/runs");
+  await expect(page.getByTestId("page-runs")).toBeVisible();
+  await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 15_000 });
+
+  const tagOf = (name) => page.getByTestId("run-row")
+    .filter({ has: page.getByTestId("run-subject").filter({ hasText: name }) })
+    .getByTestId("run-subject-type");
+
+  // ④ ui_case 必须说「UI 用例」；老二值三元会把它贴成「接口」——那是主动说错
+  await expect(tagOf("UI登录冒烟")).toHaveText("UI 用例");
+  await expect(tagOf("UI登录冒烟")).not.toHaveText("接口");
+  // ⑥ 词表外的值渲染原文：宁可生码，不可回落成「接口」
+  await expect(tagOf("遗留类型xxx")).toHaveText("xxx");
+  await expect(tagOf("遗留类型xxx")).not.toHaveText("接口");
+  // 回归钉：api_case 仍是「用例」（词表替换没把老值弄丢）
+  await expect(tagOf("下单用例")).toHaveText("用例");
+
+  // 对象类型筛选：选「UI 用例」只剩那条（后端 where 真生效，不是前端装筛）
+  await page.getByTestId("runs-filter-subject-type").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
+  await expect(page.getByTestId("run-row")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId("run-subject")).toHaveText("UI登录冒烟");
+
+  // 库里事实：筛选走的是后端 where，不是前端过滤
+  const r = await asUser(token, "get", "runs", { params: { project_id: projectId, subject_type: "ui_case" } });
+  expect(r.status).toBe(200);
+  expect(r.body.items.map((x) => x.id)).toEqual([uiRun.run_id]);
+  expect([uiRun.run_id, weirdRun.run_id, apiRun.run_id]).toHaveLength(3);
+  // 非法值 422（词表同后端 pattern）
+  const bad = await asUser(token, "get", "runs", { params: { project_id: projectId, subject_type: "adb_case" } });
+  expect(bad.status).toBe(422);
 });

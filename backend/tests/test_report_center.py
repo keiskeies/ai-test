@@ -474,3 +474,32 @@ async def test_report_list_status_widened_and_running_filter(client, session,
         r = await client.get("/api/v1/reports",
                              params={"project_id": pid, "status": st}, headers=h)
         assert r.status_code == 200 and [x["status"] for x in r.json()["items"]] == [st]
+
+
+# ---------- 1C T11：subject_type 筛选（R112，与 run 列表同一口径） ----------
+
+
+async def test_report_list_filters_by_subject_type(client, session, make_user) -> None:
+    """报告中心能按 ui_case 筛（缺 where 时过滤器被静默忽略 → 返回全量，直接红）。"""
+    u, h = await make_user("rptsubj")
+    pid = await _proj(client, h, "报告对象类型筛选")
+    await _run(session, pid, subject_name="UI 登录用例", subject_type="ui_case",
+               trigger="manual", created_by=u.id)
+    await _run(session, pid, subject_name="回归场景", subject_type="scenario",
+               trigger="manual", created_by=u.id)
+    await _run(session, pid, subject_name="下单用例", subject_type="api_case",
+               trigger="manual", created_by=u.id)
+
+    r = await client.get("/api/v1/reports",
+                         params={"project_id": pid, "subject_type": "ui_case"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert [x["subject_type"] for x in r.json()["items"]] == ["ui_case"]
+
+
+async def test_report_list_subject_type_illegal_422(client, make_user) -> None:
+    _, h = await make_user("rptsubjbad")
+    pid = await _proj(client, h, "报告对象类型非法")
+    r = await client.get("/api/v1/reports",
+                         params={"project_id": pid, "subject_type": "ui"}, headers=h)
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "validation_failed"

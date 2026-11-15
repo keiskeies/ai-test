@@ -117,6 +117,37 @@ async def test_write_service_accepts_manual_trigger_end_to_end(client, session, 
     assert [x["id"] for x in items] == [rec.id]
 
 
+# ---------- 1C T11：subject_type 筛选（R112——UI 运行不能出现在列表里却筛不出） ----------
+
+
+async def test_run_list_filters_by_subject_type(client, session, make_user) -> None:
+    """subject_type=ui_case 只回 UI 运行；四个词表值都能筛（缺这个 where 时
+    过滤器被 pydantic 静默忽略 → 返回全量，这条直接红）。"""
+    u, h = await make_user("rv2subj")
+    pid = (await client.post("/api/v1/projects", json={"name": "rv2subj"}, headers=h)).json()["id"]
+    for st in ("api_definition", "api_case", "scenario", "ui_case"):
+        session.add(RunRecord(project_id=pid, subject_type=st, subject_id="s-" + st,
+                              subject_name="subj-" + st, trigger="manual",
+                              status="passed", created_by=u.id))
+    await session.commit()
+    for st in ("api_definition", "api_case", "scenario", "ui_case"):
+        r = await client.get("/api/v1/runs",
+                             params={"project_id": pid, "subject_type": st}, headers=h)
+        assert r.status_code == 200, f"subject_type={st} 应可过滤：{r.status_code} {r.text}"
+        items = r.json()["items"]
+        assert [x["subject_type"] for x in items] == [st], f"subject_type={st} 筛串了：{items}"
+
+
+async def test_run_list_subject_type_illegal_422(client, make_user) -> None:
+    """词表外的值必须 422（静默忽略 = 用户以为筛过了，其实列表还是全量）。"""
+    _, h = await make_user("rv2subjbad")
+    pid = (await client.post("/api/v1/projects", json={"name": "rv2subjbad"}, headers=h)).json()["id"]
+    r = await client.get("/api/v1/runs",
+                         params={"project_id": pid, "subject_type": "adb_case"}, headers=h)
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "validation_failed"
+
+
 # ---------- 迁移纪律：每个迁移必带可用的 down（§13 纪律 3） ----------
 
 def test_migration_0014_roundtrip_preserves_data() -> None:

@@ -49,3 +49,18 @@ export const STEP_STATUSES: Record<string, { label: string; color: TagProps["col
   error: { label: "请求失败", color: "red" },
   cancelled: { label: "已取消", color: "default" },
 };
+
+/**
+ * 运行对象类型（R112）。1A 时代 runs.tsx 写的是二值三元
+ * `subject_type === "api_case" ? "用例" : "接口"`——一条 ui_case 运行会被贴成「接口」，
+ * 那是**主动说错**，不是没说。查不到这个词表时**渲染原文**（比如 api_debug 裸请求
+ * 写的 inline），绝不回落成「接口」：宁可生码，不可撒谎。
+ * 四个词表值与后端 SUBJECT_TYPE_PATTERN（execution/services.py）同源，
+ * runVocab.test.ts 从后端源码抠 pattern 对表。
+ */
+export const SUBJECT_TYPES: Record<string, { label: string; color: TagProps["color"] }> = {
+  api_definition: { label: "接口", color: "blue" },
+  api_case: { label: "用例", color: "cyan" },
+  scenario: { label: "场景", color: "purple" },
+  ui_case: { label: "UI 用例", color: "green" },
+};

@@ -19,7 +19,7 @@ from sqlalchemy import String, cast, func, select
 from app.core.errors import ApiError, Page, paginate_desc
 from app.core.service import ensure_project_access, service
 from app.modules.execution.models import RunArtifact, RunRecord, RunStepResult
-from app.modules.execution.services import RUN_STATUS_PATTERN, settle_dead_run
+from app.modules.execution.services import RUN_STATUS_PATTERN, SUBJECT_TYPE_PATTERN, settle_dead_run
 from app.modules.execution.timefmt import APP_USER, iso_dt
 
 
@@ -31,6 +31,9 @@ class ReportListIn(BaseModel):
     trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
     # T9：词表与 RunListIn 同一张（queued/running/cancelled 库里真会写，报告中心也要筛得出）
     status: str | None = Field(default=None, pattern=RUN_STATUS_PATTERN)
+    # 1C T11（R112）：对象类型筛选，词表与 RunListIn 同一张；缺这个条件 UI 运行
+    # 会出现在报告列表里却筛不出来。非法值 422，不静默忽略。
+    subject_type: str | None = Field(default=None, pattern=SUBJECT_TYPE_PATTERN)
     env_id: str | None = None
     created_by: str | None = None
     since: str | None = None   # started_at >= since（ISO，闭区间，§11.4.15 时间筛选）
@@ -162,7 +165,7 @@ def _decode_cursor_dt(value: str) -> datetime:
 
 @service(
     perm="api:run:read", effect="read", name="report_list",
-    description="报告中心列表：时间/场景/触发/执行人/环境/结果筛选，默认不含调试运行",
+    description="报告中心列表：时间/场景/对象类型/触发/执行人/环境/结果筛选，默认不含调试运行",
     http={"method": "GET", "path": "/reports", "tags": ["execution"]},
     resident=False,
 )
@@ -180,6 +183,8 @@ async def report_list(payload: ReportListIn, ctx) -> BaseModel:
         stmt = stmt.where(RunRecord.trigger != "debug")
     if payload.subject_id:
         stmt = stmt.where(RunRecord.subject_id == payload.subject_id)
+    if payload.subject_type:
+        stmt = stmt.where(RunRecord.subject_type == payload.subject_type)
     if payload.trigger:
         stmt = stmt.where(RunRecord.trigger == payload.trigger)
     if payload.status:

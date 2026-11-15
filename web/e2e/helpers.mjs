@@ -117,3 +117,83 @@ export async function seedMember(page, label, role, account) {
   return { token, projectId, project, userId, account: acct };
 }
 
+
+/**
+ * 直插一条 run_record（+ 可选步骤行与 SCREENSHOT 制品文件）。
+ *
+ * 为什么存在：1C 的 UI **执行**（T7-T10）由另一条线并行开发，T11 的列表/报告测试
+ * 不能依赖一条还不存在的执行链——与后端 tests 里「fixture 数据一律经 models 直插」
+ * 同一约定（test_report_center.py 头注）。制品文件按后端默认 artifacts_dir 落盘，
+ * 下载端点按魔数嗅 content-type，所以这里写的是真 PNG 字节，不是文本占位。
+ *
+ * 走 python+pymysql 子进程：web 包不带 MySQL 驱动（前端零新依赖），而 playwright
+ * 本就依赖这个 venv（playwright.config.ts 的 PY）。
+ */
+export function insertRunDirect(row) {
+  const here = import.meta.dirname;
+  const backendDir = path.resolve(here, "..", "..", "backend");
+  const py = process.env.TP_PYTHON ?? path.join(backendDir, ".venv", "Scripts", "python.exe");
+  const db = process.env.TP_E2E_DB_URL
+    ?? "mysql+asyncmy://root:pojienimasiquanjia@192.168.1.5:3306/testpilot_e2e?charset=utf8mb4";
+  const spec = JSON.stringify({ ...row, db });
+  const out = execFileSync(py, ["-c", INSERT_RUN_PY, spec], {
+    cwd: backendDir, encoding: "utf8",
+  });
+  return JSON.parse(out.trim().split("\n").pop());
+}
+
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+
+const INSERT_RUN_PY = `
+import base64, json, os, sys, uuid
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+import pymysql
+
+spec = json.loads(sys.argv[1])
+u = urlsplit(spec["db"].replace("+asyncmy", "+asyncmy"))  # keep netloc parse
+run_id = str(uuid.uuid4())
+now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+stats = {"total": 1, "pass": 1, "fail": 0, "skip": 0, "error": 0}
+graph = {"version": 1, "nodes": [{"key": "u1", "kind": spec["subject_type"],
+                                  "name": spec["subject_name"]}],
+         "results": {"u1": "pass"}}
+conn = pymysql.connect(host=u.hostname, port=u.port or 3306, user=u.username,
+                       password=u.password, database=u.path.lstrip("/"), autocommit=True)
+with conn.cursor() as cur:
+    cur.execute(
+        "INSERT INTO run_record (id, project_id, subject_type, subject_id, subject_name,"
+        " \`trigger\`, status, created_by, started_at, finished_at, created_at, updated_at,"
+        " stats, summary_graph, cancel_requested)"
+        " VALUES (%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s,%s,%s,0)",
+        (run_id, spec["project_id"], spec["subject_type"], "subj-" + run_id[:8],
+         spec["subject_name"], spec.get("trigger", "manual"), spec.get("status", "passed"),
+         now, now, now, now, json.dumps(stats), json.dumps(graph)))
+    name = None
+    if spec.get("screenshot"):
+        # 1x1 真 PNG（魔数完整）：报告页 <img> 必须能真解码（naturalWidth>0），
+        # 文本占位会把「src 拼错也绿」的失败模式放进来——计划纪律 1 明确禁止。
+        png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        name = "shot-" + uuid.uuid4().hex[:8] + ".png"
+        ref = run_id + "/" + name
+        from app.core.config import get_settings  # cwd=backend：与服务进程同一口径
+        root = os.path.join(os.getcwd(), get_settings().artifacts_dir)
+        d = os.path.join(root, run_id)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(png)
+        cur.execute(
+            "INSERT INTO run_step_result (id, run_id, step_key, row_no, kind, status,"
+            " parent_step_key, subject_name, attempts, elapsed_ms, created_at, updated_at)"
+            " VALUES (%s,%s,'u1',0,'ui_case','pass',NULL,%s,1,12,%s,%s)",
+            (str(uuid.uuid4()), run_id, spec["subject_name"], now, now))
+        cur.execute(
+            "INSERT INTO run_artifact (id, run_id, step_key, kind, ref, bytes, created_at)"
+            " VALUES (%s,%s,'u1','SCREENSHOT',%s,%s,%s)",
+            (str(uuid.uuid4()), run_id, ref, len(png), now))
+conn.close()
+print(json.dumps({"run_id": run_id, "artifact_name": name}))
+`;
