@@ -688,6 +688,21 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 **Interfaces:**
 - 列表模式（§11.4.10）：树形行 = 启用勾选 + 序号（1 / 2.1）+ 类型图标 + 名称 + 摘要（如 `API·创建订单 (POST /order)`）+ 行操作 [+] 与 [···]；展开折叠、拖拽排序与嵌套、搜索步骤定位、剪贴板（复制→粘贴(N)）；与画布**同一 graph 同一时刻**（无损切换）。
 - 场景级右面板：基本信息 | 场景变量表（增删改）| 失败策略（遇错停止 / 忽略继续 = `fail_fast`）| 执行超时（`max_runtime_ms`，默认 30min）| 公共断言（场景级，执行期对最后一步求值）| 定时绑定（1B **disabled +「1E 开放」**）| 引用提示。
+  （**落地修正 R85：公共断言是 T20 交付里唯一的静默缺口**。d6bfafe 的场景级面板只落了
+  基本信息/变量/失败策略/执行超时/定时绑定/引用提示，公共断言**四处全无**——`scenario`
+  表无列、`ScenarioCreateIn/UpdateIn/Out` 无字段、引擎不求值、UI 无入口，且 ledger 当时
+  没记这一刀（对比：批量删除、模型配置中心界面都是**写明**砍掉的）。
+  「计划里有、代码里没有、台账里也没记」正是 §13 纪律 1 禁的那类：演示时点不到、
+  评审时说不清。补交付为 **T20b**，不砍（求值器 `app/shared/assertions.py:evaluate`
+  与断言编辑抽屉都是现成的，成本一天内；砍掉则「场景级质量门」这条能力在 1B 直接消失）：
+  · 后端：`scenario.common_assertions` JSON 列（迁移 0017，**必带 down**）+ 三个 schema 字段
+    + `run_graph(common_assertions=...)`：拓扑跑完后对 `ctx.last_response` 求值，
+    任一失败 → run 判 **failed**（不是 error：断言没过不是跑不动，与 §8.6 口径一致），
+    失败明细写进 `stats.message`；`last_response is None`（空图/末步没发请求）→ **不判**，
+    不拿「没响应」冒充「断言失败」；debug 与 manual 同路（都读入队快照，裁定①同源）。
+  · 前端：场景级面板加「公共断言」区，复用步骤断言抽屉的行编辑；空列表 = 不启用。
+  · 测试：后端专项（过/败/无响应三态 + 保存重载 + debug 生效）、e2e 一条（面板加了断言
+    → 执行 → 报告里判负可见）。**守卫按 R79 做变异验证**：撤「判 failed」那一步必须变红。）
 - 底部调试抽屉：默认高 300，可拖 120~60vh；**跑当前未保存草稿**（`scenario_debug`）；步骤执行树 + 响应日志；运行中节点呼吸高亮（processing 1.2s，`prefers-reduced-motion` 下改静态描边）。
 
 - [ ] **Step 1: 写 e2e**：画布加 3 步 → 切列表模式数量/顺序/嵌套一致 → 列表拖拽换序 → 切回画布一致；场景变量加 `uid=1` → 保存重载仍在；点调试 → 抽屉出现步骤树且终态徽标=通过；失败策略切「忽略继续」→ 保存后 GET 回来 `fail_fast=false`。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + build 绿** → **Step 5: Commit** `feat(web): list mode, scenario panel, unsaved-draft debug drawer`
@@ -755,7 +770,8 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 
 **Files:**
 - Create: `docs/superpowers/plans/README-1b-demo.md`（1B 演示手册：起后端 + **起 worker（--pool=solo）** + 起靶场 → 编排一个场景 → 调试 → 执行看呼吸高亮 → 报告 → 失败重跑 → 取消；含「inline 与 celery 的差别」诚实说明）
-- Modify: `.github/workflows/ci.yml`（新前端依赖装得上即可，**CI 不起 worker**：pytest 走 inline；把 `scripts/verify_worker.py` 留作本地/夜间任务并在 yml 注释说明原因）、`README.md`（1B 状态与启动命令）
+- Modify: `.github/workflows/ci.yml`（新前端依赖装得上即可，**CI 不起 worker**：pytest 走 inline；把 `scripts/verify_worker.py` 留作本地/夜间任务并在 yml 注释说明原因）
+- Create: `README.md`（**仓库根目录，本仓从来没有过 README**——1A 只交付了 `docs/superpowers/plans/README-1a-demo.md`，本条原文写「Modify: README.md」是拿想象当现状。落地为新建：一句话定位 + 批次状态表（1A/1B 已交付、1C–1F 未开放）+ 最短启动命令，细节一律链两份演示手册，不重复内容避免两处漂移）
 
 - [ ] **Step 1: 手册写完自己照做一遍**（§13 纪律 1：业主亲手能跑；跑不通的地方就是文档或产品的洞，就地修）→ **Step 2: 六门禁全绿并把数字写进手册**（pytest / ruff / lint-imports / pnpm build / playwright / `scripts/migrate_dev.py` 把开发库对齐 head）
 
