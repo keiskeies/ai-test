@@ -152,12 +152,22 @@ async def test_inline_enqueue_runs_same_engine_end_to_end(session, client, make_
     types = [e.type for e in evs]
     assert types[-1] == "run_end", "run_end 是 SSE 停流信号，必须由编排层补发"
     assert types.count("step/pass") == 2
-    # T10 列表页的「最近结果」冗余列：终态必须回写
-    await session.rollback()
+    # T10 列表页的「最近结果」冗余列：终态必须回写。
+    # **必须轮询且每轮 rollback**：回写排在 run_end 发布之后（_run_claimed 的刻意顺序），
+    # 而库是 REPEATABLE-READ（实测 @@transaction_isolation）——事务快照在首次 SELECT 定死，
+    # 此后 refresh 只会被同一份快照答同一个旧值。这里的「rollback 一次 + get」看着像开了
+    # 新事务，其实 _wait_terminal 早已在本事务里 SELECT 过，快照早冻结，rollback 后只读到
+    # 回写**之前**的状态：单跑能过纯属时序运气，满载必红。同法见 test_scenario_run ①。
     from app.modules.scenario.models import Scenario
 
-    sc = await session.get(Scenario, sid)
-    await session.refresh(sc)
+    t0 = time.perf_counter()
+    while True:
+        await session.rollback()
+        sc = await session.get(Scenario, sid)
+        await session.refresh(sc)
+        if sc.last_run_status is not None or time.perf_counter() - t0 > 10:
+            break
+        await asyncio.sleep(0.05)
     assert sc.last_run_status == "passed" and sc.last_run_at is not None
 
 

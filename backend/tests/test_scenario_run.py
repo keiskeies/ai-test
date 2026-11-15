@@ -150,11 +150,15 @@ async def test_scenario_run_end_to_end(session, client, make_user, fake_bus) -> 
     assert {s.step_key for s in steps} == {"s1", "s2"} and all(s.status == "pass" for s in steps)
     from app.modules.scenario.models import Scenario
 
-    # 「最近结果」的回写发生在 run_end 事件发布之后（_run_claimed 的刻意的顺序：
-    # 先让 SSE 消费方拿到终态，冗余列是派生数据）。单次 refresh 在满载套件下会
-    # 抢在回写 commit 前面读到 None——等它，而不是赌时序。
+    # 「最近结果」的回写排在 run_end 发布之后（_run_claimed 的刻意顺序：先让 SSE 消费方
+    # 拿到终态，冗余列是派生数据），所以这里必须等。
+    # **每轮先 rollback**：库是 REPEATABLE-READ（实测 @@transaction_isolation），
+    # 事务的快照在首次 SELECT 就定死，此后 refresh 只会被同一份快照答同一个旧值——
+    # 光加超时轮询等于「闭着眼睛多等 10 秒」，满载下必红（本条上一版就这么红给我看的）。
+    # rollback 结束当前事务，下一轮才看得到别的连接在那之后 commit 的回写。同法见 _wait_terminal。
     t0 = time.perf_counter()
     while True:
+        await session.rollback()
         sc = await session.get(Scenario, sid)
         await session.refresh(sc)
         if sc.last_run_status is not None or time.perf_counter() - t0 > 10:
