@@ -594,8 +594,11 @@ async def h_if(node: Mapping, ctx: ExecutionContext, *, run_children,
             msg += "，执行 " + str(len(branch_children)) + " 步"
         else:
             msg += "（该分支没有子步骤）"
-        if taken in notes:
-            msg += "；前面的分支条件求值失败"
+        if notes:
+            # 痕迹要留在**步骤**的 message 上，不能只留在 skip 行里：报告列表默认折叠子节点，
+            # 用户先看到的是这一行。notes 的键是出错那个分支的下标，不是命中分支的下标，
+            # 所以判「有没有」而不是「命中分支是不是它」——后者几乎永远不成立。
+            msg += "；" + next(iter(notes.values()))
         bad = _named_failure([o for o in children if o.status not in ("skip",)])
         if bad and status != "pass":
             msg += "；" + bad
@@ -752,7 +755,9 @@ async def h_foreach(node: Mapping, ctx: ExecutionContext, *, run_children,
         if sub.stopped and sub.control == "continue":
             continue
         if sub.stopped:
-            return StepOutcome(_worst(outcomes + sub.outcomes), "foreach 提前中断",
+            # cancel / fail_fast：循环管不了，原样交出去（内层循环的 break/continue
+            # 在上面已经消化掉，不会走到这里）
+            return StepOutcome(_worst(outcomes), "foreach 提前中断",
                                _detail(ctx, key=key), children=outcomes,
                                control=sub.control, iterations=iterations)
     msg = "遍历 " + str(iterations) + " 行" + ("" if rows else "（列表为空，未执行任何子步骤）")

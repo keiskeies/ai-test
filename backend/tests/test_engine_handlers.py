@@ -729,6 +729,53 @@ async def test_api_case_outsider_is_error_not_exception(client, session, make_us
     assert out.message, "错误原因必须留在 message 里，报告页才有话可说"
 
 
+# —— 回归：实现时补的口径（测试正文没覆盖、但代码已这么承诺的行为）———
+
+
+async def test_broken_if_condition_leaves_trace_on_the_step_message() -> None:
+    """条件写坏的痕迹必须留在**步骤**的 message 上，不能只在折叠的 skip 行里。
+
+    报告列表默认折叠子节点，用户先看到的就是这一行；只写 skip 行等于把
+    「你的条件写错了」藏起来。
+    """
+    ctx = make_ctx()
+    n = node("if7", "if", config={"branches": [
+        {"cond": "ctx.vars['never'] == '1'", "children": []},
+        {"cond": "else", "children": [node("if7.1", "set_var", config={"vars": {"h": "b"}})]}]})
+    out = await run_one(n, ctx)
+    assert out.status == "pass"
+    assert "KeyError" in (out.message or ""), "步骤这一行自己要说清有过求值失败"
+
+
+async def test_inner_loop_break_does_not_escape_to_outer_loop() -> None:
+    """内层循环的 break 只终结内层：外层还得跑满，否则一个 break 能吃掉整张画布。
+
+    控制信号在 loop/foreach 处「消化」掉不外传，这条是那个口径唯一的可证伪点。
+    """
+    ctx = make_ctx()
+    inner = node("O1.1", "loop", config={"mode": "count", "max_iter": 4}, children=[
+        node("O1.1.1", "if", config={"branches": [
+            {"cond": "1 == 1", "children": [node("O1.1.1.1", "break")]}]}),
+        node("O1.1.2", "http_direct", config=hd("${base}/order"))])
+    outer = node("O1", "loop", config={"mode": "count", "max_iter": 3}, children=[inner])
+    out = await run_one(outer, ctx, in_loop=False)
+    assert out.iterations == 3, "外层必须跑满：内层 break 不该冒泡上来"
+    assert n_order() == 0, "内层每轮都在 break 处收束，http 一步都不该发"
+    assert out.status == "pass", out.message
+
+
+async def test_cancel_inside_container_propagates_out() -> None:
+    """cancel 与 break 走同一条返回通道，但语义相反：它必须一路冒到顶层。"""
+    ctx = make_ctx()
+    await request_cancel(ctx.bus, ctx.run_id)
+    n = node("K1", "group", children=[
+        node("K1.1", "loop", config={"mode": "count", "max_iter": 3},
+             children=[node("K1.1.1", "http_direct", config=hd("${base}/order"))])])
+    out = await run_one(n, ctx)
+    assert out.status == "cancelled", "取消信号被容器吞掉的话，停止按钮只能等自然跑完"
+    assert _hits == []
+
+
 # —— 边界：缺变量与非法提取来源 ——————————————————————
 
 
