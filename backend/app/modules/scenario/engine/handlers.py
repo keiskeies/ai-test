@@ -141,7 +141,9 @@ def _describe_assertions(rows: list) -> str:
     if not bad:
         return str(len(rows)) + " 条断言全部通过"
     first = bad[0]
-    return (str(len(bad)) + "/" + str(len(rows)) + " 条断言未通过：" + str(first.get("type"))
+    # 场景级门与步骤自己的断言，处置动作不同（一个改场景、一个改这一步），说清是谁在说话。
+    who = "场景公共断言" if first.get("scope") == "common" else "断言"
+    return (str(len(bad)) + "/" + str(len(rows)) + " 条" + who + "未通过：" + str(first.get("type"))
             + " 期望 " + repr(first.get("expected")) + " 实际 " + repr(first.get("actual")))
 
 
@@ -206,8 +208,8 @@ async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | No
         return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
     # last_response 与落库那份现在同形（都不截断）；落库前由 runner 过 offload_detail。
     # 两份各存一份：detail 会被塞进 vars_snapshot / 制品替身，共享同一个 dict 迟早串味。
-    ctx.last_response = _response_view(result)
     view = _response_view(result)
+    ctx.last_response = view
     rows = list(result.assertions or [])
     detail = _detail(ctx, key=key, request=sent, response=view, assertions=rows,
                      error=result.error)
@@ -215,9 +217,40 @@ async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | No
     if extra_detail:
         detail.update(extra_detail)
     if not result.ok:
+        # 请求根本没跑成（网络不通/超时）：error 是比「断言没过」更高的事实层，
+        # 这时再去判公共断言只会把一个「靶场没起」伪装成「质量门没过」。
         return StepOutcome("error", "请求失败：" + str(result.error), detail,
                            elapsed_ms=result.elapsed_ms)
-    if result.passed():
+    # T20b 公共断言（R88 业主裁定：作用在**每一个请求步骤**上，不是末步判一次）。
+    # 三条口径：
+    # ① 与这一步自己的断言**同一轮求值、同一套语义**——合并进 rows 之后 pass/fail、
+    #    optional、fail_fast、通过率全部自动一致，不另开第二套判定（两套判定迟早对不上，
+    #    同 §8.1 里「状态判定只在 _send 这一处」的既有纪律）；
+    # ② 求值行打 scope="common" 标记随该步断言行落库，报告里能分辨「场景级门没过」
+    #    还是「这步自己的断言没过」——两者原因与处置动作不同；
+    # ③ run 级不再单独求值，所以通过率环与状态徽标天然一致（R86 那个观感矛盾随本次
+    #    语义修正自然消失，不需要展示层补丁）。
+    if ctx.common_assertions:
+        # 用 result 原始字段构造 ResponseView，**不是**从 detail.response 那个 dict 反读：
+        # _response_view 的键是 body / status，而 ResponseView 要 body_text / elapsed_ms，
+        # 字段名对不上会让 evaluate 在每条断言里抛 AttributeError → 被 evaluate 兜底成
+        # 「失败行」。那种红看着像「质量门没过」，实际是「求值器压根没跑起来」。
+        # result.headers 已小写（execution.core），与 evaluate 的 header_exists 口径一致。
+        common_rows = evaluate(
+            ctx.common_assertions,
+            ResponseView(status=result.status, headers=dict(result.headers),
+                         body_text=result.body_text, elapsed_ms=result.elapsed_ms),
+            variables=ctx.vars)
+        rows = rows + [{**r, "scope": "common"} for r in common_rows]
+        detail["assertions"] = rows
+        # 判定用的**配置**也随这一步落库（不只是求值行）：run_step_result.detail 本来就是
+        # 「这一步凭什么这么判」的自包含快照（§8.3 单步重跑靠它重建请求与响应）。
+        # 只存结果行不够——结果行只有 type/path/expected/actual，script 断言的 code 正文
+        # 不在里面，重跑时按结果行重建会得到一条「未知断言/缺正文」的假红。
+        # 场景 purge 后重跑仍要按**当时那份门**判，所以不能回头读 scenario 行。
+        detail["common_assertions"] = [dict(a) for a in ctx.common_assertions]
+    if all(r.get("passed") for r in rows):
+        # （result.ok 已在上面判过；rows 含「这步自己的断言 + 公共断言」，一处判定）
         head = (subject + "：" if subject else "") + _describe_assertions(rows)
         return StepOutcome("pass", head, detail, elapsed_ms=result.elapsed_ms)
     return StepOutcome("fail", _describe_assertions(rows), detail,

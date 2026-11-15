@@ -72,6 +72,11 @@ class ExecutionContext:
         self.headers: dict[str, str] = dict(headers or {})
         self.timeout_ms = int(timeout_ms)
         self.last_response: dict[str, Any] | None = None
+        # T20b 公共断言（R88 语义：作用于**每一个真正发出请求的步骤**，不是收尾判一次）。
+        # 挂在 ctx 上而不是当参数层层往下传：handler 的签名是 T7 钉死的契约
+        # （node, ctx, *, run_children, in_loop, run_lists），为一个场景级配置改所有
+        # handler 签名不划算；而且「这一次运行的公共门」本来就是运行期上下文的一部分。
+        self.common_assertions: list[dict] = []
         self._logs: dict[str, list[str]] = {}
         # 发起人身份快照（T7 勘误③）：api_case 步骤要经 api_case_resolve，
         # 那个服务有 ensure_project_access + ctx.require，没有身份就寸步难行。

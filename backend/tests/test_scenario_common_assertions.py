@@ -1,15 +1,25 @@
-"""T20b 场景级公共断言（common_assertions）专项测试（计划 R85 落地修正）。
+"""T20b 场景级公共断言（common_assertions）专项测试（计划 R85 落地 + **R88 语义修正**）。
+
+**R88（业主 2026-11-15 裁定）**：公共断言**作用于每一个发出请求的步骤**，不是
+「拓扑跑完后对末步响应判一次」。原话：「公共断言一般不挂在最后一步，一般挂在每个步骤上，
+所有步骤通过才算过。」所以求值点在 handlers._send（http_direct 与 api_case 的唯一咽喉），
+求值行**并入该步自己的断言行**并打 scope="common"，pass/fail / optional / fail_fast
+全部沿用该步既有语义——不另开第二套判定。
 
 钉住的口径（缺一即是回归）：
-  ① 全过 → run 仍 passed，公共断言不影响原结论；
-  ② 任一失败 → run 判 **failed**（不是 error：断言没过与跑不动是两个世界，§8.6），
-     message 指名是哪条断言没过（复用 _describe_assertions 口径），逐行结果进 stats；
-  ③ last_response 为 None（末步没发请求）→ **不判**：run 结论照旧、无断言行——
-     拿「没响应」冒充「断言失败」是假红；
-  ④ 步骤层已有 failed 时不被公共断言改写 message（更高的事实层优先），但求值行照记；
-  ⑤ 资产往返：保存 → GET 原样；UpdateIn 用 common_assertions_set 显式声明位
+  ① 每个请求步骤都判：两个请求步骤全过 → run passed，**两步各自**都有 common 行；
+  ② 任一步的公共断言不过 → **那一步 fail** → run 判 **failed**（不是 error，§8.6），
+     话术点名是「场景公共断言」没过（与步骤自己的断言可分辨）；
+     只命中的那一步红，其它步骤不受牵连（fail_fast=False 时后面的照跑）；
+  ③ **没有请求步骤**的图 → 一步都不判、不报错、不产 common 行（假红禁令）；
+  ④ 请求本身失败（网络不通 = error）的步骤**不叠加**公共断言：error 是更高事实层，
+     也不产 common 行（不能把「靶场没起」演成「质量门没过」）；
+  ⑤ 判定用的**配置**随该步 detail 落库（detail.common_assertions）：结果行只有
+     type/path/expected/actual，script 断言的 code 正文不在里面，光靠结果行无法重建；
+     单步重跑据此按**当时那份门**复现，场景 purge 后仍成立（RF10 自包含）；
+  ⑥ 资产往返：保存 → GET 原样；UpdateIn 用 common_assertions_set 显式声明位
      （None=不改，set+[]=清空，不许一值两义——与 max_runtime_set 同款）；
-  ⑥ debug 也生效：公共断言随入队快照走（裁定①同源），且 debug 仍不回写 last_run_*。
+  ⑦ debug 也生效：公共断言随入队快照走（裁定①同源），且 debug 仍不回写 last_run_*。
 
 手法沿用 test_scenario_run：inline 档 + fakeredis 全局 bus + set_debug_transport 注内存靶。
 """
@@ -36,6 +46,20 @@ _hits: list[str] = []
 async def ping():
     _hits.append("ping")
     return JSONResponse({"pong": True})
+
+
+@target.get("/ping2")
+async def ping2():
+    _hits.append("ping2")
+    return JSONResponse({"pong": True, "second": True})
+
+
+@target.get("/boom")
+async def boom():
+    # 真·网络层失败：ASGITransport 会把路由异常抛穿出来，run_api 吸收成 ok=False。
+    # 用例 ④ 要的就是「请求根本没跑成」，不是「跑成了但断言没过」。
+    _hits.append("boom")
+    raise RuntimeError("靶场炸了")
 
 
 TR = ASGITransport(app=target)
@@ -118,50 +142,94 @@ async def _wait_terminal(session, run_id, timeout=20.0):
         await asyncio.sleep(0.05)
 
 
-# —— ① 全过 → passed ——————————————————————————————————
+# —— ① 每个请求步骤都判：全过 → passed，两步各有 common 行 ——————
 
 
-async def test_common_assertions_all_pass_keeps_passed(session, client, make_user,
-                                                        fake_bus) -> None:
-    h, pid, sid = await _setup(client, make_user, "pass", common_assertions=PASS_CA)
+async def _step_rows(session, run_id):
+    """按 step_key 取该 run 的步骤行（含 detail）——R88 后公共断言的归宿在步骤明细里。"""
+    rows = (await session.execute(
+        select(RunStepResult).where(RunStepResult.run_id == run_id))).scalars().all()
+    return {r.step_key: r for r in rows}
+
+
+def _common_rows(step):
+    det = step.detail if isinstance(step.detail, dict) else {}
+    return [a for a in (det.get("assertions") or []) if a.get("scope") == "common"]
+
+
+def _step_msg(rec, key):
+    """步骤话术的真相位置：RunStepResult **没有** message 列，
+    每步的 message 在 run_record.summary_graph 的节点 result 里（报告页也读这里）。"""
+    sg = rec.summary_graph if isinstance(rec.summary_graph, dict) else {}
+    for n in sg.get("nodes") or []:
+        if str(n.get("key") or "") == key:
+            return str(((n.get("result") or {}).get("message")) or "")
+    return ""
+
+
+async def test_common_assertions_apply_to_every_request_step(
+        session, client, make_user, fake_bus) -> None:
+    """R88 的核心：门挂在**每一步**上，不是末步判一次。
+
+    两个请求步骤 + 全过的门 → 两步都必须各自留下 common 求值行。
+    旧语义（末步判一次）下 s1 不会有 common 行，这条直接红。
+    """
+    g = _graph(_node("s1", "http_direct", config={"url": BASE + "/ping", "method": "GET"}),
+               _node("s2", "http_direct", config={"url": BASE + "/ping2", "method": "GET"}))
+    h, pid, sid = await _setup(client, make_user, "pass", graph=g, common_assertions=PASS_CA)
     run_id = (await client.post(f"/api/v1/scenarios/{sid}/run", headers=h,
                                 json={"project_id": pid})).json()["run_id"]
     done = await _wait_terminal(session, run_id)
     assert done.status == "passed", (done.status, done.error)
-    assert done.stats.get("common_assertions") and all(
-        r["passed"] for r in done.stats["common_assertions"]), \
-        "启用且有响应时逐行结果要进 stats（报告页逐行展示的数据源）"
+    steps = await _step_rows(session, run_id)
+    for key in ("s1", "s2"):
+        rows = _common_rows(steps[key])
+        assert rows and all(r["passed"] for r in rows), \
+            key + " 这一步没有留下公共断言行——说明门只在末步判过（R85 旧语义复发）"
+    assert steps["s1"].status == "pass" and steps["s2"].status == "pass"
+    # 判定用的配置随步骤自包含落库（⑤ 的前半，重跑靠它）
+    assert steps["s1"].detail.get("common_assertions") == PASS_CA, \
+        "detail 要存**判定用的配置**，不是只存结果行"
 
 
-# —— ② 有败 → failed + message 指名 ——————————————————————
+# —— ② 某一步的门没过 → 那一步 fail → run failed ——————————————
 
 
-async def test_common_assertions_failure_fails_run(session, client, make_user,
-                                                   fake_bus) -> None:
-    h, pid, sid = await _setup(client, make_user, "fail", common_assertions=FAIL_CA)
+async def test_common_assertions_failure_fails_that_step(session, client, make_user,
+                                                         fake_bus) -> None:
+    """R88：败因挂在**命中的那一步**上，不是 run 层另记一笔。
+
+    两个请求步骤 + 一条必败的门（fail_fast=False）→ 两步都红、run=failed、
+    通过率掉到 0（R86 那个「环 100% + 徽标断言失败」的观感矛盾在新语义下不存在）。
+    """
+    g = _graph(_node("s1", "http_direct", config={"url": BASE + "/ping", "method": "GET"}),
+               _node("s2", "http_direct", config={"url": BASE + "/ping2", "method": "GET"}))
+    h, pid, sid = await _setup(client, make_user, "fail", graph=g,
+                               common_assertions=FAIL_CA, fail_fast=False)
     run_id = (await client.post(f"/api/v1/scenarios/{sid}/run", headers=h,
                                 json={"project_id": pid})).json()["run_id"]
     done = await _wait_terminal(session, run_id)
-    # failed 不是 error：步骤全过、跑是跑动了，只是质量门没过（§8.6 两个世界）
+    # failed 不是 error：请求都跑成了，只是质量门没过（§8.6 两个世界）
     assert done.status == "failed", (done.status, done.error)
-    assert "公共断言未通过" in (done.error or ""), done.error
-    assert "status_code" in (done.error or "") and "599" in (done.error or ""), \
-        "message 必须指名是哪条断言没过（_describe_assertions 口径）：" + str(done.error)
-    rows = done.stats.get("common_assertions")
-    assert rows and rows[0]["passed"] is False and rows[0]["expected"] == 599
-    # 步骤本身全过：败因只在场景级质量门
-    steps = (await session.execute(
-        select(RunStepResult).where(RunStepResult.run_id == run_id))).scalars().all()
-    assert all(s.status == "pass" for s in steps)
+    steps = await _step_rows(session, run_id)
+    assert steps["s1"].status == "fail" and steps["s2"].status == "fail", \
+        "每一步都要被这道门判红：" + str({k: v.status for k, v in steps.items()})
+    for key in ("s1", "s2"):
+        rows = _common_rows(steps[key])
+        assert rows and rows[0]["passed"] is False and rows[0]["expected"] == 599
+        # 话术要能分辨「场景级门没过」和「这步自己的断言没过」——处置动作不同
+        assert "场景公共断言" in _step_msg(done, key), _step_msg(done, key)
+    assert done.stats["fail"] == 2 and done.stats["pass"] == 0, \
+        "步骤计数必须反映门的判决（通过率环才会与状态一致）：" + str(done.stats)
 
 
-# —— ③ 无响应 → 不判（假红禁令）————————————————————————
+# —— ③ 没有请求步骤 → 一步都不判（假红禁令）————————————————
 
 
 async def test_common_assertions_no_response_not_judged(session, client, make_user,
                                                         fake_bus) -> None:
-    """纯 set_var 场景：末步没发请求，last_response 为 None。
-    拿「没响应」冒充「断言失败」是假红——必须不判、不报错、不产生断言行。"""
+    """纯 set_var 场景：一个请求都没发，没有东西可判。
+    拿「没响应」冒充「断言失败」是假红——必须不判、不报错、不产 common 行。"""
     g = _graph(_node("s1", "set_var", config={"vars": {"a": "1"}}))
     h, pid, sid = await _setup(client, make_user, "noresp", graph=g,
                                common_assertions=FAIL_CA)
@@ -169,33 +237,103 @@ async def test_common_assertions_no_response_not_judged(session, client, make_us
                                 json={"project_id": pid})).json()["run_id"]
     done = await _wait_terminal(session, run_id)
     assert done.status == "passed", \
-        "没响应 ≠ 断言失败：" + str((done.status, done.error))
-    assert "common_assertions" not in done.stats, "不判就不许产生断言行"
+        "没请求 ≠ 断言失败：" + str((done.status, done.error))
+    steps = await _step_rows(session, run_id)
+    assert not _common_rows(steps["s1"]), "没发请求就不许产生公共断言行"
     assert not _hits
 
 
-# —— ④ 步骤层结论优先，求值行照记 ——————————————————————
+# —— ④ 请求本身失败 = error，不叠加公共断言 ————————————————
 
 
-async def test_common_assertions_do_not_rewrite_step_failure_message(
+async def test_common_assertions_not_judged_on_request_error(
         session, client, make_user, fake_bus) -> None:
-    """步骤已经 fail（run=failed，message 归步骤）时，公共断言不抢话术；
-    但求值行仍要进 stats——报告页不能因为结论已红就丢掉质量门明细。"""
-    g = _graph(_node("s1", "http_direct", config={
-        "url": BASE + "/ping", "method": "GET",
-        "assertions": [{"type": "status_code", "expected": 599}]}))
-    h, pid, sid = await _setup(client, make_user, "prio", graph=g,
+    """网络不通是 error，比「断言没过」更高的事实层。
+
+    这时再叠一道公共断言判定，会把「靶场没起」演成「质量门没过」——
+    报告上一个本该是「请求失败」的红变成「断言失败」，排查方向直接被带偏。
+    """
+    g = _graph(_node("s1", "http_direct", config={"url": BASE + "/boom", "method": "GET"}))
+    h, pid, sid = await _setup(client, make_user, "err", graph=g,
                                common_assertions=FAIL_CA)
     run_id = (await client.post(f"/api/v1/scenarios/{sid}/run", headers=h,
                                 json={"project_id": pid})).json()["run_id"]
     done = await _wait_terminal(session, run_id)
-    assert done.status == "failed"
-    assert "公共断言" not in (done.error or ""), \
-        "步骤失败的 message 是更高的事实层，不被公共断言改写：" + str(done.error)
-    assert done.stats.get("common_assertions"), "求值行照记"
+    steps = await _step_rows(session, run_id)
+    assert steps["s1"].status == "error", \
+        "请求失败是 error，不是被公共断言改写的 fail：" + str(steps["s1"].status)
+    assert "请求失败" in _step_msg(done, "s1"), _step_msg(done, "s1")
+    assert not _common_rows(steps["s1"]), "error 的步骤不叠加公共断言判定"
+    assert done.status == "error", (done.status, done.error)
 
 
-# —— ⑤ 资产往返 + UpdateIn 显式声明位 ——————————————————
+# —— ⑤ 单步重跑按**当时那份门**复现（自包含，不读场景行）————————
+
+
+async def test_common_assertions_survive_single_step_rerun(
+        session, client, make_user, fake_bus) -> None:
+    """重跑这一步必须得出**与原 run 同一个**结论。
+
+    原 run 里 s1 被场景级门判红，若重跑时不重建那道门，同一条响应会重跑出「通过」——
+    报告里同一行既有红又有绿，用户无从判断哪个是真的。
+    门配置取自该步 detail（不是 scenario 行），所以场景被 purge 后依然成立（RF10）。
+    """
+    g = _graph(_node("s1", "http_direct", config={"url": BASE + "/ping", "method": "GET"}),
+               _node("s2", "http_direct", config={"url": BASE + "/ping2", "method": "GET"}))
+    h, pid, sid = await _setup(client, make_user, "rr", graph=g,
+                               common_assertions=FAIL_CA)
+    src = (await client.post(f"/api/v1/scenarios/{sid}/run", headers=h,
+                             json={"project_id": pid})).json()["run_id"]
+    await _wait_terminal(session, src)
+
+    r = await client.post(f"/api/v1/runs/{src}/rerun-step", headers=h,
+                          json={"project_id": pid, "step_key": "s1"})
+    assert r.status_code == 200, r.text
+    new = await _wait_terminal(session, r.json()["run_id"])
+    assert new.status == "failed", \
+        "重跑把原来红的步骤跑成了绿——门没跟着重建：" + str((new.status, new.error))
+    steps = await _step_rows(session, r.json()["run_id"])
+    rows = _common_rows(steps["s1"])
+    assert rows and rows[0]["passed"] is False and rows[0]["expected"] == 599, \
+        "重跑的步骤要重新留下公共断言行（同一份门、同一个结论）"
+    assert steps["s1"].detail.get("common_assertions") == FAIL_CA, \
+        "新 run 的这一步也要自包含带着门配置，否则再重跑一次就退化了"
+
+
+# —— ⑤b 场景 purge 后重跑仍按当时的门判（自包含承诺）———————————
+
+
+async def test_common_assertions_rerun_after_scenario_purge(
+        session, client, make_user, fake_bus) -> None:
+    """门配置若回头读 scenario 行，purge 之后就静默不判了（红变绿）。
+
+    这里把场景彻底删掉再重跑：detail 里那份门必须还在。
+    """
+    g = _graph(_node("s1", "http_direct", config={"url": BASE + "/ping", "method": "GET"}))
+    h, pid, sid = await _setup(client, make_user, "rrpurge", graph=g,
+                               common_assertions=FAIL_CA)
+    src = (await client.post(f"/api/v1/scenarios/{sid}/run", headers=h,
+                             json={"project_id": pid})).json()["run_id"]
+    await _wait_terminal(session, src)
+    # 回收 → 彻底删除（软删的行还在库里，读得到；物理删除才算真断了后路）
+    d = await client.post("/api/v1/scenarios/" + sid + "/delete", headers=h,
+                          json={"project_id": pid})
+    assert d.status_code == 200, d.text
+    p = await client.post(f"/api/v1/scenarios/{sid}/purge", headers=h,
+                          json={"project_id": pid, "confirm_name": "场景rrpurge"})
+    assert p.status_code == 200, p.text
+
+    r = await client.post(f"/api/v1/runs/{src}/rerun-step", headers=h,
+                          json={"project_id": pid, "step_key": "s1"})
+    assert r.status_code == 200, r.text
+    new = await _wait_terminal(session, r.json()["run_id"])
+    assert new.status == "failed", \
+        "场景删掉后门就消失了？重跑结论必须与资产生死无关：" + str((new.status, new.error))
+    steps = await _step_rows(session, r.json()["run_id"])
+    assert _common_rows(steps["s1"]), "purge 后仍要按当时那份门判"
+
+
+# —— ⑥ 资产往返 + UpdateIn 显式声明位 ——————————————————
 
 
 async def test_common_assertions_asset_roundtrip(client, make_user) -> None:
@@ -240,7 +378,9 @@ async def test_common_assertions_applies_to_debug(session, client, make_user,
     assert r.status_code == 200, r.text
     done = await _wait_terminal(session, r.json()["run_id"])
     assert done.status == "failed", "debug 与 manual 同路：公共断言必须生效"
-    assert "公共断言未通过" in (done.error or "")
+    assert "场景公共断言" in _step_msg(done, "dbg"), _step_msg(done, "dbg")
+    steps = await _step_rows(session, r.json()["run_id"])
+    assert _common_rows(steps["dbg"]), "debug 跑的每一步同样要吃这道门"
     assert done.request_snapshot.get("common_assertions") == FAIL_CA, \
         "裁定①同源：公共断言随入队快照走，执行以快照为准"
     assert done.trigger == "debug"

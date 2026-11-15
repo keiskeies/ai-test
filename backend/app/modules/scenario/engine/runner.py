@@ -52,14 +52,12 @@ from app.modules.scenario.engine.events import is_cancelled, publish, write_step
 from app.modules.scenario.engine.handlers import (
     BranchResult,
     StepOutcome,
-    _describe_assertions,
     _is_true,
     _resolve_case,
     _worst,
     dispatch,
 )
 from app.modules.scenario.graph import iter_nodes
-from app.shared.assertions import ResponseView, evaluate
 from app.shared.vars import merge_vars
 
 
@@ -423,8 +421,10 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
       env 仍供 headers/timeout。
 
     T20b 公共断言（普通执行按需传入，不传行为与此前完全一致）：
-    - common_assertions：场景级质量门。拓扑全部跑完后对 ctx.last_response 求值，
-      任一失败 → run 判 failed（不是 error，§8.6）；last_response 为 None → 不判。
+    - common_assertions：**场景级质量门，作用于每一个真正发出请求的步骤**（R88 业主裁定，
+      推翻 405647b 的「拓扑跑完对末步响应判一次」）。求值点在 handlers._send，语义与该步
+      自己的断言完全一致（optional / fail_fast / pass-fail 一视同仁），任一步不过 → 该步
+      fail → run 判 failed（不是 error，§8.6）。没有请求步骤的图自然一步都不判，不报错。
     """
     t0 = time.perf_counter()
     if bus is None:
@@ -439,6 +439,9 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     base = dict(variables) if replace_vars else merge_vars(env_vars, variables)
     ctx = ExecutionContext(db, bus, run_id, project_id, base,
                            headers, timeout_ms, actor=actor, transport=transport)
+    # T20b（R88）：公共断言是**运行期上下文**，由 handlers._send 在每一次真正发出请求
+    # 并拿到响应后求值（与该步自己的断言同一轮判定）。空列表 = 不启用。
+    ctx.common_assertions = [dict(a) for a in (common_assertions or [])]
     if last_response is not None:
         ctx.last_response = last_response  # 重建的「上一步响应」（T13 assert/extract 重跑）
     deadline = t0 + max_runtime_ms / 1000.0 if max_runtime_ms and max_runtime_ms > 0 else None
@@ -490,24 +493,6 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     elif state_error is not None and status == "passed":
         status, message = "error", state_error
 
-    # T20b 公共断言（场景级质量门）：拓扑全部跑完后对最后一步响应求值。
-    # 三条口径（R85）：① last_response 为 None（空图/末步没发请求）→ 不判、不报错、
-    # 不产生断言行——拿「没响应」冒充「断言失败」是假红；② 任一失败 → run 判 failed
-    # 而非 error（§8.6：断言没过和跑不动是两个世界），error/cancelled 是更高的事实层，
-    # 不被「断言没过」改写；③ 全过不影响原结论。求值行只在门启用且有响应时进 stats。
-    common_rows: list[dict] | None = None
-    if common_assertions and ctx.last_response is not None:
-        _r = ctx.last_response
-        common_rows = evaluate(list(common_assertions),
-                               ResponseView(status=int(_r.get("status") or 0),
-                                            headers=dict(_r.get("headers") or {}),
-                                            body_text=_r.get("body"),
-                                            elapsed_ms=int(_r.get("elapsed_ms") or 0)),
-                               variables=ctx.vars)
-        if not all(r.get("passed") for r in common_rows) and status == "passed":
-            status = "failed"
-            message = "公共断言未通过：" + _describe_assertions(common_rows)
-
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0, "cancelled": 0}
     for key, _ in (_key_kind(n) for n in top):
@@ -517,10 +502,9 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     stats: dict[str, Any] = {"total": len(top), **counts, "elapsed_ms": elapsed_ms,
                              "rows_total": state.rows_total, "status": status,
                              "message": message}
-    # 公共断言求值行随 stats 进 run_record：报告页要能逐行看「哪条没过、期望/实际是什么」，
-    # 只有 message 一句话不够定位（与 message 同源，不二次判定）。
-    if common_rows is not None:
-        stats["common_assertions"] = common_rows
+    # T20b（R88 语义修正）：公共断言的求值行**落在各步骤自己的明细里**（detail.assertions
+    # 带 scope="common"），不再有 run 级 stats.common_assertions——逐行结果本来就在
+    # 「它命中的那一步」上，报告右栏天然显示，比在 run 层再攒一份更对（也不会两处漂移）。
     summary = _summary(graph, state.results)
 
     rec = await db.get(RunRecord, run_id)
@@ -640,6 +624,14 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
     await db.commit()
 
     single = _single_graph(node, source_run_id, step_key, row_no)
+    # T20b（R88）：重跑必须带上**当时那一步生效过的**公共断言，否则「重跑这一步」会得出
+    # 与原 run 不同的结论（原来被场景级门判红的步骤，重跑反而绿——同一份响应两个说法）。
+    # 取该步 detail 里落库的那份（见 handlers._send 的注释：结果行不含配置，必须存配置），
+    # 不读 scenario 行——场景 purge 后重跑仍要可复现（RF10 自包含承诺）。
+    # 0017 之前的旧 run 没有这个键 → 空 → 不判，与「当时根本没有这道门」一致。
+    rerun_cas = detail.get("common_assertions")
+    if not isinstance(rerun_cas, list):
+        rerun_cas = []
     try:
         stats = await run_graph(db, project_id=project_id, run_id=run_id, graph=single,
                                 env_id=eff_env, fail_fast=True,
@@ -647,7 +639,7 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
                                 transport=transport, variables=srow.vars_snapshot,
                                 replace_vars=True,
                                 actor=actor, bus=bus, dataset_rows=dataset_rows,
-                                last_response=resp)
+                                last_response=resp, common_assertions=rerun_cas)
     except Exception as e:  # noqa: BLE001 引擎炸穿也必须落终态：重跑不许永远 queued（裁定⑤）
         rec0 = await db.get(RunRecord, run_id)
         if rec0 is not None and rec0.status == "queued":
