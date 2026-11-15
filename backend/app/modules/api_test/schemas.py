@@ -193,7 +193,11 @@ class ModuleDeleteIn(BaseModel):
 PRIORITIES = {"P0", "P1", "P2", "P3"}
 
 
+# 用例可对定义做的覆盖键（合并、校验、取消覆盖三处共用同一份口径）
+OVERLAY_KEYS = ("method", "url", "params", "headers", "body", "timeout_ms")
+
 class CaseOverlay(BaseModel):
+
     """用例对定义的按键覆盖层：缺省键 = 继承定义。"""
 
     method: Literal["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] | None = None
@@ -270,6 +274,7 @@ class CaseUpdateIn(BaseModel):
     priority: str | None = None
     request: CaseOverlay | None = None
     assertions: list[Assertion] | None = None
+    request_unset: list[str] = []  # 显式取消覆盖的键（恢复继承）；空 = 只加不减
     dataset_id: str | None = None
     dataset_set: bool = False  # 显式声明改绑/解绑数据集（dataset_id 可为 null）
     sort: int | None = None
@@ -280,6 +285,15 @@ class CaseUpdateIn(BaseModel):
     def _p(cls, v: str | None) -> str | None:
         if v is not None and v not in PRIORITIES:
             raise ValueError("优先级必须是 P0-P3")
+        return v
+
+    @field_validator("request_unset")
+    @classmethod
+    def _unset(cls, v: list[str]) -> list[str]:
+        # 打错的键名必须当场拒：静默忽略会让用户以为已恢复继承，实际还在覆盖
+        bad = [k for k in v if k not in OVERLAY_KEYS]
+        if bad:
+            raise ValueError("request_unset 只能是覆盖层键，收到：" + ", ".join(bad))
         return v
 
 
@@ -316,4 +330,6 @@ class DatasetOut(BaseModel):
     columns: list[str]
     rows: list[list[str]]
     row_count: int = 0
+    # 被多少条未回收用例引用：删除是 destructive，用户得在点之前就知道后果
+    used_by: int = 0
     produced: list[ProducedRef] = []

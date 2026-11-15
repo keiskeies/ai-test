@@ -166,3 +166,29 @@ async def test_case_validation(client, make_user) -> None:
     r3 = await client.post("/api/v1/api-cases", json={
         "project_id": pid, "definition_id": dft.json()["id"], "name": "无处可去"}, headers=h)
     assert r3.status_code == 422, r3.text
+
+
+async def test_case_overlay_can_reinherit(client, make_user):
+    """PATCH 只按键合并会把旧覆盖留在原地；request_unset 才能恢复继承。
+
+    UI 里把 URL 改回与接口一致 = 用户以为取消覆盖了，实际还在覆盖 → 后端要能说「删掉这个键」。
+    """
+    _inject()
+    try:
+        _, h, pid = await _setup(client, make_user, "unset")
+        d = await _mkdef(client, h, pid, url="${base_url}/order")
+        c = await _mkcase(client, h, pid, d["id"], request={"url": "${base_url}/order/9"})
+        assert c["request"]["url"] == "${base_url}/order/9"
+        r = await client.patch("/api/v1/api-cases/" + c["id"], headers=h, json={
+            "project_id": pid, "request_unset": ["url"],
+        })
+        assert r.status_code == 200, r.text
+        assert (r.json()["request"] or {}).get("url") is None
+        assert r.json()["effective_request"]["url"] == "${base_url}/order"
+        # 打错的键名要当场拒，静默忽略等于骗用户说恢复了继承
+        bad = await client.patch("/api/v1/api-cases/" + c["id"], headers=h, json={
+            "project_id": pid, "request_unset": ["nope"],
+        })
+        assert bad.status_code == 422, bad.text
+    finally:
+        _reset()

@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Select, and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -67,6 +67,17 @@ def install_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=422,
             content={"code": "validation_failed", "message": "参数校验失败", "details": {"errors": _jsonable(exc.errors())}},
+        )
+
+    # 带路径参数的路由用 create_model 重建 body 模型，@field_validator 不跟着继承，
+    # 于是校验只在 service.py 的 model_validate 里炸——不接住就是 500「服务内部错误」，
+    # 用户看不到自己哪个字段写错了。与 RequestValidationError 同信封，前端只认一种形状。
+    @app.exception_handler(ValidationError)
+    async def _pydantic(_: Request, exc: ValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"code": "validation_failed", "message": "参数校验失败",
+                     "details": {"errors": _jsonable(exc.errors())}},
         )
 
     @app.exception_handler(IntegrityError)

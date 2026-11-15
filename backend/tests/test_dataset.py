@@ -79,3 +79,25 @@ async def test_dataset_cross_project(client, make_user) -> None:
     r = await client.patch("/api/v1/datasets/" + dsid, json={
         "project_id": pid2, "dataset_id": dsid, "columns": ["z"], "rows": []}, headers=h2)
     assert r.status_code == 404
+
+async def test_dataset_list_reports_used_by(client, make_user) -> None:
+    """列表页要显示「被几条用例引用」：否则删除前只能撞 409 才知道，回收也无从判断后果。"""
+    _, h, pid = await _setup(client, make_user, "UB")
+    d = await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "账号", "columns": ["user"], "rows": [["a"]]}, headers=h)
+    did = d.json()["id"]
+    assert d.json()["used_by"] == 0
+    df = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "登录", "method": "POST", "path": "/login",
+        "request": {"method": "POST", "url": "http://x/login"}}, headers=h)
+    didf = df.json()["id"]
+    c1 = (await client.post("/api/v1/api-cases", json={
+        "project_id": pid, "definition_id": didf, "name": "c1", "dataset_id": did}, headers=h)).json()["id"]
+    await client.post("/api/v1/api-cases", json={
+        "project_id": pid, "definition_id": didf, "name": "c2", "dataset_id": did}, headers=h)
+    lst = (await client.get("/api/v1/datasets", params={"project_id": pid}, headers=h)).json()["items"]
+    assert lst[0]["used_by"] == 2, lst
+    # 回收中的用例不算引用（与 data_set_delete 口径一致：status == "normal"）
+    await client.post("/api/v1/api-cases/" + c1 + "/delete", json={"project_id": pid}, headers=h)
+    lst2 = (await client.get("/api/v1/datasets", params={"project_id": pid}, headers=h)).json()["items"]
+    assert lst2[0]["used_by"] == 1, lst2

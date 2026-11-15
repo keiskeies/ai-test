@@ -1,6 +1,8 @@
 """接口用例 + 数据集 @service（T10）：继承/覆盖语义 + 首行变量 + 引用保护。"""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
@@ -10,8 +12,12 @@ from app.modules.api_test import schemas
 from app.modules.api_test.models import ApiCase, ApiDefinition, DataSet
 from app.shared.visibility import assert_row_visible, visible_clause
 
+if TYPE_CHECKING:  # 只给类型检查器看：运行期不需要，也别把 db 层拉进依赖图
+    from sqlalchemy.ext.asyncio import AsyncSession
+
 # 覆盖层可触及的请求键（§7.5：整键替换，不做深合并）
-OVERLAY_KEYS = ("method", "url", "params", "headers", "body", "timeout_ms")
+# 单一口径来自 schemas：合并、校验、取消覆盖三处必须看到同一份键名
+OVERLAY_KEYS = schemas.OVERLAY_KEYS
 
 
 def merge_request(defn: ApiDefinition, case: ApiCase | None) -> dict | None:
@@ -173,6 +179,12 @@ async def api_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.CaseOut
         merged = dict(c.request or {})
         merged.update(new_ov)  # 按键替换（与调试期同一语义）
         c.request = merged or None
+    if payload.request_unset:
+        # 同一请求里同时提交的键以 request 为准：只有本次没给的键才会被抹掉
+        left = dict(c.request or {})
+        for k in payload.request_unset:
+            left.pop(k, None)
+        c.request = left or None
     if payload.assertions is not None:
         c.assertions = [a.model_dump(exclude_none=True) for a in payload.assertions]
     if payload.dataset_set:
@@ -219,10 +231,21 @@ def _validate_table(columns: list[str], rows: list[list[str]]) -> None:
                              422, {"row": i, "got": len(row), "want": len(columns)})
 
 
-def _ds_out(d: DataSet, produced: bool = False) -> schemas.DatasetOut:
+async def _used_by(db: AsyncSession, dataset_ids: list[str]) -> dict[str, int]:
+    """一次 GROUP BY 数完引用：逐条 COUNT 会让数据集列表变成 N+1。"""
+    if not dataset_ids:
+        return {}
+    rows = (await db.execute(
+        select(ApiCase.dataset_id, func.count())
+        .where(ApiCase.dataset_id.in_(dataset_ids), ApiCase.status == "normal")
+        .group_by(ApiCase.dataset_id))).all()
+    return {str(k): int(n) for k, n in rows}
+
+
+def _ds_out(d: DataSet, produced: bool = False, used_by: int = 0) -> schemas.DatasetOut:
     return schemas.DatasetOut(id=d.id, project_id=d.project_id, name=d.name,
                                columns=list(d.columns), rows=[list(r) for r in d.rows],
-                               row_count=len(d.rows),
+                               row_count=len(d.rows), used_by=used_by,
                                produced=([{"kind": "data_set", "id": d.id, "name": d.name,
                                           "link": "/datasets"}] if produced else []))
 
@@ -247,7 +270,9 @@ async def data_set_list(payload: schemas.DatasetListIn, ctx) -> BaseModel:
     stmt = select(DataSet).where(DataSet.project_id == payload.project_id).order_by(DataSet.id)
     page = await paginate(ctx.db, stmt, cursor_col=DataSet.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
-    return Page(items=[_ds_out(d) for d in page.items], next_cursor=page.next_cursor)
+    used = await _used_by(ctx.db, [d.id for d in page.items])
+    return Page(items=[_ds_out(d, used_by=used.get(d.id, 0)) for d in page.items],
+                next_cursor=page.next_cursor)
 
 
 @service(
@@ -307,10 +332,10 @@ async def data_set_delete(payload: schemas.DatasetIn, ctx) -> BaseModel:
     ctx.require("api:dataset:delete")
     assert ctx.db is not None
     d = await _ds(ctx.db, payload.project_id, payload.dataset_id)
-    n = (await ctx.db.execute(select(func.count()).select_from(ApiCase).where(
-        ApiCase.dataset_id == d.id, ApiCase.status == "normal"))).scalar_one()
+    # 与列表徽标同一个函数：两处口径必须一致，否则徽标说 0 引用、删除却 409
+    n = (await _used_by(ctx.db, [d.id])).get(d.id, 0)
     if n:
-        raise ApiError("conflict", "数据集被 " + str(n) + " 条用例引用，不能删除", 409,
+        raise ApiError("conflict", "数据集被 " + str(n) + " 条用例引用，不能删除；先在用例里解绑或回收这些用例", 409,
                        {"referenced_by": n})
     await ctx.db.delete(d)
     await ctx.db.commit()
