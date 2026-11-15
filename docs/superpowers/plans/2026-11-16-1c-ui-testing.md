@@ -597,3 +597,46 @@ web/src/pages/uiElements.tsx  web/src/pages/uiCases.tsx
 - **适合分派给子 agent 的独立股**（互不碰同一文件）：① T4 + T15（协议双实现、规则表同源，**同一个 agent 做两边才不会漂**）；② T7（驱动器，纯后端新文件）；③ T12（Ctrl+K，四个文件独立）；④ T8（制品嗅探，独立）。
 - **不可并行**：T2 / T3（迁移与 pyproject 是全局单点）、T10（改引擎，与所有引擎测试纠缠）、T11 / T19（改同一批已交付页面）、T23（门禁必须串行独占）。
 - 每任务独立 commit；可演示节点（T7 驱动器跑通、T9 独立调试、T10 场景内跑通、T17 编辑器）各打轻量 tag；**迁移必带能跑的 down**（§13 纪律 3）。
+
+---
+
+## 计划 vs 现实（执行期收集的偏差台账，T23 收尾要逐条消化）
+
+每条都是执行 agent 实测后报上来、主线核过的。**改钉不藏**：产品与计划不一致时，
+先证明现实是什么，再决定是钉现实还是改产品——「测试改成能过」不算处理。
+
+- **T14 → 缺陷已修**：计划写的 `web/src/api/moduleTree.ts` 落不了地（Windows 大小写
+  不敏感 FS 与 `api/ModuleTree.tsx` 撞名，tsc TS1149），实际在 `web/src/shared/`。
+  同任务撞出 `ModuleTree` 回执缺陷（UI 树 `detached_elements` 被链式取值漏掉 →
+  成功提示说错话），已修并钉（e82ae56）。**遗留待裁**：搬来的 `subtreeIds` 其实
+  不收集子孙，函数名与「含子模块」文案都超出实际行为——现状测试钉住了，改不改等裁。
+- **T16 → 偏离**：计划说 js 参数用 PairTable 键值行，但 T7-T10 执行核没有任何命令
+  消费键值参数（`js` 就一个 `page.evaluate(input)`），挂个没人读的表是纪律 1 的
+  假控件——**不做**，`CommandParams.tsx` 头注释备案；js 真带参数了再裁（5d4d073）。
+  类型/元素下拉加可搜索（24 项虚拟列表不搜没法用，e2e 靠它点到第 20 项）。
+- **T17 → 最大的语义偏离**：计划写「调试跑屏幕上那份草稿」（1B §5.5），但
+  `UiCaseDebugIn` 实测只有 `{project_id, case_id}`（`debug_services.py:470`）——
+  调试跑的是**已保存**序列。前端做法：脏草稿先存再调 + 面板与 toast 都写明
+  「本次发起前已代为保存」，e2e ③ 钉语义；后端若将来收草稿，这条塌回一个请求字段。
+  另两处不做：行「启用勾选」（ui_core 无逐命令禁用语义）、「控制台输出」块
+  （执行核不采 `page.on("console")`），都是假控件不做（a066d83）。
+- **T20 → 原型缺陷**：`test_tool_surface_1b.py` 的跑两遍模式两遍读的是同一份
+  脏快照（staleness），1C 种子测试加了 rollback-before-reread 比原型严；
+  **1b 那份要不要同步收紧，T23 裁**。
+- **T22 → 两种 step_key 形态**：独立 UI 运行的制品 `step_key` 是**命令 id**
+  （终图挂 `u7`，`_execute_ui_run` 按 step_id 存），场景内运行才挂画布步骤 key。
+  两种都是产品真实承诺（T9 测试早就钉过独立形态），金线分两支钉；
+  **T19 报告页展示独立运行截图时必须按命令 id 对行**（cf4fe5f）。
+- **计划文本错误 ×2**：T11 点名的 `tests/test_execution_api.py` 不存在
+  （run-list 测试在 `test_run_record_v2.py`）；R111 点名的 `AssetTree.tsx` 在
+  `web/src/scene/` 不在 `web/src/api/`。执行时都按现实走了。
+- **环境事实（省后人一小时）**：dev 库 `testpilot` 里制品为零——制品在
+  `testpilot_e2e` schema；e2e 跑过之后 admin 密码会被改掉（用 dev `TP_SECRET_KEY`
+  自签 token 是只读取证的可行路）；antd Select 虚拟列表，24+ 项必须搜索过滤才点到。
+- **流程事故（记给我自己的）**：① 一次把已完成任务当新任务重派（T11，压缩后台账
+  断片——commit 是 `07dcb46`，比记忆更早），执行 agent 以「已交付，给独立复验而非
+  造假红」正确收场；② 两次把「工作区出现改动」误读成「agent 已交报告」——**交报告
+  的只有 task notification，文件出现在 git status 不是**；③ 两个 agent 各报过一次
+  不存在的 prompt-injection（R89 同族，主线 grep 均为 0 命中）——纪律有效：
+  拒绝 + 上报 + 复验，且上报前必 grep。
+
