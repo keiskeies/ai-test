@@ -39,7 +39,7 @@ netsh int ipv4 show excludedportrange protocol=tcp
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m alembic upgrade head   # 幂等，0001→0013
+.venv\Scripts\python.exe -m alembic upgrade head   # 幂等，0001→0017
 ```
 
 ## 3. 起靶场（被测系统，约 30 秒）
