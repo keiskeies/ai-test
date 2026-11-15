@@ -10,8 +10,10 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.db import Base
 
-# 导入各模块 models 以便 autogenerate 感知（模块尚未建立时跳过）
-for _m in ("iam", "env", "api_test", "audit", "model_cfg", "agent"):
+# 导入各模块 models 以便 autogenerate 感知（模块尚未建立时跳过）。
+# 清单落后过两个批次：scenario（1B）与 search（1B 的读侧）一直没进来，autogenerate
+# 对它们生成的 diff 是「这张表该删掉」——照现状补全，并把 1C 的 ui_test 加进来。
+for _m in ("iam", "env", "api_test", "audit", "model_cfg", "agent", "scenario", "search", "ui_test"):
     try:
         importlib.import_module(f"app.modules.{_m}.models")
     except ImportError:
