@@ -61,11 +61,11 @@ test("画布同源：编辑→保存→重载结构一致；拉边被拒；列�
   await expect(blockedUi).toContainText("1C 开放");
   const blockedAdb = page.getByTestId("asset-blocked").filter({ hasText: "ADB 用例" });
   await expect(blockedAdb).toContainText("1D 开放");
-  // 诚实入口：调试/执行指向 T11 未合并的端点 → disabled + title 点名
-  await expect(page.getByTestId("scene-debug")).toBeDisabled();
+  // 诚实入口：调试已随 T20 开放（跑未保存草稿，本文件不跑它——sceneList.spec 钉）；
+  // 执行仍指向 T21（SSE 实时进度）→ disabled + title 点名，不做假执行。
+  await expect(page.getByTestId("scene-debug")).toBeEnabled();
   await expect(page.getByTestId("scene-run")).toBeDisabled();
-  await expect(page.getByTestId("scene-debug")).toHaveAttribute("title", /T11/);
-  await expect(page.getByTestId("scene-run")).toHaveAttribute("title", /T11/);
+  await expect(page.getByTestId("scene-run")).toHaveAttribute("title", /T21/);
 
   // 拖「下单B」到「登录A」之后 → 新 api_case 节点插在 s1 后（key 由 nextKey 分配：n1）
   await html5Drag(page,

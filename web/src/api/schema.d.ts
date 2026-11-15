@@ -214,6 +214,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/events/run/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Events */
+        get: operations["run_events_api_v1_events_run__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/api-cases": {
         parameters: {
             query?: never;
@@ -1096,6 +1113,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scenarios/{scenario_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行场景：建 queued run 并投递给 worker（inline 档为同进程协程）；trigger 由入口自动决定（HTTP=manual，Agent=agent），调用方不可自选 */
+        post: operations["post_scenario_run_api_v1_scenarios__scenario_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scenarios/{scenario_id}/debug": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 调试场景：跑**传入**的 step_graph（未保存也许可 debug，§11.5.6）；trigger=debug，图随 run 行快照自包含，不回写「最近结果」 */
+        post: operations["post_scenario_debug_api_v1_scenarios__scenario_id__debug_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 取消执行中的 run：置取消旗（步骤边界生效，§8.2）；已完成步骤保留可读 */
+        post: operations["post_run_cancel_api_v1_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/rerun-step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 单步重跑：从来源 run 的落库快照重建上下文只跑该步（§8.3）；同步等待，响应即终态；明细缺失 409 snapshot_missing */
+        post: operations["post_run_rerun_step_api_v1_runs__run_id__rerun_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/healthz": {
         parameters: {
             query?: never;
@@ -1768,6 +1853,35 @@ export interface components {
              */
             assertions: components["schemas"]["Assertion"][];
         };
+        /** RerunStepOut */
+        RerunStepOut: {
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+            /** Rerun Of */
+            rerun_of: string;
+        };
+        /** RunCancelOut */
+        RunCancelOut: {
+            /**
+             * Ok
+             * @default true
+             */
+            ok: boolean;
+            /** Status */
+            status: string;
+        };
+        /** RunEnqueueOut */
+        RunEnqueueOut: {
+            /** Run Id */
+            run_id: string;
+            /**
+             * Status
+             * @default queued
+             */
+            status: string;
+        };
         /** ScenarioBatchMoveIn */
         ScenarioBatchMoveIn: {
             /** Project Id */
@@ -2205,6 +2319,37 @@ export interface components {
             /** Is Default */
             is_default?: boolean | null;
         };
+        /** run_cancel_body */
+        run_cancel_body: {
+            /** Project Id */
+            project_id: string;
+        };
+        /** run_rerun_step_body */
+        run_rerun_step_body: {
+            /** Project Id */
+            project_id: string;
+            /** Step Key */
+            step_key: string;
+            /** Row No */
+            row_no?: number | null;
+            /** Env Id */
+            env_id?: string | null;
+        };
+        /** scenario_debug_body */
+        scenario_debug_body: {
+            /** Project Id */
+            project_id: string;
+            /** Graph */
+            graph: {
+                [key: string]: unknown;
+            };
+            /** Variables */
+            variables?: {
+                [key: string]: string;
+            } | null;
+            /** Env Id */
+            env_id?: string | null;
+        };
         /** scenario_delete_body */
         scenario_delete_body: {
             /** Project Id */
@@ -2258,6 +2403,13 @@ export interface components {
         scenario_restore_body: {
             /** Project Id */
             project_id: string;
+        };
+        /** scenario_run_body */
+        scenario_run_body: {
+            /** Project Id */
+            project_id: string;
+            /** Env Id */
+            env_id?: string | null;
         };
         /** scenario_update_body */
         scenario_update_body: {
@@ -2825,6 +2977,40 @@ export interface operations {
             header?: never;
             path: {
                 session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_events_api_v1_events_run__run_id__get: {
+        parameters: {
+            query: {
+                project_id: string;
+                cursor?: number | null;
+            };
+            header?: never;
+            path: {
+                run_id: string;
             };
             cookie?: never;
         };
@@ -5080,6 +5266,146 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScenarioReferencesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_scenario_run_api_v1_scenarios__scenario_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["scenario_run_body"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunEnqueueOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_scenario_debug_api_v1_scenarios__scenario_id__debug_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["scenario_debug_body"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunEnqueueOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_run_cancel_api_v1_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["run_cancel_body"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunCancelOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_run_rerun_step_api_v1_runs__run_id__rerun_step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["run_rerun_step_body"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RerunStepOut"];
                 };
             };
             /** @description Validation Error */

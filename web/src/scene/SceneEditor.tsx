@@ -1,25 +1,26 @@
 // 场景编辑器（T19，§11.4.9/§11.7.3 三栏工作台）：
 // 顶栏（返回/名称/模式/环境/撤销/保存⌘S/调试/执行）+ 左资产树 240 + 画布 flex +
-// 右属性面板 360 + 底部问题面板。zustand store 是 graph 的单一真相。
-// 诚实条款：调试/执行指向 T11 的 scenario_run/scenario_debug 端点（尚未合并）→
-// 置灰 + title 点名，不造假执行；列表模式这里只给只读预览（拖拽排序/嵌套编辑归 T20）。
+// 右属性面板 360 + 底部问题面板 + 底部调试抽屉。zustand store 是 graph 的单一真相。
+// 诚实条款：调试跑未保存草稿（T20 接入 scenario_debug）；正式执行与实时进度随 T21
+// 开放——按钮置灰 + title 点名，不造假执行；列表模式（T20）与画布共用同一 store。
 import { useEffect, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, Button, Modal, Select, Space, Spin, Tooltip, Typography, message,
 } from "antd";
 import {
-  ArrowLeftOutlined, RedoOutlined, SaveOutlined, UndoOutlined,
+  ArrowLeftOutlined, BugOutlined, RedoOutlined, SaveOutlined, UndoOutlined,
 } from "@ant-design/icons";
 import ProjectGate from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import AssetTree from "./AssetTree";
 import Canvas from "./Canvas";
 import ConflictModal from "./ConflictModal";
+import DebugDrawer, { startDebug } from "./DebugDrawer";
 import IssuePanel from "./IssuePanel";
+import ListMode from "./ListMode";
 import PropsPanel from "./PropsPanel";
-import { canRedo, canUndo, childrenOf } from "./graphOps";
-import { kindMeta, type StepNode } from "./stepTypes";
+import { canRedo, canUndo } from "./graphOps";
 import { selectDirty, useSceneStore } from "./store";
 
 function isTypingTarget(t: EventTarget | null): boolean {
@@ -119,12 +120,13 @@ function Editor() {
           onClick={() => void useSceneStore.getState().save()}>
           保存 (Ctrl+S)
         </Button>
-        {/* T11 的 scenario_debug / scenario_run 尚未合并：置灰点名，不做假执行 */}
-        <Button data-testid="scene-debug"
-          title="调试（草稿运行）随 T11 执行/调试端点开放"
-          disabled>调试</Button>
+        {/* 调试：跑当前未保存草稿（T20，scenario_debug） */}
+        <Button data-testid="scene-debug" icon={<BugOutlined />}
+          title="调试当前未保存草稿（不保存也能跑）"
+          onClick={() => void startDebug()}>调试</Button>
+        {/* T21 接 SSE 实时进度后开放执行（执行跑库里已保存的场景） */}
         <Button data-testid="scene-run"
-          title="执行随 T11 执行/调试端点开放"
+          title="执行随 T21（SSE 实时进度）开放"
           disabled>执行</Button>
       </Space>
       <div style={{ display: "flex", gap: 8, flex: 1, minHeight: 0 }}>
@@ -135,7 +137,7 @@ function Editor() {
           <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
             {mode === "canvas"
               ? <Canvas />
-              : <ListPreview />}
+              : <ListMode />}
           </div>
           <IssuePanel />
         </div>
@@ -143,6 +145,7 @@ function Editor() {
           <PropsPanel />
         </div>
       </div>
+      <DebugDrawer />
       <ConflictModal />
       <Modal open={leaveOpen} data-testid="leave-guard-modal" title="有未保存的修改"
         okText="放弃修改并离开" okButtonProps={{ danger: true, "data-testid": "leave-go" }}
@@ -155,52 +158,7 @@ function Editor() {
   );
 }
 
-/** 列表模式只读预览：与画布同一 graph 同一时刻（T20 会替换成可拖拽的完整 ListMode）。 */
-function ListPreview() {
-  const nodes = useSceneStore((s) => s.nodes);
-  const select = useSceneStore((s) => s.select);
-  const selectedKey = useSceneStore((s) => s.selectedKey);
-  const rows: { node: StepNode; no: string }[] = [];
-  const rec = (list: StepNode[], prefix: string) => {
-    list.forEach((n, i) => {
-      const no = prefix ? prefix + "." + (i + 1) : String(i + 1);
-      rows.push({ node: n, no });
-      rec(childrenOf(n), no);
-    });
-  };
-  rec(nodes, "");
-  if (rows.length === 0) {
-    return <Typography.Text type="secondary" style={{ padding: 16 }}>
-      还没有步骤。切回画布，从左侧把用例或逻辑控件拖进来。
-    </Typography.Text>;
-  }
-  return (
-    <div data-testid="scene-list-mode" style={{ height: "100%", overflow: "auto", background: "#fff", padding: "4px 0" }}>
-      {rows.map(({ node, no }) => {
-        const meta = kindMeta(node.kind);
-        return (
-          <div key={node.key} data-testid="scene-list-row"
-            onClick={() => select(node.key)}
-            style={{
-              display: "flex", gap: 8, alignItems: "center", padding: "4px 12px", cursor: "pointer",
-              background: node.key === selectedKey ? "#EAF6F1" : undefined,
-            }}>
-            <span style={{ width: 40, color: "#8A949E", fontSize: 12 }}>{no}</span>
-            <span style={{ width: 4, alignSelf: "stretch", background: meta.color, borderRadius: 2 }} />
-            <span style={{ fontSize: 12, color: "#5F6B76", width: 72 }}>{meta.label}</span>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>{node.name || node.key}</span>
-            <span style={{ fontSize: 11, color: "#8A949E" }}>{node.key}</span>
-            {node.disable && <span style={{ fontSize: 11, color: "#8B8E94" }}>已禁用</span>}
-          </div>
-        );
-      })}
-      <Typography.Paragraph type="secondary" style={{ fontSize: 12, padding: "8px 12px" }}>
-        只读预览；拖拽排序、嵌套与行操作随 T20 列表模式交付。
-      </Typography.Paragraph>
-    </div>
-  );
-}
-
+/** 列表模式只读预览已由 T20 的 ListMode（可拖拽/勾选/剪贴板）替换，见 ListMode.tsx。 */
 export default function SceneEditorPage() {
   const { project } = useAuth();
   return (

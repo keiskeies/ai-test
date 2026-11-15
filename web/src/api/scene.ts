@@ -17,6 +17,13 @@ type ScenarioReferencesOut = components["schemas"]["ScenarioReferencesOut"];
 type ScenarioModuleCreateIn = components["schemas"]["ScenarioModuleCreateIn"];
 type ScenarioModuleNode = components["schemas"]["ScenarioModuleNode"];
 type OkOut = components["schemas"]["OkOut"];
+type RunEnqueueOut = components["schemas"]["RunEnqueueOut"];
+type RunCancelOut = components["schemas"]["RunCancelOut"];
+type RerunStepOut = components["schemas"]["RerunStepOut"];
+type ScenarioRunBody = components["schemas"]["scenario_run_body"];
+type ScenarioDebugBody = components["schemas"]["scenario_debug_body"];
+type RunCancelBody = components["schemas"]["run_cancel_body"];
+type RerunStepBody = components["schemas"]["run_rerun_step_body"];
 
 type ListQuery = operations["get_scenario_list_api_v1_scenarios_get"]["parameters"]["query"];
 type ReferencesQuery = operations["get_scenario_references_api_v1_scenario_references_get"]["parameters"]["query"];
@@ -100,4 +107,22 @@ export const sceneApi = {
     post<{ ok: boolean; purged_modules: number; detached_scenarios: number }>(
       "/scenario-modules/" + enc(moduleId) + "/purge",
       { project_id: projectId, confirm_name: confirmName }),
+
+  // —— T11 交付的执行面（T20 接线：调试跑未保存草稿，执行跑库里的场景）——
+
+  /** 正式执行：跑**库里已保存**的场景，trigger=manual；返回 queued 的 run_id（投递语义）。 */
+  run: (scenarioId: string, body: ScenarioRunBody) =>
+    post<RunEnqueueOut>("/scenarios/" + enc(scenarioId) + "/run", body),
+
+  /** 调试：跑**传入的未保存图**（§11.5.6），trigger=debug，不回写「最近结果」。 */
+  debug: (scenarioId: string, body: ScenarioDebugBody) =>
+    post<RunEnqueueOut>("/scenarios/" + enc(scenarioId) + "/debug", body),
+
+  /** 取消执行中的 run（步骤边界生效）；已终态 409 already_finished。 */
+  cancelRun: (runId: string, body: RunCancelBody) =>
+    post<RunCancelOut>("/runs/" + enc(runId) + "/cancel", body),
+
+  /** 单步重跑：从来源 run 的快照重建上下文只跑该步；同步等待，响应即终态。 */
+  rerunStep: (runId: string, body: RerunStepBody) =>
+    post<RerunStepOut>("/runs/" + enc(runId) + "/rerun-step", body),
 };

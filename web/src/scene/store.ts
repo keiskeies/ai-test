@@ -8,6 +8,7 @@ import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, Page } from "../api/api";
 import {
   allKeys,
+  cloneNode,
   createUndoStack,
   duplicate,
   findByKey,
@@ -30,6 +31,7 @@ import type { Issue, UndoStack } from "./graphOps";
 import { CONTAINER_KINDS, kindMeta, labelOf, type Kind, type LayoutMap, type StepNode } from "./stepTypes";
 
 type ScenarioOut = components["schemas"]["ScenarioOut"];
+type ScenarioUpdateBody = components["schemas"]["scenario_update_body"];
 
 export interface Snapshot {
   nodes: StepNode[];
@@ -44,6 +46,10 @@ export interface ConflictState {
   serverNodes: StepNode[];
   serverLayout: LayoutMap;
   serverEnvId: string | null;
+  /** 服务器口径的场景级字段（「用服务器」要整套回退，不只图）。 */
+  serverVariables: Record<string, string>;
+  serverFailFast: boolean;
+  serverMaxRuntimeMs: number | null;
 }
 
 interface SceneState {
@@ -57,6 +63,13 @@ interface SceneState {
   baselineNodes: string;
   baselineEnvId: string | null;
   envId: string | null;
+  // —— 场景级草稿（T20 场景级面板）：与 nodes 一样「改了就 dirty，保存才落库」——
+  variables: Record<string, string>;
+  baselineVariables: string;
+  failFast: boolean;
+  baselineFailFast: boolean;
+  maxRuntimeMs: number | null;
+  baselineMaxRuntimeMs: number | null;
   undo: UndoStack<Snapshot>;
   selectedKey: string | null;
   selectedKeys: string[];
@@ -71,6 +84,16 @@ interface SceneState {
   envs: EnvRow[];
   /** 结构变化的代数：Canvas 用它决定何时把 store 布局灌回 xyflow。 */
   revision: number;
+  /** 列表模式剪贴板（复制→粘贴(N)）；存的是快照，粘贴时机由 UI 决定。 */
+  clipboard: StepNode | null;
+  /** 调试抽屉会话（T20）：debug 跑的是未保存草稿，与画布 dirty 状态互不干扰。 */
+  debug: {
+    open: boolean;
+    runId: string | null;
+    phase: "idle" | "running" | "done" | "error";
+    errorText: string | null;
+    finalStatus: string | null;
+  };
 
   load: (projectId: string, scenarioId: string) => Promise<void>;
   /** 应用一次树编辑：压 undo、置 dirty 事实（baseline 不变）、bump revision。 */
@@ -82,6 +105,9 @@ interface SceneState {
   setMode: (m: "canvas" | "list") => void;
   toggleCollapsed: (key: string) => void;
   setEnvId: (id: string | null) => void;
+  setVariables: (v: Record<string, string>) => void;
+  setFailFast: (v: boolean) => void;
+  setMaxRuntimeMs: (v: number | null) => void;
   addStep: (kind: Kind, targetKey: string | null, patch?: Partial<StepNode>) => void;
   dropOn: (payloadKeyOrKind: { node?: string; kind?: Kind; ref?: string; name?: string },
     targetKey: string | null) => void;
@@ -90,9 +116,19 @@ interface SceneState {
   duplicateKey: (key: string) => void;
   toggleDisableKey: (key: string) => void;
   moveInto: (targetKey: string, containerKey: string | null) => boolean;
+  /** 列表模式拖把手排序：搬到 toParent 的 index 位（toParent=null → 顶层）。 */
+  moveNodeTo: (targetKey: string, toParent: string | null, index?: number) => boolean;
   updateConfig: (key: string, patch: Record<string, unknown>) => void;
   patchNode: (key: string, fn: (n: StepNode) => StepNode) => void;
   groupSelected: () => void;
+  copyNode: (key: string) => void;
+  /** 粘贴剪贴板快照到容器/顶层；key 与全树冲突时重新分配（粘贴不是撤销的对偶）。 */
+  pasteInto: (containerKey: string | null, branchIndex?: number) => void;
+  beginDebug: () => void;
+  attachDebugRun: (runId: string) => void;
+  finishDebug: (status: string) => void;
+  failDebug: (message: string) => void;
+  closeDebug: () => void;
   save: () => Promise<void>;
   forceSaveWithVersion: (version: number) => Promise<boolean>;
   takeServer: () => void;
@@ -147,6 +183,12 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   baselineNodes: "[]",
   baselineEnvId: null,
   envId: null,
+  variables: {},
+  baselineVariables: "{}",
+  failFast: true,
+  baselineFailFast: true,
+  maxRuntimeMs: null,
+  baselineMaxRuntimeMs: null,
   undo: createUndoStack<Snapshot>({ nodes: [], layout: {} }),
   selectedKey: null,
   selectedKeys: [],
@@ -159,6 +201,8 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   cases: [],
   envs: [],
   revision: 0,
+  clipboard: null,
+  debug: { open: false, runId: null, phase: "idle", errorText: null, finalStatus: null },
 
   load: async (projectId, scenarioId) => {
     set({ loading: true, projectId, scenarioId });
@@ -177,6 +221,12 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       baselineNodes: j(nodes),
       envId: sc.env_id ?? null,
       baselineEnvId: sc.env_id ?? null,
+      variables: { ...(sc.variables ?? {}) },
+      baselineVariables: j(sc.variables ?? {}),
+      failFast: sc.fail_fast !== false,
+      baselineFailFast: sc.fail_fast !== false,
+      maxRuntimeMs: sc.max_runtime_ms ?? null,
+      baselineMaxRuntimeMs: sc.max_runtime_ms ?? null,
       undo: createUndoStack<Snapshot>({ nodes, layout }),
       selectedKey: null,
       selectedKeys: [],
@@ -188,6 +238,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       revision: getState().revision + 1,
       cases: cs.items.filter((c) => c.status === "normal"),
       envs: ev.items,
+      clipboard: null,
     });
   },
 
@@ -229,6 +280,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       : [...s.collapsed, key],
   })),
   setEnvId: (id) => set({ envId: id }),
+  setVariables: (v) => set({ variables: v }),
+  setFailFast: (v) => set({ failFast: v }),
+  setMaxRuntimeMs: (v) => set({ maxRuntimeMs: v }),
 
   addStep: (kind, targetKey, patch) => {
     getState().dropOn({ kind, ...patch }, targetKey);
@@ -319,6 +373,14 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       refused: false, revision: s.revision + 1 });
     return true;
   },
+  moveNodeTo: (targetKey, toParent, index) => {
+    const s = getState();
+    const out = moveNode(s.nodes, { key: targetKey, toParent, index });
+    if (!out) return false;
+    set({ nodes: out, undo: pushUndo(s.undo, { nodes: out, layout: s.layout }),
+      refused: false, revision: s.revision + 1 });
+    return true;
+  },
   updateConfig: (key, patch) => {
     const s = getState();
     const next = updateNode(s.nodes, key, (n) => ({ ...n, config: { ...n.config, ...patch } }));
@@ -357,6 +419,46 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       selectedKeys: [], selectedKey: key, revision: s.revision + 1 });
   },
 
+  copyNode: (key) => {
+    const s = getState();
+    const found = findByKey(s.nodes, key);
+    if (!found) return;
+    // 剪贴板存的是「复制那一刻的快照」：复制后再改原步骤，粘贴出来的是旧副本——
+    // 这是所有剪贴板的通义，别自作聪明存 key（粘贴时原步骤可能已被删/改）。
+    set({ clipboard: cloneNode(s.nodes, found[0]) });
+  },
+
+  pasteInto: (containerKey, branchIndex = 0) => {
+    const s = getState();
+    if (!s.clipboard) return;
+    // 剪贴板里的 key 可能已被后来粘贴/改名的节点占用（复制→粘贴→再粘贴会撞 dup_key）：
+    // 每次粘贴都按「当前树」重新分配，粘贴不是撤销的对偶，不该复用旧 key。
+    const fresh = cloneNode(s.nodes, s.clipboard);
+    const next = containerKey
+      ? insertInto(s.nodes, containerKey, fresh, branchIndex)
+      : insertAfter(s.nodes, s.nodes.length ? s.nodes[s.nodes.length - 1].key : "", fresh);
+    // 空树时 insertAfter 找不到锚点 → 直接追加
+    const nodes = containerKey || next !== s.nodes ? next : [...s.nodes, fresh];
+    if (nodes === s.nodes) return;
+    set({ nodes, undo: pushUndo(s.undo, { nodes, layout: s.layout }),
+      selectedKey: fresh.key, refused: false, revision: s.revision + 1 });
+  },
+
+  beginDebug: () => set(() => ({
+    // 上一轮调试的快照随新一轮作废：debug 语义是「跑当前草稿」，每次点都是新 run
+    debug: { open: true, runId: null, phase: "running", errorText: null, finalStatus: null },
+  })),
+  attachDebugRun: (runId) => set((s) => ({
+    debug: { ...s.debug, runId, phase: "running" },
+  })),
+  finishDebug: (status) => set((s) => ({
+    debug: { ...s.debug, phase: "done", finalStatus: status },
+  })),
+  failDebug: (message) => set((s) => ({
+    debug: { ...s.debug, phase: "error", errorText: message },
+  })),
+  closeDebug: () => set((s) => ({ debug: { ...s.debug, open: false } })),
+
   save: async () => {
     const s = getState();
     if (!s.scenario) return;
@@ -371,17 +473,14 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     }
     set({ saving: true });
     try {
-      const out = await sceneApi.update(s.scenario.id, {
-        project_id: s.projectId,
-        version: s.scenario.version,
-        module_set: false, max_runtime_set: false,
-        step_graph: toGraphV1(s.nodes, s.layout) as unknown as Record<string, unknown>,
-        env_id: s.envId, env_set: true, // 总是回带：env_set=false 时后端保持原值不动
-      });
+      const out = await sceneApi.update(s.scenario.id, saveBody(s));
       set({
         scenario: out,
         baselineNodes: j(getState().nodes), // 保存不回改本地结构；version 才是同步事实
         baselineEnvId: getState().envId,
+        baselineVariables: j(getState().variables),
+        baselineFailFast: getState().failFast,
+        baselineMaxRuntimeMs: getState().maxRuntimeMs,
         serverIssues: (out.issues as unknown as Issue[]) ?? [],
         conflict: null,
         refused: false,
@@ -401,6 +500,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
             serverNodes: server.nodes,
             serverLayout: server.layout,
             serverEnvId: fresh.env_id ?? null,
+            serverVariables: { ...(fresh.variables ?? {}) },
+            serverFailFast: fresh.fail_fast !== false,
+            serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
           },
         });
       } else if (e instanceof ApiErr && e.code === "validation_error") {
@@ -417,17 +519,14 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     if (!s.scenario) return false;
     set({ saving: true });
     try {
-      const out = await sceneApi.update(s.scenario.id, {
-        project_id: s.projectId,
-        version,
-        module_set: false, max_runtime_set: false,
-        step_graph: toGraphV1(s.nodes, s.layout) as unknown as Record<string, unknown>,
-        env_id: s.envId, env_set: true, // 总是回带：env_set=false 时后端保持原值不动
-      });
+      const out = await sceneApi.update(s.scenario.id, saveBody(s, version));
       set({
         scenario: out,
         baselineNodes: j(getState().nodes),
         baselineEnvId: getState().envId,
+        baselineVariables: j(getState().variables),
+        baselineFailFast: getState().failFast,
+        baselineMaxRuntimeMs: getState().maxRuntimeMs,
         serverIssues: (out.issues as unknown as Issue[]) ?? [],
         conflict: null,
       });
@@ -448,9 +547,17 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       nodes,
       layout: c.serverLayout,
       envId: c.serverEnvId,
+      variables: { ...c.serverVariables },
+      failFast: c.serverFailFast,
+      maxRuntimeMs: c.serverMaxRuntimeMs,
       baselineNodes: j(nodes),
       baselineEnvId: c.serverEnvId,
-      scenario: { ...s.scenario, version: c.serverVersion, env_id: c.serverEnvId },
+      baselineVariables: j(c.serverVariables),
+      baselineFailFast: c.serverFailFast,
+      baselineMaxRuntimeMs: c.serverMaxRuntimeMs,
+      scenario: { ...s.scenario, version: c.serverVersion, env_id: c.serverEnvId,
+        variables: c.serverVariables, fail_fast: c.serverFailFast,
+        max_runtime_ms: c.serverMaxRuntimeMs },
       undo: pushUndo(s.undo, { nodes, layout: c.serverLayout }),
       conflict: null,
       revision: s.revision + 1,
@@ -466,8 +573,35 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   },
 }));
 
-function dedupeIssues(primary: Issue[], secondary: Issue[]): Issue[] {
-  const seen = new Set<string>();
+/**
+ * 保存请求体：图 + 场景级草稿一视同仁——「面板里改了就要落库」，
+ * 各 *_set 开关按「偏离基线才声明要改」的口径（T20 起 fail_fast/variables/max_runtime
+ * 都进 dirty 判据，不再依赖后端的 None=不动语义去兜「忘了传」）。
+ */
+function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
+  const cur = version ?? s.scenario!.version;
+  const body: ScenarioUpdateBody = {
+    project_id: s.projectId,
+    version: cur,
+    module_set: false,
+    step_graph: toGraphV1(s.nodes, s.layout) as unknown as Record<string, unknown>,
+    // 空 key 行是「正在敲还没敲完」的草稿位，不发给后端（空名变量没有渲染语义）
+    variables: Object.fromEntries(Object.entries(s.variables).filter(([k]) => k !== "")),
+    fail_fast: s.failFast,
+    env_id: s.envId,
+    env_set: true, // 总是回带：env_set=false 时后端保持原值不动
+    max_runtime_set: false,
+  };
+  // max_runtime 允许清空（null）：只在偏离基线时声明 max_runtime_set，
+  // 否则「没碰这一栏」与「把它清了」在请求体里不可分辨。
+  if (s.maxRuntimeMs !== s.baselineMaxRuntimeMs) {
+    body.max_runtime_set = true;
+    body.max_runtime_ms = s.maxRuntimeMs;
+  }
+  return body;
+}
+
+function dedupeIssues(primary: Issue[], secondary: Issue[]): Issue[] {  const seen = new Set<string>();
   const out: Issue[] = [];
   for (const i of [...primary, ...secondary]) {
     const id = i.node_key + "|" + i.code + "|" + i.message;
@@ -484,9 +618,14 @@ function insertIndexAfterTopLevel(nodes: StepNode[], targetKey: string): number 
   return idx < 0 ? nodes.length : idx + 1;
 }
 
-/** dirty：节点树或环境指针偏离上次保存点（layout 漂移不算——自动布局每次都会重排）。 */
+/** dirty：节点树、环境指针、场景级草稿（变量/失败策略/超时）偏离上次保存点。
+ *  layout 漂移不算——自动布局每次都会重排。 */
 export function selectDirty(s: SceneState): boolean {
-  return j(s.nodes) !== s.baselineNodes || s.envId !== s.baselineEnvId;
+  return j(s.nodes) !== s.baselineNodes
+    || s.envId !== s.baselineEnvId
+    || j(s.variables) !== s.baselineVariables
+    || s.failFast !== s.baselineFailFast
+    || s.maxRuntimeMs !== s.baselineMaxRuntimeMs;
 }
 
 /** 本地 + 服务端 issue 的并集（node_key|code|message 维度）。画布与问题面板共用。 */

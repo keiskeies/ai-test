@@ -1,13 +1,15 @@
 // 属性面板（§11.4.9 右栏 360）：Tabs 配置/断言/高级（label 上置）。
 // 一切编辑经 store（graphOps 不可变更新）；本文件只做表单转换。
-// 断言 Tab 只对带断言语义的 kind 出现；「场景级面板」（变量/失败策略等）是 T20 的活。
-import { lazy, Suspense, useEffect, useState } from "react";
+// 没选中步骤时显示**场景级面板**（T20，§11.5.6）：基本信息 | 场景变量 | 失败策略 |
+// 执行超时 | 定时绑定（1E 开放，诚实 disabled）。变量/策略/超时都是草稿态——
+// 改了置 dirty、保存才落库，与画布编辑同一口径。
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Alert, Button, Empty, Input, InputNumber, Segmented, Select, Space, Spin, Switch, Tabs,
   Typography,
 } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { findByKey } from "./graphOps";
+import { findByKey, walk } from "./graphOps";
 import { ELSE_COND, kindMeta, labelOf, LOOP_MODES, type StepNode } from "./stepTypes";
 import { useSceneStore } from "./store";
 
@@ -20,6 +22,116 @@ interface Branch { cond?: string; children?: StepNode[] }
 function branchesOf(n: StepNode): Branch[] {
   const b = n.config?.branches;
   return Array.isArray(b) ? (b as Branch[]) : [];
+}
+
+/** 执行超时默认口径 30min（计划 T20；后端 max_runtime_default_ms 同量级）。 */
+const DEFAULT_MAX_RUNTIME_MS = 1_800_000;
+
+/** 场景级面板（未选中步骤时的右栏）。 */
+function ScenarioPanel() {
+  const scenario = useSceneStore((s) => s.scenario);
+  const nodes = useSceneStore((s) => s.nodes);
+  const variables = useSceneStore((s) => s.variables);
+  const setVariables = useSceneStore((s) => s.setVariables);
+  const failFast = useSceneStore((s) => s.failFast);
+  const setFailFast = useSceneStore((s) => s.setFailFast);
+  const maxRuntimeMs = useSceneStore((s) => s.maxRuntimeMs);
+  const setMaxRuntimeMs = useSceneStore((s) => s.setMaxRuntimeMs);
+  const cases = useSceneStore((s) => s.cases);
+
+  const varRows = Object.entries(variables);
+  const writeVar = (i: number, nextKey: string, nextVal: string) => {
+    const entries = Object.entries(useSceneStore.getState().variables);
+    entries[i] = [nextKey, nextVal];
+    // 编辑途中的空 key 保留在草稿里（清掉会让正在敲的那一行原地消失、焦点丢失）；
+    // 保存时 saveBody 把空 key 行滤掉，空名变量不进库。同名 key 由 fromEntries 后者覆盖。
+    setVariables(Object.fromEntries(entries));
+  };
+  const removeVar = (i: number) => {
+    const entries = Object.entries(useSceneStore.getState().variables);
+    entries.splice(i, 1);
+    setVariables(Object.fromEntries(entries));
+  };
+
+  // 引用提示：场景引用了哪些接口用例（api_case 步骤的 ref；场景间无引用是 R52 的 1B 事实）
+  const refCaseIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [n] of walk(nodes)) if (n.kind === "api_case" && n.ref) ids.add(n.ref);
+    return ids;
+  }, [nodes]);
+
+  return (
+    <div data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
+      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没选中步骤：这里是场景级设置"
+        style={{ margin: "0 0 8px" }} />
+      <Typography.Text strong style={{ fontSize: 13 }}>基本信息</Typography.Text>
+      <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "4px 0 12px" }}>
+        {scenario?.name}（v{scenario?.version}，{scenario?.priority}）
+      </Typography.Paragraph>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>场景变量</Typography.Text>
+      <div data-testid="scene-var-table" style={{ margin: "6px 0 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+        {varRows.map(([k, v], i) => (
+          <Space key={i} data-testid={"var-row-" + i} style={{ display: "flex" }}>
+            <Input data-testid={"var-key-" + i} size="small" style={{ width: 120 }} placeholder="变量名"
+              value={k} onChange={(e) => writeVar(i, e.target.value, v)} />
+            <Input data-testid={"var-val-" + i} size="small" style={{ width: 150 }} placeholder="值"
+              value={v} onChange={(e) => writeVar(i, k, e.target.value)} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+              data-testid={"var-del-" + i} onClick={() => removeVar(i)} />
+          </Space>
+        ))}
+        <Button size="small" icon={<PlusOutlined />} data-testid="var-add"
+          onClick={() => setVariables({ ...useSceneStore.getState().variables, ["var" + (varRows.length + 1)]: "" })}>
+          加变量
+        </Button>
+      </div>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>失败策略</Typography.Text>
+      <div style={{ margin: "6px 0 12px", display: "flex", alignItems: "center", gap: 8 }}>
+        <Switch data-testid="scene-fail-continue" checked={!failFast}
+          onChange={(v) => setFailFast(!v)} />
+        <Typography.Text style={{ fontSize: 12 }}>
+          {failFast ? "遇错停止（后续步骤 skip）" : "忽略继续（失败行不阻断后续）"}
+        </Typography.Text>
+      </div>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>执行超时（ms）</Typography.Text>
+      <div style={{ margin: "6px 0 12px" }}>
+        <Input data-testid="scene-max-runtime" size="small" style={{ width: 160 }}
+          placeholder={String(DEFAULT_MAX_RUNTIME_MS)}
+          value={maxRuntimeMs === null ? "" : String(maxRuntimeMs)}
+          onChange={(e) => {
+            const t = e.target.value.trim();
+            setMaxRuntimeMs(t === "" ? null : Math.max(1000, Number(t) || 0));
+          }} />
+        <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+          默认 {DEFAULT_MAX_RUNTIME_MS / 60000} 分钟
+        </Typography.Text>
+      </div>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>定时绑定</Typography.Text>
+      <div data-testid="scene-cron-bind" style={{ margin: "6px 0 12px" }}>
+        {/* 诚实原则（蓝图 §14 批次表 + ledger R69）：定时任务是 1E，不给假入口、不标错批次 */}
+        <Button size="small" disabled title="定时任务随 1E 交付">定时绑定</Button>
+        <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>1E 开放</Typography.Text>
+      </div>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>引用提示</Typography.Text>
+      <div data-testid="scene-refs-hint" style={{ margin: "6px 0 12px" }}>
+        {refCaseIds.size === 0 ? (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            这个场景没有引用任何接口用例。
+          </Typography.Text>
+        ) : (
+          <Typography.Text style={{ fontSize: 12 }}>
+            引用 {refCaseIds.size} 个接口用例：
+            {[...refCaseIds].map((id) => cases.find((c) => c.id === id)?.name ?? id.slice(0, 8)).join("、")}
+          </Typography.Text>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export default function PropsPanel() {
@@ -39,14 +151,7 @@ export default function PropsPanel() {
   useEffect(() => { setNameDraft(node?.name ?? ""); }, [selectedKey, node?.name]);
 
   if (!node) {
-    return (
-      <div data-testid="scene-props" style={{ padding: 16 }}>
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选中一个步骤开始配置" />
-        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          没选中时拖入的新步骤会追加到顶层末尾。
-        </Typography.Paragraph>
-      </div>
-    );
+    return <ScenarioPanel />;
   }
 
   const meta = kindMeta(node.kind);

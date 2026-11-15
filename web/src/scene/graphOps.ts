@@ -407,6 +407,20 @@ function mapSubtree(node: StepNode, oldRoot: string, newRoot: string): void {
 }
 
 /**
+ * 复制节点（含子孙）为**独立副本**：换新 key（全树唯一，删除后不复用）但不插入。
+ * T20 列表模式的「复制 → 粘贴(N)」用它：剪贴板里放的是快照，粘贴时机由 UI 决定，
+ * 所以不能复用 duplicate()（那是「立刻插在原位」的语义）。key 分配口径与 duplicate 同源。
+ */
+export function cloneNode(nodes: StepNode[], src: StepNode): StepNode {
+  const used = allKeys(nodes);
+  const copied = deepCopy(src);
+  const parentPath = src.key.split(".").slice(0, -1).join(".");
+  const newRoot = parentPath ? nextKey(used, parentPath) : nextKey(used, null);
+  mapSubtree(copied, src.key, newRoot);
+  return copied;
+}
+
+/**
  * 同级重排：把 key 移到新的 index（0-based）。index 越界裁到 [0,len-1]。
  * 也支持把 across 层级移动——但本函数只做同级相邻 swap 的稳定版：fromIndex → toIndex。
  */
