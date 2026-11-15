@@ -484,6 +484,8 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 **Interfaces:**
 - Produces: detail 里 `response.body_text` 或 logs 超阈值 → 落文件，DB 存 `{"_ref": "...", "truncated": true, "bytes": N, "head": "前 2KB 预览"}`；单条 detail 落库总大小 ≤ 阈值（§8.8 的动机：别让大行拖垮备份）。
 - 越界防护：ref 只接受 artifacts 根下相对路径，含 `..` 或绝对路径 → 400（**防止报告页变成任意文件读取器**）。
+- **前端调用必须带 `project_id`（query，必填）**：数据权限门只有 `build_ctx` / `ensure_project_access` 那一条通道，它认的是 payload 里的 `project_id`；`GET /api/v1/artifacts/{run_id}/{name}` 光靠路径判不出项目归属，非成员就能读任意 run 的制品。与 `report_get` 同尺（跨项目一律 404，不泄露存在性）。T22 的「制品下载链接」得把 `project_id` 拼上去。
+- **实测事实（写代码前读过探针）**：`../`、`..%2f`、绝对路径在 URL 规范化层就被路由 404，**根本到不了 handler**；真能到达的是 `..%5c`、`%2e%2e` 这类编码变体。所以测试必须打能到达 handler 的变体——否则一片 404 是「看起来挡住了」的假绿，防护重心在解码后校验。
 
 - [ ] **Step 1: 写失败测试**：① 200KB 响应体 → DB 存 ref + head，文件存在且字节数对；② 阈值内不外置（无文件产生）；③ 下载端点返回原字节与正确 content-type；④ `../.env` 与绝对路径 → 400；⑤ 无权限 → 403；⑥ 场景 purge 后制品的处理策略（删除或保留）在测试与注释里都写明。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(execution): offload oversized responses to artifacts`
