@@ -132,7 +132,7 @@ export default function EventCard({ ev, effects }: { ev: AgentEvent; effects: Ef
             <JsonBlock value={p.args ?? {}} />
           </div>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            S0 暂不支持在页面上批准（1A 开放）。可点「中断」结束本轮，或切 FULL 模式重试。
+            暂不支持在页面上批准（审批门按蓝图 §14 属二期）。可点「中断」结束本轮，或切 FULL 模式重试。
           </Typography.Text>
         </div>
       </div>

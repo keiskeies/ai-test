@@ -49,7 +49,10 @@ export default function Workbench() {
       <div className="tp-page-head">
         <span className="tp-page-title">工作台 · 项目</span>
         <Space>
-          <Button icon={<RobotOutlined />} disabled title="1A 起开放">让 Pilot 生成</Button>
+          {/* 批次标注要写对：Pilot **生成**场景是 1F 的活（本计划「不做清单」明写 scenario_draft
+              与 Pilot 生成留二期/1F），1A 交付的只是只读试验台。原文案「1A 起开放」把没做的
+              说成早做完了——比标错批次严重（ledger R69）。口径与 scenes.tsx 的新建菜单一致。 */}
+          <Button icon={<RobotOutlined />} disabled title="让 Pilot 生成场景由 1F 开放；现在可先用场景页的「从用例生成」">让 Pilot 生成</Button>
           <Button type="primary" icon={<PlusOutlined />} data-testid="project-create" onClick={() => setOpen(true)}>
             新建项目
           </Button>

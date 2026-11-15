@@ -53,3 +53,35 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await page.getByTestId("nav-adb-devices").click();
   expect(page.url()).toBe(before);
 });
+
+// 批次标注对回蓝图 §14（ledger R69）。这批文案是**只有 Tooltip 才看得见**的一句话，
+// 改错了没人会点进去发现——所以钉在 e2e 里。曾经错过三处：定时任务写「三期」（蓝图 1E）、
+// 通知渠道写「二期」（蓝图 1E）、工作台「让 Pilot 生成」写「1A 起开放」
+// （把 1F 的活说成早已交付，比标错批次更严重：那是假承诺）。
+test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByTestId("login-account").fill("admin");
+  await page.getByTestId("login-password").fill("E2e@Pass123");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByTestId("workbench")).toBeVisible();
+
+  // Tooltip 要 hover 才渲染；禁用菜单项照样能触发（antd 只是 not-allowed 光标）
+  const tip = page.locator(".ant-tooltip:not(.ant-tooltip-hidden)");
+  const expectNote = async (testid, text) => {
+    await page.getByTestId(testid).hover();
+    await expect(tip.last()).toContainText(text);
+  };
+  await expectNote("nav-cron", "1E");      // 蓝图 1E：定时 + 通知渠道
+  await expectNote("nav-notify", "1E");
+  await expectNote("nav-plans", "三期");    // §11.1 目录树「测试计划[三期]」
+  await expectNote("nav-mcp", "二期");      // MCP/Skills 确实在二期
+  await expectNote("nav-ui-elements", "1C");
+  await expectNote("nav-adb-devices", "1D");
+  // 假承诺那一处：按钮用的是原生 title 属性（不是 antd Tooltip，Playwright 看不见原生气泡），
+  // 所以直接断属性值。不许再说「1A 起开放」。
+  const pilot = page.getByRole("button", { name: "让 Pilot 生成" });
+  await expect(pilot).toBeDisabled();
+  await expect(pilot).toHaveAttribute("title", /1F/);
+  await expect(pilot).not.toHaveAttribute("title", /1A 起开放/);
+});
+

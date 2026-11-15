@@ -74,7 +74,7 @@ const MENU: Group[] = [
       { key: "runs", label: "运行记录", testid: "nav-runs", to: "/runs" },
       { key: "plans", label: "测试计划", testid: "nav-plans", note: "三期开放" },
       { key: "reports", label: "报告中心", testid: "nav-reports", to: "/reports" },
-      { key: "cron", label: "定时任务", testid: "nav-cron", note: "三期开放" },
+      { key: "cron", label: "定时任务", testid: "nav-cron", note: "1E 开放" },
     ],
   },
   {
@@ -85,7 +85,7 @@ const MENU: Group[] = [
       { key: "settings", label: "项目与成员", testid: "nav-settings", to: "/settings" },
       { key: "mcp", label: "MCP 服务", testid: "nav-mcp", note: "二期开放" },
       { key: "skills", label: "Skills", testid: "nav-skills", note: "二期开放" },
-      { key: "notify", label: "通知渠道", testid: "nav-notify", note: "二期开放" },
+      { key: "notify", label: "通知渠道", testid: "nav-notify", note: "1E 开放" },
     ],
   },
 ];
