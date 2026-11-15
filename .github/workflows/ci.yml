@@ -81,7 +81,9 @@ jobs:
         run: python scripts/e2e_db.py
       - run: pnpm install --frozen-lockfile
         working-directory: web
-      - run: pnpm build
+      # build:e2e 而不是 build：editor.spec 的夹具页 probe.html 只在 e2e 模式下进构建入口，
+      # 生产构建（pnpm build）不带它——见 web/vite.config.ts 与 web/e2e/globalSetup.mjs
+      - run: pnpm build:e2e
         working-directory: web
       - run: pnpm exec playwright install --with-deps chromium
         working-directory: web

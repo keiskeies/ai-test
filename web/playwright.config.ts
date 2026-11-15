@@ -13,6 +13,8 @@ export default defineConfig({
   timeout: 60_000,
   workers: 1,
   reporter: [["list"]],
+  // dist/ 必须是带夹具页的构建（e2e/globalSetup.mjs 说人话报错，而不是让 editor.spec 超时）
+  globalSetup: "./e2e/globalSetup.mjs",
   use: {
     baseURL: FRONT,
     viewport: { width: 1440, height: 900 },
