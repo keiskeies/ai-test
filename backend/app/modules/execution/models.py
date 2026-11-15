@@ -17,7 +17,7 @@ class RunRecord(ProjectScopedMixin, TimestampMixin, Base):
     __tablename__ = "run_record"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    subject_type: Mapped[str] = mapped_column(String(24), nullable=False)  # api_definition/api_case/scenario(1B)
+    subject_type: Mapped[str] = mapped_column(String(24), nullable=False)  # api_definition/api_case/scenario(1B)/ui_case(1C)
     subject_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     subject_name: Mapped[str] = mapped_column(String(200), nullable=False)  # 快照名：对象删除后仍可读
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

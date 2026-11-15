@@ -67,3 +67,26 @@ def run_scenario_task(run_id: str, actor: dict | None = None) -> str:
 
     asyncio.run(_go())
     return run_id
+
+
+@celery_app.task(name="ui_case.run", acks_late=False)
+def run_ui_case_task(run_id: str, actor: dict | None = None) -> str:
+    """领取并执行一个 UI 用例 run（1C T9）。返回值只是投递回执；真相以库里 run 行为准。
+
+    与 scenario.run 同款纪律：_boot() 先装配 REGISTRY，`asyncio.run` 桥接 async 执行体，
+    ui_test 的 import 在协程体内（模块级 import ui_test 会破 test_worker 的结构钉与
+    「web 进程不加载执行模块」的实测前提）。并发闸住在 debug_services.ui_run_gate
+    （每事件循环一个——solo 池每任务一个新 loop，模块级信号量会被绑死在旧 loop 上炸掉；
+    跨进程不共享，solo 下只有一个进程，默认 4 是真实默认）。
+    """
+    _boot()
+
+    async def _go() -> None:
+        from app.core.eventbus import init_bus
+        from app.modules.ui_test.debug_services import amain_ui_run
+
+        init_bus()  # 每循环重 init：连接池绑死首次使用的 loop（同 run_scenario_task 注释）
+        await amain_ui_run(run_id, actor=actor)
+
+    asyncio.run(_go())
+    return run_id
