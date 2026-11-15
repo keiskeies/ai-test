@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { Button, Dropdown, Empty, Input, Modal, Space, Tag, Tree, Typography, message } from "antd";
 import { DeleteOutlined, MoreOutlined, PlusOutlined, RestOutlined, UndoOutlined } from "@ant-design/icons";
 import { patch, post } from "../api/client";
+import { purgeDetachedCount, type PurgeReceipt } from "../shared/moduleTree";
 
 export interface ModNode {
   id: string; parent_id: string | null; name: string; sort: number;
@@ -89,9 +90,11 @@ export default function ModuleTree(p: Props) {
     if (!purge) return;
     setPurging(true);
     try {
-      const r = await post<{ purged_modules: number; detached_definitions?: number; detached_scenarios?: number }>(
+      const r = await post<PurgeReceipt>(
         base + "/" + purge.id + "/purge", { project_id: p.projectId, confirm_name: purge.name });
-      const detached = r.detached_definitions ?? r.detached_scenarios ?? 0;
+      // 回执键名三棵树各不同（definitions/scenarios/elements），全部接住——只认前两把
+      // 时 UI 树的「N 个元素转为未分类」会被静默算成 0（moduleTree.ts 有钉死的单测）。
+      const detached = purgeDetachedCount(r);
       message.success("已彻底删除 " + r.purged_modules + " 个模块"
         + (detached ? "，" + detached + " 个" + noun + "转为未分类" : ""));
       setPurge(null); setPurgeName("");

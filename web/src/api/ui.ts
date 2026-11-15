@@ -2,15 +2,22 @@
 // 手写镜像后端 @service 路由（生成物 schema.d.ts 的 GET 响应是 unknown——后端返回标注
 // BaseModel 不进 OpenAPI，与 api.ts / scene.ts 同法手写）；入参类型直接引 schema.d.ts，
 // 后端字段一变 gen:api 后这里先编译报错，不会静默漂移。
-// T13 只给骨架页要用的读面（列表/详情/模块树）；写面（create/update/delete/restore/
-// purge/references）随 T14/T17 的界面一起补，不做没人调的接口。
-import { get } from "./client";
+// 读面随 T13 骨架页；写面（create/update/delete/restore/purge）随 T14 元素库页落地——
+// 不做没人调的接口。references 查询是内部 @service（http=None，删除保护在服务端内部
+// 调用并随 409 details 下发引用清单），没有 HTTP 端点，这里不假造。
+import { get, patch, post } from "./client";
 import type { components, operations } from "./schema";
 import type { Page } from "./api";
 
 type UiElementOut = components["schemas"]["UiElementOut"];
 type UiCaseOut = components["schemas"]["UiCaseOut"];
 type UiModuleNode = components["schemas"]["UiModuleNode"];
+type UiElementCreateIn = components["schemas"]["UiElementCreateIn"];
+// 带路径参数的 POST/PATCH 的 body 在 OpenAPI 里是匿名 *_body 模型（路径参数从入参
+// 模型里剥离）；名字与 schema.d.ts 一致，改名会在编译期报错而不是静默漂移（照 scene.ts）。
+type UiElementUpdateBody = components["schemas"]["ui_element_update_body"];
+type UiElementPurgeBody = components["schemas"]["ui_element_purge_body"];
+type OkOut = components["schemas"]["OkOut"];
 
 type ElementListQuery = operations["get_ui_element_list_api_v1_ui_elements_get"]["parameters"]["query"];
 type CaseListQuery = operations["get_ui_case_list_api_v1_ui_cases_get"]["parameters"]["query"];
@@ -30,6 +37,14 @@ function qs(o: Record<string, unknown>): string {
 export type ElementListInput = Pick<ElementListQuery, "project_id"> & Partial<Omit<ElementListQuery, "project_id">>;
 export type CaseListInput = Pick<CaseListQuery, "project_id"> & Partial<Omit<CaseListQuery, "project_id">>;
 
+/** 409 referenced_by_case 的 details（element_services._guard_delete）：
+ * 无 ui:case:read 时数量照报、明细隐瞒（details_hidden=true 且 cases=[]）。 */
+export interface ElementRefDetails {
+  cases: { id: string; name: string; step_indexes: number[] }[];
+  referenced_by: number;
+  details_hidden: boolean;
+}
+
 export const uiApi = {
   /** 元素列表（recycled=true 只看回收站；used_by=未回收 UI 用例引用数，与删除拦截同源）。 */
   listElements: (q: ElementListInput) =>
@@ -38,6 +53,29 @@ export const uiApi = {
   /** 元素详情（回收站中的元素 404）。 */
   getElement: (projectId: string, elementId: string) =>
     get<UiElementOut>("/ui-elements/" + enc(elementId) + "?project_id=" + enc(projectId)),
+
+  /** 新建元素（同项目重名含回收站墓碑 → 409 name_exists；定位器类型限 5 种，R100/D2）。 */
+  createElement: (body: UiElementCreateIn) => post<UiElementOut>("/ui-elements", body),
+
+  /**
+   * 改元素（改名/定位器/备注/移动模块，module_set=显式传 module_id 的声明位）。
+   * 有引用时改 locator_type/locator → 409 referenced_by_case（details 同删除）。
+   */
+  updateElement: (elementId: string, body: UiElementUpdateBody) =>
+    patch<UiElementOut>("/ui-elements/" + enc(elementId), body),
+
+  /** 元素放入回收站（被未回收 UI 用例引用 → 409 referenced_by_case + details.cases，R106）。 */
+  removeElement: (projectId: string, elementId: string) =>
+    post<OkOut>("/ui-elements/" + enc(elementId) + "/delete", { project_id: projectId }),
+
+  /** 从回收站恢复元素（同名被占 → 409 name_exists，不静默改名）。 */
+  restoreElement: (projectId: string, elementId: string) =>
+    post<UiElementOut>("/ui-elements/" + enc(elementId) + "/restore", { project_id: projectId }),
+
+  /** 彻底删除回收站元素（confirm_name 逐字相等 + 引用同样硬拦，R53/R106）。 */
+  purgeElement: (projectId: string, elementId: string, confirmName: string) =>
+    post<OkOut>("/ui-elements/" + enc(elementId) + "/purge",
+      { project_id: projectId, confirm_name: confirmName } satisfies UiElementPurgeBody),
 
   /** UI 用例列表（最近结果读冗余列，不 N+1 查 run_record）。 */
   listCases: (q: CaseListInput) =>

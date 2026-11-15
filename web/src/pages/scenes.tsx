@@ -17,6 +17,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
+import { flatten, subtreeIds } from "../shared/moduleTree";
 import { sceneApi } from "../api/scene";
 import { fmtTime } from "../shared/timefmt";
 import type { components } from "../api/schema";
@@ -34,28 +35,7 @@ const RUN_DOT: Record<string, { color: string; label: string }> = {
   cancelled: { color: "#8B8E94", label: "已取消" },
 };
 
-/** 模块树摊平成下拉选项（缩进表层级），与接口页同款。 */
-function flatten(nodes: ModNode[], depth = 0): { value: string; label: string }[] {
-  return nodes.flatMap((n) => [
-    { value: n.id, label: "　".repeat(depth) + n.name },
-    ...flatten(n.children, depth + 1),
-  ]);
-}
-
-/** 选中模块的子树 id 集合（含自身）；找不到返回 null（视为不过滤）。 */
-function subtreeIds(nodes: ModNode[], id: string): Set<string> | null {
-  const walk = (n: ModNode): Set<string> | null => {
-    if (n.id === id) {
-      const s = new Set<string>([n.id]);
-      for (const c of n.children) for (const x of walk(c) ?? []) s.add(x);
-      return s;
-    }
-    for (const c of n.children) { const r = walk(c); if (r) return r; }
-    return null;
-  };
-  for (const n of nodes) { const r = walk(n); if (r) return r; }
-  return null;
-}
+// flatten / subtreeIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
 
 function RunDot({ status }: { status: string | null | undefined }) {
   if (!status) return <Typography.Text type="secondary" style={{ fontSize: 12 }}>未运行</Typography.Text>;

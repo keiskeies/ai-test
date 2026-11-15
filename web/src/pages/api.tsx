@@ -13,6 +13,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
+import { flatten, subtreeIds } from "../shared/moduleTree";
 import RequestEditor, { fromDraft, toDraft } from "../api/RequestEditor";
 import type { Draft } from "../api/RequestEditor";
 import DebugPanel from "../api/DebugPanel";
@@ -36,28 +37,7 @@ const TRIGGER_LABEL: Record<string, string> = {
 
 interface Badge { status: string; code: number | null; elapsed: number | null; trigger: string }
 
-/** 模块树摊平成下拉选项（缩进表层级）。 */
-function flatten(nodes: ModNode[], depth = 0): { value: string; label: string }[] {
-  return nodes.flatMap((n) => [
-    { value: n.id, label: "\u3000".repeat(depth) + n.name },
-    ...flatten(n.children, depth + 1),
-  ]);
-}
-
-/** 选中模块的子树 id 集合（含自身）；找不到返回 null（视为不过滤）。 */
-function subtreeIds(nodes: ModNode[], id: string): Set<string> | null {
-  const walk = (n: ModNode): Set<string> | null => {
-    if (n.id === id) {
-      const s = new Set<string>([n.id]);
-      for (const c of n.children) for (const x of walk(c) ?? []) s.add(x);
-      return s;
-    }
-    for (const c of n.children) { const r = walk(c); if (r) return r; }
-    return null;
-  };
-  for (const n of nodes) { const r = walk(n); if (r) return r; }
-  return null;
-}
+// flatten / subtreeIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
 
 function BadgeCell({ b }: { b: Badge | undefined }) {
   if (!b || b.status === "none") {

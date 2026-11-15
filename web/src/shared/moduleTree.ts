@@ -1,0 +1,52 @@
+// 模块树的共用纯函数（R99 落地）：原本在 pages/api.tsx 与 pages/scenes.tsx 逐字重复两份，
+// 元素库页（T14）是第三个调用方——第三份不再复制。纯搬移，不改行为。
+// 本模块必须保持纯 TS（不许 import React/antd）：vitest node 环境直接跑得动（moduleTree.test.ts）。
+// 落位：计划写的路径是 src/api/moduleTree.ts，实际放 src/shared/——两点实测理由：
+// ① Windows 大小写不敏感文件系统上 api/moduleTree.ts 与 api/ModuleTree.tsx 只差大小写，
+//    tsc -b 直接报 TS1149 拒绝构建；
+// ② shared/ 是纯件的家（timefmt/runVocab 与各自 .test.ts 同路数，T11 先例），且 vitest
+//    include 本来就罩着 src/shared/**，不必为它扩配置。ModNode 的类型从 api/ModuleTree 引。
+import type { ModNode } from "../api/ModuleTree";
+
+/** 模块树摊平成下拉选项（缩进表层级），与接口页同款。 */
+export function flatten(nodes: ModNode[], depth = 0): { value: string; label: string }[] {
+  return nodes.flatMap((n) => [
+    { value: n.id, label: "　".repeat(depth) + n.name },
+    ...flatten(n.children, depth + 1),
+  ]);
+}
+
+/** 选中模块的子树 id 集合（含自身）；找不到返回 null（视为不过滤）。 */
+export function subtreeIds(nodes: ModNode[], id: string): Set<string> | null {
+  const walk = (n: ModNode): Set<string> | null => {
+    if (n.id === id) {
+      const s = new Set<string>([n.id]);
+      for (const c of n.children) for (const x of walk(c) ?? []) s.add(x);
+      return s;
+    }
+    for (const c of n.children) { const r = walk(c); if (r) return r; }
+    return null;
+  };
+  for (const n of nodes) { const r = walk(n); if (r) return r; }
+  return null;
+}
+
+/**
+ * 模块彻底删除的回执。三棵树各自回自己的键名：api 树 detached_definitions、
+ * 场景树 detached_scenarios、UI 树 detached_elements（+detached_cases，那是用例侧的
+ * 数，与这里的资产名词无关，不进本消息）。旧代码只认前两个键，UI 树复用同组件时
+ * 「N 个元素转为未分类」被静默算成 0——成功提示说错话（R112 同型）。
+ */
+export interface PurgeReceipt {
+  purged_modules: number;
+  detached_definitions?: number;
+  detached_scenarios?: number;
+  detached_elements?: number;
+  /** UI 树回执同时带用例侧的转出数；与资产名词（「元素」）不同侧，不进本组件的提示语。 */
+  detached_cases?: number;
+}
+
+/** 回执里「与资产名词同侧的转出数」：每棵树的回执只带自己那一个键，链式取值三树全接住。 */
+export function purgeDetachedCount(r: PurgeReceipt): number {
+  return r.detached_definitions ?? r.detached_scenarios ?? r.detached_elements ?? 0;
+}
