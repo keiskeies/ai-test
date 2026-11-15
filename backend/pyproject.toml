@@ -60,6 +60,9 @@ modules = [
   "app.modules.api_test",
   "app.modules.audit",
   "app.modules.model_cfg",
+  # 1B：新模块必须显式登记，否则「4 kept」是漏数撑出来的假绿（计划风险 #7 点名过）。
+  # scenario 只正向依赖 core/shared/execution，与其余领域模块零横向 import（已实测）。
+  "app.modules.scenario",
 ]
 
 [[tool.importlinter.contracts]]
@@ -77,6 +80,8 @@ source_modules = [
   "app.modules.api_test",
   "app.modules.audit",
   "app.modules.model_cfg",
+  # 1B 登记：场景引擎不得认识 agent（agent 是编排层，业务模块要能被 agent 之外的一切复用）
+  "app.modules.scenario",
 ]
 forbidden_modules = ["app.modules.agent"]
 [[tool.importlinter.contracts]]
