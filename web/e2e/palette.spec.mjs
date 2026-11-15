@@ -208,11 +208,14 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   await expect(page.locator("[data-testid='palette-group'][data-kind='ui_element']"))
     .toContainText("元素");
 
-  // 此刻路由还没注册（T13）：#/ui/... 会落到 `<path:"*"> → /` 重定向。
-  // 先钉「直接访问落点 = 回首页」，再钉「Enter 之后 hash 里出现过落点」——
-  // 两条一起，才能证明 Enter 动了导航，而不是断言一个永不生效的字符串。
+  // T13/T14 之后路由是真的：这条从「钉通配重定向」翻成「钉真落点」——
+  // 计划预留的追加（「注册路由后本用例只需追加落点可见一行」）今天兑现。
+  // 顺带钉一条产品规矩：上面那次 Ctrl+K 的浮层**不许**跟着活过路由——hash 直访是同文档
+  // 导航、组件不重建，浮层留着就是盖在元素库上的一层幕布 + 上一次搜索的残留结果。
   await page.goto("http://127.0.0.1:5173/#/ui/elements?q=" + ids.elementId);
-  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.getByTestId("page-ui-elements")).toBeVisible();
+  expect(page.url()).toContain("ui/elements?q=" + ids.elementId);
+  await expect(page.getByTestId("palette-overlay")).toBeHidden();
 
   await page.goto("http://127.0.0.1:5173/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();
@@ -221,9 +224,9 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   await expect(elItems).toHaveCount(1);
   await page.getByTestId("palette-input").press("Enter");
   await expect(page.getByTestId("palette-overlay")).toBeHidden();
-  // 曾停在 #/reports，Enter 后只剩 #/（通配重定向）或落点本身——null 落点会停在 #/reports 变红。
-  // hash 曾被导航到落点；?q=<id> 高亮是 T14 元素库的事
-  expect(page.url()).toMatch(new RegExp("#/$|ui/elements\\?q=" + ids.elementId));
+  // 落点是真页面：Enter 后必须站在元素库且带着 ?q=<id>（回退成 #/ 首页 = 假落点，红）。
+  await expect(page.getByTestId("page-ui-elements")).toBeVisible();
+  expect(page.url()).toContain("ui/elements?q=" + ids.elementId);
 });
 
 test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 打到它自己的详情页", async ({ page }) => {
@@ -241,9 +244,10 @@ test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 
   await expect(ucItems).toContainText("登录页冒烟UI用例");
   await expect(ucItems).toContainText("P1"); // 优先级徽标（与场景同形）
 
-  // 同上：T13 前详情页路由不存在，先钉「直接访问回首页」
+  // T17 之后详情页是真的：直访落点必须站在详情页（翻掉 T13 前的「回首页」钉）。
   await page.goto("http://127.0.0.1:5173/#/ui/cases/" + ids.caseId);
-  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.getByTestId("page-ui-case-detail")).toBeVisible();
+  await expect(page.getByTestId("palette-overlay")).toBeHidden(); // 浮层不跟着换页（同上）
 
   await page.goto("http://127.0.0.1:5173/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();
@@ -252,8 +256,9 @@ test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 
   await expect(ucItems).toHaveCount(1);
   await page.getByTestId("palette-input").press("Enter");
   await expect(page.getByTestId("palette-overlay")).toBeHidden();
-  // 同上：Enter 若落 null 会停在 #/reports，这里就红
-  expect(page.url()).toMatch(new RegExp("#/$|ui/cases/" + ids.caseId));
+  // Enter 的落点是详情页本体（停在 #/reports 或弹回 #/ 都红）。
+  await expect(page.getByTestId("page-ui-case-detail")).toBeVisible();
+  expect(page.url()).toContain("ui/cases/" + ids.caseId);
 });
 
 test("1C：只命中新两组时，老三组各自说「无匹配」（不是整屏空白）；全空仍是一块「没有匹配」", async ({ page }) => {

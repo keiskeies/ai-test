@@ -133,7 +133,19 @@ export default function Shell() {
   const selectedKey = PATH_TO_KEY[loc.pathname] ?? "home";
   // 默认全展开：208px 侧栏二级项一眼可见（含禁用项的诚实标注），不做藏起来的一级折叠
   const [openKeys, setOpenKeys] = useState<string[]>(MENU.map((g) => g.key));
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  // 浮层的开关只有这一个 state：open 是显隐，nonce 是「这一次唤起」的实例键。
+  // 为什么不沿用布尔 + useEffect 补关：布尔翻成 true 之后它就不变了，「已经开着又换页 /
+  // 已经开着又按 Ctrl+K」这两种情形里 useEffect([open]) 根本不触发——实测后果是
+  // Enter 打开落点后浮层盖在新页上，以及第二次 Ctrl+K 越按越关不掉。
+  // nonce 每次唤起 +1 当 React key：浮层因此是全新实例，上次的关键词与半截请求不漏进下一次。
+  const [palette, setPalette] = useState({ open: false, nonce: 0 });
+  // 浮层跟着路由走：换了页面就关掉。hash 路由的直访/跳转是**同文档**导航，组件不重建，
+  // 于是 Ctrl+K 的浮层会盖在毫不相干的页面上，还带着上一次打开时的关键词与结果——
+  // 浮层自己的注释认定这种残留会误导「这就是当前项目的数据」，实测更像页面卡死：
+  // 半透明幕布遮着新页面，键盘全进了搜索框（palette.spec 第二次 Ctrl+K「打不开」就是它没关）。
+  useEffect(() => {
+    setPalette((p) => (p.open ? { ...p, open: false } : p)); // 已经关着就原样返回，不多一次渲染
+  }, [loc.pathname, loc.search, loc.hash]);
   // Ctrl+K / ⌘K 全局唤起（§11.4.19）；输入框里的组合键不劫持——输入框自己处理打字。
   // 注意不检查 isTypingTarget：Ctrl+K 在输入框里也不打字冲突，浏览器默认本来也是「聚焦地址栏/搜索」，
   // 这里抢过来做站内搜索更符合产品意图（Cmd+K 在聊天类应用里是同一惯例）。
@@ -141,7 +153,8 @@ export default function Shell() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((v) => !v);
+        // 开着就关、关着就开（用函数式更新：这个监听器只注册一次，读 state 会拿到闭包旧值）
+        setPalette((p) => (p.open ? { ...p, open: false } : { open: true, nonce: p.nonce + 1 }));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -175,8 +188,14 @@ export default function Shell() {
             placeholder="搜索接口/场景/用例" readOnly
             suffix={<span style={{ color: "#B4BBC2", fontSize: 11 }}>Ctrl K</span>}
             style={{ width: 240, cursor: "pointer" }}
-            onClick={() => setPaletteOpen(true)}
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); setPaletteOpen(true); } }} />
+            onClick={() => setPalette((p) => ({ open: true, nonce: p.nonce + 1 }))}
+            onKeyDown={(e) => {
+              // 顶栏搜索框是唤起入口不是输入框（readOnly）：Enter 与点击同样开浮层
+              if (e.key === "Enter") {
+                e.preventDefault();
+                setPalette((p) => ({ open: true, nonce: p.nonce + 1 }));
+              }
+            }} />
         </Tooltip>
         <div style={{ width: 16 }} />
         <Dropdown
@@ -216,7 +235,8 @@ export default function Shell() {
           <Outlet />
         </Content>
       </Layout>
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <CommandPalette key={palette.nonce} open={palette.open}
+        onClose={() => setPalette((p) => ({ ...p, open: false }))} />
     </Layout>
   );
 }
