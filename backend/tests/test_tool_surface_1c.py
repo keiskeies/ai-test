@@ -1,14 +1,116 @@
-"""1C 的工具面 / 权限面 / 契约回归 + 种子幂等（计划 T3 起骨架，T20 加种子段，T21 补全六项）。
+"""1C 的工具面 / 权限面 / 契约回归 + 种子幂等（T3 契约段，T20 种子段，T21 补全六项）。
 
-契约登记那一段是 T3 的全部内容；工具面、PLAN 门、perm 同步、只读双层留给 T21。
-T20 先立的是 **seed 幂等段**：UI 演示模块 / 4 元素 / 1 条 UI 用例跑两遍不重复
-（照 test_tool_surface_1b.py:166-202 的「跑两遍」形状）。
-
-契约登记为什么值得一条测试：import-linter 的 independence 契约只扫**清单里点名**的
-模块，没点名的模块是「未分析且静默跳过」——打印「4 kept」听起来全绿，实际漏数。
+T21 的六项照 `test_tool_surface_1b.py:3-11` 逐条对偶：
+  ① ui_element_* / ui_case_* / ui_module_* 在 admin 工具面，effect 口径钉死；
+  ② purge / refs / resolve 这些 tool=False 的内部件不许漏进工具面；
+  ③ PLAN 门拒 ui_case_run（effect=write）、放行 ui_case_list（门按 effect）；
+  ④ perm_point 表同步出 ui:* 全集（含 module/element/case 三支与 run/debug），sync 幂等；
+  ⑤ READONLY 双层：工具面不见写工具 + HTTP 层写 403、读 200；
+  ⑥ 契约登记：ui_test 在契约 1 与 3，search 仍**不在**契约 1（composition 反向钉）。
 """
 from __future__ import annotations
 
+NEW_TOOLS = [
+    "ui_module_tree", "ui_module_create", "ui_module_update", "ui_module_delete",
+    "ui_module_restore",
+    "ui_element_list", "ui_element_create", "ui_element_get", "ui_element_update",
+    "ui_element_delete", "ui_element_restore",
+    "ui_case_list", "ui_case_create", "ui_case_get", "ui_case_update",
+    "ui_case_delete", "ui_case_restore", "ui_case_references",
+    "ui_case_debug", "ui_case_run",
+]
+NOT_TOOLS = ["ui_element_purge", "ui_case_purge", "ui_element_refs", "ui_case_resolve",
+             "ui_module_purge", "ui_case_refs"]
+
+
+async def _setup(client, make_user, tag, *, admin=False):
+    boss, hb = await make_user(("ts1csys" if admin else "ts1cboss") + tag, admin=admin)
+    r = await client.post("/api/v1/projects", json={"name": "pt1c" + tag}, headers=hb)
+    return boss, hb, r.json()["id"]
+
+
+async def test_1c_tool_surface(client, make_user) -> None:
+    """①+② 1C 工具在 admin 工具面、effect 口径钉死；tool=False 的内部件必须缺席。"""
+    _, h, pid = await _setup(client, make_user, "A", admin=True)
+    r = await client.get("/api/v1/agent/tools", params={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+    by_name = {t["name"]: t for t in r.json()["items"]}
+    for n in NEW_TOOLS:
+        assert n in by_name, "工具面缺失: " + n
+    # effect 口径：计划点名 run/debug=write、delete=destructive；读面顺手钉 read
+    assert by_name["ui_case_run"]["effect"] == "write"
+    assert by_name["ui_case_debug"]["effect"] == "write"
+    assert by_name["ui_case_delete"]["effect"] == "destructive"
+    assert by_name["ui_element_delete"]["effect"] == "destructive"
+    assert by_name["ui_module_delete"]["effect"] == "destructive"
+    assert by_name["ui_case_list"]["effect"] == "read"
+    for n in NOT_TOOLS:
+        assert n not in by_name, "tool=False 的工具漏进了工具面: " + n
+
+
+async def test_1c_plan_mode_rejects_run(client, session, make_user) -> None:
+    """③ PLAN 拒 ui_case_run、放行 ui_case_list（门按 effect，不一刀切）。"""
+    from app.core.service import ServiceCtx
+    from app.modules.agent.dispatcher import ToolDispatcher
+
+    boss, _h, pid = await _setup(client, make_user, "B")
+    disp = ToolDispatcher(session)
+    ctx = ServiceCtx(entry="agent", user_id=boss.id, perms={"*"}, db=session)
+    r = await disp.call("ui_case_run", {"project_id": pid, "case_id": "x"},
+                        ctx, mode="PLAN", grants=set())
+    assert r.ok is False and "只读" in (r.error or "")
+    r2 = await disp.call("ui_case_list", {"project_id": pid}, ctx,
+                         mode="PLAN", grants=set())
+    assert r2.ok is True, r2.error
+
+
+async def test_1c_perm_points_synced(session) -> None:
+    """④ sync_perm_points 把 ui:*（module/element/case 三支 + run/debug）全落库，且幂等。"""
+    from sqlalchemy import select
+
+    from app.core.registry import REGISTRY
+    from app.modules.iam.models import PermPoint
+    from app.modules.iam.registry_sync import sync_perm_points
+
+    n = await sync_perm_points(session)
+    assert n > 0
+    codes = {r for (r,) in (await session.execute(select(PermPoint.code))).all()}
+    for p in ("ui:module:read", "ui:module:create", "ui:module:update", "ui:module:delete",
+              "ui:element:read", "ui:element:create", "ui:element:update",
+              "ui:element:delete",
+              "ui:case:read", "ui:case:create", "ui:case:update", "ui:case:delete",
+              "ui:case:run", "ui:case:debug"):
+        assert p in codes, "权限点未入库: " + p
+    ui = {c for c in codes if c.startswith("ui:")}
+    assert REGISTRY.perm_points() <= codes
+    assert {p for p in REGISTRY.perm_points() if p.startswith("ui:")} == ui, \
+        "ui:* 全集应与注册表声明一致，不许多也不许少"
+    assert await sync_perm_points(session) == 0  # 幂等
+
+
+async def test_1c_readonly_can_read_cannot_write(client, make_user) -> None:
+    """⑤ READONLY：UI 读工具可见可呼，写工具不可见（HTTP 层 403 兜底）。"""
+    _, h, pid = await _setup(client, make_user, "C")
+    ro, ho = await make_user("ts1cro")
+    await client.put("/api/v1/projects/" + pid + "/members/" + ro.id,
+                     json={"role_code": "READONLY"}, headers=h)
+    r = await client.get("/api/v1/agent/tools", params={"project_id": pid}, headers=ho)
+    assert r.status_code == 200, r.text
+    names = {t["name"] for t in r.json()["items"]}
+    assert {"ui_case_list", "ui_element_list", "ui_module_tree"} <= names
+    assert not any(n.startswith("ui_") and not n.endswith(
+        ("_list", "_get", "_tree", "_references")) for n in names), names
+    # 工具面只是声明；执行面必须同样拦住
+    rr = await client.post("/api/v1/ui-cases/nope/run", headers=ho,
+                           json={"project_id": pid})
+    assert rr.status_code == 403, rr.text
+    rl = await client.get("/api/v1/ui-cases", params={"project_id": pid}, headers=ho)
+    assert rl.status_code == 200, rl.text
+    re_ = await client.get("/api/v1/ui-elements", params={"project_id": pid}, headers=ho)
+    assert re_.status_code == 200, re_.text
+
+
+# —— ⑥ 契约登记：ui_test 在两个清单里，search 不许混进契约 1 ——————————————
 
 def _pyproject_contracts() -> dict:
     import tomllib
@@ -29,7 +131,9 @@ def test_1c_contract_membership_not_undercounted() -> None:
     - **反向钉**：ui_test 不许出现在契约 2（core 不得依赖 modules）与契约 4
       （execution 依赖闭包最小）的 source 侧——那两条是包级 glob（`app.modules` /
       `app.modules.execution`），逐名列举业务模块反而是外行做法（列了也不生效，
-      只会让人以为「我登记过了」）。
+      只会让人以为「我登记过了」）；
+    - **composition 反向钉（1b:127-128,140 同款）**：search 是 composition 层
+      （与 agent 同类，R26），不许进契约 1，但必须在契约 3 的 source 侧。
     """
     cs = _pyproject_contracts()
     ind = next(c for c in cs.values() if c["type"] == "independence")
@@ -39,6 +143,9 @@ def test_1c_contract_membership_not_undercounted() -> None:
     forbidden = [c for c in cs.values() if c["type"] == "forbidden"]
     agent_c3 = next(c for c in forbidden if c["forbidden_modules"] == ["app.modules.agent"])
     assert "app.modules.ui_test" in agent_c3["source_modules"], "契约 3 漏登记 ui_test"
+    assert "app.modules.search" in agent_c3["source_modules"], "契约 3 漏登记 search"
+    assert "app.modules.search" not in set(ind["modules"]), \
+        "search 是 composition 层（正向读领域模型），进契约 1 必假炸"
 
     core_c2 = next(c for c in forbidden if c["source_modules"] == ["app.core"])
     exec_c4 = next(c for c in forbidden if c["source_modules"] == ["app.modules.execution"])
