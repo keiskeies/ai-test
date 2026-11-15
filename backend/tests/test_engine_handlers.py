@@ -1,0 +1,753 @@
+"""1B T7：kind handler 注册表（§8.1 §7.4 §8.2 §8.5 §8.6）。
+
+这一层是场景引擎的分发面：runner（T8）只管「按顺序取节点、交给 handler、落库」，
+所有 kind 语义都在这里。所以测试钉四类事：
+
+1. 状态口径不外溢：detail 里跑的是 RunStepResult 那套词（running/pass/fail/skip/
+   error/cancelled），run_record 那套（passed/failed/error）留给 T9 汇总时映射；
+2. 容器语义：loop / foreach / if / group 如何消化 break|continue、如何决定父状态；
+3. 取消落在长等待里（§8.2）：sleep 按 500ms 切片、每片查旗标，不是等满了才发现；
+4. API 类步骤复用 1A 既有口径：断言来自请求自身（run_api 内部评估一次），
+   环境超时只在请求没写 timeout_ms 时生效（与 api_debug 同口径）。
+
+内存靶手法见 1A tests/test_execution_core.py：给 run_api 传 ASGITransport。
+api_case 步骤经注册表调 api_case_resolve（R44），需要真 session 与真项目数据，
+靶地址由变量 base 渲染进 url。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+
+import pytest
+from fakeredis import FakeAsyncRedis
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from httpx import ASGITransport, AsyncBaseTransport, ConnectError
+
+from app.core.eventbus import EventBus
+from app.modules.scenario.engine.context import ExecutionContext
+from app.modules.scenario.engine.events import request_cancel
+from app.modules.scenario.engine.handlers import (
+    HANDLERS,
+    BranchResult,
+    dispatch,
+    make_runner,
+)
+
+# —— 内存靶：一个够小的「被测系统」 ——————————————————————————
+
+target = FastAPI()
+_hits: list[str] = []
+
+
+@target.post("/login")
+async def login(request: Request):
+    _hits.append("login")
+    return JSONResponse({"token": "tk-1", "uid": 42, "code": "0"})
+
+
+@target.get("/order")
+async def order(request: Request):
+    # 把 query 与 authorization 都记下来：验证「变量真的渲染进请求」必须看得见内容，
+    # 只记被调用过几次的话，参数丢失会测不出来。
+    _hits.append("order:" + request.headers.get("authorization", "")
+                 + ":" + request.query_params.get("state", "?"))
+    return JSONResponse({"id": 7, "state": request.query_params.get("state", "?")})
+
+
+@target.get("/flaky")
+async def flaky():
+    """前两次 Pending、第三次起 Succeeded：验 loop.while 真的在转圈而不是假退出。"""
+    n = _hits.count("flaky")
+    _hits.append("flaky")
+    return JSONResponse({"state": "Pending" if n < 2 else "Succeeded"})
+
+
+TR = ASGITransport(app=target)
+BASE = "http://tp-target"
+
+
+class BoomTransport(AsyncBaseTransport):
+    """必炸的传输层：注入式靶子根本不看 host，所以「连不上」只能自己造。
+
+    原测试写的是 url=http://127.0.0.1:1/x，配着 ASGITransport 永远走不到网络层
+    （ASGITransport 直接进程内派发给 target，host 与端口都被忽略），于是拿到的是
+    target 的 404 而不是 ConnectError —— error 判据从没被真的验过。
+    """
+
+    async def handle_async_request(self, request):  # pragma: no cover - 必须先抛
+        raise ConnectError("connection refused（测试注入：模拟目标不可达）")
+
+
+BOOM = BoomTransport()
+
+
+@pytest.fixture(autouse=True)
+def _reset_hits():
+    _hits.clear()
+    yield
+    _hits.clear()
+
+
+# —— 脚手架 —————————————————————————————————————————
+
+
+def make_ctx(vars_=None, *, bus=None, run_id="run-h", transport=TR, actor=None):
+    raw = FakeAsyncRedis(decode_responses=True)
+    return ExecutionContext(None, bus or EventBus(raw), run_id, "p-h",
+                            {"base": BASE, **(vars_ or {})}, {}, 10_000,
+                            actor=actor, transport=transport)
+
+
+def node(key, kind, *, config=None, ref=None, children=None, name=None, disable=False):
+    return {"key": key, "kind": kind, "name": name or key, "ref": ref, "disable": disable,
+            "config": config or {}, "children": children or []}
+
+
+async def run_one(n, ctx, **kw):
+    """走注册表分发（注册表本身就是被测契约），容器默认用真 runner 递归。"""
+    kw.setdefault("run_children", make_runner(ctx))
+    return await dispatch(n, ctx, **kw)
+
+
+def hd(url, **kw):
+    """http_direct 节点配置：config 自身就是请求描述（勘误①）。"""
+    cfg = {"url": url, "method": "GET"}
+    cfg.update(kw)
+    return cfg
+
+
+def codes(outcomes):
+    return [o.status for o in outcomes]
+
+
+def n_order() -> int:
+    """发过几次 /order。list.count 是精确匹配，不能用它数前缀。"""
+    return sum(1 for h in _hits if h.startswith("order:"))
+
+
+
+# —— 注册表形状（13 个 kind，两个不注册） ————————————————
+
+
+def test_registry_covers_exactly_the_1b_kinds() -> None:
+    """15 个 kind 里 1B 能跑 13 个：ui_case/adb_case 故意不注册（R48）。"""
+    assert set(HANDLERS) == {
+        "api_case", "http_direct", "sleep", "loop", "if", "foreach", "break", "continue",
+        "script", "extract", "assert", "set_var", "group",
+    }
+
+
+def test_handler_takes_node_ctx_and_run_children() -> None:
+    """契约形状：所有 handler 都是 (node, ctx, *, run_children, in_loop) 的 async 函数。"""
+    import inspect
+
+    for kind, fn in HANDLERS.items():
+        sig = inspect.signature(fn)
+        assert inspect.iscoroutinefunction(fn), kind + " 必须是 async handler"
+        assert list(sig.parameters)[:2] == ["node", "ctx"], kind
+        assert "run_children" in sig.parameters, kind
+
+
+# —— http_direct：config 自身就是请求描述（勘误①） ——————————
+
+
+async def test_http_direct_sends_and_evaluates_assertions() -> None:
+    ctx = make_ctx()
+    cfg = hd("${base}/order", params=[["state", "open"]],
+             headers=[["Authorization", "Bearer ${tok}"]],
+             assertions=[{"type": "status_code", "expected": 200},
+                         {"type": "json_path_equals", "path": "$.state", "expected": "open"}])
+    ctx.vars["tok"] = "tk-9"
+    out = await run_one(node("h1", "http_direct", config=cfg), ctx)
+    assert out.status == "pass", out.message
+    assert [a["passed"] for a in out.detail["assertions"]] == [True, True]
+    assert _hits == ["order:Bearer tk-9:open"], "变量必须渲染进 URL/query/header"
+    # last_response 供后续 assert/extract 速取（§7.5）
+    assert ctx.last_response["status"] == 200
+    assert json.loads(ctx.last_response["body"])["state"] == "open"
+
+
+async def test_http_direct_assertion_failure_is_fail_not_error() -> None:
+    """断言不成立是业务结论（fail），不是步骤异常（error）——报告页要分开显示。"""
+    ctx = make_ctx()
+    cfg = hd("${base}/order", assertions=[{"type": "status_code", "expected": 418}])
+    out = await run_one(node("h2", "http_direct", config=cfg), ctx)
+    assert out.status == "fail"
+    assert not out.detail["assertions"][0]["passed"]
+
+
+async def test_http_direct_network_error_is_error() -> None:
+    """连不上是 error（执行失败），不是 fail（断言不成立）：两种红含义不同。"""
+    ctx = make_ctx(transport=BOOM)
+    out = await run_one(node("h3", "http_direct", config=hd("${base}/order")), ctx)
+    assert out.status == "error"
+    assert out.detail["error"], "网络错误原文要进 detail，否则报告只有一句失败"
+
+
+async def test_http_direct_env_timeout_only_when_unset() -> None:
+    """与 api_debug 同口径：请求自己写了 timeout_ms，环境/全局值不得悄悄覆盖。"""
+    ctx = make_ctx()
+    out = await run_one(node("h4", "http_direct", config=hd("${base}/order")), ctx)
+    assert out.detail["request"]["timeout_ms"] == ctx.timeout_ms
+    out2 = await run_one(node("h5", "http_direct",
+                             config=hd("${base}/order", timeout_ms=4321)), ctx)
+    assert out2.detail["request"]["timeout_ms"] == 4321
+
+
+# —— sleep：取消要落在长等待里（§8.2） ——————————————————
+
+
+async def test_sleep_runs_to_completion_when_not_cancelled() -> None:
+    ctx = make_ctx()
+    t0 = time.perf_counter()
+    out = await run_one(node("s0", "sleep", config={"ms": 220}), ctx)
+    el = time.perf_counter() - t0
+    assert out.status == "pass" and el >= 0.20, "没取消就得睡满，否则等待步骤形同虚设"
+
+
+async def test_sleep_is_cut_short_by_cancel_within_one_slice() -> None:
+    """5s 的 sleep 中途置 cancel：必须在一个 500ms 切片内退出，而不是等满 5s。
+
+    这是 §8.2「取消落在长等待里」唯一的可执行验证点。等满再检查的话，用户点停止
+    要等五分钟，定时任务的排队队列会被一个卡住的场景全部堵死。
+    """
+    ctx = make_ctx()
+
+    async def cancel_soon() -> None:
+        await asyncio.sleep(0.08)
+        await request_cancel(ctx.bus, ctx.run_id, reason="user")
+
+    task = asyncio.create_task(cancel_soon())
+    t0 = time.perf_counter()
+    out = await run_one(node("s1", "sleep", config={"ms": 5000}), ctx)
+    elapsed = time.perf_counter() - t0
+    await task
+    assert out.status == "cancelled"
+    assert elapsed < 1.5, "等了 " + format(elapsed, ".2f") + "s：切片太大或压根没查旗标"
+    assert "取消" in (out.message or "")
+
+
+async def test_sleep_already_cancelled_does_not_sleep_at_all() -> None:
+    ctx = make_ctx()
+    await request_cancel(ctx.bus, ctx.run_id)
+    t0 = time.perf_counter()
+    out = await run_one(node("s2", "sleep", config={"ms": 5000}), ctx)
+    assert out.status == "cancelled" and time.perf_counter() - t0 < 0.5
+
+
+# —— 停用与未注册 kind ——————————————————————————————
+
+
+async def test_disabled_step_is_skipped_without_running() -> None:
+    """disable=true → skip：画布上灰掉的步骤不得真的发请求。"""
+    ctx = make_ctx()
+    out = await run_one(node("d1", "http_direct", config=hd("${base}/order"), disable=True), ctx)
+    assert out.status == "skip"
+    assert _hits == [], "停用的步骤被真的执行了"
+
+
+async def test_ui_and_adb_steps_are_errors_not_silent_skips() -> None:
+    """1B 不跑 UI/ADB：必须是 error 并说明几期开放，不能静默跳过。
+
+    静默跳过会让一条其实什么都没测的场景在报告里显示绿色——比红色危险得多。
+    """
+    ctx = make_ctx()
+    for kind, ver in (("ui_case", "1C"), ("adb_case", "1D")):
+        out = await run_one(node("u-" + kind, kind, ref="asset-1"), ctx)
+        assert out.status == "error", kind
+        assert ver in out.message, "要告诉用户几期开放，否则他只看到一个不明所以的红点"
+
+
+async def test_unknown_kind_is_an_error() -> None:
+    ctx = make_ctx()
+    out = await run_one(node("z", "teleport"), ctx)
+    assert out.status == "error" and "teleport" in out.message
+
+
+# —— set_var / extract / assert / script ————————————————
+
+
+async def test_set_var_writes_and_renders_into_next_step() -> None:
+    ctx = make_ctx()
+    out = await run_one(node("v1", "set_var", config={"vars": {"tok": "tk-9", "n": 3}}), ctx)
+    assert out.status == "pass"
+    assert ctx.vars["tok"] == "tk-9" and ctx.vars["n"] == "3", "vars 一律 str（T6 口径）"
+    assert out.vars == {"tok": "tk-9", "n": "3"}, "handler 通过返回值交变量，别偷写 ctx"
+    out2 = await run_one(node("v2", "http_direct", config=hd("${base}/order",
+                           params=[["t", "${tok}"]])), ctx)
+    assert out2.status == "pass"
+
+
+async def test_extract_then_next_step_uses_extracted_var() -> None:
+    """§7.5 的关键链路：extract 提 uid → 下一步 ${uid} 生效（T8/T11 重跑都靠它）。"""
+    ctx = make_ctx()
+    await run_one(node("e0", "http_direct", config=hd("${base}/login", method="POST",
+                       body={"type": "json", "content": "{}"})), ctx)
+    out = await run_one(node("e1", "extract", config={"rules": [
+        {"var": "uid", "from": "last_response", "expr": "$.uid"},
+        {"var": "tk", "from": "last_response", "expr": "$.token"}]}), ctx)
+    assert out.status == "pass", out.message
+    assert ctx.vars["uid"] == "42" and ctx.vars["tk"] == "tk-1"
+    nxt = await run_one(node("e2", "http_direct", config=hd("${base}/order",
+                           headers=[["Authorization", "Bearer ${tk}"]])), ctx)
+    assert nxt.status == "pass"
+    assert _hits[-1] == "order:Bearer tk-1:?", "提取的值必须真的进到下一个请求里"
+
+
+async def test_extract_missing_path_is_error_with_path_name() -> None:
+    """路径取不到 → error 且点名是哪个表达式：只说「提取失败」用户无从下手。"""
+    ctx = make_ctx()
+    await run_one(node("x0", "http_direct", config=hd("${base}/order")), ctx)
+    out = await run_one(node("x1", "extract", config={"rules": [{"var": "nope",
+                                                                 "expr": "$.missing.deep"}]}), ctx)
+    assert out.status == "error"
+    assert "$.missing.deep" in out.message
+
+
+async def test_extract_without_response_is_error() -> None:
+    ctx = make_ctx()
+    out = await run_one(node("x2", "extract", config={"rules": [{"var": "a", "expr": "$.id"}]}), ctx)
+    assert out.status == "error" and "响应" in out.message
+
+
+async def test_assert_passes_against_last_response() -> None:
+    ctx = make_ctx()
+    await run_one(node("a0", "http_direct", config=hd("${base}/order", params=[["state", "ok"]])), ctx)
+    out = await run_one(node("a1", "assert", config={"assertions": [
+        {"type": "status_code", "expected": 200},
+        {"type": "body_contains", "expected": "ok"}]}), ctx)
+    assert out.status == "pass"
+    assert len(out.detail["assertions"]) == 2
+
+
+async def test_assert_failure_is_fail_with_rows() -> None:
+    ctx = make_ctx()
+    await run_one(node("a2", "http_direct", config=hd("${base}/order")), ctx)
+    out = await run_one(node("a3", "assert", config={"assertions": [
+        {"type": "json_path_equals", "path": "$.id", "expected": 999}]}), ctx)
+    assert out.status == "fail"
+    row = out.detail["assertions"][0]
+    assert row["passed"] is False and row["expected"] == 999 and row["actual"] == 7, (
+        "期望/实际都要给出，报告页不能只说断言失败")
+
+
+async def test_assert_without_response_is_error() -> None:
+    ctx = make_ctx()
+    out = await run_one(node("a4", "assert", config={"assertions": [
+        {"type": "status_code", "expected": 200}]}), ctx)
+    assert out.status == "error" and "响应" in out.message
+
+
+async def test_script_writes_vars_and_logs() -> None:
+    """§8.5：脚本经沙箱跑，vars 回写、log() 进 detail.logs。"""
+    ctx = make_ctx({"n": "3"})
+    code = "log('准备下单')\nctx.vars['total'] = str(int(ctx.vars['n']) * 2)\n"
+    out = await run_one(node("sc1", "script", config={"code": code}), ctx)
+    assert out.status == "pass", out.message
+    assert ctx.vars["total"] == "6"
+    assert out.detail["logs"] == ["准备下单"]
+    assert out.detail["script"] == code, "报告页要能回看脚本原文"
+
+
+async def test_script_failure_is_error_with_reason() -> None:
+    ctx = make_ctx()
+    out = await run_one(node("sc2", "script", config={"code": "ctx.vars['x'] = 1/0"}), ctx)
+    assert out.status == "error"
+    assert "ZeroDivisionError" in out.message
+
+
+async def test_script_guardrails_hold_here_too() -> None:
+    """script 步骤复用同一沙箱：红线不能在这条路径上松掉。"""
+    ctx = make_ctx()
+    out = await run_one(node("sc3", "script", config={"code": "import os\nos.getcwd()"}), ctx)
+    assert out.status == "error" and "os" in out.message
+
+
+async def test_script_assertion_failure_is_fail_not_error() -> None:
+    """脚本里 assert 不成立是业务结论（与 sandbox 的口径一致）。"""
+    ctx = make_ctx()
+    out = await run_one(node("sc4", "script", config={"code": "assert 1 == 2, '接口应返回成功'"}), ctx)
+    assert out.status == "fail"
+    assert "接口应返回成功" in out.message
+
+
+# —— if：分支顺序与 else 兜底（§7.4） ————————————————
+
+
+async def test_if_takes_first_matching_branch_only() -> None:
+    """分支按顺序求值，命中第一个就停：这是 if 的语义，不是并行全跑。"""
+    ctx = make_ctx({"code": "1"})
+    n = node("if1", "if", config={"branches": [
+        {"cond": "ctx.vars['code'] == '1'", "children": [node("if1.1", "set_var",
+                                                              config={"vars": {"hit": "a"}})]},
+        {"cond": "ctx.vars['code'] == '1'", "children": [node("if1.2", "set_var",
+                                                              config={"vars": {"hit": "b"}})]},
+        {"cond": "else", "children": [node("if1.3", "set_var", config={"vars": {"hit": "c"}})]}]})
+    out = await run_one(n, ctx)
+    assert out.status == "pass"
+    assert ctx.vars["hit"] == "a", "后面的分支不得再执行"
+    assert ctx.vars.get("hit_b") is None
+
+
+async def test_if_falls_through_to_else() -> None:
+    ctx = make_ctx({"code": "9"})
+    n = node("if2", "if", config={"branches": [
+        {"cond": "ctx.vars['code'] == '1'", "children": [node("if2.1", "set_var",
+                                                              config={"vars": {"hit": "a"}})]},
+        {"cond": "else", "children": [node("if2.2", "set_var", config={"vars": {"hit": "else"}})]}]})
+    out = await run_one(n, ctx)
+    assert out.status == "pass" and ctx.vars["hit"] == "else"
+
+
+async def test_if_marks_untaken_children_as_skipped() -> None:
+    """未命中分支的子节点要出现在结果里标 skip：报告页否则看不出「有条路没走」。"""
+    ctx = make_ctx({"code": "9"})
+    n = node("if3", "if", config={"branches": [
+        {"cond": "ctx.vars['code'] == '1'", "children": [node("if3.1", "set_var",
+                                                              config={"vars": {"x": "1"}})]},
+        {"cond": "else", "children": [node("if3.2", "set_var", config={"vars": {"x": "2"}})]}]})
+    out = await run_one(n, ctx)
+    skipped = [o for o in out.children if o.status == "skip"]
+    assert [o.key for o in skipped] == ["if3.1"], "跳过的是未命中分支的子节点"
+
+
+async def test_if_with_no_branch_taken_is_pass() -> None:
+    """没有 else 且都不成立：整步 pass（这就是「可选分支」的正常用法）。"""
+    ctx = make_ctx({"code": "9"})
+    n = node("if4", "if", config={"branches": [
+        {"cond": "ctx.vars['code'] == '1'", "children": [node("if4.1", "set_var",
+                                                              config={"vars": {"x": "1"}})]}]})
+    out = await run_one(n, ctx)
+    assert out.status == "pass"
+    assert codes([o for c in out.children for o in [c]]) == ["skip"]
+
+
+async def test_if_broken_condition_takes_else_and_reports_it() -> None:
+    """条件写坏（KeyError）→ 按假处理走 else，并把原因留在 message 里。
+
+    刻意不让整个 run 崩：一个手滑的条件表达式不该毁掉已经跑完的二十步。
+    """
+    ctx = make_ctx()
+    n = node("if5", "if", config={"branches": [
+        {"cond": "ctx.vars['never_set'] == '1'", "children": [node("if5.1", "set_var",
+                                                                   config={"vars": {"h": "a"}})]},
+        {"cond": "else", "children": [node("if5.2", "set_var", config={"vars": {"h": "b"}})]}]})
+    out = await run_one(n, ctx)
+    assert ctx.vars["h"] == "b"
+    assert out.status == "pass"
+    assert any("KeyError" in (c.message or "") for c in out.children), "要留下可查的痕迹"
+
+
+async def test_if_child_failure_fails_the_step() -> None:
+    ctx = make_ctx({"code": "1"})
+    n = node("if6", "if", config={"branches": [
+        {"cond": "else", "children": [node("if6.1", "assert",
+                                           config={"assertions": [{"type": "status_code",
+                                                                   "expected": 200}]})]}]})
+    out = await run_one(n, ctx)
+    assert out.status == "fail", "分支里的步骤失败必须冒泡，否则 if 变成失败吸尘器"
+
+
+# —— loop：count / while / max_iter / break|continue ————————
+
+
+async def test_loop_count_runs_max_iter_times() -> None:
+    ctx = make_ctx()
+    n = node("L1", "loop", config={"mode": "count", "max_iter": 3},
+             children=[node("L1.1", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx)
+    assert out.status == "pass"
+    assert n_order() == 3, "count 模式 = 跑满 max_iter 轮（勘误④）"
+    assert out.iterations == 3
+
+
+async def test_loop_while_exits_when_condition_becomes_true() -> None:
+    """/flaky 前两次 Pending、第三次 Succeeded：验 while 真的在转圈且会自己收束。
+
+    条件写成 ctx.vars.get("state", "Pending") == "Pending" —— 与 §7.4 的原型例子同形
+    （ctx.vars.get("ok") != "1"）：首轮之前就有确定真值，不依赖「上一轮响应」这种首轮
+    还不存在的东西。状态由循环体内的 extract 更新，是真实轮询任务的写法。
+    """
+    ctx = make_ctx()
+    n = node("L2", "loop", config={"mode": "while", "max_iter": 10,
+                                   "cond": "ctx.vars.get('state', 'Pending') == 'Pending'"},
+             children=[node("L2.1", "http_direct", config=hd("${base}/flaky")),
+                       node("L2.2", "extract", config={"rules": [
+                           {"var": "state", "expr": "$.state"}]})])
+    out = await run_one(n, ctx)
+    assert out.status == "pass", out.message
+    assert _hits.count("flaky") == 3, "转了 " + str(_hits.count("flaky")) + " 圈：条件判定没生效"
+    assert out.iterations == 3
+    assert ctx.vars["state"] == "Succeeded"
+
+
+async def test_loop_stops_at_max_iter_when_condition_never_satisfied() -> None:
+    """条件永远成立时靠 max_iter 硬上限收口：这是防死循环的唯一保障。"""
+    ctx = make_ctx()
+    n = node("L3", "loop", config={"mode": "while", "max_iter": 4, "cond": "1 == 1"},
+             children=[node("L3.1", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx)
+    assert out.iterations == 4
+    assert n_order() == 4
+    assert out.status == "pass"
+    assert "上限" in (out.message or ""), "要说明是没等到条件而非成功，否则用户以为重试成功了"
+
+
+async def test_loop_condition_error_exits_loop_and_marks_step_error() -> None:
+    """条件本身求值失败（碰红线/语法错）→ 步骤 error：静默退出会把错误藏起来。"""
+    ctx = make_ctx()
+    n = node("L4", "loop", config={"mode": "while", "max_iter": 5, "cond": "open('x')"},
+             children=[node("L4.1", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx)
+    assert out.status == "error"
+    assert _hits == [], "条件都不成立就不该跑第一轮"
+
+
+async def test_loop_zero_iterations_when_condition_false_at_start() -> None:
+    """while 一开始就不成立 → 0 轮、pass：这是「跳过直到条件成立」的正常写法。"""
+    ctx = make_ctx()
+    n = node("L5", "loop", config={"mode": "while", "max_iter": 5, "cond": "1 == 2"},
+             children=[node("L5.1", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx)
+    assert out.status == "pass" and out.iterations == 0 and _hits == []
+
+
+
+async def test_break_exits_loop_early() -> None:
+    """break 提前跳出：数到 2 就停，后面的轮次不再起。
+
+    用脚本自己累加计数，不依赖「loop 自动写入轮次变量」：设计 §7.4 的 loop config
+    只有 mode/cond/max_iter 三件，不替它发明第四个字段（勘误④的同一个教训）。
+    """
+    ctx = make_ctx()
+    n = node("L6", "loop", config={"mode": "count", "max_iter": 5}, children=[
+        node("L6.1", "script",
+             config={"code": "ctx.vars['n'] = str(int(ctx.vars.get('n', '0')) + 1)"}),
+        node("L6.2", "if", config={"branches": [
+            {"cond": "ctx.vars.get('n') == '2'",
+             "children": [node("L6.2.1", "break")]}]}),
+        node("L6.3", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx, in_loop=True)
+    assert out.status == "pass"
+    assert out.iterations == 2, "数到 2 的那一轮应在 break 处收束"
+    # 第 2 轮在 break 处就收束了，那一轮的 http 步骤根本不执行 → 只发过 1 次。
+    # （原断言写的是 2，与上一行自相矛盾：iterations 到 2 就说明第 2 轮没跑完。）
+    assert n_order() == 1, "break 之后的步骤与轮次一次都不该发"
+
+
+async def test_continue_skips_rest_of_iteration_only() -> None:
+    """continue 只跳过本轮剩余步骤，循环本身继续跑满。"""
+    ctx = make_ctx()
+    n = node("L7", "loop", config={"mode": "count", "max_iter": 3}, children=[
+        node("L7.1", "if", config={"branches": [
+            {"cond": "1 == 1", "children": [node("L7.1.1", "continue")]}]}),
+        node("L7.2", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx, in_loop=True)
+    assert out.iterations == 3, "continue 不该终止循环"
+    assert _hits == [], "每轮都在 continue 处跳过后续"
+
+
+async def test_control_outside_loop_is_error() -> None:
+    """break/continue 落在循环外 → error（与 T4 的保存校验双保险）。
+
+    保存校验挡得住画布保存，但 step_graph 也可能来自 Agent 生成或直接改库；
+    执行期这第二道必须也在，而且要说清是哪一步。
+    """
+    ctx = make_ctx()
+    for kind in ("break", "continue"):
+        out = await run_one(node("c-" + kind, kind), ctx, in_loop=False)
+        assert out.status == "error", kind
+        assert "循环" in out.message, kind
+
+
+# —— foreach：逐行写 item_var（§7.4 + 勘误⑥） ————————
+
+
+async def test_foreach_runs_children_once_per_row() -> None:
+    """三行各执行一次，且 item_var 逐行变化——数据驱动的最小闭环。"""
+    ctx = make_ctx({"users": json.dumps(["a", "b", "c"])})
+    n = node("F1", "foreach", config={"list_var": "users", "item_var": "u"},
+             children=[node("F1.1", "http_direct",
+                            config=hd("${base}/order", params=[["state", "${u}"]]))])
+    out = await run_one(n, ctx)
+    assert out.status == "pass", out.message
+    assert out.iterations == 3
+    assert _hits == ["order::a", "order::b", "order::c"], (
+        "逐行变化必须体现在真实请求上，只数次数测不出参数丢失")
+    assert ctx.vars["u"] == "c", "结束后停在最后一行（不是残留初值）"
+
+
+async def test_foreach_accepts_native_list_var() -> None:
+    """list_var 既接受 JSON 字符串也接受真 list：Agent 直接写 vars 时不必 JSON 化。
+
+    这里注入 list 用 run_lists（假 run_children 只观察 ctx.vars）：vars 走 DB 取数
+    是 T8 的事，T7 不碰数据库，所以真 list 由这个入口喂进来。
+    """
+    seen = []
+
+    async def rc(nodes, parent_key, **kw):
+        seen.append(ctx.vars.get("it"))
+        return BranchResult(status="pass", stopped=False, outcomes=[])
+
+    ctx = make_ctx()
+    out = await dispatch(node("F2", "foreach", config={"list_var": "items", "item_var": "it"}),
+                         ctx, run_children=rc, run_lists={"items": [1, 2]})
+    assert out.status == "pass" and out.iterations == 2
+    assert seen == ["1", "2"], "标量按 str 落 vars（勘误⑥）"
+
+
+async def test_foreach_serialises_dict_items_as_json() -> None:
+    """dict/list 元素进 vars 要 json.dumps(ensure_ascii=False)：脚本里再 json.loads。"""
+    seen = []
+
+    async def rc(nodes, parent_key, **kw):
+        seen.append(ctx.vars.get("r"))
+        return BranchResult(status="pass", stopped=False, outcomes=[])
+
+    ctx = make_ctx()
+    await dispatch(node("F3", "foreach", config={"list_var": "rows", "item_var": "r"}), ctx,
+                   run_children=rc, run_lists={"rows": [{"名": "张三"}, {"名": "李四"}]})
+    assert json.loads(seen[0])["名"] == "张三", "中文必须原样保留，不得转义成 u+XXXX 序列"
+    assert len(seen) == 2
+
+
+async def test_foreach_missing_or_bad_list_is_error() -> None:
+    ctx = make_ctx({"users": "not-json"})
+    out = await run_one(node("F4", "foreach", config={"list_var": "users", "item_var": "u"}), ctx)
+    assert out.status == "error" and "users" in out.message
+    ctx2 = make_ctx()
+    out2 = await run_one(node("F5", "foreach", config={"list_var": "absent", "item_var": "u"}), ctx2)
+    assert out2.status == "error" and "absent" in out2.message
+
+
+async def test_foreach_empty_list_is_pass_with_zero_iterations() -> None:
+    calls = []
+
+    async def rc(nodes, parent_key, **kw):
+        calls.append(nodes)
+        return BranchResult(status="pass", stopped=False, outcomes=[])
+
+    ctx = make_ctx({"users": "[]"})
+    out = await dispatch(node("F6", "foreach", config={"list_var": "users", "item_var": "u"}), ctx,
+                         run_children=rc)
+    assert out.status == "pass" and out.iterations == 0 and calls == []
+
+
+# —— group：一期只是串行容器（§7.4） ————————————————
+
+
+async def test_group_runs_children_in_serial_order() -> None:
+    ctx = make_ctx()
+    n = node("G1", "group", name="下单流程", children=[
+        node("G1.1", "http_direct", config=hd("${base}/order")),
+        node("G1.2", "http_direct", config=hd("${base}/order")),
+        node("G1.3", "http_direct", config=hd("${base}/order"))])
+    out = await run_one(n, ctx)
+    assert out.status == "pass"
+    assert [c.key for c in out.children] == ["G1.1", "G1.2", "G1.3"], "顺序即数组顺序"
+    assert len(_hits) == 3
+
+
+async def test_group_child_failure_fails_group() -> None:
+    """子步骤失败必须让 group 变红：分组不能当失败吸尘器。"""
+    ctx = make_ctx()
+    n = node("G2", "group", children=[
+        node("G2.1", "http_direct",
+             config=hd("${base}/order", assertions=[{"type": "status_code", "expected": 418}]))])
+    out = await run_one(n, ctx)
+    assert out.status == "fail", "子步骤 fail 必须冒泡到 group"
+
+
+# —— api_case：经注册表取有效请求（R44 + 勘误③） ————————
+
+
+async def _kit(client, h, name):
+    """造一个项目 + 定义 + 用例；定义 url 用 ${base} 变量指向内存靶。"""
+    pid = (await client.post("/api/v1/projects", json={"name": name}, headers=h)).json()["id"]
+    req = {"url": "${base}/login", "method": "POST",
+           "body": {"type": "json", "content": "{}"},
+           "assertions": [{"type": "status_code", "expected": 200}]}
+    did = (await client.post("/api/v1/api-definitions", headers=h,
+                             json={"project_id": pid, "name": "登录", "method": "POST",
+                                   "path": "/login", "request": req})).json()["id"]
+    cid = (await client.post("/api/v1/api-cases", headers=h,
+                             json={"project_id": pid, "definition_id": did,
+                                   "name": "正常登录"})).json()["id"]
+    return pid, cid
+
+
+async def test_api_case_resolves_via_registry_and_runs(client, session, make_user) -> None:
+    """完整链路：resolve（合并定义与用例）→ 渲染 → 发送 → 断言 → last_response。
+
+    这里必须用真 session：api_case_resolve 有 ensure_project_access，走的是真权限
+    resolver。伪造 perms 的 ctx 测不出权限（1A 的同一个教训）。
+    """
+    u, h = await make_user("h7case")
+    pid, cid = await _kit(client, h, "h7a")
+    ctx = ExecutionContext(session, EventBus(FakeAsyncRedis(decode_responses=True)),
+                           "run-c", pid, {"base": BASE}, {}, 10_000, transport=TR,
+                           actor={"user_id": u.id, "user_name": u.name,
+                                  "is_system_admin": u.is_system_admin,
+                                  "perms": {"api:case:read"}, "entry": "web"})
+    out = await run_one(node("c1", "api_case", ref=cid), ctx)
+    assert out.status == "pass", out.message
+    assert _hits == ["login"]
+    assert ctx.last_response["status"] == 200
+    assert [a["type"] for a in out.detail["assertions"]] == ["status_code"]
+    assert out.detail["request"]["url"] == BASE + "/login", "detail 里要能看到渲染后的真实请求"
+
+
+async def test_api_case_missing_actor_is_error_with_reason(client, session, make_user) -> None:
+    """没有发起人身份（系统触发未配归属人）→ error 且说清原因，不是含糊的 403。
+
+    定时任务最常见的坑就是「Owner 离职后场景全红却看不出为什么」，文案必须直指身份缺失。
+    """
+    u, h = await make_user("h7nobody")
+    pid, cid = await _kit(client, h, "h7b")
+    ctx = ExecutionContext(session, EventBus(FakeAsyncRedis(decode_responses=True)),
+                           "run-c2", pid, {"base": BASE}, {}, 10_000, transport=TR)
+    out = await run_one(node("c2", "api_case", ref=cid), ctx)
+    assert out.status == "error"
+    assert "身份" in out.message
+    assert _hits == [], "拿不到身份就不该发请求"
+
+
+async def test_api_case_outsider_is_error_not_exception(client, session, make_user) -> None:
+    """非项目成员的身份 → 步骤 error 并带上 not_found 的原因，绝不把 ApiError 抛穿 runner。"""
+    u, h = await make_user("h7own")
+    pid, cid = await _kit(client, h, "h7c")
+    other, _ = await make_user("h7out")
+    ctx = ExecutionContext(session, EventBus(FakeAsyncRedis(decode_responses=True)),
+                           "run-c3", pid, {"base": BASE}, {}, 10_000, transport=TR,
+                           actor={"user_id": other.id, "user_name": other.name,
+                                  "is_system_admin": False, "perms": set(), "entry": "web"})
+    out = await run_one(node("c3", "api_case", ref=cid), ctx)
+    assert out.status == "error"
+    assert out.message, "错误原因必须留在 message 里，报告页才有话可说"
+
+
+# —— 边界：缺变量与非法提取来源 ——————————————————————
+
+
+async def test_missing_variable_is_error_naming_the_var() -> None:
+    """渲染缺变量 → error 且点名变量（§7.5 的口径，报告页直接照着补）。"""
+    ctx = make_ctx()
+    out = await run_one(node("m1", "http_direct", config=hd("${base}/x?u=${absent}")), ctx)
+    assert out.status == "error"
+    assert "absent" in out.message
+
+
+async def test_extract_rejects_unknown_source() -> None:
+    """from 只认 last_response：其它值明确报错，不静默当 body_jsonpath 跑。
+
+    设计 §7.4 的示例带 "from": "last_response"，而 T4 的保存校验只要求 var+expr；
+    所以 from 缺省合法、写了别处必须说清（否则用户以为能从 header 取）。
+    """
+    ctx = make_ctx()
+    await run_one(node("m2", "http_direct", config=hd("${base}/order")), ctx)
+    out = await run_one(node("m3", "extract", config={"rules": [
+        {"var": "a", "from": "header", "expr": "$.x-id"}]}), ctx)
+    assert out.status == "error" and "header" in out.message

@@ -1,0 +1,875 @@
+"""kind handler 注册表：15 个 kind 里 1B 能跑的 13 个（§8.1 §7.4 §8.2 §8.5 §8.6）。
+
+分工要说清：runner（T8）负责「按顺序取节点、落库、发事件、展开数据集行」，本模块只负责
+**每种 kind 到底做什么**。所以每个 handler 都遵守同一份契约：
+
+    Handler = async (node, ctx, *, run_children, in_loop=False, run_lists=None) -> StepOutcome
+
+- 状态词只用 RunStepResult 那一套（pass/fail/skip/error/cancelled）。run_record 那套
+  （passed/failed/error）由 T9 汇总时映射，两层混用会让报告出现「步骤全绿但运行是红的」。
+- fail = 断言不成立（业务结论），error = 这一步没能执行完（网络、脚本崩、配置缺）。
+  两者在报告页是不同颜色、不同处置动作，绝不能合并成「失败」。
+- handler **不写 ctx.vars**：变量通过返回值的 vars 交出，由 dispatch 单点合并。这样
+  「这一步改了哪些变量」是可审计的（§8.3 单步重跑要据此回滚重放）。
+- detail 结构在这里钉死：{request, response, assertions, logs, error, script?}，
+  报告页（T12）与单步重跑（T11）都按它取数。
+- **容器是唯一的例外**：foreach 要在每一轮开始前把 item_var 写进 ctx.vars，因为子节点
+  在 run_children 内部执行，等返回值合并就晚了。除这一处作用域预置，handler 一律
+  通过返回值交变量。
+
+两处刻意的产品取向，都写在测试里钉住：
+- ui_case/adb_case 不注册（R48），执行期撞上给 error + 「1C/1D 开放」，绝不静默跳过：
+  一条其实什么都没测的场景显示绿色，比显示红色危险得多。
+- loop.while 是**先判条件再跑**（标准 while，不是 do-while）：§7.4 的轮询写法
+  「ctx.vars.get('state', 'Pending') == 'Pending'」首轮之前就有确定真值，先判条件
+  既能正常收束也让「条件写坏」在第一步就暴露；想要「至少跑一次」请自己套一层 group。
+  条件求值失败（碰红线/语法错）时 while 直接判 error 并退出，不静默当假收工——
+  「循环跑了 0 轮」和「循环成功收工」在报告里必须长得不一样。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.core.errors import ApiError
+from app.core.registry import REGISTRY
+from app.core.service import ServiceCtx
+from app.modules.execution.core import run_api
+from app.modules.scenario.engine.context import ExecutionContext
+from app.modules.scenario.engine.events import is_cancelled
+from app.shared.assertions import ResponseView, evaluate
+from app.shared.jsonpath import JsonPathMissing, jsonpath_get
+from app.shared.sandbox import evaluate_condition, run_script
+from app.shared.vars import MissingVar
+
+# 步骤级状态词表（与 execution.models.RunStepResult.status 同一套，勿增删）
+STATUS = ("pass", "fail", "error", "skip", "cancelled")
+# sleep 的取消检查粒度（§8.2）：500ms 兼顾「点停止立刻生效」与「Redis 别被打爆」
+SLEEP_SLICE_MS = 500
+# detail 里响应体最多内联多少字符：整包塞进 JSON 列会把报告页拖死（完整卸载见 T9/T13）
+ARTIFACT_INLINE_CHARS = 8000
+# 1B 尚无执行器的 kind → 开放期次（R48：拒绝执行但要说清几期能用）
+PENDING_KINDS = {"ui_case": "1C", "adb_case": "1D"}
+
+
+@dataclass
+class StepOutcome:
+    """一个步骤的执行结论。children/iterations 只对容器 kind 有意义。"""
+
+    status: str
+    message: str | None = None
+    detail: dict[str, Any] | None = None
+    vars: dict[str, str] | None = None
+    control: str | None = None          # None | "break" | "continue"
+    key: str | None = None
+    kind: str | None = None
+    children: list[StepOutcome] = field(default_factory=list)
+    iterations: int = 0
+    elapsed_ms: int | None = None
+
+
+@dataclass
+class BranchResult:
+    """一组子节点的聚合结论（勘误⑤）。
+
+    stopped 表示因 fail_fast / cancel / break|continue 提前中断，容器据此不再起下一轮。
+    control 是穿透容器的控制信号：break 可以藏在 loop > group > if > break 的任意深度，
+    聚合点是 run_children，所以控制信号必须在聚合处出现——让容器自己递归扫子树去找
+    等于把语义藏进遍历里，加一层容器就漏一次。
+    """
+
+    status: str
+    stopped: bool = False
+    outcomes: list[StepOutcome] = field(default_factory=list)
+    control: str | None = None
+
+
+def _stringify(value: Any) -> str:
+    """进 vars 的值一律 str（T6 口径）；dict/list 用 ensure_ascii=False 保中文（勘误⑥）。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _key_of(node: Mapping) -> str:
+    return str(node.get("key") or "?")
+
+
+def _cfg(node: Mapping) -> dict:
+    cfg = node.get("config")
+    return dict(cfg) if isinstance(cfg, Mapping) else {}
+
+
+def _detail(ctx: ExecutionContext, *, key: str, request: Any = None, response: Any = None,
+            assertions: list | None = None, error: str | None = None,
+            script: str | None = None) -> dict:
+    """detail 的唯一构造点：结构漂移会让报告页与重跑同时坏掉，且很难发现。"""
+    d: dict[str, Any] = {
+        "request": request,
+        "response": response,
+        "assertions": assertions or [],
+        "logs": ctx.logs_for(key),
+    }
+    if error:
+        d["error"] = error
+    if script is not None:
+        d["script"] = script      # 报告页要能回看脚本原文（§8.5）
+    return d
+
+
+def _response_view(result: Any, limit: int | None = ARTIFACT_INLINE_CHARS) -> dict:
+    """RunResult → last_response / detail.response 的统一形状（§7.5 供 assert/extract 速取）。
+
+    limit=None 给内存里的 last_response（extract 的 jsonpath 可能取长 JSON 的尾部），
+    默认上限给落库的 detail：整包响应塞进 JSON 列会把报告页与数据库一起拖死。
+    """
+    body = result.body_text
+    out: dict[str, Any] = {"status": result.status, "headers": result.headers,
+                           "elapsed_ms": result.elapsed_ms, "body_size": result.body_size,
+                           "truncated": bool(result.truncated)}
+    if limit is not None and isinstance(body, str) and len(body) > limit:
+        out["body"] = body[:limit]
+        out["body_inline_truncated"] = True
+    else:
+        out["body"] = body
+    return out
+
+
+def _describe_assertions(rows: list) -> str:
+    bad = [r for r in rows if not r.get("passed")]
+    if not bad:
+        return str(len(rows)) + " 条断言全部通过"
+    first = bad[0]
+    return (str(len(bad)) + "/" + str(len(rows)) + " 条断言未通过：" + str(first.get("type"))
+            + " 期望 " + repr(first.get("expected")) + " 实际 " + repr(first.get("actual")))
+
+
+# —— API 类步骤：http_direct / api_case ——————————————————
+
+
+def _build_request(cfg: Mapping, ctx: ExecutionContext) -> dict:
+    """http_direct 的 config 自身就是请求描述（勘误①，以 T4 已提交的 graph.py 为准）。
+
+    环境/全局超时只在请求自己没写 timeout_ms 时生效 —— 与 1A api_debug 同口径。
+    否则「环境里配了 3s」会悄悄让所有单步设过长超时的请求一起超时。
+    """
+    req: dict[str, Any] = {}
+    for k in ("method", "url", "headers", "params", "body", "timeout_ms", "assertions"):
+        if cfg.get(k) is not None:
+            req[k] = cfg[k]
+    req.setdefault("method", "GET")
+    if "timeout_ms" not in req:
+        req["timeout_ms"] = ctx.timeout_ms
+    return req
+
+
+def _apply_headers(req: dict, ctx: ExecutionContext) -> dict:
+    """环境/全局头打底，步骤自带头按键覆盖（大小写不敏感，§7.5）。
+
+    两边都是 [[k, v]] 对表（1A 口径）。必须先去重：httpx 会把重名头拼成逗号串，
+    于是 Authorization 变成 "tk-a, tk-b" —— 一个谁也没写过、却像正常头的值。
+    """
+    own = [list(p) for p in (req.get("headers") or []) if isinstance(p, (list, tuple))]
+    seen = {str(k).lower() for k, _ in own}
+    merged = list(own)
+    for k, v in (ctx.headers or {}).items():
+        if str(k).lower() not in seen:
+            merged.append([k, v])
+    req["headers"] = merged
+    return req
+
+
+async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | None = None,
+                extra_detail: dict | None = None) -> StepOutcome:
+    """发一次请求并归一状态：网络不通 = error，断言不过 = fail，全过 = pass。
+
+    状态判定只在这一处（照 execution.core.RunResult 的结论），T9 汇总运行状态时不再
+    二次判定 —— 两层各自判定迟早对不上，出现「步骤全绿但运行是红的」。
+
+    detail 里存的是**渲染后**的请求：报告页要说「实际发出去的到底是什么」，而不是
+    「用户写的模板长什么样」（§8.3 单步重跑也按这份请求复现）。渲染单独在这里算一次
+    给 detail 用，发给 run_api 的仍是原始 req —— 它内部会做同一遍单次渲染。两处都是
+    「同一函数 + 同一输入」，结果必然一致；反过来若把渲染结果再喂给 run_api，
+    变量值里带的 `${...}` 字面量会被展开第二遍（数据集里一个「价格 ${100}」就能触发）。
+    """
+    try:
+        sent = ctx.render(req)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        # 缺变量就不发请求：拿半个模板去打目标系统，坏了也算在它头上
+        return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+    try:
+        result = await run_api(req, variables=ctx.vars, transport=ctx.transport)
+    except MissingVar as e:  # 理论上到不了（上面已渲染过一遍），留着是为了不炸穿 runner
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+    # 内存里留完整 body（extract 的 jsonpath 可能在尾部），落库那份按上限截断
+    ctx.last_response = _response_view(result, limit=None)
+    view = _response_view(result)
+    rows = list(result.assertions or [])
+    detail = _detail(ctx, key=key, request=sent, response=view, assertions=rows,
+                     error=result.error)
+
+    if extra_detail:
+        detail.update(extra_detail)
+    if not result.ok:
+        return StepOutcome("error", "请求失败：" + str(result.error), detail,
+                           elapsed_ms=result.elapsed_ms)
+    if result.passed():
+        head = (subject + "：" if subject else "") + _describe_assertions(rows)
+        return StepOutcome("pass", head, detail, elapsed_ms=result.elapsed_ms)
+    return StepOutcome("fail", _describe_assertions(rows), detail,
+                       elapsed_ms=result.elapsed_ms)
+
+
+async def h_http_direct(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """HTTP 直连：一次性的临时请求，不落接口资产（画布上顺手加一步校验请求）。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    if not cfg.get("url"):
+        msg = "HTTP 直连步骤缺少 url：请在步骤配置里填写完整地址"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    req = _apply_headers(_build_request(cfg, ctx), ctx)
+    return await _send(ctx, key, req)
+
+
+async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
+    """经注册表取「用例有效请求」（R44：引擎不 import api_test，也不复用 api_debug）。
+
+    与界面共用同一个 merge_request，所以「界面看到的」与「实际跑掉的」不可能分叉。
+    """
+    spec = REGISTRY.get("api_case_resolve")
+    if spec is None:
+        raise ApiError("internal_error", "api_case_resolve 未注册（服务尚未初始化完成）", 500)
+    actor = ctx.actor or {}
+    sctx = ServiceCtx(entry=str(actor.get("entry") or "web"),
+                      user_id=str(actor.get("user_id") or ""),
+                      user_name=str(actor.get("user_name") or ""),
+                      is_system_admin=bool(actor.get("is_system_admin")),
+                      perms=set(actor.get("perms") or set()),
+                      db=ctx.db, session_id=None)
+    out = await spec.handler(spec.model.model_validate({"project_id": ctx.project_id,
+                                                        "case_id": case_id}), sctx)
+    return dict(out.model_dump())
+
+
+async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
+                     in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """接口用例步骤：resolve → 渲染 → 发送 → 断言 → 更新 last_response。"""
+    key = _key_of(node)
+    case_id = str(node.get("ref") or "")
+    if not case_id:
+        msg = "接口用例步骤没有引用具体用例：请在画布上选择一个用例"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not (ctx.actor or {}).get("user_id"):
+        # 系统触发（定时/webhook）没有可用发起人：这是配置缺失，与「有身份但没权限」
+        # 是两回事。合并成一句「没权限」会让定时任务全红时完全查不出原因。
+        msg = ("缺少发起人身份：场景由系统触发时需要有归属人才能读取接口用例与环境配置，"
+               "请检查场景归属人是否仍存在")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        resolved = await _resolve_case(ctx, case_id)
+    except ApiError as e:
+        # ApiError 不许抛穿 runner：一个失效引用会毁掉整条 run，报告里还只剩一个 404
+        msg = "接口用例不可用：" + e.message
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not resolved.get("executable") or not resolved.get("request"):
+        msg = "接口用例不可执行：" + str(resolved.get("reason") or "无法确定请求地址")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    req = dict(resolved["request"])
+    # resolve 已把「定义断言 + 用例断言」追加进 request["assertions"]；顶层 assertions
+    # 是同一份的副本。只交给 run_api 评估一次，重复传会得到双份断言行（报告翻倍）。
+    req.setdefault("assertions", resolved.get("assertions") or [])
+    if not resolved.get("timeout_explicit"):
+        req["timeout_ms"] = ctx.timeout_ms
+    req = _apply_headers(req, ctx)
+    name = str(resolved.get("case_name") or node.get("name") or "用例")
+    return await _send(ctx, key, req, subject=name,
+                       extra_detail={"case_id": case_id, "case_name": name})
+
+
+# —— sleep：取消要落在长等待里（§8.2） ——————————————————
+
+
+async def h_sleep(node: Mapping, ctx: ExecutionContext, *, run_children,
+                  in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """按 SLEEP_SLICE_MS 切片睡眠，每片查一次取消旗标。
+
+    一口气睡满 config.ms 的话，用户点「停止」要等到超时才生效，定时队列会被一个
+    卡住的场景堵死。500ms 是「立刻生效」与「Redis 别被打爆」的折中。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    ms = cfg.get("ms")
+    if not isinstance(ms, int) or isinstance(ms, bool) or ms < 0:
+        msg = "等待步骤的 ms 必须是非负整数，收到 " + repr(ms)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    left = int(ms)
+    t0 = time.perf_counter()
+    while True:
+        if await is_cancelled(ctx.bus, ctx.run_id):
+            spent = int((time.perf_counter() - t0) * 1000)
+            msg = "等待被取消：计划 " + str(ms) + "ms，实际等待 " + str(spent) + "ms"
+            return StepOutcome("cancelled", msg,
+                               _detail(ctx, key=key, request={"ms": ms}, error=msg),
+                               elapsed_ms=spent)
+        if left <= 0:
+            break
+        piece = min(left, SLEEP_SLICE_MS)
+        await asyncio.sleep(piece / 1000.0)
+        left -= piece
+    spent = int((time.perf_counter() - t0) * 1000)
+    return StepOutcome("pass", "等待 " + str(ms) + "ms",
+                       _detail(ctx, key=key, request={"ms": ms}), elapsed_ms=spent)
+
+
+# —— 变量与断言类步骤：set_var / extract / assert / script ——————————————
+
+
+async def h_set_var(node: Mapping, ctx: ExecutionContext, *, run_children,
+                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """写死若干变量（画布上的「设变量」）。值一律 str，与 T6 的 vars 口径一致。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    raw = cfg.get("vars")
+    if not isinstance(raw, Mapping) or not raw:
+        msg = "设变量步骤至少要设一个变量：config.vars 需为非空对象"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    # 值可能是 dict/list（Agent 直接生成），json.dumps 保中文，脚本里再 json.loads 回来
+    new = {str(k): _stringify(v) for k, v in raw.items()}
+    return StepOutcome("pass", "设了 " + str(len(new)) + " 个变量：" + "、".join(sorted(new)),
+                       _detail(ctx, key=key, request={"vars": new}), vars=new)
+
+
+def _as_doc(resp: Mapping) -> Any:
+    """last_response 的 body → 可 jsonpath 的文档。不是 JSON 就明说，别静默给 None。"""
+    body = resp.get("body")
+    if body is None:
+        return None
+    if isinstance(body, (dict, list)):
+        return body
+    try:
+        return json.loads(body)
+    except (ValueError, TypeError):
+        raise JsonPathMissing("响应体不是合法 JSON，无法按路径提取") from None
+
+
+async def h_extract(node: Mapping, ctx: ExecutionContext, *, run_children,
+                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """从上一步响应里提变量（§7.5）。取不到路径 = error 且点名是哪个表达式。
+
+    刻意不做「取不到就当空串」的宽容：提取失败通常意味着上游接口换了字段，
+    静默给空值会让后面每一步都拿着空 token 去跑，报错时报在第三步第四节。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    rules = cfg.get("rules")
+    if not isinstance(rules, list) or not rules:
+        msg = "提取步骤至少要有一条规则：config.rules 需为含 var 与 expr 的数组"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    resp = ctx.last_response
+    if resp is None:
+        msg = "前面还没有任何响应：提取步骤必须排在某个接口步骤之后"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    new: dict[str, str] = {}
+    rows: list[dict] = []
+    for r in rules:
+        if not isinstance(r, Mapping):
+            msg = "提取规则必须是对象（含 var 与 expr），收到 " + repr(r)[:60]
+            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
+        var = str(r.get("var") or "")
+        expr = r.get("expr")
+        src = r.get("from")
+        if not var:
+            msg = "提取规则缺少 var（要写回变量表的什么名字）"
+            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
+        if src not in (None, "", "last_response"):
+            # 只认 last_response：写了 header/cookies 就明说，别当成 jsonpath 悄悄跑
+            msg = ("提取来源只支持 from=\"last_response\"，收到 " + repr(src)
+                   + "：想校验响应头请用 assert 步骤的 header_exists 断言")
+            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
+        try:
+            value = jsonpath_get(_as_doc(resp), str(expr))
+        except JsonPathMissing as e:
+            msg = "提取失败：变量 " + var + " 的表达式 " + str(expr) + " 取不到值（" + str(e) + "）"
+            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
+        new[var] = _stringify(value)
+        rows.append({"var": var, "expr": str(expr), "value": new[var], "passed": True})
+    return StepOutcome("pass", "提取到 " + str(len(new)) + " 个变量：" + "、".join(sorted(new)),
+                       _detail(ctx, key=key, assertions=rows), vars=new)
+
+
+async def h_assert(node: Mapping, ctx: ExecutionContext, *, run_children,
+                   in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """对**上一步响应**补断言（§7.5）。断言引擎与 1A 调试共用同一份，不分叉。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    items = cfg.get("assertions")
+    if not isinstance(items, list) or not items:
+        msg = "断言步骤至少要有一条断言：config.assertions 需为数组"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    resp = ctx.last_response
+    if resp is None:
+        msg = "前面还没有任何响应：断言步骤必须排在某个接口步骤之后"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    view = ResponseView(status=int(resp.get("status") or 0),
+                        headers=dict(resp.get("headers") or {}),
+                        body_text=resp.get("body"),
+                        elapsed_ms=int(resp.get("elapsed_ms") or 0))
+    rows = evaluate(items, view, variables=ctx.vars)
+    detail = _detail(ctx, key=key, response={"status": view.status, "headers": view.headers,
+                                             "body": view.body_text,
+                                             "elapsed_ms": view.elapsed_ms}, assertions=rows)
+    if all(r.get("passed") for r in rows):
+        return StepOutcome("pass", _describe_assertions(rows), detail)
+    return StepOutcome("fail", _describe_assertions(rows), detail)
+
+
+# 沙箱把断言失败也归一成 ok=False + "AssertionError: ..."。断言不成立是业务结论（fail），
+# 脚本崩了才是执行异常（error），两者在报告页是两种红，只能靠这个前缀在这一处分开。
+_ASSERT_PREFIX = "AssertionError: "
+
+
+async def h_script(node: Mapping, ctx: ExecutionContext, *, run_children,
+                   in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """脚本步骤（§8.5）：沙箱执行，vars 增量回写，log() 进 detail.logs。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    code = cfg.get("code")
+    if not isinstance(code, str) or not code.strip():
+        msg = "脚本步骤缺少正文：config.code 需为脚本字符串"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    res = run_script(code, ctx_vars=ctx.vars, last_response=ctx.last_response)
+    for line in res.logs:
+        ctx.log(key, line)
+    if not res.ok:
+        err = str(res.error)
+        # 脚本失败时沙箱回的 vars 是干净的入参快照，所以这里**不**交回任何变量
+        if err.startswith(_ASSERT_PREFIX):
+            return StepOutcome("fail", "断言不成立：" + err[len(_ASSERT_PREFIX):],
+                               _detail(ctx, key=key, error=err, script=code))
+        return StepOutcome("error", "脚本执行失败：" + err,
+                           _detail(ctx, key=key, error=err, script=code))
+    new = {str(k): _stringify(v) for k, v in (res.vars or {}).items()}
+    msg = "脚本执行通过" + ("（日志 " + str(len(res.logs)) + " 行）" if res.logs else "")
+    if res.truncated:
+        msg += "；日志超上限已截断（§8.5）"
+    return StepOutcome("pass", msg, _detail(ctx, key=key, script=code), vars=new)
+
+
+# —— 控制信号：break / continue ——————————————————————————
+
+
+async def h_break(node: Mapping, ctx: ExecutionContext, *, run_children,
+                  in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """break：只交出控制信号，本身不做任何事（真正消化它的是 loop / foreach）。"""
+    return _control_outcome(node, "break", in_loop)
+
+
+async def h_continue(node: Mapping, ctx: ExecutionContext, *, run_children,
+                     in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    return _control_outcome(node, "continue", in_loop)
+
+
+def _control_outcome(node: Mapping, signal: str, in_loop: bool) -> StepOutcome:
+    word = "break（跳出循环）" if signal == "break" else "continue（进入下一轮）"
+    # 控制信号本身不产生请求/响应，detail 里没有 ctx 可取的日志，故不走 _detail
+    detail = {"request": None, "response": None, "assertions": [], "logs": []}
+    if not in_loop:
+        # 保存期 T4 已拦一遍，这里是第二道：step_graph 也可能来自 Agent 生成或直接改库
+        msg = word + " 出现在循环之外：只有 loop / foreach 的子树里才能用它"
+        return StepOutcome("error", msg, {**detail, "error": msg})
+    return StepOutcome("pass", word, detail, control=signal)
+
+
+
+# —— 容器：if / loop / foreach / group ——————————————————
+
+
+def _worst(outcomes: list[StepOutcome]) -> str:
+    """容器状态：**容器自己没坏**的前提下，子步骤要么过、要么就是没过。
+
+    子步骤的 error 到这里归并成 fail 是有意的：容器这一层的 error 只表示「容器自己
+    跑不下去」（条件写坏、config 缺失），子步骤各自的 fail/error 原样留在自己的行里，
+    报告页看细节、看汇总，两层各说各的话。把 error 直接冒上来会让「第 3 步网络不通」
+    与「整个循环结构不对」在列表里长成一个样。
+    """
+    if any(o.status == "cancelled" for o in outcomes):
+        return "cancelled"
+    if any(o.status not in ("pass", "skip") for o in outcomes):
+        return "fail"
+    return "pass"
+
+
+def _named_failure(outcomes: list[StepOutcome]) -> str:
+    bad = next((o for o in outcomes if o.status not in ("pass", "skip")), None)
+    if bad is None:
+        return ""
+    return "第 " + str(outcomes.index(bad) + 1) + " 个子步骤 " + str(bad.key or "?") + \
+        " 未通过（" + bad.status + "）：" + str(bad.message or "")[:180]
+
+
+def _branches_of(cfg: Mapping) -> list:
+    br = cfg.get("branches")
+    return [b for b in br] if isinstance(br, list) else []
+
+
+def _is_else(cond: Any) -> bool:
+    """画布上的「否则」存成 cond="else"（T4 的 empty_cond 校验同一口径）。"""
+    return not (isinstance(cond, str) and cond.strip()) or cond.strip().lower() in ("else", "否则")
+
+
+def _child_nodes(parent: Mapping) -> list:
+    ch = parent.get("children")
+    return [c for c in ch if isinstance(c, Mapping)] if isinstance(ch, list) else []
+
+
+def _skip_child(child: Mapping, reason: str) -> StepOutcome:
+    return StepOutcome("skip", reason, None, key=str(child.get("key") or "?"),
+                       kind=str(child.get("kind") or ""))
+
+
+async def h_if(node: Mapping, ctx: ExecutionContext, *, run_children,
+               in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """if：按顺序求值分支，**命中第一个就停**；未命中分支的子节点标 skip 进结果。
+
+    未命中也要出现在结果里是产品要求：报告页看不出「有条路没走」，就等于把分支执行
+    伪装成直线执行。条件写坏按假处理（走 else）并把原因留在对应 skip 的 message 里，
+    一个手滑的表达式不该毁掉已经跑完的二十步。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    if _is_true(cfg.get("parallel_branches")):
+        msg = "if 分支并发执行（config.parallel_branches）为二期能力（§7.4），一期不执行"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    branches = _branches_of(cfg)
+    if not branches:
+        msg = "if 步骤没有分支：config.branches 需为至少一个 {cond, children}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    taken: int | None = None
+    notes: dict[int, str] = {}
+    for i, br in enumerate(branches):
+        if not isinstance(br, Mapping):
+            msg = "if 的第 " + str(i + 1) + " 个分支必须是对象，收到 " + repr(br)[:60]
+            return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+        cond = br.get("cond")
+        if _is_else(cond):
+            taken = i
+            break
+        res = evaluate_condition(str(cond), ctx_vars=ctx.vars, last_response=ctx.last_response)
+        if not res.ok:
+            notes[i] = "分支条件求值失败，按不成立处理：" + str(res.error)[:200]
+            continue
+        if res.true_:
+            taken = i
+            break
+    children: list[StepOutcome] = []
+    control: str | None = None
+    stopped = False
+    for i, br in enumerate(branches):
+        kids = _child_nodes(br) if isinstance(br, Mapping) else []
+        if i == taken:
+            sub = await run_children(kids, key, in_loop=in_loop)
+            children.extend(sub.outcomes)
+            control, stopped = sub.control, sub.stopped
+        else:
+            why = notes.get(i) or ("分支未命中" if taken is not None else "所有分支条件都不成立")
+            children.extend(_skip_child(c, why) for c in kids)
+    status = "cancelled" if any(o.status == "cancelled" for o in children) else \
+        (_worst(children) if taken is not None else "pass")
+    if taken is None:
+        msg = "所有分支条件都不成立，未执行任何子步骤" + \
+              ("（" + next(iter(notes.values())) + "）" if notes else "")
+    else:
+        branch_children = _child_nodes(branches[taken])
+        msg = "走第 " + str(taken + 1) + " 个分支"
+        if branch_children:
+            msg += "，执行 " + str(len(branch_children)) + " 步"
+        else:
+            msg += "（该分支没有子步骤）"
+        if taken in notes:
+            msg += "；前面的分支条件求值失败"
+        bad = _named_failure([o for o in children if o.status not in ("skip",)])
+        if bad and status != "pass":
+            msg += "；" + bad
+    return StepOutcome(status, msg, _detail(ctx, key=key), children=children,
+                       control=control if stopped else None)
+
+
+def _is_true(x: Any) -> bool:
+    return x is True or (isinstance(x, str) and x.strip().lower() in ("1", "true", "yes"))
+
+
+async def h_group(node: Mapping, ctx: ExecutionContext, *, run_children,
+                  in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """group：一期只是串行容器（§7.4 明写并发是二期）。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    if _is_true(cfg.get("parallel")):
+        # 静默按串行跑 = 用户以为并发了。宁可红着，也不给一个假的绿
+        msg = "group 并发执行（config.parallel）为二期能力（§7.4），一期只作串行容器"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    kids = _child_nodes(node)
+    sub = await run_children(kids, key, in_loop=in_loop)
+    bad = _named_failure(sub.outcomes)
+    status = _worst(sub.outcomes)
+    msg = "分组内 " + str(len(kids)) + " 步串行执行"
+    if bad and status != "pass":
+        msg += "；" + bad
+    return StepOutcome(status, msg, _detail(ctx, key=key), children=sub.outcomes,
+                       control=sub.control if sub.stopped else None)
+
+
+async def h_loop(node: Mapping, ctx: ExecutionContext, *, run_children,
+                 in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """loop：count 跑满 max_iter；while **先判条件再跑**，max_iter 是死循环硬上限。
+
+    子树里的 break/continue 在这里消化：break 立刻结束整个循环，continue 立刻结束本轮。
+    控制信号从 run_children 的返回值里拿（它能藏在 if/group 的任意深度），容器自己不去
+    递归扫子树 —— 加一层容器就漏一次的坑就是这么埋下的。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    kids = _child_nodes(node)
+    mode = str(cfg.get("mode") or "count")
+    if mode not in ("count", "while"):
+        msg = "loop 的 mode 只支持 count / while，收到 " + repr(cfg.get("mode"))
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    mx = cfg.get("max_iter")
+    if not isinstance(mx, int) or isinstance(mx, bool) or mx <= 0:
+        msg = "loop 必须有正整数 config.max_iter（防死循环的硬上限），收到 " + repr(mx)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    cond = cfg.get("cond")
+    if mode == "while" and not (isinstance(cond, str) and cond.strip()):
+        msg = "loop 的 while 模式必须填 config.cond"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+
+    outcomes: list[StepOutcome] = []
+    iterations = 0
+    control: str | None = None
+    stopped = False
+    note = ""
+    for _round in range(mx):
+        if mode == "while":
+            res = evaluate_condition(str(cond), ctx_vars=ctx.vars, last_response=ctx.last_response)
+            if not res.ok:
+                # 条件本身求值失败：静默当假收工会把错误藏成「循环成功跑了 0 轮」
+                msg = "循环条件求值失败：" + str(res.error)[:200]
+                return StepOutcome("error", msg, _detail(ctx, key=key, error=msg),
+                                   children=outcomes, iterations=iterations)
+            if not res.true_:
+                note = "条件不再成立，正常退出"
+                break
+        iterations += 1
+        sub = await run_children(kids, key, in_loop=True)
+        outcomes.extend(sub.outcomes)
+        if sub.stopped:
+            if sub.control == "break":
+                control, stopped = None, False  # break 被循环消化掉了，不再向外层传
+                note = "第 " + str(iterations) + " 轮遇到 break，提前结束循环"
+                break
+            if sub.control == "continue":
+                control, stopped = None, False  # 同上：continue 只到本层循环为止
+                continue
+            control, stopped = sub.control, True  # cancel / fail_fast：循环管不了，交出去
+            break
+    else:
+        if mode == "while":
+            note = "已到 max_iter=" + str(mx) + " 上限仍未等到条件成立"
+    status = _worst(outcomes)
+    head = "循环执行 " + str(iterations) + " 轮"
+    msg = head + ("；" + note if note else "")
+    bad = _named_failure(outcomes)
+    if bad and status != "pass":
+        msg += "；" + bad
+    return StepOutcome(status, msg, _detail(ctx, key=key), children=outcomes,
+                       control=control if stopped else None, iterations=iterations)
+
+
+def _resolve_list(cfg: Mapping, ctx: ExecutionContext, run_lists: Mapping | None) -> tuple[list | None, str | None]:
+    """foreach 的数据源：先取 run_lists（真 list/dict），再回落 vars 里的 JSON 串。
+
+    两条路都要：数据集行展开由 runner 直接喂真 list（§8.6），而 Agent 或脚本写的
+    列表变量只能走 vars。两边都支持，用户不必猜「我该 JSON 化还是不该」。
+    """
+    name = str(cfg.get("list_var") or "")
+    if not name:
+        return None, "foreach 必须填 config.list_var（要遍历哪个变量）"
+    if run_lists and name in run_lists:
+        raw = run_lists[name]
+    elif name in ctx.vars:
+        raw = ctx.vars[name]
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return None, ("foreach 的列表变量 " + name + " 不是 JSON 数组，收到 "
+                          + repr(ctx.vars[name])[:80])
+    else:
+        return None, "foreach 找不到列表变量 " + name + "：请先在上游提取或设值"
+    if not isinstance(raw, list):
+        # 含 dict 情形：不替它发明「按值遍历还是按键遍历」的语义。猜错的 foreach
+        # 会安静地少跑几行，比一句「必须是数组」难查一个数量级。
+        return None, ("foreach 的列表变量 " + name + " 必须是数组，收到 " + type(raw).__name__
+                      + "：字典请先在上游转成数组（script 步骤里 list(d.values())）")
+    return raw, None
+
+
+
+async def h_foreach(node: Mapping, ctx: ExecutionContext, *, run_children,
+                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """foreach：逐行把 item_var 写进 ctx.vars 再跑子树（§7.4 + §8.6 的数据驱动入口）。
+
+    这是容器**唯一**直接写 ctx.vars 的地方，也是本模块「handler 不写变量表」那条规矩
+    的例外：子节点在 run_children 里就要看到本行的值，等返回值合并就晚了。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    item_var = str(cfg.get("item_var") or "")
+    if not item_var:
+        msg = "foreach 必须填 config.item_var（每行的值写进哪个变量）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    rows, err = _resolve_list(cfg, ctx, run_lists)
+    if err:
+        return StepOutcome("error", err, _detail(ctx, key=key, error=err))
+    assert rows is not None
+    outcomes: list[StepOutcome] = []
+    iterations = 0
+    kids = _child_nodes(node)
+    for row in rows:
+        ctx.vars[item_var] = _stringify(row)  # 作用域预置：本轮子树必须看得见它
+        iterations += 1
+        sub = await run_children(kids, key, in_loop=True)
+        outcomes.extend(sub.outcomes)
+        if sub.stopped and sub.control == "break":
+            break
+        if sub.stopped and sub.control == "continue":
+            continue
+        if sub.stopped:
+            return StepOutcome(_worst(outcomes + sub.outcomes), "foreach 提前中断",
+                               _detail(ctx, key=key), children=outcomes,
+                               control=sub.control, iterations=iterations)
+    msg = "遍历 " + str(iterations) + " 行" + ("" if rows else "（列表为空，未执行任何子步骤）")
+    bad = _named_failure(outcomes)
+    status = _worst(outcomes)
+    if bad and status != "pass":
+        msg += "；" + bad
+    return StepOutcome(status, msg, _detail(ctx, key=key), children=outcomes, iterations=iterations)
+
+
+# —— 注册表与分发 ——————————————————————————————————
+
+HANDLERS: dict = {
+    "api_case": h_api_case,
+    "http_direct": h_http_direct,
+    "sleep": h_sleep,
+    "loop": h_loop,
+    "if": h_if,
+    "foreach": h_foreach,
+    "break": h_break,
+    "continue": h_continue,
+    "script": h_script,
+    "extract": h_extract,
+    "assert": h_assert,
+    "set_var": h_set_var,
+    "group": h_group,
+}
+# ui_case / adb_case 故意不在表里（R48）：1C/1D 才有执行器，见 PENDING_KINDS
+
+
+async def dispatch(node: Mapping, ctx: ExecutionContext, *, run_children,
+                   in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """按 kind 查表执行一个节点，并把结论归一成 StepOutcome。
+
+    三道防御都在这一处，因为它们对每个 kind 都成立：
+    ① disable=true → skip，绝不发请求（画布上灰掉的步骤不该真的打目标系统）；
+    ② 未注册 kind → error 并说清几期开放，不静默跳过（假绿比红危险）；
+    ③ handler 抛任何异常 → error，**绝不抛穿 runner**：一个 handler 的意外 bug
+       不该把已经跑完的二十步和它们的明细全部丢掉。
+    """
+    if not isinstance(node, Mapping):
+        return StepOutcome("error", "步骤必须是对象，收到 " + type(node).__name__, None)
+    key = _key_of(node)
+    kind = str(node.get("kind") or "")
+    if node.get("disable") is True or _is_true(node.get("disable")):
+        return StepOutcome("skip", "步骤已停用（disable=true），未执行",
+                           {"request": None, "response": None, "assertions": [], "logs": []},
+                           key=key, kind=kind)
+    if kind in PENDING_KINDS:
+        msg = ("该步骤类型 " + kind + " 要到 " + PENDING_KINDS[kind] + " 才能执行："
+               "现在跑等于什么都没测，因此判为失败而不是跳过")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg), key=key, kind=kind)
+    fn = HANDLERS.get(kind)
+    if fn is None:
+        msg = "未知的步骤类型：" + repr(kind) + "（一期白名单见 §7.4）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg), key=key, kind=kind)
+    try:
+        out = await fn(node, ctx, run_children=run_children, in_loop=in_loop, run_lists=run_lists)
+    except Exception as e:  # noqa: BLE001 执行期必须吸收一切意外，见 docstring ③
+        msg = "步骤执行异常：" + type(e).__name__ + ": " + str(e)[:200]
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg), key=key, kind=kind)
+    if not isinstance(out, StepOutcome):
+        msg = "handler 返回类型不对（应为 StepOutcome），收到 " + type(out).__name__
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg), key=key, kind=kind)
+    if out.key is None:
+        out.key = key
+    if out.kind is None:
+        out.kind = kind
+    if out.status not in STATUS:
+        msg = "handler 返回了未知状态 " + repr(out.status)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg), key=key, kind=kind)
+    # vars 由 dispatch 单点合并进上下文（handler 只交出增量，可审计，见模块 docstring）
+    if out.vars:
+        ctx.vars.update(out.vars)
+    return out
+
+
+def make_runner(ctx: ExecutionContext, *, fail_fast: bool = True):
+    """造一个 run_children：按顺序跑一组兄弟节点，边界检查取消，聚合出 BranchResult。
+
+    这是 runner（T8）与本模块的接缝，也是「每步边界查取消与超时」那个检查点本身，
+    所以容器与 T8 共用同一份实现，不各写一套循环（两套循环迟早对不上）。
+
+    fail_fast=True：首个非 optional 的子步骤没过就中断（其余不再跑，由调用方标 skip）；
+    optional=true 的节点失败继续往下走 —— 「这步挂了不影响后面」是画布上的真实诉求。
+    """
+
+    _default_fail_fast = fail_fast  # 工厂参数：闭包里要读它，不能被同名内层参数遮蔽
+
+    async def run_children(nodes: list, parent_key: str | None = None, *,
+                           in_loop: bool = False, run_lists: Mapping | None = None,
+                           fail_fast: bool | None = None) -> BranchResult:
+        stop_fast = fail_fast if fail_fast is not None else _default_fail_fast
+        outcomes: list[StepOutcome] = []
+        for child in nodes or []:
+            if await is_cancelled(ctx.bus, ctx.run_id):
+                outcomes.append(StepOutcome("cancelled", "运行已被取消，后续步骤未执行", None,
+                                            key=str((child or {}).get("key") or "?")
+                                            if isinstance(child, Mapping) else "?"))
+                return BranchResult("cancelled", True, outcomes, None)
+            out = await dispatch(child, ctx, run_children=run_children,
+                                 in_loop=in_loop, run_lists=run_lists)
+            outcomes.append(out)
+            optional = _is_true(child.get("optional")) if isinstance(child, Mapping) else False
+            if out.status == "cancelled":
+                return BranchResult("cancelled", True, outcomes, None)
+            if out.control in ("break", "continue"):
+                return BranchResult(out.status, True, outcomes, out.control)
+            if stop_fast and not optional and out.status not in ("pass", "skip"):
+                return BranchResult(out.status, True, outcomes, None)
+        return BranchResult(_worst(outcomes), False, outcomes, None)
+
+    return run_children
+
+
+__all__ = ["ARTIFACT_INLINE_CHARS", "BranchResult", "HANDLERS", "PENDING_KINDS",
+           "SLEEP_SLICE_MS", "STATUS", "StepOutcome", "dispatch", "make_runner"]
+
+
+
