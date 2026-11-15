@@ -1,0 +1,205 @@
+"""API 模块树 @service（T9）：无限级 + 环检测 + 回收站（§4.4）。"""
+from __future__ import annotations
+
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from app.core.errors import ApiError
+from app.core.service import ensure_project_access, service
+from app.modules.api_test import schemas
+from app.modules.api_test.models import ApiDefinition, ApiModule
+
+
+async def _mod(db, project_id: str, module_id: str) -> ApiModule:
+    m = (await db.execute(select(ApiModule).where(ApiModule.id == module_id,
+                                      ApiModule.project_id == project_id))).scalar_one_or_none()
+    if m is None:
+        raise ApiError("not_found", "模块不存在", 404, {"module_id": module_id})
+    return m
+
+
+async def _dup_check(db, project_id: str, parent_id: str | None, name: str, exclude: str | None = None) -> None:
+    stmt = select(ApiModule).where(ApiModule.project_id == project_id, ApiModule.name == name,
+                                   ApiModule.status == "normal")
+    stmt = stmt.where(ApiModule.parent_id.is_(None) if parent_id is None
+                       else ApiModule.parent_id == parent_id)
+    if exclude:
+        stmt = stmt.where(ApiModule.id != exclude)
+    if (await db.execute(stmt)).scalar_one_or_none() is not None:
+        raise ApiError("conflict", "同层级下模块名已存在", 409, {"name": name})
+
+
+async def _descendants(db, project_id: str, root_id: str) -> list[str]:
+    """一次查全量 + 内存 BFS（防 N+1）。含 root 自身。"""
+    rows = (await db.execute(select(ApiModule.id, ApiModule.parent_id).where(
+        ApiModule.project_id == project_id))).all()
+    kids: dict[str, list[str]] = {}
+    for mid, pid in rows:
+        kids.setdefault(pid or "", []).append(mid)
+    out: list[str] = []
+    stack = [root_id]
+    while stack:
+        cur = stack.pop()
+        out.append(cur)
+        stack.extend(kids.get(cur, []))
+    return out
+
+
+async def _ensure_parent_ok(db, project_id: str, module_id: str | None, new_parent: str | None) -> None:
+    if new_parent is None:
+        return
+    if module_id is not None and new_parent == module_id:
+        raise ApiError("invalid_input", "模块不能挂到自己下面", 400)
+    await _mod(db, project_id, new_parent)  # 新父必须存在
+    if module_id is not None:
+        if new_parent in await _descendants(db, project_id, module_id):
+            raise ApiError("invalid_input", "不能挂到自己的子孙下（会形成环）", 400)
+
+
+@service(
+    perm="api:module:read", effect="read", name="api_module_tree",
+    description="整棵接口模块树（默认不含回收站；include_recycled=true 时 recycled 数组返回回收根节点）",
+    http={"method": "GET", "path": "/api-modules", "tags": ["api_test"]},
+)
+async def api_module_tree(payload: schemas.ModuleTreeIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:read")
+    assert ctx.db is not None
+    from app.shared.visibility import visible_clause
+
+    mods = (await ctx.db.execute(select(ApiModule).where(
+        ApiModule.project_id == payload.project_id).order_by(ApiModule.sort, ApiModule.name))).scalars().all()
+    cnt_rows = (await ctx.db.execute(
+        select(ApiDefinition.module_id, func.count())
+        .where(ApiDefinition.project_id == payload.project_id,
+               visible_clause(ApiDefinition, ctx), ApiDefinition.status != "recycled")
+        .group_by(ApiDefinition.module_id))).all()
+    counts = {m: c for m, c in cnt_rows if m}
+    nodes = {m.id: schemas.ModuleNode(id=m.id, parent_id=m.parent_id, name=m.name, sort=m.sort,
+                                       status=m.status, count=counts.get(m.id, 0), children=[])
+             for m in mods}
+    # 回收子树整体折叠：从回收根向下收集（含自身），默认视图剔除，include_recycled 时作为 recycled 根
+    parent_of = {m.id: m.parent_id for m in mods}
+    status_of = {m.id: m.status for m in mods}
+
+    def _hidden(nid: str) -> bool:
+        cur: str | None = nid
+        while cur is not None and cur in status_of:
+            if status_of[cur] == "recycled":
+                return True
+            cur = parent_of.get(cur)
+        return False
+
+    tree: list[schemas.ModuleNode] = []
+    recycled: list[schemas.ModuleNode] = []
+    for m in mods:
+        n = nodes[m.id]
+        if _hidden(m.id):
+            if not payload.include_recycled:
+                continue
+            par = parent_of[m.id] if parent_of[m.id] in parent_of else None
+            if status_of[m.id] == "recycled" and (par is None or not _hidden(par)):
+                recycled.append(n)  # 回收集群根
+            elif par is not None and status_of[par] == "recycled":
+                nodes[par].children.append(n)  # 回收集群内部挂接
+            continue
+        if m.parent_id and m.parent_id in nodes and not _hidden(m.parent_id):
+            nodes[m.parent_id].children.append(n)
+        else:
+            tree.append(n)
+    return schemas.ModuleTreeOut(tree=tree, recycled=recycled)
+
+
+@service(
+    perm="api:module:create", effect="write", name="api_module_create",
+    description="新建接口模块（同父重名 409）",
+    http={"method": "POST", "path": "/api-modules", "tags": ["api_test"], "status": 201},
+)
+async def api_module_create(payload: schemas.ModuleCreateIn, ctx) -> schemas.ModuleNode:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:create")
+    assert ctx.db is not None
+    await _ensure_parent_ok(ctx.db, payload.project_id, None, payload.parent_id)
+    await _dup_check(ctx.db, payload.project_id, payload.parent_id, payload.name)
+    m = ApiModule(project_id=payload.project_id, parent_id=payload.parent_id,
+                  name=payload.name, sort=payload.sort)
+    ctx.db.add(m)
+    await ctx.db.commit()
+    return schemas.ModuleNode(id=m.id, parent_id=m.parent_id, name=m.name, sort=m.sort)
+
+
+@service(
+    perm="api:module:update", effect="write", name="api_module_update",
+    description="改名/排序/移动模块（parent_id 显式传入即移动，null=移到根；成环 400）",
+    http={"method": "PATCH", "path": "/api-modules/{module_id}", "tags": ["api_test"]},
+)
+async def api_module_update(payload: schemas.ModuleUpdateIn, ctx) -> schemas.ModuleNode:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:update")
+    assert ctx.db is not None
+    m = await _mod(ctx.db, payload.project_id, payload.module_id)
+    moving = "parent_id" in payload.model_fields_set
+    new_parent = payload.parent_id if moving else m.parent_id
+    if moving:
+        await _ensure_parent_ok(ctx.db, payload.project_id, m.id, new_parent)
+    new_name = payload.name if payload.name is not None else m.name
+    if moving or payload.name is not None:
+        await _dup_check(ctx.db, payload.project_id, new_parent, new_name, exclude=m.id)
+    if payload.name is not None:
+        m.name = payload.name
+    if payload.sort is not None:
+        m.sort = payload.sort
+    if moving:
+        m.parent_id = new_parent
+    await ctx.db.commit()
+    return schemas.ModuleNode(id=m.id, parent_id=m.parent_id, name=m.name, sort=m.sort, status=m.status)
+
+
+async def _set_status_subtree(db, project_id: str, module_id: str, status: str) -> int:
+    ids = await _descendants(db, project_id, module_id)
+    rows = (await db.execute(select(ApiModule).where(ApiModule.id.in_(ids)))).scalars().all()
+    for r in rows:
+        r.status = status
+    return len(rows)
+
+
+@service(
+    perm="api:module:delete", effect="destructive", name="api_module_delete",
+    description="把模块连子孙放入回收站（软删；接口不删，恢复后原样回归）",
+    http={"method": "POST", "path": "/api-modules/{module_id}/delete", "tags": ["api_test"]},
+    resident=False,
+)
+async def api_module_delete(payload: schemas.ModuleDeleteIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:delete")
+    assert ctx.db is not None
+    await _mod(ctx.db, payload.project_id, payload.module_id)
+    await _set_status_subtree(ctx.db, payload.project_id, payload.module_id, "recycled")
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="api:module:update", effect="write", name="api_module_restore",
+    description="从回收站恢复模块（子孙一并回归）",
+    http={"method": "POST", "path": "/api-modules/{module_id}/restore", "tags": ["api_test"]},
+    resident=False,
+)
+async def api_module_restore(payload: schemas.ModuleDeleteIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:update")
+    assert ctx.db is not None
+    m = await _mod(ctx.db, payload.project_id, payload.module_id)
+    # 父级还在回收站 → 先恢复父级（否则恢复出来的节点不可达）
+    cur = m.parent_id
+    guard = 0
+    while cur and guard < 64:
+        p = await ctx.db.get(ApiModule, cur)
+        if p is None or p.status != "recycled":
+            break
+        p.status = "normal"
+        cur = p.parent_id
+        guard += 1
+    await _set_status_subtree(ctx.db, payload.project_id, payload.module_id, "normal")
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)

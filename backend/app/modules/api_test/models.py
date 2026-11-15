@@ -21,3 +21,16 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class ApiModule(ProjectScopedMixin, TimestampMixin, Base):
+    """接口模块树节点（无限级；软删=回收站）。"""
+
+    __tablename__ = "api_module"
+    __table_args__ = (UniqueConstraint("project_id", "parent_id", "name", name="uq_module_parent_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")  # normal/recycled

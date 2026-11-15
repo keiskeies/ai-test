@@ -61,6 +61,10 @@ class RequestObject(BaseModel):
         return v
 
 
+class OkOut(BaseModel):
+    ok: bool = True
+
+
 class ProducedRef(BaseModel):
     kind: str
     id: str
@@ -138,3 +142,44 @@ class DebugOut(BaseModel):
     error: str | None = None
     assertions: list[dict] = []
     env_name: str | None = None
+
+
+# —— 模块树（T9） ——
+class ModuleNode(BaseModel):
+    id: str
+    parent_id: str | None = None
+    name: str
+    sort: int = 0
+    status: str = "normal"
+    count: int = 0  # 直属未回收接口数（含私有可见性过滤）
+    children: list[ModuleNode] = []
+
+
+class ModuleTreeIn(BaseModel):
+    project_id: str
+    include_recycled: bool = False
+
+
+class ModuleTreeOut(BaseModel):
+    tree: list[ModuleNode] = []
+    recycled: list[ModuleNode] = []
+
+
+class ModuleCreateIn(BaseModel):
+    project_id: str
+    parent_id: str | None = None
+    name: str = Field(min_length=1, max_length=200)
+    sort: int = 0
+
+
+class ModuleUpdateIn(BaseModel):
+    project_id: str
+    module_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    sort: int | None = None
+    parent_id: str | None = None  # 显式传入（含 null）即移动；缺省=不动父级（model_fields_set 判定）
+
+
+class ModuleDeleteIn(BaseModel):
+    project_id: str
+    module_id: str
