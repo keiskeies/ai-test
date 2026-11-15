@@ -526,6 +526,32 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 **Interfaces:**
 - Produces: `run_single_step(db, *, project_id, source_run_id, step_key, row_no=None, env_id=None, transport=None) -> run_id`：从该步 `vars_snapshot` 还原 vars；`last_response` 取该步 detail.response，缺省回落到同 run 内最近一条有响应的步骤；env 默认沿用源 run（可覆写）；新 run 的 `summary_graph` 只含该步并带 `{"rerun_of": source_run_id, "step_key": ...}`。
 - 边界：源步是容器（loop/if/foreach）→ 重跑**整个容器子树**（语义完整优先）；明细已被清理 → 409 `snapshot_missing`；给了 `row_no` → 只重跑那一行。
+- **写码前补齐的落点与口径（T13 落地裁定）**：
+  ① **源节点取自源 run 的 `summary_graph`，不读 `scenario.step_graph`**——Review Focus 10 的
+     自包含承诺延伸到重跑：场景 purge 之后重跑仍要能重建步骤（api_case 步骤 resolve 不到
+     会以步骤 error 诚实失败，但图与变量重建不依赖资产存活）。
+  ② `run_single_step` 增 keyword `actor`（与 run_graph 同族）与 `trigger="manual"` 默认、
+     `created_by`：新 run 行由它经 `execution.services.new_run` 出生（写入口唯一不破）。
+     actor 无法从库里凭空造——谁点重跑谁的身份，T11 的 @service 传 ctx 快照。
+  ③ `last_response` 回落的「同 run 内最近一条有响应的步骤」按 **run_event.seq** 倒序找
+     （执行顺序的唯一真相；run_step_result 没有顺序列，created_at 是秒精度排不出来）。
+  ④ `row_no` 给定时通过 `run_graph` 新参数 `dataset_rows`（覆盖 resolve 出的行集，只留那一行）
+     实现，行按 **resolve 结果的原始下标** 选——重跑发生在数据集被改之后时按新行跑，这是
+     可解释的语义（改过的行本来就该按改过的跑）；行号越界 → 400 `validation_error`（不是
+     静默跑空）。vars 基底 = 该行的 `vars_snapshot`；`run_graph` 会把**新** resolve 的行值
+     再合并上去（行最高，与 §8.6 同一口径）——数据集里已删除的列在快照里留旧值，这是
+     可解释的残留，写进注释。行号边界只能在**建行前**判（run_single_step 自己经 REGISTRY
+     resolve 一次拿行数），所以 `row_no` 重跑必须带 actor，缺 actor → 400（不是 403：
+     这是参数可满足性问题，不是权限判决）。明细行在新 run 里按**源行号**落
+     （`row_no=3` 的重跑仍写 `(ds, 3)`，报告的 `step_key#r3` 展示键与源 run 对得上）。
+  ⑤ `summary_graph` 的新 run 形状：`{"version":1,"nodes":[源节点],"rerun_of":<src>,"rerun_step":<key>[,"rerun_row_no":n]}`，
+     `stats` 同时带 `rerun_of/rerun_step`（T11 判据④与报告页跳转都读 stats）。
+  ⑥ 409 `snapshot_missing` 的三种形态合并成一个诚实口径：步骤行不存在 / 步骤行没有
+     `vars_snapshot` / 源 run 没有 `summary_graph`（或其里找不到该 key）——三者都叫
+     snapshot_missing，message 分别说清缺的是哪件（「查不到该步骤的执行明细」/「缺变量快照」/
+     「缺步骤图快照」）。
+  ⑦ **Files 勘误**：T13 不动 `scenario/services.py`——@service `run_rerun_step` 是 T11 的接线，
+     本任务只交付引擎件 `run_single_step`（放 `engine/runner.py`）+ 测试。
 
 - [ ] **Step 1: 写失败测试**：① 上游 extract 的变量在重跑中可用（证明快照真被用上）；② 容器步重跑跑完整子树；③ 指定 row_no 只跑一行；④ 明细缺失 → 409 `snapshot_missing`；⑤ 原 run 状态不被改写。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): single-step rerun rebuilt from step snapshot`

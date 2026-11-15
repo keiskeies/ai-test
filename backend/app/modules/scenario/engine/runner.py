@@ -38,12 +38,15 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
+
 from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.core.registry import REGISTRY
 from app.core.service import ServiceCtx
 from app.modules.execution.artifacts import offload_detail
-from app.modules.execution.models import RunRecord
+from app.modules.execution.models import RunEvent, RunRecord, RunStepResult
+from app.modules.execution.services import new_run
 from app.modules.scenario.engine.context import DEFAULT_TIMEOUT_MS, ExecutionContext
 from app.modules.scenario.engine.events import is_cancelled, publish, write_step
 from app.modules.scenario.engine.handlers import (
@@ -124,7 +127,7 @@ class _RunState:
     """一次 run_graph 调用的全部可变态：步骤循环 + 记账 + 落库。"""
 
     def __init__(self, ctx: ExecutionContext, *, fail_fast: bool, expansion_limit: int,
-                 deadline: float | None) -> None:
+                 deadline: float | None, dataset_rows: dict | None = None) -> None:
         self.ctx = ctx
         self.db = ctx.db
         self.bus = ctx.bus
@@ -134,6 +137,10 @@ class _RunState:
         self.expansions = 0
         self.rows_total = 0
         self.deadline = deadline
+        # 单步重跑（T13）指定的数据集行：{"step_key","columns","rows":[[行号,值...]],"case_name"}。
+        # 不为 None 且命中该 step_key 时 api_case 步骤不再自行展开数据集——行号用调用方给的
+        # **源行号**，报告里 step_key#rN 的展示键与源 run 对得齐（落点裁定④）。
+        self.dataset_rows = dataset_rows
         # key → 该节点最近一次执行的结果快照（summary_graph 与 run 判定的数据源）。
         # 循环里的同名节点反复执行：报告快照取最后一次，逐次痕迹在 run_step_result
         # 的 attempts 里，两处各有各的口径。
@@ -251,6 +258,25 @@ class _RunState:
         换「无数据集的路径与 handler 完全一致」——少一处会漂移的复制粘贴。"""
         ctx = self.ctx
         case_id = str(node.get("ref") or "")
+        if self.dataset_rows is not None and key == str(self.dataset_rows.get("step_key") or ""):
+            # T13 单步重跑的行级重建：行内容与行号都是调用方给的（源行号），不再 resolve
+            # 出全部行——但请求模板仍走 dispatch → api_case_resolve，身份/权限照旧过，
+            # 「重跑一行」与「跑整个用例集」在资格判定上没有第二套口径。
+            ov = self.dataset_rows
+            columns = [str(c) for c in (ov.get("columns") or [])]
+            pairs = [(int(i), list(v)) for i, v in (ov.get("rows") or [])]
+            # total 是数据集总行数（展示 row_progress 用），rows 只装被重跑的那一行。
+            # 单步重跑不做 add_expansion 记账：一次就一行，恒低于任何合理上限。
+            total = int(ov.get("total") or len(pairs))
+            name = str(ov.get("case_name") or node.get("name") or "用例")
+            await publish(self.db, self.run_id, "step/running", {"key": key,
+                                                                 "kind": "api_case",
+                                                                 "row_total": total},
+                          bus=self.bus)
+            out, head_rows = await self._expand_rows(node, parent_key, key, columns, pairs,
+                                                     total, name,
+                                                     in_loop=in_loop, run_lists=run_lists)
+            return out, head_rows
         resolved: dict | None = None
         if case_id and (ctx.actor or {}).get("user_id"):
             try:
@@ -269,7 +295,8 @@ class _RunState:
         assert resolved is not None
         columns = [str(c) for c in (resolved["dataset"].get("columns") or [])]
         name = str(resolved.get("case_name") or node.get("name") or "用例")
-        total = len(rows)
+        rows_list = list(rows)
+        total = len(rows_list)
         # 整批预算：超了就在发出第一个请求之前停下（Review Focus 2 的「立即」）。
         # error 行先落库再抛熔断：报告里必须能指认是哪一步把运行熔断的。
         try:
@@ -283,11 +310,26 @@ class _RunState:
             raise
         await publish(self.db, self.run_id, "step/running", {"key": key, "kind": "api_case",
                                                              "row_total": total}, bus=self.bus)
+        return await self._expand_rows(node, parent_key, key, columns,
+                                       [(j, list(v)) for j, v in enumerate(rows_list, 1)],
+                                       total, name, in_loop=in_loop, run_lists=run_lists)
+
+    async def _expand_rows(self, node: Any, parent_key: str | None, key: str,
+                           columns: list[str], pairs: list[tuple[int, list]],
+                           total: int, name: str, *, in_loop: bool,
+                           run_lists: Mapping | None
+                           ) -> tuple[StepOutcome, tuple[int, int]]:
+        """数据集行循环的唯一实现：普通展开（1..N）与单步重跑（指定源行号）共用。
+
+        pairs 是 (row_no, values)：普通展开 row_no=1..N；T13 重跑传源行号，
+        明细落在 (step_key, 源行号)，报告展示键跨 run 对得齐。
+        """
+        ctx = self.ctx
         scene_vars = ctx.vars
         last_detail: dict | None = None
         statuses: list[str] = []
         pass_rows = 0
-        for i, row in enumerate(rows, 1):
+        for i, row in pairs:
             self.check_timeout()
             if await is_cancelled(self.bus, self.run_id):
                 out = StepOutcome("cancelled", "运行已被取消，第 " + str(i) + " 行起未执行",
@@ -320,7 +362,8 @@ class _RunState:
                    + str(pass_rows) + " 行" + ("" if status == "pass" else "，结论 " + status))
         head = StepOutcome(status, message,
                            {**(last_detail or {}), "rows": [
-                               {"row_no": j + 1, "status": s} for j, s in enumerate(statuses)]},
+                               {"row_no": p[0], "status": s}
+                               for p, s in zip(pairs, statuses, strict=False)]},
                            key=key, kind="api_case")
         # 节点行 row_no=0：报告节点显示 pass_rows/total_rows（§8.6），快照是场景层
         await self.persist(head, parent_key, row_total=total, subject_name=name,
@@ -357,11 +400,24 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
                     env_id: str | None = None, fail_fast: bool = True,
                     max_runtime_ms: int = 1_800_000, expansion_limit: int = 500,
                     transport: Any = None, variables: Mapping | None = None,
-                    actor: Mapping | None = None, bus: Any = None) -> dict:
+                    actor: Mapping | None = None, bus: Any = None,
+                    dataset_rows: Mapping | None = None,
+                    last_response: Any = None,
+                    replace_vars: bool = False) -> dict:
     """顺序执行 step_graph，返回 stats（含 run 层 status 与 message）。
 
     变量四层：env_resolve 出的「全局⊕环境」打底，调用方给的场景 variables 次之，
     api_case 数据集行在本步骤内覆盖一切（Review Focus 8）。
+
+    T13 单步重跑的两个入口（普通执行都不传，行为与此前完全一致）：
+    - dataset_rows：给定 api_case 步骤的行集 {"columns","rows":[[行号,值...]],"case_name"}，
+      覆盖 resolve 出的行集——行号是**源 run 的行号**，明细落在同一 (step_key, row_no)，
+      报告的 #rN 展示键跨 run 对得齐；
+    - last_response：重建的「上一步响应」，让 assert/extract 这类不自己发请求的步骤
+      在没有前置步骤的同 run 上下文里也能重跑（§8.3）；
+    - replace_vars：True 时 variables 整层替换「全局⊕环境」——单步重跑的变量基底是
+      当时的 vars_snapshot（已含全部层），运行之后新加的全局变量不该偷渡进重跑；
+      env 仍供 headers/timeout。
     """
     t0 = time.perf_counter()
     if bus is None:
@@ -373,11 +429,15 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     except ApiError as e:
         state_error = "环境不可用：" + e.message
         env_vars, headers, timeout_ms = {}, {}, DEFAULT_TIMEOUT_MS
-    ctx = ExecutionContext(db, bus, run_id, project_id, merge_vars(env_vars, variables),
+    base = dict(variables) if replace_vars else merge_vars(env_vars, variables)
+    ctx = ExecutionContext(db, bus, run_id, project_id, base,
                            headers, timeout_ms, actor=actor, transport=transport)
+    if last_response is not None:
+        ctx.last_response = last_response  # 重建的「上一步响应」（T13 assert/extract 重跑）
     deadline = t0 + max_runtime_ms / 1000.0 if max_runtime_ms and max_runtime_ms > 0 else None
     state = _RunState(ctx, fail_fast=fail_fast, expansion_limit=expansion_limit,
-                      deadline=deadline)
+                      deadline=deadline,
+                      dataset_rows=dict(dataset_rows) if dataset_rows else None)
     top = _nodes_of(graph)
     timed_out = False
     overflow_msg: str | None = None
@@ -448,4 +508,188 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     return stats
 
 
-__all__ = ["run_graph"]
+async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_key: str,
+                          row_no: int | None = None, env_id: str | None = None,
+                          transport: Any = None, bus: Any = None, actor: Mapping | None = None,
+                          trigger: str = "manual", created_by: str | None = None) -> str:
+    """单步重跑（§8.3 完整版）：从源 run 的落库快照重建上下文，只跑那一步（或其子树）。
+
+    重建三件套（计划 T13 裁定 ①-⑥，此处不重复理由）：
+    - 图：源 run 的 summary_graph 里摘出该节点（含 children）——不读 scenario.step_graph，
+      场景 purge 后重跑仍可重建（RF10 的自包含承诺延伸到重跑）；
+    - vars：该步（数据集行则是该行）的 vars_snapshot 整层替换场景层——快照本就含
+      全局⊕环境⊕场景三层合并结果，重跑时 env_resolve 仍要跑，但只为拿 headers/timeout；
+      数据集行重跑时把**新** resolve 的行值再合并上去（行最高，与 §8.6 同口径——
+      数据集里已删除的列在快照里留旧值，是可解释的残留）；
+    - last_response：该步 detail.response；没有则按 run_event.seq 倒序找同 run 内最近
+      一条有响应的步骤（seq 是执行顺序唯一真相，run_step_result 没有顺序列）。
+      被制品化外置的 body 只有 2KB head——如实带着 head 跑，不静默造假全文。
+
+    缺任何一件都是 409 snapshot_missing（诚实口径：空上下文跑出来的绿比红糟糕）；
+    行号越界是 400 validation_error 且发生在新 run 行出生**之前**（T9 立的规矩：不留孤儿 run）。
+    新 run 经 execution.services.new_run 出生（构造点唯一），终态由 run_graph 回写。
+    """
+    if bus is None:
+        bus = get_bus()
+    src = await db.get(RunRecord, source_run_id)
+    if src is None or src.project_id != project_id:
+        raise ApiError("not_found", "来源运行不存在", 404, {"run_id": source_run_id})
+    sg = src.summary_graph if isinstance(src.summary_graph, Mapping) else None
+    node: Mapping | None = None
+    if sg is not None:
+        for n, _p, _d in iter_nodes(sg):
+            if str(n.get("key") or "") == step_key:
+                node = n
+                break
+    if node is None:
+        raise ApiError("snapshot_missing",
+                       "缺步骤图快照：来源运行没有 summary_graph 或其中找不到步骤 "
+                       + step_key + "，无法重建该步", 409, {"step_key": step_key})
+
+    # —— 行号参数与边界：先于任何建行与回表判定（裁定④：越界是 400，不是静默跑空）——
+    dataset_rows: dict | None = None
+    if row_no is not None:
+        if row_no < 1:
+            raise ApiError("validation_error", "row_no 需为 ≥1 的数据集行号", 400,
+                           {"row_no": row_no})
+        if str(node.get("kind") or "") != "api_case":
+            raise ApiError("validation_error",
+                           "只有数据集用例步骤有行号，该步骤 kind="
+                           + str(node.get("kind") or "?"), 400, {"step_key": step_key})
+        if not actor or not actor.get("user_id"):
+            # 行边界只能在建行前判，判边界要 resolve，resolve 要身份——
+            # 这是参数可满足性问题，不是权限判决（400 而非 403，裁定④）。
+            raise ApiError("validation_error", "按行重跑必须带发起人身份（需先解析数据集）",
+                           400, {"row_no": row_no})
+        resolved = await _resolve_case(_resolve_ctx(db, project_id, actor),
+                                       str(node.get("ref") or ""))
+        ds = (resolved or {}).get("dataset") or {}
+        fresh_rows = ds.get("rows") or []
+        if not (resolved or {}).get("executable") or not fresh_rows:
+            raise ApiError("validation_error",
+                           "该用例当前没有可执行的数据集行（定义草稿或用例/数据集已变）",
+                           400, {"row_no": row_no})
+        if row_no > len(fresh_rows):
+            raise ApiError("validation_error",
+                           "行号越界：数据集当前只有 " + str(len(fresh_rows)) + " 行，请求第 "
+                           + str(row_no) + " 行", 400, {"row_no": row_no})
+        dataset_rows = {"step_key": step_key, "columns": list(ds.get("columns") or []),
+                        "rows": [[row_no, list(fresh_rows[row_no - 1])]],
+                        "case_name": resolved.get("case_name"), "total": len(fresh_rows)}
+
+    want_row = int(row_no) if row_no is not None else 0
+    srow = (await db.execute(
+        select(RunStepResult).where(RunStepResult.run_id == source_run_id,
+                                    RunStepResult.step_key == step_key,
+                                    RunStepResult.row_no == want_row)
+    )).scalars().first()
+    if srow is None:
+        raise ApiError("snapshot_missing",
+                       "查不到该步骤的执行明细" + ("" if row_no is None
+                                                   else "的第 " + str(row_no) + " 行")
+                       + "，无法重建该步", 409, {"step_key": step_key, "row_no": want_row})
+    if srow.vars_snapshot is None:
+        # 空 dict 是合法快照（场景确实没有变量）；NULL 才是「没写过」——旧数据/写入缺失。
+        raise ApiError("snapshot_missing", "该步骤没有变量快照（旧数据或写入缺失），"
+                                           "无法重建执行上下文", 409, {"step_key": step_key})
+    detail = srow.detail if isinstance(srow.detail, Mapping) else {}
+    resp = (detail.get("response")
+            if isinstance(detail.get("response"), Mapping) else None)
+    if resp is None:
+        resp = await _fallback_response(db, source_run_id, step_key)
+
+    # env 默认沿用源 run（可覆写）——headers/timeout 来自 env_resolve；vars 整层用快照，
+    # 不再混 env vars（快照已含它们；再混会把「运行之后被人改过的全局变量」偷渡进重跑）。
+    eff_env = env_id or src.env_id
+    _env_vars, headers, timeout_ms = await _env_layers(db, project_id, eff_env, actor)
+    new = await new_run(db, project_id=project_id, subject_type=src.subject_type,
+                        subject_id=src.subject_id,
+                        subject_name=(src.subject_name + "（单步重跑 " + step_key + "）")[:200],
+                        env_id=eff_env, env_name=src.env_name, trigger=trigger,
+                        created_by=created_by, max_runtime_ms=src.max_runtime_ms)
+    run_id = new.id  # 先取标量：后续 commit 会过期实例（MissingGreenlet 的坑）
+    await db.commit()
+
+    single = _single_graph(node, source_run_id, step_key, row_no)
+    stats = await run_graph(db, project_id=project_id, run_id=run_id, graph=single,
+                            env_id=eff_env, fail_fast=True,
+                            max_runtime_ms=int(src.max_runtime_ms or 1_800_000),
+                            transport=transport, variables=srow.vars_snapshot,
+                            replace_vars=True,
+                            actor=actor, bus=bus, dataset_rows=dataset_rows,
+                            last_response=resp)
+    # 标注写进终态之后的回写：stats 里 rerun_of/rerun_step、图上 rerun_of/rerun_step，
+    # 运行记录页与报告页跳转都从这两处读（裁定⑤）。
+    rec = await db.get(RunRecord, run_id)
+    if rec is not None:
+        rerun = {"rerun_of": source_run_id, "rerun_step": step_key}
+        if row_no is not None:
+            rerun["rerun_row_no"] = int(row_no)
+        rec.stats = {**(rec.stats or {}), **rerun}
+        if isinstance(rec.summary_graph, dict):
+            rec.summary_graph = {**rec.summary_graph, **rerun}
+        await db.commit()
+    status = str(stats.get("status") or "error")
+    await publish(db, run_id, "run_end", {"status": status,
+                                          "stats": {k: v for k, v in stats.items()
+                                                    if k != "message"}}, bus=bus)
+    # 场景冗余列回写（与 orchestration._amain 同一口径）：重跑也是这个场景的一次执行。
+    if status in ("passed", "failed", "error", "cancelled") and src.subject_type == "scenario":
+        from app.modules.scenario.models import Scenario  # 同域 import，延迟到用时（与 T9 同法）
+
+        s2 = await db.get(Scenario, src.subject_id)
+        if s2 is not None:
+            s2.last_run_at = _now()
+            s2.last_run_status = status
+            await db.commit()
+    return run_id
+
+
+def _single_graph(node: Mapping, source_run_id: str, step_key: str,
+                  row_no: int | None) -> dict:
+    """新 run 的图：只有源节点（children 原样带上 → 容器重跑整棵子树，裁定⑤的形状）。"""
+    g: dict[str, Any] = {"version": 1, "nodes": [copy.deepcopy(dict(node))],
+                         "rerun_of": source_run_id, "rerun_step": step_key}
+    if row_no is not None:
+        g["rerun_row_no"] = int(row_no)
+    return g
+
+
+def _resolve_ctx(db: Any, project_id: str, actor: Mapping) -> ExecutionContext:
+    """只为边界检查临时造一个带身份的壳（_resolve_case 只读 db/project_id/actor）。"""
+    ctx = ExecutionContext(db, None, "", project_id, None, None, DEFAULT_TIMEOUT_MS,
+                           actor=actor)
+    return ctx
+
+
+async def _fallback_response(db: Any, source_run_id: str, step_key: str) -> dict | None:
+    """目标步没有响应明细时，按事件 seq 倒序找同 run 最近一条「有响应的终态事件」。
+
+    run_step_result 无顺序列、created_at 只有秒精度——seq 是唯一可信的执行顺序
+    （裁定③）。事件 payload 不含响应体，所以拿到 key 后要回表取 detail.response。
+    """
+    evs = (await db.execute(
+        select(RunEvent).where(RunEvent.run_id == source_run_id,
+                               RunEvent.type.like("step/%"),
+                               RunEvent.type != "step/running")
+        .order_by(RunEvent.seq.desc())
+    )).scalars().all()
+    seen: set[str] = set()
+    for ev in evs:
+        key = str((ev.payload or {}).get("key") or "")
+        if not key or key == step_key or key in seen:
+            continue
+        seen.add(key)
+        row = (await db.execute(
+            select(RunStepResult).where(RunStepResult.run_id == source_run_id,
+                                        RunStepResult.step_key == key,
+                                        RunStepResult.row_no == 0)
+        )).scalars().first()
+        det = row.detail if row is not None and isinstance(row.detail, Mapping) else None
+        r = det.get("response") if det else None
+        if isinstance(r, Mapping) and r:
+            return dict(r)
+    return None
+
+
+__all__ = ["run_graph", "run_single_step"]
