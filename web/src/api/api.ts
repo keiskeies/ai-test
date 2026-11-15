@@ -64,3 +64,39 @@ export interface RunRow {
 }
 
 export interface Page<T> { items: T[]; next_cursor: string | null }
+
+// —— iam / audit 读模型（设置页）——
+export interface MemberRow {
+  id: string;
+  project_id: string;
+  user_id: string;
+  role_code: string;
+  account: string | null;
+  name: string | null;
+}
+
+export interface RoleRow { code: string; name: string; perms?: string[] }
+
+export interface CandidateRow { id: string; account: string; name: string; is_member: boolean }
+
+export interface UserRow {
+  id: string;
+  account: string;
+  name: string;
+  email: string | null;
+  is_system_admin: boolean;
+  status: string;
+}
+
+export interface AuditRow {
+  id: string;
+  ts: string | null;
+  user_id: string | null;
+  user_name: string | null;
+  entry: string;
+  action: string;
+  target: string;
+  ok: boolean;
+  diff: Record<string, unknown> | null;
+}
+

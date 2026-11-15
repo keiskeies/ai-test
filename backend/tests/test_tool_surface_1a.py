@@ -68,6 +68,12 @@ async def test_readonly_member_tool_view(client, make_user) -> None:
     assert "run_record_list" in names and "api_definition_list" in names
     assert all(t["effect"] == "read" for t in items), [t for t in items if t["effect"] != "read"]
     assert "api_debug" not in names and "user_create" not in names
+    # R30 第二半：项目角色里的 `*:read` 后缀通配不得盖住平台级读位（system:user:read /
+    # system:audit:read）——工具声明与 runner 的执行 ctx 同源，这里挡住就是执行也挡住。
+    assert "user_list" not in names, "只读成员能让 Pilot 列出全平台账号"
+    assert "audit_list" not in names, "只读成员能翻审计"
+    leaked = [x["name"] for x in items if x["perm"].startswith("system:")]
+    assert not leaked, "项目角色漏出了平台级工具：" + str(leaked)
 
 
 async def test_perm_points_synced(session) -> None:

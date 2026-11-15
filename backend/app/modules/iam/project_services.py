@@ -10,11 +10,23 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ApiError, Page, paginate
+from app.core.service import ensure_project_access, service
 from app.modules.iam import schemas
 from app.modules.iam.models import Project, ProjectMember, RoleTemplate, User
 from app.modules.iam.roles import BUILTIN_ROLES, match_perm, role_by_code
 
 FORBIDDEN_BODY = {"code": "forbidden", "message": "无此项目权限", "details": {}}
+
+# R30 的第二半：平台级与项目级互不渗漏。项目角色模板里的 `*:read` 这类后缀通配会顺手
+# 盖住 system:user:read / system:audit:read，于是只读成员也能让 Pilot 列出全平台账号。
+# 鉴权只认 pattern 集合（拒绝优先），所以在唯一的两处解析出口补一条显式拒绝；
+# agent 工具面与 runner 的执行 ctx 同源，因此工具声明与实际执行一起被堵住。
+PLATFORM_DENY = "-system:*"
+
+
+def _project_scoped(perms: set[str]) -> set[str]:
+    """非系统管理员的项目权限集合一律不含 system:*（内置模板与将来自定义角色都适用）。"""
+    return perms | {PLATFORM_DENY}
 
 
 def forbidden() -> ApiError:
@@ -41,7 +53,7 @@ async def perms_for(db: AsyncSession, user: User, project_id: str | None) -> set
         return set()
     role = (await db.execute(select(RoleTemplate).where(RoleTemplate.code == m.role_code))).scalar_one_or_none()
     perms = role.perms if role else (role_by_code(m.role_code) or {}).get("perms", [])
-    return set(perms or [])
+    return _project_scoped(set(perms or []))
 
 
 def require_perm(patterns: set[str], perm: str) -> None:
@@ -73,9 +85,14 @@ async def create_project(db: AsyncSession, user: User, payload: schemas.ProjectI
     db.add(proj)
     await db.flush()
     db.add(ProjectMember(project_id=proj.id, user_id=user.id, role_code="PROJECT_ADMIN"))
+    # session 是 autoflush=False，必须显式 flush 后 perms_for 才查得到刚 add 的成员行。
+    # 解析放在 commit 之前：提交后再查会在池化连接上留下悬空的可重复读快照，
+    # 后续请求看不到别处新提交的行（表现为偶发 404/401）。
+    await db.flush()
+    my_perms = sorted(await perms_for(db, user, proj.id))
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role="PROJECT_ADMIN")
+                              my_role="PROJECT_ADMIN", my_perms=my_perms)
 
 
 async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, size: int) -> Page[schemas.ProjectOut]:
@@ -89,6 +106,7 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
             .order_by(Project.id)
         )
     page = await paginate(db, stmt, cursor_col=Project.id, row_key=lambda r: r[0], cursor=cursor, size=size)
+    pat = await _patterns_map(db, user, [r[0] for r in page.items])
     out: list[schemas.ProjectOut] = []
     for rid, name, desc, status in page.items:
         role = "SYSTEM_ADMIN" if user.is_system_admin else None
@@ -99,13 +117,15 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
                 )
             ).scalar_one_or_none()
             role = m
-        out.append(schemas.ProjectOut(id=rid, name=name, description=desc, status=status, my_role=role))
+        out.append(schemas.ProjectOut(id=rid, name=name, description=desc, status=status, my_role=role,
+                               my_perms=pat.get(rid, [])))
     return Page(items=out, next_cursor=page.next_cursor)
 
 
 async def get_project(db: AsyncSession, user: User, project_id: str) -> schemas.ProjectOut:
-    proj, role, _ = await ensure_member(db, user, project_id)
-    return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status, my_role=role)
+    proj, role, perms = await ensure_member(db, user, project_id)
+    return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status, my_role=role,
+                               my_perms=sorted(perms))
 
 
 async def update_project(db: AsyncSession, user: User, project_id: str, payload: schemas.ProjectUpdateIn) -> schemas.ProjectOut:
@@ -117,8 +137,28 @@ async def update_project(db: AsyncSession, user: User, project_id: str, payload:
         proj.description = payload.description
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role=role_of(perms))
+                              my_role=role_of(perms), my_perms=sorted(perms))
 
+
+
+async def _patterns_map(db: AsyncSession, user: User, ids: list[str]) -> dict[str, list[str]]:
+    """项目列表的权限模式串：一次查询解析全部项目（避免每行再打一次角色表）。"""
+    if user.is_system_admin:
+        return {i: sorted({"*"}) for i in ids}
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(ProjectMember.project_id, ProjectMember.role_code, RoleTemplate.perms)
+            .outerjoin(RoleTemplate, RoleTemplate.code == ProjectMember.role_code)
+            .where(ProjectMember.user_id == user.id, ProjectMember.project_id.in_(ids))
+        )
+    ).all()
+    out: dict[str, list[str]] = {}
+    for pid, code, perms in rows:
+        raw = perms if perms else (role_by_code(code) or {}).get("perms", [])
+        out[pid] = sorted(_project_scoped(set(raw or [])))
+    return out
 
 def role_of(perms: set[str]) -> str | None:
     return "PROJECT_ADMIN" if "*" in perms else None
@@ -138,6 +178,38 @@ async def list_members(db: AsyncSession, user: User, project_id: str) -> list[sc
         for m, acc, nm in rows
     ]
 
+
+
+async def _require_another_admin(db: AsyncSession, project_id: str, except_user_id: str,
+                           *, exempt_system_admin: bool = False) -> None:
+    """项目里至少得留一名项目管理员，否则改角色/删成员/回收站全没人能操作。
+
+    平台管理员豁免（exempt_system_admin）：他的权限是全局 *，卸掉项目角色也不会让
+    项目失去管理者；若连他都被拦住，就变成「想退出必须先找人背锅」的死锁。
+    普通成员没有这个豁免——否则最后一个管理员可以一键把项目变成孤儿。
+    """
+    if exempt_system_admin:
+        is_sa = (
+            await db.execute(select(User.is_system_admin).where(User.id == except_user_id))
+        ).scalar_one_or_none()
+        if is_sa:
+            return
+    others = (
+        await db.execute(
+            select(ProjectMember.id).where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.role_code == "PROJECT_ADMIN",
+                ProjectMember.user_id != except_user_id,
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if others is None:
+        raise ApiError(
+            "last_project_admin",
+            "项目至少需要保留一名项目管理员：先把另一位成员提为项目管理员，再改这一步",
+            409,
+            {"project_id": project_id, "user_id": except_user_id},
+        )
 
 async def set_member(db: AsyncSession, user: User, project_id: str, member_user_id: str,
                      payload: schemas.MemberIn) -> schemas.MemberOut:
@@ -159,6 +231,8 @@ async def set_member(db: AsyncSession, user: User, project_id: str, member_user_
         m = ProjectMember(project_id=project_id, user_id=member_user_id, role_code=payload.role_code)
         db.add(m)
     else:
+        if m.role_code == "PROJECT_ADMIN" and payload.role_code != "PROJECT_ADMIN":
+            await _require_another_admin(db, project_id, member_user_id, exempt_system_admin=True)
         m.role_code = payload.role_code
     await db.commit()
     return schemas.MemberOut(id=m.id, project_id=m.project_id, user_id=m.user_id, role_code=m.role_code,
@@ -177,6 +251,8 @@ async def remove_member(db: AsyncSession, user: User, project_id: str, member_us
     ).scalar_one_or_none()
     if m is None:
         raise ApiError("not_found", "该用户不是项目成员", 404)
+    if m.role_code == "PROJECT_ADMIN":
+        await _require_another_admin(db, project_id, member_user_id, exempt_system_admin=True)
     await db.delete(m)
     await db.commit()
 
@@ -195,4 +271,41 @@ async def perms_for_user(db: AsyncSession, user_id: str, is_admin: bool, project
         return None
     role = (await db.execute(select(RoleTemplate).where(RoleTemplate.code == m.role_code))).scalar_one_or_none()
     perms = role.perms if role else (role_by_code(m.role_code) or {}).get("perms", [])
-    return set(perms or [])
+    return _project_scoped(set(perms or []))
+
+
+@service(
+    perm="project:member:manage",
+    effect="read",
+    name="project_member_candidates",
+    description="按账号/姓名在项目范围内查找可添加为用户（返回 id/account/name/is_member，不含平台字段）",
+    http={"method": "GET", "path": "/project-member-candidates", "tags": ["iam"]},
+    resident=False,
+)
+async def project_member_candidates(payload: schemas.MemberCandidateIn, ctx) -> Page[schemas.MemberCandidateOut]:
+    """添加成员需要 user_id，而 /system/users 属于 system:user:read（项目角色一律被 -system:* 拒）。
+
+    没有这个口子，项目管理员在 UI 上根本拿不到 UUID，「添加成员」就是条死路。
+    因此按项目授权、只回三列、结果有界：够加人，不够拖走全平台名单。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:member:manage")
+    assert ctx.db is not None
+    q = payload.q.strip()
+    stmt = select(User.id, User.account, User.name)
+    if q:
+        # 转义 LIKE 通配符，用 ! 做 escape 字符（避开反斜杠在 MySQL/Python 里的双重转义歧义）
+        esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        stmt = stmt.where(User.account.like("%" + esc + "%", escape="!") | User.name.like("%" + esc + "%", escape="!"))
+    stmt = stmt.order_by(User.account).limit(payload.size)
+    rows = (await ctx.db.execute(stmt)).all()
+    member_ids = set(
+        (await ctx.db.execute(
+            select(ProjectMember.user_id).where(ProjectMember.project_id == payload.project_id)
+        )).scalars().all()
+    )
+    return Page(
+        items=[schemas.MemberCandidateOut(id=r.id, account=r.account, name=r.name,
+                                          is_member=r.id in member_ids) for r in rows],
+        next_cursor=None,
+    )

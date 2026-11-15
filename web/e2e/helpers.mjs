@@ -43,7 +43,58 @@ export async function asUser(token, method, path, opts = {}) {
  * getByRole("option") 会先命中那份隐藏节点并一直等可见。
  */
 export async function pickOption(page, name) {
-  const dropdown = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+  // 连着开两个下拉时，上一个仍在退场动画里（class 是 slide-up-leave，并不带 hidden），
+  // 严格模式下会撞到两个浮层 → 取最后打开的那个
+  const dropdown = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)").last();
   await expect(dropdown).toBeVisible();
   await dropdown.locator(".ant-select-item-option").filter({ hasText: name }).first().click();
 }
+
+/**
+ * 以「项目内另一种角色」的身份进入浏览器：管理员建项目 → 建用户 → 挂角色 → 用新身份登录。
+ * 返回的 project 是按该身份重新 GET 过的，因此 my_perms 就是他真实的生效权限——
+ * 按钮显隐的用例必须拿服务端下发的那份，而不是前端猜的。
+ */
+export async function seedMember(page, label, role, account) {
+  const ctx = await pwRequest.newContext({ baseURL: BASE + "/" });
+  const lr = await ctx.post("auth/login", { data: ADMIN });
+  expect(lr.ok()).toBeTruthy();
+  const adminToken = (await lr.json()).token;
+  const H = { Authorization: "Bearer " + adminToken };
+
+  const pr = await ctx.post("projects", {
+    data: { name: label + "-" + Date.now().toString(36) }, headers: H,
+  });
+  expect(pr.ok()).toBeTruthy();
+  const projectId = (await pr.json()).id;
+
+  const acct = account + "_" + Date.now().toString(36).slice(-5);
+  const ur = await ctx.post("system/users", {
+    data: { account: acct, name: "成员" + role, password: "Member@123" }, headers: H,
+  });
+  expect(ur.ok()).toBeTruthy();
+  const userId = (await ur.json()).id;
+
+  const mr = await ctx.put("projects/" + projectId + "/members/" + userId, {
+    data: { role_code: role },
+    headers: { ...H, "Content-Type": "application/json" },
+  });
+  expect(mr.ok(), "挂角色失败: " + JSON.stringify(await mr.json())).toBeTruthy();
+
+  const lr2 = await ctx.post("auth/login", { data: { account: acct, password: "Member@123" } });
+  expect(lr2.ok()).toBeTruthy();
+  const token = (await lr2.json()).token;
+  const H2 = { Authorization: "Bearer " + token };
+  // 该身份视角下的项目（含服务端下发的 my_perms）
+  const prj = await ctx.get("projects/" + projectId, { headers: H2 });
+  expect(prj.ok()).toBeTruthy();
+  const project = await prj.json();
+  await ctx.dispose();
+
+  await page.addInitScript(([tk, pj]) => {
+    localStorage.setItem("tp_token", tk);
+    localStorage.setItem("tp_project", JSON.stringify(pj));
+  }, [token, project]);
+  return { token, projectId, project, userId, account: acct };
+}
+

@@ -9,7 +9,7 @@ import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, UndoOutline
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { get, patch, post } from "../api/client";
 import { useAuth } from "../auth/store";
-import { can, patternsForRole } from "../auth/perms";
+import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
 import RequestEditor, { fromDraft, toDraft } from "../api/RequestEditor";
@@ -77,7 +77,7 @@ function BadgeCell({ b }: { b: Badge | undefined }) {
 function ApiWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
-  const perms = patternsForRole(project!.my_role, user?.is_system_admin);
+  const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "api:def:create");
   const canUpdate = can(perms, "api:def:update");
   const canDelete = can(perms, "api:def:delete");

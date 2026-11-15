@@ -81,6 +81,9 @@ class ProjectOut(BaseModel):
     description: str | None = None
     status: str = "normal"
     my_role: str | None = None
+    # 服务端权威权限模式串（§10.1 按钮级渲染）：角色模板可编辑，
+    # 前端只按内置角色表猜会让自定义角色既看不见也说不清为什么看不见。
+    my_perms: list[str] = []
 
 
 class MemberIn(BaseModel):
@@ -103,3 +106,17 @@ class RoleOut(BaseModel):
     perms: list[str] = []
 
     model_config = {"from_attributes": True}
+
+class MemberCandidateIn(BaseModel):
+    """项目内「按账号/姓名找人」：把 UUID 的查找权限降到项目范围（见 project_services）。"""
+
+    project_id: str
+    q: str = Field(default="", max_length=64)
+    size: int = Field(default=20, ge=1, le=50)
+
+
+class MemberCandidateOut(BaseModel):
+    id: str
+    account: str
+    name: str
+    is_member: bool = False

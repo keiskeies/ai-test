@@ -32,8 +32,10 @@ def create_app() -> FastAPI:
     import app.modules.api_test.case_services  # noqa: F401
     import app.modules.api_test.module_services  # noqa: F401
     import app.modules.api_test.services  # noqa: F401
+    import app.modules.audit.services  # noqa: F401
     import app.modules.env.services  # noqa: F401
     import app.modules.execution.services  # noqa: F401
+    import app.modules.iam.project_services  # noqa: F401
     import app.modules.iam.services  # noqa: F401
     import app.modules.iam.user_services  # noqa: F401
     import app.modules.model_cfg.services  # noqa: F401

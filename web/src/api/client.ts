@@ -57,6 +57,9 @@ export const get = <T>(path: string, opts?: RequestInit & { silent?: boolean }) 
   api<T>(path, opts ?? {});
 export const post = <T>(path: string, body?: unknown, opts?: RequestInit & { silent?: boolean }) =>
   api<T>(path, { ...opts, method: "POST", body: JSON.stringify(body ?? {}) });
+// PUT 用于「按 id 幂等设置」的接口（如项目成员角色）
+export const put = <T>(path: string, body?: unknown) =>
+  api<T>(path, { method: "PUT", body: JSON.stringify(body ?? {}) });
 export const patch = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) });
 // DELETE 也带 JSON body：后端入参模型统一从 body 读 project_id 等字段

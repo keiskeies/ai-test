@@ -10,7 +10,7 @@ import type { DatasetRow, Page } from "../api/api";
 import { parseTabular } from "../api/csv";
 import type { PasteResult } from "../api/csv";
 import { useAuth } from "../auth/store";
-import { can, patternsForRole } from "../auth/perms";
+import { can, patternsForProject } from "../auth/perms";
 
 // 粘贴示例：TSV（Excel 复制出来就是 Tab 分隔），首行是列名
 const PASTE_SAMPLE = ["order_id\tstatus", "1\tPAID", "2\tNEW"].join("\n");
@@ -18,7 +18,7 @@ const PASTE_SAMPLE = ["order_id\tstatus", "1\tPAID", "2\tNEW"].join("\n");
 function DatasetsWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
-  const perms = patternsForRole(project!.my_role, user?.is_system_admin);
+  const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "api:dataset:create");
   const canUpdate = can(perms, "api:dataset:update");
   const canDelete = can(perms, "api:dataset:delete");

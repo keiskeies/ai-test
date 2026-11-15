@@ -1,0 +1,109 @@
+// 运行记录页（§11.4.26）：真调试真发请求，记录页只是那三次运行的档案。
+// 三种状态各造一条（通过 / 断言失败 / 请求失败），筛选才有东西可验——只有一条通过记录
+// 的测试等于什么都没测。
+import { test, expect } from "@playwright/test";
+import { asUser, seedProject } from "./helpers.mjs";
+
+// 靶场 /order/{id} 要 Bearer（与 api.spec.mjs 的靶场契约一致）
+const AUTH = [["Authorization", "Bearer tk-demo"]];
+
+const TARGET = "http://127.0.0.1:9999";
+
+/** 清掉 AntD Select 的选中值：clear 图标只在 hover 时出现，先 hover 再点。 */
+async function clearFilter(page, testid) {
+  const box = page.getByTestId(testid);
+  await box.hover();
+  await box.locator(".ant-select-clear").click();
+}
+
+async function debug(token, projectId, body) {
+  return asUser(token, "post", "api-debug", { data: { project_id: projectId, ...body } });
+}
+
+test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页同一套渲染", async ({ page }) => {
+  test.setTimeout(150_000);
+  const { token, projectId } = await seedProject(page, "t16运行");
+
+  // 1) 通过：真打靶场 + 两条断言全过
+  const ok = await debug(token, projectId, {
+    request: { method: "GET", url: TARGET + "/order/1", headers: AUTH,
+      assertions: [{ type: "status_code", expected: 200 },
+        { type: "json_path_equals", path: "$.status", expected: "PAID" }] },
+  });
+  expect(ok.status).toBe(200);
+  expect(ok.body.passed).toBeTruthy();
+  const passedRunId = ok.body.run_id;
+
+  // 2) 断言失败：请求成功但期望值对不上
+  const bad = await debug(token, projectId, {
+    request: { method: "GET", url: TARGET + "/order/1", headers: AUTH,
+      assertions: [{ type: "json_path_equals", path: "$.status", expected: "REFUNDED" }] },
+  });
+  expect(bad.status).toBe(200);
+  expect(bad.body.passed).toBeFalsy();
+
+  // 3) 请求失败：端口没人听，立刻 connection refused（不赌外网）
+  const err = await debug(token, projectId, {
+    request: { method: "GET", url: "http://127.0.0.1:1/nope", assertions: [] },
+  });
+  expect(err.status).toBe(200);
+  expect(err.body.ok).toBeFalsy();
+
+  // 4) 进页面：三条都在，触发来源是「调试」
+  await page.goto("/#/runs");
+  await expect(page.getByTestId("page-runs")).toBeVisible();
+  await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 15_000 });
+  const rows = page.getByTestId("run-row");
+  await expect(page.getByTestId("run-trigger")).toHaveCount(3);
+  await expect(page.getByTestId("run-trigger").first()).toContainText("调试");
+  // 三种状态各一条：按集合比，别按 sort() 比（JS 默认按 UTF-16 码元排序，跟中文顺序无关）
+  const statuses = (await page.getByTestId("run-status").allInnerTexts()).sort();
+  expect(new Set(statuses)).toEqual(new Set(["断言失败", "通过", "请求失败"]));
+  expect(statuses.length).toBe(3);
+  // 时间列是真时间，不是占位符
+  await expect(page.getByTestId("run-time").first())
+    .toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+
+  // 5) 状态筛选：只剩请求失败那条，且带得上失败原因
+  await page.getByTestId("runs-filter-status").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "请求失败" }).first().click();
+  await expect(page.getByTestId("run-row")).toHaveCount(1, { timeout: 10_000 });
+  await expect(page.getByTestId("run-status")).toHaveText("请求失败");
+  await expect(page.getByTestId("run-code")).toHaveText("—");
+
+  // 6) 清掉状态筛选，再按触发方式筛：全是 debug → 一条不少；换成 Pilot → 一条不剩
+  await clearFilter(page, "runs-filter-status");
+  await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 10_000 });
+  await page.getByTestId("runs-filter-trigger").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "Pilot" }).first().click();
+  await expect(page.getByTestId("run-row")).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.getByTestId("runs-empty-hint")).toBeVisible();
+
+  // 7) 清掉触发筛选，打开「通过」那条的详情：请求快照 + 两条断言卡 + 响应体
+  await clearFilter(page, "runs-filter-trigger");
+  await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 10_000 });
+  const passRow = page.getByTestId("run-row")
+    .filter({ has: page.getByTestId("run-status").filter({ hasText: "通过" }) }).first();
+  await passRow.getByTestId("run-detail").click();
+  const drawer = page.getByTestId("run-drawer");
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByTestId("run-request")).toContainText("/order/1");
+  await expect(drawer.getByTestId("debug-status")).toHaveText("200");
+  const cards = drawer.getByTestId("assertion-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.nth(1)).toContainText("$.status");
+  await drawer.getByRole("button", { name: /响应体/ }).click();
+  await expect(drawer.getByTestId("debug-body")).toContainText("order_id");
+  await page.locator(".ant-drawer-open .ant-drawer-close").click();
+  await expect(drawer).toBeHidden();
+
+  // 8) 后端事实核对：详情里的断言明细来自库里那份快照，不是前端现编的
+  const d = await asUser(token, "get", "runs/" + passedRunId, { params: { project_id: projectId } });
+  expect(d.ok).toBeTruthy();
+  expect(d.body.status).toBe("passed");
+  expect(d.body.assertions.length).toBe(2);
+  expect(d.body.response_snapshot.status).toBe(200);
+  expect(d.body.trigger).toBe("debug");
+});

@@ -17,6 +17,8 @@ export interface ProjectOut {
   description: string | null;
   status: string;
   my_role: string;
+  /** 服务端下发的生效权限模式串（§10.1 按钮级渲染的事实源） */
+  my_perms?: string[];
 }
 
 interface AuthState {
@@ -27,11 +29,12 @@ interface AuthState {
   logout: () => void;
   bootstrap: () => Promise<void>;
   setProject: (p: ProjectOut | null) => void;
+  refreshProject: () => Promise<void>;
 }
 
 const PROJ_KEY = "tp_project";
 
-export const useAuth = create<AuthState>((set) => ({
+export const useAuth = create<AuthState>((set, getState) => ({
   user: null,
   project: null,
   ready: false,
@@ -63,6 +66,13 @@ export const useAuth = create<AuthState>((set) => ({
         }
       }
       set({ user: u, project: proj, ready: true });
+      // 旧版本存下的项目快照没有 my_perms：静默补拉一次，避免按钮按兜底表误显示
+      if (proj && !proj.my_perms) void get<ProjectOut>("/projects/" + proj.id, { silent: true })
+        .then((fresh) => {
+          localStorage.setItem(PROJ_KEY, JSON.stringify(fresh));
+          set({ project: fresh });
+        })
+        .catch(() => undefined);
     } catch {
       set({ user: null, project: null, ready: true });
     }
@@ -71,5 +81,16 @@ export const useAuth = create<AuthState>((set) => ({
     if (p) localStorage.setItem(PROJ_KEY, JSON.stringify(p));
     else localStorage.removeItem(PROJ_KEY);
     set({ project: p });
+  },
+  refreshProject: async () => {
+    const cur = getState().project;
+    if (!cur) return;
+    try {
+      // 角色是可以在设置页被改掉的：重新拉一次项目，按钮显隐才跟服务端一致，
+      // 而不是等用户刷新页面（拉不到就沿用旧快照，不打断当前操作）。
+      const fresh = await get<ProjectOut>("/projects/" + cur.id, { silent: true });
+      localStorage.setItem(PROJ_KEY, JSON.stringify(fresh));
+      set({ project: fresh });
+    } catch { /* 403/网络抖动：保留当前项目态 */ }
   },
 }));
