@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { ApiErr, get } from "../api/client";
 import { sceneApi } from "../api/scene";
+import { uiApi } from "../api/ui";
 import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, Page } from "../api/api";
 import {
@@ -32,6 +33,7 @@ import { CONTAINER_KINDS, kindMeta, labelOf, type Kind, type LayoutMap, type Ste
 
 type ScenarioOut = components["schemas"]["ScenarioOut"];
 type ScenarioUpdateBody = components["schemas"]["scenario_update_body"];
+type UiCaseOut = components["schemas"]["UiCaseOut"];
 
 export interface Snapshot {
   nodes: StepNode[];
@@ -126,6 +128,8 @@ interface SceneState {
   refused: boolean;
   saving: boolean;
   cases: CaseRow[];
+  /** UI 用例清单（R111 解禁：资产树可拖入 + 右面板下拉；无权限时与 cases 同款降级为空）。 */
+  uiCases: UiCaseOut[];
   envs: EnvRow[];
   /** 结构变化的代数：Canvas 用它决定何时把 store 布局灌回 xyflow。 */
   revision: number;
@@ -254,6 +258,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   refused: false,
   saving: false,
   cases: [],
+  uiCases: [],
   envs: [],
   revision: 0,
   clipboard: null,
@@ -263,12 +268,16 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
 
   load: async (projectId, scenarioId) => {
     set({ loading: true, projectId, scenarioId });
-    const [sc, cs, ev] = await Promise.all([
+    const [sc, cs, ev, ucs] = await Promise.all([
       sceneApi.get(projectId, scenarioId),
       get<Page<CaseRow>>("/api-cases?project_id=" + encodeURIComponent(projectId) + "&size=200",
         { silent: true }).catch(() => ({ items: [] as CaseRow[], next_cursor: null })),
       get<Page<EnvRow>>("/envs?project_id=" + encodeURIComponent(projectId) + "&size=200",
         { silent: true }).catch(() => ({ items: [] as EnvRow[], next_cursor: null })),
+      // UI 用例清单（R111）：只读成员 / 无 ui:case:read 时与 api-cases 同款静默降级为空，
+      // 树里不出现、面板下拉为空——不弹错、不假装有数据。
+      uiApi.listCases({ project_id: projectId, size: 200 })
+        .catch(() => ({ items: [] as UiCaseOut[], next_cursor: null })),
     ]);
     const { nodes, layout } = fromGraphV1(sc.step_graph);
     set({
@@ -301,6 +310,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       loading: false,
       revision: getState().revision + 1,
       cases: cs.items.filter((c) => c.status === "normal"),
+      uiCases: ucs.items.filter((c) => c.status === "normal"),
       envs: ev.items,
       clipboard: null,
       // 换场景 = 上一轮运行的步骤现状作废：不然旧场景的绿点会跟着呼吸到新画布上

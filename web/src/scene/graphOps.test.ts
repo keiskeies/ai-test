@@ -384,15 +384,21 @@ describe("validateLocal 与后端 T4 同源", () => {
   it("§7.4 示例（除 adb 外）零 issue", () => {
     expect(validateLocal(docExample().nodes)).toEqual([]);
   });
-  it("unknown kind / ui_case blocked（R48 文案带批次）", () => {
+  it("unknown kind 仍拦；ui_case 解禁（R111/1C）；adb_case 仍拦（1D）", () => {
     const issues = validateLocal([
       { key: "x", kind: "kafka_send" as never },
     ]);
     expect(codes(issues)).toEqual(["unknown_kind"]);
+    // 1C 解禁：带 ref 的 ui_case 零 issue（config 口径 = 只要 ref，后端 graph.py
+    // _required_config 无 ui_case 分支，前端对齐）；无 ref → missing_ref。
     const ui = validateLocal([{ key: "u1", kind: "ui_case", ref: "ui-1" }]);
-    expect(codes(ui)).toEqual(["kind_not_available"]);
-    expect(ui[0].message).toContain("1C");
+    expect(ui).toEqual([]);
+    const uiNoRef = validateLocal([{ key: "u1", kind: "ui_case" }]);
+    expect(codes(uiNoRef)).toEqual(["missing_ref"]);
+    // R111 失败模式钉桩：ui_case 与 adb_case 是四张表里的邻居，解禁时最容易被一起删——
+    // adb_case 必须仍然被拦，这条断言就是「别把两个键一起删掉」的哨兵。
     const adb = validateLocal([{ key: "u1", kind: "adb_case", ref: "a" }]);
+    expect(codes(adb)).toEqual(["kind_not_available"]);
     expect(adb[0].message).toContain("1D");
   });
   it("break/continue 在循环外三种位置都报", () => {

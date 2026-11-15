@@ -158,6 +158,7 @@ export default function PropsPanel() {
   const removeKey = useSceneStore((s) => s.removeKey);
   const toggleDisableKey = useSceneStore((s) => s.toggleDisableKey);
   const cases = useSceneStore((s) => s.cases);
+  const uiCases = useSceneStore((s) => s.uiCases);
 
   const found = selectedKey ? findByKey(nodes, selectedKey) : null;
   const node = found ? found[0] : null;
@@ -178,13 +179,24 @@ export default function PropsPanel() {
   const configTab = (() => {
     switch (node.kind) {
       case "api_case":
-      case "ui_case":
       case "adb_case":
         return (
           <Labeled label="引用用例">
             <Select data-testid="prop-ref" style={{ width: "100%" }} showSearch optionFilterProp="label"
               value={node.ref || undefined} placeholder={cases.length ? "选择 API 用例" : "还没有用例"}
               options={cases.map((c) => ({ value: c.id, label: c.name }))}
+              onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+            />
+          </Labeled>
+        );
+      case "ui_case":
+        // R111：UI 步骤的 config 口径 = 只要 ref（后端 graph.py _required_config 无
+        // ui_case 分支）；面板复用 api_case 的「用例下拉」形态，候选来自 /ui-cases。
+        return (
+          <Labeled label="引用用例">
+            <Select data-testid="prop-ref" style={{ width: "100%" }} showSearch optionFilterProp="label"
+              value={node.ref || undefined} placeholder={uiCases.length ? "选择 UI 用例" : "还没有用例"}
+              options={uiCases.map((c) => ({ value: c.id, label: c.name }))}
               onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
             />
           </Labeled>
@@ -300,6 +312,16 @@ export default function PropsPanel() {
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         API 用例步骤的断言跟着用例走（接口管理里编辑）；要对整条场景收尾断言，
         加一个独立的「断言」步骤。
+      </Typography.Text>
+    ) });
+  }
+  if (node.kind === "ui_case") {
+    // 诚实说明（计划 T18）：UI 用例的断言长在用例自己的命令里（assert_text 等，
+    // 在 UI 用例详情页编辑），不在场景这一步上——所以这里不放假断言编辑器。
+    tabs.push({ key: "assert", label: "断言", children: (
+      <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid="prop-ui-assert-note">
+        UI 用例步骤的断言跟着用例走（在 UI 用例的命令里编辑，如「断言文本」）；
+        要对整条场景收尾断言，加一个独立的「断言」步骤。
       </Typography.Text>
     ) });
   }

@@ -2,7 +2,7 @@
 // 纯数据模块：不 import React/DOM，供 graphOps 与画布/列表/属性面板共用。
 // 后端 app/modules/scenario/graph.py 是最终真相；这里的常量只服务前端渲染与预检。
 
-/** §7.4 kind 全集（一期白名单 = 全集；ui_case/adb_case 保存即被后端拒，R48）。 */
+/** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111），adb_case 保存即被后端拒，R48）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
@@ -13,8 +13,11 @@ export const CONTAINER_KINDS = ["loop", "foreach", "if", "group"] as const;
 export const REF_KINDS = ["api_case", "ui_case", "adb_case"] as const;
 export const LOOP_KINDS = ["loop", "foreach"] as const;
 
-/** 1B 尚未开放的 kind（R48）：保存即报 issue，不能让场景跑到那一步才发现没人执行。 */
-export const BLOCKED_1B: Record<string, string> = { ui_case: "1C", adb_case: "1D" };
+/** 尚未开放的 kind（R48）：保存即报 issue，不能让场景跑到那一步才发现没人执行。
+ * R111（1C）：ui_case 已摘——引擎 h_ui_case 注册且混合场景实跑过（后端 graph.py /
+ * handlers.py 同口径）；adb_case 留到 1D。这张表被 graphOps.validateLocal 与
+ * Canvas 角标共用，改一处两处一起好。 */
+export const BLOCKED_1B: Record<string, string> = { adb_case: "1D" };
 
 export const MAX_DEPTH = 10;
 export const MAX_KEY_LENGTH = 64;

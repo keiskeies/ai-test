@@ -4,6 +4,16 @@
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
 
+/** 建一条真 UI 用例（打开登录页即可——画布侧只验 ref 与保存，不跑它）。 */
+async function seedUiCase(token, projectId, name) {
+  const r = await asUser(token, "post", "ui-cases", { data: {
+    project_id: projectId, name, priority: "P2",
+    steps: [{ id: "u1", type: "open", input: "http://127.0.0.1:9999/ui/login" }],
+  } });
+  expect(r.status).toBe(201);
+  return r.body.id;
+}
+
 /** 每个用例自己的场景：两个 api_case + 一个 loop，够铺所有测试。 */
 async function seedScenario(token, projectId, name) {
   const def = await asUser(token, "post", "api-definitions", { data: {
@@ -49,16 +59,18 @@ test("画布同源：编辑→保存→重载结构一致；拉边被拒；列�
   test.setTimeout(180_000);
   const { token, projectId } = await seedProject(page, "t19canvas");
   const { scenarioId, caseIds } = await seedScenario(token, projectId, "履约回归");
+  const uiCaseId = await seedUiCase(token, projectId, "登录工作台");
 
   await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
   // 已有结构渲染出来：三个节点 + 环内无子 → 空态提示
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
   await expect(page.getByTestId("scene-node-l1")).toBeVisible();
-  // 左树：API 用例可拖入；UI/ADB 可见但 disabled +「1C/1D 开放」（R48 诚实）
+  // 左树：API 用例可拖入；UI 用例已随 1C 解禁（R111）= 可拖入；ADB 仍 disabled +「1D 开放」
   await expect(page.getByTestId("asset-case").filter({ hasText: "登录A" })).toBeVisible();
-  const blockedUi = page.getByTestId("asset-blocked").filter({ hasText: "UI 用例" });
-  await expect(blockedUi).toContainText("1C 开放");
+  const uiNode = page.getByTestId("asset-ui-case").filter({ hasText: "登录工作台" });
+  await expect(uiNode).toBeVisible();
+  await expect(uiNode).toHaveAttribute("draggable", "true");
   const blockedAdb = page.getByTestId("asset-blocked").filter({ hasText: "ADB 用例" });
   await expect(blockedAdb).toContainText("1D 开放");
   // 诚实入口：调试已随 T20 开放（跑未保存草稿，本文件不跑它——sceneList.spec 钉）；
@@ -119,6 +131,53 @@ test("画布同源：编辑→保存→重载结构一致；拉边被拒；列�
   await expect(page.getByTestId("scene-list-row")).toHaveCount(4);
   await page.getByTestId("scene-mode-canvas").click();
   await expect(page.getByTestId("scene-node-s2")).toBeVisible();
+
+  // R111 翻转的另一半：UI 用例真的能拖进来 → 出 kind:"ui_case" + ref 节点 → 保存成功。
+  // （旧断言「可见但 disabled」已作废；后端 BLOCKED_1B 已摘 ui_case，c046db3。）
+  await html5Drag(page, uiNode, page.getByTestId("scene-node-s1"));
+  const uiStep = page.getByTestId("scene-node-n2");
+  await expect(uiStep).toBeVisible();
+  await expect(uiStep).toContainText("UI 用例");
+  await expect(page.getByTestId("scene-dirty-dot")).toBeVisible();
+  await page.getByTestId("scene-save").click();
+  await expect(page.getByTestId("scene-dirty-dot")).toHaveCount(0);
+  const withUi = await asUser(token, "get", "scenarios/" + scenarioId + "?project_id=" + projectId);
+  expect(withUi.body.version).toBe(4);
+  const uiSaved = withUi.body.step_graph.nodes.find((n) => n.key === "n2");
+  expect(uiSaved.kind).toBe("ui_case");
+  expect(uiSaved.ref).toBe(uiCaseId);
+});
+
+test("混合画布：api_case + ui_case 同场，保存零 issue（R111 解禁的合流证明）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t18mixed");
+  const { scenarioId } = await seedScenario(token, projectId, "混合场景");
+  const uiCaseId = await seedUiCase(token, projectId, "演示UI步");
+
+  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await expect(page.getByTestId("scene-node-s1")).toBeVisible();
+
+  // 把 UI 用例拖到 api_case 节点之后：同场两种 ref 步骤，同一份校验表都放行
+  await html5Drag(page,
+    page.getByTestId("asset-ui-case").filter({ hasText: "演示UI步" }),
+    page.getByTestId("scene-node-s1"));
+  await expect(page.getByTestId("scene-node-n1")).toBeVisible();
+  // 本地预检零 issue：问题面板保持空态（R111 之前这一步会顶 kind_not_available）
+  await expect(page.getByTestId("issue-empty")).toBeVisible();
+
+  await page.getByTestId("scene-save").click();
+  await expect(page.getByTestId("scene-dirty-dot")).toHaveCount(0);
+  await expect(page.getByTestId("save-refused")).toHaveCount(0);
+  const saved = await asUser(token, "get", "scenarios/" + scenarioId + "?project_id=" + projectId);
+  expect(saved.status).toBe(200);
+  expect(saved.body.version).toBe(2);
+  const kinds = saved.body.step_graph.nodes.map((n) => n.kind);
+  expect(kinds).toContain("api_case");
+  expect(kinds).toContain("ui_case");
+  const uiSaved = saved.body.step_graph.nodes.find((n) => n.kind === "ui_case");
+  expect(uiSaved.ref).toBe(uiCaseId);
+  // 服务器口径也是零 issue（前端预检没漏放、后端也没拦）
+  expect(saved.body.issues ?? []).toEqual([]);
 });
 
 test("break 拖到循环外：红角标立刻出现、保存被拒、问题面板可定位", async ({ page }) => {
