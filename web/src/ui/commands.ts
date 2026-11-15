@@ -48,7 +48,8 @@ const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const SAVE_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // §6.3 括号里的中文命令名（§11.4.12 行摘要用，与后端 _LABELS 同表）。
-const LABELS: Record<string, string> = {
+// T16 起导出：CommandParams 的下拉选项名必须与摘要同一张表，两处各写一份迟早漂。
+export const LABELS: Record<string, string> = {
   open: "打开", click: "点击", dblclick: "双击", input: "输入", clear: "清除",
   select: "选择", hover: "悬停", key: "按键", scroll: "滚动",
   wait_element: "等待元素", wait_text: "等待文本", sleep: "等待时间",
