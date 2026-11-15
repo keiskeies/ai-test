@@ -39,8 +39,11 @@ netsh int ipv4 show excludedportrange protocol=tcp
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m alembic upgrade head   # 幂等，0001→0017
+.venv\Scripts\python.exe scripts\migrate_dev.py   # 幂等，0001→0017，并打印当前/目标版本
 ```
+
+- **用这个脚本而不是 `-m alembic upgrade head`**：它多打印当前版本与目标版本，
+  而且它就是 §7 那六道门禁里的第六道（pytest 每轮新建临时库，全绿也照不出演示库滞后）。
 
 ## 3. 起靶场（被测系统，约 30 秒）
 
@@ -69,8 +72,12 @@ cd backend; .venv\Scripts\python.exe -m uvicorn app.server:app --port 8320
 cd backend; .venv\Scripts\python.exe -m celery -A app.worker:celery_app worker --pool=solo -l info
 
 # 4.3 前端（另开终端，cwd=web）：preview 跑的是构建产物，改过源码要先 pnpm build
-cd web; pnpm install; pnpm build; $env:TP_BACKEND="http://127.0.0.1:8320"; npx vite preview --port 5173
+cd web; pnpm install; pnpm build; $env:TP_BACKEND="http://127.0.0.1:8320"; npx vite preview --host 127.0.0.1 --port 5173 --strictPort
 ```
+
+- **`--host 127.0.0.1` 不能省**：vite preview 默认只绑 `localhost`，而 Windows 上 `localhost`
+  常常只解析 IPv6——那样下面让你开的 `http://127.0.0.1:5173` 会直接连不上（本机实测：
+  `127.0.0.1` 拒绝连接、`localhost` 才通）。
 
 - 种子会建出：项目「演示商城」→ 全局变量 base_url/token → 环境「本地靶场」→
   模块「交易链路/下单」→ 3 个接口 → 3 条用例（1 条纯继承、1 条绑数据集、1 条登录冒烟）→
@@ -91,7 +98,8 @@ cd web; pnpm install; pnpm build; $env:TP_BACKEND="http://127.0.0.1:8320"; npx v
 2. 种子已经建过一个「演示商城」，**演示建议直接用它**（后面 5.2-5.6 的数据都在里面）；
    新建这一路只是给业主看「新建项目后我是项目管理员，可以拉人」。
 
-你会看到：右上角项目标签切成所选项目。左侧菜单的留白按批次标注，**不做假按钮**：
+你会看到：**顶栏左侧（TestPilot 标志右边）的项目标签**切成所选项目。
+左侧菜单的留白按批次标注，**不做假按钮**：
 「场景编排 / 报告中心」随 1B 已开放（可以直接点进去看，1B 的演示路径见
 [README-1b-demo.md](README-1b-demo.md)）；还灰着的是后面批次——
 元素库 / UI 用例 = 1C，设备管理 / ADB 用例 = 1D，定时任务 / 通知渠道 = 1E，
@@ -129,20 +137,29 @@ MCP 服务 / Skills = 二期，测试计划 = 三期。
 
 ### 5.5 用例 + 数据集：一份接口跑多组数据（4 分钟）
 
-1. 点任一接口行 → 详情抽屉 → 「用例」Tab：种子给了两条，一条「全继承」，一条绑了数据集。
-2. 「新建用例」：名称「我的用例」，数据集选「订单参数集（2 行）」→ 保存 → 列表点它右侧「调试」。
+1. 点任一接口行 → 详情抽屉 → 「用例」Tab。**每个接口种子各给一条用例**（不是一进抽屉就两条）：
+   「查询订单」下是「数据驱动」（绑了数据集、覆盖 URL），「登录获取令牌」下是「登录冒烟」（全继承）。
+   想看两种形态同屏，就在这两个接口之间来回切一下。
+2. 「新建用例」：名称「我的用例」，数据集选「订单参数集（**3 行**：oid=1/2/3）」→ 保存 →
+   列表点它右侧「调试」。
 
 你会看到：
-- 用例表有「覆盖」（全继承 / 覆盖 N 项）、「数据集」、「追加断言」、「可执行」四列——
+- 用例表有「覆盖」（没覆盖就是蓝标「**全继承**」，有覆盖就把覆盖了的项点名出来，
+  如「**URL**」「URL/参数」——它报的是**覆盖了哪几项**而不是数量，因为「覆盖了 3 项」
+  不如「覆盖了 URL/参数/请求头」来得可直接）、「数据集」、「追加断言」（几条）、「可执行」四列——
   **可执行=缺 URL 的黄标**是防呆：变量没配全的用例，在跑之前就告诉你跑不了，而不是跑出一屏红。
-- 绑了数据集的用例，调试取数据集首行做变量；「引用」列显示有几个用例绑着这个数据集，
+- 绑了数据集的用例，调试取数据集首行做变量。
+- 「**引用**」列在**数据集页**（左侧「数据集」），不在用例表里：它显示有几个用例绑着这个数据集，
   大于 0 的数据集删不掉（防止把别人的用例抽空）。
 
 ### 5.6 运行记录：所有跑过的都在这（2 分钟）
 
 1. 左侧「运行记录」。
 
-你会看到：刚才每次调试各一行（触发方式 ✎调试），状态 通过/失败/请求失败 都能筛；
+你会看到：刚才每次调试各一行（触发方式渲染成「✎ 调试」，带一个空格），
+状态下拉按生命周期给六项：**排队中 / 运行中 / 通过 / 断言失败 / 请求失败 / 已取消**
+（「断言失败」和「请求失败」是分开的两种红——一个是断言没过，一个是请求根本没发出去，
+跟 1B 画布上橙/红分色同一个道理）；
 点一行开详情，渲染与调试面板同一套（同一份快照，不存在「详情和调试长得不一样」）。
 **接口被彻底删除后，它的运行记录仍然在、仍然能展开**——历史不追删，
 subject_name 是当时存的快照名（§6.7）。
@@ -182,14 +199,16 @@ subject_name 是当时存的快照名（§6.7）。
 
 1. 退出 → 用 **demo_ro / Demo@12345** 登录（演示只读，项目成员 READONLY）。
 2. 「接口管理」→ 调试按钮、新建按钮、删除按钮都不在；「数据集」「运行记录」能看。
-3. 试试 URL 直接敲 /#/settings → 只剩「项目成员」一个 Tab，「审计日志」「平台用户」都不在；
+3. 试试 URL 直接敲 /#/settings（菜单里这一项叫「系统设置 → 项目与成员」）→
+   只剩「项目成员」一个 Tab，「审计日志」「平台用户」都不在；
    用它的 token 调 POST /api/v1/api-definitions → 403 insufficient_permission。
 
 你会看到：不是「点了报错」，而是**按钮根本不渲染**——看不见就不会点错。
 再用 **demo_pm / Demo@12345**（项目管理员）登录：能建接口、能加成员，
 但「系统设置」里的「平台用户」「审计日志」两个 Tab 对它同样不出现（项目管理员管项目，不管平台）。
 
-底层只有一句话：每个人的权限集由服务端下发（READONLY = `*.:read` 去掉 system 域），
+底层只有一句话：每个人的权限集由服务端下发（READONLY 模板是 `*:read`，
+在项目里再叠一条 `-system:*` 把平台域挡掉，见 `iam/roles.py` 与 `project_services.PLATFORM_DENY`），
 前端只负责照渲染，不自己猜角色。
 
 ### 5.10 回收站与「彻底删除」（2 分钟，收口）
@@ -217,38 +236,62 @@ subject_name 是当时存的快照名（§6.7）。
 
 ## 6. 换成真实模型再跑一遍（可选，5 分钟）
 
-1. 「系统设置 → 项目与成员」目前没有模型入口——**模型配置中心的界面在 1E 批次**，
-   现阶段两种接法：
+1. 「系统设置」里没有模型入口（三个 Tab 是项目成员 / 平台用户 / 审计日志）——
+   **模型配置中心的界面在 1E 批次**，现阶段两种接法：
    - 起服务时给默认模型：backend/.env 里设 TP_MODEL_SEED_BASE_URL（OpenAI 兼容网关地址）
-     与 TP_MODEL_SEED_NAME，重启后自动落一条默认模型配置；
+     与 TP_MODEL_SEED_NAME（可选 TP_MODEL_SEED_API_KEY），重启后自动落一条名为
+     `seed-<模型名>` 的默认模型配置（两个必填项缺任何一个就什么都不落，不报错也不静默建半条）；
    - 用接口：POST /api/v1/model-cfgs（name/base_url/model_name/api_key…），随后
-     POST /api/v1/model-cfgs/{id}/probe 可以当场验一次连通性（配错别留着演示）。
+     POST /api/v1/model-cfgs/{id}/probe 可以当场验一次连通性（它打的是
+     `GET {base_url}/models` 并回填 probe_result；配错别留着演示）。
 2. 回试验台，模型下拉换成真实模型，重复 §5.7 与 §5.8。
 
 真模型下值得盯的三点：
-- 它有没有先读再写（工具箱按权限过滤：只读账号登录时 Pilot 只看得到 10 个只读工具，写工具压根不在清单里）；
+- 它有没有先读再写（工具箱按**权限**过滤，不是按模式过滤：只读成员 demo_ro 登录后
+  `GET /api/v1/agent/tools` 回 **19** 个工具，全是 `effect=read`；同一个项目 admin 拿到 **61** 个。
+  写工具压根不在只读成员的清单里，模型看不见也就调不到）；
 - 出错时它是不是把工具报错原样收场，而不是编一个成功；
 - USAGE 的 token 数与 §5.7 假模型的 666/88 对个照，心里就有成本预期。
 
-> 试验台那句「先在模型配置中心添加」指的就是上面第 1 条：1A 只交付了模型配置的服务端
-> 与权限位，界面在 1E。这不是缺漏，是排期，业主版演示请直接用出厂假模型。
+> 那句「**尚未配置默认对话模型，请先在模型配置中心添加**」是服务端
+> `POST /api/v1/agent/sessions` 在**既没选模型、库里又没有默认 CHAT 模型**时抛的 422
+> （`agent/routes.py`），前端把它原样 toast 出来——不是界面里写死的一句话，也不是坏按钮。
+> 按 §4.1 灌过种子的库**不会**遇到它：种子里「演示假模型（离线回放）」就是 `is_default`。
+> 真会看到它，说明模型被删干净了，或者你换了个没灌过种子的库。
+> 另一个容易看错的点：模型下拉只对系统管理员出现——`model:cfg:*` 是平台权限，
+> 项目管理员拿 /model-cfgs 是 403，前端据此**隐藏选择器**并回落到平台默认模型
+> （`pages/bench.tsx`），这不是缺功能。
+> 而「模型配置中心」的**界面**确实还没做：1A 交付的是服务端 CRUD + probe 与权限位，
+> 界面在 1E。这不是缺漏，是排期，业主版演示请直接用出厂假模型。
 
 ## 7. 全量回归（提交前必跑，约 3 分钟）
 
 ```powershell
 cd backend
-.venv\Scripts\python.exe -m pytest -q                       # 152 passed
+.venv\Scripts\python.exe -m pytest -q                       # 445 passed
 .venv\Scripts\python.exe -m ruff check app tests migrations scripts
 .venv\Scripts\lint-imports.exe                              # Contracts: 4 kept, 0 broken
+.venv\Scripts\python.exe scripts/migrate_dev.py             # 开发库对齐 head（0017）
 cd ..\web
 pnpm build                                                   # 生产构建（跑 e2e 前必须先 build）
-pnpm exec playwright test                                    # 23 passed
+pnpm exec playwright test                                    # 46 passed
 ```
+
+> 这两处数字（445 / 46）是 1B 收尾时**实跑**的：pytest 181s、playwright 1.7m。
+> 原先写的 152 / 23 是 1A 时期的量——1B 加了执行引擎、报告面与场景前端，
+> 用例数翻了三倍。数字落后于代码，读者就会拿旧数字当基线去判断「是不是漏跑了」，
+> 所以本手册的口径是：**要么是真数字，要么写明是哪一轮的**（§13 纪律 1）。
+> 六道门禁里 `migrate_dev.py` 是第六道：pytest 每轮新建临时库，全绿也照不出演示库滞后。
 
 - e2e 自己拉后端（8321）、靶场（9999）、前端（5173），**不用**先手起 §3/§4 的进程；
   端口被占会 fail-fast，此时先关掉手起的实例。
 - e2e 用独立库 testpilot_e2e，不会脏化演示库。
-- CI（.github/workflows/ci.yml）跑的就是上面这五步，Linux 下用 TP_PYTHON=python。
+- CI（.github/workflows/ci.yml）跑的是同一批检查，但**和上面六条不是逐条同名**，
+  照抄会对不上，差别就两处：CI 前端用的是 **`pnpm build:e2e`** 而不是 `pnpm build`
+  （editor.spec 的夹具页 probe.html 只在 e2e 模式下进构建入口），
+  而 **CI 没有 `migrate_dev.py` 这一步**——CI 的库由 `scripts/e2e_db.py` 从空库建出来，
+  天然就是最新 head，**正因为 CI 照不出「演示库滞后」，第六道才必须留在本地手工跑**。
+  Linux 下用 `TP_PYTHON=python`（playwright job）。
 
 ## 8. 常见问题
 
