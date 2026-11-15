@@ -471,6 +471,8 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 
 - [ ] **Step 1: 写失败测试**：① `scenario_run`（inline）轮询到终态，明细齐全，`summary_graph` 每 key 有状态；② `scenario_debug` 传与库里不同的 graph → 跑的是传入版且 trigger=debug；③ `run_cancel` 中途取消 → cancelled；④ `run_rerun_step` 靶场调用计数 ==1、上游 extract 的 `${uid}` 在重跑中仍可用、`stats.rerun_of` 指向原 run；⑤ SSE 两种时序（跑完再连 → 全量重放 seq 单调；跑到一半连 → 重放+直播不重不漏，Review Focus 3 两个用例）；无权限 403；⑥ 重复投递同 run_id 不双写步骤（幂等）。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): run/debug/cancel/single-step rerun + run SSE`
+- **顺序勘误（主线裁定，写码前先改计划）**：本任务的 ④ 依赖 `run_single_step`，而它写在 **Task 13**——原文的 T9→T11→T12→T13 顺序会让 T11 要么发明一个临时版单步重跑、要么留一个 501 假端点，两个都违反诚实原则。**执行顺序改为 T9 → T13 → T11**：T13 是纯引擎件（`run_single_step` + 快照重建，无 HTTP），先行落地后 T11 的 `run_rerun_step` 一次接线就是真的。T12/T14 不在这条链上（T12 已交付，T14 已交付）。
+
 
 ---
 
