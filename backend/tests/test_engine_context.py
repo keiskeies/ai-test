@@ -273,3 +273,58 @@ def test_logs_accumulate_per_step_in_order() -> None:
     assert ctx.logs_for("n1") == ["第一行", "第二行"], "按步骤隔离且有序，写进 detail.logs"
     assert ctx.logs_for("n2") == ["别的步骤"]
     assert ctx.logs_for("never-logged") == []
+
+
+# —— actor / transport（T7 勘误③：handler 要以发起人身份调内部服务） ——
+
+
+def test_actor_defaults_to_none_means_system() -> None:
+    """不传 actor 时是「系统触发」（定时/webhook）：没有发起人身份可用。
+
+    默认值必须是 None 而不是一个空权限的假用户：后者的效果是每条 api_case 步骤
+    都因缺权限失败，用户看到的是一屏红色的「你没权限」，而真正的原因是不存在
+    发起人——两种错法要能被区分开（T9 的 enqueue 就靠这个决定用不用系统身份）。
+    """
+    ctx = ExecutionContext(None, None, "run-1", "p1")
+    assert ctx.actor is None
+
+
+def test_actor_snapshot_is_copied_not_aliased() -> None:
+    """actor 是发起时刻的身份快照，必须与调用方字典脱钩。
+
+    执行可能跑几十分钟，期间发起人被降权或退出登录都是常态。快照语义（而不是
+    每次步骤回查库）是刻意的产品取向：一次执行的权限在一次运行内保持一致，
+    否则跑到一半会突然从 pass 变成 insufficient_permission，报告无法解释。
+    """
+    src = {"user_id": "u1", "user_name": "张三", "is_system_admin": False,
+           "perms": {"api:case:read"}, "entry": "web"}
+    ctx = ExecutionContext(None, None, "run-1", "p1", actor=src)
+    src["perms"].add("scenario:update")
+    src["user_name"] = "改名了"
+    assert ctx.actor["perms"] == {"api:case:read"}, "权限集合必须拷副本"
+    assert ctx.actor["user_name"] == "张三", "名字也要停在发起时刻"
+    assert ctx.actor["entry"] == "web"
+
+
+def test_actor_perms_become_a_fresh_set() -> None:
+    """传 tuple/列表也行：handler 那边 ctx.require 要往 perms 里读，必须是 set。"""
+    ctx = ExecutionContext(None, None, "run-1", "p1",
+                          actor={"user_id": "u1", "perms": ["api:case:read", "env:read"]})
+    assert isinstance(ctx.actor["perms"], set)
+
+
+def test_transport_defaults_to_none_and_is_passed_through() -> None:
+    """transport 默认 None = 真实网络；测试注入 ASGITransport 内存靶（勘误③）。
+
+    这条断言看着平凡，实际是红线：如果默认值不是 None 而是某个共享 transport，
+    生产环境就会悄悄连到测试靶上。
+    """
+    assert ExecutionContext(None, None, "run-1", "p1").transport is None
+    sentinel = object()
+    assert ExecutionContext(None, None, "run-1", "p1", transport=sentinel).transport is sentinel
+
+
+def test_actor_and_transport_do_not_disturb_positional_args() -> None:
+    """只加关键字参数，不动既有位置参数次序（T6 已有测试按位置传到 timeout_ms）。"""
+    ctx = ExecutionContext(None, None, "run-9", "p9", {"a": 1}, {"X": "y"}, 2000)
+    assert ctx.timeout_ms == 2000 and ctx.vars == {"a": "1"} and ctx.actor is None

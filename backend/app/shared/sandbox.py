@@ -86,6 +86,9 @@ class ScriptResult:
     error: str | None = None
     truncated: bool = False
     thread: threading.Thread | None = None
+    # 条件表达式（mode="condition"）的求值结果；脚本模式恒为 None。
+    # 单独一个字段而不是塞进 vars：条件是只读判定，不该往变量表里写回东西。
+    value: Any = None
 
 
 def _is_dunder(x: str) -> bool:
@@ -97,14 +100,8 @@ def _deny_import(name: str) -> str:
             "已预绑 json/re/math/datetime/random/time/hashlib/base64/urllib.parse，无需 import")
 
 
-def _precheck(code: str) -> str | None:
-    """AST 预检：返回拒绝原因，None 表示放行。语法错误也在这里归一成可读文案。"""
-    try:
-        tree = ast.parse(code, filename="script", mode="exec")
-    except SyntaxError as e:
-        return "SyntaxError: " + str(e.msg) + "（第 " + str(e.lineno) + " 行）"
-    except BaseException as e:  # noqa: BLE001
-        return type(e).__name__ + ": " + str(e)
+def _forbidden_in(tree: ast.AST) -> str | None:
+    """AST 红线遍历：脚本与条件表达式**共用这一份**，杜绝两套护栏慢慢分叉。"""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -126,7 +123,42 @@ def _precheck(code: str) -> str | None:
                         + "：这是绕过白名单的常见路径，请改用 ctx.vars 与白名单内置函数")
             if node.id in FORBIDDEN_NAMES:
                 return "不允许使用 " + node.id + "（§8.5 白名单里没有它）"
+
     return None
+
+
+def _precheck(code: str) -> str | None:
+    """脚本正文预检（mode=exec）：语法错误也归一成可读文案，不抛。"""
+    try:
+        tree = ast.parse(code, filename="script", mode="exec")
+    except SyntaxError as e:
+        return "SyntaxError: " + str(e.msg) + "（第 " + str(e.lineno) + " 行）"
+    except BaseException as e:  # noqa: BLE001
+        return type(e).__name__ + ": " + str(e)
+    return _forbidden_in(tree)
+
+
+def _precheck_condition(expr: str) -> str | None:
+    """条件表达式预检（mode=eval）：同一批红线，外加「必须是表达式」与禁 yield/await。
+
+    mode=eval 是刻意的：它让 x = 1、import os、def f(): ... 这类语句**解析即失败**，
+    于是能把「条件位置只能写表达式」这句人话还给用户，而不是求值时冒一句 SyntaxError。
+    yield/await 即使在 lambda 里合法也一律拒绝——它们会让条件返回一个生成器对象，
+    真值恒为 True，条件永远成立：这种静默错比报错危险得多。
+    """
+    try:
+        tree = ast.parse(expr, filename="condition", mode="eval")
+    except SyntaxError as e:
+        return ("条件必须是一个表达式（例如 ctx.vars.get(「ok」) != 「1」，字符串要用引号），"
+                "不能是赋值、import 或多行代码：") + str(e.msg) + "（第 " + str(e.lineno) + " 行）"
+    except BaseException as e:  # noqa: BLE001
+        return type(e).__name__ + ": " + str(e)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Yield, ast.YieldFrom, ast.Await)):
+            return ("条件表达式里不允许 yield/await：它会让条件返回生成器或协程对象，"
+                    "真值恒为 True → 条件永远成立；条件每次循环迭代都要同步求值一次，请直接写布尔表达式")
+
+    return _forbidden_in(tree)
 
 
 def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
@@ -200,16 +232,24 @@ def _fmt_seconds(x: float) -> str:
 
 def run_script(code: str, *, ctx_vars: Mapping | None, last_response: dict | None = None,
                timeout_s: float = DEFAULT_TIMEOUT_S, max_output: int = DEFAULT_MAX_OUTPUT,
-               url_allowlist: Sequence | None = None) -> ScriptResult:
+               url_allowlist: Sequence | None = None, mode: str = "script",
+               timeout_message: str | None = None) -> ScriptResult:
     """在受限全局里 exec 一段脚本，返回变量增量、有序日志与错误；任何失败都不抛。
 
     ctx_vars 会被复制一份喂给脚本：**入参字典永不被改**，因此超时/异常路径返回的 vars
     一定是干净的原始快照——这就是「不采信超时线程输出」的可证伪实现。
     """
+    if mode not in ("script", "condition"):
+        # 传错 mode 是调用方的编程错误，必须炸出来；默默当成 script 跑会产出无人能解释的结果
+        raise ValueError("run_script 的 mode 只支持 script/condition，收到 " + repr(mode))
     original = dict(ctx_vars or {})
+    if mode == "condition":
+        empty = "条件表达式为空：loop 的 cond 与 if 的分支条件都必须填写"
+    else:
+        empty = "脚本内容为空：script 步骤/断言必须有 code 正文"
     if not isinstance(code, str) or not code.strip():
-        return ScriptResult(False, original, [], "脚本内容为空：script 步骤/断言必须有 code 正文")
-    reason = _precheck(code)
+        return ScriptResult(False, original, [], empty)
+    reason = _precheck_condition(code) if mode == "condition" else _precheck(code)
     if reason is not None:
         return ScriptResult(False, original, [], "脚本被拒绝：" + reason)
 
@@ -255,9 +295,16 @@ def run_script(code: str, *, ctx_vars: Mapping | None, last_response: dict | Non
 
     failure: list = []
 
+    is_cond = mode == "condition"
+
     def target() -> None:
         try:
-            exec(code, glb)
+            if is_cond:
+                # 把表达式变成一条赋值，从而复用同一套护栏与超时线程。
+                # 外层括号是必需的：否则用户写「1 +  # 注释」时续行会把闭合括号吃掉。
+                exec("__value__ = (" + code + "\n)", glb)
+            else:
+                exec(code, glb)
         except ScriptDenied as e:
             failure.append(str(e))
         except AssertionError as e:
@@ -273,10 +320,67 @@ def run_script(code: str, *, ctx_vars: Mapping | None, last_response: dict | Non
         snapshot = list(logs)
     if t.is_alive():
         # 线程不可强杀：它拿着副本继续跑，调用方这份快照与入参都不采信其后续写入
+        head = timeout_message or ("脚本超时 " + _fmt_seconds(timeout_s) + "s（§8.5 单脚本上限）")
         return ScriptResult(False, original, snapshot,
-                            "脚本超时 " + _fmt_seconds(timeout_s) + "s（§8.5 单脚本上限）；"
-                            "后台线程无法强杀，其后续写入不会被采信",
+                            head + "；后台线程无法强杀，其后续写入不会被采信",
                             state["truncated"], t)
     if failure:
         return ScriptResult(False, original, snapshot, failure[0], state["truncated"], t)
-    return ScriptResult(True, ctx.vars, snapshot, None, state["truncated"], t)
+    return ScriptResult(True, ctx.vars, snapshot, None, state["truncated"], t,
+                        glb.get("__value__") if is_cond else None)
+
+@dataclass
+class ConditionResult:
+    """条件求值结果。ok 只说「求值过程成不成立」，true_ 才是业务真值：
+
+    条件写错（KeyError、超时、碰红线）时 true_ 必须是 False——loop 会因此退出、
+    if 会落到 else 分支，这是唯一能让「写坏的条件」不至于把整个 run 拖成死循环的取向。
+    """
+
+    ok: bool
+    value: Any = None
+    error: str | None = None
+    vars: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def true_(self) -> bool:
+        return bool(self.value) if self.ok else False
+
+
+
+_NAME_ERROR_RE = re.compile(r"name ['\"]?(\w+)['\"]? is not defined")
+
+
+def _hint_condition_names(error: str | None) -> str | None:
+    """条件里最常见的错法是裸写变量名（n > 3 而不是 ctx.vars["n"]），补一句正确写法。
+
+    只在末尾追加提示，原文一字不动：报告页与日志仍能看到解释器本来的话。
+    条件位置不提供裸名字展开——vars 全链路是 str，裸 n < 3 会变成 str 与 int 比较的
+    TypeError，比一句 NameError 更难懂；script 步骤也只认 ctx.vars，两处保持同一口径。
+    """
+    if not error or not error.startswith("NameError:"):
+        return error
+    m = _NAME_ERROR_RE.search(error)
+    name = m.group(1) if m else None
+    if not name:
+        return error
+    return (error + "；条件表达式里变量要写 ctx.vars[" + chr(39) + name + chr(39)
+            + "]，不能裸写名字（ctx.last_response 可直接取上一步响应）")
+
+def evaluate_condition(expr: str, *, ctx_vars: Mapping | None,
+                       last_response: dict | None = None,
+                       timeout_s: float | None = None) -> ConditionResult:
+    """求值一个条件表达式（loop.while 的 cond、if 的分支条件，§7.4 §8.5）。
+
+    与 run_script 共用全部护栏，只是把正文包成一条赋值。任何失败都归一为
+    ok=False + 可读 error，绝不抛：调用方是执行循环，它需要「这一轮条件不成立」
+    这样的可判定结论，而不是一个把 run 炸掉的异常。
+    """
+    kw = {} if timeout_s is None else {"timeout_s": timeout_s}
+    r = run_script(expr, ctx_vars=ctx_vars, last_response=last_response,
+                   mode="condition",
+                   timeout_message=("条件表达式超时（循环条件必须快速返回，否则整个 run"
+                                    " 会卡在这一步）"),
+                   **kw)
+    return ConditionResult(ok=r.ok, value=r.value, error=_hint_condition_names(r.error),
+                           vars=r.vars)
