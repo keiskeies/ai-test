@@ -8,15 +8,18 @@
 import { get, patch, post } from "./client";
 import type { components, operations } from "./schema";
 import type { Page } from "./api";
+import type { UiDebugResult } from "../ui/debugRows";
 
 type UiElementOut = components["schemas"]["UiElementOut"];
 type UiCaseOut = components["schemas"]["UiCaseOut"];
 type UiModuleNode = components["schemas"]["UiModuleNode"];
 type UiElementCreateIn = components["schemas"]["UiElementCreateIn"];
+type UiCaseCreateIn = components["schemas"]["UiCaseCreateIn"];
 // 带路径参数的 POST/PATCH 的 body 在 OpenAPI 里是匿名 *_body 模型（路径参数从入参
 // 模型里剥离）；名字与 schema.d.ts 一致，改名会在编译期报错而不是静默漂移（照 scene.ts）。
 type UiElementUpdateBody = components["schemas"]["ui_element_update_body"];
 type UiElementPurgeBody = components["schemas"]["ui_element_purge_body"];
+type UiCaseUpdateBody = components["schemas"]["ui_case_update_body"];
 type OkOut = components["schemas"]["OkOut"];
 
 type ElementListQuery = operations["get_ui_element_list_api_v1_ui_elements_get"]["parameters"]["query"];
@@ -84,6 +87,22 @@ export const uiApi = {
   /** UI 用例详情（含 live issues：打开老用例就看得见校验问题，不必等保存 422）。 */
   getCase: (projectId: string, caseId: string) =>
     get<UiCaseOut>("/ui-cases/" + enc(caseId) + "?project_id=" + enc(projectId)),
+
+  /** 新建用例（steps 过协议门 + 元素引用门，不过 → 422 details.issues，R104 无乐观锁）。 */
+  createCase: (body: UiCaseCreateIn) => post<UiCaseOut>("/ui-cases", body),
+
+  /** 改用例（PATCH 语义：steps 不传=不改，清空靠 steps_set=true 声明位，同 scenario）。 */
+  updateCase: (caseId: string, body: UiCaseUpdateBody) =>
+    patch<UiCaseOut>("/ui-cases/" + enc(caseId), body),
+
+  /**
+   * 调试（trigger=debug，不落报告中心、不回写「最近结果」）。
+   * 后端入参只有 {project_id, case_id}——**没有** ScenarioDebugIn 那样的 graph 字段，
+   * 跑的是库里已保存的序列（1B「跑屏幕那份草稿」的语义在这里靠编辑页先代存草稿兑现，
+   * 差异在界面上说出口；见 uiCaseDetail.tsx）。进程内真跑 Playwright，一次 5~15s。
+   */
+  debugCase: (projectId: string, caseId: string) =>
+    post<UiDebugResult>("/ui-cases/" + enc(caseId) + "/debug", { project_id: projectId }),
 
   /** UI 模块树（R45 同族：独立模块树；count 元素+用例合计，element_count/case_count 分开给）。 */
   moduleTree: (projectId: string, includeRecycled = false) =>
