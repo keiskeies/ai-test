@@ -10,6 +10,10 @@ import { useAuth } from "./auth/store";
 import LoginPage from "./pages/login";
 import Workbench from "./pages/workbench";
 import Bench from "./pages/bench";
+import ApiPage from "./pages/api";
+import DatasetsPage from "./pages/datasets";
+import RunsPage from "./pages/runs";
+import SettingsPage from "./pages/settings";
 import Shell from "./layout/shell";
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -31,6 +35,10 @@ export default function App() {
             <Route path="/" element={<RequireAuth><Shell /></RequireAuth>}>
               <Route index element={<Workbench />} />
               <Route path="bench" element={<Bench />} />
+              <Route path="api" element={<ApiPage />} />
+              <Route path="datasets" element={<DatasetsPage />} />
+              <Route path="runs" element={<RunsPage />} />
+              <Route path="settings" element={<SettingsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
