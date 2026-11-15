@@ -411,4 +411,8 @@ class DatasetOut(BaseModel):
     row_count: int = 0
     # 被多少条未回收用例引用：删除是 destructive，用户得在点之前就知道后果
     used_by: int = 0
+    # 绑定它的用例（含回收站里的）是否还被未回收场景扣着 → 删除必 409。
+    # 与 used_by 是两个数，不能合并：徽标说 0 条用例引用而删除却 409，
+    # 是 1B 加了「回收站用例仍被场景引用」这道拦截后必然出现的缺口（RF9）。
+    scenario_held: bool = False
     produced: list[ProducedRef] = []

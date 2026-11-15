@@ -236,3 +236,73 @@ async def test_reference_walk_covers_nested_containers(client, make_user) -> Non
                              json={"project_id": pid}, headers=h)
     assert del2.status_code == 409, del2.text
     assert del2.json()["details"]["scenarios"][0]["step_keys"] == ["loop1.if1.hit"]
+
+async def test_dataset_list_admits_it_is_scenario_held(client, make_user) -> None:
+    """Review Focus 9 点名的矛盾：徽标说 0 引用、删除却 409。
+
+    我加的第二道拦截让徽标**必然**会说谎（used_by 只数未回收用例），所以列表必须
+    自己承认「被场景扣住了」——否则用户照着徽标去删，只在 409 上白撞一下。
+    used_by 的语义不许改（test_dataset.py 与 e2e 钉的是「未回收用例数」；把两个数
+    糊成一个，谁也读不懂）。scenario_held 的定义就取「删除会不会被场景这道拦下」，
+    使徽标与 409 由构造保证一致，而不是靠两处各自记得同步。
+    """
+    _, h, pid = await _setup(client, make_user, "I")
+    _, case = await _mk_case(client, h, pid, name="徽标会说谎")
+    ds = (await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "徽标集", "columns": ["u"], "rows": [["a"]]}, headers=h)).json()
+    assert (await client.patch("/api/v1/api-cases/" + case["id"], json={
+        "project_id": pid, "dataset_id": ds["id"], "dataset_set": True}, headers=h)).status_code == 200
+    scene = await _mk_scene(client, h, pid, case["id"], name="扣住数据集")
+
+    async def row():
+        return (await client.get("/api/v1/datasets", params={"project_id": pid},
+                                 headers=h)).json()["items"][0]
+
+    # ① 用例活着：used_by=1 说话，但徽标也得说「光回收用例不够，还被场景扣着」——
+    #    这正是第一道 409 提示里补的那半句话，列表里同样得看得见。
+    r0 = await row()
+    assert r0["used_by"] == 1 and r0["scenario_held"] is True, r0
+
+    # ② 用例回收：徽标归零，第二道还拦着 → 这条就是徽标说谎的确切时刻
+    assert (await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                              json={"project_id": pid, "force": True}, headers=h)).status_code == 200
+    r1 = await row()
+    assert r1["used_by"] == 0, "used_by 口径不许被我改坏"
+    assert r1["scenario_held"] is True, "徽标显示 0 的同时必须承认被场景扣住"
+    assert (await client.post("/api/v1/datasets/" + ds["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 409
+
+    # ③ 场景回收 → 扣住解除、删除放行；徽标若继续亮着就是另一种说谎
+    assert (await client.post("/api/v1/scenarios/" + scene["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+    r2 = await row()
+    assert r2["scenario_held"] is False, "引用已消失还亮着警示 = 制造查无此症的顾虑"
+    assert (await client.post("/api/v1/datasets/" + ds["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+
+
+async def test_dataset_list_does_not_overflag_scenario_held(client, make_user) -> None:
+    """反向一致：没有场景引用时不得亮灯，否则警示很快就没人信了。
+
+    钉三种「都不该亮」的形态：没绑用例、绑了活用例但没场景、绑的用例已解绑。
+    """
+    _, h, pid = await _setup(client, make_user, "J")
+    _, case = await _mk_case(client, h, pid, name="无主用例")
+    await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "没人用", "columns": ["u"], "rows": [["a"]]}, headers=h)
+    bound = (await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "用例在用", "columns": ["u"], "rows": [["b"]]}, headers=h)).json()
+    assert (await client.patch("/api/v1/api-cases/" + case["id"], json={
+        "project_id": pid, "dataset_id": bound["id"], "dataset_set": True}, headers=h)).status_code == 200
+
+    rows = {d["name"]: d for d in (await client.get("/api/v1/datasets", params={
+        "project_id": pid}, headers=h)).json()["items"]}
+    assert rows["没人用"]["used_by"] == 0 and rows["没人用"]["scenario_held"] is False
+    assert rows["用例在用"]["used_by"] == 1 and rows["用例在用"]["scenario_held"] is False
+
+    # 解绑后连 used_by 一起归零，警示不能残留
+    assert (await client.patch("/api/v1/api-cases/" + case["id"], json={
+        "project_id": pid, "dataset_id": None, "dataset_set": True}, headers=h)).status_code == 200
+    rows2 = {d["name"]: d for d in (await client.get("/api/v1/datasets", params={
+        "project_id": pid}, headers=h)).json()["items"]}
+    assert rows2["用例在用"]["used_by"] == 0 and rows2["用例在用"]["scenario_held"] is False

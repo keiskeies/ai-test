@@ -49,7 +49,7 @@
 6. **worker 崩溃 / 进程被杀** → run 卡 `running`：查询详情时发现租约（Redis `run.lease.{id}`，TTL 与 max_runtime 同量级）已失效 → 标 `error` + `error="执行进程中断"`，画布上未终态的 running 节点转灰，不留「永远呼吸」的死节点 → T6/T11。
 7. **脚本沙箱逃逸**（`__globals__` / `open` / `import os` / `while True` / 打印 100MB）→ 前四类 422 拒绝且报因；死循环 5s 超时终止；输出超上限截断并标注 → T5。
 8. **变量缺失与数据集同名覆盖**（步骤写 `${uid}` 但上游没 extract；数据集列名与场景变量重名）→ 前者步骤 error 且 message 点名变量；后者**数据集行胜出**（四层顺序），用例调试的单行语义不变 → T6/T8。
-9. **删除被场景引用的资产**（1A 的 `data_set_delete` 只数用例引用）→ 1B 起 `used_by` 必须把未回收场景的引用一起算，口径两处一致（徽标 vs 删除 409），否则徽标说 0、删除却 409 → T10。
+9. **删除被场景引用的资产**（1A 的 `data_set_delete` 只数用例引用）→ 1B 起引用要分级拦，且**徽标与删除 409 口径一致**，否则徽标说 0、删除却 409 → T10。
 
    > **勘误（RF9 原文按字面做是空操作，真缺口在别处）**：写这一条时假设「场景也直接引用数据集」，
    > 复核数据模型后不成立——`ApiCase.dataset_id` 才绑数据集，而场景步骤 `kind=api_case` 的
@@ -80,6 +80,16 @@
    >    已知同源老洞（**1A 遗留，不在本条射程**）：回收站用例绑着数据集、且没有任何场景时，
    >    数据集同样能被删掉，恢复用例后一样悬空。1B 没制造它，改它要动 1A 已金线锁定的
    >    `test_dataset.py` 行为，属 owner 决策 → 记 ledger 待裁，不夹带。
+   >    **补完第二道后，徽标说谎是新造的**：第二道只数回收站用例，而徽标只数未回收用例，
+   >    于是「徽标 0 · 删除 409」成了必然（不是偶发）。修法**不是**把场景引用并进
+   >    `used_by`——那会把「几条活用例绑着它」和「被场景扣着」两个不同的数糊成一个谁也
+   >    读不懂的数，且 `test_dataset.py` 与 `e2e/datasets.spec.mjs` 早把 `used_by` 钉成
+   >    「未回收用例数」。改为**并列第二个信号** `DatasetOut.scenario_held`：定义直接取
+   >    「删除会不会被场景这道拦下」，与 `data_set_delete` 共用同一个
+   >    `_scenario_held_datasets()` 判据 → 一致率由构造保证，不靠两处各自记得同步。
+   >    它两种拦法都为真（活用例被场景扣着、回收用例被场景扣着），所以第一道的 409
+   >    `details` 也回带 `scenario_held`。前端 `web/src/pages/datasets.tsx` 在徽标旁加锁
+   >    标记（`ds-held`）并改写 Popconfirm 文案；`used_by` 一列一字未改。
    > T10 的 `scenario_references` 已提供引用查询口径（`kind=api_case && ref=case_id`，
    > 只数 `status=normal` 的场景），但它单 id 且 require scenario:read；删除保护要的是
    > 批量 + 「没权限也必须拦」，故另开内部件 `scenario_case_refs`
@@ -125,7 +135,7 @@ backend/app/modules/execution/
     models.py                             # run_record +started_at/finished_at/stats/summary_graph/lease…
     services.py                           # trigger pattern 修正；save_run 支持终态字段
 backend/app/modules/api_test/
-    case_services.py                      # +api_case_resolve（http=None, tool=False）；used_by 计入场景
+    case_services.py                      # +api_case_resolve（http=None, tool=False）；删除分级拦 + DatasetOut.scenario_held（见 RF9 勘误）
 backend/app/shared/assertions.py          # script 断言由「1B 开放」占位改为真走 sandbox
 backend/migrations/versions/0014_run_record_v2.py     # run_record 扩列 + trigger 归一（down 齐全）
 backend/migrations/versions/0015_run_detail_tables.py # run_step_result + run_artifact + run_event
@@ -409,7 +419,7 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 - `scenario_purge`：`tool=False` + 输名确认 + 仅回收站可 purge（`name_mismatch` / `not_recycled` 两个 409，与 1A 同手感，R53）。
 - 私有资源可见性沿用 1A 谓词；列表「最近结果」用 `last_run_at/last_run_status`（T9/T11 终态回写），不 N+1 查 run_record。
 
-- [ ] **Step 1: 写失败测试**：① CRUD + 乐观锁（旧 version → 409 且 current_version 正确）；② 校验拦截（break 在循环外 → 422 且 issues[0].node_key 命中）；③ 回收站三件套（delete→list 不可见、recycled=true 可见、restore 回归、purge 输名不符 → `name_mismatch`、未回收 purge → `not_recycled`）；④ 模块树环检测 + 软删后代 + 根层重名 409；⑤ 引用检测（用例被 2 个未回收场景引用 → `scenario_references` 两条含步骤 key；场景回收后不计；`data_set_delete` 的 used_by 计入场景，Review Focus 9）；⑥ 非成员 403、READONLY 无写、MEMBER 无 `*:delete` 不可删；⑦ 同项目场景重名 409。
+- [ ] **Step 1: 写失败测试**：① CRUD + 乐观锁（旧 version → 409 且 current_version 正确）；② 校验拦截（break 在循环外 → 422 且 issues[0].node_key 命中）；③ 回收站三件套（delete→list 不可见、recycled=true 可见、restore 回归、purge 输名不符 → `name_mismatch`、未回收 purge → `not_recycled`）；④ 模块树环检测 + 软删后代 + 根层重名 409；⑤ 引用检测（用例被 2 个未回收场景引用 → `scenario_references` 两条含步骤 key；场景回收后不计；`data_set_delete` 两道拦截 + `DatasetOut.scenario_held` 与 409 口径一致，Review Focus 9 勘误）；⑥ 非成员 403、READONLY 无写、MEMBER 无 `*:delete` 不可删；⑦ 同项目场景重名 409。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): scenario + module assets with optimistic lock and reference detection`
 
 ### Task 11: 场景执行 / 调试 / 取消 / 单步重跑 / SSE 端点

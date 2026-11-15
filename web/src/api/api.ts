@@ -37,6 +37,10 @@ export interface DatasetRow {
   rows: string[][];
   row_count: number;
   used_by?: number;      // 被几条未回收用例引用（删除前就得看见）
+  // 绑定它的用例（含回收站里的）是否还被未回收场景扣着 → 删除必 409。
+  // 不能并进 used_by：徽标说 0 而删除 409，是 1B 删除保护加到回收站用例之后
+  // 必然出现的缺口，后端与这里共用同一判据（RF9）。
+  scenario_held?: boolean;
 }
 
 

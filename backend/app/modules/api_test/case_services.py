@@ -357,18 +357,57 @@ async def _used_by(db: AsyncSession, dataset_ids: list[str]) -> dict[str, int]:
     return {str(k): int(n) for k, n in rows}
 
 
-async def _bound_case_ids(db: AsyncSession, dataset_id: str) -> list[str]:
-    """绑定这个数据集的**未回收**用例 id：与 _used_by 同一个 status 口径。"""
-    return list((await db.execute(
-        select(ApiCase.id).where(ApiCase.dataset_id == dataset_id, ApiCase.status == "normal")
-    )).scalars().all())
+async def _bound_case_ids(db: AsyncSession, dataset_id: str, *, status: str | None = "normal") -> list[str]:
+    """绑定这个数据集的用例 id；status=None = 不分状态（含回收站）。
+
+    默认口径与 _used_by 一致（未回收），第二道拦截要的是「含回收站」那一档。
+    """
+    stmt = select(ApiCase.id).where(ApiCase.dataset_id == dataset_id)
+    if status is not None:
+        stmt = stmt.where(ApiCase.status == status)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def _bound_case_map(db: AsyncSession, dataset_ids: list[str]) -> dict[str, list[str]]:
+    """{dataset_id: [绑定它的用例 id（不分状态）]}；一趟取完，别让列表变 N+1。"""
+    if not dataset_ids:
+        return {}
+    rows = (await db.execute(
+        select(ApiCase.dataset_id, ApiCase.id).where(ApiCase.dataset_id.in_(dataset_ids))
+    )).all()
+    out: dict[str, list[str]] = {str(d): [] for d in dataset_ids}
+    for ds_id, case_id in rows:
+        out.setdefault(str(ds_id), []).append(str(case_id))
+    return out
+
+
+async def _scenario_held_datasets(ctx, project_id: str, dataset_ids: list[str]) -> set[str]:
+    """哪些数据集被场景「扣住」了：绑定它的用例（含回收站里的）正被未回收场景引用。
+
+    删除拦截与列表徽标**必须**共用这一句判断，否则就又回到「徽标说 0、删除 409」。
+    只看布尔，不碰场景名——所以无 scenario:read 的人也拿不到明细，却照样被拦住
+    （拦不拦由数据决定，不由查看权限决定，与 _blocked 同一口径）。
+
+    成本：一趟绑定关系查询 + 一趟项目内未回收场景扫描（**每次请求一次，不是每行一次**，
+    与 scenario_references 同一量级）。数据集列表是翻页友好的，但项目场景多到扫描明显
+    吃紧时，该加的是引用表，不是把这里改回「不查」。
+    """
+    bound = await _bound_case_map(ctx.db, dataset_ids)
+    all_ids = [c for ids in bound.values() for c in ids]
+    if not all_ids:
+        return set()
+    refs = await _scenario_refs(ctx, project_id, all_ids)
+    held_cases = {cid for cid, r in refs.items() if r["count"]}
+    return {ds for ds, ids in bound.items() if any(c in held_cases for c in ids)}
 
 
 
-def _ds_out(d: DataSet, produced: bool = False, used_by: int = 0) -> schemas.DatasetOut:
+def _ds_out(d: DataSet, produced: bool = False, used_by: int = 0,
+            scenario_held: bool = False) -> schemas.DatasetOut:
     return schemas.DatasetOut(id=d.id, project_id=d.project_id, name=d.name,
                                columns=list(d.columns), rows=[list(r) for r in d.rows],
                                row_count=len(d.rows), used_by=used_by,
+                               scenario_held=scenario_held,
                                produced=([{"kind": "data_set", "id": d.id, "name": d.name,
                                           "link": "/datasets"}] if produced else []))
 
@@ -394,7 +433,10 @@ async def data_set_list(payload: schemas.DatasetListIn, ctx) -> BaseModel:
     page = await paginate(ctx.db, stmt, cursor_col=DataSet.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
     used = await _used_by(ctx.db, [d.id for d in page.items])
-    return Page(items=[_ds_out(d, used_by=used.get(d.id, 0)) for d in page.items],
+    ids = [d.id for d in page.items]
+    held = await _scenario_held_datasets(ctx, payload.project_id, ids)
+    return Page(items=[_ds_out(d, used_by=used.get(d.id, 0), scenario_held=d.id in held)
+                       for d in page.items],
                 next_cursor=page.next_cursor)
 
 
@@ -455,7 +497,8 @@ async def data_set_delete(payload: schemas.DatasetIn, ctx) -> BaseModel:
     ctx.require("api:dataset:delete")
     assert ctx.db is not None
     d = await _ds(ctx.db, payload.project_id, payload.dataset_id)
-    # 与列表徽标同一个函数：两处口径必须一致，否则徽标说 0 引用、删除却 409
+    # 与列表徽标共用 _scenario_held_datasets 的判据：两处口径必须一致，
+    # 否则徽标说 0 引用、删除却 409（RF9 点名的正是这个）。
     n = (await _used_by(ctx.db, [d.id])).get(d.id, 0)
     if n:
         # used_by 只数未回收用例，光说「被 N 条用例引用」是半个答案：那些用例可能还被
@@ -467,14 +510,12 @@ async def data_set_delete(payload: schemas.DatasetIn, ctx) -> BaseModel:
         if held:
             extra = "；且其中 " + str(held) + " 条用例被未回收场景引用，需先在场景里改引用"
         raise ApiError("conflict", "数据集被 " + str(n) + " 条用例引用，不能删除；先在用例里解绑或回收这些用例"
-                       + extra, 409, {"referenced_by": n})
+                       + extra, 409, {"referenced_by": n, "scenario_held": bool(held)})
     # 第二道：used_by 数不到回收站里的用例，但那些用例的 dataset_id 还指着这里。
     # 放过它 = 数据集被硬删而用例只是「暂时看不见」；用例一旦恢复，执行时 resolve
     # 会 404「数据集不存在」（resolve 里那条注释写的「外力破坏」正是这个来源）。
-    recycled_bound = list((await ctx.db.execute(
-        select(ApiCase.id).where(ApiCase.dataset_id == d.id, ApiCase.status == "recycled")
-    )).scalars().all())
-    refs = await _scenario_refs(ctx, payload.project_id, recycled_bound)
+    refs = await _scenario_refs(ctx, payload.project_id,
+                                await _bound_case_ids(ctx.db, d.id, status="recycled"))
     hit = next((r for r in refs.values() if r["count"]), None)
     if hit is not None:
         raise _blocked_dataset(hit, dataset_id=d.id)

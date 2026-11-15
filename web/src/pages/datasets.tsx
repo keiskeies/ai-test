@@ -2,7 +2,7 @@
 // 让用户一格一格敲等于逼他放弃数据驱动。解析在前端（csv.ts），后端只认结构。
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Popconfirm, Space, Table, Tag, Tooltip, Typography, message } from "antd";
-import { CopyOutlined, DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined } from "@ant-design/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import type { ColumnsType } from "antd/es/table";
 import { get, patch, post } from "../api/client";
@@ -101,14 +101,25 @@ function DatasetsWorkbench() {
     { title: "名称", dataIndex: "name", render: (v: string, r: DatasetRow) => (
       <span>{v} <Tag data-testid="ds-rows-tag">{r.row_count} 行</Tag></span>
     ) },
-    { title: "引用", key: "used", width: 62, render: (_: unknown, r: DatasetRow) => (
-      <Tooltip title="绑定这个数据集的未回收用例数，大于 0 删不掉">
-        <Tag data-testid="ds-usedby" color={(r.used_by ?? 0) > 0 ? "purple" : "default"}>{r.used_by ?? 0}</Tag>
-      </Tooltip>
+    { title: "引用", key: "used", width: 84, render: (_: unknown, r: DatasetRow) => (
+      // 两个数各说各的：used_by 是「几条活用例绑着它」，锁标记是「绑定它的用例
+      // （含回收站里的）还被未回收场景扣着」。缺了后者，徽标会在删除 409 时说谎。
+      <Space size={4}>
+        <Tooltip title="绑定这个数据集的未回收用例数，大于 0 删不掉">
+          <Tag data-testid="ds-usedby" color={(r.used_by ?? 0) > 0 ? "purple" : "default"}>{r.used_by ?? 0}</Tag>
+        </Tooltip>
+        {r.scenario_held && (
+          <Tooltip title="绑定它的用例还被未回收场景引用：就算这里显示 0，删除也会被拦下。要先在场景里改掉引用，或彻底删除那些用例">
+            <LockOutlined data-testid="ds-held" style={{ color: "var(--wp-warn, #d48806)" }} />
+          </Tooltip>
+        )}
+      </Space>
     ) },
   ];
   if (canDelete) cols.push({ title: "", key: "ops", width: 46, render: (_: unknown, r: DatasetRow) => (
-    <Popconfirm title={"删除「" + r.name + "」？绑定它的用例会失去数据源"} okText="删除" cancelText="取消"
+    <Popconfirm title={r.scenario_held
+      ? "删除「" + r.name + "」？绑定它的用例还被场景引用，现在删不掉"
+      : "删除「" + r.name + "」？绑定它的用例会失去数据源"} okText="删除" cancelText="取消"
       okButtonProps={{ danger: true }} onConfirm={() => void remove(r)}>
       <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid="ds-del" aria-label={"删除" + r.name} />
     </Popconfirm>
