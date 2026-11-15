@@ -43,7 +43,7 @@ cd backend
 .venv/Scripts/python.exe -m celery -A app.worker:celery_app worker --pool=solo -l info
 
 cd ../web && pnpm install && pnpm build
-TP_BACKEND=http://127.0.0.1:8320 npx vite preview --port 5173
+TP_BACKEND=http://127.0.0.1:8320 npx vite preview --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 打开 http://127.0.0.1:5173（默认管理员见 `backend/.env` 的 `TP_BOOTSTRAP_*`）。
@@ -68,8 +68,12 @@ cd backend
 .venv/Scripts/lint-imports.exe                               # ③ 模块边界四契约（只认打印文字，别用 -m importlinter）
 .venv/Scripts/python.exe scripts/migrate_dev.py              # ⑥ 开发库对齐 head
 cd ../web
-pnpm build && pnpm exec playwright test                       # ④⑤ 构建 + e2e
+pnpm build:e2e && pnpm exec playwright test                   # ④⑤ e2e 构建 + e2e（生产包用 pnpm build）
 ```
+
+> ④⑤ 用的是 **`build:e2e`** 而不是 `pnpm build`：编辑器回归要的夹具页 `probe.html`
+> 只在 e2e 构建档位进包，拿生产产物跑 e2e 会被 `web/e2e/globalSetup.mjs` 当场拦下。
+> `pnpm e2e` 已把两步串好。
 
 CI 见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：pytest 走 `TP_EXEC_MODE=inline`
 （与 worker 同一份执行引擎），**CI 不起 worker**；celery 端到端由

@@ -309,16 +309,22 @@ OK: celery worker 端到端通过 —— run passed；6 步骤行全 pass；事�
 执行中真把 SSE 流 abort 掉，靠 `Last-Event-ID` 续传，断言事件序号恰好是 1..N——
 不漏也不重。这条你手点不出来（要卡准断流时机），信测试。
 
-**六道门禁（1B 收尾实跑，2026-11-15）**
+**六道门禁（1B 收尾实跑，2026-11-15 复核）**
 
 | # | 命令 | 实跑结果 |
 |---|------|----------|
-| ① | `python -m pytest -q` | **445 passed**（181s） |
+| ① | `python -m pytest -q` | **445 passed**（210s） |
 | ② | `python -m ruff check app tests migrations scripts` | All checks passed |
 | ③ | `lint-imports.exe` | **Contracts: 4 kept, 0 broken** |
-| ④ | `pnpm build` | built in 49.41s（tsc 0 错） |
+| ④ | `pnpm build` / `pnpm build:e2e` | 本轮实跑：`build` 50.94s、`build:e2e` 51.53s（tsc 0 错；**跑 e2e 前必须是 `build:e2e`**，见下） |
 | ⑤ | `pnpm exec playwright test` | **46 passed**（1.7m，workers=1） |
 | ⑥ | `python scripts/migrate_dev.py` | `0017 -> 0017 (head = 0017)` OK |
+
+- ④⑤ **不共用一份构建**：`probe.html`（Monaco 夹具页，`editor.spec` 的靶）只在
+  `vite build --mode e2e` 下进构建入口，`editor.spec` 第一步就 `goto("/probe.html")`。
+  拿 `pnpm build` 的产物跑 playwright 会被 `e2e/globalSetup.mjs` 当场拦下并明说
+  「请用 pnpm build:e2e……不要用 pnpm build」（实跑验过：它不让你对着导航红去猜原因）。
+  `pnpm e2e` 已经把 `build:e2e && playwright test` 串好了；生产出货仍是 `pnpm build` 那份（夹具页不进产品包）。
 
 - ③ 只认打印出来的那两行文字：`python -m importlinter.cli lint` 是个**静默空跑**的陷阱
   （不报错也不检查），必须用 `.venv/Scripts/lint-imports.exe`。退出码同样不算证据。
