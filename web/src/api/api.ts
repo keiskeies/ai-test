@@ -29,6 +29,17 @@ export interface CaseRow {
   effective_request: RequestObject | null;
 }
 
+export interface DatasetRow {
+  id: string;
+  project_id: string;
+  name: string;
+  columns: string[];
+  rows: string[][];
+  row_count: number;
+  used_by?: number;      // 被几条未回收用例引用（删除前就得看见）
+}
+
+
 export interface EnvRow {
   id: string;
   project_id: string;

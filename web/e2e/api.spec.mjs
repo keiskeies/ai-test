@@ -45,13 +45,13 @@ test("接口管理页：模块→环境→建接口→真调试→最近结果�
   await page.getByTestId("req-url").fill("${base_url}/order/1");
   // 断言在独立 Tab（AntD 懒挂载），先切过去
   await page.getByRole("tab", { name: /^断言/ }).click();
-  await page.getByTestId("assertion-add").click();
-  await expect(page.getByTestId("assert-expected-0")).toHaveValue("200");
-  await page.getByTestId("assertion-add").click();
-  await page.getByTestId("assert-type-1").click();
+  await page.getByTestId("req-assert-add").click();
+  await expect(page.getByTestId("req-assert-expected-0")).toHaveValue("200");
+  await page.getByTestId("req-assert-add").click();
+  await page.getByTestId("req-assert-type-1").click();
   await pickOption(page, "JSON 路径相等");
-  await page.getByTestId("assert-path-1").fill("$.status");
-  await page.getByTestId("assert-expected-1").fill("PAID");
+  await page.getByTestId("req-assert-path-1").fill("$.status");
+  await page.getByTestId("req-assert-expected-1").fill("PAID");
   // 变量引用被识别出来：用户不必自己猜哪个变量没配
   await expect(page.getByTestId("def-varref")).toContainText("base_url");
 

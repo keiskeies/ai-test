@@ -81,12 +81,14 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, idPrefix = "pair" }: {
   );
 }
 
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req" }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
   assertLabel?: string;   // 用例场景：断言是「追加在定义之后」，与定义内断言语义不同
   assertHint?: string;
+  /** 同一屏可能并存两个编辑器（接口定义 / 用例覆盖层），前缀区分避免定位歧义 */
+  testIdPrefix?: string;
 }) {
   const patch = (p: Partial<Draft>) => onChange?.({ ...value, ...p });
   const setAssertion = (i: number, p: Partial<Assertion>) => {
@@ -96,33 +98,33 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
   return (
     <div>
       <Space style={{ marginBottom: 8 }} wrap>
-        <Select data-testid="req-method" style={{ width: 110 }} value={value.method} disabled={readOnly}
+        <Select data-testid={testIdPrefix + "-method"} style={{ width: 110 }} value={value.method} disabled={readOnly}
           options={METHODS.map((m) => ({ value: m, label: m }))} onChange={(m) => patch({ method: m })} />
-        <Input data-testid="req-url" style={{ width: 460 }} value={value.url} disabled={readOnly}
+        <Input data-testid={testIdPrefix + "-url"} style={{ width: 460 }} value={value.url} disabled={readOnly}
           placeholder="URL，支持 ${var}，如 ${base_url}/order/1"
           onChange={(e) => patch({ url: e.target.value })} />
         <Tooltip title="毫秒">
-          <InputNumber data-testid="req-timeout" min={1} max={120000} style={{ width: 120 }}
+          <InputNumber data-testid={testIdPrefix + "-timeout"} min={1} max={120000} style={{ width: 120 }}
             value={value.timeout_ms} disabled={readOnly}
             addonAfter="ms" onChange={(v) => patch({ timeout_ms: Number(v ?? 10000) })} />
         </Tooltip>
       </Space>
       <Tabs size="small" items={[
         { key: "params", label: `参数(${used(value.params)})`, children: (
-          <PairTable idPrefix="req-param" kPh="参数名" vPh="参数值" rows={value.params} ro={readOnly}
+          <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值" rows={value.params} ro={readOnly}
             onChange={(v) => patch({ params: v })} />
         ) },
         { key: "headers", label: `请求头(${used(value.headers)})`, children: (
-          <PairTable idPrefix="req-header" kPh="头名" vPh="头值" rows={value.headers} ro={readOnly}
+          <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值" rows={value.headers} ro={readOnly}
             onChange={(v) => patch({ headers: v })} />
         ) },
         { key: "body", label: "Body", children: (
           <Space direction="vertical" style={{ width: "100%" }}>
-            <Select data-testid="req-body-type" style={{ width: 140 }} value={value.body.type} disabled={readOnly}
+            <Select data-testid={testIdPrefix + "-body-type"} style={{ width: 140 }} value={value.body.type} disabled={readOnly}
               options={["none", "json", "text", "form"].map((t) => ({ value: t, label: t }))}
               onChange={(t) => patch({ body: { ...value.body, type: t } })} />
             {value.body.type !== "none" && (
-              <Input.TextArea data-testid="req-body-content" rows={5} className="tp-mono" value={value.body.content}
+              <Input.TextArea data-testid={testIdPrefix + "-body-content"} rows={5} className="tp-mono" value={value.body.content}
                 disabled={readOnly} placeholder={value.body.type === "json" ? "{\"合法\": \"JSON\"}" : "文本/表单 k=v&…"}
                 onChange={(e) => patch({ body: { ...value.body, content: e.target.value } })} />
             )}
@@ -132,8 +134,8 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {assertHint && <Typography.Text type="secondary">{assertHint}</Typography.Text>}
             {value.assertions.map((a, i) => (
-              <Space key={i} data-testid="assertion-row" wrap>
-                <Select data-testid={"assert-type-" + i} style={{ width: 150 }} value={a.type} disabled={readOnly}
+              <Space key={i} data-testid={testIdPrefix + "-assert-row"} wrap>
+                <Select data-testid={testIdPrefix + "-assert-type-" + i} style={{ width: 150 }} value={a.type} disabled={readOnly}
                   options={ASSERT_TYPES.map((t) => ({
                     value: t.value,
                     label: t.hint ? <Tooltip title={t.hint}><span>{t.label}</span></Tooltip> : t.label,
@@ -141,14 +143,14 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                   }))}
                   onChange={(t) => setAssertion(i, { type: t, path: null, expected: null, timeout_ms: null })} />
                 {a.type === "json_path_equals" && (
-                  <Input data-testid={"assert-path-" + i} style={{ width: 180 }} placeholder="JSONPath，如 $.status" value={a.path ?? ""} disabled={readOnly}
+                  <Input data-testid={testIdPrefix + "-assert-path-" + i} style={{ width: 180 }} placeholder="JSONPath，如 $.status" value={a.path ?? ""} disabled={readOnly}
                     onChange={(e) => setAssertion(i, { path: e.target.value })} />
                 )}
                 {(a.type === "response_time_lt") ? (
                   <InputNumber style={{ width: 140 }} min={1} placeholder="毫秒" value={a.timeout_ms ?? null} disabled={readOnly}
                     addonAfter="ms" onChange={(v) => setAssertion(i, { timeout_ms: Number(v ?? 0) })} />
                 ) : (
-                  <Input data-testid={"assert-expected-" + i} style={{ width: 200 }} placeholder="期望值" value={String(a.expected ?? "")} disabled={readOnly}
+                  <Input data-testid={testIdPrefix + "-assert-expected-" + i} style={{ width: 200 }} placeholder="期望值" value={String(a.expected ?? "")} disabled={readOnly}
                     onChange={(e) => {
                       const raw = e.target.value;
                       const num = a.type === "status_code" && raw !== "" && /^\d+$/.test(raw);
@@ -162,7 +164,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
               </Space>
             ))}
             {!readOnly && (
-              <Button size="small" type="dashed" block icon={<PlusOutlined />} data-testid="assertion-add"
+              <Button size="small" type="dashed" block icon={<PlusOutlined />} data-testid={testIdPrefix + "-assert-add"}
                 onClick={() => patch({ assertions: [...value.assertions, { type: "status_code", expected: 200 }] })}>
                 添加断言
               </Button>

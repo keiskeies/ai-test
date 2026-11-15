@@ -16,7 +16,7 @@ import RequestEditor, { fromDraft, toDraft } from "../api/RequestEditor";
 import type { Draft } from "../api/RequestEditor";
 import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
-import CasePanel from "../api/CasePanel";
+import CaseList from "../api/CaseList";
 import EnvSelect from "../api/EnvPanel";
 import { cleanRequest, varRefs } from "../api/req";
 import type { ApiDef, Page, RunRow } from "../api/api";
@@ -392,16 +392,16 @@ function ApiWorkbench() {
         )}
       >
         {detail && (
-          <DetailBody def={detail} envId={envId} canDebug={canDebug} onChanged={() => void load()} />
+          <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms} onChanged={() => void load()} />
         )}
       </Drawer>
     </Row>
   );
 }
 
-/** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CasePanel 并把数量回填到 Tab 文案。 */
-function DetailBody({ def, envId, canDebug, onChanged }: {
-  def: ApiDef; envId: string | null; canDebug: boolean; onChanged: () => void;
+/** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
+function DetailBody({ def, envId, canDebug, perms, onChanged }: {
+  def: ApiDef; envId: string | null; canDebug: boolean; perms: string[]; onChanged: () => void;
 }) {
   const [tab, setTab] = useState("def");
   const [rows, setRows] = useState<number | null>(null);
@@ -454,19 +454,13 @@ function DetailBody({ def, envId, canDebug, onChanged }: {
         </div>
       ) : (
         <div data-testid="detail-cases">
-          <CasePanelWithCount def={def} envId={envId} onCount={setRows} onChanged={onChanged} />
+<CaseList def={def} envId={envId} perms={perms} onCount={setRows} onChanged={onChanged} />
         </div>
       )}
     </div>
   );
 }
 
-function CasePanelWithCount({ def, envId, onCount, onChanged }: {
-  def: ApiDef; envId: string | null; onCount: (n: number) => void; onChanged: () => void;
-}) {
-  // 条数由 CasePanel 自己回报：多一次列表请求只是重复劳动，还会在新增用例后停在旧数字上
-  return <CasePanel def={def} envId={envId} onChanged={onChanged} onCount={onCount} />;
-}
 
 export default function ApiPage() {
   const { project } = useAuth();
