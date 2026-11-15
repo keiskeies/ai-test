@@ -1,0 +1,541 @@
+# 1B 场景编排与执行引擎 实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use subagent-driven-development (recommended) or executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> 本文件即 1A 收尾时承诺的「开工 1B 前先写出的计划」。实现前若与本文件冲突，先改本文件再改代码，冲突不可静默吞掉。
+
+**Goal:** 一期 1B 落地——step_graph 步骤树协议（§7.4 全 kind 一期白名单）、真实执行引擎（Celery worker 跑批，API 类 handler + 全逻辑控件 + 脚本沙箱）、SSE 实时进度（断线续传不丢步）、场景画布 + 列表双模式、报告中心（列表 + 三栏详情 + 只读画布结果着色）、失败单步重跑、取消与超时、Ctrl+K 全局快捷查找。业主可演示「把若干接口用例编排成场景 → 调试/执行 → 画布节点逐步呼吸高亮 → 报告里看每一步请求响应断言 → 对失败那一步单独重跑」。
+
+**Architecture:** 延续工具化单体（一切能力仍是 `@service` 五路同生），新增两条腿：① 领域模块 `app/modules/scenario/`（场景资产 + step_graph 协议与校验 + 引擎 handler 注册表）；② 顶层 `backend/app/worker.py`（Celery app + `run_scenario` 任务），执行链按 §8.1/§8.7 走 **L2 Worker**，Agent 交互保持在 L1 Web 进程——这是业主锁定决策 D5 的兑现点。跨模块取数一律经 `REGISTRY.get(name).handler(payload, ctx)`（既有 `_resolve_via_importlinter` 友好手法，见 api_test 的 `_resolve_via_registry`），**不 import 领域模块**。执行核（单请求发送 + 断言）复用 1A 的 `execution.core.run_api`，不复制第二套发请求的代码。
+
+**Tech Stack:** 同 1A + 新增：后端 `celery`（已在 venv，5.7.0；Windows 用 `--pool=solo`，见「前置取证」）；前端 `@xyflow/react@12`（画布）+ `elkjs`（自动布局）+ `@monaco-editor/react`（脚本步骤与响应对照）+ `vitest`（§5.3/§14 点名的组件单测框架），全部来自 §5.2/§5.3/§14 清单，不擅自引第二套。
+
+**Spec:** `docs/2026-11-13-ai-test-platform-design.md` —— 本计划实现 §13「1B」条目，覆盖 §4.6（scenario / run_record / run_step_result / run_artifact）、§6.5、§6.6（报告中心部分）、§7.4、§7.5、§8.1-8.6、§8.8（64KB 外置）、§11.4.8-11.4.10、§11.4.15-11.4.16、§11.4.19、§11.5.6、§11.5.7（报告中心）、§11.7.3-11.7.4、§12.2（run 事件通道）。定时任务/通知渠道/工作台/导入导出 = 1E；UI/ADB 步骤 = 1C/1D（本计划只钉「保存即诚实报错」）。
+
+## 前置取证（写计划之前已经跑通的事实）
+
+写这份计划前跑了三项验证，结论是计划的硬前提，后来者不要重新怀疑、也不要跳过：
+
+1. **Celery 在本机可用（决定性）**。venv 里 `celery==5.7.0` 已装但 1A 全程未启用。隔离 spike（临时目录 `D:/tmp/tp_spike`，未进仓库）以 `--pool=solo` 起独立 worker 进程，实测证据：
+   - worker 日志：`celery@CJMD v5.7.0 (collider)` / `transport: redis://:**@192.168.1.5:16379/6` / `concurrency: 32 (solo)` / `celery@CJMD ready.`（1 秒就绪）
+   - 任务执行：`Task spike.ping[cd5f056f…] succeeded in 0.188s: 'db+pubsub ok'`
+   - **跨进程链路**：worker 内 `asyncio.run` 写 MySQL（run_record 插入）+ `get_bus().publish("run."+id, …)`，Web 侧另一进程的 `bus.subscribe` 收到 `{'seq':1,'type':'run_end','payload':{'status':'passed'}}` —— 这正是「L2 执行 → Redis pub/sub → L1 桥接 SSE → 画布高亮」的全链路，已被证明成立。
+   - 结论：Windows 必须 `--pool=solo`（prefork 不支持）；worker 内用 `asyncio.run` 桥接现有 async 代码，不引入同步版 DB/总线。
+2. **契约 4 的边界有了正统答案**（此前是阻塞 1B 的开放问题）。api_test 已有先例 `_resolve_via_registry`：跨模块数据只经 `REGISTRY.get("env_resolve").handler(...)` 取，不 import `app.modules.env`。因此场景引擎取「用例有效请求」走新增内部 service `api_case_resolve`（`http=None, tool=False`），引擎本体零领域 import。
+3. **前端依赖可安装**：`npm view` 通，`@xyflow/react@12.12.1`、`elkjs@0.12.1`、`monaco-editor@0.57.0`、`@monaco-editor/react@4.7.0` 均可装；当前 `web/node_modules` 里一个都没有，`web/package.json` 只有 antd/react 五件套。
+
+## Global Constraints
+
+- MySQL 192.168.1.5:3306 root/pojienimasiquanjia（库 `testpilot` / 测试 `testpilot_test` / e2e `testpilot_e2e`）；Redis 192.168.1.5:16379 密码 123456 db6。开发禁 SQLite。新增第三方库仅限上面「前置取证 3」列出的四个（§13 纪律 2）。
+- Alembic 现有 0011-0013，**下一个是 0014**；每个迁移必带 down（§13 纪律 3）；每个任务 commit，可交付步打轻量 tag。
+- 表名**单数**（`scenario` / `run_step_result` / `run_artifact` / `run_event`）；全库**无外键**，级联一律显式编码；`run_record.`trigger`` 是 MySQL 保留字，裸 SQL 必须加反引号。
+- 执行链走 Celery worker（D5）。Web 进程**只投递不执行**：`enqueue` 走 `send_task`；测试与无 worker 单机用 `TP_EXEC_MODE=inline`（同进程 await 同一份执行器，**不是假执行**——引擎代码两档 100% 共用）。
+- worker 启动**必须**先 `create_app()` 一次：`REGISTRY` 在 `create_app()` 之前是空的（1A 踩过：`toolbox total: 0`），且 `set_perms_resolver` / `set_audit_writer` 也在其中注入。
+- step_graph 语义按 §7.4 原文：纯树 + 有序数组，**无 DAG 汇聚边**；`layout` 只影响画布、与执行无关；嵌套深度 ≤ 10；一期 kind 白名单 = 全集，其中 `group` 仅串行容器（`.parallel` 二期）；`break`/`continue` 出现在 loop/foreach 之外 → 保存校验报错 + 画布红节点。
+- SSE 事件信封统一 `{seq, ts, type, payload}`；**seq 真相在库**（`run_event`），重放与直播同一信封；`core/sse.py` 已实现「先订阅 → 再重放 seq > cursor → 直播按 seq 去重」，1B 只提供 `replay_fn`，不改这个不变量。
+- 权限位三段式 `域:资源:动作`；新模块前缀统一 `scenario:`；所有 `*_purge` 一律 `tool=False` + 输名确认（沿用 1A 已定的 `name_mismatch` / `not_recycled` 409 语义）。
+- 变量渲染顺序（§7.5 补全 1A 的两层为四层）：**数据集当前行 > 步骤 extract/步骤临时 > 场景变量 > 环境 vars > 项目全局配置**；未定义变量仍然 422 `validation_error` + `details.var`（1A Review Focus 1 的行为，不放宽）。
+- 五道门禁必须保持全绿：`pytest -q`（基线 152 passed）、`ruff check app tests migrations scripts`、`lint-imports.exe`（基线 4 kept, 0 broken）、`pnpm build`、`pnpm exec playwright test`（基线 23 passed）。
+- 诚实原则（业主已定）：未开放能力不给假入口。1B 期间导航里 UI/ADB 仍 disabled +「1C/1D 开放」；场景里放 `ui_case`/`adb_case` 步骤 → **保存时就报 issue**，不假装能跑。
+
+## Review Focus
+
+蓝图没逐字写、但最可能咬人的输入。每条钉死在对应任务的测试里，实现者不要靠临场发挥：
+
+1. **`break`/`continue` 出现在循环外**（含在 `if` 里、在 `group` 里、在 `loop` 的兄弟层）→ 保存 422 `validation_error`，`details.issues=[{node,code:"break_outside_loop"}]`，画布节点红角标 + 底部问题面板可定位；执行期防御性再查一次（绕过保存直连 API 的路径）→ T4/T10。
+2. **数据集展开爆炸**（10 行用例 × while 50 次 × foreach 20）→ 保存期能算出的静态乘积 > 500 → 409 `expansion_overflow`；循环次数不可静态确定（`mode:"while"`）时保存放行、**执行期实际展开 > 500 → run 立即 error**（不是静默截断）→ T8/T10。
+3. **SSE 断线重连不丢步不重复**（一期 DoD 明写）→ 事件落 `run_event` 表；重连带 `Last-Event-ID` → 重放差集 + 直播去重；构造「订阅前已产生 3 条事件」与「重放与直播交叉」两个用例 → T11。
+4. **取消落在长任务中间**（`sleep 30s`、数据集第 3/10 行）→ `sleep` 按 500ms 切片轮询 `cancel:{run_id}`；行与行之间检查边界；终态 `cancelled`，已完成的步骤明细**保留可读**（不回滚）→ T9。
+5. **乐观锁冲突**（两人同开一个场景）→ `version` 不匹配 409 `conflict` + `details.current_version`，前端弹**差异对比**弹窗（不是「刷新重试」一句话打发）→ T10/T19。
+6. **worker 崩溃 / 进程被杀** → run 卡 `running`：查询详情时发现租约（Redis `run.lease.{id}`，TTL 与 max_runtime 同量级）已失效 → 标 `error` + `error="执行进程中断"`，画布上未终态的 running 节点转灰，不留「永远呼吸」的死节点 → T6/T11。
+7. **脚本沙箱逃逸**（`__globals__` / `open` / `import os` / `while True` / 打印 100MB）→ 前四类 422 拒绝且报因；死循环 5s 超时终止；输出超上限截断并标注 → T5。
+8. **变量缺失与数据集同名覆盖**（步骤写 `${uid}` 但上游没 extract；数据集列名与场景变量重名）→ 前者步骤 error 且 message 点名变量；后者**数据集行胜出**（四层顺序），用例调试的单行语义不变 → T6/T8。
+9. **删除被场景引用的资产**（1A 的 `data_set_delete` 只数用例引用）→ 1B 起 `used_by` 必须把未回收场景的引用一起算，口径两处一致（徽标 vs 删除 409），否则徽标说 0、删除却 409 → T10。
+10. **报告自包含**（1A 已定原则：run 历史不追资产）→ 资产回收/彻底删除后报告仍完整可读：`subject_name` 快照 + `summary_graph` 快照 + 步骤 detail 自包含，报告页零依赖 `api_case` 是否还活着 → T12。
+11. **草稿调试 vs 正式执行**（§11.5.6「运行当前未保存草稿」）→ 草稿跑出来的 run `trigger="debug"`，**报告中心默认过滤 debug**（报告是结论，调试是过程），运行记录页两者都看得到 → T11/T12。
+
+## 产品与架构裁量（R42 起，续 1A 的 R41）
+
+业主按行为验收，不必逐条点头；有异议随时推翻，推翻后改本文件再改码。
+
+- **R42 · 执行链真的走 worker**。新增 `backend/app/worker.py`（Celery app，`--pool=solo`）。Web 侧 `enqueue` 用 `send_task("scenario.run", [run_id])`（按名字投递，web 进程不 import 引擎，省掉一半启动耦合，也让 web 侧不需要 Playwright/adb 依赖）。配置 `TP_EXEC_MODE=celery|inline`，默认 celery；`inline` 供 pytest 与「不想开 worker 的单机演示」——跑的是同一份引擎，差别只在谁起协程。**不把 inline 当生产默认**：那样 D5 就成了一句空话。
+- **R43 · 引擎放 `scenario/engine/`，不放 `execution/`**。执行核 `run_api`（单请求 + 断言）是底层，`execution` 保持不懂 step_graph 协议（契约 4 的字面与精神都保住）；懂协议的人（handler 注册表、递归子树、数据集展开）住在新模块里，正向依赖 `execution` + `shared` + `core`。
+- **R44 · 跨模块一律走注册表**。新增 `api_case_resolve`（`http=None, tool=False`）返回 `{name, request, assertions, dataset:{columns,rows}}`；场景引擎经 `REGISTRY` 调它。**不复用 `api_debug` 跑场景步骤**——它会自己落一条 run_record（步骤明细会双写）、且只跑数据集首行，语义不对。
+- **R45 · 场景用独立的 `scenario_module` 树**，不给 `api_module` 加 `kind` 列。理由：权限语义（`api:module:*` 不该管场景）与引用完整性都不共享，且不去动 1A 已被 e2e 钉住的接口；代价是模块树代码结构重复约 150 行，接受。
+- **R46 · trigger 词表统一为 `debug|manual|schedule|agent|webhook`**（模型注释口径）。现状是真不一致：`RunListIn` 的 pattern 允许 `case`、拒绝 `manual`/`webhook`，而 `api_debug` 实际只写 `debug`/`agent`——1B 一写 `manual` 就会被自己的列表接口 422。迁移里 `case→manual` 归一（当前库无 `case` 行，归一是空操作但语义保住），并补一条约束测试防回归。设计文档 §4.6 的 `web/api_hook` 分别映射到 `manual/webhook`（`manual` 比 `web` 更准确：定时也是 web 触发的）。
+- **R47 · 新增 `run_event` 表作为进度事件真相**（`run_id, seq, type, payload`）。`run_step_result` 表达「步骤现状」，无法重建 `running→pass` 的完整时序，断线续传就会丢步；一表两用（重放 + 审计）比「靠 status 猜测」诚实。单 run 单写者（Celery 保证一次领取），`seq=max+1` 无竞态。
+- **R48 · `ui_case`/`adb_case` 在 1B 保存即报 issue**（`kind_not_available`，文案「UI 用例 1C 开放 / ADB 用例 1D 开放」），不是等执行时才炸。画布上仍可拖入（看得见未来），但存不下去。
+- **R49 · Monaco 进 1B，但先做探针任务**（T16）：自托管 worker、vite 配置、build 时长、e2e 可用性四项实测后才铺开，接入点只有两处（脚本步骤、报告响应对照）。探针不过 → 回来改本文件（不偷偷降级成 TextArea 交付，那是对设计文档的静默违约）。
+- **R50 · 批次标注勘误**：1A 演示手册第 279 行把「报告中心」标成了 1D，§13 白纸黑字写在 1B。T23 修正该手册，并把「全局搜索 1B」的兑现一并写清。
+- **R51 · 1B 兑现 Ctrl+K**（手册已承诺），范围=接口/用例/场景三类的名称+路径关键词搜索（§9.10 一期 UI 检索走 MySQL 关键词，向量路不在此）；**§11.4.20 高级搜索面板（AND/OR 条件组 + 保存视图）不在 1B**，属逐页打磨，写进「不做清单」。
+- **R52 · 场景一期无 `scenario` 类型步骤** → 场景之间无引用环，§11.5.6 的「用例引用例深度 ≤5」在 1B 是空规则（用例不引用用例）；不实现也不假装实现，代码里留注释说明它在哪一期生效。
+- **R53 · 场景软删三件套与接口/用例同构**（`scenario_delete/restore/purge`，purge 输名确认 + `tool=False`）。同族资产必须同手感，这一条是 1A 演示手册立下的口碑：**每个软删资产都有出口**。
+
+## 文件结构（1B 建成后）
+
+```
+backend/app/worker.py                     # Celery app + run_scenario 任务（新；启动先 create_app()）
+backend/app/core/config.py                # + exec_mode / max_runtime_default / artifact_max_bytes
+backend/app/modules/scenario/
+    models.py                             # Scenario / ScenarioModule
+    graph.py                              # step_graph 纯校验（无 DB）：kind 白名单/深度/break-continue/key 唯一
+    sandbox.py                            # §8.5 restricted-exec：白名单 builtins + import 钩子 + 5s + 输出上限
+    engine/context.py                     # ExecutionContext：vars 四层、last_response、log、取消检查
+    engine/handlers.py                    # kind → handler 注册表（api_case/http_direct/sleep/loop/if/foreach/
+                                          #   break/continue/script/extract/assert/set_var/group）
+    engine/runner.py                      # 顺序解释执行 + 数据集行展开 + fail_fast/optional + 事件与落库
+    module_services.py                    # scenario_module 树 CRUD（环检测/回收站，同 api_module 语义）
+    services.py                           # scenario_* CRUD + 乐观锁 + 执行/取消/单步重跑 + SSE + 报告查询
+    schemas.py
+backend/app/modules/execution/
+    models.py                             # run_record +started_at/finished_at/stats/summary_graph/lease…
+    services.py                           # trigger pattern 修正；save_run 支持终态字段
+backend/app/modules/api_test/
+    case_services.py                      # +api_case_resolve（http=None, tool=False）；used_by 计入场景
+backend/app/shared/assertions.py          # script 断言由「1B 开放」占位改为真走 sandbox
+backend/migrations/versions/0014_run_record_v2.py     # run_record 扩列 + trigger 归一（down 齐全）
+backend/migrations/versions/0015_run_detail_tables.py # run_step_result + run_artifact + run_event
+backend/migrations/versions/0016_scenario.py          # scenario + scenario_module
+backend/scripts/verify_worker.py          # 真 worker 冒烟（spike 转正）：起 worker → 投任务 → 校验落库与事件
+backend/tests/test_scenario_graph.py / test_sandbox.py / test_engine_*.py / test_scenario_api.py /
+           test_report_center.py / test_search.py / test_tool_surface_1b.py
+web/src/scene/{Canvas,NodeView,ListMode,PropsPanel,DebugDrawer,AssetTree,graphOps,layout,stepTypes}.tsx|ts
+web/src/components/CodeEditor.tsx         # Monaco 封装（探针通过后接入）
+web/src/pages/{scenes,sceneEditor,reports,reportDetail}.tsx
+web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch + Last-Event-ID + 去重」，两条通道共用
+```
+
+---
+
+## 后端任务（T1-T11）
+
+### Task 1: run_record 升级到报告主体 + trigger 词表归一
+
+**Files:**
+- Create: `backend/migrations/versions/0014_run_record_v2.py`（+started_at/finished_at datetime null、+stats JSON null、+summary_graph JSON null、+lease_owner String(64) null、+cancel_requested smallint default 0、+max_runtime_ms int null；down 逐列 drop）
+- Modify: `backend/app/modules/execution/models.py`、`backend/app/modules/execution/services.py`（RunListIn.trigger pattern 改为 `^(debug|manual|schedule|agent|webhook)$`；RunOut 增 started_at/finished_at/stats）
+- Test: `backend/tests/test_run_record_v2.py`
+
+**Interfaces:**
+- Consumes: 1A 的 `save_run(...)`。
+- Produces: `save_run` 增可选入参 `started_at/finished_at/stats/summary_graph`（终态写入用；**不新建第二个写入口**——运行历史写入点唯一是 1A 定的）。
+- 迁移内 `UPDATE run_record SET trigger='manual' WHERE trigger='case'`：当前库应为 0 行，空操作也要留着，防历史库残留（R46）。
+
+- [ ] **Step 1: 写失败测试**：① 新列可写可读（save_run 带 stats/started_at/finished_at → run_get 回显）；② `trigger="manual"` 与 `"webhook"` 能被列表过滤接受（旧码在此 422——**这是本任务要修的真 bug**，取证见 R46）；③ `trigger="case"` 被拒绝（词表已归一）；④ 迁移 up→down→up 在 `testpilot_test` 上跑通且原数据不丢。
+- [ ] **Step 2: 跑红** → **Step 3: 实现**（先迁移后模型；down 的 drop 顺序与 up 相反）→ **Step 4: 跑绿** → **Step 5: Commit** `feat(execution): run_record becomes report body; unify trigger vocabulary`
+
+### Task 2: run_step_result / run_artifact / run_event 三表
+
+**Files:**
+- Create: `backend/migrations/versions/0015_run_detail_tables.py`
+  - `run_step_result`：id, run_id(index), step_key, status(running/pass/fail/skip/error/cancelled), attempts int, parent_step_key null, subject_name String(200) null, kind String(24), elapsed_ms int null, detail JSON null, row_no int null, row_total int null, vars_snapshot JSON null, created_at/updated_at + UniqueConstraint(run_id, step_key, row_no)
+  - `run_artifact`：id, run_id(index), step_key null, kind(SCREENSHOT/VIDEO/HAR/LOG/RESPONSE), ref String(500), bytes int null, created_at
+  - `run_event`：id, run_id(index), seq int, type String(24), payload JSON, ts datetime + UniqueConstraint(run_id, seq)
+  - 三表 down 全 drop
+- Modify: `backend/app/modules/execution/models.py`（三个模型放执行域：执行产物属 execution，场景只是生产者，避免 execution 反依赖 scenario）
+- Test: `backend/tests/test_run_tables.py`
+
+**Interfaces:**
+- Produces: 三个 ORM 模型；`vars_snapshot` 是 §8.3 单步重跑的重建依据；`row_no/row_total` 承载 §8.6 的 `step_key#r{N}`（row_no=null 表示非数据集步的整体一行）。
+
+- [ ] **Step 1: 写失败测试**（表级：唯一约束冲突可复现；同一 (run_id,step_key,row_no) 不产生两行；数据集步多 row_no 并存；run_event seq 不可重；down 迁移可逆）→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(execution): step result, artifact and event tables`
+
+### Task 3: `api_case_resolve` —— 用例有效请求的注册表出口（契约 4）
+
+**Files:**
+- Modify: `backend/app/modules/api_test/case_services.py`、`schemas.py`
+- Test: `backend/tests/test_case_resolve.py`
+
+**Interfaces:**
+- Produces: `api_case_resolve`（perm `api:case:read`, effect=read, `http=None`, `tool=False`, `resident=False`），入 `{project_id, case_id}` → `{case_id, name, definition_id, request: dict, assertions: list, dataset: {columns:[str], rows:[[str]]} | None, executable: bool}`。内部复用 `_visible_case` + `merge_request`（**不复制合并逻辑，口径不可能与 `api_case_get` 分叉**）；回收站中的用例或所属接口 → 404。
+- 为什么另开一个而不是复用 `api_case_get`/`api_debug`：`api_case_get` 面向 HTTP+模型，字段噪音多且不带全量数据集行；`api_debug` 会自己落一条 run_record（步骤明细将双写）且只跑数据集首行，语义不对（R44）。
+
+- [ ] **Step 1: 写失败测试**：① 继承态用例 → request 来自定义（method/url 齐）；② 覆盖 url → url 取自用例、headers 取自定义（按键浅覆盖）；③ 断言 = 定义 + 用例，顺序如此；④ 绑数据集 → dataset 全行；⑤ 用例回收 → 404；⑥ 跨项目 case_id → 404（不泄露存在性）；⑦ 断言 `REGISTRY.get("api_case_resolve").tool is False`（引擎内部件不该进模型视野）。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(api_test): registry-only effective-request resolver for the engine`
+
+### Task 4: step_graph 协议与保存期校验（纯函数，无 DB）
+
+**Files:**
+- Create: `backend/app/modules/scenario/__init__.py`、`graph.py`、`engine/__init__.py`
+- Test: `backend/tests/test_scenario_graph.py`
+
+**Interfaces:**
+- Produces（`scenario/graph.py`，全纯函数）：
+  - `KINDS` = §7.4 全集 15 个 kind（一期白名单=全集）；`BLOCKED_1B = {"ui_case":"1C","adb_case":"1D"}`（R48）；`MAX_DEPTH = 10`
+  - `validate(graph: dict, *, depth_limit=10, expansion_limit=500, dataset_rows: dict[str,int] | None=None) -> list[Issue]`，`Issue = {node_key, code, message, path}`
+  - code 全集：`bad_version`、`dup_key`、`bad_key`、`unknown_kind`、`depth_exceeded`、`break_outside_loop`、`missing_ref`、`missing_config`、`children_not_allowed`、`empty_cond`、`kind_not_available`、`expansion_overflow`、`not_supported_yet`（group.parallel）
+  - `iter_nodes(graph) -> Iterator[tuple[node, parent_key, depth]]`
+- 语义钉点：children 数组顺序即执行顺序；`if` 的子节点在 `config.branches[i].children`（遍历要覆盖两处）；`group` 一期是串行容器；**校验函数对任何畸形输入只产 issue、绝不抛异常**（畸形 graph 不能变 500）。
+
+- [ ] **Step 1: 写失败测试**（表驱动，一条 case 一个断言）：**§7.4 文档示例 graph 原样通过**（协议对齐的试金石）；② break 在顶层 / 在 if 分支内 / 在 group 内 → 三种都报 `break_outside_loop`（Review Focus 1）；③ 11 层嵌套 → depth_exceeded，10 层放行；④ 同 key 两点 → dup_key；⑤ sleep 带 children → children_not_allowed；⑥ ui_case 步骤 → kind_not_available 且 message 含「1C」；⑦ 数据集乘积 499/500 通过、501 → expansion_overflow；⑧ version=2 → bad_version；⑨ 传入 `"abc"` / `{"nodes": "x"}` 等垃圾 → 返回 issue 列表而非异常。
+- [ ] **Step 2: 跑红** → **Step 3: 实现**（递归 + depth + path 记录，path 供画布定位）→ **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): step_graph protocol validation (pure, no DB)`
+
+### Task 5: 脚本沙箱（§8.5）+ script 断言真求值
+
+**Files:**
+- Create: `backend/app/modules/scenario/sandbox.py`
+- Modify: `backend/app/shared/assertions.py`（script 类型从「脚本断言 1B 开放」占位改为真跑沙箱；不新增依赖）
+- Test: `backend/tests/test_sandbox.py`
+
+**Interfaces:**
+- Produces: `run_script(code, *, ctx_vars, last_response=None, timeout_s=5, max_output=64_000, url_allowlist=None) -> ScriptResult{ok, vars, logs, error, truncated}`
+- 机制（§8.5 原文对齐）：`exec(code, restricted_globals)`；`__builtins__` 白名单（len/range/str/dict/list/int/float/bool/sorted/min/max/sum/abs/round/enumerate/zip/any/all/isinstance 等）；预绑模块名 `json/re/math/datetime/random/time/hashlib/base64/urllib.parse`；自定义 `__import__` 只放白名单，其余 ImportError；源码文本预检拒 `__` dunder 与 `open(/exec(/eval(/compile(`；在 `threading.Thread` + `join(timeout_s)` 内执行，超时 → `error="脚本超时 5s"`。**诚实条款**：Python 线程不可强杀，超时后**不再采信其 vars 输出**，并把这条残余风险写进 docstring——不谎称硬隔离（三期再评估子进程容器化）。
+- 脚本 API：`ctx.vars` 读写（结束取差集回写）、`log(...)`、`assert` 可用；`http.get/post` 助手仅在 `url_allowlist` 命中前缀时放行，否则 error（§10-4）。
+- `assertions.evaluate` 的 script 分支：AssertionError → passed=false + detail=断言消息；其他异常 → passed=false + error 原文。
+
+- [ ] **Step 1: 写失败测试**：① 正常脚本改 vars + log → 回写正确、logs 有序；② `import os` → ok=False 且 error 含模块名；③ `open(...)` 文本预检拒绝；④ `ctx.__globals__` 拒绝；⑤ 死循环 → 5s 内返回超时 error，且用一个「sleep 后再写 vars」的脚本证明**超时后 vars 不被采信**；⑥ 打印 200KB → truncated=true 且 logs 总长 ≤64000；⑦ `assert ctx.vars['code']=='0'` 不成立 → 断言判 fail；⑧ 同步改掉 1A 里「脚本断言 1B 开放」的旧断言测试（**别留自相矛盾的绿**）。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): restricted-exec sandbox; wire script assertions`
+
+### Task 6: ExecutionContext + 事件发布 + 步骤落库
+
+**Files:**
+- Create: `backend/app/modules/scenario/engine/context.py`、`engine/events.py`
+- Test: `backend/tests/test_engine_context.py`
+
+**Interfaces:**
+- Produces:
+  - `ExecutionContext(db, bus, run_id, project_id, base_vars, headers, timeout_ms)`：`.vars`、`.last_response`、`.log(step_key, msg)`、`.render(tpl)`（缺变量抛 `MissingVar` → 步骤 error 且 message 点名变量，Review Focus 8）、`.vars_snapshot()`（§8.3 重跑依据）
+  - `publish(db, run_id, type_, payload) -> dict`：**先落 `run_event`（seq=该 run max+1）→ commit → 再 `bus.publish("run."+run_id, envelope)`**。顺序不可反：Web 侧一旦收到，就一定重放得到（R47）
+  - `replay_events(db, run_id, after_seq) -> list[dict]`：`{seq, ts, type, payload}` 信封，直接喂 `core/sse.py` 的 replay_fn
+  - `write_step(db, run_id, step_key, *, status, kind, parent_step_key, subject_name, elapsed_ms, detail, row_no, row_total, vars_snapshot)`：按 `(run_id, step_key, row_no)` upsert
+  - `is_cancelled(bus, run_id)` / `renew_lease(bus, run_id, owner, ttl)` / `lease_alive(bus, run_id)`（Redis 键 `cancel:{run_id}`、`run.lease.{run_id}`；Review Focus 6 的依据）
+- 契约 4：只 import `core`/`shared`/`execution.models`；跨模块取数一律经 REGISTRY。
+
+- [ ] **Step 1: 写失败测试**：① seq 严格递增，重复 publish 不产生同 seq 两行；② 落库先于广播——假 bus 记录「publish 时该 seq 已能查到」；③ write_step 两次同 key → 覆盖而非追加；④ 数据集步 `(key,row_no)` 多行并存；⑤ cancel/lease 三个键行为（含 TTL 传入与过期）；⑥ `render` 缺变量抛 `MissingVar("uid")` 且消息点名。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): execution context, event log, step upsert`
+
+### Task 7: kind handler 注册表（API 类 + 全部逻辑控件）
+
+**Files:**
+- Create: `backend/app/modules/scenario/engine/handlers.py`
+- Test: `backend/tests/test_engine_handlers.py`
+
+**Interfaces:**
+- Produces: `HANDLERS: dict[str, Handler]`；`Handler = async (node, ctx, *, run_children) -> StepOutcome`；`StepOutcome{status, message, detail, vars, control: None|"break"|"continue"}`
+- 注册的 kind（§8.1 + §7.4 全集里 1B 能跑的 13 个）：
+  - `api_case`：`REGISTRY.get("api_case_resolve")` 取有效请求 → `execution.core.run_api` → `shared.assertions.evaluate` → 更新 `ctx.last_response` 与 vars
+  - `http_direct`：config.request 直发（不落资产）
+  - `sleep`：config.ms，**按 500ms 切片、每片查 cancel**（§8.2 取消落在长等待里）
+  - `loop`：mode `count`|`while`（cond 走沙箱求值）、`max_iter` 硬上限；在此消化 break/continue
+  - `if`：branches 顺序求值，`cond=="else"` 兜底；未命中分支的子节点标 skip
+  - `foreach`：`list_var`（list 或 JSON list 字符串）逐行写 `item_var` 递归
+  - `break`/`continue`：返回 control；不在循环内出现 → error（与保存校验双保险）
+  - `script`（T5）、`extract`（rules → `shared/jsonpath`）、`assert`（对 last_response 求值）、`set_var`、`group`（串行容器）
+- `ui_case`/`adb_case` **不注册**：保存期已被 T4 拦住；执行期若仍出现 → status=error +「该能力将在 1C/1D 开放」，不静默跳过。
+- 每个 handler 的 `detail` 结构在此钉死：`{request, response, assertions, logs, script?}`——报告页（T12）与单步重跑（T11）都依赖它。
+
+- [ ] **Step 1: 写失败测试**（表驱动 + ASGITransport 打靶场，沿用 1A `set_debug_transport` 手法）：13 个 kind 各至少一例，必含 loop.while 三次后条件成立退出、loop 到 max_iter 上限、if 走 else、foreach 三行各执行一次且 item_var 逐行变化、break 提前跳出、extract 后下一步 `${uid}` 生效、assert 失败判 fail、group 串行顺序、sleep 300ms 中途置 cancel → 提前结束。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): kind handler registry — api steps and all logic controls`
+
+### Task 8: 顺序解释执行 + 数据集行展开（§8.6）
+
+**Files:**
+- Create: `backend/app/modules/scenario/engine/runner.py`
+- Test: `backend/tests/test_engine_runner.py`
+
+**Interfaces:**
+- Produces: `async def run_graph(db, *, project_id, run_id, graph, env_id, fail_fast=True, max_runtime_ms=1_800_000, expansion_limit=500, transport=None) -> dict`（返回 stats）
+  - 顺序遍历 + 递归子树；**每步边界**查 cancel 与 max_runtime（超时 → 剩余 skip，run=error 且 message 说明）
+  - 每步：publish `step/running` → 执行 → `write_step` → publish `step/pass|fail|skip|error`
+  - 数据集步骤：api_case 且 resolve 出行 → 逐行执行，`vars = merge_vars(全局, 环境, 场景, 行)`（**行最高**，Review Focus 8），落 `(step_key, row_no)` 明细；节点终态=全行通过才 pass；publish 带 `row_progress="3/10"`
+  - `fail_fast=true`：首个非 optional 失败即终止（其余 skip）；`optional=true` 失败不阻断也不判 run 失败；`false`：行失败继续后续行（§8.6）
+  - 展开总数（含循环内数据集）> expansion_limit → 立即终止，run=error `expansion_overflow`（Review Focus 2 执行期半边）
+  - 每步写 `vars_snapshot`；终态写 `stats={total,pass,fail,skip,error,elapsed_ms,rows_total}` + `summary_graph`（graph ⊕ 每 key 结果，**报告自包含**）
+
+- [ ] **Step 1: 写失败测试**：① 三步顺序与状态序列；② fail_fast=true 第 2 步失败 → 第 3 步 skip、run=failed；③ optional 第 2 步失败 → 第 3 步照跑、run=passed；④ 数据集 3 行 → 3 条 row_no 明细 + 节点 pass + rows_total=3；⑤ 数据集第 2 行失败：fail_fast → 第 3 行不跑；非 fail_fast → 3 行都跑、节点 fail；⑥ 场景变量与数据集列同名 → 行值胜出；⑦ `max_runtime_ms=1` + 首步 sleep 200 → run=error 且 message 含超时；⑧ 展开 >500 → expansion_overflow；⑨ 每步 vars_snapshot 非空且随 extract 增长。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): sequential runner with dataset row expansion`
+
+### Task 9: 执行编排 —— enqueue / worker 任务 / 取消 / 租约
+
+**Files:**
+- Create: `backend/app/worker.py`、`backend/scripts/verify_worker.py`、`backend/tests/test_execution_worker.py`
+- Modify: `backend/app/core/config.py`（`exec_mode: Literal["celery","inline"]="celery"`、`max_runtime_default_ms=1_800_000`）、`.env.example`（+`TP_EXEC_MODE=inline` 与注释：演示/生产改 celery）、`docs/superpowers/plans/README-1a-demo.md`（启动命令 +1 条 worker）
+- Test: `backend/tests/test_execution_worker.py`
+
+**Interfaces:**
+- Produces:
+  - `app/worker.py`：`celery_app`（broker/backend 用 `settings.redis_url`，`task_serializer="json"`、`worker_send_task_events=False`、`worker_prefetch_multiplier=1`）；`@celery_app.task(name="scenario.run")` → `_boot()` → `asyncio.run(_amain(run_id))`；`_boot()` = **幂等调用 `from app.main import create_app; create_app()`**（不叫 REGISTRY 就是空的，1A 已证实）+ `init_bus()`；`_amain` 载 run/场景 → `renew_lease` → `run_graph` → 终态写回（含 cancelled 分支）→ publish `run_end` → 释放租约。Windows 起法写进 README：`celery -A app.worker:celery_app worker --pool=solo -l info`
+  - `enqueue(db, ...) -> RunRecord`：建 run（`status="queued"`）→ commit → 按 `settings.exec_mode` 走 `send_task("scenario.run", [run_id])`（**按名字投递，web 进程不 import 引擎**）或同进程 `asyncio.create_task(_amain(run_id))`；**broker 连不上 → 503 `executor_unavailable`** 且 message 指向「worker 未启动」，不静默降级（R42）
+  - `scripts/verify_worker.py`：把前置取证的 spike 转正为仓库内自检脚本——自起 worker（solo）→ 投一个真场景 → 断言 run 终态 + 步骤行数 + 事件序列 `step running/pass … run_end` → 自杀退出码 0/非 0。这是 §13 纪律 1 要的「业主亲手能跑的演示」。
+  - `run_record.status` 词表扩为 `queued/running/passed/failed/error/cancelled`；`RunListIn.status` pattern 放宽以支持筛「运行中」。
+- 说明：`inline` 跑的是**同一份引擎**，不是假执行；差别只在谁起协程（pytest 与单机演示用 inline，CI 不必起 worker）。
+
+- [ ] **Step 1: 写失败测试**：① `exec_mode="inline"` 端到端出终态；② `exec_mode="celery"` + 假 broker → 503 `executor_unavailable`；③ cancel：置位后 sleep 步 ≤600ms 结束、run=cancelled、已完成步骤明细仍在；④ 租约：把 `run.lease.{id}` 指向不存在 owner 且 TTL=1 → 查询路径判中断并标 error（Review Focus 6）；⑤ 真跑 `python scripts/verify_worker.py`（自起自杀 worker），输出贴进 ledger。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿 + 真跑 verify_worker** → **Step 5: Commit** `feat(execution): Celery worker path with cancel, lease and inline fallback`
+- **风险与退路**：若 `acks_late` + solo 出现重复消费 → 改默认 acks 并把 run 的「已领取」做成原子位；**不得**把 `exec_mode=inline` 当默认交付（那会让 D5 变成空话）。
+
+### Task 10: scenario 资产面 —— 模块树 + CRUD + 乐观锁 + 引用检测
+
+**Files:**
+- Create: `backend/migrations/versions/0016_scenario.py`
+  - `scenario`：id, project_id(index), module_id null, name, status(normal/recycled), priority default P2, step_graph JSON, variables JSON, fail_fast smallint default 1, max_runtime_ms int null, env_id null, owner_id, project_public default 1, version int default 1, step_count int default 0, last_run_at datetime null, last_run_status String(16) null, updated_by + UniqueConstraint(project_id,name) + TimestampMixin
+  - `scenario_module`：镜像 `api_module`（id, project_id, parent_id null, name, sort, status + UniqueConstraint(project_id,parent_id,name)）
+  - down 全 drop
+- Create: `backend/app/modules/scenario/{models,module_services,services,schemas}.py`
+- Modify: `backend/app/modules/api_test/case_services.py`（`_used_by` 增场景口径：只数**未回收**场景中 `kind=api_case && ref=case_id` 的引用）
+- Test: `backend/tests/test_scenario_crud.py`、`backend/tests/test_scenario_module.py`
+
+**Interfaces:**
+- Produces（@service ×11）：`scenario_module_tree/create/update/delete/restore`（perm `scenario:module:*`；环检测、软删自身+后代、**根层重名服务层自查**（MySQL 唯一索引不判等 NULL，1A 教训）全套照抄 api_module 行为）；`scenario_list/create/get/update/delete/restore/purge`（perm `scenario:read/create/update/delete`）；`scenario_duplicate`；`scenario_batch_move`；`scenario_references`（read，供接口详情「场景引用」Tab：给 definition_id 或 case_id → 引用的未回收场景 + 命中步骤 key 列表）。
+- `scenario_create/update`：graph 过 T4 `validate()`，有 issue → 422 `validation_error` + `details.issues`；`update` 带 `version` 乐观锁 → 409 `conflict` + `current_version`（Review Focus 5），成功则 `version+=1`、重算 `step_count`、记 `updated_by`；`scenario_get` 同时返回 `issues`（**打开老场景就看见问题**，不必等保存报错）。
+- `scenario_purge`：`tool=False` + 输名确认 + 仅回收站可 purge（`name_mismatch` / `not_recycled` 两个 409，与 1A 同手感，R53）。
+- 私有资源可见性沿用 1A 谓词；列表「最近结果」用 `last_run_at/last_run_status`（T9/T11 终态回写），不 N+1 查 run_record。
+
+- [ ] **Step 1: 写失败测试**：① CRUD + 乐观锁（旧 version → 409 且 current_version 正确）；② 校验拦截（break 在循环外 → 422 且 issues[0].node_key 命中）；③ 回收站三件套（delete→list 不可见、recycled=true 可见、restore 回归、purge 输名不符 → `name_mismatch`、未回收 purge → `not_recycled`）；④ 模块树环检测 + 软删后代 + 根层重名 409；⑤ 引用检测（用例被 2 个未回收场景引用 → `scenario_references` 两条含步骤 key；场景回收后不计；`data_set_delete` 的 used_by 计入场景，Review Focus 9）；⑥ 非成员 403、READONLY 无写、MEMBER 无 `*:delete` 不可删；⑦ 同项目场景重名 409。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): scenario + module assets with optimistic lock and reference detection`
+
+### Task 11: 场景执行 / 调试 / 取消 / 单步重跑 / SSE 端点
+
+**Files:**
+- Modify: `backend/app/modules/scenario/services.py`、`schemas.py`
+- Create: `backend/app/modules/scenario/routes.py`（SSE 不是 @service：返回 StreamingResponse、无 Pydantic 模型，沿用 agent SSE 的挂载与鉴权写法）
+- Test: `backend/tests/test_scenario_run.py`、`backend/tests/test_run_sse.py`
+
+**Interfaces:**
+- Produces（@service）：
+  - `scenario_run`（perm `scenario:run`, effect=write, POST /scenarios/{id}/run）→ `{run_id, status:"queued"}`（走 T9 enqueue；trigger 默认 `manual`，Agent 入口自动 `agent`）
+  - `scenario_debug`（perm `scenario:run`, effect=write）入 **未保存的 `graph`** + env_id → `run_id`，`trigger="debug"`，跑传入版而非库里的（§11.5.6 调试语义；Review Focus 11）
+  - `run_cancel`（perm `scenario:run`, effect=write）→ 置 `cancel:{run_id}`
+  - `run_rerun_step`（perm `scenario:run`, effect=write）入 `{run_id, step_key, row_no?}` → 新 run（`stats.rerun_of` 记来源）只跑该步，用该步 `vars_snapshot` 重建 ctx（§8.3）
+- SSE：`GET /api/v1/events/run/{run_id}` → `sse_response(request, "run."+run_id, replay_fn)`；鉴权 = 项目成员 + `api:run:read`；游标取 `Last-Event-ID`。
+- 终态回写 `scenario.last_run_at/last_run_status`。
+
+- [ ] **Step 1: 写失败测试**：① `scenario_run`（inline）轮询到终态，明细齐全，`summary_graph` 每 key 有状态；② `scenario_debug` 传与库里不同的 graph → 跑的是传入版且 trigger=debug；③ `run_cancel` 中途取消 → cancelled；④ `run_rerun_step` 靶场调用计数 ==1、上游 extract 的 `${uid}` 在重跑中仍可用、`stats.rerun_of` 指向原 run；⑤ SSE 两种时序（跑完再连 → 全量重放 seq 单调；跑到一半连 → 重放+直播不重不漏，Review Focus 3 两个用例）；无权限 403；⑥ 重复投递同 run_id 不双写步骤（幂等）。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): run/debug/cancel/single-step rerun + run SSE`
+
+---
+
+## 报告与制品（T12-T14）
+
+### Task 12: 报告中心查询面（列表 + 详情 + 步骤明细）
+
+**Files:**
+- Modify: `backend/app/modules/execution/services.py`（或新建 `execution/report_services.py`，以单文件不超 400 行为准）、`schemas.py`
+- Test: `backend/tests/test_report_center.py`
+
+**Interfaces:**
+- Produces（@service）：
+  - `report_list`（perm `api:run:read`, read, GET /reports）入 `{project_id, subject_id?, trigger?, status?, env_id?, created_by?, since?, until?, include_debug?=false, cursor?, size?}` → Page of `{id, subject_name, subject_type, trigger, env_name, created_by_name, status, stats, pass_rate, elapsed_ms, started_at}`。**默认 `include_debug=false`**：报告中心是结论，调试过程去运行记录页看（Review Focus 11）。筛选维度对齐 §11.4.15（时间/场景/触发/执行人/环境/结果）。
+  - `report_get`（perm `api:run:read`, read, GET /reports/{run_id}）→ run 概要 + `summary_graph`（自包含，含每 key 状态）+ 步骤明细摘要（数据集步带 pass_rows/total_rows）+ 制品列表。**不 join api_case/scenario**（Review Focus 10）。
+  - `report_step_detail`（perm `api:run:read`, read）入 `{run_id, step_key, row_no?}` → detail 全量（request/response 对照、断言表、logs、vars_snapshot）；超阈值字段按 ref 附制品下载地址。
+- pass_rate 口径：`pass / (total - skip)`，数据集步按节点计 1 步（§8.6 统计口径）。
+
+- [ ] **Step 1: 写失败测试**：① 默认列表不含 trigger=debug，`include_debug=true` 可见；② 六个筛选维度逐一生效（含 since/until 取等边界）；③ pass_rate（10 步 8 pass 1 fail 1 skip → 8/9）；④ **先把场景与用例 purge 干净**再 `report_get` → 仍完整返回（Review Focus 10）；⑤ 游标分页与 started_at desc；⑥ 跨项目 run_id → 404；READONLY 可读报告。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(execution): report center query surface`
+
+### Task 13: 单步重跑的上下文重建（§8.3 完整版）
+
+**Files:**
+- Modify: `backend/app/modules/scenario/services.py`、`engine/runner.py`（增 `run_single_step`）
+- Test: `backend/tests/test_rerun_step.py`
+
+**Interfaces:**
+- Produces: `run_single_step(db, *, project_id, source_run_id, step_key, row_no=None, env_id=None, transport=None) -> run_id`：从该步 `vars_snapshot` 还原 vars；`last_response` 取该步 detail.response，缺省回落到同 run 内最近一条有响应的步骤；env 默认沿用源 run（可覆写）；新 run 的 `summary_graph` 只含该步并带 `{"rerun_of": source_run_id, "step_key": ...}`。
+- 边界：源步是容器（loop/if/foreach）→ 重跑**整个容器子树**（语义完整优先）；明细已被清理 → 409 `snapshot_missing`；给了 `row_no` → 只重跑那一行。
+
+- [ ] **Step 1: 写失败测试**：① 上游 extract 的变量在重跑中可用（证明快照真被用上）；② 容器步重跑跑完整子树；③ 指定 row_no 只跑一行；④ 明细缺失 → 409 `snapshot_missing`；⑤ 原 run 状态不被改写。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): single-step rerun rebuilt from step snapshot`
+
+### Task 14: 大响应体外置制品（§8.8 的 64KB 线）
+
+**Files:**
+- Create: `backend/app/modules/execution/artifacts.py`（`save_artifact(project_id, run_id, kind, blob) -> ref` 写入 `{artifacts_dir}/{run_id}/`；`artifact_path(ref)` 带越界防护；下载端点 `GET /api/v1/artifacts/{run_id}/{name}`，鉴权 `api:run:read`）
+- Modify: `backend/app/modules/scenario/engine/runner.py`（写 detail 前裁剪）、`engine/events.py`（`offload_detail`）、`backend/app/core/config.py`（`artifact_max_bytes=65536`）
+- Test: `backend/tests/test_artifacts.py`
+
+**Interfaces:**
+- Produces: detail 里 `response.body_text` 或 logs 超阈值 → 落文件，DB 存 `{"_ref": "...", "truncated": true, "bytes": N, "head": "前 2KB 预览"}`；单条 detail 落库总大小 ≤ 阈值（§8.8 的动机：别让大行拖垮备份）。
+- 越界防护：ref 只接受 artifacts 根下相对路径，含 `..` 或绝对路径 → 400（**防止报告页变成任意文件读取器**）。
+
+- [ ] **Step 1: 写失败测试**：① 200KB 响应体 → DB 存 ref + head，文件存在且字节数对；② 阈值内不外置（无文件产生）；③ 下载端点返回原字节与正确 content-type；④ `../.env` 与绝对路径 → 400；⑤ 无权限 → 403；⑥ 场景 purge 后制品的处理策略（删除或保留）在测试与注释里都写明。
+- [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(execution): offload oversized responses to artifacts`
+
+---
+
+## 前端（T15-T22）
+
+### Task 15: 依赖接入 + 导航解禁 + 通用 SSE 抽取
+
+**Files:**
+- Modify: `web/package.json`（+`@xyflow/react@^12`、`elkjs@^0.12`；**Monaco 留到 T16 探针之后**）,`web/src/layout/shell.tsx`（场景编排加 `to:"/scene"` 解禁；任务中心加「报告中心」`to:"/reports"`）,`web/src/App.tsx`（路由 +2）,`web/src/api/schema.d.ts`（`pnpm gen:api` 重生成）
+- Create: `web/src/api/scene.ts`、`web/src/api/report.ts`、`web/src/shared/sse.ts`
+- Test: `web/e2e/nav.spec.mjs`（改：场景/报告中心可点击并落地正确路由）
+
+**Interfaces:**
+- Produces: `sceneApi`（list/get/create/update/delete/restore/purge/run/debug/cancel/rerunStep/references）、`reportApi`（list/get/stepDetail）、`openRunStream(runId, handlers)`。
+- `shared/sse.ts` 从 `agent/sse.ts` 抽出通用实现（fetch + Bearer + `Last-Event-ID` + `\n\n` 分帧 + seq 去重 + 1500ms 重连），agent 与 run 两条通道共用；`agent/sse.ts` 改成薄封装（**纯重构，行为不变**）。
+- 诚实原则：导航里 UI 测试 / ADB 仍 disabled +「1C/1D 开放」。
+
+- [ ] **Step 1: 装依赖**（`pnpm add @xyflow/react elkjs`）→ **Step 2: 抽 SSE 后先跑 `pnpm exec playwright test`**，确认 agent 相关 e2e 仍是 23 passed（重构不许改语义）→ **Step 3: 导航与路由** → **Step 4: `pnpm build` + e2e 绿** → **Step 5: Commit** `feat(web): scene deps, nav unlock, shared SSE stream`
+
+### Task 16: Monaco 探针（先证明再接入）
+
+**Files:**
+- Create: `web/src/components/CodeEditor.tsx`（自托管 worker：`monaco-editor` 手动 import worker，vite `?worker` 语法）、临时探针路由
+- Modify: `web/vite.config.ts`（如需 worker 配置）
+
+**Interfaces:**
+- Produces: `<CodeEditor language value onChange height/>`，**离线可用**（禁止走 CDN——内网自托管是硬要求）。
+
+- [ ] **Step 1: 装 `monaco-editor` + `@monaco-editor/react` 并接探针页** → **Step 2: 四项实测并记进 ledger**：`pnpm build` 是否成功；产物体积增量（对比 1A 记录）；`vite preview` 下能输入 + 高亮 + **Network 面板零 CDN 请求**；Playwright 能定位编辑器（e2e 可测性）。→ **Step 3: 决定**：全过 → 保留封装供 T20/T22 用；任一不过 → **停下回来改本计划的 R49**（附失败证据与替代方案）。**不得**静默降级成 textarea 交付（那是对 §5.2 的违约）。→ **Step 4: 删探针路由，Commit** `chore(web): self-hosted Monaco wrapper proven`
+
+### Task 17: 场景列表页（§11.4.8 / §11.5.6）
+
+**Files:**
+- Create: `web/src/pages/scenes.tsx`
+- Test: `web/e2e/scenes.spec.mjs`
+
+**Interfaces:**
+- Produces: 左 `scenario_module` 树（沿用 1A ModuleTree 的交互约定：新建子级/重命名/移动/删除带引用检测/底部回收站入口）+ 右列表：名称 | 模块 | 优先级 | 最近结果（`last_run_status` 状态点）| 步骤数 | 定时（1B 恒「-」并注明 1E 开放）| 负责人 | 更新时间；批量条：执行(选环境)/移动/复制/回收站；「+ 新建场景」下拉：空白 | **从用例生成**（勾选 N 个 api_case → 生成顺序步骤骨架）| 让 Pilot 生成（提示 1F 开放）。
+
+- [ ] **Step 1: 写 e2e**：建模块 → 空白新建 → 列表可见 → 「从用例生成」选 2 个用例 → 落地画布且步骤数=2 → 批量移动 → 删除进回收站 → 恢复 → 彻底删除（输名确认；**AntD 两字按钮标签会变「回 收」**，1A 教训）。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + `pnpm build` 绿** → **Step 5: Commit** `feat(web): scenario list with module tree and generate-from-cases`
+
+### Task 18: step_graph 图操作（纯 TS，画布与列表共用）
+
+**Files:**
+- Create: `web/src/scene/graphOps.ts`、`web/src/scene/stepTypes.ts`
+- Test: `web/src/scene/graphOps.test.ts`（**Vitest**：§5.3「Vitest + Playwright E2E」与 §14「画布步骤树序列化/反序列化必测往返一致」两处点名，属计划内依赖，不算擅自加库。本计划初稿曾写「不引 Vitest、用 e2e 顶」，与文档冲突，已按「冲突先改计划」的规矩纠正。）另加 `web/vitest.config.ts` 与 `package.json` 的 `test` 脚本，并把它加进 CI 门禁
+
+**Interfaces:**
+- Produces（纯函数 + 不可变更新）：`insertAfter / insertInto / remove / rename / toggleDisable / moveIntoContainer / duplicate / reorder / findByKey / walk / countSteps / nextKey`；`kindMeta(kind)` → 标签/域色（§11.6.3：API `#5B8FF9`、逻辑 `#8B8E94`、循环 `#4C86E8`、判断 `#D48806`）/图标/默认 config；`createUndoStack(limit=50)`；`toGraphV1(nodes, layout)` / `fromGraphV1(graph)`（§7.4 协议的**唯一**序列化点）。
+- 前端预检复用与后端同源的规则子集（`validateLocal(nodes)`：key 唯一、深度 ≤10、break/continue 必须在循环内、必填 config），**后端仍是最终真相**。
+
+- [ ] **Step 1: 装 `vitest`（devDependency，§5.3/§14 点名件）并接 `pnpm test` 脚本** → **Step 2: 写失败单测**：`toGraphV1/fromGraphV1` 往返一致（嵌套 if 分支 + loop children + layout + disable + 场景变量全覆盖，§14 硬条款）、`nextKey` 删除后不复用、`moveIntoContainer` 不能把容器塞进自己的后代、undo 超 50 步丢弃最旧、`validateLocal` 与后端 T4 规则同源（同一份畸形 graph 两边结论一致）→ **Step 3: 跑红** → **Step 4: 实现到绿** → **Step 5: `pnpm build` 不受影响 + Commit** `feat(web): step_graph operations with round-trip unit tests`
+
+### Task 19: 场景画布（三栏工作台，§11.4.9 / §11.7.3）
+
+**Files:**
+- Create: `web/src/scene/SceneEditor.tsx`、`Canvas.tsx`、`NodeView.tsx`、`AssetTree.tsx`、`PropsPanel.tsx`、`IssuePanel.tsx`、`web/src/scene/layout.ts`（elkjs 自动布局；节点 224×64，容器头 40，垂直距 48）
+- Test: `web/e2e/sceneCanvas.spec.mjs`
+
+**Interfaces:**
+- 布局：左资产树 240 | 画布 flex | 属性面板 360（收起为 40 边缘签）+ 底部问题面板 + 顶部工具条（模式 画布|列表、环境选择、保存 ⌘S、调试、执行）。
+- 画布用 `@xyflow/react`，但**连线由树结构生成、用户不能自由拉边**：§7.4 明确「无 DAG 汇聚边，画布连线仅是先后可视化」。改结构走拖拽/右键，不走画边——这是与通用 flow 编辑器的关键差异，实现者别顺手开 `onConnect`。
+- 左树：API 用例（可搜索、可拖入）+ 逻辑控件清单（循环/判断/遍历/等待/脚本/提取变量/断言/设变量/分组）；UI 用例与 ADB 用例节点显示但 disabled +「1C/1D 开放」。
+- 右键菜单：重命名 / 复制 / 禁用 / 删除 / 插入到后 / 移入容器；容器头操作条：循环类型（count|while + max_iter / cond）、if 增删分支与 else、折叠；框选成组 = 生成 group。
+- `PropsPanel`：Tabs 配置/断言/高级（label 上置）；`break/continue` 被拖到循环外 → **立刻**红角标（前端预检，不等后端）。
+- 保存：先本地 `validateLocal` → 后端 `validate` 422 → 问题面板列出并可点击定位；**乐观锁 409 → 差异对比弹窗**（我的 vs 服务器，左右并排 + 三选：用我的 / 用服务器 / 复制我的到剪贴板；默认不覆盖他人）。
+- 缩放 0.5-2.0、进页自动适配、小地图 120×80；undo/redo 50；未保存离开确认。
+- 状态：zustand（graph + undo 栈 + dirty + 选中 key），保存成功后同步 `version`。
+
+- [ ] **Step 1: 写 e2e**：拖入两个 api_case → 保存 → 重开数据一致；套一层循环并嵌套 → 保存重载结构不变；把 break 拖到顶层 → 红角标出现且保存被拒（面板可见 issue 文案）；两个 page 同开同一场景，后者保存 → 409 → 差异弹窗出现；⌘S 触发保存；连按 5 次 Ctrl+Z 回到初态。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + build 绿** → **Step 5: Commit** `feat(web): scenario canvas — three-pane workbench, validation, conflict diff`
+
+### Task 20: 列表模式 + 场景级面板 + 调试抽屉
+
+**Files:**
+- Create: `web/src/scene/ListMode.tsx`、`web/src/scene/DebugDrawer.tsx`；Modify: `SceneEditor.tsx`、`PropsPanel.tsx`
+- Test: `web/e2e/sceneList.spec.mjs`
+
+**Interfaces:**
+- 列表模式（§11.4.10）：树形行 = 启用勾选 + 序号（1 / 2.1）+ 类型图标 + 名称 + 摘要（如 `API·创建订单 (POST /order)`）+ 行操作 [+] 与 [···]；展开折叠、拖拽排序与嵌套、搜索步骤定位、剪贴板（复制→粘贴(N)）；与画布**同一 graph 同一时刻**（无损切换）。
+- 场景级右面板：基本信息 | 场景变量表（增删改）| 失败策略（遇错停止 / 忽略继续 = `fail_fast`）| 执行超时（`max_runtime_ms`，默认 30min）| 公共断言（场景级，执行期对最后一步求值）| 定时绑定（1B **disabled +「1E 开放」**）| 引用提示。
+- 底部调试抽屉：默认高 300，可拖 120~60vh；**跑当前未保存草稿**（`scenario_debug`）；步骤执行树 + 响应日志；运行中节点呼吸高亮（processing 1.2s，`prefers-reduced-motion` 下改静态描边）。
+
+- [ ] **Step 1: 写 e2e**：画布加 3 步 → 切列表模式数量/顺序/嵌套一致 → 列表拖拽换序 → 切回画布一致；场景变量加 `uid=1` → 保存重载仍在；点调试 → 抽屉出现步骤树且终态徽标=通过；失败策略切「忽略继续」→ 保存后 GET 回来 `fail_fast=false`。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + build 绿** → **Step 5: Commit** `feat(web): list mode, scenario panel, unsaved-draft debug drawer`
+
+### Task 21: SSE 实时进度接入（画布呼吸高亮）
+
+**Files:**
+- Modify: `SceneEditor.tsx`、`DebugDrawer.tsx`、`NodeView.tsx`、`web/src/theme.ts`
+- Test: `web/e2e/sceneRun.spec.mjs`
+
+**Interfaces:**
+- `openRunStream(runId)` → 节点状态色：running 呼吸 / pass 绿 / fail 红 / skip 灰 / error 红三角；抽屉滚动日志；数据集节点行进度徽标「3/10」；右上「取消」→ `run_cancel`（按钮进入「取消中…」态）；`run_end` 停流并出统计徽标（total/pass/fail）+「查看报告」跳 `#/reports/{run_id}`。
+- 断线自动重连且**不重不漏**（`Last-Event-ID` + seq 去重，共用 T15 的 `shared/sse.ts`）。
+- 靶场扩能（§14 明写执行核自测要「可控 echo/delay/错误接口」）：给 `backend/scripts/target_app.py` 加 `GET /slow?ms=`（sleep 后返回，上限 10s）与 `GET /flaky?fail_first=N`（前 N 次 500、之后 200，用于验 loop.while 与重试语义），e2e 用它们制造 running 窗口与可复现失败。
+
+- [ ] **Step 1: 写 e2e**：执行含 `/slow` 与一个失败步骤的场景 → 至少观察到 1 个 running 节点 → 终态着色与 `run_end.stats` 一致（数 DOM 里的绿/红节点数）；**断线用例**：执行中关掉流再触发重连 → 日志无重复行且终态完整（Review Focus 3 前端半边）；点取消 → 终态 cancelled。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + build 绿** → **Step 5: Commit** `feat(web): live run progress on canvas via SSE with resume`
+
+### Task 22: 报告中心 + 只读结果画布 + 失败步骤重跑 + Ctrl+K
+
+**Files:**
+- Create: `web/src/pages/reports.tsx`、`web/src/pages/reportDetail.tsx`、`web/src/components/CommandPalette.tsx`
+- Modify: `web/src/layout/shell.tsx`（顶部搜索框解禁并绑 Ctrl+K——**不再是 disabled 摆设**）,`web/src/App.tsx` 路由
+- Test: `web/e2e/reports.spec.mjs`、`web/e2e/palette.spec.mjs`
+
+**Interfaces:**
+- 报告列表（§11.4.15）：筛选 时间（默认近 7 天）/场景/触发/执行人/环境/结果 + 触发徽标（手动 / 定时 / Pilot / webhook）+ 列 名称 | 触发 | 执行人 | 环境 | **通过率环形进度** | 步骤 | 耗时 | 开始时间；「含调试」开关（默认关）；批量[删除]。
+- 报告详情（§11.4.16 / §11.7.4）：概览卡（通过率环 / 耗时 / 触发 / 环境 / 执行人）→ 左步骤树 300（数据集步折叠显示 3/10）→ 中**只读画布**（`Canvas readOnly` + 结果着色，点击联动右栏）→ 右步骤详情 420（request/response 对照（T16 结论决定 Monaco 还是 pre）、断言结果表 项/预期/实际/✓✗、日志、制品下载链接）+ 顶部 **[失败步骤重跑]** → 跳新 run 报告。
+- 中断态诚实展示：run 停在 running 但租约失效 → 顶部红条「执行进程中断」，未终态节点转灰（Review Focus 6 的前端半边）。
+- Ctrl+K（R51，§11.4.19）：新增后端 `search_assets`（perm `*:read` 级，effect=read，tool=True）三路搜接口/用例/场景（名称 + 路径关键词，MySQL LIKE，§9.10 一期不上向量）；前端居中浮层 640，按类型分组、↑↓ 选择、Enter 直达详情、Esc 关闭、空结果分节提示。
+- 明确不做（见「不做清单」）：§11.4.20 高级搜索条件组、保存视图、列设置。
+
+- [ ] **Step 1: 写 e2e**：跑一个含失败步骤的场景 → 报告列表出现且通过率数字对 → 进详情点失败节点 → 右栏出请求/响应/断言表 → 点「失败步骤重跑」→ 新报告生成且原报告不变；Ctrl+K 搜接口名 → Enter 跳详情（断言 hash 路由）；「含调试」开关切换后调试运行出现/消失。→ **Step 2: 跑红** → **Step 3: 实现** → **Step 4: e2e + build 绿** → **Step 5: Commit** `feat(web): report center, read-only result canvas, step rerun, Ctrl+K palette`
+
+
+---
+
+## 收尾（T23-T25）
+
+### Task 23: 工具面同步 + 契约与权限点回归
+
+**Files:**
+- Test: `backend/tests/test_tool_surface_1b.py`
+- Modify: `web/src/auth/perms.ts`（新权限位镜像）、`docs/superpowers/plans/README-1a-demo.md`（批次勘误 R50：报告中心 1D → 1B；补 1B 已交付；worker 启动命令）
+
+**Interfaces:**
+- 无新接口；**回归钉**：① 1B 新工具（`scenario_create/update/list/get/delete/run/debug/rerun_step/references, report_list, report_get, run_cancel, search_assets`）出现在 admin 工具面；② `scenario_run` 的 effect=write → PLAN 模式被拒；③ `scenario_purge` 与 `api_case_resolve` **不在**任何角色的工具面（`tool=False`）；④ `perm_point` 表同步出 `scenario:*` 全集；⑤ READONLY 能 `report_list` 不能 `scenario_run`；⑥ `lint-imports` 四契约仍全绿（**新模块 scenario 必须显式加进契约 1 的独立模块清单与契约 3 的禁 import agent 清单**，否则「4 kept」是靠漏数撑起来的假绿）。
+
+- [ ] **Step 1: 写失败测试**（预期 ⑥ 立刻暴露契约清单漏登记）→ **Step 2: 记录红项** → **Step 3: 修**（pyproject 的契约范围补 `app.modules.scenario`）→ **Step 4: `seed_demo.py` 扩展幂等验证**：demo 项目预置一个 4 步场景（登录 → 提取 token → 循环查单 → 断言），跑两遍不重复 → **Step 5: Commit** `test(scenario): 1B tool surface, contract scopes, demo scenario seed`
+
+### Task 24: 后端金线扩展 —— 1B 全链路集成测试
+
+**Files:**
+- Test: `backend/tests/test_golden_1b.py`
+
+**Interfaces:**
+- 一个测试走完真实链路（ASGITransport 打靶场，`exec_mode=inline`）：建模块 → 建 2 接口 + 2 用例（其中 1 个绑数据集 3 行）→ 建场景（登录 → extract → loop while ≤3 查单 → 数据集步 → 断言）→ 保存触发校验 → `scenario_run` → 轮询终态 → 断言：`run_step_result` 行数（含 `row_no` 展开）、`summary_graph` 每 key 状态、`run_event` 序列完整且 seq 单调、`stats` 与 pass_rate 一致 → SSE 全量重放 == 事件表 → 失败步 `run_rerun_step` 只跑一步 → purge 场景与用例后 `report_get` 仍完整。
+- 另加一条 **celery 端到端**（`exec_mode=celery`，脚本内自起自杀 worker；若环境不具备则 `pytest.skip` 但必须打印跳过原因——**跳过要显眼，不许悄悄绿**)。
+
+- [ ] **Step 1: 写失败测试** → **Step 2: 跑红** → **Step 3: 修到绿** → **Step 4: 五门禁全跑并记录真实数字** → **Step 5: Commit** `test(1b): golden path from scenario to report with rerun`
+
+### Task 25: 演示手册、CI 与收尾
+
+**Files:**
+- Create: `docs/superpowers/plans/README-1b-demo.md`（1B 演示手册：起后端 + **起 worker（--pool=solo）** + 起靶场 → 编排一个场景 → 调试 → 执行看呼吸高亮 → 报告 → 失败重跑 → 取消；含「inline 与 celery 的差别」诚实说明）
+- Modify: `.github/workflows/ci.yml`（新前端依赖装得上即可，**CI 不起 worker**：pytest 走 inline；把 `scripts/verify_worker.py` 留作本地/夜间任务并在 yml 注释说明原因）、`README.md`（1B 状态与启动命令）
+
+- [ ] **Step 1: 手册写完自己照做一遍**（§13 纪律 1：业主亲手能跑；跑不通的地方就是文档或产品的洞，就地修）→ **Step 2: 五门禁全绿并把数字写进手册**（pytest / ruff / lint-imports / pnpm build / playwright）→ **Step 3: 更新 ledger**（`.superpowers/sdd/2026-11-15-1b-scenario-engine/progress.md`：产品决定、踩坑、门禁数字、跳过项）→ **Step 4: Commit + 打 tag** `1b-scenario-engine`
+
+---
+
+## 完成判据（= §13「1B」条目逐条 + 1A 之后的 DoD）
+
+1. step_graph 协议（§7.4 全 15 kind）可保存、可校验、可往返；文档示例 graph 原样通过校验。
+2. 执行引擎跑通 API 类 + 全部逻辑控件；数据集按行展开且统计口径符合 §8.6；`fail_fast` / `optional` / 超时 / 取消全部生效。
+3. 执行链走 Celery worker（D5）：`scripts/verify_worker.py` 在业主机器上跑通并留下证据；inline 只是测试/单机档位。
+4. SSE 实时进度：画布呼吸高亮，**断线重连不丢步不重复**（Review Focus 3 有专测）。
+5. 报告中心：列表筛选 + 三栏详情 + 只读画布结果着色 + **失败单步重跑**可用；资产删除后报告仍完整（§14 自包含条款）。
+6. 场景画布 + 列表双模式同源，乐观锁冲突走差异弹窗；未保存草稿可调试。
+7. Ctrl+K 快捷查找可用（兑现 1A 手册承诺）；导航无假按钮。
+8. 五门禁全绿（pytest / ruff / lint-imports 四契约 / pnpm build / playwright），数字进 ledger 与手册。
+9. 混合场景端到端 DoD **不在 1B 验收**（UI/ADB 未开放），但 1B 必须保证：`ui_case`/`adb_case` 保存即报「1C/1D 开放」，引擎遇未知 kind 报 error 而非跳过（为 1C/1D 留好插槽）。
+
+## 不做清单（1B 明确不做，别顺手做，也别假装做了）
+
+- 定时任务与通知渠道（1E）；场景右面板的定时/通知绑定一律 disabled + 批次标注。
+- 工作台统计页（1E）；`run_record` 已存的数据够它直接用。
+- `ui_case`/`adb_case` 执行（1C/1D）；`group` 并发（`.parallel` 二期）；`scenario` 类型步骤（二期）。
+- `scenario_draft` 表与 Pilot 生成场景（§4.6 明写二期建表 / 1F 只读预览）。
+- §11.4.20 高级搜索条件组、保存视图、列设置、导出（1E）。
+- 场景变更历史表与历史 UI（§6.5 明写历史 UI 二期）；场景版本历史（一期只有乐观锁 version）。
+- 跨项目复制场景（§6.5 二期）；沙箱子进程级隔离（§8.5 三期评估）。
+
+## 风险登记（实现时最可能翻车的地方）
+
+| # | 风险 | 缓解 | 兜底 |
+|---|------|------|------|
+| 1 | Celery + Windows solo 的稳定性（重复消费 / acks_late / 信号处理） | T9 专项测试 + `verify_worker.py` 每日自检 | 退 acks 默认 + run「已领取」原子位；**不许**改成默认 inline |
+| 2 | `@xyflow/react` 与「纯树无 DAG」语义冲突（用户拖出非法边） | 不开 `onConnect`，连线只由树生成；结构改动只走右键/拖拽（T19 已钉） | 自研轻量树画布（工作量大，最后手段） |
+| 3 | Monaco 打进包出问题 | T16 探针任务先证 | 回改 R49，报告页用 pre 渲染并记 issue（不静默） |
+| 4 | 执行核与用例调试两套请求组装分叉 | T3 单一出口 `api_case_resolve` + `merge_request` 复用 | 契约测试钉两处输出相等 |
+| 5 | 大 graph / 大数据集把 SSE 打爆 | 事件只推摘要（step_key/status/elapsed/row_progress），detail 走 REST | 服务端合并同 key 高频事件（100ms 窗口） |
+| 6 | 沙箱超时线程杀不掉，长跑泄漏 | 超时不采信输出 + 文档写明残余风险 | 三期子进程隔离 |
+| 7 | 新模块忘了登记 import-linter 契约，「4 kept」变假绿 | T23 Step 1 专门先暴露它 | pyproject 契约补 `app.modules.scenario` |
+| 8 | 场景列表 N+1 查最近结果 | 冗余 `last_run_at/last_run_status`，终态回写 | 列表改子查询一次取回 |
+
+## 执行顺序与并行度
+
+- 串行为主（同仓库同文件）：T1→T2→T3→T4→T5→T6→T7→T8→T9→T10→T11→T12→T13→T14→T23→T24→T25；前端 T15→(T16 ∥ T17→T18→T19→T20→T21→T22)。
+- 唯一可并行的两股：后端链与「T15/T16 前端地基」；T17 起依赖 T10/T11 的真实服务。
+- 每任务独立 commit，可演示节点（T11 后端全链、T19 画布、T22 报告）各打轻量 tag；**迁移必带 down**（§13 纪律 3）。
+
