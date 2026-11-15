@@ -54,8 +54,8 @@ const MENU: Group[] = [
     label: "UI 测试",
     icon: <DesktopOutlined />,
     children: [
-      { key: "ui-elements", label: "元素库", testid: "nav-ui-elements", note: "1C 开放" },
-      { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", note: "1C 开放" },
+      { key: "ui-elements", label: "元素库", testid: "nav-ui-elements", to: "/ui/elements" },
+      { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", to: "/ui/cases" },
     ],
   },
   // 设计文档 §14 批次表：1C = UI 测试，1D = ADB 测试（诚实标注要写对批次）

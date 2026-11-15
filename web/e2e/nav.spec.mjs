@@ -47,9 +47,19 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await expect(page.getByTestId("page-reports")).toBeVisible();
   await expect(page.locator(".tp-page-title")).toHaveText("报告中心");
 
-  // 禁用项：点了不跳（诚实原则——UI 测试 1C 开放 / ADB 测试 1D 开放）
-  const before = page.url();
+  // 1C 解锁（T13）：元素库 / UI 用例导航解禁，页面主体由 T14/T17 填充，
+  // 骨架页也钉同样的 testid + 标题，替换时断言不放宽（与 1B 占位页同一手法）
   await page.getByTestId("nav-ui-elements").click();
+  await expect(page).toHaveURL(/#\/ui\/elements/);
+  await expect(page.getByTestId("page-ui-elements")).toBeVisible();
+  await expect(page.locator(".tp-page-title")).toHaveText("元素库");
+  await page.getByTestId("nav-ui-cases").click();
+  await expect(page).toHaveURL(/#\/ui\/cases/);
+  await expect(page.getByTestId("page-ui-cases")).toBeVisible();
+  await expect(page.locator(".tp-page-title")).toHaveText("UI 用例");
+
+  // 禁用项：点了不跳（诚实原则——ADB 测试 1D 还关着；UI 测试 1C 已在 T13 解禁）
+  const before = page.url();
   await page.getByTestId("nav-adb-devices").click();
   expect(page.url()).toBe(before);
 });
@@ -58,6 +68,7 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
 // 改错了没人会点进去发现——所以钉在 e2e 里。曾经错过三处：定时任务写「三期」（蓝图 1E）、
 // 通知渠道写「二期」（蓝图 1E）、工作台「让 Pilot 生成」写「1A 起开放」
 // （把 1F 的活说成早已交付，比标错批次更严重：那是假承诺）。
+// T13 起 UI 测试两项（元素库/UI 用例）已解禁：Tooltip 与 note 一起删了，这里不再断言。
 test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) => {
   await page.goto("/login");
   await page.getByTestId("login-account").fill("admin");
@@ -75,7 +86,6 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   await expectNote("nav-notify", "1E");
   await expectNote("nav-plans", "三期");    // §11.1 目录树「测试计划[三期]」
   await expectNote("nav-mcp", "二期");      // MCP/Skills 确实在二期
-  await expectNote("nav-ui-elements", "1C");
   await expectNote("nav-adb-devices", "1D");
   // 假承诺那一处：按钮用的是原生 title 属性（不是 antd Tooltip，Playwright 看不见原生气泡），
   // 所以直接断属性值。不许再说「1A 起开放」。
