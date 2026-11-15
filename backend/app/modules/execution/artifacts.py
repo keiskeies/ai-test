@@ -52,8 +52,10 @@ def _ref_error(ref: Any) -> ApiError:
 
 def _norm_parts(raw: Any) -> list[str]:
     """ref/参数 → 段列表。先 unquote（挡 %2e%2e 残留形态），再过字符白名单与段检查。"""
-    s = unquote(str(raw or ""))
-    s = unquote(str(raw or ""))
+    # 解码**两趟**：单次解码后仍留 %25xx 的形态（%252e%252e → %2e%2e）在某些代理/
+    # 客户端组合下会二次还原，白名单只看解码后的样子不足以挡住。第二趟只可能让
+    # 输入更短更难看，不会放过任何合法名字（真名字里没有 %）。
+    s = unquote(unquote(str(raw or "")))
     if "\x00" in s or len(s) > 500:
         raise _ref_error(raw)
     # 绝对路径（POSIX / UNC / Windows 盘符，含 C:file 这种盘符相对形态）一律拒绝——
