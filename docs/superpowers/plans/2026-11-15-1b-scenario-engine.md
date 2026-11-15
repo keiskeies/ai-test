@@ -136,7 +136,7 @@ backend/tests/test_scenario_graph.py / test_sandbox.py / test_engine_*.py / test
 web/src/scene/{Canvas,NodeView,ListMode,PropsPanel,DebugDrawer,AssetTree,graphOps,layout,stepTypes}.tsx|ts
 web/src/components/CodeEditor.tsx         # Monaco 封装（探针通过后接入）
 web/src/pages/{scenes,sceneEditor,reports,reportDetail}.tsx
-web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch + Last-Event-ID + 去重」，两条通道共用
+web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch + Last-Event-ID + 去重」，两条通道共用
 ```
 
 ---

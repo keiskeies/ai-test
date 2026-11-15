@@ -13,6 +13,8 @@ import Bench from "./pages/bench";
 import ApiPage from "./pages/api";
 import DatasetsPage from "./pages/datasets";
 import RunsPage from "./pages/runs";
+import ScenesPage from "./pages/scenes";
+import ReportsPage from "./pages/reports";
 import SettingsPage from "./pages/settings";
 import Shell from "./layout/shell";
 
@@ -38,6 +40,8 @@ export default function App() {
               <Route path="api" element={<ApiPage />} />
               <Route path="datasets" element={<DatasetsPage />} />
               <Route path="runs" element={<RunsPage />} />
+              <Route path="scene" element={<ScenesPage />} />
+              <Route path="reports" element={<ReportsPage />} />
               <Route path="settings" element={<SettingsPage />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

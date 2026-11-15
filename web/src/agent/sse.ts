@@ -1,15 +1,14 @@
-// Agent SSE 订阅：fetch + Authorization 头（EventSource 不能带 header），断线自动续传 Last-Event-ID。
-import { getToken } from "../api/client";
+// Agent SSE 订阅：通用实现见 shared/sse.ts（T15 纯重构抽出，行为不变），本文件只是
+// agent 通道的薄封装——端点拼好、信封类型钉成 AgentEvent。
+// 注：run_id 历史上被声明为必有字段，但服务端信封（agent/store.py）一直是
+// {seq, ts, type, payload}，前端也从没读过它；改为可选只是让类型不再撒谎。
+import { openStream, type SseHandle, type StreamEnvelope } from "../shared/sse";
 
-export interface AgentEvent {
-  seq: number;
-  ts: string | null;
-  type: string;
-  run_id: string | null;
-  payload: Record<string, unknown>;
+export interface AgentEvent extends StreamEnvelope {
+  run_id?: string | null;
 }
 
-export interface SseHandle { close: () => void; }
+export type { SseHandle };
 
 export function openAgentStream(
   sessionId: string,
@@ -19,62 +18,5 @@ export function openAgentStream(
     onDown?: () => void;
   },
 ): SseHandle {
-  let closed = false;
-  let lastSeq = 0;
-  let controller: AbortController | null = null;
-
-  async function pump() {
-    while (!closed) {
-      try {
-        const res = await fetch("/api/v1/events/agent/" + sessionId, {
-          headers: {
-            Accept: "text/event-stream",
-            Authorization: "Bearer " + (getToken() ?? ""),
-            ...(lastSeq > 0 ? { "Last-Event-ID": String(lastSeq) } : {}),
-          },
-          signal: controller?.signal,
-        });
-        if (!res.ok || !res.body) throw new Error("sse http " + res.status);
-        handlers.onOpen?.();
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          let idx;
-          while ((idx = buf.indexOf("\n\n")) >= 0) {
-            const block = buf.slice(0, idx);
-            buf = buf.slice(idx + 2);
-            const line = block.split("\n").find((x) => x.startsWith("data: "));
-            if (!line) continue;
-            try {
-              const ev = JSON.parse(line.slice(6)) as AgentEvent;
-              if (ev.seq > lastSeq) {
-                lastSeq = ev.seq;
-                handlers.onEvent(ev);
-              }
-            } catch {
-              /* 坏帧丢弃，等待直播补齐 */
-            }
-          }
-        }
-      } catch {
-        if (closed) return;
-      }
-      if (closed) return;
-      handlers.onDown?.();
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-  }
-
-  controller = new AbortController();
-  void pump();
-  return {
-    close: () => {
-      closed = true;
-      controller?.abort();
-    },
-  };
+  return openStream<AgentEvent>("/api/v1/events/agent/" + sessionId, handlers);
 }

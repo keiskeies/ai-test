@@ -36,11 +36,20 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await expect(page).toHaveURL(/#\/settings/);
   await expect(page.getByTestId("page-settings")).toBeVisible();
 
-  // 禁用项：点了不跳（诚实原则——1B/1C 才开放）
-  const before = page.url();
+  // 1B 解锁：场景编排 / 报告中心（页面主体由 T17/T22 交付，占位页也钉同样的
+  // testid + 标题，替换时断言不放宽；.tp-page-title 即 PageHead 渲染的标题）
   await page.getByTestId("nav-scene").click();
+  await expect(page).toHaveURL(/#\/scene/);
+  await expect(page.getByTestId("page-scene")).toBeVisible();
+  await expect(page.locator(".tp-page-title")).toHaveText("场景编排");
+  await page.getByTestId("nav-reports").click();
+  await expect(page).toHaveURL(/#\/reports/);
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await expect(page.locator(".tp-page-title")).toHaveText("报告中心");
+
+  // 禁用项：点了不跳（诚实原则——UI 测试 1C 开放 / ADB 测试 1D 开放）
+  const before = page.url();
   await page.getByTestId("nav-ui-elements").click();
   await page.getByTestId("nav-adb-devices").click();
-  await page.getByTestId("nav-reports").click();
   expect(page.url()).toBe(before);
 });

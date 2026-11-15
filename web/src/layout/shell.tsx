@@ -1,5 +1,6 @@
 // 全局框架（§11.7.1）：TopBar 56 + 侧栏 208（§11.1 模块树）+ 内容区 24。
-// 未开放模块一律 disabled + Tooltip「1B/1C 开放」：诚实原则，不做假页面骗点击。
+// 未开放模块一律 disabled + Tooltip 标开放批次（诚实原则，不做假页面骗点击）：
+// UI 测试 = 1C，ADB 测试 = 1D，MCP/Skills/通知 = 二期，计划/定时 = 三期。
 import { useEffect, useState, type ReactNode } from "react";
 import { Avatar, Dropdown, Input, Layout, Menu, Select, Space, Tooltip, Typography } from "antd";
 import {
@@ -42,7 +43,7 @@ const MENU: Group[] = [
     icon: <ApiOutlined />,
     children: [
       { key: "api", label: "接口管理", testid: "nav-api", to: "/api" },
-      { key: "scene", label: "场景编排", testid: "nav-scene", note: "1B 开放" },
+      { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene" },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets" },
     ],
   },
@@ -55,13 +56,14 @@ const MENU: Group[] = [
       { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", note: "1C 开放" },
     ],
   },
+  // 设计文档 §14 批次表：1C = UI 测试，1D = ADB 测试（诚实标注要写对批次）
   {
     key: "g-adb",
     label: "ADB 测试",
     icon: <AndroidOutlined />,
     children: [
-      { key: "adb-devices", label: "设备管理", testid: "nav-adb-devices", note: "1C 开放" },
-      { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", note: "1C 开放" },
+      { key: "adb-devices", label: "设备管理", testid: "nav-adb-devices", note: "1D 开放" },
+      { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", note: "1D 开放" },
     ],
   },
   {
@@ -71,7 +73,7 @@ const MENU: Group[] = [
     children: [
       { key: "runs", label: "运行记录", testid: "nav-runs", to: "/runs" },
       { key: "plans", label: "测试计划", testid: "nav-plans", note: "三期开放" },
-      { key: "reports", label: "报告中心", testid: "nav-reports", note: "1D 开放" },
+      { key: "reports", label: "报告中心", testid: "nav-reports", to: "/reports" },
       { key: "cron", label: "定时任务", testid: "nav-cron", note: "三期开放" },
     ],
   },

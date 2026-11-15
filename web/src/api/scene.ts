@@ -1,0 +1,103 @@
+// 场景资产面（§11.4.8/§11.4.9）：模块树 + CRUD + 回收站三件套 + duplicate/batchMove/references。
+// 手写镜像后端 @service 路由（生成物 schema.d.ts 的 GET 响应是 unknown——后端返回标注
+// BaseModel 不进 OpenAPI，与 1A 的 api.ts 同法手写）；入参类型直接引 schema.d.ts，
+// 后端字段一变 gen:api 后这里先编译报错，不会静默漂移。
+import { get, patch, post } from "./client";
+import type { components, operations } from "./schema";
+import type { Page } from "./api";
+
+type ScenarioCreateIn = components["schemas"]["ScenarioCreateIn"];
+// 带路径参数的 POST/PATCH 的 body 在 OpenAPI 里是匿名 *_body 模型（路径参数从入参
+// 模型里剥离）；名字与 schema.d.ts 一致，改名会在编译期报错而不是静默漂移。
+type ScenarioUpdateBody = components["schemas"]["scenario_update_body"];
+type ScenarioOut = components["schemas"]["ScenarioOut"];
+type ScenarioDuplicateBody = components["schemas"]["scenario_duplicate_body"];
+type ScenarioBatchMoveIn = components["schemas"]["ScenarioBatchMoveIn"];
+type ScenarioReferencesOut = components["schemas"]["ScenarioReferencesOut"];
+type ScenarioModuleCreateIn = components["schemas"]["ScenarioModuleCreateIn"];
+type ScenarioModuleNode = components["schemas"]["ScenarioModuleNode"];
+type OkOut = components["schemas"]["OkOut"];
+
+type ListQuery = operations["get_scenario_list_api_v1_scenarios_get"]["parameters"]["query"];
+type ReferencesQuery = operations["get_scenario_references_api_v1_scenario_references_get"]["parameters"]["query"];
+
+const enc = encodeURIComponent;
+
+function qs(o: Record<string, unknown>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) {
+    if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+  }
+  return q.toString();
+}
+
+// GET /scenarios 的响应是 Page[ScenarioOut]（后端 paginate 投影；schema.d.ts 里是 unknown，
+// 与 api.ts 对 Page<ApiDef> 的处理一致：分页外壳手写，行类型引用生成物）。
+export type ScenarioListQuery = Pick<ListQuery, "project_id"> & Partial<Omit<ListQuery, "project_id">>;
+
+export const sceneApi = {
+  /** 场景列表（recycled=true 只看回收站；游标分页同 1A 惯例）。 */
+  list: (q: ScenarioListQuery) =>
+    get<Page<ScenarioOut>>("/scenarios?" + qs(q), { silent: true }),
+
+  /** 场景详情（含 live issues：打开老场景就看见校验问题，不必等保存报错）。 */
+  get: (projectId: string, scenarioId: string) =>
+    get<ScenarioOut>("/scenarios/" + enc(scenarioId) + "?project_id=" + enc(projectId)),
+
+  /** 创建场景（step_graph 有 issue → 422 validation_error + details.issues；重名 409）。 */
+  create: (body: ScenarioCreateIn) => post<ScenarioOut>("/scenarios", body),
+
+  /** 更新场景（乐观锁：version 不匹配 → 409 conflict + details.current_version，调用方要接住）。 */
+  update: (scenarioId: string, body: ScenarioUpdateBody) =>
+    patch<ScenarioOut>("/scenarios/" + enc(scenarioId), body),
+
+  /** 软删进回收站（已回收再删 404）。 */
+  remove: (projectId: string, scenarioId: string) =>
+    post<OkOut>("/scenarios/" + enc(scenarioId) + "/delete", { project_id: projectId }),
+
+  /** 从回收站恢复。 */
+  restore: (projectId: string, scenarioId: string) =>
+    post<ScenarioOut>("/scenarios/" + enc(scenarioId) + "/restore", { project_id: projectId }),
+
+  /** 彻底删除（仅回收站可 purge；confirm_name 逐字相等，name_mismatch/not_recycled 409）。 */
+  purge: (projectId: string, scenarioId: string, confirmName: string) =>
+    post<OkOut>("/scenarios/" + enc(scenarioId) + "/purge",
+      { project_id: projectId, confirm_name: confirmName }),
+
+  /** 复制场景（graph/variables/priority 原样；名字默认加「- 副本」）。 */
+  duplicate: (scenarioId: string, body: ScenarioDuplicateBody) =>
+    post<ScenarioOut>("/scenarios/" + enc(scenarioId) + "/duplicate", body),
+
+  /** 批量移动到模块（module_id=null → 根/未分类；回收站中的场景 404）。 */
+  batchMove: (body: ScenarioBatchMoveIn) => post<OkOut>("/scenario-batch-move", body),
+
+  /** 引用检测：某用例/接口定义被哪些未回收场景引用（含命中步骤 key）。 */
+  references: (q: ReferencesQuery) =>
+    get<ScenarioReferencesOut>("/scenario-references?" + qs(q)),
+
+  // —— 场景模块树（R45：独立于 api_module，语义一致）——
+  moduleTree: (projectId: string, includeRecycled = false) =>
+    get<{ tree: ScenarioModuleNode[]; recycled: ScenarioModuleNode[] }>(
+      "/scenario-modules?" + qs({ project_id: projectId, include_recycled: includeRecycled })),
+
+  moduleCreate: (body: ScenarioModuleCreateIn) =>
+    post<ScenarioModuleNode>("/scenario-modules", body),
+
+  moduleUpdate: (moduleId: string, body: {
+    project_id: string;
+    name?: string | null;
+    sort?: number | null;
+    parent_id?: string | null;
+  }) => patch<ScenarioModuleNode>("/scenario-modules/" + enc(moduleId), body),
+
+  moduleDelete: (projectId: string, moduleId: string) =>
+    post<OkOut>("/scenario-modules/" + enc(moduleId) + "/delete", { project_id: projectId }),
+
+  moduleRestore: (projectId: string, moduleId: string) =>
+    post<ScenarioModuleNode>("/scenario-modules/" + enc(moduleId) + "/restore", { project_id: projectId }),
+
+  modulePurge: (projectId: string, moduleId: string, confirmName: string) =>
+    post<{ ok: boolean; purged_modules: number; detached_scenarios: number }>(
+      "/scenario-modules/" + enc(moduleId) + "/purge",
+      { project_id: projectId, confirm_name: confirmName }),
+};
