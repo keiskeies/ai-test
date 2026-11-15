@@ -21,7 +21,7 @@ down_revision: str | None = "0013"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# (列名, 类型, 建列时的 server_default)：down 里按逆序 drop
+# (列名, 类型, server_default)：非空列一律带库级默认，与全仓惯例一致；down 按逆序 drop
 _COLUMNS: list[tuple[str, sa.types.TypeEngine, str | None]] = [
     ("started_at", sa.DateTime(), None),
     ("finished_at", sa.DateTime(), None),
@@ -36,10 +36,8 @@ _COLUMNS: list[tuple[str, sa.types.TypeEngine, str | None]] = [
 def upgrade() -> None:
     for name, typ, default in _COLUMNS:
         op.add_column("run_record", sa.Column(name, typ, nullable=True, server_default=default))
-    for name, _, default in _COLUMNS:
-        if default is not None:
-            # server_default 只用于给既有行填值；新行由 ORM 负责，不留库级默认掩盖漏传
-            op.alter_column("run_record", name, server_default=None)
+    # 注意：**不**清掉 server_default。全仓 20+ 处非空列都保留库级默认（见 0008/0012/0013），
+    # 清掉会让任何绕过 ORM 的裸 SQL 插入报 1364（T2 的迁移往返测试当场抓到踩过一次）。
     # trigger 是 MySQL 保留字，裸 SQL 必须加反引号
     op.execute("UPDATE run_record SET `trigger` = 'manual' WHERE `trigger` = 'case'")
 
