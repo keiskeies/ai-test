@@ -70,6 +70,9 @@ modules = [
   # 1B：新模块必须显式登记，否则「4 kept」是漏数撑出来的假绿（计划风险 #7 点名过）。
   # scenario 只正向依赖 core/shared/execution，与其余领域模块零横向 import（已实测）。
   "app.modules.scenario",
+  # 1C：ui_test 是领域模块（元素库 / UI 用例），与 scenario 同族——只正向依赖
+  # core/shared/execution，跨模块取数据走 REGISTRY（ui_case_resolve），零横向 import。
+  "app.modules.ui_test",
 ]
 
 [[tool.importlinter.contracts]]
@@ -93,6 +96,8 @@ source_modules = [
   # 不进契约 1 的独立清单（它按设计 import api_test/scenario），但必须进本清单——
   # 「组合层也不许认识 agent」与 T23⑥ 同源：登记了才被扫，漏登记就是假绿。
   "app.modules.search",
+  # 1C：ui_test 是领域模块（不是 composition 层），必须进本清单——登记了才被扫。
+  "app.modules.ui_test",
 ]
 forbidden_modules = ["app.modules.agent"]
 [[tool.importlinter.contracts]]
