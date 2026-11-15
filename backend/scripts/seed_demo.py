@@ -93,12 +93,107 @@ def demo_scenario_graph(login_case_id: str, query_case_id: str) -> dict:
     ]}
 
 
+# 1C 演示元素（T20）：定位器逐条对过靶场 HTML（scripts/target_app.py 的 /ui/login 与
+# /ui/home），不是猜的——
+#   account/password/submit ← <input id="account"…>、<input id="password"…>、<button id="submit"…>
+#   title ← <h1 id="title">订单工作台</h1>
+# 慢元素 #late-row（3s 后定时器插入）**不**立元素：wait_element 用 inline_locator 就地定位，
+# 元素保持计划点名的 4 个。
+UI_MODULE_DEMO = "UI 演示"
+DEMO_UI_CASE = "演示：登录工作台"
+DEMO_UI_ELEMENTS = [
+    # name, locator_type, locator
+    ("登录页账号框", "id", "account"),
+    ("登录页口令框", "id", "password"),
+    ("登录按钮", "id", "submit"),
+    ("工作台标题", "id", "title"),
+]
+
+
+def demo_ui_steps(eids: dict[str, str]) -> list[dict]:
+    """演示 UI 用例的命令序列（§7.2）：打开 → 输入×2 → 点击 → 断言文本「工作台」→
+    wait_element 演示慢元素（#late-row 由靶场 3s 定时器插入，时间窗是真的）。
+
+    eids：元素名 → 元素 id（seed 建完元素后回填）。base_url 走全局变量层（R105/D3）。
+    """
+    return [
+        {"id": "d1", "type": "open", "input": "${base_url}/ui/login"},
+        {"id": "d2", "type": "input", "element_id": eids["登录页账号框"], "input": "demo"},
+        {"id": "d3", "type": "input", "element_id": eids["登录页口令框"], "input": "demo123"},
+        {"id": "d4", "type": "click", "element_id": eids["登录按钮"]},
+        {"id": "d5", "type": "assert_text", "element_id": eids["工作台标题"], "input": "工作台"},
+        {"id": "d6", "type": "wait_element",
+         "inline_locator": {"type": "css", "value": "#late-row"}, "timeout_ms": 10000},
+    ]
+
+
+async def _seed_ui_via_services(db, proj_id: str, admin, env_id: str) -> None:
+    """1C 段**必须走公开服务**（与上面 1A/1B 的直插不同，且是刻意的）：
+    种子和人点出来走同一条路，两道保存门（协议 + 元素引用）才一起被验证。
+
+    调用形状照 case_services._scenario_refs：REGISTRY.get → model_validate → handler。
+    ctx 用 bootstrap 建出的系统管理员（is_system_admin + "*"），与人在界面上的权限档位一致。
+    """
+    import app.modules.ui_test.case_services  # noqa: F401  触发 @service 注册
+    import app.modules.ui_test.element_services  # noqa: F401
+    import app.modules.ui_test.module_services  # noqa: F401
+    from app.core.registry import REGISTRY
+    from app.core.service import ServiceCtx
+    from app.modules.ui_test.models import UiCase, UiElement, UiModule
+
+    ctx = ServiceCtx(entry="http", user_id=admin.id, user_name=admin.name,
+                     is_system_admin=True, perms={"*"}, db=db)
+
+    async def _call(name: str, payload: dict):
+        spec = REGISTRY.get(name)
+        assert spec is not None, name + " 未注册（ui_test services 没 import 全？）"
+        return await spec.handler(spec.model.model_validate(payload), ctx)
+
+    # 模块：树根下的「UI 演示」（select-then-skip，同 seed 其余段）
+    mod = (await db.execute(select(UiModule).where(
+        UiModule.project_id == proj_id, UiModule.parent_id.is_(None),
+        UiModule.name == UI_MODULE_DEMO, UiModule.status == "normal"))).scalar_one_or_none()
+    if mod is None:
+        out = await _call("ui_module_create", {"project_id": proj_id, "name": UI_MODULE_DEMO})
+        mod_id = out.id
+        print("[seed] UI 模块已建:", UI_MODULE_DEMO)
+    else:
+        mod_id = mod.id
+        print("[seed] UI 模块已存在:", UI_MODULE_DEMO)
+
+    eids: dict[str, str] = {}
+    for name, ltype, loc in DEMO_UI_ELEMENTS:
+        ex = (await db.execute(select(UiElement).where(
+            UiElement.project_id == proj_id, UiElement.name == name))).scalar_one_or_none()
+        if ex is None:
+            out = await _call("ui_element_create", {
+                "project_id": proj_id, "module_id": mod_id, "name": name,
+                "locator_type": ltype, "locator": loc,
+                "comment": "种子演示元素（靶场 /ui/login、/ui/home）"})
+            eids[name] = out.id
+            print("[seed] 元素已建:", name)
+        else:
+            eids[name] = ex.id
+            print("[seed] 元素已存在:", name)
+
+    ex = (await db.execute(select(UiCase).where(
+        UiCase.project_id == proj_id, UiCase.name == DEMO_UI_CASE))).scalar_one_or_none()
+    if ex is None:
+        await _call("ui_case_create", {
+            "project_id": proj_id, "module_id": mod_id, "name": DEMO_UI_CASE,
+            "priority": "P1", "steps": demo_ui_steps(eids), "env_id": env_id})
+        print("[seed] UI 用例已建:", DEMO_UI_CASE)
+    else:
+        print("[seed] UI 用例已存在:", DEMO_UI_CASE)
+
+
 async def main() -> int:
+    from app.core.config import get_settings
     from app.core.db import get_sessionmaker
     from app.modules.api_test.models import ApiCase, ApiDefinition, ApiModule, DataSet
     from app.modules.env.models import Environment, GlobalConfig
     from app.modules.iam.bootstrap import run_bootstrap
-    from app.modules.iam.models import Project
+    from app.modules.iam.models import Project, User
     from app.modules.model_cfg.models import ModelConfig
 
     async with get_sessionmaker()() as db:
@@ -291,6 +386,10 @@ async def main() -> int:
                                    base_url=url, model_name=mname,
                                    supports_tools=True, is_default=first is None, enabled=True))
                 print("[seed] 假模型已建: " + nm + "（无需真 API Key 即可演示 Pilot）")
+        # 1C 演示段：UI 模块 + 4 元素 + 1 条 UI 用例（走公开服务，见 _seed_ui_via_services）
+        admin = (await db.execute(select(User).where(
+            User.account == (get_settings().bootstrap_account or "admin")))).scalar_one()
+        await _seed_ui_via_services(db, proj.id, admin, env.id)
         await db.commit()
     print("[seed] 完成。下一步：python scripts/target_app.py 起靶场，python -m app.server 起平台")
     return 0
