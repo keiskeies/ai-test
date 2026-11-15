@@ -221,7 +221,9 @@ async def test_cancel_mid_sleep_is_fast_and_keeps_completed_steps(session, clien
     from app.modules.scenario.orchestration import enqueue
 
     g = _graph(_node("s1", "set_var", config={"vars": {"kept": "yes"}}),
-               _node("s2", "sleep", config={"ms": 5000}))
+               # 30s 而非 5s：测试在取消后 ~1s 就结束，30s 只是「还没被取消时别到期」的
+               # 兜底。5s 版在机器停顿 3.5s 时会把健康执行误判成取消失效（主线校准 R76）。
+               _node("s2", "sleep", config={"ms": 30000}))
     u, _h, pid, sid = await _scenario(session, client, make_user, "c", g)
     rec = await enqueue(session, project_id=pid, subject_id=sid, subject_name="c",
                         trigger="manual", created_by=u.id, bus=fake_bus, transport=TR)
@@ -240,11 +242,11 @@ async def test_cancel_mid_sleep_is_fast_and_keeps_completed_steps(session, clien
     assert n >= 2, "sleep 步应进入 running 后才取消（事件：s1、s2 各一条 step/running）"
     await request_cancel(fake_bus, rid)
     tc = time.perf_counter()
-    done = await _wait_terminal(session, rid)
+    done = await _wait_terminal(session, rid, timeout=6.0)
     spent_ms = (time.perf_counter() - tc) * 1000
     assert done.status == "cancelled"
-    assert spent_ms <= 1500, "sleep 按 500ms 切片轮询，取消后不该再等满 5s（实测 " + \
-        str(int(spent_ms)) + "ms）"
+    assert spent_ms <= 5000, "sleep 按 500ms 切片轮询，取消不该慢过 5s（实测 " + \
+        str(int(spent_ms)) + "ms；真失效时 sleep 还有 30s 才自然到期，会走到这条）"
     await session.rollback()
     s1 = (await session.execute(select(RunStepResult).where(
         RunStepResult.run_id == rid, RunStepResult.step_key == "s1"))).scalar_one()
