@@ -1,0 +1,188 @@
+"""scenario schemas（§11.4.8/§11.4.9）：场景 CRUD + 模块树 + 引用检测 + duplicate/batch_move。"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.modules.scenario.models import PRIORITIES
+
+
+class OkOut(BaseModel):
+    ok: bool = True
+
+
+# —— 模块树 ——
+class ScenarioModuleNode(BaseModel):
+    id: str
+    parent_id: str | None = None
+    name: str
+    sort: int = 0
+    status: str = "normal"
+    count: int = 0  # 直属未回收场景数（含私有可见性过滤）
+    children: list[ScenarioModuleNode] = []
+
+
+class ScenarioModuleTreeIn(BaseModel):
+    project_id: str
+    include_recycled: bool = False
+
+
+class ScenarioModuleTreeOut(BaseModel):
+    tree: list[ScenarioModuleNode] = []
+    recycled: list[ScenarioModuleNode] = []
+
+
+class ScenarioModuleCreateIn(BaseModel):
+    project_id: str
+    parent_id: str | None = None
+    name: str = Field(min_length=1, max_length=200)
+    sort: int = 0
+
+
+class ScenarioModuleUpdateIn(BaseModel):
+    project_id: str
+    module_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    sort: int | None = None
+    parent_id: str | None = None  # 显式传入（含 null）即移动；缺省=不动父级
+
+
+class ScenarioModuleDeleteIn(BaseModel):
+    project_id: str
+    module_id: str
+
+
+class ScenarioModulePurgeIn(BaseModel):
+    project_id: str
+    module_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
+class ScenarioModulePurgeOut(BaseModel):
+    ok: bool = True
+    purged_modules: int = 0
+    detached_scenarios: int = 0
+
+
+# —— 场景 CRUD ——
+class ScenarioCreateIn(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1, max_length=200)
+    module_id: str | None = None
+    priority: str = "P2"
+    step_graph: dict = Field(default_factory=lambda: {"version": 1, "nodes": []})
+    variables: dict[str, str] = {}
+    fail_fast: bool = True
+    max_runtime_ms: int | None = Field(default=None, ge=1000)
+    env_id: str | None = None
+    project_public: bool = True
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str) -> str:
+        if v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
+
+
+class ScenarioUpdateIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    version: int = Field(ge=1)  # 乐观锁：不匹配 → 409 conflict + current_version
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    priority: str | None = None
+    module_id: str | None = None
+    module_set: bool = False  # 显式声明改绑/解绑模块（module_id 可为 null）
+    step_graph: dict | None = None
+    variables: dict[str, str] | None = None
+    fail_fast: bool | None = None
+    max_runtime_ms: int | None = Field(default=None, ge=1000)
+    max_runtime_set: bool = False  # 显式声明改/清执行超时
+    env_id: str | None = None
+    env_set: bool = False
+    project_public: bool | None = None
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str | None) -> str | None:
+        if v is not None and v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
+
+
+class ScenarioListIn(BaseModel):
+    project_id: str
+    module_id: str | None = None
+    recycled: bool = False
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class ScenarioGetIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+class ScenarioPurgeIn(BaseModel):
+    """彻底删除场景（R53）：confirm_name 与场景名逐字相等，仅回收站可 purge。"""
+
+    project_id: str
+    scenario_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
+class ScenarioOut(BaseModel):
+    id: str
+    project_id: str
+    module_id: str | None = None
+    name: str
+    status: str = "normal"
+    priority: str = "P2"
+    step_graph: dict = Field(default_factory=lambda: {"version": 1, "nodes": []})
+    variables: dict[str, str] = {}
+    fail_fast: bool = True
+    max_runtime_ms: int | None = None
+    env_id: str | None = None
+    owner_id: str | None = None
+    project_public: bool = True
+    version: int = 1
+    step_count: int = 0
+    last_run_at: str | None = None
+    last_run_status: str | None = None
+    updated_by: str | None = None
+    issues: list[dict[str, Any]] = []  # live issue（scenario_get 返回；create/update 时必为 []）
+    produced: list[dict[str, str]] = []
+
+
+class ScenarioReferencesIn(BaseModel):
+    project_id: str
+    case_id: str | None = None
+    definition_id: str | None = None
+
+
+class ScenarioReferenceItem(BaseModel):
+    scenario_id: str
+    scenario_name: str
+    step_keys: list[str]
+    sort: str = Field(default="P2", exclude=True)  # 服务内部排序键，不进响应 JSON
+
+
+class ScenarioReferencesOut(BaseModel):
+    items: list[ScenarioReferenceItem] = []
+
+
+class ScenarioDuplicateIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    module_id: str | None = None
+
+
+class ScenarioBatchMoveIn(BaseModel):
+    project_id: str
+    scenario_ids: list[str] = Field(min_length=1)
+    module_id: str | None = None  # None = 移到根（未分类）
+
+
+ScenarioMoveTarget = Literal["duplicate", "batch_move"]
