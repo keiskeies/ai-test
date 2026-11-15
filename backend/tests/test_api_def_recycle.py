@@ -174,7 +174,9 @@ async def test_purge_needs_delete_perm_and_keeps_history(client, make_user, sess
     # 被拒的那一次同样留痕：destructive 操作的失败尝试也要能追到人
     rows = (await session.execute(select(AuditLog).where(
         AuditLog.action == "api_definition_purge", AuditLog.target == pid
-    ).order_by(AuditLog.ts))).scalars().all()
-    flags = [(r.ok, r.entry) for r in rows]
+    ))).scalars().all()
+    # 钉的是「两次尝试都留痕、一次拒一次成」——不是先后顺序：ts 是 DATETIME
+    # 秒精度，同一秒内的两次 purge 按 ts 排序是掷硬币（满载套件下实测翻车过）。
+    flags = sorted((r.ok, r.entry) for r in rows)
     assert flags == [(False, "http"), (True, "http")], flags
 

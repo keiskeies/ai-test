@@ -150,8 +150,16 @@ async def test_scenario_run_end_to_end(session, client, make_user, fake_bus) -> 
     assert {s.step_key for s in steps} == {"s1", "s2"} and all(s.status == "pass" for s in steps)
     from app.modules.scenario.models import Scenario
 
-    sc = await session.get(Scenario, sid)
-    await session.refresh(sc)
+    # 「最近结果」的回写发生在 run_end 事件发布之后（_run_claimed 的刻意的顺序：
+    # 先让 SSE 消费方拿到终态，冗余列是派生数据）。单次 refresh 在满载套件下会
+    # 抢在回写 commit 前面读到 None——等它，而不是赌时序。
+    t0 = time.perf_counter()
+    while True:
+        sc = await session.get(Scenario, sid)
+        await session.refresh(sc)
+        if sc.last_run_status is not None or time.perf_counter() - t0 > 10:
+            break
+        await asyncio.sleep(0.05)
     assert sc.last_run_status == "passed", "真执行必须回写「最近结果」（T10 列表页数据源）"
 
 
