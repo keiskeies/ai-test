@@ -20,8 +20,9 @@ import Shell from "./layout/shell";
 
 // 画布页路由级懒加载：它静态引着 monaco/xyflow/elk（monaco chunk 4.5MB），
 // 直挂进 Routes 会让每个页面的首屏都背着它（vite.config 的 manualChunks 注释
-// 写明 monaco「不随首屏 index 出货」）。
+// 写明 monaco「不随首屏 index 出货」）。报告详情同族（只读画布 + CodeEditor）。
 const SceneEditorPage = lazy(() => import("./scene/SceneEditor"));
+const ReportDetailPage = lazy(() => import("./pages/reportDetail"));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready, bootstrap } = useAuth();
@@ -52,6 +53,11 @@ const router = createHashRouter([
         </Suspense>
       ) },
       { path: "reports", element: <ReportsPage /> },
+      { path: "reports/:id", element: (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
+          <ReportDetailPage />
+        </Suspense>
+      ) },
       { path: "settings", element: <SettingsPage /> },
     ],
   },

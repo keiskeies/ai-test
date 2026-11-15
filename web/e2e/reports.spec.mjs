@@ -1,0 +1,153 @@
+// 报告中心（T22，§11.4.15/§11.4.16/§11.7.4）：列表筛选 + 通过率环 + 详情三栏
+// （概览 / 只读结果画布 / 步骤详情）+ 失败步骤重跑。
+// 数据从真实执行来：场景在编辑器里「执行」（trigger=manual 进报告）与「调试」
+// （trigger=debug 默认不进报告）各跑一遍——报告口径（Review Focus 11）两半边都要钉。
+import { expect, test } from "@playwright/test";
+import { asUser, seedProject } from "./helpers.mjs";
+
+const TARGET = "http://127.0.0.1:9999";
+
+test("报告中心：执行进列表（调试默认不进）→ 通过率/触发/步骤数 → 详情三栏 → 失败步骤重跑出新报告且原报告不变", async ({ page }) => {
+  test.setTimeout(240_000);
+  const { token, projectId } = await seedProject(page, "t22reports");
+  const key = "t22-" + Date.now().toString(36); // flaky 按 key 计数：每次跑唯一
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "报告验证场景", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "s1", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } },
+      { key: "s2", kind: "http_direct", name: "必败步骤",
+        config: { method: "GET", url: TARGET + "/flaky?key=" + key + "&fail_first=1",
+          assertions: [{ type: "status_code", expected: 200 }] } },
+      { key: "s3", kind: "sleep", name: "不会被跑到", config: { ms: 100 } },
+    ] },
+    variables: {}, fail_fast: true, project_public: true,
+  } });
+  expect(sc.status).toBe(201);
+  const scenarioId = sc.body.id;
+
+  // 场景页：执行一次（manual，进报告）+ 调试一次（debug，默认不进报告）
+  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await expect(page.getByTestId("page-scene-editor")).toBeVisible();
+  await page.getByTestId("scene-run").click();
+  await expect(page.getByTestId("debug-run-badge")).toHaveAttribute("data-status", "failed",
+    { timeout: 30_000 });
+  const runId = (await page.getByTestId("debug-report-link").getAttribute("href"))
+    .split("/").pop();
+  await page.getByTestId("scene-debug").click();
+  // flaky 计数器全局：执行那轮已消耗掉唯一一次 500，调试轮自然通过——
+  // 断言如实写 passed（这轮的语义是「debug 也会产生一次运行」，成败不是重点）
+  await expect(page.getByTestId("debug-run-badge")).toHaveAttribute("data-status", "passed",
+    { timeout: 30_000 });
+
+  // 列表：默认不含调试 → 只有执行那一条
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await expect(page.locator(".tp-page-title")).toHaveText("报告中心");
+  const rows = page.getByTestId("reports-row");
+  await expect(rows).toHaveCount(1);
+  const row = rows.first();
+  await expect(row).toContainText("报告验证场景");
+  await expect(row.getByTestId("report-trigger")).toContainText("手动");
+  await expect(row.getByTestId("report-pass-rate")).toHaveAttribute("data-percent", "50"); // 过1/(总3-跳1)
+  await expect(row.getByTestId("report-steps")).toHaveText("3"); // stats.total 顶层步数
+
+  // 「含调试」开关：打开后调试那条出现（Review Focus 11 的开关半边）
+  await page.getByTestId("reports-include-debug").click();
+  await expect(rows).toHaveCount(2);
+  // 触发筛选（含调试开着）：只看调试 → 只剩调试那条
+  await page.getByTestId("reports-filter-trigger").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "调试" }).first().click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-trigger", "debug");
+
+  // 回到「只看执行」：**把筛选项亲手清掉**，不用 page.goto 假装重置。
+  // 上一版写的是「整页导航，筛选项随页面重置」——**hash 路由下这是假的**：
+  // goto 同一个 #/reports 是同源同文档导航，SPA 不重载、组件不重挂，
+  // trigger=debug 与含调试开关原样留着，于是下面点到的那一行是**调试**那轮
+  // （库里 ca11=manual/failed、21bb=debug/passed，点进去 URL 对不上就是这么来的）。
+  // 顺带这条也真的在验清空按钮：allowClear 的 × 要 hover 才出现，点它才是用户路径。
+  await page.getByTestId("reports-filter-trigger").hover();
+  await page.locator("[data-testid='reports-filter-trigger'] .ant-select-clear").click();
+  await page.getByTestId("reports-include-debug").click(); // 关掉「含调试」
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toHaveAttribute("data-trigger", "manual");
+  await rows.first().click();
+  await expect(page).toHaveURL(new RegExp("#/reports/" + runId));
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await expect(page.getByTestId("report-overview")).toContainText("报告验证场景");
+  await expect(page.getByTestId("report-overview-pass-rate")).toHaveAttribute("data-percent", "50");
+  await expect(page.getByTestId("report-overview-status")).toContainText("断言失败");
+  await expect(page.getByTestId("report-step-row")).toHaveCount(3);
+  await expect(page.locator("[data-testid='report-step-row'][data-key='s2']"))
+    .toHaveAttribute("data-status", "fail");
+  // 只读画布：三个节点都上色且与 stats 一致（1 绿 1 橙 1 灰）
+  const colored = await page.evaluate(() => {
+    const c = {};
+    for (const el of document.querySelectorAll("[data-testid^='scene-node-']")) {
+      const s = el.getAttribute("data-run-status") || "none";
+      c[s] = (c[s] || 0) + 1;
+    }
+    return c;
+  });
+  expect(colored).toMatchObject({ pass: 1, fail: 1, skip: 1 });
+
+  // 步骤详情：点失败步骤 → 请求/响应/断言表（预期 200、实际 500、判负）
+  await page.locator("[data-testid='report-step-row'][data-key='s2']").click();
+  const panel = page.getByTestId("report-step-detail");
+  await expect(panel).toContainText("status_code");
+  await expect(panel.getByTestId("report-assert-row")).toHaveCount(1);
+  await expect(panel.getByTestId("report-assert-row")).toContainText("✗");
+
+  // 失败步骤重跑：同步跑出新 run → 跳新报告；flaky 只败第一次，重跑应当通过
+  await expect(page.getByTestId("report-rerun")).toBeEnabled();
+  await page.getByTestId("report-rerun").click();
+  await expect(page).not.toHaveURL(new RegExp("#/reports/" + runId), { timeout: 30_000 });
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await expect(page.getByTestId("report-overview-status")).toContainText("通过");
+  await expect(page.getByTestId("report-step-row")).toHaveCount(1);
+  const newRunId = page.url().split("/reports/")[1];
+  // 新报告自述来源：stats.rerun_of 指回原报告（库里核对，不只看 UI）
+  const newRep = await asUser(token, "get", "reports/" + newRunId + "?project_id=" + projectId);
+  expect(newRep.body.stats.rerun_of).toBe(runId);
+  expect(newRep.body.stats.rerun_step).toBe("s2");
+  // 原报告不变：重跑不追改历史
+  const oldRep = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+  expect(oldRep.body.status).toBe("failed");
+  expect(oldRep.body.stats.total).toBe(3);
+});
+
+test("报告详情：点通过步骤也出详情；画布点击联动右栏；未终态/无结果节点不假着色", async ({ page }) => {
+  test.setTimeout(240_000);
+  const { token, projectId } = await seedProject(page, "t22detail");
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "两通过场景", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "a", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } },
+      { key: "b", kind: "group", name: "包装", children: [
+        { key: "b.1", kind: "sleep", name: "短等", config: { ms: 50 } },
+      ] },
+    ] },
+    variables: {}, fail_fast: true, project_public: true,
+  } });
+  const run = await asUser(token, "post", "scenarios/" + sc.body.id + "/run",
+    { data: { project_id: projectId } });
+  expect(run.status).toBe(200);
+  const runId = run.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 30_000 }).toBe("passed");
+
+  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  // 容器步 b 与子步 b.1 都在树上（parent 嵌套渲染）
+  await expect(page.getByTestId("report-step-row")).toHaveCount(3);
+  // 画布点 b.1 → 右栏联动到该步详情（请求/响应区出现）
+  await page.getByTestId("scene-node-b.1").click();
+  await expect(page.getByTestId("report-step-detail")).toContainText("b.1");
+  // 全过：环 100%，环上分母扣掉跳步（这里无跳步，pass/(2)=100）
+  await expect(page.getByTestId("report-overview-pass-rate")).toHaveAttribute("data-percent", "100");
+});

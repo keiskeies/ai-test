@@ -1,0 +1,353 @@
+// 报告详情（T22，§11.4.16/§11.7.4）：概览卡 → 左步骤树 300 → 中只读结果画布 → 右步骤详情 420。
+// 只读画布复用编辑器的 Canvas：store.loadReport 把 summary_graph（graph ⊕ result 快照）
+// 灌进同一状态机，结果着色走 run.stepStatus 这条现成通路——编辑器的呼吸高亮和报告的
+// 终态着色是同一支笔，不存在「报告画的颜色和执行时不一样」的第二套口径。
+// 数据全部来自报告快照：场景 purge 后这里照样整树上色（Review Focus 10 自包含承诺）。
+// 诚实条款：running 的报告轮询到终态；stats.rerun_of 存在就明说是单步重跑的报告。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
+import { RedoOutlined } from "@ant-design/icons";
+import ProjectGate from "../layout/ProjectGate";
+import { useAuth } from "../auth/store";
+import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary } from "../api/report";
+import { sceneApi } from "../api/scene";
+import CodeEditor from "../components/CodeEditor";
+import { fmtTime } from "../shared/timefmt";
+import { STEP_STATUSES, STATUSES, TRIGGERS } from "../shared/runVocab";
+import { PassRing } from "./reports";
+import Canvas from "../scene/Canvas";
+import { useSceneStore } from "../scene/store";
+
+interface AssertRow {
+  type?: string; passed?: boolean; expected?: unknown; actual?: unknown; error?: string | null;
+}
+
+function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]> {
+  const m = new Map<string, ReportStepSummary[]>();
+  for (const s of steps) {
+    if (!s.parent_step_key) continue;
+    const list = m.get(s.parent_step_key) ?? [];
+    list.push(s);
+    m.set(s.parent_step_key, list);
+  }
+  return m;
+}
+
+function StepTree(props: { steps: ReportStepSummary[]; active: string | null; onPick: (k: string) => void }) {
+  const byParent = useMemo(() => childKeys(props.steps), [props.steps]);
+  const rows: Array<{ s: ReportStepSummary; depth: number }> = [];
+  const rec = (parent: string | null, depth: number) => {
+    const list = parent === null
+      ? props.steps.filter((s) => !s.parent_step_key)
+      : byParent.get(parent) ?? [];
+    for (const s of list) {
+      rows.push({ s, depth });
+      rec(s.step_key, depth + 1);
+    }
+  };
+  rec(null, 0);
+  return (
+    <div style={{ overflow: "auto" }}>
+      {rows.map(({ s, depth }) => {
+        const m = STEP_STATUSES[s.status] ?? { label: s.status, color: "default" as const };
+        return (
+          <div key={s.step_key + ":" + s.row_no} data-testid="report-step-row"
+            data-key={s.step_key} data-status={s.status}
+            onClick={() => props.onPick(s.step_key)}
+            style={{
+              display: "flex", gap: 6, alignItems: "center", cursor: "pointer",
+              padding: "4px 8px 4px " + (8 + depth * 14) + "px",
+              background: props.active === s.step_key ? "#EAF6F1" : undefined,
+            }}>
+            <Typography.Text style={{ fontSize: 12, flex: 1, minWidth: 0 }}
+              ellipsis={{ tooltip: s.step_key }}>
+              {s.subject_name || s.step_key}
+            </Typography.Text>
+            {/* 数据集步：行进度 3/10（§11.7.4 折叠语义：一行看完整个展开） */}
+            {s.total_rows != null && s.total_rows > 0 && (
+              <Typography.Text type="secondary" style={{ fontSize: 11 }} className="tp-mono">
+                {(s.pass_rows ?? 0) + "/" + s.total_rows}
+              </Typography.Text>
+            )}
+            <Tag color={m.color} style={{ marginInlineEnd: 0 }}>{m.label}</Tag>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Detail() {
+  const { id } = useParams();
+  const nav = useNavigate();
+  const { project } = useAuth();
+  const pid = project!.id;
+  const [report, setReport] = useState<ReportDetailData | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [active, setActive] = useState<string | null>(null);
+  const [step, setStep] = useState<Awaited<ReturnType<typeof reportApi.stepDetail>> | null>(null);
+  const [rerunning, setRerunning] = useState(false);
+  const loadReport = useSceneStore((s) => s.loadReport);
+  const selectedKey = useSceneStore((s) => s.selectedKey);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const fetchOnce = useCallback(async (): Promise<ReportDetailData | null> => {
+    if (!id) return null;
+    try {
+      const r = await reportApi.get(pid, id);
+      setFailed(false);
+      return r;
+    } catch {
+      setFailed(true);
+      return null;
+    }
+  }, [pid, id]);
+
+  useEffect(() => {
+    let dead = false;
+    const tick = async () => {
+      const r = await fetchOnce();
+      if (dead || !r) return;
+      setReport(r);
+      // running/queued：轮询到终态（执行还活着，报告页面跟着长）
+      if (r.status === "running" || r.status === "queued") {
+        timerRef.current = setTimeout(() => void tick(), 1500);
+      }
+    };
+    void tick();
+    return () => { dead = true; if (timerRef.current) clearTimeout(timerRef.current); };
+  }, [fetchOnce]);
+
+  // 只读画布装载：summary_graph 变化才灌（每次轮询都换引用会白白重算布局）
+  const sgRef = useRef<unknown>(undefined);
+  useEffect(() => {
+    if (!report?.summary_graph || report.summary_graph === sgRef.current) return;
+    sgRef.current = report.summary_graph;
+    loadReport(pid, report.summary_graph);
+    setActive(null);
+  }, [report, pid, loadReport]);
+
+  // 首次装载自动选中第一个失败步（重跑按钮第一眼就有对象；没有失败步就不装选）
+  useEffect(() => {
+    if (!report || active) return;
+    const bad = report.steps.find((s) => s.row_no === 0
+      && (s.status === "fail" || s.status === "error"));
+    if (bad) setActive(bad.step_key);
+  }, [report, active]);
+
+  // 画布点击 → store.selectedKey → 右栏联动（一条选中态，两边共用）
+  useEffect(() => { if (selectedKey) setActive(selectedKey); }, [selectedKey]);
+
+  useEffect(() => {
+    if (!active || !id) { setStep(null); return; }
+    let dead = false;
+    reportApi.stepDetail({ project_id: pid, run_id: id, step_key: active })
+      .then((d) => { if (!dead) setStep(d); })
+      .catch(() => { if (!dead) setStep(null); });
+    return () => { dead = true; };
+  }, [active, id, pid]);
+
+  if (failed && !report) {
+    return <Alert type="error" showIcon message="报告没取到"
+      description="链接可能过期、报告属于别的项目，或网络不通" style={{ margin: 24 }} />;
+  }
+  if (!report) return <Spin style={{ display: "block", margin: "20vh auto" }} data-testid="report-loading" />;
+
+  const st = STATUSES[report.status] ?? { label: report.status, color: "default" as const };
+  const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
+  const activeStep0 = report.steps.find((s) => s.step_key === active && s.row_no === 0);
+  const rerunnable = !!activeStep0
+    && (activeStep0.status === "fail" || activeStep0.status === "error")
+    && (report.status === "failed" || report.status === "error" || report.status === "cancelled");
+  const stepArtifacts = (report.artifacts ?? []).filter((a) => !active || a.step_key === active);
+  const rerunOf = (report.stats as { rerun_of?: string; rerun_step?: string } | null)?.rerun_of;
+
+  const rerun = async () => {
+    if (!active || !id || !rerunnable) return;
+    setRerunning(true);
+    try {
+      const out = await sceneApi.rerunStep(id, { project_id: pid, step_key: active });
+      message.success("步骤重跑完成，已跳到新报告");
+      nav("/reports/" + out.run_id);
+    } catch {
+      /* client 已 toast（snapshot_missing 等），留在本页，历史不动 */
+    } finally { setRerunning(false); }
+  };
+
+  const detail = step?.detail as {
+    request?: Record<string, unknown>; response?: unknown;
+    assertions?: AssertRow[]; logs?: string[]; error?: string | null;
+  } | null;
+  const asserts = detail?.assertions ?? [];
+  const logs = detail?.logs ?? [];
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <Card size="small" data-testid="report-overview"
+        title={
+          <Space wrap size={6}>
+            <Typography.Text strong>{report.subject_name ?? "（场景已删除）"}</Typography.Text>
+            <Tag color={trig.color}>{trig.icon + " " + trig.label}</Tag>
+            <Tag color={st.color} data-testid="report-overview-status">{st.label}</Tag>
+            {report.env_name && <Tag>{report.env_name}</Tag>}
+            {rerunOf && <Tag color="purple">单步重跑 {String((report.stats as { rerun_step?: string } | null)?.rerun_step ?? "")}</Tag>}
+          </Space>
+        }
+        extra={
+          <Space>
+            <Tooltip title={rerunnable
+              ? "只跑选中的这一步：从该步落库快照重建上下文，生成新报告（原报告不动）"
+              : "选中失败/错误步骤后可重跑"}>
+              <Button type="primary" danger icon={<RedoOutlined />} data-testid="report-rerun"
+                loading={rerunning} disabled={!rerunnable} onClick={() => void rerun()}>
+                失败步骤重跑
+              </Button>
+            </Tooltip>
+            <Button onClick={() => nav("/reports")}>返回列表</Button>
+          </Space>
+        }>
+        <Space size={28} wrap>
+          <span data-testid="report-overview-pass-rate"
+            data-percent={report.pass_rate == null ? "" : String(Math.round(report.pass_rate * 100))}>
+            <PassRing rate={report.pass_rate} size={56} />
+          </span>
+          <Descriptions size="small" column={4} colon={false} items={[
+            { key: "pr", label: "通过率", children: report.pass_rate == null
+                ? "—" : Math.round(report.pass_rate * 100) + "%（跳步不计入分母）" },
+            { key: "el", label: "耗时", children: report.elapsed_ms == null ? "—" : report.elapsed_ms + " ms" },
+            { key: "who", label: "执行人", children: report.created_by_name ?? "—" },
+            { key: "st", label: "开始", children: fmtTime(report.started_at) ?? "—" },
+            { key: "fi", label: "结束", children: fmtTime(report.finished_at) ?? "—" },
+            { key: "su", label: "步骤", children: (
+              <Space size={4} wrap>
+                {report.steps.filter((s) => !s.parent_step_key && s.row_no === 0).length + " 顶层"}
+                <span style={{ color: "#2BA47D" }}>过 {String(report.stats?.pass ?? 0)}</span>
+                <span style={{ color: "#D48806" }}>败 {String(report.stats?.fail ?? 0)}</span>
+                <span style={{ color: "#8A949E" }}>跳 {String(report.stats?.skip ?? 0)}</span>
+                <span style={{ color: "#D3564F" }}>错 {String(report.stats?.error ?? 0)}</span>
+              </Space>) },
+          ]} />
+        </Space>
+        {report.error && (
+          <Alert type="error" showIcon style={{ marginTop: 8 }}
+            message={report.error === "执行进程中断" ? "执行进程中断" : "运行结论"}
+            description={report.error} data-testid="report-overview-error" />
+        )}
+        {rerunOf && (
+          <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+            这是步骤重跑生成的报告，来源：
+            <a data-testid="report-rerun-origin" onClick={() => nav("/reports/" + rerunOf)}> 原报告</a>
+          </Typography.Paragraph>
+        )}
+      </Card>
+
+      <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
+        <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
+          styles={{ body: { padding: 0, maxHeight: 520, overflow: "auto" } }}>
+          <StepTree steps={report.steps} active={active}
+            onPick={(k) => { setActive(k); useSceneStore.getState().select(k); }} />
+        </Card>
+        <Card size="small" title="结果画布（只读）" style={{ flex: 1, minWidth: 0 }}
+          styles={{ body: { padding: 0, height: 520 } }}>
+          <div data-testid="report-canvas" style={{ height: "100%" }}>
+            <Canvas />
+          </div>
+        </Card>
+        <Card size="small" title="步骤详情" style={{ width: 420, flex: "0 0 420px" }}
+          styles={{ body: { maxHeight: 520, overflow: "auto" } }}>
+          <div data-testid="report-step-detail">
+            {!active && (
+              <Typography.Text type="secondary">点左边的步骤或画布节点，看请求 / 响应 / 断言 / 日志。</Typography.Text>
+            )}
+            {active && !step && <Spin size="small" />}
+            {step && (
+              <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                <Space wrap size={6}>
+                  <Typography.Text strong className="tp-mono">{step.step_key}</Typography.Text>
+                  <Tag color={(STEP_STATUSES[step.status] ?? { color: "default" }).color}>
+                    {(STEP_STATUSES[step.status] ?? { label: step.status }).label}</Tag>
+                  {step.elapsed_ms != null && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{step.elapsed_ms}ms</Typography.Text>
+                  )}
+                  {step.attempts > 1 && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>尝试 {step.attempts} 次</Typography.Text>
+                  )}
+                </Space>
+                {detail?.error && (
+                  <Alert type="error" showIcon message="步骤报错" description={detail.error}
+                    data-testid="report-detail-error" />
+                )}
+                {asserts.length > 0 && (
+                  <Table<AssertRow> size="small" rowKey={(_, i) => String(i)} pagination={false}
+                    dataSource={asserts}
+                    columns={[
+                      { title: "项", dataIndex: "type", width: 120 },
+                      { title: "预期", dataIndex: "expected", ellipsis: true,
+                        render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
+                      { title: "实际", dataIndex: "actual", ellipsis: true,
+                        render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
+                      { title: "", dataIndex: "passed", width: 36, render: (v: boolean) => (
+                        <span data-testid="report-assert-mark" style={{ color: v ? "#2BA47D" : "#D3564F" }}>
+                          {v ? "✓" : "✗"}
+                        </span>) },
+                    ]}
+                    rowClassName={() => "assert-row"}
+                    components={{ body: { row: (p: React.HTMLAttributes<HTMLTableRowElement>) => (
+                      <tr {...p} data-testid="report-assert-row" />) } }} />
+                )}
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>请求</Typography.Text>
+                  <CodeEditor readOnly height={140} language="json"
+                    value={JSON.stringify(detail?.request ?? {}, null, 2)} />
+                </div>
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>响应</Typography.Text>
+                  <CodeEditor readOnly height={160} language="json"
+                    value={JSON.stringify(detail?.response ?? null, null, 2)} />
+                </div>
+                {logs.length > 0 && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>日志</Typography.Text>
+                    <pre className="tp-mono" data-testid="report-detail-logs"
+                      style={{ margin: 0, fontSize: 12, background: "#F6F8F7", padding: 8, borderRadius: 6, whiteSpace: "pre-wrap" }}>
+                      {logs.join("\n")}
+                    </pre>
+                  </div>
+                )}
+                {stepArtifacts.length > 0 && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>制品（超阈值外置的原始字节）</Typography.Text>
+                    {stepArtifacts.map((a) => {
+                      const name = String(a.ref).split("/").pop() ?? a.ref;
+                      return (
+                        <div key={a.ref} style={{ fontSize: 12 }}>
+                          <a data-testid="report-artifact-link"
+                            href={"/api/v1/artifacts/" + id + "/" + encodeURIComponent(name)
+                              + "?project_id=" + encodeURIComponent(pid)}
+                            target="_blank" rel="noreferrer">
+                            {a.kind} · {name}（{a.bytes ?? "?"}B）
+                          </a>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </Space>
+            )}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+export default function ReportDetailPage() {
+  return (
+    <div data-testid="page-report-detail">
+      <ProjectGate>
+        <Detail />
+      </ProjectGate>
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 // 接口管理（§11.4）：左模块树 + 右列表 + 全屏编辑器 + 详情抽屉 + 实时调试。
 // 行「最近结果」来自 GET /runs?subject_id=&size=1（后端保证最新在前）；搜索与子树过滤在前端，1A 不做服务端检索。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Button, Card, Col, Drawer, Empty, Input, Modal, Row, Select, Space, Switch, Table, Tag,
   Tooltip, Typography, message,
@@ -105,6 +106,23 @@ function ApiWorkbench() {
   const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
+
+  // Ctrl+K 直达（T22）：#/api?def=<id>[&tab=case] 打开对应详情抽屉；
+  // 只认一次（首帧 defs 到位后消费），之后用户手动关抽屉不会被查询串「复活」。
+  const [sp] = useSearchParams();
+  const deepRef = useRef({ consumed: false });
+  useEffect(() => {
+    if (deepRef.current.consumed) return;
+    const target = sp.get("def");
+    if (!target || defs.length === 0) return;
+    deepRef.current.consumed = true;
+    const hit = defs.find((d) => d.id === target);
+    if (hit) {
+      setDetail(hit);
+      if (sp.get("tab") === "case") setDeepCase(true);
+    }
+  }, [sp, defs]);
+  const [deepCase, setDeepCase] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -404,7 +422,7 @@ function ApiWorkbench() {
       </Drawer>
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) */}
-      <Drawer open={detail !== null} onClose={() => setDetail(null)}
+      <Drawer open={detail !== null} onClose={() => { setDetail(null); setDeepCase(false); }}
         width="min(70vw, 1000px)" destroyOnHidden
         title={detail ? detail.name : ""}
         extra={detail && (
@@ -419,7 +437,8 @@ function ApiWorkbench() {
         )}
       >
         {detail && (
-          <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms} onChanged={() => void load()} />
+          <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
+            initialTab={deepCase ? "case" : "def"} onChanged={() => void load()} />
         )}
       </Drawer>
 
@@ -448,10 +467,11 @@ function ApiWorkbench() {
 }
 
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
-function DetailBody({ def, envId, canDebug, perms, onChanged }: {
-  def: ApiDef; envId: string | null; canDebug: boolean; perms: string[]; onChanged: () => void;
+function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged }: {
+  def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
+  initialTab?: "def" | "case"; onChanged: () => void;
 }) {
-  const [tab, setTab] = useState("def");
+  const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
   const [dbg, setDbg] = useState<DebugResult | null>(null);
   const [running, setRunning] = useState(false);

@@ -1181,6 +1181,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/search-assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 全局快捷查找：按名称/路径关键词搜接口定义、用例、场景（Ctrl+K，§11.4.19；一期 MySQL LIKE，§9.10） */
+        get: operations["get_search_assets_api_v1_search_assets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/healthz": {
         parameters: {
             query?: never;
@@ -2072,6 +2089,41 @@ export interface components {
              */
             items: components["schemas"]["ScenarioReferenceItem"][];
         };
+        /** SearchAssetItem */
+        SearchAssetItem: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Method */
+            method?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Definition Id */
+            definition_id?: string | null;
+            /** Definition Name */
+            definition_name?: string | null;
+            /** Priority */
+            priority?: string | null;
+        };
+        /** SearchAssetsOut */
+        SearchAssetsOut: {
+            /**
+             * Definitions
+             * @default []
+             */
+            definitions: components["schemas"]["SearchAssetItem"][];
+            /**
+             * Cases
+             * @default []
+             */
+            cases: components["schemas"]["SearchAssetItem"][];
+            /**
+             * Scenarios
+             * @default []
+             */
+            scenarios: components["schemas"]["SearchAssetItem"][];
+        };
         /** SessionIn */
         SessionIn: {
             /** Project Id */
@@ -2349,6 +2401,8 @@ export interface components {
             } | null;
             /** Env Id */
             env_id?: string | null;
+            /** Fail Fast */
+            fail_fast?: boolean | null;
         };
         /** scenario_delete_body */
         scenario_delete_body: {
@@ -5406,6 +5460,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RerunStepOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_search_assets_api_v1_search_assets_get: {
+        parameters: {
+            query: {
+                project_id: string;
+                q: string;
+                kind?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchAssetsOut"];
                 };
             };
             /** @description Validation Error */

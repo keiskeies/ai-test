@@ -1,6 +1,7 @@
 // 全局框架（§11.7.1）：TopBar 56 + 侧栏 208（§11.1 模块树）+ 内容区 24。
 // 未开放模块一律 disabled + Tooltip 标开放批次（诚实原则，不做假页面骗点击）：
 // UI 测试 = 1C，ADB 测试 = 1D，MCP/Skills/通知 = 二期，计划/定时 = 三期。
+// 顶部搜索框已随 T22 解锁：点击或 Ctrl/⌘+K 唤起全局快捷查找（CommandPalette）。
 import { useEffect, useState, type ReactNode } from "react";
 import { Avatar, Dropdown, Input, Layout, Menu, Select, Space, Tooltip, Typography } from "antd";
 import {
@@ -20,6 +21,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
 import type { ProjectOut } from "../auth/store";
 import { get } from "../api/client";
+import CommandPalette from "../components/CommandPalette";
 
 const { Header, Sider, Content } = Layout;
 
@@ -131,6 +133,20 @@ export default function Shell() {
   const selectedKey = PATH_TO_KEY[loc.pathname] ?? "home";
   // 默认全展开：208px 侧栏二级项一眼可见（含禁用项的诚实标注），不做藏起来的一级折叠
   const [openKeys, setOpenKeys] = useState<string[]>(MENU.map((g) => g.key));
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  // Ctrl+K / ⌘K 全局唤起（§11.4.19）；输入框里的组合键不劫持——输入框自己处理打字。
+  // 注意不检查 isTypingTarget：Ctrl+K 在输入框里也不打字冲突，浏览器默认本来也是「聚焦地址栏/搜索」，
+  // 这里抢过来做站内搜索更符合产品意图（Cmd+K 在聊天类应用里是同一惯例）。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const items = MENU.map((g) => ({
     key: g.key,
     icon: g.icon,
@@ -154,8 +170,13 @@ export default function Shell() {
         </div>
         <ProjectSwitcher />
         <div style={{ flex: 1 }} />
-        <Tooltip title="全局搜索 1B 开放（接口 / 场景 / 用例，⌘K）">
-          <Input style={{ width: 240 }} prefix={<SearchOutlined />} placeholder="搜索接口/场景/用例" disabled />
+        <Tooltip title="全局快捷查找（⌘/Ctrl+K）">
+          <Input data-testid="shell-search" prefix={<SearchOutlined />}
+            placeholder="搜索接口/场景/用例" readOnly
+            suffix={<span style={{ color: "#B4BBC2", fontSize: 11 }}>Ctrl K</span>}
+            style={{ width: 240, cursor: "pointer" }}
+            onClick={() => setPaletteOpen(true)}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); setPaletteOpen(true); } }} />
         </Tooltip>
         <div style={{ width: 16 }} />
         <Dropdown
@@ -195,6 +216,7 @@ export default function Shell() {
           <Outlet />
         </Content>
       </Layout>
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </Layout>
   );
 }

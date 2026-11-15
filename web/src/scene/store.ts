@@ -114,6 +114,8 @@ interface SceneState {
   revision: number;
   /** 列表模式剪贴板（复制→粘贴(N)）；存的是快照，粘贴时机由 UI 决定。 */
   clipboard: StepNode | null;
+  /** 只读模式（T22 报告详情画布）：树来自报告快照，一切编辑入口关死。 */
+  readOnly: boolean;
   /**
    * 运行会话（T20 调试 / T21 执行共用抽屉与状态机）：
    * debug 跑未保存草稿（trigger=debug），manual 跑库里已保存的场景（trigger=manual）。
@@ -123,6 +125,8 @@ interface SceneState {
   run: RunSession;
 
   load: (projectId: string, scenarioId: string) => Promise<void>;
+  /** 报告只读画布装载（T22）：summary_graph（graph ⊕ result 快照）→ 节点 + 结果着色。 */
+  loadReport: (projectId: string, summaryGraph: unknown) => void;
   /** 应用一次树编辑：压 undo、置 dirty 事实（baseline 不变）、bump revision。 */
   apply: (mutate: (nodes: StepNode[]) => StepNode[]) => boolean;
   doUndo: () => void;
@@ -233,6 +237,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   envs: [],
   revision: 0,
   clipboard: null,
+  readOnly: false,
   run: { open: false, trigger: null, runId: null, phase: "idle", errorText: null,
     finalStatus: null, stats: null, stepStatus: {}, events: [], cancelRequested: false },
 
@@ -275,6 +280,39 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       run: { open: false, trigger: null, runId: null, phase: "idle", errorText: null,
         finalStatus: null, stats: null, stepStatus: {}, events: [], cancelRequested: false },
     });
+  },
+
+  // 报告只读画布（T22，§11.7.4）：summary_graph = graph ⊕ 每 key result（引擎终态落的快照）。
+  // 结果着色复用 run.stepStatus 这条现成通路（Canvas 的 data-run-status 就认它）；
+  // result.status 词表与 step 事件同源（pass/fail/skip/error/cancelled），不用换算。
+  // 编辑动作在只读模式下由 Canvas/reportDetail 侧关死；store 这边只保证：无 baseline
+  // 可比（dirty 恒 false）、undo 空栈。
+  loadReport: (projectId, summaryGraph) => {
+    const { nodes, layout } = fromGraphV1(summaryGraph);
+    const stepStatus: Record<string, RunStepState> = {};
+    for (const [n] of walk(nodes)) {
+      const r = (n as StepNode & { result?: { status?: string } }).result;
+      if (r?.status) stepStatus[n.key] = { status: r.status as RunStepState["status"] };
+    }
+    set((s) => ({
+      projectId,
+      readOnly: true,
+      scenario: null,
+      loading: false,
+      nodes,
+      layout,
+      baselineNodes: j(nodes), // 与 nodes 相等 → selectDirty 恒 false（只读没有脏）
+      undo: createUndoStack<Snapshot>({ nodes, layout }),
+      selectedKey: null,
+      selectedKeys: [],
+      collapsed: [],
+      serverIssues: [],
+      conflict: null,
+      refused: false,
+      revision: s.revision + 1,
+      run: { open: false, trigger: null, runId: null, phase: "idle", errorText: null,
+        finalStatus: null, stats: null, stepStatus, events: [], cancelRequested: false },
+    }));
   },
 
   apply: (mutate) => {

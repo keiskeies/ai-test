@@ -22,6 +22,8 @@ export interface CodeEditorProps {
   value?: string;
   onChange?: (value: string) => void;
   height?: number | string;
+  /** 只读展示（T22 报告详情的请求/响应对照）：光标可选可复制，键盘不可改。 */
+  readOnly?: boolean;
 }
 
 export default function CodeEditor({
@@ -29,6 +31,7 @@ export default function CodeEditor({
   value = "",
   onChange,
   height = 240,
+  readOnly = false,
 }: CodeEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -46,6 +49,7 @@ export default function CodeEditor({
       fontSize: 13,
       lineNumbers: "on",
       scrollBeyondLastLine: false,
+      readOnly,
     });
     editorRef.current = editor;
     const sub = editor.onDidChangeModelContent(() => {
@@ -70,6 +74,11 @@ export default function CodeEditor({
     const ed = editorRef.current;
     if (ed && ed.getValue() !== value) ed.setValue(value);
   }, [value]);
+
+  // readOnly 可在挂载后被切换（同一实例复用场景）：create 时只吃初值，变化要手动跟
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly });
+  }, [readOnly]);
 
   return (
     <div

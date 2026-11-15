@@ -38,6 +38,7 @@ function NodeInner(props: NodeProps) {
     hasChildren: boolean;
     caseName: string | null;
     onMenu: (key: string, x: number, y: number) => void;
+    readOnly: boolean;
   };
   const n = d.node;
   const meta = kindMeta(n.kind);
@@ -63,7 +64,7 @@ function NodeInner(props: NodeProps) {
       data-selected={props.selected ? "true" : "false"}
       data-run-status={runStatus}
       className={runStatus === "running" ? "tp-node-running" : undefined}
-      draggable
+      draggable={!d.readOnly}
       onDragStart={(e) => {
         e.dataTransfer.setData(DND_NODE, n.key);
         e.dataTransfer.effectAllowed = "move";
@@ -75,13 +76,17 @@ function NodeInner(props: NodeProps) {
       onDrop={(e) => {
         // 落在节点上：容器=移入/插入容器末尾，叶子=插在它后面（语义同 store.dropOn）。
         // stopPropagation：别让同一个 drop 再被画布 pane 处理一遍。
+        if (d.readOnly) return;
         const payload = readDrop(e.dataTransfer);
         if (!payload) return;
         e.preventDefault();
         e.stopPropagation();
         useSceneStore.getState().dropOn(payload as never, n.key);
       }}
-      onContextMenu={(e) => { e.preventDefault(); d.onMenu(n.key, e.clientX, e.clientY); }}
+      onContextMenu={(e) => {
+        if (d.readOnly) return; // 只读画布：没有结构编辑，也就没有右键菜单
+        e.preventDefault(); d.onMenu(n.key, e.clientX, e.clientY);
+      }}
       style={{
         width: NODE_W, height: NODE_H, background: "#fff", borderRadius: 6,
         border: "1px solid " + (runBorder ?? (props.selected ? "#1D7257" : "#E2E6E9")),
@@ -193,6 +198,7 @@ export default function Canvas() {
   const toggleDisableKey = useSceneStore((s) => s.toggleDisableKey);
   const setMulti = useSceneStore((s) => s.setMulti);
   const dirty = useSceneStore(selectDirty);
+  const readOnly = useSceneStore((s) => s.readOnly);
   // zustand v5：选择器必须返回稳定引用，否则 useSyncExternalStore 判定快照不稳定 →
   // 无限重渲（React #185）。issue 合并放 useMemo，不在选择器里现算。
   const serverIssues = useSceneStore((s) => s.serverIssues);
@@ -236,14 +242,16 @@ export default function Canvas() {
       hidden: !!parent && collapsed.includes(parent),
       data: {
         node: n,
-        bad: badKeys.has(n.key) || (n.key !== "" && !isValidKey(n.key)),
+        // 只读画布（报告详情）不跑本地校验：报告图是执行快照，红角标语义属于编辑器
+        bad: readOnly ? false : badKeys.has(n.key) || (n.key !== "" && !isValidKey(n.key)),
         collapsed: collapsed.includes(n.key),
         hasChildren: childrenOf(n).length > 0,
         caseName: n.kind === "api_case" ? (caseName.get(n.ref ?? "") ?? null) : null,
         onMenu,
+        readOnly,
       },
     }));
-  }, [nodes, layout, collapsed, selectedKey, badKeys, caseName, onMenu]);
+  }, [nodes, layout, collapsed, selectedKey, badKeys, caseName, onMenu, readOnly]);
 
   const rfEdges: Edge[] = useMemo(() => {
     const pairs = visiblePairs(nodes, collapsed);
@@ -301,6 +309,7 @@ export default function Canvas() {
         proOptions={{ hideAttribution: true }}
         onDrop={(e) => {
           e.preventDefault();
+          if (readOnly) return; // 只读画布不收拖拽载荷
           const payload = readDrop(e.dataTransfer);
           if (payload) dropOn(payload as never, null); // 落在空白画布 = 追加到顶层末尾
         }}
