@@ -82,6 +82,10 @@ source_modules = [
   "app.modules.model_cfg",
   # 1B 登记：场景引擎不得认识 agent（agent 是编排层，业务模块要能被 agent 之外的一切复用）
   "app.modules.scenario",
+  # 1B T22：search 是 composition 模块（与 agent 同类，可正向读领域模型），
+  # 不进契约 1 的独立清单（它按设计 import api_test/scenario），但必须进本清单——
+  # 「组合层也不许认识 agent」与 T23⑥ 同源：登记了才被扫，漏登记就是假绿。
+  "app.modules.search",
 ]
 forbidden_modules = ["app.modules.agent"]
 [[tool.importlinter.contracts]]

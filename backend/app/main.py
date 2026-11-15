@@ -43,6 +43,7 @@ def create_app() -> FastAPI:
     import app.modules.model_cfg.services  # noqa: F401
     import app.modules.scenario.module_services  # noqa: F401
     import app.modules.scenario.services  # noqa: F401
+    import app.modules.search.services  # noqa: F401  # composition 层：三路搜索正向读领域模型（契约 1 的正解）
     from app.core.service import set_audit_writer, set_perms_resolver
     from app.modules.audit import services as audit_services
     from app.modules.iam.project_services import perms_for_user
