@@ -162,11 +162,23 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 - Produces（`scenario/graph.py`，全纯函数）：
   - `KINDS` = §7.4 全集 15 个 kind（一期白名单=全集）；`BLOCKED_1B = {"ui_case":"1C","adb_case":"1D"}`（R48）；`MAX_DEPTH = 10`
   - `validate(graph: dict, *, depth_limit=10, expansion_limit=500, dataset_rows: dict[str,int] | None=None) -> list[Issue]`，`Issue = {node_key, code, message, path}`
-  - code 全集：`bad_version`、`dup_key`、`bad_key`、`unknown_kind`、`depth_exceeded`、`break_outside_loop`、`missing_ref`、`missing_config`、`children_not_allowed`、`empty_cond`、`kind_not_available`、`expansion_overflow`、`not_supported_yet`（group.parallel）
+  - code 全集：`bad_version`、`dup_key`、`bad_key`、`unknown_kind`、`depth_exceeded`、`break_outside_loop`、`missing_ref`、`missing_config`、`children_not_allowed`、`bad_node`（节点不是对象、或 children/branches 不是数组）、`empty_cond`、`kind_not_available`、`expansion_overflow`、`not_supported_yet`（group.parallel）
   - `iter_nodes(graph) -> Iterator[tuple[node, parent_key, depth]]`
+  - **kind 必填 config 表**（保存期校验的单一口径，T7 的 handler 与画布表单都以它为准）：
+    `api_case/ui_case/adb_case` 需 `ref`；`http_direct` 需 `config.url`；`sleep` 需 `config.ms`（int>0）；
+    `loop` 需 `config.max_iter`（int>0）且 while 模式需 `config.cond`；`foreach` 需 `list_var`+`item_var`；
+    `if` 需非空 `config.branches` 且每支需 `cond`（空 children 合法——未填充分支是常态）；
+    `script` 需 `config.code`；`extract` 需非空 `config.rules`（每条需 var+expr）；`assert` 需非空
+    `config.assertions`；`set_var` 需 `config.vars`（非空 dict）；`break`/`continue`/`group` 无必填。
+  - key 规则：点号分段的字母数字下划线短横线，段长 1-40、**段数 ≤10**、总长 ≤64（64 等于 `run_step_result.step_key`
+    的列宽）。段数上限与 MAX_DEPTH 同源：key 的点号层级就是树深度，61 字符的 31 段 key
+    靠总长拦不住（测试就是这么钉的）。不含 `#`：§8.6 用 step_key + #rN 作数据集行展示键，
+    key 自身带 # 会让拆分二义。
 - 语义钉点：children 数组顺序即执行顺序；`if` 的子节点在 `config.branches[i].children`（遍历要覆盖两处）；`group` 一期是串行容器；**校验函数对任何畸形输入只产 issue、绝不抛异常**（畸形 graph 不能变 500）。
 
-- [ ] **Step 1: 写失败测试**（表驱动，一条 case 一个断言）：**§7.4 文档示例 graph 原样通过**（协议对齐的试金石）；② break 在顶层 / 在 if 分支内 / 在 group 内 → 三种都报 `break_outside_loop`（Review Focus 1）；③ 11 层嵌套 → depth_exceeded，10 层放行；④ 同 key 两点 → dup_key；⑤ sleep 带 children → children_not_allowed；⑥ ui_case 步骤 → kind_not_available 且 message 含「1C」；⑦ 数据集乘积 499/500 通过、501 → expansion_overflow；⑧ version=2 → bad_version；⑨ 传入 `"abc"` / `{"nodes": "x"}` 等垃圾 → 返回 issue 列表而非异常。
+- [ ] **Step 1: 写失败测试**（表驱动，一条 case 一个断言）：**§7.4 文档示例逐字誊写为 fixture**（协议对齐的试金石）：其中花括号省略号占位符按上下文补真实
+    子节点；`n8` 的 `adb_case` 拆成第二个 fixture——R48 要拒绝它，所以「示例整体零 issue」在文档原文
+    上是不成立的命题，诚实的钉法是「除 n8 外零 issue，且 n8 恰好一条 kind_not_available（含 1D）」；② break 在顶层 / 在 if 分支内 / 在 group 内 → 三种都报 `break_outside_loop`（Review Focus 1）；③ 11 层嵌套 → depth_exceeded，10 层放行；④ 同 key 两点 → dup_key；⑤ sleep 带 children → children_not_allowed；⑥ ui_case 步骤 → kind_not_available 且 message 含「1C」；⑦ 数据集乘积 499/500 通过、501 → expansion_overflow；⑧ version=2 → bad_version；⑨ 传入 `"abc"` / `{"nodes": "x"}` 等垃圾 → 返回 issue 列表而非异常。
 - [ ] **Step 2: 跑红** → **Step 3: 实现**（递归 + depth + path 记录，path 供画布定位）→ **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): step_graph protocol validation (pure, no DB)`
 
 ### Task 5: 脚本沙箱（§8.5）+ script 断言真求值
