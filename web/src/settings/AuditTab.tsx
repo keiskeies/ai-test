@@ -6,6 +6,7 @@ import { Alert, Button, Card, Empty, Input, Select, Space, Table, Tag, Typograph
 import { ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { get } from "../api/client";
+import { fmtTime } from "../shared/timefmt";
 import type { AuditRow, Page } from "../api/api";
 
 const PAGE = 20;
@@ -42,8 +43,10 @@ export default function AuditTab({ projectId }: { projectId: string }) {
 
   const cols: ColumnsType<AuditRow> = [
     { title: "时间", dataIndex: "ts", width: 168, render: (v: string | null) => (
+      // 换算走 shared/timefmt（§3.4-6：UTC 存储 / Asia/Shanghai 展示）。
+      // 原先是 slice(0,19)：形状对、钟点比真实时间早 8 小时，而形状正则的测试抓不到。
       <Typography.Text data-testid="audit-time" style={{ fontSize: 12 }}
-        >{(v ?? "").replace("T", " ").slice(0, 19) || "—"}</Typography.Text>) },
+        >{fmtTime(v) ?? "—"}</Typography.Text>) },
     { title: "操作人", dataIndex: "user_name", width: 110, render: (v: string | null) => v ?? "未知" },
     { title: "入口", dataIndex: "entry", width: 78, render: (v: string) => (
       <Tag data-testid="audit-entry" color={v === "agent" ? "purple" : v === "schedule" ? "geekblue" : "default"}

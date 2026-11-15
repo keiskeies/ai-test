@@ -18,6 +18,7 @@ import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
 import { sceneApi } from "../api/scene";
+import { fmtTime } from "../shared/timefmt";
 import type { components } from "../api/schema";
 import type { CaseRow, MemberRow, Page } from "../api/api";
 
@@ -355,11 +356,10 @@ function ScenesWorkbench() {
             { title: "负责人", key: "owner", width: 96, render: (_, r) => (
               <span>{r.owner_id ? (members[r.owner_id] ?? r.owner_id) : "—"}</span>) },
             { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
-              // updated_at 由 ScenarioOut 给出（后端 _iso 补了 UTC 偏移）；到这里只截长度。
-              // 只截到分钟（16）：列宽 150 塞不下秒，而「最近更新」的语义就是分钟级。
-              // 与运行记录页同款口径（runs.tsx 的「时间」列），别再各写一套。
+              // 分钟级（列宽 150 装不下秒），换算走 shared/timefmt：
+              // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）。
               <Typography.Text type="secondary" data-testid="scene-updated" style={{ fontSize: 12 }}>
-                {(r.updated_at ?? "").replace("T", " ").slice(0, 16) || "—"}
+                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
             { title: "", key: "ops", width: 180, render: (_, r) => (
               inRecycled

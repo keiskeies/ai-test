@@ -2,7 +2,7 @@
 // 核心断言不是「点得动」，而是「不该出现的按钮根本不在 DOM 里」：只读成员看得见
 // 接口管理（他有 *:read），但「+新建」必须消失——藏不藏按钮是体验问题，后端 403 才是门禁。
 import { test, expect } from "@playwright/test";
-import { asUser, pickOption, seedMember, seedProject } from "./helpers.mjs";
+import { asUser, pickOption, seedMember, seedProject, wallClock } from "./helpers.mjs";
 
 test("只读成员：nav-api 可进，但「+新建」等写按钮一律不渲染", async ({ page }) => {
   const { projectId, project } = await seedMember(page, "t16只读", "READONLY", "ro_ui");
@@ -125,6 +125,19 @@ test("系统管理员：审计 Tab 查得到刚才的写操作", async ({ page }
   // 成功与失败两条都在
   await expect(page.getByTestId("audit-ok").filter({ hasText: "失败" }).first()).toBeVisible();
   await expect(page.getByTestId("audit-entry").first()).toHaveText("HTTP");
+  // 时间列换成东八区墙钟（R68）：原先是 slice(0,19)，画的是 UTC 钟点，早 8 小时，
+  // 而这一列此前**根本没被断言过**——审计页只测了动作和结果。逐行比 API 的 ts 独立换算值。
+  const apiAudit = await asUser(token, "get", "audit?project_id=" + projectId + "&action=env_create");
+  expect(apiAudit.status).toBe(200);
+  const tsById = Object.fromEntries(apiAudit.body.items.map((a) => [a.id, a.ts]));
+  for (let i = 0; i < 2; i += 1) {
+    const row = page.getByTestId("audit-row").nth(i);
+    const aid = await row.getAttribute("data-audit-id");
+    expect(tsById[aid], "审计这条在 API 侧找不到: " + aid).toBeTruthy();
+    const shown = await row.getByTestId("audit-time").innerText();
+    expect(shown).toBe(wallClock(tsById[aid]));
+    expect(shown).not.toBe(tsById[aid].slice(0, 19).replace("T", " "));
+  }
   // 失败记录点开看得到原因，而不是只有一句「失败了」
   await page.getByTestId("audit-filter-ok").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")

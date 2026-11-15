@@ -51,6 +51,25 @@ export async function pickOption(page, name) {
 }
 
 /**
+ * ISO（带或不带偏移）→ 东八区墙钟 `YYYY-MM-DD HH:mm:ss`。
+ *
+ * **故意在 e2e 里独立实现，不 import src/shared/timefmt**：被测件和预期值不能共用
+ * 同一条换算路径，否则换算整个写错时两边一起错、断言照样绿（ledger R68 就是这么漏的：
+ * 当时页面 `slice(0,19)` 截断画 UTC 钟点，而断言是形状正则 `/^\d{4}-\d{2} \d{2}:\d{2}:\d{2}$/`，
+ * 早 8 小时完全测不出来）。这里钉死具体钟点，UTC 03:24 与东八区 11:24 只能选一个。
+ * Asia/Shanghai 自 1991 年起无夏令时，固定 +08:00 与 Intl 的 timeZone 换算等价。
+ */
+export function wallClock(iso) {
+  const s = String(iso).trim();
+  const d = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(s) ? s : s + "Z");
+  if (Number.isNaN(d.getTime())) throw new Error("bad iso: " + iso);
+  const t = new Date(d.getTime() + 8 * 3600_000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${p(t.getUTCMonth() + 1)}-${p(t.getUTCDate())}`
+    + ` ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}:${p(t.getUTCSeconds())}`;
+}
+
+/**
  * 以「项目内另一种角色」的身份进入浏览器：管理员建项目 → 建用户 → 挂角色 → 用新身份登录。
  * 返回的 project 是按该身份重新 GET 过的，因此 my_perms 就是他真实的生效权限——
  * 按钮显隐的用例必须拿服务端下发的那份，而不是前端猜的。

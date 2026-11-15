@@ -2,7 +2,7 @@
 // 三种状态各造一条（通过 / 断言失败 / 请求失败），筛选才有东西可验——只有一条通过记录
 // 的测试等于什么都没测。
 import { test, expect } from "@playwright/test";
-import { asUser, seedProject } from "./helpers.mjs";
+import { asUser, seedProject, wallClock } from "./helpers.mjs";
 
 // 靶场 /order/{id} 要 Bearer（与 api.spec.mjs 的靶场契约一致）
 const AUTH = [["Authorization", "Bearer tk-demo"]];
@@ -60,9 +60,23 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   const statuses = (await page.getByTestId("run-status").allInnerTexts()).sort();
   expect(new Set(statuses)).toEqual(new Set(["断言失败", "通过", "请求失败"]));
   expect(statuses.length).toBe(3);
-  // 时间列是真时间，不是占位符
-  await expect(page.getByTestId("run-time").first())
-    .toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  // 时间列必须是**换过算**的时刻，不是截断的 UTC 钟点（R68）。
+  // 逐行拿后端那条的 created_at 独立换算成东八区墙钟再比：形状正则测不出早 8 小时，
+  // 所以这里比的是具体钟点（helper wallClock 在 e2e 侧独立实现，不复用被测的 timefmt）。
+  const apiRuns = await asUser(token, "get", "runs", { params: { project_id: projectId } });
+  expect(apiRuns.status).toBe(200);
+  const createdById = Object.fromEntries(apiRuns.body.items.map((r) => [r.id, r.created_at]));
+  for (let i = 0; i < 3; i += 1) {
+    const row = rows.nth(i);
+    const runId = await row.getAttribute("data-run-id");
+    expect(createdById[runId], "列表里这条在 API 侧找不到: " + runId).toBeTruthy();
+    const utc = createdById[runId];
+    const shown = await row.getByTestId("run-time").innerText();
+    expect(shown).toBe(wallClock(utc));
+    // 老写法 `slice(0,19).replace("T"," ")` 画的是 UTC 钟点。加 8 小时永远得到另一个墙钟串，
+    // 所以这条不等式恒成立——它才是 R68 的真正守卫：谁退回截断，这里立刻红。
+    expect(shown).not.toBe(utc.slice(0, 19).replace("T", " "));
+  }
 
   // 5) 状态筛选：只剩请求失败那条，且带得上失败原因
   await page.getByTestId("runs-filter-status").click();

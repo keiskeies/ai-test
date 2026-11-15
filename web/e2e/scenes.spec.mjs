@@ -1,7 +1,7 @@
 // 场景列表页（T17）：模块树 + 列表 + 新建下拉 + 批量 + 回收站三件套。
 // 造数据走 API，UI 只验 UI；「从用例生成」真调后端建场景并直连核对 step_graph。
 import { expect, test } from "@playwright/test";
-import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { asUser, pickOption, seedProject, wallClock } from "./helpers.mjs";
 
 test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回收站恢复与彻底删除", async ({ page }) => {
   test.setTimeout(180_000);
@@ -42,10 +42,18 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   const rowA = page.getByRole("row").filter({ hasText: "履约回归" });
   await expect(rowA).toBeVisible();
   await expect(rowA.getByTestId("scene-steps")).toHaveText("0");
-  // 定时列 1B 恒「-」（1E 开放）；更新时间吃 ScenarioOut.updated_at（后端带 UTC 偏移，
-  // 前端只截到分钟）——这里断言「有值且是这个形状」，不钉死具体时刻（会随运行时间变）。
+  // 定时列 1B 恒「-」（1E 开放）；更新时间吃 ScenarioOut.updated_at（后端带 UTC 偏移）。
+  // 这里比**具体钟点**而不是形状：上一版是 `/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/`，
+  // 页面 slice(0,16) 画 UTC 钟点也照样绿（R68 就是这么漏的）。换算在 e2e 侧独立实现。
   await expect(rowA.getByTestId("scene-cron")).toHaveText("-");
-  await expect(rowA.getByTestId("scene-updated")).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  const scenesAtCreate = await asUser(token, "get", "scenarios?project_id=" + projectId);
+  expect(scenesAtCreate.status).toBe(200);
+  const madeAt = scenesAtCreate.body.items.find((s) => s.name === "履约回归").updated_at;
+  expect(madeAt).toBeTruthy();
+  // 列是分钟级（seconds:false），所以取换算结果的前 16 个字符比
+  await expect(rowA.getByTestId("scene-updated")).toHaveText(wallClock(madeAt).slice(0, 16));
+  // 截断写法的结果（UTC 钟点）必须不等于换算结果——R68 的守卫
+  expect(wallClock(madeAt).slice(0, 16)).not.toBe(madeAt.slice(0, 16).replace("T", " "));
 
   // 3) 从用例生成：勾 2 个用例 → 真建场景。计划的「落地画布」属 T19（尚是占位页），
   //    不造假画布：断言落在列表行（步骤数=2）+ 直连后端核 step_graph 真有 2 个 api_case 节点。

@@ -10,6 +10,7 @@ import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
 import { get } from "../api/client";
+import { fmtTime } from "../shared/timefmt";
 import type { Page, RunRow } from "../api/api";
 import { useAuth } from "../auth/store";
 
@@ -102,8 +103,10 @@ function RunsWorkbench() {
   }
   const cols: ColumnsType<RunRow> = [
     { title: "时间", dataIndex: "created_at", width: 168, render: (v: string | null) => (
+      // UTC 存储 / Asia/Shanghai 展示（§3.4-6）：换算在 shared/timefmt，页面不碰字符串切片。
+      // 老写法 slice(0,19) 显示的是 UTC 钟点，比真实时间早 8 小时，而形状正则测不出来（R68）。
       <Typography.Text data-testid="run-time" style={{ fontSize: 12 }}>
-        {(v ?? "").replace("T", " ").slice(0, 19) || "—"}
+        {fmtTime(v) ?? "—"}
       </Typography.Text>) },
     { title: "对象", dataIndex: "subject_name", render: (v: string | null, r: RunRow) => (
       <Space size={4}>
