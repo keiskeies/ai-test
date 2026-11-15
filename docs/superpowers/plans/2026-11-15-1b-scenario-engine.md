@@ -232,6 +232,28 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
   - `is_cancelled(bus, run_id)` / `renew_lease(bus, run_id, owner, ttl)` / `lease_alive(bus, run_id)`（Redis 键 `cancel:{run_id}`、`run.lease.{run_id}`；Review Focus 6 的依据）
 - 契约 4：只 import `core`/`shared`/`execution.models`；跨模块取数一律经 REGISTRY。
 
+> **写码前补齐的四处接口缺口（取证后新增，避免实现时临时改形状）**：
+> ① `publish(...)` 加 keyword-only `bus=None`：默认取 `get_bus()`（生产用全局单例），
+>   测试因此能注入假 bus 去证「落库先于广播」，而不必 monkeypatch 模块全局。
+> ② `EventBus` 目前只有 pub/sub 与 lock/unlock，**没有任何键级读写**，cancel/lease 三类
+>   键无处落脚。给 `app/core/eventbus.py` 补通用原语 `set_key/get_key/del_key/exists_key/
+>   ttl_key`（沿用 `channel()` 的 `tp.` 前缀，与 lock 同族）。这是 core 的通用扩展，不是
+>   scenario 专属；契约 2（core ↛ modules）不受影响。最终键名 `tp.cancel.{run_id}`、
+>   `tp.run.lease.{run_id}`。
+> ③ 计划只给了 `is_cancelled` 却没有写入方 → 补 `request_cancel(bus, run_id)` /
+>   `clear_cancel(bus, run_id)`（T11 的 cancel 服务用）。否则测试只能自己拼键名，键名知识
+>   一旦复制到测试里，改名就测不出来了。
+> ④ `renew_lease` 必须**只有当前 owner 能续**（GET 校验 owner + `SET XX EX`），否则崩溃后
+>   复活的僵尸 worker 会把新持有人的租约续下去，租约就失去意义。剩余的 GET/SET 竞态窗口
+>   在注释里写明并说明 1B 为何接受（真原子要 Lua，fakeredis 的 lupa 依赖不可靠）。
+> ⑤ `write_step` 是 flush 不是 commit（写入口与 `publish` 成对调用，由 publish 的 commit
+>   一并提交，避免半提交状态）；覆盖同一 `(run_id, step_key, row_no)` 时 `attempts += 1`，
+>   让报告能看出这行被重跑过（§8.3 单步重跑的依据）。
+> ⑥ `render(tpl)` 对非字符串入参走 `render_deep`（handler 要渲染整个请求对象），语义与
+>   `shared/vars` 一致：缺变量一律抛 `MissingVar`。
+> ⑦ 再加 `lease_owner(bus, run_id) -> str | None`：续租失败时「被谁持有」是唯一可观察
+>   证据，报告页与 worker 日志都要它。
+
 - [ ] **Step 1: 写失败测试**：① seq 严格递增，重复 publish 不产生同 seq 两行；② 落库先于广播——假 bus 记录「publish 时该 seq 已能查到」；③ write_step 两次同 key → 覆盖而非追加；④ 数据集步 `(key,row_no)` 多行并存；⑤ cancel/lease 三个键行为（含 TTL 传入与过期）；⑥ `render` 缺变量抛 `MissingVar("uid")` 且消息点名。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): execution context, event log, step upsert`
 

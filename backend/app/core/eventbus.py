@@ -50,6 +50,26 @@ class EventBus:
     async def unlock(self, key: str) -> None:
         await self._r.delete(self.channel("lock." + key))
 
+    # ---- 键级原语（1B T6）：取消旗标与运行租约要带 TTL 的读写，pub/sub 承载不了 ----
+
+    async def set_key(self, key: str, value: str, ttl: int | None = None) -> bool:
+        res = await self._r.set(self.channel(key), value, ex=ttl)
+        return bool(res)
+
+    async def get_key(self, key: str) -> str | None:
+        return await self._r.get(self.channel(key))
+
+    async def del_key(self, key: str) -> int:
+        return int(await self._r.delete(self.channel(key)))
+
+    async def exists_key(self, key: str) -> bool:
+        return bool(await self._r.exists(self.channel(key)))
+
+    async def ttl_key(self, key: str) -> int:
+        """剩余秒数；-1=键存在但无过期，-2=键不存在（Redis 原生语义，调用方按此判）。"""
+        return int(await self._r.ttl(self.channel(key)))
+
+
     async def aclose(self) -> None:
         await self._r.aclose()
 
