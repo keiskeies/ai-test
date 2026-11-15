@@ -523,8 +523,12 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
                        " 个问题", 422, {"issues": issues})
     env_id = payload.env_id or s.env_id
     env_name = await _env_name_for(ctx, payload.project_id, env_id)
+    # 快照三件套同源（T11 裁定①）：graph/variables 本来就取草稿，fail_fast 也是草稿的一部分——
+    # 抽屉显示草稿策略而执行用库里旧策略，同一个函数里自相矛盾，截图即穿帮。
+    # None=本次没改，继承保存行；入队后快照自包含，_run_claimed 只读快照。
     snapshot = {"graph": payload.graph, "variables": dict(payload.variables or {}),
-                "fail_fast": bool(s.fail_fast)}
+                "fail_fast": bool(s.fail_fast) if payload.fail_fast is None
+                else payload.fail_fast}
     rec = await enqueue(ctx.db, project_id=payload.project_id, subject_id=s.id,
                         subject_name=s.name, trigger="debug", created_by=ctx.user_id,
                         env_id=env_id, env_name=env_name,

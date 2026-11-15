@@ -230,13 +230,19 @@ class RunEnqueueOut(BaseModel):
 
 
 class ScenarioDebugIn(BaseModel):
-    """调试跑**传入**的图（未保存也许可 debug，§11.5.6）；形状校验复用 T4 validate。"""
+    """调试跑**传入**的图（未保存也许可 debug，§11.5.6）；形状校验复用 T4 validate。
+
+    fail_fast 是草稿的一部分：抽屉里改了失败策略没保存就点调试，执行必须按草稿来
+    （T11 裁定①「执行了什么以入队快照为准」的完整含义——图、变量、失败策略三件同源）。
+    None = 本次没改，继承保存行（缺省不是第三种策略，是「没改」）。
+    """
 
     project_id: str
     scenario_id: str
     graph: dict
     variables: dict[str, str] | None = None
     env_id: str | None = None
+    fail_fast: bool | None = None
 
 
 class RunCancelIn(BaseModel):

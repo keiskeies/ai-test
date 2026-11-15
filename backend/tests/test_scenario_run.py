@@ -206,6 +206,53 @@ async def test_debug_invalid_graph_422(session, client, make_user, fake_bus) -> 
     assert r.status_code == 422, r.text
 
 
+async def test_debug_draft_fail_fast_wins_over_saved(session, client, make_user,
+                                                     fake_bus) -> None:
+    """T11 裁定①的补刀：debug 快照里 fail_fast 必须取**草稿**，不是库里的行。
+
+    抽屉里改了「忽略继续」（draft fail_fast=false）但没保存就点调试：
+    执行必须按草稿继续跑后续步骤。旧行为拿的是 SAVED 行的 fail_fast=true，
+    抽屉显示草稿策略、执行用旧策略——同一个函数里自相矛盾（截图即穿帮）。
+    """
+    _u, h, pid, sid = await _setup(client, make_user, "ff1", fail_fast=True)
+    failing = _graph(
+        _node("bad", "http_direct",
+              config={"url": BASE + "/ping", "method": "GET",
+                      "assertions": [{"type": "status_code", "expected": 599}]}),
+        _node("after", "set_var", config={"vars": {"z": "1"}}))
+    r = await client.post(f"/api/v1/scenarios/{sid}/debug", headers=h, json={
+        "project_id": pid, "graph": failing, "fail_fast": False})
+    assert r.status_code == 200, r.text
+    done = await _wait_terminal(session, r.json()["run_id"])
+    assert done.request_snapshot["fail_fast"] is False, \
+        "入队快照必须记草稿的 fail_fast（执行了什么以入队快照为准）"
+    rows = {s.step_key: s.status for s in (await session.execute(
+        select(RunStepResult).where(RunStepResult.run_id == done.id))).scalars().all()}
+    assert rows["bad"] == "fail" and rows["after"] == "pass", \
+        "草稿 fail_fast=false：首步失败后续照跑，不许 skip（" + str(rows) + "）"
+    assert done.status == "failed"
+
+
+async def test_debug_fail_fast_defaults_to_saved_row(session, client, make_user,
+                                                     fake_bus) -> None:
+    """不带 fail_fast 的 debug 继承保存行（缺省不是第三种策略，是「没改」）。"""
+    _u, h, pid, sid = await _setup(client, make_user, "ff2", fail_fast=True)
+    failing = _graph(
+        _node("bad", "http_direct",
+              config={"url": BASE + "/ping", "method": "GET",
+                      "assertions": [{"type": "status_code", "expected": 599}]}),
+        _node("after", "set_var", config={"vars": {"z": "1"}}))
+    r = await client.post(f"/api/v1/scenarios/{sid}/debug", headers=h, json={
+        "project_id": pid, "graph": failing})
+    assert r.status_code == 200, r.text
+    done = await _wait_terminal(session, r.json()["run_id"])
+    assert done.request_snapshot["fail_fast"] is True
+    rows = {s.step_key: s.status for s in (await session.execute(
+        select(RunStepResult).where(RunStepResult.run_id == done.id))).scalars().all()}
+    assert rows["bad"] == "fail" and rows["after"] == "skip", \
+        "继承保存行的 fail_fast=true：后续必须 skip（" + str(rows) + "）"
+
+
 # —— ③ 取消 ——————————————————————————————————————————
 
 
