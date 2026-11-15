@@ -132,6 +132,42 @@ def test_build_router_registered_on_app(client) -> None:
     assert "/api/v1/_t5/sample" in paths
 
 
+def test_every_http_service_is_routed_by_real_app(client) -> None:
+    """凡是标了 http= 的服务，真 app 上就必须有这条路由——结构性钉死。
+
+    来历：T14 的 artifact_download 写完后自测全绿，但 main.py 的 import 行留给「主线」补，
+    而它的测试模块自己 import 了 artifacts，于是注册表里有、路由也建得出来，**唯独真
+    app 上没有**——下载端点只活在 pytest 里。这类缺口不会让任何单测变红，只能这样兜。
+
+    为什么不查注册表：模块没被 import 时它压根不在 REGISTRY 里，查不出「漏 import」；
+    全量跑时别的测试文件又会替它 import，生产是坏的而测试是绿的。所以直接扫源码：
+    app/ 下任何写了 http={ 的文件，都必须出现在 create_app 的 import 列表里。
+    """
+    import inspect
+    from pathlib import Path
+
+    from app import main as main_mod
+
+    src = inspect.getsource(main_mod.create_app)
+    root = Path(main_mod.__file__).parent
+    offenders = []
+    for f in sorted(root.rglob("*.py")):
+        if "__pycache__" in f.parts:
+            continue
+        if "http={" not in f.read_text(encoding="utf-8"):
+            continue
+        mod = ".".join(f.relative_to(root.parent).with_suffix("").parts)
+        if "import " + mod not in src:
+            offenders.append(mod)
+    assert not offenders, ("以下模块带 http 路由却没在 create_app 里 import（端点不会挂上真 app）：\n"
+                           + "\n".join(offenders))
+
+    paths = set(client._transport.app.openapi()["paths"].keys())  # type: ignore[attr-defined]
+    orphans = [spec.name for spec in REGISTRY.all()
+               if spec.http is not None and "/api/v1" + spec.http["path"] not in paths]
+    assert not orphans, "已注册但未建路由：" + "、".join(orphans)
+
+
 async def test_sync_perm_points(session) -> None:
     from sqlalchemy import select
 
