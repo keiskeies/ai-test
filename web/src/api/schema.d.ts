@@ -1939,6 +1939,10 @@ export interface components {
             fail_fast: boolean;
             /** Max Runtime Ms */
             max_runtime_ms?: number | null;
+            /** Common Assertions */
+            common_assertions?: {
+                [key: string]: unknown;
+            }[];
             /** Env Id */
             env_id?: string | null;
             /**
@@ -2028,6 +2032,10 @@ export interface components {
             fail_fast: boolean;
             /** Max Runtime Ms */
             max_runtime_ms?: number | null;
+            /** Common Assertions */
+            common_assertions?: {
+                [key: string]: unknown;
+            }[];
             /** Env Id */
             env_id?: string | null;
             /** Owner Id */
@@ -2499,6 +2507,15 @@ export interface components {
              * @default false
              */
             max_runtime_set: boolean;
+            /** Common Assertions */
+            common_assertions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Common Assertions Set
+             * @default false
+             */
+            common_assertions_set: boolean;
             /** Env Id */
             env_id?: string | null;
             /**

@@ -37,6 +37,8 @@ function ScenarioPanel() {
   const setFailFast = useSceneStore((s) => s.setFailFast);
   const maxRuntimeMs = useSceneStore((s) => s.maxRuntimeMs);
   const setMaxRuntimeMs = useSceneStore((s) => s.setMaxRuntimeMs);
+  const commonAssertions = useSceneStore((s) => s.commonAssertions);
+  const setCommonAssertions = useSceneStore((s) => s.setCommonAssertions);
   const cases = useSceneStore((s) => s.cases);
 
   const varRows = Object.entries(variables);
@@ -108,6 +110,20 @@ function ScenarioPanel() {
         <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
           默认 {DEFAULT_MAX_RUNTIME_MS / 60000} 分钟
         </Typography.Text>
+      </div>
+
+      <Typography.Text strong style={{ fontSize: 13 }}>公共断言</Typography.Text>
+      <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "4px 0 6px" }}>
+        执行拓扑跑完后，对最后一步的响应逐条求值；任一不过，整次运行判「断言失败」。
+      </Typography.Paragraph>
+      <div data-testid="scene-common-assertions" style={{ margin: "0 0 12px" }}>
+        <AssertionListEditor
+          items={commonAssertions}
+          prefix="scene-cassert"
+          addLabel="加公共断言"
+          emptyHint="未启用公共断言——执行结束时不会做场景级判定。"
+          onChange={(xs) => setCommonAssertions(xs)}
+        />
       </div>
 
       <Typography.Text strong style={{ fontSize: 13 }}>定时绑定</Typography.Text>
@@ -422,14 +438,29 @@ const ASSERT_TYPES = [
   { value: "header_exists", label: "响应头存在" },
   { value: "response_time_lt", label: "响应时间<" },
 ];
-function AssertEditor({ node }: { node: StepNode }) {
-  const updateConfig = useSceneStore((s) => s.updateConfig);
-  const items = (Array.isArray(node.config?.assertions) ? node.config.assertions : []) as Asrt[];
-  const write = (xs: Asrt[]) => updateConfig(node.key, { assertions: xs });
+
+/**
+ * 断言行编辑（步骤断言与场景公共断言**共用**这一套，R85：两套会长歪）。
+ * 受控组件：items 在外层状态里（步骤=config.assertions，场景=store.commonAssertions）。
+ * prefix 给行 testid 加前缀（prop-assert / scene-cassert），两套互不撞。
+ */
+function AssertionListEditor({ items, onChange, prefix, addLabel, emptyHint }: {
+  items: Asrt[];
+  onChange: (xs: Asrt[]) => void;
+  prefix: string;
+  addLabel: string;
+  emptyHint?: string;
+}) {
+  const write = (xs: Asrt[]) => onChange(xs);
   return (
     <Space direction="vertical" style={{ width: "100%" }} size={6}>
+      {items.length === 0 && emptyHint && (
+        <Typography.Text type="secondary" style={{ fontSize: 12 }} data-testid={prefix + "-empty"}>
+          {emptyHint}
+        </Typography.Text>
+      )}
       {items.map((a, i) => (
-        <Space key={i} data-testid={"prop-assert-" + i} wrap>
+        <Space key={i} data-testid={prefix + "-" + i} wrap>
           <Select value={a.type} style={{ width: 140 }} options={ASSERT_TYPES}
             onChange={(v) => { const xs = items.slice(); xs[i] = { ...xs[i], type: v }; write(xs); }} />
           {a.type === "json_path_equals" && (
@@ -439,13 +470,25 @@ function AssertEditor({ node }: { node: StepNode }) {
           <Input placeholder="预期值" value={String(a.expected ?? "")} style={{ width: 120 }}
             onChange={(e) => { const xs = items.slice(); xs[i] = { ...xs[i], expected: e.target.value }; write(xs); }} />
           <Button size="small" danger type="text" icon={<DeleteOutlined />}
+            data-testid={prefix + "-del-" + i}
             onClick={() => write(items.filter((_, x) => x !== i))} />
         </Space>
       ))}
-      <Button size="small" icon={<PlusOutlined />} data-testid="prop-assert-add"
+      <Button size="small" icon={<PlusOutlined />} data-testid={prefix + "-add"}
         onClick={() => write([...items, { type: "status_code", expected: 200 }])}>
-        加断言
+        {addLabel}
       </Button>
+    </Space>
+  );
+}
+
+function AssertEditor({ node }: { node: StepNode }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const items = (Array.isArray(node.config?.assertions) ? node.config.assertions : []) as Asrt[];
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={6}>
+      <AssertionListEditor items={items} prefix="prop-assert" addLabel="加断言"
+        onChange={(xs) => updateConfig(node.key, { assertions: xs })} />
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
         脚本断言走沙箱（T5 已开放）；这里先给四类常用断言。
       </Typography.Text>

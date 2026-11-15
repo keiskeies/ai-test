@@ -50,6 +50,18 @@ export interface ConflictState {
   serverVariables: Record<string, string>;
   serverFailFast: boolean;
   serverMaxRuntimeMs: number | null;
+  serverCommonAssertions: CommonAssertion[];
+}
+
+/**
+ * 场景级公共断言（R85/T20b）：执行拓扑跑完后对**最后一步的响应**求值，
+ * 任一不过 → run 判 failed（不是 error：断言没过不是跑不动）。空列表 = 不启用。
+ * 行形状与步骤断言同源（app/shared/assertions.py 的 evaluate 吃同一套字典）。
+ */
+export interface CommonAssertion {
+  type?: string;
+  path?: string;
+  expected?: unknown;
 }
 
 /** 步骤现状（SSE step/* 事件投影；key → 最新状态 + 数据集行进度）。 */
@@ -98,6 +110,9 @@ interface SceneState {
   baselineFailFast: boolean;
   maxRuntimeMs: number | null;
   baselineMaxRuntimeMs: number | null;
+  /** 场景级公共断言草稿（R85）：同款「改了就 dirty，保存才落库」。 */
+  commonAssertions: CommonAssertion[];
+  baselineCommonAssertions: string;
   undo: UndoStack<Snapshot>;
   selectedKey: string | null;
   selectedKeys: string[];
@@ -139,6 +154,7 @@ interface SceneState {
   setVariables: (v: Record<string, string>) => void;
   setFailFast: (v: boolean) => void;
   setMaxRuntimeMs: (v: number | null) => void;
+  setCommonAssertions: (v: CommonAssertion[]) => void;
   addStep: (kind: Kind, targetKey: string | null, patch?: Partial<StepNode>) => void;
   dropOn: (payloadKeyOrKind: { node?: string; kind?: Kind; ref?: string; name?: string },
     targetKey: string | null) => void;
@@ -224,6 +240,8 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   baselineFailFast: true,
   maxRuntimeMs: null,
   baselineMaxRuntimeMs: null,
+  commonAssertions: [],
+  baselineCommonAssertions: "[]",
   undo: createUndoStack<Snapshot>({ nodes: [], layout: {} }),
   selectedKey: null,
   selectedKeys: [],
@@ -264,6 +282,13 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       baselineFailFast: sc.fail_fast !== false,
       maxRuntimeMs: sc.max_runtime_ms ?? null,
       baselineMaxRuntimeMs: sc.max_runtime_ms ?? null,
+      // R85：ScenarioOut 目前可能还没有 common_assertions（后端半边在路上）——
+      // 防御式读取：缺字段按「没配」渲染，不炸面板。字段落地后这里自动吃到。
+      commonAssertions: Array.isArray((sc as { common_assertions?: unknown }).common_assertions)
+        ? ((sc as unknown as { common_assertions: CommonAssertion[] }).common_assertions) : [],
+      baselineCommonAssertions: j(
+        Array.isArray((sc as { common_assertions?: unknown }).common_assertions)
+          ? (sc as unknown as { common_assertions: unknown[] }).common_assertions : []),
       undo: createUndoStack<Snapshot>({ nodes, layout }),
       selectedKey: null,
       selectedKeys: [],
@@ -356,6 +381,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   setVariables: (v) => set({ variables: v }),
   setFailFast: (v) => set({ failFast: v }),
   setMaxRuntimeMs: (v) => set({ maxRuntimeMs: v }),
+  setCommonAssertions: (v) => set({ commonAssertions: v }),
 
   addStep: (kind, targetKey, patch) => {
     getState().dropOn({ kind, ...patch }, targetKey);
@@ -587,6 +613,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         baselineVariables: j(getState().variables),
         baselineFailFast: getState().failFast,
         baselineMaxRuntimeMs: getState().maxRuntimeMs,
+        // 基线取**服务器回显**而不是草稿：R85 后端字段未落地时回显缺字段 →
+        // 基线=空 → dirty 留在「没存上」这件事上，不演「已保存」。落地后自动对齐。
+        baselineCommonAssertions: j(serverCAs(out)),
         serverIssues: (out.issues as unknown as Issue[]) ?? [],
         conflict: null,
         refused: false,
@@ -609,6 +638,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
             serverVariables: { ...(fresh.variables ?? {}) },
             serverFailFast: fresh.fail_fast !== false,
             serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
+            serverCommonAssertions: serverCAs(fresh),
           },
         });
       } else if (e instanceof ApiErr && e.code === "validation_error") {
@@ -633,6 +663,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         baselineVariables: j(getState().variables),
         baselineFailFast: getState().failFast,
         baselineMaxRuntimeMs: getState().maxRuntimeMs,
+        baselineCommonAssertions: j(serverCAs(out)),
         serverIssues: (out.issues as unknown as Issue[]) ?? [],
         conflict: null,
       });
@@ -656,11 +687,13 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       variables: { ...c.serverVariables },
       failFast: c.serverFailFast,
       maxRuntimeMs: c.serverMaxRuntimeMs,
+      commonAssertions: c.serverCommonAssertions,
       baselineNodes: j(nodes),
       baselineEnvId: c.serverEnvId,
       baselineVariables: j(c.serverVariables),
       baselineFailFast: c.serverFailFast,
       baselineMaxRuntimeMs: c.serverMaxRuntimeMs,
+      baselineCommonAssertions: j(c.serverCommonAssertions),
       scenario: { ...s.scenario, version: c.serverVersion, env_id: c.serverEnvId,
         variables: c.serverVariables, fail_fast: c.serverFailFast,
         max_runtime_ms: c.serverMaxRuntimeMs },
@@ -678,6 +711,12 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     set({ conflict: null });
   },
 }));
+
+/** ScenarioOut/Update 回显里的公共断言（R85：后端字段落地前缺字段 → 按空渲染）。 */
+function serverCAs(sc: unknown): CommonAssertion[] {
+  const v = (sc as { common_assertions?: unknown } | null)?.common_assertions;
+  return Array.isArray(v) ? (v as CommonAssertion[]) : [];
+}
 
 /**
  * 保存请求体：图 + 场景级草稿一视同仁——「面板里改了就要落库」，
@@ -697,7 +736,12 @@ function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
     env_id: s.envId,
     env_set: true, // 总是回带：env_set=false 时后端保持原值不动
     max_runtime_set: false,
-  };
+    // R85 公共断言（后端 405647b 已落地）：UpdateIn 用 common_assertions_set 显式声明位
+    // （与 max_runtime_set 同款，None=不改、set+[]=清空）。这里总是回带全量：
+    // 场景级面板编辑的就是全量现状。type 为空的行是草稿位（同空 key 变量），不进库。
+    common_assertions: s.commonAssertions.filter((a) => a.type),
+    common_assertions_set: true,
+  } as ScenarioUpdateBody;
   // max_runtime 允许清空（null）：只在偏离基线时声明 max_runtime_set，
   // 否则「没碰这一栏」与「把它清了」在请求体里不可分辨。
   if (s.maxRuntimeMs !== s.baselineMaxRuntimeMs) {
@@ -707,8 +751,7 @@ function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
   return body;
 }
 
-function dedupeIssues(primary: Issue[], secondary: Issue[]): Issue[] {  const seen = new Set<string>();
-  const out: Issue[] = [];
+function dedupeIssues(primary: Issue[], secondary: Issue[]): Issue[] {  const seen = new Set<string>();  const out: Issue[] = [];
   for (const i of [...primary, ...secondary]) {
     const id = i.node_key + "|" + i.code + "|" + i.message;
     if (seen.has(id)) continue;
@@ -724,14 +767,15 @@ function insertIndexAfterTopLevel(nodes: StepNode[], targetKey: string): number 
   return idx < 0 ? nodes.length : idx + 1;
 }
 
-/** dirty：节点树、环境指针、场景级草稿（变量/失败策略/超时）偏离上次保存点。
+/** dirty：节点树、环境指针、场景级草稿（变量/失败策略/超时/公共断言）偏离上次保存点。
  *  layout 漂移不算——自动布局每次都会重排。 */
 export function selectDirty(s: SceneState): boolean {
   return j(s.nodes) !== s.baselineNodes
     || s.envId !== s.baselineEnvId
     || j(s.variables) !== s.baselineVariables
     || s.failFast !== s.baselineFailFast
-    || s.maxRuntimeMs !== s.baselineMaxRuntimeMs;
+    || s.maxRuntimeMs !== s.baselineMaxRuntimeMs
+    || j(s.commonAssertions) !== s.baselineCommonAssertions;
 }
 
 /** 本地 + 服务端 issue 的并集（node_key|code|message 维度）。画布与问题面板共用。 */

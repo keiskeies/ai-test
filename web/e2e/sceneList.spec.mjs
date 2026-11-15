@@ -172,6 +172,33 @@ test("场景级面板：变量 uid=1 保存重载仍在；失败策略切忽略�
   const rt = await asUser(token, "get", "scenarios/" + scenarioId + "?project_id=" + projectId);
   expect(rt.body.max_runtime_ms).toBe(60000);
 
+  // R85 公共断言：空列表 = 没启用，面板要如实说出来（不能画假绿）
+  await expect(page.getByTestId("scene-cassert-empty")).toBeVisible();
+  await expect(page.getByTestId("scene-cassert-empty")).toContainText("未启用");
+
+  // 加一条并改成 json_path_equals（把共用行编辑的 type/path/expected 三个控件都走一遍）
+  await page.getByTestId("scene-cassert-add").click();
+  await page.getByTestId("scene-cassert-0").locator(".ant-select").click();
+  await page.locator(".ant-select-dropdown:visible").getByText("JSON 路径相等").click();
+  await page.getByTestId("scene-cassert-0").locator("input[placeholder=\"$.status\"]").fill("$.status");
+  await page.getByTestId("scene-cassert-0").locator("input[placeholder=\"预期值\"]").fill("ok");
+  // 改了公共断言 = 草稿有未保存内容：脏点必须亮（selectDirty 少了这条会在这里红）
+  await expect(page.getByTestId("scene-dirty-dot")).toBeVisible();
+
+  // 保存 → 库里要有 common_assertions；重载 → 行还在。
+  // 后端半边（迁移 0017 + schemas + run_graph，R85）没接上前这两条**就该红**——
+  // 红是证据不是障碍：别为了变绿改字段名或放宽断言。
+  await page.getByTestId("scene-save").click();
+  await expect(page.getByTestId("scene-dirty-dot")).toHaveCount(0);
+  const ca = await asUser(token, "get", "scenarios/" + scenarioId + "?project_id=" + projectId);
+  expect(ca.body.common_assertions).toEqual([
+    { type: "json_path_equals", path: "$.status", expected: "ok" },
+  ]);
+  await page.reload();
+  await expect(page.getByTestId("scene-props-scenario")).toBeVisible();
+  await expect(page.getByTestId("scene-cassert-0")).toBeVisible();
+  await expect(page.getByTestId("scene-common-assertions-empty")).toHaveCount(0);
+
   // 引用提示：列出了步骤引用的靶场健康检查（http_direct 不引用资产 → 场景变量之外零引用，
   // 面板要如实说「没有引用任何接口用例」而不是装没这块）
   await expect(page.getByTestId("scene-refs-hint")).toBeVisible();
