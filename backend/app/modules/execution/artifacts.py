@@ -88,12 +88,37 @@ def artifact_path(ref: str) -> Path:
     return p
 
 
+# 1C：图片魔数 → (content-type, 扩展名)。**按前缀魔数判，不按关键字**：
+# 一段以 "PNG 截图失败" 开头的日志必须仍是文本，否则一段日志会以 image/png 出货，
+# 报告里显示成碎图标（tests/test_artifacts.py 钉着这条）。
+# webp 要 RIFF + WEBP 双判：只判 RIFF 会把 WAV/AVI 冒充成 webp。
+_MAGIC: tuple[tuple[bytes, str, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+    (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+    (b"GIF8", "image/gif", ".gif"),
+)
+
+
+def _sniff_image(blob: bytes) -> tuple[str, str] | None:
+    for magic, ctype, ext in _MAGIC:
+        if blob.startswith(magic):
+            return ctype, ext
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return None
+
+
 def _sniff_type(blob: bytes) -> str:
-    """落盘与下载共用的 content-type 推断：UTF-8 文本按 JSON/纯文本分，其余按二进制。
+    """落盘与下载共用的 content-type 推断：图片按魔数，UTF-8 文本按 JSON/纯文本分，其余二进制。
 
     blob 若是合法 UTF-8 且以 {/[ 开头按 JSON——比严格 parse 宽容：截断的日志尾部
     也是文本，下载端点要能用浏览器直接看。
+    图片必须在**解码之前**判：PNG 字节多半不是合法 UTF-8，走文本分支只会拿到
+    octet-stream，浏览器就不内联渲染（1C 的失败截图原先就卡在这一步）。
     """
+    img = _sniff_image(blob)
+    if img is not None:
+        return img[0]
     try:
         text = blob.decode("utf-8")
     except UnicodeDecodeError:
@@ -119,7 +144,12 @@ async def save_artifact(db: Any, *, project_id: str, run_id: str, kind: str,
     强校验在读侧（下载）做——写侧在 worker 热路径上，run_id 是 runner 自己生成的。
     """
     data = blob.encode("utf-8") if isinstance(blob, str) else bytes(blob)
-    ext = ".json" if _sniff_type(data) == "application/json" else ".bin"
+    # 扩展名跟着 content-type 走：截图存成 .bin 的话，光看文件名就分不出是图还是日志。
+    img = _sniff_image(data)
+    if img is not None:
+        ext = img[1]
+    else:
+        ext = ".json" if _sniff_type(data) == "application/json" else ".bin"
     rel = run_id + "/" + uuid4().hex + ext
     _write(artifact_root(), rel, data)
     db.add(RunArtifact(run_id=run_id, step_key=step_key, kind=kind, ref=rel, bytes=len(data)))

@@ -233,3 +233,79 @@ async def test_scenario_purge_keeps_artifacts_downloadable(client, session, make
     assert [r.ref for r in rows] == [ref]
     r = await client.get(f"/api/v1/artifacts/{rid}/{name}", params={"project_id": pid}, headers=h)
     assert r.status_code == 200 and r.content == blob.encode("utf-8")
+
+
+# ---------- 1C：截图要能当图片看（计划 T8）------------------------------------
+# 为什么单独一档：_sniff_type 原先只分「JSON / 文本 / 二进制」三档，PNG 落进去拿到
+# application/octet-stream → 浏览器不内联渲染，只能下载。UI 用例的失败截图是 1C 的
+# 主要交付物之一，「有截图」和「截图看得见」是两件事。
+# 同时这一档也是**回归钉**：1A/1B 的制品（JSON 响应、中文日志、随机二进制）行为必须
+# 一字不变，否则这次改动是在拿老功能换新功能。
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40 + b"IEND"
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 40
+GIF = b"GIF89a" + b"\x00" * 40
+WEBP = b"RIFF" + (30).to_bytes(4, "little") + b"WEBP" + b"\x00" * 30
+
+
+async def _download(client, h, pid: str, rid: str, name: str):
+    return await client.get(f"/api/v1/artifacts/{rid}/{name}", params={"project_id": pid}, headers=h)
+
+
+@pytest.mark.parametrize(
+    ("blob", "ext", "ctype"),
+    [
+        (PNG, ".png", "image/png"),
+        (JPEG, ".jpg", "image/jpeg"),
+        (GIF, ".gif", "image/gif"),
+        (WEBP, ".webp", "image/webp"),
+    ],
+    ids=["png", "jpeg", "gif", "webp"],
+)
+async def test_image_blobs_get_image_extension_and_ctype(
+    client, session, make_user, art_dir, blob: bytes, ext: str, ctype: str
+) -> None:
+    """魔数嗅探：图片字节要拿对扩展名 + 对 content-type，浏览器才肯内联。"""
+    u, h = await make_user("img" + ext.strip("."))
+    pid = await _proj(client, h, "截图内联")
+    rid = await _run(session, pid, u.id)
+
+    ref = await save_artifact(session, project_id=pid, run_id=rid, kind="SCREENSHOT", blob=blob)
+    await session.commit()
+    assert ref.endswith(ext), f"扩展名应是 {ext}，实际 {ref}"
+
+    got = await _download(client, h, pid, rid, ref.rsplit("/", 1)[1])
+    assert got.status_code == 200, got.text
+    assert got.content == blob, "必须逐字节还原（图片被重编码就是毁了证据）"
+    assert got.headers["content-type"].startswith(ctype), got.headers["content-type"]
+
+
+async def test_text_and_json_artifacts_are_unchanged(client, session, make_user, art_dir) -> None:
+    """回归钉：1A/1B 那三类制品（JSON / 文本 / 二进制）一档都不许因为这次改动变样。"""
+    u, h = await make_user("artreg")
+    pid = await _proj(client, h, "老制品回归")
+    rid = await _run(session, pid, u.id)
+
+    j = await save_artifact(session, project_id=pid, run_id=rid, kind="RESPONSE", blob='{"a": 1}')
+    t = await save_artifact(session, project_id=pid, run_id=rid, kind="LOG", blob="中文日志一行\n")
+    b = await save_artifact(session, project_id=pid, run_id=rid, kind="BLOB", blob=b"\x00\x01\x02\xfe")
+    await session.commit()
+
+    assert j.endswith(".json") and t.endswith(".bin") and b.endswith(".bin"), (j, t, b)
+    for ref, ctype in ((j, "application/json"), (t, "text/plain"), (b, "application/octet-stream")):
+        got = await _download(client, h, pid, rid, ref.rsplit("/", 1)[1])
+        assert got.status_code == 200, got.text
+        assert got.headers["content-type"].startswith(ctype), (ref, got.headers["content-type"])
+
+
+def test_sniff_does_not_mistake_text_for_image(art_dir) -> None:
+    """嗅探是**前缀魔数**判定，不是「含关键字」判定。
+
+    一条以字符串 "PNG" 开头的日志（比如「PNG 截图失败」）绝不能被判成 image/png——
+    那会让一段文本以图片 content-type 出货，报告里显示成碎图标。
+    """
+    from app.modules.execution.artifacts import _sniff_type
+
+    assert _sniff_type("PNG 截图失败：浏览器没起来".encode()) == "text/plain; charset=utf-8"
+    assert _sniff_type(b'\x89PNG\r\n\x1a\n{"not":"json"}') == "image/png"  # 魔数优先于内容长相
+    assert _sniff_type(b"RIFFxxxx") == "text/plain; charset=utf-8", "RIFF 后必须是 WEBP 才算 webp"
