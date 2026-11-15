@@ -35,7 +35,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from starlette.responses import Response
 
-from app.core.config import get_settings
+from app.core.config import get_settings, resolve_repo_path
 from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
 from app.modules.execution.models import RunArtifact, RunRecord
@@ -73,7 +73,10 @@ def _norm_parts(raw: Any) -> list[str]:
 
 
 def artifact_root() -> Path:
-    return Path(get_settings().artifacts_dir).resolve()
+    # 走 config 的唯一锚点：相对配置按仓库根解析。曾经这里是 Path(...).resolve()，
+    # 于是 `cd backend` 启动（三份手册的写法）会把制品写进 backend/backend/data/，
+    # 而库里存的 ref 不变——换启动目录就跑不出去（见 config.py 顶部与 test_config_paths.py）。
+    return resolve_repo_path(get_settings().artifacts_dir)
 
 
 def artifact_path(ref: str) -> Path:

@@ -1,14 +1,44 @@
-"""应用配置：环境变量前缀 TP_，.env 可选。"""
+"""应用配置：环境变量前缀 TP_，.env 可选。
+
+# 路径口径（1C 实测缺陷）：配置里的**相对**路径一律相对**仓库根**，不相对启动目录。
+# 理由不是审美。三份 demo 手册教的起法都是 `cd backend; uvicorn app.server:app`
+# （README-1a-demo.md:68 / README-1b-demo.md:74 / README-s0-demo.md:51），而
+# `artifacts_dir` 与 `env_file` 写的都是仓库根相对的写法（`backend/data/artifacts`、
+# `.env`）——同一个配置在 CWD=backend 下会指到 `backend/backend/data/artifacts`，
+# 在 CWD=仓库根下 `.env` 又静默读不到（读不到不报错，只是所有键回落代码默认值）。
+# 制品 ref 在库里存的是相对根的路径，所以 server 与 worker 只要启动目录不同，
+# 就是「worker 写字节、server 读不到」——这不是磁盘整洁问题，是执行链正确性问题。
+"""
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# app/core/config.py → parents[2] = backend/；REPO_ROOT 再上一级。用 __file__ 反推，
+# 与启动目录彻底无关（这是本模块唯一的路径锚点，别处不要再自己拼）。
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+REPO_ROOT = BACKEND_DIR.parent
+
+
+def resolve_repo_path(value: str | Path) -> Path:
+    """配置值 → 绝对路径。绝对值原样尊重（生产把制品指到数据盘是正路），
+    相对值按仓库根解析——**永不**按当前工作目录解析。"""
+    p = Path(value)
+    return p.resolve() if p.is_absolute() else (REPO_ROOT / p).resolve()
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="TP_", env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # env_file 必须是绝对路径：相对写法等于「从哪个目录启动就读哪个 .env」，
+    # 读不到时 pydantic 不报错，只把 TP_SECRET_KEY 这些静默换成代码默认值。
+    model_config = SettingsConfigDict(
+        env_prefix="TP_",
+        env_file=str(BACKEND_DIR / ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     env: str = "dev"
     db_url: str = "mysql+asyncmy://root:root@127.0.0.1:3306/testpilot?charset=utf8mb4"
