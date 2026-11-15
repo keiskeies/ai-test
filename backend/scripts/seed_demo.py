@@ -1,4 +1,4 @@
-"""演示种子（幂等）：演示项目 + 全局配置 + 模块树 + 5 接口 + 2 用例 + 数据集 + 靶场环境 + 出厂假模型。
+"""演示种子（幂等）：演示项目 + 全局配置 + 模块树 + 3 接口 + 2 用例 + 数据集 + 靶场环境 + 出厂假模型 + 只读账号。
 
 前置：backend/.venv/Scripts/python.exe -m alembic upgrade head
 用法：backend/.venv/Scripts/python.exe scripts/seed_demo.py
@@ -22,6 +22,7 @@ DEMO_ENV = "本地靶场"
 MODULE_TOP = "交易链路"
 MODULE_SUB = "下单"
 DATASET = "订单参数集"
+DEMO_MEMBER_PASSWORD = "Demo@12345"  # 演示账号口令，写进手册，便于任何人复跑同一段
 
 
 def _req(path: str, method: str = "GET", auth: bool = True, body: dict | None = None) -> dict:
@@ -35,6 +36,19 @@ def _req(path: str, method: str = "GET", auth: bool = True, body: dict | None = 
         "timeout_ms": 5000,
         "assertions": [{"type": "status_code", "expected": 200}],
     }
+
+
+def _is_legacy_request(req: dict | None) -> bool:
+    """旧版种子的形状：url 写死了靶场主机，且头里带字面量 "{{"（渲染前没做模板化）。"""
+    if not req:
+        return False
+    url = str(req.get("url") or "")
+    if "${base_url}" in url:
+        return False
+    if not url.startswith(TARGET):
+        return False
+    flat = str(req.get("headers") or "") + str(req.get("params") or "")
+    return "{{" in flat or "${" not in url
 
 
 # name, method, path, auth, body
@@ -118,6 +132,12 @@ async def main() -> int:
             elif ex.module_id is None:
                 ex.module_id = sub.id  # 旧版种子没挂模块——补挂，不碰其他字段
                 print("[seed] 接口归位模块:", name)
+            elif _is_legacy_request(ex.request):
+                # 旧版种子把变量渲染后才落库（url 写死主机、头里留着字面量 "{{token}}"），
+                # 那样 §7.5 的分层合并就无从演示：全局配置一改，接口纹丝不动。
+                # 只认这一种已知坏形状，用户手改过的请求不碰。
+                ex.request = _req(p, method, auth, body)
+                print("[seed] 接口请求已迁回模板形态:", name)
             defs[name] = ex
 
         # 数据集：订单 id 列
@@ -149,16 +169,45 @@ async def main() -> int:
                            dataset_id=ds.id))
             print("[seed] 用例已建: 数据驱动（绑 " + ds.name + "）")
 
-        fake = (await db.execute(select(ModelConfig).where(
-            ModelConfig.base_url == "fake://basic_two_tools"))).scalar_one_or_none()
-        if fake is None:
-            has_default = (await db.execute(select(ModelConfig).where(
-                ModelConfig.model_type == "CHAT", ModelConfig.is_default.is_(True)))).scalar_one_or_none()
-            db.add(ModelConfig(name="演示假模型（离线回放）", model_type="CHAT", protocol="OPENAI_COMPAT",
-                               base_url="fake://basic_two_tools", model_name="fake-basic",
-                               supports_tools=True, is_default=has_default is None, enabled=True))
-            print("[seed] 假模型已建（无需真 API Key 即可演示 Pilot）")
+        # 演示成员：只读 + 一名项目管理员。
+        # 「只读成员视角」是演示的最后一段（§10.1 写按钮消失），密码固定并写进手册：
+        # 台上不手打新密码（打错字很难看），台下任何人都能复跑同一段。
+        from app.core.security import hash_password
+        from app.modules.iam.models import ProjectMember, User
 
+        for account, nm, role in (("demo_ro", "演示只读", "READONLY"),
+                                  ("demo_pm", "演示项目管理员", "PROJECT_ADMIN")):
+            u = (await db.execute(select(User).where(User.account == account))).scalar_one_or_none()
+            if u is None:
+                u = User(account=account, name=nm, password_hash=hash_password(DEMO_MEMBER_PASSWORD),
+                         is_system_admin=False, status="active")
+                db.add(u)
+                await db.flush()
+                print("[seed] 演示账号已建: " + account + "（密码 " + DEMO_MEMBER_PASSWORD + "）")
+            m = (await db.execute(select(ProjectMember).where(
+                ProjectMember.project_id == proj.id,
+                ProjectMember.user_id == u.id))).scalar_one_or_none()
+            if m is None:
+                db.add(ProjectMember(project_id=proj.id, user_id=u.id, role_code=role))
+                print("[seed] 成员已加入: " + account + " -> " + role)
+        # 出厂假模型：base_url=fake://<fixture> → tests/fixtures/fake_model/<fixture>.jsonl 回放。
+        # 三个脚本对应演示的三段：S0 五路同生 / 1A 建接口+用例+调试 / PLAN 模式拒绝调试（§9.4）。
+        FAKE_MODELS = [
+            ("演示假模型（离线回放）", "basic_two_tools", "fake-basic"),
+            ("演示假模型（建接口→用例→调试）", "onea_build_and_debug", "fake-build-debug"),
+            ("演示假模型（只读被拒）", "plan_debug_denied", "fake-plan-denied"),
+        ]
+        for nm, fixture, mname in FAKE_MODELS:
+            url = "fake://" + fixture
+            has = (await db.execute(select(ModelConfig).where(
+                ModelConfig.base_url == url))).scalar_one_or_none()
+            if has is None:
+                first = (await db.execute(select(ModelConfig).where(
+                    ModelConfig.model_type == "CHAT", ModelConfig.is_default.is_(True)))).scalar_one_or_none()
+                db.add(ModelConfig(name=nm, model_type="CHAT", protocol="OPENAI_COMPAT",
+                                   base_url=url, model_name=mname,
+                                   supports_tools=True, is_default=first is None, enabled=True))
+                print("[seed] 假模型已建: " + nm + "（无需真 API Key 即可演示 Pilot）")
         await db.commit()
     print("[seed] 完成。下一步：python scripts/target_app.py 起靶场，python -m app.server 起平台")
     return 0

@@ -48,12 +48,12 @@ backend\.venv\Scripts\python.exe backend/scripts/seed_demo.py
 
 ```powershell
 # 后端
-backend\.venv\Scripts\python.exe -m uvicorn app.server:app --port 8000   # cwd=backend
+backend\.venv\Scripts\python.exe -m uvicorn app.server:app --port 8320   # cwd=backend；8000 见 §6 端口条
 # 前端（另开终端）
-cd web; pnpm install; pnpm build; npx vite preview --port 5173
+cd web; pnpm install; pnpm build; $env:TP_BACKEND="http://127.0.0.1:8320"; npx vite preview --port 5173
 ```
 
-- 后端自检：http://127.0.0.1:8000/api/docs 能看到全部路由（金线：**路由=注册表投影**，与 Agent 工具同一来源）。
+- 后端自检：http://127.0.0.1:8320/api/docs 能看到全部路由（金线：**路由=注册表投影**，与 Agent 工具同一来源）。
 - 前端：http://127.0.0.1:5173 → 用 admin / Admin@12345 登录。
 
 ## 5. 演示路径（约 15 分钟）
@@ -65,7 +65,7 @@ cd web; pnpm install; pnpm build; npx vite preview --port 5173
 
 ### 5.2 一个注解五路同生（判据 1）
 
-1. 打开 http://127.0.0.1:8000/api/v1/openapi.json —— 搜索 `api_definition_create`：HTTP 路由 + OpenAPI schema 都在。
+1. 打开 http://127.0.0.1:8320/api/v1/openapi.json —— 搜索 `api_definition_create`：HTTP 路由 + OpenAPI schema 都在。
 2. 进 Pilot 试验台（左侧 ✦Pilot），选中项目后点「开始新会话」——
    工具清单卡里每个工具 = 注册表投影（名称/描述/只读|写入徽标/权限位）。**同一个 @service 声明，同时是 HTTP 路由、OpenAPI、Agent 工具、权限位、审计动作**。
 
@@ -87,7 +87,7 @@ cd web; pnpm install; pnpm build; npx vite preview --port 5173
 ```bash
 # 1) 造一个普通用户（S0 暂无建用户 API ⇒ 用 SQL 或复用 seed 说明；最快：注册式演示略，直接 DB 插入后可登录）
 # 2) 加成员并设只读：
-curl -X PUT "http://127.0.0.1:8000/api/v1/projects/<pid>/members/<uid>" \
+curl -X PUT "http://127.0.0.1:8320/api/v1/projects/<pid>/members/<uid>" \
   -H "Authorization: Bearer <admin_token>" -H "Content-Type: application/json" \
   -d '{"role_code": "READONLY"}'
 ```
@@ -100,11 +100,11 @@ curl -X PUT "http://127.0.0.1:8000/api/v1/projects/<pid>/members/<uid>" \
 2. S0 前端未做系统设置页 ⇒ 用 API 建模型（admin token）：
 
 ```bash
-curl -X POST "http://127.0.0.1:8000/api/v1/model-cfgs" \
+curl -X POST "http://127.0.0.1:8320/api/v1/model-cfgs" \
   -H "Authorization: Bearer <admin_token>" -H "Content-Type: application/json" \
   -d '{"name":"fundgpt","protocol":"OPENAI_COMPAT","base_url":"http://127.0.0.1:9000/v1","model_name":"fundgpt-coder-next","api_key":"<key>","is_default":true}'
 # 探测连通性（GET {base_url}/models 回填延迟/能力）：
-curl -X POST "http://127.0.0.1:8000/api/v1/model-cfgs/<cfg_id>/probe" -H "Authorization: Bearer <admin_token>"
+curl -X POST "http://127.0.0.1:8320/api/v1/model-cfgs/<cfg_id>/probe" -H "Authorization: Bearer <admin_token>"
 ```
 
    （模型配置读接口全员打码可见；删除仅系统管理员。seed 也可用 env 出厂：TP_MODEL_SEED_BASE_URL / TP_MODEL_SEED_NAME / TP_MODEL_SEED_API_KEY 随启动自动落库。）
@@ -123,7 +123,9 @@ cd ..\web && pnpm build && pnpm exec playwright test          # 前端构建 + �
 
 ## 常见问题
 
-- **8000/5173 被占**：换端口并同步 `web` 启动参数 `TP_BACKEND`。
+- **端口绑不上（winerror 10013）**：Windows/Hyper-V 常把 7999-8098 整段保留，8000 就在里面。
+  用 `netsh int ipv4 show excludedportrange protocol=tcp` 查保留段，本项目统一改用 **8320**；
+  换端口后必须同步前端代理目标 `$env:TP_BACKEND="http://127.0.0.1:8320"`，否则页面能开但 /api 全挂。
 - **登录 401**：清 localStorage（F12 → Application → Local Storage）重登；token 有效期 12h。
 - **试验台无模型可选**：模型配置表为空 ⇒ 跑一次 seed_demo.py 或按 §6 建一个；非成员账号看不到试验台项目属正常（需项目成员）。
 - **假模型没反应**：确认跑的是 seed 的「演示假模型」（base_url=fake://…），且 `tests/fixtures/fake_model/*.jsonl` 在仓库内（随代码分发）。
