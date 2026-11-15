@@ -402,14 +402,29 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 ### Task 9: 执行编排 —— enqueue / worker 任务 / 取消 / 租约
 
 **Files:**
-- Create: `backend/app/worker.py`、`backend/scripts/verify_worker.py`、`backend/tests/test_execution_worker.py`
-- Modify: `backend/app/core/config.py`（`exec_mode: Literal["celery","inline"]="celery"`、`max_runtime_default_ms=1_800_000`）、`.env.example`（+`TP_EXEC_MODE=inline` 与注释：演示/生产改 celery）、`docs/superpowers/plans/README-1a-demo.md`（启动命令 +1 条 worker）
+- Create: `backend/app/worker.py`、`backend/app/modules/scenario/orchestration.py`、`backend/scripts/verify_worker.py`、`backend/tests/test_execution_worker.py`
+- Modify: `backend/app/core/config.py`（`exec_mode: Literal["celery","inline"]="celery"`、`max_runtime_default_ms=1_800_000`）、`backend/app/modules/execution/services.py`（`new_run()` + `RunListIn.status` 词表）、`backend/app/modules/scenario/engine/runner.py`（改调 `new_run`/终态回写口径见下）、`.env.example`（+`TP_EXEC_MODE=inline` 与注释：演示/生产改 celery）、`docs/superpowers/plans/README-1a-demo.md`（启动命令 +1 条 worker）
 - Test: `backend/tests/test_execution_worker.py`
 
 **Interfaces:**
+- **落点裁定（写码前定，原文没写）**：`enqueue` / `_amain` 住 `scenario/orchestration.py`，不住 `execution`，也不住 `worker.py`。
+  理由三条，缺一不可：① `_amain` 要 import `run_graph`（懂 step_graph 协议的东西按 R43 归 scenario），
+  放进 `execution` 会当场破契约 4（execution 禁止 import 任何领域模块）；
+  ② `worker.py` 是进程入口，`send_task("scenario.run", …)` 按名字投递的意义就是 web 侧不 import 引擎——
+  若 `enqueue` 住在 `worker.py`，`scenario_run` 服务为了投递就得 import Celery 与整个引擎，R42 省掉的启动耦合又回来了；
+  ③ inline 档的引擎 import **写在协程体内**（函数级 import），于是 `exec_mode=celery` 的 web 进程
+  连引擎模块都不会被加载，「不 import 引擎」是可实测的事实而不是一句声明。
+- **RunRecord 的构造仍只有一处**：`execution.services.new_run(db, *, project_id, subject_type, subject_id,
+  subject_name, env_id, env_name, trigger, created_by, max_runtime_ms) -> RunRecord`（`status="queued"`，
+  `flush` 不 commit）。`save_run` 继续服务 1A 的单请求调试（它从 `RunResult` 判终态，语义不同，不合并）。
+  终态回写留在 `run_graph` 里（status 由执行决定，回写与决定同源），不新增第二个写入口以外的口径。
+- **租约/取消的键名是跨模块协议**：`execution` 读路径要判「进程中断」（Review Focus 6），但契约 4 不许它
+  import `scenario.engine.events`。它只能用 `app.core.eventbus.get_bus().exists_key("run.lease."+run_id)`，
+  键名字符串因此存在于两处 → **钉一条字符串相等测试**（两边各引用一次），改一边必红。
 - Produces:
-  - `app/worker.py`：`celery_app`（broker/backend 用 `settings.redis_url`，`task_serializer="json"`、`worker_send_task_events=False`、`worker_prefetch_multiplier=1`）；`@celery_app.task(name="scenario.run")` → `_boot()` → `asyncio.run(_amain(run_id))`；`_boot()` = **幂等调用 `from app.main import create_app; create_app()`**（不叫 REGISTRY 就是空的，1A 已证实）+ `init_bus()`；`_amain` 载 run/场景 → `renew_lease` → `run_graph` → 终态写回（含 cancelled 分支）→ publish `run_end` → 释放租约。Windows 起法写进 README：`celery -A app.worker:celery_app worker --pool=solo -l info`
-  - `enqueue(db, ...) -> RunRecord`：建 run（`status="queued"`）→ commit → 按 `settings.exec_mode` 走 `send_task("scenario.run", [run_id])`（**按名字投递，web 进程不 import 引擎**）或同进程 `asyncio.create_task(_amain(run_id))`；**broker 连不上 → 503 `executor_unavailable`** 且 message 指向「worker 未启动」，不静默降级（R42）
+  - `app/worker.py`：`celery_app`（broker/backend 用 `settings.redis_url`，`task_serializer="json"`、`worker_send_task_events=False`、`worker_prefetch_multiplier=1`）；`@celery_app.task(name="scenario.run")` → `_boot()` → `asyncio.run(_amain(run_id))`；`_boot()` = **幂等调用 `from app.main import create_app; create_app()`**（不叫 REGISTRY 就是空的，1A 已证实）+ `init_bus()`；`_amain` 载 run/场景 → `renew_lease`（抢不到 = 已有他人持有 → 直接退出，不双跑）→ run 转 `running` + `started_at` → `run_graph(**载荷)` → publish `run_end` → 释放租约。Windows 起法写进 README：`celery -A app.worker:celery_app worker --pool=solo -l info`
+  - `_amain` 必须传 `variables=scenario.variables` 与 `actor={owner 快照}`（R67：不传则场景变量层与身份缺失）
+  - `enqueue(db, ...) -> RunRecord`：`new_run()` → commit → 按 `settings.exec_mode` 走 `send_task("scenario.run", [run_id])`（**按名字投递，web 进程不 import 引擎**）或同进程 `asyncio.create_task(_amain(run_id))`；**broker 连不上 → 503 `executor_unavailable`** 且 message 指向「worker 未启动」，不静默降级（R42）。inline 档的协程句柄要**持住引用**（`asyncio` 只持弱引用，裸 create_task 的任务可能被 GC 掉——那是「提交后无声无息」的最难查的一种）
   - `scripts/verify_worker.py`：把前置取证的 spike 转正为仓库内自检脚本——自起 worker（solo）→ 投一个真场景 → 断言 run 终态 + 步骤行数 + 事件序列 `step running/pass … run_end` → 自杀退出码 0/非 0。这是 §13 纪律 1 要的「业主亲手能跑的演示」。
   - `run_record.status` 词表扩为 `queued/running/passed/failed/error/cancelled`；`RunListIn.status` pattern 放宽以支持筛「运行中」。
 - 说明：`inline` 跑的是**同一份引擎**，不是假执行；差别只在谁起协程（pytest 与单机演示用 inline，CI 不必起 worker）。
