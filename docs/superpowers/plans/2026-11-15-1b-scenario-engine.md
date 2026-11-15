@@ -267,7 +267,7 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 - Produces: `HANDLERS: dict[str, Handler]`；`Handler = async (node, ctx, *, run_children) -> StepOutcome`；`StepOutcome{status, message, detail, vars, control: None|"break"|"continue"}`
 - 注册的 kind（§8.1 + §7.4 全集里 1B 能跑的 13 个）：
   - `api_case`：`REGISTRY.get("api_case_resolve")` 取有效请求 → `execution.core.run_api` → `shared.assertions.evaluate` → 更新 `ctx.last_response` 与 vars
-  - `http_direct`：config.request 直发（不落资产）
+  - `http_direct`：config 自身即请求描述（`url` 必填，见下方勘误 ①）直发，不落资产
   - `sleep`：config.ms，**按 500ms 切片、每片查 cancel**（§8.2 取消落在长等待里）
   - `loop`：mode `count`|`while`（cond 走沙箱求值）、`max_iter` 硬上限；在此消化 break/continue
   - `if`：branches 顺序求值，`cond=="else"` 兜底；未命中分支的子节点标 skip
@@ -277,7 +277,47 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 - `ui_case`/`adb_case` **不注册**：保存期已被 T4 拦住；执行期若仍出现 → status=error +「该能力将在 1C/1D 开放」，不静默跳过。
 - 每个 handler 的 `detail` 结构在此钉死：`{request, response, assertions, logs, script?}`——报告页（T12）与单步重跑（T11）都依赖它。
 
-- [ ] **Step 1: 写失败测试**（表驱动 + ASGITransport 打靶场，沿用 1A `set_debug_transport` 手法）：13 个 kind 各至少一例，必含 loop.while 三次后条件成立退出、loop 到 max_iter 上限、if 走 else、foreach 三行各执行一次且 item_var 逐行变化、break 提前跳出、extract 后下一步 `${uid}` 生效、assert 失败判 fail、group 串行顺序、sleep 300ms 中途置 cancel → 提前结束。
+> **写码前补齐的六处缺口（取证后新增）**：
+> ① **`http_direct` 的 config 形状与 T4 已提交的 `graph.py` 冲突**：原稿此处写「config.request
+>   直发」，而 T4 的保存期校验把 `config.url` 定为必填（validate 是保存期唯一口径，27 条测试
+>   钉着）。以 **graph.py 为准**：config 自身就是请求描述
+>   `{url, method?, headers?, params?, body?, timeout_ms?, assertions?}`，handler 内
+>   `_build_request(cfg)` 组装成 run_api 的 request；**不引入嵌套的 config.request**。
+> ② `run_script` 只能 exec 整段脚本，而 loop.while 与 if 的 cond 是**表达式**（§7.4 例子是
+>   `ctx.vars.get("ok") != "1"`），模块级 `return` 非法。给 `shared/sandbox.py` 增加
+>   `evaluate_condition(expr, *, ctx_vars, last_response=None, timeout_s=None) -> ConditionResult`
+>   `（ok, value, true_, error）`：内部包装成 `__value__ = (expr)` 复用**同一套护栏**（AST 预检、
+>   builtins 白名单、daemon 线程超时、vars 喂副本）。绝不另起一个裸 `eval()`——那等于绕开 §8.5
+>   的护栏，且两条求值路径会慢慢分叉。
+> ③ `api_case` 要走 `api_case_resolve`，而它 `ensure_project_access(ctx, pid)` + `ctx.require
+>   ("api:case:read")` —— **需要发起人身份**。T6 的 ExecutionContext 没这字段。给它加两个可选
+>   关键字：`actor`（供 handler 构造 ServiceCtx 的 (user_id, user_name, is_system_admin, perms,
+>   entry) 快照）与 `transport`。1A 确有 `set_debug_transport(factory)`（api_test/services.py:235,
+>   模块级全局钩子供 api_debug 注入），**引擎不复用它**：① 全局钩子在同进程并发多个 run 时会
+>   互相踩（pytest 并行、worker 多任务都可能），② 引擎 import api_test 直接破契约 1。
+>   因此走**每次执行传入**的 `ctx.transport`：生产 None 走真实网络，测试注入 ASGITransport
+>   内存靶，handler 原样透传给 run_api（手法与 1A 同源，作用域从全局收到每次执行）。
+> （勘误更正记录：本条初稿曾断言 `set_debug_transport` 在仓库里不存在——那是 findstr 的一次
+>   漏报，实际存在于 `api_test/services.py:235`。教训：**工具说「没有」不等于没有**，
+>   结论要用第二种方法复核（本次改用 Python rglob 逐文件扫描才算数）。
+> ④ **撤回一条我自己造出来的勘误**：初稿曾写「`loop.mode="count"` 必须有 `config.count`」，
+>   并要求改 T4 的 graph.py 与其 4 处测试。复核设计文档 §7.4 与 §8.6 后确认**这个字段根本不该
+>   存在**：文档里 loop 的 config 只有 `mode` / `cond` / `max_iter` 三件，从未出现 `count`；
+>   T4 已提交的语义是「count 模式恰好跑 `max_iter` 轮，while 模式最多 `max_iter` 轮」——
+>   一个上限字段兼两职，简单且不会自相矛盾（若再加 count，就会问 count>max_iter 时谁赢）。
+>   因此**不动 graph.py，不动 T4 的测试**：count 与 while 的唯一区别是退出原因。
+>   教训：改一份已提交、被 27 条测试钉着的契约之前，先证明现契约真的表达不了需求；
+>   这次是我先假设了「次数必须有独立字段」，再回头找证据。
+> ⑤ `run_children` 的返回必须是**可判定的聚合**，否则 loop/if 无法决定父状态。定死：
+>   `run_children(nodes, parent_key) -> BranchResult`，
+>   `BranchResult{status: "pass"|"fail"|"error"|"skip"|"cancelled", stopped: bool, outcomes: list}`
+>   —— `stopped` 表示因 fail_fast/cancel 提前中断（容器据此不再起下一轮）。T8 的 runner 实现同一
+>   契约；T7 用假 run_children 驱动容器语义，所以先把形状钉死。
+> ⑥ `foreach` 的 item 写进 vars 时仍受 T6「vars 一律 str」约束：标量 `str()`，dict/list
+>   `json.dumps(ensure_ascii=False)`，脚本里再 `json.loads(ctx.vars["u"])`。不写死这条，画布上
+>   `${u}` 的显示与断言里的比较会各说各话。
+
+- [ ] **Step 1: 写失败测试**（表驱动 + ASGITransport 内存靶，手法见 1A `tests/test_execution_core.py`：给 run_api 传 transport；**不用** `set_debug_transport`，那是 api_debug 的模块级全局钩子，见勘误 ③）：13 个 kind 各至少一例，必含 loop.while 三次后条件成立退出、loop 到 max_iter 上限、if 走 else、foreach 三行各执行一次且 item_var 逐行变化、break 提前跳出、extract 后下一步 `${uid}` 生效、assert 失败判 fail、group 串行顺序、sleep 300ms 中途置 cancel → 提前结束。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): kind handler registry — api steps and all logic controls`
 
 ### Task 8: 顺序解释执行 + 数据集行展开（§8.6）
