@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     model_seed_name: str = "fundgpt-coder-next"
     model_seed_api_key: str = ""
     artifacts_dir: str = "backend/data/artifacts"
+    # §8.8 的 64KB 线：单条 detail 超阈值的大字段外置为制品文件，DB 只存 ref+head
+    artifact_max_bytes: int = 65536
     agent_max_tool_calls: int = 25
     jwt_ttl_hours: int = 12
 
