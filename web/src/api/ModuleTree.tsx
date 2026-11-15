@@ -22,6 +22,11 @@ interface Props {
   onChanged: () => void;         // 变更后父组件重拉树 + 列表
   canManage: boolean;            // api:def:delete 同位（MEMBER 无 *:delete 天然禁）
   canCreate: boolean;
+  // 场景模块树（1B T17）复用本组件：交互约定完全一致，只有端点前缀与文案名词不同。
+  // 全部可选且默认 = 接口模块原行为，api.tsx 一行不用改。
+  apiBase?: string;              // 默认 "/api-modules"；场景传 "/scenario-modules"
+  allLabel?: string;             // 默认「全部接口」
+  noun?: string;                 // 删除/彻底删除文案里的资产名词，默认「接口」
 }
 
 type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: string; id?: string };
@@ -29,6 +34,8 @@ type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: 
 interface TreeNode { key: string; title: ReactNode; children?: TreeNode[] }
 
 export default function ModuleTree(p: Props) {
+  const base = p.apiBase ?? "/api-modules";
+  const noun = p.noun ?? "接口";
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -44,10 +51,10 @@ export default function ModuleTree(p: Props) {
     setSaving(true);
     try {
       if (prompt.kind === "rename" && prompt.id) {
-        await patch("/api-modules/" + prompt.id, { project_id: p.projectId, name: v });
+        await patch(base + "/" + prompt.id, { project_id: p.projectId, name: v });
         message.success("已重命名");
       } else {
-        await post("/api-modules", { project_id: p.projectId, parent_id: prompt.parent, name: v });
+        await post(base, { project_id: p.projectId, parent_id: prompt.parent, name: v });
         message.success("模块已创建");
       }
       setPrompt(null); setName(""); p.onChanged();
@@ -57,11 +64,11 @@ export default function ModuleTree(p: Props) {
   function remove(id: string, label: string) {
     Modal.confirm({
       title: "模块进回收站？",
-      content: "「" + label + "」连子孙一起进回收站；接口不会被删，恢复后原样回归。",
+      content: "「" + label + "」连子孙一起进回收站；" + noun + "不会被删，恢复后原样回归。",
       okText: "放入回收站", okButtonProps: { danger: true }, cancelText: "取消",
       onOk: async () => {
         try {
-          await post("/api-modules/" + id + "/delete", { project_id: p.projectId });
+          await post(base + "/" + id + "/delete", { project_id: p.projectId });
           message.success("已放入回收站");
           if (p.selected === id) p.onSelect(null);
           p.onChanged();
@@ -72,7 +79,7 @@ export default function ModuleTree(p: Props) {
 
   async function restore(id: string) {
     try {
-      await post("/api-modules/" + id + "/restore", { project_id: p.projectId });
+      await post(base + "/" + id + "/restore", { project_id: p.projectId });
       message.success("已恢复");
       p.onChanged();
     } catch { /* toast */ }
@@ -82,10 +89,11 @@ export default function ModuleTree(p: Props) {
     if (!purge) return;
     setPurging(true);
     try {
-      const r = await post<{ purged_modules: number; detached_definitions: number }>(
-        "/api-modules/" + purge.id + "/purge", { project_id: p.projectId, confirm_name: purge.name });
+      const r = await post<{ purged_modules: number; detached_definitions?: number; detached_scenarios?: number }>(
+        base + "/" + purge.id + "/purge", { project_id: p.projectId, confirm_name: purge.name });
+      const detached = r.detached_definitions ?? r.detached_scenarios ?? 0;
       message.success("已彻底删除 " + r.purged_modules + " 个模块"
-        + (r.detached_definitions ? "，" + r.detached_definitions + " 个接口转为未分类" : ""));
+        + (detached ? "，" + detached + " 个" + noun + "转为未分类" : ""));
       setPurge(null); setPurgeName("");
       if (p.selected === purge.id) p.onSelect(null);
       p.onChanged();
@@ -161,7 +169,7 @@ export default function ModuleTree(p: Props) {
           selectedKeys={p.selected ? [p.selected] : []}
           defaultExpandAll
           treeData={[
-            ...(p.inRecycled ? [] : [{ key: "__all", title: <span data-testid="module-all">全部接口</span> }]),
+            ...(p.inRecycled ? [] : [{ key: "__all", title: <span data-testid="module-all">{p.allLabel ?? "全部接口"}</span> }]),
             ...nodes.map(toNode),
           ]}
           onSelect={(keys) => {
@@ -194,7 +202,7 @@ export default function ModuleTree(p: Props) {
           <Typography.Text strong>无法恢复</Typography.Text>。
         </Typography.Paragraph>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-          模块下的接口不会被删，会变成「未分类」，仍然可以在列表里找到。
+          模块下的{noun}不会被删，会变成「未分类」，仍然可以在列表里找到。
         </Typography.Paragraph>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
           输入模块名 <Typography.Text code>{purge?.name}</Typography.Text> 以确认。
