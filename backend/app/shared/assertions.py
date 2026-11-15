@@ -40,8 +40,12 @@ def _eq(actual: Any, expected: Any) -> bool:
 
 
 def _row(a: dict, passed: bool, actual: Any = None, error: str | None = None) -> dict:
-    return {"type": a.get("type"), "passed": passed, "expected": a.get("expected"),
-            "actual": actual, "error": error}
+    row = {"type": a.get("type"), "passed": passed, "expected": a.get("expected"),
+           "actual": actual, "error": error}
+    # 回显 path：一个接口挂多条 jsonpath 断言时，结果卡得能看出是哪条在说话
+    if a.get("path"):
+        row["path"] = a["path"]
+    return row
 
 
 def _eval_one(a: dict, resp: ResponseView) -> dict:

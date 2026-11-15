@@ -27,3 +27,15 @@ def test_all_types():
 
 def test_empty_assertions():
     assert evaluate([], R) == []
+
+
+def test_result_echoes_path():
+    """多条 jsonpath 断言同时跑时，结果卡要能看出是哪条：path 必须回显。"""
+    rows = evaluate([
+        {"type": "json_path_equals", "path": "$.data.token", "expected": "tk"},
+        {"type": "json_path_equals", "path": "$.code", "expected": 1},
+    ], R)
+    assert [r["path"] for r in rows] == ["$.data.token", "$.code"]
+    assert rows[0]["passed"] and not rows[1]["passed"]
+    # 非 jsonpath 类型不硬塞 path 键，前端才不会以为有路径可显示
+    assert "path" not in _res([{"type": "status_code", "expected": 200}])

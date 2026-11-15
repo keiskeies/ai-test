@@ -129,6 +129,8 @@ class ApiDebugIn(BaseModel):
     case_id: str | None = None
     env_id: str | None = None
     variables: dict[str, str] = {}
+    # 草稿调试归属：编辑器里改着没保存的请求，运行记录仍挂在该接口名下（列表徽标靠它）
+    subject_definition_id: str | None = None
 
 
 class DebugOut(BaseModel):

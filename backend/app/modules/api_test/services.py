@@ -221,6 +221,9 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     given = [payload.definition_id, payload.request, payload.case_id].count(None)
     if given != 2:
         raise ApiError("validation_failed", "definition_id / request / case_id 必须三选一", 422)
+    if payload.subject_definition_id is not None and (payload.definition_id or payload.case_id):
+        raise ApiError("validation_failed", "subject_definition_id 只在用 request 调试草稿时使用", 422,
+                       {"subject_definition_id": payload.subject_definition_id})
     dataset_row: dict[str, str] = {}
     if payload.definition_id is not None:
         e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
@@ -258,6 +261,13 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         req = ro.model_dump(exclude_none=True)
         explicit_timeout = "timeout_ms" in (ro.model_fields_set or set())
         subject_type, subject_id, subject_name = "inline", "inline", "临时请求"
+        if payload.subject_definition_id is not None:
+            # 草稿调试也要出现在接口行的「最近结果」里：归属到定义，但跑的仍是编辑器里的请求
+            owner = await _fetch(ctx.db, payload.project_id, payload.subject_definition_id)
+            assert_row_visible(owner, ctx, what="接口定义不存在")
+            if owner.status == "recycled":
+                raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": owner.id})
+            subject_type, subject_id, subject_name = "api_definition", owner.id, owner.name
     env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
     # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
