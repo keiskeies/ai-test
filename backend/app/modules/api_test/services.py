@@ -8,6 +8,9 @@ from app.core.errors import ApiError, Page, paginate
 from app.core.service import ensure_project_access, service
 from app.modules.api_test import schemas
 from app.modules.api_test.models import ApiDefinition
+from app.modules.execution.core import run_api
+from app.modules.execution.services import save_run
+from app.shared.vars import MissingVar, merge_vars
 from app.shared.visibility import assert_row_visible, visible_clause
 
 
@@ -137,3 +140,73 @@ async def _fetch(db, project_id: str, definition_id: str) -> ApiDefinition:
     if e is None:
         raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": definition_id})
     return e
+
+
+# —— 调试执行（T8）：传输钩子仅供测试注入（与 tasks.set_gateway_factory 同款） ——
+_transport_factory = None
+
+
+def set_debug_transport(factory) -> None:
+    global _transport_factory
+    _transport_factory = factory
+
+
+async def _resolve_via_registry(ctx, project_id: str, env_id: str | None):
+    """跨模块取环境数据：只经注册表调 env_resolve（契约 1：模块间不 import）。"""
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("env_resolve")
+    out = await spec.handler(spec.model.model_validate({"project_id": project_id, "env_id": env_id}), ctx)
+    return dict(out.model_dump())
+
+
+@service(
+    perm="api:debug:run", effect="write", name="api_debug",
+    description="单接口调试：真实发送请求并评估断言（对目标系统有外部副作用；返回全量响应与断言明细）",
+    http={"method": "POST", "path": "/api-debug", "tags": ["api_test"]},
+)
+async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:debug:run")
+    assert ctx.db is not None
+    if (payload.definition_id is None) == (payload.request is None):
+        raise ApiError("validation_failed", "definition_id 与 request 必须二选一", 422)
+    if payload.definition_id is not None:
+        e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+        assert_row_visible(e, ctx, what="接口定义不存在")
+        req = dict(e.request or {})
+        req.setdefault("method", e.method)
+        req.setdefault("url", e.path)
+        explicit_timeout = True  # 定义内 request 已含显式 timeout 默认值
+        subject_type, subject_id, subject_name = "api_definition", e.id, e.name
+    else:
+        ro = payload.request
+        assert ro is not None
+        req = ro.model_dump(exclude_none=True)
+        explicit_timeout = "timeout_ms" in (ro.model_fields_set or set())
+        subject_type, subject_id, subject_name = "inline", "inline", "临时请求"
+    env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
+    # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
+    variables = merge_vars(dict((k, v) for k, v in env["vars"]), payload.variables)
+    # 请求头：环境层为底，请求自身同名（大小写不敏感）覆盖
+    own = [[str(k), str(v)] for k, v in (req.get("headers") or [])]
+    own_keys = {k.lower() for k, _v in own}
+    req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
+    if env["timeout_ms"] and not explicit_timeout:
+        req["timeout_ms"] = env["timeout_ms"]
+    transport = _transport_factory() if _transport_factory else None
+    try:
+        result = await run_api(req, variables=variables, transport=transport)
+    except MissingVar as e:
+        raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
+    rec = await save_run(ctx.db, project_id=payload.project_id, subject_type=subject_type,
+                         subject_id=subject_id, subject_name=subject_name,
+                         env_id=payload.env_id, env_name=env["env_name"], trigger="debug",
+                         result=result, request_snapshot=req, created_by=ctx.user_id)
+    await ctx.db.commit()
+    return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
+                             status=result.status, headers=result.headers,
+                             body_text=result.body_text, truncated=result.truncated,
+                             body_size=result.body_size, elapsed_ms=result.elapsed_ms,
+                             error=result.error, assertions=result.assertions,
+                             env_name=env["env_name"])

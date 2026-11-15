@@ -113,3 +113,28 @@ class ApiDefOut(BaseModel):
     owner_id: str | None = None
     project_public: bool = True
     produced: list[ProducedRef] = []
+
+
+class ApiDebugIn(BaseModel):
+    """调试入参：definition_id / request 二选一；variables 为调试临时最高优先级层。"""
+
+    project_id: str
+    definition_id: str | None = None
+    request: RequestObject | None = None
+    env_id: str | None = None
+    variables: dict[str, str] = {}
+
+
+class DebugOut(BaseModel):
+    run_id: str
+    ok: bool
+    passed: bool
+    status: int | None = None
+    headers: dict[str, str] = {}
+    body_text: str | None = None
+    truncated: bool = False
+    body_size: int = 0
+    elapsed_ms: int = 0
+    error: str | None = None
+    assertions: list[dict] = []
+    env_name: str | None = None
