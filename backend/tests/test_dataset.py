@@ -101,3 +101,63 @@ async def test_dataset_list_reports_used_by(client, make_user) -> None:
     await client.post("/api/v1/api-cases/" + c1 + "/delete", json={"project_id": pid}, headers=h)
     lst2 = (await client.get("/api/v1/datasets", params={"project_id": pid}, headers=h)).json()["items"]
     assert lst2[0]["used_by"] == 1, lst2
+
+
+async def test_restore_blocked_when_dataset_gone(client, make_user) -> None:
+    """恢复期校验（R82 裁定）：回收期间数据集被硬删 → 恢复用例必须 409 点名缺失数据集。
+
+    旧行为：恢复成功 → 用例在列表里看着健康，执行期 resolve 才 404「数据集不存在」，
+    永远跑不动。不许静默清绑（dataset_id 悄悄变 null 是降级：用户以为绑着）。
+    """
+    _, h, pid = await _setup(client, make_user, "RG")
+    rd = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "接口", "method": "GET", "path": "/x",
+        "request": {"method": "GET", "url": "http://t/x"}}, headers=h)
+    did = rd.json()["id"]
+    ds = await client.post("/api/v1/datasets", json={"project_id": pid, "name": "将被删集",
+                             "columns": ["a"], "rows": [["1"]]}, headers=h)
+    dsid = ds.json()["id"]
+    c = await client.post("/api/v1/api-cases", json={"project_id": pid, "definition_id": did,
+                             "name": "绑集用例", "dataset_id": dsid}, headers=h)
+    cid = c.json()["id"]
+    await client.post("/api/v1/api-cases/" + cid + "/delete",
+                      json={"project_id": pid, "case_id": cid}, headers=h)
+    # 无场景扣押的回收用例不拦数据集删除（test_dataset_referenced_delete_guard 钉着的语义）
+    assert (await client.post("/api/v1/datasets/" + dsid + "/delete",
+                              json={"project_id": pid, "dataset_id": dsid},
+                              headers=h)).status_code == 200
+    r = await client.post("/api/v1/api-cases/" + cid + "/restore",
+                          json={"project_id": pid, "case_id": cid}, headers=h)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "dataset_missing", r.json()
+    assert "将被删集" in r.json()["message"] or dsid in str(r.json()["details"]), \
+        "409 必须点名缺失的数据集，用户才知道去解绑"
+    # 修复路径敞开：回收态用例解绑（dataset_set=true + null），再恢复就成功
+    u = await client.patch("/api/v1/api-cases/" + cid, json={
+        "project_id": pid, "case_id": cid, "dataset_set": True, "dataset_id": None}, headers=h)
+    assert u.status_code == 200, u.text
+    r2 = await client.post("/api/v1/api-cases/" + cid + "/restore",
+                           json={"project_id": pid, "case_id": cid}, headers=h)
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["dataset_id"] is None
+
+
+async def test_restore_with_live_dataset_unaffected(client, make_user) -> None:
+    """数据集还活着 → 恢复照旧成功且绑带保留（本修复不许误伤常规回收-恢复）。"""
+    _, h, pid = await _setup(client, make_user, "RG2")
+    rd = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "接口2", "method": "GET", "path": "/y",
+        "request": {"method": "GET", "url": "http://t/y"}}, headers=h)
+    did = rd.json()["id"]
+    ds = await client.post("/api/v1/datasets", json={"project_id": pid, "name": "活集",
+                             "columns": ["a"], "rows": [["1"]]}, headers=h)
+    dsid = ds.json()["id"]
+    c = await client.post("/api/v1/api-cases", json={"project_id": pid, "definition_id": did,
+                             "name": "好用例", "dataset_id": dsid}, headers=h)
+    cid = c.json()["id"]
+    await client.post("/api/v1/api-cases/" + cid + "/delete",
+                      json={"project_id": pid, "case_id": cid}, headers=h)
+    r = await client.post("/api/v1/api-cases/" + cid + "/restore",
+                          json={"project_id": pid, "case_id": cid}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["dataset_id"] == dsid

@@ -288,6 +288,11 @@ async def api_case_restore(payload: schemas.CaseGetIn, ctx) -> BaseModel:
 
     可达性仍跟着定义走（_visible_case 里那道 assert_def_alive）：
     接口还在回收站时，单独把它的用例捞出来没有意义，列表里也看不见。
+
+    恢复期校验数据集（R82 裁定）：回收期间数据集可以被删（无场景扣押的回收用例不拦
+    删除——purge 出口语义），恢复就是「绑着不存在的数据集」重新变得可执行的唯一时刻。
+    在这里响亮 409 并点名缺失数据集，胜过放它回列表里装健康、执行期才 resolve 404。
+    不静默清绑：dataset_id 悄悄变 null 是降级，用户以为还绑着（§13 纪律 1）。
     """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:case:update")
@@ -295,6 +300,15 @@ async def api_case_restore(payload: schemas.CaseGetIn, ctx) -> BaseModel:
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     if c.status != "recycled":
         raise ApiError("not_found", "用例不在回收站", 404, {"case_id": c.id})
+    if c.dataset_id:
+        ds = (await ctx.db.execute(select(DataSet).where(
+            DataSet.id == c.dataset_id,
+            DataSet.project_id == payload.project_id))).scalar_one_or_none()
+        if ds is None:
+            raise ApiError("dataset_missing",
+                           "用例绑定的数据集已不存在（id=" + c.dataset_id +
+                           "），恢复后无法执行；请先编辑用例解绑数据集再恢复", 409,
+                           {"case_id": c.id, "dataset_id": c.dataset_id})
     c.status = "normal"
     await ctx.db.commit()
     return await _case_out(ctx.db, c)
