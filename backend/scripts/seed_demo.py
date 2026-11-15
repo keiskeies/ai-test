@@ -59,6 +59,39 @@ DEMO_APIS = [
     ("查询订单-1号单", "GET", "/order/1", True, None),
 ]
 
+# 1B 演示场景（T23）：登录 → 提取 token → 轮询查单（while，条件不再成立即停）→ 断言。
+# 步骤 ref 指向下面种下的用例 id（seed 时解析回填）；graph 必须零 issue 过 T4 校验。
+DEMO_SCENARIO = "演示：登录-取token-轮询查单-断言"
+
+
+def demo_scenario_graph(login_case_id: str, query_case_id: str) -> dict:
+    """4 步演示场景（§7.4 协议；计划 T23 判据：登录→提取→循环查单 while→断言）。
+
+    loop 的 cond 用 extract 出来的 order_status 判「还没到 PAID 就再查」：
+    靶场第一次就返回 PAID，所以恰好跑 1 轮——轮询语义在图上诚实可见，
+    而不是把 count 硬写成 1 假装是轮询。
+    """
+    return {"version": 1, "nodes": [
+        {"key": "login", "kind": "api_case", "name": "登录获取令牌", "ref": login_case_id,
+         "config": {}, "children": []},
+        {"key": "tok", "kind": "extract", "name": "提取 token", "ref": None,
+         "config": {"rules": [{"var": "token", "expr": "$.token"}]}, "children": []},
+        {"key": "poll", "kind": "loop", "name": "轮询查单（while 未到 PAID）", "ref": None,
+         "config": {"mode": "while", "cond": "ctx.vars.get('order_status','') != 'PAID'",
+                    "max_iter": 3},
+         "children": [
+             {"key": "poll.q", "kind": "api_case", "name": "查询订单", "ref": query_case_id,
+              "config": {"headers": [["Authorization", "Bearer ${token}"]]}, "children": []},
+             {"key": "poll.st", "kind": "extract", "name": "记录订单状态", "ref": None,
+              "config": {"rules": [{"var": "order_status", "expr": "$.status"}]},
+              "children": []}]},
+        {"key": "fin", "kind": "assert", "name": "终局断言：已到 PAID", "ref": None,
+         "config": {"assertions": [
+             {"type": "status_code", "expected": 200},
+             {"type": "json_path_equals", "path": "$.status", "expected": "PAID"}]},
+         "children": []},
+    ]}
+
 
 async def main() -> int:
     from app.core.db import get_sessionmaker
@@ -168,6 +201,56 @@ async def main() -> int:
                            priority="P2", request={"url": "${base_url}/order/${oid}"},
                            dataset_id=ds.id))
             print("[seed] 用例已建: 数据驱动（绑 " + ds.name + "）")
+
+        # 1B 演示场景：登录 → 提取 token → 轮询查单（while）→ 断言（幂等）
+        from app.modules.scenario.graph import iter_nodes
+        from app.modules.scenario.models import Scenario
+
+        login_case = (await db.execute(select(ApiCase).where(
+            ApiCase.project_id == proj.id, ApiCase.definition_id == defs["登录获取令牌"].id,
+            ApiCase.name == "登录冒烟"))).scalar_one_or_none()
+        if login_case is None:
+            lc = ApiCase(project_id=proj.id, definition_id=defs["登录获取令牌"].id,
+                         name="登录冒烟", priority="P1")
+            db.add(lc)
+            await db.flush()
+            login_case = lc
+            print("[seed] 用例已建: 登录冒烟")
+        query_case = ex2 if ex2 is not None else (await db.execute(select(ApiCase).where(
+            ApiCase.project_id == proj.id, ApiCase.name == "数据驱动"))).scalar_one_or_none()
+        if query_case is None:
+            qc = ApiCase(project_id=proj.id, definition_id=c2.id, name="数据驱动",
+                         priority="P2", request={"url": "${base_url}/order/${oid}"},
+                         dataset_id=ds.id)
+            db.add(qc)
+            await db.flush()
+            query_case = qc
+            print("[seed] 用例已建: 数据驱动（补建）")
+        sc = (await db.execute(select(Scenario).where(
+            Scenario.project_id == proj.id, Scenario.name == DEMO_SCENARIO))).scalar_one_or_none()
+        if sc is None:
+            sg = demo_scenario_graph(login_case.id, query_case.id)
+            db.add(Scenario(project_id=proj.id, module_id=None, name=DEMO_SCENARIO,
+                            priority="P1", step_graph=sg,
+                            variables={}, fail_fast=True,
+                            owner_id=None, project_public=True,
+                            step_count=sum(1 for _ in iter_nodes(sg)),
+                            updated_by=None))
+            print("[seed] 演示场景已建:", DEMO_SCENARIO)
+        else:
+            # 幂等：只把 ref 修到当前用例 id（演示库重建过用例时自愈），不碰用户改过的别的字段
+            g = sc.step_graph or {}
+            fixed = False
+            for n in g.get("nodes", []):
+                if n.get("key") == "login" and n.get("ref") != login_case.id:
+                    n["ref"] = login_case.id
+                    fixed = True
+                if n.get("key") == "poll.q" and n.get("ref") != query_case.id:
+                    n["ref"] = query_case.id
+                    fixed = True
+            if fixed:
+                sc.step_graph = g
+                print("[seed] 演示场景 ref 已自愈:", DEMO_SCENARIO)
 
         # 演示成员：只读 + 一名项目管理员。
         # 「只读成员视角」是演示的最后一段（§10.1 写按钮消失），密码固定并写进手册：
