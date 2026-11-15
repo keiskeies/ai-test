@@ -14,11 +14,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, func, select
 
 from app.core.errors import ApiError, Page, paginate_desc
 from app.core.service import ensure_project_access, service
 from app.modules.execution.models import RunArtifact, RunRecord, RunStepResult
+from app.modules.execution.services import RUN_STATUS_PATTERN, settle_dead_run
 from app.modules.execution.timefmt import APP_USER, iso_dt
 
 
@@ -28,7 +29,8 @@ class ReportListIn(BaseModel):
     subject_id: str | None = None
     # 触发方式（§11.4.15 第二筛选）——词表与 RunListIn 同一张（R46）
     trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
-    status: str | None = Field(default=None, pattern="^(passed|failed|error)$")
+    # T9：词表与 RunListIn 同一张（queued/running/cancelled 库里真会写，报告中心也要筛得出）
+    status: str | None = Field(default=None, pattern=RUN_STATUS_PATTERN)
     env_id: str | None = None
     created_by: str | None = None
     since: str | None = None   # started_at >= since（ISO，闭区间，§11.4.15 时间筛选）
@@ -143,6 +145,21 @@ def _pass_rate(stats: dict | None) -> float | None:
     return float(int(stats.get("pass") or 0) / denom)
 
 
+def _decode_cursor_dt(value: str) -> datetime:
+    """游标里的排序键 → 库内 naive UTC（aware 输入先归零偏移，与 _parse_iso 同口径）。
+
+    抛 ValueError 而不是 ApiError：让 paginate_desc 统一归成 bad_cursor 400——
+    「游标坏了」与「筛选参数格式错」是两个错，信封 code 不该混用。
+    """
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError as e:
+        raise ValueError("bad cursor datetime") from e
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
+
+
 @service(
     perm="api:run:read", effect="read", name="report_list",
     description="报告中心列表：时间/场景/触发/执行人/环境/结果筛选，默认不含调试运行",
@@ -177,11 +194,17 @@ async def report_list(payload: ReportListIn, ctx) -> BaseModel:
         stmt = stmt.where(RunRecord.started_at >= since)
     if until:
         stmt = stmt.where(RunRecord.started_at <= until)
-    stmt = stmt.order_by(RunRecord.started_at.desc(), RunRecord.id.desc())
+    # R70：排序键必须 COALESCE(started_at, created_at)。queued/running 与 1A 老行
+    # started_at IS NULL，而 MySQL DESC 把 NULL 排最后 + 游标键吐 "" → 下一页必 400
+    # bad_cursor（实测：e2e 库 113 行全是 NULL）。COALESCE 永不为 NULL（created_at
+    # NOT NULL），_desc_conds 的 < 谓词因此也永远可判。对外仍回真 started_at：
+    # 「没开始」如实显示「—」，但不再从时间线里消失。
+    sort_key = func.coalesce(RunRecord.started_at, RunRecord.created_at)
+    stmt = stmt.order_by(sort_key.desc(), RunRecord.id.desc())
     page = await paginate_desc(
-        ctx.db, stmt, key_cols=[RunRecord.started_at, RunRecord.id],
-        row_key=lambda row: [row[0].started_at.isoformat() if row[0].started_at else "", row[0].id],
-        decode_key=lambda parts: [datetime.fromisoformat(str(parts[0])), str(parts[1])],
+        ctx.db, stmt, key_cols=[sort_key, RunRecord.id],
+        row_key=lambda row: [(row[0].started_at or row[0].created_at).isoformat(), row[0].id],
+        decode_key=lambda parts: [_decode_cursor_dt(str(parts[0])), str(parts[1])],
         cursor=payload.cursor, size=payload.size,
     )
     items = []
@@ -213,6 +236,7 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
     if row is None:
         raise ApiError("not_found", "报告不存在", 404, {"run_id": payload.run_id})
     r, n = row
+    await settle_dead_run(ctx.db, r)  # 与 run_get 同一判据：报告中心也要给中断态上色（RF6）
 
     rows = (await ctx.db.execute(
         select(RunStepResult).where(RunStepResult.run_id == payload.run_id)

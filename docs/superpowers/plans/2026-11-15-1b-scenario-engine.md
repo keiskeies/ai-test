@@ -421,6 +421,29 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 - **租约/取消的键名是跨模块协议**：`execution` 读路径要判「进程中断」（Review Focus 6），但契约 4 不许它
   import `scenario.engine.events`。它只能用 `app.core.eventbus.get_bus().exists_key("run.lease."+run_id)`，
   键名字符串因此存在于两处 → **钉一条字符串相等测试**（两边各引用一次），改一边必红。
+- **测试/演示环境的 exec_mode 裁定（T9 落地时定，owner 已裁）**：`exec_mode` 默认保持 celery，
+  但 `backend/tests/conftest.py` 以 `os.environ.setdefault("TP_EXEC_MODE","inline")` 给 pytest 设默认
+  （显式声明仍优先——T24 的 celery 端到端自配），`web/playwright.config.ts` 的 e2e webServer env
+  同样加 `TP_EXEC_MODE:"inline"`。理由必须说在白处：**D5「执行链真走 worker」的唯一证明点是
+  `scripts/verify_worker.py`（真 broker + 真 worker 子进程）**；e2e 断言的是产品行为，把 e2e 绑在
+  第二个受管进程上只会添 flake、不会多覆盖任何 worker 做出来不一样的东西。手工/演示用 celery 时
+  「没开 worker」必须是响亮的 503（R42 的承诺），三处都不许出现「悄悄降级」。
+- **报告排序键裁定（R70 落码）**：`report_list` 按 `COALESCE(started_at, created_at)` 降序 + id 兜底，
+  对外仍回真 `started_at`（未开始/1A 老行如实显示「—」但参与时间线）。**不**给 queued 提前写
+  `started_at`——「开始」一个词两个意思、耗时列跟着说谎（R70 原文）。游标键因此永不为 NULL，
+  `bad_cursor` 断链（R70 实测）由构造消灭。`run_record_list` 的游标走 `created_at`（NOT NULL），**不动**。
+  连带：`ReportListIn.status` 的 pattern 与 `RunListIn.status` 同源放宽为六态词表
+  （queued/running/passed/failed/error/cancelled），否则报告中心筛不出 running/cancelled。
+- **actor 携带方式修正（落地回填，对原文「_amain 传 actor={owner 快照}」的最小改动）**：actor 由
+  `enqueue` 的调用方携带（T11 的 `scenario_run` 有真 ctx 身份），随 Celery 任务参数传给 worker。
+  不按原文「worker 端查 owner 快照」：① scenario import iam 破契约 1；② 谁触发、以谁的身份跑，
+  本来就该由触发点定，owner 兜底反而制造「谁都不负责」的执行。`actor=None` = 系统触发，
+  runner 已有「缺身份」降级语义（T8 落地回填）。
+- **worker 协程的两处落地修正（实测逼出，写进计划免得复刻 spike 的坑）**：
+  ① `init_bus()` 从 `_boot()` 挪进任务协程体内：redis-asyncio 连接池绑死首次使用的 loop，
+  solo 池每任务一个 `asyncio.run`，复用全局旧 bus 会在第二个任务上炸 "attached to a different loop"；
+  ② `_amain` 用一次性 NullPool 引擎（用完 dispose），不用 `app.core.db` 的全局 sessionmaker——
+  同一条 loop 亲和性教训（1A 踩过 asyncmy 跨循环）。
 - Produces:
   - `app/worker.py`：`celery_app`（broker/backend 用 `settings.redis_url`，`task_serializer="json"`、`worker_send_task_events=False`、`worker_prefetch_multiplier=1`）；`@celery_app.task(name="scenario.run")` → `_boot()` → `asyncio.run(_amain(run_id))`；`_boot()` = **幂等调用 `from app.main import create_app; create_app()`**（不叫 REGISTRY 就是空的，1A 已证实）+ `init_bus()`；`_amain` 载 run/场景 → `renew_lease`（抢不到 = 已有他人持有 → 直接退出，不双跑）→ run 转 `running` + `started_at` → `run_graph(**载荷)` → publish `run_end` → 释放租约。Windows 起法写进 README：`celery -A app.worker:celery_app worker --pool=solo -l info`
   - `_amain` 必须传 `variables=scenario.variables` 与 `actor={owner 快照}`（R67：不传则场景变量层与身份缺失）

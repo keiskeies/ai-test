@@ -397,3 +397,80 @@ async def test_readonly_member_can_read_reports(client, session, make_user) -> N
     step = await client.get("/api/v1/reports/" + rec.id + "/steps",
                             params={"project_id": pid, "run_id": rec.id, "step_key": "?"}, headers=hro)
     assert step.status_code == 404, "不存在的步骤给 404（不是 403）"
+
+
+# ---------- R70：NULL started_at 不再毒化游标（queued/1A 老行必须仍可翻页） ----------
+
+
+async def test_null_started_at_rows_survive_paging(client, session, make_user) -> None:
+    """R70 实测过的断链：MySQL DESC 把 NULL 排最后，旧 row_key 给 NULL 行吐 ""，
+
+    下一页 decode 直接 400 bad_cursor。T9 起 queued run 按定义 started_at IS NULL，
+    在默认筛选面上——项目攒过一页且页尾是 queued，用户就撞上「翻到一半会话坏了」。
+    修法（计划 T9 裁定）：排序键 COALESCE(started_at, created_at)，游标键永不为 NULL。
+    钉法遵裁定：**必须走真翻页**（page1 → next_cursor → page2 全 200 且无丢无重），
+    只测「NULL 排最后」会绿着放过这个 bug。
+    """
+    u, h = await make_user("rptnull")
+    pid = await _proj(client, h, "报告空开始时间翻页")
+    base = datetime.now(UTC).replace(microsecond=0)
+    ids: list[str] = []
+    # 25 条有 started_at + 20 条 NULL（queued 形态，created_at 也刻意排最后）：
+    # 页大小 20 → 第 2 页的边界行落在 NULL 区且 has_more=true —— 旧实现正是在
+    # 「页尾是 NULL 行」时吐出 "" 键游标、下一页 400。这是 R70 的失败形状本体。
+    for i in range(25):
+        r = RunRecord(project_id=pid, subject_type="scenario", subject_id="s",
+                      subject_name="t" + str(i), trigger="manual", status="passed",
+                      created_by=u.id, started_at=base - timedelta(minutes=i),
+                      created_at=base - timedelta(minutes=i))
+        session.add(r)
+        await session.commit()
+        ids.append(r.id)
+    for i in range(20):
+        r = RunRecord(project_id=pid, subject_type="scenario", subject_id="s",
+                      subject_name="q" + str(i), trigger="manual", status="queued",
+                      created_by=u.id, started_at=None,
+                      created_at=base - timedelta(hours=1, minutes=i))
+        session.add(r)
+        await session.commit()
+        ids.append(r.id)
+
+    seen: list[str] = []
+    cursor = None
+    pages = 0
+    while True:
+        params = {"project_id": pid, "size": 20}
+        if cursor:
+            params["cursor"] = cursor
+        r = await client.get("/api/v1/reports", params=params, headers=h)
+        assert r.status_code == 200, "第 " + str(pages + 1) + " 页 400/500：" + r.text
+        body = r.json()
+        seen.extend(x["id"] for x in body["items"])
+        cursor = body["next_cursor"]
+        pages += 1
+        assert pages <= 5, "翻页没收敛（游标回环？）"
+        if not cursor:
+            break
+    assert pages == 3, "45 行 / 页 20 应恰好 3 页"
+    assert sorted(seen) == sorted(ids), "翻页有丢或有重：" + str(len(seen)) + " vs " + str(len(ids))
+    # queued 行对外如实 started_at=None（「—」），但仍经 COALESCE(created_at) 参与时间线
+    got = (await client.get("/api/v1/reports", params={"project_id": pid, "size": 50},
+                            headers=h)).json()["items"]
+    nulls = [x for x in got if x["started_at"] is None]
+    assert len(nulls) == 20 and {x["id"] for x in nulls} == set(ids[25:])
+
+
+async def test_report_list_status_widened_and_running_filter(client, session,
+                                                             make_user) -> None:
+    """T9 词表连带：报告中心要筛得出 queued/running/cancelled（旧三态 pattern 会 422）。"""
+    u, h = await make_user("rptvocab")
+    pid = await _proj(client, h, "报告状态词表")
+    for st in ("queued", "running", "cancelled"):
+        session.add(RunRecord(project_id=pid, subject_type="scenario",
+                              subject_id="s-" + st, subject_name=st, trigger="manual",
+                              status=st, created_by=u.id))
+    await session.commit()
+    for st in ("queued", "running", "cancelled"):
+        r = await client.get("/api/v1/reports",
+                             params={"project_id": pid, "status": st}, headers=h)
+        assert r.status_code == 200 and [x["status"] for x in r.json()["items"]] == [st]

@@ -64,6 +64,10 @@ backend\.venv\Scripts\python.exe backend/scripts/seed_demo.py
 # 4.2 后端（cwd=backend）
 cd backend; .venv\Scripts\python.exe -m uvicorn app.server:app --port 8320
 
+# 4.2b 执行 worker（另开终端，cwd=backend）——1B 起场景执行走 Celery worker（D5），不开它
+#      场景执行会 503 executor_unavailable（这是设计：不静默降级）。Windows 必须 --pool=solo。
+cd backend; .venv\Scripts\python.exe -m celery -A app.worker:celery_app worker --pool=solo -l info
+
 # 4.3 前端（另开终端，cwd=web）：preview 跑的是构建产物，改过源码要先 pnpm build
 cd web; pnpm install; pnpm build; $env:TP_BACKEND="http://127.0.0.1:8320"; npx vite preview --port 5173
 ```

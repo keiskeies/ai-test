@@ -1,8 +1,12 @@
-"""靶场应用（:9999）：业主演示 + e2e 的假业务系统。1A 执行引擎复用。
+"""靶场应用（:9999，TP_TARGET_PORT 可覆盖）：业主演示 + e2e 的假业务系统。1A 执行引擎复用。
 
 启动：backend/.venv/Scripts/python.exe scripts/target_app.py
+端口 9999 是 e2e lane 的固定约定（playwright webServer 钉死它）；并行工具（如
+scripts/verify_worker.py）要起一份自己的靶场时必须换端口，用 TP_TARGET_PORT 指路。
 """
 from __future__ import annotations
+
+import os
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException
@@ -33,4 +37,5 @@ async def healthz() -> dict:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=9999, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("TP_TARGET_PORT", "9999")),
+                log_level="warning")

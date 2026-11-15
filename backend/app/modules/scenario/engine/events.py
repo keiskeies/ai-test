@@ -123,6 +123,16 @@ async def is_cancelled(bus: Any, run_id: str) -> bool:
 
 # ---- 运行租约：worker 崩溃后 run 不能永久停在 running（Review Focus 6）----
 
+def lease_key(run_id: str) -> str:
+    """租约键的唯一构造点。
+
+    execution 的读路径（run_get/report_get 判「进程中断」）受契约 4 所限不许 import
+    本模块，只能自带 "run.lease." 前缀拼键——键名因此存在于两处。test_execution_worker
+    用字符串相等测试钉死两处必须同步改；谁要改键名，从本函数改。
+    """
+    return "run.lease." + run_id
+
+
 async def renew_lease(bus: Any, run_id: str, owner: str, ttl: int = DEFAULT_LEASE_TTL_S) -> bool:
     """领取或续期。已被他人持有则返回 False——僵尸 worker 不能靠续租霸着 run。
 
@@ -131,7 +141,7 @@ async def renew_lease(bus: Any, run_id: str, owner: str, ttl: int = DEFAULT_LEAS
     最坏结果是同一 run 短暂双跑，报告以 (run_id, step_key, row_no) 覆盖写，
     不会留下双份脏数据。
     """
-    key = "run.lease." + run_id
+    key = lease_key(run_id)
     cur = await bus.get_key(key)
     if cur is not None and cur != owner:
         return False
@@ -141,21 +151,21 @@ async def renew_lease(bus: Any, run_id: str, owner: str, ttl: int = DEFAULT_LEAS
 
 async def lease_owner(bus: Any, run_id: str) -> str | None:
     """当前持有人：续租失败时这是唯一能告诉用户的证据（"被 worker-A 持有"）。"""
-    return await bus.get_key("run.lease." + run_id)
+    return await bus.get_key(lease_key(run_id))
 
 
 async def lease_alive(bus: Any, run_id: str) -> bool:
-    return await bus.exists_key("run.lease." + run_id)
+    return await bus.exists_key(lease_key(run_id))
 
 
 async def release_lease(bus: Any, run_id: str, owner: str) -> bool:
     """只有持有人能释放，避免误删接管者的租约。"""
-    if await bus.get_key("run.lease." + run_id) != owner:
+    if await bus.get_key(lease_key(run_id)) != owner:
         return False
-    await bus.del_key("run.lease." + run_id)
+    await bus.del_key(lease_key(run_id))
     return True
 
 
 __all__ = ["CANCEL_TTL_S", "DEFAULT_LEASE_TTL_S", "clear_cancel", "is_cancelled", "lease_alive",
-           "lease_owner", "publish", "release_lease", "renew_lease", "replay_events",
+           "lease_key", "lease_owner", "publish", "release_lease", "renew_lease", "replay_events",
            "request_cancel", "write_step"]

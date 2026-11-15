@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,6 +26,12 @@ class Settings(BaseSettings):
     artifact_max_bytes: int = 65536
     agent_max_tool_calls: int = 25
     jwt_ttl_hours: int = 12
+    # R42：执行链默认走 Celery worker（D5）。inline 只供 pytest 与「不开 worker 的单机演示」，
+    # 跑的是同一份引擎；把它当默认交付会让「真走 worker」变成空话。broker 不可达一律
+    # 503 executor_unavailable，不静默降级。
+    exec_mode: Literal["celery", "inline"] = "celery"
+    # §8.2：场景执行全局超时默认（场景未单独配置时用它）
+    max_runtime_default_ms: int = 1_800_000
 
 
 @lru_cache

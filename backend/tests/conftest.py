@@ -26,6 +26,10 @@ os.environ.setdefault("TP_FERNET_KEY", "")
 os.environ.setdefault("TP_ENV", "test")
 os.environ.setdefault("TP_BOOTSTRAP_ACCOUNT", "admin")
 os.environ.setdefault("TP_BOOTSTRAP_PASSWORD", "Admin@12345")
+# 默认 inline（R72）：pytest 没有 Celery worker，默认 celery 会让每条 enqueue 测试 503。
+# setdefault 不覆盖显式声明——想跑 celery 端到端的测试（T24）自己 setenv/monkeypatch。
+# inline 不是假执行：跑的是与 worker 同一份 run_graph（R42），差别只在谁起协程。
+os.environ.setdefault("TP_EXEC_MODE", "inline")
 
 
 def _sync_url(url: str) -> str:

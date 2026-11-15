@@ -36,6 +36,10 @@ export default defineConfig({
         TP_BOOTSTRAP_PASSWORD: "E2e@Pass123",
         TP_MODEL_SEED_BASE_URL: "fake://basic_two_tools",
         TP_MODEL_SEED_NAME: "fake-basic",
+        // e2e 后端没有 Celery worker：不设这个的话 exec_mode 默认 celery，任何执行场景的
+        // e2e 都会 503 executor_unavailable。inline 跑的是同一份引擎（R42）；「真走 worker」
+        // 由 backend/scripts/verify_worker.py 单独证明，e2e 只断言产品行为（计划 T9 裁定）。
+        TP_EXEC_MODE: "inline",
       },
       url: BACKEND + "/api/v1/healthz",
       timeout: 120_000,

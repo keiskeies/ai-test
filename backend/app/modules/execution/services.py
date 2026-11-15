@@ -1,10 +1,13 @@
-"""运行记录服务：写入口 save_run + 查询 @service（§13 简易运行记录；1B 报告中心升级）。
+"""运行记录服务：写入口 save_run / new_run + 查询 @service（§13；1B 报告中心升级）。
 
-契约 4：execution 不 import 其他 modules —— created_by_name 用表名 join app_user。
+契约 4：execution 不 import 其他 modules —— created_by_name 用表名 join app_user；
+租约键（Review Focus 6）用 get_bus().exists_key(...) 自己拼字符串。键名与
+scenario.engine.events.lease_key 存在于两处是契约 4 的直接代价，test_execution_worker
+的字符串相等测试钉死两处同步改（改一边必红）。
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, select
@@ -14,6 +17,11 @@ from app.core.service import ensure_project_access, service
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
 
+# 跨模块协议：与 scenario.engine.events.lease_key 的构造必须逐字相等（测试钉死）
+LEASE_KEY_PREFIX = "run.lease."
+# T9 词表：queued/running 由 enqueue 写入，cancelled 由 runner 写入（1A 只有终态三态）
+RUN_STATUS_PATTERN = "^(queued|running|passed|failed|error|cancelled)$"
+
 
 class RunListIn(BaseModel):
     project_id: str
@@ -21,7 +29,8 @@ class RunListIn(BaseModel):
     # 与 RunRecord.trigger 注释同一张词表（R46）：曾经允许库里从不写的 "case"、却拒绝
     # 模型自己声明的 manual/webhook，1B 一写 manual 就会被自己的列表接口 422。
     trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
-    status: str | None = Field(default=None, pattern="^(passed|failed|error)$")
+    # T9：执行链走 worker 后库里真会写 queued/running/cancelled——不放宽就筛不出「运行中」
+    status: str | None = Field(default=None, pattern=RUN_STATUS_PATTERN)
     cursor: str | None = None
     size: int = Field(default=20, ge=1, le=200)
 
@@ -54,6 +63,33 @@ class RunDetailOut(RunOut):
     request_snapshot: dict | None = None
     response_snapshot: dict | None = None
     assertions: list | None = None
+
+
+async def settle_dead_run(db, rec: RunRecord) -> bool:
+    """running 而租约键已消失 = 执行进程中断（Review Focus 6）。返回是否改写了状态。
+
+    worker 被杀后 run 不能永远 running：画布上的死节点、报告里的假「执行中」都比
+    一句「执行进程中断」坏得多。判据只有 Redis 键在不在——TTL 与 max_runtime 同量级，
+    活着的人必然在续租（T6 renew_lease）。
+
+    总线本身故障时**不判中断**（返回 False）：观测通道坏了不该反过来杀死一个可能还
+    活着的 run——误杀一个健康执行比放过一个僵尸难查得多（僵尸至少还会被 TTL 兜住）。
+    """
+    if rec.status != "running":
+        return False
+    from app.core.eventbus import get_bus
+
+    try:
+        alive = await get_bus().exists_key(LEASE_KEY_PREFIX + rec.id)
+    except Exception:
+        return False
+    if alive:
+        return False
+    rec.status = "error"
+    rec.error = "执行进程中断"
+    rec.finished_at = datetime.now(UTC).replace(tzinfo=None)
+    await db.commit()
+    return True
 
 
 def _base_out(r: RunRecord, name: str | None) -> dict:
@@ -116,8 +152,28 @@ async def run_get(payload: RunGetIn, ctx) -> BaseModel:
     if row is None:
         raise ApiError("not_found", "运行记录不存在", 404, {"run_id": payload.run_id})
     r, n = row
+    await settle_dead_run(ctx.db, r)  # 查询即自愈：running 但租约已失 → error（RF6）
     return RunDetailOut(**_base_out(r, n), request_snapshot=r.request_snapshot,
                         response_snapshot=r.response_snapshot, assertions=r.assertions)
+
+
+async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
+                  subject_name: str, env_id: str | None, env_name: str | None,
+                  trigger: str, created_by: str | None,
+                  max_runtime_ms: int | None = None) -> RunRecord:
+    """场景执行 run 的出生：status=queued（flush 不 commit，提交时机归调用方）。
+
+    与 save_run 的分工是口径而非历史包袱：save_run 从 RunResult 判终态（1A 单请求调试，
+    写完即终态）；new_run 只造 queued 行，终态由 runner 的执行结果回写——「status 由
+    执行决定」，所以这两个构造点都不会自己撒谎。
+    """
+    rec = RunRecord(project_id=project_id, subject_type=subject_type, subject_id=subject_id,
+                    subject_name=subject_name, env_id=env_id, env_name=env_name,
+                    trigger=trigger, status="queued", created_by=created_by,
+                    max_runtime_ms=max_runtime_ms)
+    db.add(rec)
+    await db.flush()
+    return rec
 
 
 async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
@@ -126,10 +182,11 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                    started_at: datetime | None = None, finished_at: datetime | None = None,
                    stats: dict | None = None, summary_graph: dict | None = None,
                    max_runtime_ms: int | None = None) -> RunRecord:
-    """运行历史的唯一写入口（commit 由调用方负责）。result = execution.core.RunResult。
+    """运行历史的构造点之一（commit 由调用方负责）。result = execution.core.RunResult。
 
     1A 的调用方不传终态字段（单接口调试没有步骤树），1B 场景执行传全：
     写入口保持唯一，避免两处各自决定 status 口径（1A Review Focus 的教训）。
+    场景批执行的出生走 new_run（queued），本函数只管「写完即终态」的单请求调试。
     """
     status = "error" if not result.ok else ("passed" if result.passed() else "failed")
     resp = None
