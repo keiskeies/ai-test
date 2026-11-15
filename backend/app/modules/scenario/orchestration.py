@@ -205,6 +205,12 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             graph = snap["graph"]
             variables = dict(snap.get("variables") or {})
             fail_fast = bool(snap.get("fail_fast", True if scen is None else scen.fail_fast))
+            # T20b：公共断言与 fail_fast 同路——入队时已解析进快照（草稿优先、缺省继承
+            # 保存行），这里只读快照，与裁定①「执行了什么以入队快照为准」同源。
+            # 键缺失 = 部署前的旧快照：与 fail_fast 同款回落保存行。
+            _ca = (snap.get("common_assertions") if "common_assertions" in snap
+                   else (scen.common_assertions if scen is not None else None))
+            common_assertions = list(_ca or [])
             sc_env_id = scen.env_id if scen is not None and scen.status == STATUS_NORMAL else None
             max_runtime = int(snap.get("max_runtime_ms")
                               or (scen.max_runtime_ms if scen else 0)
@@ -222,6 +228,7 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             graph = scen.step_graph
             variables = dict(scen.variables or {})
             fail_fast = bool(scen.fail_fast)
+            common_assertions = list(scen.common_assertions or [])
             sc_env_id = scen.env_id
             max_runtime = int(scen.max_runtime_ms or get_settings().max_runtime_default_ms)
         if not await renew_lease(bus, run_id, owner):
@@ -236,7 +243,8 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
                 db, project_id=rec.project_id, run_id=run_id, graph=graph,
                 env_id=sc_env_id, fail_fast=fail_fast,
                 max_runtime_ms=max_runtime,
-                transport=transport, variables=variables, actor=actor, bus=bus)
+                transport=transport, variables=variables, actor=actor, bus=bus,
+                common_assertions=common_assertions)
         except Exception as e:  # noqa: BLE001 引擎炸穿也要出完整结论：run 不能永远 running
             rec = await db.get(RunRecord, run_id)
             if rec is not None:

@@ -52,12 +52,14 @@ from app.modules.scenario.engine.events import is_cancelled, publish, write_step
 from app.modules.scenario.engine.handlers import (
     BranchResult,
     StepOutcome,
+    _describe_assertions,
     _is_true,
     _resolve_case,
     _worst,
     dispatch,
 )
 from app.modules.scenario.graph import iter_nodes
+from app.shared.assertions import ResponseView, evaluate
 from app.shared.vars import merge_vars
 
 
@@ -403,6 +405,7 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
                     actor: Mapping | None = None, bus: Any = None,
                     dataset_rows: Mapping | None = None,
                     last_response: Any = None,
+                    common_assertions: list | None = None,
                     replace_vars: bool = False) -> dict:
     """顺序执行 step_graph，返回 stats（含 run 层 status 与 message）。
 
@@ -418,6 +421,10 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     - replace_vars：True 时 variables 整层替换「全局⊕环境」——单步重跑的变量基底是
       当时的 vars_snapshot（已含全部层），运行之后新加的全局变量不该偷渡进重跑；
       env 仍供 headers/timeout。
+
+    T20b 公共断言（普通执行按需传入，不传行为与此前完全一致）：
+    - common_assertions：场景级质量门。拓扑全部跑完后对 ctx.last_response 求值，
+      任一失败 → run 判 failed（不是 error，§8.6）；last_response 为 None → 不判。
     """
     t0 = time.perf_counter()
     if bus is None:
@@ -483,6 +490,24 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     elif state_error is not None and status == "passed":
         status, message = "error", state_error
 
+    # T20b 公共断言（场景级质量门）：拓扑全部跑完后对最后一步响应求值。
+    # 三条口径（R85）：① last_response 为 None（空图/末步没发请求）→ 不判、不报错、
+    # 不产生断言行——拿「没响应」冒充「断言失败」是假红；② 任一失败 → run 判 failed
+    # 而非 error（§8.6：断言没过和跑不动是两个世界），error/cancelled 是更高的事实层，
+    # 不被「断言没过」改写；③ 全过不影响原结论。求值行只在门启用且有响应时进 stats。
+    common_rows: list[dict] | None = None
+    if common_assertions and ctx.last_response is not None:
+        _r = ctx.last_response
+        common_rows = evaluate(list(common_assertions),
+                               ResponseView(status=int(_r.get("status") or 0),
+                                            headers=dict(_r.get("headers") or {}),
+                                            body_text=_r.get("body"),
+                                            elapsed_ms=int(_r.get("elapsed_ms") or 0)),
+                               variables=ctx.vars)
+        if not all(r.get("passed") for r in common_rows) and status == "passed":
+            status = "failed"
+            message = "公共断言未通过：" + _describe_assertions(common_rows)
+
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0, "cancelled": 0}
     for key, _ in (_key_kind(n) for n in top):
@@ -492,6 +517,10 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     stats: dict[str, Any] = {"total": len(top), **counts, "elapsed_ms": elapsed_ms,
                              "rows_total": state.rows_total, "status": status,
                              "message": message}
+    # 公共断言求值行随 stats 进 run_record：报告页要能逐行看「哪条没过、期望/实际是什么」，
+    # 只有 message 一句话不够定位（与 message 同源，不二次判定）。
+    if common_rows is not None:
+        stats["common_assertions"] = common_rows
     summary = _summary(graph, state.results)
 
     rec = await db.get(RunRecord, run_id)

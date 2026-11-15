@@ -75,6 +75,8 @@ class ScenarioCreateIn(BaseModel):
     variables: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = Field(default=None, ge=1000)
+    # T20b 公共断言：场景级质量门，执行期对最后一步响应求值；空 = 不启用
+    common_assertions: list[dict[str, Any]] = Field(default_factory=list)
     env_id: str | None = None
     project_public: bool = True
 
@@ -99,6 +101,10 @@ class ScenarioUpdateIn(BaseModel):
     fail_fast: bool | None = None
     max_runtime_ms: int | None = Field(default=None, ge=1000)
     max_runtime_set: bool = False  # 显式声明改/清执行超时
+    # T20b 公共断言：与 max_runtime_set 同款显式声明位——None 只表示「不改」，
+    # 清空必须 common_assertions_set=True + common_assertions=[]（不许一值两义）。
+    common_assertions: list[dict[str, Any]] | None = None
+    common_assertions_set: bool = False
     env_id: str | None = None
     env_set: bool = False
     project_public: bool | None = None
@@ -143,6 +149,7 @@ class ScenarioOut(BaseModel):
     variables: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = None
+    common_assertions: list[dict[str, Any]] = Field(default_factory=list)
     env_id: str | None = None
     owner_id: str | None = None
     project_public: bool = True

@@ -62,6 +62,7 @@ def _out(s: Scenario, *, issues: list[dict] | None = None, produced: bool = Fals
         id=s.id, project_id=s.project_id, module_id=s.module_id, name=s.name, status=s.status,
         priority=s.priority, step_graph=s.step_graph, variables=dict(s.variables or {}),
         fail_fast=bool(s.fail_fast), max_runtime_ms=s.max_runtime_ms, env_id=s.env_id,
+        common_assertions=list(s.common_assertions or []),
         owner_id=s.owner_id, project_public=s.project_public, version=s.version,
         step_count=s.step_count, last_run_at=_iso(s.last_run_at),
         last_run_status=s.last_run_status, updated_by=s.updated_by,
@@ -129,6 +130,7 @@ async def scenario_create(payload: schemas.ScenarioCreateIn, ctx) -> schemas.Sce
                  priority=payload.priority, step_graph=payload.step_graph,
                  variables=dict(payload.variables or {}), fail_fast=payload.fail_fast,
                  max_runtime_ms=payload.max_runtime_ms, env_id=payload.env_id,
+                 common_assertions=list(payload.common_assertions or []),
                  owner_id=ctx.user_id, project_public=payload.project_public,
                  version=1, step_count=count, updated_by=ctx.user_id)
     ctx.db.add(s)
@@ -191,6 +193,9 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
         s.fail_fast = payload.fail_fast
     if payload.max_runtime_set:
         s.max_runtime_ms = payload.max_runtime_ms
+    if payload.common_assertions_set:
+        # 与 max_runtime_set 同款：显式声明位为真才落库（[] = 清空并停用，None = 不改）。
+        s.common_assertions = list(payload.common_assertions or [])
     if payload.env_set:
         s.env_id = payload.env_id
     if payload.project_public is not None:
@@ -287,6 +292,7 @@ async def scenario_duplicate(payload: schemas.ScenarioDuplicateIn, ctx) -> schem
                  else src.module_id, name=name, priority=src.priority, step_graph=src.step_graph,
                  variables=dict(src.variables or {}), fail_fast=bool(src.fail_fast),
                  max_runtime_ms=src.max_runtime_ms, env_id=src.env_id,
+                 common_assertions=list(src.common_assertions or []),
                  owner_id=ctx.user_id, project_public=src.project_public, version=1,
                  step_count=src.step_count, updated_by=ctx.user_id)
     ctx.db.add(s)
@@ -526,9 +532,12 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
     # 快照三件套同源（T11 裁定①）：graph/variables 本来就取草稿，fail_fast 也是草稿的一部分——
     # 抽屉显示草稿策略而执行用库里旧策略，同一个函数里自相矛盾，截图即穿帮。
     # None=本次没改，继承保存行；入队后快照自包含，_run_claimed 只读快照。
+    # T20b：common_assertions 也在入队时解析进快照（取保存行——公共断言在场景级面板编辑，
+    # 调试抽屉不携带草稿值）：debug 与 manual 同路都读快照，行在执行前被改也不漂移（裁定①）。
     snapshot = {"graph": payload.graph, "variables": dict(payload.variables or {}),
                 "fail_fast": bool(s.fail_fast) if payload.fail_fast is None
-                else payload.fail_fast}
+                else payload.fail_fast,
+                "common_assertions": list(s.common_assertions or [])}
     rec = await enqueue(ctx.db, project_id=payload.project_id, subject_id=s.id,
                         subject_name=s.name, trigger="debug", created_by=ctx.user_id,
                         env_id=env_id, env_name=env_name,
