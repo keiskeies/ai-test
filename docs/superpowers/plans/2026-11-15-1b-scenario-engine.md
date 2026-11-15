@@ -540,7 +540,7 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 - 一个测试走完真实链路（ASGITransport 打靶场，`exec_mode=inline`）：建模块 → 建 2 接口 + 2 用例（其中 1 个绑数据集 3 行）→ 建场景（登录 → extract → loop while ≤3 查单 → 数据集步 → 断言）→ 保存触发校验 → `scenario_run` → 轮询终态 → 断言：`run_step_result` 行数（含 `row_no` 展开）、`summary_graph` 每 key 状态、`run_event` 序列完整且 seq 单调、`stats` 与 pass_rate 一致 → SSE 全量重放 == 事件表 → 失败步 `run_rerun_step` 只跑一步 → purge 场景与用例后 `report_get` 仍完整。
 - 另加一条 **celery 端到端**（`exec_mode=celery`，脚本内自起自杀 worker；若环境不具备则 `pytest.skip` 但必须打印跳过原因——**跳过要显眼，不许悄悄绿**)。
 
-- [ ] **Step 1: 写失败测试** → **Step 2: 跑红** → **Step 3: 修到绿** → **Step 4: 五门禁全跑并记录真实数字** → **Step 5: Commit** `test(1b): golden path from scenario to report with rerun`
+- [ ] **Step 1: 写失败测试** → **Step 2: 跑红** → **Step 3: 修到绿** → **Step 4: 六门禁全跑并记录真实数字** → **Step 5: Commit** `test(1b): golden path from scenario to report with rerun`
 
 ### Task 25: 演示手册、CI 与收尾
 
@@ -548,7 +548,11 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 - Create: `docs/superpowers/plans/README-1b-demo.md`（1B 演示手册：起后端 + **起 worker（--pool=solo）** + 起靶场 → 编排一个场景 → 调试 → 执行看呼吸高亮 → 报告 → 失败重跑 → 取消；含「inline 与 celery 的差别」诚实说明）
 - Modify: `.github/workflows/ci.yml`（新前端依赖装得上即可，**CI 不起 worker**：pytest 走 inline；把 `scripts/verify_worker.py` 留作本地/夜间任务并在 yml 注释说明原因）、`README.md`（1B 状态与启动命令）
 
-- [ ] **Step 1: 手册写完自己照做一遍**（§13 纪律 1：业主亲手能跑；跑不通的地方就是文档或产品的洞，就地修）→ **Step 2: 五门禁全绿并把数字写进手册**（pytest / ruff / lint-imports / pnpm build / playwright）→ **Step 3: 更新 ledger**（`.superpowers/sdd/2026-11-15-1b-scenario-engine/progress.md`：产品决定、踩坑、门禁数字、跳过项）→ **Step 4: Commit + 打 tag** `1b-scenario-engine`
+- [ ] **Step 1: 手册写完自己照做一遍**（§13 纪律 1：业主亲手能跑；跑不通的地方就是文档或产品的洞，就地修）→ **Step 2: 六门禁全绿并把数字写进手册**（pytest / ruff / lint-imports / pnpm build / playwright / `scripts/migrate_dev.py` 把开发库对齐 head）
+
+> 第六门禁是 T6 期间补的：alembic head 前进后开发库不会自己跟上，而 pytest 每轮新建
+> 临时库，全绿也照不出演示库滞后（0014/0015 建完时演示库还停在 0013，手工查表才发现）。
+> 「测试绿」从来不等价于「演示库可用」。→ **Step 3: 更新 ledger**（`.superpowers/sdd/2026-11-15-1b-scenario-engine/progress.md`：产品决定、踩坑、门禁数字、跳过项）→ **Step 4: Commit + 打 tag** `1b-scenario-engine`
 
 ---
 
@@ -561,7 +565,7 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 5. 报告中心：列表筛选 + 三栏详情 + 只读画布结果着色 + **失败单步重跑**可用；资产删除后报告仍完整（§14 自包含条款）。
 6. 场景画布 + 列表双模式同源，乐观锁冲突走差异弹窗；未保存草稿可调试。
 7. Ctrl+K 快捷查找可用（兑现 1A 手册承诺）；导航无假按钮。
-8. 五门禁全绿（pytest / ruff / lint-imports 四契约 / pnpm build / playwright），数字进 ledger 与手册。
+8. 六门禁全绿（pytest / ruff / lint-imports 四契约 / pnpm build / playwright / migrate_dev 对齐开发库），数字进 ledger 与手册。
 9. 混合场景端到端 DoD **不在 1B 验收**（UI/ADB 未开放），但 1B 必须保证：`ui_case`/`adb_case` 保存即报「1C/1D 开放」，引擎遇未知 kind 报 error 而非跳过（为 1C/1D 留好插槽）。
 
 ## 不做清单（1B 明确不做，别顺手做，也别假装做了）
