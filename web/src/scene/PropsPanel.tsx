@@ -303,6 +303,24 @@ export default function PropsPanel() {
       </Typography.Text>
     ) });
   }
+  // http_direct 的断言引擎侧一直都判（handlers._build_request 把 config.assertions
+  // 原样交给 run_api，test_engine_handlers 两条专测钉着），缺的只是这个页签——
+  // 没页签就等于「这一步永远不许有断言」，而 500 也算通过，那是假绿（1A §5.3 同源口径）。
+  if (node.kind === "http_direct") {
+    tabs.push({ key: "assert", label: "断言", children: (
+      <Space direction="vertical" style={{ width: "100%" }} size={6}>
+        <AssertionListEditor
+          items={(Array.isArray(node.config?.assertions) ? node.config.assertions : []) as Asrt[]}
+          prefix="prop-direct-assert" addLabel="加断言"
+          emptyHint="无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。"
+          onChange={(xs) => updateConfig(node.key, { assertions: xs })} />
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          与场景公共断言同一套控件、同一份求值（shared/assertions.py）；报告里这一步的
+          断言行会同时含「自己的」与带「场景级」标的。
+        </Typography.Text>
+      </Space>
+    ) });
+  }
   tabs.push({ key: "adv", label: "高级", children: (
     <Space direction="vertical" style={{ width: "100%" }} size={10}>
       <Labeled label="步骤 key（报告的步骤主键，改名会影响历史对照）">

@@ -275,7 +275,7 @@ cd backend
 cd ..\web
 pnpm build                                                   # 生产构建（tsc 0 错）
 pnpm build:e2e                                               # 再出一份 e2e 构建（跑 e2e 前必须是这份）
-pnpm exec playwright test                                    # 46 passed
+pnpm exec playwright test                                    # 47 passed
 ```
 
 > **④ 与 ⑤ 用的构建不是同一份**：Monaco 编辑器的回归夹具页 `probe.html` 只在
@@ -288,7 +288,7 @@ pnpm exec playwright test                                    # 46 passed
 > `pnpm e2e` = `build:e2e && playwright test`，CI 用的也是 `build:e2e`。
 > 生产出货仍是 `pnpm build` 那份，夹具页不进产品包。
 
-> 这两处数字（445 / 46）是 1B 收尾时**实跑**的（2026-11-15 复核：pytest 210s、playwright 1.8m）。
+> 这两处数字（445 / 47）是 1B 收尾时**实跑**的（2026-11-15 复核：pytest 210s、playwright 1.7m）。
 > 原先写的 152 / 23 是 1A 时期的量——1B 加了执行引擎、报告面与场景前端，
 > 用例数翻了三倍。数字落后于代码，读者就会拿旧数字当基线去判断「是不是漏跑了」，
 > 所以本手册的口径是：**要么是真数字，要么写明是哪一轮的**（§13 纪律 1）。

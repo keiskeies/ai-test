@@ -293,3 +293,63 @@ test("未保存离开：拦截→留下→再走→确认离开", async ({ page 
   await expect(page.getByTestId("page-scene")).toBeVisible();
   await expect(page).toHaveURL(/#\/scene$/);
 });
+
+test("直连步可编辑断言（空态说明假绿），api_case 步的断言页只读", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t19directassert");
+  const def = await asUser(token, "post", "api-definitions", { data: {
+    project_id: projectId, name: "查询订单", method: "GET", path: "/order/1",
+    request: { method: "GET", url: "http://127.0.0.1:9999/order/1" },
+  } });
+  expect(def.status).toBe(201);
+  const c = await asUser(token, "post", "api-cases", { data: {
+    project_id: projectId, definition_id: def.body.id, name: "用例A", priority: "P1",
+  } });
+  expect(c.status).toBe(201);
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "直连断言", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "s1", kind: "api_case", ref: c.body.id, name: "用例A" },
+      { key: "d1", kind: "http_direct", name: "直连",
+        config: { method: "GET", url: "http://127.0.0.1:9999/order/1" } },
+    ] },
+    variables: {}, fail_fast: true, project_public: true,
+  } });
+  expect(sc.status).toBe(201);
+
+  await page.goto("http://127.0.0.1:5173/#/scene/" + sc.body.id);
+  await expect(page.getByTestId("scene-node-s1")).toBeVisible();
+
+  // api_case：断言页是只读说明（断言跟着用例走），不给行编辑控件
+  await page.getByTestId("scene-node-s1").click();
+  await page.getByRole("tab", { name: "断言" }).click();
+  await expect(page.getByText("断言跟着用例走")).toBeVisible();
+  await expect(page.getByTestId("prop-assert-add")).toHaveCount(0);
+
+  // http_direct：断言可编辑，空态必须把「没断言 = 500 也算过」讲穿
+  await page.getByTestId("scene-node-d1").click();
+  await page.getByRole("tab", { name: "断言" }).click();
+  await expect(page.getByTestId("prop-direct-assert-empty"))
+    .toContainText("目标系统回 500 也是绿的");
+  await page.getByTestId("prop-direct-assert-add").click();
+  await page.getByTestId("prop-direct-assert-0").locator("input[placeholder='预期值']").fill("200");
+  await expect(page.getByTestId("scene-dirty-dot")).toBeVisible();
+  await page.getByTestId("scene-save").click();
+  await expect(page.getByTestId("scene-dirty-dot")).toHaveCount(0);
+
+  const saved = await asUser(token, "get", "scenarios/" + sc.body.id + "?project_id=" + projectId);
+  const direct = saved.body.step_graph.nodes.find((n) => n.key === "d1");
+  // 只钉「这一条断言确实是状态码断言、预期是 200」；expected 的 200/"200" 由后端归一，
+  // 测试不该把归一前后的类型当成契约（那是断言引擎的口径，test_engine_handlers 那边钉）。
+  const a0 = (direct.config.assertions || [])[0] || {};
+  expect(a0.type).toBe("status_code");
+  expect(String(a0.expected)).toBe("200");
+
+  // 重载后断言行还在（配置真的落库，不是前端记的）
+  await page.reload();
+  await expect(page.getByTestId("scene-node-d1")).toBeVisible();
+  await page.getByTestId("scene-node-d1").click();
+  await page.getByRole("tab", { name: "断言" }).click();
+  await expect(page.getByTestId("prop-direct-assert-0")).toBeVisible();
+  await expect(page.getByTestId("prop-direct-assert-empty")).toHaveCount(0);
+});
