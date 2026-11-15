@@ -32,6 +32,20 @@ class Settings(BaseSettings):
     exec_mode: Literal["celery", "inline"] = "celery"
     # §8.2：场景执行全局超时默认（场景未单独配置时用它）
     max_runtime_default_ms: int = 1_800_000
+    # ── 1C UI 执行（§6.3）────────────────────────────────────────────────
+    # 默认无头是 D4 裁决的落地：worker 是否在桌面会话里跑不由平台决定，所以界面
+    # 完全不出现「有头」字样，只留这条配置——给一个点了没反应的按钮就是假按钮。
+    ui_headless: bool = True
+    # §6.3：信号量限并发默认 4。UI 用例各占一个 page，超并发只会互相抢 CPU。
+    ui_concurrency: int = 4
+    # 单条命令默认超时，对齐 §7.2 示例的 10000；命令自己带 timeout_ms 时以命令为准。
+    ui_command_timeout_ms: int = 10_000
+    # 整条 UI 用例的默认上限。一条 UI 用例比一次 HTTP 慢两个量级，5 分钟是
+    # 「跑得完又能及早掐断」的位置，不是从 max_runtime_default_ms 抄下来的。
+    ui_default_max_runtime_ms: int = 300_000
+    # 离线退路（前置取证 3 实测：channel="chrome"/"msedge" 在本机可用）。
+    # 留空 = 用 playwright 自带 chromium；装不上浏览器的主机填 chrome 或 msedge。
+    ui_browser_channel: str = ""
 
 
 @lru_cache

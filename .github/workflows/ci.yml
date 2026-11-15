@@ -37,6 +37,8 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      # 后端 job **不装浏览器**：tests/test_ui_deps.py 只验依赖与版本配对，不启动浏览器
+      # （真浏览器的金线在 backend/tests/test_golden_1c.py，无浏览器时大声 skip）。
       - run: ruff check app scripts tests
       - run: lint-imports
       # CI 不起 Celery worker（计划 T25 裁定）：pytest 全量走 TP_EXEC_MODE=inline

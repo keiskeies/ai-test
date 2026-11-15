@@ -13,6 +13,9 @@ celery>=5.4
 bcrypt>=4.1
 pyjwt>=2.9
 cryptography>=42.0
+# 1C：与前端 playwright-core 的 chromium revision 配对（1255），
+# 必须精确等号——见 pyproject 同条目注释与 tests/test_ui_deps.py（R97）
+playwright==1.65.2
 pytest>=8.2
 pytest-asyncio>=0.23
 fakeredis>=2.24

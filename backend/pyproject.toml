@@ -18,6 +18,13 @@ dependencies = [
   "bcrypt>=4.1",
   "pyjwt>=2.9",
   "cryptography>=42.0",
+  # 1C UI 执行（§6.3）。**精确等号不是保守，是功能要求**：playwright 自带的
+  # chromium revision 必须与前端 playwright-core 的那份相等，否则 CI 与业主机器
+  # 要下两份浏览器（几百 MB / 离线演示直接失败）。tests/test_ui_deps.py 把两份
+  # browsers.json 的 revision 相等钉成了测试，改了 pin 对不上就会红。
+  # 当前配对：playwright 1.65.2 → chromium 1255 ← playwright-core 1.65.1（web/）。
+  # import 是惰性的（execution/ui_core.py 里才 import），所以没装浏览器也能起后端。
+  "playwright==1.65.2",
 ]
 
 [project.optional-dependencies]
