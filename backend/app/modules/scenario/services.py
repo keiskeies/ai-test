@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -41,14 +43,29 @@ def _produced(s: Scenario) -> list[dict[str, str]]:
     return [{"kind": "scenario", "id": s.id, "name": s.name, "link": "/scen/" + s.id}]
 
 
+def _iso(dt: datetime | None) -> str | None:
+    """datetime → 带时区标记的 ISO；None 透传（前端画「—」）。
+
+    对外时间戳必须有偏移标记：裸 naive 字符串到了前端 `new Date()` 会**按本地时区**解析，
+    整页时间差 8 小时（events.py 里同一件事已经踩过一次，ledger 也记着）。
+    ORM 读回来的 datetime 由 UtcDateTime 挂了 tzinfo=UTC，走这里是个 no-op；留着的理由是
+    唯一口径：以后谁改成裸 SQL 取时间列（list_projects 就是那种列元组写法）或传进 naive 值，
+    在这一个函数里被兜住，而不是在某个字段上静默少个 +00:00。
+    """
+    if dt is None:
+        return None
+    return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
+
+
 def _out(s: Scenario, *, issues: list[dict] | None = None, produced: bool = False) -> schemas.ScenarioOut:
     return schemas.ScenarioOut(
         id=s.id, project_id=s.project_id, module_id=s.module_id, name=s.name, status=s.status,
         priority=s.priority, step_graph=s.step_graph, variables=dict(s.variables or {}),
         fail_fast=bool(s.fail_fast), max_runtime_ms=s.max_runtime_ms, env_id=s.env_id,
         owner_id=s.owner_id, project_public=s.project_public, version=s.version,
-        step_count=s.step_count, last_run_at=(s.last_run_at.isoformat() if s.last_run_at else None),
+        step_count=s.step_count, last_run_at=_iso(s.last_run_at),
         last_run_status=s.last_run_status, updated_by=s.updated_by,
+        created_at=_iso(s.created_at), updated_at=_iso(s.updated_at),
         issues=issues if issues is not None else _issues_for(s.step_graph),
         produced=(_produced(s) if produced else []),
     )

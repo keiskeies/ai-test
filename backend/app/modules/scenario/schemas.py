@@ -151,6 +151,10 @@ class ScenarioOut(BaseModel):
     last_run_at: str | None = None
     last_run_status: str | None = None
     updated_by: str | None = None
+    # 对外时间戳一律带时区标记（services._iso）：裸 naive 字符串会被前端按本地时区解析，
+    # 整页时间差 8 小时。列表页的「更新时间」列就吃这条。
+    created_at: str | None = None
+    updated_at: str | None = None
     issues: list[dict[str, Any]] = []  # live issue（scenario_get 返回；create/update 时必为 []）
     produced: list[dict[str, str]] = []
 

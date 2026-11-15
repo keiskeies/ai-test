@@ -337,3 +337,29 @@ async def test_batch_move(client, make_user) -> None:
     bad = await client.post("/api/v1/scenario-batch-move", json={
         "project_id": pid, "scenario_ids": [s3["id"]], "module_id": m2["id"]}, headers=h)
     assert bad.status_code == 404, bad.text
+
+
+async def test_scenario_out_carries_timestamps(client, make_user, session) -> None:
+    """列表页的「更新时间」列要有真值可用（计划 Task 17 的列清单里就有这一列）。
+
+    T17 落地时只能先显示「—」并留注释：ScenarioOut 当时一个时间字段都没有，
+    前端拿不到就编不出来。时间戳在模型上（TimestampMixin）一直有，只是没暴露——
+    这类「后端有数据、契约没给」的缺口最容易被两边各自绕过去，所以钉一条。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.scenario.models import Scenario
+
+    _, h, pid = await _setup(client, make_user, "TS")
+    sc = await _mk(client, h, pid, name="有时间")
+    got = (await client.get("/api/v1/scenarios/" + sc["id"], params={"project_id": pid},
+                            headers=h)).json()
+    assert got["created_at"] and got["updated_at"], got
+    # naive UTC 存储，但对外必须带时区标记：不补 Z 前端 new Date() 会按本地时区差 8 小时
+    assert got["created_at"].endswith("+00:00") or got["created_at"].endswith("Z"), got["created_at"]
+
+    row = await session.get(Scenario, sc["id"])
+    row.updated_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=3)
+    await session.commit()
+    lst = (await client.get("/api/v1/scenarios", params={"project_id": pid}, headers=h)).json()["items"]
+    assert lst[0]["updated_at"] != lst[0]["created_at"], "列表也得跟着变，不能只 get 有"
