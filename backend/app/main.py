@@ -44,6 +44,12 @@ def create_app() -> FastAPI:
     import app.modules.scenario.module_services  # noqa: F401
     import app.modules.scenario.services  # noqa: F401
     import app.modules.search.services  # noqa: F401  # composition 层：三路搜索正向读领域模型（契约 1 的正解）
+
+    # 1C：ui_test 的三个服务面。import 顺序无关（@service 只登记），但必须全 import——
+    # 漏一个就是「路由不存在 404」而不是报错，测试只会看到 404，很容易误判成权限问题。
+    import app.modules.ui_test.case_services  # noqa: F401
+    import app.modules.ui_test.element_services  # noqa: F401
+    import app.modules.ui_test.module_services  # noqa: F401
     from app.core.service import set_audit_writer, set_perms_resolver
     from app.modules.audit import services as audit_services
     from app.modules.iam.project_services import perms_for_user
