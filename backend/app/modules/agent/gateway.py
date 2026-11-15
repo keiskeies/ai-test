@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Protocol
@@ -16,6 +17,54 @@ from app.shared.fakeuri import fixture_path as _fixture_path
 class ModelGateway(Protocol):
     def stream(self, *, messages: list[dict], tools: list[dict], model: Any,
                thinking: str, api_key: str) -> AsyncIterator[dict]: ...
+
+
+_TR_RE = re.compile(r"\{\{TR:([^:}]+):([^}]+)\}\}")
+
+
+def _tool_result_lookup(messages: list[dict]) -> dict[str, Any]:
+    """role=tool 消息 → {tool_name: payload}，后出现的覆盖先出现的。"""
+    out: dict[str, Any] = {}
+    for m in messages:
+        if m.get("role") != "tool":
+            continue
+        try:
+            p = json.loads(m.get("content") or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(p, dict) and p.get("tool_name"):
+            out[str(p["tool_name"])] = p
+    return out
+
+
+def _walk(obj: Any, path: str) -> Any:
+    for seg in path.split("."):
+        if isinstance(obj, list):
+            obj = obj[int(seg)]
+        elif isinstance(obj, dict):
+            obj = obj[seg]
+        else:
+            raise KeyError("TR 路径不可达: " + path)
+    return obj
+
+
+def _apply_tool_refs(line: str, messages: list[dict]) -> str:
+    """{{TR:工具名:点分路径}} → 该工具最近一次结果里的值（路径相对 TOOL_RESULT payload）。
+
+    演示与金线用：模型脚本里 "{{TR:api_definition_create:content.id}}" 链接上一步创建的 id，
+    无需预知真实主键。找不到源工具结果 → 抛错（run 落 ERROR，问题立刻可见而不是带占位符继续）。
+    """
+    if "{{TR:" not in line:
+        return line
+    idx = _tool_result_lookup(messages)
+
+    def _sub(m: re.Match) -> str:
+        src = idx.get(m.group(1))
+        if src is None:
+            raise KeyError("TR 引用了尚无结果的工具: " + m.group(1))
+        return str(_walk(src, m.group(2)))
+
+    return _TR_RE.sub(_sub, line)
 
 
 class FakeGateway:
@@ -40,6 +89,7 @@ class FakeGateway:
             self._pos += 1
             if self._project_id:
                 line = line.replace("{{PID}}", self._project_id)
+            line = _apply_tool_refs(line, messages)
             yield json.loads(line)
 
 class OpenAICompatGateway:

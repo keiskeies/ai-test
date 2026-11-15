@@ -221,7 +221,8 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
     rec = await save_run(ctx.db, project_id=payload.project_id, subject_type=subject_type,
                          subject_id=subject_id, subject_name=subject_name,
-                         env_id=payload.env_id, env_name=env["env_name"], trigger="debug",
+                         env_id=payload.env_id, env_name=env["env_name"],
+                         trigger="agent" if ctx.entry == "agent" else "debug",
                          result=result, request_snapshot=req, created_by=ctx.user_id)
     await ctx.db.commit()
     return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),

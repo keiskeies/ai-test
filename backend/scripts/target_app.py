@@ -4,14 +4,12 @@
 """
 from __future__ import annotations
 
-import time
-
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException
 
 app = FastAPI(title="TestPilot 靶场", docs_url="/docs")
 
-_TOKEN = "tk-" + str(int(time.time()))
+_TOKEN = "tk-demo"  # 与种子 token 变量一致：静态演示令牌（e2e 可重放）
 
 
 @app.post("/login")
