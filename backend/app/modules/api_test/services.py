@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.core.errors import ApiError, Page, paginate
 from app.core.service import ensure_project_access, service
 from app.modules.api_test import schemas
-from app.modules.api_test.models import ApiDefinition
+from app.modules.api_test.models import ApiDefinition, DataSet
 from app.modules.execution.core import run_api
 from app.modules.execution.services import save_run
 from app.shared.vars import MissingVar, merge_vars
@@ -169,8 +169,10 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:debug:run")
     assert ctx.db is not None
-    if (payload.definition_id is None) == (payload.request is None):
-        raise ApiError("validation_failed", "definition_id 与 request 必须二选一", 422)
+    given = [payload.definition_id, payload.request, payload.case_id].count(None)
+    if given != 2:
+        raise ApiError("validation_failed", "definition_id / request / case_id 必须三选一", 422)
+    dataset_row: dict[str, str] = {}
     if payload.definition_id is not None:
         e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
         assert_row_visible(e, ctx, what="接口定义不存在")
@@ -179,6 +181,24 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         req.setdefault("url", e.path)
         explicit_timeout = True  # 定义内 request 已含显式 timeout 默认值
         subject_type, subject_id, subject_name = "api_definition", e.id, e.name
+    elif payload.case_id is not None:
+        from app.modules.api_test.case_services import _visible_case, merge_request
+        from app.modules.api_test.models import ApiDefinition as _AD
+
+        cs = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+        if cs.status != "normal":
+            raise ApiError("not_found", "用例不存在", 404, {"case_id": cs.id})
+        defn = await ctx.db.get(_AD, cs.definition_id)
+        req = merge_request(defn, cs) if defn is not None else None
+        if req is None:
+            raise ApiError("validation_failed", "用例不可执行：定义无请求对象且用例未覆盖 url", 422)
+        explicit_timeout = "timeout_ms" in req
+        subject_type, subject_id, subject_name = "api_case", cs.id, cs.name
+        if cs.dataset_id:
+            ds = await ctx.db.get(DataSet, cs.dataset_id)
+            if ds is not None and ds.rows:
+                # 数据驱动首行层：高于环境、低于调试临时（1B 场景循环时全行驱动）
+                dataset_row = {str(k): str(v) for k, v in zip(ds.columns, ds.rows[0], strict=False)}
     else:
         ro = payload.request
         assert ro is not None
@@ -187,7 +207,7 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         subject_type, subject_id, subject_name = "inline", "inline", "临时请求"
     env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
     # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
-    variables = merge_vars(dict((k, v) for k, v in env["vars"]), payload.variables)
+    variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
     # 请求头：环境层为底，请求自身同名（大小写不敏感）覆盖
     own = [[str(k), str(v)] for k, v in (req.get("headers") or [])]
     own_keys = {k.lower() for k, _v in own}

@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     # 导入以触发 @service 注册（后续模块在此追加 import）
+    import app.modules.api_test.case_services  # noqa: F401
     import app.modules.api_test.module_services  # noqa: F401
     import app.modules.api_test.services  # noqa: F401
     import app.modules.env.services  # noqa: F401

@@ -125,6 +125,7 @@ class ApiDebugIn(BaseModel):
     project_id: str
     definition_id: str | None = None
     request: RequestObject | None = None
+    case_id: str | None = None
     env_id: str | None = None
     variables: dict[str, str] = {}
 
@@ -183,3 +184,133 @@ class ModuleUpdateIn(BaseModel):
 class ModuleDeleteIn(BaseModel):
     project_id: str
     module_id: str
+
+
+# —— 接口用例 + 数据集（T10） ——
+PRIORITIES = {"P0", "P1", "P2", "P3"}
+
+
+class CaseOverlay(BaseModel):
+    """用例对定义的按键覆盖层：缺省键 = 继承定义。"""
+
+    method: Literal["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] | None = None
+    url: str | None = Field(default=None, min_length=1, max_length=2000)
+    params: list[Pair] | None = None
+    headers: list[Pair] | None = None
+    body: RequestBody | None = None
+    timeout_ms: int | None = Field(default=None, ge=1, le=120000)
+
+    @field_validator("params", "headers", mode="after")
+    @classmethod
+    def _pairs(cls, v):
+        if v is None:
+            return v
+        for it in v:
+            if len(it) != 2 or not all(isinstance(x, str) for x in it):
+                raise ValueError('键值对必须是 ["key","value"] 形式')
+        return v
+
+
+class CaseOut(BaseModel):
+    id: str
+    project_id: str
+    definition_id: str
+    name: str
+    priority: str
+    request: dict | None = None
+    assertions: list[dict] = []
+    dataset_id: str | None = None
+    sort: int = 0
+    owner_id: str | None = None
+    project_public: bool = True
+    status: str = "normal"
+    effective_request: dict | None = None  # 定义←覆盖 合并结果（可执行形态）
+    produced: list[ProducedRef] = []
+
+
+class CaseCreateIn(BaseModel):
+    project_id: str
+    definition_id: str
+    name: str = Field(min_length=1, max_length=200)
+    priority: str = "P2"
+    request: CaseOverlay | None = None
+    assertions: list[Assertion] = []
+    dataset_id: str | None = None
+    sort: int = 0
+    project_public: bool = True
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str) -> str:
+        if v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
+
+
+class CaseListIn(BaseModel):
+    project_id: str
+    definition_id: str | None = None
+    recycled: bool = False
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class CaseGetIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class CaseUpdateIn(BaseModel):
+    project_id: str
+    case_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    priority: str | None = None
+    request: CaseOverlay | None = None
+    assertions: list[Assertion] | None = None
+    dataset_id: str | None = None
+    dataset_set: bool = False  # 显式声明改绑/解绑数据集（dataset_id 可为 null）
+    sort: int | None = None
+    project_public: bool | None = None
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str | None) -> str | None:
+        if v is not None and v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
+
+
+class DatasetIn(BaseModel):
+    project_id: str
+    dataset_id: str
+
+
+class DatasetListIn(BaseModel):
+    project_id: str
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class DatasetCreateIn(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1, max_length=200)
+    columns: list[str]
+    rows: list[list[str]]
+
+
+class DatasetUpdateIn(BaseModel):
+    project_id: str
+    dataset_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    columns: list[str] | None = None
+    rows: list[list[str]] | None = None
+
+
+class DatasetOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    columns: list[str]
+    rows: list[list[str]]
+    row_count: int = 0
+    produced: list[ProducedRef] = []
