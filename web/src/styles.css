@@ -15,3 +15,14 @@ body { font-family: -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsof
 .tp-md p:last-child { margin-bottom: 0; }
 .tp-md code { background: #F2F6F4; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .tp-md pre { background: #F6F8F7; padding: 10px; border-radius: 6px; overflow: auto; }
+
+/* T21 画布呼吸高亮（§12.2）：running 节点 1.2s 扩散光环。
+   无障碍：prefers-reduced-motion 下不闪动，改静态描边——状态仍可辨，只是不动。 */
+@keyframes tp-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(22, 119, 255, 0.45); }
+  50% { box-shadow: 0 0 0 6px rgba(22, 119, 255, 0); }
+}
+.tp-node-running { animation: tp-breathe 1.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .tp-node-running { animation: none; outline: 2px solid #1677FF; }
+}

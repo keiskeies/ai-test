@@ -35,3 +35,17 @@ export const STATUSES: Record<string, { label: string; color: TagProps["color"] 
   error: { label: "请求失败", color: "red" },
   cancelled: { label: "已取消", color: "default" },
 };
+
+/**
+ * 步骤状态：与运行状态是**两套词表**（引擎给 run 写 passed/failed，给 step 发
+ * pass/fail，见 engine/events.py），别把 STATUSES 复用过来。数据源是 SSE step/*
+ * 事件的类型名与 report 步骤行 status。
+ */
+export const STEP_STATUSES: Record<string, { label: string; color: TagProps["color"] }> = {
+  running: { label: "执行中", color: "processing" },
+  pass: { label: "通过", color: "green" },
+  fail: { label: "断言失败", color: "orange" },
+  skip: { label: "跳过", color: "default" },
+  error: { label: "请求失败", color: "red" },
+  cancelled: { label: "已取消", color: "default" },
+};

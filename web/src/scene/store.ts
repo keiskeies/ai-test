@@ -52,6 +52,34 @@ export interface ConflictState {
   serverMaxRuntimeMs: number | null;
 }
 
+/** 步骤现状（SSE step/* 事件投影；key → 最新状态 + 数据集行进度）。 */
+export interface RunStepState {
+  status: "running" | "pass" | "fail" | "skip" | "error" | "cancelled";
+  rowProgress?: string; // "3/10"
+  rowNo?: number;
+  message?: string | null;
+}
+
+export interface RunSession {
+  open: boolean;
+  trigger: "debug" | "manual" | null;
+  runId: string | null;
+  phase: "idle" | "starting" | "running" | "done" | "error";
+  errorText: string | null;
+  finalStatus: string | null;
+  stats: Record<string, unknown> | null;
+  stepStatus: Record<string, RunStepState>;
+  /** 原始事件帧（seq 去重后按到达序）；抽屉日志的数据源。 */
+  events: Array<{ seq: number; type: string; payload: Record<string, unknown> }>;
+  /** 取消旗：按钮进「取消中…」态，等步骤边界生效。 */
+  cancelRequested: boolean;
+}
+
+const freshRun = (trigger: "debug" | "manual"): RunSession => ({
+  open: true, trigger, runId: null, phase: "starting", errorText: null,
+  finalStatus: null, stats: null, stepStatus: {}, events: [], cancelRequested: false,
+});
+
 interface SceneState {
   loading: boolean;
   scenario: ScenarioOut | null;
@@ -86,14 +114,13 @@ interface SceneState {
   revision: number;
   /** 列表模式剪贴板（复制→粘贴(N)）；存的是快照，粘贴时机由 UI 决定。 */
   clipboard: StepNode | null;
-  /** 调试抽屉会话（T20）：debug 跑的是未保存草稿，与画布 dirty 状态互不干扰。 */
-  debug: {
-    open: boolean;
-    runId: string | null;
-    phase: "idle" | "running" | "done" | "error";
-    errorText: string | null;
-    finalStatus: string | null;
-  };
+  /**
+   * 运行会话（T20 调试 / T21 执行共用抽屉与状态机）：
+   * debug 跑未保存草稿（trigger=debug），manual 跑库里已保存的场景（trigger=manual）。
+   * stepStatus/rowProgress 是 SSE 事件驱动的步骤现状（画布呼吸高亮的单一真相）；
+   * events 保留原始帧（seq 去重后），抽屉日志与「断线不重不漏」的可观察证据。
+   */
+  run: RunSession;
 
   load: (projectId: string, scenarioId: string) => Promise<void>;
   /** 应用一次树编辑：压 undo、置 dirty 事实（baseline 不变）、bump revision。 */
@@ -124,11 +151,15 @@ interface SceneState {
   copyNode: (key: string) => void;
   /** 粘贴剪贴板快照到容器/顶层；key 与全树冲突时重新分配（粘贴不是撤销的对偶）。 */
   pasteInto: (containerKey: string | null, branchIndex?: number) => void;
-  beginDebug: () => void;
-  attachDebugRun: (runId: string) => void;
-  finishDebug: (status: string) => void;
-  failDebug: (message: string) => void;
-  closeDebug: () => void;
+  beginRun: (trigger: "debug" | "manual") => void;
+  attachRun: (runId: string) => void;
+  /** 终态收敛点：SSE run_end 与轮询兜底都走这里（幂等，先到先得）。 */
+  finishRun: (status: string, stats?: Record<string, unknown> | null) => void;
+  failRun: (message: string) => void;
+  closeRun: () => void;
+  markCancelRequested: () => void;
+  /** SSE 单帧归约（seq 已在 shared/sse 去重；这里只做状态投影，不再判重）。 */
+  applyRunEvent: (ev: { seq: number; type: string; payload: Record<string, unknown> }) => void;
   save: () => Promise<void>;
   forceSaveWithVersion: (version: number) => Promise<boolean>;
   takeServer: () => void;
@@ -202,7 +233,8 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   envs: [],
   revision: 0,
   clipboard: null,
-  debug: { open: false, runId: null, phase: "idle", errorText: null, finalStatus: null },
+  run: { open: false, trigger: null, runId: null, phase: "idle", errorText: null,
+    finalStatus: null, stats: null, stepStatus: {}, events: [], cancelRequested: false },
 
   load: async (projectId, scenarioId) => {
     set({ loading: true, projectId, scenarioId });
@@ -239,6 +271,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       cases: cs.items.filter((c) => c.status === "normal"),
       envs: ev.items,
       clipboard: null,
+      // 换场景 = 上一轮运行的步骤现状作废：不然旧场景的绿点会跟着呼吸到新画布上
+      run: { open: false, trigger: null, runId: null, phase: "idle", errorText: null,
+        finalStatus: null, stats: null, stepStatus: {}, events: [], cancelRequested: false },
     });
   },
 
@@ -444,20 +479,53 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       selectedKey: fresh.key, refused: false, revision: s.revision + 1 });
   },
 
-  beginDebug: () => set(() => ({
-    // 上一轮调试的快照随新一轮作废：debug 语义是「跑当前草稿」，每次点都是新 run
-    debug: { open: true, runId: null, phase: "running", errorText: null, finalStatus: null },
+  beginRun: (trigger) => set(() => ({
+    // 上一轮运行的快照随新一轮作废：每次点都是新 run，旧步骤混进新树会演「秒回」假象
+    run: freshRun(trigger),
   })),
-  attachDebugRun: (runId) => set((s) => ({
-    debug: { ...s.debug, runId, phase: "running" },
+  attachRun: (runId) => set((s) => ({
+    run: { ...s.run, runId, phase: "running" },
   })),
-  finishDebug: (status) => set((s) => ({
-    debug: { ...s.debug, phase: "done", finalStatus: status },
+  finishRun: (status, stats) => set((s) => ({
+    // 幂等收敛：SSE run_end 与轮询兜底（debug 无 SSE 时）先到先得，后到者只补 stats
+    run: { ...s.run, phase: "done", finalStatus: status,
+      stats: stats ?? s.run.stats ?? null },
   })),
-  failDebug: (message) => set((s) => ({
-    debug: { ...s.debug, phase: "error", errorText: message },
+  failRun: (message) => set((s) => ({
+    run: { ...s.run, phase: "error", errorText: message },
   })),
-  closeDebug: () => set((s) => ({ debug: { ...s.debug, open: false } })),
+  closeRun: () => set((s) => ({ run: { ...s.run, open: false } })),
+  markCancelRequested: () => set((s) => ({ run: { ...s.run, cancelRequested: true } })),
+
+  applyRunEvent: (ev) => set((s) => {
+    const run = s.run;
+    if (run.runId === null) return {}; // 迟到的旧流帧不进新会话
+    const events = [...run.events, ev].slice(-500);
+    if (ev.type === "run_end") {
+      return { run: { ...run, events,
+        phase: "done", finalStatus: String(ev.payload.status ?? "error"),
+        stats: (ev.payload.stats as Record<string, unknown> | undefined) ?? null } };
+    }
+    if (ev.type.startsWith("step/")) {
+      const key = String(ev.payload.key ?? "");
+      if (!key) return { run: { ...run, events } };
+      const status = ev.type === "step/running"
+        ? "running"
+        : (ev.type.slice("step/".length) as RunStepState["status"]);
+      const prev = run.stepStatus[key];
+      const rowNo = typeof ev.payload.row_no === "number" ? ev.payload.row_no : undefined;
+      const rowProgress = ev.payload.row_progress ? String(ev.payload.row_progress) : undefined;
+      // 数据集行事件只推进度，不改节点色（节点色 = 节点行 row_no 缺省/0 的事件）
+      const stepStatus = { ...run.stepStatus, [key]: {
+        status: rowNo && rowNo > 0 ? (prev?.status ?? "running") : status,
+        rowNo: rowNo ?? prev?.rowNo,
+        rowProgress: rowProgress ?? prev?.rowProgress,
+        message: (ev.payload.message as string | undefined) ?? prev?.message ?? null,
+      } };
+      return { run: { ...run, events, stepStatus } };
+    }
+    return { run: { ...run, events } };
+  }),
 
   save: async () => {
     const s = getState();

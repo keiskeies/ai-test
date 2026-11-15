@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { STATUSES, TRIGGERS } from "./runVocab";
+import { STATUSES, STEP_STATUSES, TRIGGERS } from "./runVocab";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BACKEND_SVC = join(HERE, "../../../backend/app/modules/execution/services.py");
@@ -81,6 +81,27 @@ describe("运行记录展示词表与后端 pattern 同源", () => {
     for (const [k, v] of Object.entries(STATUSES)) {
       expect(v.label, k).toBeTruthy();
       expect(v.color, k).toBeTruthy();
+    }
+    for (const [k, v] of Object.entries(STEP_STATUSES)) {
+      expect(v.label, k).toBeTruthy();
+      expect(v.color, k).toBeTruthy();
+    }
+  });
+});
+
+describe("步骤状态词表与引擎实际发的状态同源（T21）", () => {
+  it("引擎构造的每个 StepOutcome 状态，STEP_STATUSES 都有文案", () => {
+    // 步骤层是 pass/fail（run 层是 passed/failed）——两套词混用会让抽屉徽标画生码。
+    // 写入点 = 引擎里 StepOutcome("<status>") 的全部字面量；running 不在其中
+    // （它是 step/running 事件的类型名，不是 StepOutcome 的构造值），也要有文案。
+    const constructed = new Set<string>();
+    for (const rel of moduleFiles(join(HERE, "../../../backend/app/modules/scenario/engine"))) {
+      for (const m of readFileSync(rel, "utf8").matchAll(/StepOutcome\("([a-z_]+)"/g)) constructed.add(m[1]);
+    }
+    expect(constructed.size, "没抠到任何 StepOutcome 字面量，测试本身失效了").toBeGreaterThanOrEqual(4);
+    constructed.add("running"); // step/running 事件驱动画布呼吸态
+    for (const s of constructed) {
+      expect(STEP_STATUSES[s], "引擎发 " + s + " 但前端没文案").toBeTruthy();
     }
   });
 });

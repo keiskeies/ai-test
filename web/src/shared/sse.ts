@@ -37,10 +37,15 @@ export function openStream<T extends StreamEnvelope>(
 ): SseHandle {
   let closed = false;
   let lastSeq = 0;
+  // 每次尝试一个新 AbortController：controller 建在循环外时，一条被 abort 过的
+  // signal 永久失效，若 abort 与 close 分离（调用方自己掐流、稍后再 close 句柄），
+  // 重连会被同一个废 signal 秒拒。按尝试建 + close 掐当前在飞的一条，语义最直接。
+  // （T21 的断线重连 e2e 第一次让「外部 abort」穿过这条路径，旧形状只是没被测到。）
   let controller: AbortController | null = null;
 
   async function pump() {
     while (!closed) {
+      controller = new AbortController();
       try {
         const res = await fetch(path, {
           headers: {
@@ -48,7 +53,7 @@ export function openStream<T extends StreamEnvelope>(
             Authorization: "Bearer " + (getToken() ?? ""),
             ...(lastSeq > 0 ? { "Last-Event-ID": String(lastSeq) } : {}),
           },
-          signal: controller?.signal,
+          signal: controller.signal,
         });
         if (!res.ok || !res.body) throw new Error("sse http " + res.status);
         handlers.onOpen?.();
@@ -85,7 +90,6 @@ export function openStream<T extends StreamEnvelope>(
     }
   }
 
-  controller = new AbortController();
   void pump();
   return {
     close: () => {
@@ -95,10 +99,16 @@ export function openStream<T extends StreamEnvelope>(
   };
 }
 
-/** run 通道：场景执行实时进度（running/pass/fail/skip/error、row_progress、run_end）。 */
+/** run 通道：场景执行实时进度（running/pass/fail/skip/error、row_progress、run_end）。
+ *  project_id 必带：路由的数据权限门认的是 payload 里的 project_id（同制品下载的口径），
+ *  光靠 run_id 判不出项目归属。 */
 export function openRunStream(
+  projectId: string,
   runId: string,
   handlers: StreamHandlers<RunEvent>,
 ): SseHandle {
-  return openStream<RunEvent>("/api/v1/events/run/" + runId, handlers);
+  return openStream<RunEvent>(
+    "/api/v1/events/run/" + runId + "?project_id=" + encodeURIComponent(projectId),
+    handlers,
+  );
 }

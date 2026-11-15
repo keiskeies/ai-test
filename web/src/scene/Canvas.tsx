@@ -42,6 +42,14 @@ function NodeInner(props: NodeProps) {
   const n = d.node;
   const meta = kindMeta(n.kind);
   const blocked = !!BLOCKED_1B[n.kind];
+  // T21 呼吸高亮：SSE 投影的步骤现状（store.run.stepStatus 单一真相）。
+  // 选择器返回原始字符串——zustand v5 的稳定性要求天然满足。
+  const runStatus = useSceneStore((s) => s.run.stepStatus[n.key]?.status);
+  const runColors: Record<string, string> = {
+    running: "#1677FF", pass: "#2BA47D", fail: "#D48806", error: "#D3564F",
+    skip: "#B4BBC2", cancelled: "#B4BBC2",
+  };
+  const runBorder = runStatus ? runColors[runStatus] ?? "#E2E6E9" : null;
   const summary = n.kind === "api_case"
     ? (d.caseName ?? n.ref ?? "未选用例")
     : n.kind === "sleep" ? "等待 " + String(n.config?.ms ?? "?") + "ms"
@@ -53,6 +61,8 @@ function NodeInner(props: NodeProps) {
     <div
       data-testid={"scene-node-" + n.key}
       data-selected={props.selected ? "true" : "false"}
+      data-run-status={runStatus}
+      className={runStatus === "running" ? "tp-node-running" : undefined}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData(DND_NODE, n.key);
@@ -74,7 +84,7 @@ function NodeInner(props: NodeProps) {
       onContextMenu={(e) => { e.preventDefault(); d.onMenu(n.key, e.clientX, e.clientY); }}
       style={{
         width: NODE_W, height: NODE_H, background: "#fff", borderRadius: 6,
-        border: "1px solid " + (props.selected ? "#1D7257" : "#E2E6E9"),
+        border: "1px solid " + (runBorder ?? (props.selected ? "#1D7257" : "#E2E6E9")),
         boxShadow: props.selected ? "0 0 0 2px #ABD9C7" : "0 1px 2px rgba(16,24,40,.05)",
         opacity: n.disable ? 0.55 : 1, position: "relative", overflow: "visible",
         display: "flex", alignItems: "stretch", cursor: "grab",

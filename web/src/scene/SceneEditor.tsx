@@ -1,22 +1,23 @@
 // 场景编辑器（T19，§11.4.9/§11.7.3 三栏工作台）：
-// 顶栏（返回/名称/模式/环境/撤销/保存⌘S/调试/执行）+ 左资产树 240 + 画布 flex +
-// 右属性面板 360 + 底部问题面板 + 底部调试抽屉。zustand store 是 graph 的单一真相。
-// 诚实条款：调试跑未保存草稿（T20 接入 scenario_debug）；正式执行与实时进度随 T21
-// 开放——按钮置灰 + title 点名，不造假执行；列表模式（T20）与画布共用同一 store。
+// 顶栏（返回/名称/模式/环境/撤销/保存⌘S/调试/执行/取消）+ 左资产树 240 + 画布 flex +
+// 右属性面板 360 + 底部问题面板 + 底部运行抽屉。zustand store 是 graph 的单一真相。
+// 诚实条款：调试跑未保存草稿（scenario_debug）；执行跑库里已保存的图——有未保存
+// 修改先保存，保存不成就停下（不拿草稿演执行，T21）。列表模式（T20）与画布共用同一 store。
 import { useEffect, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, Button, Modal, Select, Space, Spin, Tooltip, Typography, message,
 } from "antd";
 import {
-  ArrowLeftOutlined, BugOutlined, RedoOutlined, SaveOutlined, UndoOutlined,
+  ArrowLeftOutlined, BugOutlined, RedoOutlined, SaveOutlined, StopOutlined, UndoOutlined,
 } from "@ant-design/icons";
 import ProjectGate from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import AssetTree from "./AssetTree";
 import Canvas from "./Canvas";
 import ConflictModal from "./ConflictModal";
-import DebugDrawer, { startDebug } from "./DebugDrawer";
+import DebugDrawer, { startRun } from "./DebugDrawer";
+import { sceneApi } from "../api/scene";
 import IssuePanel from "./IssuePanel";
 import ListMode from "./ListMode";
 import PropsPanel from "./PropsPanel";
@@ -46,7 +47,21 @@ function Editor() {
   const setEnvId = useSceneStore((s) => s.setEnvId);
   const doUndo = useSceneStore((s) => s.doUndo);
   const doRedo = useSceneStore((s) => s.doRedo);
+  const runPhase = useSceneStore((s) => s.run.phase);
+  const cancelRequested = useSceneStore((s) => s.run.cancelRequested);
   const [leaveOpen, setLeaveOpen] = useState(false);
+
+  // 取消（T21）：run_cancel 在步骤边界生效；409 already_finished（已终态）如实展示。
+  const cancelRun = async () => {
+    const s = useSceneStore.getState();
+    if (!s.run.runId) return;
+    s.markCancelRequested();
+    try {
+      await sceneApi.cancelRun(s.run.runId, { project_id: s.projectId });
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "取消请求没有送达");
+    }
+  };
 
   useEffect(() => {
     if (id) void load(pid, id).catch(() => message.error("场景加载失败：可能已被回收或删除"));
@@ -123,11 +138,20 @@ function Editor() {
         {/* 调试：跑当前未保存草稿（T20，scenario_debug） */}
         <Button data-testid="scene-debug" icon={<BugOutlined />}
           title="调试当前未保存草稿（不保存也能跑）"
-          onClick={() => void startDebug()}>调试</Button>
-        {/* T21 接 SSE 实时进度后开放执行（执行跑库里已保存的场景） */}
+          onClick={() => void startRun("debug")}>调试</Button>
+        {/* 执行：跑库里已保存的场景（T21）；有未保存修改先保存，保存不成不跑草稿 */}
         <Button data-testid="scene-run"
-          title="执行随 T21（SSE 实时进度）开放"
-          disabled>执行</Button>
+          title={dirty ? "执行跑已保存的场景：先保存（Ctrl+S）" : "执行已保存的场景（实时进度见运行抽屉）"}
+          disabled={runPhase === "running" || runPhase === "starting"}
+          onClick={() => void startRun("manual")}>执行</Button>
+        {runPhase === "running" && (
+          <Button data-testid="scene-cancel-run" icon={<StopOutlined />} danger
+            title="取消执行（在步骤边界生效，不强杀进行中的请求）"
+            disabled={cancelRequested}
+            onClick={() => void cancelRun()}>
+            {cancelRequested ? "取消中…" : "取消"}
+          </Button>
+        )}
       </Space>
       <div style={{ display: "flex", gap: 8, flex: 1, minHeight: 0 }}>
         <div style={{ width: 240, flex: "0 0 240px", background: "#fff", border: "1px solid #EBEEF0", borderRadius: 8, overflow: "hidden" }}>
