@@ -97,6 +97,42 @@ async def test_project_list_cursor_pagination(client, make_user) -> None:
     assert r3.status_code == 400 and r3.json()["code"] == "bad_cursor"
 
 
+async def test_project_list_newest_first(client, make_user, session) -> None:
+    """项目列表必须最新在前——这不是审美问题，是「刚建的项目根本看不见」的修法。
+
+    来历：工作台一次拉 `size=200` 且**不翻页**（`workbench.tsx`），而后端按 UUID 主键
+    升序返回。e2e 库攒到 337 个项目后，新建项目的 UUID 有约四成概率落在那 200 名之外，
+    于是「建完项目 → 列表里找不到它」，bench.spec 就此随机红。`paginate` 的 size 硬上限
+    也是 200，前端加不动——只能让最新那一页真的包含最新项目。
+
+    时间戳是 MySQL DATETIME(0)（秒级），同一个测试里连建的项目 created_at 全都相同、
+    只能靠 id 兜底，所以这里**显式写开时间**来验排序契约，而不是赌创建速度。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.iam.models import Project, ProjectMember
+
+    u, h = await make_user("bossNew")
+    base = datetime.now(UTC).replace(tzinfo=None)
+    for i, nm in enumerate(["最旧", "中间", "最新"]):
+        pid = "ord-" + str(i)
+        session.add(Project(id=pid, name=nm, description="d", status="active",
+                            created_at=base + timedelta(minutes=i),
+                            updated_at=base + timedelta(minutes=i)))
+        session.add(ProjectMember(project_id=pid, user_id=u.id, role_code="PROJECT_ADMIN"))
+    await session.commit()
+
+    items = (await client.get("/api/v1/projects?size=50", headers=h)).json()["items"]
+    assert [x["name"] for x in items] == ["最新", "中间", "最旧"], items
+
+    # 改成倒序复合游标后，翻页最容易悄悄坏：不重、不漏、坏游标照旧 400
+    p1 = (await client.get("/api/v1/projects?size=2", headers=h)).json()
+    assert [x["name"] for x in p1["items"]] == ["最新", "中间"]
+    p2 = (await client.get("/api/v1/projects?size=2&cursor=" + p1["next_cursor"], headers=h)).json()
+    assert [x["name"] for x in p2["items"]] == ["最旧"] and p2["next_cursor"] is None
+    assert (await client.get("/api/v1/projects?cursor=%%%bad", headers=h)).json()["code"] == "bad_cursor"
+
+
 async def test_duplicate_project_name_rejected(client, make_user) -> None:
     _, h = await make_user("boss6")
     await _mk_project(client, h, "同名")

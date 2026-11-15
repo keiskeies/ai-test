@@ -6,10 +6,12 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ApiError, Page, paginate
+from app.core.errors import ApiError, Page, paginate_desc
 from app.core.service import ensure_project_access, service
 from app.modules.iam import schemas
 from app.modules.iam.models import Project, ProjectMember, RoleTemplate, User
@@ -96,19 +98,27 @@ async def create_project(db: AsyncSession, user: User, payload: schemas.ProjectI
 
 
 async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, size: int) -> Page[schemas.ProjectOut]:
+    cols = (Project.id, Project.name, Project.description, Project.status, Project.created_at)
     if user.is_system_admin:
-        stmt = select(Project.id, Project.name, Project.description, Project.status).order_by(Project.id)
+        stmt = select(*cols)
     else:
-        stmt = (
-            select(Project.id, Project.name, Project.description, Project.status)
-            .join(ProjectMember, ProjectMember.project_id == Project.id)
-            .where(ProjectMember.user_id == user.id)
-            .order_by(Project.id)
-        )
-    page = await paginate(db, stmt, cursor_col=Project.id, row_key=lambda r: r[0], cursor=cursor, size=size)
+        stmt = (select(*cols)
+                .join(ProjectMember, ProjectMember.project_id == Project.id)
+                .where(ProjectMember.user_id == user.id))
+    # **最新在前**（created_at↓ + id↓）。原先按 UUID 主键升序：主键是 UUID 时升序毫无时间
+    # 含义（paginate_desc 的 docstring 早写着这句），而工作台一次拉 size=200 且不翻页
+    # （paginate 的 size 硬上限也是 200，前端加不动）。项目攒多之后新建的项目有相当概率落在
+    # 那一页之外，用户就「建完项目却在列表里找不到它」。倒序后最新那页必然含最新项目。
+    stmt = stmt.order_by(Project.created_at.desc(), Project.id.desc())
+    page = await paginate_desc(
+        db, stmt, key_cols=[Project.created_at, Project.id],
+        row_key=lambda r: [r[4].isoformat(), r[0]],
+        decode_key=lambda parts: [datetime.fromisoformat(str(parts[0])), str(parts[1])],
+        cursor=cursor, size=size,
+    )
     pat = await _patterns_map(db, user, [r[0] for r in page.items])
     out: list[schemas.ProjectOut] = []
-    for rid, name, desc, status in page.items:
+    for rid, name, desc, status, _created in page.items:
         role = "SYSTEM_ADMIN" if user.is_system_admin else None
         if role is None:
             m = (
