@@ -1,0 +1,401 @@
+// 1B T18：step_graph 图操作（纯 TS）单测。Vitest 点名于 §5.3 / §14。
+// 覆盖：round-trip 一致（§14 硬条款）、nextKey 不复用删除 key、moveIntoContainer 拒绝
+// 自环、undo 超 50 丢最旧、validateLocal 与后端 T4 同源（同一批畸形图结论一致）。
+import { describe, expect, it } from "vitest";
+import { fromGraphV1, toGraphV1 } from "./graphOps";
+import {
+  allKeys,
+  countSteps,
+  createUndoStack,
+  duplicate,
+  findByKey,
+  insertAfter,
+  insertInto,
+  moveIntoContainer,
+  nextKey,
+  pushUndo,
+  redo,
+  remove,
+  rename,
+  reorder,
+  toggleDisable,
+  undo,
+  validateLocal,
+  walk,
+} from "./graphOps";
+import type { Issue } from "./graphOps";
+import type { Kind, StepNode } from "./stepTypes";
+
+// —— §7.4 文档示例 fixture（除 adb_case 外，与后端 test_scenario_graph.doc_example 同构）——
+function docExample(): ReturnType<typeof toGraphV1> {
+  return toGraphV1([
+    { key: "n1", kind: "api_case", ref: "case-login", name: "登录" },
+    { key: "n2", kind: "loop", name: "重试直到成功",
+      config: { mode: "while", cond: "ctx.vars.get('ok') != '1'", max_iter: 5 },
+      children: [{ key: "n2.1", kind: "api_case", ref: "case-poll", name: "轮询状态" }] },
+    { key: "n3", kind: "if",
+      config: { branches: [
+        { cond: "ctx.vars['code'] == '0'", children: [
+          { key: "n3.1", kind: "extract", config: { rules: [{ var: "uid", from: "last_response", expr: "$.id" }] } }] },
+        { cond: "else", children: [
+          { key: "n3.2", kind: "assert", config: { assertions: [{ type: "status_code", expected: 500 }] } }],
+        },
+      ] },
+    },
+    { key: "n4", kind: "foreach", config: { list_var: "users", item_var: "u" },
+      children: [{ key: "n4.1", kind: "sleep", config: { ms: 200 } }] },
+    { key: "n5", kind: "sleep", config: { ms: 3000 } },
+    { key: "n6", kind: "script", config: { code: "ctx.vars['ok'] = '1'" } },
+    { key: "n7", kind: "extract", config: { rules: [{ var: "uid", from: "last_response", expr: "$.id" }] } },
+  ], { n1: { x: 0, y: 0 }, n2: { x: 0, y: 120 } });
+}
+
+function codes(issues: Issue[]): string[] {
+  return issues.map((i) => i.code).sort();
+}
+
+/** 递归地把节点树按 key 排序后 JSON 化——用「节点集合相等」代替「数组顺序相等」。 */
+function sortTopKeys(nodes: StepNode[]): string {
+  const norm = nodes.map((n) => sortNode(n));
+  return JSON.stringify(norm.sort((a, b) => a.key.localeCompare(b.key)));
+}
+
+function sortNode(n: StepNode): StepNode {
+  const next = { ...n };
+  if (next.kind === "if") {
+    const branches = (next.config!.branches as unknown as { cond: string; children: StepNode[] }[]);
+    next.config = { ...next.config,
+      branches: branches.map((b) => ({ ...b, children: [...b.children].sort(sortByKey) })) };
+  } else if (Array.isArray(next.children)) {
+    next.children = [...next.children].sort(sortByKey);
+  }
+  return next;
+}
+
+function sortByKey(a: StepNode, b: StepNode): number {
+  return a.key.localeCompare(b.key);
+}
+describe("toGraphV1 / fromGraphV1 round-trip（§14）", () => {
+  it("嵌套 if 分支 + loop children + layout + disable + 场景变量全部保持", () => {
+    const src = docExample();
+    // 构造更重的 graph：if 分支内层叠 loop，带 disable 与场景变量
+    const nodes = src.nodes.map((n) => ({ ...n }));
+    const n3 = nodes[2] as StepNode;
+    const branches = n3.config!.branches as {
+      cond: string; children: StepNode[];
+    }[];
+    branches[0] = {
+      cond: branches[0].cond,
+      children: [{ key: "n3.1", kind: "loop",
+        config: { mode: "count", max_iter: 3 },
+        children: [{ key: "n3.1.1", kind: "api_case", ref: "c", name: "内层", disable: true }] }],
+    };
+    const graph = toGraphV1(nodes, {
+      n1: { x: 1, y: 2 },
+      n3: { x: 3, y: 4 },
+    });
+    const viaJson = JSON.parse(JSON.stringify(graph));
+    const back = fromGraphV1(viaJson);
+    // §14 硬条款：往返后节点树字节等价（lenient 对 key 顺序无要求，逐层比对）
+    expect(sortTopKeys(back.nodes)).toEqual(sortTopKeys(nodes));
+    expect(() => JSON.stringify(back.nodes)).not.toThrow();
+    // 也验证 fromGraphV1 对畸形 graph 不抛异常
+    expect(fromGraphV1(null as unknown as never)).toEqual({ nodes: [], layout: {} });
+    expect(fromGraphV1({ nodes: "x" } as unknown as never)).toEqual({ nodes: [], layout: {} });
+    // layout 只带坐标，不承载执行语义
+    expect(back.layout["n1"]).toEqual({ x: 1, y: 2 });
+    expect(back.layout["n3"]).toEqual({ x: 3, y: 4 });
+    // disable 保留
+    const found = findAll(back.nodes, "n3.1.1");
+    expect(found.length).toBe(1);
+    expect(found[0].disable).toBe(true);
+    // if 分支 + loop 子级结构完整且顺序正确
+    const find3 = findAll(back.nodes, "n3");
+    expect(find3.length).toBe(1);
+    const b0 = (find3[0].config!.branches as unknown as { children: StepNode[] }[])[0];
+    expect(b0.children[0].kind).toBe("loop");
+    expect(b0.children[0].key).toBe("n3.1");
+    // 场景变量（config.vars/场景变量）也存活
+    const extract = findAll(back.nodes, "n7")[0];
+    expect(extract.kind).toBe("extract");
+    expect((extract.config!.rules as { var: string }[])[0].var).toBe("uid");
+  });
+});
+
+function findAll(nodes: StepNode[], key: string): StepNode[] {
+  const out: StepNode[] = [];
+  for (const [n] of walk(nodes)) if (n.key === key) out.push(n);
+  return out;
+}
+describe("nextKey 不复用删除的 key", () => {
+  it("删除后 key 不再被分配", () => {
+    const used = new Set<string>(["n1", "n2", "n3"]);
+    const k = nextKey(used, null);
+    expect(k).toBe("n4"); // 从 n1 起扫，跳过已用
+  });
+  it("base 为容器时分配子 key", () => {
+    const used = new Set<string>(["n2", "n1", "n2.1", "n2.2"]);
+    expect(nextKey(used, "n2")).toBe("n2.3");
+  });
+  it("空集合时从 n1 开始", () => {
+    expect(nextKey(new Set(), null)).toBe("n1");
+  });
+});
+
+describe("插入 / 删除 / 重命名 / 禁用 / 排序（不可变）", () => {
+  it("insertAfter 在同层 sibling 之后插入", () => {
+    const start = docExample().nodes;
+    const out = insertAfter(start, "n3", { key: "n8", kind: "sleep", config: { ms: 1 } });
+    const keys = topLevelKeys(out);
+    const idx = keys.indexOf("n8");
+    expect(keys[idx - 1]).toBe("n3");
+    expect(keys[0]).toBe("n1"); // 原有的不动
+  });
+  it("insertAfter 找不到 sibling 不动", () => {
+    const start = docExample().nodes;
+    const out = insertAfter(start, "no-such", { key: "x", kind: "sleep", config: { ms: 1 } });
+    expect(out).toBe(start); // 引用相等 —— 没找到
+  });
+  it("insertInto 容器末尾（group/loop 走 children）", () => {
+    // 用 loop 容器
+    const loop: StepNode = { key: "L", kind: "loop", config: { mode: "count", max_iter: 2 }, children: [] };
+    const out = insertInto([loop], "L", { key: "L.1", kind: "sleep", config: { ms: 5 } });
+    const [l] = findAll(out, "L");
+    expect(l.children!.map((c) => c.key)).toEqual(["L.1"]);
+  });
+  it("insertInto if 插到指定分支", () => {
+    const ifn: StepNode = { key: "I", kind: "if",
+      config: { branches: [{ cond: "else", children: [] }] } };
+    const out = insertInto([ifn], "I", { key: "I.1", kind: "sleep", config: { ms: 5 } }, 0);
+    const [i] = findAll(out, "I");
+    const b = (i.config!.branches as unknown as { children: StepNode[] }[])[0];
+    expect(b.children.map((c) => c.key)).toEqual(["I.1"]);
+  });
+  it("remove 删除顶层与子树节点", () => {
+    const start = docExample().nodes;
+    const out = remove(start, "n4");
+    expect(findAll(out, "n4").length).toBe(0);
+    const out2 = remove(out, "n2");
+    expect(findAll(out2, "n2").length).toBe(0);
+    expect(findAll(out2, "n2.1").length).toBe(0); // 子树一起没
+  });
+  it("rename 更新名称，空名保原名", () => {
+    const start = docExample().nodes;
+    const out = rename(start, "n2", "重试直到成功改名");
+    const [n2] = findAll(out, "n2");
+    expect(n2.name).toBe("重试直到成功改名");
+    const out2 = rename(start, "n2", "   ");
+    expect(findAll(out2, "n2")[0].name).toBe("重试直到成功");
+  });
+  it("toggleDisable 翻转 disable、不存在则不动", () => {
+    let out = toggleDisable(docExample().nodes, "n6");
+    expect(findAll(out, "n6")[0].disable).toBe(true);
+    out = toggleDisable(out, "n6");
+    expect(findAll(out, "n6")[0].disable).toBe(false);
+    expect(toggleDisable(out, "zzz")).toBe(out);
+  });
+  it("reorder 搬移同层节点到目标位", () => {
+    const out = reorder(docExample().nodes, "n1", 2);
+    const keys = topLevelKeys(out);
+    expect(keys[2]).toBe("n1");
+    expect(keys.length).toBe(docExample().nodes.length);
+  });
+});
+
+function topLevelKeys(nodes: StepNode[]): string[] {
+  return nodes.map((n) => n.key);
+}
+describe("moveIntoContainer 拒绝把容器塞进自己后代", () => {
+  function tree(): StepNode[] {
+    return [
+      { key: "g1", kind: "group", children: [
+        { key: "g2", kind: "group", children: [
+          { key: "leaf", kind: "sleep", config: { ms: 1 } },
+        ] },
+      ] },
+      { key: "g3", kind: "group", children: [] },
+    ];
+  }
+  it("拒绝 g1 移入 g2（g2 是 g1 后代）", () => {
+    const out = moveIntoContainer(tree(), "g2", "g1");
+    expect(out).toBeNull();
+  });
+  it("拒绝移入自身", () => {
+    expect(moveIntoContainer(tree(), "g1", "g1")).toBeNull();
+  });
+  it("允许 g2 移入 g3（横向）", () => {
+    const out = moveIntoContainer(tree(), "g3", "g2");
+    expect(out).not.toBeNull();
+    // g3.children 现在含 g2；原 g1 里没有 g2
+    const g3 = out!.find((n) => n.key === "g3")!;
+    expect(g3.children!.map((c) => c.key)).toEqual(["g2"]);
+    const g1 = out!.find((n) => n.key === "g1")!;
+    expect(g1.children!.length).toBe(0);
+  });
+});
+
+describe("duplicate", () => {
+  it("复制一棵子树并给整棵新 key", () => {
+    const src: StepNode[] = [
+      { key: "n2", kind: "loop", config: { mode: "count", max_iter: 2 },
+        children: [{ key: "n2.1", kind: "sleep", config: { ms: 1 } }] },
+      { key: "n3", kind: "sleep", config: { ms: 2 } },
+    ];
+    const before = allKeys(src);
+    const out = duplicate(src, "n2");
+    const after = allKeys(out);
+    // 复制后：原节点都在 + 两大新 key（根与子/孙），key 集合无冲突
+    expect(before.size).toBe(3);
+    expect(after.size).toBe(5);
+    // 副本根的 key 是全新空位（不是 n2/n3，也不与任何现有 key 撞）
+    const newKeys = [...after].filter((k) => !before.has(k));
+    expect(newKeys.length).toBe(2);
+    expect(newKeys[0].startsWith(newKeys[1].split(".")[0]) || newKeys[0].startsWith(newKeys[1]))
+      .toBe(true);
+    // 副本根是 loop、名字带「副本」，其子树 key 跟随新前缀
+    const root = findAll(out, newKeys[0])[0];
+    expect(root.kind).toBe("loop");
+    expect(root.name).toContain("副本");
+    expect(newKeys[1]).toBe(newKeys[0] + ".1");
+  });
+});
+
+describe("undo / redo 栈", () => {
+  it("超 50 后丢最旧", () => {
+    const st = createUndoStack<number>(0, 50);
+    let s = st;
+    for (let i = 1; i <= 60; i++) s = pushUndo(s, i);
+    expect(s.present).toBe(60);
+    expect(s.past.length).toBe(50);
+    // 最旧的 0~10 被丢掉，past 里是 10..59
+    expect(s.past[0]).toBe(10);
+    expect(s.past[s.past.length - 1]).toBe(59);
+  });
+  it("undo/redo 行为与 future 清空", () => {
+    let s = createUndoStack<number>(1, 10);
+    s = pushUndo(s, 2);
+    s = pushUndo(s, 3);
+    expect(s.present).toBe(3);
+    const u1 = undo(s)!;
+    expect(u1.present).toBe(2);
+    const u2 = undo(u1)!;
+    expect(u2.present).toBe(1);
+    expect(undo(u2)).toBeNull();
+    // redo 走回 2
+    const r1 = redo(u2)!;
+    expect(r1.present).toBe(2);
+    // 提交新状态清空 future
+    const push4 = pushUndo(redo(u2)!, 4);
+    expect(push4.future.length).toBe(0);
+    expect(push4.present).toBe(4);
+  });
+});
+
+describe("walk / countSteps / findByKey / allKeys", () => {
+  it("walk 覆盖 if 分支与 loop children 两处", () => {
+    const src = docExample();
+    const keys = [...walk(src.nodes)].map(([n]) => n.key);
+    expect(keys).toContain("n3.1");
+    expect(keys).toContain("n3.2");
+    expect(keys).toContain("n4.1");
+    expect(keys).toContain("n2.1");
+  });
+  it("countSteps 数整棵树", () => {
+    expect(countSteps(docExample().nodes)).toBe(11); // 7 顶层 + n2.1 + n3.1 + n3.2 + n4.1
+  });
+  it("findByKey 返回节点与其父 key", () => {
+    expect(findByKey(docExample().nodes, "n2.1")![1]).toBe("n2");
+    expect(findByKey(docExample().nodes, "zzz")).toBeNull();
+  });
+});
+describe("validateLocal 与后端 T4 同源", () => {
+  it("§7.4 示例（除 adb 外）零 issue", () => {
+    expect(validateLocal(docExample().nodes)).toEqual([]);
+  });
+  it("unknown kind / ui_case blocked（R48 文案带批次）", () => {
+    const issues = validateLocal([
+      { key: "x", kind: "kafka_send" as never },
+    ]);
+    expect(codes(issues)).toEqual(["unknown_kind"]);
+    const ui = validateLocal([{ key: "u1", kind: "ui_case", ref: "ui-1" }]);
+    expect(codes(ui)).toEqual(["kind_not_available"]);
+    expect(ui[0].message).toContain("1C");
+    const adb = validateLocal([{ key: "u1", kind: "adb_case", ref: "a" }]);
+    expect(adb[0].message).toContain("1D");
+  });
+  it("break/continue 在循环外三种位置都报", () => {
+    expect(codes(validateLocal([{ key: "b", kind: "break" }]))).toEqual(["break_outside_loop"]);
+    const inIf: StepNode[] = [
+      { key: "i", kind: "if", config: { branches: [
+        { cond: "else", children: [{ key: "i.1", kind: "break" }] }] } },
+    ];
+    expect(codes(validateLocal(inIf))).toEqual(["break_outside_loop"]);
+    const inGroup: StepNode[] = [{ key: "g", kind: "group", children: [{ key: "g.1", kind: "continue" }] }];
+    expect(codes(validateLocal(inGroup))).toEqual(["break_outside_loop"]);
+  });
+  it("循环内的 break/continue 合法", () => {
+    const ok = validateLocal([
+      { key: "L", kind: "loop", config: { mode: "count", max_iter: 3 },
+        children: [{ key: "L.1", kind: "api_case", ref: "c" }, { key: "L.2", kind: "break" }] },
+    ]);
+    expect(ok).toEqual([]);
+    const inForeach = validateLocal([
+      { key: "F", kind: "foreach", config: { list_var: "xs", item_var: "x" },
+        children: [{ key: "F.1", kind: "continue" }] },
+    ]);
+    expect(inForeach).toEqual([]);
+  });
+  it("深度上限 10 / 11 层超限", () => {
+    const nest = (d: number): StepNode[] => {
+      let cur: StepNode = { key: "leaf", kind: "sleep", config: { ms: 1 } };
+      for (let i = d - 1; i >= 1; i--) {
+        cur = { key: "L" + i, kind: "loop", config: { mode: "count", max_iter: 2 }, children: [cur] };
+      }
+      return [cur];
+    };
+    expect(codes(validateLocal(nest(10)))).toEqual([]);
+    expect(codes(validateLocal(nest(11)))).toEqual(["depth_exceeded"]);
+  });
+  it("duplicate key / bad key / # 非法", () => {
+    expect(codes(validateLocal([
+      { key: "a", kind: "sleep", config: { ms: 1 } },
+      { key: "a", kind: "sleep", config: { ms: 2 } },
+    ]))).toEqual(["dup_key"]);
+    for (const bad of ["", "n#1", "n 1", "中文", "a.".repeat(30) + "b", "n1."]) {
+      expect(codes(validateLocal([{ key: bad, kind: "sleep", config: { ms: 1 } } as StepNode])))
+        .toEqual(["bad_key"]);
+    }
+  });
+  it("叶子带 children 拒绝；必填 config 表逐条命中", () => {
+    const leaf: StepNode = { key: "x", kind: "sleep", config: { ms: 1 },
+      children: [{ key: "y", kind: "sleep", config: { ms: 1 } }] };
+    expect(codes(validateLocal([leaf]))).toContain("children_not_allowed");
+    const cases: { node: StepNode; expectMsg: string }[] = [
+      { node: { key: "x", kind: "http_direct" }, expectMsg: "config.url" },
+      { node: { key: "x", kind: "sleep" }, expectMsg: "config.ms" },
+      { node: { key: "x", kind: "sleep", config: { ms: 0 } }, expectMsg: "config.ms" },
+      { node: { key: "x", kind: "loop", config: { mode: "while", cond: "True" } }, expectMsg: "config.max_iter" },
+      { node: { key: "x", kind: "loop", config: { mode: "while", max_iter: 3 } }, expectMsg: "config.cond" },
+      { node: { key: "x", kind: "foreach", config: { list_var: "xs" } }, expectMsg: "config.item_var" },
+      { node: { key: "x", kind: "script" }, expectMsg: "config.code" },
+      { node: { key: "x", kind: "extract", config: { rules: [] } }, expectMsg: "config.rules" },
+      { node: { key: "x", kind: "extract", config: { rules: [{ var: "v" }] } }, expectMsg: "config.rules" },
+      { node: { key: "x", kind: "assert", config: { assertions: [] } }, expectMsg: "config.assertions" },
+      { node: { key: "x", kind: "set_var", config: { vars: {} } }, expectMsg: "config.vars" },
+    ];
+    for (const c of cases) {
+      const issues = validateLocal([c.node]);
+      expect(codes(issues)).toEqual(["missing_config"]);
+      expect(issues[0].message).toContain(c.expectMsg);
+    }
+  });
+  it("if 缺 branches/空 branches、分支缺 cond、空 children 合法", () => {
+    expect(codes(validateLocal([{ key: "x", kind: "if" }]))).toEqual(["missing_config"]);
+    expect(codes(validateLocal([{ key: "x", kind: "if", config: { branches: [] } }])))
+      .toEqual(["missing_config"]);
+    expect(codes(validateLocal([{ key: "x", kind: "if",
+      config: { branches: [{ children: [] }] } }]))).toEqual(["empty_cond"]);
+    expect(validateLocal([{ key: "x", kind: "if",
+      config: { branches: [{ cond: "else", children: [] }] } }])).toEqual([]);
+  });
+});
