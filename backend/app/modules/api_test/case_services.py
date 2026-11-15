@@ -391,3 +391,52 @@ async def data_set_delete(payload: schemas.DatasetIn, ctx) -> BaseModel:
     await ctx.db.delete(d)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+# —— 执行引擎出口（1B T3 + R44）：与 api_case_get 共用 merge_request，
+# 因此「界面看到的有效请求」与「引擎执行的有效请求」不可能分叉。
+# 不复用 api_debug 的理由有两条，都是硬伤：它会自己 save_run（一次场景执行落两条
+# run_record，报告统计直接失真），且只取数据集首行（§8.6 要全行展开）。
+
+
+@service(
+    perm="api:case:read", effect="read", name="api_case_resolve",
+    description="解析用例的有效请求（定义←覆盖合并 + 定义与用例断言 + 全量数据集行）；供场景执行引擎内部调用",
+    http=None, tool=False, resident=False,
+)
+async def api_case_resolve(payload: schemas.CaseResolveIn, ctx) -> schemas.CaseResolveOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:read")
+    assert ctx.db is not None
+    # _visible_case 已经查过定义存在且未回收；这里再取一次只为拿到 ORM 对象
+    # （identity map 命中，不产生第二次 SELECT）
+    cs = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    if cs.status != "normal":
+        raise ApiError("not_found", "用例不存在", 404, {"case_id": cs.id})
+    defn = await ctx.db.get(ApiDefinition, cs.definition_id)
+    if defn is None or defn.status == "recycled":
+        raise ApiError("not_found", "用例所属接口不存在", 404, {"case_id": cs.id})
+    req = merge_request(defn, cs)
+    if req is None:
+        # 草稿定义且用例未覆盖 url：可执行性交给引擎判定（见 CaseResolveOut 文档串）
+        return schemas.CaseResolveOut(
+            case_id=cs.id, case_name=cs.name, definition_id=defn.id, definition_name=defn.name,
+            priority=cs.priority, executable=False,
+            reason="接口定义为草稿且用例未覆盖 url，无法确定请求地址")
+    assertions = list(req.get("assertions") or [])
+    ds_out = None
+    if cs.dataset_id:
+        ds = await ctx.db.get(DataSet, cs.dataset_id)
+        if ds is None:
+            # 数据集是硬删的，删除侧有引用保护，走到这里说明数据被外力破坏 ——
+            # 诚实报错让引擎把步骤标 error，不静默降级成「没有数据就跑一行」
+            raise ApiError("not_found", "用例引用的数据集不存在", 404, {"dataset_id": cs.dataset_id})
+        ds_out = {"id": ds.id, "columns": list(ds.columns or []),
+                  "rows": [list(r) for r in (ds.rows or [])]}
+    return schemas.CaseResolveOut(
+        case_id=cs.id, case_name=cs.name, definition_id=defn.id, definition_name=defn.name,
+        priority=cs.priority, request=req, assertions=assertions, dataset=ds_out,
+        # 与 api_debug 同口径：合并结果里带 timeout_ms 就算用户显式设过，
+        # 环境超时不得悄悄覆盖它（否则「环境配了 3s」会让所有用例跟着超时）
+        timeout_explicit="timeout_ms" in req,
+    )

@@ -282,6 +282,31 @@ class CaseCreateIn(BaseModel):
         return v
 
 
+# —— 执行引擎出口（1B T3）：内部服务，不出 HTTP、不进工具箱 ——
+class CaseResolveIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class CaseResolveOut(BaseModel):
+    """用例的**有效**执行形态：定义←覆盖层合并 + 断言 + 全量数据集行。
+
+    与 api_debug 的有意分歧：不可执行时返回 executable=False + reason，而不是 422
+    —— 引擎需要可判定的标记把步骤标 error 并写进报告，而不是中断整场执行。
+    """
+
+    case_id: str
+    case_name: str
+    definition_id: str
+    definition_name: str
+    priority: str = "P2"
+    request: dict | None = None
+    assertions: list[dict] = []
+    dataset: dict | None = None  # {id, columns, rows}；引擎按行展开（§8.6）
+    timeout_explicit: bool = True  # False = 用例没写 timeout_ms，可被环境超时覆盖（与 api_debug 同口径）
+    executable: bool = True
+    reason: str | None = None
+
 class CaseListIn(BaseModel):
     project_id: str
     definition_id: str | None = None
