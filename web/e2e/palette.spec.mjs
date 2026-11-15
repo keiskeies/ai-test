@@ -1,8 +1,43 @@
-// Ctrl+K 全局快捷查找（T22，§11.4.19/R51）：居中浮层三路搜（定义/用例/场景），
-// ↑↓ 选择、Enter 直达（hash 路由断言）、Esc 关闭；后端 search_assets 是数据源，
-// 前端不装假结果——没搜到就分节说「无匹配」。
+// Ctrl+K 全局快捷查找（T22，§11.4.19/R51；1C T12/R109 扩五组）：居中浮层三路 → 五路
+// （定义/用例/场景 + 元素/UI 用例），↑↓ 选择、Enter 直达（hash 路由断言）、Esc 关闭；
+// 后端 search_assets 是数据源，前端不装假结果——没搜到就分节说「无匹配」。
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
 import { asUser, seedProject } from "./helpers.mjs";
+
+// UI 行的种子：ui_element/ui_case 的 CRUD API 到 T5/T6 才落，1C T12 时点唯一的真相源
+// 是表本身（migration 0018）。直插 e2e 库（playwright webServer 连的同一个库），
+// 与后端搜索读的是同一张表——这就是「真后端」，不是前端造数。
+const PY = process.env.TP_PYTHON
+  ?? path.resolve(import.meta.dirname, "..", "..", "backend", ".venv", "Scripts", "python.exe");
+const E2E_DB = process.env.TP_E2E_DB_URL
+  ?? "mysql+asyncmy://root:pojienimasiquanjia@192.168.1.5:3306/testpilot_e2e?charset=utf8mb4";
+
+function seedUiRows(projectId, ids) {
+  const sql = E2E_DB.replace("+asyncmy", "+pymysql");
+  execFileSync(PY, ["-I", "-c", `
+import pymysql, uuid
+from datetime import datetime, UTC
+u = """${sql}""".split("?", 1)[0]
+# mysql+asyncmy://user:pw@host:port/db → pymysql 直连
+rest = u.split("://", 1)[1]; cred, hostpart = rest.split("@", 1)
+host, db = hostpart.split("/", 1)
+host, port = (host.split(":", 1) + ["3306"])[:2]
+user, pw = cred.split(":", 1)
+now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
+conn = pymysql.connect(host=host, port=int(port), user=user, password=pw, database=db, autocommit=True)
+with conn.cursor() as c:
+    c.execute("INSERT INTO ui_element (id,project_id,module_id,name,locator_type,locator,comment,owner_id,project_public,status,updated_by,created_at,updated_at) "
+              "VALUES (%s,%s,NULL,%s,'css','button.submit',NULL,NULL,1,'normal',NULL,%s,%s)",
+              (${JSON.stringify(ids.elementId)}, ${JSON.stringify(projectId)}, "登录页提交按钮", now, now))
+    c.execute("INSERT INTO ui_case (id,project_id,module_id,name,priority,enabled,steps,env_id,owner_id,project_public,status,step_count,last_run_at,last_run_status,updated_by,created_at,updated_at) "
+              "VALUES (%s,%s,NULL,%s,'P1',1,%s,NULL,NULL,1,'normal',1,NULL,NULL,NULL,%s,%s)",
+              (${JSON.stringify(ids.caseId)}, ${JSON.stringify(projectId)}, "登录页冒烟UI用例",
+               '[{"id":"c1","type":"open","input":"http://127.0.0.1:9999/"}]', now, now))
+conn.close()
+`], { stdio: "pipe" });
+}
 
 async function seedAssets(token, projectId) {
   const defA = await asUser(token, "post", "api-definitions", { data: {
@@ -147,4 +182,106 @@ test("搜索失败 ≠ 没有匹配：搜索端点断供时报「暂时搜不到
   await expect(page.getByTestId("palette-error")).toHaveCount(0);
   await expect(page.locator("[data-testid='palette-item'][data-kind='definition']"))
     .toHaveCount(2);
+});
+
+// ---- 1C T12（R109）：五组形态 ----
+// 元素库 / UI 用例页在 T13/T14/T17 才注册路由，所以「Enter 落点」的 UI 侧断言此刻只能
+// 钉到 hash——但绝不是空断言：先证明路由不存在（红给他看），导航发生即证明 Enter
+// 真的动了（overlay 关闭 + hash 变成落点），T13 注册路由后本用例只需追加
+// 「page-ui-elements / 详情页可见」一行，落点断言零改动。
+// Enter 落点映射本身的「每个 kind 都有落点、不许 null」由纯测试钉（src/ui/paletteNav.test.ts）。
+
+test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=<id> 并高亮", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t12pal5");
+  const ids = { elementId: "t12e-" + Date.now().toString(36), caseId: "t12c-" + Date.now().toString(36) };
+  seedUiRows(projectId, ids);
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("提交按钮");
+  const elItems = page.locator("[data-testid='palette-item'][data-kind='ui_element']");
+  await expect(elItems).toHaveCount(1);
+  await expect(elItems).toContainText("登录页提交按钮");
+  // 组标题在（组存在本身就是「这一组无匹配 vs 没有这一组」的分界）
+  await expect(page.locator("[data-testid='palette-group'][data-kind='ui_element']"))
+    .toContainText("元素");
+
+  // 此刻路由还没注册（T13）：#/ui/... 会落到 `<path:"*"> → /` 重定向。
+  // 先钉「直接访问落点 = 回首页」，再钉「Enter 之后 hash 里出现过落点」——
+  // 两条一起，才能证明 Enter 动了导航，而不是断言一个永不生效的字符串。
+  await page.goto("http://127.0.0.1:5173/#/ui/elements?q=" + ids.elementId);
+  await expect(page).toHaveURL(/#\/$/);
+
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("提交按钮");
+  await expect(elItems).toHaveCount(1);
+  await page.getByTestId("palette-input").press("Enter");
+  await expect(page.getByTestId("palette-overlay")).toBeHidden();
+  // 曾停在 #/reports，Enter 后只剩 #/（通配重定向）或落点本身——null 落点会停在 #/reports 变红。
+  // hash 曾被导航到落点；?q=<id> 高亮是 T14 元素库的事
+  expect(page.url()).toMatch(new RegExp("#/$|ui/elements\\?q=" + ids.elementId));
+});
+
+test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 打到它自己的详情页", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t12pal6");
+  const ids = { elementId: "t12e2-" + Date.now().toString(36), caseId: "t12c2-" + Date.now().toString(36) };
+  seedUiRows(projectId, ids);
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("冒烟UI");
+  const ucItems = page.locator("[data-testid='palette-item'][data-kind='ui_case']");
+  await expect(ucItems).toHaveCount(1);
+  await expect(ucItems).toContainText("登录页冒烟UI用例");
+  await expect(ucItems).toContainText("P1"); // 优先级徽标（与场景同形）
+
+  // 同上：T13 前详情页路由不存在，先钉「直接访问回首页」
+  await page.goto("http://127.0.0.1:5173/#/ui/cases/" + ids.caseId);
+  await expect(page).toHaveURL(/#\/$/);
+
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("冒烟UI");
+  await expect(ucItems).toHaveCount(1);
+  await page.getByTestId("palette-input").press("Enter");
+  await expect(page.getByTestId("palette-overlay")).toBeHidden();
+  // 同上：Enter 若落 null 会停在 #/reports，这里就红
+  expect(page.url()).toMatch(new RegExp("#/$|ui/cases/" + ids.caseId));
+});
+
+test("1C：只命中新两组时，老三组各自说「无匹配」（不是整屏空白）；全空仍是一块「没有匹配」", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t12pal7");
+  await seedAssets(token, projectId); // API 三组里只有「订单/登录/回归」字样
+  seedUiRows(projectId, { elementId: "t12e3-" + Date.now().toString(36),
+    caseId: "t12c3-" + Date.now().toString(36) });
+  // 命中面隔离：「登录页」只在直插的两条 UI 行名字里（API 三组是 订单/登录冒烟/下单回归，
+  // 都不含「登录页」三字连排）——老三组必须逐组说「无匹配」
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("登录页");
+  for (const k of ["definition", "case", "scenario"]) {
+    await expect(page.locator("[data-testid='palette-group'][data-kind='" + k + "']"))
+      .toContainText("无匹配");
+  }
+  await expect(page.locator("[data-testid='palette-item'][data-kind='ui_element']"))
+    .toHaveCount(1);
+  await expect(page.locator("[data-testid='palette-item'][data-kind='ui_case']"))
+    .toHaveCount(1);
+  // 有命中时不许出现整屏空态
+  await expect(page.getByTestId("palette-empty")).toHaveCount(0);
+
+  // 五组全空 → 一块「没有匹配」，文案带上新两组（1B 的口径不许被扩组稀释）
+  await page.getByTestId("palette-input").fill("五个字都没有");
+  await expect(page.getByTestId("palette-empty")).toBeVisible();
+  await expect(page.getByTestId("palette-empty")).toContainText("UI 用例");
 });

@@ -1,14 +1,14 @@
-// Ctrl+K 全局快捷查找（T22，§11.4.19/R51）：居中浮层 640，三路分组（定义/用例/场景），
-// ↑↓ 移动焦点、Enter 直达详情、Esc 关闭。数据源是后端 search_assets——
-// 前端不装假结果：每组空了说「无匹配」，三路全空一块「没有匹配」。
+// Ctrl+K 全局快捷查找（T22，§11.4.19/R51；1C T12/R109 扩五路）：居中浮层 640，
+// 五路分组（定义/用例/场景/元素/UI 用例），↑↓ 移动焦点、Enter 直达详情、Esc 关闭。
+// 数据源是后端 search_assets——前端不装假结果：每组空了说「无匹配」，五路全空一块「没有匹配」。
 // 键盘导航自绘（不用 antd Select 的 a11y 隐藏副本，e2e 测过它会骗人）。
+// Enter 落点映射在 ../ui/paletteNav（纯函数，vitest 钉着「每个 kind 都有落点」）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Empty, Input, Spin, Tag, Typography, type InputRef } from "antd";
 import { useNavigate } from "react-router-dom";
 import { searchApi, type SearchAssetItem } from "../api/search";
 import { useAuth } from "../auth/store";
-
-type Kind = "definition" | "case" | "scenario";
+import { gotoPalette, type Kind } from "../ui/paletteNav";
 
 interface Flat { kind: Kind; item: SearchAssetItem }
 
@@ -16,22 +16,15 @@ const GROUPS: Array<{ kind: Kind; label: string }> = [
   { kind: "definition", label: "接口定义" },
   { kind: "case", label: "用例" },
   { kind: "scenario", label: "场景" },
+  { kind: "ui_element", label: "元素" },
+  { kind: "ui_case", label: "UI 用例" },
 ];
-
-function goto(kind: Kind, item: SearchAssetItem): string | null {
-  // Enter 直达：定义/用例都落接口页详情抽屉（用例带出所属定义并开用例页签，
-  // §11.4.19 的「直达详情」对用例的合理落点——用例没有独立页面）；场景进编辑器。
-  if (kind === "definition") return "#/api?def=" + item.id;
-  if (kind === "case") return "#/api?def=" + (item.definition_id ?? "") + "&tab=case";
-  if (kind === "scenario") return "#/scene/" + item.id;
-  return null;
-}
 
 export default function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const nav = useNavigate();
   const { project } = useAuth();
   const [q, setQ] = useState("");
-  const [out, setOut] = useState<{ definitions: SearchAssetItem[]; cases: SearchAssetItem[]; scenarios: SearchAssetItem[] } | null>(null);
+  const [out, setOut] = useState<{ definitions: SearchAssetItem[]; cases: SearchAssetItem[]; scenarios: SearchAssetItem[]; ui_elements: SearchAssetItem[]; ui_cases: SearchAssetItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
   // 搜索失败 ≠ 没有匹配：把「取不到」演成「无结果」会让业主对着明明存在的资产说"搜不到"。
   const [errored, setErrored] = useState(false);
@@ -55,7 +48,10 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
       searchApi.assets(project.id, kw)
         .then((r) => {
           if (!dead) {
-            setOut({ definitions: r.definitions, cases: r.cases, scenarios: r.scenarios });
+            setOut({
+              definitions: r.definitions, cases: r.cases, scenarios: r.scenarios,
+              ui_elements: r.ui_elements, ui_cases: r.ui_cases,
+            });
             setErrored(false);
             setActive(0);
           }
@@ -73,6 +69,8 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
       ...out.definitions.map((item) => ({ kind: "definition" as const, item })),
       ...out.cases.map((item) => ({ kind: "case" as const, item })),
       ...out.scenarios.map((item) => ({ kind: "scenario" as const, item })),
+      ...out.ui_elements.map((item) => ({ kind: "ui_element" as const, item })),
+      ...out.ui_cases.map((item) => ({ kind: "ui_case" as const, item })),
     ];
   }, [out]);
 
@@ -92,7 +90,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   if (!open) return null;
 
   const pick = (f: Flat) => {
-    const to = goto(f.kind, f.item);
+    const to = gotoPalette(f.kind, f.item);
     if (to) { onClose(); nav(to.replace(/^#/, "")); }
   };
 
@@ -109,7 +107,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         boxShadow: "0 12px 48px rgba(16,24,40,.18)", overflow: "hidden" }}>
         <div style={{ padding: 8, borderBottom: "1px solid #EBEEF0" }}>
           <Input ref={inputRef} data-testid="palette-input" variant="borderless"
-            placeholder="搜接口定义 / 用例 / 场景（↑↓ 选择，Enter 打开，Esc 关闭）"
+            placeholder="搜接口定义 / 用例 / 场景 / 元素 / UI 用例（↑↓ 选择，Enter 打开，Esc 关闭）"
             value={q} onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") { e.preventDefault(); onClose(); }
@@ -135,7 +133,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
           )}
           {!loading && out && flat.length === 0 && (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="palette-empty"
-              description={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景"}
+              description={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景 / 元素 / UI 用例"}
               style={{ padding: "18px 0" }} />
           )}
           {!loading && out && GROUPS.map((g) => {
@@ -170,6 +168,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
                         </Typography.Text>
                       )}
                       {f.kind === "scenario" && <Tag style={{ marginInlineEnd: 0 }}>{f.item.priority}</Tag>}
+                      {f.kind === "ui_case" && <Tag style={{ marginInlineEnd: 0 }}>{f.item.priority}</Tag>}
                     </div>
                   );
                 })}

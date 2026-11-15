@@ -1,13 +1,17 @@
-"""1B T22 后端半边：search_assets 三路关键词检索（接口定义/用例/场景，§11.4.19/§9.10）。
+"""1B T22 后端半边 + 1C T12 扩组：search_assets 五路关键词检索
+（接口定义/用例/场景 + 元素/UI 用例，§11.4.19/§9.10/R109）。
 
 钉的行为（Ctrl+K 命令面板按类型分组消费这份契约）：
-  ① 名称与路径关键词都能命中：定义按 name+path，用例/场景按 name；分组返回、组内有序；
-  ② 软删不可见：回收的定义/用例/场景搜不到；**定义回收后其用例整体不可达**
+  ① 名称与路径关键词都能命中：定义按 name+path，用例/场景/元素/UI 用例按 name；
+     分组返回、组内有序；出参恒有五组（空组是前端「这一组无匹配」的契约的一部分）；
+  ② 软删不可见：回收的定义/用例/场景/元素/UI 用例搜不到；**定义回收后其用例整体不可达**
      （assert_def_alive 同口径）——用例行还是 normal 也不许出现在结果里；
-  ③ 私有可见性沿用 1A 谓词（visible_clause）：别人的私有行不可见，自己的可见；
+  ③ 私有可见性沿用 1A 谓词（visible_clause）：别人的私有行不可见，自己的可见
+     （UI 两表同尺，ui_element/ui_case 都有 project_public + owner_id 两列）；
   ④ 权限：READONLY（*:read）可用；自定义角色不含 search:read → 403；非成员 403；
   ⑤ LIKE 元字符按字面匹配（q="100%" 不得匹配一切）；q 全空白 422；
-  ⑥ 注册表面：tool=True / effect=read / perm=search:read / GET /search-assets。
+  ⑥ 注册表面：tool=True / effect=read / perm=search:read / GET /search-assets；
+  ⑦ kind 收窄（1C 扩到五类）：kind=ui_element 只回 ui_elements 组；非法 kind 422。
 """
 from __future__ import annotations
 
@@ -166,6 +170,111 @@ async def test_search_like_metacharacters_and_blank(client, make_user) -> None:
     r2 = await client.get("/api/v1/search-assets",
                           params={"project_id": pid, "q": "   "}, headers=h)
     assert r2.status_code == 422, r2.text
+
+
+async def _mk_ui_rows(session, pid, *, name_tag="登录", public=True, owner_id=None,
+                      element_status="normal", case_status="normal"):
+    """直插 ui_element / ui_case 行（1C T12 时点还没有 UI CRUD API——T5/T6 才落，
+    搜索只读这两张表，测试从表这一侧造数据，与读侧口径完全对齐）。"""
+    from app.modules.ui_test.models import UiCase, UiElement
+
+    el = UiElement(project_id=pid, name=name_tag + "页提交按钮", locator_type="css",
+                   locator="button.submit", project_public=public, owner_id=owner_id,
+                   status=element_status)
+    uc = UiCase(project_id=pid, name=name_tag + "页冒烟UI用例", priority="P1",
+                steps=[{"id": "c1", "type": "open", "input": "http://t/login"}],
+                project_public=public, owner_id=owner_id, status=case_status)
+    session.add_all([el, uc])
+    await session.commit()
+    return el.id, uc.id
+
+
+async def test_search_ui_groups_hit(client, make_user, session) -> None:
+    """1C T12①：元素名 / UI 用例名可搜，进各自分组；其余三组不受影响。"""
+    _, h, pid = await _setup(client, make_user, "F")
+    did, cid, sid = await _mk_login_trio(client, h, pid)
+    eid, uid = await _mk_ui_rows(session, pid)
+    r = await client.get("/api/v1/search-assets",
+                         params={"project_id": pid, "q": "登录"}, headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [x["id"] for x in body["ui_elements"]] == [eid]
+    assert [x["id"] for x in body["ui_cases"]] == [uid]
+    assert body["ui_elements"][0]["name"] == "登录页提交按钮"
+    assert body["ui_cases"][0]["priority"] == "P1"
+    # 原有三组不受影响（扩组不许动旧口径）
+    assert [x["id"] for x in body["definitions"]] == [did]
+    assert [x["id"] for x in body["cases"]] == [cid]
+    assert [x["id"] for x in body["scenarios"]] == [sid]
+    # 无关词：五组皆空——「恒有五组、空组也是键」是前端分组说「无匹配」的前提
+    r2 = await client.get("/api/v1/search-assets",
+                          params={"project_id": pid, "q": "不存在的词"}, headers=h)
+    b2 = r2.json()
+    assert set(b2) == {"definitions", "cases", "scenarios", "ui_elements", "ui_cases"}
+    assert b2["ui_elements"] == [] and b2["ui_cases"] == []
+
+
+async def test_search_ui_respects_soft_delete(client, make_user, session) -> None:
+    """1C T12②：回收的元素 / UI 用例（status=recycled）搜不到（R53 两态，同族口径）。"""
+    _, h, pid = await _setup(client, make_user, "G")
+    eid, uid = await _mk_ui_rows(session, pid)
+    r = await client.get("/api/v1/search-assets",
+                         params={"project_id": pid, "q": "登录"}, headers=h)
+    assert [x["id"] for x in r.json()["ui_elements"]] == [eid]
+    assert [x["id"] for x in r.json()["ui_cases"]] == [uid]
+    from sqlalchemy import update
+
+    from app.modules.ui_test.models import UiCase, UiElement
+
+    await session.execute(update(UiElement).where(UiElement.id == eid)
+                          .values(status="recycled"))
+    await session.execute(update(UiCase).where(UiCase.id == uid)
+                          .values(status="recycled"))
+    await session.commit()
+    r2 = await client.get("/api/v1/search-assets",
+                          params={"project_id": pid, "q": "登录"}, headers=h)
+    assert r2.json()["ui_elements"] == [], "回收元素不得出现在搜索结果"
+    assert r2.json()["ui_cases"] == [], "回收 UI 用例不得出现在搜索结果"
+
+
+async def test_search_ui_private_visibility(client, make_user, session) -> None:
+    """1C T12③：UI 行走 1A 可见性谓词——别人的私有元素/UI 用例不可见，owner 自己可见。"""
+    boss, h, pid = await _setup(client, make_user, "H")
+    await _mk_ui_rows(session, pid, public=False, owner_id=boss.id)
+    mem, hm = await make_user("srchmem_ui")
+    await client.put("/api/v1/projects/" + pid + "/members/" + mem.id,
+                     json={"role_code": "MEMBER"}, headers=h)
+    r = await client.get("/api/v1/search-assets",
+                         params={"project_id": pid, "q": "登录"}, headers=hm)
+    assert r.json()["ui_elements"] == [], "别人的私有元素不可见"
+    assert r.json()["ui_cases"] == [], "别人的私有 UI 用例不可见"
+    r2 = await client.get("/api/v1/search-assets",
+                          params={"project_id": pid, "q": "登录"}, headers=h)
+    assert len(r2.json()["ui_elements"]) == 1 and len(r2.json()["ui_cases"]) == 1
+
+
+async def test_search_kind_narrowing_ui(client, make_user, session) -> None:
+    """1C T12⑦：kind 收窄扩到五类；非法 kind 仍 422（pattern 是白名单不是摆设）。"""
+    _, h, pid = await _setup(client, make_user, "I")
+    await _mk_login_trio(client, h, pid)
+    eid, uid = await _mk_ui_rows(session, pid)
+    r = await client.get("/api/v1/search-assets",
+                         params={"project_id": pid, "q": "登录", "kind": "ui_element"},
+                         headers=h)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [x["id"] for x in body["ui_elements"]] == [eid]
+    assert body["ui_cases"] == [] and body["definitions"] == [] \
+        and body["cases"] == [] and body["scenarios"] == []
+    r2 = await client.get("/api/v1/search-assets",
+                          params={"project_id": pid, "q": "登录", "kind": "ui_case"},
+                          headers=h)
+    assert [x["id"] for x in r2.json()["ui_cases"]] == [uid]
+    assert r2.json()["ui_elements"] == []
+    r3 = await client.get("/api/v1/search-assets",
+                          params={"project_id": pid, "q": "登录", "kind": "not_a_kind"},
+                          headers=h)
+    assert r3.status_code == 422, "非法 kind 必须 422，pattern 收窄是白名单语义"
 
 
 async def test_search_registry_surface() -> None:
