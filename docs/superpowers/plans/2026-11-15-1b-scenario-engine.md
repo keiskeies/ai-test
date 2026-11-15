@@ -372,13 +372,29 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 - Test: `backend/tests/test_engine_runner.py`
 
 **Interfaces:**
-- Produces: `async def run_graph(db, *, project_id, run_id, graph, env_id, fail_fast=True, max_runtime_ms=1_800_000, expansion_limit=500, transport=None) -> dict`（返回 stats）
+- Produces: `async def run_graph(db, *, project_id, run_id, graph, env_id, fail_fast=True, max_runtime_ms=1_800_000, expansion_limit=500, transport=None, variables=None, actor=None, bus=None) -> dict`（返回 stats）
+  - **签名比原文多了三个 keyword（落地后回填，T9 必须照此传参）**：`variables` = 场景变量层、
+    `actor` = 发起人身份快照、`bus` = 事件总线实例。原文那版签名拿不到场景变量层与身份，
+    四层变量合并凑不齐、注册表调用（`env_resolve` / `api_case_resolve` 内部有
+    `ensure_project_access`）也无从判权限。**T9 的 `_amain` 必须传
+    `variables=scenario.variables` 与 `actor={owner 快照}`**，否则数据集步骤按「缺身份」降级。
+    三者默认 `None`，向后兼容。
   - 顺序遍历 + 递归子树；**每步边界**查 cancel 与 max_runtime（超时 → 剩余 skip，run=error 且 message 说明）
-  - 每步：publish `step/running` → 执行 → `write_step` → publish `step/pass|fail|skip|error`
+  - 每步：publish `step/running` → 执行 → `write_step` → publish `step/pass|fail|skip|error`。
+    **例外（消费方必须知道）**：fail_fast / 超时之后被 skip 的步骤**不发 `running`**——
+    从没执行过的步骤不该在画布上呼吸。所以 `step/skip` 可以没有前置 `running`，
+    T11/T12 不得假设「每个步骤都有 running」。
+  - 数据集展示键：§8.6 写的 `step_key#r{N}` 是**报告层格式化键**，落库唯一键仍是
+    `write_step` 的 `(run_id, step_key, row_no)`。T12 渲染时再格式化，别往库里存 `#rN`。
+  - `stats.rows_total` = **实际执行行数**；展开预算另记 `stats.expansions`（超限被拦的行不计入
+    rows_total）。要「计划行数」读节点行的 `row_total`。
   - 数据集步骤：api_case 且 resolve 出行 → 逐行执行，`vars = merge_vars(全局, 环境, 场景, 行)`（**行最高**，Review Focus 8），落 `(step_key, row_no)` 明细；节点终态=全行通过才 pass；publish 带 `row_progress="3/10"`
   - `fail_fast=true`：首个非 optional 失败即终止（其余 skip）；`optional=true` 失败不阻断也不判 run 失败；`false`：行失败继续后续行（§8.6）
   - 展开总数（含循环内数据集）> expansion_limit → 立即终止，run=error `expansion_overflow`（Review Focus 2 执行期半边）
   - 每步写 `vars_snapshot`；终态写 `stats={total,pass,fail,skip,error,elapsed_ms,rows_total}` + `summary_graph`（graph ⊕ 每 key 结果，**报告自包含**）
+  - **写 detail 前过 `offload_detail`**（Task 14 的 64KB 线，裁剪点按计划在这里）：runner 在
+    scenario 内、artifacts 在 execution 内，scenario→execution 是允许方向（契约 4 约束的是
+    execution 自己的依赖闭包，不是禁止别人 import 它），可直接 import 不必绕注册表。
 
 - [ ] **Step 1: 写失败测试**：① 三步顺序与状态序列；② fail_fast=true 第 2 步失败 → 第 3 步 skip、run=failed；③ optional 第 2 步失败 → 第 3 步照跑、run=passed；④ 数据集 3 行 → 3 条 row_no 明细 + 节点 pass + rows_total=3；⑤ 数据集第 2 行失败：fail_fast → 第 3 行不跑；非 fail_fast → 3 行都跑、节点 fail；⑥ 场景变量与数据集列同名 → 行值胜出；⑦ `max_runtime_ms=1` + 首步 sleep 200 → run=error 且 message 含超时；⑧ 展开 >500 → expansion_overflow；⑨ 每步 vars_snapshot 非空且随 extract 增长。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): sequential runner with dataset row expansion`

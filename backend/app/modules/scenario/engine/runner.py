@@ -42,6 +42,7 @@ from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.core.registry import REGISTRY
 from app.core.service import ServiceCtx
+from app.modules.execution.artifacts import offload_detail
 from app.modules.execution.models import RunRecord
 from app.modules.scenario.engine.context import DEFAULT_TIMEOUT_MS, ExecutionContext
 from app.modules.scenario.engine.events import is_cancelled, publish, write_step
@@ -159,10 +160,15 @@ class _RunState:
     async def persist(self, out: StepOutcome, parent_key: str | None, *, row_no: int = 0,
                       row_total: int | None = None, subject_name: str | None = None,
                       vars_snapshot: dict | None = None, extra: dict | None = None) -> None:
+        # §8.8 的 64KB 线：唯一落库通道上裁一次，容器/数据集行/http_direct 都跑不掉。
+        # 不能放在 handler 里——那只管 http 类步骤，sleep/assert/脚本的 logs 一样能撑爆 JSON 列。
+        detail = await offload_detail(self.db, project_id=self.ctx.project_id,
+                                      run_id=self.run_id, step_key=out.key or "?",
+                                      detail=out.detail)
         await write_step(self.db, self.run_id, out.key or "?", status=out.status,
                          kind=out.kind or "?", parent_step_key=parent_key,
                          subject_name=subject_name, elapsed_ms=out.elapsed_ms,
-                         detail=out.detail, row_no=row_no, row_total=row_total,
+                         detail=detail, row_no=row_no, row_total=row_total,
                          vars_snapshot=vars_snapshot if vars_snapshot is not None
                          else self.ctx.vars_snapshot())
         payload: dict[str, Any] = {"key": out.key or "?", "kind": out.kind,

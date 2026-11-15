@@ -13,6 +13,7 @@ api_case 数据集用 client 造真项目/定义/用例/数据集，api_case_res
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,12 @@ async def who(request: Request):
     _hits.append("who:" + request.headers.get("x-who", ""))
     return JSONResponse({"who": request.headers.get("x-who", ""),
                          "want": request.headers.get("x-want", "")})
+
+
+@target.get("/big")
+async def big():
+    # 大响应体靶：§8.8 的 64KB 线要有真东西可裁（约 300KB，够越过阈值 4 倍）
+    return JSONResponse({"blob": "x" * 300_000})
 
 
 @target.post("/login")
@@ -430,3 +437,46 @@ def test_runner_crosses_modules_only_via_registry() -> None:
     assert "api_test" not in src, "引擎不得 import api_test（契约 4），取数只走 REGISTRY"
     assert "REGISTRY" in src, "api_case/环境解析必须经注册表出口"
     assert "http={" not in src, "runner 是 http=None 的内部件，不得声明 HTTP 面"
+
+
+# —— §8.8 的 64KB 线在**真执行链**上生效（runner 的 offload_detail 接线） ————
+
+
+async def test_oversized_body_is_offloaded_on_the_real_path(session, conn, bus, tmp_path,
+                                                            monkeypatch) -> None:
+    """跑一个 300KB 响应的场景：DB 存 ref + head，完整原文在盘上可下载。
+
+    这条测试存在的理由是**接线前这里是静默截断**：handlers 落库前按 8000 字符砍掉
+    body 并打 body_inline_truncated 标记，用户打开报告看到的是被砍剩的响应，还以为是
+    目标系统返回的就这么长——比报错更糟。Task 14 交的 offload_detail 当时零调用点，
+    所以 §8.8 那句「别让大行拖垮备份」既没兑现、也没人发现它把响应切了。
+    """
+    from app.core.config import get_settings
+    from app.modules.execution.models import RunArtifact
+
+    art = tmp_path / "artifacts"
+    art.mkdir()
+    monkeypatch.setenv("TP_ARTIFACTS_DIR", str(art))
+    get_settings.cache_clear()
+    try:
+        await _mk_run(session, "pbig", "rbig")
+        g = _graph(node("b1", "http_direct", config=hd("${base}/big")))
+        stats = await run_graph(session, project_id="pbig", run_id="rbig", graph=g,
+                                variables={"base": BASE}, transport=TR, bus=bus,
+                                actor=_actor_admin())
+        assert stats["status"] == "passed", stats
+        row = (await _rows(session, "rbig"))[("b1", 0)]
+        body = row.detail["response"]["body"]
+        assert isinstance(body, dict) and body["truncated"] is True, body
+        assert body["bytes"] > 200_000 and body["head"].startswith("{"), body["bytes"]
+        assert "body_inline_truncated" not in row.detail["response"], "老的手工截断痕迹必须消失"
+        on_disk = (art / body["_ref"]).read_bytes()
+        assert len(on_disk) == body["bytes"], "head 之外的正文一个字节都不能少"
+        assert b"xxxx" in on_disk
+        arts = (await session.execute(
+            select(RunArtifact).where(RunArtifact.run_id == "rbig"))).scalars().all()
+        assert [(a.step_key, a.kind) for a in arts] == [("b1", "RESPONSE")]
+        # 裁剪只发生在落库那份：extract 要用的 last_response 仍是全文（不在这张表里）
+        assert json.loads(on_disk)["blob"].startswith("xxxx")
+    finally:
+        get_settings.cache_clear()

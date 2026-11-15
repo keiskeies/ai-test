@@ -50,8 +50,6 @@ from app.shared.vars import MissingVar
 STATUS = ("pass", "fail", "error", "skip", "cancelled")
 # sleep 的取消检查粒度（§8.2）：500ms 兼顾「点停止立刻生效」与「Redis 别被打爆」
 SLEEP_SLICE_MS = 500
-# detail 里响应体最多内联多少字符：整包塞进 JSON 列会把报告页拖死（完整卸载见 T9/T13）
-ARTIFACT_INLINE_CHARS = 8000
 # 1B 尚无执行器的 kind → 开放期次（R48：拒绝执行但要说清几期能用）
 PENDING_KINDS = {"ui_case": "1C", "adb_case": "1D"}
 
@@ -123,22 +121,19 @@ def _detail(ctx: ExecutionContext, *, key: str, request: Any = None, response: A
     return d
 
 
-def _response_view(result: Any, limit: int | None = ARTIFACT_INLINE_CHARS) -> dict:
+def _response_view(result: Any) -> dict:
     """RunResult → last_response / detail.response 的统一形状（§7.5 供 assert/extract 速取）。
 
-    limit=None 给内存里的 last_response（extract 的 jsonpath 可能取长 JSON 的尾部），
-    默认上限给落库的 detail：整包响应塞进 JSON 列会把报告页与数据库一起拖死。
+    **不截断**。这里曾按 8000 字符砍 body 并打 `body_inline_truncated`：报告页于是显示
+    一份被砍剩的响应，用户以为目标系统就返回这么点——静默毁证据，比报错更糟，而且没有任何
+    测试钉住它。落库体积由 runner 的 `offload_detail` 统一处理（§8.8 的 64KB 线：超阈值
+    整段外置成制品、DB 只留 ref + 2KB head），阈值以内**照原样存**才是对的口径。
+    唯一的上游上限是 `execution.core.MAX_BODY_CHARS`（Review Focus 2），那是防 OOM 的
+    硬闸门，与「报告该不该给用户看全文」是两件事。
     """
-    body = result.body_text
-    out: dict[str, Any] = {"status": result.status, "headers": result.headers,
-                           "elapsed_ms": result.elapsed_ms, "body_size": result.body_size,
-                           "truncated": bool(result.truncated)}
-    if limit is not None and isinstance(body, str) and len(body) > limit:
-        out["body"] = body[:limit]
-        out["body_inline_truncated"] = True
-    else:
-        out["body"] = body
-    return out
+    return {"status": result.status, "headers": result.headers,
+            "elapsed_ms": result.elapsed_ms, "body_size": result.body_size,
+            "truncated": bool(result.truncated), "body": result.body_text}
 
 
 def _describe_assertions(rows: list) -> str:
@@ -209,8 +204,9 @@ async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | No
     except MissingVar as e:  # 理论上到不了（上面已渲染过一遍），留着是为了不炸穿 runner
         msg = "缺少变量：${" + e.name + "}"
         return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
-    # 内存里留完整 body（extract 的 jsonpath 可能在尾部），落库那份按上限截断
-    ctx.last_response = _response_view(result, limit=None)
+    # last_response 与落库那份现在同形（都不截断）；落库前由 runner 过 offload_detail。
+    # 两份各存一份：detail 会被塞进 vars_snapshot / 制品替身，共享同一个 dict 迟早串味。
+    ctx.last_response = _response_view(result)
     view = _response_view(result)
     rows = list(result.assertions or [])
     detail = _detail(ctx, key=key, request=sent, response=view, assertions=rows,
@@ -873,7 +869,7 @@ def make_runner(ctx: ExecutionContext, *, fail_fast: bool = True):
     return run_children
 
 
-__all__ = ["ARTIFACT_INLINE_CHARS", "BranchResult", "HANDLERS", "PENDING_KINDS",
+__all__ = ["BranchResult", "HANDLERS", "PENDING_KINDS",
            "SLEEP_SLICE_MS", "STATUS", "StepOutcome", "dispatch", "make_runner"]
 
 
