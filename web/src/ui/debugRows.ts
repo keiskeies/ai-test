@@ -49,6 +49,24 @@ export function shotsByStep(artifacts: UiArtifactRef[]): Record<string, ShotRow[
   return map;
 }
 
+/**
+ * 报告侧（step detail 的 detail.artifacts 摘要）截图 → 按**命令 id** 归组。
+ * 制品 key 有两种实测形状，这里都落到同一行组：
+ *   · 独立 UI 运行：_execute_ui_run 直接按命令 id 落 step_key，摘要没有 command 键；
+ *   · 场景内 ui_case：h_ui_case 按画布步骤 key 落 step_key（保证报告制品区按步骤对得上号），
+ *     命令 id 留在摘要的 command 键里保 provenance。
+ * （golden test_golden_1c 的两段制品断言是这两种形状的事实源。）
+ */
+export function shotsByCommand(
+  artifacts: Array<UiArtifactRef & { command?: string | null }>,
+): Record<string, ShotRow[]> {
+  return shotsByStep((artifacts ?? []).map((a) => (
+    a && typeof a.command === "string" && a.command !== ""
+      ? { ...a, step_key: a.command }
+      : a
+  )));
+}
+
 /** 收集全部断言行（保持命令行顺序；R108 形状原样透传，不改键名）。 */
 export function assertionRows(commands: Record<string, unknown>[]): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];

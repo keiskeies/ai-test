@@ -2,7 +2,7 @@
 // 断言行透传是 R108 的复用契约：DebugPanel 读的就是 {type,passed,expected,actual,error,path}，
 // 这里改写或丢键都会让断言卡静默变成「期望 null」。
 import { describe, expect, it } from "vitest";
-import { artifactName, assertionRows, cmdRows, shotsByStep } from "./debugRows";
+import { artifactName, assertionRows, cmdRows, shotsByCommand, shotsByStep } from "./debugRows";
 
 describe("artifactName", () => {
   it("ref 的目录前缀剥掉，取回文件名", () => {
@@ -33,6 +33,35 @@ describe("shotsByStep", () => {
     ] as never);
     expect(m["?"][0].name).toBe("x.png"); // step_key 缺失归到 "?"，不静默丢证据
     expect(m.u1).toBeUndefined();
+  });
+});
+
+describe("shotsByCommand（T19：报告侧制品摘要按命令 id 归位）", () => {
+  it("独立运行形状：step_key 就是命令 id，无 command 键 → 原样归位", () => {
+    const m = shotsByCommand([
+      { kind: "SCREENSHOT", step_key: "u3", ref: "r/a.png", bytes: 1, reason: "命令失败自动截图" },
+      { kind: "DOM", step_key: "u3", ref: "r/b.html", bytes: 1 },
+    ]);
+    expect(Object.keys(m)).toEqual(["u3"]);
+    expect(m.u3[0].reason).toBe("命令失败自动截图");
+  });
+  it("场景内形状：step_key 是画布步骤 key，command 键才是命令 id → 按 command 归位", () => {
+    const m = shotsByCommand([
+      { kind: "SCREENSHOT", step_key: "uin", command: "u3", ref: "r/a.png", bytes: 1 },
+      { kind: "SCREENSHOT", step_key: "uin", ref: "r/no-cmd.png", bytes: 1 }, // 缺 command → 回落 step_key，不丢
+    ]);
+    expect(m.u3[0].name).toBe("a.png");
+    expect(m.uin[0].name).toBe("no-cmd.png");
+  });
+  it("空/畸形不抛：ref 非串跳过，缺 step_key 归 '?'", () => {
+    expect(shotsByCommand([])).toEqual({});
+    const m = shotsByCommand([
+      null as never,
+      { kind: "SCREENSHOT", command: "u2" } as never, // ref 非串 → 跳过
+      { kind: "SCREENSHOT", ref: "r/x.png", bytes: 0, command: "" } as never, // command 空串 → 回落 step_key 缺失 = "?"
+    ]);
+    expect(m["?"][0].name).toBe("x.png");
+    expect(Object.keys(m)).toEqual(["?"]);
   });
 });
 

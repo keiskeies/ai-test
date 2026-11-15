@@ -4,6 +4,13 @@
 // 终态着色是同一支笔，不存在「报告画的颜色和执行时不一样」的第二套口径。
 // 数据全部来自报告快照：场景 purge 后这里照样整树上色（Review Focus 10 自包含承诺）。
 // 诚实条款：running 的报告轮询到终态；stats.rerun_of 存在就明说是单步重跑的报告。
+// 1C T19：同一份数据**绝不**开第二套报告页——UI 运行按 kind 在右栏分流：
+//   · 命令汇总节点（kind=ui_case 且 detail.commands 在场）→ 命令时间线 + 断言卡
+//     （DebugPanel 原样渲染 R108 行）+ 按命令 id 归位的截图；HTTP 请求/响应区
+//     对 UI 步没有真数据，照实不渲染（纪律 1：宁可缺一块，不摆假 JSON）。
+//   · 命令行（parent_step_key 指向汇总节点）→ 回执 + 该命令的断言/截图，键就是命令 id。
+//   · 中间画布对独立 UI 运行只有单节点（R102）——「看起来很空」是形状不是 bug，
+//     代价在 UI 运行上明说（③钉它不许撒到 API/场景报告上）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
@@ -13,9 +20,12 @@ import { useAuth } from "../auth/store";
 import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary } from "../api/report";
 import { sceneApi } from "../api/scene";
 import CodeEditor from "../components/CodeEditor";
+import DebugPanel from "../api/DebugPanel";
+import type { DebugResult } from "../api/DebugPanel";
 import { fmtTime } from "../shared/timefmt";
-import { STEP_STATUSES, STATUSES, TRIGGERS } from "../shared/runVocab";
+import { STEP_STATUSES, STATUSES, SUBJECT_TYPES, TRIGGERS } from "../shared/runVocab";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
+import { assertionRows, cmdRows, shotsByCommand, type UiArtifactRef } from "../ui/debugRows";
 import { PassRing } from "./reports";
 import Canvas from "../scene/Canvas";
 import { useSceneStore } from "../scene/store";
@@ -25,6 +35,19 @@ interface AssertRow {
   // R88：公共断言的求值行合进步骤明细，scope="common" 标记「这条来自场景级门」——
   // 处置动作不同（改场景 vs 改这一步），所以必须看得见来源，但不能另起一张卡。
   scope?: string;
+}
+
+/** step detail 的 detail 列在 UI 步上的扩展形状（_execute_ui_run / h_ui_case 落的键）。 */
+interface StepDetailExtra {
+  request?: Record<string, unknown>; response?: unknown;
+  assertions?: AssertRow[]; logs?: string[]; error?: string | null;
+  // UI：命令时间线（ui_core 行，R108）+ 制品摘要。独立运行摘要带 ref（可直接取字节）；
+  // 场景内 h_ui_case 的摘要刻意不落 ref（bytes 进 JSON 列的教训），截图走下方制品区。
+  commands?: Record<string, unknown>[];
+  artifacts?: Array<{ kind?: string; step_key?: string | null; ref?: string;
+    bytes?: number | null; reason?: string | null; command?: string | null }>;
+  vars?: Record<string, string>;
+  message?: string | null;
 }
 
 /** 步骤详情请求的四态：没选 / 在取 / 取到了 / 取失败。
@@ -253,8 +276,15 @@ function Detail() {
 
   const st = STATUSES[report.status] ?? { label: report.status, color: "default" as const };
   const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
+  const subjType = SUBJECT_TYPES[report.subject_type]; // 未知类型渲染原文，绝不回落成「接口」（R112）
   const activeStep0 = report.steps.find((s) => s.step_key === active && s.row_no === 0);
-  const rerunnable = !!activeStep0
+  // R103：UI 命令行不可单步重跑——单独重放第 3 个 click（前面没导航）必然红，那是假红。
+  // 命令行 = 汇总节点（kind=ui_case）的子女行；重跑只认汇总节点（vars_snapshot 现成）。
+  const parentKind = activeStep0?.parent_step_key
+    ? report.steps.find((s) => s.step_key === activeStep0.parent_step_key && s.row_no === 0)?.kind
+    : undefined;
+  const isUiCmdRow = !!activeStep0 && parentKind === "ui_case";
+  const rerunnable = !!activeStep0 && !isUiCmdRow
     && (activeStep0.status === "fail" || activeStep0.status === "error")
     && (report.status === "failed" || report.status === "error" || report.status === "cancelled");
   const stepArtifacts = (report.artifacts ?? []).filter((a) => !active || a.step_key === active);
@@ -273,12 +303,23 @@ function Detail() {
   };
 
   const stepData = step.kind === "ok" ? step.data : null;
-  const detail = stepData?.detail as {
-    request?: Record<string, unknown>; response?: unknown;
-    assertions?: AssertRow[]; logs?: string[]; error?: string | null;
-  } | null;
+  const detail = stepData?.detail as StepDetailExtra | null;
   const asserts = detail?.assertions ?? [];
   const logs = detail?.logs ?? [];
+  // UI 分流（T19，同页按 kind 不另开页面）：
+  //   ui_case 汇总节点 → 命令时间线 + 断言卡（DebugPanel 原样渲染 R108 行）+ 变量快照；
+  //   UI 命令行（kind = 命令 type、parent 是 ui_case）→ 回执 + 断言 + 自己的截图，
+  //   没有 HTTP 请求/响应——照实不渲染两个永远空的假 JSON 编辑器（纪律 1）。
+  const isUiSummary = stepData?.kind === "ui_case";
+  const hideHttp = isUiSummary || isUiCmdRow;
+  // 命令行内联截图的数据源：汇总行 detail.artifacts 摘要（独立运行含 ref 可直接取字节；
+  // 场景内 h_ui_case 摘要无 ref 会被 shotsByCommand 的 ref 判据挡掉——那些图走下方制品区，
+  // 它们按画布步骤 key 归位，stepArtifacts 的现成过滤就能带出来，两种形状都不孤儿）。
+  // 每次渲染现算（命令数是个位数，不值得 memo；memo 摆在这会越过上方早退成为条件 Hook）。
+  const uiShots = shotsByCommand(
+    (detail?.artifacts ?? []).filter((a) => typeof a.ref === "string" && a.ref !== "") as UiArtifactRef[]);
+  const uiCmdList = cmdRows(detail?.commands ?? []);
+  const uiAssertRows = assertionRows(detail?.commands ?? []);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -286,6 +327,9 @@ function Detail() {
         title={
           <Space wrap size={6}>
             <Typography.Text strong>{report.subject_name ?? "（场景已删除）"}</Typography.Text>
+            <Tag color={subjType?.color ?? "default"} data-testid="report-subject-type">
+              {subjType?.label ?? report.subject_type}
+            </Tag>
             <Tag color={trig.color}>{trig.icon + " " + trig.label}</Tag>
             <Tag color={st.color} data-testid="report-overview-status">{st.label}</Tag>
             {report.env_name && <Tag>{report.env_name}</Tag>}
@@ -296,7 +340,9 @@ function Detail() {
           <Space>
             <Tooltip title={rerunnable
               ? "只跑选中的这一步：从该步落库快照重建上下文，生成新报告（原报告不动）"
-              : "选中失败/错误步骤后可重跑"}>
+              : isUiCmdRow
+                ? "UI 命令行不能单步重跑：单独重放中间一条命令（前面没导航）必然假红——要重来请选「用例」节点重跑整案"
+                : "选中失败/错误步骤后可重跑"}>
               <Button type="primary" danger icon={<RedoOutlined />} data-testid="report-rerun"
                 loading={rerunning} disabled={!rerunnable} onClick={() => void rerun()}>
                 失败步骤重跑
@@ -350,8 +396,17 @@ function Detail() {
             onPick={(k) => { setActive(k); useSceneStore.getState().select(k); }} />
         </Card>
         <Card size="small" title="结果画布（只读）" style={{ flex: 1, minWidth: 0 }}
-          styles={{ body: { padding: 0, height: 520 } }}>
-          <div data-testid="report-canvas" style={{ height: "100%" }}>
+          styles={{ body: { padding: 0, height: 520, display: "flex", flexDirection: "column" } }}>
+          {/* R102 的代价必须说出口：独立 UI 运行 = 单节点 summary_graph，中间画布「看起来很空」
+              是形状不是 bug。这句话只属于 UI 运行——撒到 API/场景报告上就是在说别报告的事。 */}
+          {report.subject_type === "ui_case" && (
+            <div data-testid="report-ui-note" style={{
+              padding: "6px 12px", fontSize: 12, color: "#5F6B76",
+              background: "#F6F8F7", borderBottom: "1px solid #EBEEF0", flexShrink: 0 }}>
+              1 个顶层步骤 = 1 条 UI 用例，命令明细在右栏（画布只有一个节点是 UI 运行的形状，不是没跑到）。
+            </div>
+          )}
+          <div data-testid="report-canvas" style={{ flex: 1, minHeight: 0 }}>
             <Canvas />
           </div>
         </Card>
@@ -387,7 +442,73 @@ function Detail() {
                   <Alert type="error" showIcon message="步骤报错" description={detail.error}
                     data-testid="report-detail-error" />
                 )}
-                {asserts.length > 0 && (
+                {/* 命令行的回执（_write_step 的 detail.message）：UI 步没有 HTTP 报错时，
+                    回执就是这一步说出口的话，不能只有状态色。 */}
+                {hideHttp && typeof detail?.message === "string" && detail.message !== "" && (
+                  <Typography.Paragraph style={{ fontSize: 12, marginBottom: 0 }}
+                    data-testid="report-cmd-message">{detail.message}</Typography.Paragraph>
+                )}
+                {/* UI 汇总节点：命令时间线（逐条状态/耗时/回执 + 按命令 id 归位的截图）。
+                    截图字节 = 独立运行 detail.artifacts 摘要里的 ref（命令 id 形状）；
+                    场景内 UI 制品按画布步骤 key，由下方制品区块带出（步骤 key 形状）。 */}
+                {isUiSummary && (
+                  <div data-testid="report-ui-commands">
+                    <Typography.Text strong style={{ fontSize: 12 }}>命令时间线（{uiCmdList.length}）</Typography.Text>
+                    {uiCmdList.length === 0 && (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        这次运行没有留下命令行{detail?.error ? "（用例没跑成，看上方报错）" : "（执行核没回命令结果——数据缺失，不编造）"}
+                      </Typography.Text>
+                    )}
+                    {uiCmdList.map((r) => (
+                      <div key={r.id} data-testid="report-cmd-row" data-id={r.id} data-status={r.status}
+                        style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap",
+                          padding: "3px 4px", borderBottom: "1px dashed #F0F2F4" }}>
+                        <Typography.Text style={{ fontSize: 12, width: 46 }} className="tp-mono">{r.id}</Typography.Text>
+                        <Typography.Text style={{ fontSize: 12, width: 92 }}>{r.type}</Typography.Text>
+                        <Tag style={{ marginInlineEnd: 0 }}
+                          color={(STEP_STATUSES[r.status] ?? { color: "default" }).color}>
+                          {(STEP_STATUSES[r.status] ?? { label: r.status }).label}</Tag>
+                        <Typography.Text type="secondary" style={{ fontSize: 12, width: 64 }}>{r.elapsed_ms}ms</Typography.Text>
+                        <span style={{ fontSize: 12, color: "#5F6B76", flex: 1, minWidth: 120 }}>{r.message}</span>
+                        {(uiShots[r.id]?.length ?? 0) > 0 && (
+                          <Space size={6} wrap style={{ width: "100%", paddingLeft: 54 }}>
+                            {uiShots[r.id].map((s, i) => (
+                              <span key={i} style={{ display: "inline-flex", flexDirection: "column", gap: 2 }}>
+                                <ArtifactImage runId={id!} pid={pid} name={s.name} />
+                                <Typography.Text type="secondary" style={{ fontSize: 11 }}>{s.reason}</Typography.Text>
+                              </span>
+                            ))}
+                          </Space>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {/* UI 运行的断言卡：DebugPanel 原样渲染 R108 行（和调试面板同一支笔）。
+                    汇总节点从 commands 收行；命令行自己的 detail.assertions 走下面的表。 */}
+                {isUiSummary && uiAssertRows.length > 0 && (
+                  <DebugPanel result={{
+                    run_id: id ?? "", ok: true,
+                    passed: (detail?.commands ?? []).every((c) => c?.status !== "fail" && c?.status !== "error"),
+                    status: null, headers: {}, body_text: null, truncated: false, body_size: 0,
+                    elapsed_ms: stepData?.elapsed_ms ?? 0, error: detail?.error ?? null,
+                    assertions: uiAssertRows, env_name: report.env_name,
+                  }} />
+                )}
+                {isUiSummary && (
+                  <div data-testid="report-ui-vars">
+                    <Typography.Text strong style={{ fontSize: 12 }}>
+                      变量快照（{Object.keys(stepData?.vars_snapshot ?? {}).length}）</Typography.Text>
+                    {Object.keys(stepData?.vars_snapshot ?? {}).length === 0 ? (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>（没有存过变量）</Typography.Text>
+                    ) : Object.entries(stepData?.vars_snapshot ?? {}).map(([k, v]) => (
+                      <div key={k} style={{ fontSize: 12 }}>
+                        <Typography.Text code>{"${" + k + "}"}</Typography.Text> = {String(v)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!isUiSummary && asserts.length > 0 && (
                   <Table<AssertRow> size="small" rowKey={(_, i) => String(i)} pagination={false}
                     dataSource={asserts}
                     columns={[
@@ -413,16 +534,22 @@ function Detail() {
                     components={{ body: { row: (p: React.HTMLAttributes<HTMLTableRowElement>) => (
                       <tr {...p} data-testid="report-assert-row" />) } }} />
                 )}
-                <div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>请求</Typography.Text>
-                  <CodeEditor readOnly height={140} language="json"
-                    value={JSON.stringify(detail?.request ?? {}, null, 2)} />
-                </div>
-                <div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>响应</Typography.Text>
-                  <CodeEditor readOnly height={160} language="json"
-                    value={JSON.stringify(detail?.response ?? null, null, 2)} />
-                </div>
+                {/* HTTP 请求/响应只属于 HTTP 步：UI 步的 detail 里没有这两样真数据，
+                    摆一个空 JSON 编辑器就是装样子（纪律 1），分流后整块不渲染。 */}
+                {!hideHttp && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>请求</Typography.Text>
+                    <CodeEditor readOnly height={140} language="json"
+                      value={JSON.stringify(detail?.request ?? {}, null, 2)} />
+                  </div>
+                )}
+                {!hideHttp && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>响应</Typography.Text>
+                    <CodeEditor readOnly height={160} language="json"
+                      value={JSON.stringify(detail?.response ?? null, null, 2)} />
+                  </div>
+                )}
                 {logs.length > 0 && (
                   <div>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>日志</Typography.Text>

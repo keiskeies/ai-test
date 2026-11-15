@@ -274,3 +274,213 @@ test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非�
   expect(rep.body.artifacts.map((a) => a.kind)).toEqual(["SCREENSHOT"]);
   expect(shot).toBeTruthy();
 });
+
+// ══════════════════════════ T19：报告详情里的 UI 步骤（复用三栏，不新开页面）══════════════
+// 独立 UI 运行 = 单节点 summary_graph（R102）：中间画布「看起来很空」是形状不是 bug，
+// 说明句必须出现在 UI 运行、且**只**出现在 UI 运行（③）。右栏命令明细的断言行走 R108
+// 形状、截图按 step_key 归位——两种形状都要吃到（前置取证）：
+//   独立运行  制品 step_key = 命令 id（u1/u2…，_execute_ui_run 按 step_id 落库）
+//   场景内     制品 step_key = 画布步骤 key（h_ui_case 按节点 key 落库）
+// 真 UI 运行一轮 5~15s 是真实耗时；run 走 inline 执行档（playwright.config 的 TP_EXEC_MODE）。
+
+const APP = "http://127.0.0.1:5173";
+
+/** 建 UI 用例 → 真跑（POST run，inline 执行）→ 等终态，返回 {caseId, runId}。 */
+async function seedUiRun(token, projectId, name, steps) {
+  const c = await asUser(token, "post", "ui-cases", { data: {
+    project_id: projectId, name, priority: "P2", steps } });
+  expect(c.status).toBe(201);
+  const run = await asUser(token, "post", "ui-cases/" + c.body.id + "/run",
+    { data: { project_id: projectId } });
+  expect(run.status).toBe(200);
+  expect(run.body.status).toBe("queued");
+  const runId = run.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 90_000, intervals: [1000] }).toMatch(/passed|failed|error|cancelled/);
+  return { caseId: c.body.id, runId };
+}
+
+// 必败用例：打开 → 输入 → 断言一个不可能出现的文案。断言不成立 = fail 行（橙），
+// 不是元素找不到的 error（红）——#login-tip 在登录页常驻，判定失败而非定位失败。
+const UI_FAIL_STEPS = [
+  { id: "u1", type: "open", input: TARGET + "/ui/login" },
+  { id: "u2", type: "input", inline_locator: { type: "css", value: "#account" }, input: "demo" },
+  { id: "u3", type: "assert_text", inline_locator: { type: "css", value: "#login-tip" },
+    input: "不可能出现的断言文案XYZ" },
+];
+
+test("T19① 失败的 UI 用例进报告中心（manual）：类型标签/通过率环与 stats 一致", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "t19-list");
+  const { runId } = await seedUiRun(token, projectId, "T19必败UI用例", UI_FAIL_STEPS);
+
+  // API 侧事实：failed + 环口径 pass/(total-skip)
+  const rep = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+  expect(rep.body.status).toBe("failed");
+  expect(rep.body.trigger).toBe("manual");
+  const stats = rep.body.stats;
+  expect(stats.fail).toBe(1);
+  const expectedPct = String(Math.round(rep.body.pass_rate * 100));
+
+  // 列表：UI 运行按对象类型筛得出、贴「UI 用例」而不是「接口」（R112）
+  await page.goto(APP + "/#/reports");
+  await page.getByTestId("reports-filter-subject-type").click();
+  await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
+  const row = page.getByTestId("reports-row");
+  await expect(row).toHaveCount(1, { timeout: 10_000 });
+  await expect(row.first()).toContainText("T19必败UI用例");
+  await expect(row.first()).toHaveAttribute("data-trigger", "manual");
+
+  // 详情三栏照旧：环与 stats 一致，步骤树 = 1 汇总 + 3 命令行（R102 形状）
+  await row.first().click();
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await expect(page.getByTestId("report-subject-type")).toHaveText("UI 用例");
+  await expect(page.getByTestId("report-overview-status")).toContainText("断言失败");
+  await expect(page.getByTestId("report-overview-pass-rate"))
+    .toHaveAttribute("data-percent", expectedPct);
+  await expect(page.getByTestId("report-step-row")).toHaveCount(4); // case + u1..u3
+});
+
+test("T19② 右栏命令明细：命令行数 == 命令数，失败行内联截图（按命令 id 归位）+ 断言卡", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "t19-detail");
+  const { runId } = await seedUiRun(token, projectId, "T19明细用例", UI_FAIL_STEPS);
+
+  await page.goto(APP + "/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  // 自动选中失败命令行 u3：它的截图就按命令 id 归位（独立运行形状）
+  await expect(page.locator("[data-testid='report-step-row'][data-key='u3']"))
+    .toHaveAttribute("data-status", "fail");
+  const panel = page.getByTestId("report-step-detail");
+  const u3shot = panel.getByTestId("report-artifact-img").first();
+  await expect(u3shot).toBeVisible({ timeout: 20_000 });
+  expect(await u3shot.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+
+  // 点「用例」汇总节点 → 命令时间线行数 == 命令数；失败行（u3）自带内联截图
+  await page.locator("[data-testid='report-step-row'][data-key='case']").click();
+  await expect(panel.getByTestId("report-cmd-row")).toHaveCount(3);
+  await expect(panel.locator("[data-testid='report-cmd-row'][data-id='u3']"))
+    .toHaveAttribute("data-status", "fail");
+  await expect(panel.locator("[data-testid='report-cmd-row'][data-id='u1']"))
+    .toHaveAttribute("data-status", "pass");
+  const rowShot = panel.locator("[data-testid='report-cmd-row'][data-id='u3']")
+    .getByTestId("report-artifact-img").first();
+  await expect(rowShot).toBeVisible({ timeout: 20_000 });
+  expect(await rowShot.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+  // 断言卡复用 DebugPanel（R108 行形状）：期望=屏上不存在的新文案，判负
+  const card = panel.getByTestId("assertion-card").first();
+  await expect(card).toContainText("assert_text");
+  await expect(card).toContainText("不可能出现的断言文案XYZ");
+  await expect(card).toContainText("实际");
+});
+
+test("T19③ R102 说明句只出现在 UI 运行，API/场景运行不出现；对象类型标签同一词表", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "t19-note");
+  const { runId } = await seedUiRun(token, projectId, "T19说明句用例",
+    [{ id: "u1", type: "open", input: TARGET + "/ui/login" }]);
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "T19对照场景", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "h", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } }] },
+    variables: {}, fail_fast: true, project_public: true } });
+  expect(sc.status).toBe(201);
+  const scRun = await asUser(token, "post", "scenarios/" + sc.body.id + "/run",
+    { data: { project_id: projectId } });
+  expect(scRun.status).toBe(200);
+
+  await page.goto(APP + "/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  const note = page.getByTestId("report-ui-note");
+  await expect(note).toBeVisible();
+  await expect(note).toContainText("1 个顶层步骤 = 1 条 UI 用例");
+  await expect(note).toContainText("命令明细在右栏");
+  await expect(page.getByTestId("report-subject-type")).toHaveText("UI 用例");
+
+  // 对照：API 场景运行**没有**这句话（别把说明撒到所有报告），标签走同一张词表
+  const scRunId = scRun.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + scRunId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 30_000 }).toBe("passed");
+  await page.goto(APP + "/#/reports/" + scRunId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await expect(page.getByTestId("report-ui-note")).toHaveCount(0);
+  await expect(page.getByTestId("report-subject-type")).toHaveText("场景");
+});
+
+test("T19④ 混合场景：ui_case 节点在只读画布按结果着色（橙=断言失败），制品按画布步骤 key 归位", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "t19-mixed");
+  const { caseId } = await seedUiRun(token, projectId, "T19混合失败用例", UI_FAIL_STEPS);
+  // 上面那次运行顺带把用例跑熟；这里把它挂进场景再跑一轮混合
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "T19混合着色场景", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "s1", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } },
+      { key: "uin", kind: "ui_case", name: "UI 断言失败", ref: caseId }] },
+    variables: {}, fail_fast: true, project_public: true } });
+  expect(sc.status).toBe(201);
+  const run = await asUser(token, "post", "scenarios/" + sc.body.id + "/run",
+    { data: { project_id: projectId } });
+  expect(run.status).toBe(200);
+  const mixId = run.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + mixId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 90_000, intervals: [1000] }).toBe("failed");
+
+  await page.goto(APP + "/#/reports/" + mixId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  // 1B 的分色（step result → data-run-status）：pass=绿 fail=橙，ui_case 节点与 api 节点同支笔
+  await expect(page.getByTestId("scene-node-s1")).toHaveAttribute("data-run-status", "pass");
+  await expect(page.getByTestId("scene-node-uin")).toHaveAttribute("data-run-status", "fail");
+  await expect(page.locator("[data-testid='report-step-row'][data-key='uin']"))
+    .toHaveAttribute("data-status", "fail");
+  // 场景内形状：UI 制品 step_key = 画布步骤 key「uin」，选中该节点即内联可看
+  await page.locator("[data-testid='report-step-row'][data-key='uin']").click();
+  const panel = page.getByTestId("report-step-detail");
+  const shot = panel.getByTestId("report-artifact-img").first();
+  await expect(shot).toBeVisible({ timeout: 20_000 });
+  expect(await shot.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+  // 混合报告是场景主体：R102 说明句不该出现在这里（它是独立 UI 运行单节点画布的代价说明）
+  await expect(page.getByTestId("report-ui-note")).toHaveCount(0);
+});
+
+test("T19⑤ 用例彻底删除后报告仍完整可读（自包含承诺对 UI 兑现，截图仍可内联解码）", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "t19-purge");
+  const name = "T19要被purge的用例";
+  const { caseId, runId } = await seedUiRun(token, projectId, name,
+    [{ id: "u1", type: "open", input: TARGET + "/ui/login" }]);
+
+  // 回收 → 逐字输名彻底删除（destructive 门，T22 金线同法）
+  expect((await asUser(token, "post", "ui-cases/" + caseId + "/delete",
+    { data: { project_id: projectId } })).status).toBe(200);
+  const purge = await asUser(token, "post", "ui-cases/" + caseId + "/purge",
+    { data: { project_id: projectId, confirm_name: name } });
+  expect(purge.status).toBe(200);
+
+  await page.goto(APP + "/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await expect(page.getByTestId("report-overview")).toContainText(name);
+  await expect(page.getByTestId("report-overview-status")).toContainText("通过");
+  await expect(page.getByTestId("report-step-row")).toHaveCount(2); // case + u1
+  // 命令行明细不随资产消失（明细是执行时快照）
+  await page.locator("[data-testid='report-step-row'][data-key='case']").click();
+  const panel = page.getByTestId("report-step-detail");
+  await expect(panel.getByTestId("report-cmd-row")).toHaveCount(1);
+  // 制品字节也不许消失：整案终态截图按命令 id（u1）归位，purge 后仍真解码
+  const shot = panel.locator("[data-testid='report-cmd-row'][data-id='u1']")
+    .getByTestId("report-artifact-img").first();
+  await expect(shot).toBeVisible({ timeout: 20_000 });
+  expect(await shot.evaluate((el) => el.naturalWidth)).toBeGreaterThan(0);
+  // 用例本身真没了（不是软删装样子）
+  expect((await asUser(token, "get", "ui-cases/" + caseId + "?project_id=" + projectId)).status)
+    .toBe(404);
+});

@@ -179,8 +179,11 @@ with conn.cursor() as cur:
             "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
         name = "shot-" + uuid.uuid4().hex[:8] + ".png"
         ref = run_id + "/" + name
-        from app.core.config import get_settings  # cwd=backend：与服务进程同一口径
-        root = os.path.join(os.getcwd(), get_settings().artifacts_dir)
+        # 与服务进程**同一个锚点** artifact_root()（config 的 repo-root 解析）：
+        # 手拼 os.getcwd()+artifacts_dir 在 cwd=backend 时会写进 backend/backend/，
+        # 库里 ref 不变但服务端按仓库根解析 → 报告页 404「制品不存在」。
+        from app.modules.execution.artifacts import artifact_root
+        root = str(artifact_root())
         d = os.path.join(root, run_id)
         os.makedirs(d, exist_ok=True)
         with open(os.path.join(d, name), "wb") as f:
