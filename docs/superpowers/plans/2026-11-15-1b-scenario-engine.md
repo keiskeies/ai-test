@@ -495,6 +495,34 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 - [ ] **Step 1: 写失败测试**：① `scenario_run`（inline）轮询到终态，明细齐全，`summary_graph` 每 key 有状态；② `scenario_debug` 传与库里不同的 graph → 跑的是传入版且 trigger=debug；③ `run_cancel` 中途取消 → cancelled；④ `run_rerun_step` 靶场调用计数 ==1、上游 extract 的 `${uid}` 在重跑中仍可用、`stats.rerun_of` 指向原 run；⑤ SSE 两种时序（跑完再连 → 全量重放 seq 单调；跑到一半连 → 重放+直播不重不漏，Review Focus 3 两个用例）；无权限 403；⑥ 重复投递同 run_id 不双写步骤（幂等）。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): run/debug/cancel/single-step rerun + run SSE`
 - **顺序勘误（主线裁定，写码前先改计划）**：本任务的 ④ 依赖 `run_single_step`，而它写在 **Task 13**——原文的 T9→T11→T12→T13 顺序会让 T11 要么发明一个临时版单步重跑、要么留一个 501 假端点，两个都违反诚实原则。**执行顺序改为 T9 → T13 → T11**：T13 是纯引擎件（`run_single_step` + 快照重建，无 HTTP），先行落地后 T11 的 `run_rerun_step` 一次接线就是真的。T12/T14 不在这条链上（T12 已交付，T14 已交付）。
+- **写码前补齐的落点与口径（T11 落地裁定）**：
+  ① **debug 的图随 run 行走**：`scenario_debug` 把 `{graph, variables, fail_fast}` 写进
+     `run_record.request_snapshot`（1A 闲置列「执行了什么」的语义位），`_run_claimed` 对
+     `trigger=debug` 的 run 执行**行上的图**而非 `scenario.step_graph`——queued 语义自包含，
+     场景行连 existence 都不再需要（未保存的新场景 debug 也成立）。debug **不回写**
+     `scenario.last_run_*`：debug 是过程不是结论（Review Focus 11 延伸到冗余列），
+     「最近结果」只认 manual/schedule/agent/webhook。`new_run`/`enqueue` 相应增
+     `request_snapshot` 透传（建行时就完整，inline 协程没有读-写竞态窗口）。
+  ② **传输注入走 1A 同款钩子**：`scenario.services` 增设 `set_debug_transport(factory)`
+     （与 `api_test.services.set_debug_transport` / `tasks.set_gateway_factory` 同款，
+     仅供测试注入）——enqueue 走 HTTP 路由进来时没有任何通道把内存靶 transport 递进
+     inline 协程；不注入时恒 None（真网络），生产路径零影响。
+  ③ **SSE 路由的依赖由装配层注入**：契约 1 把 `scenario` 与 `iam` 判了独立性，
+     `get_current_user` 是 iam 的私有依赖——`scenario/routes.py` 不许 import 它。
+     照 `core.build_router` 的形状出 `build_scenario_router(*, get_db_dep, get_user_dep,
+     user_model)`，`create_app` 注入（Files 追加 `Modify: backend/app/main.py`）。
+     鉴权复用 `core.build_ctx`（与 @service 同一条数据权限门）+ `ctx.require("api:run:read")`；
+     run 归属项目校验同 `report_get` 尺（跨项目 404 不泄露存在性）。
+     模块级另出 `build_run_sse(db, request, project_id, run_id, cursor)` 供测试直调
+     （agent 的 `build_agent_sse` 同法）。
+  ④ `run_cancel`：queued/running → 置 `tp.cancel.{run_id}` 旗 + `cancel_requested=1`；
+     已终态 → 409 `already_finished`（取消一个跑完的 run 是用户点错了，不是成功 no-op）。
+  ⑤ `run_rerun_step` 是同步等待的（run_single_step 本就 await 完成）→ 响应带终态
+     `{run_id, status}`，前端不必再轮询；`run_single_step` 补 run_graph 兜底 try/except
+     （对齐 `_amain`：引擎炸穿 run 也必须落终态，不许永远 queued）。
+  ⑥ trigger 词表在服务层的口径：HTTP 入口 `scenario_run` 只接受 `manual`；
+     Agent 入口（`ctx.entry == "agent"`）**自动**改 `agent`——trigger 是事实记录，
+     不许调用方自选 schedule/webhook（那两条链路 1B 还不存在，出现即撒谎）。
 
 
 ---

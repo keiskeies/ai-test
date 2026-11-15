@@ -65,9 +65,15 @@ def create_app() -> FastAPI:
     from app.modules.iam.deps import get_current_user
     from app.modules.iam.models import User
     from app.modules.iam.routes import router as iam_router
+    from app.modules.scenario.routes import build_scenario_router
 
     app.include_router(iam_router, prefix="/api/v1")
     app.include_router(agent_router, prefix="/api/v1")
+    # 场景 run SSE：依赖由装配层注入（契约 1：scenario 不许 import iam 的 get_current_user）
+    app.include_router(
+        build_scenario_router(get_db_dep=get_db, get_user_dep=get_current_user,
+                              user_model=User), prefix="/api/v1"
+    )
     app.include_router(
         build_router(get_db_dep=get_db, get_user_dep=get_current_user, user_model=User), prefix="/api/v1"
     )

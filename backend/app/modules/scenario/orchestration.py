@@ -117,7 +117,7 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                   trigger: str, created_by: str | None, env_id: str | None = None,
                   env_name: str | None = None, max_runtime_ms: int | None = None,
                   actor: Mapping | None = None, transport: Any = None,
-                  bus: Any = None) -> Any:
+                  bus: Any = None, request_snapshot: dict | None = None) -> Any:
     """建 queued run 行并投递。返回 RunRecord（status=queued：投递不等于执行完成）。
 
     顺序刻意是「先探 broker → 再落行 → 再 send」：投不出去就不该留下永远 queued 的孤儿
@@ -133,7 +133,7 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
     rec = await new_run(db, project_id=project_id, subject_type="scenario",
                         subject_id=subject_id, subject_name=subject_name, env_id=env_id,
                         env_name=env_name, trigger=trigger, created_by=created_by,
-                        max_runtime_ms=max_runtime_ms)
+                        max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot)
     await db.commit()
     if mode == "celery":
         try:
@@ -188,15 +188,42 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
         rec = await db.get(RunRecord, run_id)
         if rec is None or rec.status != "queued":
             return
-        scen = await db.get(Scenario, rec.subject_id) if rec.subject_type == "scenario" else None
-        if scen is None or scen.status != STATUS_NORMAL:
-            rec.status = "error"
-            rec.error = "场景不存在或已被删除，无法执行"
-            rec.finished_at = _now()
-            await db.commit()
-            await publish(db, run_id, "run_end", {"status": "error",
-                                                  "message": rec.error}, bus=bus)
-            return
+        # 执行蓝本（T11 裁定①）：debug 跑入队时的 request_snapshot，连场景行都不读——
+        # 未保存的图也许可 debug，且「执行了什么」以入队快照为准（行可能已被改/删）。
+        # manual 等真执行仍读 scenario.step_graph（场景缺失 → error，诚实失败）。
+        snap = rec.request_snapshot if isinstance(rec.request_snapshot, Mapping) else None
+        if rec.trigger == "debug":
+            if not snap or not isinstance(snap.get("graph"), Mapping | list):
+                rec.status = "error"
+                rec.error = "debug 运行缺少入队时的图快照，无法执行"
+                rec.finished_at = _now()
+                await db.commit()
+                await publish(db, run_id, "run_end", {"status": "error",
+                                                      "message": rec.error}, bus=bus)
+                return
+            scen = await db.get(Scenario, rec.subject_id) if rec.subject_type == "scenario" else None
+            graph = snap["graph"]
+            variables = dict(snap.get("variables") or {})
+            fail_fast = bool(snap.get("fail_fast", True if scen is None else scen.fail_fast))
+            sc_env_id = scen.env_id if scen is not None and scen.status == STATUS_NORMAL else None
+            max_runtime = int(snap.get("max_runtime_ms")
+                              or (scen.max_runtime_ms if scen else 0)
+                              or get_settings().max_runtime_default_ms)
+        else:
+            scen = await db.get(Scenario, rec.subject_id) if rec.subject_type == "scenario" else None
+            if scen is None or scen.status != STATUS_NORMAL:
+                rec.status = "error"
+                rec.error = "场景不存在或已被删除，无法执行"
+                rec.finished_at = _now()
+                await db.commit()
+                await publish(db, run_id, "run_end", {"status": "error",
+                                                      "message": rec.error}, bus=bus)
+                return
+            graph = scen.step_graph
+            variables = dict(scen.variables or {})
+            fail_fast = bool(scen.fail_fast)
+            sc_env_id = scen.env_id
+            max_runtime = int(scen.max_runtime_ms or get_settings().max_runtime_default_ms)
         if not await renew_lease(bus, run_id, owner):
             return  # 已有他人持有：不双跑
         stats: dict[str, Any]
@@ -206,11 +233,10 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             rec.lease_owner = owner
             await db.commit()
             stats = await run_graph(
-                db, project_id=rec.project_id, run_id=run_id, graph=scen.step_graph,
-                env_id=scen.env_id, fail_fast=bool(scen.fail_fast),
-                max_runtime_ms=int(scen.max_runtime_ms
-                                   or get_settings().max_runtime_default_ms),
-                transport=transport, variables=scen.variables, actor=actor, bus=bus)
+                db, project_id=rec.project_id, run_id=run_id, graph=graph,
+                env_id=sc_env_id, fail_fast=fail_fast,
+                max_runtime_ms=max_runtime,
+                transport=transport, variables=variables, actor=actor, bus=bus)
         except Exception as e:  # noqa: BLE001 引擎炸穿也要出完整结论：run 不能永远 running
             rec = await db.get(RunRecord, run_id)
             if rec is not None:
@@ -225,8 +251,9 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
         await publish(db, run_id, "run_end", {"status": status,
                                               "stats": {k: v for k, v in stats.items()
                                                         if k != "message"}}, bus=bus)
-        # 终态回写场景冗余列（T10 列表页「最近结果」的数据源，不 N+1 查 run_record）
-        if status in TERMINAL:
+        # 终态回写场景冗余列（T10 列表页「最近结果」的数据源，不 N+1 查 run_record）。
+        # debug 不回写（T11 裁定①）：调试是过程不是结论，「最近结果」只认真执行。
+        if status in TERMINAL and rec is not None and rec.trigger != "debug":
             s2 = await db.get(Scenario, rec.subject_id) if rec is not None else None
             if s2 is not None:
                 s2.last_run_at = _now()

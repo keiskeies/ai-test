@@ -428,3 +428,169 @@ async def scenario_case_refs(payload: schemas.ScenarioCaseRefsIn, ctx) -> schema
     return schemas.ScenarioCaseRefsOut(
         groups=groups, details_hidden=not may_see and any(g.count for g in groups))
 
+
+
+# ══════════════════════════ T11：执行 / 调试 / 取消 / 单步重跑 ══════════════════════════
+#
+# 分工重申：@service 只做「资格判定 + 参数口径 + 投递」，编排在 orchestration，
+# 引擎在 engine/。run_rerun_step 例外——单步重跑是同步等待的（run_single_step 本就
+# await 到终态，裁定⑤），所以 web 进程必须装载引擎：这不是对 R42「web 不加载引擎」
+# 的背叛——那条纪律约束的是**批量执行**的投递路径（celery 档下 web 连引擎都不 import）；
+# 重跑一次只跑一步、当场回结果，硬套 worker 队列只会把一个同步交互拆成轮询。
+
+_transport_factory: object | None = None  # 仅供测试注入（1A set_debug_transport 同款，裁定②）
+
+
+def set_debug_transport(factory) -> None:
+    global _transport_factory
+    _transport_factory = factory
+
+
+def _actor_from(ctx) -> dict:
+    """身份快照随 run 走（T9 裁定：由触发点携带，orchestration 不反查 IAM）。"""
+    return {"user_id": ctx.user_id, "user_name": ctx.user_name,
+            "is_system_admin": bool(ctx.is_system_admin), "perms": set(ctx.perms or set()),
+            "entry": ctx.entry}
+
+
+async def _env_name_for(ctx, project_id: str, env_id: str | None) -> str | None:
+    """run 行的 env_name 展示快照：经注册表问 env 模块（契约 1）。
+
+    env_id 给了就必须解析得出——「选了个不存在/没权限的环境」要在**点运行的时候**
+    失败，而不是让 run 出生后再在执行期报「环境不可用」。
+    """
+    if not env_id:
+        return None
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("env_resolve")
+    if spec is None:
+        raise ApiError("internal_error", "env_resolve 未注册（服务尚未初始化完成）", 500)
+    out = await spec.handler(spec.model.model_validate({"project_id": project_id,
+                                                        "env_id": env_id}), ctx)
+    return out.model_dump().get("env_name") or None
+
+
+@service(
+    perm="scenario:run", effect="write", name="scenario_run",
+    description="执行场景：建 queued run 并投递给 worker（inline 档为同进程协程）；"
+                "trigger 由入口自动决定（HTTP=manual，Agent=agent），调用方不可自选",
+    http={"method": "POST", "path": "/scenarios/{scenario_id}/run", "tags": ["scenario"]},
+)
+async def scenario_run(payload: schemas.ScenarioRunIn, ctx) -> schemas.RunEnqueueOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:run")
+    assert ctx.db is not None
+    from app.modules.scenario.orchestration import enqueue
+
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    if s.status != "normal":
+        raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    env_id = payload.env_id or s.env_id
+    env_name = await _env_name_for(ctx, payload.project_id, env_id)
+    # trigger 是事实记录（裁定⑥）：入口是什么就写什么；schedule/webhook 链路 1B 不存在。
+    trigger = "agent" if ctx.entry == "agent" else "manual"
+    rec = await enqueue(ctx.db, project_id=payload.project_id, subject_id=s.id,
+                        subject_name=s.name, trigger=trigger, created_by=ctx.user_id,
+                        env_id=env_id, env_name=env_name,
+                        max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
+                        transport=_transport_factory() if _transport_factory else None)
+    rid = rec.id  # 先取标量（commit 过期实例的坑，同 T9）
+    return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
+
+
+@service(
+    perm="scenario:run", effect="write", name="scenario_debug",
+    description="调试场景：跑**传入**的 step_graph（未保存也许可 debug，§11.5.6）；"
+                "trigger=debug，图随 run 行快照自包含，不回写「最近结果」",
+    http={"method": "POST", "path": "/scenarios/{scenario_id}/debug", "tags": ["scenario"]},
+)
+async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEnqueueOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:run")
+    assert ctx.db is not None
+    from app.modules.scenario.orchestration import enqueue
+
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    if s.status != "normal":
+        raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    # 保存期同一口径的 validate（T4）：画布问题面板的 issue 原样带回 422
+    issues = _issues_for(payload.graph)
+    if issues:
+        raise ApiError("validation_error", "调试图校验未通过：共 " + str(len(issues)) +
+                       " 个问题", 422, {"issues": issues})
+    env_id = payload.env_id or s.env_id
+    env_name = await _env_name_for(ctx, payload.project_id, env_id)
+    snapshot = {"graph": payload.graph, "variables": dict(payload.variables or {}),
+                "fail_fast": bool(s.fail_fast)}
+    rec = await enqueue(ctx.db, project_id=payload.project_id, subject_id=s.id,
+                        subject_name=s.name, trigger="debug", created_by=ctx.user_id,
+                        env_id=env_id, env_name=env_name,
+                        max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
+                        transport=_transport_factory() if _transport_factory else None,
+                        request_snapshot=snapshot)
+    rid = rec.id
+    return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
+
+
+@service(
+    perm="scenario:run", effect="write", name="run_cancel",
+    description="取消执行中的 run：置取消旗（步骤边界生效，§8.2）；已完成步骤保留可读",
+    http={"method": "POST", "path": "/runs/{run_id}/cancel", "tags": ["scenario"]},
+    resident=False,
+)
+async def run_cancel(payload: schemas.RunCancelIn, ctx) -> schemas.RunCancelOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:run")
+    assert ctx.db is not None
+    from app.core.eventbus import get_bus
+    from app.modules.execution.models import RunRecord
+    from app.modules.scenario.engine.events import request_cancel
+
+    rec = (await ctx.db.execute(
+        select(RunRecord).where(RunRecord.id == payload.run_id,
+                                RunRecord.project_id == payload.project_id)
+    )).scalars().first()
+    if rec is None:
+        raise ApiError("not_found", "运行不存在", 404, {"run_id": payload.run_id})
+    if rec.status in ("passed", "failed", "error", "cancelled"):
+        # 取消一个跑完的 run 是用户点错了，不是成功 no-op（裁定④）：说清楚。
+        raise ApiError("already_finished", "运行已结束（" + rec.status + "），无需取消",
+                       409, {"run_id": payload.run_id, "status": rec.status})
+    await request_cancel(get_bus(), payload.run_id)
+    rec.cancel_requested = 1
+    await ctx.db.commit()
+    return schemas.RunCancelOut(ok=True, status=rec.status)
+
+
+@service(
+    perm="scenario:run", effect="write", name="run_rerun_step",
+    description="单步重跑：从来源 run 的落库快照重建上下文只跑该步（§8.3）；"
+                "同步等待，响应即终态；明细缺失 409 snapshot_missing",
+    http={"method": "POST", "path": "/runs/{run_id}/rerun-step", "tags": ["scenario"]},
+    resident=False,
+)
+async def run_rerun_step(payload: schemas.RerunStepIn, ctx) -> schemas.RerunStepOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:run")
+    assert ctx.db is not None
+    from app.modules.execution.models import RunRecord
+    from app.modules.scenario.engine.runner import run_single_step
+
+    src = (await ctx.db.execute(
+        select(RunRecord.id).where(RunRecord.id == payload.run_id,
+                                   RunRecord.project_id == payload.project_id)
+    )).first()
+    if src is None:
+        raise ApiError("not_found", "运行不存在", 404, {"run_id": payload.run_id})
+    new_id = await run_single_step(
+        ctx.db, project_id=payload.project_id, source_run_id=payload.run_id,
+        step_key=payload.step_key, row_no=payload.row_no, env_id=payload.env_id,
+        transport=_transport_factory() if _transport_factory else None,
+        actor=_actor_from(ctx), trigger="manual", created_by=ctx.user_id)
+    # 先取标量：run_single_step 内部多次 commit 会过期实例
+    new = await ctx.db.get(RunRecord, new_id)
+    return schemas.RerunStepOut(run_id=new_id, status=new.status,
+                                rerun_of=payload.run_id)

@@ -213,3 +213,51 @@ class ScenarioBatchMoveIn(BaseModel):
 
 
 ScenarioMoveTarget = Literal["duplicate", "batch_move"]
+
+
+# —— T11：执行 / 调试 / 取消 / 单步重跑 ——
+
+
+class ScenarioRunIn(BaseModel):
+    project_id: str
+    scenario_id: str
+    env_id: str | None = None  # None = 用场景配置的环境；给了就覆写（「选环境跑」）
+
+
+class RunEnqueueOut(BaseModel):
+    run_id: str
+    status: str = "queued"  # 投递语义：返回时还没跑完（inline 也是后台协程）
+
+
+class ScenarioDebugIn(BaseModel):
+    """调试跑**传入**的图（未保存也许可 debug，§11.5.6）；形状校验复用 T4 validate。"""
+
+    project_id: str
+    scenario_id: str
+    graph: dict
+    variables: dict[str, str] | None = None
+    env_id: str | None = None
+
+
+class RunCancelIn(BaseModel):
+    project_id: str
+    run_id: str
+
+
+class RunCancelOut(BaseModel):
+    ok: bool = True
+    status: str  # 置旗时的 run 状态（queued/running）
+
+
+class RerunStepIn(BaseModel):
+    project_id: str
+    run_id: str  # 来源 run
+    step_key: str
+    row_no: int | None = Field(default=None, ge=1)
+    env_id: str | None = None
+
+
+class RerunStepOut(BaseModel):
+    run_id: str
+    status: str  # 同步等待的终态（run_single_step 本就 await 完成，裁定⑤）
+    rerun_of: str

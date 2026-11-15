@@ -611,13 +611,22 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
     await db.commit()
 
     single = _single_graph(node, source_run_id, step_key, row_no)
-    stats = await run_graph(db, project_id=project_id, run_id=run_id, graph=single,
-                            env_id=eff_env, fail_fast=True,
-                            max_runtime_ms=int(src.max_runtime_ms or 1_800_000),
-                            transport=transport, variables=srow.vars_snapshot,
-                            replace_vars=True,
-                            actor=actor, bus=bus, dataset_rows=dataset_rows,
-                            last_response=resp)
+    try:
+        stats = await run_graph(db, project_id=project_id, run_id=run_id, graph=single,
+                                env_id=eff_env, fail_fast=True,
+                                max_runtime_ms=int(src.max_runtime_ms or 1_800_000),
+                                transport=transport, variables=srow.vars_snapshot,
+                                replace_vars=True,
+                                actor=actor, bus=bus, dataset_rows=dataset_rows,
+                                last_response=resp)
+    except Exception as e:  # noqa: BLE001 引擎炸穿也必须落终态：重跑不许永远 queued（裁定⑤）
+        rec0 = await db.get(RunRecord, run_id)
+        if rec0 is not None and rec0.status == "queued":
+            rec0.status = "error"
+            rec0.error = ("重跑异常：" + type(e).__name__ + ": " + str(e))[:300]
+            rec0.finished_at = _now()
+            await db.commit()
+        stats = {"status": "error", "message": str(e)[:280]}
     # 标注写进终态之后的回写：stats 里 rerun_of/rerun_step、图上 rerun_of/rerun_step，
     # 运行记录页与报告页跳转都从这两处读（裁定⑤）。
     rec = await db.get(RunRecord, run_id)

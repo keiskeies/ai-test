@@ -160,17 +160,22 @@ async def run_get(payload: RunGetIn, ctx) -> BaseModel:
 async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
                   subject_name: str, env_id: str | None, env_name: str | None,
                   trigger: str, created_by: str | None,
-                  max_runtime_ms: int | None = None) -> RunRecord:
+                  max_runtime_ms: int | None = None,
+                  request_snapshot: dict | None = None) -> RunRecord:
     """场景执行 run 的出生：status=queued（flush 不 commit，提交时机归调用方）。
 
     与 save_run 的分工是口径而非历史包袱：save_run 从 RunResult 判终态（1A 单请求调试，
     写完即终态）；new_run 只造 queued 行，终态由 runner 的执行结果回写——「status 由
     执行决定」，所以这两个构造点都不会自己撒谎。
+
+    request_snapshot（T11 裁定①）：scenario_debug 把未保存的 {graph, variables,
+    fail_fast} 随 run 行出生——queued 的语义由此自包含，worker 领取时不必也不该
+    再读 scenario 行（场景行可能已被改/删，「执行了什么」以入队时的快照为准）。
     """
     rec = RunRecord(project_id=project_id, subject_type=subject_type, subject_id=subject_id,
                     subject_name=subject_name, env_id=env_id, env_name=env_name,
                     trigger=trigger, status="queued", created_by=created_by,
-                    max_runtime_ms=max_runtime_ms)
+                    max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot)
     db.add(rec)
     await db.flush()
     return rec
