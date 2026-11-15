@@ -8,6 +8,7 @@ from app.core.errors import ApiError, Page, paginate
 from app.core.service import ensure_project_access, service
 from app.modules.api_test import schemas
 from app.modules.api_test.models import ApiDefinition
+from app.shared.visibility import assert_row_visible, visible_clause
 
 
 def _produced(e: ApiDefinition) -> list[dict]:
@@ -18,6 +19,7 @@ def _out(e: ApiDefinition, produced: bool = False) -> schemas.ApiDefOut:
     return schemas.ApiDefOut(
         id=e.id, project_id=e.project_id, module_id=e.module_id, name=e.name, method=e.method, path=e.path,
         request=e.request, status=e.status, version=e.version,
+        owner_id=e.owner_id, project_public=e.project_public,
         produced=(_produced(e) if produced else []),
     )
 
@@ -50,7 +52,8 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
     req = payload.request.model_dump(exclude_none=True) if payload.request else None
     e = ApiDefinition(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
                       method=method, path=payload.path, request=req,
-                      status="complete" if payload.request else "draft")
+                      status="complete" if payload.request else "draft",
+                      owner_id=ctx.user_id, project_public=payload.project_public)
     ctx.db.add(e)
     await ctx.db.commit()
     return _out(e, produced=True)
@@ -69,7 +72,7 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> BaseModel:
     assert ctx.db is not None
     stmt = (
         select(ApiDefinition)
-        .where(ApiDefinition.project_id == payload.project_id)
+        .where(ApiDefinition.project_id == payload.project_id, visible_clause(ApiDefinition, ctx))
         .order_by(ApiDefinition.id)
     )
     page = await paginate(ctx.db, stmt, cursor_col=ApiDefinition.id, row_key=lambda r: r.id,
@@ -89,6 +92,7 @@ async def api_definition_get(payload: schemas.ApiDefGetIn, ctx) -> schemas.ApiDe
     ctx.require("api:def:read")
     assert ctx.db is not None
     e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
     return _out(e)
 
 
@@ -104,6 +108,7 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
     ctx.require("api:def:update")
     assert ctx.db is not None
     e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
     if e.version != payload.version:
         raise ApiError("conflict", "版本冲突：他人已修改，请刷新后重试", 409,
                        {"current_version": e.version, "your_version": payload.version})
@@ -115,6 +120,10 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
         e.request = payload.request.model_dump(exclude_none=True)
         e.method = payload.request.method
         e.status = "complete"
+    if payload.module_id is not None:
+        e.module_id = payload.module_id
+    if payload.project_public is not None:
+        e.project_public = payload.project_public
     e.version += 1
     await ctx.db.commit()
     return _out(e, produced=True)

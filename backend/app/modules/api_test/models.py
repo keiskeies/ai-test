@@ -1,7 +1,7 @@
 """API 接口定义模型（§4.4 S0 子集）。"""
 from __future__ import annotations
 
-from sqlalchemy import JSON, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -19,3 +19,5 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     request: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="draft")  # draft/complete
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

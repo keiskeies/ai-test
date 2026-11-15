@@ -75,6 +75,7 @@ class ApiDefCreateIn(BaseModel):
     path: str = Field(min_length=1, max_length=500)
     request: RequestObject | None = None
     module_id: str | None = None
+    project_public: bool = True
 
 
 class ApiDefListIn(BaseModel):
@@ -94,6 +95,8 @@ class ApiDefUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     path: str | None = Field(default=None, min_length=1, max_length=500)
     request: RequestObject | None = None
+    module_id: str | None = None
+    project_public: bool | None = None
     version: int = Field(ge=1)  # 乐观锁
 
 
@@ -107,4 +110,6 @@ class ApiDefOut(BaseModel):
     request: dict[str, Any] | None = None
     status: str = "draft"
     version: int = 1
+    owner_id: str | None = None
+    project_public: bool = True
     produced: list[ProducedRef] = []
