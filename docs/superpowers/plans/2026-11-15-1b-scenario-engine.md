@@ -695,11 +695,13 @@ web/src/shared/sse.ts                       # 由 agent/sse.ts 抽通用「fetch
 ### Task 21: SSE 实时进度接入（画布呼吸高亮）
 
 **Files:**
-- Modify: `SceneEditor.tsx`、`DebugDrawer.tsx`、`NodeView.tsx`、`web/src/theme.ts`
+- Modify: `SceneEditor.tsx`、`DebugDrawer.tsx`、`Canvas.tsx`（NodeView 即 NodeInner，T19 起在 Canvas.tsx 内）、`web/src/styles.css`（呼吸 keyframes 落全局样式表；theme.ts 是 antd token，放不了 @keyframes）
 - Test: `web/e2e/sceneRun.spec.mjs`
 
 **Interfaces:**
-- `openRunStream(runId)` → 节点状态色：running 呼吸 / pass 绿 / fail 红 / skip 灰 / error 红三角；抽屉滚动日志；数据集节点行进度徽标「3/10」；右上「取消」→ `run_cancel`（按钮进入「取消中…」态）；`run_end` 停流并出统计徽标（total/pass/fail）+「查看报告」跳 `#/reports/{run_id}`。
+- `openRunStream(projectId, runId, handlers)` → 节点状态色：running 呼吸 / pass 绿 / fail 红 / skip 灰 / error 红三角；抽屉滚动日志；数据集节点行进度徽标「3/10」；右上「取消」→ `run_cancel`（按钮进入「取消中…」态）；`run_end` 停流并出统计徽标（total/pass/fail）+「查看报告」跳 `#/reports/{run_id}`。
+  （落地修正：`projectId` 必传——run 路由 `GET /events/run/{run_id}` 的数据权限门认 `?project_id=`，跨项目 404，与制品下载同口径；原计划签名 `openRunStream(runId)` 过不了这道门。
+  配色修正：fail 描边用橙（`#D48806`）、error 用红（`#D3564F`）——与 `runVocab` 的 failed=断言失败（橙）/ error=请求失败（红）同口径；原计划「fail 红」会和请求失败混色，执行语义上「断言没过」与「请求都没发出去」必须一眼能分。）
 - 断线自动重连且**不重不漏**（`Last-Event-ID` + seq 去重，共用 T15 的 `shared/sse.ts`）。
 - 靶场扩能（§14 明写执行核自测要「可控 echo/delay/错误接口」）：给 `backend/scripts/target_app.py` 加 `GET /slow?ms=`（sleep 后返回，上限 10s）与 `GET /flaky?fail_first=N`（前 N 次 500、之后 200，用于验 loop.while 与重试语义），e2e 用它们制造 running 窗口与可复现失败。
 
