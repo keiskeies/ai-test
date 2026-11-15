@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.core.errors import ApiError, Page, paginate
 from app.core.service import ensure_project_access, service
 from app.modules.api_test import schemas
-from app.modules.api_test.models import ApiDefinition, DataSet
+from app.modules.api_test.models import ApiCase, ApiDefinition, DataSet
 from app.modules.execution.core import run_api
 from app.modules.execution.services import save_run
 from app.shared.vars import MissingVar, merge_vars
@@ -166,6 +166,43 @@ async def api_definition_delete(payload: schemas.ApiDefGetIn, ctx) -> BaseModel:
     if e.status == "recycled":
         raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": e.id})
     e.status = "recycled"
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="api:def:delete",
+    effect="destructive",
+    name="api_definition_purge",
+    description="彻底删除回收站中的接口定义（物理删除，连带其用例；接口名随之释放，不可恢复）",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/purge", "tags": ["api_test"]},
+    tool=False,
+    resident=False,
+)
+async def api_definition_purge(payload: schemas.ApiDefPurgeIn, ctx) -> BaseModel:
+    """回收站的出口。只有软删过的东西能走到这里，且必须逐字确认名称。
+
+    为什么非做不可：uq_apidef_project_name 把名字连同软删行一起占住，
+    没有彻底删除，回收站就是一扇单向门——删错的名字永远腾不出来。
+    运行记录不追删：subject_name 是冗余快照，历史调试仍要能查（§6.7）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:delete")
+    assert ctx.db is not None
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    if e.status != "recycled":
+        raise ApiError("not_recycled", "只能彻底删除回收站里的接口：请先放入回收站", 409,
+                       {"definition_id": e.id})
+    if payload.confirm_name != e.name:
+        raise ApiError("name_mismatch", "确认名称与接口名不一致，未删除", 409,
+                       {"definition_id": e.id})
+    cases = (
+        await ctx.db.execute(select(ApiCase).where(ApiCase.definition_id == e.id))
+    ).scalars().all()
+    for c in cases:
+        await ctx.db.delete(c)
+    await ctx.db.delete(e)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
 

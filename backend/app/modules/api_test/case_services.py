@@ -217,6 +217,57 @@ async def api_case_delete(payload: schemas.CaseGetIn, ctx) -> BaseModel:
     return schemas.OkOut(ok=True)
 
 
+@service(
+    perm="api:case:update",
+    effect="write",
+    name="api_case_restore",
+    description="从回收站恢复用例",
+    http={"method": "POST", "path": "/api-cases/{case_id}/restore", "tags": ["api_test"]},
+    resident=False,
+)
+async def api_case_restore(payload: schemas.CaseGetIn, ctx) -> BaseModel:
+    """回收站要有出路：§4.4 的软删对接口、模块、用例一视同仁。
+
+    可达性仍跟着定义走（_visible_case 里那道 assert_def_alive）：
+    接口还在回收站时，单独把它的用例捞出来没有意义，列表里也看不见。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:update")
+    assert ctx.db is not None
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    if c.status != "recycled":
+        raise ApiError("not_found", "用例不在回收站", 404, {"case_id": c.id})
+    c.status = "normal"
+    await ctx.db.commit()
+    return await _case_out(ctx.db, c)
+
+
+@service(
+    perm="api:case:delete",
+    effect="destructive",
+    name="api_case_purge",
+    description="彻底删除回收站中的用例（物理删除，不可恢复）",
+    http={"method": "POST", "path": "/api-cases/{case_id}/purge", "tags": ["api_test"]},
+    tool=False,
+    resident=False,
+)
+async def api_case_purge(payload: schemas.CasePurgeIn, ctx) -> BaseModel:
+    """只有回收站里的用例能走到这里，且必须逐字确认名称（与接口/模块同一套规矩）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:delete")
+    assert ctx.db is not None
+    c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
+    if c.status != "recycled":
+        raise ApiError("not_recycled", "只能彻底删除回收站里的用例：请先放入回收站", 409,
+                       {"case_id": c.id})
+    if payload.confirm_name != c.name:
+        raise ApiError("name_mismatch", "确认名称与用例名不一致，未删除", 409,
+                       {"case_id": c.id})
+    await ctx.db.delete(c)
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
 def _validate_table(columns: list[str], rows: list[list[str]]) -> None:
     if not columns:
         raise ApiError("validation_failed", "数据集至少要有一列", 422)

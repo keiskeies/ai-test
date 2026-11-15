@@ -91,3 +91,90 @@ async def test_effect_and_audit(client, make_user, session) -> None:
 
     rows = (await session.execute(select(AuditLog).where(AuditLog.action == "api_definition_delete"))).scalars().all()
     assert len(rows) == 1 and rows[0].entry == "http" and rows[0].ok
+
+
+async def test_purge_frees_the_name_and_cascades_cases(client, make_user) -> None:
+    """彻底删除（§11.4.18）：只清回收站里的东西，释放名字，用例连带消失。
+
+    没有这一步，回收站就是单向门：软删的接口永久占着 uq_apidef_project_name，
+    同名再也建不出来，而产品里没有任何出口能把名字腾出来。
+    """
+    h, pid, mid, did = await _setup(client, make_user, "purgedef")
+    cid = (await client.post("/api/v1/api-cases", json={
+        "project_id": pid, "definition_id": did, "name": "用例A"}, headers=h)).json()["id"]
+    await client.post("/api/v1/api-definitions/" + did + "/delete", json={"project_id": pid}, headers=h)
+
+    # 还在正常视图里的接口不许直接彻底删除（防手滑：必须先回收站走一趟）
+    live = (await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "还活着", "method": "GET", "path": "/live",
+        "request": REQ}, headers=h)).json()["id"]
+    bad0 = await client.post("/api/v1/api-definitions/" + live + "/purge",
+                             json={"project_id": pid, "confirm_name": "还活着"}, headers=h)
+    assert bad0.status_code == 409 and bad0.json()["code"] == "not_recycled", bad0.text
+
+    # 名字打错就不删：§11.4.18 要求「输名称确认」，这是不可逆操作唯一的一次反悔机会
+    bad = await client.post("/api/v1/api-definitions/" + did + "/purge",
+                            json={"project_id": pid, "confirm_name": "查询订单 "}, headers=h)
+    assert bad.status_code == 409 and bad.json()["code"] == "name_mismatch", bad.text
+    assert (await client.get("/api/v1/api-definitions",
+            params={"project_id": pid, "recycled": "true"}, headers=h)).json()["items"] != []
+
+    ok = await client.post("/api/v1/api-definitions/" + did + "/purge",
+                           json={"project_id": pid, "confirm_name": "查询订单"}, headers=h)
+    assert ok.status_code == 200 and ok.json()["ok"] is True, ok.text
+
+    # 回收站空了、用例连带没了、名字腾出来了
+    assert (await client.get("/api/v1/api-definitions",
+            params={"project_id": pid, "recycled": "true"}, headers=h)).json()["items"] == []
+    assert (await client.get("/api/v1/api-cases",
+            params={"project_id": pid, "definition_id": did}, headers=h)).status_code == 404
+    gone = await client.get("/api/v1/api-cases/" + cid, params={"project_id": pid}, headers=h)
+    assert gone.status_code == 404, gone.text
+    again = await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "查询订单", "method": "GET", "path": "/order/2"}, headers=h)
+    assert again.status_code == 201, again.text
+
+    # 彻底删除本身不可逆：再删一次就是 404（连资源都没了，不区分"不在回收站"）
+    again2 = await client.post("/api/v1/api-definitions/" + did + "/purge",
+                               json={"project_id": pid, "confirm_name": "查询订单"}, headers=h)
+    assert again2.status_code == 404, again2.text
+
+
+async def test_purge_needs_delete_perm_and_keeps_history(client, make_user, session) -> None:
+    """门禁与审计：只读成员不能彻底删除；删完运行记录仍可查（subject_name 是冗余列）。"""
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("api_definition_purge")
+    assert spec is not None and spec.effect == "destructive" and spec.perm == "api:def:delete"
+    assert spec.tool is False, "彻底删除不进 Pilot 工具箱：不可逆操作只走人工 UI，模型不该有一次手滑的机会"
+
+    h, pid, mid, did = await _setup(client, make_user, "purgeaudit")
+    ro, h_ro = await make_user("purgeaudit_ro")
+    assert (await client.put("/api/v1/projects/" + pid + "/members/" + ro.id,
+                             json={"role_code": "READONLY"}, headers=h)).status_code == 200
+    assert (await client.post("/api/v1/api-definitions/" + did + "/purge",
+            json={"project_id": pid, "confirm_name": "查询订单"}, headers=h_ro)).status_code == 403
+
+    dbg = await client.post("/api/v1/api-debug", json={"project_id": pid, "definition_id": did}, headers=h)
+    assert dbg.status_code == 200, dbg.text
+    run_id = dbg.json()["run_id"]
+    await client.post("/api/v1/api-definitions/" + did + "/delete", json={"project_id": pid}, headers=h)
+    assert (await client.post("/api/v1/api-definitions/" + did + "/purge",
+            json={"project_id": pid, "confirm_name": "查询订单"}, headers=h)).status_code == 200
+
+    # 历史不追删：调试过一次的接口即使被彻底删除，运行记录仍可查、可展开
+    r = await client.get("/api/v1/runs/" + run_id, params={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["subject_name"] == "查询订单"
+
+    from sqlalchemy import select
+
+    from app.modules.audit.models import AuditLog
+
+    # 被拒的那一次同样留痕：destructive 操作的失败尝试也要能追到人
+    rows = (await session.execute(select(AuditLog).where(
+        AuditLog.action == "api_definition_purge", AuditLog.target == pid
+    ).order_by(AuditLog.ts))).scalars().all()
+    flags = [(r.ok, r.entry) for r in rows]
+    assert flags == [(False, "http"), (True, "http")], flags
+

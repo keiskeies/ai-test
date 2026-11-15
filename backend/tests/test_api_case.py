@@ -192,3 +192,78 @@ async def test_case_overlay_can_reinherit(client, make_user):
         assert bad.status_code == 422, bad.text
     finally:
         _reset()
+
+
+async def test_case_restore_and_purge(client, make_user) -> None:
+    """回收站必须能出得来：用例有回收，就得有恢复与彻底删除。
+
+    §4.4 写的是「软删=回收站，可恢复」；接口和模块都配了 restore/purge，
+    用例只有 delete —— 手滑回收一条用例，除了改库没有任何出路。
+    """
+    from app.core.registry import REGISTRY
+
+    for nm, perm in (("api_case_restore", "api:case:update"), ("api_case_purge", "api:case:delete")):
+        spec = REGISTRY.get(nm)
+        assert spec is not None, nm + " 未注册"
+        assert spec.perm == perm, nm
+    assert REGISTRY.get("api_case_restore").effect == "write"
+    purge_spec = REGISTRY.get("api_case_purge")
+    assert purge_spec.effect == "destructive" and purge_spec.tool is False
+
+    _, h, pid = await _setup(client, make_user, "R")
+    d = await _mkdef(client, h, pid)
+    c = await _mkcase(client, h, pid, d["id"], name="已支付订单")
+    assert (await client.post("/api/v1/api-cases/" + c["id"] + "/delete",
+            json={"project_id": pid}, headers=h)).status_code == 200
+
+    # 没回收的不许直接彻底删除
+    d2 = await _mkdef(client, h, pid, name="另一个接口")
+    live = await _mkcase(client, h, pid, d2["id"], name="活着")
+    bad = await client.post("/api/v1/api-cases/" + live["id"] + "/purge",
+                            json={"project_id": pid, "confirm_name": "活着"}, headers=h)
+    assert bad.status_code == 409 and bad.json()["code"] == "not_recycled", bad.text
+    assert (await client.post("/api/v1/api-cases/" + live["id"] + "/restore",
+            json={"project_id": pid}, headers=h)).status_code == 404
+
+    # 恢复：回到正常视图，名字/覆盖层原样
+    ok = await client.post("/api/v1/api-cases/" + c["id"] + "/restore",
+                           json={"project_id": pid}, headers=h)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["name"] == "已支付订单"
+    normal = await client.get("/api/v1/api-cases",
+                              params={"project_id": pid, "definition_id": d["id"]}, headers=h)
+    assert [x["name"] for x in normal.json()["items"]] == ["已支付订单"]
+
+    # 再回收，然后输错名字 → 不删
+    assert (await client.post("/api/v1/api-cases/" + c["id"] + "/delete",
+            json={"project_id": pid}, headers=h)).status_code == 200
+    wrong = await client.post("/api/v1/api-cases/" + c["id"] + "/purge",
+                              json={"project_id": pid, "confirm_name": "已支付"}, headers=h)
+    assert wrong.status_code == 409 and wrong.json()["code"] == "name_mismatch", wrong.text
+
+    good = await client.post("/api/v1/api-cases/" + c["id"] + "/purge",
+                             json={"project_id": pid, "confirm_name": "已支付订单"}, headers=h)
+    assert good.status_code == 200 and good.json()["ok"] is True, good.text
+    assert (await client.get("/api/v1/api-cases", params={
+        "project_id": pid, "definition_id": d["id"], "recycled": "true"}, headers=h)).json()["items"] == []
+    assert (await client.get("/api/v1/api-cases/" + c["id"],
+            params={"project_id": pid}, headers=h)).status_code == 404
+    # 再删一次：对象已经不存在
+    assert (await client.post("/api/v1/api-cases/" + c["id"] + "/purge",
+            json={"project_id": pid, "confirm_name": "已支付订单"}, headers=h)).status_code == 404
+
+
+async def test_case_purge_needs_perm(client, make_user) -> None:
+    """门禁：只读成员既不能恢复也不能彻底删除。"""
+    _, h, pid = await _setup(client, make_user, "S")
+    d = await _mkdef(client, h, pid)
+    c = await _mkcase(client, h, pid, d["id"])
+    await client.post("/api/v1/api-cases/" + c["id"] + "/delete", json={"project_id": pid}, headers=h)
+    ro, h_ro = await make_user("casepurge_ro")
+    assert (await client.put("/api/v1/projects/" + pid + "/members/" + ro.id,
+                             json={"role_code": "READONLY"}, headers=h)).status_code == 200
+    assert (await client.post("/api/v1/api-cases/" + c["id"] + "/restore",
+            json={"project_id": pid}, headers=h_ro)).status_code == 403
+    assert (await client.post("/api/v1/api-cases/" + c["id"] + "/purge",
+            json={"project_id": pid, "confirm_name": "默认用例"}, headers=h_ro)).status_code == 403
+

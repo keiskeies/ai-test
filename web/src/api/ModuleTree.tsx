@@ -32,6 +32,10 @@ export default function ModuleTree(p: Props) {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
+  // 彻底删除（§11.4.18）：不可逆，必须手输模块名；模块删了接口不陪葬，只是变未分类
+  const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
+  const [purgeName, setPurgeName] = useState("");
+  const [purging, setPurging] = useState(false);
 
   async function submitPrompt() {
     if (!prompt || saving) return;
@@ -74,6 +78,20 @@ export default function ModuleTree(p: Props) {
     } catch { /* toast */ }
   }
 
+  async function submitPurge(): Promise<void> {
+    if (!purge) return;
+    setPurging(true);
+    try {
+      const r = await post<{ purged_modules: number; detached_definitions: number }>(
+        "/api-modules/" + purge.id + "/purge", { project_id: p.projectId, confirm_name: purge.name });
+      message.success("已彻底删除 " + r.purged_modules + " 个模块"
+        + (r.detached_definitions ? "，" + r.detached_definitions + " 个接口转为未分类" : ""));
+      setPurge(null); setPurgeName("");
+      if (p.selected === purge.id) p.onSelect(null);
+      p.onChanged();
+    } catch { /* toast；保持弹窗打开，改名重试或取消 */ } finally { setPurging(false); }
+  }
+
   const nodes = p.inRecycled ? p.recycled : p.tree;
   const toNode = (m: ModNode): TreeNode => ({
     key: m.id,
@@ -105,6 +123,11 @@ export default function ModuleTree(p: Props) {
         {p.inRecycled && p.canManage && (
           <Button size="small" type="text" icon={<UndoOutlined />} aria-label={"恢复-" + m.name}
             onClick={(e) => { e.stopPropagation(); void restore(m.id); }} />
+        )}
+        {p.inRecycled && p.canManage && (
+          <Button size="small" type="text" danger icon={<DeleteOutlined />}
+            data-testid={"module-purge-" + m.name} aria-label={"彻底删除-" + m.name}
+            onClick={(e) => { e.stopPropagation(); setPurge({ id: m.id, name: m.name }); setPurgeName(""); }} />
         )}
       </span>
     ),
@@ -154,6 +177,30 @@ export default function ModuleTree(p: Props) {
         <Input data-testid="module-name" value={name} autoFocus maxLength={200}
           placeholder="模块名" onChange={(e) => setName(e.target.value)}
           onPressEnter={() => void submitPrompt()} />
+      </Modal>
+
+      {/* 彻底删除：§11.4.18 要求「输名称确认」；服务端同样硬校验，不靠前端拦 */}
+      <Modal
+        open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+        destroyOnHidden width={520}
+        title="彻底删除模块？" okText="我已确认，彻底删除" cancelText="取消"
+        okButtonProps={{ danger: true, "data-testid": "module-purge-ok",
+          disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
+        onOk={() => void submitPurge()}
+      >
+        <Typography.Paragraph>
+          「{purge?.name}」及其
+          <Typography.Text strong>全部子模块</Typography.Text>将被物理删除，
+          <Typography.Text strong>无法恢复</Typography.Text>。
+        </Typography.Paragraph>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          模块下的接口不会被删，会变成「未分类」，仍然可以在列表里找到。
+        </Typography.Paragraph>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          输入模块名 <Typography.Text code>{purge?.name}</Typography.Text> 以确认。
+        </Typography.Paragraph>
+        <Input data-testid="module-purge-confirm" value={purgeName} autoFocus
+          placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </Modal>
     </div>
   );

@@ -94,6 +94,18 @@ class ApiDefGetIn(BaseModel):
     definition_id: str
 
 
+class ApiDefPurgeIn(BaseModel):
+    """彻底删除（§11.4.18）：confirm_name 必须与接口名逐字相等。
+
+    不可逆操作只给一次反悔机会——界面上要求手输名称，服务端同样硬校验，
+    不指望前端已经拦过。
+    """
+
+    project_id: str
+    definition_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
 class ApiDefUpdateIn(BaseModel):
     project_id: str
     definition_id: str
@@ -184,6 +196,22 @@ class ModuleUpdateIn(BaseModel):
     parent_id: str | None = None  # 显式传入（含 null）即移动；缺省=不动父级（model_fields_set 判定）
 
 
+class ModulePurgeIn(BaseModel):
+    """彻底删除模块（§11.4.18）：confirm_name 与模块名逐字相等才动手。"""
+
+    project_id: str
+    module_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
+class ModulePurgeOut(BaseModel):
+    """回执要说清动了什么：删了几层模块、有多少接口因此变成未分类。"""
+
+    ok: bool = True
+    purged_modules: int = 0
+    detached_definitions: int = 0
+
+
 class ModuleDeleteIn(BaseModel):
     project_id: str
     module_id: str
@@ -266,6 +294,14 @@ class CaseGetIn(BaseModel):
     project_id: str
     case_id: str
 
+
+class CasePurgeIn(BaseModel):
+    """彻底删除用例（§11.4.18）：confirm_name 与用例名逐字相等。用例名无唯一约束，
+    这里要的是「你真的看清了要删哪条」，不是防重名。"""
+
+    project_id: str
+    case_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
 
 class CaseUpdateIn(BaseModel):
     project_id: str

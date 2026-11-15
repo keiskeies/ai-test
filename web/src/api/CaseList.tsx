@@ -5,7 +5,7 @@
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from "antd";
-import { BugOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from "@ant-design/icons";
+import { BugOutlined, DeleteOutlined, EditOutlined, PlusOutlined, RestOutlined, UndoOutlined } from "@ant-design/icons";
 import { ApiErr, get, patch, post } from "../api/client";
 import type { ApiDef, CaseRow, DatasetRow } from "./api";
 import type { Assertion } from "./req";
@@ -45,6 +45,11 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<DebugResult | null>(null);
   const [debugging, setDebugging] = useState<string | null>(null);
+  // 回收站视图（§11.4.5/§4.4）：用例能回收，就得看得见、回得来、也能彻底删掉
+  const [inRecycled, setInRecycled] = useState(false);
+  const [purge, setPurge] = useState<CaseRow | null>(null);
+  const [purgeName, setPurgeName] = useState("");
+  const [purging, setPurging] = useState(false);
 
   // 接口的请求对象 = 继承基线：编辑框拿它当显示值，恢复继承也回到它
   const base = useMemo(() => toDraft(def.request ?? null), [def.request]);
@@ -58,13 +63,17 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setLoading(true);
     try {
       const r = await get<{ items: CaseRow[] }>("/api-cases?project_id=" + encodeURIComponent(def.project_id)
-        + "&definition_id=" + encodeURIComponent(def.id), { silent: true });
+        + "&definition_id=" + encodeURIComponent(def.id)
+        + (inRecycled ? "&recycled=true" : ""), { silent: true });
       setRows(r.items);
     } catch { setRows([]); } finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [def.id, def.version]);
-  useEffect(() => { onCount?.(rows.length); }, [rows.length, onCount]);
+  useEffect(() => { void load(); }, [def.id, def.version, inRecycled]);
+  // 换个接口就退出回收站：停在上一个接口的墓碑堆里看新接口，只会让人以为它被删空了
+  useEffect(() => { setInRecycled(false); }, [def.id]);
+  // 计数徽标只报正常视图：切进回收站不该让列表上的「N 条用例」变成墓碑数
+  useEffect(() => { if (!inRecycled) onCount?.(rows.length); }, [rows.length, onCount, inRecycled]);
   useEffect(() => {
     void (async () => {
       try {
@@ -149,6 +158,26 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     } catch { /* toast */ }
   }
 
+  async function restoreCase(c: CaseRow): Promise<void> {
+    try {
+      await post("/api-cases/" + c.id + "/restore", { project_id: def.project_id });
+      message.success("用例已恢复");
+      await load(); onChanged?.();
+    } catch { /* toast */ }
+  }
+
+  async function submitPurge(): Promise<void> {
+    if (!purge) return;
+    setPurging(true);
+    try {
+      await post("/api-cases/" + purge.id + "/purge",
+        { project_id: def.project_id, confirm_name: purge.name });
+      message.success("已彻底删除");
+      setPurge(null); setPurgeName("");
+      await load(); onChanged?.();
+    } catch { /* toast；保持弹窗打开，改名重试或取消 */ } finally { setPurging(false); }
+  }
+
   async function debugOne(c: CaseRow): Promise<void> {
     setDebugging(c.id);
     try {
@@ -179,14 +208,24 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         <Typography.Text type="secondary">
           用例默认完全继承接口：只改要改的，其余跟着接口走；断言追加在接口断言之后。
         </Typography.Text>
-        {canCreate && (
-          <Button size="small" type="primary" ghost icon={<PlusOutlined />} data-testid="case-new" onClick={openCreate}>
-            新建用例
-          </Button>
-        )}
+        {(canCreate && !inRecycled) || canUpdate || canDelete ? (
+          <Space size={6}>
+            {canCreate && !inRecycled && (
+              <Button size="small" type="primary" ghost icon={<PlusOutlined />}
+                data-testid="case-new" onClick={openCreate}>新建用例</Button>
+            )}
+            {(canUpdate || canDelete) && (
+              <Button size="small" type="text" icon={inRecycled ? <UndoOutlined /> : <RestOutlined />}
+                data-testid="case-recycled-toggle"
+                onClick={() => { setInRecycled(!inRecycled); setResult(null); }}>
+                {inRecycled ? "退出回收站" : "回收站"}
+              </Button>
+            )}
+          </Space>
+        ) : null}
       </Space>
       <Table size="small" rowKey="id" loading={loading} dataSource={rows}
-        locale={{ emptyText: <Empty description="还没有用例" image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
+        locale={{ emptyText: <Empty description={inRecycled ? "回收站是空的" : "还没有用例"} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
         columns={[
           { title: "用例", dataIndex: "name", render: (v: string) => <Typography.Text data-testid="case-row">{v}</Typography.Text> },
           { title: "优先级", dataIndex: "priority", width: 80, render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
@@ -205,21 +244,30 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
               r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
             ) },
-          { title: "", key: "ops", width: 130, render: (_: unknown, r: CaseRow) => (
+          { title: "", key: "ops", width: inRecycled ? 168 : 130, render: (_: unknown, r: CaseRow) => (
               <Space size={4}>
-                {canDebug && (
+                {!inRecycled && canDebug && (
                   <Button size="small" icon={<BugOutlined />} data-testid="case-debug" loading={debugging === r.id}
                     onClick={() => void debugOne(r)}>调试</Button>
                 )}
-                {canUpdate && (
+                {!inRecycled && canUpdate && (
                   <Button size="small" type="text" icon={<EditOutlined />} data-testid="case-edit"
                     aria-label={"编辑" + r.name} onClick={() => openEdit(r)} />
                 )}
-                {canDelete && (
+                {!inRecycled && canDelete && (
                   <Popconfirm title="把这个用例放入回收站？" okText="回收" cancelText="取消" okButtonProps={{ danger: true }}
                     onConfirm={() => void remove(r)}>
                     <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={"回收" + r.name} />
                   </Popconfirm>
+                )}
+                {inRecycled && canUpdate && (
+                  <Button size="small" type="text" icon={<UndoOutlined />} data-testid="case-restore"
+                    aria-label={"恢复" + r.name} onClick={() => void restoreCase(r)}>恢复</Button>
+                )}
+                {inRecycled && canDelete && (
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid="case-purge"
+                    aria-label={"彻底删除" + r.name}
+                    onClick={() => { setPurge(r); setPurgeName(""); }}>彻底删除</Button>
                 )}
               </Space>
             ) },
@@ -268,6 +316,22 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             assertLabel="追加断言" assertHint={"这些断言排在接口 " + inherited.length + " 条断言之后一起判定"} />
         </Space>
         </div>
+      </Modal>
+      {/* 彻底删除（§11.4.18）：不可逆，手输用例名；服务端同样硬校验，不靠前端拦 */}
+      <Modal open={purge !== null} onCancel={() => setPurge(null)} destroyOnHidden width={520}
+        title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
+        okButtonProps={{ danger: true, "data-testid": "case-purge-ok",
+          disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
+        onOk={() => void submitPurge()}>
+        <Typography.Paragraph>
+          用例 <Typography.Text code>{purge?.name}</Typography.Text> 将被物理删除，
+          <Typography.Text strong>无法恢复</Typography.Text>；接口本身与运行记录不受影响。
+        </Typography.Paragraph>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          输入用例名以确认。
+        </Typography.Paragraph>
+        <Input data-testid="case-purge-confirm" value={purgeName} autoFocus
+          placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </Modal>
     </div>
   );

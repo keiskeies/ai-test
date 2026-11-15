@@ -101,6 +101,10 @@ function ApiWorkbench() {
   const [debugging, setDebugging] = useState(false);
   const [result, setResult] = useState<DebugResult | null>(null);
   const [detail, setDetail] = useState<ApiDef | null>(null);
+  // 彻底删除（§11.4.18）：不可逆，必须手输接口名才放行
+  const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
+  const [purgeName, setPurgeName] = useState("");
+  const [purging, setPurging] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,6 +239,19 @@ function ApiWorkbench() {
     } catch { /* toast */ }
   }
 
+  async function purgeDef(): Promise<void> {
+    if (!purge) return;
+    setPurging(true);
+    try {
+      await post("/api-definitions/" + purge.id + "/purge", { project_id: pid, confirm_name: purge.name });
+      message.success("已彻底删除，接口名可以重新使用");
+      setPurge(null); setPurgeName("");
+      await load();
+    } catch { /* toast 已在 client 里弹；保持弹窗打开，让用户改名字重试或放弃 */ } finally {
+      setPurging(false);
+    }
+  }
+
   const refs = varRefs(fromDraft(draft));
 
   return (
@@ -289,11 +306,21 @@ function ApiWorkbench() {
                 return <Tag data-testid="api-status" color={t.color}>{t.label}</Tag>;
               } },
             { title: "最近结果", key: "badge", width: 108, render: (_, r) => <BadgeCell b={badges[r.id]} /> },
-            { title: "", key: "ops", width: 132, render: (_, r) => (
+            { title: "", key: "ops", width: 208, render: (_, r) => (
               inRecycled
-                ? (canUpdate ? (
-                    <Button size="small" icon={<UndoOutlined />} data-testid="api-restore"
-                      onClick={() => void restoreDef(r)}>恢复</Button>) : null)
+                ? (
+                  <Space size={4}>
+                    {canUpdate && (
+                      <Button size="small" icon={<UndoOutlined />} data-testid="api-restore"
+                        onClick={() => void restoreDef(r)}>恢复</Button>
+                    )}
+                    {canDelete && (
+                      <Button size="small" danger data-testid="api-purge" onClick={() => setPurge({ id: r.id, name: r.name })}>
+                        彻底删除
+                      </Button>
+                    )}
+                  </Space>
+                )
                 : (
                   <Space size={4}>
                     <Button size="small" data-testid="api-detail" onClick={() => setDetail(r)}>详情</Button>
@@ -395,6 +422,27 @@ function ApiWorkbench() {
           <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms} onChanged={() => void load()} />
         )}
       </Drawer>
+
+      {/* 彻底删除：不可逆，§11.4.18 要求「输名称确认」；服务端同样硬校验，不靠前端拦 */}
+      <Modal
+        open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+        destroyOnHidden width={520}
+        title="彻底删除接口？" okText="我已确认，彻底删除" cancelText="取消"
+        okButtonProps={{ danger: true, "data-testid": "purge-ok", disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
+        onOk={() => void purgeDef()}
+      >
+        <Typography.Paragraph>
+          「{purge?.name}」及其
+          <Typography.Text strong>全部用例</Typography.Text>
+          将被物理删除，
+          <Typography.Text strong>无法恢复</Typography.Text>；运行记录会保留（历史不追删）。
+        </Typography.Paragraph>
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+          输入接口名 <Typography.Text code>{purge?.name}</Typography.Text> 以确认。
+        </Typography.Paragraph>
+        <Input data-testid="purge-confirm" value={purgeName} autoFocus
+          placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
+      </Modal>
     </Row>
   );
 }
@@ -454,7 +502,7 @@ function DetailBody({ def, envId, canDebug, perms, onChanged }: {
         </div>
       ) : (
         <div data-testid="detail-cases">
-<CaseList def={def} envId={envId} perms={perms} onCount={setRows} onChanged={onChanged} />
+          <CaseList def={def} envId={envId} perms={perms} onCount={setRows} onChanged={onChanged} />
         </div>
       )}
     </div>

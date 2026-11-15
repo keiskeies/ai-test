@@ -19,15 +19,25 @@ async def _mod(db, project_id: str, module_id: str) -> ApiModule:
 
 
 async def _dup_check(db, project_id: str, parent_id: str | None, name: str, exclude: str | None = None) -> None:
-    stmt = select(ApiModule).where(ApiModule.project_id == project_id, ApiModule.name == name,
-                                   ApiModule.status == "normal")
+    """同层级查重。回收站里的同名同样要拦。
+
+    这层判断是唯一守门人：根模块 parent_id 为 NULL，而 MySQL 的唯一键不判等 NULL，
+    uq_module_parent_name 对根层级根本不生效（非根才兜得住）。放过回收站的墓碑行，
+    就会在同一层级真建出两个同名模块——树里两根一模一样的名字，用户无从分辨哪根是有用的。
+    """
+    stmt = select(ApiModule).where(ApiModule.project_id == project_id, ApiModule.name == name)
     stmt = stmt.where(ApiModule.parent_id.is_(None) if parent_id is None
                        else ApiModule.parent_id == parent_id)
     if exclude:
         stmt = stmt.where(ApiModule.id != exclude)
-    if (await db.execute(stmt)).scalar_one_or_none() is not None:
-        raise ApiError("conflict", "同层级下模块名已存在", 409, {"name": name})
-
+    # 历史数据里可能已经存在多根同名（本检查修好之前建的），取一条足以说明问题
+    hit = (await db.execute(stmt)).scalars().first()
+    if hit is None:
+        return
+    if hit.status == "recycled":
+        raise ApiError("conflict", "同层级下有个同名模块在回收站里：先恢复它，或者换个名字", 409,
+                       {"name": name})
+    raise ApiError("conflict", "同层级下模块名已存在", 409, {"name": name})
 
 async def _descendants(db, project_id: str, root_id: str) -> list[str]:
     """一次查全量 + 内存 BFS（防 N+1）。含 root 自身。"""
@@ -177,6 +187,49 @@ async def api_module_delete(payload: schemas.ModuleDeleteIn, ctx) -> BaseModel:
     await _set_status_subtree(ctx.db, payload.project_id, payload.module_id, "recycled")
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="api:module:delete",
+    effect="destructive",
+    name="api_module_purge",
+    description="彻底删除回收站中的模块（连子孙一起物理删除；其下接口改为未分类，不连带删除；不可恢复）",
+    http={"method": "POST", "path": "/api-modules/{module_id}/purge", "tags": ["api_test"]},
+    tool=False,
+    resident=False,
+)
+async def api_module_purge(payload: schemas.ModulePurgeIn, ctx) -> BaseModel:
+    """回收站的出口（§11.4.18）。两点与接口彻底删除不同，都是有意的：
+
+    1) 接口不陪葬。模块是收纳方式，接口是资产；删收纳盒不该烧掉里面的东西，
+       只把归属清空（变未分类），接口自己还能走一遍它自己的回收站。
+    2) 族谱状态不一致就不动手。正常视图里看得见的模块不能被后台悄悄删掉。
+    回执给出删了几层模块、脱管几个接口：不可逆操作至少要让人知道动了什么。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:module:delete")
+    assert ctx.db is not None
+    m = await _mod(ctx.db, payload.project_id, payload.module_id)
+    if m.status != "recycled":
+        raise ApiError("not_recycled", "只能彻底删除回收站里的模块：请先放入回收站", 409,
+                       {"module_id": m.id})
+    if payload.confirm_name != m.name:
+        raise ApiError("name_mismatch", "确认名称与模块名不一致，未删除", 409,
+                       {"module_id": m.id})
+    ids = await _descendants(ctx.db, payload.project_id, m.id)
+    rows = (await ctx.db.execute(select(ApiModule).where(ApiModule.id.in_(ids)))).scalars().all()
+    if any(r.status != "recycled" for r in rows):
+        raise ApiError("state_conflict", "该模块子树里还有未回收的节点，先处理完再来", 409,
+                       {"module_id": m.id, "normal_children": [r.name for r in rows if r.status != "recycled"]})
+    defs = (await ctx.db.execute(select(ApiDefinition).where(
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.module_id.in_(ids)))).scalars().all()
+    for d in defs:
+        d.module_id = None
+    for r in rows:
+        await ctx.db.delete(r)
+    await ctx.db.commit()
+    return schemas.ModulePurgeOut(ok=True, purged_modules=len(rows), detached_definitions=len(defs))
 
 
 @service(

@@ -117,3 +117,111 @@ async def test_module_delete_keeps_definitions(client, make_user) -> None:
                       json={"project_id": pid, "module_id": m["id"]}, headers=h)
     r = await client.get("/api/v1/api-definitions/" + did, params={"project_id": pid}, headers=h)
     assert r.status_code == 200 and r.json()["module_id"] == m["id"]
+
+
+async def test_recycled_module_name_says_so(client, make_user) -> None:
+    """回收站里的模块名仍然占着 uq_module_parent_name：报错必须说清这一点。
+
+    查重只看 status="normal"（否则恢复出来的模块会跟自己的墓碑打架），
+    于是同名新建会绕过应用层查重、撞在数据库唯一键上，
+    兜底处理器只会回"数据唯一性冲突"——用户既不知道撞了谁，也不知道该恢复还是改名。
+    """
+    _, h, pid = await _setup(client, make_user, "E")
+    m = await _mk(client, h, pid, "支付")
+    r = await client.post("/api/v1/api-modules/" + m["id"] + "/delete",
+                          json={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+
+    dup = await client.post("/api/v1/api-modules", json={"project_id": pid, "name": "支付"}, headers=h)
+    assert dup.status_code == 409, dup.text
+    assert dup.json()["code"] == "conflict"
+    assert "回收站" in dup.json()["message"], dup.json()["message"]
+    assert dup.json()["details"]["name"] == "支付"
+
+    # 恢复之后，同名照样建不出来（正常视图的查重不变）
+    assert (await client.post("/api/v1/api-modules/" + m["id"] + "/restore",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+    dup2 = await client.post("/api/v1/api-modules", json={"project_id": pid, "name": "支付"}, headers=h)
+    assert dup2.status_code == 409 and "回收站" not in dup2.json()["message"], dup2.text
+
+
+async def test_module_purge_detaches_definitions(client, make_user) -> None:
+    """模块彻底删除：删的是模块族谱，接口搬去「未分类」，不是跟着陪葬。
+
+    接口是资产、模块是收纳方式；§11.4 从没说过删收纳盒要烧掉里面的东西，
+    而且接口自己还有回收站可以走。误删整棵模块树不该等于误删一批接口。
+    """
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("api_module_purge")
+    assert spec is not None and spec.effect == "destructive" and spec.perm == "api:module:delete"
+    assert spec.tool is False, "彻底删除不进 Pilot 工具箱：不可逆操作只走人工 UI"
+
+    _, h, pid = await _setup(client, make_user, "F")
+    top = await _mk(client, h, pid, "交易链路")
+    sub = await _mk(client, h, pid, "下单", top["id"])
+    keep = await _mk(client, h, pid, "留着")
+    did = (await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "查询订单", "method": "GET", "path": "/o",
+        "module_id": sub["id"], "request": {"method": "GET", "url": "http://t/o"}}, headers=h)).json()["id"]
+
+    # 先回收整棵子树
+    assert (await client.post("/api/v1/api-modules/" + top["id"] + "/delete",
+            json={"project_id": pid}, headers=h)).status_code == 200
+
+    # 没回收的模块不许直接彻底删除
+    live = await client.post("/api/v1/api-modules/" + keep["id"] + "/purge",
+                             json={"project_id": pid, "confirm_name": "留着"}, headers=h)
+    assert live.status_code == 409 and live.json()["code"] == "not_recycled", live.text
+
+    # 名字差一个字就不删
+    wrong = await client.post("/api/v1/api-modules/" + top["id"] + "/purge",
+                              json={"project_id": pid, "confirm_name": "交易"}, headers=h)
+    assert wrong.status_code == 409 and wrong.json()["code"] == "name_mismatch", wrong.text
+
+    ok = await client.post("/api/v1/api-modules/" + top["id"] + "/purge",
+                           json={"project_id": pid, "confirm_name": "交易链路"}, headers=h)
+    assert ok.status_code == 200, ok.text
+    body = ok.json()
+    assert body["purged_modules"] == 2, body
+    assert body["detached_definitions"] == 1, body
+
+    # 接口还在，只是不再有归属模块；回收站空了；同名模块重新建得出来
+    r = await client.get("/api/v1/api-definitions/" + did, params={"project_id": pid}, headers=h)
+    assert r.status_code == 200 and r.json()["module_id"] is None, r.text
+    tree = (await client.get("/api/v1/api-modules", params={
+        "project_id": pid, "include_recycled": "true"}, headers=h)).json()
+    assert tree["recycled"] == [], tree["recycled"]
+    assert [n["name"] for n in tree["tree"]] == ["留着"]
+    again = await client.post("/api/v1/api-modules", json={"project_id": pid, "name": "交易链路"}, headers=h)
+    assert again.status_code == 201, again.text
+
+    # 模块没了，再删一次就是 404
+    gone = await client.post("/api/v1/api-modules/" + top["id"] + "/purge",
+                             json={"project_id": pid, "confirm_name": "交易链路"}, headers=h)
+    assert gone.status_code == 404, gone.text
+
+
+async def test_module_purge_refuses_mixed_family(client, make_user) -> None:
+    """族谱状态不一致时宁可不动手：正常视图里看得见的模块，绝不能在后台被删掉。"""
+    from app.core.db import get_sessionmaker
+    from app.modules.api_test.models import ApiModule
+
+    _, h, pid = await _setup(client, make_user, "G")
+    top = await _mk(client, h, pid, "父")
+    child = await _mk(client, h, pid, "子", top["id"])
+    await client.post("/api/v1/api-modules/" + top["id"] + "/delete",
+                      json={"project_id": pid}, headers=h)
+    # 人为造脏数据：父回收了、子还正常（正常操作到不了这个状态，防的是历史脏库）
+    async with get_sessionmaker()() as s:
+        row = (await s.get(ApiModule, child["id"]))
+        row.status = "normal"
+        await s.commit()
+
+    r = await client.post("/api/v1/api-modules/" + top["id"] + "/purge",
+                          json={"project_id": pid, "confirm_name": "父"}, headers=h)
+    assert r.status_code == 409 and r.json()["code"] == "state_conflict", r.text
+    # 一个都没删：父和子都还在
+    assert (await client.get("/api/v1/api-modules", params={
+        "project_id": pid, "include_recycled": "true"}, headers=h)).json()["recycled"] != []
+
