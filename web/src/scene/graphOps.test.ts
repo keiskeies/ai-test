@@ -12,6 +12,7 @@ import {
   insertAfter,
   insertInto,
   moveIntoContainer,
+  moveNode,
   nextKey,
   pushUndo,
   redo,
@@ -231,6 +232,77 @@ describe("moveIntoContainer 拒绝把容器塞进自己后代", () => {
     expect(g3.children!.map((c) => c.key)).toEqual(["g2"]);
     const g1 = out!.find((n) => n.key === "g1")!;
     expect(g1.children!.length).toBe(0);
+  });
+});
+
+// T19 补洞（ledger R69）：旧 moveIntoContainer 对顶层节点直接返回 null（findByKey 的
+// parentKey 为 null → 「顶层没有祖先可移」），于是「把顶层步骤移进循环」这个最常见
+// 手势被静默拒绝；把节点移出容器回顶层同样表达不了。moveNode 是通用形：toParent=null
+// 表示顶层，moveIntoContainer 退化为薄包装，上面三条旧测试一字未动仍然全绿。
+describe("moveNode 通用移动（顶层⇄容器）", () => {
+  function tree(): StepNode[] {
+    return [
+      { key: "top", kind: "api_case", ref: "c1" },
+      { key: "lp", kind: "loop", config: { mode: "count", max_iter: 2 }, children: [
+        { key: "kid", kind: "sleep", config: { ms: 1 } },
+      ] },
+    ];
+  }
+  it("顶层步骤移进容器（旧 API 拒绝的常见情形）", () => {
+    const out = moveNode(tree(), { key: "top", toParent: "lp" });
+    expect(out).not.toBeNull();
+    expect(out!.map((n) => n.key)).toEqual(["lp"]);
+    expect(out![0].children!.map((c) => c.key)).toEqual(["kid", "top"]);
+  });
+  it("容器子节点移回顶层（toParent=null）", () => {
+    const out = moveNode(tree(), { key: "kid", toParent: null });
+    expect(out).not.toBeNull();
+    expect(out!.map((n) => n.key)).toEqual(["top", "lp", "kid"]);
+    expect(out![1].children!.length).toBe(0);
+  });
+  it("插入位置 index 生效（顶层头部插入）", () => {
+    const out = moveNode(tree(), { key: "kid", toParent: null, index: 0 });
+    expect(out!.map((n) => n.key)).toEqual(["kid", "top", "lp"]);
+  });
+  it("移进自己的后代被拒（新路径同守环规）", () => {
+    const deep: StepNode[] = [
+      { key: "g1", kind: "group", children: [{ key: "g2", kind: "group", children: [] }] },
+    ];
+    expect(moveNode(deep, { key: "g1", toParent: "g2" })).toBeNull();
+    expect(moveNode(deep, { key: "g1", toParent: "g1" })).toBeNull();
+  });
+  it("目标不存在 / 目标不是容器 → 拒绝", () => {
+    expect(moveNode(tree(), { key: "top", toParent: "nope" })).toBeNull();
+    expect(moveNode(tree(), { key: "top", toParent: "kid" })).toBeNull();
+  });
+  it("移动保留整棵子树与原 key（改层级不改协议 key，重命名另有入口）", () => {
+    const out = moveNode(tree(), { key: "lp", toParent: "lp2" });
+    expect(out).toBeNull(); // lp2 不存在
+    const into = moveNode([...tree(), { key: "wrap", kind: "group", children: [] }],
+      { key: "lp", toParent: "wrap" });
+    expect(into).not.toBeNull();
+    const wrap = into!.find((n) => n.key === "wrap")!;
+    expect(wrap.children![0].key).toBe("lp");
+    expect(wrap.children![0].children!.map((c) => c.key)).toEqual(["kid"]);
+  });
+  it("顶层移到顶层 = 改顺序；同容器内移动合法", () => {
+    const out = moveNode(tree(), { key: "top", toParent: null, index: 1 });
+    expect(out!.map((n) => n.key)).toEqual(["lp", "top"]);
+    const nest: StepNode[] = [{ key: "g", kind: "group", children: [
+      { key: "a", kind: "sleep", config: { ms: 1 } },
+      { key: "b", kind: "sleep", config: { ms: 2 } },
+    ] }];
+    const same = moveNode(nest, { key: "b", toParent: "g" });
+    expect(same!.find((n) => n.key === "g")!.children!.map((c) => c.key)).toEqual(["a", "b"]);
+  });
+  it("if 分支里的节点也能移出去", () => {
+    const cond: StepNode[] = [
+      { key: "if1", kind: "if", config: { branches: [
+        { cond: "else", children: [{ key: "in", kind: "sleep", config: { ms: 1 } }] },
+      ] } },
+    ];
+    const out = moveNode(cond, { key: "in", toParent: null });
+    expect(out!.map((n) => n.key)).toEqual(["if1", "in"]);
   });
 });
 

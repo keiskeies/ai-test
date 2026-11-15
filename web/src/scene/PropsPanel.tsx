@@ -1,0 +1,367 @@
+// 属性面板（§11.4.9 右栏 360）：Tabs 配置/断言/高级（label 上置）。
+// 一切编辑经 store（graphOps 不可变更新）；本文件只做表单转换。
+// 断言 Tab 只对带断言语义的 kind 出现；「场景级面板」（变量/失败策略等）是 T20 的活。
+import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  Alert, Button, Empty, Input, InputNumber, Segmented, Select, Space, Spin, Switch, Tabs,
+  Typography,
+} from "antd";
+import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { findByKey } from "./graphOps";
+import { ELSE_COND, kindMeta, labelOf, LOOP_MODES, type StepNode } from "./stepTypes";
+import { useSceneStore } from "./store";
+
+// CodeEditor 静态引着 monaco（4.5MB chunk）：懒加载，选到脚本/JSON 字段才拉。
+const CodeEditor = lazy(() => import("../components/CodeEditor"));
+const editorFallback = <Spin style={{ display: "block", padding: 24 }} />;
+
+interface Branch { cond?: string; children?: StepNode[] }
+
+function branchesOf(n: StepNode): Branch[] {
+  const b = n.config?.branches;
+  return Array.isArray(b) ? (b as Branch[]) : [];
+}
+
+export default function PropsPanel() {
+  const nodes = useSceneStore((s) => s.nodes);
+  const selectedKey = useSceneStore((s) => s.selectedKey);
+  const renameKey = useSceneStore((s) => s.renameKey);
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const removeKey = useSceneStore((s) => s.removeKey);
+  const toggleDisableKey = useSceneStore((s) => s.toggleDisableKey);
+  const cases = useSceneStore((s) => s.cases);
+
+  const found = selectedKey ? findByKey(nodes, selectedKey) : null;
+  const node = found ? found[0] : null;
+
+  // 名称受控但要「提交式」写 undo：本地草稿 + Enter/blur 落库，逐键不进 undo 栈。
+  const [nameDraft, setNameDraft] = useState("");
+  useEffect(() => { setNameDraft(node?.name ?? ""); }, [selectedKey, node?.name]);
+
+  if (!node) {
+    return (
+      <div data-testid="scene-props" style={{ padding: 16 }}>
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选中一个步骤开始配置" />
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+          没选中时拖入的新步骤会追加到顶层末尾。
+        </Typography.Paragraph>
+      </div>
+    );
+  }
+
+  const meta = kindMeta(node.kind);
+  const commitName = () => {
+    if (nameDraft.trim() && nameDraft.trim() !== (node.name ?? "")) renameKey(node.key, nameDraft);
+  };
+
+  const configTab = (() => {
+    switch (node.kind) {
+      case "api_case":
+      case "ui_case":
+      case "adb_case":
+        return (
+          <Labeled label="引用用例">
+            <Select data-testid="prop-ref" style={{ width: "100%" }} showSearch optionFilterProp="label"
+              value={node.ref || undefined} placeholder={cases.length ? "选择 API 用例" : "还没有用例"}
+              options={cases.map((c) => ({ value: c.id, label: c.name }))}
+              onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+            />
+          </Labeled>
+        );
+      case "sleep":
+        return (
+          <Labeled label="等待毫秒（ms）">
+            <InputNumber data-testid="prop-ms" min={1} style={{ width: "100%" }}
+              value={typeof node.config?.ms === "number" ? (node.config.ms as number) : null}
+              onChange={(v) => typeof v === "number" && updateConfig(node.key, { ms: v })} />
+          </Labeled>
+        );
+      case "loop":
+        return (
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Labeled label="循环模式">
+              <Segmented data-testid="prop-loop-mode" options={LOOP_MODES.map((m) => ({
+                value: m, label: m === "count" ? "固定次数" : "while 条件",
+              }))}
+                value={String(node.config?.mode ?? "count") === "while" ? "while" : "count"}
+                onChange={(v) => updateConfig(node.key, { mode: String(v) })} />
+            </Labeled>
+            <Labeled label="最大轮数 max_iter（硬上限，防死循环）">
+              <InputNumber data-testid="prop-max-iter" min={1} style={{ width: "100%" }}
+                value={typeof node.config?.max_iter === "number" ? (node.config.max_iter as number) : null}
+                onChange={(v) => typeof v === "number" && updateConfig(node.key, { max_iter: v })} />
+            </Labeled>
+            {(String(node.config?.mode ?? "count") === "while") && (
+              <Labeled label="条件表达式（沙箱求值，真值继续循环）">
+                <Input data-testid="prop-cond" value={String(node.config?.cond ?? "")}
+                  placeholder="ctx.vars.get('state') == 'Pending'"
+                  onChange={(e) => updateConfig(node.key, { cond: e.target.value })} />
+              </Labeled>
+            )}
+          </Space>
+        );
+      case "foreach":
+        return (
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Labeled label="列表变量 list_var">
+              <Input data-testid="prop-list-var" value={String(node.config?.list_var ?? "")}
+                onChange={(e) => updateConfig(node.key, { list_var: e.target.value })} />
+            </Labeled>
+            <Labeled label="行变量 item_var">
+              <Input data-testid="prop-item-var" value={String(node.config?.item_var ?? "")}
+                onChange={(e) => updateConfig(node.key, { item_var: e.target.value })} />
+            </Labeled>
+          </Space>
+        );
+      case "if":
+        return <BranchEditor node={node} />;
+      case "script":
+        return (
+          <Labeled label="脚本（受限沙箱，§8.5）">
+            <Suspense fallback={editorFallback}>
+              <CodeEditor language="javascript" height={220}
+                value={String(node.config?.code ?? "")}
+                onChange={(v) => updateConfig(node.key, { code: v })} />
+            </Suspense>
+          </Labeled>
+        );
+      case "http_direct":
+        return (
+          <Labeled label="URL">
+            <Input data-testid="prop-url" value={String(node.config?.url ?? "")}
+              placeholder="https://…"
+              onChange={(e) => updateConfig(node.key, { url: e.target.value })} />
+          </Labeled>
+        );
+      case "break":
+      case "continue":
+        return (
+          <Alert type="info" showIcon
+            message={labelOf(node.kind) + " 只能待在 loop / foreach 内部"}
+            description="拖到循环外会立刻出红角标，保存会被拒绝——这是执行语义，不是渲染问题。" />
+        );
+      case "extract":
+        return <ExtractEditor node={node} />;
+      case "assert":
+        return <AssertEditor node={node} />;
+      case "set_var":
+        return (
+          <Labeled label="变量（JSON 对象）">
+            <JsonBox text={JSON.stringify(node.config?.vars ?? {}, null, 2)}
+              onCommit={(obj) => updateConfig(node.key, { vars: obj })} />
+          </Labeled>
+        );
+      case "group":
+        return (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            分组是串行容器：子节点按顺序执行。并发分组（parallel）是二期。
+          </Typography.Text>
+        );
+      default:
+        return null;
+    }
+  })();
+
+  const tabs = [
+    { key: "config", label: "配置", children: (
+      <Space direction="vertical" style={{ width: "100%" }} size={10}>
+        <Labeled label="名称">
+          <Input data-testid="prop-name" value={nameDraft} maxLength={200}
+            onChange={(e) => setNameDraft(e.target.value)}
+            onPressEnter={commitName} onBlur={commitName} />
+        </Labeled>
+        {configTab}
+      </Space>
+    ) },
+  ];
+  if (node.kind === "api_case") {
+    tabs.push({ key: "assert", label: "断言", children: (
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        API 用例步骤的断言跟着用例走（接口管理里编辑）；要对整条场景收尾断言，
+        加一个独立的「断言」步骤。
+      </Typography.Text>
+    ) });
+  }
+  tabs.push({ key: "adv", label: "高级", children: (
+    <Space direction="vertical" style={{ width: "100%" }} size={10}>
+      <Labeled label="步骤 key（报告的步骤主键，改名会影响历史对照）">
+        <KeyEditor node={node} />
+      </Labeled>
+      <Labeled label="禁用（跳过执行，不删除）">
+        <Switch data-testid="prop-disable" checked={!!node.disable}
+          onChange={() => toggleDisableKey(node.key)} />
+      </Labeled>
+      <Button danger icon={<DeleteOutlined />} onClick={() => removeKey(node.key)}>
+        删除这个步骤
+      </Button>
+    </Space>
+  ) });
+
+  return (
+    <div data-testid="scene-props" style={{ height: "100%", overflow: "auto" }}>
+      <div style={{ padding: "10px 12px 0", display: "flex", alignItems: "center", gap: 8 }}>
+        <span data-testid="prop-kind" style={{
+          background: meta.color, color: "#fff", borderRadius: 4, padding: "1px 8px", fontSize: 12,
+        }}>{meta.label}</span>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>{node.key}</Typography.Text>
+      </div>
+      <Tabs items={tabs} size="small" tabBarStyle={{ paddingLeft: 12, marginBottom: 0 }} />
+    </div>
+  );
+}
+
+function Labeled(props: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: "#5F6B76", marginBottom: 4 }}>{props.label}</div>
+      {props.children}
+    </div>
+  );
+}
+
+function KeyEditor({ node }: { node: StepNode }) {
+  const [draft, setDraft] = useState(node.key);
+  useEffect(() => { setDraft(node.key); }, [node.key]);
+  return (
+    <Input data-testid="prop-key" value={draft} onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const v = draft.trim();
+        if (v && v !== node.key) {
+          // key 改动牵动 layout/issue 索引；重复 key 交给预检报 dup_key（红角标即时可见）
+          useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, key: v }));
+        }
+      }} />
+  );
+}
+
+function BranchEditor({ node }: { node: StepNode }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const branches = branchesOf(node);
+  const write = (nb: Branch[]) => updateConfig(node.key, { branches: nb });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      {branches.map((b, i) => (
+        <div key={i} data-testid={"prop-branch-" + i} style={{
+          border: "1px solid #E2E6E9", borderRadius: 6, padding: 8, display: "flex", gap: 6, alignItems: "center",
+        }}>
+          <Segmented data-testid={"prop-branch-type-" + i}
+            options={[{ value: "cond", label: "条件" }, { value: "else", label: "否则" }]}
+            value={b.cond === ELSE_COND ? "else" : "cond"}
+            onChange={(v) => {
+              const nb = branches.slice();
+              nb[i] = { ...nb[i], cond: v === "else" ? ELSE_COND : (nb[i].cond === ELSE_COND ? "" : nb[i].cond) };
+              write(nb);
+            }} />
+          {b.cond !== ELSE_COND && (
+            <Input data-testid={"prop-branch-cond-" + i} placeholder="ctx.vars['code'] == '0'"
+              value={b.cond ?? ""}
+              onChange={(e) => { const nb = branches.slice(); nb[i] = { ...nb[i], cond: e.target.value }; write(nb); }} />
+          )}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {b.children?.length ?? 0} 步
+          </Typography.Text>
+          {branches.length > 1 && (
+            <Button size="small" danger type="text" icon={<DeleteOutlined />}
+              data-testid={"prop-branch-del-" + i}
+              onClick={() => write(branches.filter((_, x) => x !== i))} />
+          )}
+        </div>
+      ))}
+      <Button size="small" icon={<PlusOutlined />} data-testid="prop-branch-add"
+        onClick={() => write([...branches, { cond: "", children: [] }])}>
+        加条件分支
+      </Button>
+      {!branches.some((b) => b.cond === ELSE_COND) && (
+        <Button size="small" data-testid="prop-branch-else"
+          onClick={() => write([...branches, { cond: ELSE_COND, children: [] }])}>
+          加否则(else)
+        </Button>
+      )}
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        分支按顺序求值，「否则」兜底；未命中分支的子步骤在执行期标 skip。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+interface Rule { var?: string; from?: string; expr?: string }
+function ExtractEditor({ node }: { node: StepNode }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const rules = (Array.isArray(node.config?.rules) ? node.config.rules : []) as Rule[];
+  const write = (rs: Rule[]) => updateConfig(node.key, { rules: rs });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={6}>
+      {rules.map((r, i) => (
+        <Space key={i} data-testid={"prop-rule-" + i}>
+          <Input placeholder="变量名" value={r.var ?? ""} style={{ width: 110 }}
+            onChange={(e) => { const rs = rules.slice(); rs[i] = { ...rs[i], var: e.target.value }; write(rs); }} />
+          <Input placeholder="JSONPath，如 $.data.id" value={r.expr ?? ""} style={{ width: 160 }}
+            onChange={(e) => { const rs = rules.slice(); rs[i] = { ...rs[i], expr: e.target.value }; write(rs); }} />
+          <Button size="small" danger type="text" icon={<DeleteOutlined />}
+            onClick={() => write(rules.filter((_, x) => x !== i))} />
+        </Space>
+      ))}
+      <Button size="small" icon={<PlusOutlined />} data-testid="prop-rule-add"
+        onClick={() => write([...rules, { var: "", from: "last_response", expr: "" }])}>
+        加提取规则
+      </Button>
+    </Space>
+  );
+}
+
+interface Asrt { type?: string; path?: string; expected?: unknown }
+const ASSERT_TYPES = [
+  { value: "status_code", label: "状态码" },
+  { value: "json_path_equals", label: "JSON 路径相等" },
+  { value: "body_contains", label: "响应包含" },
+  { value: "header_exists", label: "响应头存在" },
+  { value: "response_time_lt", label: "响应时间<" },
+];
+function AssertEditor({ node }: { node: StepNode }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const items = (Array.isArray(node.config?.assertions) ? node.config.assertions : []) as Asrt[];
+  const write = (xs: Asrt[]) => updateConfig(node.key, { assertions: xs });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={6}>
+      {items.map((a, i) => (
+        <Space key={i} data-testid={"prop-assert-" + i} wrap>
+          <Select value={a.type} style={{ width: 140 }} options={ASSERT_TYPES}
+            onChange={(v) => { const xs = items.slice(); xs[i] = { ...xs[i], type: v }; write(xs); }} />
+          {a.type === "json_path_equals" && (
+            <Input placeholder="$.status" value={String(a.path ?? "")} style={{ width: 120 }}
+              onChange={(e) => { const xs = items.slice(); xs[i] = { ...xs[i], path: e.target.value }; write(xs); }} />
+          )}
+          <Input placeholder="预期值" value={String(a.expected ?? "")} style={{ width: 120 }}
+            onChange={(e) => { const xs = items.slice(); xs[i] = { ...xs[i], expected: e.target.value }; write(xs); }} />
+          <Button size="small" danger type="text" icon={<DeleteOutlined />}
+            onClick={() => write(items.filter((_, x) => x !== i))} />
+        </Space>
+      ))}
+      <Button size="small" icon={<PlusOutlined />} data-testid="prop-assert-add"
+        onClick={() => write([...items, { type: "status_code", expected: 200 }])}>
+        加断言
+      </Button>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        脚本断言走沙箱（T5 已开放）；这里先给四类常用断言。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function JsonBox({ text, onCommit }: { text: string; onCommit: (obj: Record<string, unknown>) => void }) {
+  const [draft, setDraft] = useState(text);
+  useEffect(() => { setDraft(text); }, [text]);
+  const [bad, setBad] = useState(false);
+  return (
+    <div>
+      <Suspense fallback={editorFallback}>
+        <CodeEditor language="json" height={160} value={draft} onChange={setDraft} />
+      </Suspense>
+      <Button size="small" style={{ marginTop: 6 }} onClick={() => {
+        try { onCommit(JSON.parse(draft) as Record<string, unknown>); setBad(false); }
+        catch { setBad(true); }
+      }}>应用 JSON</Button>
+      {bad && <Typography.Text type="danger" style={{ fontSize: 12 }}>JSON 解析失败，先改对再应用</Typography.Text>}
+    </div>
+  );
+}

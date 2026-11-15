@@ -68,6 +68,14 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   expect(gen.step_graph.nodes.map((n) => n.kind)).toEqual(["api_case", "api_case"]);
   expect(gen.step_graph.nodes.map((n) => n.ref).sort()).toEqual([...caseIds].sort());
 
+  // 3.5) T19 交付的入口：行「打开画布」→ #/scene/{id}，画布真渲染出生成的 2 个节点
+  await rowB.getByTestId("scene-open-canvas").click();
+  await expect(page.getByTestId("page-scene-editor")).toBeVisible();
+  await expect(page.getByTestId("scene-node-s1")).toBeVisible();
+  await expect(page.getByTestId("scene-node-s2")).toBeVisible();
+  await page.goto("http://127.0.0.1:5173/#/scene");
+  await expect(page.getByTestId("page-scene")).toBeVisible();
+
   // 4) 批量移动：全选 → 移到「履约」模块
   await page.getByRole("row").filter({ hasText: "履约回归" }).locator("input[type=checkbox]").click();
   await page.getByRole("row").filter({ hasText: "登录接口集" }).locator("input[type=checkbox]").click();

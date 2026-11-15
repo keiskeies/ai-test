@@ -1,7 +1,7 @@
-import { useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { ConfigProvider, App as AntApp, Spin } from "antd";
 import zhCN from "antd/locale/zh_CN";
-import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, RouterProvider, Routes, createHashRouter } from "react-router-dom";
 import "antd/dist/reset.css";
 import "./styles.css";
 import { antdTheme } from "./theme";
@@ -18,6 +18,11 @@ import ReportsPage from "./pages/reports";
 import SettingsPage from "./pages/settings";
 import Shell from "./layout/shell";
 
+// 画布页路由级懒加载：它静态引着 monaco/xyflow/elk（monaco chunk 4.5MB），
+// 直挂进 Routes 会让每个页面的首屏都背着它（vite.config 的 manualChunks 注释
+// 写明 monaco「不随首屏 index 出货」）。
+const SceneEditorPage = lazy(() => import("./scene/SceneEditor"));
+
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready, bootstrap } = useAuth();
   useEffect(() => { void bootstrap(); }, [bootstrap]);
@@ -27,26 +32,37 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+// 路由表：createHashRouter（data router）——useBlocker 只在 data router 可用，
+// 场景编辑器的「未保存离开拦截」依赖它；URL 形态（#/xxx）与 HashRouter 完全一致。
+const router = createHashRouter([
+  { path: "/login", element: <LoginPage /> },
+  {
+    path: "/",
+    element: <RequireAuth><Shell /></RequireAuth>,
+    children: [
+      { index: true, element: <Workbench /> },
+      { path: "bench", element: <Bench /> },
+      { path: "api", element: <ApiPage /> },
+      { path: "datasets", element: <DatasetsPage /> },
+      { path: "runs", element: <RunsPage /> },
+      { path: "scene", element: <ScenesPage /> },
+      { path: "scene/:id", element: (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
+          <SceneEditorPage />
+        </Suspense>
+      ) },
+      { path: "reports", element: <ReportsPage /> },
+      { path: "settings", element: <SettingsPage /> },
+    ],
+  },
+  { path: "*", element: <Navigate to="/" replace /> },
+]);
+
 export default function App() {
   return (
     <ConfigProvider theme={antdTheme} locale={zhCN}>
       <AntApp>
-        <HashRouter>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/" element={<RequireAuth><Shell /></RequireAuth>}>
-              <Route index element={<Workbench />} />
-              <Route path="bench" element={<Bench />} />
-              <Route path="api" element={<ApiPage />} />
-              <Route path="datasets" element={<DatasetsPage />} />
-              <Route path="runs" element={<RunsPage />} />
-              <Route path="scene" element={<ScenesPage />} />
-              <Route path="reports" element={<ReportsPage />} />
-              <Route path="settings" element={<SettingsPage />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </HashRouter>
+        <RouterProvider router={router} />
       </AntApp>
     </ConfigProvider>
   );

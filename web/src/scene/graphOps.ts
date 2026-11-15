@@ -279,26 +279,70 @@ export function toggleDisable(nodes: StepNode[], key: string): StepNode[] {
   });
 }
 
-/** 把 targetKey 节点移进 targetKey 的某个**祖先**容器下（ancestorKey）的最末尾。
- * 返回 null 表示拒绝（自己不能进自己后代），调用方据此给 UI 提示。 */
+/** 把 targetKey 节点移进某个容器（ancestorKey）的最末尾。
+ * 顶层节点同样可移入——R69：旧实现借 findByKey 的 parentKey 判「有没有祖先可移」，
+ * 顶层节点 parentKey 恒 null 被误拒；现委托 moveNode，由它统一判 guard。
+ * 返回 null 表示拒绝（目标不存在 / 不是容器 / 自环），调用方据此给 UI 提示。 */
 export function moveIntoContainer(
   nodes: StepNode[],
   ancestorKey: string,
   targetKey: string,
 ): StepNode[] | null {
-  const target = findByKey(nodes, targetKey);
-  if (!target) return null;
-  const [tn, tp] = target;
-  if (!tp) return null; // 顶层没有祖先可移
-  if (ancestorKey === targetKey) return null; // 不能移进自己
-  // 拒绝：ancestorKey 位于 targetKey 的子树内（移进自己后代会造成环）
-  if (isInside(nodes, targetKey, ancestorKey)) return null;
-  const removed = remove(nodes, targetKey);
-  const inserted = insertInto(removed, ancestorKey, tn as StepNode, 0);
-  // remove 后 insert 成功 = 长度与原始一致且确有变化；否则原样驳回
-  if (inserted.length === nodes.length) return inserted;
-  return nodes;
+  return moveNode(nodes, { key: targetKey, toParent: ancestorKey });
+}
 
+/**
+ * 通用移动：把 key 节点整棵子树搬到 toParent 容器的 index 位（缺省末尾）；
+ * toParent=null 表示顶层（同层移动即改顺序）。T20 列表模式的「拖出循环」与
+ * T19 右键「移入容器」共用这一个入口——树编辑口径只有一份（含 if 分支特判）。
+ *
+ * guard（全部返回 null，调用方负责把拒绝说给用户听，不许静默变「什么都没发生」）：
+ *  - key 不存在 / 自移（toParent === key）；
+ *  - toParent 非 null 但不存在或不是容器（§7.4：只有 loop/foreach/if/group 收 children）；
+ *  - toParent 落在 key 自己的子树内（移进自己后代 = 造环）。
+ * key 不因移动而改：§7.4 的 key 点号层级只是命名风格，协议不要求与父子关系一致
+ * （后端 validate 只看 key 合法与唯一），改名另有 rename 入口。
+ */
+export function moveNode(
+  nodes: StepNode[],
+  opts: { key: string; toParent: string | null; index?: number },
+): StepNode[] | null {
+  const { key, toParent, index } = opts;
+  const found = findByKey(nodes, key);
+  if (!found) return null;
+  const [node] = found;
+  if (toParent !== null) {
+    if (toParent === key) return null; // 不能移进自己
+    const dest = findByKey(nodes, toParent);
+    if (!dest) return null;
+    if (!CONTAINER_KINDS.includes(dest[0].kind as never)) return null;
+    // toParent 位于 key 的子树内（含 key 自身）→ 移进去就是环
+    if (isInside(nodes, key, toParent)) return null;
+  }
+  const removed = remove(nodes, key);
+  if (toParent === null) {
+    const copy = removed.slice();
+    copy.splice(Math.max(0, Math.min(index ?? copy.length, copy.length)), 0, node);
+    return copy;
+  }
+  return insertIntoAt(removed, toParent, node, index);
+}
+
+/** insertInto 的定版插入：index 缺省=末尾；if 容器插第一个分支（与包装语义一致）。 */
+function insertIntoAt(
+  nodes: StepNode[],
+  containerKey: string,
+  child: StepNode,
+  index?: number,
+): StepNode[] | null {
+  const at = index === undefined ? null : Math.max(0, index);
+  const out = editList(nodes, (list, parent) => {
+    if (!parent || parent.key !== containerKey) return null;
+    const copy = list.slice();
+    copy.splice(at ?? copy.length, 0, child);
+    return copy;
+  });
+  return out === nodes ? null : out;
 }
 
 /** key 是否在 scope 的子树内（含 scope 自身）。 */
@@ -322,6 +366,16 @@ function walkChildren(node: StepNode): Generator<[StepNode, string | null, numbe
     return walk(out, node.key, 1);
   }
   return walk(node.children ?? [], node.key, 1);
+}
+
+/** 直接子节点数组（只读语义）：if 取全部分支 children 的拼接。布局/渲染共用。 */
+export function childrenOf(node: StepNode): StepNode[] {
+  if (node.kind === "if") {
+    const out: StepNode[] = [];
+    for (const br of branchList(node)) out.push(...(br.children ?? []));
+    return out;
+  }
+  return node.children ?? [];
 }
 
 /** 深拷贝节点：复制（含子孙），自动给新 key（同层唯一），并加 " 副本" 后缀名。 */

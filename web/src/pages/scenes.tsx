@@ -1,10 +1,11 @@
 // 场景列表页（§11.4.8 / §11.5.6，T17）：左 scenario_module 树 + 右列表 + 批量条。
 // 契约（nav.spec.mjs 钉死，替换本文件时必须保留）：
 //   ① 根节点 data-testid="page-scene"；② PageHead 标题「场景编排」。
-// 诚实原则：列表行的「画布打开」入口由 T19 随画布路由一起交付——现在没有能落地的
-// 画布路由，就不做跳占了假地址的链接；「执行」按钮同理 disabled 注明随 T11 后端端点开放，
-// 「定时」列恒「-」（1E 开放），「让 Pilot 生成」点开只说明（1F 开放），都不做假动作。
+// 诚实原则：「打开画布」入口随 T19 画布路由（#/scene/:id）落地；「执行」按钮同理 disabled
+// 注明随 T11 后端端点开放，「定时」列恒「-」（1E 开放），「让 Pilot 生成」点开只说明
+// （1F 开放），都不做假动作。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Button, Card, Col, Dropdown, Empty, Input, Modal, Row, Select, Space, Table, Tag,
   Tooltip, Typography, message,
@@ -78,6 +79,7 @@ function toMod(n: components["schemas"]["ScenarioModuleNode"]): ModNode {
 
 function ScenesWorkbench() {
   const { project, user } = useAuth();
+  const nav = useNavigate();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "scenario:create");
@@ -377,8 +379,9 @@ function ScenesWorkbench() {
                 )
                 : (
                   <Space size={4}>
-                    {/* 「打开画布」入口随 T19 画布路由一起交付：现在只有占位页，
-                        做了链接就是假入口（业主铁律），宁缺毋假。 */}
+                    {/* 画布路由 #/scene/:id 随 T19 落地：入口从此处直达编辑器 */}
+                    <Button size="small" type="link" data-testid="scene-open-canvas"
+                      onClick={() => nav("/scene/" + r.id)}>打开画布</Button>
                     {canDelete && (
                       <Tooltip title="放入回收站">
                         <Button size="small" danger type="text" icon={<DeleteOutlined />}
