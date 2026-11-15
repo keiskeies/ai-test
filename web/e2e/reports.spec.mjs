@@ -151,3 +151,86 @@ test("报告详情：点通过步骤也出详情；画布点击联动右栏；�
   // 全过：环 100%，环上分母扣掉跳步（这里无跳步，pass/(2)=100）
   await expect(page.getByTestId("report-overview-pass-rate")).toHaveAttribute("data-percent", "100");
 });
+
+test("公共断言逐步判定（R88）：必挂的门让请求步自己变红，环与徽标天然一致；明细行带「场景级」标", async ({ page }) => {
+  test.setTimeout(240_000);
+  const { token, projectId } = await seedProject(page, "t20bca");
+  // R88 语义：公共断言对**每个发出请求的步骤**求值——healthz 回 200、门要 418，
+  // 该步自己判 fail → run failed。通过率环是步骤级口径（0%），徽标「断言失败」，
+  // 两者天然一致：R86 那个「环 100% 却失败」的观感矛盾是语义修正消解的，不是展示层补丁。
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "质量门场景", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "h", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } },
+    ] },
+    variables: {}, fail_fast: true, project_public: true,
+    common_assertions: [{ type: "status_code", expected: 418 }],
+  } });
+  expect(sc.status).toBe(201);
+  const run = await asUser(token, "post", "scenarios/" + sc.body.id + "/run",
+    { data: { project_id: projectId } });
+  expect(run.status).toBe(200);
+  const runId = run.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 30_000 }).toBe("failed");
+
+  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  // 步骤自己 failed（门判在它头上、结果记在它身上）；环 0% 与徽标同向
+  await expect(page.locator("[data-testid='report-step-row'][data-key='h']"))
+    .toHaveAttribute("data-status", "fail");
+  await expect(page.getByTestId("report-overview-pass-rate")).toHaveAttribute("data-percent", "0");
+  await expect(page.getByTestId("report-overview-status")).toContainText("断言失败");
+  // 右栏断言表：求值行落在该步明细里，带「场景级」标（处置动作不同：改场景 vs 改这一步）
+  await page.locator("[data-testid='report-step-row'][data-key='h']").click();
+  const panel = page.getByTestId("report-step-detail");
+  await expect(panel.getByTestId("report-assert-row")).toHaveCount(1);
+  await expect(panel.getByTestId("report-assert-row")).toContainText("status_code");
+  await expect(panel.getByTestId("report-assert-row")).toContainText("418"); // 预期
+  await expect(panel.getByTestId("report-assert-row")).toContainText("200"); // 实际
+  await expect(panel.getByTestId("report-assert-scope")).toHaveCount(1);
+  await expect(panel.getByTestId("report-assert-scope")).toHaveText("场景级");
+  // run 级 stats.common_assertions 已删（R88）：逐行只在它命中的那一步，不两处漂移
+  const rep = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+  expect(rep.body.stats.common_assertions).toBeUndefined();
+});
+
+test("步骤详情取失败：如实报错 + 可重试 + 选中态不丢；重试成功出内容", async ({ page }) => {
+  test.setTimeout(240_000);
+  const { token, projectId } = await seedProject(page, "t22stepfail");
+  const sc = await asUser(token, "post", "scenarios", { data: {
+    project_id: projectId, name: "详情取失败", priority: "P2",
+    step_graph: { version: 1, nodes: [
+      { key: "h", kind: "http_direct", name: "健康检查",
+        config: { method: "GET", url: TARGET + "/healthz" } },
+    ] },
+    variables: {}, fail_fast: true, project_public: true,
+  } });
+  const run = await asUser(token, "post", "scenarios/" + sc.body.id + "/run",
+    { data: { project_id: projectId } });
+  const runId = run.body.run_id;
+  await expect.poll(async () => {
+    const r = await asUser(token, "get", "reports/" + runId + "?project_id=" + projectId);
+    return r.body.status;
+  }, { timeout: 30_000 }).toBe("passed");
+
+  // 步骤详情端点断供：详情拉失败**不许**变成永久转圈（旧实现 catch→null 正是这个形状）
+  await page.route("**/reports/*/steps?**", (route) => route.abort());
+  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await expect(page.getByTestId("page-report-detail")).toBeVisible();
+  await page.getByTestId("report-step-row").first().click();
+  await expect(page.getByTestId("report-step-error")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("report-step-error")).toContainText("暂时取不到");
+  await expect(page.getByTestId("report-step-loading")).toHaveCount(0); // 不演「正在取」
+  // 选中态不丢：错误文案里点名的就是刚选的那一步（左栏高亮跟着 active 走）
+  await expect(page.getByTestId("report-step-error")).toContainText("h");
+  // 恢复供给 → 重试按钮真能救回来
+  await page.unroute("**/reports/*/steps?**");
+  await page.getByTestId("report-step-retry").click();
+  await expect(page.getByTestId("report-step-error")).toHaveCount(0);
+  // 重试成功后出的是真详情（请求/响应区回来了）
+  await expect(page.getByTestId("report-step-detail")).toContainText("请求");
+});

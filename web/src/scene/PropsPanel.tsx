@@ -114,14 +114,14 @@ function ScenarioPanel() {
 
       <Typography.Text strong style={{ fontSize: 13 }}>公共断言</Typography.Text>
       <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "4px 0 6px" }}>
-        执行拓扑跑完后，对最后一步的响应逐条求值；任一不过，整次运行判「断言失败」。
+        对每一个发出请求的步骤逐条求值；任一步不过，整次运行判「断言失败」。
       </Typography.Paragraph>
       <div data-testid="scene-common-assertions" style={{ margin: "0 0 12px" }}>
         <AssertionListEditor
           items={commonAssertions}
           prefix="scene-cassert"
           addLabel="加公共断言"
-          emptyHint="未启用公共断言——执行结束时不会做场景级判定。"
+          emptyHint="未启用公共断言——各步骤只按自己的断言判定。"
           onChange={(xs) => setCommonAssertions(xs)}
         />
       </div>

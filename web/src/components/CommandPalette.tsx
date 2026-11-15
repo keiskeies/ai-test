@@ -33,26 +33,35 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   const [q, setQ] = useState("");
   const [out, setOut] = useState<{ definitions: SearchAssetItem[]; cases: SearchAssetItem[]; scenarios: SearchAssetItem[] } | null>(null);
   const [loading, setLoading] = useState(false);
+  // 搜索失败 ≠ 没有匹配：把「取不到」演成「无结果」会让业主对着明明存在的资产说"搜不到"。
+  const [errored, setErrored] = useState(false);
   const [active, setActive] = useState(0);
   const inputRef = useRef<InputRef>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   // 每次打开重置：上次的关键词与结果留在浮层里会误导「这就是当前项目的数据」
   useEffect(() => {
-    if (open) { setQ(""); setOut(null); setActive(0); setLoading(false); }
+    if (open) { setQ(""); setOut(null); setLoading(false); setErrored(false); setActive(0); }
   }, [open]);
 
   // 300ms 防抖：Ctrl+K 边打字边搜，不打后端每键一枪
   useEffect(() => {
     if (!open || !project) return;
     const kw = q.trim();
-    if (!kw) { setOut(null); return; }
+    if (!kw) { setOut(null); setErrored(false); return; }
     let dead = false;
     setLoading(true);
     const t = setTimeout(() => {
       searchApi.assets(project.id, kw)
-        .then((r) => { if (!dead) { setOut({ definitions: r.definitions, cases: r.cases, scenarios: r.scenarios }); setActive(0); } })
-        .catch(() => { if (!dead) setOut({ definitions: [], cases: [], scenarios: [] }); })
+        .then((r) => {
+          if (!dead) {
+            setOut({ definitions: r.definitions, cases: r.cases, scenarios: r.scenarios });
+            setErrored(false);
+            setActive(0);
+          }
+        })
+        // 失败态如实报「暂时搜不到」，不伪装成空结果
+        .catch(() => { if (!dead) { setOut(null); setErrored(true); } })
         .finally(() => { if (!dead) setLoading(false); });
     }, 300);
     return () => { dead = true; clearTimeout(t); };
@@ -118,6 +127,12 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         </div>
         <div ref={listRef} style={{ maxHeight: "52vh", overflow: "auto", padding: "6px 0" }}>
           {loading && <div style={{ padding: 24, textAlign: "center" }}><Spin size="small" /></div>}
+          {!loading && errored && (
+            // 「没搜到」和「搜不了」必须是两句话：空态模板在这里是撒谎
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="palette-error"
+              description={"暂时搜不到「" + q.trim() + "」——搜索服务没回应，稍后再试"}
+              style={{ padding: "18px 0" }} />
+          )}
           {!loading && out && flat.length === 0 && (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="palette-empty"
               description={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景"}

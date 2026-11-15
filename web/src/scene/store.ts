@@ -54,9 +54,11 @@ export interface ConflictState {
 }
 
 /**
- * 场景级公共断言（R85/T20b）：执行拓扑跑完后对**最后一步的响应**求值，
- * 任一不过 → run 判 failed（不是 error：断言没过不是跑不动）。空列表 = 不启用。
- * 行形状与步骤断言同源（app/shared/assertions.py 的 evaluate 吃同一套字典）。
+ * 场景级公共断言（R85/T20b，R88 语义修正）：**对每一个发出请求的步骤逐条求值**，
+ * 语义与该步自己的断言一致（optional/fail_fast 一视同仁）；任一步不过 → 该步 fail
+ * → run 判 failed（不是 error：断言没过不是跑不动）。空列表 = 不启用。
+ * 行形状与步骤断言同源（app/shared/assertions.py 的 evaluate 吃同一套字典），
+ * 求值行落在该步 detail.assertions 里带 scope="common" 标记。
  */
 export interface CommonAssertion {
   type?: string;

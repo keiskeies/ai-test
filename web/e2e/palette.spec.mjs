@@ -124,3 +124,27 @@ test("空结果：三路都无匹配说人话；搜索走真后端（关键词�
   await page.getByTestId("palette-input").fill("%");
   await expect(page.getByTestId("palette-empty")).toBeVisible();
 });
+
+test("搜索失败 ≠ 没有匹配：搜索端点断供时报「暂时搜不到」，不伪装成空结果", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "t22pal4");
+  await seedAssets(token, projectId);
+  await page.goto("http://127.0.0.1:5173/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+
+  // 断供：库里明明有「订单」，但搜索服务没回应——旧实现把失败塞成空结果，
+  // 业主会对着真实存在的资产看到「没有匹配」，这是撒谎，必须红给他看
+  await page.route("**/search-assets**", (route) => route.abort());
+  await openPalette(page);
+  await page.getByTestId("palette-input").fill("订单");
+  await expect(page.getByTestId("palette-error")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId("palette-error")).toContainText("暂时搜不到");
+  await expect(page.getByTestId("palette-empty")).toHaveCount(0); // 不许画空结果模板
+  // 恢复供给：改一下关键词触发重搜，真结果回来
+  await page.unroute("**/search-assets**");
+  await page.getByTestId("palette-input").fill("订单 ");
+  await page.getByTestId("palette-input").fill("订单");
+  await expect(page.getByTestId("palette-error")).toHaveCount(0);
+  await expect(page.locator("[data-testid='palette-item'][data-kind='definition']"))
+    .toHaveCount(2);
+});

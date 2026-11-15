@@ -21,7 +21,19 @@ import { useSceneStore } from "../scene/store";
 
 interface AssertRow {
   type?: string; passed?: boolean; expected?: unknown; actual?: unknown; error?: string | null;
+  // R88：公共断言的求值行合进步骤明细，scope="common" 标记「这条来自场景级门」——
+  // 处置动作不同（改场景 vs 改这一步），所以必须看得见来源，但不能另起一张卡。
+  scope?: string;
 }
+
+/** 步骤详情请求的四态：没选 / 在取 / 取到了 / 取失败。
+ *  失败与「没取到所以是 null」必须可分辨——catch 里 setStep(null) 会把
+ *  「取不到」演成「正在取」（永久转圈），比演成「没有」更难被发现。 */
+type StepLoad =
+  | { kind: "none" }
+  | { kind: "loading" }
+  | { kind: "ok"; data: Awaited<ReturnType<typeof reportApi.stepDetail>> }
+  | { kind: "error" };
 
 function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]> {
   const m = new Map<string, ReportStepSummary[]>();
@@ -86,7 +98,7 @@ function Detail() {
   const [report, setReport] = useState<ReportDetailData | null>(null);
   const [failed, setFailed] = useState(false);
   const [active, setActive] = useState<string | null>(null);
-  const [step, setStep] = useState<Awaited<ReturnType<typeof reportApi.stepDetail>> | null>(null);
+  const [step, setStep] = useState<StepLoad>({ kind: "none" });
   const [rerunning, setRerunning] = useState(false);
   const loadReport = useSceneStore((s) => s.loadReport);
   const selectedKey = useSceneStore((s) => s.selectedKey);
@@ -139,14 +151,18 @@ function Detail() {
   // 画布点击 → store.selectedKey → 右栏联动（一条选中态，两边共用）
   useEffect(() => { if (selectedKey) setActive(selectedKey); }, [selectedKey]);
 
-  useEffect(() => {
-    if (!active || !id) { setStep(null); return; }
+  const loadStep = useCallback(() => {
+    if (!active || !id) { setStep({ kind: "none" }); return; }
     let dead = false;
+    setStep({ kind: "loading" });
     reportApi.stepDetail({ project_id: pid, run_id: id, step_key: active })
-      .then((d) => { if (!dead) setStep(d); })
-      .catch(() => { if (!dead) setStep(null); });
+      .then((d) => { if (!dead) setStep({ kind: "ok", data: d }); })
+      // 失败 ≠ 没选中：左栏选中态不动（选的确实是那一行），右栏如实说取不到 + 给重试
+      .catch(() => { if (!dead) setStep({ kind: "error" }); });
     return () => { dead = true; };
   }, [active, id, pid]);
+
+  useEffect(() => loadStep(), [loadStep]);
 
   if (failed && !report) {
     return <Alert type="error" showIcon message="报告没取到"
@@ -175,7 +191,8 @@ function Detail() {
     } finally { setRerunning(false); }
   };
 
-  const detail = step?.detail as {
+  const stepData = step.kind === "ok" ? step.data : null;
+  const detail = stepData?.detail as {
     request?: Record<string, unknown>; response?: unknown;
     assertions?: AssertRow[]; logs?: string[]; error?: string | null;
   } | null;
@@ -215,6 +232,9 @@ function Detail() {
           <Descriptions size="small" column={4} colon={false} items={[
             { key: "pr", label: "通过率", children: report.pass_rate == null
                 ? "—" : Math.round(report.pass_rate * 100) + "%（跳步不计入分母）" },
+            // 场景级公共断言**不在这张卡上单列**：业主裁定改为逐请求步求值后，
+            // 没过的那条挂在它命中的步骤行上（那步就是 failed），通过率环与
+            // 状态徽标自动一致——上一版「环 100% + 徽标断言失败」的并列说明作废。
             { key: "el", label: "耗时", children: report.elapsed_ms == null ? "—" : report.elapsed_ms + " ms" },
             { key: "who", label: "执行人", children: report.created_by_name ?? "—" },
             { key: "st", label: "开始", children: fmtTime(report.started_at) ?? "—" },
@@ -260,18 +280,26 @@ function Detail() {
             {!active && (
               <Typography.Text type="secondary">点左边的步骤或画布节点，看请求 / 响应 / 断言 / 日志。</Typography.Text>
             )}
-            {active && !step && <Spin size="small" />}
-            {step && (
+            {active && step.kind === "loading" && <Spin size="small" data-testid="report-step-loading" />}
+            {active && step.kind === "error" && (
+              // 「取不到」不许演成「正在取」：左栏选中态不动，右栏如实报错 + 重试
+              <Alert type="error" showIcon data-testid="report-step-error"
+                message={"「" + active + "」这一步的详情暂时取不到"}
+                description="报告本体还在——可能是单步详情落库失败或网络抖动，点重试再看。"
+                action={<Button size="small" data-testid="report-step-retry"
+                  onClick={() => loadStep()}>重试</Button>} />
+            )}
+            {stepData && (
               <Space direction="vertical" size={10} style={{ width: "100%" }}>
                 <Space wrap size={6}>
-                  <Typography.Text strong className="tp-mono">{step.step_key}</Typography.Text>
-                  <Tag color={(STEP_STATUSES[step.status] ?? { color: "default" }).color}>
-                    {(STEP_STATUSES[step.status] ?? { label: step.status }).label}</Tag>
-                  {step.elapsed_ms != null && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{step.elapsed_ms}ms</Typography.Text>
+                  <Typography.Text strong className="tp-mono">{stepData.step_key}</Typography.Text>
+                  <Tag color={(STEP_STATUSES[stepData.status] ?? { color: "default" }).color}>
+                    {(STEP_STATUSES[stepData.status] ?? { label: stepData.status }).label}</Tag>
+                  {stepData.elapsed_ms != null && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{stepData.elapsed_ms}ms</Typography.Text>
                   )}
-                  {step.attempts > 1 && (
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>尝试 {step.attempts} 次</Typography.Text>
+                  {stepData.attempts > 1 && (
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>尝试 {stepData.attempts} 次</Typography.Text>
                   )}
                 </Space>
                 {detail?.error && (
@@ -282,7 +310,15 @@ function Detail() {
                   <Table<AssertRow> size="small" rowKey={(_, i) => String(i)} pagination={false}
                     dataSource={asserts}
                     columns={[
-                      { title: "项", dataIndex: "type", width: 120 },
+                      { title: "项", dataIndex: "type", width: 150,
+                        render: (v: string | undefined, r: AssertRow) => (
+                          <Space size={4}>
+                            <span>{v ?? "?"}</span>
+                            {r.scope === "common" && (
+                              <Tag color="purple" style={{ marginInlineEnd: 0 }}
+                                data-testid="report-assert-scope">场景级</Tag>
+                            )}
+                          </Space>) },
                       { title: "预期", dataIndex: "expected", ellipsis: true,
                         render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
                       { title: "实际", dataIndex: "actual", ellipsis: true,
