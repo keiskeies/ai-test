@@ -42,9 +42,10 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   const rowA = page.getByRole("row").filter({ hasText: "履约回归" });
   await expect(rowA).toBeVisible();
   await expect(rowA.getByTestId("scene-steps")).toHaveText("0");
-  // 定时列 1B 恒「-」（1E 开放）；更新时间契约里没有该字段，诚实显示占位
+  // 定时列 1B 恒「-」（1E 开放）；更新时间吃 ScenarioOut.updated_at（后端带 UTC 偏移，
+  // 前端只截到分钟）——这里断言「有值且是这个形状」，不钉死具体时刻（会随运行时间变）。
   await expect(rowA.getByTestId("scene-cron")).toHaveText("-");
-  await expect(rowA.getByTestId("scene-updated")).toHaveText("—");
+  await expect(rowA.getByTestId("scene-updated")).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 
   // 3) 从用例生成：勾 2 个用例 → 真建场景。计划的「落地画布」属 T19（尚是占位页），
   //    不造假画布：断言落在列表行（步骤数=2）+ 直连后端核 step_graph 真有 2 个 api_case 节点。

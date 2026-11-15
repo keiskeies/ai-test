@@ -352,15 +352,13 @@ function ScenesWorkbench() {
               <Typography.Text type="secondary" data-testid="scene-cron">-</Typography.Text>) },
             { title: "负责人", key: "owner", width: 96, render: (_, r) => (
               <span>{r.owner_id ? (members[r.owner_id] ?? r.owner_id) : "—"}</span>) },
-            { title: "更新时间", key: "upd", width: 150, render: (_, r) => {
-              // 后端 ScenarioOut 目前没有 updated_at（契约以代码为准）；字段补上即自动点亮。
-              const ts = (r as { updated_at?: string | null }).updated_at ?? null;
-              return (
-                <Typography.Text type="secondary" data-testid="scene-updated" style={{ fontSize: 12 }}>
-                  {ts ? ts.slice(0, 16).replace("T", " ") : "—"}
-                </Typography.Text>
-              );
-            } },
+            { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
+              // updated_at 由 ScenarioOut 给出（后端 _iso 补了 UTC 偏移）；到这里只截长度。
+              // 只截到分钟（16）：列宽 150 塞不下秒，而「最近更新」的语义就是分钟级。
+              // 与运行记录页同款口径（runs.tsx 的「时间」列），别再各写一套。
+              <Typography.Text type="secondary" data-testid="scene-updated" style={{ fontSize: 12 }}>
+                {(r.updated_at ?? "").replace("T", " ").slice(0, 16) || "—"}
+              </Typography.Text>) },
             { title: "", key: "ops", width: 180, render: (_, r) => (
               inRecycled
                 ? (

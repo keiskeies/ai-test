@@ -259,7 +259,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 把用例放入回收站（软删；已回收再删 404） */
+        /** 把用例放入回收站（软删；已回收再删 404；被未回收场景引用时 409 并列出引用者，确认要连带断掉这些步骤才带 force） */
         post: operations["post_api_case_delete_api_v1_api_cases__case_id__delete_post"];
         delete?: never;
         options?: never;
@@ -345,7 +345,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 删除数据集（被未回收用例引用时 409，先解绑或回收用例） */
+        /** 删除数据集（被未回收用例引用时 409，先解绑或回收用例；用例即使已回收，只要它还被未回收场景引用也 409） */
         post: operations["post_data_set_delete_api_v1_datasets__dataset_id__delete_post"];
         delete?: never;
         options?: never;
@@ -642,6 +642,23 @@ export interface paths {
         put?: never;
         /** 覆盖式保存某一作用域的全局配置（整段提交，不做增量合并） */
         post: operations["post_global_config_update_api_v1_envs_global_config_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/artifacts/{run_id}/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 下载运行制品原始字节（响应体快照/日志/截图；报告页制品入口） */
+        get: operations["get_artifact_download_api_v1_artifacts__run_id___name__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1436,6 +1453,11 @@ export interface components {
              */
             used_by: number;
             /**
+             * Scenario Held
+             * @default false
+             */
+            scenario_held: boolean;
+            /**
              * Produced
              * @default []
              */
@@ -1900,6 +1922,10 @@ export interface components {
             last_run_status?: string | null;
             /** Updated By */
             updated_by?: string | null;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
             /**
              * Issues
              * @default []
@@ -2005,6 +2031,11 @@ export interface components {
         api_case_delete_body: {
             /** Project Id */
             project_id: string;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
         };
         /** api_case_purge_body */
         api_case_purge_body: {
@@ -3967,6 +3998,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OkOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_artifact_download_api_v1_artifacts__run_id___name__get: {
+        parameters: {
+            query: {
+                project_id: string;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
