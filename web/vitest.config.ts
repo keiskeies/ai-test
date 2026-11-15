@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    include: ["src/scene/**/*.test.ts", "src/shared/**/*.test.ts"],
+    include: ["src/scene/**/*.test.ts", "src/shared/**/*.test.ts", "src/ui/**/*.test.ts"],
     environment: "node",
   },
 });
