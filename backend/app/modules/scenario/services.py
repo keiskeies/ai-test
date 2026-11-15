@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.core.errors import ApiError, Page, paginate
+from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
 from app.modules.scenario import schemas
 from app.modules.scenario.graph import iter_nodes, validate
@@ -343,3 +344,70 @@ async def scenario_references(payload: schemas.ScenarioReferencesIn, ctx) -> sch
     # 稳定排序：优先级字典序 + 场景 id（避免同一数据下列表顺序随机抖动）
     items.sort(key=lambda x: (x.sort, x.scenario_id))
     return schemas.ScenarioReferencesOut(items=items)
+
+
+async def _scan_refs(db, project_id: str, hit_case_ids: set[str],
+                     hit_def_ids: set[str]) -> dict[str, list[schemas.ScenarioReferenceItem]]:
+    """一趟扫完全项目未回收场景，按被引用 id 归组。返回 {case_id|definition_id: [引用者]}。
+
+    不用 visible_clause：删除保护的口径必须比「看得见」更宽——别人的私有场景也指着
+    这条用例，删了它照样是坏的。可见性只影响**能不能说出名字**（见 details_hidden）。
+    """
+    out: dict[str, list[schemas.ScenarioReferenceItem]] = {}
+    if not (hit_case_ids or hit_def_ids):
+        return out
+    rows = (await db.execute(
+        select(Scenario).where(Scenario.project_id == project_id, Scenario.status == "normal")
+    )).scalars().all()
+    for s in rows:
+        if not isinstance(s.step_graph, dict):
+            continue
+        for node, _parent, _depth in iter_nodes(s.step_graph):
+            kind, ref = node.get("kind"), str(node.get("ref") or "")
+            if not ref:
+                continue
+            hit = ref in hit_case_ids if kind == "api_case" else ref in hit_def_ids
+            if not hit:
+                continue
+            bucket = out.setdefault(ref, [])
+            # 同一场景里多处引用同一目标只出一条，key 合并（引用表按场景一行才读得懂）
+            found = next((i for i in bucket if i.scenario_id == s.id), None)
+            if found is None:
+                bucket.append(schemas.ScenarioReferenceItem(
+                    scenario_id=s.id, scenario_name=s.name,
+                    step_keys=[str(node.get("key") or "")], sort=s.priority or "P2"))
+            else:
+                found.step_keys.append(str(node.get("key") or ""))
+    for bucket in out.values():
+        for it in bucket:
+            it.step_keys = sorted(set(it.step_keys))
+        bucket.sort(key=lambda x: (x.sort, x.scenario_id))
+    return out
+
+
+@service(
+    perm="scenario:read", effect="read", name="scenario_case_refs",
+    description="批量查引用这些用例/接口定义的未回收场景（供删除保护内部调用；无 scenario:read 时数量照报、明细隐瞒）",
+    http=None, tool=False, resident=False,
+)
+async def scenario_case_refs(payload: schemas.ScenarioCaseRefsIn, ctx) -> schemas.ScenarioCaseRefsOut:
+    """删除保护的引用查询（1B Review Focus 9 勘误后的 ①② 两条都走这里）。
+
+    与 scenario_references 的三点有意分歧：
+    ① 批量入参——数据集删除会牵出一批用例，逐个问是 N+1 次全场景扫；
+    ② 不因缺 scenario:read 而 403——拦不拦由**数据**决定，不由查看引用所需的权限决定，
+       否则一个没有场景权限的人反而能绕开保护直接删；
+    ③ 无权限时 details_hidden=True 且明细为空——「查不到是谁」要说出口，
+       不能退化成「没人引用」这种会让人误删的假安慰。
+    """
+    await ensure_project_access(ctx, payload.project_id)  # 只查归属，不 require scenario:read
+    assert ctx.db is not None
+    found = await _scan_refs(ctx.db, payload.project_id, set(payload.case_ids),
+                             set(payload.definition_ids))
+    may_see = match_perm(ctx.perms, "scenario:read")
+    groups = [schemas.ScenarioRefGroup(ref_id=rid, count=len(items),
+                                      items=items if may_see else [])
+              for rid, items in sorted(found.items()) if items]
+    return schemas.ScenarioCaseRefsOut(
+        groups=groups, details_hidden=not may_see and any(g.count for g in groups))
+

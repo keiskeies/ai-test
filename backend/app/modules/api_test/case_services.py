@@ -80,6 +80,56 @@ async def _dataset(db, project_id: str, dataset_id: str) -> DataSet:
     return d
 
 
+# —— 场景引用保护（1B Review Focus 9 勘误后的 ①②）——
+# 为什么要拦：场景步骤的 ref 存的是 case_id 字符串，没有外键（全库无外键，级联显式编码），
+# 所以删掉用例不会报错，只会在画布上留个红点、在跑第 6 步时才炸。删除侧是唯一能把这件事
+# 说清楚的时机（§6.5「删除被场景引用的用例 → 警告并列出引用」）。
+
+async def _scenario_refs(ctx, project_id: str, case_ids: list[str]) -> dict[str, dict]:
+    """跨模块问「这些用例被哪些未回收场景引用」：只经注册表调 scenario_case_refs（契约 1）。
+
+    未注册时按「零引用」放行是不可接受的：那等于注册顺序悄悄决定删除保护生不生效。
+    这里宁可 500 让装配问题当场暴露（与 handlers._resolve_case 同一口径）。
+    """
+    from app.core.registry import REGISTRY
+
+    ids = [c for c in dict.fromkeys(case_ids) if c]
+    if not ids:
+        return {}
+    spec = REGISTRY.get("scenario_case_refs")
+    if spec is None:
+        raise ApiError("internal_error", "scenario_case_refs 未注册（服务尚未初始化完成）", 500)
+    out = await spec.handler(spec.model.model_validate(
+        {"project_id": project_id, "case_ids": ids}), ctx)
+    data = out.model_dump()
+    # details_hidden 是整次查询的口径（一次调用只有一个调用方），逐组冗余没意义；
+    # 这里摊平到每组，_blocked 才不必再关心它是批量还是一条
+    return {g["ref_id"]: {"count": g["count"], "scenarios": g["items"],
+                          "hidden": bool(data["details_hidden"]) and g["count"] > 0}
+            for g in data["groups"]}
+
+
+def _blocked(ref: dict, *, action: str, case_id: str) -> ApiError:
+    """把「被场景引用」拼成给用户看的 409：点名引用者与命中步骤，他才有的可解。"""
+    details: dict = {"case_id": case_id, "count": ref["count"], "scenarios": ref["scenarios"]}
+    if ref["hidden"]:
+        # 数量照报、明细隐瞒：查不到是谁必须说出口，退化成「没人引用」会骗人按下删除键
+        return ApiError("referenced_by_scenario",
+                        "该用例被 " + str(ref["count"]) + " 个未回收场景引用，不能" + action
+                        + "；引用明细需要 scenario:read 权限，请联系有该权限的成员在场景里先解绑",
+                        409, {**details, "reason": "missing_scenario_read"})
+    names = "、".join("「" + s["scenario_name"] + "」步骤 " + "、".join(s["step_keys"])
+                      for s in ref["scenarios"][:5])
+    more = " 等 " + str(ref["count"]) + " 个场景" if ref["count"] > 5 else ""
+    head = "该用例被 " + str(ref["count"]) + " 个未回收场景引用：" + names + more
+    # 软删可回退 → 给 force 出口；硬删不可回退 → 只有一条路：先去场景里解绑
+    tail = ("；先在场景里改引用，或确认要连带断掉这些步骤后带 force=true 重试" if action == "回收"
+            else "；彻底删除不可回退，请先在场景里改引用（回收站里的用例也一样：回收 ≠ 解绑）")
+    return ApiError("referenced_by_scenario", head + tail, 409, details)
+
+
+
+
 async def _case_out(db, c: ApiCase, produced: bool = False) -> schemas.CaseOut:
     defn = await db.get(ApiDefinition, c.definition_id)
     eff = merge_request(defn, c) if defn is not None else None
@@ -201,20 +251,28 @@ async def api_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.CaseOut
 
 @service(
     perm="api:case:delete", effect="destructive", name="api_case_delete",
-    description="把用例放入回收站（软删；已回收再删 404）",
+    description="把用例放入回收站（软删；已回收再删 404；被未回收场景引用时 409 并列出引用者，确认要连带断掉这些步骤才带 force）",
     http={"method": "POST", "path": "/api-cases/{case_id}/delete", "tags": ["api_test"]},
     resident=False,
 )
-async def api_case_delete(payload: schemas.CaseGetIn, ctx) -> BaseModel:
+async def api_case_delete(payload: schemas.CaseDeleteIn, ctx) -> BaseModel:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:case:delete")
     assert ctx.db is not None
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     if c.status != "normal":
         raise ApiError("not_found", "用例不存在", 404, {"case_id": c.id})
+    # 先查引用再改状态：409 必须是一条什么都没改的失败（否则重试看到的就是「已回收」）
+    ref = (await _scenario_refs(ctx, payload.project_id, [c.id])).get(c.id)
+    # force 只放行「已经看见引用清单」的人：明细被隐瞒时 force 同样拦下——
+    # 他不知道该断的是谁的步骤，一键下去坏的是别人的场景。
+    if ref and (not payload.force or ref["hidden"]):
+        raise _blocked(ref, action="回收", case_id=c.id)
     c.status = "recycled"
+
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
 
 
 @service(
@@ -263,9 +321,15 @@ async def api_case_purge(payload: schemas.CasePurgeIn, ctx) -> BaseModel:
     if payload.confirm_name != c.name:
         raise ApiError("name_mismatch", "确认名称与用例名不一致，未删除", 409,
                        {"case_id": c.id})
+    # 回收 ≠ 解绑：场景步骤的 ref 还指着它，物理删掉就是让那一步永久悬空（无 force 出口，
+    # 因为硬删不可回退——误删的场景步骤没法靠「恢复用例」补回来，用例行已经不在了）
+    ref = (await _scenario_refs(ctx, payload.project_id, [c.id])).get(c.id)
+    if ref:
+        raise _blocked(ref, action="彻底删除", case_id=c.id)
     await ctx.db.delete(c)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
 
 
 def _validate_table(columns: list[str], rows: list[list[str]]) -> None:
@@ -291,6 +355,14 @@ async def _used_by(db: AsyncSession, dataset_ids: list[str]) -> dict[str, int]:
         .where(ApiCase.dataset_id.in_(dataset_ids), ApiCase.status == "normal")
         .group_by(ApiCase.dataset_id))).all()
     return {str(k): int(n) for k, n in rows}
+
+
+async def _bound_case_ids(db: AsyncSession, dataset_id: str) -> list[str]:
+    """绑定这个数据集的**未回收**用例 id：与 _used_by 同一个 status 口径。"""
+    return list((await db.execute(
+        select(ApiCase.id).where(ApiCase.dataset_id == dataset_id, ApiCase.status == "normal")
+    )).scalars().all())
+
 
 
 def _ds_out(d: DataSet, produced: bool = False, used_by: int = 0) -> schemas.DatasetOut:
@@ -374,7 +446,7 @@ async def data_set_update(payload: schemas.DatasetUpdateIn, ctx) -> schemas.Data
 
 @service(
     perm="api:dataset:delete", effect="destructive", name="data_set_delete",
-    description="删除数据集（被未回收用例引用时 409，先解绑或回收用例）",
+    description="删除数据集（被未回收用例引用时 409，先解绑或回收用例；用例即使已回收，只要它还被未回收场景引用也 409）",
     http={"method": "POST", "path": "/datasets/{dataset_id}/delete", "tags": ["api_test"]},
     resident=False,
 )
@@ -386,11 +458,45 @@ async def data_set_delete(payload: schemas.DatasetIn, ctx) -> BaseModel:
     # 与列表徽标同一个函数：两处口径必须一致，否则徽标说 0 引用、删除却 409
     n = (await _used_by(ctx.db, [d.id])).get(d.id, 0)
     if n:
-        raise ApiError("conflict", "数据集被 " + str(n) + " 条用例引用，不能删除；先在用例里解绑或回收这些用例", 409,
-                       {"referenced_by": n})
+        # used_by 只数未回收用例，光说「被 N 条用例引用」是半个答案：那些用例可能还被
+        # 场景引用着，用户照着提示去回收会一头撞上另一道 409。能看见就一并说清。
+        extra = ""
+        bound = await _bound_case_ids(ctx.db, d.id)
+        refs = await _scenario_refs(ctx, payload.project_id, bound)
+        held = sum(1 for r in refs.values() if r["count"])
+        if held:
+            extra = "；且其中 " + str(held) + " 条用例被未回收场景引用，需先在场景里改引用"
+        raise ApiError("conflict", "数据集被 " + str(n) + " 条用例引用，不能删除；先在用例里解绑或回收这些用例"
+                       + extra, 409, {"referenced_by": n})
+    # 第二道：used_by 数不到回收站里的用例，但那些用例的 dataset_id 还指着这里。
+    # 放过它 = 数据集被硬删而用例只是「暂时看不见」；用例一旦恢复，执行时 resolve
+    # 会 404「数据集不存在」（resolve 里那条注释写的「外力破坏」正是这个来源）。
+    recycled_bound = list((await ctx.db.execute(
+        select(ApiCase.id).where(ApiCase.dataset_id == d.id, ApiCase.status == "recycled")
+    )).scalars().all())
+    refs = await _scenario_refs(ctx, payload.project_id, recycled_bound)
+    hit = next((r for r in refs.values() if r["count"]), None)
+    if hit is not None:
+        raise _blocked_dataset(hit, dataset_id=d.id)
     await ctx.db.delete(d)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+def _blocked_dataset(ref: dict, *, dataset_id: str) -> ApiError:
+    """数据集被「回收站里但还被场景引用的用例」绑定：措辞要点明这层间接关系。"""
+    details = {"dataset_id": dataset_id, "count": ref["count"], "scenarios": ref["scenarios"]}
+    if ref["hidden"]:
+        return ApiError("referenced_by_scenario",
+                        "绑定该数据集的回收站用例被 " + str(ref["count"])
+                        + " 个未回收场景引用，不能删除数据集；引用明细需要 scenario:read 权限",
+                        409, {**details, "reason": "missing_scenario_read"})
+    names = "、".join("「" + s["scenario_name"] + "」" for s in ref["scenarios"][:5])
+    return ApiError("referenced_by_scenario",
+                    "绑定该数据集的回收站用例仍被 " + str(ref["count"]) + " 个未回收场景引用（"
+                    + names + "）：删掉数据集后那些用例一旦被恢复就跑不动了。"
+                    "请先彻底删除这些用例，或在场景里改掉引用", 409, details)
+
 
 
 # —— 执行引擎出口（1B T3 + R44）：与 api_case_get 共用 merge_request，

@@ -329,6 +329,15 @@ class CaseGetIn(BaseModel):
     case_id: str
 
 
+class CaseDeleteIn(BaseModel):
+    """回收用例。force 是给「已经看见引用清单、确认要连带断掉场景步骤」的人用的第二段：
+    第一段不带 force 只会 409 并把引用者列出来，所以 force 永远不可能被误触。"""
+
+    project_id: str
+    case_id: str
+    force: bool = False
+
+
 class CasePurgeIn(BaseModel):
     """彻底删除用例（§11.4.18）：confirm_name 与用例名逐字相等。用例名无唯一约束，
     这里要的是「你真的看清了要删哪条」，不是防重名。"""

@@ -1,0 +1,238 @@
+"""1B Review Focus 9（勘误后口径）：删除被未回收场景引用的资产要分级拦。
+
+原计划写的是「数据集 used_by 把场景引用一起算」，复核数据模型后按字面做是空操作：
+数据集只被用例绑（ApiCase.dataset_id），场景步骤的 ref 是 **case_id**，scenario 与
+step_graph 里根本没有 dataset 字段——加进去数的还是同一批用例。所以本文件钉的是
+计划勘误后的两条真缺口（§6.5「删除被场景引用的用例 → 警告并列出引用」）：
+
+① 软删可逆 → force 两段式（默认 409 列引用，force=true 才真回收）；
+② 硬删不可逆 → 一律硬拦（api_case_purge、以及「绑定它的活用例正被场景引用」的
+   data_set_delete）。
+还有一条取证过的权限事实：删除者可能没有 scenario:read（role_template 可自定义），
+此时**照拦，但明细留空并说明原因**——「查不到所以说不清被谁引用」比「假装没人引用」诚实。
+"""
+from __future__ import annotations
+
+
+async def _setup(client, make_user, tag):
+    boss, hb = await make_user("rf9boss" + tag)
+    pid = (await client.post("/api/v1/projects", json={"name": "prf9" + tag},
+                             headers=hb)).json()["id"]
+    return boss, hb, pid
+
+
+async def _mk_case(client, h, pid, name="下单成功"):
+    d = (await client.post("/api/v1/api-definitions", json={
+        "project_id": pid, "name": "下单", "method": "POST", "path": "/order",
+        "request": {"method": "POST", "url": "http://t/order"}}, headers=h)).json()
+    c = (await client.post("/api/v1/api-cases", json={
+        "project_id": pid, "definition_id": d["id"], "name": name}, headers=h)).json()
+    return d, c
+
+
+async def _mk_scene(client, h, pid, case_id, name="下单场景"):
+    graph = {"version": 1, "nodes": [{"key": "a.login", "kind": "api_case", "ref": case_id}]}
+    r = await client.post("/api/v1/scenarios", json={
+        "project_id": pid, "name": name, "step_graph": graph}, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+# ---------- ① 软删：force 两段式 ----------
+
+async def test_delete_case_referenced_by_scenario_needs_force(client, make_user) -> None:
+    _, h, pid = await _setup(client, make_user, "A")
+    _, case = await _mk_case(client, h, pid)
+    scene = await _mk_scene(client, h, pid, case["id"])
+
+    r = await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                          json={"project_id": pid}, headers=h)
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "referenced_by_scenario", body
+    # 引用方要能点名：光说「被引用」用户不知道该去哪儿解绑（§11.4.18 引用检测弹窗）
+    assert body["details"]["count"] == 1
+    got = body["details"]["scenarios"][0]
+    assert got["scenario_id"] == scene["id"]
+    assert got["scenario_name"] == "下单场景"
+    assert got["step_keys"] == ["a.login"]
+
+    # 被拦下来之后用例必须还是 normal（409 不能顺手把状态改了）
+    got2 = await client.get("/api/v1/api-cases/" + case["id"], params={"project_id": pid}, headers=h)
+    assert got2.json()["status"] == "normal", "409 之后用例不该已经被回收"
+
+    # force=true 才真回收
+    f = await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                          json={"project_id": pid, "force": True}, headers=h)
+    assert f.status_code == 200, f.text
+    got3 = await client.get("/api/v1/api-cases/" + case["id"], params={"project_id": pid}, headers=h)
+    assert got3.json()["status"] == "recycled"
+
+
+async def test_delete_case_referenced_only_by_recycled_scenario_is_free(client, make_user) -> None:
+    """场景自己进了回收站就不该继续拦着用例：与 scenario_references 的口径同一套。"""
+    _, h, pid = await _setup(client, make_user, "B")
+    _, case = await _mk_case(client, h, pid)
+    scene = await _mk_scene(client, h, pid, case["id"])
+    assert (await client.post("/api/v1/scenarios/" + scene["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+    r = await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                          json={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+
+
+# ---------- ② 硬删：一律硬拦 ----------
+
+async def test_purge_case_still_referenced_is_blocked(client, make_user) -> None:
+    """回收不等于解绑：场景还指着它，purge 掉就是让场景步骤永久悬空。"""
+    _, h, pid = await _setup(client, make_user, "C")
+    _, case = await _mk_case(client, h, pid)
+    await _mk_scene(client, h, pid, case["id"])
+    assert (await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                              json={"project_id": pid, "force": True}, headers=h)).status_code == 200
+    r = await client.post("/api/v1/api-cases/" + case["id"] + "/purge", json={
+        "project_id": pid, "confirm_name": case["name"]}, headers=h)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "referenced_by_scenario", r.json()
+    # 用例还活着（没被物理删）
+    assert (await client.get("/api/v1/api-cases/" + case["id"],
+                             params={"project_id": pid}, headers=h)).status_code == 200
+
+
+async def test_purge_case_after_scenario_purged_succeeds(client, make_user) -> None:
+    """引用消失后 purge 必须放行——否则「每个软删资产都有出口」这条口碑就破了。"""
+    _, h, pid = await _setup(client, make_user, "D")
+    _, case = await _mk_case(client, h, pid)
+    scene = await _mk_scene(client, h, pid, case["id"])
+    await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                      json={"project_id": pid, "force": True}, headers=h)
+    assert (await client.post("/api/v1/scenarios/" + scene["id"] + "/delete",
+                              json={"project_id": pid}, headers=h)).status_code == 200
+    p = await client.post("/api/v1/scenarios/" + scene["id"] + "/purge",
+                          json={"project_id": pid, "confirm_name": "下单场景"}, headers=h)
+    assert p.status_code == 200, p.text
+    r = await client.post("/api/v1/api-cases/" + case["id"] + "/purge", json={
+        "project_id": pid, "confirm_name": case["name"]}, headers=h)
+    assert r.status_code == 200, r.text
+
+
+async def test_dataset_delete_blocked_through_bound_case(client, make_user) -> None:
+    """活用例绑着数据集 → 本来就被 used_by 拦（这条先钉住：新加的口子不能把老规矩顶掉）。
+
+    但只说「被 1 条用例引用」在这个场景里是**半个答案**：那条用例还被场景引用着，
+    用户照着提示去回收用例，会一头撞上另一道 409。所以提示必须把场景一起说出来。
+    """
+    _, h, pid = await _setup(client, make_user, "E")
+    _, case = await _mk_case(client, h, pid)
+    ds = (await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "账号", "columns": ["u"], "rows": [["a"], ["b"]]},
+        headers=h)).json()
+    assert (await client.patch("/api/v1/api-cases/" + case["id"], json={
+        "project_id": pid, "dataset_id": ds["id"], "dataset_set": True}, headers=h)).status_code == 200
+    await _mk_scene(client, h, pid, case["id"])
+
+    lst = (await client.get("/api/v1/datasets", params={"project_id": pid}, headers=h)).json()["items"]
+    assert lst[0]["used_by"] == 1, "徽标仍是用例口径（场景不直接绑数据集，见计划 RF9 勘误）"
+    r = await client.post("/api/v1/datasets/" + ds["id"] + "/delete",
+                          json={"project_id": pid}, headers=h)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "conflict", r.json()
+    assert "场景" in r.json()["message"], "提示漏了「那些用例还被场景引用」这半个原因"
+
+
+async def test_dataset_delete_blocked_by_recycled_case_still_referenced(client, make_user) -> None:
+    """真漏洞：used_by 只数未回收用例，所以「回收站里的用例绑着它、而该用例被场景引用」
+    时数据集能删掉。之后用例一旦被恢复，api_case_resolve 会 404「数据集不存在」——
+    那正是 resolve 里注释说的「走到这里说明数据被外力破坏」。这条必须拦。"""
+    _, h, pid = await _setup(client, make_user, "E2")
+    _, case = await _mk_case(client, h, pid, name="回收后仍被引用")
+    ds = (await client.post("/api/v1/datasets", json={
+        "project_id": pid, "name": "回收绑集", "columns": ["u"], "rows": [["a"]]}, headers=h)).json()
+    assert (await client.patch("/api/v1/api-cases/" + case["id"], json={
+        "project_id": pid, "dataset_id": ds["id"], "dataset_set": True}, headers=h)).status_code == 200
+    await _mk_scene(client, h, pid, case["id"], name="引用回收用例")
+    assert (await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                              json={"project_id": pid, "force": True}, headers=h)).status_code == 200
+    # used_by 现在数不到它（口径是未回收用例）——正因如此才需要第二道
+    lst = (await client.get("/api/v1/datasets", params={"project_id": pid}, headers=h)).json()["items"]
+    assert lst[0]["used_by"] == 0
+    r = await client.post("/api/v1/datasets/" + ds["id"] + "/delete",
+                          json={"project_id": pid}, headers=h)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "referenced_by_scenario", r.json()
+    assert r.json()["details"]["scenarios"][0]["step_keys"] == ["a.login"]
+
+
+# ---------- 权限：无 scenario:read 的人照拦，但说不清明细 ----------
+
+async def test_delete_blocked_without_scenario_read(client, make_user) -> None:
+    """role_template 可自定义，所以「删除者有没有 scenario:read」是真会分叉的配置。
+
+    拦不拦由**数据**决定，不由查看引用所需的权限决定；没有权限时报「被 N 个场景引用
+    （明细需 scenario:read）」而不是「没人引用」。
+    """
+    from app.core.db import get_sessionmaker
+    from app.modules.iam.models import RoleTemplate
+
+    boss, h, pid = await _setup(client, make_user, "F")
+    outsider, ho = await make_user("rf9outsider")
+    # 自定义角色：能读写用例，但没有任何 scenario:* —— 内置角色做不到，必须造 role_template
+    async with get_sessionmaker()() as s:
+        s.add(RoleTemplate(code="CASE_ONLY", name="只碰用例", builtin=False,
+                           perms=["api:*", "project:read"]))
+        await s.commit()
+    assert (await client.put("/api/v1/projects/" + pid + "/members/" + outsider.id,
+                             json={"role_code": "CASE_ONLY"}, headers=h)).status_code == 200, "先要成为成员"
+
+    _, case = await _mk_case(client, h, pid)
+    scene = await _mk_scene(client, h, pid, case["id"])
+    assert scene["id"]
+
+    r = await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                          json={"project_id": pid}, headers=ho)
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "referenced_by_scenario", body
+    assert body["details"]["count"] == 1
+    assert body["details"]["scenarios"] == [], "无 scenario:read 时明细必须为空，不能泄露场景名"
+    assert "scenario:read" in body["message"]
+
+
+async def test_scenario_case_refs_is_internal_only(client, make_user) -> None:
+    """引擎/删除保护用的内部件不得进模型视野（与 env_resolve / api_case_resolve 同族）。"""
+    from app.core.registry import REGISTRY
+
+    _, h, pid = await _setup(client, make_user, "G")
+    _, case = await _mk_case(client, h, pid)
+    await _mk_scene(client, h, pid, case["id"])
+    spec = REGISTRY.get("scenario_case_refs")
+    assert spec is not None, "内部引用查询必须注册"
+    assert spec.tool is False, "内部件对模型不可见（§9.2 裁量 10）"
+    assert spec.http is None, "不暴露 HTTP 路由：跨模块只经注册表调用"
+    assert pid  # 夹具真建了数据
+
+
+async def test_reference_walk_covers_nested_containers(client, make_user) -> None:
+    """引用藏在 loop > if 分支里也必须算引用：否则删掉用例后画布第 6 步才炸。"""
+    _, h, pid = await _setup(client, make_user, "H")
+    _, case = await _mk_case(client, h, pid)
+    graph = {"version": 1, "nodes": [{
+        "key": "loop1", "kind": "loop",
+        "config": {"mode": "count", "max_iter": 3},
+        "children": [{
+            "key": "loop1.if1", "kind": "if",
+            "config": {"branches": [
+                {"cond": "ctx.vars.get('ok') == '1'", "children": [
+                    {"key": "loop1.if1.hit", "kind": "api_case", "ref": case["id"]},
+                ]},
+                {"cond": "else", "children": []},
+            ]},
+        }],
+    }]}
+    r = await client.post("/api/v1/scenarios", json={
+        "project_id": pid, "name": "嵌套引用", "step_graph": graph}, headers=h)
+    assert r.status_code == 201, r.text
+    del2 = await client.post("/api/v1/api-cases/" + case["id"] + "/delete",
+                             json={"project_id": pid}, headers=h)
+    assert del2.status_code == 409, del2.text
+    assert del2.json()["details"]["scenarios"][0]["step_keys"] == ["loop1.if1.hit"]

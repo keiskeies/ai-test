@@ -172,6 +172,29 @@ class ScenarioReferencesOut(BaseModel):
     items: list[ScenarioReferenceItem] = []
 
 
+# —— 内部引用查询（1B RF9：删除保护用，不暴露 HTTP）——
+class ScenarioCaseRefsIn(BaseModel):
+    """批量口径：一次删除只涉及 1~2 个 id，但数据集删除会牵出一批用例，
+    逐个问会把「场景数 × 用例数」变成 N+1 次全表扫。"""
+
+    project_id: str
+    case_ids: list[str] = Field(default_factory=list)
+    definition_ids: list[str] = Field(default_factory=list)  # ui/adb 步骤的 ref（1C/1D 前一般为空）
+
+
+class ScenarioRefGroup(BaseModel):
+    ref_id: str  # 被引用的 case_id（或 definition_id）
+    count: int = 0  # 引用它的未回收场景数：**永远照报**，拦不拦由数据决定，不由查看权限决定
+    # 引用明细；调用方无 scenario:read 时为空列表（数量可见、名字不可见）
+    items: list[ScenarioReferenceItem] = []
+
+
+class ScenarioCaseRefsOut(BaseModel):
+    groups: list[ScenarioRefGroup] = []
+    # True = 有引用但明细被隐瞒（调用方缺 scenario:read）；UI 据此说明「为什么列表是空的」
+    details_hidden: bool = False
+
+
 class ScenarioDuplicateIn(BaseModel):
     project_id: str
     scenario_id: str
