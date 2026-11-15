@@ -20,7 +20,9 @@ _APP_USER = table("app_user", column("id"), column("name"))
 class RunListIn(BaseModel):
     project_id: str
     subject_id: str | None = None
-    trigger: str | None = Field(default=None, pattern="^(debug|case|agent|schedule)$")
+    # 与 RunRecord.trigger 注释同一张词表（R46）：曾经允许库里从不写的 "case"、却拒绝
+    # 模型自己声明的 manual/webhook，1B 一写 manual 就会被自己的列表接口 422。
+    trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
     status: str | None = Field(default=None, pattern="^(passed|failed|error)$")
     cursor: str | None = None
     size: int = Field(default=20, ge=1, le=200)
@@ -44,6 +46,10 @@ class RunOut(BaseModel):
     error: str | None = None
     created_at: str | None = None
     created_by_name: str | None = None
+    # 1B 报告中心：真实执行窗口与统计（1A 老记录为 None）
+    started_at: str | None = None
+    finished_at: str | None = None
+    stats: dict | None = None
 
 
 class RunDetailOut(RunOut):
@@ -52,12 +58,17 @@ class RunDetailOut(RunOut):
     assertions: list | None = None
 
 
+def _iso(dt) -> str | None:
+    return dt.isoformat() if dt is not None else None
+
+
 def _base_out(r: RunRecord, name: str | None) -> dict:
     return dict(id=r.id, subject_type=r.subject_type, subject_id=r.subject_id,
                 subject_name=r.subject_name, env_name=r.env_name, trigger=r.trigger,
                 status=r.status, status_code=r.status_code, elapsed_ms=r.elapsed_ms,
                 error=r.error, created_at=r.created_at.isoformat() if r.created_at else None,
-                created_by_name=name)
+                created_by_name=name, started_at=_iso(r.started_at), finished_at=_iso(r.finished_at),
+                stats=r.stats)
 
 
 @service(
@@ -116,9 +127,16 @@ async def run_get(payload: RunGetIn, ctx) -> BaseModel:
 
 
 async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
-                     subject_name: str | None, env_id: str | None, env_name: str | None,
-                     trigger: str, result, request_snapshot: dict, created_by: str) -> RunRecord:
-    """统一写入口（commit 由调用方负责）。result = execution.core.RunResult。"""
+                   subject_name: str | None, env_id: str | None, env_name: str | None,
+                   trigger: str, result, request_snapshot: dict, created_by: str,
+                   started_at: datetime | None = None, finished_at: datetime | None = None,
+                   stats: dict | None = None, summary_graph: dict | None = None,
+                   max_runtime_ms: int | None = None) -> RunRecord:
+    """运行历史的唯一写入口（commit 由调用方负责）。result = execution.core.RunResult。
+
+    1A 的调用方不传终态字段（单接口调试没有步骤树），1B 场景执行传全：
+    写入口保持唯一，避免两处各自决定 status 口径（1A Review Focus 的教训）。
+    """
     status = "error" if not result.ok else ("passed" if result.passed() else "failed")
     resp = None
     if result.status is not None:
@@ -131,7 +149,9 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                     trigger=trigger, status=status, status_code=result.status,
                     elapsed_ms=result.elapsed_ms, request_snapshot=request_snapshot,
                     response_snapshot=resp, assertions=result.assertions or None,
-                    error=result.error, created_by=created_by)
+                    error=result.error, created_by=created_by,
+                    started_at=started_at, finished_at=finished_at, stats=stats,
+                    summary_graph=summary_graph, max_runtime_ms=max_runtime_ms)
     db.add(rec)
     await db.flush()
     return rec
