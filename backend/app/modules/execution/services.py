@@ -4,11 +4,13 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, select
 from sqlalchemy.sql import column, table
 
-from app.core.errors import ApiError, Page, paginate
+from app.core.errors import ApiError, Page, paginate_desc
 from app.core.service import ensure_project_access, service
 from app.modules.execution.models import RunRecord
 
@@ -79,9 +81,14 @@ async def run_record_list(payload: RunListIn, ctx) -> BaseModel:
         stmt = stmt.where(RunRecord.trigger == payload.trigger)
     if payload.status:
         stmt = stmt.where(RunRecord.status == payload.status)
-    stmt = stmt.order_by(RunRecord.id)
-    page = await paginate(ctx.db, stmt, cursor_col=RunRecord.id, row_key=lambda row: row[0].id,
-                          cursor=payload.cursor, size=payload.size)
+    # 最新在前：列表徽标取 size=1 即最近一次；同秒记录用 id 兜底，翻页不重不漏
+    stmt = stmt.order_by(RunRecord.created_at.desc(), RunRecord.id.desc())
+    page = await paginate_desc(
+        ctx.db, stmt, key_cols=[RunRecord.created_at, RunRecord.id],
+        row_key=lambda row: [row[0].created_at.isoformat(), row[0].id],
+        decode_key=lambda parts: [datetime.fromisoformat(str(parts[0])), str(parts[1])],
+        cursor=payload.cursor, size=payload.size,
+    )
     return Page(items=[RunOut(**_base_out(r, n)) for r, n in page.items],
                 next_cursor=page.next_cursor)
 

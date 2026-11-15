@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import Select
+from sqlalchemy import Select, and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -124,4 +125,49 @@ async def paginate(
     has_more = len(rows) > size
     rows = rows[:size]
     nxt = encode_cursor(str(row_key(rows[-1]))) if has_more and rows else None
+    return Page(items=rows, next_cursor=nxt)
+
+def _desc_conds(key_cols: list, vals: list):
+    """(a<v) 或 (a=v 且 b<w) 或 (a=v 且 b=w 且 c<…)：倒序复合游标的谓词。"""
+    conds = []
+    for i in range(len(key_cols)):
+        parts = [key_cols[j] == vals[j] for j in range(i)] + [key_cols[i] < vals[i]]
+        conds.append(and_(*parts))
+    return or_(*conds)
+
+
+async def paginate_desc(
+    session: AsyncSession,
+    stmt: Select,
+    *,
+    key_cols: list,
+    row_key: Any,
+    decode_key: Any,
+    cursor: str | None,
+    size: int = 20,
+) -> Page:
+    """倒序键集分页（时间↓ + id↓ 这类复合游标；表主键为 UUID 时升序无时间含义）。
+
+    stmt 需按 key_cols 全列降序；row_key(row) -> 可 JSON 化列表；decode_key(list) -> 可比值列表。
+    游标非法 → bad_cursor 400：不静默返回首页，否则用户以为数据丢了。
+    """
+    size = max(1, min(int(size or 20), 200))
+    if cursor:
+        try:
+            parts = json.loads(decode_cursor(cursor))
+            if not isinstance(parts, list) or len(parts) != len(key_cols):
+                raise ValueError("游标长度与排序键不符")
+            vals = decode_key(list(parts))
+        except ApiError:
+            raise
+        except (ValueError, TypeError) as e:
+            raise ApiError("bad_cursor", "游标非法", 400, {"cursor": cursor}) from e
+        stmt = stmt.where(_desc_conds(key_cols, vals))
+    stmt = stmt.limit(size + 1)
+    res = await session.execute(stmt)
+    single = len(stmt.column_descriptions) == 1 and stmt.column_descriptions[0].get("entity") is not None
+    rows = list(res.scalars().unique().all()) if single else list(res.all())
+    has_more = len(rows) > size
+    rows = rows[:size]
+    nxt = encode_cursor(json.dumps(row_key(rows[-1]), ensure_ascii=False)) if has_more and rows else None
     return Page(items=rows, next_cursor=nxt)
