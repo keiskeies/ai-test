@@ -31,6 +31,7 @@ from app.modules.scenario.engine.context import ExecutionContext
 from app.modules.scenario.engine.events import request_cancel
 from app.modules.scenario.engine.handlers import (
     HANDLERS,
+    PENDING_KINDS,
     BranchResult,
     dispatch,
     make_runner,
@@ -129,15 +130,26 @@ def n_order() -> int:
 
 
 
-# —— 注册表形状（13 个 kind，两个不注册） ————————————————
+# —— 注册表形状（14 个 kind，adb_case 不注册） ————————————————
 
 
-def test_registry_covers_exactly_the_1b_kinds() -> None:
-    """15 个 kind 里 1B 能跑 13 个：ui_case/adb_case 故意不注册（R48）。"""
+def test_registry_covers_exactly_the_runnable_kinds() -> None:
+    """15 个 kind 里现在能跑 14 个：1C 补上 ui_case；adb_case 仍故意不注册（R48）。"""
     assert set(HANDLERS) == {
-        "api_case", "http_direct", "sleep", "loop", "if", "foreach", "break", "continue",
-        "script", "extract", "assert", "set_var", "group",
+        "api_case", "ui_case", "http_direct", "sleep", "loop", "if", "foreach", "break",
+        "continue", "script", "extract", "assert", "set_var", "group",
     }
+
+
+def test_pending_kinds_is_only_adb_case() -> None:
+    """1C T10 改钉（不是删）：ui_case 已开放执行，1D 之前唯一被拦的 kind 只剩 adb_case。
+
+    dispatch 查 PENDING_KINDS 在查 HANDLERS **之前**：这个键与 :817 的注册表成对出现，
+    两边必须同时说话——所以名单与「ui_case 不在闸里」都钉在这里。
+    """
+    assert PENDING_KINDS == {"adb_case": "1D"}
+    assert "ui_case" not in PENDING_KINDS
+    assert "ui_case" in HANDLERS
 
 
 def test_handler_takes_node_ctx_and_run_children() -> None:
@@ -249,16 +261,16 @@ async def test_disabled_step_is_skipped_without_running() -> None:
     assert _hits == [], "停用的步骤被真的执行了"
 
 
-async def test_ui_and_adb_steps_are_errors_not_silent_skips() -> None:
-    """1B 不跑 UI/ADB：必须是 error 并说明几期开放，不能静默跳过。
+async def test_adb_step_is_error_not_silent_skip() -> None:
+    """1D 不跑 ADB：必须是 error 并说明几期开放，不能静默跳过。
 
     静默跳过会让一条其实什么都没测的场景在报告里显示绿色——比红色危险得多。
+    ui_case 在 1C T10 翻成了「走 handler 真执行」（下面的 UI 组），这一条现在专钉 adb。
     """
     ctx = make_ctx()
-    for kind, ver in (("ui_case", "1C"), ("adb_case", "1D")):
-        out = await run_one(node("u-" + kind, kind, ref="asset-1"), ctx)
-        assert out.status == "error", kind
-        assert ver in out.message, "要告诉用户几期开放，否则他只看到一个不明所以的红点"
+    out = await run_one(node("u-adb_case", "adb_case", ref="asset-1"), ctx)
+    assert out.status == "error"
+    assert "1D" in out.message, "要告诉用户几期开放，否则他只看到一个不明所以的红点"
 
 
 async def test_unknown_kind_is_an_error() -> None:
@@ -727,6 +739,208 @@ async def test_api_case_outsider_is_error_not_exception(client, session, make_us
     out = await run_one(node("c3", "api_case", ref=cid), ctx)
     assert out.status == "error"
     assert out.message, "错误原因必须留在 message 里，报告页才有话可说"
+
+
+# —— 1C T10：ui_case 步骤走真注册表出口 + 假驱动注入（单元档） ——————————
+#
+# 这一组的 UI 腿是**假驱动**：monkeypatch `execution.ui_core.run_ui` 这个接缝，
+# 只验 h_ui_case 的折法（resolve 经 REGISTRY、状态映射、vars 增量、detail 形状、
+# 制品摘要不带 blob）。真浏览器的 api_case→ui_case→api_case 混合链在
+# tests/test_scenario_run.py::test_mixed_api_ui_api_scenario_real_browser（D1 最小混合证据）。
+# 不装 app.core.registry 而是走 create_app 装配——与 test_engine_runner 同手法，
+# 避免污染其它测试文件看到的全局注册表。
+
+
+@pytest.fixture()
+def _boot_registry():
+    from app.main import create_app
+
+    create_app()
+
+
+async def _ui_kit(client, h, pid, steps: list[dict], env_vars: list) -> str:
+    r = await client.post("/api/v1/envs", json={
+        "project_id": pid, "name": "uienv" + str(len(steps)) + str(time.time_ns() % 10**6),
+        "config": {"vars": env_vars}}, headers=h)
+    assert r.status_code == 201, r.text
+    env_id = r.json()["id"]
+    r = await client.post("/api/v1/ui-cases", json={
+        "project_id": pid, "name": "uilabel" + str(time.time_ns() % 10**6),
+        "steps": steps, "env_id": env_id}, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _ui_steps() -> list[dict]:
+    return [
+        {"id": "u1", "type": "open", "input": "${base_url}/ui/login"},
+        {"id": "u2", "type": "assert_title", "input": "演示商城"},
+    ]
+
+
+def _ui_ctx(session, pid, uid, perms=None):
+    return ExecutionContext(session, EventBus(FakeAsyncRedis(decode_responses=True)),
+                            "run-u", pid, {}, {}, 10_000,
+                            actor={"user_id": uid, "user_name": "u", "is_system_admin": False,
+                                   "perms": perms if perms is not None else {"ui:case:read"},
+                                   "entry": "web"})
+
+
+def _fake_run_ui(result, preset_vars=None):
+    """造一个假 run_ui：吞掉关键字参数、返回预置 UiResult，并记下调用形状。
+
+    preset_vars 模拟真驱动器的 save_var：真 run_ui 把**入参 variables 打底**再叠
+    save_var 的结果，假件必须同形——否则 vars 增量测试会拿假的打底差异说谎。
+    """
+    calls = []
+
+    async def fake(commands, **kw):
+        calls.append({"commands": commands, **kw})
+        if preset_vars is not None:
+            result.vars = {**kw["variables"], **preset_vars}
+        return result
+
+    return fake, calls
+
+
+async def test_ui_case_defers_to_ui_core_via_registry(client, session, make_user,
+                                                      monkeypatch, _boot_registry) -> None:
+    """① ui_case 步骤经 ui_case_resolve 取资产、调 execution.ui_core.run_ui，全过 → pass。
+
+    断言的是 handler 与驱动器之间的**整条缝**：commands/elements/variables/base_url
+    必须来自注册表解析（不是 node 里抄的），should_cancel 必须是可调用（Stop 按钮的线）。
+    """
+    from app.modules.execution import ui_core
+    from app.modules.execution.ui_core import UiResult
+
+    u, h = await make_user("h10u1")
+    pid = (await client.post("/api/v1/projects", json={"name": "h10a"},
+                             headers=h)).json()["id"]
+    cid = await _ui_kit(client, h, pid, _ui_steps(), [["base_url", "http://fake-target"]])
+    fake, calls = _fake_run_ui(UiResult(ok=True, passed=True,
+                                        commands=[{"id": "u1", "type": "open", "status": "pass",
+                                                   "message": "打开", "elapsed_ms": 5,
+                                                   "assertions": [], "detail": {}},
+                                                  {"id": "u2", "type": "assert_title",
+                                                   "status": "pass", "message": "标题含",
+                                                   "elapsed_ms": 1, "assertions": [],
+                                                   "detail": {}}]))
+    monkeypatch.setattr(ui_core, "run_ui", fake)
+    ctx = _ui_ctx(session, pid, u.id)
+    out = await run_one(node("uc1", "ui_case", ref=cid), ctx)
+    assert out.status == "pass", out.message
+    assert len(calls) == 1, "步骤执行 = 恰好一次 run_ui"
+    assert calls[0]["commands"][0]["id"] == "u1"
+    assert calls[0]["base_url"] == "http://fake-target", "base_url 来自环境变量（R105/D3）"
+    assert callable(calls[0]["should_cancel"]), "取消探测必须传给驱动器（画布 Stop 的线）"
+    assert set(out.detail) >= {"request", "response", "assertions", "logs",
+                               "commands", "artifacts", "case_id"}
+    assert out.detail["response"] == {"status": None, "body": None}, \
+        "UI 步没有 HTTP 响应：占位而非假状态码（单步重跑靠这个键不去找邻居）"
+
+
+async def test_ui_case_maps_failure_and_vars_and_detail(client, session, make_user,
+                                                        monkeypatch, _boot_registry) -> None:
+    """⑤+vars+细节：断言没过 → fail（不是 error）；save_var 增量**返回**给 dispatch 合并。
+
+    handler 直接写 ctx.vars 会让「这一步改了哪些变量」不可审计（§8.3 重跑依据），
+    所以 out.vars 里必须有、ctx.vars 是 dispatch 合进去的——两条都钉。
+    """
+    from app.modules.execution import ui_core
+    from app.modules.execution.ui_core import UiResult
+
+    u, h = await make_user("h10u2")
+    pid = (await client.post("/api/v1/projects", json={"name": "h10b"},
+                             headers=h)).json()["id"]
+    cid = await _ui_kit(client, h, pid, _ui_steps(), [["base_url", "http://fake-target"]])
+    fake, _ = _fake_run_ui(UiResult(
+        ok=True, passed=False,
+        commands=[{"id": "u1", "type": "open", "status": "pass", "message": "打开",
+                   "elapsed_ms": 3, "assertions": [], "detail": {}},
+                  {"id": "u2", "type": "assert_title", "status": "fail", "message": "标题不含",
+                   "elapsed_ms": 2, "assertions": [
+                      {"type": "assert_title", "passed": False, "expected": "演示商城",
+                       "actual": "登录失败", "error": None, "path": "page.title()"}],
+                   "detail": {}}],
+        vars={}), preset_vars={"got": "hello"})
+    monkeypatch.setattr(ui_core, "run_ui", fake)
+    ctx = _ui_ctx(session, pid, u.id)
+    ctx.vars["tok"] = "keep-me"  # 驱动器打底会把它原样带回：不得被算成「这一步改的」
+    out = await run_one(node("uc2", "ui_case", ref=cid), ctx)
+    assert out.status == "fail", "断言没过是业务结论（fail），不是没跑成（error）"
+    assert out.vars == {"got": "hello"}, "增量里剔除驱动器打底带回来的入参变量，只交新值"
+    assert ctx.vars["got"] == "hello", "dispatch 单点合并后变量对下游可见（混合链的前提）"
+    assert out.detail["assertions"][0]["passed"] is False
+
+
+async def test_ui_case_artifact_summaries_carry_no_blob(client, session, make_user,
+                                                        monkeypatch, _boot_registry) -> None:
+    """⑥ 前置：detail["artifacts"] 必须是**摘要**（kind/step_key/bytes），blob 不落 JSON 列。
+
+    UiResult.artifacts[].blob 是 bytes，run_step_result.detail 是 JSON 列：
+    offload_detail 不会剥它（_encoded 吞 TypeError，绑参时 json.dumps 直接炸），
+    所以 handler 交出 artifacts（全量，含 blob）供 runner 落盘，detail 里只留摘要。
+    """
+    from app.modules.execution import ui_core
+    from app.modules.execution.ui_core import UiResult
+
+    u, h = await make_user("h10u3")
+    pid = (await client.post("/api/v1/projects", json={"name": "h10c"},
+                             headers=h)).json()["id"]
+    cid = await _ui_kit(client, h, pid, _ui_steps(), [["base_url", "http://fake-target"]])
+    fake, _ = _fake_run_ui(UiResult(
+        ok=True, passed=False,
+        commands=[{"id": "u1", "type": "open", "status": "error", "message": "导航失败",
+                   "elapsed_ms": 3, "assertions": [], "detail": {}}],
+        artifacts=[{"kind": "SCREENSHOT", "blob": b"\x89PNG" + b"0" * 500,
+                    "step_id": "u1", "reason": "命令失败自动截图"}]))
+    monkeypatch.setattr(ui_core, "run_ui", fake)
+    ctx = _ui_ctx(session, pid, u.id)
+    out = await run_one(node("uc3", "ui_case", ref=cid), ctx)
+    assert out.status == "error", "命令没跑成（error 行）→ 步骤 error，不是 fail"
+    s = out.detail["artifacts"][0]
+    assert s == {"kind": "SCREENSHOT", "step_key": "uc3", "command": "u1", "bytes": 504,
+                 "reason": "命令失败自动截图"}, s
+    assert "blob" not in s
+    assert out.artifacts[0]["blob"].startswith(b"\x89PNG"), "blob 随 StepOutcome 交 runner 落盘"
+
+
+async def test_ui_case_missing_ref_and_actor_are_errors(client, session, make_user,
+                                                        _boot_registry) -> None:
+    """与 api_case 同口径的两道防御：ref 空、无发起人身份 → error 且文案点名根因。"""
+    ctx = make_ctx()
+    out = await run_one(node("uc4", "ui_case"), ctx)
+    assert out.status == "error" and "用例" in out.message
+    u, h = await make_user("h10u4")
+    pid = (await client.post("/api/v1/projects", json={"name": "h10d"},
+                             headers=h)).json()["id"]
+    cid = await _ui_kit(client, h, pid, _ui_steps(), [["base_url", "http://x"]])
+    ctx2 = ExecutionContext(session, EventBus(FakeAsyncRedis(decode_responses=True)),
+                            "run-u4", pid, {}, {}, 10_000)  # 无 actor
+    out2 = await run_one(node("uc5", "ui_case", ref=cid), ctx2)
+    assert out2.status == "error" and "归属人" in out2.message
+
+
+async def test_ui_case_not_executable_is_error_with_reason(client, session, make_user,
+                                                           _boot_registry) -> None:
+    """resolve 回 executable=False（元素悬空）→ 步骤 error 带 reason，不是 422 不是静默。
+
+    悬空引用直插复现（同 test_ui_debug 的手法）：execute 前不必起浏览器就能判死。
+    """
+    from app.modules.ui_test.models import UiCase
+
+    u, h = await make_user("h10u5")
+    pid = (await client.post("/api/v1/projects", json={"name": "h10e"},
+                             headers=h)).json()["id"]
+    row = UiCase(project_id=pid, name="幽灵元素引用", priority="P2", enabled=1,
+                 steps=[{"id": "u1", "type": "click", "element_id": "el-ghost"}],
+                 step_count=1, project_public=True)
+    session.add(row)
+    await session.commit()
+    ctx = _ui_ctx(session, pid, u.id)
+    out = await run_one(node("uc6", "ui_case", ref=row.id), ctx)
+    assert out.status == "error"
+    assert "el-ghost" in out.message, "reason 要点名是哪个元素：" + str(out.message)
 
 
 # —— 回归：实现时补的口径（测试正文没覆盖、但代码已这么承诺的行为）———

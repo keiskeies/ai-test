@@ -18,9 +18,10 @@ KINDS = frozenset({
     "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
     "break", "continue", "script", "extract", "assert", "set_var", "group",
 })
-# R48：一期 kind 白名单=全集，但 ui/adb 的 handler 要到 1C/1D 才有；保存期就拦，
-# 别让场景跑到第 7 步才告诉用户这一步没人执行。
-BLOCKED_1B = {"ui_case": "1C", "adb_case": "1D"}
+# R48：一期 kind 白名单=全集，缺执行器的 kind 保存期就拦，别让场景跑到第 7 步才告诉
+# 用户这一步没人执行。1C T10 摘掉 ui_case（引擎侧 h_ui_case 已注册）；这一处与
+# engine/handlers.py 的 PENDING_KINDS、handlers 注册表三处成对，改一处必须改齐。
+BLOCKED_1B = {"adb_case": "1D"}
 MAX_DEPTH = 10
 MAX_KEY_LENGTH = 64  # = run_step_result.step_key 列宽
 MAX_KEY_SEGMENTS = 10

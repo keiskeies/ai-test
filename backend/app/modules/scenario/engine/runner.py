@@ -44,7 +44,7 @@ from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.core.registry import REGISTRY
 from app.core.service import ServiceCtx
-from app.modules.execution.artifacts import offload_detail
+from app.modules.execution.artifacts import offload_detail, save_artifact
 from app.modules.execution.models import RunEvent, RunRecord, RunStepResult
 from app.modules.execution.services import new_run
 from app.modules.scenario.engine.context import DEFAULT_TIMEOUT_MS, ExecutionContext
@@ -167,6 +167,14 @@ class _RunState:
     async def persist(self, out: StepOutcome, parent_key: str | None, *, row_no: int = 0,
                       row_total: int | None = None, subject_name: str | None = None,
                       vars_snapshot: dict | None = None, extra: dict | None = None) -> None:
+        # 1C T10：UI 步骤的制品 blob 只在这里落盘（handler 只交 StepOutcome.artifacts）。
+        # detail 里那份是无 blob 的摘要——bytes 进 JSON 列会在绑参时炸 json.dumps，
+        # offload_detail 也不认这个形状。run_artifact 行才是报告页看得见截图的东西，
+        # save_artifact 只 flush，commit 归下面的 publish（与 write_step 同一事务边界）。
+        for a in out.artifacts:
+            await save_artifact(self.db, project_id=self.ctx.project_id, run_id=self.run_id,
+                                kind=str(a.get("kind") or "SCREENSHOT"),
+                                blob=a.get("blob") or b"", step_key=out.key or "?")
         # §8.8 的 64KB 线：唯一落库通道上裁一次，容器/数据集行/http_direct 都跑不掉。
         # 不能放在 handler 里——那只管 http 类步骤，sleep/assert/脚本的 logs 一样能撑爆 JSON 列。
         detail = await offload_detail(self.db, project_id=self.ctx.project_id,

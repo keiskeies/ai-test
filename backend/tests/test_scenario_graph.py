@@ -72,11 +72,18 @@ def test_doc_example_adb_step_rejected_with_phase() -> None:
     assert "1D" in issues[0]["message"], "要告诉用户什么时候能用，不是只说不支持"
 
 
-def test_ui_case_names_1c_and_blocked_map() -> None:
-    assert BLOCKED_1B == {"ui_case": "1C", "adb_case": "1D"}
-    issues = validate(wrap({"key": "u1", "kind": "ui_case", "ref": "ui-1"}))
+def test_ui_case_saves_clean_adb_still_blocked() -> None:
+    """1C T10 改钉（不是删）：ui_case 已开放（保存零 issue），1D 之前 adb_case 仍被拦。"""
+    assert BLOCKED_1B == {"adb_case": "1D"}
+    assert validate(wrap({"key": "u1", "kind": "ui_case", "ref": "ui-1"})) == []
+    issues = validate(wrap({"key": "a1", "kind": "adb_case", "ref": "adb-1"}))
     assert codes(issues) == ["kind_not_available"]
-    assert "1C" in issues[0]["message"]
+    assert "1D" in issues[0]["message"]
+
+
+def test_ui_case_requires_ref_like_api_case() -> None:
+    """ui_case 保存放行后走 REF_KINDS 既有口径：缺 ref 仍是 missing_ref（钉住现状语义）。"""
+    assert codes(validate(wrap({"key": "u1", "kind": "ui_case"}))) == ["missing_ref"]
 
 
 def test_kind_enum_matches_spec() -> None:

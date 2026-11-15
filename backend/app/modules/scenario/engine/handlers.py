@@ -1,4 +1,4 @@
-"""kind handler 注册表：15 个 kind 里 1B 能跑的 13 个（§8.1 §7.4 §8.2 §8.5 §8.6）。
+"""kind handler 注册表：15 个 kind 里 14 个能跑（1B 的 13 个 + 1C 补上 ui_case；§8.1 §7.4 §8.2 §8.5 §8.6）。
 
 分工要说清：runner（T8）负责「按顺序取节点、落库、发事件、展开数据集行」，本模块只负责
 **每种 kind 到底做什么**。所以每个 handler 都遵守同一份契约：
@@ -18,8 +18,9 @@
   通过返回值交变量。
 
 两处刻意的产品取向，都写在测试里钉住：
-- ui_case/adb_case 不注册（R48），执行期撞上给 error + 「1C/1D 开放」，绝不静默跳过：
-  一条其实什么都没测的场景显示绿色，比显示红色危险得多。
+- adb_case 不注册（R48），执行期撞上给 error + 「1D 开放」，绝不静默跳过：
+  一条其实什么都没测的场景显示绿色，比显示红色危险得多。（ui_case 1C 已有执行器，
+  走 h_ui_case；「保存期 BLOCKED_1B + 执行期 PENDING_KINDS + 注册表」三处成对，改一处必须改齐。）
 - loop.while 是**先判条件再跑**（标准 while，不是 do-while）：§7.4 的轮询写法
   「ctx.vars.get('state', 'Pending') == 'Pending'」首轮之前就有确定真值，先判条件
   既能正常收束也让「条件写坏」在第一步就暴露；想要「至少跑一次」请自己套一层 group。
@@ -50,8 +51,10 @@ from app.shared.vars import MissingVar
 STATUS = ("pass", "fail", "error", "skip", "cancelled")
 # sleep 的取消检查粒度（§8.2）：500ms 兼顾「点停止立刻生效」与「Redis 别被打爆」
 SLEEP_SLICE_MS = 500
-# 1B 尚无执行器的 kind → 开放期次（R48：拒绝执行但要说清几期能用）
-PENDING_KINDS = {"ui_case": "1C", "adb_case": "1D"}
+# 尚无执行器的 kind → 开放期次（R48：拒绝执行但要说清几期能用）。
+# 1C T10 摘掉了 ui_case（handler 见 h_ui_case）；这一处与 graph.BLOCKED_1B、
+# 模块底部 HANDLERS 的注释成对出现——dispatch 先查本表再查 HANDLERS，两边必须同时改。
+PENDING_KINDS = {"adb_case": "1D"}
 
 
 @dataclass
@@ -68,6 +71,10 @@ class StepOutcome:
     children: list[StepOutcome] = field(default_factory=list)
     iterations: int = 0
     elapsed_ms: int | None = None
+    # 1C T10：ui_case 步骤的原始制品（含 bytes blob）。**不进 detail**——
+    # run_step_result.detail 是 JSON 列，bytes 会在绑参时炸 json.dumps；
+    # blob 走这条通道交给 runner 的 persist 路径 save_artifact 落盘。
+    artifacts: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -270,7 +277,7 @@ async def h_http_direct(node: Mapping, ctx: ExecutionContext, *, run_children,
 
 
 async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
-    """经注册表取「用例有效请求」（R44：引擎不 import api_test，也不复用 api_debug）。
+    """经注册表取「用例有效请求」（R44：引擎不 import 接口领域模块，也不复用 api_debug）。
 
     与界面共用同一个 merge_request，所以「界面看到的」与「实际跑掉的」不可能分叉。
     """
@@ -322,6 +329,140 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
     name = str(resolved.get("case_name") or node.get("name") or "用例")
     return await _send(ctx, key, req, subject=name,
                        extra_detail={"case_id": case_id, "case_name": name})
+
+
+async def _resolve_ui_case(ctx: ExecutionContext, case_id: str) -> dict:
+    """经注册表取 UI 用例的有效执行形态（与 _resolve_case 同族：引擎不 import UI 领域模块）。"""
+    spec = REGISTRY.get("ui_case_resolve")
+    if spec is None:
+        raise ApiError("internal_error", "ui_case_resolve 未注册（服务尚未初始化完成）", 500)
+    actor = ctx.actor or {}
+    sctx = ServiceCtx(entry=str(actor.get("entry") or "web"),
+                      user_id=str(actor.get("user_id") or ""),
+                      user_name=str(actor.get("user_name") or ""),
+                      is_system_admin=bool(actor.get("is_system_admin")),
+                      perms=set(actor.get("perms") or set()),
+                      db=ctx.db, session_id=None)
+    out = await spec.handler(spec.model.model_validate({"project_id": ctx.project_id,
+                                                        "case_id": case_id}), sctx)
+    return dict(out.model_dump())
+
+
+def _ui_status(result: Any, *, started: bool) -> tuple[str, str]:
+    """UiResult → 步骤层状态（pass/fail/error/cancelled）。
+
+    判定尺子与 T9 的 debug_services._run_status 同序（cancelled > error > fail > pass），
+    只是落在步骤层词表上：两层各说各的话，但顺序不一致会让「取消的 UI 步骤」在一边
+    显示灰、在另一边冒成红。started=False 连浏览器都没起来 = 没跑成 = error。
+    """
+    rows = result.commands or []
+    if any(r.get("status") == "cancelled" for r in rows):
+        return "cancelled", "运行已被取消"
+    if not started:
+        return "error", str(result.error or "执行核异常")[:280]
+    bad = next((r for r in rows if r.get("status") == "error"), None)
+    if bad is not None:
+        return "error", ("命令 " + str(bad.get("id")) + " 未执行完成："
+                         + str(bad.get("message") or "命令异常"))[:280]
+    if not result.passed:
+        bad = next((r for r in rows if r.get("status") == "fail"), None)
+        if bad is not None:
+            return "fail", ("命令 " + str(bad.get("id")) + " 判定未通过："
+                            + str(bad.get("message") or "断言不成立"))[:280]
+        return "fail", "断言未通过"
+    return "pass", str(len(rows)) + " 条命令全部通过"
+
+
+async def h_ui_case(node: Mapping, ctx: ExecutionContext, *, run_children,
+                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """UI 用例步骤（1C）：resolve → execution.ui_core.run_ui → 折成 StepOutcome。
+
+    与 h_api_case 同骨架（ref/身份/不可执行的三道 error 防御同口径），差别在结论折法：
+    - 断言全过 → pass，断言没过 → fail，没跑成 → error（两色纪律同 ui_core 模块头）；
+    - vars 增量 = run_ui 出参里**新出现或变化**的键（驱动器把入参变量整个打底带回，
+      原样交回会让 dispatch 把打底也算成「这一步改的」，审计就废了）；
+    - 制品：blob 走 StepOutcome.artifacts 交 runner 的 persist 落盘，detail 里只留摘要
+      （bytes 进 JSON 列 = 绑参时 TypeError，offload_detail 不会替我们剥它）。
+    """
+    from app.core.config import get_settings
+
+    # 延迟 import：ui_core 顶层 import playwright（驱动器内部还有二次惰性），
+    # 「后端没装浏览器」绝不能表现为「场景引擎 import 不起来」（R95）。
+    from app.modules.execution.ui_core import run_ui
+
+    key = _key_of(node)
+    case_id = str(node.get("ref") or "")
+    if not case_id:
+        msg = "UI 用例步骤没有引用具体用例：请在画布上选择一个 UI 用例"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not (ctx.actor or {}).get("user_id"):
+        # 与 api_case 同一句话的理由：系统触发没有可用发起人，「没身份」与「没权限」
+        # 是两回事，合并成一句会让定时任务全红时完全查不出原因。
+        msg = ("缺少发起人身份：场景由系统触发时需要有归属人才能读取 UI 用例与环境配置，"
+               "请检查场景归属人是否仍存在")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        resolved = await _resolve_ui_case(ctx, case_id)
+    except ApiError as e:
+        msg = "UI 用例不可用：" + e.message
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not resolved.get("executable"):
+        msg = "UI 用例不可执行：" + str(resolved.get("reason") or "无法确定执行形态")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    settings = get_settings()
+    input_vars = dict(ctx.vars)
+    # base_url 与命令里的 ${base_url} 必须同源（R105/D3）：命令由 run_ui 按本层变量渲染，
+    # 驱动器的相对 open 前缀却吃 base_url 参数——两个来源会在「场景临时换了运行环境」时
+    # 劈叉成「命令拼出来是 A 站、前缀指 B 站」。运行期变量层（ctx.vars）优先，
+    # 用例自己环境里解析出的 base_url 兜底（与 resolve 的可执行判定口径兼容）。
+    base_url = ctx.vars.get("base_url") or resolved.get("base_url")
+    t0 = time.perf_counter()
+    result = await run_ui(
+        list(resolved.get("commands") or []),
+        elements=dict(resolved.get("elements") or {}),
+        variables=input_vars,
+        base_url=base_url,
+        headless=settings.ui_headless,
+        browser_channel=settings.ui_browser_channel,
+        timeout_ms=settings.ui_command_timeout_ms,
+        should_cancel=lambda: is_cancelled(ctx.bus, ctx.run_id))
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    started = bool(result.ok)
+    status, message = _ui_status(result, started=started)
+    name = str(resolved.get("case_name") or node.get("name") or "UI 用例")
+
+    # 制品：blob → StepOutcome.artifacts（runner 落盘），detail 只留摘要（无 blob）。
+    # step_key 用**画布步骤 key**（report_get 的制品按 run 步骤对得上号），命令 id 留在
+    # command 键里保 provenance；摘要形状（kind/step_key/bytes）与 T9 的 art_refs 同族。
+    artifacts: list[dict] = []
+    summaries: list[dict] = []
+    for a in result.artifacts or []:
+        blob = a.get("blob") or b""
+        artifacts.append({"kind": str(a.get("kind") or "SCREENSHOT"), "blob": blob,
+                          "step_key": key, "command": str(a.get("step_id") or ""),
+                          "reason": a.get("reason")})
+        summaries.append({"kind": str(a.get("kind") or "SCREENSHOT"), "step_key": key,
+                          "command": str(a.get("step_id") or ""), "bytes": len(blob),
+                          "reason": a.get("reason")})
+
+    # response：UI 步没有 HTTP 响应，这里放的是**占位，不是假状态码**——
+    # runner 的单步重跑（runner.py 的 detail.response 读取）靠这个键存在而不去
+    # _fallback_response 找邻居步骤（邻居是 api 步，把它的响应冒充成 UI 步的更糟）。
+    detail = _detail(ctx, key=key, request={"case_id": case_id, "case_name": name,
+                                            "commands": len(result.commands or [])},
+                     response={"status": None, "body": None},
+                     assertions=[a for c in (result.commands or [])
+                                 for a in (c.get("assertions") or [])],
+                     error=result.error)
+    detail["commands"] = result.commands or []
+    detail["artifacts"] = summaries
+    detail["case_id"] = case_id
+    detail["case_name"] = name
+
+    new_vars = {k: v for k, v in (result.vars or {}).items()
+                if k not in input_vars or input_vars[k] != v}
+    return StepOutcome(status, message, detail, vars=new_vars,
+                       elapsed_ms=elapsed_ms, artifacts=artifacts)
 
 
 # —— sleep：取消要落在长等待里（§8.2） ——————————————————
@@ -801,6 +942,7 @@ async def h_foreach(node: Mapping, ctx: ExecutionContext, *, run_children,
 
 HANDLERS: dict = {
     "api_case": h_api_case,
+    "ui_case": h_ui_case,
     "http_direct": h_http_direct,
     "sleep": h_sleep,
     "loop": h_loop,
@@ -814,7 +956,7 @@ HANDLERS: dict = {
     "set_var": h_set_var,
     "group": h_group,
 }
-# ui_case / adb_case 故意不在表里（R48）：1C/1D 才有执行器，见 PENDING_KINDS
+# adb_case 故意不在表里（R48）：1D 才有执行器，见 PENDING_KINDS（ui_case 已于 1C T10 注册）
 
 
 async def dispatch(node: Mapping, ctx: ExecutionContext, *, run_children,

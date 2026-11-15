@@ -439,6 +439,17 @@ def test_runner_crosses_modules_only_via_registry() -> None:
     assert "http={" not in src, "runner 是 http=None 的内部件，不得声明 HTTP 面"
 
 
+def test_handlers_crosses_modules_only_via_registry() -> None:
+    """1C T10 扩展：1B 时 ui_case 不注册所以 handler 侧无 ui_test 之虞；现在注册了，
+    ui_case_resolve 也必须只走 REGISTRY（禁词加 ui_test，同 api_test 一条纪律）。"""
+    import app.modules.scenario.engine.handlers as handlers_mod
+
+    src = Path(handlers_mod.__file__).read_text(encoding="utf-8")
+    assert "ui_test" not in src, "引擎不得 import ui_test（契约 1），ui_case 取数只走 REGISTRY"
+    assert "api_test" not in src, "引擎不得 import api_test（契约 4），取数只走 REGISTRY"
+    assert "REGISTRY" in src, "api_case/ui_case/环境解析必须经注册表出口"
+
+
 # —— §8.8 的 64KB 线在**真执行链**上生效（runner 的 offload_detail 接线） ————
 
 
