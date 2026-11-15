@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Pair = list[str]  # ["k","v"]
 
@@ -16,7 +16,16 @@ class Assertion(BaseModel):
     type: str
     path: str | None = None          # json_path_equals 用
     expected: Any = None
-    timeout_ms: int | None = None    # response_time_lt 用
+    timeout_ms: int | None = None    # response_time_lt 用 / script 单条超时
+    code: str | None = None          # script 用：脚本正文（1B §8.5）
+
+    @model_validator(mode="after")
+    def _script_needs_code(self) -> Assertion:
+        # 字段级 after 校验器对「缺省值」不运行（pydantic v2），script 漏填 code 会静默过关，
+        # 所以必须在 model 级判：缺正文要在 422 拦住，而不是跑起来才说「没有脚本」。
+        if self.type == "script" and not (self.code and self.code.strip()):
+            raise ValueError("script 断言必须填 code 脚本正文")
+        return self
 
     @field_validator("type")
     @classmethod

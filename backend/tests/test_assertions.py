@@ -19,8 +19,14 @@ def test_all_types():
     assert _res([{"type": "header_exists", "expected": "X-Trace"}])["passed"]
     assert _res([{"type": "response_time_lt", "expected": 1000}])["passed"]
     assert not _res([{"type": "response_time_lt", "timeout_ms": 50}])["passed"]  # 兼容 timeout_ms
-    s = _res([{"type": "script", "code": "assert True"}])
-    assert not s["passed"] and "1B" in s["error"]
+    # 1B 起 script 断言真求值（§8.5）；旧的「恒失败并注明 1B 开放」已失效，
+    # 留在那里就是一行自相矛盾的绿，故一并改写。
+    ok = _res([{"type": "script", "code": "assert True"}])
+    assert ok["passed"] is True
+    bad = _res([{"type": "script", "code": "assert 1 == 2"}])
+    assert not bad["passed"] and "AssertionError" in bad["error"]
+    no = _res([{"type": "script"}])
+    assert not no["passed"] and "code" in no["error"]
     u = _res([{"type": "weird"}])
     assert not u["passed"] and "未知断言类型" in u["error"]
 

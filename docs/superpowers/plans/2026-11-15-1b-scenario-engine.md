@@ -184,15 +184,35 @@ web/src/runs/sse.ts                       # 由 agent/sse.ts 抽通用「fetch +
 ### Task 5: 脚本沙箱（§8.5）+ script 断言真求值
 
 **Files:**
-- Create: `backend/app/modules/scenario/sandbox.py`
+- Create: `backend/app/shared/sandbox.py`（**不是** `modules/scenario/sandbox.py`，理由见下）
 - Modify: `backend/app/shared/assertions.py`（script 类型从「脚本断言 1B 开放」占位改为真跑沙箱；不新增依赖）
 - Test: `backend/tests/test_sandbox.py`
+
+> **落点修正（写码前的层级取证）**：§8.5 沙箱服务的对象是「前置/后置/脚本步骤/断言脚本」，
+> 前置后置与 script 断言属 1A 已有的 api_test 资产，断言引擎在 `app/shared/assertions.py`。
+> 放 `modules/scenario/` 会造成两处结构伤害：① `shared/assertions.py` 必须 import `app.modules.*`
+> —— shared 是全仓最底层（现状只 import `app.core.errors` 与标准库），一旦反向依赖模块，
+> 谁都能找到理由往下插；② api_test 跑 script 断言就要跨模块 import scenario，违反契约 1
+> 「modules 之间只经 service/事件总线互调」。沙箱是纯函数（无 DB、无模块依赖），shared 才是
+> 它的真实层级；scenario 的 script handler 与 shared 的 script 断言因此共用同一份白名单，
+> 安全口径全仓只有一份。
+
+> **补第二处缺口**：`api_test/schemas.Assertion` 只有 `type/path/expected/timeout_ms`，
+> **没有地方放脚本正文**（pydantic 会静默丢掉前端传来的 `code`，DB 里存的断言 dict 也就
+> 没有正文，1A 才只写了「1B 开放」占位）。故本任务给 `Assertion` 加 `code: str | None = None`，
+> 并用 `mode=after` 校验器要求 `type=="script"` 时 code 非空（缺失 → 422，而不是运行时才说
+> 「没有脚本」）。`RequestObject` 走 `model_dump(exclude_none=True)`，非 script 断言不会多出
+> `code: null` 键，DB 里既有 JSON 零迁移。同时 `evaluate()` 加 keyword-only `variables=None`
+> （默认 None 保持既有调用方 `execution/core.py:93` 兼容），`run_api` 把已渲染的 variables
+> 传进去，脚本断言因此能读变量。
 
 **Interfaces:**
 - Produces: `run_script(code, *, ctx_vars, last_response=None, timeout_s=5, max_output=64_000, url_allowlist=None) -> ScriptResult{ok, vars, logs, error, truncated}`
 - 机制（§8.5 原文对齐）：`exec(code, restricted_globals)`；`__builtins__` 白名单（len/range/str/dict/list/int/float/bool/sorted/min/max/sum/abs/round/enumerate/zip/any/all/isinstance 等）；预绑模块名 `json/re/math/datetime/random/time/hashlib/base64/urllib.parse`；自定义 `__import__` 只放白名单，其余 ImportError；源码文本预检拒 `__` dunder 与 `open(/exec(/eval(/compile(`；在 `threading.Thread` + `join(timeout_s)` 内执行，超时 → `error="脚本超时 5s"`。**诚实条款**：Python 线程不可强杀，超时后**不再采信其 vars 输出**，并把这条残余风险写进 docstring——不谎称硬隔离（三期再评估子进程容器化）。
 - 脚本 API：`ctx.vars` 读写（结束取差集回写）、`log(...)`、`assert` 可用；`http.get/post` 助手仅在 `url_allowlist` 命中前缀时放行，否则 error（§10-4）。
 - `assertions.evaluate` 的 script 分支：AssertionError → passed=false + detail=断言消息；其他异常 → passed=false + error 原文。
+- **默认关闭出网**：`url_allowlist=None`（断言与场景脚本的默认值）时 `http.get/post` 一调用
+  即 error，而不是「能访问内网只是没配白名单」；只有调用方显式传前缀列表才放行。
 
 - [ ] **Step 1: 写失败测试**：① 正常脚本改 vars + log → 回写正确、logs 有序；② `import os` → ok=False 且 error 含模块名；③ `open(...)` 文本预检拒绝；④ `ctx.__globals__` 拒绝；⑤ 死循环 → 5s 内返回超时 error，且用一个「sleep 后再写 vars」的脚本证明**超时后 vars 不被采信**；⑥ 打印 200KB → truncated=true 且 logs 总长 ≤64000；⑦ `assert ctx.vars['code']=='0'` 不成立 → 断言判 fail；⑧ 同步改掉 1A 里「脚本断言 1B 开放」的旧断言测试（**别留自相矛盾的绿**）。
 - [ ] **Step 2: 跑红** → **Step 3: 实现** → **Step 4: 跑绿** → **Step 5: Commit** `feat(scenario): restricted-exec sandbox; wire script assertions`

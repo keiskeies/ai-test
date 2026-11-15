@@ -90,5 +90,5 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     else:
         text, truncated = None, False
     view = ResponseView(status=resp.status_code, headers=headers, body_text=text, elapsed_ms=elapsed)
-    results = evaluate(req.get("assertions") or [], view)
+    results = evaluate(req.get("assertions") or [], view, variables=variables or {})
     return RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed, None, results)
