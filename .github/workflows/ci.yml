@@ -39,6 +39,10 @@ jobs:
       - run: pip install -r requirements.txt
       - run: ruff check app scripts tests
       - run: lint-imports
+      # CI 不起 Celery worker（计划 T25 裁定）：pytest 全量走 TP_EXEC_MODE=inline
+      # （conftest 默认，跑的是与 worker 同一份 run_graph，R42）。celery 端到端由
+      # test_golden_1b.py 里的 verify_worker 子进程钉——它在 CI 大声跳过，
+      # 留给本地/夜间任务跑（脚本自建自删一次性 schema，Windows --pool=solo）。
       - run: python -m pytest -q
 
   web:

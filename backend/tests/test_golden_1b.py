@@ -272,7 +272,14 @@ async def test_golden_1b_celery_end_to_end() -> None:
     worker、投递、跨进程收事件、核验终态后全部拆掉（subprocess timeout=240s 兜底）。
     pytest.skip 只在环境明确不可用
     时发生，且**打印原因**：静默跳过的绿在本仓等于撒谎。
+
+    CI 里**大声跳过**（计划 T25 裁定「CI 不起 worker」）：verify_worker 的 scratch
+    根硬编码 D:/tmp，Linux runner 上必炸——跳过要说原因，不许装跑过。
     """
+    if os.environ.get("GITHUB_ACTIONS"):
+        print("\n[GOLDEN-1B][SKIP] CI 环境按计划 T25 不起 worker（scratch 根 D:/tmp 也是 Windows 专用）"
+              "——celery 端到端由本地/夜间任务跑 scripts/verify_worker.py 验证。")
+        pytest.skip("CI 按计划不跑 worker 子进程（见打印）")
     backend = Path(__file__).resolve().parents[1]
     py = sys.executable
 
