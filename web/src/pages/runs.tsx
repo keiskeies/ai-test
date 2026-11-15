@@ -11,27 +11,17 @@ import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
 import { get } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
+import { STATUSES, TRIGGERS } from "../shared/runVocab";
 import type { Page, RunRow } from "../api/api";
 import { useAuth } from "../auth/store";
 
 const PAGE = 20;
 
-// 触发来源徽标：一眼分清「人点的」还是「Pilot 干的」——排障的第一个问题就是谁动的手（§11.4.34）。
-// 四个取值与后端 RunListIn 的 pattern 一致：后端将来落 case/schedule 时这里不会变成生码。
-const TRIGGERS: Record<string, { icon: string; label: string; color: string }> = {
-  debug: { icon: "✎", label: "调试", color: "blue" },
-  agent: { icon: "✦", label: "Pilot", color: "purple" },
-  case: { icon: "▶", label: "用例", color: "cyan" },
-  schedule: { icon: "◷", label: "定时", color: "geekblue" },
-};
-const STATUSES: Record<string, { label: string; color: string }> = {
-  passed: { label: "通过", color: "green" },
-  failed: { label: "断言失败", color: "orange" },
-  error: { label: "请求失败", color: "red" },
-};
-
+// 触发来源与状态的展示词表在 shared/runVocab（与后端 Field(pattern=...) 同源，
+// 由 runVocab.test.ts 钉死）：原先这两张表写死在本文件里，漂到过「筛选项里有 case、
+// 后端 422 拒绝」和「T9 的 queued/running/cancelled 画成生码」两种实际故障。
 function TriggerTag({ value }: { value: string }) {
-  const m = TRIGGERS[value] ?? { icon: "?", label: value, color: "default" };
+  const m = TRIGGERS[value] ?? { icon: "?", label: value, color: "default" as const };
   return <Tag data-testid="run-trigger" color={m.color}>{m.icon + " " + m.label}</Tag>;
 }
 

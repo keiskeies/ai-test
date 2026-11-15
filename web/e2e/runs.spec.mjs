@@ -89,6 +89,15 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   // 6) 清掉状态筛选，再按触发方式筛：全是 debug → 一条不少；换成 Pilot → 一条不剩
   await clearFilter(page, "runs-filter-status");
   await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 10_000 });
+  // 筛选项必须与后端 pattern 同源（shared/runVocab + runVocab.test.ts 钉数据源，这里钉页面真用上没）：
+  // 「用例」是老页面的本地词表里有的、后端 422 拒绝的取值——用户一选就演成「记录没取到」。
+  await page.getByTestId("runs-filter-trigger").click();
+  const triggerOpts = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
+    .locator(".ant-select-item-option");
+  await expect(triggerOpts).toHaveCount(5);
+  await expect(triggerOpts.filter({ hasText: "用例" })).toHaveCount(0);
+  await expect(triggerOpts.filter({ hasText: "手动" })).toHaveCount(1);
+  await page.keyboard.press("Escape");
   await page.getByTestId("runs-filter-trigger").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "Pilot" }).first().click();

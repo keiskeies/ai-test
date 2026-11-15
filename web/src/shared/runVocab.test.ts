@@ -1,0 +1,86 @@
+// 展示词表 ↔ 后端 Field(pattern=...) 的契约测试。
+//
+// 这类漂移肉眼看不出来、e2e 也未必走到（要真去点那个筛选项），但它是**用户点一下就报错**
+// 的级别：TRIGGERS 里有 `case` 而后端 pattern 不收 → 选「用例」→ 422 → 页面演「记录没取到」。
+// 所以这里不比对「我记得的后端词表」，而是**从后端源码把 pattern 抠出来**当场对。
+// 后端不在同一仓库层级时直接失败，不静默跳过：跳过的契约测试等于没有契约。
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { STATUSES, TRIGGERS } from "./runVocab";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const BACKEND_SVC = join(HERE, "../../../backend/app/modules/execution/services.py");
+
+const src = (() => {
+  try {
+    return readFileSync(BACKEND_SVC, "utf8");
+  } catch {
+    throw new Error("读不到后端 execution/services.py：" + BACKEND_SVC + "（词表契约测试不能跳过）");
+  }
+})();
+
+/** 从源码里抠 `^(a|b|c)$` 形态的 pattern，取值集合。 */
+function patternValues(re: RegExp): string[] {
+  const m = src.match(re);
+  if (!m) throw new Error("后端源码里找不到预期的 pattern：" + re.source);
+  return m[1].split("|");
+}
+
+const triggerPattern = patternValues(/trigger: str \| None = Field\(default=None, pattern="\^\(([^)]*)\)\$"/);
+const statusPattern = patternValues(/RUN_STATUS_PATTERN = "\^\(([^)]*)\)\$"/);
+
+/** 递归列出目录下的 .py（跳过 __pycache__）。 */
+function moduleFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === "__pycache__" || e.name.startsWith(".")) continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...moduleFiles(p));
+    else if (e.name.endsWith(".py")) out.push(p);
+  }
+  return out;
+}
+
+describe("运行记录展示词表与后端 pattern 同源", () => {
+  it("触发来源：前端能筛的，后端全都收（多一个就是 422）", () => {
+    expect(Object.keys(TRIGGERS).sort()).toEqual([...triggerPattern].sort());
+  });
+
+  it("触发来源：后端写的每个值前端都有中文名（少了就画生码）", () => {
+    for (const t of triggerPattern) expect(TRIGGERS[t], "缺触发来源文案: " + t).toBeTruthy();
+  });
+
+  it("状态：六态一一对应（T9 起库里真会写 queued/running/cancelled）", () => {
+    expect(Object.keys(STATUSES).sort()).toEqual([...statusPattern].sort());
+  });
+
+  it("库里实际会写入的 trigger 值，前端都有文案", () => {
+    // 只测 pattern 不够：pattern 允许但代码从不写的值无所谓，代码写了但文案没有的才炸。
+    // 写入点不在 execution/services.py（那半边只读），在 scenario / api_test 两处，
+    // 所以扫整个 app/modules 目录，别只盯着一个文件——上一版就栽在「以为 pattern 所在文件就是写入点」。
+    const written = new Set<string>();
+    for (const rel of moduleFiles(join(HERE, "../../../backend/app/modules"))) {
+      for (const m of readFileSync(rel, "utf8").matchAll(/trigger="([a-z_]+)"/g)) written.add(m[1]);
+    }
+    // 至少要真抠到东西，抠不到说明后端改了写法、这条测试已经失效
+    expect(written.size, "没抠到任何 trigger= 字面量，测试本身失效了").toBeGreaterThan(0);
+    for (const t of written) {
+      expect(triggerPattern, "后端写了 " + t + " 但 pattern 不收").toContain(t);
+      expect(TRIGGERS[t], "后端写了 " + t + " 但前端没文案").toBeTruthy();
+    }
+  });
+
+  it("每张表都有中文文案与配色，不留空壳", () => {
+    for (const [k, v] of Object.entries(TRIGGERS)) {
+      expect(v.label, k).toBeTruthy();
+      expect(v.icon, k).toBeTruthy();
+      expect(v.color, k).toBeTruthy();
+    }
+    for (const [k, v] of Object.entries(STATUSES)) {
+      expect(v.label, k).toBeTruthy();
+      expect(v.color, k).toBeTruthy();
+    }
+  });
+});
