@@ -19,7 +19,8 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `"${PY}" -m uvicorn app.server:app --port 8321`,
+      // 先跟到 head 再起服务：e2e 库落后一版就是满屏 500，排查成本极高
+      command: `"${PY}" -m alembic upgrade head && "${PY}" -m uvicorn app.server:app --port 8321`,
       cwd: path.join(ROOT, "backend"),
       env: {
         TP_ENV: "e2e",
@@ -35,6 +36,16 @@ export default defineConfig({
         TP_MODEL_SEED_NAME: "fake-basic",
       },
       url: BACKEND + "/api/v1/healthz",
+      timeout: 120_000,
+      reuseExistingServer: true,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+    {
+      // 靶场：真 HTTP 目标（e2e 的调试请求真的打到它，不用假传输）
+      command: `"${PY}" scripts/target_app.py`,
+      cwd: path.join(ROOT, "backend"),
+      url: "http://127.0.0.1:9999/healthz",
       timeout: 120_000,
       reuseExistingServer: true,
       stdout: "pipe",

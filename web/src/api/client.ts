@@ -59,4 +59,6 @@ export const post = <T>(path: string, body?: unknown, opts?: RequestInit & { sil
   api<T>(path, { ...opts, method: "POST", body: JSON.stringify(body ?? {}) });
 export const patch = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "PATCH", body: JSON.stringify(body ?? {}) });
-export const del = <T>(path: string) => api<T>(path, { method: "DELETE" });
+// DELETE 也带 JSON body：后端入参模型统一从 body 读 project_id 等字段
+export const del = <T>(path: string, body?: unknown) =>
+  api<T>(path, { method: "DELETE", ...(body === undefined ? {} : { body: JSON.stringify(body) }) });

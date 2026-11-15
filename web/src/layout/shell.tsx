@@ -108,7 +108,7 @@ function ProjectSwitcher() {
   return (
     <div data-testid="project-switcher" style={{ minWidth: 240 }}>
       <Select
-        style={{ width: "100%%" }}
+        style={{ width: "100%" }}
         placeholder="选择项目"
         value={project?.id}
         options={opts.map((o) => ({ value: o.id, label: o.name }))}
