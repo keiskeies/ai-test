@@ -54,7 +54,16 @@ async def _case(db, project_id: str, case_id: str) -> ApiCase:
 async def _visible_case(db, ctx, project_id: str, case_id: str) -> ApiCase:
     c = await _case(db, project_id, case_id)
     assert_row_visible(c, ctx, what="用例不存在")
+    await assert_def_alive(db, ctx, project_id, c.definition_id)
     return c
+
+
+async def assert_def_alive(db, ctx, project_id: str, definition_id: str) -> None:
+    """用例可达性跟着定义走：定义缺失/回收 → 同码 404（不泄露存在性）。"""
+    d = (await db.execute(select(ApiDefinition).where(ApiDefinition.id == definition_id,
+                              ApiDefinition.project_id == project_id))).scalar_one_or_none()
+    if d is None or d.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": definition_id})
 
 
 async def _dataset(db, project_id: str, dataset_id: str) -> DataSet:
@@ -92,6 +101,8 @@ async def api_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.CaseOut
     if defn is None:
         raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": payload.definition_id})
     assert_row_visible(defn, ctx, what="接口定义不存在")
+    if defn.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": payload.definition_id})
     if payload.dataset_id:
         await _dataset(ctx.db, payload.project_id, payload.dataset_id)
     c = ApiCase(project_id=payload.project_id, definition_id=payload.definition_id,
@@ -121,6 +132,7 @@ async def api_case_list(payload: schemas.CaseListIn, ctx) -> BaseModel:
                                    visible_clause(ApiCase, ctx),
                                    ApiCase.status == ("recycled" if payload.recycled else "normal"))
     if payload.definition_id:
+        await assert_def_alive(ctx.db, ctx, payload.project_id, payload.definition_id)
         stmt = stmt.where(ApiCase.definition_id == payload.definition_id)
     stmt = stmt.order_by(ApiCase.sort, ApiCase.id)
     page = await paginate(ctx.db, stmt, cursor_col=ApiCase.id, row_key=lambda r: r.id,

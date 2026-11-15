@@ -84,6 +84,7 @@ class ApiDefCreateIn(BaseModel):
 
 class ApiDefListIn(BaseModel):
     project_id: str
+    recycled: bool = False  # True=回收站视图
     cursor: str | None = None
     size: int = Field(default=50, ge=1, le=200)
 

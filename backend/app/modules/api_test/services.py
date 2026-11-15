@@ -50,7 +50,8 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
                                                           ApiDefinition.name == payload.name))
     ).scalar_one_or_none()
     if dup is not None:
-        raise ApiError("conflict", "接口名已存在", 409, {"name": payload.name})
+        msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
+        raise ApiError("conflict", msg, 409, {"name": payload.name})
     method = _norm_method(payload.method)
     req = payload.request.model_dump(exclude_none=True) if payload.request else None
     e = ApiDefinition(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
@@ -73,9 +74,11 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> BaseModel:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:def:read")
     assert ctx.db is not None
+    # 定义 status = draft/complete/recycled 三态：正常视图 = 非回收（draft/complete 都算），回收视图 = recycled
     stmt = (
         select(ApiDefinition)
-        .where(ApiDefinition.project_id == payload.project_id, visible_clause(ApiDefinition, ctx))
+        .where(ApiDefinition.project_id == payload.project_id, visible_clause(ApiDefinition, ctx),
+               ApiDefinition.status == "recycled" if payload.recycled else ApiDefinition.status != "recycled")
         .order_by(ApiDefinition.id)
     )
     page = await paginate(ctx.db, stmt, cursor_col=ApiDefinition.id, row_key=lambda r: r.id,
@@ -96,6 +99,8 @@ async def api_definition_get(payload: schemas.ApiDefGetIn, ctx) -> schemas.ApiDe
     assert ctx.db is not None
     e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
     assert_row_visible(e, ctx, what="接口定义不存在")
+    if e.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": e.id})
     return _out(e)
 
 
@@ -112,6 +117,8 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
     assert ctx.db is not None
     e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
     assert_row_visible(e, ctx, what="接口定义不存在")
+    if e.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在（在回收站，请先恢复）", 404, {"definition_id": e.id})
     if e.version != payload.version:
         raise ApiError("conflict", "版本冲突：他人已修改，请刷新后重试", 409,
                        {"current_version": e.version, "your_version": payload.version})
@@ -140,6 +147,48 @@ async def _fetch(db, project_id: str, definition_id: str) -> ApiDefinition:
     if e is None:
         raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": definition_id})
     return e
+
+
+@service(
+    perm="api:def:delete",
+    effect="destructive",
+    name="api_definition_delete",
+    description="接口定义放入回收站（软删；用例不删，随定义整体不可达，restore 原样回归）",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/delete", "tags": ["api_test"]},
+    resident=False,
+)
+async def api_definition_delete(payload: schemas.ApiDefGetIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:delete")
+    assert ctx.db is not None
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    if e.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": e.id})
+    e.status = "recycled"
+    await ctx.db.commit()
+    return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_restore",
+    description="从回收站恢复接口定义",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/restore", "tags": ["api_test"]},
+    resident=False,
+)
+async def api_definition_restore(payload: schemas.ApiDefGetIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    if e.status != "recycled":
+        raise ApiError("not_found", "接口定义不在回收站", 404, {"definition_id": e.id})
+    e.status = "complete" if e.request else "draft"
+    await ctx.db.commit()
+    return _out(e)
 
 
 # —— 调试执行（T8）：传输钩子仅供测试注入（与 tasks.set_gateway_factory 同款） ——
@@ -176,6 +225,8 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     if payload.definition_id is not None:
         e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
         assert_row_visible(e, ctx, what="接口定义不存在")
+        if e.status == "recycled":
+            raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": e.id})
         req = dict(e.request or {})
         req.setdefault("method", e.method)
         req.setdefault("url", e.path)
@@ -189,7 +240,9 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         if cs.status != "normal":
             raise ApiError("not_found", "用例不存在", 404, {"case_id": cs.id})
         defn = await ctx.db.get(_AD, cs.definition_id)
-        req = merge_request(defn, cs) if defn is not None else None
+        if defn is None or defn.status == "recycled":
+            raise ApiError("not_found", "用例所属接口在回收站", 404, {"case_id": cs.id})
+        req = merge_request(defn, cs)
         if req is None:
             raise ApiError("validation_failed", "用例不可执行：定义无请求对象且用例未覆盖 url", 422)
         explicit_timeout = "timeout_ms" in req
