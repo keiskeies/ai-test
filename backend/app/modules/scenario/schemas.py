@@ -75,7 +75,7 @@ class ScenarioCreateIn(BaseModel):
     variables: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = Field(default=None, ge=1000)
-    # T20b 公共断言：场景级质量门，执行期对最后一步响应求值；空 = 不启用
+    # T20b 公共断言：场景级质量门，执行期对**每一个发出请求的步骤**求值（R88）；空 = 不启用
     common_assertions: list[dict[str, Any]] = Field(default_factory=list)
     env_id: str | None = None
     project_public: bool = True

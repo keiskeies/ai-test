@@ -30,7 +30,8 @@ class Scenario(ProjectScopedMixin, TimestampMixin, Base):
     variables: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 场景变量层（四层之一）
     fail_fast: Mapped[bool] = mapped_column(SmallInteger, nullable=False, default=True)
     max_runtime_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 空=全局默认（§8.2）
-    # T20b 公共断言（场景级质量门）：执行期拓扑跑完后对最后一步响应求值。
+    # T20b 公共断言（场景级质量门）：执行期对**每一个发出请求的步骤**逐条求值（R88 语义修正，
+    # 原先做成了「拓扑跑完对末步判一次」）。列本身与语义无关，故不需要新迁移。
     # 可空：NULL 与 [] 等价 = 不启用（老场景零行为变化）。
     common_assertions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
