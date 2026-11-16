@@ -132,17 +132,35 @@ async def _seed_ui_via_services(db, proj_id: str, admin, env_id: str) -> None:
     种子和人点出来走同一条路，两道保存门（协议 + 元素引用）才一起被验证。
 
     调用形状照 case_services._scenario_refs：REGISTRY.get → model_validate → handler。
-    ctx 用 bootstrap 建出的系统管理员（is_system_admin + "*"），与人在界面上的权限档位一致。
+
+    **ctx 用 demo_pm（项目管理员），不用 bootstrap admin**（真走查时量出来的）：
+    owner_id 是「负责人」列要显示的人，而前端那列拿**项目成员表**换名字。
+    bootstrap admin 是系统管理员、不是这个项目的成员行，于是元素库/UI 用例列表的
+    「负责人」整列渲染成一串 36 位 uuid——演示数据自己在演示页面上难看。
+    demo_pm 是成员（PROJECT_ADMIN），名字换得出来。
+    权限集合也不硬写 `{"*"}`：走 `perms_for` 取这个人在这个项目里**真实**的那套
+    （PROJECT_ADMIN = `*` 减 `system:*`）。种子既然要和人走同一条路，权限档位也得一致——
+    拿超集跑通的种子，不等于人在界面上跑得通。
+    成员还没建出来时（单独跑本函数）退回 admin，只是不好看，不影响能不能建。
     """
     import app.modules.ui_test.case_services  # noqa: F401  触发 @service 注册
     import app.modules.ui_test.element_services  # noqa: F401
     import app.modules.ui_test.module_services  # noqa: F401
     from app.core.registry import REGISTRY
     from app.core.service import ServiceCtx
+    from app.modules.iam.models import User
+    from app.modules.iam.project_services import perms_for
     from app.modules.ui_test.models import UiCase, UiElement, UiModule
 
-    ctx = ServiceCtx(entry="http", user_id=admin.id, user_name=admin.name,
-                     is_system_admin=True, perms={"*"}, db=db)
+    # 先 flush 再取权限：首跑时 ProjectMember 是这一轮 db.add 出来的，而会话 autoflush=False
+    # （core/db.py:75）——不 flush 的话 perms_for 查不到成员行，返回空集，
+    # 种子会在自己的第一道权限门上摔死（tests/test_tool_surface_1b.py 的 seed 幂等用例
+    # 跑的就是这个全新库路径，它比任何手工演示都更早发现这件事）。
+    await db.flush()
+    owner = (await db.execute(select(User).where(User.account == "demo_pm"))).scalar_one_or_none() or admin
+    ctx = ServiceCtx(entry="http", user_id=owner.id, user_name=owner.name,
+                     is_system_admin=owner.is_system_admin,
+                     perms=await perms_for(db, owner, proj_id), db=db)
 
     async def _call(name: str, payload: dict):
         spec = REGISTRY.get(name)
@@ -175,6 +193,11 @@ async def _seed_ui_via_services(db, proj_id: str, admin, env_id: str) -> None:
         else:
             eids[name] = ex.id
             print("[seed] 元素已存在:", name)
+            # 自愈只动 owner：旧版种子用 bootstrap admin 建（前端换不出名字 → 负责人列
+            # 显示 uuid）。其余字段（定位器/备注）可能被人改过，一个字都不碰。
+            if ex.owner_id != owner.id:
+                ex.owner_id = owner.id
+                print("[seed] 元素负责人已自愈: " + name)
 
     ex = (await db.execute(select(UiCase).where(
         UiCase.project_id == proj_id, UiCase.name == DEMO_UI_CASE))).scalar_one_or_none()
@@ -185,6 +208,9 @@ async def _seed_ui_via_services(db, proj_id: str, admin, env_id: str) -> None:
         print("[seed] UI 用例已建:", DEMO_UI_CASE)
     else:
         print("[seed] UI 用例已存在:", DEMO_UI_CASE)
+        if ex.owner_id != owner.id:
+            ex.owner_id = owner.id
+            print("[seed] UI 用例负责人已自愈: " + DEMO_UI_CASE)
 
 
 async def main() -> int:

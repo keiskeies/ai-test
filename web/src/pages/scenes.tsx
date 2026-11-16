@@ -19,6 +19,7 @@ import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
 import { flatten, subtreeIds } from "../shared/moduleTree";
 import { sceneApi } from "../api/scene";
+import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
 import type { components } from "../api/schema";
 import type { CaseRow, MemberRow, Page } from "../api/api";
@@ -77,7 +78,8 @@ function ScenesWorkbench() {
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(false);
   const [sel, setSel] = useState<string[]>([]);
-  const [members, setMembers] = useState<Record<string, string>>({});
+  // 三态：加载中/拉挂了下不了结论，别把真成员判成「非项目成员」（shared/ownerName.ts）
+  const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -92,13 +94,14 @@ function ScenesWorkbench() {
   }, [pid, inRecycled]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
+    setMembers(MEMBERS_LOADING);
     void (async () => {
       try {
         const m = await get<Page<MemberRow>>("/projects/" + encodeURIComponent(pid) + "/members", { silent: true });
         const map: Record<string, string> = {};
         for (const x of m.items) map[x.user_id] = x.name ?? x.account ?? x.user_id;
-        setMembers(map);
-      } catch { /* 成员名只是展示糖，拿不到就回落 id */ }
+        setMembers(membersReady(map));
+      } catch { setMembers(MEMBERS_FAILED); } // 如实标失败，不静默把 uuid 当名字摊出去
     })();
   }, [pid]);
 
@@ -334,7 +337,7 @@ function ScenesWorkbench() {
             ), key: "cron", width: 64, render: () => (
               <Typography.Text type="secondary" data-testid="scene-cron">-</Typography.Text>) },
             { title: "负责人", key: "owner", width: 96, render: (_, r) => (
-              <span>{r.owner_id ? (members[r.owner_id] ?? r.owner_id) : "—"}</span>) },
+              <span>{ownerLabel(r.owner_id, members)}</span>) },
             { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
               // 分钟级（列宽 150 装不下秒），换算走 shared/timefmt：
               // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）。

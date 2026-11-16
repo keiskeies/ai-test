@@ -12,6 +12,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get } from "../api/client";
 import { uiApi } from "../api/ui";
+import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
@@ -29,7 +30,9 @@ function CasesList() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "ui:case:create");
   const [rows, setRows] = useState<Row[]>([]);
-  const [members, setMembers] = useState<Record<string, string>>({});
+  // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
+  // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
+  const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
@@ -40,15 +43,17 @@ function CasesList() {
     } catch { /* toast 已在 client 里弹 */ } finally { setLoading(false); }
   }, [pid]);
   useEffect(() => { void load(); }, [load]);
-  // 负责人列要名字不是 id：成员表拉一次（展示糖，拿不到回落 id——同 scenes.tsx 口径）
+  // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
+  // 不静默把 uuid 当名字摊出去——同 scenes.tsx 一起改的口径。
   useEffect(() => {
+    setMembers(MEMBERS_LOADING);
     void (async () => {
       try {
         const m = await get<Page<MemberRow>>("/projects/" + encodeURIComponent(pid) + "/members", { silent: true });
         const map: Record<string, string> = {};
         for (const x of m.items) map[x.user_id] = x.name ?? x.account ?? x.user_id;
-        setMembers(map);
-      } catch { /* 回落 id */ }
+        setMembers(membersReady(map));
+      } catch { setMembers(MEMBERS_FAILED); }
     })();
   }, [pid]);
 
@@ -84,7 +89,7 @@ function CasesList() {
             return <Tag color={m?.color ?? "default"}>{m?.label ?? r.last_run_status}</Tag>;
           } },
           { title: "负责人", key: "owner", width: 110, render: (_, r) => (
-            <span>{r.owner_id ? (members[r.owner_id] ?? r.owner_id) : "—"}</span>) },
+            <span>{ownerLabel(r.owner_id, members)}</span>) },
           { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}

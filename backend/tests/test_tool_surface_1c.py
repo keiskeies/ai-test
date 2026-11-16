@@ -270,3 +270,39 @@ async def test_seed_demo_ui_idempotent(client, make_user, session) -> None:
     ids = (await session.execute(select(UiCase.id).where(
         UiCase.project_id == pid, UiCase.name == mod.DEMO_UI_CASE))).scalars().all()
     assert len(ids) == 1 and ids[0] == c_id, "第二遍不许重复建用例（幂等承诺）"
+
+
+async def test_seed_demo_ui_owner_is_project_member(client, make_user, session) -> None:
+    """种子的 UI 资产 owner 必须落在**项目成员**身上——「负责人」列靠成员表换名字。
+
+    真走查量出来的缺陷：旧版种子拿 bootstrap admin 建（系统管理员，不是这个项目的成员行），
+    前端那列查不到名字就回落 uuid，于是元素库与 UI 用例列表的「负责人」整列是 36 位串——
+    演示数据在演示页面上自己难看（纪律 1 的反面：不是假数据，是难看且没法解释的数据）。
+    顺带钉住「种子和人同权限档位」的连带后果：ctx 现在用 demo_pm 在项目里真实那套权限
+    （`perms_for`），首跑时 ProjectMember 只 db.add 过而会话 autoflush=False，
+    不先 flush 就取权限会拿到空集，种子在自己第一道权限门上摔死——本用例跑全新库，
+    那个 bug 在这里就是红。
+    """
+    from sqlalchemy import select
+
+    from app.modules.iam.models import Project, ProjectMember, User
+    from app.modules.ui_test.models import UiCase, UiElement
+
+    mod = _load_seed()
+    assert await mod.main() == 0
+    await session.rollback()
+
+    pid = (await session.execute(select(Project.id).where(
+        Project.name == mod.DEMO_PROJECT))).scalar_one()
+    pm_id = (await session.execute(select(User.id).where(User.account == "demo_pm"))).scalar_one()
+    member_of = set((await session.execute(
+        select(ProjectMember.user_id).where(ProjectMember.project_id == pid))).scalars().all())
+    assert pm_id in member_of, "demo_pm 必须是演示项目的成员（不然这测试钉的就是空话）"
+
+    owners = set((await session.execute(
+        select(UiElement.owner_id).where(UiElement.project_id == pid))).scalars().all())
+    case_owner = (await session.execute(select(UiCase.owner_id).where(
+        UiCase.project_id == pid, UiCase.name == mod.DEMO_UI_CASE))).scalar_one()
+    assert owners and owners <= member_of, "元素负责人必须都是项目成员，实际 " + str(owners)
+    assert case_owner in member_of, "UI 用例负责人必须是项目成员"
+    assert owners == {case_owner} == {pm_id}, "演示 UI 资产统一挂在 demo_pm 名下（负责人列显示同一个人）"
