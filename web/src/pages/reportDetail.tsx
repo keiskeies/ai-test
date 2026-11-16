@@ -25,7 +25,8 @@ import type { DebugResult } from "../api/DebugPanel";
 import { fmtTime } from "../shared/timefmt";
 import { STEP_STATUSES, STATUSES, SUBJECT_TYPES, TRIGGERS } from "../shared/runVocab";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
-import { assertionRows, cmdRows, shotsByCommand, type UiArtifactRef } from "../ui/debugRows";
+import { assertionRows, cmdRows, orderKeysByHints, shotsByCommand, stepTreeHints, stepTreeLabel,
+  type StepTreeHint, type UiArtifactRef } from "../ui/debugRows";
 import { PassRing } from "./reports";
 import Canvas from "../scene/Canvas";
 import { useSceneStore } from "../scene/store";
@@ -70,22 +71,31 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
   return m;
 }
 
-function StepTree(props: { steps: ReportStepSummary[]; active: string | null; onPick: (k: string) => void }) {
+function StepTree(props: {
+  steps: ReportStepSummary[]; active: string | null; onPick: (k: string) => void;
+  hints: Record<string, StepTreeHint>;
+}) {
   const byParent = useMemo(() => childKeys(props.steps), [props.steps]);
-  const rows: Array<{ s: ReportStepSummary; depth: number }> = [];
-  const rec = (parent: string | null, depth: number) => {
+  const rows: Array<{ s: ReportStepSummary; depth: number; parentKind: string | null }> = [];
+  const rec = (parent: string | null, depth: number, parentKind: string | null) => {
     const list = parent === null
       ? props.steps.filter((s) => !s.parent_step_key)
       : byParent.get(parent) ?? [];
-    for (const s of list) {
-      rows.push({ s, depth });
-      rec(s.step_key, depth + 1);
+    // 后端按 step_key 字母序返回（report_services.py:248），执行顺序在这一步捡回来：
+    // 图上读得到的按图上的序，读不到的（独立 UI 运行的命令行）保持原序排在后面。
+    const ordered = orderKeysByHints(list.map((s) => s.step_key), props.hints);
+    const byKey = new Map(list.map((s) => [s.step_key, s]));
+    for (const key of ordered) {
+      const s = byKey.get(key);
+      if (!s) continue;
+      rows.push({ s, depth, parentKind });
+      rec(s.step_key, depth + 1, s.kind);
     }
   };
-  rec(null, 0);
+  rec(null, 0, null);
   return (
     <div style={{ overflow: "auto" }}>
-      {rows.map(({ s, depth }) => {
+      {rows.map(({ s, depth, parentKind }) => {
         const m = STEP_STATUSES[s.status] ?? { label: s.status, color: "default" as const };
         return (
           <div key={s.step_key + ":" + s.row_no} data-testid="report-step-row"
@@ -98,7 +108,10 @@ function StepTree(props: { steps: ReportStepSummary[]; active: string | null; on
             }}>
             <Typography.Text style={{ fontSize: 12, flex: 1, minWidth: 0 }}
               ellipsis={{ tooltip: s.step_key }}>
-              {s.subject_name || s.step_key}
+              {/* UI 命令行不能顶著用例名（7 行逐字相同的树读不出哪行是哪条命令），
+                  非 UI 步空 subject_name 时退图上的节点名（画布早就显示着它），
+                  规则在 ui/debugRows.stepTreeLabel，纯函数有 vitest 钉着 */}
+              {stepTreeLabel(s, parentKind, props.hints[s.step_key]?.name)}
             </Typography.Text>
             {/* 数据集步：行进度 3/10（§11.7.4 折叠语义：一行看完整个展开） */}
             {s.total_rows != null && s.total_rows > 0 && (
@@ -268,6 +281,11 @@ function Detail() {
 
   useEffect(() => loadStep(), [loadStep]);
 
+  // 左树的顺序与名字：读这一份报告自己的 summary_graph 快照（画布用的就是同一份），
+  // 不 join 资产表——资产 purge 后这里照样读得出（§14 自包含）。
+  // 位置在 early return 之前：hook 不能有条件跑（下面两条 return 会跳过它）。
+  const treeHints = useMemo(() => stepTreeHints(report?.summary_graph), [report?.summary_graph]);
+
   if (failed && !report) {
     return <Alert type="error" showIcon message="报告没取到"
       description="链接可能过期、报告属于别的项目，或网络不通" style={{ margin: 24 }} />;
@@ -392,7 +410,7 @@ function Detail() {
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
           styles={{ body: { padding: 0, maxHeight: 520, overflow: "auto" } }}>
-          <StepTree steps={report.steps} active={active}
+          <StepTree steps={report.steps} active={active} hints={treeHints}
             onPick={(k) => { setActive(k); useSceneStore.getState().select(k); }} />
         </Card>
         <Card size="small" title="结果画布（只读）" style={{ flex: 1, minWidth: 0 }}
