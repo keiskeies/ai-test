@@ -2,10 +2,10 @@
 // 数据由父组件加载（列表要共用同一棵树做子树过滤）；这里只管展示与变更动作。
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Dropdown, Empty, Input, Modal, Space, Tag, Tree, Typography, message } from "antd";
+import { Button, Dropdown, Empty, Input, Modal, Space, Tag, Tooltip, Tree, Typography, message } from "antd";
 import { DeleteOutlined, MoreOutlined, PlusOutlined, RestOutlined, UndoOutlined } from "@ant-design/icons";
 import { patch, post } from "../api/client";
-import { purgeDetachedCount, type PurgeReceipt } from "../shared/moduleTree";
+import { purgeDetachedClauses, type PurgeReceipt } from "../shared/moduleTree";
 
 export interface ModNode {
   id: string; parent_id: string | null; name: string; sort: number;
@@ -28,6 +28,11 @@ interface Props {
   apiBase?: string;              // 默认 "/api-modules"；场景传 "/scenario-modules"
   allLabel?: string;             // 默认「全部接口」
   noun?: string;                 // 删除/彻底删除文案里的资产名词，默认「接口」
+  // 徽标数字口径的悬停说明（R122）。三棵树的 count 都是 group_by(module_id) 的**直属**
+  // 计数，而 UI 树那份还把「用例」也算进去（ui_test/module_services.py:100）——于是元素库
+  // 里出现过「徽标写 5、列表只有 4 行」的真冲突（演示项目：4 元素 + 1 用例），
+  // 界面上一个字不解释，看着就像计数坏了。徽标是共用组件画的，解释也放在这里。
+  countTip?: string;
 }
 
 type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: string; id?: string };
@@ -94,9 +99,9 @@ export default function ModuleTree(p: Props) {
         base + "/" + purge.id + "/purge", { project_id: p.projectId, confirm_name: purge.name });
       // 回执键名三棵树各不同（definitions/scenarios/elements），全部接住——只认前两把
       // 时 UI 树的「N 个元素转为未分类」会被静默算成 0（moduleTree.ts 有钉死的单测）。
-      const detached = purgeDetachedCount(r);
+      const detached = purgeDetachedClauses(r, noun);
       message.success("已彻底删除 " + r.purged_modules + " 个模块"
-        + (detached ? "，" + detached + " 个" + noun + "转为未分类" : ""));
+        + (detached.length ? "，" + detached.join("，") : ""));
       setPurge(null); setPurgeName("");
       if (p.selected === purge.id) p.onSelect(null);
       p.onChanged();
@@ -109,7 +114,13 @@ export default function ModuleTree(p: Props) {
     title: (
       <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.name}</span>
-        {!p.inRecycled && <Tag style={{ marginInlineEnd: 0 }}>{m.count}</Tag>}
+        {!p.inRecycled && (p.countTip ? (
+          <Tooltip title={p.countTip}>
+            <Tag data-testid={"module-count-" + m.name} style={{ marginInlineEnd: 0, cursor: "help" }}>{m.count}</Tag>
+          </Tooltip>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>{m.count}</Tag>
+        ))}
         {!p.inRecycled && (p.canCreate || p.canManage) && (
           <Dropdown
             trigger={["hover"]}

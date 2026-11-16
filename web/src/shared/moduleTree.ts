@@ -44,20 +44,34 @@ export function ownModuleIds(nodes: ModNode[], id: string): Set<string> | null {
 
 /**
  * 模块彻底删除的回执。三棵树各自回自己的键名：api 树 detached_definitions、
- * 场景树 detached_scenarios、UI 树 detached_elements（+detached_cases，那是用例侧的
- * 数，与这里的资产名词无关，不进本消息）。旧代码只认前两个键，UI 树复用同组件时
- * 「N 个元素转为未分类」被静默算成 0——成功提示说错话（R112 同型）。
+ * 场景树 detached_scenarios、UI 树 detached_elements **加** detached_cases。
+ * 旧代码只认前两个键，UI 树复用同组件时「N 个元素转为未分类」被静默算成 0——
+ * 成功提示说错话（R112 同型）。
  */
 export interface PurgeReceipt {
   purged_modules: number;
   detached_definitions?: number;
   detached_scenarios?: number;
   detached_elements?: number;
-  /** UI 树回执同时带用例侧的转出数；与资产名词（「元素」）不同侧，不进本组件的提示语。 */
+  /**
+   * UI 树回执同时带的用例侧转出数。以前注释写「与资产名词不同侧，不进提示语」，
+   * 那句在 R122 之后站不住：UI 模块真的能装用例（种子那条就在模块里，
+   * `ui_test/module_services.py` 的 purge 也把 `UiCase.module_id` 一并置空），
+   * 于是「彻底删除 1 个模块，1 个元素转为未分类」漏报了同场转出的那条用例——
+   * 少说一件事的成功提示仍然是说错话。所以量级照常报，名词按侧写清。
+   */
   detached_cases?: number;
 }
 
-/** 回执里「与资产名词同侧的转出数」：每棵树的回执只带自己那一个键，链式取值三树全接住。 */
-export function purgeDetachedCount(r: PurgeReceipt): number {
-  return r.detached_definitions ?? r.detached_scenarios ?? r.detached_elements ?? 0;
+/**
+ * 回执 → 提示语从句（每棵树的回执只带自己那几个键，这里全接住）。
+ * 返回的是「1 个接口转为未分类」这种整句，调用方拼在「已彻底删除 N 个模块」后面。
+ */
+export function purgeDetachedClauses(r: PurgeReceipt, noun: string): string[] {
+  const out: string[] = [];
+  // 本组件的资产名词那一侧（api=接口 / 场景=场景 / UI=元素），三选一，键名不同而已
+  const own = r.detached_definitions ?? r.detached_scenarios ?? r.detached_elements;
+  if (own) out.push(own + " 个" + noun + "转为未分类");
+  if (r.detached_cases) out.push(r.detached_cases + " 条 UI 用例转为未分类");
+  return out;
 }

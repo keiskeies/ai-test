@@ -1,9 +1,10 @@
-// 1C T14：模块树共用纯件（flatten / ownModuleIds / purgeDetachedCount）单测。
-// purgeDetachedCount 钉的是 ModuleTree 彻底删除回执缺陷：旧代码只认
+// 1C T14：模块树共用纯件（flatten / ownModuleIds / purgeDetachedClauses）单测。
+// purgeDetachedClauses 钉的是 ModuleTree 彻底删除回执缺陷：旧代码只认
 // detached_definitions / detached_scenarios，UI 模块 purge 回的是 detached_elements，
-// 「N 个元素转为未分类」会被静默算成 0（成功提示说错话，R112 同型缺陷）。
+// 「N 个元素转为未分类」会被静默算成 0（成功提示说错话，R112 同型缺陷）；
+// R122 又补了第二侧——UI 模块挂着用例时 detached_cases 也被漏掉。
 import { describe, expect, it } from "vitest";
-import { flatten, ownModuleIds, purgeDetachedCount, type PurgeReceipt } from "./moduleTree";
+import { flatten, ownModuleIds, purgeDetachedClauses, type PurgeReceipt } from "./moduleTree";
 import type { ModNode } from "../api/ModuleTree";
 
 function node(id: string, name: string, children: ModNode[] = []): ModNode {
@@ -53,19 +54,33 @@ describe("ownModuleIds：按模块筛选的集合（只有该模块自己）", (
   });
 });
 
-describe("purgeDetachedCount：三棵模块树的彻底删除回执都要接住", () => {
+describe("purgeDetachedClauses：三棵模块树的彻底删除回执都要接住", () => {
   const r = (extra: Partial<PurgeReceipt>): PurgeReceipt =>
     ({ purged_modules: 2, ...extra });
-  it("api 树：detached_definitions", () => {
-    expect(purgeDetachedCount(r({ detached_definitions: 5 }))).toBe(5);
+  it("api 树：detached_definitions → 「N 个接口转为未分类」", () => {
+    expect(purgeDetachedClauses(r({ detached_definitions: 5 }), "接口"))
+      .toEqual(["5 个接口转为未分类"]);
   });
   it("场景树：detached_scenarios", () => {
-    expect(purgeDetachedCount(r({ detached_scenarios: 3 }))).toBe(3);
+    expect(purgeDetachedClauses(r({ detached_scenarios: 3 }), "场景"))
+      .toEqual(["3 个场景转为未分类"]);
   });
-  it("UI 树：detached_elements（缺陷回归：旧链式取值漏掉这个键 → 0 → 文案丢clause）", () => {
-    expect(purgeDetachedCount(r({ detached_elements: 1, detached_cases: 2 }))).toBe(1);
+  it("UI 树：detached_elements（缺陷回归：旧链式取值漏掉这个键 → 从句整个丢掉）", () => {
+    expect(purgeDetachedClauses(r({ detached_elements: 1 }), "元素"))
+      .toEqual(["1 个元素转为未分类"]);
   });
-  it("回执没有任何转出键 → 0（调用方据此省略从句）", () => {
-    expect(purgeDetachedCount(r({}))).toBe(0);
+  // R122：UI 模块真的装用例（种子的「演示：登录工作台」就在 UI 演示模块里），
+  // purge 也把 UiCase.module_id 一并置空。旧消息只报元素那一侧，同场转出的用例被漏掉——
+  // 少说一件事的成功提示仍然是说错话（R112 同型，只是这次漏的是第二个键）。
+  it("UI 树两侧都有：元素与用例各说一句，谁也不吞谁", () => {
+    expect(purgeDetachedClauses(r({ detached_elements: 1, detached_cases: 2 }), "元素"))
+      .toEqual(["1 个元素转为未分类", "2 条 UI 用例转为未分类"]);
+  });
+  it("只有用例那一侧转出（空模块挂着用例）也要说话", () => {
+    expect(purgeDetachedClauses(r({ detached_elements: 0, detached_cases: 1 }), "元素"))
+      .toEqual(["1 条 UI 用例转为未分类"]);
+  });
+  it("回执没有任何转出键 → 空数组（调用方据此省略整个从句）", () => {
+    expect(purgeDetachedClauses(r({}), "元素")).toEqual([]);
   });
 });

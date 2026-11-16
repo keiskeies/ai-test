@@ -190,6 +190,8 @@ function ElementsWorkbench() {
             onChanged={() => void load()}
             canManage={canModDelete} canCreate={canModCreate}
             apiBase="/ui-modules" allLabel="全部元素" noun="元素"
+            countTip={"这个数字是这个模块下的未回收元素 + UI 用例合计（直属，不含子模块）。"
+              + "下面的列表只有元素，所以用例存在时徽标会比行数大。"}
           />
         </Card>
       </Col>

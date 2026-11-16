@@ -123,6 +123,32 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   const els2 = await asUser(token, "get", "ui-elements?project_id=" + projectId);
   const rowCEl = els2.body.items.find((e) => e.name === "用户名输入框");
   expect(rowCEl.module_id).toBeTruthy(); // 归属子模块坐实
+
+  // ⑤′ 徽标口径（R122）：UI 模块树的 count = 直属「未回收元素 + UI 用例」合计，
+  //    而本页列表只列元素。往「表单」模块里塞一条用例，徽标就从 1 变 2、行数还是 1——
+  //    这正是演示项目里「徽标 5 / 列表 4 行」的真冲突形状。界面上必须有 Tooltip 说清，
+  //    否则看着像计数坏了（演示时真被问过）。
+  const mods = await asUser(token, "get", "ui-modules?project_id=" + projectId);
+  const formMod = (function find(ns) {
+    for (const n of ns || []) { if (n.name === "表单") return n; const r = find(n.children); if (r) return r; }
+    return null;
+  })(mods.body.tree);
+  expect(formMod).toBeTruthy();
+  expect(formMod.count).toBe(1); // 先钉「只有 1 个元素」的基线
+  const inForm = await asUser(token, "post", "ui-cases", { data: {
+    project_id: projectId, name: "表单模块的用例", priority: "P2", module_id: formMod.id,
+    steps: [{ id: "s1", type: "click", element_id: rowCEl.id }],
+  } });
+  expect(inForm.status).toBe(201);
+  await page.getByTestId("ui-element-reload").click();
+  const badge = page.getByTestId("module-count-表单");
+  await expect(badge).toHaveText("2"); // 元素 1 + 用例 1
+  await expect(rowC).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "用户名输入框" })).toHaveCount(1);
+  await badge.hover();
+  await expect(page.locator(".ant-tooltip:not(.ant-tooltip-hidden)"))
+    .toContainText("元素 + UI 用例合计");
+
   await subNode.getByLabel("模块菜单-表单").hover();
   await page.getByRole("menuitem", { name: "放入回收站" }).click();
   await page.getByRole("button", { name: "放入回收站" }).click(); // Modal.confirm 的确认
@@ -131,7 +157,10 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("module-purge-表单").click();
   await page.getByTestId("module-purge-confirm").fill("表单");
   await page.getByTestId("module-purge-ok").click();
+  // 回执两句都要说：这个模块回收站里彻底删掉时，1 个元素 + ⑤′ 那条用例一起转未分类。
+  // 旧消息只报元素那一侧（detached_cases 被丢掉）——少说一件事的成功提示仍是说错话（R122）。
   await expect(page.locator(".ant-message")).toContainText("1 个元素转为未分类");
+  await expect(page.locator(".ant-message")).toContainText("1 条 UI 用例转为未分类");
   await page.getByTestId("module-recycled-toggle").click();
   await expect(rowC).toBeVisible(); // 元素没陪葬
   const after = await asUser(token, "get", "ui-elements/" + rowCEl.id + "?project_id=" + projectId);
