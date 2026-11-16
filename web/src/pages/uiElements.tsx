@@ -7,9 +7,10 @@
 // ② 按钮按权限**隐藏不是禁用**（settings.spec 钉的手感：写入口一个都不渲染）。
 // 树徽标读 count（元素+用例合计，ModuleTree 的徽标语义）；本页面自己不碰 count，
 // 元素相关的一切（列表、过滤、计数）都以列表行为准——UiModuleNode 注释点名过读错的后果。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
-  Button, Card, Col, Empty, Input, Modal, Row, Select, Space, Table, Tag, Tooltip,
+  Alert, Button, Card, Col, Empty, Input, Modal, Row, Select, Space, Table, Tag, Tooltip,
   Typography, message,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "@ant-design/icons";
@@ -60,6 +61,22 @@ function ElementsWorkbench() {
   const [q, setQ] = useState("");
   const [loading, setLoading] = useState(false);
 
+  // Ctrl+K 直达落点（T12 的 ?q=<元素id>，R121）：那一行标出来。
+  // 以前落点只是「打开元素库」——URL 带着 id，页面一个字不读，paletteNav.ts 的注释
+  // 与 palette.spec 的用例名却都写着「高亮定位 / 并高亮」：文案比代码多说了一句。
+  // 记「上一个认过的 id」而不是一次性 latch：hash 直访是同文档导航，组件不重建，
+  // 一次性 latch 会让第二次 Ctrl+K 落点继续高亮上一条元素（反被自己的钉测出来）。
+  // 同一串 q 只认一次，所以用户关掉横幅之后不会被查询串「复活」（api.tsx 的 ?def= 同顾虑）。
+  const [sp] = useSearchParams();
+  const [hitId, setHitId] = useState<string | null>(null);
+  const seenQ = useRef<string | null>(null);
+  useEffect(() => {
+    const target = sp.get("q");
+    if (!target || seenQ.current === target || rows.length === 0) return;
+    seenQ.current = target;
+    setHitId(rows.some((r) => r.id === target) ? target : null);
+  }, [sp, rows]);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -78,6 +95,11 @@ function ElementsWorkbench() {
     return rows.filter((r) => (!sub || sub.has(r.module_id ?? "__none")))
       .filter((r) => !kw || r.name.toLowerCase().includes(kw));
   }, [rows, tree, recycledTree, moduleId, q, inRecycled]);
+
+  // 落点那条的名字（横幅用）；行本身可能翻在第二页、或被模块筛选挡在列表外，
+  // 所以横幅要分两种话说（「已标出」vs「不在当前列表里」），不能一律说已标出。
+  const hitRow = useMemo(() => rows.find((r) => r.id === hitId) ?? null, [rows, hitId]);
+  const hitVisible = hitRow !== null && visible.some((r) => r.id === hitId);
 
   // —— 新建（快速弹窗：名称 / 类型▾ / 表达式 / 备注） ——
   const [creating, setCreating] = useState(false);
@@ -183,8 +205,19 @@ function ElementsWorkbench() {
             </Button>
           )}
         </Space>
+        {hitRow && (
+          <Alert type="info" showIcon closable data-testid="ui-element-hit" style={{ marginBottom: 12 }}
+            message={"快捷搜索定位到「" + hitRow.name + "」"
+              + (hitVisible ? "——已在下表标出这一行。"
+                // 行可能在第二页、或被模块筛选/回收站视图挡住：那时说「已标出」就是假话，
+                // 老实说它没在当前列表里，并给出出口（搜名字）。
+                : "——但它不在当前列表里（可能被模块筛选或分页挡住），可在上方搜索框搜它的名字。")}
+            description="这条是 Ctrl+K 直达带过来的：URL 里带着元素 id，页面把它认出来并高亮那一行。"
+            onClose={() => setHitId(null)} />
+        )}
         <Table<Row>
           size="middle" rowKey="id" loading={loading} dataSource={visible}
+          rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
           locale={{ emptyText: (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={inRecycled ? "回收站是空的"

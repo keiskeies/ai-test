@@ -26,3 +26,9 @@ body { font-family: -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsof
 @media (prefers-reduced-motion: reduce) {
   .tp-node-running { animation: none; outline: 2px solid #1677FF; }
 }
+
+/* Ctrl+K 直达元素库（R121）：?q=<元素id> 落点的那一行标出来。
+   静态描边不闪——这行的意思是「这就是你搜的那条」，要一直看得见，不是要吸引注意。
+   没有这个类的话，落点只是「打开了一个页面」，用户得自己在列表里找那一条。 */
+.tp-row-hit > td { background: #F0FAF6 !important; }
+.tp-row-hit > td:first-child { box-shadow: inset 3px 0 0 var(--tp-primary-500); }

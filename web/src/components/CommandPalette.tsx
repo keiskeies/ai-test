@@ -177,7 +177,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
           })}
           {!loading && !out && (
             <div style={{ padding: "18px 16px", color: "#8A949E", fontSize: 12 }}>
-              输入关键词开始搜索——项目内的接口定义、用例、场景一路直达。
+              输入关键词开始搜索——项目内的接口定义、用例、场景、元素、UI 用例一路直达。
             </div>
           )}
         </div>

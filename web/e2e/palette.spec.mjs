@@ -216,6 +216,16 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
   expect(page.url()).toContain("ui/elements?q=" + ids.elementId);
   await expect(page.getByTestId("palette-overlay")).toBeHidden();
+  // 真高亮（R121）：这条用例的名字一直写着「并高亮」，而 T12 当时只钉到 hash——
+  // 元素库根本不读 ?q=，落点等于「打开了一个页面」。现在页面认这个 id，
+  // 于是这里钉两件：横幅说出定位到了哪一条、那一行真的带高亮类。
+  await expect(page.getByTestId("ui-element-hit")).toContainText("登录页提交按钮");
+  await expect(page.getByTestId("ui-element-row-name").filter({ hasText: "登录页提交按钮" })
+    .locator("xpath=ancestor::tr[1]")).toHaveClass(/tp-row-hit/);
+  // 反向钉：换一个不存在的 id 时不许硬说「定位到了」
+  await page.goto("http://127.0.0.1:5173/#/ui/elements?q=nope-" + ids.elementId);
+  await expect(page.getByTestId("page-ui-elements")).toBeVisible();
+  await expect(page.getByTestId("ui-element-hit")).toHaveCount(0);
 
   await page.goto("http://127.0.0.1:5173/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();
