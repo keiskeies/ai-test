@@ -120,6 +120,13 @@
 - **R110 · 元素库/用例的搜索走 MySQL LIKE。** 与 §9.10 一期口径一致（`search/services.py:8-10` 原话：不上向量/FULLTEXT）。不发明 `asset_kind` 枚举——它不存在，凭空建一个只会让「向量检索」看起来已完成。
 - **R111 · 场景里 `ui_case` 步骤的解禁要动七处，一处都不能省。** 后端两处：`handlers.py:54` `PENDING_KINDS`（摘 `ui_case`，否则 dispatch 在查 HANDLERS **之前**就短路成 error，注册了 handler 也没用）、`graph.py:23` `BLOCKED_1B`（摘 `ui_case`，否则保存就被拦）。前端三处：`stepTypes.ts:17` `BLOCKED_1B`（一张表被 `graphOps.ts:596` 与 `Canvas.tsx:45,105` 共用——画布角标「保存会被拒（1C 开放）」与 validateLocal 的 issue 同源，删键就两处一起好）、`AssetTree.tsx:78` 的「UI 用例 `1C 开放`」Tag（改成可拖入）、以及 `graphOps` 的 `Kind` 白名单里 `ui_case` 需要的 `config` 口径（`_required_config` 后端无 ui_case 分支，实测 `graph.py:69-107`，前端要对齐「只要求 ref」）。测试三处要**从「钉住被拦」翻成「钉住可跑」**：`test_engine_handlers.py:252-261`、`test_scenario_graph.py:75-79`、`graphOps.test.ts:387-393`，外加 e2e `sceneCanvas.spec.mjs:58-61`。**漏任何一处都是「一半开放」**——保存能过但跑 error，或反过来。`adb_case` 保持被拦（1D），两个键在四处都成对出现，改的时候极易一起删掉，`ui_case` 是 `adb_case` 的邻居。
 - **R113 · 配置里的相对路径一律按仓库根锚定，不按启动目录（`6cfcf39`）。** 1C 实测踩到的真缺陷，不是假想敌：`artifacts_dir="backend/data/artifacts"` 与 `env_file=".env"` 写的都是**仓库根相对**的写法，解析却用 `Path(...).resolve()`（相对 **CWD**），而三份 demo 手册教的起法都是 `cd backend; uvicorn app.server:app`（README-1a-demo.md:68 / README-1b-demo.md:74 / README-s0-demo.md:51）。两个方向各错一次：CWD=backend → 制品写进 `backend/backend/data/artifacts`（本机实测 46 个文件在此，`backend/data/artifacts` 从来没存在过；`.gitignore:9` 只忽略 `backend/data/`，所以它以 `?? backend/backend/` 躺在工作区）；CWD=仓库根 → `.env` 静默读不到，pydantic 不报错，只把 `TP_SECRET_KEY` 等**悄悄换成代码默认值**。**为什么不是磁盘整洁问题**：制品 ref 在库里存的是相对根的 `{run_id}/{uuid}.png`，根一漂就变成「worker 写字节、server 读不到」——server 与 worker 启动目录不同则报告截图全 404，正撞 R42 的双进程拓扑。落地：`config.py` 立唯一锚点 `BACKEND_DIR`/`REPO_ROOT`（`__file__` 反推）+ `resolve_repo_path()`（相对按仓库根、**绝对原样尊重**），`env_file` 写绝对；配置默认值一个字没改，改的是语义。`test_config_paths.py` 从三种 CWD 解析必须同路，并**反向钉**「绝不解析到 CWD 下面」。**同族已知未修**：`Config("alembic.ini")` 在 `tests/conftest.py:57` / `scripts/migrate_dev.py:34` / `scripts/check_migration_down.py:75` 三处仍靠「cwd=backend」（最后一处把该依赖写进了注释），而 `scripts/verify_worker.py:80` 早已用绝对路径——同族两种口径，改要动三处启动脚本，与执行链无关，单独一条。
+- **R114 · Ctrl+K 浮层不许跟着换页活着，且「开关」不能是一个不变的布尔（`63c8da3`）。** T23 第一道门禁实跑 playwright 就红了两条——不是测试写错，是产品缺陷，而且是两层：① `CommandPalette` 只在 Esc 与「选中结果」两处关闭，而 hash 路由跳转是**同文档**导航、Shell 不重建，于是浮层活过换页：半透明幕布盖在毫不相干的页面上，里面还是上一个项目的关键词与结果（键盘全进搜索框，看起来就是页面卡死）。② 更深一层是状态形状——`paletteOpen` 翻成 `true` 之后不再变化，任何 `useEffect([open])` 都漏掉「已经开着又换页 / 已经开着又按 Ctrl+K」；热键因此是纯 toggle，第二次 Ctrl+K「打不开」。改法：收敛成单个 `{open, nonce}` state，路由变化把 open 落回 false（已关着就原样返回，不多一次渲染），`nonce` 每次唤起 +1 当 React key，浮层每次都是全新实例，上次的半截请求不漏进下一次。两条 `palette.spec` 的 T13 陈旧钉（「路由还没注册，先钉通配重定向」）翻成真落点断言 + 各钉一条「浮层不许跟着换页活着」。
+- **R115 · 演示数据的「负责人」不能是 uuid，种子的权限档位要跟人一致（`705037b`）。** 真走查打开元素库/UI 用例列表，「负责人」整列是 36 位串。两层原因：① 那列拿**项目成员表**换名字，而种子资产由 bootstrap admin 建（系统管理员不是这个项目的成员行），永远换不出名字；② 前端回落不分场合——成员表**加载中**或**拉挂了**也走回落，于是「还不知道」被演成「把 uuid 摊出去」，甚至说「非项目成员」，那是冤枉人。改法：种子 owner 落 demo_pm（是成员）+ 既有行只自愈 owner 一个字段；新增 `shared/ownerName` 三态（加载中 / 拉挂了 / ready）；场景列表同口径一起改。**连带改出的一条真缺陷更值得记**：种子 ctx 权限原先硬写 `{"*}"`，改取 `perms_for()` 里这个人在该项目真实那套之后，首跑立刻炸——`ProjectMember` 是这一轮 `db.add` 出来的，而会话 `autoflush=False`（`core/db.py:75`），不先 `flush` 就取权限拿到空集，种子死在自己的第一道权限门上。全新库路径由 `test_tool_surface_1b.py` 的 seed 幂等用例覆盖，**它比任何手工演示都更早发现这件事**（改前红、改后绿，已实证）。新用例 `test_seed_demo_ui_owner_is_project_member` 钉「owner 必须是成员」，并临时退回旧写法实证它会红，不是空过。元素库页**没有**负责人列（读过 columns 确认），这点写进模块头免得下一个人猜。
+- **R116 · 报告左步骤树要按执行顺序、要显示步骤名（`51c89c2`）。** T22 那条金线在真浏览器里跑通之后（把种子 UI 用例拖进 1B 演示场景 → 保存零 issue → 执行 7 步全绿），报告页露出两条读不出的缺陷：① **顺序**是 `fin / login / n1 / poll / poll.q / poll.st / tok`——后端 `report_services.py:248` 按 `step_key` 字母序返回，执行顺序 `login→tok→poll→fin→n1` 被排没了；② **名字**——除数据集那一步外每行 `subject_name` 都是 null，树里只剩 u-key。**同一屏上就能证伪**：中间那栏只读画布又对又有名字，因为它渲染的就是 `summary_graph`——名字与顺序一直在这份报告自己的快照里，只有左树没去读。改法在渲染侧（`stepTreeHints` 前序遍历出 `{key: 序号+节点名}`，`orderKeysByHints` 每层排序，`subject_name` 为空退图上名字，最后退 `step_key`），理由同 R103/R102 那条自包含承诺：老报告不会重新生成，回写库里的 `subject_name` 等于让历史继续难看；只读图、不 join 资产表，所以资产彻底删除后照样读得出。**实测对象是改动之前跑出来的两份报告**，新前端打开就对了。诚实记下两条不完美：数据集展开行的 `subject_name` 是**用例名**（`runner.py:306` 的 `case_name or node.name`），所以那一行树里显示「数据驱动」而画布显示节点名「查询订单」——两个都是同一件事的真名字，树选了落库快照那个；独立 UI 运行的命令行不在图上（活在 `case` 节点的 `detail.commands` 里），所以 `orderKeysByHints` 让「没号的」保持原序排在后面，不去打乱本来就对的序。
+- **R117 · `stats.total` 的口径按运行种类不同，手册与演示词都别用「步骤数」这一个词糊过去。** 实测：混合场景 `stats.total=5`（`runner.py:510` 的 `len(top)` = 顶层步数）而报告左树有 7 行（循环里两个子步也各是一行）；独立 UI 运行 `stats.total=6`（`debug_services.py:402` 的 `len(commands)` = 命令数），报告中心「步骤」列就显示 6，而 R102 计划里预期是 1（一条用例一个节点）。两种都是各自模块内部自洽的口径，**没有哪个是错的**，但报告中心把两者混在一个「步骤」列里，演示时必须说清「场景按顶层步、UI 按命令」，否则台下会以为数字对不上。现状保留（改口径会同时动 1A/1B 已交付面与既有报告），记为口径事实。
+- **R118 · 环境事实：手工起的 celery worker 会偷走 golden 测试的任务。** `verify_worker.py` 与 `conftest.py` 用的是**同一个 Redis DB 6**（`conftest.py:23` 与 `verify_worker.py:57`），而 `orchestration.py:140` 的 `send_task` 走默认队列、`app/worker.py` 没有按环境分队列。后果：为了走查演示常驻的 worker 会把 `test_golden_1b_celery_end_to_end` 投的任务抢去执行——它连的是演示库，跑的是这条测试根本不认识的场景，于是测试这边永远 `queued` 直到超时（实测报 `{'status': 'timeout', 'error': 'last=queued'}`）。**这不是产品缺陷，是取证环境互相踩**：跑六道门禁前先确认没有常驻 worker（`Get-CimInstance Win32_Process -Filter "name='python.exe'"` 看 CommandLine 里的 celery），停掉之后该用例 6.67s 通过。要不要按 `TP_ENV` 分队列，留待裁（改了能根治，但要动 worker 启动脚本与部署说明）。
+- **R119 · UI 用例页没有「执行」按钮，这是计划本来的口径，不是漏做。** 走查时一度当成缺陷：详情页只有 `环境选择 | 保存 | 调试`。回去核对蓝图 §11.5.4 与本计划 T17，两处点名的顶部按钮就是这三件，没有第四个。所以要跑出一条 UI 用例的**正式运行**（`trigger=manual`，进得了报告中心）有两条路：把它当 `ui_case` 步骤放进场景跑（R111 那条链），或直接调 `POST /ui-cases/{id}/run`。**手册必须写这句实话**，不许在界面上摆一个「执行」按钮然后让它做别的事（纪律 1）。同理，调试跑的是**已保存**序列（T17 那条最大语义偏离），面板与 toast 都已写明「本次发起前已代为保存」。
+- **R120 · 模块筛选「含子模块」是文案在说谎，裁「改字不改行为」。** T14 遗留的那条待裁终于落定。事实链：`shared/moduleTree.ts` 里那个函数从前叫 `subtreeIds`、注释写「子树（含自身）」，而实现**从来收集不到子孙**——命中节点之后对每个孩子调 `walk(c)`，是在孩子的子树里再找**同一个 id**，永远 `null`；`api.tsx` / `scenes.tsx` 底部还写着「共 N 条（含子模块）」。为什么不顺手「把 bug 修好」：三棵模块树的徽标都是 `group_by(module_id)` 的**直属**计数（`ui_test/module_services.py:100` 明写「count=直属未回收元素+用例」，`api_test/module_services.py:69-91`、`scenario/module_services.py:88-95` 同形），列表真把子孙算进来，点一个徽标写 3 的模块会出 7 行——**徽标与列表打架比「不含子模块」严重得多**。所以裁：行为不动，名字落到 `ownModuleIds`、三页文案落到「（选中模块）」、`moduleTree.test.ts` 的 describe 改名并加**反向钉**（`has("b1") === false`），哪天有人「顺手修好」它，测试会红并逼他先去看徽标口径。`e2e/uiElements.spec.mjs:120` 那条注释从前自称是「含子树」的证明——它选的是叶子模块，根本没子孙可漏，是句没有证据的断言，一并改直。真要做子树过滤，得连后端徽标口径一起改，那是产品决定，不是收尾时顺手做的事。
 
 ---
 
@@ -608,8 +615,9 @@ web/src/pages/uiElements.tsx  web/src/pages/uiCases.tsx
 - **T14 → 缺陷已修**：计划写的 `web/src/api/moduleTree.ts` 落不了地（Windows 大小写
   不敏感 FS 与 `api/ModuleTree.tsx` 撞名，tsc TS1149），实际在 `web/src/shared/`。
   同任务撞出 `ModuleTree` 回执缺陷（UI 树 `detached_elements` 被链式取值漏掉 →
-  成功提示说错话），已修并钉（e82ae56）。**遗留待裁**：搬来的 `subtreeIds` 其实
-  不收集子孙，函数名与「含子模块」文案都超出实际行为——现状测试钉住了，改不改等裁。
+  成功提示说错话），已修并钉（e82ae56）。**遗留已裁**（见 R120）：搬来的 `subtreeIds`
+  其实不收集子孙，函数名与「含子模块」文案都超出实际行为——裁「改字不改行为」，
+  改名 `ownModuleIds` + 三页文案落「选中模块」+ 反向钉，不动已交付的筛选行为。
 - **T16 → 偏离**：计划说 js 参数用 PairTable 键值行，但 T7-T10 执行核没有任何命令
   消费键值参数（`js` 就一个 `page.evaluate(input)`），挂个没人读的表是纪律 1 的
   假控件——**不做**，`CommandParams.tsx` 头注释备案；js 真带参数了再裁（5d4d073）。
@@ -639,4 +647,21 @@ web/src/pages/uiElements.tsx  web/src/pages/uiCases.tsx
   的只有 task notification，文件出现在 git status 不是**；③ 两个 agent 各报过一次
   不存在的 prompt-injection（R89 同族，主线 grep 均为 0 命中）——纪律有效：
   拒绝 + 上报 + 复验，且上报前必 grep。
+- **T23 走查（真浏览器 + 真后端 + 真 worker，逐节留「我看见了 X」的记录）**：
+  T1–T22 的界面口径全部在真 chromium 里过了一遍，量出的四条缺陷都已修并钉
+  （R114 / R115 / R116 与 palette 的两条陈旧钉）。走查还确认了三件「不在界面上」
+  的事：未开放能力（录制器 / trace.zip / 有头 / 版本历史 / 环境覆盖）在 `src/` 里
+  **0 处出现**（完成判据 7）；5 种未开放命令在添加下拉里禁用并写明理由（R101/D1，
+  靠搜索定位——antd 虚拟列表）；`调试` 运行默认不进报告中心（实测默认视图 0/14，
+  勾「含调试」出 10 条）。混合场景金线真人跑通：拖种子 UI 用例进 1B 演示场景副本 →
+  本地预检零 issue → 保存 → 执行 7 步全绿（4276ms，`api_case` + 循环嵌套 + `ui_case`
+  同场）→ 混合报告两种步骤同场。走查残留全部清干净（元素库回到种子 4 条、场景
+  回到 1 条、副本走「回收 → 逐字输名彻底删除」），顺带把回收站三件套与引用拦截
+  （409 点名「工作台标题」被第 5 步用着）演了一遍。
+- **我自己的两处提交信息不实，写在这里更正（`51c89c2` 不改写，共享工作树不动
+  历史）**：① 那条写「共 +9 用例」，实际是 **+13**（`debugRows.test.ts` 从 11 例
+  到 24 例）；② 那条说改法是「与上一版 `stepTreeLabel` 同一条理由」，读起来像
+  `stepTreeLabel` 早已提交——实际它**就在这同一个 commit 里**第一次落地（`git show
+  51c89c2~1` 里搜不到这个名字）。代码与门禁数字都是真的，不实的只是这两句叙述。
+  规矩照旧：只有 git 是证据，我自己的记忆和自述都不是。
 

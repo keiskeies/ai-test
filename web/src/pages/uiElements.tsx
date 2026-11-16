@@ -19,7 +19,7 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
-import { flatten, subtreeIds } from "../shared/moduleTree";
+import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails } from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
 import type { components } from "../api/schema";
@@ -73,7 +73,7 @@ function ElementsWorkbench() {
   useEffect(() => { void load(); }, [load]);
 
   const visible = useMemo(() => {
-    const sub = moduleId ? subtreeIds(inRecycled ? recycledTree : tree, moduleId) : null;
+    const sub = moduleId ? ownModuleIds(inRecycled ? recycledTree : tree, moduleId) : null;
     const kw = q.trim().toLowerCase();
     return rows.filter((r) => (!sub || sub.has(r.module_id ?? "__none")))
       .filter((r) => !kw || r.name.toLowerCase().includes(kw));
@@ -235,8 +235,9 @@ function ElementsWorkbench() {
           ]}
         />
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          {/* 「选中模块」不写「含子模块」：subtreeIds 现状只匹配直属行（moduleTree.test.ts
-              钉着这份搬移过来的行为），文案不许比代码多说。 */}
+          {/* 「选中模块」不写「含子模块」：按模块筛选只看这个模块自己的行，与树徽标
+              「count=直属未回收元素+用例」同口径（后端 module_services.py:100）。
+              三页同一个词，文案不许比代码多说（R120）。 */}
           共 {visible.length} 条{moduleId ? "（选中模块）" : ""}{inRecycled ? " · 回收站视图" : ""}
         </Typography.Text>
       </Col>

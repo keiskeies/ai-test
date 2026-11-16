@@ -17,7 +17,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
-import { flatten, subtreeIds } from "../shared/moduleTree";
+import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { sceneApi } from "../api/scene";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
@@ -36,7 +36,7 @@ const RUN_DOT: Record<string, { color: string; label: string }> = {
   cancelled: { color: "#8B8E94", label: "已取消" },
 };
 
-// flatten / subtreeIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
+// flatten / ownModuleIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
 
 function RunDot({ status }: { status: string | null | undefined }) {
   if (!status) return <Typography.Text type="secondary" style={{ fontSize: 12 }}>未运行</Typography.Text>;
@@ -106,7 +106,7 @@ function ScenesWorkbench() {
   }, [pid]);
 
   const visible = useMemo(() => {
-    const sub = moduleId ? subtreeIds(inRecycled ? recycledTree : tree, moduleId) : null;
+    const sub = moduleId ? ownModuleIds(inRecycled ? recycledTree : tree, moduleId) : null;
     const kw = q.trim().toLowerCase();
     return rows.filter((r) => (!sub || sub.has(r.module_id ?? "__none")))
       .filter((r) => !kw || r.name.toLowerCase().includes(kw));
@@ -377,7 +377,10 @@ function ScenesWorkbench() {
           ]}
         />
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          共 {visible.length} 条{moduleId ? "（含子模块）" : ""}{inRecycled ? " · 回收站视图" : ""}
+          {/* 同 api.tsx：按模块筛选只看这个模块自己的行，与树徽标「count=直属…」同口径
+              （后端 ui_test/module_services.py:100 / scenario 树同理）。写「含子模块」是
+              文案比代码多说一句（R120）。 */}
+          共 {visible.length} 条{moduleId ? "（选中模块）" : ""}{inRecycled ? " · 回收站视图" : ""}
         </Typography.Text>
       </Col>
       {/* 新建空白场景 */}

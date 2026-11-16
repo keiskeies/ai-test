@@ -117,7 +117,9 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("ui-element-new-locator").fill("#username");
   await page.getByTestId("ui-element-new-ok").click();
   const rowC = page.getByRole("row").filter({ hasText: "用户名输入框" });
-  await expect(rowC).toBeVisible(); // 选中子模块时列表就是它的（含子树）视图
+  // 选中的是叶子模块「表单」，列表就是它自己的行（按模块筛选只看该模块自己的行，
+  // 与树徽标「count=直属…」同口径，R120——这里不是「含子树」的证明，叶子没子孙）
+  await expect(rowC).toBeVisible();
   const els2 = await asUser(token, "get", "ui-elements?project_id=" + projectId);
   const rowCEl = els2.body.items.find((e) => e.name === "用户名输入框");
   expect(rowCEl.module_id).toBeTruthy(); // 归属子模块坐实

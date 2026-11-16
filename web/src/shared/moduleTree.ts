@@ -16,14 +16,25 @@ export function flatten(nodes: ModNode[], depth = 0): { value: string; label: st
   ]);
 }
 
-/** 选中模块的子树 id 集合（含自身）；找不到返回 null（视为不过滤）。 */
-export function subtreeIds(nodes: ModNode[], id: string): Set<string> | null {
+/**
+ * 选中模块的行过滤集合。
+ *
+ * **只含该模块自身**——这是「按模块筛选」的实际语义，不是半成品：三棵模块树的徽标
+ * 后端都是 `group_by(module_id)` 的**直属**计数（UI 元素树 `ui_test/module_services.py:100`
+ * 明写「count=直属未回收元素+用例」；API 树 `api_test/module_services.py:69-91`；
+ * 场景树 `scenario/module_services.py:88-95`）。列表若把子孙模块的行也算进来，
+ * 点一个徽标写 3 的模块会出 7 行，那才是真难看。
+ * 名字以前叫 `subtreeIds`、注释写「子树（含自身）」，而实现从来收集不到子孙
+ * （命中节点后对每个孩子调 `walk(c)` 是在子树里再找同一个 id，永远 null）——
+ * 名字与注释都在说一件它没做的事，三页底部文案还跟着说「含子模块」。
+ * T23 收裁（台账 R120）：**改字不改行为**，三页文案与函数名一起落到「选中模块」。
+ * 真要做子树过滤，得连后端徽标口径一起改，那是产品决定，不是顺手修 bug。
+ *
+ * 找不到该模块返回 null（调用方视为不过滤）。
+ */
+export function ownModuleIds(nodes: ModNode[], id: string): Set<string> | null {
   const walk = (n: ModNode): Set<string> | null => {
-    if (n.id === id) {
-      const s = new Set<string>([n.id]);
-      for (const c of n.children) for (const x of walk(c) ?? []) s.add(x);
-      return s;
-    }
+    if (n.id === id) return new Set([n.id]);
     for (const c of n.children) { const r = walk(c); if (r) return r; }
     return null;
   };

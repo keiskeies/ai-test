@@ -1,9 +1,9 @@
-// 1C T14：模块树共用纯件（flatten / subtreeIds / purgeDetachedCount）单测。
+// 1C T14：模块树共用纯件（flatten / ownModuleIds / purgeDetachedCount）单测。
 // purgeDetachedCount 钉的是 ModuleTree 彻底删除回执缺陷：旧代码只认
 // detached_definitions / detached_scenarios，UI 模块 purge 回的是 detached_elements，
 // 「N 个元素转为未分类」会被静默算成 0（成功提示说错话，R112 同型缺陷）。
 import { describe, expect, it } from "vitest";
-import { flatten, purgeDetachedCount, subtreeIds, type PurgeReceipt } from "./moduleTree";
+import { flatten, ownModuleIds, purgeDetachedCount, type PurgeReceipt } from "./moduleTree";
 import type { ModNode } from "../api/ModuleTree";
 
 function node(id: string, name: string, children: ModNode[] = []): ModNode {
@@ -31,20 +31,25 @@ describe("flatten：树摊平成下拉选项（缩进表层级）", () => {
   });
 });
 
-describe("subtreeIds：子树 id 集合（含自身）", () => {
-  // ⚠ 实测钉行为：这份从 api.tsx/scenes.tsx 逐字搬来的实现**不收集子孙**——命中节点后
-  // 对每个子节点调 walk(c) 是在「子树里再找同一个 id」，永远 null，所以返回的只有 {id}。
-  // 函数名与注释说的「子树/全部子孙」是它想做但没做到的事（父模块筛选实际不含子模块行，
-  // 而 scenes.tsx 底部文案写着「含子模块」）。T14 只准纯搬移不改行为（api/scenes e2e
-  // 是搬对了的证据），这条缺陷单独上报；等裁定修的时候这条测试跟着改。
-  it("命中返回 {自身}（现状：不含子孙）", () => {
-    expect(subtreeIds(tree, "b")).toEqual(new Set(["b"]));
-    expect(subtreeIds(tree, "root")).toEqual(new Set(["root"]));
+describe("ownModuleIds：按模块筛选的集合（只有该模块自己）", () => {
+  // T23 收裁（台账 R120）：这函数以前叫 subtreeIds、注释写「子树（含自身）」，
+  // 而实现从来收集不到子孙（命中之后对每个孩子 walk(c) 是在子树里再找同一个 id，
+  // 永远 null）。裁的是**改字不改行为**：后端树徽标明写「count=直属未回收元素+用例」
+  // （ui_test/module_services.py:100），列表若把子孙模块的行算进来，点一个徽标写 3
+  // 的模块会出 7 行——徽标与列表打架比「不含子模块」严重得多。
+  // 于是三页文案一起落到「选中模块」，函数名与注释落到实际语义。
+  // 真要做子树过滤，得连后端徽标口径一起改，那是产品决定。
+  it("命中只返回 {自身}，反向钉「不含子孙」（与徽标同口径，不是半成品）", () => {
+    expect(ownModuleIds(tree, "root")).toEqual(new Set(["root"]));
+    expect(ownModuleIds(tree, "b")).toEqual(new Set(["b"]));
+    // 反向钉：子孙的 id 明确不在集合里（哪天有人「顺手修好」它，这条会红并逼他去看徽标口径）
+    expect(ownModuleIds(tree, "root")!.has("b1")).toBe(false);
+    expect(ownModuleIds(tree, "b")!.has("b1")).toBe(false);
   });
   it("叶子只含自身；找不到返回 null（调用方视为不过滤）", () => {
-    expect(subtreeIds(tree, "b1")).toEqual(new Set(["b1"]));
-    expect(subtreeIds(tree, "nope")).toBeNull();
-    expect(subtreeIds([], "root")).toBeNull();
+    expect(ownModuleIds(tree, "b1")).toEqual(new Set(["b1"]));
+    expect(ownModuleIds(tree, "nope")).toBeNull();
+    expect(ownModuleIds([], "root")).toBeNull();
   });
 });
 

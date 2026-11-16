@@ -13,7 +13,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
-import { flatten, subtreeIds } from "../shared/moduleTree";
+import { flatten, ownModuleIds } from "../shared/moduleTree";
 import RequestEditor, { fromDraft, toDraft } from "../api/RequestEditor";
 import type { Draft } from "../api/RequestEditor";
 import DebugPanel from "../api/DebugPanel";
@@ -37,7 +37,7 @@ const TRIGGER_LABEL: Record<string, string> = {
 
 interface Badge { status: string; code: number | null; elapsed: number | null; trigger: string }
 
-// flatten / subtreeIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
+// flatten / ownModuleIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
 
 function BadgeCell({ b }: { b: Badge | undefined }) {
   if (!b || b.status === "none") {
@@ -122,7 +122,7 @@ function ApiWorkbench() {
 
   // 子树 + 关键词过滤都在本地：1A 单项目接口量在数百级，服务端检索留给 1B
   const visible = useMemo(() => {
-    const sub = moduleId ? subtreeIds(inRecycled ? recycledTree : tree, moduleId) : null;
+    const sub = moduleId ? ownModuleIds(inRecycled ? recycledTree : tree, moduleId) : null;
     const kw = q.trim().toLowerCase();
     return defs.filter((d) => (!sub || sub.has(d.module_id ?? "__none")))
       .filter((d) => !kw || d.name.toLowerCase().includes(kw) || d.path.toLowerCase().includes(kw));
@@ -334,7 +334,10 @@ function ApiWorkbench() {
           ]}
         />
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          共 {visible.length} 条{moduleId ? "（含子模块）" : ""}{inRecycled ? " · 回收站视图" : ""}
+          {/* 说「选中模块」不说「含子模块」：按模块筛选只看这个模块自己的行，
+              与树徽标的口径一致（后端 module_services.py:100「count=直属…」）。
+              以前这里写「含子模块」而代码从来只看直属——文案比代码多说了一句（R120）。 */}
+          共 {visible.length} 条{moduleId ? "（选中模块）" : ""}{inRecycled ? " · 回收站视图" : ""}
         </Typography.Text>
       </Col>
 
