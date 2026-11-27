@@ -6590,3 +6590,39 @@ CREATE/UPDATE/DELETE，我们只接 ASSIGN 不接 UPDATE——方言分歧，理
    前端不猜「最新一条」，因为「猜最新」会在计划列表本身没加载时把不存在的计划画成第一个。
 3. **接口变更没有作者列，前端就不画作者。** 一个在渲染层「补一列『未知作者』」的修法看起来更齐，
    实际上是假装后端有一列它没有的数据——和 stats 页「通过率 null 画 0%」是同一个谎的变体。
+
+
+### 114.4 事后勘误：本刀提交的实际范围比「我写的段」宽（2026-11-27 11:48）
+
+提交 `107383e` 的 `git show --stat` 是 **5255 insertions（+5 deletions）**，不是我当时
+index 里那段仅 1827 的手术版本。原因：`git commit -F - -- <精确路径>` 对已给路径**按工作树
+内容重新落盘进提交**（partial-commit 语义），把我用 `git update-index --cacheinfo` 钉到 index
+的「HEAD + 仅我尾段」手术 blob **覆盖**掉了（手术 blob 的 oid 确实被写入 index，但 commit
+阶段对列出的路径做的是 add-from-worktree）。于是同文件里**他人的在途未提交内容**被一并扫进 HEAD：
+
+- `docs/2026-11-22-d188-full-replication-ledger.md`：+2810 行里约 **2751 行**是 §92–§113
+  （D291–D323，他人多天的台账段）；我的 §114 只有 59 行。
+- `docs/2026-11-24-metersphere-parity-gap.md`：+638 行里约 **613 行**是 D320–D323 落地段；
+  我的 `## D324 落地` 只有 25 行。
+- `backend/tests/test_permission_matrix.py`：+66/−4 里我的 `workbench_panels` 行仅 2 行，
+  其余 ≈64/+4 是他人 D293/D294 `KNOWN_PREFIX_FAMILIES` 扩展 + D320 notify_subscription 四行
+  + `_mk_notify_targets`。
+
+**采纳的事实**（逐条 `git show` 验证过）：
+- 他人文档段的内容**未丢失**（已在 HEAD），但落在 D324 提交名下，时间戳与作者归属易被误读。
+- 他人的**源码**（notify/defect/testplan/execution 等 **270 个文件**仍在工作树未提交）**没有被
+  扫进来**——`git commit -- <paths>` 只提交列出的路径，未列出的他人源码保持工作树原样。
+- 我的 D324 代码/测试/前端 7 个文件内容与工作树逐字节一致（`panels.py` 474 行、无变异残留），
+  提交的是正确内容。
+
+**为什么不再拆**：`--amend` / `reset` / `checkout --` 是本仓明令禁止（memory
+`verification-only-git-is-evidence`），拆分这些段必须用其中一种。他人源码仍在磁盘未提交，
+等他们自己提交时带上已在 HEAD 的文档段也不会冲突。唯一持久影响是他人文档的提交时间戳与作者
+归属变成了 D324 这把刀——记在这里，后面审台账归属的人从本节读取即知，不必回查他人文档段为何
+「提前」出现在 D324 提交里。
+
+**下次遇到「要提交的路径里混着他人未提交内容」**：与其 `update-index --cacheinfo` 手术
+（被 partial-commit 覆盖），不如(a) **先确认列出的路径没有他人的在途改动**（
+`git status --short -- <paths>` 的 MOD 项逐个核 hunk），或(b) **等他人把那几个文件提交上去再
+动手**。本仓并行会话共享同一工作树，靠 index 手术拼「只提交我的段」在 partial-commit 语义下
+根本不成立。
