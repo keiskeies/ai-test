@@ -36,6 +36,9 @@ import type { TrendPoint } from "./workbenchTrend";
 // 静态引着 ECharts 会让**每一个页面**的首屏 main chunk 都背着它。dynamic import
 // 让 echarts 单独成 chunk，只有真正渲染趋势图时才取。
 const WorkbenchTrend = lazy(() => import("./workbenchTrend"));
+// D324：五块面板（人员概览/覆盖率/处理人/计划概览/接口变更）同理由懒加载——
+// 含计划选择器与若干列表，不是首屏必需；而且只在下方缩略区出现，不让每个页面背着它。
+const WorkbenchPanels = lazy(() => import("./workbenchPanels"));
 
 const ROLE_NAMES: Record<string, string> = {
   SYSTEM_ADMIN: "系统管理员", PROJECT_ADMIN: "项目管理员", MEMBER: "测试工程师", READONLY: "只读",
@@ -134,12 +137,15 @@ const QUICK: Array<{ key: string; label: string; icon: ReactNode; to?: string; n
 // 口径：这是**本机视图偏好**，不进库（换浏览器不跟随）；顺序与显隐一起存一个键。
 // 读的时候对坏 JSON、未知 key、重复 key 都降级到「默认全显示」或跳过该项——偏好坏掉
 // 不该让整个工作台白屏。后续版本新增的卡默认可见，自动补在末尾。
-type CardKey = "stats" | "trend" | "recent" | "edits" | "todos" | "contribution" | "quick";
+type CardKey = "stats" | "trend" | "recent" | "edits" | "todos" | "contribution" | "quick"
+  | "panels";
 const CARD_DEFS: Array<{ key: CardKey; label: string }> = [
   { key: "stats", label: "统计卡与趋势" },
   { key: "recent", label: "最近执行 / 我最近编辑" },
   { key: "todos", label: "我的待办" },
   { key: "contribution", label: "我的关注与创建" },
+  // D324：五块面板（人员概览/接口覆盖率/缺陷处理人/计划概览/接口变更）
+  { key: "panels", label: "工作台面板" },
   { key: "quick", label: "快捷入口" },
 ];
 const CARD_PREF_KEY = "tp_workbench_cards";
@@ -530,6 +536,18 @@ function StatsSection({ project }: { project: ProjectOut }) {
           </Row>
         )}
       </Card>
+      </div>
+
+      <div style={cardStyle("panels")}>
+      {/* D324：五块面板（人员概览/覆盖率/处理人/计划概览/接口变更）。
+          独立请求 /workbench-panels（stats 是另一个端点）——失效半径分离：面板失败只盖住
+          这一区，不许把上方统计卡一起拖黑。懒加载：/workbench-panels 与计划选择器只在
+          这一区渲染时才请求。 */}
+      <div style={{ marginTop: 16 }}>
+        <Suspense fallback={<Spin style={{ display: "block", margin: "32px auto" }} />}>
+          <WorkbenchPanels project={project} />
+        </Suspense>
+      </div>
       </div>
 
       <div style={cardStyle("quick")}>

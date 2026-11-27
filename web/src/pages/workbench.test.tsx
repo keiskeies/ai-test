@@ -24,6 +24,14 @@ vi.mock("./workbenchTrend", () => ({
   ),
 }));
 
+// D324：五块面板（WorkbenchPanels）是独立懒加载块，单个 fetch own /workbench-panels。
+// 本文件只测统计区（stats/trend/待办/贡献/快捷入口）；面板区另测（workbenchPanels.test.tsx）。
+// 这里 mock 成占位，避免每个用例的多余请求/为统计断言横插一区。
+vi.mock("./workbenchPanels", () => ({
+  __esModule: true,
+  default: () => <div data-testid="wb-panels-stub">面板区（另测）</div>,
+}));
+
 import Workbench, { fmtRate } from "./workbench";
 import type { WorkbenchStats } from "./workbench";
 import { useAuth } from "../auth/store";

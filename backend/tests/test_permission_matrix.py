@@ -13,14 +13,15 @@ reportDetail、datasets、uiElements、uiCaseDetail（后四页为 DoD 第 3 条
 本段曾长期写「6 页」而 1E 起 schedules/notifyChannels 两页早已各自带门控用例——**和下面
 ROWS 行数一样会漂**，改 UI 面时记得同步这里。
 
-矩阵形状：74 行（实测 `len(ROWS)`，主要接口，覆盖 iam/project、env、api_test 定义+用例、
+矩阵形状：82 行（实测 `len(ROWS)`，主要接口，覆盖 iam/project、env、api_test 定义+用例、
 scenario（含 run_rerun_step 单步重跑与 D164 的 run_cancel 三域行）、schedule、ui_test、adb_test、执行/报告、工作台、search（含 D47-a 的 filter_meta 与 saved_view 四件）、testplan（D183 步 1 计划本体六行：list/create/get/update/archive/delete；步 2 关联四行：link list/create/update/delete；步 3 实时状态一行：status；D225 执行计划一行：execute；步 4 报告四行：report list/create/get/delete；步 5 明细分页一行：report item list）、audit、model_cfg（含 D39 用量统计）、
-notify、用户批量导入）× 4 列
-（READONLY / MEMBER / PROJECT_ADMIN / SYSTEM_ADMIN）= 296 格。
-计数口径按 `--collect-only` 实测定（299 例 = 74×4 + 3 条非矩阵钉。此处曾长期手写 29 行/116 格
+notify（D320 订阅四行）、用户批量导入）× 4 列
+（READONLY / MEMBER / PROJECT_ADMIN / SYSTEM_ADMIN）= 328 格。
+计数口径按 `--collect-only` 实测定（331 例 = 82×4 + 3 条非矩阵钉。此处曾长期手写 29 行/116 格
 而实测 ROWS 早已是 32——**docstring 漂了 3 行没人发现**，因为 parametrize 用 `len(ROWS)` 生成、
 永远跟着代码走。所以别手写这个数：加行后跑 `pytest tests/test_permission_matrix.py --collect-only`
 再改本段。
+缺陷域在本表 0 行：D320 只挂了 notify 订阅四行，缺陷接口自身的角色通过/拒绝仍未上表（backlog）。
 ⚠ 行**守的是通过/拒绝形状，不守位名**：期望从服务自己声明的位查表推（_expected →
 _match(ROLE_TABLE[role], _perm_of(row))），「把声明位改掉」这类变异在矩阵内永远杀不掉——
 位名的真守护永远在域内的「真实角色跑真实拒绝」用例（D183 的写在 test_d183_plan_links.py，
@@ -99,6 +100,10 @@ KNOWN_PREFIX_FAMILIES = {
     "adb", "agent", "api", "auth", "defect", "env", "file", "functional", "iam", "integration",
     "mcp", "mock", "model", "notify", "plugin", "project", "resource", "review", "share", "skill",
     "task", "scenario", "schedule", "search", "system", "ui", "workbench", "testplan",
+    # D293/D294：两个新域各带一族权限位。性能测试（performance:case:* / performance:report:read）
+    # 与公共用例库（publiccase:library:* / publiccase:item:*）。D295 的项目版本位落在既有
+    # "project" 族（project:version:*），不需要新族。
+    "performance", "publiccase",
 }
 
 # KNOWN_HOLES：按权限表应当拒绝、实测却放行的格（真实越权）。
@@ -188,6 +193,8 @@ def _ids(ctx: dict[str, Any], role: str) -> dict[str, str]:
         # D225：plan_execute 行的靶子 = 每角色一条**空计划**（零关联）。执行空计划
         # 不派发任何 run（submitted=0），矩阵格不会把执行引擎拖进来；放行格要的是 2xx。
         "empty_plan": res["empty_plan"],
+        # D320：notify_subscription 四行的靶子（一条订阅 + 一个渠道 id，见 _mk_notify_targets）
+        "subscription": ctx["subscription"], "chan": ctx["chan"],
         "victim": ctx["victims"].get(role, ctx["victims"]["spare"]),
     }
 
@@ -317,6 +324,8 @@ def _rows() -> list[dict[str, Any]]:
         # —— 工作台 / 搜索 ——
         {"id": "workbench_stats", "svc": "workbench_stats", "desc": "工作台统计",
          "request": _mk("GET", "/api/v1/workbench-stats", params=dict(_P))},
+        {"id": "workbench_panels", "svc": "workbench_panels", "desc": "工作台面板清单（D324）",
+         "request": _mk("GET", "/api/v1/workbench-panels", params=dict(_P))},
         {"id": "search_assets", "svc": "search_assets", "desc": "全局搜索",
          "request": _mk("GET", "/api/v1/search-assets", params={"project_id": "{project}", "q": "x"})},
         # —— D47-a §11.5.1 列表工具栏后端半边（search:view:* 前缀族；视图 CRUD 全走 ctx.require）——
@@ -443,6 +452,25 @@ def _rows() -> list[dict[str, Any]]:
          "desc": "报告改名（testplan:report:update；只写 name 一列，内容快照不动；MEMBER 放行）",
          "request": _mk("PATCH", "/api/v1/plan-reports/{report}",
                         body={"project_id": "{project}", "name": "矩阵报告改名-{role}"})},
+        # —— D320 项目级消息订阅（notify:subscription:*；项目作用域，靶见 _mk_notify_targets）——
+        {"id": "notify_subscription_list", "svc": "notify_subscription_list",
+         "desc": "订阅列表（notify:subscription:read；READONLY 靠 *:read 放行）",
+         "request": _mk("GET", "/api/v1/notify-subscriptions", params=dict(_P))},
+        {"id": "notify_subscription_create", "svc": "notify_subscription_create",
+         "desc": "新增订阅（notify:subscription:create；事件用 CREATE——靶子占 DELETED，"
+                 "撞 uq_notify_subscription_event 会 409 而不是 2xx）",
+         "request": _mk("POST", "/api/v1/notify-subscriptions",
+                        body={"project_id": "{project}", "event": "CREATE",
+                              "channel_ids": ["{chan}"], "receivers": ["OPERATOR"]})},
+        {"id": "notify_subscription_update", "svc": "notify_subscription_update",
+         "desc": "改订阅（notify:subscription:update；只翻 enabled 开关，MEMBER 放行）",
+         "request": _mk("PATCH", "/api/v1/notify-subscriptions/{subscription}",
+                        body={"project_id": "{project}", "subscription_id": "{subscription}",
+                              "enabled": False})},
+        {"id": "notify_subscription_delete", "svc": "notify_subscription_delete",
+         "desc": "删订阅（notify:subscription:delete；MEMBER 的 -*:delete 在此生效）",
+         "request": _mk("POST", "/api/v1/notify-subscriptions/{subscription}/delete",
+                        body={"project_id": "{project}", "subscription_id": "{subscription}"})},
         # —— 平台级（system / model / notify；auth 自助类无矩阵意义）——
         {"id": "audit_list", "svc": "audit_list", "desc": "审计查询（D23：仅系统管理员，带 project_id 也拒）",
          "request": _mk("GET", "/api/v1/audit", params=dict(_P))},
@@ -596,7 +624,41 @@ async def _build_ctx(client, make_user, session) -> dict[str, Any]:
                                 session, project_id=pid, subject_type="ui_case", role=role),
                             "cancel_src_adb": await _mk_cancel_src(
                                 session, project_id=pid, subject_type="adb_case", role=role)}
+    # D320 订阅四行的靶：一条订阅 + 一个渠道，都在循环**外**各造一次（理由见 _mk_notify_targets）
+    await _mk_notify_targets(session, ctx, project_id=pid)
     return ctx
+
+
+async def _mk_notify_targets(session, ctx: dict[str, Any], *, project_id: str) -> None:
+    """D320 notify_subscription 四行的靶：一条本项目的事件订阅 + 一个渠道 id。
+
+    为什么直接落库、不建真渠道也不走 API 建订阅：
+    - notify_channel 是**平台级**表（payload 无 project_id，见 notify_list 行），项目角色建渠道
+      要吃的位属于渠道域；混进来会让「这一格测的是订阅位」变浑。渠道行的存在性只在写入侧校验
+      （_check_channels），create 服务只校验+插行，**不会**因为建了订阅就打任何外呼。
+    - 靶子必须存在，否则拒绝格会混进 404/422 而不是权限门的 403——那是「借归属缺失掩盖门失效」
+      的同一种假绿（见 test_d183_plan_links 的纪律）。
+
+    为什么全项目只一条、四角色共用：notify_subscription 没有归属列，只有项目作用域
+    （ensure_project_access），所以项目内的行对所有角色同样真实；而
+    uq_notify_subscription_event 限定「一项目一事件一条」，每角色各建一条就得各占一个事件，
+    词表只有五条（D321 起）且靶子占 DELETED、CREATE 留给 notify_subscription_create 行 ——
+    够不够是随词表长的，共用一条就不跟着长：撞 uq 的 409 会把放行格打成红。
+    """
+    from datetime import UTC, datetime
+
+    from app.modules.notify.models import NotifyChannel, NotifySubscription
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    chan = NotifyChannel(id="mx-notify-chan", name="矩阵渠道", type="WEBHOOK",
+                         config={"url": "http://127.0.0.1:9/mx"},  # 只当存在的证据，永不被访问
+                         created_at=now, updated_at=now)
+    sub = NotifySubscription(project_id=project_id, object_type="DEFECT", event="DELETED",
+                             channel_ids=[chan.id], receivers=["OPERATOR"])
+    session.add_all([chan, sub])
+    await session.commit()
+    ctx["chan"] = chan.id
+    ctx["subscription"] = sub.id
 
 
 async def _mk_cancel_src(session, *, project_id: str, subject_type: str, role: str) -> str:
