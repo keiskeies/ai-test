@@ -1,4 +1,7 @@
-"""UI 命令协议与保存期校验（设计 §7.2）：纯函数、无 DB、无 IO。
+"""UI 命令协议与保存期校验（设计 §7.2）：纯函数、不开 DB 会话、不做 IO。
+
+（D348 起本文件 import `models` 拿词表——只取常量，不碰 Base/会话，所以「无 IO」这条
+仍然成立；此前它自己抄了一份 `ELEMENT_TYPES`，是词表的第二份真值。）
 
 UI 用例的 steps 是**扁平命令数组**（不像 step_graph 有树与 key 层级），所以 issue 按
 数组 `index` 定位，不需要 key+path。对外唯一契约：**任何输入都返回 issue 列表，绝不
@@ -17,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.modules.ui_test.models import LOCATOR_TYPES
+
 # 24 种 type 逐字取自蓝图 §7.2 line 393 的枚举串（open|click|…|dialog_accept），
 # 顺序即原文顺序，不发明、不改名、不重排。
 COMMAND_TYPES: tuple[str, ...] = (
@@ -32,8 +37,11 @@ BLOCKED_1C: dict[str, str] = {"upload": "1C+", "download": "1C+", "switch_frame"
                               "switch_window": "1C+", "dialog_accept": "1C+"}
 # R100/D2：蓝图自相矛盾——§4.4 表列 5 种（ID/CSS/XPATH/TEXT/NAME），§6.3 写「定位器六
 # 类型」。一期按**表**做 5 个（表是字段定义，更接近数据契约），第 6 个待业主点名（候选
-# placeholder）。表里是大写枚举名，小写入库（与全站词表一致），这里存小写。
-ELEMENT_TYPES: tuple[str, ...] = ("id", "css", "xpath", "text", "name")
+# placeholder）。表里是大写枚举名，小写入库（与全站词表一致）。
+# D348/B1：这里曾经自己抄了一遍字面量。词表唯一真值是 `models.LOCATOR_TYPES`（`schemas.py`
+# 的入库 pattern 与 `execution/ui_core._selector` 的分支都从它长），`test_d348_locator_parity`
+# 同时钉「不许再出现第二份声明」与「每个词都得有执行分支」。名字保留 ELEMENT_TYPES 是对外契约。
+ELEMENT_TYPES: tuple[str, ...] = LOCATOR_TYPES
 
 # 需要定位器的 12 种（24 − 5 blocked − 7 个不需要定位器的）。open 有 URL 无元素、
 # sleep/screenshot/js 与页面级 key/scroll 不碰元素、assert_title 断言的是页面标题。

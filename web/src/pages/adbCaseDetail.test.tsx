@@ -29,6 +29,7 @@ vi.mock("../components/CodeEditor", () => ({
 }));
 
 import AdbCaseDetailPage from "./adbCaseDetail";
+import { usePageMeta } from "../layout/pageMeta";
 import { message } from "antd";
 import { modeBadge } from "../adb/AdbDebugPanel";
 import { useAuth } from "../auth/store";
@@ -105,6 +106,12 @@ function mockBackend(
         items: [{ scenario_id: "s1", scenario_name: "混合场景", step_keys: ["n3"] }],
         details_hidden: false,
       }) } as unknown as Response;
+    }
+    // D305：所属模块候选（详情页打开就拉一次正常树）
+    if (url.includes("/adb-modules?")) {
+      return { ok: true, status: 200, json: async () => ({ tree: [{
+        id: "am1", parent_id: null, name: "支付模块", sort: 0, status: "normal", count: 0, children: [],
+      }], recycled: [] }) } as unknown as Response;
     }
     if (url.includes("/adb-devices?")) {
       return { ok: true, status: 200, json: async () => ({
@@ -307,12 +314,13 @@ describe("详情页编排", () => {
     const shell = screen.getByTestId("page-adb-case-detail");
     // :343/:344 两枚子节点都在壳内：摘掉壳（改渲染 Fragment/裸 div）后这两条各红一条
     expect(shell.tagName).toBe("DIV");
-    expect(shell.querySelector(".tp-page-head")).not.toBeNull();
     expect(shell.querySelector('[data-testid="case-name"]')).not.toBeNull();
-    // 杀 AD26：:343 的 PageHead title="ADB 用例详情"——改字/删 title 这条即红。
-    // 上面只钉了 .tp-page-head 容器在场，从没钉过标题文本；e2e 的 tp-page-title
-    // 断言只在列表页（nav.spec.mjs:72「ADB 用例」），详情页标题此前全线无人质询。
-    expect(shell.querySelector(".tp-page-title")?.textContent).toBe("ADB 用例详情");
+    // 2026-11-26：详情页的标题块整块去掉（进顶栏面包屑），壳里第一块就是编辑器。
+    expect(shell.querySelector(".tp-page-head")).toBeNull();
+    expect(shell.querySelector(".tp-page-title")).toBeNull();
+    // 杀 AD26：PageHead title="ADB 用例详情"——改字/删 title 这条即红。
+    // 标题现在登记给面包屑，所以钉的是 store 里的那一句（不是本页 DOM）。
+    expect(usePageMeta.getState().meta?.title).toBe("ADB 用例详情");
 
     // 没项目：壳照在（:342 在 ProjectGate 外层），内容区换 no-project 空态——
     // 壳不随 ProjectGate 分支消失，是这行的契约。先 cleanup 再二渲染（防 getBy 撞双份）。
@@ -528,5 +536,110 @@ describe("详情页编排", () => {
     refsFail = false;
     fireEvent.click(screen.getByText("重试"));
     await waitFor(() => expect(screen.queryAllByTestId("adb-case-ref")).toHaveLength(2));
+  });
+});
+
+describe("D302 可见性与只读档案", () => {
+  it("切「仅自己可见」→ PATCH 带 project_public=false；库里私有就画私有", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state);
+    renderPage();
+    const vis = await waitFor(() => screen.getByTestId("adb-case-visibility"));
+    expect(vis.textContent).toContain("项目公开");
+
+    fireEvent.mouseDown(vis.querySelector(".ant-select-selector") ?? vis);
+    fireEvent.click(await screen.findByText("仅自己可见"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-save").textContent)
+      .toContain("有未保存修改"));
+
+    fireEvent.click(screen.getByTestId("adb-case-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    expect((state.patched[0] as Record<string, unknown>).project_public).toBe(false);
+
+    cleanup();
+    const state2: MockState = { patched: [] };
+    mockBackend(state2, { caseRow: { ...CASE, project_public: false } });
+    renderPage();
+    const vis2 = await waitFor(() => screen.getByTestId("adb-case-visibility"));
+    expect(vis2.textContent).toContain("仅自己可见");
+  });
+
+  it("档案：跑过画时间＋结论，没跑过说「尚未正式执行」", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { caseRow: { ...CASE, last_run_at: "2026-11-24T09:30:00+08:00",
+      last_run_status: "failed", updated_at: "2026-11-24T09:31:00+08:00" } });
+    renderPage();
+    const hist = await waitFor(() => screen.getByTestId("adb-case-history"));
+    expect(hist.textContent).toContain("断言失败");
+    expect(hist.textContent).toContain("最后更新");
+
+    cleanup();
+    mockBackend({ patched: [] });
+    renderPage();
+    const none = await waitFor(() => screen.getByTestId("adb-case-history"));
+    expect(none.textContent).toContain("尚未正式执行");
+  });
+
+  it("只读成员：可见性下拉在场但禁用（读得见策略，改不了）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] } });
+    mockBackend({ patched: [] });
+    renderPage();
+    const vis = await waitFor(() => screen.getByTestId("adb-case-visibility"));
+    expect(vis.className).toContain("ant-select-disabled");
+    expect(screen.queryByTestId("adb-case-save")).toBeNull();
+  });
+});
+
+// ── D305：所属模块 ──────────────────────────────────────────────────────────
+// 与 uiCaseDetail 同规（后端 module_id + module_set 声明位早已存在）。ADB 侧只补一条
+// 端到端：库里有模块就画出来，保存把 module_id 与 module_set 一起发上去。
+describe("D305 所属模块", () => {
+  it("库里有模块 → 下拉画出模块名；保存 PATCH 带 module_id + module_set=true", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { caseRow: { ...CASE, module_id: "am1" } as AdbCaseOut });
+    renderPage();
+    const sel = await waitFor(() => screen.getByTestId("adb-case-module"));
+    expect(sel.textContent).toContain("支付模块");
+
+    fireEvent.click(screen.getByTestId("adb-case-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    const body = state.patched[0] as { module_id: string | null; module_set: boolean };
+    expect(body.module_id).toBe("am1");
+    expect(body.module_set).toBe(true);
+  });
+});
+
+// ── D308：启用开关 + 停用后拒绝正式执行（前端这半） ───────────────────────────
+// 后端在 run 入口 409（test_d308_disabled_run.py 钉）；前端这层的义务是：
+// ① 详情页能看见并改 enabled（否则停用了就再也开不回来）；
+// ② 停了却点「执行」时先给一句人话，不白跑一趟后端。
+describe("D308 启用开关与执行前判定", () => {
+  it("切成停用 → 保存 PATCH 带 enabled=false；回包回显后开关保持关", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state);
+    renderPage();
+    const sw = await waitFor(() => screen.getByTestId("adb-case-enabled"));
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(sw);
+    fireEvent.click(screen.getByTestId("adb-case-save"));
+    await waitFor(() => expect(state.patched).toHaveLength(1));
+    expect((state.patched[0] as { enabled?: boolean }).enabled).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("adb-case-enabled")
+      .getAttribute("aria-checked")).toBe("false"));
+  });
+
+  it("库里的用例已停用 → 点「执行」只提示、不发 run 请求", async () => {
+    const state: MockState = { patched: [] };
+    mockBackend(state, { caseRow: { ...CASE, enabled: false } });
+    const warn = vi.spyOn(message, "warning").mockImplementation(() => ({} as never));
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("adb-case-run")).not.toBeNull());
+
+    fireEvent.click(screen.getByTestId("adb-case-run"));
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(String(warn.mock.calls[0][0])).toContain("已停用");
+    expect(state.runBody).toBeUndefined();
+    warn.mockRestore();
   });
 });

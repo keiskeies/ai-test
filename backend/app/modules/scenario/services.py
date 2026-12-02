@@ -17,18 +17,26 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import column, delete, func, select, table
+from sqlalchemy import case, column, delete, func, select, table
 
 from app.core.errors import ApiError, Page, paginate, paginate_desc, paginate_page
 from app.core.permissions import match_perm
 from app.core.service import ServiceResult, ensure_project_access, service, trigger_from_entry
+from app.core.versioning import assert_version, resolve_version_id
 from app.modules.scenario import schemas
-from app.modules.scenario.graph import iter_nodes, validate
-from app.modules.scenario.models import STATUS_RECYCLED, Scenario, ScenarioRevision
+from app.modules.scenario.graph import (
+    SCENARIO_KIND,
+    check_scenario_refs,
+    iter_nodes,
+    scan_nodes,
+    validate,
+)
+from app.modules.scenario.models import STATUS_RECYCLED, Scenario, ScenarioFollower, ScenarioRevision
 from app.modules.scenario.module_services import _mod
 from app.shared.assertions import prune_rows
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.tags import join_tags, split_tags
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -47,7 +55,13 @@ API_CASE = table("api_case", column("id"), column("project_id"),
 
 # 场景绑环境（env_id）的归属校验用（D181）。表名反射而非 import env.models——领域模块之间
 # 零横向 import 是 import-linter 契约 1 的红线，与上面 APP_USER/API_CASE 同理由。
-ENVIRONMENT = table("environment", column("id"), column("project_id"))
+ENVIRONMENT = table("environment", column("id"), column("project_id"), column("name"))
+
+# D292：场景列表的「运行环境 / 通过率」补列。通过率只取终态（passed/failed/error），
+# queued/running/cancelled 不是结论，不进分母；与报告中心同一口径。
+RUN_RECORD = table("run_record", column("project_id"), column("subject_type"),
+                   column("subject_id"), column("status"))
+PROJECT_VERSION = table("project_version", column("id"), column("project_id"), column("name"))
 
 
 def _issues_for(graph: dict | None) -> list[dict]:
@@ -103,17 +117,25 @@ def _revision_digest(s: Scenario) -> dict[str, Any]:
     }
 
 
-def _out(s: Scenario, *, issues: list[dict] | None = None, produced: bool = False) -> schemas.ScenarioOut:
+def _out(s: Scenario, *, issues: list[dict] | None = None, produced: bool = False,
+         created_by_name: str | None = None, env_name: str | None = None,
+         pass_rate: float | None = None, version_name: str | None = None) -> schemas.ScenarioOut:
     return schemas.ScenarioOut(
         id=s.id, project_id=s.project_id, module_id=s.module_id, name=s.name, status=s.status,
         priority=s.priority, step_graph=s.step_graph, variables=dict(s.variables or {}),
+        var_types=dict(s.var_types or {}),
         fail_fast=bool(s.fail_fast), max_runtime_ms=s.max_runtime_ms, env_id=s.env_id,
         common_assertions=list(s.common_assertions or []),
+        tree_dataset=s.tree_dataset,
+        ctr_state=s.ctr_state,
         tags=split_tags(s.tags),
         owner_id=s.owner_id, project_public=s.project_public, version=s.version,
         step_count=s.step_count, last_run_at=_iso(s.last_run_at),
         last_run_status=s.last_run_status, updated_by=s.updated_by,
         created_at=_iso(s.created_at), updated_at=_iso(s.updated_at),
+        created_by=s.created_by, created_by_name=created_by_name,
+        env_name=env_name, pass_rate=pass_rate,
+        version_id=s.version_id, version_name=version_name,
         issues=issues if issues is not None else _issues_for(s.step_graph),
         produced=(_produced(s) if produced else []),
     )
@@ -125,6 +147,21 @@ async def _scen(db, project_id: str, scenario_id: str) -> Scenario:
     if s is None:
         raise ApiError("not_found", "场景不存在", 404, {"scenario_id": scenario_id})
     return s
+
+
+async def _followed_ids(db, scenario_ids: list[str], user_id: str) -> set[str]:
+    """D333：本页一次 IN 查「这些人里我关注了哪些」，避免逐行 N+1。"""
+    if not scenario_ids or not user_id:
+        return set()
+    rows = (await db.execute(select(ScenarioFollower.scenario_id).where(
+        ScenarioFollower.scenario_id.in_(scenario_ids),
+        ScenarioFollower.user_id == user_id))).scalars().all()
+    return set(rows)
+
+
+async def _follower_count(db, scenario_id: str) -> int:
+    return int((await db.execute(select(func.count()).select_from(ScenarioFollower).where(
+        ScenarioFollower.scenario_id == scenario_id))).scalar_one())
 
 
 async def _env(db, project_id: str, env_id: str) -> None:
@@ -157,9 +194,63 @@ async def _user_names(db, user_ids: set[str]) -> dict[str, str]:
     }
 
 
-async def _validate_and_count(graph: dict | None) -> int:
-    """T4 validate 的保存期拦截：有 issue → 422 validation_error + details.issues。"""
+# ──────────────── D338 ③：保存期的跨图口径 ────────────────
+
+def _refs_sub_scenario(graph: Any) -> bool:
+    """图里有没有带 ref 的 scenario 步骤（跨图校验的分母哨）。
+
+    没有就不必为这次保存把全项目场景的图读一遍——`check_scenario_refs` 要拿子图，
+    代价是整项目 JSON 列一趟。缺 ref 的那一格归 validate 的 missing_ref，跨图不重复报。
+    """
+    return any(kind == SCENARIO_KIND and ref
+               for _k, kind, ref, _p, _f in scan_nodes(graph))
+
+
+async def _sub_graph_hook(db, project_id: str) -> Callable[[str], Any]:
+    """给 `check_scenario_refs` 喂子图：本项目**未回收**场景 id → step_graph，一次查全。
+
+    回收站与别的项目的场景一律落到 None：`check_scenario_refs` 把非 dict 折成
+    `scenario_ref_unresolved`，与运行时 `scenario_resolve` 的 not_found 同一口径——
+    「引用一个回收站里的场景」在保存期就该说出口，不等运行时替它兜。
+
+    这里刻意**不**用本次草稿顶替库里 `self_id` 那一格，因为顶替永远不会被读到：
+    `check_scenario_refs` 把 `self_id` 放进 chain 起步，所以「子孙指回本场景」一律先撞
+    `scenario_ref_cycle` 分支就 continue，`sub_graph_of(self_id)` 根本不会被调用。换句话说
+    「A 草稿新增 A→B、库里 B→A」这种环判得到靠的是**按 id 比 chain**，不是按图比内容——
+    所以传新图进来既不必要也不充分（2026-11-28 实测：删掉顶替后
+    `test_update_draft_adding_a_back_edge_is_a_cycle` 照红）。
+    """
+    rows = (await db.execute(select(Scenario.id, Scenario.step_graph).where(
+        Scenario.project_id == project_id, Scenario.status == "normal"))).all()
+    return {r[0]: r[1] for r in rows}.get
+
+
+async def _all_issues(db, graph: dict | None, *, project_id: str,
+                      self_id: str = "") -> list[dict]:
+    """单图 `validate` + 跨图 `check_scenario_refs`，返回合并后的 issue 清单。
+
+    为什么保存/调试必须两条尺一起量：`validate` 一次只看一张图，跨图四条（环 / 层数 /
+    组合键长 / 组合展开量）只有拿到别场景的图才算得出来。而**运行时的护栏是第三套尺**
+    （`h_scenario` 撞的是执行期深度闸），三套尺必须对同一条链给同一个结论，判据见
+    tests/test_d338_scenario_ref_db.py 的 `test_runtime_and_save_time_depth_rulers_agree`。
+
+    `self_id` 只在 update/debug 传：它给环检测当 chain 的起点（自己也参与环），并给文案
+    当路径首段。新建时留空——那一行还不存在，没有 id 可比。
+
+    issue 清单原样返回、不在这里抛：保存与调试各有自己的话术（「场景校验未通过」/
+    「调试图校验未通过」），两条都已被测试钉住字面量，合并成一句话会打红它们。
+    """
     issues = _issues_for(graph)
+    if _refs_sub_scenario(graph):
+        hook = await _sub_graph_hook(db, project_id)
+        issues = issues + check_scenario_refs(graph, self_id=self_id, sub_graph_of=hook)
+    return issues
+
+
+async def _validate_for_save(db, graph: dict | None, *, project_id: str,
+                             self_id: str = "") -> int:
+    """保存期拦截：有 issue → 422 validation_error + details.issues；否则返回步骤数。"""
+    issues = await _all_issues(db, graph, project_id=project_id, self_id=self_id)
     if issues:
         raise ApiError("validation_error", "场景校验未通过：请先处理问题面板里的 " +
                        str(len(issues)) + " 个问题", 422, {"issues": issues})
@@ -191,6 +282,33 @@ SCENARIO_LIST_FILTER = ListViewFilter(
     },
 )
 register(SCENARIO_LIST_FILTER)
+
+
+async def _pass_rates(db, project_id: str, scenario_ids: list[str]) -> dict[str, float]:
+    """D292：一页场景的通过率（终态口径），一次 GROUP BY，无终态不进结果。
+
+    D325 口径裁定：fake_error 分子分母都不进。误报的定义是「命中已知问题、这次不追究」，
+    算进分母就是用已知故障压低通过率（与 skip 在 notify/report 的 pass_rate 里同法剔除）；
+    算进分子更是谎报通过。刻意把选择写成「分母谓词里没有 fake_error」而不是「终态谓词减一」，
+    让改动者一眼看出这是选择而不是漏改。场景列表因此与 MS 的场景通过率同尺。
+    """
+    if not scenario_ids:
+        return {}
+    rows = (await db.execute(
+        select(RUN_RECORD.c.subject_id,
+               func.sum(case((RUN_RECORD.c.status == "passed", 1), else_=0)),
+               func.sum(case((RUN_RECORD.c.status.in_(("passed", "failed", "error")), 1), else_=0)))
+        .where(RUN_RECORD.c.project_id == project_id,
+               RUN_RECORD.c.subject_type == "scenario",
+               RUN_RECORD.c.subject_id.in_(scenario_ids))
+        .group_by(RUN_RECORD.c.subject_id)
+    )).all()
+    out: dict[str, float] = {}
+    for sid, passed, total in rows:
+        n = int(total or 0)
+        if n:
+            out[str(sid)] = round(int(passed or 0) / n, 4)
+    return out
 
 
 @service(
@@ -230,6 +348,15 @@ async def scenario_list(payload: schemas.ScenarioListIn, ctx) -> ServiceResult:
     # 全空白 = 不过滤（与 keyword 同尺）。
     if payload.tag and payload.tag.strip():
         stmt = stmt.where(func.find_in_set(payload.tag.strip(), Scenario.tags) > 0)
+    if payload.version_id:
+        stmt = stmt.where(Scenario.version_id == payload.version_id)
+    # D333：只看我关注的（视图轴）。子查询按 (user, project) 收，所以「我在 A 项目关注的
+    # 场景」不会漏进 B 项目的列表。
+    if payload.followed_by_me:
+        stmt = stmt.where(Scenario.id.in_(
+            select(ScenarioFollower.scenario_id).where(
+                ScenarioFollower.user_id == ctx.user_id,
+                ScenarioFollower.project_id == payload.project_id)))
     stmt = stmt.order_by(Scenario.id)
     # D47-b 步 5b：cursor 与 current 二选一（同 /api-definitions 步 4b）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
@@ -247,10 +374,35 @@ async def scenario_list(payload: schemas.ScenarioListIn, ctx) -> ServiceResult:
     # 回收站「删除人」列（§11.4.18）：先分页拿到结果、再对这一页的 id 补一次小查询填名字。
     # 不在 paginate 的 stmt 上 join APP_USER——那会把 items 从 model 变成 tuple，
     # row_key/游标全要跟着改，而本任务只是给列表加一列展示名（改动半径与本任务不成比例）。
-    names = await _user_names(ctx.db, {s.updated_by for s in page.items if s.updated_by})
+    names = await _user_names(ctx.db, {s.updated_by for s in page.items if s.updated_by}
+                              | {s.created_by for s in page.items if s.created_by})
+    # D292：本页一次补三列（创建人名 / 环境名 / 通过率），不逐行 N+1。
+    env_ids = {s.env_id for s in page.items if s.env_id}
+    env_names: dict[str, str] = {}
+    if env_ids:
+        env_names = {str(r[0]): str(r[1]) for r in (await ctx.db.execute(
+            select(ENVIRONMENT.c.id, ENVIRONMENT.c.name)
+            .where(ENVIRONMENT.c.id.in_(sorted(env_ids)),
+                   ENVIRONMENT.c.project_id == payload.project_id))).all()}
+    rates = await _pass_rates(ctx.db, payload.project_id, [s.id for s in page.items])
+    version_ids = {s.version_id for s in page.items if s.version_id}
+    version_names: dict[str, str] = {}
+    if version_ids:
+        version_names = {str(r[0]): str(r[1]) for r in (await ctx.db.execute(
+            select(PROJECT_VERSION.c.id, PROJECT_VERSION.c.name).where(
+                PROJECT_VERSION.c.id.in_(sorted(version_ids)),
+                PROJECT_VERSION.c.project_id == payload.project_id))).all()}
     for it, s in zip(items, page.items, strict=True):
         it.updated_by_name = names.get(s.updated_by) if s.updated_by else None
-    return Page(items=items, next_cursor=page.next_cursor, total=page.total)
+        it.created_by_name = names.get(s.created_by) if s.created_by else None
+        it.env_name = env_names.get(s.env_id) if s.env_id else None
+        it.pass_rate = rates.get(s.id)
+        it.version_name = version_names.get(s.version_id or "")
+    # D333：关注态在富化之后贴上去（功能用例同法：本页一次 IN 查完再按行补字段）。
+    followed = await _followed_ids(ctx.db, [s.id for s in page.items], ctx.user_id)
+    return Page(items=[schemas.ScenarioListRowOut(**it.model_dump(), followed=s.id in followed)
+                       for it, s in zip(items, page.items, strict=True)],
+                next_cursor=page.next_cursor, total=page.total)
 
 
 @service(
@@ -271,15 +423,20 @@ async def scenario_create(payload: schemas.ScenarioCreateIn, ctx) -> schemas.Sce
         await _mod(ctx.db, payload.project_id, payload.module_id)
     if payload.env_id is not None:
         await _env(ctx.db, payload.project_id, payload.env_id)
-    count = await _validate_and_count(payload.step_graph)
+    count = await _validate_for_save(ctx.db, payload.step_graph,
+                                     project_id=payload.project_id)
+    vid = await resolve_version_id(ctx.db, payload.project_id, payload.version_id)
     s = Scenario(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
                  priority=payload.priority, step_graph=payload.step_graph,
-                 variables=dict(payload.variables or {}), fail_fast=payload.fail_fast,
+                 variables=dict(payload.variables or {}),
+                 var_types=dict(payload.var_types or {}),
+                 fail_fast=payload.fail_fast,
                  max_runtime_ms=payload.max_runtime_ms, env_id=payload.env_id,
                  common_assertions=prune_rows(payload.common_assertions),
-                 tags=join_tags(payload.tags),
+                 tree_dataset=payload.tree_dataset,
+                 tags=join_tags(payload.tags), version_id=vid,
                  owner_id=ctx.user_id, project_public=payload.project_public,
-                 version=1, step_count=count, updated_by=ctx.user_id)
+                 version=1, step_count=count, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(s)
     await ctx.db.commit()
     return _out(s, issues=[], produced=True)
@@ -290,7 +447,7 @@ async def scenario_create(payload: schemas.ScenarioCreateIn, ctx) -> schemas.Sce
     description="获取场景详情（含 live issues：打开老场景即能看见校验问题，不必等保存报错）",
     http={"method": "GET", "path": "/scenarios/{scenario_id}", "tags": ["scenario"]},
 )
-async def scenario_get(payload: schemas.ScenarioGetIn, ctx) -> schemas.ScenarioOut:
+async def scenario_get(payload: schemas.ScenarioGetIn, ctx) -> schemas.ScenarioDetailOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("scenario:read")
     assert ctx.db is not None
@@ -298,7 +455,64 @@ async def scenario_get(payload: schemas.ScenarioGetIn, ctx) -> schemas.ScenarioO
     assert_row_visible(s, ctx, what="场景不存在")
     if s.status == STATUS_RECYCLED:
         raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
-    return _out(s)
+    return schemas.ScenarioDetailOut(
+        **_out(s).model_dump(),
+        followed=bool(await _followed_ids(ctx.db, [s.id], ctx.user_id)),
+        follower_count=await _follower_count(ctx.db, s.id))
+
+
+@service(
+    perm="scenario:update",
+    effect="write",
+    name="scenario_follow",
+    description="关注场景（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/scenarios/{scenario_id}/follow", "tags": ["scenario"]},
+    tool=False,
+)
+async def scenario_follow(payload: schemas.ScenarioFollowIn,
+                          ctx) -> schemas.ScenarioFollowOut:
+    """D333：接口域三类关注同一套规矩（写副作用走写位、幂等靠先查后插）。
+    与 `scenario_get` 的刻意差别：**这里不判回收站**。取关必须永远取得掉——回收站列表
+    照样带 `followed`（用户在那一页看得见星），若 follow/unfollow 沿用详情的 404，
+    那枚星就摘不掉了。功能用例 D234 的「回收站里的用例仍可关注」同一口径。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:update")
+    assert ctx.db is not None
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    existing = (await ctx.db.execute(select(ScenarioFollower).where(
+        ScenarioFollower.scenario_id == s.id,
+        ScenarioFollower.user_id == ctx.user_id))).scalar_one_or_none()
+    if existing is None:
+        ctx.db.add(ScenarioFollower(scenario_id=s.id, user_id=ctx.user_id,
+                                    project_id=s.project_id, created_at=datetime.now(UTC)))
+        await ctx.db.commit()
+    return schemas.ScenarioFollowOut(
+        following=True, follower_count=await _follower_count(ctx.db, s.id))
+
+
+@service(
+    perm="scenario:update",
+    effect="write",
+    name="scenario_unfollow",
+    description="取消关注场景（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/scenarios/{scenario_id}/unfollow", "tags": ["scenario"]},
+    tool=False,
+)
+async def scenario_unfollow(payload: schemas.ScenarioFollowIn,
+                            ctx) -> schemas.ScenarioFollowOut:
+    """回收站里的场景也能取关（理由同 `scenario_follow`：列表页那枚星必须摘得掉）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:update")
+    assert ctx.db is not None
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    await ctx.db.execute(delete(ScenarioFollower).where(
+        ScenarioFollower.scenario_id == s.id,
+        ScenarioFollower.user_id == ctx.user_id))
+    await ctx.db.commit()
+    return schemas.ScenarioFollowOut(
+        following=False, follower_count=await _follower_count(ctx.db, s.id))
 
 
 @service(
@@ -317,6 +531,14 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
     if s.version != payload.version:
         raise ApiError("conflict", "版本冲突：他人已修改，请刷新后重试", 409,
                        {"current_version": s.version, "your_version": payload.version})
+    # D338 ③：图校验挪到**所有赋值之前**。原来它跟在 name/priority/tags 的赋值后面，
+    # 422 一抛就留下一行「名字改了、图没改」的脏 ORM 对象——那不该是一次失败的保存。
+    # self_id 是本次要改的场景：草稿里指回自己的那一步靠 self_id 认出环（见 _sub_graph_hook）。
+    step_count: int | None = None
+    if payload.step_graph is not None:
+        step_count = await _validate_for_save(ctx.db, payload.step_graph,
+                                              project_id=payload.project_id,
+                                              self_id=s.id)
     # D262：变更历史的前像必须在任何赋值之前取（s 是 ORM 行，改字段就是改它）。
     before = _revision_digest(s)
     if payload.name is not None:
@@ -337,10 +559,13 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
             await _mod(ctx.db, payload.project_id, payload.module_id)
         s.module_id = payload.module_id
     if payload.step_graph is not None:
-        s.step_count = await _validate_and_count(payload.step_graph)
+        # 校验已在赋值前做完（见上方 step_count），这里只落库。
+        s.step_count = step_count
         s.step_graph = payload.step_graph
     if payload.variables is not None:
         s.variables = dict(payload.variables)
+    if payload.var_types is not None:
+        s.var_types = dict(payload.var_types)
     if payload.fail_fast is not None:
         s.fail_fast = payload.fail_fast
     if payload.max_runtime_set:
@@ -350,12 +575,22 @@ async def scenario_update(payload: schemas.ScenarioUpdateIn, ctx) -> schemas.Sce
         # prune_rows：只在这里过一次入库口径（同 api_case 的 exclude_none 落库），
         # 运行期读的是这行，所以快照/detail 里也是剪过的形状，不会出现两套形状。
         s.common_assertions = prune_rows(payload.common_assertions)
+    if payload.tree_dataset_set:
+        # D392：CSV 数据集三态同 common_assertions_set——声明位为真才落库。
+        # tree_dataset=None = 清空（停用数据驱动，回既有单趟）；带值 = 覆盖整块。
+        # 数据载荷不做 prune_rows（那是断言行的入库口径，columns/rows 原样存）。
+        s.tree_dataset = payload.tree_dataset
     if payload.env_set:
         # D181：改绑/绑定时校验环境归属本项目（env_id=None = 解绑，照旧不校验——
         # 解开一个脏指向不该要求那个指向还有效）。与 _mod 的门位对齐：校验在落库前。
         if payload.env_id is not None:
             await _env(ctx.db, payload.project_id, payload.env_id)
         s.env_id = payload.env_id
+    if payload.version_set:
+        # D296：非空才校验（null = 解绑版本，不该要求它存在）
+        if payload.version_id:
+            await assert_version(ctx.db, s.project_id, payload.version_id)
+        s.version_id = payload.version_id
     if payload.project_public is not None:
         s.project_public = payload.project_public
     s.version += 1
@@ -413,11 +648,11 @@ async def scenario_revisions(payload: schemas.ScenarioRevisionListIn, ctx) -> Se
 
 @service(
     perm="scenario:delete", effect="destructive", name="scenario_delete",
-    description="把场景放入回收站（软删；已回收再删 404）",
+    description="把场景放入回收站（软删；已回收再删 404；被别的未回收场景当子场景引用 → 409 列出引用者，force=true 才放行）",
     http={"method": "POST", "path": "/scenarios/{scenario_id}/delete", "tags": ["scenario"]},
     resident=False,
 )
-async def scenario_delete(payload: schemas.ScenarioGetIn, ctx) -> BaseModel:
+async def scenario_delete(payload: schemas.ScenarioDeleteIn, ctx) -> BaseModel:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("scenario:delete")
     assert ctx.db is not None
@@ -425,6 +660,18 @@ async def scenario_delete(payload: schemas.ScenarioGetIn, ctx) -> BaseModel:
     assert_row_visible(s, ctx, what="场景不存在")
     if s.status != "normal":
         raise ApiError("not_found", "场景不存在", 404, {"scenario_id": s.id})
+    # D338 ③：回收一个还被父场景引用的子场景，父不会报错，只会在跑到那一步时得到一条
+    # error 明细——与「删被引用的用例」是同一个洞（api_test 那边 1B RF9 已经拦过）。
+    # 位置在状态判定之后、任何写之前：先看能不能删，再动行。
+    # force 只放行「已经看见引用清单」的人（与 api_case_delete 同口径）：明细被隐瞒时
+    # force 照样拦下——他不知道该断的是谁的步骤，一键下去坏的是别人的场景。
+    ref = (await _sub_refs_of(ctx, payload.project_id, [s.id])).get(s.id)
+    if ref and (not payload.force or ref["hidden"]):
+        raise _blocked_sub(ref, action="回收", scenario_id=s.id)
+    # D335① 计划轴：被未归档计划挂着也拦（回收 ≠ 解绑，无 force 出口，出口是 plan_link_delete）。
+    pref = (await plan_refs(ctx, payload.project_id, "scenario", [s.id])).get(s.id)
+    if pref:
+        raise plan_blocked(pref, action="回收", subject_id=s.id)
     s.status = STATUS_RECYCLED
     # 回收这次写操作落 updated_by：§11.4.18 回收站「删除人」列读的就是它。不写则列上挂着
     # 上一个编辑人（B 改过、A 删的 → 显示 B），而「删除时间」靠 updated_at onupdate 已经
@@ -472,9 +719,21 @@ async def scenario_purge(payload: schemas.ScenarioPurgeIn, ctx) -> BaseModel:
     if payload.confirm_name != s.name:
         raise ApiError("name_mismatch", "确认名称与场景名不一致，未删除", 409,
                        {"scenario_id": s.id})
+    # D338 ③：彻底删除同样查引用，且**不给 force**（与 api_case_purge 同口径）：
+    # purge 之后父那一步只剩一条运行时 error，没有任何退路。回收时被 force 放行的场景
+    # 到这里仍然拦住——「回收 ≠ 解绑」，硬删之前必须真的没人指着它。
+    ref = (await _sub_refs_of(ctx, payload.project_id, [s.id])).get(s.id)
+    if ref:
+        raise _blocked_sub(ref, action="彻底删除", scenario_id=s.id)
+    # D335① 计划轴：被未归档计划挂着也拦（无 force 出口）——硬删后计划里那步永久悬空。
+    pref = (await plan_refs(ctx, payload.project_id, "scenario", [s.id])).get(s.id)
+    if pref:
+        raise plan_blocked(pref, action="彻底删除", subject_id=s.id)
     # D262：历史随场景彻底删除显式删净（全库无外键，级联必须写出来；否则留孤儿行
     # 占库且永远无法通过任何入口读到）。
     await ctx.db.execute(delete(ScenarioRevision).where(ScenarioRevision.scenario_id == s.id))
+    # D333：关注表无外键（全仓口径），物理删必须显式清关注行。软删不清——恢复后关注还在。
+    await ctx.db.execute(delete(ScenarioFollower).where(ScenarioFollower.scenario_id == s.id))
     await ctx.db.delete(s)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
@@ -502,9 +761,12 @@ async def scenario_duplicate(payload: schemas.ScenarioDuplicateIn, ctx) -> schem
         await _mod(ctx.db, payload.project_id, payload.module_id)
     s = Scenario(project_id=payload.project_id, module_id=payload.module_id if payload.module_id is not None
                  else src.module_id, name=name, priority=src.priority, step_graph=src.step_graph,
-                 variables=dict(src.variables or {}), fail_fast=bool(src.fail_fast),
+                 variables=dict(src.variables or {}),
+                 var_types=dict(src.var_types or {}),
+                 fail_fast=bool(src.fail_fast),
                  max_runtime_ms=src.max_runtime_ms, env_id=src.env_id,
                  common_assertions=list(src.common_assertions or []),
+                 tree_dataset=src.tree_dataset,
                  tags=src.tags,
                  owner_id=ctx.user_id, project_public=src.project_public, version=1,
                  step_count=src.step_count, updated_by=ctx.user_id)
@@ -569,9 +831,12 @@ async def scenario_batch_copy(payload: schemas.ScenarioBatchCopyIn, ctx) -> Base
             env_id = src.env_id
         dup = Scenario(project_id=target, module_id=module_id,
                        name=name, priority=src.priority, step_graph=src.step_graph,
-                       variables=dict(src.variables or {}), fail_fast=bool(src.fail_fast),
+                       variables=dict(src.variables or {}),
+                       var_types=dict(src.var_types or {}),
+                       fail_fast=bool(src.fail_fast),
                        max_runtime_ms=src.max_runtime_ms, env_id=env_id,
                        common_assertions=list(src.common_assertions or []),
+                       tree_dataset=src.tree_dataset,
                        tags=src.tags,
                        owner_id=ctx.user_id, project_public=src.project_public, version=1,
                        step_count=src.step_count, updated_by=ctx.user_id)
@@ -680,12 +945,20 @@ async def scenario_batch_delete(payload: schemas.ScenarioBatchIn, ctx) -> BaseMo
     """替代前端 N 次单删循环：要么整批进回收站，要么一行都没动。
 
     `updated_by` 逐行写删除人——回收站「删除人」列读的就是它（同单删）。
+
+    D338 ③：任一场景还被**批外**的未回收场景当子场景引用 → 409 + blocked 清单，零写入。
+    批内互指（A、B 都在这一批里，A 指 B）不算阻塞：一起进回收站正好是「这段编排整体停用」
+    的语义，恢复也一起恢复——逐条单删反而能做到的事，批量不许更严。
     """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("scenario:delete")
     assert ctx.db is not None
     rows = await _batch_rows(ctx, payload.project_id, payload.scenario_ids,
                              "normal", "不存在或已在回收站")
+    refs = await _sub_refs_of(ctx, payload.project_id, [s.id for s in rows])
+    blocked = [s for s in rows if (refs.get(s.id) or {}).get("count")]
+    if blocked:
+        raise _blocked_sub_batch(blocked, refs, action="回收")
     for s in rows:
         s.status = STATUS_RECYCLED
         s.updated_by = ctx.user_id
@@ -733,6 +1006,12 @@ async def scenario_batch_purge(payload: schemas.ScenarioBatchPurgeIn, ctx) -> Ba
                        {"expected": "彻底删除"})
     rows = await _batch_rows(ctx, payload.project_id, payload.scenario_ids,
                              STATUS_RECYCLED, "不存在或不在回收站")
+    # D338 ③：批量硬删同样查引用，且**不给 force**（同单条 purge）。回收时 force 放行的
+    # 场景到这里仍然拦住——回收 ≠ 解绑，物理删除之前必须真的没人指着它。
+    refs = await _sub_refs_of(ctx, payload.project_id, [s.id for s in rows])
+    blocked = [s for s in rows if (refs.get(s.id) or {}).get("count")]
+    if blocked:
+        raise _blocked_sub_batch(blocked, refs, action="彻底删除")
     # D262：批量彻底删除同样显式清历史（与单条 purge 同一口径，一次 IN 删净）。
     await ctx.db.execute(delete(ScenarioRevision).where(
         ScenarioRevision.scenario_id.in_([s.id for s in rows])))
@@ -742,42 +1021,42 @@ async def scenario_batch_purge(payload: schemas.ScenarioBatchPurgeIn, ctx) -> Ba
     return schemas.OkOut(ok=True)
 
 
-def _find_refs(graph: dict | None, hit_case_ids: set[str] | None,
-               hit_def_ids: set[str]) -> list[str]:
-    """在 step_graph 里兜出命中引用的事实 key：api_case 步骤的 ref 是 case_id；
-    ui_case/adb_case 的 ref 是定义 id（二期）。"""
-    keys: list[str] = []
-    if not isinstance(graph, dict):
-        return keys
-    for node, _parent, _depth in iter_nodes(graph):
-        kind = node.get("kind")
-        ref = str(node.get("ref") or "")
-        if not ref:
-            continue
-        if kind == "api_case" and hit_case_ids is not None and ref in hit_case_ids:
-            keys.append(str(node.get("key") or ""))
-        elif kind in ("ui_case", "adb_case") and ref in hit_def_ids:
-            keys.append(str(node.get("key") or ""))
-    return keys
+def _ref_hit(kind: Any, ref: str, *, hit_case_ids: set[str] | None,
+             hit_def_ids: set[str], hit_sub_ids: set[str] | None) -> bool:
+    """一步的 (kind, ref) 是否命中查询目标——整条反查轴唯一的命中规则。
+
+    三种 kind 各自只在自己的桶里比：拿 definition_id 去比 api_case 的 ref 恒不命中，
+    拿 case_id 去比 scenario 的 ref 同理。落不到这三种 kind 的一步一律不算命中——
+    否则一个带同名 ref 的 sleep/data_set 步骤会混进引用清单，删除保护就会拦错东西。
+    """
+    if kind == "api_case":
+        return hit_case_ids is not None and ref in hit_case_ids
+    if kind == SCENARIO_KIND:
+        return hit_sub_ids is not None and ref in hit_sub_ids
+    if kind in ("ui_case", "adb_case"):
+        return ref in hit_def_ids
+    return False
 
 
 @service(
     perm="scenario:read", effect="read", name="scenario_references",
-    description="查引用某用例/接口定义的未回收场景（含命中步骤 key 列表；供接口详情「场景引用」Tab）",
+    description="查引用某用例/接口定义/子场景的未回收场景（含命中步骤 key 列表；供接口详情「场景引用」Tab 与场景详情「被引用」区）",
     http={"method": "GET", "path": "/scenario-references", "tags": ["scenario"]},
 )
 async def scenario_references(payload: schemas.ScenarioReferencesIn, ctx) -> schemas.ScenarioReferencesOut:
-    if not payload.case_id and not payload.definition_id:
-        raise ApiError("validation_failed", "case_id 与 definition_id 必须至少给一个", 422)
+    if not (payload.case_id or payload.definition_id or payload.sub_scenario_id):
+        raise ApiError("validation_failed", "case_id / definition_id / sub_scenario_id 必须至少给一个", 422)
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("scenario:read")
     assert ctx.db is not None
     # definition_id 是**接口定义**的 id，而 step_graph 里 api_case 步骤的 ref 是**用例** id
-    # （见 _find_refs：definition_ids 只喂 ui_case/adb_case）。直接拿定义 id 去比 ref 恒不命中，
+    # （见 _ref_hit：definition_ids 只喂 ui_case/adb_case）。直接拿定义 id 去比 ref 恒不命中，
     # 「场景引用」Tab 就会对每个接口都显示「暂无引用」——一个骗人放心删的假空态，比报错更坏。
     # 所以先把定义展开成它下面的未回收用例，再按用例 ref 查。
-    # definition_id 同时继续喂 hit_def_ids：ui_case/adb_case 步骤的 ref 按 _find_refs 的口径
-    # 就是定义 id，这里不能顺手砍掉那条通路。
+    # definition_id 同时继续喂 hit_def_ids：ui_case/adb_case 步骤的 ref 走的是这个桶——注意桶名
+    # 与内容不一致：那两步的 ref 是**用例** id（`ui_case_resolve` 入参就是 case_id），1B 把它塞进
+    # definition_ids 通道至今没改（`ui_test/case_services.py:_scenario_refs` 把这段写成了测试口径）。
+    # 接口侧不能顺手砍掉这条通路：test_ui_case.py 与 test_d338_scenario_ref_save_guard.py 各钉一头。
     hit_case_ids: set[str] = set()
     hit_def_ids: set[str] = set()
     if payload.case_id:
@@ -790,57 +1069,179 @@ async def scenario_references(payload: schemas.ScenarioReferencesIn, ctx) -> sch
                                         API_CASE.c.status == "normal")
         )).all()
         hit_case_ids.update(r[0] for r in rows_)
-    stmt = select(Scenario).where(Scenario.project_id == payload.project_id,
-                                  Scenario.status == "normal")
-    rows = (await ctx.db.execute(stmt)).scalars().all()
-    items: list[schemas.ScenarioReferenceItem] = []
-    for s in rows:
-        keys = _find_refs(s.step_graph, hit_case_ids or None, hit_def_ids)
-        if keys:
-            items.append(schemas.ScenarioReferenceItem(
-                scenario_id=s.id, scenario_name=s.name, step_keys=sorted(keys), sort=s.priority or "P2"))
+    found = await _scan_refs(ctx.db, payload.project_id,
+                             hit_case_ids=hit_case_ids or None,
+                             hit_def_ids=hit_def_ids,
+                             hit_sub_ids=({payload.sub_scenario_id}
+                                         if payload.sub_scenario_id else None))
+    # 响应形状仍是「一场景一行」：一个场景同时引用多个目标时，各桶的行按场景合并、
+    # step_keys 取并集——Tab 上「谁引用了它」按场景列才读得懂，按引用对列会出现同一场景多行。
+    merged: dict[str, schemas.ScenarioReferenceItem] = {}
+    for bucket in found.values():
+        for it in bucket:
+            keep = merged.get(it.scenario_id)
+            if keep is None:
+                merged[it.scenario_id] = it.model_copy()
+            else:
+                keep.step_keys = sorted(set(keep.step_keys) | set(it.step_keys))
+    items = list(merged.values())
     # 稳定排序：优先级字典序 + 场景 id（避免同一数据下列表顺序随机抖动）
     items.sort(key=lambda x: (x.sort, x.scenario_id))
     return schemas.ScenarioReferencesOut(items=items)
 
 
-async def _scan_refs(db, project_id: str, hit_case_ids: set[str],
-                     hit_def_ids: set[str]) -> dict[str, list[schemas.ScenarioReferenceItem]]:
-    """一趟扫完全项目未回收场景，按被引用 id 归组。返回 {case_id|definition_id: [引用者]}。
+async def _scan_refs(db, project_id: str, *, hit_case_ids: set[str] | None,
+                     hit_def_ids: set[str], hit_sub_ids: set[str] | None,
+                     exclude_ids: set[str] | None = None
+                     ) -> dict[str, list[schemas.ScenarioReferenceItem]]:
+    """一趟扫完全项目**未回收**场景，按被引用 id 归组。返回 {被引用 id: [引用者]}。
+
+    这是引用反查的唯一实现，三个出口共用它（各自只补自己那层的口径）：
+    - `scenario_references`（HTTP）：单个 id → 一个桶；
+    - `scenario_case_refs`（接口/元素侧删除保护）：批量 id，再经 `_ref_groups` 加权限口径；
+    - `_sub_refs_of`（场景自己的回收保护）：同上，再加 `exclude_ids` 排除自己。
+
+    命中规则只有 `_ref_hit` 一份：api_case 步骤的 ref 是 case_id、ui_case/adb_case 的是定义
+    id、scenario 的是子场景 id（D338 ③）——三个模块的 docstring 都指到这里，别再开第二份。
 
     不用 visible_clause：删除保护的口径必须比「看得见」更宽——别人的私有场景也指着
-    这条用例，删了它照样是坏的。可见性只影响**能不能说出名字**（见 details_hidden）。
+    这条资产，删了它照样是坏的。可见性只影响**能不能说出名字**（见 details_hidden）。
+
+    `exclude_ids` 只给场景轴用：被引用者与引用者是同一张表，回收 X 时「X 自己指着 X」
+    不该算成「别人还指着 X」（那条自引用本就该在保存期被 scenario_ref_cycle 拦掉，
+    真在老数据里出现了也不该让 X 永久删不掉）。用例/定义轴没有这种同源关系，不传即不排除。
     """
     out: dict[str, list[schemas.ScenarioReferenceItem]] = {}
-    if not (hit_case_ids or hit_def_ids):
+    if not (hit_case_ids or hit_def_ids or hit_sub_ids):
         return out
     rows = (await db.execute(
         select(Scenario).where(Scenario.project_id == project_id, Scenario.status == "normal")
     )).scalars().all()
     for s in rows:
+        if exclude_ids and s.id in exclude_ids:
+            continue
         if not isinstance(s.step_graph, dict):
             continue
         for node, _parent, _depth in iter_nodes(s.step_graph):
-            kind, ref = node.get("kind"), str(node.get("ref") or "")
+            ref = str(node.get("ref") or "")
             if not ref:
                 continue
-            hit = ref in hit_case_ids if kind == "api_case" else ref in hit_def_ids
-            if not hit:
+            if not _ref_hit(node.get("kind"), ref, hit_case_ids=hit_case_ids,
+                            hit_def_ids=hit_def_ids, hit_sub_ids=hit_sub_ids):
                 continue
+            node_key = str(node.get("key") or "")
             bucket = out.setdefault(ref, [])
             # 同一场景里多处引用同一目标只出一条，key 合并（引用表按场景一行才读得懂）
             found = next((i for i in bucket if i.scenario_id == s.id), None)
             if found is None:
                 bucket.append(schemas.ScenarioReferenceItem(
-                    scenario_id=s.id, scenario_name=s.name,
-                    step_keys=[str(node.get("key") or "")], sort=s.priority or "P2"))
+                    scenario_id=s.id, scenario_name=s.name, step_keys=[node_key],
+                    sort=s.priority or "P2"))
             else:
-                found.step_keys.append(str(node.get("key") or ""))
+                found.step_keys.append(node_key)
     for bucket in out.values():
         for it in bucket:
             it.step_keys = sorted(set(it.step_keys))
         bucket.sort(key=lambda x: (x.sort, x.scenario_id))
     return out
+
+
+def _ref_groups(found: dict[str, list[schemas.ScenarioReferenceItem]],
+                may_see: bool) -> schemas.ScenarioCaseRefsOut:
+    """把「id → 引用者清单」折成删除保护的回包（refs 出口与场景自身保护共用）。
+
+    两条口径写在这里而不是各调用点写一遍：count 永远照报（拦不拦由**数据**决定，不由
+    查看引用所需的权限决定，否则没有场景权限的人反而能绕开保护直接删）；明细按
+    scenario:read 决定给不给；有引用但看不见名字时 details_hidden=True —— 「查不到是谁」
+    要说出口，不能退化成「没人引用」这种会让人误删的假安慰。
+    """
+    groups = [schemas.ScenarioRefGroup(ref_id=rid, count=len(items),
+                                       items=items if may_see else [])
+              for rid, items in sorted(found.items()) if items]
+    return schemas.ScenarioCaseRefsOut(
+        groups=groups, details_hidden=not may_see and any(g.count for g in groups))
+
+
+async def _sub_refs_of(ctx, project_id: str, scenario_ids: list[str]) -> dict[str, dict]:
+    """D338 ③：谁把「这些场景」当子场景步骤。返回 {被引用场景 id: {count, scenarios, hidden}}。
+
+    与 api_test 的 `_scenario_refs` 同形状，但这里是**同模块直调扫描器**——跨模块才需要
+    经 REGISTRY（契约 1），本模块绕一圈注册表只会多一次无谓的模型校验。
+
+    `exclude_ids` 排掉被删集合自己：回收 X 时「X 自己指着 X」不算「别人还指着 X」，
+    否则一条历史遗留的自引用会让那个场景永久删不掉。
+    """
+    ids = [s for s in dict.fromkeys(scenario_ids) if s]
+    if not ids:
+        return {}
+    found = await _scan_refs(ctx.db, project_id, hit_case_ids=None, hit_def_ids=set(),
+                             hit_sub_ids=set(ids), exclude_ids=set(ids))
+    may_see = match_perm(ctx.perms, "scenario:read")
+    out: dict[str, dict] = {}
+    for rid, items in found.items():
+        if not items:
+            continue
+        out[rid] = {"count": len(items),
+                    "scenarios": [i.model_dump() for i in items] if may_see else [],
+                    "hidden": not may_see}
+    return out
+
+
+def _blocked_sub(ref: dict, *, action: str, scenario_id: str) -> ApiError:
+    """「被别的场景当子场景引用」拼成 409：点名引用者与命中步骤，用户才有的可解。
+
+    软删（回收）给 force 出口，硬删（彻底删除）不给——回收可回退，断掉的步骤还能靠恢复
+    源场景缓过来；purge 之后父那一步只剩一条运行时的 error，没有任何退路。
+    与 api_test.case_services._blocked 同手感（那边是「用例被场景引用」，这边是「场景被场景引用」）。
+    """
+    details: dict = {"scenario_id": scenario_id, "count": ref["count"],
+                     "scenarios": ref["scenarios"]}
+    if ref["hidden"]:
+        return ApiError("referenced_by_scenario",
+                        "该场景被 " + str(ref["count"]) + " 个未回收场景当作子场景引用，不能"
+                        + action + "；引用明细需要 scenario:read 权限，请联系有该权限的成员先解绑",
+                        409, {**details, "reason": "missing_scenario_read"})
+    names = "、".join("「" + s["scenario_name"] + "」步骤 " + "、".join(s["step_keys"])
+                      for s in ref["scenarios"][:5])
+    more = " 等 " + str(ref["count"]) + " 个场景" if ref["count"] > 5 else ""
+    head = "该场景被 " + str(ref["count"]) + " 个未回收场景当作子场景引用：" + names + more
+    tail = ("；先在父场景里改掉这一步，或确认要连带断掉这些步骤后带 force=true 重试"
+            if action == "回收" else
+            "；彻底删除不可回退，请先在父场景里改掉这一步（回收站里的场景也一样：回收 ≠ 解绑）")
+    return ApiError("referenced_by_scenario", head + tail, 409, details)
+
+
+def _blocked_sub_batch(rows: list[Scenario], refs: dict[str, dict], *,
+                       action: str) -> ApiError:
+    """批量回收/批量彻底删除的 409：点名**哪几个**场景被引用、被谁引用，整批不动。
+
+    与单删的 `_blocked_sub` 分开写而不是套循环：批量里 N 份清单叠一个错误必须一次说清，
+    逐个抛会让第一个失败者掩盖后面那几个（用户修完一个又撞上下一个）。
+    **不提供批量 force**——强删必须逐个过「你已看见这一个的引用清单」那段确认
+    （api_case_batch_delete 同裁定）。
+    """
+    details_list: list[dict] = []
+    hidden = False
+    for s in rows:
+        ref = refs.get(s.id) or {}
+        if not ref.get("count"):
+            continue
+        item: dict = {"scenario_id": s.id, "name": s.name, "count": ref["count"],
+                      "scenarios": ref["scenarios"]}
+        if ref["hidden"]:
+            item["hidden"] = True
+            hidden = True
+        details_list.append(item)
+    names = "、".join("「" + d["name"] + "」" for d in details_list[:5])
+    more = " 等 " + str(len(details_list)) + " 个场景" if len(details_list) > 5 else ""
+    details: dict = {"blocked": details_list}
+    if hidden:
+        details["reason"] = "missing_scenario_read"
+    return ApiError(
+        "referenced_by_scenario",
+        "有 " + str(len(details_list)) + " 个场景被未回收场景当作子场景引用：" + names + more
+        + "；整批未执行任何" + action + "，请先在父场景里改掉这些步骤",
+        409, details)
 
 
 @service(
@@ -851,24 +1252,52 @@ async def _scan_refs(db, project_id: str, hit_case_ids: set[str],
 async def scenario_case_refs(payload: schemas.ScenarioCaseRefsIn, ctx) -> schemas.ScenarioCaseRefsOut:
     """删除保护的引用查询（1B Review Focus 9 勘误后的 ①② 两条都走这里）。
 
-    与 scenario_references 的三点有意分歧：
-    ① 批量入参——数据集删除会牵出一批用例，逐个问是 N+1 次全场景扫；
-    ② 不因缺 scenario:read 而 403——拦不拦由**数据**决定，不由查看引用所需的权限决定，
-       否则一个没有场景权限的人反而能绕开保护直接删；
-    ③ 无权限时 details_hidden=True 且明细为空——「查不到是谁」要说出口，
-       不能退化成「没人引用」这种会让人误删的假安慰。
+    与 scenario_references 的两点有意分歧：① 批量入参（数据集删除会牵出一批用例，
+    逐个问是 N+1 次全场景扫）；② 不因缺 scenario:read 而 403。两条都落在 `_ref_groups`。
+
+    D338 ③ 的场景回收保护**不**走这个服务：调用方就在本模块，直接调 `_scan_refs`
+    即可（跨模块才需要经 REGISTRY，见 api_test.case_services._scenario_refs）。
     """
     await ensure_project_access(ctx, payload.project_id)  # 只查归属，不 require scenario:read
     assert ctx.db is not None
-    found = await _scan_refs(ctx.db, payload.project_id, set(payload.case_ids),
-                             set(payload.definition_ids))
-    may_see = match_perm(ctx.perms, "scenario:read")
-    groups = [schemas.ScenarioRefGroup(ref_id=rid, count=len(items),
-                                      items=items if may_see else [])
-              for rid, items in sorted(found.items()) if items]
-    return schemas.ScenarioCaseRefsOut(
-        groups=groups, details_hidden=not may_see and any(g.count for g in groups))
+    found = await _scan_refs(ctx.db, payload.project_id,
+                             hit_case_ids=set(payload.case_ids) or None,
+                             hit_def_ids=set(payload.definition_ids), hit_sub_ids=None)
+    return _ref_groups(found, match_perm(ctx.perms, "scenario:read"))
 
+
+@service(
+    perm="scenario:read", effect="read", name="scenario_resolve",
+    description="解析子场景的可执行形态（图 + 变量层 + 执行策略）；供场景执行引擎内部调用",
+    http=None, tool=False, resident=False,
+)
+async def scenario_resolve(payload: schemas.ScenarioResolveIn,
+                           ctx) -> schemas.ScenarioResolveOut:
+    """D338 执行引擎出口：`scenario` 步骤取被引用场景的那几样。
+
+    与 `scenario_get` 的分工同 `api_case_resolve` 对 `api_case_get`：详情给人看（含 live
+    issues、关注人、版本号），resolve 给引擎跑（只有可执行所需的那几件）。共用一份读取
+    路径的代价是「界面看到的图」与「实际跑的图」可能分叉，所以这里也走 `_scen` +
+    `assert_row_visible` —— 可见性口径一处定义，两处不许各写一遍。
+
+    回收站场景一律 not_found：引用一个回收站里的场景执行，与引用一个已 purge 的场景在
+    执行侧没有区别（都不该跑）；「保存期就拦住回收站引用」是 check_scenario_refs 的
+    scenario_ref_unresolved 的活，不是运行时替它兜。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:read")
+    assert ctx.db is not None
+    s = await _scen(ctx.db, payload.project_id, payload.scenario_id)
+    assert_row_visible(s, ctx, what="场景不存在")
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
+    return schemas.ScenarioResolveOut(
+        scenario_id=s.id, scenario_name=s.name,
+        step_graph=s.step_graph if isinstance(s.step_graph, dict) else {},
+        variables={str(k): str(v) for k, v in (s.variables or {}).items()},
+        var_types={str(k): str(v) for k, v in (s.var_types or {}).items()},
+        fail_fast=bool(s.fail_fast), max_runtime_ms=s.max_runtime_ms,
+        common_assertions=list(s.common_assertions or []))
 
 
 # ══════════════════════════ T11：执行 / 调试 / 取消 / 单步重跑 ══════════════════════════
@@ -939,7 +1368,8 @@ async def scenario_run(payload: schemas.ScenarioRunIn, ctx) -> schemas.RunEnqueu
                         subject_name=s.name, trigger=trigger, created_by=ctx.user_id,
                         env_id=env_id, env_name=env_name,
                         max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
-                        transport=_transport_factory() if _transport_factory else None)
+                        transport=_transport_factory() if _transport_factory else None,
+                        plan_id=ctx.plan_id)
     rid = rec.id  # 先取标量（commit 过期实例的坑，同 T9）
     return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
 
@@ -960,8 +1390,12 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
     assert_row_visible(s, ctx, what="场景不存在")
     if s.status != "normal":
         raise ApiError("not_found", "场景不存在（在回收站）", 404, {"scenario_id": s.id})
-    # 保存期同一口径的 validate（T4）：画布问题面板的 issue 原样带回 422
-    issues = _issues_for(payload.graph)
+    # 保存期同一口径的校验（T4 validate + D338 跨图四条）：画布问题面板的 issue 原样带回 422。
+    # 跨图四条在调试这一道也量：草稿图里新增一条会成环的引用，保存被拦、调试却能投进队列，
+    # 那「跑出来的结果」与「保存不了的图」就是两套结论。self_id=本次调试的场景（草稿里指回
+    # 自己的那一步要靠它认出环，见 _sub_graph_hook）。
+    issues = await _all_issues(ctx.db, payload.graph, project_id=payload.project_id,
+                               self_id=s.id)
     if issues:
         raise ApiError("validation_error", "调试图校验未通过：共 " + str(len(issues)) +
                        " 个问题", 422, {"issues": issues})
@@ -972,7 +1406,14 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
     # None=本次没改，继承保存行；入队后快照自包含，_run_claimed 只读快照。
     # T20b：common_assertions 也在入队时解析进快照（取保存行——公共断言在场景级面板编辑，
     # 调试抽屉不携带草稿值）：debug 与 manual 同路都读快照，行在执行前被改也不漂移（裁定①）。
+    # D352：var_types（参数化类型层）同 common_assertions 一样取保存行、随快照自包含——
+    # 类型层是场景级配置，调试抽屉不携带草稿值；_run_claimed 只读快照做 LIST 展开。
+    # D392：CSV 数据集（场景级配置）同 var_types 取保存行、随快照自包含——调试抽屉不携带
+    # 草稿值；_run_claimed 只读快照做 N 趟循环（入队快照记了 tree_dataset＝走快照键而非活行，
+    # 入队后编辑数据集不漂移，裁定①）。
     snapshot = {"graph": payload.graph, "variables": dict(payload.variables or {}),
+                "var_types": dict(s.var_types or {}),
+                "tree_dataset": s.tree_dataset,
                 "fail_fast": bool(s.fail_fast) if payload.fail_fast is None
                 else payload.fail_fast,
                 "common_assertions": list(s.common_assertions or [])}
@@ -981,7 +1422,8 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
                         env_id=env_id, env_name=env_name,
                         max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
                         transport=_transport_factory() if _transport_factory else None,
-                        request_snapshot=snapshot)
+                        request_snapshot=snapshot,
+                        request_snapshot_grade="blueprint")
     rid = rec.id
     return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
 
@@ -1015,7 +1457,7 @@ async def run_cancel(payload: schemas.RunCancelIn, ctx) -> schemas.RunCancelOut:
         raise ApiError("ungoverned_subject", "该 run 的域（" + rec.subject_type + "）没有已知的执行权限位可以治理取消",
                        403, {"subject_type": rec.subject_type})
     ctx.require(perm)
-    if rec.status in ("passed", "failed", "error", "cancelled"):
+    if rec.status in ("passed", "failed", "error", "cancelled", "fake_error"):
         # 取消一个跑完的 run 是用户点错了，不是成功 no-op（裁定④）：说清楚。
         raise ApiError("already_finished", "运行已结束（" + rec.status + "），无需取消",
                        409, {"run_id": payload.run_id, "status": rec.status})
@@ -1054,3 +1496,144 @@ async def run_rerun_step(payload: schemas.RerunStepIn, ctx) -> schemas.RerunStep
     new = await ctx.db.get(RunRecord, new_id)
     return schemas.RerunStepOut(run_id=new_id, status=new.status,
                                 rerun_of=payload.run_id)
+
+
+# D336（审计 A7′）：只重跑失败步骤 = run_rerun_step 的批处理腿。
+# 「整报告重跑」不在这里，是**有意的**：`task_rerun`（taskcenter/services.py:249）早已按
+# subject_type 分派到 scenario/ui/adb 三条真执行路，那才是整跑的唯一出口。在 scenario 里
+# 再开一条 = 第二条执行入口 + 第二份手写域枚举（第 11 道差集点名的「同一枚举两端手写」形状），
+# 未来两处漂移。所以本服务只做「失败步批处理」这件确实没有的新事。
+#
+# 判定词表（裁定③）：只重跑 fold 后是 fail/error 的**顶层**步骤。
+# - `skip` 不自动重跑：MS 的 `scenarioReRun` 把 `unExecuteTotal>0` 也算进重跑集
+#   （ApiScenarioRerunService.java:139-191，只读取证）。我们不做——skip 有两种来源（fail_fast
+#   挡下的、条件分支不成立的），后者重跑会执行一条本不该跑的路。改成只报数
+#   （`not_rerun_skipped`），要不要跑由人点单步重跑决定。
+# - `fake_error` 不重跑：D325 已裁「误报＝已执行、已知问题、这次不追究」，把它拉进重跑集
+#   等于让一次判定作废。词表口径统一住在 shared/fake_error.STEP_NOT_FAILING，但这里是
+#   「白名单」不是「黑名单」，所以正面列出 fail/error 而不是取非。
+# - 与 report_get 的节点折叠同源（row_no=0 行优先，缺失时展开行归并）但**自己算**：
+#   report_get 是 api:run:read 的读面，借它的返回值等于让写操作依赖另一个门的投影形状；
+#   两处口径一旦分叉就会出现「报告页显示通过、重跑却把它当失败」这种最难查的矛盾。
+_RERUN_RERUNNABLE = ("fail", "error")
+
+
+def _rerun_failed_targets(sg: Any, rows: list) -> tuple[list[str], int]:
+    """折叠出「该重跑的顶层步骤 step_key」+ 被 skip 掉的顶层步骤数。
+
+    顺序是**图的执行顺序**（不排序不分组）：重跑顺序与原始顺序一致，人才能拿几份报告逐步对。
+    只认顶层节点（parent 为空）——容器整棵子树随自身重跑（run_single_step 把 children 原样
+    带上），子步单独重跑会拿到一个没有容器上下文的半截快照。
+    """
+    order: list[str] = []  # 顶层节点 key，按图的执行顺序
+    if isinstance(sg, dict):
+        for n, parent_key, _d in iter_nodes(sg):
+            k = str(n.get("key") or "")
+            if k and parent_key is None:  # 只认顶层：iter_nodes 的第二位就是父 key
+                order.append(k)
+    by_key: dict[str, list[tuple[int, str]]] = {}
+    for sr in rows:
+        by_key.setdefault(sr.step_key, []).append((int(sr.row_no), str(sr.status)))
+    # 自己排序，不指望调用方给的顺序：折叠规则是「按 row_no 升序取首个非 pass」，把它交给
+    # SQL 的返回顺序＝口径由 InnoDB 选哪条索引决定。实测（§131 变异 A8）：删掉
+    # run_rerun_failed 里那句 .order_by(step_key,row_no) 全绿，因为
+    # uq_step_run_key_row(run_id,step_key,row_no) 本来就按这个顺序返回——那条腿绿是索引
+    # 替它兜着，不是有门；口径写在这里才既与 report_get 一致、又不靠索引脸色。
+    for st in by_key.values():
+        st.sort(key=lambda t: t[0])
+
+    def folded(key: str) -> str | None:
+        st = by_key.get(key) or []
+        base = [s for rn, s in st if rn == 0]
+        if base:
+            return base[0]
+        expanded = [s for rn, s in st if rn > 0]
+        if not expanded:
+            return None  # 图上有节点但零明细＝没执行过：既不重跑也不算 skip
+        return "pass" if all(s == "pass" for s in expanded) else next(
+            s for s in expanded if s != "pass")
+
+    targets: list[str] = []
+    skipped = 0
+    for key in order:
+        status = folded(key)
+        if status in _RERUN_RERUNNABLE:
+            targets.append(key)
+        elif status == "skip":
+            skipped += 1
+    return targets, skipped
+
+
+@service(
+    perm="scenario:run", effect="write", name="run_rerun_failed",
+    description="只重跑失败步骤：把来源报告里 fold 后为 fail/error 的顶层步骤逐个走单步重跑，"
+                "每步各自成一份新报告，原报告一律不改写（§14 审计事实）。无失败步 409 "
+                "nothing_to_rerun；重建失败的步骤在响应里以错误码占位、不静默丢条。",
+    http={"method": "POST", "path": "/runs/{run_id}/rerun-failed", "tags": ["scenario"]},
+    resident=False,
+)
+async def run_rerun_failed(payload: schemas.RerunFailedIn, ctx) -> schemas.RerunFailedOut:
+    """一批失败步 → N 份子报告。
+
+    原报告不改写（裁定①）：MS 在原报告里删旧结果再 merge（`deleteHisReportResult` +
+    `marge()`，只读取证），我们每次重跑产新 run 并在 `stats.rerun_of` 记来源。理由是 §14
+    「执行记录是审计事实」——同一份报告两次内容不同，等于把结论变成可覆写的草稿。
+    代价是「一份报告 = 最终结论」在 MS 那边成立、在这边要看 lineage，这是有意分歧。
+
+    只服务场景报告（裁定②）：ui/adb 的 summary_graph 是各自域手写的单节点图
+    （ui_test/debug_services.py:349、adb_test/debug_services.py:359），节点**没有 ref**，
+    引擎的 h_ui_case/h_adb_case 拿不到引用就跑不起来。所以那里如实 422，而不是先建一个
+    注定 error 的子 run 再告诉你「重跑失败」——那是把「这条路不存在」伪装成「这条路跑挂了」。
+    前端报告页的同一条规则长在 `isCmdRow`（reportDetail.tsx:418）：两处口径一致。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:run")  # 与 run_rerun_step 同一把钥匙：同一件事的批处理不该更松
+    assert ctx.db is not None
+    from app.modules.execution.models import RunRecord, RunStepResult
+    from app.modules.scenario.engine.runner import run_single_step
+
+    src = (await ctx.db.execute(
+        select(RunRecord).where(RunRecord.id == payload.run_id,
+                                RunRecord.project_id == payload.project_id)
+    )).scalars().first()
+    if src is None:
+        raise ApiError("not_found", "运行不存在", 404, {"run_id": payload.run_id})
+    if src.subject_type != "scenario":
+        raise ApiError("rerun_unsupported",
+                       "只有场景报告能按失败步骤重跑（" + src.subject_type +
+                       " 报告的步骤没有可重建的引擎引用）；整跑请到任务中心重跑",
+                       422, {"subject_type": src.subject_type})
+    rows = (await ctx.db.execute(
+        select(RunStepResult).where(RunStepResult.run_id == src.id)
+        # 排序与 report_get 逐字相同（report_services.py:329）：无 base 行时「取首个非 pass」
+        # 是按 row_no 升序取的，换了顺序就可能把一份 fail(row1)+skip(row2) 的数据集节点
+        # 归并成 skip（于是不重跑）。口径同源不只是判定规则同源，也包括喂给规则的那张表。
+        .order_by(RunStepResult.step_key, RunStepResult.row_no)
+    )).scalars().all()
+    targets, skipped = _rerun_failed_targets(src.summary_graph, list(rows))
+    if not targets:
+        raise ApiError("nothing_to_rerun",
+                       "这份报告里没有失败或错误的步骤可重跑", 409, {"run_id": src.id})
+    transport = _transport_factory() if _transport_factory else None
+    actor = _actor_from(ctx)
+    children: list[schemas.RerunFailedChild] = []
+    for key in targets:
+        try:
+            new_id = await run_single_step(
+                ctx.db, project_id=payload.project_id, source_run_id=src.id,
+                step_key=key, env_id=None, transport=transport, actor=actor,
+                trigger="manual", created_by=ctx.user_id)
+        except ApiError as e:
+            # 重建失败的那步没有 run：run_single_step 在建 run **之前**就挡住（T9 不留孤儿
+            # run）。这里必须给它留一条，否则「重跑 3 步、1 步没出生」在响应里只剩 2 条。
+            children.append(schemas.RerunFailedChild(step_key=key, status=e.code,
+                                                     message=(e.message or "")[:300]))
+            continue
+        rec = await ctx.db.get(RunRecord, new_id)
+        children.append(schemas.RerunFailedChild(step_key=key, run_id=new_id,
+                                                 status=rec.status if rec else "error"))
+    # 整份结论：任一步没跑成（重建失败）或有子 run 没过 ⇒ failed。全过才是 passed——
+    # 「重跑 3 步、1 步重建失败」报成 passed 是假绿（记忆「工具假绿」同族）。
+    ok = all(c.run_id is not None and c.status == "passed" for c in children)
+    return schemas.RerunFailedOut(rerun_of=src.id, status="passed" if ok else "failed",
+                                  runs=children, not_rerun_skipped=skipped)

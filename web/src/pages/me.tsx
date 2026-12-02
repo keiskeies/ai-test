@@ -13,14 +13,16 @@ import {
 } from "../api/personal";
 import PageHead from "../ui/PageHead";
 import { fmtTime } from "../shared/timefmt";
+import { useTheme } from "../ui/themeMode";
+import type { ThemePref } from "../ui/themeMode";
 
 export default function MePage() {
   const { user, refreshProject } = useAuth();
+  // 主题的唯一状态源是 themeMode.ts（localStorage tp_theme），与 shell 顶栏的 ThemeToggle 同源。
+  const { pref: theme, setPref: setTheme } = useTheme();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [theme, setTheme] = useState<string>("system");
-  const [language, setLanguage] = useState("zh-CN");
   const [assets, setAssets] = useState<Record<string, number>>({});
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [keys, setKeys] = useState<ApiKey[]>([]);
@@ -40,8 +42,6 @@ export default function MePage() {
         personalApi.recentProjects(), personalApi.keys(),
       ]);
       setProfile(p); setName(p.name); setEmail(p.email ?? "");
-      const prefs = p.prefs as { theme?: string; language?: string };
-      setTheme(prefs.theme ?? "system"); setLanguage(prefs.language ?? "zh-CN");
       setAssets(a.counts); setProjects(r.items); setKeys(k.items);
       setErr(null);
     } catch (e) {
@@ -55,7 +55,6 @@ export default function MePage() {
     try {
       const p = await personalApi.updateProfile({
         name: name.trim() || undefined, email: email.trim(),
-        prefs: { theme, language },
       });
       setProfile(p);
       message.success("资料已保存");
@@ -101,19 +100,13 @@ export default function MePage() {
             <Typography.Text strong>邮箱</Typography.Text>
             <Input data-testid="me-email" maxLength={255} value={email} onChange={(e) => setEmail(e.target.value)} />
           </div>
-          <Space size={16} wrap>
-            <div>
-              <Typography.Text strong>主题</Typography.Text>
-              <Select style={{ width: 140 }} value={theme} onChange={setTheme}
-                options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" },
-                  { value: "dark", label: "深色" }]} />
-            </div>
-            <div>
-              <Typography.Text strong>语言</Typography.Text>
-              <Select style={{ width: 140 }} value={language} onChange={setLanguage}
-                options={[{ value: "zh-CN", label: "简体中文" }, { value: "en-US", label: "English" }]} />
-            </div>
-          </Space>
+          <div>
+            <Typography.Text strong>主题</Typography.Text>
+            <Select<ThemePref> data-testid="me-theme" style={{ width: 140 }} value={theme}
+              onChange={(v) => setTheme(v)}
+              options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" },
+                { value: "dark", label: "深色" }]} />
+          </div>
           <Button type="primary" loading={busy} onClick={() => void saveProfile()}>保存资料</Button>
         </Space>
       </div>

@@ -331,7 +331,7 @@ async def test_artifact_cap_is_two_shots_one_dom_and_says_so(base_url, browser_v
 def test_ui_core_is_contract4_clean() -> None:
     import app.modules.execution.ui_core as ui_core
 
-    src = Path(ui_core.__file__).read_text(encoding="utf-8")
+    src = Path(ui_core.__file__).read_text(encoding="utf-8-sig")
     # 文本扫描（照 test_engine_runner.py:433-439 的手法）：任何位置都不许出现跨模块 import
     assert "from app.modules" not in src and "import app.modules" not in src, \
         "执行核不得 import 任何领域模块（契约 4）"

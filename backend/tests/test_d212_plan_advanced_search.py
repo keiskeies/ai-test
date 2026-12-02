@@ -68,7 +68,12 @@ async def test_filter_meta_lists_plan_fields(client, make_user) -> None:
     assert "plan" in body["supported_view_types"]
     assert body["view_label"] == "测试计划"
     fields = {f["field"] for f in body["fields"]}
+    # D279 起计划多了阶段/计划与实际起止/责任人六个真列，可筛面跟着长（不筛等于让用户
+    # 在一个「能按阶段分组」的页面上无法按阶段找）。tags 仍不进条件组：逗号串上 LIKE 会
+    # 复刻 D190 明令避免的「bug1 命中 bug10」，精确标签筛选走顶层 tag 参数。
     assert fields == {"name", "description", "archived", "module_id",
+                      "stage", "planned_start", "planned_end", "actual_start", "actual_end",
+                      "owner_id",
                       "created_by", "updated_by", "created_at", "updated_at"}
     assert "project_id" not in fields, "取数机制参数不是业务字段（越权正门）"
     archived = next(f for f in body["fields"] if f["field"] == "archived")

@@ -1,10 +1,12 @@
 """API 接口定义模型（§4.4 S0 子集）。"""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import JSON, Boolean, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
+from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
 
 class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
@@ -31,6 +33,8 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     # D282：接口说明（自由文本）与标签（逗号串，去重保序；空 = 无标签）
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # D295：所属项目版本（可空；新建取默认版本）
+    version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
 class ApiModule(ProjectScopedMixin, TimestampMixin, Base):
@@ -46,6 +50,29 @@ class ApiModule(ProjectScopedMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")  # normal/recycled
 
 
+class ApiSyncSource(ProjectScopedMixin, TimestampMixin, Base):
+    """OpenAPI/Swagger 在线同步源（D345 / 审计 A17，§145）：存「这个 URL 是同步目标」这份配置。
+
+    URL 拉取与解析管道全在（import_services._fetch_url + importers），本仓缺的只是
+    「谁存这个 URL + 谁来定时打它」。表字段只取 §145.2 点名的一份：url / source /
+    module_id（同步落库的归属，§145.4 唯一写入点）/ last_result（最近一次同步回执 JSON，
+    与 schedule_task.last_run 同形状——同步腿不新开历史表，§145.3 裁定 5）。
+    schedule_task(subject_type="openapi_sync", subject_id=本表 id) 指到这一行。
+
+    §145.3.3 词表还列了源级 `enabled`，本表刻意不落地：启停的唯一真相是
+    schedule_task.enabled（到点不打＝停用），再在源行写一列 enabled 就是写而从不
+    读的装饰值（D384 同族口径）。同步腿的开关一律走 schedule_task。
+    """
+
+    __tablename__ = "api_sync_source"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="openapi3")  # openapi3/swagger2
+    module_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # 新建接口的归属；空=根节点
+    last_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 最近一次同步回执（created/updated/errors）
+
+
 class ApiCase(ProjectScopedMixin, TimestampMixin, Base):
     """接口用例：request=null 完全继承定义；否则按键浅覆盖（§7.5 分层）。"""
 
@@ -57,11 +84,17 @@ class ApiCase(ProjectScopedMixin, TimestampMixin, Base):
     priority: Mapped[str] = mapped_column(String(4), nullable=False, default="P2")
     request: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 覆盖层（§7.1 键子集）
     assertions: Mapped[list | None] = mapped_column(JSON, nullable=True)  # 追加在定义断言之后
+    # D356：声明式提取器 `{var, expr, from}` 数组（词表 = shared/extract.py 的 EXTRACT_SOURCES）。
+    # 与 assertions 同为「用例自己的那一层」，不参与定义←用例的覆盖层合并（提取是执行期动作，
+    # 不是请求形状）。None/空 = 不提取，老数据零迁移。
+    extractors: Mapped[list | None] = mapped_column(JSON, nullable=True)
     dataset_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="normal")  # normal/recycled
+    # D295：版本（接口用例可独立于定义绑版本；新建取定义版本或默认版本）
+    version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
 class DataSet(ProjectScopedMixin, TimestampMixin, Base):
@@ -74,3 +107,37 @@ class DataSet(ProjectScopedMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     columns: Mapped[list] = mapped_column(JSON, nullable=False)
     rows: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
+class ApiDefinitionFollower(Base):
+    """接口定义关注人（D333，审计 A23）：真相是「这一行在不在」，不建 followed 冗余列。
+
+    形状与 `FunctionalCaseFollower`（D234）/ `plan_follower`（D231）逐字同构：复合主键
+    (definition_id, user_id) 保证一人一条，`project_id` 冗余带索引是给「只看我关注的」
+    那条列表 SQL 直接按项目过滤。**无外键**（全仓纪律），级联写在 `api_definition_purge`
+    里显式删；软删（回收站）不清关注——恢复后关注还在，与功能用例同款。
+    """
+
+    __tablename__ = "api_definition_follower"
+
+    definition_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))
+
+
+class ApiCaseFollower(Base):
+    """接口用例关注人（D333）：与 `ApiDefinitionFollower` 同形，挂的是用例。
+
+    定义与用例各一张表而不是 `object_type` 一列顶两类：与本仓既有关注表一致，
+    且级联各归各的删除服务（用例单独彻底删除时不该牵连同定义的关注行）。
+    """
+
+    __tablename__ = "api_case_follower"
+
+    case_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))

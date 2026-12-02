@@ -23,6 +23,8 @@ export type ReviewRow = {
   name: string;
   description: string | null;
   pass_rule: "single" | "multiple";
+  /** D291：标签（逗号串拆出的数组，空 = 无标签）。 */
+  tags: string[];
   start_at: string | null;
   end_at: string | null;
   started: boolean;
@@ -36,7 +38,15 @@ export type ReviewRow = {
   created_by_name: string | null;
   created_at: string | null;
   updated_at: string | null;
+  /** D334：当前登录人关注了没。后端只在**列表/详情**两条读路径给（写路径回执刻意没有
+   *  这个键——那一路没查关注表，给了就是假话），所以这里必须可选。 */
+  followed?: boolean;
+  /** D334：详情才给（列表不算 COUNT，一页一次 COUNT 是白付的代价）。 */
+  follower_count?: number;
 };
+
+/** D334：关注回执。`follower_count` 是操作后现查的行数，不是本次增量。 */
+export type ReviewFollowResult = { following: boolean; follower_count: number };
 
 export type ReviewPage = { items: ReviewRow[]; total: number | null };
 
@@ -53,6 +63,36 @@ export type ReviewCaseRow = {
 };
 
 export type ReviewCasePage = { items: ReviewCaseRow[]; total: number | null };
+
+// ── D342：评审脑图（作用域树，只读投影 + 结论字段） ──────────────────────
+// 镜像后端 schemas.ReviewMinderCaseOut / ReviewMinderNodeOut / ReviewMinderTreeOut。
+// 用例叶 `id` = 功能用例本体 id；`result` 三值＝ 该用例在本评审里的当前结论，
+// 写侧批结论走 submit / reReview（按 review_id + case_id 定位，不新开结构写）。
+export type ReviewMinderCase = {
+  id: string;
+  num: number;
+  name: string;
+  priority: string;
+  module_id?: string | null;
+  result: "pending" | "pass" | "fail";
+  re_review: boolean;
+};
+export type ReviewMinderNode = {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  sort?: number;
+  case_count: number;
+  cases: ReviewMinderCase[];
+  children: ReviewMinderNode[];
+};
+export type ReviewMinderTree = {
+  project_id: string;
+  review_id: string;
+  nodes: ReviewMinderNode[];
+  unfiled_cases: ReviewMinderCase[];
+  total_cases: number;
+};
 
 export type ReviewResultRow = {
   id: string;
@@ -106,14 +146,25 @@ export const reviewApi = {
     post<{ ok: boolean; purged_modules: number }>("/case-review-modules/" + enc(id) + "/purge",
       { project_id: projectId, module_id: id, confirm_name: confirmName }),
 
+  /** D342：评审脑图（作用域树，只读投影 + 结论字段）。
+   *  perm review:review:read；只画本评审挂进的功能用例与用到的模块子树。 */
+  reviewMinder: (projectId: string, reviewId: string) =>
+    get<ReviewMinderTree>("/case-reviews/" + enc(reviewId) + "/minder" + qs({ project_id: projectId }),
+      { silent: true }),
+
   list: (q: { project_id: string; module_id?: string; unfiled_only?: boolean; keyword?: string;
               status?: string; created_by_me?: boolean; reviewing_me?: boolean; my_todo?: boolean;
+              /** D334：只看我关注的（视图轴）。刻意不进高级搜索 filter：它问的是「我和
+               *  这一行的关系」，混进 filter 会让存下来的筛选条件在别人机器上变味。 */
+              followed_by_me?: boolean;
               /** D221：高级搜索条件（JSON 串，形状见 backend shared/filter_registry） */
               filter?: string;
+              /** D291：标签精确筛选（后端 FIND_IN_SET）。 */
+              tag?: string;
               current: number; size: number }) =>
     get<ReviewPage>("/case-reviews" + qs(q)),
   create: (body: { project_id: string; module_id?: string | null; name: string; description?: string | null;
-                   pass_rule?: string; start_at?: string | null; end_at?: string | null;
+                   pass_rule?: string; tags?: string[]; start_at?: string | null; end_at?: string | null;
                    case_ids?: string[]; reviewer_ids?: string[] }) =>
     post<ReviewRow>("/case-reviews", body),
   get: (projectId: string, id: string) =>
@@ -126,6 +177,21 @@ export const reviewApi = {
   remove: (projectId: string, id: string, confirmName: string) =>
     post<{ ok: boolean }>("/case-reviews/" + enc(id) + "/delete",
       { project_id: projectId, review_id: id, confirm_name: confirmName }),
+
+  // D334（审计 A7）：关注是「我自己」的开关，幂等，回执以服务端为准（不做乐观翻转）。
+  // MS 那边是另一套形状（`TestCaseReviewController.java:73` 读关注人列表、`:163` 整表
+  // 替换关注人），本仓与 defect/functional/api 三类同口径，故不跟。
+  follow: (projectId: string, id: string) =>
+    post<ReviewFollowResult>("/case-reviews/" + enc(id) + "/follow",
+      { project_id: projectId, review_id: id }),
+  unfollow: (projectId: string, id: string) =>
+    post<ReviewFollowResult>("/case-reviews/" + enc(id) + "/unfollow",
+      { project_id: projectId, review_id: id }),
+  /** D334：批量把评审移到模块节点（module_id 省略 = 移到未分类）。全有或全无：
+   *  任一 id 不存在或模块不合法 → 404，整批一行不动。 */
+  batchMove: (projectId: string, reviewIds: string[], moduleId: string | null) =>
+    post<{ moved: number }>("/case-reviews/batch-move", {
+      project_id: projectId, review_ids: reviewIds, module_id: moduleId }),
 
   cases: (q: { project_id: string; review_id: string; result?: string; reviewer_id?: string;
                todo_only?: boolean; keyword?: string; current: number; size: number }) =>

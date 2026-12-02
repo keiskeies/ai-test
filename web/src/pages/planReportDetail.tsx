@@ -42,7 +42,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
-import { planApi } from "../api/plan";
+import { planApi, type PlanReportOut } from "../api/plan";
 import { downloadBlob } from "../api/ImportWizard";
 import type { components } from "../api/schema";
 import { fmtTime } from "../shared/timefmt";
@@ -54,7 +54,8 @@ import { PassRing } from "./reports";
 import ShareButton from "../ui/ShareButton";
 import { tp, tpv } from "../theme";
 
-type PlanReportOut = components["schemas"]["PlanReportOut"];
+// PlanReportOut 用 api/plan 的加宽版（含 D325 的 fake_error 真字段）——本页口径 ① 要求
+// 「每个数与页面上的每个数同源」，类型也同源一份，不在这里手写第二份契约。
 type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
 
 /** 名单外的 id 截断显示（宁可生码，不留白、不编名——schedules.tsx / planDetail.tsx 同款）。 */
@@ -314,6 +315,15 @@ function Detail() {
               <span data-testid="plan-report-detail-passed">{report.passed}</span>) },
             { key: "fa", label: "未通过", children: (
               <span data-testid="plan-report-detail-failed">{report.failed}</span>) },
+            // D325：误报是后端真列（不是 passed/failed 之外的差额推算），单独一格。
+            // 口径：executed = 通过 + 未通过 + 误报——画进「通过」是谎报这条过了，
+            // 画进「未通过」是让免罪的规则白配。
+            { key: "fe", label: "误报", children: (
+              <span data-testid="plan-report-detail-fake-error">{report.fake_error}</span>) },
+            // D363：取消是后端真列（不是差额推算），单独一格；不进已执行也不进未通过。
+            // 标签写「次数」：这一格数 run 条数，其余格数关联条数（同一条关联取消两次记 2）。
+            { key: "ca", label: "已取消次数", children: (
+              <span data-testid="plan-report-detail-cancelled">{report.cancelled}</span>) },
           ]} />
         </Space>
         <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block", marginTop: 8 }}>

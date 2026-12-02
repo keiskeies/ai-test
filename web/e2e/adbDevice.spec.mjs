@@ -101,7 +101,7 @@ test("① 空库诚实空态：引导文案说清「添加会真的 adb connect 
   await seedProject(page, "t9-devices-empty");
   await page.goto(APP + "/#/adb/devices");
   await expect(page.getByTestId("page-adb-devices")).toBeVisible();
-  await expect(page.locator(".tp-page-title")).toHaveText("设备管理");
+  await expect(page.locator(".tp-crumb-current")).toHaveText("设备管理");
   await expect(page.getByTestId("adb-device-add")).toBeVisible();
   await expect(page.getByTestId("adb-device-empty")).toBeVisible();
   await expect(page.getByTestId("adb-device-empty")).toContainText("adb connect");

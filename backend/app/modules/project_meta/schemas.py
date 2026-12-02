@@ -113,6 +113,28 @@ class TemplateSetDefaultIn(BaseModel):
     template_id: str
 
 
+class TemplateCopyIn(BaseModel):
+    """D346（审计 A17…实为 A11，§146）：把源项目的某模板连字段带选项复制到目标项目。
+
+    - scene 从源模板行推导（模板的 scene 是它的固有属性，不另收 scene 入参免得两参不一致）。
+    - 源项目要 `project:template:read`，目标项目要 `project:template:create`（§146.2 双权限，
+      全现成位）。同项目复制时 target == source，两权同落一个项目。
+    """
+
+    source_project_id: str
+    source_template_id: str
+    target_project_id: str
+
+
+class TemplateCopyOut(BaseModel):
+    template_id: str
+    target_project_id: str
+    scene: str
+    name: str
+    reused_fields: int = 0
+    cloned_fields: int = 0
+
+
 class TemplateEnableConfigOut(BaseModel):
     # 我们只有项目一级；值恒为 "project"（MS 的 organization 开关属三级组织模型）
     scenes: dict[str, str] = {}

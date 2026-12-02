@@ -142,8 +142,8 @@ def test_prune_rows_drops_none_keeps_false():
 def test_prune_rows_is_read_equivalent_for_every_type():
     """剪枝前后必须判得一模一样：这钉的是「None 不落库 = 零语义变化」，老数据因此零迁移。
 
-    七种类型逐个过——`response_time_lt` 与 `script` 读 timeout_ms、`script` 读 code、
-    `regex`/`json_path_equals` 读 path，任何一个读取方把 None 和缺键走成两条路就会红。
+    八种类型逐个过——`response_time_lt` 与 `script` 读 timeout_ms、`script` 读 code、
+    `regex`/`json_path_equals`/`xpath` 读 path，任何一个读取方把 None 和缺键走成两条路就会红。
     """
     raw = [
         {"type": "status_code", "expected": 200, "path": None, "code": None},
@@ -153,6 +153,131 @@ def test_prune_rows_is_read_equivalent_for_every_type():
         {"type": "header_exists", "expected": "x-trace", "timeout_ms": None},
         {"type": "response_time_lt", "expected": None, "timeout_ms": 1000},  # 阈值走 timeout_ms
         {"type": "script", "code": "assert True", "timeout_ms": None, "path": None},
+        # D355：xpath 的表达式也在 path 上，缺键与显式 None 必须走同一条路（这里都判不过，
+        # 因为 R 是 JSON 正文——剪枝前后一致才是这条要钉的东西）
+        {"type": "xpath", "path": "//token", "expected": None, "code": None},
     ]
-    assert [r["passed"] for r in evaluate(raw, R)] == [r["passed"] for r in evaluate(prune_rows(raw), R)]
-    assert all(r["passed"] for r in evaluate(prune_rows(raw), R)), "剪枝不该把通过的判成失败"
+    pruned = evaluate(prune_rows(raw), R)
+    assert [r["passed"] for r in evaluate(raw, R)] == [r["passed"] for r in pruned]
+    # 逐行点名而非 all()：xpath 在 JSON 正文上必然判不过（它只吃 XML，见 D355 报错文案），
+    # 那是断言语义不是剪枝副作用。写成 all() 会让这条红在「加了个只吃 XML 的类型」时
+    # 以错误的理由红，所以七行 True + xpath 那行单独钉它红在哪句提示上。
+    assert [r["passed"] for r in pruned if r["type"] != "xpath"] == [True] * 7
+    assert not pruned[-1]["passed"] and "不是可解析的 XML" in pruned[-1]["error"]
+
+
+# —— D355：xpath 断言（表达式落在 path 字段，只吃 XML 正文） ——————————————————
+
+XML = ('<orders><order id="1"><status>PAID</status></order>'
+       '<order id="2"><status/></order></orders>')
+XR = ResponseView(status=200, headers={"content-type": "application/xml"},
+                  body_text=XML, elapsed_ms=12)
+
+
+def _x(expr, expected=None, resp=XR):
+    return evaluate([{"type": "xpath", "path": expr, "expected": expected}], resp)[0]
+
+
+def test_xpath_evaluator_domain():
+    """五类返回形状各自归一：float / str / 节点集序列化 / bool / 属性串。
+
+    这五条钉的是「回显能不能给人看」：`//order` 若回显成 `<Element object at 0x…>`
+    报告里就没有取证价值，而 lxml 默认就是这么返回节点的。
+    """
+    assert _x("count(//order)", "2")["passed"]          # 数字归一：float 2.0 vs "2"
+    assert _x("count(//order)", "2")["actual"] == "2.0"
+    assert not _x("count(//order)", "3")["passed"]
+    assert _x("//status/text()", "PAID")["passed"]      # 节点集里任一拍等即过
+    assert not _x("//status/text()", "NEW")["passed"]
+    assert _x("//order/@id", "2")["passed"]             # 属性是 str，走 _eq 数字归一
+    row = _x("//order")
+    assert row["passed"] and "<status/>" in row["actual"] and "Element object" not in row["actual"]
+    assert _x("count(//order)>1", "true")["passed"]
+    assert _x("count(//order)>1", "TRUE")["passed"]     # 布尔期望大小写无关
+    assert not _x("count(//order)>1", "false")["passed"]
+    assert not _x("//nope")["passed"]                   # 空表达式期望 = 存在性判定
+
+
+def test_xpath_hints_are_loud():
+    """四类失败各有专属文案：缺表达式 / 空 body / 非 XML / 语法错。
+
+    「不是可解析的 XML」那句必须把 HTML 提示放**后缀**：括号里写死「HTML 不支持」会在
+    实体放大上限触发时把原因说错（那时正文根本不是 HTML）。
+    """
+    assert "缺少表达式" in _x(None)["error"]
+    assert "缺少表达式" in _x("   ")["error"]
+    empty = ResponseView(status=200, headers={}, body_text="", elapsed_ms=1)
+    assert "响应体为空" in _x("//a", None, empty)["error"]
+    assert _x("//a", None, empty)["passed"] is False
+    none_body = ResponseView(status=200, headers={}, body_text=None, elapsed_ms=1)
+    assert "响应体为空" in _x("//a", None, none_body)["error"]
+    html = _x("//br", None, ResponseView(200, {}, "<html><br></html>", 1))
+    assert not html["passed"] and "不是可解析的 XML" in html["error"] and "HTML" in html["error"]
+    bad = _x("//[")
+    assert not bad["passed"] and "XPath 写法不合法" in bad["error"]
+
+
+def test_xpath_accepts_xml_with_encoding_declaration():
+    """带 `<?xml … encoding="UTF-8"?>` 的正文必须判得动。
+
+    body_text 是 str，而**带声明的 str** 会被 lxml 直接 ValueError 拒掉，
+    所以分支先 encode("utf-8") 再交给解析器。少了那一步，这条在真实 XML 响应上必红，
+    而失败文案长得像「用户 XML 写错了」。
+    """
+    doc = '<?xml version="1.0" encoding="UTF-8"?>' + XML
+    r = _x("count(//order)", "2", ResponseView(200, {}, doc, 1))
+    assert r["passed"], r["error"]
+
+
+def test_xpath_does_not_read_external_entities(tmp_path):
+    """XXE：文档照样解析、实体不展开 ⇒ 证据是**回显里没有金丝雀**，不是「报错」。
+
+    这条的期望值是从实测读出来的（台账 §163.2）：`resolve_entities=False` 下 lxml
+    解析成功、`//r` 命中、passed=True、actual 是 `<r>&x;</r>`。第一版我按「希望它报错」
+    写成 passed=False，那会造出一道永远绿的门——它断言的是一个根本不发生的事件。
+
+    正对照必须有：同一份文档在 `resolve_entities=True` 下**要真能读出金丝雀**，
+    否则「挡住」只是断言了一个本来就取不到的东西（两侧同结果＝覆盖面 0）。
+    """
+    from lxml import etree
+
+    canary = tmp_path / "d355-canary.txt"
+    needle = "CANARY-LEAKED-9c2e"
+    canary.write_text(needle, encoding="ascii")
+    doc = ('<?xml version="1.0"?><!DOCTYPE r [<!ENTITY x SYSTEM "file:///'
+           + str(canary).replace("\\", "/") + '">]><r>&x;</r>')
+
+    row = _x("//r", None, ResponseView(200, {}, doc, 1))
+    assert row["passed"], row["error"]  # 解析成功＝passed=True（这是实测行为，不是宽容）
+    assert needle not in str(row["actual"]) and needle not in str(row["error"])
+    assert "&x;" in str(row["actual"])  # 实体字面留着＝确实没展开
+
+    leaked = etree.tostring(
+        etree.fromstring(doc.encode("utf-8"), parser=etree.XMLParser(resolve_entities=True)),
+        encoding="unicode")
+    assert needle in leaked, "正对照失效：resolve_entities=True 也读不到金丝雀 ⇒ 上面的「挡住」未取证"
+
+
+def test_xpath_entity_bomb_is_blocked():
+    """十亿笑声：lxml 的放大上限拦下它，走「不是可解析的 XML」那条文案。
+
+    样本的 DOCTYPE 必须**语法完整**（`]>` 后面要有 `>`）——少一个 `>` 时测到的是
+    语法错而不是放大，同一条绿灯护的东西完全不同（本轮草稿阶段真踩过）。
+    """
+    bomb = ('<?xml version="1.0"?><!DOCTYPE d [<!ENTITY a "aaaaaaaaaa">'
+            '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+            '<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">'
+            '<!ENTITY e "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">'
+            '<!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;">'
+            '<!ENTITY g "&f;&f;&f;&f;&f;&f;&f;&f;&f;&f;">]>'
+            "<r>&g;</r>")
+    r = _x("//r", None, ResponseView(200, {}, bomb, 1))
+    assert not r["passed"] and "不是可解析的 XML" in r["error"]
+    assert "amplification" in r["error"], "报错文案不是放大上限 ⇒ 拦它的不是这条机制，需重新取证"
+
+
+def test_xpath_type_accepted_by_schema():
+    """入库闸：`xpath` 必须在 api_test 的词表里（前端表由契约测试钉同源，这条钉后端）。"""
+    from app.modules.api_test.schemas import ASSERTION_TYPES
+
+    assert "xpath" in ASSERTION_TYPES

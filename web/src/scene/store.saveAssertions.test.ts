@@ -29,6 +29,7 @@ beforeEach(() => {
     readOnly: false, scenario: SCEN, projectId: "p1", nodes: [], layout: {}, baselineNodes: "[]",
     envId: null, baselineEnvId: null, variables: {}, baselineVariables: "{}",
     failFast: true, baselineFailFast: true, maxRuntimeMs: null, baselineMaxRuntimeMs: null,
+    projectPublic: true, baselineProjectPublic: true,
     commonAssertions: [], baselineCommonAssertions: "[]", serverIssues: [], conflict: null,
     refused: false, saving: false,
   });
@@ -112,5 +113,33 @@ describe("save() 的公共断言请求体", () => {
       baselineCommonAssertions: baseline,
     });
     expect(selectDirty(useSceneStore.getState())).toBe(true);
+  });
+});
+
+
+// ── D309：场景设置（可见性）进请求体 ─────────────────────────────────────────
+// 失败即停 / 超时 / 可见性在 store 里早有草稿位，saveBody 也一直在发 fail_fast；
+// 唯一漏的是 project_public——它连 store 都没有，保存永远不发，后端保持建场景时的 true。
+// 这条钉「改了就脏、保存就发、回显就熄」三段。
+describe("D309：可见性保存", () => {
+  it("切成仅自己可见 → dirty 亮；save 的 body 带 project_public=false；成功后脏点熄灭", async () => {
+    const upd = vi.spyOn(sceneApi, "update")
+      .mockResolvedValue({ ...SCEN, project_public: false } as ScenarioOut);
+
+    useSceneStore.setState({ projectPublic: false });
+    expect(selectDirty(useSceneStore.getState())).toBe(true);
+
+    await useSceneStore.getState().save();
+    const body = upd.mock.calls[0][1] as unknown as Record<string, unknown>;
+    expect(body.project_public).toBe(false);
+    expect(selectDirty(useSceneStore.getState())).toBe(false);
+  });
+
+  it("没碰可见性 → 仍带现状 true（不是省略字段：UpdateIn 的 None=不改，省了就等于永远不改）", async () => {
+    const upd = vi.spyOn(sceneApi, "update")
+      .mockResolvedValue(SCEN as unknown as ScenarioOut);
+    await useSceneStore.getState().save();
+    const body = upd.mock.calls[0][1] as unknown as Record<string, unknown>;
+    expect(body.project_public).toBe(true);
   });
 });

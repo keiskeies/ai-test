@@ -8,15 +8,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Divider, Empty, Input, Modal, Select, Space, Spin, Tag, Tooltip, Typography, message,
+  Alert, Button, Divider, Empty, Input, Modal, Select, Space, Spin, Tag, Timeline, Tooltip, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import { tpv } from "../theme";
-import ProjectGate from "../layout/ProjectGate";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { projectMetaApi, type TemplateDetail } from "../api/projectMeta";
+import { objectChangeApi, type ObjectChangeRow } from "../api/objectChange";
 import CustomFieldForm from "../ui/CustomFields";
 import Attachments from "../ui/Attachments";
 import {
@@ -155,6 +156,19 @@ function Detail({ id }: { id: string }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [linkBusy, setLinkBusy] = useState(false);
 
+  // D344：对象变更时间线（谁在什么时候把什么从 A 改成 B）。只读，随详情页加载拉一次；
+  // 保存后重拉一次（save 里调），让「刚才那次改了什么」当场可见。
+  const [history, setHistory] = useState<ObjectChangeRow[]>([]);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const r = await objectChangeApi.list(pid, "defect", id, 1, 100);
+      setHistory(r.items);
+    } catch { setHistory([]); }
+  }, [pid, id]);
+  useEffect(() => { void loadHistory(); }, [loadHistory]);
+
+
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
@@ -218,6 +232,7 @@ function Detail({ id }: { id: string }) {
       setStatus(out.status);
       setSource(out.source ?? "");
       setSeverity(out.severity ?? null);
+      void loadHistory();
       message.success("已保存");
     } catch (e) {
       if (e instanceof ApiErr) setSaveErr(e.message);
@@ -294,6 +309,9 @@ function Detail({ id }: { id: string }) {
   const statusChoices = flowAllowed(flow, row.status);
   return (
     <div data-testid="page-defect-detail" className="tp-fill-stack">
+      {/* 详情页也要有面包屑尾节点：没有它，顶栏只能说「测试跟踪 / 缺陷管理」，
+          说不出「正在看哪一条」。实体名在正文卡里，尾节点只报页面类型。 */}
+      <PageHead title="缺陷详情" />
       <Space style={{ marginBottom: 12 }} wrap>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/defects")}>返回列表</Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
@@ -305,10 +323,23 @@ function Detail({ id }: { id: string }) {
             {row.followed ? "已关注" : "关注"}（{row.follower_count}）
           </Button>
         )}
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-detail-num">
+          编号 {row.num}
+        </Typography.Text>
         <Typography.Text type="secondary" className="tp-text-sm">
           创建于 {fmtTime(row.created_at) ?? "—"} · 更新于 {fmtTime(row.updated_at) ?? "—"}
         </Typography.Text>
       </Space>
+
+      {/* D302：回收站态。缺陷详情此前根本不显示这一轴（列表有「回收站」视图、详情却与正常缺陷
+          长得一模一样），于是在回收站里点进一条，看不出它已经不在活跃列表里。 */}
+      {row.recycled && (
+        <Alert type="warning" showIcon data-testid="defect-detail-recycled" style={{ marginBottom: 12 }}
+          message="这条缺陷在回收站"
+          description={"删除人 " + (row.delete_user_name ?? "—")
+            + "，删除于 " + (fmtTime(row.delete_time) ?? "—")
+            + "。恢复或彻底删除请回列表的「回收站」视图操作；工作流状态不受进出回收站影响。"} />
+      )}
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Typography.Title level={4} style={{ marginTop: 0 }} data-testid="defect-detail-title">
@@ -447,6 +478,65 @@ function Detail({ id }: { id: string }) {
               </Space>
             ))}
           </Space>
+        )}
+      </div>
+
+      {/* D302：档案（谁建的、谁最后改的）。缺陷详情原来只有两个时间戳、没有人——
+          出了分歧时「谁改的」正是第一个要问的，而 payload 里 created_by_name /
+          updated_by_name 一直都有。 */}
+      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+        <Typography.Title level={5} style={{ marginTop: 0 }}>档案</Typography.Title>
+        <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}
+          data-testid="defect-detail-created-by">
+          创建：{row.created_by_name ?? "—"} · {fmtTime(row.created_at) ?? "—"}
+        </Typography.Text>
+        <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}
+          data-testid="defect-detail-updated-by">
+          最后更新：{row.updated_by_name ?? "—"} · {fmtTime(row.updated_at) ?? "—"}
+        </Typography.Text>
+        {row.recycled && (
+          <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+            删除：{row.delete_user_name ?? "—"} · {fmtTime(row.delete_time) ?? "—"}
+          </Typography.Text>
+        )}
+      </div>
+
+      {/* D344：变更历史（对象变更时间线）。append-only 流水，按 seq 倒序；actor 只存 id，
+          名字在本页成员里解，解不出就报 id 前段——不演成「某个人」。空态：这条缺陷
+          还从没被改过（或改动未触发写腿），如实空，不造一条。 */}
+      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+        <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="defect-history-title">
+          变更历史（{history.length}）
+        </Typography.Title>
+        {history.length === 0 ? (
+          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="defect-history-empty"
+            description="暂无变更记录" />
+        ) : (
+          <Timeline data-testid="defect-history"
+            items={history.map((h) => {
+              const actor = h.actor_id
+                ? (members.find((m) => m.user_id === h.actor_id)?.name ?? h.actor_id.slice(0, 8))
+                : "系统";
+              return {
+                key: h.id,
+                children: (
+                  <Space direction="vertical" size={2} style={{ width: "100%" }} data-testid="defect-history-row">
+                    <Space size={8} wrap>
+                      <Typography.Text strong>{h.action}</Typography.Text>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {actor} · {fmtTime(h.ts) ?? "—"}
+                      </Typography.Text>
+                    </Space>
+                    {(h.changes ?? []).map((c, i) => (
+                      <Typography.Text key={i} className="tp-text-sm" data-testid="defect-history-change">
+                        {c.field}：{JSON.stringify(c.from ?? "∅")} → {JSON.stringify(c.to ?? "∅")}
+                      </Typography.Text>
+                    ))}
+                  </Space>
+                ),
+              };
+            })}
+          />
         )}
       </div>
 

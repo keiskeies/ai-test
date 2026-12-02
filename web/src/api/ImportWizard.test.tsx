@@ -90,8 +90,12 @@ beforeEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderWizard(onImported = vi.fn()) {
-  render(<ImportWizard projectId="p1" open onClose={() => undefined} onImported={onImported} />);
+function renderWizard(
+  onImported = vi.fn(),
+  versions?: { id: string; name: string; latest?: boolean }[],
+) {
+  render(<ImportWizard projectId="p1" open onClose={() => undefined} onImported={onImported}
+    versions={versions} />);
   return onImported;
 }
 
@@ -102,6 +106,8 @@ describe("导入向导状态机", () => {
     expect(screen.getByTestId("iw-source")).not.toBeNull();
     expect(screen.getByTestId("iw-text")).not.toBeNull();
     expect(screen.getByTestId("iw-parse")).not.toBeNull();
+    // D347：来源三选一扩成四选一——HAR（浏览器录制）是后端 _PARSERS 新加的第 4 路，前端 Radio 必须派发出
+    expect(screen.getByRole("radio", { name: /HAR/ })).not.toBeNull();
     // 第②步（预览）与第③步（结果）的控件一个都不许提前出现
     expect(screen.queryByTestId("iw-counts")).toBeNull();
     expect(screen.queryByTestId("iw-commit")).toBeNull();
@@ -216,6 +222,34 @@ describe("导入向导状态机", () => {
     expect(items.find((x) => x.name === "查询宠物")?.strategy).toBe("skip");
     expect(items.find((x) => x.name === "删除宠物")?.strategy).toBe("overwrite");
     expect(items.find((x) => x.name === "列出宠物")?.strategy).toBe("overwrite");
+  });
+
+  // D295 的接线：导入是「建接口」的另一条腿，建的时候就得定版本。此前这条路没传
+  // version_id，231 条 KBook 接口全成了 version_id=NULL 的孤儿——「全部版本」下拉里明明
+  // 有 v1.0.0，选它一条都筛不出来，那枚下拉对这批数据等于不存在。
+  it("版本：默认选中项目最新版本，commit 带上 version_id（不选/没有候选就都不传）", async () => {
+    const VERSIONS = [{ id: "v-latest", name: "v1.0.0", latest: true }, { id: "v-old", name: "v0.9.0" }];
+    const withV: MockState = {};
+    mockBackend(withV);
+    renderWizard(vi.fn(), VERSIONS);
+    // 默认值 = latest：不是「不选」（不选会被后端落默认，但界面看着像又一批无版本孤儿）
+    expect(screen.getByTestId("iw-version")).toBeTruthy();
+    await toStep2(withV);
+    fireEvent.click(screen.getByTestId("iw-commit"));
+    await waitFor(() => expect(withV.commitBody).toBeDefined());
+    expect((withV.commitBody as { version_id?: string }).version_id).toBe("v-latest");
+
+    cleanup();
+    // 没有版本候选（工作台入口 / 没 project:version:read）→ 不画选择器、不传这个键，
+    // 由后端 resolve_version_id 落默认版本。传一个空串/undefined 冒充「选了默认」是撒谎。
+    const noV: MockState = {};
+    mockBackend(noV);
+    renderWizard();
+    expect(screen.queryByTestId("iw-version")).toBeNull();
+    await toStep2(noV);
+    fireEvent.click(screen.getByTestId("iw-commit"));
+    await waitFor(() => expect(noV.commitBody).toBeDefined());
+    expect("version_id" in (noV.commitBody as object)).toBe(false);
   });
 
   it("第③步回执：成功n·失败n + 明细逐条可见；完成后回调刷列表；关闭不再谈新版本", async () => {

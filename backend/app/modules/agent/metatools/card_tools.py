@@ -22,8 +22,8 @@ update_plan_item 只有 (id,state) 两个参数，完整 items 来自进程内�
 （agent run 与工具执行同进程；服务重启后槽位丢失 → ok=False 说「先 propose_plan」，
 宁抛不装）。
 
-route 白名单：值逐字抄自 `web/src/layout/shell.tsx` 现行导航真值（MENU 里带 to 的
-全部路径）——「界面能配、跳了 404」是纪律 1 的假功能形状，白名单外 ok=False。
+route 白名单：值 = `web/src/app.tsx` 挂在已登录 Shell 下的静态无参路由（tests 里解析该文件
+双向对账）——「界面能配、跳了 404」是纪律 1 的假功能形状，白名单外 ok=False。
 """
 from __future__ import annotations
 
@@ -56,8 +56,13 @@ CARD_KINDS: frozenset[str] = frozenset({"scenario_plans", "report_summary", "dev
 UI_KINDS: frozenset[str | None] = frozenset({None, "card", "approval", "diff"})
 PLAN_ITEM_STATES: frozenset[str] = frozenset({"pending", "doing", "done", "skipped"})
 
-# route 白名单：web/src/layout/shell.tsx MENU 里带 to 的导航真值（1F T2 抄录时点）。
-# 详情类路由（/scene/:id 等）不在表内：params 走查询串（前端 OpenPageCard 拼接），
+# route 白名单：web/src/app.tsx 里挂在已登录 Shell（path "/"）下面的**无路径参数**子路由。
+# 值本身仍是手写的（跨语言：后端 import 不了 tsx），但 tests/test_agent_metatools_cards.py
+# 会解析 app.tsx 做**双向**对账——白名单里不许有路由表没有的（跳了就是 404），路由表里
+# 新增的可导航页也不许漏在白名单外（该能跳的说不存在）。原表停在 1F T2 的 14 条，
+# D191/D193/D196/D201/D293–D296 陆续加的 18 条导航一直没跟进来：用户说「打开缺陷管理」
+# 拿到的是一句 422，而菜单里那个入口好端端地在——与「界面能配、跳了 404」方向相反的假门。
+# 详情类路由（/scene/:id 等）仍不在表内：params 走查询串（前端 OpenPageCard 拼接），
 # 拼不进路径段——放进来就是「跳了 404」的假门预备役。
 OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/",  # 项目与工作台
@@ -65,15 +70,37 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/api",  # 接口管理
     "/scene",  # 场景编排
     "/datasets",  # 数据集
+    "/mock",  # API Mock（D201）
     "/ui/elements",  # 元素库
     "/ui/cases",  # UI 用例
     "/adb/devices",  # 设备管理
     "/adb/cases",  # ADB 用例
+    "/functional/cases",  # 功能用例（D193）
+    "/public-cases",  # 公共用例库（D294）
+    "/defects",  # 缺陷管理（D191）
+    "/reviews",  # 用例评审（D194）
+    "/performance-cases",  # 性能用例（D293）
+    "/performance-reports",  # 性能报告（D293）
+    "/task-center",  # 任务中心（D196）
     "/runs",  # 运行记录
+    "/plans",  # 测试计划（D183）
     "/reports",  # 报告中心
-    "/settings",  # 项目与成员
-    "/notify/channels",  # 通知渠道
     "/schedules",  # 定时任务（1e/schedules 落地：shell.tsx nav-cron 已带 to，白名单必须跟）
+    "/me",  # 个人中心（D198）
+    "/messages",  # 消息中心（D329：顶栏铃铛的落点，navMenu 里没有入口但确实是可导航页）
+    "/settings",  # 项目与成员
+    "/settings/mcp",  # MCP 服务
+    "/settings/skills",  # Skills
+    "/settings/system-parameters",  # 系统参数
+    "/notify/channels",  # 通知渠道
+    "/models",  # 模型配置
+    "/orgs",  # 组织（D270）
+    "/files",  # 文件管理（D195）
+    "/environments",  # 环境管理（D295）
+    "/project-versions",  # 版本管理（D295）
+    "/version-view",  # 版本视图（D296）
+    "/analysis",  # 分析域（D343，审计 A2，§139.4；app.tsx 路由 /analysis）
+    "/track",  # 测试管理首页（D388，MS TrackController 只读投影；app.tsx 路由 /track）
 )
 
 # graph 引用类 kind → 资产模型（ref 必须解析到本项目内可见资产，id/名内联进 payload）
@@ -264,7 +291,7 @@ async def update_plan_item(payload: UpdatePlanItemIn, ctx: ServiceCtx) -> dict[s
 
 
 async def suggest_open_page(payload: SuggestOpenPageIn, ctx: ServiceCtx) -> dict[str, Any]:
-    """跳转建议卡（route 白名单 = shell.tsx 导航真值；白名单外 ok=False）。
+    """跳转建议卡（route 白名单 = app.tsx 已登录壳内的静态无参路由；白名单外 ok=False）。
 
     前端 OpenPageCard 把 params 拼查询串——所以白名单只收不带路径参数的导航页；
     params 值必须可字符串化（查询串拼不出 dict，宁抛不装）。

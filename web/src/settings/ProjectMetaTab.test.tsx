@@ -58,6 +58,10 @@ beforeEach(() => {
     if (url.includes("/saved-views?")) return resp(200, []);
     if (url.includes("/templates?") && method === "GET") return resp(200, { items: [TEMPLATE] });
     if (url.includes("/custom-fields?") && method === "GET") return resp(200, { items: [FIELD] });
+    // D310：模板作用域（说明面）
+    if (url.includes("/template-enable-config")) {
+      return resp(200, { scenes: { functional: "project", bug: "project" } });
+    }
     if (url.endsWith("/custom-fields") && method === "POST") {
       return resp(201, { ...FIELD, id: "f9", ...body });
     }
@@ -149,6 +153,7 @@ describe("模板与字段", () => {
       }
       if (url.includes("/templates?")) return resp(200, { items: [TEMPLATE] });
       if (url.includes("/custom-fields?")) return resp(200, { items: [FIELD] });
+      if (url.includes("/template-enable-config")) return resp(200, { scenes: { bug: "project" } });
       throw new Error("未 mock 的请求: " + url);
     }) as unknown as typeof fetch;
 
@@ -182,5 +187,89 @@ describe("模板与字段", () => {
     await waitFor(() => expect(header()).not.toContain("更新时间"));
     // 别的列不受牵连（收窄只作用于勾掉的那一列）
     expect(header()).toContain("字段数");
+  });
+});
+
+// ── D346：跨项目复制模板 ──────────────────────────────────────────────────
+// 钉：① 写权位在才出现「复制到项目」钮；② 开窗拉项目列表＋选目标后 POST /templates/copy
+// 的 body 逐字段（源/目标/模板 id）；③ 只读时写钮不在 DOM。
+describe("D346 模板跨项目复制", () => {
+  beforeEach(() => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+      if (url.includes("/filter-meta?")) return resp(200, FILTER_META);
+      if (url.includes("/saved-views?")) return resp(200, []);
+      if (url.includes("/templates?") && method === "GET") return resp(200, { items: [TEMPLATE] });
+      if (url.includes("/custom-fields?") && method === "GET") return resp(200, { items: [FIELD] });
+      if (url.includes("/template-enable-config")) return resp(200, { scenes: { bug: "project" } });
+      if (url.includes("/projects?")) {
+        return resp(200, { items: [
+          { id: "p2", name: "目标项目", my_perms: ["project:template:create"] },
+          { id: "p3", name: "无权限项目", my_perms: [] },
+        ] });
+      }
+      if (url.endsWith("/templates/copy") && method === "POST") {
+        return resp(201, {
+          template_id: "t9", target_project_id: "p2", scene: "bug", name: "系统默认（缺陷）_副本",
+          reused_fields: 1, cloned_fields: 0,
+        });
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  });
+
+  it("点「复制到项目」→ 选目标 → POST /templates/copy 带源/目标/模板 id", async () => {
+    renderTab();
+    await waitFor(() => expect(screen.getByText("系统默认（缺陷）")).toBeTruthy());
+    fireEvent.click(screen.getAllByTestId("pm-template-copy-to")[0]);
+    await waitFor(() => expect(screen.getByTestId("pm-template-copy-modal")).toBeTruthy());
+    // 目标项目下拉里选「目标项目」
+    const sel = screen.getByTestId("pm-template-copy-project");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    fireEvent.click(await screen.findByText("目标项目"));
+    fireEvent.click(screen.getByTestId("pm-template-copy-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/templates/copy"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({
+        source_project_id: "p1", source_template_id: "t1", target_project_id: "p2",
+      });
+    });
+  });
+
+  it("只读：「复制到项目」钮不在 DOM", async () => {
+    renderTab(false);
+    await waitFor(() => expect(screen.getByText("系统默认（缺陷）")).toBeTruthy());
+    expect(screen.queryAllByTestId("pm-template-copy-to")).toHaveLength(0);
+  });
+});
+
+// ── D310：模板作用域标签 ───────────────────────────────────────────────────
+// /template-enable-config 后端一直有、前端零调用——「模板是项目级还是组织级」这问题
+// 界面上一个字不提。这里钉：取到了就画一枚「项目级」标签；取不到只是少一枚，
+// 不许把模板/字段两张表一起拖成错误页（作用域是说明，不是数据）。
+describe("D310 模板作用域", () => {
+  it("读到 scenes → 模板标题旁出现「项目级」标签", async () => {
+    renderTab();
+    await waitFor(() => expect(screen.getByTestId("pm-template-scope")).not.toBeNull());
+    expect(screen.getByTestId("pm-template-scope").textContent).toContain("项目级");
+  });
+
+  it("作用域口挂掉 → 标签不在，但模板与字段照常列出（说明面不许拖垮数据面）", async () => {
+    // 只把作用域那一路打成 500，其余沿用 beforeEach 的桩（模板/字段照常）
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/template-enable-config")) {
+        return resp(500, { code: "db_error", message: "库挂了", details: null });
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    renderTab();
+    await waitFor(() => expect(screen.getByText("严重程度")).toBeTruthy());
+    expect(screen.queryByTestId("pm-template-scope")).toBeNull();
+    expect(screen.getAllByText("系统默认（缺陷）").length).toBeGreaterThan(0);
   });
 });

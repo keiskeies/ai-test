@@ -4,6 +4,14 @@
 逐页只读采集后与本仓逐页核对。此前 `2026-11-20-metersphere-parity-audit.md` 的结论
 主要来自源码/文档梳理，未做到实机逐页对照；本文件用来纠正这一个偏差。
 
+> **2026-11-28 基线更正（读这份清单前先看这条）**：该实例与业主给的源码 `G:\meterspher` 经取证是
+> **MeterSphere v2.10 LTS**（`G:\meterspher\pom.xml` 的 `<revision>` 为 `2.10`），而本清单的源码引用
+> 走的是 `D:\item\metersphere`（v3.6.10-lts）。两处已按 v2.10 重判并作废：
+> ① 本文 line 116 附近「需求关联，MS 走插件 C7」**错**——v2.10 是社区
+> `TestCaseController.java:363 /batch/relate/demand` + `test_case.demand_id`；
+> ② 本文 §P1 第 6 条「看板视图未做」**判错轴**——v2.10 全仓与实例 bundle 均无看板（看板是 v3 形态）。
+> 完整差集与逐条证据见 `docs/2026-11-28-metersphere-v210-parity-audit.md`。本文其余条目仍有效。
+
 ## 0. 采集方法与边界
 
 - MS 侧：登录后依次进入并读取 DOM，记录 **工具栏按钮/下拉项、表格列名、左侧树节点**。
@@ -785,3 +793,41 @@ subscribe 其中四个。理由：D320 立"哪几个动作值得通知"这把尺
 
 零迁移：五段全读在建列/在建表，无新表无新列。前端懒加载挂在 `workbench.tsx`（与趋势图同理由：
 面板区含计划选择器与若干列表，从首页 index 路由静态引着会让每个页面首屏都背上它）。
+
+## 系统设置拆页补完（2026-12-02，第三轮）
+
+上一轮把「环境管理 / 性能报告 / 系统参数」拆成独立页后，「仍未补」段还剩三块平台级登记面
+挤在「项目与成员 → 集成与资源」一个 Tab 里。本轮按同一口径拆完，MS 的对应入口逐个对上：
+
+| MS 系统设置入口 | 本平台 | 说明 |
+|---|---|---|
+| 服务集成 | `/integrations` | 复用 `IntegrationsSection`；新建/编辑/启停/删除全走真实接口，令牌只回末 4 位 |
+| 资源池 | `/resource-pools` | 复用 `PoolsSection`；容量为登记值（页面明写不冒充调度器） |
+| 插件管理 | `/plugins` | 复用 `PluginsSection`；「已启用」≠「已装载」，装载列恒为未装载 |
+| 用户管理 | `/system/users` | 复用 `UsersTab`；自己那一行没有启停把手（后端必 400） |
+| 操作日志 | `/system/audit-logs` | 复用 `AuditTab`；GET 不落审计，空列表给「这段时间没有写操作」的解释 |
+| 系统参数 | `/settings/system-parameters` | 上一轮已建；本轮把原 Tab 上的「系统与许可」卡片移到这里（`system:info:read` 同门禁） |
+
+随之确定的三条口径：
+
+1. **一个功能只留一个入口。** `settings.tsx` 的 `platformTabs` 整段删除，本页只剩项目级 6 枚
+   Tab（成员/角色/执行配置/模板与字段/缺陷状态/消息设置），页面标题由「项目与成员」改为
+   「项目设置」——平台级配置不再出现在这一页。
+2. **菜单可见性收成一份名单。** 原过滤条件是内联的 `l.key !== "notify" && l.key !== "sysparams"`，
+   本轮新增两枚平台页后改为 `PLATFORM_ONLY`（notify / sysparams / platform-users / audit-logs）。
+   路由本身不藏：直访仍进得去，页面给诚实空态。
+3. **不做「双入口」过渡。** 拆页时没有保留旧 Tab 做兼容——旧 Tab 与独立页同时存在，等于
+   两处都能改同一批数据，而其中一处不在主路径上，长期必然漂移。
+
+验证：`tsc -b --force` / eslint / `pnpm build` 通过；`settings` / `PlatformOpsTab` / `UsersTab` /
+`AuditTab` / `layout`（navMenu、shell、HeaderCrumbs）共 194 例通过；新增
+`pages/platformUsers.test.tsx`、`pages/auditLogs.test.tsx` 各 2 例，钉「系统管理员进页拉数」与
+「非管理员给空态且不发请求」；浏览器走查 13 项全过（`.tmp/accept-split-pages.mjs`，截图
+`.tmp/accept-shots/11..16`），含一次真实的「新建服务集成 → 列表出现 → 删除」闭环，
+数据库里临时行已确认清零（`service_integration` LIKE '验收临时集成-%' = 0）。
+
+**仍不做**：邮件 / LDAP / 认证 / 模块管理 / 显示设置页签（裁定见「四项待裁结案」一节，没有承载
+它们的子系统）；工作空间 / 用户组（本平台的组织即工作空间层，用户组没有对应的授权模型）。
+
+补记：上一轮列为「未在浏览器实点」的性能用例复制弹窗已补走查（`.tmp/accept-perf-copy.mjs`，5 项全过）：
+打开带源用例名、副本名默认「源名 - 副本」、空名被拦且弹窗不关、取消后行数不变。未写业务数据。

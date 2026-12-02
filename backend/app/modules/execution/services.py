@@ -16,12 +16,15 @@ from app.core.errors import ApiError, Page, paginate_desc, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
+from app.shared.fake_error import terminal_status
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 
 # 跨模块协议：与 scenario.engine.events.lease_key 的构造必须逐字相等（测试钉死）
 LEASE_KEY_PREFIX = "run.lease."
 # T9 词表：queued/running 由 enqueue 写入，cancelled 由 runner 写入（1A 只有终态三态）
-RUN_STATUS_PATTERN = "^(queued|running|passed|failed|error|cancelled)$"
+# D325 加 fake_error：命中误报规则且环境允许免罪的那次运行。它既不计通过也不计失败，
+# 只计「已执行」（口径同 MeterSphere 的 executedCount = 未通过 + 误报 + 通过）。
+RUN_STATUS_PATTERN = "^(queued|running|passed|failed|error|cancelled|fake_error)$"
 # 1C T11（R112）：subject_type 词表。库里 run_record.subject_type 是自由 String，
 # 1B 只写过前三类，1C 起 ui_case 真会出现——列表不给这个条件，UI 运行就会
 # 「出现在列表里却筛不出来」。词表与前端 shared/runVocab 的 SUBJECT_TYPES 同源
@@ -110,6 +113,9 @@ class RunOut(BaseModel):
 
 class RunDetailOut(RunOut):
     request_snapshot: dict | None = None
+    # D368：这一格「是什么」——half 半成品请求 / blueprint 执行蓝本 / metadata 路由元数据；
+    # None = 出生点没写（含全部老行，不回填）⇒ 前端不渲染这张卡，而不是猜个标题。
+    request_snapshot_grade: str | None = None
     response_snapshot: dict | None = None
     assertions: list | None = None
 
@@ -220,6 +226,7 @@ async def run_get(payload: RunGetIn, ctx) -> BaseModel:
     r, n = row
     await settle_dead_run(ctx.db, r)  # 查询即自愈：running 但租约已失 → error（RF6）
     return RunDetailOut(**_base_out(r, n), request_snapshot=r.request_snapshot,
+                        request_snapshot_grade=r.request_snapshot_grade,
                         response_snapshot=r.response_snapshot, assertions=r.assertions)
 
 
@@ -227,7 +234,9 @@ async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
                   subject_name: str, env_id: str | None, env_name: str | None,
                   trigger: str, created_by: str | None,
                   max_runtime_ms: int | None = None,
-                  request_snapshot: dict | None = None) -> RunRecord:
+                  request_snapshot: dict | None = None,
+                  request_snapshot_grade: str | None = None,
+                  plan_id: str | None = None) -> RunRecord:
     """场景执行 run 的出生：status=queued（flush 不 commit，提交时机归调用方）。
 
     与 save_run 的分工是口径而非历史包袱：save_run 从 RunResult 判终态（1A 单请求调试，
@@ -237,11 +246,25 @@ async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
     request_snapshot（T11 裁定①）：scenario_debug 把未保存的 {graph, variables,
     fail_fast} 随 run 行出生——queued 的语义由此自包含，worker 领取时不必也不该
     再读 scenario 行（场景行可能已被改/删，「执行了什么」以入队时的快照为准）。
+
+    request_snapshot_grade（D368）：这一格**是什么**由出生点当场声明，见 models.py 注释
+    与台账 §186.4。这里不做「传了快照就顺手给个默认等级」的兜底——那等于替调用方编一个
+    等级；漏传由 D368 门的 S7 腿在源码层拦下（只认调用点上的字面量）。
+
+    D384：env_id/env_name 只是「出生时请求的环境」快照，**此列不参与执行**——scenario 主体
+    的引擎以场景行当前绑定为准（见 models.py env_id 注释），传进来的 env 只写进这一列供
+    报告自包含展示，不驱动 run_graph。别把这两列读成「本次实际用的环境」。
+
+    plan_id（D374）：这次 run 属于哪条计划，由调用方如实传（plan_execute 投递时＝计划 id，
+    非计划入口＝None）。这里**不做**「从旧的 run→计划关联表反查」兜底——漏传就是 NULL
+    （D368 同款纪律，不替调用方编值；那张关联表 D376 已退役）。
     """
     rec = RunRecord(project_id=project_id, subject_type=subject_type, subject_id=subject_id,
                     subject_name=subject_name, env_id=env_id, env_name=env_name,
                     trigger=trigger, status="queued", created_by=created_by,
-                    max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot)
+                    max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot,
+                    request_snapshot_grade=request_snapshot_grade,
+                    plan_id=plan_id)
     db.add(rec)
     await db.flush()
     return rec
@@ -250,16 +273,25 @@ async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
 async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                    subject_name: str | None, env_id: str | None, env_name: str | None,
                    trigger: str, result, request_snapshot: dict, created_by: str,
+                   request_snapshot_grade: str,
                    started_at: datetime | None = None, finished_at: datetime | None = None,
                    stats: dict | None = None, summary_graph: dict | None = None,
-                   max_runtime_ms: int | None = None) -> RunRecord:
+                   max_runtime_ms: int | None = None,
+                   plan_id: str | None = None) -> RunRecord:
     """运行历史的构造点之一（commit 由调用方负责）。result = execution.core.RunResult。
 
     1A 的调用方不传终态字段（单接口调试没有步骤树），1B 场景执行传全：
     写入口保持唯一，避免两处各自决定 status 口径（1A Review Focus 的教训）。
     场景批执行的出生走 new_run（queued），本函数只管「写完即终态」的单请求调试。
+
+    D325：误报结论从 `result.fake_error` 读，不在这外面另判一次——判定门在环境配置里，
+    状态字在这里定，两侧各写一遍必然出现「调试台说失败、历史里是误报」。
+
+    request_snapshot_grade 与 request_snapshot 同形必填：本函数的快照列从来没有「不传」
+    这条路，所以等级也没有「省一下」这条路（D368：有值 ⇔ 有内容，两者同进同出）。
     """
-    status = "error" if not result.ok else ("passed" if result.passed() else "failed")
+    status = terminal_status(ok=result.ok, passed=result.passed(),
+                             marked=bool(result.fake_error))
     resp = None
     if result.status is not None:
         resp = {"status": result.status, "headers": result.headers, "elapsed_ms": result.elapsed_ms,
@@ -270,10 +302,12 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                     subject_name=subject_name, env_id=env_id, env_name=env_name,
                     trigger=trigger, status=status, status_code=result.status,
                     elapsed_ms=result.elapsed_ms, request_snapshot=request_snapshot,
+                    request_snapshot_grade=request_snapshot_grade,
                     response_snapshot=resp, assertions=result.assertions or None,
                     error=result.error, created_by=created_by,
                     started_at=started_at, finished_at=finished_at, stats=stats,
-                    summary_graph=summary_graph, max_runtime_ms=max_runtime_ms)
+                    summary_graph=summary_graph, max_runtime_ms=max_runtime_ms,
+                    plan_id=plan_id)
     db.add(rec)
     await db.flush()
     return rec

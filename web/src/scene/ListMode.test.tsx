@@ -84,6 +84,9 @@ function seed(over: Record<string, unknown> = {}): void {
     loading: false, projectId: "p1", scenarioId: "s1",
     nodes: tree(), collapsed: [], selectedKey: null, selectedKeys: [],
     serverIssues: [], cases: [caseRow()], clipboard: null, readOnly: false,
+    // D338：store 是模块单例，第 5 份清单不重置会把上一个文件的候选行串进来
+    // （subName 一命中，「ref 查无 → 前 8 位」那条腿就恒绿了）。
+    subScenarios: [],
     ...over,
   } as never);
 }
@@ -226,6 +229,27 @@ describe("ListMode（§11.4.10 列表模式）", () => {
     expect(row("n1").textContent).toContain("API·已支付订单");
     expect(row("n2").textContent).toContain("API·deadbeef");
     expect(row("n3").textContent).toContain("API·未选用例");
+  });
+
+  // D338：子场景步骤的摘要走的是另一本名字表（subScenarios），不与 cases 共用一张 map。
+  // 分开的理由不是洁癖：拿用例表去翻场景 id 只会翻出前 8 位，而「名字查不到」时人最
+  // 需要看见的就是那串 id 本身。三条腿与 api_case 那条同构，外加一条交叉负例——
+  // 场景 id 就算和某个用例 id 同名，也绝不许显示成用例名。
+  it("D338 scenario 摘要：subScenarios 命中→名字；查无→前 8 位；无 ref→未选子场景；不串用例表", () => {
+    renderWith({
+      nodes: [
+        { key: "s1", kind: "scenario", name: "甲", ref: "sc-1" },
+        { key: "s2", kind: "scenario", name: "乙", ref: "deadbeefcafe0002" },
+        { key: "s3", kind: "scenario", name: "丙" },
+        { key: "s4", kind: "scenario", name: "丁", ref: "c1" }, // 与某个用例 id 同值
+      ],
+      subScenarios: [{ id: "sc-1", project_id: "p1", name: "登录前置", priority: "P2", status: "normal" }] as never,
+    });
+    expect(row("s1").textContent).toContain("子场景·登录前置");
+    expect(row("s2").textContent).toContain("子场景·deadbeef");
+    expect(row("s3").textContent).toContain("子场景·未选子场景");
+    expect(row("s4").textContent).toContain("子场景·c1"); // cases 里有「已支付订单」，也不许借来用
+    expect(row("s4").textContent).not.toContain("已支付订单");
   });
 
   it("红角标：serverIssues 与本地非法 key 各自点亮 node-badge，落点精确到行", () => {
@@ -404,6 +428,14 @@ describe("ListMode（§11.4.10 列表模式）", () => {
     fireEvent.click(screen.getByTestId("list-add-step"));
     await clickItem("list-addmenu-foreach");
     expect(act.addStep).toHaveBeenCalledWith("foreach", null);
+
+    // D338：「添加步骤」菜单里也得有子场景——列表模式是画布的对手方，少了这一项，
+    // 没有左资产树（列表模式下不显示资产树？显示，但键盘流用户走菜单）就只能拖不能加。
+    cleanup();
+    renderWith();
+    fireEvent.click(screen.getByTestId("list-add-step"));
+    await clickItem("list-addmenu-scenario");
+    expect(act.addStep).toHaveBeenCalledWith("scenario", null);
 
     cleanup();
     renderWith({ clipboard: { key: "cp", kind: "sleep", config: { ms: 1 } } });

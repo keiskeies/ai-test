@@ -183,3 +183,22 @@ class AttachmentDeleteIn(BaseModel):
     project_id: str
     link_id: str
 
+
+# ══════════ 内部 blob 读取（D395：环境证书配置） ══════════
+class BlobGetIn(BaseModel):
+    project_id: str
+    blob_id: str
+
+
+class BlobMetaOut(BaseModel):
+    id: str
+    size: int
+    mime: str
+    original_name: str
+    sha256: str
+
+
+class BlobContentOut(BaseModel):
+    content_b64: str
+    size: int
+

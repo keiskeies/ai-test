@@ -49,7 +49,13 @@ from app.modules.api_test.models import ApiCase
 from app.modules.execution.models import RunRecord
 from app.modules.testplan.models import PlanCaseLink
 from app.modules.testplan.schemas import LINK_RESULTS, PLAN_DISPLAY_STATUSES
-from app.modules.testplan.services import _link_result, _plan_display
+from app.modules.testplan.services import (
+    FAILING_STATUSES,
+    INFLIGHT_STATUSES,
+    TERMINAL_STATUSES,
+    _link_result,
+    _plan_display,
+)
 
 _BASE = "/api/v1"
 _MODULE_DIR = Path(__file__).resolve().parents[1] / "app" / "modules" / "testplan"
@@ -106,49 +112,79 @@ async def _count(conn, tbl: str) -> int:
 def test_link_result_and_display_vectors() -> None:
     """_link_result / _plan_display 的逐向量钉——§六 3 与步 3 判断 2/3 的直接化身。
 
-    (terminal, failing, inflight) 三问没有第四个维度，「最近一次」在这张表里无处藏身。
+    (terminal, failing, inflight, fake) 四问没有第五个维度，「最近一次」在这张表里无处藏身。
+    第四参 fake 是 D325 加的：它带默认值 0，所以旧向量逐字不变就是「旧行为没被动过」的证据，
+    新向量只钉新增那一格。
     """
     assert _link_result(0, 0, 0) == (False, False, "none")          # 从没跑过
     assert _link_result(0, 0, 2) == (False, True, "none")           # 只有 queued/running：不算跑过也不出结论
     assert _link_result(1, 0, 1) == (True, True, "passed")          # 跑完过、此刻又在跑：两个布尔共存
     assert _link_result(1, 1, 0) == (True, False, "failed")         # 混合终态 → 保守记失败（判断 2）
     assert _link_result(2, 1, 0) == (True, False, "failed")         # 两败一胜同上
+    # D325：只出误报 ⇒ 已执行 + 结论 fake_error（既非 passed 也非 failed）
+    assert _link_result(1, 0, 0, 1) == (True, False, "fake_error")
+    # 真失败压过误报：一条误报规则不该把真实故障免成「已知问题」
+    assert _link_result(2, 1, 0, 1) == (True, False, "failed")
+    # 跑完过、此刻又在跑：executed 与 executing 共存照旧，结论仍取误报
+    assert _link_result(1, 0, 1, 1) == (True, True, "fake_error")
+    # 没有终态时 fake 计数无从产生（误报是终态之一）——保守走 none，不编结论
+    assert _link_result(0, 0, 1, 0) == (False, True, "none")
     assert _plan_display(False, 0, 0, 0) == "not_started"           # 空计划不是 completed
     assert _plan_display(False, 2, 0, 0) == "not_started"           # 一条没跑完
     assert _plan_display(False, 2, 1, 1) == "in_progress"           # 跑了一半
     assert _plan_display(False, 2, 2, 1) == "in_progress"           # 全跑完但有失败
     assert _plan_display(False, 2, 2, 2) == "completed"             # 全跑全过
+    # 误报的口径（D325）：上面那条 (2,2,1) 同形覆盖「一条真失败」与「一条只出误报」两种情形
+    # ——它们在同一把尺下都是 in_progress：误报不计通过，所以挡住「已完成」（不追究 ≠ 已验证
+    # 通过），但也不像 failed 那样另立一态（展示态只有四值，D183 已裁）。
     assert _plan_display(True, 0, 0, 0) == "archived"               # 归档优先于空真
     assert _plan_display(True, 2, 2, 2) == "archived"               # 归档优先于 completed
 
 
 def test_display_vocabulary_is_exactly_the_ruling() -> None:
-    """展示态词表四值、结论词表三值，钉「不多不少」（PLAN_LINK_SUBJECT_TYPES 同款静态钉）。
+    """展示态词表四值、结论词表四值，钉「不多不少」（PLAN_LINK_SUBJECT_TYPES 同款静态钉）。
 
     词表长在 schemas（读端点与用例读同一份，两处不可能分叉）；第四态 archived 与三个
     现算态并列在同一个字段里，是 §二 1「库里只有 archived 一个真相」在读面的镜像。
+
+    结论词表的第四值 fake_error（D325）：none/passed/failed 三值下「只出误报」无处可去——
+    折成 passed 抬高通过率，折成 failed 让规则库白配。queued/running 依旧不许进（步 3 判断 3）。
     """
     assert PLAN_DISPLAY_STATUSES == ("not_started", "in_progress", "completed", "archived")
-    assert LINK_RESULTS == ("none", "passed", "failed"), "queued/running 哪天混进结论词表 = 步 3 判断 3 作废"
+    assert LINK_RESULTS == ("none", "passed", "failed", "fake_error"), \
+        "queued/running 哪天混进结论词表 = 步 3 判断 3 作废"
+    # run_record.status 的七个值必须各归其位：三个非误报终态 + 误报 + 两个在跑 + 未跑
+    assert set(TERMINAL_STATUSES) == set(LINK_RESULTS) - {"none"} | {"error"}, \
+        "终态词表与结论词表分叉了（LINK_RESULTS 少一格 = 有一类终态画不出结论）"
+    assert "fake_error" in TERMINAL_STATUSES and "fake_error" not in FAILING_STATUSES, \
+        "误报要么漏出终态（计划执行率少一格）要么混进失败轴（规则库白配）"
+    assert not set(INFLIGHT_STATUSES) & set(LINK_RESULTS), "在跑的状态进不了结论轴"
 
 
 # ══════════ 1. 读面形状 + 空计划诚实 ══════════
 
 async def test_status_shape_and_empty_plan_is_zero_not_one(client, session, make_user) -> None:
-    """payload 键恰好十四键 / link 键恰好八键；total=0 ⇒ 两个率 0.0、not_started、不 500。"""
+    """payload 键恰好十五键 / link 键恰好八键；total=0 ⇒ 两个率 0.0、not_started、不 500。"""
     boss, hb = await make_user("d183s3shape", admin=True)
     pid = await _proj(client, hb, "D183状态形状")
     pl = await _create_plan(client, hb, pid, "空空如也")
     r = await _status(client, hb, pid, pl["id"])
     assert r.status_code == 200, r.text
     b = r.json()
+    # fake_error（D325）是第十五键：结论计数不存派生值、也不省——少了它，只出误报的关联
+    # 在 total 与 passed+failed 之差里无处可报。
+    # cancelled（D363）是第十六键：取消过 ≠ 从没跑过，也不等于跑过——它不进恒等式
+    # （total 仍是四项），所以必须有自己的一格，否则这一事实没有任何读数承载。
     assert set(b) == {"plan_id", "project_id", "name", "archived", "status", "total", "passed",
-                      "failed", "executed", "executing", "not_executed", "pass_rate",
-                      "execute_rate", "links"}, "状态 payload 键恰好这十四个：" + str(sorted(b))
+                      "failed", "fake_error", "cancelled", "executed", "executing",
+                      "not_executed", "pass_rate", "execute_rate", "links"}, \
+        "状态 payload 键恰好这十六个：" + str(sorted(b))
     assert b["plan_id"] == pl["id"] and b["project_id"] == pid and b["name"] == "空空如也"
     assert b["archived"] is False and b["status"] == "not_started"
-    assert b == {**b, "total": 0, "passed": 0, "failed": 0, "executed": 0, "executing": 0,
-                 "not_executed": 0, "pass_rate": 0.0, "execute_rate": 0.0, "links": []}, \
+    assert b == {**b, "total": 0, "passed": 0, "failed": 0, "fake_error": 0,
+                 "cancelled": 0, "executed": 0, "executing": 0, "not_executed": 0,
+                 "pass_rate": 0.0, "execute_rate": 0.0,
+                 "links": []}, \
         "空计划必须 0.0 不是 1.0（空真在界面上就是说谎）：" + str({k: b[k] for k in ("pass_rate", "execute_rate", "status")})
     # 跨项目/不存在的门与 plan_get 同尺：404「计划不存在」（不泄「有没有关联」）
     nf = await _status(client, hb, pid, "查无此计划")
@@ -487,17 +523,25 @@ async def test_status_reads_write_nothing(client, session, conn, make_user) -> N
         return {c["name"] for c in inspect(sync_conn).get_columns("plan_record")}
 
     cols = await conn.run_sync(_cols)
-    # module_id（D211）是模块归属列，不是展示态；除它之外仍只有 archived 一个持久状态。
+    # module_id（D211）是模块归属列；stage/planned_*/actual_*/owner_id（D279）与 tags（D285）
+    # 是计划自身的属性；automatic_status_update / repeat_case（D292）是 MS 表单的两个开关
+    # ——它们是**配置**，不是「这次跑到哪了」的展示态。除这些之外仍只有 archived 一个持久状态：
+    # 任何 status/progress/pass_rate 之类的列出现都算把展示态落库（本钉的本体）。
     assert cols == {"id", "project_id", "name", "description", "archived", "module_id",
+                    "stage", "planned_start", "planned_end", "actual_start", "actual_end",
+                    "owner_id", "tags", "automatic_status_update", "repeat_case",
                     "created_by", "updated_by", "created_at", "updated_at"}, \
         "plan_record 长列了——展示态不许有持久列：" + str(sorted(cols))
+    # 反假绿：上面那串是白名单，真正的禁令单列一条——状态类词根一个都不许落地。
+    assert not {c for c in cols if c in {"status", "progress", "pass_rate", "state"}}, \
+        "展示态列混进 plan_record 了：" + str(sorted(cols))
 
     files = sorted(_MODULE_DIR.glob("*.py"))
     assert files, "扫描目录错了：" + str(_MODULE_DIR)
     import ast
 
     for f in files:
-        tree = ast.parse(f.read_text(encoding="utf-8"))
+        tree = ast.parse(f.read_text(encoding="utf-8-sig"))
         for node in ast.walk(tree):
             used = None
             if isinstance(node, ast.Attribute) and node.attr in ("started_at", "finished_at"):

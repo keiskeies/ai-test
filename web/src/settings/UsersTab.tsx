@@ -5,14 +5,13 @@
 // created_at 出参后端已吐，列渲染走 shared/timefmt 的 UTC→展示时区口径。
 import { useCallback, useEffect, useState } from "react";
 import AdminTable from "../ui/AdminTable";
-import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, UploadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { get, patch, post } from "../api/client";
 import type { Page, UserRow } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import UserImportWizard from "./UserImportWizard";
-import { FilterBar, Toolbar } from "../ui/Toolbar";
 import StateView from "../ui/StateView";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -186,25 +185,29 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
       <ListToolbar projectId={projectId} viewType="user"
         filter={advFilter} onFilterChange={setAdvFilter}
         allColumns={USER_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
-        valueOptions={USER_VALUE_OPTIONS} canSaveView canDeleteView />
-      <FilterBar actions={(
-        <Toolbar>
-          <Button icon={<ReloadOutlined />} onClick={refresh} loading={loading}>刷新</Button>
+        valueOptions={USER_VALUE_OPTIONS} canSaveView canDeleteView
+        /* 一条线口径（同接口页）：人数说明放左槽，动作放右槽且只有一个 primary 在最右。
+           此前这是 ListToolbar 之下的第二条工具栏——同一页两条工具栏。 */
+        filters={(
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {failed ? "用户列表没取到（见下方提示）" : loading ? "加载中…" : `平台用户 ${items.length} 人`}
+          </Typography.Text>
+        )}
+        extra={(<>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            loading={loading} onClick={refresh} /></Tooltip>
           {/* D40 §11.4.22：批量导入与新建同位（system:user:create，门禁在后端 import-preview/commit） */}
           {canCreate && (
-            <Button icon={<UploadOutlined />} data-testid="user-batch-import"
-              onClick={() => setImportOpen(true)}>批量导入</Button>
+            <Tooltip title="批量导入">
+              <Button icon={<UploadOutlined />} aria-label="批量导入" data-testid="user-batch-import"
+                onClick={() => setImportOpen(true)} />
+            </Tooltip>
           )}
           {canCreate && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="user-create"
               onClick={() => { setOpen(true); form.resetFields(); }}>新建用户</Button>
           )}
-        </Toolbar>
-      )}>
-        <Typography.Text type="secondary" className="tp-text-sm">
-          {failed ? "用户列表没取到（见下方提示）" : loading ? "加载中…" : `平台用户 ${items.length} 人`}
-        </Typography.Text>
-      </FilterBar>
+        </>)} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}
           message="用户列表没取到" description="可能是网络不通，点「刷新」重试" />

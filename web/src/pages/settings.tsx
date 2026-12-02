@@ -1,36 +1,44 @@
-// 系统设置（§11.4.27 子集）：成员 / 用户 / 组织 / 审计。
-// Tab 本身也按权限渲染：非系统管理员看不到「用户」「审计」——不是藏起来当惊喜，
-// 而是那两个口对他们是永久 403，留个 Tab 只会让人反复撞墙。门禁永远在后端。
+// 系统设置（§11.4.27）。
+//
+// 2026-11-26 重组：Tab 不再按提交顺序追加，改成**静态表驱动**，两张表对应两个作用域：
+//   ① 项目级（当前项目自己的配置）：项目成员 / 角色 / 执行配置 / 模板与字段 / 缺陷状态 / 消息设置；
+//   ② 平台级（跨项目、仅平台管理员）：平台用户 / 审计日志。
+//      模型配置已独立成 /models 一页（2026-11-26），不在本页出现第二次。
+//      服务集成 / 资源池 / 插件登记已各自独立成页（2026-12-02），本页也不再出现。
+// 三条硬规则（这次改动的全部意义）：
+//   - 顺序来自常量数组，权限只决定「显不显示」，**不重排**——否则同一个功能在不同角色
+//     的界面上位置不同，昨天的肌肉记忆今天就是错的；
+//   - 一个功能只有一个入口：MCP / Skills 原来是「侧栏叶子 + 本页 Tab」双入口，现在收成
+//     独立页（/settings/mcp、/settings/skills），本页不再重复；
+//   - 名字跟内容对齐：原「项目设置」实际是应用开关 + 误报库 + 环境分组 + 脚本 → 执行配置。
+// 门禁永远在后端，前端只负责「看不见的入口不给」。
+import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
-import { Tabs, Typography } from "antd";
+import { Tabs } from "antd";
 import { useLocation } from "react-router-dom";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
-import { roleLabel } from "../shared/roleName";
 import MembersTab from "../settings/MembersTab";
-import UsersTab from "../settings/UsersTab";
-import AuditTab from "../settings/AuditTab";
-import ModelTab from "../settings/ModelTab";
 import McpTab from "../settings/McpTab";
 import SkillTab from "../settings/SkillTab";
 import RolesTab from "../settings/RolesTab";
 import ProjectMetaTab from "../settings/ProjectMetaTab";
 import DefectFlowTab from "../settings/DefectFlowTab";
+import NotifySubscriptionTab from "../settings/NotifySubscriptionTab";
 import ProjectSettingsTab from "../settings/ProjectSettingsTab";
-import PlatformOpsTab from "../settings/PlatformOpsTab";
+import StateView from "../ui/StateView";
+
+/** 一枚 Tab：key 是深链锚点，scope 决定它归哪一段（也是排序的唯一依据）。 */
+type TabDef = { key: string; label: string; node: ReactNode; show: boolean; scope: "project" | "platform" };
 
 function SettingsWorkbench() {
   const { project, user, refreshProject } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
-  const isSysAdmin = Boolean(user?.is_system_admin);
   const canManageMembers = can(perms, "project:member:manage");
-  const canReadUsers = isSysAdmin && can(perms, "system:user:read");
-  const canCreateUsers = isSysAdmin && can(perms, "system:user:create");
-  const canUpdateUsers = isSysAdmin && can(perms, "system:user:update");
-  const canDisableUsers = isSysAdmin && can(perms, "system:user:disable");
-  const canReadAudit = isSysAdmin && can(perms, "system:audit:read");
+  // 2026-12-02：平台用户 / 审计日志已各自独立成页（/system/users、/system/audit-logs），
+  // 服务集成 / 资源池 / 插件也各自成页。本页只剩项目级配置，不再有平台段。
   // D270：组织从本页移出，独立成 /orgs 页（组织管理员非系统管理员也要能进）。
   const canReadMeta = can(perms, "project:template:read");
   const canReadProjectSettings = can(perms, "project:application:read");
@@ -39,14 +47,16 @@ function SettingsWorkbench() {
   const canCreateMeta = can(perms, "project:template:create");
   const canUpdateMeta = can(perms, "project:template:update");
   const canDeleteMeta = can(perms, "project:template:delete");
-  // D203：三块登记面的读位任一命中即可见（四枚内置角色的 `*:read` 都盖得住）。
-  const canReadPlatformOps = can(perms, "integration:integration:read")
-    || can(perms, "resource:pool:read") || can(perms, "plugin:plugin:read");
+  // D320：消息设置=项目级通知订阅。读位决定这签画不画，写位分三枚各自决定各自的入口。
+  // 三枚分开不是讲究：内置 MEMBER 带 `-*:delete`，若删口也挂 `:update`，MEMBER 就会看见
+  // 一颗按下去必 403 的删除钮（假门）；自定义角色只挂其中一枚时同理。
+  const canReadSubscriptions = can(perms, "notify:subscription:read");
+  const canCreateSubscriptions = can(perms, "notify:subscription:create");
+  const canUpdateSubscriptions = can(perms, "notify:subscription:update");
+  const canDeleteSubscriptions = can(perms, "notify:subscription:delete");
+  // 2026-12-02：服务集成 / 资源池 / 插件登记已各自独立成页（/integrations、/resource-pools、
+  // /plugins），本页不再有「集成与资源」Tab——一个功能只留一个入口。
   const [reload, setReload] = useState(0);
-  // 侧栏「MCP 服务」直接落到本页的 MCP Tab（/settings/mcp）；没有治理位时回落到第一块。
-  const location = useLocation();
-  const wantedKey = location.pathname.endsWith("/mcp") ? "mcp"
-    : location.pathname.endsWith("/skills") ? "skills" : "members";
 
   // 改角色后必须重新拉项目：否则本页仍按旧 my_perms 渲染按钮，点了才被后端 403。
   const bump = useCallback(() => {
@@ -54,94 +64,115 @@ function SettingsWorkbench() {
     void refreshProject();
   }, [refreshProject]);
 
-  const items = [
-    { key: "members", label: "项目成员", children: (
+  // ── 静态表：顺序就是界面上从左到右的顺序，改这里才改顺序 ────────────────────
+  const projectTabs: TabDef[] = [
+    { scope: "project", key: "members", label: "项目成员", show: true, node: (
       <MembersTab key={"m" + reload} projectId={pid} canManage={canManageMembers}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")}
         selfId={user?.id ?? ""} onChanged={bump} />
     ) },
-    ...(canReadUsers ? [{ key: "users", label: "平台用户", children: (
-      <UsersTab projectId={pid} canCreate={canCreateUsers} canUpdate={canUpdateUsers}
-        canDisable={canDisableUsers} selfId={user?.id ?? ""} />
-    ) }] : []),
-    ...(canReadProjectSettings ? [{ key: "project-settings", label: "项目设置", children: (
-      <ProjectSettingsTab key={"ps" + reload} projectId={pid}
-        canUpdate={canUpdateProjectSettings}
-        canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")} />
-    ) }] : []),
-    ...(canReadPlatformOps ? [{ key: "platform-ops", label: "平台运维", children: (
-      <PlatformOpsTab key={"po" + reload} projectId={pid} perms={perms} />
-    ) }] : []),
-    ...(canReadMeta ? [{ key: "meta", label: "模板与字段", children: (
-      <ProjectMetaTab key={"pm" + reload} projectId={pid}
-        canCreate={canCreateMeta} canUpdate={canUpdateMeta} canDelete={canDeleteMeta}
-        canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")} />
-    ) }] : []),
-    // D267：缺陷状态流转是项目级配置（写位 defect:flow:manage；内置角色里只有项目管理员
-    // 的 `*` 盖得住，MEMBER 的 `*:manage` 被排除——与 MS 的「状态流转设置」同一条线）。
-    ...(can(perms, "defect:flow:manage") ? [{ key: "defect-flow", label: "缺陷状态", children: (
-      <DefectFlowTab key={"df" + reload} projectId={pid} />
-    ) }] : []),
-    ...(canReadAudit ? [{ key: "audit", label: "审计日志", children: (
-      <AuditTab projectId={pid} canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")} />
-    ) }] : []),
-    // 1E T8 §11.4.23 模型卡片墙：model:cfg:* 平台位仅系统管理员（R19 治理线）——
-    // 与用户/审计同口径按 isSysAdmin 渲染 Tab，非管理员点了也是恒 403。
-    // D248：登记走 model:cfg:create；删除后端先门后查、仅系统管理员（403 不泄露存在性）。
-    ...(isSysAdmin && can(perms, "model:cfg:read") ? [{ key: "model", label: "模型配置", children: (
-      <ModelTab canManage={can(perms, "model:cfg:update")}
-        canCreate={can(perms, "model:cfg:create")}
-        canDelete={isSysAdmin && can(perms, "model:cfg:delete")} />
-    ) }] : []),
-    // D265 二期 MCP：治理位 mcp:server:* 仅系统管理员；启停/测试/保存都会拉起或断开连接。
-    ...(isSysAdmin && can(perms, "mcp:server:read") ? [{ key: "mcp", label: "MCP 服务", children: (
-      <McpTab canManage={can(perms, "mcp:server:manage")} />
-    ) }] : []),
-    // D266 二期 Skills：治理位 skill:manage 仅系统管理员；文件是真相源，同步才落库。
-    ...(isSysAdmin && can(perms, "skill:manage") ? [{ key: "skills", label: "Skills", children: (
-      <SkillTab canManage={can(perms, "skill:manage")} />
-    ) }] : []),
-    // D37 §11.4.21 角色：树/列表是 :read（四枚内置角色的 glob 都盖得住，成员都可见）；
-    // 建/改/删钮按 iam:role:{create,update,delete} 逐个显隐——门禁在后端。
-    { key: "roles", label: "角色", children: (
+    // D37 §11.4.21：角色是项目级的（自定义角色挂在项目下、成员表里指派），紧挨成员排；
+    // 原表把它放在最后 = 排在 5 个平台 Tab 之后，读起来像平台配置。
+    { scope: "project", key: "roles", label: "角色", show: true, node: (
       <RolesTab key={"r" + reload} projectId={pid}
         canCreate={can(perms, "iam:role:create")} canUpdate={can(perms, "iam:role:update")}
         canDelete={can(perms, "iam:role:delete")} />
     ) },
+    { scope: "project", key: "project-settings", label: "执行配置", show: canReadProjectSettings, node: (
+      <ProjectSettingsTab key={"ps" + reload} projectId={pid}
+        canUpdate={canUpdateProjectSettings}
+        canSaveView={can(perms, "search:view:create")}
+        canDeleteView={can(perms, "search:view:delete")} />
+    ) },
+    { scope: "project", key: "meta", label: "模板与字段", show: canReadMeta, node: (
+      <ProjectMetaTab key={"pm" + reload} projectId={pid}
+        canCreate={canCreateMeta} canUpdate={canUpdateMeta} canDelete={canDeleteMeta}
+        canSaveView={can(perms, "search:view:create")}
+        canDeleteView={can(perms, "search:view:delete")} />
+    ) },
+    // D267：缺陷状态流转是项目级配置（写位 defect:flow:manage；内置角色里只有项目管理员
+    // 的 `*` 盖得住，MEMBER 的 `*:manage` 被排除——与 MS 的「状态流转设置」同一条线）。
+    { scope: "project", key: "defect-flow", label: "缺陷状态", show: can(perms, "defect:flow:manage"), node: (
+      <DefectFlowTab key={"df" + reload} projectId={pid} />
+    ) },
+    // D320：消息设置（项目级通知订阅）。放在缺陷状态之后是有意顺序——两条都是「缺陷这件事
+    // 配在哪」，且都不改缺陷行本身；新增订阅要先有渠道，渠道是平台级资产（见页内如实提示）。
+    { scope: "project", key: "notify-subscription", label: "消息设置", show: canReadSubscriptions, node: (
+      <NotifySubscriptionTab key={"ns" + reload} projectId={pid}
+        canCreate={canCreateSubscriptions} canUpdate={canUpdateSubscriptions}
+        canDelete={canDeleteSubscriptions} />
+    ) },
   ];
+
+  const visible = projectTabs.filter((t) => t.show);
+  const items = visible.map((t) => ({
+    key: t.key,
+    label: t.label,
+    children: t.node,
+  }));
 
   return (
     // 必须同时挂 .tp-fill：.tp-fill-stack > * 只把 flex 给 .tp-fill（styles.css:341-342），
     // 只写 .tp-fill-body 会被同特异性的后代选择器覆盖回 flex:0 0 auto，整块卡在内容高。
     <div data-testid="settings-body" className="tp-fill tp-fill-body">
-      {/* 抬头：role 是后端生码，这里翻译成中文名（唯一词表在 shared/roleName.ts，
-          工作台与设置页同一份——此前只有工作台翻译，本页把 PROJECT_ADMIN 摊给业主读）。 */}
-      <Typography.Paragraph type="secondary" className="tp-text-sm"
-        style={{ marginBottom: "var(--tp-gap-xs)" }}>
-        当前项目「{project!.name}」·我的角色 {roleLabel(project!.my_role)}
-        {isSysAdmin ? "（平台管理员）" : ""}
-      </Typography.Paragraph>
-      {/* 视觉层次：line 型 Tabs（下划线指示，不做卡片页签的「一格格」观感）+ 整块
-          内容区落进一张 tp-card——否则 tab 栏与内容悬在同一片底色上，分不出「壳」与「页」。
-          className 直接挂在 Tabs 根上（而不是再包一层 div）：Tabs 根自带 testid 与
-          ant-tabs 类，settings.test.tsx 钉着「body.children[1] 就是 tab 根」的层序。 */}
-      {/* items 与权限过滤一个字都没动（门禁口径见上面各 Tab 的注释）。 */}
+      {/* 抬头那行「当前项目「X」·我的角色 Y」已删（2026-12-01 业主指认多余）：项目名顶栏
+          切换器就是它，角色工作台也有，同屏画两遍不增信息。Tabs 因此是 body 第一个子节点。 */}
+      {/* 视觉层次：line 型 Tabs + 整块内容区落进一张 tp-card——否则 tab 栏与内容悬在同一片
+          底色上，分不出「壳」与「页」。className 直接挂在 Tabs 根上（而不是再包一层 div）：
+          Tabs 根自带 testid 与 ant-tabs 类，settings.test.tsx 钉着「body.children[0] 就是 tab 根」。 */}
       <Tabs type="line" className="tp-card" style={{ padding: "var(--tp-gap-xs) var(--tp-gap-md) var(--tp-gap-md)" }}
-        defaultActiveKey={items.some((i) => i.key === wantedKey) ? wantedKey : items[0]?.key}
-        items={items} data-testid="settings-tabs" destroyInactiveTabPane />
+        defaultActiveKey={items[0]?.key} items={items} data-testid="settings-tabs" destroyInactiveTabPane />
     </div>
   );
 }
 
+/** MCP / Skills 的权限闸（与它们当初作为 Tab 时的口径一致：isSysAdmin + 治理位）。 */
+function PlatformToolPanel({ kind }: { kind: "mcp" | "skills" }) {
+  const { project, user } = useAuth();
+  const perms = patternsForProject(project!, user?.is_system_admin);
+  const isSysAdmin = Boolean(user?.is_system_admin);
+  const allowed = kind === "mcp"
+    ? isSysAdmin && can(perms, "mcp:server:read")
+    : isSysAdmin && can(perms, "skill:manage");
+  if (!allowed) {
+    // 不给一个点了就 403 的界面：直访深链时如实说明，不给假按钮。
+    return (
+      <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
+        <StateView title={kind === "mcp" ? "没有 MCP 治理权限" : "没有 Skills 治理权限"}
+          desc="这一页只对平台管理员开放；需要开通请联系平台管理员。" />
+      </div>
+    );
+  }
+  return kind === "mcp"
+    ? <McpTab canManage={can(perms, "mcp:server:manage")} />
+    : <SkillTab canManage={can(perms, "skill:manage")} />;
+}
+
 export default function SettingsPage() {
+  const { pathname } = useLocation();
+  // 三个路由共用本文件的出口，但只有 /settings 是 Tab 页：MCP / Skills 是独立页，
+  // 不再以 Tab 的形式在本页出现第二次（一个功能一个入口）。
+  if (pathname === "/settings/mcp" || pathname === "/settings/skills") {
+    const mcp = pathname === "/settings/mcp";
+    return (
+      <div data-testid="page-settings" className="tp-fill-stack">
+        <PageHead title={mcp ? "MCP 服务" : "Skills"}
+          desc={mcp
+            ? "平台级配置：外部工具服务器的连接、工具清单与启停。"
+            : "平台级配置：技能目录同步、启停与全文查看。"} />
+        <ProjectGate>
+          <div className="tp-fill tp-fill-body">
+            <PlatformToolPanel kind={mcp ? "mcp" : "skills"} />
+          </div>
+        </ProjectGate>
+      </div>
+    );
+  }
   return (
     <div data-testid="page-settings" className="tp-fill-stack">
-      <PageHead title="系统设置" descHover
-        desc="项目成员与角色、平台用户、审计、模型与通知——可见范围由你的权限决定。" />
+      <PageHead title="项目设置"
+        desc="当前项目自己的配置：成员、角色、执行配置、模板与字段、缺陷状态、消息订阅；平台级配置已各自独立成页。" />
       <ProjectGate>
         <SettingsWorkbench />
       </ProjectGate>

@@ -19,9 +19,9 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   await page.goto("/#/bench");
   await expect(page.getByTestId("bench")).toBeVisible();
 
-  // 选择项目 → 建会话
-  await page.getByTestId("bench-project-select").click();
-  await page.getByText("bench项目-" + uniq, { exact: true }).last().click();
+  // 项目跟随顶栏（工作台「新建项目」已把新项目置为当前），本页不再有第二个项目下拉。
+  await expect(page.getByTestId("bench-project-hint")).toBeVisible();
+  await expect(page.getByTestId("bench-start")).toBeEnabled();
   await page.getByTestId("bench-start").click();
 
   // 会话就绪：三个选择器 + 输入区出现
@@ -34,7 +34,7 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   await page.getByTestId("bench-input").fill("帮我建一个查询订单接口");
   await page.getByTestId("bench-send").click();
 
-  // 事件卡按序出现：USER �� 工具 chip（改版：一次工具 = 一条 chip，不再分 TOOL_CALL/TOOL_RESULT 两行）
+  // 事件卡按序出现：USER → 工具 chip（改版：一次工具 = 一条 chip，不再分 TOOL_CALL/TOOL_RESULT 两行）
   const cards = page.getByTestId("event-card");
   await expect(cards.filter({ hasText: "帮我建一个查询订单接口" }).first()).toBeVisible();
   const toolBlock = page.getByTestId("event-card").filter({ has: page.getByTestId("tool-chip") }).first();
@@ -65,8 +65,7 @@ test("ASK 模式写工具 → 审批卡挂起 → 中断恢复空闲", async ({ 
   await page.getByTestId("project-name").press("Enter");
   await expect(page.getByTestId("project-list").getByText("benchASK-" + uniq, { exact: true })).toBeVisible();
   await page.goto("/#/bench");
-  await page.getByTestId("bench-project-select").click();
-  await page.getByText("benchASK-" + uniq, { exact: true }).last().click();
+  await expect(page.getByTestId("bench-start")).toBeEnabled();
   await page.getByTestId("bench-start").click();
   // 切 ASK（默认已是 ASK 也无妨）
   await page.getByTestId("bench-mode-select").click();

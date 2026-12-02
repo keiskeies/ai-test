@@ -30,15 +30,27 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
+
+from app.core.automation_sync import sync_automation_case_status
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.modules.execution.services import new_run
+from app.shared.vars import (
+    ctr_global_claim,
+    ctr_global_commit,
+    expand_ctr_vars,
+    expand_list_vars,
+    expand_random_vars,
+)
 
 # inline 协程的强引用容器：见模块 docstring（asyncio 弱引用陷阱）
 _PENDING: set[asyncio.Task] = set()
 
-TERMINAL = ("passed", "failed", "error", "cancelled")
+# D325：fake_error 也是终态（已执行、已知问题、这次不追究），必须参与场景「最近结果」
+# 回写与功能用例状态回填——漏了它，一次误报执行会在列表里留着上一次的结论。
+TERMINAL = ("passed", "failed", "error", "cancelled", "fake_error")
 
 
 def _now() -> datetime:
@@ -120,7 +132,9 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                   trigger: str, created_by: str | None, env_id: str | None = None,
                   env_name: str | None = None, max_runtime_ms: int | None = None,
                   actor: Mapping | None = None, transport: Any = None,
-                  bus: Any = None, request_snapshot: dict | None = None) -> Any:
+                  bus: Any = None, request_snapshot: dict | None = None,
+                  request_snapshot_grade: str | None = None,
+                  plan_id: str | None = None) -> Any:
     """建 queued run 行并投递。返回 RunRecord（status=queued：投递不等于执行完成）。
 
     顺序刻意是「先探 broker → 再落行 → 再 send」：投不出去就不该留下永远 queued 的孤儿
@@ -136,7 +150,9 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
     rec = await new_run(db, project_id=project_id, subject_type="scenario",
                         subject_id=subject_id, subject_name=subject_name, env_id=env_id,
                         env_name=env_name, trigger=trigger, created_by=created_by,
-                        max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot)
+                        max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot,
+                        request_snapshot_grade=request_snapshot_grade,
+                        plan_id=plan_id)
     await db.commit()
     if mode == "celery":
         try:
@@ -215,6 +231,21 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             _ca = (snap.get("common_assertions") if "common_assertions" in snap
                    else (scen.common_assertions if scen is not None else None))
             common_assertions = list(_ca or [])
+            # D352：类型层同 common_assertions 走「快照优先、旧快照回落到保存行」；LIST 展开是加法
+            # （基名保留，另加 k_1…k_n），对无类型层/无 list 的场景原样返回、零变化。
+            _vt = (snap.get("var_types") if "var_types" in snap
+                   else (scen.var_types if scen is not None else None))
+            variables = expand_list_vars(variables, dict(_vt or {}))
+            # D391：COUNTER 同路 seed（普通键活值＝str(start)、预留键 __ctr_<名>＝4 格配置串）；
+            # 与 LIST 共用同一份 _vt（快照优先、旧快照回落保存行），无 counter/无类型层 ⇒ 原样返回、零变化。
+            variables = expand_ctr_vars(variables, dict(_vt or {}))
+            variables = expand_random_vars(variables, dict(_vt or {}), seed=run_id)
+            # D392：CSV 数据集同 var_types 走「快照优先、旧快照回落到保存行」——入队快照
+            # 记了 tree_dataset 就按它跑（裁定①「执行了什么以入队快照为准」），键缺失（部署前
+            # 旧快照）回落保存行。N 趟循环消费在 run_graph 内（一行＝一趟、整图每行跑一次）。
+            _td = (snap.get("tree_dataset") if "tree_dataset" in snap
+                   else (scen.tree_dataset if scen is not None else None))
+            tree_dataset = _td
             sc_env_id = scen.env_id if scen is not None and scen.status == STATUS_NORMAL else None
             max_runtime = int(snap.get("max_runtime_ms")
                               or (scen.max_runtime_ms if scen else 0)
@@ -231,6 +262,34 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
                 return
             graph = scen.step_graph
             variables = dict(scen.variables or {})
+            # D352：装配期把场景类型层里的 LIST 变量展开成 k_1…k_n（加法、基名保留）；
+            # 无类型层/无 list ⇒ 原样返回（既有全常量场景零变化）。
+            variables = expand_list_vars(variables, dict(scen.var_types or {}))
+            # D391：COUNTER 同路 seed（无 counter/无类型层 ⇒ 原样返回，既有场景零变化）。
+            variables = expand_ctr_vars(variables, dict(scen.var_types or {}))
+            variables = expand_random_vars(variables, dict(scen.var_types or {}), seed=run_id)
+            # D394：COUNTER 全局持久游标（比 MS 宽的自研扩展）：装配期 reserve-on-claim。
+            # 只处理 var_types[name]=="counter_global" 的键（D391 的 expand_ctr_vars 只匹配字面
+            # "counter"，两格天然不串）；NULL／无 counter_global＝既有场景零行为变化。
+            #
+            # 活值必须从**锁读语句本身**取（§210.61.45）：MySQL REPEATABLE READ 下，:250 已载的
+            # ORM 对象或 db.get(scen.id) 会命中本事务推进前的快照/identity-map 缓存⇒并发双用复发；
+            # 而 `with_for_update()` 锁读永远读到最新已提交行＝活值。镜像 agent/store.py:22 认领 shape。
+            _ctrs = [str(n) for n, t in (scen.var_types or {}).items() if str(t) == "counter_global"]
+            if _ctrs:
+                ctr_state = (await db.execute(
+                    select(Scenario.ctr_state).where(Scenario.id == scen.id)
+                    .with_for_update()
+                )).scalar_one_or_none()
+                for _name in _ctrs:
+                    _packed = str(variables[_name])  # 值层 4 格配置串；格式错由 unpack_ctr 响亮抛
+                    _claimed = ctr_global_claim(ctr_state, _name, _packed)
+                    variables[_name] = str(_claimed)  # 本 run 用值（${name} 读它）
+                    ctr_state = ctr_global_commit(ctr_state, _name, _packed, _claimed)
+                scen.ctr_state = ctr_state  # 同一事务 reserve-on-claim：指针推进到下一格
+                await db.commit()  # 放锁；下一并发认领者读到已推进指针 ⇒ 无双用
+            # D392：CSV 数据集（一行＝一趟）读保存行；NULL＝无数据集＝既有单趟行为。
+            tree_dataset = scen.tree_dataset
             fail_fast = bool(scen.fail_fast)
             common_assertions = list(scen.common_assertions or [])
             sc_env_id = scen.env_id
@@ -248,7 +307,7 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
                 env_id=sc_env_id, fail_fast=fail_fast,
                 max_runtime_ms=max_runtime,
                 transport=transport, variables=variables, actor=actor, bus=bus,
-                common_assertions=common_assertions)
+                common_assertions=common_assertions, tree_dataset=tree_dataset)
         except Exception as e:  # noqa: BLE001 引擎炸穿也要出完整结论：run 不能永远 running
             rec = await db.get(RunRecord, run_id)
             if rec is not None:
@@ -271,6 +330,8 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
                 s2.last_run_at = _now()
                 s2.last_run_status = status
                 await db.commit()
+            # D292：计划开关打开时回填关联功能用例状态；失败不影响 run 终态。
+            await sync_automation_case_status(db, run=rec, status=status, actor=actor)
 
 
 __all__ = ["TERMINAL", "enqueue"]

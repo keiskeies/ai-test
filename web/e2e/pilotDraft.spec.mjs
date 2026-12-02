@@ -357,7 +357,11 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     // askPilot 那一刻 pilotDraftFor 拿到的就是带真值的 occ，不会踩「读数缺失」分支）
     await expect(card.getByTestId("adb-device-state")).toHaveText("占用"); // adbDevices.tsx:44 CARD_LABEL
     const ask = card.getByTestId("adb-device-ask-pilot");
-    await expect(ask).toHaveText("让 Pilot 排查"); // adbDevices.tsx:474
+    // 钮是 ant-btn-icon-only（图标钮，可见文字恒为 ""）：「让 Pilot 排查」挪进了 Tooltip +
+    // aria-label（adbDevices.tsx:775，D272 起），旧断言比可见文字自 D272 起就是假红。
+    // 改比可见性 + aria-label 前缀（设备名拼在后面，只钉前缀，别把随机尾巴写死）。
+    await expect(ask).toBeVisible();
+    await expect(ask).toHaveAttribute("aria-label", /^让 Pilot 排查-/);
     await ask.click();
 
     await expect(page).toHaveURL(/#\/bench$/);

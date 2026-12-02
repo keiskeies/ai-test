@@ -1,0 +1,177 @@
+// 消息中心（D329，审计 A1）：我的站内信。顶栏铃铛点进来就是这里。
+//
+// 与 notifyChannels（渠道管理）/ notifySubscriptions（消息设置）的分工：那两页配「怎么出门」，
+// 本页是「落到我这里的」。三页共用同一份事件词表（api/notifySubscription.ts），不各自手抄。
+//
+// 三条口径写在这里：
+// ① **不按项目门控，也不做项目过滤**（me.tsx 同族）：收件箱的归属人是登录人，不是项目成员位。
+//    用 ProjectGate 包一层会让「退出了项目但历史上有人评论过我订的缺陷」这类消息直接读不到——
+//    那是把通知页变成了权限页，而它唯一的边界是 receiver（后端 inbox_services 口径 ①）。
+//    后端留了可选的 project_id 过滤参数，界面先不摆：MS v2.10 的消息面板也没有项目筛选
+//    （v3 才加的 /un-read/{projectId}），而在本仓它现在唯一的用户是「全部已读要不要限定项目」——
+//    为这一个按钮引入一份项目列表数据源，是为一件还没人提过的事先付钱。
+// ② **未读数从 store 走**（shared/inboxStore.ts）：本页每次写操作都拿后端回的真数 setUnread，
+//    不本地 -1 猜——否则铃铛与本页会出现两个未读数。
+// ③ 文案由 messageText() 现拼，深链由 deepLinkFor() 给。**不因为对象可能已删就禁用链接**：
+//    后端刻意不级联清行（DELETED 事件是「你的东西被人删了」的唯一站内记录），
+//    点进去由详情页第 404 说「不存在」，比在列表里点不动更诚实。
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { BellOutlined, ReloadOutlined } from "../ui/icons";
+import PageHead from "../ui/PageHead";
+import { fmtTime } from "../shared/timefmt";
+import { ApiErr } from "../api/client";
+import { deepLinkFor, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
+import { useInbox } from "../shared/inboxStore";
+
+type Row = InboxMessage;
+
+export default function NotifyInboxPage() {
+  const nav = useNavigate();
+  const setUnread = useInbox((s) => s.setUnread);
+  const [tab, setTab] = useState<InboxStatus | "ALL">("UNREAD");
+  const [rows, setRows] = useState<Row[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [size, setSize] = useState(20);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const r = await notifyInboxApi.list({
+        status: tab === "ALL" ? undefined : tab, page, size,
+      });
+      setRows(r.items);
+      setTotal(r.total);
+      setErr(null);
+    } catch (e) {
+      // 失败要说出来：列表空了不说，用户以为「没有消息」，而真原因是请求没成。
+      setErr(e instanceof ApiErr ? e.message : "消息读取失败");
+      setRows([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [tab, page, size]);
+
+  useEffect(() => { void load(); }, [load]);
+  // 换页签回到第一页：留在第 3 页换过滤条件会得到一个空列表（筛选后可能只剩 1 页）。
+  useEffect(() => { setPage(1); }, [tab]);
+
+  const afterWrite = useCallback((count: number) => {
+    setUnread(count);       // 铃铛当场掉数
+    void load();            // 本页重拉：已读的行在「未读」页签下本就该消失
+  }, [load, setUnread]);
+
+  const onRead = useCallback(async (row: Row) => {
+    try {
+      const r = await notifyInboxApi.read(row.id);
+      afterWrite(r.count);
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "标为已读失败");
+    }
+  }, [afterWrite]);
+
+  const onOpen = useCallback(async (row: Row) => {
+    if (row.status === "UNREAD") {
+      try {
+        const r = await notifyInboxApi.read(row.id);
+        setUnread(r.count);
+      } catch { /* 打不开深链之外的事不该拦住跳转：未读顶多多留一次 */ }
+    }
+    const to = deepLinkFor(row);
+    if (to) nav(to);
+    else message.info("这条消息没有可跳转的对象");
+  }, [nav, setUnread]);
+
+  const onRemove = useCallback(async (row: Row) => {
+    try {
+      const r = await notifyInboxApi.remove(row.id);
+      afterWrite(r.count);
+      message.success("已删除这条消息");
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "删除失败");
+    }
+  }, [afterWrite]);
+
+  const onReadAll = useCallback(async () => {
+    try {
+      const r = await notifyInboxApi.readAll();
+      setUnread(r.count);
+      void load();
+      message.success("全部消息已标为已读");
+    } catch (e) {
+      message.error(e instanceof ApiErr ? e.message : "全部已读失败");
+    }
+  }, [load, setUnread]);
+
+  return (
+    <div style={{ padding: 16 }}>
+      <PageHead title="消息中心" desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么。" />
+      {err && <Alert data-testid="inbox-error" type="error" showIcon style={{ marginBottom: 12 }}
+        message={err} action={<Button data-testid="inbox-retry" size="small" onClick={() => void load()}>重试</Button>} />}
+      <Space style={{ marginBottom: 12 }} wrap>
+        <Button data-testid="inbox-read-all" icon={<BellOutlined />} onClick={() => void onReadAll()}>
+          全部已读
+        </Button>
+        <Tooltip title="刷新"><Button data-testid="inbox-reload" icon={<ReloadOutlined />}
+          aria-label="刷新" onClick={() => void load()} /></Tooltip>
+      </Space>
+      <Tabs
+        data-testid="inbox-tabs"
+        activeKey={tab}
+        onChange={(k) => setTab(k as InboxStatus | "ALL")}
+        items={[
+          { key: "UNREAD", label: "未读" },
+          { key: "READ", label: "已读" },
+          { key: "ALL", label: "全部" },
+        ]} />
+      <Table<Row>
+        data-testid="inbox-table" rowKey="id" loading={loading} dataSource={rows}
+        pagination={{
+          current: page, pageSize: size, total, showSizeChanger: true,
+          showTotal: (t) => `共 ${t} 条`,
+          onChange: (p, s) => { setPage(p); setSize(s); },
+        }}
+        columns={[
+          {
+            title: "消息", dataIndex: "id",
+            render: (_, row) => (
+              <Space direction="vertical" size={0}>
+                {/* 文案里带未读态：只有颜色差一个点的话，色弱用户看不出哪条没读过。 */}
+                <Typography.Link data-testid={`inbox-open-${row.id}`}
+                  onClick={() => void onOpen(row)} strong={row.status === "UNREAD"}>
+                  {messageText(row)}
+                </Typography.Link>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {fmtTime(row.created_at) ?? "—"}
+                </Typography.Text>
+              </Space>
+            ),
+          },
+          {
+            title: "状态", dataIndex: "status", width: 90,
+            render: (v: string) => (v === "UNREAD"
+              ? <Tag color="processing" data-testid={`inbox-status-${v}`}>未读</Tag>
+              : <Tag data-testid={`inbox-status-${v}`}>已读</Tag>),
+          },
+          {
+            title: "操作", dataIndex: "op", width: 150,
+            render: (_, row) => (
+              <Space>
+                {row.status === "UNREAD" && (
+                  <Button size="small" data-testid={`inbox-read-${row.id}`}
+                    onClick={() => void onRead(row)}>已读</Button>
+                )}
+                <Button size="small" danger data-testid={`inbox-del-${row.id}`}
+                  onClick={() => void onRemove(row)}>删除</Button>
+              </Space>
+            ),
+          },
+        ]} />
+    </div>
+  );
+}

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.modules.functional.models import CASE_STATUS_DEFAULT, CASE_STATUSES, PRIORITIES
 
@@ -83,6 +83,8 @@ class CaseListIn(BaseModel):
     followed_by_me: bool = False
     # D219：高级搜索条件组（JSON 串，字段白名单见 services.FUNCTIONAL_CASE_LIST_FILTER）。
     filter: str | None = None
+    # D295：版本筛选（可空 = 不过滤；只筛该版本绑定的用例）
+    version_id: str | None = None
     current: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=200)
 
@@ -95,6 +97,29 @@ class CaseStep(BaseModel):
 
     desc: str = Field(default="", max_length=2000)
     expected: str = Field(default="", max_length=2000)
+
+
+def _check_demand(v: str | None) -> str | None:
+    """需求单号（D330）：去首尾空格；**空白是 422，不是「当没给」**——清空走三态哨兵传 null。
+
+    为什么空白要报错而不是静默折成 None：`demand_id` 可空，而「空」在这套模型里是 None，
+    静默折值会让调用方以为改成功了（尤其是「传了空串其实想清空」那一路，正解是传 null）。
+    空串会同时造出三种怪事——列表画一个点不动的空链接、高级搜索 `EQUALS ""` 筛出一批
+    看不出绑了什么的行、复制时把一个非值当值随抄。缺陷 tags 同法先 strip 再判空
+    （`defect/schemas.py:53`）。
+
+    ⚠ 这里**没有** MS 的 `"other"` 哨兵：MS 拿它标「自由文本」，文本存在另一列
+    `demand_name`（`batchRelateDemand:3527-3531`）。本仓只有一列、单号本身就是显示文本，
+    照搬特判会把用户手打的「other」静默当成没绑。有意分歧，台账 §122.2。
+    """
+    if v is None:
+        return None
+    s = v.strip()
+    if not s:
+        raise ValueError("需求单号不能是空白；清空请传 null")
+    if len(s) > 120:
+        raise ValueError("需求单号最长 120 字符（与需求系统的单号同宽）")
+    return s
 
 
 class CaseCreateIn(BaseModel):
@@ -113,7 +138,13 @@ class CaseCreateIn(BaseModel):
     # D283：标签（去重保序，空列表 = 无标签）
     tags: list[str] = Field(default_factory=list)
     template_id: str | None = Field(default=None, min_length=1)
+    # D295：所属项目版本；不传 = 服务层取默认版本
+    version_id: str | None = None
+    # D330：需求单号（自由文本，无第三方平台校验；空 = 未绑定）
+    demand_id: str | None = None
     custom_fields: dict[str, Any] = Field(default_factory=dict)
+
+    _demand = field_validator("demand_id")(_check_demand)
 
 
 class CaseUpdateIn(BaseModel):
@@ -139,7 +170,15 @@ class CaseUpdateIn(BaseModel):
     module_id: str | None = None
     module_set: bool = False
     template_id: str | None = Field(default=None, min_length=1)
+    # D295：版本三态（None 不改、有值改）
+    version_id: str | None = None
+    version_set: bool = False
+    # D330：需求单号三态（不带 = 不改、带 null = 解绑、带值 = 改），与 owner_set 同尺
+    demand_id: str | None = None
+    demand_id_set: bool = False
     custom_fields: dict[str, Any] | None = None
+
+    _demand = field_validator("demand_id")(_check_demand)
 
 
 class CaseGetIn(BaseModel):
@@ -155,7 +194,7 @@ class CasePurgeIn(BaseModel):
 
 class CaseBatchIn(BaseModel):
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class CaseBatchUpdateIn(BaseModel):
@@ -168,10 +207,17 @@ class CaseBatchUpdateIn(BaseModel):
     """
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
     priority: str | None = Field(default=None, pattern=_PRIORITY_PATTERN)
+    # D330：需求单号——批量编辑的第三个字段，三态与 module_set 同尺
+    demand_id: str | None = None
+    demand_id_set: bool = False
     module_id: str | None = None
     module_set: bool = False
+
+    # D330：与创建/更新同一个校验器。**漏这一行时批量会回 200 并把空串写进 N 行**
+    # （实测过一次），所以 tests/test_d330_case_demand.py 里那条「三路都拒空白」是它的门。
+    _demand = field_validator("demand_id")(_check_demand)
 
 
 class CaseOut(BaseModel):
@@ -195,6 +241,11 @@ class CaseOut(BaseModel):
     owner_name: str | None = None
     # D283：标签（库里的逗号串在 service 一处 split）
     tags: list[str] = []
+    # D295：版本（id + 名称展示）；旧数据为 None，前端画「—」
+    version_id: str | None = None
+    version_name: str | None = None
+    # D330：需求单号（列表与详情都要带：只有详情带的话，列表按需求筛完看不出筛到了什么）
+    demand_id: str | None = None
     created_by: str | None = None
     created_by_name: str | None = None
     updated_by: str | None = None
@@ -241,7 +292,7 @@ class CaseBatchCopyIn(BaseModel):
     """
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
     module_id: str | None = None
     module_set: bool = False
     name_suffix: str = Field(default="（副本）", max_length=32)
@@ -260,15 +311,14 @@ class CaseStatsIn(BaseModel):
     开放四个真实存在的分组轴：优先级（MS caselevel）、模块（MS 没有、但本仓
     模块树是基础视图）、创建人（MS creator）、责任人（MS maintainer，D281 有列后
     才开放）。MS 的 casetype 没有等价列——本仓没有用例类型；「用例状态」D289 起
-    已是 `functional_case.case_status` 真列，但统计轴本轮仍未开放（先把表单写入口
-    做实），不硬造——统计轴必须是真列且有人用。
+    D291 起补 `case_status` 轴（D289 已把表单写入口做实，三态固定列出、缺的记 0）。
 
     `recycled` 是**视图开关**（与列表同口径），不是分组轴：正常/回收站各算一份，
     回收站总数额外单列（`recycled_total`），供页头一眼看清「多少在用、多少被删」。
     """
 
     project_id: str
-    group_by: Literal["priority", "module", "creator", "owner"] = "priority"
+    group_by: Literal["priority", "module", "creator", "owner", "case_status"] = "priority"
     recycled: bool = False
 
 
@@ -433,7 +483,7 @@ class MinderNoteGetIn(BaseModel):
 
 class CaseSummaryBatchIn(BaseModel):
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class CaseSummaryOut(BaseModel):
@@ -455,3 +505,49 @@ class CaseSummaryBatchOut(BaseModel):
 
     items: list[CaseSummaryOut] = Field(default_factory=list)
     total: int = 0
+
+
+# ══════════ D292：功能用例 ↔ 自动化用例关联（「自动更新状态」的写入面） ══════════
+
+
+class AutomationLinkIn(BaseModel):
+    project_id: str
+    case_id: str
+    subject_type: str = Field(pattern="^(api_case|scenario|ui_case|adb_case)$")
+    subject_id: str = Field(min_length=1, max_length=36)
+
+
+class AutomationLinkOut(BaseModel):
+    id: str
+    case_id: str
+    subject_type: str
+    subject_id: str
+    subject_name: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+
+
+class AutomationLinkListIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class AutomationLinkDeleteIn(BaseModel):
+    project_id: str
+    case_id: str
+    link_id: str
+
+
+class AutomationLinkListOut(BaseModel):
+    items: list[AutomationLinkOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class AutomationStatusSyncIn(BaseModel):
+    """worker 在 run 终态调用的回填入参（内部服务，不暴露给前端）。"""
+
+    project_id: str
+    run_id: str
+    subject_type: str
+    subject_id: str
+    status: str = Field(pattern="^(passed|failed|error|fake_error)$")

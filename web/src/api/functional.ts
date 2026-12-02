@@ -1,6 +1,6 @@
 // 功能用例族前端镜像（D193）：用例本体 + 模块树 + 回收站。
 // 后端 app/modules/functional/services.py 为准；模板/字段沿用 projectMeta.ts。
-import { get, getBlob, patch, post, postForm } from "./client";
+import { del, get, getBlob, patch, post, postForm } from "./client";
 
 export type FunctionalModuleNode = {
   id: string;
@@ -53,6 +53,12 @@ export type CaseRow = {
   owner_name: string | null;
   /** D283：标签（后端把逗号串 split 成数组；空数组 = 无标签）。 */
   tags: string[];
+  /** D295：所属项目版本（空 = 未绑版本；version_name 由后端批量解析）。 */
+  version_id?: string | null;
+  version_name?: string | null;
+  /** D330（审计 A9）：需求单号。只有一列，它同时是标识与显示文本（无第三方平台可解析），
+   *  所以后端直接给字符串、不给 `*_name` 第二字段。null/缺省 = 未绑定。 */
+  demand_id?: string | null;
   created_by: string | null;
   created_by_name: string | null;
   updated_by: string | null;
@@ -78,6 +84,8 @@ export type CaseListQuery = {
   keyword?: string;
   /** D283：标签精确筛选（FIND_IN_SET；空 = 不过滤） */
   tag?: string;
+  /** D295：版本筛选（None/空 = 全部版本） */
+  version_id?: string;
   recycled?: boolean;
   /** D234：「我关注的」视图轴（后端与模块/未分组/关键词/高级搜索并行 AND）。 */
   followed_by_me?: boolean;
@@ -124,6 +132,10 @@ export type CaseCreateBody = {
   owner_id?: string | null;
   /** D283：标签 */
   tags?: string[];
+  /** D295：不传则落到项目最新版本 */
+  version_id?: string | null;
+  /** D330：需求单号（自由文本；后端会 strip，空白会被 422 拒掉而不是静默存空串） */
+  demand_id?: string | null;
   template_id?: string | null;
   custom_fields?: Record<string, unknown>;
 };
@@ -147,22 +159,31 @@ export type CaseUpdateBody = {
   owner_set?: boolean;
   /** D283：标签 None = 不改、[] = 清空 */
   tags?: string[];
+  /** D295：版本三态——version_set=true 才认（含 null 清空） */
+  version_id?: string | null;
+  version_set?: boolean;
+  /** D330：需求单号三态——不带 = 不改、带 null = 解绑、带值 = 改（与 owner_set 同尺） */
+  demand_id?: string | null;
+  demand_id_set?: boolean;
   module_id?: string | null;
   module_set?: boolean;
   template_id?: string | null;
   custom_fields?: Record<string, unknown>;
 };
 
-/** D232：批量编辑（只有两个真实列：优先级 / 模块）。
+/** D232：批量编辑（三个真实列：优先级 / 模块 / 需求单号）。
  *  模块用 module_set 哨兵区分「不改」与「移到未分组（module_id=null）」——JSON 里 null
  *  与缺省在 Pydantic 里都是 None，没有哨兵分不清（后端 CaseBatchUpdateIn 同款）。
- *  两个字段都不给时后端 422 `empty_update`，前端也应先拦住（不发空请求）。 */
+ *  D330 需求单号同法（demand_id_set）。三个字段都不给时后端 422 `empty_update`，
+ *  前端也应先拦住（不发空请求）。 */
 export type CaseBatchUpdateBody = {
   project_id: string;
   case_ids: string[];
   priority?: string;
   module_id?: string | null;
   module_set?: boolean;
+  demand_id?: string | null;
+  demand_id_set?: boolean;
 };
 
 /** D233：批量复制。module_set 同 D232 的哨兵——缺省 = 副本留在源用例自己的模块，
@@ -178,9 +199,9 @@ export type CaseBatchCopyBody = {
 
 export type CaseBatchCopyOut = { ok: boolean; affected: number; case_ids: string[] };
 
-/** D236：统计分组轴（后端 Literal 四选一；MS 的 casetype 等本仓无等价列，不硬造）。
- *  D281 补 owner（MS maintainer）：责任人列落地后统计轴才有真列可依。 */
-export type CaseStatsGroupBy = "priority" | "module" | "creator" | "owner";
+/** D236：统计分组轴（后端 Literal 五选一；MS 的 casetype 等本仓无等价列，不硬造）。
+ *  D281 补 owner（MS maintainer）；D291 补 case_status（D289 真列已落地）。 */
+export type CaseStatsGroupBy = "priority" | "module" | "creator" | "owner" | "case_status";
 
 export type CaseStatGroup = { key: string; label: string; count: number };
 
@@ -203,7 +224,27 @@ function qs(q: Record<string, unknown>): string {
 
 const enc = encodeURIComponent;
 
+export type AutomationLink = {
+  id: string;
+  case_id: string;
+  subject_type: string;
+  subject_id: string;
+  subject_name?: string | null;
+  created_by?: string | null;
+  created_at?: string | null;
+};
+
 export const functionalApi = {
+  automationLinks: (projectId: string, caseId: string) =>
+    get<{ items: AutomationLink[]; total: number }>(
+      "/functional-cases/" + enc(caseId) + "/automation-links" + qs({ project_id: projectId })),
+  addAutomationLink: (projectId: string, caseId: string, subjectType: string, subjectId: string) =>
+    post<AutomationLink>("/functional-cases/" + enc(caseId) + "/automation-links", {
+      project_id: projectId, case_id: caseId, subject_type: subjectType, subject_id: subjectId,
+    }),
+  deleteAutomationLink: (projectId: string, caseId: string, linkId: string) =>
+    del<{ ok: boolean }>("/functional-cases/" + enc(caseId) + "/automation-links/" + enc(linkId),
+      { project_id: projectId, case_id: caseId, link_id: linkId }),
   tree: (projectId: string, includeRecycled = false) =>
     get<ModuleTree>("/functional-modules/tree" + qs({ project_id: projectId, include_recycled: includeRecycled || undefined })),
   createModule: (body: { project_id: string; parent_id?: string | null; name: string; sort?: number }) =>
@@ -299,6 +340,21 @@ export const functionalApi = {
   /** 导入（multipart，全有或全无；失败 details.errors 带 Excel 行号）。 */
   importCases: (form: FormData) =>
     postForm<{ created: number; rows: number }>("/functional-cases/import", form),
+
+  // ── D339（审计 A5）：`.xmind` 模板 / 导出 / 导入 ──────────────────────────
+  /** 空白脑图模板（词表写在全的示例：`tc:` / `id:` / `pc:` / `rc:` / `tag:` + 步骤）。 */
+  xmindTemplate: (projectId: string) =>
+    getBlob("/functional-cases/xmind-template" + qs({ project_id: projectId })),
+  /** 导出脑图：不给 module_id = 整项目，给了只导那棵子树。 */
+  exportXmind: (q: { project_id: string; module_id?: string }) =>
+    getBlob("/functional-cases/xmind-export" + qs(q)),
+  /**
+   * 导入脑图（multipart，全有或全无）。`id:` 命中已有用例 = 更新，没命中 = 该行报错
+   * （不是新建，见后端口径），没写 `id:` = 新建；失败 details.errors 带脑图路径。
+   */
+  importXmind: (form: FormData) =>
+    postForm<{ created: number; updated: number; rows: number; modules: number }>(
+      "/functional-cases/xmind-import", form),
 };
 
 // ── D268 用例脑图（C11）─────────────────────────────────────────────────
@@ -306,17 +362,18 @@ export type MinderCase = { id: string; num: number; name: string; priority: stri
 
 export type MinderNode = {
   id: string;
-  kind: "module" | "note";
+  /** 作用域树（计划/评审脑图）只有 module 层，没有便签；缺省按 module 画。 */
+  kind?: "module" | "note";
   name: string;
-  parent_id: string | null;
-  sort: number;
+  parent_id?: string | null;
+  sort?: number;
   case_count: number;
   cases: MinderCase[];
   children: MinderNode[];
 };
 
 export type MinderTree = {
-  project_id: string;
+  project_id?: string;
   nodes: MinderNode[];
   unfiled_cases: MinderCase[];
   total_cases: number;

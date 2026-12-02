@@ -24,7 +24,8 @@ const READONLY = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-syste
 
 const REVIEW: ReviewRow = {
   id: "r1", num: 100001, project_id: "p1", module_id: "m1", name: "登录评审",
-  description: null, pass_rule: "single", start_at: null, end_at: null, started: true,
+  description: null, pass_rule: "single", tags: ["回归", "冒烟"],
+  start_at: null, end_at: null, started: true,
   status: "in_review", case_count: 1, pass_count: 0, resolved_count: 0, pass_rate: 0,
   reviewer_count: 1, created_by: "u1", created_by_name: "张三",
   created_at: "2026-11-23T10:00:00+08:00", updated_at: "2026-11-23T10:00:00+08:00",
@@ -79,6 +80,9 @@ function mockBackend(): void {
         custom_fields: {}, created_by: null, created_by_name: null, updated_by: null,
         updated_by_name: null, created_at: null, updated_at: null }], total: 1 });
     }
+    if (url.endsWith("/case-reviews/batch-move") && method === "POST") {
+      return resp(200, { moved: (body as { review_ids: string[] }).review_ids.length });
+    }
     if (/\/case-reviews\?/.test(url) && method === "GET") {
       return resp(200, { items: [REVIEW], next_cursor: null, total: 1 });
     }
@@ -86,8 +90,22 @@ function mockBackend(): void {
       return resp(200, { items: [RCASE], next_cursor: null, total: 1 });
     }
     if (/\/case-reviews\/r1\?/.test(url) && method === "GET") return resp(200, REVIEW);
-    if (/\/case-reviews\/r1\/cases\/c1\/results$/.test(url) && method === "POST") {
-      return resp(201, { ...RCASE, result: body.action === "fail" ? "fail" : "pass" });
+    // D342：评审脑图（作用域树，只读投影 + 结论字段）
+    if (/\/case-reviews\/r1\/minder/.test(url) && method === "GET") {
+      return resp(200, {
+        project_id: "p1", review_id: "r1",
+        nodes: [{ id: "m1", name: "登录模块", case_count: 1, children: [],
+          cases: [{ id: "c1", num: 100001, name: "登录成功", priority: "P2",
+            module_id: "m1", result: "pass", re_review: false }] }],
+        unfiled_cases: [{ id: "c9", num: 100009, name: "无模块用例", priority: "P3",
+          module_id: null, result: "pending", re_review: false }],
+        total_cases: 2,
+      });
+    }
+    if (/\/case-reviews\/r1\/cases\/[^/?]+\/results$/.test(url) && method === "POST") {
+      const cid = decodeURIComponent(url.split("/cases/")[1].split("/")[0]);
+      return resp(201, { ...RCASE, case_id: cid,
+        result: body.action === "fail" ? "fail" : "pass" });
     }
     if (/\/case-reviews\/r1\/cases\/c1\/results\?/.test(url) && method === "GET") {
       return resp(200, { items: [
@@ -117,7 +135,14 @@ beforeEach(() => {
 });
 
 function renderList(): void {
-  render(<MemoryRouter><CaseReviewsPage /></MemoryRouter>);
+  render(
+    <MemoryRouter initialEntries={["/reviews"]}>
+      <Routes>
+        <Route path="/reviews" element={<CaseReviewsPage />} />
+        <Route path="/reviews/:id" element={<div data-testid="route-detail">详情</div>} />
+      </Routes>
+    </MemoryRouter>,
+  );
 }
 function renderDetail(): void {
   render(
@@ -203,9 +228,381 @@ describe("评审列表 D221 高级搜索与列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["ID", "名称", "状态", "通过率", "规则", "评审人", "创建人", "更新时间"]);
+    expect(labels).toEqual(["ID", "名称", "状态", "通过率", "规则", "标签", "评审人", "创建人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("通过率")]);
     await waitFor(() => expect(thead()).not.toContain("通过率"));
     expect(thead()).toContain("状态");
+  });
+
+  // D291：MS 评审表单/列表的标签。
+  it("列表画标签（两枚 + 溢出计数）；新建带标签 → POST body 带 tags", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    const tagCell = screen.getByTestId("review-tags-r1");
+    expect(tagCell.textContent).toContain("回归");
+    expect(tagCell.textContent).toContain("冒烟");
+
+    fireEvent.click(screen.getByText("新建评审"));
+    const input = await screen.findByTestId("review-field-tags")
+      .then((el) => el.querySelector("input") as HTMLInputElement);
+    fireEvent.change(input, { target: { value: "回归" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+    fireEvent.change(screen.getByTestId("review-field-name"), { target: { value: "带标签评审" } });
+    // D296：用例/评审人已改为可留空（详情页再规划）；这里仍补上，覆盖「带用例创建」的路径。
+    const caseSel = screen.getByTestId("review-field-cases").querySelector("input") as HTMLInputElement;
+    fireEvent.change(caseSel, { target: { value: "登录成功" } });
+    fireEvent.keyDown(caseSel, { key: "Enter", keyCode: 13 });
+    const revSel = screen.getByTestId("review-field-reviewers").querySelector("input") as HTMLInputElement;
+    fireEvent.change(revSel, { target: { value: "李四" } });
+    fireEvent.keyDown(revSel, { key: "Enter", keyCode: 13 });
+    fireEvent.click(screen.getByTestId("review-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/case-reviews"));
+      expect(c).toBeTruthy();
+      expect((c!.body as { tags: string[] }).tags).toContain("回归");
+    });
+  });
+
+  // D296：MS 的评审是「创建 → 规划&执行」两步入场。以前弹窗硬拦「至少一条用例 / 一位评审人」，
+  // 等于把第二步的门槛搬到第一步；这里钉住「只填名称也能建，建完直接进详情」。
+  it("D296 只填名称即可创建（用例/评审人留空）→ POST 带空数组且跳详情", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    fireEvent.click(screen.getByText("新建评审"));
+    fireEvent.change(await screen.findByTestId("review-field-name"),
+      { target: { value: "先建后规划" } });
+    fireEvent.click(screen.getByTestId("review-save"));
+
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/case-reviews"));
+      expect(c).toBeTruthy();
+      const body = c!.body as { case_ids: string[]; reviewer_ids: string[] };
+      expect(body.case_ids).toEqual([]);
+      expect(body.reviewer_ids).toEqual([]);
+    });
+    // 建完直接落在详情页 —— 「规划&执行」发生的地方
+    await waitFor(() => expect(screen.getByTestId("route-detail")).toBeTruthy());
+  });
+});
+
+// ── D334：评审关注（星 + 视图轴）与批量移模块 ─────────────────────────────────
+// 与 D333 同口径：自带一份桩，不动全文件共用的 mockBackend（它的行形状被上面十来条用例
+// 依赖，为一颗星去改等于让十来条用例替我担保）。
+describe("D334 评审关注与批量移动", () => {
+  const ROWS: ReviewRow[] = [
+    { ...REVIEW, id: "r1", name: "登录评审", module_id: "m1" },
+    { ...REVIEW, id: "r2", name: "退款评审", module_id: null, num: 100002 },
+  ];
+  const TREE = [{ id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal",
+    review_count: 1, children: [] }];
+
+  function boxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll(
+      '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+
+  // followed 由「库里这一行在不在」现算：关注表是唯一真相，桩里也用 Set 存，
+  // 免得测试自己先假设了一个 followed 布尔列（那正是后端刻意不建的东西）。
+  function followMock(init: string[] = []) {
+    const listUrls: string[] = [];
+    const followed = new Set(init);
+    const rows = () => ROWS.map((r) => ({ ...r, followed: followed.has(r.id) }));
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, initReq?: RequestInit) => {
+      const url = String(input);
+      const method = (initReq?.method ?? "GET").toUpperCase();
+      if (url.includes("/filter-meta")) return resp(REVIEW_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/case-review-modules/tree")) return resp({ tree: TREE, recycled: [] });
+      if (url.includes("/projects/p1/members")) return resp({ items: [] });
+      if (/\/case-reviews\/[^/?]+\/(un)?follow$/.test(url)) {
+        const id = decodeURIComponent(url.split("/case-reviews/")[1].split("/")[0]);
+        if (url.endsWith("/unfollow")) followed.delete(id); else followed.add(id);
+        return resp({ following: url.endsWith("/follow"), follower_count: followed.size });
+      }
+      if (url.includes("/case-reviews/batch-move")) {
+        const body = JSON.parse(String(initReq?.body ?? "{}")) as { review_ids: string[] };
+        // 桩不真改 module_id：整份用例没断言落点，改了只会让后跑的用例替我担保
+        const missing = body.review_ids.filter((id) => !ROWS.some((x) => x.id === id));
+        if (missing.length) return resp({ code: "not_found", message: "评审不存在" }, 404);
+        return resp({ moved: body.review_ids.length });
+      }
+      if (/\/case-reviews\?/.test(url) && method === "GET") {
+        listUrls.push(url);
+        const q = new URL(url, "http://x").searchParams;
+        const wantFollowed = q.get("followed_by_me") === "true";
+        const hit = rows().filter((r) => !wantFollowed || followed.has(r.id));
+        return resp({ items: hit, next_cursor: null, total: hit.length });
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+    return { listUrls, followed };
+  }
+  const listQs = (urls: string[]) => urls.map((u) => new URL(u, "http://x").searchParams);
+
+  it("点星：POST /case-reviews/{id}/follow 带 project_id+review_id，回执改本行且不重取整页", async () => {
+    followMock();
+    renderList();
+    const star = async () => screen.findByTestId("review-follow-r1");
+    expect((await star()).getAttribute("data-followed")).toBe("0");
+    const listGets = () => (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => /\/case-reviews\?/.test(String(c[0]))).length;
+    const before = listGets();
+
+    fireEvent.click(screen.getByTestId("review-follow-r1"));
+    await waitFor(() => expect(screen.getByTestId("review-follow-r1")
+      .getAttribute("data-followed")).toBe("1"));
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => /\/case-reviews\/r1\/follow$/.test(String(c[0])));
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String(call![1]?.body))).toEqual({ project_id: "p1", review_id: "r1" });
+    expect(listGets()).toBe(before); // 以回执为准 ≠ 点完重取整页
+    // 反向：再点一次走 unfollow，星回到 0
+    fireEvent.click(screen.getByTestId("review-follow-r1"));
+    await waitFor(() => expect(screen.getByTestId("review-follow-r1")
+      .getAttribute("data-followed")).toBe("0"));
+    expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => /\/case-reviews\/r1\/unfollow$/.test(String(c[0])))).toBe(true);
+  });
+
+  it("「我关注的」上线的是 followed_by_me，筛的是库里真关注的那几行（含反向对照）", async () => {
+    const h = followMock(["r2"]);
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    expect(listQs(h.listUrls).some((q) => q.has("followed_by_me"))).toBe(false);
+
+    fireEvent.click(screen.getByTestId("review-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
+      .toEqual(["退款评审"]));
+    expect(listQs(h.listUrls)[h.listUrls.length - 1].get("followed_by_me")).toBe("true");
+    // 反向对照：只有「缩成一行」这条腿的话，把 followed_by_me 恒传 true 的实现同样过
+    fireEvent.click(screen.getByTestId("review-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name")).toHaveLength(2));
+  });
+
+  it("「我关注的」视图里取关 → 这行重取后消失（不是留在桌上冒充关注）", async () => {
+    followMock(["r1", "r2"]);
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    fireEvent.click(screen.getByTestId("review-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name")).toHaveLength(2));
+
+    fireEvent.click(screen.getByTestId("review-follow-r1"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
+      .toEqual(["退款评审"]));
+  });
+
+  it("勾 2 行 → 选模块 → POST batch-move 带 review_ids + module_id，成功后收回批量条", async () => {
+    followMock();
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    expect(screen.queryByTestId("review-batch-bar")).toBeNull(); // 没选就没有批量条
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(await screen.findByTestId("review-batch-move"));
+    const target = await screen.findByTestId("review-move-target");
+    fireEvent.mouseDown(target.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes("登录模块"));
+      if (!o) throw new Error("下拉里没有登录模块");
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+    fireEvent.click(screen.getByTestId("review-move-ok"));
+    await waitFor(() => {
+      const c = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+        .find((x) => /\/case-reviews\/batch-move$/.test(String(x[0])));
+      expect(c).toBeTruthy();
+      expect(JSON.parse(String(c![1]?.body))).toEqual({
+        project_id: "p1", review_ids: ["r1", "r2"], module_id: "m1",
+      });
+    });
+    // 移动完清空选择：批量条该收回（否则「已选 2 项」挂在一条已移走的批次上）
+    await waitFor(() => expect(screen.queryByTestId("review-batch-bar")).toBeNull());
+  });
+
+  it("落点保持默认「未分类」→ body 的 module_id 是 null（不是字符串 __unfiled__）", async () => {
+    followMock();
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(await screen.findByTestId("review-batch-move"));
+    await screen.findByTestId("review-move-target"); // 打开即默认选中「未分类」，不碰下拉
+    fireEvent.click(screen.getByTestId("review-move-ok"));
+    await waitFor(() => {
+      const c = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+        .find((x) => /\/case-reviews\/batch-move$/.test(String(x[0])));
+      expect(c).toBeTruthy();
+      expect(JSON.parse(String(c![1]?.body))).toEqual({
+        project_id: "p1", review_ids: ["r1"], module_id: null,
+      });
+    });
+  });
+
+  it("空表文案分两种：关注轴说「还没关注」，常规轴说「点新建评审」", async () => {
+    // 两套 0 行（关注与否都空），否则「关掉关注轴回到常规文案」那条腿没法演：
+    // 若只是「筛后没行」，关掉轴就有行了，断言的是行数而不是文案分支。
+    const resp = (json: unknown) =>
+      ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/filter-meta")) return resp(REVIEW_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/case-review-modules/tree")) return resp({ tree: TREE, recycled: [] });
+      if (url.includes("/projects/p1/members")) return resp({ items: [] });
+      if (/\/case-reviews\?/.test(url)) return resp({ items: [], next_cursor: null, total: 0 });
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+
+    renderList();
+    await waitFor(() => expect(screen.getByText("还没有评审，点「新建评审」开始")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("review-followed-only"));
+    await waitFor(() => expect(screen.getByText("你还没关注任何评审（点行名左侧的星标关注）"))
+      .toBeTruthy());
+    expect(screen.queryByText("还没有评审，点「新建评审」开始")).toBeNull();
+  });
+
+  it("权限分得开：只有 update → 星与勾选框在、删除不在；只有 delete → 反过来", async () => {
+    // 为什么不能只测 READONLY：那条用例里 update 与 delete 同时缺席，把星的门从
+    // update 换成 delete 照样全绿（实测 F1 之外的恒绿腿）。两个角色各缺一半才分得出。
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["*:read", "review:review:update"] } });
+    followMock();
+    renderList();
+    await screen.findByTestId("review-follow-r1");
+    expect(boxes()).toHaveLength(2);
+    expect(screen.queryByTestId("review-del")).toBeNull();
+    cleanup();
+
+    followMock();
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["*:read", "review:review:delete"] } });
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    expect(screen.queryByTestId("review-follow-r1")).toBeNull();
+    expect(boxes()).toHaveLength(0);
+    expect(screen.queryByTestId("review-batch-bar")).toBeNull();
+    expect(screen.getAllByTestId("review-del")).toHaveLength(2); // 删除在 → 证明不是整页没权限
+  });
+
+  it("READONLY：星、勾选框、「我关注的」之外的写入口都不在 DOM", async () => {
+    useAuth.setState({ project: READONLY });
+    followMock(["r1"]);
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
+    expect(screen.queryByTestId("review-follow-r1")).toBeNull(); // 关注是写副作用，不借读位
+    expect(boxes()).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("review-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
+      .toEqual(["登录评审"])); // 只读也能按关注筛（读路径）
+  });
+});
+
+// ── D342：评审脑图（作用域树，只批状态不新开结构写）────────────────────────
+describe("D342 评审脑图", () => {
+  it("切到脑图：作用域树孤例进未分类，徽标直读 case.result，树上批结论开既有评审弹窗", async () => {
+    renderDetail();
+    await screen.findByTestId("review-detail-title");
+    fireEvent.click(within(screen.getByTestId("review-view")).getByText("脑图"));
+    await waitFor(() => expect(screen.getByTestId("review-minder")).not.toBeNull());
+    // 作用域树来自 /case-reviews/r1/minder（消费链钉住；effect 依赖 loading 会发两次，不断「恰好一条」）
+    expect(getsMinder().length).toBeGreaterThan(0);
+    expect(screen.getByTestId("minder-module-m1")).not.toBeNull();
+    expect(screen.getByTestId("minder-unfiled")).not.toBeNull();
+    expect(screen.getByTestId("minder-case-c9")).not.toBeNull();
+    // 结论徽标直读 case.result：c1=pass→「通过」（徽标用 review-minder-badge-c1）
+    expect(screen.getByTestId("review-minder-badge-c1").textContent).toContain("通过");
+    // 可写角色（PROJECT_ADMIN）：树上「批结论」钮在场，点开走既有单条评审弹窗（submit 端点）
+    fireEvent.click(screen.getByTestId("minder-case-mark-c9"));
+    const ok = await screen.findByTestId("review-submit-ok");
+    fireEvent.click(ok);
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST"
+        && /\/case-reviews\/r1\/cases\/c9\/results$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({ project_id: "p1", review_id: "r1", case_id: "c9", action: "pass" });
+    });
+  });
+
+  it("READONLY：脑图只读——树上「批结论」钮不渲染（徽标照画）", async () => {
+    useAuth.setState({ project: READONLY });
+    renderDetail();
+    await screen.findByTestId("review-detail-title");
+    fireEvent.click(within(screen.getByTestId("review-view")).getByText("脑图"));
+    await waitFor(() => expect(screen.getByTestId("review-minder")).not.toBeNull());
+    // 只读用户没有写入口：任何一条用例叶都不给「批结论」钮
+    expect(screen.queryByTestId("minder-case-mark-c1")).toBeNull();
+    expect(screen.queryByTestId("minder-case-mark-c9")).toBeNull();
+    // 正对照：徽标（读信息）照常画
+    expect(screen.getByTestId("review-minder-badge-c1")).not.toBeNull();
+  });
+});
+
+function getsMinder(): string[] {
+  return calls.filter((c) => c.method === "GET" && /\/case-reviews\/r1\/minder/.test(c.url)).map((c) => c.url);
+}
+
+// ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5）。桩按 size/current 真切片，两种模式才分得开。
+function mockManyReviews(total: number): void {
+  const all = Array.from({ length: total }, (_, i) => ({
+    ...REVIEW, id: "r" + (i + 1), num: 100000 + i,
+    name: i === 0 ? REVIEW.name : "评审" + (i + 1),
+  }));
+  const base = global.fetch;
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (/\/case-reviews\?/.test(url) && method === "GET") {
+      const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+      const size = Number(q.get("size") ?? 20);
+      const cur = Number(q.get("current") ?? 1);
+      const items = all.slice((cur - 1) * size, cur * size);
+      calls.push({ url, method, body: undefined });
+      return resp(200, { items, next_cursor: null, total: all.length });
+    }
+    return base(input as RequestInfo | URL, init);
+  }) as unknown as typeof fetch;
+}
+
+const size200ReviewCalls = (): number => calls.filter((c) =>
+  c.method === "GET" && /\/case-reviews\?/.test(c.url) && new URLSearchParams(
+    c.url.slice(c.url.indexOf("?") + 1)).get("size") === "200").length;
+
+describe("D395 表头全选范围", () => {
+  it("选择所有数据：按 200/页翻页拉全量，批量移动带全部 205 个 id", async () => {
+    mockManyReviews(205);
+    renderList();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("review-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("review-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("review-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200ReviewCalls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("review-batch-move"));
+    fireEvent.click(await screen.findByTestId("review-move-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/case-reviews/batch-move"));
+      expect(c).toBeTruthy();
+      expect((c!.body as { review_ids: string[] }).review_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+    mockManyReviews(205);
+    renderList();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200ReviewCalls();
+
+    fireEvent.click(screen.getByTestId("review-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("review-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(screen.getByTestId("review-batch-bar").textContent).toContain("已选 20 项"));
+    expect(size200ReviewCalls()).toBe(before);
   });
 });

@@ -1,6 +1,6 @@
 // 元素库页（T14，§11.4.11 / §11.5.4）：左 ui_module 树 + 右列表 + 新建弹窗 + 回收站三件套。
 // 契约（nav.spec.mjs 钉死）：根节点 data-testid="page-ui-elements" + PageHead 标题「元素库」
-// （每页恰好一个 .tp-page-title）。
+// 标题只登记给顶栏面包屑，正文里不再画标题块。
 // D47-b 步5d（照场景页 25862f3 / 用例页 992c3a5 同法，后端半边 = 222f843）：页码分页、
 // 关键词、模块筛选全部下推到后端（current/size 页码、keyword 只打 name、module_ids 重复键），
 // 本页不再「拉一页 200 条再本地过滤」。注意：模块口径与场景页同一条**直属**（ownModuleIds，
@@ -18,19 +18,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Table, Tag, Tooltip,
+  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip,
   Typography, message,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
+
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
+// D303：节点归一（生成物里 parent_id 是可选的）提到 shared——元素页/UI 用例页/ADB 用例页
+// 三处共用一份，别再各自复制第三份。
+import { toModNode as toMod } from "../shared/moduleTree";
 import { ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
@@ -59,14 +63,6 @@ const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
   { key: "used_by", label: "关联用例数" },
   { key: "upd", label: "更新时间" },
 ];
-
-/** 生成物里 UiModuleNode 的可选字段比 ModNode 宽（?: string|null），归一一下。 */
-function toMod(n: components["schemas"]["UiModuleNode"]): ModNode {
-  return {
-    id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort,
-    status: n.status, count: n.count, children: n.children.map(toMod),
-  };
-}
 
 function ElementsWorkbench() {
   const { project, user } = useAuth();
@@ -174,9 +170,14 @@ function ElementsWorkbench() {
   // 也就是说：这条依赖一旦回来，症状是「挂住」而不是「报红」，测试等于没守。
   // 测试侧因此加了请求风暴刹车（uiElements.test.tsx 的 LIST_STORM_CAP），让它红得出来。
   // tree 同理走 treeRef 镜像（上面那段），两个写者都不许进依赖。
+  // 请求代次：restore/purge/切回收站各自触发一次 load，两次在途时**只有最新那次**能落库——
+  // 旧的一次（还停在回收站视图的 load）回来晚了会把新视图的行与模板盖掉，正是「模块树画正常、
+  // 列表却停在回收站」的树/列表两把尺脱节（破 D180「行与模板同批」）。stale 结果一行不碰。
+  const loadGen = useRef(0);
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    const gen = ++loadGen.current;
     try {
       // 页码模式（D47-b 步5d）：current 一上线就是「这页要第几页」的唯一口径，
       // 请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
@@ -198,6 +199,10 @@ function ElementsWorkbench() {
         uiApi.moduleTree(pid, true),
         uiApi.listElements(q),
       ]);
+      // 代次门：两次 load 在途（restore/purge 触发的旧视图请求 + 切视图触发的新请求）时，
+      // 只有最新那次能落库；更旧的那次回来晚了就整批丢弃——否则它把「模块树已翻正常、
+      // 列表还停在回收站」的两把尺脱节盖到屏上（破 D180 行与模板同批）。
+      if (gen !== loadGen.current) return;
       const tm = t.tree.map(toMod); const rm = t.recycled.map(toMod);
       setTree(tm); setRecycledTree(rm);
       treeRef.current = { tree: tm, recycled: rm };
@@ -209,6 +214,8 @@ function ElementsWorkbench() {
       // D180：视图模板只在这一行（成功路径）追平点击——行与模板同一批提交；失败不碰。
       setShownRecycled(inRecycled);
     } catch (e) {
+      // 更旧的一次请求失败回来，不许盖掉在途新请求的清行/报错（两把尺子同病）。
+      if (gen !== loadGen.current) return;
       // D47-b 步5d：页码模式下失败**清行清 total**（旧「失败不清行」的口径随游标世界一起
       // 退役，这是有意分歧不是回归，scenes/uiCases 同款）：陈旧行 + 新 current 同屏就是
       // 「我在第几页」的两把尺子，与后端禁 cursor+current 同罪。故障仍摊开说（loadError
@@ -216,7 +223,10 @@ function ElementsWorkbench() {
       setRows([]);
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "元素列表加载失败");
-    } finally { setLoading(false); }
+    } finally {
+      // 只有最新那次 load 才许收起 spinner：旧的回来晚了一撤，就把新请求转着的圈灭了。
+      if (gen === loadGen.current) setLoading(false);
+    }
   }, [pid, inRecycled, kw, moduleId, current, pageSize, advFilter]);
   useEffect(() => { void load(); }, [load]);
 
@@ -394,10 +404,8 @@ function ElementsWorkbench() {
           antd Row 的 flex-wrap 就把右列整块折到下一行、横跨全宽（2026-11-22 截图实测）。 */}
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
         {/* 与左栏同构的一张面板卡：工具条 / 表 / 页码三段都住进卡体，两栏共用上下两条边。 */}
-        <Card size="small" styles={{ body: { padding: 0 } }}>
-        <div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>
-        {/* D220：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到元素库页。条件与左树
-            模块轴、回收站开关、关键词并行（后三者是取数/视图轴，不是替代关系）。 */}
+        <ListPanel toolbar={(<>
+        {/* D220：D47-a 三件套 + 关键词**同一条线**（2026-11-26 统一）：筛选在左、动作在右。 */}
         <ListToolbar
           projectId={pid} viewType="ui_element"
           filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
@@ -405,10 +413,20 @@ function ElementsWorkbench() {
           columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView canDeleteView
           valueOptions={{ locator_type: LOCATOR_OPTIONS }}
-        />
-        <FilterBar actions={(
+          filters={(
+          /* 关键词是服务端契约（D47-b 步5d）：打字只动 qText（受控现值），提交才进 load
+             依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
+             Input.Search 把三条路径都汇进 onSearch。onChange 里**绝不**发请求；
+             空/纯空白提交 = 不带 keyword 参数（scenes.tsx 步5b 同法）。 */
+          <Input.Search data-testid="ui-element-search" allowClear style={{ width: 240 }}
+            placeholder="搜索元素名" value={qText}
+            onChange={(e) => setQText(e.target.value)}
+            onSearch={(v) => patchFilters({ kw: v.trim() })} />
+          )}
+          extra={(
           <>
-            <Button icon={<ReloadOutlined />} data-testid="ui-element-reload" onClick={() => void load()}>刷新</Button>
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-element-reload"
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
             {canCreate && !inRecycled && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
                 onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
@@ -416,16 +434,7 @@ function ElementsWorkbench() {
               </Button>
             )}
           </>
-        )}>
-          {/* 关键词是服务端契约（D47-b 步5d）：打字只动 qText（受控现值），提交才进 load
-              依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
-              Input.Search 把三条路径都汇进 onSearch。onChange 里**绝不**发请求；
-              空/纯空白提交 = 不带 keyword 参数（scenes.tsx 步5b 同法）。 */}
-          <Input.Search data-testid="ui-element-search" allowClear style={{ width: 240 }}
-            placeholder="搜索元素名" value={qText}
-            onChange={(e) => setQText(e.target.value)}
-            onSearch={(v) => patchFilters({ kw: v.trim() })} />
-        </FilterBar>
+          )} />
         {/* 刻意不给 ×：脚注（:311）与空态都读 loadError，关掉这条等于把「元素没取到」
             擦成「还没有元素，点右上角新建元素」——消掉证据的那一下正好把故障演成实测空。 */}
         {loadError && (
@@ -470,9 +479,8 @@ function ElementsWorkbench() {
             description="这条是 Ctrl+K 直达带过来的：URL 里带着元素 id，页面把它认出来；行在当前页时会高亮那一行。"
             onClose={() => setHitId(null)} />
         )}
-        </div>
+        </>)}>
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
-          className="tp-inpanel"
           rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
           locale={{ emptyText: loadError ? (
             // 失败不许画成空（§11.7.5）：kind="error" + 真重试把手，文案逐字保留。
@@ -590,7 +598,7 @@ function ElementsWorkbench() {
             onPageSize={setPageSize}
           />
         </div>
-        </Card>
+        </ListPanel>
       </Col>
 
       {/* 新建元素：快速弹窗（§11.4.11） */}
@@ -718,7 +726,7 @@ export default function UiElementsPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-ui-elements" className="tp-fill-stack">
-      <PageHead title="元素库" descHover
+      <PageHead title="元素库"
         desc="项目共享的 UI 定位器资产，按模块归类；被未回收用例引用时删除/改定位器会被硬拦并点名引用者。" />
       <ProjectGate>{project ? <ElementsWorkbench /> : null}</ProjectGate>
     </div>

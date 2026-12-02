@@ -1,6 +1,7 @@
 // useAuth：token/user/当前项目；token 与当前项目在 localStorage，内存态经 Zustand。
 import { create } from "zustand";
 import { callLogout, get, getToken, onUnauthorized, post, setToken } from "../api/client";
+import { resetUiPrefsSync } from "../ui/uiPrefsSync";
 
 export interface UserOut {
   id: string;
@@ -49,6 +50,9 @@ export const useAuth = create<AuthState>((set, getState) => ({
     callLogout();
     setToken(null);
     localStorage.removeItem(PROJ_KEY);
+    // 远端偏好缓存按用户隔离：不清掉，下一个账号会继承上一个账号的布局
+    // （hydrate 有「同用户只跑一次」的短路，换人时必须让标记失效）。
+    resetUiPrefsSync();
     set({ user: null, project: null });
     onUnauthorized();
   },
@@ -69,13 +73,27 @@ export const useAuth = create<AuthState>((set, getState) => ({
         }
       }
       set({ user: u, project: proj, ready: true });
-      // 旧版本存下的项目快照没有 my_perms：静默补拉一次，避免按钮按兜底表误显示
-      if (proj && !proj.my_perms) void get<ProjectOut>("/projects/" + proj.id, { silent: true })
-        .then((fresh) => {
-          localStorage.setItem(PROJ_KEY, JSON.stringify(fresh));
-          set({ project: fresh });
-        })
-        .catch(() => undefined);
+      // 项目快照必须和库对得上（2026-11-25 业主实机）：localStorage 里的 tp_project 是
+      // 整体信任的，项目被删/库被重置/换了身份之后，顶栏就一直显示那串旧 uuid，
+      // 全站项目页对着一具尸体发请求（实测 ab8974c1… 已不存在 → /projects/{id} 403、
+      // 顶栏下拉里只剩一个别的项目）。所以进站一律回拉一次：
+      //   403/404 = 服务端明确说「这个项目对你没有了」→ 清快照，退回「先选项目」；
+      //   其它错误（网络抖动/500）= 状态未知 → 保留快照，不打断当前操作。
+      // 顺带把 my_perms 更新成服务端当前生效的那份（旧快照可能缺这个字段）。
+      if (proj) {
+        void get<ProjectOut>("/projects/" + proj.id, { silent: true })
+          .then((fresh) => {
+            localStorage.setItem(PROJ_KEY, JSON.stringify(fresh));
+            set({ project: fresh });
+          })
+          .catch((err: unknown) => {
+            const status = (err as { status?: number } | null)?.status;
+            if (status === 403 || status === 404) {
+              localStorage.removeItem(PROJ_KEY);
+              set({ project: null });
+            }
+          });
+      }
     } catch {
       set({ user: null, project: null, ready: true });
     }

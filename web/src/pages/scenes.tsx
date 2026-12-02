@@ -16,17 +16,23 @@
 // 已按单场景反查真列表）。1F T6 起「让 Pilot 生成」
 // 是真入口（跳 /bench 并预选当前项目），不再是说明占位——诚实原则不变：不做点了没动静的假按钮。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
+import { useSearchParams } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, Empty, Input, Menu, Modal, Row, Select, Space, Table, Tag,
+  Alert, Button, Card, Col, Drawer, Empty, Input, Menu, Modal, Row, Select, Space, Table, Tag,
   Tooltip, Typography, message,
 } from "antd";
-import { DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, UndoOutlined } from "../ui/icons";
+import AnchorMenu from "../ui/AnchorMenu";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import { get, ApiErr } from "../api/client";
 import { tpv } from "../theme";
+import SceneEditorPage from "../scene/SceneEditor";
+import { createSceneStore, selectDirty, type SceneStoreApi } from "../scene/store";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
@@ -34,13 +40,18 @@ import type { ModNode } from "../api/ModuleTree";
 import { downloadBlob } from "../api/ImportWizard";
 import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { sceneApi, type ScenarioImportEntry, type ScenarioListQuery, type ScenarioListRow } from "../api/scene";
+import { perfApi, type PerfCaseConvertOut } from "../api/performance";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+// D296：版本筛选（版本视图页点卡片跳过来时带 ?version_id=）
+import { versionApi, type VersionOption } from "../api/version";
+import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { STATUSES } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
+import { ratePct } from "../shared/passRate";
 import { ListPager } from "../shared/listPagination";
 import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, MemberRow, Page } from "../api/api";
@@ -67,6 +78,11 @@ const RUN_DOT: Record<string, { color: string; label: string }> = {
 // 「删除人/删除时间」是视图态列、操作列带恢复/彻底删除入口——都不进面板。
 const SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
+  { key: "id", label: "ID" },
+  { key: "version", label: "版本" },
+  { key: "creator", label: "创建人" },
+  { key: "env", label: "运行环境" },
+  { key: "pass", label: "通过率" },
   { key: "prio", label: "优先级" },
   { key: "tags", label: "标签" },
   { key: "mod", label: "模块" },
@@ -75,6 +91,7 @@ const SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "cron", label: "定时" },
   { key: "owner", label: "负责人" },
   { key: "upd", label: "更新时间" },
+  { key: "created", label: "创建时间" },
 ];
 
 // flatten / ownModuleIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
@@ -100,6 +117,17 @@ function toMod(n: components["schemas"]["ScenarioModuleNode"]): ModNode {
   };
 }
 
+/** D299 页签条样式：与站内卡片同一套 token，不引第二套配色。 */
+function tabStyle(active: boolean): React.CSSProperties {
+  return {
+    display: "inline-flex", alignItems: "center", padding: "3px 10px", borderRadius: 6,
+    cursor: "pointer", whiteSpace: "nowrap", fontSize: 12, lineHeight: "18px",
+    border: "1px solid " + (active ? "var(--tp-primary-500)" : "var(--tp-border)"),
+    background: active ? "var(--tp-bg-container)" : "transparent",
+    color: active ? "var(--tp-text-1)" : "var(--tp-text-3)",
+  };
+}
+
 function ScenesWorkbench() {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -112,6 +140,15 @@ function ScenesWorkbench() {
   const canRun = can(perms, "scenario:run");
   const canModCreate = can(perms, "scenario:module:create");
   const canModDelete = can(perms, "scenario:module:delete");
+  const canPerfCreate = can(perms, "performance:case:create");
+
+  // ── D299：场景多标签页 ────────────────────────────────────────────────────
+  // 与 MS 同形：列表是第一个页签，打开的场景各占一个页签，切走不卸载（画布实例、
+  // undo 栈、滚动位置都留着）。每个页签一份独立 store——这是先把 store 改成工厂
+  // 才敢做的事：单例 store 下两个实例会共用同一份 graph。
+  const [tabs, setTabs] = useState<{ id: string; name: string }[]>([]);
+  const [activeTab, setActiveTab] = useState<string>("list");
+  const tabStores = useRef(new Map<string, SceneStoreApi>());
 
   const [rows, setRows] = useState<Row[]>([]);
   const [tree, setTree] = useState<ModNode[]>([]);
@@ -122,6 +159,9 @@ function ScenesWorkbench() {
   // 在途/失败窗口里屏上留的还是正常行，按点击位挂回收模板就是给活行说谎（同 adbDevices.tsx:449-453）。
   const [shownRecycled, setShownRecycled] = useState(false);
   const [moduleId, setModuleId] = useState<string | null>(null);
+  // W4：≤1200px 左树收成抽屉（与接口页同款）
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // D47-b 步5b：输入框现值（qText）与**已提交**关键词（kw）分两个 state——打字只动 qText，
   // 进 load 依赖的是 kw。合并成一个的话「查询订单」打六个字发六条 GET；提交口只有
   // Enter/放大镜/allowClear 三处（api.tsx 步4b 同法，antd 5.29 的 Input.Search 把三条路径
@@ -130,6 +170,16 @@ function ScenesWorkbench() {
   const [kw, setKw] = useState("");
   // D284：标签筛选（精确）——与关键词同法：tagText 是输入框现值，tagKw 是已提交值
   // （回车/放大镜/清空才进 load 依赖），空/全空白 = 参数不上线。
+  // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
+  const [sp] = useSearchParams();
+  const gvVersion = useCurrentVersion(pid);
+  const setGvVersion = useGlobalVersion((s) => s.setVersion);
+  // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
+  // 否则会拿旧项目的版本 id 去筛，界面上看就是「这个项目的用例全没了」。
+  const bindGv = useGlobalVersion((s) => s.bind);
+  useEffect(() => { bindGv(pid); }, [bindGv, pid]);
+  const versionFilter = gvVersion ?? undefined;
+  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const [tagText, setTagText] = useState("");
   const [tagKw, setTagKw] = useState("");
   // D214：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
@@ -141,22 +191,47 @@ function ScenesWorkbench() {
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState<number | null>(null);
+  // D333：视图轴「只看我关注的」。与 kw/tag 同层（都走 patchFilters ⇒ 换条件必回第 1 页），
+  // 但刻意不进高级搜索 filter：它问的是「我和这一行的关系」，不是这一行的属性。
+  const [followedOnly, setFollowedOnly] = useState(false);
   // 三类筛选（模块/已提交关键词/回收站开关）只有 patchFilters 这一个写入口，「回第 1 页」
   // 钉在唯一入口处——停在第 7 页改筛选，落的是新条件下无关的切片甚至空页
   // （runs.tsx:84 / listPagination.tsx 注释③同款 hazard）；各 setState 漏接一个 reset 没人拦得住。
   // D214：高级搜索与列偏好也走同一个写入口（advFilter 是第四类筛选）。
   const patchFilters = useCallback((p: {
     moduleId?: string | null; kw?: string; tag?: string; inRecycled?: boolean; advFilter?: FilterDoc;
+    /** D296：undefined = 清空筛选（allowClear 走这条） */
+    versionFilter?: string;
+    /** D333：视图轴开关 */
+    followedOnly?: boolean;
   }): void => {
     if ("moduleId" in p) setModuleId(p.moduleId!);
     if ("kw" in p) setKw(p.kw!);
     if ("tag" in p) setTagKw(p.tag!);
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
     if ("advFilter" in p) setAdvFilter(p.advFilter!);
+    if ("followedOnly" in p) setFollowedOnly(p.followedOnly!);
+    if ("versionFilter" in p) setGvVersion(p.versionFilter ?? null);
     setCurrent(1);
-  }, []);
+    // D291：换筛选就是换集合——旧条件下的跨页全选不能带进新结果集
+    selAllRef.current = false;
+    setSelAll(false);
+    setSel([]);
+  }, [setGvVersion]);
+  // 四个快捷筛选（关键词/标签/版本/我关注的）收进「筛选」层：与接口页同一口径，
+  // 工具栏恒一行，生效条数写在按钮上。重置走 patchFilters 这一个写入口（含回第 1 页）。
+  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!followedOnly].filter(Boolean).length;
+  const resetQuick = (): void => {
+    setQText(""); setTagText("");
+    patchFilters({ kw: "", tag: "", versionFilter: undefined, followedOnly: false });
+  };
   const [loading, setLoading] = useState(false);
   const [sel, setSel] = useState<string[]>([]);
+  // D291（复刻 MS 表头全选范围）：false=普通勾选（sel ⊆ 当前页）；true=「当前筛选下的
+  // 全部数据」已选，此时 sel 是跨页全量 id，切页不按页清空（load 用 ref 判）。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
   const [restoring, setRestoring] = useState(false);
   // D261：跨项目复制。项目列表**开窗时才取**（其余操作都在当前项目内，首屏不该为
   // 一个偶尔用的入口多打一发）；`my_perms` 缺失时不禁用——真正的门禁在后端。
@@ -165,6 +240,12 @@ function ScenesWorkbench() {
   const [copyToTarget, setCopyToTarget] = useState<string | null>(null);
   const [copyToLoading, setCopyToLoading] = useState(false);
   const [copyToErr, setCopyToErr] = useState(false);
+  // D365：一键转压测。场景没有性能域槽位的（params/auth/assertions/提取器/数据集）
+  // 与「多步只取首请求」都进 discarded，弹窗原样回显——用户看清代价再决定去不去跑。
+  const [convertOpen, setConvertOpen] = useState(false);
+  const [convertSrc, setConvertSrc] = useState<{ id: string; name: string } | null>(null);
+  const [convertOut, setConvertOut] = useState<PerfCaseConvertOut | null>(null);
+  const [convertBusy, setConvertBusy] = useState(false);
   // 三态：加载中/拉挂了下不了结论，别把真成员判成「非项目成员」（shared/ownerName.ts）
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
   // 取数失败与「项目里真的没有场景」是两句话：把失败画成实测零，是把故障演成空数据
@@ -178,30 +259,40 @@ function ScenesWorkbench() {
   // 树与列表在同一次点击里必然先后落地（首帧取回树才可能点到节点），用 ref 镜像即可（api.tsx 步4b 同法）。
   const treeRef = useRef<{ tree: ModNode[]; recycled: ModNode[] }>({ tree: [], recycled: [] });
 
+  /** D291：列表查询条件的唯一组装点——load 与「全选所有数据」的翻页拉取共用，
+   *  避免两条路径各拼一套参数、筛出两份不同的集合。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number): ScenarioListQuery => {
+    // 页码模式（D47-b 步5b）：current 一上线就是「这页要第几页」的唯一口径，
+    // 请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
+    const q: ScenarioListQuery = { project_id: pid, size: sizeArg, current: currentArg };
+    if (inRecycled) q.recycled = true;
+    if (kw.trim()) q.keyword = kw.trim(); // 空/纯空白 = 不过滤，参数整个不上线
+    // D284：标签精确筛选（后端 FIND_IN_SET；不是包含匹配）
+    if (tagKw.trim()) q.tag = tagKw.trim();
+    // D296：按版本筛（undefined = 全部版本，参数不上线）
+    if (versionFilter) q.version_id = versionFilter;
+    // D214：空条件不上线（与 keyword 同口径）；非空才拼 filter JSON 串。
+    if (!isFilterEmpty(advFilter)) q.filter = JSON.stringify(advFilter);
+    // D333：视图轴走独立参数（后端 paginate 的 total 吃同一份条件，不是筛后本地截断）
+    if (followedOnly) q.followed_by_me = true;
+    if (moduleId) {
+      // **直属口径**（ownModuleIds = 只有选中节点自身），不是接口页那个 subtreeIds：
+      // 场景树徽标还是直属数，发子树就是「徽标写 3、列表出 7」的 R120 谎；子树化要
+      // 连后端徽标一起改、业主先裁（shared/moduleTree.ts ownModuleIds 注释记着这笔账）。
+      // 树里查不到该节点时不发 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
+      const sub = ownModuleIds(inRecycled ? treeRef.current.recycled : treeRef.current.tree, moduleId);
+      if (sub) q.module_ids = [...sub]; // 重复 query 键由 sceneApi.list 拼（list[str] 的收法）
+    }
+    return q;
+  }, [pid, inRecycled, kw, tagKw, moduleId, advFilter, versionFilter, followedOnly]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      // 页码模式（D47-b 步5b）：current 一上线就是「这页要第几页」的唯一口径，
-      // 请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
-      const q: ScenarioListQuery = { project_id: pid, size: pageSize, current };
-      if (inRecycled) q.recycled = true;
-      if (kw.trim()) q.keyword = kw.trim(); // 空/纯空白 = 不过滤，参数整个不上线
-      // D284：标签精确筛选（后端 FIND_IN_SET；不是包含匹配）
-      if (tagKw.trim()) q.tag = tagKw.trim();
-      // D214：空条件不上线（与 keyword 同口径）；非空才拼 filter JSON 串。
-      if (!isFilterEmpty(advFilter)) q.filter = JSON.stringify(advFilter);
-      if (moduleId) {
-        // **直属口径**（ownModuleIds = 只有选中节点自身），不是接口页那个 subtreeIds：
-        // 场景树徽标还是直属数，发子树就是「徽标写 3、列表出 7」的 R120 谎；子树化要
-        // 连后端徽标一起改、业主先裁（shared/moduleTree.ts ownModuleIds 注释记着这笔账）。
-        // 树里查不到该节点时不发 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
-        const sub = ownModuleIds(inRecycled ? treeRef.current.recycled : treeRef.current.tree, moduleId);
-        if (sub) q.module_ids = [...sub]; // 重复 query 键由 sceneApi.list 拼（list[str] 的收法）
-      }
       const [t, l] = await Promise.all([
         sceneApi.moduleTree(pid, true),
-        sceneApi.list(q),
+        sceneApi.list(buildListQuery(pageSize, current)),
       ]);
       const tm = t.tree.map(toMod); const rm = t.recycled.map(toMod);
       setTree(tm); setRecycledTree(rm);
@@ -214,9 +305,10 @@ function ScenesWorkbench() {
       // D180：模板只在这一行（成功路径）追平点击——行与模板同一批提交；失败路径不碰它，
       // 留在屏上的旧行继续按正常模板说话。
       setShownRecycled(inRecycled);
-      // 换页/换筛选都清空勾选：批量条只对**当前页的行**成立（runBlocked 的 rows.find
+      // 普通勾选：换页/换筛选都清空（批量条只对当前页的行成立，runBlocked 的 rows.find
       // 前校验就建立在这条不变量上——sel ⊆ 当前页 rows，不许有查无此行的勾）。
-      setSel([]);
+      // D291：全选模式下 sel 是跨页全量 id，切页必须保留（否则「选择所有数据」一翻页就丢）。
+      if (!selAllRef.current) setSel([]);
     } catch (e) {
       // D47-b 步5b：页码模式下失败**清行清 total**（旧「失败不清行」的世界随本地过滤一起
       // 退役了）：陈旧行 + 新 current 同屏就是「我在第几页」的两把尺子，与后端禁
@@ -227,7 +319,7 @@ function ScenesWorkbench() {
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "场景列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, inRecycled, kw, tagKw, moduleId, current, pageSize, advFilter]);
+  }, [buildListQuery, pid, inRecycled, pageSize, current]);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     setMembers(MEMBERS_LOADING);
@@ -238,6 +330,17 @@ function ScenesWorkbench() {
         for (const x of m.items) map[x.user_id] = x.name ?? x.account ?? x.user_id;
         setMembers(membersReady(map));
       } catch { setMembers(MEMBERS_FAILED); } // 如实标失败，不静默把 uuid 当名字摊出去
+    })();
+  }, [pid]);
+  // D296：URL 只做进场口径（版本视图页跳过来时写进全局一次；之后由顶栏/控件接管）
+  useEffect(() => {
+    const v = sp.get("version_id");
+    if (v) setGvVersion(v);
+  }, [sp, setGvVersion]);
+  // D296：版本下拉候选（版本管理关掉/无权限 → 空 → 控件不出现）
+  useEffect(() => {
+    void (async () => {
+      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
     })();
   }, [pid]);
 
@@ -395,6 +498,19 @@ function ScenesWorkbench() {
     } catch { /* toast */ }
   }
 
+  // D333：关注/取关一律以服务端回执为准（回执的 follower_count 是操作后现查的行数）。
+  // 不做「先翻本地旗标、失败再翻回来」的乐观更新：两个人同时点星时数字会各说各话。
+  async function toggleFollow(r: Row): Promise<void> {
+    try {
+      const out = r.followed ? await sceneApi.unfollow(pid, r.id) : await sceneApi.follow(pid, r.id);
+      if (followedOnly && !out.following) {
+        await load(); // 「我关注的」视图里取关 = 这行不该再在桌上
+      } else {
+        setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, followed: out.following } : x)));
+      }
+    } catch { /* toast */ }
+  }
+
   async function submitPurge(): Promise<void> {
     if (!purge) return;
     setPurging(true);
@@ -435,6 +551,22 @@ function ScenesWorkbench() {
       message.success("已复制 " + r.created + " 个场景（名称自动加「 - 副本」）");
       await load();
     } catch { /* toast */ } finally { setBusy(false); }
+  }
+
+  // D365：转压测（单场景）。后端 POST /performance-cases/convert 建性能用例、
+  // 搬不走的进 discarded 如实回显；这里把回执摊开给用户看，不做静默跳页。
+  async function openConvert(r: ScenarioListRow): Promise<void> {
+    setConvertSrc({ id: r.id, name: r.name });
+    setConvertOut(null);
+    setConvertOpen(true);
+    setConvertBusy(true);
+    try {
+      const out = await perfApi.convert({
+        project_id: pid, source_type: "scenario", source_id: r.id,
+      });
+      setConvertOut(out);
+    } catch { /* 409（无可压请求）/403/404 由 client 弹；弹窗留着可重试 */ }
+    finally { setConvertBusy(false); }
   }
 
   // D261：复制到别的项目。环境与模块是项目私有资产，副本到目标项目后不带环境、落在
@@ -539,6 +671,41 @@ function ScenesWorkbench() {
     } finally { setImporting(false); }
   }
 
+  // —— D291/D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）——
+  // 批量接口只收 scenario_ids，所以「所有数据」由前端按当前筛选翻页拉全量 id。
+  // 上限与后端 ScenarioBatchIn 同尺（shared/selectAll: MAX_SELECT_ALL），
+  // 超限时表头菜单里「所有数据」直接禁用并写明原因，不静默只选前 N 条。
+
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSel(on ? rows.map((r) => r.id) : []);
+  }
+
+  /** 全选当前筛选下的所有数据：按 200/页翻页拉 id（逻辑见 shared/selectAll） */
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await sceneApi.list(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      setSelAll(true);
+      setSel(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 个场景");
+    } catch {
+      // client 已统一提示；保持原选择不动（半截集合比原样更糟）
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+
   // —— 批量执行（D70 解禁：scenario_run 早已注册，此前只是按钮被锁着撒谎）——
   // 环境口径与场景编辑器顶栏同一条（SceneEditor 的 scene-env Select + DebugDrawer.startRun
   // 的 { project_id, env_id }）：env_id=null 就是「用场景自己配置的环境」，不是第三种
@@ -571,12 +738,15 @@ function ScenesWorkbench() {
   }
 
   const runBlocked = useMemo(() => {
+    // D291：全选跨页时 rows 只有当前页，找不到的行不能判成「没环境」——这类行交给后端
+    // scenario-batch-run 的预检（全有或全无）如实拒绝，前端不替它编结论。
+    if (selAll) return null;
     const missing = sel.filter((id) => {
       const r = rows.find((x) => x.id === id);
       return !runEnvId && !(r?.env_id ?? null);
     });
     return sel.length > 0 && missing.length > 0 ? missing : null;
-  }, [sel, rows, runEnvId]);
+  }, [selAll, sel, rows, runEnvId]);
 
   async function submitBatchRun(): Promise<void> {
     setBusy(true);
@@ -600,37 +770,14 @@ function ScenesWorkbench() {
       setRunOpen(false);
     }
   }
-  // —— D290：新建入口菜单自绘（不再用 antd Dropdown）——
+  // —— D290/D291：新建入口菜单自绘（不再用 antd Dropdown）——
   // 原实现用 Dropdown，但在 DPR 1.25 的内置浏览器里 rc-trigger 的对齐会失效：
   // 弹层停在预定位 -1000vw/-1000vh（实测 -9600px/-6320px），或按错误基准漂到
   // 文档右下角；表现为点「新建场景」只闪一下滚动条、菜单始终不出现。
-  // 自绘版在点击时用按钮的实时 rect 定位 fixed 菜单，坐标来自点击事件本身，
-  // 不做二次测量、不依赖 rc-trigger 的挂载时序。样式见 styles.css 的 D290 段。
+  // 自绘版在点击时用按钮的实时 rect 定位 fixed 菜单（ui/AnchorMenu），坐标来自
+  // 点击事件本身，不做二次测量、不依赖 rc-trigger 的挂载时序。
   const [newMenuOpen, setNewMenuOpen] = useState(false);
-  const [newMenuPos, setNewMenuPos] = useState({ top: 0, left: 0 });
   const newBtnRef = useRef<HTMLButtonElement | null>(null);
-
-  const toggleNewMenu = useCallback(() => {
-    const r = newBtnRef.current?.getBoundingClientRect();
-    if (!r) return;
-    setNewMenuPos({ top: r.bottom + 4, left: r.left });
-    setNewMenuOpen((v) => !v);
-  }, []);
-
-  // fixed 菜单不跟按钮走：页面滚动/窗口缩放/Esc 时收起，宁可不显示也不悬在错位置
-  useEffect(() => {
-    if (!newMenuOpen) return;
-    const close = (): void => setNewMenuOpen(false);
-    const onKey = (e: KeyboardEvent): void => { if (e.key === "Escape") close(); };
-    window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [newMenuOpen]);
 
   const newMenuItems = [
     { key: "blank", icon: <PlusOutlined />, label: "空白场景" },
@@ -647,28 +794,97 @@ function ScenesWorkbench() {
     if (key === "pilot") nav("/bench");
   }
 
+  /** 打开（或切到）一个场景页签：同一场景重复点只切页签，不新开第二个实例。 */
+  function openScene(r: Row): void {
+    if (!tabStores.current.has(r.id)) tabStores.current.set(r.id, createSceneStore());
+    setTabs((prev) => (prev.some((t) => t.id === r.id) ? prev : [...prev, { id: r.id, name: r.name }]));
+    setActiveTab(r.id);
+  }
+
+  /** 真关：先扔实例再删页签——页签一没，那一栏就没人渲染，store 随之被回收。 */
+  function dropTab(id: string): void {
+    tabStores.current.delete(id);
+    setTabs((prev) => prev.filter((t) => t.id !== id));
+    setActiveTab((cur) => (cur === id ? "list" : cur));
+  }
+
+  /** 关页签：画布有未保存改动先问一句（不静默丢草稿）。 */
+  function closeTab(id: string, name: string): void {
+    const st = tabStores.current.get(id);
+    if (st && selectDirty(st.getState())) {
+      Modal.confirm({
+        centered: true, title: "关闭「" + name + "」？",
+        content: "这个画布有未保存的改动，关掉就丢了（先按 Ctrl+S 保存）。",
+        okText: "关闭不保存", cancelText: "留下继续编辑", okButtonProps: { danger: true },
+        onOk: () => dropTab(id),
+      });
+      return;
+    }
+    dropTab(id);
+  }
+
+  // D291：当前页的全选/半选状态（表头自绘复选框用；全选模式下恒为勾选）
+  const pageAllChecked = rows.length > 0 && rows.every((r) => sel.includes(r.id));
+  const pageSomeChecked = !pageAllChecked && rows.some((r) => sel.includes(r.id));
+
+  // W4：桌面/窄屏共用同一棵树配置；窄屏时选中即关抽屉。
+  const treeNode = (
+    <Card size="small">
+      <ModuleTree
+        projectId={pid} tree={tree} recycled={recycledTree}
+        inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
+        selected={moduleId} onSelect={(id) => { patchFilters({ moduleId: id }); if (narrow) setTreeDrawerOpen(false); }}
+        onChanged={() => void load()}
+        canManage={canModDelete} canCreate={canModCreate}
+        apiBase="/scenario-modules" allLabel="全部场景" noun="场景"
+        // 树与列表在同一把 Promise.all 里，失败时两边一起停：不传给树的话，
+        // 回收站视图会在「没取到」时画一句「回收站是空的」。
+        loadError={loadError}
+      />
+    </Card>
+  );
+
   return (
     /* 满高页 + 主从（master–detail）两栏：口径同 api.tsx，两栏各一张吃满列高的面板卡，
        共用上下两条边。此前两栏是两套容器语义——左卡按内容长（1 个模块时实测一小截浮在
        视口里），右栏的筛选条/表/页码是列的裸子项，卡比列矮一截，页底再空一大片。 */
     <div className="tp-fill">
+      {/* D299 页签条：与 MS 同形——「场景列表」固定第一个且不可关，打开的场景各占一格。
+          切走只 display:none，画布实例/undo 栈不重建（所以切换是瞬时的、不丢滚动）。 */}
+      {tabs.length > 0 && (
+        <div data-testid="scene-tabs" style={{ flex: "0 0 auto", display: "flex", alignItems: "center",
+          gap: 6, paddingBottom: 8, overflowX: "auto" }}>
+          <span data-testid="scene-tab-list" role="tab" aria-selected={activeTab === "list"}
+            onClick={() => setActiveTab("list")} style={tabStyle(activeTab === "list")}>场景列表</span>
+          {tabs.map((t) => (
+            <span key={t.id} data-testid={"scene-tab-" + t.id} role="tab"
+              aria-selected={activeTab === t.id} onClick={() => setActiveTab(t.id)}
+              style={tabStyle(activeTab === t.id)}>
+              {t.name}
+              <span data-testid={"scene-tab-close-" + t.id} role="button" aria-label={"关闭-" + t.name}
+                onClick={(e) => { e.stopPropagation(); closeTab(t.id, t.name); }}
+                style={{ display: "inline-flex", marginLeft: 6 }}>
+                <CloseOutlined style={{ fontSize: 11 }} />
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="tp-fill-body" data-testid="scene-list-pane"
+        style={{ display: activeTab === "list" ? undefined : "none" }}>
       {/* wrap={false}：多行弹性容器的行高按内容算，交叉轴就没有确定高度可解（api.tsx 同判）。 */}
       <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
-      <Col flex="288px" className="tp-fill-side">
-        <Card size="small">
-          <ModuleTree
-            projectId={pid} tree={tree} recycled={recycledTree}
-            inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
-            selected={moduleId} onSelect={(id) => patchFilters({ moduleId: id })}
-            onChanged={() => void load()}
-            canManage={canModDelete} canCreate={canModCreate}
-            apiBase="/scenario-modules" allLabel="全部场景" noun="场景"
-            // 树与列表在同一把 Promise.all 里，失败时两边一起停：不传给树的话，
-            // 回收站视图会在「没取到」时画一句「回收站是空的」。
-            loadError={loadError}
-          />
-        </Card>
-      </Col>
+      {narrow ? (
+        <Col flex="120px" className="tp-fill-side" style={{ marginBottom: 8 }}>
+          <Button data-testid="scene-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+          <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+            open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+            {treeNode}
+          </Drawer>
+        </Col>
+      ) : (
+        <Col flex="288px" className="tp-fill-side">{treeNode}</Col>
+      )}
       {/* flex 基准必须是 0：`auto` 会拿表格内容的 max-content 当基准，288+宽表 > 行宽，
           antd Row 的 flex-wrap 就把右列整块折到下一行、横跨全宽（2026-11-22 截图实测）。 */}
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
@@ -686,61 +902,72 @@ function ScenesWorkbench() {
           allColumns={SCENARIO_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView={can(perms, "search:view:create")}
           canDeleteView={can(perms, "search:view:delete")}
-          extra={(
-          <Space wrap>
-          {/* 关键词是服务端契约（D47-b 步5b）：打字只动 qText（受控现值），提交才进 load
-              依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
-              Input.Search 把三条路径都汇进 onSearch（clear 图标点击也以 source:'clear' 触发它）。
-              第一个入参是 antd 给的当前值（clear 路径上是空串），不读闭包里的 qText——
-              onChange 里**绝不**发请求。空/纯空白提交 = 不带 keyword 参数。 */}
-          <Input.Search data-testid="scene-search" allowClear style={{ width: 220 }}
-            placeholder="搜索场景名" value={qText}
-            onChange={(e) => setQText(e.target.value)}
-            onSearch={(v) => patchFilters({ kw: v.trim() })} />
-          {/* D284：标签精确筛选（后端 FIND_IN_SET）——与关键词各打各的参数，并存不互相替代 */}
-          <Input.Search data-testid="scene-tags-filter" allowClear style={{ width: 170 }}
-            placeholder="标签（精确）" value={tagText}
-            onChange={(e) => setTagText(e.target.value)}
-            onSearch={(v) => patchFilters({ tag: v.trim() })} />
-          <Button icon={<ReloadOutlined />} data-testid="scene-reload" onClick={() => void load()}>刷新</Button>
-          {/* D274 导入：MS 场景工具栏有「导入」，此前本仓整条链缺失（差距清单 P0-1）。
-              只认本平台导出 JSON，不猜外部格式；权限与后端 scenario:create 同源。 */}
-          {canCreate && !inRecycled && (
-            <>
-              <input ref={importRef} type="file" accept=".json,application/json"
-                data-testid="scene-import-input" style={{ display: "none" }}
-                onChange={(e) => void onImportFile(e)} />
-              <Button icon={<ImportOutlined />} data-testid="scene-import" loading={importing}
-                onClick={() => importRef.current?.click()}>导入</Button>
-            </>
-          )}
-          {canCreate && !inRecycled && (
-            <>
-              <Button ref={newBtnRef} type="primary" data-testid="scene-new"
-                aria-haspopup="menu" aria-expanded={newMenuOpen} onClick={toggleNewMenu}>
-                <Space>新建场景<DownOutlined /></Space>
+          filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+          filters={(<>
+            {/* 左段 = 影响「看到什么」：关键词 / 标签 / 版本 / 视图轴「我关注的」。
+                此前这四件全塞在 extra 里，与动作同段右对齐——窄屏上按钮会跑到筛选框前面。
+                不包 <Space>：.tp-filterbar-main 自带 gap:8 + wrap。 */}
+            <Input.Search data-testid="scene-search" allowClear style={{ width: 180 }}
+              placeholder="搜索场景名" value={qText}
+              onChange={(e) => setQText(e.target.value)}
+              onSearch={(v) => patchFilters({ kw: v.trim() })} />
+            <Input.Search data-testid="scene-tags-filter" allowClear style={{ width: 160 }}
+              placeholder="标签（精确）" value={tagText}
+              onChange={(e) => setTagText(e.target.value)}
+              onSearch={(v) => patchFilters({ tag: v.trim() })} />
+            {versionOpts.length > 0 && (
+              <Select allowClear data-testid="scene-version-filter" style={{ width: 150 }}
+                placeholder="版本" value={versionFilter}
+                options={versionOpts.map((v) => ({
+                  value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                }))}
+                onChange={(v) => patchFilters({ versionFilter: v ?? undefined })} />
+            )}
+            {/* 回收站视图里不出现——那一页的星是「摘掉」用的，按关注筛一堆已回收的场景没有落点。 */}
+            {!inRecycled && (
+              <Button data-testid="scene-followed-only" type={followedOnly ? "primary" : "default"}
+                onClick={() => patchFilters({ followedOnly: !followedOnly })}>
+                我关注的
               </Button>
-              {newMenuOpen && createPortal(
-                <>
-                  <div className="tp-new-menu-mask" data-testid="scene-new-menu-mask"
-                    onClick={() => setNewMenuOpen(false)} />
-                  <div className="tp-new-menu" data-testid="scene-new-menu"
-                    style={{ top: newMenuPos.top, left: newMenuPos.left }}>
-                    <Menu mode="vertical" items={newMenuItems} selectable={false}
-                      onClick={({ key }) => onNewMenuPick(key)} />
-                  </div>
-                </>,
-                document.body,
-              )}
-            </>
-          )}
-          </Space>
-          )}
+            )}
+          </>)}
+          extra={(<>
+            {/* 右段 = 动作：刷新/导入图标化（同接口页），主按钮「新建场景」恒最右。 */}
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+              data-testid="scene-reload" onClick={() => void load()} /></Tooltip>
+            {canCreate && !inRecycled && (
+              <>
+                <input ref={importRef} type="file" accept=".json,application/json"
+                  data-testid="scene-import-input" style={{ display: "none" }}
+                  onChange={(e) => void onImportFile(e)} />
+                <Tooltip title="导入本平台导出的场景 JSON">
+                  <Button icon={<ImportOutlined />} aria-label="导入" loading={importing}
+                    data-testid="scene-import" onClick={() => importRef.current?.click()} />
+                </Tooltip>
+              </>
+            )}
+            {canCreate && !inRecycled && (
+              <>
+                <Button ref={newBtnRef} type="primary" data-testid="scene-new"
+                      aria-haspopup="menu" aria-expanded={newMenuOpen}
+                      onClick={() => setNewMenuOpen((v) => !v)}>
+                  <Space>新建场景<DownOutlined /></Space>
+                </Button>
+                <AnchorMenu open={newMenuOpen} anchor={newBtnRef.current}
+                  onClose={() => setNewMenuOpen(false)} testId="scene-new-menu">
+                  <Menu mode="vertical" items={newMenuItems} selectable={false}
+                    onClick={({ key }) => onNewMenuPick(key)} />
+                </AnchorMenu>
+              </>
+            )}
+          </>)}
         />
         {sel.length > 0 && !inRecycled && (
           <div data-testid="scene-batch-bar" style={{ marginBottom: 8 }}>
             <Space wrap>
-              <Typography.Text>已选 {sel.length} 项</Typography.Text>
+              <Typography.Text>
+                {selAll ? "已全选当前筛选下 " : "已选 "}{sel.length} 项
+              </Typography.Text>
               {/* 执行(选环境)：D70 真入口，D258 起一次 /scenario-batch-run 投递整批
                   （预检全有或全无，回包 failed[] 如实分账）。无 scenario:run 时不渲染
                   （按钮级权限点隐藏而非禁用，§11.5.1/D47 口径）。 */}
@@ -793,7 +1020,9 @@ function ScenesWorkbench() {
         {sel.length > 0 && inRecycled && canUpdate && (
           <div data-testid="scene-batch-bar-recycled" style={{ marginBottom: 8 }}>
             <Space wrap>
-              <Typography.Text>已选 {sel.length} 项</Typography.Text>
+              <Typography.Text>
+                {selAll ? "已全选当前筛选下 " : "已选 "}{sel.length} 项
+              </Typography.Text>
               {/* D255：回收站批量恢复。全有或全无的判据在后端，前端只负责说清方向。 */}
               <Button size="small" type="primary" data-testid="scene-batch-restore"
                 loading={restoring} onClick={() => {
@@ -813,7 +1042,8 @@ function ScenesWorkbench() {
                     },
                   });
                 }}>批量恢复</Button>
-              <Button size="small" data-testid="scene-batch-clear" onClick={() => setSel([])}>
+              <Button size="small" data-testid="scene-batch-clear"
+                onClick={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}>
                 取消选择
               </Button>
               {canDelete && (
@@ -828,8 +1058,19 @@ function ScenesWorkbench() {
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           className="tp-inpanel"
           rowSelection={(!inRecycled || canUpdate) ? {
-            selectedRowKeys: sel, onChange: (ks) => setSel(ks as string[]),
-            columnWidth: 36,
+            selectedRowKeys: sel,
+            // 手动勾/取消 = 退出「所有数据」模式：从这一刻起 sel 又是可见集合的子集
+            onChange: (ks) => { selAllRef.current = false; setSelAll(false); setSel(ks as string[]); },
+            columnWidth: 64,
+            // D291/D395：表头 = 复选框 + 范围箭头（复刻 MS：选择可见数据 / 选择所有数据）
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="scene"
+                allSelected={selAll} pageAll={pageAllChecked} pageSome={pageSomeChecked}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
           } : undefined}
           locale={{ emptyText: loadError ? (
             <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -845,12 +1086,40 @@ function ScenesWorkbench() {
               // 回车的那半截关键词不许替用户背锅（D134 的归因链、api.tsx 步4b 同口径）。
               description={shownRecycled ? "回收站是空的"
                 : kw.trim() ? "没有匹配的场景，换个关键词试试"
-                  : moduleId ? "这个模块下没有场景（换个模块或看「未分类」）"
-                    : canCreate ? "还没有场景，点右上角新建" : "还没有场景（你没有新建权限）"} />
+                  : followedOnly ? "没有你关注的场景（点行名旁边的星关注一个）"
+                    : moduleId ? "这个模块下没有场景（换个模块或看「未分类」）"
+                      : canCreate ? "还没有场景，点右上角新建" : "还没有场景（你没有新建权限）"} />
           ) }}
           columns={applyColumnPrefs([
-            { key: "name", title: "名称", dataIndex: "name", width: 200, render: (v: string) => (
-              <span data-testid="scene-row-name">{v}</span>) },
+            { key: "name", title: "名称", dataIndex: "name", width: 200, render: (v: string, r) => (
+              <Space size={4}>
+                <span data-testid="scene-row-name">{v}</span>
+                {/* D333：回收站里的行也画星——回收站列表照样带 followed，星必须是摘得掉的
+                    （后端 scenario_follow/unfollow 因此刻意不判回收站，理由写在服务函数里）。
+                    权限按 scenario:update：关注是写副作用，不借读位。 */}
+                {canUpdate && (
+                  <Button type="text" size="small" data-testid={"scene-follow-" + r.id}
+                    data-followed={r.followed ? "1" : "0"}
+                    aria-label={r.followed ? "取消关注" : "关注"}
+                    onClick={() => void toggleFollow(r)}
+                    icon={<StarOutlined
+                      style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+                )}
+              </Space>) },
+            // D292：MS 场景列表补列。ID 是机器标识，短显 + 全文 tooltip；版本是乐观锁计数；
+            // 通过率无终态画「—」（0% 是结论，不是没结论）。
+            { title: "ID", key: "id", width: 100, render: (_, r) => (
+              <Tooltip title={r.id}><Typography.Text className="tp-text-sm" type="secondary"
+                data-testid={"scene-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text></Tooltip>) },
+            { title: "版本", key: "version", width: 70, render: (_, r) => (
+              <Tag data-testid={"scene-version-" + r.id}>v{r.version}</Tag>) },
+            { title: "创建人", key: "creator", width: 100, render: (_, r) => (
+              <span data-testid={"scene-creator-" + r.id}>{r.created_by_name ?? "—"}</span>) },
+            { title: "运行环境", key: "env", width: 110, render: (_, r) => (
+              <span data-testid={"scene-env-" + r.id}>{r.env_name ?? "—"}</span>) },
+            { title: "通过率", key: "pass", width: 80, render: (_, r) => (
+              <span data-testid={"scene-pass-" + r.id}>
+                {r.pass_rate == null ? "—" : ratePct(r.pass_rate)}</span>) },
             // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
             // 单元格再按 r.status 逐行兜底。
             // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
@@ -911,6 +1180,11 @@ function ScenesWorkbench() {
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-updated">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
+            // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
+            { title: "创建时间", key: "created", width: 150, render: (_, r) => (
+              <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
+                {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) },
             { title: "", key: "ops", width: 150, render: (_, r) => (
               // D180：行身份逐行认 r.status，不认视图旗标——视图翻转与 refetch 之间那截窗口里
               // （以及取数一直失败期间）屏上还是活行，「彻底删除」长到活行上不是样式错，
@@ -934,7 +1208,13 @@ function ScenesWorkbench() {
                   <Space size={4}>
                     {/* 画布路由 #/scene/:id 随 T19 落地：入口从此处直达编辑器 */}
                     <Button size="small" type="link" data-testid="scene-open-canvas"
-                      onClick={() => nav("/scene/" + r.id)}>打开画布</Button>
+                      onClick={() => openScene(r)}>打开画布</Button>
+                    {/* D365：一键转压测——搬请求面、如实回显丢弃清单（性能域无
+                        params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。 */}
+                    {canPerfCreate && (
+                      <Button size="small" type="link" data-testid={"scene-convert-perf-" + r.id}
+                        onClick={() => void openConvert(r)}>转压测</Button>
+                    )}
                     {canUpdate && (
                       <Tooltip title="编辑标签">
                         <Button size="small" type="text" icon={<EditOutlined />}
@@ -1085,6 +1365,45 @@ function ScenesWorkbench() {
         </Space>
       </Modal>
 
+      {/* D365：转压测回执。搬不动的字段摊开给用户看（params/auth/assertions/提取器/
+          数据集 + 多步只取首请求），不假装搬全了。 */}
+      <Modal centered open={convertOpen} title="转压测结果"
+        okText="关闭" cancelText="" footer={
+          <Button data-testid="scene-convert-close" onClick={() => setConvertOpen(false)}>关闭</Button>
+        } data-testid="scene-convert-modal" confirmLoading={convertBusy}
+        onOk={() => setConvertOpen(false)} onCancel={() => setConvertOpen(false)}>
+        {convertOut ? (
+          <Space direction="vertical" style={{ width: "100%" }}>
+            <Typography.Text data-testid="scene-convert-case" className="tp-text-sm">
+              已生成性能用例「{convertOut.perf_case.name}」（源：{convertOut.source.name}）
+            </Typography.Text>
+            {convertOut.discarded.length > 0 ? (
+              <div data-testid="scene-convert-discarded">
+                <Typography.Text className="tp-text-sm" type="secondary">搬不动、未进性能用例：</Typography.Text>
+                <ul style={{ margin: "6px 0", paddingLeft: 18 }}>
+                  {convertOut.discarded.map((d, i) => (
+                    <li key={i} data-testid={"scene-convert-discard-" + i}
+                      style={{ fontSize: 12, color: tpv.text[3] }}>
+                      <Tag style={{ marginRight: 6 }}>{d.field}</Tag>{d.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <Typography.Text className="tp-text-sm" type="success">请求面已完整搬入，无丢弃项。</Typography.Text>
+            )}
+          </Space>
+        ) : convertBusy ? (
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-convert-pending">
+            正在转出……
+          </Typography.Text>
+        ) : (
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-convert-empty">
+            转出未成功（见上方提示），可关闭后重试。
+          </Typography.Text>
+        )}
+      </Modal>
+
       {/* D261：跨项目复制。两处私有资产不跟随（环境清空、模块落未分类），必须写在
           弹窗里——否则用户到目标项目运行失败时，病因与现场隔着一次跳项目。 */}
       <Modal centered open={copyToOpen}
@@ -1175,6 +1494,15 @@ function ScenesWorkbench() {
         </Space>
       </Modal>
     </Row>
+      </div>
+      {tabs.map((t) => (
+        <div key={t.id} data-testid={"scene-pane-" + t.id}
+          style={{ display: activeTab === t.id ? "flex" : "none", flex: "1 1 auto", minHeight: 0,
+            flexDirection: "column", overflow: "auto" }}>
+          <SceneEditorPage sceneId={t.id} store={tabStores.current.get(t.id)} embedded
+            onClose={() => closeTab(t.id, t.name)} />
+        </div>
+      ))}
     </div>
   );
 }
@@ -1183,7 +1511,7 @@ export default function ScenesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-scene" className="tp-fill-stack">
-      <PageHead title="场景编排" descHover
+      <PageHead title="场景编排"
         desc="多步骤场景的画布与列表双模式；步骤可调试草稿，也可执行已保存版本。" />
       <ProjectGate>{project ? <ScenesWorkbench /> : null}</ProjectGate>
     </div>

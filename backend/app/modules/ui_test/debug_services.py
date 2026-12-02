@@ -58,6 +58,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.core.automation_sync import sync_automation_case_status
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.service import ctx_from_actor, ensure_project_access, service, trigger_from_entry
@@ -66,6 +67,7 @@ from app.modules.execution.models import RunEvent, RunRecord
 from app.modules.execution.services import new_run
 from app.modules.ui_test.case_services import _case, _element_ids
 from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
+from app.shared.env_domains import default_domain
 from app.shared.visibility import assert_row_visible
 
 UI_RUN_TASK_NAME = "ui_case.run"
@@ -137,7 +139,10 @@ async def _env_via_registry(ctx, project_id: str, env_id: str | None) -> dict[st
         {"project_id": project_id, "env_id": env_id}), ctx)
     data = out.model_dump()
     return {"vars": {str(k): str(v) for k, v in data["vars"]},
-            "env_name": data.get("env_name") or None}
+            "env_name": data.get("env_name") or None,
+            # 域名设置按 API 模块配置；UI 执行核只有 base_url 变量，没有模块概念，
+            # 因此只取「默认域名」（模块键为空串那条）做兜底，绝不猜某个模块。
+            "domains": data.get("domains") or []}
 
 
 # ══════════════════════════ resolve（内部件） ══════════════════════════
@@ -177,6 +182,12 @@ async def _resolve_parts(db, ctx, c: UiCase) -> tuple[dict[str, dict], dict[str,
     commands = [s for s in (c.steps or []) if isinstance(s, dict)]
     env = await _env_via_registry(ctx, c.project_id, c.env_id)
     variables = env["vars"]
+    # 环境「域名设置」的默认项兜底成 base_url（MeterSphere 的 UI 用例同样吃 base_url）。
+    # 只在变量层没有 base_url 时才填：显式变量永远比域名设置的默认值更具体。
+    if "base_url" not in variables:
+        d = default_domain(env.get("domains"))
+        if d:
+            variables = {**variables, "base_url": d}
     ids = _element_ids(c.steps)
     elements: dict[str, dict] = {}
     problems: list[str] = []
@@ -347,6 +358,7 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
                     c2.last_run_at = _now()
                     c2.last_run_status = "error"
                     await db.commit()
+                await sync_automation_case_status(db, run=rec, status="error", actor=actor)
             return {"status": "error", "run_id": run_id, "result": None,
                     "artifacts": [], "elapsed_ms": 0, "env_name": env_name,
                     "message": reason[:300]}
@@ -418,6 +430,8 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
                 c2.last_run_at = _now()
                 c2.last_run_status = status
                 await db.commit()
+            # D292：计划开关打开时回填关联功能用例状态；失败不影响 run 终态。
+            await sync_automation_case_status(db, run=rec, status=status, actor=actor)
         return {"status": status, "run_id": run_id, "result": result,
                 "artifacts": art_refs, "elapsed_ms": elapsed_ms, "env_name": env_name,
                 "message": message}
@@ -600,6 +614,14 @@ async def ui_case_run(payload: UiCaseRunIn, ctx) -> UiRunEnqueueOut:
     assert_row_visible(c, ctx, what="UI 用例不存在")
     if c.status == STATUS_RECYCLED:
         raise ApiError("not_found", "UI 用例不存在（在回收站）", 404, {"case_id": c.id})
+    # D308：停用 = 拒绝执行（业主定调「停用按拒绝入列」的执行侧延伸）。
+    # 这里拦的是**正式执行**（进 run 记录、进报告、进计划）；调试（ui_case_debug）不拦——
+    # 调试的定义就是「不产生正式结论的试跑」，停用要拦的恰恰是产生结论的那条路。
+    # 409 而非 404：与 plan_link_create 的 subject_disabled 同码同义（数据在、能看、不许跑），
+    # 把可修复的状态说成不存在会让用户去找一条明明还在的用例。
+    if not c.enabled:
+        raise ApiError("subject_disabled", "UI 用例已停用，不能执行（先启用再跑）", 409,
+                       {"case_id": c.id, "name": c.name})
     mode = get_settings().exec_mode
     if mode == "celery" and not await _broker_alive():
         raise ApiError("executor_unavailable",
@@ -612,7 +634,8 @@ async def ui_case_run(payload: UiCaseRunIn, ctx) -> UiRunEnqueueOut:
                         env_name=env["env_name"],
                         trigger=trigger_from_entry(ctx.entry),
                         created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().ui_default_max_runtime_ms)
+                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
+                        plan_id=ctx.plan_id)
     rid = rec.id
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,

@@ -441,3 +441,96 @@ def parse_postman(text: str) -> ParseOutcome:
     if not out.items and not out.errors:
         out.errors.append("集合里没有任何带 request 的条目")
     return out
+
+
+# —————————————————————— HAR（浏览器录制，D347 / §A15）——————————————————
+# 只落接口定义（§7.1 请求对象），不做 HAR→场景结构（导入器只产 ApiDefinition，A15 的
+# 第二腿「吃 MS 自有导出包」另裁不做）。每个 entry 一条接口：method + url 拆成冲突路径 +
+# query；headers 丢 Host（url 已含）其余保留；postData 按 mimeType 归到 json/form/text。
+
+def _har_url_split(raw: str) -> str:
+    """完整 URL → 冲突键用的路径部分：去 scheme://host、去 query。"""
+    rest = raw
+    if "://" in rest:
+        hostpart = rest.split("://", 1)[1]
+        slash = hostpart.find("/")
+        rest = hostpart[slash:] if slash >= 0 else ""
+    qpos = rest.find("?")
+    if qpos >= 0:
+        rest = rest[:qpos]
+    return rest if rest.startswith("/") else "/" + rest
+
+
+def _har_body(post: Any, errors: list[str], where: str) -> dict[str, Any]:
+    if not isinstance(post, dict):
+        return {"type": "none"}
+    mime = str(post.get("mimeType") or "")
+    text_val = str(post["text"]) if post.get("text") is not None else None
+    if "json" in mime:
+        # 显式 json mime：原样保留 raw 体（不丢用户写的东西）；解析失败只报人话、类型仍 json。
+        if text_val:
+            try:
+                json.loads(text_val)
+            except json.JSONDecodeError:
+                errors.append(f"{where}：postData 标称 JSON 但解析失败，原样保留（按 json 导入）")
+        return {"type": "json", "content": text_val}
+    if "urlencoded" in mime:
+        return {"type": "form", "content": text_val}
+    return {"type": "text", "content": text_val}
+
+
+def parse_har(text: str) -> ParseOutcome:
+    out = ParseOutcome()
+    doc, err = _load(text)
+    if err is not None or doc is None:
+        out.errors.append(err or "内容无法解析")
+        return out
+    log = doc.get("log")
+    if not isinstance(log, dict):
+        out.errors.append("不是 HAR 文档：缺 log 字段（HAR 根形是 {log: {entries: []}}）")
+        return out
+    entries = log.get("entries")
+    if entries is None:
+        out.errors.append("HAR 缺 log.entries：没有可导入的请求")
+        return out
+    if not isinstance(entries, list):
+        out.errors.append("log.entries 应为数组，收到 " + type(entries).__name__)
+        return out
+    if not entries:
+        out.errors.append("log.entries 为空：HAR 里没有任何请求")
+        return out
+    for i, e in enumerate(entries):
+        where = f"entries[{i}]"
+        if not isinstance(e, dict):
+            out.errors.append(f"{where}：条目应为对象，已忽略")
+            continue
+        req = e.get("request")
+        if not isinstance(req, dict):
+            out.errors.append(f"{where}：缺 request 字段，已忽略")
+            continue
+        method = str(req.get("method") or "GET").upper()
+        if method not in _METHOD_SET:
+            out.errors.append(f"{where}：不支持的 HTTP 方法 {method}，已忽略")
+            continue
+        url = str(req.get("url") or "")
+        if not url:
+            out.errors.append(f"{where}：缺 url，已忽略")
+            continue
+        path = _har_url_split(url)
+        qs = req.get("queryString")
+        params = _pair_list(qs, "queryString", where, out.errors) if isinstance(qs, list) else []
+        headers: list[list[str]] = []
+        raw_headers = req.get("headers")
+        if isinstance(raw_headers, list):
+            for h in raw_headers:
+                if isinstance(h, dict) and isinstance(h.get("name"), str):
+                    if h["name"].lower() == "host":
+                        continue  # url 已含 host，重复进 §7.1 headers 是噪音
+                    headers.append([h["name"], "" if h.get("value") is None else str(h.get("value"))])
+        out.items.append(ImportItem(
+            name=(method + " " + path)[:200], method=method, path=path or "/",
+            request=_request_obj(method, url, params=params, headers=headers,
+                                 body=_har_body(req.get("postData"), out.errors, where)),
+            source_ref=f"HAR {where} / {url}",
+        ))
+    return out

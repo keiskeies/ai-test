@@ -14,6 +14,12 @@ dependencies = [
   "asyncmy>=0.2.9",
   "alembic>=1.13",
   "httpx>=0.27",
+  # D355：xpath 断言（shared/assertions.py 的 xpath 分支）。它此前只是传递依赖，
+  # 而前端 req.ts 正因如此故意不收 XPath——现在把它收成直接依赖，那条注释同步作废。
+  # 上限 `<7` 不是保守：安全侧读数（实体不展开、`Maximum entity amplification factor
+  # exceeded`、`resolve_entities` 的 2×2 四配置）全部实测于 lxml 6.1.3 + libxml2 2.11.9，
+  # 大版本升级会换 libxml2，那批结论要重测才能沿用。
+  "lxml>=6.1,<7",
   "openai>=1.40",
   "redis>=5.0",
   "celery>=5.4",
@@ -33,6 +39,12 @@ dependencies = [
   # 1D ADB 测试（§5.4 点名，蓝图唯一新增依赖）。import 惰性（execution/adb_core.py 里才
   # import，同 playwright 的 R95 教训），import-linter 契约 4 保证 execution 零 app.modules。
   "uiautomator2>=3.0",
+  # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 惰性（shared/sql_exec.py）。
+  # SQL Server 走 mssql+aioodbc，另需系统 ODBC Driver 18 for SQL Server。
+  "asyncpg>=0.29",
+  "aioodbc>=0.5",
+  "oracledb>=2.0",
+  "pyodbc>=5.1",
 ]
 
 [project.optional-dependencies]
@@ -61,8 +73,9 @@ ignore = ["B008","E501"]
 [tool.mypy]
 python_version = "3.12"
 # 口径与 ruff 一致：**全局不开** ignore_missing_imports——那样等于让 mypy 对任何
-# 拼错的 import 闭嘴（`from app.core.errros import X` 也能过）。唯一豁免是 celery：
-# 它装了但没有 py.typed 标记，属"库自己没声明类型"，不是我们引用错了东西。
+# 拼错的 import 闭嘴（`from app.core.errros import X` 也能过）。豁免只给
+# 「装了但没有 py.typed 标记」的库（celery / uiautomator2 / lxml），
+# 那属"库自己没声明类型"，不是我们引用错了东西。
 [[tool.mypy.overrides]]
 module = ["celery.*"]
 ignore_missing_imports = true
@@ -72,6 +85,19 @@ ignore_missing_imports = true
 # 只豁免它自身的包，`uiautomator2.ext.*` 之类同源；绝不宽松到全局。
 [[tool.mypy.overrides]]
 module = ["uiautomator2.*"]
+ignore_missing_imports = true
+
+# D355：lxml 同口径。实测 `site-packages/lxml/` 下没有 `py.typed`（不是推断：
+# 台账 §162.3 用生产 venv 直接列过目录），所以 `from lxml import etree` 会报
+# missing library stubs。`lxml.html` / `lxml.etree` 同源，只豁免它自己的包。
+[[tool.mypy.overrides]]
+module = ["lxml.*"]
+ignore_missing_imports = true
+
+# 数据库驱动：aioodbc / pyodbc 未声明 py.typed（库自身没带类型标记，不是引用错误）。
+# 只豁免这两个包；SQLAlchemy 侧的类型由 dialect 自己提供，asyncpg/oracledb 带类型。
+[[tool.mypy.overrides]]
+module = ["aioodbc.*", "pyodbc.*"]
 ignore_missing_imports = true
 
 [tool.importlinter]
@@ -127,6 +153,15 @@ modules = [
   "app.modules.mock",
   # D202：share（分享链接）是领域模块。
   "app.modules.share",
+  # D293/D294/D295：性能测试、公共用例库、项目版本三个领域模块。同样必须显式登记，
+  # 否则本契约对它们零扫描而清单照样「kept」（R64 假绿坑）。
+  "app.modules.performance",
+  "app.modules.publiccase",
+  "app.modules.versioning",
+  # D344：objectchange（对象变更时间线读面）是领域模块——只读自己的 shared 表
+  # object_change + core，零横向 import（写腿由 defect/env 各调一次 shared.record_change，
+  # 反向不 import 领域模块）。漏登记 = 契约 1 对它零扫描而清单照样「kept」（R64 假绿坑）。
+  "app.modules.objectchange",
 ]
 
 [[tool.importlinter.contracts]]
@@ -157,6 +192,14 @@ source_modules = [
   # 工作台统计（§11.5.2）：composition 模块，与 search 同类（正向读领域模型），
   # 同理必须登记——「组合层也不许认识 agent」，漏登记就是假绿。
   "app.modules.workbench",
+  # D343：analysis 是 composition 模块（与 search/workbench 同类，正向读 functional/testplan 领域模型），
+  # 不进契约 1 的独立清单（它按设计跨域读数走表名反射 / 正向 import），但必须进本清单——
+  # 「组合层也不许认识 agent」，漏登记就是假绿（R64）。
+  "app.modules.analysis",
+  # D388：track 是 composition 模块（测试管理首页三条只读统计 slice，与 analysis/workbench 同族，
+  # 正向读 defect/testplan 领域模型），不进契约 1 独立清单，但必须进本清单——
+  # 「组合层也不许认识 agent」，漏登记就是假绿（R64）。
+  "app.modules.track",
   # 1C：ui_test 是领域模块（不是 composition 层），必须进本清单——登记了才被扫。
   "app.modules.ui_test",
   # 1D：adb_test 是领域模块（不是 composition 层），同款——登记了才被扫。
@@ -185,6 +228,9 @@ source_modules = [
   "app.modules.mock",
   # D202：share 是领域模块（不是 composition 层），同款登记。
   "app.modules.share",
+  # D344：objectchange（对象变更时间线读面）是领域模块——只读 shared 表 + core，零横向
+  # import，也不认识 agent。同款登记（漏登记 = 本契约对它零扫描，R64 假绿坑）。
+  "app.modules.objectchange",
 ]
 forbidden_modules = ["app.modules.agent"]
 [[tool.importlinter.contracts]]
@@ -192,7 +238,8 @@ name = "execution 执行核依赖闭包最小（可被一切复用）"
 type = "forbidden"
 source_modules = ["app.modules.execution"]
 forbidden_modules = ["app.modules"]
-# ledger R28：执行核 = shared + stdlib + httpx；服务层需要跨模块信息时用 SQL 表名 join，
+# ledger R28：执行核 = shared + stdlib + httpx + lxml（D355 的 xpath 断言，只在
+# shared/assertions.py 单点 import）；服务层需要跨模块信息时用 SQL 表名 join，
 # 不 import 领域模块。api_test → execution 的正向依赖不受本契约影响（execution 是底层）。
 # ledger R26：agent 是编排模块（与 main.py 装配层同类），可正向读取领域模块；
 # 反向（领域模块认识 agent）禁止 —— 保证业务模块可被 agent 之外的一切复用。

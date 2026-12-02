@@ -1,0 +1,340 @@
+"""MeterSphere 对齐批：环境导入 / 性能用例复制与恢复 / 性能报告删除 / 系统参数。
+
+钉的契约（一条判断一条用例）：
+
+1. **环境导入**（POST /environment-import，对齐 MS 项目环境页「导入」）：
+   - reject（默认）：与库内任一同名 → 409 且**零写入**（整批预校验、一次提交）；
+   - skip：同名跳过、其余照常建，回执给 created/skipped；
+   - 文件内重名 409；config 非法 422 且零写入。
+2. **性能用例复制**（POST /performance-cases/{id}/copy）：深拷贝请求头/体/断言/负载/环境/标签/
+   版本/公开性；同项目正常用例重名 409；不复制历史报告。
+3. **回收站恢复**（POST .../restore）：只有 recycled 的能恢复；恢复后历史报告仍可读。
+4. **性能报告删除**（POST /performance-reports/{run_id}/delete）：真删 perf_run + perf_run_sample，
+   用例本体不动；跨项目 404。
+5. **系统参数**（GET/PUT /system-parameters，对齐 MS「系统参数设置 / 基本配置」）：
+   - 四个键恰好齐全；空串 = 清除；
+   - 非 http(s) / site_url 带路径 → 422 且**零写入**（不落半截值）；
+   - 非系统管理员：读 403、写 403，details.perm 指名；
+   - 表形状 = 迁移 0068（system_parameter 的列都在）。
+"""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+from sqlalchemy import select, text
+
+from app.modules.performance.models import PerfRun, PerfRunSample
+from app.modules.performance.services import set_transport  # noqa: F401  顶层触发注册
+
+_BASE = "/api/v1"
+
+
+@pytest.fixture(autouse=True)
+def _mock_http():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True}, headers={"content-type": "application/json"})
+
+    set_transport(httpx.MockTransport(handler))
+    yield
+    set_transport(None)
+
+
+async def _project(client, h, name: str) -> str:
+    r = await client.post(_BASE + "/projects", json={"name": name}, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+async def _case(client, h, pid: str, name: str, **over) -> dict:
+    body = {"project_id": pid, "name": name, "method": "GET", "url": "http://perf.test/ping"}
+    body.update(over)
+    r = await client.post(_BASE + "/performance-cases", json=body, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _env_names(client, h, pid: str) -> list[str]:
+    r = await client.get(_BASE + "/envs", params={"project_id": pid, "size": 200}, headers=h)
+    assert r.status_code == 200, r.text
+    return [e["name"] for e in r.json()["items"]]
+
+
+def _import_body(pid: str, envs: list[dict], on_duplicate: str = "reject") -> dict:
+    return {"project_id": pid, "environments": envs, "on_duplicate": on_duplicate}
+
+
+# ══════════ 环境导入 ══════════
+async def test_env_import_creates_and_binds_to_current_project(client, make_user) -> None:
+    _, h = await make_user("msenvimp1", admin=True)
+    pid = await _project(client, h, "MS环境导入A")
+    payload = _import_body(pid, [
+        {"name": "测试环境", "position": 0, "config": {"variables": [{"name": "host", "value": "a.test"}]}},
+        {"name": "预发", "position": 1, "config": None},
+    ])
+    r = await client.post(_BASE + "/environment-import", json=payload, headers=h)
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["created"] == 2 and out["skipped"] == 0
+    assert [e["name"] for e in out["items"]] == ["测试环境", "预发"]
+    # 新建的环境归属当前项目（导出文件里没有 project_id，导入时重新绑定）
+    assert all(e["project_id"] == pid for e in out["items"])
+    assert sorted(await _env_names(client, h, pid)) == sorted(["测试环境", "预发"])
+    got = (await client.get(_BASE + "/envs", params={"project_id": pid, "size": 200}, headers=h)).json()["items"]
+    hit = [e for e in got if e["name"] == "测试环境"][0]
+    assert hit["config"]["variables"][0]["value"] == "a.test"
+
+
+async def test_env_import_reject_is_all_or_nothing(client, make_user) -> None:
+    _, h = await make_user("msenvimp2", admin=True)
+    pid = await _project(client, h, "MS环境导入B")
+    assert (await client.post(_BASE + "/envs", headers=h, json={
+        "project_id": pid, "name": "已存在", "config": {}})).status_code == 201
+
+    r = await client.post(_BASE + "/environment-import", headers=h, json=_import_body(pid, [
+        {"name": "新的", "position": 0},
+        {"name": "已存在", "position": 1},
+    ]))
+    assert r.status_code == 409, r.text
+    assert r.json()["details"]["names"] == ["已存在"]
+    # 「新的」也不能落库：整批预校验、一次提交
+    assert await _env_names(client, h, pid) == ["已存在"]
+
+
+async def test_env_import_skip_duplicates(client, make_user) -> None:
+    _, h = await make_user("msenvimp3", admin=True)
+    pid = await _project(client, h, "MS环境导入C")
+    assert (await client.post(_BASE + "/envs", headers=h, json={
+        "project_id": pid, "name": "已存在", "config": {}})).status_code == 201
+
+    r = await client.post(_BASE + "/environment-import", headers=h, json=_import_body(pid, [
+        {"name": "已存在", "position": 0},
+        {"name": "新的", "position": 5},
+    ], on_duplicate="skip"))
+    assert r.status_code == 201, r.text
+    out = r.json()
+    assert out["created"] == 1 and out["skipped"] == 1
+    assert [e["name"] for e in out["items"]] == ["新的"]
+    assert out["items"][0]["position"] == 5
+    assert sorted(await _env_names(client, h, pid)) == sorted(["已存在", "新的"])
+
+
+async def test_env_import_validates_before_writing(client, make_user) -> None:
+    _, h = await make_user("msenvimp4", admin=True)
+    pid = await _project(client, h, "MS环境导入D")
+
+    # 文件内重名
+    r = await client.post(_BASE + "/environment-import", headers=h, json=_import_body(pid, [
+        {"name": "重复"}, {"name": "重复"}]))
+    assert r.status_code == 409, r.text
+    # 空白名
+    r = await client.post(_BASE + "/environment-import", headers=h, json=_import_body(pid, [
+        {"name": "   "}]))
+    assert r.status_code == 422, r.text
+    # config 非法（domains 必须是 [[模块, 域名], ...]）：第一条合法也不落库
+    r = await client.post(_BASE + "/environment-import", headers=h, json=_import_body(pid, [
+        {"name": "合法的", "position": 0},
+        {"name": "坏的", "position": 1, "config": {"domains": "not-a-list"}},
+    ]))
+    assert r.status_code == 422, r.text
+    # 非法 on_duplicate
+    r = await client.post(_BASE + "/environment-import", headers=h,
+                          json=_import_body(pid, [{"name": "x"}], on_duplicate="overwrite"))
+    assert r.status_code == 422, r.text
+    assert await _env_names(client, h, pid) == []
+
+
+# ══════════ 性能用例：复制 / 恢复 / 报告删除 ══════════
+async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user) -> None:
+    _, h = await make_user("msperfcopy", admin=True)
+    pid = await _project(client, h, "MS性能复制")
+    src = await _case(
+        client, h, pid, "压测首页", method="POST", url="http://perf.test/api",
+        headers=[["Authorization", "Bearer t"]], body={"type": "json", "content": '{"a":1}'},
+        assertions=[{"type": "status_code", "expected": 200}],
+        concurrency=7, duration_seconds=2, ramp_up_seconds=1, think_time_seconds=0.2,
+        timeout_ms=4000, env_id="env-1", tags=["冒烟"], description="原描述",
+        project_public=False,
+    )
+    # 原用例跑一次，确认副本不带入历史报告
+    run = (await client.post(_BASE + f"/performance-cases/{src['id']}/run",
+                             json={"project_id": pid, "case_id": src["id"]}, headers=h)).json()
+    assert run["total_requests"] > 0
+
+    r = await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
+                          json={"project_id": pid, "case_id": src["id"], "name": "压测首页 - 副本"}, headers=h)
+    assert r.status_code == 201, r.text
+    cp = r.json()
+    assert cp["id"] != src["id"] and cp["name"] == "压测首页 - 副本" and cp["status"] == "normal"
+    for k in ("method", "url", "headers", "body", "assertions", "concurrency", "duration_seconds",
+              "ramp_up_seconds", "think_time_seconds", "timeout_ms", "env_id", "tags",
+              "description", "project_public"):
+        assert cp[k] == src[k], k
+    assert cp["last_run_id"] is None and cp["last_run_status"] is None
+    # 深拷贝：改副本的请求头不影响原用例
+    assert (await client.patch(_BASE + f"/performance-cases/{cp['id']}", headers=h, json={
+        "project_id": pid, "case_id": cp["id"], "headers": [["X", "1"]],
+    })).status_code == 200
+    again = (await client.get(_BASE + f"/performance-cases/{src['id']}",
+                              params={"project_id": pid}, headers=h)).json()
+    assert again["headers"] == [["Authorization", "Bearer t"]]
+
+
+async def test_perf_case_copy_name_conflicts_only_against_live_cases(client, make_user) -> None:
+    _, h = await make_user("msperfcopy2", admin=True)
+    pid = await _project(client, h, "MS性能复制2")
+    src = await _case(client, h, pid, "压测A")
+    r = await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
+                          json={"project_id": pid, "case_id": src["id"], "name": "压测A"}, headers=h)
+    assert r.status_code == 409, r.text
+    # 与已回收用例重名不算冲突
+    dead = await _case(client, h, pid, "旧名")
+    assert (await client.post(_BASE + f"/performance-cases/{dead['id']}/delete",
+                              json={"project_id": pid, "case_id": dead["id"]}, headers=h)).status_code == 200
+    r = await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
+                          json={"project_id": pid, "case_id": src["id"], "name": "旧名"}, headers=h)
+    assert r.status_code == 201, r.text
+    # 跨项目拿不到：404
+    pid2 = await _project(client, h, "MS性能复制2-另一个项目")
+    r = await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
+                          json={"project_id": pid2, "case_id": src["id"]}, headers=h)
+    assert r.status_code == 404, r.text
+
+
+async def test_perf_case_restore_from_recycle_bin(client, make_user, session) -> None:
+    _, h = await make_user("msperfrestore", admin=True)
+    pid = await _project(client, h, "MS性能恢复")
+    c = await _case(client, h, pid, "待回收")
+    run = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
+                             json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
+    assert (await client.post(_BASE + f"/performance-cases/{c['id']}/delete",
+                              json={"project_id": pid, "case_id": c["id"]}, headers=h)).status_code == 200
+
+    r = await client.post(_BASE + f"/performance-cases/{c['id']}/restore",
+                          json={"project_id": pid, "case_id": c["id"]}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "normal"
+    live = (await client.get(_BASE + "/performance-cases", params={"project_id": pid}, headers=h)).json()["items"]
+    assert [x["id"] for x in live] == [c["id"]]
+    # 本体与历史报告都还在
+    rep = await client.get(_BASE + f"/performance-reports/{run['run_id']}",
+                           params={"project_id": pid}, headers=h)
+    assert rep.status_code == 200 and rep.json()["case_id"] == c["id"]
+    assert live[0]["last_run_id"] == run["run_id"]
+
+    # 正常用例不能再「恢复」一次
+    r = await client.post(_BASE + f"/performance-cases/{c['id']}/restore",
+                          json={"project_id": pid, "case_id": c["id"]}, headers=h)
+    assert r.status_code == 409, r.text
+
+
+async def test_perf_report_delete_removes_run_and_samples_keeps_case(client, make_user, session) -> None:
+    _, h = await make_user("msperfrdel", admin=True)
+    pid = await _project(client, h, "MS报告删除")
+    c = await _case(client, h, pid, "有报告的用例")
+    run = (await client.post(_BASE + f"/performance-cases/{c['id']}/run",
+                             json={"project_id": pid, "case_id": c["id"]}, headers=h)).json()
+    run_id = run["run_id"]
+    assert (await session.execute(select(PerfRun).where(PerfRun.id == run_id))).scalar_one()
+    assert (await session.execute(select(PerfRunSample).where(PerfRunSample.run_id == run_id))).scalars().all()
+
+    r = await client.post(_BASE + f"/performance-reports/{run_id}/delete",
+                          json={"project_id": pid, "run_id": run_id}, headers=h)
+    assert r.status_code == 200 and r.json()["ok"] is True
+
+    assert (await session.execute(select(PerfRun).where(PerfRun.id == run_id))).scalar_one_or_none() is None
+    assert (await session.execute(select(PerfRunSample).where(PerfRunSample.run_id == run_id))).scalars().all() == []
+    # 报告读不到了，用例还在且「最近结果」清空
+    assert (await client.get(_BASE + f"/performance-reports/{run_id}",
+                             params={"project_id": pid}, headers=h)).status_code == 404
+    row = (await client.get(_BASE + "/performance-cases", params={"project_id": pid}, headers=h)).json()["items"][0]
+    assert row["id"] == c["id"] and row["status"] == "normal"
+    assert row["last_run_id"] is None
+
+    # 再删一次 404；跨项目 404
+    assert (await client.post(_BASE + f"/performance-reports/{run_id}/delete",
+                              json={"project_id": pid, "run_id": run_id}, headers=h)).status_code == 404
+    pid2 = await _project(client, h, "MS报告删除-另一个项目")
+    c2 = await _case(client, h, pid2, "另一个项目的用例")
+    r2 = (await client.post(_BASE + f"/performance-cases/{c2['id']}/run",
+                            json={"project_id": pid2, "case_id": c2["id"]}, headers=h)).json()
+    assert (await client.post(_BASE + f"/performance-reports/{r2['run_id']}/delete",
+                              json={"project_id": pid, "run_id": r2["run_id"]}, headers=h)).status_code == 404
+
+
+# ══════════ 系统参数 ══════════
+_KEYS = ("site_url", "prometheus_url", "selenium_grid_url", "help_url")
+_GOOD = {"site_url": "https://tp.example.com", "prometheus_url": "http://p:9090/prometheus",
+         "selenium_grid_url": "http://grid:4444", "help_url": "https://docs.example.com/tp"}
+
+
+async def test_system_parameters_round_trip(client, make_user) -> None:
+    _, h = await make_user("mssysparam", admin=True)
+    r = await client.get(_BASE + "/system-parameters", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == {k: "" for k in _KEYS}
+    assert r.json()["updated_at"] is None
+
+    r = await client.put(_BASE + "/system-parameters", json={"values": _GOOD}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["values"] == _GOOD
+    assert r.json()["updated_at"]
+
+    again = (await client.get(_BASE + "/system-parameters", headers=h)).json()
+    assert again["values"] == _GOOD
+
+    # 空串 = 清除；只清一个，其余保留
+    r = await client.put(_BASE + "/system-parameters",
+                         json={"values": {**_GOOD, "help_url": ""}}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["values"]["help_url"] == ""
+    assert r.json()["values"]["site_url"] == _GOOD["site_url"]
+    # 首尾空白会被裁掉
+    r = await client.put(_BASE + "/system-parameters",
+                         json={"values": {**_GOOD, "site_url": "  https://x.example.com  "}}, headers=h)
+    assert r.json()["values"]["site_url"] == "https://x.example.com"
+
+
+@pytest.mark.parametrize("tag,bad,field", [
+    ("path", {"site_url": "https://tp.example.com/testpilot"}, "site_url"),
+    ("query", {"site_url": "https://tp.example.com/?a=1"}, "site_url"),
+    ("frag", {"site_url": "https://tp.example.com/#/x"}, "site_url"),
+    ("noscheme", {"site_url": "tp.example.com"}, "site_url"),
+    ("ftp", {"prometheus_url": "ftp://p:9090"}, "prometheus_url"),
+    ("nohost", {"selenium_grid_url": "localhost:4444"}, "selenium_grid_url"),
+    ("js", {"help_url": "javascript:alert(1)"}, "help_url"),
+])
+async def test_system_parameters_reject_bad_url_without_partial_write(client, make_user, tag, bad, field) -> None:
+    _, h = await make_user("mssysbad" + tag, admin=True)
+    assert (await client.put(_BASE + "/system-parameters", json={"values": _GOOD}, headers=h)).status_code == 200
+    r = await client.put(_BASE + "/system-parameters", json={"values": {**_GOOD, **bad}}, headers=h)
+    assert r.status_code == 422, r.text
+    assert r.json()["details"]["key"] == field
+    # 整批拒绝：连同一批里合法的改动也不落
+    assert (await client.get(_BASE + "/system-parameters", headers=h)).json()["values"] == _GOOD
+
+
+async def test_system_parameters_require_exact_keys(client, make_user) -> None:
+    _, h = await make_user("mssyskeys", admin=True)
+    partial = {"values": {"site_url": "https://tp.example.com"}}
+    assert (await client.put(_BASE + "/system-parameters", json=partial, headers=h)).status_code == 422
+    extra = {"values": {**_GOOD, "smtp_password": "hunter2"}}
+    assert (await client.put(_BASE + "/system-parameters", json=extra, headers=h)).status_code == 422
+
+
+async def test_system_parameters_admin_only(client, make_user) -> None:
+    _, ha = await make_user("mssysadmin", admin=True)
+    assert (await client.put(_BASE + "/system-parameters", json={"values": _GOOD}, headers=ha)).status_code == 200
+    _, hm = await make_user("mssysmember")
+    r = await client.get(_BASE + "/system-parameters", headers=hm)
+    assert r.status_code == 403 and r.json()["details"]["perm"] == "system:info:read"
+    r = await client.put(_BASE + "/system-parameters",
+                         json={"values": {**_GOOD, "site_url": "https://evil.example.com"}}, headers=hm)
+    assert r.status_code == 403 and r.json()["details"]["perm"] == "system:info:update"
+    assert (await client.get(_BASE + "/system-parameters", headers=ha)).json()["values"]["site_url"] == _GOOD["site_url"]
+
+
+async def test_system_parameter_table_matches_migration(session) -> None:
+    cols = {r[0] for r in (await session.execute(text(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'system_parameter'"))).all()}
+    assert {"key", "value", "updated_by", "created_at", "updated_at"} <= cols, cols

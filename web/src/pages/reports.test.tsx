@@ -26,6 +26,8 @@ import { useAuth } from "../auth/store";
 function row(id: string, trigger: string): ReportRow {
   return {
     id, subject_name: "下单链路", subject_type: "scenario", trigger,
+    // D295：report_type 由后端按 subject_type 派生（REPORT_TYPES，scenario → 场景测试报告）。
+    report_type: "场景测试报告",
     env_name: null, created_by_name: "张三", status: "passed",
     stats: { total: 2 }, pass_rate: 1, elapsed_ms: 100,
     started_at: "2026-11-16T10:00:00",
@@ -279,6 +281,63 @@ describe("结果列词表外 status（R112：不回落友好标签）", () => {
     expect(weirdBadge.textContent).not.toContain("通过"); // 绝不回落成认识的话
     // 正对照：同屏词表内行照常画友好标签——不是整列退化成了原文
     expect(within(rows[1]).getByTestId("report-status").textContent).toBe("通过");
+  });
+});
+
+// ── D325 第四段：报告筛选接住 fake_error（库里能写 ⇒ 必须筛得到）──────────────────
+describe("结果筛选项里的「误报」（D325 四段之报告筛选）", () => {
+  const urls: string[] = [];
+  /** 参数感知假后端：按 status 过滤——筛掉谁，屏上就少谁；URL 留档供精确断言。 */
+  function mockStatusFiltering(rows: ReportRow[]): void {
+    urls.length = 0;
+    const resp = (json: unknown) =>
+      ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/filter-meta")) return resp(REPORT_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/members")) return resp({ items: [], next_cursor: null });
+      if (/\/reports\?/.test(url)) {
+        urls.push(url);
+        const st = new URL(url, "http://x").searchParams.get("status");
+        return resp({ items: rows.filter((r) => !st || r.status === st), next_cursor: null });
+      }
+      throw new Error("未 mock 的请求: GET " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("状态下拉含「误报」：点它 → 只发 status=fake_error 且屏上只剩那条、徽标画中文不画生码", async () => {
+    // 变异靶：reports.tsx 的状态下拉不摊 STATUSES 全表（选项断言红）· value 与词表键
+    // 漂移（精确 URL 红）· STATUSES 删 fake_error（runVocab 同源契约先红，这里守点击链路）。
+    // 验收原话「规则库、执行期判定、结果态、报告筛选四段要一起接」——库里写得出
+    // fake_error 而报告页筛不到，等于第四段是死代码。
+    const fe: ReportRow = { ...row("r-fe", "manual"), status: "fake_error" };
+    const ok: ReportRow = row("r-ok", "manual"); // status: "passed"
+    mockStatusFiltering([fe, ok]);
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    const sel = screen.getByTestId("reports-filter-status").querySelector(".ant-select-selector")!;
+    fireEvent.mouseDown(sel);
+    await waitFor(() => {
+      expect(document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")
+        .length).toBeGreaterThan(0);
+    });
+    const opts = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+      .map((n) => n.textContent ?? "");
+    expect(opts).toContain("误报");
+    expect(opts).toContain("通过"); // 正对照：下拉不是只剩误报
+    const opt = await screen.findByText("误报", {
+      selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
+    });
+    fireEvent.click(opt);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(1));
+    expect(urls[urls.length - 1]).toContain("status=fake_error");
+    const badge = within(screen.getAllByTestId("reports-row")[0]).getByTestId("report-status");
+    expect(badge.textContent).toBe("误报"); // 生码原样上屏＝词表没接上
+    expect(badge.className).toContain("ant-tag-gold"); // 既不绿也不红
   });
 });
 

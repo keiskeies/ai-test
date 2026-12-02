@@ -507,21 +507,24 @@ async def test_test_send_returns_and_lands_last_send(client, make_user, session)
         rx.stop()
 
 
-async def test_readonly_glob_covers_test_send_perm(client) -> None:
-    """READONLY glob 坑第三次预警的钉：测试发送 perm 必须以 :read 结尾且被 ["*:read"] 命中；
-    写类 tool=False（D29）；四权限位齐。"""
+async def test_test_send_perm_is_write_class(client) -> None:
+    """D319 结案 D109 那条：测试发送真发一条出站消息并把结果写回 last_send，
+    所以它的权限位必须是**写类**——挂在 :read 上时 READONLY（位集 ["*:read"]）就能对外面发消息。
+    这条以前钉的是反方向（「必须以 :read 结尾」），那是当年把外呼当读类动作的口径，已作废。"""
     import app.modules.notify.service  # noqa: F401  确保注册
     from app.core.permissions import match_perm
     from app.core.registry import REGISTRY
 
     by_name = {t.name: t for t in REGISTRY.all() if t.name.startswith("notify_channel_")}
     test = by_name["notify_channel_test"]
-    assert test.perm == "notify:channel:read" and test.perm.endswith(":read")
-    assert match_perm({"*:read"}, test.perm), "READONLY 角色必须能测试发送"
-    assert test.effect == "read", "测试发送不写业务数据（只回写 last_send），effect 照 model_cfg_probe"
+    assert test.perm == "notify:channel:update"
+    assert not match_perm({"*:read"}, test.perm), "READONLY 不许再触发对外发送"
+    assert match_perm({"*"}, test.perm) and match_perm({"notify:channel:*"}, test.perm)
+    assert test.effect == "write", "真发一条 + 回写 last_send = 写，effect 如实声明才进得了审计与 PLAN 门"
     assert {t.perm for t in by_name.values()} >= {
         "notify:channel:read", "notify:channel:create", "notify:channel:update", "notify:channel:delete"}
-    for n in ("notify_channel_create", "notify_channel_update", "notify_channel_delete"):
+    for n in ("notify_channel_create", "notify_channel_update", "notify_channel_delete",
+              "notify_channel_test"):
         assert by_name[n].tool is False, n + " 写类必须 tool=False（D29）"
     assert by_name["notify_channel_delete"].effect == "destructive"
 

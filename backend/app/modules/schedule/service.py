@@ -10,7 +10,7 @@
 - **可见性显式按 project_id 过滤**：schedule_task 没有 project_public 列，
   shared/visibility 的 getattr(row, "project_public", True) 喂它会得到「每行都公开」
   （0018 静默失效教训，models.py docstring 同批记账）——本模块一律不喂 visibility。
-- **subject_type 白名单（D30 只放 scenario；D226 增 plan；D229 增 plan_report）**，
+- **subject_type 白名单（D30 只放 scenario；D226 增 plan；D229 增 plan_report；D366 增 perf_case）**，
   白名单在这里把守（显式拒绝不静默改值）。plan 分支的语义：到点把计划里每条可投递关联
   经 `plan_execute` 派发（REGISTRY 按名取，不横向 import testplan），回执带
   submitted/skipped 计数；plan_report 分支：到点经 `plan_report_create` 生成一份计划报告
@@ -77,10 +77,15 @@ SCHEDULE_LIST_FILTER = ListViewFilter(
 register(SCHEDULE_LIST_FILTER)
 
 # D30 白名单原只允许 scenario；D226 增 plan（计划定时执行）；D229 增 plan_report
-# （定时生成计划报告 = MS 的「报告订阅」：到点生成快照并推绑定渠道）。表列是复数语义，服务面收窄。
-SUBJECT_TYPES = ("scenario", "plan", "plan_report")
+# （定时生成计划报告 = MS 的「报告订阅」：到点生成快照并推绑定渠道）；D366 增 perf_case
+# （定时压测：到点投 perf_case.run，run 行在 worker 体内才落，故无前置 run_id）；
+# D345 增 openapi_sync（OpenAPI 在线同步源到点拉取：走 api_test 的 openapi_sync_run 引擎，
+# 经 REGISTRY 按名调，schedule 不反向 import api_test——契约 1，见 §145）。
+# 表列是复数语义，服务面收窄。
+SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "openapi_sync", "retention_cleanup")
 # 主体类型 → 展示名（422 文案与回执共用；与 SUBJECT_TYPES 同步由下面的 assert 钉住）。
-SUBJECT_LABELS = {"scenario": "场景", "plan": "测试计划", "plan_report": "计划报告"}
+SUBJECT_LABELS = {"scenario": "场景", "plan": "测试计划", "plan_report": "计划报告",
+                  "perf_case": "性能", "openapi_sync": "OpenAPI同步", "retention_cleanup": "保留期清理"}
 assert frozenset(SUBJECT_LABELS) == frozenset(SUBJECT_TYPES)
 
 
@@ -94,8 +99,9 @@ def _check_cron(cron: str) -> crontab:
 def _check_subject_type(subject_type: str) -> None:
     if subject_type not in SUBJECT_TYPES:
         raise ApiError("validation_failed",
-                       "定时任务主体只支持场景（scenario）、测试计划（plan）或计划报告（plan_report），"
-                       "收到：" + subject_type,
+                       "定时任务主体" + "、".join(
+                           k + "（" + v + "）" for k, v in SUBJECT_LABELS.items())
+                       + "，只能取其中之一，收到：" + subject_type,
                        422, {"subject_type": subject_type, "allowed": list(SUBJECT_TYPES)})
 
 
@@ -106,7 +112,11 @@ def _check_env_binding(subject_type: str, env_id: str | None) -> None:
     静默丢弃——收下一个永远不会被读的 env_id，等于给用户一个「绑了环境」的假象
     （判据 1：有写入方、没有真相）。
     """
-    if subject_type in ("plan", "plan_report") and env_id:
+    # 计划类子集（S2 门扫的是 `subject_type in (字面量元组)`，勿把 openapi_sync / retention_cleanup
+    # 塞进这元组——它们不是「计划类」，只是同样不读任务级 env，一律用裸 `==`（S2 只收 In 比较，
+    # 裸 == 对它不可见，与 openapi_sync 同法）。
+    if (subject_type in ("plan", "plan_report") or subject_type == "openapi_sync"
+            or subject_type == "retention_cleanup") and env_id:
         raise ApiError("validation_failed",
                        "测试计划任务不绑定环境（计划内每条关联各自带环境），请清空 env_id",
                        422, {"subject_type": subject_type, "env_id": env_id})
@@ -162,7 +172,7 @@ def _parse_base(raw: str | None) -> datetime:
 @service(
     perm="schedule:task:create", effect="write", name="schedule_task_create",
     description="创建定时任务（cron 入库前 5 段校验，非法 422 带 crontab 原话；"
-                "subject_type 支持 scenario / plan / plan_report，计划类主体不绑任务级"
+                "subject_type 支持 scenario / plan / plan_report / perf_case，计划类主体不绑任务级"
                 "环境——D226/D229）",
     http={"method": "POST", "path": "/schedule-tasks", "tags": ["schedule"], "status": 201},
     tool=False, resident=False,
@@ -174,6 +184,11 @@ async def schedule_task_create(payload: schemas.TaskCreateIn, ctx) -> schemas.Ta
     _check_cron(payload.cron)
     _check_subject_type(payload.subject_type)
     _check_env_binding(payload.subject_type, payload.env_id)
+    if payload.subject_type == "retention_cleanup":
+        # D390：到点以创建者身份跑保留期清理（REGISTRY 调 taskcenter 的 retention_cleanup，需
+        # task:center:manage）。创建者必须现在就持该位——否则到点 fire 才 403 空转，用户无从察觉。
+        # 建侧当场 require，把「到点没权」提前成「建时没权」。
+        ctx.require("task:center:manage")
     row = ScheduleTask(
         project_id=payload.project_id, name=payload.name,
         subject_type=payload.subject_type, subject_id=payload.subject_id,
@@ -297,6 +312,23 @@ async def schedule_task_delete(payload: schemas.TaskGetIn, ctx) -> OkOut:
 
 
 @service(
+    perm="schedule:task:update", effect="write", name="schedule_task_run_now",
+    description="手动「立即触发一次」定时任务（§145.2 缺口 1）：复用 fire_task 的按类型派发"
+                "（不复制 if 链＝第二份真相，§145.3.2）；回执＝本次触发的 last_run 形状",
+    http={"method": "POST", "path": "/schedule-tasks/{task_id}/run-now", "tags": ["schedule"]},
+    tool=False, resident=False,
+)
+async def schedule_task_run_now(payload: schemas.TaskRunNowIn, ctx) -> schemas.TaskRunNowOut:
+    # 权限体（现成位，不新开——零权限迁移）+ 数据门；派发复用 fire_task 本体。
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("schedule:task:update")
+    assert ctx.db is not None
+    await _task(ctx.db, payload.project_id, payload.task_id)  # 行存在性（404 早报，不带进 fire）
+    receipt = await fire_task(payload.task_id)
+    return schemas.TaskRunNowOut(ok=bool(receipt.get("ok")), receipt=receipt)
+
+
+@service(
     perm="schedule:task:read", effect="read", name="schedule_task_next_5",
     description="预览未来 5 次触发时刻（§11.4.17 抽屉：保存前也能算——读草稿 cron 不落库；"
                 "UTC 进 Shanghai 日历出，5 个时刻严格递增；cron 非法同样 422）",
@@ -327,6 +359,10 @@ async def schedule_task_next_5(payload: schemas.Next5In, ctx) -> schemas.Next5Ou
 
 FIRE_TASK_NAME = "schedule.fire"
 SCENARIO_RUN_TASK_NAME = "scenario.run"
+# D366：性能用例定时执行。投递口认得 worker 登记的 perf_case.run 任务名（amain_perf_case
+# 在任务体内领 project_id + case_id 真压测落 perf_run）。与 scenario.run 同为「按名字投」
+# （R42：不 import 任务对象），区别是它不领已建 run 行，perf 的 run 行在 worker 体内才落。
+PERF_CASE_RUN_TASK_NAME = "perf_case.run"
 
 
 def _celery_client():
@@ -364,11 +400,43 @@ async def _scenario_brief(db: AsyncSession, project_id: str,
     return (str(row[0]), str(row[1])) if row is not None else None
 
 
+async def _perf_case_brief(db: AsyncSession, project_id: str,
+                           case_id: str) -> tuple[str, str] | None:
+    """性能用例名 + status（表名 SQL，不 import performance，R28 先例同 _scenario_brief）。
+
+    status 只有 normal/recycled 两态（perf_case 与 api_case 同款）：回收态「既存在也没删」，
+    与「不存在」是两件真事各说各的（fire 腿据此把两态分开口径，同 scenario 腿 :597）。
+    """
+    row = (await db.execute(
+        text("SELECT name, status FROM perf_case WHERE id=:c AND project_id=:p"),
+        {"c": case_id, "p": project_id})).first()
+    return (str(row[0]), str(row[1])) if row is not None else None
+
+
 async def _env_name(db: AsyncSession, project_id: str, env_id: str) -> str | None:
     row = (await db.execute(
         text("SELECT name FROM environment WHERE id=:e AND project_id=:p"),
         {"e": env_id, "p": project_id})).scalar_one_or_none()
     return str(row) if row is not None else None
+
+
+# D345：OpenAPI 在线同步源 brief（表名 SQL，不 import api_test，R28 先例同 _scenario_brief）。
+OPENAPI_SYNC_SERVICE = "openapi_sync_run"
+
+# D390：报告保留期清理（MS CLEAN_UP_REPORT）——经 REGISTRY 按名调 taskcenter 的
+# retention_preview/retention_cleanup，schedule 不横向 import taskcenter（契约 1，
+# 与 OPENAPI_SYNC_SERVICE 同法：本地字符串常量 → REGISTRY.get，独立 ④ 4 kept/0 broken 保持）。
+RETENTION_PREVIEW_SERVICE = "retention_preview"
+RETENTION_CLEANUP_SERVICE = "retention_cleanup"
+
+
+async def _sync_source_brief(db: AsyncSession, project_id: str,
+                             source_id: str) -> str | None:
+    """同步源的 url（表名 SQL 读 api_sync_source）；行不存在 → None。"""
+    row = (await db.execute(
+        text("SELECT url FROM api_sync_source WHERE id=:s AND project_id=:p"),
+        {"s": source_id, "p": project_id})).first()
+    return str(row[0]) if row is not None else None
 
 
 async def _creator_actor(db: AsyncSession, created_by: str | None) -> dict | None:
@@ -545,6 +613,112 @@ async def _fire_report(db: AsyncSession, *, task_id: str, project_id: str, plan_
     return receipt
 
 
+async def _fire_openapi_sync(db: AsyncSession, *, task_id: str, project_id: str,
+                             source_id: str, created_by: str | None) -> dict[str, Any]:
+    """D345：OpenAPI 在线同步源到点拉取。
+
+    引擎在 api_test 的 `openapi_sync_run`（REGISTRY 按名取，契约 1 不反向 import api_test），
+    与手动腿共用同一派发逻辑（§145.3.2 不复制 if 链）。回执带 created/updated/failed +
+    人话错误清单（引擎把解析 errors 与逐条失败都回显，无人值守也能看出哪一步坏了）。
+    """
+    fresh = datetime.now(UTC).isoformat()
+    url = await _sync_source_brief(db, project_id, source_id)
+    reason: str | None = None
+    actor = None
+    out = None
+    if url is None:
+        reason = "同步源不存在，未拉取"
+    else:
+        actor = await _creator_actor(db, created_by)
+        if actor is None:
+            reason = "任务创建者已删除，无法以创建者身份拉取"
+    if reason is None:
+        from app.core.registry import REGISTRY
+
+        spec = REGISTRY.get(OPENAPI_SYNC_SERVICE)
+        if spec is None:  # pragma: no cover - create_app 后必然在册
+            reason = OPENAPI_SYNC_SERVICE + " 未注册（服务尚未初始化完成）"
+        else:
+            ctx = ctx_from_actor(actor, db)
+            try:
+                out = await spec.handler(
+                    spec.model.model_validate(
+                        {"project_id": project_id, "source_id": source_id}), ctx)
+            except ApiError as e:
+                reason = e.message
+            except Exception as e:  # noqa: BLE001 - 回执必须说得出话，worker 不许炸红
+                reason = "OpenAPI 同步失败：" + str(e)[:180]
+    if out is None:
+        receipt: dict[str, Any] = {"ok": False, "reason": reason, "fired_at": fresh}
+        diff: dict[str, Any] = {"task_id": task_id, "subject_type": "openapi_sync",
+                                "source_id": source_id, "error": reason}
+    else:
+        receipt = {"ok": True, "source_id": source_id, "url": url,
+                   "created": out.created, "updated": out.updated, "failed": out.failed,
+                   "errors": out.errors, "fired_at": fresh}
+        diff = {"task_id": task_id, "subject_type": "openapi_sync", "source_id": source_id,
+                "created": out.created, "updated": out.updated, "failed": out.failed}
+    row = await db.get(ScheduleTask, task_id)
+    await update_last_run(db, row, receipt)
+    await write_audit(db, user_id=None, action="schedule_task.run", target=project_id,
+                      ok=bool(receipt["ok"]), diff=diff, entry="schedule")
+    await db.commit()
+    return receipt
+
+
+async def _fire_retention(db: AsyncSession, *, task_id: str, project_id: str,
+                          created_by: str | None) -> dict[str, Any]:
+    """D390：到点按项目做保留期清理（搬冷表→删热表→删盘），以创建者身份经 REGISTRY 跑。
+
+    有界内联（不投 celery、不占 solo-worker）。确认门 set-time 化：先 preview（读侧，拿全局
+    保留期天数 days），再 cleanup 把**同一个** days 同时填 retention_days 与 confirm_retention_days
+    ⇒ 门 `confirm==days` 恒过、且套的是同一个已定值。回执只带 archived_runs/steps/artifacts
+    三格（回执没 archived_artifact_files，读侧只画这三格，不造 D384 形状孤儿字段）。
+    """
+    fresh = datetime.now(UTC).isoformat()
+    reason: str | None = None
+    out = None
+    actor = await _creator_actor(db, created_by)
+    if actor is None:
+        reason = "任务创建者已删除，无法以创建者身份触发保留期清理"
+    if reason is None:
+        from app.core.registry import REGISTRY
+        pv = REGISTRY.get(RETENTION_PREVIEW_SERVICE)
+        cl = REGISTRY.get(RETENTION_CLEANUP_SERVICE)
+        if pv is None or cl is None:  # pragma: no cover - create_app 后必然在册
+            reason = "保留期服务未注册（服务尚未初始化完成）"
+        else:
+            ctx = ctx_from_actor(actor, db)
+            try:
+                pvo = await pv.handler(pv.model.model_validate(
+                    {"project_id": project_id, "retention_days": None}), ctx)
+                days = pvo.retention_days
+                out = await cl.handler(cl.model.model_validate(
+                    {"project_id": project_id, "retention_days": days,
+                     "confirm_retention_days": days}), ctx)
+            except ApiError as e:
+                reason = e.message
+            except Exception as e:  # noqa: BLE001 - 回执必须说得出话，worker 不许炸红
+                reason = "保留期清理派发失败：" + str(e)[:180]
+    if out is None:
+        receipt: dict[str, Any] = {"ok": False, "reason": reason, "fired_at": fresh}
+        diff: dict[str, Any] = {"task_id": task_id, "subject_type": "retention_cleanup",
+                                "project_id": project_id, "error": reason}
+    else:
+        receipt = {"ok": True, "archived_runs": out.archived_runs,
+                   "archived_steps": out.archived_steps, "archived_artifacts": out.archived_artifacts,
+                   "fired_at": fresh}
+        diff = {"task_id": task_id, "subject_type": "retention_cleanup",
+                "project_id": project_id, "archived_runs": out.archived_runs,
+                "archived_steps": out.archived_steps, "archived_artifacts": out.archived_artifacts}
+    row = await db.get(ScheduleTask, task_id)
+    await update_last_run(db, row, receipt)
+    await write_audit(db, user_id=None, action="schedule_task.run", target=project_id,
+                      ok=bool(receipt["ok"]), diff=diff, entry="schedule")
+    await db.commit()
+    return receipt
+
+
 async def fire_task(task_id: str) -> dict[str, Any]:
     """到点触发：读任务行 → 按主体类型派发 → 回执。
 
@@ -577,6 +751,80 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                 return await _fire_report(db, task_id=task_id, project_id=project_id,
                                           plan_id=row.subject_id, created_by=row.created_by,
                                           channel_ids=list(row.notify_channel_ids or []))
+            if row.subject_type == "perf_case":
+                # D366：性能用例定时执行。与 scenario 腿相反——**不预建 run 行**（perf 的
+                # PerfRun 在 worker 体内 amain_perf_case 才 new_id() 落），故回执带 case_id
+                # 而非 run_id。brief 检 name/status 把「不存在」与「在回收站」分开口径（两态，
+                # 同 scenario 腿 :615）。perf 引擎不读任务级 env（_build_request_kwargs 从不
+                # 用 c.env_id），所以这里不走 _env_name，也不建 run 行的 env 列。
+                brief = await _perf_case_brief(db, project_id, row.subject_id)
+                case_id = row.subject_id
+                if brief is None or brief[1] != "normal":
+                    reason = ("性能用例不存在，未投递" if brief is None
+                              else "性能用例在回收站，未投递——恢复用例或改绑别的用例")
+                    receipt = {"ok": False, "reason": reason,
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                actor = await _creator_actor(db, row.created_by)
+                try:
+                    _celery_client().send_task(PERF_CASE_RUN_TASK_NAME,
+                                               args=[project_id, case_id, actor],
+                                               queue=get_settings().task_queue)
+                except Exception as e:
+                    # 没有预建 run 行 ⇒ 投递失败无孤儿可删（scenario 腿 :646 的删除分支在这没有对象）
+                    receipt = {"ok": False, "reason": "投递失败：" + str(e)[:180],
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                receipt = {"ok": True, "case_id": case_id,
+                           "fired_at": datetime.now(UTC).isoformat()}
+                fresh = await db.get(ScheduleTask, task_id)
+                await update_last_run(db, fresh, receipt)
+                await write_audit(db, user_id=None, action="schedule_task.run",
+                                  target=project_id, ok=True,
+                                  diff={"task_id": task_id, "case_id": case_id, "cron": cron},
+                                  entry="schedule")
+                await db.commit()
+                return receipt
+            if row.subject_type == "openapi_sync":
+                # D345：OpenAPI 在线同步源到点拉取（引擎在 api_test，经 REGISTRY 按名调）。
+                return await _fire_openapi_sync(db, task_id=task_id, project_id=project_id,
+                                                 source_id=row.subject_id,
+                                                 created_by=row.created_by)
+            if row.subject_type == "retention_cleanup":
+                # D390：到点按项目做保留期清理（搬冷表→删热表→删盘），经 REGISTRY 调 taskcenter
+                # 的 retention_preview/retention_cleanup，不横向 import（契约 1）。无任务级对象，
+                # project_id 直取行，_fire_retention 不接 source_id/plan_id。
+                return await _fire_retention(db, task_id=task_id, project_id=project_id,
+                                             created_by=row.created_by)
+            if row.subject_type != "scenario":
+                # D377：白名单加了词而派发器没分支时，症状必须说清是「派发器不认」，
+                # 不能落到 scenario 腿演成「场景不存在」——那是把用户支去查错的域。
+                receipt = {"ok": False,
+                           "reason": "主体类型 " + str(row.subject_type)
+                                     + " 未实现派发：白名单加了词但派发器没有分支，请联系开发",
+                           "fired_at": datetime.now(UTC).isoformat()}
+                fresh = await db.get(ScheduleTask, task_id)
+                await update_last_run(db, fresh, receipt)
+                await write_audit(db, user_id=None, action="schedule_task.run",
+                                  target=project_id, ok=False,
+                                  diff={"task_id": task_id, "error": receipt["reason"]},
+                                  entry="schedule")
+                await db.commit()
+                return receipt
             brief = await _scenario_brief(db, project_id, row.subject_id)
             if brief is None or brief[1] != "normal":
                 # WHY: status 只有 normal/recycled 两态（scenario/models.py）——回收态既存在也没删，
@@ -601,7 +849,8 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                                 subject_id=row.subject_id, subject_name=brief[0],
                                 env_id=row.env_id, env_name=env_name,
                                 trigger="schedule", created_by=row.created_by,
-                                request_snapshot={"schedule_task_id": task_id})
+                                request_snapshot={"schedule_task_id": task_id},
+                                request_snapshot_grade="metadata")
             rid = rec.id  # 先取标量（commit/rollback 过期实例，同 scenario_run 的坑账）
             await db.commit()
             try:

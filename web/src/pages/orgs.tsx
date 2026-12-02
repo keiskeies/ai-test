@@ -12,7 +12,7 @@ export default function OrgsPage() {
   const { user } = useAuth();
   return (
     <div data-testid="page-orgs" className="tp-fill-stack">
-      <PageHead title="组织" descHover
+      <PageHead title="组织"
         desc="组织是平台级的分组与管理层：管成员与项目归属；项目数据的可见性仍由项目成员决定。" />
       <div className="tp-fill tp-fill-body">
         <OrgTab isSysAdmin={Boolean(user?.is_system_admin)} />

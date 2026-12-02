@@ -1474,3 +1474,90 @@ describe("D240 高级搜索与列设置", () => {
     expect(thead()).toContain("最近结果");
   });
 });
+
+// D390：retention_cleanup（到点按项目做保留期清理＝MS CLEAN_UP_REPORT）。
+// subject_id 哨兵存 project_id，无任务级对象/环境。三处读侧各钉一格，防「写进
+// last_run 却无人读」＋抽屉两处假绿（对象框永久转圈 / 哨兵发不出去）。
+describe("D390 保留期清理（retention_cleanup）", () => {
+  it("L8a 主体列：retention_cleanup 行不查场景名单，画项目哨兵截断 id（不走场景轴）", async () => {
+    // subject_id = 项目哨兵 p1，绝不在 /scenarios 名单（s1）里；断言主体列没有场景名。
+    mockBackend({ extraRows: [task("t31", { name: "夜间保留期", subject_type: "retention_cleanup",
+      subject_id: "p1" })] });
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-subject-t31")).not.toBeNull());
+    const cell = screen.getByTestId("schedule-subject-t31");
+    expect(cell.textContent).toContain("retention_cleanup");
+    // 哨兵被截断画出来（shortId 只取前 8 位），而非场景名「履约场景A」
+    expect(cell.textContent).not.toContain("履约场景A");
+  });
+
+  it("L8b 最近结果列：成功回执画「已归档 N 条运行明细」，N 与回执三格一致", async () => {
+    mockBackend({ extraRows: [task("t32", { name: "已清理", subject_type: "retention_cleanup",
+      subject_id: "p1",
+      last_run: { ok: true, archived_runs: 2, archived_steps: 5, archived_artifacts: 7,
+        fired_at: "2026-11-30T03:00:00+08:00" } })] });
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-result-t32")).not.toBeNull());
+    const cell = screen.getByTestId("schedule-result-t32");
+    expect(cell.textContent).toContain("已归档 2 条运行明细");
+    expect(cell.textContent).toContain("步骤 5");
+    expect(cell.textContent).toContain("制品 7");
+    // 成功腿不许再演成「未产生执行」
+    expect(cell.textContent).not.toContain("未产生执行");
+  });
+
+  it("L8b 边界：archived_runs=0 仍画「已归档 0 条运行明细」（如实，不谎成未清理）", async () => {
+    mockBackend({ extraRows: [task("t33", { name: "空清理", subject_type: "retention_cleanup",
+      subject_id: "p1",
+      last_run: { ok: true, archived_runs: 0, archived_steps: 0, archived_artifacts: 0,
+        fired_at: "2026-11-30T03:00:00+08:00" } })] });
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-result-t33")).not.toBeNull());
+    expect(screen.getByTestId("schedule-result-t33").textContent).toContain("已归档 0 条运行明细");
+  });
+
+  it("L8b 失败腿：ok=false 回执走既有 reason 上屏腿，不画「已归档」", async () => {
+    mockBackend({ extraRows: [task("t34", { name: "创建者没了", subject_type: "retention_cleanup",
+      subject_id: "p1",
+      last_run: { ok: false, reason: "创建者已删除，无法以创建者身份触发保留期清理",
+        fired_at: "2026-11-30T03:00:00+08:00" } })] });
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-result-t34")).not.toBeNull());
+    const cell = screen.getByTestId("schedule-result-t34");
+    expect(cell.textContent).toContain("创建者已删除");
+    expect(cell.textContent).not.toContain("已归档");
+  });
+
+  it("L8c 抽屉：选 retention_cleanup ⇒ 对象框缺席（不转圈）、画全项目说明；保存 body 哨兵 subject_id=projectId", async () => {
+    mockBackend();
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("schedule-create"));
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_type")).not.toBeNull());
+    const root = screen.getByTestId("schedule-field-subject_type");
+
+    openSelectByTestId("schedule-field-subject_type");
+    await clickOption("保留期清理（retention_cleanup）");
+    await waitFor(() =>
+      expect(root.querySelector(".ant-select-selection-item")?.textContent)
+        .toBe("保留期清理（retention_cleanup）"));
+
+    // 坑 1 阴性对照：对象 Select 整块不渲染（不是永久转圈的 loading）
+    expect(screen.queryByTestId("schedule-field-subject_id")).toBeNull();
+    expect(screen.getByTestId("schedule-subject-retention-note").textContent)
+      .toContain("整个项目");
+    // 环境框同样缺席（维护型不读 env）
+    expect(screen.queryByTestId("schedule-field-env_id")).toBeNull();
+
+    // 坑 2 正对照：不选任何对象直接保存，body 哨兵 subject_id=projectId（p1），非 null
+    fireEvent.change(screen.getByTestId("schedule-field-name"), { target: { value: "夜间保留期" } });
+    fireEvent.click(screen.getByTestId("schedule-save"));
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.endsWith("/schedule-tasks") && c.method === "POST")).toBe(true));
+    const body = calls.find((c) => c.url.endsWith("/schedule-tasks") && c.method === "POST")!
+      .body as Record<string, unknown>;
+    expect(body.subject_type).toBe("retention_cleanup");
+    expect(body.subject_id).toBe("p1");
+    expect(body.env_id).toBeNull();
+  });
+});

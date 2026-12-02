@@ -12,9 +12,10 @@ import { Button, Dropdown, Modal, message } from "antd";
 import { childrenOf, isValidKey, walk } from "./graphOps";
 import { autoLayout, NODE_H, NODE_W } from "./layout";
 import { BLOCKED_1B, CONTAINER_KINDS, kindMeta, labelOf, type StepNode } from "./stepTypes";
-import { mergeIssues, selectDirty, useSceneStore } from "./store";
+import { mergeIssues, selectDirty, useSceneApi, useSceneStore } from "./store";
 import { tokensFor, tpv } from "../theme";
 import { useTheme } from "../ui/themeMode";
+import { usePersistedUiState } from "../ui/usePersistedUiState";
 
 export const DND_NODE = "application/x-tp-node";
 export const DND_KIND = "application/x-tp-kind";
@@ -33,6 +34,8 @@ function readDrop(dt: DataTransfer): { node?: string; kind?: string; ref?: strin
 }
 
 function NodeInner(props: NodeProps) {
+  // D299：事件处理器取「当前画布实例」——标签页里每个实例各有自己的 store。
+  const api = useSceneApi();
   const d = props.data as {
     node: StepNode;
     bad: boolean;
@@ -88,7 +91,7 @@ function NodeInner(props: NodeProps) {
         if (!payload) return;
         e.preventDefault();
         e.stopPropagation();
-        useSceneStore.getState().dropOn(payload as never, n.key);
+        api.getState().dropOn(payload as never, n.key);
       }}
       onContextMenu={(e) => {
         if (d.readOnly) return; // 只读画布：没有结构编辑，也就没有右键菜单
@@ -125,7 +128,7 @@ function NodeInner(props: NodeProps) {
       {d.hasChildren && (
         <span className="tp-text-xs" data-testid={"node-collapse-" + n.key}
           onDoubleClick={(e) => e.stopPropagation()}
-          onClick={(e) => { e.stopPropagation(); useSceneStore.getState().toggleCollapsed(n.key); }}
+          onClick={(e) => { e.stopPropagation(); api.getState().toggleCollapsed(n.key); }}
           style={{
             position: "absolute", bottom: -10, left: "50%", transform: "translateX(-50%)",
             background: "var(--tp-bg-container)", border: "1px solid var(--tp-border)", borderRadius: 8,
@@ -190,6 +193,7 @@ function MoveIntoModal(props: { targetKey: string | null; onClose: () => void })
 }
 
 export default function Canvas() {
+  const api = useSceneApi();
   const nodes = useSceneStore((s) => s.nodes);
   const layout = useSceneStore((s) => s.layout);
   const revision = useSceneStore((s) => s.revision);
@@ -204,6 +208,11 @@ export default function Canvas() {
   const setMulti = useSceneStore((s) => s.setMulti);
   const dirty = useSceneStore(selectDirty);
   const readOnly = useSceneStore((s) => s.readOnly);
+  const projectId = useSceneStore((s) => s.projectId);
+  // 小地图占右下角 180×120；小画布时是实打实的遮挡，给用户一个可记忆的开关（W2/W3）。
+  const [miniMapOpen, setMiniMapOpen] = usePersistedUiState<boolean>(
+    "canvas.miniMap", true, { projectId },
+  );
   // 小地图/连线/圆点走 @xyflow 的 CSS 变量（它的 style.css 只读 --xy-* 一族，不读主题），
   // 在这里把 tp 的值喂进去；深色下库自带的 #fff 面板与浅灰节点在深画布上刺眼。
   const mode = useTheme((s) => s.mode);
@@ -227,10 +236,10 @@ export default function Canvas() {
     let cancelled = false;
     void autoLayout(nodes).then((pos) => {
       if (cancelled) return;
-      useSceneStore.setState({ layout: pos });
+      api.setState({ layout: pos });
     });
     return () => { cancelled = true; };
-  }, [revision, nodes]);
+  }, [revision, nodes, api]);
 
   const badKeys = useMemo(() => new Set(issues.map((i) => i.node_key)), [issues]);
   const caseName = useMemo(() => {
@@ -303,13 +312,13 @@ export default function Canvas() {
         children: (["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop", "break"] as const)
           .map((kind) => ({
             key: "ins-" + kind, label: <span data-testid={"ctx-insert-" + kind}>{labelOf(kind)}</span>,
-            onClick: () => useSceneStore.getState().addStep(kind, k),
+            onClick: () => api.getState().addStep(kind, k),
           })) },
       { key: "ctx-move-into", label: <span data-testid="ctx-move-into">移入容器…</span>, onClick: () => setMoveIntoTarget(k) },
       { type: "divider" as const },
       { key: "ctx-delete", danger: true, label: <span data-testid="ctx-delete">删除</span>, onClick: () => removeKey(k) },
     ];
-  }, [menu, duplicateKey, toggleDisableKey, removeKey, select]);
+  }, [menu, duplicateKey, toggleDisableKey, removeKey, select, api]);
 
   return (
     <div ref={wrapRef} data-testid="scene-canvas" style={{ position: "relative", width: "100%", height: "100%", background: "var(--tp-bg-layout)" }}>
@@ -342,10 +351,16 @@ export default function Canvas() {
         {/* 小地图三个色不写就吃 @xyflow 的浅色默认（面板 #fff、节点 #e2e2e2、面纱 rgba(240,240,240,.6)），
             它不跟主题：深色画布右下角会挂一块 18.5:1 的白板。这三个 props 落进 --xy-minimap-*-props
             与节点 rect 的 style.fill，是 CSS 侧解析的，所以这里用 var 形式（会随主题切）。 */}
-        <MiniMap pannable zoomable style={{ width: 180, height: 120 }}
-          bgColor={tpv.bg.container} maskColor={tpv.mask} nodeColor={tpv.text[4]}
-          onNodeClick={(_, n) => select(n.id)} />
+        {miniMapOpen && (
+          <MiniMap pannable zoomable style={{ width: 180, height: 120 }}
+            bgColor={tpv.bg.container} maskColor={tpv.mask} nodeColor={tpv.text[4]}
+            onNodeClick={(_, n) => select(n.id)} />
+        )}
       </ReactFlow>
+      <Button size="small" data-testid="canvas-minimap-toggle" type="text"
+        title={miniMapOpen ? "收起小地图，画布更清爽" : "展开小地图"}
+        onClick={() => setMiniMapOpen((v) => !v)}
+        style={{ position: "absolute", top: 8, right: 8, zIndex: 4 }}>小地图</Button>
       {dirty && (
         <span className="tp-text-sm" data-testid="canvas-hint-dirty" style={{ position: "absolute", top: 8, left: 8, color: "var(--tp-text-3)", zIndex: 4 }}>
           有未保存修改（Ctrl+S 保存；Shift+框选多选后可成组）

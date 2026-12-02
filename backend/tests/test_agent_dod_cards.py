@@ -137,11 +137,26 @@ def _plan_refs(plans: list[dict]) -> list[tuple[str, str]]:
     return refs
 
 
-def _owner_ctx(owner_id: str, session):
-    from app.core.service import ServiceCtx
+async def _owner_ctx(session, owner_id: str, pid: str):
+    """owner 的 ctx：身份与权限位一律从库里解析（D372），不手写 `{"*"}`。
 
-    # owner 建项目即 PROJECT_ADMIN（perms=["*"]）；match_perm 的 "*" 全配 → 可见性谓词恒真
-    return ServiceCtx(entry="agent", user_id=owner_id, perms={"*"}, db=session)
+    原来是 `ServiceCtx(user_id=owner_id, perms={"*"})` + 注释「owner 建项目即 PROJECT_ADMIN
+    （perms=["*"]）」。那句话本身就错：resolver 给成员的是 `_project_scoped(role.perms)`
+    = `["*", "-system:*"]`（iam/project_services.py:54），不是 `{"*"}`。两种写法在
+    `visible_clause` 里读数相同（`match_perm` 的 `*` 全配 ⇒ 谓词恒真），所以照库读不会把
+    本判据改红——而它让「成员权限集解析」这一环真的被跑了一次。
+    """
+    from sqlalchemy import select
+
+    from app.core.service import ServiceCtx, resolve_project_perms
+    from app.modules.iam.models import User
+
+    admin = bool((await session.execute(
+        select(User.is_system_admin).where(User.id == owner_id))).scalar_one())
+    perms = await resolve_project_perms(session, owner_id, admin, pid)
+    assert perms is not None, f"owner {owner_id} 在项目 {pid} 解析不出权限 ⇒ 判据前提塌了"
+    return ServiceCtx(entry="agent", user_id=owner_id, perms=perms,
+                      is_system_admin=admin, db=session)
 
 
 # —— DoD 判据第 1 条主钉：①②③④⑤ ——
@@ -187,7 +202,7 @@ async def test_dod_single_run_two_plans_real_assets(client, make_user, session, 
         row = (await session.execute(
             select(ApiCase.name).where(ApiCase.id == ref, ApiCase.project_id == pid,
                                        ApiCase.status != "recycled",
-                                       visible_clause(ApiCase, _owner_ctx(owner_id, session)))
+                                       visible_clause(ApiCase, await _owner_ctx(session, owner_id, pid)))
         )).first()
         assert row is not None, f"卡片引用的资产 {ref} 回库查不到/对本项目不可见"
 

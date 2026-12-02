@@ -358,8 +358,10 @@ describe("列表取失败 ≠ 没有数据集（load 的 failed 态）", () => {
     const empty = await screen.findByTestId("ds-empty");
     await waitFor(() => expect(empty.textContent).toContain("数据集列表没取到"));
     expect(empty.textContent).not.toContain("还没有数据集");
-    expect(screen.getByText("数据集（—）")).not.toBeNull(); // 「—」= 没查到，不是 0 条
-    expect(screen.queryByText("数据集（0）")).toBeNull();
+    // 2026-11-26 版式统一：卡内标题行「数据集（N）」撤掉（它只说一个数却占一整行），
+    // 计数挪到卡底脚注；失败时说「计数不作数」，同样不许把 0 当测量值。
+    expect(screen.getByText(/计数不作数/)).not.toBeNull();
+    expect(screen.queryByText(/共 0 个/)).toBeNull();
   });
 
   it("成功的一侧：正常加载仍然报「还没有数据集/数据集（N）」，失败话术不串台", async () => {
@@ -367,7 +369,7 @@ describe("列表取失败 ≠ 没有数据集（load 的 failed 态）", () => {
     render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
     expect(screen.queryByTestId("ds-empty")).toBeNull(); // 有数据：没有空态可言
-    expect(screen.getByText(/数据集（1）/)).not.toBeNull();
+    expect(screen.getByText(/共 1 个/)).not.toBeNull();
     expect(document.body.textContent).not.toContain("没取到");
     // 空列表但请求成功：这才是「还没有数据集」该出现的场合
     cleanup();
@@ -376,7 +378,7 @@ describe("列表取失败 ≠ 没有数据集（load 的 failed 态）", () => {
     const empty = await screen.findByTestId("ds-empty");
     expect(empty.textContent).toContain("还没有数据集");
     expect(empty.textContent).not.toContain("没取到");
-    expect(screen.getByText("数据集（0）")).not.toBeNull();
+    expect(screen.getByText(/共 0 个/)).not.toBeNull();
   });
 });
 

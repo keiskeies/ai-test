@@ -4,15 +4,21 @@
 // 后端 app/modules/scenario/graph.py 是最终真相；这里的常量只服务前端渲染与预检。
 import { tpv } from "../theme";
 
-/** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111）、adb_case 随 1D 开放）。 */
+/** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111）、adb_case 随 1D 开放、
+ *  scenario 随 D338 开放 = 子场景步骤，ref 是**另一个场景**的 id、
+ *  sql_request/tcp_request 随 D395 开放 = 环境「数据库/TCP 配置」的执行入口）。 */
 export const KINDS = [
-  "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
+  "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
+  "sql_request", "tcp_request",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
 export const CONTAINER_KINDS = ["loop", "foreach", "if", "group"] as const;
 export const REF_KINDS = ["api_case", "ui_case", "adb_case"] as const;
+/** 「缺 ref 就没得跑」的 kind：反查轴只认 REF_KINDS（用例/元素资产），scenario 走的是
+ *  场景↔场景那条独立轴（后端 graph.py REF_REQUIRED_KINDS 同口径）；missing_ref 口径两处共用。 */
+export const REF_REQUIRED_KINDS = [...REF_KINDS, "scenario"] as const;
 export const LOOP_KINDS = ["loop", "foreach"] as const;
 
 /** 尚未开放的 kind（R48）：保存即报 issue，不能让场景跑到那一步才发现没人执行。
@@ -57,13 +63,16 @@ export const LOOP_MODES = ["count", "while"] as const;
 
 // §11.6.3 域色与循环/判断点缀色：全部引 theme.ts（§11.6 主题唯一真相），本文件不再手抄 hex。
 // Domain 必须先声明再被 DOMAIN_COLORS 类型标注引用。
-export type Domain = "api" | "ui" | "adb" | "logic";
+// pilot 给「子场景」步骤：它不属于 api/ui/adb 任何一条资产轴，用主题里现成的第 5 色
+// （tpv.domain.pilot 是节点/侧导航的既有 token，不为 D338 新造 hex）。
+export type Domain = "api" | "ui" | "adb" | "logic" | "pilot";
 
 const DOMAIN_COLORS: Record<Domain, string> = {
   api: tpv.domain.api,
   ui: tpv.domain.ui,
   adb: tpv.domain.adb,
   logic: tpv.domain.logic,
+  pilot: tpv.domain.pilot,
 };
 /** 循环/判断用各自点缀色（画布节点左边条仍用域色）。 */
 const KIND_COLORS: Record<string, string> = {
@@ -76,7 +85,10 @@ const LABELS: Record<string, string> = {
   api_case: "API 用例",
   ui_case: "UI 用例",
   adb_case: "ADB 用例",
+  scenario: "子场景",
   http_direct: "HTTP 直连",
+  sql_request: "SQL 请求",
+  tcp_request: "TCP 请求",
   sleep: "等待",
   loop: "循环",
   if: "判断",
@@ -94,7 +106,10 @@ const ICONS: Record<string, string> = {
   api_case: "api",
   ui_case: "ui",
   adb_case: "adb",
+  scenario: "scenario",
   http_direct: "link",
+  sql_request: "database",
+  tcp_request: "hdd",
   sleep: "clock",
   loop: "loop",
   if: "branch",
@@ -127,6 +142,7 @@ export function kindMeta(kind: string): KindMeta {
   const domain: Domain = k === "api_case" ? "api"
     : k === "ui_case" ? "ui"
     : k === "adb_case" ? "adb"
+    : k === "scenario" ? "pilot"
     : "logic";
   const defCfg = () => defaultConfigFor(kind);
   const meta: KindMeta = {
@@ -150,6 +166,11 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
       return { ref: "" };
     case "http_direct":
       return { method: "GET", url: "" };
+    case "sql_request":
+      return { data_source: "", sql: "", params: {}, max_rows: 1000, timeout_ms: 10000, commit: true };
+    case "tcp_request":
+      return { host: "", port: null, payload: "", encoding: "utf-8", read_mode: "one",
+        max_bytes: 65536, connect_timeout_ms: 5000, read_timeout_ms: 5000 };
     case "sleep":
       return { ms: 1000 };
     case "loop":

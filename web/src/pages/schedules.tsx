@@ -38,6 +38,7 @@ import {
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -98,16 +99,23 @@ export interface Next5Out {
 }
 
 // D226：主体类型（后端 SUBJECT_TYPES 同尺）。D229 增 plan_report（定时生成计划报告 =
-// 报告订阅：到点出快照并推任务绑定的通知渠道）。
-// Scenario 可绑任务级环境；plan / plan_report 不绑（计划内每条关联各自带 env），
-// 切过去时抽屉隐藏环境框并把 env_id 提交为 null（后端还会复核 422）。
+// 报告订阅：到点出快照并推任务绑定的通知渠道）。D366 增 perf_case（定时跑压测）。
+// D345 增 openapi_sync（OpenAPI 在线同步源到点拉取，走 api_test 的 openapi_sync_run 引擎）。
+// D390 增 retention_cleanup（到点按项目做保留期清理＝MS CLEAN_UP_REPORT；subject_id 哨兵存
+// project_id，全项目维护、无任务级对象/环境）。
+// 只有 Scenario 可绑任务级环境（perf_case / openapi_sync / retention_cleanup 引擎不读任务级
+// env，与 plan 同理）；非 scenario 切过去时抽屉隐藏环境框并把 env_id 提交为 null（后端复核）。
 const SUBJECT_OPTIONS = [
   { value: "scenario", label: "场景（scenario）" },
   { value: "plan", label: "测试计划（plan）" },
   { value: "plan_report", label: "计划报告（plan_report）" },
+  { value: "perf_case", label: "性能（perf_case）" },
+  { value: "openapi_sync", label: "OpenAPI同步（openapi_sync）" },
+  { value: "retention_cleanup", label: "保留期清理（retention_cleanup）" },
 ];
 const SUBJECT_LABEL: Record<string, string> = {
-  scenario: "场景", plan: "测试计划", plan_report: "计划报告",
+  scenario: "场景", plan: "测试计划", plan_report: "计划报告", perf_case: "性能",
+  openapi_sync: "OpenAPI同步", retention_cleanup: "保留期清理",
 };
 
 /** 高级搜索的候选值：主体类型复用页面同一份 SUBJECT_OPTIONS（不另抄一份词表）。 */
@@ -166,6 +174,13 @@ function LastRunCell({ lastRun, testid, subjectType }: {
   const reportTotal = typeof lastRun.total === "number" ? lastRun.total : null;
   const reportPassed = typeof lastRun.passed === "number" ? lastRun.passed : null;
   const reportNotified = typeof lastRun.notified === "boolean" ? lastRun.notified : null;
+  // D390：retention_cleanup 成功回执没有 run/run_final，只写 archived_runs/steps/artifacts
+  // 三格（§1.3 前三格）；不读 archived_artifact_files（回执不带它，读了就是孤儿字段）。
+  // archOk 读顶层 ok（成功清理的 ok 轴），archRuns/steps/arts 各带 typeof 守卫。
+  const archOk = typeof lastRun.ok === "boolean" ? lastRun.ok : null;
+  const archRuns = typeof lastRun.archived_runs === "number" ? lastRun.archived_runs : null;
+  const archSteps = typeof lastRun.archived_steps === "number" ? lastRun.archived_steps : null;
+  const archArts = typeof lastRun.archived_artifacts === "number" ? lastRun.archived_artifacts : null;
   const rf = lastRun.run_final;
   const final = rf !== null && typeof rf === "object" && !Array.isArray(rf)
     ? rf as Record<string, unknown> : null;
@@ -214,7 +229,11 @@ function LastRunCell({ lastRun, testid, subjectType }: {
               既不许演成「未产生执行」，也不许演成「结果未回」。 */}
           <Typography.Text type="secondary">
             {runId ? "执行结果未回" : reportId ? "已生成报告"
-              : subjectType === "plan_report" ? "本次未生成报告" : "未产生执行，不会回结果"}
+              : subjectType === "retention_cleanup" && archOk === true && archRuns !== null
+                ? "已归档 " + archRuns + " 条运行明细"
+                  + (archSteps !== null ? "（步骤 " + archSteps + "）" : "")
+                  + (archArts !== null ? " · 制品 " + archArts : "")
+                : subjectType === "plan_report" ? "本次未生成报告" : "未产生执行，不会回结果"}
           </Typography.Text>
           {reportId && (
             <div data-testid="schedule-last-report">
@@ -369,7 +388,7 @@ function shortId(id: string): string {
 
 interface Cands { options: Option[]; error: string | null; is403?: boolean }
 
-function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onClose, onSaved }: {
+function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perfCases, syncSources, onClose, onSaved }: {
   open: boolean;
   editing: TaskRow | null;
   projectId: string;
@@ -378,6 +397,10 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onCl
   scenarios: Cands | null;
   /** 计划候选（D226）：同上，主体类型 = plan 时用。 */
   plans: Cands | null;
+  /** 性能用例候选（D366）：同上，主体类型 = perf_case 时用。 */
+  perfCases: Cands | null;
+  /** OpenAPI 同步源候选（D345）：同上，主体类型 = openapi_sync 时用。 */
+  syncSources: Cands | null;
   onClose: () => void;
   onSaved: (row: TaskRow) => void;
 }) {
@@ -473,8 +496,17 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onCl
     }
   }
 
+  // D390：retention_cleanup 无任务级对象/环境——subject_id 存项目哨兵（projectId），env 恒空。
+  // 用 isRet 特判候选选择器与 submit 哨兵；不碰 cands 三元链（那条链 null=加载中，误用成
+  // retention 分支会让对象框永久转圈）。projectId 是抽屉既有作用域值，哨兵永非空。
+  const isRet = subjectType === "retention_cleanup";
+
   async function submit(): Promise<void> {
-    if (!name.trim() || !subjectId) { message.warning(`任务名称与${SUBJECT_LABEL[subjectType]}必填`); return; }
+    const effSubjectId = isRet ? projectId : subjectId;
+    if (!name.trim() || !effSubjectId) {
+      message.warning(isRet ? "任务名称必填" : `任务名称与${SUBJECT_LABEL[subjectType]}必填`);
+      return;
+    }
     if (planCron === null) { message.warning("每周计划至少勾选一个星期"); return; }
     setBusy(true);
     setSaveErr(null);
@@ -482,7 +514,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onCl
       project_id: projectId,
       name: name.trim(),
       subject_type: subjectType,
-      subject_id: subjectId,
+      subject_id: effSubjectId,
       cron: planCron,
       // plan 不绑任务级环境（后端同尺 422）；切主体时界面上也藏了环境框。
       env_id: subjectType === "scenario" ? envId : null,
@@ -504,7 +536,13 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onCl
     } finally { setBusy(false); }
   }
 
-  const cands = isPlanSubject(subjectType) ? plans : scenarios;
+  // 候选按主体类型各走各的名单（三张表 id 空间互不相通，混一份就绑错对象）：
+  // 计划类走 plans（D377 isPlanSubject 三份同尺）；性能走 perfCases（D366）；
+  // OpenAPI 同步源走 syncSources（D345）；其余（scenario）走 scenarios。
+  const cands = isPlanSubject(subjectType) ? plans
+    : subjectType === "perf_case" ? perfCases
+    : subjectType === "openapi_sync" ? syncSources
+    : scenarios;
 
   return (
     <Drawer open={open} onClose={onClose} width={560}
@@ -536,7 +574,11 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, onCl
         </div>
         <div>
           <Typography.Text strong>{SUBJECT_LABEL[subjectType]}</Typography.Text>
-          {cands?.error ? (
+          {isRet ? (
+            <Typography.Text data-testid="schedule-subject-retention-note" type="secondary">
+              保留期清理作用于整个项目，无任务级对象/环境（subject_id 哨兵存 project_id）
+            </Typography.Text>
+          ) : cands?.error ? (
             <EchoBlock text={`${SUBJECT_LABEL[subjectType]}列表加载失败：` + cands.error}
               testid="schedule-subjects-error" />
           ) : (
@@ -740,6 +782,48 @@ function TasksPanel() {
     return m;
   }, [plans]);
 
+  // D366：性能用例候选同款拉在页体（perf_case 主体列的名字 + 抽屉下拉共用第三份名单）。
+  const [perfCases, setPerfCases] = useState<Cands | null>(null);
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      try {
+        const r = await get<Page<{ id: string; name: string }>>(
+          "/performance-cases?" + new URLSearchParams({ project_id: projectId, size: "200" }), { silent: true });
+        if (!dead) setPerfCases({ options: r.items.map((s) => ({ value: s.id, label: s.name })), error: null });
+      } catch (e) {
+        if (!dead) setPerfCases({ options: [], error: e instanceof ApiErr ? e.message : "性能用例列表加载失败" });
+      }
+    })();
+    return () => { dead = true; };
+  }, [projectId]);
+  const perfCaseName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const o of perfCases?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);
+    return m;
+  }, [perfCases]);
+
+  // D345：OpenAPI 在线同步源候选（openapi_sync 主体列 + 抽屉下拉共用）。url 展示为标签。
+  const [syncSources, setSyncSources] = useState<Cands | null>(null);
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      try {
+        const r = await get<{ items: { id: string; url: string; source: string }[] }>(
+          "/api-sync-sources?" + new URLSearchParams({ project_id: projectId }), { silent: true });
+        if (!dead) setSyncSources({ options: r.items.map((s) => ({ value: s.id, label: s.url })), error: null });
+      } catch (e) {
+        if (!dead) setSyncSources({ options: [], error: e instanceof ApiErr ? e.message : "同步源列表加载失败" });
+      }
+    })();
+    return () => { dead = true; };
+  }, [projectId]);
+  const syncSourceName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const o of syncSources?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);
+    return m;
+  }, [syncSources]);
+
   // Ctrl+K 直达落点（?q=<任务id>）：那一条标出来。形状逐字抄 uiElements.tsx:70-78，
   // 三条来由在那边的注释里都挨过打，这里一条都不能丢：
   // ① seenQ 同一串 q 只认一次——用户关掉横幅之后不会被查询串「复活」（api.tsx ?def= 同顾虑）；
@@ -836,7 +920,13 @@ function TasksPanel() {
         // 名单里有才配叫名字；不在（对象已删/超出 size=200）画截断 id——留白和错名都算撒谎。
         // 两张表各查各的（plan 与 scenario 的 id 空间不同，不能混成一张 map；
         // plan_report 的 subject_id 也是 plan_id，与 plan 共用 /plans 那份名单）。
-        const name = (isPlanSubject(r.subject_type) ? planName : subjectName).get(r.subject_id) ?? null;
+        // D390：retention_cleanup 的 subject_id 是项目哨兵，不在任何对象名单里——直接画
+        // 截断哨兵（不查名单），其余类型照旧各查各的名单（plan/scenario id 空间不同）。
+        const name = r.subject_type === "retention_cleanup" ? null
+          : (isPlanSubject(r.subject_type) ? planName
+            : r.subject_type === "perf_case" ? perfCaseName
+            : r.subject_type === "openapi_sync" ? syncSourceName
+            : subjectName).get(r.subject_id) ?? null;
         return (
           <span data-testid={"schedule-subject-" + r.id}>
             <Tag>{r.subject_type}</Tag>
@@ -901,26 +991,29 @@ function TasksPanel() {
 
   return (
     <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
+      <ListPanel toolbar={(<>
       <ListToolbar projectId={projectId} viewType="schedule"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
         allColumns={SCHEDULE_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={SCHEDULE_FILTER_OPTIONS}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")}
+        filters={(
+          <Select allowClear placeholder="按启停筛选" style={{ width: 150 }} value={enabledFilter}
+            data-testid="schedule-filter-enabled" onChange={(v) => applyEnabledFilter(v)}
+            options={[{ value: "1", label: "只看启用" }, { value: "0", label: "只看停用" }]} />
+        )}
         extra={(
-          <Space wrap>
-            <Select allowClear placeholder="按启停筛选" style={{ width: 150 }} value={enabledFilter}
-              data-testid="schedule-filter-enabled" onChange={(v) => applyEnabledFilter(v)}
-              options={[{ value: "1", label: "只看启用" }, { value: "0", label: "只看停用" }]} />
+          <>
             {/* 刷新 = 重发当前页（load() 读 current），不回第 1 页：把用户从第 3 页弹回
                 第 1 页不是「刷新」这个词的意思。 */}
-            <Button icon={<ReloadOutlined />} data-testid="schedule-reload" onClick={() => void load()}>刷新</Button>
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="schedule-reload"
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
             {canCreate && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="schedule-create"
                 onClick={() => setDrawer({ editing: null })}>新建任务</Button>
             )}
-          </Space>
+          </>
         )} />
       {loadError && (
         // 不 closable：这张表失败后是空的（catch 里 setRows([])），这条 Alert 是「这一屏没取到」
@@ -935,7 +1028,7 @@ function TasksPanel() {
           description="这条是 Ctrl+K 直达带过来的：URL 里带着任务 id，页面把它认出来并高亮那一行。"
           onClose={() => setHitId(null)} />
       )}
-      </div>
+      </>)}>
       <div data-testid="schedules-table" className="tp-fill-body">
         <AdminTable rowKey="id" loading={loading} dataSource={rows} columns={columns}
           rowClassName={(r: TaskRow) => (r.id === hitId ? "tp-row-hit" : "")}
@@ -957,9 +1050,12 @@ function TasksPanel() {
             </div>
           )} />
       </div>
+      </ListPanel>
 
       <TaskDrawer open={drawer !== null} editing={drawer?.editing ?? null} projectId={projectId}
-        canWrite={canUpdate} scenarios={scenarios} plans={plans} onClose={() => setDrawer(null)} onSaved={upsert} />
+        canWrite={canUpdate} scenarios={scenarios} plans={plans} perfCases={perfCases}
+        syncSources={syncSources}
+        onClose={() => setDrawer(null)} onSaved={upsert} />
     </div>
   );
 }
@@ -967,7 +1063,7 @@ function TasksPanel() {
 export default function SchedulesPage() {
   return (
     <div data-testid="page-schedules" className="tp-fill-stack">
-      <PageHead title="定时任务" descHover
+      <PageHead title="定时任务"
         desc="按 cron 周期触发场景或测试计划执行；停用不影响历史运行与报告。" />
       <ProjectGate><TasksPanel /></ProjectGate>
     </div>

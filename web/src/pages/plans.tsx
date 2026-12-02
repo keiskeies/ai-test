@@ -14,10 +14,10 @@
 // ④ 分页 = 页码制（current/size，PlanListIn 逐字），后端 paginate_page 钳 size 1..200，
 //    本端点压根没有 cursor——请求永远不许带 cursor 键。
 // 契约（nav.spec 钉）：根节点 data-testid="page-plans" + PageHead 标题「测试计划」。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Button, Input, Modal, Progress, Select, Space, Tag, Tooltip, Tree, Typography, message,
+  Alert, Button, Card, Input, Modal, Progress, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
@@ -25,6 +25,9 @@ import type { TagProps } from "antd";
 import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
@@ -116,6 +119,9 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
   const [ownerId, setOwnerId] = useState<string | null>(null);
   // D285：标签
   const [tags, setTags] = useState<string[]>([]);
+  // D292：MS 计划表单两个开关
+  const [autoStatus, setAutoStatus] = useState(false);
+  const [repeatCase, setRepeatCase] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [membersError, setMembersError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -133,6 +139,8 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
     setActualEnd(timeToLocalInput(editing?.actual_end));
     setOwnerId(editing?.owner_id ?? null);
     setTags(editing?.tags ?? []);
+    setAutoStatus(editing?.automatic_status_update ?? false);
+    setRepeatCase(editing?.repeat_case ?? false);
     setSaveErr(null);
   }, [open, editing]);
 
@@ -188,12 +196,15 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
           actual_start_set: true, actual_end_set: true, owner_set: true,
           // D285：整单提交标签（表单呈现的是全貌；[] 在这里 = 清空得出去）
           tags,
+          automatic_status_update: autoStatus,
+          repeat_case: repeatCase,
         });
       } else {
         // D211：module_id 只在新建时带（编辑路径不动模块归属——PlanUpdateIn 要 module_set
         // 哨兵才认，弹窗里没有搬模块这一栏，就不许悄悄发一个改不动的字段）。
         await planApi.create({ project_id: projectId, name: name.trim(), description,
           ...schedule, tags,
+          automatic_status_update: autoStatus, repeat_case: repeatCase,
           ...(moduleId ? { module_id: moduleId } : {}) });
       }
       message.success(editing ? "已保存" : "测试计划已创建");
@@ -227,6 +238,29 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
           <Select mode="tags" data-testid="plan-field-tags" style={{ width: "100%" }}
             value={tags} placeholder="回车或逗号分隔；清空后保存 = 去掉全部标签"
             tokenSeparators={[",", "，"]} onChange={(v: string[]) => setTags(v)} />
+        </div>
+        {/* D292：MS 计划表单两个开关，文案与 tooltip 对齐实机。 */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <div>
+            <Space size={8}>
+              <Switch data-testid="plan-field-auto-status" checked={autoStatus}
+                onChange={(v) => setAutoStatus(v)} />
+              <Typography.Text>自动更新状态</Typography.Text>
+              <Tooltip title="自动化用例（接口/场景）在计划内执行后，自动更新关联功能用例的用例状态">
+                <Typography.Text type="secondary">?</Typography.Text>
+              </Tooltip>
+            </Space>
+          </div>
+          <div>
+            <Space size={8}>
+              <Switch data-testid="plan-field-repeat-case" checked={repeatCase}
+                onChange={(v) => setRepeatCase(v)} />
+              <Typography.Text>允许关联重复用例</Typography.Text>
+              <Tooltip title="是否允许同一个测试计划中多次关联相同用例">
+                <Typography.Text type="secondary">?</Typography.Text>
+              </Tooltip>
+            </Space>
+          </div>
         </div>
         {/* D279：阶段 + 责任人并排；四个时刻两列网格（窄屏自动折行由 Modal 宽度兜底）。 */}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -305,6 +339,12 @@ function PlansPanel() {
   const [busyId, setBusyId] = useState<string | null>(null);
   // D209：批量删的勾选集。只存 id（不存行对象——行对象会随刷新变成陈旧副本）。
   const [selected, setSelected] = useState<string[]>([]);
+  // D395：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 用筛选指纹判定是否换了筛选——变了就退出全选模式，绝不拿旧条件的 id 批量删新结果集。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
   // D211：左树过滤。all = 不过滤；unassigned = 只看未分组；module = 该模块整棵子树。
   // 一个 useState 装三种过滤态（不是三把互相能打架的开关）。
   type ModuleFilter = { kind: "all" } | { kind: "unassigned" } | { kind: "module"; id: string };
@@ -348,24 +388,36 @@ function PlansPanel() {
     setCurrent(1); // 换过滤必然换结果集，停在第 3 页看新过滤的空白页是假空表
   }
 
+  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: projectId, size: sizeArg, current: currentArg,
+    // D211：左树过滤两键与后端 PlanListIn 逐字（module_id = 整棵子树；unassigned = 未分组）
+    ...(filter.kind === "module" ? { module_id: filter.id } : {}),
+    ...(filter.kind === "unassigned" ? { unassigned: true } : {}),
+    // 空条件不拼参数：留一条 filter= 在 URL 上是骗人的参数（api.tsx 同款口径）。
+    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+    // D231：攒参也只在这个开关打开时出现（关掉 = 后端不筛，不是 followed_by_me=false）。
+    ...(followedOnly ? { followed_by_me: true } : {}),
+    // D285：标签精确筛选（后端 FIND_IN_SET）；空/全空白 = 不过滤。
+    ...(tagKw.trim() ? { tag: tagKw.trim() } : {}),
+  }), [projectId, filter, advFilter, followedOnly, tagKw]);
+  /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
+  const filterSig = JSON.stringify([projectId, filter, isFilterEmpty(advFilter) ? null : advFilter,
+    followedOnly, tagKw]);
+
   // D127 教训：load 读 current/pageSize 并把它们放进依赖，但 load 自己绝不写它们
   // （只有 pager 回调写）——取数落地不会重建 load、不会重跑 effect，点一次页恰好一条请求。
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setLoadError(null);
+    // D395：换筛选 = 换集合，退出全选模式并清空。
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setSelected([]);
+    }
     try {
-      const page = await planApi.list({
-        project_id: projectId, size: pageSize, current,
-        // D211：左树过滤两键与后端 PlanListIn 逐字（module_id = 整棵子树；unassigned = 未分组）
-        ...(filter.kind === "module" ? { module_id: filter.id } : {}),
-        ...(filter.kind === "unassigned" ? { unassigned: true } : {}),
-        // 空条件不拼参数：留一条 filter= 在 URL 上是骗人的参数（api.tsx 同款口径）。
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
-        // D231：攒参也只在这个开关打开时出现（关掉 = 后端不筛，不是 followed_by_me=false）。
-        ...(followedOnly ? { followed_by_me: true } : {}),
-        // D285：标签精确筛选（后端 FIND_IN_SET）；空/全空白 = 不过滤。
-        ...(tagKw.trim() ? { tag: tagKw.trim() } : {}),
-      });
+      const page = await planApi.list(buildListQuery(pageSize, current));
       setRows(page.items);
       // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）；
       // 缺键 → null → ListPager 整块不渲染。
@@ -376,7 +428,7 @@ function PlansPanel() {
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "测试计划列表加载失败");
     } finally { setLoading(false); }
-  }, [projectId, current, pageSize, filter, advFilter, followedOnly, tagKw]);
+  }, [buildListQuery, filterSig, current, pageSize]);
   useEffect(() => { if (mayRead) void load(); }, [mayRead, load]);
 
   // D275：状态/进度/通过率/用例数一次批量取（依赖 rows 身份：列表任何刷新都会重算，
@@ -452,6 +504,42 @@ function PlansPanel() {
     });
   }
 
+  // ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await planApi.list(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 个计划");
+    } catch {
+      // client 已统一提示；保持原选择不动
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
+
   // D209：批量删。全有或全无在后端（任一 id 不在本项目 → 404 整批不动）；
   // 前端只负责「确认一次 + 成功后清勾选 + 重取列表」——不许本地先删几行演成功。
   function batchRemove(): void {
@@ -465,7 +553,7 @@ function PlansPanel() {
         try {
           await planApi.batchDelete({ project_id: projectId, plan_ids: ids });
           message.success(`已删除 ${ids.length} 个计划`);
-          setSelected([]);
+          clearSel();
           await load();
         } catch { /* toast 已在 client 弹 */ }
       },
@@ -654,6 +742,7 @@ function PlansPanel() {
         if (s.counts.scenario) parts.push("场景 " + s.counts.scenario);
         if (s.counts.ui_case) parts.push("UI " + s.counts.ui_case);
         if (s.counts.adb_case) parts.push("ADB " + s.counts.adb_case);
+        if (s.counts.perf_case) parts.push("性能 " + s.counts.perf_case);
         return (
           <div data-testid={"plans-cases-" + r.id}>
             <span>{s.total}</span>
@@ -748,8 +837,11 @@ function PlansPanel() {
       style={{ display: "flex", flexDirection: "row", gap: 12, alignItems: "stretch" }}>
       {/* D211 左树：模块导航 + 过滤 + 模块管理。树本身只有模块节点；「全部计划 / 未分组」
           是树外的两条入口（未分组不是模块，见后端 PlanModuleTreeOut docstring）。 */}
-      <div data-testid="plans-module-tree"
-        style={{ flex: "0 0 232px", width: 232, display: "flex", flexDirection: "column", gap: 8 }}>
+      {/* 左树与接口管理页同款：288 宽的面板卡（此前是 232 裸列，与右侧卡不成一套容器）。 */}
+      <div data-testid="plans-module-tree" className="tp-fill-side"
+        style={{ flex: "0 0 288px", width: 288 }}>
+        <Card size="small" styles={{ body: {
+          display: "flex", flexDirection: "column", gap: 8, height: "100%", minHeight: 0 } }}>
         <Space size={4} wrap>
           {canCreate && (
             <Button size="small" icon={<PlusOutlined />} data-testid="plan-module-new"
@@ -784,11 +876,12 @@ function PlansPanel() {
             treeData={toTreeData(tree?.nodes ?? [])}
           />
         </div>
+        </Card>
       </div>
       <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
-      <div style={{ flex: "0 0 auto" }}>
-      {/* D212：D47-a 三件套（视图选择器 / 高级搜索 / 列设置）铺到计划列表。条件与左树
-          模块过滤并行生效（后端两个入口分开收）。 */}
+      <ListPanel toolbar={(<>
+      {/* D212：D47-a 三件套（视图选择器 / 高级搜索 / 列设置）铺到计划列表，与标签筛选
+          **同一条线**（2026-11-26 统一）：筛选在左、动作在右。条件与左树模块过滤并行生效。 */}
       <ListToolbar
         projectId={projectId} viewType="plan"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
@@ -796,34 +889,43 @@ function PlansPanel() {
         allColumns={PLAN_COL_CHOICES}
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={mayRead} canDeleteView={mayRead}
-        extra={(
-          <Space wrap>
-            {/* D285：标签精确筛选（与高级搜索的条件组是两个入口，彼此并行 AND） */}
-            <Input.Search data-testid="plans-tags-filter" allowClear style={{ width: 170 }}
-              placeholder="标签（精确）" value={tagText}
-              onChange={(e) => setTagText(e.target.value)}
-              onSearch={(v) => { setTagKw(v.trim()); setCurrent(1); }} />
-            {/* 刷新 = 重发当前页（load 读 current），不回第 1 页：把用户从第 3 页弹回
-                第 1 页不是「刷新」这个词的意思。 */}
-            <Button icon={<ReloadOutlined />} data-testid="plans-reload" onClick={() => void load()}>刷新</Button>
-            {/* D231：视图轴开关（读权限即可用，不需要写位——看「我关注的」是读行为）。 */}
-            <Button data-testid="plans-followed-only"
-              type={followedOnly ? "primary" : "default"}
-              icon={<StarOutlined />}
-              onClick={() => { setFollowedOnly((v) => !v); setCurrent(1); }}>
-              我关注的
-            </Button>
-            {canCreate && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="plans-create"
-                onClick={() => setModal({ editing: null })}>新建计划</Button>
-            )}
-            {canDelete && selected.length > 0 && (
-              <Button danger data-testid="plans-batch-delete" onClick={batchRemove}>
-                批量删除（{selected.length}）
-              </Button>
-            )}
-          </Space>
-        )} />
+        filters={(<>
+          {/* D285：标签精确筛选（与高级搜索的条件组是两个入口，彼此并行 AND） */}
+          <Input.Search data-testid="plans-tags-filter" allowClear style={{ width: 170 }}
+            placeholder="标签（精确）" value={tagText}
+            onChange={(e) => setTagText(e.target.value)}
+            onSearch={(v) => { setTagKw(v.trim()); setCurrent(1); }} />
+          {/* D231：视图轴开关（读权限即可用，不需要写位——看「我关注的」是读行为）。
+              与接口页同口径放在左侧筛选槽：它问的是「看哪一批」，不是「对这批做什么」。 */}
+          <Button data-testid="plans-followed-only"
+            type={followedOnly ? "primary" : "default"}
+            icon={<StarOutlined />}
+            onClick={() => { setFollowedOnly((v) => !v); setCurrent(1); }}>
+            我关注的
+          </Button>
+        </>)}
+        extra={(<>
+          {/* 动作在右：次要动作只留图标 + Tooltip + aria-label（接口页口径），
+              主按钮「新建计划」恒在最右。勾选驱动的批量删除不住这里——
+              与接口页同口径搬进下方批量条，工具栏宽度不随勾选抖动。 */}
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            data-testid="plans-reload" onClick={() => void load()} /></Tooltip>
+          {/* 刷新 = 重发当前页（load 读 current），不回第 1 页：把用户从第 3 页弹回
+              第 1 页不是「刷新」这个词的意思。 */}
+          {canCreate && (
+            <Button type="primary" icon={<PlusOutlined />} data-testid="plans-create"
+              onClick={() => setModal({ editing: null })}>新建计划</Button>
+          )}
+        </>)} />
+      {canDelete && selected.length > 0 && (
+        <Space style={{ marginBottom: 12 }} data-testid="plans-batch-bar">
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
+          <Button size="small" danger data-testid="plans-batch-delete" onClick={batchRemove}>批量删除</Button>
+          <Button size="small" data-testid="plans-clear-selection" onClick={clearSel}>取消选择</Button>
+        </Space>
+      )}
       {loadError && (
         // 不 closable：失败后这张表是空的（catch 里 setRows([])），这条 Alert 是「这一屏
         // 没取到」的唯一证据——给 × 等于发消证按钮，关掉后空表读起来和「没有计划」一模一样。
@@ -836,7 +938,7 @@ function PlansPanel() {
           message="状态/进度/通过率/用例数取数失败"
           description="列表行仍然可用，但这四列现算值没取到（已画「—」而不是 0）。点「刷新」重试。" />
       )}
-      </div>
+      </>)}>
       <div data-testid="plans-table" className="tp-fill-body">
         <AdminTable<PlanRow> rowKey="id" loading={loading} dataSource={rows}
           columns={applyColumnPrefs(columns, colPref)}
@@ -844,7 +946,19 @@ function PlansPanel() {
           // D209：勾选列只在有删权限时出现（READONLY/MEMBER 看不到一个用不了的勾选框）。
           rowSelection={canDelete ? {
             selectedRowKeys: selected,
-            onChange: (keys) => setSelected(keys as string[]),
+            // D395：手动勾/取消 = 退出「所有数据」模式
+            onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys as string[]); },
+            columnWidth: 64,
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="plan"
+                allSelected={selAll}
+                pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+                pageSome={rows.some((r) => selected.includes(r.id))}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
           } : undefined}
           locale={{ emptyText: loadError
             ? "没取到计划——原因见上方错误条，点「刷新」重试"
@@ -867,6 +981,7 @@ function PlansPanel() {
             </div>
           )} />
       </div>
+      </ListPanel>
       </div>
 
       <PlanFormModal open={modal !== null} editing={modal?.editing ?? null} projectId={projectId}
@@ -879,7 +994,7 @@ function PlansPanel() {
 export default function PlansPage() {
   return (
     <div data-testid="page-plans" className="tp-fill-stack">
-      <PageHead title="测试计划" descHover
+      <PageHead title="测试计划"
         desc="把用例按计划组织、定时执行并汇总成绩；计划状态由执行结果现算。" />
       <ProjectGate><PlansPanel /></ProjectGate>
     </div>

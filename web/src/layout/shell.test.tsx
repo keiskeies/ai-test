@@ -14,7 +14,7 @@
 //    口径同 nav.spec.mjs 的 wb-pilot-generate 先例）钉在下面的「nav-plans 已翻成正常入口」。
 // ⑧ 项目切换器的空下拉分两条来路：取失败说「没取到」，真 0 个项目才留 antd 缺省句。
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider, message } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -44,6 +44,12 @@ beforeAll(() => {
 afterAll(() => { vi.unstubAllGlobals(); });
 import { useAuth } from "../auth/store";
 import { setToken } from "../api/client";
+import { primeProjectApp, resetProjectApps, useProjectApps } from "../shared/projectApps";
+// D329：铃铛接线要读写盒子 store（模块级单例，跨用例必须清），轮询间隔从 API 常量取，
+// 不在测试里重抄 30000——把数字抄第二遍的话，改常量的人不会知道这里要跟着改。
+import { useInbox } from "../shared/inboxStore";
+import { INBOX_POLL_MS } from "../api/notifyInbox";
+import { antdThemeFor } from "../ui/antdTheme";
 
 const USER = { id: "u1", account: "zhangsan", name: "张三", email: null,
   is_system_admin: false, status: "active" };
@@ -62,7 +68,7 @@ function res(status: number, body: unknown) {
  * 不给 locale 就会渲染英文 "No data"，那条正对照会假红。 */
 function renderShell() {
   return render(
-    <ConfigProvider theme={{ token: { motion: false } }} locale={zhCN}>
+    <ConfigProvider theme={antdThemeFor("light")} locale={zhCN}>
       <MemoryRouter><Shell /></MemoryRouter>
     </ConfigProvider>,
   );
@@ -93,6 +99,9 @@ beforeEach(() => {
   cleanup();
   message.destroy();
   setToken("t"); // client 的 refresh 分支要求有 token；本组测试的桩不返回 401，不会触发刷新
+  // D318：侧栏按项目应用开关筛叶子，而那份缓存是模块级的。跨用例不清就会让每条用例
+  // 继承上一条关掉的开关（上面的 nav-mock / nav-plans 用例会红得找不到原因）。
+  resetProjectApps();
   useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
 });
 
@@ -301,6 +310,72 @@ describe("D165 nav-notify：非系统管理员隐藏、系统管理员在场", (
   });
 });
 
+// ── D318 项目应用开关 → 侧栏叶子（后端 description 那句「项目菜单显示…」的兑现点）──────
+// 形状钉三件：① 关掉的那一项整条不在 DOM（不是 disabled 灰条——灰条点了没动静就是假门，
+// 口径同 D165 的 nav-notify）；② 没挂开关的邻居必须在（防「顺手多关」）；③ 全开正对照。
+// 关开关走 primeProjectApp 而不是 fetch 桩：这条测的是「缓存说关 → 菜单画不画」，
+// 拉取本身（一次往返 / 失败全开 / 按项目隔离）在 shared/projectApps.test.tsx 里钉。
+describe("D318 应用开关关掉后侧栏不留灰条", () => {
+  /** 壳读的是当前项目的缓存：先把项目绑好，再翻开关。 */
+  function setFlag(key: Parameters<typeof primeProjectApp>[0], enabled: boolean): void {
+    useProjectApps.getState().bind(READONLY_PROJECT.id);
+    primeProjectApp(key, enabled);
+  }
+
+  it("关掉 mock.enable：nav-mock 不在 DOM，同组的接口管理/场景编排/数据集照常在", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    setFlag("mock.enable", false);
+    renderShell();
+    await waitFor(() => expect(screen.getByTestId("nav-datasets")).not.toBeNull());
+    expect(screen.getByTestId("nav-api")).not.toBeNull();
+    expect(screen.getByTestId("nav-scene")).not.toBeNull();
+    expect(screen.queryByTestId("nav-mock")).toBeNull();
+  });
+
+  it("关掉 ui.test：元素库与 UI 用例都不在，「UI 测试」组标题也不画（整组空 = 假导航）", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    setFlag("ui.test", false);
+    const { container } = renderShell();
+    await waitFor(() => expect(screen.getByTestId("nav-api")).not.toBeNull());
+    expect(screen.queryByTestId("nav-ui-elements")).toBeNull();
+    expect(screen.queryByTestId("nav-ui-cases")).toBeNull();
+    const sider = container.querySelector(".ant-pro-sider")!;
+    const titles = Array.from(sider.querySelectorAll(".ant-menu-item-group-title"))
+      .map((n) => n.textContent);
+    expect(titles).not.toContain("UI 测试");
+    expect(titles).toContain("API 测试");   // 正对照：筛子照常工作，不是整棵没挂
+  });
+
+  it("关掉 testplan.enable：测试计划与报告中心都不在，同组任务中心/运行记录留下", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    setFlag("testplan.enable", false);
+    renderShell();
+    await waitFor(() => expect(screen.getByTestId("nav-task-center")).not.toBeNull());
+    expect(screen.getByTestId("nav-runs")).not.toBeNull();
+    expect(screen.queryByTestId("nav-plans")).toBeNull();
+    expect(screen.queryByTestId("nav-reports")).toBeNull();
+  });
+
+  it("正对照：缓存里没有 false 时 nav-mock / nav-ui-elements 都在", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    setFlag("mock.enable", true);
+    setFlag("ui.test", true);
+    renderShell();
+    await waitFor(() => expect(screen.getByTestId("nav-mock")).not.toBeNull());
+    expect(screen.getByTestId("nav-ui-elements")).not.toBeNull();
+  });
+
+  it("设置页翻开关（PATCH 成功后的 prime）当场改掉菜单，不用刷新页面", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    renderShell();
+    expect(await screen.findByTestId("nav-mock")).not.toBeNull();
+    // ProjectSettingsTab 保存成功后做的那一件事：primeProjectApp(key, checked)
+    setFlag("mock.enable", false);
+    await waitFor(() => expect(screen.queryByTestId("nav-mock")).toBeNull(), { timeout: 2000 });
+    expect(screen.getByTestId("nav-api")).not.toBeNull();   // 没被这次改动带走
+  });
+});
+
 // 项目切换器的空下拉有两条来路：真的一个项目都没有 vs 这次没取到。
 // .catch(() => undefined) 时代两条都露 antd 缺省的「暂无数据」——对正坐在项目里的人
 // 说「你没有项目」，既自相矛盾又不给原因（文案不许比代码多说一句，也不许少说一句）。
@@ -331,5 +406,153 @@ describe("项目切换器的空下拉分两条来路（shell.tsx:110-127）", ()
     // findAll：antd 的 Empty 同时画 SVG <title> 与 .ant-empty-description，两处各一份文案
     expect((await screen.findAllByText("暂无数据", {}, { timeout: 2000 })).length).toBeGreaterThan(0);
     expect(screen.queryByText(/项目列表没取到/)).toBeNull();
+  });
+});
+
+describe("侧栏折叠形态：展开分组 / 折叠只留一级 + 飞层子项", () => {
+  it("展开态是 group：6+ 个分组标题、没有可折叠 submenu（叶子图标与分隔线都在同一轨）", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    const { container } = renderShell();
+    await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
+    // 折叠入口已从操作区图标钮挪进顶栏 logo 区（不再是一个 button）。
+    expect(container.querySelector('button[data-testid="sider-toggle"]')).toBeNull();
+    expect(screen.getByTestId("sider-toggle").closest(".ant-pro-global-header-logo")).not.toBeNull();
+    const sider = container.querySelector(".ant-pro-sider")!;
+    expect(sider.querySelectorAll(".ant-menu-item-group-title").length).toBeGreaterThan(0);
+    expect(sider.querySelectorAll(".ant-menu-submenu").length).toBe(0);
+    expect(sider.querySelector(".ant-pro-base-menu-inline, .ant-menu-inline")).not.toBeNull();
+  });
+
+  it("点顶栏 logo 区后切成 sub：只剩 8 枚一级 submenu、子项不在轨内（靠 hover 飞层）", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    const { container } = renderShell();
+    await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("sider-toggle").closest(".ant-pro-global-header-logo")!);
+    await waitFor(() => {
+      expect(container.querySelector(".ant-pro-sider.ant-layout-sider-collapsed")).not.toBeNull();
+    });
+    const sider = container.querySelector(".ant-pro-sider")!;
+    // 8 个一级分组；每个都有图标；分组标题（group 形态）彻底不在 DOM。
+    const subs = sider.querySelectorAll(".ant-menu-submenu");
+    expect(subs.length).toBe(8);
+    subs.forEach((s) => expect(s.querySelector(".ant-menu-submenu-title svg")).not.toBeNull());
+    expect(sider.querySelectorAll(".ant-menu-item-group-title").length).toBe(0);
+    // 轨内的叶子不再直接可见：antd inline-collapsed 把它们收进 .ant-menu-submenu 的隐藏子树。
+    expect(sider.querySelector(".ant-menu-item:not(.ant-menu-submenu .ant-menu-item)")).toBeNull();
+  });
+});
+
+// ── 顶栏面包屑（2026-11-26：每页的标题块撤掉，位置感交给顶栏） ──────────────
+describe("顶栏面包屑", () => {
+  it("当前路由是菜单叶子：画「分组 / 页面」，尾节点不是链接（就是这一页）", async () => {
+    useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    const bar = await screen.findByTestId("header-crumbs");
+    // MemoryRouter 初始路由 = "/" → 工作台 / 项目与工作台
+    expect(bar.textContent).toBe("工作台项目与工作台");
+    expect(bar.querySelector("a")).toBeNull();
+    expect(screen.getByTestId("crumb-current").textContent).toBe("项目与工作台");
+  });
+
+  it("面包屑在顶栏里，且不挤走右侧的项目切换/搜索（同一行）", async () => {
+    useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    const { container } = renderShell();
+    const bar = await screen.findByTestId("header-crumbs");
+    expect(container.querySelector(".ant-pro-global-header")!.contains(bar)).toBe(true);
+    // 右侧全局操作区仍在顶栏内（面包屑是自己画的，不能把 actions 挤出去）
+    expect(container.querySelector(".ant-pro-global-header")!.contains(screen.getByTestId("shell-search"))).toBe(true);
+  });
+});
+
+// ── 顶栏铃铛接线（D329 / 审计 A1）────────────────────────────────────────
+// 铃铛本体的形状由 InboxBell.test.tsx 测；这一组只测**接线**：
+// 入口在不在顶栏、轮询是不是由壳层启动、卸载是不是把定时器停了。
+// 这三件事在 InboxBell 自己的测试里永远测不到（它是独立渲染的），
+// 而它们坏了的后果是「铃铛画在页脚」「切页就不更新」「每开一次页多一条定时器」。
+describe("顶栏铃铛接线（D329）", () => {
+  /** 按路径分流的 fetch 桩：未读数走盒子，其余仍是项目列表。返回调用次数的计数器。 */
+  function stubInbox(unread: number) {
+    const calls: string[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/notify-inbox/unread-count")) return res(200, { unread });
+      return res(200, { items: [READONLY_PROJECT] });
+    }) as unknown as typeof fetch;
+    return calls;
+  }
+
+  beforeEach(() => { useInbox.setState({ unread: 0 }); });
+
+  it("铃铛在顶栏操作区，数字来自壳层启动时那一次未读数请求", async () => {
+    const calls = stubInbox(4);
+    const { container } = renderShell();
+    const bell = await screen.findByTestId("inbox-bell", {}, { timeout: 2000 });
+    expect(await within(bell).findByText("4", {}, { timeout: 2000 })).not.toBeNull();
+    // 在顶栏那一条 flex 行里（ProLayout 的 actionsRender），不是被塞进内容区。
+    expect(container.querySelector(".ant-pro-global-header")!.contains(bell)).toBe(true);
+    // 真发过请求：只断「画了 4」的话，把数字写死在组件里也能绿。
+    expect(calls.filter((u) => u.includes("/notify-inbox/unread-count")).length).toBe(1);
+  });
+
+  it("卸载后定时器停表，重复挂载不叠加轮询", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = stubInbox(1);
+      const count = () => calls.filter((u) => u.includes("/notify-inbox/unread-count")).length;
+      const first = renderShell();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(count()).toBe(1); // 挂载立刻拉一次（不等满 30s）
+      await act(async () => { await vi.advanceTimersByTimeAsync(INBOX_POLL_MS); });
+      expect(count()).toBe(2); // 定时器确实在跑
+      first.unmount();
+      const atUnmount = count();
+      await act(async () => { await vi.advanceTimersByTimeAsync(INBOX_POLL_MS * 3); });
+      expect(count()).toBe(atUnmount); // 卸载后一次都不该再发
+      const second = renderShell();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const afterRemount = count();
+      expect(afterRemount).toBe(atUnmount + 1); // 新壳自己拉一次
+      await act(async () => { await vi.advanceTimersByTimeAsync(INBOX_POLL_MS); });
+      // 上一世的定时器还在跑的话这里是 +2（两条 30s 表），那正是
+      // useEffect(() => { initInboxPolling(); }, []) 丢掉 cleanup 的返回值后的形状。
+      expect(count()).toBe(afterRemount + 1);
+      second.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("W3 顶栏可访问性与快捷键", () => {
+  it("折叠开关暴露 aria-expanded；Ctrl+B 切换侧栏并同步偏好", async () => {
+    localStorage.removeItem("tp_sider_collapsed");
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
+    const toggle = screen.getByTestId("sider-toggle");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
+    expect(localStorage.getItem("tp_sider_collapsed")).toBe("1");
+    localStorage.removeItem("tp_sider_collapsed");
+  });
+
+  it("用户菜单与搜索触发框都是原生 button（不是只读输入框假装的）", async () => {
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    await waitFor(() => expect(screen.getByTestId("user-menu")).not.toBeNull());
+    const userBtn = screen.getAllByTestId("user-menu").at(-1)!;
+    expect(userBtn.tagName).toBe("BUTTON");
+    expect(userBtn.getAttribute("aria-label")).toContain("用户菜单");
+    // 搜索触发框：必须是 button。曾是 readOnly 的 Input，看着能打字、点开只是弹面板。
+    const search = screen.getByTestId("shell-search");
+    expect(search.tagName).toBe("BUTTON");
+    expect(search.getAttribute("type")).toBe("button");
+    expect(search.getAttribute("aria-label")).toContain("全局快捷查找");
+    // 不再有可聚焦的输入域（假输入框退场的判定口径）
+    expect(search.querySelector("input")).toBeNull();
   });
 });

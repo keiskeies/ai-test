@@ -34,10 +34,15 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await expect(rowA.getByTestId("ui-element-row-name")).toHaveText("登录按钮");
   await expect(rowA.getByTestId("ui-element-tag-xpath")).toBeVisible();
   await expect(rowA.getByTestId("ui-element-used-by")).toHaveText("0");
-  // 省略生效（antd Typography ellipsis 的类）+ hover 复制入口在
-  await expect(rowA.locator(".ant-typography.ant-typography-ellipsis")
-    .filter({ hasText: "login-form" })).toBeVisible();
-  await expect(rowA.locator(".ant-typography-copy").first()).toBeVisible();
+  // 表达式列＝ellipsis + copyable（uiElements.tsx:512-515）：整串只在「复制钮 + hover 省略提示」
+  // 两处可达，可见文本在 e2e 固定视口（1440×900，playwright.config:22）被 CSS 截断（本轮快照
+  // 实证 innerText 停在「div.container」，login-form 段不可见）。钉：复制钮在场 ＋ hover 该格
+  // 的省略文本出完整串（tooltip＝ellipsis={{tooltip: v}}，与视口宽窄无关；xpath=.. 取拥有复制钮
+  // 的那枚 .ant-typography，不靠可见文本匹配以免截断即假红）。
+  const exprCopy = rowA.locator(".ant-typography-copy").first();
+  await expect(exprCopy).toBeVisible();
+  await exprCopy.locator("xpath=..").hover();
+  await expect(page.locator(".ant-tooltip:not(.ant-tooltip-hidden)")).toContainText("login-form");
 
   // ② 被未回收用例引用 → 删除弹窗列出用例名，删不掉（后端 409，前端如实展示）
   const els = await asUser(token, "get", "ui-elements?project_id=" + projectId);
@@ -102,14 +107,18 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("module-name").press("Enter");
   const modNode = page.locator(".ant-tree-treenode").filter({ hasText: "登录页" }).first();
   await expect(modNode).toBeVisible();
-  await modNode.getByLabel("模块菜单-登录页").hover();
+  await modNode.getByLabel("模块菜单-登录页").click();
   await page.getByRole("menuitem", { name: "新建子模块" }).click();
   await page.getByTestId("module-name").fill("表单");
   await page.getByTestId("module-name").press("Enter");
-  // 新建子模块后必须手动展开父节点：antd Tree 的 defaultExpandAll 只在挂载时生效，
-  // 数据刷新后新增的子节点是收起的（实测：不展开时子节点根本不在 DOM 里）
-  await modNode.locator(".ant-tree-switcher").click();
+  // ⑥ 父节点此刻是「全展开」：@104 切出回收站把 ModuleTree 的 expanded 重置为 null（:79），
+  // null → expandedKeys=allKeys(nodes)（:235），数据一到 表单 自动可见。先轮询等它自动出现；
+  // 只有 3s 内仍缺席（万一被钉收起）才手动点一次父节点开关——幂等，避免在自动展开时把父
+  // 节点折回去（旧版无条件点 switcher 就是这么把自己坑红的：全展开态点一次 = 收起 = 子消失）。
   const subNode = page.locator(".ant-tree-treenode").filter({ hasText: "表单" }).first();
+  await expect(subNode).toBeVisible({ timeout: 3000 }).catch(async () => {
+    await modNode.locator(".ant-tree-switcher").click();
+  });
   await expect(subNode).toBeVisible();
   await subNode.locator(".ant-tree-node-content-wrapper").click();
   await page.getByTestId("ui-element-new").click();
@@ -149,7 +158,7 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await expect(page.locator(".ant-tooltip:not(.ant-tooltip-hidden)"))
     .toContainText("元素 + UI 用例合计");
 
-  await subNode.getByLabel("模块菜单-表单").hover();
+  await subNode.getByLabel("模块菜单-表单").click();
   await page.getByRole("menuitem", { name: "放入回收站" }).click();
   await page.getByRole("button", { name: "放入回收站" }).click(); // Modal.confirm 的确认
   await page.getByTestId("module-recycled-toggle").click();

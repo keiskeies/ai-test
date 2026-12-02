@@ -9,6 +9,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button, Drawer, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
 } from "antd";
+import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
+import { FilterBar } from "../ui/Toolbar";
 import { get } from "../api/client";
 import {
   ORG_CAP, hasCap, orgApi, type OrgItem, type OrgMemberRow, type OrgPayload, type OrgProjectRow,
@@ -193,16 +196,20 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   );
 
   return (
-    <div data-testid="tab-orgs">
-      <Space style={{ marginBottom: 12 }} wrap>
-        <Input.Search allowClear placeholder="按名称/代码搜索" style={{ width: 260 }}
-          data-testid="org-search" onSearch={(v) => setQ(v)} />
-        {isSysAdmin && (
+    <div data-testid="tab-orgs" className="tp-fill-body">
+      {/* 与接口管理页同一套容器与左右分区（2026-11-26 统一）：一张面板卡，
+          左 = 搜索，右 = 新建组织。此前搜索框与主按钮挤在同一行左侧、表裸铺无卡，
+          这一页看起来像没做完。 */}
+      <ListPanel toolbar={(<>
+        <FilterBar actions={isSysAdmin ? (
           <Button type="primary" data-testid="org-create" onClick={openCreate}>新建组织</Button>
-        )}
+        ) : undefined}>
+          <Input.Search allowClear placeholder="按名称/代码搜索" style={{ width: 240 }}
+            data-testid="org-search" onSearch={(v) => setQ(v)} />
+        </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="org-error">{loadErr}</Typography.Text> : null}
-      </Space>
-      <Table<OrgItem> size="small" rowKey="id" dataSource={rows} pagination={false}
+      </>)}>
+      <AdminTable<OrgItem> rowKey="id" dataSource={rows}
         onRow={(r) => ({ "data-testid": "org-row-" + r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
         columns={[
           {
@@ -267,6 +274,7 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
           },
         ]}
         locale={{ emptyText: "还没有组织" }} />
+      </ListPanel>
 
       <Modal open={open} title={editing ? "编辑组织" : "新建组织"} okText="保存" cancelText="取消"
         confirmLoading={saving} onOk={() => void submit()} onCancel={() => setOpen(false)}

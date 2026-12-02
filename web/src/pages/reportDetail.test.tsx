@@ -72,7 +72,14 @@ const STEP_DETAIL = {
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 /** 报告可换 + 按 step_key 换步骤详情载荷（缺省回落 STEP_DETAIL）的 fetch 桩。 */
-function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string, unknown> = {}) {
+function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string, unknown> = {},
+  // D336 批处理腿的应答桩：默认「两步都出生、其中一步这次没过」——passed 计数与
+  // runs 条数必须分开说，否则后端 status="failed" 那份在 UI 上会被读成「一步没跑」。
+  rerunFailedResp: unknown = {
+    rerun_of: "r1", status: "failed", not_rerun_skipped: 0,
+    runs: [{ step_key: "post", run_id: "n1", status: "passed", message: null },
+      { step_key: "login", run_id: "n2", status: "failed", message: null }],
+  }) {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -86,7 +93,11 @@ function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string
       return resp(stepOverrides[key] ?? STEP_DETAIL);
     }
     if (url.startsWith("/api/v1/reports/r1?") && method === "GET") return resp(report);
-    if (url.includes("/runs/r1/rerun-step") && method === "POST") {
+    // endsWith 而不是 includes：api 层把路径写成 `/rerun-failed-all` 时 includes 照样为真，
+    // 桩还会照样回 200 —— FE1 那条变异因此是假绿（§130 复盘）。前缀相同的近似路径必须落到
+    // 最后的 throw，让「前端与后端端点脱钩」在测试里现形。
+    if (url.endsWith("/runs/r1/rerun-failed") && method === "POST") return resp(rerunFailedResp);
+    if (url.endsWith("/runs/r1/rerun-step") && method === "POST") {
       return resp({ run_id: "r2", status: "passed", rerun_of: "r1" });
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
@@ -272,6 +283,184 @@ describe("reportDetail 权限门（重跑 = scenario:run 写端点）", () => {
     fireEvent.click(loginRow);
     const btn = screen.getByTestId("report-rerun");
     await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(true));
+  });
+});
+
+// D336（审计 A7′）批处理腿：POST /runs/{id}/rerun-failed，一步一份新报告。
+// 钉的是三件事：① 入口的分母与后端同源（顶层 fail/error 才数，命令行/容器子女不算）；
+// ② 没有可重跑的东西时整钮不在（不是 disabled 假门）；③ toast 分三类报数——
+// 出生了几步、其中几步这次真通过、几步因缺快照没出生。「重跑了 N 步」≠「N 步都过了」，
+// 这正是后端 status="failed" 与 runs 条数不一致时唯一不撒谎的说法。
+describe("报告详情「只重跑失败」批处理腿（D336）", () => {
+  // antd 静态 toast 挂在 document.body、不随 cleanup 走（functionalCases.test.tsx:206 的教训）：
+  // 不清就会拿上一条的 toast 当这一条的断言对象。
+  const toasts = () => Array.from(document.querySelectorAll(".ant-message-notice-content"))
+    .map((n) => n.textContent ?? "").join("|");
+
+  beforeEach(() => {
+    document.querySelectorAll(".ant-message-notice-wrapper").forEach((n) => n.remove());
+  });
+
+  it("场景报告有失败步：钮在且标出步数；点击只打 rerun-failed（不带 step_key）也不跳页", async () => {
+    mockBackend();
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun-failed");
+    expect(btn.textContent).toContain("只重跑失败");
+    expect(btn.textContent).toContain("1"); // REPORT 只有 post 一步是顶层 fail
+    expect((btn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(btn);
+    await waitFor(() => expect(calls.some((c) =>
+      c.method === "POST" && c.url.endsWith("/runs/r1/rerun-failed"))).toBe(true));
+    const c = calls.find((x) => x.url.endsWith("/rerun-failed"))!;
+    expect(c.body).toEqual({ project_id: "p1" });
+    // 一步一份新报告 ⇒ 跳哪份都是撒谎；单步腿的落点页不许出现
+    expect(calls.some((x) => x.url.includes("/rerun-step"))).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.queryByTestId("landed-new-report")).toBeNull();
+  });
+
+  it("toast 把「出生 / 这次通过 / 没出生 / 不随失败步重跑」四类分开说", async () => {
+    // 报告的失败步与响应的 runs 一一对上（3 步）：钮上标 3、toast 说「重跑 2 + 没出生 1」，
+    // 数字对得上表才说明按钮那份分母与后端那份是同一个（差一步就是两边各算各的）。
+    const three = {
+      ...REPORT,
+      steps: [
+        { ...REPORT.steps[0], step_key: "login", status: "error" },
+        REPORT.steps[1],
+        { ...REPORT.steps[1], step_key: "u1" },
+      ],
+    } as unknown as ReportDetail;
+    mockBackend(three, {}, {
+      rerun_of: "r1", status: "failed", not_rerun_skipped: 2,
+      runs: [{ step_key: "post", run_id: "n1", status: "passed", message: null },
+        { step_key: "login", run_id: "n2", status: "failed", message: null },
+        { step_key: "u1", run_id: null, status: "snapshot_missing", message: "缺变量快照" }],
+    });
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun-failed");
+    expect(btn.textContent).toContain("3");
+    fireEvent.click(btn);
+    await waitFor(() => expect(toasts()).toContain("已重跑 2 个失败步骤"));
+    const t = toasts();
+    expect(t).toContain("其中 1 步这次通过"); // ≠ 出生数：n2 出生了但没过
+    expect(t).toContain("1 步缺快照没能重跑");
+    expect(t).toContain("u1"); // 没出生的那一步要指名，不能只报个数
+    expect(t).toContain("2 个未执行步骤不随失败步重跑");
+    expect(screen.queryByTestId("landed-new-report")).toBeNull();
+  });
+
+  // 这条是「前端分母 ⊆ 后端白名单」的跨面门（记忆第十一形状：同一枚举两端手写）。
+  // 前端自己那两条只证「我数 fail/error」；若有人往 failedTopKeys 里补 skip（看着像
+  // 「skip 也该重跑」的合理修复），钮会标出步数、点下去后端回 409 nothing_to_rerun。
+  // 所以断言对象不能是前端的字符串，必须是后端真话——故桩里塞一条带 message 的 409。
+  it("分母不许含 skip：顶层 skip 步不进钮，后端真话（nothing_to_rerun）也不许被吞", async () => {
+    const withSkip = {
+      ...REPORT,
+      steps: [
+        REPORT.steps[0], // login pass
+        { ...REPORT.steps[1], step_key: "post", status: "fail" },
+        { ...REPORT.steps[1], step_key: "skipped", status: "skip" },
+      ],
+    } as unknown as ReportDetail;
+    // 把 rerun-failed 换成「后端拒了」（409 nothing_to_rerun）：client 会 toast 信封 message。
+    // 若前端把 skip 也算进分母，步数就会是 2 而不是 1 —— 那一步点下去什么也不会发生，
+    // 因为后端 fold 出来的重跑集里根本没有它（skip 只报数，裁定③）。
+    // 所以断言对象是「钮上的步数」＋「成功话术不许出现」，而不是前端的字符串自证。
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: undefined });
+      const resp = (json: unknown, ok = true, status = 200) =>
+        ({ ok, status, json: async () => json }) as unknown as Response;
+      if (url.startsWith("/api/v1/reports/r1?") && method === "GET") return resp(withSkip);
+      if (url.includes("/runs/r1/rerun-failed") && method === "POST") {
+        return resp({ code: "nothing_to_rerun", message: "没有可重跑的步骤", details: {} },
+          false, 409);
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun-failed");
+    // 3 个顶层步里只有 post 该重跑：步数＝1 而不是 2
+    expect(btn.textContent).toContain("只重跑失败（1）");
+    fireEvent.click(btn);
+    await waitFor(() => expect(toasts()).toContain("没有可重跑的步骤"));
+    expect(toasts()).not.toContain("已重跑");
+  });
+
+  // 按钮那份分母（failedTopKeys）与 toast 那句「已重跑 N」是两处计算：
+  // 「失败」合取项若从 passed 计数里掉出去，出生数与通过数会同声，UI 就把
+  // 「跑了一遍」说成「都过了」。用 runs 里两种坏各一条的载荷把两者钉成不同数字。
+  it("「出生」与「这次通过」两个数不许合流：passed 里混进 failed 时仍是 1 不是 2", async () => {
+    mockBackend({
+      ...REPORT,
+      steps: [
+        { ...REPORT.steps[0], step_key: "login", status: "error" },
+        REPORT.steps[1],
+      ],
+    } as unknown as ReportDetail, {}, {
+      rerun_of: "r1", status: "failed", not_rerun_skipped: 0,
+      runs: [{ step_key: "post", run_id: "n1", status: "passed", message: null },
+        // run_id 有值但 status 是 "failed"：只按 run_id 数就会得到 passed=2
+        { step_key: "login", run_id: "n2", status: "failed", message: null }],
+    });
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun-failed");
+    fireEvent.click(btn);
+    await waitFor(() => expect(toasts()).toContain("已重跑 2 个失败步骤"));
+    const t = toasts();
+    expect(t).toContain("其中 1 步这次通过");
+    expect(t).not.toContain("其中 2 步这次通过");
+  });
+
+  it("权限位缺位：批处理钮与单步钮一起消失（同一把钥匙 scenario:run）", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.queryByTestId("report-rerun")).toBeNull();
+    expect(screen.queryByTestId("report-rerun-failed")).toBeNull();
+  });
+
+  it("非场景报告（ui_case）：有失败步也不给这支出口——后端只会回 422", async () => {
+    mockBackend({ ...REPORT, subject_type: "ui_case" } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.queryByTestId("report-rerun-failed")).toBeNull();
+  });
+
+  it("零失败步的场景报告：整钮不渲染（没有可重跑的分母，disabled 是假门）", async () => {
+    mockBackend({
+      ...REPORT, status: "passed",
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+      stats: { total: 2, pass: 2, fail: 0, skip: 0, error: 0 }, pass_rate: 1,
+    } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.queryByTestId("report-rerun-failed")).toBeNull();
+  });
+
+  it("分母只数顶层：失败步挂在容器子女上时不算（后端 fold 的是顶层节点）", async () => {
+    mockBackend({
+      ...REPORT,
+      steps: [
+        { ...REPORT.steps[0], step_key: "lp", status: "pass", kind: "loop" },
+        { ...REPORT.steps[1], step_key: "post", parent_step_key: "lp" },
+      ],
+    } as unknown as ReportDetail);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("report-overview")).not.toBeNull());
+    expect(screen.queryByTestId("report-rerun-failed")).toBeNull();
+  });
+
+  it("可选步骤失败但运行 passed：入口照给——门看步状态，不看运行结论", async () => {
+    mockBackend({
+      ...REPORT, status: "passed",
+      stats: { total: 2, pass: 1, fail: 0, skip: 0, error: 0, optional_fail: 1 },
+    } as unknown as ReportDetail);
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun-failed");
+    expect((btn as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

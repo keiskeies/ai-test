@@ -18,9 +18,9 @@
 //    事实——被哪些场景引用、命中哪些步骤 key。
 // 只读成员（无 adb:case:update）：保存/调试/执行/新建/行操作一个都不渲染（隐藏不是禁用）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Segmented, Select, Space, Spin, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -30,6 +30,9 @@ import PermEmpty from "../components/PermEmpty";
 import { adbApi } from "../api/adb";
 import { adbCaseApi, type AdbCaseReferencesOut } from "../api/adbCase";
 import StepListEditor, { type StepDescriptor, type StepIssue } from "../shared/StepListEditor";
+import { STATUSES } from "../shared/runVocab";
+import { fmtTime } from "../shared/timefmt";
+import { flatten, toModNode } from "../shared/moduleTree";
 import StepParams from "../adb/StepParams";
 import DeviceSelect from "../adb/DeviceSelect";
 import AdbDebugPanel from "../adb/AdbDebugPanel";
@@ -53,6 +56,9 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const canRun = can(perms, "adb:case:run");
 
   const isNew = caseId === "new";
+  // D305：与 uiCaseDetail 同规——列表左树点「新建」带的 ?module=<id> 直接落到该模块。
+  const [sp] = useSearchParams();
+  const presetModule = isNew ? sp.get("module") : null;
   const [loading, setLoading] = useState(!isNew);
   // 404/410（不存在/已回收）与「其它失败」分开记：403 另有 PermEmpty 兜（见下面的
   // forbidden 分支），把三种原因并成一句「不存在、已被回收，或没有读取权限」，
@@ -83,16 +89,30 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const [debugBusy, setDebugBusy] = useState(false);
   const [enqueuing, setEnqueuing] = useState(false);
 
+  // D302：可见性（project_public）与只读档案。可见性真被 shared/visibility.py 读
+  // （非管理员只看公开或自己 owner 的行），此前新建写死 true、之后无入口。
+  const [projectPublic, setProjectPublic] = useState(true);
+  // D308：启用/停用（同 uiCaseDetail）。停用 = 拒绝入列 + 拒绝正式执行，调试不拦。
+  const [enabled, setEnabled] = useState(true);
+  const [meta, setMeta] = useState<Awaited<ReturnType<typeof adbCaseApi.getCase>> | null>(null);
+  // D305：所属模块（同 uiCaseDetail）。null = 未分类；后端 create/update 早有
+  // module_id + module_set 声明位（schemas.py:294-295），列表页也按它筛。
+  const [moduleId, setModuleId] = useState<string | null>(null);
+  const [moduleOpts, setModuleOpts] = useState<{ value: string; label: string }[]>([]);
+
   const dirty = useMemo(
-    () => savedJson !== JSON.stringify({ name, priority, policy, deviceSerial, steps }),
-    [savedJson, name, priority, policy, deviceSerial, steps],
+    () => savedJson !== JSON.stringify({ name, priority, policy, deviceSerial, steps, projectPublic,
+      moduleId, enabled }),
+    [savedJson, name, priority, policy, deviceSerial, steps, projectPublic, moduleId, enabled],
   );
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
   useEffect(() => {
     if (isNew) {
-      setSavedJson(JSON.stringify({ name: "", priority: "P2", policy: "any", deviceSerial: null, steps: [] }));
+      setModuleId(presetModule);
+      setSavedJson(JSON.stringify({ name: "", priority: "P2", policy: "any", deviceSerial: null,
+        steps: [], projectPublic: true, moduleId: presetModule, enabled: true }));
       return;
     }
     setLoading(true); setMissing(false); setLoadFailed(false); setForbidden(null);
@@ -103,9 +123,14 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         setPolicy(c.default_device ? "pinned" : "any");
         setDeviceSerial(c.default_device);
         setSteps((c.steps ?? []) as AdbStep[]);
+        setProjectPublic(c.project_public);
+        setModuleId(c.module_id ?? null);
+        setEnabled(c.enabled);
+        setMeta(c);
         setSavedJson(JSON.stringify({ name: c.name, priority: c.priority,
           policy: c.default_device ? "pinned" : "any", deviceSerial: c.default_device,
-          steps: c.steps ?? [] }));
+          steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null,
+          enabled: c.enabled }));
       } catch (e) {
         // toast 已在 client 里弹；这里补一个页面级真相，不让内容区空白
         // 只有 404/410 才敢讲「不存在/已被回收」；其余失败就是没取到，别替它下结论。
@@ -114,7 +139,18 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         if (e instanceof ApiErr && e.status === 403) setForbidden(e);
       } finally { setLoading(false); }
     })();
-  }, [pid, caseId, isNew]);
+  }, [pid, caseId, isNew, presetModule]);
+
+  // D305：所属模块候选（只拉正常树——回收站模块不是合法落点；缩进走 flatten 共用件）。
+  // 失败只剩「未分类」可选项：模块是整理手段，不阻塞保存。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const t = await adbCaseApi.moduleTree(pid, false);
+        setModuleOpts(flatten(t.tree.map(toModNode)));
+      } catch { /* 选项为空：下拉仍可清成未分类 */ }
+    })();
+  }, [pid]);
 
   // 设备候选（迷你卡片语义按 §11.5.5 收窄成下拉：offline 也列出——存期不校验存在性，
   // 但「离线」如实标出来；拉不到就空列表 + 空态，不假装有设备）
@@ -163,23 +199,31 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       if (isNew) {
         if (!name.trim()) { message.warning("用例名必填"); setSaving(false); return false; }
         const c = await adbCaseApi.createCase({
-          project_id: pid, name: name.trim(), priority, enabled: true,
+          project_id: pid, name: name.trim(), priority, enabled,
           steps: steps as unknown as Record<string, unknown>[],
-          default_device: dev, project_public: true,
+          default_device: dev, project_public: projectPublic, module_id: moduleId,
         });
-        setSavedJson(JSON.stringify({ name: name.trim(), priority, policy, deviceSerial: dev, steps }));
+        setSavedJson(JSON.stringify({ name: name.trim(), priority, policy, deviceSerial: dev,
+          steps, projectPublic, moduleId, enabled }));
         message.success("用例已创建");
         nav("/adb/cases/" + c.id, { replace: true });
         return true;
       }
       const c = await adbCaseApi.updateCase(caseId, {
-        project_id: pid, name: name.trim(), priority,
+        project_id: pid, name: name.trim(), priority, enabled,
         steps: steps as unknown as Record<string, unknown>[], steps_set: true,
         default_device: dev, default_device_set: true,
+        // module_set 显式声明写模块归属（null = 未分类 与「不改」同形，没有这个位永远清不掉）
+        module_id: moduleId, module_set: true,
+        project_public: projectPublic,
       });
+      setProjectPublic(c.project_public);
+      setModuleId(c.module_id ?? null);
+      setEnabled(c.enabled);
+      setMeta(c);
       setSavedJson(JSON.stringify({ name: c.name, priority: c.priority,
         policy: c.default_device ? "pinned" : "any", deviceSerial: c.default_device,
-        steps: c.steps ?? [] }));
+        steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null }));
       message.success("已保存");
       return true;
     } catch (e) {
@@ -188,7 +232,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       } // 其余错误 client 已 toast；保存失败就是没保存，dirty 保持
       return false;
     } finally { setSaving(false); }
-  }, [isNew, pid, name, priority, deviceSerial, policy, steps, caseId, nav]);
+  }, [isNew, pid, name, priority, deviceSerial, policy, steps, caseId, nav, projectPublic, moduleId, enabled]);
 
   /** 调试（见文件头：有未保存修改先代存草稿，并在界面上说出口；占用 422 原话直出）。 */
   const debug = useCallback(async () => {
@@ -227,6 +271,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
    *  位次载荷（device_queued）全仓没有任何界面渲染它，文案只说它记在运行事件里。 */
   const enqueueRun = useCallback(async () => {
     if (isNew) { message.warning("用例需先保存入库才能执行"); return; }
+    // D308：库里的 enabled 才是判据（草稿上的开关还没保存，后端跑的是库里那份）。
+    // 后端 run 入口同样 409，这里只是不让用户白跑一次并看清「先启用再保存」。
+    if (meta !== null && !meta.enabled) {
+      message.warning("用例已停用：先启用并保存，才能正式执行（调试可以跑，但不产生结论）");
+      return;
+    }
     setEnqueuing(true);
     try {
       const r = await adbCaseApi.runCase(pid, caseId);
@@ -236,7 +286,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       nav("/runs?run=" + r.run_id);
     } catch { /* 503 broker 不可达等：client 已 toast 原话 */ }
     finally { setEnqueuing(false); }
-  }, [isNew, pid, caseId, nav, policy]);
+  }, [isNew, pid, caseId, nav, policy, meta]);
 
   if (loading) return <Spin style={{ display: "block", margin: "12vh auto" }} />;
   if (forbidden) {
@@ -260,12 +310,18 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 
   return (
     // 满高写法与 uiCaseDetail 统一：.tp-fill 从 metrics 反解遮挡，不再手写视口减法
-    <div className="tp-fill tp-fill--head">
+    <div className="tp-fill">
       <Space wrap size={8} style={{ marginBottom: 8 }} data-testid="adb-case-meta">
         <Input data-testid="case-name" style={{ width: 256 }} maxLength={200} value={name}
           disabled={!canUpdate} placeholder="用例名（项目内唯一）" onChange={(e) => setName(e.target.value)} />
         <Select data-testid="case-priority" style={{ width: 96 }} value={priority}
           disabled={!canUpdate} options={PRIO_OPTIONS} onChange={setPriority} />
+        {/* D305：所属模块（未分类 = null）。列表页左树按这个字段筛，详情页不给入口
+            就等于「用例归到哪个模块」之后再也改不了。 */}
+        <Select data-testid="adb-case-module" style={{ width: 168 }} allowClear
+          disabled={!canUpdate} placeholder="未分类"
+          value={moduleId ?? undefined} options={moduleOpts}
+          onChange={(v) => setModuleId((v as string | undefined) ?? null)} />
         {/* 设备策略（§11.5.5 原话：指定设备 / 任一空闲）。存期不校验设备存在性——
             「先存草稿、设备还没登记」是正常顺序，跑的时候才解析并如实报错。 */}
         <Segmented data-testid="case-device-policy" disabled={!canUpdate}
@@ -287,6 +343,20 @@ function Editor({ caseId }: { caseId: string | "new" }) {
             <Tag color="orange" data-testid="adb-case-device-unbound">设备未登记</Tag>
           </Tooltip>
         )}
+        {/* D302：可见性（后端真按它拦行，见 shared/visibility.py） */}
+        <Select data-testid="adb-case-visibility" style={{ width: 132 }}
+          value={projectPublic ? "public" : "private"} disabled={!canUpdate}
+          onChange={(v) => setProjectPublic(String(v) === "public")}
+          options={[
+            { value: "public", label: "项目公开" },
+            { value: "private", label: "仅自己可见" },
+          ]} />
+        {/* D308：启用/停用（同 uiCaseDetail）——D306「停用拒绝入列」的操作面 */}
+        <Space size={4}>
+          <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+          <Switch data-testid="adb-case-enabled" size="small" checked={enabled}
+            disabled={!canUpdate} onChange={setEnabled} />
+        </Space>
         <span style={{ flex: 1 }} />
         {canUpdate && (
           <Button type="primary" data-testid="adb-case-save" loading={saving} onClick={() => void persist()}>
@@ -307,6 +377,25 @@ function Editor({ caseId }: { caseId: string | "new" }) {
           </Tooltip>
         )}
       </Space>
+
+      {/* D302：只读档案（上次执行 + 最后更新）。UiCaseOut/AdbCaseOut 里一直有这两个字段、
+          列表也在用，详情页此前不提——「上次跑成什么样」在编辑页是必答问题。 */}
+      {!isNew && meta && (
+        <Space size={12} wrap data-testid="adb-case-history" style={{ marginBottom: 8 }}>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            上次执行：
+            {meta.last_run_at
+              ? (() => {
+                const m = STATUSES[meta.last_run_status ?? ""] ?? null;
+                return (fmtTime(meta.last_run_at) ?? "—") + " · " + (m?.label ?? meta.last_run_status ?? "—");
+              })()
+              : "尚未正式执行（调试不计入结论）"}
+          </Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            最后更新：{fmtTime(meta.updated_at) ?? "—"}
+          </Typography.Text>
+        </Space>
+      )}
 
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />

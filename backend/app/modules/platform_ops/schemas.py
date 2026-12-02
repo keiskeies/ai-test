@@ -236,3 +236,17 @@ class LicenseOut(BaseModel):
     expires_at: str | None = None
     features: dict[str, bool] = {}
     note: str
+
+
+# ══════════ 系统参数 ══════════
+class SystemParametersIn(BaseModel):
+    pass
+
+
+class SystemParametersUpdateIn(BaseModel):
+    values: dict[str, str]
+
+
+class SystemParametersOut(BaseModel):
+    values: dict[str, str]
+    updated_at: str | None = None

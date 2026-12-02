@@ -1,11 +1,13 @@
 // 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
 // 让用户一格一格敲等于逼他放弃数据驱动。解析在前端（csv.ts），后端只认结构。
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Card, Col, Empty, Input, Modal, Popconfirm, Row, Space, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Col, Empty, Input, Modal, Popconfirm, Row, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import { CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import type { ColumnsType } from "antd/es/table";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
+import { FilterBar } from "../ui/Toolbar";
 import { get, patch, post } from "../api/client";
 import type { DatasetRow, Page } from "../api/api";
 import { parseTabular } from "../api/csv";
@@ -172,38 +174,33 @@ function DatasetsWorkbench() {
     ) });
   }
   return (
-    // D223：工具栏放全文宽，而不是塞进 360px 的左栏——视图选择器 + 高级搜索 + 列设置
-    // 在 360px 里必然折行，且条件作用于整页列表，摆在分栏之上才读得出「筛的是左边这列」。
-    <div style={{ flex: "1 1 auto", minHeight: 0, display: "flex", flexDirection: "column" }}>
-    <div style={{ flex: "0 0 auto" }}>
-      <ListToolbar
-        projectId={pid} viewType="dataset"
-        filter={advFilter} onFilterChange={setAdvFilter}
-        allColumns={DATASET_COL_CHOICES}
-        columnPref={colPref} onColumnPrefChange={setColPref}
-        canSaveView canDeleteView
-      />
-    </div>
-    {/* 分栏与 api.tsx:678/722 同口径（Row gutter + Col flex），替换手写 Space+div。
-    左栏 320→360：旧 wrapper 实测 318 = 名称188+引用84+操作46 零余量，名称列毫无伸展；
-    360 下名称列（唯一不定宽）吃到 ~228。引用 84 = Tag+锁钮、操作 46 = 单图标钮，维持既有值。
-    flex 基准必须是 0（`auto` 拿右表 max-content 当基准会整块折行，api.tsx:720 实测注释）。 */}
+    /* 版式与接口管理页同构（2026-11-26 统一）：左 = 数据集列表面板卡，右 = 编辑面板卡。
+       两栏都是「工具栏在卡内 / 内容吃剩余高度 / 脚注在卡底」。此前工具栏横在两张卡之上、
+       直接画在页面底色里——业主点名的「筛选和按钮放外边」正是这一处。 */
+    <div className="tp-fill">
     <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
-      <Col flex="360px" className="tp-fill-body tp-fill-side">
-        <Card size="small" styles={{ body: { padding: 0 } }}>
-        <div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>
-        <Space style={{ width: "100%", justifyContent: "space-between" }}>
-          {/* 取失败时不画 0：那是「没查到」，不是「查到了 0 条」（同 reports.tsx 的 failed 口径） */}
-          <Typography.Text strong>数据集（{failed ? "—" : items.length}）</Typography.Text>
-          {canCreate && (
-            <Button size="small" type="primary" ghost icon={<PlusOutlined />} data-testid="ds-new" onClick={() => open("new")}>
-              新建
-            </Button>
-          )}
-        </Space>
-        </div>
+      <Col flex="440px" className="tp-fill-body tp-fill-side">
+        {/* 工具栏进左卡：它筛的就是这张列表（视图 / 高级搜索 / 列设置 + 新建）。
+            左卡 440（可用 416）：视图 118（compact）+ 已存 32 + 高级搜索 ~108 + 列设置 32
+            + 新建 72 + 6 个 8px 间距 ≈ 410——一行放得下，不会把列设置单独挤到第二行
+            （420 宽实测就差十几像素，齿轮掉下去成了孤零零一行）。
+            左栏 360 → 440：名称列（唯一不定宽）终于有呼吸。 */}
+        <ListPanel toolbar={(
+          <ListToolbar
+            projectId={pid} viewType="dataset"
+            filter={advFilter} onFilterChange={setAdvFilter}
+            allColumns={DATASET_COL_CHOICES}
+            columnPref={colPref} onColumnPrefChange={setColPref}
+            canSaveView canDeleteView compact
+            extra={canCreate ? (
+              <Button size="small" type="primary" icon={<PlusOutlined />} data-testid="ds-new"
+                onClick={() => open("new")}>新建</Button>
+            ) : undefined}
+          />
+        )}>
         <AdminTable<DatasetRow> rowKey="id" loading={loading} dataSource={items}
-          className="tp-inpanel"
+          // 选中行高亮：左右两栏是主从关系，右卡开着哪一条要在左卡上看得出来
+          rowClassName={(r) => r.id === sel ? "ant-table-row-selected" : ""}
           // 整行可点开编辑：数据集一般十几条，再来一列「查看」纯属浪费
           onRow={(r) => ({
             onClick: () => open(r), style: { cursor: "pointer" },
@@ -218,34 +215,45 @@ function DatasetsWorkbench() {
           ) }}
           columns={applyColumnPrefs(cols, colPref)}
         />
-        {items.length > 0 && (
-          <Typography.Text type="secondary" className="tp-text-sm" style={{ padding: "12px 12px", flex: "0 0 auto" }}>
-            引用数为 0 才删得掉：数据集是硬删，绑它的用例要先解绑。
+        {/* 卡底脚注：计数与删除口径同一行（原来「数据集（4）」是卡内标题行，占掉一整行
+            而只说了一个数；挪到脚注后卡头只留工具栏）。 */}
+        <div className="tp-panel-foot">
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {failed ? "计数不作数（列表没取到）" : `共 ${items.length} 个`}
+            {" · 引用数为 0 才可删除（硬删，需先解绑用例）"}
           </Typography.Text>
-        )}
-        </Card>
+        </div>
+        </ListPanel>
       </Col>
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
         {sel === null ? (
-          <Card size="small" styles={{ body: { padding: 0 } }}>
-            <div style={{ flex: "1 1 auto", minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <ListPanel>
+            <div className="tp-empty-fill">
               <Empty description="左侧选一个数据集，或新建一个" image={Empty.PRESENTED_IMAGE_SIMPLE} />
             </div>
-          </Card>
+          </ListPanel>
         ) : (
-        <Card size="small" styles={{ body: { padding: 0 } }}>
-        <div data-testid="ds-editor" style={{ display: "flex", flexDirection: "column", minHeight: 0, flex: "1 1 auto" }}>
-            <Space wrap style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>
+        /* ds-editor 仍包住整块编辑器（工具栏 → 网格 → 变量名提示）：既有测试按
+           「这四段在同一个容器里、且顺序如此」钉版式。 */
+        <div data-testid="ds-editor" className="tp-fill-body"
+          style={{ minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <ListPanel toolbar={(
+            /* 名称是这张卡的对象名（左），其余全是动作（右）；保存恒为右组最末的主按钮。 */
+            <FilterBar actions={(
+              <>
+                <Button icon={<CopyOutlined />} data-testid="ds-paste"
+                  onClick={() => { setPasteText(""); setPasteOpen(true); }}>粘贴表格</Button>
+                <Button size="small" onClick={addColumn}>加列</Button>
+                {columns.length > 0 && <Button size="small" onClick={addRow}>加行</Button>}
+                <Button type="primary" data-testid="ds-save" loading={saving} onClick={() => void save()}>保存</Button>
+                <Button type="text" onClick={() => setSel(null)}>关闭</Button>
+              </>
+            )}>
               <Input data-testid="ds-name" style={{ width: 240 }} maxLength={200} value={name}
                 placeholder="数据集名，如「订单参数」" onChange={(e) => setName(e.target.value)} />
-              <Button icon={<CopyOutlined />} data-testid="ds-paste"
-                onClick={() => { setPasteText(""); setPasteOpen(true); }}>粘贴表格</Button>
-              <Button size="small" onClick={addColumn}>加列</Button>
-              {columns.length > 0 && <Button size="small" onClick={addRow}>加行</Button>}
-              <Button type="primary" data-testid="ds-save" loading={saving} onClick={() => void save()}>保存</Button>
-              <Button type="text" onClick={() => setSel(null)}>关闭</Button>
-            </Space>
-            <div style={{ flex: "1 1 auto", minHeight: 0, overflow: "auto", padding: "12px 12px 0" }}>
+            </FilterBar>
+          )}>
+            <div className="tp-ds-grid">
             {columns.length === 0 ? (
               <Alert type="info" showIcon message="还没有列：点「粘贴表格」从 Excel/CSV 贴进来（首行=列名），或者手动加列" />
             ) : (
@@ -255,11 +263,13 @@ function DatasetsWorkbench() {
               />
             )}
             </div>
-            <Typography.Text type="secondary" className="tp-text-sm" style={{ padding: "12px 12px", flex: "0 0 auto" }}>
-              {"列名就是变量名：用例绑定数据集后，用 ${列名} 取值（调试取首行，批量执行在 1B）。"}
-            </Typography.Text>
-          </div>
-        </Card>
+            <div className="tp-panel-foot">
+              <Typography.Text type="secondary" className="tp-text-sm">
+                {"列名就是变量名：用例绑定数据集后，用 ${列名} 取值（调试取首行，批量执行在 1B）。"}
+              </Typography.Text>
+            </div>
+          </ListPanel>
+        </div>
         )}
       </Col>
       {/* Modal 走 portal，挂在 Row 外不参与分栏布局 */}
@@ -309,7 +319,7 @@ function DatasetsWorkbench() {
 export default function DatasetsPage() {
   return (
     <div data-testid="page-datasets" className="tp-fill-stack">
-      <PageHead title="数据集" descHover
+      <PageHead title="数据集"
         desc="场景参数化的数据来源：CSV 粘贴或导入，执行时逐行喂给步骤。" />
       <ProjectGate>
         <DatasetsWorkbench />

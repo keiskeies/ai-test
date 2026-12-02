@@ -45,7 +45,7 @@ async def test_save_run_writes_terminal_report_columns(client, session, make_use
         session, project_id=pid, subject_type="api_case", subject_id="case-1",
         subject_name="下单成功", env_id=None, env_name=None, trigger="manual",
         result=_res(), request_snapshot={"method": "POST", "url": "/order"},
-        created_by=u.id,
+        created_by=u.id, request_snapshot_grade="half",
         started_at=t0, finished_at=t0,
         stats={"total": 5, "pass": 4, "fail": 1, "skip": 0, "rows_total": 3},
         summary_graph={"version": 1, "nodes": [{"key": "n1", "kind": "api_case"}], "results": {"n1": "pass"}},
@@ -69,7 +69,7 @@ async def test_save_run_without_terminal_fields_stays_compatible(client, session
     rec = await save_run(
         session, project_id=pid, subject_type="api_definition", subject_id="d1",
         subject_name="查询订单", env_id=None, env_name=None, trigger="debug",
-        result=_res(), request_snapshot={}, created_by=u.id)
+        result=_res(), request_snapshot={}, created_by=u.id, request_snapshot_grade="half")
     await session.commit()
     got = (await session.get(RunRecord, rec.id))
     assert got is not None and got.started_at is None and got.stats is None
@@ -110,7 +110,8 @@ async def test_write_service_accepts_manual_trigger_end_to_end(client, session, 
     pid = (await client.post("/api/v1/projects", json={"name": "rv2e2e"}, headers=h)).json()["id"]
     rec = await save_run(session, project_id=pid, subject_type="api_case", subject_id="c9",
                          subject_name="手动跑一次", env_id=None, env_name=None, trigger="manual",
-                         result=_res(), request_snapshot={}, created_by=u.id)
+                         result=_res(), request_snapshot={}, created_by=u.id,
+                         request_snapshot_grade="half")
     await session.commit()
     items = (await client.get("/api/v1/runs", params={"project_id": pid, "trigger": "manual"},
                               headers=h)).json()["items"]

@@ -1,0 +1,82 @@
+// 环境 config 的共享解析（D395）：EnvPanel 编辑草稿、场景 PropsPanel 选数据源，
+// 两处必须吃同一份「哪个字段叫什么、缺省是什么」——各写一遍时，后端加一个引擎
+// 或改一个默认值，总有一端会悄悄显示上一版。
+//
+// 这里只读**公开形态**：password/password_enc 一概不碰（后端 GET 已脱敏，只会给
+// `password_set`）。执行用的明文只经 env_resolve 在进程内流动，前端永远看不到。
+export type DbType = "mysql" | "postgresql" | "sqlserver" | "oracle";
+
+export const DB_TYPES: { value: DbType; label: string }[] = [
+  { value: "mysql", label: "MySQL" },
+  { value: "postgresql", label: "PostgreSQL" },
+  { value: "sqlserver", label: "SQL Server" },
+  { value: "oracle", label: "Oracle" },
+];
+
+/** 与 backend modules/env/advanced_config.DB_DEFAULT_PORTS 同源。 */
+export const DB_DEFAULT_PORTS: Record<DbType, number> = {
+  mysql: 3306, postgresql: 5432, sqlserver: 1433, oracle: 1521,
+};
+
+export interface EnvDatabase {
+  id: string;
+  name: string;
+  type: DbType;
+  host: string;
+  port: number | null;
+  database: string;
+  username: string;
+  password_set: boolean;
+  connect_timeout_ms: number | null;
+  options: Record<string, unknown>;
+}
+
+export interface EnvTcpOptions {
+  classname: string;
+  re_use_connection: boolean;
+  nodelay: boolean;
+  close_connection: boolean;
+}
+
+export const TCP_DEFAULTS: EnvTcpOptions = {
+  classname: "TCPClientImpl", re_use_connection: true,
+  nodelay: false, close_connection: false,
+};
+
+const asObj = (v: unknown): Record<string, unknown> =>
+  (v && typeof v === "object" ? v as Record<string, unknown> : {});
+const asBool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+const asStr = (v: unknown) => (typeof v === "string" ? v : "");
+const asNumOrNull = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** 环境 → 可选数据源（切换环境 = 换一整套下拉，不跨环境拼）。 */
+export function parseEnvDatabases(config: unknown): EnvDatabase[] {
+  const raw = asObj(config).databases;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const db = r as Record<string, unknown>;
+    const type = DB_TYPES.some((t) => t.value === db.type) ? db.type as DbType : "mysql";
+    return {
+      id: asStr(db.id),
+      name: asStr(db.name),
+      type,
+      host: asStr(db.host),
+      port: asNumOrNull(db.port),
+      database: asStr(db.database),
+      username: asStr(db.username),
+      password_set: db.password_set === true,
+      connect_timeout_ms: asNumOrNull(db.connect_timeout_ms),
+      options: asObj(db.options),
+    };
+  });
+}
+
+export function parseEnvTcp(config: unknown): EnvTcpOptions {
+  const tcp = asObj(asObj(config).tcp);
+  return {
+    classname: asStr(tcp.classname) || TCP_DEFAULTS.classname,
+    re_use_connection: asBool(tcp.re_use_connection, TCP_DEFAULTS.re_use_connection),
+    nodelay: asBool(tcp.nodelay, TCP_DEFAULTS.nodelay),
+    close_connection: asBool(tcp.close_connection, TCP_DEFAULTS.close_connection),
+  };
+}

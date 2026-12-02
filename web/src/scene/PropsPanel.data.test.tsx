@@ -1,0 +1,151 @@
+// D395 数据步骤前端：SQL 数据源来自当前环境、TCP 读取方式分叉、保存前预检与后端同尺。
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+import { MemoryRouter } from "react-router-dom";
+
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: (q: string) => ({
+    matches: false, media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  }),
+});
+
+vi.mock("../components/CodeEditor", () => ({
+  default: () => <div data-testid="code-editor-stub" />,
+}));
+vi.mock("../api/schedule", () => ({
+  listTasks: vi.fn(async () => ({ items: [], next_cursor: null })),
+  rebindTask: vi.fn(async (id: string) => ({ id })),
+}));
+vi.mock("../api/adb", () => ({
+  adbApi: { listDevices: vi.fn(async () => ({ items: [], next_cursor: null })) },
+}));
+vi.mock("../api/projectAssets", () => ({
+  projectAssetsApi: { scripts: vi.fn(async () => ({ items: [], next_cursor: null })) },
+}));
+
+import PropsPanel from "./PropsPanel";
+import { findByKey, validateLocal } from "./graphOps";
+import { KINDS, kindMeta, type StepNode } from "./stepTypes";
+import { useSceneStore } from "./store";
+import { useAuth } from "../auth/store";
+import type { EnvRow } from "../api/api";
+
+const ENV: EnvRow = {
+  id: "e1", project_id: "p1", name: "测试环境", position: 0,
+  config: {
+    databases: [
+      { id: "db_orders", name: "订单库", type: "mysql", host: "127.0.0.1", port: 3306,
+        database: "orders", username: "reader", password_set: true },
+      { id: "db_logs", name: "日志库", type: "postgresql", host: "10.0.0.9", port: 5432,
+        database: "logs", username: "reader", password_set: false },
+    ],
+  },
+};
+
+function seed(over: Record<string, unknown> = {}): void {
+  useSceneStore.setState({
+    loading: false, projectId: "p1", scenarioId: "s1",
+    nodes: [], layout: {}, baselineNodes: "[]", selectedKey: null, selectedKeys: [],
+    collapsed: [], serverIssues: [], cases: [], uiCases: [], adbCases: [], subScenarios: [],
+    clipboard: null, readOnly: false,
+    variables: {}, baselineVariables: "{}", failFast: true, baselineFailFast: true,
+    maxRuntimeMs: null, baselineMaxRuntimeMs: null,
+    commonAssertions: [], baselineCommonAssertions: "[]",
+    envs: [ENV], envId: "e1",
+    ...over,
+  } as never);
+}
+
+function mountStep(node: StepNode): void {
+  seed({ nodes: [node], selectedKey: node.key });
+  render(
+    <MemoryRouter>
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <PropsPanel />
+      </ConfigProvider>
+    </MemoryRouter>,
+  );
+}
+
+/** antd Select 的开关在内部 .ant-select-selector 上（mouseDown 到 testid 根节点不展开）。 */
+function selectSelector(testid: string): HTMLElement {
+  const el = screen.getByTestId(testid);
+  return (el.querySelector(".ant-select-selector") ?? el) as HTMLElement;
+}
+
+function nodeOf(key: string): StepNode {
+  const found = findByKey(useSceneStore.getState().nodes, key);
+  if (!found) throw new Error("store 里找不到节点 " + key);
+  return found[0];
+}
+
+beforeEach(() => {
+  useAuth.setState({
+    user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+    project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "MEMBER", my_perms: ["*"] },
+    ready: true,
+  } as never);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("D395 数据步骤", () => {
+  it("KINDS 18 种且新 kind 有标签与默认 config", () => {
+    expect(KINDS).toHaveLength(18);
+    expect(kindMeta("sql_request").label).toBe("SQL 请求");
+    expect(kindMeta("tcp_request").label).toBe("TCP 请求");
+    expect(kindMeta("sql_request").defaultConfig().max_rows).toBe(1000);
+    expect(kindMeta("tcp_request").defaultConfig().read_mode).toBe("one");
+  });
+
+  it("SQL 数据源下拉=当前环境 databases[]；选中后写 config.data_source", async () => {
+    mountStep({ key: "q", kind: "sql_request", name: "查订单",
+      config: { ...kindMeta("sql_request").defaultConfig(), sql: "select 1" } });
+    fireEvent.mouseDown(selectSelector("prop-sql-datasource"));
+    fireEvent.click(await screen.findByText("订单库（mysql）"));
+    await waitFor(() => expect(nodeOf("q").config?.data_source).toBe("db_orders"));
+    // 候选取自同一份环境配置：第二个数据源也在（不是只认第一个）
+    fireEvent.mouseDown(selectSelector("prop-sql-datasource"));
+    expect(await screen.findByText("日志库（postgresql）")).toBeTruthy();
+  });
+
+  it("TCP 读取方式切到 bytes 才出现 read_bytes；切回 one 即隐藏", async () => {
+    mountStep({ key: "t", kind: "tcp_request", name: "发指令",
+      config: { ...kindMeta("tcp_request").defaultConfig(), host: "127.0.0.1", port: 9000, payload: "PING" } });
+    expect(screen.queryByTestId("prop-tcp-read-bytes")).toBeNull();
+    fireEvent.mouseDown(selectSelector("prop-tcp-read-mode"));
+    fireEvent.click(await screen.findByText("读取指定字节数"));
+    await waitFor(() => expect(nodeOf("t").config?.read_mode).toBe("bytes"));
+    expect(await screen.findByTestId("prop-tcp-read-bytes")).toBeTruthy();
+  });
+
+  it("validateLocal 与后端同尺：缺数据源/SQL、端口越界、编码词表、bytes 缺 read_bytes", () => {
+    const issues = validateLocal([
+      { key: "q", kind: "sql_request", config: { params: [] } },
+      { key: "t", kind: "tcp_request", config: {
+        host: "h", port: 70000, payload: "x", encoding: "bogus", read_mode: "bytes" } },
+    ] as StepNode[]);
+    const msgs = issues.map((i) => i.message).join("\n");
+    expect(msgs).toContain("config.data_source");
+    expect(msgs).toContain("config.sql");
+    expect(msgs).toContain("config.params 必须是对象");
+    expect(msgs).toContain("config.port");
+    expect(msgs).toContain("config.encoding 不支持");
+    expect(msgs).toContain("config.read_bytes");
+  });
+
+  it("合法的最小 SQL/TCP 图零 issue", () => {
+    const issues = validateLocal([
+      { key: "q", kind: "sql_request", config: { data_source: "db_orders", sql: "select 1" } },
+      { key: "t", kind: "tcp_request", config: { host: "127.0.0.1", port: 9000, payload: "PING" } },
+    ] as StepNode[]);
+    expect(issues).toEqual([]);
+  });
+});

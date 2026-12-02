@@ -34,6 +34,7 @@ from app.modules.ui_test.element_services import _user_names
 from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.visibility import assert_row_visible, visible_clause
 
 
@@ -339,6 +340,10 @@ async def ui_case_delete(payload: schemas.UiCaseDeleteIn, ctx) -> BaseModel:
     # 他不知道该断的是谁的步骤，一键下去坏的是别人的场景。
     if ref and (not payload.force or ref["hidden"]):
         raise _blocked(ref, action="回收", case_id=c.id)
+    # D335① 计划轴：被未归档计划挂着也拦（回收 ≠ 解绑，无 force 出口，出口是 plan_link_delete）。
+    pref = (await plan_refs(ctx, payload.project_id, "ui_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="回收", subject_id=c.id)
     c.status = STATUS_RECYCLED
     # 回收这次写操作落 updated_by：§11.4.18 回收站「删除人」列读的就是它。
     # 不写则列上挂着上一个编辑人（B 改过、A 删的 → 显示 B），而「删除时间」靠
@@ -385,11 +390,11 @@ async def ui_case_restore(payload: schemas.UiCaseGetIn, ctx) -> schemas.UiCaseOu
 async def ui_case_purge(payload: schemas.UiCasePurgeIn, ctx) -> BaseModel:
     """回收站出口（R53）：只有软删过的东西能到这里，且必须逐字确认名称。
 
-    与 `ui_element_purge` 相反，这里**不**查引用：它自己引用的元素被删不影响这条用例
-    被物理删除。它与 `adb_case_purge` 有一处已知分歧：ADB 侧 T8 给彻底删除接了
-    「被场景引用 → 硬拦（回收 ≠ 解绑）」，UI 侧的删除保护这次只接了 `ui_case_delete`
-    一段——被 force 回收的用例在这里还能物理删掉，把场景步骤留成悬空。是补同款硬拦
-    还是裁决保留出口，等业主定，别顺手改（改了 test_golden_1c 的 force 回收链要先解绑）。
+    D335② 起与 `adb_case_purge` 同口径接了两道硬拦（无 force 出口）：
+    - 场景轴：被未回收场景引用 → 拦（回收 ≠ 解绑，物理删掉 = 场景那步永久悬空）；
+    - 计划轴（D335①）：被未归档计划挂着 → 拦。
+    此前这里**不**查引用（docstring 自认与 adb_case_purge 分歧）；`test_golden_1c` 的
+    force 回收→purge 链因此要先在场景/计划里解绑，再 purge。
     """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("ui:case:delete")
@@ -401,6 +406,14 @@ async def ui_case_purge(payload: schemas.UiCasePurgeIn, ctx) -> BaseModel:
                        {"case_id": c.id})
     if payload.confirm_name != c.name:
         raise ApiError("name_mismatch", "确认名称与用例名不一致，未删除", 409, {"case_id": c.id})
+    # D335② 场景轴硬拦（照 adb_case_purge:346-348 原样）：回收 ≠ 解绑，场景步骤还指着它。
+    ref = (await _scenario_refs(ctx, payload.project_id, [c.id])).get(c.id)
+    if ref:
+        raise _blocked(ref, action="彻底删除", case_id=c.id)
+    # D335① 计划轴：被未归档计划挂着也拦（无 force 出口）。
+    pref = (await plan_refs(ctx, payload.project_id, "ui_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="彻底删除", subject_id=c.id)
     await ctx.db.delete(c)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
@@ -522,6 +535,51 @@ async def ui_case_batch_restore(payload: schemas.UiCaseBatchRestoreIn, ctx) -> B
         r.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="ui:case:update", effect="write", name="ui_case_batch_move",
+    description="批量把 UI 用例移动到模块（module_id=null = 移到未分类；全有或全无："
+                "任一不存在/已回收 → 404 整批不动）",
+    http={"method": "POST", "path": "/ui-cases/batch-move", "tags": ["ui"]},
+    tool=False,
+    resident=False,
+)
+async def ui_case_batch_move(payload: schemas.UiCaseBatchMoveIn, ctx) -> BaseModel:
+    """D307：模块维度的「移动」这一半（树的筛选/徽标在 D303 已落）。
+
+    与单条 PATCH 的 module_id 同口径：目标模块只验**存在与项目归属**（`_ui_module`），
+    不额外禁「回收站里的模块」——单条移动今天也不禁，两处口径不许分叉。
+    前端只把正常树列进候选，界面不会给出那个落点。
+
+    全有或全无：任一 id 不在本项目的正常集合（含已回收）就整批不动——半批移走的
+    结果比不动更难收拾（用户勾的是「这一批」，不是「能移的那几条」）。
+    可见性逐行按 assert_row_visible 判：看不见的行不许借批量接口被移动（同批量回收）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    if payload.module_id is not None:
+        await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(UiCase).where(
+        UiCase.project_id == payload.project_id,
+        UiCase.id.in_(uniq),
+    ).order_by(UiCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="UI 用例不存在")
+    for r in rows:
+        r.module_id = payload.module_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.UiCaseBatchMoveOut(moved=len(rows))
 
 
 @service(

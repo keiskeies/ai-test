@@ -60,16 +60,29 @@ const deepResp = (json: unknown, status = 200) =>
   ({ ok: status < 400, status,
     json: async () => JSON.parse(JSON.stringify(json)) as unknown }) as unknown as Response;
 
-function mockBackend(pages: { normal: Row[]; recycled: Row[]; total?: number | null }) {
+function mockBackend(pages: {
+  normal: Row[]; recycled: Row[]; total?: number | null;
+  /** D303：左树。默认空树（老用例一个字不改），树相关用例才传。 */
+  modules?: unknown[]; recycledModules?: unknown[];
+}) {
   posts = [];
   listUrls = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     const resp = (json: unknown) => deepResp(json);
+    if (url.includes("/ui-modules?") && method === "GET") {
+      return resp({ tree: pages.modules ?? [], recycled: pages.recycledModules ?? [] });
+    }
     if (method === "POST" && url.includes("/ui-cases/")) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
       return resp({ ok: true });
+    }
+    // D308：启停直切走 PATCH /ui-cases/{id}（返回 UiCaseOut，本页不读——但必须 2xx）
+    if (method === "PATCH" && url.includes("/ui-cases/")) {
+      posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      const id = url.split("/ui-cases/")[1] ?? "";
+      return resp(uiCase(id, { enabled: false }));
     }
     if (url.includes("/projects/") && url.includes("/members")) {
       return resp({ items: [{ user_id: "u9", account: "lisi", name: "李四" }], next_cursor: null });
@@ -289,6 +302,7 @@ function mockDeleteBehavior(rows: Row[], behavior: DelBehavior, fullCount = 2) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
       return resp({ ok: true });
     }
+    if (url.includes("/ui-modules?")) return resp({ tree: [], recycled: [] });
     if (url.includes("/projects/") && url.includes("/members")) {
       return resp({ items: [{ user_id: "u9", account: "lisi", name: "李四" }], next_cursor: null });
     }
@@ -398,6 +412,7 @@ describe("取数失败摊开说 + 「共 N 条」只有服务端 total 这一张
     listUrls = [];
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/ui-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/members")) return deepResp({ items: [], next_cursor: null });
       if (b.fail) {
         return deepResp({ code: "db_error", message: "用例库挂了", details: null }, 500);
@@ -543,6 +558,7 @@ describe("负责人列有值分支（uiCases 页首次把真 owner_id 喂进 own
   function mockOwnerView(): void {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/ui-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/projects/") && url.includes("/members")) {
         return deepResp({ items: [{ user_id: "u1", account: "zhangsan", name: "张三" }], next_cursor: null });
       }
@@ -608,6 +624,7 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     const dfd = deferredResp();
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/ui-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/members")) return deepResp({ items: [], next_cursor: null });
       if (url.includes("/ui-cases?")) {
         if (url.includes("recycled=true")) return dfd.promise;
@@ -846,5 +863,216 @@ describe("uiCases 批量回收/恢复（D273）", () => {
     await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-restore"))).toBe(true));
     const call = posts.find((p) => p.url.includes("/ui-cases/batch-restore"))!;
     expect((call.body.case_ids as string[]).length).toBeGreaterThan(0);
+  });
+});
+
+// ── D303：左侧模块树 ────────────────────────────────────────────────────────
+// 后端 /ui-modules 五端点与 unfiled_only 早就在（module_services.py / UiCaseListIn），
+// 前端此前零使用——「端点存在而界面没入口」对 UI 用例页是同一笔账。这组钉四件事：
+// ① 树真的画出来（模块名 + 直属计数徽标 + 两个视图入口）；
+// ② 点模块 → 列表请求带 module_id 且 current 回 1（筛选唯一写入口的另一条腿）；
+// ③ 点「未分类」→ unfiled_only=true 且**不带** module_id（两个筛子不许同时上线）；
+// ④ 徽标口径提示在场（UI 树 count 是元素+用例合计，本页只列用例）。
+describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
+  const TREE = [{
+    id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal", count: 5,
+    children: [{
+      id: "m2", parent_id: "m1", name: "子模块A", sort: 0, status: "normal", count: 1, children: [],
+    }],
+  }];
+
+  it("树画出模块名与直属计数徽标；点父模块 → module_id=m1、current 回 1", async () => {
+    mockBackend({ normal: [uiCase("c1", { module_id: "m1" })], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    // 两个视图入口 + 模块节点都在（叶子节点 defaultExpandAll 后可见）
+    expect(screen.getByTestId("module-all").textContent).toContain("全部用例");
+    expect(screen.getByTestId("module-unfiled").textContent).toContain("未分类");
+    expect(screen.getByTestId("module-count-登录模块").textContent).toBe("5");
+    expect(screen.getByText("子模块A")).not.toBeNull();
+
+    const before = listUrls.length;
+    fireEvent.click(screen.getByText("登录模块"));
+    await waitFor(() => expect(listUrls.length).toBe(before + 1));
+    const q = qsOf(listUrls[listUrls.length - 1]);
+    expect(q.get("module_id")).toBe("m1");
+    expect(q.get("current")).toBe("1");
+    expect(q.has("unfiled_only")).toBe(false);
+  });
+
+  it("点子模块只发 deltas 一个 id（直属口径，不发 module_ids 数组、不展开子孙）", async () => {
+    mockBackend({ normal: [], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(document.body.textContent).toContain("还没有 UI 用例"));
+    const before = listUrls.length;
+    fireEvent.click(screen.getByText("子模块A"));
+    await waitFor(() => expect(listUrls.length).toBe(before + 1));
+    const q = qsOf(listUrls[listUrls.length - 1]);
+    expect(q.get("module_id")).toBe("m2");
+    expect(q.has("module_ids")).toBe(false);
+  });
+
+  it("点「未分类」→ unfiled_only=true，且 module_id 不上线（两个筛子不同时在场）", async () => {
+    mockBackend({ normal: [uiCase("c2", { module_id: null })], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    // 先选一个模块，再切未分类：旧 module_id 必须被清掉（互斥）
+    fireEvent.click(screen.getByText("登录模块"));
+    await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("module_id")).toBe("m1"));
+    fireEvent.click(screen.getByTestId("module-unfiled"));
+    await waitFor(() => {
+      const q = qsOf(listUrls[listUrls.length - 1]);
+      expect(q.get("unfiled_only")).toBe("true");
+    });
+    const q = qsOf(listUrls[listUrls.length - 1]);
+    expect(q.has("module_id")).toBe(false);
+  });
+
+  it("徽标口径提示：count = 元素 + 用例合计，本页只列用例——工具提示必须说这句话", async () => {
+    mockBackend({ normal: [], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("module-count-登录模块");
+    fireEvent.mouseEnter(screen.getByTestId("module-count-登录模块"));
+    // antd Tooltip 挂 body：等它出现再说，不靠「有 tooltip 类名」猜
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("元素 + UI 用例合计");
+    });
+  });
+});
+
+// ── D307：批量移动到模块 ────────────────────────────────────────────────────
+// 模块维度的「移动」这一半（D303 落了树与筛选）。端点全有或全无，前端只负责把用户
+// 勾的这一批 + 落点如实发出去；「未分类」= 不带 module_id（不是 module_id: null 的键）。
+describe("D307 批量移动到模块", () => {
+  const TREE = [{ id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal",
+    count: 0, children: [] }];
+
+  function boxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll(
+      '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+
+  it("勾 2 行 → 选模块 → POST batch-move 带 case_ids + module_id", async () => {
+    mockBackend({ normal: [uiCase("c1"), uiCase("c2")], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(await screen.findByTestId("ui-case-batch-move"));
+
+    // 按 testid 找唯一落点（document.querySelector(".ant-modal-content") 会撞上前一用例
+    // 残留的静态确认框——它们挂在 body 的独立 root 上）
+    const target = await screen.findByTestId("ui-case-move-target");
+    fireEvent.mouseDown(target.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes("登录模块"));
+      if (!o) throw new Error("下拉里没有登录模块");
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+    fireEvent.click(screen.getByTestId("ui-case-move-ok"));
+
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-move"))).toBe(true));
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-move"))!;
+    expect((call.body.case_ids as string[]).sort()).toEqual(["c1", "c2"]);
+    expect(call.body.module_id).toBe("m1");
+  });
+
+  it("落点留「未分类」→ 请求里**没有** module_id 这个键（不是 null 值）", async () => {
+    mockBackend({ normal: [uiCase("c1")], recycled: [], modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(await screen.findByTestId("ui-case-batch-move"));
+    await screen.findByTestId("ui-case-move-target");
+    fireEvent.click(screen.getByTestId("ui-case-move-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-move"))).toBe(true));
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-move"))!;
+    expect("module_id" in call.body).toBe(false);
+  });
+});
+
+// ── D308：启用/停用（列表直切） ───────────────────────────────────────────────
+// D306 的裁定（停用拒绝入列）需要「停用」真的可操作：此前 enabled 只有新建时的默认
+// true，列表只显示标签、详情页连字都不提——拦截永远不触发的功能等于没有。
+// 这组钉两半：① 有 update 位 → 开关（点一下 PATCH enabled=false 且那一格跟着变）；
+// ② 没 update 位 → 只读标签（隐藏不是禁用，§11.11）。
+describe("D308 列表启用开关", () => {
+  it("有 update 位：启用列是开关，点一下 PATCH enabled=false", async () => {
+    mockBackend({ normal: [uiCase("c1")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    const sw = await screen.findByTestId("ui-case-enabled-c1");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(sw);
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/c1")
+      && p.body.enabled === false)).toBe(true));
+    // 乐观更新：这一格立刻翻转（不等重拉）
+    await waitFor(() => expect(screen.getByTestId("ui-case-enabled-c1")
+      .getAttribute("aria-checked")).toBe("false"));
+  });
+
+  it("READONLY：没有开关，只剩「启用」标签（隐藏不是禁用）", async () => {
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: READONLY_PROJECT, ready: true,
+    });
+    mockBackend({ normal: [uiCase("c1")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    expect(screen.queryByTestId("ui-case-enabled-c1")).toBeNull();
+    expect(document.body.textContent).toContain("启用");
+  });
+});
+
+// ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5）。mockBackend 已按 size/current 真切片并报 total。
+describe("D396 表头全选范围", () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => uiCase("c" + (i + 1)));
+  const size200Calls = (): number => listUrls.filter((u) =>
+    u.includes("/ui-cases?") && qsOf(u).get("size") === "200").length;
+  function renderPage(): void {
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter><UiCasesPage /></MemoryRouter>
+      </ConfigProvider>,
+    );
+  }
+
+  it("选择所有数据：按 200/页翻页拉全量，批量回收带全部 205 个 id", async () => {
+    mockBackend({ normal: many(205), recycled: [], total: 205 });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200Calls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("ui-case-batch-delete"));
+    const titles = await screen.findAllByText("把选中的 205 条用例放入回收站？");
+    fireEvent.click(within(titles.at(-1)!.closest(".ant-modal") as HTMLElement)
+      .getByRole("button", { name: "放入回收站" }));
+    await waitFor(() => {
+      const call = posts.find((p) => p.url.includes("/ui-cases/batch-delete"));
+      expect(call).toBeTruthy();
+      expect((call!.body as { case_ids: string[] }).case_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+    mockBackend({ normal: many(205), recycled: [], total: 205 });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200Calls();
+
+    fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent).toContain("已选 20 项"));
+    expect(size200Calls()).toBe(before);
   });
 });

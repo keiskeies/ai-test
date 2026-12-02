@@ -1,5 +1,5 @@
 // 后端出参的前端镜像（api_test / env / execution 三模块的读模型）。
-import type { RequestObject } from "./req";
+import type { Extractor, RequestObject } from "./req";
 
 export interface ApiDef {
   id: string;
@@ -21,14 +21,31 @@ export interface ApiDef {
   description?: string | null;
   /** D282：标签列表（后端把逗号串 split 成数组；空数组 = 无标签）。 */
   tags?: string[];
+  /** D295：所属项目版本（空 = 未绑版本；version_name 由后端一页一次解析）。 */
+  version_id?: string | null;
+  version_name?: string | null;
   /** 蓝图 :1376 列表列「更新时间」：后端 ApiDefOut.updated_at（带 +00:00 偏移的 ISO）。 */
   updated_at?: string | null;
   /** D276 列表列「创建时间」：后端 ApiDefOut.created_at（同上 ISO 口径）。 */
   created_at?: string | null;
+  /** D333：列表行/详情「我关注了没」。后端只在读路径填（创建/更新回执没有这一键），
+   *  所以是可选——写回执画不出关注态，硬给个 false 是在谎报「没人在看」。 */
+  followed?: boolean;
+  /** D333：详情现查的关注人数（列表没有这列，一页一次 COUNT 是纯浪费）。 */
+  follower_count?: number;
+}
+
+/** D333：关注/取关回执。follower_count 是操作后现查的行数，不是「本次影响了几条」。 */
+export interface FollowOut {
+  following: boolean;
+  follower_count: number;
 }
 
 /** D276：接口列表的用例规模批量投影（后端 ApiDefCaseSummaryOut 手写镜像）。
- *  result 是聚合态：none/running/failed/partial/passed，判据见后端服务注释。 */
+ *  result 是聚合态：none/running/failed/partial/passed/fake_error（D325）/
+ *  cancelled（D370：活动全是取消、无任何终态结论；与「从没跑过」none 可分），判据见后端服务注释。
+ *  误报条数后端不另立字段 = executed - passed - failed，这里也不补第二个算式。
+ *  cancelled 不进 _TERMINAL ⇒ 不计入 executed，是单独一格（与 fake_error 并列不复用）。 */
 export interface ApiDefCaseSummary {
   definition_id: string;
   case_count: number;
@@ -36,6 +53,7 @@ export interface ApiDefCaseSummary {
   passed: number;
   failed: number;
   running: number;
+  cancelled: number;
   case_pass_rate: number;
   result: string;
 }
@@ -48,10 +66,19 @@ export interface CaseRow {
   priority: string;
   request: Record<string, unknown> | null;   // 覆盖层
   assertions: Record<string, unknown>[];
+  /**
+   * D356：用例自己声明的提取器。标可选是因为**写回执**以外的构造点（各处测试夹具、
+   * 场景侧的用例反查行）本来就没有这一键；后端 CaseOut 恒有（缺省 []），所以读路径
+   * 拿到的不是 undefined。编辑器取值一律 `?? []`，不许在这里补一个 `[]` 假装后端给了。
+   */
+  extractors?: Extractor[];
   dataset_id: string | null;
   sort: number;
   status: string;
   effective_request: RequestObject | null;
+  /** D333：同 ApiDef.followed —— 只在读路径出现，写回执没有这一键。 */
+  followed?: boolean;
+  follower_count?: number;
 }
 
 export interface DatasetRow {

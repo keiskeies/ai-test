@@ -33,10 +33,11 @@
 // 不许只翻一半）。报告页本体见 pages/planReportDetail.tsx。
 // 契约（nav.spec 钉）：根节点 data-testid="page-plan-detail" + PageHead 标题「计划详情」。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Descriptions, Drawer, Input, Modal, Select, Space, Spin, Table, Tag,
-  Tooltip, Typography, message,
+  Alert, Button, Card, Descriptions, Drawer, Input, Modal, Segmented, Select, Space, Spin, Table,
+  Tabs, Tag, Tooltip, Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowDownOutlined, ArrowUpOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
@@ -46,15 +47,20 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
 import { planApi, type PlanDetail, type PlanLinkRow, type PlanLinkUpdateBody, type PlanReportListRow,
+  type PlanStatusOut,
   type PlanFunctionalCaseRow, type PlanFunctionalResult, type PlanBugRow,
-  type PlanFunctionalHistoryRow, type PlanExecuteResult } from "../api/plan";
+  type PlanFunctionalHistoryRow, type PlanExecuteResult, type PlanMinderTree, type PlanMinderCase } from "../api/plan";
 import { statusMeta as defectStatusMeta } from "../api/defect";
 import { functionalApi } from "../api/functional";
+import type { MinderCase } from "../api/functional";
+import { useAppEnabled } from "../shared/projectApps";
+import CaseMindmap from "../api/CaseMindmap";
 import type { CaseRow, EnvRow, MemberRow, Page } from "../api/api";
 import type { components } from "../api/schema";
 import { sceneApi } from "../api/scene";
 import { uiApi } from "../api/ui";
 import { adbCaseApi } from "../api/adbCase";
+import { perfApi } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { LINK_RESULTS, PLAN_SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
@@ -65,7 +71,8 @@ import { planDisplayMeta } from "./plans";
 import { PassRing } from "./reports";
 import { tpv } from "../theme";
 
-type PlanStatusOut = components["schemas"]["PlanStatusOut"];
+// PlanStatusOut 用 api/plan 的加宽版（含 D325 的 fake_error 真字段），不再本页另起一个
+// `components["schemas"]` 别名——那等于手写第二份契约，真字段会在这里查不出来。
 type PlanLinkStatusOut = components["schemas"]["PlanLinkStatusOut"];
 
 /** 名单外的 id 截断显示（宁可生码，不留白、不编名——schedules.tsx:296 同款）。 */
@@ -84,6 +91,12 @@ function EchoBlock({ text, testid }: { text: string; testid?: string }) {
 /** 「沿用对象默认」的人话：env_id 为空 ≠「无环境」——执行时回落到 subject 自己的环境
  *  （后端建关联时抄 subject_env，services.py:386-389）。把空说成「无环境」是说错。 */
 const ENV_INHERIT = "沿用对象默认";
+
+/** D300：关联用例类型过滤的**展示序**（MS 计划详情的页签序：功能 → 接口 → 场景 → UI → 性能）。
+ *  词表本身归后端（schemas.PLAN_LINK_SUBJECT_TYPES），这里只管排班；集合相等的门在
+ *  `web/src/shared/subjectVocab.contract.test.ts`（A 簇腿，两边源码现抠）。
+ *  `planDetail.test.tsx:1152` 只数它自写的六个 testid、不读本数组 ⇒ 后端加一类不会红。 */
+const LINK_TYPE_ORDER = ["functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case"] as const;
 
 // ── 关联结论单元（口径 ②③ 的渲染落点） ──────────────────────────────────────
 
@@ -214,7 +227,12 @@ function FuncExecModal({ open, row, planId, projectId, onClose, onDone }: {
 
 // ── 「加关联」选择器（口径 ⑥） ───────────────────────────────────────────────
 
-interface PickerRow { id: string; name: string }
+interface PickerRow {
+  id: string; name: string;
+  /** D306：UI/ADB 用例的启用态（只有这两类有这列传上来）。false = 后端 plan_link_create 会
+   *  以 409 subject_disabled 拒绝入列——行上先标出来，别让用户点了「挂入计划」才挨一句拒绝。 */
+  disabled?: boolean;
+}
 
 /** 四种 subject 的读法：perm 位逐条对后端注册表现核
  *  （api:case:read / scenario:read / ui:case:read / adb:case:read / functional:case:read），
@@ -243,14 +261,14 @@ const PICKERS: Record<string, { perm: string; serverSearch: boolean;
     perm: "ui:case:read", serverSearch: false,
     fetch: async (pid) => {
       const r = await uiApi.listCases({ project_id: pid, recycled: false, size: 200 });
-      return r.items.map((c) => ({ id: c.id, name: c.name }));
+      return r.items.map((c) => ({ id: c.id, name: c.name, disabled: !c.enabled }));
     },
   },
   adb_case: {
     perm: "adb:case:read", serverSearch: false,
     fetch: async (pid) => {
       const r = await adbCaseApi.listCases({ project_id: pid, recycled: false, size: 200 });
-      return r.items.map((c) => ({ id: c.id, name: c.name }));
+      return r.items.map((c) => ({ id: c.id, name: c.name, disabled: !c.enabled }));
     },
   },
   functional_case: {
@@ -258,6 +276,15 @@ const PICKERS: Record<string, { perm: string; serverSearch: boolean;
     fetch: async (pid, kw) => {
       const r = await functionalApi.listCases({ project_id: pid, recycled: false,
         current: 1, size: 200, keyword: kw || undefined });
+      return r.items.map((c) => ({ id: c.id, name: c.name }));
+    },
+  },
+  // D340：性能用例进计划（读侧）。回收站同样排除；perf_case 没有 enabled 停用开关
+  // （_subject 对 perf 不读 enabled，回收站=status!=normal 已拦），所以不标 disabled。
+  perf_case: {
+    perm: "performance:case:read", serverSearch: false,
+    fetch: async (pid) => {
+      const r = await perfApi.list(pid, { recycled: false, size: 200 });
       return r.items.map((c) => ({ id: c.id, name: c.name }));
     },
   },
@@ -278,7 +305,7 @@ function LinkPickerModal({ open, planId, projectId, perms, canEnvRead, envs, env
   envs: EnvRow[];
   envsError: boolean;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (subjectType: string) => void;
 }) {
   const [subjectType, setSubjectType] = useState("api_case");
   const [keyword, setKeyword] = useState("");
@@ -325,6 +352,8 @@ function LinkPickerModal({ open, planId, projectId, perms, canEnvRead, envs, env
   const rows = meta?.serverSearch
     ? loaded
     : loaded.filter((r) => keyword === "" || r.name.includes(keyword) || r.id.includes(keyword));
+  // D306：选中的是停用用例 → 提交前就说清楚（后端 409 是唯一判据，这里只是不让用户白点一次）
+  const pickedDisabled = rows.find((r) => r.id === selectedId)?.disabled === true;
 
   async function submit(): Promise<void> {
     const sid = (selectedId ?? idInput.trim()) || "";
@@ -340,7 +369,7 @@ function LinkPickerModal({ open, planId, projectId, perms, canEnvRead, envs, env
       };
       if (envId) body.env_id = envId;
       await planApi.createLink(planId, body);
-      onCreated();
+      onCreated(subjectType);
     } catch (e: unknown) {
       if (e instanceof ApiErr) setErr(e.message); // 409 已挂 / 404 不存在·跨项目·回收站：原话直出
     } finally { setBusy(false); }
@@ -401,6 +430,13 @@ function LinkPickerModal({ open, planId, projectId, perms, canEnvRead, envs, env
                     style={{ pointerEvents: "none" }} />
                   <Typography.Text className="tp-text-sm" style={{ flex: 1, minWidth: 0 }}
                     ellipsis={{ tooltip: r.name }}>{r.name}</Typography.Text>
+                  {/* D306：停用的用例后端拒收（409 subject_disabled），这里先标出来——
+                      点进去再挨一句「已停用」是把可预见的状态留给用户自己撞。 */}
+                  {r.disabled && (
+                    <Tag color="default" data-testid={"plan-picker-disabled-" + r.id} style={{ marginInlineEnd: 0 }}>
+                      已停用
+                    </Tag>
+                  )}
                   <Typography.Text type="secondary" className="tp-text-xs tp-mono">{shortId(r.id)}</Typography.Text>
                 </div>
               ))}
@@ -428,6 +464,11 @@ function LinkPickerModal({ open, planId, projectId, perms, canEnvRead, envs, env
             </Typography.Text>
           )}
         </div>
+        {pickedDisabled && (
+          <Alert type="warning" showIcon data-testid="plan-picker-disabled-note"
+            message="选中的用例已停用，挂入计划会被拒绝"
+            description="停用 = 拒绝入列（业主定调）。先到用例详情里把它启用，再回来挂。" />
+        )}
         {err && (
           <Alert type="error" showIcon data-testid="plan-picker-save-error"
             message="后端拒绝（原话回显）" description={<EchoBlock text={err} testid="plan-picker-save-error-text" />} />
@@ -566,6 +607,10 @@ function Detail() {
   const [linkTotal, setLinkTotal] = useState<number | null>(null);
   const [linkCurrent, setLinkCurrent] = useState(1);
   const [linkPageSize, setLinkPageSize] = useState(50); // = 后端 PlanLinkListIn size 默认
+  // D300：关联用例的**类型过滤**（null = 全部）。MS 的计划详情把用例按类型分页签；
+  // 本仓的关联是一张混排表 + 服务端分页，所以按类型看必须是**后端过滤**——
+  // 拿一页 50 条本地分组会让分页分母不对（页码跳、total 骗人）。
+  const [linkType, setLinkType] = useState<string | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
   const [busyLinkId, setBusyLinkId] = useState<string | null>(null);
   // D206：勾选行（批量摘除）+ 项目成员名单（执行人下拉；拉不到就画短 id，不编名字）。
@@ -595,6 +640,59 @@ function Detail() {
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [envsError, setEnvsError] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+
+  // D342：计划脑图（作用域树）——受项目开关 minder.enable 管；树上只画本计划挂进的功能
+  // 用例与用到的模块子树，批结论走既有 executeFunctional（不新开结构写端点）。
+  const minderOn = useAppEnabled(projectId, "minder.enable");
+  const [minder, setMinder] = useState<PlanMinderTree | null>(null);
+  const [minderError, setMinderError] = useState<string | null>(null);
+  const loadMinder = useCallback(async (): Promise<void> => {
+    if (!id || !minderOn) return;
+    try {
+      const t = await planApi.planMinder(projectId, id);
+      setMinder(t); setMinderError(null);
+    } catch (e: unknown) {
+      setMinder(null);
+      setMinderError(e instanceof ApiErr ? e.message : "计划脑图没取到");
+    }
+  }, [id, projectId, minderOn]);
+  useEffect(() => {
+    if (mayRead && canLinkRead) void loadMinder();
+  }, [mayRead, canLinkRead, loadMinder]);
+  /** 树上批一条功能用例结论（link_id 是写键）；成功后重取脑图与状态两数同源。 */
+  function markPlanCase(raw: MinderCase): void {
+    const c = raw as PlanMinderCase;
+    if (!plan) return;
+    const action = (
+      <Select data-testid={"plan-minder-mark-" + c.link_id} style={{ width: 160 }}
+        placeholder="结论…"
+        options={(Object.keys(FUNC_RESULTS) as PlanFunctionalResult[]).map((k) => ({
+          value: k, label: FUNC_RESULTS[k].label,
+        }))}
+        onChange={(v: PlanFunctionalResult) => void (async () => {
+          try {
+            await planApi.executeFunctional(plan.id, {
+              project_id: projectId, link_ids: [c.link_id], result: v,
+            });
+            message.success("结论已记录");
+            void loadMinder(); void loadStatus();
+          } catch { /* toast 已在 client 弹 */ }
+        })()} />
+    );
+    Modal.confirm({
+      title: `记录结论——${c.name}`,
+      content: action,
+      okText: "知道了", cancelText: "取消",
+      onOk: () => undefined,
+    });
+  }
+  function planCaseBadge(raw: MinderCase): ReactNode {
+    const c = raw as PlanMinderCase;
+    if (!c.executed) return <Tag data-testid={"plan-minder-badge-" + c.link_id}>未执行</Tag>;
+    const m = FUNC_RESULTS[c.result as PlanFunctionalResult];
+    return <Tag color={m?.color ?? "default"} data-testid={"plan-minder-badge-" + c.link_id}>
+      {m?.label ?? c.result}</Tag>;
+  }
 
   // load* 一律读 current/pageSize 放进依赖、自己绝不写它们（D127 守卫，plans.tsx 同款）。
 
@@ -628,7 +726,8 @@ function Detail() {
     if (!id) return;
     try {
       const page = await planApi.listLinks(id,
-        { project_id: projectId, current: linkCurrent, size: linkPageSize });
+        { project_id: projectId, current: linkCurrent, size: linkPageSize,
+          ...(linkType ? { subject_type: linkType } : {}) });
       setLinks(page.items);
       setLinkTotal(page.total ?? null); // total 只从响应来；缺键 → null → ListPager 整块不渲染
       // 翻页后勾选只剩本页还存在的行：跨页勾选不能悄悄留着一批看不见的 id（批量摘除会误伤）。
@@ -638,7 +737,7 @@ function Detail() {
       setLinks([]); setLinkTotal(null);
       setLinksError(e instanceof ApiErr ? e.message : "关联列表加载失败");
     }
-  }, [projectId, id, linkCurrent, linkPageSize]);
+  }, [projectId, id, linkCurrent, linkPageSize, linkType]);
   useEffect(() => { if (mayRead && canLinkRead) void loadLinks(); }, [mayRead, canLinkRead, loadLinks]);
 
   /** D206：执行人下拉的名单（只读页面也拉：没有名单就把「已指派」画成短 id，不编名字）。
@@ -733,9 +832,18 @@ function Detail() {
     [members],
   );
   // 排序只在「本页装得下计划内全部关联」时摆把手：后端要求 link_ids 覆盖全部（422 incomplete_sort），
-  // 跨页时摆一个只能排前 50 条的把手 = 假门。
+  // 跨页时摆一个只能排前 50 条的把手 = 假门。D300：按类型过滤时同样不摆——重排一个子集
+  // 得到的是「这个子集内部的相对序」，回到「全部」时它和别的类型怎么交错，没有答案。
   const canSortLinks = canLinkUpdate && linkTotal !== null && links.length > 1
-    && linkTotal === links.length;
+    && linkTotal === links.length && linkType === null;
+
+  // D300：各类型计数从 /status 的 links 现算——那份明细本来就是全计划的逐条状态，
+  // 为页签角标再开一条统计口就是同一个数字两份真相。status 没取到就不带数字（不编 0）。
+  const linkTypeCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const l of status?.links ?? []) m.set(l.subject_type, (m.get(l.subject_type) ?? 0) + 1);
+    return m;
+  }, [status]);
 
   // D225：执行计划。不弹二次确认——动作可逆（最多是多跑了几个 run，重跑是常态），
   // 且回执会把「投了谁/没投谁」全列出来，确认框只会挡住真正的信息。
@@ -1224,6 +1332,14 @@ function Detail() {
                 { key: "ne", label: "未执行", children: status.not_executed },
                 { key: "pa", label: "通过", children: status.passed },
                 { key: "fa", label: "未通过", children: status.failed },
+                // D325：误报单独一格——它既不计通过也不计失败（executed = 通过 + 未通过 + 误报），
+                // 混进「未通过」等于让规则库白配，混进「通过」等于谎报这条过了。
+                { key: "fe", label: "误报", children: (
+                  <span data-testid="plan-detail-fake-error">{status.fake_error}</span>) },
+                // D363：取消单独一格——它不进已执行也不进未通过（executed 口径不动），
+                // 但仍占关联总数；藏进「未执行」就看不见取消这件事，画进「未通过」是冤枉。
+                { key: "ca", label: "已取消次数", children: (
+                  <span data-testid="plan-detail-cancelled">{status.cancelled}</span>) },
               ]} />
             </Space>
             <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block", marginTop: 8 }}>
@@ -1263,6 +1379,19 @@ function Detail() {
         )}
       </Card>
 
+      {/* D298：MS 的计划详情把「用例 / 缺陷 / 报告」收进页签；本仓原来三张卡纵向堆叠，
+          滚到底才知道下面还有报告。这里只换容器：每个页签里仍是原来那张卡，testid 一个不动。
+          forceRender 让未激活页签也渲染——四份数据本来就是进页就取的，按需渲染只会让
+          「切到报告」多一次白屏，且会把「没有权限」的说明条藏起来。 */}
+      <Tabs
+        data-testid="plan-detail-tabs"
+        items={[
+          {
+            key: "links",
+            label: <span data-testid="plan-tab-links">关联用例</span>,
+            forceRender: true,
+            children: (
+              <>
       {/* ── 关联用例 ── */}
       {canLinkRead ? (
         <Card size="small" title="关联用例" data-testid="plan-detail-links"
@@ -1283,6 +1412,27 @@ function Detail() {
             <Alert type="error" showIcon style={{ marginBottom: 8 }} data-testid="plan-detail-links-error"
               message="关联列表加载失败" description={<EchoBlock text={linksError} />} />
           )}
+          {/* D300：按类型看（MS 计划详情的类型页签）。这是**后端过滤**：
+              total 跟着缩，分页脚才会给出真的页数；本地分组会让分母不对。 */}
+          <div style={{ marginBottom: 8 }}>
+            <Segmented size="small" data-testid="plan-link-type"
+              value={linkType ?? "all"}
+              onChange={(v) => { setLinkType(v === "all" ? null : String(v)); setLinkCurrent(1); setPicked([]); }}
+              options={[
+                { value: "all", label: (
+                  <span data-testid="plan-link-type-all">
+                    全部{status ? " " + status.links.length : ""}
+                  </span>) },
+                ...LINK_TYPE_ORDER.map((t) => ({
+                  value: t,
+                  label: (
+                    <span data-testid={"plan-link-type-" + t}>
+                      {PLAN_SUBJECT_TYPES[t]?.label ?? t}
+                      {status ? " " + (linkTypeCounts.get(t) ?? 0) : ""}
+                    </span>),
+                })),
+              ]} />
+          </div>
           <Table<PlanLinkRow> size="small" rowKey="id" dataSource={links} columns={linkColumns}
             pagination={false}
             rowSelection={canLinkDelete ? {
@@ -1292,14 +1442,16 @@ function Detail() {
             } : undefined}
             locale={{ emptyText: linksError
               ? "没取到关联——原因见上方错误条，点右上角「刷新」重试"
-              : canLinkCreate ? "还没有关联，点右上角「加关联」" : "还没有关联（你没有 testplan:link:create 权限）" }} />
+              : linkType
+                ? "这个类型在计划里还没有用例（切到「全部」看其他类型）"
+                : canLinkCreate ? "还没有关联，点右上角「加关联」" : "还没有关联（你没有 testplan:link:create 权限）" }} />
           {/* 页码与脚注并成一排（卡内脚注格 .tp-cardfoot，口径同列表页）：省下卡体里整整一行。 */}
           <div className="tp-cardfoot">
             <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
                 「执行结论」按 link_id join 实时状态——join 不上画「—」（跨页时是常态，不是没跑过）；
                 「执行中」来自 executing 布尔，不混进结论词表。
                 「执行人」是指派（executor_id），不是真实执行人（后者见功能结论/报告）；
-                排序要求整页装下全部关联，跨页时这一列不出把手。
+                排序要求整页装下全部关联，跨页或按类型看时这一列不出把手。
             </Typography.Text>
             <ListPager current={linkCurrent} pageSize={linkPageSize} total={linkTotal}
               onPage={(p) => { setPicked([]); setLinkCurrent(p); }}
@@ -1312,6 +1464,39 @@ function Detail() {
           description="关联用例清单需要读权限，缺位时这一节整块不演空表。" />
       )}
 
+              </>
+            ),
+          },
+          ...(minderOn ? [{
+            key: "minder",
+            label: <span data-testid="plan-tab-minder">功能脑图</span>,
+            forceRender: true,
+            children: (
+              <>
+      {/* D342：功能脑图（作用域树）——只画本计划挂进的功能用例与用到的模块子树；
+          只读结构（canEdit=false，不画模块/便签把手、不拖拽），树上只批执行结论。 */}
+      {canLinkRead ? (
+        <Card size="small" title="功能脑图" data-testid="plan-detail-minder">
+          {minderError && (
+            <Alert type="error" showIcon style={{ marginBottom: 8 }} data-testid="plan-detail-minder-error"
+              message="计划脑图加载失败" description={<EchoBlock text={minderError} />} />
+          )}
+          <CaseMindmap projectId={projectId} canEdit={false}
+            data={minder ?? undefined}
+            caseBadge={(c) => planCaseBadge(c)}
+            onMarkResult={canFuncExec && !plan?.archived ? (c) => markPlanCase(c) : undefined}
+            onOpenCase={(cid) => nav("/functional/cases/" + cid)} />
+        </Card>
+      ) : null}
+              </>
+            ),
+          }] : []),
+          {
+            key: "bugs",
+            label: <span data-testid="plan-tab-bugs">计划缺陷</span>,
+            forceRender: true,
+            children: (
+              <>
       {/* ── 计划缺陷（D207：计划内用例关联的缺陷，只读聚合） ── */}
       {canLinkRead ? (
         <Card size="small" title="计划缺陷" data-testid="plan-detail-bugs">
@@ -1334,6 +1519,15 @@ function Detail() {
         </Card>
       ) : null}
 
+              </>
+            ),
+          },
+          {
+            key: "reports",
+            label: <span data-testid="plan-tab-reports">计划报告</span>,
+            forceRender: true,
+            children: (
+              <>
       {/* ── 计划报告 ── */}
       {canReportRead ? (
         <Card size="small" title="计划报告" data-testid="plan-detail-reports"
@@ -1367,6 +1561,11 @@ function Detail() {
           message="当前项目没有 testplan:report:read 权限"
           description="计划报告清单需要读权限，缺位时这一节整块不演空表。" />
       )}
+              </>
+            ),
+          },
+        ]}
+      />
 
       {/* D225 执行回执：一条一行，成功与跳过同表（跳过带人话原因）。「投递 ≠ 跑完」
           写在弹层正文里，免得有人等这里出通过率。 */}
@@ -1401,9 +1600,13 @@ function Detail() {
       <LinkPickerModal open={pickerOpen} planId={plan.id} projectId={projectId} perms={perms}
         canEnvRead={canEnvRead} envs={envs} envsError={envsError}
         onClose={() => setPickerOpen(false)}
-        onCreated={() => {
+        onCreated={(st) => {
           setPickerOpen(false);
-          void loadLinks();
+          // D300：正在按类型看、而刚加的不是这一类 → 切到刚加的那一类。
+          // 否则「加成功了但列表里没有」会被读成失败。切类型本身会触发重取（依赖变了），
+          // 这里不再叠一次 loadLinks——一次写动作只该有一条读请求。
+          if (linkType !== null && linkType !== st) { setLinkType(st); setLinkCurrent(1); }
+          else void loadLinks();
           void loadStatus(); // 新增一条关联 = 分母变了，状态卡跟着重取
         }} />
 

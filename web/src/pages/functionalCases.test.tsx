@@ -1,6 +1,6 @@
 ﻿// 功能用例页（D193）组件测试：列表/模块树/新建 body/删除/只读门。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -17,7 +17,15 @@ URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createOb
 URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
 
 import FunctionalCasesPage from "./functionalCases";
-import { Modal } from "antd";
+import { resetGlobalVersion, useGlobalVersion } from "../shared/globalVersion";
+import { primeProjectApp, resetProjectApps, useProjectApps } from "../shared/projectApps";
+
+/** 先 bind 再 prime：绑定本来是壳的 bootstrapProjectApps 做的，组件测试里没有壳就自己补。 */
+function appFlag(key: Parameters<typeof primeProjectApp>[0], enabled: boolean): void {
+  useProjectApps.getState().bind(PROJECT.id);
+  primeProjectApp(key, enabled);
+}
+import { Modal, message } from "antd";
 import { useAuth } from "../auth/store";
 import type { CaseRow } from "../api/functional";
 
@@ -45,7 +53,7 @@ const ROWS = [
   row("c2", { name: "登录失败", module_id: null }),
 ];
 
-const calls: { url: string; method: string; body: unknown }[] = [];
+const calls: { url: string; method: string; body: unknown; form?: FormData }[] = [];
 
 // D219：功能用例页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 functional_case，否则工具栏按「本页不支持」画——
@@ -77,8 +85,11 @@ function mockBackend(): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ url, method, body });
+    // D339：multipart 的 body 是 FormData，JSON.parse 必抛。不分支的话「导入」两条腿
+    // 的红会是「未 mock 的请求」而不是断言本身，看不出是没接上还是接错了。
+    const form = init?.body instanceof FormData ? (init.body as FormData) : undefined;
+    const body = form || !init?.body ? undefined : JSON.parse(String(init.body));
+    calls.push({ url, method, body, ...(form ? { form } : {}) });
     if (url.includes("/projects/p1/members")) {
       return resp(200, { items: [{ user_id: "u2", account: "li", name: "李四" }] });
     }
@@ -112,6 +123,24 @@ function mockBackend(): void {
       return { ok: true, status: 200, blob: async () => new Blob(["x"]),
         json: async () => ({}) } as unknown as Response;
     }
+    // D339：脑图模板/导出是二进制流；导出把 module_id 原样回显在 URL 上，断言直接读 calls。
+    if (/\/functional-cases\/xmind-(template|export)$/.test(url.split("?")[0]) && method === "GET") {
+      return { ok: true, status: 200, blob: async () => new Blob(["x"]),
+        json: async () => ({}) } as unknown as Response;
+    }
+    // D339：导入按文件名分岔——坏名字回 422 带脑图路径。一份 mock 同时喂成功与失败两腿，
+    // 免得「成功的那条绿」被误当成「失败弹层也接上了」。
+    if (url.includes("/functional-cases/xmind-import") && method === "POST") {
+      const up = form?.get("file");
+      const name = up instanceof File ? up.name : "";
+      if (name.startsWith("bad")) {
+        return resp(422, { code: "import_invalid", message: "脑图有 2 处问题，一处都没落库",
+          details: { errors: [
+            { path: "登录模块/登录成功", message: "编号 7 在本项目不存在：`id:` 只用来更新已有用例，新建请把这一行删掉" },
+            { path: "未分组用例", message: "用例名为空：`tc:` 后面要写名称" }] } });
+      }
+      return resp(200, { created: 2, updated: 1, rows: 3, modules: 1 });
+    }
     // D277：当前页评审/执行结论批量投影（c1 有评审+执行，c2 两件都没发生过）
     if (url.includes("/functional-case-summary-batch") && method === "POST") {
       const ids = (body as { case_ids: string[] }).case_ids;
@@ -139,7 +168,13 @@ function mockBackend(): void {
           ? [{ key: "u1", label: "张三", count: 2 }]
           : groupBy === "owner"
             ? [{ key: "u2", label: "李四", count: 1 }, { key: "", label: "—", count: 1 }]
-            : [
+            : groupBy === "case_status"
+              ? [
+                { key: "prepare", label: "准备中", count: 1 },
+                { key: "underway", label: "进行中", count: 1 },
+                { key: "completed", label: "已完成", count: 0 },
+              ]
+              : [
             { key: "P0", label: "P0", count: 1 },
             { key: "P1", label: "P1", count: 0 },
             { key: "P2", label: "P2", count: 1 },
@@ -185,10 +220,27 @@ function mockBackend(): void {
 
 // D253：批量恢复用 Modal.confirm（静态挂在 body，cleanup 收不走），每个用例后清一次，
 // 否则下一个用例的 findByRole("dialog") 会摸到上一张残留弹窗。
-afterEach(() => { Modal.destroyAll(); cleanup(); });
+// D330 同款泄漏还有 antd 的 message 单例（页面用静态 message.warning，不随组件卸载）：
+// 实测两条「不发请求」的用例断言同一句话时，第二条摸到第一条的**尸体**得到 2 个元素。
+// 为什么 destroy() 不够：它给节点挂 leave 动画类，删除动作挂在 animationend 上，而 jsdom
+// 不跑动画 ⇒ 节点永远留在树里（失败 DOM 里的 `ant-message-move-up-leave-active` 就是它）。
+// 为什么不能整只 `.ant-message` 容器摘掉：也实测过——antd 静态实例缓存了自己的 holder 节点，
+// 容器没了就不再重建，于是后面所有 toast 断言集体红（4 条）。所以只摘 notice 外壳、留容器。
+// 判据不退化成 getAllByText：那等于放弃「恰好出现一次」，而这条的正主是「本用例这次点击
+// 产生的那一条」，容器的续存会让存在性断言变成恒真（同 memory「上一条 cleanup 后的续存吃掉下一条」）。
+afterEach(() => {
+  Modal.destroyAll();
+  message.destroy();
+  document.querySelectorAll(".ant-message-notice-wrapper").forEach((n) => n.remove());
+  cleanup();
+});
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  resetGlobalVersion();
+  // D318：minder.enable 决定「脑图」这一档视图存不存在。缓存跨用例不清，
+  // 下面那条「关掉就一个字不画」的用例会污染 D297 那条（视图档直接找不到，红得莫名其妙）。
+  resetProjectApps();
   mockBackend();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -252,16 +304,63 @@ describe("功能用例列表", () => {
     });
   });
 
-  it("D268：点「脑图」开抽屉，按 project_id 拉脑图并画出用例叶", async () => {
+  it("D297：脑图是页内视图（占满右栏），不是抽屉；全屏只收起左树", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    expect(calls.some((c) => c.url.includes("/functional-minder"))).toBe(false);  // 不开抽屉不发请求
-    fireEvent.click(screen.getByTestId("fc-mind"));
+    expect(calls.some((c) => c.url.includes("/functional-minder"))).toBe(false);  // 不开脑图不发请求
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
     await waitFor(() => expect(screen.getByTestId("minder-module-m1")).toBeTruthy());
     const req = calls.find((c) => c.method === "GET" && c.url.includes("/functional-minder"));
     expect(req).toBeTruthy();
     expect(req!.url).toContain("project_id=p1");
     expect(screen.getByTestId("minder-case-c1").textContent).toContain("登录成功");
+    // 页内视图：画布在页面里（不是抽屉/弹层），列表让位
+    expect(screen.queryByTestId("fc-mind-drawer")).toBeNull();
+    expect(screen.getByTestId("fc-mind-pane").closest(".ant-drawer")).toBeNull();
+    expect(screen.getByTestId("fc-mind-pane").style.display).toBe("flex");
+    // 全屏：只收左树，切回来左树还在
+    expect(screen.getByTestId("fc-tree-aside")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("fc-mind-full"));
+    await waitFor(() => expect(screen.queryByTestId("fc-tree-aside")).toBeNull());
+    fireEvent.click(screen.getByTestId("fc-mind-full"));
+    await waitFor(() => expect(screen.getByTestId("fc-tree-aside")).toBeTruthy());
+  });
+
+  // D318：minder.enable 的文案是「用例库脑图入口」——关掉之后「脑图」这一档视图必须整条不在。
+  // 未挂载也不画（functionalCases.tsx 的 mindMounted 与开关是同一个条件），所以关着时
+  // /functional-minder 一个字都不该请求。
+  it("D318：项目关闭 minder.enable → 「脑图」视图档不画，也不预取脑图数据", async () => {
+    appFlag("minder.enable", false);
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("fc-view-mind")).toBeNull();
+    expect(screen.queryByTestId("fc-mind-pane")).toBeNull();
+    expect(calls.some((c) => c.url.includes("/functional-minder"))).toBe(false);
+    // 关掉脑图后整条切换器也不画：只剩「列表」一段的 Segmented 点了没动静，业主明确指过
+    // 它「看着像多出来的标签」。列表内容本身仍在（正对照：用例行照常渲染），只是不再
+    // 用一段假页签去标它。
+    expect(screen.queryByTestId("fc-view")).toBeNull();
+    expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
+  });
+
+  // D318 第二道 gate（functionalCases.tsx:1121 的 minderOn && mindMounted）。
+  // 为什么两道都要钉：页签那道 gate 只在「还没打开过脑图」时起作用；人在这里点开脑图之后
+  // 去设置页把开关关掉（上一用例已钉过「翻开关当场生效，不用刷新」），mindMounted 仍是 true。
+  // 少了面板这道 gate，脑图会带着自己的画布与请求继续留在页面上——页签消失、内容却还在，
+  // 这是「开关只藏了一半」。变异验证：只拆面板 gate 时这条红、上面那条绿（两者各测一段）。
+  it("D318：脑图已打开后中途关开关 → 已挂载的面板也让位，不留在页面上", async () => {
+    appFlag("minder.enable", true);
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
+    await waitFor(() => expect(screen.getByTestId("fc-mind-pane")).toBeTruthy());
+    expect(calls.some((c) => c.url.includes("/functional-minder"))).toBe(true);
+
+    appFlag("minder.enable", false);
+    await waitFor(() => expect(screen.queryByTestId("fc-mind-pane")).toBeNull(), { timeout: 2000 });
+    expect(screen.queryByTestId("fc-view-mind")).toBeNull();
+    // 正对照：让位的只有脑图，列表还在原位（不是整页被开关收走）
+    expect(screen.getByText("登录成功")).toBeTruthy();
   });
 
   it("READONLY：新建/删除/编辑不在 DOM", async () => {
@@ -302,7 +401,7 @@ describe("功能用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "模块", "用例描述",
+    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "版本", "模块", "用例描述",
       "执行结果", "责任人", "自定义字段", "更新人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("自定义字段")]);
     await waitFor(() => expect(thead()).not.toContain("自定义字段"));
@@ -328,8 +427,72 @@ async function selectFirstTwoRows(): Promise<void> {
   await waitFor(() => expect(rowBoxes().length).toBe(2));
   fireEvent.click(rowBoxes()[0]);
   fireEvent.click(rowBoxes()[1]);
-  await waitFor(() => expect(screen.getByTestId("fc-batch-edit").textContent).toContain("2"));
+  // 计数在批量条的「已选 N 项」那一格（接口页口径），不在按钮文案里——
+  // 按钮文案带计数会让工具栏/批量条宽度随勾选抖动。
+  await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent).toContain("已选 2 项"));
 }
+
+// ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5），钉住「所有数据」真的按当前筛选翻完，而不是只勾当前页。
+function mockManyCases(total: number): void {
+  const all = Array.from({ length: total }, (_, i) =>
+    row("c" + (i + 1), i === 0 ? { name: "登录成功" } : { name: "用例" + (i + 1) }));
+  const base = global.fetch;
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (/\/functional-cases\?/.test(url) && method === "GET") {
+      const q = qsOf(url);
+      const size = Number(q.get("size") ?? 20);
+      const cur = Number(q.get("current") ?? 1);
+      const items = all.slice((cur - 1) * size, cur * size);
+      calls.push({ url, method, body: undefined });
+      return resp(200, { items, next_cursor: null, total: all.length });
+    }
+    return base(input as RequestInfo | URL, init);
+  }) as unknown as typeof fetch;
+}
+
+const size200Calls = (): number => calls.filter((c) =>
+  c.method === "GET" && /\/functional-cases\?/.test(c.url) && qsOf(c.url).get("size") === "200").length;
+
+describe("D395 表头全选范围", () => {
+  it("选择所有数据：按 200/页翻页拉全量，批量复制带全部 205 个 id", async () => {
+    mockManyCases(205);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("fc-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200Calls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("fc-copy"));
+    await waitFor(() => expect(screen.getByText("批量复制 205 条用例")).toBeTruthy());
+    const modal = screen.getByText("批量复制 205 条用例").closest(".ant-modal") as HTMLElement;
+    fireEvent.click(within(modal).getByRole("button", { name: /复\s*制/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-copy$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect((c!.body as { case_ids: string[] }).case_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+    mockManyCases(205);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200Calls();
+
+    fireEvent.click(screen.getByTestId("fc-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent).toContain("已选 20 项"));
+    expect(size200Calls()).toBe(before);
+  });
+});
 
 describe("D232 批量编辑", () => {
   it("勾选两条改优先级+未分类：body 带 module_set 与 module_id=null，成功后话术与刷新", async () => {
@@ -374,14 +537,71 @@ describe("D232 批量编辑", () => {
     });
   });
 
-  it("两个字段都不选：前端拦住，不发请求（后端会 422 empty_update）", async () => {
+  it("三个字段都不选：前端拦住，不发请求（后端会 422 empty_update）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     await selectFirstTwoRows();
     fireEvent.click(screen.getByTestId("fc-batch-edit"));
     await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
-    expect(await screen.findByText("至少选择优先级或模块")).toBeTruthy();
+    // D330 起文案是三个字段：断言必须跟着改，否则这条红在文案上而不是红在「有没有发请求」上。
+    // 后半句才是这条的正主——前端拦住 = 一次请求都不许发。
+    expect(await screen.findByText("至少选择优先级、模块或需求单号")).toBeTruthy();
+    expect(calls.some((x) => x.url.includes("/batch-update"))).toBe(false);
+  });
+
+  // ── D330：批量编辑的第三个字段（需求单号）────────────────────────────────
+  it("只填需求单号：body 带 demand_id + demand_id_set，不含 priority/module", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("fc-batch-demand"), { target: { value: "  REQ-9  " } });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      // 精确相等：trim 必须在这里发生（后端对纯空白是 422，带空格进库是脏数据），
+      // 且没选的两个字段不许混进 body——后端靠哨兵区分「不改」，多传字段就是改错了东西。
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        demand_id: "REQ-9", demand_id_set: true,
+      });
+    });
+  });
+
+  it("勾「清空」：body 是 demand_id=null + set=true，且输入框禁用", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    const clear = screen.getByTestId("fc-batch-demand-clear");
+    fireEvent.click(clear);
+    // 清空与填值是互斥的两个动作：勾了清空就把输入框禁用，否则用户会以为两者可叠加
+    // （叠加时 submitBatch 里 clear 赢，用户打的字静默丢失——禁用比「静默优先」诚实）。
+    expect((screen.getByTestId("fc-batch-demand") as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        demand_id: null, demand_id_set: true,
+      });
+    });
+  });
+
+  it("需求单号只打空格：不发请求（前端不制造后端的 422）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("fc-batch-demand"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    expect(await screen.findByText("至少选择优先级、模块或需求单号")).toBeTruthy();
     expect(calls.some((x) => x.url.includes("/batch-update"))).toBe(false);
   });
 
@@ -537,13 +757,13 @@ describe("D235 导出范围", () => {
     expect(q.has("ids")).toBe(false);
   });
 
-  it("勾选后出现「导出所选（2）」，URL 带 ids=c1,c2 且不带高级条件", async () => {
+  it("勾选后批量条出现「导出所选」，URL 带 ids=c1,c2 且不带高级条件", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     expect(screen.queryByTestId("fc-export-selected")).toBeNull();
 
     await selectFirstTwoRows();
-    expect(screen.getByTestId("fc-export-selected").textContent).toContain("2");
+    expect(screen.getByTestId("fc-export-selected")).toBeTruthy();
     fireEvent.click(screen.getByTestId("fc-export-selected"));
     await waitFor(() => expect(exportUrls().length).toBe(1));
     const q = qsOf(exportUrls()[0]);
@@ -561,6 +781,105 @@ describe("D235 导出范围", () => {
     fireEvent.click(screen.getByTestId("fc-export"));
     await waitFor(() => expect(exportUrls().length).toBe(1));
     expect(qsOf(exportUrls()[0]).get("followed_by_me")).toBe("true");
+  });
+});
+
+// ── D339：`.xmind` 模板 / 导出 / 导入 ────────────────────────────────────────
+describe("D339 脑图文件往返", () => {
+  const xmindGetUrls = (kind: string): string[] => calls.filter((c) =>
+    c.method === "GET" && c.url.includes("/functional-cases/xmind-" + kind)).map((c) => c.url);
+  const xmindPost = () => calls.find((c) =>
+    c.method === "POST" && c.url.includes("/functional-cases/xmind-import"));
+
+  /** 选左树的「登录模块」：脑图导出的范围轴跟着它走（与 Excel 导出同一把尺）。 */
+  async function pickModule(): Promise<void> {
+    const title = await waitFor(() => {
+      const t = Array.from(document.querySelectorAll(".ant-tree-title"))
+        .find((e) => (e.textContent ?? "").includes("登录模块"));
+      expect(t).toBeTruthy();
+      return t as Element;
+    });
+    fireEvent.click(title.closest(".ant-tree-node-content-wrapper") as HTMLElement);
+  }
+
+  it("「导出脑图」跟随左树选中的模块：URL 带 module_id", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await pickModule();
+    fireEvent.click(screen.getByTestId("fc-xmind-export"));
+    await waitFor(() => expect(xmindGetUrls("export").length).toBe(1));
+    expect(qsOf(xmindGetUrls("export")[0]).get("module_id")).toBe("m1");
+  });
+
+  it("没选模块时「导出脑图」不带 module_id（整项目）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-xmind-export"));
+    await waitFor(() => expect(xmindGetUrls("export").length).toBe(1));
+    expect(qsOf(xmindGetUrls("export")[0]).has("module_id")).toBe(false);
+  });
+
+  it("「脑图模板」下载 /xmind-template", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-xmind-template"));
+    await waitFor(() => expect(xmindGetUrls("template").length).toBe(1));
+    expect(qsOf(xmindGetUrls("template")[0]).get("project_id")).toBe("p1");
+  });
+
+  it("导入成功：FormData 带 project_id 与文件，话术报「新建/更新」两个数", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    const before = calls.filter((c) => c.method === "GET" && /\/functional-cases\?/.test(c.url)).length;
+    fireEvent.click(screen.getByTestId("fc-xmind-import"));
+    fireEvent.change(screen.getByTestId("fc-xmind-input"), {
+      target: { files: [new File(["zip"], "用例.xmind", { type: "application/x-xmind" })] },
+    });
+    await waitFor(() => expect(xmindPost()).toBeTruthy());
+    const form = xmindPost()!.form!;
+    expect(form.get("project_id")).toBe("p1");
+    expect((form.get("file") as File).name).toBe("用例.xmind");
+    // 三个数里必须同时出现「新建」与「更新」：脑图导入的语义就是两件事，只报一个数
+    // 会让人以为带 id: 的行也被当新用例插了一遍。
+    await waitFor(() => expect(screen.getByText("导入成功：新建 2 条、更新 1 条")).toBeTruthy());
+    await waitFor(() => expect(
+      calls.filter((c) => c.method === "GET" && /\/functional-cases\?/.test(c.url)).length)
+      .toBeGreaterThan(before));
+  });
+
+  it("导入失败：弹层按脑图路径列出每一处，且没有 toast 成功", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-xmind-import"));
+    fireEvent.change(screen.getByTestId("fc-xmind-input"), {
+      target: { files: [new File(["zip"], "bad.xmind", { type: "application/x-xmind" })] },
+    });
+    const box = await screen.findByTestId("fc-xmind-errors");
+    expect(box.textContent).toContain("脑图有 2 处问题，一处都没落库");
+    // 定位轴是「模块/用例名」而不是 Excel 的行号——用 path 拼出来才认得是哪根节点。
+    expect(within(box).getByText(/登录模块\/登录成功/).textContent)
+      .toContain("编号 7 在本项目不存在");
+    expect(within(box).getByText(/未分组用例：用例名为空/)).toBeTruthy();
+    expect(screen.queryByText(/导入成功/)).toBeNull();
+  });
+
+
+  it("文件选择器只收 .xmind，Excel 那条仍是 .xlsx（两条路不串）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.getByTestId("fc-xmind-input").getAttribute("accept")).toBe(".xmind");
+    expect(screen.getByTestId("fc-import-input").getAttribute("accept")).toBe(".xlsx");
+  });
+
+  it("只读角色不画「导入脑图」，但「导出脑图」仍在", async () => {
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: READONLY, ready: true,
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("fc-xmind-import")).toBeNull();
+    expect(screen.getByTestId("fc-xmind-export")).toBeTruthy();
   });
 });
 
@@ -845,5 +1164,56 @@ describe("D289 用例表单", () => {
   });
 });
 
+// D291：MS v2 列表的「用例状态」列 + 统计 case_status 轴。
+describe("D291 用例状态列与统计轴", () => {
+  it("列表画中文状态（c1 进行中 / c2 准备中），列设置里能勾掉", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.getByTestId("fc-case-status-c1").textContent).toBe("进行中");
+    expect(screen.getByTestId("fc-case-status-c2").textContent).toBe("准备中");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    fireEvent.click(boxes[labels.indexOf("用例状态")]);
+    await waitFor(() => expect(document.querySelector(".ant-table-thead")?.textContent)
+      .not.toContain("用例状态"));
+  });
 
+  it("统计切到「用例状态」轴：body 带 group_by=case_status，三档全在", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-stats"));
+    await waitFor(() => expect(screen.queryByTestId("fc-stats-total")).toBeTruthy());
+    await pick("fc-stats-groupby", "用例状态");
+    await waitFor(() => {
+      const stats = calls.filter((c) => c.method === "POST" && /\/functional-cases\/stats$/.test(c.url));
+      expect(stats[stats.length - 1].body).toMatchObject({ project_id: "p1", group_by: "case_status" });
+    });
+    await waitFor(() => {
+      const text = screen.getAllByTestId("fc-stats-row").map((r) => r.textContent ?? "").join("|");
+      expect(text).toContain("准备中");
+      expect(text).toContain("进行中");
+      expect(text).toContain("已完成");
+    });
+  });
+});
 
+// D296：全局版本切换器与页面（顶栏/控件）是同一份真相——store 一变，列表请求立刻带上
+// version_id。这条钉的是「两个控件各记一份」那个最容易被写出来的错误。
+describe("D296 全局版本上下文", () => {
+  it("全局版本变化 → 列表请求带 version_id；清空 → 参数下线", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(calls.some((c) => c.url.includes("version_id="))).toBe(false);
+
+    act(() => useGlobalVersion.getState().setVersion("v9"));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("version_id=v9"))).toBe(true));
+
+    // 清空 = 回到「全部版本」，不是留一个空串参数
+    calls.length = 0;
+    act(() => useGlobalVersion.getState().setVersion(null));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/functional-cases?"))).toBe(true));
+    expect(calls.some((c) => c.url.includes("version_id="))).toBe(false);
+  });
+});

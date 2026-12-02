@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { OPERATOR_LABELS, describeFilter, emptyFilter, filterQuery, isFilterEmpty,
-  hiddenFromChecked, checkedKeys, loadColumnPrefs, saveColumnPrefs, applyColumnPrefs,
+  hiddenFromChecked, checkedKeys, loadColumnPrefs, saveColumnPrefs, applyColumnPrefs, columnsScrollX,
   resetValueFor, valueControlKind, type FilterDoc, type FieldMeta } from "./listFilters";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -232,6 +232,18 @@ describe("列设置本地持久化", () => {
     const render = () => null;
     const cols = [{ render }, { key: "name", render }];
     expect(applyColumnPrefs(cols as never[], { hidden: ["name"] }) as never[]).toHaveLength(1);
+  });
+
+  // 表宽（scroll.x）的账：藏列之后必须跟着缩，否则多出来的那截会全灌进没有 width 的那一列
+  // （接口页实测「接口」列被撑到 916，横滚还在）。只认数值宽：百分比列在 fixed 布局下由
+  // 布局自己解，算进来就是把两套口径混着用。
+  it("columnsScrollX = 数值宽之和 + 选择列 + 可伸缩列下限；百分比/缺省宽不计入", () => {
+    const shown = [{ width: 80 }, { width: "40%" }, { key: "name" }, { width: 120 }];
+    expect(columnsScrollX(shown, 32, 220)).toBe(80 + 120 + 32 + 220);
+    expect(columnsScrollX([], 32, 220), "空列集也得是选择列 + 下限，不是 0")
+      .toBe(252);
+    // 藏一列就少一列的钱——这是「现算」相对写死 1800 的全部意义
+    expect(columnsScrollX([{ width: 80 }], 32, 220)).toBeLessThan(columnsScrollX(shown, 32, 220));
   });
 });
 

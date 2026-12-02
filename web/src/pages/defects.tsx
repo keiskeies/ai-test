@@ -8,21 +8,27 @@
 //    一个 defect_list），删除人/删除时间两列只在回收站视图渲染——正常行标「删除人」就是说谎。
 // ③ ID 列是项目内人读编号 `num`（D192 起由 project_num_next 取号，非 id 前缀）；
 //    状态词表与转移边以项目状态图为准（D267），拉不到图才退回内置五态。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChangeEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Alert, Button, Checkbox, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import {
+  ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TableOutlined,
+} from "../ui/icons";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
+import { downloadBlob } from "../api/ImportWizard";
 import { defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, severityMeta, statusMeta,
   DEFECT_STATUSES, SEVERITY_OPTIONS,
   type DefectFlow, type DefectRow } from "../api/defect";
@@ -314,6 +320,12 @@ function DefectsList() {
   // templates 拉取，不为一个筛选再拉第二遍）。
   const [templateOpts, setTemplateOpts] = useState<Option[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
+  // D395：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 筛选指纹判定是否换了筛选——变了就退出全选模式，绝不拿旧条件的 id 批量改新结果集。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<DefectRow | null>(null);
@@ -324,29 +336,46 @@ function DefectsList() {
   const [batchTags, setBatchTags] = useState<string[]>([]);
   const [batchAction, setBatchAction] = useState<"add_tags" | "replace_tags">("add_tags");
   const [batchBusy, setBatchBusy] = useState(false);
+  // D327（审计 A8）：Excel 模板/导入/xlsx 导出。导入错误按后端 details.errors 原样列行号，
+  // 不在前端重算规则——两套口径的后果是「导入能过、页面报错」互相甩锅。
+  const [importing, setImporting] = useState(false);
+  const [importErrs, setImportErrs] = useState<{ message: string; rows: { row: number; message: string }[] } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, current: currentArg, size: sizeArg, recycled: inRecycled,
+    status, priority, keyword: keyword.trim() || undefined, tag: tag.trim() || undefined,
+    followed_by_me: followedOnly || undefined,
+    // D216：空条件不上线（不是 filter=），非空才拼条件组 JSON
+    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
+  }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter]);
+  /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, inRecycled, status, priority, keyword, tag, followedOnly,
+    isFilterEmpty(advFilter) ? null : advFilter]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
+    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+    }
+    // 普通勾选：每次列表重取都清空（只对眼前这批行负责）；全选模式是显式例外。
+    if (!selAllRef.current) setSelected([]);
     try {
-      const r = await defectApi.list({
-        project_id: pid, current, size: pageSize, recycled: inRecycled,
-        status, priority, keyword: keyword.trim() || undefined, tag: tag.trim() || undefined,
-        followed_by_me: followedOnly || undefined,
-        // D216：空条件不上线（不是 filter=），非空才拼条件组 JSON
-        filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-      });
+      const r = await defectApi.list(buildListQuery(pageSize, current));
       setRows(r.items);
       setTotal(r.total);
       setShownRecycled(inRecycled);
-      setSelected([]);
     } catch (e) {
       // 失败不拿上一批行冒充当前页（页码模式下 current 变了，旧行与新页码同屏就是两套真相）。
       setRows([]);
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "缺陷列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, current, pageSize, inRecycled, status, priority, keyword, tag, followedOnly, advFilter]);
+  }, [buildListQuery, filterSig, current, pageSize, inRecycled]);
   useEffect(() => { void load(); }, [load]);
 
   // D267：状态图只随项目变；拉失败静默回落默认词表（列表/表单照常可用）。
@@ -408,6 +437,15 @@ function DefectsList() {
 
   const resetPage = (fn: () => void): void => { fn(); setCurrent(1); };
   const toggleRecycled = (): void => { setInRecycled((v) => !v); setCurrent(1); };
+  // 快捷筛选（关键词/状态/优先级/标签/我关注的）收进「筛选」弹层：5 个件平铺时合计约 660px，
+  // 与三件套同一个 flex 行必然折成两行。按钮上显示生效条数，重置只清快捷筛选——
+  // 高级搜索有它自己的「清空条件」，两套条件各自有把手，不互相越权。
+  const quickActive = [!!keyword, !!status, !!priority, !!tag, followedOnly].filter(Boolean).length;
+  const resetQuick = (): void => resetPage(() => {
+    setKwDraft(""); setKeyword("");
+    setStatus(undefined); setPriority(undefined);
+    setTagDraft(""); setTag(""); setFollowedOnly(false);
+  });
   // D216：高级搜索是第八类筛选，与快捷筛选同一条「改条件必回第 1 页」纪律
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
 
@@ -458,12 +496,49 @@ function DefectsList() {
     finally { setPurging(false); }
   }
 
+  // ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await defectApi.list(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 个缺陷");
+    } catch {
+      // client 已统一提示；保持原选择不动
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
+
   async function submitBatch(): Promise<void> {
     setBatchBusy(true);
     try {
       await defectApi.batchUpdateTags(pid, selected, batchAction, batchTags);
       message.success("已更新 " + selected.length + " 个缺陷的标签");
       setBatchOpen(false);
+      clearSel();
       await load();
     } catch { /* client 已 toast */ }
     finally { setBatchBusy(false); }
@@ -485,6 +560,44 @@ function DefectsList() {
     } catch { /* client 已 toast */ }
   }
 
+  /** D327：模板下载。词表（状态/严重程度）由后端按本项目状态图现算，前端不复制一份。 */
+  async function downloadTemplate(): Promise<void> {
+    try {
+      downloadBlob(await defectApi.importTemplate(pid), "缺陷导入模板.xlsx");
+    } catch { /* client 已 toast */ }
+  }
+  /** D327：xlsx 导出。与「导出 CSV」并存——那一份钉着导出列配置，换格式会让老链接变味。 */
+  async function exportXlsx(): Promise<void> {
+    try {
+      downloadBlob(await defectApi.exportXlsx(pid,
+        !inRecycled && selected.length ? { ids: selected.join(",") } : undefined), "缺陷.xlsx");
+    } catch { /* client 已 toast */ }
+  }
+  async function pickImport(e: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const f = e.target.files?.[0];
+    e.target.value = ""; // 同一文件连选两次也要触发 change
+    if (!f) return;
+    setImporting(true);
+    setImportErrs(null);
+    try {
+      const fd = new FormData();
+      fd.append("project_id", pid);
+      fd.append("file", f);
+      const r = await defectApi.importDefects(fd);
+      message.success(`导入成功：${r.created} 条`);
+      await load();
+    } catch (err: unknown) {
+      if (err instanceof ApiErr) {
+        const det = err.details as { errors?: { row: number; message: string }[] } | undefined;
+        setImportErrs({ message: err.message, rows: det?.errors ?? [] });
+      } else {
+        setImportErrs({ message: "导入没成功", rows: [] });
+      }
+    } finally {
+      setImporting(false);
+    }
+  }
+
   const memberName = (id: string | null): string => {
     if (!id) return "—";
     return members.find((m) => m.user_id === id)?.name ?? "—";
@@ -492,9 +605,10 @@ function DefectsList() {
 
   return (
     <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
-        {/* D216：D47-a 三件套铺到缺陷页。第二行是本页既有快捷筛选，两行并存不互相替代：
-            高级搜索管任意组合（含编号区间/时间区间），快捷筛选管常用一刀。 */}
+      <ListPanel toolbar={(<>
+        {/* D216：D47-a 三件套铺到缺陷页 + 本页快捷筛选**同一条线**（2026-11-26 统一）：
+            高级搜索管任意组合（含编号区间/时间区间），快捷筛选管常用一刀，两者并行不替代。
+            此前是上下两行、按钮夹在两行中间，看着像两套工具。 */}
         <ListToolbar
           projectId={pid} viewType="defect"
           filter={advFilter} onFilterChange={patchAdv}
@@ -502,26 +616,8 @@ function DefectsList() {
           allColumns={DEFECT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView={can(perms, "search:view:create")}
           canDeleteView={can(perms, "search:view:delete")}
-        />
-        <FilterBar actions={(
-          <>
-            {!inRecycled && canCreate && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new"
-                onClick={() => { setEditing(null); setFormOpen(true); }}>
-                新建缺陷
-              </Button>
-            )}
-            <Button icon={<ReloadOutlined />} data-testid="defect-refresh" onClick={() => void load()}>
-              刷新
-            </Button>
-            <Button data-testid="defect-export" onClick={() => void exportCsv()}>导出 CSV</Button>
-            <Button data-testid="defect-recycled" type={inRecycled ? "primary" : "default"}
-              onClick={toggleRecycled}>
-              {inRecycled ? "退出回收站" : "♻ 回收站"}
-            </Button>
-          </>
-        )}>
-          <Space wrap size={8}>
+          filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+          filters={(<>
             <Input.Search data-testid="defect-filter-keyword" allowClear placeholder="标题/描述关键词"
               style={{ width: 200 }} value={kwDraft}
               onChange={(e) => setKwDraft(e.target.value)}
@@ -533,22 +629,62 @@ function DefectsList() {
               value={priority}
               options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))}
               onChange={(v) => resetPage(() => setPriority(v))} />
-            <Input.Search data-testid="defect-filter-tag" allowClear placeholder="标签" style={{ width: 140 }}
+            <Input.Search data-testid="defect-filter-tag" allowClear placeholder="标签" style={{ width: 160 }}
               value={tagDraft} onChange={(e) => setTagDraft(e.target.value)}
               onSearch={() => resetPage(() => setTag(tagDraft.trim()))} />
             <Checkbox data-testid="defect-filter-followed" checked={followedOnly}
               onChange={(e) => resetPage(() => setFollowedOnly(e.target.checked))}>
               我关注的
             </Checkbox>
-          </Space>
-        </FilterBar>
+          </>)}
+          extra={(<>
+            {/* 动作在右（接口页口径）：次要动作只留图标 + Tooltip + aria-label，
+                主按钮「新建缺陷」恒在最右。回收站保留文字——它是当前视图的声明，
+                点开之后必须读得出「进/出」。 */}
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+              data-testid="defect-refresh" onClick={() => void load()} /></Tooltip>
+            <Tooltip title="按当前条件导出 CSV">
+              <Button icon={<ExportOutlined />} aria-label="导出 CSV" data-testid="defect-export"
+                onClick={() => void exportCsv()} />
+            </Tooltip>
+            {/* D327：模板/导入/xlsx 导出成一组——「导出改完再导回」要的是同一套列头，
+                所以 xlsx 那份与上面的 CSV 并存不替换（CSV 被导出列配置与老链接钉着）。 */}
+            <Tooltip title="下载 Excel 导入模板">
+              <Button icon={<TableOutlined />} aria-label="下载模板" data-testid="defect-template"
+                onClick={() => void downloadTemplate()} />
+            </Tooltip>
+            <Tooltip title="按模板列头导出 Excel">
+              <Button icon={<TableOutlined />} aria-label="导出 Excel" data-testid="defect-export-xlsx"
+                onClick={() => void exportXlsx()} />
+            </Tooltip>
+            {!inRecycled && canCreate && (
+              <Tooltip title="按模板导入">
+                <Button icon={<ImportOutlined />} aria-label="导入" loading={importing}
+                  data-testid="defect-import" onClick={() => fileRef.current?.click()} />
+              </Tooltip>
+            )}
+            <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }}
+              data-testid="defect-import-input" onChange={(e) => void pickImport(e)} />
+            <Button data-testid="defect-recycled" type={inRecycled ? "primary" : "default"}
+              onClick={toggleRecycled}>
+              {inRecycled ? "退出回收站" : "♻ 回收站"}
+            </Button>
+            {!inRecycled && canCreate && (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new"
+                onClick={() => { setEditing(null); setFormOpen(true); }}>
+                新建缺陷
+              </Button>
+            )}
+          </>)} />
         {loadError && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="defect-load-error"
             message="缺陷列表加载失败" description={loadError} />
         )}
         {selected.length > 0 && !inRecycled && (
           <Space style={{ marginBottom: 8 }} data-testid="defect-batchbar">
-            <Typography.Text type="secondary">已选 {selected.length} 项</Typography.Text>
+            <Typography.Text type="secondary">
+              {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+            </Typography.Text>
             <Button size="small" data-testid="defect-batch-tags"
               onClick={() => { setBatchTags([]); setBatchAction("add_tags"); setBatchOpen(true); }}>
               批量编辑标签
@@ -563,6 +699,7 @@ function DefectsList() {
                     onOk: async () => {
                       await defectApi.batchDelete(pid, selected);
                       message.success("已放入回收站");
+                      clearSel();
                       await load();
                     },
                   });
@@ -572,12 +709,25 @@ function DefectsList() {
             )}
           </Space>
         )}
-      </div>
-
+      </>)}>
       <AdminTable<DefectRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
         rowSelection={{
           selectedRowKeys: selected,
-          onChange: (keys) => setSelected(keys.map(String)),
+          // D395：手动勾/取消 = 退出「所有数据」模式
+          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
+          columnWidth: 64,
+          // 回收站没有批量动作（批量条只在正常视图出现），表头不提供「选择所有数据」，
+          // 避免选中却无路可走；正常视图才是全选范围控件的用武之地。
+          columnTitle: !inRecycled ? (
+            <SelectScopeTitle testIdPrefix="defect"
+              allSelected={selAll}
+              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+              pageSome={rows.some((r) => selected.includes(r.id))}
+              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+              onToggle={(on) => pickVisible(on)}
+              onPickVisible={(on) => pickVisible(on)}
+              onSelectAll={() => void selectAllData()} />
+          ) : undefined,
         }}
         locale={{ emptyText: loadError ? (
           <StateView kind="error" title="缺陷列表没取到，以上方的加载失败提示为准"
@@ -709,6 +859,7 @@ function DefectsList() {
           </div>
         )}
       />
+      </ListPanel>
 
       <DefectFormDrawer open={formOpen} editing={editing} projectId={pid} members={members}
         flow={flow} statusOptions={statusOptions}
@@ -740,6 +891,25 @@ function DefectsList() {
             maxCount={20} tokenSeparators={[",", "，"]} placeholder="回车创建标签" />
         </Space>
       </Modal>
+
+      {/* D327：后端全有或全无，所以标题说的是事实而不是一句安慰话。 */}
+      <Modal centered open={importErrs !== null} onCancel={() => setImportErrs(null)}
+        footer={<Button type="primary" onClick={() => setImportErrs(null)}>知道了</Button>}
+        width={620} data-testid="defect-import-errors" title="导入未通过（一行都没写入）">
+        <Alert type="error" showIcon message={importErrs?.message ?? "导入失败"} />
+        {importErrs && importErrs.rows.length > 0 && (
+          <ul style={{ margin: "12px 0 0", paddingLeft: 18 }}>
+            {importErrs.rows.slice(0, 12).map((e, i) => (
+              <li key={i}><Typography.Text>第 {e.row} 行：{e.message}</Typography.Text></li>
+            ))}
+            {importErrs.rows.length > 12 && (
+              <li><Typography.Text type="secondary">
+                还有 {importErrs.rows.length - 12} 行错误未列出
+              </Typography.Text></li>
+            )}
+          </ul>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -748,7 +918,7 @@ export default function DefectsPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-defects" className="tp-fill-stack">
-      <PageHead title="缺陷管理" descHover
+      <PageHead title="缺陷管理"
         desc="测试跟踪的缺陷记录：工作流状态按状态图真校验，回收站独立于工作流状态。" />
       <ProjectGate>{project ? <DefectsList /> : null}</ProjectGate>
     </div>

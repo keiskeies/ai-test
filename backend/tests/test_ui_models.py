@@ -166,7 +166,42 @@ async def test_migration_0018_is_on_the_head_of_the_chain() -> None:
     assert parents["0060"] == "0059"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0060"}, f"链头应为唯一 0060，实际 {sorted(heads)}（多头 = 各升各的）"
+    # 0070（D325 fake_error.subject）→ 0071（D325 plan_report.fake_error）接棒链头：同款先例，改期望值不改判定逻辑
+    assert parents["0070"] == "0069"
+    assert parents["0071"] == "0070"
+    # 0072（D329 notify_inbox 建表）→ 0073（D329 接收人词表 DML）接棒链头：同款先例。
+    # 0073 是纯 DML 也照样进链头断言：它是链上的一条，漏了就是多头。
+    assert parents["0072"] == "0071"
+    assert parents["0073"] == "0072"
+    # 0074（D330 functional_case.demand_id 纯加列）接棒链头：同款先例。
+    assert parents["0074"] == "0073"
+    # 0075（D333 接口域关注人：一条迁移建三张关注表）接棒链头：0028 一条建两表的先例。
+    assert parents["0075"] == "0074"
+    assert parents["0076"] == "0075"
+    # 0077（D356 接口用例 extractors 纯加列）接棒链头：同款先例，改期望值不改判定逻辑
+    assert parents["0077"] == "0076"
+    # 0078（D368 run_record.request_snapshot_grade 纯加列）接棒链头：同款先例。
+    assert parents["0078"] == "0077"
+    # 0079（D363 plan_report.cancelled 纯加列）接棒链头：同款先例，改期望值不改判定逻辑。
+    assert parents["0079"] == "0078"
+    # 0080（D352 scenario.var_types 纯加列）→ 0081（D357 mock_rule.match_req 纯加列）接棒链头。
+    assert parents["0080"] == "0079"
+    assert parents["0081"] == "0080"
+    assert parents["0082"] == "0081"
+    # 0083（D344 object_change 对象变更时间线表）接棒链头。
+    assert parents["0083"] == "0082"
+    # 0084（D345 api_sync_source OpenAPI 在线同步源表）接棒链头。
+    assert parents["0084"] == "0083"
+    # 0085（D374 run_record 加 plan_id 列）接棒链头。
+    assert parents["0085"] == "0084"
+    # 0086（D376 退役 run→计划关联表 drop）接棒链头。
+    assert parents["0086"] == "0085"
+    # 0087（D389 保留期冷表 run_archive）接棒 0086。
+    assert parents["0087"] == "0086"
+    # 0089（D394 场景 ctr_state 全局持久游标）接棒 0088。
+    assert parents["0088"] == "0087"
+    assert parents["0089"] == "0088"
+    assert heads == {"0089"}, f"链头应为唯一 0089，实际 {sorted(heads)}（多头 = 各升各的）"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

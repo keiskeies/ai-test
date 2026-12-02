@@ -94,3 +94,24 @@ async def test_batch_copy_into_module(client, make_user) -> None:
     # 源场景模块不变
     src = await client.get("/api/v1/scenarios/" + a["id"], params={"project_id": pid}, headers=h)
     assert src.json()["module_id"] in (None, "")
+
+
+# ══════════ 4. D352：参数化类型层随复制携带（services.py copy 读点） ══════════
+async def test_batch_copy_carries_var_types(client, make_user) -> None:
+    """batch-copy 走 `services.py` 的 copy 分支（`var_types=dict(src.var_types or {})`）：
+    源带 `var_types` 的副本必须原样带上（不随名字/模块改动丢列）；源场景自身不变。
+    漏这条＝「字段存了但复制口没带」的 13 道差集静默洞。"""
+    h, pid = await _setup(client, make_user, "d257d")
+    a = await _scene(client, h, pid, "带参数化",
+                     variables={"k": "a,b"}, var_types={"k": "list"})
+    assert a["var_types"] == {"k": "list"}
+
+    r = await _copy(client, h, pid, [a["id"]])
+    assert r.status_code == 200, r.text
+    rows = (await client.get("/api/v1/scenarios",
+                             params={"project_id": pid, "size": 200}, headers=h)).json()["items"]
+    copy = next(x for x in rows if x["name"] == "带参数化 - 副本")
+    assert copy["var_types"] == {"k": "list"}, copy.get("var_types")
+    # 源场景的类型层不动
+    src = next(x for x in rows if x["id"] == a["id"])
+    assert src["var_types"] == {"k": "list"}, src.get("var_types")

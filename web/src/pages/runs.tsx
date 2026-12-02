@@ -8,6 +8,7 @@ import type { ColumnsType } from "antd/es/table";
 import { useSearchParams } from "react-router-dom";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
@@ -47,9 +48,21 @@ function TriggerTag({ value }: { value: string }) {
 
 interface RunDetail extends RunRow {
   request_snapshot: Record<string, unknown> | null;
+  // D368：这一格「是什么」由出生点当场盖章（后端 run_record.request_snapshot_grade）。
+  // null = 不知道（含全部老行，刻意不回填）⇒ 这张卡不渲染：宁可不给，也不给一个猜的标题。
+  request_snapshot_grade: string | null;
   response_snapshot: Record<string, unknown> | null;
   assertions: Array<Record<string, unknown>> | null;
 }
+
+// 等级 → 卡头。三档都不是「请求」的对侧：HALF 确实是请求但变量没填（拿它复现会得到
+// 另一个 URL），BLUEPRINT 是步骤图，METADATA 只有一个 schedule_task_id。
+// 键集与后端 .tmp/gate_d368.py 的词表同源（half/blueprint/metadata），由 D368 门钉住。
+const SNAPSHOT_GRADES: Record<string, string> = {
+  half: "请求（半成品：变量未渲染）",
+  blueprint: "执行蓝本（入队时的图）",
+  metadata: "投递元数据",
+};
 
 // 快照 → DebugResult：与调试页共用渲染，字段缺失就照实缺失（不编造响应）。
 function toResult(d: RunDetail): DebugResult {
@@ -106,6 +119,9 @@ function RunsWorkbench() {
   // 和换档位是同一个 hazard（listPagination.tsx 注释③）。三个筛选只有 patch 这一个写入口，
   // 回页就钉在这唯一入口处，测试从第 3 页改筛选钉它。
   const patch = (p: Partial<typeof f>): void => { setF((old) => ({ ...old, ...p })); setCurrent(1); };
+  // 三个快捷轴（对象类型/触发/状态）各 130–140px，与三件套同一行时 1024–1280 视口必折行。
+  const quickActive = [!!f.subjectType, !!f.trigger, !!f.status].filter(Boolean).length;
+  const resetQuick = (): void => { setF({}); setCurrent(1); };
   // D242：高级搜索条件组 + 列设置偏好。筛选只有 patch 与 setAdvFilter 两个写入口，
   // 两处都回第 1 页（同下方快捷轴的口径）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
@@ -221,16 +237,20 @@ function RunsWorkbench() {
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="runs-body">
-      <div style={{ flex: "0 0 auto" }}>
-      {/* D242：高级搜索。条件是 WHERE（后端 RUN_LIST_FILTER），与下方三条快捷轴
+      {/* 一条工具栏：左 = 筛选（视图/高级搜索/列设置 + 三条快捷轴），右 = 刷新。
+          此前是两行——三个下拉一行、刷新在第二行最左（动作混在筛选里），看起来像两套工具。 */}
+      <ListPanel toolbar={(<>
+      {/* D242：高级搜索。条件是 WHERE（后端 RUN_LIST_FILTER），与三条快捷轴
           并行 AND；筛选一变回第 1 页。 */}
       <ListToolbar projectId={pid} viewType="run"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
         allColumns={RUN_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={filterValueOptions}
         canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")} />
-      <Space style={{ marginBottom: 12 }} wrap data-testid="runs-filters">
+        canDeleteView={can(perms, "search:view:delete")}
+        filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+        filters={(
+      <Space wrap data-testid="runs-filters">
         <Select allowClear placeholder="对象类型" style={{ width: 140 }} value={f.subjectType}
           onChange={(v) => patch({ subjectType: v })} data-testid="runs-filter-subject-type"
           options={Object.entries(SUBJECT_TYPES).map(([k, v]) => ({ value: k, label: v.label }))} />
@@ -242,10 +262,14 @@ function RunsWorkbench() {
         <Select allowClear placeholder="状态" style={{ width: 130 }} value={f.status}
           onChange={(v) => patch({ status: v })} data-testid="runs-filter-status"
           options={Object.entries(STATUSES).map(([k, v]) => ({ value: k, label: v.label }))} />
-        {/* 刷新重发**当前页**（load 不带重置语义）：停在第 3 页点刷新被弹回第 1 页，
-            等于页码控件说了话而不算数。 */}
-        <Button icon={<ReloadOutlined />} data-testid="runs-refresh" onClick={() => void load()} loading={loading}>刷新</Button>
       </Space>
+        )}
+        extra={(
+        /* 刷新重发**当前页**（load 不带重置语义）：停在第 3 页点刷新被弹回第 1 页，
+           等于页码控件说了话而不算数。 */
+        <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="runs-refresh"
+          aria-label="刷新" onClick={() => void load()} loading={loading} /></Tooltip>
+        )} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}
           message="运行记录没取到" description="可能是角色刚被改动或网络不通，点「刷新」重试" />
@@ -272,7 +296,7 @@ function RunsWorkbench() {
             onClose={() => { setHitId(null); setDismissed(runTarget); }} />
         )
       )}
-      </div>
+      </>)}>
       <AdminTable<RunRow>
         rowKey="id"
         loading={loading}
@@ -303,6 +327,7 @@ function RunsWorkbench() {
           </div>
         ))}
       />
+      </ListPanel>
       <Drawer open={detail !== null} width={720} onClose={() => setDetail(null)}
         title={detail ? "运行详情 · " + detail.subject_name : "运行详情"}
         data-testid="run-drawer">
@@ -316,11 +341,19 @@ function RunsWorkbench() {
             {detail.env_name && <Tag>{detail.env_name}</Tag>}
             <Typography.Text type="secondary">谁：{detail.created_by_name ?? "未知"}</Typography.Text>
           </Space>
-          <Card size="small" title="请求" data-testid="run-request" style={{ marginBottom: 12 }}>
-            <pre className="tp-mono" style={{ margin: 0, maxHeight: 200, overflow: "auto" }}>
-              {JSON.stringify(detail.request_snapshot ?? {}, null, 2)}
-            </pre>
-          </Card>
+          {/* D368：以前这张卡不分等级一律叫「请求」，于是场景调试的步骤图和定时的
+              {'{schedule_task_id}'} 也被叫成请求——名字撒了谎，比缺一格更坏。现在按出生点
+              盖的等级换标题；等级为空的（含全部老行）整张卡不渲染：不知道那格是什么，
+              就不要给它编一个标题。 */}
+          {detail.request_snapshot_grade && (
+            <Card size="small" title={SNAPSHOT_GRADES[detail.request_snapshot_grade]
+              ?? "快照等级 " + detail.request_snapshot_grade}
+              data-testid="run-request" style={{ marginBottom: 12 }}>
+              <pre className="tp-mono" style={{ margin: 0, maxHeight: 200, overflow: "auto" }}>
+                {JSON.stringify(detail.request_snapshot, null, 2)}
+              </pre>
+            </Card>
+          )}
           {/* 运行记录是失败现场最常回看的地方，失败态同样给 Pilot 出口（蓝图 :1426）。
               D141：subject_name 是 NOT NULL 快照列，草稿直接用它——不存在「对象：null」
               那一格，旧句「取回退链」描述的是已删的兜底。
@@ -341,7 +374,7 @@ function RunsWorkbench() {
 export default function RunsPage() {
   return (
     <div data-testid="page-runs" className="tp-fill-stack">
-      <PageHead title="运行记录" descHover
+      <PageHead title="运行记录"
         desc="调试 / 手动 / 定时 / Pilot 四类触发方式的执行存档；点行查看请求、响应与断言现场。" />
       <ProjectGate>
         <RunsWorkbench />

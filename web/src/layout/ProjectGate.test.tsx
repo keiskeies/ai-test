@@ -44,6 +44,8 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 }));
 
 import ProjectGate, { PageHead } from "./ProjectGate";
+import { usePageMeta, resetPageMeta } from "./pageMeta";
+import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../auth/store";
 import type { ProjectOut, UserOut } from "../auth/store";
 
@@ -202,41 +204,44 @@ describe("③ 只读横幅：信号是生效模式，不是单个权限位、也
   });
 });
 
-describe("PageHead（同文件的具名外壳件）", () => {
-  it("标题落在 tp-page-title，extra 进右槽，中间是撑开的占位", () => {
-    render(
+describe("PageHead（页面声明：标题进顶栏面包屑，动作留一行）", () => {
+  // 2026-11-26 口径变更：这一页不再画「大标题 + ⓘ + 说明行」（满高页实测吃掉 40~86px
+  // 正文高度）。PageHead 只剩两句声明：title/desc 登记给顶栏面包屑，extra 画成动作条。
+  beforeEach(() => resetPageMeta());
+
+  function renderHead(ui: React.ReactNode, path = "/api") {
+    return render(
       <ConfigProvider theme={{ token: { motion: false } }}>
-        <PageHead title="接口管理" extra={<button data-testid="head-extra">新建</button>} />
+        <MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>
       </ConfigProvider>,
     );
-    const head = document.querySelector(".tp-page-head");
-    expect(head).not.toBeNull();
-    expect(head!.querySelector(".tp-page-title")!.textContent).toBe("接口管理");
-    expect(screen.getByTestId("head-extra")).not.toBeNull();
+  }
+
+  it("标题与说明登记给面包屑，正文里不再出现标题块", () => {
+    renderHead(<PageHead title="接口管理" desc="左侧模块树、右侧列表。" />);
+    expect(usePageMeta.getState().meta).toEqual({
+      path: "/api", title: "接口管理", desc: "左侧模块树、右侧列表。",
+    });
+    // 反证：旧的两层标题结构一个都不许回来
+    expect(document.querySelector(".tp-page-head")).toBeNull();
+    expect(document.querySelector(".tp-page-title")).toBeNull();
   });
 
-  it("descHover：页头按单行收，说明整句还在（挂悬停，不是删掉）", () => {
-    render(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <PageHead title="接口管理" descHover desc="左侧模块树、右侧列表。" />
-      </ConfigProvider>,
-    );
-    const head = document.querySelector(".tp-page-head");
-    expect(head!.className).toContain("tp-page-head--compact");
-    expect(head!.querySelector(".tp-page-desc")).toBeNull();
-    expect(head!.querySelector(".tp-page-title")!.textContent).toBe("接口管理");
-    // 悬停内容在 antd 里是懒建的（未触发不入 DOM），这里钉的是「触发器带说明」这件事。
-    expect(screen.getByTestId("page-head-desc")).not.toBeNull();
+  it("没有 extra 时零高度（正文第一行就是内容）", () => {
+    const { container } = renderHead(<PageHead title="接口管理" />);
+    expect(container.innerHTML).toBe("");
   });
 
-  it("不开 descHover 时说明照旧占标题下方一行（其余 16 页不受影响）", () => {
-    render(
-      <ConfigProvider theme={{ token: { motion: false } }}>
-        <PageHead title="接口管理" desc="左侧模块树、右侧列表。" />
-      </ConfigProvider>,
-    );
-    const head = document.querySelector(".tp-page-head");
-    expect(head!.className).not.toContain("tp-page-head--compact");
-    expect(head!.querySelector(".tp-page-desc")!.textContent).toBe("左侧模块树、右侧列表。");
+  it("有 extra 时画成右对齐动作条，按钮照常在", () => {
+    renderHead(<PageHead title="工作台" extra={<button data-testid="head-extra">新建</button>} />);
+    const bar = document.querySelector(".tp-page-actions");
+    expect(bar).not.toBeNull();
+    expect(screen.getByTestId("head-extra").textContent).toBe("新建");
+  });
+
+  it("登记的 path 跟着路由走（切页后不留上一页的尾巴）", () => {
+    renderHead(<PageHead title="缺陷管理" />, "/defects");
+    expect(usePageMeta.getState().meta?.path).toBe("/defects");
+    expect(usePageMeta.getState().meta?.title).toBe("缺陷管理");
   });
 });

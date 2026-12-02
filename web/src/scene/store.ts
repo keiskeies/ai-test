@@ -1,7 +1,10 @@
 // 场景编辑器状态（zustand，计划 T19）：graph 单一真相 + undo 栈 + dirty + 选中。
 // 组件层只做渲染与输入转换；一切树编辑都走 graphOps（不可变），保存成功后同步 version。
 // 乐观锁冲突在这里成形（409 → conflict 快照对），差异弹窗只消费状态、不做决策。
-import { create } from "zustand";
+import { createContext, useContext } from "react";
+import { create, useStore } from "zustand";
+import { readPersistedUi, writePersistedUi } from "../ui/usePersistedUiState";
+import type { StoreApi, UseBoundStore } from "zustand";
 import { ApiErr, get } from "../api/client";
 import { sceneApi } from "../api/scene";
 // D150：断流一次性对账取 run 终态——复用 reportApi（GET /reports/{run_id}，reportDetail
@@ -37,8 +40,19 @@ import {
 import type { Issue, UndoStack } from "./graphOps";
 import { CONTAINER_KINDS, kindMeta, labelOf, type Kind, type LayoutMap, type StepNode } from "./stepTypes";
 
-type ScenarioOut = components["schemas"]["ScenarioOut"];
-type ScenarioUpdateBody = components["schemas"]["scenario_update_body"];
+import type { ScenarioOut as ScenarioOutVersioned, ScenarioTreeDataset } from "../api/scene";
+import type { ScenarioListRow } from "../api/scene";
+// D296：详情要多读 version_id（后端 ScenarioOut 已加，生成物未重跑）——union 而非替换，
+// 保证 fields 全是后端真字段。
+type ScenarioOut = ScenarioOutVersioned;
+// D352：生成物 scenario_update_body 还没有 var_types（gen:api 本批禁跑），按 api/scene.ts 同法
+// 手写补——saveBody 里带上 var_types 即落库，字段名与后端 ScenarioUpdateIn.var_types 对齐。
+type ScenarioUpdateBody = components["schemas"]["scenario_update_body"] & {
+  var_types?: Record<string, string>;
+  /** D392：场景级数据驱动（手写补，同 var_types；字段名与后端 ScenarioUpdateIn 对齐） */
+  tree_dataset?: ScenarioTreeDataset | null;
+  tree_dataset_set?: boolean;
+};
 type UiCaseOut = components["schemas"]["UiCaseOut"];
 
 export interface Snapshot {
@@ -56,6 +70,10 @@ export interface ConflictState {
   serverEnvId: string | null;
   /** 服务器口径的场景级字段（「用服务器」要整套回退，不只图）。 */
   serverVariables: Record<string, string>;
+  /** D352：服务器口径的参数化类型层（「用服务器」同 variables 整套回退）。 */
+  serverVarTypes: Record<string, string>;
+  /** D392：服务器口径的场景级数据驱动（「用服务器」同 variables 整套回退）。 */
+  serverTreeDataset: ScenarioTreeDataset | null;
   serverFailFast: boolean;
   serverMaxRuntimeMs: number | null;
   serverCommonAssertions: CommonAssertion[];
@@ -89,8 +107,12 @@ export interface AssetsFailed {
   uiCases: ListFailure;
   adbCases: ListFailure;
   envs: ListFailure;
+  /** D338：子场景清单（scenario 步骤的 ref 候选）。与另四份同尺：403=denied、其余=error。 */
+  subScenarios: ListFailure;
 }
-const NO_FAILURE: AssetsFailed = { cases: null, uiCases: null, adbCases: null, envs: null };
+const NO_FAILURE: AssetsFailed = {
+  cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: null,
+};
 export type AssetsFailureSlot = keyof AssetsFailed;
 
 /** 清单失败分因（load 与 loadMoreAssets 共用同一把尺）：403=denied，其余=error。 */
@@ -104,16 +126,22 @@ export interface AssetsCursor {
   uiCases: string | null;
   adbCases: string | null;
   envs: string | null;
+  subScenarios: string | null;
 }
-const NO_CURSOR: AssetsCursor = { cases: null, uiCases: null, adbCases: null, envs: null };
+const NO_CURSOR: AssetsCursor = {
+  cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: null,
+};
 /** D152：per-slot「加载更多」在途位：没有这道门，双击竞态会把同一页追加两遍。 */
 export interface AssetsBusy {
   cases: boolean;
   uiCases: boolean;
   adbCases: boolean;
   envs: boolean;
+  subScenarios: boolean;
 }
-const NO_BUSY: AssetsBusy = { cases: false, uiCases: false, adbCases: false, envs: false };
+const NO_BUSY: AssetsBusy = {
+  cases: false, uiCases: false, adbCases: false, envs: false, subScenarios: false,
+};
 
 /** 四份清单是不是「只取到了第一页」：load() 每份只发一次 size=200 的请求，
  *  后端 next_cursor 非空 = 后面还有没取进来的。此时 items.length 只是已取到的条数，
@@ -123,8 +151,11 @@ export interface AssetsHasMore {
   uiCases: boolean;
   adbCases: boolean;
   envs: boolean;
+  subScenarios: boolean;
 }
-const NO_MORE: AssetsHasMore = { cases: false, uiCases: false, adbCases: false, envs: false };
+const NO_MORE: AssetsHasMore = {
+  cases: false, uiCases: false, adbCases: false, envs: false, subScenarios: false,
+};
 
 /** 场景本体（`sceneApi.get` 那一路）取不到的三种真事。分句口径逐字照搬同族孪生
  *  `adbCaseDetail.tsx:234-252` / `uiCaseDetail.tsx:195-212`：只有 404/410 才敢讲「已被回收」，
@@ -150,12 +181,24 @@ const blankDraft = () => ({
   baselineNodes: "[]",
   envId: null,
   baselineEnvId: null,
+  // D296：所属项目版本（与 envId 同款「改了就 dirty、保存才落库」）
+  versionId: null,
+  baselineVersionId: null,
   variables: {} as Record<string, string>,
   baselineVariables: "{}",
+  // D352：参数化类型层（与 variables 同款「改了就 dirty」）
+  varTypes: {} as Record<string, string>,
+  baselineVarTypes: "{}",
+  // D392：场景级数据驱动（CSV N 行循环；null＝无数据集，基线 j(null)="null" 对齐不亮未保存）
+  treeDataset: null,
+  baselineTreeDataset: "null",
   failFast: true,
   baselineFailFast: true,
   maxRuntimeMs: null,
   baselineMaxRuntimeMs: null,
+  // D309：可见性（后端 Scenario.project_public 一直在，编辑器此前一个字不提）
+  projectPublic: true,
+  baselineProjectPublic: true,
   commonAssertions: [] as CommonAssertion[],
   baselineCommonAssertions: "[]",
   undo: createUndoStack<Snapshot>({ nodes: [], layout: {} }),
@@ -166,9 +209,12 @@ const blankDraft = () => ({
   clipboard: null,
 });
 
-/** 步骤现状（SSE step/* 事件投影；key → 最新状态 + 数据集行进度）。 */
+/** 步骤现状（SSE step/* 事件投影；key → 最新状态 + 数据集行进度）。
+ *  值集 = 引擎 StepOutcome("<status>") 字面量 + step/running 事件名（D325 起含
+ *  fake_error）。两处 `as RunStepState["status"]` 是断言不是校验，所以这份 union
+ *  窄了不会报错、只会让下一个读代码的人以为误报到不了画布。 */
 export interface RunStepState {
-  status: "running" | "pass" | "fail" | "skip" | "error" | "cancelled";
+  status: "running" | "pass" | "fail" | "skip" | "error" | "cancelled" | "fake_error";
   rowProgress?: string; // "3/10"
   rowNo?: number;
   message?: string | null;
@@ -218,13 +264,24 @@ interface SceneState {
   baselineNodes: string;
   baselineEnvId: string | null;
   envId: string | null;
+  baselineVersionId: string | null;
+  versionId: string | null;
   // —— 场景级草稿（T20 场景级面板）：与 nodes 一样「改了就 dirty，保存才落库」——
   variables: Record<string, string>;
   baselineVariables: string;
+  // D352：参数化类型层（key 同 variables、value＝"list"/"constant"；本刀只认 list，展开在 vars.expand_list_vars）
+  varTypes: Record<string, string>;
+  baselineVarTypes: string;
+  // D392：场景级数据驱动（CSV N 行循环，null＝无数据集；基线＝j(值) 序列化串）
+  treeDataset: ScenarioTreeDataset | null;
+  baselineTreeDataset: string;
   failFast: boolean;
   baselineFailFast: boolean;
   maxRuntimeMs: number | null;
   baselineMaxRuntimeMs: number | null;
+  /** D309：可见性（项目公开/仅自己可见）——与上面两项同款「改了就 dirty，保存才落库」。 */
+  projectPublic: boolean;
+  baselineProjectPublic: boolean;
   /** 场景级公共断言草稿（R85）：同款「改了就 dirty，保存才落库」。 */
   commonAssertions: CommonAssertion[];
   baselineCommonAssertions: string;
@@ -249,6 +306,10 @@ interface SceneState {
   uiCases: UiCaseOut[];
   /** ADB 用例清单（1D：资产树可拖入 + 右面板下拉；无权限时与 uiCases 同款降级为空）。 */
   adbCases: AdbCaseOut[];
+  /** D338：可当子场景用的其它场景（scenario 步骤的 ref 候选）。装载时剔掉自己——
+   *  「A 引用 A」在库里可能是历史脏数据（运行时护栏认得，编辑器不该再递一把插它的椅子）。
+   *  环的深层那一头（A→B→A）不在这里判：客户端没有全库图，交给保存期的后端门。 */
+  subScenarios: ScenarioListRow[];
   /** 四份清单各自的失败原因（null = 取到了）。静默降级只负责不弹 toast，
    *  不负责让 UI 撒谎：缺了它，后端故障与「项目里真没有用例/环境」在界面上长得一样，
    *  而 403（稳定的权限结论）会被说成「等一会儿再试」。 */
@@ -304,9 +365,13 @@ interface SceneState {
   setMode: (m: "canvas" | "list") => void;
   toggleCollapsed: (key: string) => void;
   setEnvId: (id: string | null) => void;
+  setVersionId: (id: string | null) => void;
   setVariables: (v: Record<string, string>) => void;
+  setVarTypes: (v: Record<string, string>) => void;
+  setTreeDataset: (v: ScenarioTreeDataset | null) => void;
   setFailFast: (v: boolean) => void;
   setMaxRuntimeMs: (v: number | null) => void;
+  setProjectPublic: (v: boolean) => void;
   setCommonAssertions: (v: CommonAssertion[]) => void;
   addStep: (kind: Kind, targetKey: string | null, patch?: Partial<StepNode>) => void;
   dropOn: (payloadKeyOrKind: { node?: string; kind?: Kind; ref?: string; name?: string },
@@ -332,6 +397,8 @@ interface SceneState {
   finishRun: (status: string, stats?: Record<string, unknown> | null) => void;
   failRun: (message: string) => void;
   closeRun: () => void;
+  /** W3：Ctrl/⌘+J 切底部运行面板（只切已有 run 的显隐，不发起新运行）。 */
+  toggleRunPanel: () => void;
   markCancelRequested: () => void;
   /** SSE 单帧归约（seq 已在 shared/sse 去重；这里只做状态投影，不再判重）。 */
   applyRunEvent: (ev: { seq: number; type: string; payload: Record<string, unknown> }) => void;
@@ -373,6 +440,18 @@ function caPayload(rows: CommonAssertion[]): Record<string, unknown>[] {
  *  就亮「未保存」——那是要用户去存一份他根本没改的东西。 */
 const jca = (rows: CommonAssertion[]) => j(caPayload(rows));
 
+/** D392：场景级数据驱动（CSV N 行循环）防御式归一——旧场景/后端列未落时 tree_dataset 为
+ *  null/缺键归一 null；有值时深克隆 columns/rows（不共享调用方对象引用，编辑行不污染源），
+ *  且把非字符串格强转成字符串（编辑框只喂 str，同后端 vars 层口径）。 */
+function normTreeDataset(v: unknown): ScenarioTreeDataset | null {
+  const o = v as Partial<ScenarioTreeDataset> | null | undefined;
+  if (!o || !Array.isArray(o.columns) || !Array.isArray(o.rows)) return null;
+  return {
+    columns: o.columns.map((c) => String(c)),
+    rows: o.rows.map((r) => (Array.isArray(r) ? r.map((x) => String(x)) : [])),
+  };
+}
+
 /** 场景本体 → 草稿 + 基线（成对赋值，dirty 的判据就是这个配对）。 */
 function draftFrom(sc: ScenarioOut) {
   const { nodes, layout, rejected } = fromGraphV1(sc.step_graph);
@@ -380,18 +459,30 @@ function draftFrom(sc: ScenarioOut) {
   // 防御式读取：缺字段按「没配」渲染，不炸面板。字段落地后这里自动吃到。
   const cas = Array.isArray((sc as { common_assertions?: unknown }).common_assertions)
     ? ((sc as unknown as { common_assertions: CommonAssertion[] }).common_assertions) : [];
+  // D392：场景级数据驱动（CSV N 行循环）——旧场景/后端列未落归一 null；有值深克隆不共享源引用。
+  const td = normTreeDataset((sc as { tree_dataset?: unknown }).tree_dataset);
   return {
     nodes,
     layout,
     baselineNodes: j(nodes),
     envId: sc.env_id ?? null,
     baselineEnvId: sc.env_id ?? null,
+    versionId: sc.version_id ?? null,
+    baselineVersionId: sc.version_id ?? null,
     variables: { ...(sc.variables ?? {}) },
     baselineVariables: j(sc.variables ?? {}),
+    // D352：类型层同 variables 成对装载（旧场景没有 var_types → 空，dirty 判据按 "{}" 对齐，不亮「未保存」）
+    varTypes: { ...(sc.var_types ?? {}) },
+    baselineVarTypes: j(sc.var_types ?? {}),
+    // D392：数据驱动层同 variables 成对装载（旧场景没有 tree_dataset → null，dirty 判据按 "null" 对齐）
+    treeDataset: td,
+    baselineTreeDataset: j(td),
     failFast: sc.fail_fast !== false,
     baselineFailFast: sc.fail_fast !== false,
     maxRuntimeMs: sc.max_runtime_ms ?? null,
     baselineMaxRuntimeMs: sc.max_runtime_ms ?? null,
+    projectPublic: sc.project_public !== false,
+    baselineProjectPublic: sc.project_public !== false,
     commonAssertions: cas,
     baselineCommonAssertions: jca(cas),
     undo: createUndoStack<Snapshot>({ nodes, layout }),
@@ -440,7 +531,15 @@ export function updateNode(
   return r.hit ? r.list : nodes;
 }
 
-export const useSceneStore = create<SceneState>((set, getState) => ({
+export type SceneStoreApi = UseBoundStore<StoreApi<SceneState>>;
+
+// D299：**工厂，不是单例**。此前这里是 `export const useSceneStore = create(...)`，
+// graph/undo/dirty/选中全挂在模块级，两个编辑器实例必然共用同一份画布
+// （切到 B 标签，A 的画布也变成 B）——这就是「场景多标签页」一直不能做的真实原因。
+// 现在每个画布实例可以自己 createSceneStore()，靠 SceneStoreProvider 注入；
+// 没挂 Provider 的场合（/scene/:id 单画布、所有单测）落默认实例，行为与改造前一致。
+export function createSceneStore(): SceneStoreApi {
+  return create<SceneState>((set, getState) => ({
   loading: true,
   scenario: null,
   projectId: "",
@@ -450,12 +549,20 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   baselineNodes: "[]",
   baselineEnvId: null,
   envId: null,
+  baselineVersionId: null,
+  versionId: null,
   variables: {},
   baselineVariables: "{}",
+  varTypes: {},
+  baselineVarTypes: "{}",
+  treeDataset: null,
+  baselineTreeDataset: "null",
   failFast: true,
   baselineFailFast: true,
   maxRuntimeMs: null,
   baselineMaxRuntimeMs: null,
+  projectPublic: true,
+  baselineProjectPublic: true,
   commonAssertions: [],
   baselineCommonAssertions: "[]",
   undo: createUndoStack<Snapshot>({ nodes: [], layout: {} }),
@@ -472,6 +579,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
   cases: [],
   uiCases: [],
   adbCases: [],
+  subScenarios: [],
   assetsFailed: { ...NO_FAILURE },
   loadFailure: null,
   assetsHasMore: { ...NO_MORE },
@@ -493,7 +601,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     const failed: AssetsFailed = { ...NO_FAILURE };
     const why = listWhy;
     let sceneFailed: SceneLoadFailure | null = null;
-    const [sc, cs, ev, ucs, acs] = await Promise.all([
+    const [sc, cs, ev, ucs, acs, subs] = await Promise.all([
       sceneApi.get(projectId, scenarioId).catch((e) => {
         // 本体不许 join reject：那会让下面的 loading:false 永远到不了。
         sceneFailed = sceneFailureOf(e);
@@ -516,6 +624,10 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       adbCaseApi.listCases({ project_id: projectId, size: 200 }).catch((e) => {
         failed.adbCases = why(e); return { items: [] as AdbCaseOut[], next_cursor: null };
       }),
+      // D338：子场景候选。同一把尺的静默降级（scenario:read 缺失 = denied，不是「项目里没场景」）。
+      sceneApi.list({ project_id: projectId, size: 200, recycled: false }).catch((e) => {
+        failed.subScenarios = why(e); return { items: [] as ScenarioListRow[], next_cursor: null };
+      }),
     ]);
     // 本体取不到：四份清单照常入账（它们各自说清自己没取到），草稿归零、落下 loadFailure。
     // 以前这条路上 `loading: false` 永远到不了 ⇒ 永久转圈。归零是为了 dirty 恒 false，
@@ -528,7 +640,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       // 失败路径不碰它——失败页根本不渲染编辑器，乱设只会污染下一次装载的起点。
       ...(sc === null ? {} : { readOnly }),
       loadFailure: sc === null ? (sceneFailed ?? { kind: "error" }) : null,
-      collapsed: [],
+      // W3：刷新后恢复用户的视图模式与节点折叠（按项目 + 场景隔离，带版本）
+      mode: readPersistedUi<"canvas" | "list">("scene.mode", projectId, "canvas"),
+      collapsed: readPersistedUi<string[]>("scene.collapsed." + scenarioId, projectId, []),
       conflict: null,
       refused: false,
       loading: false,
@@ -536,6 +650,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       cases: cs.items.filter((c) => c.status === "normal"),
       uiCases: ucs.items.filter((c) => c.status === "normal"),
       adbCases: acs.items.filter((c) => c.status === "normal"),
+      subScenarios: subs.items.filter((x) => x.status === "normal" && x.id !== scenarioId),
       assetsFailed: { ...failed },
       // 游标语只从这次取数自身推：next_cursor 非空 = 后端还有没发给我的，
       // 手里的 N 就只是「已取到的」，不是全集。不补拉、不加请求——只是不再撒谎。
@@ -544,6 +659,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         uiCases: ucs.next_cursor != null,
         adbCases: acs.next_cursor != null,
         envs: ev.next_cursor != null,
+        subScenarios: subs.next_cursor != null,
       },
       // D152：游标落各自槽（失败路 next_cursor=null，游标随之 null）；换场景整体覆盖，
       // 上一场景的游标不许串进新场景。在途位一并归零。
@@ -552,6 +668,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         uiCases: ucs.next_cursor,
         adbCases: acs.next_cursor,
         envs: ev.next_cursor,
+        subScenarios: subs.next_cursor,
       },
       assetsLoadingMore: { ...NO_BUSY },
       // D152 竞态修正：装载换代——此刻仍在途的 loadMore 响应属于旧代，落地即作废。
@@ -575,7 +692,7 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     set({ assetsLoadingMore: { ...s.assetsLoadingMore, [slot]: true } });
     const q = "project_id=" + encodeURIComponent(s.projectId) + "&size=200&cursor=" + encodeURIComponent(cursor);
     // 成功：追加不 wipe，游标/hasMore 从本次响应重算，失败位清 null。
-    const done = (patch: Partial<Pick<SceneState, "cases" | "uiCases" | "adbCases" | "envs">>, next: string | null) =>
+    const done = (patch: Partial<Pick<SceneState, "cases" | "uiCases" | "adbCases" | "envs" | "subScenarios">>, next: string | null) =>
       set((st) => st.assetsEpoch !== epoch ? {} : ({
         ...patch,
         assetsCursor: { ...st.assetsCursor, [slot]: next },
@@ -593,6 +710,12 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       } else if (slot === "uiCases") {
         const p = await uiApi.listCases({ project_id: s.projectId, size: 200, cursor });
         done({ uiCases: [...getState().uiCases, ...p.items.filter((c) => c.status === "normal")] }, p.next_cursor);
+      } else if (slot === "subScenarios") {
+        // D338：新一页也走同一把 keep（status normal + 不是自己）——候选清单的语义是
+        // 「一份不含自己的清单」，翻页若在 append 侧漏判，第一页过滤就白做。
+        const p = await sceneApi.list({ project_id: s.projectId, size: 200, recycled: false, cursor });
+        const keep = (x: ScenarioListRow) => x.status === "normal" && x.id !== getState().scenarioId;
+        done({ subScenarios: [...getState().subScenarios, ...p.items.filter(keep)] }, p.next_cursor);
       } else {
         const p = await adbCaseApi.listCases({ project_id: s.projectId, size: 200, cursor });
         done({ adbCases: [...getState().adbCases, ...p.items.filter((c) => c.status === "normal")] }, p.next_cursor);
@@ -708,16 +831,29 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
 
   select: (key) => set({ selectedKey: key }),
   setMulti: (keys) => set({ selectedKeys: keys }),
-  setMode: (m) => set({ mode: m }),
-  toggleCollapsed: (key) => set((s) => ({
-    collapsed: s.collapsed.includes(key)
+  setMode: (m) => set((s) => {
+    // W3：视图模式是布局偏好（不是业务数据），按项目持久化；每次切换才写盘。
+    // 注意这里不能用 zustand 的 get——本文件顶部已把 api/client 的 get 占了这个名字。
+    writePersistedUi("scene.mode", s.projectId, m);
+    return { mode: m };
+  }),
+  toggleCollapsed: (key) => set((s) => {
+    const collapsed = s.collapsed.includes(key)
       ? s.collapsed.filter((k) => k !== key)
-      : [...s.collapsed, key],
-  })),
+      : [...s.collapsed, key];
+    // 步骤 key 按场景隔离（不同场景的 key 会重名）。
+    writePersistedUi("scene.collapsed." + s.scenarioId, s.projectId, collapsed);
+    return { collapsed };
+  }),
   setEnvId: (id) => set({ envId: id }),
+  setVersionId: (id) => set({ versionId: id }),
   setVariables: (v) => set({ variables: v }),
+  setVarTypes: (v) => set({ varTypes: v }),
+  // D392：数据驱动层同 variables 整套替换（编辑整块 columns/rows，不做逐格合并）。
+  setTreeDataset: (v) => set({ treeDataset: v }),
   setFailFast: (v) => set({ failFast: v }),
   setMaxRuntimeMs: (v) => set({ maxRuntimeMs: v }),
+  setProjectPublic: (v) => set({ projectPublic: v }),
   setCommonAssertions: (v) => set({ commonAssertions: v }),
 
   addStep: (kind, targetKey, patch) => {
@@ -928,6 +1064,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     run: { ...s.run, phase: "error", errorText: message },
   })),
   closeRun: () => set((s) => ({ run: { ...s.run, open: false } })),
+  toggleRunPanel: () => set((s) => s.run.runId
+    ? { run: { ...s.run, open: !s.run.open } }
+    : {}),
   markCancelRequested: () => set((s) => ({ run: { ...s.run, cancelRequested: true } })),
 
   applyRunEvent: (ev) => set((s) => {
@@ -997,9 +1136,15 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         scenario: out,
         baselineNodes: j(s.nodes), // 保存不回改本地结构；version 才是同步事实
         baselineEnvId: s.envId,
+        baselineVersionId: s.versionId,
         baselineVariables: j(s.variables),
+        // D352：类型层基线同 variables 一起钉到这次保存的草稿（「用服务器/冲突刷新」之外只在此重算）
+        baselineVarTypes: j(s.varTypes),
+        // D392：数据驱动层基线同变量一起钉到这次保存的草稿
+        baselineTreeDataset: j(s.treeDataset),
         baselineFailFast: s.failFast,
         baselineMaxRuntimeMs: s.maxRuntimeMs,
+        baselineProjectPublic: s.projectPublic,
         // 基线取**服务器回显**而不是草稿：R85 后端字段未落地时回显缺字段 →
         // 基线=空 → dirty 留在「没存上」这件事上，不演「已保存」。落地后自动对齐。
         baselineCommonAssertions: jca(serverCAs(out)),
@@ -1023,6 +1168,8 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
             serverLayout: server.layout,
             serverEnvId: fresh.env_id ?? null,
             serverVariables: { ...(fresh.variables ?? {}) },
+            serverVarTypes: { ...(fresh.var_types ?? {}) },
+            serverTreeDataset: normTreeDataset((fresh as { tree_dataset?: unknown }).tree_dataset),
             serverFailFast: fresh.fail_fast !== false,
             serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
             serverCommonAssertions: serverCAs(fresh),
@@ -1049,7 +1196,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
         scenario: out,
         baselineNodes: j(s.nodes),
         baselineEnvId: s.envId,
+        baselineVersionId: s.versionId,
         baselineVariables: j(s.variables),
+        baselineVarTypes: j(s.varTypes),
         baselineFailFast: s.failFast,
         baselineMaxRuntimeMs: s.maxRuntimeMs,
         baselineCommonAssertions: jca(serverCAs(out)),
@@ -1073,6 +1222,8 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
             serverLayout: server.layout,
             serverEnvId: fresh.env_id ?? null,
             serverVariables: { ...(fresh.variables ?? {}) },
+            serverVarTypes: { ...(fresh.var_types ?? {}) },
+            serverTreeDataset: normTreeDataset((fresh as { tree_dataset?: unknown }).tree_dataset),
             serverFailFast: fresh.fail_fast !== false,
             serverMaxRuntimeMs: fresh.max_runtime_ms ?? null,
             serverCommonAssertions: serverCAs(fresh),
@@ -1102,12 +1253,16 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       layout: c.serverLayout,
       envId: c.serverEnvId,
       variables: { ...c.serverVariables },
+      varTypes: { ...c.serverVarTypes },
+      treeDataset: c.serverTreeDataset,
       failFast: c.serverFailFast,
       maxRuntimeMs: c.serverMaxRuntimeMs,
       commonAssertions: c.serverCommonAssertions,
       baselineNodes: j(nodes),
       baselineEnvId: c.serverEnvId,
       baselineVariables: j(c.serverVariables),
+      baselineVarTypes: j(c.serverVarTypes),
+      baselineTreeDataset: j(c.serverTreeDataset),
       baselineFailFast: c.serverFailFast,
       baselineMaxRuntimeMs: c.serverMaxRuntimeMs,
       baselineCommonAssertions: jca(c.serverCommonAssertions),
@@ -1115,7 +1270,9 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
       // 下一次 save 照样被拦；不落的话裁决当场就把畸形步骤洗没了。
       graphRejected: c.serverRejected ?? [],
       scenario: { ...s.scenario, version: c.serverVersion, env_id: c.serverEnvId,
-        variables: c.serverVariables, fail_fast: c.serverFailFast,
+        variables: c.serverVariables, var_types: c.serverVarTypes,
+        tree_dataset: c.serverTreeDataset,
+        fail_fast: c.serverFailFast,
         max_runtime_ms: c.serverMaxRuntimeMs },
       undo: pushUndo(s.undo, { nodes, layout: c.serverLayout }),
       conflict: null,
@@ -1131,7 +1288,38 @@ export const useSceneStore = create<SceneState>((set, getState) => ({
     }
     set({ conflict: null });
   },
-}));
+  }));
+}
+
+/** 默认实例：/scene/:id 的单画布与全部单测用它（无 Provider 时的回落）。 */
+export const defaultSceneStore = createSceneStore();
+
+const SceneStoreContext = createContext<SceneStoreApi | null>(null);
+
+/** 给一个画布实例挂它自己的 store。标签页各挂各的，互不可见。 */
+export const SceneStoreProvider = SceneStoreContext.Provider;
+
+/**
+ * 读状态：调用形状仍是 `useSceneStore((s) => …)`——组件层一行不用改。
+ * 实例从 Provider 取，没挂 Provider 就落默认实例。
+ */
+export const useSceneStore = Object.assign(
+  function useSceneStoreSelector<T>(selector: (s: SceneState) => T): T {
+    return useStore(useContext(SceneStoreContext) ?? defaultSceneStore, selector);
+  },
+  // 兼容旧用法（事件处理器与单测里的 `useSceneStore.getState()`）。
+  // 注意：这三个**恒指默认实例**——标签页里要取当前实例，用 useSceneApi()。
+  {
+    getState: defaultSceneStore.getState,
+    setState: defaultSceneStore.setState,
+    subscribe: defaultSceneStore.subscribe,
+  },
+);
+
+/** 事件处理器里要 getState/setState 时用它：拿到的是**当前画布实例**。 */
+export function useSceneApi(): SceneStoreApi {
+  return useContext(SceneStoreContext) ?? defaultSceneStore;
+}
 
 /** ScenarioOut/Update 回显里的公共断言（R85：后端字段落地前缺字段 → 按空渲染）。 */
 function serverCAs(sc: unknown): CommonAssertion[] {
@@ -1153,9 +1341,15 @@ function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
     step_graph: toGraphV1(s.nodes, s.layout) as unknown as Record<string, unknown>,
     // 空 key 行是「正在敲还没敲完」的草稿位，不发给后端（空名变量没有渲染语义）
     variables: Object.fromEntries(Object.entries(s.variables).filter(([k]) => k !== "")),
+    // D352：参数化类型层（key 同 variables）：空 key 行同 variables 一起滤掉（草稿位）
+    var_types: Object.fromEntries(Object.entries(s.varTypes).filter(([k]) => k !== "")),
     fail_fast: s.failFast,
+    project_public: s.projectPublic,
     env_id: s.envId,
     env_set: true, // 总是回带：env_set=false 时后端保持原值不动
+    // D296：版本同样总是回带（version_set=true 才认，null = 解绑版本）
+    version_id: s.versionId,
+    version_set: true,
     max_runtime_set: false,
     // R85 公共断言（后端 405647b 已落地）：UpdateIn 用 common_assertions_set 显式声明位
     // （与 max_runtime_set 同款，None=不改、set+[]=清空）。这里总是回带全量：
@@ -1166,6 +1360,10 @@ function saveBody(s: SceneState, version?: number): ScenarioUpdateBody {
     // （exclude_none 落库）和场景侧长得不一样，「保存 → GET 原样」当场对不上。
     common_assertions: caPayload(s.commonAssertions),
     common_assertions_set: true,
+    // D392 场景级数据驱动（CSV N 行循环）：同 common_assertions 全量回带 + 显式 set 位。
+    // 面板编辑的是全量现状（非逐格合并），没动过＝发回同值（零变化）；清空＝发 null。
+    tree_dataset: s.treeDataset,
+    tree_dataset_set: true,
   } as ScenarioUpdateBody;
   // max_runtime 允许清空（null）：只在偏离基线时声明 max_runtime_set，
   // 否则「没碰这一栏」与「把它清了」在请求体里不可分辨。
@@ -1201,9 +1399,14 @@ function insertIndexAfterTopLevel(nodes: StepNode[], targetKey: string, movedKey
 export function selectDirty(s: SceneState): boolean {
   return j(s.nodes) !== s.baselineNodes
     || s.envId !== s.baselineEnvId
+    || s.versionId !== s.baselineVersionId
     || j(s.variables) !== s.baselineVariables
+    || j(s.varTypes) !== s.baselineVarTypes
+    // D392：数据驱动层偏离基线即脏（改了就亮、保存后熄灭）
+    || j(s.treeDataset) !== s.baselineTreeDataset
     || s.failFast !== s.baselineFailFast
     || s.maxRuntimeMs !== s.baselineMaxRuntimeMs
+    || s.projectPublic !== s.baselineProjectPublic
     || j(caPayload(s.commonAssertions)) !== s.baselineCommonAssertions;
 }
 

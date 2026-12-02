@@ -18,11 +18,22 @@ for _m in (
     # 1E T0：schedule_task/kv_setting 与 notify_channel 进 autogenerate 感知清单——
     # 不进清单，autogenerate 对它们生成的 diff 就是「这张表该删掉」（清单落后两个批次的旧教训）。
     "schedule", "notify",
+    # D293/D294/D295：性能测试 / 公共用例库 / 项目版本。不进清单，autogenerate 会把它们
+    # 生成的 diff 变成「这些表该删掉」（上面的旧教训）。
+    "performance", "publiccase", "versioning",
+    # D343（审计 A2）：分析域存档表 analysis_report。composition 层模块，models 只有这一张表，
+    # 不进清单 autogenerate 会对它生成「该删掉」的 diff。
+    "analysis",
 ):
     try:
         importlib.import_module(f"app.modules.{_m}.models")
     except ImportError:
         pass
+
+# D344（审计 A12 + B14）：对象变更时间线表 object_change 住 shared（基座层，defect/env 等
+# 领域模块各调 record_change 一次，避免横向 import）。不进上面那份「模块 models」清单的话
+# autogenerate 会对它生成「该删掉」的 diff——单独 import 一次让 Base.metadata 认识它。
+importlib.import_module("app.shared.object_change")
 
 config = context.config
 if config.config_file_name is not None:

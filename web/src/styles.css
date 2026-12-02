@@ -13,9 +13,8 @@
   --tp-metric-sider-w: 208px;
   --tp-metric-sider-collapsed-w: 56px;
   --tp-metric-page-max: 1600px;
-  --tp-metric-page-pad: 24px;
-  --tp-metric-page-head-h: 56px;
-  --tp-metric-control-h: 32px;
+  --tp-metric-page-pad: 16px;
+  --tp-metric-control-h: 30px;
   /* 间距阶梯（theme.ts 的 tp.gap）：只有 8/12/16/24 四档，见 theme.ts 的注释 */
   --tp-gap-xs: 8px;
   --tp-gap-sm: 12px;
@@ -42,20 +41,24 @@
   --tp-domain-pilot: #13A8A8;
 
   /* ── 文字 / 底 / 线 ── */
-  --tp-text-1: #1F2833;
-  --tp-text-2: #5F6B76;
-  --tp-text-3: #667079;
-  --tp-text-4: #B4BBC2;
+  --tp-text-1: #1A222C;
+  --tp-text-2: #47525E;
+  --tp-text-3: #64707B;
+  --tp-text-4: #9AA4AE;
   --tp-bg-layout: #F6F8F7;
   --tp-bg-container: #FFFFFF;
   --tp-bg-elevated: #FFFFFF;
   --tp-bg-table-head: #FAFBFB;
   --tp-bg-hover: #F2F6F4;
   --tp-bg-selected: #EAF6F1;
-  --tp-split: #DCE1E6;
-  --tp-border: #CDD5DB;
-  --tp-border-hover: #B9C2CA;
+  --tp-split: #E4E9ED;
+  --tp-border: #D3DAE0;
+  --tp-border-hover: #BEC7CF;
   --tp-mask: rgba(31,40,51,.45);
+  /* 模块树（MeterSphere 复刻）：计数紫与行内动作蓝，语义见 theme.ts tree 组 */
+  --tp-tree-count: #783887;
+  --tp-tree-action: #409EFF;
+  --tp-tree-row-bg: #F5F7FA;
 
   /* ── 阴影 ── */
   --tp-shadow-s1: 0 1px 2px rgba(16,24,40,.05);
@@ -65,10 +68,10 @@
   /* ── 圆角 / 字号 ── */
   --tp-radius-xs: 2px;
   --tp-radius-sm: 4px;
-  --tp-radius-md: 6px;
-  --tp-radius-lg: 8px;
-  --tp-radius-xl: 10px;
-  --tp-radius-xxl: 12px;
+  --tp-radius-md: 5px;
+  --tp-radius-lg: 6px;
+  --tp-radius-xl: 8px;
+  --tp-radius-xxl: 10px;
   --tp-radius-pill: 999px;
   --tp-fs-xs: 11px;
   --tp-fs-sm: 12px;
@@ -78,7 +81,7 @@
   --tp-fs-xl: 20px;
   --tp-fs-xxl: 24px;
 
-  --tp-font: -apple-system, PingFang SC, HarmonyOS Sans SC, Microsoft YaHei, sans-serif;
+  --tp-font: system-ui, -apple-system, Segoe UI, PingFang SC, HarmonyOS Sans SC, Microsoft YaHei, sans-serif;
   --tp-mono: JetBrains Mono, Consolas, monospace;
   color-scheme: light;
 }
@@ -103,20 +106,23 @@
   --tp-domain-logic: #9AA6AF;
   --tp-domain-pilot: #4FC9C9;
 
-  --tp-text-1: #E6EAED;
-  --tp-text-2: #A7B2BA;
-  --tp-text-3: #8C99A4;
-  --tp-text-4: #5A646C;
-  --tp-bg-layout: #0F1418;
-  --tp-bg-container: #161C21;
-  --tp-bg-elevated: #1B232A;
+  --tp-text-1: #E9EEF2;
+  --tp-text-2: #B9C3CB;
+  --tp-text-3: #97A3AE;
+  --tp-text-4: #6B767F;
+  --tp-bg-layout: #0C1115;
+  --tp-bg-container: #171E24;
+  --tp-bg-elevated: #1E262D;
   --tp-bg-table-head: #1B232A;
-  --tp-bg-hover: #1C242A;
+  --tp-bg-hover: #212A31;
   --tp-bg-selected: #122A23;
-  --tp-split: #2C3740;
-  --tp-border: #39464F;
+  --tp-split: #29333B;
+  --tp-border: #39454E;
   --tp-border-hover: #4C5B66;
   --tp-mask: rgba(4,8,10,.62);
+  --tp-tree-count: #C9A6D8;
+  --tp-tree-action: #7FA8F5;
+  --tp-tree-row-bg: #212A31;
 
   --tp-shadow-s1: 0 1px 2px rgba(0,0,0,.40);
   --tp-shadow-s2: 0 4px 12px rgba(0,0,0,.45);
@@ -126,10 +132,12 @@
 
 html, body, #root { height: 100%; margin: 0; }
 /* 滚动条：Windows 默认 17px，粗且亮，是「侧栏滚动条太粗」的来源。
-   统一细滚动条（10px 主区 / 侧栏 6px），thumb 走 token；`scrollbar-gutter: stable`
-   预先保留槽位，内容高度在视口附近抖动时（tooltip/popover 进出）不再出现「滚动条忽隐忽现」的闪动。
-   `overflow-x: clip` 不产生滚动容器、不影响 sticky，但能挡住浮层越界产生的横向滚动条。 */
-html { scrollbar-gutter: stable; }
+   统一细滚动条（10px 主区 / 侧栏 6px），thumb 走 token。
+   gutter 用 auto 不用 stable：本项目的页面多为满高（滚动权在内容区，页面本身不滚），
+   stable 会在无滚动条时也白占右侧 10px——业主截图实测 layout 右缘 1066 / 视口 1076，
+   正文比视口窄一条。`overflow-x: clip` 不产生滚动容器、不影响 sticky，
+   能挡住浮层越界产生的横向滚动条；纵向真出现时滚动条按需显示，不会常驻占宽。 */
+html { scrollbar-gutter: auto; }
 html, body { overflow-x: clip; }
 * { scrollbar-width: thin; scrollbar-color: var(--tp-border-hover) transparent; }
 *::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -162,36 +170,88 @@ body {
   border-right: 1px solid var(--tp-split);
 }
 .ant-pro-layout .ant-pro-sider .ant-menu { background: transparent; }
-/* ProLayout 侧栏的滚动容器是 children 下的一个无类名 div；单独压到 6px */
-.ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div {
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
+/* ProLayout 的 .ant-pro-layout-bg-list 默认画一条垂直渐变（侧栏色 #161c21 →
+   内容色 #0f1418，28% 处到位）。展开态整条被 208px 侧栏盖住看不见；收起后侧栏
+   只剩 56px，渐变在右侧裸露出一条「上深下浅、渐渐消失」的色带，看着像脏东西。
+   分区已由侧栏实底 + border-right 承担，底层统一成内容区纯色即可。 */
+.ant-pro-layout .ant-pro-layout-bg-list {
+  background: var(--tp-bg-layout);
 }
-/* 菜单层级（2026-11-22 审计：标题 12/500/text-2 与条目 14/400/text-2 同色同轨，
-   6 组 17 项读起来是一张平表）。menu.type=group 后，一级节点画成「分组标签 +
-   分隔线」，条目才拿到图标槽。分层靠四件事：
-   ① 条目挂图标 → 文字左轨比分组标签缩进一级；
-   ② 分组标签退到 text-3 + 600 + 更矮的 30（它是标签不是点击目标），条目 34 高；
-   ③ 组与组之间用 ProLayout 的 divider + 4px 空气分成块；
-   ④ 分组图标压到 text-3，与标签同层，不抢条目的注意力。
-   34 高是为了让整棵树在 915 视口里少滚：原本 23 行 968 > 容器 859。 */
-.ant-pro-layout .ant-pro-sider .ant-menu-item { height: 34px; line-height: 34px; }
-.ant-pro-layout .ant-pro-sider .ant-menu-item-group-title {
-  height: 30px;
-  line-height: 30px;
-  font-size: var(--tp-fs-sm);
+/* ProLayout 侧栏的滚动容器是 children 下的一个无类名 div（SiderMenu.js 内联
+   overflow-y:auto，不是 antd Menu 自己滚）。2026-11-26 业主裁定：只藏滚动条视觉，
+   菜单本身（结构/字号/图标/折叠交互）一律不动，滚动能力保留。
+   - scrollbar-width:none + ::-webkit-scrollbar{display:none} 让槽和 thumb 都不画；
+   - gutter 必须由 stable 改 auto：槽是滚动条的占位，滚动条藏了槽还留着就等于
+     白占 10px（旧实测 offsetW 191 / clientW 181）。改 auto 后菜单项反而多 10px 宽。
+   折叠态的槽已在下方规则关掉，这里统一改写后两条仍一致。 */
+.ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div {
+  scrollbar-width: none;
+  scrollbar-gutter: auto;
+}
+.ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div::-webkit-scrollbar {
+  display: none;
+}
+/* 首项与顶栏之间留一档空气：sider 从 y=56 紧贴 header 底边，
+   此前滚动容器 padding-top=0，第一条几乎贴上品牌区。
+   两态「首枚可见图标」必须与品牌区等距（2026-11-26 业主裁定）：
+   - 展开：group-title 30px 行，图标在其内居中 → svg y=67.9；
+     滚动容器加 12px（一档）即可。
+   - 折叠：submenu-title 36px 行 + ProLayout 内部 40px title 把图标居中，
+     若只补 padding 到 8px，图标会被推到 y=78.9（比展开低 11px）。
+     正解是挪整行（不是挪图标本身——那会让图标脱离点击框中心，很难看）：
+     容器 padding-top=0，菜单根 margin-top=-3px 补偿内部 title 的额外居中量，
+     整行上移后图标 y=67.9，且图标相对行框/点击框的居中关系完全没变。 */
+.ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div {
+  padding-top: var(--tp-gap-sm);
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div {
+  padding-top: 0;
+  /* 折叠轨：槽本来就是 auto，保留这条显式声明防止未来被通用规则回写。 */
+  scrollbar-gutter: auto;
+}
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-menu-root {
+  margin-top: -3px;
+}
+/* children 的 padding 与 li margin 也一并收紧（见下方规则）。 */
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children {
+  padding-inline: 0;
+}
+/* 菜单层级（2026-11-26 业主裁定：一级是入口，不该弱于二级）。
+   旧设计（2026-11-22）把一级当「不可点击的分组标签」，刻意压到 12px/text-3/text-2
+   三级弱化；折叠态改成「只留一级 + hover 飞层」后，一级成了唯一可见的导航入口，
+   旧假设失效——一级反而比二级小，层级读起来是倒的。现在展开/折叠两态统一：
+   一级 14px/600/text-2 + 18px 图标，二级 14px/500/text-2 + 16px 图标；
+   层级靠字重、图标尺寸与组间分隔线表达，不靠「更小更淡」。
+   ① 条目挂图标 → 文字左轨比分组标题缩进一级；
+   ② 组与组之间用 ProLayout 的 divider + 4px 空气分成块；
+   ③ 一级 26 高、条目 32 高（2026-12-02 各收 4/2px：20 项菜单省下约 60px，
+   915 视口里整棵树不再滚）。 */
+.ant-pro-layout .ant-pro-sider .ant-menu-item { height: 32px; line-height: 32px; }
+/* 必须带 .ant-menu：ProLayout 自己有一条 4 类选择器
+   `.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title{fz:12px}`，
+   少了 .ant-menu 会被它按优先级压回 12px（2026-11-26 实测）。 */
+.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title {
+  height: 26px;
+  line-height: 24px;
+  font-size: var(--tp-fs-base);
   font-weight: 600;
-  color: var(--tp-text-3);
+  color: var(--tp-text-2);
   letter-spacing: .04em;
   padding: 0 8px;
 }
-/* 分组图标与条目图标：继承所在层文字色（标签 text-3 / 条目 text-2），不用 antd 默认。
-   图标 16px（外部基准：展开侧栏图标 16-20px；1em 会跟着 12/14px 文字缩成 12/14，
-   比 16 小一档，扫读时不够抓眼）。条目 14px/500（同基准的 label 规格）。 */
-.ant-pro-layout .ant-pro-sider .ant-menu-item-group-title .anticon,
-.ant-pro-layout .ant-pro-sider .ant-menu-item .anticon { color: inherit; }
-.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg,
-.ant-pro-layout .ant-pro-sider .ant-menu-item-group-title .anticon svg { width: 16px; height: 16px; }
+/* Lucide 图标没有 .anticon 容器，svg 直接挂在 ProLayout 的 item-icon 上
+   （展开 .ant-pro-base-menu-inline-item-icon / 折叠 .ant-pro-base-menu-vertical-item-icon），
+   svg 的 width=1em 会跟着字号缩，必须显式定 px。一级 18px（入口，比二级大一眼），
+   二级 16px（外部基准 16-20px）。一级规则多带 .ant-menu 提优先级。 */
+.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg { width: 16px; height: 16px; }
+.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title .ant-pro-base-menu-inline-item-icon svg,
+.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon svg {
+  width: 18px; height: 18px; flex: none;
+}
+/* 折叠态图标容器默认 16px，会把 18px 的 svg 挤成 16×18 变形；同步撑到 18px */
+.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon {
+  width: 18px; height: 18px;
+}
 .ant-pro-layout .ant-pro-sider .ant-menu-item { color: var(--tp-text-2); font-weight: 500; }
 /* 折叠窄轨（56px）：叶子图标 17 枚 + 6 条 divider 已足以导航。分组标题行在折叠态
    只出 CJK 标签（37-40px 宽）、没有图标，56 宽里必然被裁成半截字——整行藏掉，
@@ -206,11 +266,22 @@ body {
   border-color: var(--tp-split);
   margin: 6px 16px;
 }
-/* submenu 形态的兜底（折叠飞层里 antd 仍按 SubMenu 画）：同款标签样式 */
+/* 折叠轨的菜单项本来按图标居中排布：children 去掉 padding 后，li 的 8px 左右
+   margin 会把图标轨再挤掉 16px（实测 li 仅 21px，图标仍被裁）。折叠态取消
+   li 的左右 margin，让 40px 图标槽完整居中于 56px 轨。 */
+.ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-menu .ant-menu-item {
+  margin-inline: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+/* 折叠态 sub 的一级标题：与展开态分组标题同规格（14/600/text-2），
+   切换折叠时字号与颜色不跳变。 */
 .ant-pro-layout .ant-pro-sider .ant-menu-submenu-title {
-  font-size: var(--tp-fs-sm);
+  font-size: var(--tp-fs-base);
   font-weight: 600;
-  color: var(--tp-text-3);
+  color: var(--tp-text-2);
   letter-spacing: .04em;
 }
 .ant-pro-layout .ant-pro-sider .ant-menu-submenu-title:hover { color: var(--tp-text-2); }
@@ -238,42 +309,156 @@ body {
   border-radius: 0 2px 2px 0;
   background: var(--tp-primary-600);
 }
+/* ── 全站仅存的一组 !important ────────────────────────────────────────────────
+   只压一件事：ProLayout 把折叠态侧栏宽度硬编码成 64（SiderMenu.js:108
+   `var collapsedWidth = 64`），并且**同时**写进 antd Sider 的类规则和 aside 的
+   内联 style（同文件 :259–263）。内联样式只能靠 !important 覆盖，没有第二种写法；
+   prop 传不进去（不在 ProLayoutProps 里，React 直接忽略）。
+   项目把侧栏压到 56 后，展开态 208 两边对齐，折叠态若留 64 会在正文左侧多出
+   一条 8px 与侧栏同色的空白——e2e layoutOptimization.spec.mjs 钉着这一条。
+   除此之外，顶栏底色/高度/内容区底色全部走 shell.tsx 的 ProLayout token。 */
 .ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed {
   flex: 0 0 56px !important;
   width: 56px !important;
   min-width: 56px !important;
   max-width: 56px !important;
 }
+/* 折叠态的 sider 占位块：ProLayout 在 fixSiderbar 时往 layout 里插一个无类名的 div
+   替 fixed 的 aside 占位，宽度写死 `collapsed ? 64 : siderWidth`。
+   用行内 style 的属性选择器精确命中 64px 那个占位块：展开态是 208px，不会误伤；
+   不依赖 :has()，老浏览器/e2e 也能解析。 */
+.ant-pro-layout .ant-layout-has-sider > div[style*="flex: 0 0 64px"] {
+  flex: 0 0 56px !important;
+  width: 56px !important;
+  min-width: 56px !important;
+  max-width: 56px !important;
+}
 /* 顶栏真正上底色的是**外层** .ant-layout-header.ant-pro-layout-header
-   （实测 rgba(27,35,42,.6) + backdrop-filter: blur(8px)），此前只压了内层
-   .ant-pro-global-header——它只覆盖 x=16..1638，条带两侧各留 16px 半透明，
-   内容滚动时侧栏文字从头栏底下透出来。外层与内层一起钉成同一实色才对。 */
-.ant-pro-layout .ant-layout-header.ant-pro-layout-header,
-.ant-pro-layout .ant-pro-global-header,
-.ant-pro-layout .ant-pro-top-nav-header {
-  background: var(--tp-bg-container) !important;
-  box-shadow: none;
+   （源码给 rgba(255,255,255,.4) + backdrop-filter: blur(8px)），它盖出的半透明条带
+   会让滚动内容从头栏底下透出来。底色现在由 shell.tsx 的 ProLayout token 给
+   （header.colorBgHeader = bg.container）——官方入口，不必再拼特异性去压运行时样式。
+   这里只处理 token 管不到的一条：顶栏不画底边分隔线（业主 2026-11-26 裁定），
+   因为内层 .ant-pro-global-header 从 x=16 起、有不透明实底，把整条边框遮住，
+   只剩最左 16px 露出——看着像品牌区与菜单之间凭空多了一截短线。 */
+.ant-pro-layout .ant-layout-header.ant-pro-layout-header {
+  border-block-end: 0;
   backdrop-filter: none;
 }
-.ant-pro-layout .ant-layout-header.ant-pro-layout-header {
-  border-block-end: 1px solid var(--tp-split);
-}
-.ant-pro-layout .ant-pro-layout-content { background: var(--tp-bg-layout); }
-.ant-pro-layout .ant-layout-header { height: 56px; line-height: 56px; }
 /* line-height:56 是 antd 给「纯文字标题」用的居中手段，但它会继承进操作区：
    实测一个 32 高的 Select 因此撑成 68 行盒，用户菜单只好用 paddingTop:2 手工找平。
    操作项一律 normal——高度由 align-items:center 管，不由行盒管。 */
 .ant-pro-layout .ant-pro-global-header-header-actions-item { line-height: normal; align-items: center; padding: 0 2px; }
+/* ProLayout 还给每个操作项的直接子项塞了 padding:6px。它与 controlH=32 叠加会出两种歪法：
+   ① 项目框外层 div 的 6px 再套一个 32px Select，子框下移 6px、视觉高 44；
+   ② 版本框/搜索框自己就是直接子项，6px 把内容区压到 20px，文字和箭头偏高。
+   顶栏高度统一由 32px + align-items:center 管，先把这层 6px 清掉。 */
+.ant-pro-layout .ant-pro-global-header-header-actions-item > * { padding: 0; }
 /* 同一条顶栏里的控件必须共一行中线（2026-11-22 实测：5 个操作项 32/44/36/32/38 五种高，
    看起来是一排没对齐的方块）。全部钉到 controlH=32 并垂直居中：
    项目切换 Select 与搜索框是 antd 默认 32，但外层包 div 会随行盒漂到 44/36；
    用户区（26 头像 + 20 行文字 = 46 高）与侧栏钮 32 各让一步到同一中线。 */
 .ant-pro-layout .ant-pro-global-header-header-actions-item .ant-select,
 .ant-pro-layout .ant-pro-global-header-header-actions-item .ant-input-affix-wrapper { height: 32px; }
-.ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="project-switcher"] { height: 32px; }
+.ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { height: 32px; }
 .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { height: 32px; }
+/* 顶栏搜索触发钮与项目切换的宽度只在这里声明（2026-12-02 从内联 style 挪出来）：
+   内联样式没有「媒体查询」这一档，窄屏只能靠 !important 去压；挪成类之后，
+   同一份宽度在 1150/900 断点上直接改值，无需和特异性搏斗。
+   搜索钮是原生 button（2026-12-02 二次修正）：此前是 readOnly Input 伪装成按钮，
+   看着能打字、点开却只是弹面板。样式全手写，不再继承 .ant-input-* 的任何东西。 */
+.tp-shell-search {
+  flex: 0 1 260px;
+  min-width: 160px;
+  /* 内容比宽度长时按「占位文案先省略」处理，快捷键标记不许被切掉半截 */
+  overflow: hidden;
+  height: var(--tp-metric-control-h);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 9px;
+  border: 1px solid var(--tp-border);
+  border-radius: var(--tp-radius-md);
+  background: var(--tp-bg-container);
+  color: var(--tp-text-3);
+  font-size: var(--tp-fs-sm);
+  font-family: inherit;
+  line-height: 1;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .12s, color .12s;
+}
+.tp-shell-search:hover { border-color: var(--tp-border-hover); color: var(--tp-text-2); }
+.tp-shell-search:focus-visible {
+  outline: 2px solid var(--tp-primary-300);
+  outline-offset: 1px;
+  border-color: var(--tp-primary-400);
+}
+.tp-shell-search-icon { flex: none; color: var(--tp-text-4); }
+.tp-shell-search:hover .tp-shell-search-icon { color: var(--tp-text-3); }
+.tp-shell-search-placeholder {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* 快捷键是「说明」不是「按钮」：灰底小方块、等宽，权重低于占位文案 */
+.tp-shell-kbd {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--tp-split);
+  border-radius: var(--tp-radius-sm);
+  background: var(--tp-bg-layout);
+  color: var(--tp-text-4);
+  font-family: var(--tp-mono);
+  font-size: var(--tp-fs-xs);
+  line-height: 14px;
+}
+/* 项目切换的宽度钉死：项目名长度直接决定这块多宽（实测 316px），
+   以前它越长、右侧搜索就被压得越窄（搜索钮曾被挤到 155，Ctrl K 标记切在边框上）。
+   顶栏是固定骨架，控件宽度不该随数据长度跳。 */
+.ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
+  flex: 0 0 auto;
+  width: 240px;
+  min-width: 200px;
+  max-width: 240px;
+}
+/* 顶栏窄屏自适应：操作区合计约 646px，窄视口只剩用户项能收缩，
+   实测 768px 时「系统管理员」被挤成 39×39 的两行竖排（业主截图同款）。
+   三档：①用户名永不折行（先把字钉住，最坏也只是溢出而非变两行）；
+   ②≤1150 搜索框退成图标钮（只读触发框，点开命令面板的功能不丢）；
+   ③≤900 版本切换让位（项目内仍可从页面内选版本）。
+   搜索框是 Input，data-testid 落在内层 input 上，这里用 wrapper 的 className。 */
+.ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography {
+  white-space: nowrap;
+}
+@media (max-width: 1150px) {
+  /* 退成与控件同宽的正方形图标钮：占位文案与快捷键都藏掉，只留放大镜。
+     「点开命令面板」的能力一点没少，少的只是那行放不下的字。 */
+  .tp-shell-search {
+    flex: 0 0 var(--tp-metric-control-h);
+    width: var(--tp-metric-control-h);
+    min-width: var(--tp-metric-control-h);
+    padding: 0;
+    justify-content: center;
+  }
+  .tp-shell-search-placeholder,
+  .tp-shell-kbd { display: none; }
+}
+@media (max-width: 1200px) {
+  /* 窄屏宁可只留头像，也不要把用户名裁成半截——菜单里仍能看到完整姓名/账号。
+     1200 是实测阈值：1076 视口（业主截图宽度）下 6 个操作项挤压，用户名先被裁。 */
+  .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography { display: none; }
+  .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { padding: 0; }
+}
+@media (max-width: 900px) {
+  .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="global-version"] { display: none; }
+  .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
+    width: 160px; min-width: 160px;
+  }
+}
 
-/* 品牌块（ProLayout 的 logo/title 槽） */
+/* 品牌块（ProLayout 的 logo/title 槽，整块点击 = 折叠侧栏） */
 .tp-logo-mark {
   width: 26px; height: 26px;
   border-radius: var(--tp-radius-lg);
@@ -281,12 +466,17 @@ body {
   background: linear-gradient(135deg, var(--tp-primary-500), var(--tp-primary-700));
   color: #fff;
   flex: 0 0 auto;
+  cursor: pointer;
+}
+.tp-logo-mark[role="button"]:focus-visible {
+  outline: 2px solid var(--tp-primary-500);
+  outline-offset: 2px;
 }
 
-/* 顶栏图标钮（主题开关 / 侧栏折叠）：无文字按钮，hover 才显底 */
+/* 顶栏图标钮（主题开关）：无文字按钮，hover 才显底 */
 .tp-iconbtn {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 32px; height: 32px;
+  width: 30px; height: 30px;
   border: none; border-radius: var(--tp-radius-md);
   background: transparent; color: var(--tp-text-2);
   cursor: pointer; padding: 0;
@@ -294,6 +484,15 @@ body {
 }
 .tp-iconbtn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); }
 .tp-iconbtn:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 1px; }
+
+/* 顶栏用户菜单：从 div 改成原生 button 后可键盘触发，去掉浏览器默认按钮外观 */
+.tp-user-menu {
+  display: inline-flex; align-items: center; gap: 8px;
+  border: 0; background: transparent; color: inherit; padding: 2px 4px;
+  border-radius: var(--tp-radius-md); cursor: pointer; font: inherit;
+}
+.tp-user-menu:hover { background: var(--tp-bg-hover); }
+.tp-user-menu:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 1px; }
 
 .tp-avatar {
   width: 26px; height: 26px; border-radius: var(--tp-radius-pill);
@@ -317,47 +516,117 @@ body {
 /* 浮层不许把视口撑宽（右缘按钮的 tooltip/popover 越界时会出现横向滚动条） */
 .ant-tooltip, .ant-popover, .ant-dropdown, .ant-select-dropdown { max-width: calc(100vw - 16px); }
 
-/* ───────────── 页头 ───────────── */
-/* 吸顶：内容区滚动时标题与操作常驻。底衬用 layout 色 + 模糊，两侧的卡片不会从缝里透出来。 */
-.tp-page-head {
-  position: sticky;
-  top: var(--tp-metric-topbar-h);
-  z-index: 10;
-  min-height: var(--tp-metric-page-head-h);
-  padding-bottom: 8px;
-  margin: -4px 0 0;
-  /* 实色底：吸顶时正文从下面滚过，渐隐会让文字透出来像重影（2026-11-22 截图实测）。 */
-  background: var(--tp-bg-layout);
+/* 全局 message 的容器横贯视口（默认 top:8、w:100vw），即使内容居中，容器本身
+   也盖在 56px 顶栏的项目切换器/用户菜单上——真实鼠标点的是提示条不是控件。
+   main.tsx 已把 top 调到顶栏下方（64px），但**旧页面/未刷新页面仍可能拿到 top:8**，
+   所以这里必须在 CSS 侧做完整兜底，不能只靠 JS 配置：
+
+   antd 的层级是 .ant-message > .ant-message-notice-wrapper > .ant-message-notice
+   > .ant-message-notice-content。实测前三层都是整行 1050px 宽，只有最后一层
+   是真正居中的提示气泡（104px）。早期只给 .ant-message 设 none、却把 wrapper
+   设回 auto，结果 notice 继承 auto 后仍吞掉顶栏点击（真实鼠标命中
+   .ant-message-notice，下拉一次都没打开）。因此中间两层也必须 none，
+   命中权限只给最内层的提示气泡——消息里的链接/按钮照常可点。 */
+.ant-message,
+.ant-message .ant-message-notice-wrapper,
+.ant-message .ant-message-notice { pointer-events: none !important; }
+.ant-message .ant-message-notice-content { pointer-events: auto; }
+
+/* ──────── 浮层出入场不做帧动画（系统性修正；不要退回去逐组件自绘） ────────
+   2026-11-25 业主实机（DPR 1.25 内置浏览器）：「点项目下拉只闪一下滚动条，什么都没有」。
+   实测两条独立成因，都在 antd 自己的 motion / align 里，与组件用法无关：
+
+   1) rc-motion 的入场是两拍：挂载先给 `-appear-prepare`（opacity: 0），下一帧才换成
+      `-appear-active` 放动画。被遮挡/被节流的渲染环境拿不到那一帧，浮层就永久停在
+      prepare —— 实测 computed `opacity` 恒为 0、`animation-name: none`：位置、子节点、
+      点击热区全都在，就是看不见。
+   2) `@rc-component/trigger` 的 useAlign 用 getBoundingClientRect 量弹层算 scaleX，
+      首帧若撞上入场基础态的 `transform: scale(0)`，量到 0 宽高就 `return` 且不置 ready
+      （lib/hooks/useAlign.js: `if (_scaleX === 0 || _scaleY === 0 ...) return`），
+      弹层留在预定位 `inset: -1000vw -1000vh`（实测 -9600/-6320px），
+      同时把 documentElement.scrollWidth 撑到 10188 —— 那就是「闪一下的滚动条」。
+
+   两者的共同前提都是「浮层可见性依赖动画帧」。这里把入/退场的首帧状态直接钉成终态：
+   不透明、不缩放。代价只有 0.1s 的淡入淡出没了，换来任何环境下点开即见、
+   位置由 rc-trigger 的正常对齐算出。**病根只有这一处，覆盖全部浮层**
+   （Select / Dropdown / Tooltip / Popover / DatePicker / Modal / Drawer / Message /
+   Notification / Collapse），逐处自绘只会把补丁散到全站（D290 那次就是这么来的）。
+
+   选择器按「antd 的 motion 状态类」整体匹配，不逐个点名 `ant-slide-up` / `ant-zoom`：
+   动画名是 rc-motion 的实现细节（Drawer 用 slide-left/right、Message 用 move-up、
+   Notification 用 notification-fade…），点名清单天生会漏，漏掉的那个组件就还是点不开。
+
+   注意这里**只改可见性，不动动画本身**：rc-motion 靠 `animationend` 回收节点与清
+   `inMotion`，把 animation 关掉会让退场节点永久留在 DOM 里（实测 ghost）。
+   实测：正常环境下退场仍按原节奏卸载（`-hidden` + display:none）；被节流环境下退场
+   节点虽留着，但已不可见、不挡点击。 */
+[class*="ant-"][class*="-appear"],
+[class*="ant-"][class*="-enter"] {
+  opacity: 1 !important;
+  transform: none !important;
 }
-/* PageHeader 自身的容器不额外留白：外边距归 .tp-page-head 管 */
-.tp-page-head .ant-page-header-heading { margin-top: 2px; }
-.tp-page-head .tp-page-title {
-  font-size: var(--tp-fs-xl);
-  font-weight: 600;
-  color: var(--tp-text-1);
-  line-height: 28px;
-  letter-spacing: -0.01em;
+/* 退场态：语义本来就是「正在消失」，直接钉成不可见且不挡点击。
+   ——放在入场规则之后：两条都是 !important、特异性相同，靠顺序让退场态赢。 */
+[class*="ant-"][class*="-leave"] {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
-.tp-page-desc { font-size: var(--tp-fs-sm); color: var(--tp-text-2); line-height: 20px; }
-/* 紧凑页头（PageHead 的 descHover）：满高页的页头是吸顶 chrome，它每多一行正文就少
-   一行。接口管理 1680×915 实测页头 86px（标题 28 + 说明 20 + PageHeader padding 22 +
-   下缘 8），正文只剩 811，而那一行说明既不滚动也不承载操作——说明收进标题悬停后按
-   单行收：min-height 40 = 标题 28 + padding-top 4 + 下缘留白 8。
-   metrics 的 56 是给带说明的页头留的，其余页面照旧。 */
-.tp-page-head--compact { min-height: 40px; padding-bottom: 4px; }
-.tp-page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.tp-breadcrumb { font-size: var(--tp-fs-sm); color: var(--tp-text-3); line-height: 20px; }
+
+/* ───────────── 顶栏面包屑 ───────────── */
+/* 2026-11-26 业主裁定：每页的「大标题 + ⓘ」整块去掉，位置感交给顶栏。正文因此从内容区
+   第一像素开始，满高页实测多回 40~86px（旧页头 = 标题 28 + 说明 20 + 内边距）。
+   层级：品牌 ├ 分组 › 页面（› 详情）。分组是层级标签（不可点），页面与详情可回跳。 */
+.tp-crumbbar {
+  /* 与品牌区之间留一道竖线：左边是「产品」，右边是「你在哪」，不是一个东西。 */
+  border-left: 1px solid var(--tp-split);
+  padding-left: var(--tp-gap-sm);
+  margin-left: 2px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 20px;
+  /* 顶栏是单行 flex：面包屑再长也不许把右侧的项目切换/搜索挤走或换行（1366 实测
+     三段详情链 + 全局操作区正好卡住），超出部分裁掉而不是撑破顶栏。 */
+  overflow: hidden;
+}
+.tp-crumbbar .ant-breadcrumb { font-size: var(--tp-fs-base); line-height: 20px; white-space: nowrap; }
+/* antd 的 ol 是 flex + flex-wrap:wrap：顶栏只有 20px 高时，窄视口一挤压就把
+   「页面名」折到第二行，再被 .tp-crumbbar 的 overflow:hidden 从上下各裁一半
+   （1024 实测：面包屑只剩字的下半截）。顶栏是单行设计，这里禁掉换行，
+   超长时按既定策略裁尾——不能靠换行去"装下"它。 */
+.tp-crumbbar .ant-breadcrumb ol { flex-wrap: nowrap; min-width: 0; }
+/* antd 的 ol/li 默认带 margin：不清掉，面包屑在顶栏里会比品牌文字高一格 */
+.tp-crumbbar .ant-breadcrumb ol { margin: 0; padding: 0; }
+.tp-crumbbar .ant-breadcrumb a,
+.tp-crumbbar .tp-crumb-plain { color: var(--tp-text-3); }
+.tp-crumbbar .ant-breadcrumb a:hover { color: var(--tp-primary-600); }
+/* 页面名是这条链的落点：比上级重一档，扫一眼就知道当前在哪一页 */
+.tp-crumb-current {
+  display: inline-flex; align-items: center; gap: 4px;
+  color: var(--tp-text-1); font-weight: 600;
+}
+.tp-crumb-current .tp-crumb-label { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+/* 说明（原页头标题下那行字）挂在尾节点：图标压到 text-3，悬停才出全文，不占版面 */
+.tp-crumb-info { font-size: 13px; color: var(--tp-text-3); cursor: help; }
+.tp-crumb-info:hover { color: var(--tp-text-2); }
+.tp-crumb-sep { color: var(--tp-text-4); }
+/* 页级动作条：只有真的带按钮的页面才画（无按钮时 PageHead 返回 null，零高度）。 */
+.tp-page-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-bottom: var(--tp-gap-sm);
+}
 
 /* ───────────── 通用小件 ───────────── */
 .tp-mono { font-family: var(--tp-mono); font-variant-numeric: tabular-nums; }
 .tp-num { font-variant-numeric: tabular-nums; }
 
 /* 文字阶梯：内联 fontSize: 12 的替代，逐页替换为类名 */
-.tp-text-xs { font-size: var(--tp-fs-xs); line-height: 16px; }
-.tp-text-sm { font-size: var(--tp-fs-sm); line-height: 18px; }
-.tp-text-md { font-size: var(--tp-fs-md); line-height: 20px; }
-.tp-text-base { font-size: var(--tp-fs-base); line-height: 22px; }
-.tp-text-lg { font-size: var(--tp-fs-lg); line-height: 24px; }
+.tp-text-xs { font-size: var(--tp-fs-xs); line-height: 15px; }
+.tp-text-sm { font-size: var(--tp-fs-sm); line-height: 17px; }
+.tp-text-md { font-size: var(--tp-fs-md); line-height: 19px; }
+.tp-text-base { font-size: var(--tp-fs-base); line-height: 21px; }
+.tp-text-lg { font-size: var(--tp-fs-lg); line-height: 23px; }
 .tp-secondary { color: var(--tp-text-2); }
 .tp-tertiary { color: var(--tp-text-3); }
 
@@ -365,27 +634,44 @@ body {
 .tp-block { margin-top: var(--tp-gap-md); }
 .tp-card { background: var(--tp-bg-container); border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg); }
 
+/* 设置页分段：设置页的 Tab 分「项目级 / 平台级」两段，第二段第一枚 Tab 前立一道分隔线。
+   标记来自 settings.tsx 的 .tp-tab-scope-start（只包一层 span、不加字，Tab 的无障碍名不变）。
+   :has 不支持时只是少一道线，不影响任何点击路径。 */
+.tp-card .ant-tabs-tab:has(> .ant-tabs-tab-btn > .tp-tab-scope-start) {
+  margin-inline-start: 22px;
+  padding-inline-start: 22px;
+  border-inline-start: 1px solid var(--tp-border);
+}
+
 /* 满高页：把「填满剩余高度」这件事收进一处（2026-11-22 审计：此前 6 页各抄一份
    calc(100vh − 魔数)，魔数 104/120/160 三个值都对不上真实遮挡，结果要么留白要么双滚）。
-   遮挡高度全部从 metrics 反解：顶栏 + 内容区上下 padding（+ 吸顶页头，用 --head 变体加上）。
-   用法：根 <div className="tp-fill tp-fill--head"> → 里面直接写内容，
+   遮挡高度全部从 metrics 反解：顶栏 + 内容区上下 padding。
+   2026-11-26：页头整块去掉（标题进顶栏面包屑），原先给页头留的 --tp-fill-head-h
+   一并撤掉——留着它 = 每页底部凭空少 64px。
+   用法：根 <div className="tp-fill"> → 里面直接写内容，
    需要吃掉剩余高度的那一块挂 .tp-fill-body（自带 flex:1 + min-height:0）。 */
 .tp-fill {
-  --tp-fill-head-h: 0px;
-  height: calc(100dvh - var(--tp-metric-topbar-h) - var(--tp-metric-page-pad) * 2 - var(--tp-fill-head-h));
+  height: calc(100dvh - var(--tp-metric-topbar-h) - var(--tp-metric-page-pad) * 2);
   min-height: 480px;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.tp-fill--head { --tp-fill-head-h: calc(var(--tp-metric-page-head-h) + var(--tp-gap-xs)); }
 .tp-fill-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 
-/* 页头 + 满高正文的容器：页头有几行就吃几行，正文拿剩下的高度。
-   .tp-fill--head 那套是「视口 − 顶栏 − 页边距 − 页头」，页头高度取 metrics 的 56px，
-   而 56 只是单行页头的实测值：带 desc 的页头会折到 86px（接口管理 1680 宽实测），
-   常量算出的正文就比真实剩余高出 30px，整页凭空多一条 18px 的竖滚（实测 933 vs 915）。
-   这里不再猜页头高度：外层按 metrics 算到内容区底，内层 .tp-fill 改 flex 自然高。 */
+/* 场景编辑器顶栏：15+ 控件在窄屏不能折成多行吃掉画布高度。
+   保留一行、超宽横向滚动（滚动条细且不抢高度），所有按钮始终可达。 */
+.tp-scene-toolbar {
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+}
+
+/* 页头 + 满高正文的容器：外层按 metrics 算到内容区底，内层 .tp-fill 改 flex 自然高，
+   不猜页头高度（页头已撤，这条只剩「兄弟节点不吃高」的作用）。 */
 .tp-fill-stack {
   height: calc(100dvh - var(--tp-metric-topbar-h) - var(--tp-metric-page-pad) * 2);
   min-height: 480px;
@@ -410,8 +696,8 @@ body {
 }
 
 /* 卡片墙：列数由容器宽度决定，而不是视口断点。
-   与 <Row xs/md/xl/xxl> 的区别是致命的——断点量视口，容器恒 = 视口 − 侧栏 208 − 页边距 48
-   且被 pageMax 封在 1552，于是 md={6} 生效瞬间卡宽 116（workbench 统计卡）、
+   与 <Row xs/md/xl/xxl> 的区别是致命的——断点量视口，容器恒 = 视口 − 侧栏 208 − 页边距 32
+   且被 pageMax 封在 1568，于是 md={6} 生效瞬间卡宽 116（workbench 统计卡）、
    xl={6} 只有 216 而角色卡标题自然宽 250（settings 角色卡被裁）。
    用法：<div className="tp-wall" style={{ '--tp-wall-min': '280px' }}>，
    --tp-wall-min 取「卡片内容自然宽 + 左右内边距 40」。 */
@@ -422,15 +708,114 @@ body {
   gap: var(--tp-gap-md);
 }
 
+/* 设备卡（adbDevices）：四段固定结构——名字行 / 机型行 / 读数行 / 动作条。
+   动作条 margin-top:auto 贴底，网格行内卡片等高（grid 默认 stretch），于是同排卡片
+   底边对齐。此前动作条会换行（占用态多一枚「强制释放」），同排卡长出 186/206/158
+   三种高度，肉眼一看就是乱的（2026-11-26 截图实测）。 */
+.tp-device-cell { min-width: 0; }
+/* 面板内（.tp-device-wall）的设备卡与面板同底色，只靠边框区分会像「框里又画了一排框」：
+   用最轻一档阴影把卡从面板底上抬起来（hover 时 antd 自己换成更重的卡阴影）。 */
+.tp-device-wall .tp-device-card { box-shadow: var(--tp-shadow-s1); }
+.tp-device-card { display: flex; flex-direction: column; }
+.tp-device-card > .ant-card-body {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  padding: 12px;
+}
+.tp-device-inner {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tp-device-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tp-device-name { flex: 1 1 auto; min-width: 0; }
+.tp-device-meta { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.tp-device-model { flex: 0 1 auto; min-width: 0; font-size: var(--tp-fs-md); color: var(--tp-text-1); }
+.tp-device-os { flex: 0 0 auto; white-space: nowrap; }
+/* 读数行不换行：电量/排队/心跳是「这台机器此刻怎样」的三项读数，换行会把卡撑高；
+   心跳那一项吃剩余宽度并省略（完整时间在 tooltip 里）。 */
+.tp-device-reads { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
+.tp-device-beat { flex: 1 1 auto; min-width: 0; }
+.tp-device-serial { min-width: 0; }
+/* 卡底动作区：一条分隔线划开「读数」与「操作」，动作恒一行——主操作在左，图标组贴右。
+   图标按钮收窄内边距，一行放得下 5 枚仍不换行。 */
+.tp-device-actions {
+  margin-top: auto;
+  padding-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-top: 1px solid var(--tp-border);
+}
+.tp-device-actions > .ant-btn { flex: 0 0 auto; }
+.tp-device-actions .ant-btn-sm { padding-inline: 6px; }
+.tp-device-actions-spacer { flex: 1 1 auto; }
+
 /* 列表页：筛选条与表格卡之间不再手写 margin */
+/* 工具栏两段：左段（筛选）吃剩余宽度并在内部换行，右段（动作）恒贴右、自成一行也不许
+   被挤到筛选框下面（2026-11-26：报告页九个筛选件把「刷新」挤到第三行最右）。
+   根容器不换行，换行只发生在左段内部。 */
 .tp-filterbar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  /* 2026-11-26：两段分区后不能再 nowrap——动作段是 flex:0 0 auto，nowrap 时它按自然宽
+     抢满一行，左段被压到 150px，关键词/优先级/版本/标签各占一行（功能用例 1440 实机）。
+     允许换行 + 左段给 420 的下限：宽度够时仍是一行，不够时动作整段换到第二行，左段吃满。 */
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.tp-filterbar-main {
+  flex: 1 1 420px;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
 }
-.tp-filterbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tp-filterbar-actions {
+  /* 0 1 auto 而不是 0 0 auto：动作多到一行放不下时，这一段要能被压回可用宽度并在内部换行；
+     shrink 设 0 时它是 max-content 宽，靠 margin-left:auto 顶到右边后直接越过卡片右边缘
+     （1084 实机：回收站被切、新建用例整颗看不见）。 */
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* 折叠筛选条（ListToolbar 的 filtersCollapsible）。
+   默认只占一颗按钮，点开在**同一容器内**向下展开一层（不进 portal）：
+   筛选条是列表主体的一部分，弹层化会让它脱离页面滚动与「筛选件住在列表卡里」的既有契约。
+   flex: 1 0 100% 让它独占一整行，与上方视图/动作那一行不抢宽度。 */
+.tp-filter-shelf {
+  flex: 1 0 100%;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--tp-split);
+}
+.tp-filter-shelf[hidden] { display: none; }
+.tp-filter-shelf-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* 页面自带的 <Space wrap> 撑满一行后才轮得到它内部换行，否则会按内容收缩。 */
+.tp-filter-shelf-body > .ant-space { width: 100%; }
+.tp-filter-shelf-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
 
 /* 列表页表格的统一外壳：白卡 + 细边 + 8 圆角，表头 40 / 行 48 由 antd token 给。
    类名直接挂在 <Table className="tp-tablecard"> 上（落在 .ant-table-wrapper），
@@ -442,15 +827,26 @@ body {
   overflow: hidden;
 }
 .tp-tablecard .ant-table { background: transparent; }
+/* 表头是整屏最需要扫读的一行，却曾是全表最淡的一行（12px/500/text-3）。
+   2026-12-02：提到 text-2 + 600 + 0.01em 字距；字号保持 12 是为了和 13px 正文拉开，
+   表头靠字重与颜色立住，不靠放大——放大反而把行高顶回去。 */
 .tp-tablecard .ant-table-thead > tr > th {
   font-size: var(--tp-fs-sm);
-  font-weight: 500;
-  color: var(--tp-text-3);
+  font-weight: 600;
+  color: var(--tp-text-2);
+  letter-spacing: .01em;
   text-transform: none;
 }
-.tp-tablecard .ant-table-tbody > tr > td { font-size: var(--tp-fs-md); }
+/* 表格里全是数字（耗时/条数/ID/IP），等宽数字让列在视觉上对齐，扫描成本直接减半 */
+.tp-tablecard .ant-table-tbody > tr > td { font-size: var(--tp-fs-md); font-variant-numeric: tabular-nums; }
 .tp-tablecard .ant-table-thead > tr > th::before { display: none; }
 .tp-tablecard .ant-pagination { margin: 0; }
+/* 列宽保底：AdminTable 把业务列 width 合计写进 --tp-table-min（≥800px 时）。
+   antd 默认 table-layout:auto，容器一窄就把 200px 的列压成 40px——中文一字一行、
+   表头撑成 100px 高（2026-11-25 场景编排实机）。给 table 一个 min-width 后，
+   colgroup 的 width 才生效，多出的列由 .ant-table-content 横向滚动。
+   不用 scroll.x：那条路会让 rc-table 多渲染一套表头，且和满高页的 flex 链打架（见下）。 */
+.tp-tablecard[style*="--tp-table-min"] .ant-table table { min-width: var(--tp-table-min); }
 
 /* 满高的表格卡：外层是 .tp-fill-body 时才生效（其余列表页一行不改）。
    此前本页 min-height 实测 0px、纯内容撑高——空表 295px 的小卡浮在 915px 视口里
@@ -514,17 +910,88 @@ body {
 /* 面板里的表格不再自带边框：一个面板只许一层框，此前是「卡里再套一张带框的卡」。
    类名要写在 .tp-tablecard 之后（同特异性，后来者胜）。 */
 .tp-inpanel { border: 0; border-radius: 0; }
-/* 只把**空表**的 table 拉到满高，让「暂无数据」在卡里垂直居中（实测空态块 497–621，
-   正好落在 657 高的正文中段）。有数据时不许拉：table{height:100%} 会把 3 行 66px 的
-   行撑成 203px 摊满整屏——那是把空态的解法套在有数据的页面上。 */
-.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-content > table,
-.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-body > table,
-.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-placeholder { height: 100%; }
-.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-placeholder > td {
-  height: 100%;
-  border-bottom: none;
-  vertical-align: middle;
+
+/* 列表面板（ui/ListPanel.tsx）：候选/组织/运行记录等 17 个列表页的统一骨架。
+   工具栏与表住在同一张卡里，卡吃满列高，卡体是 flex 列——于是「工具条 / 表 / 卡底脚注」
+   三段共用一条外框，底边与左树卡对齐（此前工具栏浮在页面底色上，表另起一张卡）。 */
+.tp-listpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.tp-listpanel > .ant-card-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 工具栏的内边距只在这一处：12 12 0（左右与表同宽、上留呼吸位、下由 .tp-filterbar 的 12 给） */
+.tp-panel-toolbar { padding: 12px 12px 0; flex: 0 0 auto; }
+/* 面板里的表自动免边框（不必每页再挂 .tp-inpanel：漏挂就是「两层框」） */
+.tp-listpanel .tp-tablecard { border: 0; border-radius: 0; background: transparent; }
+/* 卡片墙版的面板（设备管理）：卡体就是滚动区，墙在里面铺开。
+   2026-11-26 二次统一——此前工具栏 / 墙 / 脚注是三个各自贴着页面底色的块，
+   现在与接口管理页一样「一张卡装下工具栏 + 内容 + 卡底页码」。 */
+.tp-listpanel .tp-device-wall {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
 }
+.tp-device-wall--empty { justify-content: center; }
+/* 空态不再自带一张卡（面板本身就是容器）：一句空态 + 一段口径说明居中排 */
+.tp-device-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+}
+.tp-device-empty .ant-typography { max-width: 720px; }
+/* 面板卡底：页码与脚注一行（与 AdminTable 的 cardFooter 同一内边距与分隔线） */
+.tp-panel-foot { flex: 0 0 auto; padding: 10px 12px; border-top: 1px solid var(--tp-border); }
+/* API Mock 的服务卡：它不是正文，是选中规则的入口——按内容高，最多 320 再内部滚，
+   剩下的高度全给下面的规则卡。 */
+.tp-listpanel--services { flex: 0 0 auto; max-height: 320px; margin-bottom: 12px; }
+.tp-panel-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 8px; }
+/* 面板内的提示条（取数失败 / 功能已关闭）：左右让出与工具栏同宽的 12px，且不参与
+   「谁吃剩余高度」的争夺（否则表会被它挤扁）。 */
+.tp-panel-alert { flex: 0 0 auto; margin: 0 12px 12px; }
+/* 面板正文：吃剩余高度、内部滚动、四周 12px（版本视图这类「不是表」的正文用它） */
+.tp-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; }
+/* 版本视图：元信息分区（不再套第二张卡）+ 资产卡网格 */
+.tp-vv-meta { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--tp-border); }
+.tp-vv-assets { display: flex; gap: 12px; flex-wrap: wrap; }
+.tp-vv-assets > .ant-card { width: 200px; flex: 0 0 200px; box-shadow: var(--tp-shadow-s1); }
+.tp-vv-count { font-size: 28px; line-height: 1.2; font-weight: 600; color: var(--tp-text-1); }
+
+/* 卡内小标题（规则 · 服务名）：只在需要标明「这块是在给谁配」时出现 */
+.tp-panel-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  margin-bottom: 8px;
+  color: var(--tp-text-1);
+}
+.tp-panel-heading .ant-typography { margin: 0; }
+/* 数据集右卡：编辑网格在卡体里滚（列多横滚、行多纵滚），不与工具栏抢高度 */
+.tp-ds-grid { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 12px 0; }
+/* 面板里的占位（未选中对象 / 无内容）：顶部对齐而不是整屏正中。
+   垂直居中在「整块面板都空」时看起来像页面没加载完——一段 56px 的留白 + 内容，
+   读起来才是「从这里开始」而不是「这里坏了」。 */
+.tp-empty-fill {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 56px 24px;
+  flex: 0 0 auto;
+}
+/* 表格空态：固定一段 240px，不再把 table 拉满整屏。
+   2026-12-02 推翻此前「垂直居中」的做法：空表居中在 915px 视口里要吃掉 400–600px
+   空白，一屏信息量只剩一行字，比空表本身更像故障。240px 是「表头 + 一段提示 + 主动作」
+   的自然高度，剩下的空间留给工具栏与后续内容。 */
+.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-placeholder > td {
+  height: 240px;
+  border-bottom: none;
+  vertical-align: top;
+}
+.tp-fill-body .tp-tablecard .ant-table-empty .ant-table-placeholder .ant-empty { padding-top: 32px; }
 
 /* 工具栏按钮：同屏只允许一个主按钮（§11.6.6 红线），其余为次级——这里只统一高度与间距 */
 .tp-page-actions .ant-btn { font-size: var(--tp-fs-md); }
@@ -815,7 +1282,13 @@ body {
 .tp-node-running { animation: tp-breathe 1.2s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
   .tp-node-running { animation: none; outline: 2px solid var(--tp-func-processing); }
-  *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+  /* rc-trigger measures popup geometry synchronously; a non-zero `all` transition reads the old -1000vw position. */
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    transition-delay: 0s !important;
+    animation-delay: 0s !important;
+  }
 }
 
 /* Ctrl+K 直达元素库（R121）：?q=<元素id> 落点的那一行标出来。
@@ -829,25 +1302,230 @@ body {
 .ant-empty .ant-empty-image { height: 56px; margin-bottom: 8px; }
 .ant-empty .ant-empty-image svg { filter: grayscale(1); opacity: .5; }
 :root[data-theme="dark"] .ant-empty .ant-empty-image svg { opacity: .55; }
-.ant-empty .ant-empty-description { color: var(--tp-text-3); font-size: var(--tp-fs-md); }
+.ant-empty .ant-empty-description { color: var(--tp-text-2); font-size: var(--tp-fs-md); }
 
 /* 空态：线稿插画容器（内容由 StateView 组件画） */
-.tp-empty { padding: 40px 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--tp-text-3); }
-.tp-empty-icon { color: var(--tp-border-hover); }
-.tp-empty-title { font-size: var(--tp-fs-md); color: var(--tp-text-2); }
-.tp-empty-desc { font-size: var(--tp-fs-sm); color: var(--tp-text-3); max-width: 460px; text-align: center; line-height: 20px; }
+.tp-empty { padding: 28px 16px; display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--tp-text-3); }
+/* 图标从 border-hover（#BEC7CF，1.5:1）提到 text-4：原来淡到只剩一个轮廓，
+   空态整块读起来像「加载中的骨架」。 */
+.tp-empty-icon { color: var(--tp-text-4); }
+.tp-empty-title { font-size: var(--tp-fs-md); font-weight: 600; color: var(--tp-text-1); }
+.tp-empty-desc { font-size: var(--tp-fs-sm); color: var(--tp-text-2); max-width: 460px; text-align: center; line-height: 20px; }
 
-/* ───────────── 场景页「新建场景」自绘菜单（D290） ───────────── */
-/* 原来用 antd Dropdown：rc-trigger 在弹层挂载/入场首帧测量（antd slide 首帧
+/* ───────────── 锚点菜单（D290/D291） ───────────── */
+/* 原用 antd Dropdown：rc-trigger 在弹层挂载/入场首帧测量（antd slide 首帧
    transform: scale(0)，宽高为 0 时按 `scaleX === 0` 放弃对齐），DPR 1.25 的内置
    浏览器里弹层还会停在预定位 -1000vw/-1000vh（实测 -9600px/-6320px），菜单永久
-   留在视口外——用户只看到滚动条闪一下。自绘版在点击时按按钮实时 rect 定位
+   留在视口外——用户只看到滚动条闪一下。ui/AnchorMenu 在点击时按按钮实时 rect 定位
    fixed 菜单，坐标不经过二次测量，也不再参与文档滚动区域计算。 */
-.tp-new-menu-mask { position: fixed; inset: 0; z-index: 1049; }
-.tp-new-menu {
+.tp-anchor-menu-mask { position: fixed; inset: 0; z-index: 1049; }
+.tp-anchor-menu {
   position: fixed; z-index: 1050; min-width: 134px; padding: 4px;
   background: var(--tp-bg-elevated); border-radius: var(--tp-radius-md);
   box-shadow: var(--tp-shadow-s2);
 }
-.tp-new-menu .ant-menu { border: 0; background: transparent; box-shadow: none; }
-.tp-new-menu .ant-menu-item { height: 32px; line-height: 32px; margin: 2px 0; padding-inline: 10px; }
+.tp-anchor-menu .ant-menu { border: 0; background: transparent; box-shadow: none; }
+.tp-anchor-menu .ant-menu-item { height: 32px; line-height: 32px; margin: 2px 0; padding-inline: 10px; }
+
+/* D291：表头「全选复选框 + 选择范围箭头」（MS 的选择所有数据/可见数据入口） */
+.tp-sel-head { display: inline-flex; align-items: center; gap: 2px; }
+.tp-sel-head-caret { min-width: 18px; width: 18px; height: 22px; padding: 0; color: var(--tp-text-3); }
+.tp-sel-head-caret:hover { color: var(--tp-text-1); }
+/* ── 模型配置：供应商卡片 + 模型目录（2026-11-26）──────────────────────────
+   版式对齐主流客户端的供应商页：一张卡 = 一家厂商（密钥/地址/协议/重试），
+   展开后是它的模型目录；卡片之间 12、卡片内 16，与全站 --tp-gap-* 同一套。 */
+.tp-modelcfg-top {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.tp-kind-note {
+  margin: -4px 0 12px; padding: 8px 12px; border-radius: var(--tp-radius-md);
+  background: var(--tp-bg-2); color: var(--tp-text-2); font-size: var(--tp-fs-sm);
+}
+.tp-prov-list { display: flex; flex-direction: column; gap: 12px; }
+.tp-prov-card {
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg);
+  background: var(--tp-bg-container);
+}
+.tp-prov-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 12px 16px;
+}
+.tp-prov-head-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tp-prov-name { font-size: var(--tp-fs-lg); font-weight: 500; }
+.tp-prov-count { color: var(--tp-text-3); font-size: var(--tp-fs-sm); }
+.tp-prov-dot {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--tp-border-hover); flex: none;
+}
+.tp-prov-dot[data-on="1"] { background: var(--tp-color-success, #3fa66a); }
+.tp-prov-body { border-top: 1px solid var(--tp-border); padding: 16px; }
+.tp-prov-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+/* 模型配置页专属：同一组类在左栏字段定义处是 flex 列，这里旧样式块曾全局覆盖成 block。
+   收窄到 .tp-prov-body 作用域，两个页面各用各的口径。 */
+.tp-prov-body .tp-field { display: block; margin-bottom: 12px; }
+.tp-prov-body .tp-field-label {
+  display: flex; align-items: center; gap: 4px; margin-bottom: 6px;
+  color: var(--tp-text-2); font-size: var(--tp-fs-sm);
+}
+.tp-prov-body .tp-field-hint { color: var(--tp-text-3); font-size: var(--tp-fs-sm); margin-top: 4px; }
+.tp-field-ok { color: var(--tp-color-success, #3fa66a); font-size: var(--tp-fs-sm); margin-top: 6px; }
+.tp-help {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--tp-border-hover);
+  color: var(--tp-text-3); font-size: 10px; cursor: help;
+}
+.tp-prov-section {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+  color: var(--tp-text-2); font-size: var(--tp-fs-sm);
+}
+.tp-caret { transition: transform .15s ease; }
+.tp-caret-open { transform: rotate(90deg); }
+.tp-prov-advanced { padding: 12px 0 0 16px; }
+.tp-models-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.tp-model-list { display: flex; flex-direction: column; gap: 12px; }
+.tp-model-row {
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md); padding: 10px 12px;
+}
+.tp-model-row-head { display: flex; align-items: center; gap: 8px; }
+.tp-model-drag { color: var(--tp-text-3); cursor: grab; flex: none; }
+.tp-model-row-body { padding: 12px 0 4px 22px; display: flex; flex-direction: column; gap: 10px; }
+.tp-model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tp-model-grid .tp-field-hint { margin-top: 0; align-self: center; }
+.tp-reason { border-top: 1px dashed var(--tp-border); padding-top: 10px; }
+.tp-reason-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.tp-level-head {
+  display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px;
+  color: var(--tp-text-3); font-size: var(--tp-fs-sm); margin-bottom: 4px;
+}
+.tp-level-row { display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px; margin-bottom: 8px; }
+.tp-prov-foot {
+  display: flex; justify-content: flex-end; gap: 8px;
+  margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tp-border);
+}
+.tp-prov-models { padding: 0 16px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tp-fetched-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 4px;
+  border-bottom: 1px solid var(--tp-border);
+}
+.tp-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+.tp-preset-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  min-width: 0; overflow: hidden;
+  padding: 10px 12px; text-align: left; cursor: pointer;
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md);
+  background: var(--tp-bg-container); color: var(--tp-text-1);
+}
+.tp-preset-item:hover { border-color: var(--tp-border-hover); background: var(--tp-bg-2); }
+.tp-preset-item > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 模块树（2026-12-02 按 MeterSphere 复刻）─────────────────────────────
+   四层：顶栏（协议 / 搜索 / 更多操作）、回收站行、树行、底部新建模块。
+   行高 38、缩进 22（与 Tree 的 indentSize 同步），计数右对齐紫色（--tp-tree-count），
+   动作三枚只在悬停/聚焦时占位——MS 悬停时计数会被三枚钮顶到左边，这就是它的读法。
+   行底色用 --tp-bg-hover（不是 --tp-bg-selected）：MS 的选中/悬停是同一层浅灰。 */
+.tp-modtree { display: flex; flex-direction: column; min-height: 0; }
+
+.tp-modtree-toolbar { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; padding-bottom: 10px; }
+.tp-modtree-proto {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  flex: 0 0 auto; min-width: 62px; height: var(--tp-metric-control-h); padding: 0 7px;
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md);
+  background: var(--tp-bg-container); color: var(--tp-text-1);
+  font-size: var(--tp-fs-md); line-height: 1;
+}
+.tp-modtree-proto .anticon { font-size: 12px; color: var(--tp-text-4); }
+.tp-modtree-searchgroup { display: flex; align-items: stretch; flex: 1 1 auto; min-width: 0; }
+.tp-modtree-searchgroup .ant-input-affix-wrapper {
+  flex: 1 1 auto; min-width: 0; height: var(--tp-metric-control-h);
+  padding: 0 6px; border-start-end-radius: 0; border-end-end-radius: 0;
+  border-inline-end: 0; background: var(--tp-bg-container);
+}
+.tp-modtree-searchgroup .ant-input-affix-wrapper .ant-input { font-size: var(--tp-fs-md); }
+.tp-modtree-searchgroup .ant-input-prefix { color: var(--tp-text-4); margin-inline-end: 4px; }
+.tp-modtree-searchgroup .ant-input-affix-wrapper-focused { position: relative; z-index: 1; }
+.tp-modtree-more.ant-btn {
+  flex: 0 0 auto; height: var(--tp-metric-control-h); padding: 0 6px;
+  border-start-start-radius: 0; border-end-start-radius: 0;
+  background: var(--tp-bg-table-head); color: var(--tp-text-2);
+  font-size: var(--tp-fs-sm); box-shadow: none;
+}
+.tp-modtree-more.ant-btn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); border-color: var(--tp-border); }
+.tp-modtree-more.ant-btn .anticon { font-size: 12px; color: var(--tp-text-4); margin-inline-start: 2px; }
+
+/* 回收站：树外第一行，形状与树行一致（图标 + 文本 + 右对齐计数） */
+.tp-modtree-recycled {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 38px;
+  padding: 0 4px; margin-bottom: 2px; border: 0; border-radius: var(--tp-radius-sm);
+  background: transparent; color: var(--tp-text-1); font-size: var(--tp-fs-md);
+  text-align: left; cursor: pointer;
+}
+.tp-modtree-recycled:hover, .tp-modtree-recycled[aria-pressed="true"] { background: var(--tp-tree-row-bg); }
+.tp-modtree-recycled .tp-modtree-name { font-weight: 500; }
+
+/* 树本体：去掉 antd 的行间隙，行高交给内容 */
+.tp-modtree .ant-tree { background: transparent; font-size: var(--tp-fs-md); }
+.tp-modtree .ant-tree-list-holder-inner { gap: 0; }
+.tp-modtree .ant-tree-treenode {
+  display: flex; align-items: center; width: 100%;
+  height: 38px; padding: 0; margin: 0;
+}
+.tp-modtree .ant-tree-indent-unit, .tp-modtree .ant-tree-switcher { width: 22px; }
+.tp-modtree .ant-tree-switcher {
+  display: flex; align-items: center; justify-content: center;
+  height: 38px; line-height: 38px; color: var(--tp-text-4);
+}
+.tp-modtree .ant-tree-node-content-wrapper {
+  display: flex; align-items: center; flex: 1 1 auto; min-width: 0;
+  height: 38px; line-height: 38px; padding: 0 4px; border-radius: var(--tp-radius-sm);
+}
+.tp-modtree .ant-tree-node-content-wrapper:hover { background: var(--tp-tree-row-bg); }
+.tp-modtree .ant-tree-node-selected,
+.tp-modtree .ant-tree-node-selected:hover { background: var(--tp-tree-row-bg); color: var(--tp-text-1); }
+.tp-modtree .ant-tree-title { flex: 1 1 auto; min-width: 0; display: block; }
+.tp-modtree .ant-tree-switcher-noop { visibility: hidden; }
+
+/* 三角展开符：CSS 画的，与 MS 的实心小三角同形；折叠时转 -90° */
+.tp-modtree-caret {
+  width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent;
+  border-top: 6px solid var(--tp-text-4); transition: transform .12s ease;
+}
+.tp-modtree-caret--closed { transform: rotate(-90deg); }
+
+.tp-modtree-row { display: flex; align-items: center; gap: 8px; height: 100%; min-width: 0; }
+.tp-modtree-folder { display: inline-flex; align-items: center; flex: 0 0 auto; font-size: 15px; color: var(--tp-text-2); }
+.tp-modtree-name {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-align: left; font-weight: 400;
+}
+
+/* 计数：Tag 只为保留测试钩子，外观压成纯文本 */
+.tp-modtree .tp-modtree-count.ant-tag {
+  flex: 0 0 auto; margin: 0; padding: 0; border: 0; background: transparent;
+  color: var(--tp-tree-count); font-size: var(--tp-fs-md); line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 行内动作：默认不占位（这样非悬停行的计数贴着右缘，与 MS 一致），悬停才铺开 */
+.tp-modtree-actions { display: none; align-items: center; gap: 2px; flex: 0 0 auto; }
+.tp-modtree .ant-tree-treenode:hover .tp-modtree-actions,
+.tp-modtree .ant-tree-treenode:focus-within .tp-modtree-actions { display: inline-flex; }
+.tp-modtree-act.ant-btn {
+  width: 22px; min-width: 22px; height: 22px; padding: 0;
+  color: var(--tp-tree-action); font-size: 14px;
+}
+.tp-modtree-act.ant-btn:hover { color: var(--tp-tree-action); background: var(--tp-bg-hover); }
+
+.tp-modtree-new { border-top: 1px solid var(--tp-split); margin-top: 4px; padding-top: 4px; }
+
+/* W4 弹层兜底：页面里散落的 Drawer/Modal 宽度（480~960 / 100%）不逐个改，
+   在全局给一层视口约束；窄屏不再出现超出视口的弹层。 */
+.ant-drawer-content-wrapper { max-width: calc(100vw - 16px); }
+.ant-modal { max-width: calc(100vw - 16px); }
+.ant-drawer-content, .ant-modal-content { max-width: 100%; }
+
+/* W4 矮屏：满高页的 min-height 下限在 ≤600px 高视口会把整页顶出滚动条，
+   违背「页面本身不滚」。此时允许 .tp-fill 自身按内容滚，画布/表格的内滚链照旧。 */
+@media (max-height: 600px) {
+  .tp-fill, .tp-fill-stack { min-height: 0; }
+  [data-testid="page-scene-editor"].tp-fill { min-height: 0 !important; }
+}

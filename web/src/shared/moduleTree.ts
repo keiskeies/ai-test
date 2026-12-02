@@ -8,6 +8,29 @@
 //    include 本来就罩着 src/shared/**，不必为它扩配置。ModNode 的类型从 api/ModuleTree 引。
 import type { ModNode } from "../api/ModuleTree";
 
+/**
+ * 后端节点（生成物里 `parent_id` 是可选的 `?: string | null`）归一成 {@link ModNode}。
+ *
+ * 元素页原有一份本地实现，D303 起 UI 用例页与 ADB 用例页也要接树——第三份不再复制，
+ * 提到这里（本模块是纯 TS，只做类型转换，不碰 React）。
+ */
+interface WireModuleNode {
+  id: string;
+  parent_id?: string | null;
+  name: string;
+  sort: number;
+  status: string;
+  count: number;
+  children: WireModuleNode[];
+}
+
+export function toModNode(n: WireModuleNode): ModNode {
+  return {
+    id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort,
+    status: n.status, count: n.count, children: n.children.map(toModNode),
+  };
+}
+
 /** 模块树摊平成下拉选项（缩进表层级），与接口页同款。 */
 export function flatten(nodes: ModNode[], depth = 0): { value: string; label: string }[] {
   return nodes.flatMap((n) => [

@@ -12,7 +12,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import Boolean, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -54,6 +54,8 @@ class CaseReview(ProjectScopedMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     pass_rule: Mapped[str] = mapped_column(String(8), nullable=False, default="single")
+    # D291：标签逗号串（shared/tags.py 统一读写，精确筛选用 FIND_IN_SET）；空 = 无标签。
+    tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     start_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     end_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     # 是否已有人提交过结论（只为状态筛选/展示；结论本身的真相在关联行与历史里）
@@ -104,3 +106,23 @@ class CaseReviewResult(Base):
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class CaseReviewFollower(Base):
+    """评审关注人（D334，审计 A7）：真相是「这一行在不在」，不建 followed 冗余列。
+
+    形状与 `ApiDefinitionFollower`（D333）/ `plan_follower`（0043）逐字同构：复合主键
+    (review_id, user_id) 一人一条，`project_id` 冗余带索引给列表页 `followed_by_me`
+    直接按项目过滤。**无外键**（全仓纪律），级联写在 `review_delete` 里显式删。
+
+    与接口/用例那三类唯一的差别：**评审没有回收站**，`review_delete` 是硬删，所以这里
+    不存在「软删不清、恢复后关注还在」那一条分叉——删了评审就必须清掉关注行。
+    """
+
+    __tablename__ = "case_review_follower"
+
+    review_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))

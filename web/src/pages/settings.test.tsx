@@ -92,19 +92,33 @@ describe("设置页 Tab 角色门控（判据第 3 条 UI 面 / §11.4.26 审计
     expect(screen.queryByRole("tab", { name: "平台用户" })).toBeNull();
   });
 
-  it("系统管理员：审计 Tab 在，点开真的拉 GET /audit", async () => {
-    setUser(true); // is_system_admin → patternsForProject 短路 ["*"]
-    const calls = mockBackend([{
-      id: "a1", ts: "2026-11-16T01:00:00+00:00", user_id: "u1", user_name: "张三",
-      entry: "http", action: "env_create", target: "p1", ok: true, diff: null,
-    }]);
+  it("系统管理员：本页也不再有平台用户/审计日志 Tab（它们已拆成 /system/users、/system/audit-logs 独立页）", async () => {
+    setUser(true);
     renderPage();
-    const tab = await screen.findByRole("tab", { name: "审计日志" });
-    fireEvent.click(tab);
-    await screen.findByTestId("tab-audit");
-    // tab-audit 是常驻壳，AuditTab 挂载后自己再发 GET /audit——行文本要等响应落地。
-    await waitFor(() => expect(screen.getByTestId("audit-action").textContent).toBe("env_create"));
-    expect(calls.some((u) => u.includes("/audit?"))).toBe(true);
+    await screen.findByTestId("tab-members");
+    // 2026-12-02：平台级两页已移出；这里钉的是「不再回来」，避免拆完又长出一个双入口。
+    expect(screen.queryByRole("tab", { name: "审计日志" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "平台用户" })).toBeNull();
+  });
+
+  it("消息设置 Tab 按 notify:subscription:read 渲染：窄位集（无 notify:*）时整块不画", async () => {
+    // D320：反向腿。上面两条都用 ["*"]，任何位名都命中——写死 show:true 也不会红，
+    // 所以「读位决定入口」必须单独钉一次。这里给一份只有 project:member:read 的位集
+    // （成员 Tab 的 show 恒真，所以页仍在，只是消息设置必须消失）；把 settings.tsx
+    // 的 canReadSubscriptions 换成常量 true，本行红。
+    setUser(false);
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal",
+      my_role: "MEMBER", my_perms: ["project:member:read"] } });
+    renderPage();
+    await screen.findByTestId("tab-members");
+    expect(screen.queryByRole("tab", { name: "消息设置" })).toBeNull();
+    // 内置 READONLY（["*:read"]）按词表应当命中——读位以 :read 结尾不是随手写的
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal",
+      my_role: "READONLY", my_perms: ["*:read"] } });
+    cleanup();
+    renderPage();
+    await screen.findByTestId("tab-members");
+    expect(screen.getByRole("tab", { name: "消息设置" })).not.toBeNull();
   });
 
   it("成员钮跟 my_perms 走：READONLY 角色 + 服务端显式 project:member:manage → 钮回来", async () => {
@@ -123,45 +137,44 @@ describe("设置页 Tab 角色门控（判据第 3 条 UI 面 / §11.4.26 审计
 });
 
 // ── settings-body / settings-tabs（settings.tsx:59/64）补账 ──────────────────
-// settings-body 的钉法：有序内容逐字（「当前项目「X」·我的角色 Y」——name 与 my_role
-// 接错一根、或 isSysAdmin 条件后缀翻反，toBe 立刻红）+ 段落必须先于 Tabs 出现（顺序换
-// 掉即红）。settings-tabs 的钉法：① testid 落在 Tabs 根（同时罩住 tab 栏与面板，挪到
-// 段落上就红）；② destroyInactiveTabPane 是真销毁——切走的 pane 从 DOM 消失（不是
+// settings-body 的钉法（2026-12-01 改）：抬头那行「当前项目「X」·我的角色 Y」整体删除——
+// 项目名顶栏切换器就是它，同屏画两遍不增信息（业主指认多余）。口径与 api.tsx:1684、
+// bench.tsx:105 的「项目名不在页面里复制第二份」一致。故 body.children[0] 就是 Tabs 根
+// （抬头复活即红），且「当前项目」「我的角色」两个字样都不许再出现在 body 里。
+// settings-tabs 的钉法：① testid 落在 Tabs 根（同时罩住 tab 栏与面板，挪走就红）；
+// ② destroyInactiveTabPane 是真销毁——切走的 pane 从 DOM 消失（不是
 // -tabpane-hidden 挂着），再切回是重新挂载并重新拉数（请求计数 +1，藏起来的 pane 不会）；
-// ③ Tab 集合由权限推导：非管理员 my_perms ["*"] 也只有「项目成员/项目设置/平台运维/模板与字段/角色」
-// 五枚（三个平台 Tab 全被 isSysAdmin 闸掉，含此前从没被断言过的「模型配置」），系统管理员八枚全在且有序。
+// ③ Tab 集合由权限推导，但**顺序来自 settings.tsx 的静态表**：项目级一段（成员/角色/执行配置/
+// 模板与字段/缺陷状态/消息设置）在前，平台级一段（平台用户/审计日志）在后。
+// 权限只剔除、不重排——这条正是 2026-11-26 重组要钉住的不变量：同一功能在不同角色下位置相同。
 // D192：「模板与字段」按 project:template:read 渲染（四枚内置角色的 glob 都盖得住）。
-// D203：「平台运维」按三块登记面的读位渲染（`*:read` 盖得住）。
+// D203：「集成与资源」按三块登记面的读位渲染——2026-12-02 拆成 /integrations 等三页，本页不再有。
 
 /** 当前 Tab 栏的标签序列（按 DOM 顺序——items 数组顺序就是它，增删/换序都会红）。 */
 function tabLabels(): string[] {
   return screen.getAllByRole("tab").map((t) => t.textContent ?? "");
 }
 
-describe("settings-body：有序内容与条件后缀（settings.tsx:59-65）", () => {
-  it("settings-body：抬头逐字 = 当前项目名 + my_role（字段接错即红），且段落先于 Tab 栏；非平台管理员没有「（平台管理员）」后缀", async () => {
+describe("settings-body：抬头已删，Tabs 是第一个子节点（settings.tsx:59-65）", () => {
+  it("settings-body：「当前项目/我的角色」抬头不再渲染（两种角色都不许出现），body 第一子节点就是 Tabs", async () => {
+    // 非平台管理员腿
     setUser(false);
     renderPage();
     const body = await screen.findByTestId("settings-body");
-    // 逐字钉 :61 的模板串：{project.name} 与 {project.my_role} 互换、少个「·」都红。
-    // 注：本行的期望值随「生码 → 中文名」的展示改动更新（PROJECT_ADMIN → 项目管理员，
-    // 词表来自 shared/roleName.ts）——这是可见文案的翻译，不是放宽业务断言：
-    // 项目名与角色仍是逐字比对，字段接错/后缀翻反照样红。
-    const head = body.querySelector(".ant-typography") as HTMLElement;
-    expect(head.textContent).toBe("当前项目「履约」·我的角色 项目管理员");
-    // 有序内容：body 的第一个直接子节点是抬头段，第二个是 Tabs（顺序倒装即红）
-    expect(body.children[0]).toBe(head);
-    expect(body.children[1].className).toContain("ant-tabs");
-    // 条件假腿：is_system_admin=false → 「（平台管理员）」一个字都不许出现（写死永远红）
-    expect(body.textContent).not.toContain("平台管理员");
-  });
-
-  it("settings-body：系统管理员 → 同一抬头多出「（平台管理员）」后缀（条件真腿，写死没有也红）", async () => {
-    setUser(true); // is_system_admin → patternsForProject 短路 ["*"]
+    expect(screen.queryByText(/我的角色/)).toBeNull();
+    expect(body.textContent).not.toContain("当前项目");
+    expect(body.textContent).not.toContain("我的角色");
+    // 抬头删掉后 Tabs 顶上来：第一直接子节点即 tab 根（把抬头加回去即红）
+    expect(body.children[0].className).toContain("ant-tabs");
+    cleanup();
+    // 平台管理员腿：同样不该因为「是管理员」就把抬头带回来
+    setUser(true);
     renderPage();
-    const body = await screen.findByTestId("settings-body");
-    const head = body.querySelector(".ant-typography") as HTMLElement;
-    expect(head.textContent).toBe("当前项目「履约」·我的角色 项目管理员（平台管理员）");
+    const body2 = await screen.findByTestId("settings-body");
+    expect(body2.textContent).not.toContain("当前项目");
+    expect(body2.textContent).not.toContain("我的角色");
+    expect(body2.textContent).not.toContain("平台管理员");
+    expect(body2.children[0].className).toContain("ant-tabs");
   });
 });
 
@@ -202,42 +215,24 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
     await waitFor(() => expect(treeGets()).toBe(2)); // 第二次激活 = 第二次请求（销毁重建的铁证）
   });
 
-  it("settings-tabs：非平台管理员即使 my_perms=[\"*\"] 也只有 项目成员/项目设置/平台运维/模板与字段/缺陷状态/角色——平台用户/审计日志/模型配置/MCP/Skills 都被 isSysAdmin 闸掉", async () => {
+  it("settings-tabs：非平台管理员即使 my_perms=[\"*\"] 也只有 项目成员/角色/执行配置/模板与字段/缺陷状态/消息设置——平台用户/审计日志 都被 isSysAdmin 闸掉", async () => {
     setUser(false);
     renderPage(); // PROJECT_ADMIN + ["*"]：system:* 与 model:cfg:* 位「有」，但 isSysAdmin=false
     await screen.findByTestId("tab-members");
-    // 有序全量集合：多一枚少一枚换序都红（「模型配置」此前从未被断过，摘掉它的 isSysAdmin 闸这里红）
+    // 有序全量集合：多一枚少一枚换序都红。项目级 6 枚在前（角色紧跟成员，不再排到平台段后面）。
+    // 2026-12-02：服务集成/资源池/插件登记拆成独立页（/integrations 等），本页不再有「集成与资源」。
     // D267：「缺陷状态」是项目级配置（defect:flow:manage），不跟 isSysAdmin 走——["*"] 角色必须有。
-    expect(tabLabels()).toEqual(["项目成员", "项目设置", "平台运维", "模板与字段", "缺陷状态", "角色"]);
+    // D320：「消息设置」是项目级订阅（notify:subscription:read），同理不跟 isSysAdmin 走。
+    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
   });
 
-  it("settings-tabs：系统管理员 → 十一枚 Tab 全在且按 items 顺序（平台用户/审计日志/模型配置/MCP/Skills 的 isSysAdmin 真腿）", async () => {
-    setUser(true); // patternsForProject 短路 ["*"]：model:cfg:read 也命中
+  it("settings-tabs：两枚平台 Tab 移出后，标签序列回到纯项目级 6 枚（管理员同集）", async () => {
+    setUser(true); // patternsForProject 短路 ["*"]
     renderPage();
     await screen.findByTestId("tab-members");
-    // D270：组织已移出本页，独立成 /orgs（组织管理员非系统管理员也要有入口）。
-    expect(tabLabels()).toEqual(["项目成员", "平台用户", "项目设置", "平台运维", "模板与字段", "缺陷状态", "审计日志", "模型配置", "MCP 服务", "Skills", "角色"]);
-    // Tab 在 ≠ 内容在：destroyInactiveTabPane 下未激活的平台用户面板不预先挂载
-    expect(screen.queryByTestId("tab-users")).toBeNull();
-  });
-
-  it("平台用户 Tab：selfId 真的从 auth 传到 UsersTab——自己那一行没有启停把手", async () => {
-    // 后端 user_status 对 user_id == ctx.user_id 必 400（user_services.py:89-90），所以
-    // 「自己的行给一个停用钮」= 一次注定被拒的点击。settings.tsx 传的是 user?.id ?? ""，
-    // 这条把它改成任何常量（含 ""）都红：两行都会长出把手。
-    setUser(true);
-    mockBackend([
-      { id: "u1", account: "a", name: "张三", email: null, is_system_admin: true, status: "active" },
-      { id: "u9", account: "other", name: "别人", email: null, is_system_admin: false, status: "active" },
-    ]);
-    renderPage();
-    fireEvent.click(await screen.findByRole("tab", { name: "平台用户" }));
-    await screen.findByTestId("tab-users");
-    await screen.findAllByTestId("user-account");
-    const toggles = await screen.findAllByTestId("user-toggle");
-    expect(toggles).toHaveLength(1);
-    const row = toggles[0].closest("tr") as HTMLElement;
-    expect(row.textContent).toContain("别人");
-    expect(row.textContent).not.toContain("张三");
+    // D270：组织已移出本页，独立成 /orgs。
+    // D265/D266：MCP / Skills 收成独立页；2026-11-26：模型配置独立成 /models；
+    // 2026-12-02：集成与资源拆成三页，平台用户 / 审计日志也各自成页——本页只剩项目级配置。
+    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
   });
 });

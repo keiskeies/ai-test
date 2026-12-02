@@ -39,9 +39,9 @@
 //    {project_id, scope_type, items}，scope_type 走 GlobalConfigUpdateIn.pattern 的词表
 //    ^(VAR|HEADER|ASSERT|EXTRACT)$（schemas.py:45；四作用域 SCOPES services.py:197 = 顶格 `^SCOPES`；
 //    ⚠ 别引 :108 —— 那行是另一个端点 env_list 注册块里的 perm）；
-//    ASSERT+EXTRACT 条数提示行「已保存 N 条全局断言/提取配置（存而未用…）」：执行侧
-//    resolve_env 只读 VAR/HEADER（env/services.py:255/258，在 `async def resolve_env` 内），models.py:21 自述「存而不用」，
-//    旧句「1B 执行链路生效」是假话；条数仍是真数，必须保留；保存后必重拉
+//    ASSERT+EXTRACT 条数提示行「已保存 N 条项目级断言/提取配置（仍未接入执行）」：项目级
+//    GlobalConfig 的 ASSERT/EXTRACT 至今没有消费者（D395 的环境级全局断言/提取是另一段
+//    config，不走这里）；条数仍是真数，必须保留；保存后必重拉
 //    （GET services.py `async def global_config_get` = 206，GlobalConfigOut.scopes schemas.py:49-50。
 //    ⚠ 别引 :114 —— 那行是 `async def env_list`，本仓有 10 个 services.py，
 //    只写 basename 的引用连普查都判不了「指哪个文件」）。
@@ -78,6 +78,25 @@ const E2: EnvRow = { id: "e2", project_id: "p1", name: "beta", position: 1, conf
 const E3: EnvRow = { id: "e3", project_id: "p1", name: "aaa", position: 1, config: {} };
 const PAGE1: EnvRow[] = [E2, E1, E3];
 const CREATED: EnvRow = { id: "e9", project_id: "p1", name: "新环境", position: 2, config: {} };
+/** 环境配置扩展段的默认回传值（与 backend env/services.HTTP_DEFAULTS、blankScript 同尺）：
+ *  保存时三段必须显式写回，不能靠后端默认值——「把开关改回关」不发键就继承旧值。 */
+const HTTP_BODY = { follow_redirects: false, verify_ssl: true, http2: false, cookie_share: false };
+const SCRIPTS_BODY = {
+  setup: { enabled: false, code: "", language: "python" },
+  teardown: { enabled: false, code: "", language: "python" },
+};
+/** 误报判定三开关的默认回传值（与 backend shared/fake_error.py FAKE_ERROR_DEFAULTS 同尺）：
+ *  D325 起 config 多这一段，且与 http/scripts 同规矩——**每条都显式写回**，
+ *  「把 enabled 从开关回来」不发键就会被后端默认值继承成旧值。 */
+const FAKE_ERROR_BODY = {
+  enabled: false, higher_than_error: true, higher_than_success: false,
+};
+/** D395 新增段：与「显式写回」同规矩——清空/切回 none 也要发出去，否则后端保留旧配置。 */
+const ADVANCED_BODY = {
+  hosts: [], timeouts: {}, auth: { type: "none", config: {} }, assertions: [], extractors: [],
+  certificate: { mode: "none" }, databases: [],
+  tcp: { classname: "TCPClientImpl", re_use_connection: true, nodelay: false, close_connection: false },
+};
 
 function res(status: number, body: unknown) {
   return { ok: status >= 200 && status < 300, status, json: async () => body } as unknown as Response;
@@ -100,6 +119,8 @@ function mockBackend(over: {
   // 第 N 次 GET global-config 挂在这个 promise 上（按到达序取，缺省不挂）：
   // 「保存后的重拉在途」这一格用普通跑法量不到——回包总是立刻落地。
   globalGate?: (Promise<void> | undefined)[];
+  // D351：公共脚本库（环境前后置脚本引用位候选）。
+  publicScripts?: { id: string; name: string; language: string; enabled: boolean }[];
 } = {}): Call[] {
   const calls: Call[] = [];
   const take = (seq: Resp[] | undefined, i: number, okBody: Resp): Resp =>
@@ -143,6 +164,22 @@ function mockBackend(over: {
     }
     if (method === "PATCH" && /^\/api\/v1\/envs\/[^/]+$/.test(url)) {
       return res(200, E1);
+    }
+    if (method === "POST" && /^\/api\/v1\/envs\/[^/]+\/copy$/.test(url)) {
+      return res(201, { ...E1, id: "e10", name: "alpha_副本", position: 2 });
+    }
+    if (method === "GET" && url.startsWith("/api/v1/api-modules")) {
+      // 域名设置的模块候选（EnvPanel 打开管理窗即拉一次，取失败只影响「能不能选模块」）
+      return res(200, {
+        tree: [{ id: "m1", parent_id: null, name: "登录", sort: 0, status: "normal", count: 0,
+                 children: [{ id: "m2", parent_id: "m1", name: "子", sort: 0, status: "normal",
+                              count: 0, children: [] }] }],
+        recycled: [],
+      });
+    }
+    if (method === "GET" && url.startsWith("/api/v1/public-scripts")) {
+      // D351：环境前后置脚本引用位候选（缺省空库：不开开关就一个都不发请求）
+      return res(200, { items: over.publicScripts ?? [] });
     }
     if (method === "DELETE" && /^\/api\/v1\/envs\/[^/]+$/.test(url)) {
       const r = take(over.deleteResp, nDel++, { status: 200, body: { ok: true } });
@@ -267,7 +304,7 @@ describe("①b 环境下拉 Tooltip 按宿主分裂（EnvPanel.tsx:81）", () =>
     fireEvent.mouseOver(node);
     fireEvent.mouseEnter(node);
     await waitFor(() => {
-      expect(visibleTips()).toContain("调试时使用的环境：变量与公共请求头来自这里");
+      expect(visibleTips()).toContain("调试时使用的环境：变量、公共请求头、域名设置、HTTP 配置与环境脚本都来自这里");
     }, { timeout: 4000 });
     unmount();
 
@@ -278,9 +315,10 @@ describe("①b 环境下拉 Tooltip 按宿主分裂（EnvPanel.tsx:81）", () =>
     fireEvent.mouseOver(node2);
     fireEvent.mouseEnter(node2);
     await waitFor(() => {
-      expect(visibleTips()).toContain("UI 运行只取这里的变量：UI 执行核没有请求头概念，公共请求头不会注入");
+      expect(visibleTips()).toContain(
+        "UI 运行只取这里的变量（没有 base_url 时用默认域名兜底）：UI 执行核没有请求头/脚本概念");
     }, { timeout: 4000 });
-    expect(visibleTips()).not.toContain("变量与公共请求头来自这里");
+    expect(visibleTips()).not.toContain("变量、公共请求头、域名设置");
   });
 });
 
@@ -319,7 +357,11 @@ describe("③ 新建环境", () => {
     // 新建位 position=2 = max(0,1,1)+1（EnvPanel.tsx:200）
     expect(body).toEqual({
       project_id: "p1", name: "新环境", position: 2,
-      config: { vars: [["base_url", "http://127.0.0.1:9999"]], headers: [] },
+      config: {
+        vars: [["base_url", "http://127.0.0.1:9999"]], headers: [],
+        domains: [], http: HTTP_BODY, scripts: SCRIPTS_BODY, fake_error: FAKE_ERROR_BODY,
+        ...ADVANCED_BODY,
+      },
     });
     expect("timeout_ms" in body.config).toBe(false); // 留空不发键（不是 null、不是 0）
     await waitFor(() => expect(toastText()).toContain("环境已创建并选中"));
@@ -420,7 +462,11 @@ describe("⑤ 保存已有环境：PATCH 不是 POST", () => {
     // （service.py:324-332），body 里不许混进 env_id
     expect(body).toEqual({
       project_id: "p1", name: "alpha-改", position: 0,
-      config: { vars: [["k1", "v1"]], headers: [], timeout_ms: 3000 },
+      config: {
+        vars: [["k1", "v1"]], headers: [], timeout_ms: 3000,
+        domains: [], http: HTTP_BODY, scripts: SCRIPTS_BODY, fake_error: FAKE_ERROR_BODY,
+        ...ADVANCED_BODY,
+      },
     });
     await waitFor(() => expect(toastText()).toContain("环境已保存"));
     expect(envPosts(calls)).toHaveLength(0); // 保存不许走创建动词
@@ -452,7 +498,7 @@ describe("⑦ 删除环境（确认路径）", () => {
     // 所以旧句「引用它的环境选择会失效……需重新选择环境才能继续运行」描述的是一个系统
     // 已经不会发生的行为——第十道差集那一轴（文案承诺 → 兑现）。新句只说两件真事：硬删
     // 不可恢复（env 是硬删无级联）、被引用时删不掉且会点名。
-    const confirmText = await screen.findByText(/的变量与请求头会一并删除/);
+    const confirmText = await screen.findByText(/的变量、请求头、域名、HTTP 配置与前后置脚本会一并删除/);
     expect(confirmText.textContent).toContain("不可恢复");
     expect(confirmText.textContent).toContain("删不掉");
     expect(confirmText.textContent).toContain("场景");
@@ -529,18 +575,19 @@ describe("⑩ GlobalConfig 保存与四作用域", () => {
     EXTRACT: [["e1"], ["e2"]],
   };
 
-  // 钉「存而未用」而非旧句「1B 执行链路生效」：resolve_env 只读 VAR/HEADER
-  // （env/services.py:166/169），ASSERT/EXTRACT 无任何消费者（models.py:21「存而不用」）。
-  it("GET 带四作用域 → 提示行「已保存 3 条全局断言/提取配置（存而未用…）」；改变量保存 → POST body 逐字 {project_id,scope_type:'VAR',items} + toast + 重拉", async () => {
+  // 钉「仍未接入执行」而非旧句「1B 执行链路生效」：项目级 ASSERT/EXTRACT 无任何消费者；
+  // D395 的环境级全局断言/提取在环境 config 的另一段，跟这里不是同一份配置。
+  it("GET 带四作用域 → 提示行「已保存 3 条项目级断言/提取配置（仍未接入执行）」；改变量保存 → POST body 逐字 {project_id,scope_type:'VAR',items} + toast + 重拉", async () => {
     const calls = mockBackend({ globalScopes: SCOPES });
     render(<GlobalConfig projectId="p1" canManage />);
     // W4b：global-hint（EnvPanel.tsx:300）是无条件渲染的常驻 Alert，GET 在飞时壳已在但
     // description 还没带上条数尾巴 → 等待点挪到 GET 带回的正文，URL 断言排在内容落定后。
     // ASSERT(1) + EXTRACT(2) = 3 条（条数是真数，保留；「生效」是假话，不许回来）
     await waitFor(() => expect(screen.getByTestId("global-hint").textContent)
-      .toContain("已保存 3 条全局断言/提取配置（存而未用"));
+      .toContain("已保存 3 条项目级断言/提取配置（仍未接入执行）"));
     expect(gGets(calls)[0].url).toBe("/api/v1/envs/global-config?project_id=p1");
     expect(screen.getByTestId("global-hint").textContent).not.toContain("执行链路生效");
+    expect(screen.getByTestId("global-hint").textContent).toContain("环境面板的「全局断言 / 全局提取」");
 
     fireEvent.change(screen.getByTestId("gvar-val-0"), { target: { value: "http://b" } });
     const getsBefore = gGets(calls).length;
@@ -769,7 +816,7 @@ describe("⑫ 全局配置没取到的那一格（第三十三轮：不许拿空
     ASSERT: [["a1", "1"]], EXTRACT: [] } } };
   const reloadLanded = async () => {
     await waitFor(() => expect(screen.getByTestId("global-hint").textContent)
-      .toContain("已保存 1 条全局断言/提取配置"));
+      .toContain("已保存 1 条项目级断言/提取配置"));
   };
 
   it("保存后的重拉在途时人改了表格 → 迟到的回包不许吃掉那半行", async () => {
@@ -945,5 +992,161 @@ describe("⓭ 删除被引用拦下（409 in_use）：点名引用方，三个�
     fireEvent.click(await modalButton(/^删\s*除$/));
     await waitFor(() => expect(toastText()).toContain("boom"));
     expect(screen.queryByTestId("env-inuse")).toBeNull();
+  });
+});
+
+// —————— 环境配置对齐 MeterSphere：域名 / HTTP 配置 / 前后置脚本 / 误报判定 / 复制 ——————
+describe("⑭ 环境扩展配置：域名、HTTP、脚本、误报判定、复制", () => {
+  it("域名：默认项（模块留空）保存成 domains 二元组；空 URL 行不落库", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText(/^域名（0）$/));
+    fireEvent.change(await screen.findByTestId("env-domain-url"), { target: { value: " http://api.test " } });
+    fireEvent.click(screen.getByTestId("env-domain-add")); // 新增的空行必须被过滤掉
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.domains).toEqual([["", "http://api.test"]]);
+  });
+
+  it("HTTP 配置：拨开「跟随重定向」→ 保存回 http.follow_redirects=true（其余保持默认）", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("HTTP 配置"));
+    fireEvent.click(await screen.findByTestId("env-http-follow_redirects"));
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.http).toEqual({ ...HTTP_BODY, follow_redirects: true });
+  });
+
+  it("前后置脚本：启用 + 正文逐字进 config.scripts.setup；后置保持未启用空正文", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("前后置脚本"));
+    fireEvent.click(await screen.findByTestId("env-script-enabled-setup"));
+    fireEvent.change(screen.getByTestId("env-script-code-setup"), {
+      target: { value: "ctx.vars['token'] = 'tk'" },
+    });
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.scripts.setup).toEqual({
+      enabled: true, code: "ctx.vars['token'] = 'tk'", language: "python",
+    });
+    expect(body.config.scripts.teardown).toEqual(SCRIPTS_BODY.teardown);
+  });
+
+  // D351 第十三道「能力被派发」：公共脚本引用位不止画在下拉里，选择后 script_id 真的落进
+  // 保存的 config.scripts.setup，且下拉候选来自一次真实 GET /public-scripts（宿主自拉）。
+  it("前后置脚本：引用公共脚本 → 保存 body.config.scripts.setup 带 script_id，且候选确实拉过", async () => {
+    const calls = mockBackend({
+      publicScripts: [{ id: "ps-1", name: "取token", language: "python", enabled: true },
+                      { id: "ps-2", name: "停用那条", language: "python", enabled: false }],
+    });
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("前后置脚本"));
+    fireEvent.click(await screen.findByTestId("env-script-enabled-setup"));
+    const sel = await screen.findByTestId("env-script-ref-setup");
+    fireEvent.mouseDown(sel.closest(".ant-select")!.querySelector(".ant-select-selector")!);
+    const opt = (Array.from(document.querySelectorAll(".ant-select-item-option")) as HTMLElement[])
+      .find((o) => (o.textContent ?? "").includes("取token"));
+    expect(opt).not.toBeUndefined(); // 停用那条（ps-2）已被 useScriptOptions 过滤掉
+    fireEvent.click(opt!);
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.scripts.setup).toEqual({
+      enabled: true, code: "", language: "python", script_id: "ps-1",
+    });
+    // 候选确实发过真实请求（不是把引用位画成摆设）
+    const scriptGets = calls.filter(
+      (c) => c.method === "GET" && c.url.startsWith("/api/v1/public-scripts"));
+    expect(scriptGets.length).toBeGreaterThan(0);
+    expect(scriptGets[0].url).toContain("project_id=p1");
+  });
+
+  // D325 配置段。E1 的 config 里没有 fake_error 键（:75-76），所以这一条同时钉两件事：
+  // ① draftFrom 缺键时必须落 FAKE_ERROR_DEFAULTS，不能落 undefined（Switch checked=undefined
+  //    渲染成「关」但 save 会不发键 ⇒ 后端默认值继承，用户拨开的开关静默失效）；
+  // ② 拨一条只动那一条，另两条按默认显式回传（不显式写回＝「断言失败时置误报」从开拨回关
+  //    这条操作发不出去，与 ③/⑤ 同规矩）。
+  it("误报判定：规则库回传的 config 没这一段也渲染出三开关，拨其一把另二按默认显式回传", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("误报判定"));
+    const sw = await screen.findByTestId("env-fake-error-enabled");
+    expect(sw.getAttribute("aria-checked")).toBe("false"); // 默认关＝上线前行为
+    expect(screen.getByTestId("env-fake-error-higher_than_error")
+      .getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.fake_error).toEqual({
+      enabled: true, higher_than_error: true, higher_than_success: false,
+    });
+  });
+
+  // 反向腿：higher_than_error 默认 true，「从开拨回关」是最容易静默丢失的一条——
+  // save 若不发键，后端 config_flags 拿不到该键就继承 FAKE_ERROR_DEFAULTS=true，
+  // 关掉的开关看着关了、执行期照旧置误报。
+  it("误报判定：把默认开的「断言失败时置误报」拨回关 → false 必须显式发出去", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("误报判定"));
+    const sw = await screen.findByTestId("env-fake-error-higher_than_error");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    expect(screen.getByTestId("env-fake-error-higher_than_error")
+      .getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.fake_error).toEqual({ ...FAKE_ERROR_BODY, higher_than_error: false });
+  });
+
+  // 服务器真值的回灌腿：前两拨的是「config 没这一段」。这里 config 带非默认值，钉的是
+  // draftFrom 里 asBool(fe.*, 默认) 那一层——若把它换成 `fe.x === true` 之类丢掉默认参数，
+  // 「缺键落默认」会在有键时看不出问题、只在缺键时红；反过来若整段读错，页会把服务器存的
+  // false 化妆成默认的 true 显示（用户以为开着，执行期按 false 跑）。
+  it("误报判定：服务器存的非默认三条原样回灌（不按默认值化妆），改动只覆盖拨的那一条", async () => {
+    const saved = { enabled: true, higher_than_error: false, higher_than_success: true };
+    const calls = mockBackend({
+      pages: [[{ ...E1, config: { ...E1.config, fake_error: saved } }]],
+    });
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByText("误报判定"));
+    expect((await screen.findByTestId("env-fake-error-enabled"))
+      .getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("env-fake-error-higher_than_error")
+      .getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("env-fake-error-higher_than_success")
+      .getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByTestId("env-fake-error-enabled")); // 只关总开关
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    expect(body.config.fake_error).toEqual({ ...saved, enabled: false });
+  });
+
+  it("复制按钮：POST /envs/e1/copy（只带 project_id）→ 选中副本并回填详情", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByLabelText("复制环境-alpha"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.method === "POST" && c.url === "/api/v1/envs/e1/copy"),
+    ).toHaveLength(1));
+    const copy = calls.find((c) => c.method === "POST" && c.url === "/api/v1/envs/e1/copy")!;
+    expect(JSON.parse(copy.body!)).toEqual({ project_id: "p1" });
+    await waitFor(() => expect(toastText()).toContain("已复制为「alpha_副本」"));
   });
 });

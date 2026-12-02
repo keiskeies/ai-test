@@ -9,8 +9,35 @@ import type { Page } from "./api";
 type ScenarioCreateIn = components["schemas"]["ScenarioCreateIn"];
 // 带路径参数的 POST/PATCH 的 body 在 OpenAPI 里是匿名 *_body 模型（路径参数从入参
 // 模型里剥离）；名字与 schema.d.ts 一致，改名会在编译期报错而不是静默漂移。
-type ScenarioUpdateBody = components["schemas"]["scenario_update_body"];
-type ScenarioOut = components["schemas"]["ScenarioOut"];
+type ScenarioUpdateBody = components["schemas"]["scenario_update_body"] & {
+  /** D296：版本三态（version_set=true 才认，null = 解绑） */
+  version_id?: string | null;
+  version_set?: boolean;
+  /** D352：参数化类型层（key 同 variables、value＝"list"/"constant"；生成物未重跑前手写补） */
+  var_types?: Record<string, string>;
+  /** D392：场景级数据驱动（CSV N 行循环，生成物未重跑前手写补）。
+   *  形状 `{columns, rows}`；`null`＝无数据集（＝既有场景零变化）。
+   *  `tree_dataset_set` 哨兵同 `common_assertions_set`（None=不改、set+null=清空），
+   *  字段名与后端 ScenarioUpdateIn.tree_dataset / tree_dataset_set 逐字对齐。 */
+  tree_dataset?: ScenarioTreeDataset | null;
+  tree_dataset_set?: boolean;
+};
+/** D392：场景级 CSV 数据驱动数据集（inline JSON，非文件；列头 + 行）。null＝未启用。 */
+export type ScenarioTreeDataset = {
+  columns: string[];
+  rows: string[][];
+};
+type ScenarioOutBase = components["schemas"]["ScenarioOut"];
+/** D295/D296：项目版本字段。schema.d.ts 还没重跑，这里按后端的字段名手写交集
+ *  （同本文件 37-40 行的既有约定：生成物缺的字段在手写层补，不猜名）。 */
+export type ScenarioOut = ScenarioOutBase & {
+  version_id?: string | null;
+  version_name?: string | null;
+  /** D352：参数化类型层（本刀只认 "list"，展开在 vars.expand_list_vars） */
+  var_types?: Record<string, string>;
+  /** D392：场景级数据驱动（null＝无数据集，回显时缺键/None 都归 null） */
+  tree_dataset?: ScenarioTreeDataset | null;
+};
 type ScenarioDuplicateBody = components["schemas"]["scenario_duplicate_body"];
 type ScenarioBatchMoveIn = components["schemas"]["ScenarioBatchMoveIn"];
 // D255：批量回收/恢复的入参（schema.d.ts 未重生成前先手写镜像，字段与后端 ScenarioBatchIn 一致）
@@ -26,6 +53,31 @@ type ScenarioRunBody = components["schemas"]["scenario_run_body"];
 type ScenarioDebugBody = components["schemas"]["scenario_debug_body"];
 type RunCancelBody = components["schemas"]["run_cancel_body"];
 type RerunStepBody = components["schemas"]["run_rerun_step_body"];
+// D336（审计 A7′）「只重跑失败」的两端类型。生成物里没有这两枚（schema.d.ts 停在 142d8a5，
+// 见 D255 那条注释的手写镜像约定）。为什么现在不重跑 gen:api：本轮实测过，重生成的
+// schema.d.ts 有 27k 行增量且让 tsc 报出 11 条与本次无关的红——两处病因都在生成链上，
+// 不在业务代码里（① 七个模块各写一份同名 OkOut/TaskOut，FastAPI 只能把 id 限定成
+// `app__core__errors__OkOut`，手写层的 `["OkOut"]` 全部失效；② pydantic 的 `= False`
+// 哨兵位经本仓 create_model 重建后不再出现在 JSON Schema 里，生成物把带默认值的
+// `*_set` 当必填，plans.tsx / scenes.tsx 立刻"缺字段"）。这两条记在台账 §130 待治，
+// 治好后这里合流。字段与后端 schemas.RerunFailed* 逐字一致。
+type RerunFailedBody = { project_id: string };
+export type RerunFailedChild = {
+  step_key: string;
+  /** 为空 = 这一步没出生（后端在建 run 之前挡住：缺快照 / 参数越界），不是静默丢条。 */
+  run_id?: string | null;
+  /** 子 run 终态；没出生时是错误码（snapshot_missing / validation_error…）。 */
+  status: string;
+  message?: string | null;
+};
+export type RerunFailedOut = {
+  rerun_of: string;
+  /** 子 run 归并：任一未出生或没过即 failed。 */
+  status: string;
+  runs: RerunFailedChild[];
+  /** 被 fail_fast 挡下（未执行）的顶层步骤数：不随失败步重跑，只报数。 */
+  not_rerun_skipped: number;
+};
 
 type ListQuery = operations["get_scenario_list_api_v1_scenarios_get"]["parameters"]["query"];
 type ReferencesQuery = operations["get_scenario_references_api_v1_scenario_references_get"]["parameters"]["query"];
@@ -36,7 +88,27 @@ const enc = encodeURIComponent;
 // schema.d.ts 是 gen:api 生成物、本任务不重跑 gen——手写镜像先补上（本文件开头就是
 // 这个约定：生成物缺的展示字段在手写层加，字段名与后端 schemas.ScenarioOut 逐字一致，
 // 下次 gen 合流不漂移）。单行出口（get/create/…）不带这个名字，所以是可选。
-export type ScenarioListRow = ScenarioOut & { updated_by_name?: string | null };
+/** D292：列表补列的展示字段（后端 ScenarioOut 真列/批量回填；生成物未重跑时手写交集）。 */
+export type ScenarioListRow = ScenarioOut & {
+  updated_by_name?: string | null;
+  created_by?: string | null;
+  created_by_name?: string | null;
+  env_name?: string | null;
+  pass_rate?: number | null;
+  /** D333：列表行只带「我关注了没」，人数在详情才现查（与 functional D234 同法）。 */
+  followed?: boolean;
+};
+
+/** D333：详情比单行出口多两枚现查字段（后端 ScenarioDetailOut）。followed 是「我」的，
+ *  follower_count 不因人而异——两问都从 scenario_follower 现查，不是存列。 */
+export type ScenarioDetailOut = ScenarioOut & {
+  followed: boolean;
+  follower_count: number;
+};
+
+/** D333：关注回执。following 是操作后的状态，follower_count 是操作后现查的行数
+ *  （不是「本次影响了几行」）。 */
+export type ScenarioFollowOut = { following: boolean; follower_count: number };
 
 // D74 导出备份（§11.4.8 批量条 [导出]）：ScenarioExportIn/Out 是 scenario 域新模型，
 // schema.d.ts 尚未含它们（本任务禁跑 gen:api）——同款手写镜像，字段名与后端
@@ -57,6 +129,8 @@ export type ScenarioExportEntry = {
   common_assertions: Record<string, unknown>[];
   env_id: string | null;
   project_public: boolean;
+  /** D392：场景级数据驱动（导出快照带出，null＝无数据集） */
+  tree_dataset?: ScenarioTreeDataset | null;
   validation: Record<string, unknown>[]; // 保存期同口径 validate：空 = 合法图
   refs: { step_key: string; kind: string; ref: string }[]; // 跨域引用 = 原样 id 指针
 };
@@ -82,6 +156,8 @@ export type ScenarioImportEntry = {
   common_assertions?: Record<string, unknown>[];
   env_id?: string | null;
   project_public?: boolean;
+  /** D392：场景级数据驱动（缺省 None＝老导出文件还原不炸、无数据集零变化） */
+  tree_dataset?: ScenarioTreeDataset | null;
 };
 export type ScenarioImportOut = {
   ok: boolean;
@@ -125,7 +201,12 @@ function qs(o: Record<string, unknown>): string {
 export type ScenarioListQuery = Pick<ListQuery, "project_id"> & Partial<Omit<ListQuery, "project_id">>
   & { current?: number; keyword?: string; module_ids?: string[]; filter?: string;
       /** D284：标签精确筛选（后端 FIND_IN_SET；空/全空白 = 不过滤） */
-      tag?: string };
+      tag?: string;
+      /** D296：按项目版本筛（不传 = 全部版本，参数不上线） */
+      version_id?: string;
+      /** D333：视图轴「只看我关注的」。刻意不进高级搜索 filter：它问的是「我和这一行的
+       *  关系」，不是这一行的属性，混进 filter 会让保存的筛选条件在别人机器上变味。 */
+      followed_by_me?: boolean };
 
 export const sceneApi = {
   /** 场景列表（recycled=true 只看回收站；页码模式带 current+size，与 cursor 互斥）。
@@ -142,7 +223,18 @@ export const sceneApi = {
 
   /** 场景详情（含 live issues：打开老场景就看见校验问题，不必等保存报错）。 */
   get: (projectId: string, scenarioId: string) =>
-    get<ScenarioOut>("/scenarios/" + enc(scenarioId) + "?project_id=" + enc(projectId)),
+    get<ScenarioDetailOut>("/scenarios/" + enc(scenarioId) + "?project_id=" + enc(projectId)),
+
+  /** D333 关注（幂等，重复关注仍 following=true 且库里只有一行）。
+   *  回收站里的场景也能关注/取关——回收站列表照样带 followed，沿用详情的 404 会让那枚星摘不掉。 */
+  follow: (projectId: string, scenarioId: string) =>
+    post<ScenarioFollowOut>("/scenarios/" + enc(scenarioId) + "/follow",
+      { project_id: projectId, scenario_id: scenarioId }),
+
+  /** D333 取消关注（未关注不是错误状态：仍 200 + following=false）。 */
+  unfollow: (projectId: string, scenarioId: string) =>
+    post<ScenarioFollowOut>("/scenarios/" + enc(scenarioId) + "/unfollow",
+      { project_id: projectId, scenario_id: scenarioId }),
 
   /** 创建场景（step_graph 有 issue → 422 validation_error + details.issues；重名 409）。 */
   create: (body: ScenarioCreateIn) => post<ScenarioOut>("/scenarios", body),
@@ -254,4 +346,10 @@ export const sceneApi = {
   /** 单步重跑：从来源 run 的快照重建上下文只跑该步；同步等待，响应即终态。 */
   rerunStep: (runId: string, body: RerunStepBody) =>
     post<RerunStepOut>("/runs/" + enc(runId) + "/rerun-step", body),
+
+  /** D336（审计 A7′）只重跑失败步骤：后端把 fold 后 fail/error 的顶层步骤逐个单步重跑，
+   *  一步一份新报告（原报告不动）。runs 里 run_id 为空 = 该步快照不足没出生（不是静默丢条）；
+   *  没有失败步 409 nothing_to_rerun；非场景报告 422 rerun_unsupported（整跑去任务中心）。 */
+  rerunFailed: (runId: string, body: RerunFailedBody) =>
+    post<RerunFailedOut>("/runs/" + enc(runId) + "/rerun-failed", body),
 };

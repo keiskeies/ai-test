@@ -27,7 +27,9 @@ const envRow = (id: string) => ({ id, name: "环境-" + id });
 interface Route { status?: number; items?: unknown[]; cursor?: string | null; hold?: Promise<void> }
 let routes: Record<string, Route> = {};
 const calls: string[] = [];
-const SLOTS = ["/api-cases", "/ui-cases", "/adb-cases", "/envs"] as const;
+// D338：第五份清单挂 "/scenarios?"（带问号才准——场景详情是 "/scenarios/{id}?"，
+// 那条在上一行就已经走 SCEN 分支返回单对象；少了这个问号两份响应会互相冒充）。
+const SLOTS = ["/api-cases", "/ui-cases", "/adb-cases", "/envs", "/scenarios?"] as const;
 
 function installFetch(): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -40,13 +42,13 @@ function installFetch(): void {
     if (r.hold) await r.hold; // busy 腿：把响应扣在手里，制造「在途」窗口
     if (r.status && r.status !== 200)
       return { ok: false, status: r.status, json: async () => ({ code: "e", message: "错" }) } as unknown as Response;
-    const items = r.items ?? [frag === "/envs" ? envRow("e1") : row("c1")];
+    const items = r.items ?? [frag === "/envs" ? envRow("e1") : row(frag === "/scenarios?" ? "s9" : "c1")];
     return { ok: true, status: 200, json: async () => ({ items, next_cursor: r.cursor ?? null }) } as unknown as Response;
   }) as unknown as typeof fetch;
 }
 
-const clean = { cases: null, uiCases: null, adbCases: null, envs: null };
-const noMore = { cases: false, uiCases: false, adbCases: false, envs: false };
+const clean = { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: null };
+const noMore = { cases: false, uiCases: false, adbCases: false, envs: false, subScenarios: false };
 const noBusy = { ...noMore };
 const ids = (a: unknown[]) => (a as { id: string }[]).map((x) => x.id);
 const cursorCalls = (frag: string) => calls.filter((u) => u.includes(frag) && u.includes("cursor="));
@@ -57,20 +59,21 @@ beforeEach(() => {
   installFetch();
   useSceneStore.setState({
     projectId: "p1", scenarioId: "s1",
-    cases: [], uiCases: [], adbCases: [], envs: [],
+    cases: [], uiCases: [], adbCases: [], envs: [], subScenarios: [],
     assetsFailed: { ...clean }, assetsHasMore: { ...noMore },
     assetsCursor: { ...clean }, assetsLoadingMore: { ...noBusy },
   } as never);
 });
 
 describe("D152 load() 的游标入账与重置", () => {
-  it("四份 next_cursor 各归各槽 + hasMore 同步；失败路游标随之 null（不残留旧游标）", async () => {
+  it("五份 next_cursor 各归各槽 + hasMore 同步；失败路游标随之 null（不残留旧游标）", async () => {
     routes = { "/api-cases": { cursor: "cur-c" }, "/ui-cases": { cursor: "cur-u" },
-      "/adb-cases": { cursor: "cur-a" }, "/envs": { cursor: "cur-e" } };
+      "/adb-cases": { cursor: "cur-a" }, "/envs": { cursor: "cur-e" },
+      "/scenarios?": { cursor: "cur-s" } };
     await useSceneStore.getState().load("p1", "s1");
     const s = useSceneStore.getState();
-    expect(s.assetsCursor).toEqual({ cases: "cur-c", uiCases: "cur-u", adbCases: "cur-a", envs: "cur-e" });
-    expect(s.assetsHasMore).toEqual({ cases: true, uiCases: true, adbCases: true, envs: true });
+    expect(s.assetsCursor).toEqual({ cases: "cur-c", uiCases: "cur-u", adbCases: "cur-a", envs: "cur-e", subScenarios: "cur-s" });
+    expect(s.assetsHasMore).toEqual({ cases: true, uiCases: true, adbCases: true, envs: true, subScenarios: true });
     // 第二轮：cases 挂 500、其余取全——失败槽游标必须 null（load 失败路 next_cursor=null 已有）
     routes = { "/api-cases": { status: 500 } };
     await useSceneStore.getState().load("p1", "s1");
@@ -142,10 +145,10 @@ describe("D152 loadMoreAssets() 的追加语义", () => {
     expect(calls.length).toBeGreaterThan(n + 1);
   });
 
-  it("null 游标 ⇒ no-op 零请求（四槽都试）；正对照：有游标同一探针非零", async () => {
-    await useSceneStore.getState().load("p1", "s1"); // 四份 next_cursor 全 null
+  it("null 游标 ⇒ no-op 零请求（五槽都试）；正对照：有游标同一探针非零", async () => {
+    await useSceneStore.getState().load("p1", "s1"); // 五份 next_cursor 全 null
     const n = calls.length;
-    for (const slot of ["cases", "uiCases", "adbCases", "envs"] as const)
+    for (const slot of ["cases", "uiCases", "adbCases", "envs", "subScenarios"] as const)
       await useSceneStore.getState().loadMoreAssets(slot);
     expect(calls.length).toBe(n);
     // 正对照：同一份清单游标非空时请求必须发出去（防「no-op 门对谁都关」的假绿）
@@ -245,6 +248,26 @@ describe("D152 loadMoreAssets() 的追加语义", () => {
     expect(cursorCalls("/adb-cases").at(-1)).toContain("cursor=cur-a");
     expect(cursorCalls("/envs").at(-1)).toContain("cursor=cur-e");
     expect(cursorCalls("/envs").at(-1)).toContain("project_id=p1");
+  });
+
+  // D338：第五槽翻页。这里钉的是 append 侧那把 keep——第一页剔自己/剔回收站在
+  // store.assetsFailed.test.ts 里钉过，翻页若在 append 侧漏判，第一页的过滤就白做：
+  // 第 201 条完全可能是自己（列表按更新时间排，自己刚保存过就跑在后面）。
+  it("subScenarios 翻页带 cursor + 新一页同样剔掉自己与非 normal；请求是 /scenarios 且 recycled=false", async () => {
+    routes = { "/scenarios?": { items: [row("s9")], cursor: "cur-s" } };
+    await useSceneStore.getState().load("p1", "s1");
+    expect(ids(useSceneStore.getState().subScenarios)).toEqual(["s9"]);
+    routes = { "/scenarios?": {
+      items: [row("s1"), row("sA"), row("sB", { status: "recycled" })], cursor: null } };
+    await useSceneStore.getState().loadMoreAssets("subScenarios");
+    const s = useSceneStore.getState();
+    expect(ids(s.subScenarios)).toEqual(["s9", "sA"]); // s1 = 当前场景自己，sB 在回收站
+    expect(s.assetsCursor.subScenarios).toBeNull();
+    expect(s.assetsHasMore.subScenarios).toBe(false);
+    const u = cursorCalls("/scenarios?").at(-1)!;
+    expect(u).toContain("cursor=cur-s");
+    expect(u).toContain("size=200");
+    expect(u).toContain("recycled=false"); // 回收站里的场景不能当子场景候选
   });
 });
 

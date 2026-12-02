@@ -75,11 +75,18 @@ class ScenarioCreateIn(BaseModel):
     tags: list[str] = Field(default_factory=list)
     step_graph: dict = Field(default_factory=lambda: {"version": 1, "nodes": []})
     variables: dict[str, str] = {}
+    # D352 参数化类型层：key 同 variables、value＝类型串（"list"/"counter"/"random"/"csv"；
+    # 各类型在 run 装配期由对应展开器处理，见 shared/vars，此处只存类型串）
+    var_types: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = Field(default=None, ge=1000)
     # T20b 公共断言：场景级质量门，执行期对**每一个发出请求的步骤**求值（R88）；空 = 不启用
     common_assertions: list[dict[str, Any]] = Field(default_factory=list)
+    # D392（D352 CSV 场景级数据驱动）：N 行循环数据集，{"columns": [...], "rows": [[...]]}。
+    # 可空：None/不传＝无数据集＝既有单趟行为（零 422 陷阱）；run 装配期喂 run_graph 的 tree_dataset。
+    tree_dataset: dict | None = None
     env_id: str | None = None
+    version_id: str | None = None
     project_public: bool = True
 
     @field_validator("priority")
@@ -102,6 +109,8 @@ class ScenarioUpdateIn(BaseModel):
     module_set: bool = False  # 显式声明改绑/解绑模块（module_id 可为 null）
     step_graph: dict | None = None
     variables: dict[str, str] | None = None
+    # D352：None = 不改；带值 = 覆盖整个类型层（与 variables 同款整体覆盖，不做逐 key 合并）
+    var_types: dict[str, str] | None = None
     fail_fast: bool | None = None
     max_runtime_ms: int | None = Field(default=None, ge=1000)
     max_runtime_set: bool = False  # 显式声明改/清执行超时
@@ -109,8 +118,15 @@ class ScenarioUpdateIn(BaseModel):
     # 清空必须 common_assertions_set=True + common_assertions=[]（不许一值两义）。
     common_assertions: list[dict[str, Any]] | None = None
     common_assertions_set: bool = False
+    # D392（D352 CSV 场景级数据驱动）：三态同 common_assertions——None 只表示「不改」，
+    # 清空必须 tree_dataset_set=True + tree_dataset=None（不许一值两义）。
+    tree_dataset: dict | None = None
+    tree_dataset_set: bool = False
     env_id: str | None = None
     env_set: bool = False
+    # D295：版本三态（version_set=true 时可为 null 清空）
+    version_id: str | None = None
+    version_set: bool = False
     project_public: bool | None = None
 
     @field_validator("priority")
@@ -144,6 +160,10 @@ class ScenarioListIn(BaseModel):
     keyword: str | None = Field(default=None, description="名称关键字（大小写不敏感）；全空白=不过滤")
     # D284：标签精确筛选（FIND_IN_SET；全空白 = 不过滤）。与上面几路并行 AND。
     tag: str | None = Field(default=None, max_length=200, description="标签精确筛选；全空白=不过滤")
+    # D333：只看我关注的（视图轴）。与 functional 的 followed_by_me 同口径，**故意不进**
+    # SCENARIO_LIST_FILTER：它答的是「谁在看」，不是「这条资产是什么」。
+    followed_by_me: bool = False
+    version_id: str | None = Field(default=None, description="版本筛选；None=不过滤")
     # filter（D214）：D47-a 高级搜索条件组（JSON 串，形状见 shared.filters）。
     # 与 module_id/module_ids/keyword/recycled 并行 AND；字段白名单见 SCENARIO_LIST_FILTER。
     filter: str | None = Field(default=None, description="高级搜索条件组（JSON）；白名单外字段 400")
@@ -152,6 +172,54 @@ class ScenarioListIn(BaseModel):
 class ScenarioGetIn(BaseModel):
     project_id: str
     scenario_id: str
+
+
+class ScenarioDeleteIn(BaseModel):
+    """D338 ③ 回收站的入参。**不**复用 ScenarioGetIn：那张模子被 get/restore/revisions 共用，
+    把破坏性的 force 塞进去等于给三个只读入口各加一个没人读的字段。
+
+    与 api_test 的 CaseDeleteIn 同手感：第一段不带 force 只会 409 并列出引用者（误触不了），
+    force=True 是「已经看见清单、确认要连带断掉那些步骤」的第二段。
+    """
+
+    project_id: str
+    scenario_id: str
+    force: bool = False
+
+
+class ScenarioResolveIn(BaseModel):
+    """D338：执行引擎取子场景的入参（与 api_test 的 CaseResolveIn 同族）。"""
+
+    project_id: str
+    scenario_id: str
+
+
+class ScenarioResolveOut(BaseModel):
+    """子场景的**可执行**形态：图快照 + 变量层 + 执行策略。
+
+    与 `scenario_get` 的有意分歧（同 CaseResolveOut 与 api_debug 的关系）：这里返回的是
+    引擎要的那几样，不是给人看的详情——不含 step_count/关注人/版本号，也不做 live issues
+    校验。取不到（已删除/回收/不可见）时一律 not_found 404，由 handler 折成那一步的
+    error 明细，而不是让整场执行中断。
+
+    刻意**不含 env_id**：环境是一次 run 的范围（域名/HTTP 配置/前后置脚本只在开跑时解析
+    一次挂进 ctx），子场景中途换环境等于一次运行用两份配置。所以子场景自己绑的环境不生效，
+    这条限制由画布那一步的提示告诉用户（D338 ④），不在这里留一个没人读的字段。
+
+    也**不含 priority**：优先级是管理属性（列表排序与筛选），执行路径上没有读它的人；
+    留着只会让人以为子场景优先级会影响执行。`max_runtime_ms` 则刻意带上又让引擎忽略——
+    「时限是一次 run 的范围」这条判定要落在真正跑图的那一层（`h_scenario` 的 docstring），
+    字段在这里缺席就等于把口径藏进 schema，改时限语义时没人被提醒。
+    """
+
+    scenario_id: str
+    scenario_name: str
+    step_graph: dict
+    variables: dict[str, str] = {}
+    var_types: dict[str, str] = {}
+    fail_fast: bool = True
+    max_runtime_ms: int | None = None
+    common_assertions: list[dict[str, Any]] = []
 
 
 # —— 变更历史（D262）——
@@ -197,10 +265,18 @@ class ScenarioOut(BaseModel):
     tags: list[str] = Field(default_factory=list)
     step_graph: dict = Field(default_factory=lambda: {"version": 1, "nodes": []})
     variables: dict[str, str] = {}
+    var_types: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = None
     common_assertions: list[dict[str, Any]] = Field(default_factory=list)
+    # D392（D352 CSV 场景级数据驱动）：N 行循环数据集 {"columns": [...], "rows": [[...]]}；NULL＝无数据集。
+    tree_dataset: dict | None = None
+    # D394（COUNTER 全局持久游标，比 MS 宽的自研扩展）：引擎独占写的执行残留 {name: int}，
+    # 非用户可设配置（不进 CreateIn/UpdateIn、不开哨兵、不进导入条目），照 last_run_* 只读列口径。
+    ctr_state: dict | None = None
     env_id: str | None = None
+    version_id: str | None = None
+    version_name: str | None = None
     owner_id: str | None = None
     project_public: bool = True
     version: int = 1
@@ -216,14 +292,52 @@ class ScenarioOut(BaseModel):
     # 整页时间差 8 小时。列表页的「更新时间」列就吃这条。
     created_at: str | None = None
     updated_at: str | None = None
+    # D292：列表补列——创建人（id→人名，查不到画「—」）、运行环境名、通过率。
+    created_by: str | None = None
+    created_by_name: str | None = None
+    env_name: str | None = None
+    pass_rate: float | None = None  # 终态 passed/(passed+failed+error)；无终态 = None
     issues: list[dict[str, Any]] = []  # live issue（scenario_get 返回；create/update 时必为 []）
     produced: list[dict[str, str]] = []
+
+
+# ══════════ D333：场景关注人（审计 A23） ══════════
+# 拆出参的理由同 functional 的 CaseOut/CaseListRowOut/CaseDetailOut（D234）：`followed` 是
+# 「当前登录人」的属性，不是场景的属性。挂在共用的 ScenarioOut 上，创建/更新/回收/恢复/
+# 复制那一路根本没人查关注表，只能默认 False——于是「刚点完关注，改个优先级回执说没关注」。
+
+
+class ScenarioListRowOut(ScenarioOut):
+    """列表行：带「我关注了没」。只在读路径出现。"""
+
+    followed: bool = False
+
+
+class ScenarioDetailOut(ScenarioOut):
+    """详情：现查关注态与关注人数（不存冗余列）。"""
+
+    followed: bool = False
+    follower_count: int = 0
+
+
+class ScenarioFollowIn(BaseModel):
+    project_id: str
+    scenario_id: str
+
+
+class ScenarioFollowOut(BaseModel):
+    following: bool
+    follower_count: int = 0
 
 
 class ScenarioReferencesIn(BaseModel):
     project_id: str
     case_id: str | None = None
     definition_id: str | None = None
+    # D338 ③：反查轴的第二类对象——「谁把这个场景当一步」。命名成 sub_scenario_id 而不是
+    # scenario_id：这条查询里被引用的那个场景正是「本场景」，用 scenario_id 会和「要操作的
+    # 场景」撞名（同文件其余 In 里 scenario_id 全是后者）。
+    sub_scenario_id: str | None = None
 
 
 class ScenarioReferenceItem(BaseModel):
@@ -282,7 +396,7 @@ class ScenarioBatchIn(BaseModel):
     """
 
     project_id: str
-    scenario_ids: list[str] = Field(min_length=1, max_length=200)
+    scenario_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class ScenarioBatchPurgeIn(ScenarioBatchIn):
@@ -421,6 +535,37 @@ class RerunStepOut(BaseModel):
     rerun_of: str
 
 
+# ══════════ D336（审计 A7′）：只重跑失败步骤（单步重跑的批处理腿） ══════════
+# 「整跑重跑」不在这里：`task_rerun`（taskcenter/services.py:244）早已按 subject_type 分派到
+# 三个域的 run 服务，那才是整跑的唯一出口。在 scenario 里再开一条 mode=all = 第二条执行入口
+# + 第二份手写域枚举（第 11 道差集点名的形状），故本服务只做「失败步批处理」这一件新事。
+class RerunFailedIn(BaseModel):
+    project_id: str
+    run_id: str  # 来源报告
+
+
+class RerunFailedChild(BaseModel):
+    """一条子 run（一个失败步骤一条）。
+
+    重建失败的那条没有 run_id：run_single_step 在建 run **之前**就把 snapshot_missing /
+    越界挡住（T9 规矩：不留孤儿 run），所以这里必须能表达「这一步没跑成」——否则
+    「重跑 3 步、1 步没出生」在响应里就只剩 2 条，谁也不知道少了哪一步。
+    """
+
+    step_key: str
+    run_id: str | None = None
+    status: str  # 子 run 终态；未出生时是错误码（snapshot_missing / validation_error…）
+    message: str | None = None
+
+
+class RerunFailedOut(BaseModel):
+    rerun_of: str
+    status: str  # 子 run 归并：任一未出生或没过即 failed（裁定⑤）
+    runs: list[RerunFailedChild]
+    # 被 fail_fast 挡下（未执行）的顶层步骤数：不随失败步重跑（裁定③），只报数不静默
+    not_rerun_skipped: int = 0
+
+
 # ══════════ D274：场景导入（回灌本平台导出的 JSON 快照） ══════════
 class ScenarioImportEntry(BaseModel):
     """一条待导入场景。字段与 export_services._entry 的**可写子集**逐字对齐。
@@ -437,10 +582,16 @@ class ScenarioImportEntry(BaseModel):
     module_id: str | None = None
     step_graph: dict = Field(default_factory=lambda: {"version": 1, "nodes": []})
     variables: dict[str, str] = {}
+    # D352：类型层随导出/导入往返（"list"/"counter"/"random"/"csv"；旧文件没有此键＝全常量，零变化）
+    var_types: dict[str, str] = {}
     fail_fast: bool = True
     max_runtime_ms: int | None = Field(default=None, ge=1000)
     common_assertions: list[dict[str, Any]] = Field(default_factory=list)
+    # D392（D352 CSV 场景级数据驱动）：数据集随导出/导入往返。旧文件没有此键＝None（全常量，
+    # 零变化）——**必须显式声明**：本模型是 plain BaseModel（extra=ignore），漏声明＝import 静默丢列。
+    tree_dataset: dict | None = None
     env_id: str | None = None
+    version_id: str | None = None
     project_public: bool = True
 
     @field_validator("priority")

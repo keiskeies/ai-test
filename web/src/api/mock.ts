@@ -24,6 +24,8 @@ export type MockRule = {
   status_code: number;
   headers: Record<string, string> | null;
   body: string | null;
+  // D357：入站请求维度匹配条件（「按请求头/参数分流」）；与响应侧 headers/body 分开。
+  match_req: { headers?: Record<string, string>; params?: Record<string, string> } | null;
   delay_ms: number;
   priority: number;
   enabled: boolean;
@@ -53,6 +55,7 @@ export type RuleBody = {
   status_code: number;
   headers?: Record<string, string> | null;
   body?: string | null;
+  match_req?: { headers?: Record<string, string>; params?: Record<string, string> } | null;
   delay_ms?: number;
   priority?: number;
   enabled?: boolean;
@@ -80,7 +83,9 @@ export const mockApi = {
   deleteRule: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/mock-rules/" + enc(id) + "/delete",
       { project_id: projectId, rule_id: id }),
-  testRule: (projectId: string, serviceId: string, method: string, path: string) =>
+  testRule: (projectId: string, serviceId: string, method: string, path: string,
+             req?: { req_headers?: Record<string, string>; req_params?: Record<string, string> }) =>
     post<{ matched: boolean; rule: MockRule | null }>("/mock-rules/test",
-      { project_id: projectId, service_id: serviceId, method, path }),
+      { project_id: projectId, service_id: serviceId, method, path,
+        ...req }),
 };

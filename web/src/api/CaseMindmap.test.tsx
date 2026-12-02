@@ -101,7 +101,11 @@ beforeEach(() => { cleanup(); mockBackend(); });
 describe("用例脑图", () => {
   it("渲染模块/便签/用例叶/未分类组与总数", async () => {
     renderMind();
-    await waitFor(() => expect(screen.getByTestId("minder-module-m1")).toBeTruthy());
+    // 便签/用例叶是模块 m1 的受控展开子节点（CaseMindmap.tsx:87 第二次 render 才出现），
+    // 等数据依赖容器 minder-note-n1 而非常驻壳 minder-module-m1（等壳＋同步断言子节点是
+    // 负载下的已知竞态，见台账 §210.19.5）——便签在了，其父 m1 与兄弟用例叶必然已在。
+    await waitFor(() => expect(screen.getByTestId("minder-note-n1")).toBeTruthy());
+    expect(screen.getByTestId("minder-module-m1")).toBeTruthy();
     expect(screen.getByText("登录")).toBeTruthy();
     expect(screen.getByText("✎ 待确认")).toBeTruthy();
     expect(screen.getByTestId("minder-case-c1").textContent).toContain("登录成功");

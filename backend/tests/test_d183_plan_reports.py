@@ -29,7 +29,7 @@
    READONLY、report:delete 用 MEMBER 的 -*:delete；每个新位都有真实拒绝。静态钉：
    四个注册服务位名逐个钉 + 「报告面没有 :manage、也没有 :update」（本刀没有任何
    update 服务——位不凭空注册，判据 1 用在权限位上）。
-9. **页码判据（D47-b 全套，plan_list/plan_link_list 同尺）**（page...）：行键恰好十六键
+9. **页码判据（D47-b 全套，plan_list/plan_link_list 同尺）**（page...）：行键恰好十七键
    且**没有 items**（列表不为每行明细付查询）、绝对期望序 + 种子区分度自证、
    total 恒全集（隔壁计划的报告不许混进来）、越界页空 items、422、计划不存在 404。
 10. **跨项目与不存在逐字同 404**（cross_project...）+ 同项目成员读得到别人的报告
@@ -151,9 +151,12 @@ async def _count(tbl: str, where: str, **params) -> int:
     return int(await _db_scalar("SELECT COUNT(*) FROM " + tbl + " WHERE " + where, **params))
 
 
-# 头 + 明细共用的四个汇总键（报告与实时态逐字段比的就是它们 + 两个率）
-_HEAD_SCALARS = ("total", "passed", "failed", "executed", "executing", "not_executed",
-                 "pass_rate", "execute_rate")
+# 头 + 明细共用的汇总键（报告与实时态逐字段比的就是它们 + 两个率）
+# fake_error（D325）进这份清单 = 报告与实时态的**误报格**也必须逐字相等：一处口径分叉当场红。
+# cancelled（D363）同样进来：报告头的取消格与实时态逐字相等才叫「同一份投影」。
+# 注意这不影响 D183 的快照逐字节腿——那份对照是报告读报告，实时态读的是活的 run。
+_HEAD_SCALARS = ("total", "passed", "failed", "fake_error", "cancelled", "executed",
+                 "executing", "not_executed", "pass_rate", "execute_rate")
 
 
 # ══════════ 1. 表形状（迁移真跑出来的形状 + 反面清单） ══════════
@@ -176,7 +179,8 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
     got = await conn.run_sync(_read)
     assert {"plan_report", "plan_report_item"} <= got["tables"], "迁移没建表（alembic 没跑到 0026）"
     assert got["head"] == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
-                           "failed", "executed", "executing", "created_by", "created_at", "updated_at"}, \
+                           "failed", "fake_error", "cancelled", "executed", "executing",
+                           "created_by", "created_at", "updated_at"}, \
         "报告头列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["head"]))
     assert got["item"] == {"id", "project_id", "report_id", "link_id", "subject_type", "subject_id",
                            "subject_name", "env_id", "executed", "executing", "result",
@@ -227,10 +231,11 @@ async def test_report_values_written_by_generation_path(client, session, make_us
     r = await _gen(client, hb, pid, pl["id"])
     assert r.status_code == 201, r.text
     b = r.json()
-    assert set(b) == {"id", "project_id", "plan_id", "name", "status", "total", "passed", "failed",
-                      "executed", "executing", "not_executed", "pass_rate", "execute_rate",
-                      "created_by", "created_at", "updated_at", "items"}, \
-        "报告详情键恰好这十七键：" + str(sorted(b))
+    assert set(b) == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
+                      "failed", "fake_error", "cancelled", "executed", "executing",
+                      "not_executed", "pass_rate", "execute_rate", "created_by",
+                      "created_at", "updated_at", "items"}, \
+        "报告详情键恰好这十九键：" + str(sorted(b))
     assert set(b["items"][0]) == {"id", "report_id", "link_id", "subject_type", "subject_id",
                                   "subject_name", "env_id", "executed", "executing", "result",
                                   "created_at", "updated_at"}, \
@@ -240,6 +245,11 @@ async def test_report_values_written_by_generation_path(client, session, make_us
     assert b["name"] == "四种处境 报告", "没给名字就该抄计划名（写入方 = 生成服务）"
     assert (b["total"], b["passed"], b["failed"], b["executed"], b["executing"]) == (4, 1, 1, 2, 1), \
         "头计数不是生成路径算出来的（默认 0 或算错）：" + str(b)
+    # D363 证人列：这批种子没有任何 cancelled run ⇒ 头列必须是 0（不是 null）。
+    # 上一句管「算出来的数」，这一句管**存下来的 0**：构造点漏写时 server_default
+    # 也给 0，所以它单独不判构造点（构造点由 test_d363_plan_cancelled.py 的
+    # 「落库 = 1」那条判），它判的是这一列真被读进了出参。
+    assert b["cancelled"] == 0, "取消列没进报告出参（键在值不在 = 前端画 undefined）："
     assert b["status"] == "in_progress" and b["not_executed"] == 2
     # 明细：逐链接的结论三连都是算出来的
     by = {x["link_id"]: x for x in b["items"]}
@@ -601,7 +611,7 @@ def test_report_services_declare_exactly_four_bits_no_manage() -> None:
 # ══════════ 9. 页码判据（D47-b 全套） ══════════
 
 async def test_report_list_page_number_semantics(client, session, make_user) -> None:
-    """行键恰好十六键且无 items / 绝对期望序（先自证区分度）/ total 恒全集 / 越界空页 /
+    """行键恰好十七键且无 items / 绝对期望序（先自证区分度）/ total 恒全集 / 越界空页 /
     size·current 越界 422 / 计划不存在 404。隔壁计划的报告是 total 谓词的现行犯种子。"""
     boss, hb = await make_user("d183s4p", admin=True)
     pid = await _proj(client, hb, "D183报告页码")
@@ -630,8 +640,10 @@ async def test_report_list_page_number_semantics(client, session, make_user) -> 
     assert b["next_cursor"] is None and b["total"] == 5, \
         "total 数了隔壁计划或只数本页：" + str(b["total"])
     assert [x["id"] for x in b["items"]] == ["rp-a", "rp-b"], "第一页不是 id 升序前两条"
-    assert "items" not in b["items"][0] and len(b["items"][0]) == 16, \
-        "列表行必须恰好十六键（头 + 派生数）且**不带 items**：" + str(sorted(b["items"][0]))
+    # 十七键 = 原十六键 + fake_error（D325：报告头多一格结论计数，列表行与详情同一份投影）
+    # 十八键 = 再加 cancelled（D363：取消计数，同样头/列表/详情同一份投影）
+    assert "items" not in b["items"][0] and len(b["items"][0]) == 18, \
+        "列表行必须恰好十八键（头 + 派生数）且**不带 items**：" + str(sorted(b["items"][0]))
     walk: list[str] = []
     for cur in (1, 2, 3):
         bb = (await client.get(_BASE + f"/plans/{pl['id']}/reports",

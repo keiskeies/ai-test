@@ -78,6 +78,25 @@ _WHITELIST: dict[str, str] = {
     "project_application_enabled": "内部开关读取：调用方是已带门的项目设置/用例服务",
     "file_target_purge": "内部附件清理：由缺陷/用例的已带门删除服务在同一事务内调用",
     "review_case_auto_re_review": "内部重提审：由功能用例的已带门更新服务触发（受项目开关控制）",
+    # D325（2026-11-28 全量 ① 实测红过一次，逐条查过调用链才进）：
+    "fake_error_rules": "内部规则取数：调用方只有两条且都已带门——api_test 侧 `_execute_case` "
+                        "只被 `api_debug`（services.py:837 带门）调用；场景侧 `_fake_rules` 只从 "
+                        "`run_graph` 进，其上游 `scenario_run`/`scenario_debug`/`scenario_batch_run`/"
+                        "`run_rerun_step` 四口逐口验过都 `ensure_project_access(ctx, payload.project_id)`，"
+                        "project_id 原样透传。**不在这里补第二道门是有理由的**：排队执行走 broker，"
+                        "授权时刻在入队（那一次已查过发起人）；运行期发起人可能已退出项目，"
+                        "那时把已在跑的 run 打成 403 不是「更安全」，是让已授权执行没有终态。",
+    # D329（站内信收件箱，审计 A1）：三条端点入参模型顶层都带 `project_id: str | None`，但
+    # project_id 只是「我这条消息属于哪个项目」的可选筛选，**不是权限边界**（inbox_schemas
+    # doc 口径 ③）。真正的边界在 receiver——六端点全部以 `NotifyInbox.receiver_id == ctx.user_id`
+    # 起手（inbox_services 逐处可查），只读/写当前登录人自己的行。若在这里补
+    # `ensure_project_access(ctx, payload.project_id)` 会引入真回归：用户退出项目 A 后仍应
+    # 读得到自己 A 项目的历史消息，而带门会因「非成员」打成 403。project_id 为 None（跨项目
+    # 全清/全部）时更无从校验。故豁免，与 fake_error_rules 的「运行期不再查门」同形：
+    # 门在收件时刻（写入方）已落在写入事务，读自己收件箱无需重查发起人是否仍在项目。
+    "notify_inbox_list": "站内信列表：receiver_id 恒为 ctx.user_id（只读自己的行），project_id 是可选筛选非边界，补门会 403 退群用户的自己历史消息",
+    "notify_inbox_count": "站内信未读计数：只数 receiver_id == ctx.user_id 的行，project_id 可选筛选，同上",
+    "notify_inbox_read_all": "全标已读：UPDATE 限定 receiver_id == ctx.user_id，project_id 可选（None＝跨项目全清），同上",
 }
 
 # 已知带门锚点（反假绿①：这些必然存在且带门——REGISTRY 空了/判定被架空/锚点改名，本例先红）

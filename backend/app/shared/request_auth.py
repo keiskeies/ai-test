@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-SUPPORTED_AUTH_TYPES = ("none", "basic", "bearer")
+SUPPORTED_AUTH_TYPES = ("none", "basic", "bearer", "digest")
 
 
 class RequestAuthError(ValueError):
@@ -66,4 +66,8 @@ def build_auth_kwargs(value: Any) -> dict[str, httpx.Auth]:
     if auth_type == "basic":
         return {"auth": httpx.BasicAuth(_require_str(config, "username", "basic"),
                                         _require_str(config, "password", "basic"))}
+    if auth_type == "digest":
+        # Digest 仅作为环境级「全局认证配置」开放（请求级 schema 仍只允许 none/basic/bearer）。
+        return {"auth": httpx.DigestAuth(_require_str(config, "username", "digest"),
+                                         _require_str(config, "password", "digest"))}
     return {"auth": _BearerAuth(_require_str(config, "token", "bearer"))}

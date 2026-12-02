@@ -17,9 +17,11 @@ from app.modules.platform_ops import schemas
 from app.modules.platform_ops.models import (
     INTEGRATION_KINDS,
     PLUGIN_KINDS,
+    SYSTEM_PARAMETER_KEYS,
     Plugin,
     ResourcePool,
     ServiceIntegration,
+    SystemParameter,
 )
 
 APP_VERSION = "0.1.0"  # 与 app/main.py 的 FastAPI(version=...) 同值；两处改动同一次提交
@@ -506,3 +508,56 @@ async def system_license(payload: schemas.LicenseIn, ctx) -> schemas.LicenseOut:
         edition="community", licensed=True, enforced=False, expires_at=None,
         features={"mock": True, "share": True, "reviews": True, "functional_cases": True},
         note="不校验许可证、不因许可证拒绝任何功能；字段保留给将来的商业发行版。")
+
+
+@service(
+    perm="system:info:read", effect="read", name="system_parameters_get",
+    description="读取平台基础参数（站点、监控、浏览器网格、帮助文档）",
+    http={"method": "GET", "path": "/system-parameters", "tags": ["platform_ops"]},
+)
+async def system_parameters_get(payload: schemas.SystemParametersIn,
+                                ctx) -> schemas.SystemParametersOut:
+    ctx.require("system:info:read")
+    assert ctx.db is not None
+    rows = (await ctx.db.execute(select(SystemParameter))).scalars().all()
+    found = {r.key: r for r in rows}
+    latest = max((r.updated_at for r in rows), default=None)
+    return schemas.SystemParametersOut(
+        values={key: found[key].value if key in found else "" for key in SYSTEM_PARAMETER_KEYS},
+        updated_at=schemas.iso(latest),
+    )
+
+
+@service(
+    perm="system:info:update", effect="write", name="system_parameters_update",
+    description="保存平台基础参数；空值表示清除，非法 URL 整批拒绝",
+    http={"method": "PUT", "path": "/system-parameters", "tags": ["platform_ops"]},
+)
+async def system_parameters_update(payload: schemas.SystemParametersUpdateIn,
+                                   ctx) -> schemas.SystemParametersOut:
+    ctx.require("system:info:update")
+    assert ctx.db is not None
+    if set(payload.values) != set(SYSTEM_PARAMETER_KEYS):
+        raise ApiError("validation_error", "参数键必须恰好为：" + "、".join(SYSTEM_PARAMETER_KEYS), 422)
+    for key, raw in payload.values.items():
+        value = raw.strip()
+        if not value:
+            continue
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ApiError("bad_url", key + " 必须是 http(s) URL", 422, {"key": key})
+        if key == "site_url" and (parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+            raise ApiError("bad_url", "当前站点 URL 只填协议与主机（可带端口），不要带路径", 422,
+                           {"key": key})
+    rows = (await ctx.db.execute(select(SystemParameter))).scalars().all()
+    found = {r.key: r for r in rows}
+    for key in SYSTEM_PARAMETER_KEYS:
+        row = found.get(key)
+        if row is None:
+            row = SystemParameter(key=key, value=payload.values[key].strip())
+            ctx.db.add(row)
+        else:
+            row.value = payload.values[key].strip()
+        row.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return await system_parameters_get(schemas.SystemParametersIn(), ctx)

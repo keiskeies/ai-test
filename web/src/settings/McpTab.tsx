@@ -8,6 +8,7 @@ import {
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import { ApiErr, del, get, patch, post } from "../api/client";
+import ListPanel from "../ui/ListPanel";
 import { fmtTime } from "../shared/timefmt";
 
 export type Transport = "stdio" | "sse" | "http";
@@ -120,6 +121,8 @@ function ToolList({ items }: { items: McpTool[] }) {
 
 export default function McpTab({ canManage }: { canManage: boolean }) {
   const [items, setItems] = useState<McpServer[]>([]);
+  // 本页列表一次性返回，关键词在本地筛（不打服务端，MCP 服务量级是个位数到几十）。
+  const [kw, setKw] = useState("");
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -317,24 +320,50 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
     },
   ];
 
+  const needle = kw.trim().toLowerCase();
+  const shown = needle
+    ? items.filter((x) => (x.name + " " + x.command + " " + x.url).toLowerCase().includes(needle))
+    : items;
+
   return (
-    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <Space wrap>
-        <Button type="primary" icon={<PlusOutlined />} data-testid="mcp-add"
-          disabled={!canManage} onClick={openCreate}>添加 MCP 服务</Button>
-        <Button icon={<ReloadOutlined />} data-testid="mcp-reload" onClick={() => void load()}>刷新</Button>
-        <Typography.Text type="secondary" className="tp-text-sm">
-          工具会以 mcp__&lt;server&gt;__&lt;tool&gt; 的名字进入 Pilot 工具箱；写类默认需审批，可在编辑里逐工具改为只读。
-        </Typography.Text>
-      </Space>
-      {failed ? (
-        <Alert type="error" showIcon data-testid="mcp-load-failed"
-          message="没取到 MCP 服务列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
-      ) : (
-        <Table<McpServer> rowKey="id" size="small" loading={loading} data-testid="mcp-table"
-          columns={columns} dataSource={items} pagination={false}
-          locale={{ emptyText: "还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。" }} />
-      )}
+    <>
+      {/* 版式与「接口管理」同一套：一张面板卡 = 工具栏（左筛选 / 右动作）+ 表 + 卡底脚注。
+          此前是本页自己的一行按钮 + 裸 Table，进每一页都要重新找「新建」在哪。 */}
+      <ListPanel toolbar={
+        <div className="tp-filterbar">
+          <div className="tp-filterbar-main">
+            <Input.Search allowClear data-testid="mcp-filter" placeholder="按名称 / 命令 / 地址过滤"
+              style={{ width: 320 }} value={kw} onChange={(e) => setKw(e.target.value)} />
+          </div>
+          <div className="tp-filterbar-actions">
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="mcp-reload"
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            <Button type="primary" icon={<PlusOutlined />} data-testid="mcp-add"
+              disabled={!canManage} onClick={openCreate}>添加 MCP 服务</Button>
+          </div>
+        </div>
+      }>
+        {failed ? (
+          <div style={{ padding: 12 }}>
+            <Alert type="error" showIcon data-testid="mcp-load-failed"
+              message="没取到 MCP 服务列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
+          </div>
+        ) : (
+          <Table<McpServer> rowKey="id" size="small" loading={loading} data-testid="mcp-table"
+            className="tp-tablecard" style={{ ["--tp-table-min" as string]: "980px" }}
+            columns={columns} dataSource={shown} pagination={false}
+            footer={() => (
+              <div className="tp-cardfoot">
+                <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+                  共 {shown.length} 个服务 · 工具以 mcp__&lt;server&gt;__&lt;tool&gt; 的名字进入 Pilot 工具箱，写类默认需审批
+                </Typography.Text>
+              </div>
+            )}
+            locale={{ emptyText: kw
+              ? "没有匹配的服务（清空关键词看全部）"
+              : "还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。" }} />
+        )}
+      </ListPanel>
 
       <Modal open={form !== null} width={640} centered title={editing ? "编辑 MCP 服务" : "添加 MCP 服务"}
         okText="保存并重连" cancelText="取消" confirmLoading={busy !== null} data-testid="mcp-form-modal"
@@ -433,6 +462,6 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
         </Descriptions>
         <ToolList items={preview?.items ?? []} />
       </Modal>
-    </Space>
+    </>
   );
 }

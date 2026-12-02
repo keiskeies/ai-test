@@ -12,9 +12,9 @@
 // ③ 维度：fake:// 的 probe 分支根本不跑 embeddings → embed_dimensions 恒 null、
 //    展开位如实「未测出（坏响应不猜维度）」——所以这里只断「未探/未测出」，不断任何具体维度数。
 //
-// 诚实口径：本文件编写时 e2e 管线（workers=1，8321 后端）被 scheduleNotify 占用，
-// **playwright 未实测**；静态门禁（tsc --noEmit / eslint）实测通过，实跑与数字回填留给
-// 领导收敛阶段（与 importWizard.spec.mjs 同批）。
+// D387：模型卡墙随 2026-11-26 供应商化重构从设置页 Tab 移走，活入口现在是 /models 的
+// 「模型卡片墙」视图（modelConfig.tsx 挂 ModelTab，供应商目录仍是默认首屏）。本文件的
+// 卡墙那条改指 /models；审计/只读两条仍验设置页 Tab（审计没挪走）。
 import { expect, test } from "@playwright/test";
 import { asUser, seedMember, seedProject } from "./helpers.mjs";
 
@@ -43,7 +43,10 @@ test("模型卡墙：✓/✗/? 三态 + 默认★ + 向量隐藏思考/视觉且
   await mk({ name: nameC, model_type: "EMBEDDING", protocol: "OPENAI_COMPAT",
     base_url: "fake://basic_two_tools", model_name: "e2e-embed-c" });
 
-  await openSettingsTab(page, "模型配置");
+  // D387：卡墙入口在 /models 的「模型卡片墙」视图（默认是供应商目录，先切过去）。
+  await page.goto("/#/models");
+  await expect(page.getByTestId("page-model-config")).toBeVisible();
+  await page.getByTestId("model-view-switch").getByText("模型卡片墙").click();
   await expect(page.getByTestId("tab-model")).toBeVisible();
   const card = (n) => page.getByTestId("model-card").filter({ hasText: n });
 

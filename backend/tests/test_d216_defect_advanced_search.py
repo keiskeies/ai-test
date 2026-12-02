@@ -49,8 +49,10 @@ async def test_filter_meta_registers_defect(client, make_user) -> None:
     assert "defect" in body["supported_view_types"]
     assert body["view_label"] == "缺陷管理"
     fields = {f["field"] for f in body["fields"]}
+    # D280 起缺陷多了「来源 / 严重程度」两个真列，可筛面跟着长。
     assert fields == {
         "num", "title", "status", "priority", "handle_user_id", "template_id",
+        "source", "severity",
         "created_by", "updated_by", "created_at", "updated_at",
     }
     # 视图轴/快捷筛选轴不是业务字段：recycled 进条件组会造出自我矛盾的视图

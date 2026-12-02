@@ -1,15 +1,17 @@
 // 用例评审列表（D194）：评审模块树 + 评审列表 + 新建评审（选用例/评审人）。
 // 评审状态与通过率由后端读时聚合，前端不重算。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Button, Checkbox, Input, Modal, Progress, Select, Space, Tag, Typography, message,
+  Alert, Button, Card, Checkbox, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -34,6 +36,7 @@ const REVIEW_COL_CHOICES: ColumnChoice[] = [
   { key: "status", label: "状态" },
   { key: "rate", label: "通过率" },
   { key: "pass_rule", label: "规则" },
+  { key: "tags", label: "标签" },
   { key: "reviewer_count", label: "评审人" },
   { key: "creator", label: "创建人" },
   { key: "upd", label: "更新时间" },
@@ -61,12 +64,15 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
   modules: ReviewModuleNode[];
   members: MemberRow[];
   onClose: () => void;
-  onSaved: () => void;
+  /** D296：回传新建评审 id —— MS 创建完直接进详情页做「规划&执行」。 */
+  onSaved: (id?: string) => void;
 }) {
   const [name, setName] = useState("");
   const [moduleId, setModuleId] = useState<string | null>(null);
   const [description, setDescription] = useState("");
   const [passRule, setPassRule] = useState<"single" | "multiple">("single");
+  // D291：标签（回车/逗号分隔，去重保序由后端 shared/tags.py 统一做）。
+  const [tags, setTags] = useState<string[]>([]);
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
   const [caseIds, setCaseIds] = useState<string[]>([]);
@@ -78,7 +84,7 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
   useEffect(() => {
     if (!open) return;
     setName(""); setModuleId(null); setDescription(""); setPassRule("single");
-    setStartAt(""); setEndAt(""); setCaseIds([]); setReviewerIds([]); setErr(null);
+    setTags([]); setStartAt(""); setEndAt(""); setCaseIds([]); setReviewerIds([]); setErr(null);
     void (async () => {
       try {
         const r = await functionalApi.listCases({ project_id: projectId, current: 1, size: 200 });
@@ -89,19 +95,20 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
 
   async function submit(): Promise<void> {
     if (!name.trim()) { message.warning("评审名称必填"); return; }
-    if (caseIds.length === 0) { message.warning("至少选择一条用例"); return; }
-    if (reviewerIds.length === 0) { message.warning("至少选择一位评审人"); return; }
+    // D296：不强制凑齐用例与人 —— MS 的评审是「创建（只填名称/范围/规则）→ 规划&执行
+    // （在详情页挑用例、分配评审人、提交结果）」两步入场。这里若继续硬拦，等于把
+    // 第二步的门槛搬到第一步，用户没法先建一个空评审再慢慢攒用例。
     setBusy(true); setErr(null);
     try {
-      await reviewApi.create({
+      const row = await reviewApi.create({
         project_id: projectId, module_id: moduleId, name: name.trim(), description,
-        pass_rule: passRule,
+        pass_rule: passRule, tags,
         start_at: startAt ? new Date(startAt).toISOString() : null,
         end_at: endAt ? new Date(endAt).toISOString() : null,
         case_ids: caseIds, reviewer_ids: reviewerIds,
       });
-      message.success("评审已创建");
-      onSaved(); onClose();
+      message.success(caseIds.length === 0 ? "评审已创建，去详情页规划用例" : "评审已创建");
+      onSaved(row.id); onClose();
     } catch (e) {
       if (e instanceof ApiErr) setErr(e.message);
     } finally { setBusy(false); }
@@ -131,6 +138,11 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
               options={[{ value: "single", label: "单人通过" }, { value: "multiple", label: "多人通过" }]} />
           </div>
         </Space>
+        <div>
+          <Typography.Text strong>标签</Typography.Text>
+          <Select mode="tags" data-testid="review-field-tags" style={{ width: "100%" }}
+            value={tags} onChange={setTags} placeholder="回车或逗号分隔；可留空" />
+        </div>
         <Space size={16} wrap>
           <div>
             <Typography.Text strong>开始时间</Typography.Text>
@@ -147,16 +159,22 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
         </div>
         <div>
           <Typography.Text strong>用例（最多列出前 200 条）</Typography.Text>
+          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+            可留空，稍后在详情页「规划」里再挑
+          </Typography.Text>
           <Select data-testid="review-field-cases" mode="multiple" style={{ width: "100%" }}
             value={caseIds} onChange={setCaseIds} optionFilterProp="label"
-            placeholder="选择要评审的用例"
+            placeholder="选择要评审的用例（可留空）"
             options={cases.map((c) => ({ value: c.id, label: c.num + " " + c.name }))} />
         </div>
         <div>
           <Typography.Text strong>评审人</Typography.Text>
+          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+            可留空，稍后在详情页批量分派
+          </Typography.Text>
           <Select data-testid="review-field-reviewers" mode="multiple" style={{ width: "100%" }}
             value={reviewerIds} onChange={setReviewerIds} optionFilterProp="label"
-            placeholder="选择评审人"
+            placeholder="选择评审人（可留空）"
             options={members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }))} />
         </div>
         {err && <Alert type="error" showIcon data-testid="review-save-error" message={err} />}
@@ -172,6 +190,9 @@ function ReviewsList() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "review:review:create");
   const canDelete = can(perms, "review:review:delete");
+  // D334：关注与批量移动都是写副作用，与后端 review_follow / review_batch_move 同源
+  // （刻意不借 review:review:read——只读角色不该改关注行）。
+  const canUpdate = can(perms, "review:review:update");
   const canModuleCreate = can(perms, "review:module:create");
   const canModuleDelete = can(perms, "review:module:delete");
 
@@ -189,6 +210,9 @@ function ReviewsList() {
   const [total, setTotal] = useState<number | null>(null);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
+  // D291：标签精确筛选——草稿框与已提交值分开，回车/清空才进 load（与计划页同款）。
+  const [tagDraft, setTagDraft] = useState("");
+  const [tagKw, setTagKw] = useState("");
   const [status, setStatus] = useState<string | undefined>();
   const [createdByMe, setCreatedByMe] = useState(false);
   const [reviewingMe, setReviewingMe] = useState(false);
@@ -202,6 +226,30 @@ function ReviewsList() {
   const [del, setDel] = useState<ReviewRow | null>(null);
   const [delName, setDelName] = useState("");
   const [deleting, setDeleting] = useState(false);
+  // D334：视图轴「我关注的」+ 关注/取关 + 批量移模块。
+  const [followedOnly, setFollowedOnly] = useState(false);
+  const [checked, setChecked] = useState<string[]>([]);
+  // D395：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 筛选指纹判定是否换了筛选——变了就退出全选模式，不拿旧条件的 id 批量移动新结果集。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
+  const [moveOpen, setMoveOpen] = useState(false);
+  // "__unfiled__" = 移到未分类（后端 module_id=null）；回收站里的模块不是合法落点，
+  // 所以候选只列正常树 —— 后端 review_batch_move 也会 404 拒掉回收模块。
+  const [moveTarget, setMoveTarget] = useState<string>("__unfiled__");
+  const [moving, setMoving] = useState(false);
+  // 八个筛选件（2 个输入 + 状态下拉 + 4 个「我」的开关）平铺约 760px，
+  // 与三件套同一行必然折两行；收进「筛选」层，按钮上显示生效条数。
+  const quickActive = [!!keyword, !!tagKw, !!status, createdByMe, reviewingMe, myTodo, followedOnly]
+    .filter(Boolean).length;
+  const resetQuick = (): void => {
+    setKwDraft(""); setKeyword(""); setTagDraft(""); setTagKw("");
+    setStatus(undefined);
+    setCreatedByMe(false); setReviewingMe(false); setMyTodo(false); setFollowedOnly(false);
+    setCurrent(1);
+  };
 
   const loadTree = useCallback(async () => {
     setTreeError(null);
@@ -225,24 +273,97 @@ function ReviewsList() {
     })();
   }, [pid]);
 
+  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, module_id: selected ?? undefined, keyword: keyword || undefined,
+    status, created_by_me: createdByMe || undefined, reviewing_me: reviewingMe || undefined,
+    my_todo: myTodo || undefined, followed_by_me: followedOnly || undefined,
+    tag: tagKw.trim() || undefined, current: currentArg, size: sizeArg,
+    // D221：空条件整个参数不上线（后端把空串读成「没筛选」只是兜底）
+    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
+  }), [pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo, followedOnly, advFilter]);
+  /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, selected, keyword, tagKw, status, createdByMe, reviewingMe,
+    myTodo, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+
   const load = useCallback(async () => {
     setLoading(true); setLoadError(null);
+    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setChecked([]);
+    }
     try {
-      const r = await reviewApi.list({
-        project_id: pid, module_id: selected ?? undefined, keyword: keyword || undefined,
-        status, created_by_me: createdByMe || undefined, reviewing_me: reviewingMe || undefined,
-        my_todo: myTodo || undefined, current, size: pageSize,
-        // D221：空条件整个参数不上线（后端把空串读成「没筛选」只是兜底）
-        filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-      });
+      const r = await reviewApi.list(buildListQuery(pageSize, current));
       setRows(r.items); setTotal(r.total);
     } catch (e) {
       setRows([]); setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "评审列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, selected, keyword, status, createdByMe, reviewingMe, myTodo, current, pageSize,
-      advFilter]);
+  }, [buildListQuery, filterSig, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
+
+  // D334：关注/取关以服务端回执为准（回执的 follower_count 是操作后现查的行数）。
+  // 不做「先翻本地旗标、失败再翻回来」的乐观更新：两个人同时点星时数字会各说各话。
+  async function toggleFollow(r: ReviewRow): Promise<void> {
+    try {
+      const out = r.followed ? await reviewApi.unfollow(pid, r.id) : await reviewApi.follow(pid, r.id);
+      if (followedOnly && !out.following) {
+        await load(); // 「我关注的」视图里取关 = 这行不该再在桌上
+      } else {
+        setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, followed: out.following } : x)));
+      }
+    } catch { /* client 已 toast */ }
+  }
+
+  // ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setChecked(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await reviewApi.list(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setChecked(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 个评审");
+    } catch {
+      // client 已统一提示；保持原选择不动
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setChecked([]);
+  }
+
+  async function submitMove(): Promise<void> {
+    setMoving(true);
+    try {
+      const r = await reviewApi.batchMove(pid, checked,
+        moveTarget === "__unfiled__" ? null : moveTarget);
+      message.success("已移动 " + r.moved + " 个评审");
+      setMoveOpen(false); clearSel();
+      await Promise.all([load(), loadTree()]);
+    } catch { /* client 已 toast（404 整批不动等原话） */ }
+    finally { setMoving(false); }
+  }
 
   async function submitDelete(): Promise<void> {
     if (!del) return;
@@ -257,7 +378,9 @@ function ReviewsList() {
 
   return (
     <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
-      <div style={{ width: 240, flex: "0 0 240px", marginRight: 12, overflow: "auto" }}>
+      {/* 左树与接口管理页同款：288 宽的面板卡，与右卡等高（此前是 240 裸 div）。 */}
+      <div style={{ width: 288, flex: "0 0 288px", marginRight: 16 }} className="tp-fill-side">
+        <Card size="small">
         <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycled)}
           inRecycled={inRecycled}
           onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); }}
@@ -268,39 +391,32 @@ function ReviewsList() {
           loadError={treeError}
           countTip="徽标是该模块直属的评审数（不含子模块）"
           deleteHint="模块下还有子模块或评审时会被拒绝（409）；请先移走或回收它们。" />
+        </Card>
       </div>
       <div style={{ flex: 1, minWidth: 0 }} className="tp-fill tp-fill-body">
-        <div style={{ flex: "0 0 auto" }}>
-          {/* D221：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到评审页。条件与左树/
-              快捷搜索/状态/我相关三开关并行（后四者是视图/取数轴）。 */}
+        <ListPanel toolbar={(<>
+          {/* D221：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到评审页，与本页
+              快捷筛选同一条线（2026-11-26 统一）：筛选在左、动作在右。 */}
           <ListToolbar
             projectId={pid} viewType="case_review"
             filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
             allColumns={REVIEW_COL_CHOICES}
             columnPref={colPref} onColumnPrefChange={setColPref}
             canSaveView canDeleteView
+            filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
             valueOptions={{
               pass_rule: [{ value: "single", label: "单人通过" },
                           { value: "multiple", label: "多人通过" }],
               created_by: members.map((m) => ({ value: m.user_id,
                                                 label: m.name ?? m.account ?? m.user_id })),
             }}
-          />
-          <FilterBar actions={(
-            <>
-              {canCreate && (
-                <Button type="primary" icon={<PlusOutlined />} data-testid="review-new"
-                  onClick={() => setCreateOpen(true)}>
-                  新建评审
-                </Button>
-              )}
-              <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadTree(); }}>刷新</Button>
-            </>
-          )}>
-            <Space wrap size={8}>
+            filters={(<>
               <Input.Search data-testid="review-filter-keyword" allowClear placeholder="评审名称/描述"
                 style={{ width: 200 }} value={kwDraft} onChange={(e) => setKwDraft(e.target.value)}
                 onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+              <Input.Search data-testid="review-filter-tag" allowClear placeholder="标签（精确）"
+                style={{ width: 160 }} value={tagDraft} onChange={(e) => setTagDraft(e.target.value)}
+                onSearch={() => { setTagKw(tagDraft.trim()); setCurrent(1); }} />
               <Select allowClear placeholder="状态" style={{ width: 120 }} value={status}
                 options={Object.entries(REVIEW_STATUS_META).map(([value, m]) => ({ value, label: m.label }))}
                 onChange={(v) => { setStatus(v); setCurrent(1); }} />
@@ -313,22 +429,81 @@ function ReviewsList() {
               <Checkbox checked={myTodo} onChange={(e) => { setMyTodo(e.target.checked); setCurrent(1); }}>
                 我的待办
               </Checkbox>
+              {/* D334：第四个「我」的视图开关。与上面三个同族（问的是「我和这一行的关系」），
+                  所以它进顶层参数而不是高级搜索条件组——理由见 reviewApi.list 的注释。 */}
+              <Checkbox data-testid="review-followed-only" checked={followedOnly}
+                onChange={(e) => { setFollowedOnly(e.target.checked); setCurrent(1); }}>
+                我关注的
+              </Checkbox>
+            </>)}
+            extra={(<>
+              {/* 动作在右（接口页口径）：刷新是次要动作只留图标，主按钮「新建评审」恒在最右。 */}
+              <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+                data-testid="review-reload" onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+              {canCreate && (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="review-new"
+                  onClick={() => setCreateOpen(true)}>
+                  新建评审
+                </Button>
+              )}
+            </>)} />
+          {/* D334 批量条：只在有 update 权限且选中了行时出现。评审没有回收站，所以这条
+              子只有「批量移动」一个动作，不照抄接口页那四条。 */}
+          {canUpdate && checked.length > 0 && (
+            <Space style={{ marginBottom: 12 }} data-testid="review-batch-bar">
+              <Typography.Text>
+                {selAll ? "已全选当前筛选下 " : "已选 "}{checked.length} 项
+              </Typography.Text>
+              <Button size="small" data-testid="review-batch-move"
+                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
+              <Button size="small" data-testid="review-clear-selection" onClick={clearSel}>取消选择</Button>
             </Space>
-          </FilterBar>
+          )}
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="review-load-error"
             message="评审列表加载失败" description={loadError} />}
-        </div>
+        </>)}>
         <AdminTable<ReviewRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+          rowSelection={canUpdate ? {
+            selectedRowKeys: checked,
+            // D395：手动勾/取消 = 退出「所有数据」模式
+            onChange: (keys) => { selAllRef.current = false; setSelAll(false); setChecked(keys.map(String)); },
+            preserveSelectedRowKeys: false,
+            columnWidth: 64,
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="review"
+                allSelected={selAll}
+                pageAll={rows.length > 0 && rows.every((r) => checked.includes(r.id))}
+                pageSome={rows.some((r) => checked.includes(r.id))}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
+          } : undefined}
           locale={{ emptyText: loadError ? (
             <StateView kind="error" title="评审列表没取到，以上方提示为准"
               action={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : <StateView title={canCreate ? "还没有评审，点「新建评审」开始" : "当前筛选下还没有评审"} /> }}
+          ) : <StateView title={canCreate && !followedOnly
+            ? "还没有评审，点「新建评审」开始"
+            : (followedOnly ? "你还没关注任何评审（点行名左侧的星标关注）" : "当前筛选下还没有评审")} /> }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", dataIndex: "num", width: 90 },
             { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
-              <Typography.Link data-testid="review-row-name" onClick={() => nav("/reviews/" + r.id)}>
-                {v}
-              </Typography.Link>) },
+              <Space size={4}>
+                <Typography.Link data-testid="review-row-name" onClick={() => nav("/reviews/" + r.id)}>
+                  {v}
+                </Typography.Link>
+                {/* D334：星是「我自己」的开关，幂等，颜色只反映服务端回执。
+                    权限按 review:review:update（与 review_follow 同源，不借读位）。 */}
+                {canUpdate && (
+                  <Button type="text" size="small" data-testid={"review-follow-" + r.id}
+                    data-followed={r.followed ? "1" : "0"}
+                    aria-label={r.followed ? "取消关注" : "关注"}
+                    onClick={() => void toggleFollow(r)}
+                    icon={<StarOutlined
+                      style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+                )}
+              </Space>) },
             { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string) => {
               const m = REVIEW_STATUS_META[v] ?? { label: v, color: "default" };
               return <Tag color={m.color}>{m.label}</Tag>;
@@ -341,6 +516,17 @@ function ReviewsList() {
               </Space>) },
             { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, render: (v: string) => (
               <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
+            // D291：标签（最多两枚 + 溢出计数，空画「—」；与功能用例同口径）
+            { title: "标签", key: "tags", width: 140, render: (_, r) => {
+                if (!r.tags?.length) return <Typography.Text type="secondary"
+                  data-testid={"review-tags-" + r.id}>—</Typography.Text>;
+                return <Tooltip title={r.tags.join("、")}>
+                  <Space size={4} data-testid={"review-tags-" + r.id}>
+                    {r.tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+                    {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
+                  </Space>
+                </Tooltip>;
+              } },
             { title: "评审人", key: "reviewer_count", dataIndex: "reviewer_count", width: 80 },
             { title: "创建人", key: "creator", width: 110, render: (_, r) => r.created_by_name ?? "—" },
             { title: "更新时间", key: "upd", width: 140, render: (_, r) => (
@@ -364,10 +550,15 @@ function ReviewsList() {
             </div>
           )}
         />
+        </ListPanel>
 
         <CreateReviewModal open={createOpen} projectId={pid} modules={tree} members={members}
           onClose={() => setCreateOpen(false)}
-          onSaved={() => { void load(); void loadTree(); }} />
+          onSaved={(id) => {
+            void load(); void loadTree();
+            // D296：新建完直接进详情页 —— 那里才是「规划&执行」发生的地方。
+            if (id) nav("/reviews/" + id);
+          }} />
 
         <Modal centered open={del !== null} onCancel={() => { setDel(null); setDelName(""); }}
           width={520} title="删除评审？" okText="我已确认，删除" cancelText="取消"
@@ -379,6 +570,20 @@ function ReviewsList() {
           <Input data-testid="review-del-confirm" value={delName} autoFocus
             placeholder={del?.name} onChange={(e) => setDelName(e.target.value)} />
         </Modal>
+
+        {/* D334 批量移动：落点候选只有「正常树 + 未分类」，回收站模块不在候选里
+            （后端 review_batch_move 也会 404 拒掉）。文案说清全有或全无。 */}
+        <Modal centered open={moveOpen} title={"移动 " + checked.length + " 个评审到哪个模块？"}
+          okText="移动" cancelText="取消" confirmLoading={moving} destroyOnHidden
+          okButtonProps={{ "data-testid": "review-move-ok" }}
+          onOk={() => void submitMove()} onCancel={() => setMoveOpen(false)}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm">
+            全有或全无：只要有一个评审不存在或不属于本项目，整批都不会移动。
+          </Typography.Paragraph>
+          <Select data-testid="review-move-target" style={{ width: "100%" }} value={moveTarget}
+            onChange={setMoveTarget}
+            options={[{ value: "__unfiled__", label: "未分类" }, ...flattenModules(tree)]} />
+        </Modal>
       </div>
     </div>
   );
@@ -388,7 +593,7 @@ export default function CaseReviewsPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-case-reviews" className="tp-fill-stack">
-      <PageHead title="用例评审" descHover
+      <PageHead title="用例评审"
         desc="把功能用例放进评审、分派评审人、提交结论；状态与通过率由结论实时聚合。" />
       <ProjectGate>{project ? <ReviewsList /> : null}</ProjectGate>
     </div>

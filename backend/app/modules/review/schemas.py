@@ -81,9 +81,14 @@ class ReviewListIn(BaseModel):
     created_by_me: bool = False
     reviewing_me: bool = False
     my_todo: bool = False
+    # D334：只看我关注的（视图轴）。与 created_by_me / reviewing_me 同族——问的是「我和
+    # 这一行的关系」，所以不进 filter 白名单（理由见 services 的 CASE_REVIEW_LIST_FILTER）。
+    followed_by_me: bool = False
     # D221：高级搜索条件组（JSON 串，形状见 shared/filter_registry）。与 module_id /
     # unfiled_only / keyword / status / 我相关三开关这些顶层轴并行 AND；None 或空串 = 没筛选。
     filter: str | None = None
+    # D291：标签精确筛选（FIND_IN_SET，与功能用例/场景/计划同口径）。
+    tag: str | None = Field(default=None, max_length=200)
     current: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=200)
 
@@ -94,6 +99,7 @@ class ReviewCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
     pass_rule: str = Field(default="single", pattern=_PASS_RULE_PATTERN)
+    tags: list[str] = Field(default_factory=list)
     start_at: datetime | None = None
     end_at: datetime | None = None
     case_ids: list[str] = Field(default_factory=list, max_length=500)
@@ -113,6 +119,8 @@ class ReviewUpdateIn(BaseModel):
     end_at_set: bool = False
     # 显式拒收：通过规则创建后不可改（MS 同语义），传了不同值 → 422
     pass_rule: str | None = Field(default=None, pattern=_PASS_RULE_PATTERN)
+    # D291：None = 不改；[] = 清空；有值 = 改（与功能用例/计划同款哨兵）。
+    tags: list[str] | None = None
 
 
 class ReviewGetIn(BaseModel):
@@ -139,6 +147,7 @@ class ReviewOut(BaseModel):
     name: str
     description: str | None = None
     pass_rule: str
+    tags: list[str] = []
     start_at: str | None = None
     end_at: str | None = None
     started: bool = False
@@ -156,6 +165,54 @@ class ReviewOut(BaseModel):
 
 class ReviewListOut(BaseModel):
     items: list[ReviewOut] = []
+
+
+# ══════════ D334：评审关注人（审计 A7）══════════
+# 出参拆两张的理由与 D333 的 ApiDefOut/…ListRowOut/…DetailOut 逐字相同：`followed` 是
+# 「当前登录人」的属性，不是评审的属性。挂在共用的 ReviewOut 上，review_create /
+# review_update 那两条写路径的回执就都得给它个值——而那一路根本没人查关注表，只能默认
+# False，于是「刚点完关注，改个描述回执告诉我没关注」。拆开后写路径仍是 ReviewOut。
+
+
+class ReviewListRowOut(ReviewOut):
+    """列表行：带「我关注了没」。只在列表读路径出现。"""
+
+    followed: bool = False
+
+
+class ReviewDetailOut(ReviewOut):
+    """详情：现查关注态与关注人数（不存冗余列，真相是 follower 行在不在）。"""
+
+    followed: bool = False
+    follower_count: int = 0
+
+
+class ReviewFollowIn(BaseModel):
+    project_id: str
+    review_id: str
+
+
+class ReviewFollowOut(BaseModel):
+    following: bool
+    follower_count: int = 0
+
+
+class ReviewBatchMoveIn(BaseModel):
+    """D334：评审批量移模块（MS `TestCaseReviewController.java:170 /batch/move` 的等价面）。
+
+    全有或全无：任一 id 不存在 → 404 整批不动（勾的是「这一批」，不是「能移的那几条」）。
+    `module_id=null` = 移到未分类，与单条 PATCH 的 `module_set` + `module_id=null` 同口径；
+    目标模块在回收站 → 404（`_module` 默认不给回收模块），移到回收模块等于把评审藏进
+    一棵看不见的树里，那不是「移动」而是「丢弃」。
+    """
+
+    project_id: str
+    review_ids: list[str] = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+
+
+class ReviewBatchMoveOut(BaseModel):
+    moved: int
 
 
 # ══════════ 评审内的用例 ══════════
@@ -185,6 +242,57 @@ class ReviewCaseOut(BaseModel):
 class ReviewCaseListOut(BaseModel):
     items: list[ReviewCaseOut] = []
     total: int = 0
+
+
+# ══════════ D342：评审脑图（作用域树，只读投影 + 结论字段） ══════════
+class ReviewMinderIn(BaseModel):
+    """评审脑图入参：一棵评审的作用域树（只画本评审挂进的功能用例 + 用到的模块）。"""
+
+    project_id: str
+    review_id: str
+
+
+class ReviewMinderCaseOut(BaseModel):
+    """评审脑图里的用例行。
+
+    `id` = 功能用例本体 id（与共享 `CaseMindmap` 的绑定键同键）；写侧批结论走已有
+    `review_case_submit` / `review_case_re_review`（按 review_id + case_id 定位，不新开结构写）。
+    `result` 三值 pending/pass/fail（models.CASE_RESULTS）＝ 该用例在本评审里的当前结论；
+    逐人意见是 per-reviewer 的，读侧不往节点上塌缩成「某条意见」，走既有用例详情。
+    """
+
+    id: str
+    num: int
+    name: str
+    priority: str
+    module_id: str | None = None
+    result: str = "pending"
+    re_review: bool = False
+
+
+class ReviewMinderNodeOut(BaseModel):
+    """评审脑图树节点：只有模块（kind 恒 module，无便签层）。没挂进本评审的模块被裁掉。
+
+    `kind` 恒 "module"，留着是为了前端直接复用功能脑图那套 `MinderNode`/`MinderTree`
+    出参形状，不另起一套 DTO（D342 口径 §134.2）。
+    """
+
+    id: str
+    kind: str = "module"
+    name: str
+    parent_id: str | None = None
+    sort: int = 0
+    case_count: int = 0
+    cases: list[ReviewMinderCaseOut] = []
+    children: list[ReviewMinderNodeOut] = []
+
+
+class ReviewMinderTreeOut(BaseModel):
+    project_id: str
+    review_id: str
+    nodes: list[ReviewMinderNodeOut] = []
+    unfiled_cases: list[ReviewMinderCaseOut] = []
+    total_cases: int = 0
 
 
 class ReviewCaseAssociateIn(BaseModel):

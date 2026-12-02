@@ -67,6 +67,10 @@ beforeEach(() => {
     if (url.endsWith("/mock-services") && method === "POST") {
       return resp(201, { ...SERVICE, id: "s2", ...body as object });
     }
+    // D357：新建规则（编辑器把 match_req 派发进 body 的门）
+    if (url.endsWith("/mock-rules") && method === "POST") {
+      return resp(201, { ...RULE, id: "r2", ...body as object });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   useAuth.setState({
@@ -116,7 +120,6 @@ describe("API Mock", () => {
 function ruleReqs(): { url: string; method: string }[] {
   return calls.filter((c) => c.method === "GET" && /\/mock-services\/s1\/rules\?/.test(c.url));
 }
-
 describe("D241 Mock 规则高级搜索与列设置", () => {
   it("空条件不拼 filter；应用「规则名包含 用户」后规则请求带条件 JSON", async () => {
     renderPage();
@@ -149,5 +152,39 @@ describe("D241 Mock 规则高级搜索与列设置", () => {
     fireEvent.click(boxes[labels.indexOf("匹配")]);
     await waitFor(() => expect(screen.queryByText("/users")).toBeNull());
     expect(screen.getByText("用户")).toBeTruthy();
+  });
+});
+
+// ── D357：入站请求维度匹配的编辑器派发腿 ─────────────────────────────────────
+// 第 12 道差集：字段被写入（编辑器有输入框）⇒ 字段被派发（真进 save body），不是死 UI。
+describe("D357 Mock 请求匹配条件派发", () => {
+  it("编辑器填了 match_req 会带进 POST body（不填则不带，退化成纯路径匹配）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("用户")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("mock-rule-new"));
+    fireEvent.change(screen.getByTestId("mock-rule-name"), { target: { value: "分流规则" } });
+    fireEvent.change(screen.getByTestId("mock-rule-match-req"), {
+      target: { value: '{"headers":{"X-Region":"cn"}}' },
+    });
+    fireEvent.click(screen.getByTestId("mock-rule-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/mock-rules"));
+      expect(c).toBeTruthy();
+      expect((c!.body as Record<string, unknown>).match_req)
+        .toEqual({ headers: { "X-Region": "cn" } });
+    });
+  });
+
+  it("不填 match_req 时 body 里 match_req 为空（后端按纯路径匹配，行为不变）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("用户")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("mock-rule-new"));
+    fireEvent.change(screen.getByTestId("mock-rule-name"), { target: { value: "纯路径规则" } });
+    fireEvent.click(screen.getByTestId("mock-rule-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/mock-rules"));
+      expect(c).toBeTruthy();
+      expect((c!.body as Record<string, unknown>).match_req ?? null).toBeNull();
+    });
   });
 });

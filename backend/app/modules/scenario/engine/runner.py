@@ -38,8 +38,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 
+from app.core.automation_sync import sync_automation_case_status
 from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.core.registry import REGISTRY
@@ -58,6 +60,13 @@ from app.modules.scenario.engine.handlers import (
     dispatch,
 )
 from app.modules.scenario.graph import iter_nodes
+from app.shared.fake_error import (
+    FAKE_ERROR_STATUS,
+    STEP_NOT_FAILING,
+    config_flags,
+    rules_from_dicts,
+)
+from app.shared.tcp_exec import close_tcp_cache
 from app.shared.vars import merge_vars
 
 
@@ -96,15 +105,23 @@ def _nodes_of(graph: Any) -> list:
 
 
 async def _env_layers(db: Any, project_id: str, env_id: str | None,
-                      actor: Mapping | None) -> tuple[dict, dict, int]:
+                      actor: Mapping | None) -> dict:
     """全局⊕环境两层经 REGISTRY 的 env_resolve 取（契约 4，与 handlers 取用例同族）。
+
+    返回的是**一整层**（vars/headers/timeout + 域名/HTTP 配置/环境脚本），不是三元组：
+    执行核需要哪段取哪段，绝不在 handlers 里二次查库（同一个环境在一次 run 内只解析一次，
+    中途有人改环境不该让前后两步用上两份配置）。
 
     没有发起人身份（系统触发未配归属人）时返回空层：这不是「查了没有」，
     是「没资格查」，不能共用一句错话；但执行也不在这里崩——api_case 步骤自己的
     身份防御会把真正的问题暴露在该暴露的那一步上。
     """
+    empty = {"vars": {}, "headers": {}, "timeout_ms": DEFAULT_TIMEOUT_MS,
+             "domains": [], "http": {}, "scripts": {}, "fake_error": {}, "hosts": {},
+             "timeouts": {}, "auth": {}, "assertions": [], "extractors": [],
+             "certificate": {}, "databases": [], "tcp": {}}
     if not actor or not actor.get("user_id"):
-        return {}, {}, DEFAULT_TIMEOUT_MS
+        return empty
     spec = REGISTRY.get("env_resolve")
     if spec is None:
         raise ApiError("internal_error", "env_resolve 未注册（服务尚未初始化完成）", 500)
@@ -114,9 +131,44 @@ async def _env_layers(db: Any, project_id: str, env_id: str | None,
                                                         "env_id": env_id}), sctx)
     data = out.model_dump()
     timeout = data.get("timeout_ms")
-    return ({str(k): str(v) for k, v in (data.get("vars") or [])},
-            {str(k): str(v) for k, v in (data.get("headers") or [])},
-            int(timeout) if isinstance(timeout, int) and timeout > 0 else DEFAULT_TIMEOUT_MS)
+    return {
+        "vars": {str(k): str(v) for k, v in (data.get("vars") or [])},
+        "headers": {str(k): str(v) for k, v in (data.get("headers") or [])},
+        "timeout_ms": int(timeout) if isinstance(timeout, int) and timeout > 0 else DEFAULT_TIMEOUT_MS,
+        "domains": [list(x) for x in (data.get("domains") or [])],
+        "http": dict(data.get("http") or {}),
+        "hosts": {str(h): str(t) for h, t in (data.get("hosts") or [])},
+        "scripts": dict(data.get("scripts") or {}),
+        "fake_error": dict(data.get("fake_error") or {}),
+        # D395 环境高级层：env_resolve 已解密/规范化，执行核按需取段。
+        "timeouts": {str(k): int(v) for k, v in (data.get("timeouts") or {}).items()
+                     if isinstance(v, int) and not isinstance(v, bool)},
+        "auth": dict(data.get("auth") or {}),
+        "assertions": [dict(a) for a in (data.get("assertions") or []) if isinstance(a, dict)],
+        "extractors": [dict(a) for a in (data.get("extractors") or []) if isinstance(a, dict)],
+        "certificate": dict(data.get("certificate") or {}),
+        "databases": [dict(d) for d in (data.get("databases") or []) if isinstance(d, dict)],
+        "tcp": dict(data.get("tcp") or {}),
+    }
+
+
+async def _fake_rules(db: Any, project_id: str, env: dict, actor: Mapping | None) -> tuple[list, dict]:
+    """误报规则预取（D325）：一次 run 取一次，逐请求在内存里比。
+
+    两道省钱：环境没开判定 → 一条都不查；没有发起人身份（`_env_layers` 返回空层）→
+    同样不查。剩下的那次往返发生在开跑前，与 `env_resolve` 同一时机——逐个 HTTP 步骤
+    查一次库是净退化（规则是项目级的，一步之内不会变）。
+    """
+
+    flags = config_flags(env.get("fake_error"))
+    if not flags["enabled"] or not actor or not actor.get("user_id"):
+        return [], flags
+    spec = REGISTRY.get("fake_error_rules")
+    if spec is None:  # 装配错：大声失败，不静默降级成「本项目没有规则」
+        raise ApiError("internal_error", "fake_error_rules 未注册（服务尚未初始化完成）", 500)
+    sctx = ctx_from_actor(actor, db)
+    out = await spec.handler(spec.model.model_validate({"project_id": project_id}), sctx)
+    return rules_from_dicts(out.items), flags
 
 
 class _RunState:
@@ -143,6 +195,15 @@ class _RunState:
         self.results: dict[str, dict] = {}
         self.optional: dict[str, bool] = {}
         self.done: set[str] = set()
+        # D392（D352 CSV 场景级数据驱动）：整图 N 行循环（一行＝一趟）。
+        #   pass_no：当前趟 1-indexed；0＝无场景数据集（＝今天行为，叶子 persist row_no=0）。
+        #   pass_count：本 run 累计趟数（喂 stats.rows_total，不乘进 stats.total）。
+        #   ctr_live：COUNTER×N 跨趟游标（run 作用域）。每趟开头 ctx.vars 被 merge_vars 复位
+        #     回 base（counter 活值=start），推进写进这里、下一趟复位后叠回——直接往 ctx.vars
+        #     推会被下趟 reset 抹掉（活值恒 start 的假绿）。末趟不推进（ctr_next 有界锁 end）。
+        self.pass_no: int = 0
+        self.pass_count: int = 0
+        self.ctr_live: dict[str, str] = {}
 
     # —— 记账 ——————————————————————————————————
 
@@ -216,7 +277,7 @@ class _RunState:
                 key, kind = _key_kind(child)
                 out = StepOutcome("cancelled", "运行已被取消，后续步骤未执行", None,
                                   key=key, kind=kind)
-                await self.persist(out, parent_key)
+                await self.persist(out, parent_key, row_no=self.pass_no)
                 # note 必须在 return 之前：run 状态映射读的是 results，不记这一笔
                 # 的话「取消后一步没跑」会被映射成「没有失败步骤」→ passed。
                 self.note(child, out)
@@ -229,7 +290,9 @@ class _RunState:
                 return BranchResult("cancelled", True, outcomes, None)
             if out.control in ("break", "continue"):
                 return BranchResult(out.status, True, outcomes, out.control)
-            if stop_fast and not optional and out.status not in ("pass", "skip"):
+            if stop_fast and not optional and out.status not in STEP_NOT_FAILING:
+                # D325：误报不触发 fail_fast。免罪的语义是「这次不追究」，把它当失败
+                # 停掉后续步骤＝用一条已知问题把整条链判死刑（口径同 _expand_rows）。
                 return BranchResult(out.status, True, outcomes, None)
         return BranchResult(_worst(outcomes), False, outcomes, None)
 
@@ -248,7 +311,7 @@ class _RunState:
                           bus=self.bus)
             out = await dispatch(node, self.ctx, run_children=self.run_children,
                                  in_loop=in_loop, run_lists=run_lists)
-            await self.persist(out, parent_key)
+            await self.persist(out, parent_key, row_no=self.pass_no)
         if rows is not None:
             self.note(node, out, row_total=rows[0], pass_rows=rows[1])
         else:
@@ -294,7 +357,7 @@ class _RunState:
                           bus=self.bus)
             out = await dispatch(node, ctx, run_children=self.run_children,
                                  in_loop=in_loop, run_lists=run_lists)
-            await self.persist(out, parent_key)
+            await self.persist(out, parent_key, row_no=self.pass_no)
             return out, None
         assert resolved is not None
         columns = [str(c) for c in (resolved["dataset"].get("columns") or [])]
@@ -351,6 +414,7 @@ class _RunState:
                                  in_loop=in_loop, run_lists=run_lists)
             self.rows_total += 1
             statuses.append(out.status)
+            # 误报行不算通过行（口径同 run 层：已执行 ≠ 通过），但也不触发 fail_fast。
             if out.status == "pass":
                 pass_rows += 1
             last_detail = out.detail
@@ -361,7 +425,8 @@ class _RunState:
         ctx.vars = scene_vars  # 行级作用域到此为止；last_response 留末行（供下游提取）
         status = ("cancelled" if "cancelled" in statuses
                   else "error" if "error" in statuses
-                  else "fail" if "fail" in statuses else "pass")
+                  else "fail" if "fail" in statuses
+                  else "fake_error" if "fake_error" in statuses else "pass")
         message = ("数据集 " + str(len(statuses)) + "/" + str(total) + " 行已执行，通过 "
                    + str(pass_rows) + " 行" + ("" if status == "pass" else "，结论 " + status))
         head = StepOutcome(status, message,
@@ -388,18 +453,47 @@ def _summary(graph: Any, results: dict[str, dict]) -> dict:
 
 
 def _top_status(state: _RunState, top: list) -> tuple[str, str]:
-    """两层词表的唯一映射点。optional 的 fail/error 不参与 run 判定（docstring ①）。"""
+    """两层词表的唯一映射点。optional 的 fail/error 不参与 run 判定（docstring ①）。
+
+    D325 的优先级：cancelled > error > fail > fake_error > passed。误报排在真失败之后
+    是刻意的——一次运行里既有「真的跑挂了」又有「已知的误报」时，结论必须是那个真失败，
+    否则一条误报规则能把一次真实故障免成「已知问题」（这是误报最危险的用法）。
+    """
     considered = [(state.results[k], state.optional.get(k, False))
                   for k, _ in (_key_kind(n) for n in top) if k in state.results]
     if any(r["status"] == "cancelled" for r, _o in considered):
         return "cancelled", "运行已被取消"
     hard = [r for r, o in considered if not o]
     bad = next((r for r in hard if r["status"] == "error"), None) or \
-        next((r for r in hard if r["status"] not in ("pass", "skip")), None)
+        next((r for r in hard if r["status"] not in STEP_NOT_FAILING), None) or \
+        next((r for r in hard if r["status"] == FAKE_ERROR_STATUS), None)
     if bad is not None:
-        word = "error" if bad["status"] == "error" else "failed"
+        st = str(bad["status"])
+        word = "error" if st == "error" else ("fake_error" if st == "fake_error" else "failed")
         return word, str(bad["message"] or "存在未通过步骤")[:280]
     return "passed", ""
+
+
+def _advance_ctrs(state: _RunState) -> None:
+    """COUNTER×N 跨趟推进：扫 ctx.vars 里 __ctr_ 前缀预留键，对每个 counter 键
+    ctr_next 一步，写进 state.ctr_live（run 作用域游标）；预留键配置串只读不改。
+    当前活值取 state.ctr_live（本趟推进结果），首趟回落预留键 start。"""
+    from app.shared.vars import CTR_PREFIX, ctr_next, unpack_ctr
+    for k in [k for k in state.ctx.vars if k.startswith(CTR_PREFIX)]:
+        live = k[len(CTR_PREFIX):]
+        c = unpack_ctr(state.ctx.vars[k])
+        cur = int(state.ctr_live.get(live, state.ctx.vars.get(live, str(c.start))))
+        state.ctr_live[live] = str(ctr_next(cur, c.end, c.increment))
+
+
+def _fold_passes(pass_status: list[str],
+                 pass_messages: list[tuple[str, str]]) -> tuple[str, str]:
+    """N 趟 run 级 status 归并＝最坏一趟赢；message 取首个非 passed 趟（全 passed＝''）。
+    键是 run 级词（failed/passed），不是步级（fail/pass）。"""
+    _rank = {"cancelled": 5, "error": 4, "failed": 3, "fake_error": 2, "passed": 1}
+    worst = max(pass_status, key=lambda s: _rank.get(s, 0))
+    msg = next((m for _st, m in pass_messages if _st != "passed"), "")
+    return worst, msg
 
 
 async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
@@ -410,7 +504,8 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
                     dataset_rows: Mapping | None = None,
                     last_response: Any = None,
                     common_assertions: list | None = None,
-                    replace_vars: bool = False) -> dict:
+                    replace_vars: bool = False,
+                    tree_dataset: Mapping | None = None) -> dict:
     """顺序执行 step_graph，返回 stats（含 run 层 status 与 message）。
 
     变量四层：env_resolve 出的「全局⊕环境」打底，调用方给的场景 variables 次之，
@@ -431,6 +526,13 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
       推翻 405647b 的「拓扑跑完对末步响应判一次」）。求值点在 handlers._send，语义与该步
       自己的断言完全一致（optional / fail_fast / pass-fail 一视同仁），任一步不过 → 该步
       fail → run 判 failed（不是 error，§8.6）。没有请求步骤的图自然一步都不判，不报错。
+
+    D392（D352 CSV 场景级数据驱动）场景级 N 行循环（普通执行按需传入，不传行为与此前完全一致）：
+    - tree_dataset：{"columns": [...], "rows": [[...], ...]}，**整棵 step_graph 包一层 N 行循环**
+      ——一行＝一趟、整图每行跑一次（shareMode=group）。叶子步明细落 (step_key, row_no=pass_no)，
+      每趟把本趟行的「列名→值」merge 进 ctx.vars（场景层之上）；COUNTER 活值跨趟累计（run 作用域
+      游标，末趟不推进）。run 层 status 取**最坏一趟**（末趟 wins 是假绿）；无/空数据集＝今天原路
+      单次执行、pass_no 恒 0、叶子 row_no=0，字节级零变化。
     """
     t0 = time.perf_counter()
     if bus is None:
@@ -438,18 +540,42 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     started = _now()
     state_error: str | None = None
     try:
-        env_vars, headers, timeout_ms = await _env_layers(db, project_id, env_id, actor)
+        env = await _env_layers(db, project_id, env_id, actor)
     except ApiError as e:
         state_error = "环境不可用：" + e.message
-        env_vars, headers, timeout_ms = {}, {}, DEFAULT_TIMEOUT_MS
+        env = {"vars": {}, "headers": {}, "timeout_ms": DEFAULT_TIMEOUT_MS,
+               "domains": [], "http": {}, "scripts": {}, "fake_error": {}, "hosts": {},
+               "timeouts": {}, "auth": {}, "assertions": [], "extractors": [],
+               "certificate": {}, "databases": [], "tcp": {}}
+    env_vars, headers, timeout_ms = env["vars"], env["headers"], env["timeout_ms"]
     # `or {}`：replace_vars 档的调用方（单步重跑）确实必给 variables，但 None 走到
     # 这里 dict(None) 是 TypeError——换不成「空基底」，只是把崩换成能解释的空变量集。
     base = dict(variables or {}) if replace_vars else merge_vars(env_vars, variables)
+    # Cookie 共享要跨**这一步到下几步**：jar 挂在 ctx 上，run_api 每步回写（见 core.run_api）。
+    cookies = httpx.Cookies() if (env["http"] or {}).get("cookie_share") else None
     ctx = ExecutionContext(db, bus, run_id, project_id, base,
-                           headers, timeout_ms, actor=actor, transport=transport)
+                           headers, timeout_ms, actor=actor, transport=transport,
+                           http_options=env["http"], domains=env["domains"],
+                           hosts=env.get("hosts") or {},
+                           env_scripts=env["scripts"], cookies=cookies,
+                           timeouts=env.get("timeouts") or {},
+                           env_auth=env.get("auth") or {},
+                           env_assertions=env.get("assertions") or [],
+                           env_extractors=env.get("extractors") or [],
+                           certificate=env.get("certificate") or {},
+                           databases=env.get("databases") or [],
+                           tcp=env.get("tcp") or {})
     # T20b（R88）：公共断言是**运行期上下文**，由 handlers._send 在每一次真正发出请求
     # 并拿到响应后求值（与该步自己的断言同一轮判定）。空列表 = 不启用。
     ctx.common_assertions = [dict(a) for a in (common_assertions or [])]
+    # D325 误报规则：与公共断言同款挂在 ctx 上，开跑前取一次（环境没开判定则一条都不查）。
+    # 环境不可用的那条路（上面 except 过）没有配置可查，_fake_rules 自己按开关与身份短路。
+    # 取失败按 state_error 记（与 env 不可用同法）而不是抛出：抛出会让这个 run 卡在
+    # running 没有终态，而「规则没查到所以什么都没免罪」更不能当没事——静默降级是假绿。
+    try:
+        ctx.fake_rules, ctx.fake_flags = await _fake_rules(db, project_id, env, actor)
+    except ApiError as e:
+        state_error = state_error or ("误报规则不可用：" + e.message)
     if last_response is not None:
         ctx.last_response = last_response  # 重建的「上一步响应」（T13 assert/extract 重跑）
     deadline = t0 + max_runtime_ms / 1000.0 if max_runtime_ms and max_runtime_ms > 0 else None
@@ -462,18 +588,59 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
     br = BranchResult("pass")
     if state_error is None and not top:
         state_error = "step_graph 没有可执行的节点：nodes 需为非空数组"
+    pass_status: list[str] = []
+    pass_messages: list[tuple[str, str]] = []
     if state_error is not None:
         br = BranchResult("error", True, [StepOutcome("error", state_error, None)], None)
     else:
-        try:
-            br = await state.run_children(top, None)
-        except _Timeout as e:
-            timed_out = True
-            state_error = e.message
-        except _Overflow as e:
-            overflow_msg = e.message
-        except Exception as e:  # noqa: BLE001 run 级兜底：循环自身出了 bug 也要出完整报告
-            state_error = "运行异常：" + type(e).__name__ + ": " + str(e)[:200]
+        _td = tree_dataset or {}
+        _td_rows = list(_td.get("rows") or [])
+        _td_cols = [str(c) for c in (_td.get("columns") or [])]
+        if not _td_rows:
+            # ── 无场景数据集：今天的原路，一行不动（pass_no 保持 0）──
+            try:
+                br = await state.run_children(top, None)
+            except _Timeout as e:
+                timed_out = True
+                state_error = e.message
+            except _Overflow as e:
+                overflow_msg = e.message
+            except Exception as e:  # noqa: BLE001 run 级兜底：循环自身出了 bug 也要出完整报告
+                state_error = "运行异常：" + type(e).__name__ + ": " + str(e)[:200]
+        else:
+            # ── N 趟场景数据集循环（1-indexed；每趟复位场景基底⊕本趟行）──
+            for _idx, _row in enumerate(_td_rows, 1):
+                state.pass_no = _idx
+                state.pass_count = _idx
+                state.ctx.vars = merge_vars(base,
+                                            dict(zip(_td_cols, list(_row)[:len(_td_cols)],
+                                                     strict=False)))
+                if state.ctr_live:
+                    state.ctx.vars.update(state.ctr_live)
+                state.ctx.last_response = None
+                try:
+                    br = await state.run_children(top, None)
+                except _Timeout as e:
+                    timed_out = True
+                    state_error = e.message
+                    break
+                except _Overflow as e:
+                    overflow_msg = e.message
+                    break
+                except Exception as e:  # noqa: BLE001
+                    state_error = "运行异常：" + type(e).__name__ + ": " + str(e)[:200]
+                    break
+                _st, _msg = _top_status(state, top)
+                pass_status.append(_st)
+                pass_messages.append((_st, _msg))
+                if _idx < len(_td_rows):
+                    _advance_ctrs(state)
+
+    # D395：TCP 复用连接是 run 作用域资源，跑完（含出错路径）统一关闭，不留给事件循环。
+    try:
+        await close_tcp_cache(ctx.tcp_cache)
+    except Exception:  # noqa: BLE001 关连接失败不该改写本次运行结论
+        pass
 
     skip_reason: str | None = None
     if timed_out:
@@ -493,7 +660,10 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
             await state.persist(out, None, vars_snapshot=ctx.vars_snapshot())
             state.note(n, out)
 
-    status, message = _top_status(state, top)
+    if pass_status:
+        status, message = _fold_passes(pass_status, pass_messages)
+    else:
+        status, message = _top_status(state, top)
     if timed_out:
         status, message = "error", state_error or "运行超时"
     elif overflow_msg is not None:
@@ -502,7 +672,7 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
         status, message = "error", state_error
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
-    counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0, "cancelled": 0}
+    counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0, "cancelled": 0, "fake_error": 0}
     for key, _ in (_key_kind(n) for n in top):
         r = state.results.get(key)
         if r is not None and r["status"] in counts:
@@ -526,7 +696,7 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
         rec.finished_at = _now()
         if status in ("failed", "error", "cancelled"):
             rec.error = (message or status)[:300]
-        if status in ("passed", "failed", "error", "cancelled"):
+        if status in ("passed", "failed", "error", "cancelled", "fake_error"):
             # 摘要在 commit **前**取齐标量：commit 会过期实例（expire_on_commit=True 的
             # 会话里 commit 后再触 ORM 属性 = MissingGreenlet，本仓踩过多次的坑）。
             finalized = {
@@ -644,12 +814,15 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
     # env 默认沿用源 run（可覆写）——headers/timeout 来自 env_resolve；vars 整层用快照，
     # 不再混 env vars（快照已含它们；再混会把「运行之后被人改过的全局变量」偷渡进重跑）。
     eff_env = env_id or src.env_id
-    _env_vars, headers, timeout_ms = await _env_layers(db, project_id, eff_env, actor)
+    # 这里只需要「环境可解析」这一件事：headers/timeout/域名/脚本由下面 run_graph 重新解析
+    # （它才是唯一注入执行上下文的地方），此处重复取值只为在**建 run 之前**把坏环境挡下来。
+    await _env_layers(db, project_id, eff_env, actor)
     new = await new_run(db, project_id=project_id, subject_type=src.subject_type,
                         subject_id=src.subject_id,
                         subject_name=(src.subject_name + "（单步重跑 " + step_key + "）")[:200],
                         env_id=eff_env, env_name=src.env_name, trigger=trigger,
-                        created_by=created_by, max_runtime_ms=src.max_runtime_ms)
+                        created_by=created_by, max_runtime_ms=src.max_runtime_ms,
+                        plan_id=src.plan_id)
     run_id = new.id  # 先取标量：后续 commit 会过期实例（MissingGreenlet 的坑）
     await db.commit()
 
@@ -694,7 +867,8 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
                                           "stats": {k: v for k, v in stats.items()
                                                     if k != "message"}}, bus=bus)
     # 场景冗余列回写（与 orchestration._amain 同一口径）：重跑也是这个场景的一次执行。
-    if status in ("passed", "failed", "error", "cancelled") and src.subject_type == "scenario":
+    if (status in ("passed", "failed", "error", "cancelled", "fake_error")
+            and src.subject_type == "scenario"):
         from app.modules.scenario.models import Scenario  # 同域 import，延迟到用时（与 T9 同法）
 
         s2 = await db.get(Scenario, src.subject_id)
@@ -702,6 +876,12 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
             s2.last_run_at = _now()
             s2.last_run_status = status
             await db.commit()
+    # D359：单步重跑的新 run 落终态后补调回填桥（与 orchestration._amain 同形状）——
+    # 否则重跑结果不会带着翻「被计划自动更新」的功能用例。plan_id 已在新 run 出生时从源
+    # run 抄进（:715）。actor 用函数内已传的真 actor（run_rerun_step / run_rerun_failed
+    # 两条腿都经 _actor_from(ctx) 传全身份），None 兜底退化成空身份（桥自身「身份如实转达」）。
+    if rec is not None:
+        await sync_automation_case_status(db, run=rec, status=status, actor=actor)
     return run_id
 
 

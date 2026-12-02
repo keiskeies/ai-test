@@ -32,6 +32,34 @@ class EnvDeleteIn(BaseModel):
     env_id: str
 
 
+class EnvCopyIn(BaseModel):
+    """复制环境：只有源 id 与本项目，名称/序号由后端生成（避免前端两处各算一套）。"""
+
+    project_id: str
+    # 路由把 /envs/{env_id}/copy 的路径参数注入到这里（与 EnvUpdateIn 同一条机制）
+    env_id: str
+
+
+class EnvImportItem(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    position: int = Field(default=0, ge=0, le=999)
+    config: dict[str, Any] | None = None
+
+
+class EnvImportIn(BaseModel):
+    """环境导入：先整批校验再一次性提交，任一失败时整批零写入。"""
+
+    project_id: str
+    environments: list[EnvImportItem] = Field(min_length=1, max_length=200)
+    on_duplicate: str = Field(default="reject", pattern="^(reject|skip)$")
+
+
+class EnvImportOut(BaseModel):
+    created: int
+    skipped: int
+    items: list[EnvOut] = []
+
+
 class OkOut(BaseModel):
     ok: bool = True
 
@@ -56,10 +84,46 @@ class EnvResolveIn(BaseModel):
 
 
 class EnvResolveOut(BaseModel):
+    """执行链路要用的全部环境层（全局⊕环境）。
+
+    新增三段都是环境配置的扩展面（对齐 MeterSphere）：
+    - domains：[[模块 id 或空串, 域名]]，空串键 = 默认域名；
+    - http：跟随重定向/证书校验/HTTP2/Cookie 共享；
+    - scripts：环境级前置/后置脚本（沙箱执行）。
+
+    默认值刻意等于「本功能上线前的行为」：不跟随重定向、校验证书、不开 HTTP2、
+    不共享 Cookie、无脚本——旧环境不配这三段时执行结果一字不变。
+    fake_error（D325）是唯一不给默认值的一段：误报开关的默认值是「不判定」，
+    漏传一段会让执行核以为环境关了开关，规则库静默失效（假阴性）——
+    宁可在构造处直接报错，逼新调用方显式表态。
+    """
+
     vars: list[list[str]] = []
     headers: list[list[str]] = []
     timeout_ms: int | None = None
     env_name: str | None = None
+    domains: list[list[str]] = []
+    http: dict[str, bool] = {}
+    # D358：hosts 域名→IP 绑定（[[域名, 目标 ip 或 ip:port], ...]）。与 domains 不等价——
+    # domains 改的是发出去的 base URL，hosts 只换解析目标、Host 头保持原域名（见
+    # shared/hosts_transport.py）。旧环境不配此段时为空列表，执行链行为逐字不变。
+    hosts: list[list[str]] = []
+    fake_error: dict[str, bool]
+    scripts: dict[str, Any] = {}
+    # D395：环境高级配置扩展面。默认全空 = 旧环境行为逐字不变。
+    # timeouts：{connect_ms, response_ms}（缺省回退 timeout_ms）；
+    # auth：解密后的 {type, config:{username/password/token}}，空 = 未启用；
+    # assertions/extractors：环境级全局断言/提取（作用于每次请求）；
+    # certificate：规范化后的 PEM 材料（PKCS12 已转 PEM，可 model_dump 序列化）；
+    # databases：解密后的数据源列表（含 password 明文，仅供执行链路）；
+    # tcp：环境 TCP 选项（classname/re_use_connection/nodelay/close_connection）。
+    timeouts: dict[str, int] = {}
+    auth: dict[str, Any] = {}
+    assertions: list[dict[str, Any]] = []
+    extractors: list[dict[str, Any]] = []
+    certificate: dict[str, Any] = {}
+    databases: list[dict[str, Any]] = []
+    tcp: dict[str, Any] = {}
 
 
 class EnvOut(BaseModel):

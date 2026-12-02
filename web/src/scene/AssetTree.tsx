@@ -2,6 +2,7 @@
 // 拖拽载荷走 dataTransfer（Canvas 的 readDrop 消费）；点击 = 追加到选中节点之后（无选中则顶层）。
 // R111（1C）：UI 用例解禁 = 可拖入（拖进去插一个 kind:"ui_case"、ref=case_id 的节点）；
 // 1D：ADB 用例同法解禁（kind:"adb_case"、ref=case_id），三类用例共用同一套拖拽协议。
+// D338：再加一类「场景」（kind:"scenario"、ref=另一个场景的 id）——同一套协议第四个成员。
 import { useMemo, useState } from "react";
 import { Button, Input, Tag, Tooltip, Typography } from "antd";
 import { SearchOutlined } from "../ui/icons";
@@ -9,12 +10,13 @@ import { DND_KIND, DND_NAME, DND_REF } from "./Canvas";
 import { labelOf, type Kind } from "./stepTypes";
 import { useSceneStore, type AssetsFailureSlot } from "./store";
 
-const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct"];
+const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request"];
 
 export default function AssetTree() {
   const cases = useSceneStore((s) => s.cases);
   const uiCases = useSceneStore((s) => s.uiCases);
   const adbCases = useSceneStore((s) => s.adbCases);
+  const subScenarios = useSceneStore((s) => s.subScenarios);
   const failed = useSceneStore((s) => s.assetsFailed);
   // 游标语：true = 这份清单只取到了第一页（store.load 单次 size=200，next_cursor 非空）。
   // 没这个信号，「项目里有 N 条」在 >200 条的项目里就是拿第一页冒充普查（「共 N」同族病灶）。
@@ -58,8 +60,14 @@ export default function AssetTree() {
     return adbCases.filter((c) => !kw || c.name.toLowerCase().includes(kw));
   }, [adbCases, q]);
 
+  // D338：子场景候选同样吃这一个搜索框（一份清单一个词，别另起炉灶）。
+  const visibleSub = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    return subScenarios.filter((c) => !kw || c.name.toLowerCase().includes(kw));
+  }, [subScenarios, q]);
+
   // D152：读资产是正当需求（D146 口径）——只读时「加载更多」照常可用，关的只是写把手。
-  const moreBtn = (slot: "cases" | "uiCases" | "adbCases", testid: string) =>
+  const moreBtn = (slot: "cases" | "uiCases" | "adbCases" | "subScenarios", testid: string) =>
     hasMore[slot] ? (
       <Button size="small" type="link" data-testid={testid} disabled={loadingMore[slot]}
         onClick={() => void loadMoreAssets(slot)}>加载更多</Button>
@@ -68,7 +76,7 @@ export default function AssetTree() {
   return (
     <div data-testid="scene-asset-tree" style={{ display: "flex", flexDirection: "column", gap: 8, height: "100%", overflow: "auto", padding: 8 }}>
       <Input data-testid="asset-search" allowClear prefix={<SearchOutlined />}
-        placeholder="搜索用例（API / UI / ADB）" value={q} onChange={(e) => setQ(e.target.value)} />
+        placeholder="搜索用例 / 场景（API / UI / ADB / 子场景）" value={q} onChange={(e) => setQ(e.target.value)} />
       <div>
         <Typography.Text className="tp-text-sm" strong>API 用例</Typography.Text>
         {visible.length === 0 && (
@@ -183,6 +191,40 @@ export default function AssetTree() {
           </div>
         ))}
         {moreBtn("adbCases", "asset-more-adb")}
+      </div>
+      {/* D338：场景引用的不是用例，是另一个场景。清单在 store 装载时已剔掉自己（自引用
+          属历史脏数据，编辑器不该再递一把插它的椅子），所以这里的名词是「其它场景」——
+          项目里只有当前这一条时，说「项目里还没有子场景」就是在撒谎。
+          深层环（A→B→A）客户端判不了（没有全库图），保存期由后端那道跨图门拦。 */}
+      <div>
+        <Typography.Text className="tp-text-sm" strong>子场景</Typography.Text>
+        {visibleSub.length === 0 && (
+          <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: "4px 0" }}>
+            {emptyNote("subScenarios", subScenarios.length, "可引用的其它场景", hasMore.subScenarios)}
+          </Typography.Paragraph>
+        )}
+        {visibleSub.map((c) => (
+          <div key={c.id} className="tp-text-md"
+            data-testid="asset-sub-scenario"
+            draggable={!readOnly}
+            onDragStart={(e) => {
+              e.dataTransfer.setData(DND_KIND, "scenario");
+              e.dataTransfer.setData(DND_REF, c.id);
+              e.dataTransfer.setData(DND_NAME, c.name);
+              e.dataTransfer.effectAllowed = "copy";
+            }}
+            onClick={() => { if (!readOnly) addStep("scenario", selectedKey, { ref: c.id, name: c.name }); }}
+            style={{
+              padding: "4px 8px", borderRadius: 6, cursor: readOnly ? "default" : "grab",
+              border: "1px solid transparent",
+            }}
+            onMouseEnter={(e) => { (e.target as HTMLElement).style.background = "var(--tp-bg-hover)"; }}
+            onMouseLeave={(e) => { (e.target as HTMLElement).style.background = "transparent"; }}
+          >
+            {c.name} <Tag className="tp-text-xs">{c.priority}</Tag>
+          </div>
+        ))}
+        {moreBtn("subScenarios", "asset-more-sub")}
       </div>
     </div>
   );

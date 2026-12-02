@@ -5,23 +5,61 @@ import json
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-# 请求键值对。历史/导入/环境变量一律两元；接口参数的「必填/描述」是可选的
-# 第三、四位（["k","v","1|0","描述"]），执行层只读前两位（execution/core.py）。
+# 提取来源词表的唯一真值在这里（D356 从 scenario/engine/handlers.py 搬过来：api_test 与
+# scenario 都在 import-linter 的 independence 清单里，横向 import 会把那条契约判破）。
+from app.shared.extract import EXTRACT_SOURCES
+
+# 键值对词表的唯一权威（D379）：两份 check_pairs 手抄并成这里的一份 + 各端一处宽度声明。
+from app.shared.pairs import pair_problems
+
+# 变量词法与写侧门的唯一权威在 app/shared/vars.py（§206.4 第 2 项）：这里不再手写第二份
+# 形状——`Extractor.var` 与请求子树两处都从那里导，D353 改词法时只有一处可改。
+from app.shared.vars import check_placeholders, check_var_name
+
+# 请求键值对宽度按**来源**分区（D382 订正：旧句「一律两元」三处并不同宽）：
+# - 接口参数（请求 / 历史快照）可宽到四元 ["k","v","1|0","描述"]（D288），执行层只取前
+#   两位（execution/core.py:67 的 (p[0], p[1])，后两位是文档信息）；本文件 check_pairs 的
+#   allow_meta=True 即这份宽口径。
+# - 导入只产两元：importers.py 固定 append [str(k), str(v)]（:158/:252/:259），从不造第四位。
+# - 环境 vars/headers 曾无宽度门——本卡 D382 在 env/services.py _validate_config 补两元窄
+#   口径（app/shared/pairs.py pair_problems(allow_meta=False)），写侧先拦、读侧不再硬解包。
 Pair = list[str]
 
 
 def check_pairs(v: list[Pair]) -> list[Pair]:
-    """两元或四元键值对；四元的第三位必须是 "1"/"0"（必填），第四位是描述。"""
+    """键值对词表的薄包装：口径在 `app/shared/pairs.py`，这里只做 pydantic 的 raise 转换。
+
+    宽度是 `allow_meta=True`（2 元或 4 元）：接口参数的「必填/描述」两位是 D288 的契约，
+    执行层 `execution/core.py:63/:65` 取前两位 ⇒ 四元用得着。**函数体不许出现 `len(`**——
+    自己判宽度就是第二份词表，那份手抄正是本卡登记的洞（`.tmp/d379_pre/test_d379_pairs_vocab.py`
+    的 W1 腿用 AST 钉这一点）。
+    """
     for it in v:
-        if len(it) not in (2, 4) or not all(isinstance(x, str) for x in it):
-            raise ValueError('键值对必须是 ["key","value"] 或 ["key","value","1|0","描述"] 形式')
-        if len(it) == 4 and it[2] not in ("0", "1"):
-            raise ValueError('键值对第三位（必填）必须是 "1" 或 "0"')
-        if len(it) == 4 and len(it[3]) > 500:
-            raise ValueError("参数描述最长 500 字")
+        problems = pair_problems(it, allow_meta=True)
+        if problems:
+            raise ValueError(problems[0])
     return v
+
+
+def check_placeholders_deep(node: Any, *, where: str) -> None:
+    """把执行期 `render_deep` 走得到的子树里每个字符串都过一遍写侧门（§206.4 第 1/4 项）。
+
+    范围按「渲染器走得到」算，不按手挑的字段表算：`execution/core.py:115` 对整棵 request
+    做渲染，门只挑 url/params/headers/body 的话，断言里写的 `${a-b}` 照样存得进来、跑起来
+    照旧原样发出——那条「静默通过」就没被消灭，只是换了个字段活着。
+
+    字典的**键**不进门：`render_deep` 只替换值，键里的 `${…}` 是字面量而不是变量引用。
+    """
+    if isinstance(node, str):
+        check_placeholders(node, where=where)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            check_placeholders_deep(v, where=f"{where}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            check_placeholders_deep(v, where=f"{where}[{i}]")
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -35,7 +73,7 @@ def iso(dt: datetime | None) -> str | None:
     return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
 
 
-ASSERTION_TYPES = {"status_code", "json_path_equals", "body_contains", "header_exists", "response_time_lt", "script", "regex"}
+ASSERTION_TYPES = {"status_code", "json_path_equals", "body_contains", "header_exists", "response_time_lt", "script", "regex", "xpath"}
 BODY_TYPES = {"none", "json", "text", "form"}
 
 
@@ -62,6 +100,42 @@ class Assertion(BaseModel):
     def _t(cls, v: str) -> str:
         if v not in ASSERTION_TYPES:
             raise ValueError("断言类型必须是 " + "/".join(sorted(ASSERTION_TYPES)))
+        return v
+
+
+class Extractor(BaseModel):
+    """接口用例的声明式提取器（D356）：`{var, expr, from}`，执行期从响应里取变量。
+
+    行形状与场景 extract 步骤的规则逐字相同（`shared/extract.py` 一份实现两侧共用），
+    所以「在场景里插一条提取步骤」与「在用例上配提取器」不存在两种写法。
+
+    校验放在存的一边而不是跑的一边，理由与 `Assertion._script_needs_code` 同源：
+    变量名写错（`a-b`）的请求存进去，症状是后面每一步拿着空值跑、错报在第三步——
+    存的时候 422 一句人话，比跑完再猜便宜得多。
+    `from` 用 alias：它是 SQL 保留字，但词表口径（前后端契约测试钉的那份）用的是 `from`，
+    不为了 ORM 方便改用户看得见的字段名。
+    """
+
+    var: str
+    expr: Any = None
+    # 缺省 None = last_response（与 extract_value 的口径一致：None/"" 同路）
+    from_: str | None = Field(default=None, alias="from")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @field_validator("var")
+    @classmethod
+    def _var_name(cls, v: str) -> str:
+        # 判据不在这里：权威 `_PAT` 的捕获组派生的 `_VAR_NAME_PAT`（vars.py）
+        return check_var_name(v, where="提取器变量名")
+
+    @field_validator("from_")
+    @classmethod
+    def _src(cls, v: str | None) -> str | None:
+        if v in (None, ""):
+            return v
+        if v not in EXTRACT_SOURCES:
+            raise ValueError("提取来源必须是 " + "/".join(EXTRACT_SOURCES))
         return v
 
 
@@ -110,6 +184,12 @@ class RequestObject(BaseModel):
     def _pairs(cls, v: list[Pair]) -> list[Pair]:
         return check_pairs(v)
 
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> RequestObject:
+        # D367：存进来的每个 `${…}` 必须是渲染器替换得了的形状（宽窄两尺同命中才放行）
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
 
 class OkOut(BaseModel):
     ok: bool = True
@@ -133,6 +213,8 @@ class ApiDefCreateIn(BaseModel):
     # D282：接口说明与标签（标签存逗号串，去重保序；空列表 = 无标签）
     description: str | None = None
     tags: list[str] = Field(default_factory=list)
+
+    version_id: str | None = None
 
 
 class ApiDefListIn(BaseModel):
@@ -171,6 +253,30 @@ class ApiDefListIn(BaseModel):
     keyword: str | None = Field(default=None, description="名称/路径/标签关键字（大小写与重音不敏感）；全空白=不过滤")
     # D286：标签精确筛选（与 keyword 并行 AND；全空白 = 不过滤）。
     tag: str | None = Field(default=None, max_length=200, description="标签精确筛选；全空白=不过滤")
+
+    # D295：按项目版本筛（None = 不筛；空串显式无效，前端"全部版本"发 None）。
+
+    version_id: str | None = Field(default=None, description="项目版本筛选；None=全部版本")
+    # D333：只看我关注的（视图轴）。与 functional 的 followed_by_me 同口径——**故意不进**
+    # API_LIST_FILTER 高级搜索白名单：它是「谁在看」而不是「这条资产是什么」，塞进 filter
+    # 白名单就等于对外承诺一个高级搜索字段，而那个字段筛出来的是查的人自己，不是资产。
+    followed_by_me: bool = False
+
+
+class ApiDefDocPageIn(BaseModel):
+    """D341/A18（§137.2 裁定）：站内「文档」视图的页码入参。
+
+    与 ApiDefListIn 的区别：只保留文档浏览需要的两路过滤（模块子树 + 指定接口 id 集），
+    丢掉 keyword/tag/版本/关注/高级搜索——文档视图是「阅读」视角，不是「检索运营」视角，
+    把整套运营筛选塞进来会造出一个和列表页共享同一套真相源却各自演化的第二套 UI。
+    分页与 api_definition_list 的 current 口径逐字相同（LIMIT/OFFSET + 真 total，D47-b）。
+    """
+
+    project_id: str
+    module_ids: list[str] | None = Field(default=None, description="模块子树 id 集；[]=不匹配任何行")
+    definition_ids: list[str] | None = Field(default=None, description="指定接口 id 集；[]=不匹配任何行")
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=200)
 
 
 class ApiDefGetIn(BaseModel):
@@ -236,6 +342,10 @@ class ApiDefUpdateIn(BaseModel):
     description_set: bool = False
     tags: list[str] | None = None
 
+    version_id: str | None = None
+
+    version_set: bool = False
+
 
 class ApiDefOut(BaseModel):
     id: str
@@ -251,6 +361,10 @@ class ApiDefOut(BaseModel):
     # D282：说明与标签（标签出参是列表，库里存逗号串——split 在 service 一处做）
     description: str | None = None
     tags: list[str] = []
+
+    version_id: str | None = None
+
+    version_name: str | None = None
     # 蓝图 :1376 列表列「负责人」：owner_id 是 UUID，画给人看就是骗人。名字由后端 join
     # app_user 回填（adb_test updated_by_name 同款手法）——前端拉成员表换名字在权限
     # （GET /members 要 ensure_member）和性能上都不对。null 有两种：没填负责人，
@@ -263,6 +377,50 @@ class ApiDefOut(BaseModel):
     updated_at: str | None = None
     # D276 列表列「创建时间」：同一笔账，created_at 也在 TimestampMixin 里但没出参。
     created_at: str | None = None
+
+
+# ══════════ D333：接口定义关注人（审计 A23） ══════════
+# 出参拆三张的理由与 functional 的 CaseOut/CaseListRowOut/CaseDetailOut 逐字相同：
+# `followed` 是「当前登录人」的属性，不是接口的属性。挂在共用的 ApiDefOut 上，创建/更新/
+# 回收/恢复那五个回执就都得给它个值——而那一路根本没人查过关注表，只能默认 False，
+# 于是「我刚点完关注，改个名字回执告诉我没关注」。拆开后写路径仍是 ApiDefOut，一个字不多。
+
+
+class ApiDefListRowOut(ApiDefOut):
+    """列表行：带「我关注了没」。只在读路径出现。"""
+
+    followed: bool = False
+
+
+# ══════════ D341/A18（§137.2）：站内「文档」视图的页码投影 ══════════
+# 行复用 ApiDefListRowOut（含 request 字段——文档卡片要渲染它）；followed 键在文档视图里
+# 恒为 False（这一路不查关注表），不为此拆一张新投影，多出来的一键前端不读即可。
+
+
+class ApiDefDocPageOut(BaseModel):
+    """文档视图一页：行 + 真 total（LIMIT/OFFSET 页码口径，D47-b）。"""
+
+    items: list[ApiDefListRowOut]
+    total: int
+    current: int
+    size: int
+
+
+class ApiDefDetailOut(ApiDefOut):
+    """详情：现查关注态与关注人数（不存冗余列，真相是 follower 行在不在）。"""
+
+    followed: bool = False
+    follower_count: int = 0
+
+
+class ApiDefFollowIn(BaseModel):
+    project_id: str
+    definition_id: str
+
+
+class ApiDefFollowOut(BaseModel):
+    following: bool
+    follower_count: int = 0
 
 
 # ══════════ D276：接口列表的用例规模批量投影（一页一次，不逐接口 N+1） ══════════
@@ -278,7 +436,13 @@ class ApiDefCaseSummaryIn(BaseModel):
 class ApiDefCaseSummaryOut(BaseModel):
     """一个接口下的用例规模。result 是**聚合态**，词表与判据写在 services 的实现注释里：
     none（无已执行用例）/ running（有执行中且无失败）/ failed（有失败用例）/
-    partial（部分用例执行且全过）/ passed（全部用例执行且全过）。"""
+
+    partial（部分用例执行且全过）/ passed（全部用例执行且全过）/
+    fake_error（D325：跑到终态但无一条通过，或全跑完且其余是误报）/
+    cancelled（D370：活动全是取消、无任何终态结论；与「从没跑过」none 可分）。
+    cancelled 不进 _TERMINAL ⇒ 不算已执行，只单独占 result 一格，与 fake_error 并列不复用。
+
+    误报条数 = executed - passed - failed（不另立字段，避免第二份真值）。"""
 
     definition_id: str
     case_count: int = 0
@@ -286,6 +450,7 @@ class ApiDefCaseSummaryOut(BaseModel):
     passed: int = 0
     failed: int = 0
     running: int = 0
+    cancelled: int = 0
     case_pass_rate: float = 0.0
     result: str = "none"
 
@@ -322,7 +487,18 @@ class DebugOut(BaseModel):
     elapsed_ms: int = 0
     error: str | None = None
     assertions: list[dict] = []
+    # D356：提取到的变量（None = 这次执行没有提取器）。「提取到了什么」必须在响应里
+    # 看得见——看不见等于没执行（台账 §165.2：回显是底线证据）。
+    extracted: dict[str, str] | None = None
     env_name: str | None = None
+
+    # D325：调试台也要能立刻看见「这一跑被判成误报」——否则同一份响应在调试台显示
+
+    # 断言失败、在运行历史显示误报，用户只会认为其中一处是错的。
+
+    run_status: str | None = None
+
+    fake_error: dict | None = None
 
 
 # —— 执行接口用例（D228）——
@@ -338,6 +514,123 @@ class ApiCaseRunOut(BaseModel):
     ok: bool
     passed: bool
     status: int | None = None
+    # D356：与 DebugOut 同源的一格。「运行用例」与「调试」对同一条用例必须给同一个
+    # 提取结论，两侧各给各的会让人只在一面上看得见变量、另一面以为是随机失败。
+    extracted: dict[str, str] | None = None
+
+    # D325：与 DebugOut 同源的两格。「执行完立刻同步用例状态」与「立刻回给用户结论」必须
+
+    # 读同一个值——若只让运行历史知道误报，用例列表会显示「未通过」而历史显示「误报」。
+
+    # run_status 取 run_record.status 原值（决策只在 execution.save_run 一处做）。
+
+    run_status: str | None = None
+
+    fake_error: dict | None = None
+
+class ApiDefBatchUpdateIn(BaseModel):
+
+    """D332：接口定义批量编辑（MS `/api/definition/batch/edit` 的等价面）。
+
+    **只收单条 PATCH 已经能写的列**。刻意排除的两项，都在 services 同名函数里写了理由：
+
+    `module_id` 走 `api_definition_batch_move`（全有或全无），批量编辑不许另开一条
+
+    「静默跳过缺行」的移模块路；`owner_id` 在本仓**任何**单条写入口都写不了（只有创建时
+
+    落一次），批量口不能凭空地变成唯一能改承办人的地方。
+
+    """
+
+    project_id: str
+
+    definition_ids: list[str] = Field(min_length=1, max_length=200)
+
+    # 可见性：None = 不动（bool 没有「空值」可当哨兵，故用 None 本身）
+
+    project_public: bool | None = None
+
+    # 版本三态：与 ApiDefUpdateIn 同形（不带 = 不改、带 null = 解绑、带值 = 改）
+
+    version_id: str | None = None
+
+    version_set: bool = False
+
+    # 标签只做增删，不做覆盖：tags=["回归"] 的「覆盖」语义会静默清掉 N 行各自的标签，
+
+    # 那是覆盖不是编辑（同 functional_case_batch_update 拒绝批量覆盖内容的口径）。
+
+    # 空列表按「没给」处理：tags_add=[] 加不了任何东西，因此也不足以单独通过
+
+    # empty_update 判据（否则「什么都没改」会回 affected=N，那是假话）。
+
+    tags_add: list[str] | None = None
+
+    tags_remove: list[str] | None = None
+
+class ApiDefBatchUpdateOut(BaseModel):
+
+    ok: bool
+
+    affected: int
+
+class ApiDefBatchMoveIn(BaseModel):
+
+    """D332：接口定义批量移模块（MS `ApiList.vue handleBatchMove` 的等价面）。
+
+    全有或全无：任一 id 不存在/已回收/对当前用户不可见 → 404 整批不动（勾的是「这一批」，
+
+    不是「能移的那几条」）。`module_id=null` = 移到未分类，与单条 PATCH 同口径。
+
+    """
+
+    project_id: str
+
+    definition_ids: list[str] = Field(min_length=1, max_length=200)
+
+    module_id: str | None = None
+
+class ApiDefBatchMoveOut(BaseModel):
+
+    ok: bool
+
+    moved: int
+
+class ApiCaseBatchRunIn(BaseModel):
+
+    """批量执行接口用例（MS `/api/case/run` 批量入口的等价面）。
+
+    `env_id` 是**批次级**的：接口用例自身没有 env_id 列（只有 `ApiCase.dataset_id`），
+
+    所以不存在「每条跑自己的环境」这种语义——留 per-item 字段只会让人以为有。
+
+    不给 = 每条走各自模块链解析出的默认环境（与单条 `POST /api-cases/{id}/run` 同口径）。
+
+    """
+
+    project_id: str
+
+    case_ids: list[str] = Field(min_length=1, max_length=100)
+
+    env_id: str | None = None
+
+class ApiCaseBatchRunFailed(BaseModel):
+
+    case_id: str
+
+    code: str
+
+    message: str
+
+class ApiCaseBatchRunOut(BaseModel):
+
+    """`runs` 与 `failed` 之和 = 请求的 case_ids 数（D258 场景批量同尺，测试钉这条不变式）。"""
+
+    runs: list[dict] = []
+
+    failed: list[ApiCaseBatchRunFailed] = []
+
+    ok: bool = True
 
 
 # —— 模块树（T9） ——
@@ -421,6 +714,12 @@ class CaseOverlay(BaseModel):
     def _pairs(cls, v):
         return v if v is None else check_pairs(v)
 
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> CaseOverlay:
+        # 覆盖层按键合并进定义后走的是同一条执行链 ⇒ 同一把门，不因为它是「半份请求」而松
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
 
 class CaseOut(BaseModel):
     id: str
@@ -430,11 +729,18 @@ class CaseOut(BaseModel):
     priority: str
     request: dict | None = None
     assertions: list[dict] = []
+    # D356：提取器原样回显（与 assertions 同为 list[dict]：存的形状就是读的形状，
+    # 不在出参层再做一次 alias 映射，否则「保存→GET 原样」那条资产往返门会因键名而红）
+    extractors: list[dict] = []
     dataset_id: str | None = None
     sort: int = 0
     owner_id: str | None = None
     project_public: bool = True
     status: str = "normal"
+
+    version_id: str | None = None
+
+    version_name: str | None = None
     effective_request: dict | None = None  # 定义←覆盖 合并结果（可执行形态）
     produced: list[ProducedRef] = []
 
@@ -446,9 +752,12 @@ class CaseCreateIn(BaseModel):
     priority: str = "P2"
     request: CaseOverlay | None = None
     assertions: list[Assertion] = []
+    extractors: list[Extractor] = []
     dataset_id: str | None = None
     sort: int = 0
     project_public: bool = True
+
+    version_id: str | None = None
 
     @field_validator("priority")
     @classmethod
@@ -478,7 +787,16 @@ class CaseResolveOut(BaseModel):
     priority: str = "P2"
     request: dict | None = None
     assertions: list[dict] = []
+    # D356 腿 B：提取器随有效形态交给引擎，引擎在响应之后作用它一次并把变量回传 ctx.vars。
+    # 只走**场景**这条路（h_api_case 不跑环境前置/后置脚本，见 handlers._send 的口径）。
+    extractors: list[dict] = []
     dataset: dict | None = None  # {id, columns, rows}；引擎按行展开（§8.6）
+
+    # 接口所属模块链（叶子 → 根）：场景执行时据此从环境「域名设置」里就近取域名。
+
+    # 引擎跨模块拿不到模块树，只能由这里随有效请求一起交出去。
+
+    module_chain: list[str] = []
     timeout_explicit: bool = True  # False = 用例没写 timeout_ms，可被环境超时覆盖（与 api_debug 同口径）
     executable: bool = True
     reason: str | None = None
@@ -489,6 +807,33 @@ class CaseListIn(BaseModel):
     recycled: bool = False
     cursor: str | None = None
     size: int = Field(default=50, ge=1, le=200)
+
+    version_id: str | None = None  # D295：按版本筛（None = 全部版本）
+    # D333：只看我关注的（视图轴，理由同 ApiDefListIn.followed_by_me——不进 filter 白名单）。
+    followed_by_me: bool = False
+
+
+class CaseListRowOut(CaseOut):
+    """D333：列表行带「我关注了没」。创建/更新/恢复回执仍是 CaseOut（没查关注表就不许说）。"""
+
+    followed: bool = False
+
+
+class CaseDetailOut(CaseOut):
+    """D333：详情现查关注态与关注人数。"""
+
+    followed: bool = False
+    follower_count: int = 0
+
+
+class CaseFollowIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class CaseFollowOut(BaseModel):
+    following: bool
+    follower_count: int = 0
 
 
 class CaseGetIn(BaseModel):
@@ -522,7 +867,7 @@ class CaseBatchDeleteIn(BaseModel):
     """
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class CaseBatchRestoreIn(BaseModel):
@@ -533,7 +878,7 @@ class CaseBatchRestoreIn(BaseModel):
     """
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
 
 class CaseUpdateIn(BaseModel):
     project_id: str
@@ -542,11 +887,19 @@ class CaseUpdateIn(BaseModel):
     priority: str | None = None
     request: CaseOverlay | None = None
     assertions: list[Assertion] | None = None
+    # None = 不改这批提取器；[] = 清空（与 assertions 同口径，缺省值不能当「清空」用）
+    extractors: list[Extractor] | None = None
     request_unset: list[str] = []  # 显式取消覆盖的键（恢复继承）；空 = 只加不减
     dataset_id: str | None = None
     dataset_set: bool = False  # 显式声明改绑/解绑数据集（dataset_id 可为 null）
     sort: int | None = None
     project_public: bool | None = None
+
+    # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
+
+    version_id: str | None = None
+
+    version_set: bool = False
 
     @field_validator("priority")
     @classmethod
@@ -610,7 +963,7 @@ class DatasetOut(BaseModel):
 
 
 # —— 导入向导（1E T4，§11.4.6）——
-IMPORT_SOURCES = {"openapi3", "swagger2", "postman"}
+IMPORT_SOURCES = {"openapi3", "swagger2", "postman", "har"}
 # D26：一期只有 跳过/覆盖 两策略——「新版本」与版本历史二期打架，按钮都不出现。
 IMPORT_STRATEGIES = {"skip", "overwrite"}
 
@@ -627,7 +980,7 @@ class ImportPreviewIn(BaseModel):
     @classmethod
     def _s(cls, v: str) -> str:
         if v not in IMPORT_SOURCES:
-            raise ValueError("source 只能是 openapi3/swagger2/postman")
+            raise ValueError("source 只能是 " + "/".join(sorted(IMPORT_SOURCES)))
         return v
 
     @model_validator(mode="after")
@@ -668,6 +1021,14 @@ class ImportCommitIn(BaseModel):
 
     project_id: str
     items: list[ImportCommitItem] = Field(min_length=1, max_length=500)
+    # D345（§145.4）：可选归属模块。唯一写入点：手动向导与 OpenAPI 定时同步共用，
+    # 新建接口落到 module_id（不填＝根节点）；覆盖既有接口不碰 module（归属由 batch_move 管）。
+    # 同步腿**必须**带归属——定时没有人替你事后搬。
+    module_id: str | None = None
+    # D295：可选归属版本。与 module_id 同一套语义：新建接口落到它（不填＝项目默认版本
+    # open+latest，实测口径见 core/versioning.resolve_version_id），覆盖既有接口不动版本。
+    # 不填不等于「无版本」——导入不是「先建一批无归属的孤儿再让用户事后挂」。
+    version_id: str | None = None
 
 
 class ImportFailure(BaseModel):
@@ -683,6 +1044,74 @@ class ImportCommitOut(BaseModel):
     failed: int = 0
     failures: list[ImportFailure] = []
     produced: list[ProducedRef] = []
+
+
+# —— D345 OpenAPI 在线同步源（§145）——
+class SyncSourceIn(BaseModel):
+    """同步源配置：url + 来源（openapi3|swagger2）+ 归属模块。
+
+    源表刻意不存 enabled（启停唯一真相在 schedule_task.enabled，§145 记账于 models）。
+    """
+
+    project_id: str
+    url: str = Field(min_length=1, max_length=500)
+    source: str = "openapi3"
+    module_id: str | None = None
+
+    @field_validator("source")
+    @classmethod
+    def _src(cls, v: str) -> str:
+        if v not in ("openapi3", "swagger2"):
+            raise ValueError("同步源 source 只能是 openapi3 / swagger2")
+        return v
+
+
+class SyncSourceOut(BaseModel):
+    project_id: str
+    url: str
+    source: str
+    module_id: str | None
+    last_result: dict[str, Any] | None
+    created_at: str
+    updated_at: str
+    id: str
+
+
+class SyncSourceUpdateIn(BaseModel):
+    project_id: str
+    source_id: str
+    url: str | None = Field(default=None, min_length=1, max_length=500)
+    source: str | None = None
+    module_id: str | None = None
+
+
+class SyncSourceDeleteIn(BaseModel):
+    project_id: str
+    source_id: str
+
+
+class SyncRunIn(BaseModel):
+    """手动「立即同步一次」（§145.2 缺口 1）：走与到点触发同一条引擎。"""
+
+    project_id: str
+    source_id: str
+
+
+class SyncRunOut(BaseModel):
+    ok: bool
+    created: int = 0
+    updated: int = 0
+    failed: int = 0
+    errors: list[str] = []
+    reason: str | None = None
+
+
+class SyncSourceListIn(BaseModel):
+    project_id: str
+
+
+class SyncSourceListOut(BaseModel):
+    items: list[SyncSourceOut]
 
 
 # —— 导出备份（1E T5）——

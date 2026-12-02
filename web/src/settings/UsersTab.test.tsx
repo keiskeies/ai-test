@@ -564,6 +564,10 @@ describe("⑧ 列表失败面（silent GET 失败：只有 Alert，不许冒 toa
     await screen.findAllByTestId("user-account");
     // 前缀不锚 ^：ReloadOutlined 图标的 aria-label（reload）会并进按钮的可及名
     const refresh = () => screen.getByRole("button", { name: /刷\s*新$/ });
+    // 首拉的 setState 还没收尾时 antd 的 `loading` 会把按钮置灰，此刻 click 是**空操作**
+    // （全量并行跑时正好撞上这个窗口，表现为「3 秒内只等到 1 次 GET」）。
+    // 等控件真的可交互再点——这不是把超时调大，是不对着一个 disabled 按钮点。
+    await waitFor(() => expect((refresh() as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(refresh());
     // 显式 timeout：dtl 默认只等 1s，实测全量 pytest 与 ⑥ 同跑时这条在 1s 内等不到第 2 次 GET
     // （报「expected 1 to be 2」，单跑同文件 21/21 绿）——取证环境的负载，不是产品缺陷。

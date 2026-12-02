@@ -574,3 +574,156 @@ describe("CaseList 批量回收/恢复（D273）", () => {
     await waitFor(() => expect(screen.queryByTestId("case-batch-bar")).toBeNull());
   });
 });
+
+// ── D333：用例关注星（重点：回收站视图里那枚星不能被前端自己摘掉）──────────────
+describe("D333 用例关注", () => {
+  /** 自带桩：mockBackend 只认 delete，关注回执要的是「操作后现查」的数字，得自己现算。 */
+  function followMock(rows: CaseRow[], init: string[]) {
+    const followed = new Set(init);
+    const listUrls: string[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (/\/api-cases\/[^/?]+\/(un)?follow$/.test(url)) {
+        const id = url.split("/api-cases/")[1].split("/")[0];
+        if (url.endsWith("/unfollow")) followed.delete(id); else followed.add(id);
+        return { ok: true, status: 200, json: async () => ({
+          following: url.endsWith("/follow"), follower_count: followed.size }) } as unknown as Response;
+      }
+      if (url.includes("/api-cases?")) {
+        listUrls.push(url);
+        const wantF = new URL(url, "http://x").searchParams.get("followed_by_me") === "true";
+        const items = rows.filter((r) => !wantF || followed.has(r.id))
+          .map((r) => ({ ...r, followed: followed.has(r.id) }));
+        return { ok: true, status: 200,
+          json: async () => ({ items, next_cursor: null }) } as unknown as Response;
+      }
+      return { ok: true, status: 200,
+        json: async () => ({ items: [], next_cursor: null }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return { listUrls };
+  }
+  const renderWith = () => render(
+    <ConfigProvider theme={{ token: { motion: false } }}>
+      <CaseList def={DEF} envId={null} perms={["*"]} />
+    </ConfigProvider>,
+  );
+
+  it("回收站视图里星照旧画、点得掉（后端 api_case_follow 不判回收站，前端不许先摘把手）", async () => {
+    followMock([caseRow({ status: "recycled" })], ["c1"]);
+    renderWith();
+    await screen.findByTestId("case-follow-c1");
+    fireEvent.click(screen.getByTestId("case-recycled-toggle"));
+    await screen.findByTestId("case-follow-c1"); // 回收视图里那枚星还在
+    expect(screen.getByTestId("case-follow-c1").getAttribute("data-followed")).toBe("1");
+    // 视图轴开关在回收站页不出现（管「这一页给不给看」，与逐行摘星是两件事）
+    expect(screen.queryByTestId("case-followed-only")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("case-follow-c1"));
+    await waitFor(() => expect(screen.getByTestId("case-follow-c1")
+      .getAttribute("data-followed")).toBe("0"));
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => /\/api-cases\/c1\/unfollow$/.test(String(c[0])));
+    expect(JSON.parse(String(call![1]?.body))).toEqual({ project_id: "p1", case_id: "c1" });
+  });
+
+  it("「我关注的」上线的是 followed_by_me，且筛的是库里真关注的那行（含反向对照）", async () => {
+    const h = followMock([caseRow(), caseRow({ id: "c2", name: "第二用例" })], ["c2"]);
+    renderWith();
+    await screen.findAllByTestId("case-row");
+    expect(h.listUrls.some((u) => new URL(u, "http://x").searchParams.has("followed_by_me")))
+      .toBe(false);
+
+    fireEvent.click(screen.getByTestId("case-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("case-row").map((e) => e.textContent))
+      .toEqual(["第二用例"]));
+    const last = new URL(h.listUrls[h.listUrls.length - 1], "http://x").searchParams;
+    expect(last.get("followed_by_me")).toBe("true");
+    // 反向对照：没有这条，「把所有行都标成关注」的实现同样过
+    fireEvent.click(screen.getByTestId("case-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(2));
+  });
+});
+
+// ── D396：表头全选范围（接口用例列表是游标分页：无 total，只有 next_cursor）──
+describe("D396 表头全选范围", () => {
+  let posts: { url: string; body: Record<string, unknown> }[] = [];
+  let gets: string[] = [];
+
+  beforeEach(() => {
+    Modal.destroyAll();
+    document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+  });
+
+  /** 游标 = 已跳过的行数（字符串）。首屏 size=50 → cursor=50，全选再按 200 翻。 */
+  function mockMany(total: number): void {
+    posts = [];
+    gets = [];
+    const all = Array.from({ length: total }, (_, i) =>
+      caseRow({ id: "c" + (i + 1), name: i === 0 ? "已支付订单" : "用例" + (i + 1) }));
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.includes("/api-cases/batch-")) {
+        posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
+        return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+      }
+      if (url.includes("/api-cases?")) {
+        gets.push(url);
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const start = Number(q.get("cursor") ?? "0");
+        const size = Number(q.get("size") ?? "50");
+        const items = all.slice(start, start + size);
+        const next = start + size < all.length ? String(start + size) : null;
+        return { ok: true, status: 200,
+          json: async () => ({ items, next_cursor: next }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ items: [], next_cursor: null }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  const size200Gets = (): number => gets.filter((u) =>
+    new URLSearchParams(u.slice(u.indexOf("?") + 1)).get("size") === "200").length;
+
+  it("选择所有数据：按游标翻页拉全量，批量回收带全部 205 个 id", async () => {
+    mockMany(205);
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <CaseList def={DEF} envId={null} perms={["*"]} />
+      </ConfigProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(10));
+
+    fireEvent.click(screen.getByTestId("case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("case-sel-menu")).getByText("选择所有数据（总数未知）"));
+    await waitFor(() => expect(screen.getByTestId("case-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200Gets()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("case-batch-delete"));
+    const titles = await screen.findAllByText("把选中的 205 条用例放入回收站？");
+    fireEvent.click(within(titles.at(-1)!.closest(".ant-modal") as HTMLElement)
+      .getByRole("button", { name: /^放入回收站$/ }));
+    await waitFor(() => {
+      const call = posts.find((p) => p.url.includes("/api-cases/batch-delete"));
+      expect(call).toBeTruthy();
+      expect((call!.body as { case_ids: string[] }).case_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前表格页 10 条，不发 size=200 的翻页请求", async () => {
+    mockMany(205);
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <CaseList def={DEF} envId={null} perms={["*"]} />
+      </ConfigProvider>,
+    );
+    await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(10));
+    const before = size200Gets();
+
+    fireEvent.click(screen.getByTestId("case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("case-sel-menu")).getByText("选择可见数据（共 10 条）"));
+    await waitFor(() => expect(screen.getByTestId("case-batch-bar").textContent).toContain("已选 10 项"));
+    expect(size200Gets()).toBe(before);
+  });
+});

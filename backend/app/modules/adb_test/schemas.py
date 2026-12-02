@@ -336,17 +336,36 @@ class AdbCasePurgeIn(BaseModel):
 
 
 class AdbCaseBatchDeleteIn(BaseModel):
-    """批量回收（D273，对齐 api_case_batch_delete）：全有或全无，不提供批量 force。"""
+    """批量回收（D273，对齐 api_case_batch_delete）：全有或全无，不提供批量 force。
+    D396：上限 500 与前端「选择所有数据」同尺。"""
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class AdbCaseBatchRestoreIn(BaseModel):
-    """批量恢复（D273）：全有或全无；任一名被占 → 409 整批不动（单条 restore 同口径）。"""
+    """批量恢复（D273）：全有或全无；任一名被占 → 409 整批不动（单条 restore 同口径）。
+    D396：上限 500 与前端「选择所有数据」同尺。"""
 
     project_id: str
-    case_ids: list[str] = Field(min_length=1, max_length=200)
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class AdbCaseBatchMoveIn(BaseModel):
+    """D307：批量移动到模块。`module_id=None` = 移到「未分类」（这不是「不改」——
+    端点的语义就是移动，前端要「不改」就别调它，所以不需要单条 PATCH 那种 module_set 声明位）。
+    全有或全无：任一 id 不在本项目的正常集合里 → 404 整批不动。
+    D396：上限 500 与前端「选择所有数据」同尺。"""
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+
+
+class AdbCaseBatchMoveOut(BaseModel):
+    """D307：批量移动回执（真实移动条数，便于前端把提示说准）。"""
+
+    moved: int
 
 
 class AdbCaseOut(BaseModel):

@@ -28,6 +28,7 @@ from app.modules.adb_test.commands import validate_steps
 from app.modules.adb_test.models import STATUS_NORMAL, STATUS_RECYCLED, AdbCase
 from app.modules.adb_test.module_services import _adb_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.visibility import assert_row_visible, visible_clause
 
 # 契约 1：adb_test 不 import iam → 人名解析走表名 join（audit/services._APP_USER 同形状）。
@@ -289,6 +290,10 @@ async def adb_case_delete(payload: schemas.AdbCaseDeleteIn, ctx) -> BaseModel:
     # 他不知道该断的是谁的步骤，一键下去坏的是别人的场景。
     if ref and (not payload.force or ref["hidden"]):
         raise _blocked(ref, action="回收", case_id=c.id)
+    # D335① 计划轴：被未归档计划挂着也拦（回收 ≠ 解绑，无 force 出口，出口是 plan_link_delete）。
+    pref = (await plan_refs(ctx, payload.project_id, "adb_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="回收", subject_id=c.id)
     c.status = STATUS_RECYCLED
     c.updated_by = ctx.user_id
     await ctx.db.commit()
@@ -346,6 +351,10 @@ async def adb_case_purge(payload: schemas.AdbCasePurgeIn, ctx) -> BaseModel:
     ref = (await _scenario_refs(ctx, payload.project_id, [c.id])).get(c.id)
     if ref:
         raise _blocked(ref, action="彻底删除", case_id=c.id)
+    # D335① 计划轴：被未归档计划挂着也拦（无 force 出口）——硬删后计划里那步永久悬空。
+    pref = (await plan_refs(ctx, payload.project_id, "adb_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="彻底删除", subject_id=c.id)
     await ctx.db.delete(c)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
@@ -465,6 +474,42 @@ async def adb_case_batch_restore(payload: schemas.AdbCaseBatchRestoreIn, ctx) ->
         r.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="adb:case:update", effect="write", name="adb_case_batch_move",
+    description="批量把 ADB 用例移动到模块（module_id=null = 移到未分类；全有或全无："
+                "任一不存在/已回收 → 404 整批不动）",
+    http={"method": "POST", "path": "/adb-cases/batch-move", "tags": ["adb"]},
+    tool=False,
+    resident=False,
+)
+async def adb_case_batch_move(payload: schemas.AdbCaseBatchMoveIn, ctx) -> BaseModel:
+    """D307：与 ui_case_batch_move 同构（ADB 树是单一资产，移动不触任何执行口径）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("adb:case:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    if payload.module_id is not None:
+        await _adb_module(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(AdbCase).where(
+        AdbCase.project_id == payload.project_id,
+        AdbCase.id.in_(uniq),
+    ).order_by(AdbCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != STATUS_NORMAL]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="ADB 用例不存在")
+    for r in rows:
+        r.module_id = payload.module_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.AdbCaseBatchMoveOut(moved=len(rows))
 
 
 @service(

@@ -3,7 +3,7 @@
 // 的永远是「动过东西」的记录——空列表不是 bug，得在空态里说清楚。
 // 1E T7：区间端点发 YYYY-MM-DD，后端按 Shanghai 日历日解释（与工作台窗口同尺，§3.4-6）；
 // 行 [diff] 开双栏 JSON 对照模态（§11.4.27 画的是双栏并排，不是行内 diff）。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AdminTable from "../ui/AdminTable";
 import { Alert, Button, Card, DatePicker, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
@@ -11,9 +11,8 @@ import type { ColumnsType } from "antd/es/table";
 import { get, ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import AuditDiffModal, { hasComparison } from "./AuditDiffModal";
-import { FilterBar, Toolbar } from "../ui/Toolbar";
-import StateView from "../ui/StateView";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import StateView from "../ui/StateView";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
@@ -60,9 +59,15 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("audit", AUDIT_COL_CHOICES.map((c) => c.key));
 
+  // 请求代次（同 uiElements D180 loadGen / bench stGen 的惯法）：挂载时的无筛选 load 与
+  // 筛选提交后的 load 会**同时**在途；冷后端下旧的（无筛选）可能后落，把新筛出的表盖掉
+  // ——settingsTabs 审计 diff 就这么红过（action=api_import_commit 的表里冒出
+  // api_definition_create 行）。只有最新一次 load 能落库，stale 响应一行不碰。
+  const loadGen = useRef(0);
   const load = useCallback(async (reset: boolean): Promise<void> => {
     setLoading(true);
     setFailed(false);
+    const gen = ++loadGen.current;
     try {
       const next = reset ? null : cursor;
       const q = new URLSearchParams({ project_id: projectId, size: String(PAGE) });
@@ -75,10 +80,15 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
       if (!isFilterEmpty(advFilter)) q.set("filter", JSON.stringify(advFilter));
       if (next) q.set("cursor", next);
       const r = await get<Page<AuditRow>>("/audit?" + q.toString(), { silent: true });
+      if (gen !== loadGen.current) return; // 更旧的一次：新筛选已发出，这份结果不许盖上去
       setItems((prev) => (next === null ? r.items : [...prev, ...r.items]));
       setCursor(r.next_cursor);
-    } catch (e) { setFailed(true); setDenied(e instanceof ApiErr && e.status === 403); if (reset) { setItems([]); setCursor(null); } }
-    finally { setLoading(false); }
+    } catch (e) {
+      if (gen !== loadGen.current) return; // 旧 load 失败回来，不许把新请求的 failed/denied 翻掉
+      setFailed(true); setDenied(e instanceof ApiErr && e.status === 403); if (reset) { setItems([]); setCursor(null); }
+    } finally {
+      if (gen === loadGen.current) setLoading(false); // 只让最新一次 load 收起 spinner
+    }
   }, [projectId, entry, action, ok, uid, range, advFilter, cursor]);
 
   // D128：这是真·受控输入框——value 绑草稿 state，onChange 只改草稿（不是每敲一键查一次）。
@@ -162,35 +172,37 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
           entry: Object.entries(ENTRIES).map(([value, label]) => ({ value, label })),
           // bool 列只收真布尔：字符串 "true" 后端 400（D246 契约）。
           ok: [{ value: true, label: "成功" }, { value: false, label: "失败" }] as Option[],
-        }} />
-      {/* audit-filters 仍是「五个筛选控件都在它里面」的那个容器（AuditTab.test.tsx 用
-          node.contains 钉包含关系）；里面再按 FilterBar 的约定分成左筛选 / 右动作。 */}
-      <div data-testid="audit-filters">
-        <FilterBar actions={(
-          <Toolbar>
-            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load(true)}>刷新</Button>
-          </Toolbar>
-        )}>
-          {/* 端点发纯日期串（onChange 第二参已格式化好），Shanghai 日历日归界在后端——
-              前端不当 UTC 也不当浏览器本地，§3.4-6 的尺只有一把 */}
-          <DatePicker.RangePicker allowClear data-testid="audit-filter-range"
-            onChange={(_, strs) => setRange(strs[0] && strs[1] ? [strs[0], strs[1]] : null)} />
-          <Select allowClear placeholder="操作人" style={{ width: 160 }} value={uid} data-testid="audit-filter-user"
-            onChange={setUid} showSearch optionFilterProp="label" onSearch={(q) => void searchOps(q)}
-            notFoundContent={opsLoading ? "搜索中…" : opsDenied ? "这个项目里没有成员名单读取权限"
-              : opsFailed ? "操作人名单没取到（不是项目里没人）" : "没有匹配的用户"}
-            options={ops.map((c) => ({ value: c.id, label: c.account + " · " + c.name }))} />
-          <Select allowClear placeholder="入口" style={{ width: 120 }} value={entry} data-testid="audit-filter-entry"
-            onChange={setEntry} options={Object.entries(ENTRIES).map(([v, l]) => ({ value: v, label: l }))} />
-          {/* 宽 120：与「入口」同档，也是筛选控件的常用窄档——110 不在常规档上（2026-11-22 审计）。 */}
-          <Select allowClear placeholder="结果" style={{ width: 120 }} value={ok} data-testid="audit-filter-ok"
-            onChange={setOk} options={[{ value: "true", label: "成功" }, { value: "false", label: "失败" }]} />
-          <Input.Search allowClear placeholder="动作，如 env_create" style={{ width: 220 }} data-testid="audit-filter-action"
-            value={actionDraft} onChange={(e) => setActionDraft(e.target.value)}
-            onSearch={(v) => { setActionDraft(v); setAction(v); }}
-            onClear={() => { setActionDraft(""); setAction(""); }} />
-        </FilterBar>
-      </div>
+        }}
+        /* 五个快捷筛选走 filters 槽、刷新走 extra 槽——与接口页同一条线。此前它们是
+           ListToolbar 之下的第二条 FilterBar：同一页两条工具栏、刷新孤零零占满一行。
+           承载 testid 的那层用 display:contents：DOM 上的包含关系仍在（AuditTab.test 钉
+           的就是这个），但布局上不存在，间距由 .tp-filterbar-main 的 gap 给一份。 */
+        filters={(
+          <div data-testid="audit-filters" style={{ display: "contents" }}>
+            {/* 端点发纯日期串（onChange 第二参已格式化好），Shanghai 日历日归界在后端——
+                前端不当 UTC 也不当浏览器本地，§3.4-6 的尺只有一把 */}
+            <DatePicker.RangePicker allowClear data-testid="audit-filter-range"
+              onChange={(_, strs) => setRange(strs[0] && strs[1] ? [strs[0], strs[1]] : null)} />
+            <Select allowClear placeholder="操作人" style={{ width: 160 }} value={uid} data-testid="audit-filter-user"
+              onChange={setUid} showSearch optionFilterProp="label" onSearch={(q) => void searchOps(q)}
+              notFoundContent={opsLoading ? "搜索中…" : opsDenied ? "这个项目里没有成员名单读取权限"
+                : opsFailed ? "操作人名单没取到（不是项目里没人）" : "没有匹配的用户"}
+              options={ops.map((c) => ({ value: c.id, label: c.account + " · " + c.name }))} />
+            <Select allowClear placeholder="入口" style={{ width: 120 }} value={entry} data-testid="audit-filter-entry"
+              onChange={setEntry} options={Object.entries(ENTRIES).map(([v, l]) => ({ value: v, label: l }))} />
+            {/* 宽 120：与「入口」同档，也是筛选控件的常用窄档——110 不在常规档上（2026-11-22 审计）。 */}
+            <Select allowClear placeholder="结果" style={{ width: 120 }} value={ok} data-testid="audit-filter-ok"
+              onChange={setOk} options={[{ value: "true", label: "成功" }, { value: "false", label: "失败" }]} />
+            <Input.Search allowClear placeholder="动作，如 env_create" style={{ width: 220 }} data-testid="audit-filter-action"
+              value={actionDraft} onChange={(e) => setActionDraft(e.target.value)}
+              onSearch={(v) => { setActionDraft(v); setAction(v); }}
+              onClear={() => { setActionDraft(""); setAction(""); }} />
+          </div>
+        )}
+        extra={(
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            loading={loading} onClick={() => void load(true)} /></Tooltip>
+        )} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="审计日志没取到"
           description={denied

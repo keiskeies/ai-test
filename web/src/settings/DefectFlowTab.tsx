@@ -9,7 +9,7 @@
 // ③ 删状态/重置前先看引用：还有缺陷挂在被删的状态上 → 后端 409 status_in_use，本页不吞。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Popconfirm, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Input, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import { ApiErr } from "../api/client";
@@ -234,10 +234,8 @@ export default function DefectFlowTab({ projectId, orgId }: {
         />
         <Space wrap>
           <Button icon={<PlusOutlined />} onClick={addRow} data-testid="defect-flow-add">添加状态</Button>
-          <Button type="primary" loading={busy} onClick={() => void save()} data-testid="defect-flow-save">
-            保存
-          </Button>
-          <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            onClick={() => void load()} /></Tooltip>
           <Popconfirm title={orgMode ? "删除组织状态流模板？" : "恢复内置默认状态图？"}
             description={orgMode
               ? "继承它的项目会回落内置默认；仍有缺陷挂着自定义状态时后端会拒绝。"
@@ -247,6 +245,9 @@ export default function DefectFlowTab({ projectId, orgId }: {
               {orgMode ? "删除模板" : "恢复默认"}
             </Button>
           </Popconfirm>
+          <Button type="primary" loading={busy} onClick={() => void save()} data-testid="defect-flow-save">
+            保存
+          </Button>
         </Space>
       </Space>
     </div>

@@ -409,8 +409,11 @@ def test_d29_model_cfg_write_tools_explicitly_exempted() -> None:
     for n in ("model_cfg_create", "model_cfg_update", "model_cfg_delete"):
         assert by_name[n].tool is False, n + " 写类必须 tool=False（D29）"
     assert by_name["model_cfg_delete"].effect == "destructive"
-    assert by_name["model_cfg_probe"].effect == "read"
-    assert by_name["model_cfg_probe"].perm.endswith(":read")  # READONLY glob 坑口径
+    # D319：探测真打模型 + 回写 probe_result，effect/权限位如实改成写类。
+    # 旧口径「effect=read + perm 以 :read 结尾」等于把「只读角色不能改状态」这条不变量
+    # 亲手取消（READONLY 的位集是 *:read 通配），所以这里反过来钉：不许退回 :read。
+    assert by_name["model_cfg_probe"].effect == "write"
+    assert by_name["model_cfg_probe"].perm == "model:cfg:update"
     for n, spec in by_name.items():
         assert spec.tool is False, n + " 泄漏进工具面（§6.8 治理线：模型池仅业主侧管理）"
 

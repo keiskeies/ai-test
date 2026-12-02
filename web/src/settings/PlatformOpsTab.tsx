@@ -3,7 +3,7 @@
 // 集成不发连通性请求、资源池容量只是登记值、插件没有装载点（loadable 恒 false）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import { platformOpsApi, type Integration, type Plugin, type Pool } from "../api/platformOps";
@@ -109,7 +109,7 @@ function IntegrationModal({ open, projectId, editing, onClose, onSaved }: {
   );
 }
 
-function IntegrationsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
+export function IntegrationsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
   const [items, setItems] = useState<Integration[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -137,7 +137,8 @@ function IntegrationsSection({ projectId, perms }: { projectId: string; perms: s
           <Button size="small" icon={<PlusOutlined />} data-testid="si-new"
             onClick={() => setModal({ editing: null })}>新建集成</Button>
         )}
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+          onClick={() => void load()} /></Tooltip>
         <Input.Search allowClear placeholder="名称/base_url" style={{ width: 220 }} value={kw}
           onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
       </Space>
@@ -255,7 +256,7 @@ function PoolModal({ open, projectId, editing, onClose, onSaved }: {
   );
 }
 
-function PoolsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
+export function PoolsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
   const [items, setItems] = useState<Pool[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -282,7 +283,8 @@ function PoolsSection({ projectId, perms }: { projectId: string; perms: string[]
           <Button size="small" icon={<PlusOutlined />} data-testid="pool-new"
             onClick={() => setModal({ editing: null })}>新建资源池</Button>
         )}
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+          onClick={() => void load()} /></Tooltip>
       </Space>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         容量是登记值：执行仍由单个后台 worker 消费，登记了资源池不等于接上了调度器。
@@ -400,7 +402,7 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
   );
 }
 
-function PluginsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
+export function PluginsSection({ projectId, perms }: { projectId: string; perms: string[] }) {
   const [items, setItems] = useState<Plugin[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -433,7 +435,8 @@ function PluginsSection({ projectId, perms }: { projectId: string; perms: string
           <Button size="small" icon={<PlusOutlined />} data-testid="plugin-new"
             onClick={() => setModal({ editing: null })}>登记插件</Button>
         )}
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+        <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+          onClick={() => void load()} /></Tooltip>
       </Space>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         {noteText}
@@ -475,17 +478,5 @@ function PluginsSection({ projectId, perms }: { projectId: string; perms: string
   );
 }
 
-export default function PlatformOpsTab({ projectId, perms }: {
-  projectId: string;
-  perms: string[];
-}) {
-  return (
-    <div data-testid="tab-platform-ops">
-      <IntegrationsSection projectId={projectId} perms={perms} />
-      <div style={{ height: 20 }} />
-      <PoolsSection projectId={projectId} perms={perms} />
-      <div style={{ height: 20 }} />
-      <PluginsSection projectId={projectId} perms={perms} />
-    </div>
-  );
-}
+// 三块登记面各自独立成页（/integrations、/resource-pools、/plugins）：MeterSphere 里它们
+// 也各是独立菜单项。2026-12-02 从「集成与资源」单页 Tab 拆出，一个功能只留一个入口。

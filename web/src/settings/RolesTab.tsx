@@ -159,14 +159,16 @@ export default function RolesTab({ projectId, canCreate, canUpdate, canDelete }:
           </Card>
         ))}
       </div>
-      <FilterBar>
-        <Typography.Title level={5} style={{ margin: 0 }}>自定义角色</Typography.Title>
-        {canCreate && (
+      {/* 一条线口径（同接口页）：小标题是「看到什么」放左槽，动作放右槽且是本屏唯一 primary。 */}
+      <FilterBar actions={(
+        canCreate && (
           <Button type="primary" data-testid="role-create-btn"
             onClick={() => openDrawer({ mode: "create", template: "READONLY", initName: "", initPerms: [] })}>
-            + 新建自定义(从模板复制)
+            新建自定义（从模板复制）
           </Button>
-        )}
+        )
+      )}>
+        <Typography.Title level={5} style={{ margin: 0 }}>自定义角色</Typography.Title>
       </FilterBar>
       <div className="tp-wall" style={{ "--tp-wall-min": "300px" } as React.CSSProperties}>
         {roles.map((r) => (

@@ -124,6 +124,18 @@ async def _field(db, project_id: str, field_id: str) -> ProjectCustomField:
     return row
 
 
+def _copy_template_name(src: str, taken: set[str]) -> str:
+    """模板名撞加后缀（模板是容器，改名无害，§146.2）：`源名_副本`，重名依次 `_副本2`…。
+    与 env._copy_name 同形，但 project_meta 不 import env（契约 1 独立域），就地实现一份。"""
+    base = src + "_副本"
+    if base not in taken:
+        return base
+    i = 2
+    while (base + str(i)) in taken:
+        i += 1
+    return base + str(i)
+
+
 async def _options_map(db, field_ids: set[str]) -> dict[str, list[schemas.FieldOptionOut]]:
     if not field_ids:
         return {}
@@ -403,6 +415,120 @@ async def project_template_set_default(payload: schemas.TemplateSetDefaultIn,
     await ctx.db.commit()
     fields = await _fields_for_template(ctx.db, t)
     return schemas.TemplateDetailOut(**_template_out(t, len(fields)).model_dump(), fields=fields)
+
+
+@service(
+    perm="project:template:create", effect="write", name="project_template_copy",
+    description="跨项目复制模板（§146/A11）：把源项目某模板连字段带选项复制到目标项目。"
+                "字段按 field_key 复用/克隆；模板名撞加后缀；克隆体 internal/is_default 置 False；"
+                "default_value 按目标字段选项重校验（不匹配 422 报字段名）。"
+                "双权限：源项目 project:template:read + 目标项目 project:template:create",
+    http={"method": "POST", "path": "/templates/copy", "tags": ["project_meta"], "status": 201},
+)
+async def project_template_copy(payload: schemas.TemplateCopyIn, ctx) -> schemas.TemplateCopyOut:
+    """§146 四裁定：① 字段按 field_key 复用不撞才克隆；② 字段名撞 422 报清单不改名；
+    ③ 克隆体 internal/is_default 一律 False；④ default_value 走目标字段选项重校验。"""
+    src_pid = payload.source_project_id
+    tgt_pid = payload.target_project_id
+    # 双权限 + 可见性顺序照 scenario_batch_copy：先按源身份读源模板（切目标权位前），
+    # 再切目标项目做 create 鉴权。
+    await ensure_project_access(ctx, src_pid)
+    ctx.require("project:template:read")
+    assert ctx.db is not None
+    if tgt_pid != src_pid:
+        await ensure_project_access(ctx, tgt_pid)
+        ctx.require("project:template:create")
+    else:
+        ctx.require("project:template:create")
+
+    src = (await ctx.db.execute(select(ProjectTemplate).where(
+        ProjectTemplate.id == payload.source_template_id,
+        ProjectTemplate.project_id == src_pid))).scalar_one_or_none()
+    if src is None:
+        raise ApiError("not_found", "源模板不存在", 404, {"template_id": payload.source_template_id})
+    scene = src.scene
+
+    # 目标既有字段：按 field_key 索引（复用捷径 §146.1.1）＋ 按名字集合（撞名 422 §146.1.2）。
+    tgt_fields = (await ctx.db.execute(select(ProjectCustomField).where(
+        ProjectCustomField.project_id == tgt_pid, ProjectCustomField.scene == scene))).scalars().all()
+    tgt_by_key = {f.field_key: f for f in tgt_fields}
+    tgt_names = {f.name for f in tgt_fields}
+
+    # 源模板的字段行 join 源字段定义（只取标量列，避免 ORM 行与标量混拆）。
+    src_rows = (await ctx.db.execute(
+        select(ProjectTemplateField.field_id, ProjectTemplateField.required,
+               ProjectTemplateField.sort, ProjectTemplateField.default_value,
+               ProjectCustomField.id, ProjectCustomField.name, ProjectCustomField.field_key,
+               ProjectCustomField.type, ProjectCustomField.description)
+        .join(ProjectCustomField, ProjectCustomField.id == ProjectTemplateField.field_id)
+        .where(ProjectTemplateField.template_id == src.id,
+               ProjectTemplateField.project_id == src_pid)
+        .order_by(ProjectTemplateField.sort, ProjectTemplateField.field_id)
+    )).all()
+    src_field_ids = [r.field_id for r in src_rows]
+    src_opts = await _options_map(ctx.db, set(src_field_ids))
+
+    taken_names = {n for n in (await ctx.db.execute(select(ProjectTemplate.name).where(
+        ProjectTemplate.project_id == tgt_pid, ProjectTemplate.scene == scene))).scalars().all()}
+    new_name = _copy_template_name(src.name, taken_names)
+
+    new_tmpl = ProjectTemplate(project_id=tgt_pid, scene=scene, name=new_name,
+                               description=src.description,
+                               internal=False, is_default=False,
+                               sort=src.sort, created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(new_tmpl)
+    await ctx.db.flush()
+
+    reused = 0
+    cloned = 0
+    for row in src_rows:
+        tgt_f = tgt_by_key.get(row.field_key)
+        if tgt_f is not None:
+            target_field_id = tgt_f.id
+            reused += 1
+        else:
+            if row.name in tgt_names:
+                raise ApiError("field_name_collision",
+                               "字段「" + row.name + "」在目标项目已有同名不同键字段，"
+                               "无法安全复制（不会改字段名）",
+                               422, {"field_name": row.name, "field_key": row.field_key})
+            new_field = ProjectCustomField(project_id=tgt_pid, scene=scene, name=row.name,
+                                           field_key=row.field_key, type=row.type,
+                                           description=row.description, sort=row.sort,
+                                           internal=False, created_by=ctx.user_id,
+                                           updated_by=ctx.user_id)
+            ctx.db.add(new_field)
+            await ctx.db.flush()
+            for o in src_opts.get(row.field_id, []):
+                ctx.db.add(ProjectCustomFieldOption(field_id=new_field.id, value=o.value,
+                                                    label=o.label, sort=o.sort))
+            target_field_id = new_field.id
+            cloned += 1
+            # 会话 autoflush=False：新选项要 flush 才回读得到（否则下方重校验拿到空选项集）。
+            await ctx.db.flush()
+
+        # §146.1.4：default_value 用目标字段的选项重校验（复用是目标选项可能不同的捷径；
+        # 克隆选项逐字搬恒过，仍走同一道闸）。
+        default = load_value(row.default_value)
+        if default is not None:
+            tgt_opts = (await _options_map(ctx.db, {target_field_id})).get(target_field_id, [])
+            spec = {"id": target_field_id, "name": row.name, "type": row.type,
+                    "options": [o.model_dump() for o in tgt_opts]}
+            try:
+                normalize_value(spec, default)
+            except CustomFieldError as e:
+                raise ApiError("bad_default",
+                               "字段「" + row.name + "」的默认值在目标项目不合法：" + str(e),
+                               422, {"field_name": row.name, "field_key": row.field_key}) from e
+
+        ctx.db.add(ProjectTemplateField(project_id=tgt_pid, template_id=new_tmpl.id,
+                                        field_id=target_field_id, required=row.required,
+                                        sort=row.sort,
+                                        default_value=None if default is None else dump_value(default)))
+    await ctx.db.commit()
+    return schemas.TemplateCopyOut(template_id=new_tmpl.id, target_project_id=tgt_pid,
+                                   scene=scene, name=new_name,
+                                   reused_fields=reused, cloned_fields=cloned)
 
 
 @service(

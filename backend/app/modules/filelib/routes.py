@@ -2,6 +2,12 @@
 
 依赖由装配层注入（同 scenario SSE 的 R26 手法）：契约 1 不允许 filelib import iam 的
 get_current_user。鉴权复用 `core.build_ctx`（含项目数据权限门），再 require 权限位。
+
+D337：`file:file:create` 曾在树下不存在——上传住手写 router，`@service` 投影不到它，
+于是自定义角色永远勾不到「上传」（内置模板靠 `*` 兜住，所以一直没人发现）。修法不是在
+`upload_file` 里换一把树上有的钥匙：那会让「能改文件名」的人自动获得「能塞文件进仓库」，
+是扩权。按 `agent/routes.py::_register_full_mode_perm` 的先例把这一位**注册**进注册表
+（http=None + tool=False：无 HTTP 面、不进工具面，只吃 perm_point 入库 + 出权限树）。
 """
 from __future__ import annotations
 
@@ -9,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +24,29 @@ from app.core.service import build_ctx
 from app.modules.filelib.models import FileBlob
 from app.modules.filelib.services import create_blob, create_uploaded_entry, entry_detail
 from app.modules.filelib.storage import MAX_FILE_BYTES, open_path
+
+# 上传位由本模块拥有（与 agent 域的 FULL_MODE_PERM 同法），常量在这、门在 upload_file 里。
+FILE_CREATE_PERM = "file:file:create"
+
+
+def _register_file_create_perm() -> None:
+    from app.core.registry import REGISTRY, ToolSpec
+
+    class _FileCreatePermIn(BaseModel):
+        """占位输入模型：本注册只投影权限位，永不按此模型派发（http=None + tool=False）。"""
+
+    async def _never_called(payload: BaseModel, ctx: Any) -> dict:  # pragma: no cover
+        raise NotImplementedError("file:file:create 的注册只投影权限位，没有可执行体")
+
+    REGISTRY.register(ToolSpec(
+        name="filelib_create_perm", description="文件库上传位（注册即入库，无可执行体）",
+        json_schema=_FileCreatePermIn.model_json_schema(), perm=FILE_CREATE_PERM, effect="read",
+        handler=_never_called, model=_FileCreatePermIn, tool=False, resident=False, http=None,
+    ))
+
+
+_register_file_create_perm()
+
 
 
 def build_file_router(*, get_db_dep: Any, get_user_dep: Any, user_model: Any) -> APIRouter:

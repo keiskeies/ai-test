@@ -11,15 +11,23 @@ import {
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
 import { useNavigate } from "react-router-dom";
 import { ASSERT_TYPES } from "../api/req";
-import type { SceneAssertion } from "../api/req";
+import type { ExtractorRow, SceneAssertion } from "../api/req";
+import ExtractorListEditor from "../api/ExtractorListEditor";
 import { findByKey, walk } from "./graphOps";
 import { ELSE_COND, kindMeta, labelOf, LOOP_MODES, type StepNode } from "./stepTypes";
-import { useSceneStore, type ListFailure } from "./store";
+import { parseEnvDatabases, type EnvDatabase } from "../api/envConfig";
+import {
+  SQL_MAX_ROWS_DEFAULT, SQL_TIMEOUT_MS_DEFAULT, sqlConfigProblems,
+  TCP_ENCODINGS, TCP_MAX_BYTES_DEFAULT, TCP_READ_MODES, TCP_TIMEOUT_MS_DEFAULT, tcpConfigProblems,
+} from "./dataStepConfig";
+import { useSceneApi, useSceneStore, type ListFailure } from "./store";
 import { listTasks, rebindTask } from "../api/schedule";
 import { adbApi } from "../api/adb";
+import { projectAssetsApi, type ScriptRow } from "../api/projectAssets";
 import DeviceSelect, { type DeviceOption } from "../adb/DeviceSelect";
 import { ApiErr } from "../api/client";
 import { useAuth } from "../auth/store";
+import { usePersistedUiState } from "../ui/usePersistedUiState";
 import { can, patternsForProject } from "../auth/perms";
 import type { components } from "../api/schema";
 
@@ -28,6 +36,64 @@ type TaskOut = components["schemas"]["TaskOut"];
 // CodeEditor 静态引着 monaco（4.5MB chunk）：懒加载，选到脚本/JSON 字段才拉。
 const CodeEditor = lazy(() => import("../components/CodeEditor"));
 const editorFallback = <Spin style={{ display: "block", padding: 24 }} />;
+
+// D352 参数化类型（本刀认 list + counter + random + counter_global；constant＝无类型默认）。
+// list：值按逗号切成 k_1…k_n（MS ElementUtil 同口径，无游标）；
+// counter：值层存 4 格打包串 start:end:increment:format（D391，场景内 foreach 每轮推进、随 run 消亡）；
+// random：值层存 3 格打包串 min:max:format（D393，无状态变量轴——装配点 seed-once 抽一次、
+// run 内恒定、跨 run 不同；不绑 foreach、无游标，比 counter 少一格 increment）；
+// counter_global：同 counter 的 4 格打包串，但活值游标跨 run 持久（D394，比 MS 宽的自研扩展——
+// MS 的 COUNTER 是纯 per-run 内存；本仓存 scenario.ctr_state、resume-once 续跑不重启）。
+const VAR_TYPE_OPTIONS = [
+  { value: "", label: "常量" },
+  { value: "list", label: "列表" },
+  { value: "counter", label: "计数器" },
+  { value: "counter_global", label: "全局计数器" },
+  { value: "random", label: "随机" },
+];
+
+// D391：COUNTER 值层 4 格打包串（与后端 shared/vars.unpack_ctr 同尺：只切前 3 个分隔符，
+// 前 3 格数值、第 4 格 format 可含 ':'）。前端只管拆框/拼串，不判合法性（后端写门负责）。
+// JS 的 split(sep, N) 会截断成 N 段丢掉尾余，必须手动按「前 3 个冒号」切，第 4 格取整个尾余。
+function ctrCells(v: string): string[] {
+  const s = v ?? "";
+  const parts: string[] = [];
+  let rest = s;
+  for (let c = 0; c < 3; c++) {
+    const idx = rest.indexOf(":");
+    if (idx < 0) { parts.push(rest); rest = ""; break; }
+    parts.push(rest.slice(0, idx));
+    rest = rest.slice(idx + 1);
+  }
+  parts.push(rest); // 第 4 格＝format，可能仍含 ':'（照搬后端 maxsplit 尾余语义）
+  while (parts.length < 4) parts.push("");
+  return [parts[0] ?? "", parts[1] ?? "", parts[2] ?? "", parts[3] ?? ""];
+}
+function packCtr(cells: string[]): string {
+  const [s, e, i, f] = cells;
+  return `${s ?? ""}:${e ?? ""}:${i ?? ""}:${f ?? ""}`;
+}
+
+// D393：RANDOM 值层 3 格打包串（与后端 shared/vars.unpack_random 同尺：只切前 2 个分隔符，
+// 前 2 格 min/max 数值、第 3 格 format 可含 ':'）。镜像 ctrCells 减一格，pad 到 3。
+function randCells(v: string): string[] {
+  const s = v ?? "";
+  const parts: string[] = [];
+  let rest = s;
+  for (let c = 0; c < 2; c++) {
+    const idx = rest.indexOf(":");
+    if (idx < 0) { parts.push(rest); rest = ""; break; }
+    parts.push(rest.slice(0, idx));
+    rest = rest.slice(idx + 1);
+  }
+  parts.push(rest); // 第 3 格＝format，可能仍含 ':'（照搬后端 maxsplit=2 尾余语义）
+  while (parts.length < 3) parts.push("");
+  return [parts[0] ?? "", parts[1] ?? "", parts[2] ?? ""];
+}
+function packRandom(cells: string[]): string {
+  const [mn, mx, f] = cells;
+  return `${mn ?? ""}:${mx ?? ""}:${f ?? ""}`;
+}
 
 interface Branch { cond?: string; children?: StepNode[] }
 
@@ -172,6 +238,7 @@ function refPlaceholder(failed: ListFailure, noun: string, ok: string): string {
  *  候选由本宿主拉（adbCaseDetail :117-126 同款：拉不到就空列表，不假装有设备）；
  *  serial 只给登记过的设备——执行链只认清单内 serial（DeviceSelect.tsx 头注）。 */
 function AdbDeviceField(props: { nodeKey: string; value: string; readOnly: boolean }) {
+  const api = useSceneApi();
   const projectId = useSceneStore((s) => s.projectId);
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   useEffect(() => {
@@ -189,16 +256,70 @@ function AdbDeviceField(props: { nodeKey: string; value: string; readOnly: boole
   return (
     <DeviceSelect testId="prop-adb-device-serial" devices={devices} disabled={props.readOnly}
       value={props.value || null}
-      onChange={(serial) => useSceneStore.getState().updateConfig(props.nodeKey, { device_serial: serial })} />
+      onChange={(serial) => api.getState().updateConfig(props.nodeKey, { device_serial: serial })} />
+  );
+}
+
+/** D351：script 步骤的公共脚本引用位（AdbDeviceField 同款：宿主自拉、拉不到就空列表）。
+ *  选一条公共脚本写 config.script_id；执行链经 REGISTRY 的 public_script_resolve 取正文，
+ *  与下方内联 code 二选一（引用优先，保存期 graph._required_config 同尺校验）。 */
+function ScriptRefField(props: { nodeKey: string; value: string; readOnly: boolean }) {
+  const api = useSceneApi();
+  const projectId = useSceneStore((s) => s.projectId);
+  const [scripts, setScripts] = useState<ScriptRow[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await projectAssetsApi.scripts(projectId);
+        if (alive) setScripts(r.items.filter((s) => s.enabled));
+      } catch { /* 空下拉，client 已 toast */ }
+    })();
+    return () => { alive = false; };
+  }, [projectId]);
+  return (
+    <Select data-testid="prop-script-ref" style={{ width: "100%" }} showSearch optionFilterProp="label"
+      disabled={props.readOnly} value={props.value || undefined} allowClear
+      placeholder={scripts.length ? "选一条公共脚本（优先于内联）" : "还没有启用的公共脚本"}
+      options={scripts.map((s) => ({ value: s.id, label: s.name + "（" + s.language + "）" }))}
+      onChange={(v) => api.getState().updateConfig(props.nodeKey, { script_id: v || undefined })} />
   );
 }
 
 /** 场景级面板（未选中步骤时的右栏）。 */
 function ScenarioPanel() {
+  const api = useSceneApi();
   const scenario = useSceneStore((s) => s.scenario);
+  const projectId = useSceneStore((s) => s.projectId);
+  // W5：场景级 8 段渐进披露。默认全开（保持原语义），开合按项目+场景记忆；
+  // 手风琴式锚点条让 360px 右栏里不必滚很久找某一段。
+  const SECTIONS = [
+    ["basic", "基本信息"], ["vars", "场景变量"], ["csv", "数据驱动"],
+    ["fail", "失败策略"], ["timeout", "执行超时"], ["assert", "公共断言"],
+    ["cron", "定时绑定"], ["refs", "引用提示"],
+  ] as const;
+  const [openSections, setOpenSections] = usePersistedUiState<string[]>(
+    "scene.scenarioSections." + (scenario?.id ?? "_none"), SECTIONS.map(([k]) => k), { projectId },
+  );
+  const sectionOpen = (k: string) => openSections.includes(k);
+  const toggleSection = (k: string) => setOpenSections((prev) =>
+    prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]);
+  const sectionHead = (k: string, title: string) => (
+    <div style={{ display: "flex", alignItems: "center", gap: 6, margin: "8px 0 4px" }}>
+      <Typography.Text className="tp-text-md" strong>{title}</Typography.Text>
+      <span style={{ flex: 1 }} />
+      <Button size="small" type="link" data-testid={"scene-section-toggle-" + k}
+        onClick={() => toggleSection(k)}>{sectionOpen(k) ? "收起" : "展开"}</Button>
+    </div>
+  );
   const nodes = useSceneStore((s) => s.nodes);
   const variables = useSceneStore((s) => s.variables);
   const setVariables = useSceneStore((s) => s.setVariables);
+  const varTypes = useSceneStore((s) => s.varTypes);
+  const setVarTypes = useSceneStore((s) => s.setVarTypes);
+  // D392：场景级数据驱动（CSV N 行循环）——整块 columns/rows 一套 setter，不做逐格合并。
+  const treeDataset = useSceneStore((s) => s.treeDataset);
+  const setTreeDataset = useSceneStore((s) => s.setTreeDataset);
   const failFast = useSceneStore((s) => s.failFast);
   const setFailFast = useSceneStore((s) => s.setFailFast);
   const maxRuntimeMs = useSceneStore((s) => s.maxRuntimeMs);
@@ -206,64 +327,242 @@ function ScenarioPanel() {
   const commonAssertions = useSceneStore((s) => s.commonAssertions);
   const setCommonAssertions = useSceneStore((s) => s.setCommonAssertions);
   const cases = useSceneStore((s) => s.cases);
+  const subScenarios = useSceneStore((s) => s.subScenarios);
   const readOnly = useSceneStore((s) => s.readOnly); // D146：场景级草稿也是写，只读全禁
 
   const varRows = Object.entries(variables);
   const writeVar = (i: number, nextKey: string, nextVal: string) => {
-    const entries = Object.entries(useSceneStore.getState().variables);
+    const st0 = api.getState();
+    const oldKey = st0.variables[Object.keys(st0.variables)[i]] ?? "";
+    const entries = Object.entries(st0.variables);
     entries[i] = [nextKey, nextVal];
     // 编辑途中的空 key 保留在草稿里（清掉会让正在敲的那一行原地消失、焦点丢失）；
     // 保存时 saveBody 把空 key 行滤掉，空名变量不进库。同名 key 由 fromEntries 后者覆盖。
     setVariables(Object.fromEntries(entries));
+    // D352：类型层键＝变量名。改名要把旧键的类型搬到新键；空键没有渲染语义，其类型一并丢弃。
+    const st = { ...st0.varTypes };
+    if (st[oldKey] !== undefined) {
+      delete st[oldKey];
+      if (nextKey !== "") st[nextKey] = st0.varTypes[oldKey];
+    }
+    setVarTypes(st);
   };
-  const removeVar = (i: number) => {
-    const entries = Object.entries(useSceneStore.getState().variables);
-    entries.splice(i, 1);
+  const writeVarType = (i: number, type: string) => {
+    const st0 = api.getState();
+    const key = Object.keys(st0.variables)[i] ?? "";
+    const st = { ...st0.varTypes };
+    // 选回常量＝删掉该键（类型层只记「非常量」），别留一个空串类型进库。
+    if (type === "" || type === "constant") delete st[key]; else st[key] = type;
+    setVarTypes(st);
+  };
+  // D391：counter 行选「计数器」时展开的 4 格参数区写值层（拆框→拼 start:end:increment:format 串）。
+  // 与 writeVar 同路走 setVariables（键＝变量名、值＝打包串），类型层保持 "counter" 不动。
+  const writeCtrCells = (i: number, cells: string[]) => {
+    const st0 = api.getState();
+    const key = Object.keys(st0.variables)[i] ?? "";
+    const entries = Object.entries(st0.variables);
+    entries[i] = [key, packCtr(cells)];
     setVariables(Object.fromEntries(entries));
   };
+  // D393：random 行选「随机」时展开的 3 格参数区写值层（拆框→拼 min:max:format 串）。
+  // 与 writeCtrCells 同路走 setVariables（键＝变量名、值＝打包串），类型层保持 "random" 不动。
+  const writeRandCells = (i: number, cells: string[]) => {
+    const st0 = api.getState();
+    const key = Object.keys(st0.variables)[i] ?? "";
+    const entries = Object.entries(st0.variables);
+    entries[i] = [key, packRandom(cells)];
+    setVariables(Object.fromEntries(entries));
+  };
+  const removeVar = (i: number) => {
+    const st0 = api.getState();
+    const oldKey = Object.keys(st0.variables)[i] ?? "";
+    const entries = Object.entries(st0.variables);
+    entries.splice(i, 1);
+    setVariables(Object.fromEntries(entries));
+    // D352：删行连类型一起删（键没了，孤立的类型值是死数据，同 saveBody 空键口径）。
+    const st = { ...st0.varTypes };
+    delete st[oldKey];
+    setVarTypes(st);
+  };
 
-  // 引用提示：场景引用了哪些接口用例（api_case 步骤的 ref；场景间无引用是 R52 的 1B 事实）
+  // 引用提示：这一节只列本地数得出的两类引用（api_case 的 ref + D338 的 scenario 的 ref）。
+  // 反过来「谁引用了我」不在这里——那要后端跨项目扫（GET /scenario-references），面板没有全库图。
   const refCaseIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [n] of walk(nodes)) if (n.kind === "api_case" && n.ref) ids.add(n.ref);
     return ids;
   }, [nodes]);
+  // D338：子场景引用单独一句。混进上面那句会变成「引用 N 个接口用例」底下跟着一串场景名。
+  const refSubIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [n] of walk(nodes)) if (n.kind === "scenario" && n.ref) ids.add(n.ref);
+    return ids;
+  }, [nodes]);
+
+  // D392：场景级数据驱动（CSV N 行循环）。整块 columns/rows，null＝未启用；
+  // 每行＝一趟，列名占 `${列名}` 逐趟注入变量。派生两个只读视图，编辑经 setTreeDataset 整包写回。
+  const tdCols = treeDataset?.columns ?? [];
+  const tdRows = treeDataset?.rows ?? [];
+  const tdSetColumns = (cols: string[]) => setTreeDataset({ columns: cols, rows: tdRows.map((r) => r.slice(0, cols.length)) });
+  const tdSetRows = (rows: string[][]) => setTreeDataset({ columns: tdCols, rows });
 
   return (
     <div data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
       <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没选中步骤：这里是场景级设置"
         style={{ margin: "0 0 8px" }} />
-      <Typography.Text className="tp-text-md" strong>基本信息</Typography.Text>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
+        {SECTIONS.map(([k, label]) => (
+          <Button key={k} size="small" type="link" data-testid={"scene-section-anchor-" + k}
+            onClick={() => {
+              const el = document.querySelector('[data-testid="scene-section-toggle-' + k + '"]');
+              (el as HTMLElement | null)?.scrollIntoView?.({ block: "start" });
+            }}>{label}</Button>
+        ))}
+        <Button size="small" type="link" data-testid="scene-sections-collapse-all"
+          onClick={() => setOpenSections([])}>全部折叠</Button>
+        <Button size="small" type="link" data-testid="scene-sections-expand-all"
+          onClick={() => setOpenSections(SECTIONS.map(([k]) => k))}>全部展开</Button>
+      </div>
+      {sectionHead("basic", "基本信息")}
+      <div style={{ display: sectionOpen("basic") ? undefined : "none" }}>
       <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: "8px 0 12px" }}>
         {scenario?.name}（v{scenario?.version}，{scenario?.priority}）
       </Typography.Paragraph>
 
-      <Typography.Text className="tp-text-md" strong>场景变量</Typography.Text>
+      </div>
+      {sectionHead("vars", "场景变量")}
+      <div style={{ display: sectionOpen("vars") ? undefined : "none" }}>
       <div data-testid="scene-var-table" style={{ margin: "8px 0 12px", display: "flex", flexDirection: "column", gap: 8 }}>
-        {varRows.map(([k, v], i) => (
-          <Space key={i} data-testid={"var-row-" + i} style={{ display: "flex" }}>
+        {varRows.map(([k, v], i) => {
+          const isCtr = varTypes[k] === "counter" || varTypes[k] === "counter_global";
+          const isRand = varTypes[k] === "random";
+          const cells = isCtr ? ctrCells(v) : [];
+          const setCell = (idx: number, val: string) => {
+            const next = [...cells];
+            next[idx] = val;
+            writeCtrCells(i, next);
+          };
+          // D393：random 行 3 格（min/max/format），比 counter 少一格 increment；无 foreach、无游标。
+          const rcells = isRand ? randCells(v) : [];
+          const setRCell = (idx: number, val: string) => {
+            const next = [...rcells];
+            next[idx] = val;
+            writeRandCells(i, next);
+          };
+          return (
+          <Space key={i} data-testid={"var-row-" + i} style={{ display: "flex", width: "100%" }} align="start" wrap>
             <Input data-testid={"var-key-" + i} size="small" style={{ flex: "1 1 0", minWidth: 0 }} placeholder="变量名"
               disabled={readOnly} value={k} onChange={(e) => writeVar(i, e.target.value, v)} />
-            <Input data-testid={"var-val-" + i} size="small" style={{ flex: "1 1 0", minWidth: 0 }} placeholder="值"
-              disabled={readOnly} value={v} onChange={(e) => writeVar(i, k, e.target.value)} />
+            {isCtr ? (
+              <Space size={4} data-testid={"var-ctr-" + i}>
+                <Input data-testid={"var-ctr-start-" + i} size="small" style={{ width: 56 }} placeholder="起始"
+                  disabled={readOnly} value={cells[0]} onChange={(e) => setCell(0, e.target.value)} />
+                <Input data-testid={"var-ctr-end-" + i} size="small" style={{ width: 56 }} placeholder="终止"
+                  disabled={readOnly} value={cells[1]} onChange={(e) => setCell(1, e.target.value)} />
+                <Input data-testid={"var-ctr-inc-" + i} size="small" style={{ width: 56 }} placeholder="步长"
+                  disabled={readOnly} value={cells[2]} onChange={(e) => setCell(2, e.target.value)} />
+                {/* 第 4 格＝格式：与后端 Ctr.format 同尺（4 格整包进值层串）。本刀只存不渲染——
+                    推进核 ctr_next 只用 起始/终止/步长，format 落库但不参与求值，故标「暂不渲染」
+                    说清现状，别给用户一个画得出却不生效的假格式框。 */}
+                <Input data-testid={"var-ctr-fmt-" + i} size="small" style={{ width: 72 }} placeholder="格式(暂不渲染)"
+                  disabled={readOnly} value={cells[3]} onChange={(e) => setCell(3, e.target.value)} />
+              </Space>
+            ) : isRand ? (
+              <Space size={4} data-testid={"var-rand-" + i}>
+                <Input data-testid={"var-rand-min-" + i} size="small" style={{ width: 56 }} placeholder="最小"
+                  disabled={readOnly} value={rcells[0]} onChange={(e) => setRCell(0, e.target.value)} />
+                <Input data-testid={"var-rand-max-" + i} size="small" style={{ width: 56 }} placeholder="最大"
+                  disabled={readOnly} value={rcells[1]} onChange={(e) => setRCell(1, e.target.value)} />
+                {/* 第 3 格＝格式：与后端 Rnd.format 同尺。同 counter 的 format——本刀只存不渲染，
+                    随机核 expand_random_vars 只用 min/max，format 落库暂不参与求值。 */}
+                <Input data-testid={"var-rand-fmt-" + i} size="small" style={{ width: 72 }} placeholder="格式(暂不渲染)"
+                  disabled={readOnly} value={rcells[2]} onChange={(e) => setRCell(2, e.target.value)} />
+              </Space>
+            ) : (
+              <Input data-testid={"var-val-" + i} size="small" style={{ flex: "1 1 0", minWidth: 0 }} placeholder="值"
+                disabled={readOnly} value={v} onChange={(e) => writeVar(i, k, e.target.value)} />
+            )}
+            <Select data-testid={"var-type-" + i} size="small" style={{ width: 76 }} placeholder="类型"
+              disabled={readOnly} value={varTypes[k] ?? ""}
+              options={VAR_TYPE_OPTIONS} onChange={(t) => writeVarType(i, t)} />
             {!readOnly && (
             <Button size="small" type="text" danger icon={<DeleteOutlined />}
               data-testid={"var-del-" + i} onClick={() => removeVar(i)} />
             )}
           </Space>
-        ))}
+          );
+        })}
         {!readOnly && (
         <Button size="small" icon={<PlusOutlined />} data-testid="var-add"
           onClick={() => {
             // 追加在末尾：Record 键序=插入序，前插会让现有变量行整体挪位
-            setVariables({ ...useSceneStore.getState().variables, [freeVarKey(useSceneStore.getState().variables)]: "" });
+            setVariables({ ...api.getState().variables, [freeVarKey(api.getState().variables)]: "" });
           }}>
           加变量
         </Button>
         )}
       </div>
 
-      <Typography.Text className="tp-text-md" strong>失败策略</Typography.Text>
+      {/* D392：场景级数据驱动（CSV N 行循环）。整块 columns/rows，null=未启用；
+          每行=一趟，列名占 `${列名}` 逐趟注入变量。整包写回经 setTreeDataset，不做逐格合并。 */}
+      </div>
+      {sectionHead("csv", "数据驱动")}
+      <div style={{ display: sectionOpen("csv") ? undefined : "none" }}>
+      <div data-testid="scene-tree-dataset" style={{ margin: "8px 0 12px", display: "flex", flexDirection: "column", gap: 6 }}>
+        <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: 0 }}>
+          {treeDataset ? `${tdCols.length} 列 / ${tdRows.length} 行` : "未启用：留空即按单趟执行"}
+        </Typography.Paragraph>
+        {treeDataset && (
+          <>
+            <Space data-testid="td-cols" style={{ display: "flex", width: "100%", flexWrap: "wrap" }} size={4}>
+              <Typography.Text className="tp-text-sm" style={{ width: 32 }}>列</Typography.Text>
+              {tdCols.map((c, i) => (
+                <Input key={i} data-testid={"td-col-" + i} size="small" style={{ width: 96 }} placeholder={"列" + (i + 1)}
+                  disabled={readOnly} value={c}
+                  onChange={(e) => tdSetColumns(tdCols.map((x, j) => (j === i ? e.target.value : x)))} />
+              ))}
+              {!readOnly && (
+                <>
+                  <Button size="small" type="text" icon={<PlusOutlined />} data-testid="td-col-add"
+                    onClick={() => { const cols = [...tdCols, ""]; tdSetColumns(cols); tdSetRows(tdRows.map((r) => [...r, ""])); }} />
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid="td-col-del"
+                    onClick={() => { const cols = tdCols.slice(0, -1); tdSetColumns(cols); tdSetRows(tdRows.map((r) => r.slice(0, -1))); }} />
+                </>
+              )}
+            </Space>
+            {tdRows.map((row, r) => (
+              <Space key={r} data-testid={"td-row-" + r} style={{ display: "flex", width: "100%", flexWrap: "wrap" }} size={4}>
+                <Typography.Text className="tp-text-sm" style={{ width: 32 }}>{r + 1}</Typography.Text>
+                {row.map((cell, c) => (
+                  <Input key={c} data-testid={"td-cell-" + r + "-" + c} size="small" style={{ width: 96 }}
+                    disabled={readOnly} value={cell}
+                    onChange={(e) => tdSetRows(tdRows.map((rr, ri) => ri === r ? rr.map((cc, ci) => ci === c ? e.target.value : cc) : rr))} />
+                ))}
+                {!readOnly && (
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid={"td-row-del-" + r}
+                    onClick={() => tdSetRows(tdRows.filter((_, ri) => ri !== r))} />
+                )}
+              </Space>
+            ))}
+            {!readOnly && (
+              <Space size={4}>
+                <Button size="small" type="text" icon={<PlusOutlined />} data-testid="td-row-add"
+                  onClick={() => tdSetRows([...tdRows, new Array(tdCols.length).fill("")])} />
+                <Button size="small" type="text" danger data-testid="td-clear"
+                  onClick={() => setTreeDataset(null)} />
+              </Space>
+            )}
+          </>
+        )}
+        {!readOnly && !treeDataset && (
+          <Button size="small" icon={<PlusOutlined />} data-testid="td-enable"
+            onClick={() => setTreeDataset({ columns: ["col1"], rows: [[""]], })} />
+        )}
+      </div>
+
+      </div>
+      {sectionHead("fail", "失败策略")}
+      <div style={{ display: sectionOpen("fail") ? undefined : "none" }}>
       <div style={{ margin: "8px 0 12px", display: "flex", alignItems: "center", gap: 8 }}>
         <Switch data-testid="scene-fail-continue" checked={!failFast} disabled={readOnly}
           onChange={(v) => setFailFast(!v)} />
@@ -272,7 +571,9 @@ function ScenarioPanel() {
         </Typography.Text>
       </div>
 
-      <Typography.Text className="tp-text-md" strong>执行超时（ms）</Typography.Text>
+      </div>
+      {sectionHead("timeout", "执行超时（ms）")}
+      <div style={{ display: sectionOpen("timeout") ? undefined : "none" }}>
       <div style={{ margin: "8px 0 12px" }}>
         <Input data-testid="scene-max-runtime" size="small" style={{ width: 160 }} disabled={readOnly}
           placeholder={String(DEFAULT_MAX_RUNTIME_MS)}
@@ -286,7 +587,9 @@ function ScenarioPanel() {
         </Typography.Text>
       </div>
 
-      <Typography.Text className="tp-text-md" strong>公共断言</Typography.Text>
+      </div>
+      {sectionHead("assert", "公共断言")}
+      <div style={{ display: sectionOpen("assert") ? undefined : "none" }}>
       <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ margin: "8px 0 8px" }}>
         对每一个发出请求的步骤逐条求值；任一步不过，整次运行判「断言失败」。
       </Typography.Paragraph>
@@ -301,10 +604,14 @@ function ScenarioPanel() {
         />
       </div>
 
-      <Typography.Text className="tp-text-md" strong>定时绑定</Typography.Text>
+      </div>
+      {sectionHead("cron", "定时绑定")}
+      <div style={{ display: sectionOpen("cron") ? undefined : "none" }}>
       <CronBindSection />
 
-      <Typography.Text className="tp-text-md" strong>引用提示</Typography.Text>
+      </div>
+      {sectionHead("refs", "引用提示")}
+      <div style={{ display: sectionOpen("refs") ? undefined : "none" }}>
       <div data-testid="scene-refs-hint" style={{ margin: "8px 0 12px" }}>
         {refCaseIds.size === 0 ? (
           <Typography.Text className="tp-text-sm" type="secondary">
@@ -316,12 +623,26 @@ function ScenarioPanel() {
             {[...refCaseIds].map((id) => cases.find((c) => c.id === id)?.name ?? id.slice(0, 8)).join("、")}
           </Typography.Text>
         )}
+        <div data-testid="scene-sub-refs-hint">
+          {refSubIds.size === 0 ? (
+            <Typography.Text className="tp-text-sm" type="secondary">
+              也没有引用子场景。
+            </Typography.Text>
+          ) : (
+            <Typography.Text className="tp-text-sm">
+              引用 {refSubIds.size} 个子场景：
+              {[...refSubIds].map((id) => subScenarios.find((c) => c.id === id)?.name ?? id.slice(0, 8)).join("、")}
+            </Typography.Text>
+          )}
+        </div>
+      </div>
       </div>
     </div>
   );
 }
 
 export default function PropsPanel() {
+  const api = useSceneApi();
   const nodes = useSceneStore((s) => s.nodes);
   const selectedKey = useSceneStore((s) => s.selectedKey);
   const renameKey = useSceneStore((s) => s.renameKey);
@@ -331,8 +652,26 @@ export default function PropsPanel() {
   const cases = useSceneStore((s) => s.cases);
   const uiCases = useSceneStore((s) => s.uiCases);
   const adbCases = useSceneStore((s) => s.adbCases);
+  const subScenarios = useSceneStore((s) => s.subScenarios); // D338：scenario 步骤的下拉候选
   const assetsFailed = useSceneStore((s) => s.assetsFailed);
   const readOnly = useSceneStore((s) => s.readOnly); // D146：步骤配置/名称/key/禁用/删除全是写
+  // D391：foreach「计数器绑定」候选＝本场景变量层里类型为 counter 的键（值层键＝变量名）。
+  // D394：刻意**不**含 counter_global——全局持久游标跨 run 续跑、不绑 foreach（§210.61.41：
+  // 值层 4 格编辑器放宽认它，但 foreach 绑定候选保持窄，把「持久游标」与「循环内推进」分开）。
+  const variables = useSceneStore((s) => s.variables);
+  const varTypes = useSceneStore((s) => s.varTypes);
+  const ctrKeyOptions = useMemo(
+    () => Object.keys(variables).filter((k) => k !== "" && varTypes[k] === "counter"),
+    [variables, varTypes],
+  );
+  // D395：SQL 步骤的数据源下拉 = 当前运行环境的 databases[]（切换环境即换一整套候选）。
+  // 环境的 config 是 GET 脱敏后的公开形态，只含 id/name/type 等，不含明文密码。
+  const envs = useSceneStore((s) => s.envs);
+  const envId = useSceneStore((s) => s.envId);
+  const databases = useMemo(
+    () => parseEnvDatabases(envs.find((e) => e.id === envId)?.config),
+    [envs, envId],
+  );
 
   const found = selectedKey ? findByKey(nodes, selectedKey) : null;
   const node = found ? found[0] : null;
@@ -359,7 +698,7 @@ export default function PropsPanel() {
               value={node.ref || undefined}
               placeholder={refPlaceholder(assetsFailed.cases, "接口用例", cases.length ? "选择 API 用例" : "还没有用例")}
               options={cases.map((c) => ({ value: c.id, label: c.name }))}
-              onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+              onChange={(v) => api.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
             />
           </Labeled>
         );
@@ -379,7 +718,7 @@ export default function PropsPanel() {
                 value={node.ref || undefined}
                 placeholder={refPlaceholder(assetsFailed.adbCases, "ADB 用例", adbCases.length ? "选择 ADB 用例" : "还没有用例")}
                 options={adbCases.map((c) => ({ value: c.id, label: c.name }))}
-                onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+                onChange={(v) => api.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
               />
             </Labeled>
             <Labeled label="设备策略（§11.4.12）">
@@ -418,9 +757,33 @@ export default function PropsPanel() {
               value={node.ref || undefined}
               placeholder={refPlaceholder(assetsFailed.uiCases, "UI 用例", uiCases.length ? "选择 UI 用例" : "还没有用例")}
               options={uiCases.map((c) => ({ value: c.id, label: c.name }))}
-              onChange={(v) => useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+              onChange={(v) => api.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
             />
           </Labeled>
+        );
+      case "scenario":
+        // D338：子场景步骤。候选来自 store 装载的第 5 份清单（已剔掉自己），
+        // testid 刻意不叫 prop-ref：那条断言（PropsPanel.test 的 kind 全集表 + 占位分因）
+        // 问的是「用例下拉」，复用同名会让「四类 ref 各自拿自己那份清单」这条契约糊成一团。
+        // 下方那句限制不是装饰：env / 运行时限 / 取消信号都是整场 run 的范围，
+        // 子场景自己的这三样在执行期根本不参与（handlers.h_scenario 头注口径）。
+        return (
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Labeled label="引用子场景">
+              <Select data-testid="prop-sub-scenario" style={{ width: "100%" }} showSearch optionFilterProp="label" disabled={readOnly}
+                value={node.ref || undefined}
+                placeholder={refPlaceholder(assetsFailed.subScenarios, "子场景",
+                  subScenarios.length ? "选择要调用的场景" : "没有可引用的其它场景")}
+                options={subScenarios.map((c) => ({ value: c.id, label: c.name }))}
+                onChange={(v) => api.getState().patchNode(node.key, (n) => ({ ...n, ref: v }))}
+              />
+            </Labeled>
+            <Typography.Text className="tp-text-sm" type="secondary" data-testid="prop-sub-scenario-note">
+              子场景的步骤作为本步骤的子树执行，用它自己的变量（父变量可见，子场景写出的变量不回灌父层）。
+              环境、运行时限、取消信号是整场运行的范围：子场景自己设的这三样在这里不生效。
+              环与超过 3 层嵌套在保存时就被拦下（这一层看不见的 A→B→A 也算环）。
+            </Typography.Text>
+          </Space>
         );
       case "sleep":
         return (
@@ -465,19 +828,34 @@ export default function PropsPanel() {
               <Input data-testid="prop-item-var" disabled={readOnly} value={String(node.config?.item_var ?? "")}
                 onChange={(e) => updateConfig(node.key, { item_var: e.target.value })} />
             </Labeled>
+            {/* D391：把本场景里「计数器」类型的变量绑到这段 foreach，每轮子树执行完推进一步。
+                不绑＝这段循环不推进任何计数器（嵌套循环各推各的，游标不共享）。候选＝counter 类型键。 */}
+            <Labeled label="计数器绑定 counters（每轮推进一步）">
+              <Select data-testid="prop-foreach-counters" mode="multiple" disabled={readOnly}
+                placeholder={ctrKeyOptions.length ? "选计数器变量（可选）" : "场景里没有计数器变量"}
+                value={(node.config?.counters as string[] | undefined) ?? []}
+                options={ctrKeyOptions.map((k) => ({ value: k, label: k }))}
+                onChange={(v) => updateConfig(node.key, { counters: (v as string[]).length ? (v as string[]) : undefined })} />
+            </Labeled>
           </Space>
         );
       case "if":
         return <BranchEditor node={node} />;
       case "script":
         return (
-          <Labeled label="脚本（受限沙箱，§8.5）">
-            <Suspense fallback={editorFallback}>
-              <CodeEditor language="javascript" height={224} readOnly={readOnly}
-                value={String(node.config?.code ?? "")}
-                onChange={(v) => updateConfig(node.key, { code: v })} />
-            </Suspense>
-          </Labeled>
+          <Space direction="vertical" style={{ width: "100%" }} size={8}>
+            <Labeled label="引用公共脚本（优先于下方内联正文；执行链经 public_script_resolve 取）">
+              <ScriptRefField nodeKey={node.key}
+                value={String(node.config?.script_id ?? "")} readOnly={readOnly} />
+            </Labeled>
+            <Labeled label="脚本（受限沙箱，§8.5）">
+              <Suspense fallback={editorFallback}>
+                <CodeEditor language="javascript" height={224} readOnly={readOnly}
+                  value={String(node.config?.code ?? "")}
+                  onChange={(v) => updateConfig(node.key, { code: v })} />
+              </Suspense>
+            </Labeled>
+          </Space>
         );
       case "http_direct":
         return (
@@ -487,6 +865,10 @@ export default function PropsPanel() {
               onChange={(e) => updateConfig(node.key, { url: e.target.value })} />
           </Labeled>
         );
+      case "sql_request":
+        return <SqlRequestEditor node={node} databases={databases} readOnly={readOnly} />;
+      case "tcp_request":
+        return <TcpRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -533,6 +915,11 @@ export default function PropsPanel() {
       <Typography.Text className="tp-text-sm" type="secondary">
         API 用例步骤的断言跟着用例走（接口管理里编辑）；要对整条场景收尾断言，
         加一个独立的「断言」步骤。
+        {/* D356：用例现在也带提取器，而执行后变量确实会写进 ctx.vars——这一格不写，
+            人就以为场景里的变量只来自「提取变量」步骤，然后去画一条重复的提取步骤。 */}
+        <br />
+        提取器同样跟着用例走（用例的「提取器」页签）：这一步跑完，取到的变量就并进场景变量表，
+        后续步骤直接读 {"${变量}"}；这里不需要再补一条「提取变量」步骤。
       </Typography.Text>
     ) });
   }
@@ -550,18 +937,24 @@ export default function PropsPanel() {
   // http_direct 的断言引擎侧一直都判（handlers._build_request 把 config.assertions
   // 原样交给 run_api，test_engine_handlers 两条专测钉着），缺的只是这个页签——
   // 没页签就等于「这一步永远不许有断言」，而 500 也算通过，那是假绿（1A §5.3 同源口径）。
-  if (node.kind === "http_direct") {
+  // D395：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
+  // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
+  if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request") {
+    const emptyHint = node.kind === "sql_request"
+      ? "无断言：SQL 执行成功（含 0 行）就算通过。建议至少断言状态码或返回行内容。"
+      : node.kind === "tcp_request"
+        ? "无断言：收到任意非空字节就算通过。建议断言响应内容，否则对端回什么都算绿。"
+        : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
     tabs.push({ key: "assert", label: "断言", children: (
       <Space direction="vertical" style={{ width: "100%" }} size={8}>
         <AssertionListEditor
           items={(Array.isArray(node.config?.assertions) ? node.config.assertions : []) as Asrt[]}
-          prefix="prop-direct-assert" addLabel="加断言"
-          emptyHint="无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。"
+          prefix="prop-direct-assert" addLabel="加断言" emptyHint={emptyHint}
           ro={readOnly}
           onChange={(xs) => updateConfig(node.key, { assertions: xs })} />
         <Typography.Text className="tp-text-sm" type="secondary">
           与场景公共断言同一套控件、同一份求值（shared/assertions.py）；报告里这一步的
-          断言行会同时含「自己的」与带「场景级」标的。
+          断言行会同时含「自己的」与带「场景级 / 环境级」标的。
         </Typography.Text>
       </Space>
     ) });
@@ -604,6 +997,7 @@ function Labeled(props: { label: string; children: React.ReactNode }) {
 }
 
 function KeyEditor({ node }: { node: StepNode }) {
+  const api = useSceneApi();
   const readOnly = useSceneStore((s) => s.readOnly);
   const [draft, setDraft] = useState(node.key);
   useEffect(() => { setDraft(node.key); }, [node.key]);
@@ -613,7 +1007,7 @@ function KeyEditor({ node }: { node: StepNode }) {
         const v = draft.trim();
         if (v && v !== node.key) {
           // key 改动牵动 layout/issue 索引；重复 key 交给预检报 dup_key（红角标即时可见）
-          useSceneStore.getState().patchNode(node.key, (n) => ({ ...n, key: v }));
+          api.getState().patchNode(node.key, (n) => ({ ...n, key: v }));
         }
       }} />
   );
@@ -672,33 +1066,16 @@ function BranchEditor({ node }: { node: StepNode }) {
   );
 }
 
-interface Rule { var?: string; from?: string; expr?: string }
+/** 场景 extract 步骤的规则行 = 用例提取器同一份形状（api/req.ts 的 Extractor）。 */
+type Rule = ExtractorRow;
+
 function ExtractEditor({ node }: { node: StepNode }) {
   const updateConfig = useSceneStore((s) => s.updateConfig);
   const readOnly = useSceneStore((s) => s.readOnly);
   const rules = (Array.isArray(node.config?.rules) ? node.config.rules : []) as Rule[];
-  const write = (rs: Rule[]) => updateConfig(node.key, { rules: rs });
   return (
-    <Space direction="vertical" style={{ width: "100%" }} size={8}>
-      {rules.map((r, i) => (
-        <Space key={i} data-testid={"prop-rule-" + i}>
-          <Input placeholder="变量名" value={r.var ?? ""} style={{ width: 110 }} disabled={readOnly}
-            onChange={(e) => { const rs = rules.slice(); rs[i] = { ...rs[i], var: e.target.value }; write(rs); }} />
-          <Input placeholder="JSONPath，如 $.data.id" value={r.expr ?? ""} style={{ width: 160 }} disabled={readOnly}
-            onChange={(e) => { const rs = rules.slice(); rs[i] = { ...rs[i], expr: e.target.value }; write(rs); }} />
-          {!readOnly && (
-          <Button size="small" danger type="text" icon={<DeleteOutlined />}
-            onClick={() => write(rules.filter((_, x) => x !== i))} />
-          )}
-        </Space>
-      ))}
-      {!readOnly && (
-      <Button size="small" icon={<PlusOutlined />} data-testid="prop-rule-add"
-        onClick={() => write([...rules, { var: "", from: "last_response", expr: "" }])}>
-        加提取规则
-      </Button>
-      )}
-    </Space>
+    <ExtractorListEditor rows={rules} ro={readOnly} prefix="prop-rule"
+      onChange={(rs) => updateConfig(node.key, { rules: rs })} />
   );
 }
 
@@ -755,9 +1132,10 @@ export function AssertionListEditor({ items, onChange, prefix, addLabel, emptyHi
             // 断言数组，执行人看得见却永不执行（与 RequestEditor 的 D75 同一口径）。
             // enabled 是行级属性不是类型载荷，切类型不动它。
             onChange={(v) => setAt(i, { type: v, path: undefined, expected: undefined, timeout_ms: null, code: null })} />
-          {(a.type === "json_path_equals" || a.type === "regex") && (
+          {(a.type === "json_path_equals" || a.type === "regex" || a.type === "xpath") && (
             <Input data-testid={prefix + "-path-" + i} disabled={ro}
-              placeholder={a.type === "regex" ? "JSONPath（可选）" : "$.status"} value={String(a.path ?? "")} style={{ width: 120 }}
+              placeholder={a.type === "xpath" ? "XPath，如 //order/@id"
+                : a.type === "regex" ? "JSONPath（可选）" : "$.status"} value={String(a.path ?? "")} style={{ width: 120 }}
               onChange={(e) => setAt(i, { path: e.target.value })} />
           )}
           {a.type === "script" ? (
@@ -816,6 +1194,138 @@ function AssertEditor({ node }: { node: StepNode }) {
       <Typography.Text className="tp-text-sm" type="secondary">
         脚本断言走沙箱（T5 已开放）；类型表与请求编辑器同源（api/req.ts ASSERT_TYPES）。
       </Typography.Text>
+    </Space>
+  );
+}
+
+function ConfigProblems({ problems }: { problems: string[] }) {
+  if (problems.length === 0) return null;
+  return (
+    <Alert type="warning" showIcon data-testid="prop-data-problems"
+      message="保存前检查未通过" description={problems.join("；")} />
+  );
+}
+
+/** D395 SQL 步骤：数据源只能从当前环境的 databases[] 选（执行期按 id 解析、无明文可见）。
+ *  面板不复制后端校验逻辑——形状问题由 dataStepConfig 与 graphOps 同源给出。 */
+function SqlRequestEditor({ node, databases, readOnly }: {
+  node: StepNode;
+  databases: EnvDatabase[];
+  readOnly: boolean;
+}) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const params = cfg.params && typeof cfg.params === "object" && !Array.isArray(cfg.params)
+    ? cfg.params as Record<string, unknown> : {};
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Labeled label="数据源（来自当前运行环境「数据库配置」）">
+        <Select data-testid="prop-sql-datasource" style={{ width: "100%" }} showSearch
+          optionFilterProp="label" disabled={readOnly}
+          value={typeof cfg.data_source === "string" && cfg.data_source ? cfg.data_source : undefined}
+          placeholder={databases.length ? "选择数据源" : "当前环境没有数据库配置：请先在环境面板添加"}
+          options={databases.map((d) => ({ value: d.id, label: (d.name || d.id) + "（" + d.type + "）" }))}
+          onChange={(v) => updateConfig(node.key, { data_source: v })} />
+      </Labeled>
+      <Labeled label={"SQL（命名参数 :name；支持 ${变量} 渲染）"}>
+        <Input.TextArea data-testid="prop-sql-text" rows={4} disabled={readOnly}
+          value={String(cfg.sql ?? "")}
+          placeholder="select id, name from orders where id = :id"
+          onChange={(e) => updateConfig(node.key, { sql: e.target.value })} />
+      </Labeled>
+      <Labeled label={"参数（JSON 对象，值支持 ${变量}）"}>
+        <JsonBox text={JSON.stringify(params, null, 2)} ro={readOnly}
+          onCommit={(obj) => updateConfig(node.key, { params: obj })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="最大返回行">
+          <InputNumber data-testid="prop-sql-max-rows" min={1} max={100000} disabled={readOnly}
+            value={typeof cfg.max_rows === "number" ? cfg.max_rows as number : SQL_MAX_ROWS_DEFAULT}
+            onChange={(v) => updateConfig(node.key, { max_rows: v == null ? SQL_MAX_ROWS_DEFAULT : Number(v) })} />
+        </Labeled>
+        <Labeled label="执行超时（ms）">
+          <InputNumber data-testid="prop-sql-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof cfg.timeout_ms === "number" ? cfg.timeout_ms as number : SQL_TIMEOUT_MS_DEFAULT}
+            onChange={(v) => updateConfig(node.key, { timeout_ms: v == null ? SQL_TIMEOUT_MS_DEFAULT : Number(v) })} />
+        </Labeled>
+        <Labeled label="执行后提交事务">
+          <Switch data-testid="prop-sql-commit" checked={cfg.commit !== false} disabled={readOnly}
+            onChange={(v) => updateConfig(node.key, { commit: v })} />
+        </Labeled>
+      </Space>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        密码来自环境配置（这里不可见也不可填）；执行走参数化 SQL，后端不拼接用户输入。
+      </Typography.Text>
+      <ConfigProblems problems={sqlConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** D395 TCP 步骤：地址/报文在步骤里，连接选项（复用/NODELAY/关闭）在环境统一配。 */
+function TcpRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const readMode = typeof cfg.read_mode === "string" ? cfg.read_mode : "one";
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Labeled label="Host">
+        <Input data-testid="prop-tcp-host" disabled={readOnly} value={String(cfg.host ?? "")}
+          placeholder="127.0.0.1 或 ${host}"
+          onChange={(e) => updateConfig(node.key, { host: e.target.value })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="端口">
+          <InputNumber data-testid="prop-tcp-port" min={1} max={65535} disabled={readOnly}
+            value={typeof cfg.port === "number" ? cfg.port as number : null}
+            onChange={(v) => updateConfig(node.key, { port: v == null ? null : Number(v) })} />
+        </Labeled>
+        <Labeled label="编码">
+          <Select data-testid="prop-tcp-encoding" style={{ width: 160 }} disabled={readOnly}
+            value={typeof cfg.encoding === "string" ? cfg.encoding : "utf-8"}
+            options={TCP_ENCODINGS.map((e) => ({ value: e.value, label: e.label }))}
+            onChange={(v) => updateConfig(node.key, { encoding: v })} />
+        </Labeled>
+        <Labeled label="读取方式">
+          <Select data-testid="prop-tcp-read-mode" style={{ width: 190 }} disabled={readOnly}
+            value={readMode}
+            options={TCP_READ_MODES.map((m) => ({ value: m.value, label: m.label }))}
+            onChange={(v) => updateConfig(node.key, { read_mode: v })} />
+        </Labeled>
+        {readMode === "bytes" && (
+          <Labeled label="读取字节数">
+            <InputNumber data-testid="prop-tcp-read-bytes" min={1} max={10485760} disabled={readOnly}
+              value={typeof cfg.read_bytes === "number" ? cfg.read_bytes as number : null}
+              onChange={(v) => updateConfig(node.key, { read_bytes: v == null ? null : Number(v) })} />
+          </Labeled>
+        )}
+      </Space>
+      <Labeled label={"发送内容（支持 ${变量}）"}>
+        <Input.TextArea data-testid="prop-tcp-payload" rows={4} disabled={readOnly}
+          value={String(cfg.payload ?? "")}
+          placeholder="PING"
+          onChange={(e) => updateConfig(node.key, { payload: e.target.value })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="最大读取字节">
+          <InputNumber data-testid="prop-tcp-max-bytes" min={1} max={10485760} disabled={readOnly}
+            value={typeof cfg.max_bytes === "number" ? cfg.max_bytes as number : TCP_MAX_BYTES_DEFAULT}
+            onChange={(v) => updateConfig(node.key, { max_bytes: v == null ? TCP_MAX_BYTES_DEFAULT : Number(v) })} />
+        </Labeled>
+        <Labeled label="连接超时（ms）">
+          <InputNumber data-testid="prop-tcp-connect-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof cfg.connect_timeout_ms === "number" ? cfg.connect_timeout_ms as number : TCP_TIMEOUT_MS_DEFAULT}
+            onChange={(v) => updateConfig(node.key, { connect_timeout_ms: v == null ? TCP_TIMEOUT_MS_DEFAULT : Number(v) })} />
+        </Labeled>
+        <Labeled label="读取超时（ms）">
+          <InputNumber data-testid="prop-tcp-read-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof cfg.read_timeout_ms === "number" ? cfg.read_timeout_ms as number : TCP_TIMEOUT_MS_DEFAULT}
+            onChange={(v) => updateConfig(node.key, { read_timeout_ms: v == null ? TCP_TIMEOUT_MS_DEFAULT : Number(v) })} />
+        </Labeled>
+      </Space>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        连接复用 / TCP_NODELAY / 请求后关闭在环境面板「TCP 配置」统一设置；运行结束统一关闭连接。
+      </Typography.Text>
+      <ConfigProblems problems={tcpConfigProblems(cfg)} />
     </Space>
   );
 }

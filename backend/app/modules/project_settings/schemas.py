@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
+from app.shared.fake_error import MATCH_TYPE_PATTERN, SUBJECT_PATTERN
+
 
 def iso(dt: datetime | None) -> str | None:
     if dt is None:
@@ -60,7 +62,8 @@ class FakeErrorCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
     pattern: str = Field(min_length=1, max_length=500)
-    match_type: str = Field(default="contains", pattern="^(contains|regex|exact)$")
+    subject: str = Field(default="any", pattern=SUBJECT_PATTERN)
+    match_type: str = Field(default="contains", pattern=MATCH_TYPE_PATTERN)
     description: str | None = None
     enabled: bool = True
 
@@ -70,7 +73,8 @@ class FakeErrorUpdateIn(BaseModel):
     rule_id: str
     name: str | None = Field(default=None, min_length=1, max_length=200)
     pattern: str | None = Field(default=None, min_length=1, max_length=500)
-    match_type: str | None = Field(default=None, pattern="^(contains|regex|exact)$")
+    subject: str | None = Field(default=None, pattern=SUBJECT_PATTERN)
+    match_type: str | None = Field(default=None, pattern=MATCH_TYPE_PATTERN)
     description: str | None = None
     enabled: bool | None = None
 
@@ -80,11 +84,36 @@ class FakeErrorDeleteIn(BaseModel):
     rule_id: str
 
 
+class FakeErrorRulesIn(BaseModel):
+    project_id: str
+
+
+class FakeErrorRuleItem(BaseModel):
+    """执行期用的规则视图：只有匹配要读的五项，说明/审计字段一概不带。"""
+
+    rule_id: str
+    name: str
+    subject: str
+    match_type: str
+    pattern: str
+
+
+class FakeErrorRulesOut(BaseModel):
+    """启用中的规则（内部服务，D325）。
+
+    刻意返回规则而不是「匹配结论」：场景引擎要在一次 run 开跑时取一次、随后每步在
+    内存里比（每个 http 步骤查一次库是净退化），接口执行同理只查一次。
+    """
+
+    items: list[FakeErrorRuleItem] = []
+
+
 class FakeErrorOut(BaseModel):
     id: str
     project_id: str
     name: str
     pattern: str
+    subject: str = "any"
     match_type: str
     description: str | None = None
     enabled: bool = True
@@ -128,6 +157,31 @@ class ScriptUpdateIn(BaseModel):
     language: str | None = Field(default=None, pattern="^(python|javascript|groovy|shell)$")
     content: str | None = Field(default=None, min_length=1, max_length=200_000)
     enabled: bool | None = None
+
+
+class ScriptResolveIn(BaseModel):
+    """D351：把 script_id 解析成可执行正文（供场景 script 步骤 / 环境前后置脚本执行链内部调用）。
+
+    跨模块走 REGISTRY（import-linter 契约 1：scenario / env 域不直接 import 本模型）。
+    """
+    project_id: str
+    script_id: str
+
+
+class ScriptResolveOut(BaseModel):
+    """执行链要用的公共脚本正文。
+
+    - content：沙箱要 exec 的源码（`run_script` 的入参），language 一并带回让调用方
+      按 `env_scripts.run_phase` 同款口径拦「只支持 python」。
+    - enabled=False / language!=python 不在这抛——调用方按各自语义处理（步骤判该步 error，
+      环境脚本报「不支持」），本解析器只负责把行取回来并保证它在**本项目**内。
+    - 脚本不存在或跨项目 → 404（与 public_script_get 同码，不泄露存在性）。
+    """
+    script_id: str
+    name: str
+    language: str
+    content: str
+    enabled: bool = True
 
 
 class ScriptDeleteIn(BaseModel):

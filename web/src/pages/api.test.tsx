@@ -134,6 +134,11 @@ beforeEach(() => {
   // jsdom 没有 createObjectURL：桩掉并记录 Blob（下载触达的证明点）
   (URL as { createObjectURL: unknown }).createObjectURL = vi.fn(() => "blob:fake");
   URL.revokeObjectURL = vi.fn();
+  // 默认视图只给 9 列（api.tsx 的 API_DEFAULT_HIDDEN），这里点名的描述/标签/用例结果/取消/
+  // 创建更新时间/最近结果都在被藏的那 6 列里。本文件绝大多数用例问的是「某一列画什么」，
+  // 不是「默认给哪几列」，所以统一放开全列——否则每处都得先点一遍齿轮。
+  // 默认列集由下面 D47-a 的「默认视图」一节与 api.columns.contract.test.ts 单独钉。
+  localStorage.setItem("tp.listCols.api", JSON.stringify({ hidden: [] }));
 });
 
 describe("接口列表页导出（1E T5）", () => {
@@ -1398,25 +1403,12 @@ describe("把手行为补测（api-search / api-project / api-clear-selection / 
     expect(lastListQ(h).has("keyword")).toBe(false);
   });
 
-  it("api-project：顶栏 Tag 画当前项目名且挂「当前项目：<名>」Tooltip；换项目当场跟着变；无项目时不在 DOM", async () => {
+  it("api-project：页面里不再复制一份项目名（顶栏项目切换器就是唯一一处）", async () => {
+    // 2026-11-26 页头撤掉后，右上那枚「演示商城」Tag 一并去掉：它画的是当前项目，
+    // 而顶栏切换器已经在画同一个名字——两处并列只会让人以为是两个不同的东西。
     mockFull({ items: [def()] });
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
-    const tag = screen.getByTestId("api-project");
-    expect(tag.textContent).toBe("履约");
-    fireEvent.mouseEnter(tag);
-    await screen.findByText("当前项目：履约");
-    // 换项目：Tag 文本是 {project.name} 活值，不是写死/不是别的字段
-    cleanup();
-    useAuth.setState({ project: { ...PROJECT, name: "履约二期" } });
-    render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    await screen.findByTestId("page-api");
-    expect(screen.getByTestId("api-project").textContent).toBe("履约二期");
-    // project 为 null：PageHead 走 `: null` 分支，Tag 压根不在（工作台壳之外没有幽灵项目名）
-    cleanup();
-    useAuth.setState({ project: null });
-    render(<MemoryRouter><ApiPage /></MemoryRouter>);
-    await screen.findByTestId("no-project");
     expect(screen.queryByTestId("api-project")).toBeNull();
   });
 
@@ -1620,6 +1612,67 @@ describe("把手行为补测（api-search / api-project / api-clear-selection / 
     // 参数化取数：两条 GET 各带自己的 definition_id（def.id 被换成别的值这红）
     expect(callsTo("/api-cases").length).toBe(2);
     expect(callsTo("/api-cases").some((u) => u.includes("definition_id=d5"))).toBe(true);
+  });
+
+  // D365：接口用例侧「转压测」的派发腿。case 行只有 effective_request 可执行时
+  // 才露按钮；点击发 source_type=api_case 的 convert 请求，回执把丢弃项摊开。
+  it("detail-cases：可执行用例露「转压测」→ 发 api_case convert、丢弃项逐条回显；无 performance:case:create 不渲染", async () => {
+    const convertBodies: Record<string, unknown>[] = [];
+    const perfCase = {
+      id: "pc1", project_id: "p1", name: "正常下单（压测）", method: "GET", url: "/order/1",
+      headers: [] as string[][], body: { type: "none", content: null }, assertions: [],
+      concurrency: 10, duration_seconds: 5, ramp_up_seconds: 0, think_time_seconds: 0,
+      timeout_ms: 10000, env_id: null, tags: [], description: null, status: "normal",
+      project_public: true,
+    };
+    mockFull({
+      items: [def({ id: "d5", name: "带用例的接口" })],
+      cases: [{
+        id: "c1", project_id: "p1", definition_id: "d5", name: "正常下单", priority: "P0",
+        request: null, assertions: [], dataset_id: null, sort: 0, status: "normal",
+        extractors: [], effective_request: { method: "GET", url: "/order/1" },
+      }],
+    });
+    // 覆写 fetch：保留 mockFull 行为，另把 convert 端点打桩并记录 body
+    const base = global.fetch as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/performance-cases/convert")) {
+        convertBodies.push(JSON.parse(String(init?.body)));
+        return { ok: true, status: 201, json: async () => ({
+          perf_case: perfCase, source: { kind: "api_case", id: "c1", name: "正常下单" },
+          discarded: [{ field: "assertions", reason: "按口径不搬断言（压测看吞吐/时延，不看逐条断言）" }],
+        }) } as unknown as Response;
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    fireEvent.click(rowLinks()[0]);
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(screen.getByTestId("detail-tab-case"));
+    const btn = await screen.findByTestId("case-convert-perf-c1");
+    fireEvent.click(btn);
+    await screen.findByTestId("case-convert-case");
+    expect(screen.getByTestId("case-convert-case").textContent).toContain("正常下单（压测）");
+    expect(screen.getByTestId("case-convert-discard-0").textContent).toContain("assertions");
+    expect(convertBodies.length).toBe(1);
+    expect(convertBodies[0]).toEqual({
+      project_id: "p1", source_type: "api_case", source_id: "c1",
+    });
+
+    // 门控对照：显式 my_perms 只给读位（无 performance:case:create）→ 按钮整条不渲染。
+    // 不用 my_role="MEMBER" 那条内置表：MEMBER 的 "*" 会放行 performance:case:create，判不出门控。
+    cleanup();
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "MEMBER", my_perms: ["*:read"] } });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    fireEvent.click(rowLinks()[0]);
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(screen.getByTestId("detail-tab-case"));
+    await screen.findByTestId("case-row");
+    expect(screen.queryByTestId("case-convert-perf-c1")).toBeNull();
   });
 
   // ── 第五道差集（前端 fixture ↔ 后端 ApiDefinitionOut）：模块列 Tag 的「有值」分支 ──
@@ -2154,7 +2207,13 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
   /** 从条件条进面板（条件已生效时入口上写的是摘要，testid 不变）。 */
   const clearBtn = () => screen.getByTestId("lt-clear");
 
-  beforeEach(() => { localStorage.clear(); });
+  // 这个 describe 自带 clear（① 要验「没筛就不带 filter」，怕上一条留脏设置）。clear 会把
+  // 文件级的「全列可见」种子一起擦掉，所以这里补回来：本节里 D276/D282/D325/D370 四条点的
+  // 全是被默认藏起来的列。默认列集的口径只在「默认视图」那一条里验，它自己 removeItem。
+  beforeEach(() => {
+    localStorage.clear();
+    localStorage.setItem("tp.listCols.api", JSON.stringify({ hidden: [] }));
+  });
 
   it("没筛就不带 filter 参数（空筛选拼一条 filter= 是骗人的参数）", async () => {
     mockPage([def()]);
@@ -2194,33 +2253,57 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     }));
   });
 
-  it("列设置勾掉「方法」→ 表头那一列真消失（入口是工具条 lt-cols）", async () => {
-    mockPage([def()]);
+  // 默认视图的列集：9 列 1058px 装进 1680 窗口下 1124 的容器（账在 api.columns.contract.test.ts）。
+  // 这条同时把「藏 ≠ 删」钉死：被藏的 6 列全在列设置里，勾一下就回来了。
+  it("默认视图：藏 6 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
+    localStorage.removeItem("tp.listCols.api");   // 演「从没设过」
+    mockPage([def({ description: "查询订单详情" })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
-    expect(thead()).toContain("方法");                 // 正对照：不是「本来就没有」
+    expect(thead()).toContain("方法");
+    expect(thead()).toContain("最近结果");
+    // 操作列 title 是空串（表头不写字），只能按「头条 = 选择列 + 9 列」和行里的按钮认；
+    // 「装得下、不用横滚」这半句 jsdom 量不了，由 api.columns.contract.test.ts 的表宽账钉。
+    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(10);
+    expect(screen.getByTestId("api-detail")).toBeTruthy();
+    for (const gone of ["标签", "描述", "用例结果", "取消", "创建时间", "更新时间"]) {
+      expect(thead(), `默认视图不该有「${gone}」：15 列全开是 1800，横滚 676 才够得着操作`)
+        .not.toContain(gone);
+    }
     // 2026-11-22：列设置从 ProTable options.setting 搬回工具条。options.setting 会让
-    // ProTable 在卡片顶边自造一条只装一个齿轮的空工具栏（实测 1124×48，齿轮正好压在
-    // 「接口」列表头上方），而项目里别处一律 options={false}。搬回来的另一头是这条孤
-    // 栏必须真的消失，否则变成「两个入口 + 一条孤栏」，比原来更糟。
+    // ProTable 在卡片顶边自造一条只装一个齿轮的空工具栏（实测 1124×48），而项目里别处
+    // 一律 options={false}。搬回来的另一头是这条孤栏必须真的消失。
     expect(document.querySelector(".ant-pro-table-list-toolbar-container")).toBeNull();
+
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
-    // 面板列的是 API_COL_CHOICES 那十三个可藏列；操作列不进来——它带着恢复/彻底删除的
+    // 面板列的是 API_COL_CHOICES 那十四个可藏列（2026-12-02 补上 D370 的「取消」——
+    // 它此前画在表里却勾不到，藏了就是藏死）；操作列不进来——它带着恢复/彻底删除的
     // 入口，被勾掉等于把回收站的出口藏起来。
-    expect(boxes).toHaveLength(13);
+    expect(boxes).toHaveLength(14);
     expect(within(panel).queryByText("操作")).toBeNull();
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["接口", "方法", "模块", "状态", "负责人", "标签", "描述", "用例数", "用例结果",
-      "用例通过率", "创建时间", "更新时间", "最近结果"]);
+    expect(labels).toEqual(["接口", "方法", "模块", "状态", "负责人", "标签", "描述", "用例数",
+      "用例结果", "取消", "用例通过率", "创建时间", "更新时间", "最近结果"]);
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
+    // 勾选态 = 屏上真画的那几列：藏起来的 6 个框必须是未勾
+    expect(labels.filter((_, i) => boxes[i].checked))
+      .toEqual(["接口", "方法", "模块", "状态", "负责人", "用例数", "用例通过率", "最近结果"]);
+
+    // 勾回来：描述立刻出现在表头（藏 ≠ 删）
+    fireEvent.click(byLabel("描述"));
+    await waitFor(() => expect(thead()).toContain("描述"));
+    expect(await screen.findByTestId("api-desc-d1")).toBeTruthy();
+    // 再勾掉「方法」：只藏点名的那一列，其余不动
     fireEvent.click(byLabel("方法"));
     await waitFor(() => expect(thead()).not.toContain("方法"));
     expect(screen.queryByTestId("api-method")).toBeNull();
-    expect(thead()).toContain("状态");                  // 只藏点名的那一列
+    expect(thead()).toContain("状态");
     // 偏好落工具条这一套的键（useColumnPrefs 写盘）；键在即「设置被记住」接上了
-    expect(localStorage.getItem("tp.listCols.api")).toContain("method");
+    const saved = localStorage.getItem("tp.listCols.api") ?? "";
+    expect(saved).toContain("method");
+    expect(saved).not.toContain("desc");            // 刚勾回来的那列不再算隐藏
   });
 
   it("D276 用例规模批量：一次请求带回三列；失败画「—」不画 0", async () => {
@@ -2232,7 +2315,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
         bodies.push(JSON.parse(String(init?.body)));
         return { ok: true, status: 200, json: async () => ({
           items: [{ definition_id: "d1", case_count: 3, executed: 2, passed: 2, failed: 0,
-            running: 0, case_pass_rate: 2 / 3, result: "partial" }], total: 1 }) } as unknown as Response;
+            running: 0, cancelled: 0, case_pass_rate: 2 / 3, result: "partial" }], total: 1 }) } as unknown as Response;
       }
       return base(input, init);
     }) as unknown as typeof fetch;
@@ -2259,6 +2342,49 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(screen.getByTestId("api-cases-d1").textContent).toBe("—");
     expect(screen.getByTestId("api-result-d1").textContent).toBe("—");
     expect(screen.getByTestId("api-passrate-d1").textContent).toBe("—");
+  });
+
+  it("D325 聚合态 fake_error：画「误报」，不借「未执行」也不借「部分执行」", async () => {
+    mockPage([def()]);
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("api-def-case-summary-batch")) {
+        // 后端真值形状：3 条全跑到终态、1 条通过、2 条误报（误报数不另立字段）
+        return { ok: true, status: 200, json: async () => ({
+          items: [{ definition_id: "d1", case_count: 3, executed: 3, passed: 1, failed: 0,
+            running: 0, cancelled: 0, case_pass_rate: 1 / 3, result: "fake_error" }], total: 1 }) } as unknown as Response;
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    const badge = await screen.findByTestId("api-result-d1");
+    expect(badge.textContent).toBe("误报");
+    // 词表没这个词时渲染的是原文 "fake_error"（兜底纪律）——所以这句才证明 label 真加了
+    expect(badge.textContent).not.toContain("fake_error");
+    expect(screen.getByTestId("api-passrate-d1").textContent).toContain("33%");
+  });
+
+  it("D370 聚合态 cancelled：「取消」列画取消数、结果格画「已取消」，不借 fake_error/none", async () => {
+    mockPage([def()]);
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("api-def-case-summary-batch")) {
+        // 后端真值形状：全取消（无终态、无执行中）⇒ result=cancelled、executed=0、cancelled=2
+        return { ok: true, status: 200, json: async () => ({
+          items: [{ definition_id: "d1", case_count: 2, executed: 0, passed: 0, failed: 0,
+            running: 0, cancelled: 2, case_pass_rate: 0, result: "cancelled" }], total: 1 }) } as unknown as Response;
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    // 「取消」计数列画 2（新增列，testid api-cancelled-d1）
+    expect(screen.getByTestId("api-cancelled-d1").textContent).toBe("2");
+    // 结果格画「已取消」——词表没这个词时兜底渲染原文 "cancelled"，所以这句才证明 label 真加了
+    const badge = await screen.findByTestId("api-result-d1");
+    expect(badge.textContent).toBe("已取消");
+    expect(badge.textContent).not.toContain("cancelled");
   });
 
   it("高级搜索筛空 → 空态怪高级搜索；再输关键词也不抢走这句（归因链它在前）", async () => {
@@ -2338,6 +2464,22 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     fireEvent.click(screen.getByTestId("api-save"));
     await waitFor(() => expect(patches.length).toBe(1));
     expect(patches[0]).toMatchObject({ description: "新说明", description_set: true, tags: ["旧标签"] });
+  });
+
+  // D295：版本名要看得见。此前详情里没有这一行——筛了版本也不知道这条属于哪个版本，
+  // 那枚下拉就只剩「把列表变空」这一个可感知的效果。
+  it("详情「版本」行：有版本画版本名，没绑说「未绑版本」（不画「—」）", async () => {
+    mockPage([def({ id: "d1", name: "有版本", version_id: "v1", version_name: "v1.0.0" })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    expect((await screen.findByTestId("detail-version")).textContent).toBe("v1.0.0");
+  });
+
+  it("详情「版本」行：version_id 为空 → 「未绑版本」", async () => {
+    mockPage([def({ id: "d1", name: "没有版本", version_id: null, version_name: null })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    expect((await screen.findByTestId("detail-version")).textContent).toBe("未绑版本");
   });
 
 });
@@ -2530,5 +2672,201 @@ describe("D286 标签精确筛选", () => {
     await waitFor(() => expect(h.listUrls.length).toBe(base + 1));
     expect(lastListQ(h).get("tag")).toBe("回归");
     expect(lastListQ(h).has("keyword")).toBe(false); // 两个口互不冒充
+  });
+});
+
+// ── D333：接口定义关注（星 + 视图轴）───────────────────────────────────────────
+// 自带一份 mockBackend 而不是改 serverMock：serverMock 是全文件二十来条用例共用的桩，
+// 为两条新用例去动它的行形状，等于让二十条用例替我担保（改一处全表重跑的代价与噪音
+// 都不必付）。这里只需要「列表 + 关注」两件事。
+describe("D333 接口关注", () => {
+  const TWO = [def({ id: "d1" }), def({ id: "d2", name: "退款", path: "/refund" })];
+
+  function followMock(rows: ApiDef[], init: string[] = []) {
+    const listUrls: string[] = [];
+    const followed = new Set(init);
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    const rowWith = (r: ApiDef): ApiDef => ({ ...r, followed: followed.has(r.id) });
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api-modules")) return resp({ tree: [], recycled: [] });
+      // 关注回执按「库里现在几行」现算（后端 follower_count 是操作后现查的行数，不是本次增量）
+      if (/\/api-definitions\/[^/?]+\/(un)?follow$/.test(url)) {
+        const id = decodeURIComponent(url.split("/api-definitions/")[1].split("/")[0]);
+        if (url.endsWith("/unfollow")) followed.delete(id); else followed.add(id);
+        return resp({ following: url.endsWith("/follow"), follower_count: followed.size });
+      }
+      if (/\/api-definitions\?/.test(url)) {
+        listUrls.push(url);
+        const q = new URL(url, "http://x").searchParams;
+        const wantRecycled = q.get("recycled") === "true";
+        const wantFollowed = q.get("followed_by_me") === "true";
+        const hit = rows.filter((r) => (r.status === "recycled") === wantRecycled
+          && (!wantFollowed || followed.has(r.id)));
+        return resp({ items: hit.map(rowWith), next_cursor: null, total: hit.length });
+      }
+      if (/\/api-definitions\/[^/?]/.test(url)) {
+        const id = decodeURIComponent(url.split("/api-definitions/")[1].split("?")[0]);
+        const one = rows.find((r) => r.id === id);
+        return one ? resp(rowWith(one)) : resp({ code: "not_found", message: "接口不存在" }, 404);
+      }
+      return resp({ items: [], next_cursor: null, tree: [], recycled: [] });
+    }) as unknown as typeof fetch;
+    return { listUrls, followed };
+  }
+  const listQs = (urls: string[]) => urls.map((u) => new URL(u, "http://x").searchParams);
+
+  it("点星：POST /follow 带 project_id+definition_id，回执改本行且不重取整页", async () => {
+    followMock(TWO);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-follow-d1");
+    const star = (): HTMLElement => screen.getByTestId("api-follow-d1");
+    expect(star().getAttribute("data-followed")).toBe("0");
+    const listGets = () => (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => /\/api-definitions\?/.test(String(c[0]))).length;
+    const before = listGets();
+
+    fireEvent.click(star());
+    await waitFor(() => expect(screen.getByTestId("api-follow-d1")
+      .getAttribute("data-followed")).toBe("1"));
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => /\/api-definitions\/d1\/follow$/.test(String(c[0])));
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String(call![1]?.body))).toEqual({ project_id: "p1", definition_id: "d1" });
+    expect(listGets()).toBe(before); // 以回执为准 ≠ 点完重取整页
+  });
+
+  it("「我关注的」上线的是 followed_by_me，且筛的是库里真关注的那几行（含反向对照）", async () => {
+    const h = followMock(TWO, ["d2"]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-follow-d1");
+    expect(listQs(h.listUrls).some((q) => q.has("followed_by_me"))).toBe(false);
+
+    fireEvent.click(screen.getByTestId("api-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("api-row").map((e) => e.textContent))
+      .toEqual(["退款"]));
+    expect(listQs(h.listUrls)[h.listUrls.length - 1].get("followed_by_me")).toBe("true");
+    // 反向对照：只剩一行的断言若没有「关回来是两行」这条腿，把全行标成关注的实现同样过
+    fireEvent.click(screen.getByTestId("api-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("api-row")).toHaveLength(2));
+  });
+
+  it("回收站视图里星照旧画、照旧点得掉（后端不判回收站，前端不许自己先摘把手）", async () => {
+    followMock([def({ id: "t1", name: "删掉的甲", status: "recycled" })], ["t1"]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("module-recycled-toggle"));
+    const star = await screen.findByTestId("api-follow-t1");
+    expect(star.getAttribute("data-followed")).toBe("1");
+    // 视图轴按钮在这一页不出现（它管「这一页给不给看」，与逐行摘星两件事）
+    expect(screen.queryByTestId("api-followed-only")).toBeNull();
+
+    fireEvent.click(star);
+    await waitFor(() => expect(screen.getByTestId("api-follow-t1")
+      .getAttribute("data-followed")).toBe("0"));
+  });
+
+  it("READONLY：没有星（写位），但「我关注的」读视图仍在", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: undefined } });
+    followMock(TWO);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    expect(screen.queryByTestId("api-follow-d1")).toBeNull();
+    expect(screen.getByTestId("api-followed-only")).toBeTruthy();
+  });
+});
+
+describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
+  // 文档视图的行 = 带 request 的完整接口（卡片要渲染 request JSON）；def() 缺省 request:null，
+  // 这里显式给 request。桩桩照抄后端契约：doc-page 按 current/size 切片 + 报真 total，
+  // 且**只收非回收行**（回收行不进入文档阅读面）。
+  const DOC_ROWS = [
+    { ...def({ id: "d1", name: "查询订单", request: { method: "GET", url: "https://api.x/order/1" } as never }),
+      followed: false },
+    { ...def({ id: "d2", name: "退款", path: "/refund", status: "recycled" }) },
+  ];
+
+  function docMock(opts: { rows?: ApiDef[]; fail?: boolean; totalOverride?: number } = {}) {
+    const rows = opts.rows ?? DOC_ROWS.filter((r) => r.status !== "recycled");
+    const docUrls: string[] = [];
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api-modules")) return resp({ tree: [], recycled: [] });
+      if (url.includes("/api-definitions/doc-page")) {
+        docUrls.push(url);
+        if (opts.fail) return resp({ code: "boom", message: "后端炸了" }, 500);
+        const q = new URL(url, "http://x").searchParams;
+        const size = Number(q.get("size") ?? "20");
+        const current = Number(q.get("current") ?? "1");
+        const slice = rows.slice((current - 1) * size, (current - 1) * size + size);
+        return resp({ items: slice, total: opts.totalOverride ?? rows.length,
+          current, size: size });
+      }
+      // 列表页自身那一路给空页（本组用例只钉文档抽屉，不重测列表）
+      if (/\/api-definitions\?/.test(url)) {
+        return resp({ items: [], next_cursor: null, total: 0 });
+      }
+      return resp({ items: [], next_cursor: null, tree: [], recycled: [], scopes: {} });
+    }) as unknown as typeof fetch;
+    return { docUrls };
+  }
+
+  it("点 [文档] → GET /api-definitions/doc-page（带 project_id+current）→ 画可折叠卡片（方法+路径+请求 JSON）", async () => {
+    const h = docMock();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const btn = await screen.findByTestId("api-doc-view");
+    expect(screen.queryByTestId("api-doc-drawer")).toBeNull(); // 点之前抽屉没上桌
+    fireEvent.click(btn);
+    // 打的是 doc-page 端点，且带了项目与页码口径
+    await waitFor(() => expect(h.docUrls.length).toBeGreaterThanOrEqual(1));
+    const q = new URL(h.docUrls[0], "http://x").searchParams;
+    expect(q.get("project_id")).toBe("p1");
+    expect(q.get("current")).toBe("1");
+    // 非回收行 d1 进文档面，回收行 d2 不进来（后端 doc-page 已把回收行挡在谓词外）
+    const drawer = await screen.findByTestId("api-doc-drawer");
+    expect(within(drawer).getByText("查询订单")).toBeTruthy();
+    expect(within(drawer).queryByText("退款")).toBeNull();
+    // 展开卡片，request JSON 渲染出来（卡片 body 是 api-doc-card）
+    const panel = within(drawer).getByRole("button", { name: /查询订单/ });
+    fireEvent.click(panel);
+    const card = await screen.findByTestId("api-doc-card");
+    expect(card.textContent).toContain("https://api.x/order/1");
+  });
+
+  it("空数据：doc-page 回空 items → 画「没有可浏览的接口文档」，不冒充有内容", async () => {
+    docMock({ rows: [] });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-doc-view"));
+    expect(await screen.findByTestId("api-doc-empty")).toBeTruthy();
+  });
+
+  it("拉挂：doc-page 500 → 摊开说 + 重试，卡片不泄漏", async () => {
+    docMock({ fail: true });
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-doc-view"));
+    expect(await screen.findByTestId("api-doc-error")).toBeTruthy();
+    expect(screen.queryByTestId("api-doc-card")).toBeNull();
+    // 重试把手在 DOM（点它再打一次 doc-page，本例不真发，只钉「能重试」这件事）
+    expect(screen.getByTestId("api-doc-retry")).toBeTruthy();
+  });
+
+  it("无 api:def:read 权限：[文档] 不在 DOM（隐藏不是禁用）", async () => {
+    useAuth.setState({
+      user: { id: "u2", account: "b", name: "李四", email: null, is_system_admin: false, status: "active" },
+      project: { ...PROJECT, my_role: "READONLY", my_perms: ["api:def:update"] }, ready: true,
+    });
+    docMock();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("page-api");
+    expect(screen.queryByTestId("api-doc-view")).toBeNull();
+  });
+
+  it("回收站视图：[文档] 不出现（文档是阅读面，不是回收站的事）", async () => {
+    docMock();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("module-recycled-toggle"));
+    expect(screen.queryByTestId("api-doc-view")).toBeNull();
   });
 });

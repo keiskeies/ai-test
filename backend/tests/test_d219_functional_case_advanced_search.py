@@ -61,6 +61,9 @@ async def test_filter_meta_registers_functional_case(client, make_user) -> None:
     assert fields == {
         "num", "name", "description", "priority", "template_id",
         "owner_id",
+        # D330：需求单号进白名单时这条按设计红了——它就是用来逼人看一眼新筛选项的。
+        # 一起登记的还有下面 demand 那三行判据（kind / ops / EMPTY 可用性）。
+        "demand_id",
         "created_by", "updated_by", "created_at", "updated_at",
     }
     # 视图轴 / 模块树轴不是业务字段
@@ -74,6 +77,13 @@ async def test_filter_meta_registers_functional_case(client, make_user) -> None:
     assert "EMPTY" not in name["ops"], "非空列不给「为空」假筛选项"
     desc = next(f for f in body["fields"] if f["field"] == "description")
     assert {"EMPTY", "NOT_EMPTY"} <= set(desc["ops"])
+    # D330：需求单号的筛选项形状要单独回执，不是「进了白名单就算完」。
+    # kind=text ⇒ 给 CONTAINS（只记得单号一段是常态）；nullable=True ⇒ 给 EMPTY，
+    # 而 EMPTY 在这里是**真需求**：「筛出没绑需求的用例」是催办动作，不是假筛选项
+    # （对照上面 name 那句：非空列的「为空」才是假的）。
+    demand = next(f for f in body["fields"] if f["field"] == "demand_id")
+    assert demand["kind"] == "text", f"单号是自由文本，不是枚举也不是时间：{demand}"
+    assert "CONTAINS" in demand["ops"] and "EMPTY" in demand["ops"], demand["ops"]
 
 
 async def test_conditions_apply_as_where(client, make_user) -> None:

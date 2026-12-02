@@ -18,7 +18,7 @@ from sqlalchemy import String, cast, func, select
 
 from app.core.errors import ApiError, Page, paginate_desc, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
-from app.modules.execution.models import RunArtifact, RunRecord, RunStepResult
+from app.modules.execution.models import RunArchive, RunArtifact, RunRecord, RunStepResult
 from app.modules.execution.services import RUN_STATUS_PATTERN, SUBJECT_TYPE_PATTERN, settle_dead_run
 from app.modules.execution.timefmt import APP_USER, iso_dt
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
@@ -51,8 +51,27 @@ register(REPORT_LIST_FILTER)
 
 
 # 报告列表页字段（1A run_record_list 是"运行记录页"，这里多统计口径与调试开关）
+REPORT_TYPES = {
+    "scenario": "场景测试报告",
+    "api_case": "接口用例报告",
+    "api_definition": "接口调试报告",
+    "inline": "接口调试报告",
+    "ui_case": "UI 测试报告",
+    "adb_case": "ADB 测试报告",
+    "functional_case": "功能用例报告",
+    "perf_case": "性能测试报告",
+}
+
+
+def report_type(subject_type: str) -> str:
+    """D295：报告类型（MS 报告列表列）。从执行对象类型派生，不新增冗余列。"""
+    return REPORT_TYPES.get(subject_type, subject_type)
+
+
 class ReportListIn(BaseModel):
     project_id: str
+    # D295：MS 报告中心的「场景 / 用例」分栏。all=不过滤；scene=只场景；case=非场景。
+    report_group: str | None = Field(default=None, pattern="^(all|scene|case)$")
     subject_id: str | None = None
     # 触发方式（§11.4.15 第二筛选）——词表与 RunListIn 同一张（R46）
     trigger: str | None = Field(default=None, pattern="^(debug|manual|schedule|agent|webhook)$")
@@ -83,6 +102,8 @@ class ReportListItemOut(BaseModel):
     id: str
     subject_name: str
     subject_type: str
+    # D295：MS「报告类型」列（从 subject_type 派生，无冗余列）。
+    report_type: str = ""
     trigger: str
     env_name: str | None = None
     created_by_name: str | None = None
@@ -115,6 +136,7 @@ class ReportGetOut(BaseModel):
     id: str
     subject_name: str
     subject_type: str
+    report_type: str = ""
     trigger: str
     env_id: str | None = None
     env_name: str | None = None
@@ -223,6 +245,11 @@ async def report_list(payload: ReportListIn, ctx) -> ServiceResult:
         stmt = stmt.where(RunRecord.subject_id == payload.subject_id)
     if payload.subject_type:
         stmt = stmt.where(RunRecord.subject_type == payload.subject_type)
+    # D295：分栏谓词与 subject_type 并行 AND（都是顶层轴），scene=场景、case=非场景。
+    if payload.report_group == "scene":
+        stmt = stmt.where(RunRecord.subject_type == "scenario")
+    elif payload.report_group == "case":
+        stmt = stmt.where(RunRecord.subject_type != "scenario")
     if payload.trigger:
         stmt = stmt.where(RunRecord.trigger == payload.trigger)
     if payload.status:
@@ -267,6 +294,7 @@ async def report_list(payload: ReportListIn, ctx) -> ServiceResult:
     for r, n in page.items:
         items.append(ReportListItemOut(
             id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
+            report_type=report_type(r.subject_type),
             trigger=r.trigger, env_name=r.env_name, created_by_name=n, status=r.status,
             stats=r.stats, pass_rate=_pass_rate(r.stats),
             elapsed_ms=r.elapsed_ms, started_at=iso_dt(r.started_at),
@@ -300,6 +328,14 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         select(RunStepResult).where(RunStepResult.run_id == payload.run_id)
         .order_by(RunStepResult.step_key, RunStepResult.row_no)
     )).scalars().all()
+    if not rows:
+        # D389：热表 run_step_result 查空——run 可能已归档（步骤明细转冷表 run_archive，body
+        # 随保留期 shed），回落查冷表出「步骤树形状＋状态＋时延」。冷表也空＝run 本就无步骤，
+        # 保持今日 steps=[] 行为（不把这腿误读成「归档」）。
+        rows = (await ctx.db.execute(
+            select(RunArchive).where(RunArchive.run_id == payload.run_id)
+            .order_by(RunArchive.step_key, RunArchive.row_no)
+        )).scalars().all()
     # 数据集步骤按节点折叠为 1 步（§8.6）：row_no=0 行承载节点状态与 kind；
     # row_no>0 的展开行贡献 pass_rows/total_rows。runner 可能只写展开行没有 base 行，
     # 所以 base 行缺失时节点状态由展开行归并（全部 pass → pass，否则取首个非 pass）。
@@ -342,6 +378,7 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
     )).scalars().all()
     out = ReportGetOut(
         id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
+        report_type=report_type(r.subject_type),
         trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
         status=r.status, error=r.error, started_at=iso_dt(r.started_at),
         finished_at=iso_dt(r.finished_at), elapsed_ms=r.elapsed_ms, stats=r.stats,
@@ -380,6 +417,23 @@ async def report_step_detail(payload: ReportStepDetailIn, ctx) -> BaseModel:
         )
     )).scalars().first()
     if sr is None:
+        # D389：热表单步查空——run 可能已归档（步骤明细在冷表 run_archive），先回落查冷表同键。
+        arch = (await ctx.db.execute(
+            select(RunArchive).where(
+                RunArchive.run_id == payload.run_id,
+                RunArchive.step_key == payload.step_key,
+                RunArchive.row_no == payload.row_no,
+            )
+        )).scalars().first()
+        if arch is not None:
+            # 归档步：出步骤引用面；body 已随保留期 shed ⇒ detail/vars_snapshot＝None（字段本就 nullable）。
+            return ReportStepDetailOut(
+                step_key=arch.step_key, kind=arch.kind, status=arch.status, row_no=arch.row_no,
+                parent_step_key=arch.parent_step_key, subject_name=arch.subject_name,
+                elapsed_ms=arch.elapsed_ms, attempts=arch.attempts,
+                vars_snapshot=None, detail=None,
+            )
+        # 冷表也没这步＝真不存在，保留今日 404（不误报成「归档」）。
         raise ApiError("not_found", "步骤明细不存在", 404,
                        {"run_id": payload.run_id, "step_key": payload.step_key, "row_no": payload.row_no})
     return ReportStepDetailOut(

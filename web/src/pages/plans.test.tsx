@@ -36,6 +36,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import PlansPage, { planDisplayMeta } from "./plans";
+import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
 import type { components } from "../api/schema";
 
@@ -101,9 +102,13 @@ function summaryOf(planId: string): unknown {
   const archived = !!ROWS.find((r) => r.id === planId)?.archived;
   return {
     plan_id: planId, archived, status: archived ? "archived" : "in_progress",
-    total: 3, passed: 2, failed: 0, executed: 2, executing: 0, not_executed: 1,
+    // D363：批量摘要真会带 cancelled（PlanStatusSummary 是手写镜像，字段与后端同尺）。
+    // 本页刻意**不**画这一格（列表行只排总数/两率/关联构成，取消属于详情与报告面）——
+    // 所以这条钉的是镜像形状，不是渲染；渲染腿在 planDetail / planReportDetail 两份测试里。
+    total: 3, passed: 2, failed: 0, fake_error: 0, cancelled: 4, executed: 2, executing: 0,
+    not_executed: 1,
     pass_rate: 2 / 3, execute_rate: 2 / 3,
-    counts: { functional_case: 1, api_case: 2, scenario: 0, ui_case: 0, adb_case: 0 },
+    counts: { functional_case: 1, api_case: 2, scenario: 0, ui_case: 0, adb_case: 0, perf_case: 0 },
   };
 }
 
@@ -339,12 +344,15 @@ describe("D208 复制计划", () => {
 });
 
 describe("D209 批量删除计划", () => {
-  it("勾选行后出现批量删除钮；确认发 POST /plans/batch-delete（body 只带 project_id + plan_ids），成功后清勾选并重取列表", async () => {
+  it("勾选行后出现批量条；确认发 POST /plans/batch-delete（body 只带 project_id + plan_ids），成功后清勾选并重取列表", async () => {
     mockBackend();
     await renderSettled();
+    // 没勾选 = 批量条不画（工具栏右段宽度不随勾选抖动，与接口页同口径）
+    expect(screen.queryByTestId("plans-batch-bar")).toBeNull();
     fireEvent.click(document.querySelector(".ant-table-thead input[type='checkbox']") as Element);
     await waitFor(() => expect(screen.getByTestId("plans-batch-delete")).not.toBeNull());
-    expect(screen.getByTestId("plans-batch-delete").textContent).toContain("2");
+    // 计数住在批量条的「已选 N 项」里，不在按钮文案里
+    expect(screen.getByTestId("plans-batch-bar").textContent).toContain("已选 2 项");
     fireEvent.click(screen.getByTestId("plans-batch-delete"));
     fireEvent.click(await screen.findByTestId("plans-batch-delete-ok"));
     await waitFor(() => expect(
@@ -352,9 +360,9 @@ describe("D209 批量删除计划", () => {
     const req = calls.find((c) => c.method === "POST" && c.url.endsWith("/plans/batch-delete"))!;
     // 只带 id 列表：行对象里的 name/archived 等不许混进请求（后端 schema 也会拒未知字段之外的噪音）
     expect(req.body).toEqual({ project_id: "p1", plan_ids: ["p1", "p2"] });
-    // 本地不先删行：等后端成功后再取列表；且勾选集清空 → 批量钮消失
+    // 本地不先删行：等后端成功后再取列表；且勾选集清空 → 批量条整条消失
     await waitFor(() => expect(listReqs()).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByTestId("plans-batch-delete")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("plans-batch-bar")).toBeNull());
   });
 
   it("READONLY：没有勾选列、也没有批量删除钮（不摆用不了的把手）", async () => {
@@ -411,7 +419,8 @@ describe("D211 计划模块树", () => {
     const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/plans"))!;
     expect(c.body).toEqual({ project_id: "p1", name: "模块内新计划", description: "",
       stage: null, planned_start: null, planned_end: null,
-      actual_start: null, actual_end: null, owner_id: null, tags: [], module_id: "m1" });
+      actual_start: null, actual_end: null, owner_id: null, tags: [],
+      automatic_status_update: false, repeat_case: false, module_id: "m1" });
   });
 
   it("新建模块：POST /plan-modules body 恰 {project_id,parent_id,name}，成功重取树；未选中模块时不摆改名/删除把手", async () => {
@@ -499,9 +508,9 @@ describe("行渲染（只画后端答过的问题）", () => {
     const created = screen.getAllByTestId("plans-created").map((n) => n.textContent);
     expect(created).toEqual(["2026-11-20 10:30:00", "—"]); // +08:00 ISO → 上海墙钟（slice 变异会红）
     expect(screen.getAllByTestId("plans-updated").map((n) => n.textContent)).toEqual(["—", "—"]);
-    // 页面契约（nav.spec 同源）：page-plans + PageHead 标题
+    // 页面契约（nav.spec 同源）：page-plans + 面包屑尾节点（标题不再画在本页）
     expect(screen.getByTestId("page-plans")).not.toBeNull();
-    expect(document.querySelector(".tp-page-title")?.textContent).toBe("测试计划");
+    expect(usePageMeta.getState().meta?.title).toBe("测试计划");
   });
 
   it("行名**是链接且点了真导航**：/plans/:id 已由 6b 落地，⑬ 随路由同批翻（6a 防的弹回工作台已不存在）", async () => {
@@ -579,7 +588,8 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
     const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/plans"))!;
     expect(c.body).toEqual({ project_id: "p1", name: "结算回归 v2", description: "跨期",
       stage: null, planned_start: null, planned_end: null,
-      actual_start: null, actual_end: null, owner_id: null, tags: [] });
+      actual_start: null, actual_end: null, owner_id: null, tags: [],
+      automatic_status_update: false, repeat_case: false });
     await waitFor(() => expect(listReqs().length).toBeGreaterThan(before)); // 重拉，不本地插行
   });
 
@@ -600,6 +610,7 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
     expect(c.body).toEqual({ project_id: "p1", name: "结算回归 v2", description: "覆盖结算主链路",
       stage: null, planned_start: null, planned_end: null,
       actual_start: null, actual_end: null, owner_id: null, tags: [],
+      automatic_status_update: false, repeat_case: false,
       stage_set: true, planned_start_set: true, planned_end_set: true,
       actual_start_set: true, actual_end_set: true, owner_set: true });
   });
@@ -915,5 +926,75 @@ describe("D285 计划标签", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     const body = calls.find((x) => x.method === "PATCH")!.body as Record<string, unknown>;
     expect(body.tags).toEqual(["旧标签", "新标签"]);
+  });
+});
+
+// ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5）。桩要按 size/current 真切片——否则「全选」与
+// 「只选当前页」拿到同一批行，测试就分不出两种模式。
+function mockManyPlans(total: number): void {
+  const all = Array.from({ length: total }, (_, i) =>
+    plan("p" + (i + 1), i === 0 ? { name: "结算回归" } : { name: "计划" + (i + 1) }));
+  const base = global.fetch;
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (/\/plans\?/.test(url) && method === "GET") {
+      const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+      const size = Number(q.get("size") ?? 50);
+      const cur = Number(q.get("current") ?? 1);
+      const items = all.slice((cur - 1) * size, cur * size);
+      calls.push({ url, method, body: undefined });
+      return {
+        ok: true, status: 200,
+        json: async () => JSON.parse(JSON.stringify({ items, next_cursor: null, total: all.length })),
+      } as unknown as Response;
+    }
+    return base(input as RequestInfo | URL, init);
+  }) as unknown as typeof fetch;
+}
+
+const size200PlanCalls = (): number => calls.filter((c) =>
+  c.method === "GET" && /\/plans\?/.test(c.url) && new URLSearchParams(
+    c.url.slice(c.url.indexOf("?") + 1)).get("size") === "200").length;
+
+describe("D395 表头全选范围", () => {
+  it("选择所有数据：按 200/页翻页拉全量，批量删除带全部 205 个 id", async () => {
+    mockBackend();
+    mockManyPlans(205);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("plan-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("plan-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("plan-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("plans-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200PlanCalls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("plans-batch-delete"));
+    // 静态 Modal.confirm 挂在 body，上一条用例的确认框可能残留：按标题圈住本次这张，
+    // 否则点到的是旧闭包里那 2 个 id（实测断言因此读到 2 而不是 205）。
+    const titles = await screen.findAllByText("删除选中的 205 个计划？");
+    fireEvent.click(within(titles.at(-1)!.closest(".ant-modal") as HTMLElement)
+      .getByTestId("plans-batch-delete-ok"));
+    await waitFor(() => {
+      const cs = calls.filter((x) => x.method === "POST" && x.url.endsWith("/plans/batch-delete"));
+      expect(cs.map((c) => (c.body as { plan_ids: string[] }).plan_ids.length)).toEqual([205]);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 50 条，不发 size=200 的翻页请求", async () => {
+    mockBackend();
+    mockManyPlans(205);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200PlanCalls();
+
+    fireEvent.click(screen.getByTestId("plan-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("plan-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("plan-sel-menu")).getByText("选择可见数据（共 50 条）"));
+    await waitFor(() => expect(screen.getByTestId("plans-batch-bar").textContent).toContain("已选 50 项"));
+    expect(size200PlanCalls()).toBe(before);
   });
 });

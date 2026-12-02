@@ -304,6 +304,22 @@ describe("正则断言 + 启用开关 + 排序（D78）", () => {
     expect(last.assertions[0]).toMatchObject({ type: "regex", expected: "^tk$", path: "$.data.token" });
   });
 
+  it("选「XPath」：表达式框出现且占位是 XPath 不是 JSONPath（D355 第 6 条腿）", () => {
+    // 这条钉的是「表里有这个类型 ⇒ 有地方填表达式」。契约测试只比两张表的值集，
+    // 管不到输入框；少了它，加类型只改下拉就会出现「选得中、填不上」的假门。
+    const seen: unknown[] = [];
+    render(<Harness initial={null} onChange={(v) => seen.push(v)} />);
+    clickAssertTab();
+    fireEvent.click(screen.getByTestId("req-assert-add"));
+    pickAssertType(0, "XPath");
+    const input = screen.getByTestId("req-assert-path-0") as HTMLInputElement;
+    expect(input.placeholder).toContain("XPath");
+    expect(input.placeholder).not.toContain("JSONPath"); // 复用 JSONPath 占位会教人写错语法
+    fireEvent.change(input, { target: { value: "//order/@id" } });
+    const last = seen.at(-1) as { assertions: Record<string, unknown>[] };
+    expect(last.assertions[0]).toMatchObject({ type: "xpath", path: "//order/@id" });
+  });
+
   it("启用开关：缺省显示启用；关掉落 enabled:false，再开落 true", () => {
     const seen: unknown[] = [];
     render(<Harness initial={{ method: "GET", url: "/x",

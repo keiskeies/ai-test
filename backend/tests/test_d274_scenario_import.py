@@ -60,8 +60,8 @@ async def test_registry_shape_perm_is_create(client) -> None:
 async def test_roundtrip_keeps_graph_but_mints_new_id(client, make_user) -> None:
     _, h, pid = await _setup(client, make_user, "A")
     src = await _mk(client, h, pid, name="履约回归", step_graph=GRAPH,
-                    variables={"uid": "1"}, priority="P1", fail_fast=False,
-                    max_runtime_ms=60000)
+                    variables={"uid": "1"}, var_types={"k": "list"}, priority="P1",
+                    fail_fast=False, max_runtime_ms=60000)
     out = await _export(client, h, pid)
     r = await _import(client, h, pid, out["scenarios"])
     assert r.status_code == 201, r.text
@@ -79,6 +79,8 @@ async def test_roundtrip_keeps_graph_but_mints_new_id(client, make_user) -> None
     copy = next(x for x in rows if x["id"] != src["id"])
     # 图/变量/策略/超时逐字保留（往返自证），id 必须不同
     assert copy["step_graph"] == GRAPH and copy["variables"] == {"uid": "1"}
+    # D352：参数化类型层随快照往返（13 道差集：导出带 var_types、导入写回），与 variables 同格
+    assert copy["var_types"] == {"k": "list"}, copy.get("var_types")
     assert copy["priority"] == "P1" and copy["fail_fast"] is False
     assert copy["max_runtime_ms"] == 60000
     assert copy["id"] != src["id"]

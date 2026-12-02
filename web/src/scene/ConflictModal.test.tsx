@@ -85,9 +85,11 @@ function conflictState(): ConflictState {
     serverNodes: SERVER_NODES, serverLayout: {},
     serverEnvId: "e9",
     serverVariables: { v: "from-server" },
+    serverVarTypes: {},
     serverFailFast: false,
     serverMaxRuntimeMs: 9000,
     serverCommonAssertions: [],
+    serverTreeDataset: null,
   };
 }
 

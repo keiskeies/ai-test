@@ -37,6 +37,9 @@ class PlanCreateIn(BaseModel):
     owner_id: str | None = None
     # D285：标签（去空白/去重保序，空 = 无标签；存法见 shared/tags.py）
     tags: list[str] = Field(default_factory=list)
+    # D292：MS 计划表单两个开关。默认 false = 老行为（不自动回填、不许重复关联）。
+    automatic_status_update: bool = False
+    repeat_case: bool = False
 
 
 class PlanListIn(BaseModel):
@@ -106,6 +109,9 @@ class PlanUpdateIn(BaseModel):
     owner_set: bool = False
     # D285：标签三态——None = 不改、[] = 清空、带值 = 覆盖（与 api/functional/scenario 同款）
     tags: list[str] | None = None
+    # D292：两个布尔开关（非三态：表单总是整单提交，传了就改）。
+    automatic_status_update: bool | None = None
+    repeat_case: bool | None = None
 
     @field_validator("archived")
     @classmethod
@@ -127,7 +133,8 @@ class PlanBatchDeleteIn(BaseModel):
     """D209：批量删除计划（MS `/delete/batch`）。全有或全无：任一 id 不在本项目 → 404 整批不动。"""
 
     project_id: str
-    plan_ids: list[str] = Field(min_length=1, max_length=200)
+    # D395：上限 500 与前端「选择所有数据」同尺（统计接口的 plan_ids 仍按列表上限 200，不跟）。
+    plan_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class PlanArchiveIn(BaseModel):
@@ -213,6 +220,9 @@ class PlanOut(BaseModel):
     owner_name: str | None = None
     # D285：标签数组（空数组 = 无标签；空 ≠ 取数失败，取数失败整行不出）
     tags: list[str] = Field(default_factory=list)
+    # D292：MS 表单两个开关（写回显，不能只写不读）。
+    automatic_status_update: bool = False
+    repeat_case: bool = False
     created_by: str | None = None
     updated_by: str | None = None
     created_at: str | None = None
@@ -259,7 +269,10 @@ class PlanFollowOut(BaseModel):
 # 放在 schemas 顶层：写入口校验与单测读同一份，两处不可能分叉。
 # D204 加入 functional_case：功能用例在计划里是**人工执行**（没有 run_record），
 # 结论落 plan_functional_exec，见 models.PlanFunctionalExec 的 docstring。
-PLAN_LINK_SUBJECT_TYPES = ("api_case", "scenario", "ui_case", "adb_case", "functional_case")
+# D340：性能用例可挂进计划（读侧）。perf_case 不进 _PLAN_RUN_SERVICES（plan_execute 对它
+# 走 svc_name is None 分支、如实回报「请在关联行单独执行」），但结论读 perf_run 表（压测
+# 不写 run_record，见 §173.2），计划状态/报告因此能算出性能关联行的「已执行/通过」。
+PLAN_LINK_SUBJECT_TYPES = ("api_case", "scenario", "ui_case", "adb_case", "functional_case", "perf_case")
 
 
 class PlanLinkCreateIn(BaseModel):
@@ -279,6 +292,10 @@ class PlanLinkListIn(BaseModel):
     # 两种模式并存 = 对「我在哪」给两套真相。
     current: int = Field(default=1, ge=1)
     size: int = Field(default=50, ge=1, le=200)
+    # D300：按 subject_type 过滤（计划详情「功能/接口/场景/UI/性能」分页签用）。
+    # None = 不过滤（全部）。词表外的值 422 而不是静默回空表——「这一类型还没挂用例」
+    # 与「你筛的类型根本不存在」在界面上必须能分开，否则分页脚会给出一个假的 0。
+    subject_type: str | None = None
 
 
 class PlanLinkDeleteIn(BaseModel):
@@ -324,6 +341,37 @@ class PlanLinkBatchDeleteOut(BaseModel):
     updated: int
 
 
+# —— D335① 内部对象反查（计划轴删除保护，不暴露 HTTP；六域经 REGISTRY 调它）——
+class PlanCaseRefsIn(BaseModel):
+    """对象钥匙反查：入参 `project_id + subject_type + subject_ids`（**不带 plan_id**）。
+
+    批量口径：回收 / 彻底删除一次牵出一个对象，逐个问是 N+1；词表外 subject_type
+    由服务端 422（`PLAN_LINK_SUBJECT_TYPES` 单份，写入口与测试读同一份）。
+    """
+
+    project_id: str
+    subject_type: str
+    subject_ids: list[str] = Field(default_factory=list)
+
+
+class PlanRefItem(BaseModel):
+    plan_id: str
+    plan_name: str
+
+
+class PlanRefGroup(BaseModel):
+    subject_id: str  # 被挂着的对象 id
+    count: int = 0  # 挂着它的未归档计划数：**永远照报**，拦不拦由数据决定，不由查看权限决定
+    # 计划明细；调用方无 testplan:plan:read 时为空列表（数量可见、名字不可见）
+    plans: list[PlanRefItem] = []
+
+
+class PlanCaseRefsOut(BaseModel):
+    groups: list[PlanRefGroup] = []
+    # True = 有引用但明细被隐瞒（调用方缺 testplan:plan:read）；据此说明「为什么列表是空的」
+    details_hidden: bool = False
+
+
 class PlanLinkUpdateIn(BaseModel):
     """关联行**只改 env**——subject 改不了（那是另一条关联，删了重挂）。
 
@@ -359,6 +407,8 @@ class PlanLinkOut(BaseModel):
     # D206：指派执行人与手工排序位（见 models.PlanCaseLink 的逐列口径）
     executor_id: str | None = None
     sort_order: int = 0
+    # D292：同计划同对象的第 N 次关联（repeat_case=true 时 >0）。
+    seq: int = 0
     created_by: str | None = None
     created_at: str | None = None
     # updated_at 在场因为**有写入方**：TimestampMixin 的 onupdate 在 env 改绑时刷新
@@ -434,6 +484,62 @@ class PlanFunctionalDetailOut(PlanFunctionalCaseOut):
     custom_fields: dict[str, str] = {}
 
 
+# ══════════ D342：计划脑图（作用域树，只读投影 + 结论字段） ══════════
+class PlanMinderIn(BaseModel):
+    """计划脑图入参：一棵计划的作用域树（只画本计划挂进的功能用例 + 用到的模块）。"""
+
+    project_id: str
+    plan_id: str
+
+
+class PlanMinderCaseOut(BaseModel):
+    """计划脑图里的用例行。
+
+    `id` = 功能用例本体 id（与共享 `CaseMindmap` 的绑定键同键，详情/编辑走用例本体接口）；
+    `link_id` 是本计划里这条关联的写键——树上批结论/指派走 `plan_functional_case_execute` /
+    `plan_link_assign`，不新开结构写端点（D342 口径：模块与用例结构写一律回功能用例页做）。
+    """
+
+    id: str
+    num: int
+    name: str
+    priority: str
+    link_id: str
+    module_id: str | None = None
+    result: str = "none"
+    comment: str | None = None
+    executed: bool = False
+    executed_by: str | None = None
+    executed_at: str | None = None
+    executor_id: str | None = None
+
+
+class PlanMinderNodeOut(BaseModel):
+    """计划脑图的树节点：只有模块（kind 恒 module，无便签层——便签是功能用例域的东西）。
+
+    用例叶只挂模块，与共享 `CaseMindmap` 同边界；没挂进本计划的模块被裁掉，
+    所以树只画「本计划用到的模块子树」。`kind` 恒 "module"（无便签层），留着是为了
+    前端直接复用功能脑图那套 `MinderNode`/`MinderTree` 出参形状，不另起一套 DTO。
+    """
+
+    id: str
+    kind: str = "module"
+    name: str
+    parent_id: str | None = None
+    sort: int = 0
+    case_count: int = 0
+    cases: list[PlanMinderCaseOut] = []
+    children: list[PlanMinderNodeOut] = []
+
+
+class PlanMinderTreeOut(BaseModel):
+    project_id: str
+    plan_id: str
+    nodes: list[PlanMinderNodeOut] = []
+    unfiled_cases: list[PlanMinderCaseOut] = []
+    total_cases: int = 0
+
+
 class PlanFunctionalHistoryOut(BaseModel):
     id: str
     seq: int
@@ -485,7 +591,11 @@ class PlanBugOut(BaseModel):
 PLAN_DISPLAY_STATUSES = ("not_started", "in_progress", "completed", "archived")
 # 关联行的「终态结论」词表：none = 没有任何终态 run（含从未跑与跑在中两种情形，
 # 区分它们的是 executing 布尔，不塞进这个枚举——「执行中」不是「结论」）。
-LINK_RESULTS = ("none", "passed", "failed")
+# D325 加 fake_error（误报）：它既不是 passed 也不是 failed——把只跑出误报的关联折成
+# passed 会凭空抬高通过率，折成 failed 又把规则库白配（误报的定义就是「已知问题、
+# 这次不追究」）。计数口径同 MS 的 executedCount = 未通过 + 误报 + 通过：计已执行、
+# 不计通过、不计失败。
+LINK_RESULTS = ("none", "passed", "failed", "fake_error")
 
 
 class PlanStatusIn(BaseModel):
@@ -513,6 +623,7 @@ class PlanSubjectCountsOut(BaseModel):
     scenario: int = 0
     ui_case: int = 0
     adb_case: int = 0
+    perf_case: int = 0
 
 
 class PlanStatusSummaryOut(BaseModel):
@@ -525,6 +636,15 @@ class PlanStatusSummaryOut(BaseModel):
     total: int
     passed: int
     failed: int
+    # D325：只出误报的关联占这一格——计 executed、不计 passed/failed（口径同 MS
+    # executedCount = 未通过 + 误报 + 通过）。没有这一格，total ≠ passed+failed+fake_error
+    # +not_executed 的账就对不上，界面只能把误报藏进「未通过」里。
+    # D363：被取消的 **run 条数**——计 total 的分母口径之外单列，不进 executed/passed/failed。
+    # 与其余四格不同分母：其余数的是「关联条数」，这一格数的是「run 条数」（同一条关联取消两次
+    # 记 2，取消后又重跑成功的关联照样进这一格）⇒ 这一格可以大于 total，不是算错。
+    # 恒等式仍是 total = passed + failed + fake_error + not_executed（取消留在未执行里）。
+    cancelled: int
+    fake_error: int
     executed: int
     executing: int
     not_executed: int
@@ -544,12 +664,15 @@ class PlanStatusBatchOut(BaseModel):
 class PlanLinkStatusOut(BaseModel):
     """一条关联的现算结论。三问全是**与顺序无关**的「有没有过…」（services._link_result）：
 
-    - executed：该关联存在至少一条**终态**（passed/failed/error）run（§六 3 的「已执行」定义）；
+    - executed：该关联存在至少一条**终态**（passed/failed/error/fake_error）run（§六 3 的
+      「已执行」定义）；
     - executing：存在 queued/running 的 run——界面据此显示「执行中」而不是「没跑过」；
       它与 executed 可以同时为真（跑完过、此刻又在跑），两个布尔各答各的，不互相吞；
-    - result：有终态时取 passed/failed（终态里出现过 failed/error 即 failed，保守口径，
-      见 services 的步 3 判断 2），没终态恒 none。**queued/running 不进这个枚举**——
-      把非 passed 当失败 = 照 execution/models.py:26 那句错注释写代码（步 3 判断 1）。
+    - result：有终态时取 passed/failed/fake_error（终态里出现过 failed/error 即 failed，
+      保守口径，见 services 的步 3 判断 2；只有误报命中时为 fake_error，优先级见
+      services 的 D325 条款——真失败永远压过误报），没终态恒 none。**queued/running 不进
+      这个枚举**——把非 passed 当失败 = 照 execution/models.py:26 那句错注释写代码（步 3
+      判断 1）。
     """
 
     link_id: str
@@ -579,6 +702,15 @@ class PlanStatusOut(BaseModel):
     total: int
     passed: int
     failed: int
+    # D325：结论为误报的关联条数（计 executed、不计 passed/failed）。恒等式
+    # total = passed + failed + fake_error + not_executed 由用例钉住——少了这一格，
+    # 只出误报的关联要么凭空消失、要么被塞进「未通过」抬高失败数。
+    # D363：被取消的 **run 条数**——计 total 的分母口径之外单列，不进 executed/passed/failed。
+    # 与其余四格不同分母：其余数的是「关联条数」，这一格数的是「run 条数」（同一条关联取消两次
+    # 记 2，取消后又重跑成功的关联照样进这一格）⇒ 这一格可以大于 total，不是算错。
+    # 恒等式仍是 total = passed + failed + fake_error + not_executed（取消留在未执行里）。
+    cancelled: int
+    fake_error: int
     executed: int
     executing: int
     # 口径里的「未执行」= total − executed，**含执行中的那部分**（§六 3：queued/running
@@ -660,7 +792,7 @@ class PlanReportItemOut(BaseModel):
     env_id: str | None = None  # 生成时刻关联行环境值的副本（此后改绑不动这里）
     executed: bool
     executing: bool
-    # 词表与步 3 的 LINK_RESULTS 同一份（none/passed/failed）：结论由生成路径从 run_record
+    # 词表与步 3 的 LINK_RESULTS 同一份（none/passed/failed/fake_error）：结论由生成路径从 run_record
     # 现算后**抄进来**（§三 3 那个环在这一刀闭合）——存的是结论与计数，不是 run 指针
     # （run_record 同秒无全序，「最近一次 run」这条路不承诺，步 3 判断 1 的 (b) 路）。
     result: str
@@ -690,6 +822,14 @@ class PlanReportOut(BaseModel):
     total: int
     passed: int
     failed: int
+    # D325：快照里的误报条数——必须存列（不是派生数）：读路径零现算，历史报告里没有
+    # 这一格就无处可报。恒等式 total = passed + failed + fake_error + not_executed。
+    # D363：被取消的 **run 条数**——计 total 的分母口径之外单列，不进 executed/passed/failed。
+    # 与其余四格不同分母：其余数的是「关联条数」，这一格数的是「run 条数」（同一条关联取消两次
+    # 记 2，取消后又重跑成功的关联照样进这一格）⇒ 这一格可以大于 total，不是算错。
+    # 恒等式仍是 total = passed + failed + fake_error + not_executed（取消留在未执行里）。
+    cancelled: int
+    fake_error: int
     executed: int
     executing: int
     not_executed: int
@@ -712,6 +852,12 @@ class PlanReportListRowOut(BaseModel):
     total: int
     passed: int
     failed: int
+    # D363：被取消的 **run 条数**——计 total 的分母口径之外单列，不进 executed/passed/failed。
+    # 与其余四格不同分母：其余数的是「关联条数」，这一格数的是「run 条数」（同一条关联取消两次
+    # 记 2，取消后又重跑成功的关联照样进这一格）⇒ 这一格可以大于 total，不是算错。
+    # 恒等式仍是 total = passed + failed + fake_error + not_executed（取消留在未执行里）。
+    cancelled: int
+    fake_error: int
     executed: int
     executing: int
     not_executed: int

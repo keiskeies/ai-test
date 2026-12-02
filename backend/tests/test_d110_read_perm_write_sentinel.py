@@ -66,19 +66,16 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     # D271：跨模块能力核验口（缺陷等模块经 REGISTRY 调用）。只查成员/组权限并投影，
     # 不写库、不发外呼——POST 只是为了让请求体能装下 org_id + cap。
     "org_cap_check": "组织管理位核验：只查 org_member/组并集后返回投影，零副作用。",
+    # D344 对象变更时间线读面（审计 A12 + B14，§141）：POST /object-changes 只为承载筛选参数
+    # （project_id + object_type + object_id + 分页），函数体只 select(ObjectChange) 投影成 Page，
+    # 无 commit/flush/add/delete；权限位随 object_type 现场定（defect:defect:read / env:config:read），
+    # 动态位 objectchange:change:read 只是「能看时间线」的读口。与上面 org_list 一族同形。
+    "object_change_list": "对象变更时间线只读投影：select ObjectChange → Page，零写库零外呼；POST 仅承载筛选参数。",
     # —— 边界：有外部动作但不改平台状态。D109 已按同一把尺子量过，业主裁决前留在名单里 ——
     "adb_device_test": "连设备取型号 + screencap，不写库（docstring 自述）；无密钥回显。",
-    # —— D109：已知违规，业主裁决前如实登记，不在本轮自决修 ——
-    # 摘这两条的唯一合法方式是把权限位改成写类（或去掉落库/外呼），然后它们自动离开名单。
-    "notify_channel_test": (
-        "D109 待裁：真发一条出站 webhook 且 row.last_send 落库 commit，却声明 "
-        "notify:channel:read。渠道是平台级（表无 project_id），该位四角色全命中 ⇒ "
-        "READONLY 可产生外部副作用。**不要靠把它移出名单来让它消失。**"
-    ),
-    "model_cfg_probe": (
-        "D109 待裁：cfg.probe_result 落库 commit + 拿密钥真打模型，却声明 model:cfg:read。"
-        "tool=False 不进 agent 面，HTTP 面仍敞。"
-    ),
+    # D109 的两条（notify_channel_test / model_cfg_probe）已于 D319 修掉：权限位改成写类、
+    # effect 如实声明，自动离开本名单。现在由 test_d319_adjudicated_writes_stay_write_class
+    # 反向钉住（谁退回 :read 谁红），别把条目加回来。
 }
 
 
@@ -119,20 +116,45 @@ def test_read_perm_writes_are_all_adjudicated(client) -> None:
     )
 
 
-def test_d109_entries_still_are_what_we_thought(client) -> None:
-    """名单里那两条 D109 的现状不许悄悄变好或变坏——任何一边变了都要有人重新读一遍。"""
+# —————————————————————————— D319 反向钉 ——————————————————————————
+# 钉的方向和上面的 D109 测试相反。原测试钉「别悄悄变好」，因为那两条当时是已知违规、
+# 挂在名单里当证据；现在它们是已修的洞，退回 `:read` 就是重新开门，所以要钉「别悄悄变坏」。
+#   - notify_channel_test：真发一条出站 webhook + row.last_send 落库。渠道表无 project_id
+#     （平台级资源），旧位 notify:channel:read 四个内置角色全命中，只读角色也能对外发消息。
+#   - model_cfg_probe：拿密钥真打模型 + cfg.probe_result 落库。
+#   - model_provider_fetch_models：出网 GET /models，且会带上库里解密的供应商密钥。
+#     这条是 D319 跑门禁时被本文件自己的闸照出来的（当时是名单外的新增红），
+#     凭据外送的实际拦截见 tests/test_d319_fetch_models_key.py。
+D319_WRITE_DECLARATIONS: dict[str, str] = {
+    "notify_channel_test": "notify:channel:update",
+    "model_cfg_probe": "model:cfg:update",
+    "model_provider_fetch_models": "model:cfg:update",
+}
+
+
+def test_d319_adjudicated_writes_stay_write_class(client) -> None:
+    """D319 修过的三处不许退回 `:read`——退回 = 只读角色重新拿到外呼、写入与凭据外送。"""
+    from app.core.permissions import match_perm
     from app.core.registry import REGISTRY
 
-    for name in ("notify_channel_test", "model_cfg_probe"):
+    for name, perm in D319_WRITE_DECLARATIONS.items():
         spec = REGISTRY.get(name)
-        assert spec is not None, f"{name} 已不存在：D109 该随它一起结案，请删名单条目"
-        assert str(spec.perm).endswith(":read"), (
-            f"{name} 的权限位已改成写类 ⇒ D109 那条已修，请把名单里的 D109 条目摘掉并重跑门禁"
+        assert spec is not None, (
+            f"{name} 已不存在：若确实下线，请把 D319 条目与本测试一并删掉，别只删一半"
         )
-        assert spec.effect == "read", (
-            f"{name} 的 effect 改了：dispatcher 的 PLAN 模式门（effect != \"read\"）"
-            "从此对它生效，D110 的论证前提变了，请回台账改口径"
+        assert str(spec.perm) == perm, (
+            f"{name} 的权限位现在是 {spec.perm}，不是 {perm}。退回 :read 会让只读角色"
+            "（位集 *:read 通配）重新触发它的副作用，D319 的结论作废，请回台账改口径"
         )
+        assert not match_perm({"*:read"}, str(spec.perm)), (
+            f"{name} 又被 READONLY 的位集命中了"
+        )
+        assert spec.effect == "write", (
+            f"{name} 的 effect 现在是 {spec.effect}：声明成 read 会同时离开审计通路"
+            '（只有 body 方法路由落 audit_log）与 dispatcher 的 PLAN 模式门'
+            '（mode == "PLAN" and effect != "read"）'
+        )
+        assert spec.tool is False, f"{name} 是写类服务：D29 口径下写类不进 agent 工具面"
 
 
 def test_adjudicated_whitelist_does_not_rot(client) -> None:
@@ -228,6 +250,86 @@ def test_get_routed_services_declare_read_effect(client) -> None:
         "这些服务挂的是 GET 路由，但 effect 声明成写类：GET 的路由投影不落 audit_log，"
         f"它们要么改成 body 方法路由（从而被审计），要么 effect 如实改成 read：{sorted(bad)}"
     )
+
+
+# —————————————————————————— 第四道闸：GET + effect=read 的谎报体 ——————————————————————————
+# 前三道闸都从 HTTP 形状或 effect 声明出发，于是留出一个结构性盲区：
+# 把带副作用的服务声明成 GET + effect="read" + :read 位，它同时离开三条判定——
+# 「写形状 + :read 位」（动词是 GET 不在写动词表里）、审计可达性（effect 是 read 就不被查）、
+# 以及「GET 必须声明 read」那条。而 GET 的路由投影恰恰一条 audit 都不落
+# （core/service.py 只对 body 方法落行）。唯一补法是读函数体。
+# D319 用一次性静态扫（165 个 :read + effect=read 的生产服务，扫 handler 自身源码）
+# 找到 1 处：project_template_list——GET /templates 首次访问懒建系统默认模板并 commit，
+# 实测证据见 tests/test_d319_fetch_models_key.py::test_get_route_that_seeds_a_row_actually_writes
+# （READONLY 成员一次 GET 之后 project_template 真多一行）。
+#
+# 裁定：保持现状，不改权限位也不改成 POST。
+# 这不是豁免而是如实登记——挡住它等于让只读角色连「模板列表」都打不开（列表页第一发请求就是它），
+# 而懒建出来的那行 internal=True 是引导数据，不是用户动作，不落审计这条因此可接受。
+# 但它必须有名有姓：新增同形状的服务，本例红，来人说清「谁该建这行」或登记理由。
+#
+# 探针覆盖面（别把这条闸当全知的）：只扫 handler 自身源码。
+# 「写发生在被调用的助手内、由更外层提交」这一类照不出来——那要跨函数做过程间分析，正则代不了。
+# 所以本闸是绊线，不是证明；判真伪仍然要读函数体。
+ADJUDICATED_GET_ROUTE_WRITES: dict[str, str] = {
+    "project_template_list": (
+        "GET /templates 首次访问懒建系统默认模板（internal=True）后 commit。"
+        "读口的引导副作用：改成写类位会让只读角色连模板列表都打不开。"
+        "实测：READONLY 成员一次 GET 之后 project_template 多一行（见 D319 那条测试）。"
+    ),
+}
+
+_GET_ROUTE_WRITE_MARKERS = (".commit(", ".flush(", "db.add(", "db.delete(")
+
+
+def _get_route_write_services() -> set[str]:
+    """GET（非 body 方法）路由 + effect=read，但 handler 自身源码里有持久化标记。"""
+    import inspect
+
+    from app.core.service import _BODY_METHODS
+
+    out = set()
+    for s in _prod_services():
+        http = getattr(s, "http", None)
+        if not http or str(http["method"]).upper() in _BODY_METHODS:
+            continue
+        if s.effect != "read":
+            continue
+        try:
+            src = inspect.getsource(s.handler)
+        except (OSError, TypeError):  # 取不到源码的（动态生成）不在本闸口径内，如实跳过
+            continue
+        if any(m in src for m in _GET_ROUTE_WRITE_MARKERS):
+            out.add(s.name)
+    return out
+
+
+def test_get_routes_that_write_are_adjudicated(client) -> None:
+    """闸门：出现没裁决过的「GET 路由却真写库」即红。"""
+    assert _prod_services(), "注册表为空：应用未装配，本测试失去意义"
+    found = _get_route_write_services()
+    # 先证明探针真的量到了东西，再证明它抓得住已知这一条：
+    # 少了第二条，「名单一条都没新增」可能只是因为探针根本没扫到任何东西。
+    assert "project_template_list" in found, (
+        "探针照不出已知的 project_template_list 了：要么它已不写库（请摘名单条目），"
+        "要么 _prod_services/标记集被改坏（探针失效 = 本闸变成假绿）。found=" + str(sorted(found)))
+    new = found - set(ADJUDICATED_GET_ROUTE_WRITES)
+    assert not new, (
+        "新增的 GET 路由服务在函数体里写了库：GET 的路由投影不落 audit_log，"
+        "而 effect=read 让它离开所有写类判定，业主在 §11.4.27 查不到这件事。"
+        "请把副作用挪出读口（引导类副作用改由创建或首次写调用承载），"
+        f"或连同可核对的理由加进 ADJUDICATED_GET_ROUTE_WRITES：{sorted(new)}")
+
+
+def test_get_route_write_whitelist_does_not_rot(client) -> None:
+    """同前几道的反向腐烂钉：条目已不再写库就请摘。"""
+    from app.core.registry import REGISTRY
+
+    found = _get_route_write_services()
+    for name in sorted(ADJUDICATED_GET_ROUTE_WRITES):
+        assert REGISTRY.get(name) is not None, f"名单里的 {name} 已不存在，请摘掉条目"
+        assert name in found, (
+            f"{name} 已不在「GET 路由却写库」的扫描结果里，名单条目该随现状摘掉")
 
 
 def test_unreachable_write_whitelist_does_not_rot(client) -> None:

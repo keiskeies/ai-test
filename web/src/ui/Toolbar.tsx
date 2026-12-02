@@ -11,9 +11,12 @@ import type { ReactNode } from "react";
 import { Button, Space } from "antd";
 
 export function FilterBar({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  // 左右两段各自排布：左段吃剩余宽度、内部换行；右段恒贴右、不换行到左段下面。
+  // 此前所有控件平铺在同一个 flex-wrap 容器里，筛选项一多，动作就被挤到下一行最右
+  // （报告页九个筛选件 + 刷新：刷新孤零零掉到第三行）——「该放哪就放哪」靠两段分区实现。
   return (
     <div className="tp-filterbar" data-testid="filter-bar">
-      {children}
+      <div className="tp-filterbar-main">{children}</div>
       {actions && <div className="tp-filterbar-actions">{actions}</div>}
     </div>
   );

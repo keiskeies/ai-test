@@ -170,7 +170,37 @@ describe("--tp-* CSS 变量 ↔ theme.ts Token", () => {
     expect(css).toMatch(/\.tp-node-running\s*\{\s*animation:\s*none;\s*outline:\s*2px solid var\(--tp-func-processing\)/);
   });
 
+  it("reduced-motion 使用真正的 0s；非零时长会让 rc-trigger 量到浮层旧位置", () => {
+    const block = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/);
+    if (!block) throw new Error("styles.css 里找不到 reduced-motion 块");
+    expect(block[1]).toMatch(/transition-duration:\s*0s\s*!important/);
+    expect(block[1]).toMatch(/animation-duration:\s*0s\s*!important/);
+    expect(block[1]).toMatch(/transition-delay:\s*0s\s*!important/);
+    expect(block[1]).toMatch(/animation-delay:\s*0s\s*!important/);
+    expect(block[1]).not.toMatch(/(?:transition|animation)-duration:\s*0?\.\d+m?s/);
+  });
+
   it("样式表里不留 antd 默认蓝 #1677FF（蓝图 §11.6 未批准该色）", () => {
     expect(css.toUpperCase()).not.toContain("#1677FF");
+  });
+});
+
+describe("顶栏浮层命中契约（D317）", () => {
+  // 用压平空白的原文而不是 CSSOM：jsdom 不解析 !important 与属性选择器，
+  // 这里要钉的恰恰是「样式表真的写了这几行」，浏览器行为由 e2e 覆盖。
+  const flat = raw.replace(/\s+/g, " ");
+
+  it("message 四层里只有最内层提示气泡吃点击", () => {
+    // 2026-11-25 实机：notice 宽 1050px、content 宽 104px。只给容器设 none 没用，
+    // wrapper/notice 继承 auto 后照样吞掉顶栏点击（下拉一次都没打开）。
+    expect(flat).toContain(".ant-message, .ant-message .ant-message-notice-wrapper, .ant-message .ant-message-notice { pointer-events: none !important; }");
+    expect(flat).toContain(".ant-message .ant-message-notice-content { pointer-events: auto; }");
+  });
+
+  it("antd 浮层首帧钉成终态，但保留 animation 供 rc-motion 回收节点", () => {
+    expect(flat).toContain('[class*="ant-"][class*="-appear"], [class*="ant-"][class*="-enter"] { opacity: 1 !important; transform: none !important; }');
+    expect(flat).toContain('[class*="ant-"][class*="-leave"] { opacity: 0 !important; pointer-events: none !important; }');
+    // animation:none 会让退场节点等不到 animationend，永久留在 DOM（实测 ghost）。
+    expect(flat).not.toMatch(/\[class\*="ant-"\][^{}]*\{[^}]*animation:\s*none/);
   });
 });

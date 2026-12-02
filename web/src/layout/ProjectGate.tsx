@@ -4,6 +4,7 @@
 // PageHead 从本文件**再导出**而非各自 import ui/PageHead：17 个页面写着
 // `import ProjectGate, { PageHead } from "../layout/ProjectGate"`，把实现挪走后
 // 保留这行再导出，页面文件不必为「页头换了实现」付一次改名成本。
+// 2026-11-26 起它不再是页头：标题/说明登记给顶栏面包屑（见 ui/PageHead.tsx）。
 import { Alert, Button } from "antd";
 import { useNavigate } from "react-router-dom";
 import type { ReactNode } from "react";

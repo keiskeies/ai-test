@@ -1,7 +1,7 @@
 """功能用例域（D193）：`functional_case` + 第 5 份模块树 + 自定义值。
 
 D185 计划的最小闭环在 D192 之后才成立：模板/取号已是全项目共用的地基。
-本域**只做用例本体**（评审在 D194）；附件/需求关联仍是后续域。
+本域**只做用例本体**（评审在 D194）；附件仍是后续域（需求关联在 D330 补上）。
 脑图（D268）只加一张便签表 `functional_minder_note`，用例/模块树不动。
 
 主动口径（与 D185 §五 的三条 MS 教训一致）：
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Integer, String, Text, UniqueConstraint
+from sqlalchemy import Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
@@ -79,6 +79,14 @@ class FunctionalCase(ProjectScopedMixin, TimestampMixin, Base):
     owner_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # D283：标签（逗号串，`shared/tags.py` 读写；空 = 无标签）。精确筛选走顶层 tag 参数。
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # D295：所属项目版本（可空 = 旧数据/项目没启用版本）；新建时取默认版本。
+    version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # D330（审计 A9）：需求单号。**只一列**，它同时是标识与显示文本——MS 的 `demand_name`
+    # 只在手打单号那一路有值（`TestCaseService.batchRelateDemand:3530-3531` 非 other 时清空它），
+    # 而我们没有需求平台选择器，第二列会是「画得出来、解不出人」的死选项（台账 §121.2）。
+    # 120 与 MS 同宽（`V78__v1.8_release.sql:78`）：这列装的是别家系统的单号，长度不归我们定。
+    # 写：create/update（三态）/批量编辑（三态）/批量复制（随抄）；读：详情+列表出参+高级搜索。
+    demand_id: Mapped[str | None] = mapped_column(String(120), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
@@ -161,3 +169,28 @@ class FunctionalCaseRelation(Base):
     relation_type: Mapped[str] = mapped_column(String(16), nullable=False)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class FunctionalCaseAutomationLink(ProjectScopedMixin, TimestampMixin, Base):
+    """功能用例 ↔ 自动化用例关联（D292，MS `test_case_test` 的等价面）。
+
+    一条功能用例可以关联多条自动化用例（接口用例/场景/UI 用例/ADB 用例），一条自动化
+    用例也可以被多条功能用例引用；唯一键防止同一次关联重复插入。它是「自动更新状态」
+    开关找到回填对象的唯一依据——没有这张表，开关就是假门。
+
+    删除功能用例时由 functional_case_delete 同事务删净；删除自动化用例本体不级联
+    （关联是「当时挂过什么」的证据，对象没了，证据链仍在；与功能用例快照同口径）。
+    """
+
+    __tablename__ = "functional_case_automation_link"
+    __table_args__ = (
+        UniqueConstraint("project_id", "case_id", "subject_type", "subject_id",
+                         name="uq_fc_auto_link"),
+        Index("ix_fc_auto_link_subject", "project_id", "subject_type", "subject_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    case_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    subject_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    subject_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

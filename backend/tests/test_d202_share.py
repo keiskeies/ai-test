@@ -1,9 +1,15 @@
-"""D202：分享链接（公开读取、密码、过期、吊销、计划报告）。"""
+"""D202：分享链接（公开读取、密码、过期、吊销、计划报告）。
+
+D318 起 share.enable 默认关（那行「允许生成报告/文档分享链接」的文案终于有人兑现了），
+本文件的建链用例因此都要先开开关——入口与断言同批翻。开关本身的行为
+（默认关 409、只拦新建、读取口对全角色开放）在 test_d318_application_switch_consumers.py。
+"""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
 from app.modules.execution.models import RunRecord
+from app.modules.performance.models import PerfRun, PerfRunSample
 from app.modules.share.models import ShareLink
 from app.modules.testplan.models import PlanReport, PlanReportItem
 
@@ -14,6 +20,13 @@ async def _proj(client, h, name: str) -> str:
     r = await client.post(_BASE + "/projects", json={"name": name}, headers=h)
     assert r.status_code == 201, r.text
     return r.json()["id"]
+
+
+async def _share_on(client, h, pid: str) -> None:
+    """开项目的分享开关（D318 前这条用例不需要，现在建链的前提）。"""
+    r = await client.patch(_BASE + "/project-applications/share.enable",
+                           json={"project_id": pid, "key": "share.enable", "enabled": True}, headers=h)
+    assert r.status_code == 200, r.text
 
 
 def _run(session, pid: str, uid: str, rid: str = "r-share") -> RunRecord:
@@ -30,6 +43,7 @@ async def test_report_share_public_and_views(client, session, make_user) -> None
     pid = await _proj(client, h, "D202报告")
     _run(session, pid, boss.id)
     await session.commit()
+    await _share_on(client, h, pid)
     c = await client.post(_BASE + "/share-links", json={
         "project_id": pid, "target_type": "report", "target_id": "r-share",
     }, headers=h)
@@ -53,6 +67,7 @@ async def test_share_password_expiry_revoke(client, session, make_user) -> None:
     pid = await _proj(client, h, "D202密码")
     _run(session, pid, boss.id, "r-pw")
     await session.commit()
+    await _share_on(client, h, pid)
     c = await client.post(_BASE + "/share-links", json={
         "project_id": pid, "target_type": "report", "target_id": "r-pw", "password": "s3cret",
     }, headers=h)
@@ -91,6 +106,7 @@ async def test_plan_report_share_items(client, session, make_user) -> None:
                           executed=True, executing=False, result="passed")
     session.add_all([rep, item])
     await session.commit()
+    await _share_on(client, h, pid)
     c = await client.post(_BASE + "/share-links", json={
         "project_id": pid, "target_type": "plan_report", "target_id": "pr1",
     }, headers=h)
@@ -101,6 +117,41 @@ async def test_plan_report_share_items(client, session, make_user) -> None:
     assert body["report"]["name"] == "回归报告"
     assert body["report"]["items"][0]["subject_name"] == "结算场景"
     assert body["report"]["items"][0]["result"] == "passed"
+
+
+def _perf_run(session, pid: str, rid: str = "prf-share") -> PerfRun:
+    run = PerfRun(id=rid, project_id=pid, case_id="pc1", case_name="压测首页",
+                   status="passed", total_requests=100, success=98, failed=1, error=1,
+                   avg_ms=12.5, rps=20.0, error_rate=0.02, duration_seconds=5,
+                   actual_seconds=4.8, concurrency=10)
+    sample = PerfRunSample(id=rid + "-s0", project_id=pid, run_id=rid, second=0,
+                           requests=20, success=20, failed=0, error=0, rps=20.0, avg_ms=12.5)
+    session.add_all([run, sample])
+    return run
+
+
+async def test_perf_report_share_public_and_samples(client, session, make_user) -> None:
+    """D383：压测报告能分享——perf_report 目标公开解析回 case_name 标题 + 每秒采样。"""
+    boss, h = await make_user("d383a", admin=True)
+    pid = await _proj(client, h, "D383压测")
+    _perf_run(session, pid)
+    await session.commit()
+    await _share_on(client, h, pid)
+    c = await client.post(_BASE + "/share-links", json={
+        "project_id": pid, "target_type": "perf_report", "target_id": "prf-share",
+    }, headers=h)
+    assert c.status_code == 201, c.text
+    token = c.json()["token"]
+    assert c.json()["title"] == "压测首页"
+
+    pub = await client.get(_BASE + "/share/" + token)  # 不带 Authorization
+    assert pub.status_code == 200, pub.text
+    body = pub.json()
+    assert body["type"] == "perf_report" and body["title"] == "压测首页"
+    rep = body["report"]
+    assert rep["case_name"] == "压测首页" and rep["status"] == "passed"
+    assert rep["total_requests"] == 100 and rep["rps"] == 20.0
+    assert rep["samples"] and rep["samples"][0]["second"] == 0 and rep["samples"][0]["rps"] == 20.0
 
 
 async def test_share_permissions_and_cross_project(client, session, make_user) -> None:
@@ -118,7 +169,10 @@ async def test_share_permissions_and_cross_project(client, session, make_user) -
     deny = await client.post(_BASE + "/share-links", json={
         "project_id": pid, "target_type": "report", "target_id": "r-perm",
     }, headers=hr)
+    # 权限 403 排在开关 409 之前（D318）：pid 的 share.enable 一直关着，只读角色拿到的
+    # 仍是权限回执而不是「项目没开分享」——先答「你能不能建」，再答「项目让不让建」。
     assert deny.status_code == 403 and deny.json()["details"]["perm"] == "share:link:create"
+    # 跨项目 404 同理排在开关之前：pid2 也没开分享，若开关先拦就会把越界哨兵说成 409。
     cross = await client.post(_BASE + "/share-links", json={
         "project_id": pid2, "target_type": "report", "target_id": "r-perm",
     }, headers=hb)

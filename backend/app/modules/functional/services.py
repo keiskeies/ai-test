@@ -1,6 +1,6 @@
 ﻿"""功能用例域 @service（D193）：用例本体 + 模块树 + 自定义值 + 回收站。
 
-评审（127 端点里的 38）留给 D194；附件/需求关联/关系图仍是后续域。
+评审（127 端点里的 38）留给 D194；附件/关系图仍是后续域（需求关联在 D330 补上）。
 脑图在 D268 补齐：只读树 + 便签（空白节点）的新增/改名/移动/删除。
 模板与取号走 `project_meta` 的内部服务（REGISTRY 派发），零横向 import。
 """
@@ -8,20 +8,30 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import column, func, select, table
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, OkOut, Page, paginate_page
 from app.core.registry import REGISTRY
-from app.core.service import ServiceResult, ensure_project_access, service
+from app.core.service import (
+    ServiceResult,
+    ensure_project_access,
+    inbox_event,
+    object_event,
+    service,
+)
+from app.core.versioning import assert_version, resolve_version_id
 from app.modules.functional import schemas
 from app.modules.functional.models import (
     CASE_STATUS_DEFAULT,
+    CASE_STATUSES,
     PRIORITIES,
     STATUS_NORMAL,
     STATUS_RECYCLED,
     FunctionalCase,
+    FunctionalCaseAutomationLink,
     FunctionalCaseComment,
     FunctionalCaseCustomField,
     FunctionalCaseFollower,
@@ -36,6 +46,7 @@ from app.shared.custom_fields import (
     validate_custom_values,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.tags import join_tags, split_tags
 
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
@@ -49,6 +60,20 @@ CASE_REVIEW_LINK = table("case_review_case", column("review_id"), column("case_i
 CASE_REVIEW = table("case_review", column("id"), column("project_id"), column("name"))
 PLAN_FUNCTIONAL_EXEC = table("plan_functional_exec", column("project_id"),
                              column("case_id"), column("result"), column("executed_at"))
+
+# D292：计划开关用表名反射（跨域零横向 import；与上面两族同款）。
+PLAN_RECORD = table("plan_record", column("id"), column("project_id"),
+                    column("automatic_status_update"), column("repeat_case"))
+# D374：回填读 run 行上的 plan_id（出生那一刻盖进），不再读旧的 run→计划关联表（那张表
+# D376 已退役）。RUN_RECORD 反射表列：主键 + 作用域 + D374 新增列。
+RUN_RECORD = table("run_record", column("id"), column("project_id"), column("plan_id"))
+PROJECT_VERSION = table("project_version", column("id"), column("project_id"), column("name"))
+AUTOMATION_SUBJECT_TABLES = {
+    "api_case": table("api_case", column("id"), column("project_id"), column("name")),
+    "scenario": table("scenario", column("id"), column("project_id"), column("name")),
+    "ui_case": table("ui_case", column("id"), column("project_id"), column("name")),
+    "adb_case": table("adb_case", column("id"), column("project_id"), column("name")),
+}
 
 # D219：功能用例列表的可筛面（D47-a 三件套铺到功能用例页）。字段全是 functional_case
 # 上真实存在的列，白名单外 400 带本页清单。三个轴刻意不进条件组：
@@ -68,6 +93,8 @@ FUNCTIONAL_CASE_LIST_FILTER = ListViewFilter(
         "priority": FieldDecl(FunctionalCase.priority, "enum", "优先级", nullable=False),
         "template_id": FieldDecl(FunctionalCase.template_id, "id", "模板", nullable=False),
         "owner_id": FieldDecl(FunctionalCase.owner_id, "id", "责任人"),
+        # D330：需求单号（MS 在列表高级搜索里同样按它筛，ExtTestCaseMapper.xml:112-120）
+        "demand_id": FieldDecl(FunctionalCase.demand_id, "text", "需求单号"),
         "created_by": FieldDecl(FunctionalCase.created_by, "id", "创建人"),
         "updated_by": FieldDecl(FunctionalCase.updated_by, "id", "更新人"),
         "created_at": FieldDecl(FunctionalCase.created_at, "time", "创建时间", nullable=False),
@@ -75,6 +102,46 @@ FUNCTIONAL_CASE_LIST_FILTER = ListViewFilter(
     },
 )
 register(FUNCTIONAL_CASE_LIST_FILTER)
+
+
+# D322 对象轴（功能用例侧发射点）。词表与缺陷侧同五个，值必须与 notify/models.py 的
+# SUBSCRIPTION_EVENTS 逐字一致；对象值必须与 SUBSCRIPTION_OBJECT_TYPES 的成员一致。
+# 两份都不能 import（契约 1：functional 与 notify 互不认识），由
+# tests/test_d322_object_axis.py 做相等断言钉住（第 11 道差集：同一枚举两端手写）。
+# 逐槽对表 MS 的 message_task.json FUNCTIONAL_CASE_TASK 见
+# docs/2026-11-24-metersphere-parity-gap.md 的 D322 一节（REVIEW_* / EXECUTE_* 为何不做）。
+OBJECT_TYPE = "FUNCTIONAL_CASE"
+CASE_EVENT_CREATE = "CREATE"
+CASE_EVENT_STATUS_CHANGED = "STATUS_CHANGED"
+CASE_EVENT_DELETED = "DELETED"
+CASE_EVENT_COMMENT = "COMMENT"
+CASE_EVENT_ASSIGN = "ASSIGN"
+# D331：回复评论走盒子（notify/models.INBOX_ONLY_EVENTS），不是可订阅事件；理由与缺陷轴
+# 逐字同源，唯一一份记在 defect/services.py 的 DEFECT_EVENT_REPLY 上方。这里照样用常量而不
+# 现场写字面量，是为了让 test_d322 第 248 行那条「字面量不得出现在源码」的断言保住分母。
+CASE_EVENT_REPLY = "REPLY"
+
+# 用例三态的中文。**这份手抄有两处**（前端 api/functional.ts:24-26 的 CASE_STATUS_LABELS /
+# 这里），互相不能 import（前端不可能 import 后端）；notify 侧**故意没有第三份**——状态显示名
+# 由发射点作为 status_name / from_status_name 带进载荷（见 _event_row 的 docstring），模板不认识
+# 用例状态码。所以钉它的是 tests/test_d322_object_axis.py 的前后端相等断言 + 发射点用例
+# ——分叉的表现是「统计图叫『准备中』而通知正文叫『待准备』」，没人会报错。
+CASE_STATUS_LABEL = {"prepare": "准备中", "underway": "进行中", "completed": "已完成"}
+
+
+def _event_row(c: FunctionalCase, **extra: Any) -> dict[str, Any]:
+    """事件载荷：够 notify 解接收人（created_by/owner_id）+ 写正文，一个字段不多。
+    键名与缺陷侧 `_event_row` 同形（id/num/title/status/from_status + 承办人列原样）。
+    承办人列**各自带自己的名字**（用例 owner_id / 缺陷 handle_user_id）：notify 侧有一张
+    「对象 → 承办人列」的分叉表，载荷把两列都摊平反而让模板要猜哪个才是这次的承办人。
+    状态显示名由**调用方**带（status_name / from_status_name）：模板不 import functional 域，
+    而「从哪到哪」是写入方才有的真相——为渲染好看去别处补读一次不值，模板缺行不显。
+    """
+    return {
+        "id": c.id, "num": c.num, "title": c.name, "status": c.case_status,
+        "from_status": None, "owner_id": c.owner_id, "created_by": c.created_by,
+        **extra,
+    }
 
 
 async def _user_names(db, ids: set[str | None]) -> dict[str, str]:
@@ -160,7 +227,8 @@ def _load_steps(raw: str | None) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
-def _case_out(c: FunctionalCase, names: dict[str, str], custom: dict | None = None) -> schemas.CaseOut:
+def _case_out(c: FunctionalCase, names: dict[str, str], custom: dict | None = None,
+              version_name: str | None = None) -> schemas.CaseOut:
     return schemas.CaseOut(
         id=c.id, num=c.num, project_id=c.project_id, module_id=c.module_id,
         template_id=c.template_id, name=c.name, priority=c.priority,
@@ -171,10 +239,22 @@ def _case_out(c: FunctionalCase, names: dict[str, str], custom: dict | None = No
         custom_fields=custom or {},
         owner_id=c.owner_id, owner_name=names.get(c.owner_id or ""),
         tags=split_tags(c.tags),
+        version_id=c.version_id, version_name=version_name,
+        demand_id=c.demand_id,
         created_by=c.created_by, created_by_name=names.get(c.created_by or ""),
         updated_by=c.updated_by, updated_by_name=names.get(c.updated_by or ""),
         created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
     )
+
+
+async def _version_names(db, project_id: str, version_ids: set[str | None]) -> dict[str, str]:
+    ids = sorted(i for i in version_ids if i)
+    if not ids:
+        return {}
+    rows = (await db.execute(select(PROJECT_VERSION.c.id, PROJECT_VERSION.c.name).where(
+        PROJECT_VERSION.c.project_id == project_id,
+        PROJECT_VERSION.c.id.in_(ids)))).all()
+    return {str(r[0]): str(r[1]) for r in rows}
 
 
 async def _followed_ids(db, case_ids: list[str], user_id: str) -> set[str]:
@@ -439,6 +519,8 @@ async def functional_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResul
     # D283：标签精确匹配（逗号串上 FIND_IN_SET > 0；LIKE 会把 bug1 命中 bug10）
     if payload.tag and payload.tag.strip():
         stmt = stmt.where(func.find_in_set(payload.tag.strip(), FunctionalCase.tags) > 0)
+    if payload.version_id:
+        stmt = stmt.where(FunctionalCase.version_id == payload.version_id)
     if payload.followed_by_me:
         stmt = stmt.where(FunctionalCase.id.in_(select(FunctionalCaseFollower.case_id).where(
             FunctionalCaseFollower.user_id == ctx.user_id,
@@ -452,8 +534,9 @@ async def functional_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResul
                               | {c.owner_id for c in page.items})
     custom = await _load_custom_values(ctx.db, ids)
     followed = await _followed_ids(ctx.db, ids, ctx.user_id)
+    versions = await _version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
     return Page(items=[schemas.CaseListRowOut(
-        **_case_out(c, names, custom.get(c.id, {})).model_dump(),
+        **_case_out(c, names, custom.get(c.id, {}), versions.get(c.version_id or "")).model_dump(),
         followed=c.id in followed) for c in page.items],
         next_cursor=None, total=page.total)
 
@@ -474,19 +557,29 @@ async def functional_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.
     resolved = await _resolve_template(ctx, payload.project_id, payload.template_id)
     values = _validate_custom(resolved.fields, payload.custom_fields, require_all=True)
     num = await _next_num(ctx, payload.project_id)
+    vid = await resolve_version_id(ctx.db, payload.project_id, payload.version_id)
     c = FunctionalCase(project_id=payload.project_id, num=num, module_id=payload.module_id,
+                       version_id=vid,
                        template_id=resolved.template_id, name=payload.name,
                        priority=payload.priority, description=payload.description,
                        precondition=payload.precondition, steps=_dump_steps(payload.steps),
                        remark=payload.remark, case_status=payload.case_status,
                        owner_id=payload.owner_id, tags=join_tags(payload.tags),
+                       demand_id=payload.demand_id,
                        status=STATUS_NORMAL, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(c)
     await ctx.db.flush()
     await _replace_custom_values(ctx.db, c.id, payload.project_id, values)
     await ctx.db.commit()
+    # D322 发射点：功能用例是对象轴上第二类走 object_event 的（口径与缺陷侧逐字同源：
+    # commit 之后才发、返回值不读——通知失败不改写「用例已建」这个事实）。
+    await object_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                       event=CASE_EVENT_CREATE, operator_id=ctx.user_id,
+                       objects=[_event_row(c)])
     names = await _user_names(ctx.db, {ctx.user_id, payload.owner_id})
-    return _case_out(c, names, values)
+    # D295：出参带版本名（单行查一次，与详情/更新同一条路）
+    vname = (await _version_names(ctx.db, payload.project_id, {c.version_id})).get(c.version_id or "")
+    return _case_out(c, names, values, vname)
 
 
 @service(
@@ -502,7 +595,8 @@ async def functional_case_get(payload: schemas.CaseGetIn, ctx) -> schemas.CaseDe
     names = await _user_names(ctx.db, {c.created_by, c.updated_by, c.owner_id})
     custom = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
     followed = await _followed_ids(ctx.db, [c.id], ctx.user_id)
-    return schemas.CaseDetailOut(**_case_out(c, names, custom).model_dump(),
+    vname = (await _version_names(ctx.db, payload.project_id, {c.version_id})).get(c.version_id or "")
+    return schemas.CaseDetailOut(**_case_out(c, names, custom, vname).model_dump(),
                                  followed=c.id in followed,
                                  follower_count=await _follower_count(ctx.db, c.id))
 
@@ -589,9 +683,13 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
             content_changed = True
         c.remark = payload.remark
     # 用例状态是流程轴，不是内容：改了不该触发重评审。
+    # D322：快照原值供发射点判「真的变了没」——payload 带了和当前一样的值很常见（表单原样
+    # 送回），按「请求带了就发」写会让一次只改标题的保存顺带发一条状态通知（缺陷轴同一洞）。
+    from_case_status = c.case_status
     if payload.case_status is not None:
         c.case_status = payload.case_status
     # D281：责任人三态——不带 = 不改、带 null = 清空、带值 = 改且必须是本项目成员。
+    from_owner_id = c.owner_id
     if payload.owner_set:
         if payload.owner_id is not None:
             await _check_member(ctx.db, payload.project_id, payload.owner_id)
@@ -603,6 +701,15 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
         if payload.module_id is not None:
             await _module(ctx.db, payload.project_id, payload.module_id)
         c.module_id = payload.module_id
+    # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
+    if payload.version_set:
+        if payload.version_id:
+            await assert_version(ctx.db, c.project_id, payload.version_id)
+        c.version_id = payload.version_id
+    # D330：需求单号三态（不带 = 不改、带 null = 解绑、带值 = 改）。没有成员/项目归属可校验
+    # ——它是别家系统的单号，本仓没有需求平台，校验「存在」等于凭空发明一个真值来源。
+    if payload.demand_id_set:
+        c.demand_id = payload.demand_id
     if payload.template_id is not None or payload.custom_fields is not None:
         current = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
         target_tid = payload.template_id or c.template_id
@@ -628,9 +735,27 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
                     }), ctx)
     c.updated_by = ctx.user_id
     await ctx.db.commit()
+    # D322 发射点：状态**真的**换了才发（判据与缺陷轴同形）。payload 带了与当前一样的值很常见
+    # （表单原样送回），按「请求带了 case_status 就发」写会让一次只改标题的保存顺带发一条状态通知。
+    if c.case_status != from_case_status:
+        await object_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                           event=CASE_EVENT_STATUS_CHANGED, operator_id=ctx.user_id,
+                           objects=[_event_row(
+                               c, status_name=CASE_STATUS_LABEL.get(c.case_status, c.case_status),
+                               from_status=from_case_status,
+                               from_status_name=CASE_STATUS_LABEL.get(from_case_status,
+                                                                      from_case_status))])
+    # D322 发射点：责任人真的换了人才发 ASSIGN。清空责任人（owner_set + null）也算一次分配——
+    # 活儿没人接了，创建人需要知道；这时收件人解不出 PROCESSOR，由 notify 侧按「解不出人
+    # 就不发」的既有口径处理，不为本事件另开兜底路径（与缺陷轴同尺）。
+    if c.owner_id != from_owner_id:
+        await object_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                           event=CASE_EVENT_ASSIGN, operator_id=ctx.user_id,
+                           objects=[_event_row(c)])
     names = await _user_names(ctx.db, {c.created_by, c.updated_by, c.owner_id})
     custom = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
-    return _case_out(c, names, custom)
+    vname = (await _version_names(ctx.db, payload.project_id, {c.version_id})).get(c.version_id or "")
+    return _case_out(c, names, custom, vname)
 
 
 @service(
@@ -643,9 +768,19 @@ async def functional_case_delete(payload: schemas.CaseGetIn, ctx) -> schemas.Cas
     ctx.require("functional:case:delete")
     assert ctx.db is not None
     c = await _case(ctx.db, payload.project_id, payload.case_id)
+    # D335① 计划轴：被未归档计划挂着也拦（回收 ≠ 解绑，无 force 出口，出口是 plan_link_delete）。
+    pref = (await plan_refs(ctx, payload.project_id, "functional_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="回收", subject_id=c.id)
     c.status = STATUS_RECYCLED
     c.updated_by = ctx.user_id
     await ctx.db.commit()
+    # D322 发射点：进回收站 = DELETED。彻底删除（purge）与恢复**不发**，口径与缺陷轴逐字
+    # 同源：purge 是回收站里的清库动作（订阅者早已被「进回收站」通知过一次），恢复方向
+    # 相反而词表里没有对应事件，硬套 DELETED 就是在骗订阅者。
+    await object_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                       event=CASE_EVENT_DELETED, operator_id=ctx.user_id,
+                       objects=[_event_row(c)])
     return schemas.CaseBatchOut(ok=True, affected=1)
 
 
@@ -666,7 +801,8 @@ async def functional_case_restore(payload: schemas.CaseGetIn, ctx) -> schemas.Ca
     await ctx.db.commit()
     names = await _user_names(ctx.db, {c.created_by, c.updated_by, c.owner_id})
     custom = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
-    return _case_out(c, names, custom)
+    vname = (await _version_names(ctx.db, payload.project_id, {c.version_id})).get(c.version_id or "")
+    return _case_out(c, names, custom, vname)
 
 
 async def _purge_one(db, c: FunctionalCase, ctx) -> None:
@@ -679,6 +815,9 @@ async def _purge_one(db, c: FunctionalCase, ctx) -> None:
     await db.execute(sa_delete(FunctionalCaseRelation).where(
         (FunctionalCaseRelation.from_case_id == c.id)
         | (FunctionalCaseRelation.to_case_id == c.id)))
+    # D292：自动化关联随用例彻底删除清掉（软删不清——恢复后关联还在，与评论/关注同款）。
+    await db.execute(sa_delete(FunctionalCaseAutomationLink).where(
+        FunctionalCaseAutomationLink.case_id == c.id))
     spec = REGISTRY.get("file_target_purge")
     assert spec is not None, "filelib 服务未注册"
     await spec.handler(spec.model.model_validate({
@@ -702,6 +841,10 @@ async def functional_case_purge(payload: schemas.CasePurgeIn, ctx) -> schemas.Ca
         raise ApiError("not_recycled", "只能彻底删除回收站里的用例", 409, {"case_id": c.id})
     if payload.confirm_name != c.name:
         raise ApiError("name_mismatch", "确认名称与用例名不一致，未删除", 409, {"case_id": c.id})
+    # D335① 计划轴：被未归档计划挂着也拦（无 force 出口）——硬删后计划里那步永久悬空。
+    pref = (await plan_refs(ctx, payload.project_id, "functional_case", [c.id])).get(c.id)
+    if pref:
+        raise plan_blocked(pref, action="彻底删除", subject_id=c.id)
     await _purge_one(ctx.db, c, ctx)
     await ctx.db.commit()
     return schemas.CaseBatchOut(ok=True, affected=1)
@@ -725,6 +868,14 @@ async def functional_case_batch_delete(payload: schemas.CaseBatchIn, ctx) -> sch
         c.status = STATUS_RECYCLED
         c.updated_by = ctx.user_id
     await ctx.db.commit()
+        # D322 发射点：一批 = **一条**事件载荷（一条通知），不是逐条各发一封——批量回收 200
+    # 条发 200 封会把人当场劝退，而「只发第一条 + 提示还有 199 条」会让人漏掉后面 199 个
+    # 真实存在的用例；模板按列表整行列出，并在正文点名「另有几条」（计数永远是全量）。
+    # rows 为空（id 全是已回收/不存在的）时不发：没有任何东西发生变化。
+    if rows:
+        await object_event(ctx.db, project_id=payload.project_id, object_type=OBJECT_TYPE,
+                           event=CASE_EVENT_DELETED, operator_id=ctx.user_id,
+                           objects=[_event_row(c) for c in rows])
     return schemas.CaseBatchOut(ok=True, affected=len(rows))
 
 
@@ -771,7 +922,7 @@ async def functional_case_batch_purge(payload: schemas.CaseBatchIn, ctx) -> sche
 
 @service(
     perm="functional:case:update", effect="write", name="functional_case_batch_update",
-    description="批量编辑用例（优先级 / 模块；只影响本项目正常用例，回收站不参与）",
+    description="批量编辑用例（优先级 / 模块 / 需求单号；只影响本项目正常用例，回收站不参与）",
     http={"method": "POST", "path": "/functional-cases/batch-update", "tags": ["functional"]},
     tool=False,
 )
@@ -780,8 +931,8 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
     """D232：一条 UPDATE 覆盖选中的正常用例。
 
     口径（每条都有测试）：
-    - **至少给一个字段**：priority 与 module_set 都缺 → 422，不做「空更新却回 affected=N」
-      （那会让人以为改了东西）。
+    - **至少给一个字段**：priority / module_set / demand_id_set 全缺 → 422，不做
+      「空更新却回 affected=N」（那会让人以为改了东西）。D330 起第三个字段参与判据。
     - **module_set 哨兵**：`module_set=true + module_id=null` = 移到未分组；`module_set=false`
       = 不动模块（JSON 分不清 null 与缺省，故用哨兵，同 CaseUpdateIn）。
     - **模块必须在本项目**（`_module` 404）——跨项目模块 id 不能被「编辑」进来。
@@ -793,8 +944,10 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("functional:case:update")
     assert ctx.db is not None
-    if payload.priority is None and not payload.module_set:
-        raise ApiError("empty_update", "至少指定优先级或模块", 422, {})
+    if payload.priority is None and not payload.module_set and not payload.demand_id_set:
+        # 判据必须把新哨兵算进来：漏掉的话「只点清空需求单号」会得到 422，
+        # 而 422 的文案还在说「至少指定优先级或模块」——对用户是假话。
+        raise ApiError("empty_update", "至少指定优先级、模块或需求单号", 422, {})
     if len(set(payload.case_ids)) != len(payload.case_ids):
         raise ApiError("duplicate_case_ids", "case_ids 有重复项，未修改", 422, {})
     if payload.module_set and payload.module_id is not None:
@@ -808,6 +961,8 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
             c.priority = payload.priority
         if payload.module_set:
             c.module_id = payload.module_id
+        if payload.demand_id_set:
+            c.demand_id = payload.demand_id
         c.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.CaseBatchOut(ok=True, affected=len(rows))
@@ -861,6 +1016,10 @@ async def functional_case_batch_copy(payload: schemas.CaseBatchCopyIn,
             module_id=payload.module_id if payload.module_set else src.module_id,
             template_id=src.template_id, name=name, priority=src.priority,
             description=src.description, owner_id=src.owner_id, tags=src.tags,
+            # D330：需求单号随抄。判据不是「MS 也随抄」而是「复制 = 新建、内容全抄」——
+            # 与责任人(D281)、项目版本(D295) 同一侧；原先记的「需求不随抄」把 A10 的
+            # 用例版本轴当成了本仓真实存在的**项目**版本轴，台账 §122.1 已推翻。
+            demand_id=src.demand_id,
             status=STATUS_NORMAL,
             created_by=ctx.user_id, updated_by=ctx.user_id,
         )
@@ -875,7 +1034,7 @@ async def functional_case_batch_copy(payload: schemas.CaseBatchCopyIn,
 # ══════════════════════════════ 统计 ══════════════════════════════
 @service(
     perm="functional:case:read", effect="read", name="functional_case_stats",
-    description="功能用例统计（按优先级/模块/创建人/责任人分组计数；含回收站总数）",
+    description="功能用例统计（按优先级/模块/创建人/责任人/用例状态分组计数；含回收站总数）",
     http={"method": "POST", "path": "/functional-cases/stats", "tags": ["functional"]},
     tool=False,
 )
@@ -887,6 +1046,7 @@ async def functional_case_stats(payload: schemas.CaseStatsIn, ctx) -> schemas.Ca
     `groups` 的计数之和必须等于 `total`：同一份 `where`（项目 + 视图状态）分两路
     取数（一次 count、一次 group by），两路复用同一个条件元组，不各写一遍。
     D281 补 `owner` 轴（MS maintainer）：未指派归「—」，与创建人轴同口径。
+    D291 补 `case_status` 轴：三态固定列出，词表外的值另起一组不吞。
     """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("functional:case:read")
@@ -902,7 +1062,21 @@ async def functional_case_stats(payload: schemas.CaseStatsIn, ctx) -> schemas.Ca
             FunctionalCase.status == STATUS_RECYCLED))).scalar_one())
 
     groups: list[schemas.CaseStatGroup] = []
-    if payload.group_by == "priority":
+    if payload.group_by == "case_status":
+        # D291：三态固定列出（缺的记 0），与优先级轴同款「横轴不因数据缺口变形」。
+        # 存量行回填 prepare，词表外的值绝不静默丢——照原值另起一组，别骗用户。
+        rows = (await ctx.db.execute(
+            select(FunctionalCase.case_status, func.count()).where(*scope)
+            .group_by(FunctionalCase.case_status))).all()
+        counts = {str(k): int(n) for k, n in rows}
+        labels = CASE_STATUS_LABEL
+        groups = [schemas.CaseStatGroup(key=s, label=labels[s], count=counts.get(s, 0))
+                  for s in CASE_STATUSES]
+        known = set(CASE_STATUSES)
+        for key, n in sorted(counts.items()):
+            if key not in known:
+                groups.append(schemas.CaseStatGroup(key=key, label=key, count=n))
+    elif payload.group_by == "priority":
         rows = (await ctx.db.execute(
             select(FunctionalCase.priority, func.count()).where(*scope)
             .group_by(FunctionalCase.priority))).all()
@@ -992,7 +1166,7 @@ async def functional_case_comment_add(payload: schemas.CaseCommentAddIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("functional:case:comment")
     assert ctx.db is not None
-    await _case(ctx.db, payload.project_id, payload.case_id)
+    c = await _case(ctx.db, payload.project_id, payload.case_id)
     reply_user: str | None = None
     if payload.parent_id:
         parent = await _comment(ctx.db, payload.project_id, payload.parent_id)
@@ -1007,6 +1181,17 @@ async def functional_case_comment_add(payload: schemas.CaseCommentAddIn,
                                 reply_user_id=reply_user, created_by=ctx.user_id)
     ctx.db.add(row)
     await ctx.db.commit()
+    # D322 顶层评论发 COMMENT；D331 回复走盒子（inbox_event）。口径与缺陷轴逐字同源，
+    # 取证（含「先前那条 MS 取证是错的」）唯一一份记在 defect_comment_add 的注释上。
+    if not payload.parent_id:
+        await object_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                           event=CASE_EVENT_COMMENT, operator_id=ctx.user_id,
+                           objects=[_event_row(c, comment=row.content)])
+    else:
+        await inbox_event(ctx.db, project_id=c.project_id, object_type=OBJECT_TYPE,
+                          event=CASE_EVENT_REPLY, operator_id=ctx.user_id,
+                          objects=[_event_row(c, comment=row.content)],
+                          receiver_ids=[reply_user] if reply_user else [])
     names = await _user_names(ctx.db, {ctx.user_id, reply_user})
     return schemas.CaseCommentOut(
         id=row.id, case_id=row.case_id, parent_id=row.parent_id, content=row.content,
@@ -1472,3 +1657,183 @@ async def functional_case_summary_batch(
         for cid in ids if cid in alive
     ]
     return schemas.CaseSummaryBatchOut(items=items, total=len(items))
+
+
+# ══════════ D292：功能用例 ↔ 自动化用例关联 / 自动回填用例状态 ══════════
+
+
+async def _automation_subject(
+    db, project_id: str, subject_type: str, subject_id: str
+) -> str | None:
+    """校验自动化对象属于本项目，并回名字快照；查不到一律 404（与跨域取行同尺）。"""
+    tbl = AUTOMATION_SUBJECT_TABLES[subject_type]
+    row = (await db.execute(select(tbl.c.name).where(
+        tbl.c.id == subject_id, tbl.c.project_id == project_id))).first()
+    if row is None:
+        raise ApiError("not_found", "自动化用例不存在", 404,
+                       {"subject_type": subject_type, "subject_id": subject_id})
+    return str(row[0])
+
+
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_automation_link_add",
+    description="给功能用例关联一条自动化用例（接口/场景/UI/ADB；同项目同对象只挂一次）",
+    http={"method": "POST", "path": "/functional-cases/{case_id}/automation-links",
+          "tags": ["functional"], "status": 201},
+)
+async def functional_case_automation_link_add(
+    payload: schemas.AutomationLinkIn, ctx,
+) -> schemas.AutomationLinkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    case = await _case(ctx.db, payload.project_id, payload.case_id)
+    subject_name = await _automation_subject(
+        ctx.db, payload.project_id, payload.subject_type, payload.subject_id)
+    dup = (await ctx.db.execute(select(FunctionalCaseAutomationLink.id).where(
+        FunctionalCaseAutomationLink.project_id == payload.project_id,
+        FunctionalCaseAutomationLink.case_id == payload.case_id,
+        FunctionalCaseAutomationLink.subject_type == payload.subject_type,
+        FunctionalCaseAutomationLink.subject_id == payload.subject_id,
+    ))).scalar_one_or_none()
+    if dup is not None:
+        raise ApiError("conflict", "该自动化用例已关联到本功能用例", 409,
+                       {"case_id": payload.case_id, "subject_id": payload.subject_id})
+    row = FunctionalCaseAutomationLink(
+        project_id=payload.project_id, case_id=case.id,
+        subject_type=payload.subject_type, subject_id=payload.subject_id,
+        created_by=ctx.user_id,
+    )
+    ctx.db.add(row)
+    await ctx.db.commit()
+    return schemas.AutomationLinkOut(
+        id=row.id, case_id=row.case_id, subject_type=row.subject_type,
+        subject_id=row.subject_id, subject_name=subject_name,
+        created_by=row.created_by, created_at=schemas.iso(row.created_at))
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_automation_link_list",
+    description="列出功能用例关联的自动化用例（名字从对象表现读；对象已删则画 —）",
+    http={"method": "GET", "path": "/functional-cases/{case_id}/automation-links",
+          "tags": ["functional"], "status": 200},
+)
+async def functional_case_automation_link_list(
+    payload: schemas.AutomationLinkListIn, ctx,
+) -> schemas.AutomationLinkListOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id)
+    rows = (await ctx.db.execute(select(FunctionalCaseAutomationLink).where(
+        FunctionalCaseAutomationLink.project_id == payload.project_id,
+        FunctionalCaseAutomationLink.case_id == payload.case_id,
+    ).order_by(FunctionalCaseAutomationLink.created_at,
+               FunctionalCaseAutomationLink.id))).scalars().all()
+    names: dict[tuple[str, str], str] = {}
+    for st, tbl in AUTOMATION_SUBJECT_TABLES.items():
+        ids = [r.subject_id for r in rows if r.subject_type == st]
+        if ids:
+            for sid, nm in (await ctx.db.execute(select(tbl.c.id, tbl.c.name).where(
+                    tbl.c.id.in_(ids), tbl.c.project_id == payload.project_id))).all():
+                names[(st, str(sid))] = str(nm)
+    return schemas.AutomationLinkListOut(items=[
+        schemas.AutomationLinkOut(
+            id=r.id, case_id=r.case_id, subject_type=r.subject_type,
+            subject_id=r.subject_id,
+            subject_name=names.get((r.subject_type, r.subject_id)),
+            created_by=r.created_by, created_at=schemas.iso(r.created_at))
+        for r in rows
+    ], total=len(rows))
+
+
+@service(
+    perm="functional:case:update", effect="destructive",
+    name="functional_case_automation_link_delete",
+    description="解除功能用例与自动化用例的关联（只删关联行，不碰两侧对象）",
+    http={"method": "DELETE", "path": "/functional-cases/{case_id}/automation-links/{link_id}",
+          "tags": ["functional"], "status": 200},
+)
+async def functional_case_automation_link_delete(
+    payload: schemas.AutomationLinkDeleteIn, ctx,
+) -> OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    row = (await ctx.db.execute(select(FunctionalCaseAutomationLink).where(
+        FunctionalCaseAutomationLink.id == payload.link_id,
+        FunctionalCaseAutomationLink.project_id == payload.project_id,
+        FunctionalCaseAutomationLink.case_id == payload.case_id,
+    ))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "关联不存在", 404, {"link_id": payload.link_id})
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return OkOut(ok=True)
+
+
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_automation_status_sync",
+    description="计划内自动化用例执行完成后，按计划的「自动更新状态」开关回填功能用例状态",
+    http={"method": "POST", "path": "/functional-cases/automation-status-sync",
+          "tags": ["functional"], "status": 200},
+    tool=False,
+)
+async def functional_case_automation_status_sync(
+    payload: schemas.AutomationStatusSyncIn, ctx,
+) -> OkOut:
+    """run 终态 → 功能用例 case_status（仅在计划开关打开时生效）。
+
+    口径：passed → completed（跑通了），failed/error → underway（跑挂了要接着处理）。
+    「自动更新」只写 case_status，不覆盖人工执行结论（plan_functional_exec）——
+    那是两套真相：一个是用例当前处于流程哪一步，一个是这次计划执行得到什么结论。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    hit = (await ctx.db.execute(
+        select(RUN_RECORD.c.plan_id, PLAN_RECORD.c.automatic_status_update)
+        .select_from(RUN_RECORD.join(PLAN_RECORD, PLAN_RECORD.c.id == RUN_RECORD.c.plan_id))
+        .where(RUN_RECORD.c.id == payload.run_id,
+               RUN_RECORD.c.project_id == payload.project_id,
+               PLAN_RECORD.c.automatic_status_update.is_(True))
+    )).first()
+    if hit is None:
+        return OkOut(ok=True)  # 非计划 run（plan_id NULL）/ 开关未开 / 计划已删（plan_id 悬挂）
+    case_ids = (await ctx.db.execute(
+        select(FunctionalCaseAutomationLink.case_id).where(
+            FunctionalCaseAutomationLink.project_id == payload.project_id,
+            FunctionalCaseAutomationLink.subject_type == payload.subject_type,
+            FunctionalCaseAutomationLink.subject_id == payload.subject_id,
+        )
+    )).scalars().all()
+    if not case_ids:
+        return OkOut(ok=True)
+    target = "completed" if payload.status == "passed" else "underway"
+    # D322 判据改成「先读当前值再写」：原来是盲覆盖（一条 UPDATE 打全部 case_ids），
+    # 拿不到「从哪到哪」也就无从判断有没有变。只取当前值 ≠ target 的行——已经是目标态的
+    # 用例这次**什么都没变**，给它发一条「状态变化」是假事件（跑一次就通知一次的狼来了）。
+    rows = (await ctx.db.execute(
+        select(FunctionalCase).where(
+            FunctionalCase.project_id == payload.project_id,
+            FunctionalCase.id.in_(case_ids),
+            FunctionalCase.case_status != target,
+        )
+    )).scalars().all()
+    from_status = [(c, c.case_status) for c in rows]
+    for c in rows:
+        c.case_status = target
+        c.updated_by = ctx.user_id
+    await ctx.db.commit()
+    # OPERATOR 解的是 ctx.user_id = run 的触发人（core/automation_sync 把 actor 塞进 ctx）；
+    # 定时跑时它是空串，notify 侧按「解不出人就不写这一行」处理，不编「系统」这种主语。
+    if from_status:
+        await object_event(ctx.db, project_id=payload.project_id, object_type=OBJECT_TYPE,
+                           event=CASE_EVENT_STATUS_CHANGED,
+                           operator_id=ctx.user_id or None,
+                           objects=[_event_row(
+                               c, status_name=CASE_STATUS_LABEL[target],
+                               from_status=old,
+                               from_status_name=CASE_STATUS_LABEL.get(old, old))
+                               for c, old in from_status])
+    return OkOut(ok=True)

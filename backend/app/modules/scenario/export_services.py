@@ -41,7 +41,7 @@ from app.shared.tags import split_tags
 from app.shared.visibility import visible_clause
 
 # graph.REF_KINDS 同款列举（那边是 frozenset，导入它反而牵大依赖面——三元素照抄常量，
-# graph.py 改词表时这里由 test_scenario_export 的 refs 用例兜底）。
+# 词表改动由 tests/test_d364_subject_vocab_parity.py 的 S3/S4 腿钉住集合相等）。
 _REF_KINDS = ("api_case", "ui_case", "adb_case")
 
 
@@ -68,9 +68,12 @@ def _entry(s: Scenario) -> dict[str, Any]:
         "module_id": s.module_id,
         "step_graph": s.step_graph,
         "variables": dict(s.variables or {}),
+        "var_types": dict(s.var_types or {}),
         "fail_fast": bool(s.fail_fast),
         "max_runtime_ms": s.max_runtime_ms,
         "common_assertions": list(s.common_assertions or []),
+        # D392：CSV 数据集随快照往返（形状 = ScenarioCreateIn.tree_dataset）；NULL＝无数据集。
+        "tree_dataset": s.tree_dataset,
         "env_id": s.env_id,
         "project_public": s.project_public,
         # 保存期唯一口径的 T4 validate（空 = 合法图）：对**列原值**判定——非 dict 的图

@@ -40,6 +40,17 @@ export const tp = {
     // 浅色白字压 #B03A33 = 6.0；深色底是提亮红 #F08B84，白字只有 2.41 → 换深墨红 7.30。
     onDanger: "#FFFFFF",
   },
+  /**
+   * 实心主按钮的底色（2026-12-02 从品牌绿改为中性深墨）。
+   *
+   * 为什么不是 colorPrimary：主按钮与「品牌身份」是两件事。品牌绿留在链接、选中行、
+   * 进度与图表上；而一屏里最饱和的那块如果是按钮，读起来像营销页的 CTA——
+   * Linear / Vercel / GitHub 的首要动作一律是中性重色，就是这个道理。
+   * 只覆盖 Button 组件 token，不动全局 colorPrimary，所以链接与选中态仍是青竹绿。
+   */
+  action: {
+    primaryBg: "#1C2B26", primaryBgHover: "#263A32", primaryBgActive: "#14201B",
+  },
   // 功能域色（§11.6.3）：画布左边条/域标签都从这里取。
   // logic 与 skip 同值（#8B8E94）但**语义不同**——一个是「这是逻辑控件」，一个是「这步没跑」，
   // 所以分两个键而不是互相引用；改一个不该悄悄改掉另一个。
@@ -49,14 +60,26 @@ export const tp = {
   // 原值在浅底只有 2.9:1。现值是按**最暗的常用底**反解的——layout #F6F8F7 与选中底
   // #EAF6F1 上分别是 4.73 / 4.56，全 surface 过 4.5（上一版 #6B7680 在 hover 底只有 4.25）。
   // text-4 保持「禁用/极弱提示」不参与正文对比。
-  text: { 1: "#1F2833", 2: "#5F6B76", 3: "#667079", 4: "#B4BBC2" },
+  // 2026-12-02 重排色阶：原 2=#5F6B76 / 3=#667079 只差 6 级，肉眼分不出「次要」与「弱」，
+  // 于是满屏都读成一块灰。现在 2 压深（正文辅助）、3 退到元信息位、1 加深（标题更实），
+  // 四档在浅底分别是 15.6 / 7.1 / 5.2 / 2.9，1↔2↔3 的间距肉眼可辨且都过 WCAG AA。
+  text: { 1: "#1A222C", 2: "#47525E", 3: "#64707B", 4: "#9AA4AE" },
   bg: {
     layout: "#F6F8F7", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#FAFBFB",
     hover: "#F2F6F4", selected: "#EAF6F1",
   },
+  /**
+   * 模块树（2026-12-02 对齐 MeterSphere）：计数紫 + 行内动作蓝。
+   *
+   * 这两个色**不属于**本项目的品牌梯度，但模块树是「照 MS 复刻」的指定件：
+   * 计数 #783887 是 MS 的报数色，动作 #409EFF 是它的 Element 主蓝。混进 primary
+   * 会让主按钮/链接跟着变紫，所以单开一组语义 Token，只给 ModuleTree 用——
+   * 与「深色只换映射不改名」同规：深色各提亮一档保证暗底对比（计数 6.6、动作 7.8）。
+   */
+  tree: { count: "#783887", action: "#409EFF", rowBg: "#F5F7FA" },
   // 中性线同样按底反解：边框在**最深的容器底**（hover/selected 绿相底）上也 ≥1.3，
   // 否则卡片/输入框的边在带色区块里直接消失（实测旧值 #D8DFE4 在 selected 底 1.22）。
-  split: "#DCE1E6", border: "#CDD5DB", borderHover: "#B9C2CA", mask: "rgba(31,40,51,.45)",
+  split: "#E4E9ED", border: "#D3DAE0", borderHover: "#BEC7CF", mask: "rgba(31,40,51,.45)",
   /**
    * 状态徽标「浅底 + 深字 + 同相描边」（§11.6.2 的落地形态）。
    * 键名对齐 antd Tag 的预设色名：既有 35 处 `color="green"` 之类的调用点**不改**，
@@ -76,10 +99,15 @@ export const tp = {
     default: { fg: "#5F6B76", bg: "#F2F3F4", bd: "#D4D7D9" },
   },
   chart: ["#2BA47D", "#5B8FF9", "#9270CA", "#D48806", "#47A861", "#13A8A8", "#D3564F", "#8B8E94"],
-  font: "-apple-system, PingFang SC, HarmonyOS Sans SC, Microsoft YaHei, sans-serif",
+  // 2026-12-02：把 system-ui / Segoe UI 提到最前。Windows 上原来的栈直接落到雅黑，
+  // 英文与数字（IP、耗时、ID 全是它们）在 12–13px 下笔画糊成一团；Segoe UI 的数字
+  // 更挺拔，中文仍由 PingFang / 鸿蒙 / 雅黑逐级回退，跨平台观感不变。
+  font: "system-ui, -apple-system, Segoe UI, PingFang SC, HarmonyOS Sans SC, Microsoft YaHei, sans-serif",
   mono: "JetBrains Mono, Consolas, monospace",
-  /** 圆角角色表（§11.6.6）：2 微标 / 4 标签 / 6 控件 / 8 卡片 / 10 浮层 / 12 大面 / 999 胶囊。 */
-  radius: { xs: 2, sm: 4, md: 6, lg: 8, xl: 10, xxl: 12, pill: 999 },
+  /** 圆角角色表（§11.6.6）：2 微标 / 4 标签 / 5 控件 / 6 卡片 / 8 浮层 / 10 大面 / 999 胶囊。
+   *  2026-12-02 整体收一档：原 6/8/10/12 在 1px 描边上偏软，卡片看上去像「塑料圆片」；
+   *  6px 是 Linear / Vercel 一类工具型产品的常见卡片半径，硬朗但不锐。 */
+  radius: { xs: 2, sm: 4, md: 5, lg: 6, xl: 8, xxl: 10, pill: 999 },
   /** 字号阶梯（§11.6.6）：11 角标 / 12 辅助 / 13 表格控件 / 14 正文 / 16 区块 / 20 页标题 / 24 数值。 */
   fontSize: { xs: 11, sm: 12, md: 13, base: 14, lg: 16, xl: 20, xxl: 24 },
   /**
@@ -135,13 +163,25 @@ export const tpDark: typeof tp = {
     onDanger: "#2B1210",
   },
   domain: { api: "#7FA8F5", ui: "#BBA3E8", adb: "#6FC98A", logic: "#9AA6AF", pilot: "#4FC9C9" },
-  code: { bg: "#0A0F13", border: "#1E282F", text: "#E7EBEE", subtle: "#8A98A3" },
-  text: { 1: "#E6EAED", 2: "#A7B2BA", 3: "#8C99A4", 4: "#5A646C" },
-  bg: {
-    layout: "#0F1418", container: "#161C21", elevated: "#1B232A", tableHead: "#1B232A",
-    hover: "#1C242A", selected: "#122A23",
+  // 深底上中性深墨（#1C2B26）与背景几乎同色，主按钮会「消失」：深色仍用提亮品牌绿。
+  // 三档与全局 colorPrimary/Hover/Active 同值，因此深色的视觉与改版前逐像素一致。
+  action: {
+    primaryBg: "#52B391", primaryBgHover: "#6FD3AC", primaryBgActive: "#3FBF95",
   },
-  split: "#2C3740", border: "#39464F", borderHover: "#4C5B66", mask: "rgba(4,8,10,.62)",
+  code: { bg: "#0A0F13", border: "#1E282F", text: "#E7EBEE", subtle: "#8A98A3" },
+  // 深色同理整体上提一档：原 text-2/3 在 #161C21 上只有 6.4 / 5.0，且 4 几乎不可见；
+  // 深底上的灰字比浅底更容易「发虚」，这里统一往亮的一侧挪（3 与 2 拉开约 20 级）。
+  text: { 1: "#E9EEF2", 2: "#B9C3CB", 3: "#97A3AE", 4: "#6B767F" },
+  // 2026-12-02：底与卡原来只差 1.07（#0F1418 vs #161C21），卡片完全靠 1px 边框立起来，
+  // 一屏十几张卡就是「一堆描边方块」。底再压一档、卡再抬一档，靠**底色差**分层，
+  // 边框退回辅助角色——这是深色后台去塑料感最有效的一刀。
+  bg: {
+    layout: "#0C1115", container: "#171E24", elevated: "#1E262D", tableHead: "#1B232A",
+    hover: "#212A31", selected: "#122A23",
+  },
+  split: "#29333B", border: "#39454E", borderHover: "#4C5B66", mask: "rgba(4,8,10,.62)",
+  // 模块树：MS 的计数紫/动作蓝在暗底上原值只有 2.3/2.9，提亮到与 Tag 紫同档。
+  tree: { count: "#C9A6D8", action: "#7FA8F5", rowBg: "#212A31" },
   tag: {
     green: { fg: "#6FD3AC", bg: "#112A22", bd: "#1C3F33" },
     cyan: { fg: "#59D3D3", bg: "#0E2A2A", bd: "#173F3F" },
@@ -171,9 +211,9 @@ export const metrics = {
   siderW: 208,
   siderCollapsedW: 56,
   pageMax: 1600,
-  pagePad: 24,
-  pageHeadH: 56,
-  controlH: 32,
+  pagePad: 16,
+  // 2026-12-02：32 是 antd 默认，工具型后台里偏高；30 与 13px 正文正好成比例
+  controlH: 30,
 };
 
 export function tokensFor(mode: ThemeMode): typeof tp {

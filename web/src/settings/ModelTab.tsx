@@ -332,21 +332,25 @@ export default function ModelTab({ canManage, canCreate = false, canDelete = fal
 
   return (
     <div data-testid="tab-model" className="tp-fill-tab">
-      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center" }}>
-        <Input.Search allowClear placeholder="搜名字 / 模型标识 / 网关地址"
-          value={kwDraft} data-testid="model-search"
-          onChange={(e) => setKwDraft(e.target.value)}
-          onSearch={(v) => { setKwDraft(v); setKw(v.trim()); }}
-          style={{ maxWidth: 360 }} />
-      </div>
-      {canCreate && (
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 12 }}>
-          <Button type="primary" icon={<PlusOutlined />} data-testid="model-create-btn"
-            onClick={() => { setCreateErr(null); setCreateForm(blankCreate()); }}>
-            登记模型
-          </Button>
+      {/* 头部与全站列表同一条口径：左筛选 / 右动作，一条工具栏（.tp-filterbar）。
+          此前是两行各自 flex —— 搜索在左、新建在右，中间悬着一整行空白。 */}
+      <div className="tp-filterbar">
+        <div className="tp-filterbar-main">
+          <Input.Search allowClear placeholder="搜名字 / 模型标识 / 网关地址"
+            value={kwDraft} data-testid="model-search"
+            onChange={(e) => setKwDraft(e.target.value)}
+            onSearch={(v) => { setKwDraft(v); setKw(v.trim()); }}
+            style={{ width: 320 }} />
         </div>
-      )}
+        <div className="tp-filterbar-actions">
+          {canCreate && (
+            <Button type="primary" icon={<PlusOutlined />} data-testid="model-create-btn"
+              onClick={() => { setCreateErr(null); setCreateForm(blankCreate()); }}>
+              登记模型
+            </Button>
+          )}
+        </div>
+      </div>
       {failed && <Alert type="warning" showIcon style={{ marginBottom: 12 }}
         message={denied
           ? "模型列表没取到：这个账号现在没有 model:cfg:read（界面还留着管理员工号，后端权限已被收走）"

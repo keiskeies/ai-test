@@ -10,10 +10,11 @@ import {
   MAX_KEY_LENGTH,
   MAX_KEY_SEGMENTS,
   MAX_KEY_SEGMENT_LENGTH,
-  REF_KINDS,
+  REF_REQUIRED_KINDS,
   type LayoutMap,
   type StepNode,
 } from "./stepTypes";
+import { sqlConfigProblems, tcpConfigProblems } from "./dataStepConfig";
 
 // —— §7.4 序列化协议 ——
 
@@ -542,7 +543,9 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
       if (!nonEmptyStr(c.item_var)) miss.push("config.item_var");
       break;
     case "script":
-      if (!nonEmptyStr(c.code)) miss.push("config.code");
+      // D351：正文二选一——内联 code 或公共脚本引用 script_id；都缺才算缺正文（与 graph.py._required_config 同尺）。
+      if (!nonEmptyStr(c.code) && !nonEmptyStr(c.script_id))
+        miss.push("config.code 或 config.script_id（二选一：内联脚本 / 公共脚本引用）");
       break;
     case "extract": {
       const rules = c.rules;
@@ -576,6 +579,17 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
       }
       break;
     }
+    case "sql_request":
+      if (!nonEmptyStr(c.data_source)) miss.push("config.data_source（环境数据库配置里的数据源 id）");
+      if (!nonEmptyStr(c.sql)) miss.push("config.sql");
+      break;
+    case "tcp_request":
+      if (!nonEmptyStr(c.host)) miss.push("config.host");
+      if (!(isPlainInt(c.port) && (c.port as number) >= 1 && (c.port as number) <= 65535)) {
+        miss.push("config.port（1..65535 的整数）");
+      }
+      if (typeof c.payload !== "string") miss.push("config.payload（要发送的内容）");
+      break;
     default:
       break;
   }
@@ -632,11 +646,18 @@ function valWalk(
       push(v, key, "break_outside_loop",
         kind + " 只能出现在 loop / foreach 内部，否则执行时没有任何循环可以跳出", p);
     }
-    if ((REF_KINDS as readonly string[]).includes(kind) && !nonEmptyStr(node.ref)) {
-      push(v, key, "missing_ref", kind + " 缺少 ref：要知道这一步到底跑哪个用例", p);
+    if ((REF_REQUIRED_KINDS as readonly string[]).includes(kind) && !nonEmptyStr(node.ref)) {
+      push(v, key, "missing_ref", kind + " 缺少 ref：要知道这一步到底跑"
+        + (kind === "scenario" ? "哪个子场景" : "哪个用例"), p);
     }
     for (const m of requiredConfig(kind, node.config ?? undefined)) {
       push(v, key, "missing_config", kind + " 缺少必填配置 " + m, p);
+    }
+    // D395：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems 同尺。
+    if (kind === "sql_request" || kind === "tcp_request") {
+      const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
+      const problems = kind === "sql_request" ? sqlConfigProblems(cfg) : tcpConfigProblems(cfg);
+      for (const m of problems) push(v, key, "bad_node", kind + " 的 " + m, p + ".config");
     }
 
     if (!(CONTAINER_KINDS as readonly string[]).includes(kind)) {

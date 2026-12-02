@@ -155,6 +155,132 @@ OpenAPI 导入不变，执行层只读前两位；左栏宽度改为 clamp(340,2
 D289 功能用例/缺陷新建编辑页复刻 MS v2 表单：两栏满高记录编辑器（内容左、属性右），
 功能用例补前置条件/步骤/备注/用例状态（迁移 0060），缺陷补新建状态下拉与 Markdown
 内容区；`.tp-api-editor` 泛化为 `.tp-record-editor`，三处编辑器共用。
+D291 实机逐弹窗对照后补三处：功能用例列表补「用例状态」列并开放统计第 5 轴
+（三档固定列出、词表外值另起一组）；用例评审补标签全链（迁移 0061 + 创建/编辑/
+列表/详情/精确筛选，FIND_IN_SET 不用 LIKE）；场景列表补「创建时间」列
+（后端 ScenarioOut 本来就有，纯回显不造列）。
+D292–D295 把此前判为「新域/顺延」的项全部落地：测试计划两开关（自动更新状态、
+允许关联重复用例）做成真开关并接线自动化状态回填；场景列表补版本/创建人/运行环境/
+通过率；报告中心补「场景/用例」分栏与报告类型；新增三个领域模块——性能测试
+（perf_case/perf_run/perf_run_sample，同进程 asyncio 真并发压测 + 报告页）、
+公共用例库（快照条目 + 授权 + 复制回项目）、项目版本（project_version + 五类资产
+version_id + 版本管理页）。迁移 0062–0065。
+
+D296 把「仍未做」清单逐项裁决：评审补「创建 → 规划&执行」两步入场（拆掉创建弹窗的
+必选拦截，建完直接进详情页）；场景编辑器补版本下拉（改草稿、保存落库、进脏判定）；
+五类资产的 `version_id` 加存在性校验（脏 id 422，跨项目借用同样 422，更新时 null = 解绑）；
+新增「版本视图」页（按版本看五类资产规模，在库与含回收站两个口径）+ 顶栏全局版本切换器
+（与四个列表共用一份真相，默认「全部版本」）。门禁全量实跑：后端 **2130 passed / 0 failed**，
+前端 **2221 passed / 138 files**，`lint-imports` 4 kept / 0 broken，迁移头 0065 单头
+（后端进程退出码 1 来自收尾时清理 pytest 临时目录触发的环境批量删除保护，不是红；
+判据见台账 §94.5）。
+
+D297 起按「左侧菜单用自有布局、其余页面对齐 MS」推进页面**容器层**：
+
+- **D297 功能用例「列表 / 脑图」双视图**：脑图占满右栏、左树常驻、全屏只收左树、
+  开过保活，不再用 760 宽抽屉。
+- **D298 计划详情页签化**：关联用例 / 计划缺陷 / 计划报告三个页签（`forceRender` 保住
+  未激活页的内容与「没权限」说明条）；再拆「功能/接口/场景/UI/性能」五页签要后端
+  `plan_link_list` 先支持 `subject_type` 过滤，未做。
+- **D299 场景多标签页**：先把 `scene/store.ts` 从模块级单例改成 `createSceneStore()` 工厂 +
+  Provider（单例下两个编辑器共用一份 graph，那样的多开是假的），再在场景页加页签——
+  列表固定第一格、切走只 `display:none` 不卸载、关脏页签先确认、`/scene/:id` 深链保留。
+  另加两条契约：实例隔离单测 + **扫源码**禁止组件再用 `useSceneStore.getState()`
+  取当前画布（单例时代那种「在 B 标签保存、存的是默认那份图」的 bug 测试测不出来）。
+- **D300 计划详情「按类型看」**：`plan_link_list` 加 `subject_type` 过滤（词表外的值 422，
+  不是静默回空表），关联用例卡内六格「全部/功能/接口/场景/UI/性能」角标读 `/status` 现算。
+  过滤必须走服务端——关联表是分页的，前端本地分组会让分母不对（页码跳、`total` 骗人）。
+- **D301 功能用例详情补齐「用例内容」**：`precondition` / `steps` / `remark` / `case_status`
+  四列一直在库里、抽屉里能改，**详情页一个字都不显示**——点进去看不到「这条用例怎么执行」。
+  现在主栏首卡补齐四项（步骤表行内可编辑、可加删），保存走同一条 `PATCH`；页面从七张卡纵向
+  堆叠改成两栏（主栏内容 + 侧栏属性/评审/档案常驻）。该页此前**零测试**，本轮补 6 条。
+- **D302 三个详情页逐列对账**（方法：拿表列清单对页面渲染字段，差集即缺档）：
+  缺陷详情补**编号**、**回收站态**（删除人/时间，与工作流状态是两个轴）、**档案**（创建人/最后更新人）；
+  UI/ADB 用例详情补**可见性**（`project_public` 真被 `visibility.py` 用来拦行，此前新建写死 true
+  且无入口）与**上次执行**（`last_run_*` 一直在出参里、列表也在用，详情不提）。
+  两条当时查明不做：用例级 `enabled` **全后端零处读取**（做成开关就是假控件，要先定语义）；
+  UI/ADB 的**模块维度**（`ui-modules` 五端点齐全、前端零使用，是一整块）。
+- **D303/D304 UI 与 ADB 用例页接模块树**：`/ui-modules` 与 `/adb-modules` 五端点早就在，
+  前端只有元素库页在用——两页改成主从两栏（左树 / 右列表），左树选中按 `module_id`
+  **直属**过滤（与徽标同一把尺子，单边改子树就出「徽标 3、列表 7」），并补「未分类」入口
+  （后端 `unfiled_only` 一直没界面）。共用树的两处硬修：数据异步到达后子模块看不见
+  （`defaultExpandAll` 只在首挂生效 → 展开态改受控）、`toModNode` 提到 `shared` 三处共用。
+- **D305 用例详情「所属模块」**：UI/ADB 详情各加模块下拉（回收站模块不是合法落点），
+  保存发 `module_id` + **`module_set: true`**——PATCH 里 `null`（未分类）与「不改」同形，
+  没有声明位就永远清不掉模块。
+- **D306 停用 = 拒绝入列**（业主定调）：`enabled` 终于有了真实读者——计划挂对象时
+  `_subject()` 拦停用的 UI/ADB 用例，回 **409 `subject_disabled`**（带用例名，不是「不存在」）。
+  前端关联选择器里停用行标「已停用」、选中给说明，后端仍是唯一判据。
+  **明确不做**：已入列后被停用的用例执行时照跑——这刀只裁「入列」，执行语义未定调。
+- **D308 停用 = 拒绝正式执行**（D306 裁定在执行侧的另一半）：`ui_case_run` / `adb_case_run` /
+  `adb_case_engine_run` 在 `new_run` **之前**拦停用 → 409 `subject_disabled`（场景引擎把它折成
+  步骤 error，不静默跳过）；**调试不拦**（调试不产生正式结论）。配套补操作面：两详情页「启用」
+  Switch、两列表直列直切（无 update 位仍只读）——没有它 `enabled` 永远是 true，拦截不触发。
+- **D309 场景设置**：失败即停 / 执行超时 / 可见性三项在库与 store 里都有、**控件没有**
+  （`setFailFast`/`setMaxRuntimeMs` 零调用、`project_public` 连 store 都没）。新增场景设置弹窗，
+  三项走同一份草稿、保存才落库；超时界面秒/库里毫秒，清空 = 跟随全局默认。同刀补性能报告
+  「实际耗时」（`actual_seconds` 一直没上屏）与其 5 条测试（此前零覆盖）。
+- **D310/D311 两个零使用端点**：模板作用域标签（`/template-enable-config`）、平台运维页
+  「系统与许可」块（`/system/license`，无 `system:info:read` 整块不渲染且不发请求）。
+  扫尾：364 个端点里前端零调用的只剩两个内部口（automation-sync / cap-check）与一个被
+  `org_list` 覆盖的 `my-orgs`。
+- **D307 批量移动到模块**：`/ui-cases/batch-move` 与 `/adb-cases/batch-move`（挂 `*:case:update`），
+  全有或全无、`module_id` 缺省 = 未分类（端点语义即移动，不需要单条 PATCH 那种 `module_set`
+  声明位）。两页批量条加「移动到模块」+ 单选弹窗；批量条显示条件从 `canDelete` 放宽到
+  `canDelete || canUpdate`（否则成员能做的移动被藏掉）。另：点着左树选中的模块点「新建」，
+  新用例经 `?module=` 直接落在那个模块。
+- **D312 浮层「点开什么都没有」的系统修正**（业主实机，DevTools 里先看到的是一条 500）：
+  项目下拉点开只闪一下滚动条。根因不在我们的组件——`rc-motion` 的入场是两拍（挂载给
+  `-appear-prepare`（opacity 0），下一帧才换 `-appear-active`），`@rc-component/trigger` 的
+  useAlign 首帧若量到入场 `transform: scale(0)` 的 0 宽高就直接 `return` 且不置 ready
+  （弹层留在 `-1000vw/-1000vh`，把 `scrollWidth` 撑到 10188）。被节流/被遮挡的渲染环境
+  拿不到那一帧 → 浮层永久不可见。修在 `styles.css` **一处**：所有 antd 浮层入/退场首帧
+  钉成终态（入场 opacity 1 / transform none；退场 opacity 0 + pointer-events none），
+  动画计时不动、rc-motion 的回收逻辑不动。**没有逐组件自绘**（D290 那条老路只保留原样，
+  不再扩散）。实测同一页面在「rAF 被节流成 1.2s 一帧」的模拟环境里：修前 opacity 恒 0、
+  修后点开即见且位置正确。
+- **D313 项目快照不再盲信**：`tp_project` 里的项目被删/换库之后，顶栏一直显示那串旧 uuid、
+  全站对着它发请求（实测 `ab8974c1…` 库里已不存在 → `/projects/{id}` 403）。bootstrap 现在
+  一律回拉一次 `/projects/{id}`：**403/404 清快照**退回「先选项目」，其它错误保留（网络抖动
+  不该把人的项目抹掉）；顶栏在服务端列表里找不到当前项目时也不再拿 uuid 当项目名。
+- 附带：开发库停在 0060（`project_version` 表不存在）导致 `/project-version-options` 500 ——
+  `scripts/migrate_dev.py` 升到 0065。「测试全绿 ≠ 演示库可用」那条老坑又重演了一次。
+- **D314 「点一下闪一下就没反应」的真正病根 = message 横幅盖住顶栏**：上面 D312 打错了靶子。
+  业主补了一句「右上角系统管理员也点不动」才指向共性——两个都是顶栏控件。用**真实鼠标**
+  `mouse.move/down/up` 复现（脚本 `element.click()` 会强制命中元素本身、绕过遮挡，所以之前
+  一百遍都是绿的）：`mousedown` 的 `e.target` 是 `path`，`elementFromPoint` 链是
+  `anticon-check-circle → ant-message-notice-wrapper`。项目切换的 `message.success` 默认
+  `top:8`、容器横贯视口，把 56px 顶栏两个控件全盖住。修在入口层两处：
+  `main.tsx` 的 `message.config({top:64})` + `.ant-message{pointer-events:none}`（提示条自身
+  仍可点），不动 159 处调用点。**这两处还不够，见 D317**：antd 的 notice 子节点继承
+  `auto` 且宽 1050px，旧页面仍会被它吞掉点击。
+- **D315 表格列被压成竖排**：antd 用对了，但没告诉它「表比容器宽」。场景页业务列宽合计
+  1796px、容器 631px，Table 默认 `table-layout:auto` 把名称列压成 57px、ID 列 29px——
+  中文一字一行、表头撑到 100px。对照接口页设了 `scroll.x`，列宽全按定义生效。
+  18 个 AdminTable 页面里 15 个有同样病根。修在适配层：`AdminTable.tsx` 按业务列 `width`
+  合计（≥3 列且 ≥800px）写 `--tp-table-min`，`styles.css` 用它给 table 设 `min-width`，
+  容器横向滚。**没走 scroll.x**：那条路让 rc-table 在 jsdom 下多渲染一套表头、打挂 12 条
+  既有测试。实测表头 100→47px、列宽 63–195px；新增 `AdminTable.test.tsx` 3 条。
+  （`ant-admin` 脚手架与 Ant Design Pro 是两个项目；本站用的是后者的 ProLayout/ProTable
+  组件库，表格不是自研。）
+- **D316 窄视口顶栏不再把「系统管理员」挤成两行/裁成半截**：768px 实测用户名从 65×17
+  变成 39×39 的两行竖排——顶栏 6 个操作项合计约 646px 固定，用户项是唯一能收缩的。
+  修在样式层：≤1200px 直接隐藏用户名只留 26px 头像（完整姓名在头像下拉里，宁可隐藏也
+  不显示半截字）；≤1150px 搜索框退成 36px 图标钮（点击仍开命令面板）；≤900px 隐藏
+  顶栏版本切换、项目框收窄到 160px。1076px（业主截图宽度）深浅两色实测全部单行齐整，
+  宽屏逐像素不变。
+- **D317 项目选择框「掉下去看不见」= 提示条四层里只有最外层被放行**：业主再发 1076px
+  暗色截图，点「演示商城」后下拉一次都没出现。实测 antd message 的 DOM 四层
+  （`.ant-message` → `.ant-message-notice-wrapper` → `.ant-message-notice` →
+  `.ant-message-notice-content`）前三层全是整行 1050px，只有最内层气泡 104px。
+  D314 只给最外层设了 `pointer-events:none`，又把 wrapper 设回 `auto`，
+  notice 继承 `auto` 后照样吞掉顶栏点击；`main.tsx` 的 `top:64` 只在刷新后的新页面生效，
+  旧页面仍停 `top:8`。修法：中间两层也钉 `none`，命中权限只给最内层气泡；
+  同时补回被顶栏样式编辑挤掉的 D312 浮层首帧兜底（入场 opacity 1/transform none、
+  退场 opacity 0/pointer-events none，**不动 animation**，否则 rc-motion 等不到
+  `animationend` 会留 ghost）。真实鼠标复现：修前 `elementFromPoint` 命中
+  `.ant-message-notice`、下拉 0 个；修后命中 `.ant-select-selection-item`、下拉 1 个且
+  opacity 1。`theme.drift.test.ts` 加 2 条源码契约，防止这两块再被改丢。
 
 `ui_case` / `adb_case` 两种步骤类型在 1B **保存即报错**并写明「1C/1D 开放」，
 不会让你把场景跑到第 7 步才发现那一步没人执行。1C 起 `ui_case` 有真执行器
@@ -221,10 +347,18 @@ cd backend
 cd ../web && pnpm install && pnpm build
 # 1C 起多一件（只做一次）：UI 用例执行要真浏览器（版本配对见手册 §0.2）
 pnpm exec playwright install chromium
-TP_BACKEND=http://127.0.0.1:8320 npx vite preview --host 127.0.0.1 --port 5173 --strictPort
+TP_BACKEND=http://127.0.0.1:8320 npx vite preview --host :: --port 5173 --strictPort
 ```
 
 打开 http://127.0.0.1:5173（默认管理员见 `backend/.env` 的 `TP_BOOTSTRAP_*`）。
+
+> **为什么绑定 `::` 而不是 `127.0.0.1`**（2026-11-25 业主实机）：Windows 上 `localhost`
+> 优先解析到 IPv6 `::1`，只绑 IPv4 时页面靠浏览器回退还能打开，但 HMR 的 WebSocket
+> 走 `::1` 连不上——改完 CSS/TSX 后业主那边的预览面板拿到的还是旧代码，同一条 bug
+> 「修了等于没修」。`--host ::` 让 IPv4/IPv6 双栈都监听（`netstat` 可见 `[::]:5173`
+> 与 `0.0.0.0:5173` 同时在），`http://localhost:5173` 与 `http://127.0.0.1:5173`
+> 都能直连，热更新不再断。改代码后如果界面没变化，先用 Ctrl+Shift+R 硬刷新确认
+> 拿到的是新代码，再谈逻辑。
 Windows 上 8000 常落在 Hyper-V 保留段里，所以演示统一用 8320（详见手册 §1）。
 
 ## 新机自举（第一次 clone 要先补的那一步）

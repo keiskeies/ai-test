@@ -1,0 +1,590 @@
+"""环境高级配置（§7.5）：证书 / 数据库 / TCP / 全局认证 / 全局断言提取 / 双超时。
+
+全部住在 `environment.config` JSON 里，不新增列、不新增迁移。本模块负责四件事：
+
+1. 读侧取值（缺省即旧行为，脏行跳过而不是 500）；
+2. 写侧校验（422，口径与执行侧同源）；
+3. 敏感字段加解密与脱敏（GET 永不回明文/密文，更新缺键=保留旧密文）；
+4. 执行侧解析（解密明文、经 REGISTRY 取证书 blob、PKCS12→PEM），仅供 http=None 的 env_resolve。
+
+分段的「未知键」一律 422（拼错不能静默吞掉）；顶层其余键继续放行，保持 config 自由 JSON 的向前兼容。
+"""
+from __future__ import annotations
+
+import base64
+import copy
+from typing import Any
+
+from app.core.errors import ApiError
+from app.core.registry import REGISTRY
+from app.core.security import dec_key, enc_key
+from app.shared.assertions import assertion_config_problems, prune_rows
+from app.shared.extract import EXTRACT_SOURCES
+from app.shared.tls_material import TlsMaterialError, normalize_tls_material
+
+AUTH_TYPES: tuple[str, ...] = ("none", "basic", "bearer", "digest")
+CERT_MODES: tuple[str, ...] = ("none", "pem", "pkcs12")
+DB_TYPES: tuple[str, ...] = ("mysql", "postgresql", "sqlserver", "oracle")
+DB_DEFAULT_PORTS: dict[str, int] = {
+    "mysql": 3306, "postgresql": 5432, "sqlserver": 1433, "oracle": 1521,
+}
+DB_OPTION_KEYS: dict[str, set[str]] = {
+    "mysql": {"charset"},
+    "postgresql": {"sslmode"},
+    "sqlserver": {"driver", "TrustServerCertificate"},
+    "oracle": {"service_name"},
+}
+TCP_DEFAULTS: dict[str, Any] = {
+    "classname": "TCPClientImpl",
+    "re_use_connection": True,
+    "nodelay": False,
+    "close_connection": False,
+}
+MAX_DATABASES = 50
+MAX_ENV_ASSERTIONS = 100
+MAX_ENV_EXTRACTORS = 100
+MAX_CERT_BYTES = 1024 * 1024
+MAX_TIMEOUT_MS = 600000
+
+_ASSERTION_KEYS = {"type", "path", "expected", "code", "timeout_ms", "enabled"}
+_EXTRACTOR_KEYS = {"var", "from", "expr"}
+_DB_KEYS = {"id", "name", "type", "host", "port", "database", "username",
+            "password", "password_enc", "connect_timeout_ms", "options"}
+_TCP_KEYS = set(TCP_DEFAULTS)
+_TIMEOUT_KEYS = {"connect_ms", "response_ms"}
+_AUTH_KEYS = {"type", "config"}
+_AUTH_CONFIG_KEYS = {"username", "password", "password_enc", "token", "token_enc"}
+_CERT_KEYS = {"mode", "client_cert_blob_id", "client_key_blob_id", "pkcs12_blob_id",
+              "ca_blob_id", "password", "password_enc"}
+
+
+def _v(config: dict | None, key: str) -> Any:
+    return (config or {}).get(key)
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _bad(message: str) -> ApiError:
+    return ApiError("validation_error", message, 422)
+
+
+def _unknown_keys(obj: dict, allowed: set[str], label: str) -> None:
+    extra = sorted(set(obj) - allowed)
+    if extra:
+        raise _bad(label + " 不支持的字段：" + "、".join(extra))
+
+
+def _positive_int(value: Any, label: str, *, maximum: int = MAX_TIMEOUT_MS) -> int:
+    if not _is_int(value):
+        raise _bad(label + " 必须是整数")
+    if value < 1 or value > maximum:
+        raise _bad(label + " 必须在 1.." + str(maximum) + " 之间")
+    return int(value)
+
+
+# ══════════ 读侧取值（脏行跳过，缺省即旧行为） ══════════
+def timeouts_config(config: dict | None) -> dict[str, int]:
+    raw = _v(config, "timeouts")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key in ("connect_ms", "response_ms"):
+        val = raw.get(key)
+        if isinstance(val, int) and not isinstance(val, bool) and 0 < val <= MAX_TIMEOUT_MS:
+            out[key] = val
+    return out
+
+
+def auth_config(config: dict | None) -> dict[str, Any]:
+    raw = _v(config, "auth")
+    return copy.deepcopy(raw) if isinstance(raw, dict) else {}
+
+
+def assertions_config(config: dict | None) -> list[dict[str, Any]]:
+    raw = _v(config, "assertions")
+    if not isinstance(raw, list):
+        return []
+    return [copy.deepcopy(row) for row in raw if isinstance(row, dict)]
+
+
+def extractors_config(config: dict | None) -> list[dict[str, Any]]:
+    raw = _v(config, "extractors")
+    if not isinstance(raw, list):
+        return []
+    return [copy.deepcopy(row) for row in raw if isinstance(row, dict)]
+
+
+def certificate_config(config: dict | None) -> dict[str, Any]:
+    raw = _v(config, "certificate")
+    return copy.deepcopy(raw) if isinstance(raw, dict) else {}
+
+
+def databases_config(config: dict | None) -> list[dict[str, Any]]:
+    raw = _v(config, "databases")
+    if not isinstance(raw, list):
+        return []
+    return [copy.deepcopy(row) for row in raw if isinstance(row, dict)]
+
+
+def tcp_config(config: dict | None) -> dict[str, Any]:
+    raw = _v(config, "tcp")
+    if not isinstance(raw, dict):
+        return {}
+    out = dict(TCP_DEFAULTS)
+    for key, default in TCP_DEFAULTS.items():
+        val = raw.get(key)
+        if isinstance(default, bool):
+            out[key] = val if isinstance(val, bool) else default
+        elif isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    return out
+
+
+# ══════════ 脱敏（GET / 列表 / 复制 / 审计快照） ══════════
+def sanitize_config(config: dict | None) -> dict[str, Any] | None:
+    """删掉所有密文与明文，只留 `*_set` 布尔；其它键原样保留。"""
+    if config is None:
+        return None
+    if not isinstance(config, dict):
+        return {}
+    out = copy.deepcopy(config)
+    auth = out.get("auth")
+    if isinstance(auth, dict):
+        cfg = auth.get("config")
+        if isinstance(cfg, dict):
+            had_pwd = isinstance(cfg.pop("password_enc", None), str)
+            had_token = isinstance(cfg.pop("token_enc", None), str)
+            cfg.pop("password", None)
+            cfg.pop("token", None)
+            cfg["password_set"] = had_pwd
+            cfg["token_set"] = had_token
+    dbs = out.get("databases")
+    if isinstance(dbs, list):
+        for row in dbs:
+            if isinstance(row, dict):
+                row["password_set"] = isinstance(row.pop("password_enc", None), str)
+                row.pop("password", None)
+    cert = out.get("certificate")
+    if isinstance(cert, dict):
+        cert["password_set"] = isinstance(cert.pop("password_enc", None), str)
+        cert.pop("password", None)
+    return out
+
+
+# ══════════ 写侧封装（加密 + 保留旧密文） ══════════
+def _reject_enc(value: Any, label: str) -> None:
+    if isinstance(value, dict) and ("password_enc" in value or "token_enc" in value):
+        raise _bad(label + " 不允许提交 *_enc 字段；请改传 password/token 明文，由服务端加密")
+
+
+def _seal_auth(new: Any, old: Any) -> Any:
+    if new is None:
+        return None
+    if not isinstance(new, dict):
+        return new
+    auth = copy.deepcopy(new)
+    auth.pop("password_set", None)
+    auth.pop("token_set", None)
+    cfg = auth.get("config")
+    if cfg is None:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        return auth
+    _reject_enc(cfg, "auth.config")
+    old_cfg = ((old or {}).get("config") if isinstance(old, dict) else {}) or {}
+    old_cfg = old_cfg if isinstance(old_cfg, dict) else {}
+    old_type = old.get("type") if isinstance(old, dict) else None
+    auth_type = auth.get("type")
+    sealed: dict[str, Any] = {}
+    if "username" in cfg:
+        sealed["username"] = cfg["username"]
+    if auth_type in ("basic", "digest"):
+        if "password" in cfg:
+            pwd = cfg.get("password")
+            if not isinstance(pwd, str):
+                raise _bad("auth.config.password 必须是字符串")
+            if pwd:
+                sealed["password_enc"] = enc_key(pwd)
+        elif old_type == auth_type and isinstance(old_cfg.get("password_enc"), str):
+            sealed["password_enc"] = old_cfg["password_enc"]
+    elif auth_type == "bearer":
+        if "token" in cfg:
+            token = cfg.get("token")
+            if not isinstance(token, str):
+                raise _bad("auth.config.token 必须是字符串")
+            if token:
+                sealed["token_enc"] = enc_key(token)
+        elif old_type == "bearer" and isinstance(old_cfg.get("token_enc"), str):
+            sealed["token_enc"] = old_cfg["token_enc"]
+    auth["config"] = sealed
+    return auth
+
+
+def _seal_databases(new: Any, old: Any) -> Any:
+    if new is None:
+        return None
+    if not isinstance(new, list):
+        return new
+    old_by_id = {
+        row.get("id"): row for row in (old or [])
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
+    }
+    out: list[Any] = []
+    for row in new:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        db = copy.deepcopy(row)
+        db.pop("password_set", None)
+        _reject_enc(db, "databases")
+        if "password" in db:
+            pwd = db.pop("password")
+            if not isinstance(pwd, str):
+                raise _bad("databases.password 必须是字符串")
+            if pwd:
+                db["password_enc"] = enc_key(pwd)
+        else:
+            prev = old_by_id.get(db.get("id"))
+            if isinstance(prev, dict) and isinstance(prev.get("password_enc"), str):
+                db["password_enc"] = prev["password_enc"]
+        out.append(db)
+    return out
+
+
+def _seal_certificate(new: Any, old: Any) -> Any:
+    if new is None:
+        return None
+    if not isinstance(new, dict):
+        return new
+    cert = copy.deepcopy(new)
+    cert.pop("password_set", None)
+    if "password_enc" in cert:
+        raise _bad("certificate 不允许提交 password_enc；请改传 password 明文，由服务端加密")
+    if cert.get("mode", "none") == "none":
+        return {"mode": "none"}
+    if "password" in cert:
+        pwd = cert.pop("password")
+        if not isinstance(pwd, str):
+            raise _bad("certificate.password 必须是字符串")
+        if pwd:
+            cert["password_enc"] = enc_key(pwd)
+    elif isinstance(old, dict) and isinstance(old.get("password_enc"), str):
+        cert["password_enc"] = old["password_enc"]
+    return cert
+
+
+def seal_config(new: dict | None, old: dict | None) -> dict | None:
+    """写入口统一封装：脱敏键剥掉、明文加密、缺省密码沿用旧密文。"""
+    if new is None:
+        return None
+    if not isinstance(new, dict):
+        raise _bad("config 必须是对象")
+    out = copy.deepcopy(new)
+    if "auth" in out:
+        out["auth"] = _seal_auth(out.get("auth"), (old or {}).get("auth"))
+    if "databases" in out:
+        out["databases"] = _seal_databases(out.get("databases"), (old or {}).get("databases"))
+    if "certificate" in out:
+        out["certificate"] = _seal_certificate(
+            out.get("certificate"), (old or {}).get("certificate"))
+    if isinstance(out.get("assertions"), list):
+        out["assertions"] = prune_rows([r for r in out["assertions"] if isinstance(r, dict)])
+    if isinstance(out.get("extractors"), list):
+        out["extractors"] = prune_rows([r for r in out["extractors"] if isinstance(r, dict)])
+    return out
+
+
+# ══════════ 写侧校验（422） ══════════
+def _validate_timeouts(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("timeouts 必须是对象")
+    _unknown_keys(raw, _TIMEOUT_KEYS, "timeouts")
+    for key in _TIMEOUT_KEYS:
+        if key in raw:
+            _positive_int(raw[key], "timeouts." + key)
+
+
+def _validate_auth(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("auth 必须是对象")
+    _unknown_keys(raw, _AUTH_KEYS, "auth")
+    auth_type = raw.get("type", "none")
+    if auth_type not in AUTH_TYPES:
+        raise _bad("auth.type 不支持：" + repr(auth_type))
+    cfg = raw.get("config")
+    if cfg is None:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        raise _bad("auth.config 必须是对象")
+    _unknown_keys(cfg, _AUTH_CONFIG_KEYS, "auth.config")
+    if auth_type == "none":
+        if cfg:
+            raise _bad("auth.type=none 时 config 必须为空")
+        return
+    username = cfg.get("username")
+    if not isinstance(username, str) or not username.strip():
+        raise _bad("auth.type=" + str(auth_type) + " 缺 username")
+    if auth_type in ("basic", "digest"):
+        if not isinstance(cfg.get("password_enc"), str) or not cfg["password_enc"]:
+            raise _bad("auth.type=" + str(auth_type) + " 缺 password")
+    if auth_type == "bearer":
+        if not isinstance(cfg.get("token_enc"), str) or not cfg["token_enc"]:
+            raise _bad("auth.type=bearer 缺 token")
+
+
+def _validate_assertions(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        raise _bad("assertions 必须是数组")
+    if len(raw) > MAX_ENV_ASSERTIONS:
+        raise _bad("assertions 最多 " + str(MAX_ENV_ASSERTIONS) + " 条")
+    problems = assertion_config_problems(raw)
+    if problems:
+        raise _bad(problems[0])
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict):
+            continue
+        _unknown_keys(row, _ASSERTION_KEYS, "assertions[" + str(i) + "]")
+
+
+def _validate_extractors(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        raise _bad("extractors 必须是数组")
+    if len(raw) > MAX_ENV_EXTRACTORS:
+        raise _bad("extractors 最多 " + str(MAX_ENV_EXTRACTORS) + " 条")
+    for i, row in enumerate(raw):
+        if not isinstance(row, dict):
+            raise _bad("extractors[" + str(i) + "] 必须是对象")
+        _unknown_keys(row, _EXTRACTOR_KEYS, "extractors[" + str(i) + "]")
+        var = row.get("var")
+        if not isinstance(var, str) or not var.strip():
+            raise _bad("extractors[" + str(i) + "].var 不能为空")
+        src = row.get("from", "last_response")
+        if src not in EXTRACT_SOURCES:
+            raise _bad("extractors[" + str(i) + "].from 不支持：" + repr(src))
+        if src != "status" and (not isinstance(row.get("expr"), str) or not row["expr"].strip()):
+            raise _bad("extractors[" + str(i) + "].expr 不能为空")
+
+
+def _validate_certificate(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("certificate 必须是对象")
+    _unknown_keys(raw, _CERT_KEYS, "certificate")
+    mode = raw.get("mode", "none")
+    if mode not in CERT_MODES:
+        raise _bad("certificate.mode 不支持：" + repr(mode))
+    if mode == "none":
+        return
+    def _blob_id(key: str, required: bool) -> None:
+        val = raw.get(key)
+        if val is None and not required:
+            return
+        if not isinstance(val, str) or not val.strip():
+            raise _bad("certificate." + key + " 不能为空")
+    if mode == "pem":
+        _blob_id("client_cert_blob_id", True)
+        _blob_id("client_key_blob_id", True)
+    else:
+        _blob_id("pkcs12_blob_id", True)
+    _blob_id("ca_blob_id", False)
+
+
+def _validate_databases(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        raise _bad("databases 必须是数组")
+    if len(raw) > MAX_DATABASES:
+        raise _bad("databases 最多 " + str(MAX_DATABASES) + " 条")
+    seen: set[str] = set()
+    for i, row in enumerate(raw):
+        label = "databases[" + str(i) + "]"
+        if not isinstance(row, dict):
+            raise _bad(label + " 必须是对象")
+        _unknown_keys(row, _DB_KEYS, label)
+        db_id = row.get("id")
+        if not isinstance(db_id, str) or not db_id.strip():
+            raise _bad(label + ".id 不能为空")
+        if db_id in seen:
+            raise _bad("databases.id 重复：" + db_id)
+        seen.add(db_id)
+        db_type = row.get("type")
+        if db_type not in DB_TYPES:
+            raise _bad(label + ".type 不支持：" + repr(db_type))
+        for key in ("name", "host", "database", "username"):
+            val = row.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise _bad(label + "." + key + " 不能为空")
+        port = row.get("port")
+        if port is not None:
+            if not _is_int(port) or not 1 <= port <= 65535:
+                raise _bad(label + ".port 必须在 1..65535 之间")
+        ct = row.get("connect_timeout_ms")
+        if ct is not None:
+            _positive_int(ct, label + ".connect_timeout_ms")
+        options = row.get("options", {})
+        if not isinstance(options, dict):
+            raise _bad(label + ".options 必须是对象")
+        allowed = DB_OPTION_KEYS[str(db_type)]
+        unknown = sorted(set(options) - allowed)
+        if unknown:
+            raise _bad(label + ".options 不支持：" + "、".join(unknown))
+
+
+def _validate_tcp(raw: Any) -> None:
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("tcp 必须是对象")
+    _unknown_keys(raw, _TCP_KEYS, "tcp")
+    if "classname" in raw and not isinstance(raw["classname"], str):
+        raise _bad("tcp.classname 必须是字符串")
+    for key in ("re_use_connection", "nodelay", "close_connection"):
+        if key in raw and not isinstance(raw[key], bool):
+            raise _bad("tcp." + key + " 必须是布尔值")
+
+
+def validate_config(config: dict | None) -> None:
+    """新增段的入库校验（旧段校验仍由 services._validate_config 负责）。"""
+    if config is None:
+        return
+    if not isinstance(config, dict):
+        raise _bad("config 必须是对象")
+    _validate_timeouts(config.get("timeouts"))
+    _validate_auth(config.get("auth"))
+    _validate_assertions(config.get("assertions"))
+    _validate_extractors(config.get("extractors"))
+    _validate_certificate(config.get("certificate"))
+    _validate_databases(config.get("databases"))
+    _validate_tcp(config.get("tcp"))
+
+
+# ══════════ 引用校验（证书 blob 归属/大小/可解析） ══════════
+async def _registry_call(name: str, payload: dict, ctx) -> Any:
+    spec = REGISTRY.get(name)
+    if spec is None:
+        raise ApiError("internal_error", name + " 未注册（服务尚未初始化完成）", 500)
+    return await spec.handler(spec.model.model_validate(payload), ctx)
+
+
+def _cert_blob_ids(cert: dict) -> list[str]:
+    mode = cert.get("mode", "none")
+    ids: list[str] = []
+    if mode == "pem":
+        ids.extend([cert["client_cert_blob_id"], cert["client_key_blob_id"]])
+    if mode == "pkcs12":
+        ids.append(cert["pkcs12_blob_id"])
+    if isinstance(cert.get("ca_blob_id"), str) and cert["ca_blob_id"].strip():
+        ids.append(cert["ca_blob_id"])
+    return ids
+
+
+async def validate_config_refs(ctx, project_id: str, config: dict | None) -> None:
+    """证书 blob 必须属于本项目、存在、≤1MB；并当场试解析一次（口令错立即 422）。"""
+    cert = certificate_config(config)
+    mode = cert.get("mode", "none")
+    if mode not in ("pem", "pkcs12"):
+        return
+    contents: dict[str, bytes] = {}
+    for blob_id in _cert_blob_ids(cert):
+        meta = await _registry_call("file_blob_meta",
+                                    {"project_id": project_id, "blob_id": blob_id}, ctx)
+        if int(meta.size) > MAX_CERT_BYTES:
+            raise _bad("证书文件不能超过 1MB：" + str(meta.size) + " bytes")
+        out = await _registry_call("file_blob_resolve",
+                                   {"project_id": project_id, "blob_id": blob_id}, ctx)
+        try:
+            contents[blob_id] = base64.b64decode(out.content_b64)
+        except (ValueError, TypeError) as exc:
+            raise _bad("证书文件内容读取失败：" + str(exc)[:120]) from exc
+    password = None
+    enc = cert.get("password_enc")
+    if isinstance(enc, str) and enc:
+        password = dec_key(enc)
+    try:
+        normalize_tls_material(
+            cert_pem=contents.get(cert.get("client_cert_blob_id", "")) if mode == "pem" else None,
+            key_pem=contents.get(cert.get("client_key_blob_id", "")) if mode == "pem" else None,
+            pkcs12_bytes=contents.get(cert.get("pkcs12_blob_id", "")) if mode == "pkcs12" else None,
+            ca_pem=contents.get(cert.get("ca_blob_id", "")),
+            password=password,
+        )
+    except TlsMaterialError as exc:
+        raise _bad(str(exc)) from exc
+
+
+# ══════════ 执行侧解析（仅 env_resolve，http=None 内部服务） ══════════
+def resolve_auth(auth: dict | None) -> dict[str, Any]:
+    if not isinstance(auth, dict) or auth.get("type") in (None, "none"):
+        return {}
+    cfg = auth.get("config")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    out: dict[str, Any] = {"type": auth.get("type"), "config": {}}
+    if isinstance(cfg.get("username"), str):
+        out["config"]["username"] = cfg["username"]
+    for plain, enc in (("password", "password_enc"), ("token", "token_enc")):
+        val = cfg.get(enc)
+        if isinstance(val, str) and val:
+            out["config"][plain] = dec_key(val)
+    return out
+
+
+def resolve_databases(databases: list[dict] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for row in databases or []:
+        if not isinstance(row, dict):
+            continue
+        db = copy.deepcopy(row)
+        enc = db.pop("password_enc", None)
+        db.pop("password_set", None)
+        db["password"] = dec_key(enc) if isinstance(enc, str) and enc else ""
+        db.setdefault("port", DB_DEFAULT_PORTS.get(str(db.get("type")), None))
+        out.append(db)
+    return out
+
+
+async def resolve_certificate(ctx, project_id: str, certificate: dict | None) -> dict[str, Any]:
+    cert = certificate or {}
+    mode = cert.get("mode", "none")
+    if mode not in ("pem", "pkcs12"):
+        return {}
+
+    async def blob_bytes(blob_id: str) -> bytes | None:
+        if not isinstance(blob_id, str) or not blob_id.strip():
+            return None
+        out = await _registry_call("file_blob_resolve",
+                                   {"project_id": project_id, "blob_id": blob_id}, ctx)
+        return base64.b64decode(out.content_b64)
+
+    password = None
+    enc = cert.get("password_enc")
+    if isinstance(enc, str) and enc:
+        password = dec_key(enc)
+    try:
+        material = normalize_tls_material(
+            cert_pem=await blob_bytes(cert.get("client_cert_blob_id", "")),
+            key_pem=await blob_bytes(cert.get("client_key_blob_id", "")),
+            pkcs12_bytes=await blob_bytes(cert.get("pkcs12_blob_id", "")),
+            ca_pem=await blob_bytes(cert.get("ca_blob_id", "")),
+            password=password,
+        )
+    except TlsMaterialError as exc:
+        raise ApiError("validation_error", str(exc), 422) from exc
+    return {
+        "cert_pem": material.cert_pem,
+        "key_pem": material.key_pem,
+        "ca_pem": material.ca_pem,
+        "key_password": material.key_password,
+    }

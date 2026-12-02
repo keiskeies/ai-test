@@ -66,6 +66,13 @@ async def flaky():
     return JSONResponse({"state": "Pending" if n < 2 else "Succeeded"})
 
 
+@target.get("/trace")
+async def trace():
+    """带自定义响应头的端点：验 `from="header"` 真能取到头，而不只是取到 content-type。"""
+    _hits.append("trace")
+    return JSONResponse({"ok": True}, headers={"X-Trace-Id": "tr-9"})
+
+
 TR = ASGITransport(app=target)
 BASE = "http://tp-target"
 
@@ -130,14 +137,15 @@ def n_order() -> int:
 
 
 
-# —— 注册表形状（15 个 kind 全注册，两张闸表清空但机制保留） ————————
+# —— 注册表形状（18 个 kind 全注册，两张闸表清空但机制保留） ————————
 
 
 def test_registry_covers_exactly_the_runnable_kinds() -> None:
-    """1D T8：15/15 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D 的 adb_case）。"""
+    """D395：18/18 全部注册（16 个 + sql_request + tcp_request）。"""
     assert set(HANDLERS) == {
         "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
-        "break", "continue", "script", "extract", "assert", "set_var", "group",
+        "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
+        "sql_request", "tcp_request",
     }
 
 
@@ -1060,13 +1068,42 @@ async def test_missing_variable_is_error_naming_the_var() -> None:
 
 
 async def test_extract_rejects_unknown_source() -> None:
-    """from 只认 last_response：其它值明确报错，不静默当 body_jsonpath 跑。
+    """`from` 只认 EXTRACT_SOURCES 三个值：其它值明确报错，不静默当 body_jsonpath 跑。
 
-    设计 §7.4 的示例带 "from": "last_response"，而 T4 的保存校验只要求 var+expr；
-    所以 from 缺省合法、写了别处必须说清（否则用户以为能从 header 取）。
+    D348/B11 之前这条只认 `last_response`，写了 header 也报错。扩了两个来源之后这条**更**
+    重要了而不是更松：`header` 与 `headers` 只差一个字母，写错必须点名可选值。
+    `cookie` 是有意缺席的那一类（响应对象上没有它），所以拿它当负例。
     """
     ctx = make_ctx()
     await run_one(node("m2", "http_direct", config=hd("${base}/order")), ctx)
     out = await run_one(node("m3", "extract", config={"rules": [
-        {"var": "a", "from": "header", "expr": "$.x-id"}]}), ctx)
-    assert out.status == "error" and "header" in out.message
+        {"var": "a", "from": "cookie", "expr": "sid"}]}), ctx)
+    assert out.status == "error" and "cookie" in out.message
+    # 报错文案必须把可选值说全：只说「不支持」等于把用户支出去猜
+    assert "last_response" in out.message and "header" in out.message and "status" in out.message
+
+
+async def test_extract_from_header_names_the_missing_header() -> None:
+    """from="header"：expr 是响应头名（大小写不敏感），取不到要点名并列出本响应有什么。"""
+    ctx = make_ctx()
+    await run_one(node("m2", "http_direct", config=hd("${base}/trace")), ctx)
+    out = await run_one(node("m3", "extract", config={"rules": [
+        {"var": "tid", "from": "header", "expr": "X-Trace-Id"}]}), ctx)
+    assert out.status == "pass", out.message
+    assert out.vars == {"tid": "tr-9"}
+
+    ctx2 = make_ctx()
+    await run_one(node("m2", "http_direct", config=hd("${base}/trace")), ctx2)
+    bad = await run_one(node("m3", "extract", config={"rules": [
+        {"var": "tid", "from": "header", "expr": "X-Absent"}]}), ctx2)
+    assert bad.status == "error" and "X-Absent" in bad.message
+
+
+async def test_extract_from_status_ignores_expr() -> None:
+    """from="status"：取 HTTP 状态码，expr 不参与取值（写错也不该改变结果）。"""
+    ctx = make_ctx()
+    await run_one(node("m2", "http_direct", config=hd("${base}/order")), ctx)
+    out = await run_one(node("m3", "extract", config={"rules": [
+        {"var": "code", "from": "status", "expr": "随便写点什么"}]}), ctx)
+    assert out.status == "pass", out.message
+    assert out.vars == {"code": "200"}

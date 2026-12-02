@@ -10,6 +10,13 @@ import { fmtTime } from "../shared/timefmt";
 
 type Fail = { kind: "gone" | "expired" | "other"; message: string };
 
+// 压测跑次三态（对齐 performanceReport.tsx 的口径；share 页不引 runVocab 的 run 状态）。
+const PERF_STATUS: Record<string, { color: string; label: string }> = {
+  passed: { color: "success", label: "通过" },
+  failed: { color: "error", label: "失败" },
+  error: { color: "warning", label: "错误" },
+};
+
 function ReportBody({ report }: { report: Record<string, unknown> }) {
   const stats = (report.stats ?? {}) as Record<string, number | undefined>;
   const st = vocabMeta(STATUSES, String(report.status ?? ""));
@@ -75,6 +82,48 @@ function PlanReportBody({ report }: { report: Record<string, unknown> }) {
   );
 }
 
+function PerfReportBody({ report }: { report: Record<string, unknown> }) {
+  const samples = (report.samples ?? []) as Array<Record<string, unknown>>;
+  const st = PERF_STATUS[String(report.status ?? "")] ?? { color: "default", label: String(report.status ?? "—") };
+  const num = (v: unknown): string => (v == null ? "—" : String(v));
+  return (
+    <>
+      <Space wrap size={6}>
+        <Typography.Text strong data-testid="share-perf-report-name">{String(report.case_name ?? "")}</Typography.Text>
+        <Tag color={st.color} data-testid="share-perf-report-status">{st.label}</Tag>
+      </Space>
+      <Descriptions size="small" column={{ xs: 2, md: 3 }} colon={false} style={{ marginTop: 12 }}
+        items={[
+          { key: "total", label: "总请求", children: num(report.total_requests) },
+          { key: "success", label: "成功", children: num(report.success) },
+          { key: "failed", label: "失败", children: num(report.failed) },
+          { key: "error", label: "错误", children: num(report.error) },
+          { key: "rps", label: "RPS", children: num(report.rps) },
+          { key: "err", label: "错误率", children: report.error_rate == null ? "—" : (Number(report.error_rate) * 100).toFixed(2) + "%" },
+          { key: "avg", label: "平均耗时", children: report.avg_ms == null ? "—" : Number(report.avg_ms).toFixed(1) + " ms" },
+          { key: "conc", label: "并发 / 持续", children: `${num(report.concurrency)} / ${num(report.duration_seconds)}s` },
+          { key: "created", label: "执行时间", children: fmtTime(report.created_at as string | null) ?? "—" },
+        ]} />
+      {typeof report.error_message === "string" && report.error_message !== "" && (
+        <Alert type="warning" showIcon style={{ marginTop: 12 }} message="错误信息" description={report.error_message} />
+      )}
+      <Table size="small" style={{ marginTop: 12 }} pagination={false}
+        rowKey={(r) => String(r.second)}
+        dataSource={samples}
+        locale={{ emptyText: "这次执行没有每秒采样" }}
+        columns={[
+          { title: "秒", key: "sec", render: (_, r) => `第 ${String(r.second)}s` },
+          { title: "请求数", dataIndex: "requests", key: "requests" },
+          { title: "成功", dataIndex: "success", key: "success" },
+          { title: "失败", dataIndex: "failed", key: "failed" },
+          { title: "错误", dataIndex: "error", key: "error" },
+          { title: "RPS", dataIndex: "rps", key: "rps", render: (v: number) => (v ?? 0).toFixed(1) },
+          { title: "平均耗时", dataIndex: "avg_ms", key: "avg_ms", render: (v: number) => (v == null ? "—" : Number(v).toFixed(1) + " ms") },
+        ]} />
+    </>
+  );
+}
+
 function ApiDocBody({ definition }: { definition: Record<string, unknown> }) {
   const req = definition.request as { method?: string; path?: string } | undefined;
   return (
@@ -132,7 +181,7 @@ export default function ShareViewPage() {
   const definition = data?.definition as Record<string, unknown> | undefined;
 
   return (
-    <div data-testid="page-share" style={{ minHeight: "100vh", background: "var(--tp-bg-layout)",
+    <div data-testid="page-share" style={{ minHeight: "100dvh", background: "var(--tp-bg-layout)",
       padding: "48px 16px", display: "flex", justifyContent: "center", alignItems: "flex-start" }}>
       <Card style={{ width: "min(960px, 100%)" }} title={
         <Space>
@@ -162,6 +211,7 @@ export default function ShareViewPage() {
         )}
         {data && report && data.type === "report" && <ReportBody report={report} />}
         {data && report && data.type === "plan_report" && <PlanReportBody report={report} />}
+        {data && report && data.type === "perf_report" && <PerfReportBody report={report} />}
         {data && definition && <ApiDocBody definition={definition} />}
       </Card>
     </div>

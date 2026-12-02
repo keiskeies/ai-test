@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 
-_TARGET_PATTERN = "^(report|plan_report|api_doc)$"
+_TARGET_PATTERN = "^(report|plan_report|api_doc|perf_report)$"
 
 
 def iso(dt: datetime | None) -> str | None:

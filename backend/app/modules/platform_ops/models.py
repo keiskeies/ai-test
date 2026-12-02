@@ -20,6 +20,9 @@ from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
 INTEGRATION_KINDS: tuple[str, ...] = ("github", "gitlab", "gitee")
 POOL_KINDS: tuple[str, ...] = ("api", "ui", "adb", "local")
 PLUGIN_KINDS: tuple[str, ...] = ("protocol", "assertion")
+SYSTEM_PARAMETER_KEYS: tuple[str, ...] = (
+    "site_url", "prometheus_url", "selenium_grid_url", "help_url",
+)
 
 
 class ServiceIntegration(ProjectScopedMixin, TimestampMixin, Base):
@@ -75,4 +78,14 @@ class Plugin(ProjectScopedMixin, TimestampMixin, Base):
     config: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class SystemParameter(TimestampMixin, Base):
+    """平台级基础参数（站点/监控/浏览器网格/帮助文档），不保存任何密钥。"""
+
+    __tablename__ = "system_parameter"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False, default="")
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

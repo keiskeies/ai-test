@@ -22,7 +22,6 @@ _METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 def build_mock_router(*, get_db_dep: Any) -> APIRouter:
     router = APIRouter(tags=["mock"])
 
-    @router.api_route("/mock/{service_id}/{path:path}", methods=_METHODS)
     async def serve_mock(service_id: str, path: str, request: Request,
                          db: AsyncSession = Depends(get_db_dep)):
         service = (await db.execute(select(MockService).where(
@@ -33,7 +32,13 @@ def build_mock_router(*, get_db_dep: Any) -> APIRouter:
         rules = (await db.execute(select(MockRule).where(
             MockRule.service_id == service_id))).scalars().all()
         full_path = "/" + path if path else "/"
-        hit = match_rule(list(rules), request.method, full_path)
+        # D357：把入站请求的头与 query 参数喂给 match_rule，规则可声明 match_req 按
+        # 这些维度分流；无条件规则（match_req 为 None）行为逐字不变。
+        req_ctx = {
+            "headers": {k: v for k, v in request.headers.items()},
+            "params": {k: v for k, v in request.query_params.items()},
+        }
+        hit = match_rule(list(rules), request.method, full_path, req_ctx)
         if hit is None:
             return JSONResponse({"code": "mock_rule_not_found",
                                  "message": "没有匹配的 Mock 规则：" + request.method + " " + full_path},
@@ -44,6 +49,14 @@ def build_mock_router(*, get_db_dep: Any) -> APIRouter:
         media_type = headers.pop("Content-Type", None) or headers.pop("content-type", None)
         return Response(content=hit.body or "", status_code=hit.status_code,
                         headers=headers, media_type=media_type or "text/plain")
+
+    # 一个 handler 挂 5 个方法时，`api_route(methods=[...])` 只产出一条 operationId 却出现在
+    # 5 个 method 下 —— `openapi-typescript` 见重复 id 直接 abort，门禁 ⑥（gen:api）从 mock
+    # 落地起就没跑通过。逐方法注册：路径、handler、鉴权口径全不变，只有 operationId 变唯一。
+    for _method in _METHODS:
+        router.add_api_route("/mock/{service_id}/{path:path}", serve_mock,
+                             methods=[_method],
+                             operation_id="serve_mock_" + _method.lower())
 
     return router
 

@@ -6,13 +6,17 @@
 """
 from __future__ import annotations
 
+import ipaddress
+import socket
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy import select
 
 from app.core.errors import ApiError
 from app.core.service import ServiceResult, ensure_project_access, service, write_audit
+from app.core.versioning import resolve_version_id
 from app.modules.api_test import importers, schemas
 from app.modules.api_test.models import ApiDefinition
 
@@ -20,6 +24,7 @@ _PARSERS = {
     "openapi3": importers.parse_openapi3,
     "swagger2": importers.parse_swagger2,
     "postman": importers.parse_postman,
+    "har": importers.parse_har,  # D347 / A15：浏览器录制 HAR → 接口定义（不做 HAR→场景）
 }
 
 # URL 来源（步骤① 的 URL 框）：R143 第四次踩坑预防——代理环境不许悄悄改写请求。
@@ -28,9 +33,44 @@ _FETCH_TIMEOUT_S = 5.0
 _FETCH_MAX_BYTES = 2 * 1024 * 1024
 
 
+def _assert_public_host(url: str) -> None:
+    """SSRF 闸（D345 / §145.3 裁定 1）：先解析主机名，命中 loopback/私网/链路本地/组播/保留段
+    或字面量 IP 即 422，不留「将来」。
+
+    **诚实边界**（写进注释而非让「有 SSRF 防护」比它实际做到的更大，§145.3 第 8 道差集）：
+    这是「先解析、后连接」，挡不住 **DNS 重绑定**——解析与连接之间换 A 记录就绕过去了；
+    真要挡必须把连接钉在已校验的 IP 上。本闸至少把「服务器主动打内网/云元数据地址」这条
+    beat 到点自己拉取（D345 把威胁模型从「登录用户当场点一下」变「无人值守定时打」）
+    的高危面关掉。
+    """
+    host = urlsplit(url).hostname or ""
+    if not host:
+        raise ApiError("validation_failed", "URL 缺主机名", 422, {"url": url})
+    try:
+        literal = ipaddress.ip_address(host)  # 字面量 IP：直接判
+        if not literal.is_global:
+            raise ApiError("validation_failed",
+                           "URL 指向内网/保留地址，拒绝拉取（SSRF 防护）", 422, {"url": url})
+        return
+    except ValueError:
+        pass  # 不是字面量 IP，走域名解析
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise ApiError("validation_failed", "URL 主机名解析失败：" + type(e).__name__, 422,
+                       {"url": url}) from e
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:  # loopback/私网/链路本地/组播/保留/版本0 全被 is_global 否掉
+            raise ApiError("validation_failed",
+                           "URL 主机名解析到内网/保留地址，拒绝拉取（SSRF 防护）", 422,
+                           {"url": url, "host": host})
+
+
 async def _fetch_url(url: str) -> str:
     if not url.startswith(("http://", "https://")):
         raise ApiError("validation_failed", "URL 只支持 http/https", 422, {"url": url})
+    _assert_public_host(url)
     try:
         async with httpx.AsyncClient(timeout=_FETCH_TIMEOUT_S, follow_redirects=False,
                                      trust_env=False) as client:
@@ -58,7 +98,7 @@ def _key(method: str, path: str) -> tuple[str, str]:
     perm="api:def:create",
     effect="read",
     name="api_import_preview",
-    description="导入向导步骤②：解析 OpenAPI3/Swagger2/Postman 并与现有接口做冲突比对"
+    description="导入向导步骤②：解析 OpenAPI3/Swagger2/Postman/HAR 并与现有接口做冲突比对"
                 "（method+归一路径；解析错误进 errors 人话列表，不抛）",
     http={"method": "POST", "path": "/api-import-preview", "tags": ["api_test"], "status": 200},
     tool=False,
@@ -150,8 +190,15 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
                 skipped += 1
                 continue
             if target is None:
+                # D295 的口径必须与新建同源：没点名版本 = 落项目默认版本（open+latest），
+                # 不是 version_id=NULL。此前导入这条路漏了这一步，231 条 KBook 接口全成了
+                # 无版本孤儿，「全部版本」筛选对这些行等于没有——下拉里明明有 v1.0.0，
+                # 选它却一条都筛不出来。覆盖既有接口不动版本（同编辑口径：导入不是搬迁）。
                 new_def = ApiDefinition(project_id=payload.project_id, name=item.name,
                                         method=item.method.upper(), path=item.path, request=item.request,
+                                        module_id=payload.module_id,
+                                        version_id=await resolve_version_id(
+                                            ctx.db, payload.project_id, payload.version_id),
                                         status="complete", owner_id=ctx.user_id, project_public=True)
                 ctx.db.add(new_def)
                 await ctx.db.flush()

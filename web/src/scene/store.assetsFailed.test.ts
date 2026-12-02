@@ -1,6 +1,6 @@
-// load() 把四份清单的失败原因分开记账（assetsFailed），这里钉记账本身。
+// load() 把五份清单的失败原因分开记账（assetsFailed），这里钉记账本身。
 //
-// 病根：四份请求全部 `.catch` 成空数组。吞掉错误的后果不是「少一份数据」，是界面跟着
+// 病根：五份请求全部 `.catch` 成空数组。吞掉错误的后果不是「少一份数据」，是界面跟着
 // 说谎——AssetTree 与顶栏拿 `length === 0` 当证据，对着一次 500 或一个 403 说
 // 「项目里还没有可用的用例」。所以这里不测文案（文案在 AssetTree.test.tsx），只测：
 // ① 取到了就记 null（空数组是事实，不许被顺手记成失败）；
@@ -50,14 +50,16 @@ function mockRoutes(status: Record<string, number>): void {
 }
 
 beforeEach(() => {
-  useSceneStore.setState({ assetsFailed: { cases: "error", uiCases: "error", adbCases: "error", envs: "error" } });
+  useSceneStore.setState({
+    assetsFailed: { cases: "error", uiCases: "error", adbCases: "error", envs: "error", subScenarios: "error" },
+  });
   vi.restoreAllMocks();
 });
 
-const clean = { cases: null, uiCases: null, adbCases: null, envs: null };
+const clean = { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: null };
 
 describe("load() 的清单失败记账（assetsFailed）", () => {
-  it("四份全 200：清空上一轮的失败位，全记 null（空数组是事实不是故障）", async () => {
+  it("五份全 200：清空上一轮的失败位，全记 null（空数组是事实不是故障）", async () => {
     mockRoutes({});
     await useSceneStore.getState().load("p1", "s1");
     expect(useSceneStore.getState().assetsFailed).toEqual(clean);
@@ -89,11 +91,51 @@ describe("load() 的清单失败记账（assetsFailed）", () => {
     const ok = routeResponse;
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("/adb-cases")) throw new TypeError("Failed to fetch");
-      return ok(input);
+      return routeResponse(input);
     }) as unknown as typeof fetch;
     await useSceneStore.getState().load("p1", "s1");
     expect(useSceneStore.getState().assetsFailed.adbCases).toBe("error");
     expect(useSceneStore.getState().assetsFailed.cases).toBeNull();
+  });
+
+  // D338：第五份清单（子场景候选）。两问分开钉：
+  // ① 记账同尺（403 说没权限，不说「项目里没场景」）；
+  // ② 剔掉自己——列表里含当前场景 id 是常态（它就是项目里的一条场景），留着就是让编辑器
+  //    递一把「把 A 插进 A」的椅子；深层环（A→B→A）客户端判不了，那归保存期的后端门。
+  it("第五份：子场景清单 403 记 denied，且候选里剔除当前场景自己", async () => {
+    const rows = [
+      { id: "s1", project_id: "p1", name: "我自己", priority: "P2", status: "normal" },
+      { id: "s9", project_id: "p1", name: "可引用的场景", priority: "P1", status: "normal" },
+      { id: "s8", project_id: "p1", name: "已回收的那条", priority: "P1", status: "recycled" },
+    ];
+    const sceneList = (status: number) => {
+      const urls: string[] = [];
+      const fn = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.includes("/scenarios?")) {
+          return status === 200
+            ? { ok: true, status: 200, json: async () => ({ items: rows, next_cursor: null }) } as unknown as Response
+            : { ok: false, status, json: async () => ({ code: "e", message: "错" }) } as unknown as Response;
+        }
+        return routeResponse(input);
+      }) as unknown as typeof fetch;
+      return Object.assign(fn, { urls });
+    };
+    global.fetch = sceneList(200);
+    await useSceneStore.getState().load("p1", "s1");
+    const s = useSceneStore.getState();
+    expect(s.assetsFailed.subScenarios).toBeNull();
+    expect(s.subScenarios.map((x) => x.id)).toEqual(["s9"]); // 自己 + 回收站里的那条都不留
+    // 首页请求就得带 recycled=false：光靠前端 filter 剔回收站，会让那一页 200 个格子
+    // 白白被回收站占掉——真候选明明在第 2 页，这里却显示成「项目里没有其它场景」。
+    const listUrl = (global.fetch as unknown as { urls: string[] }).urls.find((u) => u.includes("/scenarios?"));
+    expect(listUrl).toContain("recycled=false");
+
+    global.fetch = sceneList(403);
+    await useSceneStore.getState().load("p1", "s1");
+    expect(useSceneStore.getState().assetsFailed.subScenarios).toBe("denied");
+    expect(useSceneStore.getState().subScenarios).toEqual([]);
   });
 });
 

@@ -159,27 +159,14 @@ function rowByName(container: HTMLElement, name: string): HTMLElement {
   return title.closest(".ant-tree-treenode") as HTMLElement;
 }
 
-/** 模块「更多」菜单是**点击**触发（trigger=["click"]），点一下才挂弹层。 */
-async function openNodeMenu(name: string): Promise<void> {
-  const btn = screen.getByLabelText("模块菜单-" + name);
-  fireEvent.click(btn);
-  await waitFor(() => {
-    expect(visibleMenuItems().length).toBeGreaterThan(0);
-  }, { timeout: 4000 });
+/** 行内动作是**悬停显形**的三枚钮（2026-12-02 按 MS 复刻，替代原来的「更多」菜单）：
+ *  重命名 / 新建子模块 / 删除。测试直接点钮，不再开菜单。 */
+function nodeAction(name: string, kind: "重命名" | "新建子模块" | "删除"): void {
+  fireEvent.click(screen.getByLabelText(kind + "-" + name));
 }
 
-const visibleMenuItems = () => Array.from(document.querySelectorAll<HTMLElement>(
-  ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item"));
-
-const menuItem = (text: string) =>
-  visibleMenuItems().find((n) => (n.textContent ?? "").includes(text)) ?? null;
-
-async function clickMenuItem(text: string): Promise<void> {
-  const el = menuItem(text);
-  if (!el) throw new Error(`菜单里没有「${text}」，现有：` + visibleMenuItems().map((n) => n.textContent).join("/"));
-  fireEvent.click(el);
-  await new Promise((r) => setTimeout(r, 30));
-}
+const actionBtns = (container: HTMLElement, kind: string): Element[] =>
+  Array.from(container.querySelectorAll(`button[aria-label^='${kind}-']`));
 
 async function modalButton(re: RegExp): Promise<HTMLElement> {
   return screen.findByRole("button", { name: re }, { timeout: 2000 });
@@ -214,16 +201,19 @@ describe("① 正常态/回收站态的渲染面", () => {
     // 徽标 = ModNode.count 原样（直属口径，见 shared/moduleTree.ts:20 注释）
     expect(rowByName(container, "支付域").querySelector(".ant-tag")!.textContent).toBe("3");
     expect(rowByName(container, "交易域").querySelector(".ant-tag")!.textContent).toBe("0");
-    // countTip 没传时徽标不带 data-testid（ModuleTree.tsx:117-123 两个分支的差集）
-    expect(screen.queryByTestId("module-count-支付域")).toBeNull();
+    // D304：徽标一律带 data-testid（此前只有传了 countTip 才有——同枚数字的测试钩子
+    // 由「有没有 tooltip」决定，ADB 树这种不需要解释口径的树就指认不到它）。
+    // 这条改成钉「testid 在、tooltip 不在」的差集。
+    expect(screen.getByTestId("module-count-支付域").textContent).toBe("3");
   });
 
-  it("深层嵌套：indent 数 = 深度-1；父节点可展开、叶子 switcher 是 noop", () => {
+  it("深层嵌套：缩进 = 深度（树根是「全部接口」）；父节点可展开、叶子 switcher 是 noop", () => {
     mockBackend();
     const { container } = renderTree();
-    expect(rowByName(container, "支付域").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(0);
-    expect(rowByName(container, "对账").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(1);
-    expect(rowByName(container, "日切").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(2);
+    // 2026-12-02 按 MS 复刻：模块挂在「全部接口」下，于是每层缩进 +1（此前全部是根级）
+    expect(rowByName(container, "支付域").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(1);
+    expect(rowByName(container, "对账").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(2);
+    expect(rowByName(container, "日切").querySelectorAll(".ant-tree-indent-unit")).toHaveLength(3);
     // defaultExpandAll（ModuleTree.tsx:184）生效：深层节点不用点就在 DOM 里
     expect(rowByName(container, "支付域").querySelector(".ant-tree-switcher_open")).not.toBeNull();
     expect(rowByName(container, "日切").querySelector(".ant-tree-switcher-noop")).not.toBeNull();
@@ -293,34 +283,34 @@ describe("① 正常态/回收站态的渲染面", () => {
 });
 
 describe("② 权限门：藏，不是禁（§11.5.1）", () => {
-  it("canCreate=false：[新建] 消失、菜单只剩「重命名/放入回收站」", async () => {
+  it("canCreate=false：[新建] 与「新建子模块」消失，重命名/删除仍在", () => {
     mockBackend();
-    renderTree({ canCreate: false });
+    const { container } = renderTree({ canCreate: false });
     expect(screen.queryByTestId("module-create")).toBeNull();
-    await openNodeMenu("支付域");
-    expect(menuItem("新建子模块")).toBeNull();
-    expect(menuItem("重命名")).toBeTruthy();
-    expect(menuItem("放入回收站")).toBeTruthy();
+    expect(actionBtns(container, "新建子模块")).toHaveLength(0);
+    expect(actionBtns(container, "重命名").length).toBeGreaterThan(0);
+    expect(actionBtns(container, "删除").length).toBeGreaterThan(0);
   });
 
-  it("canManage=false：回收站把手消失、菜单只剩「新建子模块」（disabled 项一个都不许有）", async () => {
+  it("canManage=false：回收站入口消失，只剩「新建子模块」（disabled 项一个都不许有）", () => {
     mockBackend();
-    renderTree({ canManage: false });
+    const { container } = renderTree({ canManage: false });
     expect(screen.queryByTestId("module-recycled-toggle")).toBeNull();
     expect(screen.getByTestId("module-create")).not.toBeNull();
-    await openNodeMenu("支付域");
-    expect(menuItem("重命名")).toBeNull();
-    expect(menuItem("放入回收站")).toBeNull();
-    expect(menuItem("新建子模块")).toBeTruthy();
-    // 「藏」不是「禁」：出现任何 disabled 菜单项都算违反规则
-    expect(document.querySelectorAll(
-      ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item-disabled")).toHaveLength(0);
+    expect(actionBtns(container, "新建子模块").length).toBeGreaterThan(0);
+    expect(actionBtns(container, "重命名")).toHaveLength(0);
+    expect(actionBtns(container, "删除")).toHaveLength(0);
+    // 「藏」不是「禁」：出现任何 disabled 项都算违反规则（菜单已退场，这里仍守同一条底线）
+    expect(container.querySelectorAll("[disabled]")).toHaveLength(0);
   });
 
-  it("双关：行内菜单钮整个不存在（DOM 里数得出来）", () => {
+  it("双关：行内动作钮整个不存在（DOM 里数得出来）", () => {
     mockBackend();
     const { container } = renderTree({ canManage: false, canCreate: false });
     expect(container.querySelectorAll("button[aria-label^='模块菜单-']")).toHaveLength(0);
+    expect(container.querySelectorAll("button[aria-label^='重命名-']")).toHaveLength(0);
+    expect(container.querySelectorAll("button[aria-label^='新建子模块-']")).toHaveLength(0);
+    expect(container.querySelectorAll("button[aria-label^='删除-']")).toHaveLength(0);
     expect(screen.queryByTestId("module-create")).toBeNull();
     expect(screen.queryByTestId("module-recycled-toggle")).toBeNull();
   });
@@ -356,11 +346,10 @@ describe("③ 新建（根 / 子模块）", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  it("菜单「新建子模块」→ parent_id=该节点 id，弹窗标题切「新建子模块」", async () => {
+  it("行内「新建子模块」→ parent_id=该节点 id，弹窗标题切「新建子模块」", async () => {
     const calls = mockBackend();
     renderTree();
-    await openNodeMenu("对账");
-    await clickMenuItem("新建子模块");
+    nodeAction("对账", "新建子模块");
     const input = await screen.findByTestId("module-name");
     fireEvent.change(input, { target: { value: "月结" } });
     fireEvent.click(await modalButton(/^保\s*存$/));
@@ -395,12 +384,11 @@ describe("③ 新建（根 / 子模块）", () => {
 });
 
 describe("④ 重命名", () => {
-  it("菜单「重命名」→ PATCH /api-modules/m2 body {project_id,name} + toast「已重命名」+ onChanged", async () => {
+  it("行内「重命名」→ PATCH /api-modules/m2 body {project_id,name} + toast「已重命名」+ onChanged", async () => {
     const calls = mockBackend();
     const onChanged = vi.fn();
     renderTree({ onChanged });
-    await openNodeMenu("对账");
-    await clickMenuItem("重命名");
+    nodeAction("对账", "重命名");
     const input = (await screen.findByTestId("module-name")) as HTMLInputElement;
     expect(input.value).toBe("对账"); // setPrompt 预填原名（:136）
     fireEvent.change(input, { target: { value: "对账中心" } });
@@ -417,8 +405,7 @@ describe("④ 重命名", () => {
   it("预填原名一字不改直接保存 → 照样 PATCH（无脏检查，现状 pin）", async () => {
     const calls = mockBackend();
     renderTree();
-    await openNodeMenu("支付域");
-    await clickMenuItem("重命名");
+    nodeAction("支付域", "重命名");
     const input = (await screen.findByTestId("module-name")) as HTMLInputElement;
     expect(input.value).toBe("支付域");
     fireEvent.click(await modalButton(/^保\s*存$/));
@@ -427,12 +414,11 @@ describe("④ 重命名", () => {
 });
 
 describe("⑤ 软删进回收站（两步确认 + 选中复位守卫）", () => {
-  it("菜单「放入回收站」→ 二确讲清后果 → POST /api-modules/m4/delete body {project_id} + toast + onChanged", async () => {
+  it("行内「删除」→ 二确讲清后果 → POST /api-modules/m4/delete body {project_id} + toast + onChanged", async () => {
     const calls = mockBackend();
     const onChanged = vi.fn();
     renderTree({ onChanged });
-    await openNodeMenu("交易域");
-    await clickMenuItem("放入回收站");
+    nodeAction("交易域", "删除");
     // 删请求在二确确认前一条都不许发
     expect(posts(calls, /\/delete$/)).toHaveLength(0);
     expect(await screen.findByText("模块进回收站？", { selector: ".ant-modal-confirm-title" })).not.toBeNull();
@@ -450,8 +436,7 @@ describe("⑤ 软删进回收站（两步确认 + 选中复位守卫）", () => 
     const calls = mockBackend();
     const onChanged = vi.fn();
     renderTree({ onChanged });
-    await openNodeMenu("交易域");
-    await clickMenuItem("放入回收站");
+    nodeAction("交易域", "删除");
     await screen.findByText("模块进回收站？", { selector: ".ant-modal-confirm-title" });
     fireEvent.click(await modalButton(/^取\s*消$/));
     await new Promise((r) => setTimeout(r, 50));
@@ -463,8 +448,7 @@ describe("⑤ 软删进回收站（两步确认 + 选中复位守卫）", () => 
     mockBackend();
     const onSelectA = vi.fn();
     renderTree({ selected: "m4", onSelect: onSelectA });
-    await openNodeMenu("交易域");
-    await clickMenuItem("放入回收站");
+    nodeAction("交易域", "删除");
     fireEvent.click(await modalButton(/放入回收站/));
     await waitFor(() => expect(onSelectA).toHaveBeenCalledWith(null));
 
@@ -476,8 +460,7 @@ describe("⑤ 软删进回收站（两步确认 + 选中复位守卫）", () => 
     mockBackend();
     const onSelectB = vi.fn();
     renderTree({ selected: "m1", onSelect: onSelectB }); // 选中在支付域，删交易域
-    await openNodeMenu("交易域");
-    await clickMenuItem("放入回收站");
+    nodeAction("交易域", "删除");
     fireEvent.click(await modalButton(/放入回收站/));
     await waitFor(() => expect(newToasts()).toContain("已放入回收站"));
     expect(onSelectB).not.toHaveBeenCalled(); // 无守卫就变成：删谁都把选中打回「全部」
@@ -603,8 +586,7 @@ describe("⑧ 场景树复用（apiBase/noun/allLabel）与选中回调", () => 
     fireEvent.click(await modalButton(/^保\s*存$/));
     await waitFor(() => expect(posts(calls, /^\/api\/v1\/scenario-modules$/)).toHaveLength(1));
     // 软删也换前缀
-    await openNodeMenu("支付域");
-    await clickMenuItem("放入回收站");
+    nodeAction("支付域", "删除");
     fireEvent.click(await modalButton(/放入回收站/));
     await waitFor(() => expect(posts(calls, /^\/api\/v1\/scenario-modules\/m1\/delete$/)).toHaveLength(1));
     // 二确文案里的名词跟着 noun 走
@@ -647,3 +629,113 @@ describe("⑧ 场景树复用（apiBase/noun/allLabel）与选中回调", () => 
     expect(selected[0].textContent).toContain("交易域");
   });
 });
+
+// 2026-12-02 按 MeterSphere 复刻的四件事：顶栏、全量计数、本地搜索、三枚行内动作。
+// 这里钉的是「控件真的接上了数据」，样式（悬停显形、紫色计数）由 styles.css 承担。
+describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
+  const shownNames = (c: HTMLElement) =>
+    Array.from(c.querySelectorAll(".ant-tree-title")).map((n) => n.textContent ?? "");
+
+  it("顶栏三件在位：协议标识、搜索框、更多操作", () => {
+    mockBackend();
+    renderTree();
+    expect(screen.getByTestId("module-protocol").textContent).toContain("HTTP");
+    expect(screen.getByTestId("module-search")).not.toBeNull();
+    expect(screen.getByTestId("module-more").textContent).toContain("更多操作");
+  });
+
+  it("「全部」行的计数 = 树内直属计数之和（3+2+1+0=6）", () => {
+    mockBackend();
+    renderTree();
+    expect(screen.getByTestId("module-total").textContent).toBe("6");
+    // 父页有更准的 total 时以它为准
+    cleanup();
+    renderTree({ totalCount: 231 });
+    expect(screen.getByTestId("module-total").textContent).toBe("231");
+  });
+
+  it("搜索按名字过滤，祖先保留（否则匹配行无处可挂）；清空后回到全量", () => {
+    mockBackend();
+    const { container } = renderTree();
+    const input = screen.getByTestId("module-search");
+    fireEvent.change(input, { target: { value: "对账" } });
+    // 支付域是「对账」的祖先，必须留着；日切不是祖先也不是命中，应当下桌
+    expect(shownNames(container).join("/")).toContain("支付域");
+    expect(shownNames(container).join("/")).toContain("对账");
+    expect(shownNames(container).join("/")).not.toContain("日切");
+    expect(shownNames(container).join("/")).not.toContain("交易域");
+
+    fireEvent.change(input, { target: { value: "" } });
+    expect(shownNames(container).join("/")).toContain("日切");
+  });
+
+  it("搜索无命中 → 空态「没有匹配的模块」，且不冒充「回收站是空的」", () => {
+    mockBackend();
+    renderTree();
+    fireEvent.change(screen.getByTestId("module-search"), { target: { value: "不存在" } });
+    expect(screen.getByText("没有匹配的模块")).not.toBeNull();
+    expect(screen.queryByText("回收站是空的")).toBeNull();
+  });
+
+  it("回收站行带模块数，点一下切视图（aria-pressed 跟着翻）", () => {
+    mockBackend();
+    const onToggleRecycled = vi.fn();
+    renderTree({ onToggleRecycled });
+    const btn = screen.getByTestId("module-recycled-toggle");
+    expect(btn.textContent).toContain("回收站");
+    expect(btn.textContent).toContain("1");
+    fireEvent.click(btn);
+    expect(onToggleRecycled).toHaveBeenCalledWith(true);
+  });
+
+  it("更多操作：收起全部真的把深层节点摘出 DOM，展开全部再放回来", async () => {
+    mockBackend();
+    const { container } = renderTree();
+    expect(shownNames(container).join("/")).toContain("日切");
+
+    fireEvent.click(screen.getByTestId("module-more"));
+    await clickMenuText("收起全部");
+    expect(shownNames(container).join("/")).not.toContain("日切");
+
+    fireEvent.click(screen.getByTestId("module-more"));
+    await clickMenuText("展开全部");
+    expect(shownNames(container).join("/")).toContain("日切");
+  });
+
+  it("更多操作里的「新建模块」与树底那颗钮同一条路（POST parent_id=null）", async () => {
+    const calls = mockBackend();
+    renderTree();
+    fireEvent.click(screen.getByTestId("module-more"));
+    await clickMenuText("新建模块");
+    fireEvent.change(await screen.findByTestId("module-name"), { target: { value: "新根" } });
+    fireEvent.click(await modalButton(/^保\s*存$/));
+    await waitFor(() => expect(posts(calls, /^\/api\/v1\/api-modules$/)).toHaveLength(1));
+    expect(JSON.parse(posts(calls, /^\/api\/v1\/api-modules$/)[0].body!))
+      .toEqual({ project_id: "p1", parent_id: null, name: "新根" });
+  });
+
+  it("每个模块行三枚动作都在，且点动作不会顺带选中模块（stopPropagation）", () => {
+    mockBackend();
+    const onSelect = vi.fn();
+    renderTree({ onSelect });
+    expect(screen.getByTestId("module-rename-支付域")).not.toBeNull();
+    expect(screen.getByTestId("module-add-child-支付域")).not.toBeNull();
+    expect(screen.getByTestId("module-remove-支付域")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("module-remove-支付域"));
+    expect(onSelect).not.toHaveBeenCalled();
+    Modal.destroyAll();
+  });
+});
+
+/** 更多操作的下拉项按可见文本点（antd Dropdown 点开才挂载）。 */
+async function clickMenuText(text: string): Promise<void> {
+  await waitFor(() => {
+    expect(document.querySelector(".ant-dropdown:not(.ant-dropdown-hidden)")).not.toBeNull();
+  }, { timeout: 4000 });
+  const item = Array.from(document.querySelectorAll<HTMLElement>(
+    ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item"))
+    .find((n) => (n.textContent ?? "").includes(text));
+  if (!item) throw new Error("下拉里没有「" + text + "」");
+  fireEvent.click(item);
+  await new Promise((r) => setTimeout(r, 30));
+}

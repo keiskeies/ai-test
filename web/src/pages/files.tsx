@@ -1,13 +1,13 @@
 // 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Tag, Typography, message,
+  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -216,8 +216,13 @@ function FilesList() {
   const folderNames = folderNameMap(tree);
 
   return (
-    <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
-      <div style={{ width: 240, flex: "0 0 240px", marginRight: 12, overflow: "auto" }}>
+    /* 版式与接口管理页同一套（2026-11-26 统一）：左 = 目录树卡（288，与右卡等高），
+       右 = 一张面板卡（工具栏 + 表 + 卡底页码）。此前左树是裸 div、右栏两条工具栏上下叠，
+       同一页里长出三种容器。 */
+    <div className="tp-fill">
+      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Col flex="288px" className="tp-fill-side">
+      <Card size="small">
         <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledFolders)}
           inRecycled={inRecycled}
           onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); setCurrent(1); }}
@@ -229,48 +234,52 @@ function FilesList() {
           loadError={treeError}
           countTip="徽标是该目录直属的文件数（不含子目录）"
           deleteHint="目录下还有子目录或文件时会被拒绝（409）；请先移走或回收它们。" />
-      </div>
-      <div style={{ flex: 1, minWidth: 0 }} className="tp-fill tp-fill-body">
-        <div style={{ flex: "0 0 auto" }}>
+      </Card>
+      </Col>
+      <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+        <ListPanel toolbar={(<>
           {/* D222：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到文件管理页。条件与
-              左树目录、快捷搜索、回收站开关并行（后三者是取数/视图轴）。 */}
+              左树目录、快捷搜索、回收站开关并行（后三者是取数/视图轴）。
+              一条工具栏：左 = 筛选（含关键词框），右 = 动作（上传/刷新/回收站）。 */}
           <ListToolbar
             projectId={pid} viewType="file"
             filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
             allColumns={FILE_COL_CHOICES}
             columnPref={colPref} onColumnPrefChange={setColPref}
             canSaveView canDeleteView
-          />
-          <FilterBar actions={(
-            <>
+            filters={(
+              <Input.Search allowClear placeholder="文件名/描述" style={{ width: 200 }} value={kwDraft}
+                onChange={(e) => setKwDraft(e.target.value)}
+                onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+            )}
+            extra={(<>
+              <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+                onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+              <Button data-testid="file-recycled" type={inRecycled ? "primary" : "default"}
+                onClick={() => { setInRecycled((v) => !v); setSelected(null); setCurrent(1); }}>
+                {inRecycled ? "退出回收站" : "♻ 回收站"}
+              </Button>
               {canUpload && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} loading={uploading}
                   data-testid="file-upload" onClick={() => inputRef.current?.click()}>
                   上传文件
                 </Button>
               )}
-              <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadTree(); }}>刷新</Button>
-              <Button data-testid="file-recycled" type={inRecycled ? "primary" : "default"}
-                onClick={() => { setInRecycled((v) => !v); setSelected(null); setCurrent(1); }}>
-                {inRecycled ? "退出回收站" : "♻ 回收站"}
-              </Button>
               <input ref={inputRef} type="file" data-testid="file-input" style={{ display: "none" }} onChange={(e) => void onPick(e)} />
-            </>
-          )}>
-            <Input.Search allowClear placeholder="文件名/描述" style={{ width: 220 }} value={kwDraft}
-              onChange={(e) => setKwDraft(e.target.value)}
-              onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
-          </FilterBar>
+            </>)}
+          />
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="文件列表加载失败"
             description={loadError} />}
-        </div>
+        </>)}>
         <AdminTable<FileEntry> rowKey="id" loading={loading} dataSource={rows} pagination={false}
           locale={{ emptyText: loadError ? (
             <StateView kind="error" title="文件列表没取到，以上方提示为准"
               action={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : <StateView title={shownRecycled ? "回收站是空的" : "这个目录还没有文件"} /> }}
           columns={applyColumnPrefs([
-            { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
+            // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成
+            // 一列单字（2026-11-26 截图实测）。表在面板里横向滚，名称仍保持 220。
+            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string, r) => (
               <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
             { title: "大小", key: "size", width: 100, render: (_, r) => fmtSize(r.blob.size) },
             { title: "类型", key: "mime", width: 120, render: (_, r) => (
@@ -324,6 +333,9 @@ function FilesList() {
             </div>
           )}
         />
+        </ListPanel>
+      </Col>
+      </Row>
 
         <EditModal open={edit !== null} projectId={pid} row={edit} folders={tree}
           onClose={() => setEdit(null)} onSaved={() => { void load(); void loadTree(); }} />
@@ -338,7 +350,6 @@ function FilesList() {
           <Input value={purgeName} autoFocus placeholder={purge?.name}
             onChange={(e) => setPurgeName(e.target.value)} />
         </Modal>
-      </div>
     </div>
   );
 }
@@ -347,7 +358,7 @@ export default function FilesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-files" className="tp-fill-stack">
-      <PageHead title="文件管理" descHover
+      <PageHead title="文件管理"
         desc="项目文件库：目录、文件、标签与内容去重；缺陷/用例附件与仓库共用同一份字节。" />
       <ProjectGate>{project ? <FilesList /> : null}</ProjectGate>
     </div>

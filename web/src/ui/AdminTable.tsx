@@ -32,6 +32,26 @@ function adaptColumns<T extends object>(cols?: Array<ColumnsType<T>[number] & { 
   });
 }
 
+/**
+ * 列宽合计够大时给表格一个保底宽度（CSS 变量，见 styles.css 的 .tp-tablecard 规则）——
+ * 不设时 antd 用 auto layout 把 200px 的列硬塞进 40px：中文一字一行、表头撑成 100px 高
+ * （2026-11-25 场景编排实机截图）。这是全站列表的通病，放在适配层一次修掉。
+ *
+ * 为什么不用官方 scroll.x：它让 rc-table 在 jsdom 下多渲染一套表头（全选 checkbox 从 2 个
+ * 变 3 个），把 12 条既有测试打挂；而且有 scroll.y 的表会被迫拆成双表头。CSS 保底宽度
+ * 不改 DOM 结构，列宽一样按 colgroup 生效，容器横向滚。
+ *
+ * 阈值 800 + 至少 3 列写了数字 width：列少的表仍自适应撑满容器，
+ * 否则给一张 400px 宽的小表设保底宽度会让它缩成 400px、右边留一片空白。
+ */
+function tableMinWidth<T extends object>(cols: AdminTableProps<T>["columns"]): number | null {
+  const widths = (cols ?? [])
+    .map((c) => (c as { width?: unknown } | undefined)?.width)
+    .filter((w): w is number => typeof w === "number");
+  const sum = widths.reduce((a, b) => a + b, 0);
+  return widths.length >= 3 && sum >= 800 ? sum : null;
+}
+
 /** columns 用 antd 的 ColumnsType（业务列都按它写）；ProTable 内部接受超集，入口处断言一次。 */
 export type AdminTableProps<T extends object, U extends ParamsType = ParamsType> =
   Omit<ProTableProps<T, U>, "columns" | "footer"> & {
@@ -45,12 +65,19 @@ export type AdminTableProps<T extends object, U extends ParamsType = ParamsType>
 export default function AdminTable<T extends object, U extends ParamsType = ParamsType>(
   props: AdminTableProps<T, U>,
 ) {
-  const { className, options, search, pagination, columns, cardFooter, ...rest } = props;
+  const { className, options, search, pagination, columns, cardFooter, style, size, ...rest } = props;
+  const minWidth = tableMinWidth(columns);
   return (
     <ProTable<T, U>
       search={search ?? false}
       options={options ?? false}
       pagination={pagination ?? false}
+      // 列表密度是**设计决定**，不是用户偏好：全站一张表只有一档（紧凑）。
+      // 曾经做过「舒适/紧凑」分段开关并塞在工具栏右侧，业主 2026-12-02 直接否掉——
+      // 后台列表的密度该由版式定死，让用户自己调只会让同一个系统的截图互相对不上；
+      // 真要复查行高，改这里的 "small" 与 antdTheme 的 cellPaddingBlockSM 即可。
+      size={size ?? "small"}
+      style={minWidth ? { ...style, ["--tp-table-min" as string]: minWidth + "px" } : style}
       columns={adaptColumns(columns) as ProTableProps<T, U>["columns"]}
       className={"tp-tablecard" + (className ? " " + className : "")}
       cardProps={false}

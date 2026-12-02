@@ -1,9 +1,22 @@
-// 接口模块树（§11.4.2 左栏 208）：树 + 计数 + 悬停菜单 + 回收站切换。
+// 接口模块树（§11.4.2 左栏 208）：树 + 计数 + 悬停动作 + 回收站切换。
 // 数据由父组件加载（列表要共用同一棵树做子树过滤）；这里只管展示与变更动作。
-import { useState } from "react";
+//
+// 2026-12-02 按 MeterSphere 的模块面板整体复刻：
+//   · 顶栏三件：协议标识（HTTP）/ 搜索 / 更多操作；
+//   · 回收站是树外的第一行（垃圾桶图标 + 计数），不再是标题栏里的一枚图标钮；
+//   · 模块行 = 文件夹图标 + 名称 + 右对齐紫色计数，悬停时右侧长出「重命名 / 新建子模块 /
+//     删除」三枚蓝色动作（MS 就是这样，计数被三枚钮顶到左边）；
+//   · 选中行只铺一层 --tp-bg-hover 底色，不做绿色选中态——这是 MS 的读法。
+// 不做的两件（不是漏）：协议下拉只有 HTTP 一个真选项（后端 ApiDefinition 没有 protocol 列），
+// 「未分组接口」也没有线协议入口（api_test/schemas.py:240 明确不为 module_id IS NULL 造哨兵）。
+// 假控件一个都不摆。
+import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip, Tree, Typography, message } from "antd";
-import { DeleteOutlined, MoreOutlined, PlusOutlined, RestOutlined, UndoOutlined } from "../ui/icons";
+import {
+  DeleteOutlined, DownOutlined, EditOutlined, FolderClosedOutlined, PlusCircleOutlined, PlusOutlined,
+  SearchOutlined, UndoOutlined,
+} from "../ui/icons";
 import { patch, post } from "../api/client";
 import { purgeDetachedClauses, type PurgeReceipt } from "../shared/moduleTree";
 
@@ -43,11 +56,42 @@ interface Props {
   // 不是数据库说的（父页刷新失败刻意不清行，但首屏就挂时无行可清，只剩这句假话）。
   // 可选且默认 undefined = 沿用原行为，没传的调用方一字不改。
   loadError?: string | null;
+  // D303：「未分类」入口。后端列表早有 unfiled_only（ui_test/adb_test 的 *CaseListIn），
+  // 前端此前零使用=端点存在而界面没有入口。传了才画这一行（默认不画，老调用方一字不改）；
+  // 计数由父页给（只有它知道「未分类」这个视图的 total），不知道就传 null 不画徽标。
+  unfiledLabel?: string;
+  unfiledCount?: number | null;
+  unfiledSelected?: boolean;
+  onSelectUnfiled?: () => void;
+  // 「全部」行右侧的计数。默认 = 树内直属计数之和（+ 未分类计数，如果父页给了）；
+  // 父页有更准的 total（例如列表未筛选时的 total）时传进来覆盖它。
+  totalCount?: number | null;
 }
 
 type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: string; id?: string };
 
 interface TreeNode { key: string; title: ReactNode; children?: TreeNode[] }
+
+/** 整棵树的 key 集合（首次自动展开用）。 */
+function allKeys(ns: ModNode[]): string[] {
+  return ns.flatMap((n) => [n.id, ...allKeys(n.children)]);
+}
+
+/** 树内直属计数之和：与徽标同一口径（不含未分类，未分类由父页单独给）。 */
+function sumCount(ns: ModNode[]): number {
+  return ns.reduce((acc, n) => acc + n.count + sumCount(n.children), 0);
+}
+
+/** 搜索过滤：名字命中就整棵留下；否则只留下有命中的子孙（祖先必须留，否则匹配行无处可挂）。 */
+function filterTree(ns: ModNode[], kw: string): ModNode[] {
+  if (!kw) return ns;
+  const out: ModNode[] = [];
+  for (const n of ns) {
+    const kids = filterTree(n.children, kw);
+    if (n.name.toLowerCase().includes(kw) || kids.length) out.push({ ...n, children: kids });
+  }
+  return out;
+}
 
 export default function ModuleTree(p: Props) {
   const base = p.apiBase ?? "/api-modules";
@@ -59,6 +103,15 @@ export default function ModuleTree(p: Props) {
   const [purge, setPurge] = useState<{ id: string; name: string } | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
+  // 展开态受控：`defaultExpandAll` 只在**首次挂载**生效，而本组件的 treeData 是父组件
+  // 异步 load 后才到货的（首帧 nodes=[]）——那一下 defaultExpandAll 展开的是空树，
+  // 数据一到全折叠，子模块根本看不见（D303 落测试时实测）。null = 用户还没动过，
+  // 按「全展开」画；用户一旦手动折/展就交给他。切回收站视图时重置（另一棵树的 key 不同）。
+  const [expanded, setExpanded] = useState<string[] | null>(null);
+  useEffect(() => { setExpanded(null); }, [p.inRecycled]);
+  // 搜索只过滤已加载的树（不请求后端）：模块树本来就是一次拉全量，本地过滤是零延迟的那条路。
+  const [keyword, setKeyword] = useState("");
+  useEffect(() => { setKeyword(""); }, [p.inRecycled]);
 
   async function submitPrompt() {
     if (!prompt || saving) return;
@@ -123,103 +176,208 @@ export default function ModuleTree(p: Props) {
   }
 
   const nodes = p.inRecycled ? p.recycled : p.tree;
+  const kw = keyword.trim().toLowerCase();
+  const shown = useMemo(() => filterTree(nodes, kw), [nodes, kw]);
+  const total = p.totalCount ?? (sumCount(nodes) + (p.unfiledCount ?? 0));
+  // 搜索时强制全展开命中的路径：否则「匹配到了但藏在折叠的父模块里」等于没搜到。
+  // 「全部」是树根：模块挂在它下面（MS 的层级就是 全部接口 > 模块 > 子模块），
+  // 所以默认展开集必须带上 "__all"，否则首屏只看得见光秃秃一行「全部接口」。
+  const expandKeys = kw
+    ? ["__all", ...allKeys(shown)]
+    : (expanded ?? (p.inRecycled ? allKeys(nodes) : ["__all", ...allKeys(nodes)]));
+
+  /** 行内动作：MS 的三枚图标（重命名 / 新建子模块 / 删除），只在悬停时显形。 */
+  const rowActions = (m: ModNode): ReactNode => (
+    <span className="tp-modtree-actions" onClick={(e) => e.stopPropagation()}>
+      {p.canManage && (
+        <Tooltip title="重命名">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"重命名-" + m.name}
+            data-testid={"module-rename-" + m.name}
+            icon={<EditOutlined />}
+            onClick={(e) => { e.stopPropagation(); setPrompt({ kind: "rename", parent: m.parent_id, name: m.name, id: m.id }); setName(m.name); }} />
+        </Tooltip>
+      )}
+      {p.canCreate && (
+        <Tooltip title="新建子模块">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"新建子模块-" + m.name}
+            data-testid={"module-add-child-" + m.name}
+            icon={<PlusCircleOutlined />}
+            onClick={(e) => { e.stopPropagation(); setPrompt({ kind: "child", parent: m.id, name: "" }); setName(""); }} />
+        </Tooltip>
+      )}
+      {p.canManage && (
+        <Tooltip title="放入回收站">
+          <Button className="tp-modtree-act" type="text" size="small" aria-label={"删除-" + m.name}
+            data-testid={"module-remove-" + m.name}
+            icon={<DeleteOutlined />}
+            onClick={(e) => { e.stopPropagation(); remove(m.id, m.name); }} />
+        </Tooltip>
+      )}
+    </span>
+  );
+
+  /** 行内计数：用 Tag 承载是为了保留既有测试钩子（module-count-<name>）与 antd 的排版重置。 */
+  const countTag = (v: number, nameForTip?: string) => {
+    const tag = (
+      <Tag className="tp-modtree-count" data-testid={nameForTip ? "module-count-" + nameForTip : undefined}
+        style={{ marginInlineEnd: 0 }}>{v}</Tag>
+    );
+    return p.countTip && nameForTip ? <Tooltip title={p.countTip}>{tag}</Tooltip> : tag;
+  };
+
+  const row = (opts: { icon: ReactNode; label: ReactNode; count: ReactNode; actions?: ReactNode; name?: string }) => (
+    <span className="tp-modtree-row">
+      <span className="tp-modtree-folder">{opts.icon}</span>
+      <span className="tp-modtree-name" title={opts.name}>{opts.label}</span>
+      {opts.count}
+      {opts.actions}
+    </span>
+  );
+
   const toNode = (m: ModNode): TreeNode => ({
     key: m.id,
-    title: (
-      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.name}</span>
-        {!p.inRecycled && (p.countTip ? (
-          <Tooltip title={p.countTip}>
-            <Tag data-testid={"module-count-" + m.name} style={{ marginInlineEnd: 0, cursor: "help" }}>{m.count}</Tag>
-          </Tooltip>
-        ) : (
-          <Tag style={{ marginInlineEnd: 0 }}>{m.count}</Tag>
-        ))}
-        {!p.inRecycled && (p.canCreate || p.canManage) && (
-          <Dropdown
-            trigger={["click"]}
-            menu={{
-              items: [
-                ...(p.canCreate ? [{ key: "child", icon: <PlusOutlined />, label: "新建子模块" }] : []),
-                ...(p.canManage ? [{ key: "rename", label: "重命名" },
-                  { key: "del", icon: <DeleteOutlined />, label: "放入回收站", danger: true }] : []),
-              ],
-              onClick: ({ key, domEvent }) => {
-                domEvent.stopPropagation();
-                if (key === "child") { setPrompt({ kind: "child", parent: m.id, name: "" }); setName(""); }
-                if (key === "rename") { setPrompt({ kind: "rename", parent: m.parent_id, name: m.name, id: m.id }); setName(m.name); }
-                if (key === "del") remove(m.id, m.name);
-              },
-            }}
-          >
-            <Button size="small" type="text" icon={<MoreOutlined />} aria-label={"模块菜单-" + m.name}
-              onClick={(e) => e.stopPropagation()} />
-          </Dropdown>
-        )}
-        {p.inRecycled && p.canManage && (
-          <Button size="small" type="text" icon={<UndoOutlined />} aria-label={"恢复-" + m.name}
-            onClick={(e) => { e.stopPropagation(); void restore(m.id); }} />
-        )}
-        {p.inRecycled && p.canManage && (
-          <Button size="small" type="text" danger icon={<DeleteOutlined />}
-            data-testid={"module-purge-" + m.name} aria-label={"彻底删除-" + m.name}
-            onClick={(e) => { e.stopPropagation(); setPurge({ id: m.id, name: m.name }); setPurgeName(""); }} />
-        )}
-      </span>
-    ),
+    title: row({
+      icon: <FolderClosedOutlined />,
+      label: m.name,
+      name: m.name,
+      count: p.inRecycled ? null : countTag(m.count, m.name),
+      actions: p.inRecycled ? (
+        <span className="tp-modtree-actions" onClick={(e) => e.stopPropagation()}>
+          {p.canManage && (
+            <Tooltip title="恢复">
+              <Button className="tp-modtree-act" type="text" size="small" icon={<UndoOutlined />}
+                aria-label={"恢复-" + m.name} onClick={(e) => { e.stopPropagation(); void restore(m.id); }} />
+            </Tooltip>
+          )}
+          {p.canManage && (
+            <Tooltip title="彻底删除">
+              <Button className="tp-modtree-act" type="text" size="small" icon={<DeleteOutlined />}
+                data-testid={"module-purge-" + m.name} aria-label={"彻底删除-" + m.name}
+                onClick={(e) => { e.stopPropagation(); setPurge({ id: m.id, name: m.name }); setPurgeName(""); }} />
+            </Tooltip>
+          )}
+        </span>
+      ) : (p.canCreate || p.canManage ? rowActions(m) : undefined),
+    }),
     children: m.children.length ? m.children.map(toNode) : undefined,
   });
 
+  const moreItems = [
+    ...(p.canCreate && !p.inRecycled ? [{ key: "create", icon: <PlusOutlined />, label: "新建模块" }] : []),
+    { key: "expand", label: "展开全部" },
+    { key: "collapse", label: "收起全部" },
+  ];
+
   return (
-    <div data-testid="module-tree" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-      {/* 标题行：标题左、图标动作右。「回收站」是视图切换不是操作，降为标题行的图标钮
-          （带 title/aria-label），树区不再被两个整行文字钮占掉三行高度。 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-        <Typography.Text strong className="tp-text-md" style={{ flex: 1, color: "var(--tp-text-2)" }}>
-          {p.inRecycled ? "回收站" : "模块"}
-        </Typography.Text>
-        {p.canManage && (
-          <Tooltip title={p.inRecycled ? "退出回收站" : "回收站"}>
-            <Button size="small" type="text" icon={p.inRecycled ? <UndoOutlined /> : <RestOutlined />}
-              aria-label={p.inRecycled ? "退出回收站" : "回收站"}
-              data-testid="module-recycled-toggle"
-              onClick={() => { p.onToggleRecycled(!p.inRecycled); p.onSelect(null); }} />
-          </Tooltip>
-        )}
-        {p.canCreate && !p.inRecycled && (
-          <Tooltip title="新建模块">
-            <Button size="small" type="text" icon={<PlusOutlined />} aria-label="新建模块"
-              data-testid="module-create"
-              onClick={() => { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }} />
-          </Tooltip>
-        )}
+    <div data-testid="module-tree" className="tp-modtree">
+      {/* 顶栏：协议 | 搜索 + 更多操作（MS 里搜索与「更多」是一段连体控件） */}
+      <div className="tp-modtree-toolbar" data-testid="module-toolbar">
+        <Tooltip title="当前版本只支持 HTTP 协议接口">
+          <span className="tp-modtree-proto" data-testid="module-protocol">HTTP<DownOutlined /></span>
+        </Tooltip>
+        <div className="tp-modtree-searchgroup">
+          <Input allowClear size="small" data-testid="module-search" placeholder="搜索"
+            prefix={<SearchOutlined />} value={keyword}
+            onChange={(e) => setKeyword(e.target.value)} />
+          <Dropdown trigger={["click"]} menu={{
+            items: moreItems,
+            onClick: ({ key }) => {
+              if (key === "create") { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }
+              if (key === "expand") setExpanded(allKeys(nodes));
+              if (key === "collapse") setExpanded([]);
+            },
+          }}>
+            <Button size="small" className="tp-modtree-more" data-testid="module-more">
+              更多操作<DownOutlined />
+            </Button>
+          </Dropdown>
+        </div>
       </div>
+
+      {p.canManage && (
+        <button type="button" className="tp-modtree-recycled" data-testid="module-recycled-toggle"
+          aria-label={p.inRecycled ? "退出回收站" : "回收站"}
+          aria-pressed={p.inRecycled}
+          onClick={() => { p.onToggleRecycled(!p.inRecycled); p.onSelect(null); }}>
+          <span className="tp-modtree-folder"><DeleteOutlined /></span>
+          <strong className="tp-modtree-name">回收站</strong>
+          <Tag className="tp-modtree-count" style={{ marginInlineEnd: 0 }}>{p.recycled.length}</Tag>
+        </button>
+      )}
+
       {p.loadError && (
         // 失败不摊成空栏（CaseList.tsx:360「回收站没取到」同尺）：首屏就挂时 recycled
         // 停在初始 []，只画一句「回收站是空的」等于把故障演成实测零条；刷新才挂时下面
         // 还是上次取到的行，那更得说清这一栏现在不作数。
         <Typography.Text className="tp-text-sm" type="secondary" data-testid="module-tree-load-error">
           {p.inRecycled ? "回收站" : "模块树"}没取到（最近一次加载失败）——这一栏现在不作数
-          {nodes.length ? "，下面是上次取到的" : "，空着不等于真的没有"}
+          {shown.length ? "，下面是上次取到的" : "，空着不等于真的没有"}
         </Typography.Text>
       )}
-      {nodes.length === 0 && p.inRecycled && !p.loadError ? (
+
+      {shown.length === 0 && p.inRecycled && !p.loadError ? (
         <Empty description="回收站是空的" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      ) : shown.length === 0 && kw ? (
+        <Empty description="没有匹配的模块" image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
         <Tree
           blockNode
           key={p.inRecycled ? "recycled" : "normal"}
-          selectedKeys={p.selected ? [p.selected] : []}
-          defaultExpandAll
-          treeData={[
-            ...(p.inRecycled ? [] : [{ key: "__all", title: <span data-testid="module-all">{p.allLabel ?? "全部接口"}</span> }]),
-            ...nodes.map(toNode),
-          ]}
+          selectedKeys={p.inRecycled ? []
+            : p.unfiledSelected && p.unfiledLabel ? ["__unfiled"]
+            : p.selected ? [p.selected] : []}
+          expandedKeys={expandKeys}
+          onExpand={(ks) => setExpanded(ks.map(String))}
+          switcherIcon={({ expanded: isOpen }) => (
+            <span className={"tp-modtree-caret" + (isOpen ? "" : " tp-modtree-caret--closed")} />
+          )}
+          treeData={p.inRecycled ? shown.map(toNode) : [{
+            key: "__all",
+            title: row({
+              icon: <FolderClosedOutlined />,
+              label: <span data-testid="module-all">{p.allLabel ?? "全部接口"}</span>,
+              name: p.allLabel ?? "全部接口",
+              count: (
+                <Tag className="tp-modtree-count" data-testid="module-total" style={{ marginInlineEnd: 0 }}>
+                  {total}
+                </Tag>
+              ),
+            }),
+            children: [
+              // 未分类：与模块同级的视图入口，不是模块节点（不能往里建子模块、不能重命名/回收）
+              ...(!p.unfiledLabel ? [] : [{
+                key: "__unfiled",
+                title: row({
+                  icon: <FolderClosedOutlined />,
+                  label: <span data-testid="module-unfiled">{p.unfiledLabel}</span>,
+                  name: p.unfiledLabel,
+                  count: p.unfiledCount === null || p.unfiledCount === undefined
+                    ? null : countTag(p.unfiledCount),
+                }),
+              }]),
+              ...shown.map(toNode),
+            ],
+          }]}
           onSelect={(keys) => {
             const k = keys[0] as string | undefined;
+            if (k === "__unfiled") { p.onSelectUnfiled?.(); return; }
             p.onSelect(!k || k === "__all" ? null : k);
           }}
         />
+      )}
+      {/* 新建模块挂在树底、带文字（2026-12-02）：此前是标题行右侧一颗裸 `+`，
+          与页面主按钮「新建接口」同为图标+号，读起来像同一个动作摆了两处。
+          这里改成左对齐的整行文本钮：既说清对象是「模块」，又落在扫完列表之后
+          最自然的位置（Finder/Notion 同款），标题行只留「回收站」这一个视图切换。
+          上方一条分隔线是必需的——否则它跟紧挨着的「全部接口」长成同一种树行。 */}
+      {p.canCreate && !p.inRecycled && (
+        <div className="tp-modtree-new">
+          <Button type="text" block size="small" icon={<PlusOutlined />} data-testid="module-create"
+            style={{ justifyContent: "flex-start", color: "var(--tp-text-2)", paddingInline: 6 }}
+            onClick={() => { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }}>
+            新建模块
+          </Button>
+        </div>
       )}
       <Modal centered open={prompt !== null} title={
         prompt?.kind === "rename" ? "重命名模块" : prompt?.kind === "child" ? "新建子模块" : "新建模块"

@@ -38,6 +38,11 @@ export type PlanReportListRow = {
   total: number;
   passed: number;
   failed: number;
+  /** D325：误报计数——与 passed/failed 同族的**结论计数**（不是派生数），后端真列。
+   *  口径：executed = passed + failed + fake_error；误报既不计通过也不计失败。 */
+  /** D363：取消计数（计 total、不计 executed/passed/failed；取消仍算未执行）。 */
+  cancelled: number;
+  fake_error: number;
   executed: number;
   executing: number;
   not_executed: number;
@@ -52,11 +57,25 @@ type PlanLinkCreateBody = components["schemas"]["plan_link_create_body"];
 type PlanLinkDeleteBody = components["schemas"]["plan_link_delete_body"];
 type PlanReportCreateBody = components["schemas"]["plan_report_create_body"];
 type PlanReportDeleteBody = components["schemas"]["plan_report_delete_body"];
-type PlanReportOut = components["schemas"]["PlanReportOut"];
+/** D325：误报结论计数（executed = passed + failed + fake_error；既不计通过也不计失败）。
+ *  后端 PlanStatusOut / PlanReportOut 已带这一真字段，生成物未重跑（gen:api 本刀禁跑，
+ *  会自起后端抢业主 :8321），按 D279 同款手写交集补齐；下次跑 gen:api 后可退化掉。
+ *  刻意不给 `?`：后端是必填出参，`?? 0` 会把「契约破了」演成「这条报告零误报」的假话。 */
+export type PlanFakeErrorField = { fake_error: number };
+/** D363：取消计数（计 total、不计 executed；取消仍算未执行 ⇒ 与恒等式正交）。
+ *  同样刻意不给 `?`：后端是必填出参，`?? 0` 会把「契约破了」演成「这条报告没取消」的假话。 */
+export type PlanCancelledField = { cancelled: number };
+/** 导出这两个**加宽后**的形状：页面不要再各自 `components["schemas"][...]` 起别名——
+ *  那样 D325 这一真字段就得在每个页面手写一遍交集，漏一个页面那一格就画 undefined。 */
+export type PlanReportOut = components["schemas"]["PlanReportOut"]
+  & PlanFakeErrorField
+  & PlanCancelledField;
 type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
 /** D230 导出载体（content = 自包含 HTML 文本；由前端 downloadBlob 落地为文件）。 */
 type PlanReportExport = { filename: string; media_type: string; content: string; item_count: number };
-type PlanStatusOut = components["schemas"]["PlanStatusOut"];
+export type PlanStatusOut = components["schemas"]["PlanStatusOut"]
+  & PlanFakeErrorField
+  & PlanCancelledField;
 type PlanOut = components["schemas"]["PlanOut"];
 type PlanCreateIn = components["schemas"]["PlanCreateIn"];
 
@@ -87,12 +106,18 @@ export type PlanScheduleSentinels = {
  *  生成物本刀没有这一键（gen:api 禁跑），手写交集补齐。 */
 export type PlanTagsField = { tags?: string[] };
 
+/** D292：MS 计划表单的两个开关（后端 PlanRecord 真列，读写同形）。 */
+export type PlanSwitchFields = {
+  automatic_status_update?: boolean;
+  repeat_case?: boolean;
+};
+
 /** D211：新建计划可带 module_id（生成物本刀没有这一键，手写交集补齐，字段与后端
  *  schemas.PlanCreateIn 一致；省略/null = 未分组）。 */
-export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField
+export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField & PlanSwitchFields
   & { module_id?: string | null };
 type PlanUpdateBody = components["schemas"]["plan_update_body"]
-  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField;
+  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields;
 type PlanArchiveBody = components["schemas"]["plan_archive_body"];
 // D208：复制入参**手写**——gen:api 本刀禁跑（会自起后端抢业主 :8321 的服务），生成物里
 // 还没有 plan_copy_body；字段与后端 schemas.PlanCopyIn 逐字一致（project_id 必填，
@@ -126,7 +151,7 @@ type OkOut = components["schemas"]["OkOut"];
 // 手写交集与后端 schemas.PlanListRowOut / PlanDetailOut / PlanFollowOut 逐字段一致。
 // 列表行只带 followed（不带总数：列表不做每页 GROUP BY，总数只在详情回答）；
 // 关注态是**现查**plan_follower 的结果，不存前端第二份真相。
-export type PlanRow = PlanOut & PlanScheduleFields & PlanTagsField & {
+export type PlanRow = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields & {
   /** D279：责任人姓名（后端一次批量解析；没有可解析的名字时缺省，前端画「—」） */
   owner_name?: string | null;
   followed?: boolean;
@@ -141,6 +166,10 @@ export type PlanStatusSummary = {
   total: number;
   passed: number;
   failed: number;
+  /** D325：误报计数（口径同 PlanReportListRow.fake_error）。 */
+  /** D363：取消计数（计 total、不计 executed/passed/failed；取消仍算未执行）。 */
+  cancelled: number;
+  fake_error: number;
   executed: number;
   executing: number;
   not_executed: number;
@@ -152,9 +181,11 @@ export type PlanStatusSummary = {
     scenario: number;
     ui_case: number;
     adb_case: number;
+    /** D340：性能用例（压测只写 perf_run，结论读侧单独走，不进 run_record）。 */
+    perf_case: number;
   };
 };
-export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & {
+export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields & {
   owner_name?: string | null;
   followed?: boolean;
   follower_count?: number;
@@ -165,8 +196,12 @@ export type PlanFollowOut = { following: boolean; follower_count: number };
 type PlanListQuery = operations["get_plan_list_api_v1_plans_get"]["parameters"]["query"];
 // 关联/报告两个 GET 的 200 在生成物里是裸 `{}`（@service 返回标注 BaseModel 不进
 // OpenAPI，与 plan_list 同病）；query 参数本身已进生成物（current/size 实测在场），照抄引。
+// D300：`subject_type` 是后端 PlanLinkListIn 新增的过滤参数，生成物（schema.d.ts）未重跑，
+// 这里手写交集补上——不是为了绕过生成，而是「生成物过期」这一事实要留痕：
+// 下次跑 pnpm gen:api 后这行可以退化成直接引 operations（交集对同名字段无副作用）。
 type PlanLinkListQuery =
-  operations["get_plan_link_list_api_v1_plans__plan_id__case_links_get"]["parameters"]["query"];
+  operations["get_plan_link_list_api_v1_plans__plan_id__case_links_get"]["parameters"]["query"]
+  & { subject_type?: string };
 type PlanReportListQuery =
   operations["get_plan_report_list_api_v1_plans__plan_id__reports_get"]["parameters"]["query"];
 // 明细分页 GET 的 200 在生成物里同样是裸 unknown（plan_report_item_list 返回标注
@@ -207,6 +242,41 @@ export type PlanFunctionalExecuteBody = {
   link_ids: string[];
   result: PlanFunctionalResult;
   comment?: string;
+};
+
+// ── D342：计划脑图（作用域树，只读投影 + 结论字段） ──────────────────────
+// 镜像后端 schemas.PlanMinderCaseOut / PlanMinderNodeOut / PlanMinderTreeOut。
+// 用例叶 `id` = 功能用例本体 id（与共享 CaseMindmap 的绑定键同键）；`link_id` 是本计划里
+// 这条关联的写键，树上批结论走 executeFunctional（plan_functional_case_execute）。
+export type PlanMinderCase = {
+  id: string;
+  num: number;
+  name: string;
+  priority: string;
+  link_id: string;
+  module_id?: string | null;
+  result: "none" | PlanFunctionalResult;
+  comment?: string | null;
+  executed: boolean;
+  executed_by?: string | null;
+  executed_at?: string | null;
+  executor_id?: string | null;
+};
+export type PlanMinderNode = {
+  id: string;
+  name: string;
+  parent_id?: string | null;
+  sort?: number;
+  case_count: number;
+  cases: PlanMinderCase[];
+  children: PlanMinderNode[];
+};
+export type PlanMinderTree = {
+  project_id: string;
+  plan_id: string;
+  nodes: PlanMinderNode[];
+  unfiled_cases: PlanMinderCase[];
+  total_cases: number;
 };
 
 // ── D207：计划缺陷清单（只读聚合） ─────────────────────────────────────────
@@ -491,6 +561,12 @@ export const planApi = {
       "/plans/" + enc(planId) + "/functional-cases/" + enc(linkId) + "/history?" + qs(q),
       { silent: true }),
 
+  /** D342：计划脑图（作用域树，只读投影 + 结论字段）。
+   *  perm testplan:link:read；只画本计划挂进的功能用例与用到的模块子树。 */
+  planMinder: (projectId: string, planId: string) =>
+    get<PlanMinderTree>("/plans/" + enc(planId) + "/functional-minder?" + qs({ project_id: projectId }),
+      { silent: true }),
+
   /** D207：计划缺陷清单（计划内用例关联的缺陷，按缺陷去重；只读）。
    *  perm testplan:link:read；回收站里的缺陷不出现（读的是「这个计划暴露了哪些缺陷」）。 */
   listBugs: (planId: string, q: PlanBugListQuery) =>
@@ -506,7 +582,7 @@ export const planApi = {
   /** 生成报告（一次性快照：此刻的结论定格进库，之后的执行不动已生成的报告。
    *  name 省略 = 后端抄「<计划名> 报告」。perm testplan:report:create。 */
   createReport: (planId: string, body: PlanReportCreateBody) =>
-    post<components["schemas"]["PlanReportOut"]>("/plans/" + enc(planId) + "/reports", body),
+    post<PlanReportOut>("/plans/" + enc(planId) + "/reports", body),
 
   // ── 报告详情一族：6c 报告详情页（pages/planReportDetail.tsx）消费 ─────────
 

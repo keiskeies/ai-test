@@ -1,6 +1,6 @@
 // ADB 设备管理（§11.4.14 卡片墙，1D T9）。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-adb-devices` + PageHead「设备管理」+ ProjectGate，
-// .tp-page-title 每页恰好一个。
+// 标题只登记给顶栏面包屑（.tp-crumb-current），页面正文里不再画标题块。
 // D47-b 步5e（后端半边 = 26f4dde）：三档筛选（state=空闲/占用/离线）与页码分页（current/size +
 // 服务端 total）全部下推，本页不再「拉 200 条再本地过滤」；占用读数随行返回（一次 mget 批量读锁），
 // 逐台 GET /occupation 的 N+1 退场（refreshOne 的「改动一台刷新这一台」保留，那不是 N+1）。
@@ -29,9 +29,9 @@ import {
   Alert, Button, Card, Checkbox, Drawer, Input, Modal, Segmented, Space, Switch,
   Tag, Tooltip, Typography, message,
 } from "antd";
-import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, RobotOutlined,
+  UndoOutlined, UnlockOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -42,6 +42,7 @@ import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar } from "../shared/listToolbar/ListToolbar";
+import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
 import type { components } from "../api/schema";
@@ -641,68 +642,102 @@ function DevicesWall() {
     const ago = agoLabel(state?.last_check_at as string | null | undefined, nowMs);
     const muted = st === "offline";
     return (
-      <div key={d.id}>
-        {/* 卡片三层信息（扫描顺序）：① 设备名 + 状态（含左上角状态点）② 机型/系统/电量/排队
-            ③ serial/心跳/回收站（tp-tertiary 弱化）。左侧 4px 状态带保留——它是整墙快速扫读
-            的主要线索，比状态点更早被眼睛抓到；hover 抬升用 tp.shadow.s2（不再手写阴影色）。
+      <div key={d.id} className="tp-device-cell">
+        {/* 卡片是一张「设备条目」，结构固定四段（2026-11-26 重排）：
+            ① 名字行：状态点 + 设备名 + 状态标签（+ 停用），名字过长省略号，不许把标签挤到第二行；
+            ② 机型行：机型 · Android 版本（一行，超长省略）；
+            ③ 读数行：电量 / 排队 / 最后心跳——三者都是「此刻这台机器怎样」，同一行扫读；
+            ④ 底部动作条：平时一个文字主操作（测试连接）+ 一组图标动作；回收站视图换
+               恢复/彻底删除。动作条用 margin-top:auto 贴底，网格行内每张卡等高，
+               此前按钮换行把同排卡片撑出三种高度（186 / 206 / 158）。
+            2026-12-02：撤掉左侧 4px 状态带。它和 8px 状态点 + 状态 Tag 是同一件事说三遍，
+            而彩条一上，卡片四边就不等了——一墙卡片看着像贴了贴纸的方块，是「玩具感」的
+            主要来源之一。状态改由「圆点（扫读）+ Tag（读文）」两级表达，卡片回归等边矩形。
             离线卡 opacity 0.72 的弱化是「安静地灰」而不是「故障红」，保留。 */}
         <Card hoverable size="small" data-testid={"adb-device-card-" + d.id}
           className="tp-device-card"
-          style={{ borderLeft: `4px solid ${CARD_COLOR[st]}`, opacity: muted ? 0.72 : 1,
+          style={{ opacity: muted ? 0.72 : 1,
             height: "100%", borderRadius: "var(--tp-radius-lg)" }}>
-          <Space direction="vertical" size={4} style={{ width: "100%" }}>
-            <Space size={6} wrap align="center">
-              {/* 状态点：只做「扫一眼知道哪种态」的辅助线索，颜色与状态带同源 */}
+          <div className="tp-device-inner">
+            <div className="tp-device-head">
+              {/* 状态点：整墙扫读的第一级线索（比 Tag 更早被眼睛抓到） */}
               <span aria-hidden data-testid="adb-device-dot"
                 style={{ width: 8, height: 8, borderRadius: "var(--tp-radius-pill)",
                   background: CARD_COLOR[st], display: "inline-block", flex: "0 0 auto" }} />
-              <Typography.Text strong data-testid="adb-device-name-label">{d.name}</Typography.Text>
+              <Typography.Text strong data-testid="adb-device-name-label"
+                className="tp-device-name" ellipsis={{ tooltip: d.name }}>{d.name}</Typography.Text>
               {/* D169：占用态的标签就是「占用详情」的入口（此前持有者只藏在排队徽标的
                   tooltip 里，没排队就哪儿都看不到）。沿用同一 testid，只在占用态可点；
                   标签文本保持「占用」二字（既有断言逐字比 textContent），提示走 tooltip。 */}
-              {st === "occupied" ? (
+              {d.status === "recycled" ? (
+                /* 回收卡不报「离线」：设备已从清单删除、心跳早停，写「离线」会让人以为它
+                   还在网里掉线了。状态位只说明它现在是什么。 */
+                <Tag data-testid="adb-device-state" style={{ marginInlineEnd: 0 }}>已回收</Tag>
+              ) : st === "occupied" ? (
                 <Tooltip title="点击查看占用详情（场景 / 时长 / 强制释放）">
-                  <Tag color="blue" data-testid="adb-device-state" style={{ cursor: "pointer" }}
+                  <Tag color="blue" data-testid="adb-device-state" style={{ cursor: "pointer", marginInlineEnd: 0 }}
                     onClick={() => void openOccDetail(d)}>{CARD_LABEL[st]}</Tag>
                 </Tooltip>
               ) : (
                 <Tag color={st === "idle" ? "green" : st === "unknown" ? "gold" : "default"}
-                  data-testid="adb-device-state">{CARD_LABEL[st]}</Tag>
+                  data-testid="adb-device-state" style={{ marginInlineEnd: 0 }}>{CARD_LABEL[st]}</Tag>
               )}
-              {!d.enabled && <Tag>停用</Tag>}
-            </Space>
-            {/* 二级：机型 / 系统 / 电量 / 排队 */}
-            <Space size={6} wrap align="center">
-              <Typography.Text className="tp-text-md">
+              {!d.enabled && <Tag style={{ marginInlineEnd: 0 }}>停用</Tag>}
+            </div>
+
+            {d.status !== "recycled" && (
+            <div className="tp-device-meta">
+              <Typography.Text className="tp-device-model" ellipsis>
                 {String(state?.model ?? "机型未知")}
               </Typography.Text>
-              <Typography.Text type="secondary" className="tp-text-sm">
+              <Typography.Text type="secondary" className="tp-text-sm tp-device-os">
                 {state?.os ? `Android ${state.os}` : "系统未知"}
               </Typography.Text>
+            </div>
+            )}
+
+            {d.status !== "recycled" && (
+            <div className="tp-device-reads">
               <Tag data-testid="adb-device-battery" color={bat.color}
-                className="tp-num">{bat.text}</Tag>
+                className="tp-num" style={{ marginInlineEnd: 0 }}>{bat.text}</Tag>
               {q && (
                 <Tooltip title={`当前 ${o?.queued} 个执行在排队等这台设备（真实排队人数；不提供等待时长估算——没有可靠公式就不编数字）。持有者：${o?.holder ?? "未知"}`}>
-                  <Tag color="blue" data-testid="adb-device-queue" className="tp-num">{q}</Tag>
+                  <Tag color="blue" data-testid="adb-device-queue" className="tp-num"
+                    style={{ marginInlineEnd: 0 }}>{q}</Tag>
                 </Tooltip>
               )}
-            </Space>
+              {/* 只报相对时间：绝对时间塞进 tooltip（原来括号里再带一个日期，读数行放不下，
+                  被省略号截成「最后心跳 1m前（2026-...」——半截括号比不显示更难看）。 */}
+              <Typography.Text className="tp-text-sm tp-tertiary tp-device-beat" data-testid="adb-device-heartbeat"
+                ellipsis={{ tooltip: ago && state?.last_check_at
+                  ? `最后心跳 ${ago} · ${fmtTime(state.last_check_at as string) ?? ""}`
+                  : "尚无心跳" }}>
+                {ago ? `最后心跳 ${ago}` : "尚无心跳"}
+              </Typography.Text>
+            </div>
+            )}
+
             {/* 「占用未知」卡（在线但行上 occupation=null，批量读锁故障整页同缺）明说读数
                 缺失——与「让 Pilot 排查」草稿同款话术（pilotDraftFor），不许让琥珀色标签
                 单独承载「我们不知道」这句话。 */}
-            {st === "unknown" && (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-device-occ-missing">
-                占用读数缺失（本次列表未随行返回占用读数，不能据此断定空闲/占用）
-              </Typography.Text>
+            {st === "unknown" && d.status !== "recycled" && (
+              // 一句短话占一行（完整解释进 tooltip）：37 字的版本会折成两行，把同排的
+              // 卡片整体撑高 40px，露出大片空白——「我们不知道」这件事说清即可，不必在
+              // 卡面上讲原因。琥珀色标签不许单独承载这句话（§13 纪律 1）。
+              <Tooltip title="本次列表未随行返回占用读数（设备锁读数故障时整页同缺）；读不到 ≠ 空闲。切到「全部」或「离线」两档可照常看设备清单，或稍后刷新。">
+                <Typography.Text type="secondary" className="tp-text-sm tp-device-occ-missing"
+                  data-testid="adb-device-occ-missing" ellipsis>
+                  占用读数缺失（不能断定空闲/占用）
+                </Typography.Text>
+              </Tooltip>
             )}
-            {/* 三级信息：serial / 心跳 / 回收站——tp-tertiary 再弱一档，扫读时让位给上面两级 */}
-            <Typography.Text className="tp-text-sm tp-tertiary tp-mono" data-testid="adb-device-serial">
+
+            {/* 三级信息：serial——tp-tertiary + mono，扫读时让位给上面两级 */}
+            <Typography.Text className="tp-text-sm tp-tertiary tp-mono tp-device-serial"
+              data-testid="adb-device-serial" ellipsis={{ tooltip: d.wifi_addr ?? d.serial }}>
               {d.wifi_addr ?? d.serial}
             </Typography.Text>
-            <Typography.Text className="tp-text-sm tp-tertiary" data-testid="adb-device-heartbeat">
-              {ago ? `最后心跳 ${ago}` : "尚无心跳"}
-              {ago && state?.last_check_at ? `（${fmtTime(state.last_check_at as string) ?? ""}）` : ""}
-            </Typography.Text>
+
             {/* §11.4.18 回收站「删除人/删除时间」，只在回收站视图出现：同一份 updated_by/
                 updated_at 在正常卡上是「最后编辑人/时间」，只有回收行上那次写操作就是回收
                 本身（device_services.py:290-291 写状态同写人）——挂到正常视图就是说谎。
@@ -715,15 +750,15 @@ function DevicesWall() {
                 删除人 {d.updated_by_name ?? "—"} · 删除时间 {fmtTime(d.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>
             )}
-            <Space size={4} wrap style={{ marginTop: 4 }}>
-              {/* D180：恢复/彻底删除逐行认 status——「彻底删除」长在一行 status:normal 的
-                  活设备上不是样式错，是给用户一个物理删除活设备的按钮。 */}
+
+            <div className="tp-device-actions">
               {d.status === "recycled" ? (
                 <>
                   {canUpdate && (
                     <Button size="small" icon={<UndoOutlined />} data-testid="adb-device-restore"
                       onClick={() => void restoreOne(d)}>恢复</Button>
                   )}
+                  <span className="tp-device-actions-spacer" />
                   {canDelete && (
                     <Button size="small" danger data-testid="adb-device-purge"
                       onClick={() => { setPurge(d); setPurgeName(""); setDetach(false); }}>彻底删除</Button>
@@ -731,36 +766,47 @@ function DevicesWall() {
                 </>
               ) : (
                 <>
-                  {/* 测试 = adb:device:read（/test 是 POST 但只读不写库，READONLY 角色可用） */}
+                  {/* 测试 = adb:device:read（/test 是 POST 但只读不写库，READONLY 角色可用）。
+                      它是这张卡唯一的高频动作，保留文字；其余动作图标化 + tooltip，
+                      一行放得下，不再因为「强制释放」多出来就把整排按钮挤成两行。 */}
                   <Button size="small" data-testid="adb-device-test" onClick={() => void testOne(d)}>测试连接</Button>
+                  <span className="tp-device-actions-spacer" />
                   {/* D84：预填 Pilot 输入框（只是 nav + 草稿，零写库），与 workbench 的
                       「问 Pilot」入口一样不挂权限位——挂权限就是发明产品合同。 */}
-                  <Button size="small" data-testid="adb-device-ask-pilot" onClick={() => askPilot(d)}>让 Pilot 排查</Button>
+                  <Tooltip title="让 Pilot 排查">
+                    <Button size="small" type="text" icon={<RobotOutlined />} data-testid="adb-device-ask-pilot"
+                      aria-label={"让 Pilot 排查-" + d.name} onClick={() => askPilot(d)} />
+                  </Tooltip>
                   {/* D121：蓝图 :1391 的卡片「编辑」——浅字段弹窗，跟 :update 走（隐藏不是禁用） */}
                   {canUpdate && (
-                    <Button size="small" data-testid="adb-device-edit"
-                      onClick={() => setEditing(d)}>编辑</Button>
+                    <Tooltip title="编辑设备">
+                      <Button size="small" type="text" icon={<EditOutlined />} data-testid="adb-device-edit"
+                        aria-label={"编辑-" + d.name} onClick={() => setEditing(d)} />
+                    </Tooltip>
                   )}
                   {canUpdate && (
-                    <Button size="small" icon={<ReloadOutlined />} data-testid="adb-device-reconnect"
-                      onClick={() => void reconnectOne(d)}>重连</Button>
+                    <Tooltip title="重连（adb disconnect 后重验并刷新心跳）">
+                      <Button size="small" type="text" icon={<ReloadOutlined />} data-testid="adb-device-reconnect"
+                        aria-label={"重连-" + d.name} onClick={() => void reconnectOne(d)} />
+                    </Tooltip>
                   )}
                   {canManage && st === "occupied" && (
                     <Tooltip title="管理员逃生门（D16，项目管理员及以上）：锁泄漏时删锁+清队，带审计">
-                      <Button size="small" danger data-testid="adb-device-force-release"
-                        onClick={() => forceReleaseOne(d)}>强制释放</Button>
+                      <Button size="small" type="text" danger icon={<UnlockOutlined />}
+                        data-testid="adb-device-force-release" aria-label={"强制释放-" + d.name}
+                        onClick={() => forceReleaseOne(d)} />
                     </Tooltip>
                   )}
                   {canDelete && (
                     <Tooltip title="放入回收站">
-                      <Button size="small" danger type="text" icon={<DeleteOutlined />}
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
                         data-testid="adb-device-delete" aria-label={"回收-" + d.name} onClick={() => removeOne(d)} />
                     </Tooltip>
                   )}
                 </>
               )}
-            </Space>
-          </Space>
+            </div>
+          </div>
         </Card>
       </div>
     );
@@ -768,17 +814,27 @@ function DevicesWall() {
 
   return (
     <div className="tp-fill">
-      <div style={{ flex: "0 0 auto" }}>
+      {/* 与接口管理页同一套容器（2026-11-26 二次统一，业主点名）：工具栏 + 墙 + 卡底页码
+          住进**同一张面板卡**，不再把筛选和按钮浮在页面底色上、让墙和脚注各成一个孤儿块。
+          墙本身是卡片网格，所以在面板里滚（.tp-device-wall 吃剩余高度）。 */}
+      <ListPanel toolbar={(<>
       {/* D224：D47-a 三件套（视图保存 / 高级搜索；卡片墙没有列设置）。
           条件变更与 state/回收站同一口径：回第 1 页——停在第 5 页套新条件，落的是
           新条件下无关的切片甚至空页（patchFilters 注释同款 hazard）。 */}
+      {/* 一条工具栏：左 = 筛选（视图/高级搜索 + 状态分档），右 = 刷新/回收站/添加设备。
+          此前是两行——第一行三件套、第二行左边分档右边按钮，同一件事被切成上下两半。 */}
       <ListToolbar projectId={pid} viewType="adb_device"
         filter={advFilter}
         onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
-        canSaveView canDeleteView />
-      <FilterBar actions={(
+        canSaveView canDeleteView
+        filters={(
+          <Segmented data-testid="adb-device-filter" options={FILTERS as unknown as string[]}
+            value={filter} onChange={(v) => patchFilters({ filter: v as Filter })} />
+        )}
+        extra={(
         <>
-          <Button icon={<ReloadOutlined />} data-testid="adb-device-reload" onClick={() => void load()}>刷新</Button>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="adb-device-reload"
+            aria-label="刷新" onClick={() => void load()} /></Tooltip>
           <Tooltip title="回收站（软删的设备在这里恢复或彻底删除）">
             <Button data-testid="adb-device-recycled" type={inRecycled ? "primary" : "default"}
               onClick={() => patchFilters({ inRecycled: !inRecycled })}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
@@ -788,10 +844,7 @@ function DevicesWall() {
               onClick={() => setAdding(true)}>添加设备</Button>
           )}
         </>
-      )}>
-        <Segmented data-testid="adb-device-filter" options={FILTERS as unknown as string[]}
-          value={filter} onChange={(v) => patchFilters({ filter: v as Filter })} />
-      </FilterBar>
+        )} />
       {/* 刻意不给 ×：空卡墙（下面的 `&& !loadError`）与脚注都读 loadError，关掉这条 =
           把「设备没取到」擦成一面空墙 + pager 的「共 0 条」——正是本页最怕被误读的现场。 */}
       {loadError && (
@@ -814,14 +867,13 @@ function DevicesWall() {
             </>
           } />
       )}
-      </div>
-      {/* 空墙/空卡按内容高会浮在 677 高的正文顶上，底下空一片（满高页最扎眼的一种空）：
-          没行时把唯一的空态块垂直居中，有墙时仍从顶部铺开。 */}
-      <div style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", overflowX: "hidden",
-        display: "flex", flexDirection: "column",
-        justifyContent: rows.length === 0 ? "center" : "flex-start" }}>
+      </>)}>
+      {/* 卡体：墙在面板里滚（吃剩余高度）。空墙时把唯一的空态块垂直居中——
+          按内容高会浮在卡顶，底下空一片（满高页最扎眼的一种空）。 */}
+      <div className={rows.length === 0 ? "tp-device-wall tp-device-wall--empty" : "tp-device-wall"}
+        data-testid="adb-device-wall">
       {!loading && rows.length === 0 && !loadError && (
-        <Card size="small" className="tp-card">
+        <div className="tp-device-empty">
           {/* D47-b 步5e：墙画的就是服务端按 state 筛后的当前页，空墙只说明「当前条件下
               后端没给行」；旧「rows.length 还有行→怪筛选」那条归因腿随本地过滤一起退役
               （rows 本身就是筛后的）。归因只读已提交的 filter，没有第四把尺子。
@@ -841,26 +893,26 @@ function DevicesWall() {
               空列表不等于一切正常，点添加试一次就能看到 adb 的原话。
             </Typography.Paragraph>
           )}
-        </Card>
+        </div>
       )}
       {rows.length > 0 && (
-        // tp-wall（--tp-wall-min=376）：底排并排钮是最宽一行：测试连接 72 + 让 Pilot 排查 114 + 编辑 44
-        // + 重连 60 + 回收钮 24 + 4×4 gap ≈ 330，+左右内边距 40 ≈ 370 → 取 8 的倍数 376：
-        // 1552 封顶容器恰好 4×376+3×16，944 容器 2 列各 464。旧 xs/sm/lg/xxl 量视口：1200
-        // 视口 lg=8 只切 3 列内容 ~303，按钮行被挤成两排。
-        <div className="tp-wall" style={{ "--tp-wall-min": "376px" } as React.CSSProperties}>
+        // tp-wall（--tp-wall-min=276）：面板化之后可用宽度要再减面板左右内边距 24——
+        // 1440 视口 → 1200 − 24 = 1176，4×276 + 3×16 = 1152 恰好 4 列（卡宽 282）。
+        // 动作条最宽一行：测试连接 72 + 5×28 图标 + 6×4 gap ≈ 236，+ 卡内边距 24 = 260 < 282。
+        // 旧值 376 是动作条还是 5 个文字按钮时定的（1440 只切 3 列、每列 389）。
+        <div className="tp-wall" style={{ "--tp-wall-min": "276px" } as React.CSSProperties}>
           {rows.map(card)}
         </div>
       )}
       </div>
       {/* D47-b 步5e：共享页码分页器。total 缺键（后端未报总数）时 ListPager 整块不渲染，
           绝不画假「共 0 条」；「共 N 台」从此只有服务端 total 这一张嘴。 */}
-      {/* 页码与脚注并成一行（版式口径同 api.tsx / scenes.tsx）：脚注占左格、页码恒居中，省下表格下方整整一行。
-          本页是卡片墙、没有 AdminTable 可挂卡内脚注，所以自己穿同一套外壳（.tp-card 的底色/描边/圆角
-          + .tp-cardfoot 的三列格）——小字此前裸画在页面底色上，卡有边有角它没有，读起来像掉在卡外的批注。 */}
-      {/* 空脚注 + 无页码（首屏未到货）时整条不画：否则页面底部闪一条空卡底条。 */}
+      {/* 页码与脚注并成面板卡底一行（口径同 api.tsx / scenes.tsx）：脚注占左格、页码恒居中。
+          此前本页没有 AdminTable 可挂卡内脚注，只好自己另穿一层 .tp-card 外壳——面板化之后
+          它就是卡底那一行，不再多长出一张条。 */}
+      {/* 空脚注 + 无页码（首屏未到货）时整条不画：否则卡片底部闪一条空脚注。 */}
       {(loadError !== null || shownRecycled || total !== null) && (
-      <div className="tp-card tp-cardfoot-strip" style={{ flex: "0 0 auto" }}>
+      <div className="tp-panel-foot">
         <div className="tp-cardfoot">
         <Typography.Text className="tp-text-sm tp-cardfoot-note" type="secondary">
         {/* D47-b 步5e：旧脚注的两条现攒腿随游标世界退役——「共 visible.length 台」
@@ -883,6 +935,7 @@ function DevicesWall() {
         </div>
       </div>
       )}
+      </ListPanel>
 
       <AddDeviceModal open={adding} pid={pid} onClose={() => setAdding(false)} onCreated={load} />
 
@@ -1002,7 +1055,7 @@ export default function AdbDevicesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-adb-devices" className="tp-fill-stack">
-      <PageHead title="设备管理" descHover
+      <PageHead title="设备管理"
         desc="设备在线状态来自心跳、占用来自实时设备锁；排队数是真实等待数，不估时长。" />
       <ProjectGate>{project ? <DevicesWall /> : null}</ProjectGate>
     </div>

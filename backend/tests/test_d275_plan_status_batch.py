@@ -72,12 +72,13 @@ async def test_batch_matches_single_status_and_counts(client, make_user, session
         one = (await client.get(_BASE + f"/plans/{plan_id}/status",
                                 params={"project_id": pid}, headers=h)).json()
         b = got[plan_id]
-        for k in ("status", "total", "passed", "failed", "executed", "executing",
-                  "not_executed", "pass_rate", "execute_rate", "archived"):
+        # cancelled（D363）进来 = 批量入口漏写折叠时（恒 0 vs 单计划 1）当场红。
+        for k in ("status", "total", "passed", "failed", "cancelled", "executed",
+                  "executing", "not_executed", "pass_rate", "execute_rate", "archived"):
             assert b[k] == one[k], (plan_id, k, b[k], one[k])
 
     assert got[p1]["counts"] == {"functional_case": 0, "api_case": 1, "scenario": 1,
-                                 "ui_case": 0, "adb_case": 0}
+                                 "ui_case": 0, "adb_case": 0, "perf_case": 0}
     assert got[p1]["status"] == "in_progress" and got[p1]["pass_rate"] == 0.5
     assert got[p2]["counts"]["adb_case"] == 1 and got[p2]["failed"] == 1
     assert got[p2]["status"] == "in_progress"

@@ -78,6 +78,15 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     # D285：标签（逗号串，与功能用例/场景/接口定义同存法；`shared/tags.py` 统一读写）。
     # 空 = 无标签；列表顶层 `tag` 精确筛选用 FIND_IN_SET（不用 LIKE，bug1 不命中 bug10）。
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # D292：MS 计划表单两个开关的真实列。
+    # automatic_status_update = 自动化用例在计划内执行后同步关联功能用例的 case_status；
+    # 默认 false，老计划行为不变（本仓此前状态现算、功能用例状态只人工改）。
+    automatic_status_update: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0")
+    # repeat_case = 允许同一对象在同一计划中出现多次（MS「允许关联重复用例」）。
+    # false 时服务层把 seq 钉在 0，保持旧的「重复挂 409」语义。
+    repeat_case: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
@@ -177,8 +186,11 @@ class PlanCaseLink(ProjectScopedMixin, TimestampMixin, Base):
     """
 
     __tablename__ = "plan_case_link"
+    # D292：唯一键加 seq。repeat_case=false 时 seq 恒 0（等于老约束）；
+    # true 时同一对象可挂多次，每次拿 max(seq)+1，DB 仍能挡住「完全相同的重复行」。
     __table_args__ = (
-        UniqueConstraint("plan_id", "subject_type", "subject_id", name="uq_plan_case_link_plan_subject"),
+        UniqueConstraint("plan_id", "subject_type", "subject_id", "seq",
+                         name="uq_plan_case_link_plan_subject_seq"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -191,6 +203,8 @@ class PlanCaseLink(ProjectScopedMixin, TimestampMixin, Base):
     # D206：指派执行人（可空 = 未指派）+ 手工排序位（升序，同值按 id 兜底）。
     executor_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # D292：重复关联序号（同计划同对象的第 N 次关联，从 0 起）。
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
@@ -280,18 +294,29 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
       级联只按 plan_id，别的计划一根毫毛不许动（步 2 判断 3 同款断言）。
     - `name`：报告名。生成时写入（payload 给名，没给则抄计划名）；D210 起可经
       `plan_report_rename`（PATCH /plan-reports/{id}，perm testplan:report:update）改名——
-      这是 MS `/reName` 的同位，**只写 name 一列**。快照冻结的是内容（status/五个计数/明细），
+      这是 MS `/reName` 的同位，**只写 name 一列**。快照冻结的是内容（status/七个计数/明细），
       标题是元数据；改标题不是重算，也不动任何证据。读方 = 列表/详情。
     - `status`：生成时刻 _plan_display 的快照值。写入方 = plan_report_create（就是唯一
       写入方，没有第二条路改它）；读方 = 详情/列表。**读取路径现算它是被禁的**：
       快照用例（判据 2）+ 变异 M-读路径现算 一起守这一点。
-    - `total/passed/failed/executed/executing`：生成时刻 plan_status 同款聚合的**副本**
-      （同一份 _link_results/_link_result 算出来的，口径与步 3 逐字相同 = 判据 3）。
+    - `total/passed/failed/fake_error/cancelled/executed/executing`：生成时刻 plan_status 同款聚合的
+      **副本**（同一份 _link_results/_link_result 算出来的，口径与步 3 逐字相同 = 判据 3）。
       整数组由生成路径一次写入；读方 = 详情/列表的汇总区。**不存 pass_rate/execute_rate/
-      not_executed**：它们是这五个计数上的纯函数（除法无独立信息），存两份 = 两份会各自
+      not_executed**：它们是这些计数上的纯函数（除法无独立信息），存两份 = 两份会各自
       漂移的真相——判据 3 要钉的是**口径逐字相同**，不是**列数相同**。
+      `fake_error`（D325）与 passed/failed 同族：它是**结论计数**而不是派生数，所以必须落列
+      ——不存它，一份只出误报的历史报告在读取时无处可报（total 与 passed+failed 之差既
+      不能算成失败也不能算成未执行，那是把新造的结论悄悄折回旧两轴）。
+      口径：executed = passed + failed + fake_error（结论四值里除 none 外各归一格，
+      而 none 恰好等价于「没有终态 ⇒ 未执行」），于是
+      total = passed + failed + fake_error + not_executed 恒成立——用例钉这条恒等式。
+      `cancelled`（D363）与上面那族**不同轴**：它是 run 态计数而不是结论计数，被取消的 run
+      既不在 passed/failed/fake_error 里也不进 executed，所以它不参与上面两个式子——恒等式
+      仍是四项，加了 cancelled 那一项反而会把它算两遍。它必须存列：历史报告里「这几条是被
+      取消的」这件事除了这一格无处可报（total − passed − failed 那个差额既不能算失败也不能
+      算未执行，那正是 D363 要堵的折回）。取消仍留在 not_executed 里（未执行 = total − executed）。
     - `created_by/created_at/updated_at`：语义与 plan_record 同族。updated_at 的第二个写入方
-      是 D210 的改名服务（只改 name）；**内容列**（status/五个计数）仍无列外路径——
+      是 D210 的改名服务（只改 name）；**内容列**（status/七个计数）仍无列外路径——
       「行内容不可变 ⇒ 未改名的行 updated_at ≡ created_at」仍是快照语义的断言
       （用例 test_generated_rows_are_immutable_stamp 从库侧逐行钉；D210 起该断言的
       口径是「改名之外没有任何路径动过内容」，改名用例单独钉「改名只动 name/updated_at」）。
@@ -308,6 +333,12 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
     total: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     passed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # D325：结论为误报的条数（0071 加列，历史行 server_default 0 = 当时确实没有误报这件事，
+    # 不是「未知」。规则库当时不存在，0 是那段历史的真值）。
+    fake_error: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # D363：结论为被取消的条数（0079 加列，历史行 server_default 0 = 当时确实没有取消这件事）。
+    # 与 executed 正交：取消不进已执行分子，所以这格不能由 passed/failed/fake_error 差额推出来。
+    cancelled: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     executed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     executing: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -355,6 +386,6 @@ class PlanReportItem(ProjectScopedMixin, TimestampMixin, Base):
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     executed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
-    # LINK_RESULTS 三值词表（none/passed/failed），生成路径写入——本表的存在意义就是
+    # LINK_RESULTS 四值词表（none/passed/failed/fake_error，D325 加第四值），生成路径写入——本表的存在意义就是
     # 这一列有写入方（§三 3）。默认值 False/none 只是库级兜底，生成路径永远显式写值。
     result: Mapped[str] = mapped_column(String(16), nullable=False, default="none", server_default="none")

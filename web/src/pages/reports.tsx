@@ -9,6 +9,7 @@ import { ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportRow } from "../api/report";
@@ -115,6 +116,13 @@ function ReportsWorkbench() {
   const patch = (p: Partial<Filters>): void => { setF((old) => ({ ...old, ...p })); setCurrent(1); };
   // D215：高级搜索是第八类筛选，同样从唯一入口回第 1 页（不另开一条不回页的旁路）。
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
+  // 快捷筛选收进弹层后的三件事：① 生效条数（按钮上直接显示，不用点开才知道筛了什么）；
+  // ② 重置；③ 默认值只有 days=7，其余空 —— 与「是否生效」同一份判断，不再抄第二套条件。
+  const quickActive = [
+    f.days !== 7, !!f.subject, !!f.subjectType, !!f.trigger,
+    !!f.status, !!f.envId, !!f.createdBy, f.includeDebug,
+  ].filter(Boolean).length;
+  const resetQuick = (): void => { setF({ days: 7, subject: "", includeDebug: false }); setCurrent(1); };
 
   useEffect(() => {
     get<Page<EnvRow>>("/envs?project_id=" + encodeURIComponent(pid) + "&size=200", { silent: true })
@@ -219,10 +227,9 @@ function ReportsWorkbench() {
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="reports-body">
-      <div style={{ flex: "0 0 auto" }}>
-      {/* D215：D47-a 三件套铺到报告页（视图保存 / 高级搜索 / 列设置）。下方七个快捷筛选
-          是既有入口（时间窗/场景/对象类型/触发/结果/环境/执行人），与高级搜索各打各的
-          参数、并存不互相替代——高级搜索是「任意组合」，快捷筛选是「常用一刀」。 */}
+      <ListPanel toolbar={(<>
+      {/* D215：D47-a 三件套 + 七个快捷筛选**同一条线**（2026-11-26 统一）：
+          筛选在左、动作（刷新）在右。高级搜索是「任意组合」，快捷筛选是「常用一刀」。 */}
       <ListToolbar
         projectId={pid} viewType="report"
         filter={advFilter} onFilterChange={patchAdv}
@@ -230,8 +237,13 @@ function ReportsWorkbench() {
         allColumns={REPORT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")}
-      />
-      <Space style={{ marginBottom: 12 }} wrap data-testid="reports-filters">
+        extra={(
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="reports-refresh"
+            aria-label="刷新" loading={loading} onClick={() => void load()} /></Tooltip>
+        )}
+        filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+        filters={(
+      <Space wrap data-testid="reports-filters">
         <Select data-testid="reports-filter-days" style={{ width: 128 }} value={f.days}
           onChange={(v) => patch({ days: v })}
           options={[{ value: 7, label: "近 7 天" }, { value: 30, label: "近 30 天" }, { value: 0, label: "不限时间" }]} />
@@ -262,13 +274,13 @@ function ReportsWorkbench() {
             onChange={(v) => patch({ includeDebug: v })} />
           <Typography.Text className="tp-text-sm">含调试</Typography.Text>
         </Space>
-        <Button icon={<ReloadOutlined />} data-testid="reports-refresh" loading={loading} onClick={() => void load()}>刷新</Button>
       </Space>
+        )} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="reports-failed"
           message="报告没取到" description="可能是角色刚被改动或网络不通，点「刷新」重试" />
       )}
-      </div>
+      </>)}>
       <AdminTable<ReportRow>
           rowKey="id" loading={loading} columns={cols} dataSource={items}
           pagination={false} scroll={{ x: 1080 }}
@@ -294,6 +306,7 @@ function ReportsWorkbench() {
             </div>
           ))}
         />
+      </ListPanel>
     </div>
   );
 }
@@ -301,7 +314,7 @@ function ReportsWorkbench() {
 export default function ReportsPage() {
   return (
     <div data-testid="page-reports" className="tp-fill-stack">
-      <PageHead title="报告中心" descHover
+      <PageHead title="报告中心"
         desc="场景与 UI 执行的报告归档；调试运行默认不入榜，右上角「含调试」可看。" />
       <ProjectGate>
         <ReportsWorkbench />

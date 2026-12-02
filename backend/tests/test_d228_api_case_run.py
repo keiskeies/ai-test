@@ -137,7 +137,7 @@ async def test_schedule_entry_records_schedule_trigger(
         spec = REGISTRY.get("api_case_run")
         assert spec is not None, "api_case_run 未注册"
         ctx = ctx_from_actor({"user_id": user.id, "entry": "schedule", "perms": ["*"],
-                              "is_system_admin": True}, session)
+                              "is_system_admin": user.is_system_admin}, session)
         out = await spec.handler(
             spec.model.model_validate({"project_id": pid, "case_id": cid}), ctx)
         assert out.passed is True

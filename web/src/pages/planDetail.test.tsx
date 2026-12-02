@@ -51,6 +51,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import PlanDetailPage from "./planDetail";
+import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
 import type { components } from "../api/schema";
 
@@ -86,7 +87,10 @@ const LINKS_TOTAL = 137; // 行数 3 ≠ 总数：total=items.length 在「共 1
 function status(over: Record<string, unknown> = {}) {
   return {
     plan_id: "p1", project_id: "p1", name: "结算回归", archived: false,
-    status: "in_progress", total: 3, passed: 2, failed: 1,
+    status: "in_progress", total: 3, passed: 2, failed: 1, fake_error: 0,
+    // D363：cancelled=4 与其余七个数互不相等（纪律同 planReportDetail.test.tsx 头注释）。
+    // 4 > total 3 是口径本身：取消按 run 计、邻格按关联计，不是写错的数。
+    cancelled: 4,
     executed: 3, executing: 1, not_executed: 0,
     pass_rate: 0.6, execute_rate: 0.8,
     links: [
@@ -101,12 +105,31 @@ function status(over: Record<string, unknown> = {}) {
 
 // 报告行 = PlanReportListRowOut 形状（**没有 items**——services._report_row 现核）。
 const REPORT = { id: "r1", project_id: "p1", plan_id: "p1", name: "结算回归 报告",
-  status: "completed", total: 3, passed: 2, failed: 1, executed: 3, executing: 1,
-  not_executed: 0, pass_rate: 0.6, execute_rate: 0.8, created_by: null,
+  status: "completed", total: 3, passed: 2, failed: 1, fake_error: 0, cancelled: 4,
+  executed: 3, executing: 1, not_executed: 0, pass_rate: 0.6, execute_rate: 0.8,
+  created_by: null,
   created_at: "2026-11-20T12:00:00+08:00", updated_at: null };
 
 const ENVS = [{ id: "e1", project_id: "p1", name: "测试环境", position: 0, config: null },
   { id: "e2", project_id: "p1", name: "预发环境", position: 1, config: null }];
+
+// D342：计划脑图（作用域树）fixture。模块「结算」挂两条功能用例（login 已 passed、
+// order 还没批），一条孤例落 unfiled；用例叶 id = 功能用例本体 id，link_id = 本计划写键。
+const PLAN_MINDER = {
+  project_id: "p1", plan_id: "p1",
+  nodes: [{
+    id: "mod1", name: "结算", case_count: 2, children: [],
+    cases: [
+      { id: "fc1", num: 1001, name: "登录功能用例", priority: "P1", link_id: "lkF",
+        module_id: "mod1", result: "pass", executed: true, executed_by: "u1" },
+      { id: "fc2", num: 1002, name: "下单功能用例", priority: "P2", link_id: "lkF2",
+        module_id: "mod1", result: "none", executed: false },
+    ],
+  }],
+  unfiled_cases: [{ id: "fc9", num: 1009, name: "无模块功能用例", priority: "P3",
+    link_id: "lkF9", module_id: null, result: "none", executed: false }],
+  total_cases: 3,
+};
 
 // D207：计划缺陷清单行（PlanBugOut 形状）。
 const BUGS = [
@@ -143,6 +166,8 @@ interface Opts {
   displayStatus?: string;
   /** /status 响应整块覆盖（空计划 0.0 腿）。 */
   statusOver?: Record<string, unknown>;
+  /** D306：选择器里 UI/ADB 用例清单的覆盖（默认空；停用用例那条腿要真行）。 */
+  uiCases?: unknown[];
   /** GET /envs 的状态码覆盖（env 取失败腿）。 */
   envsStatus?: number;
   /** 关联侧 total：默认 137（跨页腿）；true → total == items.length（D206 排序把手可见腿）。 */
@@ -214,13 +239,19 @@ function mockBackend(over: Opts = {}) {
           subject_name: "新对象", env_id: (b.env_id as string | undefined) ?? null,
           created_by: null, created_at: null, updated_at: null });
       }
-      const cur = Number(new URLSearchParams(url.slice(url.indexOf("?") + 1)).get("current") ?? "1");
-      const items = over.functionalLinks
+      const qs = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+      const cur = Number(qs.get("current") ?? "1");
+      const st = qs.get("subject_type");
+      let items = over.functionalLinks
         ? (cur === 1 ? [link("lkF", { subject_type: "functional_case", subject_id: "fc1",
             subject_name: "登录功能用例" })] : [])
         : (cur === 3 ? [link("lkZ", { subject_name: "第三页用例" })] : [L1, L2, L9]);
+      // D300：桩也照真后端的样子**按 subject_type 缩分母**——只回空表会让「过滤生效」
+      // 与「页面把结果丢了」两种情形在同一屏上分不开。
+      if (st) items = items.filter((l) => l.subject_type === st);
       return resp(200, { items, next_cursor: null,
-        total: over.functionalLinks ? items.length : (over.linksOnOnePage ? items.length : LINKS_TOTAL) });
+        total: st ? items.length
+          : (over.functionalLinks ? items.length : (over.linksOnOnePage ? items.length : LINKS_TOTAL)) });
     }
     if (url.startsWith("/api/v1/plans/p1/bugs")) {
       return resp(200, { items: BUGS, next_cursor: null, total: BUGS.length });
@@ -294,10 +325,17 @@ function mockBackend(over: Opts = {}) {
       return resp(200, { items: SCENARIOS, next_cursor: null });
     }
     if (url.startsWith("/api/v1/ui-cases?") && method === "GET") {
-      return resp(200, { items: [], next_cursor: null });
+      return resp(200, { items: over.uiCases ?? [], next_cursor: null });
     }
     if (url.startsWith("/api/v1/adb-cases?") && method === "GET") {
       return resp(200, { items: [], next_cursor: null });
+    }
+    // D342：计划脑图（作用域树，只读投影）+ 树上批结论（executeFunctional，写键 link_id）。
+    if (url.startsWith("/api/v1/plans/p1/functional-minder") && method === "GET") {
+      return resp(200, JSON.parse(JSON.stringify(PLAN_MINDER)));
+    }
+    if (url === "/api/v1/plans/p1/functional-cases/execute" && method === "POST") {
+      return resp(200, { ok: true });
     }
     // D225：执行计划逐条回执（一条投出去 + 两条如实跳过，跳过原因必须是后端给的人话）。
     if (url === "/api/v1/plans/p1/execute" && method === "POST") {
@@ -512,11 +550,41 @@ describe("数字直读 /status（判据 2/3：无第二算式）", () => {
     const card = screen.getByTestId("plan-detail-status-card").textContent ?? "";
     expect(card).toContain("60%");
     expect(card).toContain("80%");
+    // D325：误报一格直读 /status 的 fake_error（fixture 是 0，正对照见下面那条覆盖 2 的用例）。
+    expect(screen.getByTestId("plan-detail-fake-error").textContent).toBe("0");
+  });
+
+  it("D325 误报计数：直读 /status 的 fake_error，不并进通过也不并进未通过", async () => {
+    // 后端口径：executed = passed + failed + fake_error ⇒ 误报既不计通过也不计失败。
+    // 这组数是 naive 拼不出的：若页面把误报并进 failed，通过率仍是 20%，只有「误报那一格
+    // 画的是后端原值 2」这一句能被钉住；两个率继续断在 fixture 原值上，防的是
+    // 「顺手在 TS 里补一份 passed/(total) 或 executed-failed-fe」的第二算式形状。
+    mockBackend({ statusOver: { fake_error: 2, passed: 1, executed: 4, total: 5,
+      not_executed: 1, pass_rate: 0.2, execute_rate: 0.8 } });
+    await renderSettled();
+    expect(screen.getByTestId("plan-detail-fake-error").textContent).toBe("2");
+    expect(screen.getByTestId("plan-detail-pass-rate").getAttribute("data-rate")).toBe("0.2");
+    expect(screen.getByTestId("plan-detail-execute-rate").getAttribute("data-rate")).toBe("0.8");
+  });
+
+  it("D363 取消计数：画 cancelled 原值，不并进已执行也不并进未执行", async () => {
+    // 后端口径：total = passed + failed + fake_error + not_executed（cancelled 不在里面），
+    // executed 也不含 cancelled ⇒ 这一格既不是差额也不是子集。这组数是 naive 拼不出的：
+    // total5 而 cancelled7 只有「按 run 计 + 独立一格」才可能出现。
+    // 邻格没有 testid（已执行/未执行直接画裸数），所以「没被借走」由两率代证：
+    // execute_rate 若被 cancelled 抬动就不是 0.6（页面本来就禁做除法）。
+    mockBackend({ statusOver: { cancelled: 7, total: 5, passed: 1, failed: 0, fake_error: 0,
+      executed: 3, executing: 0, not_executed: 2, pass_rate: 0.2, execute_rate: 0.6 } });
+    await renderSettled();
+    expect(screen.getByTestId("plan-detail-cancelled").textContent).toBe("7");
+    expect(screen.getByTestId("plan-detail-execute-rate").getAttribute("data-rate")).toBe("0.6");
+    expect(screen.getByTestId("plan-detail-pass-rate").getAttribute("data-rate")).toBe("0.2");
   });
 
   it("③b 空计划：0.0 照画 0%（空真不是结论），环也归 0；join 全空则行画「—」不编「通过」", async () => {
     mockBackend({ statusOver: { status: "not_started", total: 0, passed: 0, failed: 0,
-      executed: 0, executing: 0, not_executed: 0, pass_rate: 0, execute_rate: 0, links: [] } });
+      cancelled: 0, executed: 0, executing: 0, not_executed: 0, pass_rate: 0,
+      execute_rate: 0, links: [] } });
     renderPage();
     await waitFor(() => expect(screen.getByTestId("plan-detail-pass-rate")).not.toBeNull());
     expect(screen.getByTestId("plan-detail-pass-rate").textContent).toBe("0%"); // 不是 100% 也不是「-」
@@ -842,11 +910,13 @@ describe("归档（终态）与返回（⑯⑰）", () => {
     await waitFor(() => expect(screen.getByTestId("list-probe")).not.toBeNull());
   });
 
-  it("页面契约（⑱）：page-plan-detail + PageHead 标题「计划详情」（nav.spec 同源）", async () => {
+  it("页面契约（⑱）：page-plan-detail + 面包屑尾节点「计划详情」（nav.spec 同源）", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("page-plan-detail")).not.toBeNull());
-    expect(document.querySelector(".tp-page-title")?.textContent).toBe("计划详情");
+    // 标题进顶栏面包屑后，页面本身不再画标题块；这里钉的是「登记给面包屑的那句话」。
+    expect(document.querySelector(".tp-page-title")).toBeNull();
+    expect(usePageMeta.getState().meta?.title).toBe("计划详情");
   });
 
   it("⑬ env 诚实：未覆盖渲染「沿用对象默认」；缺 env:config:read 时 :update 角色也不摆空下拉", async () => {
@@ -1079,5 +1149,187 @@ describe("D231 关注（两问都照抄后端回执）", () => {
     await waitFor(() => expect(screen.getByTestId("plan-detail-follower-count")).not.toBeNull());
     expect(screen.queryByTestId("plan-detail-follow")).toBeNull();
     expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("0 人关注");
+  });
+});
+describe("D298 页签容器（关联用例 / 计划缺陷 / 计划报告）", () => {
+  it("三个页签都在；默认第一页，点「计划报告」切过去后卡片跟着进激活页", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-detail-links")).toBeTruthy());
+    const tabs = screen.getByTestId("plan-detail-tabs");
+    expect(within(tabs).getByTestId("plan-tab-links")).toBeTruthy();
+    expect(within(tabs).getByTestId("plan-tab-bugs")).toBeTruthy();
+    expect(within(tabs).getByTestId("plan-tab-reports")).toBeTruthy();
+    // 默认激活「关联用例」；报告卡虽已渲染（forceRender，避免切页白屏），但不在激活页里
+    expect(screen.getByTestId("plan-detail-links").closest(".ant-tabs-tabpane-active")).toBeTruthy();
+    expect(screen.getByTestId("plan-detail-reports").closest(".ant-tabs-tabpane-active")).toBeNull();
+    fireEvent.click(within(tabs).getByTestId("plan-tab-reports"));
+    await waitFor(() => expect(
+      screen.getByTestId("plan-detail-reports").closest(".ant-tabs-tabpane-active")).toBeTruthy());
+    expect(screen.getByTestId("plan-detail-links").closest(".ant-tabs-tabpane-active")).toBeNull();
+  });
+});
+
+describe("D300 关联用例按类型看（后端过滤，不是本地分组）", () => {
+  it("七格里六个类型都在，角标来自 /status；点「场景用例」请求带 subject_type，空态说清是这一类没有", async () => {
+    mockBackend();
+    await renderSettled();
+    const bar = screen.getByTestId("plan-link-type");
+    for (const t of ["all", "functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case"]) {
+      expect(within(bar).getByTestId("plan-link-type-" + t)).toBeTruthy();
+    }
+    // 角标读 /status 的 links（fixture 里 2 条 api_case），不是拿一页行数现编
+    expect(within(bar).getByTestId("plan-link-type-api_case").textContent).toContain("2");
+    expect(within(bar).getByTestId("plan-link-type-scenario").textContent).toContain("0");
+
+    const before = gets("/case-links").length;
+    fireEvent.click(within(bar).getByTestId("plan-link-type-scenario"));
+    await waitFor(() => expect(gets("/case-links").length).toBe(before + 1));
+    const q = new URLSearchParams(gets("/case-links").at(-1)!.url.split("?")[1] ?? "");
+    expect(q.get("subject_type")).toBe("scenario");
+    // 空态必须说「这一类没有」——画「还没有关联，点右上角「加关联」」会把过滤读成全空计划
+    await waitFor(() => expect(
+      screen.getByText("这个类型在计划里还没有用例（切到「全部」看其他类型）")).toBeTruthy());
+
+    // 切回「全部」：参数下线、行回来
+    fireEvent.click(within(bar).getByTestId("plan-link-type-all"));
+    await waitFor(() => expect(screen.getByTestId("plan-link-row-lk1")).toBeTruthy());
+    const back = new URLSearchParams(gets("/case-links").at(-1)!.url.split("?")[1] ?? "");
+    expect(back.has("subject_type")).toBe(false);
+  });
+
+  it("换类型把页码退回第 1 页（第 3 页时切类型 → 请求 current=1）", async () => {
+    mockBackend();
+    await renderSettled();
+    clickPage(3);
+    await waitFor(() => expect(screen.getByTestId("plan-link-row-lkZ")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("plan-link-type-api_case"));
+    await waitFor(() => expect(
+      new URLSearchParams(gets("/case-links").at(-1)!.url.split("?")[1] ?? "").get("subject_type"))
+      .toBe("api_case"));
+    // 停在第 3 页切类型会撞一个「过滤后只剩 3 条、你要看第 3 页」的空屏——页码与过滤必须同时重置
+    expect(new URLSearchParams(gets("/case-links").at(-1)!.url.split("?")[1] ?? "")
+      .get("current")).toBe("1");
+  });
+
+  it("按类型看时排序把手不摆：子集内部的相对序回到「全部」没有答案", async () => {
+    mockBackend({ linksOnOnePage: true });
+    await renderSettled();
+    expect(screen.getByTestId("plan-link-up-lk2")).toBeTruthy(); // 整页装得下 → 把手在
+    fireEvent.click(screen.getByTestId("plan-link-type-api_case"));
+    await waitFor(() => expect(
+      new URLSearchParams(gets("/case-links").at(-1)!.url.split("?")[1] ?? "").get("subject_type"))
+      .toBe("api_case"));
+    expect(screen.queryByTestId("plan-link-up-lk2")).toBeNull();
+  });
+});
+
+describe("D300 加关联时与类型过滤对齐", () => {
+  it("正在看「场景用例」时加了一条接口用例 → 过滤切到接口用例，新行不再被过滤藏起来", async () => {
+    mockBackend();
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plan-link-type-scenario"));
+    await waitFor(() => expect(
+      screen.getByText("这个类型在计划里还没有用例（切到「全部」看其他类型）")).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId("plan-link-create"));
+    await waitFor(() => expect(screen.getByTestId("plan-picker-row-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("plan-picker-row-c1"));
+    fireEvent.click(screen.getByTestId("plan-picker-submit"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && c.url.startsWith("/api/v1/plans/p1/case-links"))).toBe(true));
+
+    // 加完不该停在「场景用例」的空态（那会被读成没加上）——过滤跟着切到 api_case
+    await waitFor(() => expect(screen.getByTestId("plan-link-row-lk1")).toBeTruthy());
+    const last = gets("/case-links").at(-1)!;
+    expect(new URLSearchParams(last.url.split("?")[1] ?? "").get("subject_type")).toBe("api_case");
+    // 一次写动作只该有一条读请求（切类型已经会重取，不许再叠一次 loadLinks——
+    // 两路同时触发会让「加一条」付出两次分页查询，且其中一次的响应可能先到、覆盖后到的）
+    const postAt = calls.findIndex((c) => c.method === "POST"
+      && c.url.startsWith("/api/v1/plans/p1/case-links"));
+    expect(postAt).toBeGreaterThanOrEqual(0);
+    expect(calls.slice(postAt).filter((c) => c.method === "GET"
+      && c.url.includes("/case-links")).length).toBe(1);
+  });
+});
+
+// ── D306：停用的 UI 用例拒绝入列（业主定调「停用 = 拒绝入列」） ──────────────────
+// 后端 plan_link_create 的 _subject 会给 409 subject_disabled（test_d183_plan_links.py 钉）；
+// 前端这层的义务是**别让用户白点一次**：行上标「已停用」，选中后在提交按钮上方说明原因。
+describe("D306 停用用例在关联选择器里先标出来", () => {
+  const UI_CASES = [
+    { id: "u-on", project_id: "p1", module_id: null, name: "启用的UI用例", priority: "P2",
+      enabled: true, owner_id: null, project_public: true, status: "normal", step_count: 0,
+      last_run_at: null, last_run_status: null, updated_by: null, created_at: null,
+      updated_at: null, issues: [] },
+    { id: "u-off", project_id: "p1", module_id: null, name: "停用的UI用例", priority: "P2",
+      enabled: false, owner_id: null, project_public: true, status: "normal", step_count: 0,
+      last_run_at: null, last_run_status: null, updated_by: null, created_at: null,
+      updated_at: null, issues: [] },
+  ];
+
+  it("停用行带「已停用」标签；选中后出现「挂入会被拒绝」的说明；启用行没有标签", async () => {
+    mockBackend({ uiCases: UI_CASES });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-link-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("plan-link-create"));
+    await screen.findByTestId("plan-picker-type");
+    // 切到 UI 用例类型（默认 api_case）
+    openSelectByTestId("plan-picker-type");
+    await clickOption("UI 用例（ui_case）");
+    await waitFor(() => expect(screen.getByTestId("plan-picker-row-u-off")).not.toBeNull());
+
+    // ① 停用行有标签，启用行没有——标签挂行不挂列表（否则整屏都是「已停用」）
+    expect(screen.getByTestId("plan-picker-disabled-u-off").textContent).toContain("已停用");
+    expect(screen.queryByTestId("plan-picker-disabled-u-on")).toBeNull();
+
+    // ② 选中停用行 → 出现说明；换选启用行 → 说明消失（不是一次性 latch）
+    fireEvent.click(screen.getByTestId("plan-picker-row-u-off"));
+    await waitFor(() => expect(screen.getByTestId("plan-picker-disabled-note")).not.toBeNull());
+    expect(screen.getByTestId("plan-picker-disabled-note").textContent).toContain("拒绝");
+    fireEvent.click(screen.getByTestId("plan-picker-row-u-on"));
+    await waitFor(() => expect(screen.queryByTestId("plan-picker-disabled-note")).toBeNull());
+  });
+});
+
+// ── D342：计划脑图（作用域树，只批状态不新开结构写）────────────────────────
+describe("D342 计划脑图", () => {
+  it("脑图页签挂作用域树：孤例进未分类，批结论走 executeFunctional（写键 link_id）", async () => {
+    mockBackend();
+    renderPage();
+    // 页签（forceRender）在场，切过去看树
+    fireEvent.click(await screen.findByTestId("plan-tab-minder"));
+    // 作用域树来自 /functional-minder（GET 一条）：模块挂两条、孤例进「未分类用例」
+    await waitFor(() => expect(screen.getByTestId("minder-module-mod1")).not.toBeNull());
+    expect(gets("/plans/p1/functional-minder")).toHaveLength(1);
+    expect(screen.getByTestId("minder-unfiled")).not.toBeNull();
+    expect(screen.getByTestId("minder-case-fc9")).not.toBeNull();
+    // 结论徽标直读 case.result：login=passed→通过；order 未执行→「未执行」
+    expect(screen.getByTestId("plan-minder-badge-lkF").textContent).toContain("通过");
+    expect(screen.getByTestId("minder-case-badge-fc2").textContent).toContain("未执行");
+    // 可写角色：树上「批结论」钮在场，点开选「通过」→ POST /functional-cases/execute 带 link_id
+    fireEvent.click(screen.getByTestId("minder-case-mark-fc2"));
+    const markSel = await screen.findByTestId("plan-minder-mark-lkF2");
+    fireEvent.mouseDown(markSel.querySelector(".ant-select-selector") as Element);
+    await clickOption("通过");
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST"
+        && x.url === "/api/v1/plans/p1/functional-cases/execute");
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", link_ids: ["lkF2"], result: "pass" });
+    });
+  });
+
+  it("READONLY：脑图只读——树上「批结论」钮不渲染（徽标照画）", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    renderPage();
+    fireEvent.click(await screen.findByTestId("plan-tab-minder"));
+    await waitFor(() => expect(screen.getByTestId("minder-case-fc1")).not.toBeNull());
+    // 只读用户没有结构写入口：任何一条用例叶都不给「批结论」钮
+    expect(screen.queryByTestId("minder-case-mark-fc1")).toBeNull();
+    expect(screen.queryByTestId("minder-case-mark-fc2")).toBeNull();
+    // 正对照：徽标（读信息）照常画
+    expect(screen.getByTestId("plan-minder-badge-lkF")).not.toBeNull();
   });
 });

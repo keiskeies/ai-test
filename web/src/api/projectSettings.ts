@@ -15,7 +15,11 @@ export type FakeErrorRule = {
   project_id: string;
   name: string;
   pattern: string;
-  match_type: "contains" | "regex" | "exact";
+  /** D325：主体轴 + 条件轴。这里刻意留 `string` 而不是收成一族字面量：库里存的是服务端
+   *  给的值，词表外的新值要**照实渲染**而不是类型上假装画不出来（兜底见 fakeErrorLabel）。
+   *  键集与后端 pattern 同源的契约由 web/src/shared/fakeErrorVocab.test.ts 从源码钉。 */
+  subject: string;
+  match_type: string;
   description: string | null;
   enabled: boolean;
   created_by: string | null;
@@ -36,8 +40,10 @@ function qs(q: Record<string, unknown>): string {
 const enc = encodeURIComponent;
 
 export const projectSettingsApi = {
-  applications: (projectId: string) =>
-    get<{ items: ApplicationItem[] }>("/project-applications" + qs({ project_id: projectId })),
+  // silent：壳（侧栏）也要读一次开关。设置页里读失败该报错，壳里读失败只是回到「全开」，
+  // 不该在每次进项目时甩一枚红 toast（口径见 shared/projectApps.ts 文件头）。
+  applications: (projectId: string, opts?: { silent?: boolean }) =>
+    get<{ items: ApplicationItem[] }>("/project-applications" + qs({ project_id: projectId }), opts),
   updateApplication: (projectId: string, key: string, enabled: boolean) =>
     patch<ApplicationItem>("/project-applications/" + enc(key),
       { project_id: projectId, key, enabled }),
@@ -46,11 +52,12 @@ export const projectSettingsApi = {
     get<{ items: FakeErrorRule[] }>("/fake-errors" + qs({
       project_id: projectId, keyword, enabled_only: enabledOnly || undefined })),
   createFakeError: (body: { project_id: string; name: string; pattern: string;
-                            match_type: string; description?: string | null; enabled?: boolean }) =>
+                            subject?: string; match_type: string;
+                            description?: string | null; enabled?: boolean }) =>
     post<FakeErrorRule>("/fake-errors", body),
   updateFakeError: (projectId: string, id: string, body: {
-    name?: string; pattern?: string; match_type?: string; description?: string | null;
-    enabled?: boolean;
+    name?: string; pattern?: string; subject?: string; match_type?: string;
+    description?: string | null; enabled?: boolean;
   }) => patch<FakeErrorRule>("/fake-errors/" + enc(id), { project_id: projectId, rule_id: id, ...body }),
   deleteFakeError: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/fake-errors/" + enc(id) + "/delete",

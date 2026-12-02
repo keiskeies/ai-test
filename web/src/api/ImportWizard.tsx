@@ -2,14 +2,14 @@
 // ②预览（新增/冲突计数 + 逐条策略 跳过/覆盖）→ ③结果（成功n·失败n + 下载错误报告）。
 // D26：一期只有 跳过/覆盖 两策略，「新版本」按钮不出现（与版本历史二期打架）。
 // 「下载错误报告」= 前端把 errors[] 存 blob，无后端端点。
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Checkbox, Input, Modal, Radio, Space, Steps, Table, Tag, Typography, message,
+  Alert, Button, Checkbox, Input, Modal, Radio, Select, Space, Steps, Table, Tag, Typography, message,
 } from "antd";
 import { post } from "./client";
 import { METHOD_TAG } from "../theme";
 
-export type ImportSource = "openapi3" | "swagger2" | "postman";
+export type ImportSource = "openapi3" | "swagger2" | "postman" | "har";
 
 export interface PreviewItem {
   name: string;
@@ -93,13 +93,20 @@ export function FileTextPicker({ testId, maxChars, onText }: {
   );
 }
 
-export default function ImportWizard({ projectId, open, onClose, onImported }: {
+export default function ImportWizard({ projectId, open, onClose, onImported, versions }: {
   projectId: string;
   open: boolean;
   onClose: () => void;
   onImported: () => void;
+  /** D295：项目 open 版本候选。传了才画「导入到版本」；不传 = 后端落默认版本
+   *  （core/versioning.resolve_version_id：open+latest），与「不选也能导」是同一口径。 */
+  versions?: { id: string; name: string; latest?: boolean }[];
 }) {
   const [step, setStep] = useState(0);
+  // 默认选中项目最新版本：导入的 231 条 KBook 接口当初全成了 version_id=NULL 的孤儿，
+  // 「全部版本」筛选对它们等于不存在——默认值必须是真版本，不是「无版本」。
+  // 版本候选没到（还在取/没权限）时留 undefined，提交不传该键，后端仍落默认版本。
+  const [versionId, setVersionId] = useState<string | undefined>(undefined);
   const [source, setSource] = useState<ImportSource>("openapi3");
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
@@ -111,7 +118,15 @@ export default function ImportWizard({ projectId, open, onClose, onImported }: {
 
   const reset = () => {
     setStep(0); setPreview(null); setSkipMap({}); setReceipt(null); setText(""); setUrl("");
+    setVersionId((versions ?? []).find((v) => v.latest)?.id);
   };
+
+  // 候选到手（或换项目）就把默认版本落进 state：此前只在 reset 里设，首次打开时
+  // versions 还是空数组，选择器会画成「不选」——看着像又一批无版本孤儿。
+  useEffect(() => {
+    if (!open) return;
+    setVersionId((versions ?? []).find((v) => v.latest)?.id);
+  }, [open, versions]);
 
   const counts = useMemo(() => {
     if (!preview) return { fresh: 0, overwrite: 0, skip: 0 };
@@ -151,7 +166,11 @@ export default function ImportWizard({ projectId, open, onClose, onImported }: {
         strategy: it.exists && skipMap[i] ? "skip" : "overwrite",
         ...(it.definition_id ? { definition_id: it.definition_id } : {}),
       }));
-      const r = await post<CommitOut>("/api-import-commit", { project_id: projectId, items });
+      const r = await post<CommitOut>("/api-import-commit", {
+        project_id: projectId, items,
+        // 不选就不传：后端 resolve_version_id 会落项目默认版本，与新建接口同一口径。
+        ...(versionId ? { version_id: versionId } : {}),
+      });
       setReceipt(r); setStep(2);
       if (r.ok) message.success("导入成功 " + (r.created + r.updated) + " 条");
       // 成功刷列表；失败（整批回滚）也刷一次——让界面与「一行没动」的口径当面对得上
@@ -190,13 +209,29 @@ export default function ImportWizard({ projectId, open, onClose, onImported }: {
             <Radio value="openapi3">OpenAPI3</Radio>
             <Radio value="swagger2">Swagger2</Radio>
             <Radio value="postman">Postman</Radio>
+            <Radio value="har">HAR（浏览器录制）</Radio>
           </Radio.Group>
           <Input.TextArea data-testid="iw-text" rows={10} value={text} className="tp-mono"
-            placeholder="粘贴 JSON 文档（与 URL 二选一）" onChange={(e) => setText(e.target.value)} />
+            placeholder="粘贴 JSON 文档（HAR/OpenAPI3/Swagger2/Postman，与 URL 二选一）" onChange={(e) => setText(e.target.value)} />
           {/* 后端 ImportPreviewIn.text 无长度限制——前端照实不设限 */}
           <FileTextPicker testId="iw-file" onText={(t) => setText(t)} />
           <Input data-testid="iw-url" value={url} placeholder="或填文档 URL（后端代拉：5s 超时 / 2MB 上限）"
             onChange={(e) => setUrl(e.target.value)} />
+          {(versions?.length ?? 0) > 0 && (
+            <Space size={8} data-testid="iw-version-row">
+              <Typography.Text>导入到版本</Typography.Text>
+              <Select data-testid="iw-version" style={{ minWidth: 200 }} allowClear
+                placeholder="项目默认版本"
+                value={versionId}
+                onChange={(v) => setVersionId(v)}
+                options={versions!.map((v) => ({
+                  value: v.id, label: v.latest ? v.name + "（最新）" : v.name,
+                }))} />
+              <Typography.Text type="secondary" className="tp-text-sm">
+                新增接口挂到这个版本；覆盖既有接口不改它的版本
+              </Typography.Text>
+            </Space>
+          )}
         </Space>
       )}
 

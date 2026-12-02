@@ -673,7 +673,7 @@ def test_adb_core_is_contract4_clean() -> None:
 
     import app.modules.execution.adb_core as adb_core
 
-    src = Path(adb_core.__file__).read_text(encoding="utf-8")
+    src = Path(adb_core.__file__).read_text(encoding="utf-8-sig")
     # 契约 4 禁的是「跨领域模块」：execution 包内互引（adb_cli/adb_u2）是既有先例
     # （artifacts.py 也 import app.modules.execution.models），所以逐 app.modules.<X> 看 X。
     cross = re.findall(r"app\.modules\.(?!execution\b)[A-Za-z_][A-Za-z0-9_]*", src)
@@ -687,7 +687,7 @@ def test_adb_core_is_contract4_clean() -> None:
 
     from app.modules.execution import adb_u2
 
-    u2_src = Path(adb_u2.__file__).read_text(encoding="utf-8")
+    u2_src = Path(adb_u2.__file__).read_text(encoding="utf-8-sig")
     assert "import uiautomator2" in u2_src, "包装层必须真的用 u2，否则控件树是空壳"
     nested = [n for f in ast.walk(ast.parse(u2_src))
               if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))

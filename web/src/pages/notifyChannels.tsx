@@ -1,7 +1,8 @@
 // 通知渠道管理（§11.4.26，1E T2 前端补记）。后端已落地（commit 1efaf08）：
 // /api/v1/notify-channels 五端点（list/get/create/patch + POST delete/test），
-// 权限 notify:channel:{read,create,update,delete}——「测试发送」是 POST 但后端 perm 是
-// notify:channel:read（读类动作，plan 里的 READONLY glob 口径），所以按钮跟读权限走。
+// 权限 notify:channel:{read,create,update,delete}——「测试发送」真发一条出站消息并回写
+// last_send，D319 起后端 perm 是 notify:channel:update（此前挂在 :read 上 = 只读角色也能对外发消息），
+// 所以按钮跟 update 权限走。
 //
 // 本页特有的一条红线（计划 T2 前端补记原文）：config 里的密钥**只显示后端给的掩码原串**
 // （`token前5位••••` / url query 段 `[已配置]` / `****(无法解密)`），前端绝不自己截断——
@@ -20,6 +21,7 @@ import {
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, matchPerm, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -27,7 +29,6 @@ import type { Page } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { tp, tpv } from "../theme";
-import { FilterBar, Toolbar } from "../ui/Toolbar";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
@@ -377,7 +378,7 @@ function ChannelsPanel() {
     && (inUse.details.details_truncated ?? inUse.details.count > inUse.details.tasks.length)
     && inUse.details.count > inUse.details.tasks.length;
 
-  /** 测试发送：POST /test（后端 perm 是 notify:channel:read——读类动作跟读权限走）。 */
+  /** 测试发送：POST /test（D319 起后端 perm 是 notify:channel:update，钮也按 update 画）。 */
   async function testOne(row: Row): Promise<void> {
     setTestingId(row.id);
     try {
@@ -433,9 +434,16 @@ function ChannelsPanel() {
     { title: "操作", key: "ops", width: 220,
       render: (_: unknown, row: Row) => (
         <Space size={4}>
-          {/* 测试 = notify:channel:read（后端就是这条 perm，读得到才谈得上测） */}
-          <Button size="small" loading={testingId === row.id} data-testid={"notify-channel-test-" + row.id}
-            onClick={() => void testOne(row)}>发送测试</Button>
+          {/* D319：发送测试真发一条出站消息 + 落库 last_send，后端 perm 已从
+              notify:channel:read 改成 :update，门跟着从 can(read) 改成 canUpdate。
+              如实说明：这一页只挂给系统管理员（见文件头 mayEnter），系统管理员的位集
+              恒 ["*"] ⇒ 页面内任何 can(...) 都恒真，这颗钮的可见性今天测不出差别，
+              真正的拦截在后端权限位。改成 canUpdate 是为了和「编辑」同一把尺子：
+              将来页体一旦放开给非管理员，按读位给写钮的门会立刻变成假钮。 */}
+          {canUpdate && (
+            <Button size="small" loading={testingId === row.id} data-testid={"notify-channel-test-" + row.id}
+              onClick={() => void testOne(row)}>发送测试</Button>
+          )}
           {canUpdate && (
             <Button size="small" data-testid={"notify-channel-edit-" + row.id}
               onClick={() => setDrawer({ editing: row })}>编辑</Button>
@@ -455,30 +463,32 @@ function ChannelsPanel() {
 
   return (
     <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
-      {/* D243：高级搜索三件套。条件是 WHERE（后端 CHANNEL_LIST_FILTER），与下方
-          类型快捷筛选并行 AND；筛选一变回第 1 页。渠道是平台级配置，视图按当前项目存。 */}
+      <ListPanel toolbar={(<>
+      {/* D243：高级搜索三件套 + 类型快捷筛选**同一条线**（2026-11-26 统一）：
+          筛选在左、动作在右。渠道是平台级配置，视图按当前项目存。 */}
       <ListToolbar projectId={project!.id} viewType="channel"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
         allColumns={CHANNEL_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={filterValueOptions}
         canSaveView={can(perms, "search:view:create")}
-        canDeleteView={can(perms, "search:view:delete")} />
-      <FilterBar actions={(
-        <Toolbar>
+        canDeleteView={can(perms, "search:view:delete")}
+        filters={(
+        <Select allowClear placeholder="按类型筛选" style={{ width: 176 }} value={typeFilter}
+          data-testid="notify-channel-filter" onChange={(v) => applyTypeFilter(v)}
+          options={CHANNEL_TYPES.map((t) => ({ value: t, label: `${TYPE_META[t].label}（${t}）` }))} />
+        )}
+        extra={(
+        <>
           {/* 刷新 = 重发当前页（load() 读 current），不回第 1 页：把用户从第 3 页弹回
               第 1 页不是「刷新」这个词的意思。 */}
-          <Button icon={<ReloadOutlined />} data-testid="notify-channel-reload" onClick={() => void load()}>刷新</Button>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="notify-channel-reload"
+            aria-label="刷新" onClick={() => void load()} /></Tooltip>
           {canCreate && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="notify-channel-create"
               onClick={() => setDrawer({ editing: null })}>新建渠道</Button>
           )}
-        </Toolbar>
-      )}>
-        <Select allowClear placeholder="按类型筛选" style={{ width: 176 }} value={typeFilter}
-          data-testid="notify-channel-filter" onChange={(v) => applyTypeFilter(v)}
-          options={CHANNEL_TYPES.map((t) => ({ value: t, label: `${TYPE_META[t].label}（${t}）` }))} />
-      </FilterBar>
+        </>
+        )} />
       {loadError && (
         // 不 closable：同 schedules.tsx:758 —— 失败时表里零行，这条是「这一屏没取到」的唯一
         // 证据，× 关掉后只剩一张空表，读起来就是「还没有渠道」。它消失只该靠刷新成功。
@@ -491,7 +501,7 @@ function ChannelsPanel() {
           description="这条是 Ctrl+K 直达带过来的：URL 里带着渠道 id，页面把它认出来并高亮那一行。"
           onClose={() => setHitId(null)} />
       )}
-      </div>
+      </>)}>
       <AdminTable rowKey="id" loading={loading} dataSource={rows}
           columns={applyColumnPrefs(columns, colPref)}
           rowClassName={(r: Row) => (r.id === hitId ? "tp-row-hit" : "")}
@@ -526,6 +536,7 @@ function ChannelsPanel() {
               />
             </div>
           )} />
+      </ListPanel>
 
       <ChannelDrawer open={drawer !== null} editing={drawer?.editing ?? null}
         onClose={() => setDrawer(null)} onSaved={upsert} />
@@ -598,7 +609,7 @@ export default function NotifyChannelsPage() {
   const mayEnter = Boolean(user?.is_system_admin) && can(perms, "notify:channel:read");
   return (
     <div data-testid="page-notify-channels" className="tp-fill-stack">
-      <PageHead title="通知渠道" descHover
+      <PageHead title="通知渠道"
         desc="执行结果的通知出口（平台级配置）；发送回执落库，刷新不回退。" />
       <ProjectGate>
         {mayEnter ? <ChannelsPanel /> : (

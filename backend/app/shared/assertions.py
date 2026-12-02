@@ -9,10 +9,58 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from lxml import etree
+
 from app.shared.jsonpath import JsonPathMissing, jsonpath_get
 from app.shared.sandbox import DEFAULT_TIMEOUT_S, run_script
 
 Q = chr(34)  # 双引号常量，供少量字符串拼接处使用
+
+# §7.1 断言类型全集；环境级全局断言复用同一张词表（env 写侧 422 校验用）。
+ASSERTION_TYPES: tuple[str, ...] = (
+    "status_code",
+    "json_path_equals",
+    "body_contains",
+    "regex",
+    "header_exists",
+    "response_time_lt",
+    "script",
+    "xpath",
+)
+
+
+def assertion_config_problems(items: Any) -> list[str]:
+    """环境/场景全局断言配置的入库校验；与 _eval_one 的必填口径同源。
+
+    返回问题列表（空 = 合法），不抛异常——调用方统一转 422。
+    """
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        return ["assertions 必须是数组"]
+    problems: list[str] = []
+    for i, a in enumerate(items):
+        if not isinstance(a, dict):
+            problems.append("assertions[" + str(i) + "] 必须是对象")
+            continue
+        t = a.get("type")
+        if t not in ASSERTION_TYPES:
+            problems.append("assertions[" + str(i) + "].type 不支持：" + repr(t))
+            continue
+        if "enabled" in a and not isinstance(a["enabled"], bool):
+            problems.append("assertions[" + str(i) + "].enabled 必须是布尔值")
+        exp = a.get("expected")
+        if t in ("status_code", "json_path_equals", "body_contains") and exp is None:
+            problems.append("assertions[" + str(i) + "]（" + str(t) + "）缺 expected")
+        elif t in ("regex", "header_exists") and (not isinstance(exp, str) or not exp.strip()):
+            problems.append("assertions[" + str(i) + "]（" + str(t) + "）expected 必须是非空字符串")
+        elif t == "response_time_lt" and exp is None and a.get("timeout_ms") is None:
+            problems.append("assertions[" + str(i) + "]（response_time_lt）缺 expected/timeout_ms 阈值")
+        elif t == "script" and (not isinstance(a.get("code"), str) or not a["code"].strip()):
+            problems.append("assertions[" + str(i) + "]（script）缺 code 正文")
+        elif t == "xpath" and (not isinstance(a.get("path"), str) or not a["path"].strip()):
+            problems.append("assertions[" + str(i) + "]（xpath）缺 path 表达式")
+    return problems
 
 
 @dataclass
@@ -121,6 +169,46 @@ def _eval_one(a: dict, resp: ResponseView, variables: dict[str, Any] | None) -> 
         if res.logs:
             err += " ｜脚本日志: " + " / ".join(res.logs)[:400]
         return _row(a, False, None, err)
+    if t == "xpath":
+        # D355：表达式落在 path 字段（与 json_path_equals 同位置，前端两处编辑器共用同一行形状）。
+        expr = a.get("path")
+        if not isinstance(expr, str) or not expr.strip():
+            return _row(a, False, None, "xpath 断言缺少表达式：表达式写在 path 字段里")
+        if not resp.body_text:
+            return _row(a, False, None, "响应体为空，无法按 xpath 断言")
+        try:
+            # body_text 是 str，而带 `<?xml ... encoding=...?>` 的 str 会被 lxml 直接拒
+            # （ValueError），所以编成 utf-8 交给解析器；不改写声明也不按声明换编码再编
+            # （那是第二个编码真值源，失败方式是静默乱码）。resolve_entities=False 挡不住
+            # XXE——lxml 默认就不读外部实体，它的作用是钉死默认值，防后来者为「回显是空串」打开它。
+            tree = etree.fromstring(resp.body_text.encode("utf-8"),
+                                    parser=etree.XMLParser(resolve_entities=False))
+        except (etree.XMLSyntaxError, ValueError) as e:
+            # 提示放后缀而不是括在「XML」后面：括号里写「HTML 不支持」会在放大上限
+            # 触发时把原因说错（HTML 只是最常见的一种）
+            return _row(a, False, None, "响应不是可解析的 XML：" + str(e)[:160]
+                        + " ｜xpath 断言只支持 XML，HTML 正文请改用正则或响应包含")
+        try:
+            got = tree.xpath(expr)
+        except etree.XPathError as e:
+            return _row(a, False, None, "XPath 写法不合法：" + str(e)[:160])
+        vals: list[Any] = []  # 混装 str|float，注释放宽：否则首个 append 把 vals 钉成 list[str]
+        for g in (got if isinstance(got, list) else [got]):
+            if isinstance(g, bool):
+                vals.append("true" if g else "false")
+            elif isinstance(g, (int, float)):
+                vals.append(float(g))
+            elif isinstance(g, str):
+                vals.append(g)
+            else:
+                vals.append(etree.tostring(g, encoding="unicode"))
+        if exp is None or exp == "":
+            return _row(a, len(vals) > 0, (", ".join(str(v) for v in vals))[:200] or None)
+        # 变量名与 regex 分支的 `hit`（Match|None）分开：同名会让 mypy 把 any() 的
+        # bool 当成给 Match 变量重新赋值，报两条假错。
+        matched = any(_eq(v, exp) or (v in ("true", "false") and v == str(exp).strip().lower())
+                      for v in vals)
+        return _row(a, matched, (", ".join(str(v) for v in vals))[:200])
     return _row(a, False, None, "未知断言类型: " + str(t))
 
 

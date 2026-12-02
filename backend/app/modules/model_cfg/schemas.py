@@ -84,3 +84,98 @@ class ProbeOut(BaseModel):
     error: str | None = None
     embed_dimensions: int | None = None
     probe_result: dict | None = None
+
+
+# ── 供应商（2026-11-26）──────────────────────────────────────────────────────
+class ModelIn(BaseModel):
+    """一条模型档案：只描述模型自己，密钥/地址/协议在 provider 上。"""
+
+    id: str | None = None
+    model_id: str = Field(min_length=1, max_length=200)
+    display_name: str | None = Field(default=None, max_length=100)
+    model_type: Literal["CHAT", "EMBEDDING", "RERANK"] = "CHAT"
+    context_window: int = Field(default=131072, ge=0, le=10_000_000)
+    max_output: int = Field(default=8192, ge=0, le=1_000_000)
+    input_modalities: list[str] = ["text"]
+    # [{"label": "high", "api": "high"}]：档位名给人看，api 是发给网关的值
+    reasoning_levels: list[dict] | None = None
+    supports_thinking: bool = False
+    supports_vision: bool = False
+    supports_tools: bool = True
+    embed_dimensions: int | None = Field(default=None, ge=1, le=100_000)
+    enabled: bool = True
+
+
+class ProviderSaveIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    provider_type: str = Field(default="custom", max_length=40)
+    api_base: str = Field(default="", max_length=500)
+    api_key: str | None = None  # None/"" = 保留旧密钥
+    protocol: str = Field(default="openai_chat", max_length=32)
+    retry_policy: str = Field(default="default", max_length=24)
+    enabled: bool = True
+    models: list[ModelIn] = []
+
+
+class ProviderListIn(BaseModel):
+    """GET /model-providers 的空载荷：service 契约要求每个 handler 都带 payload。"""
+
+    keyword: str | None = None
+
+
+class ProviderIdIn(BaseModel):
+    provider_id: str
+
+
+class ModelOut(BaseModel):
+    id: str
+    model_id: str
+    display_name: str | None = None
+    model_type: str
+    context_window: int
+    max_output: int
+    input_modalities: list[str] | None = None
+    reasoning_levels: list[dict] | None = None
+    supports_thinking: bool = False
+    supports_vision: bool = False
+    supports_tools: bool = True
+    embed_dimensions: int | None = None
+    enabled: bool = True
+    probe_result: dict | None = None
+
+
+class ProviderOut(BaseModel):
+    id: str
+    name: str
+    provider_type: str
+    api_base: str
+    api_key_masked: str
+    has_key: bool
+    protocol: str
+    retry_policy: str
+    enabled: bool
+    sort_order: int
+    models: list[ModelOut] = []
+
+
+class FetchModelsIn(BaseModel):
+    provider_id: str | None = None
+    api_base: str = Field(default="", max_length=500)
+    api_key: str | None = None
+    protocol: str = Field(default="openai_chat", max_length=32)
+
+
+class FetchedModel(BaseModel):
+    id: str
+    owned_by: str | None = None
+
+
+class FetchModelsOut(BaseModel):
+    items: list[FetchedModel] = []
+    error: str | None = None
+
+
+class ProviderUpdateIn(ProviderSaveIn):
+    """PUT /model-providers/{provider_id}：path 参数按字段名注入。"""
+
+    provider_id: str

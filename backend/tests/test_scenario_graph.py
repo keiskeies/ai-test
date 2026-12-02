@@ -122,10 +122,10 @@ def test_ui_case_requires_ref_like_api_case() -> None:
 
 
 def test_kind_enum_matches_spec() -> None:
-    """§7.4 kind 枚举 15 个，一期白名单=全集。"""
+    """§7.4 kind 枚举：D395 起 18 个（新增 sql_request/tcp_request），一期白名单=全集。"""
     assert KINDS == {"api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if",
                      "foreach", "break", "continue", "script", "extract", "assert", "set_var",
-                     "group"}
+                     "group", "scenario", "sql_request", "tcp_request"}
     assert MAX_DEPTH == 10
 
 

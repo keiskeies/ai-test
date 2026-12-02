@@ -49,8 +49,12 @@ export const SELECTABLE_TRIGGERS: Record<string, TriggerMeta> = Object.fromEntri
 );
 
 /**
- * 运行状态。六态是 T9 的事实：queued/running 由 enqueue 写入，cancelled 由 runner 写入，
- * 三终态是 1A 就有的。**别按后端 pattern 的字母序排**——筛选项按生命周期排更好读。
+ * 运行状态。七态：queued/running 由 enqueue 写入，cancelled 由 runner 写入，
+ * 三终态是 1A 就有的，fake_error 是 D325 加的第四终态（命中误报规则且环境允许置误报）。
+ * **别按后端 pattern 的字母序排**——筛选项按生命周期排更好读。
+ *
+ * fake_error 的颜色刻意既不绿也不红：它既不计通过也不计失败（口径 executedCount =
+ * 未通过 + 误报 + 通过）。画成绿色＝谎报「这条过了」，画成红色＝让规则库白配。
  */
 export const STATUSES: Record<string, { label: string; color: TagProps["color"] }> = {
   queued: { label: "排队中", color: "default" },
@@ -58,6 +62,7 @@ export const STATUSES: Record<string, { label: string; color: TagProps["color"] 
   passed: { label: "通过", color: "green" },
   failed: { label: "断言失败", color: "orange" },
   error: { label: "请求失败", color: "red" },
+  fake_error: { label: "误报", color: "gold" },
   cancelled: { label: "已取消", color: "default" },
 };
 
@@ -65,6 +70,9 @@ export const STATUSES: Record<string, { label: string; color: TagProps["color"] 
  * 步骤状态：与运行状态是**两套词表**（引擎给 run 写 passed/failed，给 step 发
  * pass/fail，见 engine/events.py），别把 STATUSES 复用过来。数据源是 SSE step/*
  * 事件的类型名与 report 步骤行 status。
+ * fake_error（D325）是引擎在断言判定之后、按环境开关改写的那一步发出的：命中规则且
+ * 环境允许 ⇒ 步骤结论从 pass/fail 换成 fake_error（runVocab.test.ts 扫 StepOutcome
+ * 字面量对表，漏文案当场红）。
  */
 export const STEP_STATUSES: Record<string, { label: string; color: TagProps["color"] }> = {
   running: { label: "执行中", color: "processing" },
@@ -72,6 +80,7 @@ export const STEP_STATUSES: Record<string, { label: string; color: TagProps["col
   fail: { label: "断言失败", color: "orange" },
   skip: { label: "跳过", color: "default" },
   error: { label: "请求失败", color: "red" },
+  fake_error: { label: "误报", color: "gold" },
   cancelled: { label: "已取消", color: "default" },
 };
 
@@ -102,6 +111,10 @@ export const SUBJECT_TYPES: Record<string, { label: string; color: TagProps["col
 export const PLAN_SUBJECT_TYPES: Record<string, { label: string; color: TagProps["color"] }> = {
   ...SUBJECT_TYPES,
   functional_case: { label: "功能用例", color: "magenta" },
+  // D340：性能用例可挂进计划（读侧）。压测不写 run_record（§173.2），结论读 perf_run；
+  // 与后端 testplan/schemas.py PLAN_LINK_SUBJECT_TYPES 逐字同源，集合相等的门在
+  // subjectVocab.contract.test.ts（A 簇腿）。
+  perf_case: { label: "性能用例", color: "gold" },
 };
 
 /**
@@ -120,14 +133,16 @@ export const PLAN_DISPLAY: Record<string, { label: string; color: TagProps["colo
 };
 
 /**
- * 计划关联（plan case link）的现算结果：三值与后端 LINK_RESULTS 同源。
- * 保守口径（services._link_result）：终态里出现过 failed/error 即 failed；
- * queued/running **不进这个枚举**——把非 passed 当失败才是撒谎。
+ * 计划关联（plan case link）的现算结果：四值与后端 LINK_RESULTS 同源。
+ * 保守口径（services._link_result）：终态里出现过 failed/error 即 failed；只有误报命中
+ * （没有真失败）时才是 fake_error——真失败永远压过误报，一条规则不该把真实故障免成
+ * 「已知问题」（D325）。queued/running **不进这个枚举**——把非 passed 当失败才是撒谎。
  */
 export const LINK_RESULTS: Record<string, { label: string; color: TagProps["color"] }> = {
   none: { label: "未执行", color: "default" },
   passed: { label: "通过", color: "green" },
   failed: { label: "未通过", color: "red" },
+  fake_error: { label: "误报", color: "gold" },
 };
 
 /**

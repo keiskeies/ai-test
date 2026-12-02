@@ -1,7 +1,7 @@
 // API Mock 管理（D201）：Mock 服务 + 规则 + 公开地址 + 规则试匹配。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Empty, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -9,6 +9,10 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { mockApi, type MockRule, type MockService } from "../api/mock";
+import { siteOrigin } from "../api/systemParams";
+import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
+import { FilterBar } from "../ui/Toolbar";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
@@ -28,6 +32,9 @@ const MOCK_RULE_COL_CHOICES: ColumnChoice[] = [
 ];
 
 const MATCH_LABEL: Record<string, string> = { exact: "精确", prefix: "前缀", regex: "正则" };
+
+// D357：入站请求匹配条件示例（放常量，避免把裸 JSON 花括号塞进 JSX 文本）。
+const MATCH_REQ_EXAMPLE = '{"headers":{"X-Region":"cn"},"params":{"k":"v"}}';
 
 // 高级搜索的候选值：方法与匹配方式复用页面同一份词表（不另抄一份）。
 const MOCK_RULE_FILTER_OPTIONS: Record<string, Option[]> = {
@@ -79,6 +86,8 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
   const [status, setStatus] = useState(200);
   const [headers, setHeaders] = useState("{}");
   const [body, setBody] = useState("");
+  // D357：入站请求匹配条件（JSON 对象 {"headers":{..},"params":{..}}），与上方响应头分开。
+  const [matchReq, setMatchReq] = useState("");
   const [delay, setDelay] = useState(0);
   const [priority, setPriority] = useState(0);
   const [enabled, setEnabled] = useState(true);
@@ -91,7 +100,9 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
     setPath(editing?.path ?? "/"); setMatchType(editing?.match_type ?? "exact");
     setStatus(editing?.status_code ?? 200);
     setHeaders(JSON.stringify(editing?.headers ?? {}, null, 2));
-    setBody(editing?.body ?? ""); setDelay(editing?.delay_ms ?? 0);
+    setBody(editing?.body ?? "");
+    setMatchReq(editing?.match_req ? JSON.stringify(editing.match_req, null, 2) : "");
+    setDelay(editing?.delay_ms ?? 0);
     setPriority(editing?.priority ?? 0); setEnabled(editing?.enabled ?? true);
     setErr(null);
   }, [open, editing]);
@@ -101,11 +112,16 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
     let hdr: Record<string, string>;
     try { hdr = headers.trim() ? JSON.parse(headers) as Record<string, string> : {}; }
     catch { message.warning("响应头必须是合法 JSON 对象"); return; }
+    let mreq: { headers?: Record<string, string>; params?: Record<string, string> } | null;
+    if (matchReq.trim()) {
+      try { mreq = JSON.parse(matchReq) as typeof mreq; }
+      catch { message.warning("匹配条件必须是合法 JSON 对象（形如 {\"headers\":{..},\"params\":{..}}）"); return; }
+    } else { mreq = null; }
     setBusy(true); setErr(null);
     const payload = {
       project_id: projectId, service_id: serviceId, name: name.trim(),
       method, path: path.trim(), match_type: matchType, status_code: status,
-      headers: hdr, body, delay_ms: delay, priority, enabled,
+      headers: hdr, body, match_req: mreq, delay_ms: delay, priority, enabled,
     };
     try {
       if (editing) await mockApi.updateRule(editing.id, projectId, payload);
@@ -132,6 +148,15 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
         </Space>
         <Input placeholder="路径（精确/前缀以 / 开头；正则任意）" value={path}
           onChange={(e) => setPath(e.target.value)} />
+        <div>
+          <Typography.Text strong>请求匹配条件（JSON 对象，可选）</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            按入站请求头/query 参数分流，形如 {MATCH_REQ_EXAMPLE}；留空则只看方法+路径。
+          </Typography.Text>
+          <Input.TextArea rows={2} value={matchReq} data-testid="mock-rule-match-req"
+            style={{ fontFamily: "monospace", marginTop: 4 }}
+            onChange={(e) => setMatchReq(e.target.value)} />
+        </div>
         <Space size={10} wrap>
           <div><Typography.Text strong>状态码</Typography.Text>
             <Input type="number" value={status} style={{ width: 100 }}
@@ -175,6 +200,7 @@ function MockWorkbench() {
   const [ruleModal, setRuleModal] = useState<{ editing: MockRule | null } | null>(null);
   const [testMethod, setTestMethod] = useState("GET");
   const [testPath, setTestPath] = useState("/");
+  const [testReq, setTestReq] = useState("");
   const [testResult, setTestResult] = useState<string | null>(null);
   // D241：规则表的高级搜索条件组 + 列设置（三件套铺到 Mock 规则列表）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
@@ -199,19 +225,34 @@ function MockWorkbench() {
   useEffect(() => { void load(); }, [load]);
 
   const current = services.find((s) => s.id === selected) ?? null;
-  const mockUrl = current ? window.location.origin + current.mock_base : "";
+  const mockUrl = current ? siteOrigin() + current.mock_base : "";
 
   return (
+    /* 版式与接口管理页同一套（2026-11-26 统一）：**两张面板卡**，各自「工具栏在卡内 / 内容 /
+       卡底」。此前是三种容器并存：标题+按钮浮在页面底色上、两张表裸铺、试匹配单独一张卡。 */
     <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
-        <Space style={{ marginBottom: 8 }} wrap>
-          <Typography.Title level={5} style={{ margin: 0 }}>Mock 服务</Typography.Title>
-          {canEdit && <Button size="small" icon={<PlusOutlined />} data-testid="mock-service-new"
-            onClick={() => setSvcModal({ editing: null })}>新建服务</Button>}
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
-        </Space>
-        {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
-        <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={services}
+      {/* ① 服务：按内容高（最多 320 再内部滚）——它不是正文，是选中规则的入口。
+          卡头只有一行：左边说这是什么（含服务数），右边刷新 + 新建服务。 */}
+      <ListPanel className="tp-listpanel--services" toolbar={(
+        <FilterBar actions={(
+          <>
+            <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
+              data-testid="mock-svc-reload" onClick={() => void load()} /></Tooltip>
+            {canEdit && <Button size="small" type="primary" icon={<PlusOutlined />} data-testid="mock-service-new"
+              onClick={() => setSvcModal({ editing: null })}>新建服务</Button>}
+          </>
+        )}>
+          <Space size={8} align="center">
+            <Typography.Text strong>Mock 服务</Typography.Text>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              {loading ? "加载中…" : services.length + " 个 · 选一个看它的规则"}
+            </Typography.Text>
+          </Space>
+        </FilterBar>
+      )}>
+        <div className="tp-panel-scroll">
+        {err && <Alert type="error" showIcon message={err} style={{ margin: "0 12px 12px" }} />}
+        <AdminTable<MockService> rowKey="id" size="small" pagination={false} dataSource={services}
           locale={{ emptyText: "还没有 Mock 服务" }}
           onRow={(r) => ({ onClick: () => setSelected(r.id) })}
           rowClassName={(r) => r.id === selected ? "ant-table-row-selected" : ""}
@@ -225,7 +266,7 @@ function MockWorkbench() {
                 <Typography.Text code className="tp-text-sm">{r.mock_base}</Typography.Text>
                 <Button size="small" onClick={(e) => {
                   e.stopPropagation();
-                  void navigator.clipboard?.writeText(window.location.origin + r.mock_base);
+                  void navigator.clipboard?.writeText(siteOrigin() + r.mock_base);
                   message.success("已复制");
                 }}>复制</Button>
               </Space>) },
@@ -243,11 +284,27 @@ function MockWorkbench() {
                 }}>删除</Button>}
               </Space>) },
           ]} />
-      </div>
+        </div>
+      </ListPanel>
+
+      {!current && (
+        /* 没选中服务：也给一张吃满剩余高度的卡，页面不会只剩上半截 + 一片空白 */
+        <ListPanel>
+          <div className="tp-empty-fill">
+            <Empty description={services.length ? "选一个 Mock 服务，查看并配置它的规则" : "还没有 Mock 服务，先新建一个"}
+              image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          </div>
+        </ListPanel>
+      )}
 
       {current && (
-        <div style={{ flex: 1, minWidth: 0, marginTop: 12 }}>
-          <Typography.Title level={5} style={{ margin: "0 0 8px" }}>规则 · {current.name}</Typography.Title>
+        /* ② 规则：这张才是正文，吃剩余高度。卡头一行「规则 · 服务名」说清在给谁配规则，
+           下一行才是工具栏（视图/高级搜索/列设置 + 新建规则）。试匹配与公开地址进卡底。 */
+        <ListPanel toolbar={(<>
+          <div className="tp-panel-heading">
+            <Typography.Text strong>规则</Typography.Text>
+            <Typography.Text type="secondary" className="tp-text-sm">· {current.name}</Typography.Text>
+          </div>
           <ListToolbar projectId={pid} viewType="mock_rule"
             filter={advFilter} onFilterChange={setAdvFilter}
             allColumns={MOCK_RULE_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
@@ -255,10 +312,11 @@ function MockWorkbench() {
             canSaveView={can(perms, "search:view:create")}
             canDeleteView={can(perms, "search:view:delete")}
             extra={canEdit ? (
-              <Button size="small" icon={<PlusOutlined />} data-testid="mock-rule-new"
+              <Button size="small" type="primary" icon={<PlusOutlined />} data-testid="mock-rule-new"
                 onClick={() => setRuleModal({ editing: null })}>新建规则</Button>
             ) : undefined} />
-          <Table rowKey="id" size="small" pagination={false} dataSource={rules}
+        </>)}>
+          <AdminTable<MockRule> rowKey="id" size="small" pagination={false} dataSource={rules}
             locale={{ emptyText: isFilterEmpty(advFilter) ? "还没有规则" : "没有符合筛选条件的规则" }}
             columns={applyColumnPrefs([
               { title: "顺序", key: "prio", width: 70,
@@ -281,15 +339,28 @@ function MockWorkbench() {
                   }}>删除</Button>}
                 </Space>) },
             ], colPref)} />
-          <div className="tp-card" style={{ padding: 12, marginTop: 12 }}>
+          {/* 卡底：试匹配（左）+ 公开地址（下）——它是「验一下这条规则能不能命中」的工具，
+              不是第二条工具栏，所以不进卡头。 */}
+          <div className="tp-panel-foot">
             <Space wrap>
               <Typography.Text strong>试匹配</Typography.Text>
               <Select value={testMethod} style={{ width: 100 }} onChange={setTestMethod}
                 options={METHODS.map((m) => ({ value: m, label: m }))} />
               <Input value={testPath} style={{ width: 260 }} onChange={(e) => setTestPath(e.target.value)} />
+              <Input value={testReq} style={{ width: 220 }}
+                placeholder='入站条件，如 {"headers":{"X":"1"}}'
+                data-testid="mock-test-req"
+                onChange={(e) => setTestReq(e.target.value)} />
               <Button onClick={async () => {
+                let req: { req_headers?: Record<string, string>; req_params?: Record<string, string> } | undefined;
+                if (testReq.trim()) {
+                  let parsed: { headers?: Record<string, string>; params?: Record<string, string> };
+                  try { parsed = JSON.parse(testReq) as typeof parsed; }
+                  catch { setTestResult("入站条件必须是合法 JSON 对象"); return; }
+                  req = { req_headers: parsed.headers, req_params: parsed.params };
+                }
                 try {
-                  const r = await mockApi.testRule(pid, current.id, testMethod, testPath);
+                  const r = await mockApi.testRule(pid, current.id, testMethod, testPath, req);
                   setTestResult(r.matched
                     ? "命中规则：" + (r.rule?.name ?? "") + " → " + r.rule?.status_code
                     : "没有命中任何规则（公开入口会回 404）");
@@ -301,7 +372,7 @@ function MockWorkbench() {
               公开地址：<Typography.Text code>{mockUrl}</Typography.Text>（外部调用不鉴权；服务停用即 404）
             </Typography.Paragraph>
           </div>
-        </div>
+        </ListPanel>
       )}
 
       <ServiceModal open={svcModal !== null} projectId={pid} editing={svcModal?.editing ?? null}

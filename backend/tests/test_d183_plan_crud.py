@@ -119,6 +119,8 @@ async def test_plan_record_shape_is_exactly_the_migration(conn) -> None:
     assert set(got["cols"]) == {"id", "project_id", "name", "description", "archived",
                                 "module_id", "stage", "planned_start", "planned_end",
                                 "actual_start", "actual_end", "owner_id", "tags",
+                                # D292：MS 计划表单的两个开关（自动更新状态 / 允许关联重复用例）
+                                "automatic_status_update", "repeat_case",
                                 "created_by", "updated_by", "created_at",
                                 "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))
@@ -561,7 +563,7 @@ def test_row_level_visibility_is_never_wired_in() -> None:
     files = sorted(_MODULE_DIR.glob("*.py"))
     assert files, "扫描目录错了：" + str(_MODULE_DIR)
     for f in files:
-        tree = ast.parse(f.read_text(encoding="utf-8"))
+        tree = ast.parse(f.read_text(encoding="utf-8-sig"))
         for node in ast.walk(tree):
             mods: list[str] = []
             if isinstance(node, ast.ImportFrom) and node.module:

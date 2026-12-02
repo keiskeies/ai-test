@@ -156,7 +156,7 @@ class DefectPurgeIn(BaseModel):
 
 class DefectBatchIn(BaseModel):
     project_id: str
-    defect_ids: list[str] = Field(min_length=1, max_length=200)
+    defect_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class DefectBatchUpdateIn(BaseModel):
@@ -166,7 +166,7 @@ class DefectBatchUpdateIn(BaseModel):
     """
 
     project_id: str
-    defect_ids: list[str] = Field(min_length=1, max_length=200)
+    defect_ids: list[str] = Field(min_length=1, max_length=500)
     action: Literal["add_tags", "clear_tags", "replace_tags"]
     tags: list[str] = Field(default_factory=list)
 

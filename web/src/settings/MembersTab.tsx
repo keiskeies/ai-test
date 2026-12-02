@@ -9,7 +9,6 @@ import { PlusOutlined, ReloadOutlined, SearchOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { del, get, put, ApiErr } from "../api/client";
 import type { CandidateRow, MemberRow, Page, RoleRow } from "../api/api";
-import { FilterBar, Toolbar } from "../ui/Toolbar";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
@@ -164,10 +163,17 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
         filter={advFilter} onFilterChange={setAdvFilter}
         allColumns={MEMBER_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={{ role_code: roles.map((x): Option => ({ value: x.code, label: x.name })) }}
-        canSaveView={canSaveView} canDeleteView={canDeleteView} />
-      <FilterBar actions={(
-        <Toolbar>
-          <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>刷新</Button>
+        canSaveView={canSaveView} canDeleteView={canDeleteView}
+        /* 一条线口径（同接口页）：人数是「看到什么」的说明放左槽，动作放右槽。
+           此前这是 ListToolbar 之下的第二条工具栏——同一页两条工具栏。 */
+        filters={(
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {failed ? "成员列表没取到（见下方提示）" : loading ? "加载中…" : `本项目成员 ${rows.length} 人`}
+          </Typography.Text>
+        )}
+        extra={(<>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            loading={loading} onClick={() => void load()} /></Tooltip>
           {canManage && (
             // 打开时把角色退回 MEMBER：弹窗文案承诺「默认 MEMBER」（:145），而 role 是
             // 组件级 state、只初始化一次——上一个人在这里被设成 READONLY 后，第二次打开
@@ -175,12 +181,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
             <Button type="primary" icon={<PlusOutlined />} data-testid="member-add"
               onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); void search(""); }}>添加成员</Button>
           )}
-        </Toolbar>
-      )}>
-        <Typography.Text type="secondary" className="tp-text-sm">
-          {failed ? "成员列表没取到（见下方提示）" : loading ? "加载中…" : `本项目成员 ${rows.length} 人`}
-        </Typography.Text>
-      </FilterBar>
+        </>)} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="成员列表没取到"
           description={denied ? "你已不是本项目成员或没有读取权限，刷新不会改变结论"

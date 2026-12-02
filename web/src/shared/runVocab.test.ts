@@ -57,8 +57,17 @@ describe("运行记录展示词表与后端 pattern 同源", () => {
     for (const t of triggerPattern) expect(TRIGGERS[t], "缺触发来源文案: " + t).toBeTruthy();
   });
 
-  it("状态：六态一一对应（T9 起库里真会写 queued/running/cancelled）", () => {
+  it("状态：七态一一对应（T9 起库里真会写 queued/running/cancelled；D325 加第四终态 fake_error）", () => {
     expect(Object.keys(STATUSES).sort()).toEqual([...statusPattern].sort());
+  });
+
+  it("误报既不画绿也不画红（D325：它既不计通过也不计失败）", () => {
+    // 正对照（同一断言换掉 fake_error 就恒绿）：先确认闸真的在查词表而不是查空对象。
+    expect(STATUSES.fake_error.label, "筛选项会画生码").toBe("误报");
+    expect(STATUSES.fake_error.color, "画绿＝谎报「这条过了」；画红＝让规则库白配").not.toBe("green");
+    expect(STATUSES.fake_error.color).not.toBe("red");
+    expect(STATUSES.passed.color).toBe("green"); // 正对照：这三条断言读的是同一张表
+    expect(STATUSES.error.color).toBe("red");
   });
 
   it("对象类型：后端 pattern 的每个值都有中文文案（R112；1D 起含 adb_case）", () => {
@@ -161,7 +170,7 @@ describe("计划展示态/关联结果词表与后端 testplan/schemas.py 元组
     }
   });
 
-  it("关联结果：三值一一对应（queued/running 永远进不了这个枚举——保守口径在 _link_result）", () => {
+  it("关联结果：四值一一对应（queued/running 永远进不了这个枚举——保守口径在 _link_result）", () => {
     expect(Object.keys(LINK_RESULTS).sort()).toEqual(tupleValues("LINK_RESULTS").sort());
     for (const [k, v] of Object.entries(LINK_RESULTS)) {
       expect(v.label, k).toBeTruthy();

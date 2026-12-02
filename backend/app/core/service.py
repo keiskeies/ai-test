@@ -46,6 +46,9 @@ class ServiceCtx:
     user_name: str = ""
     is_system_admin: bool = False
     perms: set[str] = field(default_factory=set)
+    # D374：仅 plan_execute 投递期间设（逐条设、跑完清），把「属于哪条计划」盖进 run 行；
+    # build_ctx / ctx_from_actor 都不设 ⇒ HTTP 与 worker 重建的 ctx 恒 None，注入面为零。
+    plan_id: str | None = None
     session_id: str | None = None  # agent 入口时的会话 id（审计关联）
 
     def require(self, perm: str) -> None:
@@ -227,6 +230,100 @@ async def notify_report(db, *, project_id: str, report: dict, channel_ids: list[
             "报告通知钩子异常（已吞，报告已生成）：project=%s report=%s", project_id,
             report.get("id"))
         return []
+
+
+# —— 对象事件钩子：形状与前两个钩子完全同款（core 不认识 notify / defect / functional） ——
+# D322 打开对象轴：这里只认「object_type 是个字符串」，具体有哪些对象、每类叫什么，
+# 真值在 notify/models.SUBSCRIPTION_OBJECT_TYPES 与 notify/subscription_hooks 的分叉表里。
+# core 侧不建对象词表——它只做一次转发，建了就是第四份手抄。
+_object_event_hook = None
+
+
+def set_object_event_hook(fn) -> None:
+    """对象事件钩子注入（D320 起，D322 打开对象轴；组装层 main.create_app 接 notify.subscription_hooks.on_object_event）。
+
+    挂载点语义一处：**一律在该 service 的 commit 之后**。缺陷侧六处（defect_create /
+    defect_update 仅状态真变 / defect_delete / defect_batch_delete / defect_update 仅处理人
+    真换人 / defect_comment_add 仅顶层评论），功能用例侧另有一批（见 functional/services.py）——
+    「通知炸不许把业务带崩」的前提是先后次序（行已在库里），不是 try 的侥幸。
+    回收站恢复、彻底删除、批量改标签**不发**：恢复与彻底删除对应的事件
+    （RESTORED / PURGED）词表里还没有，「批量改标签」一旦叫「更新」就退化成「任何改动都发」。
+    回复评论**不走这条路**（D331）：它天生不该可订阅，走 inbox_event 只发被回复者一个人的盒子。
+    """
+    global _object_event_hook
+    _object_event_hook = fn
+
+
+async def object_event(db, *, project_id: str, object_type: str, event: str,
+                       objects: list[dict], operator_id: str | None = None) -> list[dict]:
+    """对象事件发生→调订阅钩子；**钩子异常一律吞掉**，返回 [] 表示没发成。
+
+    返回逐订阅×渠道回执 [{subscription_id, channel_id, ok, error?, ...}]，语义与
+    notify_report 的返回值同形：**[] 是三种不同真相叠在一起**（没订阅 / 订阅全关 /
+    钩子自己炸了），调用方分不出来——所以调用方**不许**据返回值改写业务响应或另记
+    「通知失败」。发送明细（哪个渠道、为什么失败）由钩子自己落 notify_channel.last_send
+    （D28），这里的日志只是「钩子连账都没落成」时的最后一道可观察证据。
+    """
+    if _object_event_hook is None:
+        return []
+    try:
+        out = await _object_event_hook(db, project_id=project_id, object_type=object_type,
+                                       event=event, objects=objects, operator_id=operator_id)
+        return list(out or [])
+    except Exception:  # noqa: BLE001  旁路兜底：吞一切，重抛会让已 commit 的写操作记红
+        import logging
+
+        logging.getLogger("testpilot").exception(
+            "对象事件钩子异常（已吞，数据已落库）：project=%s object=%s event=%s count=%s",
+            project_id, object_type, event, len(objects))
+        return []
+
+
+# —— 站内信专用事件钩子（D329 的盒子 + D331 的 REPLY）：与 object_event 同形状、不同一条路 ——
+# 为什么要第二个钩子而不是复用 object_event：object_event 的语义是「按项目订阅往渠道发」，
+# 事件的**存在性**由 notify/models.SUBSCRIPTION_EVENTS 校验（订不出来的事件 422）。而有一类
+# 事件天生不该可订阅却仍然要落到某个人的盒子（REPLY 是这种：回复某个人，是点对点的事实，
+# 不是「项目里谁订了这条」。MS v3 把它做成 BUG_TASK_REPLY 但仍绕开订阅只发被回复者，
+# v2.10 则根本没有这个 event——取证与两份差异见 notify/models.py 的 INBOX_ONLY_EVENTS）。
+# 塞进 object_event 只有两条路，两条都是错的：把 REPLY 加进订阅词表 = 订阅页多一个建不出的
+# 选项；或者让钩子按 event 名分叉出「不发渠道只写盒子」= 一个函数两套口径，比多一个钩子难读得多。
+_inbox_event_hook = None
+
+
+def set_inbox_event_hook(fn) -> None:
+    """站内信事件钩子注入（D331；组装层 main.create_app 接 notify.inbox_hooks.on_inbox_event）。
+
+    与 object_event 相同的挂载点语义：**一律在该 service 的 commit 之后**（行已在库里，
+    通知炸了不许把业务带崩）。不同的只有投递面：本钩子只写 notify_inbox，一条渠道都不碰，
+    因此它**不读** notify_subscription——被通知的人由调用方在事件现场解出来（回复 = 父评论
+    创建人），而不是由某个项目级订阅决定。
+    """
+    global _inbox_event_hook
+    _inbox_event_hook = fn
+
+
+async def inbox_event(db, *, project_id: str, object_type: str, event: str,
+                      objects: list[dict], receiver_ids: list[str],
+                      operator_id: str | None = None) -> int:
+    """只落盒子的事件发生→调站内信钩子，返回写入库的条数；**钩子异常一律吞掉**返回 0。
+
+    返回值**不许**用于改写业务响应：0 是「接收人本就该收到但一条没落」与「钩子自己炸了」
+    两种真相叠在一起（object_event 的 [] 同病，理由见其 docstring）。要验证送达请在测试里
+    直接读 notify_inbox，别在业务代码里据返回值加分支。
+    """
+    if _inbox_event_hook is None:
+        return 0
+    try:
+        return int(await _inbox_event_hook(
+            db, project_id=project_id, object_type=object_type, event=event,
+            objects=objects, receiver_ids=receiver_ids, operator_id=operator_id) or 0)
+    except Exception:  # noqa: BLE001  旁路兜底：吞一切，重抛会让已 commit 的写操作记红
+        import logging
+
+        logging.getLogger("testpilot").exception(
+            "站内信钩子异常（已吞，数据已落库）：project=%s object=%s event=%s count=%s",
+            project_id, object_type, event, len(objects))
+        return 0
 
 
 async def resolve_project_perms(db: AsyncSession, user_id: str, is_admin: bool, project_id: str) -> set[str] | None:

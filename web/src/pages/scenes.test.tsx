@@ -26,6 +26,14 @@ import { sceneApi } from "../api/scene";
 import type { ScenarioListRow } from "../api/scene";
 import { STATUSES } from "../shared/runVocab";
 
+// D299：容器测试只关心「哪个页签在、画布实例有没有被卸载」——编辑器本体的取数/渲染由
+// SceneEditor.test.tsx 与 store 实例测试各自钉，这里换成桩，避免把两套契约揉在一条用例里。
+vi.mock("../scene/SceneEditor", () => ({
+  default: (props: { sceneId: string }) => (
+    <div data-testid={"editor-stub-" + props.sceneId}>编辑器 {props.sceneId}</div>
+  ),
+}));
+
 type Row = ScenarioListRow;
 
 function scene(over: Partial<Row> = {}): Row {
@@ -72,14 +80,28 @@ type ServerTree = { id: string; parent_id: string | null; name: string; sort: nu
   status: string; count: number; children: ServerTree[] };
 function sceneServer(rows: Row[], opts: {
   tree?: ServerTree[]; total?: number | null; // total: null = 响应整键不给（游标式旧形状）
+  /** D333 测试专用：让「回收站列表带 followed」这件事由库侧真相决定，而不是夹具硬编码 */
+  followInitial?: string[];
 } = {}) {
   const listUrls: string[] = [];
+  // D333：「我关注了哪几行」的库侧真相。从夹具的 followed / 显式 followInitial 起步，
+  // 之后由 follow/unfollow 请求改——列表行的 followed 每次都从这份现算，不跟着夹具走。
+  const followed = new Set(opts.followInitial
+    ?? rows.filter((r) => r.followed).map((r) => r.id));
   const resp = (json: unknown, status = 200) =>
     ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
-  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  const rowWith = (r: Row): Row => ({ ...r, followed: followed.has(r.id) });
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("/scenario-modules")) return resp({ tree: opts.tree ?? [], recycled: [] });
     if (url.includes("/members") || url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+    // D333 关注/取关：回执是「操作后现查」的，所以桩按库里现在有几行现算，不由调用方给。
+    // 幂等靠「已在 set 里就不再计数」——真实后端是先查后插，桩复现的是那条契约 observable 的部分。
+    if (/\/scenarios\/[^/]+\/(un)?follow$/.test(url)) {
+      const id = url.split("/scenarios/")[1].split("/")[0];
+      if (url.endsWith("/unfollow")) followed.delete(id); else followed.add(id);
+      return resp({ following: url.endsWith("/follow"), follower_count: followed.size });
+    }
     if (/\/scenarios\?/.test(url)) {
       listUrls.push(url);
       const q = new URLSearchParams(url.split("?")[1]);
@@ -90,13 +112,16 @@ function sceneServer(rows: Row[], opts: {
       // 「url 包含 module_ids」那种断言对静默错是瞎的。
       const mids = q.getAll("module_ids");
       const wantRecycled = q.get("recycled") === "true";
+      const wantFollowed = q.get("followed_by_me") === "true";
       const hit = rows.filter((r) => {
         if ((r.status === "recycled") !== wantRecycled) return false;
+        // D333：视图轴按后端契约如实筛（我在这一页关注了哪几行），不是筛后本地截断
+        if (wantFollowed && !followed.has(r.id)) return false;
         if (mids.length && !mids.includes(r.module_id ?? "__none")) return false;
         if (kw && !r.name.toLowerCase().includes(kw)) return false;
         return true;
       });
-      const page = { items: hit.slice((current - 1) * size, (current - 1) * size + size),
+      const page = { items: hit.slice((current - 1) * size, (current - 1) * size + size).map(rowWith),
         next_cursor: null } as { items: Row[]; next_cursor: null; total?: number };
       if (opts.total !== null) page.total = opts.total ?? hit.length;
       return resp(page);
@@ -599,12 +624,12 @@ function checkAll(): void {
 async function hoverOpen(el: Element): Promise<void> {
   fireEvent.click(el);
   await waitFor(() => {
-    expect(document.querySelector(".tp-new-menu .ant-menu-item")).not.toBeNull();
+    expect(document.querySelector(".tp-anchor-menu .ant-menu-item")).not.toBeNull();
   }, { timeout: 4000 });
 }
 
 function visibleMenuItems(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(".tp-new-menu .ant-menu-item"));
+  return Array.from(document.querySelectorAll<HTMLElement>(".tp-anchor-menu .ant-menu-item"));
 }
 
 function menuItemByText(text: string): HTMLElement {
@@ -1081,6 +1106,54 @@ describe("批量移动（scene-move-modal）", () => {
     await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
     expect(screen.getByTestId("scene-batch-run")).not.toBeNull();
     expect(screen.queryByTestId("scene-batch-move")).toBeNull();
+  });
+});
+
+// D291：复刻 MS 表头的「选择所有数据 / 选择可见数据」。批量接口只收 scenario_ids，
+// 所以「所有数据」由前端按当前筛选翻页拉全量 id——这条用 205 行钉住两页（200+5）拼接，
+// 而不是「只把当前页的 20 个当全部」。
+describe("D291 表头全选范围（选择所有数据 / 选择可见数据）", () => {
+  function manyRows(n: number): Row[] {
+    return Array.from({ length: n }, (_, i) => scene({ id: "s" + (i + 1), name: "场景" + (i + 1) }));
+  }
+
+  async function openScopeMenu(): Promise<void> {
+    fireEvent.click(screen.getByTestId("scene-sel-scope"));
+    await waitFor(() => expect(document.querySelector(".tp-anchor-menu .ant-menu-item")).not.toBeNull());
+  }
+
+  it("选择所有数据：200/页翻两页拿满 205 条，批量复制带跨页全部 id", async () => {
+    const cp = vi.spyOn(sceneApi, "batchCopy")
+      .mockResolvedValue({ ok: true, created: 205, names: [] });
+    const h = sceneServer(manyRows(205));
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    await openScopeMenu();
+    // 菜单里的总数来自服务端 total（205），不是当前页行数
+    fireEvent.click(menuItemByText("选择所有数据（共 205 条）"));
+    await waitFor(() => {
+      expect(h.listUrls.some((u) => u.includes("size=200") && u.includes("current=1"))).toBe(true);
+      expect(h.listUrls.some((u) => u.includes("size=200") && u.includes("current=2"))).toBe(true);
+    });
+    await waitFor(() => expect(
+      screen.getByTestId("scene-batch-bar").textContent).toContain("已全选当前筛选下 205 项"));
+    fireEvent.click(screen.getByTestId("scene-batch-copy"));
+    await waitFor(() => expect(cp).toHaveBeenCalledTimes(1));
+    const ids = cp.mock.calls[0][0].scenario_ids ?? [];
+    expect(ids).toHaveLength(205);
+    expect(ids[0]).toBe("s1");
+    expect(ids[204]).toBe("s205");
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的全量翻页", async () => {
+    const h = sceneServer(manyRows(205));
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name");
+    await openScopeMenu();
+    fireEvent.click(menuItemByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(
+      screen.getByTestId("scene-batch-bar").textContent).toContain("已选 20 项"));
+    expect(h.listUrls.some((u) => u.includes("size=200"))).toBe(false);
   });
 });
 
@@ -2075,7 +2148,7 @@ describe("D214 场景列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "优先级", "标签", "模块", "最近结果", "步骤数", "定时", "负责人", "更新时间"]);
+    expect(labels).toEqual(["名称", "ID", "版本", "创建人", "运行环境", "通过率", "优先级", "标签", "模块", "最近结果", "步骤数", "定时", "负责人", "更新时间", "创建时间"]);
     fireEvent.click(boxes[labels.indexOf("优先级")]);
     await waitFor(() => expect(thead()).not.toContain("优先级"));
     expect(thead()).toContain("步骤数");
@@ -2176,5 +2249,198 @@ describe("D284 场景标签", () => {
     expect(update.mock.calls[0][1]).toMatchObject({
       project_id: "p1", version: 7, tags: ["旧标签", "新标签"],
     });
+  });
+});
+
+describe("D299 场景多标签页（列表固定第一个页签，打开的场景各占一格）", () => {
+  it("打开两个场景 → 两个页签；切回列表再切回来，两个画布实例都没被卸载", async () => {
+    mockRows([scene({ id: "s1", name: "登录流" }), scene({ id: "s2", name: "下单流" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2));
+    // 没打开任何场景时没有页签条（不摆一条只有「场景列表」的假页签）
+    expect(screen.queryByTestId("scene-tabs")).toBeNull();
+
+    fireEvent.click(screen.getAllByTestId("scene-open-canvas")[0]);
+    await waitFor(() => expect(screen.getByTestId("scene-tabs")).toBeTruthy());
+    expect(screen.getByTestId("scene-tab-s1")).toBeTruthy();
+    expect(screen.getByTestId("editor-stub-s1")).toBeTruthy();
+    // 列表让位：display:none 而不是卸载——筛选/分页/勾选都还在
+    expect(screen.getByTestId("scene-list-pane").style.display).toBe("none");
+    expect(screen.getByTestId("scene-pane-s1").style.display).toBe("flex");
+
+    fireEvent.click(screen.getByTestId("scene-tab-list"));
+    await waitFor(() => expect(screen.getByTestId("scene-list-pane").style.display).toBe(""));
+    expect(screen.getByTestId("scene-pane-s1").style.display).toBe("none");
+    // 保活：切回列表不卸载画布（undo 栈/滚动位置不重建），只是看不见
+    expect(screen.getByTestId("editor-stub-s1")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByTestId("scene-open-canvas")[1]);
+    await waitFor(() => expect(screen.getByTestId("scene-tab-s2")).toBeTruthy());
+    expect(screen.getByTestId("editor-stub-s2")).toBeTruthy();
+    // 两个实例同时在 DOM 里各管各的画布（单例 store 时代这里会是同一份图）
+    expect(screen.getByTestId("editor-stub-s1")).toBeTruthy();
+    expect(screen.getByTestId("scene-pane-s2").style.display).toBe("flex");
+  });
+
+  it("同一场景点两次只切页签不新开；关掉页签回到列表，页签条随之消失", async () => {
+    mockRows([scene({ id: "s1", name: "登录流" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    fireEvent.click(screen.getByTestId("scene-open-canvas"));
+    await waitFor(() => expect(screen.getByTestId("scene-tab-s1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("scene-tab-list"));
+    await waitFor(() => expect(screen.getByTestId("scene-list-pane").style.display).toBe(""));
+    fireEvent.click(screen.getByTestId("scene-open-canvas"));
+    await waitFor(() => expect(screen.getByTestId("scene-tab-s1")).toBeTruthy());
+    expect(screen.getAllByTestId("scene-tab-s1")).toHaveLength(1); // 不新开第二个实例
+
+    fireEvent.click(screen.getByTestId("scene-tab-close-s1"));
+    await waitFor(() => expect(screen.queryByTestId("scene-tab-s1")).toBeNull());
+    expect(screen.queryByTestId("editor-stub-s1")).toBeNull(); // 实例真被丢掉
+    expect(screen.getByTestId("scene-list-pane").style.display).toBe(""); // 关完回列表
+    expect(screen.queryByTestId("scene-tabs")).toBeNull(); // 没有页签就不摆条
+  });
+});
+
+// ── D333：场景关注（星 + 视图轴）─────────────────────────────────────────────
+describe("D333 场景关注", () => {
+  const two = (): Row[] => [scene({ id: "s1", name: "登录流" }), scene({ id: "s2", name: "退款链路" })];
+
+  it("点星只发一条 follow 并按回执改本行：不整页重取，body 是 project_id+scenario_id", async () => {
+    sceneServer(two());
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-follow-s1");
+    const star = (): HTMLElement => screen.getByTestId("scene-follow-s1");
+    expect(star().getAttribute("data-followed")).toBe("0");
+    const before = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => /\/scenarios\?/.test(String(c[0]))).length;
+
+    fireEvent.click(star());
+    await waitFor(() => expect(star().getAttribute("data-followed")).toBe("1"));
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => /\/scenarios\/s1\/follow$/.test(String(c[0])));
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String(call![1]?.body))).toEqual({ project_id: "p1", scenario_id: "s1" });
+    // 「以回执为准」不是「点完重取整页」：重取会把别人才改的关注态盖回旧值
+    expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => /\/scenarios\?/.test(String(c[0]))).length).toBe(before);
+  });
+
+  it("取关用回执里的 follower_count：两次点星是 follow→unfollow，不是发两次 follow", async () => {
+    sceneServer(two(), { followInitial: ["s1"] });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-follow-s1");
+    const star = (): HTMLElement => screen.getByTestId("scene-follow-s1");
+    expect(star().getAttribute("data-followed")).toBe("1"); // 库侧真相来自桩，不是硬编码
+
+    fireEvent.click(star()); // followed=true ⇒ 这次发的是 unfollow
+    await waitFor(() => expect(star().getAttribute("data-followed")).toBe("0"));
+    const urls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0])).filter((u) => /\/scenarios\/s1\/(un)?follow$/.test(u));
+    expect(urls).toEqual(["/api/v1/scenarios/s1/unfollow"]);
+  });
+
+  it("「我关注的」是后端视图轴：URL 带 followed_by_me=true，且筛的是库里真关注的那几行", async () => {
+    sceneServer(two(), { followInitial: ["s2"] });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-follow-s1");
+    const listQs = (): URLSearchParams[] => (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0])).filter((u) => /\/scenarios\?/.test(u))
+      .map((u) => new URL(u, "http://x").searchParams);
+    expect(listQs().some((q) => q.has("followed_by_me"))).toBe(false);
+
+    fireEvent.click(screen.getByTestId("scene-followed-only"));
+    // 正向对照（第 4 条判据）：只看关注的时只剩库里真关注的那一行；关回来两行都在。
+    // 「只剩一行」必须有这条反向腿，否则「把所有行都标成关注」的实现同样过。
+    await waitFor(() => expect(screen.getAllByTestId("scene-row-name").map((e) => e.textContent))
+      .toEqual(["退款链路"]));
+    const last = listQs()[listQs().length - 1];
+    expect(last.get("followed_by_me")).toBe("true");
+    fireEvent.click(screen.getByTestId("scene-followed-only"));
+    await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2));
+  });
+
+  it("回收站视图里星照旧画、照旧点得掉（后端不判回收站，UI 也不许自己先摘掉把手）", async () => {
+    sceneServer([scene({ id: "s9", name: "回收中的场景", status: "recycled" })],
+      { followInitial: ["s9"] });
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-followed-only"); // 首屏是正常视图：回收行本来就不在桌上
+    fireEvent.click(screen.getByTestId("module-recycled-toggle"));
+    await screen.findByTestId("scene-follow-s9");
+    expect(screen.getByTestId("scene-follow-s9").getAttribute("data-followed")).toBe("1");
+    // 视图轴按钮在这一页不出现（它筛的是「这一页给不给看」，与逐行摘星两件事）
+    expect(screen.queryByTestId("scene-followed-only")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("scene-follow-s9"));
+    await waitFor(() => expect(screen.getByTestId("scene-follow-s9")
+      .getAttribute("data-followed")).toBe("0"));
+  });
+
+  it("READONLY：没有星（写位），但「我关注的」读视图仍在", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: undefined } });
+    sceneServer(two());
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findAllByTestId("scene-row-name"); // 两行夹具 → findBy 遇多重命中会抛
+    expect(screen.queryByTestId("scene-follow-s1")).toBeNull();
+    expect(screen.getByTestId("scene-followed-only")).toBeTruthy();
+  });
+});
+
+describe("D365 场景一键转压测（能力被派发：行内「转压测」→ 丢弃清单如实回显）", () => {
+  // 转压测端点单独打桩：其余端点交给 mockRows。返回体带一条丢弃项（多步只取首请求），
+  // 弹窗必须把它摊开，不许静默吞掉。
+  function mockPerf() {
+    const convertCalls: string[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = url.includes("/performance-cases/convert")
+        ? {
+            perf_case: { id: "pc1", project_id: "p1", name: "履约回归（压测）",
+              method: "GET", url: "https://api.x/first", headers: [] as string[][],
+              body: { type: "none", content: null }, assertions: [] as unknown[],
+              concurrency: 10, duration_seconds: 5, ramp_up_seconds: 0,
+              think_time_seconds: 0, timeout_ms: 10000, env_id: null, tags: [],
+              description: null, status: "normal", project_public: true },
+            source: { kind: "scenario", id: "s1", name: "履约回归" },
+            discarded: [
+              { field: "steps", reason: "场景共 3 个 HTTP 请求步骤，压测只取首个，其余不搬" },
+              { field: "params", reason: "性能用例无查询参数槽位（只压 method+url+headers+body）" },
+            ],
+          }
+        : url.includes("/scenario-modules") ? { tree: [], recycled: [] }
+          : url.includes("/envs?") ? { items: [], next_cursor: null }
+            : url.includes("/members") ? { items: [], next_cursor: null }
+              : { items: [scene()], next_cursor: null };
+      if (url.includes("/performance-cases/convert")) {
+        convertCalls.push(String(init?.body));
+        return { ok: true, status: 201,
+          json: async () => JSON.parse(JSON.stringify(body)) } as unknown as Response;
+      }
+      return { ok: true, status: 200,
+        json: async () => JSON.parse(JSON.stringify(body)) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return convertCalls;
+  }
+
+  it("点行内「转压测」→ 发一条 convert 请求（source_type=scenario+source_id），回执弹出且丢弃项逐条摊开", async () => {
+    const calls = mockPerf();
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("scene-convert-perf-s1"));
+    await screen.findByTestId("scene-convert-case");
+    expect(screen.getByTestId("scene-convert-case").textContent).toContain("履约回归（压测）");
+    expect(screen.getByTestId("scene-convert-discard-0").textContent).toContain("steps");
+    expect(screen.getByTestId("scene-convert-discard-1").textContent).toContain("params");
+    expect(calls.length).toBe(1);
+    expect(JSON.parse(calls[0])).toEqual({
+      project_id: "p1", source_type: "scenario", source_id: "s1",
+    });
+  });
+
+  it("无 performance:case:create → 行内「转压测」不渲染（隐藏而非禁用）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY", my_perms: ["*:read"] } });
+    mockPerf();
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    expect(screen.queryByTestId("scene-convert-perf-s1")).toBeNull();
   });
 });

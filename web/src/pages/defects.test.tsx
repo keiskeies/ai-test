@@ -21,6 +21,8 @@ Object.defineProperty(window, "matchMedia", {
 });
 // antd 的 Modal.confirm 用 getComputedStyle；jsdom 已有，但 ScrollTo 没有
 window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
+// D327：模板/xlsx 下载走 downloadBlob → URL.createObjectURL，jsdom 没实现（functionalCases 同法补）
+URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
 
 import DefectsPage from "./defects";
 import DefectDetailPage from "./defectDetail";
@@ -63,7 +65,10 @@ const DEFECT_META = {
   operators: [], labels: {}, kinds: {}, unavailable: {},
 };
 
-const calls: { url: string; method: string; body: unknown }[] = [];
+const calls: { url: string; method: string; body: unknown; form?: FormData }[] = [];
+
+// D327：导入用例要 422 分支，用开关切而不是再抄一份 mockBackend（两份 mock 迟早分叉）。
+let importFails = false;
 
 function resp(status: number, json: unknown): Response {
   return {
@@ -92,12 +97,32 @@ const DEFAULT_FLOW = {
 
 function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = DEFAULT_FLOW) {
   calls.length = 0;
+  importFails = false;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    calls.push({ url, method, body });
+    // D327：导入是 multipart，body 是 FormData——JSON.parse 会当场炸，所以先分流再记 calls。
+    const form = init?.body instanceof FormData ? init.body : undefined;
+    const body = form ? undefined : (init?.body ? JSON.parse(String(init.body)) : undefined);
+    calls.push({ url, method, body, ...(form ? { form } : {}) });
     if (url.includes("/defect-statuses")) return resp(200, flow);
+    // D327（审计 A8）：模板与 xlsx 导出走 getBlob，成功要 blob()、失败要 json 信封。
+    if (url.includes("/defects/import-template") && method === "GET") {
+      return { ok: true, status: 200, blob: async () => new Blob(["tpl"]),
+        json: async () => ({}) } as unknown as Response;
+    }
+    if (url.includes("/defects/export-xlsx") && method === "GET") {
+      return { ok: true, status: 200, blob: async () => new Blob(["xlsx"]),
+        json: async () => ({}) } as unknown as Response;
+    }
+    if (url.includes("/defects/import") && method === "POST") {
+      if (importFails) {
+        return resp(422, { code: "import_invalid", message: "导入校验未通过，共 2 行有问题",
+          details: { errors: [{ row: 2, message: "标题不能为空" }, { row: 4, message: "严重程度不认识：超纲" }],
+                     rows: 3 } });
+      }
+      return resp(200, { created: 3, rows: 3 });
+    }
     if (url.includes("/filter-meta")) return resp(200, DEFECT_META);
     if (url.includes("/saved-views")) return resp(200, []);
     if (url.includes("/projects/p1/members")) {
@@ -152,6 +177,12 @@ function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = D
     }
     if (/\/defects\/d1\/delete(\?|$)/.test(url) && method === "POST") return resp(200, { ok: true, affected: 1 });
     if (/\/defects\/d1\/restore(\?|$)/.test(url) && method === "POST") return resp(200, { ...rows[0], recycled: false });
+    if (/\/defects\/batch-delete$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, affected: ((body ?? {}) as { defect_ids: string[] }).defect_ids.length });
+    }
+    if (/\/defects\/batch-update$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, affected: ((body ?? {}) as { defect_ids: string[] }).defect_ids.length });
+    }
     if (/\/defects\?/.test(url) && method === "GET") {
       const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
       const recycled = q.get("recycled") === "true";
@@ -409,5 +440,124 @@ describe("缺陷详情", () => {
       expect(c).toBeTruthy();
       expect(c!.body).toMatchObject({ project_id: "p1", content: "我也遇到了", parent_id: null });
     });
+  });
+});
+
+// ── D327（审计 A8）：Excel 模板 / 导入 / xlsx 导出 ────────────────────────────
+// 钉的四条：① 模板与 xlsx 导出是 GET blob（不是 JSON）；② 导入把文件与 project_id
+// 一起塞进 multipart；③ 后端 422 的 details.errors 按 Excel 行号原样列出，
+// 且「一行都没写入」这句话由标题来说而不是前端猜测；④ 导入钮按写位隐藏、
+// 模板与导出按读位保留（与「新建缺陷」同一把权限尺）。
+describe("缺陷 Excel 导入导出（D327）", () => {
+  it("下载模板 / 导出 Excel：GET blob 真发出", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("defect-template"));
+    await waitFor(() => expect(calls.some((c) => c.method === "GET"
+      && c.url.includes("/defects/import-template") && c.url.includes("project_id=p1"))).toBe(true));
+    fireEvent.click(screen.getByTestId("defect-export-xlsx"));
+    await waitFor(() => expect(calls.some((c) => c.method === "GET"
+      && c.url.includes("/defects/export-xlsx"))).toBe(true));
+  });
+
+  it("选文件即导入：multipart 带 project_id 与文件；成功后刷新列表", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    const before = listReqs().length;
+    fireEvent.change(screen.getByTestId("defect-import-input"),
+      { target: { files: [new File(["x"], "QUE_XIN.xlsx")] } });
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.includes("/defects/import"));
+      expect(c).toBeTruthy();
+      expect(c!.form?.get("project_id")).toBe("p1");
+      expect((c!.form?.get("file") as File).name).toBe("QUE_XIN.xlsx");
+    });
+    await waitFor(() => expect(listReqs().length).toBeGreaterThan(before));
+  });
+
+  it("422：整批零写入，错误按 Excel 行号列出", async () => {
+    importFails = true;
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("defect-import-input"),
+      { target: { files: [new File(["x"], "bad.xlsx")] } });
+    await waitFor(() => expect(screen.getByText("导入未通过（一行都没写入）")).toBeTruthy());
+    expect(screen.getByText("第 2 行：标题不能为空")).toBeTruthy();
+    expect(screen.getByText("第 4 行：严重程度不认识：超纲")).toBeTruthy();
+    // 列表没被刷新 = 前端没假装成功（只有成功分支才 load）
+    expect(listReqs()).toHaveLength(1);
+  });
+
+  it("READONLY：模板/导出不缺席，导入钮不在 DOM", async () => {
+    useAuth.setState({ project: READONLY });
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    expect(screen.getByTestId("defect-template")).toBeTruthy();
+    expect(screen.getByTestId("defect-export-xlsx")).toBeTruthy();
+    expect(screen.queryByTestId("defect-import")).toBeNull();
+  });
+});
+
+// ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5），钉住「所有数据」按当前筛选翻完，而不是只勾当前页。
+function mockManyDefects(total: number): void {
+  const all = Array.from({ length: total }, (_, i) =>
+    row("d" + (i + 1), i === 0 ? { title: "登录失败" } : { title: "缺陷" + (i + 1) }));
+  const base = global.fetch;
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (/\/defects\?/.test(url) && method === "GET") {
+      const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+      const size = Number(q.get("size") ?? 20);
+      const cur = Number(q.get("current") ?? 1);
+      const recycled = q.get("recycled") === "true";
+      const items = all.slice((cur - 1) * size, cur * size)
+        .map((r) => (recycled ? { ...r, recycled: true } : r));
+      calls.push({ url, method, body: undefined });
+      return resp(200, { items, next_cursor: null, total: all.length });
+    }
+    return base(input as RequestInfo | URL, init);
+  }) as unknown as typeof fetch;
+}
+
+const size200DefectCalls = (): number => calls.filter((c) =>
+  c.method === "GET" && /\/defects\?/.test(c.url) && new URLSearchParams(
+    c.url.slice(c.url.indexOf("?") + 1)).get("size") === "200").length;
+
+describe("D395 表头全选范围", () => {
+  it("选择所有数据：按 200/页翻页拉全量，批量删除带全部 205 个 id", async () => {
+    mockManyDefects(205);
+    renderList();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("defect-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("defect-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("defect-batchbar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200DefectCalls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("defect-batch-delete"));
+    const ok = await screen.findByRole("button", { name: "放入回收站" });
+    fireEvent.click(ok);
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/defects\/batch-delete$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect((c!.body as { defect_ids: string[] }).defect_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+    mockManyDefects(205);
+    renderList();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200DefectCalls();
+
+    fireEvent.click(screen.getByTestId("defect-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("defect-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(screen.getByTestId("defect-batchbar").textContent).toContain("已选 20 项"));
+    expect(size200DefectCalls()).toBe(before);
   });
 });

@@ -95,10 +95,23 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   const [active, setActive] = useState(0);
   const inputRef = useRef<InputRef>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
 
-  // 每次打开重置：上次的关键词与结果留在浮层里会误导「这就是当前项目的数据」
+  // 每次**关闭**时重置：上次的关键词与结果留在浮层里会误导「这就是当前项目的数据」。
+  //
+  // 时机从「打开时」挪到「关闭时」是修一个真缺陷（e2e palette.spec.mjs 的 1C 两次唤起）：
+  // 本组件在 open=false 时只是 return null，**实例与 state 都还在**，所以第二次唤起时
+  // q 仍是上一次的词。原实现在 open 变 true 的那一帧 setQ("")，这与「打开后立刻开始
+  // 打字」抢同一个提交：受控 input 的 React state 被清成 ""、而 DOM 里已经是新词
+  // （fill/输入发生在 setQ 提交之前），两者脱同步后 —— 框里有字、q 是空串 ——
+  // 搜索 effect 走「关键词为空」那条路不发请求，列表永远是 0 条，Enter 也无行可选。
+  // 单跑靠时序侥幸躲过，连跑必红（第二次唤起才带残留 q，第一次 q 本来就是 ""）。
+  // 关闭时清空既保住「重开必须归零」这条契约，又让打开那一刻是一次纯渲染。
   useEffect(() => {
-    if (open) { setQ(""); setOut(null); setLoading(false); setErrKind(null); setActive(0); }
+    if (open) return;
+    setQ(""); setOut(null); setLoading(false); setErrKind(null); setActive(0);
   }, [open]);
 
   // 300ms 防抖：Ctrl+K 边打字边搜，不打后端每键一枪
@@ -180,16 +193,36 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   const searchHitCount = flat.filter((f) => f.kind !== "nav_device").length;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) { wasOpenRef.current = false; return; }
+    // 记住打开前的焦点，关闭后还原（键盘用户不该被丢到 body）
+    if (!wasOpenRef.current) restoreRef.current = document.activeElement as HTMLElement | null;
+    wasOpenRef.current = true;
     // 焦点进输入框：打开就能打字，不用再点一次
-    setTimeout(() => inputRef.current?.input?.focus(), 0);
+    const timer = setTimeout(() => inputRef.current?.input?.focus(), 0);
     // Esc 关窗挂在 window 上：关窗不该押在「焦点恰好还在输入框」上——
     // 点击结果项导航后焦点会掉到 body，再开浮层时若不点输入框，Esc 会静默失灵。
+    // Tab 焦点陷阱：浮层是模态，焦点不许跑到背后的顶栏/页面。
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.preventDefault(); onClose(); }
+      if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
+      if (e.key !== "Tab") return;
+      const nodes = overlayRef.current?.querySelectorAll<HTMLElement>(
+        "button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex='-1'])",
+      );
+      if (!nodes?.length) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("keydown", onKey);
+      const target = restoreRef.current;
+      restoreRef.current = null;
+      wasOpenRef.current = false;
+      if (target?.isConnected) target.focus();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -222,11 +255,12 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     .map((g) => g.label);
 
   return (
-    <div data-testid="palette-overlay"
+    <div ref={overlayRef} data-testid="palette-overlay"
+      role="dialog" aria-modal="true" aria-label="全局快捷查找"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
-        position: "fixed", inset: 0, zIndex: 1000, background: tpv.mask,
-        display: "flex", justifyContent: "center", alignItems: "flex-start", paddingTop: "12vh",
+        position: "fixed", inset: 0, zIndex: 1100, background: tpv.mask,
+        display: "flex", justifyContent: "center", alignItems: "flex-start", paddingTop: "min(12vh, 96px)",
       }}>
       <div style={{ width: 640, maxWidth: "92vw", background: "var(--tp-bg-container)", borderRadius: 10,
         boxShadow: "0 12px 48px rgba(16,24,40,.18)", overflow: "hidden" }}>

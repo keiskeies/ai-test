@@ -49,6 +49,9 @@ const uiCase = (id: string, name: string, priority = "P1") =>
   ({ id, project_id: "p1", name, priority, status: "normal" }) as never;
 const adbCase = (id: string, name: string, priority = "P2") =>
   ({ id, project_id: "p1", name, priority, status: "normal" }) as never;
+/** D338：子场景候选行（列表行只用到 id/name/priority/status 四键）。 */
+const subScene = (id: string, name: string, priority = "P2") =>
+  ({ id, project_id: "p1", name, priority, status: "normal" }) as never;
 
 function seed(over: Record<string, unknown> = {}): void {
   useSceneStore.setState({
@@ -57,9 +60,11 @@ function seed(over: Record<string, unknown> = {}): void {
     cases: [caseRow(), caseRow({ id: "c2", name: "MyOrder 下单", priority: "P1" })],
     uiCases: [uiCase("u1", "冒烟UI")],
     adbCases: [adbCase("k1", "ADB冒烟")],
-    assetsFailed: { cases: null, uiCases: null, adbCases: null, envs: null },
+    // D338：默认给一条可引用的其它场景（id 不等于 scenarioId，与 store 的剔自己口径一致）
+    subScenarios: [subScene("s9", "登录前置")],
+    assetsFailed: { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: null },
     // 默认「取全了」：游标三真事的腿各自 over 覆盖（store 是模块单例，不重置会串腿）
-    assetsHasMore: { cases: false, uiCases: false, adbCases: false, envs: false },
+    assetsHasMore: { cases: false, uiCases: false, adbCases: false, envs: false, subScenarios: false },
     ...over,
   } as never);
 }
@@ -195,12 +200,13 @@ describe("AssetTree（左资产树，§11.4.9）", () => {
     expect(addStep).toHaveBeenCalledWith("api_case", null, { ref: "c1", name: "已支付订单" });
   });
 
-  it("三类行的拖拽载荷：DND_KIND 各归各类型 + DND_REF=id + DND_NAME=名字，effectAllowed=copy", () => {
+  it("四类行的拖拽载荷：DND_KIND 各归各类型 + DND_REF=id + DND_NAME=名字，effectAllowed=copy", () => {
     renderTree();
     const cases: Array<[string, string, string, string]> = [
       ["asset-case", "api_case", "c1", "已支付订单"],
       ["asset-ui-case", "ui_case", "u1", "冒烟UI"],
       ["asset-adb-case", "adb_case", "k1", "ADB冒烟"],
+      ["asset-sub-scenario", "scenario", "s9", "登录前置"],
     ];
     for (const [testid, kind, id, name] of cases) {
       const dt = recorder();
@@ -294,9 +300,9 @@ describe("D152 资产树「加载更多」（游标分页入口）", () => {
     expect(loadMore).toHaveBeenCalledTimes(2);
   });
 
-  it("取全了（hasMore 全 false）→ 三钮全缺席；正对照：同帧翻一槽为 true 钮即出现", () => {
+  it("取全了（hasMore 全 false）→ 四钮全缺席；正对照：同帧翻一槽为 true 钮即出现", () => {
     renderTree();
-    for (const t of ["asset-more-cases", "asset-more-ui", "asset-more-adb"])
+    for (const t of ["asset-more-cases", "asset-more-ui", "asset-more-adb", "asset-more-sub"])
       expect(screen.queryByTestId(t), t).toBeNull();
     cleanup();
     renderTree({ assetsHasMore: { cases: false, uiCases: true, adbCases: false, envs: false } });
@@ -335,5 +341,68 @@ describe("D152 资产树「加载更多」（游标分页入口）", () => {
     expect(screen.queryByTestId("logic-add-sleep")).toBeNull(); // 写把手的门一道没松
     fireEvent.click(rows("asset-case")[0]);
     expect(addStep).not.toHaveBeenCalled();
+  });
+});
+
+// D338：资产树的第四类资产「子场景」。这里只钉组件侧的四件事：
+// ① 点击/拖拽走的是 scenario 这一路（addStep 的 kind 与 DND_KIND 都得是 "scenario"，
+//    写成 "api_case" 会把子场景插成一条不存在的接口用例引用）；
+// ② 空文案名词是「可引用的其它场景」——项目里只有当前这一条时，「项目里还没有子场景」是假话；
+// ③ 失败态同尺（403 说没权限，不让人以为项目没场景）；
+// ④ 同一个搜索框也过滤这一组（一份清单一个词，不另起炉灶）。
+describe("D338 资产树的子场景清单", () => {
+  it("点击子场景行 = addStep(\"scenario\", selectedKey, {ref,name})；只读时两条路都关", () => {
+    renderTree({ selectedKey: "n5" });
+    expect(rows("asset-sub-scenario").map((n) => n.textContent)).toEqual(["登录前置 P2"]);
+    fireEvent.click(rows("asset-sub-scenario")[0]);
+    expect(addStep).toHaveBeenCalledWith("scenario", "n5", { ref: "s9", name: "登录前置" });
+    cleanup();
+    addStep.mockClear(); // 只读腿问的是「这一次没发出」，得先把上一腿的调用清干净
+    renderTree({ readOnly: true });
+    expect(rows("asset-sub-scenario")).toHaveLength(1); // 读侧照常列
+    expect(rows("asset-sub-scenario")[0].getAttribute("draggable")).toBe("false");
+    fireEvent.click(rows("asset-sub-scenario")[0]);
+    expect(addStep).not.toHaveBeenCalled();
+  });
+
+  it("空清单的名词是「可引用的其它场景」：当前场景自己不算货（项目里只有它时不说「还没有子场景」）", () => {
+    renderTree({ subScenarios: [] });
+    const t = screen.getByTestId("scene-asset-tree").textContent!;
+    expect(t).toContain("项目里还没有「可引用的其它场景」");
+    expect(rows("asset-sub-scenario")).toHaveLength(0);
+    expect(global.fetch).not.toHaveBeenCalled(); // 空态不许偷偷补拉
+  });
+
+  it("子场景清单失败态：403 说没权限、500 说没取到，都不说「项目里还没有」", () => {
+    renderTree({
+      subScenarios: [],
+      assetsFailed: { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: "denied" },
+    });
+    expect(screen.getByTestId("scene-asset-tree").textContent)
+      .toContain("没有读取「可引用的其它场景」清单的权限，这里列不出来");
+    cleanup();
+    renderTree({
+      subScenarios: [],
+      assetsFailed: { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: "error" },
+    });
+    const t = screen.getByTestId("scene-asset-tree").textContent!;
+    expect(t).toContain("「可引用的其它场景」清单没取到，不是项目里没有");
+    expect(t).not.toContain("项目里还没有「可引用的其它场景」");
+  });
+
+  it("同一个搜索框也过滤子场景；游标非空时不承诺普查", () => {
+    renderTree({ subScenarios: [subScene("s9", "登录前置"), subScene("sA", "下单前置")] });
+    fireEvent.change(screen.getByTestId("asset-search"), { target: { value: "下单" } });
+    expect(rows("asset-sub-scenario").map((n) => n.textContent)).toEqual(["下单前置 P2"]);
+    fireEvent.change(screen.getByTestId("asset-search"), { target: { value: "查无此项" } });
+    const t = screen.getByTestId("scene-asset-tree").textContent!;
+    expect(t).toContain("「可引用的其它场景」里没有名字含「查无此项」的（项目里有 2 条，换个词）");
+    cleanup();
+    renderTree({ assetsHasMore: { cases: false, uiCases: false, adbCases: false, envs: false, subScenarios: true } });
+    fireEvent.change(screen.getByTestId("asset-search"), { target: { value: "查无此项" } });
+    const h = screen.getByTestId("scene-asset-tree").textContent!;
+    expect(h).toContain("「可引用的其它场景」已取到的 1 条里没有名字含「查无此项」的");
+    expect(h).toContain("后面还有没取进来的");
+    expect(h).not.toContain("「可引用的其它场景」里没有名字含「查无此项」的（项目里有 1 条");
   });
 });

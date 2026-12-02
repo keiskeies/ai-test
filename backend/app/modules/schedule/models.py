@@ -16,12 +16,15 @@ notify_channel_ids JSON / last_run JSON）+ 计划点名的「服务面必需要
   project_id 解析权限——表上没有这列，列表/详情查询就无法按项目过滤，等于跨项目渗漏。
 - consecutive_failures 是 §11.4.17 抽屉「连续失败[3]次后通知」的账（计划 T0：
   「总要有人记」）；达阈值后的告警发送归 T3，模型只提供计数位。
-- subject_type 白名单是 scenario / plan / plan_report（D30 只放 scenario；D226 增 plan =
-  计划定时执行；D229 增 plan_report = 定时生成计划报告并推渠道）：列本身是复数语义
+- subject_type 白名单是 scenario / plan / plan_report / perf_case（D30 只放 scenario；D226 增 plan =
+  计划定时执行；D229 增 plan_report = 定时生成计划报告并推渠道；D366 增 perf_case = 定时压测）：
+  列本身是复数语义
   （§4:210），白名单在服务层 422 把关（显式拒绝不静默改值），模型不建枚举约束。
 
-kv_setting（§4:237 系统级键值表）挂在本模块的理由（计划 T0/D25）：一期消费方只有
-`_beat_schedule()`/DbScheduler 读「ADB 心跳间隔」一行——消费方住调度域，表就归调度域；
+kv_setting（§4:237 系统级键值表）挂在本模块的理由（计划 T0/D25）：一期只建表、**尚未**
+有消费方读它（`_beat_schedule()`/DbScheduler 都没接；celery 装配 app/worker.py:28-29 的
+docstring 已诚实写成将来时「无系统参数行用默认」「将来系统参数落库后，在这里按参数行覆盖」，
+D385 钉住这个「还没接」，不许被读成「已经接了『ADB 心跳间隔』」）——消费方住调度域，表就归调度域。
 §11.4.28 其余四组参数没有批次归属，不进 1E。key 建唯一约束是「按 key 读出恰好一行」
 的前提：重复行 = 消费方静默歧义，这比多建一列更必须是硬约束。
 """

@@ -78,7 +78,7 @@ async def test_audit_agent_rows_survive_unfiltered_and_honor_operator(client, se
 
     disp = ToolDispatcher(session)
     ctx = ServiceCtx(entry="agent", user_id=admin["id"], user_name=admin["name"],
-                     is_system_admin=True, perms={"*"}, db=session)
+                     is_system_admin=admin["is_system_admin"], perms={"*"}, db=session)
     ok = await disp.call("env_list", {"project_id": pid}, ctx, mode="PLAN", grants=set())
     assert ok.ok is True, ok.error
 

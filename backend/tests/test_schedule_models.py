@@ -164,7 +164,42 @@ async def test_migration_0021_is_on_the_head_of_the_chain() -> None:
     assert parents["0060"] == "0059"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0060"}, f"链头应为唯一 0060，实际 {sorted(heads)}（多头 = 各升各的）"
+    # 0070（D325 fake_error.subject）→ 0071（D325 plan_report.fake_error）接棒链头：同款先例，改期望值不改判定逻辑
+    assert parents["0070"] == "0069"
+    assert parents["0071"] == "0070"
+    # 0072（D329 notify_inbox 建表）→ 0073（D329 接收人词表 DML）接棒链头：同款先例。
+    # 0073 是纯 DML 也照样进链头断言：它是链上的一条，漏了就是多头。
+    assert parents["0072"] == "0071"
+    assert parents["0073"] == "0072"
+    # 0074（D330 functional_case.demand_id 纯加列）接棒链头：同款先例。
+    assert parents["0074"] == "0073"
+    # 0075（D333 接口域关注人：一条迁移建三张关注表）接棒链头：0028 一条建两表的先例。
+    assert parents["0075"] == "0074"
+    assert parents["0076"] == "0075"
+    # 0077（D356 接口用例 extractors 纯加列）接棒链头：同款先例，改期望值不改判定逻辑
+    assert parents["0077"] == "0076"
+    # 0078（D368 run_record.request_snapshot_grade 纯加列）接棒链头：同款先例。
+    assert parents["0078"] == "0077"
+    # 0079（D363 plan_report.cancelled 纯加列）接棒链头：同款先例，改期望值不改判定逻辑。
+    assert parents["0079"] == "0078"
+    # 0080（D352 scenario.var_types 纯加列）→ 0081（D357 mock_rule.match_req 纯加列）接棒链头。
+    assert parents["0080"] == "0079"
+    assert parents["0081"] == "0080"
+    assert parents["0082"] == "0081"
+    # 0083（D344 object_change 对象变更时间线表）接棒链头。
+    assert parents["0083"] == "0082"
+    # 0084（D345 api_sync_source OpenAPI 在线同步源表）接棒链头。
+    assert parents["0084"] == "0083"
+    # 0085（D374 run_record 加 plan_id 列）接棒链头。
+    assert parents["0085"] == "0084"
+    # 0086（D376 退役 run→计划关联表 drop）接棒链头。
+    assert parents["0086"] == "0085"
+    # 0087（D389 保留期冷表 run_archive）接棒 0086。
+    assert parents["0087"] == "0086"
+    # 0089（D394 场景 ctr_state 全局持久游标）接棒 0088。
+    assert parents["0088"] == "0087"
+    assert parents["0089"] == "0088"
+    assert heads == {"0089"}, f"链头应为唯一 0089，实际 {sorted(heads)}（多头 = 各升各的）"
 
 
 async def test_down_check_script_knows_the_head() -> None:
@@ -197,11 +232,16 @@ async def test_down_check_script_knows_the_head() -> None:
             parents.add(d.group(1))
     head = heads - parents
     assert head and head <= listed, f"链尾 {sorted(head)} 不在 check_migration_down 的 EXPECT 里（登记它）"
-    # 顺带钉「按清单点名查」不被改回前缀模糊查：前缀查询是新迁移假绿的入口。
-    # 只盯 SQL 片段——注释里出现过 LIKE 这个词不该把测试弄红（第一版就是这么红的）。
-    sql = "\n".join(ln for ln in src.splitlines() if "table_name" in ln)
-    assert "LIKE" not in sql, "查表又退回名字前缀模糊匹配了——新迁移会查不到东西却「通过」"
-    assert "IN (" in sql, "查表没按 EXPECT 清单点名"
+    # 顺带钉「判定不再按名字点名查」：点名查的空清单＝空 allow-list，纯加列的迁移
+    # （0041/0053–0061/0067/0070/0071 共 13 条）拿着空清单必绿——那是老脚本假绿的根因（台账 §116.4）。
+    # 现在改成整库快照做差集，所以 SQL 里既不许出现前缀模糊查（LIKE），也不许出现名单
+    # （`IN (`）；两条一起钉，退回任何一端都红。只盯 SQL 行——注释里出现过这些词不该把测试弄红。
+    sql = "\n".join(ln for ln in src.splitlines() if "information_schema" in ln)
+    assert sql.count("SELECT") >= 1, "整库快照查询读不到（脚本形状变了？）"
+    assert "LIKE" not in sql, "查库又退回名字前缀模糊匹配了——新迁移会查不到东西却「通过」"
+    assert "IN (" not in sql, "查库又按名单点名了——名单漏一条＝那一条永远查不到却「通过」"
+    # 差集判定要在场：只快照不比对等于什么都没查
+    assert "a_t - b_t" in src and "a_c - b_c" in src, "快照之间没做差集，光快照不能判任何东西"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

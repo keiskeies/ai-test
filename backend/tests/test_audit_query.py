@@ -82,7 +82,7 @@ async def test_audit_query_shows_agent_entry(client, session) -> None:
 
     disp = ToolDispatcher(session)
     ctx = ServiceCtx(entry="agent", user_id=admin["id"], user_name=admin["name"],
-                    is_system_admin=True, perms={"*"}, db=session)
+                     is_system_admin=admin["is_system_admin"], perms={"*"}, db=session)
     ok = await disp.call("env_list", {"project_id": pid}, ctx, mode="PLAN", grants=set())
     assert ok.ok is True, ok.error
     denied = await disp.call("_no_such_tool_xyz", {"project_id": pid}, ctx, mode="PLAN", grants=set())

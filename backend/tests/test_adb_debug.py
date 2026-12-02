@@ -93,6 +93,29 @@ async def _wait_run(run_id: str, to_status=("passed", "failed", "error", "cancel
     raise AssertionError(f"run {run_id} {timeout}s 没到终态")
 
 
+async def _wait_case_writeback(case_id: str, timeout: float = 20.0) -> tuple:
+    """轮询「终态回写冗余列」落地，返回 (last_run_status, last_run_at)。
+
+    为什么不能跟着 `_wait_run` 之后直接读：那次 commit 严格**晚于** run 行的终态 commit
+    （`debug_services.py:561` 先提交 run 行，`:570` 才提交 `AdbCase.last_run_*`），
+    `_wait_run` 一返回就去读，读到的必然还是 None。本机实测撞红过一次、重跑即绿——
+    机器越忙越容易中（memory `feedback-wait-point-shell-rule` 的后端形状版本）。
+    """
+    from sqlalchemy import select
+
+    from app.core.db import get_sessionmaker
+    from app.modules.adb_test.models import AdbCase
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        async with get_sessionmaker()() as s:
+            case = (await s.execute(select(AdbCase).where(AdbCase.id == case_id))).scalar_one()
+            if case.last_run_status is not None:
+                return case.last_run_status, case.last_run_at
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"case {case_id} {timeout}s 没回写 last_run_*")
+
+
 # —— ①② debug 真跑 + 回写口径 ——————————————————————————————
 
 
@@ -137,11 +160,6 @@ async def test_debug_runs_in_process_and_is_visible(client, make_user, fake_adb)
 
 async def test_manual_run_inline_writes_back_last_result(client, make_user, fake_adb) -> None:
     """② 对半：manual（inline）跑完回写 last_run_*——「最近结果」只认真执行。"""
-    from sqlalchemy import select
-
-    from app.core.db import get_sessionmaker
-    from app.modules.adb_test.models import AdbCase
-
     _, h, pid = await _setup(client, make_user, "B")
     await _mk_device(client, h, pid)
     c = await _mk_case(client, h, pid, "手跑二案")
@@ -149,9 +167,8 @@ async def test_manual_run_inline_writes_back_last_result(client, make_user, fake
     assert r.status_code == 200 and r.json()["status"] == "queued", r.text
     rec = await _wait_run(r.json()["run_id"])
     assert rec["status"] == "passed" and rec["trigger"] == "manual"
-    async with get_sessionmaker()() as s:
-        case = (await s.execute(select(AdbCase).where(AdbCase.id == c["id"]))).scalar_one()
-        assert case.last_run_status == "passed" and case.last_run_at is not None
+    status, at = await _wait_case_writeback(c["id"])
+    assert status == "passed" and at is not None
 
 
 # —— ③ 调试必选空闲设备 ——————————————————————————————

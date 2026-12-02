@@ -1,22 +1,28 @@
 // ADB 用例列表页（§11.5.5，1D T9）。uiCases.tsx 的近亲孪生：同一套六列、同一套
 // 权限隐藏（不是禁用）、同一套「最近结果只记正式执行」的口径。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-adb-cases` + PageHead「ADB 用例」+ ProjectGate，
-// .tp-page-title 每页恰好一个。
+// 标题只登记给顶栏面包屑（.tp-crumb-current），页面正文里不再画标题块。
 // 与 UI 孪生的两处有意差异（都有后端事实撑腰，不是随手改样式）：
 // ① 多一列「默认设备」：adb_case.default_device 是执行策略本体（serial / 任一空闲），
 //    列表不显示它就等于让用户对着「不知道会打到哪台机器」的用例做决策；
 // ② 有回收站视图：adb 端点 delete/restore/purge 三件套已落地（T7），UI 侧列表没做
 //    回收站入口是它的历史欠账，这里不做「跟孪生一样缺」的辩护——有端点就诚实给入口。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Empty, Input, Modal, Space, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Empty, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
 import { adbCaseApi, type AdbCaseOut } from "../api/adbCase";
+import ModuleTree from "../api/ModuleTree";
+import type { ModNode } from "../api/ModuleTree";
+import { flatten, toModNode } from "../shared/moduleTree";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -58,6 +64,10 @@ function CasesList() {
   const canCreate = can(perms, "adb:case:create");
   const canDelete = can(perms, "adb:case:delete");
   const canUpdate = can(perms, "adb:case:update");
+  // D304：模块树的管理位（同 UI 元素页两个位；改名/移动挂 adb:module:update，
+  // 本页树不提供拖拽，故不单独门）。
+  const canModCreate = can(perms, "adb:module:create");
+  const canModDelete = can(perms, "adb:module:delete");
   const [rows, setRows] = useState<Row[]>([]);
   // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
   // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
@@ -81,11 +91,47 @@ function CasesList() {
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
-  useEffect(() => { setSelected([]); }, [inRecycled, current, pageSize]);
-  // inRecycled 只有这一个写入口（runs.tsx 的 patch 同款）：三个 setState 各写各的时，
-  // 漏接一个 setCurrent(1) 没人拦得住——停在第 3 页点回收站，落的是回收集里无关的切片
-  // （listPagination.tsx 注释③ 的同一个 hazard）。
-  const toggleRecycled = (): void => { setInRecycled((v) => !v); setCurrent(1); };
+  // D396：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 全选模式下翻页保留跨页全量；换筛选由下面的指纹 effect 退出并清空。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
+  // D304：模块树（/adb-modules 五端点早已落地，前端此前零使用）。直属口径：
+  // 列表后端 module_id 是等值过滤（case_services.py:150-151），树徽标是直属用例数
+  // （module_services.py 文件头「单一资产」），与 UI 元素页同一把尺子。
+  const [tree, setTree] = useState<ModNode[]>([]);
+  const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
+  const [moduleId, setModuleId] = useState<string | null>(null);
+  // 「未分类」是视图入口不是模块节点；与 moduleId 互斥（后端 elif 只认一个，
+  // 界面上两个都亮着就是两把筛子）。
+  const [unfiled, setUnfiled] = useState(false);
+  useEffect(() => {
+    if (selAllRef.current) return; // 全选模式是显式例外：翻页不清
+    setSelected([]);
+  }, [inRecycled, current, pageSize, moduleId, unfiled]);
+  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, inRecycled,
+    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled]);
+  useEffect(() => {
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setSelected([]);
+    }
+  }, [filterSig]);
+  // 筛选三轴（模块/未分类/回收站）只这一个写入口，「回第 1 页」钉在入口处：停在第 3 页
+  // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③ 的 hazard；
+  // uiCases/uiElements 同款先例）。
+  const patchFilters = useCallback((p: {
+    moduleId?: string | null; unfiled?: boolean; inRecycled?: boolean;
+  }): void => {
+    if ("moduleId" in p) setModuleId(p.moduleId!);
+    if ("unfiled" in p) setUnfiled(p.unfiled!);
+    if ("inRecycled" in p) setInRecycled(p.inRecycled!);
+    setCurrent(1);
+  }, []);
+  const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
   // D217：高级搜索是第二类筛选，与回收站开关同一条「改条件必回第 1 页」纪律
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
 
@@ -93,16 +139,28 @@ function CasesList() {
   // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
   // 的无限回路（reports.tsx 步3b 付过的学费），fetch 桩深拷 + 挂载恰好一条请求的绊线在
   // adbCases.test.tsx 头一条用例上兜它。load 也从不写 current/pageSize/inRecycled。
+  /** D396：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, size: sizeArg, current: currentArg,
+    ...(inRecycled ? { recycled: true } : {}),
+    // D217：空条件不上线（不是 filter=），非空才拼条件组 JSON
+    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+    // D304：模块轴只对正常视图有意义；未分类与 module_id 互斥，只发一个。
+    ...(!inRecycled && unfiled ? { unfiled_only: true } : {}),
+    ...(!inRecycled && !unfiled && moduleId ? { module_id: moduleId } : {}),
+  }), [pid, inRecycled, advFilter, unfiled, moduleId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
       // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
-      const r = await adbCaseApi.listCases({
-        project_id: pid, size: pageSize, current,
-        ...(inRecycled ? { recycled: true } : {}),
-        // D217：空条件不上线（不是 filter=），非空才拼条件组 JSON
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }) });
+      const q = buildListQuery(pageSize, current);
+      // 树与列表同一把 Promise.all：树失败时列表也停，ModuleTree 的「没取到」才说得准
+      // （uiCases/uiElements 同款先例）。
+      const [t, r] = await Promise.all([adbCaseApi.moduleTree(pid, true), adbCaseApi.listCases(q)]);
+      setTree(t.tree.map(toModNode));
+      setRecycledTree(t.recycled.map(toModNode));
       // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
       setRows(r.items);
       // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
@@ -120,8 +178,56 @@ function CasesList() {
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, inRecycled, current, pageSize, advFilter]);
+  }, [buildListQuery, pid, inRecycled, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
+
+  // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await adbCaseApi.listCases(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 条用例");
+    } catch {
+      // client 已统一提示；保持原选择不动
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
+  // D308：列表直切启用/停用（乐观改 + 失败整页重拉，同 uiCases）
+  async function toggleEnabled(id: string, next: boolean): Promise<void> {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, enabled: next } : r)));
+    try {
+      await adbCaseApi.updateCase(id, {
+        project_id: pid, enabled: next, steps_set: false, module_set: false, default_device_set: false,
+      });
+      message.success(next ? "已启用" : "已停用：不再允许加入计划或正式执行");
+    } catch {
+      await load();
+    }
+  }
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
   // 不静默把 uuid 当名字摊出去——同 uiCases.tsx 一起改的口径。
   useEffect(() => {
@@ -167,7 +273,7 @@ function CasesList() {
     try {
       await post("/adb-cases/batch-delete", { project_id: pid, case_ids: selected });
       message.success("已放入回收站（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load();
     } catch (e) {
       const blk = (e instanceof ApiErr
@@ -204,7 +310,7 @@ function CasesList() {
     try {
       await post("/adb-cases/batch-restore", { project_id: pid, case_ids: selected });
       message.success("已恢复（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load();
     } catch { /* client 已 toast（名被占 409 等）；选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
@@ -232,6 +338,24 @@ function CasesList() {
     owner_id: members.state === "ready"
       ? Object.entries(members.names).map(([k, v]) => ({ value: k, label: v })) : [],
   };
+  // D307：批量移动到模块（同 uiCases；端点 adb_case_batch_move 全有或全无，不传 module_id = 未分类）
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string>("__unfiled__");
+  const [moving, setMoving] = useState(false);
+  const moveOptions = [{ value: "__unfiled__", label: "未分类" }, ...flatten(tree)];
+  async function submitMove(): Promise<void> {
+    setMoving(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_ids: selected };
+      if (moveTarget !== "__unfiled__") body.module_id = moveTarget;
+      await post<{ moved: number }>("/adb-cases/batch-move", body);
+      message.success("已移动 " + selected.length + " 条用例");
+      setMoveOpen(false);
+      clearSel();
+      await load();
+    } catch { /* toast */ } finally { setMoving(false); }
+  }
+
   async function submitPurge(): Promise<void> {
     if (!purge) return;
     setPurging(true);
@@ -245,10 +369,33 @@ function CasesList() {
   }
 
   return (
-    <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
-      {/* D217：D47-a 三件套铺到 ADB 用例页。快捷入口（新建/回收站）留在下一行，
-          高级搜索管任意组合，两者并存不互相替代。 */}
+    /* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */
+    <div className="tp-fill">
+      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+        <Col flex="288px" className="tp-fill-side">
+          <Card size="small">
+            <ModuleTree
+              projectId={pid} tree={tree} recycled={recycledTree}
+              inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
+              selected={moduleId}
+              onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
+              onChanged={() => void load()}
+              canManage={canModDelete} canCreate={canModCreate}
+              apiBase="/adb-modules" allLabel="全部用例" noun="用例"
+              // ADB 树的 count 是**直属**未回收用例数（单一资产，没有元素那半边）——
+              // 与列表的 module_id 等值过滤同一口径，不会出现徽标与行数打架；
+              // 「直属」这个词仍要说出口，否则点父模块只出 3 行会被读成计数坏了。
+              countTip={"这个数字是这个模块下的未回收 ADB 用例数（直属，不含子模块）。"}
+              loadError={loadError}
+              unfiledLabel="未分类"
+              unfiledSelected={unfiled}
+              onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
+            />
+          </Card>
+        </Col>
+        <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+          <ListPanel toolbar={(<>
+      {/* D217：D47-a 三件套 + 新建/回收站**同一条线**（2026-11-26 统一）：动作在右。 */}
       <ListToolbar
         projectId={pid} viewType="adb_case"
         filter={advFilter} onFilterChange={patchAdv}
@@ -256,33 +403,46 @@ function CasesList() {
         allColumns={ADB_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")}
-      />
-      <Space style={{ marginBottom: 12 }} wrap>
+        extra={(
+      <Space wrap>
+        <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
+          onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
         {canCreate && !inRecycled && (
           <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new"
-            onClick={() => nav("/adb/cases/new")}>
+            // D305：同 uiCases——左树选着模块点新建就落在那
+            onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
             新建用例
           </Button>
         )}
-        <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
-          onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
       </Space>
+        )} />
       {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
           回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
-      {canDelete && !inRecycled && selected.length > 0 && (
+      {/* D307：批量条按能力显示——「移动到模块」挂 adb:case:update，没有删除位也该看得见 */}
+      {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="adb-case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
-          <Button size="small" danger data-testid="adb-case-batch-delete"
-            loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          <Button size="small" data-testid="adb-case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
+          {canUpdate && (
+            <Button size="small" data-testid="adb-case-batch-move"
+              onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
+          )}
+          {canDelete && (
+            <Button size="small" danger data-testid="adb-case-batch-delete"
+              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
+          )}
+          <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="adb-case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
           <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="adb-case-batch-restore"
             loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="adb-case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       {/* 刻意不给 ×：脚注与空态都读 loadError（:140/:212），关掉这条就把「列表加载失败」
@@ -292,14 +452,26 @@ function CasesList() {
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="adb-case-load-error"
           message="用例列表加载失败" description={loadError} />
       )}
-      </div>
+      </>)}>
       <AdminTable<Row>
         size="middle" rowKey="id" loading={loading} dataSource={rows}
         pagination={false}
         rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
-          onChange: (keys) => setSelected(keys.map(String)),
+          // D396：手动勾/取消 = 退出「所有数据」模式
+          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
+          columnWidth: 64,
+          columnTitle: (
+            <SelectScopeTitle testIdPrefix="adb-case"
+              allSelected={selAll}
+              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+              pageSome={rows.some((r) => selected.includes(r.id))}
+              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+              onToggle={(on) => pickVisible(on)}
+              onPickVisible={(on) => pickVisible(on)}
+              onSelectAll={() => void selectAllData()} />
+          ),
         } : undefined}
         locale={{ emptyText: loadError ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
           description="用例列表未取到，以上方的加载失败提示为准" />
@@ -320,8 +492,14 @@ function CasesList() {
             r.default_device
               ? <Typography.Text className="tp-text-sm" data-testid="adb-case-row-device">{r.default_device}</Typography.Text>
               : <Tag data-testid="adb-case-row-device" color="blue">任一空闲</Tag>) },
-          { title: "启用", dataIndex: "enabled", key: "enabled", width: 70, render: (v: boolean) => (
-            <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>) },
+          { title: "启用", dataIndex: "enabled", key: "enabled", width: 78, render: (v: boolean, r) => (
+            // D308：同 uiCases——有 update 位直切，没有就只读标签
+            canUpdate ? (
+              <Switch size="small" checked={v} data-testid={"adb-case-enabled-" + r.id}
+                onChange={(next) => void toggleEnabled(r.id, next)} />
+            ) : (
+              <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>
+            )) },
           { title: "最近结果", key: "last", width: 110, render: (_, r) => {
             if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
             const m = STATUSES[r.last_run_status] ?? null;
@@ -403,6 +581,21 @@ function CasesList() {
           </div>
         )}
       />
+          </ListPanel>
+        </Col>
+      </Row>
+
+      {/* D307：批量移动到模块 */}
+      <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}
+        okText="移动" cancelText="取消" confirmLoading={moving}
+        okButtonProps={{ "data-testid": "adb-case-move-ok" }}
+        onOk={() => void submitMove()} onCancel={() => setMoveOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          全有或全无：只要有一条已被回收或不存在，整批都不会移动。
+        </Typography.Paragraph>
+        <Select data-testid="adb-case-move-target" style={{ width: "100%" }}
+          value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
+      </Modal>
 
       <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
         width={520} title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
@@ -426,7 +619,7 @@ export default function AdbCasesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-adb-cases" className="tp-fill-stack">
-      <PageHead title="ADB 用例" descHover
+      <PageHead title="ADB 用例"
         desc="面向 Android 设备的 UI 自动化步骤；执行前需有可用设备。" />
       <ProjectGate>{project ? <CasesList /> : null}</ProjectGate>
     </div>

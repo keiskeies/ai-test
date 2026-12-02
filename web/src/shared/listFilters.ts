@@ -235,3 +235,18 @@ export function applyColumnPrefs<T extends { key?: React.Key }>(
   const hidden = new Set(pref.hidden);
   return columns.filter((c) => !(c.key != null && hidden.has(String(c.key))));
 }
+
+/** 表宽（AntD `scroll.x`）：可见列的声明宽之和 + 选择列 + 唯一可伸缩列的下限。
+ *
+ * 为什么必须现算，而不能像以前那样写死一个数：列设置真能藏列，写死的 x 在藏列后
+ * **不会缩**——多出来的那一截会全部灌进没有 width 的那一列（接口页实测「接口」列被
+ * 撑到 916，而它本来就吃满剩下的一切），横向滚动条也还在，藏列等于白藏。
+ * 调用方传进来的必须是**已经过 applyColumnPrefs** 的那套列。
+ *
+ * 只认数值型 width：百分比列（`"40%"`）在 table-layout: fixed 下由布局自己解，不参与这笔账。 */
+export function columnsScrollX(
+  shown: Array<{ width?: number | string }>, selectWidth: number, flexibleFloor: number,
+): number {
+  const fixed = shown.reduce((a, c) => a + (typeof c.width === "number" ? c.width : 0), 0);
+  return fixed + selectWidth + flexibleFloor;
+}

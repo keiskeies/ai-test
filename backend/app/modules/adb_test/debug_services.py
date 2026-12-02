@@ -48,6 +48,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.core.automation_sync import sync_automation_case_status
 from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.service import ctx_from_actor, ensure_project_access, service, trigger_from_entry
@@ -329,7 +330,7 @@ async def _write_step(db: Any, run_id: str, step_key: str, *, status: str, kind:
 
 
 async def _finish_error(db: Any, bus: Any, rec: RunRecord, reason: str,
-                        steps: list) -> dict:
+                        steps: list, *, actor: Mapping | None) -> dict:
     """跑不了 = error：命令一行不跑，但按 R102 逐行留 skip 痕迹 + case error 汇总行。
 
     resolve 的 executable=False 在执行侧的落点——是**数据事实**进了 run 记录，不是 422
@@ -367,6 +368,7 @@ async def _finish_error(db: Any, bus: Any, rec: RunRecord, reason: str,
             c2.last_run_at = _now()
             c2.last_run_status = "error"
             await db.commit()
+        await sync_automation_case_status(db, run=rec, status="error", actor=actor)
     return {"status": "error", "run_id": run_id, "result": None, "artifacts": [],
             "elapsed_ms": 0, "message": reason[:300], "mode": None, "device": None}
 
@@ -469,7 +471,7 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
                          **{str(k): str(v) for k, v in override_vars.items()}}
         if problems:
             return await _finish_error(db, bus, rec, "；".join(problems),
-                                       list(case.steps or []))
+                                       list(case.steps or []), actor=actor)
         devices = await _usable_devices(db, rec.project_id)
         is_debug = rec.trigger == "debug"
         serial, lock_token, problem = await _acquire_device(
@@ -485,7 +487,8 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
             return {"status": "cancelled", "run_id": run_id, "result": None, "artifacts": [],
                     "elapsed_ms": 0, "message": rec.error, "mode": None, "device": None}
         if problem is not None:
-            return await _finish_error(db, bus, rec, problem, list(case.steps or []))
+            return await _finish_error(db, bus, rec, problem, list(case.steps or []),
+                                       actor=actor)
         assert serial is not None and lock_token is not None  # problem=None ⇒ 抢锁成功
         device_serial = serial
         rec.status = "running"
@@ -566,6 +569,8 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
                 c2.last_run_at = _now()
                 c2.last_run_status = status
                 await db.commit()
+            # D292：计划开关打开时回填关联功能用例状态；失败不影响 run 终态。
+            await sync_automation_case_status(db, run=rec, status=status, actor=actor)
         return {"status": status, "run_id": run_id, "result": result,
                 "artifacts": art_refs, "elapsed_ms": elapsed_ms, "message": message,
                 "mode": result.mode, "device": device_serial}
@@ -748,6 +753,10 @@ async def adb_case_run(payload: AdbCaseRunIn, ctx) -> AdbRunEnqueueOut:
     assert_row_visible(c, ctx, what="ADB 用例不存在")
     if c.status == STATUS_RECYCLED:
         raise ApiError("not_found", "ADB 用例不存在（在回收站）", 404, {"case_id": c.id})
+    # D308：停用 = 拒绝执行（同 ui_case_run；调试 adb_case_debug 不拦，定义见那边注释）
+    if not c.enabled:
+        raise ApiError("subject_disabled", "ADB 用例已停用，不能执行（先启用再跑）", 409,
+                       {"case_id": c.id, "name": c.name})
     mode = get_settings().exec_mode
     if mode == "celery" and not await _broker_alive():
         raise ApiError("executor_unavailable",
@@ -760,7 +769,8 @@ async def adb_case_run(payload: AdbCaseRunIn, ctx) -> AdbRunEnqueueOut:
                         subject_id=c.id, subject_name=c.name, env_id=None, env_name=None,
                         trigger=trigger_from_entry(ctx.entry),
                         created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().adb_default_max_runtime_ms)
+                        max_runtime_ms=get_settings().adb_default_max_runtime_ms,
+                        plan_id=ctx.plan_id)
     rid = rec.id
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
@@ -802,6 +812,13 @@ async def amain_adb_run(run_id: str, *, actor: Mapping | None = None,
     """worker / inline 的执行入口：领取 queued → _execute_adb_run。幂等（非 queued 退出）。
 
     override_vars / step_device 只有场景引擎（adb_case_engine_run）会传，见 `_execute_adb_run`。
+
+    D373（§198.4 口径）：领取之后、进 running 之前抛的异常（可达实例＝自定义角色裁掉
+    `env:config:read` 时 `_env_via_registry` 的 403）以前原样抛给调用方，run 行永久停在
+    排队中——`settle_dead_run` 只管 running（execution/services.py:133），那一格没人兜。
+    现在在领取点兜住并让异常成为 run 的结论，不再外抛：worker 的真相本来就以 run 行为准
+    （worker.py:120），场景引擎折步骤 error 读的是重读后的 fresh.status（:935）。
+    catch 不放进执行体：那里 catch 会连 running 之后的异常一起抹平，抢走租约/中断那条口径。
     """
     from app.core.eventbus import get_bus
 
@@ -811,8 +828,56 @@ async def amain_adb_run(run_id: str, *, actor: Mapping | None = None,
             rec = await db.get(RunRecord, run_id)
             if rec is None or rec.status != "queued" or rec.subject_type != "adb_case":
                 return
-            await _execute_adb_run(db, rec, actor=actor, bus=get_bus(),
-                                   override_vars=override_vars, step_device=step_device)
+            try:
+                await _execute_adb_run(db, rec, actor=actor, bus=get_bus(),
+                                       override_vars=override_vars, step_device=step_device)
+            except Exception as exc:  # noqa: BLE001 D373 领取点兜底：形状见本节 docstring
+                # 先回滚丢掉执行体没提交的部分改写：`rec.status = "running"` 与它的 commit
+                # （:493-496）之间抛的话，内存里的 status 是 running 而库里仍是 queued，
+                # 直接读 rec 会让下面的守卫误判「已交棒给租约口径」⇒ 谁都不收尾。
+                # 回滚会 expire 实例 ⇒ 此后**一个字段都不许多读**（subject_name 那次读就是
+                # MissingGreenlet：兜底自己抛出去，真原因反而被 ORM error 盖掉）。
+                # 要用的东西全在这两条标量 SELECT 里取，别指望 row.*。
+                await db.rollback()
+                row = (await db.execute(select(RunRecord).where(RunRecord.id == run_id)
+                                        .execution_options(populate_existing=True))
+                       ).scalar_one_or_none()
+                if row is None or row.status != "queued":
+                    # 已进 running（或他人已收尾）⇒ 这条的兜底是 settle_dead_run 的租约判据
+                    logger.warning("adb run %s 启动异常但状态已非排队中（%s）：不在此处收尾",
+                                   run_id, row and row.status, exc_info=True)
+                    return
+                # 授权问题就说授权问题（D361 一路的教训：账面症状要能说出真主语），
+                # 不折进 `_finish_error` 的「用例不可执行：」——那会把「你不该跑」显示成「用例坏了」。
+                reason = (exc.message if isinstance(exc, ApiError)
+                          else f"执行启动失败：{type(exc).__name__}：{exc}")[:300]
+                subject_id, subject_name = (await db.execute(
+                    select(RunRecord.subject_id, RunRecord.subject_name)
+                    .where(RunRecord.id == run_id))).one()
+                stats = {"total": 0, "pass": 0, "fail": 0, "skip": 0, "error": 0,
+                         "cancelled": 0, "elapsed_ms": 0, "rows_total": 0}
+                row.status = "error"
+                row.error = reason
+                row.started_at = _now()
+                row.finished_at = _now()
+                row.elapsed_ms = 0
+                row.stats = stats
+                row.summary_graph = {"version": 1, "edges": [], "nodes": [{
+                    "key": "case", "kind": "adb_case", "name": subject_name, "config": {},
+                    "result": {"status": "error", "message": reason}}]}
+                await db.commit()
+                # 不写逐步 step 行（与 `_finish_error` 的差别）：这里连步骤的素材能不能读到
+                # 都不知道（用例读坏本身就是抛出原因之一），兜底路径不引入新的可抛步骤。
+                await _publish(db, get_bus(), run_id, "run_end",
+                               {"status": "error", "stats": stats, "message": reason})
+                if row.trigger != "debug":  # 调试是过程不是结论（同 `_finish_error` 的守卫）
+                    c2 = await db.get(AdbCase, subject_id)
+                    if c2 is not None:
+                        c2.last_run_at = _now()
+                        c2.last_run_status = "error"
+                        await db.commit()
+                    # 桥按 run_id 自己回库读终态（automation_sync.py:45），不吃这里的实例状态。
+                    await sync_automation_case_status(db, run=row, status="error", actor=actor)
     finally:
         await eng.dispose()
 
@@ -869,6 +934,11 @@ async def adb_case_engine_run(payload: AdbCaseEngineRunIn, ctx) -> AdbCaseEngine
     if c.status == STATUS_RECYCLED:
         # 保存后被回收（腐坏引用）：404 上抛，引擎折成步骤 error——绝不静默跳过
         raise ApiError("not_found", "ADB 用例不存在（在回收站）", 404, {"case_id": c.id})
+    # D308：停用同样折成步骤 error（引擎把 ApiError 变步骤失败 + 理由），不静默跳过——
+    # 引用方要在报告里看见「这一条没跑，因为它停用了」。
+    if not c.enabled:
+        raise ApiError("subject_disabled", "ADB 用例已停用，不能执行（先启用再跑）", 409,
+                       {"case_id": c.id, "name": c.name})
     from app.core.eventbus import get_bus
 
     bus = get_bus()

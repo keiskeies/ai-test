@@ -116,6 +116,26 @@ async def _setup(client, make_user, tag):
     return u, h, pid
 
 
+async def _actor_of(user, pid: str) -> dict:
+    """worker/引擎档的身份快照：`is_system_admin`/`perms` 一律从库里解析（D372）。
+
+    这里原先写死 `is_system_admin: True, perms: {"*"}`，而 `make_user(tag)` 默认建的是
+    非管理员 ⇒ 我替一个非管理员编造了管理员身份。`ensure_project_access`
+    （`core/service.py:393`）首行就对管理员直接 return，于是这条链永远不查成员行、
+    不校验权限位——「桥/引擎把 is_system_admin 弄丢了」这类洞在编造的身份下永远绿
+    （D371 就是这么漏过一整轮的）。u 是项目创建者 = PROJECT_ADMIN 成员，事实库里有，
+    照实读即可。
+    """
+    from app.core.db import get_sessionmaker
+    from app.core.service import resolve_project_perms
+
+    async with get_sessionmaker()() as s:
+        perms = await resolve_project_perms(s, user.id, bool(user.is_system_admin), pid)
+    assert perms is not None, f"{user.id} 在项目 {pid} 解析不出权限 ⇒ 前提塌了"
+    return {"user_id": user.id, "user_name": user.name,
+            "is_system_admin": bool(user.is_system_admin), "perms": perms, "entry": "http"}
+
+
 async def _mk_device(client, h, pid, serial: str = SERIAL) -> dict:
     r = await client.post("/api/v1/adb-devices", json={
         "project_id": pid, "name": "机" + str(time.time_ns() % 10**6), "serial": serial},
@@ -258,8 +278,7 @@ async def test_adb_step_goes_through_the_shared_execution_body(
 
     ctx = ExecutionContext(session, get_bus(), "run-src-" + str(time.time_ns()), pid,
                            {"engine_only": "1"}, {}, 60_000,
-                           actor={"user_id": u.id, "user_name": u.name,
-                                  "is_system_admin": True, "perms": {"*"}, "entry": "http"})
+                           actor=await _actor_of(u, pid))
     n = {"key": "adb1", "kind": "adb_case", "name": "跑设备", "ref": case["id"],
          "config": {}, "children": [], "disable": False}
     out = await dispatch(n, ctx, run_children=make_runner(ctx))

@@ -20,13 +20,26 @@ class RunRecord(ProjectScopedMixin, TimestampMixin, Base):
     subject_type: Mapped[str] = mapped_column(String(24), nullable=False)  # api_definition/api_case/scenario(1B)/ui_case(1C)
     subject_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     subject_name: Mapped[str] = mapped_column(String(200), nullable=False)  # 快照名：对象删除后仍可读
+    # D384：env_id/env_name 是**出生时请求的环境**快照（§4:210 出生列），不是「本次执行
+    # 用的环境」。scenario 主体的执行以场景行当前绑定为准（orchestration.py 读 scen.env_id
+    # 交 run_graph），本列**不参与执行**；报告自包含读的是这里的 env_name 快照（env/services.py
+    # 的删除引用检测明写「run_record.env_id 故意不数：那是出生快照」）。覆写请求的环境真去
+    # 驱动执行＝口径决定，已另订 D326（未裁），不是本列的承诺。
     env_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     env_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     trigger: Mapped[str] = mapped_column(String(16), nullable=False)  # debug/manual/schedule/agent/webhook
+    # D374：这次 run 属于哪条计划（plan_execute 投递时盖进 run 行出生那一刻）；非计划入口＝NULL。
+    # 不建索引：全仓按 plan 维过滤 run_record 的读查询 0 条（§204.4），索引只付写代价无读收益。
+    plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)  # passed/failed/error
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     request_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # D368：这一格的语义由出生点决定，读不出来（`('scenario','schedule')` 同时是
+    # 路由元数据与蓝本缺失，台账 §186.3）。所以等级在出生时盖，不在读取时猜。
+    # 有值 ⇔ request_snapshot 有内容 ⇒ 不设 `absent`：同一个事实写两遍必分叉（§186.4）。
+    # 老行为 NULL 且**不回填**——它们不知道自己是哪一等，前端对 NULL 不渲染这张卡。
+    request_snapshot_grade: Mapped[str | None] = mapped_column(String(16), nullable=True)
     response_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     assertions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
@@ -99,3 +112,28 @@ class RunArtifact(Base):
     ref: Mapped[str] = mapped_column(String(500), nullable=False)  # artifacts 根下相对路径（禁 ..）
     bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
+
+
+class RunArchive(Base):
+    """报告保留期冷表（蓝图 §8.8 ①）：镜像 run_step_result 的步骤引用面，body 随保留期 shed。
+
+    读腿＝execution 自己的两个报告读者（report_get / report_step_detail）热表查空时回落查本表；
+    写腿＝taskcenter 的 retention_cleanup 走表名反射 insert（不 import 本模型，守独立性契约）。
+    复合 PK (run_id, step_key, row_no) 兼作幂等/去重撞键面（同一步骤同 run 只能归档一次）。
+    """
+
+    __tablename__ = "run_archive"
+    # 复合 PK (run_id, step_key, row_no) 即唯一约束（与迁移 0087 DDL 逐列对齐：3 列 primary_key=True，
+    # 不再叠一份同名 UniqueConstraint——PK 已保证同键唯一，多一份只会造出 ORM 有、DDL 没有的
+    # 漂移面，被 ORM-vs-迁移的建表形状门判成多余索引）。幂等靠写腿的 run_id NOT IN run_archive
+    # 子查询，不靠 DB 约束。
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False, primary_key=True)
+    step_key: Mapped[str] = mapped_column(String(64), nullable=False, primary_key=True)
+    row_no: Mapped[int] = mapped_column(Integer, nullable=False, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    parent_step_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    subject_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    row_total: Mapped[int | None] = mapped_column(Integer, nullable=True)

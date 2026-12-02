@@ -104,6 +104,11 @@ KNOWN_PREFIX_FAMILIES = {
     # 与公共用例库（publiccase:library:* / publiccase:item:*）。D295 的项目版本位落在既有
     # "project" 族（project:version:*），不需要新族。
     "performance", "publiccase",
+    # D343 分析域（analysis:read / analysis:update，审计 A2，§139.4）与 D344 对象变更时间线
+    # （objectchange:change:read，审计 A12，§141）。两个新域各带一族权限位。
+    "analysis", "objectchange",
+    # D388 测试管理首页统计（track:read，审计 A，§210.58；MS TrackController 只读投影面）。
+    "track",
 }
 
 # KNOWN_HOLES：按权限表应当拒绝、实测却放行的格（真实越权）。
@@ -279,6 +284,13 @@ def _rows() -> list[dict[str, Any]]:
          "desc": "单步重跑（scenario:run；对角色自备的可重建源 run 发起）",
          "request": _mk("POST", "/api/v1/runs/{rerun_src}/rerun-step",
                         body={"project_id": "{project}", "step_key": "mxv"})},
+        # D336（审计 A7′）：只重跑失败步骤 = 上面那条的批处理腿，同一把钥匙（scenario:run）。
+        # 复用同一个 rerun_src 靶：它的形状本来就是「一步 fail + vars_snapshot 非 NULL」，
+        # 批处理腿折叠出的目标集正好是 {mxv}。放行格真跑到 passed（set_var 不发请求），
+        # 拒绝格在 ctx.require 就 403——与单步腿同一条链路，没有第二套口径可漂。
+        {"id": "run_rerun_failed", "svc": "run_rerun_failed",
+         "desc": "只重跑失败步骤（scenario:run；批处理腿，靶与单步腿同源）",
+         "request": _mk("POST", "/api/v1/runs/{rerun_src}/rerun-failed", body=dict(_P))},
         # —— D164：唯一取消出口的域×钥匙（此前三行全缺 = 共享出口正是逐域矩阵从不生成的形状）——
         # svc 行为什么不行：REGISTRY 里 run_cancel.perm=scenario:run 只是投影占位（dynamic_perm），
         # 真钥匙按 run 行的 subject_type 在执行时才定，所以位写在行上（manual_perm 同款形状），

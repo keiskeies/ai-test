@@ -11,6 +11,8 @@ asyncmy>=0.2.9
 pymysql>=1.1
 alembic>=1.13
 httpx>=0.27
+# 环境「HTTP 配置」的 HTTP/2 选项：httpx 的 http2=True 需要 h2（缺失时该选项直接报 ImportError）
+h2>=4
 openai>=1.40
 redis>=5.0
 celery>=5.4
@@ -27,6 +29,13 @@ playwright==1.65.2
 # 没装它也能起后端；tests/test_adb_deps.py 钉版本在场 + mypy 豁免口径（同 celery）。
 # 本机实测 3.7.1 可用（TCP ADB + dump_hierarchy + screenshot + 控件断言全过）。
 uiautomator2>=3.0
+# 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 是惰性的（shared/sql_exec.py
+# 建 engine 时才加载 dialect），没装某个驱动只影响该引擎，启动不受影响。
+# SQL Server 另需系统 ODBC Driver 18 for SQL Server（pyodbc 是 aioodbc 的前置）。
+asyncpg>=0.29
+aioodbc>=0.5
+oracledb>=2.0
+pyodbc>=5.1
 pytest>=8.2
 pytest-asyncio>=0.23
 fakeredis>=2.24

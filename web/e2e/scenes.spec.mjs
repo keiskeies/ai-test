@@ -83,7 +83,11 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
   await expect(page.getByTestId("scene-node-s2")).toBeVisible();
-  await page.goto("http://127.0.0.1:5173/#/scene");
+  // D299 起编辑器是「页签」不是独立路由：scene-open-canvas 开了一格 scene-tab-<id>，此时
+  // 「场景列表」格（scene-tab-list）被 display:none（scenes.tsx scene-list-pane）。goto(#/scene)
+  // 是同文档导航、不重置页签，列表格还是隐藏 → 下一步批量移动的勾选框（履约回归行）根本不画。
+  // 点回「场景列表」页签才把列表格重新显示出来。
+  await page.getByTestId("scene-tab-list").click();
   await expect(page.getByTestId("page-scene")).toBeVisible();
 
   // 4) 批量移动：全选 → 移到「履约」模块

@@ -33,6 +33,26 @@ export interface Assertion {
  */
 export type SceneAssertion = Partial<Assertion>;
 
+/**
+ * 接口用例的声明式提取器（D356）：`{var, expr, from}`，与场景 extract 步骤逐字同形。
+ * 口径只有一份：取值在 backend/app/shared/extract.py（extract_value），字段校验在
+ * backend/app/modules/api_test/schemas.py 的 Extractor（变量名与来源在存的一边就 422）。
+ * `from` 是 SQL 保留字但用户看得见的键名就是它——所以这里也跟着它，不为 ORM 方便改名。
+ */
+export interface Extractor {
+  var: string;
+  /** last_response 时是 JSONPath、header 时是头名、status 时忽略 */
+  expr?: unknown;
+  /** 缺省 = last_response（与后端 extract_value 的 None/"" 同路口径一致） */
+  from?: string | null;
+}
+
+/**
+ * 提取行的草稿态：`var` 在用户填之前可以还没有（与上面 SceneAssertion 同一个口径）。
+ * 编辑器吃的是这份，存盘前按 `var` 非空过滤掉空行。
+ */
+export type ExtractorRow = Partial<Extractor>;
+
 export interface RequestObject {
   method: string;
   url: string;
@@ -49,17 +69,28 @@ export const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTION
 // 七类 = 后端 shared/assertions.py 真求值的七种（D77 记的三类缺口是「蓝图有、两边都没」，
 // 不是这里少列）。这里没有 hint/置灰机制：D75 摘掉的「脚本断言 1B 开放」就是把后端
 // 已实现的能力在 UI 上锁成灰项（反向假门），机制留着，下一个人就会再往里塞一条。
-// 蓝图 :887 全集还有「正则|XPath|结构」中的 XPath 与结构**故意不收**：结构要 JSON Schema
-// （jsonschema 不在后端依赖）、XPath 要 lxml（只是传递依赖）——手写子集会骗人，待业主裁。
+// 蓝图 :887 全集里的「结构」仍**故意不收**：它要 JSON Schema（jsonschema 不在后端依赖）。
+// XPath 于 D355 收进：lxml 已从传递依赖升成直接依赖（见 backend/pyproject.toml），
+// 只支持 XML 正文——HTML 响应后端会明确报「请改用正则或响应包含」，不会静默判过。
 // 本表与后端 schemas.py 的 ASSERTION_TYPES 由 assertionTypes.contract.test.ts 钉死同源。
 export const ASSERT_TYPES: { value: string; label: string }[] = [
   { value: "status_code", label: "状态码" },
   { value: "json_path_equals", label: "JSON 路径相等" },
   { value: "body_contains", label: "响应包含" },
   { value: "regex", label: "正则" },
+  { value: "xpath", label: "XPath" },
   { value: "header_exists", label: "响应头存在" },
   { value: "response_time_lt", label: "响应时间<" },
   { value: "script", label: "脚本断言" },
+];
+
+// 提取来源三选一 = 后端 scenario/engine/handlers.py 的 EXTRACT_SOURCES（D348/B11）。
+// `cookie`/`url` 有意缺席：响应对象上没有它们，硬接要先定「请求 cookie 还是 Set-Cookie」，
+// 那是语义分叉不是补分支（台账 §143.3）。UI 只列后端真支持的，别造点了就跑错的选项。
+export const EXTRACT_SOURCES: { value: string; label: string }[] = [
+  { value: "last_response", label: "响应体（JSONPath）" },
+  { value: "header", label: "响应头" },
+  { value: "status", label: "状态码" },
 ];
 
 export function pairsToRows(pairs?: Pair[] | null): PairRow[] {
@@ -93,6 +124,10 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
     body: body.type === "none" ? { type: "none" } : { type: body.type, content: body.content ?? "" },
     timeout_ms: r.timeout_ms ?? 10000,
     assertions: (r.assertions ?? []).filter((a) => a.type),
+    // 刻意不清洗 extractors：它不是请求对象的字段（请求对象描述「发什么」，提取器描述
+    // 「回来之后取什么」）。写进这里会进两条不该进的路：接口定义的 request（后端
+    // RequestIn/CaseOverlay 没这字段，pydantic 直接把整条 422）与调试请求体。
+    // 提取器只从用例的顶层字段走（CaseList.save 的 payload），一份口径一个落点。
   };
 }
 

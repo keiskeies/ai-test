@@ -45,7 +45,11 @@ def test_mypy_exemption_scoped_to_u2() -> None:
     assert "uiautomator2.*" in text, "pyproject 的 [tool.mypy.overrides] 必须豁免 uiautomator2.*"
     # 口径守门：不许顺手加 ignore_missing_imports=true 到别的 override（宽松是大门）
     overrides = text.split("[[tool.mypy.overrides]]")
-    assert len(overrides) >= 3, "应有 celery + uiautomator2 两个豁免块"
+    # 下界而非等号：新增豁免块（D355 起有 lxml.*）不该让这条红，但它必须**逐块点名**在下方，
+    # 否则「宽松到大门」没人拦。
+    assert len(overrides) >= 3, "至少有 celery + uiautomator2 两个豁免块（D355 后含 lxml 共三个）"
+    for pkg in ("celery.*", "uiautomator2.*", "lxml.*"):
+        assert f'module = ["{pkg}"]' in text, f"豁免块少了 {pkg}：新增豁免要在此点名，删除要在此同步"
 
 
 # —— ② adb_path 解析 ——————————————————————————————————————————

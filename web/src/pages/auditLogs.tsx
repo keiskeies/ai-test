@@ -1,0 +1,38 @@
+// 审计日志独立页（原「项目与成员」里的审计日志 Tab）。
+// 只记 write 以上入口：列表为空不是 bug，是这段时间没人动过东西。
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import AuditTab from "../settings/AuditTab";
+import StateView from "../ui/StateView";
+
+function AuditWorkbench() {
+  const { project, user } = useAuth();
+  const perms = patternsForProject(project, user?.is_system_admin);
+  const isSysAdmin = Boolean(user?.is_system_admin);
+  const canRead = isSysAdmin && can(perms, "system:audit:read");
+  if (!canRead) {
+    return (
+      <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
+        <StateView title="没有审计日志权限" desc="审计日志只对系统管理员开放；需要开通请联系平台管理员。" />
+      </div>
+    );
+  }
+  return (
+    <div className="tp-card" style={{ padding: "var(--tp-gap-md)" }} data-testid="audit-logs-page">
+      <AuditTab projectId={project!.id}
+        canSaveView={can(perms, "search:view:create")}
+        canDeleteView={can(perms, "search:view:delete")} />
+    </div>
+  );
+}
+
+export default function AuditLogsPage() {
+  return (
+    <div data-testid="page-audit-logs" className="tp-fill-stack">
+      <PageHead title="审计日志"
+        desc="按时间、入口、动作与成败筛选所有写操作记录；GET 不落审计，空列表说明这段时间没有写操作。" />
+      <ProjectGate><AuditWorkbench /></ProjectGate>
+    </div>
+  );
+}

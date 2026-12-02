@@ -3,12 +3,13 @@
 // 解析失败逐文件报告，且绝不动库里同名行（报错≠删除）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Badge, Button, Drawer, Popconfirm, Space, Table, Tag, Typography, message,
+  Alert, Badge, Button, Drawer, Input, Popconfirm, Space, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import ReactMarkdown from "react-markdown";
 import { ImportOutlined, ReloadOutlined } from "../ui/icons";
 import { get, post } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
+import ListPanel from "../ui/ListPanel";
 
 interface Skill {
   id: string;
@@ -35,6 +36,8 @@ interface SyncReport {
 
 export default function SkillTab({ canManage }: { canManage: boolean }) {
   const [items, setItems] = useState<Skill[]>([]);
+  // 本地过滤：目录同步本来就是全量返回，几十条量级，不必打服务端。
+  const [kw, setKw] = useState("");
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -144,16 +147,30 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
     },
   ];
 
+  const needle = kw.trim().toLowerCase();
+  const shown = needle
+    ? items.filter((x) => (x.name + " " + x.description).toLowerCase().includes(needle))
+    : items;
+
   return (
-    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <Space wrap>
-        <Button type="primary" icon={<ImportOutlined />} data-testid="skill-sync" loading={busy === "sync"}
-          disabled={!canManage} onClick={() => void sync()}>同步 skills 目录</Button>
-        <Button icon={<ReloadOutlined />} data-testid="skill-reload" onClick={() => void load()}>刷新</Button>
-        <Typography.Text type="secondary" className="tp-text-sm">
-          扫描 backend/skills/&lt;name&gt;/SKILL.md：系统提示只带清单，正文由 Agent 按需 read_skill 读取。
-        </Typography.Text>
-      </Space>
+    <>
+      {/* 与「接口管理」同一套版式：工具栏（左筛选 / 右动作）+ 表 + 卡底脚注。 */}
+      <ListPanel toolbar={
+        <div className="tp-filterbar">
+          <div className="tp-filterbar-main">
+            <Input.Search allowClear data-testid="skill-filter" placeholder="按名称 / 描述过滤"
+              style={{ width: 300 }} value={kw} onChange={(e) => setKw(e.target.value)} />
+          </div>
+          <div className="tp-filterbar-actions">
+            <Tooltip title="刷新">
+              <Button icon={<ReloadOutlined />} aria-label="刷新" data-testid="skill-reload"
+                onClick={() => void load()} />
+            </Tooltip>
+            <Button type="primary" icon={<ImportOutlined />} data-testid="skill-sync" loading={busy === "sync"}
+              disabled={!canManage} onClick={() => void sync()}>同步 skills 目录</Button>
+          </div>
+        </div>
+      }>
       {report ? (
         <Alert type={report.errors.length ? "warning" : "success"} showIcon data-testid="skill-sync-report"
           closable onClose={() => setReport(null)}
@@ -173,13 +190,26 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
           )} />
       ) : null}
       {failed ? (
-        <Alert type="error" showIcon data-testid="skill-load-failed"
-          message="没取到 Skills 列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
+        <div style={{ padding: 12 }}>
+          <Alert type="error" showIcon data-testid="skill-load-failed"
+            message="没取到 Skills 列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
+        </div>
       ) : (
         <Table<Skill> rowKey="id" size="small" loading={loading} data-testid="skill-table"
-          columns={columns} dataSource={items} pagination={false}
-          locale={{ emptyText: "还没有 Skill。把 SKILL.md 放进 backend/skills/<name>/ 后点「同步 skills 目录」。" }} />
+          className="tp-tablecard" style={{ ["--tp-table-min" as string]: "900px" }}
+          columns={columns} dataSource={shown} pagination={false}
+          footer={() => (
+            <div className="tp-cardfoot">
+              <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
+                共 {shown.length} 个 Skill · 系统提示只带清单，正文由 Agent 按需 read_skill 读取
+              </Typography.Text>
+            </div>
+          )}
+          locale={{ emptyText: kw
+            ? "没有匹配的 Skill（清空关键词看全部）"
+            : "还没有 Skill。把 SKILL.md 放进 backend/skills/<name>/ 后点「同步 skills 目录」。" }} />
       )}
+      </ListPanel>
 
       <Drawer open={detail !== null} width={760} title={"Skill · " + (detail?.name ?? "")}
         data-testid="skill-drawer" onClose={() => setDetail(null)} destroyOnHidden>
@@ -198,6 +228,6 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
           </Space>
         ) : null}
       </Drawer>
-    </Space>
+    </>
   );
 }

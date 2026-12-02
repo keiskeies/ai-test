@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
 import { CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
-import ProjectGate from "../layout/ProjectGate";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { modeBadge } from "../adb/AdbDebugPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -34,7 +34,7 @@ import { PassRing } from "./reports";
 import ShareButton from "../ui/ShareButton";
 import { tpv } from "../theme";
 import Canvas from "../scene/Canvas";
-import { useSceneStore } from "../scene/store";
+import { useSceneApi, useSceneStore } from "../scene/store";
 
 interface AssertRow {
   type?: string; passed?: boolean; expected?: unknown; actual?: unknown; error?: string | null;
@@ -329,7 +329,9 @@ function Detail() {
   const [active, setActive] = useState<string | null>(null);
   const [step, setStep] = useState<StepLoad>({ kind: "none" });
   const [rerunning, setRerunning] = useState(false);
+  const [rerunBatch, setRerunBatch] = useState(false);
   const [pilotBusy, setPilotBusy] = useState(false);
+  const sceneApiStore = useSceneApi();
   const loadReport = useSceneStore((s) => s.loadReport);
   const selectedKey = useSceneStore((s) => s.selectedKey);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -422,6 +424,18 @@ function Detail() {
     && (report.status === "failed" || report.status === "error" || report.status === "cancelled");
   const stepArtifacts = (report.artifacts ?? []).filter((a) => !active || a.step_key === active);
   const rerunOf = (report.stats as { rerun_of?: string; rerun_step?: string } | null)?.rerun_of;
+  // D336（审计 A7′）「只重跑失败」的批处理腿。判据与后端 `_rerun_failed_targets` 同源：
+  // 顶层（parent_step_key 为空）的 row_no=0 汇总行里 fold 后 fail/error 的那些。
+  // 顶层这条不能用 isCmdRow 的 kind 判据替代——命令行只是「父节点是 ui_case/adb_case」那一类，
+  // 循环/集合容器的子女同样是顶层以下、后端不会重跑的（那里是 summary_graph 的非顶层节点）。
+  // 不另加「运行终态」门：可选步骤失败时运行仍是 passed，那种失败步照样值得重跑。
+  const failedTopKeys = report.steps
+    .filter((s) => s.row_no === 0 && !s.parent_step_key
+      && (s.status === "fail" || s.status === "error"))
+    .map((s) => s.step_key);
+  // 整跑的家是任务中心（task_rerun 按 subject_type 分派三域），这里只服务场景报告：
+  // ui/adb 报告的步骤没有引擎引用，后端只会回 422 rerun_unsupported —— 入口就不该出现。
+  const canRerunFailed = canRerun && report.subject_type === "scenario";
   // D143：Pilot 出口门——有失败汇总行或运行级报错才成立（WHY 见渲染处注释）
   const pilotApplies = report.steps.some((s) => s.row_no === 0
     && (s.status === "fail" || s.status === "error")) || !!report.error;
@@ -436,6 +450,29 @@ function Detail() {
     } catch {
       /* client 已 toast（snapshot_missing 等），留在本页，历史不动 */
     } finally { setRerunning(false); }
+  };
+
+  // D336：一步一份新报告 ⇒ 没有「跳到新报告」这一步（跳哪条都是撒谎），改成留在本页报数。
+  // run_id 为空的子项是「这一步没出生」（快照不足，后端在建 run 前挡住），必须单独数出来：
+  // 只报「重跑了 N 步」会把 3 步里 1 步没跑成静默说成 3 步全跑。
+  const rerunAllFailed = async () => {
+    if (!id || !canRerunFailed || failedTopKeys.length === 0) return;
+    setRerunBatch(true);
+    try {
+      const out = await sceneApi.rerunFailed(id, { project_id: pid });
+      const deadSteps = out.runs.filter((r) => !r.run_id).map((r) => r.step_key);
+      const passed = out.runs.filter((r) => r.run_id && r.status === "passed").length;
+      message.success("已重跑 " + out.runs.filter((r) => r.run_id).length + " 个失败步骤"
+        + "（其中 " + passed + " 步这次通过），各出一份新报告"
+        + (deadSteps.length > 0
+            ? "；" + deadSteps.length + " 步缺快照没能重跑：" + deadSteps.slice(0, 3).join("、")
+              + (deadSteps.length > 3 ? "…" : "")
+            : "")
+        + (out.not_rerun_skipped > 0
+            ? "；" + out.not_rerun_skipped + " 个未执行步骤不随失败步重跑" : ""));
+    } catch {
+      /* client 已 toast（nothing_to_rerun / rerun_unsupported），历史不动 */
+    } finally { setRerunBatch(false); }
   };
 
   // D84 报告详情触点（§11.5.9 六触点之一）：预填不偷发——把上下文拼成草稿，
@@ -564,6 +601,20 @@ function Detail() {
                 </Button>
               </Tooltip>
             )}
+            {/* D336（审计 A7′）批处理腿。没有失败步时整钮不渲染（口径同上面的 pilotApplies：
+                单步那颗要 disabled 是因为「选中哪一步」会变，批处理这颗的分母是固定的一份报告，
+                没有可重跑的东西就没有这支出口——disabled 又没人去读 Tooltip 才是假门）。
+                不跳新报告：一步一份，跳哪份都是撒谎，所以留在本页按类型报数。 */}
+            {canRerunFailed && failedTopKeys.length > 0 && (
+              <Tooltip title={"把这份报告里所有失败/错误的顶层步骤各重跑一次（"
+                + failedTopKeys.length + " 步），一步一份新报告，原报告不动。"
+                + "未执行的步骤不随失败步重跑；整跑请到任务中心"}>
+                <Button icon={<RedoOutlined />} data-testid="report-rerun-failed"
+                  loading={rerunBatch} onClick={() => void rerunAllFailed()}>
+                  {"只重跑失败（" + failedTopKeys.length + "）"}
+                </Button>
+              </Tooltip>
+            )}
             {canShare && <ShareButton projectId={pid} targetType="report" targetId={id!}
               title={report.subject_name} />}
             <Button onClick={() => nav("/reports")}>返回列表</Button>
@@ -618,7 +669,7 @@ function Detail() {
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
           styles={{ body: { padding: 0, maxHeight: "min(520px, 50vh)", overflow: "auto" } }}>
           <StepTree steps={report.steps} active={active} hints={treeHints}
-            onPick={(k) => { setActive(k); useSceneStore.getState().select(k); }} />
+            onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
         </Card>
         <Card size="small" title="结果画布（只读）" style={{ flex: 1, minWidth: 0 }}
           styles={{ body: { padding: 0, height: "min(520px, 50vh)", display: "flex", flexDirection: "column" } }}>
@@ -846,6 +897,7 @@ function Detail() {
 export default function ReportDetailPage() {
   return (
     <div data-testid="page-report-detail">
+      <PageHead title="报告详情" />
       <ProjectGate>
         <Detail />
       </ProjectGate>

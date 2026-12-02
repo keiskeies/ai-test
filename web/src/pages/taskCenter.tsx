@@ -2,18 +2,20 @@
 // 数据只来自后端读时聚合（run_record + Celery 队列），页面不编造后台任务。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Statistic, Tag, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Statistic, Tag, Tooltip, Typography, message,
 } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
+
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import {
   SUBJECT_LABELS, TASK_STATUS_META, TRIGGER_LABELS, taskCenterApi,
+  type RetentionCleanupOut, type RetentionPreview, type RetentionSetOut,
   type TaskDetail, type TaskRow, type TaskSummary,
 } from "../api/taskcenter";
 import { fmtTime } from "../shared/timefmt";
@@ -52,6 +54,10 @@ function Center() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canStop = can(perms, "task:center:stop");
   const canRerun = can(perms, "task:center:run");
+  // D389 第二刀：真清理走项目写位 task:center:manage；全局保留期设置走系统参数位
+  // system:info:update（无项目作用域，与 stop/rerun 的项目位各归各）。
+  const canManage = can(perms, "task:center:manage");
+  const canSysSet = can(perms, "system:info:update");
 
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [state, setState] = useState<"active" | "finished">("active");
@@ -75,6 +81,68 @@ function Center() {
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [colPref, setColPref] = useColumnPrefs("task_center", TASK_COL_CHOICES.map((c) => c.key));
+  // D381 首刀：报告保留期 dry-run 预览（读「将清理多少」，不删除）。独立一份状态，
+  // 不混进 summary——它是一条按需查询的预览，不是常驻读数。
+  const [retention, setRetention] = useState<RetentionPreview | null>(null);
+  const [retentionErr, setRetentionErr] = useState<string | null>(null);
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  // D389 第二刀：真清理回执（跑完展示「归档 N run / 删了 M 明细 / 清了 K 制品 / 跳了 S 越界 ref」）。
+  const [cleanupOut, setCleanupOut] = useState<RetentionCleanupOut | null>(null);
+  const [cleanupErr, setCleanupErr] = useState<string | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  // D389 第二刀：全局保留期设置（缺省 90，落 kv_setting，无项目作用域）。
+  const [setDays, setSetDays] = useState<string>("90");
+  const [setBusy, setSetBusy] = useState(false);
+  const [setOut, setSetOut] = useState<RetentionSetOut | null>(null);
+  const [setErr, setSetErr] = useState<string | null>(null);
+
+  const loadRetention = useCallback(async () => {
+    setRetentionBusy(true); setRetentionErr(null);
+    try {
+      setRetention(await taskCenterApi.retentionPreview(pid));
+    } catch (e) {
+      setRetention(null);
+      setRetentionErr(e instanceof ApiErr ? e.message : "保留期预览加载失败");
+    } finally { setRetentionBusy(false); }
+  }, [pid]);
+
+  // D389 第二刀：真清理。二次确认门＝回填当前 preview 的 retention_days 当 confirm 值，
+  // 用户确认后才发请求（取消＝不删任何东西）。未先出 preview 时用 90 天缺省。
+  const runCleanup = useCallback(() => {
+    const days = retention?.retention_days ?? 90;
+    Modal.confirm({
+      centered: true,
+      title: "按保留 " + days + " 天清理本项目的终态报告？",
+      content: "将归档过期终态 run 的步骤明细到冷表、删除其明细/制品行与磁盘字节；"
+        + "run 行与报告列表/统计永久保留。越界 ref 会被跳过、不删。",
+      okText: "执行清理", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setCleanupBusy(true); setCleanupErr(null);
+        try {
+          setCleanupOut(await taskCenterApi.retentionCleanup(pid, days));
+          setRetention(null);
+          message.success("已按保留期清理");
+        } catch (e) {
+          setCleanupErr(e instanceof ApiErr ? e.message : "清理失败");
+        } finally { setCleanupBusy(false); }
+      },
+    });
+  }, [pid, retention]);
+
+  const applySetDays = useCallback(async () => {
+    const d = parseInt(setDays, 10);
+    if (!Number.isFinite(d) || d < 1 || d > 36500) {
+      setSetErr("保留期须为 1..36500 天");
+      return;
+    }
+    setSetBusy(true); setSetErr(null);
+    try {
+      setSetOut(await taskCenterApi.retentionSet(d));
+      message.success("全局保留期已设为 " + d + " 天");
+    } catch (e) {
+      setSetErr(e instanceof ApiErr ? e.message : "设置失败");
+    } finally { setSetBusy(false); }
+  }, [setDays]);
 
   const load = useCallback(async () => {
     setLoading(true); setLoadError(null);
@@ -174,7 +242,7 @@ function Center() {
 
   return (
     <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
+      <div style={{ flex: "0 0 auto" }} data-testid="task-summary-strip">
         <div className="tp-card" style={{ padding: 12, marginBottom: 12 }} data-testid="task-summary">
           <Space size={32} wrap>
             <Statistic title="任务总数" value={summary?.total ?? 0} />
@@ -187,16 +255,67 @@ function Center() {
               <Statistic title="队列长度" value={queueAvailable ? (queueLength ?? 0) : "—"} />
             )}
           </Space>
+          <div style={{ marginTop: 12, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+            <Button size="small" data-testid="retention-preview-btn" loading={retentionBusy}
+              onClick={() => void loadRetention()}>
+              保留期预览
+            </Button>
+            {retentionErr && <Typography.Text type="danger" className="tp-text-sm">{retentionErr}</Typography.Text>}
+            {retention && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="retention-preview">
+                保留 {retention.retention_days} 天 · 终态 {retention.terminal_total} 条 ·
+                将清理 {retention.would_archive} run / {retention.would_archive_steps} 明细 /{" "}
+                {retention.would_archive_artifacts} 制品（dry-run，不删除）
+              </Typography.Text>
+            )}
+            {/* D389 第二刀：真清理（项目写位 task:center:manage），二次确认后才发删除请求。 */}
+            {canManage && (
+              <Button size="small" danger data-testid="retention-cleanup-btn" loading={cleanupBusy}
+                onClick={() => void runCleanup()}>
+                执行清理
+              </Button>
+            )}
+            {cleanupErr && <Typography.Text type="danger" className="tp-text-sm">{cleanupErr}</Typography.Text>}
+            {cleanupOut && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="retention-cleanup">
+                已按 {cleanupOut.retention_days} 天清理：归档 {cleanupOut.archived_runs} run ·
+                删 {cleanupOut.archived_steps} 明细 / {cleanupOut.archived_artifacts} 制品 ·
+                清 {cleanupOut.archived_artifact_files} 字节文件
+                {cleanupOut.skipped_bad_ref > 0
+                  ? ` · 跳过 ${cleanupOut.skipped_bad_ref} 越界 ref` : ""}
+              </Typography.Text>
+            )}
+            {/* D389 第二刀：全局保留期设置（系统参数位 system:info:update，无项目作用域）。 */}
+            {canSysSet && (
+              <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }} data-testid="retention-set">
+                <Input size="small" style={{ width: 64 }} value={setDays}
+                  data-testid="retention-set-input"
+                  onChange={(e) => setSetDays(e.target.value)} />
+                <Button size="small" data-testid="retention-set-btn" loading={setBusy}
+                  onClick={() => void applySetDays()}>
+                  设置保留期
+                </Button>
+              </span>
+            )}
+            {setErr && <Typography.Text type="danger" className="tp-text-sm">{setErr}</Typography.Text>}
+            {setOut && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="retention-set-out">
+                全局保留期 {setOut.retention_days} 天（{setOut.source}）
+              </Typography.Text>
+            )}
+          </div>
         </div>
-        {/* D239：任务中心高级搜索。条件是 WHERE（后端 TASK_LIST_FILTER），与下方
-            state/类型/keyword 快捷筛选并行 AND；筛选一变回第 1 页。 */}
+      </div>
+      {/* D239：高级搜索 + 本页快捷筛选**同一条线**（2026-11-26 统一）：筛选在左、
+          动作在右。统计条留在上方自己一张卡（它是读数，不是筛选件）。 */}
+      <ListPanel toolbar={(<>
         <ListToolbar projectId={pid} viewType="task_center"
           filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
           allColumns={TASK_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           valueOptions={filterValueOptions}
           canSaveView={can(perms, "search:view:create")}
-          canDeleteView={can(perms, "search:view:delete")} />
-        <FilterBar actions={(
+          canDeleteView={can(perms, "search:view:delete")}
+          filters={(
           <>
             <Select value={state} style={{ width: 120 }}
               onChange={(v) => { setState(v as "active" | "finished"); setCurrent(1); }}
@@ -204,22 +323,31 @@ function Center() {
             <Select allowClear placeholder="任务类型" style={{ width: 130 }} value={subjectType}
               onChange={(v) => { setSubjectType(v); setCurrent(1); }}
               options={Object.entries(SUBJECT_LABELS).map(([value, label]) => ({ value, label }))} />
-            {canStop && (
-              <Button danger data-testid="task-batch-stop" disabled={selected.length === 0}
-                onClick={() => void batchStop()}>
-                批量停止{selected.length ? "（" + selected.length + "）" : ""}
-              </Button>
-            )}
-            <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+            <Input.Search allowClear placeholder="名称 / run id" style={{ width: 220 }} value={kwDraft}
+              onChange={(e) => setKwDraft(e.target.value)}
+              onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
           </>
-        )}>
-          <Input.Search allowClear placeholder="名称 / run id" style={{ width: 220 }} value={kwDraft}
-            onChange={(e) => setKwDraft(e.target.value)}
-            onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
-        </FilterBar>
+          )}
+          extra={(
+          <>
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+              data-testid="task-reload" onClick={() => void load()} /></Tooltip>
+          </>
+          )} />
+        {/* 批量条（接口页口径）：选中才出现，另起一行——此前「批量停止（N）」常驻右段，
+            工具栏宽度随勾选抖动，未选中时也占着一格位置。 */}
+        {canStop && selected.length > 0 && (
+          <Space style={{ marginBottom: 12 }} data-testid="task-batch-bar">
+            <Typography.Text>已选 {selected.length} 项</Typography.Text>
+            <Button size="small" danger data-testid="task-batch-stop"
+              onClick={() => void batchStop()}>批量停止</Button>
+            <Button size="small" data-testid="task-clear-selection"
+              onClick={() => setSelected([])}>取消选择</Button>
+          </Space>
+        )}
         {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }}
           message="任务列表加载失败" description={loadError} />}
-      </div>
+      </>)}>
       <AdminTable<TaskRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
         rowSelection={canStop ? {
           selectedRowKeys: selected,
@@ -282,6 +410,7 @@ function Center() {
           </div>
         )}
       />
+      </ListPanel>
 
       <Modal open={detail !== null || detailErr !== null} onCancel={() => { setDetail(null); setDetailErr(null); }}
         centered width={640} footer={null} title="任务详情">
@@ -322,7 +451,7 @@ export default function TaskCenterPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-task-center" className="tp-fill-stack">
-      <PageHead title="任务中心" descHover
+      <PageHead title="任务中心"
         desc="排队位次、运行中任务、停止与重跑；数据来自 run_record 与 Celery 实际队列。" />
       <ProjectGate>{project ? <Center /> : null}</ProjectGate>
     </div>

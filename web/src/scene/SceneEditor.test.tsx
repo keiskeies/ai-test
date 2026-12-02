@@ -38,6 +38,9 @@ vi.mock("./PropsPanel", () => stub("stub-props")); vi.mock("./IssuePanel", () =>
 vi.mock("./ListMode", () => stub("stub-list")); vi.mock("./ConflictModal", () => stub("stub-conflict"));
 vi.mock("./DebugDrawer", () => ({ __esModule: true, default: () => <div data-testid="stub-drawer" />,
   startRun: (...a: unknown[]) => h.startRunSpy(...a) })); // 模块级函数，只能模块边界换 spy
+const vopt = vi.hoisted(() => ({ options: vi.fn() }));
+// D296：版本下拉的候选来自 /project-version-options —— 模块边界换壳，不碰网络
+vi.mock("../api/version", () => ({ versionApi: { options: vopt.options } }));
 vi.mock("../api/scene", async (orig) => {
   const mod = await orig<typeof import("../api/scene")>();
   return { ...mod, sceneApi: { ...mod.sceneApi, cancelRun: h.apiCancelRun } };
@@ -92,6 +95,7 @@ beforeEach(() => {
   useSceneStore.setState({ save: saveSpy, load: vi.fn(async () => undefined) } as never);
   h.apiCancelRun.mockReset().mockResolvedValue({ status: "cancelled" });
   h.startRunSpy.mockReset(); saveSpy.mockReset(); doUndoSpy.mockReset(); doRedoSpy.mockReset();
+  vopt.options.mockReset().mockResolvedValue([]);
 });
 afterEach(() => { cleanup(); useSceneStore.setState(savedActions as never); vi.restoreAllMocks(); });
 describe("SceneEditor 顶栏（真 store + 真 data router，子组件全桩）", () => {
@@ -170,8 +174,8 @@ describe("SceneEditor 顶栏（真 store + 真 data router，子组件全桩）"
     // （DebugDrawer.tsx:149），钮上的 title 不能无条件承诺实时。
     expect([btn().disabled, btn().title]).toEqual([false, "执行已保存的场景（进度见运行抽屉）"]);
     fireEvent.click(screen.getByTestId("scene-save")); expect(saveSpy).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByTestId("scene-debug")); expect(h.startRunSpy).toHaveBeenCalledWith("debug");
-    fireEvent.click(btn()); expect(h.startRunSpy).toHaveBeenCalledWith("manual");
+    fireEvent.click(screen.getByTestId("scene-debug")); expect(h.startRunSpy).toHaveBeenCalledWith("debug", expect.anything()); // D299 第二个参数=当前画布实例
+    fireEvent.click(btn()); expect(h.startRunSpy).toHaveBeenCalledWith("manual", expect.anything());
     expect(h.startRunSpy).toHaveBeenCalledTimes(2); // 保存/跑内部归 store.save、DebugDrawer 自己的测试
     makeDirty();
     await waitFor(() => expect(btn().title).toBe("执行跑已保存的场景：先保存（Ctrl+S）"));
@@ -450,5 +454,86 @@ describe("D152 环境下拉「加载更多」（env-more）", () => {
     fireEvent.click(screen.getByTestId("env-more"));
     expect(moreSpy).toHaveBeenCalledWith("envs");
     expect(moreSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+// D296：场景编辑器补「版本」下拉。此前只做了列表的版本列与筛选——编辑器里改不了，
+// 等于「能看见归属、改不了归属」。
+describe("SceneEditor 版本下拉（D296）", () => {
+  it("候选只来自 open 版本；选中进草稿并点亮 dirty，清空即解绑", async () => {
+    vopt.options.mockResolvedValue([
+      { id: "v2", name: "v2.0.0", status: "open", latest: true },
+      { id: "v1", name: "v1.0.0", status: "open", latest: false },
+    ]);
+    seed(); renderEditor();
+    const sel = await screen.findByTestId("scene-version");
+    // 场景没绑版本 → 空占位
+    expect(sel.textContent).not.toContain("v1.0.0");
+
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    await waitFor(() => expect(
+      document.querySelectorAll(
+        ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option").length,
+    ).toBe(2));
+    // 最新版带标注（「落到哪个版本」不该靠猜）
+    const texts = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"))
+      .map((n) => n.textContent);
+    expect(texts).toEqual(["v2.0.0（最新）", "v1.0.0"]);
+
+    const v1 = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"))
+      .find((n) => n.textContent === "v1.0.0")!;
+    fireEvent.click(v1);
+    await waitFor(() => expect(useSceneStore.getState().versionId).toBe("v1"));
+    // 与 env 同语义：改了就是脏，保存才落库
+    expect(selectDirty(useSceneStore.getState())).toBe(true);
+    expect(screen.getByTestId("scene-dirty-dot")).toBeTruthy();
+  });
+
+  it("没有版本管理权限/版本管理关掉 → 下拉不出现（不画一个空壳）", async () => {
+    vopt.options.mockResolvedValue([]);
+    seed(); renderEditor();
+    await screen.findByTestId("page-scene-editor");
+    expect(screen.queryByTestId("scene-version")).toBeNull();
+  });
+});
+
+describe("W2 三栏可折叠布局", () => {
+  it("资产树/属性面板可折叠；折叠态写 tp.ui 偏好，重挂载后仍是折叠态", async () => {
+    localStorage.clear();
+    await mount();
+    const leftPane = () => screen.getByTestId("scene-assets-pane").closest(".ant-splitter-panel") as HTMLElement;
+    const rightPane = () => screen.getByTestId("scene-props-pane").closest(".ant-splitter-panel") as HTMLElement;
+    expect(leftPane().className).not.toContain("ant-splitter-panel-hidden");
+    expect(rightPane().className).not.toContain("ant-splitter-panel-hidden");
+
+    fireEvent.click(screen.getByTestId("scene-toggle-assets"));
+    fireEvent.click(screen.getByTestId("scene-toggle-props"));
+    expect(leftPane().className).toContain("ant-splitter-panel-hidden");
+    expect(rightPane().className).toContain("ant-splitter-panel-hidden");
+    expect(JSON.parse(localStorage.getItem("tp.ui.p1.scene.leftCollapsed")!).value).toBe(true);
+    expect(JSON.parse(localStorage.getItem("tp.ui.p1.scene.rightCollapsed")!).value).toBe(true);
+
+    cleanup();
+    await mount();
+    expect(screen.getByTestId("scene-assets-pane").closest(".ant-splitter-panel")!.className)
+      .toContain("ant-splitter-panel-hidden");
+    expect(screen.getByTestId("scene-props-pane").closest(".ant-splitter-panel")!.className)
+      .toContain("ant-splitter-panel-hidden");
+    localStorage.clear();
+  });
+});
+
+describe("W3 编辑器快捷键", () => {
+  it("Ctrl/⌘+J 切运行面板显隐，不发起新 run", async () => {
+    seed({ run: run({ open: true, trigger: "manual", runId: "r1", phase: "done" }) });
+    renderEditor();
+    await screen.findByTestId("page-scene-editor");
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    expect(useSceneStore.getState().run.open).toBe(false);
+    fireEvent.keyDown(window, { key: "j", ctrlKey: true });
+    expect(useSceneStore.getState().run.open).toBe(true);
+    expect(useSceneStore.getState().run.runId).toBe("r1");
   });
 });

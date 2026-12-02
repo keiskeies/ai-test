@@ -117,7 +117,8 @@ async def project_application_enabled(payload: schemas.ApplicationEnabledIn,
 def _out(r: FakeError) -> schemas.FakeErrorOut:
     return schemas.FakeErrorOut(
         id=r.id, project_id=r.project_id, name=r.name, pattern=r.pattern,
-        match_type=r.match_type, description=r.description, enabled=r.enabled,
+        subject=r.subject, match_type=r.match_type, description=r.description,
+        enabled=r.enabled,
         created_by=r.created_by, created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at))
 
@@ -193,7 +194,8 @@ async def fake_error_create(payload: schemas.FakeErrorCreateIn,
         raise ApiError("conflict", "误报规则名已存在", 409, {"name": payload.name})
     _check_regex(payload.match_type, payload.pattern)
     row = FakeError(project_id=payload.project_id, name=payload.name, pattern=payload.pattern,
-                    match_type=payload.match_type, description=payload.description,
+                    subject=payload.subject, match_type=payload.match_type,
+                    description=payload.description,
                     enabled=payload.enabled, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(row)
     await ctx.db.commit()
@@ -217,6 +219,8 @@ async def fake_error_update(payload: schemas.FakeErrorUpdateIn,
         row.name = payload.name
     if payload.pattern is not None:
         row.pattern = payload.pattern
+    if payload.subject is not None:
+        row.subject = payload.subject
     if payload.match_type is not None:
         row.match_type = payload.match_type
     _check_regex(row.match_type, row.pattern)
@@ -242,6 +246,31 @@ async def fake_error_delete(payload: schemas.FakeErrorDeleteIn, ctx) -> OkOut:
     await ctx.db.delete(row)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+@service(
+    perm="project:fake_error:read", effect="read", name="fake_error_rules",
+    description="内部读取：项目内启用中的误报规则（执行期匹配用；无 HTTP 路由、不进工具表）",
+    http=None, tool=False, dynamic_perm=True,
+)
+async def fake_error_rules(payload: schemas.FakeErrorRulesIn,
+                           ctx) -> schemas.FakeErrorRulesOut:
+    """执行链路的规则取数口（D325）。
+
+    同 `project_application_enabled` 的形状：`http=None` + `tool=False` + `dynamic_perm`，
+    调用方是执行核（api_test / 场景引擎）而不是用户，权限位是投影占位。
+    只取 `enabled` 行（口径同 MS `ApiFakeErrorUtil.andStatusEqualTo(true)`）：
+    关掉的规则继续参与匹配＝用户点了关闭但线上还在免罪，是最难查的一种假绿。
+    """
+    assert ctx.db is not None
+    rows = (await ctx.db.execute(
+        select(FakeError)
+        .where(FakeError.project_id == payload.project_id, FakeError.enabled.is_(True))
+        .order_by(FakeError.created_at, FakeError.id))).scalars().all()
+    return schemas.FakeErrorRulesOut(items=[
+        schemas.FakeErrorRuleItem(rule_id=r.id, name=r.name, subject=r.subject,
+                                  match_type=r.match_type, pattern=r.pattern)
+        for r in rows])
 
 
 # ══════════ 公共脚本 ══════════
@@ -303,6 +332,27 @@ async def public_script_get(payload: schemas.ScriptGetIn, ctx) -> schemas.Script
     ctx.require("project:script:read")
     assert ctx.db is not None
     return _script_out(await _script(ctx.db, payload.project_id, payload.script_id))
+
+
+@service(
+    perm="project:script:read", effect="read", name="public_script_resolve",
+    description="把公共脚本 id 解析成可执行正文（供场景 script 步骤 / 环境前后置脚本执行链内部调用；"
+                "http=None＝仅注册表分发，不开 HTTP 面）",
+    http=None, tool=False, resident=False,
+)
+async def public_script_resolve(payload: schemas.ScriptResolveIn, ctx) -> schemas.ScriptResolveOut:
+    """D351 的 script_id→content 桥：跨模块只经 REGISTRY（契约 1，调用方不 import 本模型）。
+
+    取数走 `_script`（本项目内，否则 404）；正文/语言/启用位原样带回，**不**替调用方判
+    「该不该跑」——那是调用方语义（步骤判该步 error、环境脚本报「不支持」）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:script:read")
+    assert ctx.db is not None
+    row = await _script(ctx.db, payload.project_id, payload.script_id)
+    return schemas.ScriptResolveOut(
+        script_id=row.id, name=row.name, language=row.language,
+        content=row.content, enabled=row.enabled)
 
 
 @service(

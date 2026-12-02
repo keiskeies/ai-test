@@ -1,4 +1,4 @@
-"""kind handler 注册表：15 个 kind 全部能跑（1B 的 13 个 + 1C 补 ui_case + 1D T8 补 adb_case；§8.1 §7.4 §8.2 §8.5 §8.6）。
+"""kind handler 注册表：18 个 kind 全部能跑（1B 的 13 个 + 1C 补 ui_case + 1D T8 补 adb_case + D338 补 scenario + D395 补 sql_request/tcp_request；§8.1 §7.4 §8.2 §8.5 §8.6）。
 
 分工要说清：runner（T8）负责「按顺序取节点、落库、发事件、展开数据集行」，本模块只负责
 **每种 kind 到底做什么**。所以每个 handler 都遵守同一份契约：
@@ -14,8 +14,9 @@
 - detail 结构在这里钉死：{request, response, assertions, logs, error, script?}，
   报告页（T12）与单步重跑（T11）都按它取数。
 - **容器是唯一的例外**：foreach 要在每一轮开始前把 item_var 写进 ctx.vars，因为子节点
-  在 run_children 内部执行，等返回值合并就晚了。除这一处作用域预置，handler 一律
-  通过返回值交变量。
+  在 run_children 内部执行，等返回值合并就晚了。scenario（D338）同理，且它是**整层换掉
+  再换回**（子场景的 variables 覆盖父层同名键、子内部写出的变量不回灌）。除这些作用域
+  预置，handler 一律通过返回值交变量。
 
 两处刻意的产品取向，都写在测试里钉住：
 - adb_case（1D T8 起注册 h_adb_case）与 ui_case 同骨架：resolve 经注册表、执行经
@@ -41,16 +42,42 @@ from typing import Any
 from app.core.errors import ApiError
 from app.core.registry import REGISTRY
 from app.core.service import ctx_from_actor
-from app.modules.execution.core import run_api
+from app.modules.execution.core import RunResult, run_api
 from app.modules.scenario.engine.context import ExecutionContext
 from app.modules.scenario.engine.events import is_cancelled
+from app.modules.scenario.graph import (
+    MAX_SUB_SCENARIO_DEPTH,
+    KeyPrefixOverflow,
+    prefix_graph_keys,
+)
 from app.shared.assertions import ResponseView, evaluate
-from app.shared.jsonpath import JsonPathMissing, jsonpath_get
+from app.shared.env_domains import DomainMissing, apply_domain
+from app.shared.env_scripts import run_phase
+from app.shared.extract import extract_response
+from app.shared.fake_error import (
+    FAKE_ERROR_STATUS,
+    MATCH_TYPE_LABELS,
+    STEP_NOT_FAILING,
+    SUBJECT_LABELS,
+    decide,
+    response_view,
+)
 from app.shared.sandbox import evaluate_condition, run_script
-from app.shared.vars import MissingVar
+from app.shared.sql_exec import SqlExecError, execute_sql
+from app.shared.tcp_exec import (
+    ENCODINGS,
+    READ_MODES,
+    TcpExecError,
+    decode_payload,
+    encode_payload,
+    tcp_roundtrip,
+)
+from app.shared.vars import CTR_PREFIX, MissingVar, ctr_next, merge_vars, unpack_ctr
 
 # 步骤级状态词表（与 execution.models.RunStepResult.status 同一套，勿增删）
-STATUS = ("pass", "fail", "error", "skip", "cancelled")
+# D325 加 fake_error：命中误报规则并被环境允许免罪的那一步。它既不算 pass 也不算 fail
+# （口径同 run_record.status 的 fake_error：已执行、已知有问题、这次不追究）。
+STATUS = ("pass", "fail", "error", "skip", "cancelled", "fake_error")
 # sleep 的取消检查粒度（§8.2）：500ms 兼顾「点停止立刻生效」与「Redis 别被打爆」
 SLEEP_SLICE_MS = 500
 # 尚无执行器的 kind → 开放期次（R48：拒绝执行但要说清几期能用）。
@@ -117,8 +144,13 @@ def _cfg(node: Mapping) -> dict:
 
 def _detail(ctx: ExecutionContext, *, key: str, request: Any = None, response: Any = None,
             assertions: list | None = None, error: str | None = None,
-            script: str | None = None) -> dict:
-    """detail 的唯一构造点：结构漂移会让报告页与重跑同时坏掉，且很难发现。"""
+            script: str | None = None, extra: dict | None = None) -> dict:
+    """detail 的唯一构造点：结构漂移会让报告页与重跑同时坏掉，且很难发现。
+
+    `extra` 是刻意留的**追加**口子（不是替换）：asset 类步骤要带自己的身份键
+    （api_case 的 case_id、scenario 的 scenario_id）才能在报告里点回资产页。四个固定键
+    的顺序与语义照旧，extra 不许覆盖它们——否则一个资产名就能把 request 挤掉。
+    """
     d: dict[str, Any] = {
         "request": request,
         "response": response,
@@ -129,6 +161,9 @@ def _detail(ctx: ExecutionContext, *, key: str, request: Any = None, response: A
         d["error"] = error
     if script is not None:
         d["script"] = script      # 报告页要能回看脚本原文（§8.5）
+    for k, v in (extra or {}).items():
+        if k not in d:
+            d[k] = v
     return d
 
 
@@ -152,13 +187,55 @@ def _describe_assertions(rows: list) -> str:
     if not bad:
         return str(len(rows)) + " 条断言全部通过"
     first = bad[0]
-    # 场景级门与步骤自己的断言，处置动作不同（一个改场景、一个改这一步），说清是谁在说话。
-    who = "场景公共断言" if first.get("scope") == "common" else "断言"
+    # 场景级门、环境级门与步骤自己的断言，处置动作不同（分别改场景/环境/这一步），
+    # 说清是谁在说话，报告里才不用反查「这条红到底该去哪改」。
+    who = {"common": "场景公共断言", "env": "环境全局断言"}.get(
+        str(first.get("scope") or ""), "断言")
     return (str(len(bad)) + "/" + str(len(rows)) + " 条" + who + "未通过：" + str(first.get("type"))
             + " 期望 " + repr(first.get("expected")) + " 实际 " + repr(first.get("actual")))
 
 
+def _extract_step(extractors: list | None, result: Any, view: dict) -> tuple[dict, list]:
+    """用例声明的提取器（D356 腿 B）→ (要回传的变量, 证据行)。
+
+    只在 `result.ok` 时取值：没有响应就没有「从响应里取」，而 `not ok` 已经把这一步判成
+    error（`_send` 在那条路上直接 return，走不到这里），再补一条「提取失败」只会把
+    「靶场没起」说成「提取器写错」。但**声明了提取器却没提取**这件事本身必须留痕，
+    否则那一步的报告里提取这一栏是空的——用户分不清「没写提取器」与「没跑到提取器」。
+    所以 `extractors` 非空而没收到响应时补一行没有 `passed` 键的说明行（缺键为假值 ⇒
+    不参与「全绿」判定，这一步的结论由请求失败那一层给出，不由这里改判）。
+
+    `type="extract"` 与 `scope="extract"` 沿用 `shared/extract._row` 的形状：报告页
+    两张断言表按 `type` 渲染「类型」列，另造一套词表等于让同一个动作在前端有两种显示。
+    """
+    if not extractors:
+        return {}, []
+    if not result.ok:
+        return {}, [{"type": "extract", "scope": "extract", "var": "", "from": "",
+                     "path": "", "expected": "按用例声明提取 " + str(len(extractors)) + " 个变量",
+                     "actual": None,
+                     "error": "请求未收到响应，本次未执行提取（不是提取器写错）"}]
+    out = extract_response(extractors, view)
+    return (dict(out.vars) if out.ok else {}), out.rows
+
+
 # —— API 类步骤：http_direct / api_case ——————————————————
+
+
+def _apply_env_timeouts(req: dict, ctx: ExecutionContext, *, explicit: bool) -> None:
+    """D395：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。
+
+    与 api_test 的 `_apply_env_timeouts` 同一口径：显式超时（哪怕是从用例/步骤配置
+    来的）优先；否则环境 `timeouts` 覆盖旧的 `timeout_ms`。两处各写一遍必然会漂，
+    但 handler 不能 import api_test 私有件（independence 契约），所以这行口径由
+    `test_env_global_auth_assertions.py` 与场景侧测试各自钉住。
+    """
+    if explicit:
+        return
+    if ctx.timeouts:
+        req["timeouts"] = dict(ctx.timeouts)
+    elif ctx.timeout_ms:
+        req.setdefault("timeout_ms", ctx.timeout_ms)
 
 
 def _build_request(cfg: Mapping, ctx: ExecutionContext) -> dict:
@@ -173,8 +250,7 @@ def _build_request(cfg: Mapping, ctx: ExecutionContext) -> dict:
         if cfg.get(k) is not None:
             req[k] = cfg[k]
     req.setdefault("method", "GET")
-    if "timeout_ms" not in req:
-        req["timeout_ms"] = ctx.timeout_ms
+    _apply_env_timeouts(req, ctx, explicit="timeout_ms" in req)
     return req
 
 
@@ -195,83 +271,224 @@ def _apply_headers(req: dict, ctx: ExecutionContext) -> dict:
 
 
 async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | None = None,
-                extra_detail: dict | None = None) -> StepOutcome:
+                extra_detail: dict | None = None,
+                extractors: list | None = None) -> StepOutcome:
     """发一次请求并归一状态：网络不通 = error，断言不过 = fail，全过 = pass。
 
     状态判定只在这一处（照 execution.core.RunResult 的结论），T9 汇总运行状态时不再
     二次判定 —— 两层各自判定迟早对不上，出现「步骤全绿但运行是红的」。
 
     detail 里存的是**渲染后**的请求：报告页要说「实际发出去的到底是什么」，而不是
-    「用户写的模板长什么样」（§8.3 单步重跑也按这份请求复现）。渲染单独在这里算一次
-    给 detail 用，发给 run_api 的仍是原始 req —— 它内部会做同一遍单次渲染。两处都是
-    「同一函数 + 同一输入」，结果必然一致；反过来若把渲染结果再喂给 run_api，
-    变量值里带的 `${...}` 字面量会被展开第二遍（数据集里一个「价格 ${100}」就能触发）。
+    「用户写的模板长什么样」（§8.3 单步重跑也按这份请求复现）。这份来自
+    `RunResult.sent_request` = 执行核自己渲染的那一份，本函数**不再渲染第二遍**：
+    D352 的计数器与 D353 的 `${__*}` 让 render 带上状态之后，「再渲染一遍只是给 detail 用、
+    不影响任何东西」是假话——它会凭空多消耗一次计数、把函数库的随机值换掉。发给 run_api 的
+    仍是模板（单次展开）：把渲染结果再喂回去会让变量值里的 `${...}` 字面量展开第二遍
+    （数据集里一个「价格 ${100}」就能触发）。
+
+    `extractors`（D356 腿 B）是**用例自己声明的**提取器（`api_case_resolve` 随有效形态交出）。
+    作用时机 = 拿到响应之后、判定之前，与单接口侧 `_run_env_request` 同一时机同一份实现；
+    取到的变量走 StepOutcome.vars 这个既有出口回传，dispatch 处 `ctx.vars.update` 认领。
+    在这里做而不是在 h_api_case 里 post-process：那里已经拿不到 `result.ok`（只有步骤状态），
+    而「没收到响应就不提取」这条判据必须由看得见响应的人来执行。
     """
-    try:
-        sent = ctx.render(req)
-    except MissingVar as e:
-        msg = "缺少变量：${" + e.name + "}"
-        # 缺变量就不发请求：拿半个模板去打目标系统，坏了也算在它头上
+    # D395：证书材料在 env_resolve 已规范化；构建 SSLContext 失败时这里点名报错，
+    # 不带着半个证书材料发请求（那会把「配置坏」演成「目标系统握手失败」）。
+    if ctx.tls_error:
+        msg = ctx.tls_error
         return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+    # 环境前置脚本（MeterSphere 对齐）：先跑脚本再渲染——脚本里写的变量必须参与本次
+    # 请求渲染，否则「脚本里设了 token 但请求还是旧 token」是最难查的一类问题。
+    # 前置失败不发请求：拿半个模板去打目标系统，坏了也算目标系统的。
+    step_vars = ctx.vars
+    script_vars: dict[str, str] | None = None
+    if ctx.env_scripts:
+        new_vars, pre_logs, pre_err = run_phase(
+            {"scripts": ctx.env_scripts}, "setup", variables=dict(ctx.vars))
+        for line in pre_logs:
+            ctx.log(key, "环境前置: " + line)
+        if pre_err:
+            msg = "环境前置脚本失败：" + pre_err
+            return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+        if new_vars != dict(ctx.vars):
+            step_vars = dict(new_vars)
+            script_vars = dict(new_vars)
     try:
-        result = await run_api(req, variables=ctx.vars, transport=ctx.transport)
-    except MissingVar as e:  # 理论上到不了（上面已渲染过一遍），留着是为了不炸穿 runner
+        # 只渲染一次，且由执行核渲染。`variables=step_vars` 而不是 ctx.render：后者永远读
+        # ctx.vars，会绕过前置脚本刚写的变量。缺变量在执行核的**第一遍**渲染就抛，那时压根
+        # 不存在「渲染后的请求」这个东西 ⇒ detail 存模板（如实）。这是全文件唯一存模板的腿。
+        result = await run_api(req, variables=step_vars, transport=ctx.transport,
+                               http_options=ctx.http_options, cookies=ctx.cookies,
+                               env_auth=ctx.env_auth or None, ssl_context=ctx.ssl_context)
+    except MissingVar as e:  # 不发半个模板：拿半渲染的请求打目标系统，坏了也算在它头上
         msg = "缺少变量：${" + e.name + "}"
-        return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+        return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg),
+                           vars=script_vars)
     # last_response 与落库那份现在同形（都不截断）；落库前由 runner 过 offload_detail。
     # 两份各存一份：detail 会被塞进 vars_snapshot / 制品替身，共享同一个 dict 迟早串味。
     view = _response_view(result)
     ctx.last_response = view
-    rows = list(result.assertions or [])
-    detail = _detail(ctx, key=key, request=sent, response=view, assertions=rows,
-                     error=result.error)
+    # 环境后置脚本：只在**真的收到响应**时跑（没有「响应之后」可言）；它写的变量交给
+    # dispatch 合并进 ctx.vars，供后续步骤使用。失败不吞——环境配置坏了要判该步 error。
+    teardown_err: str | None = None
+    if result.ok and ctx.env_scripts:
+        td_vars, td_logs, teardown_err = run_phase(
+            {"scripts": ctx.env_scripts}, "teardown", variables=dict(step_vars),
+            last_response=view)
+        for line in td_logs:
+            ctx.log(key, "环境后置: " + line)
+        if teardown_err is None:
+            step_vars = dict(td_vars)
+            script_vars = dict(td_vars)
+    # 判定与 detail 的唯一出口：HTTP/SQL/TCP 三类请求步骤共用（见 `_finalize_result`）。
+    return _finalize_result(ctx, key, result, subject=subject, extra_detail=extra_detail,
+                            extractors=extractors, script_vars=script_vars,
+                            teardown_err=teardown_err, variables=step_vars)
 
+
+def _finalize_result(ctx: ExecutionContext, key: str, result: Any, *,
+                     request: dict | None = None, subject: str | None = None,
+                     extra_detail: dict | None = None, extractors: list | None = None,
+                     script_vars: dict[str, str] | None = None,
+                     teardown_err: str | None = None,
+                     variables: dict[str, str] | None = None,
+                     common: bool = True, fake: bool = True,
+                     error_prefix: str | None = "请求失败") -> StepOutcome:
+    """把一次已完成、已拿到响应的执行折成 StepOutcome（D395 抽出的唯一判定口）。
+
+    顺序固定：last_response → 提取（环境级先、步骤/用例级后）→ 环境断言 → 场景公共断言
+    → 状态判定。与 api_test `_run_env_request` 同序，两处各自判定迟早对不上。
+
+    - 环境断言行打 `scope="env"`；失败使本步 **fail**（不是 error），且不参与误报免罪
+      （环境配置写错却被一条响应正则免成「已知问题」是最危险的假绿）。
+    - `request` 用于 SQL/TCP 这类没有 `sent_request` 的执行；HTTP 传 None 取执行核
+      真正发出去的那一份（D368 A 腿）。
+    - SQL/TCP 传 `fake=False`（无 HTTP 响应主体可套误报规则）且不跑环境前后置脚本
+      （那是 HTTP 请求的钩子，见计划 §二）。
+    """
+    view = _response_view(result)
+    ctx.last_response = view
+    # 环境级提取器排在用例/步骤提取器之前：同名变量后写覆盖前者（请求级优先于环境级）。
+    all_extractors = list(ctx.env_extractors) + list(extractors or [])
+    extract_vars, extract_rows = _extract_step(all_extractors, result, view)
+    rows = list(result.assertions or []) + extract_rows
+    detail = _detail(ctx, key=key,
+                     request=result.sent_request if request is None else request,
+                     response=view, assertions=rows, error=result.error)
+    if extract_vars:
+        # 提取到的变量叠在「前置/后置脚本刚写的那一份」之上：脚本先、提取后 = 与
+        # shared/extract 里「提取读的是终态响应」同一时机口径。
+        script_vars = {**(script_vars or {}), **extract_vars}
     if extra_detail:
         detail.update(extra_detail)
     if not result.ok:
-        # 请求根本没跑成（网络不通/超时）：error 是比「断言没过」更高的事实层，
-        # 这时再去判公共断言只会把一个「靶场没起」伪装成「质量门没过」。
-        return StepOutcome("error", "请求失败：" + str(result.error), detail,
-                           elapsed_ms=result.elapsed_ms)
+        # 请求根本没跑成（网络不通/超时/SQL 连不上）：error 是比「断言没过」更高的事实层，
+        # 这时再去判断言只会把「靶场没起」伪装成「质量门没过」。
+        msg = (error_prefix + "：" if error_prefix else "") + str(result.error)
+        return StepOutcome("error", msg, detail, vars=script_vars, elapsed_ms=result.elapsed_ms)
+    if teardown_err is not None:
+        # 响应拿到了，但环境配置（后置脚本）坏了：这一步不能算跑完。detail 里响应证据
+        # 完整保留，报告能同时看到「请求成功」与「脚本失败」，不用二选一。
+        msg = "环境后置脚本失败：" + teardown_err
+        detail["error"] = msg
+        return StepOutcome("error", msg, detail, vars=script_vars, elapsed_ms=result.elapsed_ms)
+    base_vars = ctx.vars if variables is None else variables
+    # 用 result 原始字段构造 ResponseView，**不是**从 detail.response 那个 dict 反读：
+    # _response_view 的键是 body / status，而 ResponseView 要 body_text / elapsed_ms，
+    # 字段名对不上会让 evaluate 在每条断言里抛 AttributeError → 被 evaluate 兜底成
+    # 「失败行」。result.headers 已小写（execution.core），与 header_exists 口径一致。
+    # ok=True 蕴含「收到响应」→ status 必非 None（执行核只在网络失败时给 None）。
+    assert result.status is not None, "ok=True 却没有状态码：执行核自相矛盾"
+    env_assert_failed = False
+    if ctx.env_assertions:
+        env_rows = evaluate(
+            ctx.env_assertions,
+            ResponseView(status=result.status, headers=dict(result.headers),
+                         body_text=result.body_text, elapsed_ms=result.elapsed_ms),
+            variables={**base_vars, **extract_vars})
+        for r in env_rows:
+            r["scope"] = "env"
+            if not r.get("passed"):
+                env_assert_failed = True
+        rows = rows + env_rows
+        detail["assertions"] = rows
+        # 判定用的配置随步骤落库（同 common_assertions 的理由：script 断言正文不在结果行里）。
+        detail["env_assertions"] = [dict(a) for a in ctx.env_assertions]
     # T20b 公共断言（R88 业主裁定：作用在**每一个请求步骤**上，不是末步判一次）。
-    # 三条口径：
-    # ① 与这一步自己的断言**同一轮求值、同一套语义**——合并进 rows 之后 pass/fail、
-    #    optional、fail_fast、通过率全部自动一致，不另开第二套判定（两套判定迟早对不上，
-    #    同 §8.1 里「状态判定只在 _send 这一处」的既有纪律）；
-    # ② 求值行打 scope="common" 标记随该步断言行落库，报告里能分辨「场景级门没过」
-    #    还是「这步自己的断言没过」——两者原因与处置动作不同；
-    # ③ run 级不再单独求值，所以通过率环与状态徽标天然一致（R86 那个观感矛盾随本次
-    #    语义修正自然消失，不需要展示层补丁）。
-    if ctx.common_assertions:
-        # 用 result 原始字段构造 ResponseView，**不是**从 detail.response 那个 dict 反读：
-        # _response_view 的键是 body / status，而 ResponseView 要 body_text / elapsed_ms，
-        # 字段名对不上会让 evaluate 在每条断言里抛 AttributeError → 被 evaluate 兜底成
-        # 「失败行」。那种红看着像「质量门没过」，实际是「求值器压根没跑起来」。
-        # result.headers 已小写（execution.core），与 evaluate 的 header_exists 口径一致。
-        # ok=True 蕴含「收到响应」→ status 必非 None（execution/core 只在网络失败时
-        # 给 ok=False + status=None）。类型上看不出来，那就显式挡一道：真出现
-        # ok=True 且无状态码，是执行核自相矛盾，宁可炸在这里，也不给断言喂一个
-        # 假的 0——那会被渲染成「状态码断言没过」的假红。
-        assert result.status is not None, "ok=True 却没有状态码：执行核自相矛盾"
+    # 求值行打 scope="common"；与步骤自己的断言同一轮判定，不另开第二套。
+    if common and ctx.common_assertions:
         common_rows = evaluate(
             ctx.common_assertions,
             ResponseView(status=result.status, headers=dict(result.headers),
                          body_text=result.body_text, elapsed_ms=result.elapsed_ms),
-            variables=ctx.vars)
+            variables=base_vars)
         rows = rows + [{**r, "scope": "common"} for r in common_rows]
         detail["assertions"] = rows
-        # 判定用的**配置**也随这一步落库（不只是求值行）：run_step_result.detail 本来就是
-        # 「这一步凭什么这么判」的自包含快照（§8.3 单步重跑靠它重建请求与响应）。
-        # 只存结果行不够——结果行只有 type/path/expected/actual，script 断言的 code 正文
-        # 不在里面，重跑时按结果行重建会得到一条「未知断言/缺正文」的假红。
-        # 场景 purge 后重跑仍要按**当时那份门**判，所以不能回头读 scenario 行。
         detail["common_assertions"] = [dict(a) for a in ctx.common_assertions]
     if all(r.get("passed") for r in rows):
-        # （result.ok 已在上面判过；rows 含「这步自己的断言 + 公共断言」，一处判定）
         head = (subject + "：" if subject else "") + _describe_assertions(rows)
-        return StepOutcome("pass", head, detail, elapsed_ms=result.elapsed_ms)
-    return StepOutcome("fail", _describe_assertions(rows), detail,
+        fe = (_fake_error_outcome(ctx, key, result, rows, detail, script_vars, head, passed=True)
+              if fake and not env_assert_failed else None)
+        if fe is not None:
+            return fe
+        return StepOutcome("pass", head, detail, vars=script_vars, elapsed_ms=result.elapsed_ms)
+    fe_msg = _describe_assertions(rows)
+    fe = (_fake_error_outcome(ctx, key, result, rows, detail, script_vars, fe_msg, passed=False)
+          if fake and not env_assert_failed else None)
+    if fe is not None:
+        return fe
+    return StepOutcome("fail", fe_msg, detail, vars=script_vars,
                        elapsed_ms=result.elapsed_ms)
+
+
+def _fake_error_outcome(ctx: ExecutionContext, key: str, result: Any, rows: list,
+                        detail: dict, script_vars: dict | None, message: str, *,
+                        passed: bool) -> StepOutcome | None:
+    """误报判定（D325）：命中 + 环境允许 → 返回该步的 fake_error 结论，否则 None。
+
+    判定点刻意放在 `result.ok` / teardown 两道 error return **之后**：请求没发出去或环境
+    脚本坏了，压根没有可比对的响应，也不该被一条响应正则免罪（口径与被 `api_case_resolve`
+    派发的 `_run_env_request` 一致，两侧各写一遍迟早对不上）。
+
+    结论与证据都在这一刻记下：detail 之后可能被 `offload_detail` 整段外置成制品，
+    届时响应体不在 DB 里，事后再也补不出「凭哪条规则免的罪」。
+    """
+
+    if not ctx.fake_rules:
+        return None
+    report = decide(ctx.fake_rules, response_view(result),
+                    flags=ctx.fake_flags, passed=passed)
+    rec = report.as_record()
+    if rec is None:
+        return None
+    detail["fake_error"] = rec
+    rows.append({
+        "type": "fake_error", "path": "误报规则", "passed": True,
+        "expected": "命中已知误报规则：" + "、".join(report.hit_names),
+        "actual": "、".join(sorted({SUBJECT_LABELS.get(h.subject, h.subject) + "（"
+                                    + MATCH_TYPE_LABELS.get(h.match_type, h.match_type)
+                                    + "）" for h in report.hits})),
+        "error": None, "scope": "fake_error",
+    })
+    # 回写而不是原地 append：`_detail` 的 `assertions or []` 在 rows 为空时会换一只新列表
+    # （无任何断言的请求步骤就是这种形状），只 append 的话证据进了 rows、报告里看不见。
+    detail["assertions"] = rows
+    head = "命中误报规则：" + "、".join(report.hit_names) + ("｜" + message if message else "")
+    return StepOutcome("fake_error", head[:280], detail, vars=script_vars,
+                       elapsed_ms=result.elapsed_ms)
+
+
+def _apply_domain(req: dict, ctx: ExecutionContext, chain: list[str] | None = None) -> str | None:
+    """环境「域名设置」：相对路径补域名。返回错误人话（None = 可以发）。
+
+    http_direct 没有所属模块，只用默认域名；api_case 用解析出的模块链就近匹配。
+    绝对地址/`${var}` 模板原样不动（见 shared/env_domains 的三条口径）。
+    """
+    try:
+        req["url"] = apply_domain(req.get("url") or "", ctx.domains, chain or [])
+    except DomainMissing as e:
+        return str(e)
+    return None
 
 
 async def h_http_direct(node: Mapping, ctx: ExecutionContext, *, run_children,
@@ -283,7 +500,199 @@ async def h_http_direct(node: Mapping, ctx: ExecutionContext, *, run_children,
         msg = "HTTP 直连步骤缺少 url：请在步骤配置里填写完整地址"
         return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
     req = _apply_headers(_build_request(cfg, ctx), ctx)
+    bad = _apply_domain(req, ctx)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, request=req, error=bad))
     return await _send(ctx, key, req)
+
+
+# —— SQL / TCP（D395）：环境「数据库配置 / TCP 配置」的真实执行入口 ———————————
+
+
+def _int_cfg(cfg: Mapping, name: str, default: int | None, *, minimum: int = 1,
+             maximum: int | None = None) -> tuple[int | None, str | None]:
+    """读一个整数配置项；返回 (值, 人话错误)。缺省且 default=None 时合法返回 None。"""
+    raw = cfg.get(name, default)
+    if raw is None:
+        return None, None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None, "config." + name + " 必须是整数，收到 " + repr(raw)
+    if raw < minimum or (maximum is not None and raw > maximum):
+        bound = (str(minimum) + ".." + str(maximum)) if maximum is not None else ">= " + str(minimum)
+        return None, "config." + name + " 必须在 " + bound + " 之间，收到 " + repr(raw)
+    return int(raw), None
+
+
+def _step_assertions(cfg: Mapping, ctx: ExecutionContext, *, status: int,
+                     headers: dict[str, str], body_text: str, elapsed_ms: int) -> list[dict]:
+    """SQL/TCP 步骤自己的断言：与 HTTP 步骤同一份 `evaluate`，变量表取当前 ctx.vars。"""
+    items = cfg.get("assertions")
+    if not isinstance(items, list) or not items:
+        return []
+    return evaluate(items, ResponseView(status=status, headers=dict(headers),
+                                        body_text=body_text, elapsed_ms=elapsed_ms),
+                    variables=ctx.vars)
+
+
+async def h_sql_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """SQL 步骤：按环境 `databases[].id` 取数据源 → 参数化执行 → 复用统一判定口。
+
+    不跑环境前后置脚本（那是 HTTP 请求的钩子）、不参与误报免罪（无 HTTP 响应主体）；
+    环境级提取/断言与场景公共断言照样生效（`_finalize_result` 的唯一出口）。
+    detail 的 request 快照**不含数据库密码**（密码只在连接串里，且错误文案会打码）。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    data_source = cfg.get("data_source")
+    if not isinstance(data_source, str) or not data_source.strip():
+        msg = "SQL 步骤缺少数据源：请在步骤配置里选择环境中的数据库"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    sql_raw = cfg.get("sql")
+    if not isinstance(sql_raw, str) or not sql_raw.strip():
+        msg = "SQL 步骤缺少 SQL 语句"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    db = next((d for d in ctx.databases if str(d.get("id")) == data_source), None)
+    if db is None:
+        msg = ("环境未配置数据源「" + data_source + "」：请先在环境面板「数据库配置」中添加，"
+               "或在步骤中选择其他数据源")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    max_rows, bad = _int_cfg(cfg, "max_rows", 1000, maximum=100000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    timeout_ms, bad = _int_cfg(cfg, "timeout_ms", 10000, maximum=600000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    commit = cfg.get("commit", True)
+    if not isinstance(commit, bool):
+        msg = "config.commit 必须是布尔值，收到 " + repr(commit)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    params_raw = cfg.get("params")
+    if params_raw is None:
+        params_raw = {}
+    if not isinstance(params_raw, Mapping):
+        msg = "config.params 必须是对象（命名参数 :name），收到 " + type(params_raw).__name__
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        sql = ctx.render(sql_raw)
+        params = ctx.render(dict(params_raw))
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    assert max_rows is not None and timeout_ms is not None
+    snapshot = {"data_source": data_source, "sql": sql, "params": params,
+                "max_rows": max_rows, "timeout_ms": timeout_ms, "commit": commit}
+    ct = db.get("connect_timeout_ms")
+    connect_timeout_ms = ct if isinstance(ct, int) and not isinstance(ct, bool) and ct > 0 \
+        else timeout_ms
+    try:
+        outcome = await execute_sql(db, sql, params, max_rows=max_rows, timeout_ms=timeout_ms,
+                                    connect_timeout_ms=connect_timeout_ms, commit=commit)
+    except SqlExecError as e:
+        msg = str(e)
+        return StepOutcome("error", msg, _detail(ctx, key=key, request=snapshot, error=msg))
+    body = outcome.body_text()
+    headers = {"content-type": "application/json"}
+    result = RunResult(ok=True, status=200, headers=headers, body_text=body,
+                       truncated=outcome.truncated, body_size=len(body.encode("utf-8")),
+                       elapsed_ms=outcome.elapsed_ms, error=None, sent_request=snapshot)
+    result.assertions = _step_assertions(cfg, ctx, status=200, headers=headers,
+                                         body_text=body, elapsed_ms=outcome.elapsed_ms)
+    name = str(db.get("name") or data_source)
+    return _finalize_result(ctx, key, result, subject="SQL " + name, fake=False,
+                            error_prefix=None)
+
+
+async def h_tcp_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """TCP 步骤：明文 socket 往返 → 解码 → 复用统一判定口（环境 tcp 段真实生效）。
+
+    环境 `tcp.re_use_connection` 时连接缓存在 ctx.tcp_cache，run 结束由 runner 统一关闭；
+    `nodelay/close_connection` 逐次传给执行器。零字节响应判 error（没有响应就没有断言）。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    host_raw = cfg.get("host")
+    if not isinstance(host_raw, str) or not host_raw.strip():
+        msg = "TCP 步骤缺少 host"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    port_raw = cfg.get("port")
+    if isinstance(port_raw, bool) or not isinstance(port_raw, (int, str)):
+        msg = "config.port 必须是 1..65535 的整数，收到 " + repr(port_raw)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    payload_raw = cfg.get("payload")
+    if not isinstance(payload_raw, str):
+        msg = "TCP 步骤缺少 payload（要发送的内容）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    encoding = cfg.get("encoding", "utf-8")
+    if encoding not in ENCODINGS:
+        msg = "config.encoding 不支持：" + repr(encoding) + "（可选：" + " / ".join(ENCODINGS) + "）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    read_mode = cfg.get("read_mode", "one")
+    if read_mode not in READ_MODES:
+        msg = ("config.read_mode 不支持：" + repr(read_mode) + "（可选："
+               + " / ".join(READ_MODES) + "）")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    read_bytes, bad = _int_cfg(cfg, "read_bytes", None, maximum=10 * 1024 * 1024)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    if read_mode == "bytes" and read_bytes is None:
+        msg = "read_mode=bytes 时必须填写 read_bytes（要读多少字节）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    max_bytes, bad = _int_cfg(cfg, "max_bytes", 65536, maximum=10 * 1024 * 1024)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    connect_timeout_ms, bad = _int_cfg(cfg, "connect_timeout_ms", 5000, maximum=600000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    read_timeout_ms, bad = _int_cfg(cfg, "read_timeout_ms", 5000, maximum=600000)
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, error=bad))
+    assert max_bytes is not None and connect_timeout_ms is not None and read_timeout_ms is not None
+    try:
+        host = ctx.render(host_raw)
+        port_text = str(ctx.render(port_raw)).strip()
+        payload_text = ctx.render(payload_raw)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        port = int(port_text)
+    except ValueError:
+        msg = "config.port 渲染后不是整数：" + repr(port_text)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not 1 <= port <= 65535:
+        msg = "config.port 必须在 1..65535 之间，收到 " + str(port)
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        payload = encode_payload(payload_text, encoding)
+    except TcpExecError as e:
+        return StepOutcome("error", str(e), _detail(ctx, key=key, error=str(e)))
+    snapshot = {"host": host, "port": port, "payload": payload_text, "encoding": encoding,
+                "read_mode": read_mode, "read_bytes": read_bytes, "max_bytes": max_bytes}
+    opts = ctx.tcp if isinstance(ctx.tcp, Mapping) else {}
+    try:
+        out = await tcp_roundtrip(
+            host, port, payload, read_mode=read_mode, read_bytes=read_bytes,
+            max_bytes=max_bytes, connect_timeout_ms=connect_timeout_ms,
+            read_timeout_ms=read_timeout_ms,
+            nodelay=bool(opts.get("nodelay", False)),
+            close_connection=bool(opts.get("close_connection", False)),
+            re_use_connection=bool(opts.get("re_use_connection", True)),
+            cache=ctx.tcp_cache)
+    except TcpExecError as e:
+        msg = str(e)
+        return StepOutcome("error", msg, _detail(ctx, key=key, request=snapshot, error=msg))
+    text, actual_encoding = decode_payload(out.body, encoding)
+    headers = {"content-type": "application/octet-stream", "x-tcp-remote": out.remote,
+               "x-tcp-encoding": actual_encoding}
+    result = RunResult(ok=True, status=200, headers=headers, body_text=text,
+                       truncated=False, body_size=len(out.body), elapsed_ms=out.elapsed_ms,
+                       error=None, sent_request=snapshot)
+    result.assertions = _step_assertions(cfg, ctx, status=200, headers=headers,
+                                         body_text=text, elapsed_ms=out.elapsed_ms)
+    return _finalize_result(ctx, key, result, subject="TCP " + out.remote, fake=False,
+                            error_prefix=None)
 
 
 async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
@@ -300,9 +709,37 @@ async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
     return dict(out.model_dump())
 
 
+async def _script_code(ctx: ExecutionContext, cfg: Mapping) -> tuple[str | None, str | None]:
+    """D351：script 步骤正文解析——`config.script_id`（公共脚本引用）优先，缺省时落 `config.code`。
+
+    返回 (code, 人话错误)：两者都缺 → (None, None)，由调用方报「缺正文」；引用解析失败
+    （REGISTRY 未装配 / 脚本不存在或跨项目）→ (None, 错误句)，**不**把 ApiError 抛穿 runner
+    （与 _resolve_case 同口径：一个失效引用不该毁整条 run，该步判 error 即可）。
+    取数只经 REGISTRY（契约 1：引擎不 import project_settings 域）。
+    """
+    ref = cfg.get("script_id")
+    if isinstance(ref, str) and ref.strip():
+        spec = REGISTRY.get("public_script_resolve")
+        if spec is None:
+            return None, "公共脚本解析不可用：public_script_resolve 未注册（服务尚未初始化完成）"
+        sctx = ctx_from_actor(ctx.actor, ctx.db)
+        try:
+            out = await spec.handler(spec.model.model_validate(
+                {"project_id": ctx.project_id, "script_id": ref}), sctx)
+        except ApiError as e:
+            return None, "公共脚本不可用：" + e.message
+        return str(out.content), None
+    code = cfg.get("code")
+    return (code if isinstance(code, str) else None), None
+
+
 async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
                      in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
-    """接口用例步骤：resolve → 渲染 → 发送 → 断言 → 更新 last_response。"""
+    """接口用例步骤：resolve → 渲染 → 发送 → 提取 → 断言 → 更新 last_response。
+
+    「提取」这一步在 `_send` 里做（那里才看得见 `result.ok`），这里只把用例自己声明的
+    提取器随有效请求一起交下去 —— `api_case_resolve` 已把 `extractors` 放进有效形态。
+    """
     key = _key_of(node)
     case_id = str(node.get("ref") or "")
     if not case_id:
@@ -327,11 +764,14 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
     # resolve 已把「定义断言 + 用例断言」追加进 request["assertions"]；顶层 assertions
     # 是同一份的副本。只交给 run_api 评估一次，重复传会得到双份断言行（报告翻倍）。
     req.setdefault("assertions", resolved.get("assertions") or [])
-    if not resolved.get("timeout_explicit"):
-        req["timeout_ms"] = ctx.timeout_ms
+    _apply_env_timeouts(req, ctx, explicit=bool(resolved.get("timeout_explicit")))
+    bad = _apply_domain(req, ctx, [str(x) for x in (resolved.get("module_chain") or [])])
+    if bad:
+        return StepOutcome("error", bad, _detail(ctx, key=key, request=req, error=bad))
     req = _apply_headers(req, ctx)
     name = str(resolved.get("case_name") or node.get("name") or "用例")
     return await _send(ctx, key, req, subject=name,
+                       extractors=list(resolved.get("extractors") or []),
                        extra_detail={"case_id": case_id, "case_name": name})
 
 
@@ -669,25 +1109,25 @@ async def h_set_var(node: Mapping, ctx: ExecutionContext, *, run_children,
                        _detail(ctx, key=key, request={"vars": new}), vars=new)
 
 
-def _as_doc(resp: Mapping) -> Any:
-    """last_response 的 body → 可 jsonpath 的文档。不是 JSON 就明说，别静默给 None。"""
-    body = resp.get("body")
-    if body is None:
-        return None
-    if isinstance(body, (dict, list)):
-        return body
-    try:
-        return json.loads(body)
-    except (ValueError, TypeError):
-        raise JsonPathMissing("响应体不是合法 JSON，无法按路径提取") from None
-
-
 async def h_extract(node: Mapping, ctx: ExecutionContext, *, run_children,
                     in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
-    """从上一步响应里提变量（§7.5）。取不到路径 = error 且点名是哪个表达式。
+    """从上一步响应里提变量（§7.5）。取不到 = error 且点名是哪条规则、哪个表达式。
+
+    `from` 三选一：缺省/`last_response` = 响应体走 JSONPath；`header` = expr 是响应头名
+    （键已小写，与 assert 的 `header_exists` 同一口径）；`status` = 取 HTTP 状态码，expr 忽略。
+    `cookie`/`url` **不做**：响应对象上没有（cookie 在 `ctx.cookies`），硬接要先定「请求 cookie
+    还是 Set-Cookie」，那是语义分叉不是补分支（审计 B11 裁定，台账 §143.3）。
 
     刻意不做「取不到就当空串」的宽容：提取失败通常意味着上游接口换了字段，
     静默给空值会让后面每一步都拿着空 token 去跑，报错时报在第三步第四节。
+
+    D356：取值本体搬到 `app/shared/extract.py`（接口用例的提取器与这里必须同一份口径；
+    接口用例模块与 scenario 在 independence 契约两侧，唯一都能到达的层是 shared。
+    ⚠ 这里刻意不写那个模块的包名：`test_engine_runner.py` 对本文件做的是**整文件子串**
+    禁词扫描，注释里提到它也会红。那道门要拦的是 import，但我不动它——为了让一句注释
+    通过而放宽一道门禁，下次就没人记得它原本还拦得住什么）。
+    这里只保留「步骤形状」的判定：缺规则/没响应这两种配置错在本步说清楚，
+    取值失败则按共享实现的证据行原样交出去。
     """
     key = _key_of(node)
     cfg = _cfg(node)
@@ -699,32 +1139,14 @@ async def h_extract(node: Mapping, ctx: ExecutionContext, *, run_children,
     if resp is None:
         msg = "前面还没有任何响应：提取步骤必须排在某个接口步骤之后"
         return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
-    new: dict[str, str] = {}
-    rows: list[dict] = []
-    for r in rules:
-        if not isinstance(r, Mapping):
-            msg = "提取规则必须是对象（含 var 与 expr），收到 " + repr(r)[:60]
-            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
-        var = str(r.get("var") or "")
-        expr = r.get("expr")
-        src = r.get("from")
-        if not var:
-            msg = "提取规则缺少 var（要写回变量表的什么名字）"
-            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
-        if src not in (None, "", "last_response"):
-            # 只认 last_response：写了 header/cookies 就明说，别当成 jsonpath 悄悄跑
-            msg = ("提取来源只支持 from=\"last_response\"，收到 " + repr(src)
-                   + "：想校验响应头请用 assert 步骤的 header_exists 断言")
-            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
-        try:
-            value = jsonpath_get(_as_doc(resp), str(expr))
-        except JsonPathMissing as e:
-            msg = "提取失败：变量 " + var + " 的表达式 " + str(expr) + " 取不到值（" + str(e) + "）"
-            return StepOutcome("error", msg, _detail(ctx, key=key, assertions=rows, error=msg))
-        new[var] = _stringify(value)
-        rows.append({"var": var, "expr": str(expr), "value": new[var], "passed": True})
-    return StepOutcome("pass", "提取到 " + str(len(new)) + " 个变量：" + "、".join(sorted(new)),
-                       _detail(ctx, key=key, assertions=rows), vars=new)
+    out = extract_response(rules, resp)
+    if not out.ok:
+        row = out.rows[out.stopped_at or 0]
+        msg = str(row.get("error") or "提取失败")
+        return StepOutcome("error", msg, _detail(ctx, key=key, assertions=out.rows, error=msg))
+    return StepOutcome("pass", "提取到 " + str(len(out.vars)) + " 个变量："
+                       + "、".join(sorted(out.vars)),
+                       _detail(ctx, key=key, assertions=out.rows), vars=dict(out.vars))
 
 
 async def h_assert(node: Mapping, ctx: ExecutionContext, *, run_children,
@@ -760,12 +1182,19 @@ _ASSERT_PREFIX = "AssertionError: "
 
 async def h_script(node: Mapping, ctx: ExecutionContext, *, run_children,
                    in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
-    """脚本步骤（§8.5）：沙箱执行，vars 增量回写，log() 进 detail.logs。"""
+    """脚本步骤（§8.5）：沙箱执行，vars 增量回写，log() 进 detail.logs。
+
+    D351：正文可二选一——`config.script_id`（公共脚本引用，经 REGISTRY 的
+    public_script_resolve 取回）或 `config.code`（内联）；`script_id` 优先，两者都缺才报
+    「缺正文」。取回的 code 走**同一个** `run_script`，不另开沙箱。
+    """
     key = _key_of(node)
     cfg = _cfg(node)
-    code = cfg.get("code")
-    if not isinstance(code, str) or not code.strip():
-        msg = "脚本步骤缺少正文：config.code 需为脚本字符串"
+    code, ref_err = await _script_code(ctx, cfg)
+    if ref_err is not None:
+        return StepOutcome("error", ref_err, _detail(ctx, key=key, error=ref_err, script=cfg.get("code")))
+    if not (isinstance(code, str) and code.strip()):
+        msg = ("脚本步骤缺少正文：填 config.script_id（选一条公共脚本）或 config.code（内联脚本）")
         return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
     res = run_script(code, ctx_vars=ctx.vars, last_response=ctx.last_response)
     for line in res.logs:
@@ -821,16 +1250,21 @@ def _worst(outcomes: list[StepOutcome]) -> str:
     跑不下去」（条件写坏、config 缺失），子步骤各自的 fail/error 原样留在自己的行里，
     报告页看细节、看汇总，两层各说各的话。把 error 直接冒上来会让「第 3 步网络不通」
     与「整个循环结构不对」在列表里长成一个样。
+
+    D325：误报既不过也没被追究，所以自成一层（回落 pass 会把「已知问题」演成全绿，
+    归并成 fail 等于让规则库白配——run 层的 `_top_status` 随后就把它当真实故障）。
     """
     if any(o.status == "cancelled" for o in outcomes):
         return "cancelled"
-    if any(o.status not in ("pass", "skip") for o in outcomes):
+    if any(o.status not in STEP_NOT_FAILING for o in outcomes):
         return "fail"
+    if any(o.status == FAKE_ERROR_STATUS for o in outcomes):
+        return FAKE_ERROR_STATUS
     return "pass"
 
 
 def _named_failure(outcomes: list[StepOutcome]) -> str:
-    bad = next((o for o in outcomes if o.status not in ("pass", "skip")), None)
+    bad = next((o for o in outcomes if o.status not in STEP_NOT_FAILING), None)
     if bad is None:
         return ""
     return "第 " + str(outcomes.index(bad) + 1) + " 个子步骤 " + str(bad.key or "?") + \
@@ -1066,14 +1500,36 @@ async def h_foreach(node: Mapping, ctx: ExecutionContext, *, run_children,
     if err:
         return StepOutcome("error", err, _detail(ctx, key=key, error=err))
     assert rows is not None
+    # D391：本 foreach 显式绑定的 COUNTER（config.counters，列表）。每个 counter 只绑一个循环、
+    # 绑哪层哪层推进（嵌套各推各的、不共享游标⇒防双推假绿）。未绑/空＝原样不动，既有场景零变化。
+    ctr_names = [str(c) for c in (cfg.get("counters") or [])]
     outcomes: list[StepOutcome] = []
     iterations = 0
     kids = _child_nodes(node)
+    # 两行契约之①（进入本实例 reset）：把绑到本层的 counter 活值（普通键 ctx.vars[名]）归 start。
+    # start 从预留键 __ctr_<名>（4 格配置串）解出；未 seed（预留键不在）的跳过。嵌套被父每轮
+    # 重入＝重进本函数＝每实例归 start（线程内/按 run 那格，非全局跨 run）。
+    for _name in ctr_names:
+        _pack = ctx.vars.get(CTR_PREFIX + _name)
+        if _pack is None:
+            continue
+        ctx.vars[_name] = str(unpack_ctr(_pack).start)
     for row in rows:
         ctx.vars[item_var] = _stringify(row)  # 作用域预置：本轮子树必须看得见它
         iterations += 1
         sub = await run_children(kids, key, in_loop=True)
         outcomes.extend(sub.outcomes)
+        # 两行契约之②（循环内每行推进一次）：对本层绑定的 counter 读活值（普通键）＋配置
+        # （预留键 __ctr_<名>）推进一格、写回普通键。放在 body 之后＝「本轮子树看到推进前的值」
+        # （嵌套机 §drive_flat_ctx 时序一致）；每个**已开始**的行都推进一次——continue 行也算
+        # 推进（它消耗了一次迭代），终止行（break/cancel/fail_fast）多推一次无害（值随 run 消亡、
+        # 之后不再读）。未 seed（无预留键）的跳过。
+        for _name in ctr_names:
+            _pack = ctx.vars.get(CTR_PREFIX + _name)
+            if _pack is None:
+                continue
+            _cell = unpack_ctr(_pack)
+            ctx.vars[_name] = str(ctr_next(int(ctx.vars[_name]), _cell.end, _cell.increment))
         if sub.stopped and sub.control == "break":
             break
         if sub.stopped and sub.control == "continue":
@@ -1090,6 +1546,135 @@ async def h_foreach(node: Mapping, ctx: ExecutionContext, *, run_children,
     if bad and status != "pass":
         msg += "；" + bad
     return StepOutcome(status, msg, _detail(ctx, key=key), children=outcomes, iterations=iterations)
+
+
+# —— 子场景（D338）————————————————————————————————
+
+
+async def _resolve_sub_scenario(ctx: ExecutionContext, scenario_id: str) -> dict:
+    """经注册表取子场景的可执行形态（与 `_resolve_case` 同族：引擎不 import 领域模块）。
+
+    同一份 `scenario_resolve` 与界面详情共用的读取路径，所以「画布上引用的那个场景」与
+    「实际跑掉的那个场景」在可见性口径上不可能分叉。
+    """
+    spec = REGISTRY.get("scenario_resolve")
+    if spec is None:
+        raise ApiError("internal_error", "scenario_resolve 未注册（服务尚未初始化完成）", 500)
+    sctx = ctx_from_actor(ctx.actor, ctx.db)
+    out = await spec.handler(spec.model.model_validate({"project_id": ctx.project_id,
+                                                        "scenario_id": scenario_id}), sctx)
+    return dict(out.model_dump())
+
+
+def _assert_key(a: Mapping) -> str:
+    """公共断言行的去重键：同一份配置在父子场景各写一遍时不该把同一判定跑两次。"""
+    return json.dumps(a, sort_keys=True, ensure_ascii=False, default=str)
+
+
+async def h_scenario(node: Mapping, ctx: ExecutionContext, *, run_children,
+                     in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """scenario：把被引用场景的图当作本步骤的子树跑（D338，对齐 MeterSphere 的子场景）。
+
+    与 group 的差别只有三件，其余语义刻意复用容器那套（取消、fail_fast、optional、
+    break/continue 全部由同一个 run_children 负责）：
+
+    ① 步骤 key 加 `父key.` 前缀（`prefix_graph_keys`）：一次 run 只有一个 run_id，而
+       `run_step_result` 的唯一键是 (run_id, step_key, row_no) 且写入是 upsert——同一个
+       子场景被调两次（两个引用步骤，或它本身在 loop 里）时不加前缀会自覆盖明细并虚增
+       attempts。前缀让「哪个步骤调的子场景、第几趟」在报告里可读且互不覆盖。
+    ② 变量作用域：子场景的 variables 覆盖父层同名键，父变量对子可见；子场景内部
+       extract/set_var/script/foreach 写出的变量**不回灌**父层（下面是刻意与 MeterSphere
+       的分歧：它把子场景变量整包拷回调用方，于是子场景里一个临时 token 会改写父场景的
+       同名变量——「谁改了它」在几十步的编排里查不动）。last_response 同样回到调用前的
+       那一份：子场景最后一步的响应不是「这一步的响应」。
+    ③ 深度闸在这里，不在 dispatch：本函数是进入子图的唯一一道门（dispatch 对所有 kind
+       成立，塞 scenario 专属判定会让那道门变成第二套 kind 词表）。保存期的
+       `check_scenario_refs` 看不见并发保存（A→B 存好后 B→A 也存得下，各自保存时无环），
+       自引用更是自己一张图永远合法——所以执行期必须自己数层。撞闸判 error 而不是让
+       递归把协程栈打爆。
+
+    三件**一次 run 的范围**，子场景改不了（有意的限制，画布提示里要告诉用户）：
+    环境（env_id：域名/HTTP 配置/前后置脚本开跑时解析一次）、运行时限（max_runtime_ms
+    是整场 run 的 deadline，子场景擅自缩短会掐死父场景后续步骤）、取消信号。
+    共享的部分同理：数据集展开预算 `add_expansion` 是同一个 500 额度（保存期
+    scenario_ref_expansion 的执行期对应物），公共断言取「父 ∪ 子」——两边都是质量门，
+    少算一边就是承诺没兑现。
+    """
+    key = _key_of(node)
+    sub_id = str(node.get("ref") or "")
+    if not sub_id:
+        msg = "子场景步骤没有引用具体场景：请在画布上选择一个场景"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    if not (ctx.actor or {}).get("user_id"):
+        msg = ("缺少发起人身份：读取子场景需要发起人权限，请检查场景归属人是否仍存在"
+               "（与「有身份但无权限」是两回事，后者报在 scenario_resolve 的 403 上）")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    # 与保存期 check_scenario_refs 的 scenario_ref_depth 用**同一把尺**：那里的 layer 是
+    # 「正在扫的这张图处在第几层」（本场景 = 第 1 层），被引用的子场景落在 child_depth + 2。
+    # 写成 `child_depth >= MAX_SUB_SCENARIO_DEPTH` 会多放一层（A→B→C→D 保存期拦、执行期放），
+    # 那道保存期门就成了摆设——两头都数一遍层数，就是为了任何一头改口径时行为对不齐能红。
+    if ctx.child_depth + 2 > MAX_SUB_SCENARIO_DEPTH:
+        msg = ("子场景嵌套即将到第 " + str(ctx.child_depth + 2) + " 层（上限 "
+               + str(MAX_SUB_SCENARIO_DEPTH) + " 层）：这一步引用的场景要么真的太深，"
+               "要么与上层场景互相引用（并发保存可以绕过保存期的环检测）。"
+               "请把公共步骤抽成 group 或另建一个被双方引用的场景")
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        resolved = await _resolve_sub_scenario(ctx, sub_id)
+    except ApiError as e:
+        # 抛穿会毁掉整场 run 与已跑完的明细（同 h_api_case 那道防御）
+        msg = "子场景不可用：" + e.message
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    name = str(resolved.get("scenario_name") or node.get("name") or "子场景")
+    try:
+        prefixed = prefix_graph_keys(resolved.get("step_graph"), key + ".")
+    except KeyPrefixOverflow as e:
+        # 同一个出口两种原因：key 拼超长，或那张图根本不是「nodes 数组」的形状（step_graph
+        # 列里存了 null/数组的历史行经 resolve 会变成 {}）。文案别只写「超限」，否则读者
+        # 会去缩 key 名字，而真正的问题是那张图跑不了。
+        msg = "子场景「" + name + "」无法按引用展开：" + str(e)[:180]
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    kids = [n for n in (prefixed.get("nodes") or []) if isinstance(n, Mapping)]
+    if not kids:
+        # 空图跑成绿色 = 这一步其实什么都没测（口径同 run_graph 的「没有可执行的节点」）
+        msg = "子场景「" + name + "」没有任何可执行步骤：step_graph.nodes 需为非空数组"
+        return StepOutcome("error", msg,
+                           _detail(ctx, key=key, error=msg,
+                                   extra={"scenario_id": sub_id, "scenario_name": name}))
+
+    saved_vars, saved_resp = ctx.vars, ctx.last_response
+    saved_ca = ctx.common_assertions
+    # 父 ∪ 子，按内容去重（不是按父子两侧去重）：子场景自己写两遍同样会把同一判定跑两遍。
+    # 为什么这里要并、而 env 那些层不并：公共断言是**质量门**，两边都是承诺，少算一边就是
+    # 门没兑现；而「子场景改了父场景的门」这种写法去重要靠内容相等，本来就是同一把尺。
+    union_ca = [dict(a) for a in saved_ca]
+    seen_ca = {_assert_key(a) for a in union_ca}
+    for a in (resolved.get("common_assertions") or []):
+        if _assert_key(a) not in seen_ca:
+            seen_ca.add(_assert_key(a))
+            union_ca.append(dict(a))
+    if len(union_ca) != len(saved_ca):
+        ctx.common_assertions = union_ca
+    ctx.vars = merge_vars(ctx.vars, resolved.get("variables") or {})
+    ctx.last_response = None  # 子场景第一步之前没有「上一步」：父场景的响应不该被当成它
+    ctx.child_depth += 1
+    try:
+        sub = await run_children(kids, key, in_loop=in_loop, run_lists=run_lists,
+                                 fail_fast=bool(resolved.get("fail_fast")))
+    finally:
+        ctx.vars, ctx.last_response = saved_vars, saved_resp
+        ctx.common_assertions = saved_ca
+        ctx.child_depth -= 1
+    status = _worst(sub.outcomes)
+    msg = "子场景「" + name + "」执行 " + str(len(sub.outcomes)) + " 步"
+    bad = _named_failure(sub.outcomes)
+    if bad and status != "pass":
+        msg += "；" + bad
+    return StepOutcome(status, msg,
+                       _detail(ctx, key=key,
+                               extra={"scenario_id": sub_id, "scenario_name": name}),
+                       children=sub.outcomes,
+                       control=sub.control if sub.stopped else None)
 
 
 # —— 注册表与分发 ——————————————————————————————————
@@ -1110,9 +1695,13 @@ HANDLERS: dict = {
     "assert": h_assert,
     "set_var": h_set_var,
     "group": h_group,
+    "scenario": h_scenario,
+    "sql_request": h_sql_request,
+    "tcp_request": h_tcp_request,
 }
-# 15/15 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case）。
-# PENDING_KINDS 清空但 dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
+# 18/18 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
+# scenario + D395 的 sql_request/tcp_request）。PENDING_KINDS 清空但 dispatch 的闸保留
+# ——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 
 async def dispatch(node: Mapping, ctx: ExecutionContext, *, run_children,
@@ -1193,7 +1782,7 @@ def make_runner(ctx: ExecutionContext, *, fail_fast: bool = True):
                 return BranchResult("cancelled", True, outcomes, None)
             if out.control in ("break", "continue"):
                 return BranchResult(out.status, True, outcomes, out.control)
-            if stop_fast and not optional and out.status not in ("pass", "skip"):
+            if stop_fast and not optional and out.status not in STEP_NOT_FAILING:
                 return BranchResult(out.status, True, outcomes, None)
         return BranchResult(_worst(outcomes), False, outcomes, None)
 

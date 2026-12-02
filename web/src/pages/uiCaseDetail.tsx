@@ -12,15 +12,15 @@
 // 画一个勾了不生效的勾选框就是假控件（§13 纪律 1），差异记录上报。
 // 只读成员（无 ui:case:update）：保存/调试/新建/行操作**一个都不渲染**（隐藏不是禁用）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Input, Select, Space, Spin, Tooltip, Typography, message } from "antd";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Alert, Button, Input, Select, Space, Spin, Switch, Tooltip, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
 import EnvSelect from "../api/EnvPanel";
-import { uiApi } from "../api/ui";
+import { uiApi, type UiCaseReferencesOut } from "../api/ui";
 import CommandParams from "../ui/CommandParams";
 import UiDebugPanel from "../ui/UiDebugPanel";
 import StepListEditor, { type StepDescriptor, type StepIssue } from "../shared/StepListEditor";
@@ -28,6 +28,9 @@ import {
   LABELS, INSERTABLE_UI, newCommand, summary, validateCommands, type UiCommand,
 } from "../ui/commands";
 import type { UiDebugResult } from "../ui/debugRows";
+import { STATUSES } from "../shared/runVocab";
+import { fmtTime } from "../shared/timefmt";
+import { flatten, toModNode } from "../shared/moduleTree";
 
 const PRIO_OPTIONS = ["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p }));
 
@@ -40,6 +43,11 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const canDebug = can(perms, "ui:case:debug");
 
   const isNew = caseId === "new";
+  // D305：从列表左树点「新建」时带的 ?module=<id>——点着某个模块新建，新用例就该落在那，
+  // 不该建完再回列表拖一次。只认 new（编辑态改 URL 上的 module 不是改名，是改归属，
+  // 那个入口在页内的下拉里）。
+  const [sp] = useSearchParams();
+  const presetModule = isNew ? sp.get("module") : null;
   const [loading, setLoading] = useState(!isNew);
   // 404/410（不存在/已回收）与「其它失败」分开记：403 另有 PermEmpty 兜（见下面的
   // forbidden 分支），把三种原因并成一句「不存在、已被回收，或没有读取权限」，
@@ -64,17 +72,45 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const [dbgError, setDbgError] = useState<string | null>(null);
   const [dbgNote, setDbgNote] = useState<string | null>(null);
   const [debugBusy, setDebugBusy] = useState(false);
+  // D302：可见性（project_public）与只读档案。可见性不是装饰——shared/visibility.py
+  // 真按它拦行（非管理员只看 project_public 或自己 owner 的行），此前前端把新建写死 true、
+  // 之后再无入口，等于「后端能设私有、界面设不了」。
+  const [projectPublic, setProjectPublic] = useState(true);
+  // D308：启用/停用。此前这一列只在列表上「显示」，详情页连字都不提，PATCH 也从不带
+  // enabled——于是 enabled 只能靠新建时的默认 true 活着，停用/恢复都没有入口。
+  const [enabled, setEnabled] = useState(true);
+  const [meta, setMeta] = useState<Awaited<ReturnType<typeof uiApi.getCase>> | null>(null);
+  // D305：所属模块。后端 create/update 早有 module_id（+ module_set 声明位，
+  // schemas.py:253-254），列表页也按它筛——详情页此前一个字不提，等于「用例存进哪个
+  // 模块」只能靠新建前点左树猜。null = 未分类（后端同一语义，不是「不改」）。
+  const [moduleId, setModuleId] = useState<string | null>(null);
+  const [moduleOpts, setModuleOpts] = useState<{ value: string; label: string }[]>([]);
+
+  // 场景引用（详情面板的只读事实；拉不到不装「没有引用」，显示重试入口）。
+  // 复用 adbCaseDetail 的引用区形状：ui_case 上画布（§11.4.12）后「这条用例被谁用了」
+  // 必须看得见；无 scenario:read 时数量照报、明细隐瞒（details_hidden），与 ADB 侧同口径。
+  const [refs, setRefs] = useState<UiCaseReferencesOut | null>(null);
+  const [refsError, setRefsError] = useState(false);
+  const loadRefs = useCallback(async () => {
+    if (isNew) return;
+    setRefsError(false);
+    try { setRefs(await uiApi.references(pid, caseId)); }
+    catch { setRefsError(true); }
+  }, [pid, caseId, isNew]);
+  useEffect(() => { void loadRefs(); }, [loadRefs]);
 
   const dirty = useMemo(
-    () => savedJson !== JSON.stringify({ name, priority, envId, steps }),
-    [savedJson, name, priority, envId, steps],
+    () => savedJson !== JSON.stringify({ name, priority, envId, steps, projectPublic, moduleId, enabled }),
+    [savedJson, name, priority, envId, steps, projectPublic, moduleId, enabled],
   );
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
   useEffect(() => {
     if (isNew) {
-      setSavedJson(JSON.stringify({ name: "", priority: "P2", envId: null, steps: [] }));
+      setModuleId(presetModule);
+      setSavedJson(JSON.stringify({ name: "", priority: "P2", envId: null, steps: [],
+        projectPublic: true, moduleId: presetModule, enabled: true }));
       return;
     }
     setLoading(true); setMissing(false); setLoadFailed(false); setForbidden(null);
@@ -83,8 +119,13 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         const c = await uiApi.getCase(pid, caseId);
         setName(c.name); setPriority(c.priority); setEnvId(c.env_id ?? null);
         setSteps((c.steps ?? []) as UiCommand[]);
+        setProjectPublic(c.project_public);
+        setEnabled(c.enabled);
+        setModuleId(c.module_id ?? null);
+        setMeta(c);
         setSavedJson(JSON.stringify({ name: c.name, priority: c.priority, envId: c.env_id ?? null,
-          steps: c.steps ?? [] }));
+          steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null,
+          enabled: c.enabled }));
       } catch (e) {
         // toast 已在 client 里弹；这里补一个页面级真相，不让内容区空白
         // 只有 404/410 才敢讲「不存在/已被回收」；其余失败就是没取到，别替它下结论。
@@ -93,7 +134,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         if (e instanceof ApiErr && e.status === 403) setForbidden(e);
       } finally { setLoading(false); }
     })();
-  }, [pid, caseId, isNew]);
+  }, [pid, caseId, isNew, presetModule]);
 
   // 元素名表：行摘要显示名而不是 id（§11.4.12）；选择器新选/新建的即时回填走 onElementNames
   useEffect(() => {
@@ -104,6 +145,19 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         for (const e of r.items) m[e.id] = e.name;
         setNames(m);
       } catch { /* 名字回落成「元素 <id>」，summary 已处理 */ }
+    })();
+  }, [pid]);
+
+  // D305：所属模块的候选（只拉正常树——回收站里的模块不能作为落点，后端 update 也
+  // 只校验存在与项目归属，会在界面上给出一个「存进去就看不见」的选项）。缩进表层级
+  // 走 shared/moduleTree.flatten（接口页/功能用例页同款）。失败就只剩「未分类」可选项，
+  // 不阻塞保存——模块轴是整理手段，不是必填项。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const t = await uiApi.moduleTree(pid, false);
+        setModuleOpts(flatten(t.tree.map(toModNode)));
+      } catch { /* 选项为空：下拉仍可清成未分类 */ }
     })();
   }, [pid]);
 
@@ -132,21 +186,31 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       if (isNew) {
         if (!name.trim()) { message.warning("用例名必填"); setSaving(false); return false; }
         const c = await uiApi.createCase({
-          project_id: pid, name: name.trim(), priority, enabled: true,
+          project_id: pid, name: name.trim(), priority, enabled,
           steps: steps as unknown as Record<string, unknown>[], env_id: envId,
-          module_id: null, project_public: true,
+          module_id: moduleId, project_public: projectPublic,
         });
-        setSavedJson(JSON.stringify({ name: name.trim(), priority, envId, steps }));
+        setSavedJson(JSON.stringify({ name: name.trim(), priority, envId, steps, projectPublic, moduleId, enabled }));
         message.success("用例已创建");
         nav("/ui/cases/" + c.id, { replace: true });
         return true;
       }
       const c = await uiApi.updateCase(caseId, {
-        project_id: pid, name: name.trim(), priority, steps: steps as unknown as Record<string, unknown>[],
-        steps_set: true, env_id: envId, env_set: true, module_set: false,
+        project_id: pid, name: name.trim(), priority, enabled,
+        steps: steps as unknown as Record<string, unknown>[],
+        steps_set: true, env_id: envId, env_set: true,
+        // module_set 显式声明「这次保存要写模块归属」：null（未分类）与「不改」在 PATCH 里
+        // 同一个字面量，没有这个位就永远清不掉模块（schemas.py:253-254 的声明位语义）。
+        module_id: moduleId, module_set: true,
+        project_public: projectPublic,
       });
+      setProjectPublic(c.project_public);
+      setModuleId(c.module_id ?? null);
+      setMeta(c);
+      setEnabled(c.enabled);
       setSavedJson(JSON.stringify({ name: c.name, priority: c.priority, envId: c.env_id ?? null,
-        steps: c.steps ?? [] }));
+        steps: c.steps ?? [], projectPublic: c.project_public, moduleId: c.module_id ?? null,
+        enabled: c.enabled }));
       message.success("已保存");
       return true;
     } catch (e) {
@@ -155,7 +219,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
       } // 其余错误 client 已 toast；保存失败就是没保存，dirty 保持
       return false;
     } finally { setSaving(false); }
-  }, [isNew, pid, name, priority, envId, steps, caseId, nav]);
+  }, [isNew, pid, name, priority, envId, steps, caseId, nav, projectPublic, moduleId, enabled]);
 
   /** 调试（见文件头：有未保存修改先代存草稿，并在界面上说出口）。 */
   const debug = useCallback(async () => {
@@ -211,12 +275,18 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 
   return (
     // 满高写法与 adbCaseDetail 统一：.tp-fill 从 metrics 反解遮挡（旧写法是各页抄一份视口减法）
-    <div className="tp-fill tp-fill--head">
+    <div className="tp-fill">
       <Space wrap size={8} style={{ marginBottom: 8 }} data-testid="ui-case-meta">
         <Input data-testid="case-name" style={{ width: 256 }} maxLength={200} value={name}
           disabled={!canUpdate} placeholder="用例名（项目内唯一）" onChange={(e) => setName(e.target.value)} />
         <Select data-testid="case-priority" style={{ width: 96 }} value={priority}
           disabled={!canUpdate} options={PRIO_OPTIONS} onChange={setPriority} />
+        {/* D305：所属模块（未分类 = null）。列表页左树按这个字段筛，详情页不给入口
+            就等于「用例归到哪个模块」只能靠新建时点树猜；之后再也改不了。 */}
+        <Select data-testid="ui-case-module" style={{ width: 168 }} allowClear
+          disabled={!canUpdate} placeholder="未分类"
+          value={moduleId ?? undefined} options={moduleOpts}
+          onChange={(v) => setModuleId((v as string | undefined) ?? null)} />
         {canUpdate ? (
           <EnvSelect projectId={pid} value={envId} onChange={setEnvId}
             canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")}
@@ -224,6 +294,23 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         ) : (
           <Typography.Text type="secondary" className="tp-text-sm">环境只读</Typography.Text>
         )}
+        {/* D302：可见性。后端真按它拦行（shared/visibility.py），此前前端写死「项目公开」
+            且无入口——「能设私有、界面设不了」与 D296 的版本下拉同病。 */}
+        <Select data-testid="ui-case-visibility" style={{ width: 132 }}
+          value={projectPublic ? "public" : "private"} disabled={!canUpdate}
+          onChange={(v) => setProjectPublic(String(v) === "public")}
+          options={[
+            { value: "public", label: "项目公开" },
+            { value: "private", label: "仅自己可见" },
+          ]} />
+        {/* D308：启用/停用。停用 = 拒绝入列（计划关联 409）+ 拒绝正式执行（run 409），
+            调试不拦（调试不产生正式结论）。这个开关是 D306 那条裁定的**操作面**——
+            没有它，enabled 永远是新建时的 true，拦截永远不触发。 */}
+        <Space size={4}>
+          <Typography.Text type="secondary" className="tp-text-sm">启用</Typography.Text>
+          <Switch data-testid="ui-case-enabled" size="small" checked={enabled}
+            disabled={!canUpdate} onChange={setEnabled} />
+        </Space>
         <span style={{ flex: 1 }} />
         {canUpdate && (
           <Button type="primary" data-testid="ui-case-save" loading={saving} onClick={() => void persist()}>
@@ -237,8 +324,62 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         )}
       </Space>
 
+      {/* D302：只读档案（上次执行 + 谁最后改的）。这两个数一直在 UiCaseOut 里、列表也在用，
+          详情页此前一个字不提——「这条用例上次跑成什么样」在编辑页是必答问题。 */}
+      {!isNew && meta && (
+        <Space size={12} wrap data-testid="ui-case-history" style={{ marginBottom: 8 }}>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            上次执行：
+            {meta.last_run_at
+              ? (() => {
+                const m = STATUSES[meta.last_run_status ?? ""] ?? null;
+                return (fmtTime(meta.last_run_at) ?? "—") + " · " + (m?.label ?? meta.last_run_status ?? "—");
+              })()
+              : "尚未正式执行（调试不计入结论）"}
+          </Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            最后更新：{fmtTime(meta.updated_at) ?? "—"}
+          </Typography.Text>
+        </Space>
+      )}
+
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
+
+      {/* 场景引用（只读事实；ui_case 上画布后「这条用例被谁用了」必须看得见）——
+          同 adbCaseDetail 的引用区：同一套卡壳（.tp-card）；details_hidden 时数量照报、
+          明细隐瞒，不并成一句「没有场景引用」。 */}
+      {!isNew && (
+        <div className="tp-card tp-cardfoot-strip" style={{ marginTop: 10 }} data-testid="ui-case-refs">
+          <Typography.Text className="tp-text-sm" strong>场景引用</Typography.Text>
+          {refsError ? (
+            <Space size={6}>
+              <Typography.Text className="tp-text-sm" type="secondary">引用清单没拉到</Typography.Text>
+              <Button size="small" type="link" onClick={() => void loadRefs()}>重试</Button>
+            </Space>
+          ) : refs === null ? (
+            <Typography.Text className="tp-text-sm" type="secondary"> 加载中…</Typography.Text>
+          ) : (refs.items ?? []).length === 0 ? (
+            <Typography.Text className="tp-text-sm" type="secondary">
+              {refs.details_hidden ? "被场景引用中（你没有场景读取权限，明细隐瞒）" : "还没有场景引用这条用例"}
+            </Typography.Text>
+          ) : (
+            <ul className="tp-text-sm" style={{ margin: "2px 0 0", paddingLeft: 18 }}>
+              {(refs.items ?? []).map((it) => {
+                const keys = it.step_keys ?? [];
+                return (
+                  <li key={it.scenario_id} data-testid="ui-case-ref">
+                    <Typography.Link href={"#/scene/" + it.scenario_id}>{it.scenario_name}</Typography.Link>
+                    {keys.length > 0 && (
+                      <Typography.Text type="secondary">（步骤 {keys.join("、")}）</Typography.Text>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {dbgOpen && (
         <UiDebugPanel projectId={pid} result={dbgResult} running={dbgRunning}
@@ -254,7 +395,8 @@ export default function UiCaseDetailPage() {
   return (
     // 父级链路（page 容器 → ProjectGate 片段）带 true minHeight:0，让子级 flex:1 有高度可用
     <div data-testid="page-ui-case-detail" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
-      <PageHead title="UI 用例详情" crumbs={["UI 测试", "UI 用例"]}
+      {/* 面包屑的父级（UI 测试 / UI 用例）由路由前缀推出来，页面只报自己的名字。 */}
+      <PageHead title="UI 用例详情"
         desc="按顺序执行命令；保存写回 steps_set，调试跑的是已保存的序列（有未保存修改会先代存并说明）。" />
       <ProjectGate>{project ? <Editor caseId={id ?? "new"} /> : null}</ProjectGate>
     </div>

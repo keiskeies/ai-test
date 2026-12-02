@@ -357,6 +357,19 @@ async def test_golden_1c_element_library_to_mixed_scenario(client, make_user, fa
     forced = await client.post("/api/v1/ui-cases/" + ui_cid + "/delete",
                                json={"project_id": pid, "force": True}, headers=h)
     assert forced.status_code == 200, forced.text
+    # D335② 起 ui_case_purge 与 adb 同款硬拦场景轴：force 回收后场景步骤仍指着它，
+    # 物理删会留悬空引用（test_scenario_run_adb.py:350 同款两段式——先解绑再删）。
+    # 把「ui」步从混合场景里摘掉（a2 的 ${ui_title} 是运行期变量、不是结构 ref，摘掉 ui 步不报错）：
+    # 场景本体保留、报告仍自包含；purge 只拦「当前还挂着它」的未回收场景。
+    unbind_graph = {"version": 1, "nodes": [
+        _node("a1", "api_case", ref=c1, name="登录前先回显"),
+        _node("a2", "api_case", ref=c2, name="用 UI 变量查订单")]}
+    scn = (await client.get("/api/v1/scenarios/" + sid, params={"project_id": pid},
+                           headers=h)).json()
+    un = await client.patch("/api/v1/scenarios/" + sid, headers=h, json={
+        "project_id": pid, "scenario_id": sid, "version": scn["version"],
+        "step_graph": unbind_graph})
+    assert un.status_code == 200, "解绑 UI 步未放行：" + un.text
     bad = await client.post("/api/v1/ui-cases/" + ui_cid + "/purge", headers=h, json={
         "project_id": pid, "confirm_name": case_name[:-1]})
     assert bad.status_code == 409 and bad.json()["code"] == "name_mismatch", \

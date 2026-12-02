@@ -132,7 +132,7 @@ def test_agent_never_imports_schedule_or_notify() -> None:
         rel = f.relative_to(BACKEND_ROOT).as_posix()
         if "__pycache__" in rel:
             continue
-        tree = ast.parse(f.read_text(encoding="utf-8"), filename=str(f))
+        tree = ast.parse(f.read_text(encoding="utf-8-sig"), filename=str(f))
         for mod in _imported_module_nodes(tree):
             m = re.match(r"app\.modules\.(\w+)", mod)
             if m and m.group(1) in _FORBIDDEN_PKGS:

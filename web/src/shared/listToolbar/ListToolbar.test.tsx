@@ -337,3 +337,58 @@ describe("列设置（受控：工具栏回报 → 页面落盘 → 表格真的
     expect(localStorage.getItem("tp.listCols.api")).toBeNull();
   });
 });
+
+describe("筛选件折叠（filtersCollapsible）", () => {
+  it("默认收起：筛选控件仍在列表主体里（不搬进 portal），但不可见", async () => {
+    render(Harness({
+      filtersCollapsible: true, activeFilterCount: 2,
+      filters: <input data-testid="page-filter" readOnly />,
+    }).ui);
+    await screen.findByTestId("lt-filters");
+    const shelf = screen.getByTestId("lt-filter-shelf");
+    expect(shelf.hasAttribute("hidden")).toBe(true);
+    // 契约：筛选件住在本页容器内（reports.filters.test.tsx 同样钉这一条），
+    // 只是默认不占高度——portal 化的弹层会让它脱离页面滚动与「列表卡里的一部分」。
+    expect(shelf.contains(screen.getByTestId("page-filter"))).toBe(true);
+  });
+
+  it("按钮上说出已生效条数；点开才展开，再点收起", async () => {
+    render(Harness({
+      filtersCollapsible: true, activeFilterCount: 3,
+      filters: <input data-testid="page-filter" readOnly />,
+    }).ui);
+    const btn = await screen.findByTestId("lt-filters");
+    expect(btn.textContent).toContain("3");
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(btn);
+    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(false);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(btn);
+    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(true);
+  });
+
+  it("「重置筛选」交给页面（工具栏不猜各页怎么清），「完成」只收起", async () => {
+    const reset = vi.fn();
+    render(Harness({
+      filtersCollapsible: true, activeFilterCount: 1, onResetFilters: reset,
+      filters: <input data-testid="page-filter" readOnly />,
+    }).ui);
+    fireEvent.click(await screen.findByTestId("lt-filters"));
+    fireEvent.click(screen.getByTestId("lt-filters-reset"));
+    expect(reset).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(false);
+
+    fireEvent.click(screen.getByTestId("lt-filters-done"));
+    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(true);
+  });
+
+  it("不传 filtersCollapsible：保持平铺（老页面零改动）", async () => {
+    render(Harness({ filters: <input data-testid="page-filter" readOnly /> }).ui);
+    await screen.findByTestId("lt-search");
+    expect(screen.getByTestId("page-filter")).toBeTruthy();
+    expect(screen.queryByTestId("lt-filters")).toBeNull();
+    expect(screen.queryByTestId("lt-filter-shelf")).toBeNull();
+  });
+});

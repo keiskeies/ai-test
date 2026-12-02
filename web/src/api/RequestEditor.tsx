@@ -1,10 +1,12 @@
 // 请求编辑器（§11.4.4 子集）：参数/请求头/Body/断言/超时 五 Tab；pairs 表格可增删。
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, type ReactNode } from "react";
-import { Button, Checkbox, Input, InputNumber, Select, Space, Spin, Switch, Table, Tabs, Tag, Tooltip, Typography } from "antd";
-import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
-import { ASSERT_TYPES, METHODS } from "./req";
-import type { Assertion, AuthType, Pair, RequestObject } from "./req";
+import { Button, Checkbox, Input, InputNumber, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { DeleteOutlined, PlusOutlined } from "../ui/icons";
+import { METHODS } from "./req";
+import type { Assertion, AuthType, ExtractorRow, Pair, RequestObject } from "./req";
+import AssertionEditor from "./AssertionEditor";
+import ExtractorListEditor from "./ExtractorListEditor";
 
 // R49/D174：Body 与脚本断言两个多行输入升级 CodeEditor。与 scene/PropsPanel、adb/StepParams
 // 同一口径懒加载（monaco 4.5MB chunk 只在字段出现时才拉）。CodeEditor 不转发 data-testid，
@@ -55,15 +57,6 @@ export function toDraft(r?: Partial<RequestObject> | null): Draft {
 }
 
 const used = (ps: Pair[]): number => ps.filter((p) => p[0].trim() !== "").length;
-
-/** 断言行排序（D78）：交换两行的位置，后端按数组顺序求值，改顺序就是改判定顺序。 */
-function swap<T>(xs: T[], i: number, j: number): T[] {
-  const next = xs.slice();
-  const t = next[i];
-  next[i] = next[j];
-  next[j] = t;
-  return next;
-}
 
 export function fromDraft(d: Draft): RequestObject {
   const auth = d.auth.type === "none"
@@ -169,12 +162,21 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyTex
   );
 }
 
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
   assertLabel?: string;   // 用例场景：断言是「追加在定义之后」，与定义内断言语义不同
   assertHint?: string;
+  /**
+   * D356：用例的提取器。**传了才画「提取器」页签**——提取器是用例的顶层字段，
+   * 不是请求对象的字段（后端 RequestIn / CaseOverlay 都没这一列，塞进 request 会被
+   * pydantic 整条 422）。所以接口定义编辑器不传，也就画不出一个「点了存不进」的假页签。
+   */
+  extractors?: ExtractorRow[];
+  /** 与 extractors 成对：只在真的编辑用例时给；只读态不需要写回。 */
+  onExtractorsChange?: (xs: ExtractorRow[]) => void;
+  extractHint?: string;
   /** 同一屏可能并存两个编辑器（接口定义 / 用例覆盖层），前缀区分避免定位歧义 */
   testIdPrefix?: string;
   /**
@@ -188,10 +190,6 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
   // （shared/assertions.py evaluate），写总数会把「断言(3)」报给一份只有 1 行结果的报告。
   const enabledCount = value.assertions.filter((a) => a.enabled !== false).length;
   const disabledCount = value.assertions.length - enabledCount;
-  const setAssertion = (i: number, p: Partial<Assertion>) => {
-    const next = value.assertions.map((a, j) => (j === i ? { ...a, ...p } : a));
-    patch({ assertions: next });
-  };
   return (
     <div>
       {/* 不用 Space：Space 的 .ant-space-item 包层让 Input 的 flex 失效，改为手写弹性行。
@@ -284,77 +282,23 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         { key: "assert", label: `${assertLabel ?? "断言"}(${enabledCount}${disabledCount > 0 ? " · 停用 " + disabledCount : ""})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {assertHint && <Typography.Text type="secondary">{assertHint}</Typography.Text>}
-            {value.assertions.map((a, i) => (
-              <Space key={i} data-testid={testIdPrefix + "-assert-row"} wrap>
-                <Select data-testid={testIdPrefix + "-assert-type-" + i} style={{ width: 150 }} value={a.type} disabled={readOnly}
-                  options={ASSERT_TYPES.map((t) => ({ value: t.value, label: t.label }))}
-                  // 切类型 = 换语义：上一类型的载荷键（path/expected/timeout_ms/code）一律归零，
-                  // 否则旧 code 会跟着 status_code 存进请求，执行人看见却永不执行。
-                  onChange={(t) => setAssertion(i, { type: t, path: null, expected: null, timeout_ms: null, code: null })} />
-                {(a.type === "json_path_equals" || a.type === "regex") && (
-                  <Input data-testid={testIdPrefix + "-assert-path-" + i} style={{ width: 180 }}
-                    placeholder={a.type === "regex" ? "JSONPath（可选，先取字段再匹配）" : "JSONPath，如 $.status"}
-                    value={a.path ?? ""} disabled={readOnly}
-                    onChange={(e) => setAssertion(i, { path: e.target.value })} />
-                )}
-                {a.type === "script" && (
-                  <div data-testid={testIdPrefix + "-assert-code-" + i} style={{ width: 520 }}>
-                    <Suspense fallback={editorFallback}>
-                      <CodeEditor height={152} language="python"
-                        readOnly={!!readOnly} value={a.code ?? ""}
-                        onChange={(v) => setAssertion(i, { code: v })} />
-                    </Suspense>
-                  </div>
-                )}
-                {(a.type === "response_time_lt" || a.type === "script") ? (
-                  // timeout_ms 一键两用：response_time_lt 是延迟阈值，script 是单条沙箱时限（§8.5）——与后端 schema 同键。
-                  // 留空落真 null（禁 0：0 对 response_time_lt 是恒假阈值 elapsed_ms<0，对 script 是假的默认回落）：
-                  // script 留空真走后端 5s 默认；response_time_lt 没有默认，留空得一条「缺少阈值」失败行。
-                  <InputNumber data-testid={testIdPrefix + "-assert-timeout-" + i} style={{ width: 140 }} min={1} placeholder="毫秒" value={a.timeout_ms ?? null} disabled={readOnly}
-                    addonAfter="ms" onChange={(v) => setAssertion(i, { timeout_ms: v == null ? null : Number(v) })} />
-                ) : (
-                  <Input data-testid={testIdPrefix + "-assert-expected-" + i} style={{ width: 200 }}
-                    placeholder={a.type === "regex" ? "正则，如 ^tk$" : "期望值"} value={String(a.expected ?? "")} disabled={readOnly}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      const num = a.type === "status_code" && raw !== "" && /^\d+$/.test(raw);
-                      setAssertion(i, { expected: num ? Number(raw) : raw });
-                    }} />
-                )}
-                {/* D78 启用开关：关掉的行后端不执行、不产结果行（evaluate 只跳 enabled===false，
-                    缺省 = 启用，老数据照旧）。这是真闸不是装饰，语义与 shared/assertions.py 同源。 */}
-                <Tooltip title="停用后这条断言不参与执行，报告里也不出现">
-                  <Switch size="small" data-testid={testIdPrefix + "-assert-enabled-" + i}
-                    checked={a.enabled !== false} disabled={readOnly}
-                    checkedChildren="启用" unCheckedChildren="停用"
-                    onChange={(v) => setAssertion(i, { enabled: v })} />
-                </Tooltip>
-                {/* D78 排序：上移/下移改数组顺序；后端按数组顺序求值，顺序即语义，不引拖拽库 */}
-                {!readOnly && (
-                  <>
-                    <Button size="small" type="text" icon={<ArrowUpOutlined />}
-                      data-testid={testIdPrefix + "-assert-up-" + i} aria-label={"上移断言" + i}
-                      disabled={i === 0} onClick={() => patch({ assertions: swap(value.assertions, i, i - 1) })} />
-                    <Button size="small" type="text" icon={<ArrowDownOutlined />}
-                      data-testid={testIdPrefix + "-assert-down-" + i} aria-label={"下移断言" + i}
-                      disabled={i === value.assertions.length - 1}
-                      onClick={() => patch({ assertions: swap(value.assertions, i, i + 1) })} />
-                  </>
-                )}
-                {!readOnly && (
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                    aria-label={"删断言" + i} onClick={() => patch({ assertions: value.assertions.filter((_, j) => j !== i) })} />
-                )}
-              </Space>
-            ))}
-            {!readOnly && (
-              <Button size="small" type="dashed" block icon={<PlusOutlined />} data-testid={testIdPrefix + "-assert-add"}
-                onClick={() => patch({ assertions: [...value.assertions, { type: "status_code", expected: 200 }] })}>
-                添加断言
-              </Button>
-            )}
+            <AssertionEditor rows={value.assertions} prefix={testIdPrefix} ro={!!readOnly}
+              onChange={(next) => patch({ assertions: next })} />
           </div>
         ) },
+        // 提取器页签只在「这是用例」时出现（见 props 上的 extractors 注释）。
+        // 放在断言之后：执行顺序就是「先发请求 → 再取变量 → 再判断言」，页签顺序跟着语义走。
+        ...(extractors === undefined ? [] : [{
+          key: "extract",
+          label: `提取器(${extractors.filter((e) => String(e.var ?? "").trim() !== "").length})`,
+          children: (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {extractHint && <Typography.Text type="secondary">{extractHint}</Typography.Text>}
+              <ExtractorListEditor rows={extractors} ro={!!readOnly} prefix={testIdPrefix + "-extract"}
+                addLabel="添加提取器" onChange={(xs) => onExtractorsChange?.(xs)} />
+            </div>
+          ) },
+        ]),
       ]} />
       {readOnly && value.assertions.length === 0 && (
         <Typography.Text type="secondary"><Tag>无断言</Tag>调试只发请求不校验，建议至少加一条状态码断言</Typography.Text>

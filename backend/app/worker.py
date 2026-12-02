@@ -178,3 +178,33 @@ def run_schedule_fire(task_id: str) -> dict:
     except Exception as e:
         return {"ok": False, "reason": "触发异常：" + type(e).__name__ + ": " + str(e)[:180]}
 
+
+@celery_app.task(name="perf_case.run", acks_late=False)
+def run_perf_case_task(project_id: str, case_id: str, actor: dict | None = None) -> dict:
+    """领取并执行一个性能用例 run（D366 perf_case 进定时）。返回执行回执 dict。
+
+    与 scenario.run / ui_case.run / adb_case.run 同款纪律：_boot() 装配 REGISTRY，
+    `asyncio.run` 桥接 async 执行体，performance 的 import 写在协程体内（模块级 import
+    会把 httpx/perf runner 整条依赖链拖进 worker 模块加载，破 test_execution_worker 的
+    结构钉与「web 进程不加载执行模块」的实测前提）。
+
+    与三个 sibling 的两点差异（都在 amain_perf_case 里）：
+    ① 不领已建的 run_id——perf 没有前置 run 行，PerfRun 在任务体内 new_id() 落，
+       故签名是 (project_id, case_id, actor)；
+    ② 不重 init_bus()——run_load / _persist_run 纯 DB + httpx，不发总线事件，
+       bus 的 redis 连接池绑死首用 loop 的坑与它无关（sibling 都发事件才需要重 init）。
+    执行体自身不抛：用例缺失/回收的静默跳过语义在 amain_perf_case（返回 ok=False 回执），
+    这里 try 只兜装配层炸穿（DB 全断）——solo 池不记红账，真相在 perf_run 与回执里。
+    """
+    _boot()
+
+    async def _go() -> dict:
+        from app.modules.performance.services import amain_perf_case
+
+        return await amain_perf_case(project_id, case_id, actor=actor)
+
+    try:
+        return asyncio.run(_go())
+    except Exception as e:
+        return {"ok": False, "reason": "执行异常：" + type(e).__name__ + ": " + str(e)[:180]}
+

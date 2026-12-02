@@ -2,21 +2,44 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.sql import column, table
 
 from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
+from app.core.versioning import assert_version, resolve_version_id, version_names
 from app.modules.api_test import schemas
-from app.modules.api_test.models import ApiCase, ApiDefinition, DataSet
+from app.modules.api_test.domains import module_chain
+from app.modules.api_test.models import (
+    ApiCase,
+    ApiCaseFollower,
+    ApiDefinition,
+    ApiDefinitionFollower,
+    DataSet,
+)
+from app.modules.api_test.module_services import _mod
 from app.modules.execution.core import run_api
 from app.modules.execution.services import save_run
+from app.shared.assertions import ResponseView, evaluate
+from app.shared.env_domains import DomainMissing, apply_domain
+from app.shared.env_scripts import run_phase
+from app.shared.extract import apply_extractors
+from app.shared.fake_error import (
+    MATCH_TYPE_LABELS,
+    SUBJECT_LABELS,
+    config_flags,
+    decide,
+    response_view,
+    rules_from_dicts,
+)
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
 from app.shared.tags import join_tags, split_tags
+from app.shared.tls_material import TlsMaterialError, build_client_ssl_context
 from app.shared.vars import MissingVar, merge_vars
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -79,16 +102,33 @@ def _produced(e: ApiDefinition) -> list[schemas.ProducedRef]:
                               link="/api/definition/" + e.id)]
 
 
-def _out(e: ApiDefinition, produced: bool = False, owner_name: str | None = None) -> schemas.ApiDefOut:
+def _out(e: ApiDefinition, produced: bool = False, owner_name: str | None = None,
+         version_name: str | None = None) -> schemas.ApiDefOut:
     return schemas.ApiDefOut(
         id=e.id, project_id=e.project_id, module_id=e.module_id, name=e.name, method=e.method, path=e.path,
         request=e.request, status=e.status, version=e.version,
         owner_id=e.owner_id, owner_name=owner_name, project_public=e.project_public,
         description=e.description, tags=split_tags(e.tags),
+        version_id=e.version_id, version_name=version_name,
         updated_at=schemas.iso(e.updated_at),
         created_at=schemas.iso(e.created_at),
         produced=(_produced(e) if produced else []),
     )
+
+
+async def _followed_def_ids(db, def_ids: list[str], user_id: str) -> set[str]:
+    """D333：一页一条 IN 查完「我关注了哪几个接口」，不逐行问（同 functional D234 口径）。"""
+    if not def_ids or not user_id:
+        return set()
+    rows = (await db.execute(select(ApiDefinitionFollower.definition_id).where(
+        ApiDefinitionFollower.definition_id.in_(def_ids),
+        ApiDefinitionFollower.user_id == user_id))).scalars().all()
+    return set(rows)
+
+
+async def _def_follower_count(db, definition_id: str) -> int:
+    return int((await db.execute(select(func.count()).select_from(ApiDefinitionFollower).where(
+        ApiDefinitionFollower.definition_id == definition_id))).scalar_one())
 
 
 def _norm_method(m: str) -> str:
@@ -122,12 +162,15 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
                       method=method, path=payload.path, request=req,
                       status="complete" if payload.request else "draft",
                       owner_id=ctx.user_id, project_public=payload.project_public,
+                      version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
                       description=payload.description, tags=join_tags(payload.tags))
     ctx.db.add(e)
     await ctx.db.commit()
     # 出参与列表/单查同形：owner_name 当场查一次（创建人就是 ctx.user_id，一条带 =d 的 SELECT）。
     names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
-    return _out(e, produced=True, owner_name=names.get(e.owner_id or ""))
+    vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+    return _out(e, produced=True, owner_name=names.get(e.owner_id or ""),
+                version_name=vnames.get(e.version_id or ""))
 
 
 @service(
@@ -177,6 +220,16 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
     # 全空白 = 不过滤。与 keyword 并行 AND：关键字是「找一找」，tag 是「就这一档」。
     if payload.tag and payload.tag.strip():
         clauses.append(func.find_in_set(payload.tag.strip(), ApiDefinition.tags) > 0)
+    # D295：版本筛选（None = 全部版本，含未绑版本的存量行）
+    if payload.version_id:
+        clauses.append(ApiDefinition.version_id == payload.version_id)
+    # D333：只看我关注的（视图轴）。子查询按 (user, project) 收，所以「我在 A 项目关注的」
+    # 不会漏进 B 项目的列表——project_id 冗余列在这条 SQL 上就是干这个的。
+    if payload.followed_by_me:
+        clauses.append(ApiDefinition.id.in_(
+            select(ApiDefinitionFollower.definition_id).where(
+                ApiDefinitionFollower.user_id == ctx.user_id,
+                ApiDefinitionFollower.project_id == payload.project_id)))
     stmt = (
         select(ApiDefinition)
         .where(*clauses)
@@ -197,17 +250,74 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
     # 「负责人」列的名字：分页出结果后按页内 owner_id 去重一次 IN 查（手法 B，
     # 同 adb_case_list 的 updated_by_name），不改 paginate 的 join 形状。
     names = await _user_names(ctx.db, {e.owner_id for e in page.items if e.owner_id})
-    return Page(items=[_out(e, owner_name=names.get(e.owner_id or "")) for e in page.items],
+    vnames = await version_names(ctx.db, payload.project_id, {e.version_id for e in page.items})
+    # D333：「我关注了没」一页一次 IN 查完（不逐行 N+1），再按行贴到出参上。
+    followed = await _followed_def_ids(ctx.db, [e.id for e in page.items], ctx.user_id)
+    return Page(items=[schemas.ApiDefListRowOut(
+                            **_out(e, owner_name=names.get(e.owner_id or ""),
+                                   version_name=vnames.get(e.version_id or "")).model_dump(),
+                            followed=e.id in followed) for e in page.items],
                 next_cursor=page.next_cursor, total=page.total)
+
+
+@service(
+    perm="api:def:read",
+    effect="read",
+    name="api_definition_doc_page",
+    description="D341/A18（§137.2）站内「文档」视图：页码分页 + module_ids/definition_ids 过滤，"
+                "每行是文档卡片投影（复用列表行 ApiDefListRowOut，含 request 供前端渲染）。"
+                "读类动作故 perm 以 :read 结尾；不新增数据模型，也不做服务端 HTML 导出"
+                "（那是 api_doc 分享链接的活，两个出口＝两个真相源）。",
+    http={"method": "GET", "path": "/api-definitions/doc-page", "tags": ["api_test"], "status": 200},
+)
+async def api_definition_doc_page(payload: schemas.ApiDefDocPageIn, ctx) -> schemas.ApiDefDocPageOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:read")
+    assert ctx.db is not None
+    # 谓词与 api_definition_list 的「非回收 + 可见性」两路逐字相同（同一把尺，文档视图不能
+    # 把回收行/别人私有行漏进阅读面）；但**不带** API_LIST_FILTER.parse——高级搜索是运营检索轴，
+    # 文档阅读面不接受（§137.2 裁定 (b) 的边界）。
+    clauses: list[Any] = [
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.status != "recycled",
+        visible_clause(ApiDefinition, ctx),
+    ]
+    if payload.module_ids is not None:
+        clauses.append(ApiDefinition.module_id.in_(payload.module_ids))
+    if payload.definition_ids is not None:
+        clauses.append(ApiDefinition.id.in_(payload.definition_ids))
+    stmt = select(ApiDefinition).where(*clauses).order_by(ApiDefinition.id)
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    # 页码模式的 paginate_page 必给 total（页脚就是它）；键集路径才留 None。这里断言守住
+    # 「文档视图是页码口径」——不拿 `or 0` 把缺失 total 悄悄读成「库里 0 条」。
+    assert page.total is not None
+    total = page.total
+    # 行投影与列表行同一套（_out + owner/version 名回填）：文档卡片要渲染 request，
+    # 且「负责人/版本名」在列表与文档两页必须说同一句话（同一真相源）。
+    names = await _user_names(ctx.db, {e.owner_id for e in page.items if e.owner_id})
+    vnames = await version_names(ctx.db, payload.project_id, {e.version_id for e in page.items})
+    items = [schemas.ApiDefListRowOut(
+        **_out(e, owner_name=names.get(e.owner_id or ""),
+               version_name=vnames.get(e.version_id or "")).model_dump(),
+        followed=False) for e in page.items]
+    return schemas.ApiDefDocPageOut(
+        items=items, total=total, current=payload.current, size=payload.size)
 
 
 # D276：接口列表的用例规模批量投影。run_record 用表名反射（不 import execution 的模型，
 # 跨域零横向 import 的既有纪律；testplan 的 _link_results 同款）。
 _RUN_RECORD = table("run_record", column("project_id"), column("subject_type"),
                     column("subject_id"), column("status"))
-_TERMINAL = ("passed", "failed", "error")
+# D325：fake_error 计入「已执行」但不计入通过（口径同 MeterSphere 的
+# executedCount = 未通过 + 误报 + 通过）；也不进 _FAILING——误报不是失败。
+_TERMINAL = ("passed", "failed", "error", "fake_error")
 _FAILING = ("failed", "error")
 _INFLIGHT = ("queued", "running")
+# D370：cancelled **单独**成一格，与 _TERMINAL 并列而不并入——并入会让「全取消」的用例
+# 落进结论链的 `elif executed → fake_error`（把「没跑成」谎报成「误报」，§177.5 第 5 条
+# 明令禁止）。这里只在 WHERE 里多取一行让 `seen` 认得 cancelled，计数与结论各走各的：
+# 不喂 executed、不喂 passed/failed，只喂出参 `cancelled` 格 + 结论链新增的 cancelled 值。
+_CANCELLED = ("cancelled",)
 
 
 @service(
@@ -227,7 +337,9 @@ async def api_def_case_summary_batch(
     判据（与计划状态同一条保守口径）：
     - 一个用例只要出现过 failed/error 就算失败（不看最后一次，历史失败不被后一次通过抹掉）；
     - 有任一执行中且无失败 → running；没有终态也没有执行中 → none；
-    - 全部用例执行过且全过 → passed；部分执行过且全过 → partial（比把部分当全部诚实）。
+    - 全部用例执行过且全过 → passed；部分执行过且全过 → partial（比把部分当全部诚实）；
+    - D325：跑过但没通过（全被误报规则吃掉），或全跑完且其余是误报 → fake_error。
+      误报既不是失败也不是通过，借用 none/partial 都是新造的谎。
     `case_count` 只数**非回收**用例（回收站里的用例不算这个接口的可执行规模）。
     """
     await ensure_project_access(ctx, payload.project_id)
@@ -257,7 +369,7 @@ async def api_def_case_summary_batch(
             .where(_RUN_RECORD.c.project_id == payload.project_id,
                    _RUN_RECORD.c.subject_type == "api_case",
                    _RUN_RECORD.c.subject_id.in_(chunk),
-                   _RUN_RECORD.c.status.in_(_TERMINAL + _INFLIGHT))
+                   _RUN_RECORD.c.status.in_(_TERMINAL + _INFLIGHT + _CANCELLED))
             .distinct()
         )).all():
             seen.setdefault(str(sid), set()).add(str(st))
@@ -266,7 +378,7 @@ async def api_def_case_summary_batch(
         if def_id not in def_ids:
             continue  # 被删/不可见：不回摘要，前端画「—」
         cids = by_def.get(def_id, [])
-        passed = failed = running = executed = 0
+        passed = failed = running = executed = cancelled = 0
         for cid in cids:
             sts = seen.get(cid, set())
             if sts & set(_FAILING):
@@ -275,8 +387,17 @@ async def api_def_case_summary_batch(
                 running += 1
             if sts & set(_TERMINAL):
                 executed += 1
-                if not (sts & set(_FAILING)):
+                # 「执行过」不等于「通过」：D325 前 terminal 里除去失败只剩通过，
+                # 「非失败即通过」等价于「有 passed」；加入 fake_error 后不再等价——
+                # 一条只跑出误报的用例会被算进通过率分子。所以两条都问：有 passed
+                # 且从没 failed/error（保守口径不变：历史失败不被后一次通过抹掉）。
+                if "passed" in sts and not (sts & set(_FAILING)):
                     passed += 1
+            elif sts & set(_CANCELLED):
+                # D370：有取消记录且没有一条终态结论 ⇒ 这条用例「跑过但被取消」。
+                # 与「从没跑过」（sts 为空）分开：它不进 executed（cancelled 不在
+                # _TERMINAL），只单独占 cancelled 格，让列表画得出「取消过」。
+                cancelled += 1
         n = len(cids)
         if n == 0:
             result = "none"
@@ -286,13 +407,25 @@ async def api_def_case_summary_batch(
             result = "running"
         elif passed == n:
             result = "passed"
-        elif passed:
+        elif passed and executed < n:
             result = "partial"
+        elif executed:
+            # 跑到终态但没有一条通过（全被误报规则吃掉），或全跑完且其余是误报。
+            # D325 前 terminal 里除去失败只剩通过，这两条腿不存在；若这里仍回落 "none"
+            # 会把「跑过且全是已知问题」演成「未执行」，若回落 "partial" 会把全跑完演成
+            # 「部分执行」——两条都是新造的谎，所以给它自己的值。
+            result = "fake_error"
+        elif cancelled:
+            # D370：本定义没有任何终态结论、也没有执行中，但有用例被取消过。
+            # 与 fake_error 并列而不复用它（§177.5 第 5 条：cancelled 不许进 _TERMINAL，
+            # 否则全取消的用例会落进 `elif executed → fake_error` 谎报成误报）。
+            # 只有这条（全取消、无结论）才到 cancelled；「没跑过」仍回落 none。
+            result = "cancelled"
         else:
             result = "none"
         items.append(schemas.ApiDefCaseSummaryOut(
             definition_id=def_id, case_count=n, executed=executed, passed=passed,
-            failed=failed, running=running,
+            failed=failed, running=running, cancelled=cancelled,
             case_pass_rate=(passed / n if n else 0.0), result=result,
         ))
     return schemas.ApiDefCaseSummaryBatchOut(items=items, total=len(items))
@@ -305,7 +438,8 @@ async def api_def_case_summary_batch(
     description="获取单个 API 接口定义",
     http={"method": "GET", "path": "/api-definitions/{definition_id}", "tags": ["api_test"], "status": 200},
 )
-async def api_definition_get(payload: schemas.ApiDefGetIn, ctx) -> schemas.ApiDefOut:
+async def api_definition_get(payload: schemas.ApiDefGetIn,
+                             ctx) -> schemas.ApiDefDetailOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:def:read")
     assert ctx.db is not None
@@ -316,7 +450,14 @@ async def api_definition_get(payload: schemas.ApiDefGetIn, ctx) -> schemas.ApiDe
     # 单查同样把 id→名换掉（一次带 =d 的 SELECT，不是 N+1）：
     # 出参形状与列表一致，前端详情/其它消费方不用各自再想办法认人。
     names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
-    return _out(e, owner_name=names.get(e.owner_id or ""))
+    vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+    # D333：详情回答「我关注了没 / 几个人关注」——这两问列表里算过一半（followed），
+    # 人数只在详情算，因为列表画不出这列，一页一次 COUNT 是纯浪费。
+    followed = await _followed_def_ids(ctx.db, [e.id], ctx.user_id)
+    return schemas.ApiDefDetailOut(
+        **_out(e, owner_name=names.get(e.owner_id or ""),
+               version_name=vnames.get(e.version_id or "")).model_dump(),
+        followed=e.id in followed, follower_count=await _def_follower_count(ctx.db, e.id))
 
 
 @service(
@@ -354,10 +495,18 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
         e.description = payload.description
     if payload.tags is not None:
         e.tags = join_tags(payload.tags)
+    # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
+    # D296：非空才校验存在性——null 是「解绑」，不需要一个存在的版本。
+    if payload.version_set:
+        if payload.version_id:
+            await assert_version(ctx.db, e.project_id, payload.version_id)
+        e.version_id = payload.version_id
     e.version += 1
     await ctx.db.commit()
     names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
-    return _out(e, produced=True, owner_name=names.get(e.owner_id or ""))
+    vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+    return _out(e, produced=True, owner_name=names.get(e.owner_id or ""),
+                version_name=vnames.get(e.version_id or ""))
 
 
 async def _fetch(db, project_id: str, definition_id: str) -> ApiDefinition:
@@ -554,11 +703,77 @@ async def api_definition_purge(payload: schemas.ApiDefPurgeIn, ctx) -> BaseModel
     cases = (
         await ctx.db.execute(select(ApiCase).where(ApiCase.definition_id == e.id))
     ).scalars().all()
+    # D333：关注行随对象彻底删除删净（全库无外键，级联必须写出来）。两张表都要清——定义自己的
+    # 关注行，加上那些**一起被物理删掉**的用例的关注行：漏掉后者就留下一批指向不存在用例的
+    # 关注行，而 api_case_follower 没有任何入口读得到它们（列表 join 的是活用例），孤儿行
+    # 只能占库。软删（回收）不清：恢复后关注还在。
+    if cases:
+        await ctx.db.execute(delete(ApiCaseFollower).where(
+            ApiCaseFollower.case_id.in_([c.id for c in cases])))
+    await ctx.db.execute(delete(ApiDefinitionFollower).where(
+        ApiDefinitionFollower.definition_id == e.id))
     for c in cases:
         await ctx.db.delete(c)
     await ctx.db.delete(e)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_follow",
+    description="关注接口定义（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/follow", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_definition_follow(payload: schemas.ApiDefFollowIn,
+                                ctx) -> schemas.ApiDefFollowOut:
+    """D333：关注是个人行为，但写副作用一律走写位（`api:def:update`），不借 read——
+    只读角色不该改动关注行（functional D234 同一条口径）。
+
+    回收站里的定义也能关注：用户可能就是「先盯着，等它恢复」，这与 functional 的
+    `include_recycled=True` 同款。幂等靠「先查在不在、不在才插」而不是靠 DB 报错兜——
+    复合主键撞了会抛 IntegrityError 变成 500，而重复点星是正常操作，不是服务端错误。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    existing = (await ctx.db.execute(select(ApiDefinitionFollower).where(
+        ApiDefinitionFollower.definition_id == e.id,
+        ApiDefinitionFollower.user_id == ctx.user_id))).scalar_one_or_none()
+    if existing is None:
+        ctx.db.add(ApiDefinitionFollower(definition_id=e.id, user_id=ctx.user_id,
+                                         project_id=e.project_id,
+                                         created_at=datetime.now(UTC)))
+        await ctx.db.commit()
+    return schemas.ApiDefFollowOut(
+        following=True, follower_count=await _def_follower_count(ctx.db, e.id))
+
+
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_unfollow",
+    description="取消关注接口定义（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/unfollow", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_definition_unfollow(payload: schemas.ApiDefFollowIn,
+                                  ctx) -> schemas.ApiDefFollowOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    await ctx.db.execute(delete(ApiDefinitionFollower).where(
+        ApiDefinitionFollower.definition_id == e.id,
+        ApiDefinitionFollower.user_id == ctx.user_id))
+    await ctx.db.commit()
+    return schemas.ApiDefFollowOut(
+        following=False, follower_count=await _def_follower_count(ctx.db, e.id))
 
 
 @service(
@@ -580,7 +795,9 @@ async def api_definition_restore(payload: schemas.ApiDefGetIn, ctx) -> BaseModel
     e.status = "complete" if e.request else "draft"
     await ctx.db.commit()
     names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
-    return _out(e, owner_name=names.get(e.owner_id or ""))
+    vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+    return _out(e, owner_name=names.get(e.owner_id or ""),
+                version_name=vnames.get(e.version_id or ""))
 
 
 @service(
@@ -621,6 +838,122 @@ async def api_definition_batch_restore(payload: schemas.ApiDefBatchRestoreIn, ct
     return schemas.OkOut(ok=True)
 
 
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_batch_update",
+    description="批量编辑接口定义（公开性 / 版本 / 标签增删；只影响本项目正常且可见的定义，"
+                "移模块走 api_definition_batch_move，改内容不算批量编辑）",
+    http={"method": "POST", "path": "/api-definitions/batch-update", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_definition_batch_update(payload: schemas.ApiDefBatchUpdateIn,
+                                      ctx) -> schemas.ApiDefBatchUpdateOut:
+    """D332：一条 UPDATE 覆盖选中的正常接口定义（MS `/definition/batch/edit` 等价面）。
+
+    口径逐条都有测试（`tests/test_d332_api_def_batch_ops.py`）：
+    - **至少给一个字段**：`project_public` / `version_set` / `tags_add` / `tags_remove`
+      全缺 → 422。空列表按「没给」算，所以「只给了 tags_add=[]」也是 422——它什么都改不了，
+      此时回 affected=N 是在说假话（D232 那条 `empty_update` 的同一条理由）。
+    - **重复 id → 422 整批不动**（D251 批量回收同尺：同一接口改两次没有第二种语义）。
+    - **缺行/已回收 → 404 且列出缺的 ids**：分母用「用户勾的那批」，不许悄悄缩成
+      「能改的那几条」。可见性逐行走 `assert_row_visible`——私有定义对非管理员不可见时，
+      批量口不是绕过它的后门（与批量回收同一条）。「整批一行都不动」由 `get_db` 的
+      `async with` 兜：抛错时未 commit 的改动一律作废，所以验与写并成一个循环
+      并不削弱这条保证（分两轮只是看着像有前置校验，实际多出来的那一轮什么也没多挡）。
+    - **version 逐行 +1**：`version` 是乐观锁整数，单条 PATCH 每次 +1；批量不改就等于
+      让「刚被批量改过」在别人的编辑请求里看不出来，下一次单条保存会覆盖掉这次批量。
+    - **标签是增删不是覆盖**：`tags=["回归"]` 这种覆盖写法会静默清掉 N 行各自的标签。
+      增删走 shared.tags 的口径（去空白、去重保序、空 = None），超长同样 422。
+    - **一次循环一次 commit**：批量编辑是纯改列，没有「前一半成功也有意义」这种中间态，
+      所以不许逐行 commit（半批改完再报错最难收拾）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    tags_add = [t for t in (payload.tags_add or []) if (t or "").strip()]
+    tags_remove = [t for t in (payload.tags_remove or []) if (t or "").strip()]
+    if (payload.project_public is None and not payload.version_set
+            and not tags_add and not tags_remove):
+        raise ApiError("empty_update", "至少指定公开性、所属版本或标签增删", 422, {})
+    uniq = list(dict.fromkeys(payload.definition_ids))
+    if len(uniq) != len(payload.definition_ids):
+        raise ApiError("validation_failed", "definition_ids 不能重复", 422,
+                       {"definition_ids": payload.definition_ids})
+    # 版本只验「给的那个」：null 是解绑，不需要一个存在的版本（同单条 D296 那句）
+    if payload.version_set and payload.version_id:
+        await assert_version(ctx.db, payload.project_id, payload.version_id)
+    rows = (await ctx.db.execute(select(ApiDefinition).where(
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.id.in_(uniq),
+    ).order_by(ApiDefinition.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status == "recycled"]
+    if missing:
+        raise ApiError("not_found", "接口定义不存在", 404, {"definition_ids": missing})
+    for r in rows:
+        # 可见性在写入之前逐行走：批量口不是私有条目的后门
+        assert_row_visible(r, ctx, what="接口定义不存在")
+        if payload.project_public is not None:
+            r.project_public = payload.project_public
+        if payload.version_set:
+            r.version_id = payload.version_id
+        if tags_add or tags_remove:
+            cur = split_tags(r.tags)
+            drop = {(t or "").strip() for t in tags_remove}
+            merged = [t for t in cur if t not in drop]
+            for t in tags_add:
+                v = t.strip()
+                if v not in merged:
+                    merged.append(v)
+            r.tags = join_tags(merged)
+        r.version += 1
+    await ctx.db.commit()
+    return schemas.ApiDefBatchUpdateOut(ok=True, affected=len(rows))
+
+
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_batch_move",
+    description="批量把接口定义移动到模块（module_id=null = 移到未分类；全有或全无："
+                "任一不存在/已回收/不可见 → 404 整批不动）",
+    http={"method": "POST", "path": "/api-definitions/batch-move", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_definition_batch_move(payload: schemas.ApiDefBatchMoveIn,
+                                    ctx) -> schemas.ApiDefBatchMoveOut:
+    """D332：模块维度的「移动」这一半（对照 ui_case_batch_move / adb_case_batch_move）。
+
+    与单条 PATCH 的 module_id 同口径：目标模块只验**存在与项目归属**（`_mod`），
+    不额外禁「回收站里的模块」——单条移动今天也不禁，两处口径不许分叉（ui 那条同名理由）。
+    跨项目的模块 id 在这里必须 404：否则「批量移动」成了往别人项目塞东西的后门。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.definition_ids))
+    if len(uniq) != len(payload.definition_ids):
+        raise ApiError("validation_failed", "definition_ids 不能重复", 422,
+                       {"definition_ids": payload.definition_ids})
+    if payload.module_id is not None:
+        await _mod(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(ApiDefinition).where(
+        ApiDefinition.project_id == payload.project_id,
+        ApiDefinition.id.in_(uniq),
+    ).order_by(ApiDefinition.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status == "recycled"]
+    if missing:
+        raise ApiError("not_found", "接口定义不存在", 404, {"definition_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="接口定义不存在")
+        r.module_id = payload.module_id
+        r.version += 1
+    await ctx.db.commit()
+    return schemas.ApiDefBatchMoveOut(ok=True, moved=len(rows))
+
+
 # —— 调试执行（T8）：传输钩子仅供测试注入（与 tasks.set_gateway_factory 同款） ——
 _transport_factory: Callable[[], Any] | None = None
 
@@ -639,6 +972,173 @@ async def _resolve_via_registry(ctx, project_id: str, env_id: str | None):
         raise ApiError("internal_error", "env_resolve 未注册（服务尚未初始化完成）", 500)
     out = await spec.handler(spec.model.model_validate({"project_id": project_id, "env_id": env_id}), ctx)
     return dict(out.model_dump())
+
+
+def _resp_view(result) -> dict:
+    """后置脚本看的响应快照：与场景 assert/extract 的 last_response 同形。"""
+    return {"status": result.status, "headers": result.headers, "body": result.body_text,
+            "elapsed_ms": result.elapsed_ms}
+
+
+async def _fake_error_rules(ctx, project_id: str, env: dict) -> list:
+    """取本项目启用中的误报规则（D325）；环境没开判定就一条都不查。
+
+    「没开就不查」不是省事的借口，是要钉住的口径：误报判定默认关闭，若每条规则都
+    预取，等于让 100% 的执行替一个没人用的功能付一趟库往返（净退化）。
+    """
+
+    flags = config_flags(env.get("fake_error"))
+    if not flags["enabled"]:
+        return []
+    from app.core.registry import REGISTRY
+
+    spec = REGISTRY.get("fake_error_rules")
+    if spec is None:  # 装配错，与 env_resolve 同款：大声 500，不静默降级成「没有规则」
+        raise ApiError("internal_error", "fake_error_rules 未注册（服务尚未初始化完成）", 500)
+    out = await spec.handler(spec.model.model_validate({"project_id": project_id}), ctx)
+    return rules_from_dicts(out.items)
+
+
+def _apply_env_timeouts(req: dict, env: dict, explicit: bool) -> None:
+    """D395：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。"""
+    if explicit:
+        return
+    timeouts = env.get("timeouts") or {}
+    if isinstance(timeouts, dict) and timeouts:
+        req["timeouts"] = dict(timeouts)
+    elif env.get("timeout_ms"):
+        req["timeout_ms"] = env["timeout_ms"]
+
+
+async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
+                           chain: list[str], transport, fe_rules: list | None = None,
+                           extractors: list | None = None):
+    """环境层 → 一次真实请求（域名 / 前置脚本 / HTTP 配置 / 后置脚本 / 用例提取器）。
+
+    这一处是「单接口调试」与「用例运行」共用的唯一执行形状：两套各写一遍的话，
+    域名或脚本在一条路上生效、另一条路上不生效，报告会给出两种自相矛盾的结论。
+
+    失败口径：
+    - 相对路径但没有域名 → 422（配置缺失，明确说哪一层没配）；
+    - 前置脚本失败 → 422 且**不发请求**（拿半个模板打目标系统，坏了也算它头上）；
+    - 后置脚本失败 → 请求已成功，但追加一条 `scope=env` 的失败断言行，run 判失败
+      （响应证据仍完整保留，不是把请求判成网络失败）。
+    - 误报判定（D325）在后置脚本之前做：规则免罪的是**目标系统的响应**，环境后置
+      脚本失败是本平台自己的执行失败，不该由一条响应正则一起免掉。所以脚本一旦失败，
+      已得出的误报结论作废。
+    - 提取器（D356）在 `run_api` 之后、**误报判定之前**作用，且只在**真的收到响应**时作用
+      （没有响应就没有「从响应里取」）：它写 `result.extracted` + 追加 `scope=extract`
+      证据行，取到的变量并进返回的变量表（返回值在最后一刻才合并，后置脚本读到的变量表
+      与本次改动前逐字相同）。
+      为什么必须在判定之前：`decide()` 用 `passed=result.passed()` 选门，而 `passed()` 读
+      的就是 assertions 里的行——提取失败行晚追加一步，「断言全过 + 提取失败」就会被
+      `higher_than_success` 免罪，而那条门的前提是「本来通过」。与引擎侧 `_send`
+      （提取行先进 rows 再判定）同一口径。
+      它读的是 status/headers/body_text 三个原始字段，后置脚本改不到（脚本只写变量），
+      所以提前一步不改变提取依据。
+    """
+    try:
+        req["url"] = apply_domain(req.get("url") or "", env.get("domains"), chain)
+    except DomainMissing as e:
+        raise ApiError("validation_error", str(e), 422) from e
+    http_opts = env.get("http") or {}
+    # D395：环境证书配置（mTLS / 自定义 CA）→ SSLContext；没有配时保持 None，旧行为不变。
+    ssl_ctx = None
+    cert_material = env.get("certificate") or {}
+    if cert_material.get("cert_pem") or cert_material.get("ca_pem"):
+        try:
+            ssl_ctx = build_client_ssl_context(
+                verify=bool(http_opts.get("verify_ssl", True)),
+                ca_pem=cert_material.get("ca_pem"),
+                cert_pem=cert_material.get("cert_pem"),
+                key_pem=cert_material.get("key_pem"),
+                key_password=cert_material.get("key_password"),
+                http2=bool(http_opts.get("http2", False)),
+            )
+        except TlsMaterialError as e:
+            raise ApiError("validation_error", "环境证书配置无效：" + str(e), 422) from e
+    variables, setup_logs, setup_err = run_phase(
+        {"scripts": env.get("scripts") or {}}, "setup", variables=dict(variables))
+    if setup_err:
+        detail = "；脚本日志：" + " / ".join(setup_logs[-5:]) if setup_logs else ""
+        raise ApiError("validation_error", "环境前置脚本执行失败：" + setup_err + detail, 422)
+    # D358：hosts 域名→IP 绑定。只在调用方**没自带 transport**（生产路径，transport=None）时
+    # 建——测试双打（MockTransport）/ 性能腿的既有注入优先，不被环境 hosts 覆盖。verify/http2
+    # 取环境 HTTP 配置，与执行核自建 client 的口径一致；hosts 为空时 build_hosts_transport
+    # 返回 None，逐字沿用旧行为；但配了证书时必须建（让 mTLS/自定义 CA 有地方生效）。
+    effective_transport = transport
+    if effective_transport is None:
+        from app.shared.hosts_transport import build_hosts_transport
+        hosts_map = {str(h): str(t) for h, t in (env.get("hosts") or []) if h and t}
+        effective_transport = build_hosts_transport(
+            hosts_map or None,
+            verify=bool(http_opts.get("verify_ssl", True)),
+            http2=bool(http_opts.get("http2", False)),
+            tls=ssl_ctx)
+    result = await run_api(req, variables=variables, transport=effective_transport,
+                           http_options=http_opts, env_auth=env.get("auth") or None,
+                           ssl_context=ssl_ctx)
+    # 提取器（D356 + D395 环境级）：网络失败时不作用——没有响应就没有「从响应里取」，而
+    # ok=False 已经把这次执行判负了，再补一条「提取失败」只会把「靶场没起」说成「提取器写错」。
+    #
+    # **位置关键：必须在误报判定之前。** `decide(passed=result.passed())` 读的正是
+    # assertions 里的每一行，而提取失败行就追加在 assertions 里；放在判定之后会得到
+    # 「断言全过、提取失败」的运行被 `higher_than_success` 免罪——那条门的口径是
+    # 「本来通过」，而带一条失败提取的运行**不通过**。引擎侧（handlers._send）本来就是
+    # 「提取行先进 rows、再判定」，两边同一口径。环境级提取排在用例提取之前，用例/步骤
+    # 同名变量后写覆盖前者（请求级优先于环境级）。
+    #
+    # 变量则**留到最后**再合并：后置脚本看到的变量表与本次改动前逐字相同（只有 setup 层），
+    # 提取结果不参与它自己的清理脚本——那是另一件事，不在这一刀里顺手改执行语义。
+    extract_vars: dict[str, str] = {}
+    all_extractors = list(env.get("extractors") or []) + list(extractors or [])
+    if result.ok and all_extractors:
+        extract_vars = apply_extractors(result, all_extractors)
+    # D395：环境级全局断言，对每次响应求值；失败使本次执行判 fail（不是 error），
+    # 且不让误报规则把环境配置错误免罪。
+    env_assert_failed = False
+    env_assertions = list(env.get("assertions") or [])
+    if result.ok and env_assertions:
+        assert result.status is not None
+        view = ResponseView(status=result.status, headers=result.headers,
+                            body_text=result.body_text, elapsed_ms=result.elapsed_ms)
+        env_rows = evaluate(env_assertions, view, variables={**variables, **extract_vars})
+        for row in env_rows:
+            row["scope"] = "env"
+            if not row.get("passed"):
+                env_assert_failed = True
+        result.assertions = list(result.assertions or []) + env_rows
+    report = None
+    if result.ok and fe_rules and not env_assert_failed:
+        report = decide(fe_rules, response_view(result),
+                        flags=config_flags(env.get("fake_error")), passed=result.passed())
+    if result.ok:
+        variables, teardown_logs, teardown_err = run_phase(
+            {"scripts": env.get("scripts") or {}}, "teardown", variables=variables,
+            last_response=_resp_view(result))
+        if teardown_err:
+            result.assertions = list(result.assertions or []) + [{
+                "type": "env_script", "path": "teardown", "passed": False,
+                "expected": "环境后置脚本执行成功",
+                "actual": teardown_err + ("；日志：" + " / ".join(teardown_logs[-5:])
+                                          if teardown_logs else ""),
+                "error": None, "scope": "env",
+            }]
+        elif report is not None and report.ok_to_mark:
+            result.fake_error = report.as_record()
+            # 证据行进断言表（同 env_script 行的先例）：误报必须可解释，光一个状态字
+            # 回答不了「凭哪条规则、比的是哪一段」。passed=True 是刻意的——这条不是
+            # 断言门，置 False 会把「误报但断言本来通过」那种运行改判成失败。
+            result.assertions = list(result.assertions or []) + [{
+                "type": "fake_error", "path": "误报规则", "passed": True,
+                "expected": "命中已知误报规则：" + "、".join(report.hit_names),
+                "actual": "、".join(sorted({SUBJECT_LABELS.get(h.subject, h.subject)
+                                            + "（" + MATCH_TYPE_LABELS.get(h.match_type, h.match_type)
+                                            + "）" for h in report.hits})),
+                "error": None, "scope": "fake_error",
+            }]
+    # 提取到的变量在最后合并（见上面那段：脚本先、提取后，且失败时 extract_vars 是空字典）
+    return result, req, {**variables, **extract_vars}
 
 
 async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
@@ -677,11 +1177,17 @@ async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
     own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
     own_keys = {k.lower() for k, _v in own}
     req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
-    if env["timeout_ms"] and not explicit_timeout:
-        req["timeout_ms"] = env["timeout_ms"]
+    _apply_env_timeouts(req, env, explicit_timeout)
     transport = _transport_factory() if _transport_factory else None
+    chain = await module_chain(ctx.db, project_id, defn.module_id)
+    fe_rules = await _fake_error_rules(ctx, project_id, env)
     try:
-        result = await run_api(req, variables=variables, transport=transport)
+        # 第三值是**终态变量表**（含 D356 提取器取到的值）。单用例这条路上没有「下一步」
+        # 可喂，所以这里刻意丢弃——提取结论的消费点是 result.extracted 与断言表证据行
+        # （报告回显），场景那条路（腿 B）才把变量回传给 ctx.vars。
+        result, req, _vars = await _run_env_request(
+            req, env=env, variables=variables, chain=chain, transport=transport,
+            fe_rules=fe_rules, extractors=list(cs.extractors or []))
     except MissingVar as e:
         raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
     except ValueError as e:
@@ -717,6 +1223,7 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         req.setdefault("url", e.path)
         explicit_timeout = True  # 定义内 request 已含显式 timeout 默认值
         subject_type, subject_id, subject_name = "api_definition", e.id, e.name
+        chain = await module_chain(ctx.db, payload.project_id, e.module_id)
     elif payload.case_id is not None:
         # D228：用例执行链抽成 _execute_case，与 api_case_run 共用（一次真实发送 + 落 run）
         result, req, env_name, subject_name = await _execute_case(
@@ -727,20 +1234,24 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             subject_id=payload.case_id, subject_name=subject_name,
             env_id=payload.env_id, env_name=env_name,
             trigger="agent" if ctx.entry == "agent" else "debug",
-            result=result, request_snapshot=req, created_by=ctx.user_id)
+            result=result, request_snapshot=req, request_snapshot_grade="half",
+            created_by=ctx.user_id)
         await ctx.db.commit()
         return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                                 status=result.status, headers=result.headers,
                                 body_text=result.body_text, truncated=result.truncated,
                                 body_size=result.body_size, elapsed_ms=result.elapsed_ms,
                                 error=result.error, assertions=result.assertions,
-                                env_name=env_name)
+                                env_name=env_name, run_status=rec.status,
+                                fake_error=result.fake_error, extracted=result.extracted)
     else:
         ro = payload.request
         assert ro is not None
         req = ro.model_dump(exclude_none=True)
         explicit_timeout = "timeout_ms" in (ro.model_fields_set or set())
         subject_type, subject_id, subject_name = "inline", "inline", "临时请求"
+        # 临时请求没有自己的模块；若归属到某个定义（草稿调试）就借它的模块链取域名
+        chain = []
         if payload.subject_definition_id is not None:
             # 草稿调试也要出现在接口行的「最近结果」里：归属到定义，但跑的仍是编辑器里的请求
             owner = await _fetch(ctx.db, payload.project_id, payload.subject_definition_id)
@@ -748,6 +1259,7 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             if owner.status == "recycled":
                 raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": owner.id})
             subject_type, subject_id, subject_name = "api_definition", owner.id, owner.name
+            chain = await module_chain(ctx.db, payload.project_id, owner.module_id)
     env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
     # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
@@ -756,11 +1268,13 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
     own_keys = {k.lower() for k, _v in own}
     req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
-    if env["timeout_ms"] and not explicit_timeout:
-        req["timeout_ms"] = env["timeout_ms"]
+    _apply_env_timeouts(req, env, explicit_timeout)
     transport = _transport_factory() if _transport_factory else None
+    fe_rules = await _fake_error_rules(ctx, payload.project_id, env)
     try:
-        result = await run_api(req, variables=variables, transport=transport)
+        result, req, _vars = await _run_env_request(
+            req, env=env, variables=variables, chain=chain, transport=transport,
+            fe_rules=fe_rules)
     except MissingVar as e:
         raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
     except ValueError as e:
@@ -771,11 +1285,13 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
                          subject_id=subject_id, subject_name=subject_name,
                          env_id=payload.env_id, env_name=env["env_name"],
                          trigger="agent" if ctx.entry == "agent" else "debug",
-                         result=result, request_snapshot=req, created_by=ctx.user_id)
+                         result=result, request_snapshot=req, request_snapshot_grade="half",
+            created_by=ctx.user_id)
     await ctx.db.commit()
     return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                              status=result.status, headers=result.headers,
                              body_text=result.body_text, truncated=result.truncated,
                              body_size=result.body_size, elapsed_ms=result.elapsed_ms,
                              error=result.error, assertions=result.assertions,
-                             env_name=env["env_name"])
+                             env_name=env["env_name"], run_status=rec.status,
+                             fake_error=result.fake_error, extracted=result.extracted)

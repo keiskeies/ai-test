@@ -194,16 +194,28 @@ async def _send_http(channel_type: str, config: dict[str, Any], markdown: str) -
                           error=type(e).__name__ + ": " + str(e)[:ERR_CAP])
 
 
-def _smtp_send(config: dict[str, Any], markdown: str) -> str:
-    """同步 smtplib 发送体（跑在 asyncio.to_thread 里）；超时靠 socket timeout。"""
+def _smtp_send(config: dict[str, Any], markdown: str,
+               to_addrs: list[str] | None = None) -> str:
+    """同步 smtplib 发送体（跑在 asyncio.to_thread 里）；超时靠 socket timeout。
+
+    D320 `to_addrs`：**解出来的收件人**（订阅接收人的 IAM 邮箱）优先，没传才回落
+    config["to_addr"]。回落分支保持原样是为了不打扰既有调用方——渠道页的「测试发送」、
+    run 终态摘要、计划报告摘要都没有「订阅」这个概念，它们发给谁由渠道自己的配置决定。
+    传进来的地址**只**来自 app_user.email（见 subscription_hooks 口径②）：请求体里
+    没有任何字段能把一个地址递到这里，否则平台就成了开放中继（D319 同族）。
+    """
     host = str(config.get("smtp_host") or config.get("host") or "")
     if not host:
         raise ValueError("邮箱渠道配置缺少 smtp_host")
     port = int(config.get("smtp_port") or config.get("port") or 465)
     use_ssl = bool(config.get("use_ssl", port == 465))
     use_tls = bool(config.get("use_tls", not use_ssl))
-    to = config.get("to_addr")
-    tos = to if isinstance(to, list) else [t.strip() for t in str(to or "").replace(";", ",").split(",") if t.strip()]
+    resolved = [str(a).strip() for a in (to_addrs or []) if str(a or "").strip()]
+    if resolved:
+        tos: list[str] = list(dict.fromkeys(resolved))
+    else:
+        to = config.get("to_addr")
+        tos = to if isinstance(to, list) else [t.strip() for t in str(to or "").replace(";", ",").split(",") if t.strip()]
     if not tos:
         raise ValueError("邮箱渠道配置缺少 to_addr")
     msg = EmailMessage()
@@ -233,10 +245,11 @@ def _smtp_send(config: dict[str, Any], markdown: str) -> str:
     return (str(code) + " " + repr(data))[:RAW_CAP]
 
 
-async def _send_email(config: dict[str, Any], markdown: str) -> SendResult:
+async def _send_email(config: dict[str, Any], markdown: str,
+                      to_addrs: list[str] | None = None) -> SendResult:
     t0 = time.perf_counter()
     try:
-        raw = await asyncio.to_thread(_smtp_send, config, markdown)
+        raw = await asyncio.to_thread(_smtp_send, config, markdown, to_addrs)
         return SendResult(ok=True, latency_ms=int((time.perf_counter() - t0) * 1000), raw=raw)
     except Exception as e:  # noqa: BLE001  同款吸收（socket 挂起/拒绝不许冒泡）
         return SendResult(ok=False, latency_ms=int((time.perf_counter() - t0) * 1000),
@@ -250,8 +263,14 @@ def _channel_parts(channel: Any) -> tuple[str, dict[str, Any]]:
     return str(getattr(channel, "type", "") or ""), dict(getattr(channel, "config", None) or {})
 
 
-async def send(channel: Any, markdown: str) -> SendResult:
-    """按渠道类型发送一条 Markdown 通知；**永不抛**——一切失败回 SendResult(ok=False, error=…)。"""
+async def send(channel: Any, markdown: str,
+               to_addrs: list[str] | None = None) -> SendResult:
+    """按渠道类型发送一条 Markdown 通知；**永不抛**——一切失败回 SendResult(ok=False, error=…)。
+
+    D320 `to_addrs` 只对 EMAIL 有意义（解出来的收件人邮箱），其余四类渠道的「发给谁」写在
+    config 的 url/token 里（那个群/机器人），传了也不改变目标——不做「静默收下但不起作用」的
+    参数：那会让调用方以为自己在控制收件人。
+    """
     ctype, config = _channel_parts(channel)
     try:
         config = decrypt_config(config)
@@ -259,7 +278,7 @@ async def send(channel: Any, markdown: str) -> SendResult:
         return SendResult(ok=False, error=DECRYPT_FAILED)
     try:
         if ctype == "EMAIL":
-            return await _send_email(config, markdown)
+            return await _send_email(config, markdown, to_addrs)
         if ctype in ("WEBHOOK", "DINGTALK", "WECOM", "FEISHU"):
             return await _send_http(ctype, config, markdown)
         return SendResult(ok=False, error="ValueError: 未知渠道类型：" + ctype)

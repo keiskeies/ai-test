@@ -3,25 +3,36 @@
 // （deleteHint 写明），不承诺「资产转未分类」。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Drawer, Input, Modal, Progress, Select, Space, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Checkbox, Drawer, Input, Modal, Progress, Segmented, Select, Space, Table,
+  Tag, Tooltip, Typography, message,
 } from "antd";
-import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import {
+  ChartOutlined, ExportOutlined, ImportOutlined, LayersOutlined, NodeIndexOutlined,
+  PlusOutlined, ReloadOutlined, StarOutlined, TableOutlined,
+} from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
-import { FilterBar } from "../ui/Toolbar";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
 import {
-  CASE_STATUS_OPTIONS, functionalApi, type CaseBatchCopyBody, type CaseBatchUpdateBody, type CaseRow,
+  CASE_STATUS_OPTIONS, caseStatusLabel, functionalApi, type CaseBatchCopyBody, type CaseBatchUpdateBody, type CaseRow,
   type CaseStats, type CaseStatsGroupBy, type CaseStep, type FunctionalModuleNode,
 } from "../api/functional";
+// D295：项目版本（用例的版本列/表单下拉/列表筛选共用一处口径：只列 open 版本）。
+import { versionApi, type VersionOption } from "../api/version";
+import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
+// D318：脑图入口受项目应用开关 minder.enable 管。
+import { useAppEnabled } from "../shared/projectApps";
 import { projectMetaApi, type TemplateDetail, type TemplateField, type TemplateItem } from "../api/projectMeta";
 import CustomFieldForm from "../ui/CustomFields";
 import { downloadBlob } from "../api/ImportWizard";
@@ -33,6 +44,10 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilt
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+// D291：MS v2 列表的「用例状态」列。流程轴（与 status=回收站位分开），三态全画。
+const CASE_STATUS_COLOR: Record<string, string> = {
+  prepare: "default", underway: "processing", completed: "success",
+};
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
 // D219：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站独有的
@@ -43,6 +58,8 @@ const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
   { key: "review", label: "评审结果" },
   { key: "tags", label: "标签" },
   { key: "prio", label: "优先级" },
+  { key: "case_status", label: "用例状态" },
+  { key: "version", label: "版本" },
   { key: "module", label: "模块" },
   { key: "description", label: "用例描述" },
   { key: "exec", label: "执行结果" },
@@ -126,6 +143,9 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
   const [ownerId, setOwnerId] = useState<string | null>(null);
   // D283：标签
   const [tags, setTags] = useState<string[]>([]);
+  // D295：版本（null = 不绑版本；下拉只列 open 版本）
+  const [versionId, setVersionId] = useState<string | null>(null);
+  const [versions, setVersions] = useState<VersionOption[]>([]);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [tpl, setTpl] = useState<TemplateDetail | null>(null);
@@ -158,6 +178,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
     setModuleId(editing?.module_id ?? null);
     setOwnerId(editing?.owner_id ?? null);
     setTags(editing?.tags ?? []);
+    setVersionId(editing?.version_id ?? null);
     setPrecondition(editing?.precondition ?? "");
     setSteps((editing?.steps ?? []).map((s) => ({ ...s, key: nextStepKey() })));
     setRemark(editing?.remark ?? "");
@@ -166,6 +187,10 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
     setTemplates([]);
     setTpl(null);
     setCustom({});
+    // D295：版本下拉与模板并行取（版本取不到不影响写用例：下拉为空 = 不绑版本）
+    void (async () => {
+      try { setVersions(await versionApi.options(projectId)); } catch { setVersions([]); }
+    })();
     void (async () => {
       try {
         const r = await projectMetaApi.templates(projectId, "functional");
@@ -201,6 +226,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
           case_status: caseStatus,
           owner_id: ownerId, owner_set: true,
           tags,
+          version_id: versionId, version_set: true,
           module_id: moduleId, module_set: true, template_id: templateId, custom_fields: custom,
         });
       } else {
@@ -210,6 +236,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
           case_status: caseStatus,
           owner_id: ownerId,
           tags,
+          version_id: versionId,
           module_id: moduleId, template_id: templateId, custom_fields: custom,
         });
       }
@@ -332,6 +359,14 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
               <Select data-testid="fc-field-status" style={{ width: "100%" }} value={caseStatus}
                 onChange={setCaseStatus} options={CASE_STATUS_OPTIONS} />
             </EditorField>
+            <EditorField label="版本" hint="留空 = 不绑版本；默认取项目最新版本">
+              <Select data-testid="fc-field-version" allowClear style={{ width: "100%" }}
+                value={versionId ?? undefined} placeholder="不绑版本"
+                onChange={(v) => setVersionId(v ?? null)}
+                options={versions.map((v) => ({
+                  value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                }))} />
+            </EditorField>
             <EditorField label="模板" hint="编辑时不可换模板（字段定义会变）">
               <Select data-testid="fc-field-template" style={{ width: "100%" }} value={templateId || undefined}
                 loading={loading} disabled={Boolean(editing)}
@@ -378,6 +413,8 @@ function CasesList() {
   const canDelete = can(perms, "functional:case:delete");
   const canModuleCreate = can(perms, "functional:module:create");
   const canModuleDelete = can(perms, "functional:module:delete");
+  // D318：项目应用开关 minder.enable 管脑图入口（默认关）。取不到按开，见 shared/projectApps.ts。
+  const minderOn = useAppEnabled(pid, "minder.enable");
 
   const [tree, setTree] = useState<FunctionalModuleNode[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -401,11 +438,53 @@ function CasesList() {
   const [keyword, setKeyword] = useState("");
   // D283：标签精确筛选（与关键字/优先级并行）
   const [tagFilter, setTagFilter] = useState("");
+  // 标签框的草稿。原来用 defaultValue（非受控），「重置筛选」清得掉状态却清不掉框里的字——
+  // 一个能设不能复原的把手比没有更糟。改受控后两者同一真相。
+  const [tagDraft, setTagDraft] = useState("");
   const [priority, setPriority] = useState<string | undefined>();
+  // D295：版本筛选（undefined = 全部版本）+ 下拉候选（只列 open 版本）
+  // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
+  // URL 只做「进场口径」：版本视图页的「查看」带 ?version_id= 跳过来时写进全局一次。
+  const [sp] = useSearchParams();
+  const gvVersion = useCurrentVersion(pid);
+  const setGvVersion = useGlobalVersion((s) => s.setVersion);
+  // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
+  // 否则会拿旧项目的版本 id 去筛，界面上看就是「这个项目的用例全没了」。
+  const bindGv = useGlobalVersion((s) => s.bind);
+  useEffect(() => { bindGv(pid); }, [bindGv, pid]);
+  const versionFilter = gvVersion ?? undefined;
+  useEffect(() => {
+    const v = sp.get("version_id");
+    if (v) setGvVersion(v);
+  }, [sp, setGvVersion]);
+  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   // D234：「我关注的」是后端视图轴（与模块/关键词/高级搜索并行 AND），不做本地过滤。
   const [followedOnly, setFollowedOnly] = useState(false);
+  // 快捷筛选收进「筛选」弹层（5 个件平铺约 620px，加上三件套必然折行）。
+  // 版本是全局 store 里的「当前工作版本」，重置时一并回到「全部版本」——
+  // 它在面板里就是一个可见条件，留着不清会让「重置」看起来只做了一半。
+  const quickActive = [!!keyword, !!priority, !!versionFilter, !!tagFilter, followedOnly]
+    .filter(Boolean).length;
+  const resetQuick = (): void => {
+    setKwDraft(""); setKeyword("");
+    setPriority(undefined); setGvVersion(null);
+    setTagDraft(""); setTagFilter(""); setFollowedOnly(false);
+    setCurrent(1);
+  };
   // D268：脑图是模块树 + 便签 + 用例叶的另一个视图，不改列表面板。
-  const [mindOpen, setMindOpen] = useState(false);
+  // D297：对齐 MS 的「列表 / 脑图」双视图——脑图占满右栏（原来是 760 的抽屉，
+  // 层级一深就得横向拖着看），左树照旧在侧边；全屏只收起左树，不动站内顶栏。
+  const [view, setView] = useState<"list" | "mind">("list");
+  const [mindFull, setMindFull] = useState(false);
+  // 脑图首开才拉数据（列表视图不该为一个没打开的视图付一次请求）；开过就保活，
+  // 切回列表再切回来时不丢展开状态、也不把用户刚拖过的节点重排一次。
+  const [mindMounted, setMindMounted] = useState(false);
+  // view 是用户的意图，minderOn 是项目让不让：**两者都成立才真在看脑图**。
+  // 只写 view === "mind" 会漏掉「脑图开着时管理员把开关关了」这一格：那一帧列表面板按
+  // view === "list" 不画、脑图面板按 minderOn 也不画，右栏整片空白（连回不去的空白）。
+  // 派生而不是写回 state：开关是别人手里的，不该拿它去改用户的视图选择——万一又打开，
+  // 人还回到自己那格脑图。
+  const showMind = minderOn && view === "mind";
   // D219：高级搜索条件组 + 列设置偏好（键 functional_case，与后端 view_type 同字）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("functional_case",
@@ -417,11 +496,23 @@ function CasesList() {
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
   // D232：批量编辑（优先级/模块）。勾选只在「有写位 + 非回收站」时出现；
-  // 每次列表重取都清空勾选——不在看不见的行上暗改（不假装跨页全选）。
+  // 每次列表重取都清空勾选——不在看不见的行上暗改（D395 起「选择所有数据」是显式例外：
+  // 用户主动选了跨页全量，切页保留；换筛选则退出并清空）。
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  // D395：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 用筛选指纹判定「是否换了筛选」：筛选项的任何一处变化都必须退出全选模式，
+  // 否则批量接口会拿旧条件的 id 去改新筛选结果（比「只选前一页」更糟的静默错）。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchPrio, setBatchPrio] = useState<string | undefined>();
   const [batchModule, setBatchModule] = useState("__keep__");
+  // D330：需求单号两个态——文本框「留空 = 不改」，清空必须是显式勾选。
+  // 为什么不能只靠文本框：弹窗打开时它是空的，「用户没填」与「用户要解绑」画出来一模一样。
+  const [batchDemand, setBatchDemand] = useState("");
+  const [batchDemandClear, setBatchDemandClear] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
   // D233：批量复制。模块默认「保持原模块」；后缀留空 = 副本与源同名（后端上限 255）。
   const [copyOpen, setCopyOpen] = useState(false);
@@ -432,6 +523,10 @@ function CasesList() {
   const [importing, setImporting] = useState(false);
   const [importErrs, setImportErrs] = useState<{ message: string; rows: { row: number; message: string }[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // D339：`.xmind` 往返。脑图的错误定位是「模块/用例名」路径而不是行号，所以单独一份 state。
+  const [xmindImporting, setXmindImporting] = useState(false);
+  const [xmindErrs, setXmindErrs] = useState<{ message: string; rows: { path: string; message: string }[] } | null>(null);
+  const xmindRef = useRef<HTMLInputElement>(null);
   // D236：统计弹层。分组轴三选一；范围跟随当前视图（正常/回收站）。
   const [statsOpen, setStatsOpen] = useState(false);
   const [statsGroup, setStatsGroup] = useState<CaseStatsGroupBy>("priority");
@@ -451,6 +546,12 @@ function CasesList() {
     }
   }, [pid, inRecycled]);
   useEffect(() => { void loadTree(); }, [loadTree]);
+  // D295：版本筛选的候选（版本管理关掉/无权限时下拉为空，筛选自然不出现）
+  useEffect(() => {
+    void (async () => {
+      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
+    })();
+  }, [pid]);
   useEffect(() => {
     void (async () => {
       try {
@@ -461,18 +562,32 @@ function CasesList() {
     })();
   }, [pid]);
 
+  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用，
+   *  避免两条路径各拼一套参数、筛出两份不同的集合。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, module_id: selected ?? undefined, priority,
+    keyword: keyword || undefined, tag: tagFilter || undefined,
+    version_id: versionFilter,
+    recycled: inRecycled, current: currentArg, size: sizeArg,
+    ...(followedOnly ? { followed_by_me: true } : {}),
+    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+  }), [pid, selected, priority, keyword, tagFilter, versionFilter, inRecycled, advFilter, followedOnly]);
+  /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, selected, priority, keyword, tagFilter, versionFilter,
+    inRecycled, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
-    setSelectedIds([]); // D232：结果集变了，勾选作废（只对眼前这批行负责）
+    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+    }
+    // D232：结果集变了，勾选作废（只对眼前这批行负责）；全选模式是显式例外。
+    if (!selAllRef.current) setSelectedIds([]);
     try {
-      const r = await functionalApi.listCases({
-        project_id: pid, module_id: selected ?? undefined, priority,
-        keyword: keyword || undefined, tag: tagFilter || undefined,
-        recycled: inRecycled, current, size: pageSize,
-        ...(followedOnly ? { followed_by_me: true } : {}),
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
-      });
+      const r = await functionalApi.listCases(buildListQuery(pageSize, current));
       setRows(r.items);
       setTotal(r.total);
       setShownRecycled(inRecycled);
@@ -481,7 +596,7 @@ function CasesList() {
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, selected, priority, keyword, tagFilter, inRecycled, current, pageSize, advFilter, followedOnly]);
+  }, [buildListQuery, filterSig, inRecycled, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
 
   // D277：当前页评审/执行结论一次批量取（rows 身份变化 = 任何刷新/翻页/筛选）。
@@ -584,6 +699,44 @@ function CasesList() {
     } catch { /* toast */ } finally { setPurging(false); }
   }
 
+  // ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  // 「所有数据」由前端按当前筛选翻页拉全量 id；上限与后端批量 schema 同尺
+  // （shared/selectAll: MAX_SELECT_ALL），超限时菜单项禁用并写明原因。
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelectedIds(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await functionalApi.listCases(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelectedIds(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 条用例");
+    } catch {
+      // client 已统一提示；保持原选择不动（半截集合比原样更糟）
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式（否则表头还勾着、批量条却没了） */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelectedIds([]);
+  }
+
   // ── D253：回收站批量恢复（后端 batch-restore 早就在，界面只差这一根线）──────
   // 后端口径是「能恢复的都恢复，不在回收站的跳过」，不是全有或全无——文案必须如实说，
   // 恢复数与勾选数不一致时把跳过数报出来，别让用户以为整批成功。
@@ -604,7 +757,7 @@ function CasesList() {
           } else {
             message.success("已恢复 " + r.affected + " 条");
           }
-          setSelectedIds([]);
+          clearSel();
           await load();
           await loadTree(); // 模块计数与回收站计数都会变
         } catch { /* client 已 toast；选择保留让用户改名单 */ }
@@ -633,7 +786,7 @@ function CasesList() {
       }
       setBatchPurgeOpen(false);
       setBatchPurgeWord("");
-      setSelectedIds([]);
+      clearSel();
       await load();
       await loadTree();
     } catch { /* client 已 toast；弹窗留着让用户重试 */ }
@@ -644,6 +797,8 @@ function CasesList() {
   function openBatch(): void {
     setBatchPrio(undefined);
     setBatchModule("__keep__");
+    setBatchDemand("");
+    setBatchDemandClear(false);
     setBatchOpen(true);
   }
 
@@ -654,9 +809,18 @@ function CasesList() {
       body.module_set = true;
       body.module_id = batchModule === "__unfiled__" ? null : batchModule;
     }
-    if (!body.priority && !body.module_set) {
+    // D330：勾了「清空」才发 null；否则只有填了非空白文本才发值。
+    // trim 后判空 = 用户只打了空格时按「不改」处理（后端对纯空白是 422，这里不制造那种报错）。
+    if (batchDemandClear) {
+      body.demand_id_set = true;
+      body.demand_id = null;
+    } else if (batchDemand.trim()) {
+      body.demand_id_set = true;
+      body.demand_id = batchDemand.trim();
+    }
+    if (!body.priority && !body.module_set && !body.demand_id_set) {
       // 不发空请求：后端会 422 `empty_update`，前端先拦住（同样的口径，少一次往返）。
-      message.warning("至少选择优先级或模块");
+      message.warning("至少选择优先级、模块或需求单号");
       return;
     }
     setBatchBusy(true);
@@ -664,7 +828,7 @@ function CasesList() {
       const r = await functionalApi.batchUpdate(body);
       message.success(`已更新 ${r.affected} 条`);
       setBatchOpen(false);
-      setSelectedIds([]);
+      clearSel();
       await load();
       await loadTree(); // 模块计数会变（直属用例数）
     } catch { /* toast 已由 client 出 */ } finally { setBatchBusy(false); }
@@ -690,7 +854,7 @@ function CasesList() {
       const r = await functionalApi.batchCopy(body);
       message.success(`已复制 ${r.affected} 条`);
       setCopyOpen(false);
-      setSelectedIds([]);
+      clearSel();
       await load();
       await loadTree(); // 模块计数会变（副本落在哪个模块由这里重算）
     } catch { /* toast 已由 client 出 */ } finally { setCopyBusy(false); }
@@ -747,6 +911,46 @@ function CasesList() {
     }
   }
 
+  // ── D339：`.xmind` 模板 / 导出 / 导入 ─────────────────────────────────────
+  async function downloadXmindTemplate(): Promise<void> {
+    try {
+      downloadBlob(await functionalApi.xmindTemplate(pid), "功能用例导入模板.xmind");
+    } catch { /* toast 已由 client 出 */ }
+  }
+  /** 导出脑图跟随左侧选中的模块（没选 = 整项目），与「导出所选」的所见即所得口径一致。 */
+  async function exportXmind(): Promise<void> {
+    try {
+      downloadBlob(await functionalApi.exportXmind({
+        project_id: pid, module_id: selected ?? undefined,
+      }), "功能用例.xmind");
+    } catch { /* toast 已由 client 出 */ }
+  }
+  async function pickXmind(e: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    setXmindImporting(true);
+    setXmindErrs(null);
+    try {
+      const fd = new FormData();
+      fd.append("project_id", pid);
+      fd.append("file", f);
+      const r = await functionalApi.importXmind(fd);
+      message.success(`导入成功：新建 ${r.created} 条、更新 ${r.updated} 条`);
+      await load();
+      await loadTree();
+    } catch (err: unknown) {
+      if (err instanceof ApiErr) {
+        const det = err.details as { errors?: { path: string; message: string }[] } | undefined;
+        setXmindErrs({ message: err.message, rows: det?.errors ?? [] });
+      } else {
+        setXmindErrs({ message: "导入没成功", rows: [] });
+      }
+    } finally {
+      setXmindImporting(false);
+    }
+  }
+
   // ── D236：统计 ───────────────────────────────────────────────────────────
   async function loadStats(groupBy: CaseStatsGroupBy): Promise<void> {
     setStatsGroup(groupBy);
@@ -767,7 +971,8 @@ function CasesList() {
 
   return (
     <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
-      <div style={{ width: 240, flex: "0 0 240px", marginRight: 12 }} className="tp-fill-side">
+      {!(showMind && mindFull) && (
+      <div style={{ width: 240, flex: "0 0 240px", marginRight: 12 }} className="tp-fill-side" data-testid="fc-tree-aside">
         {/* 与接口/场景两页同构：树住进吃满列高的白卡（此前裸 div + overflow:auto，
             空树时左栏只剩 40px 高的一条，与右侧表格的底边完全对不上）。 */}
         <Card size="small">
@@ -782,10 +987,39 @@ function CasesList() {
           deleteHint="模块下还有子模块或用例时会被拒绝（409）；请先移走或回收它们。" />
         </Card>
       </div>
+      )}
       <div style={{ flex: 1, minWidth: 0 }} className="tp-fill tp-fill-body">
-        <div style={{ flex: "0 0 auto" }}>
-          {/* D219：D47-a 三件套铺到功能用例页。关键字/优先级快捷筛与左树照旧在下一行，
-              高级搜索管任意组合，两者并存不互相替代（ADB 页同款布局）。 */}
+        {/* 视图切换条：与 MS 的页签同位（右栏顶端、左树右侧），不跟筛选条混在一起——
+            切到脑图时筛选条会收起（脑图不吃列表条件），切回来还在。
+            D318：minder.enable（默认关）关掉后没有「脑图」这一档。此时整条切换器都不画——
+            只剩「列表」一段的 Segmented 是点了没动静的假控件，看着像多出来的标签。
+            脑图开着才需要这个把手。 */}
+        {minderOn && (
+        <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+          <Segmented size="small" data-testid="fc-view" value={showMind ? "mind" : "list"}
+            onChange={(v) => { setView(v as "list" | "mind"); if (v === "mind") setMindMounted(true); }}
+            options={[
+              { label: <span data-testid="fc-view-list">列表</span>, value: "list" },
+              { label: <span data-testid="fc-view-mind">脑图</span>, value: "mind" },
+            ]} />
+          {showMind && (
+            <>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                脑图 = 模块树 + 便签 + 用例；用例只挂模块，便签用来写字
+              </Typography.Text>
+              <span style={{ flex: 1 }} />
+              <Button size="small" data-testid="fc-mind-full" onClick={() => setMindFull((v) => !v)}>
+                {mindFull ? "退出全屏" : "全屏"}
+              </Button>
+            </>
+          )}
+        </div>
+        )}
+        {!showMind && (
+        <>
+        <ListPanel toolbar={(<>
+          {/* D219：D47-a 三件套铺到功能用例页，与本页快捷筛选**同一条线**（2026-11-26
+              统一）：筛选在左、动作在右。此前筛选与 11 个动作挤在两行里互相串位。 */}
           <ListToolbar
             projectId={pid} viewType="functional_case"
             filter={advFilter} onFilterChange={patchAdv}
@@ -802,88 +1036,158 @@ function CasesList() {
             onColumnPrefChange={setColPref}
             canSaveView={can(perms, "search:view:create")}
             canDeleteView={can(perms, "search:view:delete")}
-          />
-          <FilterBar actions={(
-            <>
-              {canCreate && !inRecycled && (
-                <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new"
-                  onClick={() => { setEditing(null); setFormOpen(true); }}>
-                  新建用例
-                </Button>
-              )}
-              {canUpdate && inRecycled && selectedIds.length > 0 && (
-                <Button type="primary" data-testid="fc-batch-restore" loading={restoring}
-                  onClick={batchRestore}>
-                  批量恢复（{selectedIds.length}）
-                </Button>
-              )}
-              {canDelete && inRecycled && selectedIds.length > 0 && (
-                <Button danger data-testid="fc-batch-purge"
-                  onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>
-                  批量彻底删除（{selectedIds.length}）
-                </Button>
-              )}
-              {canUpdate && !inRecycled && selectedIds.length > 0 && (
-                <Button data-testid="fc-batch-edit" onClick={openBatch}>
-                  批量编辑（{selectedIds.length}）
-                </Button>
-              )}
-              {canCreate && !inRecycled && selectedIds.length > 0 && (
-                <Button data-testid="fc-copy" onClick={openCopy}>
-                  批量复制（{selectedIds.length}）
-                </Button>
-              )}
-              <Button data-testid="fc-followed-only" type={followedOnly ? "primary" : "default"}
-                onClick={() => { setFollowedOnly((v) => !v); setCurrent(1); }}>
-                我关注的
-              </Button>
-              <Button data-testid="fc-stats" onClick={openStats}>统计</Button>
-              <Button data-testid="fc-mind" onClick={() => setMindOpen(true)}>脑图</Button>
-              <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadTree(); }}>刷新</Button>
-              {!inRecycled && (
-                <>
-                  <Button data-testid="fc-template" onClick={() => void downloadTemplate()}>下载模板</Button>
-                  <Button data-testid="fc-export" onClick={() => void exportCases()}>导出</Button>
-                  {selectedIds.length > 0 && (
-                    <Button data-testid="fc-export-selected" onClick={() => void exportSelected()}>
-                      导出所选（{selectedIds.length}）
-                    </Button>
-                  )}
-                </>
-              )}
-              {canCreate && !inRecycled && (
-                <Button data-testid="fc-import" loading={importing}
-                  onClick={() => fileRef.current?.click()}>导入</Button>
-              )}
-              <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }}
-                data-testid="fc-import-input" onChange={(e) => void pickImport(e)} />
-              <Button data-testid="fc-recycled" type={inRecycled ? "primary" : "default"}
-                onClick={toggleRecycled}>
-                {inRecycled ? "退出回收站" : "♻ 回收站"}
-              </Button>
-            </>
-          )}>
-            <Space wrap size={8}>
+            filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+            filters={(<>
+              {/* 左段 = 影响「看到什么」：关键词/优先级/版本/标签 + 视图轴「我关注的」。
+                  不包 <Space>：.tp-filterbar-main 自己带 gap:8 + wrap，再包一层是第二套间距。 */}
               <Input.Search data-testid="fc-filter-keyword" allowClear placeholder="名称/描述关键词"
                 style={{ width: 200 }} value={kwDraft} onChange={(e) => setKwDraft(e.target.value)}
                 onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
               <Select allowClear placeholder="优先级" style={{ width: 100 }} value={priority}
                 options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))}
                 onChange={(v) => { setPriority(v); setCurrent(1); }} />
+              {versionOpts.length > 0 && (
+                <Select allowClear data-testid="fc-filter-version" placeholder="版本" style={{ width: 140 }}
+                  value={versionFilter}
+                  options={versionOpts.map((v) => ({
+                    value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                  }))}
+                  onChange={(v) => { setGvVersion(v ?? null); setCurrent(1); }} />
+              )}
+              {/* 160 与接口页的标签框同档：150 装不下「标签（精确）」五个字，占位符被切成品字。 */}
               <Input.Search data-testid="fc-filter-tag" allowClear placeholder="标签（精确）"
-                style={{ width: 150 }} defaultValue={tagFilter}
+                style={{ width: 160 }} value={tagDraft} onChange={(e) => setTagDraft(e.target.value)}
                 onSearch={(v) => { setTagFilter(v.trim()); setCurrent(1); }} />
+              {/* 我关注的 = 视图轴（与接口/场景页同侧），不是动作：以前它在右段按钮堆里，
+                  看起来像「第四个可以点的按钮」而不是筛选条件。 */}
+              {!inRecycled && (
+                <Button data-testid="fc-followed-only" type={followedOnly ? "primary" : "default"}
+                  onClick={() => { setFollowedOnly((v) => !v); setCurrent(1); }}>
+                  我关注的
+                </Button>
+              )}
+            </>)}
+            extra={(<>
+              {/* 右段 = 影响数据的动作：次要动作一律图标 + Tooltip（同接口页），唯一 primary
+                  「新建用例」恒最右。批量动作不住这里——见工具栏下面那条批量条。 */}
+              <Tooltip title="统计"><Button icon={<ChartOutlined />} aria-label="统计"
+                data-testid="fc-stats" onClick={openStats} /></Tooltip>
+              <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+                data-testid="fc-reload" onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+              {!inRecycled && (
+                <>
+                  <Tooltip title="下载 Excel 模板">
+                    <Button icon={<TableOutlined />} aria-label="下载模板"
+                      data-testid="fc-template" onClick={() => void downloadTemplate()} />
+                  </Tooltip>
+                  <Tooltip title="下载脑图（xmind）模板">
+                    <Button icon={<LayersOutlined />} aria-label="脑图模板"
+                      data-testid="fc-xmind-template" onClick={() => void downloadXmindTemplate()} />
+                  </Tooltip>
+                  <Tooltip title="按当前条件全量导出">
+                    <Button icon={<ExportOutlined />} aria-label="全量导出"
+                      data-testid="fc-export" onClick={() => void exportCases()} />
+                  </Tooltip>
+                  <Tooltip title="导出脑图（跟随左树选中的模块）">
+                    <Button icon={<NodeIndexOutlined />} aria-label="导出脑图"
+                      data-testid="fc-xmind-export" onClick={() => void exportXmind()} />
+                  </Tooltip>
+                </>
+              )}
+              {canCreate && !inRecycled && (
+                <>
+                  <Tooltip title="按 Excel 模板导入">
+                    <Button icon={<ImportOutlined />} aria-label="导入" loading={importing}
+                      data-testid="fc-import" onClick={() => fileRef.current?.click()} />
+                  </Tooltip>
+                  <Tooltip title="导入脑图（xmind）">
+                    <Button icon={<NodeIndexOutlined />} aria-label="导入脑图" loading={xmindImporting}
+                      data-testid="fc-xmind-import" onClick={() => xmindRef.current?.click()} />
+                  </Tooltip>
+                </>
+              )}
+              <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }}
+                data-testid="fc-import-input" onChange={(e) => void pickImport(e)} />
+              <input ref={xmindRef} type="file" accept=".xmind" style={{ display: "none" }}
+                data-testid="fc-xmind-input" onChange={(e) => void pickXmind(e)} />
+              {/* 回收站是「在哪一格看数据」的开关，但文案要带状态（回收站 ⇄ 退出回收站），
+                  图标化会把状态读不出来，所以留文字——与接口页那个同为右段唯一的文字次按钮。 */}
+              <Button data-testid="fc-recycled" type={inRecycled ? "primary" : "default"}
+                onClick={toggleRecycled}>
+                {inRecycled ? "退出回收站" : "♻ 回收站"}
+              </Button>
+              {canCreate && !inRecycled && (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new"
+                  onClick={() => { setEditing(null); setFormOpen(true); }}>
+                  新建用例
+                </Button>
+              )}
+            </>)} />
+          {/* 批量条（接口页口径）：选中才出现，另起一行，不挤工具栏。以前 5 枚带计数的
+              批量按钮常驻右段，工具栏宽度随勾选抖动，未选中时也占着一整行位置。 */}
+          {inRecycled && selectedIds.length > 0 && (
+            <Space style={{ marginBottom: 12 }} data-testid="fc-batch-bar">
+              <Typography.Text>
+                {selAll ? "已全选当前筛选下 " : "已选 "}{selectedIds.length} 项
+              </Typography.Text>
+              {canUpdate && (
+                <Button size="small" type="primary" ghost data-testid="fc-batch-restore"
+                  loading={restoring} onClick={batchRestore}>批量恢复</Button>
+              )}
+              {canDelete && (
+                <Button size="small" danger data-testid="fc-batch-purge"
+                  onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>批量彻底删除</Button>
+              )}
+              <Button size="small" data-testid="fc-clear-selection"
+                onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
+                取消选择</Button>
             </Space>
-          </FilterBar>
+          )}
+          {!inRecycled && selectedIds.length > 0 && (
+            <Space style={{ marginBottom: 12 }} data-testid="fc-batch-bar">
+              <Typography.Text>
+                {selAll ? "已全选当前筛选下 " : "已选 "}{selectedIds.length} 项
+              </Typography.Text>
+              {canCreate && (
+                <Button size="small" type="primary" ghost icon={<ExportOutlined />}
+                  data-testid="fc-export-selected" onClick={() => void exportSelected()}>导出所选</Button>
+              )}
+              {canUpdate && (
+                <Button size="small" data-testid="fc-batch-edit" onClick={openBatch}>批量编辑</Button>
+              )}
+              {canCreate && (
+                <Button size="small" data-testid="fc-copy" onClick={openCopy}>批量复制</Button>
+              )}
+              <Button size="small" data-testid="fc-clear-selection"
+                onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
+                取消选择</Button>
+            </Space>
+          )}
           {loadError && (
             <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="fc-load-error"
               message="用例列表加载失败" description={loadError} />
           )}
-        </div>
+        </>)}>
         <AdminTable<CaseRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
           rowSelection={canUpdate ? {
             selectedRowKeys: selectedIds,
-            onChange: (keys) => setSelectedIds(keys.map(String)),
+            // D395：手动勾/取消 = 退出「所有数据」模式（从这一刻起选择是可见集合的子集）
+            onChange: (keys) => {
+              selAllRef.current = false;
+              setSelAll(false);
+              setSelectedIds(keys.map(String));
+            },
+            columnWidth: 64,
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="fc"
+                allSelected={selAll}
+                pageAll={rows.length > 0 && rows.every((r) => selectedIds.includes(r.id))}
+                pageSome={rows.some((r) => selectedIds.includes(r.id))}
+                visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+                onToggle={(on) => pickVisible(on)}
+                onPickVisible={(on) => pickVisible(on)}
+                onSelectAll={() => void selectAllData()} />
+            ),
           } : undefined}
           locale={{ emptyText: loadError ? (
             <StateView kind="error" title="用例列表没取到，以上方提示为准"
@@ -937,6 +1241,16 @@ function CasesList() {
               } },
             { title: "优先级", dataIndex: "priority", key: "prio", width: 80, render: (v: string) => (
               <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
+            // D291：MS v2 内置必填下拉的列表回显。词表外的值渲染原文（R112），不吞。
+            { title: "用例状态", dataIndex: "case_status", key: "case_status", width: 100,
+              render: (v: string, r) => (
+                <Tag color={CASE_STATUS_COLOR[v] ?? "default"}
+                  data-testid={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</Tag>) },
+            // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
+            { title: "版本", key: "version", width: 120, render: (_, r) => (
+              r.version_name
+                ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
+                : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
             { title: "模块", key: "module", width: 130, render: (_, r) => (
               r.module_id ? (modNames[r.module_id] ?? "—") : "未分类") },
             { title: "用例描述", dataIndex: "description", key: "description", width: 220,
@@ -1005,6 +1319,18 @@ function CasesList() {
             </div>
           )}
         />
+        </ListPanel>
+        </>
+        )}
+        {/* 脑图视图：占满右栏（切到列表时只是 display:none，不卸载——回来时展开状态还在）。 */}
+        {minderOn && mindMounted && (
+          <div data-testid="fc-mind-pane"
+            style={{ display: showMind ? "flex" : "none", flex: 1, minHeight: 0,
+              overflow: "auto", flexDirection: "column" }}>
+            <CaseMindmap projectId={pid} canEdit={canUpdate}
+              onOpenCase={(id) => nav("/functional/cases/" + id)} />
+          </div>
+        )}
 
         <CaseFormDrawer open={formOpen} editing={editing} projectId={pid} modules={tree}
           members={members}
@@ -1066,8 +1392,18 @@ function CasesList() {
                   ...flattenModules(tree).map((m) => ({ value: m.value, label: m.label })),
                 ]} />
             </div>
+            <div>
+              <Typography.Text type="secondary" className="tp-text-sm">需求单号（留空 = 不改）</Typography.Text>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <Input style={{ flex: 1 }} value={batchDemand} disabled={batchDemandClear}
+                  placeholder="如 REQ-1234" data-testid="fc-batch-demand"
+                  onChange={(e) => setBatchDemand(e.target.value)} />
+                <Checkbox checked={batchDemandClear} data-testid="fc-batch-demand-clear"
+                  onChange={(e) => setBatchDemandClear(e.target.checked)}>清空</Checkbox>
+              </div>
+            </div>
             <Typography.Text type="secondary" className="tp-text-sm">
-              只改优先级与模块；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
+              只改优先级、模块与需求单号；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
             </Typography.Text>
           </Space>
         </Modal>
@@ -1111,6 +1447,7 @@ function CasesList() {
                   { value: "module", label: "模块" },
                   { value: "creator", label: "创建人" },
                   { value: "owner", label: "责任人" },
+                  { value: "case_status", label: "用例状态" },
                 ]}
                 onChange={(v) => void loadStats(v as CaseStatsGroupBy)} />
               <Typography.Text type="secondary" className="tp-text-sm">
@@ -1159,15 +1496,26 @@ function CasesList() {
           )}
         </Modal>
 
-        {/* D268：脑图抽屉。标题点明边界（用例只挂模块），免得用户以为便签能装用例。 */}
-        <Drawer title="用例脑图" open={mindOpen} width={760} destroyOnHidden
-          onClose={() => setMindOpen(false)} data-testid="fc-mind-drawer">
-          <Typography.Paragraph type="secondary" className="tp-text-sm">
-            脑图 = 模块树 + 便签 + 用例。用例只能挂在模块下；便签用来写字，可以挂模块或其他便签。
-          </Typography.Paragraph>
-          <CaseMindmap projectId={pid} canEdit={canUpdate}
-            onOpenCase={(id) => { setMindOpen(false); nav("/functional/cases/" + id); }} />
-        </Drawer>
+        <Modal centered open={xmindErrs !== null} onCancel={() => setXmindErrs(null)}
+          footer={<Button type="primary" onClick={() => setXmindErrs(null)}>知道了</Button>}
+          width={620} title="脑图导入未通过（一处都没写入）" data-testid="fc-xmind-errors">
+          <Alert type="error" showIcon message={xmindErrs?.message ?? "导入失败"} />
+          {xmindErrs && xmindErrs.rows.length > 0 && (
+            <ul style={{ margin: "12px 0 0", paddingLeft: 18 }}>
+              {xmindErrs.rows.slice(0, 12).map((e, i) => (
+                <li key={i}><Typography.Text>
+                  {e.path ? `${e.path}：` : ""}{e.message}
+                </Typography.Text></li>
+              ))}
+              {xmindErrs.rows.length > 12 && (
+                <li><Typography.Text type="secondary">
+                  还有 {xmindErrs.rows.length - 12} 处错误未列出
+                </Typography.Text></li>
+              )}
+            </ul>
+          )}
+        </Modal>
+
       </div>
     </div>
   );
@@ -1177,8 +1525,8 @@ export default function FunctionalCasesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-functional-cases" className="tp-fill-stack">
-      <PageHead title="功能用例" descHover
-        desc="用例本体：模块树、模板动态字段、项目内编号与回收站；评审在后续批次。" />
+      <PageHead title="功能用例"
+        desc="用例本体：模块树、模板动态字段、项目内编号与回收站；列表/脑图双视图，评审与标签已接线。" />
       <ProjectGate>{project ? <CasesList /> : null}</ProjectGate>
     </div>
   );

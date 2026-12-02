@@ -14,7 +14,19 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import PlatformOpsTab from "./PlatformOpsTab";
+import { IntegrationsSection, PluginsSection, PoolsSection } from "./PlatformOpsTab";
+
+// 2026-12-02：三块各自独立成页，聚合组件已删除；测试仍按「三块同屏」钉接口契约，
+// 这里在测试内组合，不把聚合器加回生产代码。
+function PlatformOpsAll({ projectId, perms }: { projectId: string; perms: string[] }) {
+  return (
+    <>
+      <IntegrationsSection projectId={projectId} perms={perms} />
+      <PoolsSection projectId={projectId} perms={perms} />
+      <PluginsSection projectId={projectId} perms={perms} />
+    </>
+  );
+}
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 
@@ -69,7 +81,7 @@ const FULL = ["*"];
 
 describe("平台运维", () => {
   it("三块列表渲染：令牌只回末 4 位、插件恒「未装载」、资源池容量可见", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={FULL} />);
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
     await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
     expect(screen.getByText("****abcd")).toBeTruthy();
     expect(screen.getAllByText("本地池").length).toBeGreaterThan(0);
@@ -80,7 +92,7 @@ describe("平台运维", () => {
   });
 
   it("新建集成：POST body 逐字段（含 token）", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={FULL} />);
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
     await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
     fireEvent.click(screen.getByTestId("si-new"));
     fireEvent.change(screen.getByTestId("si-name"), { target: { value: "备份仓库" } });
@@ -98,7 +110,7 @@ describe("平台运维", () => {
   });
 
   it("新建资源池：容量进 body", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={FULL} />);
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
     await waitFor(() => expect(screen.getByText("本地池")).toBeTruthy());
     fireEvent.click(screen.getByTestId("pool-new"));
     fireEvent.change(screen.getByTestId("pool-name"), { target: { value: "UI 池" } });
@@ -111,7 +123,7 @@ describe("平台运维", () => {
   });
 
   it("插件 config 非 JSON：前端拦下且不发 POST", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={FULL} />);
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
     await waitFor(() => expect(screen.getByText("kafka")).toBeTruthy());
     fireEvent.click(screen.getByTestId("plugin-new"));
     fireEvent.change(screen.getByTestId("plugin-name"), { target: { value: "坏插件" } });
@@ -122,7 +134,7 @@ describe("平台运维", () => {
   });
 
   it("启停：POST /status 带 enabled=false", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={FULL} />);
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
     const sw = await screen.findByTestId("si-toggle-i1");
     fireEvent.click(sw);
     await waitFor(() => {
@@ -132,7 +144,7 @@ describe("平台运维", () => {
   });
 
   it("READONLY（*:read）：三块列表都在，但没有任何写钮", async () => {
-    render(<PlatformOpsTab projectId="p1" perms={["*:read"]} />);
+    render(<PlatformOpsAll projectId="p1" perms={["*:read"]} />);
     await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
     expect(screen.getByText("kafka")).toBeTruthy();
     expect(screen.queryByTestId("si-new")).toBeNull();

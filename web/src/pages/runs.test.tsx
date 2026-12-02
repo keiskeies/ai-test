@@ -56,6 +56,8 @@ const ROWS: RunRow[] = [
 const DETAIL = {
   ...run("r1"),
   request_snapshot: { method: "GET", path: "/demo/ping" },
+  // D368：等级由后端出生点盖章，没有它这张卡不渲染（见下方「等级」用例）
+  request_snapshot_grade: "half",
   response_snapshot: { headers: {}, body_text: '{"a":1}', truncated: false, body_size: 7 },
   assertions: [],
 };
@@ -414,6 +416,54 @@ describe("详情按钮（GET /runs/{id}?project_id= 后开抽屉，复用 DebugP
     // 「现场」与「档案」同一套渲染：抽屉里就是调试页那块 DebugPanel
     expect(screen.getByTestId("debug-panel")).not.toBeNull();
   });
+
+  // D368：同一列装三种东西（半成品请求 / 执行蓝本 / 投递元数据），标题必须跟着等级走。
+  // 三条各挡一种塌法：只钉「不是『请求』」挡不住三档共用一个万能标题；逐档钉文案才判别。
+  it.each([
+    ["half", "请求（半成品：变量未渲染）"],
+    ["blueprint", "执行蓝本（入队时的图）"],
+    ["metadata", "投递元数据"],
+  ])("等级 %s → 卡头逐字是「%s」，不是一律叫请求", async (grade, title) => {
+    mockBackend({
+      detail: {
+        ...DETAIL,
+        request_snapshot_grade: grade,
+        request_snapshot: grade === "metadata"
+          ? { schedule_task_id: "s-1" } : { method: "GET", path: "/demo/ping" },
+      },
+    });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-detail").length).toBe(3));
+    fireEvent.click(screen.getAllByTestId("run-detail")[0]); // r1
+    const card = await screen.findByTestId("run-request");
+    // testid 在 Card 根上，卡头是它的后代：只能向下 querySelector，closest 只会向上走
+    expect(card.querySelector(".ant-card-head-title")?.textContent).toContain(title);
+  });
+
+  it("等级为空（含全部老行，刻意不回填）→ 这张卡整块不渲染，不给猜的标题", async () => {
+    mockBackend({ detail: { ...DETAIL, request_snapshot_grade: null } });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-detail").length).toBe(3));
+    fireEvent.click(screen.getAllByTestId("run-detail")[0]);
+    await screen.findByTestId("debug-panel");
+    expect(screen.queryByTestId("run-request")).toBeNull();
+  });
+
+  it("blueprint 的图不叫「请求」：卡头换文案且内容照原样画出（分级不是隐藏）", async () => {
+    mockBackend({
+      detail: {
+        ...DETAIL,
+        request_snapshot_grade: "blueprint",
+        request_snapshot: { graph: { nodes: [{ key: "n1" }] }, variables: {} },
+      },
+    });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-detail").length).toBe(3));
+    fireEvent.click(screen.getAllByTestId("run-detail")[0]);
+    const card = await screen.findByTestId("run-request");
+    expect(card.querySelector(".ant-card-head-title")?.textContent).toContain("执行蓝本");
+    expect(card.textContent).toContain("n1");
+  });
 });
 
 // R22-修复5：场景/UI/ADB 运行的逐条断言只写在 run_step_result.detail，run_record.assertions
@@ -573,8 +623,9 @@ describe("详情抽屉的「让 Pilot 分析」（蓝图 :1426）", () => {
 
 describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () => {
   /** 参数感知假后端：按 status/trigger/subject_type 过滤 ROWS——筛掉谁，屏上就少谁。 */
-  function mockFilteringBackend(): void {
+  function mockFilteringBackend(extra: RunRow[] = []): void {
     calls.length = 0;
+    const all = [...ROWS, ...extra];
     global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       calls.push({ url, method: (init?.method ?? "GET").toUpperCase(), body: undefined });
@@ -585,7 +636,7 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
         return { ok: true, status: 200, json: async () => [] } as unknown as Response;
       }
       const q = new URL(url, "http://x").searchParams;
-      const items = ROWS.filter((r) => (["subject_type", "trigger", "status"] as const)
+      const items = all.filter((r) => (["subject_type", "trigger", "status"] as const)
         .every((k) => !q.get(k) || r[k] === q.get(k)));
       return { ok: true, status: 200, json: async () => ({ items, next_cursor: null }) } as unknown as Response;
     }) as unknown as typeof fetch;
@@ -593,22 +644,23 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
 
   const BASE_URL = "/api/v1/runs?project_id=p1&size=20&current=1";
 
-  it("runs-filters：三下拉+刷新按 对象类型→触发→状态→刷新 序挂在 marginBottom=12px+wrap 的 Space 上；选「排队中」→ 只发带 status=queued 的精确 URL 且屏上只剩 r2，点 × 清空 → URL 回到裸基串、三行回来", async () => {
-    // 变异靶：删 wrap（flexWrap 变 "" 红）· marginBottom 改 24（红）· 挪动三个 Select 的
-    // 顺序（toEqual 的序红）· onChange 不接 setState / 参数名漂移（精确 URL 相等红）
+  it("runs-filters：三下拉按 对象类型→触发→状态 序挂在左组 Space 上，刷新在右组；选「排队中」→ 只发带 status=queued 的精确 URL 且屏上只剩 r2，点 × 清空 → URL 回到裸基串、三行回来", async () => {
+    // 变异靶：删 wrap（flexWrap 变 "" 红）· 挪动三个 Select 的顺序（toEqual 的序红）·
+    // 刷新挪回左组（右组断言红）· onChange 不接 setState / 参数名漂移（精确 URL 相等红）
+    // 2026-11-26 版式统一：筛选在左、动作在右。此前四个控件同挤在一个 Space 里，
+    // 「刷新」夹在筛选框后面，看起来像第四个筛选条件。
     mockFilteringBackend();
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
     expect(listCalls()[0].url).toBe(BASE_URL);
     const space = screen.getByTestId("runs-filters");
-    expect(space.style.marginBottom).toBe("12px");
     expect(space.style.flexWrap).toBe("wrap");
     const kids = Array.from(space.children);
-    // 第四个槽位认 testid 而不是文本「刷新」：2026-11-21 刷新钮加了 runs-refresh 这个
-    // data-testid（图标从 antd 换 Lucide 后，原先按 .anticon-reload 找它的两处测试改认它）。
-    // 顺序契约不变：对象类型 → 触发 → 状态 → 刷新。
     expect(kids.map((n) => n.querySelector("[data-testid]")?.getAttribute("data-testid") ?? n.textContent))
-      .toEqual(["runs-filter-subject-type", "runs-filter-trigger", "runs-filter-status", "runs-refresh"]);
+      .toEqual(["runs-filter-subject-type", "runs-filter-trigger", "runs-filter-status"]);
+    // 刷新是**动作**：住在工具栏右组（margin-left:auto 那一段），不跟筛选混排。
+    expect(screen.getByTestId("runs-refresh").closest(".tp-filterbar-actions")).not.toBeNull();
+    expect(space.contains(screen.getByTestId("runs-refresh"))).toBe(false);
 
     // 有筛选的一侧：参数进请求、行集跟着收缩（假后端真按 status 过滤，屏上不许有漏网的）
     await openSelectOptions("runs-filter-status");
@@ -620,6 +672,32 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     fireEvent.mouseDown(screen.getByTestId("runs-filter-status").querySelector(".ant-select-clear")!);
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
     expect(listCalls()[listCalls().length - 1].url).toBe(BASE_URL);
+  });
+
+  it("状态筛选项里有「误报」：选中后只发 status=fake_error 的精确 URL、屏上只剩那条，且行徽标画中文不画生码（D325 第四段）", async () => {
+    // 变异靶：STATUSES 里删掉 fake_error（选项文案断言红 + 徽标画生码红）·
+    // 选项 value 与词表键漂移（精确 URL 红）· 后端 RUN_STATUS_PATTERN 少 fake_error
+    //（runVocab.test.ts 那条同源契约先红，这里守的是「点得动且发得对」）。
+    // 这一段是 D325 验收里最容易漏的第四段：库里能写 fake_error，但筛不到＝用户看不见。
+    mockFilteringBackend([run("r4", { status: "fake_error", subject_name: "下游抖动的误报" })]);
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(4));
+    // 正对照：徽标先照实画出来（若渲染链坏了，下面那句「筛完仍要读到中文」就无从判起）。
+    // 按行作用域查：满屏都是 run-status，全局 getBy 会撞成 multiple。
+    const rowById = (id: string) => within(
+      screen.getAllByTestId("run-row").find((n) => n.getAttribute("data-run-id") === id)!);
+    expect(rowById("r1").getByTestId("run-status").textContent).toBe("通过");
+
+    const opts = await openSelectOptions("runs-filter-status");
+    expect(opts).toContain("误报");
+    await clickOption("误报");
+    await waitFor(() => expect(
+      screen.getAllByTestId("run-row").map((n) => n.getAttribute("data-run-id"))).toEqual(["r4"]));
+    expect(listCalls()[listCalls().length - 1].url).toBe(BASE_URL + "&status=fake_error");
+    const feTag = rowById("r4").getByTestId("run-status");
+    expect(feTag.textContent).toBe("误报");
+    // 配色也不许撒谎：gold 而非 green/red（口径见 runVocab.test.ts 的「既不画绿也不画红」）
+    expect(feTag.className).toContain("ant-tag-gold");
   });
 
   it("runs-body：筛选区→run-row 行→分页器依序全在它体内；没选项目时整个 body 缺席、给「先在工作台选项目」且一次 /runs 都不发", async () => {

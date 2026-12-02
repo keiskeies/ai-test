@@ -62,12 +62,20 @@ function pagerRowOpener(s: string): string {
   throw new Error("ListPager 上面找不到卡内脚注容器（脚注又掉回卡外了）");
 }
 
+/**
+ * D341 起接口页在表下另开「文档视图」抽屉：那套 docCurrent/docSize/docTotal 是独立分页态
+ * （走 GET /api-definitions/doc-page），不是把主列表的页码画两遍。所以「每页恰好一个页码」
+ * 对 api.tsx 放宽到 2；但第二块必须是独立态（见下面 docCurrent 的在位断言）——真把主列表
+ * 页码复制成两份，docCurrent 会缺席，那一格仍红，不会变假绿。
+ */
+const PAGER_COUNT: Record<string, number> = { "api.tsx": 2 };
+
 describe("列表页外壳：满高、单行页头、页码只画一次", () => {
   it.each(ALL)("%s 的页壳齐了（stack 容器 + 满高正文 + desc 折进页头）", (file, testId) => {
     const s = src(file);
     expect(s, "页根没挂 .tp-fill-stack：正文拿不到视口高度").toContain(
       'data-testid="' + testId + '" className="tp-fill-stack"');
-    expect(s, "页头 desc 没折进标题行：页头多占一行，正文就少一行").toContain(" descHover");
+    expect(s, "本页没声明标题：顶栏面包屑就没有尾节点").toContain("<PageHead title=");
   });
 
   it.each(MASTER_DETAIL)("%s 的两栏是同一种容器（等高的面板卡）", (file) => {
@@ -76,14 +84,24 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
     expect(s, "侧栏列宽不足 288：树节点会折行").toContain('flex="288px" className="tp-fill-side"');
     expect(s, "两栏不同 class：底边对不齐（被点名的版式缺陷）").toContain(
       'className="tp-fill-body tp-fill-side"');
-    expect(s, "面板里的表还带自己的边框：一个面板两层框").toContain('className="tp-inpanel"');
-    expect(s, "筛选条没钉在卡体顶部：会跟表抢剩余高度").toContain(
-      '<div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>');
+    // 2026-11-26：`.tp-listpanel .tp-tablecard` 在样式表里统一免掉了内层边框，页面不必再挂类；
+    // 仍挂着 tp-inpanel 的旧页同样合法——两处表达的是同一件事：面板里不要第二层框。
+    expect(s.includes('className="tp-inpanel"') || s.includes("<ListPanel"),
+      "面板里的表还带自己的边框：一个面板两层框").toBe(true);
+    // 工具条容器两种合法：面板式（ListPanel 自己的 .tp-panel-toolbar）与旧的内联 padding 壳，
+    // 二者都是 flex:0 0 auto（不吃剩余高度），差别只在谁写这一行 CSS。
+    expect(s.includes("<ListPanel") || s.includes('<div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>'),
+      "筛选条没钉在卡体顶部：会跟表抢剩余高度").toBe(true);
   });
 
-  it.each(SINGLE_TABLE)("%s 的工具条钉在卡外（表才吃剩余高度）", (file) => {
-    expect(src(file), "表格卡之外的内容没钉住：会跟表抢剩余高度").toContain(
-      '<div style={{ flex: "0 0 auto" }}>');
+  it.each(SINGLE_TABLE)("%s 的工具条有确定高度（表才吃剩余高度）", (file) => {
+    // 2026-11-26 版式统一后有两种合法写法，语义相同——工具条都**不吃**剩余高度：
+    //   ① 面板式（ListPanel）：工具条住进表的同一张卡，卡体是 flex 列；
+    //   ② 卡外钉住（<div style={{ flex: "0 0 auto" }}>）：设备墙这种没有表卡可住的页。
+    // 断言的仍是同一件事：工具条不能跟表抢高度。
+    const s = src(file);
+    expect(/<ListPanel toolbar=\{|<div style=\{\{ flex: "0 0 auto" \}\}>/.test(s),
+      "工具条既没进面板卡、也没钉成 flex:0 0 auto：它会跟表抢剩余高度").toBe(true);
   });
 
   it("表格外的包装层必须也是 flex，否则满高链在包装层断掉", () => {
@@ -99,8 +117,14 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
   it("每页恰好一个页码行，且不再用页面级 margin 垫高", () => {
     for (const [file] of ALL) {
       const s = src(file);
+      const want = PAGER_COUNT[file] ?? 1;
       expect((s.match(/<ListPager/g) ?? []).length,
-        file + " 的页码块应为 1（重复块 = 页码画两遍，没有测试会红）").toBe(1);
+        file + " 的页码块数不符（同一张表复制出第二个页码 = 页码画两遍，没有测试会红）").toBe(want);
+      // 放宽到 >1 的那格必须是「独立态」：第二块走自己的 doc* 分页态（文档视图抽屉）。
+      // 若有人把主列表页码复制成两份，docCurrent 缺席，这里仍红，不会变假绿。
+      if (want > 1) {
+        expect(s, file + " 的第二个页码块不是独立态（主列表页码被复制了）").toContain("docCurrent");
+      }
       expect(s, file + " 还在用旧的「居中 + marginTop: 12」页码行").not.toContain(
         'justifyContent: "center", marginTop: 12');
       // 被点名的缺陷本体：脚注/页码曾是表卡的兄弟节点，画在页面底色上。
@@ -120,13 +144,16 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
       expect(pagerRowOpener(s), file + " 的页码没住进卡内脚注格（被点名的版式缺陷）")
         .toContain("tp-cardfoot");
     }
-    // 只有表卡家族能走 cardFooter；设备墙没有 AdminTable，改为自垫同壳卡底条。
-    expect(src("adbDevices.tsx"), "设备墙的卡底条没穿表卡同一套外壳")
-      .toContain('className="tp-card tp-cardfoot-strip"');
+    // 设备墙没有 AdminTable，但 2026-11-26 起它整页住进同一张 ListPanel：卡底条是面板
+    // 自己的 .tp-panel-foot（不再是浮在页面底色上的另一张 .tp-card 空壳）。
+    expect(src("adbDevices.tsx"), "设备墙的工具栏/墙/页码没进同一张面板卡")
+      .toContain("<ListPanel toolbar=");
+    expect(src("adbDevices.tsx"), "设备墙的卡底条不是面板卡底（又长出一张独立条）")
+      .toContain('className="tp-panel-foot"');
     // 首屏未到货时脚注为空、ListPager 也不渲染：整条要跟着撤掉，否则页面底部闪一条空卡底条。
     expect(src("adbDevices.tsx"), "设备墙的卡底条没有空态闸：首屏会闪一条空壳")
       .toContain("(loadError !== null || shownRecycled || total !== null) && (");
-    expect(css, ".tp-cardfoot-strip 缺定义：卡底条会没有内边距").toContain(".tp-cardfoot-strip {");
+    expect(css, ".tp-panel-foot 缺定义：卡底条会贴死在表格上").toContain(".tp-panel-foot {");
   });
 
   it("脚注与页码同排：脚注在左格、页码恒居中", () => {
@@ -170,7 +197,7 @@ describe("无页码的两页（数据集 / 系统设置）：同样要填满视�
       const s = src(file);
       expect(s, file + " 页根没挂 .tp-fill-stack").toContain(
         'data-testid="' + testId + '" className="tp-fill-stack"');
-      expect(s, file + " 页头 desc 没折进标题行").toContain(" descHover");
+      expect(s, file + " 本页没声明标题（面包屑尾节点会缺）").toContain("<PageHead title=");
     }
   });
 
@@ -180,10 +207,12 @@ describe("无页码的两页（数据集 / 系统设置）：同样要填满视�
       .toContain('style={{ flex: "1 1 auto", minHeight: 0 }}');
     expect(s, "两栏不同 class：底边对不齐（被点名的版式缺陷）")
       .toContain('className="tp-fill-body tp-fill-side"');
-    expect(s, "列表还在用裸表：面板里没有卡壳，边框与右卡不成一套")
-      .toContain('className="tp-inpanel"');
-    expect(s, "工具条没钉在卡体顶部：会跟表抢剩余高度")
-      .toContain('<div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>');
+    // 2026-11-26 统一：两栏都用 ListPanel（左列表 / 右编辑器或占位）。
+    // 此前是「左卡 + 工具栏在卡外」——工具条画在页面底色上，正是业主点名的版式缺陷。
+    expect((s.match(/<ListPanel/g) ?? []).length,
+      "两栏没都用面板壳：一边有卡、另一边裸铺在页面底色上").toBeGreaterThanOrEqual(2);
+    expect(s, "工具栏又回到卡外（ListPanel 的 toolbar 槽才是它该住的地方）")
+      .toContain("<ListPanel toolbar={(");
   });
 
   it("设置页正文必须同时挂 .tp-fill：只写 .tp-fill-body 会被 stack 拍回内容高", () => {

@@ -23,6 +23,7 @@ export interface ReportRow {
   id: string;
   subject_name: string;
   subject_type: string;
+  report_type: string;
   trigger: string;
   env_name: string | null;
   created_by_name: string | null;
@@ -52,6 +53,7 @@ export interface ReportDetail {
   id: string;
   subject_name: string;
   subject_type: string;
+  report_type: string;
   trigger: string;
   env_id: string | null;
   env_name: string | null;
@@ -92,7 +94,7 @@ export interface ReportStepDetail {
 // gen:api 重画（会自起后端抢 8321，与 D47-b 同笔账）。照 scene.ts 的手写镜像约定在派生
 // 类型上显式补键，字段名与后端 `ReportListIn.filter` 逐字一致，下次 gen 合流不漂移。
 export type ReportListFilter = Pick<ReportListQuery, "project_id"> & Partial<Omit<ReportListQuery, "project_id">>
-  & { filter?: string };
+  & { filter?: string; report_group?: "all" | "scene" | "case" };
 
 export const reportApi = {
   /** 报告列表：默认不含 trigger=debug（Review Focus 11：报告是结论，调试看运行记录页）。 */

@@ -262,6 +262,11 @@ describe("渠道列表", () => {
     // notify:channel:*，纯 can 画门在这里必假绿——m1 变异就退回纯 can）
     expect(screen.queryByTestId("notify-channel-create")).toBeNull();
     expect(screen.queryByTestId("notify-channel-edit-c2")).toBeNull();
+    // D319：后端把这条口的 perm 从 :read 改成 :update，页内的门同批改成 canUpdate。
+    // 但「按项目位画门」在这一页测不出差别：patternsForProject 对系统管理员直接返回
+    // ["*"]（perms.ts:47），而页体只挂给系统管理员 ⇒ 页面内 can(...) 恒真。所以这颗钮
+    // 的可达性只在挂载这一层受控，跟着同一条断言钉住（点了必 403 的钮不许在场）。
+    expect(screen.queryByTestId("notify-channel-test-c2")).toBeNull();
     expect(screen.queryByTestId("notify-channel-remove-c2")).toBeNull();
     expect(screen.queryByTestId("notify-channel-reload")).toBeNull();
     expect(shownRows()).toEqual([]);
@@ -276,6 +281,7 @@ describe("渠道列表", () => {
     await waitFor(() => expect(screen.getByTestId("notify-channel-config-c2")).not.toBeNull());
     expect(screen.getByTestId("notify-channel-create")).not.toBeNull();
     expect(screen.getByTestId("notify-channel-edit-c2")).not.toBeNull();
+    expect(screen.getByTestId("notify-channel-test-c2")).not.toBeNull();  // D319 那颗钮也照旧在场
     expect(screen.getByTestId("notify-channel-remove-c2")).not.toBeNull();
     expect(screen.queryByTestId("notify-channel-admin-only")).toBeNull();
     // 列表 GET 照发（管理员这条路一切如旧）

@@ -209,14 +209,15 @@ async def notify_channel_delete(payload: schemas.ChannelGetIn, ctx) -> OkOut:
 
 
 @service(
-    perm="notify:channel:read", effect="read", name="notify_channel_test",
+    perm="notify:channel:update", effect="write", name="notify_channel_test",
     description="测试发送：按渠道当前配置真发一条测试 Markdown，行内 ✓/✗ + 原始响应；"
-                "结果回写 last_send（读类动作故 perm 以 :read 结尾——POST 不影响 glob 命中）",
+                "结果回写 last_send。D319 起权限位是 update：真发一条出站消息 + 落库 last_send "
+                "都是副作用，声明成 :read 让只读角色也能对外面发消息",
     http={"method": "POST", "path": "/notify-channels/{channel_id}/test", "tags": ["notify"]},
-    resident=False,
+    tool=False, resident=False,
 )
 async def notify_channel_test(payload: schemas.ChannelGetIn, ctx) -> schemas.ChannelTestOut:
-    ctx.require("notify:channel:read")
+    ctx.require("notify:channel:update")
     assert ctx.db is not None
     row = await _channel(ctx.db, payload.channel_id)
     result = await senders.send(row, "### TestPilot 渠道测试\n\n这是一条来自「" + row.name + "」的测试通知。")

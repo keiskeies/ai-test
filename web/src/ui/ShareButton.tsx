@@ -1,12 +1,17 @@
 // 分享按钮（D202）：创建/列出/吊销公开链接，复制完整 URL。
+//
+// D318：项目应用开关 share.enable 关掉时整颗钮不画（不是禁用）——口径同 D165 的权限位。
+// 后端 share_link_create 同时拒 application_disabled，所以这里藏的不是唯一防线，
+// 而是「按钮摆着、点了必失败」这种假门。
 import { useCallback, useState } from "react";
 import { Button, Input, Modal, Space, Table, Tag, Typography, message } from "antd";
 import { shareApi, shareUrl, type ShareLink } from "../api/share";
 import { ApiErr } from "../api/client";
+import { useAppEnabled } from "../shared/projectApps";
 
 export default function ShareButton({ projectId, targetType, targetId, title }: {
   projectId: string;
-  targetType: "report" | "plan_report" | "api_doc";
+  targetType: "report" | "plan_report" | "api_doc" | "perf_report";
   targetId: string;
   title: string;
 }) {
@@ -15,6 +20,7 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
   const [password, setPassword] = useState("");
   const [expires, setExpires] = useState("");
   const [busy, setBusy] = useState(false);
+  const enabled = useAppEnabled(projectId, "share.enable");
 
   const load = useCallback(async () => {
     try { setLinks((await shareApi.list(projectId, targetType, targetId)).items); }
@@ -38,6 +44,9 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
       message.error(e instanceof ApiErr ? e.message : "创建失败");
     } finally { setBusy(false); }
   }
+
+  // 开关关 → 整颗钮不画。放在所有 hook 之后（早退不能把 hook 留在后面）。
+  if (!enabled) return null;
 
   return (
     <>

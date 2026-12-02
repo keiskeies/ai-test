@@ -82,6 +82,26 @@ beforeEach(() => {
     if (url.includes("/task-center/queue")) {
       return resp(200, { available: true, queue_length: 1, items: [row("r1")] });
     }
+    // D381 首刀：保留期 dry-run 预览（读「将清理多少」，不删除）
+    if (url.includes("/task-center/retention-preview")) {
+      return resp(200, {
+        retention_days: 90, cutoff: "2026-08-31T03:00:00",
+        terminal_total: 3, would_archive: 1, would_archive_steps: 4,
+        would_archive_artifacts: 2, note: "dry-run：仅预览将清理数量",
+      });
+    }
+    // D389 第二刀：真清理（删某项目过期终态 run 的明细/制品/字节）＋全局保留期设置
+    if (url.includes("/task-center/retention-cleanup")) {
+      return resp(200, {
+        retention_days: 90, cutoff: "2026-08-31T03:00:00",
+        archived_runs: 1, archived_steps: 4, archived_artifacts: 2,
+        archived_artifact_files: 1, skipped_bad_ref: 0,
+        note: "已按保留期归档 1 run，删热表明细/制品/字节；越界 ref 已跳过",
+      });
+    }
+    if (url.includes("/task-center/retention")) {
+      return resp(200, { retention_days: 90, source: "kv_setting", note: "全局保留期已写入" });
+    }
     if (/\/task-center\/tasks\?/.test(url) && method === "GET") {
       return resp(200, { items: [row("r1"), row("r2", { status: "passed", can_stop: false,
         can_rerun: true, queue_position: null, elapsed_ms: 500 })], next_cursor: null, total: 2 });
@@ -145,21 +165,21 @@ describe("任务中心", () => {
     expect(document.querySelector(".ant-table-tbody .ant-checkbox-input")).toBeNull();
   });
 
-  // ── D237：批量停止 ────────────────────────────────────────────────────────
-  it("勾选可停任务后按钮可用；确认发一条 batch-stop 带 run_ids", async () => {
+  // ── D237：批量停止（2026-12 版式统一后住批量条：选中才出现，不再常驻工具栏右段）
+  it("勾选可停任务后批量条出现；确认发一条 batch-stop 带 run_ids", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
-    const btn = screen.getByTestId("task-batch-stop") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true); // 没勾选 = 不可点（不是点了没反应）
+    // 没勾选 = 批量条根本不画（此前是常驻 disabled 按钮，宽度随勾选抖动）
+    expect(screen.queryByTestId("task-batch-bar")).toBeNull();
 
     const boxes = document.querySelectorAll(".ant-table-tbody .ant-checkbox-input");
     expect(boxes.length).toBe(2);
     expect((boxes[1] as HTMLInputElement).disabled).toBe(true); // r2 已结束，不可勾
     fireEvent.click(boxes[0]);
 
-    await waitFor(() => expect((screen.getByTestId("task-batch-stop") as HTMLButtonElement).disabled)
-      .toBe(false));
-    expect(screen.getByTestId("task-batch-stop").textContent).toContain("1");
+    const bar = await screen.findByTestId("task-batch-bar");
+    expect(bar.textContent).toContain("1");
+    expect(screen.getByTestId("task-batch-stop")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("task-batch-stop"));
     // Modal.confirm 是静态弹层：上一条用例留下的运行中弹层也在 body 里，必须按标题收窄，
@@ -172,9 +192,8 @@ describe("任务中心", () => {
       expect(c).toBeTruthy();
       expect(c!.body).toEqual({ project_id: "p1", run_ids: ["r1"] });
     });
-    // 成功之后重拉列表（selection 清空，按钮回到不可点）
-    await waitFor(() => expect(
-      (screen.getByTestId("task-batch-stop") as HTMLButtonElement).disabled).toBe(true));
+    // 成功之后重拉列表（selection 清空，批量条整条收起）
+    await waitFor(() => expect(screen.queryByTestId("task-batch-bar")).toBeNull());
   });
 
   // ── D239：高级搜索 + 列设置 ───────────────────────────────────────────────
@@ -212,5 +231,74 @@ describe("任务中心", () => {
     fireEvent.click(boxes[labels.indexOf("触发人")]);
     await waitFor(() => expect(thead()).not.toContain("触发人"));
     expect(thead()).toContain("创建时间");
+  });
+
+  // ── D381 首刀：报告保留期 dry-run 预览（能力被派发的腿）──────────────────
+  it("点「保留期预览」拉取 dry-run 回执并展示将清理数量", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("retention-preview-btn"));
+    const out = await screen.findByTestId("retention-preview");
+    expect(out.textContent).toContain("将清理 1");
+    expect(out.textContent).toContain("dry-run，不删除");
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "GET" && /\/task-center\/retention-preview/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.url).toContain("project_id=p1");
+    });
+  });
+
+  // ── D389 第二刀：真清理＋全局保留期设置（能力被派发的腿，防孤儿端点）──────
+  it("执行清理：预览后点执行→二次确认→发 POST 带 project_id＋confirm＝预览值", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("retention-preview-btn"));
+    await screen.findByTestId("retention-preview"); // retention.retention_days=90 已落
+    fireEvent.click(screen.getByTestId("retention-cleanup-btn"));
+    // Modal.confirm 是静态弹层：按标题收窄（与 D237 同法），避免点到别家按钮
+    const titles = await screen.findAllByText("按保留 90 天清理本项目的终态报告？");
+    const modal = titles[0].closest(".ant-modal") as HTMLElement;
+    fireEvent.click(within(modal).getByRole("button", { name: /执行清理/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/task-center\/retention-cleanup$/.test(x.url));
+      expect(c).toBeTruthy();
+      // confirm_retention_days＝预览的 90；retention_days 缺省不上线（undefined 被 JSON 剥掉）
+      expect(c!.body).toEqual({ project_id: "p1", confirm_retention_days: 90 });
+    });
+    const out = await screen.findByTestId("retention-cleanup");
+    expect(out.textContent).toContain("归档 1 run");
+  });
+
+  it("取消执行清理＝不发删除请求（二次确认门防无差别删）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("retention-preview-btn"));
+    await screen.findByTestId("retention-preview");
+    fireEvent.click(screen.getByTestId("retention-cleanup-btn"));
+    const titles = await screen.findAllByText("按保留 90 天清理本项目的终态报告？");
+    // Modal.confirm 是静态弹层：上一条「执行清理」用例 onOk 成功后，那个弹层仍以 aria-hidden
+    // 残留在 body（antd 静态确认 jsdom 不真销毁，D237 同形）。同名标题此刻有两份，必须取
+    // 最新一份（末位），否则会点进 stale 弹层找不到「取消」按钮。
+    const modal = titles[titles.length - 1].closest(".ant-modal") as HTMLElement;
+    // antd 给两个中文字符的按钮自动塞空格（「取消」的 accessible name 是「取 消」），
+    // 正则须容空格。
+    fireEvent.click(within(modal).getByRole("button", { name: /取\s*消/ }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.find((x) => /\/task-center\/retention-cleanup$/.test(x.url))).toBeUndefined();
+  });
+
+  it("设置保留期：点设置→发 PUT /task-center/retention 带全局值（无 project_id）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("retention-set-btn"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PUT" && /\/task-center\/retention$/.test(x.url));
+      expect(c).toBeTruthy();
+      // 全局写：body 只有 retention_days，无 project_id；输入缺省 90
+      expect(c!.body).toEqual({ retention_days: 90 });
+      expect(JSON.stringify(c!.body)).not.toContain("project_id");
+    });
+    const out = await screen.findByTestId("retention-set-out");
+    expect(out.textContent).toContain("全局保留期 90 天");
   });
 });

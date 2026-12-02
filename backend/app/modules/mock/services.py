@@ -70,6 +70,7 @@ def _rule_out(r: MockRule) -> schemas.RuleOut:
         id=r.id, project_id=r.project_id, service_id=r.service_id, name=r.name,
         method=r.method, path=r.path, match_type=r.match_type,
         status_code=r.status_code, headers=r.headers, body=r.body,
+        match_req=r.match_req,
         delay_ms=r.delay_ms, priority=r.priority, enabled=r.enabled,
         created_at=schemas.iso(r.created_at), updated_at=schemas.iso(r.updated_at))
 
@@ -90,8 +91,37 @@ def check_regex(match_type: str, path: str) -> None:
             raise ApiError("bad_regex", "路径正则非法：" + str(e), 422, {"path": path}) from e
 
 
-def match_rule(rules: list[MockRule], method: str, path: str) -> MockRule | None:
-    """方法 + 路径匹配；按 priority desc、created_at asc 取第一条。"""
+def _req_ctx_ok(cond: dict | None, req_ctx: dict | None) -> bool:
+    """入站请求维度是否满足条件（D357）。cond/req_ctx 形状 ``{"headers": {..}, "params": {..}}``。
+
+    - cond 为 None/空：该规则无请求维度要求，任何入站请求都满足（今天「纯方法+路径」的行为）。
+    - cond 非空但 req_ctx 缺失（调用方没给入站请求）：视为不满足——声明了请求条件却给不了
+      入站请求，不能假装命中。
+    - 逐键比对：cond 里声明的每个键必须在入站侧存在且值相等。头名大小写不敏感（两侧统一
+      小写，HTTP 头语义如此；入站侧 ASGI/测试里键可能带原样大小写），参数名大小写敏感。
+    """
+    if not cond:
+        return True
+    if not req_ctx:
+        return False
+    want_h = {str(k).lower(): v for k, v in (cond.get("headers") or {}).items()}
+    got_h = {str(k).lower(): v for k, v in (req_ctx.get("headers") or {}).items()}
+    for k, v in want_h.items():
+        if got_h.get(k) != v:
+            return False
+    for k, v in (cond.get("params") or {}).items():
+        if (req_ctx.get("params") or {}).get(k) != v:
+            return False
+    return True
+
+
+def match_rule(rules: list[MockRule], method: str, path: str,
+               req_ctx: dict | None = None) -> MockRule | None:
+    """方法 + 路径匹配；按 priority desc、created_at asc 取第一条。
+
+    D357：`req_ctx`（入站请求维度）非空时，带 `match_req` 条件的规则要逐键满足才算命中；
+    无条件的规则行为逐字不变。同级优先下，声明了请求条件者（更具体）排在纯路径规则之前。
+    """
     candidates = []
     for r in rules:
         if not r.enabled:
@@ -108,10 +138,14 @@ def match_rule(rules: list[MockRule], method: str, path: str) -> MockRule | None
                     continue
             except re.error:
                 continue
+        if not _req_ctx_ok(r.match_req, req_ctx):
+            continue
         candidates.append(r)
     if not candidates:
         return None
-    candidates.sort(key=lambda x: (-x.priority, x.created_at, x.id))
+    # `0 if x.match_req else 1`：带请求条件者更具体、同级排前；无请求维度条件时全体为 1，
+    # 排序退化成原来的 (-priority, created_at, id)，逐字不变。
+    candidates.sort(key=lambda x: (-x.priority, 0 if x.match_req else 1, x.created_at, x.id))
     return candidates[0]
 
 
@@ -250,8 +284,9 @@ async def mock_rule_create(payload: schemas.RuleCreateIn, ctx) -> schemas.RuleOu
     r = MockRule(project_id=payload.project_id, service_id=payload.service_id,
                  name=payload.name, method=payload.method.upper(), path=payload.path,
                  match_type=payload.match_type, status_code=payload.status_code,
-                 headers=payload.headers, body=payload.body, delay_ms=payload.delay_ms,
-                 priority=payload.priority, enabled=payload.enabled,
+                 headers=payload.headers, body=payload.body,
+                 match_req=payload.match_req,
+                 delay_ms=payload.delay_ms, priority=payload.priority, enabled=payload.enabled,
                  created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(r)
     await ctx.db.commit()
@@ -282,6 +317,8 @@ async def mock_rule_update(payload: schemas.RuleUpdateIn, ctx) -> schemas.RuleOu
         r.headers = payload.headers
     if payload.body is not None:
         r.body = payload.body
+    if payload.match_req is not None:
+        r.match_req = payload.match_req
     if payload.delay_ms is not None:
         r.delay_ms = payload.delay_ms
     if payload.priority is not None:
@@ -322,5 +359,9 @@ async def mock_rule_test(payload: schemas.RuleTestIn, ctx) -> schemas.RuleTestOu
     rows = (await ctx.db.execute(select(MockRule).where(
         MockRule.project_id == payload.project_id,
         MockRule.service_id == payload.service_id))).scalars().all()
-    hit = match_rule(list(rows), payload.method, payload.path)
+    req_ctx = {
+        "headers": payload.req_headers or {},
+        "params": payload.req_params or {},
+    }
+    hit = match_rule(list(rows), payload.method, payload.path, req_ctx)
     return schemas.RuleTestOut(matched=hit is not None, rule=_rule_out(hit) if hit else None)

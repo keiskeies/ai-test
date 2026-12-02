@@ -1,0 +1,459 @@
+// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
+// 新建/编辑弹窗覆盖用例的全部可写字段；行内「运行」真发 POST /performance-cases/{id}/run，
+// 成功后跳报告详情——指标来自后端真压测落库，页面不编造任何数。
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+// D296：版本筛选（版本视图页跳进来的入口与手工切换同一个控件）
+import { versionApi, type VersionOption } from "../api/version";
+import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
+import { useNavigate } from "react-router-dom";
+import {
+  Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
+} from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { ChartOutlined, CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
+import { FilterBar } from "../ui/Toolbar";
+import PermEmpty from "../components/PermEmpty";
+import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import { ApiErr } from "../api/client";
+import { perfApi } from "../api/performance";
+import type { PerfCase, PerfCaseCreateBody, PerfCaseUpdateBody, PerfAssertion } from "../api/performance";
+import { fmtTime } from "../shared/timefmt";
+import EnvSelect from "../api/EnvPanel";
+
+const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+const RESULT_META: Record<string, { color: string; label: string }> = {
+  passed: { color: "success", label: "通过" },
+  failed: { color: "error", label: "失败" },
+  error: { color: "warning", label: "错误" },
+};
+
+type Draft = {
+  name: string;
+  method: string;
+  url: string;
+  headersText: string;
+  bodyType: string;
+  bodyContent: string;
+  assertionsText: string;
+  concurrency: number;
+  duration_seconds: number;
+  ramp_up_seconds: number;
+  think_time_seconds: number;
+  timeout_ms: number;
+  env_id: string;
+  tagsText: string;
+  description: string;
+  version_id: string;
+  project_public: boolean;
+};
+
+function toDraft(c: PerfCase | null): Draft {
+  return {
+    name: c?.name ?? "",
+    method: c?.method ?? "GET",
+    url: c?.url ?? "",
+    headersText: (c?.headers ?? []).map((h) => `${h[0]}: ${h[1]}`).join("\n"),
+    bodyType: c?.body?.type ?? "none",
+    bodyContent: c?.body?.content ?? "",
+    assertionsText: JSON.stringify(c?.assertions ?? [], null, 2),
+    concurrency: c?.concurrency ?? 10,
+    duration_seconds: c?.duration_seconds ?? 5,
+    ramp_up_seconds: c?.ramp_up_seconds ?? 0,
+    think_time_seconds: c?.think_time_seconds ?? 0,
+    timeout_ms: c?.timeout_ms ?? 10000,
+    env_id: c?.env_id ?? "",
+    tagsText: (c?.tags ?? []).join(","),
+    description: c?.description ?? "",
+    version_id: c?.version_id ?? "",
+    project_public: c?.project_public ?? true,
+  };
+}
+
+function parseHeaders(text: string): string[][] {
+  return text.split("\n").map((l) => l.trim()).filter(Boolean).map((line) => {
+    const i = line.indexOf(":");
+    if (i < 0) throw new Error(`请求头「${line}」缺少冒号（格式：Key: Value）`);
+    return [line.slice(0, i).trim(), line.slice(i + 1).trim()];
+  });
+}
+
+function parseAssertions(text: string): PerfAssertion[] {
+  if (!text.trim()) return [];
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { throw new Error("断言必须是合法 JSON 数组，如 [{\"type\":\"status_code\",\"expected\":200}]"); }
+  if (!Array.isArray(v)) throw new Error("断言必须是 JSON 数组");
+  return v as PerfAssertion[];
+}
+
+function Workbench() {
+  const nav = useNavigate();
+  const { project, user } = useAuth();
+  const pid = project!.id;
+  const perms = patternsForProject(project, user?.is_system_admin);
+  const canRead = can(perms, "performance:case:read");
+  const canCreate = can(perms, "performance:case:create");
+  const canUpdate = can(perms, "performance:case:update");
+  const canDelete = can(perms, "performance:case:delete");
+  const canRun = can(perms, "performance:case:run");
+
+  const [items, setItems] = useState<PerfCase[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState<PerfCase | "new" | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [recycled, setRecycled] = useState(false);
+  const [copying, setCopying] = useState<PerfCase | null>(null);
+  const [copyName, setCopyName] = useState("");
+  // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
+  const [sp] = useSearchParams();
+  const gvVersion = useCurrentVersion(pid);
+  const setGvVersion = useGlobalVersion((s) => s.setVersion);
+  // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
+  // 否则会拿旧项目的版本 id 去筛，界面上看就是「这个项目的用例全没了」。
+  const bindGv = useGlobalVersion((s) => s.bind);
+  useEffect(() => { bindGv(pid); }, [bindGv, pid]);
+  const versionFilter = gvVersion ?? undefined;
+  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
+  const [form] = Form.useForm<Draft>();
+
+  const load = useCallback(async (): Promise<void> => {
+    setLoading(true); setFailed(false);
+    try {
+      const page = await perfApi.list(pid, { version_id: versionFilter, recycled });
+      setItems(page.items);
+    } catch {
+      setItems([]); setFailed(true);
+    } finally { setLoading(false); }
+  }, [pid, versionFilter, recycled]);
+  useEffect(() => { if (canRead) void load(); }, [canRead, load]);
+  // D296：URL 只做进场口径（版本视图页跳过来时写进全局一次）
+  useEffect(() => {
+    const v = sp.get("version_id");
+    if (v) setGvVersion(v);
+  }, [sp, setGvVersion]);
+  // D296：版本下拉候选（版本管理关掉/无权限 → 空 → 控件不出现）
+  useEffect(() => {
+    void (async () => {
+      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
+    })();
+  }, [pid]);
+
+  useEffect(() => {
+    if (!editing) return;
+    form.setFieldsValue(toDraft(editing === "new" ? null : editing));
+  }, [editing, form]);
+
+  function open(c: PerfCase | "new"): void {
+    setEditing(c);
+  }
+
+  async function save(): Promise<void> {
+    let d: Draft;
+    try {
+      d = await form.validateFields() as Draft;
+    } catch { return; }
+    let headers: string[][];
+    let assertions: PerfAssertion[];
+    try {
+      headers = parseHeaders(d.headersText);
+      assertions = parseAssertions(d.assertionsText);
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "字段格式错误");
+      return;
+    }
+    const body = { type: d.bodyType, content: d.bodyContent || null };
+    setSaving(true);
+    try {
+      if (editing === "new") {
+        const payload: PerfCaseCreateBody = {
+          project_id: pid, name: d.name, method: d.method, url: d.url,
+          headers, body, assertions, concurrency: d.concurrency,
+          duration_seconds: d.duration_seconds, ramp_up_seconds: d.ramp_up_seconds,
+          think_time_seconds: d.think_time_seconds, timeout_ms: d.timeout_ms,
+          env_id: d.env_id || null, tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
+          description: d.description || null, project_public: d.project_public,
+          version_id: d.version_id || undefined,
+        };
+        await perfApi.create(payload);
+        message.success("已创建性能用例");
+      } else if (editing) {
+        const payload: PerfCaseUpdateBody = {
+          project_id: pid, case_id: editing.id, name: d.name, method: d.method, url: d.url,
+          headers, body, assertions, concurrency: d.concurrency,
+          duration_seconds: d.duration_seconds, ramp_up_seconds: d.ramp_up_seconds,
+          think_time_seconds: d.think_time_seconds, timeout_ms: d.timeout_ms,
+          env_id: d.env_id || null, env_id_set: true,
+          tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
+          description: d.description || null, description_set: true,
+          project_public: d.project_public, version_id: d.version_id || null, version_set: true,
+        };
+        await perfApi.update(editing.id, payload);
+        message.success("已保存");
+      }
+      setEditing(null);
+      void load();
+    } catch { /* client 已 toast */ } finally { setSaving(false); }
+  }
+
+  async function runOne(c: PerfCase): Promise<void> {
+    setRunningId(c.id);
+    try {
+      const out = await perfApi.run(c.id, { project_id: pid, case_id: c.id });
+      message.success("压测完成：" + out.total_requests + " 次请求");
+      nav("/performance-reports/" + out.run_id);
+      void load();
+    } catch { /* client 已 toast */ } finally { setRunningId(null); }
+  }
+
+  function removeOne(c: PerfCase): void {
+    Modal.confirm({
+      title: `回收性能用例「${c.name}」？`,
+      content: "软删后可恢复；已产生的执行报告仍可按 run_id 查看。",
+      okText: "回收", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        try {
+          await perfApi.remove(c.id, { project_id: pid, case_id: c.id });
+          message.success("已回收");
+          void load();
+        } catch { /* client 已 toast */ }
+      },
+    });
+  }
+
+  async function submitCopy(): Promise<void> {
+    if (!copying) return;
+    if (!copyName.trim()) { message.warning("副本名称必填"); return; }
+    setSaving(true);
+    try {
+      await perfApi.copy(copying.id, { project_id: pid, case_id: copying.id, name: copyName.trim() });
+      message.success("性能用例已复制");
+      setCopying(null);
+      setCopyName("");
+      void load();
+    } catch { /* client 已 toast */ } finally { setSaving(false); }
+  }
+
+  async function restoreOne(c: PerfCase): Promise<void> {
+    try {
+      await perfApi.restore(c.id, { project_id: pid, case_id: c.id });
+      message.success("已恢复性能用例");
+      void load();
+    } catch { /* client 已 toast */ }
+  }
+
+  const columns: ColumnsType<PerfCase> = [
+    {
+      title: "名称", dataIndex: "name", key: "name",
+      render: (v: string, r: PerfCase) => (
+        <Space size={4}>
+          <Typography.Text strong>{v}</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">{r.method} {r.url}</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: "状态", dataIndex: "status", key: "status",
+      render: (v: string) => <Tag color={v === "normal" ? "success" : "default"}>{v === "normal" ? "正常" : "已回收"}</Tag>,
+    },
+    { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 80 },
+    {
+      title: "持续时间", dataIndex: "duration_seconds", key: "duration", width: 100,
+      render: (v: number) => `${v} 秒`,
+    },
+    {
+      title: "创建人", dataIndex: "created_by_name", key: "creator", width: 110,
+      render: (v: string | null) => v || "—",
+    },
+    {
+      title: "更新时间", dataIndex: "updated_at", key: "upd", width: 160,
+      render: (v: string | null) => fmtTime(v) || "—",
+    },
+    {
+      title: "最近结果", key: "result", width: 120,
+      render: (_: unknown, r: PerfCase) => {
+        if (!r.last_run_id || !r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
+        const m = RESULT_META[r.last_run_status] ?? { color: "default", label: r.last_run_status };
+        return <Tag color={m.color} style={{ cursor: "pointer" }}
+          onClick={() => nav("/performance-reports/" + r.last_run_id)}>{m.label}</Tag>;
+      },
+    },
+    {
+      title: "操作", key: "ops", width: 280,
+      render: (_: unknown, r: PerfCase) => (
+        <Space size={4}>
+          {!recycled && canRun && <Button size="small" type="link" icon={<PlayCircleOutlined />} loading={runningId === r.id}
+            data-testid={"perf-run-" + r.id} onClick={() => void runOne(r)}>运行</Button>}
+          {!recycled && canUpdate && <Button size="small" type="link" icon={<EditOutlined />}
+            data-testid={"perf-edit-" + r.id} onClick={() => open(r)}>编辑</Button>}
+          {!recycled && canCreate && <Button size="small" type="link" icon={<CopyOutlined />}
+            data-testid={"perf-copy-" + r.id} onClick={() => { setCopying(r); setCopyName(r.name + " - 副本"); }}>复制</Button>}
+          {!recycled && canDelete && <Button size="small" type="link" danger icon={<DeleteOutlined />}
+            data-testid={"perf-del-" + r.id} onClick={() => removeOne(r)}>回收</Button>}
+          {recycled && canUpdate && <Button size="small" type="link" icon={<UndoOutlined />}
+            data-testid={"perf-restore-" + r.id} onClick={() => void restoreOne(r)}>恢复</Button>}
+        </Space>
+      ),
+    },
+  ];
+
+  if (!canRead) {
+    const err = new ApiErr("insufficient_permission", "缺少权限：performance:case:read", 403,
+      { perm: "performance:case:read" });
+    return <PermEmpty error={err} projectName={project?.name ?? "当前项目"} context="性能用例列表" />;
+  }
+
+  return (
+    /* 版式与接口管理页统一（2026-11-26）：一张面板卡 = 工具栏 + 表 + 卡底页码。
+       此前工具栏是一组右对齐的裸按钮浮在页面底色上，表卡里又冒出 ProTable 自带的
+       刷新/密度/设置三枚图标（options.setting）——同一条「版本/新建/刷新」被画了两遍。 */
+    <div className="tp-fill tp-fill-body" data-testid="perf-workbench">
+      <ListPanel toolbar={(<>
+      {failed && <Alert type="error" showIcon style={{ marginBottom: 12 }}
+        message="性能用例列表没取到（网络不通或权限变了）" />}
+      {/* 一条线口径（同接口页 / ListToolbar 内部）：左 = 影响「看到什么」（版本 + 回收站
+          视图轴），右 = 动作且只有一个 primary 恒最右；次要动作只留图标 + Tooltip + aria-label。 */}
+      <FilterBar actions={(
+        <>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            data-testid="perf-reload" onClick={() => void load()} /></Tooltip>
+          <Tooltip title="性能报告"><Button icon={<ChartOutlined />} aria-label="性能报告"
+            data-testid="perf-open-reports" onClick={() => nav("/performance-reports")} /></Tooltip>
+          {!recycled && canCreate && <Button type="primary" icon={<PlusOutlined />} data-testid="perf-new"
+            onClick={() => open("new")}>新建用例</Button>}
+        </>
+      )}>
+        {versionOpts.length > 0 && (
+          <Select allowClear data-testid="perf-version-filter" style={{ width: 150 }}
+            placeholder="版本" value={versionFilter}
+            options={versionOpts.map((v) => ({
+              value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+            }))}
+            onChange={(v) => setGvVersion(v ?? null)} />
+        )}
+        <Space size={6}>
+          <Switch data-testid="perf-recycled-switch" checked={recycled} onChange={setRecycled} />
+          <Typography.Text>回收站</Typography.Text>
+        </Space>
+      </FilterBar>
+      </>)}>
+      <AdminTable<PerfCase> rowKey="id" loading={loading} dataSource={items}
+        columns={columns}
+        onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
+        locale={{ emptyText: (
+          <div data-testid="perf-empty">
+            <Empty description={failed ? "列表没取到" : "还没有性能用例，新建后即可运行真实压测"}
+              image={Empty.PRESENTED_IMAGE_SIMPLE} />
+          </div>
+        ) }}
+      />
+      </ListPanel>
+
+      <Modal open={editing !== null} title={editing === "new" ? "新建性能用例" : "编辑性能用例"}
+        okText="保存" cancelText="取消" width={780} destroyOnHidden
+        confirmLoading={saving} okButtonProps={{ "data-testid": "perf-save" }}
+        onCancel={() => setEditing(null)} onOk={() => void save()}>
+        <Form form={form} layout="vertical" initialValues={toDraft(null)}>
+          <Form.Item label="名称" name="name" rules={[{ required: true, message: "请输入名称" }]}>
+            <Input data-testid="perf-form-name" maxLength={200} placeholder="如：首页压测" />
+          </Form.Item>
+          <Space size={12} style={{ display: "flex" }}>
+            <Form.Item label="方法" name="method" rules={[{ required: true }]}>
+              <Select data-testid="perf-form-method" style={{ width: 120 }}
+                options={METHODS.map((m) => ({ label: m, value: m }))} />
+            </Form.Item>
+            <Form.Item label="URL" name="url" rules={[{ required: true, message: "请输入 URL" }]} style={{ flex: 1 }}>
+              <Input data-testid="perf-form-url" placeholder="http://host/path" />
+            </Form.Item>
+          </Space>
+          <Form.Item label="请求头（每行 Key: Value）" name="headersText">
+            <Input.TextArea data-testid="perf-form-headers" rows={2} placeholder={"Content-Type: application/json"} />
+          </Form.Item>
+          <Space size={12} style={{ display: "flex" }}>
+            <Form.Item label="请求体类型" name="bodyType">
+              <Select data-testid="perf-form-body-type" style={{ width: 140 }}
+                options={["none", "json", "text", "form"].map((t) => ({ label: t, value: t }))} />
+            </Form.Item>
+            <Form.Item label="请求体内容" name="bodyContent" style={{ flex: 1 }}>
+              <Input.TextArea data-testid="perf-form-body-content" rows={2} placeholder='{"a":1}' />
+            </Form.Item>
+          </Space>
+          <Form.Item label='断言（JSON 数组，如 [{"type":"status_code","expected":200}]）' name="assertionsText">
+            <Input.TextArea data-testid="perf-form-assertions" rows={3} />
+          </Form.Item>
+          <Space size={12} wrap>
+            <Form.Item label="并发数（1-200）" name="concurrency" rules={[{ required: true }]}>
+              <InputNumber data-testid="perf-form-concurrency" min={1} max={200} />
+            </Form.Item>
+            <Form.Item label="持续时间秒（1-60）" name="duration_seconds" rules={[{ required: true }]}>
+              <InputNumber data-testid="perf-form-duration" min={1} max={60} />
+            </Form.Item>
+            <Form.Item label="爬坡秒数" name="ramp_up_seconds">
+              <InputNumber data-testid="perf-form-ramp" min={0} max={60} />
+            </Form.Item>
+            <Form.Item label="思考时间秒" name="think_time_seconds">
+              <InputNumber data-testid="perf-form-think" min={0} max={60} />
+            </Form.Item>
+            <Form.Item label="超时毫秒" name="timeout_ms" rules={[{ required: true }]}>
+              <InputNumber data-testid="perf-form-timeout" min={1} max={120000} />
+            </Form.Item>
+          </Space>
+          <Form.Item label="运行环境" name="env_id">
+            <EnvSelect projectId={pid} testId="perf-form-env" width={360}
+              canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")} />
+          </Form.Item>
+          <Form.Item label="所属版本" name="version_id">
+            <Select allowClear data-testid="perf-form-version" style={{ width: 240 }}
+              placeholder="不选则使用项目最新版本"
+              options={versionOpts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))} />
+          </Form.Item>
+          <Form.Item label="项目内公开" name="project_public" valuePropName="checked">
+            <Switch data-testid="perf-form-public" />
+          </Form.Item>
+          <Form.Item label="标签（逗号分隔）" name="tagsText">
+            <Input data-testid="perf-form-tags" placeholder="冒烟,核心" />
+          </Form.Item>
+          <Form.Item label="描述" name="description">
+            <Input.TextArea data-testid="perf-form-desc" rows={2} />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 复制弹窗：深拷贝请求头/体/断言/负载参数/环境/标签/版本/公开性，不复制历史报告。 */}
+      <Modal open={copying !== null} title="复制性能用例" okText="复制" cancelText="取消"
+        confirmLoading={saving} destroyOnHidden okButtonProps={{ "data-testid": "perf-copy-save" }}
+        onCancel={() => { setCopying(null); setCopyName(""); }}
+        onOk={() => void submitCopy()}>
+        <Form layout="vertical">
+          <Form.Item label="原用例">
+            <Input data-testid="perf-copy-source" value={copying?.name ?? ""} disabled />
+          </Form.Item>
+          <Form.Item label="副本名称" required>
+            <Input data-testid="perf-copy-name" value={copyName} maxLength={200}
+              onChange={(e) => setCopyName(e.target.value)}
+              onPressEnter={() => void submitCopy()}
+              placeholder="同项目内不能与正常用例重名" />
+          </Form.Item>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            将复制请求头、请求体、断言、负载参数、运行环境、标签、所属版本与公开性；历史压测报告不会带入副本。
+          </Typography.Text>
+        </Form>
+      </Modal>
+    </div>
+  );
+}
+
+export default function PerformanceCasesPage() {
+  return (
+    <div data-testid="page-performance-cases" className="tp-fill-stack">
+      <PageHead title="性能测试"
+        desc="真实 HTTP 并发压测：按持续时间采样，报告给出 RPS、分位耗时与每秒明细。" />
+      <ProjectGate><Workbench /></ProjectGate>
+    </div>
+  );
+}

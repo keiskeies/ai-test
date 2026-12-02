@@ -122,21 +122,39 @@ async def _wait_terminal(run_id: str, timeout: float = 40.0) -> dict:
                          + str(snap["record"]["status"]))
 
 
-def _actor_of(boss) -> dict:
-    """worker/inline 的身份快照（amain_adb_run 的 actor 入参形状）。"""
-    return {"user_id": boss.id, "user_name": boss.name, "is_system_admin": True,
-            "perms": {"*"}, "entry": "http"}
+async def _actor_of(boss, pid: str) -> dict:
+    """worker/inline 的身份快照（amain_adb_run 的 actor 入参形状）。
+
+    `is_system_admin`/`perms` 从库里解析，不手写（D372）：原来这里写死 `True`/`{"*"}`，
+    而 boss 是项目创建者 = PROJECT_ADMIN 成员、**非**系统管理员。伪造的管理员身份让本文件
+    所有腿走 `ensure_project_access` 的管理员快路径（core/service.py:393 直接 return），
+    既不查成员行也不校权限位 ⇒ 验证的是我编的身份，不是产品的链路。真实身份是
+    `["*", "-system:*"]`（iam/roles.py:10），本来就够过 `adb:case:run`。
+    """
+    from app.core.db import get_sessionmaker
+    from app.core.service import resolve_project_perms
+
+    async with get_sessionmaker()() as s:
+        perms = await resolve_project_perms(s, boss.id, bool(boss.is_system_admin), pid)
+    assert perms is not None, f"boss 在项目 {pid} 解析不出权限 ⇒ 前提塌了，本文件全部腿作废"
+    assert not bool(boss.is_system_admin), (
+        "boss 必须是**非**系统管理员：否则走管理员快路径，成员权限链这一环永远探不到")
+    return {"user_id": boss.id, "user_name": boss.name,
+            "is_system_admin": bool(boss.is_system_admin), "perms": perms, "entry": "http"}
 
 
 async def _resolve(session, boss, pid: str, cid: str) -> dict:
     """注册表直调（http=None 的内部件没有 HTTP 面）。"""
     from app.core.registry import REGISTRY
-    from app.core.service import ServiceCtx
+    from app.core.service import ServiceCtx, resolve_project_perms
 
     spec = REGISTRY.get("adb_case_resolve")
     assert spec is not None, "adb_case_resolve 未注册（debug_services 没进 create_app？）"
+    # 身份照库里的事实来（D372，理由同 `_actor_of`）：成员 + resolver 解析出的真实权限位
+    perms = await resolve_project_perms(session, boss.id, bool(boss.is_system_admin), pid)
+    assert perms is not None, f"boss 在项目 {pid} 解析不出权限 ⇒ 前提塌了"
     ctx = ServiceCtx(entry="http", user_id=boss.id, user_name=boss.name,
-                     is_system_admin=True, perms={"*"}, db=session)
+                     is_system_admin=bool(boss.is_system_admin), perms=perms, db=session)
     out = await spec.handler(spec.model.model_validate({"project_id": pid, "case_id": cid}), ctx)
     return out.model_dump()
 
@@ -268,7 +286,7 @@ async def test_debug_and_worker_share_one_execution_body(client, make_user, fake
                             trigger="manual", created_by=boss.id, max_runtime_ms=300_000)
         rid = rec.id
         await s.commit()
-    await amain_adb_run(rid, actor=_actor_of(boss))
+    await amain_adb_run(rid, actor=await _actor_of(boss, pid))
     snap_w = await _wait_terminal(rid)
 
     vd, vw = _verdict(snap_d), _verdict(snap_w)
@@ -310,10 +328,10 @@ async def test_worker_entry_is_idempotent(client, make_user, fake_adb) -> None:
                             trigger="manual", created_by=boss.id, max_runtime_ms=60_000)
         rid = rec.id
         await s.commit()
-    await dbg.amain_adb_run(rid, actor=_actor_of(boss))
+    await dbg.amain_adb_run(rid, actor=await _actor_of(boss, pid))
     snap = await _wait_terminal(rid)
     # 第二次领取：status 已终态 → 直接退出，不双写事件
-    await dbg.amain_adb_run(rid, actor=_actor_of(boss))
+    await dbg.amain_adb_run(rid, actor=await _actor_of(boss, pid))
     snap2 = await _run_snapshot(rid)
     assert snap2["record"]["status"] == snap["record"]["status"] == "passed"
     assert len(snap2["events"]) == len(snap["events"]), "重复投递不许再跑一遍"
@@ -331,7 +349,7 @@ async def test_worker_entry_is_idempotent(client, make_user, fake_adb) -> None:
         await s.commit()
     bus = get_bus()
     await bus.set_key("run.lease." + rid2, "other-worker", ttl=90)
-    await dbg.amain_adb_run(rid2, actor=_actor_of(boss))
+    await dbg.amain_adb_run(rid2, actor=await _actor_of(boss, pid))
     s2 = await _run_snapshot(rid2)
     assert s2["record"]["status"] == "queued", "租约在他人手里：第二个执行者必须原地退出"
     assert (await bus.get_key("run.lease." + rid2)) == "other-worker", "不许踩他人租约"
@@ -355,7 +373,7 @@ async def test_device_lock_held_for_run_lifetime(client, make_user, fake_adb) ->
                             trigger="manual", created_by=boss.id, max_runtime_ms=60_000)
         rid = rec.id
         await s.commit()
-    task = asyncio.create_task(amain_adb_run(rid, actor=_actor_of(boss)))
+    task = asyncio.create_task(amain_adb_run(rid, actor=await _actor_of(boss, pid)))
     try:
         await asyncio.sleep(1.2)  # 锁已抢到、sleep 还在跑
         snap = await _run_snapshot(rid)
@@ -423,7 +441,7 @@ async def test_cancel_at_step_boundary(client, make_user, fake_adb) -> None:
                             trigger="manual", created_by=boss.id, max_runtime_ms=60_000)
         rid = rec.id
         await s.commit()
-    task = asyncio.create_task(amain_adb_run(rid, actor=_actor_of(boss)))
+    task = asyncio.create_task(amain_adb_run(rid, actor=await _actor_of(boss, pid)))
     try:
         await asyncio.sleep(1.0)
         assert (await _run_snapshot(rid))["record"]["status"] == "running"
@@ -466,7 +484,7 @@ async def test_force_release_mid_run_stops_at_next_probe(client, make_user, fake
                             trigger="manual", created_by=boss.id, max_runtime_ms=60_000)
         rid = rec.id
         await s.commit()
-    task = asyncio.create_task(amain_adb_run(rid, actor=_actor_of(boss)))
+    task = asyncio.create_task(amain_adb_run(rid, actor=await _actor_of(boss, pid)))
     try:
         await asyncio.sleep(1.0)
         assert (await _run_snapshot(rid))["record"]["status"] == "running"
@@ -513,7 +531,7 @@ async def test_deadline_fires_at_step_boundary(client, make_user, fake_adb) -> N
         rid = rec.id
         await s.commit()
     t0 = time.time()
-    await amain_adb_run(rid, actor=_actor_of(boss))
+    await amain_adb_run(rid, actor=await _actor_of(boss, pid))
     snap = await _wait_terminal(rid)
     assert time.time() - t0 < 20, "deadline 没在 sleep 切片生效，跑满了整步 30s"
     assert snap["record"]["status"] == "error"
@@ -554,7 +572,7 @@ async def test_asset_rot_after_enqueue_becomes_error_run(client, make_user, fake
         d = (await s.execute(select(AdbDevice).where(AdbDevice.id == dev["id"]))).scalar_one()
         d.enabled = 0
         await s.commit()
-    await amain_adb_run(rid, actor=_actor_of(boss))
+    await amain_adb_run(rid, actor=await _actor_of(boss, pid))
     snap = await _wait_terminal(rid)
     assert snap["record"]["status"] == "error"
     assert "不可执行" in str(snap["record"]["error"]) and SERIAL in str(snap["record"]["error"])

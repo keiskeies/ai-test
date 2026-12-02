@@ -68,6 +68,15 @@ export type TemplateItem = {
 
 export type TemplateDetail = TemplateItem & { fields: TemplateField[] };
 
+export type TemplateCopyOut = {
+  template_id: string;
+  target_project_id: string;
+  scene: Scene;
+  name: string;
+  reused_fields: number;
+  cloned_fields: number;
+};
+
 export type TemplateFieldInput = {
   field_id: string;
   required?: boolean;
@@ -131,6 +140,16 @@ export const projectMetaApi = {
   setDefaultTemplate: (projectId: string, id: string) =>
     post<TemplateDetail>("/templates/" + encodeURIComponent(id) + "/set-default",
       { project_id: projectId, template_id: id }),
+  /** D346：跨项目复制模板（§146/A11）。双权限＝源项目 template:read ＋ 目标项目 template:create；
+   *  字段按 field_key 复用/克隆，模板名撞加后缀，克隆体 internal/is_default 一律 False。 */
+  copyTemplate: (body: { source_project_id: string; source_template_id: string;
+                          target_project_id: string }) =>
+    post<TemplateCopyOut>("/templates/copy", body),
+
+  /** D310：模板作用域（当前只有项目级；组织级随三级组织模型）。只读说明面，
+   *  不参与任何写路径——界面上是一枚「项目级」标签，不是一个开关。 */
+  enableConfig: (projectId: string) =>
+    get<{ scenes: Record<string, string> }>("/template-enable-config" + qs({ project_id: projectId })),
 
   fields: (projectId: string, scene: Scene, filter?: string) =>
     get<{ items: CustomFieldItem[] }>("/custom-fields" + qs({ project_id: projectId, scene, filter })),

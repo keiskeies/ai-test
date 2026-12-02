@@ -2,17 +2,22 @@
 // 行「最近结果」来自 GET /runs?subject_id=&size=1（后端保证最新在前）；页码分页、关键词、
 // 模块子树在 D47-b 步4b 全部下推到后端 SQL——本页不再「拉一页 200 条再本地过滤」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, Descriptions, Drawer, Empty, Input, Modal, Row, Select, Space, Switch, Tag,
+  Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Empty, Input, Modal, Row, Select, Space, Switch, Tag,
   Tooltip, Typography, message,
 } from "antd";
-import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import ShareButton from "../ui/ShareButton";
 import { ApiErr, get, patch, post } from "../api/client";
+import { versionApi, type VersionOption } from "../api/version";
+import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { sceneApi } from "../api/scene";
@@ -34,8 +39,8 @@ import EnvSelect from "../api/EnvPanel";
 import { cleanRequest, varRefs, METHODS } from "../api/req";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
-import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
+import type { ColumnChoice, ColumnPref, FilterDoc } from "../shared/listFilters";
 import type { ApiDef, ApiDefCaseSummary, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
 /** 列设置面板要露的列（key 必须与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
@@ -51,19 +56,39 @@ const API_COL_CHOICES: ColumnChoice[] = [
   { key: "desc", label: "描述" },
   { key: "cases", label: "用例数" },
   { key: "result", label: "用例结果" },
+  // D370 的取消计数列此前**没进这张表**：它照常画在表里，却在列设置里勾不到，
+  // 于是「藏了能勾回来」这句话对它不成立（藏死）。默认显隐一起落进默认列集后必须补上。
+  { key: "cancelled", label: "取消" },
   { key: "passrate", label: "用例通过率" },
   { key: "created", label: "创建时间" },
   { key: "upd", label: "更新时间" },
   { key: "badge", label: "最近结果" },
 ];
 
+/** 默认视图不给的 6 列（key 必须是上面那批 + 操作列之外的全集里的真列）。
+ *  账：可见 9 列 = 接口 220 + 方法 80 + 模块 100 + 状态 88 + 负责人 96 + 用例数 76
+ *  + 通过率 104 + 最近结果 104 + 操作 158 + 选择列 32 = 1058，1680 窗口下容器实测 1124。
+ *  被藏的 742px 恰好是这张表横滚的长度——「操作」因此从屏外回到屏内。
+ *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
+ *  api.columns.contract.test.ts 钉着这一条。 */
+const API_DEFAULT_HIDDEN = ["tags", "desc", "result", "cancelled", "created", "upd"];
+/** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽（32 = 16 内边距 ×2）。 */
+const API_SELECT_WIDTH = 32;
+/** 「接口」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
+ *  但再窄就装不下「接口名 + path」两行——这是它的下限，也是表宽的组成部分。 */
+const API_NAME_FLOOR = 220;
+
 // D276：接口下落【非回收用例】的聚合执行结果。unknown 值渲染原文（不回落成友好标签）。
+// fake_error（D325）：跑到终态但没一条通过（全被误报规则吃掉），或全跑完且其余是误报。
+// 颜色既不绿也不红——它不计通过也不计失败（口径同 runVocab 的 STATUSES.fake_error）。
 const CASE_RESULT: Record<string, { color: string; label: string }> = {
   none: { color: "default", label: "未执行" },
   running: { color: "processing", label: "执行中" },
   partial: { color: "warning", label: "部分执行" },
   failed: { color: "error", label: "有失败" },
   passed: { color: "success", label: "全过" },
+  fake_error: { color: "gold", label: "误报" },
+  cancelled: { color: "default", label: "已取消" },
 };
 
 const STATUS_TAG: Record<string, { color: string; label: string }> = {
@@ -152,6 +177,9 @@ function ApiWorkbench() {
   // 的还是正常行，按点击位挂回收模板就是说谎（同 adbDevices.tsx:449-453 口径）。
   const [shownRecycled, setShownRecycled] = useState(false);
   const [moduleId, setModuleId] = useState<string | null>(null);
+  // W4：≤1200px 左树收成抽屉，避免列表被固定 288px 挤窄
+  const narrow = useNarrowLayout();
+  const [treeDrawerOpen, setTreeDrawerOpen] = useState(false);
   // D47-b 步4b：输入框现值（qText）与**已提交**关键词（kw）分两个 state——打字只动 qText，
   // 进 load 依赖的是 kw。合并成一个的话「查询订单」打六个字发六条 GET；提交口只有
   // Enter/放大镜/allowClear 三处（antd 5.29 的 Input.Search 恰好把这三条路径都汇进
@@ -160,8 +188,20 @@ function ApiWorkbench() {
   const [kw, setKw] = useState("");
   // D286：标签精确筛选（与关键词/模块/回收站并行 AND）——tagText 是输入框现值，
   // tagKw 是已提交值；空/纯空白提交 = 参数不上线。
+  // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
+  // URL 只做进场口径，见下面 sp 附近的 effect。
+  const gvVersion = useCurrentVersion(pid);
+  const setGvVersion = useGlobalVersion((s) => s.setVersion);
+  // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
+  // 否则会拿旧项目的版本 id 去筛，界面上看就是「这个项目的用例全没了」。
+  const bindGv = useGlobalVersion((s) => s.bind);
+  useEffect(() => { bindGv(pid); }, [bindGv, pid]);
+  const versionFilter = gvVersion ?? undefined;
   const [tagText, setTagText] = useState("");
   const [tagKw, setTagKw] = useState("");
+  // D333：「我关注的」视图轴。与关键词/标签/模块同一路（下推 SQL、翻页回第 1 页），
+  // 但**不进**高级搜索白名单：它答的是「谁在看」，不是「这条接口是什么」。
+  const [followedOnly, setFollowedOnly] = useState(false);
   // D47-b：页码分页（current/size/total）替换「拉 200 条本地过滤」。默认档位 20 在
   // ListPager 档位表（20/50/100）里、后端 size 上限（le=200）内。current 只有 pager
   // 回调与 patchFilters 写，load 永不写它（runs.tsx 同法，一页只许有一个「我在第几页」的真相）。
@@ -184,7 +224,9 @@ function ApiWorkbench() {
   const [editing, setEditing] = useState<ApiDef | "new" | null>(null);
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
   const [form, setForm] = useState({ name: "", path: "", module_id: null as string | null, project_public: true,
-    description: "", tags: [] as string[] });
+    description: "", tags: [] as string[], version_id: null as string | null });
+  // D295：版本下拉候选（只列 open 版本；版本管理关掉/无权限时为空 → 下拉不出现）
+  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const [saving, setSaving] = useState(false);
   const [debugging, setDebugging] = useState(false);
   const [result, setResult] = useState<DebugResult | null>(null);
@@ -200,6 +242,20 @@ function ApiWorkbench() {
   // 每次 load 清空——列表变了还留着旧勾选就是骗人。
   const [selected, setSelected] = useState<string[]>([]);
 
+  // D341/A18（§137.2 裁定）：站内「文档」视图。一个只读抽屉：页码分页拉 /api-definitions/doc-page，
+  // 每条画成可折叠卡片（复用 ApiDocBody 的形状——method+path+request JSON），不新增模型、
+  // 不做服务端 HTML 导出（那是 api_doc 分享链接的活）。抽屉内 current/size 独立于列表页
+  // （两套「我在第几页」的真相各住各的）；抽屉只认非回收的可见定义（后端 doc-page 已把回收行/
+  // 别人私有行挡在谓词外）。模块子树由列表页已选的 moduleId 现算（subtreeIds 同法）带上线，
+  // 所以「文档」和列表看到的是同一棵子树，不另造第二份模块筛选真相。
+  const [docOpen, setDocOpen] = useState(false);
+  const [docRows, setDocRows] = useState<ApiDef[]>([]);
+  const [docTotal, setDocTotal] = useState<number | null>(null);
+  const [docCurrent, setDocCurrent] = useState(1);
+  const [docSize, setDocSize] = useState(20);
+  const [docLoading, setDocLoading] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+
   // D47-a 高级搜索（§11.5.1）：条件由后端 filter_meta 定义可筛字段，前端不列字段名。
   // 打在 SQL 谓词上（与可见性谓词同一个 .where，AND 在一起）。D47-b 步4b 起关键词与
   // 模块子树也下推后端，三条筛选与回收站开关走同一个 patchFilters 写入口。
@@ -210,14 +266,25 @@ function ApiWorkbench() {
   // 四类筛选只有 patchFilters 这一个写入口，回页钉在唯一入口处——各自 setState 漏接一个 reset 没人拦得住。
   const patchFilters = useCallback((p: {
     moduleId?: string | null; kw?: string; tag?: string; advFilter?: FilterDoc; inRecycled?: boolean;
+    followedOnly?: boolean;
   }): void => {
     if ("moduleId" in p) setModuleId(p.moduleId!);
     if ("kw" in p) setKw(p.kw!);
     if ("tag" in p) setTagKw(p.tag!);
     if ("advFilter" in p) setAdvFilter(p.advFilter!);
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
+    if ("followedOnly" in p) setFollowedOnly(p.followedOnly!);
     setCurrent(1);
   }, []);
+  // 五个快捷筛选（关键词/标签/版本/环境/我关注的）合计约 900px，与三件套同一行必然折成
+  // 两行以上——接口页是 1440 视口里最明显的三行工具栏（业主 2026-12-02 截图）。
+  // 收进「筛选」层后工具栏恒定一行，生效条数显示在按钮上。
+  const quickActive = [!!kw, !!tagKw, !!versionFilter, !!envId, followedOnly].filter(Boolean).length;
+  const resetQuick = (): void => {
+    setQText(""); setTagText("");
+    setGvVersion(null); setEnvId(null);
+    patchFilters({ kw: "", tag: "", followedOnly: false });
+  };
   // id/enum 字段的候选来自页面已经拿得到的数据：方法词表用 src/api/req.ts 的 METHODS
   // （编辑器下拉同一个来源，不在这里另列一份），模块候选用已经拉在手里的模块树。
   const filterValueOptions = useMemo<Record<string, Option[]>>(() => ({
@@ -255,6 +322,11 @@ function ApiWorkbench() {
   // 老实弹后端原话（client 非 silent 自弹）后翻篇。firstLoaded 保证「首帧列表已落地」
   // 之后才消费（含失败落地：列表都没取到时按 id 再试一次同样诚实）。
   const [sp] = useSearchParams();
+  // D296：URL 只做进场口径（版本视图页的「查看」带 ?version_id= 跳过来）
+  useEffect(() => {
+    const v = sp.get("version_id");
+    if (v) setGvVersion(v);
+  }, [sp, setGvVersion]);
   const deepRef = useRef({ consumed: false });
   const [firstLoaded, setFirstLoaded] = useState(false);
   useEffect(() => {
@@ -300,6 +372,10 @@ function ApiWorkbench() {
           if (kw.trim()) q.set("keyword", kw.trim()); // 空/纯空白 = 不过滤，参数整个不上线
           // D286：标签精确筛选（后端 FIND_IN_SET；与关键字的包含搜索并存）
           if (tagKw.trim()) q.set("tag", tagKw.trim());
+          // D296：按版本筛（undefined = 全部版本，参数不上线）
+          if (versionFilter) q.set("version_id", versionFilter);
+          // D333：只看我关注的（false = 参数不上线，与 keyword 空值同法）
+          if (followedOnly) q.set("followed_by_me", "true");
           if (moduleId) {
             // 子树 = 选中节点 + 全部子孙，与步4a 的子树徽标配套（subtreeIds 的注释记着这笔账）；
             // 树里查不到该节点时不拼 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
@@ -333,9 +409,39 @@ function ApiWorkbench() {
       setLoading(false);
       setFirstLoaded(true);
     }
-  }, [pid, inRecycled, advFilter, kw, tagKw, moduleId, current, pageSize]);
+  }, [pid, inRecycled, advFilter, kw, tagKw, moduleId, current, pageSize, versionFilter, followedOnly]);
 
   useEffect(() => { void load(); }, [load]);
+  // D341/A18：站内「文档」视图的取数。页码 current/size 是抽屉内的真相（与列表页那套
+  // 各住各的）；模块子树在**打开抽屉那一刻**现算（读 treeRef，与列表 load 同一把 DFS 树，
+  // 不另存一份模块筛选真相），带 moduleId 上线。只在抽屉打开时拉；失败摊开说（docError），
+  // 绝不让「没取到」冒充「文档是空的」。
+  const loadDoc = useCallback(async () => {
+    setDocLoading(true);
+    setDocError(null);
+    try {
+      const q = new URLSearchParams({ project_id: pid, size: String(docSize), current: String(docCurrent) });
+      if (moduleId) {
+        const sub = subtreeIds(treeRef.current.tree, moduleId);
+        if (sub) for (const id of sub) q.append("module_ids", id);
+      }
+      const r = await get<Page<ApiDef>>("/api-definitions/doc-page?" + q.toString(), { silent: true });
+      setDocRows(r.items);
+      setDocTotal(r.total ?? null);
+    } catch (e) {
+      setDocRows([]);
+      setDocTotal(null);
+      setDocError(e instanceof ApiErr ? e.message : "接口文档加载失败");
+    } finally { setDocLoading(false); }
+  }, [pid, docSize, docCurrent, moduleId, treeRef]);
+
+  useEffect(() => { if (docOpen) void loadDoc(); }, [docOpen, loadDoc]);
+  // D295：版本下拉候选（与列表并行取；取不到 = 下拉不出现，不影响建接口）
+  useEffect(() => {
+    void (async () => {
+      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
+    })();
+  }, [pid]);
 
   // D47-b 步4b：旧「子树 + 关键词过滤都在本地」的 visible useMemo 已整块删除——
   // 子树（module_ids 重复键）与关键词（keyword=）都下推到 SQL（步4a 落地、步4b 前端接线），
@@ -409,13 +515,14 @@ function ApiWorkbench() {
     if (target === "new") {
       setDraft(toDraft(null));
       setForm({ name: "", path: "", module_id: moduleId, project_public: true,
-        description: "", tags: [] });
+        description: "", tags: [], version_id: null });
     } else {
       setDraft(toDraft(target.request));
       setForm({
         name: target.name, path: target.path, module_id: target.module_id,
         project_public: target.project_public,
         description: target.description ?? "", tags: target.tags ?? [],
+        version_id: target.version_id ?? null,
       });
     }
   }
@@ -433,6 +540,8 @@ function ApiWorkbench() {
           project_id: pid, name, method: req.method, path: pathv, request: req,
           module_id: form.module_id, project_public: form.project_public,
           description, tags: form.tags,
+          // D295：不选 = 交给后端取项目最新版本（不是"显式绑定 null"）
+          ...(form.version_id ? { version_id: form.version_id } : {}),
         });
         message.success("接口已创建");
       } else if (editing) {
@@ -441,6 +550,8 @@ function ApiWorkbench() {
           module_id: form.module_id, version: editing.version,
           // D282：说明三态（本抽屉保存 = 用户眼前所见即所存），标签 [] 即清空
           description, description_set: true, tags: form.tags,
+          // D295：版本三态——抽屉里的值就是用户看到的值（清空 = 解绑）
+          version_id: form.version_id, version_set: true,
         });
         message.success("已保存 v" + out.version);
       } else {
@@ -463,6 +574,28 @@ function ApiWorkbench() {
       setResult(r);
       await load();
     } catch { /* toast */ } finally { setDebugging(false); }
+  }
+
+  // D333：抽屉里的关注态一律用**到手的那份**（行对象带来的 followed，或深链按 id 取回那份
+  // 详情自带的 followed/follower_count）。刻意不再补一发 GET：D47-b 把「深链按 id 恰好一次
+  // GET」钉成契约（api.test.tsx 的 latch 三条），为了一句「几个人在看」多发一发就是把人家
+  // 钉着的不变量顶掉。代价是行进来的抽屉不报人数——不画就是没说，比多发一发诚实。
+  //
+  // 关注/取关以服务端回执为准（回执里的 follower_count 是操作后现查的），不做
+  // 「先翻本地旗标、失败再翻回来」的乐观更新——那会让两个人同时点星时数字各说各话。
+  async function toggleFollow(r: ApiDef): Promise<void> {
+    try {
+      const out = await post<{ following: boolean; follower_count: number }>(
+        "/api-definitions/" + r.id + (r.followed ? "/unfollow" : "/follow"),
+        { project_id: pid, definition_id: r.id });
+      if (followedOnly && !out.following) {
+        await load(); // 「我关注的」视图里取关 = 这行不该再在桌上
+      } else {
+        setDefs((prev) => prev.map((x) => (x.id === r.id ? { ...x, followed: out.following } : x)));
+        setDetail((prev) => (prev && prev.id === r.id
+          ? { ...prev, followed: out.following, follower_count: out.follower_count } : prev));
+      }
+    } catch { /* client 已 toast */ }
   }
 
   // 回收被场景引用 409（D86）：details 点名引用者，摆成拦截弹窗而不是只留一句 toast；
@@ -552,6 +685,71 @@ function ApiWorkbench() {
     });
   }
 
+  // D332：批量移动 + 批量编辑（审计 §A22/A23 的接口定义侧）。两个端点都是全有或全无，
+  // 所以前端不做「挑能改的改」——后端 404 时原话弹出来，选择保留让用户自己改名单。
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string>("__unfiled__");
+  const [moving, setMoving] = useState(false);
+  // 候选只列正常树 + 「未分类」：回收站里的模块不是合法落点（tree 与 recycled 分家存着）
+  const moveOptions = [
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+  async function submitMove(): Promise<void> {
+    setMoving(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, definition_ids: selected };
+      if (moveTarget !== "__unfiled__") body.module_id = moveTarget;
+      const r = await post<{ moved: number }>("/api-definitions/batch-move", body);
+      message.success("已移动 " + r.moved + " 个接口");
+      setMoveOpen(false);
+      setSelected([]);
+      await load();
+    } catch { /* client 已 toast（404 整批不动等原话） */ }
+    finally { setMoving(false); }
+  }
+
+  // 批量编辑：三态一律用显式哨兵，绝不用 undefined 兼职「清除」——
+  // 「不改动」与「清成空」是两件事，混在一个 undefined 上就会误删 N 行的版本。
+  const KEEP = "__keep__";
+  const CLEAR = "__clear__";
+  const [editOpen, setEditOpen] = useState(false);
+  const [editPublic, setEditPublic] = useState<string>(KEEP);
+  const [editVersion, setEditVersion] = useState<string>(KEEP);
+  const [editTagsAdd, setEditTagsAdd] = useState("");
+  const [editTagsRemove, setEditTagsRemove] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const splitTagsInput = (raw: string): string[] =>
+    raw.split(/[,，\s]+/).map((t) => t.trim()).filter((t) => t.length > 0);
+  async function submitEdit(): Promise<void> {
+    const body: Record<string, unknown> = { project_id: pid, definition_ids: selected };
+    if (editPublic !== KEEP) body.project_public = editPublic === "public";
+    if (editVersion !== KEEP) {
+      body.version_set = true;
+      body.version_id = editVersion === CLEAR ? null : editVersion;
+    }
+    const add = splitTagsInput(editTagsAdd);
+    const drop = splitTagsInput(editTagsRemove);
+    if (add.length > 0) body.tags_add = add;
+    if (drop.length > 0) body.tags_remove = drop;
+    // 后端 empty_update 会 422，但那一屏用户看不到「哪里没填」——本地先挡一次并说清楚
+    if (Object.keys(body).length <= 2) {
+      message.warning("至少改一项：公开性、所属版本或标签增删");
+      return;
+    }
+    setEditBusy(true);
+    try {
+      const r = await post<{ affected: number }>("/api-definitions/batch-update", body);
+      message.success("已更新 " + r.affected + " 个接口");
+      setEditOpen(false);
+      setEditTagsAdd(""); setEditTagsRemove("");
+      setEditPublic(KEEP); setEditVersion(KEEP);
+      setSelected([]);
+      await load();
+    } catch { /* client 已 toast */ }
+    finally { setEditBusy(false); }
+  }
+
   function removeDef(d: ApiDef) {
     Modal.confirm({
       centered: true,
@@ -609,10 +807,178 @@ function ApiWorkbench() {
   // options，所以只有本页出现这条孤栏（1280 宽时齿轮正好落在「接口」列表头正上方）。
   const [colPref, setColPref] = useColumnPrefs("api", API_COL_CHOICES.map((c) => c.key));
 
+  // W4：桌面/窄屏共用同一棵树实例配置；窄屏放进 Drawer，桌面仍占 288px 列。
+  const treeNode = (
+    <Card size="small">
+      <ModuleTree
+        projectId={pid} tree={tree} recycled={recycledTree}
+        inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
+        selected={moduleId} onSelect={(id) => { patchFilters({ moduleId: id }); if (narrow) setTreeDrawerOpen(false); }}
+        onChanged={() => void load()}
+        canManage={canDelete} canCreate={canCreate}
+        // 树与列表在同一把 Promise.all 里，失败时两边一起停：不传给树的话，
+        // 回收站视图会在「没取到」时画一句「回收站是空的」。
+        loadError={loadError}
+      />
+    </Card>
+  );
+
+  // 默认视图的列集：9 列 = 1058px（接口列吃满余量），1680 窗口下容器实测 1150，不横滚。
+  // 以前 15 列全开是 1800，横滚 676px 才够得着「操作」——详情/回收站全在屏外。
+  // 收窄单列不是解法：每个宽度都顶到实测下限（120=102+16、158=回收站两钮、104=84+16），
+  // 再压就折行截字；能收的只有列集。被藏的 6 列在列设置里都在，勾一下回来。
+  // colPref 为 null = 用户从没设过 → 用默认集（正是 loadColumnPrefs 注释里「读不到 →
+  // 用列的默认显隐」那句话）；用户勾过的偏好原样生效，不再掺默认值。
+  const effColPref: ColumnPref = colPref ?? { hidden: API_DEFAULT_HIDDEN };
+  // 泛型必须显式给：applyColumnPrefs 的约束只有 {key?}，推断会把整组列压成那个形状，
+  // title/dataIndex/render 全部报「不存在于 { key?: Key }」（实测 20 条 TS2353）。
+  const apiColumns = applyColumnPrefs<NonNullable<AdminTableProps<ApiDef>["columns"]>[number]>([
+        // 「接口」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
+        // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 32 + 220）。
+        // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。
+        { key: "name", title: "接口", dataIndex: "name", render: (v: string, r) => (
+          <Space direction="vertical" size={0}>
+            <Space size={4}>
+              <a data-testid="api-row" onClick={() => setDetail(r)}>{v}</a>
+              {/* D333：行内关注星。回收站里的行也画（与功能用例 D234 同口径）——列表行
+                  本来就如实带 followed，而后端 api_definition_follow/unfollow 刻意不判回收站，
+                  那枚星在回收站视图里同样点得动。权限按 api:def:update：关注是写副作用。 */}
+              {canUpdate && (
+                <Button type="text" size="small" data-testid={"api-follow-" + r.id}
+                  data-followed={r.followed ? "1" : "0"}
+                  aria-label={r.followed ? "取消关注" : "关注"}
+                  onClick={() => void toggleFollow(r)}
+                  icon={<StarOutlined
+                    style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+              )}
+            </Space>
+            <Typography.Text type="secondary" className="tp-mono tp-text-sm" ellipsis
+              style={{ maxWidth: "100%" }} title={r.path}>
+              {r.path}
+            </Typography.Text>
+          </Space>
+        ) },
+        { key: "method", title: "方法", dataIndex: "method", width: 80, render: (v: string) => (
+          <Tag data-testid="api-method" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
+        { title: "模块", key: "mod", width: 100, render: (_, r) => (
+          r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
+            : <Typography.Text type="secondary">—</Typography.Text>) },
+        { key: "status", title: "状态", dataIndex: "status", width: 88, render: (v: string) => {
+            const t = STATUS_TAG[v] ?? { color: "default", label: v };
+            return <Tag data-testid="api-status" color={t.color}>{t.label}</Tag>;
+          } },
+        // 负责人 / 更新时间（蓝图 :1376，D79 可自决半条）：名字来自后端 join app_user
+        // 的 owner_name（前端拉成员表换名字在权限上就是错的——/members 要 ensure_member）。
+        // 宽度按实测内容下限：owner_name 最长是「演示项目管理员」7 字 = 94px（含 16 内边距），
+        // 90 会在 1440 宽（实测列被压到 87）折成两行、行高 86→108。
+        { title: "负责人", key: "owner", width: 96, render: (_, r) => (
+          // owner_id 为 null = 真没填负责人 →「—」；owner_id 有值但名字查不到（账号已删）
+          // 说「已删除 <短id>」——查不到人 ≠ 没人负责，画「—」会把悬空负责人伪装成空缺。
+          <span data-testid="api-row-owner">{!r.owner_id ? "—"
+            : r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>) },
+        // D282：标签 / 描述（MS 蓝图 :1376 两列）。标签最多画两枚，其余进 Tooltip，
+        // 不撑行高；空都画「—」（没写 ≠ 没取到，这一列是随行返回的）。
+        { title: "标签", key: "tags", width: 150, render: (_, r) => {
+            const tags = r.tags ?? [];
+            if (!tags.length) return <Typography.Text type="secondary"
+              data-testid={"api-tags-" + r.id}>—</Typography.Text>;
+            return <Tooltip title={tags.join("、")}>
+              <Space size={4} data-testid={"api-tags-" + r.id}>
+                {tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
+                {tags.length > 2 ? <Tag>+{tags.length - 2}</Tag> : null}
+              </Space>
+            </Tooltip>;
+          } },
+        { title: "描述", key: "desc", width: 200, render: (_, r) => (
+          r.description
+            ? <Typography.Text ellipsis={{ tooltip: r.description }} style={{ maxWidth: "100%" }}
+                data-testid={"api-desc-" + r.id}>{r.description}</Typography.Text>
+            : <Typography.Text type="secondary" data-testid={"api-desc-" + r.id}>—</Typography.Text>) },
+        // D276：以下三列来自一次 /api-def-case-summary-batch（当前页批量，不逐行 N+1）。
+        // 取不到时画「—」并说「没取到」——0 条用例与「摘要没取到」是两句话，不许混。
+        { title: "用例数", key: "cases", width: 76, render: (_, r) => {
+            const s = caseSummary[r.id];
+            if (!s) return <Tooltip title={caseSummaryErr ? "用例摘要取数失败" : "用例摘要加载中"}>
+              <Typography.Text type="secondary" data-testid={"api-cases-" + r.id}>—</Typography.Text></Tooltip>;
+            return <span data-testid={"api-cases-" + r.id}>{s.case_count}</span>;
+          } },
+        { title: "用例结果", key: "result", width: 96, render: (_, r) => {
+            const s = caseSummary[r.id];
+            if (!s) return <Typography.Text type="secondary" data-testid={"api-result-" + r.id}>—</Typography.Text>;
+            const t = CASE_RESULT[s.result] ?? { color: "default", label: s.result };
+            return <Tag data-testid={"api-result-" + r.id} color={t.color}>{t.label}</Tag>;
+          } },
+        { title: "取消", key: "cancelled", width: 56, render: (_, r) => {
+            const s = caseSummary[r.id];
+            if (!s) return <Typography.Text type="secondary" data-testid={"api-cancelled-" + r.id}>—</Typography.Text>;
+            return <span data-testid={"api-cancelled-" + r.id}>{s.cancelled}</span>;
+          } },
+        { title: "用例通过率", key: "passrate", width: 104, render: (_, r) => {
+            const s = caseSummary[r.id];
+            if (!s) return <Typography.Text type="secondary" data-testid={"api-passrate-" + r.id}>—</Typography.Text>;
+            if (s.case_count === 0) return <Tooltip title="没有可执行用例：0/0 没有可信的通过率">
+              <Typography.Text type="secondary" data-testid={"api-passrate-" + r.id}>—</Typography.Text></Tooltip>;
+            return <span data-testid={"api-passrate-" + r.id}>
+              {Math.round(s.case_pass_rate * 100)}%
+              <Typography.Text type="secondary" className="tp-text-sm">
+                （{s.passed}/{s.case_count}）
+              </Typography.Text>
+            </span>;
+          } },
+        { title: "创建时间", key: "created", width: 120, render: (_, r) => (
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-created">
+            {fmtTime(r.created_at, { seconds: false }) ?? "—"}
+          </Typography.Text>) },
+        { title: "更新时间", key: "upd", width: 120, render: (_, r) => (
+          // 换算走 shared/timefmt（§3.4-6：UTC 存 / Asia/Shanghai 展示）；
+          // 截 ISO 字符串是 ledger R68 记过的 UTC 钟点假绿，禁止。
+          // 120 = 实测「2026-11-20 11:11」102px + 16 内边距（128 是凭手感给的，多出的 8px
+          // 在这一列没有任何用处：内容是定长的）。
+          <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-updated">
+            {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+          </Typography.Text>) },
+        // 104 的下限来自 run-badge-unknown 那句「运行记录没取到」（实测 84px + 16）：
+        // 它是诚实口径的一部分，折行会把「没取到」说成半句话。
+        { title: "最近结果", key: "badge", width: 104, render: (_, r) => <BadgeCell b={badges[r.id]} /> },
+        // 158 = 回收站视图实测下限（恢复 66 + 彻底删除 72 + 4 间距 + 16 内边距 = 158）。
+        // 原计划砍到 118 把盈余给「接口」列，实测否掉了：118 会让两个按钮折成两行，
+        // 回收站整行 86→108，而活行的按钮只有 76px——列宽得按最宽的那个视图给。
+        { title: "", key: "ops", width: 158, hideInSetting: true, render: (_, r) => (
+          // D180：行身份逐行认 r.status，不认视图旗标——视图翻转与 refetch 之间那截窗口里
+          // （以及取数一直失败期间）屏上还是活行，「彻底删除」长到活行上不是样式错，
+          // 是给用户一个物理删除活接口的按钮。权限位分工不动（canUpdate/canDelete）。
+          r.status === "recycled"
+            ? (
+              <Space size={4}>
+                {canUpdate && (
+                  <Button size="small" icon={<UndoOutlined />} data-testid="api-restore"
+                    onClick={() => void restoreDef(r)}>恢复</Button>
+                )}
+                {canDelete && (
+                  <Button size="small" danger data-testid="api-purge" onClick={() => setPurge({ id: r.id, name: r.name })}>
+                    彻底删除
+                  </Button>
+                )}
+              </Space>
+            )
+            : (
+              <Space size={4}>
+                <Button size="small" data-testid="api-detail" onClick={() => setDetail(r)}>详情</Button>
+                {canDelete && (
+                  <Tooltip title="放入回收站">
+                    <Button size="small" danger type="text" icon={<DeleteOutlined />}
+                      data-testid="api-delete" aria-label={"删除-" + r.name} onClick={() => removeDef(r)} />
+                  </Tooltip>
+                )}
+              </Space>
+            )
+        ) },
+  ], effColPref);
+  const apiScrollX = columnsScrollX(apiColumns, API_SELECT_WIDTH, API_NAME_FLOOR);
+
   return (
-    /* 满高页：外层 .tp-fill-stack 算到内容区底，页头有几行吃几行，正文（.tp-fill）拿
-       剩下的。不用 tp-fill--head：它按 metrics 的 56px 扣页头，而本页页头带 desc 会折
-       到 86px，扣少了就凭空多出一条 18px 的整页竖滚（见 styles.css 那段）。
+    /* 满高页：外层 .tp-fill-stack 算到内容区底，正文（.tp-fill）拿剩下的高度。
+       页头已撤（2026-11-26 标题进顶栏面包屑），这里不再扣任何页头常量。
        此前这里根本没有满高约束，表格卡 min-height 实测 0px 纯内容撑高——空项目时一张
        295px 的小卡浮在 915px 视口里（下方空 414px = 45%），有数据时又长出一条竖滚，
        同一页的版式跟着数据变。 */
@@ -631,20 +997,17 @@ function ApiWorkbench() {
             （与右卡同底，短树不再 112 对 641）。这里不写 alignSelf: flex-start——那一行会让
             列高变成「随内容」，卡的 max-height:100% 就没有确定基准可解，实测 896 的树卡照样
             溢出 167px 把整页顶滚。 */}
-        <Col flex="288px" className="tp-fill-side">
-        <Card size="small">
-          <ModuleTree
-            projectId={pid} tree={tree} recycled={recycledTree}
-            inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
-            selected={moduleId} onSelect={(id) => patchFilters({ moduleId: id })}
-            onChanged={() => void load()}
-            canManage={canDelete} canCreate={canCreate}
-            // 树与列表在同一把 Promise.all 里，失败时两边一起停：不传给树的话，
-            // 回收站视图会在「没取到」时画一句「回收站是空的」。
-            loadError={loadError}
-          />
-        </Card>
-      </Col>
+      {narrow ? (
+        <Col flex="120px" className="tp-fill-side" style={{ marginBottom: 8 }}>
+          <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
+          <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
+            open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
+            {treeNode}
+          </Drawer>
+        </Col>
+      ) : (
+        <Col flex="288px" className="tp-fill-side">{treeNode}</Col>
+      )}
       {/* minWidth: 0 是必需的：flex 项的 min-width:auto 会拿内容的 min-content 当下限，
           表就压不进这一列、只能把列撑宽（内滚也就无从谈起）。基准值 0/auto 实测无差别
           （1180 宽下 bodyW 都是 642），折行这件事由上面的 wrap={false} 兜住——
@@ -656,8 +1019,7 @@ function ApiWorkbench() {
           .tp-fill-body 挂在列上：满高表格卡那串 flex 链（styles.css）按后代选择器命中，
           搬进卡里不改一行。 */}
       <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
-        <Card size="small" styles={{ body: { padding: 0 } }}>
-        <div style={{ padding: "12px 12px 0", flex: "0 0 auto" }}>
+        <ListPanel toolbar={(<>
         {/* D47-a 三件套（视图 / 高级搜索 / 列设置）。关键词框保留在 extra 里：D47-b 步4b 起
             它不再是本地子串，而是把已提交关键词以 keyword= 打到后端（name OR path 的
             SQL LIKE，大小写/声调不敏感由后端负责）；与高级搜索仍是两个入口，各打各的参数，
@@ -666,10 +1028,11 @@ function ApiWorkbench() {
           projectId={pid} viewType="api"
           filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
           valueOptions={filterValueOptions}
-          allColumns={API_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
+          allColumns={API_COL_CHOICES} columnPref={effColPref} onColumnPrefChange={setColPref}
           canSaveView={can(perms, "search:view:create")}
           canDeleteView={can(perms, "search:view:delete")}
-          extra={(<>
+          filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+          filters={(<>
           {/* 关键词是服务端契约：打字只动 qText（受控现值），提交才进 load 依赖（kw）。
               提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的 Input.Search
               把三条路径都汇进 onSearch（Search.js：clear 图标点击也以 source:'clear' 触发它）。
@@ -685,8 +1048,26 @@ function ApiWorkbench() {
             placeholder="标签（精确）" value={tagText}
             onChange={(e) => setTagText(e.target.value)}
             onSearch={(v) => patchFilters({ tag: v.trim() })} />
+          {versionOpts.length > 0 && (
+            <Select allowClear data-testid="api-version-filter" style={{ width: 150 }}
+              placeholder="版本" value={versionFilter}
+              options={versionOpts.map((v) => ({
+                value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+              }))}
+              onChange={(v) => { setGvVersion(v ?? null); setCurrent(1); }} />
+          )}
           <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
             canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")} />
+          {/* D333：「我关注的」与关键词/模块并列的视图轴（回收站视图里没有星，按钮也不出现）。 */}
+          {!inRecycled && (
+            <Button data-testid="api-followed-only" type={followedOnly ? "primary" : "default"}
+              onClick={() => patchFilters({ followedOnly: !followedOnly })}>
+              我关注的
+            </Button>
+          )}
+          </>)}
+          extra={(<>
+          {/* 动作在右：刷新/导入/导出是次要动作，主按钮「新建接口」恒在最右。 */}
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             data-testid="api-reload" onClick={() => void load()} /></Tooltip>
           {canCreate && !inRecycled && (
@@ -700,6 +1081,14 @@ function ApiWorkbench() {
               <Button icon={<ExportOutlined />} aria-label="全量导出" data-testid="api-export"
                 loading={exporting} onClick={() => void exportDefs(null)} />
             </Tooltip>
+          )}
+          {/* D341/A18：站内「文档」视图。阅读视角（可折叠定义卡片 + 页码），与列表/导出是
+              三个入口：列表=运营检索、导出=离线 OpenAPI3 文件、文档=站内浏览。打开时回第 1 页，
+              上一抽屉的陈旧 current 不该带着进新一开。 */}
+          {canRead && !inRecycled && (
+            <Button data-testid="api-doc-view" onClick={() => { setDocCurrent(1); setDocOpen(true); }}>
+              文档
+            </Button>
           )}
           {canCreate && !inRecycled && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="api-new"
@@ -715,6 +1104,18 @@ function ApiWorkbench() {
             <Typography.Text>已选 {selected.length} 项</Typography.Text>
             <Button size="small" type="primary" ghost icon={<ExportOutlined />} data-testid="api-export-selected"
               loading={exporting} onClick={() => void exportDefs(selected)}>导出选中</Button>
+            {canUpdate && (
+              <Button size="small" data-testid="api-batch-move"
+                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
+            )}
+            {canUpdate && (
+              <Button size="small" data-testid="api-batch-edit"
+                onClick={() => {
+                  setEditPublic(KEEP); setEditVersion(KEEP);
+                  setEditTagsAdd(""); setEditTagsRemove("");
+                  setEditOpen(true);
+                }}>批量编辑</Button>
+            )}
             {canDelete && (
               <Button size="small" danger icon={<DeleteOutlined />} data-testid="api-batch-delete"
                 loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
@@ -736,9 +1137,8 @@ function ApiWorkbench() {
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="api-def-load-error"
             message="接口列表加载失败" description={loadError} />
         )}
-        </div>
+        </>)}>
         <AdminTable<ApiDef> rowKey="id" loading={loading} dataSource={defs}
-          className="tp-inpanel"
           // 列设置在工具条（allColumns/columnPref 三个 props），不走 ProTable 的
           // options.setting：那会让 ProTable 在卡片顶边多造一条只放一个齿轮的空工具栏。
           options={false}
@@ -768,136 +1168,16 @@ function ApiWorkbench() {
                       // 真分支整串是 e2e api.spec.mjs:12 的契约，不许动。
                       : canCreate ? "还没有接口，点右上角新建" : "还没有接口（你没有新建权限）"} />
           ) }}
-          // 1744 = 其余固定列 1492（D276 新增 用例数 76 + 用例结果 96 + 通过率 104 + 创建 120；
-          // D282 再补 标签 150 + 描述 200）+ 选择列 32 + 「接口」列下限 220（下面那列刻意不给 width）。
-          // fixed：auto 布局会把超出 998 的部分按比例摊给每一列，实测 1680 视口下 8 列各涨
+          // 表宽由可见列现算（columnsScrollX）：默认视图 9 列 1058，1680 窗口下容器实测
+          // 1124~1150（有没有竖滚条差 26px），装得下（2026-12-02 实测 scrollWidth 1150 =
+          // clientWidth 1150，一条横滚条都没有）。以前写死的 1800 是 15 列全开的下限，
+          // 于是「操作」被挤到屏幕外，点「详情」要先横滚。列设置能藏列，写死的数在藏列后
+          // 不缩——多出来的全灌进「接口」列（实测撑到 916），所以这里必须是算出来的那个值。
+          // fixed：auto 布局会把超出 table 宽的部分按比例摊给每一列，实测 1680 视口下 8 列各涨
           // 12.7%（方法 80→90、最近结果 104→117、操作 158→178）——盈余落在短列就成了空隙。
           tableLayout="fixed"
-          scroll={{ x: 1744 }}
-          columns={applyColumnPrefs([
-            // 「接口」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
-            // 固定列之外的全部」，即 scroll.x 1744 里的 220（1680 视口横向滚动，不挤别的列）。
-            // 写死 220 的话盈余就只会去摊别的列（见上面 tableLayout 注释）。加/删列要同步 1744。
-            { key: "name", title: "接口", dataIndex: "name", render: (v: string, r) => (
-              <Space direction="vertical" size={0}>
-                <a data-testid="api-row" onClick={() => setDetail(r)}>{v}</a>
-                <Typography.Text type="secondary" className="tp-mono tp-text-sm" ellipsis
-                  style={{ maxWidth: "100%" }} title={r.path}>
-                  {r.path}
-                </Typography.Text>
-              </Space>
-            ) },
-            { key: "method", title: "方法", dataIndex: "method", width: 80, render: (v: string) => (
-              <Tag data-testid="api-method" color={METHOD_TAG[v] ?? "default"}>{v}</Tag>) },
-            { title: "模块", key: "mod", width: 100, render: (_, r) => (
-              r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
-                : <Typography.Text type="secondary">—</Typography.Text>) },
-            { key: "status", title: "状态", dataIndex: "status", width: 88, render: (v: string) => {
-                const t = STATUS_TAG[v] ?? { color: "default", label: v };
-                return <Tag data-testid="api-status" color={t.color}>{t.label}</Tag>;
-              } },
-            // 负责人 / 更新时间（蓝图 :1376，D79 可自决半条）：名字来自后端 join app_user
-            // 的 owner_name（前端拉成员表换名字在权限上就是错的——/members 要 ensure_member）。
-            // 宽度按实测内容下限：owner_name 最长是「演示项目管理员」7 字 = 94px（含 16 内边距），
-            // 90 会在 1440 宽（实测列被压到 87）折成两行、行高 86→108。
-            { title: "负责人", key: "owner", width: 96, render: (_, r) => (
-              // owner_id 为 null = 真没填负责人 →「—」；owner_id 有值但名字查不到（账号已删）
-              // 说「已删除 <短id>」——查不到人 ≠ 没人负责，画「—」会把悬空负责人伪装成空缺。
-              <span data-testid="api-row-owner">{!r.owner_id ? "—"
-                : r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>) },
-            // D282：标签 / 描述（MS 蓝图 :1376 两列）。标签最多画两枚，其余进 Tooltip，
-            // 不撑行高；空都画「—」（没写 ≠ 没取到，这一列是随行返回的）。
-            { title: "标签", key: "tags", width: 150, render: (_, r) => {
-                const tags = r.tags ?? [];
-                if (!tags.length) return <Typography.Text type="secondary"
-                  data-testid={"api-tags-" + r.id}>—</Typography.Text>;
-                return <Tooltip title={tags.join("、")}>
-                  <Space size={4} data-testid={"api-tags-" + r.id}>
-                    {tags.slice(0, 2).map((t) => <Tag key={t}>{t}</Tag>)}
-                    {tags.length > 2 ? <Tag>+{tags.length - 2}</Tag> : null}
-                  </Space>
-                </Tooltip>;
-              } },
-            { title: "描述", key: "desc", width: 200, render: (_, r) => (
-              r.description
-                ? <Typography.Text ellipsis={{ tooltip: r.description }} style={{ maxWidth: "100%" }}
-                    data-testid={"api-desc-" + r.id}>{r.description}</Typography.Text>
-                : <Typography.Text type="secondary" data-testid={"api-desc-" + r.id}>—</Typography.Text>) },
-            // D276：以下三列来自一次 /api-def-case-summary-batch（当前页批量，不逐行 N+1）。
-            // 取不到时画「—」并说「没取到」——0 条用例与「摘要没取到」是两句话，不许混。
-            { title: "用例数", key: "cases", width: 76, render: (_, r) => {
-                const s = caseSummary[r.id];
-                if (!s) return <Tooltip title={caseSummaryErr ? "用例摘要取数失败" : "用例摘要加载中"}>
-                  <Typography.Text type="secondary" data-testid={"api-cases-" + r.id}>—</Typography.Text></Tooltip>;
-                return <span data-testid={"api-cases-" + r.id}>{s.case_count}</span>;
-              } },
-            { title: "用例结果", key: "result", width: 96, render: (_, r) => {
-                const s = caseSummary[r.id];
-                if (!s) return <Typography.Text type="secondary" data-testid={"api-result-" + r.id}>—</Typography.Text>;
-                const t = CASE_RESULT[s.result] ?? { color: "default", label: s.result };
-                return <Tag data-testid={"api-result-" + r.id} color={t.color}>{t.label}</Tag>;
-              } },
-            { title: "用例通过率", key: "passrate", width: 104, render: (_, r) => {
-                const s = caseSummary[r.id];
-                if (!s) return <Typography.Text type="secondary" data-testid={"api-passrate-" + r.id}>—</Typography.Text>;
-                if (s.case_count === 0) return <Tooltip title="没有可执行用例：0/0 没有可信的通过率">
-                  <Typography.Text type="secondary" data-testid={"api-passrate-" + r.id}>—</Typography.Text></Tooltip>;
-                return <span data-testid={"api-passrate-" + r.id}>
-                  {Math.round(s.case_pass_rate * 100)}%
-                  <Typography.Text type="secondary" className="tp-text-sm">
-                    （{s.passed}/{s.case_count}）
-                  </Typography.Text>
-                </span>;
-              } },
-            { title: "创建时间", key: "created", width: 120, render: (_, r) => (
-              <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-created">
-                {fmtTime(r.created_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            { title: "更新时间", key: "upd", width: 120, render: (_, r) => (
-              // 换算走 shared/timefmt（§3.4-6：UTC 存 / Asia/Shanghai 展示）；
-              // 截 ISO 字符串是 ledger R68 记过的 UTC 钟点假绿，禁止。
-              // 120 = 实测「2026-11-20 11:11」102px + 16 内边距（128 是凭手感给的，多出的 8px
-              // 在这一列没有任何用处：内容是定长的）。
-              <Typography.Text className="tp-text-sm" type="secondary" data-testid="api-row-updated">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            // 104 的下限来自 run-badge-unknown 那句「运行记录没取到」（实测 84px + 16）：
-            // 它是诚实口径的一部分，折行会把「没取到」说成半句话。
-            { title: "最近结果", key: "badge", width: 104, render: (_, r) => <BadgeCell b={badges[r.id]} /> },
-            // 158 = 回收站视图实测下限（恢复 66 + 彻底删除 72 + 4 间距 + 16 内边距 = 158）。
-            // 原计划砍到 118 把盈余给「接口」列，实测否掉了：118 会让两个按钮折成两行，
-            // 回收站整行 86→108，而活行的按钮只有 76px——列宽得按最宽的那个视图给。
-            { title: "", key: "ops", width: 158, hideInSetting: true, render: (_, r) => (
-              // D180：行身份逐行认 r.status，不认视图旗标——视图翻转与 refetch 之间那截窗口里
-              // （以及取数一直失败期间）屏上还是活行，「彻底删除」长到活行上不是样式错，
-              // 是给用户一个物理删除活接口的按钮。权限位分工不动（canUpdate/canDelete）。
-              r.status === "recycled"
-                ? (
-                  <Space size={4}>
-                    {canUpdate && (
-                      <Button size="small" icon={<UndoOutlined />} data-testid="api-restore"
-                        onClick={() => void restoreDef(r)}>恢复</Button>
-                    )}
-                    {canDelete && (
-                      <Button size="small" danger data-testid="api-purge" onClick={() => setPurge({ id: r.id, name: r.name })}>
-                        彻底删除
-                      </Button>
-                    )}
-                  </Space>
-                )
-                : (
-                  <Space size={4}>
-                    <Button size="small" data-testid="api-detail" onClick={() => setDetail(r)}>详情</Button>
-                    {canDelete && (
-                      <Tooltip title="放入回收站">
-                        <Button size="small" danger type="text" icon={<DeleteOutlined />}
-                          data-testid="api-delete" aria-label={"删除-" + r.name} onClick={() => removeDef(r)} />
-                      </Tooltip>
-                    )}
-                  </Space>
-                )
-            ) },
-          ], colPref)}
+          scroll={{ x: apiScrollX }}
+          columns={apiColumns}
         />
         {/* 页脚小字与分页器同一行：满高页的纵向是稀缺资源，这一行口径此前单独吃掉
             18px 行高 + 12 间距。grid 的最小宽度写死 0（不是 auto），左栏放不下就省略号，
@@ -923,7 +1203,7 @@ function ApiWorkbench() {
             onPageSize={setPageSize}
           />
         </div>
-        </Card>
+        </ListPanel>
       </Col>
 
       {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
@@ -965,6 +1245,16 @@ function ApiWorkbench() {
                   value={form.module_id ?? undefined} placeholder="未分类"
                   options={flatten(tree)} onChange={(v) => setForm({ ...form, module_id: v ?? null })} />
               </EditorField>
+              {versionOpts.length > 0 && (
+                <EditorField label="版本" hint="不选则落到项目最新版本">
+                  <Select allowClear data-testid="def-version" style={{ width: "100%" }}
+                    value={form.version_id ?? undefined} placeholder="最新版本"
+                    options={versionOpts.map((v) => ({
+                      value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+                    }))}
+                    onChange={(v) => setForm({ ...form, version_id: v ?? null })} />
+                </EditorField>
+              )}
               {/* 可见性紧跟在「身份」字段之后：它决定这条接口对谁出现，比描述/标签更该在首屏 */}
               {editing === "new" && (
                 <div className="tp-record-editor__switch">
@@ -1032,6 +1322,19 @@ function ApiWorkbench() {
         title={detail ? detail.name : ""}
         extra={detail && (
           <Space>
+            {/* D333：抽屉里也能关注（业主从详情进来时最常做的事就是「盯着这条」）。
+                人数只在后端真的回了数字时才画——undefined 是「没取到」，画 0 是谎报。 */}
+            {canUpdate && detail.status !== "recycled" && (
+              <Button data-testid="api-detail-follow"
+                data-followed={detail.followed ? "1" : "0"}
+                icon={<StarOutlined style={detail.followed
+                  ? { color: "#faad14" } : { color: "#bfbfbf" }} />}
+                onClick={() => void toggleFollow(detail)}>
+                {detail.followed ? "已关注" : "关注"}
+                {typeof detail.follower_count === "number"
+                  ? "（" + detail.follower_count + " 人）" : ""}
+              </Button>
+            )}
             {/* 编辑既有定义走 PATCH（api:def:update），入口按同一位隐藏而非禁用（§11.5.1） */}
             {canUpdate && (
               <Button type="primary" ghost data-testid="detail-edit" icon={<EditOutlined />}
@@ -1053,6 +1356,119 @@ function ApiWorkbench() {
             initialTab={deepCase ? "case" : "def"} onChanged={() => void load()} />
         )}
       </Drawer>
+
+      {/* D341/A18（§137.2 裁定）：站内「文档」视图。只读抽屉，页码分页拉 /api-definitions/doc-page，
+          每条定义画成可折叠卡片（方法+路径+描述+请求 JSON），复用 ApiDocBody 的渲染形状
+          （shareView.tsx 的单条 request JSON 块）。不做服务端 HTML 导出——那是 api_doc 分享
+          链接的活，两个出口＝两个真相源。抽屉的 current/size 独立于列表页（两套「我在第几页」
+          各住各的），失败摊开说（docError + 重试），空数据才画「没有可浏览的接口文档」。 */}
+      <Drawer
+        title="接口文档"
+        width={720}
+        open={docOpen}
+        onClose={() => setDocOpen(false)}
+        destroyOnHidden
+        data-testid="api-doc-drawer"
+      >
+        {docError != null ? (
+          <Space size={6} style={{ marginBottom: 12 }} data-testid="api-doc-error" wrap>
+            <Typography.Text className="tp-text-sm" type="secondary">文档没拉到：{docError}</Typography.Text>
+            <Button size="small" type="link" data-testid="api-doc-retry" onClick={() => void loadDoc()}>重试</Button>
+          </Space>
+        ) : null}
+        {!docError && docLoading && docRows.length === 0 && (
+          <Typography.Text className="tp-text-sm" type="secondary">加载中…</Typography.Text>
+        )}
+        {!docError && !docLoading && docRows.length === 0 && (
+          <Empty data-testid="api-doc-empty" description="没有可浏览的接口文档" />
+        )}
+        <Collapse
+          data-testid="api-doc-list"
+          style={{ maxHeight: "calc(100dvh - 160px)", overflow: "auto" }}
+          items={docRows.map((d) => ({
+            key: d.id,
+            label: (
+              <Space size={6} wrap>
+                <Tag color={METHOD_TAG[d.method] ?? "default"}>{d.method}</Tag>
+                <Typography.Text className="tp-mono">{d.path}</Typography.Text>
+                <Typography.Text type="secondary" className="tp-text-sm">{d.name}</Typography.Text>
+              </Space>
+            ),
+            children: (
+              <div data-testid="api-doc-card">
+                {d.description ? (
+                  <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ marginBottom: 8 }}>
+                    {d.description}
+                  </Typography.Paragraph>
+                ) : null}
+                <pre className="tp-text-sm tp-mono" style={{ margin: 0, background: "var(--tp-bg-layout)",
+                  padding: 12, borderRadius: 6, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                  {JSON.stringify(d.request ?? {}, null, 2)}
+                </pre>
+              </div>
+            ),
+          }))}
+        />
+        <div style={{ marginTop: 12 }}>
+          <ListPager
+            current={docCurrent}
+            pageSize={docSize}
+            total={docTotal}
+            onPage={setDocCurrent}
+            onPageSize={(s) => { setDocSize(s); setDocCurrent(1); }}
+          />
+        </div>
+      </Drawer>
+
+      {/* D332 批量移动：模块落点只有「正常树 + 未分类」，回收站模块不在候选里。
+          文案说清全有或全无，别让人以为会「移能移的那几条」。 */}
+      <Modal centered open={moveOpen} title={"移动 " + selected.length + " 个接口到哪个模块？"}
+        okText="移动" cancelText="取消" confirmLoading={moving} destroyOnHidden
+        okButtonProps={{ "data-testid": "api-move-ok" }}
+        onOk={() => void submitMove()} onCancel={() => setMoveOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          全有或全无：只要有一个接口已被回收或不存在，整批都不会移动。
+        </Typography.Paragraph>
+        <Select data-testid="api-move-target" style={{ width: "100%" }}
+          value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
+      </Modal>
+
+      {/* D332 批量编辑：四项各自独立三态，「不改动」是显式 KEEP，
+          版本额外有 CLEAR（解绑）——用 undefined 兼职「清除」会误删 N 行的版本。 */}
+      <Modal centered open={editOpen} title={"批量编辑 " + selected.length + " 个接口"}
+        okText="应用" cancelText="取消" confirmLoading={editBusy} destroyOnHidden width={520}
+        okButtonProps={{ "data-testid": "api-edit-ok" }}
+        onOk={() => void submitEdit()} onCancel={() => setEditOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只改你动过的那几项，其余保持各接口原值；全有或全无，标签是增删不是覆盖。
+        </Typography.Paragraph>
+        <EditorField label="可见性">
+          <Select data-testid="api-edit-public" style={{ width: "100%" }} value={editPublic}
+            onChange={setEditPublic}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: "public", label: "项目内公开" },
+              { value: "private", label: "仅负责人可见" },
+            ]} />
+        </EditorField>
+        <EditorField label="所属版本">
+          <Select data-testid="api-edit-version" style={{ width: "100%" }} value={editVersion}
+            onChange={setEditVersion}
+            options={[
+              { value: KEEP, label: "不改动" },
+              { value: CLEAR, label: "解除版本绑定" },
+              ...versionOpts.map((v) => ({ value: v.id, label: v.name })),
+            ]} />
+        </EditorField>
+        <EditorField label="追加标签">
+          <Input data-testid="api-edit-tags-add" value={editTagsAdd} placeholder="逗号分隔，原有标签保留"
+            onChange={(e) => setEditTagsAdd(e.target.value)} />
+        </EditorField>
+        <EditorField label="移除标签">
+          <Input data-testid="api-edit-tags-remove" value={editTagsRemove} placeholder="逗号分隔"
+            onChange={(e) => setEditTagsRemove(e.target.value)} />
+        </EditorField>
+      </Modal>
 
       {/* 彻底删除：不可逆，§11.4.18 要求「输名称确认」；服务端同样硬校验，不靠前端拦 */}
       <Modal centered
@@ -1089,8 +1505,10 @@ function ApiWorkbench() {
       />
 
       {/* 导入向导（1E T4，§11.4.6）：三步 Steps；完成或关闭都刷一次列表 */}
+      {/* versions 传的是本页已经取好的 D295 候选（与筛选下拉同源）：导入向导默认选最新版本，
+          这样「导入进来的接口挂在哪个版本」在建的时候就是确定的，而不是事后批量补。 */}
       <ImportWizard projectId={pid} open={importOpen} onClose={() => setImportOpen(false)}
-        onImported={() => void load()} />
+        versions={versionOpts} onImported={() => void load()} />
       </Row>
     </div>
   );
@@ -1216,6 +1634,12 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
         items={[
+          // D295：版本归属要看得见，否则筛选下拉就是一枚「选了也不知道筛走了谁」的钮。
+          // 口径同 functionalCaseDetail.tsx:338：没绑版本说「未绑版本」，不画「—」
+          // （「—」在这份详情里被读成「这一栏还没有值」，而版本是可以真没绑的）。
+          { key: "ver", label: "版本", children: def.version_name
+            ? <Tag data-testid="detail-version">{def.version_name}</Tag>
+            : <Typography.Text type="secondary" data-testid="detail-version">未绑版本</Typography.Text> },
           { key: "tags", label: "标签", children: (def.tags ?? []).length ? (
             <Space size={4} wrap data-testid="detail-tags">
               {(def.tags ?? []).map((t) => <Tag key={t}>{t}</Tag>)}
@@ -1324,13 +1748,10 @@ export default function ApiPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-api" className="tp-fill-stack">
-      <PageHead title="接口管理" descHover
-        desc="接口定义与其用例的统一入口：左侧模块树、右侧列表，命令行「调试」即产生运行记录。"
-        extra={project ? (
-          <Tooltip title={"当前项目：" + project.name}>
-            <Tag data-testid="api-project">{project.name}</Tag>
-          </Tooltip>
-        ) : null} />
+      {/* 项目名不再在这页复制一份：顶栏的项目切换器就是当前项目，同一个名字画两遍
+          （页头右上「演示商城」Tag + 顶栏下拉）只会让人以为是两件事。 */}
+      <PageHead title="接口管理"
+        desc="接口定义与其用例的统一入口：左侧模块树、右侧列表，命令行「调试」即产生运行记录。" />
       <ProjectGate>{project ? <ApiWorkbench /> : null}</ProjectGate>
     </div>
   );

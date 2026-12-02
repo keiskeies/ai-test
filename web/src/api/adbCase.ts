@@ -132,6 +132,19 @@ export interface AdbCaseListInput {
   filter?: string;
 }
 
+/** AdbModuleNode（adb_test/schemas.py）：树节点。count 是**直属**未回收用例数
+ *  （module_services.py 与 api/ui 三棵树的口径差别见文件头——ADB 树只有单一资产，
+ *  所以没有 ui 树那组 element_count/case_count 分列）。 */
+export interface AdbModuleNode {
+  id: string;
+  parent_id: string | null;
+  name: string;
+  sort: number;
+  status: string;
+  count: number;
+  children: AdbModuleNode[];
+}
+
 export const adbCaseApi = {
   /** 用例列表（recycled=true 只看回收站；最近结果读冗余列，不 N+1 查 run_record）。 */
   listCases: (q: AdbCaseListInput) =>
@@ -176,4 +189,11 @@ export const adbCaseApi = {
   /** 执行（投 worker，trigger=manual）：返回 queued 的 run_id；设备忙 FIFO 排队。 */
   runCase: (projectId: string, caseId: string) =>
     post<AdbRunEnqueueOut>("/adb-cases/" + enc(caseId) + "/run", { project_id: projectId }),
+
+  /** ADB 模块树（D304：五端点 /adb-modules 早已落地，前端此前零使用——第四棵树
+   *  「元素库/用例页都有树，只有 ADB 没有」是同一笔欠账）。includeRecycled 与
+   *  uiApi.moduleTree 同形：回收站节点在 recycled 数组里平铺。 */
+  moduleTree: (projectId: string, includeRecycled = false) =>
+    get<{ tree: AdbModuleNode[]; recycled: AdbModuleNode[] }>(
+      "/adb-modules?project_id=" + enc(projectId) + "&include_recycled=" + String(includeRecycled)),
 };

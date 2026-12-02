@@ -19,6 +19,11 @@ import { useAuth } from "../auth/store";
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 const READONLY = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] };
+// D337：升级边界的正面证据。READONLY 只带 `*:read`，create 与 update 一律没有，所以
+// 「上传钮按 file:file:create 放」与「按 file:file:update 放」在只读角色下长得一模一样。
+// 真正能区分两者的是「有 update、没有 create」这一格——改名的权限不该顺手换来往库投递。
+const UPDATER = { ...PROJECT, my_role: "CUSTOM", my_perms: ["file:file:read", "file:file:update"] };
+const CREATOR = { ...PROJECT, my_role: "CUSTOM", my_perms: ["file:file:read", "file:file:create"] };
 
 const FILE = {
   id: "e1", project_id: "p1", folder_id: "f1", name: "设计稿.png", description: null,
@@ -107,6 +112,24 @@ describe("文件管理", () => {
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     expect(screen.queryByTestId("file-upload")).toBeNull();
     expect(screen.queryByTestId("module-add-root")).toBeNull();
+  });
+
+  it("D337 有改名权限、没有上传权限：上传钮不在", async () => {
+    // 后端 `upload_file` 要的是 `file:file:create`（不是 update）。前端这一端若把门写成
+    // update 或 read，这一格就会亮钮——按了必 403，正是 D337 在 `file:file:create`
+    // 上抓到的「两头中间那一环」形状。
+    useAuth.setState({ project: UPDATER });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.queryByTestId("file-upload")).toBeNull();
+  });
+
+  it("D337 只有上传权限：上传钮在", async () => {
+    // 反向哨：门写成 read/update 时这一格会消失，所以这条断言钉住「create 单独就够」。
+    useAuth.setState({ project: CREATOR });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("file-upload")).toBeTruthy();
   });
 });
 

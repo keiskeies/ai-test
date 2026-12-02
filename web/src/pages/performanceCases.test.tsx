@@ -1,0 +1,267 @@
+// D293 性能用例页三钉：MS 风格列、新建弹窗覆盖全部字段、行内「运行」真发请求。
+// fetch 全 mock 到 client 层，useAuth 注项目/权限；不跑后端、不碰全量门禁。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { ConfigProvider } from "antd";
+
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: (q: string) => ({
+    matches: false, media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  }),
+});
+class RO { observe() {} unobserve() {} disconnect() {} }
+(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = RO;
+
+import PerformanceCasesPage from "./performanceCases";
+import PerformanceReportPage from "./performanceReport";
+import { useAuth } from "../auth/store";
+import type { PerfCase } from "../api/performance";
+
+const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
+  my_role: "PROJECT_ADMIN", my_perms: ["*"] };
+
+const CASE: PerfCase = {
+  id: "c1", project_id: "p1", name: "压测首页", method: "GET", url: "http://perf.test/ping",
+  headers: [["X-A", "1"]], body: { type: "none", content: null },
+  assertions: [{ type: "status_code", expected: 200 }],
+  concurrency: 8, duration_seconds: 3, ramp_up_seconds: 1, think_time_seconds: 0.1,
+  timeout_ms: 5000, env_id: "env-1", tags: ["冒烟"], description: "desc",
+  status: "normal", project_public: true, created_by_name: "张三",
+  updated_at: "2026-11-24T10:00:00+00:00", last_run_id: "r0", last_run_status: "passed",
+};
+
+type Call = { url: string; method: string; body?: Record<string, unknown> };
+let calls: Call[] = [];
+
+function mockBackend() {
+  calls = [];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    calls.push({ url, method, body });
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    if (url.includes("/performance-cases?") && method === "GET") {
+      return resp({ items: [CASE], next_cursor: null });
+    }
+    if (url.endsWith("/performance-cases") && method === "POST") {
+      return resp({ ...CASE, ...(body ?? {}), id: "c2" });
+    }
+    if (url.includes("/performance-cases/c1/run") && method === "POST") {
+      return resp({ run_id: "r1", status: "passed", passed: true, total_requests: 12,
+        success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
+    }
+    if (url.includes("/performance-reports/") && method === "GET") {
+      return resp({
+        id: "r1", project_id: "p1", case_id: "c1", case_name: "压测首页", status: "passed",
+        total_requests: 12, success: 12, failed: 0, error: 0, passed: 12,
+        avg_ms: 12.3, min_ms: 8, max_ms: 20, p50_ms: 11, p90_ms: 18, p95_ms: 19, p99_ms: 20,
+        rps: 12.0, error_rate: 0, duration_seconds: 1, actual_seconds: 1.02, concurrency: 8,
+        env_id: null, created_by: "u1", created_at: "2026-11-24T10:00:00+00:00",
+        samples: [
+          { id: "s0", run_id: "r1", second: 0, requests: 12, success: 12, failed: 0, error: 0,
+            rps: 12.0, avg_ms: 12.3 },
+        ],
+      });
+    }
+    return resp({ items: [], next_cursor: null });
+  }) as unknown as typeof fetch;
+}
+
+function renderPage() {
+  return render(
+    <ConfigProvider><MemoryRouter><PerformanceCasesPage /></MemoryRouter></ConfigProvider>
+  );
+}
+
+beforeEach(() => {
+  cleanup();
+  localStorage.clear();
+  useAuth.setState({
+    user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+    project: PROJECT, ready: true,
+  });
+  mockBackend();
+});
+
+describe("performanceCases 列表/弹窗/运行", () => {
+  it("列表列名对齐 MS：名称、状态、并发、持续时间、创建人、更新时间、最近结果、操作", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
+    for (const h of ["名称", "状态", "并发", "持续时间", "创建人", "更新时间", "最近结果", "操作"]) {
+      expect(screen.getByRole("columnheader", { name: h }), "缺少列：" + h).not.toBeNull();
+    }
+    // 行数据直出：创建人快照 + 最近结果标签 + 行内运行钮
+    expect(screen.getByText("张三")).not.toBeNull();
+    expect(screen.getByText("通过")).not.toBeNull();
+    expect(screen.getByTestId("perf-run-c1")).not.toBeNull();
+  });
+
+  it("新建弹窗覆盖请求形态、负载参数、环境、标签、描述全部字段", async () => {
+    renderPage();
+    fireEvent.click(screen.getByTestId("perf-new"));
+    await waitFor(() => expect(screen.getByTestId("perf-form-name")).not.toBeNull());
+    for (const id of [
+      "perf-form-name", "perf-form-method", "perf-form-url", "perf-form-headers",
+      "perf-form-body-type", "perf-form-body-content", "perf-form-assertions",
+      "perf-form-concurrency", "perf-form-duration", "perf-form-ramp", "perf-form-think",
+      "perf-form-timeout", "perf-form-env", "perf-form-tags", "perf-form-desc",
+    ]) {
+      expect(screen.getByTestId(id), "弹窗缺少字段：" + id).not.toBeNull();
+    }
+  });
+
+  it("新建提交把全部字段逐项送进 POST /performance-cases", async () => {
+    renderPage();
+    fireEvent.click(screen.getByTestId("perf-new"));
+    await waitFor(() => expect(screen.getByTestId("perf-form-name")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("perf-form-name"), { target: { value: "新增压测" } });
+    fireEvent.change(screen.getByTestId("perf-form-url"), { target: { value: "http://perf.test/new" } });
+    fireEvent.change(screen.getByTestId("perf-form-headers"), { target: { value: "X-Token: abc" } });
+    fireEvent.change(screen.getByTestId("perf-form-assertions"), { target: { value: '[{"type":"status_code","expected":200}]' } });
+    fireEvent.change(screen.getByTestId("perf-form-tags"), { target: { value: "冒烟,核心" } });
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/performance-cases"))).toBe(true));
+    const created = calls.find((c) => c.method === "POST" && c.url.endsWith("/performance-cases"));
+    expect(created?.body?.name).toBe("新增压测");
+    expect(created?.body?.url).toBe("http://perf.test/new");
+    expect(created?.body?.headers).toEqual([["X-Token", "abc"]]);
+    expect(created?.body?.assertions).toEqual([{ type: "status_code", expected: 200 }]);
+    expect(created?.body?.tags).toEqual(["冒烟", "核心"]);
+    expect(created?.body?.concurrency).toBe(10);
+    expect(created?.body?.duration_seconds).toBe(5);
+  });
+
+  it("行内「运行」真发 POST run，成功后携带 run_id 进报告页", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-run-c1"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.includes("/performance-cases/c1/run"))).toBe(true));
+    const run = calls.find((c) => c.url.includes("/performance-cases/c1/run"));
+    expect(run?.body).toEqual({ project_id: "p1", case_id: "c1" });
+  });
+
+  it("报告页从报告端点读汇总指标与每秒采样，不编造", async () => {
+    render(
+      <ConfigProvider><MemoryRouter initialEntries={["/performance-reports/r1"]}>
+        <Routes><Route path="/performance-reports/:runId" element={<PerformanceReportPage />} /></Routes>
+      </MemoryRouter></ConfigProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId("perf-report-status")).not.toBeNull());
+    expect(calls.some((c) => c.method === "GET" && c.url.includes("/performance-reports/r1"))).toBe(true);
+    expect(screen.getByTestId("perf-report-summary")).not.toBeNull();
+    expect(screen.getByTestId("perf-rps-chart")).not.toBeNull();
+    expect(screen.getAllByText("第 0s").length).toBeGreaterThan(0);
+    expect(screen.getByText(/耗时分位/)).not.toBeNull();
+  });
+
+  it("列表取数失败不谎报「还没有用例」", async () => {
+    global.fetch = vi.fn(async () =>
+      ({ ok: false, status: 500, json: async () => ({ code: "internal", message: "挂了" }) }) as unknown as Response
+    ) as unknown as typeof fetch;
+    renderPage();
+    await waitFor(() => expect(screen.getByText(/性能用例列表没取到/)).not.toBeNull());
+  });
+});
+
+describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性能用例页）", () => {
+  const RECYCLED: PerfCase = { ...CASE, id: "c9", name: "旧压测", status: "recycled", last_run_id: null, last_run_status: null };
+
+  function mockExtended() {
+    mockBackend();
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ url, method, body });
+      const resp = (json: unknown, status = 200) =>
+        ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+      if (url.includes("/performance-cases?") && method === "GET") {
+        const recycled = url.includes("recycled=true");
+        return resp({ items: [recycled ? RECYCLED : CASE], next_cursor: null });
+      }
+      if (url.endsWith("/performance-cases/c1/copy") && method === "POST") {
+        return resp({ ...CASE, ...(body ?? {}), id: "c2" });
+      }
+      if (url.endsWith("/performance-cases/c9/restore") && method === "POST") {
+        return resp({ ...RECYCLED, status: "normal" });
+      }
+      if (url.includes("/envs?") && method === "GET") {
+        return resp({ items: [{ id: "env-1", project_id: "p1", name: "测试环境", position: 0, config: {} }], next_cursor: null });
+      }
+      return resp({ items: [], next_cursor: null });
+    }) as unknown as typeof fetch;
+  }
+
+  beforeEach(() => {
+    cleanup();
+    localStorage.clear();
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: PROJECT, ready: true,
+    });
+    mockExtended();
+  });
+
+  it("「复制」弹窗：名称必填 → POST /performance-cases/{id}/copy 带项目/用例/名称", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-copy-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-copy-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-copy-name")).not.toBeNull());
+    // 默认副本名已预填（原名 - 副本），清空后提交不发请求
+    const name = screen.getByTestId("perf-copy-name") as HTMLInputElement;
+    expect(name.value).toBe("压测首页 - 副本");
+    fireEvent.change(name, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("perf-copy-save"));
+    expect(calls.some((c) => c.url.endsWith("/performance-cases/c1/copy"))).toBe(false);
+    fireEvent.change(name, { target: { value: "压测首页（灰度）" } });
+    fireEvent.click(screen.getByTestId("perf-copy-save"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/performance-cases/c1/copy"))).toBe(true));
+    const copy = calls.find((c) => c.url.endsWith("/performance-cases/c1/copy"));
+    expect(copy?.method).toBe("POST");
+    expect(copy?.body).toEqual({ project_id: "p1", case_id: "c1", name: "压测首页（灰度）" });
+  });
+
+  it("回收站开关：请求带 recycled=true，行内给「恢复」不给「运行/编辑/复制」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
+    expect(screen.queryByText("旧压测")).toBeNull();
+    fireEvent.click(screen.getByTestId("perf-recycled-switch"));
+    await waitFor(() => expect(screen.getByText("旧压测")).not.toBeNull());
+    expect(calls.some((c) => c.method === "GET" && c.url.includes("recycled=true"))).toBe(true);
+    expect(screen.getByTestId("perf-restore-c9")).not.toBeNull();
+    expect(screen.queryByTestId("perf-run-c9")).toBeNull();
+    expect(screen.queryByTestId("perf-copy-c9")).toBeNull();
+    expect(screen.queryByTestId("perf-new")).toBeNull();
+    fireEvent.click(screen.getByTestId("perf-restore-c9"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/performance-cases/c9/restore"))).toBe(true));
+    const restore = calls.find((c) => c.url.endsWith("/performance-cases/c9/restore"));
+    expect(restore?.body).toEqual({ project_id: "p1", case_id: "c9" });
+  });
+
+  it("编辑弹窗：环境是真下拉（EnvSelect，读 /envs）而非 UUID 输入框，并带所属版本与项目内公开", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-edit-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-edit-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-form-version")).not.toBeNull());
+    expect(screen.getByTestId("perf-form-public")).not.toBeNull();
+    expect(screen.getByTestId("perf-form-env")).not.toBeNull();
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/envs?"))).toBe(true));
+    // 保存时版本与公开性一并进 PATCH body
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const patched = calls.find((c) => c.method === "PATCH");
+    expect(patched?.body?.project_public).toBe(true);
+    expect("version_id" in (patched?.body ?? {})).toBe(true);
+  });
+
+  it("工具栏有独立「性能报告」入口", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-open-reports")).not.toBeNull());
+  });
+});

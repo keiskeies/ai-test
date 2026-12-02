@@ -22,7 +22,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div style={{ minHeight: "100vh", background: tpv.bg.layout, display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <div style={{ minHeight: "100dvh", background: tpv.bg.layout, display: "flex", alignItems: "center", justifyContent: "center" }}>
       <Card style={{ width: 400, boxShadow: tpv.shadow.s2 }}>
         <div style={{ textAlign: "center", marginBottom: 24 }}>
           <Typography.Title level={3} style={{ marginBottom: 8 }} data-testid="login-heading">

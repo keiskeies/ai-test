@@ -10,7 +10,7 @@ import {
 import { childrenOf, findByKey, isValidKey } from "./graphOps";
 import { DND_KIND, DND_NAME, DND_NODE, DND_REF } from "./Canvas";
 import { CONTAINER_KINDS, kindMeta, labelOf, type Kind, type StepNode } from "./stepTypes";
-import { mergeIssues, useSceneStore } from "./store";
+import { mergeIssues, useSceneApi, useSceneStore } from "./store";
 import { tpv } from "../theme";
 
 interface Row {
@@ -36,11 +36,18 @@ function rowsOf(nodes: StepNode[], collapsed: string[]): Row[] {
 }
 
 /** 行摘要：让「API·创建订单 (POST /order)」这类一眼可读（§11.4.10 草图）。 */
-function summaryOf(n: StepNode, caseName: (ref: string) => string | null): string {
+function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
+  subName: (ref: string) => string | null): string {
   switch (n.kind) {
     case "api_case": {
       const nm = caseName(n.ref ?? "") ?? (n.ref ? n.ref.slice(0, 8) : "未选用例");
       return "API·" + nm;
+    }
+    // D338：两问分开答。子场景的 ref 指向另一个场景，拿用例表去翻它只会翻出 id 前 8 位，
+    // 而那正是「名字查不到」时人最需要看见的东西——所以有独立的一本名字表。
+    case "scenario": {
+      const nm = subName(n.ref ?? "") ?? (n.ref ? n.ref.slice(0, 8) : "未选子场景");
+      return "子场景·" + nm;
     }
     case "sleep":
       return "等待 " + String(n.config?.ms ?? "?") + "ms";
@@ -55,6 +62,10 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null): strin
     }
     case "http_direct":
       return String(n.config?.method ?? "GET") + " " + String(n.config?.url ?? "");
+    case "sql_request":
+      return "SQL·" + String(n.config?.data_source ?? "未选数据源");
+    case "tcp_request":
+      return "TCP·" + String(n.config?.host ?? "?") + ":" + String(n.config?.port ?? "?");
     case "script":
       return "受限沙箱脚本";
     case "assert":
@@ -70,13 +81,16 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null): strin
   }
 }
 
-const ADD_KINDS: Kind[] = ["api_case", "sleep", "set_var", "assert", "extract", "script", "group", "if", "loop", "foreach"];
-const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "group", "if", "loop"];
+// D338：scenario 与 api_case 同列「添加」菜单（都是 ref 类叶子，插进去 ref 空着由
+// validateLocal 报 missing_ref）；不进 INSERT_KINDS——那条菜单是容器内补逻辑步用的。
+const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "group", "if", "loop", "foreach"];
+const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "group", "if", "loop"];
 
 function Toolbar(props: { q: string; setQ: (v: string) => void }) {
   const clipboard = useSceneStore((s) => s.clipboard);
   const readOnly = useSceneStore((s) => s.readOnly);
-  const st = () => useSceneStore.getState();
+  const api = useSceneApi();
+  const st = () => api.getState();
   return (
     <div style={{ display: "flex", gap: 8, padding: "4px 12px 8px", alignItems: "center" }}>
       <Input data-testid="list-search" allowClear size="small" style={{ width: 200 }}
@@ -110,6 +124,7 @@ export default function ListMode() {
   const selectedKey = useSceneStore((s) => s.selectedKey);
   const serverIssues = useSceneStore((s) => s.serverIssues);
   const cases = useSceneStore((s) => s.cases);
+  const subScenarios = useSceneStore((s) => s.subScenarios);
   const readOnly = useSceneStore((s) => s.readOnly);
   const [q, setQ] = useState("");
 
@@ -122,6 +137,13 @@ export default function ListMode() {
     for (const c of cases) m.set(c.id, c.name);
     return (ref: string) => m.get(ref) ?? null;
   }, [cases]);
+  // D338：子场景名字另建一本表（同一份 map 混装两类 id 迟早串号）。清单只取了第一页时
+  // 查不到名字就退回 id 前缀——那是「我没这行的名字」，不是「这行不存在」。
+  const subName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of subScenarios) m.set(c.id, c.name);
+    return (ref: string) => m.get(ref) ?? null;
+  }, [subScenarios]);
 
   const allRows = useMemo(() => rowsOf(nodes, collapsed), [nodes, collapsed]);
   // allRows 只含展开的行：被折叠藏住的步数要单算——「折叠里没搜」≠「全树都没有」，
@@ -133,7 +155,8 @@ export default function ListMode() {
         (r.node.name ?? "").toLowerCase().includes(kw) || r.node.key.toLowerCase().includes(kw))
     : allRows;
 
-  const st = () => useSceneStore.getState();
+  const api = useSceneApi();
+  const st = () => api.getState();
 
   /** 落在某行上：容器=移入；普通行=插到它后面（同层）。与画布 dropOn 同一 moveNode 口径。 */
   const onRowDrop = (r: Row, dt: DataTransfer) => {
@@ -218,7 +241,8 @@ export default function ListMode() {
             onClick={() => st().select(n.key)}
             style={{
               display: "flex", gap: 8, alignItems: "center", padding: "8px 12px", cursor: "pointer",
-              paddingLeft: 12 + r.depth * 16,
+              // W5：深层嵌套缩进封顶，否则名称被推到右边界外（nowrap 行直接溢出）
+              paddingLeft: Math.min(12 + r.depth * 16, 76),
               background: n.key === selectedKey ? tpv.bg.selected : undefined,
               opacity: n.disable ? 0.55 : 1,
             }}>
@@ -239,7 +263,7 @@ export default function ListMode() {
             <span className="tp-text-sm" style={{ color: "var(--tp-text-2)", width: 80, flexShrink: 0 }}>{meta.label}</span>
             <span className="tp-text-md" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{n.name || n.key}</span>
             <span className="tp-text-sm" style={{ color: "var(--tp-text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
-              {summaryOf(n, caseName)}
+              {summaryOf(n, caseName, subName)}
             </span>
             {bad && <span className="tp-text-xs" data-testid="node-badge" title="校验问题，见底部问题面板" style={{ width: 16, height: 16, borderRadius: "50%", background: "var(--tp-func-error)", color: "#fff", lineHeight: "16px", textAlign: "center", flexShrink: 0 }}>!</span>}
             <span style={{ flex: 1 }} />

@@ -21,6 +21,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import AdbCasesPage from "./adbCases";
+import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
 import type { AdbCaseOut } from "../api/adbCase";
 
@@ -68,13 +69,23 @@ const deepResp = (json: unknown, status = 200) =>
   ({ ok: status < 400, status,
     json: async () => JSON.parse(JSON.stringify(json)) as unknown }) as unknown as Response;
 
+// D308：启停直切走的 PATCH 记录（url + body）
+let patches: { url: string; body: Record<string, unknown> }[] = [];
+
 function mockBackend(pages: { normal: AdbCaseOut[]; recycled: AdbCaseOut[]; total?: number | null },
   opts: { failList?: boolean } = {}) {
   listUrls = [];
-  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  patches = [];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method === "PATCH" && url.includes("/adb-cases/")) {
+      patches.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      return deepResp({ ok: true });
+    }
     if (url.includes("/filter-meta")) return deepResp(ADB_META);
     if (url.includes("/saved-views")) return deepResp([]);
+    if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
     if (url.includes("/projects/") && url.includes("/members")) {
       return deepResp({ items: [{ user_id: "u9", account: "lisi", name: "李四" }], next_cursor: null });
     }
@@ -127,9 +138,10 @@ describe("ADB 用例列表", () => {
     expect(q0.get("current")).toBe("1");
     expect(q0.get("size")).toBe("20");
     expect(q0.has("cursor")).toBe(false);
-    // 契约：根 testid + PageHead 标题（nav.spec.mjs 的断言面）
+    // 契约：根 testid + 页面标题（nav.spec.mjs 的断言面）。
+    // 2026-11-26 起标题不再画在本页（进顶栏面包屑），改钉「页面登记了什么」。
     expect(screen.getByTestId("page-adb-cases")).not.toBeNull();
-    expect(document.querySelector(".tp-page-title")?.textContent).toBe("ADB 用例");
+    expect(usePageMeta.getState().meta?.title).toBe("ADB 用例");
     // 任一空闲 vs 指定 serial
     expect(screen.getByTestId("page-adb-cases").textContent).toContain("任一空闲");
     expect(screen.getByTestId("page-adb-cases").textContent).toContain("192.168.1.21:5555");
@@ -292,6 +304,7 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
       const url = String(input);
       if (url.includes("/filter-meta")) return deepResp(ADB_META);
       if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/members")) return deepResp({ items: [], next_cursor: null });
       if (b.fail) return deepResp({ code: "db_error", message: "库挂了", details: null }, 500);
       listUrls.push(url);
@@ -420,6 +433,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
       const url = String(input);
       if (url.includes("/filter-meta")) return deepResp(ADB_META);
       if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/members")) {
         return deepResp({ items: [{ user_id: "u9", account: "lisi", name: "李四" }], next_cursor: null });
       }
@@ -562,6 +576,7 @@ describe("adbCases 批量回收/恢复（D273）", () => {
       }
       if (url.includes("/filter-meta")) return deepResp(ADB_META);
       if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
       if (url.includes("/adb-cases?")) {
         const q = qsOf(url);
         return deepResp({ items: q.get("recycled") === "true" ? recycled : normal, next_cursor: null });
@@ -607,5 +622,223 @@ describe("adbCases 批量回收/恢复（D273）", () => {
     fireEvent.click(within(m).getByRole("button", { name: /^恢\s*复$/ }));
     await waitFor(() => expect(posts.some((p) => p.url.includes("batch-restore"))).toBe(true));
     expect((posts.find((p) => p.url.includes("batch-restore"))!.body.case_ids as string[]).length).toBeGreaterThan(0);
+  });
+});
+
+// ── D304：左侧模块树 ────────────────────────────────────────────────────────
+// /adb-modules 五端点早就在（adb_test/module_services.py），前端此前零使用——「第四棵树
+// 只有 ADB 页没有树」是同一笔欠账。这组钉三件事：
+// ① 树画出来（模块名 + 直属计数徽标 + 未分类入口）；
+// ② 点模块 → 列表请求带 module_id 且 current 回 1；
+// ③ 点「未分类」→ unfiled_only=true 且 module_id 不在场（两个筛子互斥）。
+describe("D304 左树：选中模块 / 未分类", () => {
+  const TREE = [{
+    id: "am1", parent_id: null, name: "支付模块", sort: 0, status: "normal", count: 3, children: [],
+  }];
+
+  function mockWithTree(normal: AdbCaseOut[], recycled: AdbCaseOut[]) {
+    listUrls = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/filter-meta")) return deepResp(ADB_META);
+      if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: TREE, recycled: [] });
+      if (url.includes("/members")) {
+        return deepResp({ items: [{ user_id: "u9", account: "lisi", name: "李四" }], next_cursor: null });
+      }
+      if (url.includes("/adb-cases?")) {
+        listUrls.push(url);
+        const q = qsOf(url);
+        return deepResp({ items: q.get("recycled") === "true" ? recycled : normal, next_cursor: null });
+      }
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("树画出模块与直属计数；点模块 → module_id=am1、current 回 1", async () => {
+    mockWithTree([adbCase({ id: "a1", module_id: "am1" } as Partial<AdbCaseOut>)], []);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-case-row-name");
+    // diag
+    // 树节点比「模块」标题晚一帧挂载（rc-tree 的插入动画），等它出现再断言
+    await waitFor(() => expect(document.body.textContent).toContain("支付模块"));
+    expect(screen.getByTestId("module-all").textContent).toContain("全部用例");
+    expect(screen.getByTestId("module-unfiled").textContent).toContain("未分类");
+    expect(screen.getByTestId("module-count-支付模块").textContent).toBe("3");
+
+    const before = listUrls.length;
+    fireEvent.click(screen.getByText("支付模块"));
+    await waitFor(() => expect(listUrls.length).toBe(before + 1));
+    const q = qsOf(listUrls[listUrls.length - 1]);
+    expect(q.get("module_id")).toBe("am1");
+    expect(q.get("current")).toBe("1");
+  });
+
+  it("点「未分类」→ unfiled_only=true，且不带 module_id", async () => {
+    mockWithTree([adbCase({ id: "a1" })], []);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-case-row-name");
+    await waitFor(() => expect(document.body.textContent).toContain("支付模块"));
+    fireEvent.click(screen.getByText("支付模块"));
+    await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("module_id")).toBe("am1"));
+    fireEvent.click(screen.getByTestId("module-unfiled"));
+    await waitFor(() => {
+      expect(qsOf(listUrls[listUrls.length - 1]).get("unfiled_only")).toBe("true");
+    });
+    expect(qsOf(listUrls[listUrls.length - 1]).has("module_id")).toBe(false);
+  });
+});
+
+// ── D307：批量移动到模块（与 uiCases 同构，端点 adb-cases/batch-move） ──────────
+describe("D307 批量移动到模块", () => {
+  const TREE = [{ id: "am1", parent_id: null, name: "支付模块", sort: 0, status: "normal",
+    count: 0, children: [] }];
+
+  function boxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll(
+      '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+
+  it("勾 1 行 → 选模块 → POST batch-move 带 case_ids + module_id", async () => {
+    const moves: { url: string; body: Record<string, unknown> }[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.includes("/adb-cases/batch-move")) {
+        moves.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+        return deepResp({ moved: 1 });
+      }
+      if (url.includes("/filter-meta")) return deepResp(ADB_META);
+      if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: TREE, recycled: [] });
+      if (url.includes("/members")) return deepResp({ items: [], next_cursor: null });
+      if (url.includes("/adb-cases?")) {
+        return deepResp({ items: [adbCase({ id: "a1" })], next_cursor: null });
+      }
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-case-row-name");
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(await screen.findByTestId("adb-case-batch-move"));
+
+    // 不用 document.querySelector(".ant-modal-content")：前一用例残留的确认框也在 body 里
+    // （静态 Modal.confirm 挂独立 root），会选中错的那一个。按 testid 找唯一的落点选择器。
+    const target = await screen.findByTestId("adb-case-move-target");
+    fireEvent.mouseDown(target.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes("支付模块"));
+      if (!o) throw new Error("下拉里没有支付模块");
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+    fireEvent.click(screen.getByTestId("adb-case-move-ok"));
+
+    await waitFor(() => expect(moves.length).toBe(1));
+    const call = moves[0];
+    expect(call.body.case_ids).toEqual(["a1"]);
+    expect(call.body.module_id).toBe("am1");
+  });
+});
+
+// ── D308：启用开关（ADB 列表直切） ───────────────────────────────────────────
+describe("D308 列表启用开关", () => {
+  it("点开关 → PATCH /adb-cases/{id} 带 enabled=false，且那一格立刻翻转", async () => {
+    mockBackend({ normal: [adbCase({ id: "a1" })], recycled: [] });
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    const sw = await screen.findByTestId("adb-case-enabled-a1");
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(sw);
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(patches[0].url).toContain("/adb-cases/a1");
+    expect(patches[0].body.enabled).toBe(false);
+    await waitFor(() => expect(screen.getByTestId("adb-case-enabled-a1")
+      .getAttribute("aria-checked")).toBe("false"));
+  });
+});
+
+// ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
+// 205 条 = 两页拉取（200 + 5）。桩按 size/current 真切片并报 total。
+describe("D396 表头全选范围", () => {
+  let posts: { url: string; body: Record<string, unknown> }[] = [];
+  let urls: string[] = [];
+
+  beforeEach(() => {
+    cleanup();
+    Modal.destroyAll();
+    document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: PROJECT, ready: true,
+    });
+  });
+
+  function mockMany(total: number): void {
+    posts = [];
+    urls = [];
+    const all = Array.from({ length: total }, (_, i) =>
+      adbCase({ id: "c" + (i + 1), name: i === 0 ? "登录冒烟" : "ADB用例" + (i + 1) }));
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.includes("/adb-cases/batch-")) {
+        posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
+        return deepResp({ ok: true });
+      }
+      if (url.includes("/filter-meta")) return deepResp(ADB_META);
+      if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
+      if (url.includes("/projects/") && url.includes("/members")) {
+        return deepResp({ items: [], next_cursor: null });
+      }
+      if (url.includes("/adb-cases?")) {
+        urls.push(url);
+        const q = qsOf(url);
+        const cur = Number(q.get("current") ?? "1");
+        const size = Number(q.get("size") ?? "20");
+        return deepResp({ items: all.slice((cur - 1) * size, cur * size), next_cursor: null, total });
+      }
+      return deepResp({ items: [] });
+    }) as unknown as typeof fetch;
+  }
+  const size200Calls = (): number => urls.filter((u) => qsOf(u).get("size") === "200").length;
+
+  it("选择所有数据：按 200/页翻页拉全量，批量回收带全部 205 个 id", async () => {
+    mockMany(205);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getByTestId("adb-case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    expect(size200Calls()).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("adb-case-batch-delete"));
+    const titles = await screen.findAllByText("把选中的 205 条用例放入回收站？");
+    fireEvent.click(within(titles.at(-1)!.closest(".ant-modal") as HTMLElement)
+      .getByRole("button", { name: "放入回收站" }));
+    await waitFor(() => {
+      const call = posts.find((p) => p.url.includes("/adb-cases/batch-delete"));
+      expect(call).toBeTruthy();
+      expect((call!.body as { case_ids: string[] }).case_ids.length).toBe(205);
+    });
+  });
+
+  it("选择可见数据：只勾当前页 20 条，不发 size=200 的翻页请求", async () => {
+    mockMany(205);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+    const before = size200Calls();
+
+    fireEvent.click(screen.getByTestId("adb-case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
+    await waitFor(() => expect(screen.getByTestId("adb-case-batch-bar").textContent).toContain("已选 20 项"));
+    expect(size200Calls()).toBe(before);
   });
 });

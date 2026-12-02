@@ -351,10 +351,134 @@ describe("CommandPalette 的三种「搜不了」", () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
   it("关掉再开（同一实例）：上一次的「搜不了」与关键词都不许漏进下一次", async () => {
-    // 诚实标注：现宿主（shell.tsx:250）每次唤起都 +nonce 当 key 强制重建，所以 :80 的
-    // open 重置在生产里是第二道保险，不是唯一通路。本用例钉的是**组件自己的契约**
-    // （open false→true 必须归零），用真受控、可再开的宿主把这条契约变成可测的——
-    // 否则它就只是一句「反正宿主会重建」的无证承诺，宿主哪天不重建，谁也没红过。
+    // 宿主（shell.tsx）此前每次唤起都 +nonce 当 key 强制重建，上一轮为修「焦点还原抓到浮层
+    // 自己」去掉了 key —— 于是组件自身的「关掉就归零」是生产里的**唯一**通路，不再是第二道
+    // 保险。本用例钉的就是这条通路：open false 时清空、重开时是干净初始态。
+    // （清理若挪回「打开时」，二次唤起会与打开后立刻打字抢同一帧，见组件内注释。）
+    const toggle = { set: (_: boolean) => {} };
+    function Host() {
+      const [open, setOpen] = useState(true);
+      toggle.set = setOpen;
+      return <ConfigProvider theme={{ token: { motion: false } }}>
+        <CommandPalette open={open} onClose={() => setOpen(false)} />
+      </ConfigProvider>;
+    }
+    stubErr("insufficient_permission", 403);
+    render(<Host />);
+    await typeKw("订单");
+    await screen.findByTestId("palette-error");
+    act(() => toggle.set(false)); // 关：同 Host、同实例
+    expect(screen.queryByTestId("palette-overlay")).toBeNull();
+    stubFetch(outJson(FULL)); // 恢复供给，才分得出「陈旧错误」与「新结果」谁在屏上
+    act(() => toggle.set(true)); // 重开
+    expect(await screen.findByTestId("palette-input")).toBeTruthy();
+    expect((screen.getByTestId("palette-input") as HTMLInputElement).value).toBe(""); // 关键词归零
+    expect(screen.queryByTestId("palette-error")).toBeNull(); // 上次的 403 不许跟过来
+    expect(overlay().textContent).toContain("输入关键词开始搜索");
+  });
+  it("422（关键词超 100 字被入参模型当面拒）：说「截短一点再搜」，不许演成没回应/稍后再试", async () => {
+    // search/services.py:57 `q: Field(min_length=1, max_length=100)`——粘一段日志
+    // （≥101 字）拿 422：服务答了并明确拒了，不是「没回应」；喊「稍后再试」指向的
+    // 重试同样长度再发一次还是 422，永远走不通。可执行的出口只有一个：截短关键词。
+    const long = "订".repeat(101);
+    stubErr("validation_error", 422);
+    render(<Harness />);
+    await typeKw(long);
+    const box = await screen.findByTestId("palette-error");
+    expect(box.textContent).toContain("搜索关键词太长了（上限 100 字），截短一点再搜");
+    expect(box.textContent).not.toContain("没回应"); // 答了并拒了 ≠ 没回应
+    expect(box.textContent).not.toContain("稍后再试"); // 原样重试还是 422
+    expect(box.textContent).not.toContain("权限"); // 422 与权限无关，不许把 403 的句子掺进来
+    expect(box.textContent).toContain("搜不了"); // 超长只回显截断片段，不整段糊屏
+    expect(box.textContent).not.toContain(long);
+  });
+  it("没选项目：明说「搜不了」并给出路，且不假装引导打字（零请求）", async () => {
+    useAuth.setState({ project: null });
+    render(<Harness />);
+    fireEvent.change(screen.getByTestId("palette-input"), { target: { value: "订单" } });
+    await tick();
+    expect((await screen.findByTestId("palette-no-project")).textContent).toContain("全局查找搜不了");
+    expect(overlay().textContent).not.toContain("输入关键词开始搜索"); // 死路不许写成邀请
+    expect(global.fetch).not.toHaveBeenCalled(); // 请求根本发不出去
+  });
+  it("D145·失败态：搜索组与组头没了，设备入口留着（缺位≠设备页也读不到）", async () => {
+    stubErr("insufficient_permission", 403);
+    render(<Harness />);
+    await typeKw("订单");
+    await screen.findByTestId("palette-error");
+    // 八组一行不许有：那是在失败态上叠一层「每组都查过了、都没有」的普查假话
+    expect(document.querySelectorAll('[data-testid="palette-item"]:not([data-kind="nav_device"])')).toHaveLength(0);
+    expect(groups().map((g) => g.getAttribute("data-kind"))).toEqual(["nav_device"]);
+    // 组头也不许留着「无匹配」×8：同上，只留设备这一组（它确实有一条）
+    expect(groups()[0].textContent).toContain("设备");
+    expect(rowsOf("nav_device")).toHaveLength(1);
+  });
+  it("D145·422（关键词超长）：设备入口同样留着——查询根本没执行，牵连不到设备页", async () => {
+    stubErr("validation_error", 422);
+    render(<Harness />);
+    await typeKw("订".repeat(101));
+    await screen.findByTestId("palette-error");
+    expect(rowsOf("nav_device")).toHaveLength(1);
+    expect(groups()).toHaveLength(1);
+  });
+  it("D145·403 forbidden（整个项目读不到）：设备入口必须撤掉——递入口就是许兑现不了的诺", async () => {
+    // 这条是上面两条的反面，也是「一律保留」那种写法的正对照：设备页打的正是这个项目
+    // （adbDevices.tsx:272 `project_id: pid`），项目读不到时进去只有 403。
+    // 与 :306「没项目时不许喊『输入关键词开始搜索』」同一条尺：死路不许写成邀请。
+    stubErr("forbidden", 403);
+    render(<Harness />);
+    await typeKw("订单");
+    await screen.findByTestId("palette-error");
+    expect(document.querySelectorAll('[data-testid="palette-item"]')).toHaveLength(0);
+    expect(groups()).toHaveLength(0);
+  });
+  it("D145·失败后行表塌成一行的那一刻 active 归零：否则 Enter 静默失灵", async () => {
+    // 满结果 9 行、active=0（definition 那条）。打字改词后失败，行表只剩设备一行；
+    // 若不归零，先按 5 次 ↓ 让 active 指到第 6 行，塌成一行后 flat[5] 是 undefined
+    // ⇒ Enter 走 `if (flat[active])` 直接什么都不做，键盘通路当场断掉。
+    stubFetch(outJson(FULL));
+    render(<Harness />);
+    await typeKw("订单");
+    await waitFor(() => expect(document.querySelectorAll('[data-testid="palette-item"]')).toHaveLength(9));
+    for (let i = 0; i < 5; i += 1) {
+      fireEvent.keyDown(screen.getByTestId("palette-input"), { key: "ArrowDown" });
+    }
+    stubErr("internal_error", 500);
+    await typeKw("订单啊");
+    await screen.findByTestId("palette-error");
+    expect(rowsOf("nav_device")[0].getAttribute("data-active")).toBe("true");
+    fireEvent.keyDown(screen.getByTestId("palette-input"), { key: "Enter" });
+    expect(navSpy).toHaveBeenCalledWith("/adb/devices");
+  });
+  it("失败后清空关键词：错误位跟着归零，不许画「搜不了「」」", async () => {
+    stubErr("internal_error", 500);
+    render(<Harness />);
+    await typeKw("订单");
+    await screen.findByTestId("palette-error");
+    fireEvent.change(screen.getByTestId("palette-input"), { target: { value: "" } });
+    await tick();
+    expect(screen.queryByTestId("palette-error")).toBeNull(); // 关键词都没了，「搜不了」是句空话
+    expect(overlay().textContent).toContain("输入关键词开始搜索");
+  });
+  it("打字后 300ms 内删空：不许卡在转圈（防抖被取消，.finally 就不会跑）", async () => {
+    // 真缺陷（HEAD 就有）：非空关键词那轮 effect 已 setLoading(true)，删空这轮直接 return，
+    // 而上一轮 cleanup 的 clearTimeout 让请求根本没发 → .finally 永不执行 → loading 永远 true。
+    // 后果是浮层只剩一个转圈的图标：请求零发、框里没字、没有任何出口，只能关掉重开。
+    stubFetch(outJson(FULL));
+    render(<Harness />);
+    const input = screen.getByTestId("palette-input");
+    fireEvent.change(input, { target: { value: "订" } });
+    fireEvent.change(input, { target: { value: "" } }); // 防抖窗口内删空
+    await tick(800);
+    expect(document.querySelectorAll(".ant-spin")).toHaveLength(0);
+    expect(overlay().textContent).toContain("输入关键词开始搜索");
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+  it("关掉再开（同一实例）：上一次的「搜不了」与关键词都不许漏进下一次", async () => {
+    // 宿主（shell.tsx）此前每次唤起都 +nonce 当 key 强制重建，上一轮为修「焦点还原抓到浮层
+    // 自己」去掉了 key —— 于是组件自身的「关掉就归零」是生产里的**唯一**通路，不再是第二道
+    // 保险。本用例钉的就是这条通路：open false 时清空、重开时是干净初始态。
+    // （清理若挪回「打开时」，二次唤起会与打开后立刻打字抢同一帧，见组件内注释。）
     const toggle = { set: (_: boolean) => {} };
     function Host() {
       const [open, setOpen] = useState(true);
@@ -558,5 +682,30 @@ describe("第二十三轮：重开时归零错误位不押在空关键词兜底�
     // 特征串只能取「搜不了「订单」」——「还没有选定项目，全局查找搜不了」那句本身也含「搜不了」。
     expect(overlay().textContent).not.toContain("搜不了「订单」");
     expect(global.fetch).toHaveBeenCalledTimes(1); // 重开没有偷偷补一发请求
+  });
+});
+
+describe("W3 浮层焦点契约", () => {
+  it("打开即聚焦输入框；关闭后焦点还原到触发元素；role=dialog 与 1100 层级", async () => {
+    const trigger = document.createElement("button");
+    trigger.textContent = "触发";
+    document.body.appendChild(trigger);
+    trigger.focus();
+    const onClose = vi.fn();
+    const view = render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <CommandPalette open onClose={onClose} />
+      </ConfigProvider>,
+    );
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("palette-input")));
+    expect(overlay().getAttribute("role")).toBe("dialog");
+    expect(overlay().style.zIndex).toBe("1100");
+    view.rerender(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <CommandPalette open={false} onClose={onClose} />
+      </ConfigProvider>,
+    );
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
   });
 });

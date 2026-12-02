@@ -1,13 +1,22 @@
 // 项目设置 · 应用开关与误报库（D199）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import {
   projectSettingsApi, type ApplicationItem, type FakeErrorRule,
 } from "../api/projectSettings";
 import { ApiErr } from "../api/client";
+// D325：误报规则的两轴词表与后端 pattern 同源（fakeErrorVocab.test.ts 从源码对表），
+// 这里只查表渲染，不再手写第三份 `{{ contains: "包含" }[r.match_type]}`。
+import {
+  FAKE_ERROR_MATCH_TYPES, FAKE_ERROR_SUBJECTS, fakeErrorLabel,
+  type FakeErrorMatchTypeKey, type FakeErrorSubjectKey,
+} from "../shared/fakeErrorVocab";
+// D318：开关是有消费方的（侧栏/分享/脑图），保存后必须把新值写回那份共享 store，
+// 否则管理员切完开关要刷新页面才看见菜单变——那会让人以为开关没生效。
+import { primeProjectApp, type AppFlagKey } from "../shared/projectApps";
 import EnvGroupsPanel from "./EnvGroupsPanel";
 import ScriptsPanel from "./ScriptsPanel";
 
@@ -20,7 +29,8 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
 }) {
   const [name, setName] = useState("");
   const [pattern, setPattern] = useState("");
-  const [matchType, setMatchType] = useState<"contains" | "regex" | "exact">("contains");
+  const [subject, setSubject] = useState<FakeErrorSubjectKey>("any");
+  const [matchType, setMatchType] = useState<FakeErrorMatchTypeKey>("contains");
   const [description, setDescription] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -29,7 +39,12 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
   useEffect(() => {
     if (!open) return;
     setName(editing?.name ?? ""); setPattern(editing?.pattern ?? "");
-    setMatchType(editing?.match_type ?? "contains");
+    // 库里存着词表外的值时（后端加了值但本页还没跟上）回落默认值提交，
+    // 但表格那侧仍渲染原文——表单这里必须有合法值才谈得上保存。
+    setSubject(editing && editing.subject in FAKE_ERROR_SUBJECTS
+      ? editing.subject as FakeErrorSubjectKey : "any");
+    setMatchType(editing && editing.match_type in FAKE_ERROR_MATCH_TYPES
+      ? editing.match_type as FakeErrorMatchTypeKey : "contains");
     setDescription(editing?.description ?? ""); setEnabled(editing?.enabled ?? true);
     setErr(null);
   }, [open, editing]);
@@ -40,13 +55,13 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
     try {
       if (editing) {
         await projectSettingsApi.updateFakeError(projectId, editing.id, {
-          name: name.trim(), pattern: pattern.trim(), match_type: matchType,
+          name: name.trim(), pattern: pattern.trim(), subject, match_type: matchType,
           description, enabled,
         });
       } else {
         await projectSettingsApi.createFakeError({
           project_id: projectId, name: name.trim(), pattern: pattern.trim(),
-          match_type: matchType, description, enabled,
+          subject, match_type: matchType, description, enabled,
         });
       }
       message.success(editing ? "已保存" : "规则已创建");
@@ -67,16 +82,27 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
         </div>
         <Space size={12} wrap>
           <div>
+            <Typography.Text strong>匹配主体</Typography.Text>
+            <Select data-testid="fe-subject" value={subject} style={{ width: 140 }}
+              onChange={(v) => setSubject(v as FakeErrorSubjectKey)}
+              options={Object.entries(FAKE_ERROR_SUBJECTS).map(([value, label]) => ({ value, label }))} />
+          </div>
+          <div>
             <Typography.Text strong>匹配方式</Typography.Text>
-            <Select value={matchType} style={{ width: 140 }} onChange={(v) => setMatchType(v as typeof matchType)}
-              options={[{ value: "contains", label: "包含" }, { value: "exact", label: "完全相同" },
-                { value: "regex", label: "正则" }]} />
+            <Select data-testid="fe-match-type" value={matchType} style={{ width: 140 }}
+              onChange={(v) => setMatchType(v as FakeErrorMatchTypeKey)}
+              options={Object.entries(FAKE_ERROR_MATCH_TYPES).map(([value, label]) => ({ value, label }))} />
           </div>
           <div>
             <Typography.Text strong>启用</Typography.Text>
             <Switch checked={enabled} onChange={setEnabled} />
           </div>
         </Space>
+        <Typography.Text type="secondary" className="tp-text-sm">
+          匹配主体决定拿响应的哪一段去比对（「任意」＝响应码 + 响应头 + 响应体拼起来）；
+          本次响应拿不到那一段（比如请求没发出去）时一律算不命中，「不包含」也不例外。
+          命中之外还要环境的「误报判定」开关允许，这次结果才会记成误报。
+        </Typography.Text>
         <div>
           <Typography.Text strong>匹配串</Typography.Text>
           <Input.TextArea data-testid="fe-pattern" rows={2} value={pattern}
@@ -114,6 +140,9 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
         projectSettingsApi.fakeErrors(projectId, kw || undefined),
       ]);
       setApps(a.items); setRules(r.items);
+      // 本页读到的就是最新的一份，顺手刷进壳的缓存：侧栏不必再拉一次，
+      // 也不会出现「设置页刚拉到 false、壳还拿着上一轮的 true」。
+      for (const item of a.items) primeProjectApp(item.key as AppFlagKey, item.enabled);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "项目设置加载失败");
     } finally { setLoading(false); }
@@ -127,7 +156,9 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Space style={{ marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>应用开关</Typography.Title>
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+        <Tooltip title="刷新">
+          <Button size="small" icon={<ReloadOutlined />} aria-label="刷新" onClick={() => void load()} />
+        </Tooltip>
       </Space>
       <Space direction="vertical" size={10} style={{ width: "100%", marginBottom: 16 }}>
         {groups.map((g) => (
@@ -141,6 +172,7 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
                       try {
                         await projectSettingsApi.updateApplication(projectId, a.key, checked);
                         setApps((prev) => prev.map((x) => x.key === a.key ? { ...x, enabled: checked } : x));
+                        primeProjectApp(a.key as AppFlagKey, checked);
                         message.success("已更新");
                       } catch { /* toast */ }
                     }} />
@@ -171,7 +203,8 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
           { title: "名称", dataIndex: "name" },
           { title: "匹配", key: "m", render: (_, r) => (
             <Space size={6}>
-              <Tag>{{ contains: "包含", exact: "完全相同", regex: "正则" }[r.match_type]}</Tag>
+              <Tag>{fakeErrorLabel(FAKE_ERROR_SUBJECTS, r.subject)}</Tag>
+              <Tag>{fakeErrorLabel(FAKE_ERROR_MATCH_TYPES, r.match_type)}</Tag>
               <Typography.Text code>{r.pattern}</Typography.Text>
             </Space>) },
           { title: "说明", dataIndex: "description", ellipsis: true },

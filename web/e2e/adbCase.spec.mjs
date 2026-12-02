@@ -30,7 +30,7 @@ test("① 建用例：connect + click_xy 两种参数形态 → 保存 → 库�
   const { token, projectId } = await seedProject(page, "t9case-crud");
   await page.goto(APP + "/#/adb/cases");
   await expect(page.getByTestId("page-adb-cases")).toBeVisible();
-  await expect(page.locator(".tp-page-title")).toHaveText("ADB 用例");
+  await expect(page.locator(".tp-crumb-current")).toHaveText("ADB 用例");
   await page.getByTestId("adb-case-new").click();
   await expect(page).toHaveURL(/#\/adb\/cases\/new$/);
   await expect(page.getByTestId("cmd-toolbar")).toBeVisible();

@@ -58,6 +58,19 @@ describe("AssertionListEditor（步骤/公共断言共用，D78）", () => {
     expect(onChange.mock.calls.at(-1)![0][0]).toMatchObject({ type: "regex", path: "$.data.token" });
   });
 
+  it("XPath 行：出现表达式框且占位点名 XPath，path 经 onChange 落值（D355 第 5 条腿）", () => {
+    // 「表里有 ⇒ 有地方填」这条只有组件测试能钉：assertionTypes.contract.test.ts 只比
+    // 两张表的值集与后端那份字面量，输入框的有无在它视野外（台账 §162.4）。
+    const onChange = vi.fn();
+    render(<AssertionListEditor items={[{ type: "xpath", path: "" }]}
+      prefix="t-assert" addLabel="加断言" onChange={onChange} />);
+    const input = screen.getByTestId("t-assert-path-0") as HTMLInputElement;
+    expect(input.placeholder).toContain("XPath");
+    expect(input.placeholder).not.toContain("JSONPath");
+    fireEvent.change(input, { target: { value: "//status/text()" } });
+    expect(onChange.mock.calls.at(-1)![0][0]).toMatchObject({ type: "xpath", path: "//status/text()" });
+  });
+
   it("启用开关：缺省显示启用（老数据），关掉落 enabled:false", () => {
     const onChange = vi.fn();
     render(<AssertionListEditor items={[{ type: "status_code", expected: 200 }]}

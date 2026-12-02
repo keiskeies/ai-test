@@ -5,8 +5,10 @@
 // ② 失败四态分岔：403 → PermEmpty（位名只认后端原话）；404 与 410 → 后端原话逐字上屏
 //    （不翻译、不 closable、**不摆重试**——不存在不是暂时）；transient → 非 closable 错误条 +
 //    重试钮真重发；
-// ③ 无第二算式：两个率与六个计数渲染值逐字 == fixture（fixture 特意让 naive 除法对不上——
-//    pass 2/6=33% vs 0.6、exec 4/6=67% vs 0.75；页面里任何复算必红，判据 2 到前端的形状）；
+// ③ 无第二算式：两个率与八个计数渲染值逐字 == fixture（fixture 特意让 naive 除法对不上——
+//    pass 2/8=25% vs 0.6、exec 6/8=75% vs 0.7；页面里任何复算必红，判据 2 到前端的形状）；
+//    八个计数**互不相等**（total8/p2/f1/误报3/取消4/ex6/ig1/ne2）——两个字段同值时，「误报格读了
+//    failed」这种变异对渲染断言是隐形的（D325 变异 2 首轮 SURVIVED 的根因）；
 //    环钉在 PassRing 自己的 data-percent 上（外壳只挂原值 data-rate，6b V1 变异的教训）；
 // ④ 快照不回查实时：表格行喂自 /items 分页窗口，**不喂**详情内联 items（fixture 里二者故意
 //    不同——喂错必红）；页面全程不发 /plans/*/status，也不 join 资产表；
@@ -39,6 +41,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import PlanReportDetailPage from "./planReportDetail";
+import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
 import type { components } from "../api/schema";
 
@@ -47,12 +50,20 @@ type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 
-// 头 fixture（判据 2 的引信）：naive 除法 pass=2/6=33%、exec=4/6=67%，
-// 后端给的是 0.6 / 0.75——页面复算必被 ③ 抓到。六个计数也是 naive 拼不出的组合。
+// 头 fixture（判据 2 的引信）：naive 除法 pass=2/8=25%、exec=6/8=75%，
+// 后端给的是 0.6 / 0.7——页面复算必被 ③ 抓到。八个计数（D363 起含取消格）也是 naive 拼不出的组合。
+// D325：fake_error=3 与其余六个数**互不相等**且自洽（executed 6 = 2+1+3、
+// not_executed 2 = total 8 − executed 6）。这是变异实测逼出来的：先前写成 1 时
+// 它与 failed=1 同值，把这一格改成画 `report.failed` 后 24 例照全绿（SURVIVED）——
+// 同值的两个字段之间互换是渲染断言杀不死的，只有互不相等才分得开。
 function report(over: Record<string, unknown> = {}) {
   return { id: "r1", project_id: "p1", plan_id: "p1", name: "结算回归 报告",
-    status: "completed", total: 6, passed: 2, failed: 1, executed: 4, executing: 1,
-    not_executed: 2, pass_rate: 0.6, execute_rate: 0.75, created_by: "u1",
+    status: "completed", total: 8, passed: 2, failed: 1, fake_error: 3, executed: 6, executing: 1,
+    // D363：cancelled=4 —— 与其余七格（8/2/1/3/6/1/2）逐一不等。
+    // 本文件头部那条变异教训说得很明白：同值的两格互换，渲染断言杀不死。
+    // 4 也不等于任何两格之差（8−6=2、8−2=6…），所以「拿差额冒充取消数」同样会红。
+    cancelled: 4,
+    not_executed: 2, pass_rate: 0.6, execute_rate: 0.7, created_by: "u1",
     created_at: "2026-11-20T12:00:00+08:00", updated_at: null,
     // 详情内联 items 故意与 /items 窗口**不同源**（④）：表格喂错必红。
     items: [{ id: "INLINE_ONLY", report_id: "r1", link_id: "lkX", subject_type: "api_case",
@@ -163,8 +174,8 @@ function mockBackend(over: Opts = {}) {
           details: {} });
       }
       return resp(200, report(over.emptyReport
-        ? { total: 0, passed: 0, failed: 0, executed: 0, executing: 0, not_executed: 0,
-            pass_rate: 0, execute_rate: 0, status: "not_started", items: [] }
+        ? { total: 0, passed: 0, failed: 0, fake_error: 0, cancelled: 0, executed: 0, executing: 0,
+            not_executed: 0, pass_rate: 0, execute_rate: 0, status: "not_started", items: [] }
         : over.displayStatus ? { status: over.displayStatus } : {}));
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
@@ -282,28 +293,33 @@ describe("失败四态（403 权限页 / 404·410 原话不重试 / transient �
 });
 
 describe("数字直读详情头（判据 2/3：无第二算式）", () => {
-  it("③ 两个率与六个计数逐字 == fixture：naive pass=33%/exec=67% 的复算必红；环跟率走", async () => {
+  it("③ 两个率与八个计数逐字 == fixture：naive pass=25%/exec=75% 的复算必红；环跟率走", async () => {
     mockBackend();
     await renderSettled();
     const pr = screen.getByTestId("plan-report-detail-pass-rate");
-    expect(pr.getAttribute("data-rate")).toBe("0.6"); // 后端原值，不是 2/6
-    expect(pr.textContent).toBe("60%"); // naive 除法给 33% —— 这里必红
+    expect(pr.getAttribute("data-rate")).toBe("0.6"); // 后端原值，不是 2/8
+    expect(pr.textContent).toBe("60%"); // naive 除法给 25% —— 这里必红
     const er = screen.getByTestId("plan-report-detail-execute-rate");
-    expect(er.getAttribute("data-rate")).toBe("0.75");
-    expect(er.textContent).toBe("75%"); // naive executed/total 给 67% —— 这里必红
+    expect(er.getAttribute("data-rate")).toBe("0.7");
+    expect(er.textContent).toBe("70%"); // naive executed/total 给 75% —— 这里必红
     // 「环跟率走」钉在**环自己画的那个数**上（6b V1 教训：钉外壳=钉副本，变异照绿）。
     const ring = within(screen.getByTestId("plan-report-detail-pass-ring"))
       .getByTestId("report-pass-rate");
-    expect(ring.getAttribute("data-percent")).toBe("60"); // naive 除法给 33
+    expect(ring.getAttribute("data-percent")).toBe("60"); // naive 除法给 25
     expect(ring.textContent).toBe("60%");
     expect(screen.getByTestId("plan-report-detail-pass-ring").getAttribute("data-rate")).toBe("0.6");
-    // 六个计数逐字 == fixture（fixture 是 naive 拼不出的组合：total6/p2/f1/ex4/ig1/ne2）
-    expect(screen.getByTestId("plan-report-detail-total").textContent).toBe("6");
-    expect(screen.getByTestId("plan-report-detail-executed").textContent).toBe("4");
+    // 八个计数逐字 == fixture（naive 拼不出的组合：total8/p2/f1/fe3/c4/ex6/ig1/ne2；
+    // D363 的 cancelled=4 与其余七格互不相等——同值的两格互换是渲染断言杀不死的）
+    expect(screen.getByTestId("plan-report-detail-total").textContent).toBe("8");
+    expect(screen.getByTestId("plan-report-detail-executed").textContent).toBe("6");
     expect(screen.getByTestId("plan-report-detail-executing").textContent).toBe("1");
     expect(screen.getByTestId("plan-report-detail-not-executed").textContent).toBe("2");
     expect(screen.getByTestId("plan-report-detail-passed").textContent).toBe("2");
     expect(screen.getByTestId("plan-report-detail-failed").textContent).toBe("1");
+    // D325：误报有自己的一格，且不是「executed 减出来的差额」——后端真列直读（口径同 ①）。
+    expect(screen.getByTestId("plan-report-detail-fake-error").textContent).toBe("3");
+    // D363：取消一格 = 存列直读，不是 total − executed 那种差额（那份差额这里是 2）。
+    expect(screen.getByTestId("plan-report-detail-cancelled").textContent).toBe("4");
   });
 
   it("③b 空报告：0.0 照画 0%（空真不是结论），环也归 0", async () => {
@@ -472,11 +488,12 @@ describe("导航与页面契约（⑭⑮）", () => {
     await waitFor(() => expect(screen.getByTestId("plan-probe")).not.toBeNull());
   });
 
-  it("页面契约（⑮）：page-plan-report-detail + PageHead 标题「计划报告详情」（nav.spec 同源）", async () => {
+  it("页面契约（⑮）：page-plan-report-detail + 面包屑尾节点「计划报告详情」（nav.spec 同源）", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("page-plan-report-detail")).not.toBeNull());
-    expect(document.querySelector(".tp-page-title")?.textContent).toBe("计划报告详情");
+    expect(document.querySelector(".tp-page-title")).toBeNull();
+    expect(usePageMeta.getState().meta?.title).toBe("计划报告详情");
   });
 });
 

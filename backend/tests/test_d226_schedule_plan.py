@@ -82,7 +82,7 @@ async def test_subject_type_outside_whitelist_422(client, admin_h, st: str) -> N
     pid = await _mk_project(client, admin_h, "D226 白名单-" + st)
     r = await _mk_task(client, admin_h, pid, subject_type=st, subject_id="x")
     assert r.status_code == 422 and r.json()["code"] == "validation_failed", r.text
-    assert r.json()["details"]["allowed"] == ["scenario", "plan", "plan_report"], r.text
+    assert r.json()["details"]["allowed"] == ["scenario", "plan", "plan_report", "perf_case", "openapi_sync", "retention_cleanup"], r.text
 
 
 async def test_plan_task_rejects_env_id(client, admin_h) -> None:

@@ -106,13 +106,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from html import escape
+from typing import Any
 
 from sqlalchemy import Select, and_, case, column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
 
 from app.core.db import new_id
 from app.core.errors import ApiError, OkOut, Page, paginate_page
-from app.core.service import ServiceResult, ensure_project_access, service
+from app.core.permissions import match_perm
+from app.core.service import ServiceResult, ensure_project_access, object_event, service
 from app.modules.testplan import schemas
 from app.modules.testplan.models import (
     PLAN_FUNCTIONAL_RESULTS,
@@ -128,6 +130,57 @@ from app.modules.testplan.models import (
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.tags import join_tags, split_tags
 
+# D323 对象轴（测试计划侧发射点）。值必须与 notify/models.py 的 SUBSCRIPTION_OBJECT_TYPES /
+# SUBSCRIPTION_EVENTS_BY_OBJECT["TEST_PLAN"] 逐字一致，两份都不能 import（契约 1：testplan 与
+# notify 互不认识），由 tests/test_d322_object_axis.py 做相等断言钉住（第 11 道差集）。
+# 只有三个事件，不是漏做两个：计划状态是**每请求现算**的（plan_status 由归档位 + 关联项执行
+# 结果当场算出，plan_record 表上没有 status 列），没有落库的状态改变就没有 STATUS_CHANGED；
+# 计划评论这张表在本仓不存在，一条永不触发的订阅比没有更糟（D320 裁 REPLY 同尺）。
+# 复制（plan_copy）**不发 CREATE**：口径与用例轴逐字同源（前端 api/functional.ts 的
+# 「脑图与批量复制不在此列」）——一次复制造一份新计划，发一条是信息、批量复制是刷屏，
+# 而复制人自己就是操作人，他不需要通知告诉自己刚做了什么。
+OBJECT_TYPE = "TEST_PLAN"
+PLAN_EVENT_CREATE = "CREATE"
+PLAN_EVENT_DELETED = "DELETED"
+PLAN_EVENT_ASSIGN = "ASSIGN"
+
+
+def _event_row(p: PlanRecord, **extra: Any) -> dict[str, Any]:
+    """事件载荷：够 notify 解接收人（created_by/owner_id）+ 写正文，一个字段不多。
+
+    键名与缺陷/用例侧同形（id/title + 承办人列原样 + created_by）。**没有 num**：
+    plan_record 没有编号列（testplan/models.py:48-90），模板对缺 num 的行本来就不画 `#编号`
+    ——为渲染好看去补一个假编号，会造出一个哪儿都查不到的号。
+    没有 status：计划的「状态」是派生值不是列（见上面三个事件的理由），编一个进载荷等于
+    把某一瞬间的现算结果伪装成事实。
+
+    `follower_ids` 只有 DELETED 用（见 plan_delete 的调用处）：计划的删除是物理删，
+    plan_follower 与计划同事务删净，而通知按口径发在 commit **之后**——那时按 id 现查关注表
+    必然查空，「删除时通知关注人」这条最自然的订阅会永不送达。所以关注人取删除前的快照，
+    与 created_by/owner_id 同机制（那两列也是**已消失的行**上的快照，钩子本来就是从载荷解
+    接收人、不是回库里读）。载荷里只有用户 id，没有地址，成员位与邮箱仍在发送侧再判一次。
+    """
+    return {"id": p.id, "title": p.name, "owner_id": p.owner_id, "created_by": p.created_by,
+            **extra}
+
+
+async def _follower_ids_by_plan(db, plan_ids: list[str]) -> dict[str, list[str]]:
+    """删除快照用：{plan_id: [关注人 id]}，**一条查询**取全批（批量删不能按计划数发查询）。
+
+    缺键的 plan 表示「没人关注」（调用方 .get(...) or []）；定序只为可复现，不参与语义。
+    """
+    if not plan_ids:
+        return {}
+    out: dict[str, list[str]] = {}
+    rows = (await db.execute(
+        select(PlanFollower.plan_id, PlanFollower.user_id)
+        .where(PlanFollower.plan_id.in_(plan_ids))
+        .order_by(PlanFollower.plan_id, PlanFollower.user_id))).all()
+    for pid, uid in rows:
+        out.setdefault(str(pid), []).append(str(uid))
+    return out
+
+
 # 关联 subject 的归属校验用**表名反射**而非 import api_test/scenario/ui_test/adb_test——
 # 领域模块之间零横向 import 是 import-linter 契约 1 的红线，scenario/services.py 的
 # ENVIRONMENT/API_CASE 两份反射与 execution 的 ledger R28 同理由。每份只带本文件用到的列。
@@ -137,21 +190,34 @@ SUBJECT_LABELS = {
     "ui_case": "UI 用例",
     "adb_case": "ADB 用例",
     "functional_case": "功能用例",
+    "perf_case": "性能用例",
 }
 # env_id **只出现在 scenario/ui_case 两份反射里**——api_case/adb_case/functional_case
 # 没有这一列（§四 末段的现查结论：api 的环境在执行时由请求体带、adb 的 §4.5 刻意不列；
 # 功能用例是人工执行，不绑环境）。反射列抄多了就是对不存在的列写 SQL。
+# enabled **只出现在 ui_case / adb_case 两份反射里**——只有这两类资产有「启用/停用」开关
+# （frontend 的「启用」列读的就是这列）。反射少抄一列不会报错，只会让 _subject 的停用拦截
+# 静默失效——所以这两份必须显式带上。
 SUBJECT_TABLES = {
     "api_case": table("api_case", column("id"), column("project_id"), column("name"), column("status")),
     "scenario": table(
         "scenario", column("id"), column("project_id"), column("name"), column("status"), column("env_id")
     ),
     "ui_case": table(
-        "ui_case", column("id"), column("project_id"), column("name"), column("status"), column("env_id")
+        "ui_case", column("id"), column("project_id"), column("name"), column("status"),
+        column("env_id"), column("enabled"),
     ),
-    "adb_case": table("adb_case", column("id"), column("project_id"), column("name"), column("status")),
+    "adb_case": table(
+        "adb_case", column("id"), column("project_id"), column("name"), column("status"), column("enabled")
+    ),
     "functional_case": table(
         "functional_case", column("id"), column("project_id"), column("name"), column("status")
+    ),
+    # D340：性能用例可挂进计划（读侧）。反射表只带本文件用到的列：_subject 对 perf_case
+    # 不读 env_id/不读 enabled（没有停用开关，回收站=status!=normal 已拦），四列足够。
+    # 结论读侧另走 perf_run 反射（压测不写 run_record，见 §173.2），不在这里体现。
+    "perf_case": table(
+        "perf_case", column("id"), column("project_id"), column("name"), column("status")
     ),
 }
 # 功能用例详情/自定义字段读取用（跨域反射，不 import functional——import-linter 契约 1）。
@@ -166,6 +232,17 @@ FUNCTIONAL_CASE = table(
     column("description"),
     column("status"),
 )
+# D342：计划脑图要画「本计划用到的模块子树」。模块是 functional 域的，走表名反射
+# （契约 1 的既有先例，零跨模块 import）。只取画节点要用的列：id/parent_id/name/sort/status。
+FUNCTIONAL_MODULE = table(
+    "functional_module",
+    column("id"),
+    column("project_id"),
+    column("parent_id"),
+    column("name"),
+    column("sort"),
+    column("status"),
+)
 FUNCTIONAL_CASE_FIELD = table(
     "functional_case_custom_field",
     column("case_id"),
@@ -175,9 +252,13 @@ FUNCTIONAL_CASE_FIELD = table(
 )
 # 环境归属校验（D181 同款，scenario/services.py 的 _env 形状）。
 ENVIRONMENT = table("environment", column("id"), column("project_id"))
-# 步 3 现算的 run 侧：同样**表名反射**不 import execution（import-linter 契约：execution
-# 与各领域模块零横向依赖，反向同样不许）。列逐个对 app/modules/execution/models.py 现核
-# （RunRecord，:16-41）：id/subject_type/subject_id/project_id/status 五列都在、名同。
+# 步 3 现算的 run 侧：同样**表名反射**不 import execution 的模型（跨域取列的既有先例）。
+# 走反射不是门禁逼的：契约 1 是 independence，清单逐行点名 25 个领域模块但**没有 execution**，
+# 字节镜像实测 testplan→execution 后仍 4 kept / 0 broken ⇒ 这条边 ④ 不拦。走反射是维持本模块
+# 「零横向 import」的惯例；本刀唯一例外是 _status_coverage_guard 里那句函数内 import，
+# 它取的是词表权威常量而不是数据列。列逐个对 app/modules/execution/models.py 现核
+# （RunRecord，:16-41）：id/subject_type/subject_id/project_id/status 五列都在、名同，
+# D362 起再加 trigger（:25，String(16) NOT NULL，词表 debug/manual/schedule/agent/webhook）。
 # 刻意**不带** started_at/finished_at/created_at——本刀的状态口径与顺序无关（步 3 判断 1
 # 走 (b) 路），带时间列就会诱惑后人加 ORDER BY 假装有秩序。cancelled/skip 属
 # run_step_result.status，不在这张表上（判断 3），词表也不认它们。
@@ -187,6 +268,19 @@ RUN_RECORD = table(
     column("project_id"),
     column("subject_type"),
     column("subject_id"),
+    column("status"),
+    column("trigger"),
+)
+# D340：性能用例挂进计划后，结论**不**在 run_record 上——压测只写自己的 perf_run 表
+# （全仓 `grep -rn "RunRecord\|run_record" app/modules/performance/` → 0 命中）。若 perf_case
+# 关联行也走 run_record，关联建得起、页签画得出，但永远显示「没跑过」（§173.2 的假失败）。
+# 所以 perf_case 的结论读侧单独走这只反射：列对 performance/models.py PerfRun 现核
+# （case_id 是「哪个用例」，status 三值 passed/failed/error，project_id 是项目归属）。
+# case_id 就是关联行的 subject_id（perf_case 的 id），无需 subject_type/subject_id 两列。
+PERF_RUN = table(
+    "perf_run",
+    column("case_id"),
+    column("project_id"),
     column("status"),
 )
 # D207：计划缺陷清单跨域反射（defect 域已落地，但契约 1 禁止 import；与服务侧口径逐列现核）。
@@ -278,6 +372,8 @@ def _out(p: PlanRecord, owner_name: str | None = None) -> schemas.PlanOut:
         owner_name=owner_name,
         # D285：标签出数组（库里是逗号串；空 = 无标签）
         tags=split_tags(p.tags),
+        automatic_status_update=bool(p.automatic_status_update),
+        repeat_case=bool(p.repeat_case),
         created_by=p.created_by,
         updated_by=p.updated_by,
         created_at=schemas.iso(p.created_at),
@@ -673,11 +769,18 @@ async def plan_create(payload: schemas.PlanCreateIn, ctx) -> schemas.PlanOut:
         owner_id=payload.owner_id,
         # D285：标签（去空白/去重保序；空 = 无标签）
         tags=join_tags(payload.tags),
+        automatic_status_update=payload.automatic_status_update,
+        repeat_case=payload.repeat_case,
         created_by=ctx.user_id,
         updated_by=ctx.user_id,
     )
     ctx.db.add(p)
     await ctx.db.commit()
+    # D323 发射点：新建计划 = CREATE（口径与缺陷/用例轴逐字同源：业务 commit 之后才发，
+    # 返回值不读——通知失败不改写「计划已建」这个事实）。
+    await object_event(ctx.db, project_id=p.project_id, object_type=OBJECT_TYPE,
+                       event=PLAN_EVENT_CREATE, operator_id=ctx.user_id,
+                       objects=[_event_row(p)])
     return await _out_named(ctx.db, p)
 
 
@@ -844,6 +947,9 @@ async def plan_update(payload: schemas.PlanUpdateIn, ctx) -> schemas.PlanOut:
     ctx.require("testplan:plan:update")
     assert ctx.db is not None
     p = await _plan(ctx.db, payload.project_id, payload.plan_id)
+    # D323：ASSIGN 的判据需要**旧责任人**，所以在这里留一份快照——一旦走到下面的
+    # `p.owner_id = payload.owner_id`，「换了人」这件事就再无第三处知道（用例轴同法：from_owner_id）。
+    from_owner_id = p.owner_id
     if payload.name is not None and payload.name != p.name:
         await _name_dup(ctx.db, payload.project_id, payload.name)
         p.name = payload.name
@@ -872,12 +978,26 @@ async def plan_update(payload: schemas.PlanUpdateIn, ctx) -> schemas.PlanOut:
     # D285：标签三态（None = 不改、[] = 清空）
     if payload.tags is not None:
         p.tags = join_tags(payload.tags)
+    # D292：两个开关是表单整单提交，带了就改（与 stage 等 *_set 位不同——它们允许
+    # 「本次不动」，布尔开关在表单里永远有值）。
+    if payload.automatic_status_update is not None:
+        p.automatic_status_update = payload.automatic_status_update
+    if payload.repeat_case is not None:
+        p.repeat_case = payload.repeat_case
     # 先后校验用**合并后的现值**：只改一端时也要和另一端比（改完才校验才不会漏）。
     _check_span(p.planned_start, p.planned_end, "计划")
     _check_span(p.actual_start, p.actual_end, "实际")
     # 每一次普通更新也落 updated_by：列语义是「最后谁动的」，归档那次同样动它（判断 2）。
     p.updated_by = ctx.user_id
     await ctx.db.commit()
+    # D323 发射点：责任人**真的**换了人才发 ASSIGN（判据与用例轴逐字同形）。payload 原样送回
+    # 当前责任人是表单的常态，按「本次带 owner_set 就发」写会让一次只改描述的保存顺带发一条
+    # 分配通知。清空责任人（owner_set + null）也算一次分配——活儿没人接了，创建人需要知道；
+    # 此时 PROCESSOR 解不出人，由 notify 侧按「解不出人就不发」的既有口径处理。
+    if p.owner_id != from_owner_id:
+        await object_event(ctx.db, project_id=p.project_id, object_type=OBJECT_TYPE,
+                           event=PLAN_EVENT_ASSIGN, operator_id=ctx.user_id,
+                           objects=[_event_row(p)])
     return await _out_named(ctx.db, p)
 
 
@@ -921,8 +1041,16 @@ async def plan_delete(payload: schemas.PlanDeleteIn, ctx) -> OkOut:
     # 不是「不能清理」。反过来说没有「先反归档才能删」这种话——根本没有反归档。
     # 级联刀见 _purge_plan（步 2/4/204 的债都收在那一处），一次 commit 同事务落所有刀，
     # 任何一步抛错都会把它们一起回滚（不会留下「计划没了、关联/报告还在」的半截现场）。
+    # D323：正文与关注人**在删除之前**取快照——行与关注关系都在这一次事务里消失，
+    # 而通知按口径发在 commit 之后（理由见 _event_row 的 docstring）。
+    snap = await _follower_ids_by_plan(ctx.db, [p.id])
+    row = _event_row(p, follower_ids=snap.get(p.id, []))
     await _purge_plan(ctx.db, p)
     await ctx.db.commit()
+    # D323 发射点：物理删 = DELETED（正文渲染成「已删除」，不是「移入回收站」——
+    # 计划没有回收站，用那个词会把不可逆说成还能找回）。
+    await object_event(ctx.db, project_id=payload.project_id, object_type=OBJECT_TYPE,
+                       event=PLAN_EVENT_DELETED, operator_id=ctx.user_id, objects=[row])
     return OkOut(ok=True)
 
 
@@ -960,9 +1088,17 @@ async def plan_batch_delete(payload: schemas.PlanBatchDeleteIn, ctx) -> OkOut:
     missing = [i for i in uniq if i not in found]
     if missing:
         raise ApiError("not_found", "计划不存在", 404, {"plan_ids": missing})
+    snap = await _follower_ids_by_plan(ctx.db, [p.id for p in rows])
+    snapshot: list[dict[str, Any]] = []
+    for p in rows:
+        # D323：先逐条取快照再删（同上），批量折叠成**一条**摘要事件——一个事件一次外呼，
+        # 200 个计划发 200 封会把人当场劝退（template.render_object_event 的批量口径）。
+        snapshot.append(_event_row(p, follower_ids=snap.get(p.id, [])))
     for p in rows:
         await _purge_plan(ctx.db, p)
     await ctx.db.commit()
+    await object_event(ctx.db, project_id=payload.project_id, object_type=OBJECT_TYPE,
+                       event=PLAN_EVENT_DELETED, operator_id=ctx.user_id, objects=snapshot)
     return OkOut(ok=True)
 
 
@@ -1046,6 +1182,9 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
         owner_id=src.owner_id,
         # D285：标签随源抄（复制的是同一套计划安排）
         tags=src.tags,
+        # D292：两个开关是计划安排的一部分，复制件继承。
+        automatic_status_update=src.automatic_status_update,
+        repeat_case=src.repeat_case,
         created_by=ctx.user_id,
         updated_by=ctx.user_id,
     )
@@ -1070,6 +1209,7 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
                 env_id=lk.env_id,
                 executor_id=lk.executor_id,
                 sort_order=lk.sort_order,
+                seq=lk.seq,
                 created_by=ctx.user_id,
             )
         )
@@ -1091,6 +1231,7 @@ def _link_out(lk: PlanCaseLink) -> schemas.PlanLinkOut:
         env_id=lk.env_id,
         executor_id=lk.executor_id,
         sort_order=lk.sort_order,
+        seq=lk.seq,
         created_by=lk.created_by,
         created_at=schemas.iso(lk.created_at),
         updated_at=schemas.iso(lk.updated_at),
@@ -1135,7 +1276,10 @@ async def _subject(db, project_id: str, subject_type: str, subject_id: str) -> t
         )
     t = SUBJECT_TABLES[subject_type]
     has_env = "env_id" in t.c
+    has_enabled = "enabled" in t.c
     cols = [t.c.id, t.c.name, t.c.status] + ([t.c.env_id] if has_env else [])
+    if has_enabled:
+        cols.append(t.c.enabled)
     row = (
         await db.execute(select(*cols).where(t.c.id == subject_id, t.c.project_id == project_id).limit(1))
     ).first()
@@ -1144,6 +1288,17 @@ async def _subject(db, project_id: str, subject_type: str, subject_id: str) -> t
     if row[2] != "normal":
         raise ApiError(
             "not_found", SUBJECT_LABELS[subject_type] + "不存在（在回收站）", 404, {"subject_id": subject_id}
+        )
+    # D306（业主定调「停用就按拒绝入列」）：停用的 UI/ADB 用例不能挂进计划。
+    # 这是**状态冲突**不是「不存在」——用例还在、能看见、名字照显示，只是不许入列，
+    # 所以码用 409 subject_disabled 并回名字，让前端能说「「登录冒烟」已停用」而不是
+    # 编一句「用例不存在」（那是把可修复的状态说成数据没了）。
+    if has_enabled and not row._mapping["enabled"]:
+        raise ApiError(
+            "subject_disabled",
+            SUBJECT_LABELS[subject_type] + "「" + str(row[1]) + "」已停用，不能加入测试计划（先启用再关联）",
+            409,
+            {"subject_type": subject_type, "subject_id": subject_id, "name": str(row[1])},
         )
     return str(row[1]), (str(row[3]) if has_env and row[3] is not None else None)
 
@@ -1179,7 +1334,7 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("testplan:link:create")
     assert ctx.db is not None
-    await _plan(ctx.db, payload.project_id, payload.plan_id)  # 计划不存在/跨项目 → 404
+    p = await _plan(ctx.db, payload.project_id, payload.plan_id)  # 计划不存在/跨项目 → 404
     name, subject_env = await _subject(ctx.db, payload.project_id, payload.subject_type, payload.subject_id)
     env_id: str | None
     if payload.env_id is not None:
@@ -1189,23 +1344,22 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
         # 能抄就抄（§二 3：执行读关联行这一份）：scenario/ui_case 的 env_id 有值则抄，
         # api_case/adb_case 与「没值」都留空——空 = 执行时沿用该 subject 自己的默认口径。
         env_id = subject_env
-    dup = (
+    dup_ids = (
         await ctx.db.execute(
-            select(PlanCaseLink.id)
+            select(PlanCaseLink.seq)
             .where(
                 PlanCaseLink.plan_id == payload.plan_id,
                 PlanCaseLink.subject_type == payload.subject_type,
                 PlanCaseLink.subject_id == payload.subject_id,
             )
-            .limit(1)
         )
-    ).first()
-    if dup is not None:
-        # 预检与 uq_plan_case_link_plan_subject 同尺：409 说清撞的是哪条（IntegrityError
-        # 兜底同样是 409 但只剩「数据唯一性冲突」，说不清撞了什么——plan_create 同款裁决）。
+    ).scalars().all()
+    if dup_ids and not p.repeat_case:
+        # D292：repeat_case=false 保持旧的「同计划重复挂 409」；true 时 duplicate 不是错误，
+        # 而是同一对象的另一次关联（MS 同款语义：允许同用例多次跑不同环境）。
         raise ApiError(
             "conflict",
-            "该对象已在此计划中",
+            "该对象已在此计划中（此计划未开启「允许关联重复用例」）",
             409,
             {
                 "plan_id": payload.plan_id,
@@ -1213,6 +1367,7 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
                 "subject_id": payload.subject_id,
             },
         )
+    seq = max(dup_ids, default=-1) + 1 if p.repeat_case else 0
     lk = PlanCaseLink(
         project_id=payload.project_id,
         plan_id=payload.plan_id,
@@ -1220,6 +1375,7 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
         subject_id=payload.subject_id,
         subject_name=name,
         env_id=env_id,
+        seq=seq,
         created_by=ctx.user_id,
     )
     ctx.db.add(lk)
@@ -1231,7 +1387,7 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
     perm="testplan:link:read",
     effect="read",
     name="plan_link_list",
-    description="列出计划的关联行（页码分页；执行结论不在这里——join run_record 现算归步 3）",
+    description="列出计划的关联行（页码分页；可按 subject_type 过滤；执行结论不在这里——join run_record 现算归步 3）",
     http={"method": "GET", "path": "/plans/{plan_id}/case-links", "tags": ["testplan"], "status": 200},
 )
 async def plan_link_list(payload: schemas.PlanLinkListIn, ctx) -> ServiceResult:
@@ -1239,11 +1395,24 @@ async def plan_link_list(payload: schemas.PlanLinkListIn, ctx) -> ServiceResult:
     ctx.require("testplan:link:read")
     assert ctx.db is not None
     await _plan(ctx.db, payload.project_id, payload.plan_id)  # 计划不存在/跨项目 → 404（列表不泄它有无关联）
+    if payload.subject_type is not None and payload.subject_type not in schemas.PLAN_LINK_SUBJECT_TYPES:
+        # 词表外的值不静默回空表：空表会被界面读成「这一类还没挂用例」，那是另一句话。
+        raise ApiError(
+            "validation_failed",
+            "subject_type 只支持 " + "/".join(schemas.PLAN_LINK_SUBJECT_TYPES),
+            422,
+            {"subject_type": payload.subject_type},
+        )
     stmt = (
         select(PlanCaseLink)
         .where(PlanCaseLink.plan_id == payload.plan_id, PlanCaseLink.project_id == payload.project_id)
-        .order_by(PlanCaseLink.sort_order, PlanCaseLink.id)  # D206：手工序优先，同值按 id 兜底
+        # D206：手工序优先；D292：同一对象的多次关联按 seq 排，最后按 id 兜底。
+        .order_by(PlanCaseLink.sort_order, PlanCaseLink.seq, PlanCaseLink.id)
     )
+    if payload.subject_type is not None:
+        # D300：过滤只缩分母，不改排序口径——列表页与分页脚读的是同一条 stmt，
+        # 两个口径（过滤后的 total / 全计划的 total）不能各算一份。
+        stmt = stmt.where(PlanCaseLink.subject_type == payload.subject_type)
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     return Page(items=[_link_out(lk) for lk in page.items], next_cursor=None, total=page.total)
 
@@ -1452,6 +1621,98 @@ async def plan_link_batch_delete(
     return schemas.PlanLinkBatchDeleteOut(updated=len(ids))
 
 
+@service(
+    perm="testplan:plan:read",
+    effect="read",
+    name="plan_case_refs",
+    description="对象反查：批量查「这些对象被哪些未归档计划挂着」（供六域删除保护经 REGISTRY 调用，"
+                "不暴露 HTTP；无 testplan:plan:read 时数量照报、明细隐瞒）",
+    http=None, tool=False, resident=False,
+)
+async def plan_case_refs(payload: schemas.PlanCaseRefsIn, ctx) -> schemas.PlanCaseRefsOut:
+    """D335① 计划轴反查：与 `scenario_case_refs` 的删除保护引用查询同形，但轴反过来。
+
+    两点有意分歧：① 入参是**对象钥匙**（subject_type + subject_ids，**不带 plan_id**）——
+    六域删的是对象、要知道「哪些未归档计划还挂着它」，不是「某计划挂着哪些对象」；② 只数
+    **未归档**计划（`PlanRecord.archived == False`）：归档是终态、不会再执行，不构成悬空
+    引用风险；「归档 ≠ 解绑」——归档计划仍挂着关联行，但 guard 不拦它（它不执行）。
+    count 永远照报，明细按 `testplan:plan:read` 决定给不给（见 `_plan_ref_groups`）。
+    """
+    if payload.subject_type not in schemas.PLAN_LINK_SUBJECT_TYPES:
+        # 词表外的值 422 而不是静默回空桶：空桶会被删除保护读成「没挂着，放行」，
+        # 那是比 422 危险得多的静默漏拦（plan_link_list 同款判断）。
+        raise ApiError(
+            "validation_failed",
+            "subject_type 只支持 " + "/".join(schemas.PLAN_LINK_SUBJECT_TYPES),
+            422,
+            {"subject_type": payload.subject_type},
+        )
+    await ensure_project_access(ctx, payload.project_id)  # 只查归属，不 require 明细权限
+    assert ctx.db is not None
+    found = await _plan_refs_scan(ctx.db, payload.project_id, payload.subject_type,
+                                  list(payload.subject_ids))
+    return _plan_ref_groups(found, match_perm(ctx.perms, "testplan:plan:read"))
+
+
+async def _plan_refs_scan(db, project_id: str, subject_type: str,
+                          subject_ids: list[str]) -> dict[str, dict[str, str]]:
+    """一趟查完挂着这些对象的所有关联行 + 计划头，归成 {subject_id: {plan_id: plan_name}}。
+
+    只进**未归档**计划的桶（`not p.archived`）；同一对象被同一计划重复挂（D292 seq）只出一条。
+    不用 visible_clause：删除保护口径必须比「看得见」更宽——别人的私有计划也挂着它，删了照样坏。
+    可见性只影响**能不能说出计划名**（见 `_plan_ref_groups` 的 details_hidden）。
+    """
+    ids = [s for s in dict.fromkeys(subject_ids) if s]
+    if not ids:
+        return {}
+    links = (await db.execute(
+        select(PlanCaseLink).where(
+            PlanCaseLink.project_id == project_id,
+            PlanCaseLink.subject_type == subject_type,
+            PlanCaseLink.subject_id.in_(ids),
+        )
+    )).scalars().all()
+    if not links:
+        return {}
+    plan_ids = list(dict.fromkeys(lk.plan_id for lk in links))
+    plans = (await db.execute(
+        select(PlanRecord).where(
+            PlanRecord.id.in_(plan_ids),
+            PlanRecord.project_id == project_id,
+        )
+    )).scalars().all()
+    # 未归档计划才进桶；归档的（或已被删的）拿不到名字 → 跳过。归档计划不执行，guard 不拦。
+    names = {p.id: p.name for p in plans if not p.archived}
+    out: dict[str, dict[str, str]] = {}
+    for lk in links:
+        name = names.get(lk.plan_id)
+        if name is not None:
+            out.setdefault(lk.subject_id, {})[lk.plan_id] = name
+    return out
+
+
+def _plan_ref_groups(found: dict[str, dict[str, str]], may_see: bool) -> schemas.PlanCaseRefsOut:
+    """把「对象 → {plan_id: name}」折成删除保护回包（与 `scenario._ref_groups` 同口径）。
+
+    count 永远照报（拦不拦由**数据**决定，不由查看权限决定，否则没计划权限的人反而能绕开
+    保护直接删）；明细按 testplan:plan:read 决定给不给；有引用但看不见名字时 details_hidden=True
+    ——「查不到是哪个计划」要说出口，不能退化成「没挂着」这种会让人误删的假安慰。
+    """
+    groups = [
+        schemas.PlanRefGroup(
+            subject_id=rid,
+            count=len(plans),
+            plans=[schemas.PlanRefItem(plan_id=pid, plan_name=n)
+                   for pid, n in sorted(plans.items())] if may_see else [],
+        )
+        for rid, plans in sorted(found.items()) if plans
+    ]
+    return schemas.PlanCaseRefsOut(
+        groups=groups,
+        details_hidden=not may_see and any(g.count for g in groups),
+    )
+
+
 # ══════════════════ D204：计划内功能用例（人工执行） ══════════════════
 
 
@@ -1557,6 +1818,122 @@ async def plan_functional_case_list(payload: schemas.PlanFunctionalListIn, ctx) 
     execs = await _functional_exec_map(ctx.db, [lk.id for lk in links])
     items = [_functional_out(lk, cases.get(lk.subject_id), execs.get(lk.id)) for lk in links]
     return Page(items=items, next_cursor=None, total=page.total)
+
+
+@service(
+    perm="testplan:link:read",
+    effect="read",
+    name="plan_minder_tree",
+    description="计划脑图：本计划挂进的功能用例 + 用到的模块子树（服务端一次给整棵树，只读投影）",
+    http={"method": "GET", "path": "/plans/{plan_id}/functional-minder", "tags": ["testplan"], "status": 200},
+)
+async def plan_minder_tree(payload: schemas.PlanMinderIn, ctx) -> schemas.PlanMinderTreeOut:
+    """D342（A6）：计划视角的作用域树。
+
+    只读投影，不新开结构写端点：树上能改的只有「这条关联的执行结论/执行人」，走已有的
+    `plan_functional_case_execute` / `plan_link_assign`；模块与用例的结构写一律回功能用例页做
+    （MS 的计划脑图同样是 `editTestCaseForMinder` 只批状态，不建不移不删——§134.1 取证）。
+    树比功能脑图「瘦」：只画本计划真正挂进来的模块（含祖先链），没挂进来的模块裁掉；
+    没有便签层（便签是功能用例域的东西，不跨进计划）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:link:read")
+    assert ctx.db is not None
+    await _plan(ctx.db, payload.project_id, payload.plan_id)
+    links = (await ctx.db.execute(
+        select(PlanCaseLink).where(
+            PlanCaseLink.plan_id == payload.plan_id,
+            PlanCaseLink.project_id == payload.project_id,
+            PlanCaseLink.subject_type == "functional_case",
+        ).order_by(PlanCaseLink.sort_order, PlanCaseLink.id)
+    )).scalars().all()
+    cases = await _functional_case_rows(ctx.db, payload.project_id, [lk.subject_id for lk in links])
+    execs = await _functional_exec_map(ctx.db, [lk.id for lk in links])
+
+    def case_dto(lk: PlanCaseLink) -> schemas.PlanMinderCaseOut:
+        row = cases.get(lk.subject_id)
+        ex = execs.get(lk.id)
+        return schemas.PlanMinderCaseOut(
+            id=lk.subject_id,
+            num=int(row[0]) if row is not None else 0,
+            name=str(row[1]) if row is not None else lk.subject_name,
+            priority=str(row[2]) if row is not None else "P2",
+            link_id=lk.id,
+            module_id=(str(row[3]) if row is not None and row[3] is not None else None),
+            result=(ex.result if ex is not None else "none"),
+            comment=(ex.comment if ex is not None else None),
+            executed=ex is not None,
+            executed_by=(ex.executed_by if ex is not None else None),
+            executed_at=(schemas.iso(ex.executed_at) if ex is not None else None),
+            executor_id=lk.executor_id,
+        )
+
+    # 每条关联落在哪个模块 = 用例当前的 module_id（快照名兜底：用例物理删了归未分类）。
+    module_of_link: dict[str, str | None] = {}
+    used_modules: set[str] = set()
+    for lk in links:
+        row = cases.get(lk.subject_id)
+        mid = str(row[3]) if row is not None and row[3] is not None else None
+        module_of_link[lk.id] = mid
+        if mid:
+            used_modules.add(mid)
+
+    # 模块树（表名反射，行序 = table() 声明序 id/project_id/parent_id/name/sort/status）。
+    all_mods = (await ctx.db.execute(
+        select(FUNCTIONAL_MODULE).where(
+            FUNCTIONAL_MODULE.c.project_id == payload.project_id,
+            FUNCTIONAL_MODULE.c.status == "normal",
+        )
+    )).all()
+    by_id: dict[str, tuple] = {str(r[0]): r for r in all_mods}
+    keep: set[str] = set()
+    for mid in used_modules:
+        cur: str | None = mid
+        while cur in by_id:
+            if cur in keep:
+                break
+            keep.add(cur)
+            p = by_id[cur][2]
+            cur = str(p) if p is not None else None
+    mods = [by_id[m] for m in keep]
+
+    by_module: dict[str, list[PlanCaseLink]] = {}
+    unfiled: list[PlanCaseLink] = []
+    for lk in links:
+        mid = module_of_link[lk.id]
+        if mid and mid in keep:
+            by_module.setdefault(mid, []).append(lk)
+        else:
+            unfiled.append(lk)
+
+    def sort_key(mid: str) -> tuple[int, str, str]:
+        r = by_id[mid]
+        return (int(r[4]), str(r[3]), mid)
+
+    def make_node(mid: str) -> schemas.PlanMinderNodeOut:
+        r = by_id[mid]
+        parent = str(r[2]) if r[2] is not None else None
+        kids = sorted(
+            (str(m[0]) for m in mods if (str(m[2]) if m[2] is not None else None) == mid),
+            key=sort_key,
+        )
+        cs = [case_dto(lnk) for lnk in by_module.get(mid, [])]
+        return schemas.PlanMinderNodeOut(
+            id=mid, name=str(r[3]), parent_id=parent, sort=int(r[4]),
+            case_count=len(cs), cases=cs, children=[make_node(k) for k in kids],
+        )
+
+    root_ids = sorted(
+        (str(m[0]) for m in mods if (str(m[2]) if m[2] is not None else None) not in keep),
+        key=sort_key,
+    )
+    return schemas.PlanMinderTreeOut(
+        project_id=payload.project_id,
+        plan_id=payload.plan_id,
+        nodes=[make_node(k) for k in root_ids],
+        unfiled_cases=[case_dto(lnk) for lnk in unfiled],
+        total_cases=len(links),
+    )
 
 
 @service(
@@ -1745,40 +2122,86 @@ async def plan_functional_case_history(payload: schemas.PlanFunctionalHistoryIn,
 # `status != 'queued'` 之类的否定式：execution/models.py:26 那句注释（「passed/failed/error」）
 # 漏掉了出生即 queued 与 worker 领取置 running 两个非终态——否定式一旦照它写，
 # 「非 passed 即失败」会把排队中的 run 判成失败（§四 ⚠ 点名的那条错法）。
-TERMINAL_STATUSES = ("passed", "failed", "error")
+TERMINAL_STATUSES = ("passed", "failed", "error", "fake_error")
 FAILING_STATUSES = ("failed", "error")
 INFLIGHT_STATUSES = ("queued", "running")
-# 词表完整性钉：三组词拼起来必须恰好覆盖 run_record.status 的五个实测取值——
-# 哪天 execution 加第六个值，这条 import 期断言先炸，而不是「什么都不算」地静默漂移
-# （未知值保守到不计已执行也不计执行中，这是刻意的；但要让人先看见它）。
-assert set(TERMINAL_STATUSES) | set(INFLIGHT_STATUSES) == {
-    "passed",
-    "failed",
-    "error",
-    "queued",
-    "running",
-}, "run_record.status 词表漂移：先现查 execution 的写入点再改这里"
+# D325 的第四种终态结论：误报既不计通过也不计失败，只计「已执行」（口径同 MS 的
+# executedCount = 未通过 + 误报 + 通过）。它必须进 TERMINAL，否则一条只跑出误报的关联
+# 会被判成「从没跑过」——计划执行率凭空少一格，比画错颜色更糟。
+# 它刻意不进 FAILING：误报是「已知问题、这次不追究」，把它算成失败等于规则库白配。
+UNCOUNTED_STATUSES = ("cancelled",)
+# D363 的第五种 run 态：取消既不计已执行也不计未通过，只单独占报表的 cancelled 一格。
+# 为什么不并进 TERMINAL：进了就把取消算进 executed 分子，执行率凭空抬高——「跑了但被取消」
+# 与「没跑」在报表上必须分得开，但两者都不许算成跑过。
+# 为什么单开一只报表格桶而不是直接拿 UNCOUNTED 当谓词（S3c 刻意要两者相等并强制签字）：
+# 下一个「不计」的新状态出现时，这条门会红，逼人当场选边——单独建格还是并入 cancelled，
+# 而不是让它走「四只 case() 全不命中」这条没有作者签字的路（那正是 D363 能活到今天的结构原因）。
+CANCELLED_STATUSES = ("cancelled",)
+# D340：perf_run.status 的三值（performance/services.py 权威：passed/failed/error）。
+# 与 run_record 不同轴，**不许并进上面四只桶**（那只归属轴 _status_coverage_guard 量的是
+# execution 的 RUN_STATUS_PATTERN，加 perf 的值会炸）。perf 同步跑到 duration 截止才落库，
+# 落库即终态 ⇒ inflight/fake/cancelled 恒 0，只有 terminal（全三值）与 failing（failed+error）
+# 两维有值。单独开一只常量，读侧只映射这两维。
+PERF_TERMINAL_STATUSES = ("passed", "failed", "error")
+PERF_FAILING_STATUSES = ("failed", "error")
+
+
+def _status_coverage_guard() -> None:
+    """归属轴必须与**权威词表**逐值相等（§181.2：判据的正向对照）。
+
+    旧写法在这里硬编码六个字面量——那等于把「cancelled 不存在」钉成不变式：执行域哪天
+    加第七个值，这条断言先炸，而炸的理由是错的（词表扩了不是 bug，漏归属才是）。
+    权威在 execution/services.py:RUN_STATUS_PATTERN；函数内 import 是刻意的：
+    execution 模块顶层不反向依赖 testplan（当场 grep：execution/ 对 modules.testplan
+    零命中 ⇒ 无 import 环 ⇒ 这句可以在 import 期跑），测试 monkeypatch 权威也走到它。
+    调用点在本文件模块层（紧接定义之后）＝ 与被它替掉的 assert 同位置、同「当场炸」语义。
+    """
+    from app.modules.execution.services import RUN_STATUS_PATTERN
+
+    auth = set(RUN_STATUS_PATTERN.strip("^$()").split("|"))
+    owned: set[str] = set()
+    for bucket in (TERMINAL_STATUSES, INFLIGHT_STATUSES, UNCOUNTED_STATUSES):
+        dup = owned & set(bucket)
+        assert not dup, f"归属桶重叠：{sorted(dup)} ⇒ 一条 run 会被重复计数"
+        owned |= set(bucket)
+    miss, extra = sorted(auth - owned), sorted(owned - auth)
+    assert owned == auth, (
+        f"run_record.status 归属轴与权威不符：缺={miss} 多={extra}"
+        "（先现查 execution 的写入点再改这里）"
+    )
+
+
+# 调用点钉在被替掉的那句 assert 的原位置（import 期）。为什么必须在模块层：定义了不调用
+# ＝ 把「谁 import 谁当场炸」换成「只有跑到这条测试的人才炸」，而 §181.2 要的是前者。
+_status_coverage_guard()
 
 
 async def _link_results(
     db, links: list[PlanCaseLink], project_id: str
-) -> dict[tuple[str, str], tuple[int, int, int]]:
-    """对关联行按 (subject_type, subject_id) 去重后向 run_record 问三件**与顺序无关**的事。
+) -> dict[tuple[str, str], tuple[int, int, int, int, int]]:
+    """对关联行按 (subject_type, subject_id) 去重后向 run_record 问五件**与顺序无关**的事。
 
-    返回 {(subject_type, subject_id): (终态条数, 失败终态条数, 非终态条数)}——只回答
-    「有没有过」的量，不回答「最近是哪条」：三列聚合都是条件计数，没有任何 ORDER BY
+    返回 {(subject_type, subject_id): (终态条数, 失败条数, 非终态条数, 误报条数, 取消条数)}
+    ——只回答「有没有过」的量，不回答「最近是哪条」：五列聚合都是条件计数，没有任何 ORDER BY
     （步 3 判断 1 走 (b) 路的全部实现就在这句「没有 ORDER BY」上）。
 
     一条 GROUP BY (subject_type, subject_id) 的查询拿齐全部关联；project_id 谓词必须
     带上——run_record 与关联行同 project_id 是写入方常识但**不是不变式**（步 2 判断 3
     在级联处写过同一句话），少了它就是把「别项目恰好同 subject_id 的 run」算进本计划的
-    通过率。没有 run 的 key 不在结果行里，取用时按 (0,0,0) 补——「没跑过」是数据形状，
-    不是查询异常。
+    通过率。没有 run 的 key 不在结果行里，取用时按 (0,0,0,0,0) 补——「没跑过」是数据形状，
+    不是查询异常（D363 后桶是五列，接线形状由 `test_d363_plan_cancelled.py` 的腿 9 钉住）。
+
+    D362：`trigger != "debug"` 也是必须的谓词，不是可选过滤。调试腿（`api_test/services.py`
+    的 debug、adb/ui 的 debug_services）落的 `subject_type`/`subject_id` 与真执行**同一对键**，
+    少了这条，一次调试点击就让 `terminal > 0` 成立 ⇒ 用例在计划里显示「已执行」，
+    而它从未作为计划结论跑过。计划状态只有「结论」一种读法，所以这里不开 `include_debug`
+    开关（报告页那个开关是给「我想看过程」的显式动作用的）。误伤面已核：计划自身的 run
+    经 `core/service.py` `trigger_from_entry` 只会落 `manual`/`schedule`/`agent`，永不为 debug。
     """
     if not links:
         return {}
     pairs = sorted({(lk.subject_type, lk.subject_id) for lk in links})
-    out: dict[tuple[str, str], tuple[int, int, int]] = {}
+    out: dict[tuple[str, str], tuple[int, int, int, int, int]] = {}
     # D275：SQLite 的绑定参数上限是 999（一对占 2 个），一页 50 个计划×多关联很容易超过。
     # 按 300 对分块，语义不变：pairs 已去重，块间无重键，按 key 合并即可。
     for i in range(0, len(pairs), 300):
@@ -1790,9 +2213,12 @@ async def _link_results(
                 func.count(case((RUN_RECORD.c.status.in_(TERMINAL_STATUSES), 1))),
                 func.count(case((RUN_RECORD.c.status.in_(FAILING_STATUSES), 1))),
                 func.count(case((RUN_RECORD.c.status.in_(INFLIGHT_STATUSES), 1))),
+                func.count(case((RUN_RECORD.c.status == "fake_error", 1))),
+                func.count(case((RUN_RECORD.c.status.in_(CANCELLED_STATUSES), 1))),
             )
             .where(
                 RUN_RECORD.c.project_id == project_id,
+                RUN_RECORD.c.trigger != "debug",
                 or_(
                     *[and_(RUN_RECORD.c.subject_type == st, RUN_RECORD.c.subject_id == sid)
                       for st, sid in chunk]
@@ -1800,18 +2226,63 @@ async def _link_results(
             )
             .group_by(RUN_RECORD.c.subject_type, RUN_RECORD.c.subject_id)
         )
-        for st, sid, t, f, g in (await db.execute(stmt)).all():
-            out[(str(st), str(sid))] = (int(t), int(f), int(g))
+        for st, sid, t, f, g, fe, cc in (await db.execute(stmt)).all():
+            out[(str(st), str(sid))] = (int(t), int(f), int(g), int(fe), int(cc))
     return out
 
 
-def _link_result(terminal: int, failing: int, inflight: int) -> tuple[bool, bool, str]:
-    """(executed, executing, result)。纯函数——单测直接喂计数向量，不经 HTTP 也测口径。"""
+async def _perf_link_results(
+    db, links: list[PlanCaseLink], project_id: str
+) -> dict[tuple[str, str], tuple[int, int, int, int, int]]:
+    """D340：perf_case 关联行按 case_id 向 **perf_run** 问「有没有过 / 有没有失败」。
+
+    为什么单独一只：压测只写 perf_run 表、从不碰 run_record（§173.2 全仓 0 命中 RunRecord）。
+    若让 perf_case 也走 _link_results 查 run_record，关联建得起、页签画得出，但永远「没跑过」
+    ——假失败比 422 更难查。桶仍与 _link_results 同形（终态/失败/非终态/误报/取消）：perf 是
+    同步跑到 duration 截止才落库、落库即终态，非终态恒 0；perf 没有 fake_error / cancelled 两轴，
+    那两格也恒 0。喂回时与 run_record 关联行**共用同一个 _link_result**（§173 判据 3 纪律）。
+    """
+    if not links:
+        return {}
+    ids = sorted({lk.subject_id for lk in links if lk.subject_type == "perf_case"})
+    out: dict[tuple[str, str], tuple[int, int, int, int, int]] = {}
+    # 与 _link_results 同一分块纪律（SQLite 绑定参数上限，按 300 分块）。perf_run.case_id
+    # 就是关联行的 subject_id（perf_case 的 id），谓词只带 project_id（同 _link_results 的
+    # 「跨项目恰好同 id」防御）。
+    for i in range(0, len(ids), 300):
+        chunk = ids[i:i + 300]
+        stmt = (
+            select(
+                PERF_RUN.c.case_id,
+                func.count(case((PERF_RUN.c.status.in_(PERF_TERMINAL_STATUSES), 1))),
+                func.count(case((PERF_RUN.c.status.in_(PERF_FAILING_STATUSES), 1))),
+            )
+            .where(PERF_RUN.c.project_id == project_id, PERF_RUN.c.case_id.in_(chunk))
+            .group_by(PERF_RUN.c.case_id)
+        )
+        for cid, t, f in (await db.execute(stmt)).all():
+            out[("perf_case", str(cid))] = (int(t), int(f), 0, 0, 0)
+    return out
+
+
+def _link_result(
+    terminal: int, failing: int, inflight: int, fake: int = 0
+) -> tuple[bool, bool, str]:
+    """(executed, executing, result)。纯函数——单测直接喂计数向量，不经 HTTP 也测口径。
+
+    优先级 failed > fake_error > passed（D325）：一次计划里既有真失败又有已知误报时，
+    结论必须是那个真失败——一条误报规则不该把真实故障免成「已知问题」。
+    `fake` 默认 0 让旧的三参调用点（含既有单测的逐向量钉）继续成立。
+    """
     executed = terminal > 0
     executing = inflight > 0
     if not executed:
         return executed, executing, "none"
-    return executed, executing, "failed" if failing > 0 else "passed"
+    if failing > 0:
+        return executed, executing, "failed"
+    if fake > 0:
+        return executed, executing, "fake_error"
+    return executed, executing, "passed"
 
 
 def _plan_display(archived: bool, total: int, executed: int, passed: int) -> str:
@@ -1877,28 +2348,38 @@ def _functional_result(ex: PlanFunctionalExec | None) -> tuple[bool, bool, str]:
 
 async def _aggregate_links(
     db, project_id: str, plan_id: str
-) -> list[tuple[PlanCaseLink, tuple[bool, bool, str]]]:
-    """关联行 + 各自现算结论（与顺序无关的三问）。
+) -> list[tuple[PlanCaseLink, tuple[bool, bool, str, int]]]:
+    """关联行 + 各自现算结论（三问 + D363 的取消计数，仍与顺序无关）。
 
     步 3 的 plan_status 与步 4 的 plan_report_create **共用这一个折叠**：实时态与报告
     的每个数字都出自同一个函数（判据 3「口径逐字相同」的实现形态 = 共用代码，
-    不是两份长得像的实现）。没有 run 的 key 按 (0,0,0) 补——「没跑过」是数据形状。
+    不是两份长得像的实现）。没有 run 的 key 按 (0,0,0,0,0) 补——「没跑过」是数据形状。
+    第 4 元是取消条数，走独立布尔那一格，**不挤进 result 四值词表**（裁定：结论轴不动）。
 
     D204 起，functional_case 的结论来自人工执行表（plan_functional_exec），
-    其余四类仍 join run_record；两条来源在同一个折叠里汇合，通过率分母不分裂。
+    D340 起，perf_case 的结论来自 perf_run 表（压测不写 run_record），
+    其余四类仍 join run_record；三条来源在同一个折叠里汇合，通过率分母不分裂。
     """
     links = await _plan_links(db, project_id, plan_id)
     manual = [lk for lk in links if lk.subject_type == "functional_case"]
+    perf = [lk for lk in links if lk.subject_type == "perf_case"]
     buckets = await _link_results(
-        db, [lk for lk in links if lk.subject_type != "functional_case"], project_id
+        db, [lk for lk in links if lk.subject_type not in ("functional_case", "perf_case")],
+        project_id
     )
+    # D340：perf_case 关联行**不**进 run_record 那只查询（压测从不写 run_record），
+    # 单独走 perf_run 反射，再与 run_record 的桶合并——同一个折叠里汇合，通过率分母不分裂。
+    buckets.update(await _perf_link_results(db, perf, project_id))
     execs = await _functional_exec_map(db, [lk.id for lk in manual])
-    out: list[tuple[PlanCaseLink, tuple[bool, bool, str]]] = []
+    out: list[tuple[PlanCaseLink, tuple[bool, bool, str, int]]] = []
     for lk in links:
         if lk.subject_type == "functional_case":
-            out.append((lk, _functional_result(execs.get(lk.id))))
+            out.append((lk, _functional_result(execs.get(lk.id)) + (0,)))
         else:
-            out.append((lk, _link_result(*buckets.get((lk.subject_type, lk.subject_id), (0, 0, 0)))))
+            # D363：桶是五列，但 _link_result 的签名就是口径本体（四问出三问，向量表在
+            # test_d183_plan_status.py 钉着）——取消计数不许进结论判定，原样走第四格。
+            b5 = buckets.get((lk.subject_type, lk.subject_id), (0, 0, 0, 0, 0))
+            out.append((lk, _link_result(*b5[:4]) + (b5[4],)))
     return out
 
 
@@ -1919,13 +2400,16 @@ async def plan_status(payload: schemas.PlanStatusIn, ctx) -> schemas.PlanStatusO
     )  # 跨项目与不存在同码同文案（判断 4 复用判断 1 的门）
     agg = await _aggregate_links(ctx.db, p.project_id, p.id)
     items: list[schemas.PlanLinkStatusOut] = []
-    passed = failed = executed = executing = 0
-    for lk, (ex, ing, result) in agg:
+    passed = failed = fake = cancelled = executed = executing = 0
+    for lk, (ex, ing, result, cancel) in agg:
         if result == "passed":
             passed += 1
         elif result == "failed":
             failed += 1
+        elif result == "fake_error":
+            fake += 1  # D325：只计 executed（已在 executed 里），不补 passed/failed
         executed += int(ex)
+        cancelled += int(cancel)
         executing += int(ing)
         items.append(
             schemas.PlanLinkStatusOut(
@@ -1952,6 +2436,8 @@ async def plan_status(payload: schemas.PlanStatusIn, ctx) -> schemas.PlanStatusO
         total=total,
         passed=passed,
         failed=failed,
+        cancelled=cancelled,
+        fake_error=fake,
         executed=executed,
         executing=executing,
         not_executed=total - executed,
@@ -1999,27 +2485,36 @@ async def plan_status_batch(payload: schemas.PlanStatusBatchIn, ctx) -> schemas.
     for lk in links:
         by_plan.setdefault(lk.plan_id, []).append(lk)
     buckets = await _link_results(
-        ctx.db, [lk for lk in links if lk.subject_type != "functional_case"], payload.project_id)
+        ctx.db, [lk for lk in links if lk.subject_type not in ("functional_case", "perf_case")],
+        payload.project_id)
+    # D340：perf_case 走 perf_run 反射，与 run_record 的桶合并（同 _aggregate_links 的纪律）。
+    buckets.update(await _perf_link_results(
+        ctx.db, [lk for lk in links if lk.subject_type == "perf_case"], payload.project_id))
     execs = await _functional_exec_map(
         ctx.db, [lk.id for lk in links if lk.subject_type == "functional_case"])
     items: list[schemas.PlanStatusSummaryOut] = []
     for p in plans:
-        passed = failed = executed = executing = 0
-        counts = {t: 0 for t in ("functional_case", "api_case", "scenario", "ui_case", "adb_case")}
+        passed = failed = fake = cancelled = executed = executing = 0
+        counts = {t: 0 for t in ("functional_case", "api_case", "scenario", "ui_case", "adb_case",
+                                   "perf_case")}
         rows = by_plan.get(p.id, [])
         for lk in rows:
             if lk.subject_type in counts:
                 counts[lk.subject_type] += 1
             if lk.subject_type == "functional_case":
-                ex, ing, result = _functional_result(execs.get(lk.id))
+                ex, ing, result, cancel = _functional_result(execs.get(lk.id)) + (0,)
             else:
-                ex, ing, result = _link_result(
-                    *buckets.get((lk.subject_type, lk.subject_id), (0, 0, 0)))
+                # 同 _aggregate_links：五列桶里只有前四列进 _link_result，取消列原样进第四格。
+                b5 = buckets.get((lk.subject_type, lk.subject_id), (0, 0, 0, 0, 0))
+                ex, ing, result, cancel = _link_result(*b5[:4]) + (b5[4],)
             if result == "passed":
                 passed += 1
             elif result == "failed":
                 failed += 1
+            elif result == "fake_error":
+                fake += 1
             executed += int(ex)
+            cancelled += int(cancel)
             executing += int(ing)
         total = len(rows)
         pass_rate, execute_rate = _rates(total, passed, executed)
@@ -2030,6 +2525,8 @@ async def plan_status_batch(payload: schemas.PlanStatusBatchIn, ctx) -> schemas.
             total=total,
             passed=passed,
             failed=failed,
+            cancelled=cancelled,
+            fake_error=fake,
             executed=executed,
             executing=executing,
             not_executed=total - executed,
@@ -2056,6 +2553,8 @@ def _report_row(r: PlanReport) -> schemas.PlanReportListRowOut:
         total=r.total,
         passed=r.passed,
         failed=r.failed,
+        cancelled=r.cancelled,
+        fake_error=r.fake_error,
         executed=r.executed,
         executing=r.executing,
         not_executed=r.total - r.executed,
@@ -2154,14 +2653,17 @@ async def plan_report_create(payload: schemas.PlanReportCreateIn, ctx) -> schema
     # _aggregate_links = 步 3 现算用的同一个折叠（同一份谓词/序/词表/判定）：
     # 报告的每个数字都出自实时态用的同一份代码，「口径逐字相同」不靠两处小心对齐。
     agg = await _aggregate_links(ctx.db, p.project_id, p.id)
-    passed = failed = executed = executing = 0
+    passed = failed = fake = cancelled = executed = executing = 0
     rows: list[PlanReportItem] = []
-    for lk, (ex, ing, result) in agg:
+    for lk, (ex, ing, result, cancel) in agg:
         if result == "passed":
             passed += 1
         elif result == "failed":
             failed += 1
+        elif result == "fake_error":
+            fake += 1
         executed += int(ex)
+        cancelled += int(cancel)
         executing += int(ing)
         rows.append(
             PlanReportItem(
@@ -2186,6 +2688,8 @@ async def plan_report_create(payload: schemas.PlanReportCreateIn, ctx) -> schema
         total=total,
         passed=passed,
         failed=failed,
+        cancelled=cancelled,
+        fake_error=fake,
         executed=executed,
         executing=executing,
         created_by=ctx.user_id,
@@ -2219,6 +2723,8 @@ async def _report_out(db, r: PlanReport) -> schemas.PlanReportOut:
         total=r.total,
         passed=r.passed,
         failed=r.failed,
+        cancelled=r.cancelled,
+        fake_error=r.fake_error,
         executed=r.executed,
         executing=r.executing,
         not_executed=r.total - r.executed,
@@ -2284,7 +2790,8 @@ async def plan_report_get(payload: schemas.PlanReportGetIn, ctx) -> schemas.Plan
 # 一份：一份渲染 Markdown 通知、一份渲染 HTML 文件，合并要动已交付面（同 iso 的三处裁决）。
 _REPORT_STATUS_LABELS = {"not_started": "未开始", "in_progress": "进行中",
                          "completed": "已完成", "archived": "已归档"}
-_REPORT_RESULT_LABELS = {"passed": "通过", "failed": "未通过", "none": "未执行"}
+_REPORT_RESULT_LABELS = {"passed": "通过", "failed": "未通过", "none": "未执行",
+                        "fake_error": "误报"}
 
 
 def _pct(v: float) -> str:
@@ -2309,6 +2816,9 @@ def _report_html(r: schemas.PlanReportOut) -> str:
     esc = escape
     status = _REPORT_STATUS_LABELS.get(r.status, r.status)
     rows: list[str] = []
+    # 零误报的历史报告不多画一张空卡（导出是快照的换壳，卡片也该只报存量有的东西）
+    fake_card = (f'<div class="card"><b>{r.fake_error}</b><span>误报</span></div>'
+                 if r.fake_error else "")
     for idx, it in enumerate(r.items, 1):
         result = _REPORT_RESULT_LABELS.get(it.result, it.result)
         if it.executing:
@@ -2344,7 +2854,8 @@ footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 <div class="cards">
 <div class="card"><b>{total}</b><span>总数</span></div>
 <div class="card"><b>{passed}</b><span>通过</span></div>
-<div class="card"><b>{failed}</b><span>未通过</span></div>
+<div class="card"><b>{failed}</b><span>未通过</span></div>{fake_card}
+<div class="card"><b>{cancelled}</b><span>已取消次数</span></div>
 <div class="card"><b>{executing}</b><span>执行中</span></div>
 <div class="card"><b>{not_executed}</b><span>未执行</span></div>
 <div class="card"><b>{pass_rate}</b><span>通过率</span></div>
@@ -2358,7 +2869,12 @@ footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 </body></html>
 """.format(name=esc(r.name), status=esc(status), plan_id=esc(r.plan_id),
            created_at=esc(r.created_at or "—"), id=esc(r.id), total=r.total,
-           passed=r.passed, failed=r.failed, executing=r.executing,
+           passed=r.passed, failed=r.failed, fake_card=fake_card,
+           # D363：取消卡恒画（与上一行 fake_card 的「零存量不画」刻意相反）——这一格是这次口径的交付物，
+           # 0 本身就是「这批里没人取消」这条信息，藏掉等于让读者以为这一列根本不存在。
+           # 数字取自 r.cancelled 快照列，不是 total − executed 差额（差额会把「没跑过」与「取消过」算成一回事）。
+           cancelled=r.cancelled,
+           executing=r.executing,
            not_executed=r.not_executed, pass_rate=_pct(r.pass_rate),
            execute_rate=_pct(r.execute_rate), rows=body_rows)
 
@@ -2639,9 +3155,15 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
         )
         svc_name = _PLAN_RUN_SERVICES.get(lk.subject_type)
         if svc_name is None:
-            item.reason = ("功能用例是人工执行，请在关联行点「记录结论」"
-                           if lk.subject_type == "functional_case"
-                           else "未知关联类型：" + lk.subject_type)
+            if lk.subject_type == "functional_case":
+                item.reason = "功能用例是人工执行，请在关联行点「记录结论」"
+            elif lk.subject_type == "perf_case":
+                # D340：压测不投 worker（perf_case_run 同步跑到 duration 上限 60s，塞进
+                # plan_execute = 一个 HTTP 请求同步串 N×60s）。如实回报让用户去关联行/
+                # 性能域单独执行，不静默吞、也不谎报「已投递」。
+                item.reason = "压测用例请在关联行单独执行（不随计划批量投递）"
+            else:
+                item.reason = "未知关联类型：" + lk.subject_type
             items.append(item)
             continue
         spec = REGISTRY.get(svc_name)
@@ -2656,15 +3178,22 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
         # 硬塞进去会在模型校验时 422，把「能跑」变成「全跳」。
         if lk.subject_type == "scenario" and lk.env_id:
             body["env_id"] = lk.env_id
+        ctx.plan_id = p.id
         try:
             out = await spec.handler(spec.model.model_validate(body), ctx)
         except ApiError as e:
             item.reason = e.message
             items.append(item)
             continue
+        finally:
+            ctx.plan_id = None
         item.run_id = str(out.run_id)
+        # D374/D376：run 属于哪个计划由 run 行出生时盖的 plan_id 权威承载（run_record.plan_id），
+        # 旧关联表 D376 已退役，不再插关联行。跳过/失败没有 run，也自然没有回填。
         items.append(item)
 
     submitted = sum(1 for i in items if i.run_id)
+    if submitted:
+        await ctx.db.commit()
     return schemas.PlanExecuteOut(plan_id=p.id, submitted=submitted,
                                   skipped=len(items) - submitted, items=items)

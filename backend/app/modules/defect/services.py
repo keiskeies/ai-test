@@ -26,13 +26,20 @@ from __future__ import annotations
 import csv
 import io
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, Page, paginate_page
 from app.core.registry import REGISTRY
-from app.core.service import ServiceResult, ensure_project_access, service
+from app.core.service import (
+    ServiceResult,
+    ensure_project_access,
+    inbox_event,
+    object_event,
+    service,
+)
 from app.modules.defect import flow as defect_flow
 from app.modules.defect import schemas
 from app.modules.defect.models import (
@@ -50,6 +57,7 @@ from app.shared.custom_fields import (
     validate_custom_values,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.object_change import record_change
 
 # 反射表只带本文件用到的列（抄多列 = 对不存在的列写 SQL；抄错 = 运行期才炸）。
 # 断言保证词表与反射表不分叉（testplan/services.py 同款 import 期大声失败）。
@@ -73,6 +81,52 @@ CASE_LABELS = {
     "functional_case": "功能用例",
 }
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
+
+# D320 事件词表（发射点侧）。值必须与 notify/models.py 的 SUBSCRIPTION_EVENTS 逐字一致，
+# 但**不能 import**：契约 1 让 defect 与 notify 互不认识（两边各自登记在 independence 清单里）。
+# 三份手抄（这里 / notify 的表列 / 前端 notifySubscription.ts 的 EVENTS）由
+# tests/test_d320_defect_events.py 做双向相等断言钉住——枚举两端手写而无人比对，
+# 迟早一端偷偷扩容而通知静默不发（第 11 道差集「同一枚举两端手写」）。
+#
+# 为什么没有 UPDATE：一次 PATCH 能同时动标题/优先级/标签/自定义字段，
+# 「任何更新都发」会让人改一次标题挨一条外呼，用不着几天所有人就把订阅关掉——
+# **通知被关掉比没有通知更糟**。D321 补的 COMMENT / ASSIGN 不违反这条：评论与换处理人
+# 都是独立动作、各只有一个发射点，不与字段改写混在同一次判定里。
+# 批量回收同理不发「批量」事件：一个事件一次外呼，
+# 200 条缺陷发 200 封会把人当场劝退，所以批量折叠成一条摘要（见 template.render_object_event）。
+DEFECT_EVENT_CREATE = "CREATE"
+DEFECT_EVENT_STATUS_CHANGED = "STATUS_CHANGED"
+DEFECT_EVENT_DELETED = "DELETED"
+# D321 补的两个：COMMENT 是 MS 可订阅面（message_task.json BUG_TASK）里我们缺的那一个；
+# ASSIGN 是有意比 MS 宽的一档——MS 只把它当站内信发给新处理人，不挂订阅。
+DEFECT_EVENT_COMMENT = "COMMENT"
+DEFECT_EVENT_ASSIGN = "ASSIGN"
+# D331：回复评论。**不在这五个可订阅事件里**（notify/models.INBOX_ONLY_EVENTS），走
+# core.inbox_event 只落被回复者一个人的盒子。放这儿而不是现场写字面量：本文件的纪律是
+# 「事件名只能来自常量」（test_d320 第 8 组用「字面量不得出现在 src」那条断言钉），
+# 绕过它的人让那条门失去分母。
+DEFECT_EVENT_REPLY = "REPLY"
+
+# D322 对象轴：发射点自己说清「这是哪类对象」。值必须与 notify/models.py 的
+# SUBSCRIPTION_OBJECT_TYPES 成员逐字一致，同样不能 import（契约 1），由
+# tests/test_d322_object_axis.py 做相等断言钉住。为什么写在域里而不在 core 留一个
+# defect_event 包装：core 的口径是「只调钩子不认识 defect」，包装就得把对象名硬编码进
+# 转发层——那是把唯一一处认识全部对象的地方放错了位置（真正认识对象的是 notify 的分叉表）。
+OBJECT_TYPE = "DEFECT"
+
+
+def _event_row(row: Defect, **extra: Any) -> dict[str, Any]:
+    """事件载荷：够 notify 解接收人（created_by/handle_user_id）+ 写正文，一个字段不多。
+
+    状态显示名（status_name/from_status_name）只在调用方**已经**握着状态图时才带
+    （create/update 都 load_flow 了，回收站没有这个需要）：为渲染好看去别处补一次
+    状态图读取不值当，模板的口径本来就是「缺什么不显什么」，不编标签。
+    """
+    return {
+        "id": row.id, "num": row.num, "title": row.title, "status": row.status,
+        "from_status": None, "handle_user_id": row.handle_user_id, "created_by": row.created_by,
+        **extra,
+    }
 
 # D216：缺陷列表的可筛面（D47-a 三件套铺到缺陷页）。只收 defect 表上有读取方的业务列；
 # 三个「轴」不进条件组：
@@ -354,6 +408,11 @@ async def defect_create(payload: schemas.DefectCreateIn, ctx) -> schemas.DefectO
     await ctx.db.flush()
     await _replace_custom_values(ctx.db, row.id, payload.project_id, values)
     await ctx.db.commit()
+    # D320 发射点：commit 之后才发（缺陷已成立是通知的前提，不是侥幸躲过的竞态）。
+    # 返回值不读、不参与响应——通知失败不改写「缺陷已建」这个事实（口径见 core.object_event）。
+    await object_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                       event=DEFECT_EVENT_CREATE, operator_id=ctx.user_id,
+                       objects=[_event_row(row, status_name=flow.name_of(row.status))])
     return await _out_one(ctx.db, row, ctx.user_id)
 
 
@@ -367,6 +426,41 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
     ctx.require("defect:defect:update")
     assert ctx.db is not None
     row = await _defect(ctx.db, payload.project_id, payload.defect_id)
+    # D320：旧状态在动手**之前**取快照——下面 row.status 会被改写，届时再读 ORM 属性只会
+    # 拿到新值。「状态真变了吗」这个问题必须趁旧值还在的时候问，否则要么漏发（读到自己
+    # 写的新值，永远判「没变」）要么错发（拿起始态当旧值）。显示名同理在这里定：
+    # flow 只在带 status 的分支才 load，不为渲染专门多读一次状态图。
+    from_status = row.status
+    from_status_name: str | None = None
+    to_status_name: str | None = None
+    # D321：处理人旧值同样要趁改写之前取快照，理由与 from_status 同一句话。分开发两条
+    # 事件（而不是与状态合成一条「更新」）是 D320 定下的窄口径：一条事件只说一件事。
+    from_handle_user_id = row.handle_user_id
+    # D344：对象变更时间线（台账 §141）——旧值必须在动手**之前**全量快照，理由与
+    # from_status 同句。下面逐字段比对、只收「真变了」的进 changes；没改任何东西的
+    # 保存不往时间线塞空流水（record_change 对空 changes 返回 0、不落行）。
+    from_title, from_description, from_priority = row.title, row.description, row.priority
+    from_source, from_severity = row.source, row.severity
+    from_tags, from_template_id = row.tags, row.template_id
+    changes: list[dict] = []
+    if payload.title is not None and payload.title != from_title:
+        changes.append({"field": "title", "from": from_title, "to": payload.title})
+    if payload.description_set and payload.description != from_description:
+        changes.append({"field": "description", "from": from_description, "to": payload.description})
+    if payload.priority is not None and payload.priority != from_priority:
+        changes.append({"field": "priority", "from": from_priority, "to": payload.priority})
+    if payload.source_set and payload.source != from_source:
+        changes.append({"field": "source", "from": from_source, "to": payload.source})
+    if payload.severity_set and payload.severity != from_severity:
+        changes.append({"field": "severity", "from": from_severity, "to": payload.severity})
+    if payload.handle_user_set and payload.handle_user_id != from_handle_user_id:
+        changes.append({"field": "handle_user_id", "from": from_handle_user_id, "to": payload.handle_user_id})
+    if payload.status is not None and payload.status != from_status:
+        changes.append({"field": "status", "from": from_status, "to": payload.status})
+    if payload.tags is not None:
+        new_tags = _join_tags(payload.tags)
+        if new_tags != from_tags:
+            changes.append({"field": "tags", "from": from_tags, "to": new_tags})
     if payload.title is not None:
         row.title = payload.title
     if payload.description_set:
@@ -386,6 +480,8 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
         flow = await defect_flow.load_flow(ctx.db, payload.project_id)
         _check_transition(flow, row.status, payload.status)
         row.status = payload.status
+        from_status_name = flow.name_of(from_status)
+        to_status_name = flow.name_of(payload.status)
     if payload.tags is not None:
         row.tags = _join_tags(payload.tags)
     if payload.template_id is not None or payload.custom_fields is not None:
@@ -400,8 +496,34 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
         values = _validate_custom(resolved.fields, incoming, require_all=True)
         await _replace_custom_values(ctx.db, row.id, payload.project_id, values)
         row.template_id = resolved.template_id
+        if resolved.template_id != from_template_id:
+            changes.append({"field": "template_id", "from": from_template_id, "to": resolved.template_id})
     row.updated_by = ctx.user_id
+    # D344：变更流水与缺陷本体同事务落库（调用方 commit 一并提交）；actor 记当前操作人。
+    await record_change(
+        ctx.db, project_id=row.project_id, object_type="defect", object_id=row.id,
+        action="defect_update", changes=changes or None, actor_id=ctx.user_id,
+    )
     await ctx.db.commit()
+    # D320 发射点：只有状态**真的**换了才发。`payload.status` 带了和当前一样的值很常见
+    # （表单原样送回），而状态图对 from==to 的自环是放行的——若按「请求带了 status 就发」写，
+    # 一次只改标题的保存会顺带发一条状态通知，那正是 D320 立「三条事件」时要堵的洞。
+    if row.status != from_status:
+        await object_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                           event=DEFECT_EVENT_STATUS_CHANGED,
+                           operator_id=ctx.user_id,
+                           objects=[_event_row(row, status_name=to_status_name,
+                                           from_status=from_status,
+                                           from_status_name=from_status_name)])
+    # D321 发射点：处理人**真的换了人**才发 ASSIGN，判据与上面同形（MS 同判据，取证
+    # BugService.java:1076-1078 `!equals(originalBug.getHandleUser(), bug.getHandleUser())`）。
+    # 清空处理人（handle_user_set + null）也算一次分配吗？算：接手的人没了，创建人需要知道。
+    # 但收件人这时解不出 PROCESSOR——subscription_hooks 按「解不出人就不发」的既有口径
+    # 处理（口径③），不为本事件另开一条兜底路径。
+    if row.handle_user_id != from_handle_user_id:
+        await object_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                           event=DEFECT_EVENT_ASSIGN,
+                           operator_id=ctx.user_id, objects=[_event_row(row)])
     return await _out_one(ctx.db, row, ctx.user_id)
 
 
@@ -579,6 +701,12 @@ async def defect_delete(payload: schemas.DefectDeleteIn, ctx) -> schemas.DefectB
     row.delete_time = datetime.now(UTC)
     row.updated_by = ctx.user_id
     await ctx.db.commit()
+    # D320 发射点：进回收站 = DELETED。彻底删除（purge）与恢复**不发**——前者是回收站里
+    # 的清库动作（订阅者早已被「进回收站」通知过一次），后者方向相反而词表里没有对应事件，
+    # 硬套 DELETED 就是在骗订阅者。恢复要不要通知待 D320-next 裁（记在 parity 文档）。
+    await object_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                       event=DEFECT_EVENT_DELETED, operator_id=ctx.user_id,
+                       objects=[_event_row(row)])
     return schemas.DefectBatchOut(ok=True, affected=1)
 
 
@@ -603,6 +731,14 @@ async def defect_batch_delete(payload: schemas.DefectBatchIn, ctx) -> schemas.De
         row.delete_time = now
         row.updated_by = ctx.user_id
     await ctx.db.commit()
+    # D320 发射点：一批 = **一条**事件载荷（一条通知），不是逐条各发一封。
+    # 200 条发 200 封会把人当场劝退（关掉订阅比不订阅更糟），而"只发第一条 + 提示还有 199 条"
+    # 会让人漏掉后面 199 个真实存在的缺陷——模板拿到列表就整行列出（正文长度由模板负责）。
+    # rows 为空（id 全是已回收/不存在的）时不发：没有任何东西发生变化。
+    if rows:
+        await object_event(ctx.db, project_id=payload.project_id, object_type=OBJECT_TYPE,
+                           event=DEFECT_EVENT_DELETED, operator_id=ctx.user_id,
+                           objects=[_event_row(r) for r in rows])
     return schemas.DefectBatchOut(ok=True, affected=len(rows))
 
 
@@ -899,7 +1035,7 @@ async def defect_comment_add(payload: schemas.DefectCommentAddIn, ctx) -> schema
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("defect:defect:comment")
     assert ctx.db is not None
-    await _defect(ctx.db, payload.project_id, payload.defect_id)
+    defect = await _defect(ctx.db, payload.project_id, payload.defect_id)
     reply_user: str | None = None
     if payload.parent_id:
         parent = (await ctx.db.execute(
@@ -918,6 +1054,25 @@ async def defect_comment_add(payload: schemas.DefectCommentAddIn, ctx) -> schema
                         reply_user_id=reply_user, created_by=ctx.user_id)
     ctx.db.add(row)
     await ctx.db.commit()
+    # D321 顶层评论发 COMMENT；D331 回复走另一条投递面（inbox_event，只写盒子）。
+    # 原先这段注释写的是「回复不发，与 MS 同裁」，那条取证是错的（台账 §129.1 已推翻）：
+    # v2.10 的评论没有父子关系（IssueComment.java 无 parent_id）、词表里也没有 REPLY，
+    # 所以 MS 那边压根没有「被回复者」这个人；做 REPLY 的是 v3，且 v3 把它做成
+    # 「前端传 replyUser + 只发那个人 + 发送前过一遍项目成员」。本仓的 reply_user_id 是
+    # 服务端从父评论算的（比 v3 可信：客户端报不出别人），接收人同样只有被回复者一人。
+    # 为什么不走 object_event：回复是点对点的既成事实，不是「项目里谁订了这条」；
+    # 做成订阅项的后果是没勾那条的人被回复时一声不响，而回复的人以为对方知道了。
+    if not payload.parent_id:
+        await object_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                           event=DEFECT_EVENT_COMMENT, operator_id=ctx.user_id,
+                           objects=[_event_row(defect, comment=row.content)])
+    else:
+        # 被回复者已经不在项目里也照样调：成员过滤在钩子里做（口径 ①），
+        # 这里再判一次会让人以为「不发」有两个原因，而实际只有一个判定处。
+        await inbox_event(ctx.db, project_id=row.project_id, object_type=OBJECT_TYPE,
+                          event=DEFECT_EVENT_REPLY, operator_id=ctx.user_id,
+                          objects=[_event_row(defect, comment=row.content)],
+                          receiver_ids=[reply_user] if reply_user else [])
     names = await _user_names(ctx.db, {ctx.user_id, reply_user})
     return schemas.DefectCommentOut(
         id=row.id, defect_id=row.defect_id, parent_id=row.parent_id, content=row.content,

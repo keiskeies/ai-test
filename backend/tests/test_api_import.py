@@ -225,6 +225,64 @@ async def test_commit_overwrite_audit_and_skip(client, make_user, session) -> No
     assert len(ov) == 1 and ov[0].diff["before"]["version"] == 1 and ov[0].diff["after"]["version"] == 2
 
 
+async def test_commit_lands_default_version(client, make_user, session) -> None:
+    """D295：导入是建接口的另一条腿，落版本口径必须与 POST /api-definitions 同源。
+
+    没传 version_id → open+latest 的默认版本；传了就按传的来。缺口自证：导入当初一条
+    version_id 都没写，231 条 KBook 接口全成孤儿——「全部版本」下拉里选 v1.0.0 一条都
+    筛不出来，那枚下拉对这批数据等于不存在。
+    """
+    from app.modules.versioning.models import ProjectVersion
+
+    h, pid = await _setup(client, make_user, "imp_ver")
+    v_latest = ProjectVersion(project_id=pid, name="v1.0.0", status="open", latest=True)
+    v_old = ProjectVersion(project_id=pid, name="v0.9.0", status="open", latest=False)
+    session.add_all([v_latest, v_old])
+    await session.commit()
+    await session.refresh(v_latest)
+    await session.refresh(v_old)
+
+    r = await client.post("/api/v1/api-import-commit", json={"project_id": pid, "items": [
+        {"name": "默认版本接口", "method": "GET", "path": "/dv", "request": REQ, "strategy": "overwrite"},
+    ]}, headers=h)
+    assert r.status_code == 200 and r.json()["created"] == 1, r.text
+    r2 = await client.post("/api/v1/api-import-commit", json={
+        "project_id": pid, "version_id": v_old.id, "items": [
+            {"name": "指定版本接口", "method": "GET", "path": "/ev", "request": REQ, "strategy": "overwrite"},
+        ]}, headers=h)
+    assert r2.status_code == 200 and r2.json()["created"] == 1, r2.text
+
+    defs = await _snapshot(client, h, pid)
+    assert defs["默认版本接口"]["version_id"] == v_latest.id     # 没传 = 默认版本，不是 None
+    assert defs["指定版本接口"]["version_id"] == v_old.id
+    # 筛选也得真筛得出来（同一列、同一口径）：版本下拉不是摆设
+    r3 = await client.get("/api/v1/api-definitions",
+                          params={"project_id": pid, "version_id": v_latest.id}, headers=h)
+    assert [x["name"] for x in r3.json()["items"]] == ["默认版本接口"]
+
+
+async def test_commit_rejects_foreign_version(client, make_user) -> None:
+    """别的项目的版本 id 不许落库（同 assert_version 的口径）。
+
+    回执形状照导入既有口径：整批一事务，循环里的 ApiError 被兜成 failures 一条 + ok=False
+    （不是 HTTP 422）——零写入才是要钉的事。"""
+    h, pid = await _setup(client, make_user, "imp_ver2")
+    h2, pid2 = await _setup(client, make_user, "imp_ver2b")
+    r = await client.post("/api/v1/project-versions", json={"project_id": pid2, "name": "v9"}, headers=h2)
+    assert r.status_code in (200, 201), r.text
+    foreign = r.json()["id"]
+    r2 = await client.post("/api/v1/api-import-commit", json={
+        "project_id": pid, "version_id": foreign, "items": [
+            {"name": "越界接口", "method": "GET", "path": "/x", "request": REQ, "strategy": "overwrite"},
+        ]}, headers=h)
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["ok"] is False and body["created"] == 0
+    assert "unknown_version" in body["failures"][0]["reason"], body
+    defs = await _snapshot(client, h, pid)
+    assert "越界接口" not in defs
+
+
 async def test_preview_rejects_name_collision_in_batch(client, make_user) -> None:
     h, pid = await _setup(client, make_user, "imp4")
     await _mkdef(client, h, pid, "GET", "/dup", "同名占位")

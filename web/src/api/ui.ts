@@ -3,8 +3,9 @@
 // BaseModel 不进 OpenAPI，与 api.ts / scene.ts 同法手写）；入参类型直接引 schema.d.ts，
 // 后端字段一变 gen:api 后这里先编译报错，不会静默漂移。
 // 读面随 T13 骨架页；写面（create/update/delete/restore/purge）随 T14 元素库页落地——
-// 不做没人调的接口。references 查询是内部 @service（http=None，删除保护在服务端内部
-// 调用并随 409 details 下发引用清单），没有 HTTP 端点，这里不假造。
+// 不做没人调的接口。批量引用查询 ui_case_refs 是内部 @service（http=None，删除保护在
+// 服务端内部调用并随 409 details 下发引用清单）；单条查询 ui_case_references 有 HTTP 端点
+// （GET /ui-case-references），供用例详情「场景引用」块渲染，见下方 references。
 import { get, patch, post } from "./client";
 import type { components, operations } from "./schema";
 import type { Page } from "./api";
@@ -21,6 +22,8 @@ type UiElementUpdateBody = components["schemas"]["ui_element_update_body"];
 type UiElementPurgeBody = components["schemas"]["ui_element_purge_body"];
 type UiCaseUpdateBody = components["schemas"]["ui_case_update_body"];
 type OkOut = components["schemas"]["OkOut"];
+/** UI 用例详情「场景引用」块的数据源（后端 ui_case_references，GET /ui-case-references）。 */
+export type UiCaseReferencesOut = components["schemas"]["UiCaseReferencesOut"];
 
 type ElementListQuery = operations["get_ui_element_list_api_v1_ui_elements_get"]["parameters"]["query"];
 type CaseListQuery = operations["get_ui_case_list_api_v1_ui_cases_get"]["parameters"]["query"];
@@ -118,6 +121,14 @@ export const uiApi = {
   /** UI 用例详情（含 live issues：打开老用例就看得见校验问题，不必等保存 422）。 */
   getCase: (projectId: string, caseId: string) =>
     get<UiCaseOut>("/ui-cases/" + enc(caseId) + "?project_id=" + enc(projectId)),
+
+  /** 场景引用（用例详情「场景引用」块的只读事实）：GET /ui-case-references 按 case_id 查
+   *  引用这条 UI 用例的未回收场景（含命中步骤 key）。无 scenario:read 时数量照报、
+   *  明细隐瞒（details_hidden=true 且 items 空）——渲染端要区分「真没人引用」与
+   *  「明细被隐藏」，不能并成一句「没有场景引用」，与 adbCaseDetail 的引用区同口径。 */
+  references: (projectId: string, caseId: string) =>
+    get<UiCaseReferencesOut>("/ui-case-references?" + qs({ project_id: projectId, case_id: caseId })),
+
 
   /** 新建用例（steps 过协议门 + 元素引用门，不过 → 422 details.issues，R104 无乐观锁）。 */
   createCase: (body: UiCaseCreateIn) => post<UiCaseOut>("/ui-cases", body),

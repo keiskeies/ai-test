@@ -87,6 +87,49 @@ async def flaky_reset(key: str) -> dict:
     return {"reset": key}
 
 
+# ── 出站 webhook 收件箱（D322 消息订阅 e2e 用）───────────────────────────────
+# 为什么要有它：通知类功能的 e2e 只有两条诚实的断言面——①发送方自己的回执（last_send），
+# ②**对端真的收到了什么**。只断①的话，「发出去了」与「发出去的是对的东西」分不开：
+# 正文写错、按对象分叉没分、收件人少解一个人，回执全都照样 ok=True。有了收件箱，
+# e2e 才能拿**真的落到对端的那份正文**逐字断言（见 web/e2e/notifySubscription.spec.mjs）。
+# 与 _FLAKY 同一约定：按 key 隔离、可 DELETE 重放、攒够清早期，绝不共享一份全局状态。
+_HOOKS: dict[str, list[dict]] = {}
+_HOOKS_MAX = 200
+_HOOK_BODY_CAP = 4000  # 正文本身有 COMMENT_EXCERPT_CAP 封顶，这里只防别人往靶场灌大包
+
+
+@app.post("/hook")
+async def hook_capture(key: str, request: Request) -> dict:
+    """收下这条出站请求并回显条数。回执体刻意带 `received`：发送方把它记进 last_send.raw，
+    于是「对端收了几条」在平台侧也是可观察的，不必只靠 GET 这一侧。"""
+    bucket = _HOOKS.setdefault(key, [])
+    raw = (await request.body())[:_HOOK_BODY_CAP]
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001  非 JSON 也要如实收下（发错格式正是该被看见的缺陷）
+        body = None
+    bucket.append({
+        "body": body,
+        "text": raw.decode("utf-8", "replace"),
+        "content_type": request.headers.get("content-type", ""),
+    })
+    if len(_HOOKS) > _HOOKS_MAX:
+        for stale in list(_HOOKS)[: _HOOKS_MAX // 2]:
+            _HOOKS.pop(stale, None)
+    return {"received": len(bucket)}
+
+
+@app.get("/hook")
+async def hook_read(key: str) -> dict:
+    return {"key": key, "count": len(_HOOKS.get(key, [])), "items": _HOOKS.get(key, [])}
+
+
+@app.delete("/hook")
+async def hook_reset(key: str) -> dict:
+    _HOOKS.pop(key, None)
+    return {"reset": key}
+
+
 # ── 1C 加的 UI 靶页（§6.3 / 计划 R98）────────────────────────────────────
 # 1C 之前这个靶场只有 JSON 接口、**零 HTML**（实测），UI 用例没有可操作的东西。
 # 加在同一进程而不是开第二个靶：端口是 e2e 的固定约定（playwright webServer 钉 9999），

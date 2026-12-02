@@ -1,0 +1,283 @@
+// 公共用例库页（D294）组件测试：列表 / 建库 / 加入条目 / 复制 / 越权提示。
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { Modal } from "antd";
+
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: (q: string) => ({
+    matches: false, media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  }),
+});
+window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
+
+import PublicCasesPage from "./publicCases";
+import { useAuth } from "../auth/store";
+
+const PROJECT = {
+  id: "p1", name: "履约", description: null, status: "normal",
+  my_role: "PROJECT_ADMIN", my_perms: ["*"],
+};
+const READONLY = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read", "-system:*"] };
+
+const LIBS = [
+  {
+    id: "lib1", project_id: "p1", name: "回归公共库", description: "复用",
+    visibility: "public", item_count: 1, created_by: "u1", created_by_name: "张三",
+    created_at: "2026-11-23T02:00:00Z", updated_at: "2026-11-23T02:00:00Z",
+    can_write: true, can_grant: true,
+  },
+  {
+    id: "lib2", project_id: "p9", name: "支付受限库", description: null,
+    visibility: "restricted", item_count: 0, created_by: "u9", created_by_name: "李四",
+    created_at: "2026-11-22T02:00:00Z", updated_at: "2026-11-22T02:00:00Z",
+    can_write: false, can_grant: false,
+  },
+];
+const ITEM = {
+  id: "i1", library_id: "lib1", case_name: "登录成功", priority: "P0",
+  description: "原始描述", precondition: null, steps: [], remark: null,
+  case_status: "prepare", tags: ["回归"], source_project_id: "p1", source_case_id: "c1",
+  added_by: "u1", added_by_name: "张三", created_at: "2026-11-23T02:00:00Z",
+};
+
+const calls: { url: string; method: string; body: unknown }[] = [];
+let addStatus = 201;
+const addMessage = "只有库所属项目成员可写/授权";
+let granted: string[] = ["p2"];
+
+function resp(status: number, json: unknown): Response {
+  return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
+}
+
+function mockBackend(): void {
+  calls.length = 0;
+  addStatus = 201;
+  granted = ["p2"];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input).replace("/api/v1", "");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url, method, body });
+
+    if (method === "GET" && /^\/public-libraries\/[^/?]+\/items/.test(url)) {
+      return resp(200, { items: [ITEM], total: 1 });
+    }
+    if (method === "GET" && /^\/public-libraries\/[^/?]+(\?|$)/.test(url)) {
+      const id = url.split("?")[0].split("/")[2];
+      const lib = LIBS.find((l) => l.id === id) ?? LIBS[0];
+      return resp(200, { ...lib, granted_project_ids: granted });
+    }
+    if (method === "GET" && url.startsWith("/public-libraries")) {
+      return resp(200, { items: LIBS, total: LIBS.length });
+    }
+    if (method === "POST" && /^\/public-libraries\/[^/?]+\/grant$/.test(url)) {
+      granted = (body as { project_ids: string[] }).project_ids;
+      return resp(200, { ok: true, library_id: "lib1", granted_project_ids: granted });
+    }
+    if (method === "POST" && /^\/public-libraries\/[^/?]+\/items$/.test(url)) {
+      if (addStatus !== 201) {
+        return resp(addStatus, { code: "forbidden", message: addMessage, details: {} });
+      }
+      return resp(201, { ...ITEM, added_by: "u1" });
+    }
+    if (method === "POST" && url.startsWith("/public-libraries")) {
+      return resp(201, { ...LIBS[0], id: "lib3", name: (body as { name: string }).name });
+    }
+    if (method === "POST" && /^\/public-cases\/[^/?]+\/copy$/.test(url)) {
+      return resp(201, { ok: true, case_id: "c9", num: 100001, name: "登录成功" });
+    }
+    if (method === "GET" && url.startsWith("/functional-cases")) {
+      return resp(200, { items: [{ id: "c1", num: 100001, name: "登录成功", priority: "P0" }], total: 1 });
+    }
+    if (method === "GET" && url.startsWith("/projects")) {
+      return resp(200, { items: [
+        { id: "p1", name: "履约" }, { id: "p2", name: "支付" }, { id: "p3", name: "营销" },
+      ] });
+    }
+    throw new Error("未 mock 的请求: " + method + " " + url);
+  }) as unknown as typeof fetch;
+}
+
+afterEach(() => { Modal.destroyAll(); cleanup(); });
+beforeEach(() => {
+  cleanup();
+  localStorage.clear();
+  mockBackend();
+  useAuth.setState({
+    user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+    project: PROJECT, ready: true,
+  });
+});
+
+function renderPage(): void {
+  render(<MemoryRouter><PublicCasesPage /></MemoryRouter>);
+}
+
+/** AntD Select 认 mouseDown；点外层 wrapper 不会展开浮层（与 api.test.tsx 同款）。 */
+async function pickOption(testid: string, text: string): Promise<void> {
+  const sel = screen.getByTestId(testid).querySelector(".ant-select-selector") as HTMLElement;
+  fireEvent.mouseDown(sel);
+  await waitFor(() => {
+    const opts = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"));
+    expect(opts.some((o) => o.textContent?.includes(text))).toBe(true);
+  });
+  const opt = Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+    .find((o) => o.textContent?.includes(text)) as HTMLElement;
+  fireEvent.click(opt);
+}
+
+describe("公共用例库列表", () => {
+  it("渲染库名 / 可见范围 / 条目数 / 创建人 / 更新时间 / 操作", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("回归公共库")).toBeTruthy());
+    expect(screen.getByTestId("pc-vis-lib1").textContent).toBe("所有项目可见");
+    expect(screen.getByTestId("pc-vis-lib2").textContent).toBe("仅授权项目可见");
+    expect(screen.getByTestId("pc-count-lib1").textContent).toBe("1");
+    expect(screen.getByText("张三")).toBeTruthy();
+    expect(screen.getByText("2026-11-23 10:00")).toBeTruthy();
+    expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
+    expect(screen.getByTestId("pc-detail-lib1")).toBeTruthy();
+  });
+
+  it("READONLY：新建按钮与写操作不画（前端只做显隐，后端仍是真门）", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("回归公共库")).toBeTruthy());
+    expect(screen.queryByTestId("pc-new")).toBeNull();
+    expect(screen.queryByTestId("pc-delete-lib1")).toBeNull();
+  });
+
+  it("列设置勾掉「可见范围」只藏那一列", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("回归公共库")).toBeTruthy());
+    expect(screen.getByTestId("pc-vis-lib1")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("pc-cols"));
+    await waitFor(() => expect(screen.getByTestId("pc-col-panel")).toBeTruthy());
+    const panel = screen.getByTestId("pc-col-panel");
+    const cb = within(panel).getByLabelText("可见范围");
+    fireEvent.click(cb);
+    await waitFor(() => expect(screen.queryByTestId("pc-vis-lib1")).toBeNull());
+    expect(screen.getByTestId("pc-count-lib1")).toBeTruthy();
+  });
+});
+
+describe("建库", () => {
+  it("新建公共库：POST body 带 project_id / name / visibility，成功后列出来", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-new")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-new"));
+    await waitFor(() => expect(screen.getByTestId("pc-create-name")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("pc-create-name"), { target: { value: "新公共库" } });
+    fireEvent.change(screen.getByTestId("pc-create-desc"), { target: { value: "描述" } });
+    await pickOption("pc-create-vis", "仅授权项目可见");
+    fireEvent.click(screen.getByTestId("pc-create-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /^\/public-libraries$/.test(x.url));
+      expect(c).toBeTruthy();
+    });
+    const c = calls.find((x) => x.method === "POST" && /^\/public-libraries$/.test(x.url))!;
+    expect(c.body).toMatchObject({ project_id: "p1", name: "新公共库", description: "描述",
+      visibility: "restricted" });
+    // AntD Modal 关闭后仍保留 DOM（display:none），不靠 queryByTestId 判开关；
+    // 真成功看的是「POST 之后又拉了一次列表」且没有错误提示。
+    await waitFor(() => expect(calls.filter(
+      (x) => x.method === "GET" && x.url.startsWith("/public-libraries")).length).toBeGreaterThan(1));
+    expect(screen.queryByTestId("pc-create-error")).toBeNull();
+  });
+
+  it("后端 403 时把真错误显示在弹层里，不假装成功", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-new")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-new"));
+    await waitFor(() => expect(screen.getByTestId("pc-create-name")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("pc-create-name"), { target: { value: "越权库" } });
+    // 把建库 POST 临时改成 403（与全局 fetch 桩同实例，改一次即生效）。
+    const f = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    f.mockImplementationOnce(async () => resp(403,
+      { code: "insufficient_permission", message: "缺少权限：publiccase:library:create", details: {} }));
+    fireEvent.click(screen.getByTestId("pc-create-ok"));
+    await waitFor(() => expect(screen.getByTestId("pc-create-error").textContent)
+      .toContain("缺少权限：publiccase:library:create"));
+  });
+});
+
+describe("库详情：加入 / 授权 / 复制", () => {
+  it("抽屉显示快照条目，加入条目 POST 真写并刷新", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-drawer")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.getByTestId("pc-drawer-vis").textContent).toBe("所有项目可见");
+    expect(screen.getByTestId("pc-drawer-count").textContent).toContain("1 条快照");
+
+    await pickOption("pc-source-select", "登录成功");
+    fireEvent.click(screen.getByTestId("pc-add"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/items$/.test(x.url));
+      expect(c).toBeTruthy();
+    });
+    const c = calls.find((x) => x.method === "POST" && /\/items$/.test(x.url))!;
+    expect(c.body).toMatchObject({ project_id: "p1", library_id: "lib1", case_id: "c1" });
+  });
+
+  it("授权项目多选：保存时全量提交 project_ids", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-grant-select")).toBeTruthy());
+    await pickOption("pc-grant-select", "营销");
+    fireEvent.click(screen.getByTestId("pc-grant-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/grant$/.test(x.url));
+      expect(c).toBeTruthy();
+    });
+    const c = calls.find((x) => x.method === "POST" && /\/grant$/.test(x.url))!;
+    expect((c.body as { project_ids: string[] }).project_ids).toContain("p3");
+  });
+
+  it("复制条目到当前项目：POST /public-cases/{id}/copy，body 带项目与条目 id", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-copy-i1"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /^\/public-cases\//.test(x.url));
+      expect(c).toBeTruthy();
+    });
+    const c = calls.find((x) => x.method === "POST" && /^\/public-cases\//.test(x.url))!;
+    expect(c.body).toEqual({ project_id: "p1", item_id: "i1" });
+    await waitFor(() => expect(screen.getByText(/已复制到当前项目/)).toBeTruthy());
+  });
+
+  it("越权写：403 的中文原因如实展开在抽屉里，不假装成功", async () => {
+    addStatus = 403;
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-add")).toBeTruthy());
+    await pickOption("pc-source-select", "登录成功");
+    fireEvent.click(screen.getByTestId("pc-add"));
+    await waitFor(() => expect(screen.getByTestId("pc-action-error").textContent)
+      .toContain("只有库所属项目成员可写/授权"));
+  });
+
+  it("READONLY：抽屉能读条目，但没有加入 / 授权 / 复制写入口", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-drawer")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("pc-add")).toBeNull();
+    expect(screen.queryByTestId("pc-grant-select")).toBeNull();
+    expect(screen.queryByTestId("pc-copy-i1")).toBeNull();
+  });
+});

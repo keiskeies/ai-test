@@ -6,7 +6,9 @@
 // 于是「换风格」是一次 import 源替换（`@ant-design/icons` → `ui/icons`），
 // 图标语义的修正单独在消费侧做。
 //
-// 尺寸：默认 1em + 16 的 strokeWidth 1.75（视口 24 时视觉近似 1.6px 描边）；
+// 尺寸：默认 1em + strokeWidth 1.9（视口 24 时约 1.75px 描边）。
+// 2026-12-02 由 1.75 加到 1.9：图标多数渲染在 14–16px，1.75 折算下来只有 1.0–1.2px，
+// 深底上肉眼就是「发灰的细线」。加粗后仍保持线性风，不靠填色。
 // antd 按钮/菜单会给 svg 定宽高，图标因此跟随文字大小。需要显式尺寸时传 size。
 //
 // 少数 antd 专有图标没有 Lucide 一一对应（Android 品牌标、SomeFilled 族），
@@ -15,13 +17,13 @@ import type { LucideIcon, LucideProps } from "lucide-react";
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Battery, Bell, Bookmark, Bot, Boxes, Bug,
   CalendarClock, ChartLine, Check, CheckCheck, ChevronDown, ChevronRight, CircleAlert,
-  CircleCheck, CircleHelp, CircleStop, CircleX, ClipboardList, Clock, Code2, Copy,
-  CornerDownRight, Database, Download, FileJson, FileText, Filter, FlaskConical, FolderOpen,
+  CircleCheck, CircleHelp, CirclePlus, CircleStop, CircleX, ClipboardList, Clock, Code2, Copy,
+  CornerDownRight, Database, Download, FileJson, FileText, Filter, FlaskConical, Folder, FolderOpen,
   FolderTree, GanttChart, Gauge, Hash, Hourglass, Inbox, Info, Layers, LayoutDashboard,
   Lightbulb, ListChecks, ListFilter, ListTree, Loader2, Lock, Menu, Monitor, Moon,
   MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pause, Play, Plug, Plus, RefreshCw, RotateCcw,
   RotateCw, Save, Search, Send, Server, Settings, Shield, Smartphone, Sparkles, SquarePen,
-  Star, Sun, Table2, Terminal, Trash2, TriangleAlert, Upload, User, Users, Wifi, Workflow,
+  Star, Sun, Table2, Terminal, Trash2, TriangleAlert, Unlock, Upload, User, Users, Wifi, Workflow,
   Wrench, X,
 } from "lucide-react";
 
@@ -30,7 +32,7 @@ export type { LucideIcon, LucideProps };
 /** 统一描边与尺寸的包壳：所有派生图标都过这里，改线宽只改一处。 */
 function make(Icon: LucideIcon, displayName: string): LucideIcon {
   const Wrapped = ((props: LucideProps) => (
-    <Icon {...props} size={props.size ?? "1em"} strokeWidth={props.strokeWidth ?? 1.75} />
+    <Icon {...props} size={props.size ?? "1em"} strokeWidth={props.strokeWidth ?? 1.9} />
   )) as LucideIcon;
   Wrapped.displayName = displayName;
   return Wrapped;
@@ -46,6 +48,7 @@ export const EditOutlined = make(SquarePen, "EditOutlined");
 export const SaveOutlined = make(Save, "SaveOutlined");
 export const CopyOutlined = make(Copy, "CopyOutlined");
 export const ImportOutlined = make(Download, "ImportOutlined");
+export const DownloadOutlined = make(Download, "DownloadOutlined");
 export const ExportOutlined = make(Upload, "ExportOutlined");
 export const UploadOutlined = make(Upload, "UploadOutlined");
 export const SendOutlined = make(Send, "SendOutlined");
@@ -97,6 +100,10 @@ export const DatabaseOutlined = make(Database, "DatabaseOutlined");
 export const FileTextOutlined = make(FileText, "FileTextOutlined");
 export const FileJsonOutlined = make(FileJson, "FileJsonOutlined");
 export const FolderOutlined = make(FolderOpen, "FolderOutlined");
+// MeterSphere 模块树的目录图标是**闭合**文件夹（FolderOpen 的开口太像「已展开」，
+// 与模块的折叠态无关），单开一个别名，别去改老的 FolderOutlined 语义。
+export const FolderClosedOutlined = make(Folder, "FolderClosedOutlined");
+export const PlusCircleOutlined = make(CirclePlus, "PlusCircleOutlined");
 export const FolderTreeOutlined = make(FolderTree, "FolderTreeOutlined");
 export const HddOutlined = make(Server, "HddOutlined");
 export const HistoryOutlined = make(Clock, "HistoryOutlined");
@@ -131,6 +138,7 @@ export const UserOutlined = make(User, "UserOutlined");
 export const UsergroupOutlined = make(Users, "UsergroupOutlined");
 export const SafetyOutlined = make(Shield, "SafetyOutlined");
 export const LockOutlined = make(Lock, "LockOutlined");
+export const UnlockOutlined = make(Unlock, "UnlockOutlined");
 export const BellOutlined = make(Bell, "BellOutlined");
 export const BookmarkOutlined = make(Bookmark, "BookmarkOutlined");
 export const SparklesOutlined = make(Sparkles, "SparklesOutlined");

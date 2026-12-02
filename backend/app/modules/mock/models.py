@@ -41,6 +41,10 @@ class MockRule(ProjectScopedMixin, TimestampMixin, Base):
     status_code: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
     headers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # D357：入站请求维度匹配条件（「按请求头/参数分流」）。`headers`/`body` 是**响应**内容，
+    # 本列才是**入站请求**要满足的条件：{"headers": {k: v}, "params": {k: v}}，留空即纯
+    # 方法+路径匹配（今天的行为，零回填）。
+    match_req: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     delay_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

@@ -111,8 +111,10 @@ async def scenario_import(payload: schemas.ScenarioImportIn, ctx) -> schemas.Sce
         ctx.db.add(Scenario(
             project_id=payload.project_id, module_id=module_id, name=name,
             priority=e.priority, step_graph=graph, variables=dict(e.variables or {}),
+            var_types=dict(e.var_types or {}),
             fail_fast=bool(e.fail_fast), max_runtime_ms=e.max_runtime_ms, env_id=env_id,
             common_assertions=prune_rows(e.common_assertions),
+            tree_dataset=e.tree_dataset,
             tags=join_tags(e.tags),
             owner_id=ctx.user_id, project_public=bool(e.project_public),
             version=1, step_count=sum(1 for _ in iter_nodes(graph)),

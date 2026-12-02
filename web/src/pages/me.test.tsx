@@ -1,4 +1,9 @@
 // 个人中心（D198）：资料保存 / API Key 签发与吊销。
+// C1（2026-11-28）：主题选择器必须真的改到 <html data-theme>，语言选择器必须不存在——
+// 原来这两个控件只把值往返存进 prefs，页面照旧（第八道差集：文案承诺、无人兑现）。
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -15,6 +20,7 @@ window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import MePage from "./me";
 import { useAuth } from "../auth/store";
+import { useTheme } from "../ui/themeMode";
 
 const PROFILE = {
   id: "u1", account: "admin", name: "系统管理员", email: "a@b.c", is_system_admin: true,
@@ -34,6 +40,10 @@ function resp(status: number, json: unknown): Response {
 beforeEach(() => {
   calls.length = 0;
   localStorage.clear();
+  // 主题状态源是模块级 zustand 单例，且它在 import 时就定型（早于本文件 mock matchMedia）。
+  // 每条用例从「没选过 + DOM 干净」起步，生效模式统一记为 light，免得跨用例串味。
+  useTheme.setState({ pref: "system", mode: "light" });
+  document.documentElement.removeAttribute("data-theme");
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -65,6 +75,22 @@ function renderPage(): void {
   render(<MemoryRouter><MePage /></MemoryRouter>);
 }
 
+/** 打开 antd Select 并点掉某个选项（下拉是 portal，只能从 document 里捞）。 */
+async function pickOption(testId: string, label: string): Promise<void> {
+  const sel = screen.getByTestId(testId);
+  fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+  await waitFor(() => {
+    const ok = Array.from(
+      document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"),
+    ).some((n) => n.textContent === label);
+    expect(ok).toBe(true);
+  });
+  const opt = Array.from(
+    document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option"),
+  ).find((n) => n.textContent === label) as Element;
+  fireEvent.click(opt);
+}
+
 describe("个人中心", () => {
   it("渲染资料/资产/最近项目/Key", async () => {
     renderPage();
@@ -74,7 +100,7 @@ describe("个人中心", () => {
     expect(screen.getByText("履约")).toBeTruthy();
   });
 
-  it("保存资料：PATCH 带 name/email/prefs", async () => {
+  it("保存资料：PATCH 带 name/email，不再带没有任何消费者的 prefs", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("me-name")).toBeTruthy());
     fireEvent.change(screen.getByTestId("me-name"), { target: { value: "新名字" } });
@@ -82,10 +108,28 @@ describe("个人中心", () => {
     await waitFor(() => {
       const c = calls.find((x) => x.method === "PATCH" && x.url.endsWith("/personal/profile"));
       expect(c).toBeTruthy();
-      expect(c!.body).toMatchObject({ name: "新名字", prefs: { theme: "system", language: "zh-CN" } });
+      expect(c!.body).toEqual({ name: "新名字", email: "a@b.c" });
     });
   });
 
+  it("切主题：真正改到 <html data-theme> 与 tp_theme，不再只是存值", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("me-theme")).toBeTruthy());
+    expect(document.documentElement.dataset.theme).toBeUndefined();
+    await pickOption("me-theme", "深色");
+    expect(localStorage.getItem("tp_theme")).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    // 切回「跟随系统」＝清键（与 shell 顶栏 ThemeToggle 同一口径，见 themeMode.test.tsx）
+    await pickOption("me-theme", "跟随系统");
+    expect(localStorage.getItem("tp_theme")).toBeNull();
+  });
+
+  it("语言选择器不存在：全仓无 i18n 承载，留着就是死控件", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("me-name")).toBeTruthy());
+    expect(screen.queryByText("语言")).toBeNull();
+    expect(screen.queryByTestId("me-language")).toBeNull();
+  });
   it("签发 Key：明文只显示一次；吊销走 revoke", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("me-key-new")).toBeTruthy());
@@ -97,5 +141,23 @@ describe("个人中心", () => {
     await waitFor(() => {
       expect(calls.some((x) => /\/personal\/api-keys\/k1\/revoke$/.test(x.url))).toBe(true);
     });
+  });
+});
+
+// 「控件存在但无人消费」在渲染测试里只会表现为一堆恒绿断言（原 me.test.tsx:85 就是这样绿的）。
+// 所以再加一道源码门：把「主题只有一个状态源、语言没有残留」钉在文件文本上，
+// 谁再把 language 塞回 prefs 就直接红，而不是再养一条往返存值的假测试。
+describe("C1 死控源码门", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(join(here, "me.tsx"), "utf8");
+
+  it("me.tsx 不再出现 language，也不往 prefs 里写", () => {
+    expect(src).not.toMatch(/language/i);
+    expect(src).not.toMatch(/prefs/);
+  });
+
+  it("主题只经 themeMode 的 setPref 落地", () => {
+    expect(src).toMatch(/from "\.\.\/ui\/themeMode"/);
+    expect(src).toMatch(/setPref: setTheme/);
   });
 });

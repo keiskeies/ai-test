@@ -16,7 +16,8 @@
 //    关在组件里，勾掉一列只写了 localStorage、列纹丝不动，就是「能设但不生效」的假功能。
 import { Button, Checkbox, Divider, Input, InputNumber, Modal, Popover, Select,
   Space, Tooltip, Typography, message } from "antd";
-import { FilterOutlined, SaveOutlined, SettingOutlined, StarOutlined, TriangleAlertOutlined } from "../../ui/icons";
+import { FilterOutlined, FilterListOutlined, SaveOutlined, SettingOutlined, StarOutlined,
+  TriangleAlertOutlined } from "../../ui/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiErr, del, get, post } from "../../api/client";
 import {
@@ -221,18 +222,38 @@ export interface ListToolbarProps {
   valueOptions?: Record<string, Option[]>;
   canSaveView: boolean;
   canDeleteView: boolean;
-  /** 页面自己的按钮（新建/导入/刷新…），排在三件套之后。 */
+  /** 页面自己的**筛选件**（关键词框 / 标签 / 状态下拉…）：排在左组末尾，
+   *  与「视图/高级搜索/列设置」同侧——筛选影响「看到什么」，天然在左。 */
+  filters?: React.ReactNode;
+  /** 把 `filters` 收进「筛选」弹层，工具栏恒定一行。
+   *
+   *  为什么需要：报告页 8 个筛选件、缺陷页 5 个、功能用例 5 个，平铺时合计 900–1100px，
+   *  1440 视口下必然折成 2–3 行、吃掉 70–110px 高度，且每次折行位置随窗口宽抖动。
+   *  行业做法（MeterSphere / Jira / Linear）都是「常用条件在行内，其余进筛选面板」：
+   *  这里保持同一语义——按钮上直接显示生效条数，不用点开才知道筛了什么。
+   *  不传 = 保持平铺（老页面零改动，也不改变任何既有断言）。 */
+  filtersCollapsible?: boolean;
+  /** 折叠态按钮上的生效条件数（页面算，工具栏不猜）。0/未传只显示「筛选」。 */
+  activeFilterCount?: number;
+  /** 折叠面板底部的「清空筛选」；不传则只给「完成」。 */
+  onResetFilters?: () => void;
+  /** 页面自己的**动作**（刷新/导入/导出/回收站/新建…）：靠右对齐，主按钮放最右。 */
   extra?: React.ReactNode;
+  /** 窄栏模式（左卡片只有 360~420 宽时）：视图下拉收窄 150 → 118，让「视图+已存+高级搜索+
+   *  列设置+页面动作」仍能挤进一行。默认关闭——宽表页保持 150 的可读宽度。 */
+  compact?: boolean;
 }
 
 export function ListToolbar(props: ListToolbarProps) {
   const { projectId, viewType, filter, onFilterChange, allColumns, valueOptions,
-    extra, canSaveView, canDeleteView, columnPref, onColumnPrefChange } = props;
+    filters, extra, canSaveView, canDeleteView, columnPref, onColumnPrefChange, compact,
+    filtersCollapsible, activeFilterCount, onResetFilters } = props;
   const metaState = useFilterMeta(projectId, viewType);
   const views = useSavedViews(projectId, viewType);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [colOpen, setColOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDoc>(filter);
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
@@ -346,10 +367,12 @@ export function ListToolbar(props: ListToolbarProps) {
 
   return (
     <div className="tp-filterbar" data-testid="list-toolbar">
-      {/* 左 = 影响「看到什么」的筛选件（视图 / 已存视图 / 高级搜索 / 列设置）；
-          右 = 页面自己的动作（extra：刷新/导入/导出/新建…）。此前 11 个控件在同一个
-          Space 里同权平铺，主按钮与筛选件抢同一条线，扫读成本高。 */}
-      <Select style={{ width: 150 }} data-testid="lt-view"
+      {/* 左 = 影响「看到什么」的筛选件（视图 / 已存视图 / 高级搜索 / 列设置 / 页面筛选框）；
+          右 = 页面自己的动作（extra：刷新/导入/导出/新建…）。
+          两段分区（.tp-filterbar-main / -actions）：筛选项多了在左段内部换行，
+          动作始终待在右边那一列，不会被挤到筛选框下面去（2026-11-26 统一）。 */}
+      <div className="tp-filterbar-main">
+      <Select style={{ width: compact ? 118 : 150 }} data-testid="lt-view"
         value={appliedView?.id ?? ""} options={viewOptions} loading={views.state === "loading"}
         onChange={applyView}
         notFoundContent={views.state === "failed" ? "视图没取到（不是你没有视图）"
@@ -423,7 +446,41 @@ export function ListToolbar(props: ListToolbarProps) {
         </Popover>
       )}
 
+      {/* 左右分区：筛选件在左（跟着三件套一条线扫下来），动作在右（主按钮恒最右）。
+          两段各自可换行，但**不会互相串位**——此前页面把筛选和按钮塞进同一个 extra，
+          窄屏上按钮就跑到筛选框前面去了。
+          折叠模式（filtersCollapsible）：工具栏只留一颗按钮 + 生效数，筛选件在
+          按钮下方就地展开（同一容器内，不搬进 portal）。为什么不用 Popover：
+          筛选条属于列表主体（reports.filters.test.tsx 钉着「筛选件住在本页容器里」），
+          portal 出去弹层就不再是列表的一部分，也不随页面滚动。 */}
+      {filters && filtersCollapsible && (
+        <Button icon={<FilterListOutlined />} data-testid="lt-filters"
+          type={filterOpen || activeFilterCount ? "primary" : "default"}
+          aria-expanded={filterOpen}
+          aria-label={activeFilterCount ? `筛选（已生效 ${activeFilterCount} 条）` : "筛选"}
+          onClick={() => setFilterOpen((v) => !v)}>
+          筛选{activeFilterCount ? ` · ${activeFilterCount}` : ""}
+        </Button>
+      )}
+      {filters && !filtersCollapsible && filters}
+      </div>
       {extra && <div className="tp-filterbar-actions">{extra}</div>}
+      {/* 展开层挂在**整条工具栏**下（不是左段里）：它要跨过右侧动作那一列占满整行，
+          否则「完成」会停在与动作段的分界线上，看着像飘在中间。 */}
+      {filters && filtersCollapsible && (
+        <div className="tp-filter-shelf" hidden={!filterOpen} data-testid="lt-filter-shelf">
+          <div className="tp-filter-shelf-body">{filters}</div>
+          <div className="tp-filter-shelf-foot">
+            {onResetFilters && (
+              <Button size="small" data-testid="lt-filters-reset"
+                onClick={() => onResetFilters()}>重置筛选</Button>
+            )}
+            <span style={{ flex: 1 }} />
+            <Button size="small" type="primary" data-testid="lt-filters-done"
+              onClick={() => setFilterOpen(false)}>完成</Button>
+          </div>
+        </div>
+      )}
       <Modal centered open={naming} title="存为视图" okText="保存" cancelText="取消"
         onCancel={() => { setNaming(false); setViewName(""); }} onOk={() => void doSaveView()}
         okButtonProps={{ "data-testid": "lt-view-name-ok" }}

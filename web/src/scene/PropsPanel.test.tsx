@@ -67,12 +67,18 @@ vi.mock("../api/schedule", () => ({ listTasks: schedule.listTasks, rebindTask: s
 const adb = vi.hoisted(() => ({ listDevices: vi.fn(async () => ({ items: [] as unknown[], next_cursor: null })) }));
 vi.mock("../api/adb", () => ({ adbApi: adb }));
 
+// D351：script 步骤的公共脚本引用位候选（宿主自拉 projectAssetsApi.scripts）。默认空列表＝
+// 「还没有启用的公共脚本」空态；引用位那条用例自己灌 fixture。
+const assets = vi.hoisted(() => ({ scripts: vi.fn(async () => ({ items: [] as unknown[], next_cursor: null })) }));
+vi.mock("../api/projectAssets", () => ({ projectAssetsApi: { scripts: assets.scripts } }));
+
 import PropsPanel from "./PropsPanel";
 import { findByKey } from "./graphOps";
 import { kindMeta, labelOf, type Kind, type StepNode } from "./stepTypes";
 import { useSceneStore } from "./store";
 import { useAuth } from "../auth/store";
 import { ApiErr } from "../api/client";
+import { EXTRACT_SOURCES } from "../api/req";
 import type { CaseRow } from "../api/api";
 import type { components } from "../api/schema";
 
@@ -182,6 +188,8 @@ beforeEach(() => {
   schedule.rebindTask.mockImplementation(async (id: string) => ({ id } as never));
   adb.listDevices.mockReset();
   adb.listDevices.mockResolvedValue({ items: [], next_cursor: null } as never);
+  assets.scripts.mockReset();
+  assets.scripts.mockResolvedValue({ items: [], next_cursor: null } as never);
   auth(["*"]);
 });
 
@@ -196,8 +204,10 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
   it("未选中步骤 = 场景级面板兜底（基本信息/变量/策略/超时/公共断言/定时/引用提示都在场）", () => {
     seed({
       scenario: { id: "s1", name: "下单回归", version: 3, priority: "P0" } as never,
-      nodes: [{ key: "n1", kind: "api_case", name: "引用一步", ref: "c9" }],
+      nodes: [{ key: "n1", kind: "api_case", name: "引用一步", ref: "c9" },
+        { key: "n2", kind: "scenario", name: "调一个", ref: "s9" }],
       cases: [caseRow({ id: "c9", name: "创建订单接口" })],
+      subScenarios: [{ id: "s9", project_id: "p1", name: "登录前置", priority: "P2", status: "normal" }] as never,
     });
     renderPanel();
     expect(screen.getByTestId("scene-props-scenario")).toBeTruthy();
@@ -210,14 +220,32 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
     expect(screen.getByTestId("scene-cron-bind")).toBeTruthy();
     // 引用提示走真 walk：api_case 的 ref 被数到并解析用例名
     expect(screen.getByTestId("scene-refs-hint").textContent).toContain("1 个接口用例：创建订单接口");
+    // D338：子场景引用单独一句（也走真 walk，名字从第 5 份清单解析）
+    expect(screen.getByTestId("scene-sub-refs-hint").textContent).toContain("1 个子场景：登录前置");
   });
 
-  it("kind 全集各配各的表单字段，prop-kind 徽标对 labelOf（表驱动 15 种）", async () => {
+  it("D338 场景级引用提示：没有子场景步骤时那句负例要说清「也没有」，不许留空行", () => {
+    seed({
+      scenario: { id: "s1", name: "下单回归", version: 3, priority: "P0" } as never,
+      nodes: [{ key: "n1", kind: "sleep", name: "等待", config: { ms: 1 } }],
+    });
+    renderPanel();
+    expect(screen.getByTestId("scene-sub-refs-hint").textContent).toContain("也没有引用子场景");
+  });
+
+  it("kind 全集各配各的表单字段，prop-kind 徽标对 labelOf（表驱动 18 种）", async () => {
     const rows: Array<{ kind: Kind; ids: string[]; text?: string; absent?: string[] }> = [
       { kind: "api_case", ids: ["prop-ref"] },
       { kind: "ui_case", ids: ["prop-ref"] },
       { kind: "adb_case", ids: ["prop-ref", "prop-adb-device-policy", "prop-adb-queue-note"], absent: ["prop-adb-device-serial"] },
+      // D338：子场景的下拉刻意不叫 prop-ref（见 PropsPanel 的 case "scenario" 注释）——
+      // 同一次循环里 prop-ref 缺席 + prop-sub-scenario 在场，才是「四类 ref 各拿自己那份清单」
+      // 没被糊成一团的证据。
+      { kind: "scenario", ids: ["prop-sub-scenario", "prop-sub-scenario-note"], absent: ["prop-ref"] },
       { kind: "http_direct", ids: ["prop-url"] },
+      // D395：数据步骤各配各的表单（数据源来自环境数据库配置；地址/报文在 TCP 步骤）
+      { kind: "sql_request", ids: ["prop-sql-datasource", "prop-sql-text", "prop-sql-max-rows", "prop-sql-commit"] },
+      { kind: "tcp_request", ids: ["prop-tcp-host", "prop-tcp-port", "prop-tcp-encoding", "prop-tcp-read-mode", "prop-tcp-payload", "prop-tcp-max-bytes"] },
       { kind: "sleep", ids: ["prop-ms"] },
       { kind: "loop", ids: ["prop-loop-mode", "prop-max-iter"], absent: ["prop-cond"] }, // count 态无 cond
       { kind: "if", ids: ["prop-branch-0", "prop-branch-type-0", "prop-branch-add"] },
@@ -225,7 +253,7 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
       { kind: "break", ids: [], text: "跳出循环 只能待在 loop / foreach 内部" },
       { kind: "continue", ids: [], text: "继续下一轮 只能待在 loop / foreach 内部" },
       { kind: "script", ids: ["code-editor-stub"] }, // 懒加载桩
-      { kind: "extract", ids: ["prop-rule-0", "prop-rule-add"] },
+      { kind: "extract", ids: ["prop-rule-0", "prop-rule-from-0", "prop-rule-add"] },
       { kind: "assert", ids: ["prop-assert-0", "prop-assert-add"] },
       { kind: "set_var", ids: ["code-editor-stub"] },
       { kind: "group", ids: [], text: "分组是串行容器" },
@@ -372,6 +400,58 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
     expect(ph()).toBe("还没有用例");
   });
 
+  // D338：子场景步骤的面板。三问分开钉：
+  // ① 候选来自第 5 份清单（subScenarios），不是用例清单——拿 cases 当候选会把场景 id
+  //    塞进一个用例下拉，保存后执行期解析不到；
+  // ② 占位分因沿用同一把尺（403 不许说「没有可引用的其它场景」）；
+  // ③ 那句限制必须说清「环境/运行时限/取消是整场 run 的范围」——h_scenario 头注口径，
+  //    不说就等于让子场景作者以为它自己的 env_id 会生效。
+  it("scenario 步骤：下拉候选来自子场景清单；选择写 node.ref；失败位改占位；限制说得不含糊", async () => {
+    mountStep({ key: "sc", kind: "scenario", name: "调子场景", ref: "" }, {
+      subScenarios: [{ id: "s9", project_id: "p1", name: "登录前置", priority: "P2", status: "normal" }] as never,
+      cases: [caseRow()] as never,
+    });
+    await pickOption("prop-sub-scenario", "登录前置");
+    expect(nodeOf("sc").ref).toBe("s9");
+    expect(screen.getByTestId("prop-sub-scenario").textContent).toContain("登录前置");
+    const note = screen.getByTestId("prop-sub-scenario-note").textContent!;
+    expect(note).toContain("环境、运行时限、取消信号是整场运行的范围");
+    expect(note).toContain("不回灌父层");
+    expect(note).toContain("保存时");
+    // 失败位改占位：403 说没权限，不许说「没有可引用的其它场景」
+    cleanup();
+    mountStep({ key: "sc", kind: "scenario", name: "调子场景", ref: "" }, {
+      assetsFailed: { cases: null, uiCases: null, adbCases: null, envs: null, subScenarios: "denied" },
+    });
+    const ph = (screen.getByTestId("prop-sub-scenario")
+      .querySelector(".ant-select-selection-placeholder") as HTMLElement).textContent;
+    expect(ph).toBe("无权限看子场景");
+    // 只读腿：D146 那条门只挂了 sleep，子场景下拉不在它的覆盖里——这里补上。
+    // 反过来的正对照紧跟其后：同一根节点在可写模式下没有 ant-select-disabled，
+    // 否则「对谁都禁用」的镜像假绿也能骗过上一条断言。
+    cleanup();
+    mountStep({ key: "sc", kind: "scenario", name: "调子场景", ref: "s9" }, {
+      readOnly: true,
+      subScenarios: [{ id: "s9", project_id: "p1", name: "登录前置", priority: "P2", status: "normal" }] as never,
+    });
+    expect(screen.getByTestId("prop-sub-scenario").className).toContain("ant-select-disabled");
+    cleanup();
+    mountStep({ key: "sc", kind: "scenario", name: "调子场景", ref: "s9" }, {
+      subScenarios: [{ id: "s9", project_id: "p1", name: "登录前置", priority: "P2", status: "normal" }] as never,
+    });
+    expect(screen.getByTestId("prop-sub-scenario").className).not.toContain("ant-select-disabled");
+    // 域色腿：子场景不属于 api/ui/adb 任何一条资产轴，走主题里的第 5 色（pilot）。
+    // 钉的是「与 logic 不同色」而不是某个 hex——主题换色是本仓库的正当改动，
+    // 硬编码色值会让门禁在换色那天变成需要跟着改的常量；而「退回 logic 灰」
+    // 这种降级在界面上只是根边条变了个颜色，没人会当 bug 报。
+    // 读 inline style 而非 getComputedStyle：jsdom 不解析 var(--tp-*)，
+    // 计算值两边都是 rgba(0,0,0,0)（实测），拿它比较等于永远绿。
+    const subColor = screen.getByTestId("prop-kind").getAttribute("style") ?? "";
+    cleanup();
+    mountStep({ key: "sl", kind: "sleep", name: "等待", config: { ms: 1 } });
+    expect(subColor).not.toBe(screen.getByTestId("prop-kind").getAttribute("style") ?? "");
+  });
+
   it("ui_case 断言页签：诚实说明带用例类型（UI 用例），编辑器同样不出现", () => {
     mountStep({ key: "ui", kind: "ui_case", name: "登录", ref: "" });
     clickTab("断言");
@@ -419,6 +499,79 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
     fireEvent.change(screen.getByTestId("code-editor-stub"), { target: { value: '{"b": 2}' } });
     fireEvent.click(screen.getByText("应用 JSON"));
     expect(nodeOf("sv").config?.vars).toEqual({ b: 2 });
+  });
+
+  // D351 第十三道「能力被派发」：script 步骤的公共脚本引用位不止画在下拉里——选一条落
+  // config.script_id，候选确实来自一次真实的 projectAssetsApi.scripts（宿主自拉，只留启用的）。
+  it("D351 公共脚本引用位：选一条落 config.script_id；停用那条被过滤、下拉确实拉过候选", async () => {
+    assets.scripts.mockResolvedValue({
+      items: [
+        { id: "ps-1", project_id: "p1", name: "取token", description: null, language: "python",
+          content: "ctx.vars['t']='1'", enabled: true, created_by: null, created_at: null, updated_at: null },
+        { id: "ps-2", project_id: "p1", name: "停用那条", description: null, language: "python",
+          content: "", enabled: false, created_by: null, created_at: null, updated_at: null },
+      ], next_cursor: null,
+    } as never);
+    cleanup();
+    mountStep({ key: "sc", kind: "script", name: "脚本", config: { code: "x = 1" } });
+    await pickOption("prop-script-ref", "取token");
+    expect(nodeOf("sc").config?.script_id).toBe("ps-1");
+    expect(nodeOf("sc").config?.code).toBe("x = 1"); // 选引用不清内联正文（执行链引用优先，两轴互不覆盖）
+    expect(assets.scripts).toHaveBeenCalledWith("p1");
+    // 候选只有启用的那条：停用那条（ps-2）不在下拉里
+    fireEvent.mouseDown(selectSelector("prop-script-ref"));
+    const labels = visibleOptions().map((o) => (o.textContent ?? "")).join("|");
+    expect(labels).toContain("取token");
+    expect(labels).not.toContain("停用那条");
+  });
+
+  // ── ⑥ 提取规则「来源」下拉（D348/B11：后端能取响应头/状态码，UI 必须画得出来）────
+  //
+  // 这一组钉的是「后端扩了一类来源、界面画不出来」这个具体事故形状：提取器只有 JSONPath
+  // 一个来源时，用户想取响应头只能把 `$.x-id` 填进 expr，症状是**运行之后**报「表达式取不到
+  // 值」——错误报在第三步。所以下拉的选项集合、缺省生效值、来源与 expr 的联动都要钉住。
+  it("D348 提取来源下拉：选项 == req.ts 的 EXTRACT_SOURCES，cookie/url 一个都不许多", async () => {
+    mountStep({ key: "ex", kind: "extract", name: "提取", config: { rules: [{ var: "tid", expr: "" }] } });
+    fireEvent.mouseDown(selectSelector("prop-rule-from-0"));
+    await waitFor(() => expect(visibleOptions().length).toBe(EXTRACT_SOURCES.length));
+    const labels = visibleOptions().map((o) => (o.textContent ?? "").trim());
+    expect(labels).toEqual(EXTRACT_SOURCES.map((s) => s.label)); // 逐字逐序：下拉就是那份表
+    for (const banned of ["cookie", "Cookie", "URL", "url"]) {
+      expect(labels.join("|"), "词表外的来源出现在下拉里").not.toContain(banned);
+    }
+  });
+
+  it("D348 提取来源：老数据没有 from 时界面显出真实生效值「响应体」，切到响应头落 from 且占位符换掉", async () => {
+    mountStep({ key: "ex", kind: "extract", name: "提取", config: { rules: [{ var: "tid", expr: "$.x" }] } });
+    // 缺省=last_response：选择器要把生效值写出来，不能留空白让人以为「没选」
+    expect(screen.getByTestId("prop-rule-from-0").textContent).toContain("响应体");
+    expect(screen.getByPlaceholderText("JSONPath，如 $.data.id")).toBeTruthy();
+    await pickOption("prop-rule-from-0", "响应头");
+    expect(nodeOf("ex").config?.rules).toEqual([{ var: "tid", expr: "$.x", from: "header" }]);
+    // 换来源要同时换掉提示：响应头的 expr 是头名，再留 JSONPath 样例就是骗人
+    expect(screen.queryByPlaceholderText("JSONPath，如 $.data.id")).toBeNull();
+    expect(screen.getByPlaceholderText("响应头名，如 X-Trace-Id")).toBeTruthy();
+    expect((screen.getByPlaceholderText("响应头名，如 X-Trace-Id") as HTMLInputElement).value).toBe("$.x");
+  });
+
+  it("D348 状态码来源不吃表达式：expr 输入框 disabled（能填但被忽略＝假输入框）", async () => {
+    mountStep({ key: "ex", kind: "extract", name: "提取", config: { rules: [{ var: "code", expr: "$.x" }] } });
+    await pickOption("prop-rule-from-0", "状态码");
+    const expr = screen.getByPlaceholderText("状态码来源不需要表达式") as HTMLInputElement;
+    expect(expr.disabled).toBe(true);
+    expect(nodeOf("ex").config?.rules).toEqual([{ var: "code", expr: "$.x", from: "status" }]);
+  });
+
+  it("D348 只读门：来源下拉与 expr 一起 disabled，加规则钮隐藏", async () => {
+    const node: StepNode = { key: "ex", kind: "extract", name: "提取", config: { rules: [{ var: "a", expr: "$.b" }] } };
+    mountStep(node, { readOnly: true });
+    expect(screen.getByTestId("prop-rule-from-0").className).toContain("ant-select-disabled");
+    expect((screen.getByPlaceholderText("JSONPath，如 $.data.id") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByTestId("prop-rule-add")).toBeNull();
+    cleanup(); mountStep(node);
+    expect(screen.getByTestId("prop-rule-from-0").className).not.toContain("ant-select-disabled");
+    expect((screen.getByPlaceholderText("JSONPath，如 $.data.id") as HTMLInputElement).disabled).toBe(false);
+    expect(screen.getByTestId("prop-rule-add")).toBeTruthy();
   });
 
   // ── ④ 断言列表的面板级接线（切片进出正确，子控件行为归 assert.test.tsx）────
@@ -647,5 +800,21 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
     expect((screen.getByTestId("scene-fail-continue") as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByTestId("scene-cassert-add")).toBeTruthy();
     expect(screen.getByTestId("scene-cassert-del-0")).toBeTruthy();
+  });
+});
+
+describe("W5 场景级分段折叠", () => {
+  it("默认全展开；一键全部折叠/展开按场景写入偏好", () => {
+    localStorage.clear();
+    seed({ scenario: { id: "s1", name: "场景", version: 1, priority: "P1" } as never });
+    renderPanel();
+    const body = () => screen.getByTestId("scene-var-table").parentElement as HTMLElement;
+    expect(body().style.display).toBe("");
+    fireEvent.click(screen.getByTestId("scene-sections-collapse-all"));
+    expect(body().style.display).toBe("none");
+    expect(JSON.parse(localStorage.getItem("tp.ui.p1.scene.scenarioSections.s1")!).value).toEqual([]);
+    fireEvent.click(screen.getByTestId("scene-sections-expand-all"));
+    expect(body().style.display).toBe("");
+    localStorage.clear();
   });
 });

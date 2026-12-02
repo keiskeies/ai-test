@@ -1,11 +1,12 @@
 // 分享链接前端镜像（D202）。
 import { ApiErr, get, post } from "./client";
+import { siteOrigin } from "./systemParams";
 
 export type ShareLink = {
   id: string;
   token: string;
   share_path: string;
-  target_type: "report" | "plan_report" | "api_doc";
+  target_type: "report" | "plan_report" | "api_doc" | "perf_report";
   target_id: string;
   title: string;
   has_password: boolean;
@@ -17,7 +18,7 @@ export type ShareLink = {
 };
 
 export type SharePayload = {
-  type: "report" | "plan_report" | "api_doc";
+  type: "report" | "plan_report" | "api_doc" | "perf_report";
   title: string;
   report?: Record<string, unknown>;
   definition?: Record<string, unknown>;
@@ -47,7 +48,9 @@ export const shareApi = {
   },
 };
 
-/** 分享 URL：前端是 hash 路由，orchestrator 返回的是后端路径，页面地址得带 `#`。 */
+/** 分享 URL：前端是 hash 路由，orchestrator 返回的是后端路径，页面地址得带 `#`。
+ *  origin 走 siteOrigin()：管理员配了「当前站点 URL」就按它拼（反代/容器部署时浏览器 origin
+ *  不一定是外部入口），没配则仍是 window.location.origin。 */
 export function shareUrl(token: string): string {
-  return window.location.origin + "/#/share/" + encodeURIComponent(token);
+  return siteOrigin() + "/#/share/" + encodeURIComponent(token);
 }

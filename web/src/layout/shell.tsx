@@ -9,18 +9,13 @@
 // 主题开关、用户菜单、侧栏折叠状态。布局、滚动、菜单展开、折叠与响应式交给 ProLayout。
 //
 // 未开放模块仍保留诚实提示（不做假页面骗点击）：MCP/Skills = 二期仍未开放。
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ProLayout } from "@ant-design/pro-components";
-import { Dropdown, Input, Select, Space, Tooltip, Typography } from "antd";
-import {
-  AndroidOutlined, ApiOutlined, BellOutlined, BugOutlined, ClockCircleOutlined, CodeOutlined,
-  DatabaseOutlined, DesktopOutlined, ExperimentOutlined, FileTextOutlined,
-  HddOutlined, LayersOutlined, MoonOutlined, NodeIndexOutlined,
-  OrderedListOutlined, PanelLeftCloseOutlined, PanelLeftOpenOutlined,
-  ProfileOutlined, ProjectOutlined, RobotOutlined, ScheduleOutlined, SearchOutlined,
-  SettingOutlined, SparklesOutlined, SunOutlined, TableOutlined, TeamOutlined,
-  TerminalOutlined, ToolOutlined, UsergroupOutlined, UserOutlined,
-} from "../ui/icons";
+import { Dropdown, Select, Tooltip, Typography } from "antd";
+// D296：全局版本上下文（顶栏切换器与各列表页共用一份真相）
+import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
+import { versionApi, type VersionOption } from "../api/version";
+import { MoonOutlined, QuestionCircleOutlined, RobotOutlined, SearchOutlined, SunOutlined, UserOutlined } from "../ui/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
 import type { ProjectOut } from "../auth/store";
@@ -28,138 +23,18 @@ import { get } from "../api/client";
 import CommandPalette from "../components/CommandPalette";
 import ChangePasswordModal from "./ChangePasswordModal";
 import { useTheme } from "../ui/themeMode";
+import { metrics, tokensFor } from "../theme";
 import type { ThemePref } from "../ui/themeMode";
-
-type Leaf = { key: string; label: string; testid: string; to?: string; note?: string; icon: ReactNode };
-type Group = { key: string; label: string; icon: ReactNode; children: Leaf[] };
-/** ProLayout 的 route 项（只写我们用到的字段）。 */
-type RouteItem = { path: string; name: ReactNode; icon?: ReactNode; children?: RouteItem[] };
-
-// §11.1 模块树。图标语义按各自域挑（旧版：工作台=人、任务中心=文档、ADB=品牌标）。
-// 叶子一律带图标：无图标项 ProLayout 只留一个 display:none 的占位槽，17 个叶子的
-// 文字因此全贴在同一根左轨上，与分组标题只差字号（2026-11-22 审计实测）。
-const MENU: Group[] = [
-  {
-    key: "g-work",
-    label: "工作台",
-    icon: <TeamOutlined />,
-    children: [
-      { key: "home", label: "项目与工作台", testid: "nav-home", to: "/", icon: <ProjectOutlined /> },
-      { key: "bench", label: "Pilot 试验台", testid: "nav-bench", to: "/bench", icon: <ExperimentOutlined /> },
-    ],
-  },
-  {
-    key: "g-api",
-    label: "API 测试",
-    icon: <ApiOutlined />,
-    children: [
-      { key: "api", label: "接口管理", testid: "nav-api", to: "/api", icon: <CodeOutlined /> },
-      { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
-      { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
-      { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
-    ],
-  },
-  {
-    key: "g-ui",
-    label: "UI 测试",
-    icon: <DesktopOutlined />,
-    children: [
-      { key: "ui-elements", label: "元素库", testid: "nav-ui-elements", to: "/ui/elements", icon: <LayersOutlined /> },
-      { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", to: "/ui/cases", icon: <OrderedListOutlined /> },
-    ],
-  },
-  {
-    key: "g-adb",
-    label: "ADB 测试",
-    icon: <AndroidOutlined />,
-    children: [
-      { key: "adb-devices", label: "设备管理", testid: "nav-adb-devices", to: "/adb/devices", icon: <HddOutlined /> },
-      { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", to: "/adb/cases", icon: <TerminalOutlined /> },
-    ],
-  },
-  {
-    // D191：补 MS 的「测试跟踪」一级；D193 功能用例本体已落地（评审仍在后续批次）。
-    key: "g-tracking",
-    label: "测试跟踪",
-    icon: <BugOutlined />,
-    children: [
-      { key: "cases", label: "功能用例", testid: "nav-cases", to: "/functional/cases", icon: <OrderedListOutlined /> },
-      { key: "defects", label: "缺陷管理", testid: "nav-defects", to: "/defects", icon: <BugOutlined /> },
-      { key: "reviews", label: "用例评审", testid: "nav-reviews", to: "/reviews", icon: <ProfileOutlined /> },
-    ],
-  },
-  {
-    key: "g-task",
-    label: "任务中心",
-    icon: <ProfileOutlined />,
-    children: [
-      { key: "task-center", label: "任务中心", testid: "nav-task-center", to: "/task-center", icon: <ClockCircleOutlined /> },
-      { key: "runs", label: "运行记录", testid: "nav-runs", to: "/runs", icon: <ClockCircleOutlined /> },
-      { key: "plans", label: "测试计划", testid: "nav-plans", to: "/plans", icon: <TableOutlined /> },
-      { key: "reports", label: "报告中心", testid: "nav-reports", to: "/reports", icon: <FileTextOutlined /> },
-      { key: "cron", label: "定时任务", testid: "nav-cron", to: "/schedules", icon: <ScheduleOutlined /> },
-    ],
-  },
-  {
-    key: "g-sys",
-    label: "系统设置",
-    icon: <SettingOutlined />,
-    children: [
-      { key: "settings", label: "项目与成员", testid: "nav-settings", to: "/settings", icon: <UsergroupOutlined /> },
-      // D270：组织是平台级分组层，不依赖当前项目——独立成页，组织管理员（非系统管理员）
-      // 也有入口；此前只挂在设置页的系统管理员 Tab 下，组织管理员界面是死路。
-      { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined /> },
-      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
-      { key: "mcp", label: "MCP 服务", testid: "nav-mcp", to: "/settings/mcp", icon: <ToolOutlined /> },
-      { key: "skills", label: "Skills", testid: "nav-skills", to: "/settings/skills", icon: <SparklesOutlined /> },
-      { key: "notify", label: "通知渠道", testid: "nav-notify", to: "/notify/channels", icon: <BellOutlined /> },
-    ],
-  },
-];
-
-const ROUTES: Record<string, string> = {};
-for (const g of MENU) for (const l of g.children) if (l.to) ROUTES[l.key] = l.to;
-const PATH_TO_KEY: Record<string, string> = Object.fromEntries(
-  Object.entries(ROUTES).map(([k, p]) => [p, k]),
-);
-// 详情页按前缀回落到所属列表项（否则侧栏在详情页上「什么都不选中」）。
-const PREFIX_TO_KEY: Array<[string, string]> = [
-  ["/scene/", "scene"], ["/reports/", "reports"], ["/plans/", "plans"], ["/plan-reports/", "plans"],
-  ["/ui/cases/", "ui-cases"], ["/adb/cases/", "adb-cases"], ["/defects/", "defects"],
-  ["/functional/cases/", "cases"], ["/reviews/", "reviews"],
-];
-function currentKey(pathname: string): string {
-  const exact = PATH_TO_KEY[pathname];
-  if (exact) return exact;
-  const hit = PREFIX_TO_KEY.find(([p]) => pathname.startsWith(p));
-  return hit ? hit[1] : "home";
-}
-
-/** ProLayout 的菜单数据。未开放项给伪路径 `/_disabled/<key>`，由 menuItemRender 拦下。 */
-function menuRoutes(isSysAdmin: boolean): RouteItem[] {
-  return MENU.map((g) => ({
-    path: "/" + g.key,
-    name: g.label,
-    icon: g.icon,
-    children: g.children
-      // D165 §11.5.1「按钮级权限点隐藏(非禁用)」：通知渠道是平台级配置，非系统管理员留入口
-      // 只会引入恒 403 的页。路由本身不藏：直访仍进得去，页面给诚实空态。
-      .filter((l) => l.key !== "notify" || isSysAdmin)
-      .map((l) => ({
-        path: l.to ?? "/_disabled/" + l.key,
-        icon: l.icon,
-        // 未开放项走 antd 原生 disabled：整行（图标+文字）降到 disabled 态、光标 not-allowed，
-        // 不靠 hover 才知道它点不动（2026-11-22 审计：此前 text-2/opacity1 与可用项无差别）。
-        // 诚实口径不变：note 文案仍在 name 的 Tooltip 上，且 disabled 项 onClick 不进路由。
-        disabled: Boolean(l.note),
-        name: (
-          <span data-testid={l.testid}>
-            {l.note ? <Tooltip title={l.note}><span>{l.label}</span></Tooltip> : l.label}
-          </span>
-        ),
-      })),
-  }));
-}
+// 菜单树与它的派生（路由表/当前项/面包屑前缀）在 navMenu：面包屑层级必须与侧栏同源。
+import { ROUTES, currentKey, menuRoutes, trailFor } from "./navMenu";
+import HeaderCrumbs from "./HeaderCrumbs";
+// D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
+import InboxBell from "./InboxBell";
+import { initInboxPolling } from "../shared/inboxStore";
+// 系统参数（site_url / help_url）：登录壳挂载时拉一次，供分享/Mock 地址与顶栏帮助入口消费。
+import { bootstrapSiteUrl, useSiteUrl } from "../api/systemParams";
+// D318：项目应用开关（关掉即从侧栏/分享/脑图入口消失）——口径与消费点见 shared/projectApps.ts。
+import { bootstrapProjectApps, useAppEnabledFn } from "../shared/projectApps";
 
 const SIDER_KEY = "tp_sider_collapsed";
 const THEME_ORDER: ThemePref[] = ["system", "light", "dark"];
@@ -170,18 +45,24 @@ function ProjectSwitcher() {
   const [opts, setOpts] = useState<ProjectOut[]>([]);
   // 失败要留痕：下拉空了会露 antd 的「暂无数据」——对正在项目里的人说「你没有项目」。
   const [failed, setFailed] = useState(false);
+  // 列表到货前不能判「当前项目不在这批里」：那一帧会把好的项目也判成失效。
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     get<{ items: ProjectOut[] }>("/projects?size=200")
       .then((r) => { setFailed(false); setOpts(r.items); })
-      .catch(() => setFailed(true));
+      .catch(() => setFailed(true))
+      .finally(() => setLoaded(true));
   }, [project]);
+  // 快照里的项目不在服务端列表里 = 它已经被删/你已被移出（2026-11-25：顶栏因此显示过
+  // 一串 uuid）。这时不拿 uuid 充当「项目名」，直接说清楚要重选；清快照由 bootstrap 做。
+  const gone = loaded && !!project && !opts.some((o) => o.id === project.id);
   return (
-    <div data-testid="project-switcher" style={{ minWidth: 220 }}>
+    <div data-testid="project-switcher" className="tp-project-switcher">
       <Select
         style={{ width: "100%" }}
         variant="filled"
-        placeholder="选择项目"
-        value={project?.id}
+        placeholder={gone ? "当前项目已失效，请重新选择" : "选择项目"}
+        value={gone ? undefined : project?.id}
         options={opts.map((o) => ({ value: o.id, label: o.name }))}
         notFoundContent={failed
           ? "项目列表没取到，可能是网络不通——当前项目照常可用，重新进入本页可重试"
@@ -192,6 +73,38 @@ function ProjectSwitcher() {
         }}
       />
     </div>
+  );
+}
+
+/** 全局版本切换（D296）：整棵列表的「当前版本」。
+ *
+ *  - 默认「全部版本」（不参与筛选）——一进项目就筛成某个版本，会让人以为项目没数据；
+ *  - 只在有候选时出现（版本管理关掉/无权限 → 不画一个空壳）；
+ *  - 与页面内的版本控件读写同一个 store（shared/globalVersion），不并存两套真相。
+ */
+function VersionSwitcher() {
+  const { project } = useAuth();
+  const pid = project?.id ?? null;
+  const versionId = useCurrentVersion(pid);
+  const setVersion = useGlobalVersion((s) => s.setVersion);
+  const bind = useGlobalVersion((s) => s.bind);
+  const [opts, setOpts] = useState<VersionOption[]>([]);
+
+  // 进项目时重置（项目换了，上一个项目的版本 id 只会筛出空列表）
+  useEffect(() => { if (pid) bind(pid); }, [pid, bind]);
+  useEffect(() => {
+    if (!pid) { setOpts([]); return; }
+    void (async () => {
+      try { setOpts(await versionApi.options(pid)); } catch { setOpts([]); }
+    })();
+  }, [pid]);
+
+  if (!pid || opts.length === 0) return null;
+  return (
+    <Select data-testid="global-version" style={{ minWidth: 150 }} variant="filled" allowClear
+      placeholder="全部版本" value={versionId ?? undefined}
+      options={opts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))}
+      onChange={(v) => setVersion(v ?? null)} />
   );
 }
 
@@ -210,21 +123,51 @@ function ThemeToggle() {
   );
 }
 
+/** 顶栏帮助入口：管理员在「系统参数」配了 help_url 才出现，新标签打开；没配就不画。 */
+function HelpEntry() {
+  const helpUrl = useSiteUrl((s) => s.helpUrl);
+  if (!helpUrl) return null;
+  return (
+    <Tooltip title="帮助文档">
+      <a className="tp-iconbtn" data-testid="shell-help" href={helpUrl} target="_blank" rel="noopener noreferrer"
+        aria-label="帮助文档" style={{ display: "inline-flex", alignItems: "center" }}>
+        <QuestionCircleOutlined size={17} />
+      </a>
+    </Tooltip>
+  );
+}
+
 export default function Shell() {
   const nav = useNavigate();
   const loc = useLocation();
-  const { user, logout } = useAuth();
+  const { user, logout, project } = useAuth();
+  // 顶栏/侧栏/内容区的底色与高度交给 ProLayout 的 layout token（见下方 token={{}}）：
+  // 这些值本来就在 theme.ts 里，按当前模式现取，不另抄一份 hex。
+  const mode = useTheme((s) => s.mode);
+  const t = tokensFor(mode);
   const selectedKey = currentKey(loc.pathname);
+  // 系统参数只拉一次（403 静默）：非管理员读不到就是空，地址回落浏览器 origin。
+  useEffect(() => { void bootstrapSiteUrl(); }, []);
+  // D329：未读数轮询挂在壳层而不是消息中心页——铃铛在各页顶栏都要有数，
+  // 挂在页面里会出现「人在缺陷页、铃铛永远 0」。返回的 cleanup 必须接住：
+  // 壳层随登录重建，不接就是每次重新登录多一条 30s 定时器。
+  useEffect(() => initInboxPolling(), []);
+  // D318：项目应用开关按项目拉一次（侧栏/分享/脑图共读这份）。
+  // 与 bootstrapSiteUrl 的区别是它必须跟着项目走——上一项目的开关答不了新项目的问题。
+  const pid = project?.id ?? null;
+  useEffect(() => { void bootstrapProjectApps(pid); }, [pid]);
+  // 开关读取交给 menuRoutes 做筛子；「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处。
+  const appEnabled = useAppEnabledFn(pid);
   // 侧栏折叠状态按浏览器记（设备偏好，不存服务端）。
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(SIDER_KEY) === "1"; } catch { return false; }
   });
-  const toggleCollapsed = (): void => {
+  const toggleCollapsed = useCallback((): void => {
     setCollapsed((c) => {
       try { localStorage.setItem(SIDER_KEY, c ? "0" : "1"); } catch { /* 只影响本次 */ }
       return !c;
     });
-  };
+  }, []);
   // 浮层开关只有这一个 state：open 是显隐，nonce 是「这一次唤起」的实例键（理由见旧版注释）。
   const [palette, setPalette] = useState({ open: false, nonce: 0 });
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -235,14 +178,23 @@ export default function Shell() {
   // Ctrl+K / ⌘K 全局唤起（§11.4.19）。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && k === "k") {
         e.preventDefault();
         setPalette((p) => (p.open ? { ...p, open: false } : { open: true, nonce: p.nonce + 1 }));
+      } else if ((e.ctrlKey || e.metaKey) && k === "b") {
+        // VS Code 同款：Ctrl/⌘+B 切侧栏（不劫持输入框里的 b）
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.("input, textarea, select, [contenteditable='true'], .monaco-editor")) return;
+        e.preventDefault();
+        toggleCollapsed();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [toggleCollapsed]);
+
+  const closePalette = useCallback(() => setPalette((p) => ({ ...p, open: false })), []);
 
   const userMenu = (
     <Dropdown
@@ -263,10 +215,11 @@ export default function Shell() {
         },
       }}
     >
-      <Space data-testid="user-menu" size={8} style={{ cursor: "pointer" }}>
+      <button type="button" data-testid="user-menu" className="tp-user-menu"
+        aria-label={"用户菜单：" + (user?.name ?? "未登录")}>
         <span className="tp-avatar" aria-hidden><UserOutlined size={14} /></span>
         <Typography.Text className="tp-text-md" strong>{user?.name}</Typography.Text>
-      </Space>
+      </button>
     </Dropdown>
   );
 
@@ -274,36 +227,77 @@ export default function Shell() {
     <>
       <ProLayout
         title="TestPilot"
-        logo={<span className="tp-logo-mark"><RobotOutlined size={15} /></span>}
+        // 侧栏折叠入口收进顶栏左侧 logo 区（业主 2026-11-26 裁定）：
+        // 用 ProLayout 的 onMenuHeaderClick 官方钩子，整块 logo/title 都可点；
+        // 操作区不再单列一个折叠图标钮。
+        logo={
+          <span className="tp-logo-mark" data-testid="sider-toggle" role="button" tabIndex={0}
+            title={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            aria-expanded={!collapsed}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                toggleCollapsed();
+              }
+            }}>
+            <RobotOutlined size={15} />
+          </span>
+        }
+        onMenuHeaderClick={toggleCollapsed}
         // mix + splitMenus=false：全宽顶栏（logo/操作区）+ 左侧整棵菜单。
         // `side` 会把 actionsRender 全部塞进侧栏底部（实测：项目切换/搜索/用户名挤在左下角），
         // `mix` 默认把一级菜单拆到顶栏，splitMenus=false 关掉拆分，菜单仍留在侧栏。
         layout="mix"
         splitMenus={false}
         navTheme="light"
-        siderWidth={208}
+        // ProLayout 的顶栏/侧栏底色与高度走它自己的 layout token，而不是事后用 CSS
+        // + !important 去压：那份样式是运行时 cssinjs 注入的（在 styles.css 之后），
+        // 覆盖它要么 !important、要么拼特异性，两种都会在升级时悄悄失效。
+        // token 是官方入口，改版也不必回头改这一层。
+        token={{
+          bgLayout: t.bg.layout,
+          header: {
+            colorBgHeader: t.bg.container,
+            colorBgScrollHeader: t.bg.container,
+            heightLayoutHeader: metrics.topbarH,
+          },
+          sider: { colorMenuBackground: t.bg.container },
+          pageContainer: { colorBgPageContainer: t.bg.layout },
+        }}
+        // W4：侧栏宽度只从 metrics 拿（CSS 变量与 JS prop 不再各写一份 208）
+        siderWidth={metrics.siderW}
+        // 折叠态的 sider 占位块宽度覆盖见 styles.css（ProLayout 把 collapsedWidth=64
+        // 硬编码在 SiderMenu.js 里，prop 传不进去；且 React 侧不认这个 prop）。
         fixSiderbar
         fixedHeader
         collapsed={collapsed}
         onCollapse={setCollapsed}
-        // 官方折叠钮默认在侧栏底部（业主明确否掉）；关掉，用顶栏最左的自有按钮。
+        // 官方折叠钮默认在侧栏底部（业主明确否掉）；关掉，折叠统一走 logo 区。
         collapsedButtonRender={false}
         // 顶栏已有 logo/title，侧栏不再重复一份。
         menuHeaderRender={false}
-        // 菜单：默认全展开（诚实标注一眼可见）、不自动收起其它分组。
-        // type=group：一级节点画成「分组标签 + 分隔线」（非可折叠 submenu）——
-        // ① ProLayout 的叶子图标只在 group 模式渲染（BaseMenu: hasIcon = level===0
-        //    || isGroup && level===1），普通 submenu 下叶子图标槽恒 display:none；
-        //    ② 全展开布局里 submenu 的折叠箭头是冗余 affordance（默认永远展开）；
-        //    ③ 折叠态组间留 4px 分隔。
-        // collapsedShowGroupTitle 在 group 模式下**不生效**（2026-11-22 复测）：折叠轨 6 个
-        // .ant-menu-item-group-title 实测 display:none、宽高 0——没有分组图标也没有悬浮飞层，
-        // 17 个叶子平铺成一条 56px 图标轨。它只作用于 submenu，别再指望它撑折叠态分组语义。
-        menu={{ type: "group", defaultOpenAll: true, autoClose: false, locale: false, collapsedShowGroupTitle: true }}
-        // 顶部面包屑与页面标题重复，关掉（页面标题由 PageHeader 负责）。
+        // 菜单形态跟随折叠态（2026-11-26 业主裁定）：
+        // - 展开：type=group——一级画成「分组标签 + 分隔线」（非可折叠 submenu）。
+        //   ① 叶子图标只在 group 模式渲染（BaseMenu: hasIcon = level===0 || isGroup && level===1），
+        //      submenu 下叶子图标槽恒 display:none，17 个叶子文字全贴同一根左轨；
+        //   ② 全展开布局里 submenu 的折叠箭头是冗余 affordance（默认永远展开）；
+        //   ③ 折叠态组间留 4px 分隔。
+        // - 折叠：type=sub——只留 6 枚一级分组图标（一级恒有图标），hover 出 antd 原生
+        //   飞层列子项。group 模式做不到这件事：collapsedShowGroupTitle 在 group 下实测
+        //   无效，折叠轨 6 个 .ant-menu-item-group-title 全 display:none、宽高 0，
+        //   既无分组图标也无飞层，17 个叶子平铺成一条图标轨（2026-11-22 复测）。
+        // defaultOpenAll 在 sub 模式折叠态不生效为「飞层常开」：antd inline-collapsed
+        // 的 submenu 一律走 popup，点/悬停才出（实测见下方 submenu 飞层验证）。
+        menu={{ type: collapsed ? "sub" : "group", defaultOpenAll: true, autoClose: false, locale: false, collapsedShowGroupTitle: true }}
+        // 面包屑改由我们自己画（HeaderCrumbs）：ProLayout 自带的只认 route.name，
+        // 而详情页的尾节点来自页面声明（PageHead），框架那条链路拿不到。
+        // 位置仍是官方钩子 headerContentRender——插在品牌区与全局操作区之间，
+        // 不自己写一层 div 去蹭 header 的 flex（那会与 logo/actions 抢行宽）。
         breadcrumbRender={false}
+        headerContentRender={() => <HeaderCrumbs trail={trailFor(loc.pathname)} />}
         location={{ pathname: ROUTES[selectedKey] ?? loc.pathname }}
-        route={{ path: "/", routes: menuRoutes(Boolean(user?.is_system_admin)) }}
+        route={{ path: "/", routes: menuRoutes(Boolean(user?.is_system_admin), appEnabled) }}
         menuItemRender={(item, dom) => {
           const to = item.path && !item.path.startsWith("/_disabled") ? item.path : undefined;
           return (
@@ -314,31 +308,24 @@ export default function Shell() {
           );
         }}
         actionsRender={() => [
-          <Tooltip key="sider" title={collapsed ? "展开侧栏" : "收起侧栏"}>
-            <button type="button" className="tp-iconbtn" data-testid="sider-toggle"
-              aria-label={collapsed ? "展开侧栏" : "收起侧栏"} onClick={toggleCollapsed}>
-              {collapsed ? <PanelLeftOpenOutlined size={16} /> : <PanelLeftCloseOutlined size={16} />}
+          <ProjectSwitcher key="project" />,
+          <VersionSwitcher key="version" />,
+          <Tooltip key="search" title="全局快捷查找（⌘/Ctrl+K）">
+            {/* 原生 button，不是只读 Input：它天生只做一件事——唤起命令面板。
+                此前用 readOnly 的 Input 伪装，光标、选区、满键盘可聚焦让它看着能打字，
+                点进去却只是弹面板，是"玩具感"来源之一。原生 button 自带 Enter/Space、
+                焦点环与 role=button，不需要额外补 tabIndex / onKeyDown。 */}
+            <button type="button" data-testid="shell-search" className="tp-shell-search"
+              aria-label="全局快捷查找，打开搜索面板"
+              onClick={() => setPalette((p) => ({ open: true, nonce: p.nonce + 1 }))}>
+              <SearchOutlined className="tp-shell-search-icon" />
+              <span className="tp-shell-search-placeholder">搜索接口 / 场景 / 用例</span>
+              <kbd className="tp-shell-kbd">Ctrl K</kbd>
             </button>
           </Tooltip>,
-          <ProjectSwitcher key="project" />,
-          <Tooltip key="search" title="全局快捷查找（⌘/Ctrl+K）">
-            <Input data-testid="shell-search" prefix={<SearchOutlined />}
-              placeholder="搜索接口 / 场景 / 用例"
-              readOnly variant="filled"
-              suffix={<span className="tp-text-xs tp-mono" style={{ color: "var(--tp-text-3)" }}>Ctrl K</span>}
-              // flex 0 1 260：顶栏是 flex 行，此前只有 width:260 而 shrink 默认 1，
-              // 1366 视口实测被挤到 187.7——写了宽度却从不生效。显式给出基准与地板，
-              // 挤到 168（只读触发框，占位文案截断不影响点击）为止。
-              style={{ flex: "0 1 260px", minWidth: 168, cursor: "pointer" }}
-              onClick={() => setPalette((p) => ({ open: true, nonce: p.nonce + 1 }))}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  setPalette((p) => ({ open: true, nonce: p.nonce + 1 }));
-                }
-              }} />
-          </Tooltip>,
           <ThemeToggle key="theme" />,
+          <InboxBell key="inbox" />,
+          <HelpEntry key="help" />,
           <span key="user">{userMenu}</span>,
         ]}
         contentStyle={{ padding: 0 }}
@@ -347,8 +334,9 @@ export default function Shell() {
           <Outlet />
         </div>
       </ProLayout>
-      <CommandPalette key={palette.nonce} open={palette.open}
-        onClose={() => setPalette((p) => ({ ...p, open: false }))} />
+      {/* nonce 只是「这一次唤起」的实例键（进入 effect 重置）；不拿它当 React key，
+          否则每次打开都换实例，焦点还原抓到的是浮层自己而不是触发元素。 */}
+      <CommandPalette open={palette.open} onClose={closePalette} />
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
     </>
   );

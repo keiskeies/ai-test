@@ -172,6 +172,9 @@ async def _resolve(client, session, pid, cid, uid=None, uname="", perms=None):
 
     spec = REGISTRY.get("ui_case_resolve")
     assert spec is not None, "ui_case_resolve 未注册（debug_services 没 import 进 create_app？）"
+    # 合成身份（D372 白名单在册）：uid 从未有调用方传真 id ⇒ user_id="u" 不是任何库里的人，
+    # 管理员标志与 {"*"} 是这个假人的定义、不是对真人的断言。若将来传入真实 user.id，
+    # 这两行必须跟着改成从库里读（否则 test_d372_no_fabricated_admin.py 的白名单不再成立）。
     ctx = ServiceCtx(entry="http", user_id=uid or "u", user_name=uname,
                      is_system_admin=True, perms=perms if perms is not None else {"*"},
                      db=session)

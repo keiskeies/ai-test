@@ -20,6 +20,12 @@ export interface DebugResult {
   elapsed_ms: number;
   error: string | null;
   assertions: Array<Record<string, unknown>>;
+  /**
+   * D356：用例提取器取到的变量。三态必须分得开（后端 DebugOut.extracted 就按这三态给）：
+   * `undefined`/`null` = 这条用例没配提取器；`{}` = 配了但任一条没取到（成套作废）；
+   * 有键 = 取到了。合成一态会让「没配」与「全没取到」在界面上长得一样。
+   */
+  extracted?: Record<string, string> | null;
   env_name: string | null;
 }
 
@@ -157,6 +163,28 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
             </Card>
           ))}
         </div>
+      )}
+      {/* D356 提取变量回显：「提取到了什么」必须当场看得见（台账 §165.2 的口径：回显是
+          底线证据，看不见等于没执行）。三态分着说，合成一态就是把「没配」演成「全没取到」：
+          null/undefined = 这条用例没配提取器（整块不画）；{} = 配了但任一条没取到 ⇒ 成套作废，
+          具体差在哪一句在上面的断言卡里（提取失败行就落在那张表里）。 */}
+      {result.extracted != null && (
+        Object.keys(result.extracted).length === 0
+          ? (
+            <Alert type="warning" showIcon data-testid="debug-extract-empty" style={{ marginBottom: 12 }}
+              message="本次一条变量都没写回：提取器任一条取不到就成套作废（成功的几条也不写）"
+              description="原因见上面标红的提取行。变量表保持本次执行前的值，下一步读到的还是旧值。" />
+          )
+          : (
+            <div data-testid="debug-extract-vars" style={{ marginBottom: 12 }}>
+              <Typography.Text type="secondary" className="tp-text-sm">提取到的变量</Typography.Text>
+              {Object.entries(result.extracted).map(([k, v]) => (
+                <div className="tp-text-sm" key={k}>
+                  <Typography.Text code>{"${" + k + "}"}</Typography.Text> = {String(v)}
+                </div>
+              ))}
+            </div>
+          )
       )}
       <Collapse size="small" items={[
         { key: "body", label: "响应体" + (result.truncated ? "（已截断）" : "") , children: (

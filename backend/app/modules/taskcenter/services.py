@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import column, func, or_, select, table
+from sqlalchemy import JSON, column, delete, func, insert, or_, select, table, update
 
-from app.core.config import get_settings
+from app.core.config import get_settings, resolve_repo_path
+from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate_page
 from app.core.eventbus import get_bus
 from app.core.registry import REGISTRY
@@ -27,7 +29,35 @@ RUN = table(
     column("elapsed_ms"), column("error"), column("created_by"), column("created_at"),
     column("started_at"), column("finished_at"), column("cancel_requested"), column("stats"),
 )
-STEP = table("run_step_result", column("run_id"), column("status"))
+# D381 首刀：STEP 只反射 run_id/status 两列够数代价；D389 搬冷表要照 run_step_result
+# 步骤引用面逐列取（§210.61.17 fact2：扩的是 STEP 不是 RUN），补到 10 列。
+STEP = table(
+    "run_step_result",
+    column("run_id"), column("step_key"), column("row_no"), column("kind"),
+    column("status"), column("parent_step_key"), column("subject_name"),
+    column("attempts"), column("elapsed_ms"), column("row_total"),
+)
+# 制品表反射补 ref（D389 提交后删盘字节要按 ref 拼路径；count 腿只用 run_id，扩列不打红它）。
+ARTIFACT = table("run_artifact", column("run_id"), column("id"), column("ref"))
+# D389 冷表 run_archive：镜像 run_step_result 的步骤引用面 10 列（复合 PK run_id/step_key/row_no
+# 前 3 列），taskcenter 走表名反射写（不 import execution ORM，守独立性契约 §210.61.8）。
+RUN_ARCHIVE = table(
+    "run_archive",
+    column("run_id"), column("step_key"), column("row_no"), column("kind"),
+    column("status"), column("parent_step_key"), column("subject_name"),
+    column("attempts"), column("elapsed_ms"), column("row_total"),
+)
+# D389 保留期全局单值住 kv_setting（§210.61.7 表名反射，不 import schedule 的 KvSetting ORM）；
+# value 列是 JSON 列（照 schedule KvSetting 的 value=JSON），反射须显式带 JSON 类型：写腿自动
+# json 序列化、读腿自动反序列化（否则裸 int 绑进 JSON 列报 3140 非 JSON 文本）；insert 腿要显式
+# 给 id/created_at/updated_at（0021 建表这三列无 server_default，§210.61.8 末条）。
+KV_SETTING = table(
+    "kv_setting", column("key"), column("value", JSON),
+    column("id"), column("created_at"), column("updated_at"),
+)
+# 蓝图 §8.8 的默认保留期；kv_setting 缺行/非 int 时回落这个值（§210.61.7）。D381 播种不插全局行
+# ⇒ 回落恒 90，D381 7 腿零回归（§210.61.15a）。
+_RETENTION_DEFAULT_DAYS = 90
 
 # D239：任务中心高级搜索（D47-a 三件套铺到本页）。字段白名单只收 run_record 上
 # **真实存在且用户看得懂**的列：
@@ -127,7 +157,10 @@ async def task_summary(payload: schemas.TaskSummaryIn, ctx) -> schemas.TaskSumma
         RUN.c.project_id == payload.project_id).group_by(RUN.c.status))).all()
     counts = {s: int(n) for s, n in rows}
     passed = counts.get("passed", 0)
-    executed = passed + counts.get("failed", 0) + counts.get("error", 0)
+    # 已执行 = 未通过 + 误报 + 通过（口径同 MS 的 executedCount）：误报计「跑过了」，
+    # 不计通过，所以它进 executed、不进分子 ⇒ 通过率不被已知问题稀释，也不被藏起来。
+    executed = (passed + counts.get("failed", 0) + counts.get("error", 0)
+                + counts.get("fake_error", 0))
     avg = (await ctx.db.execute(select(func.avg(RUN.c.elapsed_ms)).where(
         RUN.c.project_id == payload.project_id,
         RUN.c.status.in_(TERMINAL),
@@ -136,7 +169,7 @@ async def task_summary(payload: schemas.TaskSummaryIn, ctx) -> schemas.TaskSumma
         total=sum(counts.values()), queued=counts.get("queued", 0),
         running=counts.get("running", 0), passed=passed,
         failed=counts.get("failed", 0), error=counts.get("error", 0),
-        cancelled=counts.get("cancelled", 0),
+        cancelled=counts.get("cancelled", 0), fake_error=counts.get("fake_error", 0),
         active=counts.get("queued", 0) + counts.get("running", 0),
         pass_rate=round(passed * 100.0 / executed, 2) if executed else 0,
         avg_elapsed_ms=int(avg) if avg is not None else None,
@@ -245,12 +278,23 @@ async def task_stop(payload: schemas.TaskStopIn, ctx) -> schemas.TaskStopOut:
 )
 async def task_rerun(payload: schemas.TaskRerunIn, ctx) -> schemas.TaskRerunOut:
     await ensure_project_access(ctx, payload.project_id)
-    ctx.require("task:center:rerun")
+    # D337：这里原本写 `task:center:rerun`——树上没有这一位（装饰器、权限树、前端按钮
+    # 三处都是 `task:center:run`）。后果不是「严」而是「死」：角色编辑器里勾不到，
+    # 内置模板靠 `*` 兜住所以看不出来，自定义角色永远拿不到重跑，一旦被拒就报一个
+    # 界面上不存在的权限名。真正的执行能力在派发目标身上（scenario_run / ui_case_run /
+    # adb_case_run 各自 ctx.require 自己域的 run 位），所以这行不需要第二把新钥匙。
+    ctx.require("task:center:run")
     assert ctx.db is not None
     r = await _run(ctx.db, payload.project_id, payload.run_id)
     if r.subject_type == "scenario":
         spec = REGISTRY.get("scenario_run")
-        body = {"project_id": payload.project_id, "scenario_id": r.subject_id, "env_id": r.env_id}
+        # D384：重跑**不转发** r.env_id。run 行的 env_id 是「出生时请求的环境」快照、不参与
+        # 执行（见 execution/models.py env_id 注释）。这里更硬的一条：taskcenter 的表名反射
+        # 投影（本文件顶部 RUN = table(...)）只列 env_name、**没有 env_id** 列——`r.env_id`
+        # 直接在 core row 上抛 AttributeError，场景重跑整条 500（latent，此前无测试走到这分支）。
+        # 重跑应跟场景**当前**绑定走：scenario_run 缺省 payload.env_id 时取 s.env_id，恰是
+        # 引擎真实读的那份。ui_case/adb_case 分支本就不带 env，scenario 与它们对齐。
+        body = {"project_id": payload.project_id, "scenario_id": r.subject_id}
     elif r.subject_type == "ui_case":
         spec = REGISTRY.get("ui_case_run")
         body = {"project_id": payload.project_id, "case_id": r.subject_id}
@@ -312,3 +356,169 @@ async def task_batch_stop(payload: schemas.TaskBatchStopIn, ctx) -> schemas.Task
         out.stopped += 1
         out.stopped_ids.append(rid)
     return out
+
+
+async def _resolve_retention_days(ctx, requested: int | None) -> int:
+    """保留期解析（§210.61.7）：显式 requested（正整数）用那个窗；缺省读全局 kv_setting
+    `report_retention_days`（缺行/非 int 回落 90）。首刀 preview 的硬编码 90 换成此共享
+    resolver，D381 缺省腿行为不变（kv 无行→90）。
+    """
+    if requested is not None:
+        return requested
+    val = (await ctx.db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == "report_retention_days")
+    )).scalar()
+    if isinstance(val, int):
+        return val
+    return _RETENTION_DEFAULT_DAYS
+
+
+@service(
+    perm="task:center:read", effect="read", name="retention_preview",
+    description="报告保留期 dry-run：预览按当前保留期有多少终态 run 及其明细/制品将进冷表（不删除）",
+    http={"method": "GET", "path": "/task-center/retention-preview", "tags": ["task"]},
+)
+async def retention_preview(payload: schemas.RetentionPreviewIn, ctx) -> schemas.RetentionPreviewOut:
+    """D381 首刀：蓝图 §8.8 的保留期承诺只做**读侧预览**，不碰 kv_setting 也不删。
+
+    三条口径（都钉在 test_d381_retention_preview.py）：
+    - 「终态」用 schemas.TERMINAL（D386 的权威桶，不手抄词表）；queued/running 永不进
+      保留期（它们没有 finished_at，就算误进 status 过滤也会被 cutoff 排除）。
+    - 「将清理」= finished_at 早过 cutoff（cutoff = now - 保留期天）。finished_at 是
+      **朴素 UTC**（execution/services.py:145 `now(UTC).replace(tzinfo=None)`），所以
+      now 也取朴素 UTC 相减，两边同一时区域。
+    - 明细/制品两条腿按「将清理的 run 集合」计数（蓝图 §8.8 删除面＝明细转冷表＋制品
+      随保留期任务清），run 行本身、明细、制品三数各自报，调用方看清的是**代价**不是
+      一个笼统的「N 条」。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("task:center:read")
+    assert ctx.db is not None
+    days = await _resolve_retention_days(ctx, payload.retention_days)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    cutoff = now - timedelta(days=days)
+    terminal = (RUN.c.status.in_(TERMINAL), RUN.c.project_id == payload.project_id)
+    archive_pred = (*terminal, RUN.c.finished_at.is_not(None), RUN.c.finished_at < cutoff)
+    total = int((await ctx.db.execute(
+        select(func.count()).select_from(RUN).where(*terminal))).scalar_one() or 0)
+    would = int((await ctx.db.execute(
+        select(func.count()).select_from(RUN).where(*archive_pred))).scalar_one() or 0)
+    archive = select(RUN.c.id).where(*archive_pred)
+    # 明细/制品两条腿按「将清理的 run 集合」计数（蓝图 §8.8 删除面＝明细转冷表＋制品
+    # 随保留期任务清）；标量子查询空时 IN () 在 MySQL 上不报错但 0 命中，仍各出 0。
+    steps = int((await ctx.db.execute(
+        select(func.count()).select_from(STEP).where(STEP.c.run_id.in_(archive)))).scalar_one() or 0)
+    artifacts = int((await ctx.db.execute(
+        select(func.count()).select_from(ARTIFACT).where(ARTIFACT.c.run_id.in_(archive)))).scalar_one() or 0)
+    return schemas.RetentionPreviewOut(
+        retention_days=days, cutoff=cutoff.isoformat(), terminal_total=total,
+        would_archive=would, would_archive_steps=steps, would_archive_artifacts=artifacts,
+        note="dry-run：仅预览将清理数量，不删除任何 run/明细/制品；删除需二次确认（第二刀）")
+
+
+@service(
+    perm="task:center:manage", effect="write", name="retention_cleanup",
+    description="报告保留期真清理：某项目终态 run 超保留期→明细转冷表 run_archive＋删热表明细/制品＋提交后删盘字节",
+    http={"method": "POST", "path": "/task-center/retention-cleanup", "tags": ["task"]},
+)
+async def retention_cleanup(payload: schemas.RetentionCleanupIn, ctx) -> schemas.RetentionCleanupOut:
+    """D389 第二刀：首刀只读预览的那把尺＋真删除。蓝图 §8.8 三件事——
+    ① 步骤明细转冷表 run_archive；② 明细删（热表 run_step_result/run_artifact）；
+    ③ 报告列表与统计永久保留（run_record 行**不删**，§210.61.18 第 1/3 点）。
+
+    搬删序＝一个 DB 事务（逐步骤行 insert 冷表→删两张热表→commit，任一步抛错整体回滚，
+    热表/冷表不出「明细删了冷表没搬」的中间态），提交**之后**再 best-effort 删盘字节
+    （磁盘 unlink 非事务、不可回滚，排 commit 后＝「DB 已一致落库，再尽力清盘」；越界 ref
+    进 skipped_bad_ref 不删、不回滚，§210.61.6）。幂等靠「要搬的 run 集从热表选、但排除已
+    进冷表的（run_id NOT IN run_archive）」：二次清理这些 run 被滤掉，报全 0（§210.61.8）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("task:center:manage")
+    assert ctx.db is not None
+    days = await _resolve_retention_days(ctx, payload.retention_days)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    cutoff = now - timedelta(days=days)
+    # 二次确认门：前端把「保留期预览」回执的保留期天数回填到执行钮，不符 409（防无差别删）。
+    if payload.confirm_retention_days != days:
+        raise ApiError("confirm_mismatch", "确认的保留期天数与实际解析值不符", 409,
+                       {"expected": days, "got": payload.confirm_retention_days})
+    # 要搬的 run 集：终态＋过 cutoff＋本项目＋尚未进冷表（NOT IN run_archive＝幂等）。
+    arch_ids = select(RUN.c.id).where(
+        RUN.c.status.in_(TERMINAL), RUN.c.project_id == payload.project_id,
+        RUN.c.finished_at.is_not(None), RUN.c.finished_at < cutoff,
+        RUN.c.id.not_in(select(RUN_ARCHIVE.c.run_id)),
+    )
+    arch_ids_l = list((await ctx.db.execute(arch_ids)).scalars().all())
+    if not arch_ids_l:
+        return schemas.RetentionCleanupOut(
+            retention_days=days, cutoff=cutoff.isoformat(),
+            note="无过保留期的未归档终态 run，未删除任何行/字节")
+    # ① 逐步骤行搬冷表（照热表 run_step_result 步骤行取 10 列引用面，§210.61.17 fact4 逐列源覆盖）
+    step_rows = (await ctx.db.execute(
+        select(STEP).where(STEP.c.run_id.in_(arch_ids_l))))
+    arch_inserts = [{
+        "run_id": r.run_id, "step_key": r.step_key, "row_no": r.row_no, "kind": r.kind,
+        "status": r.status, "parent_step_key": r.parent_step_key, "subject_name": r.subject_name,
+        "attempts": r.attempts, "elapsed_ms": r.elapsed_ms, "row_total": r.row_total,
+    } for r in step_rows.all()]
+    if arch_inserts:
+        await ctx.db.execute(insert(RUN_ARCHIVE).values(arch_inserts))
+    archived_runs = len(arch_ids_l)
+    # ② 删两张热表（run_step_result＋run_artifact；run_record 永久保留不删）
+    res_steps = await ctx.db.execute(delete(STEP).where(STEP.c.run_id.in_(arch_ids_l)))
+    archived_steps = res_steps.rowcount
+    art_refs = (await ctx.db.execute(
+        select(ARTIFACT.c.ref).where(ARTIFACT.c.run_id.in_(arch_ids_l)))).scalars().all()
+    res_art = await ctx.db.execute(delete(ARTIFACT).where(ARTIFACT.c.run_id.in_(arch_ids_l)))
+    archived_artifacts = res_art.rowcount
+    # ③ 提交（搬冷＋删热是一个原子事务）
+    await ctx.db.commit()
+    # ④ 提交后 best-effort 删盘字节（§210.61.6 越界守卫：resolve 后 is_relative_to 根，坏 ref 不删）
+    root = resolve_repo_path(get_settings().artifacts_dir).resolve()
+    archived_artifact_files = 0
+    skipped_bad_ref = 0
+    for ref in art_refs:
+        p = (root / ref).resolve()
+        if not p.is_relative_to(root):
+            skipped_bad_ref += 1
+            continue
+        if p.is_file():
+            p.unlink()
+            archived_artifact_files += 1
+    return schemas.RetentionCleanupOut(
+        retention_days=days, cutoff=cutoff.isoformat(),
+        archived_runs=archived_runs, archived_steps=archived_steps,
+        archived_artifacts=archived_artifacts,
+        archived_artifact_files=archived_artifact_files, skipped_bad_ref=skipped_bad_ref,
+        note=f"已按保留期归档 {archived_runs} run，删热表明细/制品/字节；越界 ref 已跳过 {skipped_bad_ref}")
+
+
+@service(
+    perm="system:info:update", effect="write", name="retention_set",
+    description="全局报告保留期写入（系统级 kv_setting 单值，无项目作用域）",
+    http={"method": "PUT", "path": "/task-center/retention", "tags": ["task"]},
+)
+async def retention_set(payload: schemas.RetentionSetIn, ctx) -> schemas.RetentionSetOut:
+    """D389：保留期天数的全局单值写进 kv_setting（§210.61.7：kv_setting 无项目列＝系统级单值，
+    门复用既有 system:info:update，不新增位）。两腿表名反射（缺行 insert、有行 update），守
+    独立性契约不 import schedule 的 KvSetting ORM。端点**无 project_id** ⇒ build_ctx 给平台位
+    （系统管理员 {"*"} 含 system:info:update，非管理员 {"auth:*"} 不含 ⇒ 403），不 ensure_project_access。
+    insert 腿显式给 id/created_at/updated_at（0021 建表这三列无 server_default，§210.61.8 末条）。
+    """
+    ctx.require("system:info:update")
+    assert ctx.db is not None
+    days = payload.retention_days
+    now = datetime.now(UTC).replace(tzinfo=None)
+    key = "report_retention_days"
+    existing = (await ctx.db.execute(
+        select(KV_SETTING.c.value).where(KV_SETTING.c.key == key))).scalar()
+    if existing is not None:
+        await ctx.db.execute(update(KV_SETTING).where(KV_SETTING.c.key == key)
+                             .values(value=days, updated_at=now))
+    else:
+        await ctx.db.execute(insert(KV_SETTING).values(id=new_id(), key=key, value=days,
+                                                        created_at=now, updated_at=now))
+    await ctx.db.commit()
+    return schemas.RetentionSetOut(retention_days=days, source="kv_setting",
+                                   note=f"全局保留期已写入 kv_setting（{days} 天）")
+

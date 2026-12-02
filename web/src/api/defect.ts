@@ -7,7 +7,7 @@
 // 状态词表与转移边是后端 models.py 的两份常量（`DEFECT_STATUSES` / `DEFECT_TRANSITIONS`）。
 // 前端只拿它渲染下拉框；**真正的门禁在后端**（非法转移 409），这里漏一条只是少一个选项，
 // 多一条会被后端当场拒绝——绝不反过来。
-import { get, patch, post } from "./client";
+import { get, getBlob, patch, post, postForm } from "./client";
 
 export type DefectRow = {
   id: string;
@@ -312,4 +312,16 @@ export const defectApi = {
     post<DefectExport>("/defects/export", { project_id: projectId, defect_ids: ids ?? null }),
   exportColumns: (projectId: string) =>
     get<{ columns: { key: string; label: string }[] }>("/defect-export-columns" + qs({ project_id: projectId })),
+
+  // ── D327（审计 A8）：Excel 模板 / 导入 / xlsx 导出 ─────────────────────────
+  // 后端 app/modules/defect/routes.py 的独立 router（multipart 与文件流走不了 REGISTRY）。
+  /** 模板下载：固定列 + 当前模板自定义字段列 + 「填写说明」页（状态/严重程度词表来自后端）。 */
+  importTemplate: (projectId: string, templateId?: string) =>
+    getBlob("/defects/import-template" + qs({ project_id: projectId, template_id: templateId })),
+  /** xlsx 导出：列头 = 模板列头，改完能直接导回。与 exportCsv（CSV 那套列）并存不替换。 */
+  exportXlsx: (projectId: string, opts?: { template_id?: string; ids?: string }) =>
+    getBlob("/defects/export-xlsx" + qs({ project_id: projectId, ...opts })),
+  /** 导入（multipart，全有或全无；失败 details.errors 带 Excel 行号）。 */
+  importDefects: (form: FormData) =>
+    postForm<{ created: number; rows: number }>("/defects/import", form),
 };

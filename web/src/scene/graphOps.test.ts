@@ -491,6 +491,24 @@ describe("validateLocal 与后端 T4 同源", () => {
     expect(validateLocal([{ key: "u1", kind: "adb_case", ref: "a-1",
       config: { device_policy: "specified", device_serial: "1.2.3.4:5555" } }])).toEqual([]);
   });
+  // D338：scenario 是「第四类 ref」，但它 ref 的是另一个场景，反查轴与用例三类不同。
+  // 这里钉的是本地预检与后端 graph.py 的同源口径三件：
+  // ① 缺 ref 报 missing_ref（走 REF_REQUIRED_KINDS，不是 REF_KINDS——漏挂就等于
+  //    「画布上一个没选目标的子场景步骤能存进库，执行期当场 error」）；
+  // ② 文案要说「哪个子场景」（后端同口径；说「哪个用例」会让人去用例下拉里找）；
+  // ③ 它是叶子：子步骤长在子场景自己那张图里，这里塞 children 必须报。
+  it("D338 scenario：缺 ref 报 missing_ref 且文案指子场景；带 ref 零 issue；children 不许", () => {
+    const noRef = validateLocal([{ key: "s", kind: "scenario" }]);
+    expect(codes(noRef)).toEqual(["missing_ref"]);
+    expect(noRef[0]?.message).toContain("哪个子场景");
+    expect(noRef[0]?.message).not.toContain("哪个用例");
+    expect(validateLocal([{ key: "s", kind: "scenario", ref: "other-scene" }])).toEqual([]);
+    const withKids = validateLocal([{ key: "s", kind: "scenario", ref: "other-scene",
+      children: [{ key: "s.1", kind: "sleep", config: { ms: 1 } }] }]);
+    expect(codes(withKids)).toEqual(["children_not_allowed"]);
+    // 空串 ref 也算缺（ref="" 是新建步骤的初值，后端 _text 同尺判空）
+    expect(codes(validateLocal([{ key: "s", kind: "scenario", ref: "" }]))).toEqual(["missing_ref"]);
+  });
   it("break/continue 在循环外三种位置都报", () => {
     expect(codes(validateLocal([{ key: "b", kind: "break" }]))).toEqual(["break_outside_loop"]);
     const inIf: StepNode[] = [

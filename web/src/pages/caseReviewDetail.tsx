@@ -1,20 +1,23 @@
 // 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
 // 状态/通过率只从后端读（读时聚合），页面不重算。
 import { useCallback, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Modal, Progress, Select, Space, Spin, Table, Tag, Typography, message,
+  Alert, Button, Input, Modal, Progress, Segmented, Select, Space, Spin, Table, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
-import ProjectGate from "../layout/ProjectGate";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
-import { functionalApi, type CaseRow } from "../api/functional";
+import { functionalApi, type CaseRow, type MinderCase } from "../api/functional";
 import {
   ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, reviewApi,
-  type ReviewCaseRow, type ReviewResultRow, type ReviewRow,
+  type ReviewCaseRow, type ReviewMinderCase, type ReviewMinderTree, type ReviewResultRow, type ReviewRow,
 } from "../api/review";
+import { useAppEnabled } from "../shared/projectApps";
+import CaseMindmap from "../api/CaseMindmap";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 
@@ -61,6 +64,14 @@ function Detail({ id }: { id: string }) {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "review:review:update");
   const canSubmit = can(perms, "review:result:create");
+
+  // D342：评审脑图（作用域树）——受项目开关 minder.enable 管；只画本评审挂进的功能用例
+  // 与用到的模块子树，树上只批评审结论（走 submit / reReview，不新开结构写端点）。
+  const minderOn = useAppEnabled(pid, "minder.enable");
+  const [minder, setMinder] = useState<ReviewMinderTree | null>(null);
+  const [minderError, setMinderError] = useState<string | null>(null);
+  const [view, setView] = useState<"list" | "mind">("list");
+  const showMind = minderOn && view === "mind";
 
   const [review, setReview] = useState<ReviewRow | null>(null);
   const [rows, setRows] = useState<ReviewCaseRow[]>([]);
@@ -186,6 +197,33 @@ function Detail({ id }: { id: string }) {
     } catch { /* toast */ } finally { setBusy(false); }
   }
 
+  useEffect(() => {
+    if (!minderOn) { setMinder(null); return; }
+    let dead = false;
+    reviewApi.reviewMinder(pid, id).then(
+      (t) => { if (!dead) { setMinder(t); setMinderError(null); } },
+      (e: unknown) => { if (!dead) { setMinder(null); setMinderError(e instanceof ApiErr ? e.message : "评审脑图没取到"); } },
+    );
+    return () => { dead = true; };
+  }, [pid, id, minderOn, loading]);
+
+  /** 树上批一条评审结论（case_id 定位）：复用既有的单条评审弹窗（submit 端点，不新开结构写）。 */
+  function markReviewCase(raw: MinderCase): void {
+    const c = raw as ReviewMinderCase;
+    setSubmitTarget({ id: c.id, case_id: c.id, review_id: id, case_name: c.name, case_exists: c.name !== "",
+      result: c.result, re_review: c.re_review, reviewers: [], updated_at: null } as ReviewCaseRow);
+  }
+  function reviewCaseBadge(raw: MinderCase): ReactNode {
+    const c = raw as ReviewMinderCase;
+    const m = RESULT_META[c.result] ?? { label: c.result, color: "default" };
+    return (
+      <Space size={4} data-testid={"review-minder-badge-" + c.id}>
+        <Tag color={m.color}>{m.label}</Tag>
+        {c.re_review && <Tag color="warning">重审</Tag>}
+      </Space>
+    );
+  }
+
   if (loading && !review) return <Spin style={{ display: "block", margin: "20vh auto" }} />;
   if (err || !review) {
     return <Alert type="error" showIcon data-testid="review-detail-load-error"
@@ -195,6 +233,7 @@ function Detail({ id }: { id: string }) {
 
   return (
     <div data-testid="page-case-review-detail" className="tp-fill-stack">
+      <PageHead title="评审详情" />
       <Space style={{ marginBottom: 12 }} wrap>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/reviews")}>返回列表</Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
@@ -205,6 +244,7 @@ function Detail({ id }: { id: string }) {
           <Typography.Title level={4} style={{ margin: 0 }} data-testid="review-detail-title">{review.name}</Typography.Title>
           <Tag color={sm.color}>{sm.label}</Tag>
           <Tag>{review.pass_rule === "multiple" ? "多人通过" : "单人通过"}</Tag>
+          {review.tags?.map((t) => <Tag key={t} data-testid="review-detail-tag">{t}</Tag>)}
           <Typography.Text type="secondary" className="tp-text-sm">
             编号 {review.num} · 创建人 {review.created_by_name ?? "—"} · 更新于 {fmtTime(review.updated_at) ?? "—"}
           </Typography.Text>
@@ -224,6 +264,15 @@ function Detail({ id }: { id: string }) {
       <div className="tp-card" style={{ padding: 16 }}>
         <Space style={{ marginBottom: 10 }} wrap>
           <Typography.Title level={5} style={{ margin: 0 }}>评审用例（{review.case_count}）</Typography.Title>
+          {minderOn && (
+            <Segmented size="small" data-testid="review-view" value={showMind ? "mind" : "list"}
+              onChange={(v) => setView(v === "mind" ? "mind" : "list")}
+              options={[
+                { value: "list", label: "列表" },
+                { value: "mind", label: "脑图" },
+              ]} />
+          )}
+          {!showMind && (<>
           {canUpdate && (
             <Button size="small" data-testid="review-assoc" onClick={() => void openAssoc()}>关联用例</Button>
           )}
@@ -249,6 +298,7 @@ function Detail({ id }: { id: string }) {
               </Button>
             </>
           )}
+          </>)}
           <Select allowClear placeholder="结论筛选" style={{ width: 120 }} value={resultFilter}
             options={Object.entries(RESULT_META).map(([value, m]) => ({ value, label: m.label }))}
             onChange={(v) => { setResultFilter(v); setCurrent(1); }} />
@@ -257,7 +307,7 @@ function Detail({ id }: { id: string }) {
             options={[{ value: "todo", label: "我的待办" }]}
             onChange={(v) => { setTodoOnly(v === "todo"); setCurrent(1); }} />
         </Space>
-        <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
+        {!showMind && <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
           rowSelection={{
             selectedRowKeys: selected,
             onChange: (keys) => setSelected(keys.map(String)),
@@ -313,7 +363,20 @@ function Detail({ id }: { id: string }) {
                 onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
             </div>
           )}
-        />
+        />}
+        {showMind && (
+          <div data-testid="review-minder">
+            {minderError && (
+              <Alert type="error" showIcon style={{ marginBottom: 8 }} data-testid="review-minder-error"
+                message="评审脑图加载失败" description={minderError} />
+            )}
+            <CaseMindmap projectId={pid} canEdit={false}
+              data={minder ?? undefined}
+              caseBadge={reviewCaseBadge}
+              onMarkResult={canSubmit ? markReviewCase : undefined}
+              onOpenCase={(cid) => nav("/functional/cases/" + cid)} />
+          </div>
+        )}
       </div>
 
       <SubmitModal open={submitTarget !== null}

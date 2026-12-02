@@ -156,7 +156,7 @@ describe("D150 非终态：run 状态不动 + 计数重置后下一窗再取一�
     expect(nFetch()).toBe(2);
   });
 
-  it("对账取数失败（网络/500）：run 状态不动���也不留残余计数；再攒满 3 击可重试", async () => {
+  it("对账取数失败（网络/500）：run 状态不动，也不留残余计数；再攒满 3 击可重试", async () => {
     down(); down(); down();
     queue[0].reject(new Error("boom"));
     await settle();

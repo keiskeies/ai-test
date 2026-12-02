@@ -16,7 +16,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-STATUS_LABEL = {"passed": "通过", "failed": "未通过", "error": "异常", "cancelled": "已取消"}
+# D325：fake_error = 「命中误报规则的已知问题」。下面那条「失败原因」谓词刻意不含它——
+# 已知问题不该在通知里长得像新故障，但结果行必须有文案，否则用户看到原码 fake_error。
+STATUS_LABEL = {"passed": "通过", "failed": "未通过", "error": "异常", "cancelled": "已取消",
+                "fake_error": "误报"}
 TRIGGER_LABEL = {"schedule": "定时", "manual": "手动", "debug": "调试",
                  "agent": "Pilot", "webhook": "Webhook"}
 
@@ -117,3 +120,126 @@ def render_report(report: Mapping[str, Any]) -> str:
     if rid:
         lines.append("[打开报告](/plan-reports/" + str(rid) + ")")
     return "\n".join(lines)
+
+
+# D320 事件展示词表，D322 起**按对象分叉**：「新建缺陷」描述不了一次用例，而拼串
+# （「新建」+ 对象名）会造出「新建功能用例」这种没人写的句子，所以一个对象一套文案。
+# 用户在订阅页看到的词与正文里的词必须同词（D320 立的口径），因此这份手抄有**三份对表**：
+# 后端词表 / 前端每对象的 EVENTS / 本对象的事件集合是否齐全——三条都由
+# tests/test_d322_object_axis.py 做相等断言钉住（漏一个对象或漏一个事件就红）。
+# 词表外的 event 渲染原文（同 REPORT_STATUS_LABEL 的纪律：陌生值宁可生码，不编友好话）。
+EVENT_LABEL: dict[str, dict[str, str]] = {
+    "DEFECT": {"CREATE": "新建缺陷", "STATUS_CHANGED": "状态变化", "DELETED": "移入回收站",
+               "COMMENT": "新增评论", "ASSIGN": "分配处理人"},
+    "FUNCTIONAL_CASE": {"CREATE": "新建用例", "STATUS_CHANGED": "状态变化",
+                        "DELETED": "移入回收站", "COMMENT": "新增评论", "ASSIGN": "指派责任人"},
+    # D323：计划**只有三个事件**（models.SUBSCRIPTION_EVENTS_BY_OBJECT 是校验侧真值）。
+    # DELETED 这里叫「已删除」而不是沿用「移入回收站」：plan_delete 是物理删（_purge_plan
+    # 同事务删净关联/报告/关注行，无回收站），沿用前两类的词会把不可逆说成还能找回。
+    "TEST_PLAN": {"CREATE": "新建计划", "DELETED": "已删除", "ASSIGN": "指派责任人"},
+}
+
+# D331：只进盒子的事件的展示词（models.INBOX_ONLY_EVENTS）。为什么单开一份而并进上面那张：
+# test_d320_defect_events 第 8 组拿 `set(EVENT_LABEL[obj]) == set(SUBSCRIPTION_EVENTS)` 钉
+# 「订阅页 / 正文 / 词表三处同一个词」，并进 EVENT_LABEL 会让 REPLY 把那道门判红——而那道门
+# 是对的，REPLY 本来就不该出现在订阅页。盒子侧的词由 inbox_services.message_text() 读，
+# 渠道正文永远走不到这里（inbox_hooks 不调 render_object_event）。
+INBOX_ONLY_EVENT_LABEL = {"REPLY": "回复了你的评论"}
+
+# 对象在正文标题里的名字（`TestPilot 缺陷通知 · 新建缺陷` 中间那一段）。
+OBJECT_LABEL = {"DEFECT": "缺陷", "FUNCTIONAL_CASE": "功能用例", "TEST_PLAN": "测试计划"}
+
+# 详情页的**前端相对路径前缀**（路由真值：web/src/app.tsx 的 defects/:id、
+# functional/cases/:id、plans/:id）。表里没有的对象**不拼链接**——拼错路由的链接比没有链接更坏，
+# 它会让人以为平台里没有这个页面。
+DETAIL_PATH = {"DEFECT": "/defects/", "FUNCTIONAL_CASE": "/functional/cases/",
+               "TEST_PLAN": "/plans/"}
+
+# ASSIGN 正文里那个角色的称呼：占位符 PROCESSOR 在各对象上解的不是同一个人
+# （缺陷 = handle_user_id 处理人，用例与计划 = owner_id 责任人），正文用错了称呼等于说错事实。
+ASSIGNEE_ROLE = {"DEFECT": "处理人", "FUNCTIONAL_CASE": "责任人", "TEST_PLAN": "责任人"}
+
+# 评论正文进通知时截到这里（与 render 的失败原因 200 同一把尺）：评论可能是整段日志，
+# 全文进 webhook 载荷会把正文撑成没人读的东西。**截断必须留记号**，否则「通知里没有
+# 后半句」会被读成「评论里没有后半句」。
+COMMENT_EXCERPT_CAP = 200
+
+# 批量事件的正文最多列这么多条（与 notify/service.py 的 REF_DETAIL_CAP 同一把尺）：
+# 全列会把 webhook 载荷与邮件正文撑到没人读完，只列前若干条则**必须说清还有几条**，
+# 否则「正文里没有」会被读成「没发生」——计数永远是全量。
+OBJECT_LIST_CAP = 20
+
+
+def _fmt_excerpt(text: str) -> str:
+    """评论正文进通知：压掉换行（Markdown 列表项里的裸换行会把后几行甩出这一条）、截到上限。"""
+    flat = " ".join(text.split())
+    if len(flat) <= COMMENT_EXCERPT_CAP:
+        return flat
+    return flat[:COMMENT_EXCERPT_CAP] + "…（评论已截断）"
+
+
+def render_object_event(payload: Mapping[str, Any]) -> str:
+    """对象事件通知（D320 起，D322 打开对象轴）：一条事件一段正文，批量 = 一段里列出多条。
+
+    入参形状见 notify/subscription_hooks._build_payload（白名单字段，没有 config/密钥）。
+    四条口径与 render 同源：
+    - **不拼绝对 URL**：只给 DETAIL_PATH 里的前端相对路径（路由真值 web/src/app.tsx）；
+      **表里没有的对象不拼链接**——拼错路由比没有链接更坏，它会让人以为平台没这个页面。
+    - **缺什么不显什么**：`status_name`/`operator_name` 缺失就整段省略，不画「未知」，
+      也不为渲染去别处补读（回收站事件的载荷就没有状态名）。对象词表缺项时标题也不硬凑。
+    - **文案按对象分叉**：事件标签与 ASSIGNEE_ROLE 都取不到「一套通吃」的写法（见
+      EVENT_LABEL 上方注释），所以这里只查表、不拼句、不在分支里写死任何一类的称呼。
+    - **永不抛**：模板炸了是钩子的事，不是它的事。
+    """
+    object_type = str(payload.get("object_type") or "")
+    obj_label = OBJECT_LABEL.get(object_type) or ""
+    event = str(payload.get("event") or "")
+    label = (EVENT_LABEL.get(object_type) or {}).get(event) or event or (obj_label + "变更" if obj_label else "变更")
+    items = [d for d in (payload.get("objects") or []) if isinstance(d, Mapping)]
+    head_title = "### TestPilot " + (obj_label + "通知 · " if obj_label else "") + label
+    lines = [head_title]
+    if len(items) > 1:
+        lines[0] += "（共 " + str(len(items)) + " 条）"
+    if payload.get("operator_name"):
+        lines.append("- 操作人：" + str(payload["operator_name"]))
+    # 「通知给谁」必须在正文里：webhook/钉钉/企微/飞书的收件对象是**那个群**，一条订阅 ×
+    # 一个渠道只发一次（不按接收人循环发，见 subscription_hooks 口径①），所以解出的人
+    # 只能靠这一行说出口——否则群里一条消息谁也看不出本来是发给谁的。
+    names = [str(n) for n in (payload.get("receiver_names") or []) if n]
+    if names:
+        lines.append("- 通知给：" + "、".join(names[:OBJECT_LIST_CAP])
+                     + ("…等 " + str(len(names)) + " 人" if len(names) > OBJECT_LIST_CAP else ""))
+    role = ASSIGNEE_ROLE.get(object_type) or "经办人"
+    path = DETAIL_PATH.get(object_type)
+    for d in items[:OBJECT_LIST_CAP]:
+        num = d.get("num")
+        head = ("#" + str(num) + " " if num is not None else "") + (str(d.get("title") or "") or "（无标题）")
+        status = str(d.get("status_name") or "")
+        frm = str(d.get("from_status_name") or "")
+        if event == "STATUS_CHANGED" and status and frm:
+            body = frm + " → " + status
+        else:
+            body = status
+        # COMMENT / ASSIGN 各带一件「这次到底是什么事」：不带的话这两类正文与「对象变更」
+        # 没差别（订阅者看不出谁评了什么、活儿派给了谁）。仍守「缺什么不显什么」——
+        # 载荷没带就不编，模板不为渲染去别处补读。
+        if event == "COMMENT" and d.get("comment"):
+            body = ("评论：" + _fmt_excerpt(str(d["comment"]))) + (" ｜" + body if body else "")
+        if event == "ASSIGN":
+            assignee = str(d.get("assignee_name") or "")
+            if assignee:
+                body = role + "：" + assignee
+            elif not d.get("assignee_id"):
+                # 事件能发出来就说明换了人，新值是空 → 只剩「清空」这一个真相。
+                body = role + "已清空"
+        text = "- " + head
+        if body:
+            text += " —— " + body
+        if path and d.get("id"):
+            text += "（[打开](" + path + str(d["id"]) + ")）"
+        lines.append(text)
+    if len(items) > OBJECT_LIST_CAP:
+        lines.append("- …另有 " + str(len(items) - OBJECT_LIST_CAP) + " 条（正文只列前 "
+                     + str(OBJECT_LIST_CAP) + " 条）")
+    return "\n".join(lines)
+

@@ -2,9 +2,12 @@
 
 **上传/下载不是 @service**（multipart/流式返回走不了注册表投影），住 `routes.py`；
 本文件只做元数据与链接。blob 引用计数为 0 时删盘上字节（不留 MS 的空体死链）。
+D395 追加两个内部只读服务（file_blob_meta / file_blob_resolve），供 env 证书配置经
+REGISTRY 校验归属与读取字节；不暴露 HTTP/工具能力。
 """
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
 
 from sqlalchemy import column, func, select, table
@@ -23,6 +26,7 @@ from app.modules.filelib.models import (
 from app.modules.filelib.storage import (
     delete_key,
     guess_mime,
+    open_path,
     safe_filename,
     save_bytes,
     sha256_of,
@@ -635,3 +639,35 @@ async def file_attachment_delete(payload: schemas.AttachmentDeleteIn, ctx) -> Ok
     await _gc_blob(ctx.db, b)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+@service(
+    perm="file:file:read", effect="read", name="file_blob_meta",
+    description="读 blob 元数据（供环境证书配置校验归属/大小；内部服务）",
+    http=None, tool=False, resident=False,
+)
+async def file_blob_meta(payload: schemas.BlobGetIn, ctx) -> schemas.BlobMetaOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:read")
+    assert ctx.db is not None
+    b = await _blob(ctx.db, payload.project_id, payload.blob_id)
+    return schemas.BlobMetaOut(id=b.id, size=b.size, mime=b.mime,
+                               original_name=b.original_name, sha256=b.sha256)
+
+
+@service(
+    perm="file:file:read", effect="read", name="file_blob_resolve",
+    description="读 blob 内容（base64；供环境证书配置解析 PEM/PKCS12；内部服务）",
+    http=None, tool=False, resident=False,
+)
+async def file_blob_resolve(payload: schemas.BlobGetIn, ctx) -> schemas.BlobContentOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:read")
+    assert ctx.db is not None
+    b = await _blob(ctx.db, payload.project_id, payload.blob_id)
+    try:
+        data = open_path(b.storage_key).read_bytes()
+    except FileNotFoundError as exc:
+        raise ApiError("not_found", "文件内容不存在", 404, {"blob_id": payload.blob_id}) from exc
+    return schemas.BlobContentOut(content_b64=base64.b64encode(data).decode("ascii"),
+                                  size=len(data))

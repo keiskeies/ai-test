@@ -3,10 +3,10 @@
 // 右属性面板 360 + 底部问题面板 + 底部运行抽屉。zustand store 是 graph 的单一真相。
 // 诚实条款：调试跑未保存草稿（scenario_debug）；执行跑库里已保存的图——有未保存
 // 修改先保存，保存不成就停下（不拿草稿演执行，T21）。列表模式（T20）与画布共用同一 store。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Modal, Select, Space, Spin, Tooltip, Typography, message,
+  Alert, Button, Modal, Select, Space, Spin, Splitter, Tooltip, Typography, message,
 } from "antd";
 import {
   ArrowLeftOutlined, BugOutlined, HistoryOutlined, RedoOutlined, SaveOutlined, StopOutlined,
@@ -21,12 +21,19 @@ import Canvas from "./Canvas";
 import ConflictModal from "./ConflictModal";
 import DebugDrawer, { startRun } from "./DebugDrawer";
 import { sceneApi } from "../api/scene";
+// D296：项目版本（只列 open 版本；与 env 同款「改了进草稿，保存才落库」）
+import { versionApi, type VersionOption } from "../api/version";
 import IssuePanel from "./IssuePanel";
 import ListMode from "./ListMode";
 import PropsPanel from "./PropsPanel";
 import RevisionDrawer from "./RevisionDrawer";
+import SettingsModal from "./SettingsModal";
 import { canRedo, canUndo } from "./graphOps";
-import { selectDirty, useSceneStore, type ListFailure } from "./store";
+import {
+  defaultSceneStore, SceneStoreProvider, selectDirty, useSceneApi, useSceneStore,
+  type ListFailure, type SceneStoreApi,
+} from "./store";
+import { usePersistedUiState } from "../ui/usePersistedUiState";
 
 function isTypingTarget(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
@@ -42,8 +49,12 @@ function envPlaceholder(failed: ListFailure, count: number): string {
   return count ? "环境" : "还没有环境";
 }
 
-function Editor() {
-  const { id } = useParams();
+function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => void }) {
+  // D299：标签页里同一个编辑器组件可能同时存在多份——id 从 props 来（路由式单画布没有 props
+  // 时才回落到 useParams），状态全部走 Provider 注入的那份 store。
+  const routeParams = useParams();
+  const id = props.sceneId ?? routeParams.id;
+  const api = useSceneApi();
   const nav = useNavigate();
   const { project, user } = useAuth();
   const pid = project!.id;
@@ -68,17 +79,56 @@ function Editor() {
   const loadMoreAssets = useSceneStore((s) => s.loadMoreAssets);
   const envId = useSceneStore((s) => s.envId);
   const setEnvId = useSceneStore((s) => s.setEnvId);
+  const versionId = useSceneStore((s) => s.versionId);
+  const setVersionId = useSceneStore((s) => s.setVersionId);
+  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const doUndo = useSceneStore((s) => s.doUndo);
   const doRedo = useSceneStore((s) => s.doRedo);
   const runPhase = useSceneStore((s) => s.run.phase);
   const cancelRequested = useSceneStore((s) => s.run.cancelRequested);
+  const toggleRunPanel = useSceneStore((s) => s.toggleRunPanel);
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // 版本候选：取不到就空（下拉不出现），不影响画布与保存
+  useEffect(() => {
+    void (async () => {
+      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
+    })();
+  }, [pid]);
   // D262：变更历史是只读面（scenario:read 即可），所以入口留在只读组之外。
   const [historyOpen, setHistoryOpen] = useState(false);
+  // D309：场景级设置（失败即停 / 超时 / 可见性）。只读也能打开看现状，控件由 readOnly 关。
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // W2/W3：三栏尺寸与折叠偏好。尺寸存百分比（视口无关），折叠单独存；
+  // 折叠时 size=0，展开回上一次的非零百分比，刷新后同一套布局。
+  const [panelSizes, setPanelSizes] = usePersistedUiState<number[]>(
+    "scene.panelSizes", [18, 60, 22], { projectId: pid },
+  );
+  const [liveSizes, setLiveSizes] = useState<number[]>(panelSizes);
+  const [leftCollapsed, setLeftCollapsed] = usePersistedUiState<boolean>(
+    "scene.leftCollapsed", false, { projectId: pid },
+  );
+  const [rightCollapsed, setRightCollapsed] = usePersistedUiState<boolean>(
+    "scene.rightCollapsed", false, { projectId: pid },
+  );
+  const splitRef = useRef<HTMLDivElement>(null);
+  /** antd onResize 给 px；转成百分比存，避免换屏后比例失真。容器未量到时保留原值。 */
+  const toPercent = (px: number[]): number[] | null => {
+    const w = splitRef.current?.clientWidth ?? 0;
+    if (!w || px.length !== 3 || px.some((n) => n <= 0)) return null;
+    return px.map((n) => Math.round((n / w) * 1000) / 10);
+  };
+  const onPanelResize = (px: number[]) => {
+    const next = toPercent(px);
+    if (next) setLiveSizes(next);
+  };
+  const onPanelResizeEnd = (px: number[]) => {
+    const next = toPercent(px);
+    if (next) { setLiveSizes(next); setPanelSizes(next); }
+  };
 
   // 取消（T21）：run_cancel 在步骤边界生效；409 already_finished（已终态）如实展示。
   const cancelRun = async () => {
-    const s = useSceneStore.getState();
+    const s = api.getState();
     if (!s.run.runId) return;
     s.markCancelRequested();
     try {
@@ -105,25 +155,31 @@ function Editor() {
   // 关标签页/刷新：浏览器级确认（内容浏览器自绘，非应用弹窗）
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (selectDirty(useSceneStore.getState())) { e.preventDefault(); e.returnValue = ""; }
+      if (selectDirty(api.getState())) { e.preventDefault(); e.returnValue = ""; }
     };
     window.addEventListener("beforeunload", onUnload);
     return () => window.removeEventListener("beforeunload", onUnload);
-  }, []);
+  }, [api]);
 
   // 快捷键：⌘S 保存 / ⌘Z 撤销 / ⌘⇧Z、⌘Y 重做。输入控件与 Monaco 里的按键不劫持。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Ctrl/⌘+J：切底部运行面板（只读也能看进度，所以放在 readOnly 门之前）
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j" && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        toggleRunPanel();
+        return;
+      }
       if (readOnly) return; // D146：只读没有保存/撤销/重做，快捷键与钮同一道门
       if (!(e.ctrlKey || e.metaKey) || isTypingTarget(e.target)) return;
       const k = e.key.toLowerCase();
-      if (k === "s") { e.preventDefault(); void useSceneStore.getState().save(); }
+      if (k === "s") { e.preventDefault(); void api.getState().save(); }
       else if (k === "z" && !e.shiftKey) { e.preventDefault(); doUndo(); }
       else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); doRedo(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [doUndo, doRedo, readOnly]);
+  }, [doUndo, doRedo, readOnly, api, toggleRunPanel]);
 
   // 本体没取到：以前这里是 `if (loading || !scenario) return <Spin/>`，而 store 的 load()
   // 在本体 reject 时永远走不到 loading:false —— 404（已回收）与 403（没读权限）都是一句
@@ -160,7 +216,7 @@ function Editor() {
   }
 
   return (
-    // .tp-fill 的扣减（topbar 56 + pagepad 24×2）与原 calc(100vh−104px) 同值，改用 token 体系；
+    // .tp-fill 的扣减（topbar 56 + pagePad 16×2 = 88px）走 token 体系；
     // min-height 覆写回 560：画布 + 右栏 + 底部面板的最低可用高度比通用 480 更高
     <div data-testid="page-scene-editor" className="tp-fill" style={{ minHeight: 560 }}>
       {readOnly && (
@@ -173,9 +229,13 @@ function Editor() {
         <Alert type="warning" showIcon data-testid="scene-graph-rejected" style={{ marginBottom: 8 }}
           message={graphRejected.length + " 个步骤形状不合规，未载入画布；保存已被拦下——直接保存会把它们写没，先修复图再保存。"} />
       )}
-      <Space style={{ marginBottom: 8 }} wrap>
+      <Space className="tp-scene-toolbar" style={{ marginBottom: 8 }}>
+        <Tooltip title={leftCollapsed ? "展开资产树" : "收起资产树，画布更宽"}>
+          <Button data-testid="scene-toggle-assets" size="small" type={leftCollapsed ? "text" : "default"}
+            onClick={() => setLeftCollapsed((v) => !v)}>资产树</Button>
+        </Tooltip>
         <Button data-testid="scene-back" icon={<ArrowLeftOutlined />}
-          onClick={() => nav("/scene")}>返回</Button>
+          onClick={() => (props.embedded ? props.onClose?.() : nav("/scene"))}>返回</Button>
         <Typography.Text strong className="tp-text-lg">{scenario.name}</Typography.Text>
         <Typography.Text className="tp-text-sm" type="secondary">v{scenario.version}</Typography.Text>
         {dirty && <span data-testid="scene-dirty-dot" title="有未保存修改" style={{
@@ -192,6 +252,12 @@ function Editor() {
         <Button data-testid="scene-history" icon={<HistoryOutlined />}
           title="查看谁在什么时候改了什么（只读）"
           onClick={() => setHistoryOpen(true)}>变更历史</Button>
+        <Button data-testid="scene-settings" title="失败即停 / 执行超时 / 可见性"
+          onClick={() => setSettingsOpen(true)}>设置</Button>
+        <Tooltip title={rightCollapsed ? "展开属性面板" : "收起属性面板，画布更宽"}>
+          <Button data-testid="scene-toggle-props" size="small" type={rightCollapsed ? "text" : "default"}
+            onClick={() => setRightCollapsed((v) => !v)}>属性</Button>
+        </Tooltip>
         <Select data-testid="scene-env" allowClear style={{ minWidth: 140 }} disabled={readOnly}
           placeholder={envPlaceholder(envsFailed, envs.length)}
           value={envId ?? undefined}
@@ -207,6 +273,14 @@ function Editor() {
             )}
           </>)}
           onChange={(v) => setEnvId(v ?? null)} />
+        {versionOpts.length > 0 && (
+          <Select data-testid="scene-version" allowClear style={{ minWidth: 130 }} disabled={readOnly}
+            placeholder="版本" value={versionId ?? undefined}
+            options={versionOpts.map((v) => ({
+              value: v.id, label: v.name + (v.latest ? "（最新）" : ""),
+            }))}
+            onChange={(v) => setVersionId(v ?? null)} />
+        )}
         {/* D146：写钮整组隐藏（§11.5.1 隐藏不是禁用）；取消钮留在外面——它只跟 runPhase 走 */}
         {!readOnly && (<>
         <Tooltip title="撤销（Ctrl+Z）">
@@ -218,7 +292,7 @@ function Editor() {
             onClick={doRedo} />
         </Tooltip>
         <Button type="primary" data-testid="scene-save" icon={<SaveOutlined />}
-          onClick={() => void useSceneStore.getState().save()}>
+          onClick={() => void api.getState().save()}>
           保存 (Ctrl+S)
         </Button>
         {/* 调试：跑当前未保存草稿（T20，scenario_debug）。例外要说破：公共断言取的是**保存行**
@@ -226,12 +300,12 @@ function Editor() {
             保存就点调试，判的是老断言——界面若只说「跑草稿」就是半句假话。 */}
         <Button data-testid="scene-debug" icon={<BugOutlined />}
           title="调试当前未保存草稿（不保存也能跑）；公共断言按已保存的判，改了断言要先保存"
-          onClick={() => void startRun("debug")}>调试</Button>
+          onClick={() => void startRun("debug", api)}>调试</Button>
         {/* 执行：跑库里已保存的场景（T21）；有未保存修改先保存，保存不成不跑草稿 */}
         <Button data-testid="scene-run"
           title={dirty ? "执行跑已保存的场景：先保存（Ctrl+S）" : "执行已保存的场景（进度见运行抽屉）"}
           disabled={runPhase === "running" || runPhase === "starting"}
-          onClick={() => void startRun("manual")}>执行</Button>
+          onClick={() => void startRun("manual", api)}>执行</Button>
         </>)}
         {runPhase === "running" && (
           <Button data-testid="scene-cancel-run" icon={<StopOutlined />} danger
@@ -242,26 +316,45 @@ function Editor() {
           </Button>
         )}
       </Space>
-      <div style={{ display: "flex", gap: 8, flex: 1, minHeight: 0 }}>
-        <div style={{ width: 240, flex: "0 0 240px", background: "var(--tp-bg-container)", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
-          <AssetTree />
-        </div>
-        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
-          <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
-            {mode === "canvas"
-              ? <Canvas />
-              : <ListMode />}
-          </div>
-          <IssuePanel />
-        </div>
-        <div style={{ width: 360, flex: "0 0 360px", background: "var(--tp-bg-container)", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
-          <PropsPanel />
-        </div>
+      {/* W2：三栏由固定 240/360 改为可拖拽 Splitter；折叠经顶栏「资产树 / 属性」按钮，
+          尺寸与折叠态按项目持久化（W3）。中列 min 400px，窄屏不会再被压到 184px。 */}
+      <div ref={splitRef} data-testid="scene-split-layout" style={{ flex: 1, minHeight: 0 }}>
+        <Splitter lazy style={{ height: "100%", gap: 8 }}
+          onResize={onPanelResize} onResizeEnd={onPanelResizeEnd}
+          onCollapse={(collapsed, sizes) => {
+            setLeftCollapsed(collapsed[0]);
+            setRightCollapsed(collapsed[2]);
+            onPanelResizeEnd(sizes);
+          }}>
+          <Splitter.Panel size={leftCollapsed ? 0 : `${liveSizes[0]}%`}
+            min="14%" max="32%" resizable={!leftCollapsed}
+            collapsible={{ showCollapsibleIcon: false }}>
+            <div data-testid="scene-assets-pane" style={{ height: "100%", background: "var(--tp-bg-container)", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
+              <AssetTree />
+            </div>
+          </Splitter.Panel>
+          <Splitter.Panel size={`${liveSizes[1]}%`} min="400px">
+            <div style={{ height: "100%", display: "flex", flexDirection: "column", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
+              <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+                {mode === "canvas" ? <Canvas /> : <ListMode />}
+              </div>
+              <IssuePanel />
+            </div>
+          </Splitter.Panel>
+          <Splitter.Panel size={rightCollapsed ? 0 : `${liveSizes[2]}%`}
+            min="280px" max="42%" resizable={!rightCollapsed}
+            collapsible={{ showCollapsibleIcon: false }}>
+            <div data-testid="scene-props-pane" style={{ height: "100%", background: "var(--tp-bg-container)", border: "1px solid var(--tp-split)", borderRadius: 8, overflow: "hidden" }}>
+              <PropsPanel />
+            </div>
+          </Splitter.Panel>
+        </Splitter>
       </div>
       <DebugDrawer />
       <ConflictModal />
       <RevisionDrawer open={historyOpen} onClose={() => setHistoryOpen(false)}
         projectId={pid} scenarioId={scenario.id} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <Modal centered open={leaveOpen} data-testid="leave-guard-modal" title="有未保存的修改"
         okText="放弃修改并离开" okButtonProps={{ danger: true, "data-testid": "leave-go" }}
         cancelText="留下继续编辑" cancelButtonProps={{ "data-testid": "leave-stay" }}
@@ -274,11 +367,25 @@ function Editor() {
 }
 
 /** 列表模式只读预览已由 T20 的 ListMode（可拖拽/勾选/剪贴板）替换，见 ListMode.tsx。 */
-export default function SceneEditorPage() {
+export default function SceneEditorPage(props: {
+  /** 不传则取路由参数（/scene/:id）。标签页把场景 id 显式传进来。 */
+  sceneId?: string;
+  /** 不传则用默认实例（路由式单画布 + 全部单测）。标签页每个实例各传一份。 */
+  store?: SceneStoreApi;
+  /** 嵌进场景页的标签页时为 true：顶栏「返回」改成关标签页，而不是跳 /scene。 */
+  embedded?: boolean;
+  onClose?: () => void;
+} = {}) {
   const { project } = useAuth();
   return (
-    <div>
-      <ProjectGate>{project ? <Editor /> : null}</ProjectGate>
-    </div>
+    <SceneStoreProvider value={props.store ?? defaultSceneStore}>
+      <div>
+        <ProjectGate>
+          {project
+            ? <Editor sceneId={props.sceneId} embedded={props.embedded} onClose={props.onClose} />
+            : null}
+        </ProjectGate>
+      </div>
+    </SceneStoreProvider>
   );
 }

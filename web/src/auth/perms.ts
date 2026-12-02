@@ -58,7 +58,7 @@ export function patternsForProject(
 // 不进来就会把只挂评论位的自定义角色判成「只读」——后端 test_r158 的跨语言漂移钉会先红。
 // D196：`stop` 是任务中心的写动词（task:center:stop）。
 // D204：`execute` 是计划内功能用例的人工结论写动词（testplan:functional:execute）。
-const WRITE_TAIL = /:(create|update|delete|run|debug|manage|write|disable|comment|stop|execute)$/;
+const WRITE_TAIL = /:(create|update|delete|run|debug|manage|write|disable|comment|stop|execute|add|copy|grant)$/;
 
 /**
  * 「本项目无任何可写入口」（§11.5.1 只读横幅的唯一信号，不参与任何门禁）。

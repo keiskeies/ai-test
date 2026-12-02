@@ -29,7 +29,15 @@ function qs(q: Record<string, unknown>): string {
 
 const enc = encodeURIComponent;
 
+/** D311：许可状态（社区版恒「已授权、不强制、不限制功能」，字段保留给商业发行版）。 */
+export type LicenseInfo = {
+  edition: string; licensed: boolean; enforced: boolean; expires_at: string | null;
+  features: Record<string, boolean>; note: string;
+};
+
 export const platformOpsApi = {
+  /** GET /system/license（挂 system:info:read；非系统管理员 403，调用方先看权限） */
+  license: () => get<LicenseInfo>("/system/license"),
   // 服务集成
   integrationMeta: (projectId: string) =>
     get<{ kinds: string[] }>("/service-integrations/meta" + qs({ project_id: projectId })),

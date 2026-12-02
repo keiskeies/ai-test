@@ -102,6 +102,68 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     assertRule(".tp-fill .ant-col > .ant-card", /max-height:\s*100%/, "展开的树会把整页顶滚");
   });
 
+  it("折叠轨的 56px 不被滚动槽/内边距/菜单项 margin 吃掉", () => {
+    // 2026-11-25 截图实测：children 8px×2 + scrollbar-gutter 10px + li margin 8px×2
+    // 叠加后 56px 轨里 li 只剩 13px，17 枚图标全被裁成竖排碎片。三处都要收：
+    // ① 折叠态滚动槽关掉（留 auto，展开态仍 stable）；
+    // ② children 左右 padding 归零；
+    // ③ li 取消左右 margin 且撑满轨宽。缺一条图标就又被裁。
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div",
+      /scrollbar-gutter:\s*auto/, "折叠轨还留着滚动槽，10px 被白吃");
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children",
+      /padding-inline:\s*0/, "折叠轨 children 的 8px×2 内边距没清");
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-menu .ant-menu-item",
+      /margin-inline:\s*0/, "折叠态 li 的 8px×2 margin 没清，图标又被挤窄");
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-menu .ant-menu-item",
+      /width:\s*100%/, "折叠态 li 没撑满轨宽");
+    // 2026-11-26 业主：只藏滚动条视觉，菜单本身不动。滚动容器上
+    // scrollbar-width:none + ::-webkit-scrollbar{display:none} 让 thumb 不画，
+    // gutter:stable 也必须改 auto 把 10px 槽还回来（否则藏了条还白占宽度）。
+    // 折叠态与展开态共用同一选择器，所以两条都收口到这一个规则体。
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div",
+      /scrollbar-width:\s*none/, "侧栏滚动条没藏（Firefox/标准属性）");
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div",
+      /scrollbar-gutter:\s*auto/, "滚动条藏了但 10px 槽还占着");
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-layout-sider-children > div::-webkit-scrollbar",
+      /display:\s*none/, "WebKit 滚动条没藏");
+    // 展开/收起态「首枚可见图标」与品牌区的留白必须相等（业主 2026-11-26：切换时空白不能跳）。
+    // 展开：滚动容器 padding-top=12px → 图标 y=67.9（图标在 30px group-title 内居中）。
+    // 收起：若同样补 padding，36px submenu-title 内部 title 把图标居中到 y=78.9。
+    // 正解是整行上移：容器 padding=0 + 菜单根 margin-top=-3px → 图标 y=67.9。
+    // 严禁只给图标加 transform——那会让图标脱离点击框中心，视觉上很歪。
+    assertRule(".ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div",
+      /padding-top:\s*var\(--tp-gap-sm\)/, "展开态首组没留顶部呼吸位");
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div",
+      /padding-top:\s*0/, "收起态滚动容器不该再加 padding，图标会被推低");
+    assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-menu-root",
+      /margin-top:\s*-3px/, "收起态菜单根没整块上移，首枚图标与展开态不齐");
+    const badIconHack = rules.some(([s, b]) => s.includes("ant-pro-base-menu-vertical-item-icon") && /translateY/.test(b));
+    expect(badIconHack, "禁止用 transform 挪单个图标，图标必须留在点击框中心").toBe(false);
+  });
+
+  it("一级菜单不弱于二级：两态 14px/600 + 18px 图标，二级 14px/500 + 16px", () => {
+    // 2026-11-26 业主问「为何一级比二级小」：2026-11-22 的设计把一级当「不可点击的
+    // 分组标签」，刻意压到 12px/text-3；折叠态改成「只留一级 + hover 飞层」后，
+    // 一级成了唯一可见的导航入口，旧假设失效，层级读起来是倒的。
+    // 浏览器实测（非推测）：旧值一级 12px/图标 12px，二级 14px/16px。
+    // 另外两条选择器陷阱也要钉住：
+    // ① 一级标题规则必须带 .ant-menu，否则被 ProLayout 的 4 类选择器压回 12px；
+    // ② Lucide 图标没有 .anticon 容器，svg 挂在 ProLayout 的 item-icon 上且 width=1em，
+    //    不显式定 px 就会跟着 14px 字号缩成 14px（折叠态实测 12px）。
+    const L1_EXPANDED = ".ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title";
+    const L1_COLLAPSED = ".ant-pro-layout .ant-pro-sider .ant-menu-submenu-title";
+    assertRule(L1_EXPANDED, /font-size:\s*var\(--tp-fs-base\)/, "展开态一级标题退回 12px");
+    assertRule(L1_COLLAPSED, /font-size:\s*var\(--tp-fs-base\)/, "折叠态一级标题退回 12px");
+    assertRule(L1_EXPANDED, /color:\s*var\(--tp-text-2\)/, "一级标题退回 text-3 弱化");
+    assertRule(L1_COLLAPSED, /color:\s*var\(--tp-text-2\)/, "折叠一级标题退回 text-3 弱化");
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg",
+      /width:\s*16px/, "二级图标不是 16px");
+    assertRule(L1_EXPANDED + " .ant-pro-base-menu-inline-item-icon svg",
+      /width:\s*18px/, "展开态一级图标不是 18px");
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon svg",
+      /width:\s*18px/, "折叠态一级图标退回 1em=14px");
+  });
+
   it("左右两栏是同一种容器：都吃满列高，卡体也是 flex 列", () => {
     // 只有 max-height（封顶）时短树实测左卡 112 / 右卡 677 对列高 765：两条不齐的底边
     // 与「卡里再套一张带框的卡」是这轮被点名的版式缺陷。

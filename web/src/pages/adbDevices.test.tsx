@@ -453,7 +453,11 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
       const b = screen.getByTestId("adb-device-card-" + cardId)
         .querySelector('[data-testid="adb-device-ask-pilot"]') as HTMLElement | null;
       if (!b) throw new Error("ask-pilot 未渲染");
-      if (b.textContent !== "让 Pilot 排查") throw new Error("按钮文案不对：" + b.textContent);
+      // 2026-11-26 卡片重排：动作条改「文字主操作 + 图标动作」，Pilot 按钮走图标 + tooltip，
+      // 可访问名称落在 aria-label 上（textContent 为空是正常的，不再是失败信号）。
+      if (!(b.getAttribute("aria-label") ?? "").includes("让 Pilot 排查")) {
+        throw new Error("按钮可访问名称不对：" + b.getAttribute("aria-label"));
+      }
       return b;
     });
     fireEvent.click(btn);
@@ -466,7 +470,9 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
     mockBackend([device()]);
     render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
-    expect(screen.getByTestId("adb-device-ask-pilot").textContent).toBe("让 Pilot 排查");
+    // 图标按钮：屏幕上只有一枚机器人图标，名字靠 aria-label 与 tooltip（同名）
+    expect(screen.getByTestId("adb-device-ask-pilot").getAttribute("aria-label"))
+      .toContain("让 Pilot 排查");
   });
 
   it("点击 → nav(/bench, {state:{pilotDraft}})，草稿含设备名与序列号", async () => {
@@ -782,8 +788,9 @@ describe("占用读数缺失的卡：「占用未知」+ 缺失说明行，不�
     const stateTag = card.querySelector('[data-testid="adb-device-state"]')!;
     // 状态词精确 =「占用未知」——旧兜底「缺失退化为空闲」哪怕换了措辞也红（逐字比）
     expect(stateTag.textContent).toBe("占用未知");
+    // 卡面一句话（完整原因收进 tooltip）：37 字版本会折成两行、把同排卡片撑高 40px。
     expect(screen.getByTestId("adb-device-occ-missing").textContent)
-      .toContain("占用读数缺失（本次列表未随行返回占用读数，不能据此断定空闲/占用）");
+      .toContain("占用读数缺失（不能断定空闲/占用）");
     // 强制释放只在「读到占用」时给——读数缺失时按下它等于对一次读数失败做破坏性动作
     expect(card.querySelector('[data-testid="adb-device-force-release"]')).toBeNull();
     // 占用详情的入口也不在（标签不可点，没有 holder 可展示）
@@ -968,8 +975,8 @@ describe("D121 编辑弹窗：浅字段 PATCH 只送改动位，serial 只读", 
   async function openEdit(): Promise<void> {
     const card = await screen.findByTestId("adb-device-card-d1");
     const btn = card.querySelector('[data-testid="adb-device-edit"]') as HTMLElement;
-    // antd 两字按钮自动空格成「编 辑」（CaseList.test.tsx 同款正则容忍）
-    expect(btn.textContent).toMatch(/^编\s*辑$/);
+    // 图标按钮（2026-11-26）：文字收进 aria-label/tooltip，屏上只有一支笔
+    expect(btn.getAttribute("aria-label")).toMatch(/^编辑/);
     fireEvent.click(btn);
     await screen.findByTestId("adb-device-edit-ok");
   }

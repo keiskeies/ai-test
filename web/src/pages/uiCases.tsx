@@ -1,6 +1,6 @@
 // UI 用例列表页（§11.5.4，T17 交付完整版；D73 补回收站）。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-ui-cases` + PageHead「UI 用例」+ ProjectGate，
-// .tp-page-title 每页恰好一个。正常视图六列 = 名称 | 优先级 | 启用 | 最近结果 | 负责人 | 更新时间。
+// 标题只登记给顶栏面包屑（正文里不再画标题块）。正常视图六列 = 名称 | 优先级 | 启用 | 最近结果 | 负责人 | 更新时间。
 // 名称点击进详情编辑器（最近结果列读后端冗余列，debug 不回写——列表不会把过程演成结论）。
 // 按钮按权限**隐藏不是禁用**（settings.spec 钉的手感）：无 ui:case:create 不渲染「新建用例」。
 // 回收站（D73，§11.4.18）：后端 ui_case_delete / ui_case_restore / ui_case_purge
@@ -10,16 +10,22 @@
 // 与「正常行标删除人就是说谎」的口径同 uiElements.tsx:232-247。
 // 三件套端点 uiApi 尚未收录（ui.ts 本任务只许动类型镜像），照 ModuleTree.tsx 先例直接走
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, Modal, Space, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
+import ModuleTree from "../api/ModuleTree";
+import type { ModNode } from "../api/ModuleTree";
+import { flatten, toModNode } from "../shared/moduleTree";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
@@ -58,6 +64,10 @@ function CasesList() {
   // restore 挂 ui:case:update（:291）——恢复不是删除，别拿 delete 位门它。
   const canUpdate = can(perms, "ui:case:update");
   const canDelete = can(perms, "ui:case:delete");
+  // D303：模块树的管理位（与元素页同两个位：建/删。改名与移动挂 ui:module:update，
+  // 在树上只有「重命名」与拖拽入口时才是必需——本页树不提供拖拽，故不单独门）。
+  const canModCreate = can(perms, "ui:module:create");
+  const canModDelete = can(perms, "ui:module:delete");
   const [rows, setRows] = useState<Row[]>([]);
   // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
   // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
@@ -78,29 +88,78 @@ function CasesList() {
   // D213：高级搜索条件 + 列偏好。条件与回收站/模块等顶层开关并行（后端同一个 WHERE）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_case", UI_CASE_COL_CHOICES.map((c) => c.key));
+  // D303：模块树（/ui-modules 五端点早已落地，前端此前零使用——端点存在而界面没入口）。
+  // 口径与元素页同一把尺子：列表后端 module_id 是**等值直属**过滤（case_services.py:189-190），
+  // 树徽标也是直属数（module_services.py:100 的 count=直属元素+用例）——两边必须一起动，
+  // 单边改成子树就出「徽标写 3、列表出 7」的谎（shared/moduleTree.ts 记着这笔账）。
+  const [tree, setTree] = useState<ModNode[]>([]);
+  const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
+  const [moduleId, setModuleId] = useState<string | null>(null);
+  // 「未分类」是视图入口不是模块节点（后端 unfiled_only 真布尔）。与 moduleId 互斥：
+  // 两个同时在场就是两把筛子，后端 elif 只会认一个，界面上却两个都亮着。
+  const [unfiled, setUnfiled] = useState(false);
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
-  useEffect(() => { setSelected([]); }, [inRecycled, current, pageSize]);
-  // inRecycled 只有这一个写入口（runs.tsx 的 patch 同款）：三个 setState 各写各的时，
-  // 漏接一个 setCurrent(1) 没人拦得住——停在第 3 页点回收站，落的是回收集里无关的切片，
-  // 和换档位不回页是同一个 hazard（listPagination.tsx 注释③）。
-  const toggleRecycled = (): void => { setInRecycled((v) => !v); setCurrent(1); };
+  // D396：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 全选模式下翻页保留跨页全量；换筛选由下面的指纹 effect 退出并清空。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
+  useEffect(() => {
+    if (selAllRef.current) return; // 全选模式是显式例外：翻页不清
+    setSelected([]);
+  }, [inRecycled, current, pageSize, moduleId, unfiled]);
+  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, inRecycled,
+    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled]);
+  useEffect(() => {
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setSelected([]);
+    }
+  }, [filterSig]);
+  // 筛选三轴（模块/未分类/回收站）只有这一个写入口，「回第 1 页」钉在入口处——停在第 3 页
+  // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③的 hazard；
+  // 各 setState 各写各的时漏接一个 setCurrent(1) 没人拦得住，元素页同款先例）。
+  const patchFilters = useCallback((p: {
+    moduleId?: string | null; unfiled?: boolean; inRecycled?: boolean;
+  }): void => {
+    if ("moduleId" in p) setModuleId(p.moduleId!);
+    if ("unfiled" in p) setUnfiled(p.unfiled!);
+    if ("inRecycled" in p) setInRecycled(p.inRecycled!);
+    setCurrent(1);
+  }, []);
+  const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
 
   // load 依赖 [pid, inRecycled, current, pageSize]，**绝不把 rows 放进去**：load 自己
   // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
   // 的无限回路（reports.tsx 步3b 刚为这个付过学费，fetch 桩深拷 + 挂载恰好一条请求的绊线
   // 在 uiCases.test.tsx 头一条用例上兜它）。load 也从不写 current/pageSize/inRecycled。
+  /** D396：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, size: sizeArg, current: currentArg,
+    ...(inRecycled ? { recycled: true } : {}),
+    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+    // 模块轴只对正常视图有意义（回收站行按 r.status 逐行判，模块归属不是回收视图的筛子）；
+    // 未分类与 module_id 互斥，后端 elif 只认第一个，请求里也只发一个。
+    ...(!inRecycled && unfiled ? { unfiled_only: true } : {}),
+    ...(!inRecycled && !unfiled && moduleId ? { module_id: moduleId } : {}),
+  }), [pid, inRecycled, advFilter, unfiled, moduleId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
       // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
-      const r = await uiApi.listCases({
-        project_id: pid, size: pageSize, current,
-        ...(inRecycled ? { recycled: true } : {}),
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
-      });
+      const q = buildListQuery(pageSize, current);
+      // 树与列表同一把 Promise.all（元素页先例）：树失败时列表也别装作没事——
+      // 两边共用同一个 loadError，ModuleTree 的「没取到」才有正确的话可说。
+      const [t, r] = await Promise.all([uiApi.moduleTree(pid, true), uiApi.listCases(q)]);
+      setTree(t.tree.map(toModNode));
+      setRecycledTree(t.recycled.map(toModNode));
       // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
       setRows(r.items);
       // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
@@ -118,8 +177,57 @@ function CasesList() {
       setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, inRecycled, current, pageSize, advFilter]);
+  }, [buildListQuery, pid, inRecycled, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
+
+  // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await uiApi.listCases(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 条用例");
+    } catch {
+      // client 已统一提示；保持原选择不动
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
+  // D308：列表直切启用/停用。乐观改那一格 + 失败整页重拉——失败时留在屏上的
+  // 「已停用」是假的，宁可重拉一次（与批量回收失败后 load 同口径）。
+  async function toggleEnabled(id: string, next: boolean): Promise<void> {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, enabled: next } : r)));
+    try {
+      await uiApi.updateCase(id, {
+        project_id: pid, enabled: next, steps_set: false, module_set: false, env_set: false,
+      });
+      message.success(next ? "已启用" : "已停用：不再允许加入计划或正式执行");
+    } catch {
+      await load();
+    }
+  }
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
   // 不静默把 uuid 当名字摊出去——同 scenes.tsx 一起改的口径。
   useEffect(() => {
@@ -196,7 +304,7 @@ function CasesList() {
     try {
       await post("/ui-cases/batch-delete", { project_id: pid, case_ids: selected });
       message.success("已放入回收站（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load();
     } catch (e) {
       const blk = (e instanceof ApiErr
@@ -233,7 +341,7 @@ function CasesList() {
     try {
       await post("/ui-cases/batch-restore", { project_id: pid, case_ids: selected });
       message.success("已恢复（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load();
     } catch { /* client 已 toast（名被占 409 等）；选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
@@ -246,6 +354,29 @@ function CasesList() {
       okText: "恢复",
       onOk: doBatchRestore,
     });
+  }
+
+  // D307：批量移动到模块（模块维度的「移动」这一半；端点 ui_case_batch_move 是全有或全无，
+  // module_id 不传 = 移到未分类）。候选只列正常树 + 「未分类」——回收站里的模块不是合法落点。
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<string>("__unfiled__");
+  const [moving, setMoving] = useState(false);
+  const moveOptions = [
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+  async function submitMove(): Promise<void> {
+    setMoving(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_ids: selected };
+      if (moveTarget !== "__unfiled__") body.module_id = moveTarget;
+      await post<{ moved: number }>("/ui-cases/batch-move", body);
+      message.success("已移动 " + selected.length + " 条用例");
+      setMoveOpen(false);
+      clearSel();
+      await load();
+    } catch { /* toast（404 整批不动等由 client 弹原话） */ }
+    finally { setMoving(false); }
   }
 
   // 彻底删除：逐字输名（confirm_name != c.name → 409 name_mismatch，:338；前端 disabled 只是少跑一次腿）
@@ -266,8 +397,37 @@ function CasesList() {
   }
 
   return (
-    <div className="tp-fill tp-fill-body">
-      <div style={{ flex: "0 0 auto" }}>
+    /* D303：主从两栏（口径同 api.tsx / uiElements.tsx）——左模块树、右列表，
+       两栏各一张吃满列高的面板卡，共用上下两条边。此前是单栏满宽表，
+       模块归属只能靠「高级搜索」里的 module_id 字段猜，MS 页面的左树在这里落地。 */
+    <div className="tp-fill">
+      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+        <Col flex="288px" className="tp-fill-side">
+          <Card size="small">
+            <ModuleTree
+              projectId={pid} tree={tree} recycled={recycledTree}
+              inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
+              selected={moduleId}
+              onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
+              onChanged={() => void load()}
+              canManage={canModDelete} canCreate={canModCreate}
+              apiBase="/ui-modules" allLabel="全部用例" noun="用例"
+              // 徽标读 count = 该模块直属的「元素 + 用例」合计（module_services.py:100）——
+              // 本页只有用例，元素存在时徽标会比行数大。界面上不解释就是「计数坏了」。
+              countTip={"这个数字是这个模块下的未回收元素 + UI 用例合计（直属，不含子模块）。"
+                + "本页只列用例，所以模块里还有元素时徽标会比行数大。"}
+              // 树与列表同一把 Promise.all：失败时两边一起停，回收站视图才不会在
+              // 「没取到」时画一句「回收站是空的」（元素页同款先例）。
+              loadError={loadError}
+              unfiledLabel="未分类"
+              unfiledSelected={unfiled}
+              onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
+            />
+          </Card>
+        </Col>
+        {/* flex 基准必须是 0（不用 auto）：否则表格 max-content 会撑破行宽、整块折行。 */}
+        <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+          <ListPanel toolbar={(<>
       {/* D213：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到 UI 用例页。
           条件与「回收站」开关并行（后者是视图轴，前者是业务属性）。 */}
       <ListToolbar
@@ -278,18 +438,20 @@ function CasesList() {
         canSaveView canDeleteView
         extra={(
           <>
-            {canCreate && !inRecycled && (
-              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
-                onClick={() => nav("/ui/cases/new")}>
-                新建用例
-              </Button>
-            )}
-            {/* 回收站 toggle：照 adbCases.tsx:120-121 同位同文案（本页无模块树，孪生是它不是元素页）。
-                按钮挂 ui:case:read（本页可读即可见）——与 adbCases 一致不另设门；写操作在行上再各自门控。 */}
+            {/* 回收站 toggle：照 adbCases.tsx 同位同文案。D303 起本页也有左树，
+                树标题行另有一个同义图标钮——两处入口都走 toggleRecycled 这一个写入口
+                （含回第 1 页），不是两套状态。 */}
             <Button data-testid="ui-case-recycled" type={inRecycled ? "primary" : "default"}
               onClick={toggleRecycled}>
               {inRecycled ? "退出回收站" : "♻ 回收站"}
             </Button>
+            {canCreate && !inRecycled && (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
+                // D305：左树选着某个模块点新建 → 新用例直接落在那（详情页读 ?module=）
+                onClick={() => nav("/ui/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
+                新建用例
+              </Button>
+            )}
           </>
         )} />
       {/* 回收站视图的一句说明：这一屏能做什么（免得用户对着回收站列表找删除入口）。 */}
@@ -301,20 +463,32 @@ function CasesList() {
       )}
       {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
           回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
-      {canDelete && !inRecycled && selected.length > 0 && (
+      {/* D307：批量条按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
+          所以没有删除位的成员也配看见这条（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
+      {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="ui-case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
-          <Button size="small" danger data-testid="ui-case-batch-delete"
-            loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          <Button size="small" data-testid="ui-case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
+          {canUpdate && (
+            <Button size="small" data-testid="ui-case-batch-move"
+              onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
+          )}
+          {canDelete && (
+            <Button size="small" danger data-testid="ui-case-batch-delete"
+              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
+          )}
+          <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="ui-case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
           <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="ui-case-batch-restore"
             loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="ui-case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       {/* 刻意不给 ×：脚注（:251）与空态都读 loadError，关掉这条会把「用例没取到」
@@ -323,13 +497,25 @@ function CasesList() {
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-load-error"
           message="用例列表加载失败" description={loadError} />
       )}
-      </div>
+      </>)}>
       <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
         pagination={false}
         rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
-          onChange: (keys) => setSelected(keys.map(String)),
+          // D396：手动勾/取消 = 退出「所有数据」模式
+          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
+          columnWidth: 64,
+          columnTitle: (
+            <SelectScopeTitle testIdPrefix="ui-case"
+              allSelected={selAll}
+              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+              pageSome={rows.some((r) => selected.includes(r.id))}
+              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+              onToggle={(on) => pickVisible(on)}
+              onPickVisible={(on) => pickVisible(on)}
+              onSelectAll={() => void selectAllData()} />
+          ),
         } : undefined}
         locale={{ emptyText: loadError ? (
           // 失败不许画成空：kind="error" + 真重试把手，原文案逐字保留
@@ -373,8 +559,14 @@ function CasesList() {
           ] : []),
           { title: "优先级", key: "priority", dataIndex: "priority", width: 80, render: (v: string) => (
             <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
-          { title: "启用", key: "enabled", dataIndex: "enabled", width: 70, render: (v: boolean) => (
-            <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>) },
+          { title: "启用", key: "enabled", dataIndex: "enabled", width: 78, render: (v: boolean, r) => (
+            // D308：有 update 位就直切（MS 同列手感）；没有就只读标签——不是禁用态开关
+            canUpdate ? (
+              <Switch size="small" checked={v} data-testid={"ui-case-enabled-" + r.id}
+                onChange={(next) => void toggleEnabled(r.id, next)} />
+            ) : (
+              <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>
+            )) },
           { title: "最近结果", key: "last", width: 110, render: (_, r) => {
             if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
             const m = STATUSES[r.last_run_status] ?? null;
@@ -434,6 +626,21 @@ function CasesList() {
           </div>
         )}
       />
+          </ListPanel>
+        </Col>
+      </Row>
+
+      {/* D307：批量移动到模块（单选一个落点；「未分类」= module_id 不传） */}
+      <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}
+        okText="移动" cancelText="取消" confirmLoading={moving}
+        okButtonProps={{ "data-testid": "ui-case-move-ok" }}
+        onOk={() => void submitMove()} onCancel={() => setMoveOpen(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          全有或全无：只要有一条已被回收或不存在，整批都不会移动。
+        </Typography.Paragraph>
+        <Select data-testid="ui-case-move-target" style={{ width: "100%" }}
+          value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
+      </Modal>
 
       {/* 彻底删除：不可逆，逐字输名才放行 ok（与元素/场景/ADB 页同手感；服务端 :338 同样硬校验） */}
       <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
@@ -471,7 +678,7 @@ export default function UiCasesPage() {
   const { project } = useAuth();
   return (
     <div data-testid="page-ui-cases" className="tp-fill-stack">
-      <PageHead title="UI 用例" descHover
+      <PageHead title="UI 用例"
         desc="命令序列组成的 UI 自动化用例；「最近结果」只记正式执行（调试属于过程，不回写结论）。" />
       <ProjectGate>{project ? <CasesList /> : null}</ProjectGate>
     </div>

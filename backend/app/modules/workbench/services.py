@@ -237,6 +237,11 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
 
     # —— 窗口内运行（一次取回，runs_7d / 通过率 / TOP1 / 趋势四个数同一份数据，
     # 不各查各的——分叉的口径才是统计页最危险的 bug） ——
+    # 口径（D362）：这份 rows **含 debug**，与下面「最近执行」那条一致——工作台整体是
+    # 活跃度视角，一次调试确实是一次真发生过的执行。这**不是**计划侧那条洞（计划问的是
+    # 「这条用例作为计划结论跑过没有」，那里 debug 必须排除，见 testplan/services.py
+    # `_link_results`）。改动这份 rows 前先问：我要动的是活跃度还是结论——四个数共用一份
+    # 数据，只按其中一个的口径改就会把另外三个悄悄带偏。
     sort_key = func.coalesce(RunRecord.started_at, RunRecord.created_at)
     rows = (await db.execute(
         select(RunRecord.subject_id, RunRecord.subject_name, RunRecord.subject_type,

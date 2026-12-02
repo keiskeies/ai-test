@@ -40,6 +40,7 @@ _SERVICE_MODULES = (
     "app.modules.api_test.case_services",
     # 1E T4 导入向导（§11.4.6）：preview/commit 两个 @service；importers.py 是纯函数不出路由。
     "app.modules.api_test.import_services",
+    "app.modules.api_test.sync_services",  # D345 OpenAPI 在线同步源 + 同步引擎（§145）
     "app.modules.api_test.export_services",  # 1E T5 导出备份（api_export → OpenAPI3 往返自证）
     "app.modules.api_test.module_services",
     "app.modules.api_test.services",
@@ -88,6 +89,13 @@ _SERVICE_MODULES = (
     # 1E T2：notify 的服务面（§11.4.26 渠道 CRUD + 测试发送）。发送器是纯出站 I/O，
     # 只有这里 import 到服务层；自动通知的终态钩子归 T3（core 钩子注册表形状）。
     "app.modules.notify.service",
+    # D320：项目级消息设置（订阅 CRUD）。单独成模块而不是挤进 notify/service.py：那边是
+    # 平台级渠道，这边是项目级订阅，权限面与数据权限门（ensure_project_access）完全不同形。
+    "app.modules.notify.subscription_services",
+    # D329（审计 A1）：站内信收件箱。独立成模块而不是并进 subscription_services：
+    # 那边是「项目级订阅配置的 CRUD」（带 ensure_project_access 的项目资源），这边是
+    # 「我自己的盒子」（auth:self、按 ctx.user_id 过滤、没有项目边界可言）——两副权限面。
+    "app.modules.notify.inbox_services",
     # D191：缺陷域服务面（D190 裁定的 25 条可做端点：核心 CRUD/回收站/关联/评论/关注/导出）。
     "app.modules.defect.services",
     # D192：项目级元数据（模板 / 自定义字段 / 取号）；缺陷创建依赖它的两个内部服务。
@@ -110,11 +118,29 @@ _SERVICE_MODULES = (
     "app.modules.share.services",
     # D203：平台运维登记面（服务集成 / 资源池 / 插件 / 系统信息）。
     "app.modules.platform_ops.services",
+    # D295：项目版本（发布版本 CRUD + latest + 应用开关）。业务域只经 core.versioning 读默认版本。
+    "app.modules.versioning.services",
+    # D293：性能测试（性能用例 / 压测报告；JMeter 编排在 worker 侧，服务面只登记与查询）。
+    "app.modules.performance.services",
+    # D294：公共用例库（workspace 级用例池 + 导入项目）。
+    "app.modules.publiccase.services",
     # 1E T1：schedule 的服务面（§11.4.17 定时任务 CRUD + 草稿 cron 预览）。读表调度器
     # 住 app/beat.py（beat 进程 import），fire 任务体住 app/worker.py——都不进本清单。
     "app.modules.schedule.service",
     # composition 层：工作台统计聚合（与 search 同族）
     "app.modules.workbench.services",
+    # D343（审计 A2）：分析域四条只读聚合 + 存档 CRUD（composition 层，与 workbench 同族，
+    # 正向读 functional/testplan 领域模型，分桶复用 workbench.services；跨模块取数走表名反射，
+    # 零横向 import 领域模块）。
+    "app.modules.analysis.services",
+    # D344（审计 A12 + B14）：对象变更时间线读面（POST dynamic_perm，权限位随 object_type
+    # 定）。表 object_change 住 shared，写腿由 defect/env handler 各调一次 record_change；
+    # 本模块只是读面，零横向 import 领域模块。
+    "app.modules.objectchange.services",
+    # D388（审计 TrackController 只读投影面）：测试管理首页三条统计 slice（缺陷计数 / 四类用例
+    # 关联计数 / 计划失败用例清单）——composition 层（与 analysis/workbench 同族，正向读
+    # defect/testplan 领域模型，零横向 import 领域模块；契约 2 登记在 import-linter 侧）。
+    "app.modules.track.services",
     # 1F T0：agent 元工具层（R146 手写注册，非 @service）——import 即 register_metatools()，
     # 与装饰器同一进程同一 REGISTRY；handler 骨架期抛 NotImplementedError（T1/T2 回填）。
     "app.modules.agent.metatools",
@@ -130,6 +156,8 @@ def create_app() -> FastAPI:
         importlib.import_module(_name)
     from app.core.service import (
         set_audit_writer,
+        set_inbox_event_hook,
+        set_object_event_hook,
         set_perms_resolver,
         set_report_notify_hook,
         set_run_finalized_hook,
@@ -137,6 +165,7 @@ def create_app() -> FastAPI:
     from app.modules.audit import services as audit_services
     from app.modules.iam.project_services import perms_for_user
     from app.modules.notify import hooks as notify_hooks
+    from app.modules.notify import inbox_hooks, subscription_hooks
 
     set_perms_resolver(perms_for_user)
     set_audit_writer(audit_services.record)
@@ -145,6 +174,17 @@ def create_app() -> FastAPI:
     set_run_finalized_hook(notify_hooks.on_run_finalized)
     # D229：定时计划报告 → 通知渠道（同一套 core 钩子形状：core 只调钩子不认识 notify）。
     set_report_notify_hook(notify_hooks.on_report_notified)
+    # D320：对象事件 → 项目订阅（第三个钩子，同款形状；D322 打开对象轴，缺陷与功能用例
+    # 走同一条路）。单挂一个模块而不塞进 notify_hooks.on_run_finalized 那个文件：那个文件
+    # 读的是 schedule_task 的渠道快照，本模块读的是 notify_subscription + 接收人解析，
+    # 两条路没有一行共享的取数。
+    set_object_event_hook(subscription_hooks.on_object_event)
+    # D331：只进盒子的事件（REPLY）→ 第四个钩子。为什么不挂在上一条之路上：object_event 的
+    # 语义是「按项目订阅往渠道发」，事件能不能发由 notify_subscription 决定；REPLY 天生不该可
+    # 订阅（models.INBOX_ONLY_EVENTS 的取证），塞进那条路要么给订阅页加一个建不出来的选项，
+    # 要么让一个函数背两套口径。两条路唯一的共同点是都往 notify_inbox 写，而那份逻辑
+    # （emit_inbox）已经在 notify 侧共用，钩子再共用就是把「绕过订阅发通知」变成隐式行为了。
+    set_inbox_event_hook(inbox_hooks.on_inbox_event)
 
     app = FastAPI(
         title="TestPilot",
@@ -158,8 +198,10 @@ def create_app() -> FastAPI:
     from app.core.db import get_db
     from app.core.service import build_router
     from app.modules.agent.routes import router as agent_router
+    from app.modules.defect.routes import build_defect_router
     from app.modules.filelib.routes import build_file_router
     from app.modules.functional.routes import build_functional_router
+    from app.modules.functional.xmind_routes import build_functional_xmind_router
     from app.modules.iam.deps import get_current_user
     from app.modules.iam.models import User
     from app.modules.iam.routes import router as iam_router
@@ -182,6 +224,17 @@ def create_app() -> FastAPI:
     # 功能用例 Excel 导入/导出：multipart + 文件流同样走不了注册表投影（D205）。
     app.include_router(
         build_functional_router(get_db_dep=get_db, get_user_dep=get_current_user, user_model=User),
+        prefix="/api/v1",
+    )
+    # D339（审计 A5）：功能用例 `.xmind` 模板/导出/导入——同一个理由（multipart + 文件流）。
+    app.include_router(
+        build_functional_xmind_router(get_db_dep=get_db, get_user_dep=get_current_user,
+                                      user_model=User),
+        prefix="/api/v1",
+    )
+    # D327（审计 A8）：缺陷 Excel 模板/导入/xlsx 导出——同一个理由再立一个 router。
+    app.include_router(
+        build_defect_router(get_db_dep=get_db, get_user_dep=get_current_user, user_model=User),
         prefix="/api/v1",
     )
     # Mock 公开入口不在 /api/v1 下：外部调用方要的是短 URL /mock/{service_id}/...

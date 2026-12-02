@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import column, select, table
 
 from app.core.errors import ApiError, OkOut
+from app.core.registry import REGISTRY
 from app.core.security import hash_password, verify_password
 from app.core.service import ensure_project_access, service
 from app.modules.share import schemas
@@ -37,6 +38,22 @@ API_DEF = table(
     column("id"), column("project_id"), column("name"), column("method"), column("path"),
     column("request"), column("status"), column("version"),
 )
+PERF_RUN = table(
+    "perf_run",
+    column("id"), column("project_id"), column("case_id"), column("case_name"),
+    column("status"), column("total_requests"), column("success"), column("failed"),
+    column("error"), column("avg_ms"), column("min_ms"), column("max_ms"),
+    column("p50_ms"), column("p90_ms"), column("p95_ms"), column("p99_ms"),
+    column("rps"), column("error_rate"), column("duration_seconds"),
+    column("actual_seconds"), column("concurrency"), column("env_id"),
+    column("error_message"), column("created_at"),
+)
+PERF_RUN_SAMPLE = table(
+    "perf_run_sample",
+    column("id"), column("run_id"), column("second"), column("requests"),
+    column("success"), column("failed"), column("error"), column("rps"),
+    column("avg_ms"),
+)
 
 
 def _json_val(v: Any) -> Any:
@@ -58,13 +75,16 @@ def _iso(dt: Any) -> str | None:
 
 async def _target(db, project_id: str, target_type: str, target_id: str) -> tuple[str, Any]:
     """返回 (标题, 行)；目标不存在/跨项目同 404。"""
-    tbl = {"report": RUN_RECORD, "plan_report": PLAN_REPORT, "api_doc": API_DEF}[target_type]
+    tbl = {"report": RUN_RECORD, "plan_report": PLAN_REPORT,
+           "api_doc": API_DEF, "perf_report": PERF_RUN}[target_type]
     row = (await db.execute(select(tbl).where(
         tbl.c.id == target_id, tbl.c.project_id == project_id))).first()
     if row is None:
         raise ApiError("not_found", "分享目标不存在", 404,
                        {"target_type": target_type, "target_id": target_id})
-    title = row.subject_name if target_type == "report" else row.name
+    # 各表的展示标题列不同：report→subject_name、perf_report→case_name、其余→name。
+    title = row.subject_name if target_type == "report" else (
+        row.case_name if target_type == "perf_report" else row.name)
     return title, row
 
 
@@ -90,6 +110,20 @@ async def share_link_create(payload: schemas.ShareCreateIn, ctx) -> schemas.Shar
     title, _ = await _target(ctx.db, payload.project_id, payload.target_type, payload.target_id)
     if payload.expires_at is not None and payload.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC):
         raise ApiError("bad_expiry", "过期时间必须晚于现在", 422, {})
+    # D318：项目应用开关 share.enable（默认关）。设置页那句「允许生成报告/文档分享链接」
+    # 必须有真拦截——权限位管「这个人能不能建分享」，开关管「这个项目让不让分享」，两个轴缺一不可。
+    # 顺序放在取目标/校参数之后、写库之前：与上面两条一致（先确认对象与请求本身，
+    # 再落项目策略），也保证被拒时库里干干净净。
+    # 口径：只拦新建。已建好的链接照常公开解析与吊销——关开关 ≠ 批量吊销别人发出去的链接。
+    spec = REGISTRY.get("project_application_enabled")
+    assert spec is not None, "project_settings 服务未注册（main._SERVICE_MODULES 漏了？）"
+    flag = await spec.handler(spec.model.model_validate({
+        "project_id": payload.project_id, "key": "share.enable",
+    }), ctx)
+    if not flag.enabled:
+        raise ApiError("application_disabled",
+                       "该项目未开启「分享链接」（项目设置 → 应用开关）", 409,
+                       {"key": "share.enable"})
     link = ShareLink(
         project_id=payload.project_id, token=secrets.token_urlsafe(24),
         target_type=payload.target_type, target_id=payload.target_id,
@@ -191,6 +225,24 @@ async def resolve_share(db, token: str, password: str | None) -> dict[str, Any]:
                 "subject_name": x.subject_name, "env_id": x.env_id,
                 "executed": x.executed, "executing": x.executing, "result": x.result,
             } for x in items],
+        }
+    elif link.target_type == "perf_report":
+        samples = (await db.execute(select(PERF_RUN_SAMPLE).where(
+            PERF_RUN_SAMPLE.c.run_id == row.id))).all()
+        payload["report"] = {
+            "id": row.id, "case_id": row.case_id, "case_name": row.case_name,
+            "status": row.status, "total_requests": row.total_requests,
+            "success": row.success, "failed": row.failed, "error": row.error,
+            "avg_ms": row.avg_ms, "min_ms": row.min_ms, "max_ms": row.max_ms,
+            "p50_ms": row.p50_ms, "p90_ms": row.p90_ms, "p95_ms": row.p95_ms,
+            "p99_ms": row.p99_ms, "rps": row.rps, "error_rate": row.error_rate,
+            "duration_seconds": row.duration_seconds, "actual_seconds": row.actual_seconds,
+            "concurrency": row.concurrency, "env_id": row.env_id,
+            "error_message": row.error_message, "created_at": _iso(row.created_at),
+            "samples": [{
+                "second": x.second, "requests": x.requests, "success": x.success,
+                "failed": x.failed, "error": x.error, "rps": x.rps, "avg_ms": x.avg_ms,
+            } for x in samples],
         }
     else:
         payload["definition"] = {

@@ -66,6 +66,7 @@ const sse = vi.hoisted(() => ({
 vi.mock("../agent/sse", () => ({ openAgentStream: sse.openAgentStream }));
 
 import Bench from "./bench";
+import { usePageMeta } from "../layout/pageMeta";
 import { setToken } from "../api/client";
 import { useAuth } from "../auth/store";
 import type { ProjectOut } from "../auth/store";
@@ -260,7 +261,9 @@ async function sendMessage(text: string): Promise<void> {
 
 it("未武装是诚实空态：状态「未开始」、输入区不渲染；挂载只拉 projects/model-cfgs（字面 URL 含 /api/v1）", async () => {
   renderBench();
-  expect(screen.getByTestId("bench").textContent).toContain("Pilot 试验台");
+  // 2026-11-26：标题不再画在页面里（进顶栏面包屑），页面只登记名字。
+  expect(screen.getByTestId("bench").textContent).not.toContain("Pilot 试验台");
+  expect(usePageMeta.getState().meta?.title).toBe("Pilot 试验台");
   expect(statusText()).toBe("未开始");
   expect(document.body.textContent).toContain("选择项目并点「开始新会话」");
   expect(screen.queryByTestId("bench-input")).toBeNull();
@@ -281,8 +284,10 @@ it("[开始新会话] 只 armed + GET tools（URL 字面量 project_id=p1），P
   expect(sse.openAgentStream).not.toHaveBeenCalled();
   expect(statusText()).toBe("空闲");
   expect(document.body.textContent).toContain("发一条消息，看 Pilot 一步步干活");
-  // 武装后项目锁死（换项目 = 会话错位），按钮换「重新开始」
-  expect(selectDisabled("bench-project-select")).toBe(true);
+  // 本页不再有第二个项目下拉（顶栏就是项目开关，2026-11-26）；武装后项目锁定，
+  // 唯一能换项目的入口是「重新开始」——这一点由口播文案钉住。
+  expect(screen.queryByTestId("bench-project-select")).toBeNull();
+  expect(screen.getByTestId("bench-project-hint").textContent).toContain("项目已锁定");
   expect(screen.getByTestId("bench-start").textContent).toContain("重新开始");
   // token 在 → 右栏落库警示常驻（:267 getToken() 门，写类操作真实落库不许悄悄试）
   expect(document.body.textContent).toContain("写类操作会真实落库");

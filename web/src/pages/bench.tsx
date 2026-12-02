@@ -23,6 +23,7 @@ import { fmtTime } from "../shared/timefmt";
 import { tp, tpv } from "../theme";
 import { FilterBar } from "../ui/Toolbar";
 import StateView from "../ui/StateView";
+import PageHead from "../ui/PageHead";
 import type { CardContext } from "../agent/cards";
 
 type Mode = "PLAN" | "ASK" | "FULL";
@@ -80,7 +81,6 @@ export default function Bench() {
 
   useEffect(() => {
     get<{ items: ProjectOut[] }>("/projects?size=200").then((r) => setProjects(r.items)).catch(() => undefined);
-    if (authProject) setProjectId(authProject.id);
     // 模型列表：model:cfg:* 仅系统管理员（R19）→ 403 时隐藏选择器，用后端默认模型
     get<{ items: ModelOut[] }>("/model-cfgs?size=200", { silent: true })
       .then((r) => {
@@ -97,9 +97,17 @@ export default function Bench() {
         setModelsFailed(!(e instanceof ApiErr && e.status === 403));
       });
     return () => streamRef.current?.close();
-    // 挂载一次性取数（项目/模型）：authProject 变化不该重新武装页面，也不该重置会话。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // 挂载一次性取数（项目列表 / 模型）：这里**不**依赖 authProject——项目跟顶栏走的
+    // 那件事由下面那个 effect 单独负责（它依赖 authProject 是有意的：顶栏换项目，本页跟着换）。
   }, []);
+
+  // 顶栏就是项目开关：**本页不再摆第二个「项目」下拉**（2026-11-26 业主点名——
+  // 顶栏左侧已经写着当前项目，正文再画一个既占一行，又像第二个开关）。
+  // 未开会话时项目跟随顶栏切换；会话一开就锁在当时的项目上（中途换顶栏不会把请求
+  // 打到另一个项目、也不会把旧项目的事件流画成新项目的）。
+  useEffect(() => {
+    if (!armed && !sessionId) setProjectId(authProject?.id ?? null);
+  }, [authProject, armed, sessionId]);
 
   // D84 诚实切片：「问 Pilot」入口 nav("/bench", { state: { pilotDraft } }) 只预填输入框，
   // 人读完自己按发送——绝不自动发（那才是偷偷建会话）。只认挂载时的一次性注入：seed 后
@@ -208,10 +216,14 @@ export default function Bench() {
   }
 
   function start() {
-    if (!projectId) {
-      message.warning("请先选择项目");
+    // 「重新开始」同时是换项目的入口：以顶栏当前项目为准（会话中途切过顶栏的话，
+    // 这一步才真的换过去——光切顶栏不会打断正在进行的会话）。
+    const pid = authProject?.id ?? projectId;
+    if (!pid) {
+      message.warning("请先在顶栏选择项目");
       return;
     }
+    if (pid !== projectId) setProjectId(pid);
     streamRef.current?.close();
     streamRef.current = null;
     // 重开 = 旧会话的在途请求再没有资格改屏上状态，也没有资格认领 run_id
@@ -219,14 +231,14 @@ export default function Bench() {
     runGen.current += 1;
     // D55 判据3：「重新开始」= 放弃存档会话，恢复锚点必须跟着清，否则刷新又把旧会话还魂；
     // 回放若还在途，世代已 bump 拦得住它的提交，但回放中标记得立刻撤，不然发送闸永远合不上。
-    localStorage.removeItem(SESSION_KEY + projectId);
+    localStorage.removeItem(SESSION_KEY + pid);
     setReplaying(false);
     setEvents([]);
     setSessionId(null);
     setRunId(null);
     setStatus("空闲");
     setArmed(true);
-    loadToolEffects(projectId);
+    loadToolEffects(pid);
   }
 
   // 工具效果映射（徽标口径唯一来源）：start() 与 D55 恢复回放共用，回放出的 TOOL_CALL
@@ -313,6 +325,9 @@ export default function Bench() {
   // 当前项目的生效权限：项目列表回包自带 my_perms，authProject 只作未加载完的兜底
   // （权限是项目作用域的，拿另一个项目的位给这个项目放行就是假门）。
   const activeProject = projects.find((p) => p.id === projectId) ?? authProject;
+  /** 项目名（会话锁在旧项目、顶栏已切走时，那一行要点名是哪个项目）。 */
+  const projectNameOf = (id: string): string =>
+    projects.find((p) => p.id === id)?.name ?? "已不可见的项目";
   // D264：候选方案落库 = POST /scenarios，位是 scenario:create。缺位不注入实现 →
   // 卡片不画保存钮（写钮缺位，不画假门）；预览页也靠 entry 里的 projectId 自行判定。
   const canCreateScenario = can(patternsForProject(activeProject, authUser?.is_system_admin), "scenario:create");
@@ -379,36 +394,37 @@ export default function Bench() {
   return (
     // 整页 = .tp-fill 纵向填满视口（遮挡高度从 metrics 反解，见 styles.css），块间距靠 gap。
     // 旧版 `calc(100vh - 330px)` 是拿常量猜骨架高度，骨架一动就错、还多出一条滚动条。
-    <div data-testid="bench" className="tp-fill tp-fill--head" style={{ gap: tp.gap.sm }}>
-      <div className="tp-page-head">
-        <span className="tp-page-title">Pilot 试验台</span>
-        <Space>
+    <div data-testid="bench" className="tp-fill" style={{ gap: tp.gap.sm }}>
+      <PageHead title="Pilot 试验台"
+        desc="给一句需求，Pilot 自己取工具、出候选场景；每一步工具调用与产出都落在会话流里。" />
+
+      {/* 会话参数条：常驻，未武装时只有它（项目 + 开始），武装后项目锁死。
+          筛选件进 FilterBar 左侧、主按钮进 actions 最右（同屏唯一 primary）。
+          会话状态原先占着页头右槽（页头已撤）：状态是「这次会话进行到哪」，
+          贴着开始/重新开始的按钮比挂在页面标题旁更好读。 */}
+      <FilterBar actions={(
+        <Space size={8}>
           <span data-testid="bench-status-tag">
             <Tag color={status === "空闲" ? "green" : status === "运行中" ? "processing" : status === "等待审批" ? "orange" : status === "出错" ? "red" : "default"}>
               状态：<span data-testid="bench-status">{replaying ? "正在回放历史…" : status}</span>
             </Tag>
           </span>
+          <Button type="primary" data-testid="bench-start" disabled={!projectId || running} onClick={start}>
+            {armed ? "重新开始" : "开始新会话"}
+          </Button>
         </Space>
-      </div>
-
-      {/* 会话参数条：常驻，未武装时只有它（项目 + 开始），武装后项目锁死。
-          筛选件进 FilterBar 左侧、主按钮进 actions 最右（同屏唯一 primary）。 */}
-      <FilterBar actions={(
-        <Button type="primary" data-testid="bench-start" disabled={!projectId || running} onClick={start}>
-          {armed ? "重新开始" : "开始新会话"}
-        </Button>
       )}>
-        <Select
-          data-testid="bench-project-select"
-          placeholder="选择项目"
-          style={{ minWidth: 220 }}
-          value={projectId}
-          disabled={armed}
-          options={projects.map((p) => ({ value: p.id, label: p.name }))}
-          onChange={(v) => setProjectId(v)}
-        />
-        <span className="tp-text-sm tp-tertiary">
-          {armed ? "会话进行中——换项目请先「重新开始」" : "选项目后开始会话，会话在首条消息时创建"}
+        {/* 项目名不在正文重复：顶栏的项目切换器就是它。这里只说「项目从哪来、
+            会话锁在哪个项目上」——会话中途切过顶栏时，这句是唯一的真话。 */}
+        <span className="tp-text-sm tp-tertiary" data-testid="bench-project-hint">
+          {!authProject
+            ? "先在顶栏选项目，再开始会话"
+            : armed && projectId && projectId !== authProject.id
+              ? "本会话属于「" + projectNameOf(projectId) + "」；顶栏已切到「" + authProject.name
+                + "」，点「重新开始」才会换项目"
+              : armed
+                ? "会话进行中——项目已锁定，换项目请先「重新开始」"
+                : "用顶栏当前项目；会话在首条消息时创建"}
         </span>
       </FilterBar>
 

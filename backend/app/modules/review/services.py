@@ -24,15 +24,21 @@ from app.modules.review.models import (
     STATUS_RECYCLED,
     CaseReview,
     CaseReviewCase,
+    CaseReviewFollower,
     CaseReviewModule,
     CaseReviewResult,
     CaseReviewReviewer,
 )
 from app.modules.review.queries import my_todo_review_ids
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.tags import join_tags, split_tags
 
 FUNCTIONAL_CASE = table("functional_case", column("id"), column("project_id"),
-                        column("name"), column("status"))
+                        column("name"), column("status"), column("module_id"),
+                        column("num"), column("priority"))
+# D342：评审脑图要画「本评审用到的模块子树」，模块走表名反射（零跨模块 import）。
+FUNCTIONAL_MODULE = table("functional_module", column("id"), column("project_id"),
+                          column("parent_id"), column("name"), column("sort"), column("status"))
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
 
 # D221：评审列表的可筛面（D47-a 三件套铺到评审页）。字段全是 case_review 上真实存在的列，
@@ -220,7 +226,8 @@ def _summary(started: bool, links: list[CaseReviewCase]) -> dict:
             "resolved_count": resolved, "pass_rate": rate}
 
 
-async def _review_out(db, review: CaseReview) -> schemas.ReviewOut:
+async def _review_fields(db, review: CaseReview) -> dict:
+    """ReviewOut 的共用出参装配。抽成 dict 是为了让详情/列表两种扩展形状共用同一份取数。"""
     links = (await db.execute(select(CaseReviewCase).where(
         CaseReviewCase.review_id == review.id))).scalars().all()
     s = _summary(review.started, list(links))
@@ -228,10 +235,11 @@ async def _review_out(db, review: CaseReview) -> schemas.ReviewOut:
         select(func.count(func.distinct(CaseReviewReviewer.user_id))).where(
             CaseReviewReviewer.review_id == review.id))).scalar_one())
     names = await _user_names(db, {review.created_by})
-    return schemas.ReviewOut(
+    return dict(
         id=review.id, num=review.num, project_id=review.project_id,
         module_id=review.module_id, name=review.name, description=review.description,
-        pass_rule=review.pass_rule, start_at=schemas.iso(review.start_at),
+        pass_rule=review.pass_rule, tags=split_tags(review.tags),
+        start_at=schemas.iso(review.start_at),
         end_at=schemas.iso(review.end_at), started=review.started,
         status=s["status"], case_count=s["case_count"], pass_count=s["pass_count"],
         resolved_count=s["resolved_count"], pass_rate=s["pass_rate"],
@@ -239,6 +247,34 @@ async def _review_out(db, review: CaseReview) -> schemas.ReviewOut:
         created_by_name=names.get(review.created_by or ""),
         created_at=schemas.iso(review.created_at), updated_at=schemas.iso(review.updated_at),
     )
+
+
+async def _review_out(db, review: CaseReview) -> schemas.ReviewOut:
+    return schemas.ReviewOut(**await _review_fields(db, review))
+
+
+async def _review_detail_out(db, review: CaseReview,
+                             user_id: str) -> schemas.ReviewDetailOut:
+    """D334：详情多两样——我关注了没、一共几人关注。都是现查，不存冗余列。"""
+    return schemas.ReviewDetailOut(
+        followed=bool(await _followed_review_ids(db, [review.id], user_id)),
+        follower_count=await _follower_count(db, review.id),
+        **(await _review_fields(db, review)))
+
+
+async def _followed_review_ids(db, review_ids: list[str], user_id: str) -> set[str]:
+    """D334：一页一条 IN 查完「我关注了哪几个评审」，不逐行问（同 D234/D333 口径）。"""
+    if not review_ids or not user_id:
+        return set()
+    rows = (await db.execute(select(CaseReviewFollower.review_id).where(
+        CaseReviewFollower.review_id.in_(review_ids),
+        CaseReviewFollower.user_id == user_id))).scalars().all()
+    return set(rows)
+
+
+async def _follower_count(db, review_id: str) -> int:
+    return int((await db.execute(select(func.count()).select_from(CaseReviewFollower).where(
+        CaseReviewFollower.review_id == review_id))).scalar_one())
 
 
 # ══════════ 评审模块树 ══════════
@@ -456,8 +492,18 @@ async def review_list(payload: schemas.ReviewListIn, ctx) -> ServiceResult:
     if payload.keyword:
         kw = "%" + payload.keyword.replace("%", "\\%").replace("_", "\\_") + "%"
         stmt = stmt.where(CaseReview.name.like(kw) | CaseReview.description.like(kw))
+    # D291：标签精确匹配（FIND_IN_SET，不用 LIKE——bug1 不命中 bug10）
+    if payload.tag and payload.tag.strip():
+        stmt = stmt.where(func.find_in_set(payload.tag.strip(), CaseReview.tags) > 0)
     if payload.created_by_me:
         stmt = stmt.where(CaseReview.created_by == ctx.user_id)
+    # D334：「只看我关注的」是视图轴，与 created_by_me / reviewing_me 同族——它问的是
+    # 「我和这一行的关系」，所以刻意不进 CASE_REVIEW_LIST_FILTER 白名单（理由见该处注释）。
+    if payload.followed_by_me:
+        stmt = stmt.where(CaseReview.id.in_(
+            select(CaseReviewFollower.review_id).where(
+                CaseReviewFollower.project_id == payload.project_id,
+                CaseReviewFollower.user_id == ctx.user_id)))
     if payload.reviewing_me or payload.my_todo:
         mine = select(CaseReviewReviewer.review_id).where(
             CaseReviewReviewer.user_id == ctx.user_id).distinct()
@@ -495,12 +541,16 @@ async def review_list(payload: schemas.ReviewListIn, ctx) -> ServiceResult:
         select(CaseReviewReviewer.review_id, func.count(func.distinct(CaseReviewReviewer.user_id)))
         .where(CaseReviewReviewer.review_id.in_(ids)).group_by(CaseReviewReviewer.review_id))).all())
     names = await _user_names(ctx.db, {r.created_by for r in rows})
+    # D334：一页一次 IN 取「我关注了哪几个」，逐行问就是 N+1（同 D234/D333 口径）。
+    followed_ids = await _followed_review_ids(ctx.db, ids, ctx.user_id)
     items = []
     for r in rows:
         s = _summary(r.started, by_review.get(r.id, []))
-        items.append(schemas.ReviewOut(
+        items.append(schemas.ReviewListRowOut(
+            followed=r.id in followed_ids,
             id=r.id, num=r.num, project_id=r.project_id, module_id=r.module_id, name=r.name,
-            description=r.description, pass_rule=r.pass_rule, start_at=schemas.iso(r.start_at),
+            description=r.description, pass_rule=r.pass_rule, tags=split_tags(r.tags),
+            start_at=schemas.iso(r.start_at),
             end_at=schemas.iso(r.end_at), started=r.started, status=s["status"],
             case_count=s["case_count"], pass_count=s["pass_count"],
             resolved_count=s["resolved_count"], pass_rate=s["pass_rate"],
@@ -529,7 +579,8 @@ async def review_create(payload: schemas.ReviewCreateIn, ctx) -> schemas.ReviewO
     num = await _next_num(ctx, payload.project_id)
     r = CaseReview(project_id=payload.project_id, num=num, module_id=payload.module_id,
                    name=payload.name, description=payload.description,
-                   pass_rule=payload.pass_rule, start_at=payload.start_at, end_at=payload.end_at,
+                   pass_rule=payload.pass_rule, tags=join_tags(payload.tags),
+                   start_at=payload.start_at, end_at=payload.end_at,
                    started=False, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(r)
     await ctx.db.flush()
@@ -548,12 +599,12 @@ async def review_create(payload: schemas.ReviewCreateIn, ctx) -> schemas.ReviewO
     description="评审详情（头信息 + 读时聚合的状态/通过率）",
     http={"method": "GET", "path": "/case-reviews/{review_id}", "tags": ["review"]},
 )
-async def review_get(payload: schemas.ReviewGetIn, ctx) -> schemas.ReviewOut:
+async def review_get(payload: schemas.ReviewGetIn, ctx) -> schemas.ReviewDetailOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("review:review:read")
     assert ctx.db is not None
     r = await _review(ctx.db, payload.project_id, payload.review_id)
-    return await _review_out(ctx.db, r)
+    return await _review_detail_out(ctx.db, r, ctx.user_id)
 
 
 @service(
@@ -573,6 +624,8 @@ async def review_update(payload: schemas.ReviewUpdateIn, ctx) -> schemas.ReviewO
         r.name = payload.name
     if payload.description is not None:
         r.description = payload.description
+    if payload.tags is not None:
+        r.tags = join_tags(payload.tags)
     if payload.module_set:
         if payload.module_id:
             await _module(ctx.db, payload.project_id, payload.module_id)
@@ -604,9 +657,107 @@ async def review_delete(payload: schemas.ReviewDeleteIn, ctx) -> OkOut:
     await ctx.db.execute(sa_delete(CaseReviewResult).where(CaseReviewResult.review_id == r.id))
     await ctx.db.execute(sa_delete(CaseReviewReviewer).where(CaseReviewReviewer.review_id == r.id))
     await ctx.db.execute(sa_delete(CaseReviewCase).where(CaseReviewCase.review_id == r.id))
+    # D334：全库无外键，级联必须写出来。评审是硬删（没有回收站这条路），所以关注行必须
+    # 跟着走：留下的行没有任何入口读得到（列表 join 的是活评审），只能占库。
+    await ctx.db.execute(sa_delete(CaseReviewFollower).where(
+        CaseReviewFollower.review_id == r.id))
     await ctx.db.delete(r)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+# ══════════ D334：评审关注人 + 批量移模块（审计 A7）══════════
+@service(
+    perm="review:review:update", effect="write", name="review_follow",
+    description="关注评审（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/case-reviews/{review_id}/follow", "tags": ["review"]},
+    tool=False,
+)
+async def review_follow(payload: schemas.ReviewFollowIn,
+                        ctx) -> schemas.ReviewFollowOut:
+    """D334：关注是个人行为，但写副作用一律走写位（`review:review:update`），不借 read——
+    与 defect/functional/api 三类同一条口径（只读角色不该改动关注行）。
+
+    幂等靠「先查在不在、不在才插」而不是靠 DB 报错兜：复合主键撞了会抛 IntegrityError
+    变成 500，而重复点星是正常操作，不是服务端错误。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:update")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    existing = (await ctx.db.execute(select(CaseReviewFollower).where(
+        CaseReviewFollower.review_id == r.id,
+        CaseReviewFollower.user_id == ctx.user_id))).scalar_one_or_none()
+    if existing is None:
+        ctx.db.add(CaseReviewFollower(review_id=r.id, user_id=ctx.user_id,
+                                      project_id=r.project_id,
+                                      created_at=datetime.now(UTC)))
+        await ctx.db.commit()
+    return schemas.ReviewFollowOut(
+        following=True, follower_count=await _follower_count(ctx.db, r.id))
+
+
+@service(
+    perm="review:review:update", effect="write", name="review_unfollow",
+    description="取消关注评审（幂等；回执现查关注人数）",
+    http={"method": "POST", "path": "/case-reviews/{review_id}/unfollow", "tags": ["review"]},
+    tool=False,
+)
+async def review_unfollow(payload: schemas.ReviewFollowIn,
+                          ctx) -> schemas.ReviewFollowOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:update")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    await ctx.db.execute(sa_delete(CaseReviewFollower).where(
+        CaseReviewFollower.review_id == r.id,
+        CaseReviewFollower.user_id == ctx.user_id))
+    await ctx.db.commit()
+    return schemas.ReviewFollowOut(
+        following=False, follower_count=await _follower_count(ctx.db, r.id))
+
+
+@service(
+    perm="review:review:update", effect="write", name="review_batch_move",
+    description="批量把评审移动到模块（module_id=null = 移到未分类；全有或全无："
+                "任一不存在 → 404 整批不动）",
+    http={"method": "POST", "path": "/case-reviews/batch-move", "tags": ["review"]},
+    tool=False,
+)
+async def review_batch_move(payload: schemas.ReviewBatchMoveIn,
+                           ctx) -> schemas.ReviewBatchMoveOut:
+    """D334：MS `TestCaseReviewController.java:170 /batch/move` 的等价面。
+
+    动的是**评审本体挂在哪个模块节点**（MS 那句 SQL 是
+    `update test_case_review set node_id=?, node_path=?`，见
+    `ExtTestCaseReviewMapper.xml:225`），不是「评审里的用例换评审」——后者本仓已有
+    `review_case_batch_disassociate` + `review_case_associate` 两条腿，不是缺的东西。
+
+    目标模块用 `_module` 验（存在 + 项目归属），**不给回收模块**：单条 `review_update`
+    也是这个口径（`module_set` 那一段），两处不许分叉。跨项目的模块 id 在这里必须 404，
+    否则「批量移动」成了往别人项目塞评审的后门。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.review_ids))
+    if len(uniq) != len(payload.review_ids):
+        raise ApiError("validation_failed", "review_ids 不能重复", 422,
+                       {"review_ids": payload.review_ids})
+    if payload.module_id:
+        await _module(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(CaseReview).where(
+        CaseReview.project_id == payload.project_id,
+        CaseReview.id.in_(uniq)).order_by(CaseReview.id))).scalars().all()
+    found = {r.id for r in rows}
+    missing = [i for i in uniq if i not in found]
+    if missing:
+        raise ApiError("not_found", "评审不存在", 404, {"review_ids": missing})
+    for r in rows:
+        r.module_id = payload.module_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.ReviewBatchMoveOut(moved=len(rows))
 
 
 # ══════════ 评审内的用例 ══════════
@@ -658,6 +809,132 @@ async def review_case_list(payload: schemas.ReviewCaseListIn, ctx) -> ServiceRes
     rmap = await _reviewers_map(ctx.db, payload.review_id, [lnk.case_id for lnk in links])
     items = [await _case_out(ctx.db, lnk, names, rmap.get(lnk.case_id, [])) for lnk in links]
     return Page(items=items, next_cursor=None, total=page.total)
+
+
+async def _minder_case_rows(db, project_id: str, case_ids: set[str]) -> dict[str, tuple]:
+    """画脑图要用的用例列（num/name/priority/module_id）；行序 = 表反射声明序。
+
+    用例被物理删的行缺席——返回缺键，调用方落「未分类」并按 num=0/空名兜底（快照语义，
+    同功能用例列表 `_functional_out` 对 case_row=None 的处理）。
+    """
+    if not case_ids:
+        return {}
+    rows = (await db.execute(
+        select(
+            FUNCTIONAL_CASE.c.id,
+            FUNCTIONAL_CASE.c.num,
+            FUNCTIONAL_CASE.c.name,
+            FUNCTIONAL_CASE.c.priority,
+            FUNCTIONAL_CASE.c.module_id,
+        ).where(
+            FUNCTIONAL_CASE.c.project_id == project_id,
+            FUNCTIONAL_CASE.c.id.in_(case_ids),
+        ))).all()
+    return {str(r[0]): (r[1], r[2], r[3], r[4]) for r in rows}
+
+
+@service(
+    perm="review:review:read",
+    effect="read",
+    name="review_minder_tree",
+    description="评审脑图：本评审挂进的功能用例 + 用到的模块子树（服务端一次给整棵树，只读投影）",
+    http={"method": "GET", "path": "/case-reviews/{review_id}/minder", "tags": ["review"], "status": 200},
+)
+async def review_minder_tree(payload: schemas.ReviewMinderIn, ctx) -> schemas.ReviewMinderTreeOut:
+    """D342（A6）：评审视角的作用域树。
+
+    只读投影，不新开结构写端点：树上能改的只有「这条用例的评审结论 + 意见」，走已有的
+    `review_case_submit` / `review_case_re_review`（按 review_id + case_id 定位）；模块与
+    用例的结构写一律回功能用例页做（MS 的评审脑图同样 `editTestCaseForMinder` 只批状态
+    + 意见，不建不移不删——§134.1 取证）。树比功能脑图「瘦」：只画本评审真正挂进来的
+    模块（含祖先链），没挂进来的裁掉；没有便签层。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:read")
+    assert ctx.db is not None
+    await _review(ctx.db, payload.project_id, payload.review_id)
+    links = (await ctx.db.execute(
+        select(CaseReviewCase).where(
+            CaseReviewCase.review_id == payload.review_id,
+            CaseReviewCase.project_id == payload.project_id,
+        ).order_by(CaseReviewCase.sort, CaseReviewCase.id))).scalars().all()
+    case_rows = await _minder_case_rows(ctx.db, payload.project_id, {lnk.case_id for lnk in links})
+
+    def case_dto(lnk: CaseReviewCase) -> schemas.ReviewMinderCaseOut:
+        row = case_rows.get(lnk.case_id)
+        return schemas.ReviewMinderCaseOut(
+            id=lnk.case_id,
+            num=int(row[0]) if row is not None else 0,
+            name=str(row[1]) if row is not None else "",
+            priority=str(row[2]) if row is not None else "P2",
+            module_id=(str(row[3]) if row is not None and row[3] is not None else None),
+            result=lnk.result,
+            re_review=lnk.re_review,
+        )
+
+    module_of_link: dict[str, str | None] = {}
+    used_modules: set[str] = set()
+    for lnk in links:
+        row = case_rows.get(lnk.case_id)
+        mid = str(row[3]) if row is not None and row[3] is not None else None
+        module_of_link[lnk.id] = mid
+        if mid:
+            used_modules.add(mid)
+
+    all_mods = (await ctx.db.execute(
+        select(FUNCTIONAL_MODULE).where(
+            FUNCTIONAL_MODULE.c.project_id == payload.project_id,
+            FUNCTIONAL_MODULE.c.status == "normal",
+        ))).all()
+    by_id: dict[str, tuple] = {str(r[0]): r for r in all_mods}
+    keep: set[str] = set()
+    for mid in used_modules:
+        cur: str | None = mid
+        while cur in by_id:
+            if cur in keep:
+                break
+            keep.add(cur)
+            p = by_id[cur][2]
+            cur = str(p) if p is not None else None
+    mods = [by_id[m] for m in keep]
+
+    by_module: dict[str, list[CaseReviewCase]] = {}
+    unfiled: list[CaseReviewCase] = []
+    for lnk in links:
+        mid = module_of_link[lnk.id]
+        if mid and mid in keep:
+            by_module.setdefault(mid, []).append(lnk)
+        else:
+            unfiled.append(lnk)
+
+    def sort_key(mid: str) -> tuple[int, str, str]:
+        r = by_id[mid]
+        return (int(r[4]), str(r[3]), mid)
+
+    def make_node(mid: str) -> schemas.ReviewMinderNodeOut:
+        r = by_id[mid]
+        parent = str(r[2]) if r[2] is not None else None
+        kids = sorted(
+            (str(m[0]) for m in mods if (str(m[2]) if m[2] is not None else None) == mid),
+            key=sort_key,
+        )
+        cs = [case_dto(lnk) for lnk in by_module.get(mid, [])]
+        return schemas.ReviewMinderNodeOut(
+            id=mid, name=str(r[3]), parent_id=parent, sort=int(r[4]),
+            case_count=len(cs), cases=cs, children=[make_node(k) for k in kids],
+        )
+
+    root_ids = sorted(
+        (str(m[0]) for m in mods if (str(m[2]) if m[2] is not None else None) not in keep),
+        key=sort_key,
+    )
+    return schemas.ReviewMinderTreeOut(
+        project_id=payload.project_id,
+        review_id=payload.review_id,
+        nodes=[make_node(k) for k in root_ids],
+        unfiled_cases=[case_dto(lnk) for lnk in unfiled],
+        total_cases=len(links),
+    )
 
 
 @service(

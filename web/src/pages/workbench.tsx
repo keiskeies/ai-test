@@ -235,10 +235,14 @@ function StatsSection({ project }: { project: ProjectOut }) {
 
   return (
     <Spin spinning={loading}>
-      {/* 卡片设置：本机视图偏好（顺序 + 显隐），不进库；隐藏不停止取数，避免重开时再闪一次。 */}
-      <Space style={{ marginBottom: 8 }}>
-        <Button data-testid="wb-card-settings" icon={<SettingOutlined />}
-          onClick={() => setCardsOpen(true)}>卡片设置</Button>
+      {/* 卡片设置：本机视图偏好（顺序 + 显隐），不进库；隐藏不停止取数，避免重开时再闪一次。
+          图标 + 右对齐（2026-12 版式统一）：与列表页「列设置」齿轮同语义，常驻长文案钮
+          孤零零顶在正文左缘，读起来像内容而不是视图开关。 */}
+      <Space style={{ marginBottom: 8, justifyContent: "flex-end", width: "100%" }}>
+        <Tooltip title="卡片设置（显示哪些卡、什么顺序，只存本机）">
+          <Button data-testid="wb-card-settings" icon={<SettingOutlined />} aria-label="卡片设置"
+            onClick={() => setCardsOpen(true)} />
+        </Tooltip>
       </Space>
       <Drawer title="卡片设置" open={cardsOpen} onClose={() => setCardsOpen(false)} width={380}
         data-testid="wb-card-drawer">
@@ -647,12 +651,12 @@ export default function Workbench() {
           </Card>
         ) : (
           // tp-wall（--tp-wall-min=320）：与手搓 grid 的既有 minmax(320px) 同参，收敛到统一类。
-          // 展开全部时墙高封顶 70vh 内部滚动：200 项 ≈ 6400px 文档高才是病灶（滚动条细成线、
+          // 展开全部时墙高封顶 70dvh 内部滚动：200 项 ≈ 6400px 文档高才是病灶（滚动条细成线、
           // 页内任何定位都被卷走），节点数本身一次画得动——「展开全部」的本意是一次看全，
           // 所以封窗口不加分页，不把它变成要点 10 次下一页。
           <div data-testid="project-list" className="tp-wall"
             style={{ "--tp-wall-min": "320px", marginTop: 8,
-              ...(showAllProjects ? { maxHeight: "70vh", overflowY: "auto" } : null) } as React.CSSProperties}>
+              ...(showAllProjects ? { maxHeight: "70dvh", overflowY: "auto" } : null) } as React.CSSProperties}>
             {(showAllProjects ? items : items.slice(0, 12)).map((it) => {
               const active = project?.id === it.id;
               return (

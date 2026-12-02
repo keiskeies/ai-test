@@ -12,7 +12,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
-TARGET_TYPES: tuple[str, ...] = ("report", "plan_report", "api_doc")
+TARGET_TYPES: tuple[str, ...] = ("report", "plan_report", "api_doc", "perf_report")
 
 
 class ShareLink(ProjectScopedMixin, TimestampMixin, Base):

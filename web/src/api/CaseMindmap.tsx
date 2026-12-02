@@ -10,6 +10,7 @@
 // - 模块只能落到模块或根；落到便签/自己的子树被拦下（后端有环检测）；
 // - 便签可落到模块、便签或根。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import type { TreeProps } from "antd";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip, Tree, Typography, message } from "antd";
 import type { DataNode } from "antd/es/tree";
@@ -19,10 +20,18 @@ import type { MinderCase, MinderNode, MinderTree } from "../api/functional";
 
 interface Props {
   projectId: string;
-  /** 写操作开关（用例/模块/便签共用 `functional:case:update` 口径，页面侧已按权限算好）。 */
+  /** 写操作开关（用例/模块/便签共用 `functional:case:update` 口径，页面侧已按权限算好）。
+   *  作用域树（计划/评审脑图）传 false：只读，不画结构把手与拖拽。 */
   canEdit: boolean;
   /** 点用例叶 → 页面打开详情（脑图不复制详情逻辑）。 */
-  onOpenCase: (caseId: string) => void;
+  onOpenCase?: (caseId: string) => void;
+  /** D342：外部作用域树（计划/评审脑图）——给整棵树就画它，不再自取全量功能脑图。 */
+  data?: MinderTree;
+  /** D342：用例行画当前结论徽标（计划=执行结论，评审=评审结论）。 */
+  caseBadge?: (c: MinderCase) => ReactNode;
+  /** D342：批一条结论（复用既有写端点，不新开结构写）。给 = 用例叶多一个「批结论」按钮；
+   *  不给（只读用户）= 那个按钮根本不画。 */
+  onMarkResult?: (c: MinderCase) => void;
 }
 
 type PromptKind = "new-module" | "new-note" | "module" | "note" | "case";
@@ -39,7 +48,7 @@ function idOf(key: string): string {
   return key.slice(key.indexOf(":") + 1);
 }
 
-export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
+export default function CaseMindmap({ projectId, canEdit, onOpenCase, data: externalData, caseBadge, onMarkResult }: Props) {
   const [data, setData] = useState<MinderTree | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
@@ -47,6 +56,7 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async (): Promise<void> => {
+    if (externalData) return; // 外部作用域树由页面喂进来，不自取全量功能脑图
     try {
       const r = await functionalMinderApi.tree(projectId);
       setData(r);
@@ -55,9 +65,12 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
       // 失败不装成空脑图（ModuleTree 的 loadError 同尺）：空着不等于项目里没有用例。
       setErr("脑图没取到（最近一次加载失败）——空着不等于项目里没有用例");
     }
-  }, [projectId]);
+  }, [projectId, externalData]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 外部喂树时画那份，否则画自取的全量树。
+  const tree: MinderTree | null = externalData ?? data;
 
   // 树数据是异步来的：`defaultExpandAll` 只在首帧生效，晚到就全折叠。用受控展开，
   // 每次重拉后默认全展开（改完名/移完位不该让用户再去点开一层层节点）。
@@ -65,12 +78,12 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
   const allKeys = useMemo(() => {
     const keys: string[] = [];
     function walk(nodes: MinderNode[]): void {
-      for (const n of nodes) { keys.push(n.kind + ":" + n.id); walk(n.children); }
+      for (const n of nodes) { keys.push((n.kind ?? "module") + ":" + n.id); walk(n.children); }
     }
-    walk(data?.nodes ?? []);
-    if (data?.unfiled_cases.length) keys.push(UNFILED_KEY);
+    walk(tree?.nodes ?? []);
+    if (tree?.unfiled_cases.length) keys.push(UNFILED_KEY);
     return keys;
-  }, [data]);
+  }, [tree]);
   useEffect(() => { setExpanded(allKeys); }, [allKeys]);
 
   // key → 父节点 key（根为 null）。拖拽落点要靠它区分「放进节点里」与「插到同级」。
@@ -78,17 +91,17 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
     const map: Record<string, string | null> = {};
     function walk(nodes: MinderNode[], parent: string | null): void {
       for (const n of nodes) {
-        const key = n.kind + ":" + n.id;
+        const key = (n.kind ?? "module") + ":" + n.id;
         map[key] = parent;
         for (const c of n.cases) map["case:" + c.id] = key;
         walk(n.children, key);
       }
     }
-    walk(data?.nodes ?? [], null);
+    walk(tree?.nodes ?? [], null);
     map[UNFILED_KEY] = null;
-    for (const c of data?.unfiled_cases ?? []) map["case:" + c.id] = UNFILED_KEY;
+    for (const c of tree?.unfiled_cases ?? []) map["case:" + c.id] = UNFILED_KEY;
     return map;
-  }, [data]);
+  }, [tree]);
 
   function openPrompt(kind: PromptKind, parentId: string | null, current = "", id?: string): void {
     setPrompt({ kind, parentId, id });
@@ -215,31 +228,41 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
       isLeaf: true,
       title: (
         <span data-testid={"minder-case-" + c.id}
-          style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}
-          onClick={() => onOpenCase(c.id)}>
+          style={{ display: "inline-flex", alignItems: "center", gap: 6,
+            cursor: onOpenCase ? "pointer" : undefined }}
+          onClick={onOpenCase ? () => onOpenCase(c.id) : undefined}>
           <Typography.Text type="secondary" className="tp-text-sm">#{c.num}</Typography.Text>
           <span>{c.name}</span>
           <Tag style={{ marginInlineEnd: 0 }}>{c.priority}</Tag>
+          {caseBadge ? <span data-testid={"minder-case-badge-" + c.id}>{caseBadge(c)}</span> : null}
+          {onMarkResult && (
+            <Button size="small" type="text"
+              data-testid={"minder-case-mark-" + c.id}
+              onClick={(e) => { e.stopPropagation(); onMarkResult(c); }}>
+              批结论
+            </Button>
+          )}
         </span>
       ),
     };
   }
 
   function toTreeData(n: MinderNode, parentId: string | null): DataNode {
-    const key = n.kind + ":" + n.id;
+    const kind = n.kind ?? "module";
+    const key = kind + ":" + n.id;
     const menuItems = [
-      { key: "rename", label: n.kind === "module" ? "重命名模块" : "重命名便签" },
-      ...(n.kind === "module" ? [{ key: "child-module", label: "新建子模块" }] : []),
+      { key: "rename", label: kind === "module" ? "重命名模块" : "重命名便签" },
+      ...(kind === "module" ? [{ key: "child-module", label: "新建子模块" }] : []),
       { key: "child-note", label: "新建子便签" },
-      { key: "del", danger: true, label: n.kind === "module" ? "放入回收站" : "删除便签" },
+      { key: "del", danger: true, label: kind === "module" ? "放入回收站" : "删除便签" },
     ];
     const title = (
       <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
-        data-testid={"minder-" + n.kind + "-" + n.id}>
+        data-testid={"minder-" + kind + "-" + n.id}>
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {n.kind === "note" ? "✎ " + n.name : n.name}
+          {kind === "note" ? "✎ " + n.name : n.name}
         </span>
-        {n.kind === "module" && <Tag style={{ marginInlineEnd: 0 }}>{n.case_count}</Tag>}
+        {kind === "module" && <Tag style={{ marginInlineEnd: 0 }}>{n.case_count}</Tag>}
         {canEdit && (
           <Dropdown
             trigger={["click"]}
@@ -248,13 +271,13 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
               onClick: ({ key: action, domEvent }) => {
                 domEvent.stopPropagation();
                 if (action === "rename") {
-                  openPrompt(n.kind, parentId, n.name, n.id);
+                  openPrompt(kind, parentId, n.name, n.id);
                 } else if (action === "child-module") {
                   openPrompt("new-module", n.id);
                 } else if (action === "child-note") {
                   openPrompt("new-note", n.id);
                 } else {
-                  remove(n.kind, n.id, n.name);
+                  remove(kind, n.id, n.name);
                 }
               },
             }}
@@ -277,23 +300,23 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
   }
 
   const treeData = useMemo<DataNode[]>(() => {
-    if (!data) return [];
-    const out: DataNode[] = data.nodes.map((n) => toTreeData(n, null));
-    if (data.unfiled_cases.length) {
+    if (!tree) return [];
+    const out: DataNode[] = tree.nodes.map((n) => toTreeData(n, null));
+    if (tree.unfiled_cases.length) {
       out.push({
         key: UNFILED_KEY,
         title: (
           <span data-testid="minder-unfiled" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <span>未分类用例</span>
-            <Tag style={{ marginInlineEnd: 0 }}>{data.unfiled_cases.length}</Tag>
+            <Tag style={{ marginInlineEnd: 0 }}>{tree.unfiled_cases.length}</Tag>
           </span>
         ),
-        children: data.unfiled_cases.map(caseLeaf),
+        children: tree.unfiled_cases.map(caseLeaf),
       });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, canEdit]);
+  }, [tree, canEdit, caseBadge, onMarkResult]);
 
   const promptTitle =
     prompt?.kind === "new-module" ? "新建模块"
@@ -304,7 +327,7 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
     <div data-testid="case-minder" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Typography.Text type="secondary" data-testid="minder-total">
-          共 {data?.total_cases ?? 0} 条用例（不含回收站）
+          共 {tree?.total_cases ?? 0} 条用例{externalData ? "" : "（不含回收站）"}
         </Typography.Text>
         <span style={{ flex: 1 }} />
         {canEdit && (
@@ -321,7 +344,7 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase }: Props) {
       {err && (
         <Typography.Text type="danger" className="tp-text-sm" data-testid="minder-error">{err}</Typography.Text>
       )}
-      {!err && data && treeData.length === 0 ? (
+      {!err && tree && treeData.length === 0 ? (
         <Empty description="还没有模块或用例" image={Empty.PRESENTED_IMAGE_SIMPLE} />
       ) : (
         <Tree

@@ -6,6 +6,7 @@ import "antd/dist/reset.css";
 import "./styles.css";
 import { useAntdTheme } from "./ui/antdTheme";
 import { initTheme, useTheme } from "./ui/themeMode";
+import { hydrateUiPrefs } from "./ui/uiPrefsSync";
 import { getToken } from "./api/client";
 import { useAuth } from "./auth/store";
 import LoginPage from "./pages/login";
@@ -18,6 +19,7 @@ import ScenesPage from "./pages/scenes";
 import ReportsPage from "./pages/reports";
 import PlansPage from "./pages/plans";
 import SettingsPage from "./pages/settings";
+import ModelConfigPage from "./pages/modelConfig";
 import OrgsPage from "./pages/orgs";
 import UiElementsPage from "./pages/uiElements";
 import UiCasesPage from "./pages/uiCases";
@@ -32,6 +34,27 @@ import FilesPage from "./pages/files";
 import TaskCenterPage from "./pages/taskCenter";
 import MePage from "./pages/me";
 import MockPage from "./pages/mock";
+// D329：站内信收件箱（审计 A1）——铃铛与消息中心。不依赖项目，形状同 me。
+import NotifyInboxPage from "./pages/notifyInbox";
+// D293/D294/D295：性能测试、公共用例库、项目版本（后端模块同期落地）。
+import PerformanceCasesPage from "./pages/performanceCases";
+import PublicCasesPage from "./pages/publicCases";
+import ProjectVersionsPage from "./pages/projectVersions";
+import EnvironmentsPage from "./pages/environments";
+import IntegrationsPage from "./pages/integrations";
+import ResourcePoolsPage from "./pages/resourcePools";
+import PluginsPage from "./pages/plugins";
+import PlatformUsersPage from "./pages/platformUsers";
+import AuditLogsPage from "./pages/auditLogs";
+import PerformanceReportsPage from "./pages/performanceReports";
+import SystemParametersPage from "./pages/systemParameters";
+// D343（审计 A2）：分析域（用例趋势/交叉分析/计划通过率/报表存档）。页面静态挂载，
+// 里面的 ECharts 图走 lazy 分片（analysisTrendChart），不背进主 chunk（同 workbenchTrend 的拆法）。
+import AnalysisPage from "./pages/analysis";
+// D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice）。静态挂载（只引 antd，无重依赖）。
+import TrackPage from "./pages/track";
+// D296：版本视图（按版本横切看五类资产规模，只读）
+import VersionViewPage from "./pages/versionView";
 import Shell from "./layout/shell";
 
 // 画布页路由级懒加载：它静态引着 monaco/xyflow/elk（monaco chunk 4.5MB），
@@ -61,6 +84,8 @@ const FunctionalCaseDetailPage = lazy(() => import("./pages/functionalCaseDetail
 const CaseReviewDetailPage = lazy(() => import("./pages/caseReviewDetail"));
 // D202：公开分享页（不登录），独立于 RequireAuth/Shell。
 const ShareViewPage = lazy(() => import("./pages/shareView"));
+// D293：性能压测报告详情（/performance-reports/:runId）。同族懒载，保持首屏不背详情组件。
+const PerformanceReportPage = lazy(() => import("./pages/performanceReport"));
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { user, ready, bootstrap } = useAuth();
@@ -108,6 +133,8 @@ const router = createHashRouter([
       { path: "task-center", element: <TaskCenterPage /> },
       // D198：个人中心（不依赖项目）。
       { path: "me", element: <MePage /> },
+      // D329：消息中心（顶栏铃铛的落点）。不包 ProjectGate：收件箱归属人是登录人，不是成员位。
+      { path: "messages", element: <NotifyInboxPage /> },
       // D201：API Mock（服务/规则/公开入口）。
       { path: "mock", element: <MockPage /> },
       { path: "reviews/:id", element: (
@@ -134,6 +161,10 @@ const router = createHashRouter([
         </Suspense>
       ) },
       { path: "reports", element: <ReportsPage /> },
+      // D343（审计 A2）：分析域（用例趋势 / 交叉分析 / 计划通过率 / 报表存档）。
+      { path: "analysis", element: <AnalysisPage /> },
+      // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice）。
+      { path: "track", element: <TrackPage /> },
       { path: "reports/:id", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
           <ReportDetailPage />
@@ -148,6 +179,10 @@ const router = createHashRouter([
       { path: "settings", element: <SettingsPage /> },
       { path: "settings/mcp", element: <SettingsPage /> },
       { path: "settings/skills", element: <SettingsPage /> },
+      // 系统参数（平台级：站点 URL / Prometheus / Selenium Grid / 帮助文档），对齐 MS「系统参数设置 / 基本配置」。
+      { path: "settings/system-parameters", element: <SystemParametersPage /> },
+      // 模型配置独立成页（2026-11-26）：平台级配置，不再占「项目与成员」的一个 Tab。
+      { path: "models", element: <ModelConfigPage /> },
       // D270：组织页（平台级，不依赖当前项目；组织管理员也有入口）。
       { path: "orgs", element: <OrgsPage /> },
       { path: "ui/elements", element: <UiElementsPage /> },
@@ -169,6 +204,26 @@ const router = createHashRouter([
       { path: "notify/channels", element: <NotifyChannelsPage /> },
       // 1E 补记：定时任务页（§11.4.17，后端 schedule 服务面同期落地）。
       { path: "schedules", element: <SchedulesPage /> },
+      // D293：性能测试（用例列表 + 压测报告详情）。
+      { path: "performance-cases", element: <PerformanceCasesPage /> },
+      { path: "performance-reports", element: <PerformanceReportsPage /> },
+      { path: "performance-reports/:runId", element: (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
+          <PerformanceReportPage />
+        </Suspense>
+      ) },
+      // D294：跨项目公共用例库（workspace 级用例池）。
+      { path: "public-cases", element: <PublicCasesPage /> },
+      // D295：项目版本管理（版本容器 / 最新版 / 启用开关）。
+      { path: "project-versions", element: <ProjectVersionsPage /> },
+      { path: "environments", element: <EnvironmentsPage /> },
+      { path: "integrations", element: <IntegrationsPage /> },
+      { path: "resource-pools", element: <ResourcePoolsPage /> },
+      { path: "plugins", element: <PluginsPage /> },
+      { path: "system/users", element: <PlatformUsersPage /> },
+      { path: "system/audit-logs", element: <AuditLogsPage /> },
+      // D296：版本视图（选版本 → 五类资产规模 → 直奔已筛好的列表）。
+      { path: "version-view", element: <VersionViewPage /> },
     ],
   },
   // D202：公开分享页。必须在 catch-all 之前、且在 RequireAuth 之外——
@@ -187,8 +242,17 @@ export default function App() {
   const mode = useTheme((s) => s.mode);
   const theme = useAntdTheme(mode);
   useEffect(() => initTheme(), []);
+  // 布局偏好跨设备：登录态一到就拉一次远端（失败静默，本地继续用）。
+  // 放在 App 而不是各页面，是因为它只该在「换了设备/重装」时发生一次。
+  const userId = useAuth((s) => s.user?.id);
+  useEffect(() => { if (userId) void hydrateUiPrefs(userId); }, [userId]);
   return (
-    <ConfigProvider theme={theme} locale={zhCN}>
+    // wave 必须显式关：主题里 motion: false 把动画时长归零，波纹节点等不到 animationend，
+    // 清理回调永远不跑——每点一次就在控件上永久留一个同色方块（30×30、opacity 1）。
+    // 暗色下尤其刺眼：复选框的波纹取 currentColor（#E9EEF2 正文色），看着像一块白底板；
+    // 绿主按钮上则留下比底更浅的 #6FD3AC 内环，两处都被误读成「选中态变大了/边框出了问题」。
+    // 动画本来就关了，波纹只是残留物，所以这里直接不生成，而不是再补一条 CSS 去隐藏。
+    <ConfigProvider theme={theme} locale={zhCN} wave={{ disabled: true }}>
       <AntApp>
         <RouterProvider router={router} />
       </AntApp>

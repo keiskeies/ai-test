@@ -13,10 +13,17 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
 APPLICATIONS: tuple[dict, ...] = (
+    # 每一项都必须有真消费方（D318 的裁定依据）：开关的 description 是对用户的承诺，
+    # 画在设置页上却没人读它 = 假控件。逐条落点：
+    #   functional.re_review → functional/services.py（编辑后置重新提审）
+    #   api.test / ui.test / testplan.enable / mock.enable → 侧栏菜单（web/src/layout/navMenu.tsx LEAF_APP）
+    #   share.enable → 分享钮隐藏 + share_link_create 的 409 application_disabled
+    #   minder.enable → 功能用例页的「脑图」视图档
+    # 原「bug.sync 缺陷三方同步」已删（D318）：本平台没有 Jira/禅道 同步器，也没有
+    # 缺陷平台绑定入口（口径同 2026-11-24「没有第三方同步就没有写入方，不做死列」）。
+    # 留着一个打开也没人读的开关，等于替一个不存在的功能作承诺。
     {"key": "functional.re_review", "group": "测试跟踪", "label": "用例编辑后自动重审",
      "default": True, "description": "名称/描述实际变化时，把该用例在所有评审里置为重新提审"},
-    {"key": "bug.sync", "group": "测试跟踪", "label": "缺陷三方同步",
-     "default": False, "description": "从 Jira/禅道等同步缺陷（依赖服务集成）"},
     {"key": "api.test", "group": "接口测试", "label": "接口测试",
      "default": True, "description": "项目菜单显示接口定义/用例/场景"},
     {"key": "ui.test", "group": "UI 测试", "label": "UI 测试",
@@ -26,7 +33,7 @@ APPLICATIONS: tuple[dict, ...] = (
     {"key": "mock.enable", "group": "接口测试", "label": "API Mock",
      "default": False, "description": "项目菜单显示 Mock 服务"},
     {"key": "share.enable", "group": "协作", "label": "分享链接",
-     "default": False, "description": "允许生成报告/文档分享链接"},
+     "default": False, "description": "允许生成报告/文档分享链接（关闭不影响已建好的链接）"},
     {"key": "minder.enable", "group": "测试跟踪", "label": "用例脑图",
      "default": False, "description": "用例库脑图入口"},
 )
@@ -44,6 +51,13 @@ class ProjectApplication(Base):
 
 
 class FakeError(ProjectScopedMixin, TimestampMixin, Base):
+    """误报规则库（D325 起有真消费方）：执行核经 shared/fake_error.py 读它。
+
+    执行期判定链：环境开关（env config.fake_error）→ 本表启用的规则 → 命中的规则名
+    记进 RunResult.fake_error → execution.save_run 定 run_record.status。
+    消费者是 api_test 的接口执行与场景引擎的 http 步骤，不是「后续」。
+    """
+
     __tablename__ = "fake_error"
     __table_args__ = (
         UniqueConstraint("project_id", "name", name="uq_fake_error_project_name"),
@@ -52,6 +66,8 @@ class FakeError(ProjectScopedMixin, TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     pattern: Mapped[str] = mapped_column(String(500), nullable=False)
+    # 主体轴（0070）：拿响应哪一段去比。默认 any＝码+头+体拼合，让 0035 建的旧规则继续生效。
+    subject: Mapped[str] = mapped_column(String(16), nullable=False, default="any")
     match_type: Mapped[str] = mapped_column(String(16), nullable=False, default="contains")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

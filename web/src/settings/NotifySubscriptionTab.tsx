@@ -1,0 +1,217 @@
+// D320 消息设置（项目级通知订阅）：对象 × 事件 × 渠道 × 接收人，一条订阅一行。
+// D322 打开对象轴：这一页从「缺陷订阅页」变成「消息订阅页」，草稿先选对象再选事件。
+//
+// 与后端同源的三条口径（动手前先读，别在界面上先松口）：
+// ① 事件**按对象给**（D323 起：缺陷与用例各五条，测试计划三条），且「状态变化」只在状态真的
+//    变了时发、评论只在顶层评论时发、「换承办人」只在真的换了人时发。一次 PATCH 能同时动
+//    标题/优先级/标签/自定义字段，照抄上游的「任何更新都发」会让人改一次标题挨一条外呼，
+//    用不着几天所有人就把订阅关掉——通知被关掉比没有通知更糟。
+// ② 接收人只有两种形状：占位符（后端按事件上下文解成真用户）或本项目成员的用户 id。
+//    界面没有填邮箱的地方：邮箱只从 IAM 与 EMAIL 渠道自己的 to_addr 来。请求体能塞地址
+//    就等于把平台变成开放中继（D319 那条凭据外送是同一类错误，这里不重开）。
+// ③ 展示词按对象分叉（D322）：事件与占位符的称呼都从 eventsFor/placeholdersFor 取，
+//    本页不写死任何一类的词。切换对象时清掉草稿的事件——「新建缺陷」的草稿带着
+//    object_type=FUNCTIONAL_CASE 发出去，建出来就是一条词表外的订阅行。
+import { useCallback, useEffect, useState } from "react";
+import { Alert, Button, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { ReloadOutlined } from "../ui/icons";
+import { ApiErr, get } from "../api/client";
+import type { MemberRow } from "../api/api";
+import {
+  OBJECT_TYPES, eventLabel, eventsFor, notifySubscriptionApi, objectLabel,
+  placeholderLabel, placeholdersFor,
+  type NotifyEvent, type NotifyObjectType, type NotifySubscription,
+} from "../api/notifySubscription";
+
+type ChannelRow = { id: string; name: string; type: string };
+
+export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate, canDelete }: {
+  projectId: string;
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
+}) {
+  const [items, setItems] = useState<NotifySubscription[]>([]);
+  const [channels, setChannels] = useState<ChannelRow[]>([]);
+  const [members, setMembers] = useState<MemberRow[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // 新增草稿：对象 / 事件 / 渠道 / 接收人四项都必填，缺一项按钮按不住（省一次必 422 的往返）。
+  // 对象默认取第一类：它是表里的第一行，且切对象会清事件，所以给个默认值不会造出歧义请求。
+  const [draftObject, setDraftObject] = useState<NotifyObjectType>(OBJECT_TYPES[0].value);
+  const [draftEvent, setDraftEvent] = useState<NotifyEvent | null>(null);
+  const [draftChannels, setDraftChannels] = useState<string[]>([]);
+  const [draftReceivers, setDraftReceivers] = useState<string[]>([]);
+
+  const load = useCallback(async (): Promise<void> => {
+    setLoading(true);
+    try {
+      const [subs, chan, mem] = await Promise.all([
+        notifySubscriptionApi.list(projectId),
+        // 渠道与成员是另外两张脸的读位：读不到就降级成空数据源 + 顶部如实提示，不造假选项。
+        get<{ items: ChannelRow[] }>("/notify-channels?size=200", { silent: true })
+          .then((r) => r.items).catch(() => [] as ChannelRow[]),
+        get<{ items: MemberRow[] }>("/projects/" + projectId + "/members", { silent: true })
+          .then((r) => r.items).catch(() => [] as MemberRow[]),
+      ]);
+      setItems(subs.items);
+      setChannels(chan);
+      setMembers(mem);
+      setErr(null);
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "订阅读取失败");
+    } finally { setLoading(false); }
+  }, [projectId]);
+
+  useEffect(() => { void load(); }, [load]);
+
+  async function create(): Promise<void> {
+    if (!draftEvent || draftChannels.length === 0 || draftReceivers.length === 0) return;
+    setBusy(true);
+    try {
+      const out = await notifySubscriptionApi.create({
+        project_id: projectId, object_type: draftObject, event: draftEvent,
+        channel_ids: draftChannels, receivers: draftReceivers,
+      });
+      setItems((prev) => [...prev, out]);
+      setDraftEvent(null); setDraftChannels([]); setDraftReceivers([]);
+      message.success("订阅已新增");
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "新增失败");
+    } finally { setBusy(false); }
+  }
+
+  async function toggle(row: NotifySubscription, enabled: boolean): Promise<void> {
+    setBusy(true);
+    try {
+      const out = await notifySubscriptionApi.update(projectId, row.id, { enabled });
+      setItems((prev) => prev.map((s) => (s.id === out.id ? out : s)));
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "开关保存失败");
+    } finally { setBusy(false); }
+  }
+
+  async function remove(row: NotifySubscription): Promise<void> {
+    setBusy(true);
+    try {
+      await notifySubscriptionApi.remove(projectId, row.id);
+      setItems((prev) => prev.filter((s) => s.id !== row.id));
+      message.success("订阅已删除");
+    } catch (e) {
+      setErr(e instanceof ApiErr ? e.message : "删除失败");
+    } finally { setBusy(false); }
+  }
+
+  const chanName = (id: string) => channels.find((c) => c.id === id)?.name ?? id;
+  // 接收人称呼按**那一行自己的对象**翻：同一条页面上 PROCESSOR 在缺陷行叫处理人、
+  // 在功能用例行叫责任人，用当前草稿的对象去翻全部行会让后者喊错人。
+  const receiverLabel = (row: NotifySubscription, tok: string) => {
+    if (placeholdersFor(row.object_type).some((p) => p.value === tok)) {
+      return placeholderLabel(row.object_type, tok);
+    }
+    const m = members.find((x) => x.user_id === tok);
+    return m ? (m.name || m.account || tok) : tok;
+  };
+  // 「已订阅」只在同一类对象内判：订了缺陷新建不等于订了用例新建。
+  const usedEvents = new Set(items.filter((s) => s.object_type === draftObject).map((s) => s.event));
+
+  return (
+    <div data-testid="notify-subscription-tab">
+      <Space direction="vertical" size={12} style={{ width: "100%" }}>
+        <Space wrap>
+          <Typography.Text strong>消息订阅</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">
+            一条订阅 = 一类对象的某一类事件发到若干渠道。事件按对象给（缺陷与功能用例各五条，测试计划三条）；改标题、改优先级不发通知。
+          </Typography.Text>
+          <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
+            onClick={() => void load()} /></Tooltip>
+        </Space>
+        {err && <Alert type="error" showIcon data-testid="notify-sub-error" message={err} />}
+        {channels.length === 0 && !loading && (
+          <Alert type="warning" showIcon data-testid="notify-sub-no-channel"
+            message="没有可读到的通知渠道"
+            description="渠道是平台级资产：先在「通知渠道」页建好（或让平台管理员给你读渠道的权限），再回这里订阅。" />
+        )}
+        {canCreate && (
+          <Space wrap data-testid="notify-sub-draft">
+            <Select<NotifyObjectType> style={{ minWidth: 120 }} placeholder="对象" value={draftObject}
+              data-testid="notify-sub-object"
+              onChange={(v) => { setDraftObject(v); setDraftEvent(null); }}
+              options={OBJECT_TYPES.map((o) => ({ value: o.value, label: o.label }))} />
+            <Select<NotifyEvent> style={{ minWidth: 160 }} placeholder="事件" value={draftEvent}
+              data-testid="notify-sub-event" onChange={setDraftEvent}
+              options={eventsFor(draftObject).map((e) => ({
+                value: e.value, label: e.label + (usedEvents.has(e.value) ? "（已订阅）" : ""),
+              }))} />
+            <Select mode="multiple" style={{ minWidth: 220 }} placeholder="渠道" value={draftChannels}
+              data-testid="notify-sub-channels" onChange={setDraftChannels}
+              optionFilterProp="label"
+              options={channels.map((c) => ({ value: c.id, label: c.name + "（" + c.type + "）" }))} />
+            <Select mode="multiple" style={{ minWidth: 260 }} placeholder="接收人" value={draftReceivers}
+              data-testid="notify-sub-receivers" onChange={setDraftReceivers}
+              optionFilterProp="label"
+              options={[
+                {
+                  label: "按角色", options: placeholdersFor(draftObject).map((p) => ({
+                    value: p.value, label: p.label,
+                  })),
+                },
+                {
+                  label: "项目成员", options: members.map((m) => ({
+                    value: m.user_id, label: m.name ? m.name + "（" + m.user_id + "）" : m.user_id,
+                  })),
+                },
+              ]} />
+            <Button type="primary" loading={busy} data-testid="notify-sub-add"
+              disabled={!draftEvent || draftChannels.length === 0 || draftReceivers.length === 0}
+              onClick={() => void create()}>新增订阅</Button>
+          </Space>
+        )}
+        <Table<NotifySubscription> size="small" rowKey="id" loading={loading} pagination={false}
+          dataSource={items} locale={{ emptyText: "还没有订阅（不订阅就是不打扰）" }}
+          columns={[
+            {
+              title: "对象", dataIndex: "object_type", width: 96,
+              // 词表外的对象原样显示（后端存进来的行不认识的类别不编中文名，也不空着）
+              render: (v: NotifyObjectType) => <Tag data-testid="notify-sub-obj">{objectLabel(v)}</Tag>,
+            },
+            {
+              title: "事件", dataIndex: "event", width: 130,
+              render: (v: NotifyEvent, row: NotifySubscription) => eventLabel(row.object_type, v),
+            },
+            {
+              title: "渠道", dataIndex: "channel_ids", render: (ids: string[]) => (
+                <Space wrap size={4}>
+                  {(ids ?? []).map((id) => <Tag key={id} data-testid="notify-sub-chan">{chanName(id)}</Tag>)}
+                </Space>
+              ),
+            },
+            {
+              title: "接收人", dataIndex: "receivers", render: (rs: string[], row: NotifySubscription) => (
+                <Space wrap size={4}>
+                  {(rs ?? []).map((t) => (
+                    <Tag key={t} data-testid="notify-sub-recv">{receiverLabel(row, t)}</Tag>
+                  ))}
+                </Space>
+              ),
+            },
+            {
+              title: "启用", dataIndex: "enabled", width: 76, render: (_: unknown, row: NotifySubscription) => (
+                <Switch size="small" data-testid={"notify-sub-enabled-" + row.id} checked={row.enabled}
+                  disabled={!canUpdate || busy} onChange={(v) => void toggle(row, v)} />
+              ),
+            },
+            ...(canDelete ? [{
+              title: "操作", key: "ops", width: 84, render: (_: unknown, row: NotifySubscription) => (
+                <Popconfirm title="删除这条订阅？" okText="删除" cancelText="取消"
+                  onConfirm={() => void remove(row)}>
+                  <Button size="small" danger data-testid={"notify-sub-del-" + row.id}>删除</Button>
+                </Popconfirm>
+              ),
+            }] : []),
+          ]} />
+      </Space>
+    </div>
+  );
+}

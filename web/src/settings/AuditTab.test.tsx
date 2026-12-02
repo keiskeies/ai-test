@@ -2,7 +2,7 @@
 // 以及 AuditTab 的 [diff] 钮只在带 before/after 的行上可点、区间控件把
 // ts_from/ts_to（纯日期，Shanghai 日历日归界在后端）带进请求。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within, act } from "@testing-library/react";
 import AuditTab from "./AuditTab";
 import AuditDiffModal, { diffRows, hasComparison } from "./AuditDiffModal";
 import type { AuditRow } from "../api/api";
@@ -69,6 +69,33 @@ function mockAudit() {
     return { ok: true, status: 200, json: async () => ({ items: [DIFF_ROW, PLAIN_ROW], next_cursor: null }) };
   }) as unknown as typeof fetch;
   return calls;
+}
+
+// 代次门（loadGen）的变异自证靶：让「无筛选首查」这条 load 挂在途、晚于「筛选查」回来。
+// 无筛选那次回全量（DIFF_ROW+PLAIN_ROW），筛选那次回子集（PLAIN_ROW）。旧版无条件 setItems
+// 会把筛选后的 1 行表盖回 2 行全量——settingsTabs 审计 diff 就是这么在 e2e 红过的。
+function mockStaleClobber() {
+  const calls: string[] = [];
+  let release: (() => void) | null = null;
+  const STALE_ROWS = [DIFF_ROW, PLAIN_ROW];
+  const FILTERED_ROWS = [PLAIN_ROW];
+  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/project-member-candidates")) {
+      return { ok: true, status: 200, json: async () => ({ items: [], next_cursor: null }) };
+    }
+    if (url.includes("/filter-meta?")) return { ok: true, status: 200, json: async () => FILTER_META };
+    if (url.includes("/saved-views?")) return { ok: true, status: 200, json: async () => [] };
+    calls.push(url);
+    if (url.includes("action=env_create")) {
+      // 新筛选查：立即回子集
+      return { ok: true, status: 200, json: async () => ({ items: FILTERED_ROWS, next_cursor: null }) };
+    }
+    // 无筛选（挂载首查）：挂起，直到 releaseStale() 放行——把「旧 load 晚回来」这一格造出来
+    await new Promise<void>((r) => { release = () => r(); });
+    return { ok: true, status: 200, json: async () => ({ items: STALE_ROWS, next_cursor: null }) };
+  }) as unknown as typeof fetch;
+  return { calls, releaseStale: () => act(() => { release?.(); }) };
 }
 
 beforeEach(() => { cleanup(); localStorage.clear(); });
@@ -239,6 +266,24 @@ describe("AuditTab 接线（[diff] 钮 + 时间区间 + 定时入口）", () => 
     expect(box.value).toBe("");
     // 表没被清成空：mock 恒返两行，重查照常渲染
     await waitFor(() => expect(screen.getAllByTestId("audit-row")).toHaveLength(2));
+  });
+
+  it("在途的无筛选 load 晚回来 → 不许盖掉新筛选出的表（loadGen 代次门；settingsTabs 审计 diff 的 e2e 红就是这个）", async () => {
+    const { releaseStale } = mockStaleClobber();
+    render(<AuditTab projectId="p1" canSaveView canDeleteView />);
+    // 挂载首查（无筛选）此刻挂在途（mockStaleClobber 让它 await release）。
+    const actions = () => screen.getAllByTestId("audit-action").map((n) => n.textContent);
+    // 提交筛选：新 load 立即回子集（env_create 一行），先让筛选结果落表
+    const box = screen.getByTestId("audit-filter-action") as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "env_create" } });
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13 });
+    await waitFor(() => expect(actions()).toEqual(["env_create"]));
+    // 放行那条在途的旧无筛选 load——它回全量（含 api_import_commit）。
+    releaseStale();
+    // 代次门生效：旧的晚结果一行不碰，表仍只留筛选后的 env_create。
+    // 旧版（load 无守卫、无条件 setItems）在这里会把全量盖回去 → 数出 2 行 → 红。
+    await waitFor(() => expect(actions()).toEqual(["env_create"]));
+    expect(screen.getAllByTestId("audit-row")).toHaveLength(1);
   });
 
   it("操作人筛选：数据源来自项目内用户查找；选中后请求带 user_id=，清空后不再带（§11.5.1）", async () => {

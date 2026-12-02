@@ -406,8 +406,13 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
             row["status"] = "error"
             return label
         try:
-            await page.wait_for_selector(sel + ":has-text(" + _quote(text) + ")",
-                                         state="visible", timeout=tm)
+            # 不能把 :has-text() 直接拼在选择器字符串后面：那只对 css 恰好合法，
+            # 对 text= 引擎会解析成 0 个元素（实测 `text=密码登录:has-text("密码登录")`
+            # → count 0，而 `text=密码登录` → count 1）——于是「text 定位器 + 等待文本」
+            # 这一组合在超时前永远等不到，报的却是「含文本找不到」，指向了错误的方向
+            # （KBook 接入时 3 条用例全红在这一句上）。用 locator().filter(has_text=)
+            # 表达同一个语义，5 种定位器都成立。
+            await page.locator(sel).filter(has_text=text).first.wait_for(state="visible", timeout=tm)
         except Exception as e:  # noqa: BLE001
             raise _locator_error(e, label + " 含文本 " + _short(text, 40), tm) from e
         return "等到 " + label + " 含文本 " + repr(text)
@@ -475,11 +480,6 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
 def _cmd_timeout(step: Mapping, default_ms: int) -> int:
     tm = step.get("timeout_ms")
     return tm if isinstance(tm, int) and not isinstance(tm, bool) and tm > 0 else default_ms
-
-
-def _quote(text: str) -> str:
-    """Playwright :has-text() 参数的引号转义（用双引号包裹并转义内部双引号）。"""
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 async def _assert(page: Any, step: Mapping, elements: Mapping, t: str, text: str,

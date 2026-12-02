@@ -169,8 +169,8 @@ def test_html_renderer_never_leaks_raw_angle_brackets() -> None:
 
     out = schemas.PlanReportOut(
         id="r1", project_id="p1", plan_id="p2", name="报告<img src=x>",
-        status="<script>s</script>", total=1, passed=0, failed=0, executed=1,
-        executing=0, not_executed=0, pass_rate=0.0, execute_rate=1.0,
+        status="<script>s</script>", total=1, passed=0, failed=0, fake_error=0, cancelled=0,
+        executed=1, executing=0, not_executed=0, pass_rate=0.0, execute_rate=1.0,
         created_by=None, created_at="2026-11-23T00:00:00+00:00", updated_at=None,
         items=[schemas.PlanReportItemOut(
             id="i1", report_id="r1", link_id="l1", subject_type="scenario",
@@ -183,6 +183,9 @@ def test_html_renderer_never_leaks_raw_angle_brackets() -> None:
     assert "<img" not in html and "&lt;img" in html, html
     assert "<script>s</script>" not in html and "&lt;script&gt;s&lt;/script&gt;" in html
     assert "<u>" not in html and "&lt;u&gt;下划线&lt;/u&gt;" in html
+    # D363：取消卡恒画（这份 fixture 的 cancelled=0 也要看得见），且它画的是
+    # r.cancelled 那一格——误报卡在这里被零值省略，两格口径不同是刻意的对照。
+    assert "已取消次数" in html and "<b>0</b><span>已取消次数</span>" in html
     assert "<i>结论</i>" not in html and "&lt;i&gt;结论&lt;/i&gt;" in html
     # 空计划如实写「没有明细行」（不拿空白冒充 0 行）
     empty = out.model_copy(update={"items": []})

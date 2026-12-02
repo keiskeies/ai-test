@@ -449,3 +449,36 @@ async def test_scenario_out_carries_timestamps(client, make_user, session) -> No
     await session.commit()
     lst = (await client.get("/api/v1/scenarios", params={"project_id": pid}, headers=h)).json()["items"]
     assert lst[0]["updated_at"] != lst[0]["created_at"], "列表也得跟着变，不能只 get 有"
+
+
+# ---------- D352：参数化类型层 var_types 的写→读往返（第 13 道差集：字段被写入→字段被读取） ----------
+
+async def test_d352_var_types_round_trips(client, make_user, session) -> None:
+    """`var_types` 存进场景行、GET 读得回来——不是「存了没人读」的死列。
+
+    值仍存 `variables`，类型层单独存 `var_types`；本腿只钉「写入→读出」这一格（装配期
+    的 LIST 展开另由 test_d352_list_vars.py 的纯函数腿 + 接线腿钉住）。
+    """
+    _, h, pid = await _setup(client, make_user, "VT")
+    sc = await _mk(client, h, pid, name="参数化",
+                   variables={"k": "a,b,c"}, var_types={"k": "list"})
+    # 创建口：回显带 var_types，且与存的一致
+    assert sc["var_types"] == {"k": "list"}, sc
+    # 详情口同读
+    got = (await client.get("/api/v1/scenarios/" + sc["id"], params={"project_id": pid},
+                            headers=h)).json()
+    assert got["var_types"] == {"k": "list"}, got
+
+    # 覆盖口：改类型层（PATCH 与创建走同一条 services 写点）
+    r = await client.patch("/api/v1/scenarios/" + sc["id"], json={
+        "project_id": pid, "version": sc["version"], "var_types": {"k": "list", "m": "list"},
+        "variables": {"k": "a,b,c", "m": "x,y"}}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["var_types"] == {"k": "list", "m": "list"}, r.text
+
+    # 省略默认：不传 var_types 的场景，out 给 {}（不报 KeyError、也不把 None 漏出去）
+    plain = await _mk(client, h, pid, name="无常量化")
+    assert plain["var_types"] == {}, plain
+    plain_got = (await client.get("/api/v1/scenarios/" + plain["id"], params={"project_id": pid},
+                                  headers=h)).json()
+    assert plain_got["var_types"] == {}, plain_got

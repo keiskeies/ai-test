@@ -1,0 +1,302 @@
+"""性能模块请求/响应模型（D293）。
+
+入参收紧在写入层：duration 1..60、concurrency 1..200、ramp_up <= duration，
+错误在 422 就拦住，而不是跑起来才炸。出参的 iso() 与 api_test/schemas.py 同款
+（带 +00:00 偏移，列表「更新时间」不会差一个时区）。
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.shared.pairs import pair_problems
+
+ASSERTION_TYPES = {"status_code", "body_contains", "json_path_equals", "response_time_lt", "header_exists"}
+BODY_TYPES = {"none", "json", "text", "form"}
+Pair = list[str]
+
+
+def iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    return (dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt).isoformat()
+
+
+def check_pairs(v: list[Pair]) -> list[Pair]:
+    """键值对词表的薄包装，宽度 `allow_meta=False`：**只认 2 元，这是刻意的窄**。
+
+    执行层 `performance/services.py:163` 是 `if len(h) == 2` 的字典推导 ⇒ 四元即使存得进来
+    也会被丢掉，而压测照跑照报成功——那正是 D378 在场景侧登记的洞的形状。所以这里不跟着
+    `api_test` 放宽（裁定见台账 §210.15.1）。词表本身与 api_test 共用同一份 `app/shared/pairs.py`，
+    变的只是宽度参数 ⇒ 「两份手抄」收回成「一份词表 + 两处声明」。
+
+    与 D378 的场景侧同一条口径：`graph.validate` 也是 `allow_meta=False`，因为
+    `handlers.py:237` 把整对丢给 httpx，4 元在场景里同样不会变成头。
+    """
+    for it in v:
+        problems = pair_problems(it, allow_meta=False)
+        if problems:
+            raise ValueError(problems[0])
+    return v
+
+
+class Assertion(BaseModel):
+    """性能断言。expected 的类型随 type：status_code→int、response_time_lt→ms(int)、
+    其余→str。执行服务读同一份词表，词表外的值在写入层就 422。"""
+
+    type: str
+    path: str | None = None       # json_path_equals 的点分路径 / header_exists 的头名
+    expected: Any = None
+    enabled: bool = True
+
+    @field_validator("type")
+    @classmethod
+    def _t(cls, v: str) -> str:
+        if v not in ASSERTION_TYPES:
+            raise ValueError("断言类型必须是 " + "/".join(sorted(ASSERTION_TYPES)))
+        return v
+
+
+class RequestBody(BaseModel):
+    type: Literal["none", "json", "text", "form"] = "none"
+    content: str | None = None
+
+
+class PerfCaseCreateIn(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1, max_length=200)
+    method: str = Field(min_length=2, max_length=10)
+    url: str = Field(min_length=1, max_length=2000)
+    headers: list[Pair] = Field(default_factory=list)
+    body: RequestBody = RequestBody()
+    assertions: list[Assertion] = Field(default_factory=list)
+    concurrency: int = Field(default=10, ge=1, le=200)
+    duration_seconds: int = Field(default=5, ge=1, le=60)
+    ramp_up_seconds: float = Field(default=0, ge=0, le=60)
+    think_time_seconds: float = Field(default=0, ge=0, le=60)
+    timeout_ms: int = Field(default=10000, ge=1, le=120000)
+    env_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    description: str | None = None
+    project_public: bool = True
+    version_id: str | None = None  # D295：不传则落到项目最新版本
+
+    @field_validator("method")
+    @classmethod
+    def _m(cls, v: str) -> str:
+        if v.upper() not in {"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"}:
+            raise ValueError("method 必须是 HTTP 方法")
+        return v.upper()
+
+    @field_validator("headers")
+    @classmethod
+    def _h(cls, v: list[Pair]) -> list[Pair]:
+        return check_pairs(v)
+
+    @model_validator(mode="after")
+    def _ramp(self) -> PerfCaseCreateIn:
+        if self.ramp_up_seconds > self.duration_seconds:
+            raise ValueError("爬坡秒数不能大于持续时间")
+        return self
+
+
+class PerfCaseUpdateIn(BaseModel):
+    project_id: str
+    case_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    method: str | None = None
+    url: str | None = Field(default=None, min_length=1, max_length=2000)
+    headers: list[Pair] | None = None
+    body: RequestBody | None = None
+    assertions: list[Assertion] | None = None
+    concurrency: int | None = Field(default=None, ge=1, le=200)
+    duration_seconds: int | None = Field(default=None, ge=1, le=60)
+    ramp_up_seconds: float | None = Field(default=None, ge=0, le=60)
+    think_time_seconds: float | None = Field(default=None, ge=0, le=60)
+    timeout_ms: int | None = Field(default=None, ge=1, le=120000)
+    env_id: str | None = None
+    env_id_set: bool = False        # true 才认 env_id（含 null=清空）
+    tags: list[str] | None = None   # None=不改；[]=清空
+    description: str | None = None
+    description_set: bool = False
+    project_public: bool | None = None
+    version_id: str | None = None   # D295：版本三态（version_set=true 才认，含 null=清空）
+    version_set: bool = False
+
+    @field_validator("headers")
+    @classmethod
+    def _h(cls, v: list[Pair] | None) -> list[Pair] | None:
+        return None if v is None else check_pairs(v)
+
+    @model_validator(mode="after")
+    def _ramp(self) -> PerfCaseUpdateIn:
+        if self.ramp_up_seconds is not None and self.duration_seconds is not None \
+                and self.ramp_up_seconds > self.duration_seconds:
+            raise ValueError("爬坡秒数不能大于持续时间")
+        return self
+
+
+class PerfCaseOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    method: str
+    url: str
+    headers: list[Pair] = []
+    body: dict[str, Any] = {}
+    assertions: list[dict[str, Any]] = []
+    concurrency: int = 10
+    duration_seconds: int = 5
+    ramp_up_seconds: float = 0
+    think_time_seconds: float = 0
+    timeout_ms: int = 10000
+    env_id: str | None = None
+    tags: list[str] = []
+    description: str | None = None
+    status: str = "normal"
+    project_public: bool = True
+    created_by: str | None = None
+    created_by_name: str | None = None
+    version_id: str | None = None
+    version_name: str | None = None
+    updated_at: str | None = None
+    last_run_id: str | None = None
+    last_run_status: str | None = None
+    last_run_at: str | None = None
+
+
+class PerfCaseListIn(BaseModel):
+    project_id: str
+    recycled: bool = False
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+    version_id: str | None = None  # D295：按版本筛（None = 全部版本）
+
+
+class PerfCaseGetIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class PerfCaseDeleteIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class PerfCaseRunIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class PerfCaseCopyIn(BaseModel):
+    project_id: str
+    case_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+# —— D365：接口/场景一键转压测 ——
+class PerfCaseConvertIn(BaseModel):
+    """从一条接口用例或一个场景转出一个性能用例（请求形态搬过来，负载参数走默认）。
+
+    只搬「能 1:1 落进 PerfCase 的请求面」：method/url/headers/body/timeout_ms。
+    源请求里性能域没有槽位的（params/auth/assertions/提取器/数据集）与场景图里被
+    跳过的那些，全部进 `discarded` 如实回显——不静默丢、不假装搬全了。
+    """
+
+    project_id: str
+    source_type: Literal["api_case", "scenario"]
+    source_id: str
+    # 副本名缺省＝源名＋「（压测）」；显式传则用传进来的。
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ConvertDiscard(BaseModel):
+    """丢弃清单里的一条：哪个字段没搬、为什么（性能域没槽位 / 场景图多步只取首请求）。"""
+
+    field: str
+    reason: str
+
+
+class PerfCaseConvertOut(BaseModel):
+    """转出结果：新建的性能用例 + 源对象 + 如实丢弃清单（调用方一眼看清代价）。"""
+
+    perf_case: PerfCaseOut
+    source: dict[str, Any]          # {kind, id, name}
+    discarded: list[ConvertDiscard] = []
+
+
+class PerfRunDeleteIn(BaseModel):
+    project_id: str
+    run_id: str
+
+
+class PerfCaseRunOut(BaseModel):
+    run_id: str
+    status: str
+    passed: bool
+    total_requests: int
+    success: int
+    failed: int
+    error: int
+    rps: float
+    error_rate: float
+
+
+class PerfSampleOut(BaseModel):
+    id: str
+    run_id: str
+    second: int
+    requests: int
+    success: int
+    failed: int
+    error: int
+    rps: float
+    avg_ms: float
+
+
+class PerfRunOut(BaseModel):
+    id: str
+    project_id: str
+    case_id: str
+    case_name: str
+    status: str
+    total_requests: int
+    success: int
+    failed: int
+    error: int
+    passed: int = 0     # 成功请求数（与 success 同值，出参别名，对齐「passed/failed/error」词表）
+    avg_ms: float
+    min_ms: float
+    max_ms: float
+    p50_ms: float
+    p90_ms: float
+    p95_ms: float
+    p99_ms: float
+    rps: float
+    error_rate: float
+    duration_seconds: int
+    actual_seconds: float
+    concurrency: int
+    env_id: str | None = None
+    error_message: str | None = None
+    created_by: str | None = None
+    created_at: str | None = None
+    samples: list[PerfSampleOut] = []
+
+
+class PerfRunGetIn(BaseModel):
+    project_id: str
+    run_id: str
+
+
+class PerfRunListIn(BaseModel):
+    project_id: str
+    case_id: str | None = None
+    cursor: str | None = None
+    size: int = Field(default=50, ge=1, le=200)
+
+
+class OkOut(BaseModel):
+    ok: bool = True

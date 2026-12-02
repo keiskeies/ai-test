@@ -15,6 +15,18 @@ window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import ShareViewPage from "./shareView";
 import ShareButton from "../ui/ShareButton";
+import { primeProjectApp, resetProjectApps, useProjectApps } from "../shared/projectApps";
+
+/**
+ * 把某项目的开关翻到指定值。
+ * 先 bind 再 prime 不是测试的仪式：读侧（ShareButton/useAppEnabled）只认「当前绑定项目」的
+ * 答案，而绑定是壳的 bootstrapProjectApps 干的。组件测试里没有壳，就得替壳把这一格补上——
+ * 少了 bind，prime 会被丢掉（那不是 bug，正是「别的项目的答案不许串过来」那条口径）。
+ */
+function flag(pid: string, key: Parameters<typeof primeProjectApp>[0], enabled: boolean): void {
+  useProjectApps.getState().bind(pid);
+  primeProjectApp(key, enabled);
+}
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -24,6 +36,7 @@ const calls: string[] = [];
 
 beforeEach(() => {
   calls.length = 0;
+  resetProjectApps();   // D318：分享钮读全局开关缓存，跨用例不清就会带着上一条的关
   localStorage.setItem("tp_token", "tok"); // 已登录用户打开分享：401 不许触发登出跳转
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -112,5 +125,28 @@ describe("分享按钮", () => {
     fireEvent.click(screen.getByTestId("share-create"));
     await waitFor(() => expect(bodies.length).toBe(1));
     expect(bodies[0]).toMatchObject({ project_id: "p1", target_type: "report", target_id: "r1", password: "pw" });
+  });
+
+  // D318：项目关掉 share.enable → 整颗钮不画（不是禁用）。后端 share_link_create 同时拒
+  // application_disabled，所以这里藏的不是唯一防线，而是「按钮摆着、点了必失败」的假门。
+  it("D318：项目关闭 share.enable 后分享入口一个字都不画", async () => {
+    const f = vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return resp(200, { items: [] });
+    }) as unknown as typeof fetch;
+    global.fetch = f;
+    flag("p1", "share.enable", false);
+    render(<MemoryRouter><ShareButton projectId="p1" targetType="report" targetId="r1" title="报告" /></MemoryRouter>);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("share-open")).toBeNull();
+    // 正对照：连列表请求都不发（藏起来不是「画出来再让它报错」）
+    expect(calls.filter((u) => u.includes("/share-links?"))).toHaveLength(0);
+  });
+
+  it("D318 正对照：同一份缓存里 share.enable=true 时钮就在（防「对谁都藏」的镜像假绿）", async () => {
+    global.fetch = vi.fn(async () => resp(200, { items: [] })) as unknown as typeof fetch;
+    flag("p1", "share.enable", true);
+    render(<MemoryRouter><ShareButton projectId="p1" targetType="report" targetId="r1" title="报告" /></MemoryRouter>);
+    expect(await screen.findByTestId("share-open", {}, { timeout: 2000 })).not.toBeNull();
   });
 });

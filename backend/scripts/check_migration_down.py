@@ -7,7 +7,10 @@
 自建一次性 schema、用完即删，不碰演示库。
 
 用法（cwd=backend；只能验链尾那一条——脚本走 head → downgrade -1，传非链尾会当场拒跑）：
-    .venv/Scripts/python.exe scripts/check_migration_down.py 0021
+    .venv/Scripts/python.exe scripts/check_migration_down.py 0071
+
+判定用的是**整库快照差集**（down 前后库里真少了什么）对 alembic 渲染出的这条 up 的 DDL，
+所以新加一条迁移只要登记 EXPECT（交叉核对）+ 让它是链尾，就能验；纯加列的迁移也有真断言。
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from pathlib import Path
 import pymysql
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 # migrations/env.py 里 `from app.core.db import Base`，所以 app 包要在 import 路径上；
 # alembic.ini 与 migrations/ 按相对路径找，所以 cwd 必须是 backend。照 migrate_dev.py 的做法。
@@ -27,9 +31,13 @@ os.chdir(BACKEND)
 
 from app.shared.localenv import require_env  # noqa: E402  （上一行 chdir 之前 app 不在路径上）
 
-# 每条迁移新增的表在这里点名，查表按这份清单点名查，不按名字前缀猜。
+# 每条迁移新增的表在这里点名——现在只是**交叉核对**，不是判定用的清单。
 # 为什么连查询一起改：原来查的是写死的 `LIKE 'ui_%'`，注释却说「扩到 0019+ 加一行即可」——
 # 加了也白加，0020/0021 自查会得到一张空清单然后「通过」。假绿比没测更糟。
+# ⚠ 判定用的新表/新列由 `_effects(cfg, rev)` 让 alembic 渲染这条 rev 的 up 现算；查库改成整库
+#   快照做差集（`snap()`），不再按任何名单点名查。空清单曾经等于「什么都不查也通过」
+#   （见 `_effects` 的 docstring），所以这份清单写漏不再造成假绿，而是造成清单与渲染漂移
+#   ⇒ 当场拒跑（FAIL 2）。
 EXPECT: dict[str, list[str]] = {
     "0018": ["ui_case", "ui_element", "ui_module"],
     "0020": ["adb_case", "adb_device", "adb_module"],
@@ -56,10 +64,10 @@ EXPECT: dict[str, list[str]] = {
     "0039": ["service_integration", "resource_pool", "plugin"],
     "0040": ["plan_functional_exec", "plan_functional_exec_history"],
     # 0041 是纯加列（plan_case_link 的 executor_id/sort_order）+ 组合索引，没有新表；
-    # 空清单不是漏登记——脚本会跳过「查表」这一步，只验 up→down→up 版本链能重放。
+    # 空清单不是漏登记——新表那一条没得查，但两列由整库快照差集查（`_effects` 从渲染 DDL 现算）。
     "0041": [],
     # 0042 建 plan_module 一张表 + 给 plan_record 加 module_id 一列 + 索引；
-    # down 必须把表与列一起脱掉（脚本查表清单只列新表，列由 up→down→up 能重放兜底）。
+    # down 必须把表与列一起脱掉（清单只列新表，列由 `_effects` 现算 + 差集查）。
     "0042": ["plan_module"],
     "0043": ["plan_follower"],
     "0044": ["functional_case_follower"],
@@ -69,7 +77,7 @@ EXPECT: dict[str, list[str]] = {
     "0048": ["defect_status", "defect_status_transition"],
     "0049": ["functional_minder_note"],
     # 0050 是 org 扩列 + 新建 org_member + project.organization_id；
-    # 查表只列新表，列由 up→down→up 重放兜底。
+    # 清单只列新表，扩的列由整库快照差集查（0050 的 up 里有 DML 回填 ⇒ 走源码正则回落，见 `_effects`）。
     "0050": ["org_member"],
     # 0051 建 org_user_group + org_user_group_member 两张表（D270 组织用户组）。
     "0051": ["org_user_group", "org_user_group_member"],
@@ -80,7 +88,7 @@ EXPECT: dict[str, list[str]] = {
     # api_definition 纯加列（D282 描述/标签）；0057 是 functional_case 纯加列（D283 标签）；
     # 0058 是 scenario 纯加列（D284 标签）；0059 是 plan_record 纯加列（D285 标签）；
     # 0060 是 functional_case 纯加列（D289 前置条件/步骤/备注/用例状态）。
-    # 都没有新表，空清单不是漏登记——只验 up→down→up 能重放。
+    # 都没有新表，空清单不是漏登记——加的列由整库快照差集逐列查（不再是「只验能重放」）。
     "0053": [],
     "0054": [],
     "0055": [],
@@ -89,7 +97,142 @@ EXPECT: dict[str, list[str]] = {
     "0058": [],
     "0059": [],
     "0060": [],
+    # 0061 是 case_review 纯加列（D291 标签）；0062 建 functional_case_automation_link /
+    # plan_run_link 两张表（D292 自动化回填），另给 plan_record/plan_case_link/scenario 加列；
+    # 0063 建 perf_case / perf_run / perf_run_sample（D293）；
+    # 0064 建 public_case_library / public_case_item / public_case_grant（D294）；
+    # 0065 建 project_version / project_version_setting 并给五类资产加 version_id（D295）。
+    "0061": [],
+    "0062": ["functional_case_automation_link", "plan_run_link"],
+    "0063": ["perf_case", "perf_run", "perf_run_sample"],
+    "0064": ["public_case_library", "public_case_item", "public_case_grant"],
+    "0065": ["project_version", "project_version_setting"],
+    # 0066 建 model_provider 并给 model_config 加 4 列；0067 只是数据回填（无 DDL）。
+    "0066": ["model_provider"],
+    "0067": [],
+    # 0068 平台级基础参数表（站点 / 监控 / 浏览器网格 / 帮助文档），不存密钥。
+    "0068": ["system_parameter"],
+    # 0069 项目级消息设置 notify_subscription（D320），单表无外键。
+    "0069": ["notify_subscription"],
+    # 0070 给 fake_error 加 subject 一列（D325 误报主体轴）、0071 给 plan_report 加
+    # fake_error 计数一列（D325 计划报告结论）。都是纯加列，无新表。
+    "0070": [],
+    "0071": [],
+    # 0072 建 notify_inbox（D329 站内信，单表无外键）；0073 只改 receivers 里的一个词
+    # （D329 接收人词表），纯 DML 无 DDL——整库快照差集看不见它动了什么值，
+    # 所以它的真判据在 tests/test_d329_inbox.py，这里登记 [] 只是「看过一眼」的回执。
+    "0072": ["notify_inbox"],
+    "0073": [],
+    # 0074 给 functional_case 加 demand_id 一列（D330 需求关联），纯加列无新表。
+    # ⚠ [] 是「整库差集看过一眼」的回执，不是判定——加列的真判据在 tests/test_d330_case_demand.py
+    # （列写得进、读得出、清得掉、按它筛得出行）。空 allow-list 曾让 13 条加列迁移从没被看过。
+    "0074": [],
+    # 0075 一条建三张关注表（D333 接口域关注人）——整库快照差集必须真见到这三张。
+    "0075": ["api_definition_follower", "api_case_follower", "scenario_follower"],
+    # 0076 一张关注表（D334 评审关注人）——整库快照差集必须真见到这张。
+    "0076": ["case_review_follower"],
+    # 0077 给 api_case 加 extractors 一列（D356 用例提取器），纯加列无新表 ⇒ [] 只是回执。
+    # 真判据在 tests/test_d356_case_extractors.py（写得进、读得出、随 resolve 交给引擎、
+    # 空值老用例逐字不变）。
+    "0077": [],
+    # 0078 给 run_record 加 request_snapshot_grade 一列（D368 快照分级），纯加列无新表。
+    # 真判据在 tests/test_d368_snapshot_grade.py（带快照的出生点各自落对等级、
+    # 不带快照的出生点读出 None、老行不回填也读出 None）。
+    "0078": [],
+    # 0079 给 plan_report 加 cancelled 一列（D363 取消计数），纯加列无新表 ⇒ [] 只是回执。
+    # 真判据在 tests/test_d363_plan_cancelled.py（列在、生成路径落库、
+    # 旧报告既不因删 run 变小也不因事后取消变大）。
+    "0079": [],
+    # 0080 给 scenario 加 var_types 一列（D352 参数化变量·LIST 腿，§210.34），纯加列无新表 ⇒
+    # [] 只是回执。真判据在 tests/test_d352_list_vars.py（列在、装配期 expand_list_vars 展开
+    # k_1..k_n、未标类型的场景行为逐字不变）。
+    "0080": [],
+    # 0081 给 mock_rule 加 match_req 一列（D357 入站请求维度匹配，§210.36），纯加列无新表 ⇒
+    # [] 只是回执。真判据在 tests/test_d357_mock_req_match.py（列在、match_rule 请求维度
+    # 命中/落空、同优先级带条件者胜、无条件老规则行为逐字不变）。
+    "0081": [],
+    # 0082 建分析域存档表 analysis_report（D343 / 审计 A2，§139.4）：新表 ⇒ down 之后
+    # 这张表必须消失。真判据在 tests/test_d343_analysis.py。
+    "0082": ["analysis_report"],
+    # 0083 建 object_change（D344 对象变更时间线表，§210.47）：append-only 流水，
+    # 新表 ⇒ down 之后这张表必须消失。真判据在 tests/test_d344_object_change.py。
+    "0083": ["object_change"],
+    # 0084 建 api_sync_source（D345 OpenAPI 在线同步源表，§145）：新表 ⇒ down 之后
+    # 这张表必须消失。真判据在 tests/test_d345_openapi_sync.py。
+    "0084": ["api_sync_source"],
+    # 0085 run_record 加 plan_id 一列（D374 / 审计 A9，§204.4）：纯加列不建新表 ⇒ 空表清单。
+    # 真判据在 tests/test_d374_plan_id_at_birth.py（四类出生点各落一行、plan_id 读得回来）。
+    "0085": [],
+    # 0086 退役 plan_run_link 整表 drop（D376 / 审计 A9 后段，§210.54）：纯删表不建新表 ⇒ 空表清单。
+    # ⚠ 这是一条表删除成链尾，本脚本的 up-additive-only 判定模型（down 脱掉的表 == up 建的表）
+    # 结构上覆盖不了：up 建零表 ⇒ 渲染 want_t=∅，而 down 重建的 plan_run_link 正是 up 没建的表，
+    # 第 3 步「down 造出了 up 里没有的东西」必 FAIL ⇒ **不要**对 0086 跑 ⑧。这里登记 [] 只是
+    # 「链尾看过一眼」的回执（与 0041/0053–0060/0085 同款），drop 的两脚真判据在
+    # tests/test_d376_plan_run_link_retired.py（head 负断言 + 零引用普查 + 阳性对照 + downgrade 可重放静态门）。
+    "0086": [],
+    # 0087 建 run_archive 冷表（D389 报告保留期，§210.61）：纯 create/drop ⇒ ⑧ 可跑。
+    # 真判据在 tests/test_d389_retention_cleanup.py。
+    "0087": ["run_archive"],
+    # D392：场景 CSV 数据集列（纯 add_column，无 drop）。
+    "0088": [],
+    # D394：场景 COUNTER 全局持久游标列 ctr_state（纯 add_column，无 drop）。
+    "0089": [],
 }
+
+
+def _effects(cfg: Config, rev: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """让 alembic 自己把这条 rev 的 up 渲染成 DDL（offline，不连库），从渲染结果取判定清单。
+
+    返回 (up 加的列 [(表, 列)], up 建的新表)——两者都是「down 之后必须消失的东西」。
+
+    为什么不再只信 EXPECT 手抄清单：纯加列的迁移在 EXPECT 里是空清单，而旧版的点名查一看到
+    空清单就直接回 [] —— 那不是「没有新表所以没什么可查」，那是**空 allow-list**，
+    `drop_column("写错的表名", "写错的列名")` 照样「通过」。0041/0053–0061/0067/0070/0071
+    全在这个形状里（台账 §116.4 记过一次）。
+
+    为什么用 offline SQL 而不是正则读迁移源码：本仓迁移里有**循环加列**的写法（0014 按列表给
+    run_record 加 7 列、0065 给五张表各加 version_id），表名列名是变量，正则一律看不见——实测
+    正则在这两条上少认 7 条与 5 条。而「清单少一条」正是假绿的入口：把判定清单人为削掉一条，
+    整个脚本立刻「OK」（在解析函数里砍掉最后一条列实测 RC=0）。让 alembic 渲染完再读 DDL，
+    循环与变量都归它负责，我只解析渲染结果。
+
+    为什么没有「up 删掉的列」这一腿：链上没有一条 up 删列（逐文件核过 upgrade 体）。真有那种
+    迁移时，down 漏还原会让第 3 步重放撞「列已存在」——重放腿已经兜住。
+
+    DML 迁移渲染不出来：0029/0050/0067 的 up 里 `op.get_bind()` 查了库（回填），offline 模式没有
+    连接，alembic 直接抛 AttributeError。这种 rev 落到回落正则那一条路。之所以敢回落：判定已经
+    改成「整库差集 vs 这份清单」（见 main），清单少认一条会红，不再像原来的点名查那样「查不到＝
+    不用查」。回落只在链尾真的是 DML 混合迁移时才会走到。
+    """
+    import contextlib
+    import io
+    import re
+
+    src = next((BACKEND / "migrations" / "versions").glob(f"{rev}_*.py")).read_text(encoding="utf-8")
+    up, _, _d = src.partition("\ndef downgrade(")
+    cols: list[tuple[str, str]] = []
+    tables: list[str] = []
+    down = ScriptDirectory.from_config(cfg).get_revision(rev).down_revision
+    if not down:
+        raise ValueError(f"{rev} 是链首，没有 down_revision，渲染不出「只这一条」的窗口")
+    try:
+        target = f"{down}:{rev}"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            command.upgrade(cfg, target, sql=True)
+        ddl = buf.getvalue()
+        cols = re.findall(r"ALTER TABLE `?(\w+)`? ADD COLUMN `?(\w+)`?", ddl)
+        tables = re.findall(r"CREATE TABLE `?(\w+)`?", ddl)
+    except Exception as e:  # noqa: BLE001 —— DML 迁移在 offline 下必然炸，不是判定失败
+        print(f"WARN: {rev} 的 up 渲染失败（{type(e).__name__}: {e}）→ 回落到源码正则")
+        cols = re.findall(r'op\.add_column\(\s*"(\w+)"\s*,\s*sa\.Column\(\s*"(\w+)"', up)
+        tables = re.findall(r'op\.create_table\(\s*"(\w+)"', up)
+    if not (cols or tables):
+        # 渲染不出 DDL 有两种可能：这条 rev 真的只有数据（0067 那种回填），或渲染/解析坏了。
+        # 两者不能混——后者会让脚本拿着空清单「通过」。所以核对源码里有没有 DDL 调用。
+        if re.search(r"op\.(add_column|create_table)\(", up):
+            raise ValueError(f"{rev} 的 up 里有 DDL 调用，但一条也没认到——渲染/解析坏了")
+    return sorted(set(cols)), sorted(set(tables))
 
 
 def main(rev: str) -> int:
@@ -97,24 +240,33 @@ def main(rev: str) -> int:
         print(f"FAIL: 脚本没有 {rev} 的期望表清单（EXPECT 加一行）")
         return 2
     expected = EXPECT[rev]
-    # 脚本走的是 upgrade head → downgrade -1 → upgrade head，能脱的只有链尾那一条。
-    # 不钉这一句就拿 0020 来跑会得到「down 没删干净」——那不是 0020 的 down 坏了，是跑法不
-    # 对（头是 0021，-1 脱的是 0021）。宁可当场拒跑，也不给一条说不清的红。
-    from alembic.script import ScriptDirectory
-
-    head = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
-    if rev != head:
-        print(f"FAIL: 本脚本只能验链尾（downgrade -1 脱的就是链尾）；当前 head={head}，传 {rev} 验不到它")
-        return 2
     base = require_env("TP_DB_URL")
     hostport = base.split("@")[1].split("/")[0]
     host, _, port = hostport.partition(":")
     user, _, pw = base.split("@")[0].split("//")[1].partition(":")
     schema = "testpilot_downchk"
     # 不能用 str(urlsplit(...))：3.9 起它把密码显示成 ***，拼出来的 URL 连不上（真实踩过）
-    head, _, tail = base.partition("/testpilot?")
-    sync_url = (head + "/" + schema + "?" + tail).replace("+asyncmy", "+pymysql")
+    dbpart, _, tail = base.partition("/testpilot?")
+    sync_url = (dbpart + "/" + schema + "?" + tail).replace("+asyncmy", "+pymysql")
     assert schema in sync_url and "***" not in sync_url
+
+    cfg = Config("alembic.ini")
+    cfg.set_main_option("script_location", "migrations")
+    cfg.set_main_option("sqlalchemy.url", sync_url)
+    # 判定清单由 alembic 自己渲染这条 rev 的 up 现算；EXPECT 只当交叉核对（不一致＝清单与
+    # 源码漂移：写了源码里没有的表名，或漏登记。两种都说明这份清单不再是证据，当场停）。
+    want_cols, want_tables = _effects(cfg, rev)
+    if sorted(want_tables) != sorted(expected):
+        print(f"FAIL: EXPECT[\"{rev}\"]={sorted(expected)} 与迁移源码里的 create_table="
+              f"{want_tables} 不一致（清单与源码漂移，先对齐再跑）")
+        return 2
+    # 脚本走的是 upgrade head → downgrade -1 → upgrade head，能脱的只有链尾那一条。
+    # 不钉这一句就拿 0020 来跑会得到「down 没删干净」——那不是 0020 的 down 坏了，是跑法不
+    # 对（头是 0021，-1 脱的是 0021）。宁可当场拒跑，也不给一条说不清的红。
+    head = ScriptDirectory.from_config(cfg).get_current_head()
+    if rev != head:
+        print(f"FAIL: 本脚本只能验链尾（downgrade -1 脱的就是链尾）；当前 head={head}，传 {rev} 验不到它")
+        return 2
 
     def admin_conn() -> pymysql.connections.Connection:
         return pymysql.connect(host=host, port=int(port or 3306), user=user, password=pw, autocommit=True)
@@ -128,20 +280,15 @@ def main(rev: str) -> int:
     conn = pymysql.connect(host=host, port=int(port or 3306), user=user, password=pw,
                            database=schema, autocommit=True)
 
-    def ui_tables() -> list[str]:
-        """按 EXPECT 点名的表查在场情况（名字沿用 ui_tables 是历史包袱，它早就不只装 ui_*）。
-
-        空清单 = 这条迁移只加列/索引、没有新表：直接回 []，不拼非法的 `IN ()`。
-        """
-        if not expected:
-            return []
+    def snap() -> tuple[set[str], set[tuple[str, str]]]:
+        """整库快照：（表名集合，(表, 列) 集合）。判定用的**独立分母**——不问清单认了几条，问库里真少了什么。"""
         with conn.cursor() as c:
             c.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema=%s AND table_name IN (" + ",".join(["%s"] * len(expected)) + ")",
-                (schema, *expected),
+                "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema=%s",
+                (schema,),
             )
-            return sorted(r[0] for r in c.fetchall())
+            rows = c.fetchall()
+        return {r[0] for r in rows}, {(r[0], r[1]) for r in rows}
 
     def version() -> list[str]:
         with conn.cursor() as c:
@@ -151,30 +298,56 @@ def main(rev: str) -> int:
             except pymysql.err.ProgrammingError:
                 return ["<alembic_version 不存在>"]
 
-    cfg = Config("alembic.ini")
-    cfg.set_main_option("script_location", "migrations")
-    cfg.set_main_option("sqlalchemy.url", sync_url)
-
     fails: list[str] = []
-    want = sorted(expected)
+
+    def fail(msg: str) -> None:
+        """失败当场打，不只攒着末尾汇总。
+
+        为什么：down 一旦抛（漏删列 → 第 3 步重放撞「列已存在」）就永远走不到末尾，
+        「哪里不对」这行字就印不出来（实测：down 里写 `pass` 的变异只剩 alembic 的栈）。
+        """
+        fails.append(msg)
+        print("FAIL:", msg, flush=True)
+
+    want_t, want_c = set(want_tables), set(want_cols)
+    want_c_txt = sorted(f"{t}.{c}" for t, c in want_c)
     try:
         command.upgrade(cfg, "head")
-        got = ui_tables()
-        print(f"1) upgrade head  → 版本 {version()}，新表 {got}")
-        if got != want:
-            fails.append(f"upgrade 后新表不齐：{got}（期望 {want}）")
+        a_t, a_c = snap()
+        print(f"1) upgrade head  → 版本 {version()}，{len(a_t)} 张表 / {len(a_c)} 列")
+        miss_t = sorted(want_t - a_t)
+        miss_c = sorted(f"{t}.{c}" for t, c in want_c - a_c)
+        if miss_t or miss_c:
+            fail(f"upgrade 后本条迁移建的东西没出现：表 {miss_t} 列 {miss_c}")
 
         command.downgrade(cfg, "-1")
-        got = ui_tables()
-        print(f"2) downgrade -1  → 版本 {version()}，新表 {got}")
-        if got:
-            fails.append(f"down 没删干净：{got}")
+        b_t, b_c = snap()
+        # 整库差集，不按清单点名查：清单少认一条时，按点名的查法「查不到＝不用查」照样绿；
+        # 差集会摆出「库真少了一列而清单没登记」——分母换了，假绿的路就断了。
+        gone_t = a_t - b_t
+        gone_c = {(t, c) for (t, c) in a_c - b_c if t not in gone_t}  # 整张表消失不算它的列
+        gone_c_txt = sorted(f"{t}.{c}" for t, c in gone_c)
+        print(f"2) downgrade -1  → 版本 {version()}，脱掉表 {sorted(gone_t)} 列 {gone_c_txt}")
+        if gone_t != want_t:
+            fail(f"down 脱掉的表 ≠ up 建的表：库 {sorted(gone_t)} vs 渲染 {sorted(want_t)}"
+                 "（清单少认，或 down 多删/漏删）")
+        if gone_c != want_c:
+            fail(f"down 脱掉的列 ≠ up 加的列：库 {gone_c_txt} vs 渲染 {want_c_txt}"
+                 "（清单少认，或 drop_column 的表名列名对不上）")
+        made_t = sorted(b_t - a_t)
+        made_c = sorted(f"{t}.{c}" for t, c in b_c - a_c)
+        if made_t or made_c:
+            fail(f"down 造出了 up 里没有的东西：表 {made_t} 列 {made_c}")
 
         command.upgrade(cfg, "head")
-        got = ui_tables()
-        print(f"3) 再 upgrade    → 版本 {version()}，新表 {got}")
-        if got != want:
-            fails.append(f"down 之后升不回来（不可重放）：{got}")
+        c_t, c_c = snap()
+        print(f"3) 再 upgrade    → 版本 {version()}，{len(c_t)} 张表 / {len(c_c)} 列")
+        if (c_t, c_c) != (a_t, a_c):
+            back_c = sorted(f"{t}.{c}" for t, c in c_c - a_c)
+            lost_c = sorted(f"{t}.{c}" for t, c in a_c - c_c)
+            fail("down 之后升不回原样（不可重放）："
+                 f"少表 {sorted(a_t - c_t)} 多表 {sorted(c_t - a_t)}"
+                 f" 少列 {lost_c} 多列 {back_c}")
     finally:
         conn.close()
         ad = admin_conn()
@@ -184,8 +357,7 @@ def main(rev: str) -> int:
         print(f"临时库已删：{schema}")
 
     if fails:
-        for f in fails:
-            print("FAIL:", f)
+        print(f"FAIL: {rev} 的 up/down/up 有 {len(fails)} 处不对（逐条见上）")
         return 1
     print(f"OK: {rev} 的 up/down/up 真能跑（表真消失、真回来）")
     return 0

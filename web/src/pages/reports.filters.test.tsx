@@ -43,6 +43,7 @@ const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
 function row(id: string, over: Partial<ReportRow> = {}): ReportRow {
   return {
     id, subject_name: "下单链路", subject_type: "scenario", trigger: "manual",
+    report_type: "场景测试报告",
     env_name: null, created_by_name: "张三", status: "passed",
     stats: { total: 2 }, pass_rate: 1, elapsed_ms: 100,
     started_at: "2026-11-16T10:00:00", ...over,

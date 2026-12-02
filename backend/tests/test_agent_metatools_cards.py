@@ -6,7 +6,7 @@
    ui 值域出口断言：_card() 越界直接抛（协议违反回注模型救不了）；
 ③ propose_scenario_plans 的 graph 非法 → ok=False 且 error 是人话（不是 traceback、
    不是野 JSON 递给画布）；ref 指向不可见资产同样拒；
-④ suggest_open_page route 白名单外拒绝（白名单值与 shell.tsx 现行导航对账）；
+④ suggest_open_page route 白名单外拒绝（白名单值与 app.tsx 路由表双向对账）；
 ⑤ update_plan_item 的推进/缺槽位/缺 id 三条路；
 ⑥ 审计行 entry="agent"（dispatcher `_audit` 现成，五件全过一遍）；
 ⑦ ui 透传端到端（取证 ③ 的正向钉）：FakeGateway 喂 propose_scenario_plans 调用 →
@@ -90,17 +90,53 @@ def test_card_exit_rejects_protocol_violation() -> None:
         card_tools._card({"kind": "generic"}, ui="popup")
 
 
-def test_open_page_whitelist_matches_shell_nav() -> None:
-    """白名单与 shell.tsx 现行导航真值对账（钉住值本身，防手滑改坏）。
+def _app_tsx_static_routes() -> set[str]:
+    """解析 web/src/app.tsx，取出「静态渲染 + 无路径参数 + 在登录壳内」的路由。
 
-    shell.tsx 的 MENU 带 to 路径 = 这 14 条（web 侧改动必须同批改这里——
-    「界面能配、跳了 404」是纪律 1 的假功能形状）。
+    分母必须来自路由表本身，不能来自 navMenu.tsx 的 to：铃铛（D329 `/messages`）证明
+    「能导航」不等于「在菜单里」；用菜单当分母会把这类真路由判成越界。
+    三种排除各有各的理由，写成显式 continue 而不是塞进一个正则：
+    - `":" in p`：详情段（`plans/:id`）。OpenPageCard 只拼查询串、拼不出路径段。
+    - `p == "*"`：catch-all，`<Navigate to="/">`——它不是「一页」，是「哪儿也不去」。
+    - `/login`：在 RequireAuth/Shell 之外，已登录会话不该被建议跳登录页。
+    静态判定看 `element:` 后面紧跟 `<`（`<Spin>`/组件）；`lazy(() =>` 的懒载页都在排除之列。
     """
-    assert set(OPEN_PAGE_ROUTES) == {
-        "/", "/bench", "/api", "/scene", "/datasets", "/ui/elements", "/ui/cases",
-        "/adb/devices", "/adb/cases", "/runs", "/reports", "/settings", "/notify/channels",
-        "/schedules",
-    }
+    import pathlib
+    import re
+
+    tsx = (pathlib.Path(__file__).resolve().parents[2] / "web" / "src" / "app.tsx")
+    src = tsx.read_text(encoding="utf-8")
+    found = re.findall(r'\{\s*path:\s*"([^"]+)"\s*,\s*element:\s*(.{0,3})', src, re.S)
+    assert found, f"{tsx} 解析不出任何路由——正则与文件形状脱节了，本门此刻什么都没钉"
+    out: set[str] = set()
+    for path, tail in found:
+        if not tail.startswith("<"):
+            continue  # 懒载
+        if ":" in path or path == "*" or path == "/login":
+            continue
+        out.add("/" if path == "/" else "/" + path.lstrip("/"))
+    assert len(out) > 20, f"分母只剩 {len(out)} 条，不像解析成功的样子"
+    return out
+
+
+def test_open_page_whitelist_matches_the_real_router() -> None:
+    """白名单与 web 路由表**双向**对账（值来自解析 app.tsx，不是第二份手抄）。
+
+    原来这条写成 `assert set(OPEN_PAGE_ROUTES) == {14 个字面量}`——两份手抄互相印证
+    等于谁也没印证：D191/D193/D196/D201/D293–D296 往菜单里加了 18 条导航，白名单一个字
+    没动，这个门一路绿着。「打开缺陷管理」被 422 拒掉是用户能直接撞上的后果。
+    双向都有必要，方向不同病也不同：
+    - 白名单 ⊄ 路由表 ⇒ 卡片跳出来是 404（原注释点名的那个假门）；
+    - 路由表 ⊄ 白名单 ⇒ 界面能进、Pilot 却说这页不存在（本轮实际中的病，缺席方向）。
+    """
+    real = _app_tsx_static_routes()
+    missing = sorted(real - set(OPEN_PAGE_ROUTES))
+    extra = sorted(set(OPEN_PAGE_ROUTES) - real)
+    assert not missing, f"路由表里有、白名单里没有（Pilot 该能建议却报 422）: {missing}"
+    assert not extra, f"白名单里有、路由表里没有（跳过去就是 404）: {extra}"
+    # /messages 单独点名：它是 D329 新加的、且 navMenu 里没有入口（只有铃铛），
+    # 双向对账本身钉不出「漏了它」——漏了只会让 missing 里多一项，混在一堆噪音里看不出。
+    assert "/messages" in OPEN_PAGE_ROUTES, "铃铛的落点没进白名单"
 
 
 # —— ① 形状 + ③ graph 门 + ④ route 门 + ⑤ 计划推进（经 dispatcher 全链路） ——

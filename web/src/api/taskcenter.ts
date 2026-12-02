@@ -1,5 +1,5 @@
 // 任务中心前端镜像（D196）。后端 app/modules/taskcenter/services.py 为准。
-import { get, post } from "./client";
+import { get, post, put } from "./client";
 
 export type TaskSummary = {
   total: number;
@@ -54,6 +54,38 @@ export type TaskBatchStopOut = {
   failed: Array<{ run_id: string; code: string; message: string }>;
 };
 
+/** D381 首刀：报告保留期 dry-run 回执（只报「将清理多少」，不删除任何东西）。 */
+export type RetentionPreview = {
+  retention_days: number;
+  cutoff: string | null;
+  terminal_total: number;
+  would_archive: number;
+  would_archive_steps: number;
+  would_archive_artifacts: number;
+  note: string;
+};
+
+/** D389 第二刀：真清理回执。DB 三张热表影响行数各报各的（archived_runs/steps/artifacts），
+ *  盘上真 unlink 掉的文件数（archived_artifact_files，可能与 DB 制品行数不等＝如实报盘）＋
+ *  越界守卫跳过的坏 ref 数（skipped_bad_ref，这些字节没删也不该删）。 */
+export type RetentionCleanupOut = {
+  retention_days: number;
+  cutoff: string | null;
+  archived_runs: number;
+  archived_steps: number;
+  archived_artifacts: number;
+  archived_artifact_files: number;
+  skipped_bad_ref: number;
+  note: string;
+};
+
+/** D389 第二刀：写全局保留期（kv_setting 单值，无项目作用域）回执。 */
+export type RetentionSetOut = {
+  retention_days: number;
+  source: string;
+  note: string;
+};
+
 
 function qs(q: Record<string, unknown>): string {
   const sp = new URLSearchParams();
@@ -88,6 +120,21 @@ export const taskCenterApi = {
   rerun: (projectId: string, runId: string) =>
     post<{ run_id: string; status: string }>("/task-center/tasks/" + enc(runId) + "/rerun",
       { project_id: projectId, run_id: runId }),
+  /** D381 首刀：报告保留期 dry-run 预览（保留天数缺省走 90；只报将清理多少，不删除）。 */
+  retentionPreview: (projectId: string, retentionDays?: number) =>
+    get<RetentionPreview>("/task-center/retention-preview" + qs({
+      project_id: projectId, retention_days: retentionDays,
+    })),
+  /** D389 第二刀：真清理（删某项目过期终态 run 的明细/制品/磁盘字节）。
+   *  二次确认门：`confirmDays` 必须等于本次解析出的保留期，否则后端 409。 */
+  retentionCleanup: (projectId: string, confirmDays: number, retentionDays?: number) =>
+    post<RetentionCleanupOut>("/task-center/retention-cleanup", {
+      project_id: projectId, confirm_retention_days: confirmDays,
+      retention_days: retentionDays,
+    }),
+  /** D389 第二刀：写**全局**保留期（kv_setting 单值，无 projectId）。 */
+  retentionSet: (days: number) =>
+    put<RetentionSetOut>("/task-center/retention", { retention_days: days }),
 };
 
 export const TASK_STATUS_META: Record<string, { label: string; color: string }> = {

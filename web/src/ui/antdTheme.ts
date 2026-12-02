@@ -108,6 +108,8 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
   const dark = mode === "dark";
   return {
     token: {
+      // Zero-duration popup entry prevents rc-trigger from aligning a scale(0) first frame.
+      motion: false,
       colorPrimary: dark ? t.primary[400] : t.primary[600],
       colorInfo: t.func.processing,
       colorSuccess: t.func.success,
@@ -249,6 +251,9 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       borderRadiusSM: t.radius.sm,
       fontSize: t.fontSize.base,
       fontFamily: t.font,
+      // antd 默认 1.5714（14 → 22）：中文在这个比例下每行都像「隔着一条沟」。
+      // 1.5 与 .tp-text-* 的新行高一致，表格/表单/按钮一起紧一档。
+      lineHeight: 1.5,
       controlHeight: metrics.controlH,
       wireframe: false,
       // 圆角体系与蓝图 §11.6.6 一致：控件 6 / 卡片 8 / 浮层 10（10 由 Popover 组件 token 给）
@@ -262,7 +267,7 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         headerPadding: "0 16px",
       },
       Menu: {
-        itemHeight: 36,
+        itemHeight: 32,
         itemSelectedBg: t.bg.selected,
         itemSelectedColor: dark ? t.primary[300] : t.primary[600],
         itemHoverBg: t.bg.hover,
@@ -275,32 +280,48 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       },
       Card: {
         borderRadiusLG: t.radius.lg,
-        paddingLG: 20,
+        paddingLG: 16,
         headerFontSize: t.fontSize.base,
-        headerHeight: 48,
+        headerHeight: 42,
         colorBorderSecondary: t.border,
       },
       Table: {
         headerBg: t.bg.tableHead,
-        headerColor: t.text[2],
+        // 表头是「列名」不是说明文字：用 text-1 并与正文同为 600 字重（CSS 补），
+        // 原来吃 text-2 且 400，一屏里最弱的一行恰好是最需要扫读的一行。
+        headerColor: t.text[1],
         rowHoverBg: t.bg.hover,
         borderColor: t.split,
         headerSplitColor: t.split,
+        // 全站表格跑 size="small"（AdminTable 写死），所以真正生效的是 SM 这一组：
+        // 纵向 7 让 13px 正文 + 图标仍有一口气，横向保 12 与表头文字不贴边。
+        // 基础/MD 两组留给个别显式传 size 的表格，避免那边回落到 antd 默认 16/8。
+        cellPaddingBlockSM: 7,
+        cellPaddingInlineSM: 12,
+        cellPaddingBlockMD: 10,
+        cellPaddingInlineMD: 12,
         cellPaddingBlock: 12,
-        cellPaddingInline: 16,
+        cellPaddingInline: 12,
         headerBorderRadius: t.radius.lg,
       },
       Tabs: {
         itemSelectedColor: dark ? t.primary[300] : t.primary[600],
         inkBarColor: dark ? t.primary[400] : t.primary[600],
         titleFontSize: t.fontSize.base,
-        horizontalItemGutter: 24,
+        horizontalItemGutter: 20,
       },
       Button: {
         primaryShadow: "none",
         defaultShadow: "none",
         dangerShadow: "none",
         fontWeight: 500,
+        // 实心主按钮的底（2026-12-02）：浅色改中性深墨、深色保持提亮品牌绿。
+        // 用**组件级** colorPrimary 而不是全局：antd 的 solid 按钮底取 token.colorPrimary
+        // （button/style/index.js:364 genSolidButtonStyle），而 text/link 按钮的字色取
+        // 全局 colorPrimaryText——所以改这一处，按钮变中性，链接与选中态仍是青竹绿。
+        colorPrimary: t.action.primaryBg,
+        colorPrimaryHover: t.action.primaryBgHover,
+        colorPrimaryActive: t.action.primaryBgActive,
         // 深色下 colorPrimary 是提亮过的 400（#52B391）：白字对比只有 2.56:1。
         // 主按钮文字改用深色（#08201A，≈6.4:1），浅色主题保持白字。
         ...(dark ? { primaryColor: "#08201A" } : {}),

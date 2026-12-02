@@ -52,7 +52,9 @@ export default function UiParamsProbe() {
   }
 
   return (
-    <ConfigProvider theme={antdThemeFor("light")} locale={zhCN}>
+    // wave 与 app.tsx 同口径关掉：主题里 motion: false 让波纹等不到 animationend，
+    // 节点会永久留在控件上（详见 app.tsx:245 注释）。探针页也是给人看的，同一条规矩。
+    <ConfigProvider theme={antdThemeFor("light")} locale={zhCN} wave={{ disabled: true }}>
       <AntApp>
         <div data-testid="page-ui-params-probe" style={{ padding: 24, maxWidth: 720 }}>
           <Typography.Title level={4}>T16 参数表单探针</Typography.Title>

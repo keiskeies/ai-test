@@ -32,7 +32,17 @@ const CASE = {
   created_at: null, updated_at: null, issues: [],
 };
 
-function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?: number } = {}) {
+// D305：模块候选（缩进下拉来自这棵树）
+const MODULES = [{
+  id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal", count: 0,
+  children: [{ id: "m2", parent_id: "m1", name: "子模块A", sort: 0, status: "normal", count: 0, children: [] }],
+}];
+
+function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?: number;
+  caseOver?: Record<string, unknown>;
+  refs?: { items: Array<{ scenario_id: string; scenario_name: string; step_keys: string[] }>;
+           details_hidden: boolean };
+  refsFail?: boolean } = {}) {
   const envs = opts.envs ?? [{ id: "e1", project_id: "p1", name: "测试环境", position: 0,
     config: null }];
   const state = { patched: [] as Record<string, unknown>[] };
@@ -47,7 +57,14 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
         return resp({ code: s === 404 ? "not_found" : "boom", message: "演示 " + s,
           details: s === 403 ? { perm: "ui:case:read", project_id: "p1" } : null }, s);
       }
-      return resp(CASE);
+      return resp({ ...CASE, ...(opts.caseOver ?? {}) });
+    }
+    if (url.includes("/ui-case-references") && method === "GET") {
+      if (opts.refsFail) return resp({ code: "boom", message: "引用清单拉挂" }, 500);
+      const r = opts.refs ?? {
+        items: [{ scenario_id: "s1", scenario_name: "登录混合场景", step_keys: ["u3", "u5"] }],
+        details_hidden: false };
+      return resp(r);
     }
     if (url === "/api/v1/ui-cases/c1" && method === "PATCH") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -55,10 +72,19 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
       // 像后端一样回显库里改后的值（priority/env_id/steps 都取 body）：
       // 保存后 dirty 收回走的就是这份回包（:142 用它重建 savedJson）
       return resp({ ...CASE, priority: body.priority, env_id: body.env_id ?? null,
-        steps: body.steps ?? CASE.steps });
+        steps: body.steps ?? CASE.steps,
+        // D308：启停同样像后端一样回显（不回显的话保存后基线里 enabled 是 undefined，
+        // 页面会永远挂着「未保存修改」——一个假 dirty）
+        enabled: body.enabled ?? CASE.enabled,
+        // D302：可见性像后端一样回显（前端保存后拿回包重建基线，不然会一直挂着脏）
+        project_public: body.project_public ?? CASE.project_public });
     }
     if (url.includes("/ui-elements?") && method === "GET") {
       return resp({ items: [], next_cursor: null });
+    }
+    // D305：所属模块候选（详情页打开就拉一次正常树）
+    if (url.includes("/ui-modules?") && method === "GET") {
+      return resp({ tree: MODULES, recycled: [] });
     }
     if (url.includes("/envs?") && method === "GET") {
       return resp({ items: envs, next_cursor: null });
@@ -68,9 +94,9 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
   return state;
 }
 
-function renderPage() {
+function renderPage(entry = "/ui/cases/c1") {
   return render(
-    <MemoryRouter initialEntries={["/ui/cases/c1"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/ui/cases/:id" element={<UiCaseDetailPage />} />
       </Routes>
@@ -263,8 +289,229 @@ describe("环境下拉在 UI 用例页改口（headersApply={false} 的宿主接
       document.querySelectorAll(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner"),
     ).map((n) => n.textContent).join("|");
     await waitFor(() => {
-      expect(tips()).toContain("UI 运行只取这里的变量：UI 执行核没有请求头概念，公共请求头不会注入");
+      expect(tips()).toContain(
+        "UI 运行只取这里的变量（没有 base_url 时用默认域名兜底）：UI 执行核没有请求头/脚本概念");
     }, { timeout: 4000 });
     expect(tips()).not.toContain("公共请求头来自这里");
+  });
+});
+
+describe("D302 可见性与只读档案（后端早就有、界面此前没有入口）", () => {
+  it("可见性默认跟库；切「仅自己可见」→ PATCH 带 project_public=false，回包回来脏标记收回", async () => {
+    const be = mockBackend();
+    renderPage();
+    const vis = await waitFor(() => screen.getByTestId("ui-case-visibility"));
+    // 库里 project_public=true → 画「项目公开」（不是写死一个常量）
+    expect(vis.textContent).toContain("项目公开");
+
+    fireEvent.mouseDown(vis.querySelector(".ant-select-selector") ?? vis);
+    fireEvent.click(await screen.findByText("仅自己可见"));
+    // 改完立刻是脏的：可见性是保存体的一部分，不能改了不提示
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .toContain("有未保存修改"));
+
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    await waitFor(() => expect(be.patched.length).toBe(1));
+    expect(be.patched[0].project_public).toBe(false);
+    // 回包是新的真相：基线重建后「有未保存修改」应消失
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .not.toContain("有未保存修改"));
+  });
+
+  it("库里就是私有 → 下拉画「仅自己可见」（只读成员看得见但改不了）", async () => {
+    mockBackend({ caseOver: { project_public: false } });
+    renderPage();
+    const vis = await waitFor(() => screen.getByTestId("ui-case-visibility"));
+    expect(vis.textContent).toContain("仅自己可见");
+
+    cleanup();
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ caseOver: { project_public: false } });
+    renderPage();
+    const ro = await waitFor(() => screen.getByTestId("ui-case-visibility"));
+    expect(ro.className).toContain("ant-select-disabled");
+    expect(ro.textContent).toContain("仅自己可见");
+  });
+
+  it("档案：跑过就画时间＋结论；没跑过说「尚未正式执行」而不是编一个空结论", async () => {
+    mockBackend({ caseOver: { last_run_at: "2026-11-24T09:30:00+08:00", last_run_status: "passed",
+      updated_at: "2026-11-24T09:31:00+08:00" } });
+    renderPage();
+    const hist = await waitFor(() => screen.getByTestId("ui-case-history"));
+    expect(hist.textContent).toContain("通过");
+    expect(hist.textContent).toContain("上次执行");
+    expect(hist.textContent).toContain("最后更新");
+
+    cleanup();
+    mockBackend(); // 默认 CASE：last_run_at/status 都是 null
+    renderPage();
+    const none = await waitFor(() => screen.getByTestId("ui-case-history"));
+    // 调试不回写结论（列表同口径），所以「从没正式执行」必须与「跑过但失败」区分开
+    expect(none.textContent).toContain("尚未正式执行");
+  });
+});
+
+// ── D305：所属模块 ──────────────────────────────────────────────────────────
+// 后端 create/update 早有 module_id + module_set（schemas.py:253-254），列表页也按它筛；
+// 详情页此前一个字不提——「用例归到哪个模块」只能靠新建时点左树猜，之后再也改不了。
+// 这组钉三件事：① 下拉画库里的模块（层级缩进）；② 选中后保存 body 带 module_id + module_set；
+// ③ 清成未分类时发送 null（PATCH 里 null 与「不改」同形，靠 module_set 位才清得掉）。
+describe("D305 所属模块", () => {
+  it("库里有模块 → 下拉画出模块名；选中后保存：PATCH 带 module_id + module_set=true", async () => {
+    const be = mockBackend({ caseOver: { module_id: "m1" } });
+    renderPage();
+    const sel = await waitFor(() => screen.getByTestId("ui-case-module"));
+    expect(sel.textContent).toContain("登录模块");
+
+    // 打开下拉，选「子模块A」（层级缩进由 flatten 给全角空格）
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes("子模块A"));
+      if (!o) throw new Error("下拉里没有子模块A");
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    await waitFor(() => expect(be.patched.length).toBe(1));
+    expect(be.patched[0].module_id).toBe("m2");
+    expect(be.patched[0].module_set).toBe(true);
+  });
+
+  it("清空模块 → 保存发 module_id=null 且 module_set=true（没有声明位就永远清不掉）", async () => {
+    const be = mockBackend({ caseOver: { module_id: "m1" } });
+    renderPage();
+    const sel = await waitFor(() => screen.getByTestId("ui-case-module"));
+    // allowClear 的清空钮（hover 才画，但 DOM 里有 .ant-select-clear）
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    const clear = await waitFor(() => {
+      const c = document.querySelector(".ant-select-clear");
+      if (!c) throw new Error("清空钮不在");
+      return c as HTMLElement;
+    });
+    fireEvent.mouseDown(clear);
+    fireEvent.click(clear);
+
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    await waitFor(() => expect(be.patched.length).toBe(1));
+    expect(be.patched[0].module_id).toBeNull();
+    expect(be.patched[0].module_set).toBe(true);
+  });
+});
+
+// ── D305（续）：新建落点带上左树选中的模块 ──────────────────────────────────
+// 列表左树点「新建」时带 ?module=<id>。点着模块新建却落到「未分类」，用户建完还得
+// 回列表拖一次——列表页那半（uiCases.tsx 的 nav）与详情页这半（读 ?module=）必须成对，
+// 这条钉详情页这半：地址上带 m2，下拉直接画「子模块A」，保存时 module_id 就是 m2。
+describe("D305 新建：?module= 预设落点", () => {
+  it("地址带 ?module=m2 → 下拉画出子模块A；保存 POST body 的 module_id 是 m2", async () => {
+    const state = mockBackend();
+    renderPage("/ui/cases/new?module=m2");
+    // 新建态不发详情 GET；名称框出现即页面就绪
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    const sel = await waitFor(() => screen.getByTestId("ui-case-module"));
+    expect(sel.textContent).toContain("子模块A");
+
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "落在子模块的新用例" } });
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    // 新建走 POST /ui-cases（不是 PATCH）——桩只记 PATCH，这里改看 fetch 调用
+    const post = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => String(c[0]).endsWith("/ui-cases") && (c[1] as RequestInit | undefined)?.method === "POST");
+    expect(post).toBeTruthy();
+    expect((JSON.parse(String((post![1] as RequestInit).body)) as { module_id: string }).module_id).toBe("m2");
+    expect(state.patched).toHaveLength(0);
+  });
+});
+
+// ── D308：详情页「启用」开关 ─────────────────────────────────────────────────
+// 列表能直切，详情页也要能看见现状并改（两个入口读写的同一个 PATCH 字段）。
+// 钉三件：① 开关画库里的值；② 切一下进 dirty；③ 保存 PATCH 带 enabled=false，
+// 且回包回显后不再挂着「未保存修改」。
+describe("D308 启用开关", () => {
+  it("库里有 enabled=true → 开关打开；切成停用 → 保存 PATCH 带 enabled=false 且 dirty 收回", async () => {
+    const state = mockBackend();
+    renderPage();
+    const sw = await waitFor(() => screen.getByTestId("ui-case-enabled"));
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(sw);
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .toContain("未保存"));
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+
+    await waitFor(() => expect(state.patched).toHaveLength(1));
+    expect(state.patched[0].enabled).toBe(false);
+    // 回包回显 false → Switch 保持关，且保存钮上的「未保存」消失
+    await waitFor(() => expect(screen.getByTestId("ui-case-enabled")
+      .getAttribute("aria-checked")).toBe("false"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-save").textContent)
+      .not.toContain("未保存"));
+  });
+
+  it("READONLY：开关在但禁用（字段口径——与名称框一致；动作才隐藏）", async () => {
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: READONLY_PROJECT, ready: true,
+    });
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
+    // 名称框是 disabled 而非消失（字段口径）；启用开关同款。动作（保存/调试）才是隐藏。
+    const sw = screen.getByTestId("ui-case-enabled") as HTMLButtonElement;
+    expect(sw.disabled).toBe(true);
+  });
+});
+
+// ── D335③：详情「场景引用」块（能力被派发的消费链）────────────────────────
+// 后端 ui_case_references（GET /ui-case-references）一直有端点，但 uiCaseDetail 此前一个字
+// 不读它——「这条用例被谁用了」在 UI 侧没有落点（ADB 侧有同名块）。这组把消费链钉死：
+// ① items 渲染成 scenario 行 + 命中步骤 key 顿号拼接；② details_hidden 翻转 → 隐瞒话术
+// （同一 items=[]，只翻一个位文案必须不同，防「空=一种文案」的错误因果）；③ 拉挂 → 错误
+// 分支，绝不画成「没有人引用」（「没拉到」≠「没引用」）。
+describe("D335③ 场景引用块（ui-case-references 消费链）", () => {
+  it("有引用：场景名 + 命中步骤 key 顿号拼接渲染成行", async () => {
+    mockBackend({ refs: {
+      items: [
+        { scenario_id: "s1", scenario_name: "登录混合场景", step_keys: ["u3", "u5"] },
+        { scenario_id: "s2", scenario_name: "下单冒烟", step_keys: [] },
+      ],
+      details_hidden: false } });
+    renderPage();
+    const box = await screen.findByTestId("ui-case-refs");
+    expect(box.textContent).toContain("场景引用");
+    const rows = Array.from(box.querySelectorAll('[data-testid="ui-case-ref"]'));
+    expect(rows).toHaveLength(2);
+    // s1 两条命中 key 顿号拼接；s2 无 key 不画括号
+    expect(rows[0].textContent).toContain("登录混合场景");
+    expect(rows[0].textContent).toContain("u3、u5");
+    expect(rows[1].textContent).toContain("下单冒烟");
+    expect(rows[1].textContent).not.toContain("（步骤");
+  });
+
+  it("空引用可见 vs 空引用被隐藏：同一 items=[]，翻 details_hidden 位文案必须不同", async () => {
+    mockBackend({ refs: { items: [], details_hidden: false } });
+    renderPage();
+    let n = await screen.findByTestId("ui-case-refs");
+    expect(n.textContent).toContain("还没有场景引用这条用例");
+    expect(n.querySelector('[data-testid="ui-case-ref"]')).toBeNull();
+    cleanup();
+    mockBackend({ refs: { items: [], details_hidden: true } });
+    renderPage();
+    n = await screen.findByTestId("ui-case-refs");
+    expect(n.textContent).toContain("被场景引用中（你没有场景读取权限，明细隐瞒）");
+    expect(n.textContent).not.toContain("还没有场景引用");
+  });
+
+  it("拉挂 → 走错误分支（不是空态）：显示「引用清单没拉到」+ 重试，且不冒出任何引用行", async () => {
+    mockBackend({ refsFail: true });
+    renderPage();
+    const n = await screen.findByTestId("ui-case-refs");
+    expect(n.textContent).toContain("引用清单没拉到");
+    expect(n.querySelector('[data-testid="ui-case-ref"]')).toBeNull();
+    expect(n.textContent).not.toContain("还没有场景引用");
+    // 重试入口在场（点了会真重发；这里只钉「失败不是空态、有可点重试」，不追重发成功——
+    // 那半与 mock 是否仍 500 耦合，ADB 侧同款口径也只钉到错误分支的互斥文案）
+    expect(Array.from(n.querySelectorAll("button")).some((b) => b.textContent === "重试")).toBe(true);
   });
 });

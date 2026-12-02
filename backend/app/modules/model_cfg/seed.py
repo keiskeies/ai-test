@@ -16,7 +16,7 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.security import dec_key, enc_key
 from app.modules.model_cfg import probe
-from app.modules.model_cfg.models import ModelConfig
+from app.modules.model_cfg.models import ModelConfig, ModelProvider
 from app.shared.fakeuri import is_fake
 from app.shared.utcnow import utc_now_iso
 
@@ -56,6 +56,26 @@ async def seed_default_model(db: AsyncSession) -> ModelConfig | None:
                       # services.thinking_default）据此认 medium；探测出 supports_thinking 时也有档可显
                       thinking_levels=["low", "medium", "high"],
                       is_default=has_default is None, enabled=True)
+    # 供应商化之后：种子模型也挂到一张供应商卡上，否则它在模型配置页里是隐形的
+    # （页面按供应商渲染）。同名 provider 已存在就复用，不重复建。
+    provider = (await db.execute(
+        select(ModelProvider).where(ModelProvider.api_base == base_url))).scalars().first()
+    if provider is None:
+        # 名字按地址取（fake:// → 演示网关；http://host:port/v1 → host:port），撞名再拼序号。
+        # 不能写死「演示网关」：一个进程里换过 TP_MODEL_SEED_BASE_URL 就会撞唯一约束。
+        host = base_url.split("://", 1)[-1].split("/", 1)[0] or "演示网关"
+        label = "演示网关" if base_url.startswith("fake://") else host
+        name, n = label, 2
+        while (await db.execute(
+                select(ModelProvider.id).where(ModelProvider.name == name))).first():
+            name = label + " (" + str(n) + ")"
+            n += 1
+        provider = ModelProvider(name=name, provider_type="custom", api_base=base_url,
+                                 api_key_enc=cfg.api_key_enc, protocol="openai_chat")
+        db.add(provider)
+        await db.flush()
+    cfg.provider_id = provider.id
+    cfg.display_name = model_name
     db.add(cfg)
     await db.commit()
     return cfg

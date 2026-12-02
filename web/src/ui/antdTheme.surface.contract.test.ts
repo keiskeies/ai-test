@@ -84,6 +84,13 @@ describe.each(["light", "dark"] as ThemeMode[])("antd 表面 token（%s）", (mo
   const t = tokensFor(mode);
   const container = parse(tok.colorBgContainer).rgb;
 
+  it("全局关闭浮层动效，解析后的三档时长均为 0s", () => {
+    expect(antdThemeFor(mode).token?.motion).toBe(false);
+    expect(tok.motionDurationFast).toBe("0s");
+    expect(tok.motionDurationMid).toBe("0s");
+    expect(tok.motionDurationSlow).toBe("0s");
+  });
+
   it("正文压在每个表面色上都过 4.5:1（WCAG AA）", () => {
     const text = parse(tok.colorText);
     for (const key of SURFACES) {

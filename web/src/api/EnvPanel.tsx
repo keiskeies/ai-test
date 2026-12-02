@@ -2,21 +2,170 @@
 // 变量优先级：请求内写死 > 环境 vars > 项目全局配置；这里把两层都摊开，避免用户猜哪层生效。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Col, Empty, Input, InputNumber, List, Modal, Row, Select, Space, Tabs, Tag,
+  Alert, Button, Checkbox, Col, Empty, Input, InputNumber, List, Modal, Row, Select, Space, Switch, Tabs, Tag,
   Tooltip, Typography, message,
 } from "antd";
-import { DeleteOutlined, PlusOutlined, SettingOutlined } from "../ui/icons";
+import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
 import { del, get, patch, post, ApiErr } from "./client";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { PairTable } from "./RequestEditor";
-import type { Pair } from "./req";
+import type { Assertion, ExtractorRow, Pair } from "./req";
 import type { EnvRow, Page } from "./api";
+import { downloadBlob, FileTextPicker } from "./ImportWizard";
+import { projectAssetsApi, type ScriptRow } from "./projectAssets";
+import AssertionEditor from "./AssertionEditor";
+import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
+import { fileApi } from "./filelib";
+import {
+  DB_DEFAULT_PORTS, DB_TYPES, TCP_DEFAULTS,
+  parseEnvDatabases, parseEnvTcp,
+  type DbType, type EnvDatabase, type EnvTcpOptions,
+} from "./envConfig";
 
 type Rows = Pair[];
 const toRows = (ps: unknown): Rows => (Array.isArray(ps) ? (ps as Pair[]).map((p) => [p[0] ?? "", p[1] ?? ""]) : []);
 const toPairs = (rs: Rows): Pair[] => rs.filter((p) => p[0].trim() !== "").map((p) => [p[0].trim(), p[1]]);
 const sortEnvs = (xs: EnvRow[]) => [...xs].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+
+interface ModNodeLite { id: string; name: string; children?: ModNodeLite[] }
+/** 模块树 → 扁平选项（label 是完整路径，重名模块分得清）。 */
+function flattenMods(ns: ModNodeLite[], prefix = ""): { value: string; label: string }[] {
+  return ns.flatMap((n) => {
+    const label = prefix ? prefix + " / " + n.name : n.name;
+    return [{ value: n.id, label }, ...flattenMods(n.children ?? [], label)];
+  });
+}
+
+/** HTTP 配置默认值 = 本功能上线前的执行核行为（见 backend env/services.HTTP_DEFAULTS）。 */
+interface DraftHttp {
+  follow_redirects: boolean;
+  verify_ssl: boolean;
+  http2: boolean;
+  cookie_share: boolean;
+}
+const HTTP_DEFAULTS: DraftHttp = {
+  follow_redirects: false, verify_ssl: true, http2: false, cookie_share: false,
+};
+/** 误报判定开关默认值 = 本功能上线前的执行行为（backend shared/fake_error.py FAKE_ERROR_DEFAULTS）：
+ *  规则库存在但不参与判定。enabled 关时另两条完全不读，所以本页要三条一起摊开、各自说明。 */
+interface DraftFakeError {
+  enabled: boolean;
+  higher_than_error: boolean;
+  higher_than_success: boolean;
+}
+const FAKE_ERROR_DEFAULTS: DraftFakeError = {
+  enabled: false, higher_than_error: true, higher_than_success: false,
+};
+interface DraftScript { enabled: boolean; code: string; language: string; script_id: string | null }
+const blankScript = (): DraftScript => ({ enabled: false, code: "", language: "python", script_id: null });
+// D351：保存时剔除空的引用位——纯内联正文的环境存下来的 shape 与 D351 前逐字相同（不塞一个
+// script_id: null 键进去），避免给后端 config 引入无意义的键；只有真选了引用才写 script_id。
+const normScript = (s: DraftScript) => {
+  const out: Record<string, unknown> = { enabled: s.enabled, code: s.code, language: s.language };
+  if (s.script_id) out.script_id = s.script_id;
+  return out;
+};
+const asBool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
+const asStr = (v: unknown) => (typeof v === "string" ? v : "");
+const asNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** 链路/响应超时（D395）：留空 = 不写该键，执行核回退旧的 timeout_ms。 */
+interface DraftTimeouts { connect_ms: number | null; response_ms: number | null }
+const TIMEOUT_DEFAULTS: DraftTimeouts = { connect_ms: null, response_ms: null };
+
+/** 全局认证（D395）：密码/Token 只以明文进草稿、以密文落库，GET 只回来 `*_set`。
+ *  `*_clear` 是「用户点了清除」的显式意图：保存时发空串 = 清掉旧密文；
+ *  留空且未点清除 = 不发键 = 后端保留旧密文。 */
+interface DraftAuth {
+  type: "none" | "basic" | "bearer" | "digest";
+  username: string;
+  password: string;
+  token: string;
+  password_set: boolean;
+  token_set: boolean;
+  password_clear: boolean;
+  token_clear: boolean;
+}
+const AUTH_DEFAULTS: DraftAuth = {
+  type: "none", username: "", password: "", token: "",
+  password_set: false, token_set: false, password_clear: false, token_clear: false,
+};
+
+interface DraftCertificate {
+  mode: "none" | "pem" | "pkcs12";
+  client_cert_blob_id: string;
+  client_key_blob_id: string;
+  pkcs12_blob_id: string;
+  ca_blob_id: string;
+  password: string;
+  password_set: boolean;
+  password_clear: boolean;
+  existed: boolean;
+}
+const CERT_DEFAULTS: DraftCertificate = {
+  mode: "none", client_cert_blob_id: "", client_key_blob_id: "", pkcs12_blob_id: "",
+  ca_blob_id: "", password: "", password_set: false, password_clear: false, existed: false,
+};
+
+interface DraftDatabase extends EnvDatabase {
+  password: string;
+  password_clear: boolean;
+}
+const blankDatabase = (): DraftDatabase => ({
+  id: "db_" + Math.random().toString(36).slice(2, 8), name: "", type: "mysql",
+  host: "", port: DB_DEFAULT_PORTS.mysql, database: "", username: "",
+  password_set: false, connect_timeout_ms: null, options: {},
+  password: "", password_clear: false,
+});
+
+/** 密文的三种意图：输入新值 → 发明文；点过清除 → 发空串（后端清旧密文）；
+ *  留空且没点清除 → 不发键（后端保留旧密文）。 */
+const keepSecret = (value: string, cleared: boolean): string | undefined =>
+  (value !== "" ? value : (cleared ? "" : undefined));
+
+const buildAuthConfig = (a: DraftAuth): Record<string, unknown> => {
+  const cfg: Record<string, unknown> = {};
+  if (a.username.trim()) cfg.username = a.username.trim();
+  if (a.type === "basic" || a.type === "digest") {
+    const pwd = keepSecret(a.password, a.password_clear);
+    if (pwd !== undefined) cfg.password = pwd;
+  }
+  if (a.type === "bearer") {
+    const token = keepSecret(a.token, a.token_clear);
+    if (token !== undefined) cfg.token = token;
+  }
+  return { type: a.type, config: cfg };
+};
+
+const buildCertificateConfig = (c: DraftCertificate): Record<string, unknown> => {
+  if (c.mode === "none") return { mode: "none" };
+  const out: Record<string, unknown> = { mode: c.mode };
+  if (c.mode === "pem") {
+    if (c.client_cert_blob_id) out.client_cert_blob_id = c.client_cert_blob_id;
+    if (c.client_key_blob_id) out.client_key_blob_id = c.client_key_blob_id;
+  } else if (c.pkcs12_blob_id) {
+    out.pkcs12_blob_id = c.pkcs12_blob_id;
+  }
+  if (c.ca_blob_id) out.ca_blob_id = c.ca_blob_id;
+  const pwd = keepSecret(c.password, c.password_clear);
+  if (pwd !== undefined) out.password = pwd;
+  return out;
+};
+
+const buildDatabaseConfig = (rows: DraftDatabase[]): Record<string, unknown>[] =>
+  rows.map((d) => {
+    const row: Record<string, unknown> = {
+      id: d.id.trim(), name: d.name.trim(), type: d.type, host: d.host.trim(),
+      database: d.database.trim(), username: d.username.trim(),
+    };
+    if (d.port) row.port = d.port;
+    if (d.connect_timeout_ms) row.connect_timeout_ms = d.connect_timeout_ms;
+    if (Object.keys(d.options).length) row.options = d.options;
+    const pwd = keepSecret(d.password, d.password_clear);
+    if (pwd !== undefined) row.password = pwd;
+    return row;
+  });
 
 interface DraftEnv {
   id: string | null;
@@ -25,6 +174,20 @@ interface DraftEnv {
   vars: Rows;
   headers: Rows;
   timeout_ms: number | null;
+  /** [模块 id 或空串, 域名]；空串 = 默认域名（模块树没取到时仍可编辑这一条） */
+  domains: Pair[];
+  /** Hosts 绑定（域名 → IP，对齐 MeterSphere；与域名设置不等价）。 */
+  hosts: Rows;
+  timeouts: DraftTimeouts;
+  auth: DraftAuth;
+  assertions: Assertion[];
+  extractors: ExtractorRow[];
+  certificate: DraftCertificate;
+  databases: DraftDatabase[];
+  tcp: EnvTcpOptions;
+  http: DraftHttp;
+  fake_error: DraftFakeError;
+  scripts: { setup: DraftScript; teardown: DraftScript };
 }
 
 /** 删环境被 409 in_use 拦下时的 details（env/services.py 的 _env_refs，逐域各带一把权限尺）。
@@ -60,28 +223,111 @@ const ENV_REF_PERM: Record<(typeof ENV_REF_KEYS)[number], string> = {
 
 const blankEnv = (position: number): DraftEnv => ({
   id: null, name: "", position, vars: [["", ""]], headers: [["", ""]], timeout_ms: null,
+  domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
+  auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
+  certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
+  http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
+  scripts: { setup: blankScript(), teardown: blankScript() },
 });
-const draftFrom = (e: EnvRow): DraftEnv => ({
-  id: e.id,
-  name: e.name,
-  position: e.position,
-  vars: (() => { const v = toRows((e.config ?? {}).vars); return v.length ? v : [["", ""]]; })(),
-  headers: (() => { const v = toRows((e.config ?? {}).headers); return v.length ? v : [["", ""]]; })(),
-  timeout_ms: typeof (e.config ?? {}).timeout_ms === "number" ? ((e.config ?? {}).timeout_ms as number) : null,
-});
+const draftFrom = (e: EnvRow): DraftEnv => {
+  const cfg = e.config ?? {};
+  const http = (cfg.http && typeof cfg.http === "object" ? cfg.http : {}) as Record<string, unknown>;
+  const rawScripts = (cfg.scripts && typeof cfg.scripts === "object" ? cfg.scripts : {}) as Record<string, unknown>;
+  const fe = (cfg.fake_error && typeof cfg.fake_error === "object" ? cfg.fake_error : {}) as Record<string, unknown>;
+  const one = (k: "setup" | "teardown"): DraftScript => {
+    const r = (rawScripts[k] && typeof rawScripts[k] === "object" ? rawScripts[k] : {}) as Record<string, unknown>;
+    return {
+      enabled: r.enabled === true,
+      code: typeof r.code === "string" ? r.code : "",
+      language: typeof r.language === "string" ? r.language : "python",
+      script_id: typeof r.script_id === "string" && r.script_id !== "" ? r.script_id : null,
+    };
+  };
+  const domains = toRows(cfg.domains);
+  const hosts = toRows(cfg.hosts);
+  const rawTimeouts = (cfg.timeouts && typeof cfg.timeouts === "object" ? cfg.timeouts : {}) as Record<string, unknown>;
+  const rawAuth = (cfg.auth && typeof cfg.auth === "object" ? cfg.auth : {}) as Record<string, unknown>;
+  const rawAuthCfg = (rawAuth.config && typeof rawAuth.config === "object" ? rawAuth.config : {}) as Record<string, unknown>;
+  const rawCert = (cfg.certificate && typeof cfg.certificate === "object" ? cfg.certificate : {}) as Record<string, unknown>;
+  const certMode = rawCert.mode === "pem" || rawCert.mode === "pkcs12" ? rawCert.mode : "none";
+  const authTypes = ["none", "basic", "bearer", "digest"] as const;
+  const authType = (authTypes as readonly string[]).includes(String(rawAuth.type))
+    ? rawAuth.type as DraftAuth["type"] : "none";
+  return {
+    id: e.id,
+    name: e.name,
+    position: e.position,
+    vars: (() => { const v = toRows(cfg.vars); return v.length ? v : [["", ""]]; })(),
+    headers: (() => { const v = toRows(cfg.headers); return v.length ? v : [["", ""]]; })(),
+    timeout_ms: typeof cfg.timeout_ms === "number" ? (cfg.timeout_ms as number) : null,
+    domains: domains.length ? domains : [["", ""]],
+    hosts: hosts.length ? hosts : [["", ""]],
+    timeouts: {
+      connect_ms: asNum(rawTimeouts.connect_ms),
+      response_ms: asNum(rawTimeouts.response_ms),
+    },
+    auth: {
+      type: authType,
+      username: asStr(rawAuthCfg.username),
+      password: "",
+      token: "",
+      password_set: rawAuthCfg.password_set === true,
+      token_set: rawAuthCfg.token_set === true,
+      password_clear: false,
+      token_clear: false,
+    },
+    assertions: Array.isArray(cfg.assertions)
+      ? (cfg.assertions as unknown[]).filter((a) => a && typeof a === "object")
+        .map((a) => ({ ...(a as Assertion) })) : [],
+    extractors: Array.isArray(cfg.extractors)
+      ? (cfg.extractors as unknown[]).filter((x) => x && typeof x === "object")
+        .map((x) => ({ var: asStr((x as Record<string, unknown>).var),
+                       from: asStr((x as Record<string, unknown>).from) || "last_response",
+                       expr: asStr((x as Record<string, unknown>).expr) })) : [],
+    certificate: {
+      mode: certMode,
+      client_cert_blob_id: asStr(rawCert.client_cert_blob_id),
+      client_key_blob_id: asStr(rawCert.client_key_blob_id),
+      pkcs12_blob_id: asStr(rawCert.pkcs12_blob_id),
+      ca_blob_id: asStr(rawCert.ca_blob_id),
+      password: "",
+      password_set: rawCert.password_set === true,
+      password_clear: false,
+      existed: certMode !== "none",
+    },
+    databases: parseEnvDatabases(cfg).map((d) => ({
+      ...d, password: "", password_clear: false,
+    })),
+    tcp: parseEnvTcp(cfg),
+    http: {
+      follow_redirects: asBool(http.follow_redirects, HTTP_DEFAULTS.follow_redirects),
+      verify_ssl: asBool(http.verify_ssl, HTTP_DEFAULTS.verify_ssl),
+      http2: asBool(http.http2, HTTP_DEFAULTS.http2),
+      cookie_share: asBool(http.cookie_share, HTTP_DEFAULTS.cookie_share),
+    },
+    scripts: { setup: one("setup"), teardown: one("teardown") },
+    fake_error: {
+      enabled: asBool(fe.enabled, FAKE_ERROR_DEFAULTS.enabled),
+      higher_than_error: asBool(fe.higher_than_error, FAKE_ERROR_DEFAULTS.higher_than_error),
+      higher_than_success: asBool(fe.higher_than_success, FAKE_ERROR_DEFAULTS.higher_than_success),
+    },
+  };
+};
 
 // WHY 按宿主分裂这句承诺：UI 环境桥只保留 vars/env_name（ui_test/debug_services.py:139-140），
 // EnvResolveOut.headers 在中转处即被丢弃（env/schemas.py:58-60），ui_core.py 全文零 header
 // 概念——「公共请求头来自这里」在 UI 用例页（uiCaseDetail.tsx:207）是零效果的假话。
-export default function EnvSelect({ projectId, value, onChange, canManage, canCreate, headersApply = true, width = 236 }: {
+export default function EnvSelect({ projectId, value = null, onChange = () => {}, canManage, canCreate, headersApply = true, width = 236, testId = "env-select" }: {
   projectId: string;
-  value: string | null;
-  onChange: (id: string | null) => void;
+  /** 受控值；可直接传，也可放进 antd Form.Item 由其注入（性能用例表单即后者）。 */
+  value?: string | null;
+  onChange?: (id: string | null) => void;
   canManage: boolean;
   canCreate: boolean;
   headersApply?: boolean;
   /** 组合控件总宽（select + 管理钮）。列表页工具栏空间紧时传小一点。 */
   width?: number;
+  testId?: string;
 }) {
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [open, setOpen] = useState(false);
@@ -120,11 +366,11 @@ export default function EnvSelect({ projectId, value, onChange, canManage, canCr
   return (
     <>
       <Tooltip title={headersApply
-        ? "调试时使用的环境：变量与公共请求头来自这里"
-        : "UI 运行只取这里的变量：UI 执行核没有请求头概念，公共请求头不会注入"}>
+        ? "调试时使用的环境：变量、公共请求头、域名设置、HTTP 配置与环境脚本都来自这里"
+        : "UI 运行只取这里的变量（没有 base_url 时用默认域名兜底）：UI 执行核没有请求头/脚本概念"}>
         <Space.Compact block style={{ width }}>
           <Select
-            data-testid="env-select" style={{ flex: 1 }} value={value ?? undefined} loading={loading}
+            data-testid={testId} style={{ flex: 1 }} value={value ?? undefined} loading={loading}
             placeholder={envsFailed ? "环境没取到，重进本页可重试"
               : envs.length ? "环境" : "还没有环境"}
             options={envs.map((e) => ({ value: e.id, label: e.name }))}
@@ -149,7 +395,71 @@ export default function EnvSelect({ projectId, value, onChange, canManage, canCr
   );
 }
 
-function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManage, canCreate, selected, onSelect }: {
+function EnvImportModal({ open, projectId, onClose, onImported, onSelect }: {
+  open: boolean;
+  projectId: string;
+  onClose: () => void;
+  onImported: () => Promise<EnvRow[]>;
+  onSelect: (id: string | null) => void;
+}) {
+  const [text, setText] = useState("");
+  const [skipDuplicates, setSkipDuplicates] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) { setText(""); setSkipDuplicates(false); setError(null); }
+  }, [open]);
+
+  async function submit(): Promise<void> {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { setError("文件不是合法 JSON"); return; }
+    const list = Array.isArray(parsed) ? parsed : (parsed as { environments?: unknown }).environments;
+    if (!Array.isArray(list) || !list.length) { setError("需要 environments 数组，且至少包含一个环境"); return; }
+    const environments = list.map((raw) => {
+      const it = raw as { name?: unknown; position?: unknown; config?: unknown };
+      if (typeof it.name !== "string" || !it.name.trim()) throw new Error("每个环境都需要非空 name");
+      return {
+        name: it.name.trim(),
+        position: typeof it.position === "number" ? it.position : 0,
+        config: it.config && typeof it.config === "object" ? it.config : null,
+      };
+    });
+    setBusy(true); setError(null);
+    try {
+      const out = await post<{ created: number; skipped: number; items: EnvRow[] }>("/environment-import", {
+        project_id: projectId, environments, on_duplicate: skipDuplicates ? "skip" : "reject",
+      });
+      message.success(`已导入 ${out.created} 个环境${out.skipped ? `，跳过重名 ${out.skipped} 个` : ""}`);
+      await onImported();
+      if (out.items[0]) onSelect(out.items[0].id);
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "导入失败");
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <Modal open={open} title="导入环境" okText="导入" cancelText="取消" centered width={680}
+      confirmLoading={busy} okButtonProps={{ "data-testid": "env-import-submit" }}
+      onCancel={onClose} onOk={() => void submit()} destroyOnHidden>
+      <Space direction="vertical" size={12} style={{ width: "100%" }}>
+        <Typography.Text type="secondary">
+          支持本页导出的 JSON；只导入名称、顺序与完整配置，不携带项目 id。重名环境默认整批拒绝，可改为跳过。
+        </Typography.Text>
+        <FileTextPicker testId="env-import-file" onText={(value) => setText(value)} />
+        <Input.TextArea data-testid="env-import-json" rows={10} value={text} spellCheck={false}
+          placeholder='{"format":"testpilot-environments","environments":[{"name":"测试环境","config":{"vars":[]}}]}'
+          onChange={(e) => setText(e.target.value)} />
+        <Checkbox data-testid="env-import-skip" checked={skipDuplicates}
+          onChange={(e) => setSkipDuplicates(e.target.checked)}>跳过项目内已存在的同名环境</Checkbox>
+        {error && <Alert type="error" showIcon message={error} data-testid="env-import-error" />}
+      </Space>
+    </Modal>
+  );
+}
+
+export function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManage, canCreate, selected, onSelect, embedded = false }: {
   open: boolean;
   onClose: () => void;
   projectId: string;
@@ -161,14 +471,40 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
   canCreate: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
+  embedded?: boolean;
 }) {
   const [tab, setTab] = useState("env");
+  const [importOpen, setImportOpen] = useState(false);
 
   // D139：被引用的环境删不掉（409 in_use），这里要把「谁在引用」摊开点名。
   const [inUse, setInUse] = useState<{ name: string; details: EnvInUseDetails } | null>(null);
 
   const [draft, setDraft] = useState<DraftEnv | null>(null);
   const [saving, setSaving] = useState(false);
+  // 域名设置要按模块选；模块树与接口页同一个端点。取失败不是「没有模块」：此时只保留
+  // 默认域名可编辑，已有模块行照旧显示 id，绝不清空用户的配置。
+  const [mods, setMods] = useState<{ value: string; label: string }[] | null>(null);
+  const [modsFailed, setModsFailed] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await get<{ tree: ModNodeLite[] }>(
+          "/api-modules?project_id=" + encodeURIComponent(projectId) + "&include_recycled=true",
+          { silent: true });
+        if (!alive) return;
+        setMods(flattenMods(r.tree ?? []));
+        setModsFailed(false);
+      } catch {
+        if (!alive) return;
+        setMods([]);
+        setModsFailed(true);
+      }
+    })();
+    return () => { alive = false; };
+  }, [open, projectId]);
 
   useEffect(() => {
     if (!open) { setDraft(null); return; }
@@ -183,7 +519,34 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
     if (!name) { message.warning("环境名必填"); return; }
     setSaving(true);
     try {
-      const config: Record<string, unknown> = { vars: toPairs(draft.vars), headers: toPairs(draft.headers) };
+      // 三段的空值也要写回：用户把「跟随重定向」从开改回关，不发这个键就会被后端默认值
+      // 悄悄继承成旧值（默认恰好是关，别的开关就不是了）。
+      const timeouts: Record<string, number> = {};
+      if (draft.timeouts.connect_ms && draft.timeouts.connect_ms > 0) {
+        timeouts.connect_ms = draft.timeouts.connect_ms;
+      }
+      if (draft.timeouts.response_ms && draft.timeouts.response_ms > 0) {
+        timeouts.response_ms = draft.timeouts.response_ms;
+      }
+      const config: Record<string, unknown> = {
+        vars: toPairs(draft.vars),
+        headers: toPairs(draft.headers),
+        hosts: toPairs(draft.hosts),
+        domains: draft.domains.filter(([, u]) => u.trim() !== "").map(([m, u]) => [m, u.trim()]),
+        timeouts,
+        auth: buildAuthConfig(draft.auth),
+        assertions: draft.assertions.filter((a) => a && a.type),
+        extractors: cleanExtractors(draft.extractors),
+        certificate: buildCertificateConfig(draft.certificate),
+        databases: buildDatabaseConfig(draft.databases),
+        tcp: { ...draft.tcp },
+        http: { ...draft.http },
+        fake_error: { ...draft.fake_error },
+        scripts: {
+          setup: normScript(draft.scripts.setup),
+          teardown: normScript(draft.scripts.teardown),
+        },
+      };
       if (draft.timeout_ms && draft.timeout_ms > 0) config.timeout_ms = draft.timeout_ms;
       if (draft.id) {
         await patch<EnvRow>("/envs/" + draft.id, { project_id: projectId, name, position: draft.position, config });
@@ -197,13 +560,25 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
     } catch { /* toast */ } finally { setSaving(false); }
   }
 
+  async function copy(e: EnvRow) {
+    try {
+      // 复制规则（名称去重、序号取末位、config 深拷贝）全在后端一处，前端不再算一遍
+      const out = await post<EnvRow>("/envs/" + e.id + "/copy", { project_id: projectId });
+      message.success("已复制为「" + out.name + "」");
+      const items = await onReload();
+      onSelect(out.id);
+      const fresh = items.find((x) => x.id === out.id);
+      setDraft(draftFrom(fresh ?? out));
+    } catch { /* toast */ }
+  }
+
   function remove(e: EnvRow) {
     Modal.confirm({
       title: "删除环境？",
       // 旧文案写「引用它的环境选择会失效……需重新选择环境才能继续运行」——那是删成功之后
       // 的形状，而 D139 起被引用的环境根本删不掉（409 in_use）。文案不许承诺一个系统
       // 已经不会发生的行为（第十道差集：文案承诺 → 兑现）。
-      content: `「${e.name}」的变量与请求头会一并删除，不可恢复。被场景 / UI 用例 / 定时任务引用时删不掉，届时会列出是谁在引用。`,
+      content: `「${e.name}」的变量、请求头、域名、HTTP 配置与前后置脚本会一并删除，不可恢复。被场景 / UI 用例 / 定时任务引用时删不掉，届时会列出是谁在引用。`,
       okText: "删除", okButtonProps: { danger: true }, cancelText: "取消", centered: true,
       onOk: async () => {
         try {
@@ -223,13 +598,32 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
     });
   }
 
-  return (
-    <>
-    {/* 960 = 浮层五档的向导/主从档（920 不在档上，且动作行自然宽 612 > 920 下的右列内容宽 565，「保存环境」被挤换行）。 */}
-    <Modal open={open} onCancel={onClose} width={960} centered destroyOnHidden title="环境与全局配置"
-      footer={<Button type="primary" data-testid="env-close" onClick={onClose}>完成</Button>}
-    >
-      <Tabs activeKey={tab} onChange={setTab} items={[
+  function exportEnvironments(): void {
+    // D395：证书私钥/口令即便已脱敏也不随明文 JSON 外流——整段剔除并标 secrets_omitted，
+    // 导入方看到的是「这里有配置但本导出没带」，而不是一个悄悄失效的 mTLS。
+    const environments = envs.map((e) => {
+      const cfg = (e.config && typeof e.config === "object")
+        ? { ...(e.config as Record<string, unknown>) } : null;
+      let secretsOmitted = false;
+      if (cfg) {
+        const cert = cfg.certificate;
+        if (cert && typeof cert === "object" && (cert as Record<string, unknown>).mode !== "none") {
+          cfg.certificate = { mode: "none" };
+          secretsOmitted = true;
+        }
+      }
+      return {
+        name: e.name, position: e.position, config: cfg,
+        ...(secretsOmitted ? { secrets_omitted: true } : {}),
+      };
+    });
+    downloadBlob(new Blob([JSON.stringify({
+      format: "testpilot-environments", version: 1, environments,
+    }, null, 2)], { type: "application/json" }), "environments.json");
+  }
+
+  const tabs = (
+    <Tabs activeKey={tab} onChange={setTab} items={[
         { key: "env", label: "环境", children: (
           <Row gutter={16}>
             <Col flex="1 1 0" style={{ minWidth: 0 }}>
@@ -250,13 +644,22 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
                         paddingLeft: 8,
                       }}
                       onClick={() => setDraft(draftFrom(e))}
-                      actions={canManage ? [
-                        <Tooltip key="d" title="删除环境">
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                            data-testid="env-delete" aria-label={"删除环境-" + e.name}
-                            onClick={(ev) => { ev.stopPropagation(); remove(e); }} />
-                        </Tooltip>,
-                      ] : []}
+                      actions={[
+                        ...(canCreate ? [
+                          <Tooltip key="c" title="复制环境（含变量/域名/HTTP 配置/脚本）">
+                            <Button size="small" type="text" icon={<CopyOutlined />}
+                              data-testid="env-copy" aria-label={"复制环境-" + e.name}
+                              onClick={(ev) => { ev.stopPropagation(); void copy(e); }} />
+                          </Tooltip>,
+                        ] : []),
+                        ...(canManage ? [
+                          <Tooltip key="d" title="删除环境">
+                            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+                              data-testid="env-delete" aria-label={"删除环境-" + e.name}
+                              onClick={(ev) => { ev.stopPropagation(); remove(e); }} />
+                          </Tooltip>,
+                        ] : []),
+                      ]}
                     >
                       <Space>
                         <Typography.Text>{e.name}</Typography.Text>
@@ -303,13 +706,82 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
                     )}
                   </Space>
                   <Tabs size="small" items={[
-                    { key: "vars", label: `变量（${toPairs(draft.vars).length}）`, children: (
-                      <PairTable idPrefix="env-var" rows={draft.vars} onChange={(v) => setDraft({ ...draft, vars: v })}
-                        ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" />
+                    { key: "common", label: "通用配置", children: (
+                      <Space direction="vertical" size={14} style={{ width: "100%" }}>
+                        <div>
+                          <Typography.Text strong>环境变量</Typography.Text>
+                          <PairTable idPrefix="env-var" rows={draft.vars} onChange={(v) => setDraft({ ...draft, vars: v })}
+                            ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" />
+                        </div>
+                        <div>
+                          <Typography.Text strong>公共请求头</Typography.Text>
+                          <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
+                            ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
+                        </div>
+                        <div>
+                          <Typography.Text strong>Hosts 绑定</Typography.Text>
+                          <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 6 }}>
+                            域名 → IP：请求地址仍写域名（TLS/SNI/证书校验按域名走），连接打到指定 IP。
+                          </Typography.Paragraph>
+                          <PairTable idPrefix="env-host" rows={draft.hosts} onChange={(v) => setDraft({ ...draft, hosts: v })}
+                            ro={false} kPh="域名，如 api.example.com" vPh="IP，如 10.0.0.8" />
+                        </div>
+                        <Space wrap>
+                          <InputNumber data-testid="env-timeout-connect" min={1} max={600000} step={500}
+                            style={{ width: 190 }} addonBefore="连接超时" addonAfter="ms"
+                            placeholder="回退上方单超时" value={draft.timeouts.connect_ms}
+                            onChange={(v) => setDraft({
+                              ...draft,
+                              timeouts: { ...draft.timeouts, connect_ms: v == null ? null : Number(v) },
+                            })} />
+                          <InputNumber data-testid="env-timeout-response" min={1} max={600000} step={500}
+                            style={{ width: 190 }} addonBefore="响应超时" addonAfter="ms"
+                            placeholder="回退上方单超时" value={draft.timeouts.response_ms}
+                            onChange={(v) => setDraft({
+                              ...draft,
+                              timeouts: { ...draft.timeouts, response_ms: v == null ? null : Number(v) },
+                            })} />
+                          <Typography.Text type="secondary" className="tp-text-sm">
+                            留空则沿用上方单一超时。
+                          </Typography.Text>
+                        </Space>
+                      </Space>
                     ) },
-                    { key: "headers", label: `公共请求头（${toPairs(draft.headers).length}）`, children: (
-                      <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
-                        ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
+                    { key: "domains", label: `域名（${draft.domains.filter(([, u]) => u.trim() !== "").length}）`, children: (
+                      <DomainsTab rows={draft.domains} mods={mods} failed={modsFailed}
+                        onChange={(v) => setDraft({ ...draft, domains: v })} />
+                    ) },
+                    { key: "auth", label: "全局认证", children: (
+                      <AuthTab value={draft.auth} onChange={(v) => setDraft({ ...draft, auth: v })} />
+                    ) },
+                    { key: "assertions", label: `全局断言（${draft.assertions.length}）`, children: (
+                      <AssertionEditor rows={draft.assertions} prefix="env-global"
+                        onChange={(v) => setDraft({ ...draft, assertions: v })} />
+                    ) },
+                    { key: "extractors", label: `全局提取（${draft.extractors.length}）`, children: (
+                      <ExtractorListEditor rows={draft.extractors} prefix="env-global-extract"
+                        onChange={(v) => setDraft({ ...draft, extractors: v })} />
+                    ) },
+                    { key: "certificate", label: "证书配置", children: (
+                      <CertificateTab projectId={projectId} value={draft.certificate}
+                        onChange={(v) => setDraft({ ...draft, certificate: v })} />
+                    ) },
+                    { key: "databases", label: `数据库配置（${draft.databases.length}）`, children: (
+                      <DatabasesTab rows={draft.databases}
+                        onChange={(v) => setDraft({ ...draft, databases: v })} />
+                    ) },
+                    { key: "tcp", label: "TCP 配置", children: (
+                      <TcpTab value={draft.tcp} onChange={(v) => setDraft({ ...draft, tcp: v })} />
+                    ) },
+                    { key: "http", label: "HTTP 配置", children: (
+                      <HttpTab value={draft.http} onChange={(v) => setDraft({ ...draft, http: v })} />
+                    ) },
+                    { key: "fake_error", label: "误报判定", children: (
+                      <FakeErrorTab value={draft.fake_error} onChange={(v) => setDraft({ ...draft, fake_error: v })} />
+                    ) },
+                    { key: "scripts", label: "前后置脚本", children: (
+                      <ScriptsTab value={draft.scripts} onChange={(v) => setDraft({ ...draft, scripts: v })}
+                        projectId={projectId} />
                     ) },
                   ]} />
                   <Typography.Text type="secondary" className="tp-text-sm">
@@ -322,7 +794,33 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
         ) },
         { key: "global", label: "项目全局配置", children: <GlobalConfig projectId={projectId} canManage={canManage} /> },
       ]} />
-    </Modal>
+  );
+
+  return (
+    <>
+      {embedded ? (
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Space wrap style={{ justifyContent: "space-between", width: "100%" }}>
+            <Typography.Text type="secondary">环境变量、公共请求头、域名、HTTP 与前后置脚本均参与接口执行。</Typography.Text>
+            {canCreate && (
+              <Space wrap>
+                <Tooltip title="导出环境 JSON"><Button icon={<DownloadOutlined />} aria-label="导出环境"
+                data-testid="env-export" onClick={exportEnvironments} /></Tooltip>
+                <Tooltip title="导入环境 JSON"><Button icon={<UploadOutlined />} aria-label="导入环境"
+                  data-testid="env-import" onClick={() => setImportOpen(true)} /></Tooltip>
+              </Space>
+            )}
+          </Space>
+          {tabs}
+        </Space>
+      ) : (
+        <Modal open={open} onCancel={onClose} width={960} centered destroyOnHidden title="环境与全局配置"
+          footer={<Button type="primary" data-testid="env-close" onClick={onClose}>完成</Button>}>
+          {tabs}
+        </Modal>
+      )}
+      <EnvImportModal open={importOpen} projectId={projectId} onClose={() => setImportOpen(false)}
+        onImported={onReload} onSelect={onSelect} />
     {/* D139：删除被引用拦下时点名「是谁在引用」。三个数各说各的，一句只担一件事：
          own→列名字，foreign→只报条数（跨项目的名字在这屏够不着，点了只会让人在本项目里找它），
          details_hidden→缺哪把权限；details_truncated→被上限截了几条。 */}
@@ -384,6 +882,431 @@ function EnvManager({ open, onClose, projectId, envs, failed, onReload, canManag
     </>
   );
 }
+
+/** 域名设置（MeterSphere「环境配置 → 域名设置」）：接口写相对路径时按模块就近拼主机。 */
+function DomainsTab({ rows, mods, failed, onChange }: {
+  rows: Pair[];
+  mods: { value: string; label: string }[] | null;
+  failed: boolean;
+  onChange: (rows: Pair[]) => void;
+}) {
+  const setCell = (i: number, idx: 0 | 1, v: string) => {
+    onChange(rows.map((r, j) => (j === i ? (idx === 0 ? [v, r[1]] : [r[0], v]) : r)));
+  };
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      {failed && (
+        <Typography.Text type="danger" data-testid="env-domains-failed">
+          模块树没取到：只能编辑「默认」域名（模块留空那条），已有模块域名仍按原样保存，不会被清掉。
+        </Typography.Text>
+      )}
+      {rows.map(([mod, url], i) => (
+        <Space.Compact key={i} block>
+          <Select
+            data-testid="env-domain-module" style={{ width: 200 }} showSearch allowClear
+            optionFilterProp="label" value={mod || undefined}
+            placeholder={failed ? "默认（模块树没取到）" : "默认（不限模块）"}
+            options={mods ?? []} loading={mods === null}
+            onChange={(v) => setCell(i, 0, v ?? "")}
+          />
+          <Input data-testid="env-domain-url" style={{ flex: 1 }} value={url}
+            placeholder="http://api.example.com" onChange={(e) => setCell(i, 1, e.target.value)} />
+          <Tooltip title="删除这条域名">
+            <Button icon={<DeleteOutlined />} aria-label="删除域名" data-testid="env-domain-del"
+              disabled={rows.length <= 1} onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+          </Tooltip>
+        </Space.Compact>
+      ))}
+      <Button block icon={<PlusOutlined />} data-testid="env-domain-add"
+        onClick={() => onChange([...rows, ["", ""]])}>加一条域名</Button>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        接口路径是相对路径（如 <code>/login</code>）时，按接口所属模块取最近的域名；
+        模块留空的那条是默认域名。UI 用例只把默认域名当 base_url。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+const HTTP_FIELDS: { key: keyof DraftHttp; label: string; desc: string }[] = [
+  { key: "follow_redirects", label: "跟随重定向", desc: "关（默认）时 3xx 原样返回，需要在断言里自己判 302/307" },
+  { key: "verify_ssl", label: "校验证书", desc: "关掉可跑自签名/内网 HTTPS；关掉即不再验证对端身份" },
+  { key: "http2", label: "启用 HTTP/2", desc: "需要服务端支持 h2；本机已安装 h2 依赖" },
+  { key: "cookie_share", label: "Cookie 共享", desc: "同一场景内跨步骤共用 Cookie（第二步能读到第一步的 Set-Cookie）" },
+];
+
+function HttpTab({ value, onChange }: { value: DraftHttp; onChange: (v: DraftHttp) => void }) {
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={10}>
+      {HTTP_FIELDS.map((f) => (
+        <div key={f.key} style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+          <Switch data-testid={"env-http-" + f.key} checked={value[f.key]}
+            onChange={(v) => onChange({ ...value, [f.key]: v })} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <Typography.Text>{f.label}</Typography.Text>
+            <div><Typography.Text type="secondary" className="tp-text-sm">{f.desc}</Typography.Text></div>
+          </div>
+        </div>
+      ))}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        默认值与本站此前的执行行为一致；不配任何一项时请求结果不会变。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function FakeErrorTab({ value, onChange }: {
+  value: DraftFakeError; onChange: (v: DraftFakeError) => void;
+}) {
+  const fields: { key: keyof DraftFakeError; label: string; desc: string }[] = [
+    { key: "enabled", label: "启用误报判定", desc: "关掉时规则库完全不参与判定，执行结果与上线前一致（默认关）" },
+    { key: "higher_than_error", label: "断言失败时置误报", desc: "命中规则且本次本来失败 ⇒ 结论记「误报」：不计通过也不计失败，只算已执行" },
+    { key: "higher_than_success", label: "断言成功时置误报", desc: "命中规则且本次本来通过 ⇒ 同样记「误报」而不是留「通过」——用于已知问题尚未修复但断言太宽的场景" },
+  ];
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={10}>
+      {fields.map((f) => (
+        <div key={f.key} style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+          <Switch data-testid={"env-fake-error-" + f.key} checked={value[f.key]}
+            onChange={(v) => onChange({ ...value, [f.key]: v })} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <Typography.Text>{f.label}</Typography.Text>
+            <div><Typography.Text type="secondary" className="tp-text-sm">{f.desc}</Typography.Text></div>
+          </div>
+        </div>
+      ))}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        规则库在「执行配置 → 误报库」维护；命中的规则名会记进运行详情，报告里能查凭哪条规则免的罪。
+        请求本身没发出去（连接失败/超时）时没有可比对的响应，不会被免成误报。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+/** D351：环境前后置脚本的公共脚本引用位（宿主自拉、拉不到就空列表）。
+ *  存 config.scripts.{phase}.script_id；执行链经 REGISTRY 的 public_script_resolve 取正文。 */
+function useScriptOptions(projectId: string) {
+  const [options, setOptions] = useState<{ value: string; label: string }[]>([]);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await projectAssetsApi.scripts(projectId);
+        if (alive) setOptions(r.items.filter((s) => s.enabled)
+          .map((s: ScriptRow) => ({ value: s.id, label: s.name + "（" + s.language + "）" })));
+      } catch { /* 空下拉，client 已 toast */ }
+    })();
+    return () => { alive = false; };
+  }, [projectId]);
+  return options;
+}
+
+function EnvScriptRefSelect(props: { projectId: string; disabled: boolean; value: string | null;
+                                      testId: string; onChange: (v: string | null) => void }) {
+  const options = useScriptOptions(props.projectId);
+  return (
+    <Select data-testid={props.testId} style={{ width: "100%" }} showSearch optionFilterProp="label"
+      disabled={props.disabled} allowClear value={props.value}
+      placeholder={options.length ? "选一条公共脚本（优先于内联正文）" : "还没有启用的公共脚本"}
+      options={options}
+      onChange={(v) => props.onChange(v ?? null)} />
+  );
+}
+
+function ScriptsTab({ value, onChange, projectId }: {
+  value: { setup: DraftScript; teardown: DraftScript };
+  onChange: (v: { setup: DraftScript; teardown: DraftScript }) => void;
+  projectId: string;
+}) {
+  const one = (phase: "setup" | "teardown", label: string, tip: string) => {
+    const s = value[phase];
+    const setPhase = (patch: Partial<DraftScript>) =>
+      onChange({ ...value, [phase]: { ...s, ...patch } });
+    // D351：公共脚本引用位与内联正文二选一（互斥）：选引用清掉 code、敲 code 清掉引用。
+    // 执行链经 REGISTRY 的 public_script_resolve 取正文，与场景 script 步骤同一把尺。
+    return (
+      <div data-testid={"env-script-" + phase}>
+        <Space style={{ marginBottom: 6 }} wrap>
+          <Switch data-testid={"env-script-enabled-" + phase} checked={s.enabled}
+            onChange={(v) => setPhase({ enabled: v })} />
+          <Typography.Text strong>{label}</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">{tip}</Typography.Text>
+        </Space>
+        <Space direction="vertical" style={{ width: "100%" }} size={6}>
+          <EnvScriptRefSelect projectId={projectId} disabled={!s.enabled} value={s.script_id}
+            testId={"env-script-ref-" + phase}
+            onChange={(v) => setPhase({ script_id: v, ...(v ? { code: "" } : {}) })} />
+          <Input.TextArea
+            data-testid={"env-script-code-" + phase} value={s.code} rows={5} spellCheck={false}
+            disabled={!s.enabled} style={{ fontFamily: "var(--tp-font-mono, monospace)", fontSize: 12 }}
+            placeholder={"ctx.vars['token'] = '...'\n# 可读 ctx.last_response（仅后置脚本）"}
+            onChange={(e) => setPhase({ code: e.target.value, ...(e.target.value ? { script_id: null } : {}) })}
+          />
+        </Space>
+      </div>
+    );
+  };
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={12}>
+      {one("setup", "前置脚本", "每个请求发出前执行；改的变量参与本次请求渲染，失败则不发请求")}
+      {one("teardown", "后置脚本", "收到响应后执行；可读 ctx.last_response，写的变量供后续步骤使用")}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        与场景脚本同一个沙箱：`ctx.vars` 读写变量，可用 json/re/math 等白名单模块，
+        单段超时 5 秒；出网默认关闭。语言仅 Python。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+// —— D395 环境高级配置 Tab ————————————————————————————————
+
+
+/** 密文输入：GET 只回 `*_set`，所以「留空」必须区分「保留旧值」与「清除」。 */
+function SecretInput({ value, isSet, onChange, testId, placeholder }: {
+  value: string;
+  isSet: boolean;
+  onChange: (value: string, cleared: boolean) => void;
+  testId: string;
+  placeholder?: string;
+}) {
+  return (
+    <Space.Compact style={{ width: "100%", maxWidth: 560 }}>
+      <Input.Password data-testid={testId} value={value}
+        placeholder={isSet ? "已设置，留空保留；输入新值覆盖" : (placeholder ?? "未设置")}
+        onChange={(e) => onChange(e.target.value, false)} />
+      {isSet && (
+        <Button data-testid={testId + "-clear"} onClick={() => onChange("", true)}>清除</Button>
+      )}
+    </Space.Compact>
+  );
+}
+
+/** 证书/密钥文件上传：只建 blob、拿 id；1MB 上限与后端 MAX_CERT_BYTES 同尺。 */
+function BlobField({ projectId, label, blobId, onChange, accept, testId }: {
+  projectId: string;
+  label: string;
+  blobId: string;
+  onChange: (id: string) => void;
+  accept: string;
+  testId: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [name, setName] = useState("");
+  return (
+    <Space wrap>
+      <Typography.Text style={{ width: 96, display: "inline-block" }}>{label}</Typography.Text>
+      <Button size="small" icon={<UploadOutlined />} loading={uploading} data-testid={testId}
+        onClick={() => ref.current?.click()}>
+        {blobId ? "重新上传" : "选择文件"}
+      </Button>
+      <input ref={ref} type="file" accept={accept} style={{ display: "none" }}
+        data-testid={testId + "-file"}
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          if (f.size > 1024 * 1024) {
+            message.warning("证书文件不能超过 1MB");
+            e.target.value = "";
+            return;
+          }
+          setUploading(true);
+          try {
+            const blob = await fileApi.uploadBlob(projectId, f);
+            onChange(blob.id);
+            setName(f.name);
+          } catch (err) {
+            message.error(err instanceof Error ? err.message : "上传失败");
+          } finally {
+            setUploading(false);
+            e.target.value = "";
+          }
+        }} />
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {name || (blobId ? "已上传（" + blobId.slice(0, 8) + "…）" : "未上传")}
+      </Typography.Text>
+      {blobId && (
+        <Button size="small" type="text" danger data-testid={testId + "-remove"}
+          onClick={() => { onChange(""); setName(""); }}>移除</Button>
+      )}
+    </Space>
+  );
+}
+
+function AuthTab({ value, onChange }: { value: DraftAuth; onChange: (v: DraftAuth) => void }) {
+  const secret = value.type === "bearer" ? value.token : value.password;
+  const isSet = value.type === "bearer" ? value.token_set : value.password_set;
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      <Space wrap>
+        <Typography.Text>认证类型</Typography.Text>
+        <Select data-testid="env-auth-type" style={{ width: 190 }} value={value.type}
+          options={[
+            { value: "none", label: "无认证" },
+            { value: "basic", label: "Basic" },
+            { value: "bearer", label: "Bearer Token" },
+            { value: "digest", label: "Digest" },
+          ]}
+          onChange={(type) => onChange({ ...value, type: type as DraftAuth["type"] })} />
+      </Space>
+      {value.type !== "none" && (
+        <Input data-testid="env-auth-username" style={{ maxWidth: 560 }} addonBefore="用户名"
+          value={value.username} onChange={(e) => onChange({ ...value, username: e.target.value })} />
+      )}
+      {(value.type === "basic" || value.type === "digest" || value.type === "bearer") && (
+        <SecretInput testId="env-auth-secret" isSet={isSet} value={secret}
+          placeholder={value.type === "bearer" ? "Token" : "密码"}
+          onChange={(v, cleared) => onChange(value.type === "bearer"
+            ? { ...value, token: v, token_clear: cleared }
+            : { ...value, password: v, password_clear: cleared })} />
+      )}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        作用于本环境下每个 HTTP 请求；步骤/用例自己配了认证时以它为准（显式「无认证」也会覆盖环境）。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function CertificateTab({ projectId, value, onChange }: {
+  projectId: string;
+  value: DraftCertificate;
+  onChange: (v: DraftCertificate) => void;
+}) {
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      <Space wrap>
+        <Typography.Text>证书模式</Typography.Text>
+        <Select data-testid="env-cert-mode" style={{ width: 230 }} value={value.mode}
+          options={[
+            { value: "none", label: "不使用客户端证书" },
+            { value: "pem", label: "PEM 证书 + 私钥" },
+            { value: "pkcs12", label: "PKCS12（.p12 / .pfx）" },
+          ]}
+          onChange={(mode) => onChange({ ...value, mode: mode as DraftCertificate["mode"] })} />
+      </Space>
+      {value.mode === "pem" && (
+        <>
+          <BlobField projectId={projectId} label="客户端证书" accept=".pem,.crt,.cer"
+            blobId={value.client_cert_blob_id} testId="env-cert-client"
+            onChange={(id) => onChange({ ...value, client_cert_blob_id: id })} />
+          <BlobField projectId={projectId} label="私钥" accept=".pem,.key"
+            blobId={value.client_key_blob_id} testId="env-cert-key"
+            onChange={(id) => onChange({ ...value, client_key_blob_id: id })} />
+        </>
+      )}
+      {value.mode === "pkcs12" && (
+        <>
+          <BlobField projectId={projectId} label="PKCS12 文件" accept=".p12,.pfx"
+            blobId={value.pkcs12_blob_id} testId="env-cert-p12"
+            onChange={(id) => onChange({ ...value, pkcs12_blob_id: id })} />
+          <SecretInput testId="env-cert-password" isSet={value.password_set}
+            value={value.password} placeholder="PKCS12 口令（可留空）"
+            onChange={(v, cleared) => onChange({ ...value, password: v, password_clear: cleared })} />
+        </>
+      )}
+      {value.mode !== "none" && (
+        <BlobField projectId={projectId} label="自定义 CA" accept=".pem,.crt,.cer"
+          blobId={value.ca_blob_id} testId="env-cert-ca"
+          onChange={(id) => onChange({ ...value, ca_blob_id: id })} />
+      )}
+      <Typography.Text type="secondary" className="tp-text-sm">
+        mTLS：客户端证书用于双向认证；自定义 CA 用于校验自签名服务端。单个文件不超过 1MB，
+        证书与私钥必须配对（保存时就校验）。导出环境时不携带证书材料。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function DatabasesTab({ rows, onChange }: {
+  rows: DraftDatabase[];
+  onChange: (rows: DraftDatabase[]) => void;
+}) {
+  const write = (i: number, p: Partial<DraftDatabase>) =>
+    onChange(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  return (
+    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+      {rows.map((r, i) => (
+        <Space key={r.id} wrap data-testid={"env-db-row-" + i}
+          style={{ borderBottom: "1px solid var(--tp-border, #f0f0f0)", paddingBottom: 8 }}>
+          <Tooltip title="数据源 ID：场景 SQL 步骤按它引用，创建后不建议修改">
+            <Input size="small" style={{ width: 120 }} value={r.id} readOnly />
+          </Tooltip>
+          <Input size="small" style={{ width: 120 }} placeholder="名称" data-testid={"env-db-name-" + i}
+            value={r.name} onChange={(e) => write(i, { name: e.target.value })} />
+          <Select size="small" style={{ width: 130 }} value={r.type} data-testid={"env-db-type-" + i}
+            options={DB_TYPES} onChange={(type: DbType) => write(i, {
+              type,
+              port: r.port == null || r.port === DB_DEFAULT_PORTS[r.type]
+                ? DB_DEFAULT_PORTS[type] : r.port,
+            })} />
+          <Input size="small" style={{ width: 150 }} placeholder="主机" data-testid={"env-db-host-" + i}
+            value={r.host} onChange={(e) => write(i, { host: e.target.value })} />
+          <InputNumber size="small" style={{ width: 92 }} min={1} max={65535} placeholder="端口"
+            data-testid={"env-db-port-" + i} value={r.port}
+            onChange={(v) => write(i, { port: v == null ? null : Number(v) })} />
+          <Input size="small" style={{ width: 130 }} placeholder="库名 / Service"
+            data-testid={"env-db-database-" + i} value={r.database}
+            onChange={(e) => write(i, { database: e.target.value })} />
+          <Input size="small" style={{ width: 110 }} placeholder="用户名"
+            data-testid={"env-db-username-" + i} value={r.username}
+            onChange={(e) => write(i, { username: e.target.value })} />
+          <Input.Password size="small" style={{ width: 160 }} placeholder={r.password_set ? "已设置，留空保留" : "密码"}
+            data-testid={"env-db-password-" + i} value={r.password}
+            onChange={(e) => write(i, { password: e.target.value, password_clear: false })} />
+          {r.password_set && (
+            <Button size="small" type="text" data-testid={"env-db-password-clear-" + i}
+              onClick={() => write(i, { password: "", password_clear: true })}>清除密码</Button>
+          )}
+          <InputNumber size="small" style={{ width: 120 }} min={1} max={600000} placeholder="连接超时"
+            addonAfter="ms" data-testid={"env-db-timeout-" + i} value={r.connect_timeout_ms}
+            onChange={(v) => write(i, { connect_timeout_ms: v == null ? null : Number(v) })} />
+          <Button size="small" type="text" danger icon={<DeleteOutlined />}
+            data-testid={"env-db-del-" + i}
+            onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+        </Space>
+      ))}
+      <Button size="small" type="dashed" block icon={<PlusOutlined />}
+        data-testid="env-db-add" disabled={rows.length >= 50}
+        onClick={() => onChange([...rows, blankDatabase()])}>
+        添加数据库（最多 50 个）
+      </Button>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        SQL 场景步骤按「数据源 ID」引用；密码加密落库，GET 只回「已设置」。SQL Server 需部署机
+        安装 ODBC Driver 18，Oracle 走 thin 模式（无需客户端）。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function TcpTab({ value, onChange }: { value: EnvTcpOptions; onChange: (v: EnvTcpOptions) => void }) {
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      <Input data-testid="env-tcp-classname" style={{ maxWidth: 360 }} addonBefore="实现类"
+        value={value.classname} onChange={(e) => onChange({ ...value, classname: e.target.value })} />
+      <Space wrap size={20}>
+        <Space>
+          <Typography.Text>复用连接</Typography.Text>
+          <Switch data-testid="env-tcp-reuse" checked={value.re_use_connection}
+            onChange={(v) => onChange({ ...value, re_use_connection: v })} />
+        </Space>
+        <Space>
+          <Typography.Text>TCP_NODELAY</Typography.Text>
+          <Switch data-testid="env-tcp-nodelay" checked={value.nodelay}
+            onChange={(v) => onChange({ ...value, nodelay: v })} />
+        </Space>
+        <Space>
+          <Typography.Text>请求后关闭</Typography.Text>
+          <Switch data-testid="env-tcp-close" checked={value.close_connection}
+            onChange={(v) => onChange({ ...value, close_connection: v })} />
+        </Space>
+      </Space>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        TCP 场景步骤共用这套连接选项；连接地址与报文在步骤里配置。复用连接在单次运行内有效，
+        运行结束统一关闭。
+      </Typography.Text>
+    </Space>
+  );
+}
+
 
 export function GlobalConfig({ projectId, canManage }: { projectId: string; canManage: boolean }) {
   const { project } = useAuth();
@@ -459,7 +1382,8 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
       <Alert type="info" showIcon data-testid="global-hint"
         message="全局配置对所有环境生效；环境里同名变量会覆盖这里。"
         description={`典型用法：base_url 这类跨环境不变的值放这里，环境里只写差异项。` +
-          (assertCount ? ` 已保存 ${assertCount} 条全局断言/提取配置（存而未用：尚未接入执行链路）。` : "")}
+          (assertCount ? ` 已保存 ${assertCount} 条项目级断言/提取配置（仍未接入执行）；`
+            + `需要逐请求生效的全局断言/提取请用环境面板的「全局断言 / 全局提取」。` : "")}
       />
       <Tabs size="small" items={[
         { key: "VAR", label: `全局变量${cnt(toPairs(vars).length)}`, children: (

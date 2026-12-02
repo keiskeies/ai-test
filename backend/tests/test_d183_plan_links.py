@@ -87,7 +87,7 @@ async def _seed_plan(session, pid: str, *, row_id: str, name: str) -> None:
 
 
 async def _seed_subject(session, subject_type: str, pid: str, *, row_id: str, name: str,
-                        env_id: str | None = None) -> None:
+                        env_id: str | None = None, enabled: int = 1) -> None:
     """直插一行被挂对象（四种 subject 的最小合法形状；它们不是本刀的写入方）。"""
     if subject_type == "api_case":
         s = ApiCase(id=row_id, project_id=pid, definition_id="seed-def", name=name)
@@ -95,9 +95,9 @@ async def _seed_subject(session, subject_type: str, pid: str, *, row_id: str, na
         s = Scenario(id=row_id, project_id=pid, name=name,
                      step_graph={"version": 1, "nodes": []}, env_id=env_id)
     elif subject_type == "ui_case":
-        s = UiCase(id=row_id, project_id=pid, name=name, steps=[], env_id=env_id)
+        s = UiCase(id=row_id, project_id=pid, name=name, steps=[], env_id=env_id, enabled=enabled)
     else:
-        s = AdbCase(id=row_id, project_id=pid, name=name, steps=[])
+        s = AdbCase(id=row_id, project_id=pid, name=name, steps=[], enabled=enabled)
     session.add(s)
     await session.commit()
 
@@ -141,14 +141,17 @@ async def test_plan_case_link_shape_is_exactly_the_migration(conn) -> None:
     assert "plan_case_link" in got["tables"], "迁移没建表（alembic 没跑到 0025）"
     assert set(got["cols"]) == {"id", "project_id", "plan_id", "subject_type", "subject_id",
                                 "subject_name", "env_id", "executor_id", "sort_order",
-                                "created_by", "created_at", "updated_at"}, \
+                                "seq", "created_by", "created_at", "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))
     assert not ({"last_result", "latest_run_id", "last_run_at", "report_id", "pass_count",
                  "status", "owner_id", "project_public"} & set(got["cols"])), \
         "执行结论摘要/软删/行级私有列冒出来了（§三 2 / §四）"
     assert not [t for t in got["tables"] if t.startswith("test_plan")], \
         "MS 的活表名进来了（license 边界）"
-    assert ("uq_plan_case_link_plan_subject", ("plan_id", "subject_id", "subject_type")) in got["uq"], \
+    # D292：唯一键多了 seq —— MS 的「允许关联重复用例」打开时同一对象可多次进同一计划，
+    # 区分靠 seq（同组同对象内递增）；关着时 seq 恒 0，等价于原来的 (plan, subject) 唯一。
+    assert ("uq_plan_case_link_plan_subject_seq",
+            ("plan_id", "seq", "subject_id", "subject_type")) in got["uq"], \
         "同计划重复挂没有唯一键兜底（步 3 执行率分母会重复计数）"
     for i in ("ix_plan_case_link_project_id", "ix_plan_case_link_plan_id", "ix_plan_case_link_subject_id",
               "ix_plan_case_link_plan_sort"):
@@ -194,7 +197,7 @@ async def test_four_subject_types_written_and_read(client, session, make_user) -
     assert lst["total"] == 4
     assert set(lst["items"][0]) == {"id", "project_id", "plan_id", "subject_type", "subject_id",
                                     "subject_name", "env_id", "executor_id", "sort_order",
-                                    "created_by", "created_at", "updated_at"}, \
+                                    "seq", "created_by", "created_at", "updated_at"}, \
         "列表行键恰好十二字——多出来的键没有读方，缺的键说明有列没被读（判据 1 读侧；D206 加执行人/排序）"
 
     # 快照名的存在意义：对象被删（这里直接删行，模拟对象生命周期终点），关联行仍可读。
@@ -219,10 +222,13 @@ async def test_word_list_rejects_everything_else(client, session, conn, make_use
     合法值的收口由用例 2 逐个证明，这里钉「不多不少」。
     D204 起词表多了第五种 functional_case（人工执行，结论落 plan_functional_exec，
     不进 run_record）——它走自己的执行/列表端点，本用例照旧只证明它被词表收下。
+    D340 起多了第六种 perf_case（结论落 perf_run，同样不进 run_record；执行不随计划
+    批量投递，只在关联行/性能域单独跑）。
     """
     assert set(PLAN_LINK_SUBJECT_TYPES) == {"api_case", "scenario", "ui_case", "adb_case",
-                                            "functional_case"}, \
-        "词表长了少了都要过业主裁（前四个是 run_record 的『用例』；functional_case 是 D204 人工执行）"
+                                            "functional_case", "perf_case"}, \
+        "词表长了少了都要过业主裁（前四个是 run_record 的『用例』；functional_case 是 D204 " \
+        "人工执行；perf_case 是 D340 读侧挂进计划、执行单独走）"
     boss, hb = await make_user("d183lk3", admin=True)
     pid = await _proj(client, hb, "D183词表")
     pl = await _create_plan(client, hb, pid, "词表计划")
@@ -261,7 +267,7 @@ async def test_duplicate_409_same_plan_cross_plan_allowed(client, session, make_
     assert dup.status_code == 409 and dup.json()["code"] == "conflict"
     # 文案钉预检本身：摘掉预检后 uq 的 IntegrityError 兜底同样 409/conflict，
     # 但 message 是「数据唯一性冲突」——只比 code 照不出「预检被摘、全靠约束兜底」（步 1 同款）。
-    assert dup.json()["message"] == "该对象已在此计划中"
+    assert dup.json()["message"] == "该对象已在此计划中（此计划未开启「允许关联重复用例」）"
 
     lb = await _link(client, hb, pid, pb["id"], "scenario", "sc-shared", env_id="env-b")
     assert lb.status_code == 201, "跨计划挂同一对象被拦 = 「同一用例两个计划两个环境」的能力没了"
@@ -641,3 +647,61 @@ async def test_recycled_subject_cannot_be_linked(client, session, conn, make_use
     r = await _link(client, hb, pid, pl["id"], "scenario", "sc-bin")
     assert r.status_code == 404 and r.json()["message"] == "场景不存在（在回收站）"
     assert await _count_links(conn, "plan_id=:p", p=pl["id"]) == 0
+
+
+# ══════════ 10. 停用的 UI / ADB 用例拒绝入列（D306，业主定调） ══════════
+
+async def test_disabled_ui_case_cannot_be_linked(client, session, conn, make_user) -> None:
+    """enabled=0 的 UI/ADB 用例 → 409 subject_disabled，库里零行，错误里带名字。
+
+    与「回收站」那条（404）的分工：回收站 = 数据不在正常集合里，说「不存在」；
+    停用 = 数据在、能看、只是不许入列，必须说「已停用，先启用」——把可修复的状态
+    说成不存在，用户会去找一条明明还在的用例。
+    """
+    boss, hb = await make_user("d183lk10", admin=True)
+    pid = await _proj(client, hb, "D183停用")
+    pl = await _create_plan(client, hb, pid, "停用计划")
+
+    await _seed_subject(session, "ui_case", pid, row_id="ui-off", name="停用的UI用例", enabled=0)
+    r = await _link(client, hb, pid, pl["id"], "ui_case", "ui-off")
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "subject_disabled"
+    assert "已停用" in body["message"]
+    assert body["details"]["name"] == "停用的UI用例"
+    assert await _count_links(conn, "plan_id=:p", p=pl["id"]) == 0
+
+    await _seed_subject(session, "adb_case", pid, row_id="adb-off", name="停用的ADB用例", enabled=0)
+    r2 = await _link(client, hb, pid, pl["id"], "adb_case", "adb-off")
+    assert r2.status_code == 409, r2.text
+    assert r2.json()["code"] == "subject_disabled"
+    assert await _count_links(conn, "plan_id=:p", p=pl["id"]) == 0
+
+
+async def test_enabled_ui_case_links_normally_and_other_subjects_unaffected(
+    client, session, conn, make_user
+) -> None:
+    """对照组两条腿：
+    ① enabled=1 的 UI/ADB 用例照常入列（拦截不能把正常用例一起挡掉）；
+    ② api_case / scenario / functional_case 的反射里**没有** enabled 列——不许因为
+       这次改动对它们写一个不存在的字段（反射少列不会报错，多列才炸；两条腿都要钉）。
+    """
+    boss, hb = await make_user("d183lk11", admin=True)
+    pid = await _proj(client, hb, "D183对照组")
+    pl = await _create_plan(client, hb, pid, "对照组计划")
+
+    await _seed_subject(session, "ui_case", pid, row_id="ui-on", name="启用的UI用例")
+    r = await _link(client, hb, pid, pl["id"], "ui_case", "ui-on")
+    assert r.status_code == 201, r.text
+
+    await _seed_subject(session, "adb_case", pid, row_id="adb-on", name="启用的ADB用例")
+    r2 = await _link(client, hb, pid, pl["id"], "adb_case", "adb-on")
+    assert r2.status_code == 201, r2.text
+
+    await _seed_subject(session, "api_case", pid, row_id="api-1", name="接口用例1")
+    r3 = await _link(client, hb, pid, pl["id"], "api_case", "api-1")
+    assert r3.status_code == 201, r3.text
+
+    await _seed_subject(session, "scenario", pid, row_id="sc-1", name="场景1")
+    r4 = await _link(client, hb, pid, pl["id"], "scenario", "sc-1")
+    assert r4.status_code == 201, r4.text

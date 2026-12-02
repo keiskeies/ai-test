@@ -222,10 +222,13 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   await expect(page.getByTestId("ui-element-hit")).toContainText("登录页提交按钮");
   await expect(page.getByTestId("ui-element-row-name").filter({ hasText: "登录页提交按钮" })
     .locator("xpath=ancestor::tr[1]")).toHaveClass(/tp-row-hit/);
-  // 反向钉：换一个不存在的 id 时不许硬说「定位到了」
+  // 反向钉：换一个不存在的 id 时不许硬说「定位到了」。D47-b 步5d 起落点横幅对缺失 id
+  // 也如实画一条「查不到它」的诚实横幅（uiElements.tsx:458 的 missing 分支），不再是「无横幅」——
+  // 旧断言 toHaveCount(0) 自那次改写起就是假红。现在钉「横幅在 + 明说查不到」。
   await page.goto("http://127.0.0.1:5173/#/ui/elements?q=nope-" + ids.elementId);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
-  await expect(page.getByTestId("ui-element-hit")).toHaveCount(0);
+  await expect(page.getByTestId("ui-element-hit")).toHaveCount(1);
+  await expect(page.getByTestId("ui-element-hit")).toContainText("查不到它");
 
   await page.goto("http://127.0.0.1:5173/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();

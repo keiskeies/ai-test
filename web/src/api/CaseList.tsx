@@ -3,18 +3,22 @@
 // 覆盖层只在「用户真动过」时才提交：打开新建即完全继承（overlay=null），
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from "antd";
-import { BugOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, UndoOutlined } from "../ui/icons";
+import { BugOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import { ApiErr, get, patch, post } from "../api/client";
 import type { ApiDef, CaseRow, DatasetRow } from "./api";
-import type { Assertion } from "./req";
+import type { Assertion, ExtractorRow } from "./req";
 import DebugPanel from "./DebugPanel";
 import type { DebugResult } from "./DebugPanel";
 import RequestEditor, { fromDraft, toDraft } from "./RequestEditor";
 import type { Draft } from "./RequestEditor";
+import { cleanExtractors } from "./ExtractorListEditor";
 import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
+import { perfApi, type PerfCaseConvertOut } from "./performance";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -107,6 +111,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const canDelete = can(perms, "api:case:delete");
   const canDebug = can(perms, "api:debug:run");
   const canRun = can(perms, "api:case:run");
+  // D365：转压测的写位是性能域，不是接口域——用户有 api:case 全权不代表能建性能用例。
+  const canPerfCreate = can(perms, "performance:case:create");
   // 列表取失败 ≠ 查到了 0 条（第 7 处同款：datasets/reports/runs/scenes/api/adbCases 都改过，
   // 这里漏了）。failed 同时管三件事：表格空态说人话、Tab 计数改口、上方亮一条不可关的横幅。
   const [rows, setRows] = useState<CaseRow[]>([]);
@@ -125,6 +131,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const [prio, setPrio] = useState("P2");
   const [dsId, setDsId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
+  // D356：提取器跟着用例走，不跟请求对象走（后端 api_case.extractors 一列，覆盖层里没有它）。
+  // 所以它是与 draft 平级的第二段状态：不进 touched/unset，也没有「恢复继承」——
+  // 提取器是这条用例自己的声明，不是从接口继承来的东西。
+  const [extractors, setExtractors] = useState<ExtractorRow[]>([]);
   const [touched, setTouched] = useState<OverlayKey[]>([]);
   const [unset, setUnset] = useState<OverlayKey[]>([]);
   const [saving, setSaving] = useState(false);
@@ -141,12 +151,43 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   // D273：批量选择（正常视图=批量回收，回收站视图=批量恢复）。换接口/换视图一律清空：
   // 选中行在另一个视图里根本不可见，留着就是拿看不见的名单按下批量钮。
   const [selected, setSelected] = useState<string[]>([]);
+  // D396：表头「选择所有数据 / 选择可见数据」。本列表是**游标分页**（后端只有
+  // next_cursor，没有 total），所以「所有数据」按游标翻页拉全量 id；
+  // 总数未知时菜单如实写「总数未知」，不拿当前页行数冒充总数。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
+  // D396：表格自带分页（antd 默认 10/页，在已加载的 50 行里翻页）。
+  // 「可见数据」必须指**当前表格页**这 10 行，而不是已加载的 50 行——
+  // 两处计数口径不一致时，用户勾的是眼前这页、批量条却报 50，是第一句谎。
+  const TABLE_PAGE_SIZE = 10;
+  const [tablePage, setTablePage] = useState(1);
   const [purge, setPurge] = useState<CaseRow | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
   // 回收 409「被场景引用」的拦截态（D86）：非空即弹窗，force 成功后清空
   const [blocked, setBlocked] = useState<{ case: CaseRow; details: ScenarioBlockDetails } | null>(null);
   const [blocking, setBlocking] = useState(false);
+  // D365：转压测回执。性能域没有 params/auth/assertions/提取器/数据集槽位，这些进
+  // discarded 如实回显；只搬得动的请求面（method/url/headers/body/timeout）进性能用例。
+  const [convertOut, setConvertOut] = useState<PerfCaseConvertOut | null>(null);
+  const [convertSrc, setConvertSrc] = useState<string | null>(null);
+  const [convertBusy, setConvertBusy] = useState(false);
+
+  async function openConvert(c: CaseRow): Promise<void> {
+    if (!c.effective_request) return; // 缺 URL 的用例源请求都定不了，后端也会 409，前端先拦一句
+    setConvertSrc(c.name);
+    setConvertOut(null);
+    setConvertBusy(true);
+    try {
+      const out = await perfApi.convert({
+        project_id: def.project_id, source_type: "api_case", source_id: c.id,
+      });
+      setConvertOut(out);
+    } catch { /* 409/403/404 由 client 弹；弹窗留着可重试 */ }
+    finally { setConvertBusy(false); }
+  }
 
   // 接口的请求对象 = 继承基线：编辑框拿它当显示值，恢复继承也回到它
   const base = useMemo(() => toDraft(def.request ?? null), [def.request]);
@@ -156,13 +197,27 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     return m;
   }, [datasets]);
 
+  // D333：只看我关注的。与接口的同名开关同口径（下推 SQL，本地不截断），
+  // 之所以放在这里而不是接口抽屉的外层：这一屏的行本来就是这一个接口的用例。
+  // 抽屉 destroyOnHidden，换接口就是重新挂载，所以不需要「换接口时关掉」的副作用。
+  const [followedOnly, setFollowedOnly] = useState(false);
+
+  /** D396：列表地址的唯一组装点——load 与「选择所有数据」的游标翻页共用。 */
+  function listPath(size: number, cursor: string | null): string {
+    return "/api-cases?project_id=" + encodeURIComponent(def.project_id)
+      + "&definition_id=" + encodeURIComponent(def.id)
+      + (inRecycled ? "&recycled=true" : "")
+      + (followedOnly ? "&followed_by_me=true" : "")
+      + "&size=" + size
+      + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
+  }
+
   async function load(): Promise<void> {
     setLoading(true);
     setFailed(false);
     try {
-      const r = await get<{ items: CaseRow[] }>("/api-cases?project_id=" + encodeURIComponent(def.project_id)
-        + "&definition_id=" + encodeURIComponent(def.id)
-        + (inRecycled ? "&recycled=true" : ""), { silent: true });
+      const r = await get<{ items: CaseRow[]; next_cursor?: string | null }>(
+        listPath(50, null), { silent: true });
       setRows(r.items);
     } catch (e: unknown) {
       setRows([]); setFailed(true);
@@ -170,16 +225,84 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     } finally { setLoading(false); }
   }
 
-  useEffect(() => { void load(); }, [def.id, def.version, inRecycled]);
+  /** D333：行内关注。回执说话，不做乐观翻转（两个人同时点星时数字要只有一个真相）。 */
+  async function toggleFollow(c: CaseRow): Promise<void> {
+    try {
+      const out = await post<{ following: boolean; follower_count: number }>(
+        "/api-cases/" + c.id + (c.followed ? "/unfollow" : "/follow"),
+        { project_id: def.project_id, case_id: c.id });
+      if (followedOnly && !out.following) await load();
+      else setRows((prev) => prev.map((x) => (x.id === c.id ? { ...x, followed: out.following } : x)));
+    } catch { /* client 已 toast */ }
+  }
+
+  useEffect(() => { void load(); }, [def.id, def.version, inRecycled, followedOnly]);
   // 换个接口就退出回收站：停在上一个接口的墓碑堆里看新接口，只会让人以为它被删空了
-  useEffect(() => { setInRecycled(false); setSelected([]); }, [def.id]);
+  useEffect(() => {
+    selAllRef.current = false; setSelAll(false);
+    setInRecycled(false); setSelected([]); setTablePage(1);
+  }, [def.id]);
   // D273：切视图清选择——批量钮只对当前视图的行有意义（回收站的名单不该带进正常视图）
-  useEffect(() => { setSelected([]); }, [inRecycled]);
+  useEffect(() => {
+    selAllRef.current = false; setSelAll(false); setSelected([]); setTablePage(1);
+  }, [inRecycled]);
+  // D396：「我关注的」是筛选轴，变了就退出全选并清空（不拿旧条件的 id 批量改新结果集）
+  const filterSig = JSON.stringify([def.id, inRecycled, followedOnly]);
+  useEffect(() => {
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false; setSelAll(false); setSelected([]); setTablePage(1);
+    }
+  }, [filterSig]);
+
+  // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  const lastTablePage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE));
+  const safeTablePage = Math.min(tablePage, lastTablePage);
+  const pageRows = rows.slice((safeTablePage - 1) * TABLE_PAGE_SIZE, safeTablePage * TABLE_PAGE_SIZE);
+  /** 只选当前表格页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? pageRows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIdsByCursor(
+        async (cursor) => {
+          const r = await get<{ items: CaseRow[]; next_cursor?: string | null }>(
+            listPath(200, cursor), { silent: true });
+          return { items: r.items, next_cursor: r.next_cursor ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 条用例");
+    } catch {
+      // 取数走 silent（同 load），所以这里必须自己说：翻页半途失败 ≠ 选好了
+      message.error("全选失败：没有取完当前筛选下的用例，请重试");
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
   // 计数徽标只报正常视图：切进回收站不该让列表上的「N 条用例」变成墓碑数。
   // 取失败时报 null 而不是 0：Tab 上「用例(0)」是把「没查到」演成「查到了 0 条」，
   // api.tsx:706 收到 null 就只写「用例」，不带数字。
-  useEffect(() => { if (!inRecycled) onCount?.(failed ? null : rows.length); },
-    [rows.length, onCount, inRecycled, failed]);
+  // D333：勾了「我关注的」也同样报 null——Tab 上那个数是「这条接口有几条用例」，
+  // 不是「我关注了几条」，把筛选后的行数填进去是换了一句话还沿用旧标签。
+  useEffect(() => {
+    if (inRecycled) return;
+    onCount?.(failed || followedOnly ? null : rows.length);
+  }, [rows.length, onCount, inRecycled, failed, followedOnly]);
   useEffect(() => {
     void (async () => {
       try {
@@ -200,6 +323,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setEditing("new"); setName(""); setPrio("P2"); setDsId(null);
     // 显示继承来的值（用户看得见将要执行什么），但不写进覆盖层
     setDraft({ ...toDraft(def.request ?? null), assertions: [] });
+    // 提取器没有「继承」这一说：定义上没有这一列，新建就是空表
+    setExtractors([]);
     setTouched([]); setUnset([]); setResult(null); setResultSubject(null);
   }
 
@@ -209,6 +334,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setDraft(toDraft(c.effective_request ?? def.request ?? null));
     // 断言列表示例自加的追加断言（定义断言在提示里只读列出）
     setDraft((d) => ({ ...d, assertions: (c.assertions ?? []).map((a) => ({ ...a })) as unknown as Assertion[] }));
+    // 复制一份：编辑器写回时替换整个数组，不能把行对象自己的数组交出去
+    //（否则「取消」编辑也会改掉列表里那一行的提取器显示值）。
+    setExtractors((c.extractors ?? []).map((e) => ({ ...e })));
     const ov = Object.keys(c.request ?? {}) as OverlayKey[];
     setTouched(OVERLAY_KEYS.filter((k) => ov.includes(k)));
     setUnset([]); setResult(null); setResultSubject(null);
@@ -236,6 +364,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     if (!v) { message.warning("用例名不能为空"); return; }
     if (!draft.url.trim()) { message.warning("URL 为空：接口没有请求对象，用例必须自己填"); return; }
     const full = cleanRequest(fromDraft(draft));
+    // 空行（没填变量名）在这里洗掉：后端 Extractor.var 有必填校验，把空行发过去会得到
+    // 一句「变量名只能是非数字开头的字母/数字/下划线」——那是人还没写完，不是写错了。
+    const ex = cleanExtractors(extractors);
     const overlay: Record<string, unknown> = {};
     for (const k of touched) overlay[k] = full[k];
     setSaving(true);
@@ -244,7 +375,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         await post("/api-cases", {
           project_id: def.project_id, definition_id: def.id, name: v, priority: prio,
           request: Object.keys(overlay).length ? overlay : null,
-          assertions: full.assertions, dataset_id: dsId,
+          assertions: full.assertions, extractors: ex, dataset_id: dsId,
         });
         message.success("用例已创建");
       } else if (editing) {
@@ -252,7 +383,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           project_id: def.project_id, name: v, priority: prio,
           request: Object.keys(overlay).length ? overlay : null,
           request_unset: unset.filter((k) => !touched.includes(k)),
-          assertions: full.assertions, dataset_id: dsId, dataset_set: true,
+          assertions: full.assertions, extractors: ex, dataset_id: dsId, dataset_set: true,
         });
         message.success("用例已保存");
       }
@@ -298,6 +429,46 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     } catch { /* toast */ }
   }
 
+  // D332 批量执行（审计 §A22）：一次请求替代 N 次单跑。后端的形状是「预检全有或全无 +
+  // 执行逐条进行」，所以回包可能是「跑了 7 条、3 条各自失败」——这种混合结论必须逐条摆出来，
+  // 一句 toast「已执行 10 条」会把 3 条没跑的用例说成跑过了。
+  type BatchRunRow = { case_id: string; run_id: string; ok: boolean; passed: boolean;
+    status: number | null; run_status: string | null };
+  type BatchRunFail = { case_id: string; code: string; message: string };
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchResult, setBatchResult] = useState<
+    { runs: BatchRunRow[]; failed: BatchRunFail[] } | null>(null);
+  const nameOf = (id: string): string => rows.find((r) => r.id === id)?.name ?? id;
+  async function doBatchRun(): Promise<void> {
+    setBatchRunning(true);
+    try {
+      const r = await post<{ runs: BatchRunRow[]; failed: BatchRunFail[] }>(
+        "/api-cases/batch-run",
+        { project_id: def.project_id, case_ids: selected, env_id: envId });
+      setBatchResult(r);
+      clearSel();
+      await load(); onChanged?.();
+    } catch { /* 预检段整批拒（404/422）：client 已 toast 原话，没有部分结果可摆 */ }
+    finally { setBatchRunning(false); }
+  }
+  function batchRun(): void {
+    // 后端 ApiCaseBatchRunIn.case_ids 上限仍是 100（执行不是软删，几百条一次排队
+    // 会把执行队列挤住；D396 只统一了删除/恢复/移动）。全选超过 100 时先拦住说清楚，
+    // 不让用户点到 422。
+    if (selected.length > 100) {
+      message.warning("单次最多批量执行 100 条，请先用筛选缩小范围或分批执行");
+      return;
+    }
+    Modal.confirm({
+      centered: true,
+      title: "执行选中的 " + selected.length + " 条用例？",
+      content: "每条各自真实发送一次请求并各留一条运行记录。预检不过（有用例已回收或环境不可用）"
+        + "整批一条都不发；预检过了之后单条失败只影响那一条。",
+      okText: "开始执行",
+      onOk: doBatchRun,
+    });
+  }
+
   // —— D273 批量回收/恢复（判据在后端：全有或全无；批量不提供 force）——
   const [batchRemoving, setBatchRemoving] = useState(false);
   async function doBatchRemove(): Promise<void> {
@@ -305,7 +476,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     try {
       await post("/api-cases/batch-delete", { project_id: def.project_id, case_ids: selected });
       message.success("已放入回收站（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load(); onChanged?.();
     } catch (e) {
       // 与单删的 409 不同，批量的 details 是 blocked 清单（每条各带引用数）：
@@ -345,7 +516,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     try {
       await post("/api-cases/batch-restore", { project_id: def.project_id, case_ids: selected });
       message.success("已恢复（" + selected.length + " 条用例）");
-      setSelected([]);
+      clearSel();
       await load(); onChanged?.();
     } catch { /* client 已 toast；选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
@@ -407,11 +578,19 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   async function runOne(c: CaseRow): Promise<void> {
     setRunning(c.id);
     try {
-      const r = await post<{ run_id: string; ok: boolean; passed: boolean; status: number | null }>(
-        "/api-cases/" + c.id + "/run",
+      const r = await post<{
+        run_id: string; ok: boolean; passed: boolean; status: number | null;
+        // D356 与 DebugOut 同源的一格：同一条用例的「运行」与「调试」必须给同一个提取结论
+        extracted?: Record<string, string> | null;
+      }>("/api-cases/" + c.id + "/run",
         { project_id: def.project_id, case_id: c.id, env_id: envId });
       const code = r.status === null ? "无响应" : "HTTP " + r.status;
-      if (r.passed) message.success("执行通过（" + code + "）");
+      // 提取器配了却没取到 → 单独说一句。这种情况 passed 已经是 false（提取失败行参与判定），
+      // 但只报「断言未通过」会把人引去查断言，而真正的原因是取变量那一步；
+      // 逐条原因不在这里的响应体上（运行口只回结论，不回响应快照），所以指路到运行记录。
+      if (r.extracted != null && Object.keys(r.extracted).length === 0) {
+        message.warning("执行完成：提取器有取不到的项，一条变量都没写回（原因看该次运行记录的提取行）");
+      } else if (r.passed) message.success("执行通过（" + code + "）");
       else message.warning("执行完成：断言未通过（" + code + "）");
       onChanged?.();
     } catch { /* toast；失败原因由 client 统一弹出 */ } finally { setRunning(null); }
@@ -437,6 +616,18 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
                 {inRecycled ? "退出回收站" : "回收站"}
               </Button>
             )}
+            {/* D333：「我关注的」开关只在正常视图出现（视图轴筛的是「这一页给不给看」，
+                回收站那一页的星是逐行摘除用的，两件事不同源），按 api:case:update 走。
+                开关状态用星本身表达（填色=正在只看关注的），文案同时说下一步会看到什么。 */}
+            {canUpdate && !inRecycled && (
+              <Button size="small" type="text" data-testid="case-followed-only"
+                data-active={followedOnly ? "1" : "0"}
+                icon={<StarOutlined style={followedOnly
+                  ? { color: "#faad14" } : { color: "#bfbfbf" }} />}
+                onClick={() => setFollowedOnly((v) => !v)}>
+                {followedOnly ? "看全部用例" : "我关注的"}
+              </Button>
+            )}
           </Space>
         ) : null}
       </Space>
@@ -452,32 +643,74 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           正常视图 [批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
       {canDelete && !inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
+          {canRun && (
+            <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />}
+              data-testid="case-batch-run" loading={batchRunning} onClick={batchRun}>批量执行</Button>
+          )}
           <Button size="small" danger icon={<DeleteOutlined />} data-testid="case-batch-delete"
             loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          <Button size="small" data-testid="case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
         <Space style={{ marginBottom: 8 }} data-testid="case-batch-bar">
-          <Typography.Text>已选 {selected.length} 项</Typography.Text>
+          <Typography.Text>
+            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
+          </Typography.Text>
           <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="case-batch-restore"
             loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="case-clear-selection" onClick={() => setSelected([])}>取消选择</Button>
+          <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
         </Space>
       )}
       <Table size="small" rowKey="id" loading={loading} dataSource={rows}
+        pagination={{
+          // D396：受控分页，让「可见数据」与表头计数共用同一个当前页真相
+          current: safeTablePage, pageSize: TABLE_PAGE_SIZE, showSizeChanger: false,
+          onChange: (p) => setTablePage(p),
+        }}
         rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
-          onChange: (keys) => setSelected(keys.map(String)),
+          // D396：手动勾/取消 = 退出「所有数据」模式
+          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
+          columnWidth: 64,
+          columnTitle: (
+            <SelectScopeTitle testIdPrefix="case"
+              allSelected={selAll}
+              pageAll={pageRows.length > 0 && pageRows.every((r) => selected.includes(r.id))}
+              pageSome={pageRows.some((r) => selected.includes(r.id))}
+              // 游标分页没有 total：非空时如实写「总数未知」；空列表才是真的 0
+              visibleCount={pageRows.length} totalCount={!loading && rows.length === 0 ? 0 : null}
+              busy={selAllBusy}
+              onToggle={(on) => pickVisible(on)}
+              onPickVisible={(on) => pickVisible(on)}
+              onSelectAll={() => void selectAllData()} />
+          ),
         } : undefined}
         locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={failed
             ? (inRecycled ? "回收站没取到，以上方的加载失败提示为准" : "用例没取到，以上方的加载失败提示为准")
             : (inRecycled ? "回收站是空的" : "还没有用例")} /> }}
         columns={[
-          { title: "用例", dataIndex: "name", render: (v: string) => <Typography.Text data-testid="case-row">{v}</Typography.Text> },
+          { title: "用例", dataIndex: "name", render: (v: string, r: CaseRow) => (
+            <Space size={4}>
+              <Typography.Text data-testid="case-row">{v}</Typography.Text>
+              {/* D333：行内关注星。回收站视图也画（功能用例 D234 同口径）：回收站列表行同样
+                  带 followed，后端 api_case_follow/unfollow 也不判回收站——不画就等于把星冻住。
+                  「我关注的」开关仍只在正常视图出现（那是视图轴，不是每行的事）。 */}
+              {canUpdate && (
+                <Button type="text" size="small" data-testid={"case-follow-" + r.id}
+                  data-followed={r.followed ? "1" : "0"}
+                  aria-label={r.followed ? "取消关注" : "关注"}
+                  onClick={() => void toggleFollow(r)}
+                  icon={<StarOutlined
+                    style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+              )}
+            </Space>
+          ) },
           { title: "优先级", dataIndex: "priority", width: 80, render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
           { title: "覆盖", key: "over", width: 140, render: (_: unknown, r: CaseRow) => {
               const keys = OVERLAY_KEYS.filter((k) => k in (r.request ?? {}));
@@ -495,6 +728,13 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
                 : <Typography.Text type="secondary">—</Typography.Text>
             ) },
           { title: "追加断言", key: "as", width: 88, render: (_: unknown, r: CaseRow) => `${(r.assertions ?? []).length} 条` },
+          // D356：提取器数量单独一列，不并进「追加断言」那一格。两件事的失败方式不同
+          //（断言没过 = 结论不对；提取没取到 = 后面每一步拿空值），挤在一格里就说不清是哪一类。
+          { title: "提取器", key: "ex2", width: 80, render: (_: unknown, r: CaseRow) => (
+              (r.extractors ?? []).length > 0
+                ? <Tag color="cyan" data-testid="case-extractor-tag">{(r.extractors ?? []).length} 条</Tag>
+                : <Typography.Text type="secondary" data-testid="case-extractor-none">—</Typography.Text>
+            ) },
           { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
               r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
             ) },
@@ -510,6 +750,12 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
                 {!inRecycled && canDebug && (
                   <Button size="small" icon={<BugOutlined />} data-testid="case-debug" loading={debugging === r.id}
                     onClick={() => void debugOne(r)}>调试</Button>
+                )}
+                {/* D365：转压测——搬请求面、如实回显丢弃清单（性能域无
+                    params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。 */}
+                {!inRecycled && canPerfCreate && r.effective_request && (
+                  <Button size="small" type="link" data-testid={"case-convert-perf-" + r.id}
+                    onClick={() => void openConvert(r)}>转压测</Button>
                 )}
                 {!inRecycled && canUpdate && (
                   <Button size="small" type="text" icon={<EditOutlined />} data-testid="case-edit"
@@ -577,10 +823,79 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             </Space>
           )}
           <RequestEditor value={draft} onChange={editDraft} testIdPrefix="case"
-            assertLabel="追加断言" assertHint={"这些断言排在接口 " + inherited.length + " 条断言之后一起判定"} />
+            assertLabel="追加断言" assertHint={"这些断言排在接口 " + inherited.length + " 条断言之后一起判定"}
+            extractors={extractors} onExtractorsChange={setExtractors}
+            extractHint="拿到响应后按顺序取变量：任一条取不到，本次一步都不写回变量表，该步判失败（与场景里的「提取变量」步骤同一口径）。" />
         </Space>
         </div>
       </Modal>
+      {/* D332 批量执行结果：通过/未通过/失败逐条各说各话。
+          failed 为空时也给一条「全部通过」的结论，别让弹窗看起来像漏了内容。 */}
+      <Modal open={batchResult !== null} onCancel={() => setBatchResult(null)} destroyOnHidden
+        width={620} centered title="批量执行结果" footer={(
+          <Button data-testid="case-batch-run-close" onClick={() => setBatchResult(null)}>关闭</Button>
+        )}>
+        {batchResult && (
+          <Space direction="vertical" size={8} style={{ width: "100%" }}>
+            <Typography.Text data-testid="case-batch-run-summary">
+              共 {batchResult.runs.length + batchResult.failed.length} 条：
+              执行 {batchResult.runs.length} 条（通过{" "}
+              {batchResult.runs.filter((r) => r.passed).length} 条）
+              {batchResult.failed.length > 0 ? "，未执行 " + batchResult.failed.length + " 条" : ""}
+            </Typography.Text>
+            {batchResult.runs.map((r) => (
+              <div key={r.run_id} data-testid="case-batch-run-row">
+                <Tag color={r.passed ? "green" : "orange"}>{r.passed ? "通过" : "未通过"}</Tag>
+                <Typography.Text>{nameOf(r.case_id)}</Typography.Text>
+                <Typography.Text type="secondary">
+                  {" "}{r.status === null ? "无响应" : "HTTP " + r.status}
+                </Typography.Text>
+              </div>
+            ))}
+            {batchResult.failed.map((f) => (
+              <Alert key={f.case_id} type="warning" showIcon data-testid="case-batch-run-failed"
+                message={nameOf(f.case_id) + "：未执行"} description={f.message} />
+            ))}
+          </Space>
+        )}
+      </Modal>
+
+      {/* D365：转压测回执。搬不动的字段摊开给用户看（params/auth/assertions/提取器/数据集），
+          不假装搬全了。源用例无 params/auth 时 discarded 可能为空。 */}
+      <Modal open={convertOut !== null || convertBusy} destroyOnHidden width={560} centered
+        title={"转压测" + (convertSrc ? " · " + convertSrc : "")}
+        footer={<Button data-testid="case-convert-close" onClick={() => { setConvertOut(null); setConvertSrc(null); }}>关闭</Button>}>
+        <div data-testid="case-convert-modal">
+          {convertOut ? (
+            <Space direction="vertical" size={8} style={{ width: "100%" }}>
+              <Typography.Text data-testid="case-convert-case">
+                已生成性能用例「{convertOut.perf_case.name}」（源：{convertOut.source.name}）
+              </Typography.Text>
+              {convertOut.discarded.length > 0 ? (
+                <div data-testid="case-convert-discarded">
+                  <Typography.Text type="secondary">搬不动、未进性能用例：</Typography.Text>
+                  <ul style={{ margin: "6px 0", paddingLeft: 18 }}>
+                    {convertOut.discarded.map((d, i) => (
+                      <li key={i} data-testid={"case-convert-discard-" + i} style={{ fontSize: 12 }}>
+                        <Tag style={{ marginRight: 6 }}>{d.field}</Tag>{d.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <Typography.Text type="success">请求面已完整搬入，无丢弃项。</Typography.Text>
+              )}
+            </Space>
+          ) : convertBusy ? (
+            <Typography.Text type="secondary" data-testid="case-convert-pending">正在转出……</Typography.Text>
+          ) : (
+            <Typography.Text type="secondary" data-testid="case-convert-empty">
+              转出未成功（见上方提示），可关闭后重试。
+            </Typography.Text>
+          )}
+        </div>
+      </Modal>
+
       {/* 彻底删除（§11.4.18）：不可逆，手输用例名；服务端同样硬校验，不靠前端拦 */}
       <Modal open={purge !== null} onCancel={() => setPurge(null)} destroyOnHidden width={560} centered
         title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
