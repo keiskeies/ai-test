@@ -427,6 +427,15 @@ cd ../backend
 .venv/Scripts/python.exe scripts/migrate_dev.py              # ⑧ 开发库对齐 head
 ```
 
+> **① pytest 用哪枚库**：`backend/tests/conftest.py` 固定用 `testpilot_pytest`（可用 `TP_TEST_SCHEMA`
+> 覆盖），**会话开始先 DROP 再 CREATE**，所以每次都是全新库，跑完 finalizer 再删一次。
+> 旧口径是 `testpilot_t<HHMMSS>` 每会话新建——删库写在 finalizer 里，Ctrl+C / 关终端 / 后台任务被
+> 超时杀掉都会跳过它，20 天在 192.168.1.5 上攒出 100 个库（88 枚 `testpilot_t<HHMMSS>` + 12 枚一次性
+> 夹具）、6802 张表——整台实例当时 8168 张表，76% 是这些残留，`innodb_file_per_table` 下就是 6800 多个
+> `.ibd` 文件。2026-12-03 已全部回收（`testpilot` dev 库与 `testpilot_e2e` 保留）并把库名钉死。
+> 因为现在会 `DROP DATABASE`，fixture 里有守卫：库名必须带 `testpilot_` 前缀且不等于 `.env` 的
+> dev 库，否则直接 `RuntimeError` 拒绝启动——`TP_TEST_SCHEMA=testpilot` 试一下就能看到。
+
 > **`pnpm audit:debt` 不是第九道门禁**，是 [`web/scripts/audit-test-debt.mjs`](web/scripts/audit-test-debt.mjs)
 > 的入口：它算三个数——零测试 import 的生产文件、有 `export default` 却没被测试接走的、
 > 以及测试/e2e 里零引用的 `data-testid`。**README 与计划里这类数字只能由它产出**：
