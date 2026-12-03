@@ -19,7 +19,9 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const BACKEND_PLAN_SCH = join(HERE, "../../../backend/app/modules/testplan/schemas.py");
 const BACKEND_GRAPH = join(HERE, "../../../backend/app/modules/scenario/graph.py");
 const BACKEND_EXEC_SVC = join(HERE, "../../../backend/app/modules/execution/services.py");
-const PAGE_PLAN = join(HERE, "../pages/planDetail.tsx");
+// 2026-12-03：LINK_TYPE_ORDER 随 planDetail 拆分迁到 planDetail/cells.tsx。
+// 契约跟着常量走，不是跟着"页面文件"走——读旧路径会拿到空集合，那才是最坏的结果（恒绿）。
+const PAGE_PLAN = join(HERE, "../pages/planDetail/cells.tsx");
 const PAGE_WORKBENCH = join(HERE, "../pages/workbench.tsx");
 
 function read(path: string, who: string): string {
@@ -33,7 +35,7 @@ function read(path: string, who: string): string {
 const planSch = read(BACKEND_PLAN_SCH, "后端 testplan/schemas.py");
 const graph = read(BACKEND_GRAPH, "后端 scenario/graph.py");
 const execSvc = read(BACKEND_EXEC_SVC, "后端 execution/services.py");
-const planPage = read(PAGE_PLAN, "前端 pages/planDetail.tsx");
+const planPage = read(PAGE_PLAN, "前端 pages/planDetail/cells.tsx");
 const workbenchPage = read(PAGE_WORKBENCH, "前端 pages/workbench.tsx");
 
 /** 后端 `NAME = ("a", "b")` / `NAME = frozenset({"a", "b"})` / `NAME: Final = {...}` 都收。
@@ -69,7 +71,7 @@ const E_PATTERN = backendPattern(execSvc, "SUBJECT_TYPE_PATTERN");
 
 describe("subject_type 三簇：前端抄本与后端权威集合相等（D364）", () => {
   it("A 簇｜计划详情的类型页签 = PLAN_LINK_SUBJECT_TYPES 全集（少一个=那类用例在页面上选不到）", () => {
-    const order = frontendList(planPage, "LINK_TYPE_ORDER", "planDetail.tsx");
+    const order = frontendList(planPage, "LINK_TYPE_ORDER", "planDetail/cells.tsx");
     // 顺序也钉：这是「展示序」，后端加一类时前端要显式排位次，不能让新类型随机插在某处。
     expect([...order].sort()).toEqual([...A_PLAN].sort());
     expect(new Set(order).size, "页签重复会出现两个同名过滤项").toBe(order.length);
@@ -80,7 +82,7 @@ describe("subject_type 三簇：前端抄本与后端权威集合相等（D364�
   });
 
   it("A 簇｜页签序与权威同长（加一类要同时改两处，否则新用例排不进计划页签）", () => {
-    expect(frontendList(planPage, "LINK_TYPE_ORDER", "planDetail.tsx").length).toBe(A_PLAN.length);
+    expect(frontendList(planPage, "LINK_TYPE_ORDER", "planDetail/cells.tsx").length).toBe(A_PLAN.length);
   });
 
   it("R 簇｜stepTypes.REF_KINDS = graph.REF_KINDS（抄本少一个=导入导出静默丢步骤）", () => {

@@ -16,7 +16,13 @@ import {
 // D318：叶子与项目应用开关的对应关系用到开关键的类型（只取类型，状态在 store 里）。
 import type { AppFlagKey } from "../shared/projectApps";
 
-export type Leaf = { key: string; label: string; testid: string; to?: string; note?: string; icon: ReactNode };
+export type LeafAction = "pilot";
+export type Leaf = {
+  key: string; label: string; testid: string; to?: string; note?: string; icon: ReactNode; hidden?: boolean;
+  /** 没有落点路由、点下去只做一件事的叶子（2026-12-04：Pilot 已是全局悬浮窗，不再是一页）。
+   *  与 `to` 互斥；两者都没有的叶子是「未开放项」，走 disabled。 */
+  action?: LeafAction;
+};
 export type Group = { key: string; label: string; icon: ReactNode; children: Leaf[] };
 /** ProLayout 的 route 项（只写我们用到的字段）。 */
 export type RouteItem = { path: string; name: ReactNode; icon?: ReactNode; children?: RouteItem[] };
@@ -31,7 +37,7 @@ export const MENU: Group[] = [
     icon: <TeamOutlined />,
     children: [
       { key: "home", label: "项目与工作台", testid: "nav-home", to: "/", icon: <ProjectOutlined /> },
-      { key: "bench", label: "Pilot 试验台", testid: "nav-bench", to: "/bench", icon: <ExperimentOutlined /> },
+      { key: "bench", label: "Pilot 试验台", testid: "nav-bench", action: "pilot", icon: <ExperimentOutlined /> },
     ],
   },
   {
@@ -113,27 +119,25 @@ export const MENU: Group[] = [
       { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined /> },
       // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
       { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined /> },
-      // D296：版本视图（只读横切：这个版本里有什么，卡片直达已筛好的列表）。
-      { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined /> },
       // D270：组织是平台级分组层，不依赖当前项目——独立成页，组织管理员（非系统管理员）
       // 也有入口；此前只挂在设置页的系统管理员 Tab 下，组织管理员界面是死路。
       { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined /> },
       { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
-      // 2026-11-26：模型配置独立成页（原「项目与成员」里的一个 Tab）。它管的是全站网关与
-      // 默认位，不随当前项目变——放在这里与 MCP / Skills 同类（平台级治理面）。
-      { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined /> },
-      // 2026-12-02：服务集成 / 资源池 / 插件管理从「集成与资源」Tab 拆成独立页（MS 同为独立菜单项）。
-      { key: "integrations", label: "服务集成", testid: "nav-integrations", to: "/integrations", icon: <NodeIndexOutlined /> },
-      { key: "resource-pools", label: "资源池", testid: "nav-resource-pools", to: "/resource-pools", icon: <HddOutlined /> },
-      { key: "plugins", label: "插件管理", testid: "nav-plugins", to: "/plugins", icon: <BoxesOutlined /> },
-      { key: "mcp", label: "MCP 服务", testid: "nav-mcp", to: "/settings/mcp", icon: <ToolOutlined /> },
-      { key: "skills", label: "Skills", testid: "nav-skills", to: "/settings/skills", icon: <SparklesOutlined /> },
-      { key: "notify", label: "通知渠道", testid: "nav-notify", to: "/notify/channels", icon: <BellOutlined /> },
-      // 系统参数（平台级基础配置）：与通知渠道同口径，非系统管理员不留恒 403 的入口。
-      { key: "sysparams", label: "系统参数", testid: "nav-sysparams", to: "/settings/system-parameters", icon: <ToolOutlined /> },
       // 2026-12-02：平台用户 / 审计日志从「项目与成员」Tab 拆成独立页（MS 同为系统设置独立入口）。
       { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined /> },
-      { key: "audit-logs", label: "审计日志", testid: "nav-audit-logs", to: "/system/audit-logs", icon: <FileTextOutlined /> },
+      // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏（16 项把 900px 视口撑成两屏），
+      // 统一从「项目设置 → 平台管理」二级导航进入。路由保留，直访与深链不变。
+      { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
+      { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined />, hidden: true },
+      { key: "integrations", label: "服务集成", testid: "nav-integrations", to: "/integrations", icon: <NodeIndexOutlined />, hidden: true },
+      { key: "resource-pools", label: "资源池", testid: "nav-resource-pools", to: "/resource-pools", icon: <HddOutlined />, hidden: true },
+      { key: "plugins", label: "插件管理", testid: "nav-plugins", to: "/plugins", icon: <BoxesOutlined />, hidden: true },
+      { key: "mcp", label: "MCP 服务", testid: "nav-mcp", to: "/settings/mcp", icon: <ToolOutlined />, hidden: true },
+      { key: "skills", label: "Skills", testid: "nav-skills", to: "/settings/skills", icon: <SparklesOutlined />, hidden: true },
+      { key: "notify", label: "通知渠道", testid: "nav-notify", to: "/notify/channels", icon: <BellOutlined />, hidden: true },
+      // 系统参数（平台级基础配置）：与通知渠道同口径，非系统管理员不留恒 403 的入口。
+      { key: "sysparams", label: "系统参数", testid: "nav-sysparams", to: "/settings/system-parameters", icon: <ToolOutlined />, hidden: true },
+      { key: "audit-logs", label: "审计日志", testid: "nav-audit-logs", to: "/system/audit-logs", icon: <FileTextOutlined />, hidden: true },
     ],
   },
 ];
@@ -222,12 +226,16 @@ export function menuRoutes(isSysAdmin: boolean,
                            appEnabled?: (key: AppFlagKey) => boolean): RouteItem[] {
   return MENU.map((g): RouteItem | null => {
     const children = g.children
+      // 2026-12-03：平台治理页移入「项目设置 → 平台管理」二级导航（hidden），不再平铺侧栏。
+      .filter((l) => !l.hidden)
       // D165 §11.5.1「按钮级权限点隐藏(非禁用)」：通知渠道是平台级配置，非系统管理员留入口
       // 只会引入恒 403 的页。路由本身不藏：直访仍进得去，页面给诚实空态。
       .filter((l) => !PLATFORM_ONLY.has(l.key) || isSysAdmin)
       .filter((l) => !appEnabled || !LEAF_APP[l.key] || appEnabled(LEAF_APP[l.key]))
       .map((l) => ({
-        path: l.to ?? "/_disabled/" + l.key,
+        // 三种落点：有路由 → 真路由；只有动作 → 伪路径 `/_action/<key>`（menuItemRender 拦下）；
+        // 两者都没有 → `/_disabled/<key>` 的未开放项。伪路径都不会命中真实路由。
+        path: l.to ?? (l.action ? "/_action/" + l.key : "/_disabled/" + l.key),
         icon: l.icon,
         // 未开放项走 antd 原生 disabled：整行（图标+文字）降到 disabled 态、光标 not-allowed，
         // 不靠 hover 才知道它点不动（2026-11-22 审计：此前 text-2/opacity1 与可用项无差别）。

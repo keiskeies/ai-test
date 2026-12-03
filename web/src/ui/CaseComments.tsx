@@ -1,6 +1,7 @@
+import EmptyState from "./EmptyState";
 // 功能用例评论卡（D197）：两层嵌套；仅创建人可编辑/删除。
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Input, Modal, Space, Typography, message } from "antd";
+import { Button, Empty, Input, Space, Typography, message, Modal } from "antd";
 import { functionalApi, type CaseComment } from "../api/functional";
 import { fmtTime } from "../shared/timefmt";
 
@@ -120,7 +121,7 @@ export default function CaseComments({ projectId, caseId, meId, canWrite }: {
           <Button size="small" type="link" onClick={() => setReplyTo(null)}>取消</Button>
         </Typography.Text>
       )}
-      {items.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有评论" /> : (
+      {items.length === 0 ? <EmptyState compact title="还没有评论" /> : (
         <div>{items.map((c) => (
           <Node key={c.id} c={c} projectId={projectId} meId={meId} canWrite={canWrite}
             onReply={setReplyTo} onChanged={() => void load()} />

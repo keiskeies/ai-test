@@ -93,4 +93,25 @@ describe("波纹残留契约", () => {
       .filter((line) => /display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0/.test(line));
     expect(rules, "wave 要在 ConfigProvider 层关掉；在 CSS 里藏只会留下占位的空节点").toEqual([]);
   });
+
+  // 波纹之外还有一套**长得像**的东西：浮层关闭时 rc-trigger 把焦点送回触发按钮，
+  // 按钮因此命中 :focus-visible，出现 3px 描边（浅色 #ABD9C7、暗色 #2C5443，offset 1）。
+  // 2026-12-03 全站复查实测三条路径：鼠标点普通按钮不出环、点 X 关抽屉不出环、
+  // Esc 关抽屉与点 Popconfirm「取消」会出环。
+  //
+  // 业主当天裁定**保留**：它是键盘用户关掉弹层后唯一的「我在哪」线索，点任意空白即消失，
+  // 比当初那个 30×30 的波纹方块轻得多。所以这里反过来钉一条——不许有人为了一眼清爽
+  // 用 `outline: none` 把它全局砍掉。真要豁免某一处，在下面的白名单里写明理由。
+  it("焦点环不许用 CSS 砍掉（键盘用户的唯一定位线索）", () => {
+    const css = read(join(SRC, "styles.css"));
+    // 先剥注释再扫：样式表里正解释「为什么不能关」，注释里那句 `outline: none` 不是声明
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    // 按规则块扫：`outline: none` 常常单独成行，逐行匹配会看不到选择器里的 focus
+    const blocks = stripped.match(/[^{}]+\{[^}]*\}/g) ?? [];
+    const offenders = blocks
+      .filter((b) => /focus/i.test(b.slice(0, b.indexOf("{"))))
+      .filter((b) => /outline\s*:\s*(none|0)\b/.test(b))
+      .map((b) => b.slice(0, b.indexOf("{")).trim());
+    expect(offenders, "焦点环是有意保留的（见本文件注释）；要关某处请在此白名单里写明理由").toEqual([]);
+  });
 });

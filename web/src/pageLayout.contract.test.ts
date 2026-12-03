@@ -247,7 +247,12 @@ describe("卡体内的脚注（详情页）：与列表页同一排", () => {
   // 详情页的表住在 Card 里，卡底脚注没有「跳到页面底色上」的病，
   // 但曾是「居中页码一行 + 脚注另起一行」：卡体里多花一行，两句话拉成两段。
   // 现在与列表页共用 .tp-cardfoot（脚注左格、页码居中）。
-  const DETAIL = ["planDetail.tsx", "planReportDetail.tsx"];
+  // 2026-12-03 C1c：三个带表的页签（关联用例 / 计划缺陷 / 计划报告）从 planDetail.tsx
+  // 抽成 planDetail/*Tab.tsx。卡体脚注跟着卡走——契约跟着「哪张卡里有表」走，不是跟着
+  // 文件名走：只钉页体文件会让这条规则在页体清空后**恒真**，那是最坏的绿。
+  // 页体本身（planDetail.tsx）已不含表卡，因此不在这条规则的范围里。
+  const DETAIL = ["planDetail/linksTab.tsx", "planDetail/bugsTab.tsx",
+    "planDetail/reportsTab.tsx", "planReportDetail.tsx"];
   it("详情页卡体不再用「居中页码 + 脚注另起一行」", () => {
     for (const file of DETAIL) {
       const s = src(file);

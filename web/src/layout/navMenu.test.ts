@@ -21,7 +21,7 @@ function groupTitles(routes: ReturnType<typeof menuRoutes>): string[] {
 
 describe("开关筛子只动受它管的叶子", () => {
   it("全开时的叶子集合 == MENU 全集（正对照：谓词与筛子本身不会吃掉东西）", () => {
-    const all = MENU.reduce((n, g) => n + g.children.length, 0);
+    const all = MENU.reduce((n, g) => n + g.children.filter((l) => !l.hidden).length, 0);
     expect(pathsOf(menuRoutes(true, ALL_ON)).size).toBe(all);
   });
 
@@ -51,7 +51,7 @@ describe("开关筛子只动受它管的叶子", () => {
   });
 
   it("谓词缺省（不传）= 一律显示：菜单在开关还没读到时该画全", () => {
-    const all = MENU.reduce((n, g) => n + g.children.length, 0);
+    const all = MENU.reduce((n, g) => n + g.children.filter((l) => !l.hidden).length, 0);
     expect(pathsOf(menuRoutes(true)).size).toBe(all);
   });
 

@@ -228,6 +228,14 @@ describe("列设置本地持久化", () => {
     expect(applyColumnPrefs(cols, null)).toBe(cols);   // 没设置时原样返回，不复制
   });
 
+  it("pinned：左/右固定落到列对象上（未钉的列保持原样）", () => {
+    const cols = [{ key: "a", render: () => null }, { key: "b", render: () => null }, { key: "c", render: () => null }];
+    const out = applyColumnPrefs(cols as never[], { hidden: [], pinned: { left: ["b"], right: ["c"] } }) as Array<{ key: string; fixed?: string }>;
+    expect(out.find((c) => c.key === "b")?.fixed).toBe("left");
+    expect(out.find((c) => c.key === "c")?.fixed).toBe("right");
+    expect(out.find((c) => c.key === "a")?.fixed).toBeUndefined();
+  });
+
   it("没有 key 的列一律保留（无 key = 选择/操作列，页面上没有它的开关）", () => {
     const render = () => null;
     const cols = [{ render }, { key: "name", render }];

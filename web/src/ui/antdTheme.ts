@@ -246,7 +246,10 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       colorBgMask: t.mask,
       boxShadow: t.shadow.s2,
       boxShadowSecondary: t.shadow.s3,
-      borderRadius: t.radius.md,
+      // 控件圆角走 lg(6)。此前这里是 md(5)，而下面那行注释写的是「控件 6」——文档与
+      // 实装差 1px，差值小到没人报，但按钮 5、卡片 8、浮层 10 三档并存时，同一屏里
+      // 圆角的节奏是乱的（W6 收口：控件 6 / 卡片 8 / 浮层 10，正好三档）。
+      borderRadius: t.radius.lg,
       borderRadiusLG: t.radius.lg,
       borderRadiusSM: t.radius.sm,
       fontSize: t.fontSize.base,
@@ -264,7 +267,7 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         bodyBg: t.bg.layout,
         siderBg: t.bg.container,
         headerHeight: metrics.topbarH,
-        headerPadding: "0 16px",
+        headerPadding: "0 24px",
       },
       Menu: {
         itemHeight: 32,
@@ -279,24 +282,26 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         iconSize: 16,
       },
       Card: {
-        borderRadiusLG: t.radius.lg,
-        paddingLG: 16,
-        headerFontSize: t.fontSize.base,
-        headerHeight: 42,
+        // 圆角对齐 .tp-card（radius-xl = 10）：卡片 10 / 控件 6 / 浮层 12 三档。
+        borderRadiusLG: t.radius.xl,
+        paddingLG: 20,
+        headerFontSize: t.fontSize.lg,
+        headerHeight: 48,
         colorBorderSecondary: t.border,
+        // 卡片默认 outlined 只画描边；boxShadowTertiary 给 shadow="always" 的卡用，
+        // 这里一起收口，避免个别页自己写 boxShadow。
+        boxShadowTertiary: t.shadow.s1,
       },
       Table: {
         headerBg: t.bg.tableHead,
-        // 表头是「列名」不是说明文字：用 text-1 并与正文同为 600 字重（CSS 补），
-        // 原来吃 text-2 且 400，一屏里最弱的一行恰好是最需要扫读的一行。
-        headerColor: t.text[1],
+        // 表头是「列名」：12/500 text-3（页码/元信息同一档），与正文拉开权重。
+        headerColor: t.text[3],
         rowHoverBg: t.bg.hover,
         borderColor: t.split,
         headerSplitColor: t.split,
-        // 全站表格跑 size="small"（AdminTable 写死），所以真正生效的是 SM 这一组：
-        // 纵向 7 让 13px 正文 + 图标仍有一口气，横向保 12 与表头文字不贴边。
-        // 基础/MD 两组留给个别显式传 size 的表格，避免那边回落到 antd 默认 16/8。
-        cellPaddingBlockSM: 7,
+        // 2026-12-03 产品化改版：默认密度从 SM 提到 MD——单行行高 = 13/20 + 10×2 = 40。
+        // 双行单元格由 styles.css 的 `td:has(.tp-cell)` 收到 6px 上下，得到 48。
+        cellPaddingBlockSM: 8,
         cellPaddingInlineSM: 12,
         cellPaddingBlockMD: 10,
         cellPaddingInlineMD: 12,
@@ -311,6 +316,9 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         horizontalItemGutter: 20,
       },
       Button: {
+        // 深色实心按钮是提亮底（绿 #52B391 / 红 #F08B84），白字只有 2.4:1——
+        // 深色下改用深墨字（t.func.onDanger 即「实心按钮该有的读法」）。
+        colorTextLightSolid: t.func.onDanger,
         primaryShadow: "none",
         defaultShadow: "none",
         dangerShadow: "none",
@@ -337,7 +345,11 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
       Dropdown: { borderRadiusLG: t.radius.lg },
       Drawer: { paddingLG: metrics.pagePad },
       Modal: { borderRadiusLG: t.radius.xxl, paddingContentHorizontalLG: 24 },
-      Pagination: { itemActiveBg: t.bg.selected },
+      Pagination: {
+        itemActiveBg: t.bg.selected,
+        // 页码块是控件不是卡片：跟按钮同档 6，此前吃全局 5，与旁边的「刷新」按钮差 1px。
+        borderRadius: t.radius.lg,
+      },
       Tag: { defaultBg: t.tag.default.bg, defaultColor: t.tag.default.fg },
       Segmented: { itemSelectedBg: t.bg.container, trackBg: t.bg.layout },
       Descriptions: { labelBg: t.bg.layout },

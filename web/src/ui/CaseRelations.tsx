@@ -1,9 +1,13 @@
 // 功能用例前后置关系卡（D197）：前置/后置列表 + 添加/删除。
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Modal, Select, Space, Tag, Typography, message } from "antd";
+import {
+  Button, Empty, Select, Space, Tag, Typography, message,
+} from "antd";
 import { PlusOutlined } from "./icons";
+import EmptyState from "./EmptyState";
 import { functionalApi, type CaseRelationItem, type CaseRelations, type CaseRow } from "../api/functional";
 import { ApiErr } from "../api/client";
+import ModalShell from "./ModalShell";
 
 export default function CaseRelations({ projectId, caseId, canEdit }: {
   projectId: string;
@@ -83,11 +87,11 @@ export default function CaseRelations({ projectId, caseId, canEdit }: {
         {group(rel.predecessors, "前置", "predecessor")}
         {group(rel.successors, "后置", "successor")}
         {rel.predecessors.length === 0 && rel.successors.length === 0 && !canEdit && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有前后置关系" />
+          <EmptyState compact title="没有前后置关系" />
         )}
       </Space>
 
-      <Modal open={open} onCancel={() => setOpen(false)} centered width={560}
+      <ModalShell open={open} onCancel={() => setOpen(false)} centered size="md"
         title="添加前后置关系" okText="添加" cancelText="取消"
         okButtonProps={{ loading: busy, disabled: !target }} onOk={() => void submit()}>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -99,7 +103,7 @@ export default function CaseRelations({ projectId, caseId, canEdit }: {
             options={candidates.map((c) => ({ value: c.id, label: c.num + " " + c.name }))} />
           {err && <Typography.Text type="danger">{err}</Typography.Text>}
         </Space>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

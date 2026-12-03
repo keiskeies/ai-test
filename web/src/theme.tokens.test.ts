@@ -178,7 +178,7 @@ describe("手抄 Token 棘轮（只减不增）", () => {
       'const a = "#2BA47D"; // 注释里的 #1D7257 不计',
       'const url = "https://example.com/x"; /* 块注释 #2BA47D',
       "   跨行也算注释 #9A6404 */",
-      'const b = { color: "#2BA47D", shadow: "0 12px 32px rgba(16,24,40,.14)" };',
+      'const b = { color: "#2BA47D", shadow: "0 16px 40px rgba(16,24,40,.16)" };',
       // JSX 裸文本里的 URL：它在引号之外，靠 `:` 前缀那条判断才不会被误剥。
       "return <Text>文档见 https://ant.design/components/alert 与 #1D7257</Text>;",
     ].join("\n");

@@ -6,11 +6,13 @@ import { useMemo, type ReactNode } from "react";
 import { Alert, Button, Empty, Space, Tag, Typography } from "antd";
 import DebugPanel, { type DebugResult } from "../api/DebugPanel";
 import { CloseOutlined } from "./icons";
+import EmptyState from "./EmptyState";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
 import { STATUSES } from "../shared/runVocab";
 import { assertionRows, cmdRows, shotsByStep, DEBUG_ROW } from "./debugRows";
 import { useResizableDrawer } from "./useResizableDrawer";
 import { useEffect, useState } from "react";
+import ScrollArea from "./ScrollArea";
 
 /** UI / ADB 运行回执的共同字段（mode/device 是 ADB 专属，由 headerExtras 传入）。 */
 export interface CaseDebugResult {
@@ -79,7 +81,7 @@ function ShotImg({ runId, name, projectId, testId }: {
   if (!url) return <Typography.Text className="tp-text-sm" type="secondary">截图加载中…</Typography.Text>;
   return (
     <img data-testid={testId} src={url} alt={name}
-      style={{ maxWidth: 260, maxHeight: 150, border: "1px solid var(--tp-border)", borderRadius: 4 }} />
+      style={{ maxWidth: 260, maxHeight: 150, border: "1px solid var(--tp-border)", borderRadius: "var(--tp-radius-sm)" }} />
   );
 }
 
@@ -162,14 +164,14 @@ export default function CaseDebugPanel({
           <Alert type="error" showIcon message="调试没有发起" description={error} />
         </div>
       )}
-      <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
+      <ScrollArea fill label="调试输出">
         {running && (
           <Typography.Text type="secondary" style={{ display: "block", padding: 12 }}>
             {c.runningText}
           </Typography.Text>
         )}
         {!running && !result && !error && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={c.emptyText} style={{ marginTop: 24 }} />
+          <EmptyState compact title={c.emptyText} />
         )}
         {result && !running && (
           <div style={{ padding: 8 }}>
@@ -213,7 +215,7 @@ export default function CaseDebugPanel({
             {assertResult && <DebugPanel result={assertResult} />}
           </div>
         )}
-      </div>
+      </ScrollArea>
     </div>
   );
 }

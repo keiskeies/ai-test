@@ -29,6 +29,8 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import Shell from "./shell";
+import { menuRoutes } from "./navMenu";
+import PlatformHub from "../settings/PlatformHub";
 
 // ProLayout 用 matchMedia 判断断点；jsdom 没有 matchMedia，桌面断点查询会落到「移动端」,
 // 侧栏菜单整棵不渲染（实测：nav-mcp/nav-plans 找不到，而真浏览器 1440 一切正常）。
@@ -79,6 +81,17 @@ async function openUserMenu() {
   const trigger = screen.getAllByTestId("user-menu").at(-1)!;
   fireEvent.click(trigger);
   return screen.findByTestId("menu-change-password", {}, { timeout: 2000 });
+}
+
+/** 手风琴（2026-12-03）：非当前组默认收起。按分组标题展开，再断言组内叶子。 */
+async function openGroup(label: string): Promise<void> {
+  const titles = await screen.findAllByText(label);
+  const title = titles
+    .map((el) => el.closest(".ant-menu-submenu-title") as HTMLElement | null)
+    .find((el): el is HTMLElement => Boolean(el));
+  if (!title) throw new Error(`找不到侧栏分组：${label}`);
+  if (!title.parentElement?.classList.contains("ant-menu-submenu-open")) fireEvent.click(title);
+  await waitFor(() => expect(title.parentElement?.classList.contains("ant-menu-submenu-open")).toBe(true));
 }
 
 async function fill(pwOld: string, pwNew: string, pwConfirm: string) {
@@ -209,26 +222,29 @@ describe("ChangePasswordModal 校验与提交", () => {
 });
 
 describe("二期模块入口已翻真", () => {
-  it("nav-mcp / nav-skills 都不是灰条，点了分别落到 /settings/mcp 与 /settings/skills", async () => {
+  it("MCP / Skills 不再平铺侧栏，改从「项目设置 → 平台管理」进入；直访路由仍可达", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    render(
-      <MemoryRouter initialEntries={["/"]}>
+    const { unmount } = render(
+      <MemoryRouter initialEntries={["/settings/mcp"]}>
         <Routes>
-          <Route path="/" element={<Shell />}>
-            <Route path="settings/mcp" element={<div data-testid="mcp-route-probe">/settings/mcp</div>} />
-            <Route path="settings/skills" element={<div data-testid="skills-route-probe">/settings/skills</div>} />
-          </Route>
+          <Route path="/settings/mcp" element={<div data-testid="mcp-route-probe">/settings/mcp</div>} />
         </Routes>
       </MemoryRouter>,
     );
-    // D265/D266：两个入口都已交付（MCP 管理 + Skills 管理都在系统设置里），
-    // 继续钉 disabled/「未开放」就是把已交付说成没交付；入口与断言同批翻。
-    for (const [nav, probe] of [["nav-mcp", "mcp-route-probe"], ["nav-skills", "skills-route-probe"]] as const) {
-      const node = await screen.findByTestId(nav, {}, { timeout: 2000 });
-      expect(node.closest("li")!.className).not.toContain("ant-menu-item-disabled");
-      fireEvent.click(node);
-      expect(await screen.findByTestId(probe, {}, { timeout: 2000 })).not.toBeNull();
-    }
+    // 路由本身不藏（深链/书签仍进得去）。
+    expect(await screen.findByTestId("mcp-route-probe")).not.toBeNull();
+    unmount();
+
+    // 侧栏不再画这两枚（hidden）；入口在平台管理索引页。
+    renderShell();
+    await openGroup("系统设置");
+    await waitFor(() => expect(screen.getByTestId("nav-settings")).not.toBeNull());
+    expect(screen.queryByTestId("nav-mcp")).toBeNull();
+    expect(screen.queryByTestId("nav-skills")).toBeNull();
+    cleanup();
+    render(<MemoryRouter><PlatformHub /></MemoryRouter>);
+    expect(screen.getByTestId("platform-link-/settings/mcp")).not.toBeNull();
+    expect(screen.getByTestId("platform-link-/settings/skills")).not.toBeNull();
   });
 });
 
@@ -243,9 +259,9 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
   it("叶子 enabled、hover 零 Tooltip（旧「未开放」与新自夸都不许有）", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     renderShell();
+    await openGroup("任务中心");
     const node = await screen.findByTestId("nav-plans");
     // 正对照：它确实在菜单里且没有 disabled 类（翻过去 ≠ 摘掉整个入口）
-    await waitFor(() => expect(screen.getByTestId("nav-mcp")).not.toBeNull());
     expect(node).not.toBeNull();
     const item = node.closest("li")!;
     expect(item.className).not.toContain("ant-menu-item-disabled");
@@ -271,42 +287,29 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
         </Routes>
       </MemoryRouter>,
     );
+    await openGroup("任务中心");
     fireEvent.click(await screen.findByTestId("nav-plans", {}, { timeout: 2000 }));
-    expect(await screen.findByTestId("plans-route-probe", {}, { timeout: 2000 })).not.toBeNull();
-  });
+    expect(await screen.findByTestId("plans-route-probe", {}, { timeout: 2000 })).not.toBeNull();  });
 });
 
-// ── D165 nav-notify 按系统管理员身份显隐（§11.5.1 隐藏非禁用）──────────────────
-// 通知渠道是平台级配置：后端 build_ctx（core/service.py:205-213）对非系统管理员恒
-// {"auth:*"} ⇒ 五端点全 403。PROJECT_ADMIN 的 ["*","-system:*"] 盖得住 notify:channel:*，
-// 按项目 perms 画门是假门（demo_pm 看得见入口，进去恒 403）。路由本身不藏（D47 家族）。
-describe("D165 nav-notify：非系统管理员隐藏、系统管理员在场", () => {
-  it("PROJECT_ADMIN（非系统管理员，demo_pm 场景）：侧栏无 nav-notify，其余入口照常在", async () => {
-    useAuth.setState({
-      user: { ...USER, is_system_admin: false },
-      project: { ...READONLY_PROJECT, my_role: "PROJECT_ADMIN", my_perms: ["*", "-system:*"] },
-    });
-    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    renderShell();
-    // 正对照：菜单真的渲染出来了（同组的 settings/cron 在场），不是整棵树没挂
-    await waitFor(() => expect(screen.getByTestId("nav-settings")).not.toBeNull());
-    expect(screen.getByTestId("nav-cron")).not.toBeNull();
-    expect(screen.queryByTestId("nav-notify")).toBeNull();
+// ── 平台治理入口（2026-12-03）：侧栏收敛，10 页统一从设置页「平台管理」进入 ─────────
+// 旧断言钉的是「nav-notify 按身份显隐」。新 IA 下这些页对**所有身份**都不在侧栏，
+// 身份门禁仍在（设置页的 Tab 只对系统管理员显示）。这里钉两件事：
+// ① menuRoutes 不再产出这些叶子（不许悄悄回流）；② 平台管理索引页列出全部入口。
+const PLATFORM_PATHS = [
+  "/models", "/integrations", "/resource-pools", "/plugins", "/settings/mcp", "/settings/skills",
+  "/notify/channels", "/settings/system-parameters", "/system/audit-logs", "/version-view",
+];
+
+describe("平台治理入口：侧栏不再平铺、平台管理索引页承接", () => {
+  it("menuRoutes 不含任何平台治理路径（系统管理员也一样）", () => {
+    const paths = new Set(menuRoutes(true, () => true).flatMap((g) => g.children?.map((c) => c.path) ?? []));
+    for (const p of PLATFORM_PATHS) expect(paths.has(p)).toBe(false);
   });
 
-  it("READONLY（非系统管理员）同样无 nav-notify——门看身份不看项目角色高低", async () => {
-    // beforeEach 即 READONLY + is_system_admin:false
-    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    renderShell();
-    await waitFor(() => expect(screen.getByTestId("nav-settings")).not.toBeNull());
-    expect(screen.queryByTestId("nav-notify")).toBeNull();
-  });
-
-  it("系统管理员：nav-notify 在场（正对照，防「对谁都藏」的镜像假绿）", async () => {
-    useAuth.setState({ user: { ...USER, is_system_admin: true } });
-    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    renderShell();
-    await waitFor(() => expect(screen.getByTestId("nav-notify")).not.toBeNull());
+  it("平台管理索引页列出全部 10 个入口", () => {
+    render(<MemoryRouter><PlatformHub /></MemoryRouter>);
+    for (const p of PLATFORM_PATHS) expect(screen.getByTestId(`platform-link-${p}`)).not.toBeNull();
   });
 });
 
@@ -326,6 +329,7 @@ describe("D318 应用开关关掉后侧栏不留灰条", () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     setFlag("mock.enable", false);
     renderShell();
+    await openGroup("API 测试");
     await waitFor(() => expect(screen.getByTestId("nav-datasets")).not.toBeNull());
     expect(screen.getByTestId("nav-api")).not.toBeNull();
     expect(screen.getByTestId("nav-scene")).not.toBeNull();
@@ -336,11 +340,12 @@ describe("D318 应用开关关掉后侧栏不留灰条", () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     setFlag("ui.test", false);
     const { container } = renderShell();
+    await openGroup("API 测试");
     await waitFor(() => expect(screen.getByTestId("nav-api")).not.toBeNull());
     expect(screen.queryByTestId("nav-ui-elements")).toBeNull();
     expect(screen.queryByTestId("nav-ui-cases")).toBeNull();
     const sider = container.querySelector(".ant-pro-sider")!;
-    const titles = Array.from(sider.querySelectorAll(".ant-menu-item-group-title"))
+    const titles = Array.from(sider.querySelectorAll(".ant-menu-submenu-title"))
       .map((n) => n.textContent);
     expect(titles).not.toContain("UI 测试");
     expect(titles).toContain("API 测试");   // 正对照：筛子照常工作，不是整棵没挂
@@ -350,6 +355,7 @@ describe("D318 应用开关关掉后侧栏不留灰条", () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     setFlag("testplan.enable", false);
     renderShell();
+    await openGroup("任务中心");
     await waitFor(() => expect(screen.getByTestId("nav-task-center")).not.toBeNull());
     expect(screen.getByTestId("nav-runs")).not.toBeNull();
     expect(screen.queryByTestId("nav-plans")).toBeNull();
@@ -361,13 +367,16 @@ describe("D318 应用开关关掉后侧栏不留灰条", () => {
     setFlag("mock.enable", true);
     setFlag("ui.test", true);
     renderShell();
+    await openGroup("API 测试");
     await waitFor(() => expect(screen.getByTestId("nav-mock")).not.toBeNull());
+    await openGroup("UI 测试");
     expect(screen.getByTestId("nav-ui-elements")).not.toBeNull();
   });
 
   it("设置页翻开关（PATCH 成功后的 prime）当场改掉菜单，不用刷新页面", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     renderShell();
+    await openGroup("API 测试");
     expect(await screen.findByTestId("nav-mock")).not.toBeNull();
     // ProjectSettingsTab 保存成功后做的那一件事：primeProjectApp(key, checked)
     setFlag("mock.enable", false);
@@ -410,7 +419,8 @@ describe("项目切换器的空下拉分两条来路（shell.tsx:110-127）", ()
 });
 
 describe("侧栏折叠形态：展开分组 / 折叠只留一级 + 飞层子项", () => {
-  it("展开态是 group：6+ 个分组标题、没有可折叠 submenu（叶子图标与分隔线都在同一轨）", async () => {
+  it("展开态是手风琴：8 枚分组 submenu，只有当前组展开、无 group 标题", async () => {
+    try { localStorage.removeItem("tp_menu_open"); } catch { /* ignore */ }
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
@@ -418,9 +428,13 @@ describe("侧栏折叠形态：展开分组 / 折叠只留一级 + 飞层子项"
     expect(container.querySelector('button[data-testid="sider-toggle"]')).toBeNull();
     expect(screen.getByTestId("sider-toggle").closest(".ant-pro-global-header-logo")).not.toBeNull();
     const sider = container.querySelector(".ant-pro-sider")!;
-    expect(sider.querySelectorAll(".ant-menu-item-group-title").length).toBeGreaterThan(0);
-    expect(sider.querySelectorAll(".ant-menu-submenu").length).toBe(0);
-    expect(sider.querySelector(".ant-pro-base-menu-inline, .ant-menu-inline")).not.toBeNull();
+    // 8 个一级分组；默认只展开当前组（/ 属于「工作台」）。
+    const subs = sider.querySelectorAll(".ant-menu-submenu");
+    expect(subs.length).toBe(8);
+    const open = sider.querySelectorAll(".ant-menu-submenu-open");
+    expect(open.length).toBe(1);
+    expect(open[0].querySelector(".ant-menu-submenu-title")?.textContent).toContain("工作台");
+    expect(sider.querySelectorAll(".ant-menu-item-group-title").length).toBe(0);
   });
 
   it("点顶栏 logo 区后切成 sub：只剩 8 枚一级 submenu、子项不在轨内（靠 hover 飞层）", async () => {

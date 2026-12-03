@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Empty, Space, Tag, Typography, message } from "antd";
 import { PlusOutlined } from "./icons";
+import EmptyState from "./EmptyState";
 import { fileApi, fmtSize, type Attachment } from "../api/filelib";
 import { ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
@@ -70,7 +71,7 @@ export default function Attachments({ projectId, targetType, targetId, canWrite,
       </Space>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 8 }} />}
       {items.length === 0 ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有附件" />
+        <EmptyState compact title="还没有附件" />
       ) : (
         <Space direction="vertical" size={6} style={{ width: "100%" }}>
           {items.map((a) => (

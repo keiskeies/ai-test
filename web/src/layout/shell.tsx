@@ -15,18 +15,22 @@ import { Dropdown, Select, Tooltip, Typography } from "antd";
 // D296：全局版本上下文（顶栏切换器与各列表页共用一份真相）
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { versionApi, type VersionOption } from "../api/version";
-import { MoonOutlined, QuestionCircleOutlined, RobotOutlined, SearchOutlined, SunOutlined, UserOutlined } from "../ui/icons";
+import { QuestionCircleOutlined, RobotOutlined, SearchOutlined, UserOutlined } from "../ui/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
-import type { ProjectOut } from "../auth/store";
-import { get } from "../api/client";
 import CommandPalette from "../components/CommandPalette";
 import ChangePasswordModal from "./ChangePasswordModal";
+// 项目切换与主题开关从本文件搬出（2026-12-04）：Pilot 全幅工作台自带顶栏，要用**同一个**
+// 开关而不是第二份实现。这里改成引用，行为与 testid 一字未动。
+import ProjectSwitcher from "./ProjectSwitcher";
+import ThemeToggle from "./ThemeToggle";
+// 侧栏「Pilot 试验台」叶子不再是路由，而是唤起全局悬浮窗的动作（2026-12-04）。
+// 这里只调它的开窗动作；会话状态与 SSE 都住在 agent/store.ts，与壳层无关。
+import { usePilot } from "../agent/store";
 import { useTheme } from "../ui/themeMode";
 import { metrics, tokensFor } from "../theme";
-import type { ThemePref } from "../ui/themeMode";
 // 菜单树与它的派生（路由表/当前项/面包屑前缀）在 navMenu：面包屑层级必须与侧栏同源。
-import { ROUTES, currentKey, menuRoutes, trailFor } from "./navMenu";
+import { ROUTES, currentKey, leafOf, menuRoutes, trailFor } from "./navMenu";
 import HeaderCrumbs from "./HeaderCrumbs";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
@@ -37,44 +41,7 @@ import { bootstrapSiteUrl, useSiteUrl } from "../api/systemParams";
 import { bootstrapProjectApps, useAppEnabledFn } from "../shared/projectApps";
 
 const SIDER_KEY = "tp_sider_collapsed";
-const THEME_ORDER: ThemePref[] = ["system", "light", "dark"];
-const THEME_LABEL: Record<ThemePref, string> = { system: "跟随系统", light: "浅色", dark: "深色" };
-
-function ProjectSwitcher() {
-  const { project, setProject } = useAuth();
-  const [opts, setOpts] = useState<ProjectOut[]>([]);
-  // 失败要留痕：下拉空了会露 antd 的「暂无数据」——对正在项目里的人说「你没有项目」。
-  const [failed, setFailed] = useState(false);
-  // 列表到货前不能判「当前项目不在这批里」：那一帧会把好的项目也判成失效。
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    get<{ items: ProjectOut[] }>("/projects?size=200")
-      .then((r) => { setFailed(false); setOpts(r.items); })
-      .catch(() => setFailed(true))
-      .finally(() => setLoaded(true));
-  }, [project]);
-  // 快照里的项目不在服务端列表里 = 它已经被删/你已被移出（2026-11-25：顶栏因此显示过
-  // 一串 uuid）。这时不拿 uuid 充当「项目名」，直接说清楚要重选；清快照由 bootstrap 做。
-  const gone = loaded && !!project && !opts.some((o) => o.id === project.id);
-  return (
-    <div data-testid="project-switcher" className="tp-project-switcher">
-      <Select
-        style={{ width: "100%" }}
-        variant="filled"
-        placeholder={gone ? "当前项目已失效，请重新选择" : "选择项目"}
-        value={gone ? undefined : project?.id}
-        options={opts.map((o) => ({ value: o.id, label: o.name }))}
-        notFoundContent={failed
-          ? "项目列表没取到，可能是网络不通——当前项目照常可用，重新进入本页可重试"
-          : undefined}
-        onChange={(id) => {
-          const hit = opts.find((o) => o.id === id);
-          setProject(hit ?? null);
-        }}
-      />
-    </div>
-  );
-}
+const MENU_OPEN_KEY = "tp_menu_open";
 
 /** 全局版本切换（D296）：整棵列表的「当前版本」。
  *
@@ -105,21 +72,6 @@ function VersionSwitcher() {
       placeholder="全部版本" value={versionId ?? undefined}
       options={opts.map((v) => ({ value: v.id, label: v.name + (v.latest ? "（最新）" : "") }))}
       onChange={(v) => setVersion(v ?? null)} />
-  );
-}
-
-/** 主题三态循环：图标反映当前生效模式（system 时显示实际深浅）。 */
-function ThemeToggle() {
-  const { pref, mode, setPref } = useTheme();
-  const next = THEME_ORDER[(THEME_ORDER.indexOf(pref) + 1) % THEME_ORDER.length];
-  return (
-    <Tooltip title={`主题：${THEME_LABEL[pref]}（点击切到${THEME_LABEL[next]}）`}>
-      <button type="button" className="tp-iconbtn" data-testid="theme-toggle"
-        aria-label={`主题：${THEME_LABEL[pref]}，切换到${THEME_LABEL[next]}`}
-        onClick={() => setPref(next)}>
-        {mode === "dark" ? <MoonOutlined size={17} /> : <SunOutlined size={17} />}
-      </button>
-    </Tooltip>
   );
 }
 
@@ -168,6 +120,26 @@ export default function Shell() {
       return !c;
     });
   }, []);
+  // 侧栏手风琴（2026-12-03 UX 规范）：只展开当前组与用户手动展开的组（最多 2 组）。
+  // 为什么：38 个叶子平铺时内容高 1708px，900px 视口要滚两屏；收敛平台页后仍有 28 项。
+  // 展开集合按浏览器记忆；路由变化时自动把当前组推到展开集合里。
+  const [openKeys, setOpenKeys] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(MENU_OPEN_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
+    } catch { return []; }
+  });
+  useEffect(() => {
+    if (!selectedKey) return;
+    const found = leafOf(selectedKey);
+    if (!found) return;
+    const path = "/" + found.group.key;
+    setOpenKeys((keys) => (keys.includes(path) ? keys : [...keys.slice(-1), path]));
+  }, [selectedKey]);
+  useEffect(() => {
+    try { localStorage.setItem(MENU_OPEN_KEY, JSON.stringify(openKeys)); } catch { /* 只影响本次 */ }
+  }, [openKeys]);
   // 浮层开关只有这一个 state：open 是显隐，nonce 是「这一次唤起」的实例键（理由见旧版注释）。
   const [palette, setPalette] = useState({ open: false, nonce: 0 });
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -188,6 +160,16 @@ export default function Shell() {
         if (t?.closest?.("input, textarea, select, [contenteditable='true'], .monaco-editor")) return;
         e.preventDefault();
         toggleCollapsed();
+      } else if (k === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // `/` 聚焦当前页的快捷搜索（输入框内不劫持）。没有搜索框的页面什么都不做。
+        const t = e.target as HTMLElement | null;
+        if (t?.closest?.("input, textarea, select, [contenteditable='true'], .monaco-editor")) return;
+        const input = document.querySelector<HTMLInputElement>(
+          'input[data-testid="api-search"], input[data-testid="scene-search"], input[data-testid$="-filter-keyword"]');
+        if (!input) return;
+        e.preventDefault();
+        input.focus();
+        input.select();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -277,19 +259,15 @@ export default function Shell() {
         collapsedButtonRender={false}
         // 顶栏已有 logo/title，侧栏不再重复一份。
         menuHeaderRender={false}
-        // 菜单形态跟随折叠态（2026-11-26 业主裁定）：
-        // - 展开：type=group——一级画成「分组标签 + 分隔线」（非可折叠 submenu）。
-        //   ① 叶子图标只在 group 模式渲染（BaseMenu: hasIcon = level===0 || isGroup && level===1），
-        //      submenu 下叶子图标槽恒 display:none，17 个叶子文字全贴同一根左轨；
-        //   ② 全展开布局里 submenu 的折叠箭头是冗余 affordance（默认永远展开）；
-        //   ③ 折叠态组间留 4px 分隔。
-        // - 折叠：type=sub——只留 6 枚一级分组图标（一级恒有图标），hover 出 antd 原生
-        //   飞层列子项。group 模式做不到这件事：collapsedShowGroupTitle 在 group 下实测
-        //   无效，折叠轨 6 个 .ant-menu-item-group-title 全 display:none、宽高 0，
-        //   既无分组图标也无飞层，17 个叶子平铺成一条图标轨（2026-11-22 复测）。
-        // defaultOpenAll 在 sub 模式折叠态不生效为「飞层常开」：antd inline-collapsed
-        // 的 submenu 一律走 popup，点/悬停才出（实测见下方 submenu 飞层验证）。
-        menu={{ type: collapsed ? "sub" : "group", defaultOpenAll: true, autoClose: false, locale: false, collapsedShowGroupTitle: true }}
+        // 菜单形态（2026-12-03）：展开与折叠都走 sub——展开态是手风琴（当前组 + 手动展开组），
+        // 折叠态由 antd 自动转成悬停飞层。group 模式无法折叠分组，是 1708px 两屏导航的根因。
+        // openKeys 是 ProLayout 的**顶层 prop**（BaseMenu 读 props.openKeys），不是 menu 里的字段；
+        // 受控后必须同时接 onOpenChange，否则点开分组会被下一帧的状态推回去。
+        openKeys={collapsed ? undefined : openKeys}
+        onOpenChange={(keys) => {
+          if (!collapsed && Array.isArray(keys)) setOpenKeys(keys);
+        }}
+        menu={{ type: "sub", autoClose: false, locale: false }}
         // 面包屑改由我们自己画（HeaderCrumbs）：ProLayout 自带的只认 route.name，
         // 而详情页的尾节点来自页面声明（PageHead），框架那条链路拿不到。
         // 位置仍是官方钩子 headerContentRender——插在品牌区与全局操作区之间，
@@ -299,10 +277,18 @@ export default function Shell() {
         location={{ pathname: ROUTES[selectedKey] ?? loc.pathname }}
         route={{ path: "/", routes: menuRoutes(Boolean(user?.is_system_admin), appEnabled) }}
         menuItemRender={(item, dom) => {
-          const to = item.path && !item.path.startsWith("/_disabled") ? item.path : undefined;
+          const disabled = Boolean(item.path?.startsWith("/_disabled"));
+          const actionKey = item.path?.startsWith("/_action/") ? item.path.slice("/_action/".length) : "";
+          const action = actionKey ? leafOf(actionKey)?.leaf.action : undefined;
+          const to = disabled || action ? undefined : item.path;
           return (
-            <span style={{ display: "block", cursor: to ? "pointer" : "not-allowed" }}
-              onClick={() => { if (to) nav(to); }}>
+            <span style={{ display: "block", cursor: to || action ? "pointer" : "not-allowed" }}
+              onClick={() => {
+                // 动作叶子（2026-12-04：Pilot 悬浮窗）不换路由——它唤起的是全局宿主，
+                // 人留在当前页。这比「跳去一个页面」更符合它是个常驻 agent。
+                if (action === "pilot") { usePilot.getState().openWindow(); return; }
+                if (to) nav(to);
+              }}>
               {dom}
             </span>
           );

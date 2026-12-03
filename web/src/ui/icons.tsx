@@ -21,7 +21,7 @@ import {
   CornerDownRight, Database, Download, FileJson, FileText, Filter, FlaskConical, Folder, FolderOpen,
   FolderTree, GanttChart, Gauge, Hash, Hourglass, Inbox, Info, Layers, LayoutDashboard,
   Lightbulb, ListChecks, ListFilter, ListTree, Loader2, Lock, Menu, Monitor, Moon,
-  MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pause, Play, Plug, Plus, RefreshCw, RotateCcw,
+  MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Play, Plug, Plus, RefreshCw, RotateCcw,
   RotateCw, Save, Search, Send, Server, Settings, Shield, Smartphone, Sparkles, SquarePen,
   Star, Sun, Table2, Terminal, Trash2, TriangleAlert, Unlock, Upload, User, Users, Wifi, Workflow,
   Wrench, X,
@@ -153,3 +153,7 @@ export const MoonOutlined = make(Moon, "MoonOutlined");
 export const SunOutlined = make(Sun, "SunOutlined");
 export const PanelLeftCloseOutlined = make(PanelLeftClose, "PanelLeftCloseOutlined");
 export const PanelLeftOpenOutlined = make(PanelLeftOpen, "PanelLeftOpenOutlined");
+// 右侧信息栏的开关（2026-12-04 Pilot 工作台）：方向必须对得上——左侧栏用 PanelLeft，
+// 右侧栏用 PanelRight，否则图标指向与实际收起的面板相反。
+export const PanelRightCloseOutlined = make(PanelRightClose, "PanelRightCloseOutlined");
+export const PanelRightOpenOutlined = make(PanelRightOpen, "PanelRightOpenOutlined");

@@ -14,11 +14,12 @@
 //    功能说成「本页不支持高级搜索」——那是拿故障演事实。
 // ④ 列设置**受控**：偏好由页面持有。工具栏只管画开关，被影响的是页面的表格；把 state
 //    关在组件里，勾掉一列只写了 localStorage、列纹丝不动，就是「能设但不生效」的假功能。
-import { Button, Checkbox, Divider, Input, InputNumber, Modal, Popover, Select,
+import { Button, Checkbox, Divider, Dropdown, Input, InputNumber, Modal, Popover, Select,
   Space, Tooltip, Typography, message } from "antd";
-import { FilterOutlined, FilterListOutlined, SaveOutlined, SettingOutlined, StarOutlined,
-  TriangleAlertOutlined } from "../../ui/icons";
+import { ArrowDownOutlined, ArrowUpOutlined, BookmarkOutlined, FilterOutlined, FilterListOutlined,
+  SaveOutlined, SettingOutlined, StarOutlined, TriangleAlertOutlined } from "../../ui/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Pin } from "lucide-react";
 import { ApiErr, del, get, post } from "../../api/client";
 import {
   OPERATOR_LABELS, checkedKeys, columnPrefsKey, describeFilter, emptyFilter,
@@ -34,6 +35,17 @@ const enc = encodeURIComponent;
 // value 收 boolean 是给 kind=bool 的列（如 is_system_admin）用：后端只收真布尔，
 // 前端若把 "true" 当字符串送出去必 400——候选值的类型必须与契约同型。
 export interface Option { label: string; value: string | boolean }
+
+/** 快捷搜索：一枚输入框，Enter 就把这个词交给后端的「多列包含」。
+ *
+ * 搜索面**不在这里定**：`filter_meta.keyword_fields` 由各页自己登记（默认 = 该页所有
+ * 可 CONTAINS 的文本列），接口页是「名称/路径/标签/说明」，报告页是「对象名称/环境/错误」…
+ * 每页一份真相，前端不列字段名，也就没得漂。
+ *
+ * 为什么用 `filter.keyword` 而不是往条件组里塞 CONTAINS：条件组只有一种 search_mode，
+ * 一个词要同时命中多列只能是 OR；一旦并进「或」组，用户已有的条件也会被拖成「或」。
+ * 顶层 keyword 由后端与条件组**整体 AND**，语义与「搜索」二字一致。
+ */
 
 // ── 高级搜索能力元数据 ────────────────────────────────────────────────────────
 // 三态分开是有内容的：加载中的入口画成 disabled + loading，拉挂了必须说「没取到」并给真
@@ -225,6 +237,15 @@ export interface ListToolbarProps {
   /** 页面自己的**筛选件**（关键词框 / 标签 / 状态下拉…）：排在左组末尾，
    *  与「视图/高级搜索/列设置」同侧——筛选影响「看到什么」，天然在左。 */
   filters?: React.ReactNode;
+  /** 画不画快捷搜索框。搜索面（打哪几列）由后端 `filter_meta.keyword_fields` 决定：
+   *  本页没登记可搜的列就不画——画一个敲了必 400 的框，比没有框更糟。
+   *  页面自己已经有服务端 keyword 参数时（接口/缺陷/场景…）不传，避免两个搜索口。 */
+  quickSearch?: boolean;
+  /** 页面自带的主搜索位（服务端已有 keyword 参数的页面用：接口页的「名称/路径/标签/说明」）。
+   *
+   *  恒在工具栏最前，**不随 `filtersCollapsible` 收进筛选弹层**：搜索是常用动作，
+   *  藏在「筛选」按钮后面等于没有——接口页此前就是这样，页面上看不见任何搜索框。 */
+  lead?: React.ReactNode;
   /** 把 `filters` 收进「筛选」弹层，工具栏恒定一行。
    *
    *  为什么需要：报告页 8 个筛选件、缺陷页 5 个、功能用例 5 个，平铺时合计 900–1100px，
@@ -239,6 +260,11 @@ export interface ListToolbarProps {
   onResetFilters?: () => void;
   /** 页面自己的**动作**（刷新/导入/导出/回收站/新建…）：靠右对齐，主按钮放最右。 */
   extra?: React.ReactNode;
+  /** 列表锚点：当前范围标题（20px）。不传则不占高度。 */
+  scopeTitle?: React.ReactNode;
+  /** 已提交的快捷关键词（页面持有）：只用于条件 chips 展示与单条清除。 */
+  quickKeyword?: string;
+  onQuickClear?: () => void;
   /** 窄栏模式（左卡片只有 360~420 宽时）：视图下拉收窄 150 → 118，让「视图+已存+高级搜索+
    *  列设置+页面动作」仍能挤进一行。默认关闭——宽表页保持 150 的可读宽度。 */
   compact?: boolean;
@@ -247,7 +273,8 @@ export interface ListToolbarProps {
 export function ListToolbar(props: ListToolbarProps) {
   const { projectId, viewType, filter, onFilterChange, allColumns, valueOptions,
     filters, extra, canSaveView, canDeleteView, columnPref, onColumnPrefChange, compact,
-    filtersCollapsible, activeFilterCount, onResetFilters } = props;
+    filtersCollapsible, activeFilterCount, onResetFilters, quickSearch, lead,
+    quickKeyword, onQuickClear, scopeTitle } = props;
   const metaState = useFilterMeta(projectId, viewType);
   const views = useSavedViews(projectId, viewType);
 
@@ -257,6 +284,8 @@ export function ListToolbar(props: ListToolbarProps) {
   const [draft, setDraft] = useState<FilterDoc>(filter);
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
+  /** 快捷搜索框里**正在敲**的字符（尚未 Enter）：不参与请求，也不写进条件组。 */
+  const [kwDraft, setKwDraft] = useState("");
 
   // 面板每次打开都以「屏幕上正在生效的条件」为草稿：选视图、清空条件之后再开面板，
   // 面板里看到的必须就是列表现在筛的东西，否则「应用」会悄悄覆盖刚才的选择。
@@ -273,10 +302,25 @@ export function ListToolbar(props: ListToolbarProps) {
     return views.views.find((v) => JSON.stringify(v.conditions) === key) ?? null;
   }, [filter, views.views]);
 
-  const viewOptions = useMemo(() => [
-    { value: "", label: "全部数据" },
-    ...views.views.map((v) => ({ value: v.id, label: v.name })),
-  ], [views.views]);
+  // 快捷搜索的词**从条件组派生**，不另存一份真相：在高级搜索里清空、切换视图、
+  // 点「清空条件」之后，框里必须同步变空——框里留着词而列表没筛，是最典型的假控件。
+  const keyword = filter.keyword ?? "";
+  useEffect(() => { setKwDraft(keyword); }, [keyword]);
+  // 搜索面来自后端：本页没登记可搜列 → 不画框（敲了必 400 的输入框比没有更糟）。
+  // 但「不知道」不等于「没有」：meta 还在路上或取失败时**照画**（占位文案退回通用说法）。
+  // 曾经把这两个状态混成一个条件，后端还跑着旧代码（响应里没有 keyword_labels）时，
+  // 全站 17 个页面的搜索框集体消失，页面上看不出任何异常——控件不该因为一次元数据没拿到就不存在。
+  const kwLabels = meta?.keyword_labels ?? [];
+  const showQuick = !!quickSearch && (meta === null || kwLabels.length > 0);
+
+  /** Enter / 放大镜 / 清空 三个提交口走同一个函数：空词 = 把 keyword 整个摘掉。 */
+  function submitKeyword(raw: string): void {
+    const q = raw.trim();
+    if (q === keyword) return;
+    const next: FilterDoc = { ...filter };
+    if (q) next.keyword = q; else delete next.keyword;
+    onFilterChange(next);
+  }
 
   function applyView(id: string): void {
     if (!id) { onFilterChange(emptyFilter()); return; }
@@ -367,33 +411,55 @@ export function ListToolbar(props: ListToolbarProps) {
 
   return (
     <div className="tp-filterbar" data-testid="list-toolbar">
+      {scopeTitle ? <div className="tp-scope-row"><span className="tp-scope-title">{scopeTitle}</span></div> : null}
       {/* 左 = 影响「看到什么」的筛选件（视图 / 已存视图 / 高级搜索 / 列设置 / 页面筛选框）；
           右 = 页面自己的动作（extra：刷新/导入/导出/新建…）。
           两段分区（.tp-filterbar-main / -actions）：筛选项多了在左段内部换行，
           动作始终待在右边那一列，不会被挤到筛选框下面去（2026-11-26 统一）。 */}
       <div className="tp-filterbar-main">
-      <Select style={{ width: compact ? 118 : 150 }} data-testid="lt-view"
-        value={appliedView?.id ?? ""} options={viewOptions} loading={views.state === "loading"}
-        onChange={applyView}
-        notFoundContent={views.state === "failed" ? "视图没取到（不是你没有视图）"
-          : views.state === "loading" ? "加载中…" : "还没有保存的视图"} />
+      {/* 页面自带的主搜索位（服务端 keyword 参数的页面）：恒在最前、不进筛选弹层。 */}
+      {lead}
+      {/* 快捷搜索紧随其后：常用一刀（一个词）不该逼人开面板排条件。
+          打字零请求——Enter / 放大镜 / 清空才提交，与接口页关键词框同一条纪律。
+          占位文案直接列出后端登记的搜索列（前三个，多了省略）：用户看得见"会在哪几列里找"，
+          比一句"输入关键词"有用。 */}
+      {showQuick && (
+        <Input.Search data-testid="lt-quick" allowClear
+          style={{ width: compact ? 132 : 240 }}
+          placeholder={kwLabels.length > 0
+            ? `搜索 ${kwLabels.slice(0, 3).join("/")}${kwLabels.length > 3 ? "…" : ""}`
+            : "搜索关键词（回车）"}
+          value={kwDraft}
+          onChange={(e) => {
+            setKwDraft(e.target.value);
+            // allowClear 只触发 onChange：清空要立刻撤条件，不能等用户再按一次 Enter
+            if (e.target.value === "") submitKeyword("");
+          }}
+          onSearch={(v) => submitKeyword(v)} />
+      )}
+      {/* 视图收成一枚图标钮（业主 2026-12-03）：132px 的下拉只为了显示一个名字，太贵。
+          点开才是菜单（全部数据 + 自己的视图，当前那条打勾）；有视图在生效时钮变 primary，
+          名字在 title / aria-label 里，不占版面。
+          只在真有视图时出现：一个只有「全部数据」一项的入口，点开和点没点一样。 */}
+      {views.views.length > 0 && (
+        <Dropdown trigger={["click"]} placement="bottomLeft"
+          menu={{
+            selectable: true,
+            selectedKeys: appliedView ? [appliedView.id] : [""],
+            items: [
+              { key: "", label: "全部数据" },
+              ...views.views.map((v) => ({ key: v.id, label: v.name })),
+            ],
+            onClick: ({ key }) => applyView(key),
+          }}>
+          <Button data-testid="lt-view" icon={<BookmarkOutlined />}
+            type={appliedView ? "primary" : "default"}
+            aria-label={appliedView ? `视图 ${appliedView.name}` : "视图"}
+            title={appliedView ? `视图：${appliedView.name}（点开切换）` : "视图（已存的筛选方案）"} />
+        </Dropdown>
+      )}
       {views.state === "failed" && (
         <Button size="small" type="link" data-testid="lt-view-retry" onClick={views.reload}>重试视图</Button>
-      )}
-      {canSaveView && (
-        <Tooltip title="把当前筛选存成个人视图（仅自己可见）">
-          <Button icon={<SaveOutlined />} data-testid="lt-save-view" aria-label="存为视图"
-            disabled={isFilterEmpty(filter)} onClick={() => setNaming(true)} />
-        </Tooltip>
-      )}
-      {canDeleteView && appliedView && (
-        <Tooltip title={`删除视图「${appliedView.name}」（不影响列表数据）`}>
-          {/* 钮上写死「删除视图」，视图名放 title 与 aria-label：按钮文案里带变量会让这一格
-              按不定长文本抖。名字已经在旁边的选择器里显示着，这里重复不增加信息。 */}
-          <Button icon={<StarOutlined />} data-testid="lt-delete-view"
-            aria-label={`删除视图 ${appliedView.name}`}
-            onClick={() => void views.remove(appliedView.id)} />
-        </Tooltip>
       )}
 
       {/* 三态各画各的：加载中不给可点入口、拉挂了指向重试、真不支持才说「不支持」 */}
@@ -426,14 +492,98 @@ export function ListToolbar(props: ListToolbarProps) {
         </Popover>
       )}
 
+      {/* 存/删视图跟在**搜索之后**（业主 2026-12-03）：没有快捷搜索框的页面（接口管理）
+          上它原本是整条工具栏第一个，看着像工具栏从「保存」开始，主次颠倒。
+          语义上也更顺：先有「筛了什么」（高级搜索），才有「把这组条件存下来」。 */}
+      {canSaveView && (
+        <Tooltip title="把当前筛选存成个人视图（仅自己可见）">
+          <Button icon={<SaveOutlined />} data-testid="lt-save-view" aria-label="存为视图"
+            disabled={isFilterEmpty(filter)} onClick={() => setNaming(true)} />
+        </Tooltip>
+      )}
+      {canDeleteView && appliedView && (
+        <Tooltip title={`删除视图「${appliedView.name}」（不影响列表数据）`}>
+          {/* 钮上写死「删除视图」，视图名放 title 与 aria-label：按钮文案里带变量会让这一格
+              按不定长文本抖。名字已经在旁边的视图钮上，这里重复不增加信息。 */}
+          <Button icon={<StarOutlined />} data-testid="lt-delete-view"
+            aria-label={`删除视图 ${appliedView.name}`}
+            onClick={() => void views.remove(appliedView.id)} />
+        </Tooltip>
+      )}
+
       {(allColumns?.length ?? 0) > 0 && (
         <Popover trigger="click" open={colOpen} onOpenChange={setColOpen} title="列设置"
           content={(
-            <div style={{ width: 208 }} data-testid="lt-col-panel">
-              <Checkbox.Group style={{ display: "grid", gap: 4 }}
-                value={checkedKeys(allColumns ?? [], columnPref ?? null)}
-                onChange={(keys) => onColumnPrefChange?.(hiddenFromChecked(allColumns ?? [], keys as string[]))}
-                options={(allColumns ?? []).map((c) => ({ label: c.label, value: c.key }))} />
+            <div style={{ width: 232 }} data-testid="lt-col-panel">
+              {(() => {
+                const all = allColumns ?? [];
+                const checkedSet = new Set(checkedKeys(all, columnPref ?? null));
+                const baseOrder = columnPref?.order ?? all.map((c) => c.key);
+                const order = [
+                  ...baseOrder.filter((k) => all.some((c) => c.key === k)),
+                  ...all.map((c) => c.key).filter((k) => !baseOrder.includes(k)),
+                ];
+                const byKey = new Map(all.map((c) => [c.key, c]));
+                const pinLeft = new Set(columnPref?.pinned?.left ?? []);
+                const pinRight = new Set(columnPref?.pinned?.right ?? []);
+                const commit = (keys: Set<string>, nextOrder: string[], nextPinned = columnPref?.pinned) => {
+                  onColumnPrefChange?.({
+                    ...hiddenFromChecked(all, Array.from(keys)),
+                    order: nextOrder,
+                    pinned: nextPinned,
+                  });
+                };
+                /** 固定循环：不钉 → 左 → 右 → 不钉。 */
+                const pinCycle = (key: string) => {
+                  const left = new Set(pinLeft);
+                  const right = new Set(pinRight);
+                  if (left.has(key)) { left.delete(key); right.add(key); }
+                  else if (right.has(key)) { right.delete(key); }
+                  else { left.add(key); }
+                  commit(checkedSet, order, { left: Array.from(left), right: Array.from(right) });
+                };
+                const toggle = (key: string, on: boolean) => {
+                  const next = new Set(checkedSet);
+                  if (on) next.add(key); else next.delete(key);
+                  commit(next, order);
+                };
+                const move = (key: string, dir: -1 | 1) => {
+                  const i = order.indexOf(key);
+                  const j = i + dir;
+                  if (i < 0 || j < 0 || j >= order.length) return;
+                  const next = order.slice();
+                  [next[i], next[j]] = [next[j], next[i]];
+                  commit(checkedSet, next);
+                };
+                return (
+                  <div className="tp-colrows">
+                    {order.map((k, idx) => {
+                      const c = byKey.get(k);
+                      if (!c) return null;
+                      return (
+                        <div className="tp-colrow" key={k} data-testid={"lt-colrow-" + k}>
+                          <Checkbox checked={checkedSet.has(k)} onChange={(e) => toggle(k, e.target.checked)}>
+                            {c.label}
+                          </Checkbox>
+                          <span className="tp-colrow-move">
+                            <Button type="text" size="small"
+                              aria-label={`固定 ${c.label}（当前：${pinLeft.has(k) ? "左" : pinRight.has(k) ? "右" : "未固定"}）`}
+                              data-testid={"lt-col-pin-" + k}
+                              icon={<Pin size={12} style={pinLeft.has(k) || pinRight.has(k) ? undefined : { opacity: 0.35 }} />}
+                              onClick={() => pinCycle(k)} />
+                            <Button type="text" size="small" aria-label={`上移 ${c.label}`} disabled={idx === 0}
+                              data-testid={"lt-col-up-" + k} icon={<ArrowUpOutlined size={12} />}
+                              onClick={() => move(k, -1)} />
+                            <Button type="text" size="small" aria-label={`下移 ${c.label}`} disabled={idx === order.length - 1}
+                              data-testid={"lt-col-down-" + k} icon={<ArrowDownOutlined size={12} />}
+                              onClick={() => move(k, 1)} />
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <Divider style={{ margin: "8px 0" }} />
               {/* 只回报「恢复默认」，删键由 useColumnPrefs 做：受控组件不碰 localStorage，
                   否则落盘逻辑两处各一份，早晚分叉（写盘与写 state 只中一个就是假设置）。 */}
@@ -455,7 +605,8 @@ export function ListToolbar(props: ListToolbarProps) {
           portal 出去弹层就不再是列表的一部分，也不随页面滚动。 */}
       {filters && filtersCollapsible && (
         <Button icon={<FilterListOutlined />} data-testid="lt-filters"
-          type={filterOpen || activeFilterCount ? "primary" : "default"}
+          type="default"
+          className={filterOpen || activeFilterCount ? "tp-filter-active" : undefined}
           aria-expanded={filterOpen}
           aria-label={activeFilterCount ? `筛选（已生效 ${activeFilterCount} 条）` : "筛选"}
           onClick={() => setFilterOpen((v) => !v)}>
@@ -465,6 +616,39 @@ export function ListToolbar(props: ListToolbarProps) {
       {filters && !filtersCollapsible && filters}
       </div>
       {extra && <div className="tp-filterbar-actions">{extra}</div>}
+      {/* 条件 chips（交互规范 §6.3）：生效条件常驻可见、可单条移除。
+          没有条件时整行不占高度；与「筛选」面板是同一份 filter 状态。 */}
+      {(!isFilterEmpty(filter) || quickKeyword?.trim()) && (
+        <div className="tp-filter-chips" data-testid="lt-chips">
+          {quickKeyword?.trim() ? (
+            <span className="tp-chip" data-testid="lt-chip-quick">
+              搜索 “{quickKeyword.trim()}”
+              <button type="button" aria-label="清除快捷搜索" onClick={() => onQuickClear?.()}>×</button>
+            </span>
+          ) : null}
+          {filter.keyword?.trim() && filter.keyword.trim() !== quickKeyword?.trim() ? (
+            <span className="tp-chip" data-testid="lt-chip-keyword">
+              搜索 “{filter.keyword.trim()}”
+              <button type="button" aria-label="清除关键词"
+                onClick={() => onFilterChange({ ...filter, keyword: undefined })}>×</button>
+            </span>
+          ) : null}
+          {filter.conditions.map((c, i) => {
+            const label = fields.find((f) => f.field === c.field)?.label ?? c.field;
+            const op = OPERATOR_LABELS[c.operator] ?? c.operator;
+            const val = Array.isArray(c.value) ? c.value.join("~") : c.value == null ? "" : String(c.value);
+            return (
+              <span className="tp-chip" key={label + i} data-testid={"lt-chip-" + c.field}>
+                {label} {op}{val ? " " + val : ""}
+                <button type="button" aria-label={`移除条件 ${label}`}
+                  onClick={() => onFilterChange({ ...filter, conditions: filter.conditions.filter((_, j) => j !== i) })}>×</button>
+              </span>
+            );
+          })}
+          <Button type="link" size="small" data-testid="lt-chips-clear"
+            onClick={() => onFilterChange(emptyFilter())}>清空</Button>
+        </div>
+      )}
       {/* 展开层挂在**整条工具栏**下（不是左段里）：它要跨过右侧动作那一列占满整行，
           否则「完成」会停在与动作段的分界线上，看着像飘在中间。 */}
       {filters && filtersCollapsible && (

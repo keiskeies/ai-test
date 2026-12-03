@@ -23,6 +23,10 @@ export interface FilterCondition {
 export interface FilterDoc {
   search_mode: SearchMode;
   conditions: FilterCondition[];
+  /** 快捷搜索的那一个词。**不在 conditions 里**：它在后端登记的一组列上做 OR 包含，
+   *  与条件组整体 AND。放进 conditions 就只能跟着条件组的 search_mode 走——用户把高级
+   *  搜索切成「或」时，这个词会把结果放宽成「或」，与"搜索"的直觉相反。 */
+  keyword?: string;
 }
 
 /** 一条空筛选。**「没有筛选条件」只有这一种写法**，不要用 null 表示：
@@ -32,7 +36,8 @@ export function emptyFilter(): FilterDoc {
 }
 
 export function isFilterEmpty(f: FilterDoc | null | undefined): boolean {
-  return !f || !f.conditions || f.conditions.length === 0;
+  if (!f) return true;
+  return (!f.conditions || f.conditions.length === 0) && !f.keyword?.trim();
 }
 
 /** 操作符人话名（后端 OPERATOR_LABELS 的镜像，测试钉相等）。 */
@@ -65,6 +70,10 @@ export interface FilterMeta {
   supported_view_types: string[];
   fields: FieldMeta[];
   view_label: string | null;
+  /** 快捷搜索要打的列（后端登记，前端只拿它算占位文案与「要不要画框」）。
+   *  空/缺席 = 这一页没有可搜的列，工具栏不画输入框。 */
+  keyword_fields?: string[];
+  keyword_labels?: string[];
 }
 
 export interface SavedView {
@@ -90,13 +99,18 @@ export function describeFilter(f: FilterDoc | null | undefined, fields: FieldMet
   const label = (c: FilterCondition) =>
     fields.find((x) => x.field === c.field)?.label ?? c.field;
   const joiner = f!.search_mode === "OR" ? " 或 " : " 且 ";
-  return f!.conditions.map((c) => {
+  const kw = f!.keyword?.trim();
+  const conds = f!.conditions ?? [];
+  const body = conds.map((c) => {
     const op = OPERATOR_LABELS[c.operator] ?? c.operator;
     if (c.operator === "EMPTY" || c.operator === "NOT_EMPTY") return `${label(c)}${op}`;
     const v = c.value;
     const shown = Array.isArray(v) ? v.map(String).join("/") : String(v ?? "");
     return `${label(c)}${op} ${shown}`;
   }).join(joiner);
+  // 快捷搜索是「一个词打多列」，摘要里必须与条件区分开：它永远是 AND，不随 search_mode。
+  if (!kw) return body;
+  return body ? `搜索「${kw}」 且 ${body}` : `搜索「${kw}」`;
 }
 
 /** 这一列该摆什么值控件。kind 目前不影响结论（每种 kind 的单值控件都是 Input/Select，
@@ -184,7 +198,13 @@ export function columnPrefsKey(viewType: string): string {
   return `tp.listCols.${viewType}`;
 }
 
-export interface ColumnPref { hidden: string[] }
+/** 列偏好：hidden = 收起；order = 用户排过的列序（不在列表里的列排在末尾，保持原相对序）。 */
+export interface ColumnPref {
+  hidden: string[];
+  order?: string[];
+  /** 用户把列钉在左/右（仅作用于显式点过钉子的列；未列出的列保持页面默认 fixed）。 */
+  pinned?: { left?: string[]; right?: string[] };
+}
 
 /** 读列设置。**读不到/坏了都返回 null**（= 没设过，用列的默认显隐），不返回空隐藏集：
  * 后者会把「用户从没设过」和「用户的设置坏了」都说成「全都显示」，
@@ -196,7 +216,15 @@ export function loadColumnPrefs(viewType: string, allKeys: string[]): ColumnPref
     const parsed = JSON.parse(raw) as ColumnPref;
     if (!parsed || !Array.isArray(parsed.hidden)) return null;
     // 只认现在真存在的列：删掉一列后，老配置里的残名不该让这份设置整个失效
-    return { hidden: parsed.hidden.filter((k) => allKeys.includes(k)) };
+    const order = Array.isArray(parsed.order)
+      ? parsed.order.filter((k): k is string => typeof k === "string" && allKeys.includes(k))
+      : undefined;
+    const pick = (v: unknown) => Array.isArray(v)
+      ? v.filter((k): k is string => typeof k === "string" && allKeys.includes(k)) : [];
+    const pinned = parsed.pinned
+      ? { left: pick(parsed.pinned.left), right: pick(parsed.pinned.right) }
+      : undefined;
+    return { hidden: parsed.hidden.filter((k) => allKeys.includes(k)), order, pinned };
   } catch {
     return null;
   }
@@ -211,12 +239,17 @@ export function saveColumnPrefs(viewType: string, pref: ColumnPref): void {
   }
 }
 
-/** 列设置面板要的列描述。render 不在这里（那是页面自己的 AntD 列），这里只要名字。 */
-export interface ColumnChoice { key: string; label: string }
+/** 列设置面板要的列描述。render 不在这里（那是页面自己的 AntD 列），这里只要名字。
+ *  defaultHidden = 默认收进「更多列」：产品化改版把 P2 字段从首屏移走，但仍可在列设置里恢复。 */
+export interface ColumnChoice { key: string; label: string; defaultHidden?: boolean }
 
-/** 把 hidden 集翻成 Checkbox 的勾选态（勾 = 显示）。 */
+function defaultHiddenKeys(all: ColumnChoice[]): string[] {
+  return all.filter((c) => c.defaultHidden).map((c) => c.key);
+}
+
+/** 把 hidden 集翻成 Checkbox 的勾选态（勾 = 显示）。没设过偏好时按列的 defaultHidden 给默认值。 */
 export function checkedKeys(all: ColumnChoice[], pref: ColumnPref | null): string[] {
-  const hidden = new Set(pref?.hidden ?? []);
+  const hidden = new Set(pref ? pref.hidden : defaultHiddenKeys(all));
   return all.filter((c) => !hidden.has(c.key)).map((c) => c.key);
 }
 
@@ -228,12 +261,35 @@ export function hiddenFromChecked(all: ColumnChoice[], checked: string[]): Colum
 /** 按列设置过滤 AntD columns。
  * 只过滤、不改列对象：页面的列里带着 render/onCell 等，重写一遍就等于把页面的
  * 渲染逻辑抄到共享组件里，第二页接进来时两份渲染必然分叉。 */
-export function applyColumnPrefs<T extends { key?: React.Key }>(
+export function applyColumnPrefs<T extends { key?: React.Key; defaultHidden?: boolean }>(
   columns: T[], pref: ColumnPref | null,
 ): T[] {
-  if (!pref || pref.hidden.length === 0) return columns;
+  // 没设过偏好：按列的 defaultHidden 收起 P2 字段（首屏 ≤8 列是设计决定，不是用户偏好）。
+  // 没有任何默认收起列时原样返回（不复制），与「只过滤、不改列对象」的旧契约一致。
+  if (!pref) {
+    const shown = columns.filter((c) => !c.defaultHidden);
+    return shown.length === columns.length ? columns : shown;
+  }
   const hidden = new Set(pref.hidden);
-  return columns.filter((c) => !(c.key != null && hidden.has(String(c.key))));
+  const shown = hidden.size ? columns.filter((c) => !(c.key != null && hidden.has(String(c.key)))) : columns;
+  const ordered = (() => {
+    if (!pref.order || pref.order.length === 0) return shown;
+    const pos = new Map(pref.order.map((k, i) => [k, i]));
+    return shown.slice().sort((a, b) => {
+    const pa = a.key != null ? pos.get(String(a.key)) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+    const pb = b.key != null ? pos.get(String(b.key)) ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+      return pa - pb;
+    });
+  })();
+  const left = new Set(pref.pinned?.left ?? []);
+  const right = new Set(pref.pinned?.right ?? []);
+  if (left.size === 0 && right.size === 0) return ordered;
+  return ordered.map((c) => {
+    const k = c.key != null ? String(c.key) : "";
+    if (left.has(k)) return { ...c, fixed: "left" as const };
+    if (right.has(k)) return { ...c, fixed: "right" as const };
+    return c;
+  });
 }
 
 /** 表宽（AntD `scroll.x`）：可见列的声明宽之和 + 选择列 + 唯一可伸缩列的下限。

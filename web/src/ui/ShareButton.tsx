@@ -4,10 +4,13 @@
 // 后端 share_link_create 同时拒 application_disabled，所以这里藏的不是唯一防线，
 // 而是「按钮摆着、点了必失败」这种假门。
 import { useCallback, useState } from "react";
-import { Button, Input, Modal, Space, Table, Tag, Typography, message } from "antd";
+import {
+  Button, Input, Space, Table, Tag, Typography, message,
+} from "antd";
 import { shareApi, shareUrl, type ShareLink } from "../api/share";
 import { ApiErr } from "../api/client";
 import { useAppEnabled } from "../shared/projectApps";
+import ModalShell from "./ModalShell";
 
 export default function ShareButton({ projectId, targetType, targetId, title }: {
   projectId: string;
@@ -53,7 +56,7 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
       <Button size="small" data-testid="share-open" onClick={() => { setOpen(true); void load(); }}>
         分享
       </Button>
-      <Modal open={open} onCancel={() => setOpen(false)} centered width={720}
+      <ModalShell open={open} onCancel={() => setOpen(false)} centered size="lg"
         title={"分享：" + title} footer={null}>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
           <Space wrap>
@@ -85,7 +88,7 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
                 }}>吊销</Button>) },
             ]} />
         </Space>
-      </Modal>
+      </ModalShell>
     </>
   );
 }

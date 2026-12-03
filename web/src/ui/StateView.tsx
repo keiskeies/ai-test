@@ -9,9 +9,9 @@
 //   ② locked —— 没有权限/未选项目（锁形图标 + 需要什么，不暗示重试）；
 //   ③ error —— 请求失败（图标 + 错误原话 + 重试入口）。错误绝不画成空。
 import type { ReactNode } from "react";
-import { Inbox, Lock, TriangleAlert } from "lucide-react";
+import { Inbox, Lock, SearchX, TriangleAlert } from "lucide-react";
 
-export type StateKind = "empty" | "locked" | "error";
+export type StateKind = "empty" | "filtered" | "locked" | "error";
 
 export interface StateViewProps {
   kind?: StateKind;
@@ -26,7 +26,12 @@ export interface StateViewProps {
   compact?: boolean;
 }
 
-const ICON: Record<StateKind, typeof Inbox> = { empty: Inbox, locked: Lock, error: TriangleAlert };
+const ICON: Record<StateKind, typeof Inbox> = {
+  empty: Inbox,
+  filtered: SearchX,
+  locked: Lock,
+  error: TriangleAlert,
+};
 
 export default function StateView({ kind = "empty", title, desc, action, testId, compact }: StateViewProps) {
   const Icon = ICON[kind];
@@ -46,15 +51,11 @@ export function LoadingBlock({ label = "加载中…", rows = 3 }: { label?: str
   return (
     <div style={{ padding: "12px 0" }} role="status" aria-live="polite" aria-label={label}>
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} style={{
-          height: 14, marginBottom: 12, borderRadius: 4,
-          width: `${72 - i * 12}%`,
-          background: "linear-gradient(90deg, var(--tp-bg-hover) 25%, var(--tp-split) 37%, var(--tp-bg-hover) 63%)",
-          backgroundSize: "400% 100%",
-          animation: "tp-shimmer 1.4s ease infinite",
-        }} />
+        // 同一个 .tp-skel-line（styles.css）：此前是组件内联 <style> 注入一份 keyframes，
+        // 每挂一次就多一条同规则——同款 shimmer 现在收在全局一处。
+        <div key={i} className="tp-skel-line"
+          style={{ height: 14, marginBottom: 12, width: `${72 - i * 12}%` }} />
       ))}
-      <style>{`@keyframes tp-shimmer{0%{background-position:100% 50%}100%{background-position:0 50%}}`}</style>
     </div>
   );
 }

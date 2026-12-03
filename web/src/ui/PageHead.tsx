@@ -29,6 +29,10 @@ export default function PageHead({ title, desc, extra }: PageHeadProps) {
   useLayoutEffect(() => {
     setMeta({ path: pathname, title, desc });
   }, [pathname, title, desc, setMeta]);
+  // 浏览器标签：`页面名 · TestPilot`（每个页面各自声明，不靠集中表）。
+  useLayoutEffect(() => {
+    document.title = title ? `${title} · TestPilot` : "TestPilot";
+  }, [title]);
 
   if (!extra) return null;
   return <div className="tp-page-actions">{extra}</div>;

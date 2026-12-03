@@ -6,6 +6,7 @@
 //   ② 默认无分页（页面用 ListPager，服务端页码语义已在既有测试里钉死）；
 //   ③ 统一白卡外壳（.tp-tablecard）与 size="middle" 密度。
 // 业务列、dataSource、rowKey、onRow、locale 原样透传——ProTable 与 antd Table 的列协议一致。
+import { useEffect, useRef } from "react";
 import { ProTable } from "@ant-design/pro-components";
 import type { ColumnsType } from "antd/es/table";
 import type { ParamsType, ProTableProps } from "@ant-design/pro-components";
@@ -57,7 +58,7 @@ export type AdminTableProps<T extends object, U extends ParamsType = ParamsType>
   Omit<ProTableProps<T, U>, "columns" | "footer"> & {
     className?: string;
     /** hideInSetting 是 ProColumns 的能力，antd 列类型里没有；适配层会原样透传给 ProTable。 */
-    columns?: Array<ColumnsType<T>[number] & { hideInSetting?: boolean }>;
+    columns?: Array<ColumnsType<T>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }>;
     /** 卡内脚注（页码 + 口径小字）：走 antd Table 的 footer，DOM 落在 .ant-table 里。 */
     cardFooter?: React.ReactNode;
   };
@@ -67,23 +68,93 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
 ) {
   const { className, options, search, pagination, columns, cardFooter, style, size, ...rest } = props;
   const minWidth = tableMinWidth(columns);
+  // 网格键盘（交互规范 §9）：行可聚焦；↑↓/Home/End 移动，Space 勾选，Enter 打开。
+  // 只接管这五个键，输入框/菜单里的按键原样透传（行内没有输入框时也安全）。
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  // 返回列表时恢复滚动位置（交互规范 §12）：按 path+query 分桶，筛选变了就不串。
+  // 不依赖 useLocation：AdminTable 也被不挂 Router 的组件测试直接渲染；key 在读写时现取。
+  useEffect(() => {
+    const listKey = () => "tp.listScroll." + window.location.pathname + window.location.search + window.location.hash;
+    const key = listKey();
+    const el = wrapRef.current?.querySelector<HTMLElement>(".ant-table-content");
+    if (!el) return undefined;
+    let saved = 0;
+    try { saved = Number(sessionStorage.getItem(key) ?? 0) || 0; } catch { saved = 0; }
+    let restored = false;
+    const tryRestore = () => {
+      if (restored || saved <= 0) return;
+      const max = el.scrollHeight - el.clientHeight;
+      if (max <= 0) return;
+      el.scrollTop = Math.min(saved, max);
+      restored = true;
+    };
+    tryRestore();
+    const mo = new MutationObserver(tryRestore);
+    mo.observe(el, { childList: true, subtree: true });
+    let raf = 0;
+    const onScroll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        try { sessionStorage.setItem(key, String(el.scrollTop)); } catch { /* 隐私模式忽略 */ }
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(raf);
+      mo.disconnect();
+      try { sessionStorage.setItem(listKey(), String(el.scrollTop)); } catch { /* 隐私模式忽略 */ }
+    };
+  }, []);
+  const origOnRow = (rest as { onRow?: (r: T, i?: number) => React.HTMLAttributes<HTMLElement> }).onRow;
+  const gridOnRow = (record: T, index?: number): React.HTMLAttributes<HTMLElement> => {
+    const orig = origOnRow?.(record, index) ?? {};
+    const prevKey = orig.onKeyDown;
+    return {
+      ...orig,
+      tabIndex: orig.tabIndex ?? 0,
+      onKeyDown: (e) => {
+        prevKey?.(e);
+        if (e.defaultPrevented) return;
+        const tr = e.currentTarget as HTMLElement;
+        const rows = Array.from(tr.parentElement?.querySelectorAll<HTMLElement>("tr.ant-table-row") ?? []);
+        const idx = rows.indexOf(tr);
+        if (e.key === "ArrowDown") { e.preventDefault(); rows[Math.min(idx + 1, rows.length - 1)]?.focus(); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); rows[Math.max(idx - 1, 0)]?.focus(); return; }
+        if (e.key === "Home") { e.preventDefault(); rows[0]?.focus(); return; }
+        if (e.key === "End") { e.preventDefault(); rows[rows.length - 1]?.focus(); return; }
+        if (e.key === " ") {
+          const cb = tr.querySelector<HTMLInputElement>(".ant-table-selection-column input[type=checkbox]");
+          if (cb) { e.preventDefault(); cb.click(); }
+          return;
+        }
+        if (e.key === "Enter") {
+          const target = tr.querySelector<HTMLElement>("a, [data-testid$='-row-open'], button");
+          if (target) { e.preventDefault(); target.click(); }
+        }
+      },
+    };
+  };
   return (
+    <div ref={wrapRef} style={{ display: "contents" }}>
     <ProTable<T, U>
       search={search ?? false}
       options={options ?? false}
       pagination={pagination ?? false}
-      // 列表密度是**设计决定**，不是用户偏好：全站一张表只有一档（紧凑）。
+      // 列表密度是**设计决定**，不是用户偏好：2026-12-03 产品化改版把默认从 small 提到
+      // middle——单行 40（13/20 + 10×2），双行单元格由 CSS 收到 48。需要日志密度时页面显式传 small。
       // 曾经做过「舒适/紧凑」分段开关并塞在工具栏右侧，业主 2026-12-02 直接否掉——
-      // 后台列表的密度该由版式定死，让用户自己调只会让同一个系统的截图互相对不上；
-      // 真要复查行高，改这里的 "small" 与 antdTheme 的 cellPaddingBlockSM 即可。
-      size={size ?? "small"}
+      // 后台列表的密度该由版式定死，让用户自己调只会让同一个系统的截图互相对不上。
+      size={size ?? "middle"}
       style={minWidth ? { ...style, ["--tp-table-min" as string]: minWidth + "px" } : style}
       columns={adaptColumns(columns) as ProTableProps<T, U>["columns"]}
       className={"tp-tablecard" + (className ? " " + className : "")}
       cardProps={false}
       bordered={false}
       {...rest}
+      onRow={gridOnRow as never}
       {...(cardFooter ? { footer: () => cardFooter } : {})}
     />
+    </div>
   );
 }

@@ -33,6 +33,8 @@ const META: FilterMeta = {
   unavailable: { COUNT_GT: "没有可聚合的子表", COUNT_LT: "同 COUNT_GT" },
   supported_view_types: ["api"],
   view_label: "接口管理",
+  keyword_fields: ["name"],
+  keyword_labels: ["接口名称"],
   fields: [
     { field: "name", label: "接口名称", kind: "text", ops: ["CONTAINS", "EQUALS", "EMPTY"] },
     { field: "method", label: "请求方法", kind: "enum", ops: ["IN", "EQUALS"] },
@@ -234,14 +236,16 @@ describe("筛选面板：候选只来自后端", () => {
   });
 });
 
-describe("视图选择器", () => {
-  it("当前条件等于某个已存视图 → 选择器显示它的名字，删除钮才出现", async () => {
+describe("视图选择器（一枚图标钮，点开才是菜单）", () => {
+  it("当前条件等于某个已存视图 → 钮变 primary 且 aria-label 带视图名，删除钮才出现", async () => {
     render(Harness({ filter: VIEW.conditions }).ui);
-    const sel = await screen.findByTestId("lt-view");
-    await waitFor(() => expect(sel.textContent).toContain("我的 GET"));
+    const btn = await screen.findByTestId("lt-view");
+    await waitFor(() => expect(btn.getAttribute("aria-label")).toContain("我的 GET"));
+    // 图标钮不显示名字：生效状态靠 primary 加粗 + 无文字（名字在 title/aria-label 里）
+    expect(btn.className).toContain("ant-btn-primary");
+    expect(btn.textContent?.trim()).toBe("");
     // 钮上写死「删除视图」，视图名在 aria-label：文案带变量会让这一格按不定长文本抖
-    const del2 = screen.getByTestId("lt-delete-view");
-    expect(del2.getAttribute("aria-label")).toContain("我的 GET");
+    expect(screen.getByTestId("lt-delete-view").getAttribute("aria-label")).toContain("我的 GET");
   });
 
   it("没有筛选条件时不能存视图（存一个「全部数据」的视图是噪音）", async () => {
@@ -283,6 +287,30 @@ describe("视图选择器", () => {
     render(Harness().ui);
     expect(await screen.findByTestId("lt-view-retry")).toBeTruthy();
   });
+
+  it("一条视图都没有 → 不出图标钮（只有「全部数据」一项的入口是摆设）", async () => {
+    mockFetch((u) => (u.includes("/saved-views") ? [] : undefined));
+    render(Harness().ui);
+    // 等视图请求落地：存视图的钮在，图标钮不在
+    await screen.findByTestId("lt-save-view");
+    await waitFor(() => expect(screen.queryByTestId("lt-view")).toBeNull());
+  });
+
+  it("点图标 → 菜单列出「全部数据」+ 自己的视图；点某条 → 那组条件被应用", async () => {
+    const h = Harness();
+    render(h.ui);
+    fireEvent.click(await screen.findByTestId("lt-view"));
+    expect(await screen.findByText("全部数据")).toBeTruthy();
+    fireEvent.click(await screen.findByText("我的 GET"));
+    await waitFor(() => expect(h.seen.f).toEqual(VIEW.conditions));
+  });
+
+  it("没应用视图时钮是普通态（primary 只在真的有视图生效时点灯）", async () => {
+    render(Harness().ui);
+    const btn = await screen.findByTestId("lt-view");
+    expect(btn.className).not.toContain("ant-btn-primary");
+    expect(btn.getAttribute("aria-label")).toBe("视图");
+  });
 });
 
 describe("列设置（受控：工具栏回报 → 页面落盘 → 表格真的变）", () => {
@@ -295,7 +323,9 @@ describe("列设置（受控：工具栏回报 → 页面落盘 → 表格真的
     expect(boxes).toHaveLength(3);            // 三列三个开关，一列都不漏
     expect(boxes.every((b) => b.checked)).toBe(true);
     fireEvent.click(boxes[1]);                 // 取消「方法」
-    await waitFor(() => expect(h.cols.p).toEqual({ hidden: ["method"] }));
+    // 2026-12-03：偏好同时带回列序（order）；hidden 仍是唯一语义字段。
+    await waitFor(() => expect(h.cols.p).toMatchObject({ hidden: ["method"] }));
+    expect(h.cols.p?.order).toHaveLength(3);
     // 落盘是 useColumnPrefs 的职责，组件自己不碰 localStorage（两处落盘早晚分叉）
     expect(localStorage.getItem("tp.listCols.api")).toBeNull();
   });
@@ -390,5 +420,111 @@ describe("筛选件折叠（filtersCollapsible）", () => {
     expect(screen.getByTestId("page-filter")).toBeTruthy();
     expect(screen.queryByTestId("lt-filters")).toBeNull();
     expect(screen.queryByTestId("lt-filter-shelf")).toBeNull();
+  });
+});
+
+// 快捷搜索：一个词交给后端在多列上做 OR 包含（searchMode 是后端的词），前端只送 keyword。
+// 钉四件会说谎的事：打字不生效（必须提交）、清空不撤词、已有条件被挤掉、没登记搜索面也画框。
+describe("快捷搜索（一个词，搜索面由后端登记）", () => {
+  /** 回车提交（AntD 的 onPressEnter 听 keydown，光 change 不触发）。 */
+  function enter(el: HTMLElement): void {
+    fireEvent.keyDown(el, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+  }
+
+  it("不传 quickSearch → 不渲染（老页面零改动）", async () => {
+    render(Harness().ui);
+    await screen.findByTestId("lt-search");
+    expect(screen.queryByTestId("lt-quick")).toBeNull();
+  });
+
+  it("后端没登记可搜列 → 传了 quickSearch 也不画框（敲了只会 400）", async () => {
+    mockFetch((u) => (u.includes("/filter-meta")
+      ? { ...META, keyword_fields: [], keyword_labels: [] } : undefined));
+    render(Harness({ quickSearch: true }).ui);
+    await screen.findByTestId("lt-search");
+    expect(screen.queryByTestId("lt-quick")).toBeNull();
+  });
+
+  it("元数据没取到（后端旧/网络挂）→ 框照画，占位退回通用说法", async () => {
+    // 曾经这里把「不知道搜索面」和「没有搜索面」当同一件事：后端还跑旧代码（响应里没有
+    // keyword_labels）时，全站快捷搜索框集体消失，页面上看不出任何异常。
+    mockFetch((u) => (u.includes("/filter-meta") ? errRes(500, "炸了") : undefined));
+    render(Harness({ quickSearch: true }).ui);
+    const box = (await screen.findByTestId("lt-quick")) as HTMLInputElement;
+    expect(box.placeholder).toBe("搜索关键词（回车）");
+  });
+
+  it("占位文案列出后端给的搜索列（前三个，多了省略）", async () => {
+    mockFetch((u) => (u.includes("/filter-meta") ? {
+      ...META,
+      keyword_fields: ["name", "path", "tags", "description"],
+      keyword_labels: ["接口名称", "路径", "标签", "说明"],
+    } : undefined));
+    render(Harness({ quickSearch: true }).ui);
+    const box = (await screen.findByTestId("lt-quick")) as HTMLInputElement;
+    expect(box.placeholder).toBe("搜索 接口名称/路径/标签…");
+  });
+
+  it("搜索排在最前：页面 lead → 快捷搜索 → 高级搜索（顺序就是优先级）", async () => {
+    render(Harness({ lead: <input data-testid="page-lead" readOnly />, quickSearch: true }).ui);
+    const lead = await screen.findByTestId("page-lead");
+    const quick = await screen.findByTestId("lt-quick");
+    const search = await screen.findByTestId("lt-search");
+    const pos = (a: HTMLElement, b: HTMLElement) =>
+      // DOCUMENT_POSITION_FOLLOWING = b 在 a 之后
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(pos(lead, quick)).toBe(true);
+    expect(pos(quick, search)).toBe(true);
+  });
+
+  it("打字零回报；Enter 才把 keyword 送出去（不动 conditions）", async () => {
+    const h = Harness({ quickSearch: true });
+    render(h.ui);
+    const box = await screen.findByTestId("lt-quick");
+    fireEvent.change(box, { target: { value: "订单" } });
+    expect(h.seen.f).toBeNull();
+    enter(box);
+    await waitFor(() => expect(h.seen.f).not.toBeNull());
+    expect(h.seen.f).toEqual({ search_mode: "AND", conditions: [], keyword: "订单" });
+  });
+
+  it("与高级搜索的条件并存：条件一条不动，keyword 另占一个顶层键", async () => {
+    const f: FilterDoc = { search_mode: "AND",
+      conditions: [{ field: "method", operator: "EQUALS", value: "GET" }] };
+    const h = Harness({ filter: f, quickSearch: true });
+    render(h.ui);
+    const box = await screen.findByTestId("lt-quick");
+    fireEvent.change(box, { target: { value: " 订单 " } });
+    enter(box);
+    await waitFor(() => expect(h.seen.f).not.toBeNull());
+    // trim 后上线；原有条件一条不少（快捷框不许把别人的条件挤掉）
+    expect(h.seen.f).toEqual({ search_mode: "AND", keyword: "订单", conditions: [
+      { field: "method", operator: "EQUALS", value: "GET" },
+    ] });
+  });
+
+  it("高级搜索是「或」时 keyword 也照样 AND：模式与条件原样不动", async () => {
+    const f: FilterDoc = { search_mode: "OR",
+      conditions: [{ field: "method", operator: "EQUALS", value: "GET" }] };
+    const h = Harness({ filter: f, quickSearch: true });
+    render(h.ui);
+    const box = await screen.findByTestId("lt-quick");
+    fireEvent.change(box, { target: { value: "订单" } });
+    enter(box);
+    await waitFor(() => expect(h.seen.f).not.toBeNull());
+    // keyword 由后端与整组条件 AND：不并进「或」组，也不偷偷把用户的 OR 改成 AND
+    expect(h.seen.f).toEqual({ search_mode: "OR", keyword: "订单",
+      conditions: [{ field: "method", operator: "EQUALS", value: "GET" }] });
+  });
+
+  it("框里的词来自条件组（外部清空 → 框跟着空），清空入力即撤词", async () => {
+    const f: FilterDoc = { search_mode: "AND", conditions: [], keyword: "订单" };
+    const h = Harness({ filter: f, quickSearch: true });
+    render(h.ui);
+    const box = (await screen.findByTestId("lt-quick")) as HTMLInputElement;
+    // 切视图 / 点「清空条件」之后，框里不许留着已经不在生效的词
+    await waitFor(() => expect(box.value).toBe("订单"));
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(h.seen.f).toEqual({ search_mode: "AND", conditions: [] }));
   });
 });
