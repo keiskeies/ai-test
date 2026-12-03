@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -25,7 +24,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.shared.localenv import require_env  # noqa: E402
 
 _BASE = require_env("TP_DB_URL")
-_SCHEMA = os.environ.get("TP_TEST_SCHEMA", "testpilot_t" + datetime.now(UTC).strftime("%H%M%S"))
+# 固定一枚测试库（业主 2026-12-03 裁定：「以后不要随便建这种库，就在一个固定库中测试」）。
+# 旧口径是 `testpilot_t<HHMMSS>` 每会话新建、会话结束删掉——听起来干净，实际不是：
+# 删库写在 session fixture 的 finalizer 里，Ctrl+C / 关终端 / 任务超时被杀都会跳过它。
+# 20 天攒下 100 个库、6200+ 张表（占整台 MySQL 表数的 76%），innodb_file_per_table
+# 让每个库都留下上百个 .ibd 文件，查一次 information_schema 都要好几秒。
+# 现在会话开始先 DROP 再 CREATE：每次都是全新库，中断最多留同名的那一枚，下次直接覆盖。
+# 只用时分秒命名还有个跨天撞名的隐患（实测尚未发生）：撞上时 CREATE IF NOT EXISTS
+# 会静默复用旧库，那天的测试就建在别人的残留数据上。
+_SCHEMA = os.environ.get("TP_TEST_SCHEMA", "testpilot_pytest")
 _u = urlsplit(_BASE)
 os.environ["TP_DB_URL"] = urlunsplit(_u._replace(path="/" + _SCHEMA))
 os.environ.setdefault("TP_REDIS_URL", require_env("TP_REDIS_URL"))
@@ -33,8 +40,9 @@ os.environ.setdefault("TP_SECRET_KEY", "test-secret-key-0123456789abcdef")
 os.environ.setdefault("TP_FERNET_KEY", "")
 os.environ.setdefault("TP_ENV", "test")
 os.environ.setdefault("TP_BOOTSTRAP_ACCOUNT", "admin")
-# 测试专用口令：只给一次性临时 schema（_SCHEMA 带时分秒）用，不是任何环境的凭据。
-# 与业主机 admin 口令**刻意不同**，抄错也不会拿它去连真库（守卫见 test_no_hardcoded_credentials.py）。
+# 测试专用口令：只给测试库（_SCHEMA，与 .env 里那枚 dev 库不同名）用，不是任何环境的凭据。
+# 与业主机 admin 口令**刻意不同**，抄错也不会拿它去连真库（守卫见 test_no_hardcoded_credentials.py，
+# 库名守卫见下面的 db_url fixture）。
 ADMIN_PASSWORD = "Test@LocalOnly"
 os.environ.setdefault("TP_BOOTSTRAP_PASSWORD", ADMIN_PASSWORD)
 # 默认 inline（R72）：pytest 没有 Celery worker，默认 celery 会让每条 enqueue 测试 503。
@@ -49,7 +57,7 @@ def _sync_url(url: str) -> str:
 
 @pytest.fixture(scope="session")
 def db_url() -> str:
-    """建库 + alembic upgrade head；会话结束删库。"""
+    """建全新测试库 + alembic upgrade head；会话结束删库。"""
     import pymysql
     from alembic import command
     from alembic.config import Config
@@ -57,10 +65,19 @@ def db_url() -> str:
     url = os.environ["TP_DB_URL"]
     u = urlsplit(url)
     schema = u.path.lstrip("/")
+    # 现在建库是 DROP + CREATE（不是 IF NOT EXISTS），删错库的代价从「留个垃圾」变成「没了一个库」，
+    # 所以先把范围钉死：只准动 testpilot_ 前缀，且绝不能等于 .env 里那枚 dev 库。
+    dev_schema = urlsplit(_BASE).path.lstrip("/")
+    if not schema.startswith("testpilot_") or schema == dev_schema:
+        raise RuntimeError(
+            f"TP_TEST_SCHEMA={schema!r} 不像测试库（要 testpilot_ 前缀，且不等于 dev 库 {dev_schema!r}）；"
+            "本 fixture 会 DROP DATABASE，拒绝拿它当目标。"
+        )
     conn = pymysql.connect(host=u.hostname, port=u.port or 3306, user=u.username, password=u.password, autocommit=True)
     with conn.cursor() as cur:
+        cur.execute("DROP DATABASE IF EXISTS " + chr(96) + schema + chr(96))
         cur.execute(
-            "CREATE DATABASE IF NOT EXISTS " + chr(96) + schema + chr(96) +
+            "CREATE DATABASE " + chr(96) + schema + chr(96) +
             " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
         )
     conn.close()
