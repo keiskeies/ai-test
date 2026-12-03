@@ -50,6 +50,13 @@ id_ed25519
 /.?*.bak
 web/.?*.json
 web/.?*.txt
+
+# ---- 编辑器/工具私有目录与浏览器验收产物 ----
+# 同仓多工具并行时这些一定会出现，且每个人装的不止一个工具；
+# 让它们进 git status 只会污染每次「提交前看清都进了什么」的清单（规矩见 AGENTS.md §3）。
+.idea/
+.trae/
+.playwright-mcp/
 web/.?*.mjs
 backend/.?*.json
 backend/.?*.txt
