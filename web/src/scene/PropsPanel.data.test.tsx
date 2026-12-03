@@ -1,4 +1,4 @@
-// D395 数据步骤前端：SQL 数据源来自当前环境、TCP 读取方式分叉、保存前预检与后端同尺。
+// D397 数据步骤前端：SQL 数据源来自当前环境、TCP 读取方式分叉、保存前预检与后端同尺。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ConfigProvider } from "antd";
@@ -96,7 +96,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("D395 数据步骤", () => {
+describe("D397 数据步骤", () => {
   it("KINDS 18 种且新 kind 有标签与默认 config", () => {
     expect(KINDS).toHaveLength(18);
     expect(kindMeta("sql_request").label).toBe("SQL 请求");

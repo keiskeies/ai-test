@@ -12,8 +12,8 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
-import { PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { Alert, Button, Card, Col, Input, Modal, Row, Select, Switch, Tag, Typography, message } from "antd";
+import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
@@ -23,7 +23,10 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilt
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
@@ -37,6 +40,7 @@ import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
+import ModalShell from "../ui/ModalShell";
 
 type Row = UiCaseListRow;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
@@ -45,13 +49,16 @@ const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue
 
 // D213：列设置面板（正常视图六列）。回收站专属的「删除人/删除时间」不进面板——
 // 它们只在回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
+// 2026-12-03 交互规范 §7：首屏 ≤8 列（含勾选列与操作列）。「负责人/更新时间」是 P2 元信息
+// （回收站视图里还要再叠删除人/删除时间两列，那时是 10 列），默认收进「更多列」，
+// 列设置里勾得回来——收的是首屏密度，不是数据。
 const UI_CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
   { key: "priority", label: "优先级" },
   { key: "enabled", label: "启用" },
   { key: "last", label: "最近结果" },
-  { key: "owner", label: "负责人" },
-  { key: "upd", label: "更新时间" },
+  { key: "owner", label: "负责人", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
 ];
 
 function CasesList() {
@@ -412,6 +419,7 @@ function CasesList() {
               onChanged={() => void load()}
               canManage={canModDelete} canCreate={canModCreate}
               apiBase="/ui-modules" allLabel="全部用例" noun="用例"
+            totalCount={total}
               // 徽标读 count = 该模块直属的「元素 + 用例」合计（module_services.py:100）——
               // 本页只有用例，元素存在时徽标会比行数大。界面上不解释就是「计数坏了」。
               countTip={"这个数字是这个模块下的未回收元素 + UI 用例合计（直属，不含子模块）。"
@@ -433,6 +441,7 @@ function CasesList() {
       <ListToolbar
         projectId={pid} viewType="ui_case"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         allColumns={UI_CASE_COL_CHOICES}
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView canDeleteView
@@ -462,34 +471,38 @@ function CasesList() {
         </Typography.Text>
       )}
       {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
-          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
+          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+          2026-12-03 换成共享 BulkBar：计数/清空/排序位由组件给，页面只管动作与文案口径
+          （「已选 N 项」「已全选当前筛选下 N 项」逐字保留，D396 的全选语义在这两句里）。 */}
       {/* D307：批量条按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
           所以没有删除位的成员也配看见这条（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
       {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="ui-case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          {canUpdate && (
-            <Button size="small" data-testid="ui-case-batch-move"
-              onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
-          )}
-          {canDelete && (
-            <Button size="small" danger data-testid="ui-case-batch-delete"
-              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          )}
-          <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="ui-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<>已选 {selected.length} 项</>}
+          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+          onClear={clearSel}
+          actions={(<>
+            {canUpdate && (
+              <Button size="small" data-testid="ui-case-batch-move"
+                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
+            )}
+            {canDelete && (
+              <Button size="small" danger data-testid="ui-case-batch-delete"
+                loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
+            )}
+            <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="ui-case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="ui-case-batch-restore"
-            loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="ui-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<>已选 {selected.length} 项</>}
+          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+          onClear={clearSel}
+          actions={(<>
+            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="ui-case-batch-restore"
+              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
+            <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {/* 刻意不给 ×：脚注（:251）与空态都读 loadError，关掉这条会把「用例没取到」
           擦成「还没有 UI 用例」——一条能消证的错误提示，比没有提示更会骗人。 */}
@@ -565,41 +578,43 @@ function CasesList() {
               <Switch size="small" checked={v} data-testid={"ui-case-enabled-" + r.id}
                 onChange={(next) => void toggleEnabled(r.id, next)} />
             ) : (
-              <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>
+              <StatusDot tone={v ? "ok" : "muted"}>{v ? "启用" : "停用"}</StatusDot>
             )) },
           { title: "最近结果", key: "last", width: 110, render: (_, r) => {
             if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
             const m = STATUSES[r.last_run_status] ?? null;
-            return <Tag color={m?.color ?? "default"}>{m?.label ?? r.last_run_status}</Tag>;
+            return <StatusDot tone={toneOfTagColor(m?.color)}>
+              {m?.label ?? r.last_run_status}</StatusDot>;
           } },
-          { title: "负责人", key: "owner", width: 110, render: (_, r) => (
+          { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
             <span>{ownerLabel(r.owner_id, members)}</span>) },
-          { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
+          { title: "更新时间", key: "upd", width: 150, defaultHidden: true, render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm">
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
             </Typography.Text>) },
-          { title: "", key: "ops", width: 180, render: (_, r) => (
-            // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
-            // 绝不落到正常行上。权限位分工不动（:40-43）：恢复挂 update、彻底删除挂 delete。
-            r.status === "recycled"
-              ? (
-                <Space size={4}>
-                  {canUpdate && (
-                    <Button size="small" icon={<UndoOutlined />} data-testid="ui-case-restore"
-                      onClick={() => void restoreOne(r)}>恢复</Button>
-                  )}
-                  {canDelete && (
-                    <Button size="small" danger data-testid="ui-case-purge"
-                      onClick={() => { setPurge(r); setPurgeName(""); }}>彻底删除</Button>
-                  )}
-                </Space>
-              )
-              // 正常视图的删除入口按 ui:case:delete 出现（隐藏不是禁用）；
-              // 软删进回收站，恢复/彻底删除在回收站视图里做——同 adbCases.tsx:188-192。
-              : (canDelete && (
-                <Button size="small" danger data-testid="ui-case-del"
-                  onClick={() => removeOne(r)}>删除</Button>)
-              )
+          // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里。
+          // 回收行不给主操作：ui_case_get 对已回收用例回 404（case_services.py:211-212），
+          // 主操作位宁空不摆死链（与名称列在回收行降级成纯文本同一把尺子）。
+          // 权限位分工不动（:40-43）：恢复挂 update、删除/彻底删除挂 delete；
+          // 按钮逐行认 r.status（D180）——在途/失败时视图标记会与行脱节。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+            <RowActions testId="ui-case-row-actions"
+              primary={r.status === "recycled" ? undefined : {
+                label: "打开", testId: "ui-case-row-open", onClick: () => nav("/ui/cases/" + r.id),
+              }}
+              items={r.status === "recycled" ? [
+                ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "ui-case-restore",
+                  onClick: () => void restoreOne(r) }] : []),
+                ...(canDelete ? [{
+                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "ui-case-purge",
+                  onClick: () => { setPurge(r); setPurgeName(""); },
+                }] : []),
+              ] : [
+                // 软删进回收站，恢复/彻底删除在回收站视图里做——同 adbCases.tsx。
+                // 单项目录不带分隔线（菜单顶部一条空线，api.tsx 同款处理）。
+                ...(canDelete ? [{ key: "del", label: "删除", danger: true, testId: "ui-case-del",
+                  onClick: () => removeOne(r) }] : []),
+              ]} />
           ) },
         ], colPref)}
         cardFooter={(
@@ -643,8 +658,8 @@ function CasesList() {
       </Modal>
 
       {/* 彻底删除：不可逆，逐字输名才放行 ok（与元素/场景/ADB 页同手感；服务端 :338 同样硬校验） */}
-      <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-        width={520} title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
+      <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+        size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "ui-case-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
         onOk={() => void submitPurge()}>
@@ -656,7 +671,7 @@ function CasesList() {
         </Typography.Paragraph>
         <Input data-testid="ui-case-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
 
       {/* 回收被场景引用 409（与 CaseList.tsx / api.tsx 的 D86 拦截弹窗同一份 DOM/文案，
           点名引用者与命中步骤；明细可见才给 force 第二步）。 */}

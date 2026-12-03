@@ -1,9 +1,11 @@
 // API Mock 管理（D201）：Mock 服务 + 规则 + 公开地址 + 规则试匹配。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Empty, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -19,6 +21,7 @@ import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "ANY"];
 
@@ -54,7 +57,7 @@ function ServiceModal({ open, projectId, editing, onClose, onSaved }: {
     setName(editing?.name ?? ""); setDescription(editing?.description ?? "");
   }, [open, editing]);
   return (
-    <Modal open={open} onCancel={onClose} centered width={520}
+    <ModalShell open={open} onCancel={onClose} centered size="sm"
       title={editing ? "编辑 Mock 服务" : "新建 Mock 服务"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "mock-service-save" }} onOk={async () => {
         if (!name.trim()) { message.warning("名称必填"); return; }
@@ -71,7 +74,7 @@ function ServiceModal({ open, projectId, editing, onClose, onSaved }: {
         <Input.TextArea rows={2} placeholder="说明" value={description}
           onChange={(e) => setDescription(e.target.value)} />
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -133,7 +136,7 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={720}
+    <ModalShell open={open} onCancel={onClose} centered size="lg"
       title={editing ? "编辑 Mock 规则" : "新建 Mock 规则"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "mock-rule-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -180,7 +183,7 @@ function RuleModal({ open, projectId, serviceId, editing, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -253,7 +256,9 @@ function MockWorkbench() {
         <div className="tp-panel-scroll">
         {err && <Alert type="error" showIcon message={err} style={{ margin: "0 12px 12px" }} />}
         <AdminTable<MockService> rowKey="id" size="small" pagination={false} dataSource={services}
-          locale={{ emptyText: "还没有 Mock 服务" }}
+          // 空态走 EmptyState（以前是一句裸字符串，antd 拿默认「暂无数据」的 Empty 画它——
+          // 首屏没数据与「你还没建服务」在语气上是一回事，但样式要和其余列表同套）。
+          locale={{ emptyText: <EmptyState compact variant="first" title="还没有 Mock 服务" /> }}
           onRow={(r) => ({ onClick: () => setSelected(r.id) })}
           rowClassName={(r) => r.id === selected ? "ant-table-row-selected" : ""}
           columns={[
@@ -270,19 +275,40 @@ function MockWorkbench() {
                   message.success("已复制");
                 }}>复制</Button>
               </Space>) },
-            { title: "", key: "ops", width: 180, render: (_, r) => (
-              <Space size={4} onClick={(e) => e.stopPropagation()}>
-                {canEdit && <Button size="small" onClick={() => setSvcModal({ editing: r })}>编辑</Button>}
-                {canEdit && <Switch size="small" checked={r.enabled} onChange={async (checked) => {
-                  await mockApi.updateService(r.id, { project_id: pid, enabled: checked });
+            // 行操作两目标（2026-12-03 规范 §3.1）：编辑留主位，启停与删除进 ⋯。
+            // 删除不可逆（服务连带它的规则一起没），置底 + 分隔线，不再与编辑并排；
+            // 启停原本是行内一枚 Switch，按行状态改文案（停用 ⇄ 启用），走的是同一条 update。
+            { title: "", key: "ops", width: 96, fixed: "right",
+              // 整行的 onClick 是「选中这个服务」，操作列里的点击不许顺它冒泡（会误切服务）。
+              onCell: () => ({ onClick: (e: React.MouseEvent) => e.stopPropagation() }),
+              render: (_, r) => {
+                if (!canEdit && !canDelete) return null;
+                const toggle = async (): Promise<void> => {
+                  await mockApi.updateService(r.id, { project_id: pid, enabled: !r.enabled });
                   await load();
-                }} />}
-                {canDelete && <Button size="small" danger onClick={async () => {
+                };
+                const del = async (): Promise<void> => {
                   await mockApi.deleteService(pid, r.id);
                   message.success("已删除");
                   await load();
-                }}>删除</Button>}
-              </Space>) },
+                };
+                return (
+                  <RowActions testId="mock-svc-row-actions"
+                    primary={canEdit
+                      ? { label: "编辑", testId: "mock-svc-edit", onClick: () => setSvcModal({ editing: r }) }
+                      : undefined}
+                    items={[
+                      ...(canEdit ? [{
+                        key: "toggle", label: r.enabled ? "停用" : "启用", testId: "mock-svc-toggle",
+                        onClick: () => void toggle(),
+                      }] : []),
+                      ...(canDelete ? [{
+                        key: "del", label: "删除服务", danger: true, separatorBefore: true,
+                        testId: "mock-svc-del", onClick: () => void del(),
+                      }] : []),
+                    ]} />
+                );
+              } },
           ]} />
         </div>
       </ListPanel>
@@ -291,8 +317,8 @@ function MockWorkbench() {
         /* 没选中服务：也给一张吃满剩余高度的卡，页面不会只剩上半截 + 一片空白 */
         <ListPanel>
           <div className="tp-empty-fill">
-            <Empty description={services.length ? "选一个 Mock 服务，查看并配置它的规则" : "还没有 Mock 服务，先新建一个"}
-              image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            <EmptyState compact variant={services.length ? "filtered" : "first"}
+              title={services.length ? "选一个 Mock 服务，查看并配置它的规则" : "还没有 Mock 服务，先新建一个"} />
           </div>
         </ListPanel>
       )}
@@ -307,6 +333,7 @@ function MockWorkbench() {
           </div>
           <ListToolbar projectId={pid} viewType="mock_rule"
             filter={advFilter} onFilterChange={setAdvFilter}
+            quickSearch
             allColumns={MOCK_RULE_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
             valueOptions={MOCK_RULE_FILTER_OPTIONS}
             canSaveView={can(perms, "search:view:create")}
@@ -317,7 +344,12 @@ function MockWorkbench() {
             ) : undefined} />
         </>)}>
           <AdminTable<MockRule> rowKey="id" size="small" pagination={false} dataSource={rules}
-            locale={{ emptyText: isFilterEmpty(advFilter) ? "还没有规则" : "没有符合筛选条件的规则" }}
+            // 空态两档（§6.5）：真的没有规则 ⇄ 被高级搜索筛空——此前是两条裸文案，画出来
+            // 都是 antd 默认的同一个 Empty，读的人分不清该建规则还是该清条件。
+            locale={{ emptyText: (
+              <EmptyState compact variant={isFilterEmpty(advFilter) ? "first" : "filtered"}
+                title={isFilterEmpty(advFilter) ? "还没有规则" : "没有符合筛选条件的规则"} />
+            ) }}
             columns={applyColumnPrefs([
               { title: "顺序", key: "prio", width: 70,
                 render: (_: unknown, r: MockRule) => r.priority },
@@ -329,15 +361,26 @@ function MockWorkbench() {
                 <Space size={6}><Tag>{r.status_code}</Tag>{r.delay_ms > 0 && <Tag>{r.delay_ms}ms</Tag>}</Space>) },
               { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
                 ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-              { title: "", key: "ops", width: 140, render: (_: unknown, r: MockRule) => canEdit && (
-                <Space size={4}>
-                  <Button size="small" onClick={() => setRuleModal({ editing: r })}>编辑</Button>
-                  {canDelete && <Button size="small" danger onClick={async () => {
+              // 行操作两目标（§3.1）：编辑是主操作，删除进 ⋯ 并置底 + 分隔线。
+              // 无编辑位时整格留空（原来也是「canEdit 才画钮」，不摆禁用按钮）。
+              { title: "", key: "ops", width: 96, fixed: "right",
+                render: (_: unknown, r: MockRule) => {
+                  if (!canEdit) return null;
+                  const del = async (): Promise<void> => {
                     await mockApi.deleteRule(pid, r.id);
                     message.success("已删除");
                     await load();
-                  }}>删除</Button>}
-                </Space>) },
+                  };
+                  return (
+                    <RowActions testId="mock-rule-row-actions"
+                      primary={{ label: "编辑", testId: "mock-rule-edit",
+                        onClick: () => setRuleModal({ editing: r }) }}
+                      items={canDelete ? [{
+                        key: "del", label: "删除规则", danger: true, separatorBefore: true,
+                        testId: "mock-rule-del", onClick: () => void del(),
+                      }] : []} />
+                  );
+                } },
             ], colPref)} />
           {/* 卡底：试匹配（左）+ 公开地址（下）——它是「验一下这条规则能不能命中」的工具，
               不是第二条工具栏，所以不进卡头。 */}

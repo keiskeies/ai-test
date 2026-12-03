@@ -14,6 +14,7 @@
 // perm 门在**页内**（`can(perms, "track:read")`，同 analysis 不在路由层）。
 import { useCallback, useEffect, useState } from "react";
 import { Card, Col, Empty, Row, Space, Table, Tag, Typography } from "antd";
+import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -60,9 +61,8 @@ function TrackBody() {
   if (noGate) {
     return (
       <Card size="small" data-testid="track-no-gate">
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          data-testid="track-no-gate-body"
-          description="缺少 track:read 权限，本页统计不可见" />
+        <EmptyState variant="locked" testId="track-no-gate-body"
+          title="缺少 track:read 权限，本页统计不可见" />
       </Card>
     );
   }
@@ -119,8 +119,7 @@ function TrackBody() {
             {relDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
             ) : rel && (rel.buckets.length === 0 && rel.undisplayed.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="tk-relevance-empty"
-                description="本项目的计划里还没有关联任何用例" />
+              <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
             ) : (
               <>
                 <Row gutter={[16, 16]}>
@@ -148,8 +147,7 @@ function TrackBody() {
             {failDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-failed-degrade">{failDeg}</Typography.Text>
             ) : fail && fail.items.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="tk-failed-empty"
-                description="当前计划里没有失败态的用例" />
+              <EmptyState testId="tk-failed-empty" title="当前计划里没有失败态的用例" />
             ) : fail ? (
               <>
                 <Table<TrackFailedOut["items"][number]> size="small"

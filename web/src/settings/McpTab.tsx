@@ -3,13 +3,15 @@
 // 状态点的三种取值各有含义：在线（最近探测/常驻会话）/ 离线（最近探测失败）/ 停用。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Badge, Button, Descriptions, Divider, Empty, Input, Modal, Popconfirm, Select,
-  Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Badge, Button, Descriptions, Divider, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import { ApiErr, del, get, patch, post } from "../api/client";
 import ListPanel from "../ui/ListPanel";
 import { fmtTime } from "../shared/timefmt";
+import ModalShell from "../ui/ModalShell";
 
 export type Transport = "stdio" | "sse" | "http";
 
@@ -100,7 +102,7 @@ function toForm(s: McpServer): FormState {
 }
 
 function ToolList({ items }: { items: McpTool[] }) {
-  if (!items.length) return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有发现工具，先点「测试连接」" />;
+  if (!items.length) return <EmptyState compact title="还没有发现工具，先点「测试连接」" />;
   return (
     <Space direction="vertical" size={8} style={{ width: "100%" }}>
       {items.map((t) => (
@@ -256,6 +258,15 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
     }
   }
 
+  function confirmRemove(s: McpServer): void {
+    // 行内 Popconfirm 在 ⋯ 弹层里点不到，确认改成另起一层；文案逐字不动。
+    Modal.confirm({
+      centered: true, title: "删除后不可恢复，确定？",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(s),
+    });
+  }
+
   const columns = [
     {
       title: "名称", dataIndex: "name", key: "name",
@@ -298,24 +309,27 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
       ),
     },
     {
-      title: "操作", key: "ops", width: 360,
+      // 2026-12-03 §3：五枚钮收成「工具预览 + ⋯」。工具预览是唯一只读动作，当主操作；
+      // 测试连接 → 启停 → 编辑按查看/修改排，删除置底加分隔线。
+      // 无管理位仍是「置灰」而不是藏掉（本页原有口径，测的就是这条）；请求在途靠禁用表达。
+      title: "", key: "ops", width: 96, fixed: "right" as const,
       render: (_: unknown, s: McpServer) => (
-        <Space size={4} wrap>
-          <Button size="small" data-testid={"mcp-toggle-" + s.id}
-            loading={busy === "toggle:" + s.id} disabled={!canManage}
-            onClick={() => void toggle(s, !s.enabled)}>{s.enabled ? "停用" : "启用"}</Button>
-          <Button size="small" data-testid={"mcp-test-" + s.id}
-            loading={busy === "test:" + s.id} disabled={!canManage}
-            onClick={() => void test(s)}>测试连接</Button>
-          <Button size="small" data-testid={"mcp-tools-" + s.id}
-            loading={busy === "tools:" + s.id} onClick={() => void previewTools(s)}>工具预览</Button>
-          <Button size="small" data-testid={"mcp-edit-" + s.id}
-            disabled={!canManage} onClick={() => openEdit(s)}>编辑</Button>
-          <Popconfirm title="删除后不可恢复，确定？" okText="删除" cancelText="取消"
-            onConfirm={() => void remove(s)} disabled={!canManage}>
-            <Button size="small" danger data-testid={"mcp-del-" + s.id} disabled={!canManage}>删除</Button>
-          </Popconfirm>
-        </Space>
+        <RowActions testId="mcp-row-actions"
+          primary={{
+            label: "工具预览", testId: "mcp-tools-" + s.id,
+            disabled: busy === "tools:" + s.id, onClick: () => void previewTools(s),
+          }}
+          items={[
+            { key: "test", label: "测试连接", testId: "mcp-test-" + s.id,
+              disabled: !canManage || busy === "test:" + s.id, onClick: () => void test(s) },
+            { key: "toggle", label: s.enabled ? "停用" : "启用", testId: "mcp-toggle-" + s.id,
+              disabled: !canManage || busy === "toggle:" + s.id, onClick: () => void toggle(s, !s.enabled) },
+            { key: "edit", label: "编辑", testId: "mcp-edit-" + s.id,
+              disabled: !canManage, onClick: () => openEdit(s) },
+            { key: "del", label: "删除", testId: "mcp-del-" + s.id,
+              danger: true, separatorBefore: true, disabled: !canManage,
+              onClick: () => confirmRemove(s) },
+          ]} />
       ),
     },
   ];
@@ -360,12 +374,13 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
               </div>
             )}
             locale={{ emptyText: kw
-              ? "没有匹配的服务（清空关键词看全部）"
-              : "还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。" }} />
+              ? <EmptyState compact variant="filtered" title="没有匹配的服务（清空关键词看全部）" />
+              : <EmptyState compact variant="first"
+                  title="还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。" /> }} />
         )}
       </ListPanel>
 
-      <Modal open={form !== null} width={640} centered title={editing ? "编辑 MCP 服务" : "添加 MCP 服务"}
+      <ModalShell open={form !== null} size="md" centered title={editing ? "编辑 MCP 服务" : "添加 MCP 服务"}
         okText="保存并重连" cancelText="取消" confirmLoading={busy !== null} data-testid="mcp-form-modal"
         onCancel={() => { setForm(null); setEditing(null); }} onOk={() => void submit()} destroyOnHidden>
         {form ? (
@@ -447,9 +462,9 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
             </div>
           </Space>
         ) : null}
-      </Modal>
+      </ModalShell>
 
-      <Modal open={preview !== null} width={720} centered footer={null} destroyOnHidden
+      <ModalShell open={preview !== null} size="lg" centered footer={null} destroyOnHidden
         title={"工具预览 · " + (preview?.server.name ?? "")}
         onCancel={() => setPreview(null)}>
         <Descriptions size="small" column={2} style={{ marginBottom: 12 }}>
@@ -461,7 +476,7 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
           </Descriptions.Item>
         </Descriptions>
         <ToolList items={preview?.items ?? []} />
-      </Modal>
+      </ModalShell>
     </>
   );
 }

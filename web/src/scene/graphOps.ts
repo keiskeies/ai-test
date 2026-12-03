@@ -653,7 +653,7 @@ function valWalk(
     for (const m of requiredConfig(kind, node.config ?? undefined)) {
       push(v, key, "missing_config", kind + " 缺少必填配置 " + m, p);
     }
-    // D395：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems 同尺。
+    // D397：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems 同尺。
     if (kind === "sql_request" || kind === "tcp_request") {
       const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
       const problems = kind === "sql_request" ? sqlConfigProblems(cfg) : tcpConfigProblems(cfg);

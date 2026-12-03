@@ -11,8 +11,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Card, Col, Empty, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
@@ -32,6 +35,7 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilt
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
+import ModalShell from "../ui/ModalShell";
 
 type Row = AdbCaseOut;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
@@ -40,14 +44,16 @@ const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue
 
 // D217：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站独有的
 // 「删除人/删除时间/操作」不进清单——它们跟着视图走，不跟着偏好走。
+// 2026-12-03 交互规范 §7：首屏 ≤8 列（含勾选列与操作列）。「负责人/更新时间」是 P2 元信息，
+// 默认收进「更多列」（列设置勾得回来）；「默认设备」不动——它是本页的执行策略本体（文件头①）。
 const ADB_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
   { key: "prio", label: "优先级" },
   { key: "dev", label: "默认设备" },
   { key: "enabled", label: "启用" },
   { key: "last", label: "最近结果" },
-  { key: "owner", label: "负责人" },
-  { key: "upd", label: "更新时间" },
+  { key: "owner", label: "负责人", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
 ];
 
 // adb 运行的 error 全来自「没跑成」（debug_services.py _run_status:275-289 / _finish_error
@@ -382,6 +388,7 @@ function CasesList() {
               onChanged={() => void load()}
               canManage={canModDelete} canCreate={canModCreate}
               apiBase="/adb-modules" allLabel="全部用例" noun="用例"
+            totalCount={total}
               // ADB 树的 count 是**直属**未回收用例数（单一资产，没有元素那半边）——
               // 与列表的 module_id 等值过滤同一口径，不会出现徽标与行数打架；
               // 「直属」这个词仍要说出口，否则点父模块只出 3 行会被读成计数坏了。
@@ -399,6 +406,7 @@ function CasesList() {
       <ListToolbar
         projectId={pid} viewType="adb_case"
         filter={advFilter} onFilterChange={patchAdv}
+        quickSearch
         valueOptions={filterValueOptions}
         allColumns={ADB_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={can(perms, "search:view:create")}
@@ -417,33 +425,36 @@ function CasesList() {
       </Space>
         )} />
       {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
-          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
+          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+          2026-12-03 接共享 BulkBar：计数/清空/排序位归组件，页面只给动作与逐字文案口径。 */}
       {/* D307：批量条按能力显示——「移动到模块」挂 adb:case:update，没有删除位也该看得见 */}
       {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="adb-case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          {canUpdate && (
-            <Button size="small" data-testid="adb-case-batch-move"
-              onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
-          )}
-          {canDelete && (
-            <Button size="small" danger data-testid="adb-case-batch-delete"
-              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          )}
-          <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="adb-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<>已选 {selected.length} 项</>}
+          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+          onClear={clearSel}
+          actions={(<>
+            {canUpdate && (
+              <Button size="small" data-testid="adb-case-batch-move"
+                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
+            )}
+            {canDelete && (
+              <Button size="small" danger data-testid="adb-case-batch-delete"
+                loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
+            )}
+            <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="adb-case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="adb-case-batch-restore"
-            loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="adb-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<>已选 {selected.length} 项</>}
+          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+          onClear={clearSel}
+          actions={(<>
+            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="adb-case-batch-restore"
+              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
+            <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {/* 刻意不给 ×：脚注与空态都读 loadError（:140/:212），关掉这条就把「列表加载失败」
           擦成「还没有 ADB 用例」+「共 0 条」——能关掉的故障陈述，等于给了个消证据的按钮。
@@ -473,13 +484,12 @@ function CasesList() {
               onSelectAll={() => void selectAllData()} />
           ),
         } : undefined}
-        locale={{ emptyText: loadError ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description="用例列表未取到，以上方的加载失败提示为准" />
+        locale={{ emptyText: loadError ? <EmptyState variant="error" title="用例列表未取到"
+          desc="以上方的加载失败提示为准。" />
           : (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={shownRecycled ? "回收站是空的"
-              : canCreate ? "还没有 ADB 用例，点「新建用例」进步骤编辑器"
-              : "还没有 ADB 用例（你没有新建权限）"} />
+          <EmptyState title={shownRecycled ? "回收站是空的"
+            : canCreate ? "还没有 ADB 用例，点「新建用例」进步骤编辑器"
+            : "还没有 ADB 用例（你没有新建权限）"} />
         ) }}
         columns={applyColumnPrefs([
           { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (
@@ -507,9 +517,9 @@ function CasesList() {
               {ADB_RUN_LABEL[r.last_run_status] ?? m?.label ?? r.last_run_status}
             </Tag>;
           } },
-          { title: "负责人", key: "owner", width: 110, render: (_, r) => (
+          { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
             <span>{ownerLabel(r.owner_id, members)}</span>) },
-          { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
+          { title: "更新时间", key: "upd", width: 150, defaultHidden: true, render: (_, r) => (
             <Typography.Text className="tp-text-sm" type="secondary">
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
             </Typography.Text>) },
@@ -534,29 +544,30 @@ function CasesList() {
                 ) : null) },
             ]
             : []),
-          ...(shownRecycled
-            ? [{ title: "操作", key: "ops", width: 160, render: (_: unknown, r: Row) => (
-              // D180：按钮逐行认 r.status——恢复/彻底删除绝不长在 status:normal 的行上；
-              // 混进回收列表的活行拿正常视图那个删除入口，行说自己是活的那就按活的画。
-              r.status === "recycled" ? (
-              <Space size={4}>
-                {canUpdate && (
-                  <Button size="small" data-testid={"adb-case-restore-" + r.id}
-                    onClick={() => void restoreOne(r)}>恢复</Button>
-                )}
-                {canDelete && (
-                  <Button size="small" danger data-testid={"adb-case-purge-" + r.id}
-                    onClick={() => { setPurge(r); setPurgeName(""); }}>彻底删除</Button>
-                )}
-              </Space>
-              ) : (canDelete ? (
-                <Button size="small" danger data-testid="adb-case-del"
-                  onClick={() => removeOne(r)}>删除</Button>) : null)) }]
-            // 正常视图的删除入口按 adb:case:delete 出现（隐藏不是禁用）；
-            // 软删进回收站，恢复/彻底删除在回收站视图里做。
-            : (canDelete ? [{ title: "操作", key: "ops", width: 90, render: (_: unknown, r: Row) => (
-              <Button size="small" danger data-testid="adb-case-del"
-                onClick={() => removeOne(r)}>删除</Button>) }] : [])),
+          // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里；
+          // 列**常驻**（旧写法按 shownRecycled/canDelete 整列增删，切视图时表头跟着抖一列宽）。
+          // 行身份逐行认 r.status（D180）：恢复/彻底删除绝不长在活行上，活行也不给回收行动作。
+          // 回收行不给「打开」：adb_case_get 对已回收用例回 404（adb_test/case_services.py:202-210），
+          // 主操作位宁空不摆死链。权限位分工不动（:66-68）：恢复挂 update、删除挂 delete。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+            <RowActions testId="adb-case-row-actions"
+              primary={r.status === "recycled" ? undefined : {
+                label: "打开", testId: "adb-case-row-open", onClick: () => nav("/adb/cases/" + r.id),
+              }}
+              items={r.status === "recycled" ? [
+                ...(canUpdate ? [{ key: "restore", label: "恢复",
+                  testId: "adb-case-restore-" + r.id, onClick: () => void restoreOne(r) }] : []),
+                ...(canDelete ? [{
+                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
+                  testId: "adb-case-purge-" + r.id,
+                  onClick: () => { setPurge(r); setPurgeName(""); },
+                }] : []),
+              ] : [
+                // 单项目录不带分隔线（菜单顶部一条空线，api.tsx 同款处理）。
+                ...(canDelete ? [{ key: "del", label: "删除", danger: true, testId: "adb-case-del",
+                  onClick: () => removeOne(r) }] : []),
+              ]} />
+          ) },
         ], colPref)}
         cardFooter={(
           // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
@@ -597,8 +608,8 @@ function CasesList() {
           value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
       </Modal>
 
-      <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-        width={520} title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
+      <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+        size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "adb-case-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
         onOk={() => void submitPurge()}>
@@ -610,7 +621,7 @@ function CasesList() {
         </Typography.Paragraph>
         <Input data-testid="adb-case-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

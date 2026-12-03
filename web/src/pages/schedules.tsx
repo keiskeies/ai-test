@@ -32,13 +32,14 @@
 // 归到「前端统一改用 components["schemas"]」那笔账，不在本批顺手混做。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  Alert, Button, Checkbox, Drawer, Input, Modal, Radio, Select, Space, Switch, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Checkbox, Input, Radio, Select, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -545,7 +546,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
     : scenarios;
 
   return (
-    <Drawer open={open} onClose={onClose} width={560}
+    <DrawerShell open={open} onClose={onClose} size="sm"
       title={editing ? `定时任务：${editing.name}` : "新建定时任务"}
       extra={(
         canWrite && (
@@ -707,7 +708,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
             onClose={() => setSaveErr(null)} />
         )}
       </Space>
-    </Drawer>
+    </DrawerShell>
   );
 }
 
@@ -966,17 +967,18 @@ function TasksPanel() {
       ) },
     { title: "连续失败", dataIndex: "consecutive_failures", key: "consecutive_failures", width: 90,
       render: (n: number) => <span data-testid="schedule-failures">{n}</span> },
-    { title: "操作", key: "ops", width: 200,
+    // 行操作两目标（2026-12-03 交互规范 §3.1）：主操作仍是「查看/编辑」同一入口
+    // （打开抽屉的门槛就是列表读权限，保存按钮在抽屉里跟 update 权限走；testid 前缀
+    // 被 schedules.test.tsx 用来数列，逐字保留），删除收进 ⋯、置底 + 分隔线。
+    { title: "", key: "ops", width: 96, fixed: "right" as const,
       render: (_: unknown, row: TaskRow) => (
-        <Space size={4}>
-          {/* 查看/编辑同一入口：打开抽屉的门槛就是列表读权限；保存按钮在抽屉里跟 update 权限走 */}
-          <Button size="small" data-testid={"schedule-view-" + row.id}
-            onClick={() => setDrawer({ editing: row })}>{canUpdate ? "编辑" : "查看"}</Button>
-          {canDelete && (
-            <Button size="small" danger data-testid={"schedule-remove-" + row.id}
-              onClick={() => removeOne(row)}>删除</Button>
-          )}
-        </Space>
+        <RowActions testId="schedule-row-actions"
+          primary={{ label: canUpdate ? "编辑" : "查看", testId: "schedule-view-" + row.id,
+            onClick: () => setDrawer({ editing: row }) }}
+          items={canDelete ? [{
+            key: "remove", label: "删除", danger: true, separatorBefore: true,
+            testId: "schedule-remove-" + row.id, onClick: () => removeOne(row),
+          }] : []} />
       ) },
   ], colPref);
 
@@ -994,6 +996,7 @@ function TasksPanel() {
       <ListPanel toolbar={(<>
       <ListToolbar projectId={projectId} viewType="schedule"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         allColumns={SCHEDULE_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={SCHEDULE_FILTER_OPTIONS}
         canSaveView={can(perms, "search:view:create")}
@@ -1032,6 +1035,18 @@ function TasksPanel() {
       <div data-testid="schedules-table" className="tp-fill-body">
         <AdminTable rowKey="id" loading={loading} dataSource={rows} columns={columns}
           rowClassName={(r: TaskRow) => (r.id === hitId ? "tp-row-hit" : "")}
+          // 空态分三档（2026-12-03 规范 §6.5）：失败 ≠ 筛空 ≠ 真的没有。以前这里没写
+          // locale，antd 一律画「暂无数据」——失败时上方已有错误条、表里却说「没有」，两句话打架。
+          locale={{ emptyText: loadError ? (
+            <EmptyState variant="error" title="定时任务列表没取到" desc="以上方的加载失败提示为准。"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          ) : (
+            <EmptyState variant={enabledFilter || !isFilterEmpty(advFilter) ? "filtered" : "first"}
+              title={enabledFilter || !isFilterEmpty(advFilter)
+                ? "当前筛选下没有定时任务（清掉启停筛选或高级条件即可看全量）"
+                : canCreate ? "还没有定时任务，点右上角「新建任务」开始"
+                  : "还没有定时任务（你没有新建权限）"} />
+          ) }}
           cardFooter={(
             // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
             <div className="tp-cardfoot">

@@ -126,12 +126,35 @@ beforeEach(() => {
   // destroyAll 只启动离场动画，jsdom 里 rc-motion 永远不完成 → 节点必须同步摘掉。
   Modal.destroyAll();
   document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+  // 菜单弹层同样挂在 body 上（RowActions 的 ⋯），且 antd 默认不销毁已展开过的浮层：
+  // 上一用例开过的菜单会带着 ui-case-del 串进下一用例的「不在 DOM」断言。
+  document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
   localStorage.clear();
+  // 2026-12-03 交互规范 §7：负责人/更新时间默认收进「更多列」。本文件要验这两列的渲染，
+  // 显式写一份「全不隐藏」的列偏好（等价于用户在列设置里全勾上）。
+  localStorage.setItem("tp.listCols.ui_case", JSON.stringify({ hidden: [] }));
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
+
+/**
+ * 行操作合并为「打开 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开菜单。
+ * expectId 传这一行菜单里必现的项——拿它当「菜单真的展开了」的同步点，
+ * 而不是 setTimeout 猜动画。
+ */
+async function openRowMenu(index = 0, expectId = "ui-case-del"): Promise<void> {
+  // waitFor 而不是「点一次再等」：切回收站那一格里屏上还是换视图前的旧行，
+  // 直接点 index 0 会点开旧行的菜单（里面没有 restore）→ 假红。重试到行到货为止。
+  await waitFor(() => {
+    if (screen.queryByTestId(expectId)) return; // 上一轮已点开（重试进来）
+    const more = screen.getAllByTestId("ui-case-row-actions-more");
+    expect(more.length).toBeGreaterThan(index);
+    fireEvent.click(more[index] as HTMLElement);
+    expect(screen.getByTestId(expectId)).toBeTruthy();
+  });
+}
 
 describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py）", () => {
   it("PROJECT_ADMIN：新建、行删除都在；回收站视图里 [恢复]（update 位）[彻底删除]（delete 位）都在", async () => {
@@ -154,9 +177,10 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     expect(q0.get("size")).toBe("20");
     expect(q0.has("cursor")).toBe(false);
     expect(listUrls.some((u) => qsOf(u).has("cursor"))).toBe(false);
+    await openRowMenu(0);
     expect(screen.getByTestId("ui-case-del")).not.toBeNull();
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
-    await screen.findByTestId("ui-case-restore");
+    await openRowMenu(0, "ui-case-restore");
     expect(screen.getByTestId("ui-case-purge")).not.toBeNull();
   });
 
@@ -166,8 +190,12 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     expect(screen.queryByTestId("ui-case-del")).toBeNull();
+    // 「不在 DOM」要连菜单入口一起钉：只有 [删除] 这一项时，删掉它就没有 ⋯ 可摆
+    // （否则「藏在没展开的菜单里」会被读成「按权限藏起来了」）。
+    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
-    await screen.findByTestId("ui-case-restore");
+    // 菜单展开后再负向断言：这一行的 ⋯ 里真的只有恢复，没有彻底删除
+    await openRowMenu(0, "ui-case-restore");
     expect(screen.queryByTestId("ui-case-purge")).toBeNull();
   });
 
@@ -178,10 +206,13 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     await screen.findByTestId("ui-case-row-name");
     expect(screen.queryByTestId("ui-case-new")).toBeNull();
     expect(screen.queryByTestId("ui-case-del")).toBeNull();
+    // 一个次要动作都没有 ⇒ 连 ⋯ 都不该摆（摆了就是一枚点了没东西的假钮）
+    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
     await waitFor(() => expect(screen.getByTestId("ui-case-row-name").textContent).toContain("c9"));
     expect(screen.queryByTestId("ui-case-restore")).toBeNull();
     expect(screen.queryByTestId("ui-case-purge")).toBeNull();
+    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
   });
 });
 
@@ -227,10 +258,22 @@ describe("回收站两列（§11.4.18）", () => {
 });
 
 describe("回收站行操作（软删确认 / 输名彻底删除）", () => {
+  it("行内两目标（§3.1 / 验收 B1）：操作列只有「打开 + ⋯」，危险项不常驻", async () => {
+    mockBackend({ normal: [uiCase("c1")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    const tr = document.querySelector('tr[data-row-key="c1"]') as HTMLElement;
+    const actions = within(tr).getByTestId("ui-case-row-actions");
+    expect(actions.querySelectorAll("button")).toHaveLength(2);
+    expect(within(actions).getByTestId("ui-case-row-open").textContent).toContain("打开");
+    // 菜单是 portal，不在 tr 里 ⇒ 这一句钉的是「行面上看不见删除」，不是「菜单里也没有」
+    expect(actions.textContent).not.toContain("删除");
+  });
+
   it("正常视图删除入口：确认弹窗 → POST /ui-cases/{id}/delete 带 project_id", async () => {
     mockBackend({ normal: [uiCase("c1", { name: "旧登录" })], recycled: [] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
-    await screen.findByTestId("ui-case-del");
+    await openRowMenu(0);
     fireEvent.click(screen.getByTestId("ui-case-del"));
     const ok = await screen.findByTestId("ui-case-del-ok");
     fireEvent.click(ok);
@@ -243,7 +286,8 @@ describe("回收站行操作（软删确认 / 输名彻底删除）", () => {
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-recycled");
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
-    fireEvent.click(await screen.findByTestId("ui-case-restore"));
+    await openRowMenu(0, "ui-case-restore");
+    fireEvent.click(screen.getByTestId("ui-case-restore"));
     await waitFor(() => expect(posts.some((p) =>
       p.url.includes("/ui-cases/c9/restore") && p.body.project_id === "p1")).toBe(true));
   });
@@ -253,7 +297,8 @@ describe("回收站行操作（软删确认 / 输名彻底删除）", () => {
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-recycled");
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
-    fireEvent.click(await screen.findByTestId("ui-case-purge"));
+    await openRowMenu(0, "ui-case-purge");
+    fireEvent.click(screen.getByTestId("ui-case-purge"));
     await screen.findByTestId("ui-case-purge-confirm");
     const ok = screen.getByTestId("ui-case-purge-ok") as HTMLButtonElement;
     expect(ok.disabled).toBe(true);
@@ -321,7 +366,7 @@ function deleteBodies(): Record<string, unknown>[] {
 }
 
 async function openBlockModal() {
-  await screen.findByTestId("ui-case-del");
+  await openRowMenu(0);
   fireEvent.click(screen.getByTestId("ui-case-del"));
   fireEvent.click(await screen.findByTestId("ui-case-del-ok"));
 }
@@ -381,7 +426,7 @@ describe("回收确认文案不许承诺两个后端分支都给不出的「点�
   it("软删确认 content：逐字含限定句「（引用明细要 scenario:read 才看得到）」，逐字不含「点名是哪些场景」", async () => {
     mockBackend({ normal: [uiCase("c1", { name: "旧登录" })], recycled: [] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
-    await screen.findByTestId("ui-case-del");
+    await openRowMenu(0);
     fireEvent.click(screen.getByTestId("ui-case-del"));
     // 确认框走 Modal.confirm 的独立 body root——从 ok 钮回溯到确认壳，只圈这段文案，
     // 不把别的弹窗（拦截弹窗正文也写「未回收场景引用」）卷进断言。
@@ -540,7 +585,7 @@ describe("页码分页：点页码与切回收站的请求形状（D47-b 步5a�
     const q = await lastQuery(before);
     expect(q.get("recycled")).toBe("true");
     expect(q.get("current")).toBe("1");
-    await waitFor(() => expect(screen.getByTestId("ui-case-restore")).not.toBeNull());
+    await openRowMenu(0, "ui-case-restore");
     expect(rowKeys()).toEqual(["c9"]); // 回收集按 current=1 切出来就是这一行
   });
 });
@@ -656,6 +701,8 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     await waitFor(() => expect(recycledCalls()).toBe(1));
     expect(screen.queryByTestId("ui-case-recycled-by")).toBeNull();
     expect(screen.queryByTestId("ui-case-recycled-at")).toBeNull();
+    // 活行的 ⋯ 展开后再负向断言：菜单收起时的「查不到」不算「这一行没有恢复/彻底删除」
+    await openRowMenu(0);
     expect(screen.queryByTestId("ui-case-restore")).toBeNull();
     expect(screen.queryByTestId("ui-case-purge")).toBeNull();
     expect(screen.queryByText("删除人")).toBeNull();
@@ -691,6 +738,8 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     expect(screen.queryByTestId("ui-case-recycled-at")).toBeNull();
     expect(screen.queryByTestId("ui-case-restore")).toBeNull();
     expect(screen.queryByTestId("ui-case-purge")).toBeNull();
+    // 清行后连菜单入口都没有：这一屏没有任何一行，回收动作无处可挂
+    expect(screen.queryAllByTestId("ui-case-row-actions-more")).toHaveLength(0);
     expect(document.body.textContent).not.toContain("最后编辑的老李");
     expect(document.body.textContent).not.toContain("回收站视图");
     expect(document.body.textContent).not.toContain("回收站是空的"); // 失败不演空回收站
@@ -710,7 +759,7 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
       expect(screen.getByTestId("ui-case-recycled-by").textContent).toContain("王小回收"));
     // 02:34 UTC +8h = 10:34 上海（timefmt 换算顺带再过一遍）
     expect(screen.getByTestId("ui-case-recycled-at").textContent).toContain("2026-11-01 10:34");
-    expect(screen.getByTestId("ui-case-restore")).not.toBeNull();
+    await openRowMenu(0, "ui-case-restore");
     expect(screen.getByTestId("ui-case-purge")).not.toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
   });
@@ -726,15 +775,19 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     await screen.findByTestId("ui-case-row-name");
     fireEvent.click(screen.getByTestId("ui-case-recycled"));
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
-    // 回收行照常：两列 + 两钮（PA 全权限）
+    // 回收行照常：两列 + 两钮（PA 全权限）。
+    // 菜单是 portal（不在 tr 里），所以逐行身份改由「展开这一行的 ⋯ 看得到什么」指认：
+    // 先展开混进来的活行（第二行）——它的菜单里有删除、没有恢复/彻底删除；这个顺序让
+    // 负向断言落在「回收行那份菜单还没进 DOM」之前，不会被另一份陈旧浮层充数。
     expect(within(raceRowTr("c9")).getByTestId("ui-case-recycled-by").textContent).toContain("王小回收");
-    expect(within(raceRowTr("c9")).getByTestId("ui-case-restore")).not.toBeNull();
-    expect(within(raceRowTr("c9")).getByTestId("ui-case-purge")).not.toBeNull();
-    // 混进来的正常行：删除人单元格不给画（落「—」）、回收站两钮不给，正常视图的删除照给
+    await openRowMenu(1);
+    expect(screen.queryByTestId("ui-case-restore")).toBeNull();
+    expect(screen.queryByTestId("ui-case-purge")).toBeNull();
+    // 删除人单元格不给画（落「—」）——这一条仍在行里，照旧按行 scope
     expect(within(raceRowTr("c8")).queryByTestId("ui-case-recycled-by")).toBeNull();
-    expect(within(raceRowTr("c8")).queryByTestId("ui-case-restore")).toBeNull();
-    expect(within(raceRowTr("c8")).queryByTestId("ui-case-purge")).toBeNull();
-    expect(within(raceRowTr("c8")).getByTestId("ui-case-del")).not.toBeNull();
+    // 再展开真回收行：恢复 + 彻底删除都在
+    await openRowMenu(0, "ui-case-restore");
+    expect(screen.getByTestId("ui-case-purge")).not.toBeNull();
     expect(document.body.textContent).not.toContain("最后编辑的老李");
   });
 
@@ -807,6 +860,8 @@ describe("D213 UI 用例列表高级搜索 / 列设置", () => {
     fireEvent.click(boxes[labels.indexOf("优先级")]);
     await waitFor(() => expect(thead()).not.toContain("优先级"));
     expect(thead()).toContain("最近结果");
+    // 行操作列不吃列设置（它不在列清单里）：展开 ⋯ 仍能拿到删除入口 = 列没被一起裁掉
+    await openRowMenu(0);
     expect(screen.getByTestId("ui-case-del")).not.toBeNull();
   });
 });
@@ -888,8 +943,10 @@ describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
     // 两个视图入口 + 模块节点都在（叶子节点 defaultExpandAll 后可见）
     expect(screen.getByTestId("module-all").textContent).toContain("全部用例");
     expect(screen.getByTestId("module-unfiled").textContent).toContain("未分类");
-    expect(screen.getByTestId("module-count-登录模块").textContent).toBe("5");
-    expect(screen.getByText("子模块A")).not.toBeNull();
+    // 树是第二条请求（/ui-modules），列表先回不代表树已回：全量并行跑时这里曾偶发红。
+    // 用 findBy 等它落地，不靠"渲染顺序恰好"。
+    expect((await screen.findByTestId("module-count-登录模块")).textContent).toBe("5");
+    expect(await screen.findByText("子模块A")).not.toBeNull();
 
     const before = listUrls.length;
     fireEvent.click(screen.getByText("登录模块"));

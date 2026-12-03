@@ -6,8 +6,7 @@
 // 新模型只能靠种子导入、删模型只能直接动库。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, InputNumber, Modal, Popconfirm, Row, Select, Space,
-  Switch, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Col, Input, InputNumber, Popconfirm, Row, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { ApiErr, del, get, patch, post } from "../api/client";
@@ -15,6 +14,7 @@ import { modelUsageApi } from "../api/modelUsage";
 import type { ModelUsageOut } from "../api/modelUsage";
 import { tpv } from "../theme";
 import StateView from "../ui/StateView";
+import ModalShell from "../ui/ModalShell";
 
 export interface ModelCfg {
   id: string;
@@ -400,7 +400,7 @@ export default function ModelTab({ canManage, canCreate = false, canDelete = fal
         </Row>
       )}
       {editing && form && (
-        <Modal centered open data-testid="model-edit-modal" title={"编辑 · " + editing.name} width={640}
+        <ModalShell centered open data-testid="model-edit-modal" title={"编辑 · " + editing.name} size="md"
           confirmLoading={busy === editing.id} okText="保存"
           onOk={() => void save()} onCancel={() => setEditing(null)}>
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
@@ -441,10 +441,10 @@ export default function ModelTab({ canManage, canCreate = false, canDelete = fal
                 onChange={(v) => setForm({ ...form, enabled: v })} /></span>
             </Space>
           </Space>
-        </Modal>
+        </ModalShell>
       )}
       {createForm && (
-        <Modal centered open data-testid="model-create-modal" title="登记模型" width={680}
+        <ModalShell centered open data-testid="model-create-modal" title="登记模型" size="md"
           confirmLoading={busy === "__create"} okText="登记" onOk={() => void submitCreate()}
           onCancel={() => setCreateForm(null)}>
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
@@ -510,7 +510,7 @@ export default function ModelTab({ canManage, canCreate = false, canDelete = fal
               <Alert type="error" showIcon data-testid="model-create-err" message={createErr} />
             )}
           </Space>
-        </Modal>
+        </ModalShell>
       )}
     </div>
   );

@@ -2,13 +2,19 @@
 // 详情抽屉复用 DebugPanel：调试页看到的断言卡与响应体，在记录里必须是同一套渲染，
 // 否则「现场」与「档案」给出两种结论，用户不知道该信谁。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Drawer, Empty, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Empty, Select, Space, Tag, Tooltip, Typography } from "antd";
+import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
+import EmptyState from "../ui/EmptyState";
 import { ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { useSearchParams } from "react-router-dom";
+import { registerCommandActions } from "../shared/commandActions";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import RowActions from "../ui/RowActions";
 import DebugPanel from "../api/DebugPanel";
 import type { DebugResult } from "../api/DebugPanel";
 import { statusColor } from "../api/req";
@@ -25,6 +31,7 @@ import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import ScrollArea from "../ui/ScrollArea";
 
 // D242：列设置面板要露的列（key 与下方 columns 的 key 逐字一致；ops 是操作钮，不可隐藏）。
 const RUN_COL_CHOICES: ColumnChoice[] = [
@@ -32,19 +39,15 @@ const RUN_COL_CHOICES: ColumnChoice[] = [
   { key: "subject", label: "对象" },
   { key: "trigger", label: "触发" },
   { key: "status", label: "状态" },
-  { key: "code", label: "响应码" },
+  { key: "code", label: "响应码", defaultHidden: true },
   { key: "elapsed", label: "耗时" },
-  { key: "env", label: "环境" },
+  { key: "env", label: "环境", defaultHidden: true },
   { key: "operator", label: "执行人" },
 ];
 
 // 触发来源与状态的展示词表在 shared/runVocab（与后端 Field(pattern=...) 同源，
 // 由 runVocab.test.ts 钉死）：原先这两张表写死在本文件里，漂到过「筛选项里有 case、
 // 后端 422 拒绝」和「T9 的 queued/running/cancelled 画成生码」两种实际故障。
-function TriggerTag({ value }: { value: string }) {
-  const m = TRIGGERS[value] ?? { icon: "?", label: value, color: "default" as const };
-  return <Tag data-testid="run-trigger" color={m.color}>{m.icon + " " + m.label}</Tag>;
-}
 
 interface RunDetail extends RunRow {
   request_snapshot: Record<string, unknown> | null;
@@ -126,6 +129,10 @@ function RunsWorkbench() {
   // 两处都回第 1 页（同下方快捷轴的口径）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("run", RUN_COL_CHOICES.map((c) => c.key));
+  const narrowCols = useNarrowColumns();
+  useEffect(() => registerCommandActions([
+    { id: "runs-refresh", label: "刷新运行记录", run: () => void load() },
+  ]), []);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [detail, setDetail] = useState<RunDetail | null>(null);
@@ -188,14 +195,14 @@ function RunsWorkbench() {
   }
   // D242：key 与 RUN_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
-  const cols: ColumnsType<RunRow> = [
-    { title: "时间", key: "time", dataIndex: "created_at", width: 168, render: (v: string | null) => (
+  const cols: Array<ColumnsType<RunRow>[number] & { defaultHidden?: boolean }> = [
+    { title: "时间", key: "time", dataIndex: "created_at", width: 132, render: (v: string | null) => (
       // UTC 存储 / Asia/Shanghai 展示（§3.4-6）：换算在 shared/timefmt，页面不碰字符串切片。
       // 老写法 slice(0,19) 显示的是 UTC 钟点，比真实时间早 8 小时，而形状正则测不出来（R68）。
       <Typography.Text className="tp-text-sm" data-testid="run-time">
         {fmtTime(v) ?? "—"}
       </Typography.Text>) },
-    { title: "对象", key: "subject", dataIndex: "subject_name", render: (v: string, r: RunRow) => (
+    { title: "对象", key: "subject", dataIndex: "subject_name", width: 300, render: (v: string, r: RunRow) => (
       <Space size={4}>
         {/* D141：旧兜底 `v ?? 「…已删除」` 删了——subject_name 是 NOT NULL 快照列
             （execution/models.py:22，「对象删除后仍可读」），既不可达、语义也是假的：
@@ -210,19 +217,25 @@ function RunsWorkbench() {
           </Tag>
         </Tooltip>
       </Space>) },
-    { title: "触发", key: "trigger", dataIndex: "trigger", width: 92, render: (v: string) => <TriggerTag value={v} /> },
-    { title: "状态", key: "status", dataIndex: "status", width: 104, render: (v: string) => {
+    { title: "触发", key: "trigger", dataIndex: "trigger", width: 80, render: (v: string) => { const m = TRIGGERS[v] ?? { icon: "?", label: v }; return <span data-testid="run-trigger">{m.icon + " " + m.label}</span>; } },
+    { title: "状态", key: "status", dataIndex: "status", width: 88, render: (v: string) => {
       const m = vocabMeta(STATUSES, v);
-      return <Tag data-testid="run-status" color={m.color}>{m.label}</Tag>;
+      return <StatusDot testId="run-status" tone={toneOfTagColor(m.color)}>{m.label}</StatusDot>;
     } },
-    { title: "码", key: "code", dataIndex: "status_code", width: 74, render: (v: number | null) => (
+    { title: "码", key: "code", dataIndex: "status_code", width: 74, align: "right", defaultHidden: true,
+      render: (v: number | null) => (
       <Tag data-testid="run-code" color={statusColor(v)}>{v ?? "—"}</Tag>) },
-    { title: "耗时", key: "elapsed", dataIndex: "elapsed_ms", width: 88, render: (v: number | null) => (
+    { title: "耗时", key: "elapsed", dataIndex: "elapsed_ms", width: 88, align: "right",
+      render: (v: number | null) => (
       <Typography.Text className="tp-text-sm">{v == null ? "—" : v + " ms"}</Typography.Text>) },
-    { title: "环境", key: "env", dataIndex: "env_name", width: 100, render: (v: string | null) => v ?? "—" },
-    { title: "执行人", key: "operator", dataIndex: "created_by_name", width: 100, render: (v: string | null) => v ?? "—" },
-    { title: "", key: "ops", width: 66, render: (_: unknown, r: RunRow) => (
-      <Button size="small" type="link" data-testid="run-detail" onClick={() => void openDetail(r.id)}>详情</Button>) },
+    { title: "环境", key: "env", dataIndex: "env_name", width: 100, defaultHidden: true, render: (v: string | null) => v ?? "—" },
+    ...(narrowCols ? [] : [{ title: "执行人", key: "operator", dataIndex: "created_by_name", width: 96, render: (v: string | null) => v ?? "—" }]),
+    // 行操作走 RowActions（2026-12-03 §3）：本页只有「详情」这一个入口，所以只给主操作、
+    // 不塞 ⋯——规范里运行记录的 ⋯（重跑/复制链接/导出）都还没有对应写路径，
+    // 摆三个点了必失败或压根不存在的项就是假门，等接口落地再补。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: RunRow) => (
+      <RowActions testId="runs-row-actions"
+        primary={{ label: "详情", testId: "run-detail", onClick: () => void openDetail(r.id) }} />) },
   ];
 
   // 高级搜索下拉候选：三轴直接用页面同一份词表（runVocab 是唯一真相）。
@@ -243,7 +256,9 @@ function RunsWorkbench() {
       {/* D242：高级搜索。条件是 WHERE（后端 RUN_LIST_FILTER），与三条快捷轴
           并行 AND；筛选一变回第 1 页。 */}
       <ListToolbar projectId={pid} viewType="run"
+        scopeTitle="运行记录"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         allColumns={RUN_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={filterValueOptions}
         canSaveView={can(perms, "search:view:create")}
@@ -257,7 +272,7 @@ function RunsWorkbench() {
         <Select allowClear placeholder="触发方式" style={{ width: 140 }} value={f.trigger}
           onChange={(v) => patch({ trigger: v })} data-testid="runs-filter-trigger"
           // 与 reports.tsx 同口径（D82）：reserved（webhook，零写入方，待业主裁）不进筛选，
-          // 点了必是空表 = 假门。徽标仍查 TRIGGERS 全表，见 TriggerTag。
+          // 点了必是空表 = 假门。徽标仍查 TRIGGERS 全表，见下方列表的触发列（TRIGGERS 全表查）。
           options={Object.entries(SELECTABLE_TRIGGERS).map(([k, v]) => ({ value: k, label: v.icon + " " + v.label }))} />
         <Select allowClear placeholder="状态" style={{ width: 130 }} value={f.status}
           onChange={(v) => patch({ status: v })} data-testid="runs-filter-status"
@@ -307,11 +322,10 @@ function RunsWorkbench() {
         rowClassName={(r: RunRow) => (r.id === hitId ? "tp-row-hit" : "")}
         onRow={(r) => ({ "data-testid": "run-row", "data-run-id": r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
         locale={{ emptyText: (
-          <Empty data-testid="runs-empty" description={(
-            <span data-testid="runs-empty-hint">
+          <EmptyState testId="runs-empty" variant={failed ? "error" : "first"}
+            title={<span data-testid="runs-empty-hint">
               {failed ? "暂时取不到记录" : "还没有运行记录，去接口管理点一次「调试」就会出现在这里"}
-            </span>
-          )} />
+            </span>} />
         ) }}
         cardFooter={(total === null ? undefined : (
           // 页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
@@ -328,15 +342,15 @@ function RunsWorkbench() {
         ))}
       />
       </ListPanel>
-      <Drawer open={detail !== null} width={720} onClose={() => setDetail(null)}
+      <DrawerShell open={detail !== null} size="lg" onClose={() => setDetail(null)}
         title={detail ? "运行详情 · " + detail.subject_name : "运行详情"}
         data-testid="run-drawer">
         {detail && (
           <>
           <Space wrap size={6} style={{ marginBottom: 12 }}>
-            <TriggerTag value={detail.trigger} />
-            <Tag color={vocabMeta(STATUSES, detail.status).color}>
-              {vocabMeta(STATUSES, detail.status).label}</Tag>
+            <span>{((TRIGGERS[detail.trigger] ?? { icon: "?", label: detail.trigger }).icon) + " " + ((TRIGGERS[detail.trigger] ?? { icon: "?", label: detail.trigger }).label)}</span>
+            <StatusDot tone={toneOfTagColor(vocabMeta(STATUSES, detail.status).color)}>
+              {vocabMeta(STATUSES, detail.status).label}</StatusDot>
             <Tag color={statusColor(detail.status_code)}>{detail.status_code ?? "无响应码"}</Tag>
             {detail.env_name && <Tag>{detail.env_name}</Tag>}
             <Typography.Text type="secondary">谁：{detail.created_by_name ?? "未知"}</Typography.Text>
@@ -349,9 +363,13 @@ function RunsWorkbench() {
             <Card size="small" title={SNAPSHOT_GRADES[detail.request_snapshot_grade]
               ?? "快照等级 " + detail.request_snapshot_grade}
               data-testid="run-request" style={{ marginBottom: 12 }}>
-              <pre className="tp-mono" style={{ margin: 0, maxHeight: 200, overflow: "auto" }}>
-                {JSON.stringify(detail.request_snapshot, null, 2)}
-              </pre>
+              {/* 快照可能几 KB：200 高的滚动区交给 ScrollArea（渐隐 + 阴影 + 阻断链式滚动），
+                  裸 pre + overflow 在深色下没有任何"下面还有"的提示。 */}
+              <ScrollArea maxHeight={200} label="请求快照">
+                <pre className="tp-mono" style={{ margin: 0 }}>
+                  {JSON.stringify(detail.request_snapshot, null, 2)}
+                </pre>
+              </ScrollArea>
             </Card>
           )}
           {/* 运行记录是失败现场最常回看的地方，失败态同样给 Pilot 出口（蓝图 :1426）。
@@ -366,7 +384,7 @@ function RunsWorkbench() {
             subject={detail.subject_name} />
           </>
         )}
-      </Drawer>
+      </DrawerShell>
     </div>
   );
 }

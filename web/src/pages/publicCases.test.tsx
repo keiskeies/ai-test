@@ -117,6 +117,12 @@ function renderPage(): void {
   render(<MemoryRouter><PublicCasesPage /></MemoryRouter>);
 }
 
+/** 行操作合并为「详情 + ⋯」：删除要先展开菜单才在 DOM 里（2026-12-03 §3）。 */
+async function openRowMenu(index = 0): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("publicCases-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("pc-delete-lib1")).toBeTruthy());
+}
+
 /** AntD Select 认 mouseDown；点外层 wrapper 不会展开浮层（与 api.test.tsx 同款）。 */
 async function pickOption(testid: string, text: string): Promise<void> {
   const sel = screen.getByTestId(testid).querySelector(".ant-select-selector") as HTMLElement;
@@ -143,6 +149,18 @@ describe("公共用例库列表", () => {
     expect(screen.getByText("2026-11-23 10:00")).toBeTruthy();
     expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
     expect(screen.getByTestId("pc-detail-lib1")).toBeTruthy();
+    // 删除不再常驻行内：lib1（can_write）有 ⋯，lib2（非归属方）只有一个动作 → 不画 ⋯
+    expect(screen.getAllByTestId("publicCases-row-actions")).toHaveLength(2);
+    expect(screen.queryByTestId("pc-delete-lib1")).toBeNull();
+    expect(screen.getAllByTestId("publicCases-row-actions-more")).toHaveLength(1);
+  });
+
+  it("⋯ 里才有删除：展开 lib1 的行菜单，lib2 全程没有这一项", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
+    await openRowMenu();
+    expect(screen.getByTestId("pc-delete-lib1")).toBeTruthy();
+    expect(screen.queryByTestId("pc-delete-lib2")).toBeNull();
   });
 
   it("READONLY：新建按钮与写操作不画（前端只做显隐，后端仍是真门）", async () => {

@@ -20,7 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -40,6 +40,7 @@ import {
   LABELS, INSERTABLE_ADB, newStep, summary, validateSteps, type AdbStep,
 } from "../adb/commands";
 import type { AdbDebugResult } from "../api/adbCase";
+import { SkeletonDetail } from "../ui/Skeleton";
 
 const PRIO_OPTIONS = ["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p }));
 
@@ -288,7 +289,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     finally { setEnqueuing(false); }
   }, [isNew, pid, caseId, nav, policy, meta]);
 
-  if (loading) return <Spin style={{ display: "block", margin: "12vh auto" }} />;
+  if (loading) return <SkeletonDetail rows={4} />;
   if (forbidden) {
     // D38：403 = 权限空页（含直接敲 URL 与列表点进来两条路）
     return <PermEmpty error={forbidden} projectName={project?.name ?? ""} context="查看该 ADB 用例" />;
@@ -297,7 +298,7 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     return (
       <Alert type="warning" showIcon data-testid="adb-case-detail-missing"
         message="用例加载失败"
-        description="后端回「不存在」：这条 ADB 用例已被回收或从未存在——以上方刚才的错误提示为准。" />
+        description="这条 ADB 用例不存在，可能已被删除。" />
     );
   }
   if (loadFailed) {

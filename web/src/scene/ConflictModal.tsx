@@ -6,9 +6,10 @@
 // 「用我的」被再拒时弹窗必须自己交代「没覆盖成 + 为什么」：client.ts 的全局 toast 确实会响
 // （sceneApi.update 不静默），但它一闪就没、说的是服务器原话——红钮原地不动等于说「还没按」，
 // 逼用户再按一次破坏性动作。这不是静默问题，是弹窗在失败后继续假装动作未发生。
-import { Alert, Button, Modal, Space, Typography } from "antd";
+import { Alert, Button, Space, Typography } from "antd";
 import { useSceneStore } from "./store";
 import type { OverrideFailure } from "./store";
+import ModalShell from "../ui/ModalShell";
 
 // 三因三句（口径同 store 的 ListFailure/why()）：权限句只有真 403 才许出现，
 // 未知因只说「请求没成功」——把未知说成没权限是把故障推给用户身份。
@@ -29,8 +30,8 @@ export default function ConflictModal() {
 
   if (!conflict) return null;
   return (
-    <Modal centered
-      open data-testid="scene-conflict-modal" width={960}
+    <ModalShell centered
+      open data-testid="scene-conflict-modal" size="xl"
       title="保存冲突：场景在你编辑期间被别人改过"
       onCancel={() => clearConflict()}
       closable
@@ -65,6 +66,6 @@ export default function ConflictModal() {
           <pre className="tp-text-sm" data-testid="conflict-server" style={{ maxHeight: 360, overflow: "auto", background: "var(--tp-tag-blue-bg)", padding: 8, borderRadius: 6, whiteSpace: "pre-wrap" }}>{conflict.server}</pre>
         </div>
       </div>
-    </Modal>
+    </ModalShell>
   );
 }

@@ -3,12 +3,14 @@
 // 集成不发连通性请求、资源池容量只是登记值、插件没有装载点（loadable 恒 false）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, InputNumber, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import { platformOpsApi, type Integration, type Plugin, type Pool } from "../api/platformOps";
 import { ApiErr } from "../api/client";
 import { can } from "../auth/perms";
+import RowActions from "../ui/RowActions";
+import ModalShell from "../ui/ModalShell";
 
 const INTEGRATION_KIND_LABEL: Record<string, string> = {
   github: "GitHub", gitlab: "GitLab", gitee: "Gitee",
@@ -65,7 +67,7 @@ function IntegrationModal({ open, projectId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={620}
+    <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑服务集成" : "新建服务集成"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "si-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -105,7 +107,7 @@ function IntegrationModal({ open, projectId, editing, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -128,6 +130,14 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
     } finally { setLoading(false); }
   }, [projectId, kw]);
   useEffect(() => { void load(); }, [load]);
+
+  // 删除没有二次确认——这是登记面原有口径（登记的是配置，不是数据），本次只把它
+  // 从行内挪进 ⋯，不顺手加确认框，也不改「已删除」这句提示。
+  async function remove(r: Integration): Promise<void> {
+    await platformOpsApi.deleteIntegration(projectId, r.id);
+    message.success("已删除");
+    await load();
+  }
 
   return (
     <section data-testid="platform-integrations">
@@ -164,15 +174,17 @@ export function IntegrationsSection({ projectId, perms }: { projectId: string; p
                   setItems((prev) => prev.map((x) => x.id === r.id ? { ...x, enabled: checked } : x));
                 } catch { /* 统一提示在列表上方 */ }
               }} />) },
-          { title: "", key: "ops", width: 140, render: (_, r) => (canUpdate || canDelete) && (
-            <Space size={4}>
-              {canUpdate && <Button size="small" onClick={() => setModal({ editing: r })}>编辑</Button>}
-              {canDelete && <Button size="small" danger onClick={async () => {
-                await platformOpsApi.deleteIntegration(projectId, r.id);
-                message.success("已删除");
-                await load();
-              }}>删除</Button>}
-            </Space>) },
+          // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
+          // 整列仍由 (canUpdate || canDelete) 门禁：只读角色这里什么都不画，不会露一个按不动的 ⋯。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
+            <RowActions testId="si-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "si-edit", onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={canDelete ? [{
+                key: "del", label: "删除", testId: "si-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }] : []} />) },
         ]} />
       <IntegrationModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />
@@ -221,7 +233,7 @@ function PoolModal({ open, projectId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={560}
+    <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑资源池" : "新建资源池"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "pool-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -252,7 +264,7 @@ function PoolModal({ open, projectId, editing, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -260,6 +272,7 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
   const [items, setItems] = useState<Pool[]>([]);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [kw, setKw] = useState("");
   const [modal, setModal] = useState<{ editing: Pool | null } | null>(null);
   const canCreate = can(perms, "resource:pool:create");
   const canUpdate = can(perms, "resource:pool:update");
@@ -268,12 +281,19 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
     try {
-      setItems((await platformOpsApi.pools(projectId)).items);
+      setItems((await platformOpsApi.pools(projectId, kw || undefined)).items);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "资源池加载失败");
     } finally { setLoading(false); }
-  }, [projectId]);
+  }, [projectId, kw]);
   useEffect(() => { void load(); }, [load]);
+
+  // 同服务集成：登记面不加二次确认，迁移只挪位置。
+  async function remove(r: Pool): Promise<void> {
+    await platformOpsApi.deletePool(projectId, r.id);
+    message.success("已删除");
+    await load();
+  }
 
   return (
     <section data-testid="platform-pools">
@@ -285,6 +305,8 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
         )}
         <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
           onClick={() => void load()} /></Tooltip>
+        <Input.Search allowClear placeholder="资源池名称" style={{ width: 200 }} value={kw}
+          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
       </Space>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         容量是登记值：执行仍由单个后台 worker 消费，登记了资源池不等于接上了调度器。
@@ -300,15 +322,16 @@ export function PoolsSection({ projectId, perms }: { projectId: string; perms: s
           { title: "说明", dataIndex: "description", ellipsis: true },
           { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
             ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-          { title: "", key: "ops", width: 140, render: (_, r) => (canUpdate || canDelete) && (
-            <Space size={4}>
-              {canUpdate && <Button size="small" onClick={() => setModal({ editing: r })}>编辑</Button>}
-              {canDelete && <Button size="small" danger onClick={async () => {
-                await platformOpsApi.deletePool(projectId, r.id);
-                message.success("已删除");
-                await load();
-              }}>删除</Button>}
-            </Space>) },
+          // 2026-12-03 §3：同上——「编辑 + ⋯」，删除收进菜单；无写位整列不渲染。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
+            <RowActions testId="pool-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "pool-edit", onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={canDelete ? [{
+                key: "del", label: "删除", testId: "pool-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }] : []} />) },
         ]} />
       <PoolModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />
@@ -362,7 +385,7 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={620}
+    <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑插件登记" : "登记插件"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "plugin-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -398,7 +421,7 @@ function PluginModal({ open, projectId, editing, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -407,6 +430,7 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [kw, setKw] = useState("");
   const [modal, setModal] = useState<{ editing: Plugin | null } | null>(null);
   const canCreate = can(perms, "plugin:plugin:create");
   const canUpdate = can(perms, "plugin:plugin:update");
@@ -416,14 +440,21 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
     setLoading(true); setErr(null);
     try {
       const [list, meta] = await Promise.all([
-        platformOpsApi.plugins(projectId), platformOpsApi.pluginMeta(projectId),
+        platformOpsApi.plugins(projectId, kw || undefined), platformOpsApi.pluginMeta(projectId),
       ]);
       setItems(list.items); setNote(meta.note);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "插件加载失败");
     } finally { setLoading(false); }
-  }, [projectId]);
+  }, [projectId, kw]);
   useEffect(() => { void load(); }, [load]);
+
+  // 同服务集成：登记面不加二次确认，迁移只挪位置。
+  async function remove(r: Plugin): Promise<void> {
+    await platformOpsApi.deletePlugin(projectId, r.id);
+    message.success("已删除");
+    await load();
+  }
 
   const noteText = useMemo(() => note || "插件只做登记：当前版本没有动态装载点。", [note]);
 
@@ -437,6 +468,8 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
         )}
         <Tooltip title="刷新"><Button size="small" icon={<ReloadOutlined />} aria-label="刷新"
           onClick={() => void load()} /></Tooltip>
+        <Input.Search allowClear placeholder="插件名称" style={{ width: 200 }} value={kw}
+          onChange={(e) => setKw(e.target.value)} onSearch={() => void load()} />
       </Space>
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 8 }}>
         {noteText}
@@ -462,15 +495,16 @@ export function PluginsSection({ projectId, perms }: { projectId: string; perms:
           // 「已启用」≠「已装载」：这一列恒为未装载，开关不冒充能力。
           { title: "装载", dataIndex: "loadable", width: 90, render: (v: boolean) => v
             ? <Tag color="green">已装载</Tag> : <Tag data-testid="plugin-unloaded">未装载</Tag> },
-          { title: "", key: "ops", width: 140, render: (_, r) => (canUpdate || canDelete) && (
-            <Space size={4}>
-              {canUpdate && <Button size="small" onClick={() => setModal({ editing: r })}>编辑</Button>}
-              {canDelete && <Button size="small" danger onClick={async () => {
-                await platformOpsApi.deletePlugin(projectId, r.id);
-                message.success("已删除");
-                await load();
-              }}>删除</Button>}
-            </Space>) },
+          // 2026-12-03 §3：同上——「编辑 + ⋯」，删除收进菜单；无写位整列不渲染。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (canUpdate || canDelete) && (
+            <RowActions testId="plugin-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "plugin-edit", onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={canDelete ? [{
+                key: "del", label: "删除", testId: "plugin-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }] : []} />) },
         ]} />
       <PluginModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />

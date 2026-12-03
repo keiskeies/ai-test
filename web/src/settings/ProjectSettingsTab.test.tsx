@@ -26,6 +26,7 @@ import ProjectSettingsTab from "./ProjectSettingsTab";
 import { resetProjectApps, useProjectApps } from "../shared/projectApps";
 import type { AppFlagKey } from "../shared/projectApps";
 import { antdThemeFor } from "../ui/antdTheme";
+import type { FakeErrorRule } from "../api/projectSettings";
 
 const KEYS = ["functional.re_review", "api.test", "ui.test", "testplan.enable",
   "mock.enable", "share.enable", "minder.enable"];
@@ -43,14 +44,21 @@ function appsBody(over: Record<string, boolean> = {}) {
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 
-function renderTab(): void {
+// 误报库的一行——行操作迁移要钉的是「删除收在 ⋯ 里」，所以字段给到表格渲染用的即可。
+const RULE: FakeErrorRule = {
+  id: "r1", project_id: "p1", name: "超时即误报", pattern: "timeout",
+  subject: "any", match_type: "contains", description: null, enabled: true,
+  created_by: null, created_at: null, updated_at: null,
+};
+
+function renderTab(canUpdate = true): void {
   // 壳的活替它做一遍：bootstrapProjectApps 进项目时 bind(当前项目)。
   // 本页传的 projectId 与壳 bind 的是同一个 useAuth().project.id（settings.tsx 同一处取的），
   // 缓存只存「当前项目」的开关，没绑定就写不进去——那正是「别的项目的答案不许串台」。
   useProjectApps.getState().bind("p1");
   render(
     <ConfigProvider theme={antdThemeFor("light")}>
-      <ProjectSettingsTab projectId="p1" canUpdate canSaveView={false} canDeleteView={false} />
+      <ProjectSettingsTab projectId="p1" canUpdate={canUpdate} canSaveView={false} canDeleteView={false} />
     </ConfigProvider>,
   );
 }
@@ -63,7 +71,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function mock(okPatch = true): void {
+function mock(okPatch = true, rules: FakeErrorRule[] = []): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
@@ -74,7 +82,9 @@ function mock(okPatch = true): void {
       const key = decodeURIComponent(url.split("/project-applications/")[1].split("?")[0]);
       return resp(200, { ...appsBody().items.find((x) => x.key === key), enabled: true });
     }
-    if (url.includes("/fake-errors")) return resp(200, { items: [] });
+    // 删除走 POST .../delete，必须排在列表之前（两条 URL 都含 /fake-errors，先匹到的算）。
+    if (url.includes("/fake-errors/") && method === "POST") return resp(200, { ok: true });
+    if (url.includes("/fake-errors")) return resp(200, { items: rules });
     throw new Error("未 mock: " + method + " " + url);
   }) as unknown as typeof fetch;
 }
@@ -118,5 +128,43 @@ describe("D318 开关把手 → 壳的缓存", () => {
     await screen.findByTestId("app-mock.enable");
     expect(useProjectApps.getState().flags["api.test"]).toBe(false);
     expect(useProjectApps.getState().flags["share.enable"]).toBe(false);
+  });
+});
+
+// 误报库那一表的行操作（2026-12-03 §3）：D318 钉的是开关把手，这一组钉的是 ops 列。
+describe("误报库行操作", () => {
+  /** 删除收进 ⋯ 之后，菜单不展开就不在 DOM 里——点之前必须先展开。 */
+  async function openRowMenu(): Promise<void> {
+    fireEvent.click(screen.getByTestId("fe-row-actions-more"));
+    await waitFor(() => expect(screen.getByTestId("fe-del")).toBeTruthy());
+  }
+
+  it("编辑是主操作：一步开弹窗并回显这一行", async () => {
+    mock(true, [RULE]);
+    renderTab();
+    await screen.findByText("超时即误报");
+    fireEvent.click(screen.getByTestId("fe-edit"));
+    expect(await screen.findByText("编辑误报规则")).toBeTruthy();
+    expect((screen.getByTestId("fe-name") as HTMLInputElement).value).toBe("超时即误报");
+  });
+
+  it("删除在 ⋯ 里：展开后点它才发 POST /delete；没展开时行内不留危险项", async () => {
+    mock(true, [RULE]);
+    renderTab();
+    await screen.findByText("超时即误报");
+    expect(screen.queryByTestId("fe-del")).toBeNull();
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("fe-del"));
+    await waitFor(() => expect(
+      calls.some((c) => c.method === "POST" && c.url.includes("/fake-errors/r1/delete"))).toBe(true));
+  });
+
+  it("canUpdate=false：整列不渲染，连 ⋯ 都不给（点开是空菜单＝骗人这里有个动作）", async () => {
+    mock(true, [RULE]);
+    renderTab(false);
+    await screen.findByText("超时即误报");
+    expect(screen.queryByTestId("fe-row-actions")).toBeNull();
+    expect(screen.queryByTestId("fe-row-actions-more")).toBeNull();
+    expect(screen.queryByText("编辑")).toBeNull();
   });
 });

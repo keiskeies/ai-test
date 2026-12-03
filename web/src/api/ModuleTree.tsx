@@ -7,18 +7,21 @@
 //   · 模块行 = 文件夹图标 + 名称 + 右对齐紫色计数，悬停时右侧长出「重命名 / 新建子模块 /
 //     删除」三枚蓝色动作（MS 就是这样，计数被三枚钮顶到左边）；
 //   · 选中行只铺一层 --tp-bg-hover 底色，不做绿色选中态——这是 MS 的读法。
-// 不做的两件（不是漏）：协议下拉只有 HTTP 一个真选项（后端 ApiDefinition 没有 protocol 列），
-// 「未分组接口」也没有线协议入口（api_test/schemas.py:240 明确不为 module_id IS NULL 造哨兵）。
-// 假控件一个都不摆。
+// 不做的（不是漏）：「未分组接口」没有线协议入口（api_test/schemas.py:240 明确不为
+// module_id IS NULL 造哨兵）。D399 起协议下拉由父页传 onProtocolChange 才出现；
+// 未上线协议从 /api-protocols 拿到 enabled=false，置灰并显示批次——不画假控件。
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip, Tree, Typography, message } from "antd";
+import { Button, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
-  DeleteOutlined, DownOutlined, EditOutlined, FolderClosedOutlined, PlusCircleOutlined, PlusOutlined,
-  SearchOutlined, UndoOutlined,
+  DeleteOutlined, EditOutlined, FolderClosedOutlined, FolderTreeOutlined, MoreOutlined,
+  PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
 } from "../ui/icons";
 import { patch, post } from "../api/client";
 import { purgeDetachedClauses, type PurgeReceipt } from "../shared/moduleTree";
+import ModalShell from "../ui/ModalShell";
+import EmptyState from "../ui/EmptyState";
+import ScrollArea from "../ui/ScrollArea";
 
 export interface ModNode {
   id: string; parent_id: string | null; name: string; sort: number;
@@ -66,6 +69,13 @@ interface Props {
   // 「全部」行右侧的计数。默认 = 树内直属计数之和（+ 未分类计数，如果父页给了）；
   // 父页有更准的 total（例如列表未筛选时的 total）时传进来覆盖它。
   totalCount?: number | null;
+  // D399：协议筛选。只有传了 onProtocolChange 的接口页才画协议控件——
+  // 场景/UI/功能用例/文件等复用方跟 HTTP 协议毫无关系，画一个静态「HTTP」框
+  // 在那儿是硬塞的接口域概念（业主点名）。没传 = 顶栏不出现这一格。
+  // protocolOptions 由父页从 /api-protocols 取，enabled=false 的项置灰并显示批次。
+  protocol?: string | null;
+  protocolOptions?: { value: string; label: string; enabled: boolean; batch: string }[];
+  onProtocolChange?: (v: string | null) => void;
 }
 
 type Prompt = { kind: "root" | "child" | "rename"; parent: string | null; name: string; id?: string };
@@ -179,6 +189,9 @@ export default function ModuleTree(p: Props) {
   const kw = keyword.trim().toLowerCase();
   const shown = useMemo(() => filterTree(nodes, kw), [nodes, kw]);
   const total = p.totalCount ?? (sumCount(nodes) + (p.unfiledCount ?? 0));
+  // 「一棵模块都没有」与「搜不到」「回收站空」「取数失败」是四件事，画法必须不同：
+  // 第一种下面还有「全部接口」根目录可点，只是整块面板空得没有信息量——补一段说明与出口。
+  const showEmptyModules = !kw && !p.inRecycled && !p.loadError && shown.length === 0;
   // 搜索时强制全展开命中的路径：否则「匹配到了但藏在折叠的父模块里」等于没搜到。
   // 「全部」是树根：模块挂在它下面（MS 的层级就是 全部接口 > 模块 > 子模块），
   // 所以默认展开集必须带上 "__all"，否则首屏只看得见光秃秃一行「全部接口」。
@@ -269,12 +282,32 @@ export default function ModuleTree(p: Props) {
   ];
 
   return (
-    <div data-testid="module-tree" className="tp-modtree">
+    <div data-testid="module-tree" className="tp-modtree tp-modtree--sections">
+      <div className="tp-modtree-header">
       {/* 顶栏：协议 | 搜索 + 更多操作（MS 里搜索与「更多」是一段连体控件） */}
       <div className="tp-modtree-toolbar" data-testid="module-toolbar">
-        <Tooltip title="当前版本只支持 HTTP 协议接口">
-          <span className="tp-modtree-proto" data-testid="module-protocol">HTTP<DownOutlined /></span>
-        </Tooltip>
+        {/* 协议筛选只属于接口域：只有父页传了 onProtocolChange（api.tsx）才有这一格。
+            场景/UI/功能用例/文件等复用方不传 → 顶栏从两行收成一行，也不再出现
+            与它们无关的「HTTP」框。 */}
+        {p.onProtocolChange ? (
+          <Select
+            size="small"
+            data-testid="module-protocol"
+            className="tp-modtree-proto"
+            style={{ width: 80 }}
+            allowClear
+            placeholder="协议"
+            value={p.protocol ?? undefined}
+            popupMatchSelectWidth={false}
+            options={(p.protocolOptions ?? []).map((x) => ({
+              value: x.value,
+              // 未上线协议置灰并写明批次：看得见「以后会有」，但点不动
+              label: x.enabled ? x.label : x.label + "（" + x.batch + "）",
+              disabled: !x.enabled,
+            }))}
+            onChange={(v) => p.onProtocolChange?.(v ?? null)}
+          />
+        ) : null}
         <div className="tp-modtree-searchgroup">
           <Input allowClear size="small" data-testid="module-search" placeholder="搜索"
             prefix={<SearchOutlined />} value={keyword}
@@ -283,16 +316,30 @@ export default function ModuleTree(p: Props) {
             items: moreItems,
             onClick: ({ key }) => {
               if (key === "create") { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }
-              if (key === "expand") setExpanded(allKeys(nodes));
+              // 「展开全部」必须带上树根 "__all"：只给模块 key 的话根仍折叠，
+              // 一级行看着一个不少（其实一个都没出来），用户点了像没反应。
+              if (key === "expand") {
+                setExpanded(p.inRecycled ? allKeys(nodes) : ["__all", ...allKeys(nodes)]);
+              }
               if (key === "collapse") setExpanded([]);
             },
           }}>
-            <Button size="small" className="tp-modtree-more" data-testid="module-more">
-              更多操作<DownOutlined />
-            </Button>
+            <Tooltip title="更多操作：
+             新建模块 / 展开全部 / 收起全部">
+              <Button size="small" className="tp-modtree-more" data-testid="module-more"
+                aria-label="更多操作" icon={<MoreOutlined />} />
+            </Tooltip>
           </Dropdown>
         </div>
       </div>
+
+      {/* 分区标签：此前工具栏下面紧接着就是「回收站」，读者分不清它是筛选器还是树节点。
+          一行 12px 的「接口模块 / N」把它定成目录区，空白面板也有了层级起点。 */}
+      {!p.inRecycled && (
+        <div className="tp-modtree-section" data-testid="module-section">
+          <span>{noun}模块</span>
+        </div>
+      )}
 
       {p.canManage && (
         <button type="button" className="tp-modtree-recycled" data-testid="module-recycled-toggle"
@@ -305,6 +352,9 @@ export default function ModuleTree(p: Props) {
         </button>
       )}
 
+      </div>
+
+      <ScrollArea fill label="模块目录，可滚动" className="tp-modtree-scroll">
       {p.loadError && (
         // 失败不摊成空栏（CaseList.tsx:360「回收站没取到」同尺）：首屏就挂时 recycled
         // 停在初始 []，只画一句「回收站是空的」等于把故障演成实测零条；刷新才挂时下面
@@ -315,10 +365,11 @@ export default function ModuleTree(p: Props) {
         </Typography.Text>
       )}
 
-      {shown.length === 0 && p.inRecycled && !p.loadError ? (
-        <Empty description="回收站是空的" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-      ) : shown.length === 0 && kw ? (
-        <Empty description="没有匹配的模块" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+      {shown.length === 0 && kw ? (
+        // 搜索无命中优先于「回收站是空的」：搜索是用户当下的动作，空回收站是背景状态。
+        <EmptyState compact variant="filtered" title="没有匹配的模块" />
+      ) : shown.length === 0 && p.inRecycled && !p.loadError ? (
+        <EmptyState compact title="回收站是空的" />
       ) : (
         <Tree
           blockNode
@@ -365,6 +416,19 @@ export default function ModuleTree(p: Props) {
           }}
         />
       )}
+      {showEmptyModules && (
+        <div className="tp-modtree-empty" data-testid="module-empty">
+          <FolderTreeOutlined className="tp-modtree-empty-icon" />
+          <div className="tp-modtree-empty-title">还没有模块</div>
+          <div className="tp-modtree-empty-desc">
+            现在可以直接用「{p.allLabel ?? "全部接口"}」浏览{noun}；
+            建一个模块后就能按模块分组筛选。
+          </div>
+          {/* 按钮不在空态块里：底部 footer 恒有一枚「新建模块」，滚树时它不动。 */}
+        </div>
+      )}
+      </ScrollArea>
+
       {/* 新建模块挂在树底、带文字（2026-12-02）：此前是标题行右侧一颗裸 `+`，
           与页面主按钮「新建接口」同为图标+号，读起来像同一个动作摆了两处。
           这里改成左对齐的整行文本钮：既说清对象是「模块」，又落在扫完列表之后
@@ -372,8 +436,9 @@ export default function ModuleTree(p: Props) {
           上方一条分隔线是必需的——否则它跟紧挨着的「全部接口」长成同一种树行。 */}
       {p.canCreate && !p.inRecycled && (
         <div className="tp-modtree-new">
-          <Button type="text" block size="small" icon={<PlusOutlined />} data-testid="module-create"
-            style={{ justifyContent: "flex-start", color: "var(--tp-text-2)", paddingInline: 6 }}
+          {/* 虚线整行按钮，不再是无边框的一行灰字——实机截图里它像一段说明文字，不像入口。 */}
+          <Button block size="small" icon={<PlusOutlined />} className="tp-modtree-new-btn"
+            data-testid="module-create"
             onClick={() => { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }}>
             新建模块
           </Button>
@@ -389,9 +454,9 @@ export default function ModuleTree(p: Props) {
       </Modal>
 
       {/* 彻底删除：§11.4.18 要求「输名称确认」；服务端同样硬校验，不靠前端拦 */}
-      <Modal centered
+      <ModalShell centered
         open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-        destroyOnHidden width={520}
+        destroyOnHidden size="sm"
         title="彻底删除模块？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "module-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
@@ -410,7 +475,7 @@ export default function ModuleTree(p: Props) {
         </Typography.Paragraph>
         <Input data-testid="module-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

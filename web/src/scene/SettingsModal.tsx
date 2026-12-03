@@ -7,8 +7,11 @@
 //
 // 与画布同一份草稿：这里只改 store，落库仍靠顶栏「保存」（Ctrl+S）。理由与变量/断言面板
 // 一致——一个编辑器两套保存路径，用户永远不知道哪个按钮把哪一半写进去了。
-import { Button, Form, InputNumber, Modal, Select, Switch, Typography } from "antd";
+import {
+  Button, Form, InputNumber, Select, Switch, Typography,
+} from "antd";
 import { useSceneStore } from "./store";
+import ModalShell from "../ui/ModalShell";
 
 export default function SettingsModal({ open, onClose }: {
   open: boolean;
@@ -23,7 +26,7 @@ export default function SettingsModal({ open, onClose }: {
   const setProjectPublic = useSceneStore((s) => s.setProjectPublic);
 
   return (
-    <Modal centered open={open} title="场景设置" width={480} data-testid="scene-settings-modal"
+    <ModalShell centered open={open} title="场景设置" size="sm" data-testid="scene-settings-modal"
       onCancel={onClose}
       footer={<Button data-testid="scene-settings-close" onClick={onClose}>关闭</Button>}>
       <Form layout="horizontal" labelCol={{ span: 7 }} wrapperCol={{ span: 15 }} colon={false}>
@@ -58,6 +61,6 @@ export default function SettingsModal({ open, onClose }: {
       <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ margin: "12px 0 0" }}>
         这些是场景级设置：改完点顶栏「保存」才落库（与画布同一份草稿，脏点会亮）。
       </Typography.Paragraph>
-    </Modal>
+    </ModalShell>
   );
 }

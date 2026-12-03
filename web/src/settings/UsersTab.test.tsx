@@ -16,7 +16,7 @@
 //    失败态的空表说「没取到」而不是「还没有用户」）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { ConfigProvider, message } from "antd";
+import { ConfigProvider, Modal, message } from "antd";
 import UsersTab from "./UsersTab";
 import type { UserRow } from "../api/api";
 import type { UserImportCommitOut, UserImportPreviewOut } from "../api/userImport";
@@ -144,6 +144,28 @@ function toastText(): string {
   return Array.from(document.querySelectorAll(".ant-message")).map((n) => n.textContent).join("|");
 }
 
+/** 行操作合并为「编辑 + ⋯」（2026-12-03 §3）：启停收进菜单，浮层挂在 body 上而不是 tr 里，
+ *  所以按账号认行 → 点那一行的 ⋯ → 取展开中的那一份浮层（关掉的要么标 -hidden 要么已卸载）。 */
+function moreOf(account: string): HTMLElement | null {
+  const cell = screen.getAllByTestId("user-account").find((n) => n.textContent === account);
+  if (!cell) throw new Error("行没画出来: " + account);
+  return (cell.closest("tr") as HTMLElement)
+    .querySelector('[data-testid="users-row-actions-more"]');
+}
+function openMenu(): HTMLElement | null {
+  const all = Array.from(document.querySelectorAll<HTMLElement>(".ant-dropdown"))
+    .filter((n) => !n.classList.contains("ant-dropdown-hidden")
+      && n.querySelector("[data-testid='user-toggle']"));
+  return all.length ? all[all.length - 1] : null;
+}
+async function openRowMenu(account: string): Promise<HTMLElement> {
+  const more = moreOf(account);
+  if (!more) throw new Error("该行没有 ⋯: " + account);
+  fireEvent.click(more);
+  await waitFor(() => expect(openMenu()).not.toBeNull(), { timeout: 2000 });
+  return openMenu() as HTMLElement;
+}
+
 /** 校验不过时必须「就地返回」，不许把 validateFields 的 rejection 抛给 `void create()`。
  * 这里**不是**吞掉 rejection 让测试变绿，而是把它收集起来断言为空：一旦有人把
  * UsersTab.create/resetPassword 里的 try-catch 删掉（改回 `await form.validateFields()`），
@@ -170,6 +192,11 @@ async function expectNoUnhandledRejection(fn: () => Promise<void> | void): Promi
 beforeEach(() => {
   cleanup();
   message.destroy();
+  // 启停确认走 Modal.confirm（静态方法挂在 body 的独立 root 上，cleanup 拆不掉，
+  // 同 notifyChannels.test.tsx 的账）：不清就会把上一条用例残留的确认框撞进本条的
+  // findByText / body.textContent 断言里。
+  Modal.destroyAll();
+  document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
 });
 
 afterEach(() => cleanup());
@@ -360,22 +387,24 @@ describe("④ 编辑用户（D171：name + email + password 三项，对齐 User
   });
 });
 
-describe("⑤ 启用/停用（Popconfirm 二确 + 词表对齐 UserStatusIn）", () => {
+describe("⑤ 启用/停用（⋯ 菜单 + 二确 + 词表对齐 UserStatusIn）", () => {
   /** antd 两字按钮自动空格成「确 定」（CaseList.test.tsx:91 同款正则容忍）。 */
   async function popButton(re: RegExp) {
     return screen.findByRole("button", { name: re }, { timeout: 2000 });
   }
 
-  it("取消 = 什么都不发：气泡里点[取消]，status 请求一条不增", async () => {
+  it("取消 = 什么都不发：确认框里点[取消]，status 请求一条不增", async () => {
     const calls = mockBackend([ADMIN, LI]);
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    fireEvent.click(screen.getAllByTestId("user-toggle")[0]);
+    await screen.findAllByTestId("users-row-actions");
+    fireEvent.click(within(await openRowMenu("admin")).getByTestId("user-toggle"));
     // 二次确认文案先钉住：停用方向必须说清后果。第一行是平台管理员，所以带那句
     // 「最后一个可用管理员」预告（分句本身的正/反对照在下面第二十三轮那一组）。
     expect(await screen.findByText(
       "停用后该账号无法登录；若这是最后一个可用的平台管理员，后端会拦下这一步",
-      {}, { timeout: 2000 },
+      // antd 5 的 Modal.confirm 把同一标题画两处（.ant-modal-title + .ant-modal-confirm-title），
+      // 不锁 selector 就是「Found multiple」——EnvPanel.test.tsx:529 同款。
+      { selector: ".ant-modal-confirm-title" }, { timeout: 2000 },
     )).not.toBeNull();
     fireEvent.click(await popButton(/^取\s*消$/));
     await new Promise((r) => setTimeout(r, 50));
@@ -386,10 +415,12 @@ describe("⑤ 启用/停用（Popconfirm 二确 + 词表对齐 UserStatusIn）",
   it("active 行：确定 → POST /users/u1/status body {user_id,status:'disabled'} + toast「已停用」+ 重拉", async () => {
     const calls = mockBackend([ADMIN, LI]);
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    const toggles = screen.getAllByTestId("user-toggle");
-    expect(toggles.map((t) => t.textContent)).toEqual(["停用", "启用"]); // 钮向跟着当前状态走
-    fireEvent.click(toggles[0]);
+    await screen.findAllByTestId("users-row-actions");
+    // 钮向跟着当前状态走：停用中的那行是「启用」，先认它（展开下一行的菜单会把这一份收掉）
+    expect(within(await openRowMenu("lisi")).getByTestId("user-toggle").textContent).toBe("启用");
+    const adminToggle = within(await openRowMenu("admin")).getByTestId("user-toggle");
+    expect(adminToggle.textContent).toBe("停用");
+    fireEvent.click(adminToggle);
     fireEvent.click(await popButton(/^确\s*定$/));
     await waitFor(() => expect(statusPosts(calls).length).toBe(1));
     expect(statusPosts(calls)[0].url).toBe("/api/v1/system/users/u1/status");
@@ -402,9 +433,10 @@ describe("⑤ 启用/停用（Popconfirm 二确 + 词表对齐 UserStatusIn）",
   it("disabled 行：确定 → status='active' + toast「已启用」（同一钮反向）", async () => {
     const calls = mockBackend([ADMIN, LI]);
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    fireEvent.click(screen.getAllByTestId("user-toggle")[1]);
-    expect(await screen.findByText("恢复该账号登录", {}, { timeout: 2000 })).not.toBeNull();
+    await screen.findAllByTestId("users-row-actions");
+    fireEvent.click(within(await openRowMenu("lisi")).getByTestId("user-toggle"));
+    expect(await screen.findByText("恢复该账号登录",
+      { selector: ".ant-modal-confirm-title" }, { timeout: 2000 })).not.toBeNull();
     fireEvent.click(await popButton(/^确\s*定$/));
     await waitFor(() => expect(statusPosts(calls).length).toBe(1));
     expect(statusPosts(calls)[0].url).toBe("/api/v1/system/users/u2/status");
@@ -414,53 +446,54 @@ describe("⑤ 启用/停用（Popconfirm 二确 + 词表对齐 UserStatusIn）",
 });
 
 describe("第二十三轮：启停把手按后端三种结局分句（user_services.py:89-98）", () => {
-  /** 行内定位：同页两行都有 user-toggle，按账号找到那一行的把手。 */
-  function toggleOf(account: string): HTMLElement {
-    const cell = screen.getAllByTestId("user-account").find((n) => n.textContent === account);
-    if (!cell) throw new Error("行没画出来: " + account);
-    const btn = (cell.closest("tr") as HTMLElement).querySelector('[data-testid="user-toggle"]');
-    if (!btn) throw new Error("该行没有启停把手: " + account);
-    return btn as HTMLElement;
+  /** 行内定位：启停已收进 ⋯（2026-12-03 §3），按账号展开那一行的菜单再取把手。 */
+  async function toggleOf(account: string): Promise<HTMLElement> {
+    return within(await openRowMenu(account)).getByTestId("user-toggle");
   }
 
   it("自己那一行不给启停把手：后端 user_id == ctx.user_id 必 400，确认框是注定被拒的点击", async () => {
     mockBackend([ADMIN, LI]);
     renderTab({ selfId: "u1" });
     await screen.findAllByTestId("user-account");
-    // 自己的行：重置密码还在（PATCH 不禁自己），只有启停钮收掉
+    // 自己的行：重置密码还在（PATCH 不禁自己），只有启停把手收掉
     expect(screen.getAllByTestId("user-pw").length).toBe(2);
-    const toggles = screen.getAllByTestId("user-toggle");
-    expect(toggles.map((t) => t.textContent)).toEqual(["启用"]);
-    expect(() => toggleOf("admin")).toThrow();
+    // 菜单里没有第二项 ⇒ RowActions 连 ⋯ 都不画（不给一个点开是空的按钮）
+    expect(moreOf("admin")).toBeNull();
+    expect(screen.getAllByTestId("users-row-actions-more")).toHaveLength(1);
+    const items = (await openRowMenu("lisi"))
+      .querySelectorAll(".ant-dropdown-menu-item");
+    expect(Array.from(items).map((n) => n.textContent)).toEqual(["启用"]);
   });
 
   it("selfId 为空串（拿不到本人 id 的旧快照）：把手照常给，不因为「空 == 空」把整列收掉", async () => {
     mockBackend([LI]);
     renderTab({ selfId: "" });
     await screen.findAllByTestId("user-account");
-    expect(screen.getAllByTestId("user-toggle").length).toBe(1);
+    expect(within(await openRowMenu("lisi")).getAllByTestId("user-toggle")).toHaveLength(1);
   });
 
   it("管理员行的停用确认带「最后一个可用管理员会被拦下」；普通用户行不加这句", async () => {
     mockBackend([ADMIN, ZHANG]);
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    fireEvent.click(toggleOf("admin"));
+    await screen.findAllByTestId("users-row-actions");
+    fireEvent.click(await toggleOf("admin"));
     // 逐字：整串标题 = 通用后果 + 管理员那一句预告。列表这一行看不出是不是最后一个，
     // 所以只能是「若…会拦下」，不许写成「这个账号删不掉」那种肯定句。
     expect(await screen.findByText(
       "停用后该账号无法登录；若这是最后一个可用的平台管理员，后端会拦下这一步",
-      {}, { timeout: 2000 },
+      { selector: ".ant-modal-confirm-title" }, { timeout: 2000 },
     )).not.toBeNull();
-    expect(screen.queryByText(/^停用后该账号无法登录$/)).toBeNull();
+    expect(screen.queryByText(/^停用后该账号无法登录$/,
+      { selector: ".ant-modal-confirm-title" })).toBeNull();
   });
 
   it("普通用户的 active 行：确认只有通用那句，不带管理员预告", async () => {
     mockBackend([ADMIN, ZHANG]);
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    fireEvent.click(toggleOf("wangwu"));
-    expect(await screen.findByText("停用后该账号无法登录", {}, { timeout: 2000 })).not.toBeNull();
+    await screen.findAllByTestId("users-row-actions");
+    fireEvent.click(await toggleOf("wangwu"));
+    expect(await screen.findByText("停用后该账号无法登录",
+      { selector: ".ant-modal-confirm-title" }, { timeout: 2000 })).not.toBeNull();
     expect(document.body.textContent).not.toContain("最后一个可用的平台管理员");
   });
 });
@@ -513,8 +546,8 @@ describe("⑥ 错误面（client.ts 信封口径：中文 message 上屏，code 
       { status: 400, body: { code: "invalid_input", message: "不能禁用自己的账号", details: {} } },
     ] });
     renderTab();
-    await screen.findAllByTestId("user-toggle");
-    fireEvent.click(screen.getByTestId("user-toggle"));
+    await screen.findAllByTestId("users-row-actions");
+    fireEvent.click(within(await openRowMenu("admin")).getByTestId("user-toggle"));
     fireEvent.click(await screen.findByRole("button", { name: /^确\s*定$/ }, { timeout: 2000 }));
     await waitFor(() => expect(toastText()).toContain("不能禁用自己的账号"));
     expect(toastText()).not.toContain("invalid_input");
@@ -522,9 +555,9 @@ describe("⑥ 错误面（client.ts 信封口径：中文 message 上屏，code 
     // 与「失败重拉以服务端为准」在测试里长一个样——成功侧的重拉第⑤组已钉，失败侧此前没人头账。
     await waitFor(() => expect(statusPosts(calls).length).toBe(1));
     expect(listGets(calls).length).toBe(2);
-    // 重拉拿回的还是 active：行徽标/钮向没被那次失败的 POST 带跑
+    // 重拉拿回的还是 active：行徽标/钮向没被那次失败的 POST 带跑（钮向在 ⋯ 里，重开才看得到）
     expect(screen.getByTestId("user-status").textContent).toBe("启用");
-    expect(screen.getByTestId("user-toggle").textContent).toBe("停用");
+    expect(within(await openRowMenu("admin")).getByTestId("user-toggle").textContent).toBe("停用");
   });
 });
 

@@ -6,11 +6,12 @@
 // 解析与冲突判定全在后端（user_import_preview/commit），前端只回显，不内置规则副本。
 import { useMemo, useState } from "react";
 import {
-  Alert, Button, Checkbox, Input, Modal, Space, Steps, Table, Typography, message,
+  Alert, Button, Checkbox, Input, Space, Steps, Table, Typography, message,
 } from "antd";
 import { downloadErrorReport, FileTextPicker } from "../api/ImportWizard";
 import { userImportCommit, userImportPreview } from "../api/userImport";
 import type { UserImportCommitOut, UserImportPreviewItem, UserImportPreviewOut } from "../api/userImport";
+import ModalShell from "../ui/ModalShell";
 
 export default function UserImportWizard({ open, onClose, onImported }: {
   open: boolean;
@@ -88,7 +89,7 @@ export default function UserImportWizard({ open, onClose, onImported }: {
 
   return (
     // 960 = 浮层五档里的向导档（880 不在档上）；centered 防 768 高屏底部顶出视口。
-    <Modal title="批量导入用户" open={open} width={960} centered onCancel={() => { reset(); onClose(); }}
+    <ModalShell title="批量导入用户" open={open} size="xl" centered onCancel={() => { reset(); onClose(); }}
       data-testid="uiw-modal"
       footer={step === 2 ? [
         <Button key="dl" data-testid="uiw-download" disabled={reportLines.length === 0}
@@ -176,6 +177,6 @@ export default function UserImportWizard({ open, onClose, onImported }: {
           )}
         </Space>
       )}
-    </Modal>
+    </ModalShell>
   );
 }

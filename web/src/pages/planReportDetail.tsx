@@ -31,10 +31,7 @@
 // 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-report-detail" + PageHead 标题「计划报告详情」。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import {
-  Alert, Button, Card, Descriptions, Modal, Space, Spin, Table, Tag, Tooltip, Typography,
-  message,
-} from "antd";
+import { Alert, Button, Card, Descriptions, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -52,7 +49,8 @@ import { ratePct } from "../shared/passRate"; // 同源理由见 planDetail.tsx 
 import { planDisplayMeta } from "./plans";
 import { PassRing } from "./reports";
 import ShareButton from "../ui/ShareButton";
-import { tp, tpv } from "../theme";
+import { tpv } from "../theme";
+import { SkeletonDetail } from "../ui/Skeleton";
 
 // PlanReportOut 用 api/plan 的加宽版（含 D325 的 fake_error 真字段）——本页口径 ① 要求
 // 「每个数与页面上的每个数同源」，类型也同源一份，不在这里手写第二份契约。
@@ -249,8 +247,7 @@ function Detail() {
         </div>
       );
     }
-    return <Spin style={{ display: "block", margin: "var(--tp-gap-lg) auto" }}
-      data-testid="plan-report-detail-loading" />;
+    return <SkeletonDetail testId="plan-report-detail-loading" rows={6} />;
   }
 
   // 生成时状态是快照**列**：词表外值渲染原文不回落友好标签（planDisplayMeta，R112 口径）。

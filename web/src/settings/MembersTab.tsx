@@ -10,6 +10,7 @@ import type { ColumnsType } from "antd/es/table";
 import { del, get, put, ApiErr } from "../api/client";
 import type { CandidateRow, MemberRow, Page, RoleRow } from "../api/api";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import EmptyState from "../ui/EmptyState";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
@@ -161,6 +162,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           项目作用域之内；角色候选直接用本页角色词表（内置 + 自定义）。 */}
       <ListToolbar projectId={projectId} viewType="member"
         filter={advFilter} onFilterChange={setAdvFilter}
+        quickSearch
         allColumns={MEMBER_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={{ role_code: roles.map((x): Option => ({ value: x.code, label: x.name })) }}
         canSaveView={canSaveView} canDeleteView={canDeleteView}
@@ -194,8 +196,11 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
         locale={{ emptyText: failed
           // catch 里 rows 不清（与 UsersTab 不同），但首拉就失败时 rows 本就是空——
           // 这一格和「项目里真没人」长得一模一样，得说清是哪一种。
-          ? "成员列表没取到，以上方的加载失败提示为准"
-          : "还没有成员" }} />
+          ? <EmptyState compact variant="error"
+              title="成员列表没取到，以上方的加载失败提示为准" /> : !isFilterEmpty(advFilter)
+            // 带筛选的 0 条只说明「这些条件下没匹配」，不配说「还没有成员」。
+            ? <EmptyState compact variant="filtered" title="当前筛选下没有匹配的成员" />
+            : <EmptyState compact variant="first" title="还没有成员" /> }} />
       <Modal centered open={open} title="添加成员" data-testid="member-modal" okText="加入项目" cancelText="取消"
         okButtonProps={{ loading: saving, "data-testid": "member-add-ok" } as never}
         onOk={() => void add()} onCancel={() => setOpen(false)} destroyOnClose>

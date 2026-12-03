@@ -58,6 +58,14 @@ function mockFetch(items: McpServer[], opts: { listFail?: boolean; testOk?: bool
 
 beforeEach(() => cleanup());
 
+/** 行操作合并为「工具预览 + ⋯」（2026-12-03 §3）：编辑/测试/启停/删除要先展开那一行的菜单。
+    先等主操作落地当行锚点（表壳先于行，见上面那条注释），再等本次要点的菜单项出现。 */
+async function openRowMenu(menuTestId: string, index = 0): Promise<void> {
+  await screen.findByTestId("mcp-tools-m1");
+  fireEvent.click(screen.getAllByTestId("mcp-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId(menuTestId)).toBeTruthy());
+}
+
 describe("解析纯函数", () => {
   it("args 去空行；KEY=VALUE 忽略注释与残缺行；effect 只收 read/write", () => {
     expect(parseLines(" npx \n\n -y\n")).toEqual(["npx", "-y"]);
@@ -75,6 +83,9 @@ describe("列表与状态", () => {
       tool_count: 0, last_error: "ConnectError: refused" })]);
     render(<McpTab canManage />);
     await screen.findByTestId("mcp-table");
+    // 表壳先于行落地：全量并行跑时「表在、行还没 commit」会稳定命中一次空数组。
+    // 等第一枚徽标出现再取全部，不依赖渲染恰好同批（同 uiCases D303 的修法）。
+    await screen.findAllByTestId("mcp-status");
     const badges = screen.getAllByTestId("mcp-status").map((n) => n.getAttribute("data-state"));
     expect(badges).toEqual(["online", "offline"]);
     expect(screen.getByTestId("mcp-error-m2").textContent).toContain("ConnectError");
@@ -121,6 +132,7 @@ describe("添加与编辑", () => {
     const calls = mockFetch([srv()]);
     render(<McpTab canManage />);
     await screen.findByTestId("mcp-table");
+    await openRowMenu("mcp-edit-m1");
     fireEvent.click(screen.getByTestId("mcp-edit-m1"));
     fireEvent.change(screen.getByTestId("mcp-form-effects"), { target: { value: "echo=read" } });
     fireEvent.click(screen.getByText("保存并重连"));
@@ -133,6 +145,7 @@ describe("添加与编辑", () => {
     const calls2 = mockFetch([srv()]);
     render(<McpTab canManage />);
     await screen.findByTestId("mcp-table");
+    await openRowMenu("mcp-edit-m1");
     fireEvent.click(screen.getByTestId("mcp-edit-m1"));
     fireEvent.click(screen.getByTestId("mcp-form-clear"));
     fireEvent.click(screen.getByText("保存并重连"));
@@ -146,6 +159,7 @@ describe("操作", () => {
     const calls = mockFetch([srv()]);
     render(<McpTab canManage />);
     await screen.findByTestId("mcp-table");
+    await openRowMenu("mcp-test-m1");
     fireEvent.click(screen.getByTestId("mcp-test-m1"));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/mcp-servers/m1/test"))).toBe(true));
     await waitFor(() => expect(calls.filter((c) => c.url.includes("/mcp-servers?")).length).toBeGreaterThan(1));
@@ -165,8 +179,13 @@ describe("操作", () => {
     render(<McpTab canManage={false} />);
     await screen.findByTestId("mcp-table");
     expect((screen.getByTestId("mcp-add") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("mcp-edit-m1") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("mcp-test-m1") as HTMLButtonElement).disabled).toBe(true);
+    // 主操作（工具预览）不受管理位限制：读工具清单不等于改服务
     expect((screen.getByTestId("mcp-tools-m1") as HTMLButtonElement).disabled).toBe(false);
+    // 其余四枚已收进 ⋯：不可用落在菜单项上（那个 li 带 -disabled），不再是钮本身 disabled
+    await openRowMenu("mcp-edit-m1");
+    for (const id of ["mcp-test-m1", "mcp-toggle-m1", "mcp-edit-m1", "mcp-del-m1"]) {
+      const item = screen.getByTestId(id).closest(".ant-dropdown-menu-item");
+      expect(item?.className).toContain("ant-dropdown-menu-item-disabled");
+    }
   });
 });

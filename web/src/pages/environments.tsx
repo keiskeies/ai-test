@@ -1,12 +1,13 @@
 // 项目环境管理独立页：复用环境管理器的完整配置面，不另造一套简化表单。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Spin } from "antd";
+import { Alert } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get } from "../api/client";
 import { EnvManager } from "../api/EnvPanel";
 import type { EnvRow, Page } from "../api/api";
+import { SkeletonTable } from "../ui/Skeleton";
 
 function EnvironmentsWorkbench() {
   const { project, user } = useAuth();
@@ -36,7 +37,7 @@ function EnvironmentsWorkbench() {
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
 
   if (!canRead) return <Alert type="warning" showIcon message="没有环境读取权限（env:config:read）" />;
-  if (loading) return <Spin style={{ display: "block", margin: "12vh auto" }} />;
+  if (loading) return <SkeletonTable rows={6} />;
 
   return (
     <div className="tp-card" style={{ padding: "var(--tp-gap-md)" }} data-testid="environments-page">

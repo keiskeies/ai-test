@@ -30,6 +30,7 @@ import AdbDevicesPage, {
   agoLabel, batteryBadge, cardStateOf, queueBadgeLabel, PILOT_DRAFT_MAX, pilotDraftFor,
 } from "./adbDevices";
 import { useAuth } from "../auth/store";
+import { resetPilot, usePilot } from "../agent/store";
 import type { AdbDeviceOut as Row, AdbDeviceRowOccupation } from "../api/adb";
 
 const NOW = Date.parse("2026-11-16T10:00:00+08:00"); // 东八区上午 10 点（UTC 02:00）
@@ -253,12 +254,34 @@ function clickPage(n: number): void {
 
 beforeEach(() => {
   cleanup();
+  // RowActions 的 ⋯ 菜单挂在 body 上，且 antd 默认不销毁展开过的浮层：不清就会带着
+  // adb-device-purge 之类串进下一用例的「不在 DOM」断言（同 uiCases.test.tsx 的处置）。
+  document.querySelectorAll(".ant-modal-root, .ant-dropdown").forEach((n) => n.remove());
   navSpy.mockClear();
+  // Pilot 是全局悬浮窗宿主：不清就把上一条的草稿带进下一条（「draft 非空」那条 waitFor 会假绿）
+  resetPilot();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
+
+/**
+ * 卡片动作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开这张卡的菜单。
+ * 菜单是 portal（不在卡里），所以按卡定位 ⋯ 按钮、按全局查菜单项；expectId 传这一张卡
+ * 菜单里必现的项，兼作「菜单真的展开了」的同步点。浮层关掉后节点仍在（实测），因此
+ * 「两张卡各开一次 → 该项计数为 2」是可用写法；负向断言则要排在展开含该项的菜单之前。
+ */
+async function openCardMenu(cardId: string, expectId: string): Promise<void> {
+  const more = await waitFor(() => {
+    const el = screen.getByTestId("adb-device-card-" + cardId)
+      .querySelector('[data-testid="adb-device-row-actions-more"]') as HTMLElement | null;
+    if (!el) throw new Error("这张卡没有 ⋯ 菜单（无权限或身份不对）");
+    return el;
+  });
+  fireEvent.click(more);
+  await waitFor(() => expect(screen.getAllByTestId(expectId).length).toBeGreaterThan(0));
+}
 
 describe("卡片墙渲染", () => {
   it("三张卡各按状态着色带；占用卡出「排队 #2」徽标且全页无「预计」字样（D17）", async () => {
@@ -314,6 +337,8 @@ describe("卡片墙渲染", () => {
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
     // 隐藏不是禁用：节点根本不在 DOM 里
     expect(screen.queryByTestId("adb-device-add")).toBeNull();
+    // 合并后次要动作都住在 ⋯ 里：先展开这张卡的菜单，负向断言才不是长在「菜单没打开」上
+    await openCardMenu("d1", "adb-device-ask-pilot");
     expect(screen.queryByTestId("adb-device-reconnect")).toBeNull();
     expect(screen.queryByTestId("adb-device-edit")).toBeNull(); // D121：编辑同走 :update，无权限不渲染
     expect(screen.queryByTestId("adb-device-force-release")).toBeNull();
@@ -334,9 +359,12 @@ describe("卡片墙渲染", () => {
     await waitFor(() => expect(
       screen.getByTestId("adb-device-card-d2").querySelector('[data-testid="adb-device-state"]')!.textContent,
     ).toBe("占用"));
-    // §11.5.1 隐藏不是禁用：强制释放节点不在 DOM 里
+    // §11.5.1 隐藏不是禁用：强制释放节点不在 DOM 里——两张卡的菜单都展开后再查
+    // （d2 是占用卡：门若错挂在 :update 上，它的菜单里就会长出强制释放）
+    await openCardMenu("d1", "adb-device-reconnect");
+    await openCardMenu("d2", "adb-device-reconnect");
     expect(screen.queryByTestId("adb-device-force-release")).toBeNull();
-    // 对照组：update 位按钮照常（不是把 MEMBER 当成了只读）
+    // 对照组：update 位按钮照常（不是把 MEMBER 当成了只读）——两张卡各一份
     expect(screen.getAllByTestId("adb-device-reconnect").length).toBe(2);
     expect(screen.getByTestId("adb-device-add")).not.toBeNull();
   });
@@ -349,7 +377,7 @@ describe("卡片墙渲染", () => {
     await waitFor(() => expect(
       screen.getByTestId("adb-device-card-d2").querySelector('[data-testid="adb-device-state"]')!.textContent,
     ).toBe("占用"));
-    expect(screen.getByTestId("adb-device-force-release")).not.toBeNull();
+    await openCardMenu("d2", "adb-device-force-release");
   });
 
   it("强制释放后占用读数刷新（M13：refreshOne 的 occupation 合并被摘掉就没人拦）", async () => {
@@ -396,6 +424,7 @@ describe("卡片墙渲染", () => {
     await waitFor(() => expect(
       screen.getByTestId("adb-device-card-d2").querySelector('[data-testid="adb-device-state"]')!.textContent,
     ).toBe("占用"));
+    await openCardMenu("d2", "adb-device-force-release");
     fireEvent.click(screen.getByTestId("adb-device-force-release"));
     // Modal.confirm 的确认钮（与 notifyChannels.test.tsx:631 同款：okButtonProps 的
     // data-testid 会被 cloneElement 吞掉，按容器内按钮文字找；antd 会在 CJK 字之间插空格，
@@ -445,44 +474,44 @@ describe("卡片墙渲染", () => {
   });
 });
 
-// ── D84「让 Pilot 排查」：预填出口（nav + state.pilotDraft，零写库、不建会话）────
+// ── D84「让 Pilot 排查」：预填出口（seedDraft，零写库、不建会话、不跳页）─────────
 describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
-  /** 点 d1 卡上的按钮，返回传给 navigate 的 (to, options)。 */
-  async function clickAskPilot(cardId = "d1"): Promise<{ to: string; opts: { state: { pilotDraft: string } } }> {
-    const btn = await waitFor(() => {
-      const b = screen.getByTestId("adb-device-card-" + cardId)
-        .querySelector('[data-testid="adb-device-ask-pilot"]') as HTMLElement | null;
-      if (!b) throw new Error("ask-pilot 未渲染");
-      // 2026-11-26 卡片重排：动作条改「文字主操作 + 图标动作」，Pilot 按钮走图标 + tooltip，
-      // 可访问名称落在 aria-label 上（textContent 为空是正常的，不再是失败信号）。
-      if (!(b.getAttribute("aria-label") ?? "").includes("让 Pilot 排查")) {
-        throw new Error("按钮可访问名称不对：" + b.getAttribute("aria-label"));
-      }
-      return b;
-    });
-    fireEvent.click(btn);
-    await waitFor(() => expect(navSpy).toHaveBeenCalled());
-    const [to, opts] = navSpy.mock.calls[0] as [string, { state: { pilotDraft: string } }];
-    return { to, opts };
+  /** 本用例里发出去的全部 POST（悬浮窗预填阶段必须一条都不发——建会话惰性到首条消息）。 */
+  function postCalls(): string[] {
+    return (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String((c[1] as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST")
+      .map((c) => String(c[0]));
   }
 
-  it("设备卡上有「让 Pilot 排查」按钮", async () => {
+  /** 展开 d1 卡的 ⋯ 点「让 Pilot 排查」，返回递进 Pilot 悬浮窗的草稿。 */
+  async function clickAskPilot(cardId = "d1"): Promise<string> {
+    await openCardMenu(cardId, "adb-device-ask-pilot");
+    // 菜单项是纯文字（2026-12-03 §3.2：菜单不带图标）——入口名字从旧的 aria-label 改读文字本体
+    const btn = screen.getAllByTestId("adb-device-ask-pilot").at(-1) as HTMLElement;
+    expect(btn.textContent).toContain("让 Pilot 排查");
+    fireEvent.click(btn);
+    // 观测点从「navSpy 的 (to, state)」换成 store：/bench 路由已随悬浮窗改版删除
+    await waitFor(() => expect(usePilot.getState().draft).not.toBe(""));
+    // 开窗是「人过目」的前提；不跳页是这一轮的新不变量（navSpy 装了却没被调用才算没跳）
+    expect(usePilot.getState().open).toBe(true);
+    expect(navSpy).not.toHaveBeenCalled();
+    return usePilot.getState().draft;
+  }
+
+  it("设备卡上有「让 Pilot 排查」入口（在 ⋯ 菜单里，纯文字）", async () => {
     mockBackend([device()]);
     render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
-    // 图标按钮：屏幕上只有一枚机器人图标，名字靠 aria-label 与 tooltip（同名）
-    expect(screen.getByTestId("adb-device-ask-pilot").getAttribute("aria-label"))
-      .toContain("让 Pilot 排查");
+    await openCardMenu("d1", "adb-device-ask-pilot");
+    expect(screen.getByTestId("adb-device-ask-pilot").textContent).toContain("让 Pilot 排查");
   });
 
-  it("点击 → nav(/bench, {state:{pilotDraft}})，草稿含设备名与序列号", async () => {
+  it("点击 → 草稿进 Pilot 悬浮窗并开窗，草稿含设备名与序列号，且零 POST", async () => {
     // 占用读数随行到货（同一次列表响应），没有旧「等逐台 /occupation 落地」的中间态了
     // （R31 那条等待连同逐台拉取一起退役——随行读数和行本体同一次 setState，同帧可见）。
     mockBackend([device()]);
     render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
-    const { to, opts } = await clickAskPilot();
-    expect(to).toBe("/bench");
-    const draft = opts.state.pilotDraft;
+    const draft = await clickAskPilot();
     expect(draft).toContain("Pixel6");
     expect(draft).toContain("192.168.1.20:5555");
     expect(draft).toContain("项目：履约"); // project.name，卡片数据之外本页真实持有
@@ -491,6 +520,9 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
     expect(draft).toContain("- 占用：无人持有");
     expect(draft).toContain("最后心跳");
     expect(draft.length).toBeLessThanOrEqual(PILOT_DRAFT_MAX);
+    // 预填 ≠ 发送：既不建会话也不写库
+    expect(postCalls()).toEqual([]);
+    expect(usePilot.getState().sessionId).toBeNull();
   });
 
   it("occupation=null 的卡草稿写「占用读数缺失」；有读数的卡不写（两端都实测）", async () => {
@@ -505,15 +537,15 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
     ).toBe("占用"));
 
     const missing = await clickAskPilot("d1");
-    expect(missing.opts.state.pilotDraft).toContain("占用读数缺失");
+    expect(missing).toContain("占用读数缺失");
     // 「卡片状态」行说「占用未知」——草稿不许替读数缺失的卡把状态写成空闲
-    expect(missing.opts.state.pilotDraft).toContain("- 卡片状态：占用未知");
+    expect(missing).toContain("- 卡片状态：占用未知");
 
-    navSpy.mockClear();
+    resetPilot();
     const present = await clickAskPilot("d2");
-    expect(present.opts.state.pilotDraft).not.toContain("占用读数缺失");
-    expect(present.opts.state.pilotDraft).toContain("被 run:r9:1:host 持有");
-    expect(present.opts.state.pilotDraft).toContain("- 排队：1 人");
+    expect(present).not.toContain("占用读数缺失");
+    expect(present).toContain("被 run:r9:1:host 持有");
+    expect(present).toContain("- 排队：1 人");
   });
 
   it("新按钮不挂权限位（READONLY 也有），且没改动 test/force-release 的渲染条件", async () => {
@@ -525,6 +557,9 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
       screen.getByTestId("adb-device-card-d2").querySelector('[data-testid="adb-device-state"]')!.textContent,
     ).toBe("占用"));
     expect(screen.getAllByTestId("adb-device-test").length).toBe(2);
+    // 次要动作在 ⋯ 里：两张卡的菜单各开一次，计数才等于「两张卡都有这个入口」
+    await openCardMenu("d1", "adb-device-ask-pilot");
+    await openCardMenu("d2", "adb-device-force-release");
     expect(screen.getByTestId("adb-device-force-release")).not.toBeNull();
     expect(screen.getAllByTestId("adb-device-ask-pilot").length).toBe(2);
     unmount();
@@ -538,6 +573,9 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
       screen.getByTestId("adb-device-card-d2").querySelector('[data-testid="adb-device-state"]')!.textContent,
     ).toBe("占用"));
     expect(screen.getAllByTestId("adb-device-test").length).toBe(2);
+    // 只读成员：两张卡的 ⋯ 都展开，危险/管理动作依然一份都没有（占用卡也不给强制释放）
+    await openCardMenu("d1", "adb-device-ask-pilot");
+    await openCardMenu("d2", "adb-device-ask-pilot");
     expect(screen.queryByTestId("adb-device-force-release")).toBeNull();
     expect(screen.getAllByTestId("adb-device-ask-pilot").length).toBe(2);
   });
@@ -549,6 +587,8 @@ describe("让 Pilot 排查（预填草稿，D84 诚实切片）", () => {
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
     fireEvent.click(screen.getByTestId("adb-device-recycled"));
     await waitFor(() => expect(screen.getByTestId("adb-device-restore")).not.toBeNull());
+    // 回收卡展开 ⋯ 也没有排查/测试出口（菜单里只有彻底删除）——不是「没点开所以看不到」
+    await openCardMenu("d9", "adb-device-purge");
     expect(screen.queryByTestId("adb-device-ask-pilot")).toBeNull();
     expect(screen.queryByTestId("adb-device-test")).toBeNull();
   });
@@ -791,8 +831,10 @@ describe("占用读数缺失的卡：「占用未知」+ 缺失说明行，不�
     // 卡面一句话（完整原因收进 tooltip）：37 字版本会折成两行、把同排卡片撑高 40px。
     expect(screen.getByTestId("adb-device-occ-missing").textContent)
       .toContain("占用读数缺失（不能断定空闲/占用）");
-    // 强制释放只在「读到占用」时给——读数缺失时按下它等于对一次读数失败做破坏性动作
-    expect(card.querySelector('[data-testid="adb-device-force-release"]')).toBeNull();
+    // 强制释放只在「读到占用」时给——读数缺失时按下它等于对一次读数失败做破坏性动作。
+    // 展开这张卡的 ⋯ 再查：合并后危险项住在菜单里，收起时的「查不到」不构证据。
+    await openCardMenu("d1", "adb-device-ask-pilot");
+    expect(screen.queryByTestId("adb-device-force-release")).toBeNull();
     // 占用详情的入口也不在（标签不可点，没有 holder 可展示）
     expect(card.querySelector('[data-testid="adb-device-state"]')!.getAttribute("style") ?? "")
       .not.toContain("pointer");
@@ -863,12 +905,13 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     // deferred 门：回收站请求已发出且未 resolve——此刻页面上是「新旗标 + 旧数据」。
     await waitFor(() => expect(ctl.recycledGets()).toBe(1));
     expect(screen.queryByTestId("adb-device-recycler")).toBeNull();
-    expect(screen.queryByTestId("adb-device-purge")).toBeNull();
-    expect(screen.queryByTestId("adb-device-restore")).toBeNull();
-    // 活行此刻画的就是正常操作（负断言不挂在永不渲染的分支里）
+    // 活行此刻画的就是正常操作（负断言不挂在永不渲染的分支里）：主操作在卡上，
+    // ⋯ 展开后也没有恢复/彻底删除——合并后「菜单没打开」不算负证据，所以先点开再查。
     const card = screen.getByTestId("adb-device-card-d1");
     expect(card.querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
-    expect(card.querySelector('[data-testid="adb-device-purge"]')).toBeNull();
+    await openCardMenu("d1", "adb-device-ask-pilot");
+    expect(screen.queryByTestId("adb-device-purge")).toBeNull();
+    expect(screen.queryByTestId("adb-device-restore")).toBeNull();
     // 活行自己的 updated_by_name（「删除人」位上它是指鹿为马）与回收站文案都不许出现
     expect(document.body.textContent).not.toContain("最后编辑的老李");
     expect(document.body.textContent).not.toContain("删除人");
@@ -915,12 +958,17 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d8")).not.toBeNull());
     const deadCard = screen.getByTestId("adb-device-card-d9");
     const strayCard = screen.getByTestId("adb-device-card-d8");
+    // 混进来的活行（d8）先展开 ⋯：它的菜单里没有彻底删除。顺序有意义——
+    // 回收行那份菜单一旦进过 DOM，浮层不会自动销毁，负断言就查不到东西了。
+    await openCardMenu("d8", "adb-device-ask-pilot");
+    expect(strayCard.querySelector('[data-testid="adb-device-recycler"]')).toBeNull();
+    expect(screen.queryByTestId("adb-device-purge")).toBeNull();
+    // 真回收行（d9）：主操作「恢复」长在卡上，彻底删除在 ⋯ 里
+    expect(deadCard.querySelector('[data-testid="adb-device-restore"]')).not.toBeNull();
     expect(deadCard.querySelector('[data-testid="adb-device-recycler"]')!.textContent)
       .toContain("删设备的老李");
-    expect(deadCard.querySelector('[data-testid="adb-device-purge"]')).not.toBeNull();
-    expect(deadCard.querySelector('[data-testid="adb-device-restore"]')).not.toBeNull();
-    expect(strayCard.querySelector('[data-testid="adb-device-recycler"]')).toBeNull();
-    expect(strayCard.querySelector('[data-testid="adb-device-purge"]')).toBeNull();
+    await openCardMenu("d9", "adb-device-purge");
+    expect(screen.getByTestId("adb-device-purge")).not.toBeNull();
     expect(document.body.textContent).not.toContain("混进来的编辑者");
     // 正对照：活行按正常操作画（视图级文案仍跟到货的视图走，不受逐行闸影响）
     expect(strayCard.querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
@@ -971,13 +1019,13 @@ describe("D121 编辑弹窗：浅字段 PATCH 只送改动位，serial 只读", 
     );
   }
 
-  /** 点 d1 卡的「编辑」并等弹窗就位。 */
+  /** 展开 d1 卡的 ⋯ 点「编辑」，等弹窗就位。 */
   async function openEdit(): Promise<void> {
-    const card = await screen.findByTestId("adb-device-card-d1");
-    const btn = card.querySelector('[data-testid="adb-device-edit"]') as HTMLElement;
-    // 图标按钮（2026-11-26）：文字收进 aria-label/tooltip，屏上只有一支笔
-    expect(btn.getAttribute("aria-label")).toMatch(/^编辑/);
-    fireEvent.click(btn);
+    await screen.findByTestId("adb-device-card-d1");
+    await openCardMenu("d1", "adb-device-edit");
+    // 菜单项纯文字（2026-12-03 §3.2）：入口名字从旧的图标 + aria-label 改读文字本体
+    expect(screen.getByTestId("adb-device-edit").textContent).toMatch(/^编辑/);
+    fireEvent.click(screen.getByTestId("adb-device-edit"));
     await screen.findByTestId("adb-device-edit-ok");
   }
 
@@ -1068,16 +1116,17 @@ describe("D121 编辑弹窗：浅字段 PATCH 只送改动位，serial 只读", 
     })) as unknown as typeof fetch;
     renderAdmin();
     await screen.findByTestId("adb-device-card-d1");
-    // 活卡先立正对照：编辑在
-    expect(screen.getByTestId("adb-device-card-d1")
-      .querySelector('[data-testid="adb-device-edit"]')).not.toBeNull();
+    // 活卡先立正对照：⋯ 展开后「编辑」在
+    await openCardMenu("d1", "adb-device-edit");
     fireEvent.click(screen.getByTestId("adb-device-recycled"));
     await waitFor(() => expect(screen.getByTestId("adb-device-card-d9")).not.toBeNull());
     const dc = screen.getByTestId("adb-device-card-d9");
-    expect(dc.querySelector('[data-testid="adb-device-edit"]')).toBeNull();
-    expect(dc.querySelector('[data-testid="adb-device-test"]')).toBeNull();
+    // 回收卡：主操作是恢复，⋯ 里只有彻底删除。活卡那份菜单浮层随卡片卸载一起下桌，
+    // 所以下面三条负断言查的是「这一屏真的没有」，不是「没点开所以看不到」。
     expect(dc.querySelector('[data-testid="adb-device-restore"]')).not.toBeNull();
-    expect(dc.querySelector('[data-testid="adb-device-purge"]')).not.toBeNull();
+    await openCardMenu("d9", "adb-device-purge");
+    expect(screen.queryByTestId("adb-device-edit")).toBeNull();
+    expect(screen.queryByTestId("adb-device-test")).toBeNull();
   });
 });
 
@@ -1105,8 +1154,10 @@ describe("D125 删除文案：引后端原话，解绑说「任一空闲不报�
       throw new Error("未 mock 的请求: " + url);
     })) as unknown as typeof fetch;
     renderAdmin();
-    const card = await screen.findByTestId("adb-device-card-d1");
-    fireEvent.click(card.querySelector('[data-testid="adb-device-delete"]') as HTMLElement);
+    await screen.findByTestId("adb-device-card-d1");
+    // 「放入回收站」在 ⋯ 里（2026-12-03 §3：危险项不进主操作位）
+    await openCardMenu("d1", "adb-device-delete");
+    fireEvent.click(screen.getByTestId("adb-device-delete"));
     const box = await screen.findByText("把「Pixel6」放入回收站？",
       { selector: ".ant-modal-confirm-title" });
     const content = (box.closest(".ant-modal-confirm") as HTMLElement)
@@ -1128,7 +1179,7 @@ describe("D125 删除文案：引后端原话，解绑说「任一空闲不报�
     renderAdmin();
     await screen.findByTestId("adb-device-card-d1");
     fireEvent.click(screen.getByTestId("adb-device-recycled"));
-    await waitFor(() => expect(screen.getByTestId("adb-device-purge")).not.toBeNull());
+    await openCardMenu("d9", "adb-device-purge");
     fireEvent.click(screen.getByTestId("adb-device-purge"));
     await screen.findByTestId("adb-device-purge-confirm");
     expect(document.body.textContent).toContain("解绑后那些用例执行时按「任一空闲」挑设备");

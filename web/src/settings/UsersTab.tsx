@@ -5,9 +5,10 @@
 // created_at 出参后端已吐，列渲染走 shared/timefmt 的 UTC→展示时区口径。
 import { useCallback, useEffect, useState } from "react";
 import AdminTable from "../ui/AdminTable";
-import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Form, Input, Modal, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, UploadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
+import RowActions from "../ui/RowActions";
 import { get, patch, post } from "../api/client";
 import type { Page, UserRow } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
@@ -135,6 +136,25 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     } catch { await load(true); }
   }
 
+  // 三行按三种后端结局分句（user_services.py:89-98）：自己的账号这里直接不给钮，
+  // 因为后端 `user_id == ctx.user_id` 必 400「不能禁用自己的账号」——
+  // 给一个注定被拒的确认框，等于让用户对着自己的名字读一句「无法登录」。
+  // 平台管理员那一行多一句预告：后端在「这是最后一个可用的系统管理员」时也会 400，
+  // 而列表这一行看不出是不是最后一个，所以只能说「会被拦下」而不是「一定拦得下」。
+  // 原先这套文案挂在行内 Popconfirm 上；⋯ 弹层里放不下第二层气泡，确认改走 Modal.confirm。
+  function confirmStatus(u: UserRowOut): void {
+    const active = u.status === "active";
+    Modal.confirm({
+      centered: true,
+      title: active
+        ? "停用后该账号无法登录"
+          + (u.is_system_admin ? "；若这是最后一个可用的平台管理员，后端会拦下这一步" : "")
+        : "恢复该账号登录",
+      okText: "确定", cancelText: "取消", okButtonProps: { danger: active } as never,
+      onOk: () => void setStatus(u, active ? "disabled" : "active"),
+    });
+  }
+
   // D244：key 与 USER_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   const cols: ColumnsType<UserRowOut> = [
@@ -149,31 +169,19 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     { title: "状态", key: "status", dataIndex: "status", width: 88, render: (v: string) => (
       <Tag data-testid="user-status" color={v === "active" ? "green" : "red"}
         >{v === "active" ? "启用" : "停用"}</Tag>) },
-    { title: "", key: "ops", width: 150, render: (_: unknown, r: UserRow) => (
+    // 2026-12-03 §3：编辑 + 启停收成「编辑 + ⋯」。启停是有后果的方向性动作（停用即挡登录），
+    // 收进菜单并把确认框单独起一层；三句确认文案逐字搬过去，不改一个字。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: UserRow) => (
       (canUpdate || canDisable) && (
-        <Space size={2}>
-          {canUpdate && (
-            <Button size="small" type="link" data-testid="user-pw"
-              onClick={() => { setPwFor(r); pwForm.resetFields(); }}>编辑</Button>
-          )}
-          {canDisable && r.id !== selfId && (
-            // 三行按三种后端结局分句（user_services.py:89-98）：自己的账号这里直接不给钮，
-            // 因为后端 `user_id == ctx.user_id` 必 400「不能禁用自己的账号」——
-            // 给一个注定被拒的确认框，等于让用户对着自己的名字读一句「无法登录」。
-            // 平台管理员那一行多一句预告：后端在「这是最后一个可用的系统管理员」时也会 400，
-            // 而列表这一行看不出是不是最后一个，所以只能说「会被拦下」而不是「一定拦得下」。
-            <Popconfirm title={r.status === "active"
-              ? "停用后该账号无法登录"
-                + (r.is_system_admin ? "；若这是最后一个可用的平台管理员，后端会拦下这一步" : "")
-              : "恢复该账号登录"}
-              okText="确定" cancelText="取消" okButtonProps={{ danger: r.status === "active" } as never}
-              onConfirm={() => void setStatus(r, r.status === "active" ? "disabled" : "active")}>
-              <Button size="small" type="link" danger={r.status === "active"} data-testid="user-toggle">
-                {r.status === "active" ? "停用" : "启用"}
-              </Button>
-            </Popconfirm>
-          )}
-        </Space>
+        <RowActions testId="users-row-actions"
+          primary={canUpdate ? {
+            label: "编辑", testId: "user-pw",
+            onClick: () => { setPwFor(r); pwForm.resetFields(); },
+          } : undefined}
+          items={(canDisable && r.id !== selfId) ? [{
+            key: "toggle", label: r.status === "active" ? "停用" : "启用", testId: "user-toggle",
+            danger: r.status === "active", onClick: () => confirmStatus(r),
+          }] : []} />
       )) },
   ];
 
@@ -184,6 +192,7 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
           保存/删除视图按后端 search:view:* 权限位放行（系统管理员为 *）。 */}
       <ListToolbar projectId={projectId} viewType="user"
         filter={advFilter} onFilterChange={setAdvFilter}
+        quickSearch
         allColumns={USER_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={USER_VALUE_OPTIONS} canSaveView canDeleteView
         /* 一条线口径（同接口页）：人数说明放左槽，动作放右槽且只有一个 primary 在最右。

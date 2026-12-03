@@ -7,10 +7,9 @@
 // ③ 关联用例的对象被删后**保留关联行并标缺失**（后端 case_exists=false），不悄悄消失。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import {
-  Alert, Button, Divider, Empty, Input, Modal, Select, Space, Spin, Tag, Timeline, Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Divider, Empty, Input, Select, Space, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -26,6 +25,8 @@ import {
   type DefectCaseOption, type DefectComment, type DefectFlow, type DefectLink, type DefectRow,
 } from "../api/defect";
 import { fmtTime } from "../shared/timefmt";
+import ModalShell from "../ui/ModalShell";
+import { SkeletonDetail } from "../ui/Skeleton";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
@@ -298,7 +299,7 @@ function Detail({ id }: { id: string }) {
     } catch { /* client 已 toast */ }
   }
 
-  if (loading) return <Spin style={{ display: "block", margin: "20vh auto" }} />;
+  if (loading) return <SkeletonDetail rows={4} />;
   if (err || !row) {
     return (
       <Alert type="error" showIcon data-testid="defect-detail-load-error"
@@ -454,7 +455,7 @@ function Detail({ id }: { id: string }) {
             </Button>
           )}
         </Space>
-        {links.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="尚未关联用例" /> : (
+        {links.length === 0 ? <EmptyState compact title="尚未关联用例" /> : (
           <Space direction="vertical" size={6} style={{ width: "100%" }}>
             {links.map((l) => (
               <Space key={l.id} size={8} wrap data-testid="defect-link-row">
@@ -509,8 +510,7 @@ function Detail({ id }: { id: string }) {
           变更历史（{history.length}）
         </Typography.Title>
         {history.length === 0 ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="defect-history-empty"
-            description="暂无变更记录" />
+          <EmptyState compact testId="defect-history-empty" title="暂无变更记录" />
         ) : (
           <Timeline data-testid="defect-history"
             items={history.map((h) => {
@@ -548,7 +548,7 @@ function Detail({ id }: { id: string }) {
             <Button size="small" type="link" onClick={() => setReplyTo(null)}>取消</Button>
           </Typography.Text>
         )}
-        {comments.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有评论" /> : (
+        {comments.length === 0 ? <EmptyState compact title="还没有评论" /> : (
           <div data-testid="defect-comment-list">
             {comments.map((c) => (
               <CommentNode key={c.id} c={c} canComment={canComment} meId={user?.id ?? ""}
@@ -569,7 +569,7 @@ function Detail({ id }: { id: string }) {
         )}
       </div>
 
-      <Modal centered open={linkOpen} onCancel={() => setLinkOpen(false)} width={640}
+      <ModalShell centered open={linkOpen} onCancel={() => setLinkOpen(false)} size="md"
         title="关联用例" okText={"关联" + (picked.length ? "（" + picked.length + "）" : "")}
         cancelText="取消" okButtonProps={{ loading: linkBusy, disabled: picked.length === 0 }}
         onOk={() => void submitLinks()}>
@@ -583,14 +583,14 @@ function Detail({ id }: { id: string }) {
               onSearch={(v) => void searchOptions(v)} />
           </Space>
           {options.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有可关联的用例（已关联的不会重复出现）" />
+            <EmptyState compact variant="filtered" title="没有可关联的用例（已关联的不会重复出现）" />
           ) : (
             <Select mode="multiple" style={{ width: "100%" }} value={picked} onChange={setPicked}
               placeholder="选择要关联的用例" optionFilterProp="label"
               options={options.map((o) => ({ value: o.id, label: o.name }))} />
           )}
         </Space>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

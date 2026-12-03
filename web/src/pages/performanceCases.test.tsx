@@ -79,6 +79,12 @@ function renderPage() {
   );
 }
 
+/** 行操作合并为「运行 + ⋯」：编辑/复制/回收要先展开菜单才点得到（2026-12-03 §3）。 */
+async function openRowMenu(index = 0, waitTestid = "perf-edit-c1"): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("perf-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId(waitTestid)).not.toBeNull());
+}
+
 beforeEach(() => {
   cleanup();
   localStorage.clear();
@@ -90,12 +96,16 @@ beforeEach(() => {
 });
 
 describe("performanceCases 列表/弹窗/运行", () => {
-  it("列表列名对齐 MS：名称、状态、并发、持续时间、创建人、更新时间、最近结果、操作", async () => {
+  it("列表列名对齐 MS：名称、状态、并发、持续时间、创建人、更新时间、最近结果", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
-    for (const h of ["名称", "状态", "并发", "持续时间", "创建人", "更新时间", "最近结果", "操作"]) {
+    // 操作列按 §3 收成「运行 + ⋯」后不再有表头文字（functionalCases 同口径），
+    // 列本身还在：认行锚点的数量，不拿标题当存在性证据。
+    for (const h of ["名称", "状态", "并发", "持续时间", "创建人", "更新时间", "最近结果"]) {
       expect(screen.getByRole("columnheader", { name: h }), "缺少列：" + h).not.toBeNull();
     }
+    expect(screen.queryByRole("columnheader", { name: "操作" })).toBeNull();
+    expect(screen.getAllByTestId("perf-row-actions").length).toBe(1);
     // 行数据直出：创建人快照 + 最近结果标签 + 行内运行钮
     expect(screen.getByText("张三")).not.toBeNull();
     expect(screen.getByText("通过")).not.toBeNull();
@@ -210,7 +220,8 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
 
   it("「复制」弹窗：名称必填 → POST /performance-cases/{id}/copy 带项目/用例/名称", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("perf-copy-c1")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    await openRowMenu(0, "perf-copy-c1");
     fireEvent.click(screen.getByTestId("perf-copy-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-copy-name")).not.toBeNull());
     // 默认副本名已预填（原名 - 副本），清空后提交不发请求
@@ -246,7 +257,8 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
 
   it("编辑弹窗：环境是真下拉（EnvSelect，读 /envs）而非 UUID 输入框，并带所属版本与项目内公开", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("perf-edit-c1")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    await openRowMenu(0, "perf-edit-c1");
     fireEvent.click(screen.getByTestId("perf-edit-c1"));
     await waitFor(() => expect(screen.getByTestId("perf-form-version")).not.toBeNull());
     expect(screen.getByTestId("perf-form-public")).not.toBeNull();
@@ -263,5 +275,39 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("工具栏有独立「性能报告」入口", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-open-reports")).not.toBeNull());
+  });
+});
+
+// D-快捷搜索：打字不发请求，Enter 才把 keyword 打进列表请求（服务端三列 OR，前端不做本地过滤）。
+describe("performanceCases 快捷搜索", () => {
+  it("打字零请求；Enter 后列表请求带 keyword，且 trim 掉两端空白", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByText("压测首页");
+    const box = screen.getByTestId("perf-search");
+    const before = calls.filter((c) => c.method === "GET" && c.url.includes("/performance-cases?")).length;
+    fireEvent.change(box, { target: { value: "  下单  " } });
+    expect(calls.filter((c) => c.method === "GET" && c.url.includes("/performance-cases?")).length)
+      .toBe(before);
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    await waitFor(() => {
+      const last = calls.filter((c) => c.method === "GET" && c.url.includes("/performance-cases?")).at(-1)!;
+      expect(new URL(last.url, "http://x").searchParams.get("keyword")).toBe("下单");
+    });
+  });
+
+  it("清空关键词后请求不再带 keyword（空词不是「搜空串」）", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByText("压测首页");
+    const box = screen.getByTestId("perf-search");
+    fireEvent.change(box, { target: { value: "下单" } });
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    await waitFor(() => expect(new URL(calls.filter((c) => c.url.includes("/performance-cases?"))
+      .at(-1)!.url, "http://x").searchParams.get("keyword")).toBe("下单"));
+    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    await waitFor(() => expect(new URL(calls.filter((c) => c.url.includes("/performance-cases?"))
+      .at(-1)!.url, "http://x").searchParams.has("keyword")).toBe(false));
   });
 });

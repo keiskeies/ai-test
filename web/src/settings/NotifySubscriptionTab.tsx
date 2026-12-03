@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { ApiErr, get } from "../api/client";
 import type { MemberRow } from "../api/api";
 import {
@@ -169,7 +170,12 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
           </Space>
         )}
         <Table<NotifySubscription> size="small" rowKey="id" loading={loading} pagination={false}
-          dataSource={items} locale={{ emptyText: "还没有订阅（不订阅就是不打扰）" }}
+          dataSource={items}
+          // 取失败与真没订阅是两件事：list 的 catch 里 items 不动，首拉失败时这一格
+          // 和「谁都没订过」同形，句子上必须分开（口径同 MembersTab/UsersTab）。
+          locale={{ emptyText: err
+            ? <EmptyState compact variant="error" title="订阅列表没取到，以上方的加载失败提示为准" />
+            : <EmptyState compact variant="first" title="还没有订阅（不订阅就是不打扰）" /> }}
           columns={[
             {
               title: "对象", dataIndex: "object_type", width: 96,

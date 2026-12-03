@@ -68,6 +68,18 @@ async function confirmPopover() {
   fireEvent.click(btn);
 }
 
+/** 行操作合并为「组员 + ⋯」（2026-12-03 §3）：编辑/删除收进菜单，先展开才点得到。
+    先等主操作落地当行锚点，再等本次要点的菜单项出现。 */
+async function openRowMenu(id: string, menuTestId: string): Promise<void> {
+  await screen.findByTestId("org-group-members-" + id);
+  fireEvent.click(screen.getAllByTestId("org-group-row-actions-more")[0]);
+  await waitFor(() => expect(screen.getByTestId(menuTestId)).toBeTruthy());
+}
+/** 删组的确认现在是 Modal.confirm（⋯ 浮层里点不到第二层气泡），点它的[删除]钮。 */
+async function confirmDeleteModal(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: /删\s*除/ }, { timeout: 2000 }));
+}
+
 function renderDrawer(onChanged = () => {}) {
   return render(<OrgGroupDrawer org={ORG} onClose={() => {}} onChanged={onChanged} />);
 }
@@ -104,7 +116,8 @@ describe("组织用户组抽屉", () => {
 
   it("编辑用户组：带上当前管理位与说明", async () => {
     renderDrawer();
-    fireEvent.click(await screen.findByTestId("org-group-edit-g1"));
+    await openRowMenu("g1", "org-group-edit-g1");
+    fireEvent.click(screen.getByTestId("org-group-edit-g1"));
     expect((await screen.findByTestId("org-group-name") as HTMLInputElement).value).toBe("用例评审组");
     fireEvent.click(screen.getByText("改组织资料"));
     fireEvent.click(await screen.findByRole("button", { name: /保\s*存/ }));
@@ -140,10 +153,11 @@ describe("组织用户组抽屉", () => {
     )).toBe(true));
   });
 
-  it("删除用户组走确认弹层", async () => {
+  it("删除用户组走确认弹窗", async () => {
     renderDrawer();
-    fireEvent.click(await screen.findByTestId("org-group-delete-g1"));
-    await confirmPopover();
+    await openRowMenu("g1", "org-group-delete-g1");
+    fireEvent.click(screen.getByTestId("org-group-delete-g1"));
+    await confirmDeleteModal();
     await waitFor(() => expect(calls.some(
       (c) => c.url.endsWith("/system/orgs/groups/delete")
         && (c.body as { group_id?: string }).group_id === "g1",

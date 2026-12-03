@@ -5,9 +5,10 @@
 //   diff = { overwrite, name, before: {...}, after: {...} }
 // 对照以 **顶层键** 为粒度：键只在一侧有、或两侧 JSON 值不等 → 整行高亮。
 // 嵌套对象不递归展开比较——键级不同已足够定位「改了哪」，值级高亮留给细节卡的全量 JSON。
-import { Modal, Table, Tag, Typography } from "antd";
+import { Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { tpv } from "../theme";
+import ModalShell from "../ui/ModalShell";
 
 export interface DiffRow {
   key: string;
@@ -61,7 +62,7 @@ export default function AuditDiffModal({ diff, action, onClose }: {
   ];
   return (
     // centered：antd 默认 top:100，768 高屏上 960 宽的对照表底部顶出视口（2026-11-22 实测）。
-    <Modal open onCancel={onClose} width={960} centered destroyOnHidden title={"变更对照 · " + action}
+    <ModalShell open onCancel={onClose} size="xl" centered destroyOnHidden title={"变更对照 · " + action}
       data-testid="audit-diff-modal"
       footer={<Typography.Text data-testid="audit-diff-summary" className="tp-text-sm">
         {changedCount === 0 ? <Tag>无差异键</Tag> : <Tag color="orange">{changedCount} 个差异键</Tag>}
@@ -78,6 +79,6 @@ export default function AuditDiffModal({ diff, action, onClose }: {
         scroll={{ y: 420 }}
         rowClassName={(r) => (r.changed ? "audit-diff-row-changed" : "")}
         onRow={(r) => ({ "data-testid": "audit-diff-row", "data-changed": String(r.changed) } as React.HTMLAttributes<HTMLTableRowElement>)} />
-    </Modal>
+    </ModalShell>
   );
 }

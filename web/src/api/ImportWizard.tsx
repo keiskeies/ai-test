@@ -4,10 +4,11 @@
 // 「下载错误报告」= 前端把 errors[] 存 blob，无后端端点。
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, Button, Checkbox, Input, Modal, Radio, Select, Space, Steps, Table, Tag, Typography, message,
+  Alert, Button, Checkbox, Input, Radio, Select, Space, Steps, Table, Tag, Typography, message,
 } from "antd";
 import { post } from "./client";
 import { METHOD_TAG } from "../theme";
+import ModalShell from "../ui/ModalShell";
 
 export type ImportSource = "openapi3" | "swagger2" | "postman" | "har";
 
@@ -186,7 +187,7 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
   }, [preview, receipt]);
 
   return (
-    <Modal title="导入" open={open} width={960} centered onCancel={() => { reset(); onClose(); }}
+    <ModalShell title="导入" open={open} size="xl" centered onCancel={() => { reset(); onClose(); }}
       data-testid="import-wizard"
       footer={step === 2 ? [
         <Button key="dl" data-testid="iw-download" disabled={reportLines.length === 0}
@@ -296,6 +297,6 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
           )}
         </Space>
       )}
-    </Modal>
+    </ModalShell>
   );
 }

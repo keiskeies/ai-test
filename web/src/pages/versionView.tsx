@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Card, Descriptions, Empty, Select, Space, Spin, Tag, Tooltip, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -165,8 +166,8 @@ function VersionViewWorkbench() {
 
       {!loading && !overview && !err && (
         <div className="tp-empty-fill">
-          <Empty data-testid="vv-empty"
-            description={selected ? "这个版本下还没有数据" : "先在上方选一个版本，看它下面五类资产的规模"} />
+          <EmptyState testId="vv-empty" variant={selected ? "first" : "filtered"}
+            title={selected ? "这个版本下还没有数据" : "先在上方选一个版本，看它下面五类资产的规模"} />
         </div>
       )}
 

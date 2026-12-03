@@ -255,7 +255,7 @@ describe("SceneEditor 顶栏（真 store + 真 data router，子组件全桩）"
   it("D144·404：画「已被回收」并给返回，Spin 必须消失（永久转圈就是缺陷本身）", async () => {
     seed({ loading: false, scenario: null, loadFailure: { kind: "missing" } }); renderEditor();
     const box = await screen.findByTestId("scene-load-failed");
-    expect(box.textContent).toContain("已被回收或从未存在");
+    expect(box.textContent).toContain("这条场景不存在，可能已被删除。");
     expect(screen.queryByTestId("scene-editor-loading")).toBeNull();
     expect(screen.queryByTestId("page-scene-editor")).toBeNull(); // 失败态不许偷放编辑器
     fireEvent.click(screen.getByTestId("scene-load-back"));

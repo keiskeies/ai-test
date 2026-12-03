@@ -7,10 +7,13 @@
 //   改资料/管成员/管项目归属/管用户组/管缺陷状态流 → 对应组织管理位（ORG_ADMIN 天然全量）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Button, Drawer, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
+  Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
 } from "antd";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
+import RowActions from "../ui/RowActions";
 import { FilterBar } from "../ui/Toolbar";
 import { get } from "../api/client";
 import {
@@ -104,8 +107,17 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     }
   };
 
-  const openMembers = async (org: OrgItem) => {
-    setMemberOrg(org);
+  // 删除确认原先挂在行内 Popconfirm 上；⋯ 浮层里点不到第二层气泡，改走 Modal.confirm。
+  // 「组织下的项目需先移出」这句后果逐字保留。
+  const confirmRemove = (org: OrgItem) => {
+    Modal.confirm({
+      centered: true, title: "删除组织？组织下的项目需先移出。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(org),
+    });
+  };
+
+  const openMembers = async (org: OrgItem) => {    setMemberOrg(org);
     setMembers([]);
     setAccount("");
     setRole("ORG_MEMBER");
@@ -242,38 +254,34 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
             </Tag>,
           },
           {
-            title: "操作", key: "ops", width: 400,
+            // 2026-12-03 §3：六枚钮收成「成员 + ⋯」。成员最常开、且与各管理位同族，当主操作；
+            // 项目/用户组/状态流/编辑按查看→修改排进菜单，删除置底 + 分隔线。
+            // 门仍逐行按 my_perms 判（藏钮而不是置灰，口径不变）。
+            title: "", key: "ops", width: 96, fixed: "right",
             render: (_: unknown, r: OrgItem) => (
-              <Space size={4} wrap>
-                {hasCap(r, ORG_CAP.member) && (
-                  <Button size="small" data-testid={"org-members-" + r.id}
-                    onClick={() => void openMembers(r)}>成员</Button>
-                )}
-                <Button size="small" data-testid={"org-projects-" + r.id}
-                  onClick={() => void openProjects(r)}>项目</Button>
-                {hasCap(r, ORG_CAP.group) && (
-                  <Button size="small" data-testid={"org-groups-" + r.id}
-                    onClick={() => setGroupOrg(r)}>用户组</Button>
-                )}
-                {hasCap(r, ORG_CAP.defect) && (
-                  <Button size="small" data-testid={"org-flow-" + r.id}
-                    onClick={() => setFlowOrg(r)}>状态流</Button>
-                )}
-                {hasCap(r, ORG_CAP.update) && (
-                  <Button size="small" data-testid={"org-edit-" + r.id}
-                    onClick={() => openEdit(r)}>编辑</Button>
-                )}
-                {isSysAdmin && (
-                  <Popconfirm title="删除组织？组织下的项目需先移出。" okText="删除" cancelText="取消"
-                    onConfirm={() => void remove(r)}>
-                    <Button size="small" danger data-testid={"org-delete-" + r.id}>删除</Button>
-                  </Popconfirm>
-                )}
-              </Space>
+              <RowActions testId="org-row-actions"
+                primary={hasCap(r, ORG_CAP.member) ? {
+                  label: "成员", testId: "org-members-" + r.id, onClick: () => void openMembers(r),
+                } : undefined}
+                items={[
+                  { key: "projects", label: "项目", testId: "org-projects-" + r.id,
+                    onClick: () => void openProjects(r) },
+                  ...(hasCap(r, ORG_CAP.group) ? [{ key: "group", label: "用户组",
+                    testId: "org-groups-" + r.id, onClick: () => setGroupOrg(r) }] : []),
+                  ...(hasCap(r, ORG_CAP.defect) ? [{ key: "flow", label: "状态流",
+                    testId: "org-flow-" + r.id, onClick: () => setFlowOrg(r) }] : []),
+                  ...(hasCap(r, ORG_CAP.update) ? [{ key: "edit", label: "编辑",
+                    testId: "org-edit-" + r.id, onClick: () => openEdit(r) }] : []),
+                  ...(isSysAdmin ? [{ key: "del", label: "删除", testId: "org-delete-" + r.id,
+                    danger: true, separatorBefore: true,
+                    onClick: () => confirmRemove(r) }] : []),
+                ]} />
             ),
           },
         ]}
-        locale={{ emptyText: "还没有组织" }} />
+        locale={{ emptyText: loadErr
+          ? <EmptyState compact variant="error" title="组织没取到，以上方的加载失败提示为准" />
+          : <EmptyState compact variant="first" title="还没有组织" /> }} />
       </ListPanel>
 
       <Modal open={open} title={editing ? "编辑组织" : "新建组织"} okText="保存" cancelText="取消"
@@ -296,7 +304,7 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </Form>
       </Modal>
 
-      <Drawer title={memberOrg ? `组织成员 · ${memberOrg.name}` : "组织成员"} width={620}
+      <DrawerShell title={memberOrg ? `组织成员 · ${memberOrg.name}` : "组织成员"} size="md"
         open={Boolean(memberOrg)} onClose={() => setMemberOrg(null)} destroyOnHidden>
         <div data-testid="org-member-drawer">
           <Space style={{ marginBottom: 12 }} wrap>
@@ -328,11 +336,11 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
-            locale={{ emptyText: "还没有成员" }} />
+            locale={{ emptyText: <EmptyState compact variant="first" title="还没有成员" /> }} />
         </div>
-      </Drawer>
+      </DrawerShell>
 
-      <Drawer title={projectOrg ? `组织项目 · ${projectOrg.name}` : "组织项目"} width={620}
+      <DrawerShell title={projectOrg ? `组织项目 · ${projectOrg.name}` : "组织项目"} size="md"
         open={Boolean(projectOrg)} onClose={() => setProjectOrg(null)} destroyOnHidden>
         <div data-testid="org-project-drawer">
           {projectOrg && hasCap(projectOrg, ORG_CAP.project) && (
@@ -363,17 +371,17 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
-            locale={{ emptyText: "本组织还没有项目" }} />
+            locale={{ emptyText: <EmptyState compact variant="first" title="本组织还没有项目" /> }} />
         </div>
-      </Drawer>
+      </DrawerShell>
 
       <OrgGroupDrawer org={groupOrg} onClose={() => setGroupOrg(null)}
         onChanged={() => void load()} />
 
-      <Drawer title={flowOrg ? `缺陷状态流模板 · ${flowOrg.name}` : "缺陷状态流模板"} width={900}
+      <DrawerShell title={flowOrg ? `缺陷状态流模板 · ${flowOrg.name}` : "缺陷状态流模板"} size="xl"
         open={Boolean(flowOrg)} onClose={() => setFlowOrg(null)} destroyOnHidden>
         {flowOrg && <DefectFlowTab orgId={flowOrg.id} />}
-      </Drawer>
+      </DrawerShell>
     </div>
   );
 }

@@ -58,7 +58,9 @@ function quotedKeys(s: string): string[] {
 function colWidths(): Record<string, number | null> {
   const out: Record<string, number | null> = {};
   for (const line of colsRegion.split("\n")) {
-    const start = line.replace(/^\s+/, "");
+    let start = line.replace(/^\s+/, "");
+    // 2026-12-03：窄屏收列把两列包进 `...(narrowCols ? [] : [{ ... }])`，先剥壳再按列声明行解析。
+    start = start.replace(/^\.\.\.\(narrowCols \? \[\] : \[/, "");
     if (!start.startsWith("{")) continue;
     const key = start.match(/key:\s*"([\w-]+)"/);
     if (!key) continue;
@@ -110,7 +112,7 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
   it("固定列宽 = 回收站/最长内容实测下限，逐个钉住", () => {
     // 每一格的出处都写在该列上方的注释里（折行会把「运行记录没取到」说成半句话）。
     expect(widths).toMatchObject({
-      method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 158,
+      method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 96,
       // D276 批量用例规模四列
       cases: 76, result: 96, passrate: 104, created: 120,
       // D370 取消计数列

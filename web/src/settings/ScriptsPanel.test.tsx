@@ -51,6 +51,8 @@ function mockFetch(opts: { views?: unknown[] } = {}): Call[] {
     if (url.includes("/public-scripts/") && method === "PATCH") {
       return resp(200, { ...SCRIPT, enabled: JSON.parse(String(init?.body)).enabled });
     }
+    // 删除走 POST .../delete（行操作收进 ⋯ 之后照样得发出去）
+    if (url.endsWith("/delete") && method === "POST") return resp(200, { ok: true });
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   return calls;
@@ -62,6 +64,12 @@ afterEach(cleanup);
 function renderPanel(canEdit = true, canView = true): void {
   render(<ScriptsPanel projectId="p1" canEdit={canEdit}
     canSaveView={canView} canDeleteView={canView} />);
+}
+
+/** 行操作合并成「编辑 + ⋯」（2026-12-03 §3）：菜单项不展开就不在 DOM 里，先点 ⋯。 */
+async function openRowMenu(): Promise<void> {
+  fireEvent.click(screen.getByTestId("script-row-actions-more"));
+  await waitFor(() => expect(screen.getByTestId("script-del")).toBeTruthy());
 }
 
 describe("ScriptsPanel", () => {
@@ -112,7 +120,7 @@ describe("ScriptsPanel", () => {
     renderPanel();
     await screen.findByText("登录函数");
 
-    fireEvent.mouseDown(screen.getByTestId("lt-view").querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getByTestId("lt-view"));
     fireEvent.click(await screen.findByText("只看登录"));
 
     await waitFor(() => {
@@ -149,7 +157,7 @@ describe("ScriptsPanel", () => {
     await screen.findByText("登录函数");
 
     // 先套上「只看启用」条件
-    fireEvent.mouseDown(screen.getByTestId("lt-view").querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getByTestId("lt-view"));
     fireEvent.click(await screen.findByText("只看启用"));
     await waitFor(() => expect(
       c.filter((x) => x.url.includes("/public-scripts?")).at(-1)!.url).toContain("filter="));
@@ -160,5 +168,34 @@ describe("ScriptsPanel", () => {
     await waitFor(() => expect(
       c.filter((x) => x.method === "GET" && x.url.includes("/public-scripts?")).length)
       .toBeGreaterThan(before));
+  });
+
+  it("行操作：删除收在 ⋯ 里并照样发 POST /delete", async () => {
+    const c = mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    // 危险项不再常驻行内：菜单没展开就没有这一项
+    expect(screen.queryByTestId("script-del")).toBeNull();
+
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("script-del"));
+    await waitFor(() => expect(c.some((x) => x.method === "POST"
+      && x.url.endsWith("/public-scripts/s1/delete"))).toBe(true));
+  });
+
+  it("行操作：编辑仍是主操作（一步开弹窗、回显这一行）；只读整列不渲染", async () => {
+    mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    fireEvent.click(screen.getByTestId("script-edit"));
+    expect(await screen.findByText("编辑公共脚本")).toBeTruthy();
+    cleanup();
+
+    // canEdit=false：连 ⋯ 都不画——点开是个空菜单，等于骗人说这里有个动作
+    mockFetch();
+    renderPanel(false);
+    await screen.findByText("登录函数");
+    expect(screen.queryByTestId("script-row-actions")).toBeNull();
+    expect(screen.queryByTestId("script-row-actions-more")).toBeNull();
   });
 });

@@ -96,7 +96,7 @@ describe("scenePreview 正常装载", () => {
     sessionStorage.setItem(key, JSON.stringify({ plan_name: "登录异常回归", graph: GRAPH }));
     await renderAt("/scene-preview?k=" + encodeURIComponent(key));
     expect(await screen.findByTestId("canvas-stub")).toBeTruthy();
-    expect(screen.getByTestId("preview-banner").textContent).toContain("Pilot 候选预览（未落库）");
+    expect(screen.getByTestId("preview-banner").textContent).toContain("Pilot 候选预览（尚未保存）");
     expect(screen.getByTestId("preview-banner").textContent).toContain("登录异常回归");
     const s = useSceneStore.getState();
     expect(s.readOnly).toBe(true);

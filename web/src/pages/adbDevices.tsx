@@ -25,15 +25,14 @@
 // adb:device:read（读类动作不写库），所以「测试」按钮跟读权限走，不按「POST 即写」猜。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Alert, Button, Card, Checkbox, Drawer, Input, Modal, Segmented, Space, Switch,
-  Tag, Tooltip, Typography, message,
-} from "antd";
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, RobotOutlined,
-  UndoOutlined, UnlockOutlined } from "../ui/icons";
+import { Alert, Button, Card, Checkbox, Input, Segmented, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
+import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
+import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails,
@@ -46,6 +45,7 @@ import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
 import type { components } from "../api/schema";
+import ModalShell from "../ui/ModalShell";
 
 // 本地别名沿用原形状（antd 的 Row 组件占值空间，import 改名会两头撞名）
 type Row = AdbDeviceOut;
@@ -220,7 +220,7 @@ function EchoBlock({ text }: { text: string }) {
 /** 卡片墙上「测试连接」的成功回执：连接原话 + 机型/系统 + base64 PNG 截图内联。 */
 function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; onClose: () => void }) {
   return (
-    <Modal open title={`测试连接：${name}`} width={480} centered okText="关闭"
+    <ModalShell open title={`测试连接：${name}`} size="sm" centered okText="关闭"
       cancelButtonProps={{ style: { display: "none" } }}
       okButtonProps={{ "data-testid": "adb-test-close" }} onOk={onClose} onCancel={onClose}>
       <div data-testid="adb-test-result">
@@ -242,7 +242,7 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
           <Typography.Text type="secondary">这次没截到图（screencap 未回 PNG 字节）。</Typography.Text>
         ) : null}
       </div>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -284,7 +284,7 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
   }
 
   return (
-    <Modal open={open} title="添加设备" width={560} centered okText="测试连接并添加" cancelText="取消"
+    <ModalShell open={open} title="添加设备" size="md" centered okText="测试连接并添加" cancelText="取消"
       confirmLoading={busy} okButtonProps={{ "data-testid": "adb-device-add-ok" }}
       onCancel={() => { setEcho(null); onClose(); }} onOk={() => void submit()}>
       <Space direction="vertical" style={{ width: "100%" }} size={10}>
@@ -307,7 +307,7 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
           </div>
         )}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -366,7 +366,7 @@ function EditDeviceModal({ row, open, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} title={`编辑设备：${row?.name ?? ""}`} width={480} centered okText="保存"
+    <ModalShell open={open} title={`编辑设备：${row?.name ?? ""}`} size="sm" centered okText="保存"
       cancelText="取消" confirmLoading={busy} destroyOnHidden
       okButtonProps={{ "data-testid": "adb-device-edit-ok" }}
       onCancel={close} onOk={() => void submit()}>
@@ -391,7 +391,7 @@ function EditDeviceModal({ row, open, onClose, onSaved }: {
           PATCH——连不上的对象不该静默入库。
         </Typography.Paragraph>
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -506,11 +506,13 @@ function DevicesWall() {
     }
   }
 
-  // D84 诚实切片：把该卡片当前读数拼成草稿带进 /bench 的输入框，人过目后自己按发送。
+  // D84 诚实切片：把该卡片当前读数拼成草稿带进 Pilot 悬浮窗的输入框，人过目后自己按发送。
   // 不建会话、不给协议加 context 字段——只是预填，发不发在人。
+  // 2026-12-04 悬浮窗改版：原来是「跳到 /bench 路由并把草稿塞进 location.state」，现在直接
+  // seedDraft——不跳页，设备墙原地留着，抽屉/弹窗/筛选都不被这次点击换掉。
   function askPilot(d: Row): void {
     const draft = pilotDraftFor(d, d.occupation, { projectName: project?.name, nowMs });
-    nav("/bench", { state: { pilotDraft: draft } });
+    usePilot.getState().seedDraft(draft);
   }
 
   // D169 占用详情抽屉（蓝图 :1391）：点占用卡的「占用」标签打开；取数是打开时一次快照
@@ -647,8 +649,8 @@ function DevicesWall() {
             ① 名字行：状态点 + 设备名 + 状态标签（+ 停用），名字过长省略号，不许把标签挤到第二行；
             ② 机型行：机型 · Android 版本（一行，超长省略）；
             ③ 读数行：电量 / 排队 / 最后心跳——三者都是「此刻这台机器怎样」，同一行扫读；
-            ④ 底部动作条：平时一个文字主操作（测试连接）+ 一组图标动作；回收站视图换
-               恢复/彻底删除。动作条用 margin-top:auto 贴底，网格行内每张卡等高，
+            ④ 底部动作条：一个文字主操作 + 一枚 ⋯（2026-12-03 交互规范 §3 的两目标行），
+               回收站视图主操作换成恢复。动作条用 margin-top:auto 贴底，网格行内每张卡等高，
                此前按钮换行把同排卡片撑出三种高度（186 / 206 / 158）。
             2026-12-02：撤掉左侧 4px 状态带。它和 8px 状态点 + 状态 Tag 是同一件事说三遍，
             而彩条一上，卡片四边就不等了——一墙卡片看着像贴了贴纸的方块，是「玩具感」的
@@ -751,59 +753,46 @@ function DevicesWall() {
               </Typography.Text>
             )}
 
+            {/* 动作条（2026-12-03 交互规范 §3）：一张卡两个点击目标——主操作 + ⋯。
+                主操作取本页唯一的高频状态动作「测试连接」（§3.1 设备页例外：主操作随状态变化，
+                这页兑现的那一枚就是它）；排查/编辑/重连/强制释放/回收按 查看 → 修改 → 危险
+                收进 ⋯，菜单项纯文字（图标 + tooltip 那套扫读更慢，也更难指认哪个是危险项）。
+                权限位分工一个字不动（文件头 :21-25）：test 跟 read、编辑/重连跟 update、
+                强制释放跟 manage、回收跟 delete；ask-pilot 不挂位（挂位就是发明产品合同）。
+                回收站卡反过来：主操作「恢复」（跟 update 走），⋯ 里只剩彻底删除——设备没有
+                另一个详情面可打开，所以这张卡不给「打开」占位。 */}
             <div className="tp-device-actions">
               {d.status === "recycled" ? (
-                <>
-                  {canUpdate && (
-                    <Button size="small" icon={<UndoOutlined />} data-testid="adb-device-restore"
-                      onClick={() => void restoreOne(d)}>恢复</Button>
-                  )}
-                  <span className="tp-device-actions-spacer" />
-                  {canDelete && (
-                    <Button size="small" danger data-testid="adb-device-purge"
-                      onClick={() => { setPurge(d); setPurgeName(""); setDetach(false); }}>彻底删除</Button>
-                  )}
-                </>
+                <RowActions testId="adb-device-row-actions"
+                  primary={canUpdate
+                    ? { label: "恢复", testId: "adb-device-restore", onClick: () => void restoreOne(d) }
+                    : undefined}
+                  items={canDelete ? [{
+                    key: "purge", label: "彻底删除", danger: true, testId: "adb-device-purge",
+                    onClick: () => { setPurge(d); setPurgeName(""); setDetach(false); },
+                  }] : []} />
               ) : (
-                <>
-                  {/* 测试 = adb:device:read（/test 是 POST 但只读不写库，READONLY 角色可用）。
-                      它是这张卡唯一的高频动作，保留文字；其余动作图标化 + tooltip，
-                      一行放得下，不再因为「强制释放」多出来就把整排按钮挤成两行。 */}
-                  <Button size="small" data-testid="adb-device-test" onClick={() => void testOne(d)}>测试连接</Button>
-                  <span className="tp-device-actions-spacer" />
-                  {/* D84：预填 Pilot 输入框（只是 nav + 草稿，零写库），与 workbench 的
-                      「问 Pilot」入口一样不挂权限位——挂权限就是发明产品合同。 */}
-                  <Tooltip title="让 Pilot 排查">
-                    <Button size="small" type="text" icon={<RobotOutlined />} data-testid="adb-device-ask-pilot"
-                      aria-label={"让 Pilot 排查-" + d.name} onClick={() => askPilot(d)} />
-                  </Tooltip>
-                  {/* D121：蓝图 :1391 的卡片「编辑」——浅字段弹窗，跟 :update 走（隐藏不是禁用） */}
-                  {canUpdate && (
-                    <Tooltip title="编辑设备">
-                      <Button size="small" type="text" icon={<EditOutlined />} data-testid="adb-device-edit"
-                        aria-label={"编辑-" + d.name} onClick={() => setEditing(d)} />
-                    </Tooltip>
-                  )}
-                  {canUpdate && (
-                    <Tooltip title="重连（adb disconnect 后重验并刷新心跳）">
-                      <Button size="small" type="text" icon={<ReloadOutlined />} data-testid="adb-device-reconnect"
-                        aria-label={"重连-" + d.name} onClick={() => void reconnectOne(d)} />
-                    </Tooltip>
-                  )}
-                  {canManage && st === "occupied" && (
-                    <Tooltip title="管理员逃生门（D16，项目管理员及以上）：锁泄漏时删锁+清队，带审计">
-                      <Button size="small" type="text" danger icon={<UnlockOutlined />}
-                        data-testid="adb-device-force-release" aria-label={"强制释放-" + d.name}
-                        onClick={() => forceReleaseOne(d)} />
-                    </Tooltip>
-                  )}
-                  {canDelete && (
-                    <Tooltip title="放入回收站">
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />}
-                        data-testid="adb-device-delete" aria-label={"回收-" + d.name} onClick={() => removeOne(d)} />
-                    </Tooltip>
-                  )}
-                </>
+                <RowActions testId="adb-device-row-actions"
+                  primary={{ label: "测试连接", testId: "adb-device-test", onClick: () => void testOne(d) }}
+                  items={[
+                    { key: "pilot", label: "让 Pilot 排查", testId: "adb-device-ask-pilot",
+                      onClick: () => askPilot(d) },
+                    ...(canUpdate ? [
+                      { key: "edit", label: "编辑设备", testId: "adb-device-edit", onClick: () => setEditing(d) },
+                      { key: "reconnect", label: "重连（重验并刷新心跳）", testId: "adb-device-reconnect",
+                        onClick: () => void reconnectOne(d) },
+                    ] : []),
+                    ...(canManage && st === "occupied" ? [{
+                      // 管理员逃生门（D16）：锁泄漏时删锁 + 清队，带审计——危险项置底加红。
+                      key: "release", label: "强制释放", danger: true, separatorBefore: true,
+                      testId: "adb-device-force-release", onClick: () => forceReleaseOne(d),
+                    }] : []),
+                    ...(canDelete ? [{
+                      // 分隔线只在危险组的第一项前画（两项都带 = 危险组中间凭空一道线）。
+                      key: "del", label: "放入回收站", danger: true, separatorBefore: !(canManage && st === "occupied"),
+                      testId: "adb-device-delete", onClick: () => removeOne(d),
+                    }] : []),
+                  ]} />
               )}
             </div>
           </div>
@@ -826,6 +815,7 @@ function DevicesWall() {
       <ListToolbar projectId={pid} viewType="adb_device"
         filter={advFilter}
         onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         canSaveView canDeleteView
         filters={(
           <Segmented data-testid="adb-device-filter" options={FILTERS as unknown as string[]}
@@ -947,7 +937,7 @@ function DevicesWall() {
       {/* D169 占用详情抽屉（蓝图 :1391）：实时「当前步骤」需要不存在的 REST 回放——
           如实写「已完成 N 步 · 末步」，绝不拿末行冒充当前步；run 取数失败明说取不到，
           强制释放照给（逃生门不依赖读数）。 */}
-      <Drawer open={occDetail !== null} destroyOnHidden width={480}
+      <DrawerShell open={occDetail !== null} destroyOnHidden size="sm"
         title={occDetail ? `占用详情 · ${occDetail.row.name}` : "占用详情"}
         data-testid="adb-occ-drawer" onClose={() => setOccDetail(null)}>
         {occDetail && (
@@ -986,11 +976,11 @@ function DevicesWall() {
               onClick={() => forceReleaseOne(occDetail.row, () => setOccDetail(null))}>强制释放</Button>}
           </Space>
         )}
-      </Drawer>
+      </DrawerShell>
 
       {testRes && <TestResultModal name={testRes.name} out={testRes.out} onClose={() => setTestRes(null)} />}
       {echo && (
-        <Modal open title={echo.title} width={640} centered okText="知道了"
+        <ModalShell open title={echo.title} size="md" centered okText="知道了"
           cancelButtonProps={{ style: { display: "none" } }}
           okButtonProps={{ "data-testid": "adb-echo-ok" }}
           onOk={() => setEcho(null)} onCancel={() => setEcho(null)}>
@@ -998,12 +988,12 @@ function DevicesWall() {
             以下是后端/adb 的原始输出，未做翻译或改写——排错要看的就是这句原话。
           </Typography.Paragraph>
           <EchoBlock text={echo.text} />
-        </Modal>
+        </ModalShell>
       )}
 
       {/* 彻底删除：逐字输名（后端同样硬校验）；被 default_device 引用时要显式勾选释放引用 */}
-      <Modal open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); setDetach(false); }}
-        width={560} centered title="彻底删除设备？" okText="我已确认，彻底删除" cancelText="取消"
+      <ModalShell open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); setDetach(false); }}
+        size="md" centered title="彻底删除设备？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "adb-device-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
         onOk={() => void submitPurge()}>
@@ -1025,11 +1015,11 @@ function DevicesWall() {
             释放引用（连同把该设备设为默认设备的用例一起解绑）
           </Checkbox>
         </div>
-      </Modal>
+      </ModalShell>
 
       {/* purge 被引用硬拦（409 in_use）：referring_cases 一条都不藏，点名是哪几条用例 */}
-      <Modal open={purgeBlock !== null} title="删除被拦截：这些 ADB 用例把它设为默认设备"
-        okText="知道了" cancelButtonProps={{ style: { display: "none" } }} width={560} centered
+      <ModalShell open={purgeBlock !== null} title="删除被拦截：这些 ADB 用例把它设为默认设备"
+        okText="知道了" cancelButtonProps={{ style: { display: "none" } }} size="md" centered
         okButtonProps={{ "data-testid": "adb-purge-block-ok" }}
         onOk={() => setPurgeBlock(null)} onCancel={() => setPurgeBlock(null)}>
         <div data-testid="adb-purge-block">
@@ -1046,7 +1036,7 @@ function DevicesWall() {
             先改那些用例的默认设备，或回到「彻底删除」勾选「释放引用」后重试（删除时自动解绑）。
           </Typography.Paragraph>
         </div>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

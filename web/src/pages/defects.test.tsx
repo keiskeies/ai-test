@@ -203,6 +203,8 @@ afterEach(cleanup);
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // 2026-12-03：P2 列默认收起。本文件验的就是这些列/选择器，显式打开全部列。
+  localStorage.setItem("tp.listCols.defect", JSON.stringify({ hidden: [] }));
   mockBackend();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -218,6 +220,17 @@ function renderList(): void {
   render(<MemoryRouter><DefectsPage /></MemoryRouter>);
 }
 
+/** 行操作 = 详情 + ⋯：次要动作先展开菜单。 */
+async function openDefectMore(): Promise<void> {
+  fireEvent.click(screen.getByTestId("defect-more"));
+  await screen.findByTestId("defect-template");
+}
+
+async function openDefectMenu(index = 0, expectId = "defect-edit"): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("defect-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
+}
+
 describe("缺陷列表", () => {
   it("渲染行、状态中文与总条数；写钮按权限出现", async () => {
     renderList();
@@ -226,7 +239,7 @@ describe("缺陷列表", () => {
     expect(screen.getByText("处理中")).toBeTruthy();
     expect(screen.getByTestId("list-pager").textContent).toContain("共 2 条");
     expect(screen.getByTestId("defect-new")).toBeTruthy();
-    expect(screen.getAllByTestId("defect-del").length).toBe(2);
+    expect(screen.getAllByTestId("defect-row-actions-more").length).toBe(2);
     expect(listReqs()).toHaveLength(1);
     expect(listReqs()[0].url).not.toContain("recycled=true");
   });
@@ -249,8 +262,7 @@ describe("缺陷列表", () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
     expect(screen.queryByTestId("defect-new")).toBeNull();
-    expect(screen.queryByTestId("defect-del")).toBeNull();
-    expect(screen.queryByTestId("defect-edit")).toBeNull();
+    expect(screen.queryByTestId("defect-row-actions-more")).toBeNull();
   });
 
   it("切回收站：请求下推 recycled=true，并画删除人/删除时间", async () => {
@@ -260,8 +272,8 @@ describe("缺陷列表", () => {
     await waitFor(() => expect(listReqs().some((c) => c.url.includes("recycled=true"))).toBe(true));
     await waitFor(() => expect(screen.getByText("删除人")).toBeTruthy());
     expect(screen.getByText("删除时间")).toBeTruthy();
-    expect(screen.queryByTestId("defect-del")).toBeNull();
-    expect(screen.getAllByTestId("defect-restore").length).toBe(2);
+    expect(screen.getAllByTestId("defect-row-actions-more").length).toBe(2);
+    await openDefectMenu(0, "defect-restore");
   });
 
   it("新建：POST body 逐字段", async () => {
@@ -302,6 +314,7 @@ describe("缺陷列表", () => {
   it("D289：编辑页回显当前状态，PATCH 带上 status", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMenu(0);
     fireEvent.click(screen.getAllByTestId("defect-edit")[0]);
     await waitFor(() => expect(screen.getByTestId("defect-form-side")).toBeTruthy());
     expect(within(screen.getByTestId("defect-form-side")).getByText("处理中")).toBeTruthy();
@@ -318,6 +331,7 @@ describe("缺陷列表", () => {
   it("删除：POST + body（不是 GET）", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMenu(0);
     fireEvent.click(screen.getAllByTestId("defect-del")[0]);
     const ok = await screen.findByRole("button", { name: "放入回收站" });
     fireEvent.click(ok);
@@ -452,9 +466,11 @@ describe("缺陷 Excel 导入导出（D327）", () => {
   it("下载模板 / 导出 Excel：GET blob 真发出", async () => {
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMore();
     fireEvent.click(screen.getByTestId("defect-template"));
     await waitFor(() => expect(calls.some((c) => c.method === "GET"
       && c.url.includes("/defects/import-template") && c.url.includes("project_id=p1"))).toBe(true));
+    await openDefectMore();
     fireEvent.click(screen.getByTestId("defect-export-xlsx"));
     await waitFor(() => expect(calls.some((c) => c.method === "GET"
       && c.url.includes("/defects/export-xlsx"))).toBe(true));
@@ -492,6 +508,7 @@ describe("缺陷 Excel 导入导出（D327）", () => {
     useAuth.setState({ project: READONLY });
     renderList();
     await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMore();
     expect(screen.getByTestId("defect-template")).toBeTruthy();
     expect(screen.getByTestId("defect-export-xlsx")).toBeTruthy();
     expect(screen.queryByTestId("defect-import")).toBeNull();

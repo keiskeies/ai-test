@@ -16,16 +16,18 @@
 // 契约（nav.spec 钉）：根节点 data-testid="page-plans" + PageHead 标题「测试计划」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Alert, Button, Card, Input, Modal, Progress, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message,
-} from "antd";
+import { Alert, Button, Card, Input, Progress, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
 import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import ScrollArea from "../ui/ScrollArea";
+import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import { useAuth } from "../auth/store";
@@ -41,29 +43,38 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 
 // D212：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是
 // 「面板能勾、表头不动」的假把手——plans.test.tsx 的勾掉列用例钉这一环）。
-// 操作列不列：它带着编辑/复制/归档/删除入口，被关掉等于把写动作藏起来。
+// 操作列不列：它带着打开/编辑/复制/归档/删除入口，被关掉等于把写动作藏起来。
+// 2026-12-03 规范 §7：首屏 ≤8 格（勾选列 + 6 列数据 + 操作列），P2 字段默认收进「更多列」。
+// 留下的六列都是「要不要点进这条计划」的判据：名称 + 批量摘要给的三态（状态/进度/通过率）
+// + 规模（用例数）+ 唯一一条 deadline（计划结束——过没过期看这一格）。
+// 归属类（阶段/责任人）、审计类时间（计划开始/实际起止/创建/更新）、描述与标签默认收起。
+// defaultHidden 必须**列定义与这份清单两边都写**：没设过偏好时读列定义，设过偏好时
+// 读清单算勾选态——只写一边就是「面板显示勾着、表里没有」的假开关。
 const PLAN_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
-  { key: "description", label: "描述" },
-  { key: "tags", label: "标签" },
+  { key: "description", label: "描述", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
   { key: "status", label: "状态" },
   { key: "progress", label: "进度" },
   { key: "pass_rate", label: "通过率" },
-  { key: "cases", label: "用例数" },
-  { key: "stage", label: "测试阶段" },
-  { key: "owner", label: "责任人" },
-  { key: "planned_start", label: "计划开始" },
+  // 总数在「进度」的 tooltip 里已给（已执行 12 / 20），分类型明细是次级信息；
+  // 220px 的双行单元格挤进 882px 容器会让整表横向滚，收进列设置。
+  { key: "cases", label: "用例数", defaultHidden: true },
+  { key: "stage", label: "测试阶段", defaultHidden: true },
+  { key: "owner", label: "责任人", defaultHidden: true },
+  { key: "planned_start", label: "计划开始", defaultHidden: true },
   { key: "planned_end", label: "计划结束" },
-  { key: "actual_start", label: "实际开始" },
-  { key: "actual_end", label: "实际结束" },
-  { key: "archived", label: "归档" },
-  { key: "created_at", label: "创建时间" },
-  { key: "updated_at", label: "更新时间" },
+  { key: "actual_start", label: "实际开始", defaultHidden: true },
+  { key: "actual_end", label: "实际结束", defaultHidden: true },
+  { key: "archived", label: "归档", defaultHidden: true },
+  { key: "created_at", label: "创建时间", defaultHidden: true },
+  { key: "updated_at", label: "更新时间", defaultHidden: true },
 ];
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { PLAN_DISPLAY, vocabMeta } from "../shared/runVocab";
 import { tpv } from "../theme";
+import ModalShell from "../ui/ModalShell";
 
 /** D279：列表/弹窗的行类型 = 后端 PlanListRowOut（含新增六列与 owner_name）。 */
 type PlanOut = PlanRow;
@@ -217,7 +228,7 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
   }
 
   return (
-    <Modal open={open} onCancel={onClose} width={640} centered destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} size="md" centered destroyOnHidden
       title={editing ? `编辑计划：${editing.name}` : "新建测试计划"}
       okText="保存" okButtonProps={{ loading: busy, "data-testid": "plan-save" }}
       cancelText="取消"
@@ -304,7 +315,7 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
             onClose={() => setSaveErr(null)} />
         )}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -653,12 +664,15 @@ function PlansPanel() {
     return { module_id: modules };
   }, [tree]);
 
-  const columns: ColumnsType<PlanRow> = [
-    // 名称必须给显式宽：10 列固定宽之和（1670）已超过 1440 视口的可用宽，
+  // defaultHidden 不在 antd 的列类型里（它是 applyColumnPrefs 读的「首屏收起」标记），
+  // 所以列数组按 runs.tsx 那套注记写，key 与 PLAN_COL_CHOICES 逐字一致。
+  const columns: Array<ColumnsType<PlanRow>[number] & { defaultHidden?: boolean }> = [
+    // 名称必须给显式宽：全部列的固定宽之和（2400+）远超 1440 视口的可用宽，
     // 无宽列会被 table-layout:fixed 压成 0（2026-11-24 真机：表头只剩「描述」，名称整列消失）。
-    // 表在卡内横向滚动（.tp-fill-body .ant-table-content 的 overflow:auto），不用 fixed/scroll.x——
-    // 那会插入一条隐藏的 measure-row（rc-table Table.js:501），把 tbody 的勾选框数从 2 变成 3。
-    { title: "名称", dataIndex: "name", key: "name", width: 220,
+    // 表在卡内横向滚动（.tp-fill-body .ant-table-content 的 overflow:auto），仍不写 scroll.x——
+    // 它会让 rc-table 多插一条隐藏的 measure-row（Table.js:501），把 tbody 的勾选框数从 2 变成 3；
+    // 保底宽度由 AdminTable 现算列宽和走 CSS 给。吸左/吸右只靠 sticky 类，不依赖它。
+    { title: "名称", dataIndex: "name", key: "name", width: 220, fixed: "left",
       render: (v: string, r) => (
         // 6b 已把 /plans/:id 接成真路由（app.tsx），点名字真去详情页——⑬ 当初钉住「暂不
         // 可点」的前提（catch-all 静默弹回工作台）随路由落地消失，入口与测试同批翻。
@@ -678,9 +692,9 @@ function PlansPanel() {
         </span>
       ) },
     { title: "描述", dataIndex: "description", key: "description", ellipsis: true, width: 220,
-      render: (v: string | null) => v ?? "—" },
+      defaultHidden: true, render: (v: string | null) => v ?? "—" },
     // D285：标签列最多画两枚 + 「+N」（Tooltip 给全量）；空画「—」，不画空 Tag。
-    { title: "标签", key: "tags", width: 150,
+    { title: "标签", key: "tags", width: 150, defaultHidden: true,
       render: (_: unknown, r) => {
         const ts = r.tags ?? [];
         if (!ts.length) return <Typography.Text type="secondary" data-testid={"plans-tags-" + r.id}>—</Typography.Text>;
@@ -702,7 +716,8 @@ function PlansPanel() {
         if (!s) return <Tooltip title={summaryError ? "状态取数失败（见上方提示条）" : "状态加载中"}>
           <Typography.Text type="secondary" data-testid={"plans-status-" + r.id}>—</Typography.Text></Tooltip>;
         const m = planDisplayMeta(s.status);
-        return <Tag color={m.color} data-testid={"plans-status-" + r.id}>{m.label}</Tag>;
+        return <StatusDot tone={toneOfTagColor(m.color)}
+          testId={"plans-status-" + r.id}>{m.label}</StatusDot>;
       } },
     { title: "进度", key: "progress", width: 132,
       render: (_: unknown, r) => {
@@ -717,14 +732,16 @@ function PlansPanel() {
           </Tooltip>
         );
       } },
-    { title: "通过率", key: "pass_rate", width: 118,
+    // 数字列右对齐 + 等宽（.tp-num）：一列百分比左对齐时，位数不同的行首会对不齐，
+    // 扫读要靠眼睛重新找起点。这是「表看起来专业」最便宜的一条。
+    { title: "通过率", key: "pass_rate", width: 118, align: "right",
       render: (_: unknown, r) => {
         const s = summaries[r.id];
         if (!s) return <Typography.Text type="secondary" data-testid={"plans-passrate-" + r.id}>—</Typography.Text>;
         if (s.total === 0) return <Tooltip title="空计划：0/0 没有可信的通过率">
           <Typography.Text type="secondary" data-testid={"plans-passrate-" + r.id}>—</Typography.Text></Tooltip>;
         return (
-          <span data-testid={"plans-passrate-" + r.id}>
+          <span className="tp-num" data-testid={"plans-passrate-" + r.id}>
             {Math.round(s.pass_rate * 100)}%
             <Typography.Text type="secondary" className="tp-text-sm">
               （{s.passed}/{s.total}）
@@ -732,7 +749,7 @@ function PlansPanel() {
           </span>
         );
       } },
-    { title: "用例数", key: "cases", width: 220,
+    { title: "用例数", key: "cases", width: 220, defaultHidden: true,
       render: (_: unknown, r) => {
         const s = summaries[r.id];
         if (!s) return <Typography.Text type="secondary" data-testid={"plans-cases-" + r.id}>—</Typography.Text>;
@@ -754,69 +771,75 @@ function PlansPanel() {
       } },
     // D279：阶段/责任人/四个时刻。六列都是 plan_record 的真实列（列表行自带，不需要
     // 额外请求）；没填就画「—」，不拿更新时间冒充实际时间，也不把「未指派」画成某个人。
-    { title: "测试阶段", dataIndex: "stage", key: "stage", width: 110,
+    { title: "测试阶段", dataIndex: "stage", key: "stage", width: 110, defaultHidden: true,
       render: (v: string | null) => (v
         ? <Tag data-testid="plans-stage">{v}</Tag>
         : <Typography.Text type="secondary" data-testid="plans-stage">—</Typography.Text>) },
     { title: "责任人", dataIndex: "owner_name", key: "owner", width: 120, ellipsis: true,
+      defaultHidden: true,
       render: (v: string | null) => (v
         ? <span data-testid="plans-owner">{v}</span>
         : <Typography.Text type="secondary" data-testid="plans-owner">—</Typography.Text>) },
     { title: "计划开始", dataIndex: "planned_start", key: "planned_start", width: 150,
+      defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-planned-start">
           {fmtTime(v) ?? "—"}
         </Typography.Text>) },
+    // 计划结束是首屏唯一留下来的时刻列：过期没过期就看这一格（§7 首屏 ≤8 列的取舍）。
     { title: "计划结束", dataIndex: "planned_end", key: "planned_end", width: 150,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-planned-end">
           {fmtTime(v) ?? "—"}
         </Typography.Text>) },
     { title: "实际开始", dataIndex: "actual_start", key: "actual_start", width: 150,
+      defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-actual-start">
           {fmtTime(v) ?? "—"}
         </Typography.Text>) },
     { title: "实际结束", dataIndex: "actual_end", key: "actual_end", width: 150,
+      defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-actual-end">
           {fmtTime(v) ?? "—"}
         </Typography.Text>) },
     // 归档是 PlanOut 真实布尔列——这一列只回答后端答过的问题（展示态不在列表里，文件头①）。
-    { title: "归档", dataIndex: "archived", key: "archived", width: 88,
+    // 默认收起不影响判读：状态列（来自批量摘要）已把「已归档」说出来，操作列也不再给把手。
+    { title: "归档", dataIndex: "archived", key: "archived", width: 88, defaultHidden: true,
       render: (v: boolean) => (v
         ? <Tag color="orange" data-testid="plans-archived-tag">已归档</Tag>
         : <Typography.Text type="secondary" data-testid="plans-archived-tag">未归档</Typography.Text>) },
-    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 168,
+    { title: "创建时间", dataIndex: "created_at", key: "created_at", width: 168, defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-created">{fmtTime(v) ?? "—"}</Typography.Text>) },
-    { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 168,
+    { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 168, defaultHidden: true,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-updated">{fmtTime(v) ?? "—"}</Typography.Text>) },
-    { title: "操作", key: "ops", width: 240,
+    // 行操作合并（2026-12-03 §3）：原先四个小按钮铺在 240 宽的一列里，删除紧挨复制
+    // 是误点高发区。现在每行只有两个目标——主操作「打开」（与名称链接同一个目标 /plans/:id）
+    // + ⋯（修改在前、危险置底带分隔线）。缺位仍按权限位**不渲染**（不是禁用）。
+    { title: "", key: "ops", width: 96, fixed: "right",
       render: (_: unknown, row: PlanRow) => (
-        <Space size={4}>
-          {canUpdate && (
-            <Button size="small" data-testid={"plans-edit-" + row.id} disabled={busyId === row.id}
-              onClick={() => setModal({ editing: row })}>编辑</Button>
-          )}
-          {/* 复制与新建同一位（后端 plan_copy 收 testplan:plan:create，MS 的 copy 亦然）；
-              已归档行也能复制——复制件是可用的新计划，正是「把归档计划捡回来」的路。 */}
-          {canCreate && (
-            <Button size="small" data-testid={"plans-copy-" + row.id} disabled={busyId === row.id}
-              onClick={() => void copyOne(row)}>复制</Button>
-          )}
-          {/* 归档钮只对未归档行渲染：归档是终态（后端 409 拒重复归档），对已归档行
-              摆把手就是引人点一个必失败的假门。 */}
-          {canManage && !row.archived && (
-            <Button size="small" data-testid={"plans-archive-" + row.id} disabled={busyId === row.id}
-              onClick={() => archiveOne(row)}>归档</Button>
-          )}
-          {canDelete && (
-            <Button size="small" danger data-testid={"plans-remove-" + row.id} disabled={busyId === row.id}
-              onClick={() => removeOne(row)}>删除</Button>
-          )}
-        </Space>
+        <RowActions testId="plans-row-actions"
+          primary={{ label: "打开", testId: "plans-open-" + row.id, disabled: busyId === row.id,
+            onClick: () => nav("/plans/" + row.id) }}
+          items={[
+            ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "plans-edit-" + row.id,
+              disabled: busyId === row.id, onClick: () => setModal({ editing: row }) }] : []),
+            /* 复制与新建同一位（后端 plan_copy 收 testplan:plan:create，MS 的 copy 亦然）；
+               已归档行也能复制——复制件是可用的新计划，正是「把归档计划捡回来」的路。 */
+            ...(canCreate ? [{ key: "copy", label: "复制", testId: "plans-copy-" + row.id,
+              disabled: busyId === row.id, onClick: () => void copyOne(row) }] : []),
+            /* 归档项只对未归档行进菜单：归档是终态（后端 409 拒重复归档），对已归档行
+               摆把手就是引人点一个必失败的假门。 */
+            ...(canManage && !row.archived ? [{ key: "archive", label: "归档",
+              testId: "plans-archive-" + row.id, disabled: busyId === row.id,
+              onClick: () => archiveOne(row) }] : []),
+            ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
+              testId: "plans-remove-" + row.id, disabled: busyId === row.id,
+              onClick: () => removeOne(row) }] : []),
+          ]} />
       ) },
   ];
 
@@ -857,14 +880,16 @@ function PlansPanel() {
           )}
         </Space>
         <Button size="small" block data-testid="plan-module-all"
-          type={filter.kind === "all" ? "primary" : "default"}
+          type="default" className={filter.kind === "all" ? "tp-pick-selected" : undefined}
           onClick={() => pickFilter({ kind: "all" })}>全部计划</Button>
         <Button size="small" block data-testid="plan-module-unassigned"
-          type={filter.kind === "unassigned" ? "primary" : "default"}
+          type="default" className={filter.kind === "unassigned" ? "tp-pick-selected" : undefined}
           onClick={() => pickFilter({ kind: "unassigned" })}>
           未分组{tree ? "（" + tree.unassigned_count + "）" : ""}
         </Button>
-        <div style={{ flex: "1 1 auto", minHeight: 0, overflow: "auto" }}>
+        {/* 局部滚动交给 ScrollArea（C3/C4）：树是这一栏的唯一滚动区，页头按钮与两条入口
+            固定不动。此前是裸 div + overflow:auto —— 深色下没有边缘提示，滚到底看不出来。 */}
+        <ScrollArea label="计划模块树，可滚动" className="tp-tree">
           <Tree
             blockNode
             selectedKeys={filter.kind === "module" ? [filter.id] : []}
@@ -875,7 +900,7 @@ function PlansPanel() {
             }}
             treeData={toTreeData(tree?.nodes ?? [])}
           />
-        </div>
+        </ScrollArea>
         </Card>
       </div>
       <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -885,6 +910,7 @@ function PlansPanel() {
       <ListToolbar
         projectId={projectId} viewType="plan"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         valueOptions={filterValueOptions}
         allColumns={PLAN_COL_CHOICES}
         columnPref={colPref} onColumnPrefChange={setColPref}
@@ -917,14 +943,18 @@ function PlansPanel() {
               onClick={() => setModal({ editing: null })}>新建计划</Button>
           )}
         </>)} />
+      {/* 批量条统一走 BulkBar（2026-12-03 §4.2）：计数与范围住左、动作组住右、✕ 清空，
+          选中才出现——工具栏宽度不随勾选抖动（与接口/用例/场景/缺陷四表同一口径）。
+          文案沿用本页原话（「已选 N 项」/「已全选当前筛选下 N 项」）：口径改动留给产品统一裁。 */}
       {canDelete && selected.length > 0 && (
-        <Space style={{ marginBottom: 12 }} data-testid="plans-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          <Button size="small" danger data-testid="plans-batch-delete" onClick={batchRemove}>批量删除</Button>
-          <Button size="small" data-testid="plans-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="plans-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<>已选 {selected.length} 项</>}
+          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+          onClear={clearSel}
+          actions={(<>
+            <Button size="small" danger data-testid="plans-batch-delete" onClick={batchRemove}>批量删除</Button>
+            <Button size="small" data-testid="plans-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {loadError && (
         // 不 closable：失败后这张表是空的（catch 里 setRows([])），这条 Alert 是「这一屏

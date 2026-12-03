@@ -7,7 +7,7 @@
 // 本页要钉的是权限门与重跑接线，画布真实渲染归 e2e。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -33,6 +33,7 @@ vi.mock("../components/CodeEditor", () => ({
 import ReportDetailPage from "./reportDetail";
 import type { ReportDetail } from "../api/report";
 import { useAuth } from "../auth/store";
+import { resetPilot, usePilot } from "../agent/store";
 import { useSceneStore } from "../scene/store";
 import { tpv } from "../theme";
 
@@ -158,15 +159,10 @@ async function renderWithShot() {
   await screen.findByTestId("report-artifact-img");
 }
 
-// 「让 Pilot 总结失败原因」的落点桩页：不 mock useNavigate，而是真导航到 /bench，
-// 用 useLocation().state 把「路由真的把 pilotDraft 送到了目的地」钉死——
-// 这正是 bench 侧（兄弟任务）读取 pilotDraft 的同一条通路。
-function BenchLand() {
-  const loc = useLocation();
-  const draft = (loc.state as { pilotDraft?: string } | null)?.pilotDraft ?? "";
-  return <div data-testid="landed-bench">{draft}</div>;
-}
-
+// 2026-12-04 悬浮窗改版：这里原来是「真导航到 /bench，用 BenchLand 桩页读 location.state」，
+// 钉的是路由真把 pilotDraft 送到了目的地。/bench 路由已随改版删除，同一行为改钉可观察的落点：
+// usePilot 的 draft（草稿到没到 Pilot 面前）+ open（窗开没开）+ 零 POST（预填没偷发）。
+// 观测点换了，钉的东西没换：草稿内容一字不少，另外多了「人没被扔去另一个页面」这条。
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={["/reports/r1"]}>
@@ -176,7 +172,6 @@ function renderPage() {
         {/* rerun_of 来源链接（r1 由 r0 重跑而来）的落点：同样静态段优先 */}
         <Route path="/reports/r0" element={<div data-testid="landed-origin-report" />} />
         <Route path="/reports/:id" element={<ReportDetailPage />} />
-        <Route path="/bench" element={<BenchLand />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -226,11 +221,22 @@ describe("通过率环的两份 data-percent 必须同源（e2e 契约副本不�
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // Pilot 是全局悬浮窗宿主：不每例清回初值，上一条的草稿会串进这一条的「draft 非空」断言。
+  resetPilot();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
+
+/** 点「让 Pilot 总结失败原因」后的落点：悬浮窗 store 里那份草稿（旧 landed-bench 的等价观测点）。 */
+async function seededDraft(): Promise<string> {
+  await waitFor(() => expect(usePilot.getState().draft).not.toBe(""));
+  return usePilot.getState().draft;
+}
+
+/** 本例发出去的全部 POST——预填阶段必须一条都不发（建会话惰性到首条消息才建）。 */
+const postCalls = () => calls.filter((c) => c.method === "POST").map((c) => c.url);
 
 describe("reportDetail 权限门（重跑 = scenario:run 写端点）", () => {
   it("READONLY（*:read,-system:*）：重跑钮压根不在 DOM；列表钮照在（读面不动）", async () => {
@@ -464,12 +470,12 @@ describe("报告详情「只重跑失败」批处理腿（D336）", () => {
   });
 });
 
-// 报告详情 → Pilot 预填（D84 诚实切片）：点「让 Pilot 总结失败原因」只导航 +
-// 带 state.pilotDraft 落进 bench 输入框（发送键在人手里），不发任何请求建会话。
+// 报告详情 → Pilot 预填（D84 诚实切片）：点「让 Pilot 总结失败原因」只把草稿 seedDraft 进
+// Pilot 悬浮窗的输入框（发送键在人手里），不发任何请求建会话、不把人扔去另一个页面。
 // 钉四条：有失败步时钮在且可点；草稿带失败步名+其报错（逐子串断言，不整串对表）；
 // 步骤全过但有运行级报错时草稿照常带上下文、不写失败步小节（D143 后「无失败步」这一
 // 形状已经没有入口，见下面那条翻案注释）；超上限只列前 8 个并明说截断、总长不破 20000。
-describe("报告详情 → Pilot 草稿预填（nav state）", () => {
+describe("报告详情 → Pilot 草稿预填（悬浮窗 store）", () => {
   // 无失败步的对照报告：全 pass、无运行级报错
   const REPORT_CLEAN = {
     ...REPORT,
@@ -520,12 +526,14 @@ describe("报告详情 → Pilot 草稿预填（nav state）", () => {
     expect((btn as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("点击 → 真导航到 /bench，state.pilotDraft 带失败步名与其报错、报告名与运行状态", async () => {
+  it("点击 → 草稿进 Pilot 悬浮窗并开窗，带失败步名与其报错、报告名与运行状态，且零 POST", async () => {
     mockBackend(); // STEP_DETAIL.detail.error = 「断言失败：期望 200，实际 500」
     renderPage();
     fireEvent.click(await screen.findByTestId("report-ask-pilot"));
-    const landed = await screen.findByTestId("landed-bench");
-    const draft = landed.textContent ?? "";
+    const draft = await seededDraft();
+    // 开窗 = 人看得见这支草稿；不跳页 = 人没被扔去另一个页面（/bench 路由已随改版删除）
+    expect(usePilot.getState().open).toBe(true);
+    expect(screen.getByTestId("report-overview")).toBeTruthy();
     // 失败步行：stepTreeLabel 取图上的节点名「下单」（subject_name 为 null 时的真名），
     // 行格式「序号. 名 · kind · 状态标签」是拼装的骨架，逐段钉死
     expect(draft).toContain("1. 下单 · http_direct · 断言失败");
@@ -536,6 +544,9 @@ describe("报告详情 → Pilot 草稿预填（nav state）", () => {
     expect(draft).toContain("失败步骤");
     // REPORT.error 为 null → 不许出现「运行级报错」行（缺字段就整行省略，不写 unknown）
     expect(draft).not.toContain("运行级报错");
+    // 预填 ≠ 发送：零 POST、会话没建、状态没推进
+    expect(postCalls()).toEqual([]);
+    expect(usePilot.getState().sessionId).toBeNull();
   });
 
   // D143 翻案（本轮）：这里原本有一条「对照：没有失败步 → 仍然导航，但草稿不含失败步骤小节」，
@@ -547,8 +558,7 @@ describe("报告详情 → Pilot 草稿预填（nav state）", () => {
     mockReport({ ...REPORT_CLEAN, status: "error", error: "请求失败：连接被拒绝" } as unknown as ReportDetail);
     renderPage();
     fireEvent.click(await screen.findByTestId("report-ask-pilot"));
-    const landed = await screen.findByTestId("landed-bench");
-    const draft = landed.textContent ?? "";
+    const draft = await seededDraft();
     expect(draft).toContain("下单链路（场景）"); // 报告上下文照常带
     expect(draft).toContain("运行级报错：请求失败：连接被拒绝"); // 有的那条照写
     // 实测而非推理：没有失败步就不该有小节标题，也不该有编号行
@@ -562,8 +572,7 @@ describe("报告详情 → Pilot 草稿预填（nav state）", () => {
     mockReport(REPORT_MANY, errs);
     renderPage();
     fireEvent.click(await screen.findByTestId("report-ask-pilot"));
-    const landed = await screen.findByTestId("landed-bench");
-    const draft = landed.textContent ?? "";
+    const draft = await seededDraft();
     // 明说截断口径：总数 10、只列 8
     expect(draft).toContain("共 10 个，只列前 8 个");
     // 只列前 8：编号行恰好 8 条，第 8 在、第 9 不在（f8 列了、f9/f10 没列）
@@ -615,10 +624,9 @@ describe("报告详情 Pilot 出口的失败态门（D143）", () => {
     const btn = await screen.findByTestId("report-ask-pilot");
     expect((btn as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(btn);
-    const landed = await screen.findByTestId("landed-bench");
+    const draft = await seededDraft();
     // 首句即断言：门放行后草稿的开头必须还是蓝图钉死的那句原话（label 与草稿同源）
-    expect((landed.textContent ?? "")
-      .startsWith("请帮我总结这份运行报告的失败原因。")).toBe(true);
+    expect(draft.startsWith("请帮我总结这份运行报告的失败原因。")).toBe(true);
   });
 
   it("步骤全过但有运行级报错：按钮照在——report.error 那条腿独立成立，门不是只看步骤", async () => {
@@ -732,7 +740,10 @@ describe("报告详情三态（report-loading / report-overview-error）", () =>
     }) as unknown as typeof fetch;
     renderPage();
     const loading = await screen.findByTestId("report-loading");
-    expect(loading.classList.contains("ant-spin")).toBe(true);
+    // 2026-12-03 W5：首屏从「屏幕正中一个转圈」换成骨架屏（SkeletonDetail）。
+    // 这条要钉的从来不是"用什么控件转圈"，而是「还没落地时只许画加载块、
+    // 概览卡与步骤区一个都不许提前出现」——断言跟着改为骨架的类名。
+    expect(loading.classList.contains("tp-skel")).toBe(true);
     expect(screen.queryByTestId("report-overview")).toBeNull();
     expect(screen.queryByTestId("report-step-row")).toBeNull();
     expect(screen.queryByTestId("report-overview-error")).toBeNull();
@@ -1334,10 +1345,9 @@ describe("reportDetail 有值分支（fixture ↔ 后端 Out 差集）", () => {
     const overview = await screen.findByTestId("report-overview");
     // reportDetail.tsx:460 的 {report.env_name && <Tag>}：Tag 就长在概览卡标题里
     expect(within(overview).getByText("prod-hz")).not.toBeNull();
-    // :405 的草稿行同字段同源：点了「让 Pilot 总结」，草稿必须带环境
+    // :405 的草稿行同字段同源：点了「让 Pilot 总结」，悬浮窗里那份草稿必须带环境
     fireEvent.click(screen.getByTestId("report-ask-pilot"));
-    const landed = await screen.findByTestId("landed-bench");
-    expect(landed.textContent).toContain("环境：prod-hz");
+    expect(await seededDraft()).toContain("环境：prod-hz");
   });
 
   it("数据集步行数徽标：3/10 上树；pass_rows=null 走 ?? 0 出 0/10；total_rows=0 整段不出现", async () => {

@@ -133,19 +133,30 @@ function renderPage(): void {
   render(<MemoryRouter><TaskCenterPage /></MemoryRouter>);
 }
 
+/** 行操作合并为「详情 + ⋯」（§3.1）：次要动作要点开这一行的菜单才进 DOM。
+ *  find* 而不是 get*：⋯ 随列表行到货，行没到就点等于测了个空。 */
+async function openRowMenu(index: number, want: string): Promise<void> {
+  const more = await screen.findAllByTestId("task-row-actions-more");
+  fireEvent.click(more[index]);
+  await waitFor(() => expect(screen.getByTestId(want)).toBeTruthy());
+}
+
 describe("任务中心", () => {
   it("渲染概览与任务行", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
     expect(screen.getByTestId("task-summary").textContent).toContain("100");
     expect(screen.getByText("#1")).toBeTruthy();
+    // r1 可停、r2 可重跑：两枚都收在各自那一行的 ⋯ 里（§3.1 每行只有主操作 + ⋯ 两个目标）
+    await openRowMenu(0, "task-stop");
     expect(screen.getByTestId("task-stop")).toBeTruthy();
+    await openRowMenu(1, "task-rerun");
     expect(screen.getByTestId("task-rerun")).toBeTruthy();
   });
 
   it("停止：POST 后重拉", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("task-stop")).toBeTruthy());
+    await openRowMenu(0, "task-stop");
     fireEvent.click(screen.getByTestId("task-stop"));
     await waitFor(() => expect(document.querySelector(".ant-modal-confirm-btns .ant-btn-primary")).toBeTruthy());
     fireEvent.click(document.querySelector(".ant-modal-confirm-btns .ant-btn-primary") as HTMLElement);
@@ -161,6 +172,11 @@ describe("任务中心", () => {
     await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
     expect(screen.queryByTestId("task-stop")).toBeNull();
     expect(screen.queryByTestId("task-rerun")).toBeNull();
+    // 合并后这两枚住在 ⋯ 里，所以「不在 DOM」必须补一句 ⋯ 自己也不在：
+    // 没有写位时菜单项为空、RowActions 不画展开钮，行上只剩「详情」。
+    expect(screen.queryAllByTestId("task-row-actions-more")).toHaveLength(0);
+    // 两行各有自己的主操作（详情对读权限开放），主操作是每行唯一常驻钮
+    expect(screen.getAllByTestId("task-row-open")).toHaveLength(2);
     expect(screen.queryByTestId("task-batch-stop")).toBeNull(); // D237：批量入口同样受写位管
     expect(document.querySelector(".ant-table-tbody .ant-checkbox-input")).toBeNull();
   });
@@ -194,6 +210,58 @@ describe("任务中心", () => {
     });
     // 成功之后重拉列表（selection 清空，批量条整条收起）
     await waitFor(() => expect(screen.queryByTestId("task-batch-bar")).toBeNull());
+  });
+
+  // ── D398：表头「选择所有数据」——205 条 = 两页（200+5），批量停止带全部 run id
+  it("选择所有数据：按 200/页翻页拉全量，批量停止带全部 205 个 id", async () => {
+    const all = Array.from({ length: 205 }, (_, i) => row("r" + (i + 1)));
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const resp = (json: unknown) =>
+        ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+      if (/\/task-center\/summary/.test(url)) {
+        return resp({ total: 205, queued: 0, running: 0, passed: 0, failed: 0, stopped: 0,
+          success_rate: null, avg_duration_ms: null, p95_duration_ms: null });
+      }
+      if (/\/task-center\/queue/.test(url)) return resp({ queue_length: 0, available: true });
+      if (/\/task-center\/tasks\/batch-stop$/.test(url) && method === "POST") {
+        const ids = ((init?.body ? JSON.parse(String(init.body)) : {}) as { run_ids: string[] }).run_ids;
+        return resp({ ok: true, stopped: ids.length, skipped: 0, stopped_ids: ids,
+          skipped_ids: [], failed: [] });
+      }
+      if (/\/task-center\/tasks\?/.test(url) && method === "GET") {
+        const q = new URL(url, "http://x").searchParams;
+        const cur = Number(q.get("current") ?? 1);
+        const size = Number(q.get("size") ?? 20);
+        return resp({ items: all.slice((cur - 1) * size, cur * size), next_cursor: null, total: all.length });
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getAllByTestId("task-sel-scope")[0]);
+    await waitFor(() => expect(screen.getAllByTestId("task-sel-menu").length).toBeGreaterThan(0));
+    fireEvent.click(within(screen.getAllByTestId("task-sel-menu")[0])
+      .getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("task-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    const size200 = calls.filter((x) => x.method === "GET" && /\/task-center\/tasks\?/.test(x.url)
+      && new URL(x.url, "http://x").searchParams.get("size") === "200");
+    expect(size200.length).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("task-batch-stop"));
+    const titles = await screen.findAllByText("停止选中的 205 个任务？");
+    fireEvent.click(within(titles.at(-1)!.closest(".ant-modal") as HTMLElement)
+      .getByRole("button", { name: /批量停止/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/task-center\/tasks\/batch-stop$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect((c!.body as { run_ids: string[] }).run_ids.length).toBe(205);
+    });
   });
 
   // ── D239：高级搜索 + 列设置 ───────────────────────────────────────────────

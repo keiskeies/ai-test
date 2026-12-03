@@ -1,6 +1,8 @@
 // 环境组面板（D200 / C1）。D249：接 ListToolbar 三件套（高级搜索 / 视图 / 列设置）。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Input, Modal, Select, Space, Table, Tag, Typography, message } from "antd";
+import {
+  Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
+} from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { projectAssetsApi, type EnvGroup } from "../api/projectAssets";
 import { get, ApiErr } from "../api/client";
@@ -10,6 +12,9 @@ import {
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
+import ModalShell from "../ui/ModalShell";
+import RowActions from "../ui/RowActions";
+import EmptyState from "../ui/EmptyState";
 
 type EnvRow = { id: string; name: string };
 
@@ -82,21 +87,27 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
     } finally { setBusy(false); }
   }
 
+  async function remove(g: EnvGroup): Promise<void> {
+    await projectAssetsApi.deleteEnvGroup(projectId, g.id);
+    message.success("已删除");
+    await load();
+  }
+
   const cols: ColumnsType<EnvGroup> = applyColumnPrefs([
     { title: "名称", key: "name", dataIndex: "name" },
     { title: "环境", key: "envs", render: (_: unknown, g: EnvGroup) => g.envs.length
       ? g.envs.map((e) => <Tag key={e.id}>{e.name}</Tag>)
       : <Typography.Text type="secondary">—</Typography.Text> },
     { title: "说明", key: "description", dataIndex: "description", ellipsis: true },
-    { title: "", key: "ops", width: 140, render: (_: unknown, g: EnvGroup) => canEdit && (
-      <Space size={4}>
-        <Button size="small" onClick={() => open(g)}>编辑</Button>
-        <Button size="small" danger onClick={async () => {
-          await projectAssetsApi.deleteEnvGroup(projectId, g.id);
-          message.success("已删除");
-          await load();
-        }}>删除</Button>
-      </Space>) },
+    // 2026-12-03 §3：编辑 + 删除收成「编辑 + ⋯」——删除是危险项，进菜单置底并加分隔线。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, g: EnvGroup) => canEdit && (
+      <RowActions testId="env-group-row-actions"
+        primary={{ label: "编辑", testId: "env-group-edit", onClick: () => open(g) }}
+        items={[{
+          key: "del", label: "删除", danger: true, separatorBefore: true, testId: "env-group-del",
+          onClick: () => void remove(g),
+        }]} />
+    ) },
   ], colPref);
 
   return (
@@ -111,11 +122,17 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
       <ListToolbar projectId={projectId} viewType="env_group" filter={advFilter}
         onFilterChange={setAdvFilter} allColumns={ENV_GROUP_COL_CHOICES}
+        quickSearch
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={canSaveView} canDeleteView={canDeleteView} />
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={groups}
-        locale={{ emptyText: "还没有环境组" }} columns={cols} />
-      <Modal open={modal !== null} onCancel={() => setModal(null)} centered width={560}
+        // 三种空法说三种话：取失败/被筛空/真没有——挤在同一句「还没有」里就是拿空态骗人。
+        locale={{ emptyText: err
+          ? <EmptyState compact variant="error" title="环境组没取到，以上方的加载失败提示为准" />
+          : !isFilterEmpty(advFilter)
+            ? <EmptyState compact variant="filtered" title="当前筛选条件下没有匹配的环境组" />
+            : <EmptyState compact variant="first" title="还没有环境组" /> }} columns={cols} />
+      <ModalShell open={modal !== null} onCancel={() => setModal(null)} centered size="md"
         title={modal?.editing ? "编辑环境组" : "新建环境组"} okText="保存" cancelText="取消"
         okButtonProps={{ loading: busy, "data-testid": "env-group-save" }} onOk={() => void submit()}>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -126,7 +143,7 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
             optionFilterProp="label" placeholder="选择环境"
             options={envs.map((e) => ({ value: e.id, label: e.name }))} />
         </Space>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

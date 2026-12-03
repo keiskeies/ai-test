@@ -1,3 +1,4 @@
+import EmptyState from "../ui/EmptyState";
 // 工作台面板清单（D324）：MS 首页有、本仓首页没有的五块卡。
 // 人员概览 / 接口覆盖率 / 缺陷处理人统计 / 计划概览 / 接口变更。
 //
@@ -137,7 +138,7 @@ function StaffPanel({ st }: { st: StaffOverview }) {
       <StateBar state={st.state} />
       {st.rows.length === 0 ? (
         <div className="tp-list-window tp-list-window--empty">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有成员" />
+          <EmptyState compact title="没有成员" />
         </div>
       ) : (
         <div className="tp-list-window">
@@ -212,7 +213,7 @@ function HandlersPanel({ h }: { h: DefectHandlers }) {
       <StateBar state={h.state} />
       {h.state.ok && h.rows.length === 0 ? (
         <div className="tp-list-window tp-list-window--empty">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有缺陷" />
+          <EmptyState compact title="还没有缺陷" />
         </div>
       ) : (
         h.state.ok && (
@@ -310,7 +311,7 @@ function ChangesPanel({ c }: { c: ApiChanges }) {
       <StateBar state={c.state} />
       {c.state.ok && c.items.length === 0 ? (
         <div className="tp-list-window tp-list-window--empty">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="窗口内没有接口变更" />
+          <EmptyState compact variant="filtered" title="窗口内没有接口变更" />
         </div>
       ) : c.state.ok ? (
         <>
@@ -385,7 +386,7 @@ export default function WorkbenchPanels({ project }: { project: ProjectOut }) {
     );
   }
   if (!data) {
-    return <Card size="small" loading={loading} data-testid="wb-panels-loading"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} /></Card>;
+    return <Card size="small" loading={loading} data-testid="wb-panels-loading" />;
   }
 
   return (

@@ -1,13 +1,14 @@
 // 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Col, Input, Row, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
-import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -18,6 +19,7 @@ import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 // D222：列设置面板（列表七列，操作列不在内）。「目录」列是左树的镜像展示，可以藏。
 const FILE_COL_CHOICES: ColumnChoice[] = [
@@ -25,7 +27,9 @@ const FILE_COL_CHOICES: ColumnChoice[] = [
   { key: "size", label: "大小" },
   { key: "mime", label: "类型" },
   { key: "folder", label: "目录" },
-  { key: "tags", label: "标签" },
+  // 标签默认收起：文件库的首屏要回答「哪个文件、多大、在哪、谁传的、什么时候」，
+  // 标签是筛选维度（工具栏已能按标签筛），不必再占一列。
+  { key: "tags", label: "标签", defaultHidden: true },
   { key: "by", label: "上传人" },
   { key: "upd", label: "更新时间" },
 ];
@@ -91,7 +95,7 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={560} destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} centered size="md" destroyOnHidden
       title="编辑文件" okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "file-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -115,7 +119,7 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -202,6 +206,18 @@ function FilesList() {
     catch (err) { message.error(err instanceof Error ? err.message : "下载失败"); }
   }
 
+  // 行操作收进 RowActions 后，回收/恢复这两个「改状态」的动作各封一个函数，
+  // 菜单项只留一行 onClick，渲染处不再摆两枚按钮。
+  async function restoreOne(row: FileEntry): Promise<void> {
+    await fileApi.restore(pid, row.id); message.success("已恢复");
+    await load(); await loadTree();
+  }
+
+  async function removeOne(row: FileEntry): Promise<void> {
+    await fileApi.remove(pid, row.id); message.success("已放入回收站");
+    await load();
+  }
+
   async function submitPurge(): Promise<void> {
     if (!purge) return;
     setPurging(true);
@@ -230,6 +246,7 @@ function FilesList() {
           onChanged={() => { void loadTree(); void load(); }}
           canManage={canFolderDelete} canCreate={canFolderCreate}
           apiBase="/file-folders" allLabel="全部文件" noun="文件"
+            totalCount={total}
           purgeCountKey="purged_folders"
           loadError={treeError}
           countTip="徽标是该目录直属的文件数（不含子目录）"
@@ -247,7 +264,8 @@ function FilesList() {
             allColumns={FILE_COL_CHOICES}
             columnPref={colPref} onColumnPrefChange={setColPref}
             canSaveView canDeleteView
-            filters={(
+            /* 文件名搜索放 lead（工具栏最前）：它不是"筛选条件之一"，是这一页的主搜索。 */
+            lead={(
               <Input.Search allowClear placeholder="文件名/描述" style={{ width: 200 }} value={kwDraft}
                 onChange={(e) => setKwDraft(e.target.value)}
                 onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
@@ -273,52 +291,51 @@ function FilesList() {
         </>)}>
         <AdminTable<FileEntry> rowKey="id" loading={loading} dataSource={rows} pagination={false}
           locale={{ emptyText: loadError ? (
-            <StateView kind="error" title="文件列表没取到，以上方提示为准"
-              action={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : <StateView title={shownRecycled ? "回收站是空的" : "这个目录还没有文件"} /> }}
+            <EmptyState variant="error" title="文件列表没取到" desc="以上方的失败提示为准。"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          ) : (
+            <EmptyState title={shownRecycled ? "回收站是空的"
+              : (keyword || !isFilterEmpty(advFilter)) ? "当前筛选下这个目录没有文件"
+              : canUpload ? "这个目录还没有文件，点「上传文件」开始" : "这个目录还没有文件"} />
+          ) }}
           columns={applyColumnPrefs([
             // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成
-            // 一列单字（2026-11-26 截图实测）。表在面板里横向滚，名称仍保持 220。
-            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string, r) => (
+            // 一列单字（2026-11-26 截图实测）。2026-12-03 把可见列合计压到 844（容器 894），
+            // 首屏不再横向滚：标签列默认收起，其余各列按内容收窄。
+            { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
               <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
-            { title: "大小", key: "size", width: 100, render: (_, r) => fmtSize(r.blob.size) },
-            { title: "类型", key: "mime", width: 120, render: (_, r) => (
+            { title: "大小", key: "size", width: 88, render: (_, r) => fmtSize(r.blob.size) },
+            { title: "类型", key: "mime", width: 104, render: (_, r) => (
               <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) },
-            { title: "目录", key: "folder", width: 130, render: (_, r) => (
+            { title: "目录", key: "folder", width: 118, render: (_, r) => (
               r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类") },
-            { title: "标签", key: "tags", dataIndex: "tags", width: 160, render: (v: string[]) => (
+            { title: "标签", key: "tags", dataIndex: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
               v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
-            { title: "上传人", key: "by", width: 110, render: (_, r) => r.created_by_name ?? "—" },
-            { title: "更新时间", key: "upd", width: 140, render: (_, r) => (
+            { title: "上传人", key: "by", width: 100, render: (_, r) => r.created_by_name ?? "—" },
+            { title: "更新时间", key: "upd", width: 130, render: (_, r) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: "", key: "ops", width: 200, render: (_, r) => (
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
               r.recycled ? (
-                <Space size={4}>
-                  {canUpdate && (
-                    <Button size="small" onClick={async () => {
-                      await fileApi.restore(pid, r.id); message.success("已恢复");
-                      await load(); await loadTree();
-                    }}>恢复</Button>
-                  )}
-                  {canDelete && (
-                    <Button size="small" danger onClick={() => { setPurge(r); setPurgeName(""); }}>
-                      彻底删除
-                    </Button>
-                  )}
-                </Space>
+                <RowActions testId="files-row-actions"
+                  primary={canUpdate
+                    ? { label: "恢复", testId: "files-restore", onClick: () => void restoreOne(r) }
+                    : undefined}
+                  items={(canDelete ? [{
+                    key: "purge", label: "彻底删除", danger: true, testId: "files-purge",
+                    onClick: () => { setPurge(r); setPurgeName(""); },
+                  }] : [])} />
               ) : (
-                <Space size={4}>
-                  <Button size="small" onClick={() => void download(r)}>下载</Button>
-                  {canUpdate && <Button size="small" onClick={() => setEdit(r)}>编辑</Button>}
-                  {canDelete && (
-                    <Button size="small" danger onClick={async () => {
-                      await fileApi.remove(pid, r.id); message.success("已放入回收站");
-                      await load();
-                    }}>删除</Button>
-                  )}
-                </Space>
+                <RowActions testId="files-row-actions"
+                  primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
+                  items={[
+                    ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
+                    ...(canDelete ? [{
+                      key: "del", label: "删除", danger: true, separatorBefore: true, testId: "files-delete",
+                      onClick: () => void removeOne(r),
+                    }] : []),
+                  ]} />
               )) },
           ], colPref)}
           cardFooter={(
@@ -340,8 +357,8 @@ function FilesList() {
         <EditModal open={edit !== null} projectId={pid} row={edit} folders={tree}
           onClose={() => setEdit(null)} onSaved={() => { void load(); void loadTree(); }} />
 
-        <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-          width={520} title="彻底删除文件？" okText="我已确认，彻底删除" cancelText="取消"
+        <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+          size="sm" title="彻底删除文件？" okText="我已确认，彻底删除" cancelText="取消"
           okButtonProps={{ danger: true, disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
           onOk={() => void submitPurge()}>
           <Typography.Paragraph>
@@ -349,7 +366,7 @@ function FilesList() {
           </Typography.Paragraph>
           <Input value={purgeName} autoFocus placeholder={purge?.name}
             onChange={(e) => setPurgeName(e.target.value)} />
-        </Modal>
+        </ModalShell>
     </div>
   );
 }

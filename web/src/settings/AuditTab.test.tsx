@@ -152,8 +152,26 @@ async function pickEntryHttp() {
   fireEvent.click(opt);
 }
 
-const CENSUS = "这段时间没有写操作被记录（只读查询不进审计，这是设计如此）";
-const NO_MATCH = "当前筛选条件下没有匹配的记录";
+/** 行操作合并为「细节 + ⋯」（2026-12-03 §3）：diff 是次要动作，要先展开那一行的菜单。
+    收起的浮层不会立刻带上 -hidden（motion 在 jsdom 里不走完），所以认「最后一次挂出来的
+    那一份」——每展开一行就多一个 .ant-dropdown，顺序即展开顺序。 */
+async function openRowMenu(index: number): Promise<HTMLElement> {
+  const before = document.querySelectorAll(".ant-dropdown").length;
+  fireEvent.click(screen.getAllByTestId("audit-row-actions-more")[index]);
+  await waitFor(() => {
+    const last = lastMenu();
+    expect(last).not.toBeNull();
+    expect(last?.querySelector("[data-testid='audit-diff']")).not.toBeNull();
+  });
+  expect(document.querySelectorAll(".ant-dropdown").length).toBeGreaterThan(before);
+  return lastMenu() as HTMLElement;
+}
+function lastMenu(): HTMLElement | null {
+  const all = document.querySelectorAll<HTMLElement>(".ant-dropdown");
+  return all.length ? all[all.length - 1] : null;
+}
+
+const CENSUS = "这段时间没有写操作被记录（只读查询不进审计，这是设计如此）";const NO_MATCH = "当前筛选条件下没有匹配的记录";
 const NOT_FETCHED = "审计记录没取到，这次列表是空的——原因见上方提示";
 const PERMISSION = "审计只有系统管理员能读；若你刚被改动角色，请重新登录";
 const NETWORK = "可能是网络不通或后端没起，点「刷新」重试";
@@ -201,12 +219,16 @@ describe("AuditTab 接线（[diff] 钮 + 时间区间 + 定时入口）", () => 
   it("带 before/after 的行 [diff] 可点开模态；没有对照物的行钮置灰", async () => {
     mockAudit();
     render(<AuditTab projectId="p1" canSaveView canDeleteView />);
-    await waitFor(() => expect(screen.getAllByTestId("audit-diff")).toHaveLength(2));
-    const [withDiff, without] = screen.getAllByTestId("audit-diff");
-    expect((without as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(withDiff);
+    await waitFor(() => expect(screen.getAllByTestId("audit-row-actions")).toHaveLength(2));
+    // 行 0 带 before/after：展开 ⋯ 才点得到 diff
+    await openRowMenu(0);
+    fireEvent.click(within(lastMenu() as HTMLElement).getByTestId("audit-diff"));
     expect(await screen.findByTestId("audit-diff-modal")).not.toBeNull();
     expect(screen.getByTestId("audit-diff-before-version").textContent).toContain("1");
+    // 行 1 没有对照物：菜单项还在但不给点（置灰而不是藏掉——「这条没快照」是行的结论）
+    const menu = await openRowMenu(1);
+    const item = within(menu).getByTestId("audit-diff").closest(".ant-dropdown-menu-item");
+    expect(item?.className).toContain("ant-dropdown-menu-item-disabled");
   });
 
   it("选日期区间 → 请求带 YYYY-MM-DD 的 ts_from/ts_to；入口选项含「定时」", async () => {
@@ -218,7 +240,7 @@ describe("AuditTab 接线（[diff] 钮 + 时间区间 + 定时入口）", () => 
     // 入口筛选词表含 schedule→定时（§11.4.27 筛选条「全部|Web|Pilot|定时」的定时位）
     // audit-entry 是逐行画的 Tag（AuditTab.tsx:85）：上面那条 waitFor 只等到请求发出，
     // 慢后端下行还在回包路上，getAll 会抓到空数组。门要钉在行上（同隔壁 [diff] 用例等
-    // getAllByTestId("audit-diff") 有 2 条那样）。
+    // getAllByTestId("audit-row-actions") 有 2 条那样——ops 收成「细节 + ⋯」后行锚点就是它）。
     await waitFor(() => expect(screen.getAllByTestId("audit-entry").length).toBeGreaterThan(0));
     const opts = screen.getAllByTestId("audit-entry").map((n) => n.textContent);
     expect(opts).toContain("定时");
@@ -694,8 +716,7 @@ describe("操作人下拉：名单没取到不许说成「没有匹配的用户�
     render(<AuditTab projectId="p1" canSaveView canDeleteView />);
     await waitFor(() => expect(calls.some((u) => u.includes("/audit?"))).toBe(true));
 
-    const sel = screen.getByTestId("lt-view");
-    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getByTestId("lt-view"));
     fireEvent.click(await screen.findByText("只看 env 动作"));
 
     await waitFor(() => {

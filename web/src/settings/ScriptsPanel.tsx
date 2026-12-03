@@ -1,6 +1,8 @@
 // 公共脚本面板（D200 / C2）。D250：接 ListToolbar 三件套（高级搜索 / 视图 / 列设置）。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Typography, message } from "antd";
+import {
+  Alert, Button, Input, Select, Space, Switch, Table, Tag, Typography, message,
+} from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { projectAssetsApi, type ScriptRow } from "../api/projectAssets";
 import { ApiErr } from "../api/client";
@@ -11,6 +13,8 @@ import {
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
+import RowActions from "../ui/RowActions";
+import ModalShell from "../ui/ModalShell";
 
 const LANGS = [
   { value: "python", label: "Python" }, { value: "javascript", label: "JavaScript" },
@@ -89,6 +93,13 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
     } finally { setBusy(false); }
   }
 
+  // 删除没有二次确认——脚本行原有口径；本次只把它从行内挪进 ⋯，「已删除」那句不改。
+  async function remove(r: ScriptRow): Promise<void> {
+    await projectAssetsApi.deleteScript(projectId, r.id);
+    message.success("已删除");
+    await load();
+  }
+
   const cols: ColumnsType<ScriptRow> = applyColumnPrefs([
     { title: "名称", key: "name", dataIndex: "name" },
     { title: "语言", key: "language", dataIndex: "language", width: 110,
@@ -111,15 +122,15 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
             } catch { /* toast */ }
           }} />) },
     { title: "说明", key: "description", dataIndex: "description", ellipsis: true },
-    { title: "", key: "ops", width: 140, render: (_: unknown, r: ScriptRow) => canEdit && (
-      <Space size={4}>
-        <Button size="small" onClick={() => open(r)}>编辑</Button>
-        <Button size="small" danger onClick={async () => {
-          await projectAssetsApi.deleteScript(projectId, r.id);
-          message.success("已删除");
-          await load();
-        }}>删除</Button>
-      </Space>) },
+    // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
+    // 整列仍由 canEdit 门禁：只读角色这里什么都不画，不会露一个按不动的 ⋯。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: ScriptRow) => canEdit && (
+      <RowActions testId="script-row-actions"
+        primary={{ label: "编辑", testId: "script-edit", onClick: () => open(r) }}
+        items={[{
+          key: "del", label: "删除", testId: "script-del", danger: true, separatorBefore: true,
+          onClick: () => void remove(r),
+        }]} />) },
   ], colPref);
 
   return (
@@ -134,12 +145,13 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 8 }} />}
       <ListToolbar projectId={projectId} viewType="public_script" filter={advFilter}
         onFilterChange={setAdvFilter} allColumns={SCRIPT_COL_CHOICES}
+        quickSearch
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={canSaveView} canDeleteView={canDeleteView}
         valueOptions={{ language: LANGUAGE_OPTIONS, enabled: ENABLED_OPTIONS }} />
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={rows}
         locale={{ emptyText: "还没有公共脚本" }} columns={cols} />
-      <Modal open={modal !== null} onCancel={() => setModal(null)} centered width={720}
+      <ModalShell open={modal !== null} onCancel={() => setModal(null)} centered size="lg"
         title={modal?.editing ? "编辑公共脚本" : "新建公共脚本"} okText="保存" cancelText="取消"
         okButtonProps={{ loading: busy, "data-testid": "script-save" }} onOk={() => void submit()}>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -153,7 +165,7 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
           <Input.TextArea rows={14} value={content} style={{ fontFamily: "monospace" }}
             placeholder="脚本内容" onChange={(e) => setContent(e.target.value)} />
         </Space>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

@@ -4,8 +4,11 @@
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Empty, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message } from "antd";
-import { BugOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { Alert, Button, Empty, Input, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
+import { DeleteOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
 import { ApiErr, get, patch, post } from "../api/client";
 import type { ApiDef, CaseRow, DatasetRow } from "./api";
 import type { Assertion, ExtractorRow } from "./req";
@@ -13,12 +16,15 @@ import DebugPanel from "./DebugPanel";
 import type { DebugResult } from "./DebugPanel";
 import RequestEditor, { fromDraft, toDraft } from "./RequestEditor";
 import type { Draft } from "./RequestEditor";
-import { cleanExtractors } from "./ExtractorListEditor";
+import ProtocolRequestEditor from "./ProtocolRequestEditor";
+import { protocolIdentity } from "./protocols";
+import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
 import { perfApi, type PerfCaseConvertOut } from "./performance";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
+import ModalShell from "../ui/ModalShell";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -27,6 +33,17 @@ type OverlayKey = (typeof OVERLAY_KEYS)[number];
 const KEY_LABEL: Record<string, string> = {
   method: "方法", url: "URL", params: "参数", headers: "请求头", auth: "认证", body: "Body",
   timeout_ms: "超时",
+  // D399：TCP/SQL 覆盖键（与后端 protocol_specs.OVERLAY_KEYS 同字符串）
+  host: "主机", port: "端口", payload: "发送内容", encoding: "编码", read_mode: "读取方式",
+  read_bytes: "读取字节数", max_bytes: "最大字节数", connect_timeout_ms: "连接超时",
+  read_timeout_ms: "读取超时", data_source: "数据源", sql: "SQL", max_rows: "最大行数",
+  commit: "允许写入",
+};
+/** D399：非 HTTP 协议可覆盖的请求键（HTTP 仍用上面的 OVERLAY_KEYS）。 */
+const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
+  tcp: ["host", "port", "payload", "encoding", "read_mode", "read_bytes",
+        "max_bytes", "connect_timeout_ms", "read_timeout_ms"],
+  sql: ["data_source", "sql", "params", "max_rows", "timeout_ms", "commit"],
 };
 
 // —— 「被场景引用」409 的共用拦截态（D86）——
@@ -62,7 +79,7 @@ export function ScenarioRefsBlockModal({ subject, details, blurb, testid, busy, 
   const hidden = details?.reason === "missing_scenario_read" || !maySeeRefs;
   const shown = details?.scenarios ?? [];
   return (
-    <Modal open={details !== null} destroyOnHidden width={560} centered
+    <ModalShell open={details !== null} destroyOnHidden size="md" centered
       title="回收被拦截：还有场景在引用它"
       okText={hidden ? "知道了" : "仍要回收（会断掉这些步骤）"}
       okButtonProps={{ danger: !hidden, loading: busy, ...(hidden ? {} : { "data-testid": testid + "-force" }) }}
@@ -98,7 +115,7 @@ export function ScenarioRefsBlockModal({ subject, details, blurb, testid, busy, 
           </>
         )}
       </div>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -131,6 +148,12 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const [prio, setPrio] = useState("P2");
   const [dsId, setDsId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(() => toDraft(null));
+  // D399：非 HTTP 的覆盖层单独走原始 JSON（HTTP 仍走 Draft，语义逐字不变）。
+  const protocol = def.protocol ?? "http";
+  const isHttp = protocol === "http";
+  const protoKeys = PROTO_OVERLAY_KEYS[protocol] ?? [];
+  const [rawDraft, setRawDraft] = useState<Record<string, unknown>>({});
+  const [rawTouched, setRawTouched] = useState<string[]>([]);
   // D356：提取器跟着用例走，不跟请求对象走（后端 api_case.extractors 一列，覆盖层里没有它）。
   // 所以它是与 draft 平级的第二段状态：不进 touched/unset，也没有「恢复继承」——
   // 提取器是这条用例自己的声明，不是从接口继承来的东西。
@@ -323,6 +346,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setEditing("new"); setName(""); setPrio("P2"); setDsId(null);
     // 显示继承来的值（用户看得见将要执行什么），但不写进覆盖层
     setDraft({ ...toDraft(def.request ?? null), assertions: [] });
+    if (!isHttp) {
+      setRawDraft((def.request ?? {}) as Record<string, unknown>);
+      setRawTouched([]);
+    }
     // 提取器没有「继承」这一说：定义上没有这一列，新建就是空表
     setExtractors([]);
     setTouched([]); setUnset([]); setResult(null); setResultSubject(null);
@@ -334,6 +361,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setDraft(toDraft(c.effective_request ?? def.request ?? null));
     // 断言列表示例自加的追加断言（定义断言在提示里只读列出）
     setDraft((d) => ({ ...d, assertions: (c.assertions ?? []).map((a) => ({ ...a })) as unknown as Assertion[] }));
+    if (!isHttp) {
+      setRawDraft((c.effective_request ?? def.request ?? {}) as Record<string, unknown>);
+      setRawTouched(Object.keys(c.request ?? {}).filter((k) => protoKeys.includes(k)));
+    }
     // 复制一份：编辑器写回时替换整个数组，不能把行对象自己的数组交出去
     //（否则「取消」编辑也会改掉列表里那一行的提取器显示值）。
     setExtractors((c.extractors ?? []).map((e) => ({ ...e })));
@@ -359,31 +390,58 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setUnset((u) => (u.includes(k) ? u : [...u, k]));
   }
 
+  /** D399：非 HTTP 的「恢复继承」——显示值回到定义值，保存时自然差不出覆盖。 */
+  function reinheritProto(k: string): void {
+    const baseReq = (def.request ?? {}) as Record<string, unknown>;
+    setRawDraft((d) => ({ ...d, [k]: baseReq[k] }));
+    setRawTouched((t) => t.filter((x) => x !== k));
+  }
+
   async function save(): Promise<void> {
     const v = name.trim();
     if (!v) { message.warning("用例名不能为空"); return; }
-    if (!draft.url.trim()) { message.warning("URL 为空：接口没有请求对象，用例必须自己填"); return; }
-    const full = cleanRequest(fromDraft(draft));
     // 空行（没填变量名）在这里洗掉：后端 Extractor.var 有必填校验，把空行发过去会得到
     // 一句「变量名只能是非数字开头的字母/数字/下划线」——那是人还没写完，不是写错了。
     const ex = cleanExtractors(extractors);
     const overlay: Record<string, unknown> = {};
-    for (const k of touched) overlay[k] = full[k];
+    let unsetKeys: string[];
+    let caseAssertions: Assertion[];
+    if (isHttp) {
+      if (!draft.url.trim()) { message.warning("URL 为空：接口没有请求对象，用例必须自己填"); return; }
+      const full = cleanRequest(fromDraft(draft));
+      for (const k of touched) overlay[k] = full[k];
+      unsetKeys = unset.filter((k) => !touched.includes(k));
+      caseAssertions = full.assertions ?? [];
+    } else {
+      // D399：覆盖层 = 与定义请求不同的键（整键替换，不做深合并）
+      if (!protocolIdentity(protocol, rawDraft)) {
+        message.warning(protocol === "tcp" ? "主机与端口必填" : "数据源必填"); return;
+      }
+      const baseReq = (def.request ?? {}) as Record<string, unknown>;
+      for (const k of protoKeys) {
+        const val = rawDraft[k];
+        if (val === undefined) continue;
+        if (JSON.stringify(val) !== JSON.stringify(baseReq[k])) overlay[k] = val;
+      }
+      // 编辑时原先覆盖、这次又改回定义值的键 → 显式恢复继承
+      unsetKeys = rawTouched.filter((k) => !(k in overlay));
+      caseAssertions = (draft.assertions ?? []) as unknown as Assertion[];
+    }
     setSaving(true);
     try {
       if (editing === "new") {
         await post("/api-cases", {
           project_id: def.project_id, definition_id: def.id, name: v, priority: prio,
           request: Object.keys(overlay).length ? overlay : null,
-          assertions: full.assertions, extractors: ex, dataset_id: dsId,
+          assertions: caseAssertions, extractors: ex, dataset_id: dsId,
         });
         message.success("用例已创建");
       } else if (editing) {
         await patch<CaseRow>("/api-cases/" + editing.id, {
           project_id: def.project_id, name: v, priority: prio,
           request: Object.keys(overlay).length ? overlay : null,
-          request_unset: unset.filter((k) => !touched.includes(k)),
-          assertions: full.assertions, extractors: ex, dataset_id: dsId, dataset_set: true,
+          request_unset: unsetKeys,
+          assertions: caseAssertions, extractors: ex, dataset_id: dsId, dataset_set: true,
         });
         message.success("用例已保存");
       }
@@ -405,6 +463,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
       if (blk) setBlocked({ case: c, details: blk });
       // 其余错误 client 已 toast
     }
+  }
+
+  /** 行内回收入口（规范 §3.1 后走 ⋯ 菜单）：确认框文案与原 Popconfirm 逐字一致。 */
+  function confirmRemove(c: CaseRow): void {
+    Modal.confirm({
+      centered: true, title: "把这个用例放入回收站？",
+      okText: "回收", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => { await remove(c); },
+    });
   }
 
   // force 第二步只对「已看见引用清单」的人开放；hidden 分支弹窗里根本不给这扇钮
@@ -640,30 +707,33 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             : "可能是网络不通或后端没起，恢复后重新进入本接口即可"} />
       )}
       {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；
-          正常视图 [批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
+          正常视图 [批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+          2026-12-03 规范 §4.2：计数与动作搬进 BulkBar（原先那行 Space 宽度随勾选抖动）。 */}
       {canDelete && !inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          {canRun && (
-            <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />}
-              data-testid="case-batch-run" loading={batchRunning} onClick={batchRun}>批量执行</Button>
-          )}
-          <Button size="small" danger icon={<DeleteOutlined />} data-testid="case-batch-delete"
-            loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-          <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<span data-testid="case-batch-count">已选 {selected.length} 项</span>}
+          allLabel={<span data-testid="case-batch-count">已全选当前筛选下 {selected.length} 项</span>}
+          onClear={clearSel}
+          actions={(<>
+            {canRun && (
+              <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />}
+                data-testid="case-batch-run" loading={batchRunning} onClick={batchRun}>批量执行</Button>
+            )}
+            <Button size="small" danger icon={<DeleteOutlined />} data-testid="case-batch-delete"
+              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
+            <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       {canUpdate && inRecycled && selected.length > 0 && (
-        <Space style={{ marginBottom: 8 }} data-testid="case-batch-bar">
-          <Typography.Text>
-            {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-          </Typography.Text>
-          <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="case-batch-restore"
-            loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-          <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
-        </Space>
+        <BulkBar testId="case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+          pageLabel={<span data-testid="case-batch-count">已选 {selected.length} 项</span>}
+          allLabel={<span data-testid="case-batch-count">已全选当前筛选下 {selected.length} 项</span>}
+          onClear={clearSel}
+          actions={(<>
+            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="case-batch-restore"
+              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
+            <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
+          </>)} />
       )}
       <Table size="small" rowKey="id" loading={loading} dataSource={rows}
         pagination={{
@@ -690,10 +760,13 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
               onSelectAll={() => void selectAllData()} />
           ),
         } : undefined}
-        locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={failed
+        locale={{ emptyText: <EmptyState
+          // 归因读真实状态（规范 §6.5）：取数失败 ≠「我关注的」筛空 ≠ 这个接口没建过用例。
+          variant={failed ? "error" : followedOnly && !inRecycled ? "filtered" : "first"}
+          title={failed
             ? (inRecycled ? "回收站没取到，以上方的加载失败提示为准" : "用例没取到，以上方的加载失败提示为准")
-            : (inRecycled ? "回收站是空的" : "还没有用例")} /> }}
+            : (inRecycled ? "回收站是空的"
+              : followedOnly ? "没有关注中的用例，点「看全部用例」回到全量" : "还没有用例")} /> }}
         columns={[
           { title: "用例", dataIndex: "name", render: (v: string, r: CaseRow) => (
             <Space size={4}>
@@ -738,46 +811,50 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
               r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
             ) },
-          // 列宽含格子 padding 8×2：回收行自然宽 172（恢复 64 + 彻底删除 92 + 2×gap8）→ 192；
-          // 普通行 200（调试 64 + 运行 64 + 两个图标钮 28×2 + 3×gap8）→ 224。small 钮宽 = 内文 + 图标14+8 + 7×2。
-          { title: "", key: "ops", width: inRecycled ? 192 : 224, render: (_: unknown, r: CaseRow) => (
-              <Space size={8}>
-                {!inRecycled && canRun && (
-                  <Button size="small" icon={<PlayCircleOutlined />} data-testid="case-run"
-                    loading={running === r.id}
-                    onClick={() => void runOne(r)}>运行</Button>
-                )}
-                {!inRecycled && canDebug && (
-                  <Button size="small" icon={<BugOutlined />} data-testid="case-debug" loading={debugging === r.id}
-                    onClick={() => void debugOne(r)}>调试</Button>
-                )}
-                {/* D365：转压测——搬请求面、如实回显丢弃清单（性能域无
-                    params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。 */}
-                {!inRecycled && canPerfCreate && r.effective_request && (
-                  <Button size="small" type="link" data-testid={"case-convert-perf-" + r.id}
-                    onClick={() => void openConvert(r)}>转压测</Button>
-                )}
-                {!inRecycled && canUpdate && (
-                  <Button size="small" type="text" icon={<EditOutlined />} data-testid="case-edit"
-                    aria-label={"编辑" + r.name} onClick={() => openEdit(r)} />
-                )}
-                {!inRecycled && canDelete && (
-                  <Popconfirm title="把这个用例放入回收站？" okText="回收" cancelText="取消" okButtonProps={{ danger: true }}
-                    onConfirm={() => void remove(r)}>
-                    <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={"回收" + r.name} />
-                  </Popconfirm>
-                )}
-                {inRecycled && canUpdate && (
-                  <Button size="small" type="text" icon={<UndoOutlined />} data-testid="case-restore"
-                    aria-label={"恢复" + r.name} onClick={() => void restoreCase(r)}>恢复</Button>
-                )}
-                {inRecycled && canDelete && (
-                  <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid="case-purge"
-                    aria-label={"彻底删除" + r.name}
-                    onClick={() => { setPurge(r); setPurgeName(""); }}>彻底删除</Button>
-                )}
-              </Space>
-            ) },
+          // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
+          // 数组顺序即优先级：运行 > 调试 > 转压测 > 编辑，危险项（回收/彻底删除）落最后，
+          // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
+          // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
+          // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: CaseRow) => {
+            type Act = { key: string; label: string; testId: string; onClick: () => void;
+              disabled?: boolean; danger?: boolean };
+            const acts: Act[] = inRecycled ? [
+              ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
+                onClick: () => void restoreCase(r) }] : []),
+              ...(canDelete ? [{ key: "purge", label: "彻底删除", testId: "case-purge", danger: true,
+                onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+            ] : [
+              ...(canRun ? [{ key: "run", label: running === r.id ? "运行中…" : "运行",
+                testId: "case-run", disabled: running === r.id,
+                onClick: () => void runOne(r) }] : []),
+              ...(canDebug ? [{ key: "debug", label: "调试", testId: "case-debug",
+                disabled: debugging === r.id, onClick: () => void debugOne(r) }] : []),
+              // D365：转压测——搬请求面、如实回显丢弃清单（性能域无
+              // params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。
+              ...(canPerfCreate && r.effective_request
+                ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
+                    onClick: () => void openConvert(r) }] : []),
+              ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
+                onClick: () => openEdit(r) }] : []),
+              ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
+                onClick: () => confirmRemove(r) }] : []),
+            ];
+            if (acts.length === 0) return null;
+            if (acts.length === 1) {
+              const one = acts[0];
+              return <Button size="small" danger={one.danger} disabled={one.disabled}
+                data-testid={one.testId} aria-label={one.label + r.name}
+                onClick={one.onClick}>{one.label}</Button>;
+            }
+            const [main, ...rest] = acts;
+            return (
+              <RowActions testId="case-row-actions"
+                primary={{ label: main.label, testId: main.testId, disabled: main.disabled,
+                  onClick: main.onClick }}
+                items={rest.map((a) => ({ ...a, separatorBefore: a.danger }))} />
+            );
+          } },
         ]}
       />
       {result && (
@@ -786,7 +863,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         </div>
       )}
       {/* 960 = 浮层五档：920 不在档上，内嵌 RequestEditor 也吃宽度。 */}
-      <Modal open={editing !== null} width={960} centered destroyOnHidden
+      <ModalShell open={editing !== null} size="xl" centered destroyOnHidden
         title={editing === "new" ? "新建用例 · 继承自「" + def.name + "」"
                : "编辑用例" + (editing ? " · " + editing.name : "")}
         okText={editing === "new" ? "创建" : "保存"} cancelText="取消" confirmLoading={saving}
@@ -795,10 +872,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         <div data-testid="case-modal">
         <Space direction="vertical" style={{ width: "100%" }} size={12}>
           <Alert type="info" showIcon data-testid="case-hint"
-            message={touched.length
-              ? "已覆盖：" + touched.map((k) => KEY_LABEL[k]).join("、") + "（其余继承接口）"
+            message={(isHttp ? touched : rawTouched).length
+              ? "已覆盖：" + (isHttp ? touched : rawTouched).map((k) => KEY_LABEL[k] ?? k).join("、") + "（其余继承接口）"
               : "完全继承接口「" + def.name + "」的请求对象"}
-            description={touched.length
+            description={(isHttp ? touched : rawTouched).length
               ? "改动只存这几项，接口改了其余自动跟着变；点下面的「恢复继承」把某一项交还给接口。"
               : "下面的值是接口当前请求；改动哪一项，执行时就用哪一项覆盖。"} />
           <Space wrap>
@@ -813,26 +890,57 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
               options={datasets.map((d) => ({ value: d.id, label: d.name + "（" + d.row_count + " 行）" }))}
               onChange={(v) => setDsId(v ?? null)} />
           </Space>
-          {touched.length > 0 && (
+          {(isHttp ? touched : rawTouched).length > 0 && (
             <Space wrap size={8}>
               <Typography.Text type="secondary">恢复继承：</Typography.Text>
-              {touched.map((k) => (
+              {(isHttp ? touched : rawTouched).map((k) => (
                 <Button key={k} size="small" data-testid={"case-unset-" + k}
-                  onClick={() => reinherit(k)}>恢复 {KEY_LABEL[k]}</Button>
+                  onClick={() => (isHttp ? reinherit(k as OverlayKey) : reinheritProto(k))}>
+                  恢复 {KEY_LABEL[k] ?? k}
+                </Button>
               ))}
             </Space>
           )}
-          <RequestEditor value={draft} onChange={editDraft} testIdPrefix="case"
-            assertLabel="追加断言" assertHint={"这些断言排在接口 " + inherited.length + " 条断言之后一起判定"}
-            extractors={extractors} onExtractorsChange={setExtractors}
-            extractHint="拿到响应后按顺序取变量：任一条取不到，本次一步都不写回变量表，该步判失败（与场景里的「提取变量」步骤同一口径）。" />
+          {isHttp ? (
+            <RequestEditor value={draft} onChange={editDraft} testIdPrefix="case"
+              assertLabel="追加断言" assertHint={"这些断言排在接口 " + inherited.length + " 条断言之后一起判定"}
+              extractors={extractors} onExtractorsChange={setExtractors}
+              extractHint="拿到响应后按顺序取变量：任一条取不到，本次一步都不写回变量表，该步判失败（与场景里的「提取变量」步骤同一口径）。" />
+          ) : (
+            <>
+              {inherited.length > 0 && (
+                <Typography.Text type="secondary">
+                  接口自带 {inherited.length} 条断言，会与下面这些追加断言一起判定（先接口、后用例）。
+                </Typography.Text>
+              )}
+              <ProtocolRequestEditor protocol={protocol} value={rawDraft}
+                onChange={(next) => {
+                  setRawDraft(next);
+                  const baseReq = (def.request ?? {}) as Record<string, unknown>;
+                  setRawTouched(protoKeys.filter(
+                    (k) => JSON.stringify(next[k]) !== JSON.stringify(baseReq[k])));
+                }} testIdPrefix="case"
+                assertions={(draft.assertions ?? []) as unknown as Assertion[]}
+                onAssertionsChange={(rows) =>
+                  setDraft((d) => ({ ...d, assertions: rows as unknown as Assertion[] }))} />
+              <div className="tp-field">
+                <div className="tp-field-label">提取器</div>
+                <ExtractorListEditor rows={extractors} onChange={setExtractors} prefix="case"
+                  addLabel="添加提取器" />
+                <div className="tp-field-hint">
+                  拿到响应后按顺序取变量：任一条取不到，本次一步都不写回变量表，该步判失败
+                  （与场景里的「提取变量」步骤同一口径）。
+                </div>
+              </div>
+            </>
+          )}
         </Space>
         </div>
-      </Modal>
+      </ModalShell>
       {/* D332 批量执行结果：通过/未通过/失败逐条各说各话。
           failed 为空时也给一条「全部通过」的结论，别让弹窗看起来像漏了内容。 */}
-      <Modal open={batchResult !== null} onCancel={() => setBatchResult(null)} destroyOnHidden
-        width={620} centered title="批量执行结果" footer={(
+      <ModalShell open={batchResult !== null} onCancel={() => setBatchResult(null)} destroyOnHidden
+        size="md" centered title="批量执行结果" footer={(
           <Button data-testid="case-batch-run-close" onClick={() => setBatchResult(null)}>关闭</Button>
         )}>
         {batchResult && (
@@ -858,11 +966,11 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             ))}
           </Space>
         )}
-      </Modal>
+      </ModalShell>
 
       {/* D365：转压测回执。搬不动的字段摊开给用户看（params/auth/assertions/提取器/数据集），
           不假装搬全了。源用例无 params/auth 时 discarded 可能为空。 */}
-      <Modal open={convertOut !== null || convertBusy} destroyOnHidden width={560} centered
+      <ModalShell open={convertOut !== null || convertBusy} destroyOnHidden size="md" centered
         title={"转压测" + (convertSrc ? " · " + convertSrc : "")}
         footer={<Button data-testid="case-convert-close" onClick={() => { setConvertOut(null); setConvertSrc(null); }}>关闭</Button>}>
         <div data-testid="case-convert-modal">
@@ -894,10 +1002,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             </Typography.Text>
           )}
         </div>
-      </Modal>
+      </ModalShell>
 
       {/* 彻底删除（§11.4.18）：不可逆，手输用例名；服务端同样硬校验，不靠前端拦 */}
-      <Modal open={purge !== null} onCancel={() => setPurge(null)} destroyOnHidden width={560} centered
+      <ModalShell open={purge !== null} onCancel={() => setPurge(null)} destroyOnHidden size="md" centered
         title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "case-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
@@ -911,7 +1019,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         </Typography.Paragraph>
         <Input data-testid="case-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
 
       {/* 回收被场景引用 409（D86）：点名引用者与命中步骤；明细可见才给 force 第二步 */}
       <ScenarioRefsBlockModal

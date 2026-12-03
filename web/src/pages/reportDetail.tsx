@@ -18,6 +18,7 @@ import { CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { modeBadge } from "../adb/AdbDebugPanel";
 import { useAuth } from "../auth/store";
+import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary } from "../api/report";
 import { ApiErr } from "../api/client";
@@ -35,6 +36,8 @@ import ShareButton from "../ui/ShareButton";
 import { tpv } from "../theme";
 import Canvas from "../scene/Canvas";
 import { useSceneApi, useSceneStore } from "../scene/store";
+import { SkeletonDetail } from "../ui/Skeleton";
+import ScrollArea from "../ui/ScrollArea";
 
 interface AssertRow {
   type?: string; passed?: boolean; expected?: unknown; actual?: unknown; error?: string | null;
@@ -93,7 +96,7 @@ function stepFailureOf(e: unknown): StepFailure {
 const STEP_FAIL_TEXT: Record<StepFailure, { message: (step: string) => string; description: string; retry: boolean }> = {
   transient: {
     message: (s) => "「" + s + "」这一步的详情暂时取不到",
-    description: "报告本体还在——可能是单步详情落库失败或网络抖动，点重试再看。",
+    description: "报告正文没取到，可能是网络抖动或单步详情保存失败，点重试再看。",
     retry: true,
   },
   gone: {
@@ -164,7 +167,9 @@ function StepTree(props: {
   };
   rec(null, 0, null);
   return (
-    <div style={{ overflow: "auto" }}>
+    // 这里曾经自带 overflow:auto，而外层 Card body 也在滚 —— 两层滚动条叠在一起，
+    // 滚到底要再滚一次才能看到下一段。滚动所有权归外层（ScrollArea），本组件只画行。
+    <div>
       {rows.map(({ s, depth, parentKind }) => {
         const m = vocabMeta(STEP_STATUSES, s.status);
         return (
@@ -265,7 +270,7 @@ function ArtifactImage({ runId, pid, name }: { runId: string; pid: string; name:
             padding: 8, boxShadow: tpv.shadow.s3 }}>
             <img data-testid="report-artifact-lightbox-img" src={st.url}
               alt={"失败截图 " + name}
-              style={{ maxWidth: "88vw", maxHeight: "84vh", objectFit: "contain", display: "block" }} />
+              style={{ maxWidth: "88vw", maxHeight: "84dvh", objectFit: "contain", display: "block" }} />
             <Button size="small" shape="circle" icon={<CloseOutlined />} aria-label="关闭截图"
               data-testid="report-artifact-lightbox-close"
               onClick={() => setLightbox(false)}
@@ -405,7 +410,7 @@ function Detail() {
     return <Alert type="error" showIcon message="报告没取到"
       description="链接可能过期、报告属于别的项目，或网络不通" style={{ margin: 24 }} />;
   }
-  if (!report) return <Spin style={{ display: "block", margin: "20vh auto" }} data-testid="report-loading" />;
+  if (!report) return <SkeletonDetail testId="report-loading" rows={6} />;
 
   const st = vocabMeta(STATUSES, report.status);
   const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
@@ -476,7 +481,7 @@ function Detail() {
   };
 
   // D84 报告详情触点（§11.5.9 六触点之一）：预填不偷发——把上下文拼成草稿，
-  // nav("/bench", { state: { pilotDraft } }) 落进 Pilot 输入框，人过目后自己按发送。
+  // seedDraft 落进 Pilot 悬浮窗的输入框，人过目后自己按发送。
   // 不给 sessions 加 context 字段（协议变更待业主裁）、不建会话、不发消息（D29）。
   const askPilot = async () => {
     if (!id) return;
@@ -522,8 +527,8 @@ function Detail() {
       // 注意：别引 :33 —— 那行是 `_register_full_mode_perm`，与本字段无关）：整段兜底截断，
       // 200 步 × 长断言报文也撑不出超限草稿（每段先各自 clip 过，这里只兜意外）。
       const draft = lines.join("\n");
-      nav("/bench", { state: { pilotDraft: draft.length > PILOT_DRAFT_MAX
-        ? draft.slice(0, PILOT_DRAFT_MAX) : draft } });
+      usePilot.getState().seedDraft(draft.length > PILOT_DRAFT_MAX
+        ? draft.slice(0, PILOT_DRAFT_MAX) : draft);
     } finally { setPilotBusy(false); }
   };
 
@@ -591,7 +596,7 @@ function Detail() {
             </Button>}
             {canRerun && (
               <Tooltip title={rerunnable
-                ? "只跑选中的这一步：从该步落库快照重建上下文，生成新报告（原报告不动）"
+                ? "只跑选中的这一步：从该步保存的快照重建上下文，生成新报告（原报告不动）"
                 : isCmdRow
                   ? "命令行不能单步重跑：单独重放中间一条命令（前面没导航）必然假红——要重来请选「用例」节点重跑整案"
                   : "选中失败/错误步骤后可重跑"}>
@@ -664,15 +669,18 @@ function Detail() {
         )}
       </Card>
 
-      {/* 三栏同高封顶 min(520px, 50vh)：768 高屏上「概览(≈300) + 520」超视口 → 页滚+卡滚双条 */}
+      {/* 三栏同高封顶 min(520px, 50dvh)：768 高屏上「概览(≈300) + 520」超视口 → 页滚+卡滚双条。
+          用 dvh 不用 vh：移动端地址栏收起时 vh 不变而视觉高度变大，滚动区会突然短一截。 */}
       <div style={{ display: "flex", gap: 12, alignItems: "stretch" }}>
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
-          styles={{ body: { padding: 0, maxHeight: "min(520px, 50vh)", overflow: "auto" } }}>
-          <StepTree steps={report.steps} active={active} hints={treeHints}
-            onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
+          styles={{ body: { padding: 0 } }}>
+          <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤清单">
+            <StepTree steps={report.steps} active={active} hints={treeHints}
+              onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
+          </ScrollArea>
         </Card>
         <Card size="small" title="结果画布（只读）" style={{ flex: 1, minWidth: 0 }}
-          styles={{ body: { padding: 0, height: "min(520px, 50vh)", display: "flex", flexDirection: "column" } }}>
+          styles={{ body: { padding: 0, height: "min(520px, 50dvh)", display: "flex", flexDirection: "column" } }}>
           {/* R102 的代价必须说出口：独立 UI/ADB 运行 = 单节点 summary_graph，中间画布「看起来很空」
               是形状不是 bug。这句话只属于这两类运行——撒到 API/场景报告上就是在说别报告的事。 */}
           {(report.subject_type === "ui_case" || report.subject_type === "adb_case") && (
@@ -685,8 +693,9 @@ function Detail() {
           </div>
         </Card>
         <Card size="small" title="步骤详情" style={{ width: 420, flex: "0 0 420px" }}
-          styles={{ body: { maxHeight: "min(520px, 50vh)", overflow: "auto" } }}>
-          <div data-testid="report-step-detail">
+          styles={{ body: { padding: 0 } }}>
+          <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤详情">
+          <div data-testid="report-step-detail" style={{ padding: 12 }}>
             {!active && (
               // UI/ADB 运行结构性没有 HTTP 请求/响应（按 hideHttp 不渲染两个编辑器），
               // 这句引导对这两类报出的是本页永远给不出的两样东西。
@@ -888,6 +897,7 @@ function Detail() {
               </Space>
             )}
           </div>
+          </ScrollArea>
         </Card>
       </div>
     </div>

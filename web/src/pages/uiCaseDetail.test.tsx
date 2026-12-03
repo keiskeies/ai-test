@@ -158,7 +158,7 @@ describe("uiCaseDetail 权限门（update/debug 隐藏不是禁用）", () => {
     mockBackend({ caseStatus: 404 });
     renderPage();
     expect((await screen.findByTestId("ui-case-detail-missing")).textContent)
-      .toContain("后端回「不存在」：这条 UI 用例已被回收或从未存在");
+      .toContain("这条 UI 用例不存在，可能已被删除。");
     expect(screen.queryByTestId("ui-case-detail-failed")).toBeNull();
     cleanup();
     mockBackend({ caseStatus: 403 });

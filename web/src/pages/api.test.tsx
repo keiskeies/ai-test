@@ -145,6 +145,7 @@ describe("接口列表页导出（1E T5）", () => {
   it("点 [导出] → POST /api-export → blob 落盘触发 <a download> 点击", async () => {
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await openApiMore();
     const btn = await screen.findByTestId("api-export");
     // D47-b 绊线放在**全文件最早挂载列表**的用例上（runs.test.tsx 同法，实测理由）：
     // 「取数落地把自己写的 state 塞回 load 依赖」这种回路，若绊线只在后面的页码块里，
@@ -186,6 +187,7 @@ describe("接口列表页导出（1E T5）", () => {
     mockBackend(["「草稿接口」没有请求（草稿），未导出（如实报）"]);
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await openApiMore();
     fireEvent.click(await screen.findByTestId("api-export"));
     await waitFor(() => expect(warnSpy).toHaveBeenCalled());
     expect(String(warnSpy.mock.calls[0][0])).toContain("草稿接口");
@@ -247,6 +249,7 @@ describe("接口列表行勾选导出（1E T5 补完）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     expect((await screen.findAllByTestId("api-row")).length).toBe(2);
     fireEvent.click(rowBoxes()[0]);
+    await openApiMore();
     fireEvent.click(screen.getByTestId("api-export")); // 全量按钮：有勾选也不许偷带 ids
     await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
     const bodies = exportBodies();
@@ -261,6 +264,7 @@ describe("接口列表行勾选导出（1E T5 补完）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
     expect(screen.queryByTestId("api-export-selected")).toBeNull();
+    await openApiMore();
     fireEvent.click(screen.getByTestId("api-export"));
     await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
     const bodies = exportBodies();
@@ -316,6 +320,47 @@ describe("接口定义批量回收（D251）", () => {
     // 成功后：批量条消失（选择清空）且列表重拉
     await waitFor(() => expect(screen.queryByTestId("api-batch-bar")).toBeNull());
     await waitFor(() => expect(listGets().length).toBeGreaterThan(1));
+  });
+
+  // D398：表头「选择所有数据」——205 条 = 两页（200+5），批量回收带全部 id
+  it("选择所有数据：按 200/页翻页拉全量，批量回收带全部 205 个 id", async () => {
+    const all = Array.from({ length: 205 }, (_, i) =>
+      def({ id: "d" + (i + 1), name: i === 0 ? "查询订单" : "接口" + (i + 1) }));
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const resp = (body: unknown) =>
+        ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(body)) }) as unknown as Response;
+      if (method === "POST" && url.includes("/api-definitions/batch-delete")) return resp({ ok: true });
+      if (url.includes("/api-definitions?")) {
+        const q = new URL(url, "http://x").searchParams;
+        const cur = Number(q.get("current") ?? 1);
+        const size = Number(q.get("size") ?? 20);
+        return resp({ items: all.slice((cur - 1) * size, cur * size), next_cursor: null, total: all.length });
+      }
+      return resp({ items: [], next_cursor: null, tree: [], recycled: [], scopes: {} });
+    }) as unknown as typeof fetch;
+
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    // 表格吸顶（sticky）会克隆一份表头，同一个 testid 出现两次——取第一份即可
+    fireEvent.click(screen.getAllByTestId("api-sel-scope")[0]);
+    await waitFor(() => expect(screen.getAllByTestId("api-sel-menu").length).toBeGreaterThan(0));
+    fireEvent.click(within(screen.getAllByTestId("api-sel-menu")[0])
+      .getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("api-batch-bar").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    const size200 = listGets().filter((u) => new URL(u, "http://x").searchParams.get("size") === "200");
+    expect(size200.length).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(await screen.findByTestId("api-batch-delete"));
+    fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
+    await waitFor(() => {
+      const bodies = batchBodies();
+      expect(bodies.length).toBe(1);
+      expect((bodies[0].definition_ids as string[]).length).toBe(205);
+    });
   });
 
   it("被场景引用 409 → 弹窗点名接口与场景数，整批不动、选择保留", async () => {
@@ -421,6 +466,18 @@ describe("回收站批量恢复（D252）", () => {
 //   READONLY ["*:read","-system:*"]            → 只有 :read（导出按 read 位！）
 // 前三条走 my_perms 缺省 → 前端内置表兜底路（patternsForProject 回落分支）；
 // 最后一条证明按钮跟 my_perms 走、不跟写死的 role 字符串走。
+async function openApiMore(): Promise<void> {
+  fireEvent.click(screen.getByTestId("api-more"));
+  await screen.findByTestId("api-export");
+}
+
+async function openApiRowMenu(scope: ParentNode = document): Promise<void> {
+  const more = scope.querySelector('[data-testid="api-row-actions-more"]') as HTMLElement | null;
+  if (!more) throw new Error("这一行没有 ⋯ 菜单（无权限或身份不对）");
+  fireEvent.click(more);
+  await waitFor(() => expect(document.querySelector('[data-testid="api-delete"], [data-testid="api-restore"]')).toBeTruthy());
+}
+
 describe("接口页角色门控（判据第 3 条 UI 面）", () => {
   function mockRows(items: ApiDef[]) {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -437,8 +494,10 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row"); // 行到位才谈得上行内按钮
     expect(screen.getByTestId("api-new")).not.toBeNull();
+    await openApiMore();
     expect(screen.getByTestId("api-import")).not.toBeNull();
     expect(screen.getByTestId("api-export")).not.toBeNull();
+    await openApiRowMenu();
     expect(screen.getByTestId("api-delete")).not.toBeNull();
   });
 
@@ -448,9 +507,10 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
     expect(screen.queryByTestId("api-new")).toBeNull();
+    await openApiMore();
     expect(screen.queryByTestId("api-import")).toBeNull();
-    expect(screen.queryByTestId("api-delete")).toBeNull();
     expect(screen.getByTestId("api-export")).not.toBeNull();
+    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
   });
 
   it("内置表 MEMBER：可新建/导出，但 -*:delete 拒掉行内删除", async () => {
@@ -459,8 +519,9 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
     expect(screen.getByTestId("api-new")).not.toBeNull();
+    await openApiMore();
     expect(screen.getByTestId("api-export")).not.toBeNull();
-    expect(screen.queryByTestId("api-delete")).toBeNull();
+    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
   });
 
   it("按钮跟着 my_perms 走不是 role 字符串：READONLY + 显式 api:def:create → 新建回来", async () => {
@@ -474,7 +535,7 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
     expect(screen.getByTestId("api-new")).not.toBeNull();
-    expect(screen.queryByTestId("api-delete")).toBeNull();
+    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
   });
 });
 
@@ -760,6 +821,7 @@ describe("接口回收 409「被场景引用」（D86）", () => {
       </ConfigProvider>);
   }
   async function confirmRecycle() {
+    await openApiRowMenu();
     fireEvent.click(await screen.findByTestId("api-delete"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
   }
@@ -1347,7 +1409,7 @@ describe("把手行为补测（api-search / api-project / api-clear-selection / 
     const search = screen.getByTestId("api-search");
     // 把手是 type=search 的输入框本体（data-testid 挂在 Input.Search 上穿透到 input）
     expect(search.tagName).toBe("INPUT");
-    expect(search.getAttribute("placeholder")).toBe("搜索接口名或路径");
+    expect(search.getAttribute("placeholder")).toBe("搜索接口名/路径/标签/说明");
     expect(search.closest(".ant-input-search")).not.toBeNull();
     const base = h.listUrls.length;
     // ① 打字 = 零请求（这是与服务端契约最硬的一条腿：打字若仍本地过滤，行集当场就红）
@@ -1652,6 +1714,8 @@ describe("把手行为补测（api-search / api-project / api-clear-selection / 
     fireEvent.click(rowLinks()[0]);
     await screen.findByTestId("api-detail-drawer");
     fireEvent.click(screen.getByTestId("detail-tab-case"));
+    // CaseList 的行操作已合并成「运行 + ⋯」（2026-12-03 交互规范 §3）：转压测在菜单里，先展开
+    fireEvent.click(await screen.findByTestId("case-row-actions-more"));
     const btn = await screen.findByTestId("case-convert-perf-c1");
     fireEvent.click(btn);
     await screen.findByTestId("case-convert-case");
@@ -1896,6 +1960,7 @@ it("回收确认文案不再承诺「点名是哪些场景」（引用明细要 
       <MemoryRouter><ApiPage /></MemoryRouter>
     </ConfigProvider>);
   await screen.findByTestId("api-row");
+  await openApiRowMenu();
   fireEvent.click(screen.getByTestId("api-delete"));
   const dialog = await screen.findByRole("dialog");
   // 新句整串钉死：把 removeDef 的 content 改回旧文案（或任意删掉 scenario:read 半句）都红
@@ -2026,7 +2091,9 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     await waitFor(() => expect(recycledCalls()).toBe(1));
     dfd.resolve(ok({ items: [def({ id: "d9", name: "被回收的接口", status: "recycled" })],
     next_cursor: null }));
-    await waitFor(() => expect(screen.getByTestId("api-purge")).not.toBeNull());
+    await waitFor(() => expect(screen.getByTestId("api-row-actions-more")).not.toBeNull());
+    await openApiRowMenu();
+    expect(screen.getByTestId("api-purge")).not.toBeNull();
     expect(screen.getByTestId("api-restore")).not.toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
   });
@@ -2042,10 +2109,18 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
       def({ id: "d-real", name: "真回收接口", status: "recycled" }),
       def({ id: "d-mixed", name: "混进来的活接口", status: "complete" }),
     ], next_cursor: null }));
-    await waitFor(() => expect(screen.getByTestId("api-purge")).not.toBeNull());
-    expect(within(rowTr("d-real")).queryByTestId("api-purge")).not.toBeNull();
-    expect(within(rowTr("d-mixed")).queryByTestId("api-purge")).toBeNull();
-    expect(within(rowTr("d-mixed")).queryByTestId("api-restore")).toBeNull();
+    await waitFor(() => expect(screen.getAllByTestId("api-row-actions-more").length).toBe(2));
+    await openApiRowMenu(rowTr("d-real"));
+    // 菜单渲染在 portal 里，不在行内；按「当前可见的那一层」取。
+    const menus1 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")];
+    const realMenu = menus1[menus1.length - 1];
+    expect(within(realMenu as HTMLElement).getByTestId("api-purge")).not.toBeNull();
+    await openApiRowMenu(rowTr("d-mixed"));
+    const menus2 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")];
+    const mixedMenu = menus2[menus2.length - 1];
+    expect(within(mixedMenu as HTMLElement).queryByTestId("api-purge")).toBeNull();
+    expect(within(mixedMenu as HTMLElement).queryByTestId("api-restore")).toBeNull();
+    expect(within(mixedMenu as HTMLElement).getByTestId("api-delete")).not.toBeNull();
     expect(within(rowTr("d-mixed")).getByTestId("api-detail")).not.toBeNull();
   });
 
@@ -2058,7 +2133,7 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await waitFor(() => expect(document.querySelector(".ant-table-placeholder")).not.toBeNull());
     const emptyDesc = () => document
-      .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+      .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
     expect(emptyDesc()).toContain("还没有接口");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(recycledCalls()).toBe(1)); // 已在途
@@ -2080,7 +2155,7 @@ describe("D134 空态按真实筛选态归因（api.tsx）", () => {
     return { id, parent_id: null, name, sort: 0, status: "normal", count: 0, children: [] };
   }
   const emptyDesc = () => document
-    .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+    .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
   async function selectModule(name: string): Promise<void> {
     const title = await waitFor(() => {
       const t = Array.from(document.querySelectorAll(".ant-tree-title"))
@@ -2203,7 +2278,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
   }
   const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
   const emptyDesc = () => document
-    .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+    .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
   /** 从条件条进面板（条件已生效时入口上写的是摘要，testid 不变）。 */
   const clearBtn = () => screen.getByTestId("lt-clear");
 
@@ -2255,7 +2330,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
 
   // 默认视图的列集：9 列 1058px 装进 1680 窗口下 1124 的容器（账在 api.columns.contract.test.ts）。
   // 这条同时把「藏 ≠ 删」钉死：被藏的 6 列全在列设置里，勾一下就回来了。
-  it("默认视图：藏 6 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
+  it("默认视图：藏 8 列把「操作」留在屏内，藏的都还在列设置里勾得回来", async () => {
     localStorage.removeItem("tp.listCols.api");   // 演「从没设过」
     mockPage([def({ description: "查询订单详情" })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
@@ -2264,9 +2339,9 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(thead()).toContain("最近结果");
     // 操作列 title 是空串（表头不写字），只能按「头条 = 选择列 + 9 列」和行里的按钮认；
     // 「装得下、不用横滚」这半句 jsdom 量不了，由 api.columns.contract.test.ts 的表宽账钉。
-    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(10);
+    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     expect(screen.getByTestId("api-detail")).toBeTruthy();
-    for (const gone of ["标签", "描述", "用例结果", "取消", "创建时间", "更新时间"]) {
+    for (const gone of ["模块", "标签", "描述", "用例数", "用例结果", "取消", "创建时间", "更新时间"]) {
       expect(thead(), `默认视图不该有「${gone}」：15 列全开是 1800，横滚 676 才够得着操作`)
         .not.toContain(gone);
     }
@@ -2289,7 +2364,7 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
     // 勾选态 = 屏上真画的那几列：藏起来的 6 个框必须是未勾
     expect(labels.filter((_, i) => boxes[i].checked))
-      .toEqual(["接口", "方法", "模块", "状态", "负责人", "用例数", "用例通过率", "最近结果"]);
+      .toEqual(["接口", "方法", "状态", "负责人", "用例通过率", "最近结果"]);
 
     // 勾回来：描述立刻出现在表头（藏 ≠ 删）
     fireEvent.click(byLabel("描述"));
@@ -2301,9 +2376,10 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(screen.queryByTestId("api-method")).toBeNull();
     expect(thead()).toContain("状态");
     // 偏好落工具条这一套的键（useColumnPrefs 写盘）；键在即「设置被记住」接上了
-    const saved = localStorage.getItem("tp.listCols.api") ?? "";
-    expect(saved).toContain("method");
-    expect(saved).not.toContain("desc");            // 刚勾回来的那列不再算隐藏
+    const saved = JSON.parse(localStorage.getItem("tp.listCols.api") ?? "{}") as { hidden?: string[] };
+    expect(saved.hidden).toContain("method");
+    // 刚勾回来的那列不再算隐藏（order 里当然还有它，那是列序不是显隐）。
+    expect(saved.hidden).not.toContain("desc");
   });
 
   it("D276 用例规模批量：一次请求带回三列；失败画「—」不画 0", async () => {

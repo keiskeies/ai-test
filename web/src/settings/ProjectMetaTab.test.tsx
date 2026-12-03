@@ -79,6 +79,12 @@ function renderTab(canWrite = true): void {
     canDelete={canWrite} canSaveView={canWrite} canDeleteView={canWrite} />);
 }
 
+/** 模板行操作 = 编辑 + ⋯：设默认/复制到项目/删除要先展开菜单。 */
+async function openTemplateMenu(index = 0): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("pm-template-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("pm-template-copy-to")).toBeTruthy());
+}
+
 describe("模板与字段", () => {
   it("渲染模板/字段列表", async () => {
     renderTab();
@@ -131,6 +137,9 @@ describe("模板与字段", () => {
     await waitFor(() => expect(screen.getByText("严重程度")).toBeTruthy());
     expect(screen.queryByTestId("pm-field-new")).toBeNull();
     expect(screen.queryByTestId("pm-template-new")).toBeNull();
+    // 没有写位时连 ⋯ 都不该出现——否则「菜单文字不在 DOM」是菜单压根没展开造成的假绿。
+    expect(screen.queryAllByTestId("pm-template-row-actions-more")).toHaveLength(0);
+    expect(screen.queryAllByTestId("pm-field-row-actions-more")).toHaveLength(0);
     expect(screen.queryByText("编辑")).toBeNull();
     expect(screen.queryByText("删除")).toBeNull();
   });
@@ -160,8 +169,7 @@ describe("模板与字段", () => {
     renderTab();
     await waitFor(() => expect(screen.getByText("系统默认（缺陷）")).toBeTruthy());
 
-    const sel = screen.getAllByTestId("lt-view")[0];
-    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getAllByTestId("lt-view")[0]);
     fireEvent.click(await screen.findByText("只看系统模板"));
 
     await waitFor(() => {
@@ -224,6 +232,7 @@ describe("D346 模板跨项目复制", () => {
   it("点「复制到项目」→ 选目标 → POST /templates/copy 带源/目标/模板 id", async () => {
     renderTab();
     await waitFor(() => expect(screen.getByText("系统默认（缺陷）")).toBeTruthy());
+    await openTemplateMenu();
     fireEvent.click(screen.getAllByTestId("pm-template-copy-to")[0]);
     await waitFor(() => expect(screen.getByTestId("pm-template-copy-modal")).toBeTruthy());
     // 目标项目下拉里选「目标项目」

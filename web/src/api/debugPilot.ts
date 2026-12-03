@@ -1,12 +1,15 @@
 // 蓝图 §11.4.4 / docs/2026-11-13-ai-test-platform-design.md:1426
 // 「接口/用例详情 | 编辑器空态『口述生成请求体』; 调试失败 → 『让 Pilot 分析』(带响应体)」
 // 本文件只实现后半句，且走 D84 的「诚实切片」口径：拼好的草稿经
-// nav("/bench", { state: { pilotDraft } }) 预填进 Pilot 输入框，人过目后自己按发送。
+// 悬浮窗的 seedDraft(text) 预填进 Pilot 输入框，人过目后自己按发送。
 // 不自动发、不建会话、不给 MessageIn 加 context 字段（那半截待业主裁）。
 // 前半句「口述生成请求体」本轮没做，账记在 1G 计划里，不在这里假称完成。
 // 本模块不 import antd、不 import react-router：它是 src/api/debugPilot.test.ts
 // （node 环境，无 DOM）能跑的前提——一个 message.info 就够把纯逻辑单测炸在
 // `document is not defined`。提示语属渲染层，在 DebugPanel 的按钮里。
+// 2026-12-04 悬浮窗改版：seedDraft 属 agent/store（它 import 了 antd 的 message），
+// 所以这里照旧不引它，仍由调用方把 seedDraft 作为参数注入 —— 纯逻辑模块的依赖面
+// 与改版前一样干净，node 环境的前提没被这次搬家悄悄换掉。
 import type { DebugResult } from "./DebugPanel";
 
 /** 与 reportDetail.tsx:70 / adbDevices.tsx:96 同一个上限：后端 MessageIn.content max_length=20000。 */
@@ -95,14 +98,15 @@ export function buildDebugPilotDraft(
 const NOTE_BUDGET = 64;
 
 /**
- * 发送端唯一的动作：拼稿 → 交 nav。nav 由调用方注入（生产传 useNavigate()，单测传 spy），
- * 所以「预填不偷发」这一类断言不需要 Router、也不需要 DOM 就能钉。
+ * 发送端唯一的动作：拼稿 → 交 seedDraft。seedDraft 由调用方注入（生产传
+ * `usePilot.getState().seedDraft`，单测传 spy），所以「预填不偷发」这一类断言
+ * 不需要 Router、也不需要 DOM 就能钉。它只做「开窗 + 填框」，发送永远在人手里。
  */
 export function askPilotAboutDebug(
   subject: string,
   r: DebugResult,
-  nav: (to: string, opts?: { state?: unknown }) => void,
+  seedDraft: (text: string) => void,
   requestLine?: string | null,
 ): void {
-  nav("/bench", { state: { pilotDraft: buildDebugPilotDraft(subject, r, requestLine) } });
+  seedDraft(buildDebugPilotDraft(subject, r, requestLine));
 }

@@ -103,10 +103,22 @@ function mockBackend(items = ITEMS, opts: { listFails?: boolean } = {}) {
 }
 
 /** 弹层离开动画在 jsdom 不保证完成：用 querySelectorAll + find 取「目标那一条」，
- *  不吃上一个气泡可能残留的旧节点。 */
+ *  不吃上一个弹层可能残留的旧节点。
+ *  二确从 Popconfirm 换成 Modal.confirm（§3.1 行操作只剩主操作）：口径不变，
+ *  仍是「标题点名对象 + 正文说清这一刀的后果」，所以 title 与 content 拼成一句读。 */
 function popTitles(): string[] {
-  return Array.from(document.querySelectorAll(".ant-popconfirm-title"))
-    .map((el) => el.textContent ?? "");
+  return Array.from(document.querySelectorAll(".ant-modal-confirm-title")).map((el) => {
+    const body = el.parentElement ?? el;
+    return (el.textContent ?? "") + " " + (body.querySelector(".ant-modal-confirm-content")?.textContent ?? "");
+  });
+}
+
+/** Modal.confirm 页脚钮序 [取消][删除]；两 CJK 字被 antd 空格化，按文本认 ok。 */
+function confirmOk(): HTMLButtonElement {
+  const btn = Array.from(document.querySelectorAll<HTMLButtonElement>(".ant-modal-confirm-btns button"))
+    .find((b) => /^删\s*除$/.test((b.textContent ?? "").trim()))!;
+  expect(btn, "二确弹窗缺少「删除」确认钮").toBeTruthy();
+  return btn;
 }
 
 function toastText(): string {
@@ -192,9 +204,9 @@ describe("ds-held：scenario_held 锁标记与删除后果（:111/:120）", () =
     expect(within(rows[0]).queryByTestId("ds-held")).toBeNull();
     expect(rows[0].textContent).toContain("订单参数");
 
-    // 锁的用户可见后果：held 行的删除气泡换文案——明说「现在删不掉」（徽标 0 也不说谎）；
+    // 锁的用户可见后果：held 行的二确换文案——明说「现在删不掉」（徽标 0 也不说谎）；
     // 按钮不被前端吞掉，确认仍发 delete POST（真正拦下的是后端 409）。
-    expect(popTitles()).toHaveLength(0); // 没点开前没有气泡
+    expect(popTitles()).toHaveLength(0); // 没点开前没有二确弹层
     const delBtns = screen.getAllByTestId("ds-del");
     expect(delBtns).toHaveLength(2);
     fireEvent.click(delBtns[1]);
@@ -203,8 +215,8 @@ describe("ds-held：scenario_held 锁标记与删除后果（:111/:120）", () =
     ).toBe(true));
     const postCount = () => calls.filter((c) => c.method === "POST" && c.url.includes("/delete")).length;
     expect(postCount()).toBe(0); // 没确认就一条 delete 都没有
-    // 气泡钮序：[取消][删除]（ok 在右，antd Popconfirm 结构）
-    fireEvent.click(document.querySelector(".ant-popconfirm-buttons")!.querySelectorAll("button")[1]!);
+    // 二确钮序：[取消][删除]（Modal.confirm 页脚），按文本取 ok
+    fireEvent.click(confirmOk());
     await waitFor(() => expect(postCount()).toBe(1));
     const body = calls.find((c) => c.url.includes("/datasets/d2/delete"))!.body as Record<string, unknown>;
     expect(body).toEqual({ project_id: "p1" }); // 删的是 d2，body 带 project_id

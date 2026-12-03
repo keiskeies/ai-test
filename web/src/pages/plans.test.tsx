@@ -1,10 +1,12 @@
 // 测试计划列表页（D183 步 6a）组件测试。fetch 全 mock，同 schedules.test.tsx 手法。
 // 这份文件防的谎，逐条编号：
 // ① 无 testplan:plan:read → 表格压根不渲染、列表请求压根不发（不演假空表）；
-// ② 写钮缺位一律不渲染（不是禁用）：无 :create 没有[新建]，无 :update/:delete/:manage 行内钮不在；
+// ② 写动作缺位一律不渲染（不是禁用）：无 :create 没有[新建]；无 :update/:delete/:manage 时
+//    行内 ⋯ 连展开把手都不出现（RowActions 空 items 不画 ⋯）——所以「菜单项不在 DOM」必须
+//    配一条「把手不在 DOM」的断言，否则菜单没展开也会让前者恒真；
 //    归档走 **:manage**——若实现拿 :update 当归档门，READONLY+update 的用例形状会露馅，
-//    所以归档钮的在场/缺席只按 :manage 断言（*:read 下必须不在，["*"] 下必须在）；
-// ③ 归档是终态：已归档行**没有**归档把手（后端 409 拒重复归档，摆把手=假门）；
+//    所以归档项的在场/缺席只按 :manage 断言（*:read 下必须不在，["*"] 下必须在）；
+// ③ 归档是终态：已归档行的 ⋯ 里**没有**归档项（后端 409 拒重复归档，摆把手=假门）；
 // ④ D275 起列表四列（状态/进度/通过率/用例数）来自**一次批量摘要** /plan-status-batch
 //    （与详情页 /status 同源）；逐行拉 /status 仍是禁止的 N+1；摘要失败画「—」+ 提示条，
 //    绝不把「没取到」画成 0；
@@ -22,6 +24,9 @@
 // ⑫ 时间只走 fmtTime（+08:00 ISO → 上海墙钟逐字对，slice/toLocaleString 变异会红）；
 // ⑬ 行名**是链接**（6b 落地 /plans/:id 路由后与名称列同批翻）：6a 当初钉「不可点」防的是
 //    catch-all 静默弹回工作台；路由真落地后这条钉「点了真去 /plans/p1」——两头不许只改一边。
+// ⑭ 2026-12-03 交互规范：行操作合并成「打开 + ⋯」（§3），首屏列收到 8 格（§7）。列渲染类
+//    用例靠 beforeEach 那份「全不隐藏」的偏好跑（演用户把列都勾回来了），列设置那条单独
+//    清键演「从没设过」——两边都要钉，否则只改一边就把「面板与表头不一致」放过去。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -224,6 +229,9 @@ afterEach(cleanup);
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // 2026-12-03 交互规范 §7：计划列表 P2 列默认收进「更多列」（首屏 8 格）。本文件大量用例
+  // 验的正是这些列的渲染，显式写一份「全不隐藏」的偏好（等价于用户把所有列勾了回来）。
+  localStorage.setItem("tp.listCols.plan", JSON.stringify({ hidden: [] }));
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
@@ -234,9 +242,10 @@ function renderPage(entry = "/plans"): void {
   render(<MemoryRouter initialEntries={[entry]}><PlansPage /></MemoryRouter>);
 }
 
-/** 表内行 id（按行名链接 testid 认行，比数 tr 稳）。 */
+/** 表内行 id（按行名链接 testid 认行，比数 tr 稳）。必须限定 `a`：操作列容器
+ *  的 testid 是 plans-row-actions，光按前缀匹配会把那一格行把手自己认成一条计划。 */
 function shownPlanRows(): string[] {
-  return Array.from(document.querySelectorAll("[data-testid^='plans-row-']"))
+  return Array.from(document.querySelectorAll("a[data-testid^='plans-row-']"))
     .map((n) => (n.getAttribute("data-testid") ?? "").replace("plans-row-", ""));
 }
 function listReqs(): typeof calls {
@@ -248,6 +257,15 @@ async function renderSettled(): Promise<void> {
   await waitFor(() => expect(shownPlanRows().length).toBeGreaterThan(0));
   await new Promise((r) => setTimeout(r, 300));
   expect(listReqs()).toHaveLength(1);
+}
+
+/** 行操作合并为「打开 + ⋯」（2026-12-03 §3）：编辑/复制/归档/删除都在展开菜单里，
+ *  点之前先打开那一行的菜单。菜单项 testid 嵌了行 id，所以靶子写全 = 顺带钉住
+ *  「展开的是这一行的菜单」而不是别条残留的浮层。 */
+async function openRowMenu(index: number, testId: string): Promise<void> {
+  const handles = await screen.findAllByTestId("plans-row-actions-more");
+  fireEvent.click(handles[index]);
+  await waitFor(() => expect(screen.getByTestId(testId)).toBeTruthy());
 }
 
 /** 页码一律走类选择器：AntD 在两汉字按钮里插空格，文本断言不可用。 */
@@ -295,12 +313,15 @@ describe("权限门", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(listReqs()).toHaveLength(1); // 回路在：load 依赖里塞回它写的 state → 这里红
     expect(screen.queryByTestId("plans-create")).toBeNull();
+    // 四个写动作现在住在 ⋯ 里：RowActions 在 items 为空时连展开把手都不渲染，所以这里
+    // 钉把手缺席——否则「菜单压根没展开」会让下面四条 null 变成恒真（测不到权限门）。
+    expect(screen.queryByTestId("plans-row-actions-more")).toBeNull();
     expect(screen.queryByTestId("plans-edit-p1")).toBeNull();
     expect(screen.queryByTestId("plans-copy-p1")).toBeNull(); // D208：复制与新建同门（:create）
     expect(screen.queryByTestId("plans-archive-p1")).toBeNull(); // :manage 缺位 → 不渲染（非禁用）
     expect(screen.queryByTestId("plans-remove-p1")).toBeNull();
-    // 正对照：不是整块操作列没了——编辑钮的缺席和「操作列压根没渲染」得区分开：
-    // 有 :read 有行、表格在（shownPlanRows 已证），按钮由权限而非渲染缺失。
+    // 正对照：不是整块操作列没了——读动作「打开」仍在，写钮的缺席由权限而非渲染缺失造成。
+    expect(screen.getByTestId("plans-open-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-table")).not.toBeNull();
   });
 
@@ -309,13 +330,17 @@ describe("权限门", () => {
     renderPage();
     await waitFor(() => expect(shownPlanRows()).toEqual(["p1", "p2"]));
     expect(screen.getByTestId("plans-create")).not.toBeNull();
+    // 主操作常驻（不折叠），四个次要动作在 ⋯ 里按 修改 → 危险 排；先展开 p1 的菜单再断在场。
+    expect(screen.getByTestId("plans-open-p1")).not.toBeNull();
+    await openRowMenu(0, "plans-edit-p1");
     expect(screen.getByTestId("plans-edit-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-copy-p1")).not.toBeNull(); // D208
     expect(screen.getByTestId("plans-archive-p1")).not.toBeNull();
     expect(screen.getByTestId("plans-remove-p1")).not.toBeNull();
-    // p2 已归档：归档钮不存在（后端对已归档再归档 409——点了必失败的把手就是假门）
+    // p2 已归档：归档项不进菜单（后端对已归档再归档 409——点了必失败的把手就是假门），
+    // 但删除照在（归档 ≠ 只读，后端 DELETE 不拦归档件）。
+    await openRowMenu(1, "plans-remove-p2");
     expect(screen.queryByTestId("plans-archive-p2")).toBeNull();
-    // 但删除对已归档行照在（归档 ≠ 只读，后端 DELETE 不拦归档件）
     expect(screen.getByTestId("plans-remove-p2")).not.toBeNull();
   });
 });
@@ -324,6 +349,7 @@ describe("D208 复制计划", () => {
   it("点击复制发 POST /plans/{id}/copy（body 只有 project_id）、回显后端生成的名并重取列表", async () => {
     mockBackend();
     await renderSettled();
+    await openRowMenu(0, "plans-copy-p1");
     fireEvent.click(screen.getByTestId("plans-copy-p1"));
     await waitFor(() => expect(
       calls.filter((c) => c.method === "POST" && c.url.includes("/plans/p1/copy"))).toHaveLength(1));
@@ -338,6 +364,8 @@ describe("D208 复制计划", () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend();
     await renderSettled();
+    // 两行都没有写位 → 连 ⋯ 都不渲染（RowActions 空 items 不摆空把手），复制项自然不在。
+    expect(screen.queryAllByTestId("plans-row-actions-more")).toHaveLength(0);
     expect(screen.queryByTestId("plans-copy-p1")).toBeNull();
     expect(screen.queryByTestId("plans-copy-p2")).toBeNull();
   });
@@ -478,20 +506,26 @@ describe("D212 计划列表高级搜索 / 列设置", () => {
   });
 
   it("列设置勾掉「描述」只藏那一列（其余表头原样）", async () => {
-    localStorage.clear();
+    localStorage.clear(); // 演「从没设过偏好」：首屏按列定义上的 defaultHidden 收（§7 的 8 格）
     mockBackend();
     await renderSettled();
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("描述");
+    expect(thead()).not.toContain("描述");
+    expect(thead()).toContain("通过率");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["名称", "描述", "标签", "状态", "进度", "通过率", "用例数", "测试阶段",
       "责任人", "计划开始", "计划结束", "实际开始", "实际结束", "归档", "创建时间", "更新时间"]);
+    // 面板与表头必须同步动两次（勾上→出现、再勾掉→消失）：只改一边就是「面板能勾、
+    // 表头不动」的假把手，而 defaultHidden 的清单与列定义正是最容易漂移的一对。
+    fireEvent.click(boxes[labels.indexOf("描述")]);
+    await waitFor(() => expect(thead()).toContain("描述"));
+    expect(thead()).toContain("通过率");
     fireEvent.click(boxes[labels.indexOf("描述")]);
     await waitFor(() => expect(thead()).not.toContain("描述"));
-    expect(thead()).toContain("归档");
+    expect(thead()).toContain("通过率");
   });
 });
 
@@ -596,7 +630,7 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
   it("编辑：预填原样回传——PATCH body 逐字段 {project_id,name,description}（回填断了会把描述静默洗没）", async () => {
     mockBackend();
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("plans-edit-p1")).not.toBeNull());
+    await openRowMenu(0, "plans-edit-p1");
     fireEvent.click(screen.getByTestId("plans-edit-p1"));
     const nameEl = await screen.findByTestId("plan-field-name");
     // 正对照：回填真的发生（值来自行数据），否则「保存洗掉描述」的变异在这先红
@@ -629,7 +663,7 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
         account: "lisi", name: "李四" }],
     });
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("plans-edit-p1")).not.toBeNull());
+    await openRowMenu(0, "plans-edit-p1");
     // 列表列：阶段/责任人来自行数据，未填的两个时刻画「—」
     expect(screen.getByTestId("plans-stage").textContent).toBe("系统测试");
     expect(screen.getByTestId("plans-owner").textContent).toBe("李四");
@@ -670,7 +704,7 @@ describe("归档 / 删除（终态与级联都是后端口径，按钮只按权�
   it("归档：确认文案说终态无反归档；POST /plans/p1/archive body 恰好 {project_id}；行翻成已归档", async () => {
     mockBackend();
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("plans-archive-p1")).not.toBeNull());
+    await openRowMenu(0, "plans-archive-p1");
     fireEvent.click(screen.getByTestId("plans-archive-p1"));
     const okBtn = await screen.findByTestId("plans-archive-ok");
     expect(document.body.textContent).toContain("没有反归档入口"); // 确认框与后端行为一致
@@ -679,16 +713,18 @@ describe("归档 / 删除（终态与级联都是后端口径，按钮只按权�
       (c) => c.method === "POST" && c.url.endsWith("/plans/p1/archive"))).toBe(true));
     const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/archive"))!;
     expect(c.body).toEqual({ project_id: "p1" });
-    // 响应行（archived:true）落表：p1 的徽标翻「已归档」，且 p1 的归档把手消失（终态）
+    // 响应行（archived:true）落表：p1 的徽标翻「已归档」
     await waitFor(() => expect(
       screen.getAllByTestId("plans-archived-tag").map((n) => n.textContent)).toEqual(["已归档", "已归档"]));
+    // 且 p1 的归档项从菜单里消失（终态）。菜单项在展开的浮层里，重开一次才断得到当前这一版。
+    await openRowMenu(0, "plans-remove-p1");
     expect(screen.queryByTestId("plans-archive-p1")).toBeNull();
   });
 
   it("删除：DELETE 带 JSON body {project_id}（后端从 body 读）；行下桌", async () => {
     mockBackend();
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("plans-remove-p1")).not.toBeNull());
+    await openRowMenu(0, "plans-remove-p1");
     fireEvent.click(screen.getByTestId("plans-remove-p1"));
     fireEvent.click(await screen.findByTestId("plans-delete-ok"));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/plans/p1"))).toBe(true));
@@ -918,6 +954,7 @@ describe("D285 计划标签", () => {
   it("编辑预填标签并整单回传 → PATCH body.tags 是完整数组", async () => {
     mockBackend({ fixedItems: [plan("p1", { tags: ["旧标签"] })], fixedTotal: 1 });
     await renderSettled();
+    await openRowMenu(0, "plans-edit-p1");
     fireEvent.click(screen.getByTestId("plans-edit-p1"));
     await screen.findByTestId("plan-field-tags");
     expect(screen.getByTestId("plan-field-tags").textContent).toContain("旧标签");

@@ -23,6 +23,7 @@ vi.mock("react-router-dom", async (importOriginal) => ({
   useNavigate: () => navSpy,
 }));
 import CommandPalette from "./CommandPalette";
+import { useCommandActions } from "../shared/commandActions";
 import { useAuth } from "../auth/store";
 import type { ProjectOut } from "../auth/store";
 import type { SearchAssetItem } from "../api/search";
@@ -707,5 +708,20 @@ describe("W3 浮层焦点契约", () => {
     );
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
+  });
+});
+
+describe("当前页操作（2026-12-03 交互规范 §10）", () => {
+  it("页面注册的动作出现在面板里，点击执行并关窗；无匹配关键词时随搜索隐藏", async () => {
+    const run = vi.fn();
+    useCommandActions.getState().setActions([{ id: "new-api", label: "新建接口", hint: "N", run }]);
+    render(<Harness />);
+    await typeKw("新建");
+    const action = await screen.findByTestId("palette-action");
+    expect(action.textContent).toContain("新建接口");
+    fireEvent.click(action);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("palette-overlay")).toBeNull();
+    useCommandActions.getState().clear();
   });
 });

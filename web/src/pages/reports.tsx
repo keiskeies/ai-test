@@ -10,6 +10,9 @@ import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
+import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportRow } from "../api/report";
@@ -19,7 +22,7 @@ import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import { pctAttr, ratePctNum } from "../shared/passRate";
@@ -66,13 +69,16 @@ function daysAgoIso(days: number): string {
 
 // D215：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
 // 表头不动」的假把手——reports.test.tsx 的列设置用例钉这一环）。
+// 2026-12-03 交互规范 §7：首屏含操作列 ≤8 → 「步骤 / 耗时」默认收起（通过率环已经
+// 把「这次跑得怎么样」说完了，规模与毫秒数是钻细节时才要看的第二眼）。两处都要写
+// defaultHidden，只写列不写这里 = 列设置勾不到，只写这里不写列 = 面板与表头各说一套。
 const REPORT_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "对象" },
   { key: "trigger", label: "触发" },
   { key: "status", label: "结果" },
   { key: "pass", label: "通过率" },
-  { key: "steps", label: "步骤" },
-  { key: "elapsed", label: "耗时" },
+  { key: "steps", label: "步骤", defaultHidden: true },
+  { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境" },
   { key: "creator", label: "执行人" },
   { key: "time", label: "开始时间" },
@@ -193,7 +199,7 @@ function ReportsWorkbench() {
     created_by: creatorOpts,
   }), [envs, creatorOpts]);
 
-  const cols: ColumnsType<ReportRow> = applyColumnPrefs([
+  const cols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
     { title: "对象", dataIndex: "subject_name", key: "name", render: (v: string, r) => (
       // D141：ReportListItemOut.subject_name 是 str（report_services.py `class ReportListItemOut` = 52），
       // 旧兜底「…已删除」类型上进不来、语义也是假的，删。
@@ -209,20 +215,30 @@ function ReportsWorkbench() {
       } },
     { title: "结果", dataIndex: "status", key: "status", width: 104, render: (v: string) => {
         const m = vocabMeta(STATUSES, v);
-        return <Tag data-testid="report-status" color={m.color}>{m.label}</Tag>;
+        return <StatusDot testId="report-status" tone={toneOfTagColor(m.color)}>{m.label}</StatusDot>;
       } },
-    { title: "通过率", dataIndex: "pass_rate", key: "pass", width: 92, render: (v: number | null) => <PassRing rate={v} /> },
-    { title: "步骤", key: "steps", width: 72, render: (_, r) => (
+    // 数字列右对齐 + 等宽：92/100/7 三种位数混排时，左对齐会让小数点逐行漂移。
+    { title: "通过率", dataIndex: "pass_rate", key: "pass", width: 92, align: "right",
+      render: (v: number | null) => <PassRing rate={v} /> },
+    { title: "步骤", key: "steps", width: 72, align: "right", defaultHidden: true, render: (_, r) => (
       // stats.total = 顶层步骤数（§11.4.15 的「步骤」列口径：看规模，不是叶子计数）
       <Typography.Text data-testid="report-steps" className="tp-mono">
         {typeof r.stats?.total === "number" ? r.stats.total : "—"}
       </Typography.Text>) },
-    { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed", width: 92, render: (v: number | null) => (
-      <Typography.Text className="tp-text-sm">{v == null ? "—" : v + " ms"}</Typography.Text>) },
+    { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed", width: 92, align: "right",
+      defaultHidden: true, render: (v: number | null) => (
+      <Typography.Text className="tp-text-sm tp-num">{v == null ? "—" : v + " ms"}</Typography.Text>) },
     { title: "环境", dataIndex: "env_name", key: "env", width: 104, render: (v: string | null) => v ?? "—" },
     { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? "—" },
     { title: "开始时间", dataIndex: "started_at", key: "time", width: 168, render: (v: string | null) => (
       <Typography.Text className="tp-text-sm" data-testid="report-time">{fmtTime(v) ?? "—"}</Typography.Text>) },
+    // 行操作（2026-12-03 交互规范 §3）：报告没有行内写操作（后端无删除端点，见文件头
+    // 诚实条款），所以只有一个主操作「打开」、不画 ⋯。行本身仍可点/双击进详情，
+    // 这枚钮是给「用键盘/鼠标明确点一下」的人的第二个入口。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+      <RowActions testId="reports-row-actions"
+        primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }} />
+    ) },
   ], colPref);
 
   return (
@@ -233,6 +249,7 @@ function ReportsWorkbench() {
       <ListToolbar
         projectId={pid} viewType="report"
         filter={advFilter} onFilterChange={patchAdv}
+        quickSearch
         valueOptions={filterValueOptions}
         allColumns={REPORT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={can(perms, "search:view:create")}
@@ -283,15 +300,23 @@ function ReportsWorkbench() {
       </>)}>
       <AdminTable<ReportRow>
           rowKey="id" loading={loading} columns={cols} dataSource={items}
-          pagination={false} scroll={{ x: 1080 }}
+          // 表宽现算（交互规范 §7）：默认收了两列后写死的 1080 会把多出的那一截灌进
+          // 唯一没有宽的「对象」列，藏列等于白藏；0 = 本页没有勾选列，200 是对象列的下限。
+          pagination={false} scroll={{ x: columnsScrollX(cols, 0, 200) }}
           onRow={(r) => ({
             "data-testid": "reports-row", "data-trigger": r.trigger,
             style: { cursor: "pointer" },
             onClick: () => nav("/reports/" + r.id),
           } as React.HTMLAttributes<HTMLTableRowElement> & { "data-trigger": string })}
-          locale={{ emptyText: failed
-            ? "暂时取不到报告"
-            : f.includeDebug ? "这个条件下还没有报告——跑一次场景就有了" : "还没有报告（调试运行默认不显示，右上角「含调试」可看）" }}
+          locale={{ emptyText: failed ? (
+            /* 三态各有各的语气（§6.5）：取不到 ≠ 没有——这句必须只说「取不到」，
+               与上方 reports-failed 警告同义，不许混进下面两条「确实没有」的文案。 */
+            <EmptyState variant="error" title="暂时取不到报告" />
+          ) : (
+            <EmptyState variant={quickActive > 0 ? "filtered" : "first"}
+              title={f.includeDebug ? "这个条件下还没有报告——跑一次场景就有了"
+                : "还没有报告（调试运行默认不显示，右上角「含调试」可看）"} />
+          ) }}
           cardFooter={(total === null ? undefined : (
             // 页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
             // total 缺键时 ListPager 自己不渲染，这里的壳也要跟着撤——否则卡底只剩一条分隔线。

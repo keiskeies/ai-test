@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  Alert, Button, Input, Select, Space, Spin, Table, Tag, Typography, message,
+  Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -28,6 +28,8 @@ import AutomationLinks from "../ui/AutomationLinks";
 import EditorField from "../ui/EditorField";
 import { fmtTime } from "../shared/timefmt";
 import { flattenModules } from "./functionalCases";
+import ScrollArea from "../ui/ScrollArea";
+import { SkeletonDetail } from "../ui/Skeleton";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 type MemberRow = { user_id: string; account: string | null; name: string | null };
@@ -152,7 +154,7 @@ function Detail({ id }: { id: string }) {
     setSteps((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
   }
 
-  if (loading) return <Spin style={{ display: "block", margin: "20vh auto" }} />;
+  if (loading) return <SkeletonDetail rows={5} />;
   if (err || !row) {
     return <Alert type="error" showIcon data-testid="fc-detail-load-error"
       message="用例详情没取到" description={err ?? "用例不存在或已删除"} />;
@@ -209,9 +211,12 @@ function Detail({ id }: { id: string }) {
         </Typography.Text>
       </Space>
 
+      {/* 两栏共用一条滚动轴（C3）：整块只在右栏之外滚，主栏与侧栏不会各滚各的。
+          用 ScrollArea 而不是裸 div：滚动阴影 + 底部渐隐在这里最有意义——侧栏比主栏长时，
+          到底了要看得出来。 */}
+      <ScrollArea fill label="用例内容与从属数据" testId="fcd-columns-wrap">
       <div data-testid="fcd-columns" style={{
-        flex: "1 1 auto", minHeight: 0, overflow: "auto",
-        display: "flex", gap: 12, alignItems: "flex-start",
+        display: "flex", gap: 12, alignItems: "flex-start", paddingRight: 4,
       }}>
         {/* ── 主栏：用例内容 + 各类从属数据（MS 详情的主区域） ── */}
         <div data-testid="fcd-main" style={{ flex: "1 1 auto", minWidth: 0 }}>
@@ -394,7 +399,7 @@ function Detail({ id }: { id: string }) {
           </div>
         </aside>
       </div>
-
+      </ScrollArea>
       {saveErr && <Alert type="error" showIcon style={{ marginTop: 12 }} message={saveErr} />}
       {canUpdate && (
         <div style={{ flex: "0 0 auto", display: "flex", justifyContent: "flex-end", paddingTop: 12 }}>

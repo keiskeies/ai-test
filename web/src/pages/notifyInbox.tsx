@@ -17,9 +17,10 @@
 //    点进去由详情页第 404 说「不存在」，比在列表里点不动更诚实。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Input, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { BellOutlined, ReloadOutlined } from "../ui/icons";
 import PageHead from "../ui/PageHead";
+import RowActions from "../ui/RowActions";
 import { fmtTime } from "../shared/timefmt";
 import { ApiErr } from "../api/client";
 import { deepLinkFor, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
@@ -37,12 +38,16 @@ export default function NotifyInboxPage() {
   const [size, setSize] = useState(20);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 快捷搜索：对象名 / 操作人。打字只动 kwDraft，提交才进 load 依赖（同接口页口径），
+  // 否则「登录缺陷」四个字会打出四条请求。
+  const [kwDraft, setKwDraft] = useState("");
+  const [kw, setKw] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const r = await notifyInboxApi.list({
-        status: tab === "ALL" ? undefined : tab, page, size,
+        status: tab === "ALL" ? undefined : tab, page, size, keyword: kw.trim() || undefined,
       });
       setRows(r.items);
       setTotal(r.total);
@@ -55,11 +60,11 @@ export default function NotifyInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [tab, page, size]);
+  }, [tab, page, size, kw]);
 
   useEffect(() => { void load(); }, [load]);
-  // 换页签回到第一页：留在第 3 页换过滤条件会得到一个空列表（筛选后可能只剩 1 页）。
-  useEffect(() => { setPage(1); }, [tab]);
+  // 换页签 / 换关键词都回第一页：停在第 3 页再收紧条件，用户得到的是一个空列表。
+  useEffect(() => { setPage(1); }, [tab, kw]);
 
   const afterWrite = useCallback((count: number) => {
     setUnread(count);       // 铃铛当场掉数
@@ -114,6 +119,14 @@ export default function NotifyInboxPage() {
       {err && <Alert data-testid="inbox-error" type="error" showIcon style={{ marginBottom: 12 }}
         message={err} action={<Button data-testid="inbox-retry" size="small" onClick={() => void load()}>重试</Button>} />}
       <Space style={{ marginBottom: 12 }} wrap>
+        <Input.Search data-testid="inbox-search" allowClear style={{ width: 220 }}
+          placeholder="搜索对象名 / 操作人" value={kwDraft}
+          onChange={(e) => {
+            setKwDraft(e.target.value);
+            // 清空即撤条件：框空了列表还筛着，是假控件
+            if (e.target.value === "" && kw) setKw("");
+          }}
+          onSearch={(v) => setKw(v.trim())} />
         <Button data-testid="inbox-read-all" icon={<BellOutlined />} onClick={() => void onReadAll()}>
           全部已读
         </Button>
@@ -159,16 +172,14 @@ export default function NotifyInboxPage() {
               : <Tag data-testid={`inbox-status-${v}`}>已读</Tag>),
           },
           {
-            title: "操作", dataIndex: "op", width: 150,
+            title: "", key: "ops", width: 96, fixed: "right",
             render: (_, row) => (
-              <Space>
-                {row.status === "UNREAD" && (
-                  <Button size="small" data-testid={`inbox-read-${row.id}`}
-                    onClick={() => void onRead(row)}>已读</Button>
-                )}
-                <Button size="small" danger data-testid={`inbox-del-${row.id}`}
-                  onClick={() => void onRemove(row)}>删除</Button>
-              </Space>
+              <RowActions testId="inbox-row-actions"
+                primary={row.status === "UNREAD"
+                  ? { label: "已读", testId: `inbox-read-${row.id}`, onClick: () => void onRead(row) }
+                  : undefined}
+                items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
+                  testId: `inbox-del-${row.id}`, onClick: () => void onRemove(row) }]} />
             ),
           },
         ]} />

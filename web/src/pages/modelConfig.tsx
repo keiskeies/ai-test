@@ -10,14 +10,15 @@
 //   · 模型行草稿带 id 的是原地更新，不带 id 的是新增，保存时整表提交（后端做新增/改/删）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Button, Checkbox, Divider, Empty, Input, InputNumber, Modal, Popconfirm, Segmented,
-  Select, Space, Switch, Tag, Tooltip, Typography, message,
+  Button, Checkbox, Divider, Empty, Input, InputNumber, Popconfirm, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
   ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, MenuOutlined, PlusOutlined,
   ReloadOutlined, RightOutlined, SearchOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ScrollArea from "../ui/ScrollArea";
+import EmptyState from "../ui/EmptyState";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import StateView from "../ui/StateView";
@@ -32,6 +33,7 @@ import {
 // （2026-11-26）拆成「一家厂商一张卡」后这份能力随老设置页 Tab 丢了——活页只剩手动勾选，
 // 后端 probe_result 仍照写（_model_out 塞进出参）但无人消费。挂回 /models 第二个视图。
 import ModelTab from "../settings/ModelTab";
+import ModalShell from "../ui/ModalShell";
 
 const KIND_LABEL: Record<ModelKind, string> = { CHAT: "对话", EMBEDDING: "向量", RERANK: "重排" };
 const KIND_TAG: Record<ModelKind, string> = { CHAT: "blue", EMBEDDING: "green", RERANK: "purple" };
@@ -348,8 +350,7 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
 
       <div className="tp-model-list">
         {rows.length === 0 && (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={"还没有" + KIND_LABEL[kind] + "模型：加一行，或用「获取可用模型」从网关拉"} />
+          <EmptyState compact title={"还没有" + KIND_LABEL[kind] + "模型：加一行，或用「获取可用模型」从网关拉"} />
         )}
         {rows.map((m, i) => (
           <ModelRow key={m.id ?? "new-" + i} m={m} kind={kind}
@@ -367,10 +368,10 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
         </Button>
       </div>
 
-      <Modal open={fetched !== null} centered width={620} title="可用模型"
+      <ModalShell open={fetched !== null} centered size="md" title="可用模型"
         okText={"添加选中（" + picked.length + "）"} cancelText="取消"
         onCancel={() => setFetched(null)} onOk={addPicked}>
-        <div style={{ maxHeight: 420, overflow: "auto" }}>
+        <ScrollArea maxHeight={420} label="可用模型清单" className="tp-modal-list">
           {(fetched ?? []).map((f) => (
             <label key={f.id} className="tp-fetched-row">
               <Checkbox checked={picked.includes(f.id)}
@@ -381,8 +382,8 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
               {f.owned_by ? <Typography.Text type="secondary" className="tp-text-sm">{f.owned_by}</Typography.Text> : null}
             </label>
           ))}
-        </div>
-      </Modal>
+        </ScrollArea>
+      </ModalShell>
     </div>
   );
 }
@@ -401,10 +402,10 @@ function PresetPicker({ open, onPick, onClose }: {
     })).filter((x) => x.items.length);
   }, [kw]);
   return (
-    <Modal open={open} centered width={720} footer={null} title="添加供应商" onCancel={onClose}>
+    <ModalShell open={open} centered size="lg" footer={null} title="添加供应商" onCancel={onClose}>
       <Input prefix={<SearchOutlined />} allowClear placeholder="搜厂商名（deepseek / qwen / ollama…）"
         value={kw} onChange={(e) => setKw(e.target.value)} style={{ marginBottom: 12 }} />
-      <div style={{ maxHeight: 460, overflow: "auto" }}>
+      <ScrollArea maxHeight={460} label="供应商预设清单" className="tp-modal-list">
         {groups.map(({ g, items }) => (
           <div key={g} style={{ marginBottom: 12 }}>
             <div className="tp-field-label">{PRESET_GROUP_LABEL[g]}</div>
@@ -419,9 +420,9 @@ function PresetPicker({ open, onPick, onClose }: {
             </div>
           </div>
         ))}
-        {!groups.length && <Empty description="没有匹配的厂商，用「OpenAI 兼容（自定义）」自己填" />}
-      </div>
-    </Modal>
+        {!groups.length && <EmptyState compact variant="filtered" title="没有匹配的厂商，用「OpenAI 兼容（自定义）」自己填" />}
+      </ScrollArea>
+    </ModalShell>
   );
 }
 

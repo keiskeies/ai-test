@@ -347,7 +347,7 @@ describe("详情页编排", () => {
     expect(alert.className).toContain("ant-alert-warning");
     expect(alert.querySelector(".ant-alert-icon")).not.toBeNull();
     expect(alert.textContent).toContain(
-      "后端回「不存在」：这条 ADB 用例已被回收或从未存在——以上方刚才的错误提示为准。");
+      "这条 ADB 用例不存在，可能已被删除。");
     // 404 腿不许顺带把「没取到」那条也画出来：两条分支各说各的失败类
     expect(screen.queryByTestId("adb-case-detail-failed")).toBeNull();
     // missing 是早退分支（:232 return）：整棵编辑器（壳内 meta/refs/步骤表）不得残留

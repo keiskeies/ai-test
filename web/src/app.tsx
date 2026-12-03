@@ -11,7 +11,6 @@ import { getToken } from "./api/client";
 import { useAuth } from "./auth/store";
 import LoginPage from "./pages/login";
 import Workbench from "./pages/workbench";
-import Bench from "./pages/bench";
 import ApiPage from "./pages/api";
 import DatasetsPage from "./pages/datasets";
 import RunsPage from "./pages/runs";
@@ -56,6 +55,8 @@ import TrackPage from "./pages/track";
 // D296：版本视图（按版本横切看五类资产规模，只读）
 import VersionViewPage from "./pages/versionView";
 import Shell from "./layout/shell";
+// Pilot 悬浮宿主：全局常驻，跨路由不断线（2026-12-04 从 /bench 路由改版而来）。
+import PilotDock from "./agent/float/PilotDock";
 
 // 画布页路由级懒加载：它静态引着 monaco/xyflow/elk（monaco chunk 4.5MB），
 // 直挂进 Routes 会让每个页面的首屏都背着它（vite.config 的 manualChunks 注释
@@ -105,7 +106,6 @@ const router = createHashRouter([
     element: <RequireAuth><Shell /></RequireAuth>,
     children: [
       { index: true, element: <Workbench /> },
-      { path: "bench", element: <Bench /> },
       { path: "api", element: <ApiPage /> },
       { path: "datasets", element: <DatasetsPage /> },
       { path: "runs", element: <RunsPage /> },
@@ -255,6 +255,10 @@ export default function App() {
     <ConfigProvider theme={theme} locale={zhCN} wave={{ disabled: true }}>
       <AntApp>
         <RouterProvider router={router} />
+        {/* Pilot 是全局悬浮宿主，不属于任何路由：切页面不打断它，关窗口不销毁会话。
+            放在 RouterProvider 之后、同一个 AntApp 里——它要用主题与 message 上下文，
+            但不能被 Shell 包着（被包着就会随路由卸载，那正是这次改版要消灭的）。 */}
+        <PilotDock />
       </AntApp>
     </ConfigProvider>
   );

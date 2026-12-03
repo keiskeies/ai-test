@@ -71,6 +71,8 @@ beforeEach(() => {
     }
     if (url.includes("/plugins?") && method === "GET") return resp(200, { items: [PLUG] });
     if (url.endsWith("/plugins") && method === "POST") return resp(201, { ...PLUG, id: "pl9", ...body });
+    // 三块登记面的删除都是 POST .../delete（行操作收进 ⋯ 之后照样得发出去）
+    if (url.endsWith("/delete") && method === "POST") return resp(200, { ok: true });
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
 });
@@ -78,6 +80,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const FULL = ["*"];
+
+/** 行操作合并成「编辑 + ⋯」（2026-12-03 §3）：菜单项不展开就不在 DOM 里，先点 ⋯。 */
+async function openRowMenu(prefix: string): Promise<void> {
+  fireEvent.click(screen.getByTestId(prefix + "-row-actions-more"));
+  await waitFor(() => expect(screen.getByTestId(prefix + "-del")).toBeTruthy());
+}
 
 describe("平台运维", () => {
   it("三块列表渲染：令牌只回末 4 位、插件恒「未装载」、资源池容量可见", async () => {
@@ -143,6 +151,32 @@ describe("平台运维", () => {
     });
   });
 
+  it("行操作：删除收在 ⋯ 里，三块各自打到自己那条 /delete", async () => {
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
+    await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
+    // 菜单没展开之前删除根本不在 DOM 里——危险项不再常驻行内，这条就是迁移本身
+    expect(screen.queryByTestId("si-del")).toBeNull();
+    for (const [prefix, url] of [
+      ["si", "/service-integrations/i1/delete"],
+      ["pool", "/resource-pools/p1pool/delete"],
+      ["plugin", "/plugins/pl1/delete"],
+    ] as const) {
+      await openRowMenu(prefix);
+      fireEvent.click(screen.getByTestId(prefix + "-del"));
+      await waitFor(() => expect(
+        calls.some((x) => x.method === "POST" && x.url.endsWith(url))).toBe(true));
+    }
+  });
+
+  it("行操作：编辑仍是主操作，一步直达编辑弹窗并回显原行", async () => {
+    render(<PlatformOpsAll projectId="p1" perms={FULL} />);
+    await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("si-edit"));
+    await waitFor(() => expect(screen.getByTestId("si-name")).toBeTruthy());
+    expect((screen.getByTestId("si-name") as HTMLInputElement).value).toBe("主仓库");
+    expect(screen.getByText("编辑服务集成")).toBeTruthy();
+  });
+
   it("READONLY（*:read）：三块列表都在，但没有任何写钮", async () => {
     render(<PlatformOpsAll projectId="p1" perms={["*:read"]} />);
     await waitFor(() => expect(screen.getByText("主仓库")).toBeTruthy());
@@ -152,6 +186,10 @@ describe("平台运维", () => {
     expect(screen.queryByTestId("plugin-new")).toBeNull();
     expect(screen.queryByText("编辑")).toBeNull();
     expect(screen.queryByText("删除")).toBeNull();
+    // 整列都有门禁：只读角色连 ⋯ 都不该出现——点开是个空菜单，等于骗人有一个动作。
+    expect(screen.queryByTestId("si-row-actions")).toBeNull();
+    expect(screen.queryByTestId("pool-row-actions")).toBeNull();
+    expect(screen.queryByTestId("plugin-row-actions")).toBeNull();
     expect((screen.getByTestId("si-toggle-i1") as HTMLButtonElement).disabled).toBe(true);
   });
 });

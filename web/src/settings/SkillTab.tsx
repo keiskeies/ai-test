@@ -3,8 +3,10 @@
 // 解析失败逐文件报告，且绝不动库里同名行（报错≠删除）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Badge, Button, Drawer, Input, Popconfirm, Space, Table, Tag, Tooltip, Typography, message,
+  Alert, Badge, Button, Input, Modal, Space, Table, Tag, Tooltip, Typography, message,
 } from "antd";
+import DrawerShell from "../ui/DrawerShell";
+import RowActions from "../ui/RowActions";
 import ReactMarkdown from "react-markdown";
 import { ImportOutlined, ReloadOutlined } from "../ui/icons";
 import { get, post } from "../api/client";
@@ -129,20 +131,23 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
       render: (v: string | null) => <span className="tp-text-sm">{fmtTime(v) ?? "—"}</span>,
     },
     {
-      title: "操作", key: "ops", width: 200,
+      title: "", key: "ops", width: 96, fixed: "right" as const,
       render: (_: unknown, s: Skill) => (
-        <Space size={4}>
-          <Button size="small" data-testid={"skill-view-" + s.id} loading={busy === "get:" + s.id}
-            onClick={() => void open(s)}>查看</Button>
-          <Popconfirm title={s.enabled ? "停用后不再进入系统提示，Agent 也读不到；确定？" : "重新启用这个 Skill？"}
-            okText="确定" cancelText="取消" disabled={!canManage}
-            onConfirm={() => void toggle(s, !s.enabled)}>
-            <Button size="small" danger={s.enabled} data-testid={"skill-toggle-" + s.id}
-              loading={busy === "tg:" + s.id} disabled={!canManage}>
-              {s.enabled ? "停用" : "启用"}
-            </Button>
-          </Popconfirm>
-        </Space>
+        <RowActions testId="skill-row-actions"
+          primary={{ label: "查看", testId: "skill-view-" + s.id, disabled: busy === "get:" + s.id,
+            onClick: () => void open(s) }}
+          items={[{
+            key: "toggle", label: s.enabled ? "停用" : "启用", testId: "skill-toggle-" + s.id,
+            danger: s.enabled, disabled: !canManage,
+            // 确认文案逐字沿用原 Popconfirm（含「Agent 也读不到」这句后果说明）：
+            // 菜单项里塞不进 Popconfirm，但「停用要先确认」这条承诺不能跟着丢。
+            onClick: () => Modal.confirm({
+              centered: true,
+              title: s.enabled ? "停用后不再进入系统提示，Agent 也读不到；确定？" : "重新启用这个 Skill？",
+              okText: "确定", cancelText: "取消", okButtonProps: { danger: s.enabled },
+              onOk: () => void toggle(s, !s.enabled),
+            }),
+          }]} />
       ),
     },
   ];
@@ -211,7 +216,7 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
       )}
       </ListPanel>
 
-      <Drawer open={detail !== null} width={760} title={"Skill · " + (detail?.name ?? "")}
+      <DrawerShell open={detail !== null} size="lg" title={"Skill · " + (detail?.name ?? "")}
         data-testid="skill-drawer" onClose={() => setDetail(null)} destroyOnHidden>
         {detail ? (
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -227,7 +232,7 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
             </div>
           </Space>
         ) : null}
-      </Drawer>
+      </DrawerShell>
     </>
   );
 }

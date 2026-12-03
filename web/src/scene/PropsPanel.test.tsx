@@ -243,7 +243,7 @@ describe("整板 PropsPanel（默认导出挂载）", () => {
       // 没被糊成一团的证据。
       { kind: "scenario", ids: ["prop-sub-scenario", "prop-sub-scenario-note"], absent: ["prop-ref"] },
       { kind: "http_direct", ids: ["prop-url"] },
-      // D395：数据步骤各配各的表单（数据源来自环境数据库配置；地址/报文在 TCP 步骤）
+      // D397：数据步骤各配各的表单（数据源来自环境数据库配置；地址/报文在 TCP 步骤）
       { kind: "sql_request", ids: ["prop-sql-datasource", "prop-sql-text", "prop-sql-max-rows", "prop-sql-commit"] },
       { kind: "tcp_request", ids: ["prop-tcp-host", "prop-tcp-port", "prop-tcp-encoding", "prop-tcp-read-mode", "prop-tcp-payload", "prop-tcp-max-bytes"] },
       { kind: "sleep", ids: ["prop-ms"] },

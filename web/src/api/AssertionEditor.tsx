@@ -1,4 +1,4 @@
-// 断言行编辑器的唯一实现点（D395 从 RequestEditor 抽出）：请求编辑器、环境「全局断言」
+// 断言行编辑器的唯一实现点（D397 从 RequestEditor 抽出）：请求编辑器、环境「全局断言」
 // 共用同一套行形状与 testid 口径。为什么必须只留一处：断言行有 type/path/expected/
 // timeout_ms/code/enabled 六个键，切类型要清载荷、排序即语义——两处各写一遍，
 // 下次加一种断言类型必然只改到一处（PropsPanel 曾自抄一份，见 assertionTypes.contract）。

@@ -5,9 +5,10 @@
 // 行 [diff] 开双栏 JSON 对照模态（§11.4.27 画的是双栏并排，不是行内 diff）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminTable from "../ui/AdminTable";
-import { Alert, Button, Card, DatePicker, Input, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, DatePicker, Input, Select, Tag, Tooltip, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
+import RowActions from "../ui/RowActions";
 import { get, ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import AuditDiffModal, { hasComparison } from "./AuditDiffModal";
@@ -149,15 +150,22 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
       <Typography.Text className="tp-mono" data-testid="audit-action">{v}</Typography.Text>) },
     { title: "结果", key: "ok", dataIndex: "ok", width: 78, render: (v: boolean) => (
       <Tag data-testid="audit-ok" color={v ? "green" : "red"}>{v ? "成功" : "失败"}</Tag>) },
-    { title: "", key: "ops", width: 110, render: (_: unknown, r: AuditRow) => (
-      <Space size={0}>
-        <Button size="small" type="link" data-testid="audit-detail" onClick={() => setOpenRow(r)}>细节</Button>
-        {/* §11.4.27 的 [diff]：只有带 before/after 的记录才有对照物，其余置灰而不是开空模态 */}
-        <Tooltip title={hasComparison(r.diff) ? "before/after 双栏对照" : "该记录没有 before/after 快照"}>
-          <Button size="small" type="link" data-testid="audit-diff" disabled={!hasComparison(r.diff)}
-            onClick={() => setDiffRow(r)}>diff</Button>
-        </Tooltip>
-      </Space>) },
+    // 2026-12-03 §3：两枚钮收成「细节 + ⋯」——每行只留一个决策点。
+    // diff 的可用性说明原先挂在 Tooltip 上，搬进菜单项的 label 里原样保留（置灰而非隐藏：
+    // 「这条没有对照物」是这一行的结论，不是我没权限）。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: AuditRow) => (
+      <RowActions testId="audit-row-actions"
+        primary={{ label: "细节", testId: "audit-detail", onClick: () => setOpenRow(r) }}
+        items={[{
+          key: "diff", testId: "audit-diff", disabled: !hasComparison(r.diff),
+          label: (
+            <Tooltip title={hasComparison(r.diff) ? "before/after 双栏对照" : "该记录没有 before/after 快照"}>
+              diff
+            </Tooltip>
+          ),
+          onClick: () => setDiffRow(r),
+        }]} />
+    ) },
   ], colPref);
 
   return (
@@ -166,6 +174,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
           project 作用域与下面五条快捷轴之后——两条筛选面同时生效、互不覆盖。 */}
       <ListToolbar projectId={projectId} viewType="audit" filter={advFilter}
         onFilterChange={setAdvFilter} allColumns={AUDIT_COL_CHOICES}
+        quickSearch
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView={canSaveView} canDeleteView={canDeleteView}
         valueOptions={{

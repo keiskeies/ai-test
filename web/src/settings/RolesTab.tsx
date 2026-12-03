@@ -5,8 +5,9 @@
 // 内置卡上永远没有 [编辑]/[删除]（门禁在后端 403，前端只是不给门把手）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Alert, Button, Card, Drawer, Input, Space, Tag, Tree, Typography, message,
+  Alert, Button, Card, Input, Space, Tag, Tree, Typography, message,
 } from "antd";
+import DrawerShell from "../ui/DrawerShell";
 import type { DataNode } from "antd/es/tree";
 import { get, patch, post } from "../api/client";
 import { matchPerm } from "../auth/perms";
@@ -200,7 +201,7 @@ export default function RolesTab({ projectId, canCreate, canUpdate, canDelete }:
           : "还没有自定义角色。你只能看：新建要 iam:role:create，这页上没有可点的入口"} />
       )}
       {drawer && (
-        <Drawer open width={720} data-testid="role-drawer"
+        <DrawerShell open size="lg" data-testid="role-drawer"
           title={drawer.mode === "create" ? "新建自定义角色（从模板复制）" : "编辑自定义角色"}
           onClose={() => setDrawer(null)}
           extra={(
@@ -219,13 +220,15 @@ export default function RolesTab({ projectId, canCreate, canUpdate, canDelete }:
             )}
             {/* 两级勾选树：一级 = 权限位前缀族，二级 = 完整权限位；数据源永远是后端。
                 virtual=false：全量挂载（位全集 ~百级，不需要虚拟滚动），也让测试能点到叶子。 */}
-            <div data-testid="role-perm-tree">
+            {/* 行度量与左树同一套（.tp-tree）：同样是"点一行"，抽屉里和列表页里行高一致，
+                抽屉打开时不会有"换了个控件"的错觉。 */}
+            <div data-testid="role-perm-tree" className="tp-tree">
               <Tree checkable defaultExpandAll virtual={false} treeData={treeData}
                 checkedKeys={checked}
                 onCheck={(keys) => setChecked((Array.isArray(keys) ? keys : keys.checked).map(String))} />
             </div>
           </Space>
-        </Drawer>
+        </DrawerShell>
       )}
     </div>
   );

@@ -636,12 +636,24 @@ describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
   const shownNames = (c: HTMLElement) =>
     Array.from(c.querySelectorAll(".ant-tree-title")).map((n) => n.textContent ?? "");
 
-  it("顶栏三件在位：协议标识、搜索框、更多操作", () => {
+  it("顶栏：搜索 + 更多操作恒在；协议框只有接口页（传了 onProtocolChange）才画", () => {
     mockBackend();
+    // 场景/UI/功能用例等复用方：顶栏没有与 HTTP 协议无关的控件
     renderTree();
-    expect(screen.getByTestId("module-protocol").textContent).toContain("HTTP");
+    expect(screen.queryByTestId("module-protocol")).toBeNull();
     expect(screen.getByTestId("module-search")).not.toBeNull();
-    expect(screen.getByTestId("module-more").textContent).toContain("更多操作");
+    // 更多操作收成图标钮后文字进 aria-label / tooltip，测试仍按可访问名钉它
+    expect(screen.getByTestId("module-more").getAttribute("aria-label")).toBe("更多操作");
+    cleanup();
+    // 接口页：传了回调才有协议下拉，且是可切换的 Select（不是静态 HTTP 标识）
+    renderTree({ onProtocolChange: vi.fn(), protocolOptions: [
+      { value: "http", label: "HTTP", enabled: true, batch: "" },
+    ] });
+    // antd Select 的选中项渲染在 portal，jsdom 下 textContent 拿不到；
+    // 钉「控件在、且是 enable=false 时会置灰的选项」，语义是「可切换的下拉」不是静态标识。
+    const sel = screen.getByTestId("module-protocol");
+    expect(sel).not.toBeNull();
+    expect(sel.className).toContain("ant-select");
   });
 
   it("「全部」行的计数 = 树内直属计数之和（3+2+1+0=6）", () => {

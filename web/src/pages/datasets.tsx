@@ -1,8 +1,12 @@
 // 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
 // 让用户一格一格敲等于逼他放弃数据驱动。解析在前端（csv.ts），后端只认结构。
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Col, Empty, Input, Modal, Popconfirm, Row, Space, Table, Tag, Tooltip, Typography, message } from "antd";
+import {
+  Alert, Button, Col, Input, Modal, Row, Space, Table, Tag, Tooltip, Typography, message,
+} from "antd";
 import { CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import type { ColumnsType } from "antd/es/table";
 import AdminTable from "../ui/AdminTable";
@@ -15,8 +19,9 @@ import type { PasteResult } from "../api/csv";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, filterQuery } from "../shared/listFilters";
+import { applyColumnPrefs, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 // 粘贴示例：TSV（Excel 复制出来就是 Tab 分隔），首行是列名
 const PASTE_SAMPLE = ["order_id\tstatus", "1\tPAID", "2\tNEW"].join("\n");
@@ -138,21 +143,33 @@ function DatasetsWorkbench() {
       </Space>
     ) },
   ];
-  if (canDelete) cols.push({ title: "", key: "ops", width: 46, render: (_: unknown, r: DatasetRow) => (
-    <Popconfirm title={r.scenario_held
-      ? "删除「" + r.name + "」？绑定它的用例还被场景引用，现在删不掉"
-      // 后端 data_set_delete 在 used_by≥1 时必 409：绑着用例时「失去数据源」根本不会发生，
-      // 用户点之前需要听到的是「这刀会被拦下」。
-      : (r.used_by ?? 0) > 0
-        ? "删除「" + r.name + "」？" + (r.used_by ?? 0) + " 条用例绑着它，删除会被拦下：先在用例里解绑或回收"
-        // D124：used_by 只数未回收用例；回收站里绑它的用例恢复时会 409 dataset_missing
-        // （case_services 恢复出口，R82）——「不影响任何用例」对回收绑定是假话。
-        // 前端拿不到回收绑定数，不许编「N 条」，只承认可能存在并说清恢复前要做什么。
-        : "删除「" + r.name + "」？没有未回收用例绑着它；回收站里绑它的用例（如有）恢复前需先重新绑定数据集"} okText="删除" cancelText="取消"
-      okButtonProps={{ danger: true }} onConfirm={() => void remove(r)}>
-      <Button size="small" type="text" danger icon={<DeleteOutlined />} data-testid="ds-del" aria-label={"删除" + r.name} />
-    </Popconfirm>
-  ) });
+  // §3.1：这一行只有一个动作（整行点击即打开编辑器，页内注释明确拒绝再加「查看」列），
+  // 所以只给主操作、不画 ⋯。二确从 Popconfirm 换成 Modal.confirm——气泡那三条逐行算出来的
+  // 后果文案（held / used_by>0 / 零引用）原样搬进 title+content，一个字没改：
+  // 「没点开前没有弹层」这条断言仍成立，delete 仍只在确认后发出。
+  function confirmDelete(r: DatasetRow): void {
+    Modal.confirm({
+      centered: true,
+      title: "删除「" + r.name + "」？",
+      content: r.scenario_held
+        ? "绑定它的用例还被场景引用，现在删不掉"
+        // 后端 data_set_delete 在 used_by≥1 时必 409：绑着用例时「失去数据源」根本不会发生，
+        // 用户点之前需要听到的是「这刀会被拦下」。
+        : (r.used_by ?? 0) > 0
+          ? (r.used_by ?? 0) + " 条用例绑着它，删除会被拦下：先在用例里解绑或回收"
+          // D124：used_by 只数未回收用例；回收站里绑它的用例恢复时会 409 dataset_missing
+          // （case_services 恢复出口，R82）——「不影响任何用例」对回收绑定是假话。
+          // 前端拿不到回收绑定数，不许编「N 条」，只承认可能存在并说清恢复前要做什么。
+          : "没有未回收用例绑着它；回收站里绑它的用例（如有）恢复前需先重新绑定数据集",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(r),
+    });
+  }
+  if (canDelete) cols.push({ title: "", key: "ops", width: 96, fixed: "right",
+    render: (_: unknown, r: DatasetRow) => (
+      <RowActions testId="datasets-row-actions"
+        primary={{ label: "删除", testId: "ds-del", onClick: () => confirmDelete(r) }} />
+    ) });
   // 网格：列头本身就是输入框（改列名不用开第二个弹窗），单元格直接改值。
   // 行宽齐平由粘贴解析负责，这里只管显示与编辑。
   type Cell = { i: number; r: string[] };
@@ -189,6 +206,7 @@ function DatasetsWorkbench() {
           <ListToolbar
             projectId={pid} viewType="dataset"
             filter={advFilter} onFilterChange={setAdvFilter}
+            quickSearch
             allColumns={DATASET_COL_CHOICES}
             columnPref={colPref} onColumnPrefChange={setColPref}
             canSaveView canDeleteView compact
@@ -208,9 +226,14 @@ function DatasetsWorkbench() {
           } as React.HTMLAttributes<HTMLTableRowElement>)}
           locale={{ emptyText: (
             <div data-testid="ds-empty">
-              {/* 失败 ≠ 空：403/500/断网都落到这里，说「还没有数据集」是编造测量结果 */}
-              <Empty description={failed ? "数据集列表没取到（网络不通或权限变了）" : "还没有数据集，新建后直接粘贴表格"}
-                image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              {/* 失败 ≠ 空：403/500/断网都落到这里，说「还没有数据集」是编造测量结果。
+                  筛选空手 ≠ 库里没货：带条件时得让用户看见是条件挡掉的。 */}
+              <EmptyState compact variant={failed ? "error" : isFilterEmpty(advFilter) ? "first" : "filtered"}
+                title={failed ? "数据集列表没取到"
+                  : isFilterEmpty(advFilter) ? "还没有数据集，新建后直接粘贴表格"
+                  : "当前筛选下没有数据集"}
+                desc={failed ? "网络不通或权限变了，可重试。" : undefined}
+                primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button> : undefined} />
             </div>
           ) }}
           columns={applyColumnPrefs(cols, colPref)}
@@ -229,7 +252,7 @@ function DatasetsWorkbench() {
         {sel === null ? (
           <ListPanel>
             <div className="tp-empty-fill">
-              <Empty description="左侧选一个数据集，或新建一个" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+              <EmptyState compact variant="filtered" title="左侧选一个数据集，或新建一个" />
             </div>
           </ListPanel>
         ) : (
@@ -273,7 +296,7 @@ function DatasetsWorkbench() {
         )}
       </Col>
       {/* Modal 走 portal，挂在 Row 外不参与分栏布局 */}
-      <Modal open={pasteOpen} width={640} centered destroyOnHidden title="粘贴表格（首行=列名，Tab 或逗号分隔）"
+      <ModalShell open={pasteOpen} size="md" centered destroyOnHidden title="粘贴表格（首行=列名，Tab 或逗号分隔）"
         data-testid="ds-paste-modal" okText="导入" cancelText="取消"
         okButtonProps={{ disabled: !parsed || parsed.columns.length === 0, "data-testid": "ds-paste-confirm" }}
         onCancel={() => setPasteOpen(false)} onOk={() => { if (parsed) applyPaste(parsed); }}>
@@ -310,7 +333,7 @@ function DatasetsWorkbench() {
             )}
           </div>
         )}
-      </Modal>
+      </ModalShell>
     </Row>
     </div>
   );

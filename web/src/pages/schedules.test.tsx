@@ -263,6 +263,14 @@ async function openDrawer(testid: string): Promise<void> {
   await waitFor(() => expect(screen.getByTestId("schedule-plan-mode")).not.toBeNull());
 }
 
+/** 行操作合并为「查看/编辑 + ⋯」（§3.1）：删除要先展开这一行的菜单才进 DOM。
+ *  find* 而不是 get*：⋯ 随行到货，行没到就点等于点了个空。 */
+async function openRowMenu(index: number, want: string): Promise<void> {
+  const more = await screen.findAllByTestId("schedule-row-actions-more");
+  fireEvent.click(more[index]);
+  await waitFor(() => expect(screen.getByTestId(want)).toBeTruthy());
+}
+
 describe("权限门", () => {
   it("无 schedule:task:read：表格不渲染，列表请求压根不发", async () => {
     useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER", my_perms: ["notify:channel:read"] } });
@@ -289,6 +297,45 @@ describe("权限门", () => {
     await openDrawer("schedule-view-t1");
     expect(screen.queryByTestId("schedule-save")).toBeNull();
     expect(screen.getByTestId("schedule-preview-btn")).not.toBeNull();
+  });
+
+  // 2026-12-03 §3.1：删除合并进 ⋯ 后，「不在 DOM」这句在谁名下都成立（菜单没展开过），
+  // 所以 READONLY 半边要补的是**展开钮本身也不许出现**——无删除位就没有可展开的菜单。
+  it("READONLY：行上只剩查看/编辑，⋯ 压根不画", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-view-t1")).not.toBeNull());
+    expect(screen.queryAllByTestId("schedule-row-actions-more")).toHaveLength(0);
+    expect(screen.queryAllByTestId("schedule-view-t1")).toHaveLength(1);
+  });
+});
+
+describe("行操作两目标（§3.1 合并）", () => {
+  it("删除收在 ⋯ 里：展开→点删除→二次确认→恰好一条 delete 请求，行随之消失", async () => {
+    mockBackend();
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-view-t1")).not.toBeNull());
+    // 菜单没展开时删除不在 DOM（合并的目的：危险项不常驻行内）
+    expect(screen.queryByTestId("schedule-remove-t1")).toBeNull();
+    await openRowMenu(0, "schedule-remove-t1");
+    fireEvent.click(screen.getByTestId("schedule-remove-t1"));
+    await waitFor(() => expect(screen.getByTestId("schedule-delete-ok")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("schedule-delete-ok"));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST"
+      && c.url.endsWith("/schedule-tasks/t1/delete")).length).toBe(1));
+    await waitFor(() => expect(screen.queryByTestId("schedule-view-t1")).toBeNull());
+    // 正对照：删的是 t1，其余行还在
+    expect(screen.getByTestId("schedule-view-t2")).not.toBeNull();
+  });
+
+  // §6.5：失败不许被 antd 默认的「暂无数据」演成「这个项目没有定时任务」。
+  it("首载失败的空表说的是「没取到」，不是「暂无数据」", async () => {
+    mockBackend({ listFailOnce: true });
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await screen.findByTestId("schedule-load-error");
+    expect(screen.getByText("定时任务列表没取到")).toBeTruthy();
+    expect(screen.queryByText("暂无数据")).toBeNull();
   });
 });
 

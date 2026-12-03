@@ -84,7 +84,7 @@ export default function ScenePreviewPage() {
         padding: "8px 12px", background: "var(--tp-bg-layout)", border: "1px solid var(--tp-split)", borderRadius: 8,
       }}>
         <Typography.Text strong className="tp-text-md">
-          {saved ? "已保存为正式场景" : "Pilot 候选预览（未落库）"}
+          {saved ? "已保存为正式场景" : "Pilot 候选预览（尚未保存）"}
         </Typography.Text>
         <Typography.Text type="secondary" className="tp-text-sm">
           {saved

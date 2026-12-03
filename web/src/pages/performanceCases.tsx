@@ -11,7 +11,9 @@ import {
   Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ChartOutlined, CopyOutlined, DeleteOutlined, EditOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { ChartOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
@@ -24,6 +26,7 @@ import { perfApi } from "../api/performance";
 import type { PerfCase, PerfCaseCreateBody, PerfCaseUpdateBody, PerfAssertion } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
 import EnvSelect from "../api/EnvPanel";
+import ModalShell from "../ui/ModalShell";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const RESULT_META: Record<string, { color: string; label: string }> = {
@@ -110,6 +113,10 @@ function Workbench() {
   const [recycled, setRecycled] = useState(false);
   const [copying, setCopying] = useState<PerfCase | null>(null);
   const [copyName, setCopyName] = useState("");
+  // 快捷搜索（服务端 keyword：名称/请求地址/标签三列 OR）。打字只动 kwDraft，
+  // 提交才进 load 依赖——否则「下单压测」四个字会打出四条请求。
+  const [kwDraft, setKwDraft] = useState("");
+  const [kw, setKw] = useState("");
   // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
   const [sp] = useSearchParams();
   const gvVersion = useCurrentVersion(pid);
@@ -125,12 +132,14 @@ function Workbench() {
   const load = useCallback(async (): Promise<void> => {
     setLoading(true); setFailed(false);
     try {
-      const page = await perfApi.list(pid, { version_id: versionFilter, recycled });
+      const page = await perfApi.list(pid, {
+        version_id: versionFilter, recycled, keyword: kw.trim() || undefined,
+      });
       setItems(page.items);
     } catch {
       setItems([]); setFailed(true);
     } finally { setLoading(false); }
-  }, [pid, versionFilter, recycled]);
+  }, [pid, versionFilter, recycled, kw]);
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
   // D296：URL 只做进场口径（版本视图页跳过来时写进全局一次）
   useEffect(() => {
@@ -284,20 +293,32 @@ function Workbench() {
       },
     },
     {
-      title: "操作", key: "ops", width: 280,
+      // §3 两目标（本页原来是 5 枚链接钮并排，是全站最重的一处）：运行直出，
+      // 编辑/复制/回收进 ⋯；回收站行只有「恢复」一个动作，就只留主操作不画 ⋯。
+      title: "", key: "ops", width: 96, fixed: "right",
       render: (_: unknown, r: PerfCase) => (
-        <Space size={4}>
-          {!recycled && canRun && <Button size="small" type="link" icon={<PlayCircleOutlined />} loading={runningId === r.id}
-            data-testid={"perf-run-" + r.id} onClick={() => void runOne(r)}>运行</Button>}
-          {!recycled && canUpdate && <Button size="small" type="link" icon={<EditOutlined />}
-            data-testid={"perf-edit-" + r.id} onClick={() => open(r)}>编辑</Button>}
-          {!recycled && canCreate && <Button size="small" type="link" icon={<CopyOutlined />}
-            data-testid={"perf-copy-" + r.id} onClick={() => { setCopying(r); setCopyName(r.name + " - 副本"); }}>复制</Button>}
-          {!recycled && canDelete && <Button size="small" type="link" danger icon={<DeleteOutlined />}
-            data-testid={"perf-del-" + r.id} onClick={() => removeOne(r)}>回收</Button>}
-          {recycled && canUpdate && <Button size="small" type="link" icon={<UndoOutlined />}
-            data-testid={"perf-restore-" + r.id} onClick={() => void restoreOne(r)}>恢复</Button>}
-        </Space>
+        recycled
+          ? <RowActions testId="perf-row-actions"
+              primary={canUpdate ? {
+                label: "恢复", testId: "perf-restore-" + r.id, onClick: () => void restoreOne(r),
+              } : undefined} />
+          : <RowActions testId="perf-row-actions"
+              primary={canRun ? {
+                label: runningId === r.id ? "运行中…" : "运行",
+                disabled: runningId === r.id,
+                testId: "perf-run-" + r.id, onClick: () => void runOne(r),
+              } : undefined}
+              items={[
+                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "perf-edit-" + r.id, onClick: () => open(r) }] : []),
+                ...(canCreate ? [{
+                  key: "copy", label: "复制", testId: "perf-copy-" + r.id,
+                  onClick: () => { setCopying(r); setCopyName(r.name + " - 副本"); },
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "回收", danger: true, separatorBefore: true,
+                  testId: "perf-del-" + r.id, onClick: () => removeOne(r),
+                }] : []),
+              ]} />
       ),
     },
   ];
@@ -328,6 +349,14 @@ function Workbench() {
             onClick={() => open("new")}>新建用例</Button>}
         </>
       )}>
+        <Input.Search data-testid="perf-search" allowClear style={{ width: 220 }}
+          placeholder="搜索名称 / 请求地址 / 标签" value={kwDraft}
+          onChange={(e) => {
+            setKwDraft(e.target.value);
+            // 清空即撤条件（不要求再按一次 Enter）：框空了列表还在筛，是最典型的假控件
+            if (e.target.value === "" && kw) setKw("");
+          }}
+          onSearch={(v) => setKw(v.trim())} />
         {versionOpts.length > 0 && (
           <Select allowClear data-testid="perf-version-filter" style={{ width: 150 }}
             placeholder="版本" value={versionFilter}
@@ -347,15 +376,24 @@ function Workbench() {
         onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
         locale={{ emptyText: (
           <div data-testid="perf-empty">
-            <Empty description={failed ? "列表没取到" : "还没有性能用例，新建后即可运行真实压测"}
-              image={Empty.PRESENTED_IMAGE_SIMPLE} />
+            {/* 四种空态里这一页有三种要说：取数失败 / 筛选空手 / 真的还没建过。
+                拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条。 */}
+            <EmptyState compact
+              variant={failed ? "error" : recycled || kw.trim() ? "filtered" : "first"}
+              title={failed ? "列表没取到"
+                : recycled ? "回收站是空的"
+                : kw.trim() ? "当前筛选下没有性能用例"
+                : canCreate ? "还没有性能用例，点「新建用例」后可运行真实压测"
+                : "还没有性能用例"}
+              desc={failed ? "以上方的失败提示为准。" : undefined}
+              primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button> : undefined} />
           </div>
         ) }}
       />
       </ListPanel>
 
-      <Modal open={editing !== null} title={editing === "new" ? "新建性能用例" : "编辑性能用例"}
-        okText="保存" cancelText="取消" width={780} destroyOnHidden
+      <ModalShell open={editing !== null} title={editing === "new" ? "新建性能用例" : "编辑性能用例"}
+        okText="保存" cancelText="取消" size="lg" destroyOnHidden
         confirmLoading={saving} okButtonProps={{ "data-testid": "perf-save" }}
         onCancel={() => setEditing(null)} onOk={() => void save()}>
         <Form form={form} layout="vertical" initialValues={toDraft(null)}>
@@ -422,7 +460,7 @@ function Workbench() {
             <Input.TextArea data-testid="perf-form-desc" rows={2} />
           </Form.Item>
         </Form>
-      </Modal>
+      </ModalShell>
 
       {/* 复制弹窗：深拷贝请求头/体/断言/负载参数/环境/标签/版本/公开性，不复制历史报告。 */}
       <Modal open={copying !== null} title="复制性能用例" okText="复制" cancelText="取消"

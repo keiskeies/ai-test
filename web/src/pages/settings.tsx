@@ -27,6 +27,7 @@ import ProjectMetaTab from "../settings/ProjectMetaTab";
 import DefectFlowTab from "../settings/DefectFlowTab";
 import NotifySubscriptionTab from "../settings/NotifySubscriptionTab";
 import ProjectSettingsTab from "../settings/ProjectSettingsTab";
+import PlatformHub from "../settings/PlatformHub";
 import StateView from "../ui/StateView";
 
 /** 一枚 Tab：key 是深链锚点，scope 决定它归哪一段（也是排序的唯一依据）。 */
@@ -102,6 +103,11 @@ function SettingsWorkbench() {
       <NotifySubscriptionTab key={"ns" + reload} projectId={pid}
         canCreate={canCreateSubscriptions} canUpdate={canUpdateSubscriptions}
         canDelete={canDeleteSubscriptions} />
+    ) },
+    // 2026-12-03：平台治理页（模型/集成/资源池/插件/MCP/Skills/通知/参数/审计/版本视图）
+    // 从侧栏收进这张二级导航；仅系统管理员可见。
+    { scope: "platform", key: "platform-hub", label: "平台管理", show: Boolean(user?.is_system_admin), node: (
+      <PlatformHub />
     ) },
   ];
 

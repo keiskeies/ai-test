@@ -40,7 +40,7 @@
 //    ^(VAR|HEADER|ASSERT|EXTRACT)$（schemas.py:45；四作用域 SCOPES services.py:197 = 顶格 `^SCOPES`；
 //    ⚠ 别引 :108 —— 那行是另一个端点 env_list 注册块里的 perm）；
 //    ASSERT+EXTRACT 条数提示行「已保存 N 条项目级断言/提取配置（仍未接入执行）」：项目级
-//    GlobalConfig 的 ASSERT/EXTRACT 至今没有消费者（D395 的环境级全局断言/提取是另一段
+//    GlobalConfig 的 ASSERT/EXTRACT 至今没有消费者（D397 的环境级全局断言/提取是另一段
 //    config，不走这里）；条数仍是真数，必须保留；保存后必重拉
 //    （GET services.py `async def global_config_get` = 206，GlobalConfigOut.scopes schemas.py:49-50。
 //    ⚠ 别引 :114 —— 那行是 `async def env_list`，本仓有 10 个 services.py，
@@ -91,7 +91,7 @@ const SCRIPTS_BODY = {
 const FAKE_ERROR_BODY = {
   enabled: false, higher_than_error: true, higher_than_success: false,
 };
-/** D395 新增段：与「显式写回」同规矩——清空/切回 none 也要发出去，否则后端保留旧配置。 */
+/** D397 新增段：与「显式写回」同规矩——清空/切回 none 也要发出去，否则后端保留旧配置。 */
 const ADVANCED_BODY = {
   hosts: [], timeouts: {}, auth: { type: "none", config: {} }, assertions: [], extractors: [],
   certificate: { mode: "none" }, databases: [],
@@ -576,7 +576,7 @@ describe("⑩ GlobalConfig 保存与四作用域", () => {
   };
 
   // 钉「仍未接入执行」而非旧句「1B 执行链路生效」：项目级 ASSERT/EXTRACT 无任何消费者；
-  // D395 的环境级全局断言/提取在环境 config 的另一段，跟这里不是同一份配置。
+  // D397 的环境级全局断言/提取在环境 config 的另一段，跟这里不是同一份配置。
   it("GET 带四作用域 → 提示行「已保存 3 条项目级断言/提取配置（仍未接入执行）」；改变量保存 → POST body 逐字 {project_id,scope_type:'VAR',items} + toast + 重拉", async () => {
     const calls = mockBackend({ globalScopes: SCOPES });
     render(<GlobalConfig projectId="p1" canManage />);
@@ -709,7 +709,7 @@ describe("⑫ 取失败 ≠ 没有环境：三态 placeholder + 失败可恢复"
     mockBackend({ pages: [[]] });
     render(<Harness />);
     await openManager();
-    expect(await screen.findByText("还没有环境", { selector: ".ant-empty-description" })).not.toBeNull();
+    expect(await screen.findByText("还没有环境", { selector: ".ant-empty-description, .tp-empty-title" })).not.toBeNull();
     expect(screen.queryByTestId("env-manager-failed")).toBeNull();
   });
 });
@@ -807,7 +807,7 @@ describe("⑫ 全局配置没取到的那一格（第三十三轮：不许拿空
   // 第三十四轮（同族的方向反例）：保存成功后那次重拉会无条件 setVars/setHeaders，而
   // PairTable 在保存期间照样可编辑（ro 只跟 canManage 走）。回包一落地就把人在等待里敲的
   // 半行盖掉——屏上摆的不是他马上要点「保存」发出去的那份，而保存是覆盖式的。
-  // SERVER_AFTER 特意带一条 ASSERT：hint 里那句「已保存 1 条全局断言」只可能来自 scopes，
+  // SERVER_AFTER 特意带一条 ASSERT：hint 里那句「已保存 1 条项目级断言/提取配置」只可能来自 scopes，
   // 而 setScopes 不在守卫内 —— 拿它当「迟到的回包已经落地」的闸门，比 toast 可靠
   // （antd 的 message 挂在 render 容器外，cleanup 不洗，前一条用例的 toast 会留着让
   //  waitFor 第一次轮询就通过，断言于是赶在回包之前跑 = 又一只杀不死变异的假把手）。

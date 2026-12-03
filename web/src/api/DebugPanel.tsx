@@ -3,7 +3,7 @@
 // 只把现场拼成草稿预填进 Pilot 输入框，发不发由人决定。
 import { Alert, Button, Card, Collapse, Tag, Tooltip, Typography } from "antd";
 import { CheckCircleFilled, CloseCircleFilled } from "../ui/icons";
-import { useNavigate } from "react-router-dom";
+import { usePilot } from "../agent/store";
 import { statusColor } from "./req";
 import { askPilotAboutDebug, debugFailedForPilot } from "./debugPilot";
 
@@ -35,25 +35,25 @@ const pretty = (t: string | null): string => {
 };
 
 /**
- * 「让 Pilot 分析」钮。单独成组件是为了把 useNavigate 关在这里：本文件被 AdbDebugPanel /
- * UiDebugPanel / reportDetail 三处当作**只读断言卡**复用，那三处不传 subject、这个组件不渲染，
- * 钩子也就不会被调用——AdbDebugPanel.test.tsx 那类没有 Router 的渲染面才不会因为
- * 一个顶层 useNavigate 直接炸。
+ * 「让 Pilot 分析」钮。单独成组件是历史形状：它曾把 useNavigate 关在这里，好让本文件被
+ * AdbDebugPanel / UiDebugPanel / reportDetail 三处当作**只读断言卡**复用时，那三处不传
+ * subject、这个组件不渲染，钩子也就不会被调用——AdbDebugPanel.test.tsx 那类没有 Router 的
+ * 渲染面不会因为一个顶层 useNavigate 直接炸。2026-12-04 悬浮窗改版后这里不再有任何路由钩子
+ * （动作是往 Pilot 的全局 store 里 seedDraft），组件留着只为了那扇「不传 subject 就不画钮」的闸。
  *
- * 已知体验缺口（挂在 D47-g / D49-e 那笔「未保存离开警告」账上，本轮不自行修）：这里是
- * `nav("/bench")`，而接口抽屉与用例覆盖层的请求草稿只活在 `useState` 里、既无持久化也无
- * 离开拦截，所以在**编辑抽屉**里点这个钮会连带未保存的草稿一起丢掉（侧边栏早就同样丢，
- * 只是这个钮的语义恰恰是「帮我看看这份请求」）。三条出路（路由拦截 / 草稿随导航带走 /
- * 只在无脏态现场给钮）都改产品行为，等业主裁，见 1G 计划「第十一轮」第六节。
+ * 原先记在这段注释里的「已知体验缺口」（挂在 D47-g / D49-e 那笔「未保存离开警告」账上）随改版
+ * 消失：这里是 `seedDraft`，不改路由、不卸载页面，编辑抽屉里那份只活在 `useState` 的请求草稿
+ * 原地留着。说清楚它是**怎么**没的：不是我们补了路由拦截，而是「不再跳走」顺带把丢失面拿掉了；
+ * 侧边栏那条同样丢草稿的来路不在这里，那笔账仍挂着，见 1G 计划「第十一轮」第六节。
  */
 function AskPilotButton({ subject, result, requestLine }: {
   subject: string; result: DebugResult; requestLine?: string | null;
 }) {
-  const nav = useNavigate();
   return (
     <Button size="small" type="link" data-testid="debug-ask-pilot"
       style={{ paddingInline: 0 }}
-      onClick={() => askPilotAboutDebug(subject, result, nav, requestLine)}>
+      onClick={() => askPilotAboutDebug(subject, result,
+        (text) => usePilot.getState().seedDraft(text), requestLine)}>
       让 Pilot 分析
     </Button>
   );

@@ -1,12 +1,14 @@
 // 公开分享页（D202）：/share/:token，不登录、不挂 ProjectGate。
 // 后端只回最小快照载荷；这里逐字渲染，不补齐任何后端没给的数据。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Descriptions, Input, Space, Spin, Table, Tag, Typography } from "antd";
+import { Alert, Button, Card, Descriptions, Input, Space, Table, Tag, Typography } from "antd";
 import { useParams } from "react-router-dom";
 import { ApiErr } from "../api/client";
 import { shareApi, type SharePayload } from "../api/share";
 import { LINK_RESULTS, STATUSES, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
+import { SkeletonDetail } from "../ui/Skeleton";
+import ScrollArea from "../ui/ScrollArea";
 
 type Fail = { kind: "gone" | "expired" | "other"; message: string };
 
@@ -137,10 +139,14 @@ function ApiDocBody({ definition }: { definition: Record<string, unknown> }) {
       <Typography.Paragraph className="tp-text-sm" type="secondary" style={{ marginTop: 12 }}>
         版本 {String(definition.version ?? "—")}
       </Typography.Paragraph>
-      <pre className="tp-text-sm tp-mono" style={{ margin: 0, background: "var(--tp-bg-layout)",
-        padding: 12, borderRadius: 6, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 480, overflow: "auto" }}>
-        {JSON.stringify(definition.request ?? {}, null, 2)}
-      </pre>
+      {/* 分享页是外部访客看到的第一屏：请求体 480 上限走 ScrollArea，
+          到底有渐隐、滚动有阴影，而不是一条系统滚动条压在圆角上。 */}
+      <ScrollArea maxHeight={480} label="请求定义">
+        <pre className="tp-text-sm tp-mono" style={{ margin: 0, background: "var(--tp-bg-layout)",
+          padding: 12, borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+          {JSON.stringify(definition.request ?? {}, null, 2)}
+        </pre>
+      </ScrollArea>
     </>
   );
 }
@@ -207,7 +213,7 @@ export default function ShareViewPage() {
           </Space>
         )}
         {!data && !fail && !needPassword && (
-          <Spin style={{ display: "block", margin: "10vh auto" }} data-testid="share-loading" />
+          <SkeletonDetail testId="share-loading" rows={4} />
         )}
         {data && report && data.type === "report" && <ReportBody report={report} />}
         {data && report && data.type === "plan_report" && <PlanReportBody report={report} />}

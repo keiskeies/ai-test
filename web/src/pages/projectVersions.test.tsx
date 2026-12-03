@@ -73,6 +73,20 @@ function renderPage() {
   );
 }
 
+/** 行操作合并为「编辑 + ⋯」：删除/设为最新要先展开菜单（2026-12-03 §3）。 */
+async function openRowMenu(index: number, name: string): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("projectVersions-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("version-delete-" + name)).not.toBeNull());
+}
+
+/** 菜单项的 testid 挂在文字 span 上，禁用态落在 antd 那条 li —— 断言要看 li。 */
+/** 菜单项的 testid 挂在文字 span 上，禁用态落在 Dropdown 那条 li 上（aria-disabled）—— 断言要看 li。 */
+function deleteItemDisabled(testid: string): boolean {
+  const li = screen.getByTestId(testid).closest("li");
+  expect(li, "菜单项没找到宿主 li：" + testid).not.toBeNull();
+  return li?.getAttribute("aria-disabled") === "true";
+}
+
 beforeEach(() => {
   cleanup();
   localStorage.clear();
@@ -118,13 +132,29 @@ describe("projectVersions 列表 / 弹窗 / 最新版保护", () => {
     expect(created?.body?.project_id).toBe("p1");
   });
 
-  it("最新版的删除钮禁用（最新版不可删，点击不是「试一下才报错」）", async () => {
+  it("最新版的删除项禁用（最新版不可删，点击不是「试一下才报错」）", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByTestId("version-delete-v1.0.0")).not.toBeNull());
-    const btn = screen.getByTestId("version-delete-v1.0.0") as HTMLButtonElement;
-    expect(btn.disabled).toBe(true);
+    await waitFor(() => expect(screen.getByTestId("version-edit-v1.0.0")).not.toBeNull());
+    // 编辑仍是行内主操作，删除已收进 ⋯：不展开就找不到
+    expect(screen.queryByTestId("version-delete-v1.0.0")).toBeNull();
+    await openRowMenu(0, "v1.0.0");
+    expect(deleteItemDisabled("version-delete-v1.0.0")).toBe(true);
     // 非最新版可点（保护只针对 latest，不是把所有删除都灰掉）
-    const other = screen.getByTestId("version-delete-v0.9.0") as HTMLButtonElement;
-    expect(other.disabled).toBe(false);
+    await openRowMenu(1, "v0.9.0");
+    expect(deleteItemDisabled("version-delete-v0.9.0")).toBe(false);
+  });
+
+  it("⋯ → 删除 → 二确 → POST /project-versions/{id}/delete（合并后链路照旧）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("version-edit-v0.9.0")).not.toBeNull());
+    await openRowMenu(1, "v0.9.0");
+    fireEvent.click(screen.getByTestId("version-delete-v0.9.0"));
+    // Popconfirm 换成 Modal.confirm（菜单浮层里不再嵌一层气泡），文案仍点名版本
+    await screen.findByText("删除版本「v0.9.0」？", { selector: ".ant-modal-confirm-title" });
+    const okBtn = Array.from(document.querySelectorAll<HTMLElement>(".ant-modal-confirm-btns button"))
+      .find((b) => /^删\s*除$/.test((b.textContent ?? "").trim()))!;
+    fireEvent.click(okBtn);
+    await waitFor(() => expect(calls.some(
+      (c) => c.method === "POST" && c.url.endsWith("/project-versions/v2/delete"))).toBe(true));
   });
 });

@@ -146,18 +146,37 @@ function renderPage() {
   );
 }
 
+/**
+ * 卡片动作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作先展开这张卡的菜单。
+ * 与 adbDevices.test.tsx 的同名辅助一致（本文件只补这一处，断言一个字没动）。
+ */
+async function openCardMenu(cardId: string, expectId: string): Promise<void> {
+  const more = await waitFor(() => {
+    const el = screen.getByTestId("adb-device-card-" + cardId)
+      .querySelector('[data-testid="adb-device-row-actions-more"]') as HTMLElement | null;
+    if (!el) throw new Error("这张卡没有 ⋯ 菜单（无权限或身份不对）");
+    return el;
+  });
+  fireEvent.click(more);
+  await waitFor(() => expect(screen.getAllByTestId(expectId).length).toBeGreaterThan(0));
+}
+
 /** 进回收站视图并点开 d9 的「彻底删除」弹窗。 */
 async function openPurgeModal(): Promise<void> {
   fireEvent.click(await screen.findByTestId("adb-device-recycled"));
   // 回收站那一页到货后整批卡片会被换掉：等 d9 真在场再查钮，
   // 拿换掉之前那个节点点下去是空点（实测 isConnected=false、弹窗 0 个）。
   await waitFor(() => expect(screen.getByTestId("adb-device-card-d9")).not.toBeNull());
+  // 彻底删除是危险项，收在 ⋯ 里（2026-12-03 §3.2：危险项不进主操作位）
+  await openCardMenu("d9", "adb-device-purge");
   fireEvent.click(screen.getByTestId("adb-device-purge"));
   await screen.findByTestId("adb-device-purge-confirm");
 }
 
 beforeEach(() => {
   cleanup();
+  // ⋯ 菜单是 body 上的 portal，antd 默认不销毁展开过的浮层：不清会串进下一用例。
+  document.querySelectorAll(".ant-modal-root, .ant-dropdown").forEach((n) => n.remove());
   navSpy.mockClear();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -305,8 +324,10 @@ describe("adb 原话直出（:146 EchoBlock，不翻译不改写）", () => {
       reconnectResp: [{ status: 422, body: { code: "connect_failed", message: RAW } }],
     });
     renderPage();
-    const card = await screen.findByTestId("adb-device-card-d1");
-    fireEvent.click(card.querySelector('[data-testid="adb-device-reconnect"]') as HTMLElement);
+    await screen.findByTestId("adb-device-card-d1");
+    // 重连收在 ⋯ 里（2026-12-03 §3：一张卡两个点击目标）
+    await openCardMenu("d1", "adb-device-reconnect");
+    fireEvent.click(screen.getByTestId("adb-device-reconnect"));
 
     await screen.findByTestId("adb-echo-text");
     // 原话按字节进 <pre>：换行、星号、英文原样，不 paraphrase

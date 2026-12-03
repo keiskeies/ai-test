@@ -150,7 +150,8 @@ export type PerfCaseConvertOut = {
 
 export const perfApi = {
   list: (projectId: string,
-         opts: { recycled?: boolean; cursor?: string; size?: number; version_id?: string } = {}) =>
+         opts: { recycled?: boolean; cursor?: string; size?: number; version_id?: string;
+                 keyword?: string } = {}) =>
     get<Page<PerfCase>>("/performance-cases?" + qs({ project_id: projectId, ...opts }), { silent: true }),
 
   get: (caseId: string, projectId: string) =>

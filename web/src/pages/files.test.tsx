@@ -89,6 +89,12 @@ function renderPage(): void {
   render(<MemoryRouter><FilesPage /></MemoryRouter>);
 }
 
+/** 行操作合并为「下载 + ⋯」：编辑/删除要先展开菜单才点得到（2026-12-03 交互规范 §3）。 */
+async function openRowMenu(index = 0): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("files-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("files-edit")).toBeTruthy());
+}
+
 describe("文件管理", () => {
   it("渲染目录树与文件行", async () => {
     renderPage();
@@ -131,6 +137,26 @@ describe("文件管理", () => {
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     expect(screen.getByTestId("file-upload")).toBeTruthy();
   });
+
+  it("行操作合并：下载直出，编辑/删除收在 ⋯ 里", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("files-download")).toBeTruthy();
+    // 菜单未展开时次要动作不在 DOM 里——这就是「每行只剩两个点击目标」的判据。
+    expect(screen.queryByTestId("files-edit")).toBeNull();
+    expect(screen.queryByTestId("files-delete")).toBeNull();
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("files-edit"));
+    expect(await screen.findByTestId("file-save")).toBeTruthy();
+  });
+
+  it("READONLY：行操作只剩下载，不再画 ⋯", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    expect(screen.getByTestId("files-download")).toBeTruthy();
+    expect(screen.queryByTestId("files-row-actions-more")).toBeNull();
+  });
 });
 
 // ── D222：文件管理页的 D47-a 三件套 ────────────────────────────────────────────
@@ -158,17 +184,24 @@ describe("文件管理 D222 高级搜索与列设置", () => {
     });
   });
 
-  it("列设置勾掉「标签」只藏那一列（其余表头原样）", async () => {
+  it("列设置勾上/勾掉「标签」只影响那一列（默认收起）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     const thead = (): string => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("标签");
+    // 2026-12-03：标签默认收起——可见列合计 844 ≤ 容器 894，首屏不再横向滚。
+    expect(thead()).not.toContain("标签");
+    expect(thead()).toContain("目录");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["名称", "大小", "类型", "目录", "标签", "上传人", "更新时间"]);
-    fireEvent.click(boxes[labels.indexOf("标签")]);
+    const tags = boxes[labels.indexOf("标签")];
+    expect(tags.checked).toBe(false);
+    fireEvent.click(tags);
+    await waitFor(() => expect(thead()).toContain("标签"));
+    expect(thead()).toContain("目录");
+    fireEvent.click(tags);
     await waitFor(() => expect(thead()).not.toContain("标签"));
     expect(thead()).toContain("目录");
   });

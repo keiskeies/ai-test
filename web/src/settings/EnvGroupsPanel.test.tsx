@@ -103,7 +103,7 @@ describe("EnvGroupsPanel", () => {
     renderPanel();
     await screen.findByText("预发全套");
 
-    fireEvent.mouseDown(screen.getByTestId("lt-view").querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getByTestId("lt-view"));
     fireEvent.click(await screen.findByText("只看预发"));
 
     await waitFor(() => {
@@ -127,7 +127,7 @@ describe("EnvGroupsPanel", () => {
     renderPanel();
     await screen.findByText("预发全套");
 
-    fireEvent.mouseDown(screen.getByTestId("lt-view").querySelector(".ant-select-selector")!);
+    fireEvent.click(screen.getByTestId("lt-view"));
     fireEvent.click(await screen.findByText("只看预发环境"));
 
     await waitFor(() => {

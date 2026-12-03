@@ -88,11 +88,18 @@ describe("同步", () => {
   });
 });
 
+/** 行操作 = 查看 + ⋯：启停要先展开菜单。 */
+async function openRowMenu(index = 0): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("skill-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("skill-toggle-s1")).toBeTruthy());
+}
+
 describe("启停与查看", () => {
   it("停用走 toggle，body 是 {enabled:false}", async () => {
     const calls = mockFetch();
     render(<SkillTab canManage />);
     await screen.findByTestId("skill-table");
+    await openRowMenu();
     fireEvent.click(screen.getByTestId("skill-toggle-s1"));
     fireEvent.click(await screen.findByRole("button", { name: /确\s*定/ }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/skills/s1/toggle"))).toBe(true));
@@ -117,7 +124,10 @@ describe("启停与查看", () => {
     render(<SkillTab canManage={false} />);
     await screen.findByTestId("skill-table");
     expect((screen.getByTestId("skill-sync") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("skill-toggle-s1") as HTMLButtonElement).disabled).toBe(true);
+    await openRowMenu();
+    // 启停进了 ⋯ 菜单，禁用态由 antd 菜单项的 disabled 类承载（testid 在菜单文字上）。
+    expect(screen.getByTestId("skill-toggle-s1").closest(".ant-dropdown-menu-item")?.className)
+      .toContain("ant-dropdown-menu-item-disabled");
     expect((screen.getByTestId("skill-view-s1") as HTMLButtonElement).disabled).toBe(false);
   });
 });

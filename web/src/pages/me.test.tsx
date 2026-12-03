@@ -119,7 +119,8 @@ describe("个人中心", () => {
     await pickOption("me-theme", "深色");
     expect(localStorage.getItem("tp_theme")).toBe("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
-    // 切回「跟随系统」＝清键（与 shell 顶栏 ThemeToggle 同一口径，见 themeMode.test.tsx）
+    // 切回「跟随系统」＝清键（本下拉仍留这一挡；顶栏开关 2026-12-04 起只有日间/夜间两挡，
+    // 两处的存储口径同见 themeMode.test.tsx）
     await pickOption("me-theme", "跟随系统");
     expect(localStorage.getItem("tp_theme")).toBeNull();
   });

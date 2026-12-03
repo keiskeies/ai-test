@@ -2,7 +2,10 @@
 // 组不参与项目数据权限——界面文案里明确这一点，避免被当成「项目角色」。
 // 授权：进入本抽屉要求界面已判定 group:manage；服务端每个请求还会再复核一次。
 import { useCallback, useEffect, useState } from "react";
-import { Button, Checkbox, Drawer, Form, Input, Modal, Popconfirm, Space, Table, Tag, message } from "antd";
+import { Button, Checkbox, Form, Input, Modal, Popconfirm, Space, Table, Tag, message } from "antd";
+import DrawerShell from "../ui/DrawerShell";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import {
   ORG_CAP_OPTIONS, orgApi, type OrgGroupMemberRow, type OrgGroupRow, type OrgItem,
 } from "../api/org";
@@ -96,6 +99,16 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
     }
   };
 
+  // 删除确认原先挂在行内 Popconfirm 上；⋯ 弹层里点不到第二层气泡，改走 Modal.confirm。
+  // 文案（含「组员关系一并清掉」这句后果）逐字保留。
+  function confirmRemove(g: OrgGroupRow): void {
+    Modal.confirm({
+      centered: true, title: "删除这个用户组？组员关系一并清掉。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(g),
+    });
+  }
+
   const openMembers = async (g: OrgGroupRow) => {
     setMemberGroup(g);
     setMembers([]);
@@ -138,7 +151,7 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
   };
 
   return (
-    <Drawer title={org ? `用户组 · ${org.name}` : "用户组"} width={760}
+    <DrawerShell title={org ? `用户组 · ${org.name}` : "用户组"} size="lg"
       open={Boolean(org)} onClose={onClose} destroyOnHidden>
       <div data-testid="org-group-drawer">
         <Space style={{ marginBottom: 8 }} wrap>
@@ -159,22 +172,24 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
             },
             { title: "组员", dataIndex: "member_count", key: "mc", width: 70 },
             {
-              title: "操作", key: "ops", width: 220,
+              // 2026-12-03 §3：组员/编辑/删除收成「组员 + ⋯」，删除置底 + 分隔线。
+              title: "", key: "ops", width: 96, fixed: "right",
               render: (_: unknown, g: OrgGroupRow) => (
-                <Space size={4} wrap>
-                  <Button size="small" data-testid={"org-group-members-" + g.id}
-                    onClick={() => void openMembers(g)}>组员</Button>
-                  <Button size="small" data-testid={"org-group-edit-" + g.id}
-                    onClick={() => openEdit(g)}>编辑</Button>
-                  <Popconfirm title="删除这个用户组？组员关系一并清掉。" okText="删除" cancelText="取消"
-                    onConfirm={() => void remove(g)}>
-                    <Button size="small" danger data-testid={"org-group-delete-" + g.id}>删除</Button>
-                  </Popconfirm>
-                </Space>
+                <RowActions testId="org-group-row-actions"
+                  primary={{ label: "组员", testId: "org-group-members-" + g.id,
+                    onClick: () => void openMembers(g) }}
+                  items={[
+                    { key: "edit", label: "编辑", testId: "org-group-edit-" + g.id,
+                      onClick: () => openEdit(g) },
+                    { key: "del", label: "删除", testId: "org-group-delete-" + g.id,
+                      danger: true, separatorBefore: true, onClick: () => confirmRemove(g) },
+                  ]} />
               ),
             },
           ]}
-          locale={{ emptyText: "还没有用户组" }} />
+          locale={{ emptyText: err
+            ? <EmptyState compact variant="error" title="用户组没取到，以上方的加载失败提示为准" />
+            : <EmptyState compact variant="first" title="还没有用户组" /> }} />
       </div>
 
       <Modal open={open} title={editing ? "编辑用户组" : "新建用户组"} okText="保存" cancelText="取消"
@@ -195,7 +210,7 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
         </Form>
       </Modal>
 
-      <Drawer title={memberGroup ? `组员 · ${memberGroup.name}` : "组员"} width={480}
+      <DrawerShell title={memberGroup ? `组员 · ${memberGroup.name}` : "组员"} size="sm"
         open={Boolean(memberGroup)} onClose={() => setMemberGroup(null)} destroyOnHidden>
         <div data-testid="org-group-member-drawer">
           <Space style={{ marginBottom: 12 }} wrap>
@@ -220,9 +235,9 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
                 ),
               },
             ]}
-            locale={{ emptyText: "还没有组员" }} />
+            locale={{ emptyText: <EmptyState compact variant="first" title="还没有组员" /> }} />
         </div>
-      </Drawer>
-    </Drawer>
+      </DrawerShell>
+    </DrawerShell>
   );
 }

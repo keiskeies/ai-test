@@ -337,7 +337,9 @@ describe("结果筛选项里的「误报」（D325 四段之报告筛选）", ()
     expect(urls[urls.length - 1]).toContain("status=fake_error");
     const badge = within(screen.getAllByTestId("reports-row")[0]).getByTestId("report-status");
     expect(badge.textContent).toBe("误报"); // 生码原样上屏＝词表没接上
-    expect(badge.className).toContain("ant-tag-gold"); // 既不绿也不红
+    // 既不绿也不红：gold → 状态点的 warn 档。2026-12-03 起状态徽标从 Tag 换成
+    // StatusDot（6px 点 + 12px 字），语义不变，断言改为色调类。
+    expect(badge.className).toContain("tp-dot--warn");
   });
 });
 
@@ -401,5 +403,43 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).not.toContain("环境"));
     expect(thead()).toContain("通过率");
+  });
+
+  // 2026-12-03 交互规范 §7：默认收起「步骤 / 耗时」——面板仍列这两项（勾回是用户的权利），
+  // 但首屏表头不画它们。少了「面板列得出、表头不动」的假把手：两处必须同时成立。
+  it("默认收起步骤/耗时两列，列设置面板里仍能勾回", async () => {
+    localStorage.clear();
+    mockD215();
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(urls.length).toBe(1));
+    const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
+    expect(thead()).toContain("通过率"); // 正对照：不是整张表没列
+    expect(thead()).not.toContain("步骤");
+    expect(thead()).not.toContain("耗时");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    expect(labels).toEqual(["对象", "触发", "结果", "通过率", "步骤", "耗时", "环境", "执行人", "开始时间"]);
+    const unchecked = boxes.filter((b) => !b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim());
+    expect(unchecked).toEqual(["步骤", "耗时"]);
+    fireEvent.click(boxes[labels.indexOf("步骤")]);
+    await waitFor(() => expect(thead()).toContain("步骤"));
+    expect(thead()).toContain("通过率"); // 只放开被点的那一列
+  });
+});
+
+// ── 2026-12-03 交互规范 §3：行操作两目标 ──────────────────────────────────────
+// 报告页没有行内写操作（后端无删除端点），所以操作列只有「打开」一枚、不画 ⋯。
+describe("行操作列（打开）", () => {
+  it("每行一枚「打开」直达 /reports/<id>，且没有多余的 ⋯", async () => {
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    // 行本身没有 Router 上下文也能导航：这里只钉钮在位与数量（点行的那条腿在
+    // reports.filters.test.tsx「点场景名链接」里钉）。
+    expect(screen.getAllByTestId("reports-row-open")).toHaveLength(2);
+    expect(screen.queryAllByTestId("reports-row-actions-more")).toHaveLength(0);
+    fireEvent.click(screen.getAllByTestId("reports-row-open")[0]);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
   });
 });

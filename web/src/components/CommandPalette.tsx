@@ -9,8 +9,10 @@
 // 键盘导航自绘（不用 antd Select 的 a11y 隐藏副本，e2e 测过它会骗人）。
 // Enter 落点映射在 ../ui/paletteNav（纯函数，vitest 钉着「每个 kind 都有落点」）。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useCommandActions } from "../shared/commandActions";
 import { Empty, Input, Spin, Tag, Typography, type InputRef } from "antd";
 import { MobileOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
 import { searchApi, type SearchAssetItem } from "../api/search";
 import { ApiErr } from "../api/client";
@@ -93,6 +95,8 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   // 漏 reset 一个就演成「有 denied 没 errored」的幽灵态，所以用单一来源。
   const [errKind, setErrKind] = useState<"perm" | "outsider" | "too_long" | "outage" | null>(null);
   const [active, setActive] = useState(0);
+  // 订阅当前页动作（放在早退之前：hooks 顺序不能因 open 变化）。
+  const pageActions = useCommandActions((st) => st.actions);
   const inputRef = useRef<InputRef>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -250,6 +254,9 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
   // placeholder 曾静态列全八类，而同层浮层下面已承认「定时任务/通知渠道 你的角色没有读
   // 权限，不会出现在结果里」（后端对缺位的组整组返回空，services.py:200/:217）——
   // 引导语按 groupUnsearched 收了口，placeholder 没跟上，就是同一段浮层里的两句相反的话。
+  const shownActions = pageActions
+    .filter((a) => !q.trim() || a.label.toLowerCase().includes(q.trim().toLowerCase()));
+
   const searchableLabels = GROUPS
     .filter((g) => g.kind !== "nav_device" && groupUnsearched(g.kind) === null)
     .map((g) => g.label);
@@ -287,19 +294,35 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
           {!loading && errKind && (
             // 「没搜到」和「搜不了」必须是两句话，「搜不了」的三种原因又是三句话：
             // 空态模板在这里是撒谎，而把 403 喊成「稍后再试」是让人对着死路反复按重试。
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="palette-error"
-              description={ERR_TEXT[errKind](q.trim())}
-              style={{ padding: "18px 0" }} />
+            <EmptyState variant="error" testId="palette-error"
+              title={ERR_TEXT[errKind](q.trim())} compact />
           )}
           {!loading && out && searchHitCount === 0 && (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="palette-empty"
-              description={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景 / 元素 / UI 用例 / ADB 用例 / 定时任务 / 通知渠道"
+            <EmptyState variant="filtered" testId="palette-empty"
+              title={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景 / 元素 / UI 用例 / ADB 用例 / 定时任务 / 通知渠道"
                 // 同一句话里不许一边说「都没有」、一边把没搜的组算进「都」：
                 // 组头改口了而这块还照旧列八类，等于换个位置接着撒谎。
                 + (unsearchedLabels.length
                   ? "；其中 " + unsearchedLabels.join(" / ") + " 因缺权限没有参与搜索，不算查过"
                   : "")}
-              style={{ padding: "18px 0" }} />
+              compact />
+          )}
+          {!loading && shownActions.length > 0 && (
+            <div data-testid="palette-actions">
+              <div className="tp-text-xs" style={{ padding: "4px 16px", color: "var(--tp-text-3)", letterSpacing: 1 }}>
+                当前页操作
+              </div>
+              {shownActions.map((a) => (
+                <div key={a.id} data-testid="palette-action" data-action={a.id}
+                  onClick={() => { a.run(); onClose(); }}
+                  style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 16px", cursor: "pointer" }}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "var(--tp-bg-hover)"; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "transparent"; }}>
+                  <span>{a.label}</span>
+                  {a.hint && <span className="tp-text-xs" style={{ marginLeft: "auto", color: "var(--tp-text-3)" }}>{a.hint}</span>}
+                </div>
+              ))}
+            </div>
           )}
           {!loading && deviceNavShown && (out ? GROUPS : GROUPS.filter((g) => g.kind === "nav_device")).map((g) => {
             const rows = byKind(g.kind);

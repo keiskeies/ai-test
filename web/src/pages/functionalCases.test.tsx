@@ -237,6 +237,9 @@ afterEach(() => {
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // 2026-12-03 产品化改版：P2 列默认收进「更多列」。本文件要验的正是这些列的渲染，
+  // 显式写一份「全不隐藏」的列偏好（等价于用户点开了全部列）。
+  localStorage.setItem("tp.listCols.functional_case", JSON.stringify({ hidden: [] }));
   resetGlobalVersion();
   // D318：minder.enable 决定「脑图」这一档视图存不存在。缓存跨用例不清，
   // 下面那条「关掉就一个字不画」的用例会污染 D297 那条（视图档直接找不到，红得莫名其妙）。
@@ -252,7 +255,35 @@ function renderPage(): void {
   render(<MemoryRouter><FunctionalCasesPage /></MemoryRouter>);
 }
 
+/** 工具栏「更多」：统计/模板/导入导出收进菜单（2026-12-03 可见控件 ≤8）。 */
+async function openMore(): Promise<void> {
+  fireEvent.click(screen.getByTestId("fc-more"));
+  await waitFor(() => expect(screen.getByTestId("fc-stats")).toBeTruthy());
+}
+
+/** 行操作合并为「详情 + ⋯」：次要动作要先展开菜单再点。 */
+async function openRowMenu(index = 0): Promise<void> {
+  fireEvent.click(screen.getAllByTestId("fc-row-actions-more")[index]);
+  await waitFor(() => expect(screen.getByTestId("fc-edit")).toBeTruthy());
+}
+
 describe("功能用例列表", () => {
+  it("?detail=c1 深链：行到货后自动打开同一条抽屉", async () => {
+    render(<MemoryRouter initialEntries={["/?detail=c1"]}><FunctionalCasesPage /></MemoryRouter>);
+    const drawer = await screen.findByTestId("fc-row-detail");
+    expect(drawer.textContent).toContain("优先级");
+  });
+
+  it("行详情抽屉：点「详情」不离开列表，字段与完整详情入口都在", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getAllByTestId("fc-row-open")[0]);
+    const drawer = await screen.findByTestId("fc-row-detail");
+    expect(drawer.textContent).toContain("优先级");
+    expect(drawer.textContent).toContain("责任人");
+    expect(screen.getByText("打开完整详情")).toBeTruthy();
+  });
+
   it("渲染模块树、用例行与总条数", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
@@ -294,6 +325,7 @@ describe("功能用例列表", () => {
   it("删除：POST + body", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openRowMenu(0);
     fireEvent.click(screen.getAllByTestId("fc-del")[0]);
     const ok = await screen.findByRole("button", { name: "放入回收站" });
     fireEvent.click(ok);
@@ -401,7 +433,7 @@ describe("功能用例列表", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "版本", "模块", "用例描述",
+    expect(labels).toEqual(["编号", "名称", "评审结果", "标签", "优先级", "用例状态", "版本", "模块",
       "执行结果", "责任人", "自定义字段", "更新人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("自定义字段")]);
     await waitFor(() => expect(thead()).not.toContain("自定义字段"));
@@ -747,6 +779,7 @@ describe("D235 导出范围", () => {
     await waitFor(() => expect(calls.filter((c) =>
       c.method === "GET" && /\/functional-cases\?/.test(c.url)).length).toBeGreaterThan(1));
 
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-export"));
     await waitFor(() => expect(exportUrls().length).toBe(1));
     const q = qsOf(exportUrls()[0]);
@@ -778,6 +811,7 @@ describe("D235 导出范围", () => {
     await waitFor(() => expect(calls.some((c) =>
       c.method === "GET" && /\/functional-cases\?/.test(c.url)
       && qsOf(c.url).get("followed_by_me") === "true")).toBe(true));
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-export"));
     await waitFor(() => expect(exportUrls().length).toBe(1));
     expect(qsOf(exportUrls()[0]).get("followed_by_me")).toBe("true");
@@ -806,6 +840,7 @@ describe("D339 脑图文件往返", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     await pickModule();
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-xmind-export"));
     await waitFor(() => expect(xmindGetUrls("export").length).toBe(1));
     expect(qsOf(xmindGetUrls("export")[0]).get("module_id")).toBe("m1");
@@ -814,6 +849,7 @@ describe("D339 脑图文件往返", () => {
   it("没选模块时「导出脑图」不带 module_id（整项目）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-xmind-export"));
     await waitFor(() => expect(xmindGetUrls("export").length).toBe(1));
     expect(qsOf(xmindGetUrls("export")[0]).has("module_id")).toBe(false);
@@ -822,6 +858,7 @@ describe("D339 脑图文件往返", () => {
   it("「脑图模板」下载 /xmind-template", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-xmind-template"));
     await waitFor(() => expect(xmindGetUrls("template").length).toBe(1));
     expect(qsOf(xmindGetUrls("template")[0]).get("project_id")).toBe("p1");
@@ -831,6 +868,7 @@ describe("D339 脑图文件往返", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     const before = calls.filter((c) => c.method === "GET" && /\/functional-cases\?/.test(c.url)).length;
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-xmind-import"));
     fireEvent.change(screen.getByTestId("fc-xmind-input"), {
       target: { files: [new File(["zip"], "用例.xmind", { type: "application/x-xmind" })] },
@@ -850,6 +888,7 @@ describe("D339 脑图文件往返", () => {
   it("导入失败：弹层按脑图路径列出每一处，且没有 toast 成功", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-xmind-import"));
     fireEvent.change(screen.getByTestId("fc-xmind-input"), {
       target: { files: [new File(["zip"], "bad.xmind", { type: "application/x-xmind" })] },
@@ -879,6 +918,7 @@ describe("D339 脑图文件往返", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     expect(screen.queryByTestId("fc-xmind-import")).toBeNull();
+    await openMore();
     expect(screen.getByTestId("fc-xmind-export")).toBeTruthy();
   });
 });
@@ -891,6 +931,7 @@ describe("D236 统计", () => {
   it("点「统计」按优先级取数：body 带当前视图，弹层里四档全在", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(statCalls().length).toBe(1));
     expect(statCalls()[0].body).toEqual({
@@ -908,6 +949,7 @@ describe("D236 统计", () => {
   it("切换分组轴会带新 group_by 重取，模块轴含「未分类」", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(statCalls().length).toBe(1));
 
@@ -926,6 +968,7 @@ describe("D236 统计", () => {
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     fireEvent.click(screen.getByTestId("fc-recycled"));
     await waitFor(() => expect(screen.getByText(/退出回收站/)).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(statCalls().length).toBe(1));
     expect(statCalls()[0].body).toMatchObject({ recycled: true });
@@ -994,6 +1037,7 @@ describe("D281 责任人", () => {
   it("统计切到「责任人」轴：body 带 group_by=owner，未指派归「—」", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(
       calls.filter((c) => c.method === "POST" && /\/functional-cases\/stats$/.test(c.url)).length).toBe(1));
@@ -1139,6 +1183,7 @@ describe("D289 用例表单", () => {
   it("编辑：四项回显；清空前置条件与步骤后 PATCH 带 null/[] 与 *_set", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openRowMenu(0);
     fireEvent.click(screen.getAllByTestId("fc-edit")[0]);
     await waitFor(() => expect(screen.getByTestId("fc-form-side")).toBeTruthy());
     expect((screen.getByTestId("fc-field-precondition") as HTMLTextAreaElement).value).toBe("已登录");
@@ -1183,6 +1228,7 @@ describe("D291 用例状态列与统计轴", () => {
   it("统计切到「用例状态」轴：body 带 group_by=case_status，三档全在", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(screen.queryByTestId("fc-stats-total")).toBeTruthy());
     await pick("fc-stats-groupby", "用例状态");

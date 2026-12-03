@@ -6,7 +6,7 @@ import { tpv } from "../theme";
 
 /** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111）、adb_case 随 1D 开放、
  *  scenario 随 D338 开放 = 子场景步骤，ref 是**另一个场景**的 id、
- *  sql_request/tcp_request 随 D395 开放 = 环境「数据库/TCP 配置」的执行入口）。 */
+ *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",

@@ -1,11 +1,12 @@
 // 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  Alert, Button, Empty, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Input, Select, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { DeleteOutlined, DownloadOutlined, ReloadOutlined } from "../ui/icons";
+import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import ListPanel from "../ui/ListPanel";
 import AdminTable from "../ui/AdminTable";
@@ -17,6 +18,7 @@ import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
 import type { PerfRun } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
+import ModalShell from "../ui/ModalShell";
 
 const STATUS: Record<string, { color: string; label: string }> = {
   passed: { color: "success", label: "通过" },
@@ -62,7 +64,7 @@ function CompareModal({ runIds, projectId, onClose }: {
   ];
 
   return (
-    <Modal open title="性能报告对比" width={860} footer={null} onCancel={onClose}>
+    <ModalShell open title="性能报告对比" size="lg" footer={null} onCancel={onClose}>
       {error && <Alert type="error" showIcon message={error} />}
       {!reports && !error && <Typography.Text>正在加载两份报告…</Typography.Text>}
       {reports && (
@@ -76,7 +78,7 @@ function CompareModal({ runIds, projectId, onClose }: {
               render: (_: unknown, row) => metrics.find(([label]) => label === row.metric)?.[1](reports[1]) },
           ]} />
       )}
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -163,12 +165,19 @@ function ReportsWorkbench() {
     { title: "并发", dataIndex: "concurrency", width: 70 },
     { title: "实际耗时", dataIndex: "actual_seconds", width: 90, render: (v: number) => v.toFixed(1) + " s" },
     { title: "执行时间", dataIndex: "created_at", width: 160, render: (v: string | null) => fmtTime(v) || "—" },
-    { title: "操作", key: "ops", width: 150, render: (_: unknown, r) => (
-      <Space size={4}>
-        <Button size="small" type="link" onClick={() => nav("/performance-reports/" + r.id)}>详情</Button>
-        {canDelete && <Button size="small" type="link" danger icon={<DeleteOutlined />}
-          onClick={() => void remove(r)}>删除</Button>}
-      </Space>
+    // 行操作（规范 §3.1）：详情 + ⋯ 两个点击目标；删除是不可逆项，收进菜单置底。
+    // 没有 delete 位时这一行只剩「详情」一个动作——单动作不套 ⋯（§3.1 只在 ≥2 动作时合并）。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
+      canDelete ? (
+        <RowActions testId="perf-report-row-actions"
+          primary={{ label: "详情", testId: "perf-report-open",
+            onClick: () => nav("/performance-reports/" + r.id) }}
+          items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
+            testId: "perf-report-del", onClick: () => void remove(r) }]} />
+      ) : (
+        <Button size="small" type="link" data-testid="perf-report-open"
+          onClick={() => nav("/performance-reports/" + r.id)}>详情</Button>
+      )
     ) },
   ];
 
@@ -200,17 +209,20 @@ function ReportsWorkbench() {
               onChange={(v) => setStatus(v)} options={Object.entries(STATUS).map(([value, m]) => ({ value, label: m.label }))} />
           </FilterBar>
           {selected.length > 0 && (
-            <Space style={{ marginBottom: 12 }} data-testid="perf-reports-batch-bar">
-              <Typography.Text>已选 {selected.length} 项</Typography.Text>
-              {/* 「选 2 份」这条门槛写在 Tooltip 里：不够两份就点不动，原因悬停可见 */}
-              <Tooltip title={selected.length === 2 ? "对比选中的 2 份报告" : "对比需要恰好选中 2 份报告"}>
-                <Button size="small" type="primary" ghost
-                  disabled={selected.length !== 2} data-testid="perf-compare"
-                  onClick={() => setCompareIds(selected)}>对比</Button>
-              </Tooltip>
-              <Button size="small" data-testid="perf-reports-clear-selection"
-                onClick={() => setSelected([])}>取消选择</Button>
-            </Space>
+            <BulkBar testId="perf-reports-batch-bar" count={selected.length}
+              // 计数口径逐字不动（老页面是「已选 N 项」，BulkBar 默认那句是「条」）
+              pageLabel={<>已选 {selected.length} 项</>}
+              onClear={() => setSelected([])}
+              actions={(<>
+                {/* 「选 2 份」这条门槛写在 Tooltip 里：不够两份就点不动，原因悬停可见 */}
+                <Tooltip title={selected.length === 2 ? "对比选中的 2 份报告" : "对比需要恰好选中 2 份报告"}>
+                  <Button size="small" type="primary" ghost
+                    disabled={selected.length !== 2} data-testid="perf-compare"
+                    onClick={() => setCompareIds(selected)}>对比</Button>
+                </Tooltip>
+                <Button size="small" data-testid="perf-reports-clear-selection"
+                  onClick={() => setSelected([])}>取消选择</Button>
+              </>)} />
           )}
         </>
       )}>
@@ -219,8 +231,17 @@ function ReportsWorkbench() {
             onChange: (keys) => setSelected(keys.map(String)),
             getCheckboxProps: (r) => ({ disabled: selected.length >= 2 && !selected.includes(r.id) }),
           }}
-          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={failed ? "报告没取到" : "还没有性能报告，运行性能用例后自动生成"} /> }} />
+          locale={{ emptyText: <EmptyState
+            // 空态按真实归因分三路（规范 §6.5）：取数失败 ≠ 筛空 ≠ 从来没跑过压测。
+            variant={failed ? "error" : keyword.trim() || status ? "filtered" : "first"}
+            title={failed ? "报告没取到"
+              : keyword.trim() ? "没有名称包含「" + keyword.trim() + "」的报告"
+                : status ? "没有结果为「" + (STATUS[status]?.label ?? status) + "」的报告"
+                  : "还没有性能报告，运行性能用例后自动生成"}
+            primary={(!failed && (keyword.trim() || status))
+              ? <Button size="small" data-testid="perf-reports-clear-filters"
+                  onClick={() => { setKeyword(""); setStatus(undefined); }}>清除筛选</Button>
+              : undefined} /> }} />
       </ListPanel>
       {compareIds && <CompareModal runIds={compareIds} projectId={pid} onClose={() => setCompareIds(null)} />}
     </div>

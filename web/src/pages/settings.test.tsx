@@ -226,13 +226,14 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
     expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
   });
 
-  it("settings-tabs：两枚平台 Tab 移出后，标签序列回到纯项目级 6 枚（管理员同集）", async () => {
+  it("settings-tabs：项目级 6 枚 + 管理员独占「平台管理」索引页", async () => {
     setUser(true); // patternsForProject 短路 ["*"]
     renderPage();
     await screen.findByTestId("tab-members");
     // D270：组织已移出本页，独立成 /orgs。
     // D265/D266：MCP / Skills 收成独立页；2026-11-26：模型配置独立成 /models；
     // 2026-12-02：集成与资源拆成三页，平台用户 / 审计日志也各自成页——本页只剩项目级配置。
-    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
+    // 2026-12-03：平台治理页收进「平台管理」索引（仅系统管理员）。
+    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置", "平台管理"]);
   });
 });

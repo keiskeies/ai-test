@@ -7,7 +7,7 @@
 // 最后一条钉「按钮跟 my_perms 走、不跟写死的 role 字符串走」：服务端显式补位即按钮回来。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter } from "react-router-dom";
 import { ConfigProvider, message, Modal } from "antd"; // D74 导出例：spy message.warning 钉「notes 非空不静默」
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
@@ -22,6 +22,7 @@ Object.defineProperty(window, "matchMedia", {
 
 import ScenesPage from "./scenes";
 import { useAuth } from "../auth/store";
+import { resetPilot, usePilot } from "../agent/store";
 import { sceneApi } from "../api/scene";
 import type { ScenarioListRow } from "../api/scene";
 import { STATUSES } from "../shared/runVocab";
@@ -158,12 +159,26 @@ async function addTag(testid: string, value: string): Promise<void> {
 beforeEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  // Pilot 现在是全局悬浮窗宿主（不是 /bench 路由）：「让 Pilot 生成」的后果落在它身上，
+  // 不每例清回初值，上一条开的窗会让下一条的「open 由 false 翻 true」失去意义。
+  resetPilot();
+  // 2026-12-03：P2 列默认收起。本文件验的正是这些列，显式打开全部列。
+  localStorage.setItem("tp.listCols.scenario", JSON.stringify({ hidden: [] }));
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
   mockRows([scene()]);
 });
+
+async function openSceneRowMenu(scope: ParentNode = document): Promise<void> {
+  const more = scope.querySelector('[data-testid="scene-row-actions-more"]') as HTMLElement | null;
+  if (!more) throw new Error("这一行没有 ⋯ 菜单（无权限或身份不对）");
+  fireEvent.click(more);
+  await waitFor(() => expect(document.querySelector(
+    '[data-testid="scene-delete"], [data-testid="scene-restore"], [data-testid="scene-tags-edit"], [data-testid="scene-convert-perf-s1"]',
+  )).toBeTruthy());
+}
 
 describe("场景页角色门控（判据第 3 条 UI 面）", () => {
   it("PROJECT_ADMIN：新建/行内删除/勾选后批量回收站全在", async () => {
@@ -177,6 +192,7 @@ describe("场景页角色门控（判据第 3 条 UI 面）", () => {
     expect((global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
       .map((c) => String(c[0])).filter((u) => u.includes("/scenarios?"))).toHaveLength(1);
     expect(screen.getByTestId("scene-new")).not.toBeNull();
+    await openSceneRowMenu();
     expect(screen.getByTestId("scene-delete")).not.toBeNull();
     // 勾选行 → 批量条：移动/复制（scenario:update）与回收站（scenario:delete）都在
     const box = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
@@ -542,6 +558,13 @@ describe("批量执行（D70 反向假门解禁）", () => {
     expect(batchRun).toHaveBeenCalledTimes(1); // 整批一次请求，不是回滚重投
     // 部分成功也要清掉勾选（load() 里 setSel([])）：同一批勾选不能被再点一次。
     await waitFor(() => expect(screen.queryByTestId("scene-batch-bar")).toBeNull());
+    // 2026-12-03：只重试失败项——回执 failed[] 里的 id 原样再投一次，成功后横幅消失。
+    expect(await screen.findByTestId("scene-run-retry")).toBeTruthy();
+    batchRun.mockResolvedValueOnce({ ok: true, run_ids: ["r2"], failed: [] } as never);
+    fireEvent.click(screen.getByTestId("scene-run-retry-btn"));
+    await waitFor(() => expect(batchRun).toHaveBeenCalledTimes(2));
+    expect(batchRun.mock.calls[1][0]).toMatchObject({ project_id: "p1", scenario_ids: ["s2"] });
+    await waitFor(() => expect(screen.queryByTestId("scene-run-retry")).toBeNull());
   });
 
   it("无 scenario:run → 钮不渲染（按钮级权限点隐藏而非禁用，§11.5.1）", async () => {
@@ -746,7 +769,7 @@ describe("搜索把手（scene-search，服务端关键词）", () => {
     expect(h.listUrls).toHaveLength(1);
     expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2);
     const emptyDesc = () => document
-      .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+      .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
     expect(emptyDesc()).not.toContain("没有匹配的场景");
     // 提交后才换行集与归因（大小写不敏感由桩照抄后端契约）
     pressEnter(search);
@@ -810,10 +833,10 @@ describe("刷新把手（scene-reload）", () => {
 });
 
 // scene-new-menu（scenes.tsx:356）：testid 本身摸不进 DOM（Trigger 不落未知 props，见上注），
-// 行为走 trigger 钮：菜单三项各归各位 —— blank 开弹窗 / gen 拉用例开弹窗 / pilot 跳 /bench。
-// 变异：onClick 的 key 接错一根（blank↔gen、pilot 不 nav）即对应用例红。
+// 行为走 trigger 钮：菜单三项各归各位 —— blank 开弹窗 / gen 拉用例开弹窗 / pilot 开 Pilot 悬浮窗。
+// 变异：onClick 的 key 接错一根（blank↔gen、pilot 不开窗）即对应用例红。
 describe("新建菜单三个出口（scene-new-menu 的行为面）", () => {
-  it("「空白场景」→ 弹新建弹窗；「从用例生成」→ 拉 /api-cases 并弹窗；「让 Pilot 生成」→ 跳 /bench", async () => {
+  it("「空白场景」→ 弹新建弹窗；「从用例生成」→ 拉 /api-cases 并弹窗；「让 Pilot 生成」→ 开悬浮窗", async () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     await hoverOpen(screen.getByTestId("scene-new"));
@@ -830,18 +853,17 @@ describe("新建菜单三个出口（scene-new-menu 的行为面）", () => {
       .map((c) => String(c[0])).some((u) => u.includes("/api-cases?"))).toBe(true);
   });
 
-  it("「让 Pilot 生成」= 真跳 /bench（1F T6 哨兵翻真），还留在场景页就是假门", async () => {
-    render(
-      <MemoryRouter initialEntries={["/scenes"]}>
-        <Routes>
-          <Route path="/scenes" element={<ScenesPage />} />
-          <Route path="/bench" element={<div data-testid="bench-page">试验台</div>} />
-        </Routes>
-      </MemoryRouter>);
+  it("「让 Pilot 生成」= 真开 Pilot 悬浮窗（1F T6 哨兵翻真），且这一格不预填任何草稿", async () => {
+    render(<MemoryRouter initialEntries={["/scenes"]}><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     await hoverOpen(screen.getByTestId("scene-new"));
     fireEvent.click(menuItemByText("Pilot"));
-    await screen.findByTestId("bench-page");
+    // 观测点：悬浮窗宿主的状态，不是 URL —— /bench 路由已随 2026-12-04 改版删除
+    await waitFor(() => expect(usePilot.getState().open).toBe(true));
+    // 这一格是「去让 Pilot 生成」，没有现场要递：开窗但一个字都不预填（预填 ≠ 自发，这里连预填都不该有）
+    expect(usePilot.getState().draft).toBe("");
+    // 还留在场景页：整页没被换掉，列表行仍在原处
+    expect(screen.getByTestId("scene-row-name")).toBeTruthy();
   });
 
   it("回收站视图整个菜单不渲染（canCreate 与 !inRecycled 双闸，回收站里新建是假门）", async () => {
@@ -1271,7 +1293,7 @@ describe("新建下拉的菜单集合与点击后果（scene-new-menu，newMenu 
   const MENU = [
     { label: "空白场景", opens: "scene-blank-modal" },
     { label: "从用例生成", opens: "scene-gen-modal" },
-    { label: "让 Pilot 生成", opens: null }, // pilot 不弹窗，跳 /bench（第三条单独钉）
+    { label: "让 Pilot 生成", opens: null }, // pilot 不弹窗，开 Pilot 悬浮窗（第三条单独钉）
   ];
 
   it("scene-new-menu：未点开零菜单项；点开后恰好三项、名称顺序与 newMenuItems 字面量一致；点「空白场景」弹新建窗；选中后菜单从 DOM 消失", async () => {
@@ -1295,7 +1317,7 @@ describe("新建下拉的菜单集合与点击后果（scene-new-menu，newMenu 
     await waitFor(() => expect(visibleMenuItems()).toHaveLength(0), { timeout: 4000 });
   });
 
-  it("scene-new-menu：每项点击各归各位——「从用例生成」发 /api-cases 拉 normal 用例并弹其窗；「让 Pilot 生成」跳 /bench 且弹层里绝不出现第三个窗", async () => {
+  it("scene-new-menu：每项点击各归各位——「从用例生成」发 /api-cases 拉 normal 用例并弹其窗；「让 Pilot 生成」开悬浮窗且弹层里绝不出现第三个窗", async () => {
     mockRows([
       { id: "c1", project_id: "p1", definition_id: "d1", name: "下单", priority: "P0",
         request: null, assertions: [], dataset_id: null, sort: 1, status: "normal",
@@ -1304,13 +1326,7 @@ describe("新建下拉的菜单集合与点击后果（scene-new-menu，newMenu 
         request: null, assertions: [], dataset_id: null, sort: 3, status: "recycled",
         effective_request: null },
     ] as unknown as Row[]);
-    render(
-      <MemoryRouter initialEntries={["/scenes"]}>
-        <Routes>
-          <Route path="/scenes" element={<ScenesPage />} />
-          <Route path="/bench" element={<div data-testid="bench-page">试验台</div>} />
-        </Routes>
-      </MemoryRouter>);
+    render(<MemoryRouter initialEntries={["/scenes"]}><ScenesPage /></MemoryRouter>);
     await waitForRows(2); // 兜底分支把同一批用例也喂给主列表：两行（多行时 findByTestId 会 multiple 抛）
     // 闭态：gen 窗没被预渲染（onClick 没跑过，模态不该先在 DOM 里躺着）
     expect(screen.queryByTestId("scene-gen-modal")).toBeNull();
@@ -1327,13 +1343,23 @@ describe("新建下拉的菜单集合与点击后果（scene-new-menu，newMenu 
     expect(apiCall).toContain("project_id=p1");
     expect(within(screen.getByTestId("scene-gen-modal")).getByText("下单")).not.toBeNull();
     expect(within(screen.getByTestId("scene-gen-modal")).queryByText("已废弃")).toBeNull();
-    // 后果②：key="pilot" → nav("/bench")，整页换掉（ScenesPage 连同其弹窗一起卸载）。
+    // 后果②：key="pilot" → 打开 Pilot 悬浮窗（观测点是 store 的 open，不是 URL：
+    // /bench 路由已随 2026-12-04 改版删除）。整页不换——ScenesPage 与它的列表行原地留着。
     cancelModal("scene-gen-ok"); // 正经关窗，不留悬挂模态
     await hoverOpen(screen.getByTestId("scene-new"));
+    // jsdom 没有 transitionend，关掉的那扇 gen 窗会滞留在 DOM 里（本文件 :1295 同款实测），
+    // 所以「绝不出现第三个窗」只能按增量钉：点之前几扇、点之后还是几扇。
+    const modalCount = (): number => document.querySelectorAll(".ant-modal").length;
+    const beforePilot = modalCount();
     fireEvent.click(menuItemByText("让 Pilot 生成"));
-    await screen.findByTestId("bench-page");
-    // 跳的就是 /bench 路由本身——1F T6 前这里是 Modal.info 说明占位，mutate 回占位
-    // 则永远停在场景页、bench-page 缺席，上面那行 findByTestId 超时即红。
+    await waitFor(() => expect(usePilot.getState().open).toBe(true));
+    // 这一格没有现场要递：开窗但一个字都不预填
+    expect(usePilot.getState().draft).toBe("");
+    // 「第三个窗」这条仍然钉着：1F T6 前这里是 Modal.info 说明占位，mutate 回占位就会
+    // 多出一扇窗（下面这条红）；改成什么都不做则窗开不了（上面那条红）。
+    expect(modalCount()).toBe(beforePilot);
+    // 还停在场景页：列表行原地留着（这一例的桩把同一批用例也喂给候选腿，行名会重复，故按数量判在）
+    expect(screen.getAllByTestId("scene-row-name").length).toBeGreaterThan(0);
   });
 });
 
@@ -1900,6 +1926,7 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     await waitFor(() =>
       expect(screen.getByTestId("scene-recycled-by").textContent).toContain("王小回收"));
     expect(screen.getByTestId("scene-recycled-at").textContent).toContain("2026-11-01 10:34");
+    await openSceneRowMenu();
     expect(screen.getByTestId("scene-restore")).not.toBeNull();
     expect(screen.getByTestId("scene-purge")).not.toBeNull();
     expect(document.body.textContent).toContain("回收站视图");
@@ -1919,11 +1946,16 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
         updated_by: "u9", updated_by_name: "最后编辑的老李" }),
     ], next_cursor: null }));
     await waitFor(() => expect(screen.getByTestId("scene-recycled-by").textContent).toContain("王小回收"));
-    expect(within(rowTr("s-real")).queryByTestId("scene-purge")).not.toBeNull();
+    await openSceneRowMenu(rowTr("s-real"));
+    const menu1 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")].pop() as HTMLElement;
+    expect(within(menu1).getByTestId("scene-purge")).not.toBeNull();
+    await openSceneRowMenu(rowTr("s-mixed"));
+    const menu2 = [...document.querySelectorAll(".ant-dropdown:not(.ant-dropdown-hidden)")].pop() as HTMLElement;
     // 活行那一格：既没有删除人单元格，也不许长彻底删除/恢复
     expect(within(rowTr("s-mixed")).queryByTestId("scene-recycled-by")).toBeNull();
-    expect(within(rowTr("s-mixed")).queryByTestId("scene-purge")).toBeNull();
-    expect(within(rowTr("s-mixed")).queryByTestId("scene-restore")).toBeNull();
+    expect(within(menu2).queryByTestId("scene-purge")).toBeNull();
+    expect(within(menu2).queryByTestId("scene-restore")).toBeNull();
+    expect(within(menu2).getByTestId("scene-delete")).not.toBeNull();
     expect(within(rowTr("s-mixed")).getByText("混进来的活行")).not.toBeNull();
   });
 
@@ -1937,7 +1969,7 @@ describe("D180 切回收站：模板滞后于数据，不是滞后于点击", ()
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitFor(() => expect(recycledCalls()).toBe(0));
     const emptyDesc = () => document
-      .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+      .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
     expect(emptyDesc()).toContain("还没有场景");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(recycledCalls()).toBe(1)); // 已在途
@@ -2045,7 +2077,7 @@ describe("sceneApi.list 的 module_ids 是重复 query 键（逗号拼接是静�
 // module_ids 过滤——行集与归因一起对，桩与页面不许各滤各的）──────────────────────
 describe("D134 空态按真实筛选态归因（scenes.tsx）", () => {
   const emptyDesc = () => document
-    .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+    .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
   async function selectModule(name: string): Promise<void> {
     const title = await waitFor(() => {
       const t = Array.from(document.querySelectorAll(".ant-tree-title"))
@@ -2143,15 +2175,18 @@ describe("D214 场景列表高级搜索 / 列设置", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(1);
     const thead = () => document.querySelector(".ant-table-thead")?.textContent ?? "";
-    expect(thead()).toContain("优先级");
+    // 2026-12-03：优先级默认进「更多列」，首屏 7 列。
+    expect(thead()).not.toContain("优先级");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["名称", "ID", "版本", "创建人", "运行环境", "通过率", "优先级", "标签", "模块", "最近结果", "步骤数", "定时", "负责人", "更新时间", "创建时间"]);
     fireEvent.click(boxes[labels.indexOf("优先级")]);
+    await waitFor(() => expect(thead()).toContain("优先级"));
+    fireEvent.click(boxes[labels.indexOf("优先级")]);
     await waitFor(() => expect(thead()).not.toContain("优先级"));
-    expect(thead()).toContain("步骤数");
+    expect(thead()).toContain("通过率");
   });
 });
 
@@ -2238,7 +2273,8 @@ describe("D284 场景标签", () => {
     const update = vi.spyOn(sceneApi, "update").mockResolvedValue(scene() as never);
     mockRows([scene({ id: "s1", tags: ["旧标签"], version: 7 })]);
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
-    await screen.findByTestId("scene-tags-edit");
+    await screen.findByTestId("scene-row-name");
+    await openSceneRowMenu();
     fireEvent.click(screen.getByTestId("scene-tags-edit"));
     await screen.findByTestId("scene-tags-input");
     expect(screen.getByTestId("scene-tags-input").textContent).toContain("旧标签");
@@ -2425,6 +2461,8 @@ describe("D365 场景一键转压测（能力被派发：行内「转压测」�
   it("点行内「转压测」→ 发一条 convert 请求（source_type=scenario+source_id），回执弹出且丢弃项逐条摊开", async () => {
     const calls = mockPerf();
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    await openSceneRowMenu();
     fireEvent.click(await screen.findByTestId("scene-convert-perf-s1"));
     await screen.findByTestId("scene-convert-case");
     expect(screen.getByTestId("scene-convert-case").textContent).toContain("履约回归（压测）");
@@ -2442,5 +2480,25 @@ describe("D365 场景一键转压测（能力被派发：行内「转压测」�
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     expect(screen.queryByTestId("scene-convert-perf-s1")).toBeNull();
+  });
+});
+
+describe("批量回收 8 秒撤销（B7）", () => {
+  it("确认回收后点「撤销」走真实 batch-restore，且只针对刚回收的 id", async () => {
+    const del = vi.spyOn(sceneApi, "batchDelete").mockResolvedValue({ ok: true } as never);
+    const restore = vi.spyOn(sceneApi, "batchRestore").mockResolvedValue({ ok: true } as never);
+    mockRows([scene({ id: "s1" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    const box = document.querySelector<HTMLInputElement>(".ant-table-tbody input[type=checkbox]");
+    fireEvent.click(box!);
+    fireEvent.click(await screen.findByTestId("scene-batch-del"));
+    fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    // 上一条用例的 8 秒 toast 可能还在（message 是 body 级挂载）：点最新那一个。
+    const undoBtns = await screen.findAllByTestId("scene-undo-delete");
+    fireEvent.click(undoBtns[undoBtns.length - 1]);
+    await waitFor(() => expect(restore).toHaveBeenCalled());
+    expect(restore.mock.calls.some((c) => (c[0] as { scenario_ids?: string[] }).scenario_ids?.includes("s1"))).toBe(true);
   });
 });

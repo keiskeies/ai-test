@@ -1,0 +1,47 @@
+// 平台管理二级导航（2026-12-03）：侧栏收敛后，平台治理页的唯一入口。
+//
+// 为什么不是继续平铺侧栏：16 个平台级叶子把 900px 视口撑成 1708px，导航要滚两屏才看得全。
+// 这里用一张两列索引页承接它们——路由不变、深链不变，只是入口从侧栏移到设置页内。
+import { Link } from "react-router-dom";
+import {
+  Bell, Boxes, Cpu, FileClock, GitBranch, Plug, ScrollText, Server, SlidersHorizontal, Sparkles,
+} from "lucide-react";
+
+type Entry = { to: string; title: string; desc: string; icon: typeof Cpu };
+
+const ENTRIES: Entry[] = [
+  { to: "/models", title: "模型配置", desc: "全站模型网关、默认位与能力位", icon: Cpu },
+  { to: "/integrations", title: "服务集成", desc: "第三方服务与凭据", icon: Plug },
+  { to: "/resource-pools", title: "资源池", desc: "执行资源与并发配额", icon: Server },
+  { to: "/plugins", title: "插件管理", desc: "插件登记与启停", icon: Boxes },
+  { to: "/settings/mcp", title: "MCP 服务", desc: "Model Context Protocol 服务", icon: SlidersHorizontal },
+  { to: "/settings/skills", title: "Skills", desc: "技能包的登记与治理", icon: Sparkles },
+  { to: "/notify/channels", title: "通知渠道", desc: "邮件 / Webhook 等消息通道", icon: Bell },
+  { to: "/settings/system-parameters", title: "系统参数", desc: "站点地址、帮助链接等基础配置", icon: FileClock },
+  { to: "/system/audit-logs", title: "审计日志", desc: "平台级操作留痕", icon: ScrollText },
+  { to: "/version-view", title: "版本视图", desc: "按版本横切查看资产", icon: GitBranch },
+];
+
+export default function PlatformHub() {
+  return (
+    <div className="tp-platform-hub" data-testid="platform-hub">
+      <p className="tp-platform-hub-desc">
+        平台级配置与治理。这些入口不再占用侧栏，统一从这里进入。
+      </p>
+      <div className="tp-platform-hub-grid">
+        {ENTRIES.map((e) => {
+          const Icon = e.icon;
+          return (
+            <Link key={e.to} to={e.to} className="tp-platform-hub-card" data-testid={`platform-link-${e.to}`}>
+              <Icon size={18} strokeWidth={1.6} aria-hidden className="tp-platform-hub-icon" />
+              <span className="tp-platform-hub-text">
+                <span className="tp-platform-hub-title">{e.title}</span>
+                <span className="tp-platform-hub-sub">{e.desc}</span>
+              </span>
+            </Link>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

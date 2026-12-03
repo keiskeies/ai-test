@@ -14,8 +14,7 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
-  Button, Card, Checkbox, Col, Drawer, Empty, Form, Input, List, Modal, Row, Space, Spin,
-  Statistic, Tag, Tooltip, Typography, message,
+  Button, Card, Checkbox, Col, Empty, Form, Input, List, Row, Space, Spin, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
   AndroidOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, ImportOutlined,
@@ -24,13 +23,20 @@ import {
 import { useNavigate } from "react-router-dom";
 import { get, post } from "../api/client";
 import ImportWizard from "../api/ImportWizard";
+import ScrollArea from "../ui/ScrollArea";
+import DrawerShell from "../ui/DrawerShell";
+import SectionCard from "../ui/SectionCard";
+import EmptyState from "../ui/EmptyState";
+import StatBlock from "../ui/StatBlock";
 import { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
+import { usePilot } from "../agent/store";
 import type { ProjectOut } from "../auth/store";
 import { fmtTime } from "../shared/timefmt";
 import { tpv } from "../theme";
 import { STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import type { TrendPoint } from "./workbenchTrend";
+import ModalShell from "../ui/ModalShell";
 
 // 懒加载同 SceneEditor/报告详情的理由（app.tsx 注释）：工作台是 index 路由，
 // 静态引着 ECharts 会让**每一个页面**的首屏 main chunk 都背着它。dynamic import
@@ -122,15 +128,17 @@ function editScopeNote(types: string[]): string {
   return off.length ? `（${off.join(" / ")} 未进本榜）` : "";
 }
 
-/** 快捷入口（§11.5.2）。to 缺省且 openWizard 缺省 = 未开放批次，disabled + Tooltip 标批次。 */
-const QUICK: Array<{ key: string; label: string; icon: ReactNode; to?: string; note?: string; wizard?: boolean }> = [
+/** 快捷入口（§11.5.2）。to 缺省且 openWizard 缺省且 pilot 缺省 = 未开放批次，disabled + Tooltip 标批次。 */
+const QUICK: Array<{ key: string; label: string; icon: ReactNode; to?: string; note?: string; wizard?: boolean; pilot?: boolean }> = [
   { key: "api-new", label: "新建接口", icon: <ApiOutlined />, to: "/api" },
   // 1E T4 兑现：哨兵换真——导入打开三步向导（§11.4.6），不再是 disabled 占位
   { key: "import", label: "导入", icon: <ImportOutlined />, wizard: true },
   { key: "scene-new", label: "新建场景", icon: <NodeIndexOutlined />, to: "/scene" },
   { key: "ui-cases", label: "UI 用例", icon: <DesktopOutlined />, to: "/ui/cases" },
   { key: "adb-cases", label: "ADB 用例", icon: <AndroidOutlined />, to: "/adb/cases" },
-  { key: "pilot", label: "问 Pilot", icon: <RobotOutlined />, to: "/bench" },
+  // 2026-12-04 悬浮窗改版：Pilot 不再是 /bench 路由，而是常驻悬浮窗——这一格给的是
+  // 「开窗」动作（pilot: true），不跳页，工作台上的滚动位置与已开的向导都不被它换掉。
+  { key: "pilot", label: "问 Pilot", icon: <RobotOutlined />, pilot: true },
 ];
 
 // ── 卡片设置（审计 A 档工作台那一格唯一的新差异：MS 的 cardSettingDrawer 可增删卡片）──
@@ -198,6 +206,13 @@ function StatsSection({ project }: { project: ProjectOut }) {
   }, [project.id]);
 
   const noRuns = st !== null && st.runs_7d === 0;
+  // 有「有效分母」的天数：只有 1~2 天时画折线等于画一条空坐标系（七格七条网格线里一个点），
+  // 观感上像图挂了。少于 3 天改为「一个大数字 + 七格柱 + 一句为什么」。
+  const validRateDays = st ? st.daily.filter((d) => d.pass_rate !== null).length : 0;
+  const totalAssets = st
+    ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0) + (st.assets.scenario ?? 0)
+      + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
+    : 0;
   // 请求失败（silent 之下 api() 不弹 toast）必须自己显形：否则 st=null && !loading 会
   // 让四张卡把「没取到」画成 0/0/-/「无」——四个数冒充实测结果。
   const failed = st === null && !loading;
@@ -244,7 +259,7 @@ function StatsSection({ project }: { project: ProjectOut }) {
             onClick={() => setCardsOpen(true)} />
         </Tooltip>
       </Space>
-      <Drawer title="卡片设置" open={cardsOpen} onClose={() => setCardsOpen(false)} width={380}
+      <DrawerShell title="卡片设置" open={cardsOpen} onClose={() => setCardsOpen(false)} size="sm"
         data-testid="wb-card-drawer">
         <Typography.Paragraph type="secondary" className="tp-text-sm">
           勾选要显示的卡片，用上下箭头调整顺序；设置只保存在本机浏览器，不影响他人。
@@ -269,7 +284,7 @@ function StatsSection({ project }: { project: ProjectOut }) {
               </List.Item>
             );
           }} />
-      </Drawer>
+      </DrawerShell>
       <div style={{ display: "flex", flexDirection: "column" }}>
       <div style={cardStyle("stats")}>
       {/* tp-wall：列数跟容器实测宽走，视口断点量不到本项目容器（见 styles.css 注释）。
@@ -277,39 +292,41 @@ function StatsSection({ project }: { project: ProjectOut }) {
           320 是列数取值——944 容器避开 3+1 孤卡（3 列要 min≤304）；1552 封顶容器出 4 列各 376、5 列要 min≤301，封顶 4 列。
           四卡补齐同一内容层级（标题+值+一行副说明）：2/3 卡副行由后端真给的 daily/window 字段换算，
           4 卡副行读 top_fail；均不是新字段，不造数据。 */}
-      <div className="tp-wall" data-testid="wb-stats" style={{ "--tp-wall-min": "320px" } as React.CSSProperties}>
+      <div className="tp-wall" data-testid="wb-stats" style={{ "--tp-wall-min": "260px" } as React.CSSProperties}>
         <Card size="small" data-testid="wb-card-assets">
-          <Statistic title="资产数" value={st
-            ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0)
-              + (st.assets.scenario ?? 0) + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
-            : NO_DATA} />
-          <Typography.Text type="secondary" className="tp-text-sm">
-            {st ? (<>接口 {st.assets.api_definition ?? 0} · 用例 {st.assets.api_case ?? 0} · 场景 {st.assets.scenario ?? 0} · UI {st.assets.ui_case ?? 0} · ADB {st.assets.adb_case ?? 0}</>)
-              : (<>接口 {NO_DATA} · 用例 {NO_DATA} · 场景 {NO_DATA} · UI {NO_DATA} · ADB {NO_DATA}</>)}
-          </Typography.Text>
+          <StatBlock label="资产数" size="md"
+            value={st
+              ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0)
+                + (st.assets.scenario ?? 0) + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
+              : NO_DATA}
+            hint={st
+              ? <>接口 {st.assets.api_definition ?? 0} · 用例 {st.assets.api_case ?? 0} · 场景 {st.assets.scenario ?? 0} · UI {st.assets.ui_case ?? 0} · ADB {st.assets.adb_case ?? 0}</>
+              : <>接口 {NO_DATA} · 用例 {NO_DATA} · 场景 {NO_DATA} · UI {NO_DATA} · ADB {NO_DATA}</>} />
         </Card>
         <Card size="small" data-testid="wb-card-runs">
-          <Statistic title="近 7 天执行" value={st ? st.runs_7d : NO_DATA} />
-          <Typography.Text type="secondary" className="tp-text-sm">
-            {st ? (<>单日峰值 {Math.max(0, ...st.daily.map((d) => d.runs))} 次 · 有执行 {st.daily.filter((d) => d.runs > 0).length} / {st.window.days} 天</>)
-              : (<>单日峰值 {NO_DATA} 次 · 有执行 {NO_DATA}</>)}
-          </Typography.Text>
+          <StatBlock label="近 7 天执行" size="md" value={st ? st.runs_7d : NO_DATA}
+            hint={st
+              ? <>单日峰值 {Math.max(0, ...st.daily.map((d) => d.runs))} 次 · 有执行 {st.daily.filter((d) => d.runs > 0).length} / {st.window.days} 天</>
+              : <>单日峰值 {NO_DATA} 次 · 有执行 {NO_DATA}</>} />
         </Card>
+        {/* 主指标：整页唯一一处 28px，其余三卡 20px。一屏一个锚点，是这个页面
+            从「四个等权方块」变成「有主次」的关键一步。 */}
         <Card size="small" data-testid="wb-card-rate">
-          <Statistic title="近 7 天通过率" value={fmtRate(st?.pass_rate)} />
-          <Typography.Text type="secondary" className="tp-text-sm">
-            {st ? (<>有效分母天数 {st.daily.filter((d) => d.pass_rate !== null).length} / {st.window.days}</>)
-              : (<>有效分母天数 {NO_DATA}</>)}
-          </Typography.Text>
+          <StatBlock label="近 7 天通过率" size="xl"
+            value={fmtRate(st?.pass_rate)}
+            spark={st && validRateDays >= 2
+              ? st.daily.map((d) => (d.pass_rate === null ? 0 : Math.round(d.pass_rate * 100)))
+              : undefined}
+            hint={st
+              ? <>有效分母天数 {st.daily.filter((d) => d.pass_rate !== null).length} / {st.window.days}</>
+              : <>有效分母天数 {NO_DATA}</>} />
         </Card>
         <Card size="small" data-testid="wb-card-topfail">
-          <Statistic title="失败 TOP1 场景"
+          <StatBlock label="失败 TOP1 场景" size="sm"
             value={st ? (st.top_fail ? st.top_fail.subject_name : "无") : NO_DATA}
-            valueStyle={{ fontSize: tpv.fontSize.lg }} />
-          <Typography.Text type={st?.top_fail ? "danger" : "secondary"} className="tp-text-sm">
-            {st ? (st.top_fail ? `失败 ${st.top_fail.fail_count} 次` : "窗口内没有场景失败")
-              : <>失败次数 {NO_DATA}</>}
-          </Typography.Text>
+            hintTone={st?.top_fail ? "danger" : "default"}
+            hint={st ? (st.top_fail ? `失败 ${st.top_fail.fail_count} 次` : "窗口内没有场景失败")
+              : <>失败次数 {NO_DATA}</>} />
         </Card>
       </div>
 
@@ -323,16 +340,58 @@ function StatsSection({ project }: { project: ProjectOut }) {
         </div>
       )}
 
-      <Card size="small" title="近 7 天通过率趋势" style={{ marginTop: 16 }} data-testid="wb-trend">
+      {st && totalAssets === 0 && (
+        <SectionCard title="三步开始" className="mt-16" testId="wb-onboard"
+          desc="项目里还没有资产。按顺序走完这三步，工作台就会有数据。">
+          <ol className="tp-onboard">
+            {[
+              { n: 1, title: "接入接口", desc: "导入接口文档或手动新建", to: "/api", id: "wb-onboard-api" },
+              { n: 2, title: "编排场景", desc: "把接口串成可回归的链路", to: "/scene", id: "wb-onboard-scene" },
+              { n: 3, title: "运行计划", desc: "建立计划并跑一次，产出报告", to: "/plans", id: "wb-onboard-plan" },
+            ].map((s) => (
+              <li key={s.n} className="tp-onboard-step">
+                <span className="tp-onboard-num">{s.n}</span>
+                <div className="tp-onboard-text">
+                  <div className="tp-onboard-title">{s.title}</div>
+                  <div className="tp-onboard-desc">{s.desc}</div>
+                </div>
+                <Button size="small" data-testid={s.id} onClick={() => nav(s.to)}>去{s.title}</Button>
+              </li>
+            ))}
+          </ol>
+        </SectionCard>
+      )}
+
+      <SectionCard title="近 7 天通过率趋势" className="mt-16" testId="wb-trend"
+        desc="每日通过率；无运行的日子断点，不连成直线">
         {noRuns ? (
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="wb-trend-empty"
-            description="近 7 天还没有执行记录" />
-        ) : st ? (
+          <EmptyState compact testId="wb-trend-empty" title="近 7 天还没有执行记录"
+            desc="去运行一次场景或用例，这里会出现每日通过率。"
+            primary={<Button size="small" type="primary" onClick={() => nav("/runs")}>查看运行记录</Button>} />
+        ) : st && validRateDays >= 5 ? (
           <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
             <WorkbenchTrend points={st.daily} />
           </Suspense>
+        ) : st ? (
+          // 稀疏态：不足 3 天有效分母，不画坐标系。保留主数字，柱的高度仍是每日通过率，
+          // 空白天画 2%（与 StatBlock 同一口径：柱看不见等于把「没数据」画成「0%」）。
+          <div className="tp-trend-sparse" data-testid="wb-trend-sparse">
+            <span className="tp-display tp-num">{fmtRate(st.pass_rate)}</span>
+            <div className="tp-trend-sparse-bars" aria-hidden>
+              {st.daily.map((d, i) => (
+                <i key={i} className="tp-trend-sparse-bar"
+                  style={{ height: `${d.pass_rate === null ? 2 : Math.max(2, Math.round(d.pass_rate * 100))}%` }} />
+              ))}
+            </div>
+            <span className="tp-text-sm tp-secondary" data-testid="wb-trend-sparse-note">
+              {validRateDays <= 1 ? `近 7 天只有 ${validRateDays} 天有执行` : `近 7 天有 ${validRateDays} 天数据`}
+            </span>
+            <Button type="link" size="small" data-testid="wb-trend-go-runs" onClick={() => nav("/runs")}>
+              查看运行记录
+            </Button>
+          </div>
         ) : null}
-      </Card>
+      </SectionCard>
       </div>
 
       <div style={cardStyle("recent")}>
@@ -344,10 +403,10 @@ function StatsSection({ project }: { project: ProjectOut }) {
           <Card size="small" title="最近执行" data-testid="wb-recent-runs">
             {(st?.recent_runs.length ?? 0) === 0 ? (
               <div className="tp-list-window tp-list-window--empty">
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有执行记录" />
+                <EmptyState compact title="还没有执行记录" />
               </div>
             ) : (
-            <div className="tp-list-window">
+            <ScrollArea height={344} label="最近执行记录，可滚动" className="wb-list">
               <List size="small" dataSource={st?.recent_runs ?? []} rowKey={(r) => r.id}
                 renderItem={(r) => {
                   const stt = vocabMeta(STATUSES, r.status);
@@ -375,7 +434,7 @@ function StatsSection({ project }: { project: ProjectOut }) {
                     </List.Item>
                   );
                 }} />
-            </div>
+            </ScrollArea>
             )}
           </Card>
         </Col>
@@ -389,10 +448,10 @@ function StatsSection({ project }: { project: ProjectOut }) {
             )}>
             {(st?.my_recent_edits.length ?? 0) === 0 ? (
               <div className="tp-list-window tp-list-window--empty">
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="最近没有你编辑的资产" />
+                <EmptyState compact title="最近没有你编辑的资产" />
               </div>
             ) : (
-            <div className="tp-list-window">
+            <ScrollArea height={344} label="我最近编辑的资产，可滚动" className="wb-list">
               <List size="small" dataSource={st?.my_recent_edits ?? []} rowKey={(r) => r.type + r.id}
                 renderItem={(r) => (
                   <List.Item>
@@ -413,7 +472,7 @@ function StatsSection({ project }: { project: ProjectOut }) {
                     </Space>
                   </List.Item>
                 )} />
-            </div>
+            </ScrollArea>
             )}
           </Card>
         </Col>
@@ -435,8 +494,7 @@ function StatsSection({ project }: { project: ProjectOut }) {
           <div className="tp-list-window tp-list-window--empty" style={{ minHeight: 80 }} />
         ) : todos.my_execution_total === 0 && todos.my_review_total === 0 ? (
           <div className="tp-list-window tp-list-window--empty">
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无待办"
-              data-testid="wb-todos-empty" />
+            <EmptyState compact title="暂无待办" testId="wb-todos-empty" />
           </div>
         ) : (
           <Row gutter={[16, 8]}>
@@ -559,8 +617,13 @@ function StatsSection({ project }: { project: ProjectOut }) {
         <Space wrap>
           {QUICK.map((q) => {
             const btn = (
-              <Button key={q.key} icon={q.icon} disabled={!q.to && !q.wizard} data-testid={"wb-quick-" + q.key}
-                onClick={() => { if (q.wizard) setWizardOpen(true); else if (q.to) nav(q.to); }}>
+              <Button key={q.key} icon={q.icon}
+                disabled={!q.to && !q.wizard && !q.pilot} data-testid={"wb-quick-" + q.key}
+                onClick={() => {
+                  if (q.wizard) setWizardOpen(true);
+                  else if (q.pilot) usePilot.getState().openWindow();
+                  else if (q.to) nav(q.to);
+                }}>
                 {q.label}
               </Button>
             );
@@ -580,7 +643,6 @@ function StatsSection({ project }: { project: ProjectOut }) {
 
 export default function Workbench() {
   const { project, setProject } = useAuth();
-  const nav = useNavigate();
   const [items, setItems] = useState<ProjectOut[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -619,12 +681,14 @@ export default function Workbench() {
   return (
     <div data-testid="workbench">
       <PageHead title="工作台"
-        desc="当前项目的资产规模、近 7 天执行与通过率、最近编辑；项目卡决定全站项目口径。"
+        desc="当前项目的资产规模、近 7 天执行与通过率、最近编辑；项目卡决定全站范围。"
         extra={(<Space>
           {/* 1F T6 哨兵翻真：此前 disabled + title「由 1F 开放」（ledger R69 的批次口径），
-              1F 落地后改真入口——跳 /bench（候选场景卡在试验台出卡）。「生成即落库」仍是二期
-              （§4 :206 draft 表 / §13 :1604 create_scenario），这里给的是出候选卡的入口，口径不变。 */}
-          <Button icon={<RobotOutlined />} data-testid="wb-pilot-generate" onClick={() => nav("/bench")}>让 Pilot 生成</Button>
+              1F 落地后改真入口——2026-12-04 悬浮窗改版后是打开 Pilot 的悬浮窗（候选场景卡
+              在窗里出卡），不再跳 /bench。「生成即落库」仍是二期（§4 :206 draft 表 /
+              §13 :1604 create_scenario），这里给的是出候选卡的入口，口径不变。 */}
+          <Button icon={<RobotOutlined />} data-testid="wb-pilot-generate"
+            onClick={() => usePilot.getState().openWindow()}>让 Pilot 生成</Button>
           <Button type="primary" icon={<PlusOutlined />} data-testid="project-create" onClick={() => setOpen(true)}>
             新建项目
           </Button>
@@ -637,7 +701,7 @@ export default function Workbench() {
         </div>
       ) : (
         <Card style={{ marginTop: 8 }}>
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="先在下方选择项目，统计区随项目切换" />
+          <EmptyState compact title="先在下方选择项目" desc="统计区随项目切换。" />
         </Card>
       )}
 
@@ -645,9 +709,9 @@ export default function Workbench() {
       <Spin spinning={loading}>
         {items.length === 0 && !loading ? (
           <Card style={{ marginTop: 8 }}>
-            <Empty description="还没有项目" image={Empty.PRESENTED_IMAGE_SIMPLE}>
+            <EmptyState variant="first" title="还没有项目">
               <Button type="primary" onClick={() => setOpen(true)}>新建项目</Button>
-            </Empty>
+            </EmptyState>
           </Card>
         ) : (
           // tp-wall（--tp-wall-min=320）：与手搓 grid 的既有 minmax(320px) 同参，收敛到统一类。
@@ -696,7 +760,7 @@ export default function Workbench() {
           </div>
         )}
       </Spin>
-      <Modal title="新建项目" open={open} width={560} centered onCancel={() => setOpen(false)} onOk={() => form.submit()} okText="创建" confirmLoading={submitting} cancelText="取消">
+      <ModalShell title="新建项目" open={open} size="md" centered onCancel={() => setOpen(false)} onOk={() => form.submit()} okText="创建" confirmLoading={submitting} cancelText="取消">
         <Form form={form} layout="vertical" onFinish={create}>
           <Form.Item name="name" label="项目名称" rules={[{ required: true, message: "请输入项目名称" }]} style={{ marginBottom: 16 }}>
             <Input data-testid="project-name" placeholder="如：履约回归" autoFocus />
@@ -705,7 +769,7 @@ export default function Workbench() {
             <Input.TextArea rows={3} maxLength={500} showCount />
           </Form.Item>
         </Form>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

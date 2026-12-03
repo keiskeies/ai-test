@@ -71,6 +71,9 @@ function mockBackend(rows: CaseRow[], deleteBehavior: DelBehavior, fullCount = 2
 
 beforeEach(() => {
   cleanup();
+  // RowActions 的 ⋯ 菜单挂在 body 上，且 antd 默认不销毁展开过的浮层：
+  // 上一用例开过的菜单会带着 case-del 混进下一用例的「不在 DOM」断言（uiCases.test.tsx 同款）。
+  document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
   localStorage.clear();
 });
 // 本仓 vitest 未开 globals → RTL 自动 cleanup 没挂上（PlanListCard.test.tsx:10 同款注释）
@@ -88,10 +91,19 @@ function renderList(rows: CaseRow[], deleteBehavior: DelBehavior, fullCount = 2)
   );
 }
 
-/** 走行内 Popconfirm：图标钮（aria-label 回收<名>）→ 气泡里的 [回收]
+/** 行操作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开菜单。
+ *  expectId 传这一行菜单里必现的项，当「菜单真的展开了」的同步点，不靠 setTimeout 猜动画。 */
+async function openRowMenu(index = 0, expectId = "case-del"): Promise<void> {
+  const more = (await screen.findAllByTestId("case-row-actions-more"))[index];
+  fireEvent.click(more);
+  await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
+}
+
+/** 走行内 ⋯ 菜单：展开本行的菜单 → 点 [回收] → 确认气泡里的 [回收]
  * （antd 两字按钮自动空格成「回 收」，正则容忍）。 */
 async function confirmRecycle() {
-  fireEvent.click(await screen.findByLabelText("回收已支付订单"));
+  await openRowMenu(0, "case-del");
+  fireEvent.click(screen.getByTestId("case-del"));
   fireEvent.click(await screen.findByRole("button", { name: /^回\s*收$/ }));
 }
 function deleteBodies(): Record<string, unknown>[] {
@@ -235,7 +247,8 @@ async function debugOnceStubbed(code: string, msg: string, details: unknown) {
       <CaseList def={DEF} envId={null} perms={["*"]} />
     </ConfigProvider>,
   );
-  fireEvent.click(await screen.findByTestId("case-debug"));
+  await openRowMenu(0, "case-debug");
+  fireEvent.click(screen.getByTestId("case-debug"));
 }
 
 describe("调试 422 前置失败：面板 + 下一步，且不挂「让 Pilot 分析」", () => {

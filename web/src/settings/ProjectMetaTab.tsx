@@ -23,6 +23,8 @@ import {
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import type { ColumnsType } from "antd/es/table";
+import ModalShell from "../ui/ModalShell";
+import RowActions from "../ui/RowActions";
 
 // D247：两张表各一枚 view_type（后端 project_meta/services.py 的白名单同源）。
 // 列设置只列可隐藏的数据列，操作钮列不可隐藏。
@@ -117,7 +119,7 @@ function TemplateModal({ open, projectId, scene, editing, allFields, onClose, on
   }
 
   return (
-    <Modal open={open} onCancel={onClose} width={720} centered destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} size="lg" centered destroyOnHidden
       title={editing ? "编辑模板：" + editing.name : "新建模板"}
       okText="保存" cancelText="取消" okButtonProps={{ loading: busy, "data-testid": "pm-template-save" }}
       onOk={() => void submit()}>
@@ -161,7 +163,7 @@ function TemplateModal({ open, projectId, scene, editing, allFields, onClose, on
         </div>
         {err && <Alert type="error" showIcon data-testid="pm-template-error" message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -221,7 +223,7 @@ function FieldModal({ open, projectId, scene, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} width={640} centered destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} size="md" centered destroyOnHidden
       title={editing ? "编辑字段：" + editing.name : "新建自定义字段"}
       okText="保存" cancelText="取消" okButtonProps={{ loading: busy, "data-testid": "pm-field-save" }}
       onOk={() => void submit()}>
@@ -272,7 +274,7 @@ function FieldModal({ open, projectId, scene, editing, onClose, onSaved }: {
         )}
         {err && <Alert type="error" showIcon data-testid="pm-field-error" message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -430,25 +432,18 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
         {fmtTime(t.updated_at, { seconds: false }) ?? "—"}
       </Typography.Text>
     ) },
-    { title: "", key: "ops", width: 210, render: (_: unknown, t: TemplateItem) => (
-      <Space size={4} wrap>
-        {canUpdate && (
-          <Button size="small" onClick={() => void editTemplate(t)}>编辑</Button>
-        )}
-        {canUpdate && !t.is_default && (
-          <Button size="small" onClick={() => void setDefault(t)}>设默认</Button>
-        )}
-        {/* D346：跨项目复制（§146/A11）。挂点＝新建模板同区；写腿要目标项目 template:create，
-            与「新建」同一个写权位门控。 */}
-        {canCreate && (
-          <Button size="small" data-testid="pm-template-copy-to"
-            onClick={() => void openCopyTo(t)}>复制到项目</Button>
-        )}
-        {/* 系统/默认模板删不掉（后端 409）；摆一个必然被拒的钮就是假门 */}
-        {canDelete && !t.internal && !t.is_default && (
-          <Button size="small" danger onClick={() => removeTemplate(t)}>删除</Button>
-        )}
-      </Space>
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, t: TemplateItem) => (
+      <RowActions testId="pm-template-row-actions"
+        primary={canUpdate ? { label: "编辑", onClick: () => void editTemplate(t) } : undefined}
+        items={[
+          ...(canUpdate && !t.is_default ? [{ key: "default", label: "设默认", onClick: () => void setDefault(t) }] : []),
+          // D346：跨项目复制（§146/A11）。写腿要目标项目 template:create，与「新建」同一个写权位门控。
+          ...(canCreate ? [{ key: "copy-to", label: "复制到项目", testId: "pm-template-copy-to",
+            onClick: () => void openCopyTo(t) }] : []),
+          // 系统/默认模板删不掉（后端 409）；摆一个必然被拒的钮就是假门。
+          ...(canDelete && !t.internal && !t.is_default ? [{ key: "del", label: "删除", danger: true,
+            separatorBefore: true, onClick: () => removeTemplate(t) }] : []),
+        ]} />
     ) },
   ], tplColPref);
 
@@ -460,15 +455,11 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
     { title: "选项", key: "opts", width: 70,
       render: (_: unknown, f: CustomFieldItem) => f.options.length || "—" },
     { title: "模板引用", key: "template_count", dataIndex: "template_count", width: 90 },
-    { title: "", key: "ops", width: 130, render: (_: unknown, f: CustomFieldItem) => (
-      <Space size={4}>
-        {canUpdate && (
-          <Button size="small" onClick={() => setFieldModal({ editing: f })}>编辑</Button>
-        )}
-        {canDelete && (
-          <Button size="small" danger onClick={() => removeField(f)}>删除</Button>
-        )}
-      </Space>
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, f: CustomFieldItem) => (
+      <RowActions testId="pm-field-row-actions"
+        primary={canUpdate ? { label: "编辑", onClick: () => setFieldModal({ editing: f }) } : undefined}
+        items={canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true,
+          onClick: () => removeField(f) }] : []} />
     ) },
   ], fieldColPref);
 
@@ -503,6 +494,7 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
           </Space>
           <ListToolbar projectId={projectId} viewType="template" filter={tplFilter}
             onFilterChange={setTplFilter} allColumns={TEMPLATE_COL_CHOICES}
+            quickSearch
             columnPref={tplColPref} onColumnPrefChange={setTplColPref}
             canSaveView={canSaveView} canDeleteView={canDeleteView}
             valueOptions={{ internal: BOOL_INTERNAL,
@@ -522,6 +514,7 @@ export default function ProjectMetaTab({ projectId, canCreate, canUpdate, canDel
           </Space>
           <ListToolbar projectId={projectId} viewType="custom_field" filter={fieldFilter}
             onFilterChange={setFieldFilter} allColumns={FIELD_COL_CHOICES}
+            quickSearch
             columnPref={fieldColPref} onColumnPrefChange={setFieldColPref}
             canSaveView={canSaveView} canDeleteView={canDeleteView}
             valueOptions={{ type: TYPE_OPTIONS, internal: BOOL_INTERNAL }} />

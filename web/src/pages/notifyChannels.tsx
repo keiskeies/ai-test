@@ -15,13 +15,13 @@
 // ③ 明细被 REF_DETAIL_CAP 截断时要说出口（count 是全量，截断不注明=用户以为找齐了）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import {
-  Alert, Button, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Input, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
 import { can, matchPerm, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -36,6 +36,7 @@ import {
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import type { components } from "../api/schema";
+import ModalShell from "../ui/ModalShell";
 
 type Row = components["schemas"]["ChannelOut"];
 type TestOut = components["schemas"]["ChannelTestOut"];
@@ -231,7 +232,7 @@ function ChannelDrawer({ open, editing, onClose, onSaved }: {
   }
 
   return (
-    <Drawer open={open} onClose={onClose} width={520}
+    <DrawerShell open={open} onClose={onClose} size="sm"
       title={editing ? `编辑渠道：${editing.name}` : "新建渠道"}
       extra={(
         <Button type="primary" loading={busy} data-testid="notify-channel-save" onClick={() => void submit()}>
@@ -272,7 +273,7 @@ function ChannelDrawer({ open, editing, onClose, onSaved }: {
             description="不改动密钥就原样保存，后端识别为「没改」并保留旧密文；要换密钥就整段替换成新值。" />
         )}
       </Space>
-    </Drawer>
+    </DrawerShell>
   );
 }
 
@@ -431,28 +432,32 @@ function ChannelsPanel() {
       ) },
     { title: "最近发送", dataIndex: "last_send", key: "last_send", width: 130,
       render: (ls: Row["last_send"]) => <LastSendCell ls={ls as LastSend | null} /> },
-    { title: "操作", key: "ops", width: 220,
+    // D319：发送测试真发一条出站消息 + 落库 last_send，后端 perm 已从
+    // notify:channel:read 改成 :update，门跟着从 can(read) 改成 canUpdate。
+    // 如实说明：这一页只挂给系统管理员（见文件头 mayEnter），系统管理员的位集
+    // 恒 ["*"] ⇒ 页面内任何 can(...) 都恒真，这颗钮的可见性今天测不出差别，
+    // 真正的拦截在后端权限位。改成 canUpdate 是为了和「编辑」同一把尺子：
+    // 将来页体一旦放开给非管理员，按读位给写钮的门会立刻变成假钮。
+    // 2026-12-03 §3：三枚并排钮收成「发送测试 + ⋯」，发送中靠禁用 + 文案表达。
+    { title: "", key: "ops", width: 96, fixed: "right" as const,
       render: (_: unknown, row: Row) => (
-        <Space size={4}>
-          {/* D319：发送测试真发一条出站消息 + 落库 last_send，后端 perm 已从
-              notify:channel:read 改成 :update，门跟着从 can(read) 改成 canUpdate。
-              如实说明：这一页只挂给系统管理员（见文件头 mayEnter），系统管理员的位集
-              恒 ["*"] ⇒ 页面内任何 can(...) 都恒真，这颗钮的可见性今天测不出差别，
-              真正的拦截在后端权限位。改成 canUpdate 是为了和「编辑」同一把尺子：
-              将来页体一旦放开给非管理员，按读位给写钮的门会立刻变成假钮。 */}
-          {canUpdate && (
-            <Button size="small" loading={testingId === row.id} data-testid={"notify-channel-test-" + row.id}
-              onClick={() => void testOne(row)}>发送测试</Button>
-          )}
-          {canUpdate && (
-            <Button size="small" data-testid={"notify-channel-edit-" + row.id}
-              onClick={() => setDrawer({ editing: row })}>编辑</Button>
-          )}
-          {canDelete && (
-            <Button size="small" danger data-testid={"notify-channel-remove-" + row.id}
-              onClick={() => removeOne(row)}>删除</Button>
-          )}
-        </Space>
+        <RowActions testId="notify-channel-row-actions"
+          primary={canUpdate ? {
+            label: testingId === row.id ? "发送中…" : "发送测试",
+            disabled: testingId === row.id,
+            testId: "notify-channel-test-" + row.id,
+            onClick: () => void testOne(row),
+          } : undefined}
+          items={[
+            ...(canUpdate ? [{
+              key: "edit", label: "编辑", testId: "notify-channel-edit-" + row.id,
+              onClick: () => setDrawer({ editing: row }),
+            }] : []),
+            ...(canDelete ? [{
+              key: "del", label: "删除", danger: true, separatorBefore: true,
+              testId: "notify-channel-remove-" + row.id, onClick: () => removeOne(row),
+            }] : []),
+          ]} />
       ) },
   ];
 
@@ -468,6 +473,7 @@ function ChannelsPanel() {
           筛选在左、动作在右。渠道是平台级配置，视图按当前项目存。 */}
       <ListToolbar projectId={project!.id} viewType="channel"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+        quickSearch
         allColumns={CHANNEL_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
         valueOptions={filterValueOptions}
         canSaveView={can(perms, "search:view:create")}
@@ -542,7 +548,7 @@ function ChannelsPanel() {
         onClose={() => setDrawer(null)} onSaved={upsert} />
 
       {testRes && (
-        <Modal open title={`发送测试：${testRes.name}`} width={640} centered okText="关闭"
+        <ModalShell open title={`发送测试：${testRes.name}`} size="md" centered okText="关闭"
           cancelButtonProps={{ style: { display: "none" } }}
           okButtonProps={{ "data-testid": "notify-test-close" }}
           onOk={() => setTestRes(null)} onCancel={() => setTestRes(null)}>
@@ -561,11 +567,11 @@ function ChannelsPanel() {
               </>
             )}
           </div>
-        </Modal>
+        </ModalShell>
       )}
 
       {inUse && (
-        <Modal open title="删除被拦截：该渠道被定时任务引用" width={560} centered okText="知道了"
+        <ModalShell open title="删除被拦截：该渠道被定时任务引用" size="md" centered okText="知道了"
           cancelButtonProps={{ style: { display: "none" } }}
           okButtonProps={{ "data-testid": "notify-inuse-close" }}
           onOk={() => setInUse(null)} onCancel={() => setInUse(null)}>
@@ -590,7 +596,7 @@ function ChannelsPanel() {
               </>
             )}
           </div>
-        </Modal>
+        </ModalShell>
       )}
     </div>
   );
@@ -610,7 +616,7 @@ export default function NotifyChannelsPage() {
   return (
     <div data-testid="page-notify-channels" className="tp-fill-stack">
       <PageHead title="通知渠道"
-        desc="执行结果的通知出口（平台级配置）；发送回执落库，刷新不回退。" />
+        desc="执行结果的通知出口（平台级配置）；发送回执会保存，刷新不丢失。" />
       <ProjectGate>
         {mayEnter ? <ChannelsPanel /> : (
           <Alert type="info" showIcon data-testid="notify-channel-admin-only"

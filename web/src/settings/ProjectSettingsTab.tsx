@@ -1,7 +1,7 @@
 // 项目设置 · 应用开关与误报库（D199）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import {
@@ -19,6 +19,8 @@ import {
 import { primeProjectApp, type AppFlagKey } from "../shared/projectApps";
 import EnvGroupsPanel from "./EnvGroupsPanel";
 import ScriptsPanel from "./ScriptsPanel";
+import RowActions from "../ui/RowActions";
+import ModalShell from "../ui/ModalShell";
 
 function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
   open: boolean;
@@ -72,7 +74,7 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={600}
+    <ModalShell open={open} onCancel={onClose} centered size="md"
       title={editing ? "编辑误报规则" : "新建误报规则"} okText="保存" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "fe-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -114,7 +116,7 @@ function FakeErrorModal({ open, projectId, editing, onClose, onSaved }: {
         </div>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -148,6 +150,13 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
     } finally { setLoading(false); }
   }, [projectId, kw]);
   useEffect(() => { void load(); }, [load]);
+
+  // 删除没有二次确认——误报库原有口径（规则是可回填的配置行），本次只把它从行内挪进 ⋯。
+  async function remove(r: FakeErrorRule): Promise<void> {
+    await projectSettingsApi.deleteFakeError(projectId, r.id);
+    message.success("已删除");
+    await load();
+  }
 
   const groups = Array.from(new Set(apps.map((a) => a.group)));
 
@@ -210,15 +219,15 @@ export default function ProjectSettingsTab({ projectId, canUpdate, canSaveView, 
           { title: "说明", dataIndex: "description", ellipsis: true },
           { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
             ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-          { title: "", key: "ops", width: 140, render: (_, r) => canUpdate && (
-            <Space size={4}>
-              <Button size="small" onClick={() => setModal({ editing: r })}>编辑</Button>
-              <Button size="small" danger onClick={async () => {
-                await projectSettingsApi.deleteFakeError(projectId, r.id);
-                message.success("已删除");
-                await load();
-              }}>删除</Button>
-            </Space>) },
+          // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
+          // 整列仍由 canUpdate 门禁：只读角色这里什么都不画，不会露一个按不动的 ⋯。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => canUpdate && (
+            <RowActions testId="fe-row-actions"
+              primary={{ label: "编辑", testId: "fe-edit", onClick: () => setModal({ editing: r }) }}
+              items={[{
+                key: "del", label: "删除", testId: "fe-del", danger: true, separatorBefore: true,
+                onClick: () => void remove(r),
+              }]} />) },
         ]} />
 
       <FakeErrorModal open={modal !== null} projectId={projectId} editing={modal?.editing ?? null}

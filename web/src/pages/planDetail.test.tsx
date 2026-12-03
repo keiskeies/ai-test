@@ -174,6 +174,8 @@ interface Opts {
   linksOnOnePage?: boolean;
   /** D218：关联列表换成一条功能用例（结论历史 Drawer 腿）。 */
   functionalLinks?: boolean;
+  /** D398：关联列表换成 N 条、按 current/size 真切片（全选翻页腿）。 */
+  manyLinks?: number;
 }
 
 // D206：执行人下拉的成员名单（GET /projects/p1/members）。
@@ -241,7 +243,15 @@ function mockBackend(over: Opts = {}) {
       }
       const qs = new URLSearchParams(url.slice(url.indexOf("?") + 1));
       const cur = Number(qs.get("current") ?? "1");
+      const size = Number(qs.get("size") ?? "20");
       const st = qs.get("subject_type");
+      if (over.manyLinks) {
+        // D398：205 条 = 200 + 5 两页；桩必须按 size/current 真切片
+        const all = Array.from({ length: over.manyLinks }, (_, i) =>
+          link("lk" + (i + 1), { subject_name: "用例" + (i + 1) }));
+        const start = (cur - 1) * size;
+        return resp(200, { items: all.slice(start, start + size), next_cursor: null, total: all.length });
+      }
       let items = over.functionalLinks
         ? (cur === 1 ? [link("lkF", { subject_type: "functional_case", subject_id: "fc1",
             subject_name: "登录功能用例" })] : [])
@@ -360,6 +370,9 @@ function mockBackend(over: Opts = {}) {
 afterEach(cleanup);
 beforeEach(() => {
   cleanup();
+  // RowActions 的 ⋯ 菜单挂在 body 上、antd 不销毁展开过的浮层：上一用例开过的菜单会带着
+  // plan-report-remove-r1 混进下一用例的「不在 DOM」断言（uiCases.test.tsx 同款对策）。
+  document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
   localStorage.clear();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
@@ -417,6 +430,21 @@ async function clickOption(text: string): Promise<void> {
     selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
   });
   fireEvent.click(opt);
+}
+
+/**
+ * 行操作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作在菜单里，要先展开才在场。
+ * 按行 id 定位那颗 ⋯（关联表 plan-link-、报告表 plan-report- 两套壳），expectId 当
+ * 「菜单真的展开了」的同步点。只有一个把手的行不给 ⋯（§3.1 不合并单动作）→ 直接抛错。
+ */
+async function openPlanRowMenu(rowId: string, expectId: string): Promise<void> {
+  const row = 'tr[data-row-key="' + rowId + '"]';
+  await waitFor(() => expect(document.querySelector(row)).not.toBeNull());
+  const more = document.querySelector(row + ' [data-testid="plan-link-row-actions-more"],'
+    + row + ' [data-testid="plan-report-row-actions-more"]') as HTMLElement | null;
+  if (!more) throw new Error("这一行没有 ⋯ 菜单（单把手行不合并，见 linksTab/reportsTab 的 ops 列）");
+  fireEvent.click(more);
+  await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
 }
 
 describe("权限门（无 read 零请求；写钮缺位不渲染）", () => {
@@ -992,6 +1020,36 @@ describe("D206 执行人 / 排序 / 批量摘除", () => {
       expect(c!.body).toEqual({ project_id: "p1", link_ids: ["lk1", "lk2", "lk9"] });
     });
   });
+
+  // D398：表头「选择所有数据」——205 条 = 两页（200+5），批量摘除带全部 link id
+  it("选择所有数据：按 200/页翻页拉全量，批量摘除带全部 205 个 id", async () => {
+    mockBackend({ manyLinks: 205 });
+    await renderSettled();
+    await waitFor(() => expect(within(screen.getByTestId("plan-detail-links"))
+      .getByTestId("list-pager").textContent).toContain("共 205 条"));
+
+    fireEvent.click(screen.getAllByTestId("plan-link-sel-scope")[0]);
+    await waitFor(() => expect(screen.getAllByTestId("plan-link-sel-menu").length).toBeGreaterThan(0));
+    fireEvent.click(within(screen.getAllByTestId("plan-link-sel-menu")[0])
+      .getByText("选择所有数据（共 205 条）"));
+    await waitFor(() => expect(screen.getByTestId("plan-link-batch-count").textContent)
+      .toContain("已全选当前筛选下 205 项"));
+    const size200 = calls.filter((c) => c.method === "GET" && c.url.includes("/case-links?")
+      && new URL(c.url, "http://x").searchParams.get("size") === "200");
+    expect(size200.length).toBe(2); // 200 + 5 两页
+
+    fireEvent.click(screen.getByTestId("plan-link-batch-remove"));
+    // 静态 Modal.confirm 挂在 cleanup 外：上一条用例的「批量摘除 3 条」也在 body 里。
+    // 按**本次条数**圈住它，否则点到旧闭包里那 3 个 id（全量跑时实测踩过）。
+    const titles = await screen.findAllByText("从计划批量摘除 205 条关联？");
+    const modal = titles.at(-1)!.closest(".ant-modal") as HTMLElement;
+    fireEvent.click(modal.querySelector(".ant-btn-dangerous") as Element);
+    await waitFor(() => {
+      const posts = calls.filter((c) => c.method === "POST" && c.url.endsWith("/case-links/batch-delete"));
+      expect(posts.length).toBe(1);
+      expect((posts[0].body as { link_ids: string[] }).link_ids.length).toBe(205);
+    });
+  });
 });
 
 describe("D210 报告改名 / 删除", () => {
@@ -999,6 +1057,7 @@ describe("D210 报告改名 / 删除", () => {
     mockBackend();
     await renderSettled();
     const before = gets("/plans/p1/reports").length;
+    await openPlanRowMenu("r1", "plan-report-rename-r1");
     fireEvent.click(screen.getByTestId("plan-report-rename-r1"));
     const modal = await waitFor(() => {
       const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
@@ -1023,6 +1082,7 @@ describe("D210 报告改名 / 删除", () => {
     mockBackend();
     await renderSettled();
     const before = gets("/plans/p1/reports").length;
+    await openPlanRowMenu("r1", "plan-report-remove-r1");
     fireEvent.click(screen.getByTestId("plan-report-remove-r1"));
     const modal = await waitFor(() => {
       const m = Array.from(document.querySelectorAll(".ant-modal-confirm"))
@@ -1055,7 +1115,9 @@ describe("D218 功能用例结论历史", () => {
     mockBackend({ functionalLinks: true });
     renderPage();
     // 本腿的关联列表只有一条功能用例（没有 lk1），所以等它自己的行，不复用等 lk1 的 helper
-    fireEvent.click(await screen.findByTestId("plan-func-history-lkF"));
+    // 「历史」是查看动作，合并后进 ⋯（规范 §3.1：主操作留给「记录结论」）
+    await openPlanRowMenu("lkF", "plan-func-history-lkF");
+    fireEvent.click(screen.getByTestId("plan-func-history-lkF"));
     expect(await screen.findByTestId("plan-func-history-table")).toBeTruthy();
     const histCalls = () => calls.filter((c) => c.url.includes("/history"));
     await waitFor(() => expect(histCalls().length).toBe(1));

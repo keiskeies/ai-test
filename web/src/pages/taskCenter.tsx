@@ -1,14 +1,16 @@
 // 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
 // 数据只来自后端读时聚合（run_record + Celery 队列），页面不编造后台任务。
-import { useCallback, useEffect, useState } from "react";
-import {
-  Alert, Button, Input, Modal, Select, Space, Statistic, Tag, Tooltip, Typography, message,
-} from "antd";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Input, Select, Space, Statistic, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
-import StateView from "../ui/StateView";
+import BulkBar from "../ui/BulkBar";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -26,15 +28,19 @@ import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 // D239：列设置面板要露的列（key 与 columns 的 key 逐字一致；ops 是操作钮，不可隐藏）。
+// 2026-12-03 交互规范 §7：首屏含勾选框与操作列 ≤8，所以「触发 / 耗时」默认收起——
+// 排队视角要答的是「谁在等、排第几、能不能停」，怎么起来的与跑了多久是事后指标。
+// defaultHidden 必须两处都写（列 + 这里），否则列设置面板与表头各说一套。
 const TASK_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "任务" },
   { key: "subject_type", label: "类型" },
-  { key: "trigger", label: "触发" },
+  { key: "trigger", label: "触发", defaultHidden: true },
   { key: "status", label: "状态" },
   { key: "pos", label: "排队位次" },
-  { key: "elapsed", label: "耗时" },
+  { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "by", label: "触发人" },
   { key: "at", label: "创建时间" },
 ];
@@ -77,6 +83,12 @@ function Center() {
   // D237：批量停止的勾选集。只放 can_stop 的行（勾了但任务已结束会变成假操作）；
   // 每次重拉后按新行集剪一次，防「翻页前勾的、页上已经没有了」的幽灵选中。
   const [selected, setSelected] = useState<string[]>([]);
+  // D398：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
+  // 筛选指纹判定是否换了筛选——变了就退出全选模式，不拿旧条件的 id 批量停新结果集。
+  const [selAll, setSelAll] = useState(false);
+  const [selAllBusy, setSelAllBusy] = useState(false);
+  const selAllRef = useRef(false);
+  const selAllSigRef = useRef("");
   // D239：高级搜索条件组 + 列设置偏好 + 触发人候选（枚举选项来自 runVocab 同源词表）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [members, setMembers] = useState<MemberRow[]>([]);
@@ -144,20 +156,35 @@ function Center() {
     } finally { setSetBusy(false); }
   }, [setDays]);
 
+  /** D398：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
+    project_id: pid, state, subject_type: subjectType,
+    keyword: keyword || undefined, current: currentArg, size: sizeArg,
+    // 空条件不拼参数（与列表页同一把尺：URL 里不出现骗人的 filter=）
+    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
+  }), [pid, state, subjectType, keyword, advFilter]);
+  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, state, subjectType, keyword,
+    isFilterEmpty(advFilter) ? null : advFilter]);
+
   const load = useCallback(async () => {
     setLoading(true); setLoadError(null);
+    // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setSelected([]);
+    }
     try {
       const [s, r] = await Promise.all([
         taskCenterApi.summary(pid),
-        taskCenterApi.list({
-          project_id: pid, state, subject_type: subjectType,
-          keyword: keyword || undefined, current, size: pageSize,
-          // 空条件不拼参数（与列表页同一把尺：URL 里不出现骗人的 filter=）
-          filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-        }),
+        taskCenterApi.list(buildListQuery(pageSize, current)),
       ]);
       setSummary(s); setRows(r.items); setTotal(r.total);
-      setSelected((prev) => prev.filter((id) => r.items.some((x) => x.id === id && x.can_stop)));
+      // 普通勾选只保留本页仍可停的行；全选模式是显式例外（跨页保留，后端按条跳过）。
+      if (!selAllRef.current) {
+        setSelected((prev) => prev.filter((id) => r.items.some((x) => x.id === id && x.can_stop)));
+      }
       if (state === "active") {
         const q = await taskCenterApi.queue(pid).catch(() => null);
         setQueueLength(q?.queue_length ?? null);
@@ -167,8 +194,44 @@ function Center() {
       setRows([]); setTotal(null);
       setLoadError(e instanceof ApiErr ? e.message : "任务列表加载失败");
     } finally { setLoading(false); }
-  }, [pid, state, subjectType, keyword, current, pageSize, advFilter]);
+  }, [buildListQuery, filterSig, pid, state, current, pageSize]);
   useEffect(() => { void load(); }, [load]);
+
+  // ── D398：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
+  /** 只选当前页（MS 的「选择可见数据」） */
+  function pickVisible(on: boolean): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected(on ? rows.map((r) => r.id) : []);
+  }
+  async function selectAllData(): Promise<void> {
+    setSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIds(
+        async (cur) => {
+          const page = await taskCenterApi.list(buildListQuery(200, cur));
+          return { items: page.items, total: page.total ?? null };
+        },
+        (r) => r.id,
+      );
+      selAllRef.current = true;
+      selAllSigRef.current = filterSig;
+      setSelAll(true);
+      setSelected(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先用筛选缩小范围");
+      else message.success("已选择当前筛选下的 " + ids.length + " 个任务");
+    } catch {
+      message.error("全选失败：没有取完当前筛选下的任务，请重试");
+    } finally {
+      setSelAllBusy(false);
+    }
+  }
+  /** 批量动作成功后清空选择并退出全选模式 */
+  function clearSel(): void {
+    selAllRef.current = false;
+    setSelAll(false);
+    setSelected([]);
+  }
 
   // 触发人候选：只用于高级搜索下拉（列表里的名字由后端 created_by_name 给，不靠这份）。
   // 拉不到就空着——筛选仍然可以按 id 走，不把「没取到成员」演成页面报错。
@@ -209,7 +272,7 @@ function Center() {
           const extra = (out.skipped ? "，跳过 " + out.skipped : "")
             + (out.failed.length ? "，失败 " + out.failed.length : "");
           message.success("已停止 " + out.stopped + " 个任务" + extra);
-          setSelected([]);
+          clearSel();
           await load();
         } catch { /* toast */ }
       },
@@ -311,6 +374,13 @@ function Center() {
       <ListPanel toolbar={(<>
         <ListToolbar projectId={pid} viewType="task_center"
           filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
+          /* 本页有自己的服务端 keyword（同时搜名称与 run id），所以用 lead 把它放在最前，
+             不用通用快捷搜索——两个框搜的是同一片数据，只会让人不知道该用哪个。 */
+          lead={(
+            <Input.Search allowClear placeholder="名称 / run id" style={{ width: 220 }} value={kwDraft}
+              onChange={(e) => setKwDraft(e.target.value)}
+              onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+          )}
           allColumns={TASK_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           valueOptions={filterValueOptions}
           canSaveView={can(perms, "search:view:create")}
@@ -323,9 +393,6 @@ function Center() {
             <Select allowClear placeholder="任务类型" style={{ width: 130 }} value={subjectType}
               onChange={(v) => { setSubjectType(v); setCurrent(1); }}
               options={Object.entries(SUBJECT_LABELS).map(([value, label]) => ({ value, label }))} />
-            <Input.Search allowClear placeholder="名称 / run id" style={{ width: 220 }} value={kwDraft}
-              onChange={(e) => setKwDraft(e.target.value)}
-              onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
           </>
           )}
           extra={(
@@ -335,15 +402,19 @@ function Center() {
           </>
           )} />
         {/* 批量条（接口页口径）：选中才出现，另起一行——此前「批量停止（N）」常驻右段，
-            工具栏宽度随勾选抖动，未选中时也占着一格位置。 */}
+            工具栏宽度随勾选抖动，未选中时也占着一格位置。计数文案原样交给 BulkBar 的两条
+            label（「已选 N 项」/「已全选当前筛选下 N 项」），不换成组件默认的「N 条」。 */}
         {canStop && selected.length > 0 && (
-          <Space style={{ marginBottom: 12 }} data-testid="task-batch-bar">
-            <Typography.Text>已选 {selected.length} 项</Typography.Text>
-            <Button size="small" danger data-testid="task-batch-stop"
-              onClick={() => void batchStop()}>批量停止</Button>
-            <Button size="small" data-testid="task-clear-selection"
-              onClick={() => setSelected([])}>取消选择</Button>
-          </Space>
+          <BulkBar testId="task-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
+            pageLabel={<>已选 {selected.length} 项</>}
+            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+            onClear={clearSel}
+            actions={(<>
+              <Button size="small" danger data-testid="task-batch-stop"
+                onClick={() => void batchStop()}>批量停止</Button>
+              <Button size="small" data-testid="task-clear-selection"
+                onClick={clearSel}>取消选择</Button>
+            </>)} />
         )}
         {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }}
           message="任务列表加载失败" description={loadError} />}
@@ -351,13 +422,31 @@ function Center() {
       <AdminTable<TaskRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
         rowSelection={canStop ? {
           selectedRowKeys: selected,
-          onChange: (keys) => setSelected(keys.map(String)),
+          // D398：手动勾/取消 = 退出「所有数据」模式
+          onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           getCheckboxProps: (r) => ({ disabled: !r.can_stop }),
+          columnWidth: 64,
+          columnTitle: (
+            <SelectScopeTitle testIdPrefix="task"
+              allSelected={selAll}
+              pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+              pageSome={rows.some((r) => selected.includes(r.id))}
+              visibleCount={rows.length} totalCount={total} busy={selAllBusy}
+              onToggle={(on) => pickVisible(on)}
+              onPickVisible={(on) => pickVisible(on)}
+              onSelectAll={() => void selectAllData()} />
+          ),
         } : undefined}
         locale={{ emptyText: loadError ? (
-          <StateView kind="error" title="任务列表没取到，以上方提示为准"
-            action={<Button size="small" onClick={() => void load()}>重试</Button>} />
-        ) : <StateView title={state === "active" ? "当前没有运行中或排队中的任务" : "还没有已结束的任务"} /> }}
+          <EmptyState variant="error" title="任务列表没取到，以上方提示为准"
+            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+        ) : (
+          /* 空态分「真的没有」与「被筛空的」两种语气（§6.5）：关键词/类型/高级条件
+             任一在场时，这一屏的空是筛出来的，不能说成「这个项目没有任务」。 */
+          <EmptyState
+            variant={keyword || subjectType || !isFilterEmpty(advFilter) ? "filtered" : "first"}
+            title={state === "active" ? "当前没有运行中或排队中的任务" : "还没有已结束的任务"} />
+        ) }}
         columns={applyColumnPrefs([
           { title: "任务", key: "name", render: (_, r) => (
             <Typography.Link onClick={() => void openDetail(r)} data-testid="task-row-name">
@@ -365,7 +454,8 @@ function Center() {
             </Typography.Link>) },
           { title: "类型", key: "subject_type", dataIndex: "subject_type", width: 100, render: (v: string) => (
             <Tag>{SUBJECT_LABELS[v] ?? v}</Tag>) },
-          { title: "触发", key: "trigger", dataIndex: "trigger", width: 90, render: (v: string) => (
+          { title: "触发", key: "trigger", dataIndex: "trigger", width: 90, defaultHidden: true,
+            render: (v: string) => (
             TRIGGER_LABELS[v] ?? v) },
           { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string, r) => {
             const m = TASK_STATUS_META[v] ?? { label: v, color: "default" };
@@ -378,26 +468,28 @@ function Center() {
           } },
           { title: "排队位次", key: "pos", width: 100, render: (_, r) => (
             r.queue_position != null ? "#" + r.queue_position : "—") },
-          { title: "耗时", key: "elapsed", width: 100, render: (_, r) => fmtElapsed(r.elapsed_ms) },
+          { title: "耗时", key: "elapsed", width: 100, defaultHidden: true,
+            render: (_, r) => fmtElapsed(r.elapsed_ms) },
           { title: "触发人", key: "by", width: 110, render: (_, r) => r.created_by_name ?? "—" },
           { title: "创建时间", key: "at", width: 150, render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm">
               {fmtTime(r.created_at, { seconds: false }) ?? "—"}
             </Typography.Text>) },
-          { title: "", key: "ops", width: 160, render: (_, r) => (
-            <Space size={4}>
-              {canStop && r.can_stop && (
-                <Button size="small" danger data-testid="task-stop" onClick={() => void stop(r)}>
-                  停止
-                </Button>
-              )}
-              {canRerun && r.can_rerun && (
-                <Button size="small" data-testid="task-rerun" onClick={() => void rerun(r)}>
-                  重跑
-                </Button>
-              )}
-              <Button size="small" onClick={() => void openDetail(r)}>详情</Button>
-            </Space>) },
+          // 行操作两目标（交互规范 §3）：详情常驻做主操作，停止/重跑收进 ⋯，
+          // 危险项（停止）置底 + 分隔线；条件不成立的项不传（不摆禁用按钮）。
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+            <RowActions testId="task-row-actions"
+              primary={{ label: "详情", testId: "task-row-open", onClick: () => void openDetail(r) }}
+              items={[
+                ...(canRerun && r.can_rerun ? [{
+                  key: "rerun", label: "重跑", testId: "task-rerun", onClick: () => void rerun(r),
+                }] : []),
+                ...(canStop && r.can_stop ? [{
+                  key: "stop", label: "停止", danger: true, separatorBefore: true, testId: "task-stop",
+                  onClick: () => void stop(r),
+                }] : []),
+              ]} />
+          ) },
         ], colPref)}
         cardFooter={(
           <div className="tp-cardfoot">
@@ -412,8 +504,8 @@ function Center() {
       />
       </ListPanel>
 
-      <Modal open={detail !== null || detailErr !== null} onCancel={() => { setDetail(null); setDetailErr(null); }}
-        centered width={640} footer={null} title="任务详情">
+      <ModalShell open={detail !== null || detailErr !== null} onCancel={() => { setDetail(null); setDetailErr(null); }}
+        centered size="md" footer={null} title="任务详情">
         {detailErr && <Alert type="error" showIcon message={detailErr} />}
         {detail && (
           <Space direction="vertical" size={8} style={{ width: "100%" }}>
@@ -442,7 +534,7 @@ function Center() {
             )}
           </Space>
         )}
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

@@ -1,11 +1,9 @@
 // 环境下拉 + 环境与全局配置管理（§7.5 分层变量）。
 // 变量优先级：请求内写死 > 环境 vars > 项目全局配置；这里把两层都摊开，避免用户猜哪层生效。
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Alert, Button, Checkbox, Col, Empty, Input, InputNumber, List, Modal, Row, Select, Space, Switch, Tabs, Tag,
-  Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Checkbox, Col, Empty, Input, InputNumber, List, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { del, get, patch, post, ApiErr } from "./client";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -22,6 +20,7 @@ import {
   parseEnvDatabases, parseEnvTcp,
   type DbType, type EnvDatabase, type EnvTcpOptions,
 } from "./envConfig";
+import ModalShell from "../ui/ModalShell";
 
 type Rows = Pair[];
 const toRows = (ps: unknown): Rows => (Array.isArray(ps) ? (ps as Pair[]).map((p) => [p[0] ?? "", p[1] ?? ""]) : []);
@@ -70,11 +69,11 @@ const asBool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const asStr = (v: unknown) => (typeof v === "string" ? v : "");
 const asNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-/** 链路/响应超时（D395）：留空 = 不写该键，执行核回退旧的 timeout_ms。 */
+/** 链路/响应超时（D397）：留空 = 不写该键，执行核回退旧的 timeout_ms。 */
 interface DraftTimeouts { connect_ms: number | null; response_ms: number | null }
 const TIMEOUT_DEFAULTS: DraftTimeouts = { connect_ms: null, response_ms: null };
 
-/** 全局认证（D395）：密码/Token 只以明文进草稿、以密文落库，GET 只回来 `*_set`。
+/** 全局认证（D397）：密码/Token 只以明文进草稿、以密文落库，GET 只回来 `*_set`。
  *  `*_clear` 是「用户点了清除」的显式意图：保存时发空串 = 清掉旧密文；
  *  留空且未点清除 = 不发键 = 后端保留旧密文。 */
 interface DraftAuth {
@@ -440,7 +439,7 @@ function EnvImportModal({ open, projectId, onClose, onImported, onSelect }: {
   }
 
   return (
-    <Modal open={open} title="导入环境" okText="导入" cancelText="取消" centered width={680}
+    <ModalShell open={open} title="导入环境" okText="导入" cancelText="取消" centered size="md"
       confirmLoading={busy} okButtonProps={{ "data-testid": "env-import-submit" }}
       onCancel={onClose} onOk={() => void submit()} destroyOnHidden>
       <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -455,7 +454,7 @@ function EnvImportModal({ open, projectId, onClose, onImported, onSelect }: {
           onChange={(e) => setSkipDuplicates(e.target.checked)}>跳过项目内已存在的同名环境</Checkbox>
         {error && <Alert type="error" showIcon message={error} data-testid="env-import-error" />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -599,7 +598,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   }
 
   function exportEnvironments(): void {
-    // D395：证书私钥/口令即便已脱敏也不随明文 JSON 外流——整段剔除并标 secrets_omitted，
+    // D397：证书私钥/口令即便已脱敏也不随明文 JSON 外流——整段剔除并标 secrets_omitted，
     // 导入方看到的是「这里有配置但本导出没带」，而不是一个悄悄失效的 mTLS。
     const environments = envs.map((e) => {
       const cfg = (e.config && typeof e.config === "object")
@@ -634,7 +633,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     <Typography.Text type="danger" data-testid="env-manager-failed">
                       环境列表没取到，这里不能当「没有环境」——新建或保存环境会重新拉。
                     </Typography.Text>
-                  ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有环境" /> }}
+                  ) : <EmptyState compact title="还没有环境" /> }}
                   renderItem={(e) => (
                     <List.Item
                       data-testid="env-item"
@@ -681,7 +680,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                 = 650 → 8 倍数取 656；左列 flex 吃余量（960 浮层下内容宽 912 − 656 = 256）。 */}
             <Col flex="656px">
               {!draft ? (
-                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择左侧环境进行编辑" />
+                <EmptyState compact variant="filtered" title="选择左侧环境进行编辑" />
               ) : (
                 <Space direction="vertical" style={{ width: "100%" }} size={12}>
                   <Space wrap>
@@ -814,10 +813,10 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
           {tabs}
         </Space>
       ) : (
-        <Modal open={open} onCancel={onClose} width={960} centered destroyOnHidden title="环境与全局配置"
+        <ModalShell open={open} onCancel={onClose} size="xl" centered destroyOnHidden title="环境与全局配置"
           footer={<Button type="primary" data-testid="env-close" onClick={onClose}>完成</Button>}>
           {tabs}
-        </Modal>
+        </ModalShell>
       )}
       <EnvImportModal open={importOpen} projectId={projectId} onClose={() => setImportOpen(false)}
         onImported={onReload} onSelect={onSelect} />
@@ -825,7 +824,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
          own→列名字，foreign→只报条数（跨项目的名字在这屏够不着，点了只会让人在本项目里找它），
          details_hidden→缺哪把权限；details_truncated→被上限截了几条。 */}
     {inUse && (
-      <Modal open title="删除被拦截：该环境正被引用" width={640} centered okText="知道了"
+      <ModalShell open title="删除被拦截：该环境正被引用" size="md" centered okText="知道了"
         cancelButtonProps={{ style: { display: "none" } }}
         okButtonProps={{ "data-testid": "env-inuse-close" }}
         onOk={() => setInUse(null)} onCancel={() => setInUse(null)}>
@@ -877,7 +876,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
             );
           })}
         </div>
-      </Modal>
+      </ModalShell>
     )}
     </>
   );
@@ -1057,7 +1056,7 @@ function ScriptsTab({ value, onChange, projectId }: {
   );
 }
 
-// —— D395 环境高级配置 Tab ————————————————————————————————
+// —— D397 环境高级配置 Tab ————————————————————————————————
 
 
 /** 密文输入：GET 只回 `*_set`，所以「留空」必须区分「保留旧值」与「清除」。 */

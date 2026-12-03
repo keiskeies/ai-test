@@ -199,7 +199,7 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
       <Alert type="warning" showIcon data-testid="scene-load-failed"
         message={loadFailure.kind === "missing" ? "场景加载失败" : "场景没取到"}
         description={loadFailure.kind === "missing"
-          ? "后端回「不存在」：这条场景已被回收或从未存在——以上方刚才的错误提示为准。"
+          ? "这条场景不存在，可能已被删除。"
           : "这条场景没取到（后端没回「不存在」，也还没到没权限那步）——与场景本身无关，重试或看后端日志。"}
         action={
           <Space direction="vertical">

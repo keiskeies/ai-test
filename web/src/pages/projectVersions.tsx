@@ -10,11 +10,12 @@
 // 本页不画「版本」本身的内容（用例/场景），只做这层容器：那是各资产页的版本列。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Descriptions, Input, Modal, Popconfirm, Space, Switch, Table, Tag, Tooltip,
-  Typography, message,
+  Alert, Button, Descriptions, Input, Modal, Space, Switch, Table, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -24,6 +25,7 @@ import { ListPager } from "../shared/listPagination";
 import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
 import { timeFromLocalInput, timeToLocalInput } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 const STATUS_META: Record<VersionStatus, { color: string; label: string }> = {
   open: { color: "green", label: "未关闭" },
@@ -110,7 +112,7 @@ function VersionModal({ open, projectId, editing, onClose, onSaved }: {
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={560} title={editing ? "编辑版本" : "新建版本"}
+    <ModalShell open={open} onCancel={onClose} centered size="md" title={editing ? "编辑版本" : "新建版本"}
       okText="保存" cancelText="取消" okButtonProps={{ loading: busy, "data-testid": "version-save" }}
       onOk={() => void submit()}>
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -165,7 +167,7 @@ function VersionModal({ open, projectId, editing, onClose, onSaved }: {
         </Space>
         {err && <Alert type="error" showIcon message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -226,6 +228,18 @@ function VersionsWorkbench() {
     }
   }
 
+  // 二确从 Popconfirm 换成 Modal.confirm：动作收进 ⋯ 之后，菜单浮层里再嵌一层气泡会两层
+  // 弹层抢焦点。文案照旧——标题点名版本，正文分清「最新版不可删」与「被引用会被拒」两种后果。
+  function confirmRemove(row: ProjectVersion): void {
+    Modal.confirm({
+      centered: true,
+      title: "删除版本「" + row.name + "」？",
+      content: row.latest ? "最新版本不能删除：先把别的版本设为最新" : "不可回退；仍被资产引用时会被拒绝",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(row),
+    });
+  }
+
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：工具栏 + 表 + 卡底页码住进一张面板卡。
        此前搜索框/开关/新建按钮浮在页面底色上、表裸铺、页码掉在卡外成一行。 */
@@ -272,7 +286,13 @@ function VersionsWorkbench() {
       )}
       <Table<ProjectVersion> rowKey="id" size="small" loading={loading} dataSource={rows}
         className="tp-tablecard"
-        pagination={false} locale={{ emptyText: "还没有版本" }}
+        pagination={false} locale={{ emptyText: err ? (
+          <EmptyState variant="error" title="版本列表没取到" desc="以上方的失败提示为准。"
+            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+        ) : (
+          <EmptyState variant={keyword.trim() || !includeClosed ? "filtered" : "first"}
+            title={canCreate ? "还没有版本，点「新建版本」开始" : "还没有版本"} />
+        ) }}
         data-testid="version-table"
         columns={[
           { title: "版本名称", dataIndex: "name", width: 200, render: (v: string, r) => (
@@ -296,29 +316,30 @@ function VersionsWorkbench() {
             render: (v: string | null) => v || <Typography.Text type="secondary">—</Typography.Text> },
           { title: "创建时间", dataIndex: "created_at", width: 170,
             render: (v: string | null) => (v ? fmtTime(v) : "—") },
-          { title: "", key: "ops", width: 210, render: (_: unknown, r) => (
-            <Space size={4}>
-              {canUpdate && <Button size="small" data-testid={"version-edit-" + r.name}
-                onClick={() => setModal({ editing: r })}>编辑</Button>}
-              {canUpdate && !r.latest && (
-                <Button size="small" onClick={async () => {
-                  try {
-                    await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
-                    message.success("已设为最新版本");
-                    await load();
-                  } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
-                }}>设为最新</Button>
-              )}
-              {canDelete && (
-                <Popconfirm title={"删除版本「" + r.name + "」？"} okText="删除" cancelText="取消"
-                  disabled={r.latest}
-                  description={r.latest ? "最新版本不能删除：先把别的版本设为最新" : "不可回退；仍被资产引用时会被拒绝"}
-                  onConfirm={() => void remove(r)}>
-                  <Button size="small" danger disabled={r.latest}
-                    data-testid={"version-delete-" + r.name}>删除</Button>
-                </Popconfirm>
-              )}
-            </Space>) },
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
+            // §3 两目标：编辑直出，「设为最新 / 删除」进 ⋯。最新版那条留禁用态并把原因写进
+            // 文案——藏掉就等于让用户以为这一版可以删，试一下才报错。
+            <RowActions testId="projectVersions-row-actions"
+              primary={canUpdate ? {
+                label: "编辑", testId: "version-edit-" + r.name, onClick: () => setModal({ editing: r }),
+              } : undefined}
+              items={[
+                ...(canUpdate && !r.latest ? [{
+                  key: "latest", label: "设为最新", testId: "version-set-latest-" + r.name,
+                  onClick: async () => {
+                    try {
+                      await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
+                      message.success("已设为最新版本");
+                      await load();
+                    } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
+                  },
+                }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: r.latest ? "删除（最新版不可删）" : "删除",
+                  disabled: r.latest, danger: true, separatorBefore: true,
+                  testId: "version-delete-" + r.name, onClick: () => confirmRemove(r),
+                }] : []),
+              ]} />) },
         ]} />
       {/* 页码进卡底（与接口管理 / 运行记录同一处）：此前它掉在卡外，成了页面底色上的一行 */}
       <div className="tp-panel-foot">
@@ -332,8 +353,8 @@ function VersionsWorkbench() {
       <VersionModal open={modal !== null} projectId={pid} editing={modal?.editing ?? null}
         onClose={() => setModal(null)} onSaved={() => void load()} />
 
-      <Modal open={usageFor !== null} onCancel={() => setUsageFor(null)} footer={null} centered
-        width={520} title={"版本引用明细 · " + (usageFor?.row.name ?? "")}>
+      <ModalShell open={usageFor !== null} onCancel={() => setUsageFor(null)} footer={null} centered
+        size="sm" title={"版本引用明细 · " + (usageFor?.row.name ?? "")}>
         {usageFor && (
           <>
             <Descriptions column={1} size="small" bordered>
@@ -351,7 +372,7 @@ function VersionsWorkbench() {
             </Typography.Paragraph>
           </>
         )}
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

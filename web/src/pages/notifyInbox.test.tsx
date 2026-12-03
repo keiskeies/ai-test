@@ -86,12 +86,13 @@ describe("消息中心", () => {
   it("切页签会带上新状态重新拉（本地过滤＝切过去看不到已读的行）", async () => {
     renderPage();
     await waitFor(() => expect(listCalls().length).toBe(1));
-    fireEvent.click(screen.getByText("已读"));
+    // 「已读」既是页签名也是未读行的主操作文字，必须按角色取页签，否则撞两个元素。
+    fireEvent.click(screen.getByRole("tab", { name: "已读" }));
     await waitFor(() => {
       const last = listCalls()[listCalls().length - 1];
       expect(last).toContain("status=READ");
     });
-    fireEvent.click(screen.getByText("全部"));
+    fireEvent.click(screen.getByRole("tab", { name: "全部" }));
     await waitFor(() => {
       const last = listCalls()[listCalls().length - 1];
       expect(last).not.toContain("status=");
@@ -120,6 +121,9 @@ describe("消息中心", () => {
 
   it("删除：走 DELETE 同一个 id，不是标已读", async () => {
     renderPage();
+    // 删除住在 ⋯ 菜单里（行操作 = 已读 + ⋯），先展开再点。
+    await waitFor(() => expect(screen.getByTestId("inbox-row-actions-more")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("inbox-row-actions-more"));
     await waitFor(() => expect(screen.getByTestId("inbox-del-n1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("inbox-del-n1"));
     await waitFor(() => {
@@ -155,5 +159,23 @@ describe("消息中心", () => {
     const before = listCalls().length;
     fireEvent.click(screen.getByTestId("inbox-retry"));
     await waitFor(() => expect(listCalls().length).toBeGreaterThan(before));
+  });
+});
+
+// D-快捷搜索：打字零请求，Enter 才带 keyword（服务端搜对象名/操作人）；清空即撤词。
+describe("消息中心 · 快捷搜索", () => {
+  it("Enter 后列表请求带 keyword；清空后不再带这个参数", async () => {
+    renderPage();
+    await screen.findByText(/登录接口 500/);
+    const box = screen.getByTestId("inbox-search");
+    const n0 = listCalls().length;
+    fireEvent.change(box, { target: { value: " 登录 " } });
+    expect(listCalls().length).toBe(n0);          // 打字零请求
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    await waitFor(() => expect(new URL(listCalls().at(-1)!, "http://x").searchParams.get("keyword"))
+      .toBe("登录"));
+    fireEvent.change(box, { target: { value: "" } });
+    await waitFor(() => expect(new URL(listCalls().at(-1)!, "http://x").searchParams.has("keyword"))
+      .toBe(false));
   });
 });

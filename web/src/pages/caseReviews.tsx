@@ -11,7 +11,9 @@ import AdminTable from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
-import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import BulkBar from "../ui/BulkBar";
+import RowActions from "../ui/RowActions";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -25,21 +27,25 @@ import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
 // D221：列设置面板（列表八列，操作列不在内）。「状态/通过率」是后端读时聚合的展示列，
 // 可以藏但**不可筛**（筛选白名单见后端 CASE_REVIEW_LIST_FILTER）。
+// 2026-12-03 §7 列预算：勾选框 + 6 列 + 操作 = 8，所以「规则/创建人/更新时间」默认收起。
+// defaultHidden 必须同时落在这一份 choices 与下方 columns 定义上——只写一边，列设置面板
+// 与表格就会各说各话（已知坑）。
 const REVIEW_COL_CHOICES: ColumnChoice[] = [
   { key: "num", label: "ID" },
   { key: "name", label: "名称" },
   { key: "status", label: "状态" },
   { key: "rate", label: "通过率" },
-  { key: "pass_rule", label: "规则" },
+  { key: "pass_rule", label: "规则", defaultHidden: true },
   { key: "tags", label: "标签" },
   { key: "reviewer_count", label: "评审人" },
-  { key: "creator", label: "创建人" },
-  { key: "upd", label: "更新时间" },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
 ];
 
 function toModNodes(nodes: ReviewModuleNode[]): ModNode[] {
@@ -115,7 +121,7 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
   }
 
   return (
-    <Modal open={open} onCancel={onClose} centered width={720} destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} centered size="lg" destroyOnHidden
       title="新建用例评审" okText="创建" cancelText="取消"
       okButtonProps={{ loading: busy, "data-testid": "review-save" }} onOk={() => void submit()}>
       <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -179,7 +185,7 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
         </div>
         {err && <Alert type="error" showIcon data-testid="review-save-error" message={err} />}
       </Space>
-    </Modal>
+    </ModalShell>
   );
 }
 
@@ -388,6 +394,7 @@ function ReviewsList() {
           onChanged={() => { void loadTree(); void load(); }}
           canManage={canModuleDelete} canCreate={canModuleCreate}
           apiBase="/case-review-modules" allLabel="全部评审" noun="评审"
+            totalCount={total}
           loadError={treeError}
           countTip="徽标是该模块直属的评审数（不含子模块）"
           deleteHint="模块下还有子模块或评审时会被拒绝（409）；请先移走或回收它们。" />
@@ -404,6 +411,12 @@ function ReviewsList() {
             columnPref={colPref} onColumnPrefChange={setColPref}
             canSaveView canDeleteView
             filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
+            /* 名称搜索常驻可见（不放 filters 槽）：藏进「筛选」弹层等于没有。 */
+            lead={(
+              <Input.Search data-testid="review-filter-keyword" allowClear placeholder="评审名称/描述"
+                style={{ width: 200 }} value={kwDraft} onChange={(e) => setKwDraft(e.target.value)}
+                onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+            )}
             valueOptions={{
               pass_rule: [{ value: "single", label: "单人通过" },
                           { value: "multiple", label: "多人通过" }],
@@ -411,9 +424,6 @@ function ReviewsList() {
                                                 label: m.name ?? m.account ?? m.user_id })),
             }}
             filters={(<>
-              <Input.Search data-testid="review-filter-keyword" allowClear placeholder="评审名称/描述"
-                style={{ width: 200 }} value={kwDraft} onChange={(e) => setKwDraft(e.target.value)}
-                onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
               <Input.Search data-testid="review-filter-tag" allowClear placeholder="标签（精确）"
                 style={{ width: 160 }} value={tagDraft} onChange={(e) => setTagDraft(e.target.value)}
                 onSearch={() => { setTagKw(tagDraft.trim()); setCurrent(1); }} />
@@ -448,16 +458,19 @@ function ReviewsList() {
               )}
             </>)} />
           {/* D334 批量条：只在有 update 权限且选中了行时出现。评审没有回收站，所以这条
-              子只有「批量移动」一个动作，不照抄接口页那四条。 */}
+              子只有「批量移动」一个动作，不照抄接口页那四条。
+              2026-12-03 §4.2：裸 Space 换成 BulkBar——计数文案原样留在 pageLabel/allLabel，
+              关闭钮与「取消选择」同义，选择状态至少有一处标准落点。 */}
           {canUpdate && checked.length > 0 && (
-            <Space style={{ marginBottom: 12 }} data-testid="review-batch-bar">
-              <Typography.Text>
-                {selAll ? "已全选当前筛选下 " : "已选 "}{checked.length} 项
-              </Typography.Text>
-              <Button size="small" data-testid="review-batch-move"
-                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
-              <Button size="small" data-testid="review-clear-selection" onClick={clearSel}>取消选择</Button>
-            </Space>
+            <BulkBar testId="review-batch-bar" count={checked.length} scope={selAll ? "all" : "page"}
+              pageLabel={<>已选 {checked.length} 项</>}
+              allLabel={<>已全选当前筛选下 {checked.length} 项</>}
+              busy={moving} onClear={clearSel}
+              actions={(<>
+                <Button size="small" data-testid="review-batch-move"
+                  onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
+                <Button size="small" data-testid="review-clear-selection" onClick={clearSel}>取消选择</Button>
+              </>)} />
           )}
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="review-load-error"
             message="评审列表加载失败" description={loadError} />}
@@ -481,9 +494,10 @@ function ReviewsList() {
             ),
           } : undefined}
           locale={{ emptyText: loadError ? (
-            <StateView kind="error" title="评审列表没取到，以上方提示为准"
-              action={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : <StateView title={canCreate && !followedOnly
+            <EmptyState variant="error" title="评审列表没取到" desc="以上方的失败提示为准。"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          ) : <EmptyState variant={(followedOnly || keyword || !isFilterEmpty(advFilter)) ? "filtered" : "first"}
+            title={canCreate && !followedOnly
             ? "还没有评审，点「新建评审」开始"
             : (followedOnly ? "你还没关注任何评审（点行名左侧的星标关注）" : "当前筛选下还没有评审")} /> }}
           columns={applyColumnPrefs([
@@ -514,7 +528,8 @@ function ReviewsList() {
                   status={r.status === "completed" && r.pass_count < r.case_count ? "exception" : "normal"} />
                 <Typography.Text className="tp-text-sm">{r.pass_count}/{r.case_count}</Typography.Text>
               </Space>) },
-            { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, render: (v: string) => (
+            { title: "规则", key: "pass_rule", dataIndex: "pass_rule", width: 100, defaultHidden: true,
+              render: (v: string) => (
               <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
             // D291：标签（最多两枚 + 溢出计数，空画「—」；与功能用例同口径）
             { title: "标签", key: "tags", width: 140, render: (_, r) => {
@@ -528,16 +543,21 @@ function ReviewsList() {
                 </Tooltip>;
               } },
             { title: "评审人", key: "reviewer_count", dataIndex: "reviewer_count", width: 80 },
-            { title: "创建人", key: "creator", width: 110, render: (_, r) => r.created_by_name ?? "—" },
-            { title: "更新时间", key: "upd", width: 140, render: (_, r) => (
+            { title: "创建人", key: "creator", width: 110, defaultHidden: true,
+              render: (_, r) => r.created_by_name ?? "—" },
+            { title: "更新时间", key: "upd", width: 140, defaultHidden: true, render: (_, r) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: "", key: "ops", width: 90, render: (_, r) => (
-              canDelete && (
-                <Button size="small" danger data-testid="review-del"
-                  onClick={() => { setDel(r); setDelName(""); }}>删除</Button>
-              )) },
+            // §3.1 两目标：评审只有「打开 + 删除」，删除是危险项 → 收进 ⋯，不再常驻红色钮。
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+              <RowActions testId="caseReviews-row-actions"
+                primary={{ label: "打开", testId: "review-row-open", onClick: () => nav("/reviews/" + r.id) }}
+                items={(canDelete ? [{
+                  key: "del", label: "删除", danger: true, separatorBefore: true, testId: "review-del",
+                  onClick: () => { setDel(r); setDelName(""); },
+                }] : [])} />
+            ) },
           ], colPref)}
           cardFooter={(
             <div className="tp-cardfoot">
@@ -560,8 +580,8 @@ function ReviewsList() {
             if (id) nav("/reviews/" + id);
           }} />
 
-        <Modal centered open={del !== null} onCancel={() => { setDel(null); setDelName(""); }}
-          width={520} title="删除评审？" okText="我已确认，删除" cancelText="取消"
+        <ModalShell centered open={del !== null} onCancel={() => { setDel(null); setDelName(""); }}
+          size="sm" title="删除评审？" okText="我已确认，删除" cancelText="取消"
           okButtonProps={{ danger: true, disabled: delName !== (del?.name ?? ""), loading: deleting }}
           onOk={() => void submitDelete()}>
           <Typography.Paragraph>
@@ -569,7 +589,7 @@ function ReviewsList() {
           </Typography.Paragraph>
           <Input data-testid="review-del-confirm" value={delName} autoFocus
             placeholder={del?.name} onChange={(e) => setDelName(e.target.value)} />
-        </Modal>
+        </ModalShell>
 
         {/* D334 批量移动：落点候选只有「正常树 + 未分类」，回收站模块不在候选里
             （后端 review_batch_move 也会 404 拒掉）。文案说清全有或全无。 */}

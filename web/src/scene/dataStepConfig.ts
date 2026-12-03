@@ -1,4 +1,4 @@
-// SQL / TCP 步骤的共享词表与形状检查（D395）：graphOps 的保存前预检与 PropsPanel 的
+// SQL / TCP 步骤的共享词表与形状检查（D397）：graphOps 的保存前预检与 PropsPanel 的
 // 下拉必须吃同一份常量——两边各抄一遍时，后端加一种编码，总有一端会显示上一版。
 // 后端最终真相：app/modules/scenario/graph.py `_sql_problems` / `_tcp_problems`。
 export const SQL_MAX_ROWS_DEFAULT = 1000;

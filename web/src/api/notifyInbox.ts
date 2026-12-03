@@ -59,6 +59,8 @@ export type InboxList = { items: InboxMessage[]; total: number; page: number; si
 export type InboxListQuery = {
   status?: InboxStatus;
   project_id?: string;
+  /** 对象名 / 操作人的包含匹配（服务端做；正文是读时现拼的，库里只有对象快照）。 */
+  keyword?: string;
   page?: number;
   size?: number;
 };
@@ -102,6 +104,7 @@ export const notifyInboxApi = {
     const sp = new URLSearchParams();
     if (q.status) sp.set("status", q.status);
     if (q.project_id) sp.set("project_id", q.project_id);
+    if (q.keyword) sp.set("keyword", q.keyword);
     sp.set("page", String(q.page ?? 1));
     sp.set("size", String(q.size ?? 20));
     return get<InboxList>(`/notify-inbox?${sp.toString()}`, { silent: true });

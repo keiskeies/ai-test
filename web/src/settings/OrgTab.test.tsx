@@ -3,7 +3,7 @@
 // ④ 项目抽屉读/归档/移出（归档体是 target_project_id）；⑤ 搜索把 q 带进 body；
 // ⑥ 取列表失败显示错误条。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -88,6 +88,13 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+/** 行操作 = 成员 + ⋯：项目/用户组/状态流/编辑/删除都住在菜单里，断言前必须先展开。 */
+async function openOrgMenu(): Promise<void> {
+  fireEvent.click(screen.getByTestId("org-row-actions-more"));
+  // 「项目」不受权限门控，是菜单必然存在的那一项。
+  await waitFor(() => expect(screen.getByTestId("org-projects-o1")).toBeTruthy());
+}
+
 /** 点 Popconfirm 的确认键：行内触发器本身也叫「移出」，只能按弹层里的 primary 按钮定位。 */
 async function confirmPopover() {
   const btn = await waitFor(() => {
@@ -156,7 +163,9 @@ describe("组织 Tab", () => {
 
   it("项目抽屉：列表、归档（target_project_id）、移出", async () => {
     render(<OrgTab isSysAdmin />);
-    fireEvent.click(await screen.findByTestId("org-projects-o1"));
+    await screen.findByTestId("org-row-o1");
+    await openOrgMenu();
+    fireEvent.click(screen.getByTestId("org-projects-o1"));
     expect(await screen.findByTestId("org-project-drawer")).toBeTruthy();
     expect(await screen.findByText("项目A")).toBeTruthy();
 
@@ -183,6 +192,7 @@ describe("组织 Tab", () => {
     render(<OrgTab isSysAdmin={false} />);
     await screen.findByTestId("org-row-o1");
     expect(screen.queryByTestId("org-create")).toBeNull();
+    await openOrgMenu();
     expect(screen.queryByTestId("org-delete-o1")).toBeNull();
     expect(screen.getByTestId("org-members-o1")).toBeTruthy();
     expect(screen.getByTestId("org-edit-o1")).toBeTruthy();
@@ -195,6 +205,7 @@ describe("组织 Tab", () => {
     orgRows = [{ ...ORG, my_role: "ORG_MEMBER", my_perms: ["system:org:member:manage"] }];
     render(<OrgTab isSysAdmin={false} />);
     await screen.findByTestId("org-row-o1");
+    await openOrgMenu();
     expect(screen.getByTestId("org-members-o1")).toBeTruthy();
     expect(screen.queryByTestId("org-edit-o1")).toBeNull();
     expect(screen.queryByTestId("org-groups-o1")).toBeNull();
@@ -207,6 +218,7 @@ describe("组织 Tab", () => {
     await screen.findByTestId("org-row-o1");
     expect(screen.queryByTestId("org-create")).toBeNull();
     expect(screen.queryByTestId("org-members-o1")).toBeNull();
+    await openOrgMenu();
     expect(screen.queryByTestId("org-edit-o1")).toBeNull();
     expect(screen.queryByTestId("org-delete-o1")).toBeNull();
 
@@ -221,6 +233,7 @@ describe("组织 Tab", () => {
   it("D271 状态流：持 defect 位才出现「状态流」钮，抽屉按 orgId 拉组织模板", async () => {
     render(<OrgTab isSysAdmin />);
     await screen.findByTestId("org-row-o1");
+    await openOrgMenu();
     fireEvent.click(screen.getByTestId("org-flow-o1"));
     expect(await screen.findByTestId("defect-flow-tab")).toBeTruthy();
     await waitFor(() => expect(calls.some(
@@ -234,6 +247,7 @@ describe("组织 Tab", () => {
     orgRows = [{ ...ORG, my_role: "ORG_MEMBER", my_perms: ["system:org:member:manage"] }];
     render(<OrgTab isSysAdmin={false} />);
     await screen.findByTestId("org-row-o1");
+    await openOrgMenu();
     expect(screen.queryByTestId("org-flow-o1")).toBeNull();
   });
 });

@@ -6,6 +6,8 @@ export interface ApiDef {
   project_id: string;
   module_id: string | null;
   name: string;
+  /** D399：协议行级真相（http/tcp/sql/…；未上线协议不会出现在写入口）。 */
+  protocol?: string;
   method: string;
   path: string;
   request: RequestObject | null;

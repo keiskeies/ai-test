@@ -4,21 +4,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { registerCommandActions } from "../shared/commandActions";
+import { Alert, Button, Card, Checkbox, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import {
-  Alert, Button, Card, Checkbox, Drawer, Input, Modal, Progress, Segmented, Select, Space, Table,
-  Tag, Tooltip, Typography, message,
-} from "antd";
-import {
-  ChartOutlined, ExportOutlined, ImportOutlined, LayersOutlined, NodeIndexOutlined,
-  PlusOutlined, ReloadOutlined, StarOutlined, TableOutlined,
+  ExportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
 } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
+import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import AdminTable from "../ui/AdminTable";
+import CellMain from "../ui/CellMain";
+import RowActions from "../ui/RowActions";
+import RowDetailDrawer from "../ui/RowDetailDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import BulkBar from "../ui/BulkBar";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
 import { useAuth } from "../auth/store";
@@ -42,6 +47,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 // D291：MS v2 列表的「用例状态」列。流程轴（与 status=回收站位分开），三态全画。
@@ -55,17 +61,16 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 const FUNCTIONAL_COL_CHOICES: ColumnChoice[] = [
   { key: "num", label: "编号" },
   { key: "name", label: "名称" },
-  { key: "review", label: "评审结果" },
-  { key: "tags", label: "标签" },
+  { key: "review", label: "评审结果", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
   { key: "prio", label: "优先级" },
   { key: "case_status", label: "用例状态" },
-  { key: "version", label: "版本" },
-  { key: "module", label: "模块" },
-  { key: "description", label: "用例描述" },
-  { key: "exec", label: "执行结果" },
+  { key: "version", label: "版本", defaultHidden: true },
+  { key: "module", label: "模块", defaultHidden: true },
+  { key: "exec", label: "执行结果", defaultHidden: true },
   { key: "owner", label: "责任人" },
-  { key: "custom", label: "自定义字段" },
-  { key: "updby", label: "更新人" },
+  { key: "custom", label: "自定义字段", defaultHidden: true },
+  { key: "updby", label: "更新人", defaultHidden: true },
   { key: "updat", label: "更新时间" },
 ];
 
@@ -282,7 +287,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
   ];
 
   return (
-    <Drawer open={open} onClose={onClose} width="100%" destroyOnHidden
+    <DrawerShell open={open} onClose={onClose} size="full" destroyOnHidden
       className="tp-record-drawer"
       title={editing ? "编辑用例：" + editing.name : "新建功能用例"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}
@@ -399,7 +404,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
           </div>
         </aside>
       </div>
-    </Drawer>
+    </DrawerShell>
   );
 }
 
@@ -445,7 +450,13 @@ function CasesList() {
   // D295：版本筛选（undefined = 全部版本）+ 下拉候选（只列 open 版本）
   // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
   // URL 只做「进场口径」：版本视图页的「查看」带 ?version_id= 跳过来时写进全局一次。
-  const [sp] = useSearchParams();
+  const [sp, setSp] = useSearchParams();
+  useEffect(() => {
+    const id = sp.get("detail");
+    if (!id) return;
+    const hit = rows.find((r) => r.id === id);
+    if (hit) setPreview(hit);
+  }, [rows, sp]);
   const gvVersion = useCurrentVersion(pid);
   const setGvVersion = useGlobalVersion((s) => s.setVersion);
   // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
@@ -489,9 +500,26 @@ function CasesList() {
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("functional_case",
     FUNCTIONAL_COL_CHOICES.map((c) => c.key));
+  useEffect(() => registerCommandActions([
+    ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "新建用例", run: () => { setEditing(null); setFormOpen(true); } }] : []),
+    { id: "fc-refresh", label: "刷新用例列表", run: () => { void load(); void loadTree(); } },
+    ...(!inRecycled ? [{ id: "fc-export", label: "导出当前结果", run: () => void exportCases() }] : []),
+  ]), [canCreate, inRecycled]);
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<CaseRow | null>(null);
+  /** 行详情抽屉（2026-12-03）：列表里先看，完整编辑再跳页。 */
+  const [preview, setPreview] = useState<CaseRow | null>(null);
+  const narrowCols = useNarrowColumns();
+  // 深链 ?detail=<id>：分享/刷新后仍打开同一条（行到货后再认，避免拿空列表判否）。
+  const openPreview = (r: CaseRow) => {
+    setPreview(r);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.set("detail", r.id); return n; }, { replace: true });
+  };
+  const closePreview = () => {
+    setPreview(null);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.delete("detail"); return n; }, { replace: true });
+  };
   const [purge, setPurge] = useState<CaseRow | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
@@ -982,6 +1010,7 @@ function CasesList() {
           onChanged={() => { void loadTree(); void load(); }}
           canManage={canModuleDelete} canCreate={canModuleCreate}
           apiBase="/functional-modules" allLabel="全部用例" noun="用例"
+            totalCount={total}
           loadError={treeError}
           countTip="徽标是该模块直属的用例数（不含子模块）"
           deleteHint="模块下还有子模块或用例时会被拒绝（409）；请先移走或回收它们。" />
@@ -1022,6 +1051,7 @@ function CasesList() {
               统一）：筛选在左、动作在右。此前筛选与 11 个动作挤在两行里互相串位。 */}
           <ListToolbar
             projectId={pid} viewType="functional_case"
+            scopeTitle={inRecycled ? "用例回收站" : "功能用例"}
             filter={advFilter} onFilterChange={patchAdv}
             valueOptions={{
               priority: ["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v })),
@@ -1037,12 +1067,17 @@ function CasesList() {
             canSaveView={can(perms, "search:view:create")}
             canDeleteView={can(perms, "search:view:delete")}
             filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
-            filters={(<>
-              {/* 左段 = 影响「看到什么」：关键词/优先级/版本/标签 + 视图轴「我关注的」。
-                  不包 <Space>：.tp-filterbar-main 自己带 gap:8 + wrap，再包一层是第二套间距。 */}
+            quickKeyword={keyword}
+            onQuickClear={() => { setKeyword(""); setKwDraft(""); setCurrent(1); }}
+            /* 关键词常驻可见（不放 filters 槽）：藏进「筛选」弹层等于没有。 */
+            lead={(
               <Input.Search data-testid="fc-filter-keyword" allowClear placeholder="名称/描述关键词"
                 style={{ width: 200 }} value={kwDraft} onChange={(e) => setKwDraft(e.target.value)}
                 onSearch={() => { setKeyword(kwDraft.trim()); setCurrent(1); }} />
+            )}
+            filters={(<>
+              {/* 左段 = 影响「看到什么」：优先级/版本/标签 + 视图轴「我关注的」。
+                  不包 <Space>：.tp-filterbar-main 自己带 gap:8 + wrap，再包一层是第二套间距。 */}
               <Select allowClear placeholder="优先级" style={{ width: 100 }} value={priority}
                 options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))}
                 onChange={(v) => { setPriority(v); setCurrent(1); }} />
@@ -1068,44 +1103,37 @@ function CasesList() {
               )}
             </>)}
             extra={(<>
-              {/* 右段 = 影响数据的动作：次要动作一律图标 + Tooltip（同接口页），唯一 primary
-                  「新建用例」恒最右。批量动作不住这里——见工具栏下面那条批量条。 */}
-              <Tooltip title="统计"><Button icon={<ChartOutlined />} aria-label="统计"
-                data-testid="fc-stats" onClick={openStats} /></Tooltip>
+              {/* 右段 = 影响数据的动作。2026-12-03：可见控件收到 7 个——统计/模板/导入导出
+                  全部进「更多」菜单（工具栏可见控件 ≤8，一屏一个 primary）。 */}
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 data-testid="fc-reload" onClick={() => { void load(); void loadTree(); }} /></Tooltip>
-              {!inRecycled && (
-                <>
-                  <Tooltip title="下载 Excel 模板">
-                    <Button icon={<TableOutlined />} aria-label="下载模板"
-                      data-testid="fc-template" onClick={() => void downloadTemplate()} />
-                  </Tooltip>
-                  <Tooltip title="下载脑图（xmind）模板">
-                    <Button icon={<LayersOutlined />} aria-label="脑图模板"
-                      data-testid="fc-xmind-template" onClick={() => void downloadXmindTemplate()} />
-                  </Tooltip>
-                  <Tooltip title="按当前条件全量导出">
-                    <Button icon={<ExportOutlined />} aria-label="全量导出"
-                      data-testid="fc-export" onClick={() => void exportCases()} />
-                  </Tooltip>
-                  <Tooltip title="导出脑图（跟随左树选中的模块）">
-                    <Button icon={<NodeIndexOutlined />} aria-label="导出脑图"
-                      data-testid="fc-xmind-export" onClick={() => void exportXmind()} />
-                  </Tooltip>
-                </>
-              )}
-              {canCreate && !inRecycled && (
-                <>
-                  <Tooltip title="按 Excel 模板导入">
-                    <Button icon={<ImportOutlined />} aria-label="导入" loading={importing}
-                      data-testid="fc-import" onClick={() => fileRef.current?.click()} />
-                  </Tooltip>
-                  <Tooltip title="导入脑图（xmind）">
-                    <Button icon={<NodeIndexOutlined />} aria-label="导入脑图" loading={xmindImporting}
-                      data-testid="fc-xmind-import" onClick={() => xmindRef.current?.click()} />
-                  </Tooltip>
-                </>
-              )}
+              <Dropdown trigger={["click"]} menu={{
+                items: [
+                  { key: "stats", label: <span data-testid="fc-stats">统计</span> },
+                  ...(!inRecycled ? [
+                    { key: "template", label: <span data-testid="fc-template">下载 Excel 模板</span> },
+                    { key: "xmind-template", label: <span data-testid="fc-xmind-template">下载脑图模板</span> },
+                    { key: "export", label: <span data-testid="fc-export">全量导出</span> },
+                    { key: "xmind-export", label: <span data-testid="fc-xmind-export">导出脑图</span> },
+                  ] : []),
+                  ...(canCreate && !inRecycled ? [
+                    { key: "import", label: <span data-testid="fc-import">按模板导入</span> },
+                    { key: "xmind-import", label: <span data-testid="fc-xmind-import">导入脑图</span> },
+                  ] : []),
+                ],
+                onClick: ({ key }) => {
+                  if (key === "stats") openStats();
+                  if (key === "template") void downloadTemplate();
+                  if (key === "xmind-template") void downloadXmindTemplate();
+                  if (key === "export") void exportCases();
+                  if (key === "xmind-export") void exportXmind();
+                  if (key === "import") fileRef.current?.click();
+                  if (key === "xmind-import") xmindRef.current?.click();
+                },
+              }}>
+                <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                  data-testid="fc-more" /></Tooltip>
+              </Dropdown>
               <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }}
                 data-testid="fc-import-input" onChange={(e) => void pickImport(e)} />
               <input ref={xmindRef} type="file" accept=".xmind" style={{ display: "none" }}
@@ -1126,42 +1154,44 @@ function CasesList() {
           {/* 批量条（接口页口径）：选中才出现，另起一行，不挤工具栏。以前 5 枚带计数的
               批量按钮常驻右段，工具栏宽度随勾选抖动，未选中时也占着一整行位置。 */}
           {inRecycled && selectedIds.length > 0 && (
-            <Space style={{ marginBottom: 12 }} data-testid="fc-batch-bar">
-              <Typography.Text>
-                {selAll ? "已全选当前筛选下 " : "已选 "}{selectedIds.length} 项
-              </Typography.Text>
-              {canUpdate && (
-                <Button size="small" type="primary" ghost data-testid="fc-batch-restore"
-                  loading={restoring} onClick={batchRestore}>批量恢复</Button>
-              )}
-              {canDelete && (
-                <Button size="small" danger data-testid="fc-batch-purge"
-                  onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>批量彻底删除</Button>
-              )}
-              <Button size="small" data-testid="fc-clear-selection"
-                onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
-                取消选择</Button>
-            </Space>
+            <BulkBar testId="fc-batch-bar" count={selectedIds.length} scope={selAll ? "all" : "page"}
+              pageLabel={<>已选 {selectedIds.length} 项</>}
+              allLabel={<>已全选当前筛选下 {selectedIds.length} 项</>}
+              onClear={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}
+              actions={(<>
+                {canUpdate && (
+                  <Button size="small" type="primary" ghost data-testid="fc-batch-restore"
+                    loading={restoring} onClick={batchRestore}>批量恢复</Button>
+                )}
+                {canDelete && (
+                  <Button size="small" danger data-testid="fc-batch-purge"
+                    onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>批量彻底删除</Button>
+                )}
+                <Button size="small" data-testid="fc-clear-selection"
+                  onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
+                  取消选择</Button>
+              </>)} />
           )}
           {!inRecycled && selectedIds.length > 0 && (
-            <Space style={{ marginBottom: 12 }} data-testid="fc-batch-bar">
-              <Typography.Text>
-                {selAll ? "已全选当前筛选下 " : "已选 "}{selectedIds.length} 项
-              </Typography.Text>
-              {canCreate && (
-                <Button size="small" type="primary" ghost icon={<ExportOutlined />}
-                  data-testid="fc-export-selected" onClick={() => void exportSelected()}>导出所选</Button>
-              )}
-              {canUpdate && (
-                <Button size="small" data-testid="fc-batch-edit" onClick={openBatch}>批量编辑</Button>
-              )}
-              {canCreate && (
-                <Button size="small" data-testid="fc-copy" onClick={openCopy}>批量复制</Button>
-              )}
-              <Button size="small" data-testid="fc-clear-selection"
-                onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
-                取消选择</Button>
-            </Space>
+            <BulkBar testId="fc-batch-bar" count={selectedIds.length} scope={selAll ? "all" : "page"}
+              pageLabel={<>已选 {selectedIds.length} 项</>}
+              allLabel={<>已全选当前筛选下 {selectedIds.length} 项</>}
+              onClear={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}
+              actions={(<>
+                {canCreate && (
+                  <Button size="small" type="primary" ghost icon={<ExportOutlined />}
+                    data-testid="fc-export-selected" onClick={() => void exportSelected()}>导出所选</Button>
+                )}
+                {canUpdate && (
+                  <Button size="small" data-testid="fc-batch-edit" onClick={openBatch}>批量编辑</Button>
+                )}
+                {canCreate && (
+                  <Button size="small" data-testid="fc-copy" onClick={openCopy}>批量复制</Button>
+                )}
+                <Button size="small" data-testid="fc-clear-selection"
+                  onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
+                  取消选择</Button>
+              </>)} />
           )}
           {loadError && (
             <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="fc-load-error"
@@ -1178,6 +1208,7 @@ function CasesList() {
               setSelectedIds(keys.map(String));
             },
             columnWidth: 64,
+            fixed: true,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="fc"
                 allSelected={selAll}
@@ -1190,23 +1221,26 @@ function CasesList() {
             ),
           } : undefined}
           locale={{ emptyText: loadError ? (
-            <StateView kind="error" title="用例列表没取到，以上方提示为准"
-              action={<Button size="small" onClick={() => void load()}>重试</Button>} />
+            <EmptyState variant="error" title="用例列表没取到" desc="以上方的失败提示为准。"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <StateView title={shownRecycled ? "回收站是空的"
+            <EmptyState title={shownRecycled ? "回收站是空的"
               : canCreate ? "当前筛选下还没有用例，点「新建用例」开始" : "当前筛选下还没有用例"} />
           ) }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", width: 90, render: (_, r) => (
               <Typography.Text type="secondary" className="tp-text-sm">{r.num}</Typography.Text>) },
-            { title: "名称", dataIndex: "name", key: "name", width: 240,
-              render: (v: string, r) => (
-              <Space size={4}>
-                {r.recycled ? <span>{v}</span> : (
-                  <Typography.Link data-testid="fc-row-name" onClick={() => nav("/functional/cases/" + r.id)}>
-                    {v}
-                  </Typography.Link>
-                )}
+            { title: "名称", dataIndex: "name", key: "name", width: 280, fixed: "left",
+              render: (v: string, r: CaseRow) => (
+              <div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <CellMain title={v} sub={r.description ?? undefined}
+                    main={r.recycled ? v : (
+                      <Typography.Link data-testid="fc-row-name" onClick={() => openPreview(r)}>
+                        {v}
+                      </Typography.Link>
+                    )} />
+                </div>
                 {canUpdate && (
                   <Button type="text" size="small" data-testid={"fc-follow-" + r.id}
                     data-followed={r.followed ? "1" : "0"}
@@ -1215,11 +1249,11 @@ function CasesList() {
                     icon={<StarOutlined
                       style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
                 )}
-              </Space>
+              </div>
             ) },
             // D277：评审结果/执行结果来自一次批量投影。四态分开画：
             // 摘要缺席 →「—」+ 没取到；摘要在场但值为 null →「未评审/未执行」（真事实）。
-            { title: "评审结果", key: "review", width: 96, render: (_, r) => {
+            { title: "评审结果", key: "review", width: 96, defaultHidden: true, render: (_, r) => {
                 const s = summaries[r.id];
                 if (!s) return <Tooltip title={summaryError ? "评审摘要取数失败" : "评审摘要加载中"}>
                   <Typography.Text type="secondary" data-testid={"fc-review-" + r.id}>—</Typography.Text></Tooltip>;
@@ -1229,7 +1263,7 @@ function CasesList() {
                   <Tag color={m.color} data-testid={"fc-review-" + r.id}>{m.label}</Tag></Tooltip>;
               } },
             // D283：标签（最多画两枚，其余进 Tooltip；空画「—」）
-            { title: "标签", key: "tags", width: 140, render: (_, r) => {
+            { title: "标签", key: "tags", width: 140, defaultHidden: true, render: (_, r) => {
                 if (!r.tags.length) return <Typography.Text type="secondary"
                   data-testid={"fc-tags-" + r.id}>—</Typography.Text>;
                 return <Tooltip title={r.tags.join("、")}>
@@ -1239,71 +1273,64 @@ function CasesList() {
                   </Space>
                 </Tooltip>;
               } },
-            { title: "优先级", dataIndex: "priority", key: "prio", width: 80, render: (v: string) => (
-              <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
+            { title: "优先级", dataIndex: "priority", key: "prio", width: 72, render: (v: string) => (
+              <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
             // D291：MS v2 内置必填下拉的列表回显。词表外的值渲染原文（R112），不吞。
-            { title: "用例状态", dataIndex: "case_status", key: "case_status", width: 100,
-              render: (v: string, r) => (
-                <Tag color={CASE_STATUS_COLOR[v] ?? "default"}
-                  data-testid={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</Tag>) },
+            { title: "用例状态", dataIndex: "case_status", key: "case_status", width: 100,              render: (v: string, r) => (
+                // 状态用「点 + 字」：这一列是「这条用例走到哪一步」，不是分类。
+                // 描边 Tag 一列排开时读者要先认色块，再读字，扫读反而慢。
+                <StatusDot tone={toneOfTagColor(CASE_STATUS_COLOR[v])}
+                  testId={"fc-case-status-" + r.id}>{caseStatusLabel(v)}</StatusDot>) },
             // D295：版本列。空 = 未绑版本（旧数据不回填假版本，画「—」不编名字）
-            { title: "版本", key: "version", width: 120, render: (_, r) => (
+            { title: "版本", key: "version", width: 120, defaultHidden: true, render: (_, r) => (
               r.version_name
                 ? <Tag data-testid={"fc-version-" + r.id}>{r.version_name}</Tag>
                 : <Typography.Text type="secondary" data-testid={"fc-version-" + r.id}>—</Typography.Text>) },
-            { title: "模块", key: "module", width: 130, render: (_, r) => (
+            { title: "模块", key: "module", width: 130, defaultHidden: true, render: (_, r) => (
               r.module_id ? (modNames[r.module_id] ?? "—") : "未分类") },
-            { title: "用例描述", dataIndex: "description", key: "description", width: 220,
-              ellipsis: true, render: (v: string | null) => v ?? "—" },
-            { title: "执行结果", key: "exec", width: 96, render: (_, r) => {
+            { title: "执行结果", key: "exec", width: 96, defaultHidden: true, render: (_, r) => {
                 const s = summaries[r.id];
                 if (!s) return <Tooltip title={summaryError ? "执行摘要取数失败" : "执行摘要加载中"}>
                   <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>—</Typography.Text></Tooltip>;
                 if (!s.exec_result) return <Typography.Text type="secondary" data-testid={"fc-exec-" + r.id}>未执行</Typography.Text>;
                 const m = EXEC_META[s.exec_result] ?? { color: "default", label: s.exec_result };
                 return <Tooltip title={s.exec_at ? "执行于 " + fmtTime(s.exec_at) : undefined}>
-                  <Tag color={m.color} data-testid={"fc-exec-" + r.id}>{m.label}</Tag></Tooltip>;
+                  <StatusDot tone={toneOfTagColor(m.color)}
+                    testId={"fc-exec-" + r.id}>{m.label}</StatusDot></Tooltip>;
               } },
             // D281：责任人（空 = 还没定人，画「—」；不拿创建人冒充）
-            { title: "责任人", key: "owner", width: 110, render: (_, r) => (
-              <span data-testid={"fc-owner-" + r.id}>{r.owner_name ?? "—"}</span>) },
-            { title: "自定义字段", key: "custom", width: 220, render: (_, r) => (
+            ...(narrowCols ? [] : [{ title: "责任人", key: "owner", width: 90, render: (_: unknown, r: CaseRow) => (
+              <span data-testid={"fc-owner-" + r.id}>{r.owner_name ?? "—"}</span>) }]),
+            { title: "自定义字段", key: "custom", width: 220, defaultHidden: true, render: (_, r) => (
               <Typography.Text className="tp-text-sm">{customText(r)}</Typography.Text>) },
-            { title: "更新人", key: "updby", width: 100, render: (_, r) => r.updated_by_name ?? "—" },
-            { title: "更新时间", key: "updat", width: 140, render: (_, r) => (
+            { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_, r) => r.updated_by_name ?? "—" },
+            ...(narrowCols ? [] : [{ title: "更新时间", key: "updat", width: 150, render: (_: unknown, r: CaseRow) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            { title: "", key: "ops", width: 170, render: (_, r) => (
-              r.recycled ? (
-                <Space size={4}>
-                  {canUpdate && (
-                    <Button size="small" data-testid="fc-restore" onClick={() => void restoreOne(r)}>恢复</Button>
-                  )}
-                  {canDelete && (
-                    <Button size="small" danger data-testid="fc-purge"
-                      onClick={() => { setPurge(r); setPurgeName(""); }}>彻底删除</Button>
-                  )}
-                </Space>
-              ) : (
-                <Space size={4}>
-                  {canUpdate && (
-                    <Button size="small" data-testid="fc-edit"
-                      onClick={() => { setEditing(r); setFormOpen(true); }}>编辑</Button>
-                  )}
-                  {canDelete && (
-                    <Button size="small" danger data-testid="fc-del"
-                      onClick={() => {
-                        Modal.confirm({
-                          centered: true, title: "把「" + r.name + "」放入回收站？",
-                          content: "软删，可恢复；彻底删除需逐字确认名称。",
-                          okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
-                          onOk: async () => { await removeOne(r); },
-                        });
-                      }}>删除</Button>
-                  )}
-                </Space>
-              )
+              </Typography.Text>) }]),
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+              <RowActions testId="fc-row-actions"
+                primary={{ label: "详情", testId: "fc-row-open", onClick: () => openPreview(r) }}
+                items={(r.recycled ? [
+                  ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "fc-restore", onClick: () => void restoreOne(r) }] : []),
+                  ...(canDelete ? [{
+                    key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "fc-purge",
+                    onClick: () => { setPurge(r); setPurgeName(""); },
+                  }] : []),
+                ] : [
+                  ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "fc-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
+                  ...(canDelete ? [{
+                    key: "del", label: "回收", danger: true, separatorBefore: true, testId: "fc-del",
+                    onClick: () => {
+                      Modal.confirm({
+                        centered: true, title: "把「" + r.name + "」放入回收站？",
+                        content: "软删，可恢复；彻底删除需逐字确认名称。",
+                        okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+                        onOk: async () => { await removeOne(r); },
+                      });
+                    },
+                  }] : []),
+                ])} />
             ) },
           ], colPref)}
           // 显式宽合计 1582 > 卡片可用宽：表在卡内横向滚动，无宽的名称列不会被压成 0。
@@ -1332,12 +1359,37 @@ function CasesList() {
           </div>
         )}
 
+        <RowDetailDrawer
+          open={preview !== null}
+          onClose={closePreview}
+          testId="fc-row-detail"
+          title={preview?.name ?? ""}
+          meta={preview ? `#${preview.num} · ${caseStatusLabel(preview.case_status)}` : undefined}
+          fields={preview ? [
+            { label: "优先级", value: preview.priority },
+            { label: "用例状态", value: caseStatusLabel(preview.case_status) },
+            { label: "责任人", value: preview.owner_name ?? "—" },
+            { label: "版本", value: preview.version_name ?? "—" },
+            { label: "模块", value: preview.module_id ? (modNames[preview.module_id] ?? "—") : "未分类" },
+            { label: "标签", value: preview.tags.length ? preview.tags.join("、") : "—" },
+            { label: "更新时间", value: fmtTime(preview.updated_at, { seconds: false }) ?? "—" },
+            { label: "描述", value: preview.description ?? "—", wide: true },
+          ] : []}
+          body={preview?.precondition ? (
+            <div>
+              <div className="tp-text-sm" style={{ color: "var(--tp-text-3)", marginBottom: 4 }}>前置条件</div>
+              <div className="tp-text-md" style={{ whiteSpace: "pre-wrap" }}>{preview.precondition}</div>
+            </div>
+          ) : undefined}
+          onOpenFull={preview ? () => nav("/functional/cases/" + preview.id) : undefined}
+        />
+
         <CaseFormDrawer open={formOpen} editing={editing} projectId={pid} modules={tree}
           members={members}
           onClose={() => setFormOpen(false)} onSaved={() => { void load(); void loadTree(); }} />
 
-        <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-          width={520} title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
+        <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
+          size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
           okButtonProps={{ danger: true, disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
           onOk={() => void submitPurge()}>
           <Typography.Paragraph>
@@ -1346,10 +1398,10 @@ function CasesList() {
           </Typography.Paragraph>
           <Input data-testid="fc-purge-confirm" value={purgeName} autoFocus
             placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-        </Modal>
+        </ModalShell>
 
         {/* D254：批量彻底删除——短语确认替代逐字名称（批量里没法输 N 个名字）。 */}
-        <Modal centered open={batchPurgeOpen} width={520} title="彻底删除所选用例？"
+        <ModalShell centered open={batchPurgeOpen} size="sm" title="彻底删除所选用例？"
           okText="我已确认，彻底删除" cancelText="取消"
           okButtonProps={{ danger: true, disabled: batchPurgeWord !== "彻底删除", loading: batchPurging }}
           onCancel={() => { setBatchPurgeOpen(false); setBatchPurgeWord(""); }}
@@ -1368,10 +1420,10 @@ function CasesList() {
                 placeholder="彻底删除" onChange={(e) => setBatchPurgeWord(e.target.value)} />
             </div>
           </Space>
-        </Modal>
+        </ModalShell>
 
         {/* D232：批量编辑——只露两个真实列；「不修改模块」与「未分类」是两件事。 */}
-        <Modal centered open={batchOpen} width={480} title={`批量编辑 ${selectedIds.length} 条用例`}
+        <ModalShell centered open={batchOpen} size="sm" title={`批量编辑 ${selectedIds.length} 条用例`}
           okText="保存" cancelText="取消" confirmLoading={batchBusy}
           onCancel={() => setBatchOpen(false)} onOk={() => void submitBatch()}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -1406,10 +1458,10 @@ function CasesList() {
               只改优先级、模块与需求单号；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
             </Typography.Text>
           </Space>
-        </Modal>
+        </ModalShell>
 
         {/* D233：批量复制——副本是新建，评论与前后置关系不跟着走。 */}
-        <Modal centered open={copyOpen} width={480} title={`批量复制 ${selectedIds.length} 条用例`}
+        <ModalShell centered open={copyOpen} size="sm" title={`批量复制 ${selectedIds.length} 条用例`}
           okText="复制" cancelText="取消" confirmLoading={copyBusy}
           onCancel={() => setCopyOpen(false)} onOk={() => void submitCopy()}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -1432,10 +1484,10 @@ function CasesList() {
               复制模板、名称、优先级、描述、责任人与自定义值；评论与前后置关系不复制。回收站里的用例不参与。
             </Typography.Text>
           </Space>
-        </Modal>
+        </ModalShell>
 
         {/* D236：统计——分组之和等于总数；范围跟随当前视图。 */}
-        <Modal centered open={statsOpen} width={560} title="用例统计"
+        <ModalShell centered open={statsOpen} size="md" title="用例统计"
           onCancel={() => setStatsOpen(false)}
           footer={<Button onClick={() => setStatsOpen(false)}>关闭</Button>}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -1476,11 +1528,11 @@ function CasesList() {
               )}
             </div>
           </Space>
-        </Modal>
+        </ModalShell>
 
-        <Modal centered open={importErrs !== null} onCancel={() => setImportErrs(null)}
+        <ModalShell centered open={importErrs !== null} onCancel={() => setImportErrs(null)}
           footer={<Button type="primary" onClick={() => setImportErrs(null)}>知道了</Button>}
-          width={620} title="导入未通过（一行都没写入）">
+          size="md" title="导入未通过（一行都没写入）">
           <Alert type="error" showIcon message={importErrs?.message ?? "导入失败"} />
           {importErrs && importErrs.rows.length > 0 && (
             <ul style={{ margin: "12px 0 0", paddingLeft: 18 }}>
@@ -1494,11 +1546,11 @@ function CasesList() {
               )}
             </ul>
           )}
-        </Modal>
+        </ModalShell>
 
-        <Modal centered open={xmindErrs !== null} onCancel={() => setXmindErrs(null)}
+        <ModalShell centered open={xmindErrs !== null} onCancel={() => setXmindErrs(null)}
           footer={<Button type="primary" onClick={() => setXmindErrs(null)}>知道了</Button>}
-          width={620} title="脑图导入未通过（一处都没写入）" data-testid="fc-xmind-errors">
+          size="md" title="脑图导入未通过（一处都没写入）" data-testid="fc-xmind-errors">
           <Alert type="error" showIcon message={xmindErrs?.message ?? "导入失败"} />
           {xmindErrs && xmindErrs.rows.length > 0 && (
             <ul style={{ margin: "12px 0 0", paddingLeft: 18 }}>
@@ -1514,7 +1566,7 @@ function CasesList() {
               )}
             </ul>
           )}
-        </Modal>
+        </ModalShell>
 
       </div>
     </div>

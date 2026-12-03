@@ -32,7 +32,7 @@ export default function IssuePanel() {
       {open && refused && (
         <div data-testid="save-refused" style={{ padding: "8px 12px" }}>
           <Alert type="error" showIcon
-            message="保存被拒绝：先解决下面的问题（本地预检与后端同口径，后端仍是最终真相）" />
+            message="保存被拒绝：先解决下面的问题（保存前已做同样的检查）" />
         </div>
       )}
       {open && issues.length === 0 ? (

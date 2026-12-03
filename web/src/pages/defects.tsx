@@ -10,25 +10,32 @@
 //    状态词表与转移边以项目状态图为准（D267），拉不到图才退回内置五态。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { registerCommandActions } from "../shared/commandActions";
+import { Alert, Button, Checkbox, Dropdown, Input, Select, Space, Tag, Tooltip, Typography, message, Modal } from "antd";
 import {
-  Alert, Button, Checkbox, Drawer, Input, Modal, Select, Space, Tag, Tooltip, Typography, message,
-} from "antd";
-import {
-  ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, StarOutlined, TableOutlined,
+  MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
 } from "../ui/icons";
 import { tpv } from "../theme";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import CellMain from "../ui/CellMain";
+import RowActions from "../ui/RowActions";
+import RowDetailDrawer from "../ui/RowDetailDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import BulkBar from "../ui/BulkBar";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { downloadBlob } from "../api/ImportWizard";
+import { toneOfTagColor, default as StatusDot } from "../ui/StatusDot";
 import { defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, severityMeta, statusMeta,
   DEFECT_STATUSES, SEVERITY_OPTIONS,
   type DefectFlow, type DefectRow } from "../api/defect";
@@ -40,6 +47,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import ModalShell from "../ui/ModalShell";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -183,7 +191,7 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
   }
 
   return (
-    <Drawer open={open} onClose={onClose} width="100%" destroyOnHidden
+    <DrawerShell open={open} onClose={onClose} size="full" destroyOnHidden
       className="tp-record-drawer"
       title={editing ? "编辑缺陷：" + editing.title : "新建缺陷"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}
@@ -277,7 +285,7 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
           </div>
         </aside>
       </div>
-    </Drawer>
+    </DrawerShell>
   );
 }
 
@@ -296,6 +304,20 @@ function DefectsList() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
+  /** B7：批量回收 8 秒撤销（真实 batch-restore）。 */
+  async function undoBatchDelete(ids: string[]): Promise<void> {
+    try {
+      await defectApi.batchRestore(pid, ids);
+      message.success("已撤销回收");
+      await load();
+    } catch { /* client 已 toast */ }
+  }
+
+  useEffect(() => registerCommandActions([
+    ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "新建缺陷", run: () => { setEditing(null); setFormOpen(true); } }] : []),
+    { id: "defect-refresh", label: "刷新缺陷列表", run: () => void load() },
+    { id: "defect-export", label: "导出 CSV", run: () => void exportCsv() },
+  ]), [canCreate, inRecycled]);
   const [shownRecycled, setShownRecycled] = useState(false);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -329,6 +351,23 @@ function DefectsList() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<DefectRow | null>(null);
+  const [preview, setPreview] = useState<DefectRow | null>(null);
+  const narrowCols = useNarrowColumns();
+  const [sp, setSp] = useSearchParams();
+  const openPreview = (r: DefectRow) => {
+    setPreview(r);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.set("detail", r.id); return n; }, { replace: true });
+  };
+  const closePreview = () => {
+    setPreview(null);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.delete("detail"); return n; }, { replace: true });
+  };
+  useEffect(() => {
+    const id = sp.get("detail");
+    if (!id) return;
+    const hit = rows.find((r) => r.id === id);
+    if (hit) setPreview(hit);
+  }, [rows, sp]);
   const [purge, setPurge] = useState<DefectRow | null>(null);
   const [purgeTitle, setPurgeTitle] = useState("");
   const [purging, setPurging] = useState(false);
@@ -611,17 +650,21 @@ function DefectsList() {
             此前是上下两行、按钮夹在两行中间，看着像两套工具。 */}
         <ListToolbar
           projectId={pid} viewType="defect"
+            scopeTitle={inRecycled ? "缺陷回收站" : "缺陷"}
           filter={advFilter} onFilterChange={patchAdv}
           valueOptions={filterValueOptions}
           allColumns={DEFECT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView={can(perms, "search:view:create")}
           canDeleteView={can(perms, "search:view:delete")}
           filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
-          filters={(<>
+          /* 关键词常驻可见（不放 filters 槽）：它是最常用的一刀，藏进「筛选」弹层等于没有。 */
+          lead={(
             <Input.Search data-testid="defect-filter-keyword" allowClear placeholder="标题/描述关键词"
               style={{ width: 200 }} value={kwDraft}
               onChange={(e) => setKwDraft(e.target.value)}
               onSearch={() => resetPage(() => setKeyword(kwDraft.trim()))} />
+          )}
+          filters={(<>
             <Select data-testid="defect-filter-status" allowClear placeholder="状态" style={{ width: 120 }}
               value={status} options={statusOptions}
               onChange={(v) => resetPage(() => setStatus(v))} />
@@ -643,26 +686,26 @@ function DefectsList() {
                 点开之后必须读得出「进/出」。 */}
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
               data-testid="defect-refresh" onClick={() => void load()} /></Tooltip>
-            <Tooltip title="按当前条件导出 CSV">
-              <Button icon={<ExportOutlined />} aria-label="导出 CSV" data-testid="defect-export"
-                onClick={() => void exportCsv()} />
-            </Tooltip>
-            {/* D327：模板/导入/xlsx 导出成一组——「导出改完再导回」要的是同一套列头，
-                所以 xlsx 那份与上面的 CSV 并存不替换（CSV 被导出列配置与老链接钉着）。 */}
-            <Tooltip title="下载 Excel 导入模板">
-              <Button icon={<TableOutlined />} aria-label="下载模板" data-testid="defect-template"
-                onClick={() => void downloadTemplate()} />
-            </Tooltip>
-            <Tooltip title="按模板列头导出 Excel">
-              <Button icon={<TableOutlined />} aria-label="导出 Excel" data-testid="defect-export-xlsx"
-                onClick={() => void exportXlsx()} />
-            </Tooltip>
-            {!inRecycled && canCreate && (
-              <Tooltip title="按模板导入">
-                <Button icon={<ImportOutlined />} aria-label="导入" loading={importing}
-                  data-testid="defect-import" onClick={() => fileRef.current?.click()} />
-              </Tooltip>
-            )}
+            {/* 2026-12-03：导出/模板/导入收进「更多」，工具栏可见控件 ≤8。 */}
+            <Dropdown trigger={["click"]} menu={{
+              items: [
+                { key: "csv", label: <span data-testid="defect-export">导出 CSV</span> },
+                { key: "xlsx", label: <span data-testid="defect-export-xlsx">导出 Excel</span> },
+                { key: "template", label: <span data-testid="defect-template">下载导入模板</span> },
+                ...(!inRecycled && canCreate
+                  ? [{ key: "import", label: <span data-testid="defect-import">按模板导入</span> }]
+                  : []),
+              ],
+              onClick: ({ key }) => {
+                if (key === "csv") void exportCsv();
+                if (key === "xlsx") void exportXlsx();
+                if (key === "template") void downloadTemplate();
+                if (key === "import") fileRef.current?.click();
+              },
+            }}>
+              <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                data-testid="defect-more" loading={importing} /></Tooltip>
+            </Dropdown>
             <input ref={fileRef} type="file" accept=".xlsx" style={{ display: "none" }}
               data-testid="defect-import-input" onChange={(e) => void pickImport(e)} />
             <Button data-testid="defect-recycled" type={inRecycled ? "primary" : "default"}
@@ -681,33 +724,41 @@ function DefectsList() {
             message="缺陷列表加载失败" description={loadError} />
         )}
         {selected.length > 0 && !inRecycled && (
-          <Space style={{ marginBottom: 8 }} data-testid="defect-batchbar">
-            <Typography.Text type="secondary">
-              {selAll ? "已全选当前筛选下 " : "已选 "}{selected.length} 项
-            </Typography.Text>
-            <Button size="small" data-testid="defect-batch-tags"
-              onClick={() => { setBatchTags([]); setBatchAction("add_tags"); setBatchOpen(true); }}>
-              批量编辑标签
-            </Button>
-            {canDelete && (
-              <Button size="small" danger data-testid="defect-batch-delete"
-                onClick={() => {
-                  Modal.confirm({
-                    centered: true, title: "把选中的 " + selected.length + " 个缺陷放入回收站？",
-                    content: "软删，可随时恢复。", okText: "放入回收站", cancelText: "取消",
-                    okButtonProps: { danger: true },
-                    onOk: async () => {
-                      await defectApi.batchDelete(pid, selected);
-                      message.success("已放入回收站");
-                      clearSel();
-                      await load();
-                    },
-                  });
-                }}>
-                批量删除
+          <BulkBar testId="defect-batchbar" count={selected.length} scope={selAll ? "all" : "page"}
+            pageLabel={<>已选 {selected.length} 项</>}
+            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
+            onClear={clearSel}
+            actions={(<>
+              <Button size="small" data-testid="defect-batch-tags"
+                onClick={() => { setBatchTags([]); setBatchAction("add_tags"); setBatchOpen(true); }}>
+                批量编辑标签
               </Button>
-            )}
-          </Space>
+              {canDelete && (
+                <Button size="small" danger data-testid="defect-batch-delete"
+                  onClick={() => {
+                    Modal.confirm({
+                      centered: true, title: "把选中的 " + selected.length + " 个缺陷放入回收站？",
+                      content: "软删，可随时恢复。", okText: "放入回收站", cancelText: "取消",
+                      okButtonProps: { danger: true },
+                      onOk: async () => {
+                        const ids = selected.slice();
+                        await defectApi.batchDelete(pid, ids);
+                        message.open({
+                          type: "success", duration: 8,
+                          content: (<span>已放入回收站
+                            <Button type="link" size="small" data-testid="defect-undo-delete"
+                              onClick={() => void undoBatchDelete(ids)}>撤销</Button>
+                          </span>),
+                        });
+                        clearSel();
+                        await load();
+                      },
+                    });
+                  }}>
+                  批量删除
+                </Button>
+              )}
+            </>)} />
         )}
       </>)}>
       <AdminTable<DefectRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
@@ -730,53 +781,55 @@ function DefectsList() {
           ) : undefined,
         }}
         locale={{ emptyText: loadError ? (
-          <StateView kind="error" title="缺陷列表没取到，以上方的加载失败提示为准"
-            action={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          <EmptyState variant="error" title="缺陷列表没取到" desc="以上方的加载失败提示为准。"
+            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
         ) : (
-          <StateView title={shownRecycled ? "回收站是空的"
+          <EmptyState title={shownRecycled ? "回收站是空的"
             : canCreate ? "还没有缺陷，点「新建缺陷」开始记录" : "还没有缺陷（你没有新建权限）"} />
         ) }}
         columns={applyColumnPrefs([
-          { title: "ID", key: "num", width: 96, render: (_, r) => (
+          { title: "ID", key: "num", width: 80, render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-row-id">
               {r.num}
             </Typography.Text>) },
-          { title: "标题", dataIndex: "title", key: "title", width: 260, render: (v: string, r) => (
+          { title: "标题", dataIndex: "title", key: "title", width: 320, fixed: "left", render: (v: string, r) => (
             // 回收站行不是链接：defect_get 对已回收缺陷回 404（detail 只服务正常行）。
             // 按**行自己**的 recycled 判，而不是视图标记——在途/失败窗口里两者可能不同步。
-            r.recycled
-              ? <span data-testid="defect-row-title">{v}</span>
-              : (
-                <Typography.Link data-testid="defect-row-title" onClick={() => nav("/defects/" + r.id)}>
-                  {v}
-                </Typography.Link>)
+            <CellMain title={v} sub={fmtTime(r.updated_at, { seconds: false }) ?? undefined}
+              main={r.recycled
+                ? <span data-testid="defect-row-title">{v}</span>
+                : (
+                  <Typography.Link data-testid="defect-row-title" onClick={() => openPreview(r)}>
+                    {v}
+                  </Typography.Link>)} />
           ) },
           { title: "状态", dataIndex: "status", key: "status", width: 96, render: (v: string) => {
             const m = statusMeta(v);
-            return <Tag color={m.color} data-testid="defect-row-status">{flowLabel(flow, v)}</Tag>;
+            // 状态用点：缺陷流程是自定义图，"这一条到了哪一步"要一眼看出，不该先认色块
+            return <StatusDot testId="defect-row-status" tone={toneOfTagColor(m.color)}>{flowLabel(flow, v)}</StatusDot>;
           } },
-          { title: "优先级", dataIndex: "priority", key: "priority", width: 80, render: (v: string) => (
-            <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
+          { title: "优先级", dataIndex: "priority", key: "priority", width: 72, render: (v: string) => (
+            <span className={"tp-prio tp-prio--" + String(v).toLowerCase()}>{v}</span>) },
           // D280：严重程度（null = 未评估画「—」，不冒充「一般」）与缺陷来源
-          { title: "严重程度", dataIndex: "severity", key: "severity", width: 96,
+          ...(narrowCols ? [] : [{ title: "严重程度", dataIndex: "severity", key: "severity", width: 88,
             render: (v: string | null) => (v
               ? <Tag color={severityMeta(v).color}
                   data-testid="defect-row-severity">{severityMeta(v).label}</Tag>
-              : <span data-testid="defect-row-severity">—</span>) },
-          { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, ellipsis: true,
+              : <span data-testid="defect-row-severity">—</span>) }]),
+          { title: "缺陷来源", dataIndex: "source", key: "source", width: 130, defaultHidden: true, ellipsis: true,
             render: (v: string | null) => (
               <span data-testid="defect-row-source">{v ?? "—"}</span>) },
-          { title: "标签", dataIndex: "tags", key: "tags", width: 160, render: (v: string[]) => (
+          { title: "标签", dataIndex: "tags", key: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
             v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : <span>—</span>) },
-          { title: "自定义字段", key: "custom", width: 200, render: (_, r) => (
+          { title: "自定义字段", key: "custom", width: 200, defaultHidden: true, render: (_, r) => (
             <Typography.Text className="tp-text-sm" data-testid="defect-row-custom">
               {customText(r)}
             </Typography.Text>) },
-          { title: "处理人", key: "handle", width: 110, render: (_, r) => (
-            <span>{r.handle_user_name ?? memberName(r.handle_user_id)}</span>) },
-          { title: "关联用例", dataIndex: "link_count", key: "links", width: 90, align: "center" },
-          { title: "评论", dataIndex: "comment_count", key: "comments", width: 70, align: "center" },
-          { title: "关注", key: "follow", width: 90, render: (_, r) => (
+          ...(narrowCols ? [] : [{ title: "处理人", key: "handle", width: 96, render: (_: unknown, r: DefectRow) => (
+            <span>{r.handle_user_name ?? memberName(r.handle_user_id)}</span>) }]),
+          { title: "关联用例", dataIndex: "link_count", key: "links", width: 90, align: "center", defaultHidden: true },
+          { title: "评论", dataIndex: "comment_count", key: "comments", width: 70, align: "center", defaultHidden: true },
+          { title: "关注", key: "follow", width: 90, defaultHidden: true, render: (_, r) => (
             canUpdate ? (
               <Tooltip title={r.followed ? "取消关注" : "关注"}>
                 <Button type="text" size="small" data-testid="defect-row-follow"
@@ -798,51 +851,36 @@ function DefectsList() {
                   </Typography.Text>
                 : <span>—</span>) },
           ] : [
-            { title: "更新人", key: "updby", width: 100, render: (_: unknown, r: DefectRow) => (
+            { title: "更新人", key: "updby", width: 100, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
               r.updated_by_name ?? "—") },
-            { title: "更新时间", key: "updat", width: 150, render: (_: unknown, r: DefectRow) => (
+            { title: "更新时间", key: "updat", width: 150, defaultHidden: true, render: (_: unknown, r: DefectRow) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
           ]),
-          { title: "", key: "ops", width: 170, render: (_, r) => (
-            r.recycled ? (
-              <Space size={4}>
-                {canUpdate && (
-                  <Button size="small" data-testid="defect-restore" onClick={() => void restoreOne(r)}>
-                    恢复
-                  </Button>
-                )}
-                {canDelete && (
-                  <Button size="small" danger data-testid="defect-purge"
-                    onClick={() => { setPurge(r); setPurgeTitle(""); }}>
-                    彻底删除
-                  </Button>
-                )}
-              </Space>
-            ) : (
-              <Space size={4}>
-                {canUpdate && (
-                  <Button size="small" data-testid="defect-edit"
-                    onClick={() => { setEditing(r); setFormOpen(true); }}>
-                    编辑
-                  </Button>
-                )}
-                {canDelete && (
-                  <Button size="small" danger data-testid="defect-del"
-                    onClick={() => {
-                      Modal.confirm({
-                        centered: true, title: "把「" + r.title + "」放入回收站？",
-                        content: "软删，可随时恢复；彻底删除需逐字确认标题。",
-                        okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
-                        onOk: async () => { await removeOne(r); },
-                      });
-                    }}>
-                    删除
-                  </Button>
-                )}
-              </Space>
-            )
+          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+            <RowActions testId="defect-row-actions"
+              primary={{ label: "详情", testId: "defect-row-open", onClick: () => openPreview(r) }}
+              items={(r.recycled ? [
+                ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "defect-restore", onClick: () => void restoreOne(r) }] : []),
+                ...(canDelete ? [{
+                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "defect-purge",
+                  onClick: () => { setPurge(r); setPurgeTitle(""); },
+                }] : []),
+              ] : [
+                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "defect-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
+                ...(canDelete ? [{
+                  key: "del", label: "回收", danger: true, separatorBefore: true, testId: "defect-del",
+                  onClick: () => {
+                    Modal.confirm({
+                      centered: true, title: "把「" + r.title + "」放入回收站？",
+                      content: "软删，可随时恢复；彻底删除需逐字确认标题。",
+                      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+                      onOk: async () => { await removeOne(r); },
+                    });
+                  },
+                }] : []),
+              ])} />
           ) },
         ], colPref)}
         // 列宽合计 1672（回收站视图 1682）：显式宽让表在卡内横向滚动。
@@ -861,12 +899,30 @@ function DefectsList() {
       />
       </ListPanel>
 
+      <RowDetailDrawer
+        open={preview !== null}
+        onClose={closePreview}
+        testId="defect-row-detail"
+        title={preview?.title ?? ""}
+        meta={preview ? `#${preview.num} · ${flowLabel(flow, preview.status)}` : undefined}
+        fields={preview ? [
+          { label: "状态", value: flowLabel(flow, preview.status) },
+          { label: "优先级", value: preview.priority },
+          { label: "严重程度", value: preview.severity ? severityMeta(preview.severity).label : "未评估" },
+          { label: "处理人", value: preview.handle_user_name ?? memberName(preview.handle_user_id) },
+          { label: "缺陷来源", value: preview.source ?? "—" },
+          { label: "标签", value: preview.tags?.length ? preview.tags.join("、") : "—" },
+          { label: "更新时间", value: fmtTime(preview.updated_at, { seconds: false }) ?? "—" },
+        ] : []}
+        onOpenFull={preview ? () => nav("/defects/" + preview.id) : undefined}
+      />
+
       <DefectFormDrawer open={formOpen} editing={editing} projectId={pid} members={members}
         flow={flow} statusOptions={statusOptions}
         onClose={() => setFormOpen(false)} onSaved={() => void load()} />
 
-      <Modal centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeTitle(""); }}
-        width={520} title="彻底删除缺陷？" okText="我已确认，彻底删除" cancelText="取消"
+      <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeTitle(""); }}
+        size="sm" title="彻底删除缺陷？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, disabled: purgeTitle !== (purge?.title ?? ""), loading: purging }}
         onOk={() => void submitPurge()}>
         <Typography.Paragraph>
@@ -878,9 +934,9 @@ function DefectsList() {
         </Typography.Paragraph>
         <Input data-testid="defect-purge-confirm" value={purgeTitle} autoFocus
           placeholder={purge?.title} onChange={(e) => setPurgeTitle(e.target.value)} />
-      </Modal>
+      </ModalShell>
 
-      <Modal centered open={batchOpen} onCancel={() => setBatchOpen(false)} width={520}
+      <ModalShell centered open={batchOpen} onCancel={() => setBatchOpen(false)} size="sm"
         title={"批量编辑标签（已选 " + selected.length + " 个）"}
         okText="应用" cancelText="取消" okButtonProps={{ loading: batchBusy }} onOk={() => void submitBatch()}>
         <Space direction="vertical" size={12} style={{ width: "100%" }}>
@@ -890,12 +946,12 @@ function DefectsList() {
           <Select mode="tags" style={{ width: "100%" }} value={batchTags} onChange={setBatchTags}
             maxCount={20} tokenSeparators={[",", "，"]} placeholder="回车创建标签" />
         </Space>
-      </Modal>
+      </ModalShell>
 
       {/* D327：后端全有或全无，所以标题说的是事实而不是一句安慰话。 */}
-      <Modal centered open={importErrs !== null} onCancel={() => setImportErrs(null)}
+      <ModalShell centered open={importErrs !== null} onCancel={() => setImportErrs(null)}
         footer={<Button type="primary" onClick={() => setImportErrs(null)}>知道了</Button>}
-        width={620} data-testid="defect-import-errors" title="导入未通过（一行都没写入）">
+        size="md" data-testid="defect-import-errors" title="导入未通过（一行都没写入）">
         <Alert type="error" showIcon message={importErrs?.message ?? "导入失败"} />
         {importErrs && importErrs.rows.length > 0 && (
           <ul style={{ margin: "12px 0 0", paddingLeft: 18 }}>
@@ -909,7 +965,7 @@ function DefectsList() {
             )}
           </ul>
         )}
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

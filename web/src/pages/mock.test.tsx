@@ -71,6 +71,12 @@ beforeEach(() => {
     if (url.endsWith("/mock-rules") && method === "POST") {
       return resp(201, { ...RULE, id: "r2", ...body as object });
     }
+    // ⋯ 菜单的两条腿：服务启停（同一条 PATCH，原先是行内 Switch）、服务/规则删除（POST /delete）
+    if (/\/mock-services\/s1$/.test(url) && method === "PATCH") {
+      return resp(200, { ...SERVICE, ...(body as object) });
+    }
+    if (/\/mock-services\/s1\/delete$/.test(url) && method === "POST") return resp(200, { ok: true });
+    if (/\/mock-rules\/r1\/delete$/.test(url) && method === "POST") return resp(200, { ok: true });
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   useAuth.setState({
@@ -186,5 +192,48 @@ describe("D357 Mock 请求匹配条件派发", () => {
       expect(c).toBeTruthy();
       expect((c!.body as Record<string, unknown>).match_req ?? null).toBeNull();
     });
+  });
+});
+
+// ── 2026-12-03 交互规范 §3.1：两张表的行操作都收成「主操作 + ⋯」───────────────────
+/** 展开某一行的 ⋯（服务表与规则表各有各的 testId），等要点的菜单项进 DOM。 */
+async function openRowMenu(moreTestId: string, index: number, want: string): Promise<void> {
+  const more = await screen.findAllByTestId(moreTestId);
+  fireEvent.click(more[index]);
+  await waitFor(() => expect(screen.getByTestId(want)).toBeTruthy());
+}
+
+describe("行操作两目标", () => {
+  it("服务：编辑留主位，启停进 ⋯ 且仍发同一条 PATCH（enabled 取反）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("订单 Mock")).toBeTruthy());
+    // 合并前这里是一枚常驻 Switch；现在菜单没展开就没有第二个点击目标
+    expect(screen.queryByTestId("mock-svc-toggle")).toBeNull();
+    await openRowMenu("mock-svc-row-actions-more", 0, "mock-svc-toggle");
+    fireEvent.click(screen.getByTestId("mock-svc-toggle"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PATCH" && /\/mock-services\/s1$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({ project_id: "p1", enabled: false });
+    });
+  });
+
+  it("服务：删除收在 ⋯ 末尾（危险项置底），点它发 POST /mock-services/s1/delete", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("订单 Mock")).toBeTruthy());
+    await openRowMenu("mock-svc-row-actions-more", 0, "mock-svc-del");
+    fireEvent.click(screen.getByTestId("mock-svc-del"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && /\/mock-services\/s1\/delete$/.test(c.url))).toBe(true));
+  });
+
+  it("规则：编辑留主位，删除进 ⋯ 并发 POST /mock-rules/r1/delete", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("用户")).toBeTruthy());
+    expect(screen.queryByTestId("mock-rule-del")).toBeNull();
+    await openRowMenu("mock-rule-row-actions-more", 0, "mock-rule-del");
+    fireEvent.click(screen.getByTestId("mock-rule-del"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && /\/mock-rules\/r1\/delete$/.test(c.url))).toBe(true));
   });
 });

@@ -9,6 +9,7 @@ import {
   Typography, message,
 } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
 import { ASSERT_TYPES } from "../api/req";
 import type { ExtractorRow, SceneAssertion } from "../api/req";
@@ -408,8 +409,7 @@ function ScenarioPanel() {
 
   return (
     <div data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没选中步骤：这里是场景级设置"
-        style={{ margin: "0 0 8px" }} />
+      <div style={{ margin: "0 0 8px" }}><EmptyState compact variant="filtered" title="没选中步骤：这里是场景级设置" /></div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {SECTIONS.map(([k, label]) => (
           <Button key={k} size="small" type="link" data-testid={"scene-section-anchor-" + k}
@@ -664,7 +664,7 @@ export default function PropsPanel() {
     () => Object.keys(variables).filter((k) => k !== "" && varTypes[k] === "counter"),
     [variables, varTypes],
   );
-  // D395：SQL 步骤的数据源下拉 = 当前运行环境的 databases[]（切换环境即换一整套候选）。
+  // D397：SQL 步骤的数据源下拉 = 当前运行环境的 databases[]（切换环境即换一整套候选）。
   // 环境的 config 是 GET 脱敏后的公开形态，只含 id/name/type 等，不含明文密码。
   const envs = useSceneStore((s) => s.envs);
   const envId = useSceneStore((s) => s.envId);
@@ -937,7 +937,7 @@ export default function PropsPanel() {
   // http_direct 的断言引擎侧一直都判（handlers._build_request 把 config.assertions
   // 原样交给 run_api，test_engine_handlers 两条专测钉着），缺的只是这个页签——
   // 没页签就等于「这一步永远不许有断言」，而 500 也算通过，那是假绿（1A §5.3 同源口径）。
-  // D395：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
+  // D397：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
   // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
   if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request") {
     const emptyHint = node.kind === "sql_request"
@@ -1206,7 +1206,7 @@ function ConfigProblems({ problems }: { problems: string[] }) {
   );
 }
 
-/** D395 SQL 步骤：数据源只能从当前环境的 databases[] 选（执行期按 id 解析、无明文可见）。
+/** D397 SQL 步骤：数据源只能从当前环境的 databases[] 选（执行期按 id 解析、无明文可见）。
  *  面板不复制后端校验逻辑——形状问题由 dataStepConfig 与 graphOps 同源给出。 */
 function SqlRequestEditor({ node, databases, readOnly }: {
   node: StepNode;
@@ -1261,7 +1261,7 @@ function SqlRequestEditor({ node, databases, readOnly }: {
   );
 }
 
-/** D395 TCP 步骤：地址/报文在步骤里，连接选项（复用/NODELAY/关闭）在环境统一配。 */
+/** D397 TCP 步骤：地址/报文在步骤里，连接选项（复用/NODELAY/关闭）在环境统一配。 */
 function TcpRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
   const updateConfig = useSceneStore((s) => s.updateConfig);
   const cfg = (node.config ?? {}) as Record<string, unknown>;

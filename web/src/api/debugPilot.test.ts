@@ -1,6 +1,7 @@
 // 蓝图 :1426「调试失败 → 让 Pilot 分析（带响应体）」的发送端纯逻辑。
 // 与 adbDevices.test.tsx 的 pilotDraftFor、reportDetail 的 askPilot 同一条 D84 口径：
-// 拼稿是纯函数、nav 是注入的，所以「预填不偷发」这一整类断言不需要 Router 就能钉。
+// 拼稿是纯函数、seedDraft（悬浮窗的「开窗 + 预填」动作）是注入的，所以「预填不偷发」
+// 这一整类断言不需要 Router、也不需要 Pilot 宿主就能钉。
 // 这里刻意不 mock 任何网络：本模块根本不发请求，能发出请求就是违约。
 import { describe, expect, it, vi } from "vitest";
 
@@ -157,24 +158,25 @@ describe("buildDebugPilotDraft：现场 → 草稿", () => {
   });
 });
 
-describe("askPilotAboutDebug：只 nav，不发", () => {
-  it("nav 收到 /bench + state.pilotDraft 整段，且没有第二处副作用", () => {
-    const nav = vi.fn();
+describe("askPilotAboutDebug：只交草稿，不发", () => {
+  it("seedDraft 收到整段草稿，且没有第二处副作用", () => {
+    const seed = vi.fn();
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
-    askPilotAboutDebug("查询订单", res({ passed: false }), nav, "POST /api/orders");
-    expect(nav).toHaveBeenCalledTimes(1);
-    expect(nav.mock.calls[0][0]).toBe("/bench");
-    const state = (nav.mock.calls[0][1] as { state: { pilotDraft: string } }).state;
-    expect(state.pilotDraft).toContain("对象：查询订单");
-    expect(state.pilotDraft).toContain("请求：POST /api/orders");
-    expect(state.pilotDraft.length).toBeLessThanOrEqual(PILOT_DRAFT_MAX + 40);
+    askPilotAboutDebug("查询订单", res({ passed: false }), seed, "POST /api/orders");
+    expect(seed).toHaveBeenCalledTimes(1);
+    // 只有一个参数：草稿本体。悬浮窗的 seedDraft 不吃路由 state，多传一个就是旧 nav 形状残留。
+    expect(seed.mock.calls[0]).toHaveLength(1);
+    const draft = String(seed.mock.calls[0][0]);
+    expect(draft).toContain("对象：查询订单");
+    expect(draft).toContain("请求：POST /api/orders");
+    expect(draft.length).toBeLessThanOrEqual(PILOT_DRAFT_MAX + 40);
     expect(fetchSpy).not.toHaveBeenCalled(); // 预填阶段零请求：会话惰性到首条消息才建
     vi.unstubAllGlobals();
   });
 
-  it("nav 抛错（路由外调用）不吞：让调用方看见，不静默成「已经放好了」", () => {
-    const nav = vi.fn(() => { throw new Error("useNavigate 在 Router 之外"); });
-    expect(() => askPilotAboutDebug("X", res({ passed: false }), nav)).toThrow(/Router/);
+  it("seedDraft 抛错（宿主没挂）不吞：让调用方看见，不静默成「已经放好了」", () => {
+    const seed = vi.fn(() => { throw new Error("Pilot 宿主未就绪"); });
+    expect(() => askPilotAboutDebug("X", res({ passed: false }), seed)).toThrow(/宿主未就绪/);
   });
 });

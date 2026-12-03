@@ -16,7 +16,7 @@
 // client.ts:77 给所有请求前缀 /api/v1，断言 URL 一律带上该前缀。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -30,6 +30,7 @@ Object.defineProperty(window, "matchMedia", {
 import RunsPage, { pickDeepLinkHit } from "./runs";
 import type { RunRow } from "../api/api";
 import { useAuth } from "../auth/store";
+import { resetPilot, usePilot } from "../agent/store";
 
 function run(id: string, over: Partial<RunRow> = {}): RunRow {
   return {
@@ -124,6 +125,8 @@ function mockBackend(over: BackendOpts = {}): BackendOpts {
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // Pilot 是全局悬浮窗宿主：不每例清回初值，上一条的草稿会串进这一条的「draft 非空」waitFor。
+  resetPilot();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
@@ -403,6 +406,9 @@ describe("页码分页 ListPager（D47-b）：current / total 的线上形状与
   });
 });
 
+// 行操作已并进 RowActions（2026-12-03 §3），但本页不必像计划页那样先展开菜单再点：
+// 「详情」就是那一行的**主操作**（常驻），且规范里运行记录的 ⋯ 项（重跑/复制链接/导出）
+// 都还没有对应写路径，页面没传 items → ⋯ 压根不渲染。testid run-detail 原样留在主按钮上。
 describe("详情按钮（GET /runs/{id}?project_id= 后开抽屉，复用 DebugPanel）", () => {
   it("点击 → GET /api/v1/runs/r1?project_id=p1；抽屉里请求快照与 debug-panel 同屏", async () => {
     mockBackend();
@@ -471,7 +477,7 @@ describe("详情按钮（GET /runs/{id}?project_id= 后开抽屉，复用 DebugP
 // 上说「本次没有执行任何断言」，就是同一块面板里自己打自己。零行在这里只能说「没带行」。
 describe("断言徽标分「记录没带行」与「真没跑断言」两种零行", () => {
   async function openDrawer(detail: unknown): Promise<void> {
-    renderWithBench(detail);
+    renderWithPilot(detail);
     await waitFor(() => expect(screen.getAllByTestId("run-detail").length).toBe(3));
     fireEvent.click(screen.getAllByTestId("run-detail")[0]);
     await screen.findByTestId("debug-panel");
@@ -514,7 +520,7 @@ describe("断言徽标分「记录没带行」与「真没跑断言」两种零�
 describe("详情抽屉响应体折叠标题的「（已截断）」两向", () => {
   it("truncated=true 的运行 → 抽屉折叠标题写「响应体（已截断）」；truncated=false 的只有「响应体」", async () => {
     // 真值形状：body_size 1234567 > MAX_BODY_CHARS，body_text 是截到 100 万字符的样例头
-    renderWithBench({
+    renderWithPilot({
       ...run("r1", { status: "passed" }),
       request_snapshot: { method: "GET", path: "/demo/ping" },
       response_snapshot: { headers: {}, body_text: '{"a":"' + "x".repeat(64) + '"}',
@@ -529,7 +535,7 @@ describe("详情抽屉响应体折叠标题的「（已截断）」两向", () =
     expect(screen.queryByText("响应体")).toBeNull();
 
     cleanup();
-    renderWithBench({
+    renderWithPilot({
       ...run("r1", { status: "passed" }),
       request_snapshot: { method: "GET", path: "/demo/ping" },
       response_snapshot: { headers: {}, body_text: '{"a":1}', truncated: false, body_size: 7 },
@@ -545,29 +551,29 @@ describe("详情抽屉响应体折叠标题的「（已截断）」两向", () =
 
 // 蓝图 :1426「调试失败 → 让 Pilot 分析（带响应体）」在运行记录侧的落点。
 // 运行记录是失败现场回看的主要去处，抽屉里的 DebugPanel 拿到 subject 后才给这个出口。
-// 落点页用 reportDetail.test.tsx:131 的 BenchLand 手法读 location.state——抓的是真路由
-// 传过去的 state 对象，不是 spy 的调用参数：这样断的是「预填真能落到 Pilot 输入框那条路」。
-function BenchLand() {
-  const loc = useLocation();
-  const draft = (loc.state as { pilotDraft?: string } | null)?.pilotDraft ?? "";
-  return <div data-testid="landed-bench">{draft}</div>;
-}
-
-function renderWithBench(detail: unknown) {
+// 2026-12-04 悬浮窗改版：原来在这里挂一条 /bench 桩路由、用 BenchLand 读 location.state，
+// 钉「路由真把草稿送到了目的地」；/bench 已删，同一行为改钉 store 的 draft + open，
+// 外加「零 POST」——草稿得摆在人看得见的地方，且一个字都没被替人发出去。
+function renderWithPilot(detail: unknown) {
   mockBackend({ detail });
   return render(
     <MemoryRouter initialEntries={["/runs"]}>
       <Routes>
         <Route path="/runs" element={<RunsPage />} />
-        <Route path="/bench" element={<BenchLand />} />
       </Routes>
     </MemoryRouter>,
   );
 }
 
+/** 点完「让 Pilot 分析」后悬浮窗里那份草稿（旧 landed-bench 的等价观测点）。 */
+async function seededDraft(): Promise<string> {
+  await waitFor(() => expect(usePilot.getState().draft).not.toBe(""));
+  return usePilot.getState().draft;
+}
+
 describe("详情抽屉的「让 Pilot 分析」（蓝图 :1426）", () => {
-  it("status=error 的运行：草稿带对象名与逐字响应体，且落在 /bench 的 state 里", async () => {
-    renderWithBench({
+  it("status=error 的运行：草稿带对象名与逐字响应体，并落进 Pilot 悬浮窗（不跳页）", async () => {
+    renderWithPilot({
       ...run("r1", { status: "error", status_code: null, subject_name: "下单用例" }),
       request_snapshot: { method: "GET", path: "/demo/ping" },
       response_snapshot: { headers: {}, body_text: '{"err":" upstream 502"}', truncated: false, body_size: 21 },
@@ -578,17 +584,23 @@ describe("详情抽屉的「让 Pilot 分析」（蓝图 :1426）", () => {
     fireEvent.click(screen.getAllByTestId("run-detail")[0]);
     const btn = await screen.findByTestId("debug-ask-pilot");
     fireEvent.click(btn);
-    const landed = await screen.findByTestId("landed-bench");
-    expect(landed.textContent).toContain("对象：下单用例");
-    expect(landed.textContent).toContain("报错：断言未通过");
-    expect(landed.textContent).toContain('{"err":" upstream 502"}'); // 「带响应体」逐字
-    expect(landed.textContent).toContain("[败] status_code · 期望 200 · 实际 502");
+    const draft = await seededDraft();
+    // 抽屉还开着 = 人没被扔走；窗开了 = 草稿就在人眼前
+    expect(usePilot.getState().open).toBe(true);
+    expect(screen.getByTestId("debug-panel")).toBeTruthy();
+    expect(draft).toContain("对象：下单用例");
+    expect(draft).toContain("报错：断言未通过");
+    expect(draft).toContain('{"err":" upstream 502"}'); // 「带响应体」逐字
+    expect(draft).toContain("[败] status_code · 期望 200 · 实际 502");
     // request_snapshot 的形状不足以还原当时真实发出的一行，宁缺不编
-    expect(landed.textContent).not.toContain("请求：");
+    expect(draft).not.toContain("请求：");
+    // 预填 ≠ 发送：一条 POST 都没发出去，会话也没建
+    expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+    expect(usePilot.getState().sessionId).toBeNull();
   });
 
   it("passed 的运行不给出口：全过没得分析，摆钮是假门", async () => {
-    renderWithBench({
+    renderWithPilot({
       ...run("r1", { status: "passed" }),
       request_snapshot: null,
       response_snapshot: { headers: {}, body_text: "{}", truncated: false, body_size: 2 },
@@ -598,13 +610,15 @@ describe("详情抽屉的「让 Pilot 分析」（蓝图 :1426）", () => {
     fireEvent.click(screen.getAllByTestId("run-detail")[0]);
     await screen.findByTestId("debug-panel");
     expect(screen.queryByTestId("debug-ask-pilot")).toBeNull();
+    // 没画钮 = 也没人偷偷往悬浮窗里塞草稿
+    expect(usePilot.getState().draft).toBe("");
   });
 
   it("草稿用快照名（D141）：契约收紧后没有任何一格能长出「对象：null」或假兜底", async () => {
     // 旧用例喂 subject_name=null 断言屏上出「（对象已删除）」——那是给不可达的分支续命：
     // 列 NOT NULL（execution/models.py:22，「对象删除后仍可读」），API 永远给得出名字。
     // 收紧后 null 连类型都进不来；这里改断真契约：草稿名 = 快照名，且假句绝迹。
-    renderWithBench({
+    renderWithPilot({
       ...run("r2", { status: "error", subject_name: "被删接口的快照名" }),
       request_snapshot: null,
       response_snapshot: { headers: {}, body_text: null, truncated: false, body_size: 0 },
@@ -614,10 +628,10 @@ describe("详情抽屉的「让 Pilot 分析」（蓝图 :1426）", () => {
     fireEvent.click(screen.getAllByTestId("run-detail")[0]);
     const btn = await screen.findByTestId("debug-ask-pilot");
     fireEvent.click(btn);
-    const landed = await screen.findByTestId("landed-bench");
-    expect(landed.textContent).toContain("对象：被删接口的快照名");
-    expect(landed.textContent).not.toContain("对象：null");
-    expect(landed.textContent).not.toContain("对象已删除");
+    const draft = await seededDraft();
+    expect(draft).toContain("对象：被删接口的快照名");
+    expect(draft).not.toContain("对象：null");
+    expect(draft).not.toContain("对象已删除");
   });
 });
 
@@ -696,8 +710,9 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     expect(listCalls()[listCalls().length - 1].url).toBe(BASE_URL + "&status=fake_error");
     const feTag = rowById("r4").getByTestId("run-status");
     expect(feTag.textContent).toBe("误报");
-    // 配色也不许撒谎：gold 而非 green/red（口径见 runVocab.test.ts 的「既不画绿也不画红」）
-    expect(feTag.className).toContain("ant-tag-gold");
+    // 配色也不许撒谎：gold → 点的 warn 档（不是 ok/error。口径见 runVocab.test.ts
+    // 的「既不画绿也不画红」）。2026-12-03 状态徽标从 Tag 换成 StatusDot，断言改为色调类。
+    expect(feTag.className).toContain("tp-dot--warn");
   });
 
   it("runs-body：筛选区→run-row 行→分页器依序全在它体内；没选项目时整个 body 缺席、给「先在工作台选项目」且一次 /runs 都不发", async () => {
@@ -738,14 +753,14 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("runs-empty").length).toBe(1));
     expect(screen.queryAllByTestId("run-row")).toHaveLength(0);
-    expect(screen.getByTestId("runs-empty").querySelector(".ant-empty-description")!.textContent)
+    expect(screen.getByTestId("runs-empty").querySelector(".ant-empty-description, .tp-empty-title")!.textContent)
       .toBe("还没有运行记录，去接口管理点一次「调试」就会出现在这里");
 
     cleanup();
     mockBackend({ listStatus: 403 });
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(
-      screen.getByTestId("runs-empty").querySelector(".ant-empty-description")!.textContent)
+      screen.getByTestId("runs-empty").querySelector(".ant-empty-description, .tp-empty-title")!.textContent)
       .toBe("暂时取不到记录"));
     expect(screen.queryAllByTestId("run-row")).toHaveLength(0);
   });
@@ -790,17 +805,20 @@ describe("D242 高级搜索 + 列设置（三件套铺到运行记录）", () =>
     expect(q.get("current")).toBe("1"); // 条件一变必回第 1 页
   });
 
-  it("列设置勾掉「环境」只藏那一列（其余表头原样）", async () => {
+  it("列设置：「环境」默认收起，勾上显示、再勾掉隐藏（其余表头原样）", async () => {
     // 变异靶：columns 不包 applyColumnPrefs（勾了没反应）· key 与 CHOICES 漂移（藏错列）
     mockBackend();
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
-    expect(thead()).toContain("环境");
+    // 2026-12-03：环境/响应码默认进「更多列」，首屏 ≤8 列。
+    expect(thead()).not.toContain("环境");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     expect(labels).toEqual(["时间", "对象", "触发", "状态", "响应码", "耗时", "环境", "执行人"]);
+    fireEvent.click(boxes[labels.indexOf("环境")]);
+    await waitFor(() => expect(thead()).toContain("环境"));
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).not.toContain("环境"));
     expect(thead()).toContain("执行人");

@@ -53,7 +53,14 @@ const FULL_STATS: WorkbenchStats = {
   assets: { api_definition: 12, api_case: 30, scenario: 5, ui_case: 3, adb_case: 4 },
   runs_7d: 7, pass_rate: 6 / 7,
   top_fail: { subject_id: "s2", subject_name: "支付场景", fail_count: 3 },
-  daily: EMPTY_STATS.daily.map((p, i) => ({ ...p, runs: i === 6 ? 7 : 0, pass_rate: i === 6 ? 6 / 7 : null })),
+  // 5 天有有效分母（2026-12-03 口径：≥5 才画坐标系；2–4 走稀疏态）。
+  // 之所以不是"只有最后一天有数"：那种形状现在走 .tp-trend-sparse（见 wb-trend 稀疏态用例），
+  // 本 fixture 要钉的是「有数据 → 真挂图」这条。
+  daily: EMPTY_STATS.daily.map((p, i) => ({
+    ...p,
+    runs: i === 6 ? 7 : i >= 1 && i <= 4 ? 2 : 0,
+    pass_rate: i === 6 ? 6 / 7 : i >= 1 && i <= 4 ? 0.5 : null,
+  })),
   recent_runs: [{
     id: "r1", subject_name: "支付场景", subject_type: "scenario", trigger: "manual",
     // 与下面 updated_at **形状不同，且不是笔误**：两个都过后端 `iso_dt`，差别在列 ——
@@ -337,9 +344,11 @@ describe("快捷入口（§13 纪律 1：未开放批次不给假按钮）", () 
 const fetchUrls = () => (global.fetch as unknown as { mock: { calls: unknown[][] } })
   .mock.calls.map((c) => String(c[0]));
 
-/** Statistic 的数值元素文本：绕开卡片标题里的数字，钉的是「值」而不是「卡里有数」。 */
+/** 指标块的数值元素文本：绕开卡片标题里的数字，钉的是「值」而不是「卡里有数」。
+ *  2026-12-03 起四卡从 antd Statistic 换成 StatBlock（28/20/16 三档 + 单位分级），
+ *  选择器随之改为 .tp-stat-value；断言的语义不变。 */
 const statValue = (cardTestid: string) =>
-  screen.getByTestId(cardTestid).querySelector(".ant-statistic-content-value")!.textContent;
+  screen.getByTestId(cardTestid).querySelector(".tp-stat-value")!.textContent;
 
 describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () => {
   it("wb-stats：四卡按 资产→执行→通过率→TOP1 序排在 tp-wall 容器内；读数 FULL=54/7/85.7%/支付场景·失败3次，EMPTY=0/0/-/无", async () => {
@@ -376,6 +385,22 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     expect(screen.queryByText(/^失败 \d+ 次$/)).toBeNull();
   });
 
+  it("wb-trend 稀疏态：有效分母不足 3 天 → 不画坐标系，给主数字 + 七格柱 + 一句为什么", async () => {
+    // 病灶：7 天窗口只有 1 天有分母时，原实现画满 5 条网格线 + 180px 空白，看起来像图挂了。
+    const sparse: WorkbenchStats = {
+      ...FULL_STATS,
+      daily: EMPTY_STATS.daily.map((p, i) => ({
+        ...p, runs: i === 6 ? 7 : 0, pass_rate: i === 6 ? 6 / 7 : null,
+      })),
+    };
+    mockFetch(sparse);
+    renderPage();
+    const box = await screen.findByTestId("wb-trend-sparse");
+    expect(box.textContent).toContain("85.7%");
+    expect(box.querySelectorAll(".tp-trend-sparse-bar").length).toBe(7);
+    expect(screen.queryByTestId("wb-trend-chart")).toBeNull();
+  });
+
   it("wb-trend：卡头标题「近 7 天通过率趋势」逐字在、marginTop=16 在、序列条数跟 fixture 走（7 点→7 pts，截到 5 点→5 pts）；runs_7d=0 时卡内是「近 7 天还没有执行记录」的 Empty 而不是空图", async () => {
     // 变异靶：title 文案改动/删掉（head 标题 toBe 红）· points 硬编码成固定 7 点
     //（5 点 fixture 那侧 5 pts 红）· 空窗口判据从 runs_7d 换成 daily.length
@@ -384,14 +409,19 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     renderPage();
     const chart = await screen.findByTestId("wb-trend-chart");
     const card = screen.getByTestId("wb-trend");
-    expect(card.querySelector(".ant-card-head-title")!.textContent).toBe("近 7 天通过率趋势");
-    expect(card.style.marginTop).toBe("16px");
+    expect(card.querySelector(".tp-section-title")!.textContent).toBe("近 7 天通过率趋势");
+    // 间距从内联 marginTop 收进 .mt-16（组件不接受 style 逃逸口）：钉类名，不钉行内
+    expect(card.className).toContain("mt-16");
     expect(card.contains(chart)).toBe(true);
     expect(chart.textContent).toBe("7 pts"); // FULL.daily = 7 个点
 
     // 第二侧：序列截到 5 点，图必须只拿 5 个点——钉死 series 来自 st.daily 而非写死
     cleanup();
-    mockFetch({ ...FULL_STATS, daily: FULL_STATS.daily.slice(0, 5) });
+    // ≥5 天有效分母才挂图（2026-12-03 口径）：截 5 点时补成 5 天都有数，
+    // 否则量到的是稀疏态而不是「序列条数跟 fixture 走」。
+    mockFetch({ ...FULL_STATS, daily: FULL_STATS.daily.slice(2, 7).map((p) => ({
+      ...p, runs: p.runs || 1, pass_rate: p.pass_rate ?? 0.5,
+    })) });
     renderPage();
     expect((await screen.findByTestId("wb-trend-chart")).textContent).toBe("5 pts");
 
@@ -425,7 +455,7 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     renderPage();
     await waitFor(() => expect(screen.getByTestId("project-list")).not.toBeNull());
     expect(screen.queryByTestId("wb-stats-section")).toBeNull();
-    expect(document.body.textContent).toContain("先在下方选择项目，统计区随项目切换");
+    expect(document.body.textContent).toContain("先在下方选择项目");
     expect(fetchUrls().some((u) => u.includes("/workbench-stats"))).toBe(false);
   });
 });

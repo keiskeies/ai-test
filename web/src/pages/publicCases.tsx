@@ -2,14 +2,17 @@
 // 只读不是「按钮灰掉」，而是压根不画写入口；后端仍以 perm + 归属项目双重把关。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Card, Checkbox, Drawer, Input, Modal, Popover, Select, Space,
+  Alert, Button, Card, Checkbox, Input, Modal, Popover, Select, Space,
   Tag, Tooltip, Typography, message,
 } from "antd";
-import { CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
+import { CopyOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 import { FilterBar } from "../ui/Toolbar";
 import { ApiErr, get } from "../api/client";
 import { useAuth } from "../auth/store";
@@ -120,11 +123,11 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
   }
 
   return (
-    <Drawer
+    <DrawerShell
       title={detail ? detail.name : "公共用例库详情"}
       open
       onClose={onClose}
-      width={880}
+      size="lg"
       destroyOnHidden
       data-testid="pc-drawer"
     >
@@ -187,7 +190,11 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
             loading={busy}
             dataSource={items}
             pagination={false}
-            locale={{ emptyText: <StateView title="库里还没有条目" /> }}
+            locale={{ emptyText: (
+              <EmptyState title={detail?.can_write && canAdd
+                ? "库里还没有条目，用上方「加入库」挑一条当前项目的功能用例"
+                : "库里还没有条目"} />
+            ) }}
             columns={[
               { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200 },
               { title: "优先级", dataIndex: "priority", key: "priority", width: 80,
@@ -217,7 +224,7 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
           />
         </>
       )}
-    </Drawer>
+    </DrawerShell>
   );
 }
 
@@ -338,7 +345,14 @@ function LibraryList() {
         loading={loading}
         dataSource={rows}
         pagination={false}
-        locale={{ emptyText: <StateView title="还没有公共用例库" /> }}
+        locale={{ emptyText: error ? (
+          <EmptyState variant="error" title="公共用例库没取到" desc="以上方的失败提示为准。"
+            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+        ) : (
+          <EmptyState variant={keyword.trim() ? "filtered" : "first"}
+            title={keyword.trim() ? "当前关键词下没有公共用例库"
+              : canCreate ? "还没有公共用例库，点「新建公共库」开始" : "还没有公共用例库"} />
+        ) }}
         columns={applyColumnPrefs([
           { title: "库名称", dataIndex: "name", key: "name", width: 220,
             render: (v: string, r) => (
@@ -356,17 +370,16 @@ function LibraryList() {
             render: (v: string | null) => v ?? "—" },
           { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 170,
             render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
-          { title: "操作", key: "op", width: 140,
+          // §3.1 两目标：详情直出，删除（只有本库归属方才给）收进 ⋯，危险项不再常驻行内。
+          { title: "", key: "ops", width: 96, fixed: "right",
             render: (_, r) => (
-              <Space size={4}>
-                <Button size="small" data-testid={"pc-detail-" + r.id}
-                  onClick={() => setDetailId(r.id)}>详情</Button>
-                {r.can_write && canDelete && (
-                  <Button size="small" danger icon={<DeleteOutlined />}
-                    data-testid={"pc-delete-" + r.id}
-                    onClick={() => void deleteLibrary(r)}>删除</Button>
-                )}
-              </Space>) },
+              <RowActions testId="publicCases-row-actions"
+                primary={{ label: "详情", testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id) }}
+                items={(r.can_write && canDelete ? [{
+                  key: "del", label: "删除", danger: true, separatorBefore: true,
+                  testId: "pc-delete-" + r.id, onClick: () => void deleteLibrary(r),
+                }] : [])} />
+            ) },
         ], colPref)}
         cardFooter={(
           <div className="tp-cardfoot--center">

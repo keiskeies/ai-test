@@ -2,7 +2,9 @@
 // 后端只回摘要（variables 键名 / step_graph 步骤数），所以这里也绝不拼出原文——
 // 历史是追责面，不是敏感值的第二份拷贝。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Drawer, Empty, List, Space, Spin, Tag, Typography } from "antd";
+import { Alert, Button, Empty, List, Space, Spin, Tag, Typography } from "antd";
+import DrawerShell from "../ui/DrawerShell";
+import EmptyState from "../ui/EmptyState";
 import { sceneApi, type ScenarioRevisionRow } from "../api/scene";
 import { fmtTime } from "../shared/timefmt";
 
@@ -73,7 +75,7 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
   }, [open, load]);
 
   return (
-    <Drawer data-testid="scene-revisions-drawer" title="变更历史" width={460}
+    <DrawerShell data-testid="scene-revisions-drawer" title="变更历史" size="sm"
       open={open} onClose={onClose} destroyOnHidden>
       {error ? (
         <Alert type="error" showIcon data-testid="scene-revisions-failed"
@@ -83,7 +85,7 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
       ) : loading && rows.length === 0 ? (
         <Spin data-testid="scene-revisions-loading" style={{ display: "block", margin: "20vh auto" }} />
       ) : rows.length === 0 ? (
-        <Empty data-testid="scene-revisions-empty" description="还没有变更记录——场景创建后没有保存过修改" />
+        <EmptyState compact testId="scene-revisions-empty" title="还没有变更记录——场景创建后没有保存过修改" />
       ) : (
         <>
           <List data-testid="scene-revisions-list" size="small" split
@@ -126,6 +128,6 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
           )}
         </>
       )}
-    </Drawer>
+    </DrawerShell>
   );
 }

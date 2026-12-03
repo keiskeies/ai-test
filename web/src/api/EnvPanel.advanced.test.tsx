@@ -1,4 +1,4 @@
-// D395 环境高级配置：脱敏回显 / 密码三种意图 / 新段落库 / 导出剔除证书。
+// D397 环境高级配置：脱敏回显 / 密码三种意图 / 新段落库 / 导出剔除证书。
 // 这一层只钉「保存发出去的是什么」——后端校验/加密/执行在 pytest（test_env_advanced_config /
 // test_env_secret_masking / test_sql_step / test_tcp_step）里，前端不复述那份逻辑。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -53,10 +53,11 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   return res({});
 });
 
-function renderManager() {
+function renderManager(embedded = false) {
   render(
     <EnvManager open onClose={() => {}} projectId="p1" envs={[E]} failed={false}
-      onReload={async () => [E]} canManage canCreate selected="e1" onSelect={() => {}} />,
+      onReload={async () => [E]} canManage canCreate selected="e1" onSelect={() => {}}
+      embedded={embedded} />,
   );
 }
 
@@ -71,7 +72,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("D395 环境高级配置", () => {
+describe("D397 环境高级配置", () => {
   it("GET 脱敏：密码/Token 只显示「已设置」，页面不出现旧明文", async () => {
     renderManager();
     await waitFor(() => expect((screen.getByTestId("env-name") as HTMLInputElement).value).toBe("alpha"));
@@ -116,19 +117,37 @@ describe("D395 环境高级配置", () => {
 
   it("导出环境 JSON：证书段置 none 并标 secrets_omitted", async () => {
     let captured: Blob | null = null;
-    vi.spyOn(URL, "createObjectURL").mockImplementation((b: Blob | MediaSource) => {
-      captured = b as Blob;
-      return "blob:test";
+    // jsdom 不保证有 URL.createObjectURL（全量跑时确实不存在），所以不 spyOn——
+    // 直接装一个可还原的实现，避免「单跑绿、全量红」。
+    const had = Object.prototype.hasOwnProperty.call(URL, "createObjectURL");
+    const original = URL.createObjectURL;
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true, writable: true,
+      value: (b: Blob | MediaSource) => { captured = b as Blob; return "blob:test"; },
     });
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    renderManager();
-    await waitFor(() => expect((screen.getByTestId("env-name") as HTMLInputElement).value).toBe("alpha"));
-    fireEvent.click(screen.getByTestId("env-export"));
-    await waitFor(() => expect(captured).not.toBeNull());
-    const out = JSON.parse(await captured!.text());
-    const env = out.environments[0];
-    expect(env.secrets_omitted).toBe(true);
-    expect(env.config.certificate).toEqual({ mode: "none" });
-    expect(JSON.stringify(out)).not.toContain("bc");
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true, writable: true, value: () => {},
+    });
+    try {
+      // 导出/导入按钮只在 embedded（接口页内嵌）形态出现；Modal 形态没有它们
+      renderManager(true);
+      await waitFor(() => expect((screen.getByTestId("env-name") as HTMLInputElement).value).toBe("alpha"));
+      fireEvent.click(screen.getByTestId("env-export"));
+      await waitFor(() => expect(captured).not.toBeNull());
+      const out = JSON.parse(await captured!.text());
+      const env = out.environments[0];
+      expect(env.secrets_omitted).toBe(true);
+      expect(env.config.certificate).toEqual({ mode: "none" });
+      expect(JSON.stringify(out)).not.toContain("bc");
+    } finally {
+      if (had) {
+        Object.defineProperty(URL, "createObjectURL", {
+          configurable: true, writable: true, value: original,
+        });
+      } else {
+        delete (URL as unknown as Record<string, unknown>).createObjectURL;
+      }
+      delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
+    }
   });
 });

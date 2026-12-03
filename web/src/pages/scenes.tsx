@@ -14,26 +14,34 @@
 // 单页封顶 200）——单次请求反查不完就不是每行的真相，宁画「-」不画可能漏的勾选；
 // 单列真相要后端加字段，为一个展示列加契约字段不值当（场景编辑器右栏「定时绑定」
 // 已按单场景反查真列表）。1F T6 起「让 Pilot 生成」
-// 是真入口（跳 /bench 并预选当前项目），不再是说明占位——诚实原则不变：不做点了没动静的假按钮。
+// 是真入口（2026-12-04 悬浮窗改版后是打开 Pilot 的悬浮窗，项目跟着顶栏走），不再是说明占位
+// ——诚实原则不变：不做点了没动静的假按钮。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { useSearchParams } from "react-router-dom";
-import { useNavigate } from "react-router-dom";
+import { registerCommandActions } from "../shared/commandActions";
 import {
   Alert, Button, Card, Col, Drawer, Empty, Input, Menu, Modal, Row, Select, Space, Table, Tag,
   Tooltip, Typography, message,
 } from "antd";
 import AnchorMenu from "../ui/AnchorMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
-import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
-import { CloseOutlined, DeleteOutlined, DownOutlined, EditOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
+import { MAX_SELECT_ALL, fetchAllIds, fetchAllIdsByCursor } from "../shared/selectAll";
+import { CloseOutlined, DownOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import EmptyState from "../ui/EmptyState";
+import CellMain from "../ui/CellMain";
+import RowActions from "../ui/RowActions";
+import BulkBar from "../ui/BulkBar";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+import RowDetailDrawer from "../ui/RowDetailDrawer";
 import { get, ApiErr } from "../api/client";
 import { tpv } from "../theme";
 import SceneEditorPage from "../scene/SceneEditor";
 import { createSceneStore, selectDirty, type SceneStoreApi } from "../scene/store";
 import { useAuth } from "../auth/store";
+import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
@@ -55,6 +63,7 @@ import { ratePct } from "../shared/passRate";
 import { ListPager } from "../shared/listPagination";
 import type { components } from "../api/schema";
 import type { CaseRow, EnvRow, MemberRow, Page } from "../api/api";
+import ModalShell from "../ui/ModalShell";
 
 type Row = ScenarioListRow;
 // D261：`/projects` 里本页关心的最小形状（my_perms 缺失 = 服务端没下发，不禁用）。
@@ -78,20 +87,20 @@ const RUN_DOT: Record<string, { color: string; label: string }> = {
 // 「删除人/删除时间」是视图态列、操作列带恢复/彻底删除入口——都不进面板。
 const SCENARIO_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
-  { key: "id", label: "ID" },
+  { key: "id", label: "ID", defaultHidden: true },
   { key: "version", label: "版本" },
-  { key: "creator", label: "创建人" },
-  { key: "env", label: "运行环境" },
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "env", label: "运行环境", defaultHidden: true },
   { key: "pass", label: "通过率" },
-  { key: "prio", label: "优先级" },
-  { key: "tags", label: "标签" },
-  { key: "mod", label: "模块" },
+  { key: "prio", label: "优先级", defaultHidden: true },
+  { key: "tags", label: "标签", defaultHidden: true },
+  { key: "mod", label: "模块", defaultHidden: true },
   { key: "run", label: "最近结果" },
-  { key: "steps", label: "步骤数" },
-  { key: "cron", label: "定时" },
+  { key: "steps", label: "步骤数", defaultHidden: true },
+  { key: "cron", label: "定时", defaultHidden: true },
   { key: "owner", label: "负责人" },
   { key: "upd", label: "更新时间" },
-  { key: "created", label: "创建时间" },
+  { key: "created", label: "创建时间", defaultHidden: true },
 ];
 
 // flatten / ownModuleIds 已抽到 shared/moduleTree.ts（R99：api.tsx 与 scenes.tsx 曾逐字重复两份）。
@@ -130,7 +139,6 @@ function tabStyle(active: boolean): React.CSSProperties {
 
 function ScenesWorkbench() {
   const { project, user } = useAuth();
-  const nav = useNavigate();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canRead = can(perms, "scenario:read");
@@ -154,6 +162,14 @@ function ScenesWorkbench() {
   const [tree, setTree] = useState<ModNode[]>([]);
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
   const [inRecycled, setInRecycled] = useState(false);
+  const [preview, setPreview] = useState<Row | null>(null);
+  const narrowCols = useNarrowColumns();
+  /** 批量执行部分投递失败：只记失败 id 与当次环境，给「重试失败项」。 */
+  const [runRetry, setRunRetry] = useState<{ ids: string[]; envId: string | null } | null>(null);
+  useEffect(() => registerCommandActions([
+    ...(canCreate && !inRecycled ? [{ id: "scene-new", label: "新建空白场景", run: () => setBlank(true) }] : []),
+    { id: "scene-refresh", label: "刷新场景列表", run: () => void load() },
+  ]), [canCreate, inRecycled]);
   // D180：回收站模板（删除人/删除时间两列、回收空态、脚注后缀）读 shownRecycled——点击只
   // 翻 inRecycled（请求参数/新建闸），模板要等取数成功那一刻跟行一起翻；失败不翻。
   // 在途/失败窗口里屏上留的还是正常行，按点击位挂回收模板就是给活行说谎（同 adbDevices.tsx:449-453）。
@@ -171,7 +187,21 @@ function ScenesWorkbench() {
   // D284：标签筛选（精确）——与关键词同法：tagText 是输入框现值，tagKw 是已提交值
   // （回车/放大镜/清空才进 load 依赖），空/全空白 = 参数不上线。
   // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
-  const [sp] = useSearchParams();
+  const [sp, setSp] = useSearchParams();
+  const openPreview = (r: Row) => {
+    setPreview(r);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.set("detail", r.id); return n; }, { replace: true });
+  };
+  const closePreview = () => {
+    setPreview(null);
+    setSp((prev) => { const n = new URLSearchParams(prev); n.delete("detail"); return n; }, { replace: true });
+  };
+  useEffect(() => {
+    const id = sp.get("detail");
+    if (!id) return;
+    const hit = rows.find((r) => r.id === id);
+    if (hit) setPreview(hit);
+  }, [rows, sp]);
   const gvVersion = useCurrentVersion(pid);
   const setGvVersion = useGlobalVersion((s) => s.setVersion);
   // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
@@ -384,6 +414,11 @@ function ScenesWorkbench() {
   // size=200 且 next_cursor 非空 = 只取到一页，「还没有」这类全称判断撑不住（规则②）。
   const [casesHasMore, setCasesHasMore] = useState(false);
   const [caseSel, setCaseSel] = useState<string[]>([]);
+  // D398：弹窗内候选表的「选择所有数据 / 选择可见数据」（表不分页，但候选只取了前 200；
+  // 「所有数据」按游标补全，总数未知时如实写）。
+  const [genSelAll, setGenSelAll] = useState(false);
+  const [genSelAllBusy, setGenSelAllBusy] = useState(false);
+  const genSelAllRef = useRef(false);
   const [busy, setBusy] = useState(false);
 
   async function createBlank(): Promise<void> {
@@ -405,6 +440,7 @@ function ScenesWorkbench() {
 
   async function openGen(): Promise<void> {
     setGen(true); setGenName(""); setGenTags([]); setCaseSel([]);
+    genSelAllRef.current = false; setGenSelAll(false);
     // 复位必须排在 await 之前：重开弹窗若先渲染上一轮的 verdict，就是拿上一次请求
     // 的结论给这一次定罪（同文件环境弹窗的教训，:294 注释）。
     setCasesError(null); setCasesHasMore(false); setCasesFetched(0);
@@ -418,6 +454,36 @@ function ScenesWorkbench() {
       // silent 下这里没有 toast 兜底：不说出口，空表就会替它说「项目里还没有接口用例」
       setCases([]); setCasesFetched(0);
       setCasesError(e instanceof ApiErr ? e.message : "接口用例请求失败");
+    }
+  }
+
+  /** D398：只选当前已加载的候选（MS 的「选择可见数据」） */
+  function pickVisibleCases(on: boolean): void {
+    genSelAllRef.current = false;
+    setGenSelAll(false);
+    setCaseSel(on ? cases.map((c) => c.id) : []);
+  }
+  /** D398：按游标翻完 /api-cases 的全部候选（滤掉回收站），上限 500 */
+  async function selectAllCases(): Promise<void> {
+    setGenSelAllBusy(true);
+    try {
+      const { ids, truncated } = await fetchAllIdsByCursor(
+        async (cursor) => {
+          const r = await get<Page<CaseRow>>("/api-cases?project_id=" + encodeURIComponent(pid)
+            + "&size=200" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""), { silent: true });
+          return { items: r.items.filter((c) => c.status === "normal"), next_cursor: r.next_cursor ?? null };
+        },
+        (c) => c.id,
+      );
+      genSelAllRef.current = true;
+      setGenSelAll(true);
+      setCaseSel(ids);
+      if (truncated) message.warning("一次最多全选 " + MAX_SELECT_ALL + " 条，请先去接口管理缩小范围");
+      else message.success("已选择当前项目下的 " + ids.length + " 条接口用例");
+    } catch {
+      message.error("全选失败：没有取完项目下的接口用例，请重试");
+    } finally {
+      setGenSelAllBusy(false);
     }
   }
 
@@ -748,17 +814,28 @@ function ScenesWorkbench() {
     return sel.length > 0 && missing.length > 0 ? missing : null;
   }, [selAll, sel, rows, runEnvId]);
 
-  async function submitBatchRun(): Promise<void> {
+  /** B7：可恢复的批量回收给 8 秒撤销（走真实 batch-restore，不做前端假回滚）。 */
+  async function undoBatchDelete(ids: string[]): Promise<void> {
+    try {
+      await sceneApi.batchRestore({ project_id: pid, scenario_ids: ids });
+      message.success("已撤销回收");
+      await load();
+    } catch { /* client 已 toast */ }
+  }
+
+  async function submitBatchRun(ids: string[] = sel, envId: string | null = runEnvId): Promise<void> {
     setBusy(true);
     try {
       // D258：一次请求投递整批。预检（存在/状态/重复/环境可解析）全有或全无；
       // 投递本身逐条 commit，broker 中途挂掉时回包用 failed[] 如实说明——
       // 所以提示不能只说勾选数，必须说「已入队几个」并点出没投递的那几条。
-      const r = await sceneApi.batchRun({ project_id: pid, scenario_ids: sel, env_id: runEnvId });
+      const r = await sceneApi.batchRun({ project_id: pid, scenario_ids: ids, env_id: envId });
       const n = r.run_ids.length;
       if (r.failed.length === 0) {
+        setRunRetry(null);
         message.success("已入队 " + n + " 个执行，进度看报告中心");
       } else {
+        setRunRetry({ ids: r.failed.map((f) => f.scenario_id), envId });
         message.warning("已入队 " + n + " 个，" + r.failed.length + " 个没投递成功："
           + r.failed.map((f) => f.message).join("；"));
       }
@@ -789,9 +866,11 @@ function ScenesWorkbench() {
     setNewMenuOpen(false);
     if (key === "blank") { setBlank(true); setBlankName(""); setBlankPrio("P2"); setBlankTags([]); }
     if (key === "gen") void openGen();
-    // 1F T6 哨兵翻真：此前是 Modal.info 说明占位（「1F 开放」），1F 落地后改跳试验台。
-    // bench 挂载即把当前项目（auth store）预选进项目选择器，不需要额外传参。
-    if (key === "pilot") nav("/bench");
+    // 1F T6 哨兵翻真：此前是 Modal.info 说明占位（「1F 开放」），1F 落地后给的是真出口。
+    // 2026-12-04 悬浮窗改版：出口从「跳到 /bench 路由」换成把 Pilot 的悬浮窗打开——没有草稿
+    // 要递，所以只开窗、一个字都不预填。bench 住进全局悬浮窗后项目就跟着顶栏走（store 的
+    // syncAuthProject），不需要额外传参；场景页和这个新建弹窗都不被这次点击换掉。
+    if (key === "pilot") usePilot.getState().openWindow();
   }
 
   /** 打开（或切到）一个场景页签：同一场景重复点只切页签，不新开第二个实例。 */
@@ -837,6 +916,7 @@ function ScenesWorkbench() {
         onChanged={() => void load()}
         canManage={canModDelete} canCreate={canModCreate}
         apiBase="/scenario-modules" allLabel="全部场景" noun="场景"
+            totalCount={total}
         // 树与列表在同一把 Promise.all 里，失败时两边一起停：不传给树的话，
         // 回收站视图会在「没取到」时画一句「回收站是空的」。
         loadError={loadError}
@@ -897,20 +977,24 @@ function ScenesWorkbench() {
             参数、并存不互相替代（接口页 D47-b 步4b 已定同款口径）。 */}
         <ListToolbar
           projectId={pid} viewType="scenario"
+            scopeTitle={inRecycled ? "场景回收站" : "场景"}
           filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
           valueOptions={filterValueOptions}
           allColumns={SCENARIO_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView={can(perms, "search:view:create")}
           canDeleteView={can(perms, "search:view:delete")}
           filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
-          filters={(<>
-            {/* 左段 = 影响「看到什么」：关键词 / 标签 / 版本 / 视图轴「我关注的」。
-                此前这四件全塞在 extra 里，与动作同段右对齐——窄屏上按钮会跑到筛选框前面。
-                不包 <Space>：.tp-filterbar-main 自带 gap:8 + wrap。 */}
-            <Input.Search data-testid="scene-search" allowClear style={{ width: 180 }}
+          /* 名称搜索常驻可见（不放 filters 槽）：搜索是常用动作，藏进「筛选」弹层等于没有。 */
+          lead={(
+            <Input.Search data-testid="scene-search" allowClear style={{ width: 200 }}
               placeholder="搜索场景名" value={qText}
               onChange={(e) => setQText(e.target.value)}
               onSearch={(v) => patchFilters({ kw: v.trim() })} />
+          )}
+          filters={(<>
+            {/* 左段 = 影响「看到什么」：标签 / 版本 / 视图轴「我关注的」。
+                此前这些全塞在 extra 里，与动作同段右对齐——窄屏上按钮会跑到筛选框前面。
+                不包 <Space>：.tp-filterbar-main 自带 gap:8 + wrap。 */}
             <Input.Search data-testid="scene-tags-filter" allowClear style={{ width: 160 }}
               placeholder="标签（精确）" value={tagText}
               onChange={(e) => setTagText(e.target.value)}
@@ -963,28 +1047,21 @@ function ScenesWorkbench() {
           </>)}
         />
         {sel.length > 0 && !inRecycled && (
-          <div data-testid="scene-batch-bar" style={{ marginBottom: 8 }}>
-            <Space wrap>
-              <Typography.Text>
-                {selAll ? "已全选当前筛选下 " : "已选 "}{sel.length} 项
-              </Typography.Text>
-              {/* 执行(选环境)：D70 真入口，D258 起一次 /scenario-batch-run 投递整批
-                  （预检全有或全无，回包 failed[] 如实分账）。无 scenario:run 时不渲染
-                  （按钮级权限点隐藏而非禁用，§11.5.1/D47 口径）。 */}
+          <BulkBar testId="scene-batch-bar" count={sel.length} scope={selAll ? "all" : "page"}
+            pageLabel={<>已选 {sel.length} 项</>}
+            allLabel={<>已全选当前筛选下 {sel.length} 项</>}
+            onClear={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}
+            actions={(<>
               {canRun && (
                 <Button size="small" data-testid="scene-batch-run" loading={busy}
                   onClick={() => void openRunModal()}>执行</Button>
               )}
               {canUpdate && <Button size="small" data-testid="scene-batch-move" onClick={() => { setMove(true); setMoveTarget(null); }}>移动</Button>}
               {canUpdate && <Button size="small" data-testid="scene-batch-copy" loading={busy} onClick={() => void batchDuplicate()}>复制</Button>}
-              {/* D261：跨项目复制。与「复制」并列但落点在别的项目，环境/模块不跟随。 */}
               {canUpdate && (
                 <Button size="small" data-testid="scene-batch-copy-to" loading={busy}
                   onClick={() => void openCopyTo()}>复制到项目</Button>
               )}
-              {/* 导出（D74）：位置照蓝图批量条 [移动][复制][导出][回收站]，权限 scenario:read
-                  （与后端 scenario_export 的 perm 同源；无读位时隐藏而非禁用，§11.5.1/D47）。
-                  导出选中：ids 原样带进 /scenario-export，勾 3 条绝不悄悄变全量（同 api.tsx 口径）。 */}
               {canRead && (
                 <Button size="small" icon={<ExportOutlined />} data-testid="scene-batch-export" loading={exporting}
                   onClick={() => void exportSelected()}>导出</Button>
@@ -992,38 +1069,52 @@ function ScenesWorkbench() {
               {canDelete && (
                 <Button size="small" danger data-testid="scene-batch-del" onClick={() => {
                   Modal.confirm({
-      centered: true,
+                    centered: true,
                     title: "把选中的 " + sel.length + " 个场景放入回收站？",
                     content: "进入回收站后可恢复；报告与运行记录不受影响。"
                       + "全有或全无：只要有一个已在回收站，整批都不会删。",
                     okText: "放入回收站", okButtonProps: { danger: true, "data-testid": "scene-del-ok" }, cancelText: "取消",
                     onOk: async () => {
+                      const ids = sel.slice();
                       try {
-                        await sceneApi.batchDelete({ project_id: pid, scenario_ids: sel });
-                        message.success("已放入回收站");
+                        await sceneApi.batchDelete({ project_id: pid, scenario_ids: ids });
+                        message.open({
+                          type: "success", duration: 8,
+                          content: (<span>已放入回收站
+                            <Button type="link" size="small" data-testid="scene-undo-delete"
+                              onClick={() => void undoBatchDelete(ids)}>撤销</Button>
+                          </span>),
+                        });
                         await load();
                       } catch { /* toast */ }
                     },
                   });
                 }}>回收站</Button>
               )}
-            </Space>
-          </div>
+            </>)} />
         )}
         {/* 刻意不给 ×：与 api.tsx 同口径——关掉这条会把「场景没取到」擦成「还没有场景，
             点右上角新建」，还能让脚注失去「这一屏是失败态」的唯一记号。 */}
+        {runRetry && (
+          <Alert type="warning" showIcon closable data-testid="scene-run-retry"
+            style={{ marginBottom: 12 }}
+            message={`${runRetry.ids.length} 个场景没投递成功`}
+            description="其余已入队。可以只重试没投递成功的这几条。"
+            action={<Button size="small" data-testid="scene-run-retry-btn" loading={busy}
+              onClick={() => void submitBatchRun(runRetry.ids, runRetry.envId)}>重试失败项</Button>}
+            onClose={() => setRunRetry(null)} />
+        )}
         {loadError && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="scene-load-error"
             message="场景列表加载失败" description={loadError} />
         )}
         </div>
         {sel.length > 0 && inRecycled && canUpdate && (
-          <div data-testid="scene-batch-bar-recycled" style={{ marginBottom: 8 }}>
-            <Space wrap>
-              <Typography.Text>
-                {selAll ? "已全选当前筛选下 " : "已选 "}{sel.length} 项
-              </Typography.Text>
-              {/* D255：回收站批量恢复。全有或全无的判据在后端，前端只负责说清方向。 */}
+          <BulkBar testId="scene-batch-bar-recycled" count={sel.length} scope={selAll ? "all" : "page"}
+            pageLabel={<>已选 {sel.length} 项</>}
+            allLabel={<>已全选当前筛选下 {sel.length} 项</>}
+            onClear={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}
+            actions={(<>
               <Button size="small" type="primary" data-testid="scene-batch-restore"
                 loading={restoring} onClick={() => {
                   Modal.confirm({
@@ -1052,8 +1143,7 @@ function ScenesWorkbench() {
                   批量彻底删除
                 </Button>
               )}
-            </Space>
-          </div>
+            </>)} />
         )}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           className="tp-inpanel"
@@ -1073,27 +1163,22 @@ function ScenesWorkbench() {
             ),
           } : undefined}
           locale={{ emptyText: loadError ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="场景列表没取到，以上方的加载失败提示为准" />
+            <EmptyState variant="error" title="场景列表没取到" desc="以上方的加载失败提示为准。"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-              // 「点右上角新建」是句指路，而右上角那枚钮在 canCreate && !inRecycled
-              // 双闸圈住：无 scenario:create 的人照着空态去点，点的是一个根本没渲染的按钮
-              // （规则④：同棵树里藏起来的把手不许在文案里许诺）。同口径已交付两份
-              // （uiCases.tsx:183-184 / adbCases.tsx:148-149），本页是第三个站点。
-              // D47-b 步5b：表渲染的就是服务端筛后的当前页，空表只说明「当前条件下后端
-              // 没给行」。归因读的全是**已提交**的筛选（kw 不是 qText）——输入框里没敲
-              // 回车的那半截关键词不许替用户背锅（D134 的归因链、api.tsx 步4b 同口径）。
-              description={shownRecycled ? "回收站是空的"
-                : kw.trim() ? "没有匹配的场景，换个关键词试试"
-                  : followedOnly ? "没有你关注的场景（点行名旁边的星关注一个）"
-                    : moduleId ? "这个模块下没有场景（换个模块或看「未分类」）"
-                      : canCreate ? "还没有场景，点右上角新建" : "还没有场景（你没有新建权限）"} />
+            <EmptyState
+              variant={kw.trim() || moduleId || !isFilterEmpty(advFilter) ? "filtered" : "first"}
+              title={kw.trim() ? "没有匹配的场景，换个关键词试试"
+                : moduleId ? "这个模块下没有场景（换个模块或看「未分类」）"
+                : shownRecycled ? "回收站是空的"
+                : canCreate ? "还没有场景，点右上角新建"
+                : "还没有场景（你没有新建权限）"} />
           ) }}
           columns={applyColumnPrefs([
-            { key: "name", title: "名称", dataIndex: "name", width: 200, render: (v: string, r) => (
+            { key: "name", title: "名称", dataIndex: "name", width: 300, fixed: "left", render: (v: string, r) => (
               <Space size={4}>
-                <span data-testid="scene-row-name">{v}</span>
+                <CellMain title={v} sub={`${r.step_count} 步`}
+                  main={<span data-testid="scene-row-name">{v}</span>} />
                 {/* D333：回收站里的行也画星——回收站列表照样带 followed，星必须是摘得掉的
                     （后端 scenario_follow/unfollow 因此刻意不判回收站，理由写在服务函数里）。
                     权限按 scenario:update：关注是写副作用，不借读位。 */}
@@ -1108,16 +1193,16 @@ function ScenesWorkbench() {
               </Space>) },
             // D292：MS 场景列表补列。ID 是机器标识，短显 + 全文 tooltip；版本是乐观锁计数；
             // 通过率无终态画「—」（0% 是结论，不是没结论）。
-            { title: "ID", key: "id", width: 100, render: (_, r) => (
+            { title: "ID", key: "id", width: 100, defaultHidden: true, render: (_, r) => (
               <Tooltip title={r.id}><Typography.Text className="tp-text-sm" type="secondary"
                 data-testid={"scene-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text></Tooltip>) },
-            { title: "版本", key: "version", width: 70, render: (_, r) => (
+            { title: "版本", key: "version", width: 64, render: (_, r) => (
               <Tag data-testid={"scene-version-" + r.id}>v{r.version}</Tag>) },
-            { title: "创建人", key: "creator", width: 100, render: (_, r) => (
+            { title: "创建人", key: "creator", width: 100, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-creator-" + r.id}>{r.created_by_name ?? "—"}</span>) },
-            { title: "运行环境", key: "env", width: 110, render: (_, r) => (
+            { title: "运行环境", key: "env", width: 110, defaultHidden: true, render: (_, r) => (
               <span data-testid={"scene-env-" + r.id}>{r.env_name ?? "—"}</span>) },
-            { title: "通过率", key: "pass", width: 80, render: (_, r) => (
+            { title: "通过率", key: "pass", width: 88, render: (_, r) => (
               <span data-testid={"scene-pass-" + r.id}>
                 {r.pass_rate == null ? "—" : ratePct(r.pass_rate)}</span>) },
             // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
@@ -1138,13 +1223,13 @@ function ScenesWorkbench() {
                     {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
                   </Typography.Text>) : <span>—</span>) },
             ] : []),
-            { title: "模块", key: "mod", width: 120, render: (_, r) => (
+            { title: "模块", key: "mod", width: 120, defaultHidden: true, render: (_, r) => (
               r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
                 : <Typography.Text type="secondary">—</Typography.Text>) },
-            { title: "优先级", dataIndex: "priority", key: "prio", width: 80, render: (v: string) => (
+            { title: "优先级", dataIndex: "priority", key: "prio", width: 80, defaultHidden: true, render: (v: string) => (
               <Tag data-testid={"scene-prio-" + v} color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
             // D284：标签列最多画两枚 + 「+N」（Tooltip 给全量）；空画「—」不画空 Tag。
-            { title: "标签", key: "tags", width: 150, render: (_, r) => {
+            { title: "标签", key: "tags", width: 150, defaultHidden: true, render: (_, r) => {
               const ts = r.tags ?? [];
               if (!ts.length) return (
                 <Typography.Text type="secondary" data-testid={"scene-tags-" + r.id}>—</Typography.Text>
@@ -1165,71 +1250,50 @@ function ScenesWorkbench() {
               // 调试也不回写（T11 裁定①）——正在跑的那次此刻不反映在这里。表头只写「最近结果」
               // 时读的人会拿它当实时状态（D178 裁 ①：口径改准，不开 start 侧回写）。
               <Tooltip title="最近一次真执行的终态（不含调试，也不反映正在跑的那次）">最近结果</Tooltip>
-            ), key: "run", width: 100, render: (_, r) => <RunDot status={r.last_run_status} /> },
-            { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, render: (v: number) => (
+            ), key: "run", width: 96, render: (_, r) => <RunDot status={r.last_run_status} /> },
+            { title: "步骤数", dataIndex: "step_count", key: "steps", width: 76, defaultHidden: true, render: (v: number) => (
               <span data-testid="scene-steps">{v}</span>) },
             { title: (
               <Tooltip title="单场景的定时绑定看场景编辑器右栏；列表行不反查——GET /schedule-tasks 是项目级分页列表，逐行对照不是这里能如实给的">定时</Tooltip>
-            ), key: "cron", width: 64, render: () => (
+            ), key: "cron", width: 64, defaultHidden: true, render: () => (
               <Typography.Text type="secondary" data-testid="scene-cron">-</Typography.Text>) },
-            { title: "负责人", key: "owner", width: 96, render: (_, r) => (
-              <span>{ownerLabel(r.owner_id, members)}</span>) },
-            { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
+            ...(narrowCols ? [] : [{ title: "负责人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
+              <span>{ownerLabel(r.owner_id, members)}</span>) }]),
+            ...(narrowCols ? [] : [{ title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
               // 分钟级（列宽 150 装不下秒），换算走 shared/timefmt：
               // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）。
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-updated">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
+              </Typography.Text>) }]),
             // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
-            { title: "创建时间", key: "created", width: 150, render: (_, r) => (
+            { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_, r) => (
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
                 {fmtTime(r.created_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: "", key: "ops", width: 150, render: (_, r) => (
-              // D180：行身份逐行认 r.status，不认视图旗标——视图翻转与 refetch 之间那截窗口里
-              // （以及取数一直失败期间）屏上还是活行，「彻底删除」长到活行上不是样式错，
-              // 是给用户一个物理删除活场景的按钮。权限位分工不动（canUpdate/canDelete）。
-              r.status === "recycled"
-                ? (
-                  <Space size={4}>
-                    {canUpdate && (
-                      <Button size="small" icon={<UndoOutlined />} data-testid="scene-restore"
-                        onClick={() => void restoreOne(r)}>恢复</Button>
-                    )}
-                    {canDelete && (
-                      <Button size="small" danger data-testid="scene-purge"
-                        onClick={() => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); }}>
-                        彻底删除
-                      </Button>
-                    )}
-                  </Space>
-                )
-                : (
-                  <Space size={4}>
-                    {/* 画布路由 #/scene/:id 随 T19 落地：入口从此处直达编辑器 */}
-                    <Button size="small" type="link" data-testid="scene-open-canvas"
-                      onClick={() => openScene(r)}>打开画布</Button>
-                    {/* D365：一键转压测——搬请求面、如实回显丢弃清单（性能域无
-                        params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。 */}
-                    {canPerfCreate && (
-                      <Button size="small" type="link" data-testid={"scene-convert-perf-" + r.id}
-                        onClick={() => void openConvert(r)}>转压测</Button>
-                    )}
-                    {canUpdate && (
-                      <Tooltip title="编辑标签">
-                        <Button size="small" type="text" icon={<EditOutlined />}
-                          data-testid="scene-tags-edit" aria-label={"编辑标签-" + r.name}
-                          onClick={() => { setTagRow(r); setTagDraft(r.tags ?? []); }} />
-                      </Tooltip>
-                    )}
-                    {canDelete && (
-                      <Tooltip title="放入回收站">
-                        <Button size="small" danger type="text" icon={<DeleteOutlined />}
-                          data-testid="scene-delete" aria-label={"删除-" + r.name} onClick={() => removeOne(r)} />
-                      </Tooltip>
-                    )}
-                  </Space>
-                )
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+              <RowActions testId="scene-row-actions"
+                primary={{ label: "打开画布", testId: "scene-open-canvas", onClick: () => openScene(r) }}
+                items={r.status === "recycled" ? [
+                  ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "scene-restore", onClick: () => void restoreOne(r) }] : []),
+                  ...(canDelete ? [{
+                    key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "scene-purge",
+                    onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); },
+                  }] : []),
+                ] : [
+                  { key: "detail", label: "详情", testId: "scene-row-open", onClick: () => openPreview(r) },
+                  ...(canPerfCreate ? [{
+                    key: "perf", label: "转压测", testId: "scene-convert-perf-" + r.id,
+                    onClick: () => void openConvert(r),
+                  }] : []),
+                  ...(canUpdate ? [{
+                    key: "tags", label: "编辑标签", testId: "scene-tags-edit",
+                    onClick: () => { setTagRow(r); setTagDraft(r.tags ?? []); },
+                  }] : []),
+                  ...(canDelete ? [{
+                    key: "del", label: "回收", danger: true, separatorBefore: true, testId: "scene-delete",
+                    onClick: () => removeOne(r),
+                  }] : []),
+                ]} />
             ) },
           ], colPref)}
         />
@@ -1261,6 +1325,24 @@ function ScenesWorkbench() {
         </Card>
       </Col>
       {/* 新建空白场景 */}
+      <RowDetailDrawer
+        open={preview !== null}
+        onClose={closePreview}
+        testId="scene-row-detail"
+        title={preview?.name ?? ""}
+        meta={preview ? `版本 v${preview.version} · ${preview.step_count} 步` : undefined}
+        fields={preview ? [
+          { label: "通过率", value: preview.pass_rate == null ? "—" : ratePct(preview.pass_rate) },
+          { label: "最近结果", value: preview.last_run_status ?? "未运行" },
+          { label: "负责人", value: ownerLabel(preview.owner_id, members) },
+          { label: "优先级", value: preview.priority },
+          { label: "模块", value: preview.module_id ? (moduleName.get(preview.module_id) ?? "—") : "未分类" },
+          { label: "标签", value: preview.tags?.length ? preview.tags.join("、") : "—" },
+          { label: "创建人", value: preview.created_by_name ?? "—" },
+          { label: "更新时间", value: fmtTime(preview.updated_at, { seconds: false }) ?? "—" },
+        ] : []}
+      />
+
       <Modal centered open={blank} title="新建空白场景" okText="创建" cancelText="取消"
         confirmLoading={busy} data-testid="scene-blank-modal"
         okButtonProps={{ "data-testid": "scene-blank-ok" }}
@@ -1279,7 +1361,7 @@ function ScenesWorkbench() {
       </Modal>
 
       {/* 从用例生成：勾 N 个 api_case → 顺序步骤骨架（真调后端建场景） */}
-      <Modal open={gen} title="从用例生成场景" width={640} centered okText="生成" cancelText="取消"
+      <ModalShell open={gen} title="从用例生成场景" size="md" centered okText="生成" cancelText="取消"
         confirmLoading={busy} data-testid="scene-gen-modal"
         okButtonProps={{ "data-testid": "scene-gen-ok", disabled: caseSel.length === 0 }}
         onOk={() => void createFromCases()} onCancel={() => setGen(false)}>
@@ -1295,8 +1377,24 @@ function ScenesWorkbench() {
             scroll={{ y: 320 }}
             rowSelection={{
               selectedRowKeys: caseSel,
-              onChange: (ks) => setCaseSel(ks as string[]),
+              // D398：手动勾/取消 = 退出「所有数据」模式
+              onChange: (ks) => {
+                genSelAllRef.current = false; setGenSelAll(false); setCaseSel(ks as string[]);
+              },
               columnWidth: 36,
+              columnTitle: (
+                <SelectScopeTitle testIdPrefix="scene-gen"
+                  allSelected={genSelAll}
+                  pageAll={cases.length > 0 && cases.every((c) => caseSel.includes(c.id))}
+                  pageSome={cases.some((c) => caseSel.includes(c.id))}
+                  visibleCount={cases.length}
+                  // 候选只取了前 200（hasMore）时总数未知；取全了才是真的 cases.length
+                  totalCount={casesHasMore ? null : cases.length}
+                  busy={genSelAllBusy}
+                  onToggle={(on) => pickVisibleCases(on)}
+                  onPickVisible={(on) => pickVisibleCases(on)}
+                  onSelectAll={() => void selectAllCases()} />
+              ),
             }}
             // 三个病态此前塌进同一句全称判断「项目里还没有接口用例」：
             // ① silent 请求失败（403 与网络挂都可能，代码证不了是哪种，所以两种都不点名，
@@ -1305,8 +1403,8 @@ function ScenesWorkbench() {
             //    滤光即「都在回收站」是实证的）；③ next_cursor 非空 = 只取到一页 200，
             //    全称否定撑不住（规则②）。真·空列表仍走原句，别把没病也喊成有病。
             locale={{ emptyText: (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={casesError ? "接口用例没取到，不是项目里没有：刷新或重试本弹窗"
+              <EmptyState variant={casesError ? "error" : "filtered"}
+                title={casesError ? "接口用例没取到，不是项目里没有：刷新或重试本弹窗"
                   : (cases.length === 0 && casesFetched > 0)
                     ? `取到的 ${casesFetched} 条接口用例都在回收站里，先恢复或换项目`
                     : casesHasMore ? "只取到前 200 条接口用例，列表可能不全：勾不到的先去接口管理按模块找"
@@ -1321,7 +1419,7 @@ function ScenesWorkbench() {
             勾选的用例按列表顺序生成 api_case 步骤骨架，生成后可在画布上调整（画布 T19 交付）。
           </Typography.Text>
         </Space>
-      </Modal>
+      </ModalShell>
 
       {/* 批量移动到模块 */}
       <Modal centered open={move} title={"移动 " + sel.length + " 个场景到模块"} okText="移动" cancelText="取消"
@@ -1437,9 +1535,9 @@ function ScenesWorkbench() {
           </Typography.Text>
         </Space>
       </Modal>
-      <Modal centered
+      <ModalShell centered
         open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-        destroyOnHidden width={520}
+        destroyOnHidden size="sm"
         title="彻底删除场景？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "scene-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
@@ -1454,13 +1552,13 @@ function ScenesWorkbench() {
         </Typography.Paragraph>
         <Input data-testid="scene-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
 
       {/* D256：批量彻底删除——短语确认；服务端也验（confirm_word），disabled 只是提示 */}
-      <Modal centered
+      <ModalShell centered
         open={batchPurgeOpen}
         onCancel={() => { setBatchPurgeOpen(false); setBatchPurgeWord(""); }}
-        destroyOnHidden width={520}
+        destroyOnHidden size="sm"
         title="彻底删除所选场景？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "scene-batch-purge-ok",
           disabled: batchPurgeWord !== "彻底删除", loading: batchPurging }}
@@ -1476,10 +1574,10 @@ function ScenesWorkbench() {
         </Typography.Paragraph>
         <Input data-testid="scene-batch-purge-confirm" value={batchPurgeWord} autoFocus
           placeholder="彻底删除" onChange={(e) => setBatchPurgeWord(e.target.value)} />
-      </Modal>
+      </ModalShell>
 
       {/* D284：单行标签编辑（写入口；保存带行上的 version 乐观锁） */}
-      <Modal centered open={tagRow !== null} width={480} destroyOnHidden
+      <ModalShell centered open={tagRow !== null} size="sm" destroyOnHidden
         title={"编辑标签：" + (tagRow?.name ?? "")}
         okText="保存" cancelText="取消"
         okButtonProps={{ loading: tagBusy, "data-testid": "scene-tags-save" }}
@@ -1492,7 +1590,7 @@ function ScenesWorkbench() {
             标签按精确值筛选（「bug1」不会被「bug」命中）；列表页工具栏的「标签（精确）」即此值。
           </Typography.Text>
         </Space>
-      </Modal>
+      </ModalShell>
     </Row>
       </div>
       {tabs.map((t) => (

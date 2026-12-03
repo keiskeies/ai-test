@@ -15,6 +15,7 @@ import {
   Table, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -125,8 +126,7 @@ function AnalysisWorkbench() {
                 </Typography.Text>
               </div>
             ) : trend && trend.total_created === 0 && trend.total_changed === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="an-trend-empty"
-                description="窗口内没有新建或变更的用例" />
+              <EmptyState testId="an-trend-empty" variant="filtered" title="窗口内没有新建或变更的用例" />
             ) : trend ? (
               <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
                 <AnalysisTrendChart points={trend.points} />
@@ -148,8 +148,7 @@ function AnalysisWorkbench() {
                 用例数未加载（本次请求失败）——下表为空不是 0
               </Typography.Text>
             ) : buckets.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="an-count-empty"
-                description={"当前项目没有用例（" + DIM_LABELS[dim] + "）"} />
+              <EmptyState testId="an-count-empty" title={"当前项目没有用例（" + DIM_LABELS[dim] + "）"} />
             ) : (
               <Row gutter={[16, 16]}>
                 {buckets.map((b) => (
@@ -186,8 +185,7 @@ function AnalysisWorkbench() {
                 计划通过率未加载（本次请求失败）——下表为空不是 0
               </Typography.Text>
             ) : !plan || plan.points.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="an-plan-empty"
-                description="还没有计划报告快照" />
+              <EmptyState testId="an-plan-empty" title="还没有计划报告快照" />
             ) : (
               <Table<PlanTrendPoint> size="small" rowKey={(r) => r.report_id}
                 data-testid="an-plan-table"
@@ -216,8 +214,7 @@ function AnalysisWorkbench() {
                 onClick={() => setSaveOpen(true)} data-testid="an-saved-add">存当前视图</Button>
             )}>
             {reports.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} data-testid="an-saved-empty"
-                description="还没有存档（存的是查询+展示配置，不是数据）" />
+              <EmptyState testId="an-saved-empty" title="还没有存档（存的是查询+展示配置，不是数据）" />
             ) : (
               <List size="small" dataSource={reports} rowKey={(r) => r.id}
                 data-testid="an-saved-list"

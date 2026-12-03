@@ -147,6 +147,14 @@ function shownRows(): string[] {
     .map((n) => (n.getAttribute("data-testid") ?? "").replace("notify-channel-config-", ""));
 }
 
+/** 行操作合并为「发送测试 + ⋯」：编辑/删除收进菜单，要先展开才点得到（2026-12-03 §3）。
+    按行 id 反查 ⋯ 的下标，不让测试跟着 FIVE 的数组顺序走。 */
+async function openRowMenu(id: string): Promise<void> {
+  const i = shownRows().indexOf(id);
+  fireEvent.click(screen.getAllByTestId("notify-channel-row-actions-more")[i]);
+  await waitFor(() => expect(screen.getByTestId("notify-channel-edit-" + id)).not.toBeNull());
+}
+
 // 页头类型筛选（testid 挂外层 div，展开靠 .ant-select-selector 的 mousedown，同抽屉里那条手法）
 async function pickFilter(label: string): Promise<void> {
   const sel = screen.getByTestId("notify-channel-filter").querySelector(".ant-select-selector")!;
@@ -280,8 +288,9 @@ describe("渠道列表", () => {
     render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("notify-channel-config-c2")).not.toBeNull());
     expect(screen.getByTestId("notify-channel-create")).not.toBeNull();
-    expect(screen.getByTestId("notify-channel-edit-c2")).not.toBeNull();
     expect(screen.getByTestId("notify-channel-test-c2")).not.toBeNull();  // D319 那颗钮也照旧在场
+    await openRowMenu("c2");   // 编辑/删除已收进 ⋯，展开后才在 DOM 里
+    expect(screen.getByTestId("notify-channel-edit-c2")).not.toBeNull();
     expect(screen.getByTestId("notify-channel-remove-c2")).not.toBeNull();
     expect(screen.queryByTestId("notify-channel-admin-only")).toBeNull();
     // 列表 GET 照发（管理员这条路一切如旧）
@@ -660,11 +669,12 @@ function mockInUseDelete(details: Record<string, unknown>) {
   }) as unknown as typeof fetch;
 }
 
-/** 走完整删除流：行内 [删除] → Modal.confirm 二确 → 409 in_use 弹窗上屏（行 c3 企微值班群）。 */
+/** 走完整删除流：行内 ⋯ → [删除] → Modal.confirm 二确 → 409 in_use 弹窗上屏（行 c3 企微值班群）。 */
 async function openInUseModal(details: Record<string, unknown>) {
   mockInUseDelete(details);
   render(<MemoryRouter><NotifyChannelsPage /></MemoryRouter>);
-  await waitFor(() => expect(screen.getByTestId("notify-channel-remove-c3")).not.toBeNull());
+  await waitFor(() => expect(screen.getByTestId("notify-channel-config-c3")).not.toBeNull());
+  await openRowMenu("c3");
   fireEvent.click(screen.getByTestId("notify-channel-remove-c3"));
   await screen.findByText("删除渠道「企微值班群」？", { selector: ".ant-modal-confirm-title" });
   // okButtonProps 的 data-testid 会被 cloneElement 吞掉（datasets.test.tsx:224 同款口径）：

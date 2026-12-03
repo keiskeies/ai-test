@@ -22,7 +22,8 @@ import {
   Typography, message,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
-import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
 
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -43,6 +44,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import type { components } from "../api/schema";
+import ModalShell from "../ui/ModalShell";
 
 type Row = UiElementListRow;
 
@@ -413,7 +415,9 @@ function ElementsWorkbench() {
           columnPref={colPref} onColumnPrefChange={setColPref}
           canSaveView canDeleteView
           valueOptions={{ locator_type: LOCATOR_OPTIONS }}
-          filters={(
+          /* 关键词放 lead（工具栏最前、不参与折叠）：它是这一页最常用的动作，
+             排在「高级搜索/列设置」之后等于让人先掠过工具再找搜索。 */
+          lead={(
           /* 关键词是服务端契约（D47-b 步5d）：打字只动 qText（受控现值），提交才进 load
              依赖（kw）。提交口恰好三个：Enter、放大镜钮、allowClear 清空——antd 5.29 的
              Input.Search 把三条路径都汇进 onSearch。onChange 里**绝不**发请求；
@@ -483,15 +487,18 @@ function ElementsWorkbench() {
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
           rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
           locale={{ emptyText: loadError ? (
-            // 失败不许画成空（§11.7.5）：kind="error" + 真重试把手，文案逐字保留。
-            <StateView kind="error" title="元素列表没取到，以上方的加载失败提示为准"
-              action={<Button size="small" onClick={() => void load()}>重试</Button>} />
+            // 失败不许画成空（§11.7.5）：error 变体 + 真重试把手，文案逐字保留。
+            <EmptyState variant="error" title="元素列表没取到，以上方的加载失败提示为准"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <StateView
+            <EmptyState
+              // 归因读真实筛选态（规范 §6.5，口径同 api.tsx:1302）：关键词/模块/高级条件
+              // 任一条在场就是「筛空」，不是「还没有」。
               // D47-b 步5d：表渲染的就是服务端筛后的当前页，空表只说明「当前条件下后端
               // 没给行」。归因读的全是**已提交**的筛选（kw 不是 qText）——输入框里没敲
               // 回车的那半截关键词不许替用户背锅；旧「rows.length 还有行→怪筛选」那条腿
               // 随本地过滤一起退役（rows 本身就是筛后的）。（scenes.tsx 步5b 同口径）
+              variant={kw.trim() || moduleId || !isFilterEmpty(advFilter) ? "filtered" : "first"}
               title={shownRecycled ? "回收站是空的"
                 : kw.trim() ? "没有匹配的元素，换个关键词试试"
                   : moduleId ? "该模块下还没有元素"
@@ -534,11 +541,20 @@ function ElementsWorkbench() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: "", key: "ops", width: 150, render: (_, r) => (
-              // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
-              // 绝不落到正常行上；回收行也不给正常视图的回收入口。权限位不动。
+            // 行操作（规范 §3.1）：两个动作以上的行合并成「主操作 + ⋯」，危险项进菜单置底；
+            // 只有一个动作的行不套 ⋯（§3.1：单动作列保持原样），所以这里逐行按权限数动作。
+            // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
+            // 绝不落到正常行上；回收行也不给正常视图的回收入口。权限位不动。
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
               r.status === "recycled"
-                ? (
+                ? (canUpdate && canDelete ? (
+                  <RowActions testId="ui-element-row-actions"
+                    primary={{ label: "恢复", testId: "ui-element-restore",
+                      onClick: () => void restoreOne(r) }}
+                    items={[{ key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
+                      testId: "ui-element-purge",
+                      onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); } }]} />
+                ) : (
                   <Space size={4}>
                     {canUpdate && (
                       <Button size="small" icon={<UndoOutlined />} data-testid="ui-element-restore"
@@ -551,8 +567,13 @@ function ElementsWorkbench() {
                       </Button>
                     )}
                   </Space>
-                )
-                : (
+                ))
+                : (canUpdate && canDelete ? (
+                  <RowActions testId="ui-element-row-actions"
+                    primary={{ label: "编辑", testId: "ui-element-edit", onClick: () => openEdit(r) }}
+                    items={[{ key: "del", label: "回收", danger: true, separatorBefore: true,
+                      testId: "ui-element-delete", onClick: () => removeOne(r) }]} />
+                ) : (
                   <Space size={4}>
                     {/* D120：编辑入口按 canUpdate 隐藏不是禁用；回收行不给（后端对回收行
                         PATCH 直接 404）。回收钮仍只在 canDelete 时出现——两个把手各自跟位。 */}
@@ -568,7 +589,7 @@ function ElementsWorkbench() {
                       </Tooltip>
                     )}
                   </Space>
-                )
+                ))
             ) },
           ], colPref)}
         />
@@ -661,10 +682,10 @@ function ElementsWorkbench() {
       {/* 引用硬拦（R106；D120 起编辑改定位器同路复用）：details.cases 原样列出来，一个都不藏——
           除非调用方没有 ui:case:read（details_hidden），那也得说清「数量照报、名字不说」。
           标题/首句按入口措辞：清单本体（ui-element-refs / ui-element-ref-case）三个入口共用。 */}
-      <Modal centered open={refs !== null}
+      <ModalShell centered open={refs !== null}
         title={refs?.reason === "locator" ? "改定位器被拦截：还有 UI 用例在用这个元素"
           : "删除被拦截：还有 UI 用例在用这个元素"}
-        okText="知道了" cancelButtonProps={{ style: { display: "none" } }} width={560}
+        okText="知道了" cancelButtonProps={{ style: { display: "none" } }} size="md"
         okButtonProps={{ "data-testid": "ui-element-refs-ok" }}
         onOk={() => setRefs(null)} onCancel={() => setRefs(null)}>
         <div data-testid="ui-element-refs">
@@ -692,12 +713,12 @@ function ElementsWorkbench() {
             </ul>
           )}
         </div>
-      </Modal>
+      </ModalShell>
 
       {/* 彻底删除：不可逆，输名确认（与 1A/1B 回收站手感一致；服务端同样硬校验） */}
-      <Modal centered
+      <ModalShell centered
         open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
-        destroyOnHidden width={520}
+        destroyOnHidden size="sm"
         title="彻底删除元素？" okText="我已确认，彻底删除" cancelText="取消"
         okButtonProps={{ danger: true, "data-testid": "ui-element-purge-ok",
           disabled: purgeName !== (purge?.name ?? ""), loading: purging }}
@@ -716,7 +737,7 @@ function ElementsWorkbench() {
         </Typography.Paragraph>
         <Input data-testid="ui-element-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
-      </Modal>
+      </ModalShell>
     </Row>
     </div>
   );

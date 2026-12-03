@@ -2,7 +2,7 @@
 // 个人面不按项目角色门控；API Key 明文只在创建时显示一次。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Modal, Select, Space, Statistic, Table, Tag, Typography, message,
+  Alert, Button, Input, Select, Space, Statistic, Table, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
@@ -12,9 +12,11 @@ import {
   type ApiKey, type Profile, type RecentProject,
 } from "../api/personal";
 import PageHead from "../ui/PageHead";
+import EmptyState from "../ui/EmptyState";
 import { fmtTime } from "../shared/timefmt";
 import { useTheme } from "../ui/themeMode";
 import type { ThemePref } from "../ui/themeMode";
+import ModalShell from "../ui/ModalShell";
 
 export default function MePage() {
   const { user, refreshProject } = useAuth();
@@ -27,6 +29,9 @@ export default function MePage() {
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  // 取数失败与「保存资料失败」共用 err 这一条横幅，但空态不能跟着一起改口：
+  // Key 表说「没取到」必须只在真的没取到时说（规范 §6.5 归因要读对来源）。
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [keyOpen, setKeyOpen] = useState(false);
@@ -43,9 +48,10 @@ export default function MePage() {
       ]);
       setProfile(p); setName(p.name); setEmail(p.email ?? "");
       setAssets(a.counts); setProjects(r.items); setKeys(k.items);
-      setErr(null);
+      setErr(null); setLoadFailed(false);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "个人中心加载失败");
+      setLoadFailed(true);
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -122,7 +128,9 @@ export default function MePage() {
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Typography.Title level={5} style={{ marginTop: 0 }}>最近项目</Typography.Title>
-        {projects.length === 0 ? <Typography.Text type="secondary">还没有加入项目</Typography.Text> : (
+        {projects.length === 0
+          ? <EmptyState compact title="还没有加入项目" />
+          : (
           <Space direction="vertical" size={4}>
             {projects.map((p) => (
               <Space key={p.id} size={8}>
@@ -144,7 +152,8 @@ export default function MePage() {
             onClick={() => setKeyOpen(true)}>签发 Key</Button>
         </Space>
         <Table rowKey="id" size="small" pagination={false} dataSource={keys}
-          locale={{ emptyText: "还没有 API Key" }}
+          locale={{ emptyText: <EmptyState variant={loadFailed ? "error" : "first"}
+            title={loadFailed ? "API Key 没取到，以上方的错误提示为准" : "还没有 API Key"} /> }}
           columns={[
             { title: "名称", dataIndex: "name" },
             { title: "前缀", dataIndex: "prefix", width: 150, render: (v: string) => <Typography.Text code>{v}…</Typography.Text> },
@@ -163,7 +172,7 @@ export default function MePage() {
           ]} />
       </div>
 
-      <Modal open={keyOpen} onCancel={() => setKeyOpen(false)} centered width={520}
+      <ModalShell open={keyOpen} onCancel={() => setKeyOpen(false)} centered size="sm"
         title="签发 API Key" okText="签发" cancelText="取消"
         okButtonProps={{ loading: keyBusy, "data-testid": "me-key-ok" }} onOk={() => void createKey()}>
         <Space direction="vertical" size={10} style={{ width: "100%" }}>
@@ -171,9 +180,9 @@ export default function MePage() {
           <Input type="datetime-local" value={keyExpires} onChange={(e) => setKeyExpires(e.target.value)} />
           <Typography.Text type="secondary" className="tp-text-sm">不填过期时间 = 永不过期；明文只在签发后显示一次。</Typography.Text>
         </Space>
-      </Modal>
+      </ModalShell>
 
-      <Modal open={createdKey !== null} onCancel={() => setCreatedKey(null)} centered width={620}
+      <ModalShell open={createdKey !== null} onCancel={() => setCreatedKey(null)} centered size="md"
         title="API Key 已签发（只显示这一次）" footer={(
           <Button onClick={() => { void navigator.clipboard?.writeText(createdKey ?? ""); message.success("已复制"); }}>
             复制
@@ -183,7 +192,7 @@ export default function MePage() {
         <Typography.Paragraph code copyable={{ text: createdKey ?? "" }} data-testid="me-key-plain">
           {createdKey}
         </Typography.Paragraph>
-      </Modal>
+      </ModalShell>
     </div>
   );
 }

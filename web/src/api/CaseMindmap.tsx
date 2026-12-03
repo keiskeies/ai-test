@@ -15,6 +15,7 @@ import type { TreeProps } from "antd";
 import { Button, Dropdown, Empty, Input, Modal, Tag, Tooltip, Tree, Typography, message } from "antd";
 import type { DataNode } from "antd/es/tree";
 import { MoreOutlined, PlusOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
 import { functionalApi, functionalMinderApi } from "../api/functional";
 import type { MinderCase, MinderNode, MinderTree } from "../api/functional";
 
@@ -345,7 +346,7 @@ export default function CaseMindmap({ projectId, canEdit, onOpenCase, data: exte
         <Typography.Text type="danger" className="tp-text-sm" data-testid="minder-error">{err}</Typography.Text>
       )}
       {!err && tree && treeData.length === 0 ? (
-        <Empty description="还没有模块或用例" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        <EmptyState title="还没有模块或用例" />
       ) : (
         <Tree
           blockNode

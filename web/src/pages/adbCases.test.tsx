@@ -111,11 +111,32 @@ function mockBackend(pages: { normal: AdbCaseOut[]; recycled: AdbCaseOut[]; tota
 
 beforeEach(() => {
   cleanup();
+  // Modal.confirm 静态弹窗挂在 body 的独立 root 上，cleanup 管不到；RowActions 的 ⋯
+  // 菜单同理（antd 默认不销毁展开过的浮层），不清就会带着 adb-case-del 串进下一用例。
+  Modal.destroyAll();
+  document.querySelectorAll(".ant-modal-root, .ant-dropdown").forEach((n) => n.remove());
+  // 2026-12-03 交互规范 §7：负责人/更新时间默认收进「更多列」。本文件要验这两列的渲染
+  // （负责人查名），显式写一份「全不隐藏」的列偏好；D217 那条列设置用例自己 clear。
+  localStorage.setItem("tp.listCols.adb_case", JSON.stringify({ hidden: [] }));
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
+
+/**
+ * 行操作合并为「打开 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开菜单。
+ * waitFor 里点：切回收站那一格屏上还是旧行，直接点 index 会点开旧行的菜单 → 假红。
+ */
+async function openRowMenu(index = 0, expectId = "adb-case-del"): Promise<void> {
+  await waitFor(() => {
+    if (screen.queryByTestId(expectId)) return; // 上一轮已点开
+    const more = screen.getAllByTestId("adb-case-row-actions-more");
+    expect(more.length).toBeGreaterThan(index);
+    fireEvent.click(more[index] as HTMLElement);
+    expect(screen.getByTestId(expectId)).toBeTruthy();
+  });
+}
 
 describe("ADB 用例列表", () => {
   it("默认设备列两态 + 负责人查名 + 最近结果词表；页标题契约", async () => {
@@ -169,7 +190,7 @@ describe("ADB 用例列表", () => {
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("adb-case-recycled")).not.toBeNull());
     fireEvent.click(screen.getByTestId("adb-case-recycled"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-c9")).not.toBeNull());
+    await openRowMenu(0, "adb-case-restore-c9");
     expect(screen.getByTestId("adb-case-purge-c9")).not.toBeNull();
 
     // 打开彻底删除：名字没输对之前「我已确认」按钮必须 disabled
@@ -199,7 +220,7 @@ describe("ADB 用例列表", () => {
     expect(document.body.textContent).not.toContain("回收的老王");
 
     fireEvent.click(screen.getByTestId("adb-case-recycled"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-c9")).not.toBeNull());
+    await openRowMenu(0, "adb-case-restore-c9");
     // 回收站视图：人名来自 updated_by_name（不是 id 的切片/变形），时间换算成东八区
     expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
     expect(screen.getByTestId("adb-case-row-delat").textContent).toBe("2026-11-16 10:00");
@@ -371,7 +392,7 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
     const q = await lastQuery(before);
     expect(q.get("recycled")).toBe("true");
     expect(q.get("current")).toBe("1");
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-z9")).not.toBeNull());
+    await openRowMenu(0, "adb-case-restore-z9");
     expect(rowKeys()).toEqual(["z9"]); // 回收集按 current=1 切出来就是这一行
   });
 
@@ -467,17 +488,19 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     await waitFor(() => expect(ctl.recycledGets()).toBe(1));
     expect(screen.queryByTestId("adb-case-row-deleter")).toBeNull();
     expect(screen.queryByTestId("adb-case-row-delat")).toBeNull();
-    expect(screen.queryByTestId("adb-case-purge-c1")).toBeNull();
-    expect(screen.queryByTestId("adb-case-restore-c1")).toBeNull();
     // 「删除人」列头整组不在（不是渲染了空单元格）
     expect(document.body.textContent).not.toContain("删除人");
     expect(document.body.textContent).not.toContain("最后编辑的老王");
     expect(document.body.textContent).not.toContain("回收站视图");
-    // 活行拿的是正常视图的删除入口（负断言的正对照：操作列在场且是删除）
+    // 活行拿的是正常视图的删除入口（负断言的正对照：操作列在场且是删除）。
+    // 菜单是 portal，先展开再负向断言——「没展开」不算「这一行没有回收行动作」。
+    await openRowMenu(0);
     expect(screen.getByTestId("adb-case-del")).not.toBeNull();
+    expect(screen.queryByTestId("adb-case-purge-c1")).toBeNull();
+    expect(screen.queryByTestId("adb-case-restore-c1")).toBeNull();
     // 放行：同一段查询此刻必须查得到——负断言不长在永不渲染的分支上
     ctl.release();
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-c9")).not.toBeNull());
+    await openRowMenu(0, "adb-case-restore-c9");
     expect(screen.getByTestId("adb-case-row-deleter")).not.toBeNull();
   });
 
@@ -503,7 +526,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
     fireEvent.click(screen.getByTestId("adb-case-recycled"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-c9")).not.toBeNull());
+    await openRowMenu(0, "adb-case-restore-c9");
     expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
     expect(screen.getByTestId("adb-case-row-delat").textContent).toBe("2026-11-16 10:00");
     expect(document.body.textContent).not.toContain("u-deleter-uuid");
@@ -515,16 +538,19 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
     fireEvent.click(screen.getByTestId("adb-case-recycled"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-restore-c9")).not.toBeNull());
-    expect(screen.getByTestId("adb-case-purge-c9")).not.toBeNull();
-    expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
-    // 混进来的活行：删除人/删除时间格是空的（列头在但不给它编「删除人」），操作列
-    // 只有正常视图那个「删除」，没有恢复/彻底删除
-    expect(screen.getAllByTestId("adb-case-row-deleter")).toHaveLength(1);
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(2));
+    // 混进来的活行（第二行）：删除人/删除时间格是空的（列头在但不给它编「删除人」），
+    // ⋯ 里只有正常视图那个「删除」，没有恢复/彻底删除。先展开它这份，负断言才不是
+    // 长在「菜单还没打开」上。
+    await openRowMenu(1);
     expect(screen.queryByTestId("adb-case-purge-c8")).toBeNull();
     expect(screen.queryByTestId("adb-case-restore-c8")).toBeNull();
+    expect(screen.getAllByTestId("adb-case-row-deleter")).toHaveLength(1);
+    // 真回收行（第一行）：恢复 + 彻底删除都在
+    await openRowMenu(0, "adb-case-restore-c9");
+    expect(screen.getByTestId("adb-case-purge-c9")).not.toBeNull();
+    expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
     expect(document.body.textContent).not.toContain("混进来的编辑者");
-    expect(screen.getByTestId("adb-case-del")).not.toBeNull();
   });
 
   it("⑤ 空态那条腿：项目里本来就没用例 + 回收站请求在途 → 空态说「还没有 ADB 用例」，不说「回收站是空的」", async () => {
@@ -537,7 +563,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(document.querySelector(".ant-table-placeholder")).not.toBeNull());
     const emptyDesc = () => document
-      .querySelector(".ant-table-placeholder .ant-empty-description")?.textContent ?? "";
+      .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
     expect(emptyDesc()).toContain("还没有 ADB 用例");
     fireEvent.click(screen.getByTestId("adb-case-recycled"));
     await waitFor(() => expect(ctl.recycledGets()).toBe(1)); // 已在途

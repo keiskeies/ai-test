@@ -197,12 +197,30 @@ function waitForRows(n: number): Promise<unknown> {
 
 beforeEach(() => {
   cleanup();
+  // RowActions 的 ⋯ 菜单挂在 body 上，且 antd 默认不销毁展开过的浮层：
+  // 上一用例开过的菜单会带着 ui-element-purge 混进下一用例的「不在 DOM」断言（uiCases.test.tsx 同款）。
+  document.querySelectorAll(".ant-dropdown").forEach((n) => n.remove());
   localStorage.clear();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
   });
 });
+
+/**
+ * 行操作合并为「主操作 + ⋯」（2026-12-03 交互规范 §3）：次要动作要先展开菜单再点。
+ * scope 传本行的 tr（raceRowTr(...)）——菜单是 body 上的 portal、不带行归属，所以归属按
+ * 「点开的是哪一行的 ⋯」定，返回最后展开的那份浮层给 within() 用。
+ * expectId 当「菜单真的展开了」的同步点，不靠 setTimeout 猜动画。
+ */
+async function openRowMenu(scope: ParentNode = document, expectId = "ui-element-delete"): Promise<HTMLElement> {
+  const more = scope.querySelector('[data-testid="ui-element-row-actions-more"]') as HTMLElement | null;
+  if (!more) throw new Error("这一行没有 ⋯ 菜单（只剩一个把手时不合并，见 uiElements.tsx ops 列）");
+  fireEvent.click(more);
+  await waitFor(() => expect(document.querySelector('[data-testid="' + expectId + '"]')).toBeTruthy());
+  const menus = document.querySelectorAll(".ant-dropdown");
+  return menus[menus.length - 1] as HTMLElement;
+}
 
 describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () => {
   it("READONLY：[新建元素] 与行回收钮都不在 DOM；行照渲染（读面不动）", async () => {
@@ -225,8 +243,10 @@ describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () =
     mockBackend([]);
     render(<MemoryRouter><UiElementsPage /></MemoryRouter>);
     // ui-element-new 只挂权限门（uiElements.tsx:217），请求在飞时就在场——拿它当等待点
-    // 等于没等，行侧的 ui-element-delete（:307，随行到货）会抢跑。等待点换到行内钮本身。
-    await waitFor(() => expect(screen.getByTestId("ui-element-delete")).not.toBeNull());
+    // 等于没等，行侧的编辑钮（§3.1 合并后的主操作，随行到货）会抢跑。等待点换到行内钮本身；
+    // 回收已从行内搬进 ⋯（同一条规范），展开后「回收在不在」才算数。
+    await waitFor(() => expect(screen.getByTestId("ui-element-edit")).not.toBeNull());
+    await openRowMenu(document, "ui-element-delete");
     expect(screen.getByTestId("ui-element-new")).not.toBeNull();
   });
 
@@ -240,7 +260,8 @@ describe("uiElements 权限门（新建/回收全隐藏，不是禁用）", () =
     // 回收站开关在 ModuleTree 上且挂 canManage（=ui:module:delete）：PA 有 * 才看得见
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getByTestId("ui-element-restore")).not.toBeNull());
-    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
+    // 两钮都在 = 合并生效：恢复是主操作，彻底删除在 ⋯ 里（规范 §3.1）
+    await openRowMenu(document, "ui-element-purge");
     unmount();
 
     cleanup();
@@ -928,7 +949,8 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     // 02:34 UTC +8h = 10:34 上海（timefmt 换算顺带再过一遍）
     expect(screen.getByTestId("ui-element-recycled-at").textContent).toContain("2026-11-01 10:34");
     expect(screen.getByTestId("ui-element-restore")).not.toBeNull();
-    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
+    // 彻底删除在 ⋯ 菜单里（规范 §3.1）：不展开就不在场
+    await openRowMenu(document, "ui-element-purge");
     expect(document.body.textContent).toContain("回收站视图");
   });
 
@@ -951,15 +973,19 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
     await screen.findByTestId("ui-element-row-name");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getAllByTestId("ui-element-row-name")).toHaveLength(2));
-    // 回收行照常：两列 + 两钮（PA 全权限）
+    // 回收行照常：两列 + 两钮（PA 全权限）。合并后「彻底删除」在 ⋯ 里，按行展开取证。
     expect(within(raceRowTr("e9")).getByTestId("ui-element-recycled-by").textContent).toContain("王小回收");
     expect(within(raceRowTr("e9")).getByTestId("ui-element-restore")).not.toBeNull();
-    expect(within(raceRowTr("e9")).getByTestId("ui-element-purge")).not.toBeNull();
+    const menuE9 = await openRowMenu(raceRowTr("e9"), "ui-element-purge");
+    expect(within(menuE9).getByTestId("ui-element-purge")).not.toBeNull();
+    expect(within(menuE9).queryByTestId("ui-element-delete")).toBeNull();
     // 混进来的正常行：删除人单元格不给画（落「—」）、回收站两钮不给，正常视图的回收钮照给
     expect(within(raceRowTr("e8")).queryByTestId("ui-element-recycled-by")).toBeNull();
     expect(within(raceRowTr("e8")).queryByTestId("ui-element-restore")).toBeNull();
-    expect(within(raceRowTr("e8")).queryByTestId("ui-element-purge")).toBeNull();
-    expect(within(raceRowTr("e8")).getByTestId("ui-element-delete")).not.toBeNull();
+    const menuE8 = await openRowMenu(raceRowTr("e8"), "ui-element-delete");
+    expect(within(menuE8).getByTestId("ui-element-delete")).not.toBeNull();
+    // 正对照：彻底删除不许出现在活行上（e9 那份菜单已收，读的是 e8 自己展开的那一份）
+    expect(within(menuE8).queryByTestId("ui-element-purge")).toBeNull();
     expect(document.body.textContent).not.toContain("最后编辑的老李");
   });
 
@@ -1126,7 +1152,8 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
     await screen.findByTestId("ui-element-row-name");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(screen.getByTestId("ui-element-restore")).not.toBeNull());
-    expect(screen.getByTestId("ui-element-purge")).not.toBeNull();
+    // 恢复 = 主操作（行内），彻底删除 = ⋯ 菜单项；两种形状都不给编辑入口
+    await openRowMenu(document, "ui-element-purge");
     expect(screen.queryByTestId("ui-element-edit")).toBeNull();
   });
 });
