@@ -376,7 +376,10 @@ export default function ModuleTree(p: Props) {
           key={p.inRecycled ? "recycled" : "normal"}
           selectedKeys={p.inRecycled ? []
             : p.unfiledSelected && p.unfiledLabel ? ["__unfiled"]
-            : p.selected ? [p.selected] : []}
+            // 「全部」也是一种选中态（selected === null 表示范围就是全部）：
+            // 此前这里给空数组，于是默认进页面时树上**一行高亮都没有**，
+            // 用户看不出「现在看的是全部还是某个模块」。2026-12-04 业主追问界线时一并补上。
+            : p.selected ? [p.selected] : ["__all"]}
           expandedKeys={expandKeys}
           onExpand={(ks) => setExpanded(ks.map(String))}
           switcherIcon={({ expanded: isOpen }) => (

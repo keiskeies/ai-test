@@ -627,7 +627,12 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
           // wrap={false} 不是可选项：antd 只在 wrap===false 时给 Col 补 min-width:0，
           // 否则 flex-basis 会被 Tab 栏 12 个标签的 min-content 顶开——实测右列
           // 「656px」渲染成 1225、左列表被压到 623（1980 视口）。
-          <Row gutter={16} wrap={false}>
+          // 2026-12-04（业主追问「界线在哪」）：此前两栏之间没有任何可见边界——
+          // 左列 240、右列 926，中间只有 16px 空隙，两栏底又都是纯白，于是「选环境」和
+          // 「编辑环境」读成一整块。现在按 §4.2 的口径：左栏是导航（inset 底 + 右侧 1px 线），
+          // 右栏是正文（白底 + 20px 起手留白）。gutter 归零，间距由 .tp-envsplit 自己给，
+          // 免得 antd 的 8px padding 把线的位置算歪。
+          <Row gutter={0} wrap={false} className="tp-envsplit">
             <Col flex="0 0 240px" style={{ minWidth: 0 }}>
               <Space direction="vertical" style={{ width: "100%" }} size={8}>
                 {/* 2026-12-04 模块分隔审计：这里原来是 bordered 列表——外面一圈列表边框 +
@@ -714,26 +719,30 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                   </Space>
                   <Tabs size="small" items={[
                     { key: "common", label: "通用配置", children: (
-                      <Space direction="vertical" size={14} style={{ width: "100%" }}>
-                        <div>
-                          <Typography.Text strong>环境变量</Typography.Text>
+                      // 三组配置此前只靠 14px 空隙区分，组标题（13px 粗）与上一组的「添加一行」
+                      // 之间没有任何线，四组读下来是一片连续的输入框。每组给一条顶线 + 统一组头。
+                      <div className="tp-formcol">
+                        <div className="tp-formgroup">
+                          <div className="tp-formgroup-head">环境变量</div>
                           <PairTable idPrefix="env-var" rows={draft.vars} onChange={(v) => setDraft({ ...draft, vars: v })}
                             ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" />
                         </div>
-                        <div>
-                          <Typography.Text strong>公共请求头</Typography.Text>
+                        <div className="tp-formgroup">
+                          <div className="tp-formgroup-head">公共请求头</div>
                           <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
                             ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
                         </div>
-                        <div>
-                          <Typography.Text strong>Hosts 绑定</Typography.Text>
+                        <div className="tp-formgroup">
+                          <div className="tp-formgroup-head">Hosts 绑定</div>
                           <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 6 }}>
                             域名 → IP：请求地址仍写域名（TLS/SNI/证书校验按域名走），连接打到指定 IP。
                           </Typography.Paragraph>
                           <PairTable idPrefix="env-host" rows={draft.hosts} onChange={(v) => setDraft({ ...draft, hosts: v })}
                             ro={false} kPh="域名，如 api.example.com" vPh="IP，如 10.0.0.8" />
                         </div>
-                        <Space wrap>
+                        <div className="tp-formgroup">
+                          <div className="tp-formgroup-head">超时</div>
+                          <Space wrap>
                           <InputNumber data-testid="env-timeout-connect" min={1} max={600000} step={500}
                             style={{ width: 190 }} addonBefore="连接超时" addonAfter="ms"
                             placeholder="回退上方单超时" value={draft.timeouts.connect_ms}
@@ -748,11 +757,12 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                               ...draft,
                               timeouts: { ...draft.timeouts, response_ms: v == null ? null : Number(v) },
                             })} />
-                          <Typography.Text type="secondary" className="tp-text-sm">
-                            留空则沿用上方单一超时。
-                          </Typography.Text>
-                        </Space>
-                      </Space>
+                            <Typography.Text type="secondary" className="tp-text-sm">
+                              留空则沿用上方单一超时。
+                            </Typography.Text>
+                          </Space>
+                        </div>
+                      </div>
                     ) },
                     { key: "domains", label: `域名（${draft.domains.filter(([, u]) => u.trim() !== "").length}）`, children: (
                       <DomainsTab rows={draft.domains} mods={mods} failed={modsFailed}

@@ -1629,7 +1629,8 @@ body {
   background: transparent; color: var(--tp-text-1); font-size: var(--tp-fs-md);
   text-align: left; cursor: pointer;
 }
-.tp-modtree-recycled:hover, .tp-modtree-recycled[aria-pressed="true"] { background: var(--tp-tree-row-bg); }
+.tp-modtree-recycled:hover { background: var(--tp-bg-elevated); }
+.tp-modtree-recycled[aria-pressed="true"] { background: var(--tp-bg-selected); }
 .tp-modtree-recycled .tp-modtree-name { font-weight: 500; }
 
 /* 树本体：去掉 antd 的行间隙，行高交给内容 */
@@ -1650,9 +1651,16 @@ body {
 }
 /* 底色铺在整行（含缩进区）——MS 的悬停带从面板左缘一直拉到计数右缘，
    只染 content-wrapper 会在左侧留一段缺口，层级越深缺口越宽。 */
-.tp-modtree .ant-tree-treenode:hover,
+/* 2026-12-04：主从页左栏改成导航底（.tp-fill-side 的 inset）之后，原来那档 #F5F7FA
+   悬停/选中底与导航底几乎同色（差 1.01），鼠标划过去整行不动——「悬停没反应」比没有底色更糟。
+   现在按「导航轨」的读法：悬停提亮到容器底（浮起来一格），选中走品牌浅底（与表格选中同一口径）。 */
+.tp-modtree .ant-tree-treenode:hover {
+  /* 用 elevated 而不是 container：浅色下两者同值（白），深色下 elevated 比导航底亮两档，
+     悬停才不会只剩 1.06 的差别。 */
+  background: var(--tp-bg-elevated); border-radius: var(--tp-radius-sm);
+}
 .tp-modtree .ant-tree-treenode-selected {
-  background: var(--tp-tree-row-bg); border-radius: var(--tp-radius-sm);
+  background: var(--tp-bg-selected); border-radius: var(--tp-radius-sm);
 }
 .tp-modtree .ant-tree-node-content-wrapper:hover,
 .tp-modtree .ant-tree-node-selected,
@@ -1750,6 +1758,33 @@ body {
 .tp-band-head { display: flex; flex-direction: column; gap: 4px; margin: 24px 0 12px; }
 .tp-band-title { font-size: var(--tp-fs-lg); line-height: 24px; font-weight: 600; color: var(--tp-text-1); }
 .tp-band-desc { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); display: flex; align-items: center; flex-wrap: wrap; }
+
+/* 环境管理的分栏：左「选环境」/ 右「编辑环境」。
+   2026-12-04 业主指着这一页问「你能看出来界线在哪吗」——此前确实看不出来：两列底都是白的，
+   中间只隔 16px，一行输入框从左栏右侧一直铺到卡边，眼睛找不到「这里开始是另一个区域」。
+   现在左栏是一条导航轨：inset 底 + 右侧一条 split 线 + 左侧圆角；右栏白底、起手 20px。
+   数值与 master-detail 页同一套（240 是这一页既有的列宽，树类页面是 288），不另起一套。 */
+.tp-envsplit > .ant-col:first-child {
+  background: var(--tp-bg-inset);
+  /* 线走模块级浓度：这是「导航区 | 内容区」的结构边界，不是卡内的一句话分隔。 */
+  border-right: 1px solid var(--tp-border-strong);
+  border-radius: var(--tp-radius-lg) 0 0 var(--tp-radius-lg);
+  padding: 12px;
+}
+.tp-envsplit > .ant-col:last-child { padding-left: 24px; }
+/* 导航轨上的行：悬停提亮到容器底而不是走 bg-hover（后者与 inset 只差 1.01，见上方树节点注释）。 */
+.tp-envsplit > .ant-col:first-child .ant-list-item:hover { background: var(--tp-bg-elevated); }
+
+/* 表单里的分组（环境变量 / 公共请求头 / Hosts 绑定 / 超时）：
+   此前只有 14px 空隙，四组读成一片连续的输入框。每组一条顶线 + 统一的 13/500 组头。 */
+.tp-formcol { display: flex; flex-direction: column; width: 100%; }
+.tp-formgroup { padding: 16px 0; border-top: 1px solid var(--tp-split); min-width: 0; }
+.tp-formgroup:first-child { padding-top: 4px; border-top: 0; }
+.tp-formgroup:last-child { padding-bottom: 0; }
+.tp-formgroup-head {
+  font-size: var(--tp-fs-md); line-height: 20px; font-weight: 600; color: var(--tp-text-1);
+  margin-bottom: 8px;
+}
 
 /* ── 局部滚动 ───────────────────────────────────────────────────────── */
 .tp-scroll { position: relative; display: flex; min-height: 0; min-width: 0; }
