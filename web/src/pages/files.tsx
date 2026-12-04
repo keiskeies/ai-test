@@ -236,7 +236,8 @@ function FilesList() {
        右 = 一张面板卡（工具栏 + 表 + 卡底页码）。此前左树是裸 div、右栏两条工具栏上下叠，
        同一页里长出三种容器。 */
     <div className="tp-fill">
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
       <Col flex="288px" className="tp-fill-side">
       <Card size="small">
         <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledFolders)}

@@ -203,8 +203,13 @@ describe("无页码的两页（数据集 / 系统设置）：同样要填满视�
 
   it("数据集的左右两栏是同一种容器（等高的面板卡）", () => {
     const s = src("datasets.tsx");
+    // 2026-12-04 模块分隔审计：分栏不再用 antd 的 gutter（它给每列加 8px padding，
+    // 于是「288 的列」可见卡宽只有 272，与其他页的纯 flex 分栏差 16px，换页时表头起始 x 会跳）。
+    // 现在统一成 gutter={0} + flex gap=--tp-metric-col-gap，268 行那串断言仍要求 Row 吃满高度。
     expect(s, "分栏 Row 没吃满高度：卡片只会停在内容高，右侧留一大片空白")
-      .toContain('style={{ flex: "1 1 auto", minHeight: 0 }}');
+      .toContain('flex: "1 1 auto", minHeight: 0');
+    expect(s, "分栏的列距没走统一 token：与接口/场景页的列距会差 4~16px")
+      .toContain('gap: "var(--tp-metric-col-gap)"');
     expect(s, "两栏不同 class：底边对不齐（被点名的版式缺陷）")
       .toContain('className="tp-fill-body tp-fill-side"');
     // 2026-11-26 统一：两栏都用 ListPanel（左列表 / 右编辑器或占位）。

@@ -134,8 +134,10 @@ function Workbench() {
       </Card>
       {/* 系统与许可原本挂在「集成与资源」Tab 上；该 Tab 拆成三个独立页后，这一块是平台级
           只读信息，与本页同门禁（system:info:read），随本页保留而不是消失。 */}
-      <LicenseSection perms={perms} />
-      <Card title="相关设置" style={{ marginTop: 12 }}>
+      {/* 2026-12-04 模块分隔审计：这一段夹在两张 16 间距的卡中间，自己用 20 的下边距、
+          下一张卡用 12 的上边距——三张卡的缝隙是 0 / 12 / 20 三个值。统一成 16（.mt-16）。 */}
+      <div className="mt-16"><LicenseSection perms={perms} /></div>
+      <Card title="相关设置" className="mt-16">
         <Space direction="vertical" size={4}>
           <Typography.Text className="tp-text-sm">
             <ToolOutlined /> 邮件、LDAP、认证等带凭据的配置不在此页；本平台的通知渠道在

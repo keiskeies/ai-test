@@ -630,7 +630,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
           <Row gutter={16} wrap={false}>
             <Col flex="0 0 240px" style={{ minWidth: 0 }}>
               <Space direction="vertical" style={{ width: "100%" }} size={8}>
-                <List size="small" bordered
+                {/* 2026-12-04 模块分隔审计：这里原来是 bordered 列表——外面一圈列表边框 +
+                    每项一条分隔线 + 整块又住在 .tp-card 里，三层框套在一起。
+                    左列是「选哪个环境」的导航，按分隔规矩属于卡内的一组：去掉外框，
+                    只保留行间细线；选中态用底色（下方 List.Item 的 bg-selected）而不是再描边。 */}
+                <List size="small"
                   dataSource={envs}
                   locale={{ emptyText: failed ? (
                     <Typography.Text type="danger" data-testid="env-manager-failed">

@@ -38,7 +38,7 @@ export default function LicenseSection({ perms }: { perms: string[] }) {
   if (!canRead) return null;
 
   return (
-    <Card size="small" title="系统与许可" data-testid="license-section" style={{ marginBottom: 20 }}>
+    <Card size="small" title="系统与许可" data-testid="license-section">
       {err && <Alert type="error" showIcon data-testid="license-error" message={err} />}
       {!err && !info && <Typography.Text type="secondary">读取中…</Typography.Text>}
       {info && (

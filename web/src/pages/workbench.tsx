@@ -605,7 +605,9 @@ function StatsSection({ project }: { project: ProjectOut }) {
           独立请求 /workbench-panels（stats 是另一个端点）——失效半径分离：面板失败只盖住
           这一区，不许把上方统计卡一起拖黑。懒加载：/workbench-panels 与计划选择器只在
           这一区渲染时才请求。 */}
-      <div style={{ marginTop: 16 }}>
+      {/* 这一层不再自己加 16：区块头 .tp-band-head 自带 24 上边距，
+          两层相加会得到 40px 的孤立留白（比 s1 卡距大两倍多，读起来像一段空区）。 */}
+      <div>
         <Suspense fallback={<Spin style={{ display: "block", margin: "32px auto" }} />}>
           <WorkbenchPanels project={project} />
         </Suspense>

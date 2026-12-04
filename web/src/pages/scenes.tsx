@@ -953,7 +953,8 @@ function ScenesWorkbench() {
       <div className="tp-fill-body" data-testid="scene-list-pane"
         style={{ display: activeTab === "list" ? undefined : "none" }}>
       {/* wrap={false}：多行弹性容器的行高按内容算，交叉轴就没有确定高度可解（api.tsx 同判）。 */}
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
       {narrow ? (
         <Col flex="120px" className="tp-fill-side" style={{ marginBottom: 8 }}>
           <Button data-testid="scene-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>

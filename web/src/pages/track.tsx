@@ -13,8 +13,9 @@
 // 不画 failureTimes（无累计列）、六类→四类如实映射、this_week 走项目全域。
 // perm 门在**页内**（`can(perms, "track:read")`，同 analysis 不在路由层）。
 import { useCallback, useEffect, useState } from "react";
-import { Card, Col, Empty, Row, Space, Table, Tag, Typography } from "antd";
+import { Card, Col, Row, Space, Table, Tag, Typography } from "antd";
 import EmptyState from "../ui/EmptyState";
+import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -80,35 +81,24 @@ function TrackBody() {
             {bugDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-bug-degrade">{bugDeg}</Typography.Text>
             ) : bug && (
-              <Row gutter={[16, 16]}>
-                <Col xs={12} sm={8} lg={4}>
-                  <Card size="small" data-testid="tk-bug-total">
-                    <Typography.Text strong>缺陷总数</Typography.Text>
-                    <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{bug.total}</Typography.Title>
-                  </Card>
-                </Col>
-                <Col xs={12} sm={8} lg={4}>
-                  <Card size="small" data-testid="tk-bug-unclosed">
-                    <Typography.Text strong>未结</Typography.Text>
-                    <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{bug.unclosed}</Typography.Title>
-                  </Card>
-                </Col>
-                <Col xs={12} sm={8} lg={4}>
-                  <Card size="small" data-testid="tk-bug-week">
-                    <Typography.Text strong>本周新建</Typography.Text>
-                    <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{bug.this_week}</Typography.Title>
-                  </Card>
-                </Col>
+              <>
+                {/* 2026-12-04 模块分隔审计：这里原是「卡里再放三张卡」（双层边框 + 两块白底压白底），
+                    一屏里第一眼看到的是两个相框而不是三个数。指标属于「卡内的一组」，
+                    按分隔规矩应走底色（.tp-statstrip 的竖线 + 无边框），不再各套一张卡。
+                    条要**横跨整张卡**：只占 3/8 宽时右侧空出一大块，竖线又短，读起来像残表。 */}
+                <div className="tp-statstrip" data-testid="tk-bug-strip">
+                  <StatBlock size="md" label="缺陷总数" value={bug.total} testId="tk-bug-total" />
+                  <StatBlock size="md" label="未结" value={bug.unclosed} testId="tk-bug-unclosed" />
+                  <StatBlock size="md" label="本周新建" value={bug.this_week} testId="tk-bug-week" />
+                </div>
                 {bug.statuses.length > 0 && (
-                  <Col xs={24} sm={16} lg={12}>
-                    <Space size={8} wrap data-testid="tk-bug-statuses">
-                      {Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => (
-                        <Tag key={s} data-testid={"tk-bug-status-" + s}>{s} · {n}</Tag>
-                      ))}
-                    </Space>
-                  </Col>
+                  <Space size={8} wrap data-testid="tk-bug-statuses" style={{ marginTop: 16 }}>
+                    {Object.entries(bug.by_status).sort((x, y) => y[1] - x[1]).map(([s, n]) => (
+                      <Tag key={s} data-testid={"tk-bug-status-" + s}>{s} · {n}</Tag>
+                    ))}
+                  </Space>
                 )}
-              </Row>
+              </>
             )}
           </Card>
         </Col>
@@ -122,16 +112,13 @@ function TrackBody() {
               <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
             ) : (
               <>
-                <Row gutter={[16, 16]}>
+                {/* 同上：四类用例各一张小卡 = 四层多余边框，改成一排带竖线的指标。 */}
+                <div className="tp-statstrip">
                   {rel.buckets.map((bk) => (
-                    <Col key={bk.type} xs={12} sm={6} lg={3}>
-                      <Card size="small" data-testid={"tk-relevance-" + bk.type}>
-                        <Typography.Text strong>{bk.label}</Typography.Text>
-                        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{bk.count}</Typography.Title>
-                      </Card>
-                    </Col>
+                    <StatBlock key={bk.type} size="md" label={bk.label} value={bk.count}
+                      testId={"tk-relevance-" + bk.type} />
                   ))}
-                </Row>
+                </div>
                 {rel.undisplayed.length > 0 && (
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-undisp">
                     另有内部类型 {rel.undisplayed.join(" / ")} 不在本页四类里（如实回显，不假装能画）

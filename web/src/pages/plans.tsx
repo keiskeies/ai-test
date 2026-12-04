@@ -857,12 +857,12 @@ function PlansPanel() {
     // 只写 display:flex 会被它按列排（2026-11-24 真机截图：左树整块压在工具栏上方，
     // 右栏折到下一行，整页错位）。
     <div className="tp-fill tp-fill-body"
-      style={{ display: "flex", flexDirection: "row", gap: 12, alignItems: "stretch" }}>
+      style={{ display: "flex", flexDirection: "row", gap: "var(--tp-metric-col-gap)", alignItems: "stretch" }}>
       {/* D211 左树：模块导航 + 过滤 + 模块管理。树本身只有模块节点；「全部计划 / 未分组」
           是树外的两条入口（未分组不是模块，见后端 PlanModuleTreeOut docstring）。 */}
       {/* 左树与接口管理页同款：288 宽的面板卡（此前是 232 裸列，与右侧卡不成一套容器）。 */}
       <div data-testid="plans-module-tree" className="tp-fill-side"
-        style={{ flex: "0 0 288px", width: 288 }}>
+        style={{ flex: "0 0 var(--tp-metric-aside-w)", width: "var(--tp-metric-aside-w)" }}>
         <Card size="small" styles={{ body: {
           display: "flex", flexDirection: "column", gap: 8, height: "100%", minHeight: 0 } }}>
         <Space size={4} wrap>

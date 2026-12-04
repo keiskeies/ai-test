@@ -2,7 +2,7 @@
 // 个人面不按项目角色门控；API Key 明文只在创建时显示一次。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Select, Space, Statistic, Table, Tag, Typography, message,
+  Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import { PlusOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
@@ -13,6 +13,8 @@ import {
 } from "../api/personal";
 import PageHead from "../ui/PageHead";
 import EmptyState from "../ui/EmptyState";
+import SectionCard from "../ui/SectionCard";
+import StatBlock from "../ui/StatBlock";
 import { fmtTime } from "../shared/timefmt";
 import { useTheme } from "../ui/themeMode";
 import type { ThemePref } from "../ui/themeMode";
@@ -91,8 +93,10 @@ export default function MePage() {
       <PageHead title="个人中心" desc="自己的资料、偏好、资产与 API Key；个人面不按项目角色门控。" />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-        <Typography.Title level={5} style={{ marginTop: 0 }}>资料与偏好</Typography.Title>
+      {/* 2026-12-04 模块分隔审计：这四块原先是「.tp-card + 内联 padding 16 + marginBottom 12」，
+          正是 SectionCard 存在的理由（头 48 / 体 20 / 堆叠 16），却每块手写一遍——
+          于是这里卡距 12px、全站别处 16px，同一屏里的节奏自己就不统一。改回组件。 */}
+      <SectionCard title="资料与偏好">
         <Space direction="vertical" size={10} style={{ width: "100%", maxWidth: 520 }}>
           <div>
             <Typography.Text strong>账号</Typography.Text>
@@ -115,19 +119,19 @@ export default function MePage() {
           </div>
           <Button type="primary" loading={busy} onClick={() => void saveProfile()}>保存资料</Button>
         </Space>
-      </div>
+      </SectionCard>
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-        <Typography.Title level={5} style={{ marginTop: 0 }}>我的资产</Typography.Title>
-        <Space size={28} wrap>
+      {/* 资产是一排同权重的数：走指标条（竖线分隔），不再是一串等距 Statistic——
+          后者 28px 间距在窄屏折行后与上一行左缘对不齐。 */}
+      <SectionCard title="我的资产" className="mt-16">
+        <div className="tp-statstrip" data-testid="me-assets">
           {Object.entries(ASSET_LABELS).map(([k, label]) => (
-            <Statistic key={k} title={label} value={assets[k] ?? 0} />
+            <StatBlock key={k} size="md" label={label} value={assets[k] ?? 0} />
           ))}
-        </Space>
-      </div>
+        </div>
+      </SectionCard>
 
-      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-        <Typography.Title level={5} style={{ marginTop: 0 }}>最近项目</Typography.Title>
+      <SectionCard title="最近项目" className="mt-16">
         {projects.length === 0
           ? <EmptyState compact title="还没有加入项目" />
           : (
@@ -143,14 +147,11 @@ export default function MePage() {
             ))}
           </Space>
         )}
-      </div>
+      </SectionCard>
 
-      <div className="tp-card" style={{ padding: 16 }}>
-        <Space style={{ marginBottom: 8 }} wrap>
-          <Typography.Title level={5} style={{ margin: 0 }}>API Key</Typography.Title>
-          <Button size="small" icon={<PlusOutlined />} data-testid="me-key-new"
-            onClick={() => setKeyOpen(true)}>签发 Key</Button>
-        </Space>
+      <SectionCard title="API Key" className="mt-16" flush
+        actions={<Button size="small" icon={<PlusOutlined />} data-testid="me-key-new"
+          onClick={() => setKeyOpen(true)}>签发 Key</Button>}>
         <Table rowKey="id" size="small" pagination={false} dataSource={keys}
           locale={{ emptyText: <EmptyState variant={loadFailed ? "error" : "first"}
             title={loadFailed ? "API Key 没取到，以上方的错误提示为准" : "还没有 API Key"} /> }}
@@ -170,7 +171,7 @@ export default function MePage() {
                 }}>吊销</Button>
               )) },
           ]} />
-      </div>
+      </SectionCard>
 
       <ModalShell open={keyOpen} onCancel={() => setKeyOpen(false)} centered size="sm"
         title="签发 API Key" okText="签发" cancelText="取消"

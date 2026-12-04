@@ -17,9 +17,10 @@
 //    点进去由详情页第 404 说「不存在」，比在列表里点不动更诚实。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { BellOutlined, ReloadOutlined } from "../ui/icons";
 import PageHead from "../ui/PageHead";
+import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { fmtTime } from "../shared/timefmt";
 import { ApiErr } from "../api/client";
@@ -114,36 +115,50 @@ export default function NotifyInboxPage() {
   }, [load, setUnread]);
 
   return (
-    <div style={{ padding: 16 }}>
+    <div className="tp-fill-stack" data-testid="page-inbox">
       <PageHead title="消息中心" desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么。" />
       {err && <Alert data-testid="inbox-error" type="error" showIcon style={{ marginBottom: 12 }}
         message={err} action={<Button data-testid="inbox-retry" size="small" onClick={() => void load()}>重试</Button>} />}
-      <Space style={{ marginBottom: 12 }} wrap>
-        <Input.Search data-testid="inbox-search" allowClear style={{ width: 220 }}
-          placeholder="搜索对象名 / 操作人" value={kwDraft}
-          onChange={(e) => {
-            setKwDraft(e.target.value);
-            // 清空即撤条件：框空了列表还筛着，是假控件
-            if (e.target.value === "" && kw) setKw("");
-          }}
-          onSearch={(v) => setKw(v.trim())} />
-        <Button data-testid="inbox-read-all" icon={<BellOutlined />} onClick={() => void onReadAll()}>
-          全部已读
-        </Button>
-        <Tooltip title="刷新"><Button data-testid="inbox-reload" icon={<ReloadOutlined />}
-          aria-label="刷新" onClick={() => void load()} /></Tooltip>
-      </Space>
-      <Tabs
-        data-testid="inbox-tabs"
-        activeKey={tab}
-        onChange={(k) => setTab(k as InboxStatus | "ALL")}
-        items={[
-          { key: "UNREAD", label: "未读" },
-          { key: "READ", label: "已读" },
-          { key: "ALL", label: "全部" },
-        ]} />
+      {/* 2026-12-04 模块分隔审计：此前搜索条、页签、表格三段都裸画在页面底上——
+          同站别的列表页（运行记录/报告中心）是「一张卡里 工具条 + 表 + 页脚」，
+          只有这一页没有壳，于是它在页面底上"浮着"，切页时像另一个产品。
+          这里按同一骨架收进一张卡：卡头一行（页签 + 右动作），卡体是表。 */}
+      <div className="tp-fill-body" style={{ flex: "1 1 auto" }}>
+      <Card size="small" className="tp-listpanel tp-inbox" styles={{ body: { padding: 0 } }}>
+        <div className="tp-inbox-head">
+          <Tabs
+            data-testid="inbox-tabs"
+            activeKey={tab}
+            onChange={(k) => setTab(k as InboxStatus | "ALL")}
+            items={[
+              { key: "UNREAD", label: "未读" },
+              { key: "READ", label: "已读" },
+              { key: "ALL", label: "全部" },
+            ]} />
+          <Space wrap size={8}>
+            <Input.Search data-testid="inbox-search" allowClear style={{ width: 220 }}
+              placeholder="搜索对象名 / 操作人" value={kwDraft}
+              onChange={(e) => {
+                setKwDraft(e.target.value);
+                // 清空即撤条件：框空了列表还筛着，是假控件
+                if (e.target.value === "" && kw) setKw("");
+              }}
+              onSearch={(v) => setKw(v.trim())} />
+            <Button data-testid="inbox-read-all" icon={<BellOutlined />} onClick={() => void onReadAll()}>
+              全部已读
+            </Button>
+            <Tooltip title="刷新"><Button data-testid="inbox-reload" icon={<ReloadOutlined />}
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+          </Space>
+        </div>
       <Table<Row>
+        className="tp-tablecard"
         data-testid="inbox-table" rowKey="id" loading={loading} dataSource={rows}
+        locale={{ emptyText: (
+          <EmptyState testId="inbox-empty" variant={err ? "error" : "first"}
+            title={err ? "消息没取到，以上方提示为准" : "这里还没有消息"}
+            desc={err ? undefined : "项目消息设置里订了什么事件，触发后就会出现在这里。"} />
+        ) }}
         pagination={{
           current: page, pageSize: size, total, showSizeChanger: true,
           showTotal: (t) => `共 ${t} 条`,
@@ -183,6 +198,8 @@ export default function NotifyInboxPage() {
             ),
           },
         ]} />
+      </Card>
+      </div>
     </div>
   );
 }

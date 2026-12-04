@@ -68,8 +68,15 @@ export const tp = {
   // 四档在浅底分别是 15.6 / 7.1 / 5.2 / 3.1，1↔2↔3 的间距肉眼可辨且都过 WCAG AA。
   text: { 1: "#1A222C", 2: "#47525E", 3: "#5C6772", 4: "#8B959F" },
   bg: {
-    layout: "#F4F6F7", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#FAFBFB",
+    // 2026-12-04：layout 从 #F4F6F7 压到 #F1F4F6（对白 1.11）。压更狠会破一条硬约束：
+    // func.warning(#9A6404) 在页面上要 ≥4.5，而 #EFF2F4 只有 4.45——页面底能压多深，
+    // 是被状态色的对比度预算顶住的，不是审美。剩余的分离度由 borderStrong 与卡头带承担。
+    layout: "#F1F4F6", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#FAFBFB",
     hover: "#F1F5F3", selected: "#EAF6F1",
+    // 卡内分区底：比容器暗一档、与页面底几乎同亮度（对白 1.09 / 对页面底 1.01）。
+    // 用在「一张卡里的一组指标 / 一组步骤 / 列表里的未选中占位」——替代那里的嵌套边框：
+    // 卡内再画一圈 1px，一屏看过去就是双层相框（2026-12-04 在测试跟踪页实测到两组）。
+    inset: "#F3F5F7",
   },
   /**
    * 模块树（2026-12-02 对齐 MeterSphere）：计数紫 + 行内动作蓝。
@@ -82,7 +89,15 @@ export const tp = {
   tree: { count: "#783887", action: "#409EFF", rowBg: "#F5F7FA" },
   // 中性线按底反解：边框在**最深的容器底**（hover/selected 绿相底）上也 ≥1.3。
   // 2026-12-03：边框回到辅助角色（卡片靠表面差 + s1 阴影分层），线色整体收亮一档。
-  split: "#EDF1F3", border: "#E2E7EB", borderHover: "#C9D2D9", mask: "rgba(31,40,51,.45)",
+  // 2026-12-04 模块分隔审计：上面那句只对了一半。`border` 同时被卡片外框和输入框共用，
+  // 收亮之后卡片压页面底（#F4F6F7）只有 1.11，一屏十几张卡读成一张纸——「很多地方没有边框」
+  // 的真实成因不是没画线，是线看不见。于是拆成两级：
+  //   · border      控件边（输入/按钮/下拉）：贴着字，够用即止；
+  //   · borderStrong 模块边（卡片外框、左右分栏、卡头带）：对白 1.36、对页面底 1.21，
+  //                 1px 就能读出来，不必再加阴影或加粗。
+  // 卡内的分隔仍走 split（对白 1.09，只做「同一张卡里的一句话分隔」）。
+  split: "#EDF1F3", border: "#E2E7EB", borderStrong: "#D6DEE4", borderHover: "#C9D2D9",
+  mask: "rgba(31,40,51,.45)",
   /**
    * 状态徽标「浅底 + 深字 + 同相描边」（§11.6.2 的落地形态）。
    * 键名对齐 antd Tag 的预设色名：既有 35 处 `color="green"` 之类的调用点**不改**，
@@ -185,8 +200,14 @@ export const tpDark: typeof tp = {
   bg: {
     layout: "#0B0F13", container: "#141B21", elevated: "#1A232B", tableHead: "#182026",
     hover: "#1D262D", selected: "#122A23",
+    // 深色的卡内分区要**压暗**（浅色是压灰）：底 → 卡 → 卡内分区，一档比一档暗回页面底附近，
+    // 于是「卡里的一组」既不属于页面底、也不像另一张卡。对容器 1.05，足够读出不加边框。
+    inset: "#10161B",
   },
-  split: "#232C34", border: "#2B353E", borderHover: "#3E4A54", mask: "rgba(4,8,10,.62)",
+  // 深色的 borderStrong 比 border 亮一档（对卡 1.72，对页面底 1.91）：深底上细线本来就吸光，
+  // 与浅色同值等于模块边在夜间消失。
+  split: "#232C34", border: "#2B353E", borderStrong: "#39434D", borderHover: "#3E4A54",
+  mask: "rgba(4,8,10,.62)",
   // 模块树：MS 的计数紫/动作蓝在暗底上原值只有 2.3/2.9，提亮到与 Tag 紫同档。
   tree: { count: "#C9A6D8", action: "#7FA8F5", rowBg: "#212A31" },
   tag: {
@@ -223,6 +244,17 @@ export const metrics = {
   pagePad: 24,
   // 32 是工具型后台的通行控件高（原 30 与 13px 表格正文成比例，但按钮偏薄、点按框太小）。
   controlH: 32,
+  /**
+   * 主从页的左栏宽与列间距（2026-12-04 模块分隔审计）。
+   *
+   * 审计实测：接口/场景/元素库/UI 用例/ADB 用例 288、测试计划 288+12、功能用例 240+12、
+   * 用例评审 288+16、数据集 440。同一个「左树 + 右表」长出了三种列宽两种间距，换页时
+   * 表格的起始 x 会跳 24~48px——这是"排版歪"里最容易被归因成"没对齐"的一类。
+   * 现在只留一个值：**列宽 288 / 间距 16**（288 是能放下「模块名 + 计数 + 展开箭头」的
+   * 最小宽度，再窄长模块名就要省略三次）。数据集那种更宽的主列表另算，它不是树。
+   */
+  asideW: 288,
+  colGap: 16,
 };
 
 export function tokensFor(mode: ThemeMode): typeof tp {
@@ -263,6 +295,7 @@ export const tpv = {
   bg: {
     layout: "var(--tp-bg-layout)", container: "var(--tp-bg-container)", elevated: "var(--tp-bg-elevated)",
     tableHead: "var(--tp-bg-table-head)", hover: "var(--tp-bg-hover)", selected: "var(--tp-bg-selected)",
+    inset: "var(--tp-bg-inset)",
   },
   // Tag 三段色的变量形态：键与 tp.tag 完全一致（11 预设 × fg/bg/bd）。
   // 缺这一组时想用 Tag 色的地方只能引 tp.tag.*——那是浅色的具体值，深色下浅粉底压近白字。
@@ -279,7 +312,8 @@ export const tpv = {
     red: { fg: "var(--tp-tag-red-fg)", bg: "var(--tp-tag-red-bg)", bd: "var(--tp-tag-red-bd)" },
     default: { fg: "var(--tp-tag-default-fg)", bg: "var(--tp-tag-default-bg)", bd: "var(--tp-tag-default-bd)" },
   },
-  split: "var(--tp-split)", border: "var(--tp-border)", borderHover: "var(--tp-border-hover)", mask: "var(--tp-mask)",
+  split: "var(--tp-split)", border: "var(--tp-border)", borderStrong: "var(--tp-border-strong)",
+  borderHover: "var(--tp-border-hover)", mask: "var(--tp-mask)",
   radius: tp.radius,
   fontSize: tp.fontSize,
   gap: tp.gap,

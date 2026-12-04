@@ -408,7 +408,8 @@ function CasesList() {
        两栏各一张吃满列高的面板卡，共用上下两条边。此前是单栏满宽表，
        模块归属只能靠「高级搜索」里的 module_id 字段猜，MS 页面的左树在这里落地。 */
     <div className="tp-fill">
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
         <Col flex="288px" className="tp-fill-side">
           <Card size="small">
             <ModuleTree

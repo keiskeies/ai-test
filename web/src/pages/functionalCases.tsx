@@ -1000,7 +1000,7 @@ function CasesList() {
   return (
     <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
       {!(showMind && mindFull) && (
-      <div style={{ width: 240, flex: "0 0 240px", marginRight: 12 }} className="tp-fill-side" data-testid="fc-tree-aside">
+      <div style={{ width: "var(--tp-metric-aside-w)", flex: "0 0 var(--tp-metric-aside-w)", marginRight: "var(--tp-metric-col-gap)" }} className="tp-fill-side" data-testid="fc-tree-aside">
         {/* 与接口/场景两页同构：树住进吃满列高的白卡（此前裸 div + overflow:auto，
             空树时左栏只剩 40px 高的一条，与右侧表格的底边完全对不上）。 */}
         <Card size="small">

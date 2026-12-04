@@ -384,7 +384,8 @@ function ElementsWorkbench() {
        共用上下两条边。此前左卡按内容长、右栏三段是列的裸子项——同一页两套容器语义。 */
     <div className="tp-fill">
       {/* wrap={false}：多行弹性容器的行高按内容算，交叉轴没有确定高度可解（api.tsx 同判）。 */}
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
       <Col flex="288px" className="tp-fill-side">
         <Card size="small">
           <ModuleTree

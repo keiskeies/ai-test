@@ -391,12 +391,16 @@ export default function WorkbenchPanels({ project }: { project: ProjectOut }) {
 
   return (
     <div data-testid="wb-panels">
-      <div style={{ marginBottom: 8 }}>
-        <Space size={8}>
-          <Typography.Text strong>工作台面板</Typography.Text>
+      {/* 这一段是「面板区」的区块头：与上方卡片的 16px 卡距相比，它需要**更像标题而不是一行控件**。
+          改版前是「一句 strong 文案 + 下拉 + 一句长说明」挤在一行里，读起来像漏进正文的调试控件，
+          而且和下面 4 张卡头的 16/600 不是一个层级。现在按区块头画：标题一行、口径一行。 */}
+      <div className="tp-band-head">
+        <div className="tp-band-title">工作台面板</div>
+        <div className="tp-band-desc">
+          计划概览是单计划面板
           <Select
             data-testid="wb-panel-plan-select"
-            style={{ minWidth: 220 }}
+            style={{ minWidth: 200, marginInline: 8 }}
             placeholder="选一个计划看计划概览"
             allowClear
             showSearch
@@ -405,8 +409,8 @@ export default function WorkbenchPanels({ project }: { project: ProjectOut }) {
             onChange={(v?: string) => setPlanId(v ?? undefined)}
             options={plans.map((p) => ({ value: p.id, label: p.name }))}
           />
-          计划概览是单计划面板：选后该卡显示所选计划的进度
-        </Space>
+          选后该卡显示所选计划的进度
+        </div>
       </div>
       <Spin spinning={loading}>
       <div className="tp-wall" style={{ marginTop: 0 }}>

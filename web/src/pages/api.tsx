@@ -1111,7 +1111,8 @@ function ApiWorkbench() {
           min-height:0 那条链在第一环就断了——20 行时表格卡长到 1366、整页滚到 1617
           （视口 915），分页器掉到 1616。关掉换行后行回到单行模式，交叉轴用容器自身的
           确定高度 729，卡 641、正文内滚 725/1364、分页器钉在 891、整页 915/915。 */}
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
         {/* 288 与 scenes.tsx:451 的模块树同宽（此前 208）：模块名是用户起的中文长句，
             208 下二级模块普遍截断；两棵树的省略口径应该一致。 */}
         {/* 列本身吃满行高；卡的高度上下界都由 styles.css 管——.tp-fill .ant-col > .ant-card

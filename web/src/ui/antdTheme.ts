@@ -287,7 +287,10 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         paddingLG: 20,
         headerFontSize: t.fontSize.lg,
         headerHeight: 48,
-        colorBorderSecondary: t.border,
+        // 卡片外框走 borderStrong（2026-12-04 模块分隔审计）：antd 默认拿 colorBorderSecondary
+        // 画卡片边，而那是「控件边」的浓度（对页面底 1.11，1px 在白卡边上等于没画）。
+        // 模块边与控件边混用同一个 token，就是「该有边框的地方看不出来」的根因。
+        colorBorderSecondary: t.borderStrong,
         // 卡片默认 outlined 只画描边；boxShadowTertiary 给 shadow="always" 的卡用，
         // 这里一起收口，避免个别页自己写 boxShadow。
         boxShadowTertiary: t.shadow.s1,

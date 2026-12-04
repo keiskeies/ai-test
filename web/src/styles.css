@@ -26,6 +26,8 @@
   --tp-metric-page-max: 1600px;
   --tp-metric-page-pad: 24px;
   --tp-metric-control-h: 32px;
+  --tp-metric-aside-w: 288px;
+  --tp-metric-col-gap: 16px;
   /* 间距阶梯（theme.ts 的 tp.gap）：4 的倍数，8/12/16/24/32/40/48 七档 */
   --tp-gap-xs: 8px;
   --tp-gap-sm: 12px;
@@ -59,14 +61,16 @@
   --tp-text-2: #47525E;
   --tp-text-3: #5C6772;
   --tp-text-4: #8B959F;
-  --tp-bg-layout: #F4F6F7;
+  --tp-bg-layout: #F1F4F6;
   --tp-bg-container: #FFFFFF;
   --tp-bg-elevated: #FFFFFF;
   --tp-bg-table-head: #FAFBFB;
   --tp-bg-hover: #F1F5F3;
   --tp-bg-selected: #EAF6F1;
+  --tp-bg-inset: #F3F5F7;
   --tp-split: #EDF1F3;
   --tp-border: #E2E7EB;
+  --tp-border-strong: #D6DEE4;
   --tp-border-hover: #C9D2D9;
   --tp-mask: rgba(31,40,51,.45);
   /* 模块树（MeterSphere 复刻）：计数紫与行内动作蓝，语义见 theme.ts tree 组 */
@@ -133,8 +137,10 @@
   --tp-bg-table-head: #182026;
   --tp-bg-hover: #1D262D;
   --tp-bg-selected: #122A23;
+  --tp-bg-inset: #10161B;
   --tp-split: #232C34;
   --tp-border: #2B353E;
+  --tp-border-strong: #39434D;
   --tp-border-hover: #3E4A54;
   --tp-mask: rgba(4,8,10,.62);
   --tp-tree-count: #C9A6D8;
@@ -677,14 +683,59 @@ body {
 /* 卡片：圆角 8（radius-xl）+ s1 阴影。此前只有 1px 描边，白卡压在白底上等于没有边界，
    整页读成一张纸——"平面感"是 demo 观感最直接的一条。 */
 .tp-card {
-  background: var(--tp-bg-container); border: 1px solid var(--tp-border);
+  background: var(--tp-bg-container); border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl); box-shadow: var(--tp-shadow-s1);
 }
 /* 深色：单靠色差不够（#141B21 压 #0B0F13 仍然像一块黑板），补 1px 描边 + 顶部高光。 */
 :root[data-theme="dark"] .tp-card,
 :root[data-theme="dark"] .tp-section {
-  border-color: var(--tp-border);
+  border-color: var(--tp-border-strong);
   box-shadow: var(--tp-shadow-s1), var(--tp-shadow-inset);
+}
+
+/* ───────────── 模块分隔：三层表面 + 一条线（2026-12-04 全站审计） ─────────────
+   改版前的问题不是"线画少了"，是三件事混在一起：
+     ① 卡片外框与输入框共用 --tp-border(#E2E7EB)，对页面底只有 1.11 → 线在，但看不见；
+     ② 卡内又套卡片/带边框的 div（测试跟踪两组指标、工作台三步、环境管理左列）→ 双层相框；
+     ③ 同一类页面换页时列宽 240/288/440、间距 12/16/56 各取各的 → 表格起始 x 会跳。
+   现在只允许三种层：
+     · 模块 = 卡片：1px border-strong + 容器底 + s1。**卡片不套卡片**；
+     · 组  = 卡内一块：底色 bg-inset，**不描边**。指标组、步骤组、未选中的列表项走这里；
+     · 线  = 卡内一句话分隔：1px split。卡头、表头、卡脚、指标列之间都用它。
+   判据很直接：一屏里「有边框的框」的数量应当等于模块数。多一个就是框套框。 */
+.tp-inset {
+  background: var(--tp-bg-inset);
+  border-radius: var(--tp-radius-lg);
+  padding: 12px;
+  min-width: 0;
+}
+/* 指标条：一张卡里的一排数，靠竖线分隔而不是各画一圈边。
+   一屏 4 个指标会因此少 8 条边——这就是"边框过多"最集中的一处。 */
+.tp-statstrip { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.tp-statstrip > * { min-width: 0; padding-inline: var(--tp-gap-md); }
+.tp-statstrip > *:first-child { padding-inline-start: 0; }
+.tp-statstrip > *:last-child { padding-inline-end: 0; }
+.tp-statstrip > * + * { border-inline-start: 1px solid var(--tp-split); }
+/* 窄屏指标条退成 2 列：6 个指标挤一行时数字会换行，比竖线断掉更难看。 */
+@media (max-width: 900px) {
+  .tp-statstrip { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: var(--tp-gap-md); }
+  .tp-statstrip > * { padding-inline: 0; }
+  .tp-statstrip > * + * { border-inline-start: 0; }
+}
+/* 主从页的左栏是「导航」，右栏才是「内容」：给左卡一档更暗的底（.tp-bg-inset），
+   一眼分得出哪边是树、哪边是表。此前两栏都是纯白（深色都是 #141B21），
+   中间只隔 16px 的空隙——读起来是「两块一样的板」，不是「导航 + 正文」。
+   选择器靠既有约定：左栏只挂 .tp-fill-side，右栏挂 .tp-fill-body + .tp-fill-side
+   （pageLayout.contract.test.ts 把这两条类名钉在源码里，所以这里不会误伤右栏）。 */
+.tp-fill-side:not(.tp-fill-body) > .ant-card { background: var(--tp-bg-inset); }
+.tp-fill-side:not(.tp-fill-body) > .ant-card > .ant-card-head { background: transparent; }
+
+/* 卡头带：一层极浅的底色让「这张卡从哪开始」一眼可见，也让堆叠的多张卡不至于连成一块。
+   只用 1 档色（表头同色），不引入新色相——色彩区分留给状态与域，不留给容器。 */
+.tp-section-head { background: var(--tp-bg-table-head); }
+.ant-card > .ant-card-head {
+  background: var(--tp-bg-table-head);
+  border-bottom: 1px solid var(--tp-split) !important;
 }
 
 /* 设置页分段：设置页的 Tab 分「项目级 / 平台级」两段，第二段第一枚 Tab 前立一道分隔线。
@@ -875,7 +926,7 @@ body {
    不需要每页再包一层 Card——此前接口页裸铺、报告页套 Card，两种模板并存。 */
 .tp-tablecard {
   background: var(--tp-bg-container);
-  border: 1px solid var(--tp-border);
+  border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl);
   box-shadow: var(--tp-shadow-s1);
   overflow: hidden;
@@ -975,7 +1026,23 @@ body {
 .tp-listpanel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .tp-listpanel > .ant-card-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 /* 工具栏的内边距只在这一处：12 12 0（左右与表同宽、上留呼吸位、下由 .tp-filterbar 的 12 给） */
-.tp-panel-toolbar { padding: 12px 12px 0; flex: 0 0 auto; }
+/* 消息中心的卡头：页签与右动作同一行（页签是"看哪一类"，动作为"对全部做什么"）。
+   页签自带的下边线在这里是多余的——卡头本身已经有一条 split，去重比叠两条更好看。 */
+.tp-inbox-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 12px; flex-wrap: wrap; min-height: 48px;
+  border-bottom: 1px solid var(--tp-split);
+}
+.tp-inbox-head .ant-tabs { flex: 0 0 auto; }
+.tp-inbox-head .ant-tabs-nav { margin: 0; }
+.tp-inbox-head .ant-tabs-nav::before { display: none; }
+.tp-panel-toolbar {
+  padding: 12px 12px 0; flex: 0 0 auto;
+  /* 工具条与表头之间补一条线：此前靠表头自带的浅底区分，浅色下那条底只比白卡深 1.04，
+     读起来像「工具栏和表头黏在一起」。线走 split，不加粗。 */
+  border-bottom: 1px solid var(--tp-split);
+  padding-bottom: 12px;
+}
 /* 面板里的表自动免边框（不必每页再挂 .tp-inpanel：漏挂就是「两层框」） */
 .tp-listpanel .tp-tablecard { border: 0; border-radius: 0; background: transparent; }
 /* 卡片墙版的面板（设备管理）：卡体就是滚动区，墙在里面铺开。
@@ -1002,10 +1069,10 @@ body {
 }
 .tp-device-empty .ant-typography { max-width: 720px; }
 /* 面板卡底：页码与脚注一行（与 AdminTable 的 cardFooter 同一内边距与分隔线） */
-.tp-panel-foot { flex: 0 0 auto; padding: 10px 12px; border-top: 1px solid var(--tp-border); }
+.tp-panel-foot { flex: 0 0 auto; padding: 10px 12px; border-top: 1px solid var(--tp-split); }
 /* API Mock 的服务卡：它不是正文，是选中规则的入口——按内容高，最多 320 再内部滚，
    剩下的高度全给下面的规则卡。 */
-.tp-listpanel--services { flex: 0 0 auto; max-height: 320px; margin-bottom: 12px; }
+.tp-listpanel--services { flex: 0 0 auto; max-height: 320px; margin-bottom: var(--tp-gap-md); }
 .tp-panel-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding-bottom: 8px; }
 /* 面板内的提示条（取数失败 / 功能已关闭）：左右让出与工具栏同宽的 12px，且不参与
    「谁吃剩余高度」的争夺（否则表会被它挤扁）。 */
@@ -1013,9 +1080,9 @@ body {
 /* 面板正文：吃剩余高度、内部滚动、四周 12px（版本视图这类「不是表」的正文用它） */
 .tp-panel-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; }
 /* 版本视图：元信息分区（不再套第二张卡）+ 资产卡网格 */
-.tp-vv-meta { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--tp-border); }
-.tp-vv-assets { display: flex; gap: 12px; flex-wrap: wrap; }
-.tp-vv-assets > .ant-card { width: 200px; flex: 0 0 200px; box-shadow: var(--tp-shadow-s1); }
+.tp-vv-meta { padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--tp-split); }
+.tp-vv-assets { display: flex; gap: var(--tp-gap-sm); flex-wrap: wrap; }
+.tp-vv-assets > .tp-vv-asset { width: 200px; flex: 0 0 200px; }
 .tp-vv-count { font-size: 28px; line-height: 1.2; font-weight: 600; color: var(--tp-text-1); }
 
 /* 卡内小标题（规则 · 服务名）：只在需要标明「这块是在给谁配」时出现 */
@@ -1160,7 +1227,7 @@ body {
 }
 .tp-record-editor__pane {
   background: var(--tp-bg-container);
-  border: 1px solid var(--tp-border);
+  border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-lg);
 }
 .tp-record-editor__pane--fill {
@@ -1233,7 +1300,7 @@ body {
   flex: 1 1 auto;
   min-height: 180px;
   resize: vertical;
-  font-family: var(--tp-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--tp-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   line-height: 1.6;
 }
 .tp-field-hint-inline { margin-left: 8px; font-weight: 400; font-size: 12px; color: var(--tp-text-3); }
@@ -1402,13 +1469,15 @@ body {
   gap: 12px; flex-wrap: wrap; margin-bottom: 12px;
 }
 .tp-kind-note {
-  margin: -4px 0 12px; padding: 8px 12px; border-radius: var(--tp-radius-md);
-  background: var(--tp-bg-2); color: var(--tp-text-2); font-size: var(--tp-fs-sm);
+  margin: -4px 0 16px; padding: 8px 12px; border-radius: var(--tp-radius-md);
+  /* 曾是 var(--tp-bg-2)——一个从未定义过的变量，等价于 transparent：
+     于是这条口径说明在浅色下直接坐在页面底上，与下面的供应商卡差一层却没有边界。 */
+  background: var(--tp-bg-inset); color: var(--tp-text-2); font-size: var(--tp-fs-sm);
 }
-.tp-prov-list { display: flex; flex-direction: column; gap: 12px; }
+.tp-prov-list { display: flex; flex-direction: column; gap: var(--tp-gap-md); }
 .tp-prov-card {
-  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg);
-  background: var(--tp-bg-container);
+  border: 1px solid var(--tp-border-strong); border-radius: var(--tp-radius-lg);
+  background: var(--tp-bg-container); box-shadow: var(--tp-shadow-s1);
 }
 .tp-prov-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -1420,18 +1489,12 @@ body {
 .tp-prov-dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--tp-border-hover); flex: none;
 }
-.tp-prov-dot[data-on="1"] { background: var(--tp-color-success, #3fa66a); }
+.tp-prov-dot[data-on="1"] { background: var(--tp-func-success); }
 .tp-prov-body { border-top: 1px solid var(--tp-border); padding: 16px; }
 .tp-prov-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
-/* 模型配置页专属：同一组类在左栏字段定义处是 flex 列，这里旧样式块曾全局覆盖成 block。
-   收窄到 .tp-prov-body 作用域，两个页面各用各的口径。 */
-.tp-prov-body .tp-field { display: block; margin-bottom: 12px; }
-.tp-prov-body .tp-field-label {
-  display: flex; align-items: center; gap: 4px; margin-bottom: 6px;
-  color: var(--tp-text-2); font-size: var(--tp-fs-sm);
-}
-.tp-prov-body .tp-field-hint { color: var(--tp-text-3); font-size: var(--tp-fs-sm); margin-top: 4px; }
-.tp-field-ok { color: var(--tp-color-success, #3fa66a); font-size: var(--tp-fs-sm); margin-top: 6px; }
+/* 供应商编辑区：所有分组共用同一条左基线（不再给「自定义设置」单独缩进），
+   间距统一 12 / 16，与全站 --tp-gap-* 同一套。 */
+.tp-field-ok { color: var(--tp-func-success); font-size: var(--tp-fs-sm); margin-top: 6px; }
 .tp-help {
   display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--tp-border-hover);
@@ -1439,33 +1502,68 @@ body {
 }
 .tp-prov-section {
   display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
-  color: var(--tp-text-2); font-size: var(--tp-fs-sm);
+  color: var(--tp-text-2); font-size: var(--tp-fs-sm); font-weight: 500;
 }
 .tp-caret { transition: transform .15s ease; }
 .tp-caret-open { transform: rotate(90deg); }
-.tp-prov-advanced { padding: 12px 0 0 16px; }
-.tp-models-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.tp-prov-advanced {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding: 12px 0 0;
+}
+.tp-models-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .tp-model-list { display: flex; flex-direction: column; gap: 12px; }
 .tp-model-row {
-  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md); padding: 10px 12px;
+  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md);
+  padding: 10px 12px; background: var(--tp-bg-layout);
 }
-.tp-model-row-head { display: flex; align-items: center; gap: 8px; }
-.tp-model-drag { color: var(--tp-text-3); cursor: grab; flex: none; }
-.tp-model-row-body { padding: 12px 0 4px 22px; display: flex; flex-direction: column; gap: 10px; }
-.tp-model-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.tp-model-grid .tp-field-hint { margin-top: 0; align-self: center; }
-.tp-reason { border-top: 1px dashed var(--tp-border); padding-top: 10px; }
+/* 表头与表体的输入列用同一套几何：左侧 16(拖拽)+8(gap)=24，右侧 64 留给收起/删除，
+   所以上下两行的两列输入边界完全重合（此前表体只缩进 22 且不留右侧，右列错开 16px）。 */
+.tp-model-row-head { display: flex; align-items: flex-end; gap: 8px; }
+.tp-model-field { flex: 1 1 0; min-width: 0; }
+.tp-model-drag {
+  color: var(--tp-text-3); cursor: grab; flex: none;
+  height: 32px; display: flex; align-items: center;
+}
+.tp-model-row-body {
+  margin-top: 12px;
+  padding: 0 64px 2px 24px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.tp-model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
+.tp-model-grid .tp-field-hint { margin: 0; align-self: center; }
+.tp-reason { border-top: 1px dashed var(--tp-border); padding-top: 12px; }
 .tp-reason-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.tp-level-head {
-  display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px;
-  color: var(--tp-text-3); font-size: var(--tp-fs-sm); margin-bottom: 4px;
+.tp-level-head,
+.tp-level-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 24px;
+  gap: 8px; align-items: center;
+  /* 两列输入与上方「上下文/输出」同宽：删除钮借用右侧 64 的动作留白，不再挤窄两列。 */
+  margin-right: -32px;
 }
-.tp-level-row { display: grid; grid-template-columns: 1fr 1fr 32px; gap: 8px; margin-bottom: 8px; }
+.tp-level-head {
+  color: var(--tp-text-3); font-size: var(--tp-fs-sm); margin-bottom: 6px;
+}
+.tp-level-row { margin-bottom: 8px; }
+@media (max-width: 760px) {
+  .tp-prov-advanced, .tp-model-grid { grid-template-columns: minmax(0, 1fr); }
+  .tp-model-row-body { padding-right: 0; }
+  .tp-model-row-head { flex-wrap: wrap; align-items: center; }
+  .tp-model-field { flex: 1 1 140px; }
+  .tp-model-drag { height: auto; }
+  .tp-level-head, .tp-level-row { margin-right: 0; }
+}
 .tp-prov-foot {
   display: flex; justify-content: flex-end; gap: 8px;
   margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tp-border);
 }
 .tp-prov-models { padding: 0 16px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.tp-fetched-all {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 0 4px 8px; margin-bottom: 4px;
+  border-bottom: 1px solid var(--tp-border);
+}
 .tp-fetched-row {
   display: flex; align-items: center; gap: 8px; padding: 6px 4px;
   border-bottom: 1px solid var(--tp-border);
@@ -1478,7 +1576,7 @@ body {
   border: 1px solid var(--tp-border); border-radius: var(--tp-radius-md);
   background: var(--tp-bg-container); color: var(--tp-text-1);
 }
-.tp-preset-item:hover { border-color: var(--tp-border-hover); background: var(--tp-bg-2); }
+.tp-preset-item:hover { border-color: var(--tp-border-hover); background: var(--tp-bg-hover); }
 .tp-preset-item > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── 模块树（2026-12-02 按 MeterSphere 复刻）─────────────────────────────
@@ -1620,7 +1718,7 @@ body {
 /* ── 区块卡 ─────────────────────────────────────────────────────────── */
 .tp-section {
   background: var(--tp-bg-container);
-  border: 1px solid var(--tp-border);
+  border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl);
   box-shadow: var(--tp-shadow-s1);
   /* clip 而不是 hidden：hidden 会连 box-shadow 一起裁掉，clip 只裁内容 */
@@ -1645,6 +1743,13 @@ body {
 .tp-section--compact .tp-section-head { padding: 10px 12px; min-height: 40px; }
 .tp-section--compact .tp-section-body { padding: 12px; }
 .tp-section--flush .tp-section-body { padding: 0; }
+
+/* 区块头（不带卡片壳的那种）：一张页面里既有一排卡片、又有一片「卡墙」时用。
+   与 .tp-section-head 同一套字阶（16/600 + 12 口径），只是没有卡的框——
+   这样两种分区在同一屏里是同一个标题层级，而不是「卡有标题、卡墙只有一行控件」。 */
+.tp-band-head { display: flex; flex-direction: column; gap: 4px; margin: 24px 0 12px; }
+.tp-band-title { font-size: var(--tp-fs-lg); line-height: 24px; font-weight: 600; color: var(--tp-text-1); }
+.tp-band-desc { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); display: flex; align-items: center; flex-wrap: wrap; }
 
 /* ── 局部滚动 ───────────────────────────────────────────────────────── */
 .tp-scroll { position: relative; display: flex; min-height: 0; min-width: 0; }
@@ -1724,7 +1829,7 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tp-cell-sub--mono {
-  font-family: var(--tp-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-family: var(--tp-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1871,7 +1976,7 @@ body {
 .tp-skel { display: flex; flex-direction: column; gap: 12px; }
 .tp-skel-actions { display: flex; align-items: center; gap: 8px; }
 .tp-skel-card {
-  background: var(--tp-bg-container); border: 1px solid var(--tp-border);
+  background: var(--tp-bg-container); border: 1px solid var(--tp-border-strong);
   border-radius: var(--tp-radius-xl); padding: 16px 20px;
   display: flex; flex-direction: column; gap: 16px;
 }
@@ -1944,7 +2049,9 @@ body {
   display: flex; flex-direction: column; align-items: center; gap: 8px;
   margin: 6px 4px 8px; padding: 20px 12px;
   border: 1px dashed var(--tp-border); border-radius: var(--tp-radius-lg);
-  background: var(--tp-bg-layout); text-align: center;
+  /* 左栏现在是导航底（.tp-fill-side 的 inset）：空态块要比它**亮一档**才看得出来，
+     所以这里用容器底而不是 inset。 */
+  background: var(--tp-bg-container); text-align: center;
 }
 .tp-modtree-empty-icon { font-size: 22px; color: var(--tp-text-4); }
 .tp-modtree-empty-title { font-size: var(--tp-fs-md); font-weight: 600; color: var(--tp-text-1); }
@@ -1989,7 +2096,7 @@ body {
 .tp-platform-hub-card {
   display: flex; align-items: flex-start; gap: 12px;
   padding: 14px 16px; min-width: 0;
-  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg);
+  border: 1px solid var(--tp-border-strong); border-radius: var(--tp-radius-lg);
   background: var(--tp-bg-container); color: inherit; text-decoration: none;
   transition: border-color .12s ease, box-shadow .12s ease;
 }
@@ -2088,8 +2195,9 @@ body {
 .tp-onboard { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .tp-onboard-step {
   display: flex; align-items: center; gap: 12px;
-  padding: 12px 14px; border: 1px solid var(--tp-border); border-radius: var(--tp-radius-lg);
-  background: var(--tp-bg-container);
+  padding: 12px 14px; border-radius: var(--tp-radius-lg);
+  /* 三步住在一张 SectionCard 里：卡内不再描边，只给一档底色（详见「模块分隔」段）。 */
+  background: var(--tp-bg-inset);
 }
 .tp-onboard-num {
   flex: none; width: 24px; height: 24px; border-radius: 50%;
@@ -2267,28 +2375,51 @@ body {
 .tpw-pill-dot { color: var(--tp-primary-300); }
 
 .tpw-composer {
-  flex: 0 0 auto; width: 100%; max-width: 920px; margin: var(--tp-gap-sm) auto 0;
-  box-sizing: border-box; padding: 10px 12px 8px;
+  /* 输入区是 .tpf-main 的直接子项（不在带 12px 内边距的 .tpf-thread 里），
+     所以宽度要自己让出左右两条 gap-sm，再靠 align-self 居中——
+     否则左侧会直接贴在 Pilot 窗的边框上。 */
+  flex: 0 0 auto; align-self: center;
+  width: calc(100% - var(--tp-gap-sm) - var(--tp-gap-sm));
+  max-width: 920px; margin: var(--tp-gap-sm) 0 0;
+  box-sizing: border-box; padding: var(--tp-gap-sm);
   border: 1px solid var(--tp-border); border-radius: var(--tp-radius-xxl);
   background: var(--tp-bg-container); box-shadow: var(--tp-shadow-s1);
 }
 .tpw-composer:focus-within { border-color: var(--tp-primary-400); box-shadow: var(--tp-shadow-s2); }
 .tpw-composer-input {
-  display: block; box-sizing: border-box; width: 100%; padding: 0;
+  display: block; box-sizing: border-box; width: 100%; padding: 2px 0 0;
   border: 0; outline: none; resize: none; background: transparent;
   font-family: inherit; font-size: var(--tp-fs-base); line-height: 22px; color: var(--tp-text-1);
 }
 .tpw-composer-input::placeholder { color: var(--tp-text-4); }
-.tpw-composer-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 8px; }
-.tpw-composer-gap { flex: 1 1 0; }
+.tpw-composer-bar { display: flex; align-items: center; gap: var(--tp-gap-xs); padding-top: var(--tp-gap-sm); }
+.tpw-composer-left { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--tp-gap-xs); }
+.tpw-mode { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--tp-text-2); }
+.tpw-mode > svg { flex: none; font-size: 14px; }
+.tpw-composer-actions { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--tp-gap-xs); }
+/* 模型 + 思考档共用一颗胶囊（参考图右下的「模型 档位 ⌄」），两个 Select 各自可点、
+   各自出自己的下拉；胶囊只负责底和圆角。内边距交给 Select 自己的 selector，
+   这样两颗 Select 的 8px 内边距就是胶囊内唯一的横向留白。 */
+.tpw-model-chip {
+  display: flex; align-items: center; min-width: 0; max-width: 100%;
+  background: var(--tp-bg-layout); border-radius: var(--tp-radius-pill);
+}
 /* 会话参数芯片：borderless Select 住在自己那一层底里，才读得出「这是一档设置」而不是正文。 */
-.tpw-chip.ant-select { background: var(--tp-bg-layout); border-radius: var(--tp-radius-pill); }
-.tpw-chip.ant-select .ant-select-selector { padding-inline: 10px; }
+.tpw-chip.ant-select { flex: 0 0 auto; background: var(--tp-bg-layout); border-radius: var(--tp-radius-pill); }
+.tpw-chip.ant-select .ant-select-selector { padding-inline: var(--tp-gap-xs); }
+.tpw-chip-plain.ant-select,
+.tpw-model-chip .tpw-chip.ant-select { background: transparent; }
+.tpw-chip-model.ant-select { flex: 0 1 auto; min-width: 0; }
+.tpw-chip-think.ant-select { flex: 0 0 auto; }
+.tpw-chip.ant-select .ant-select-selection-item { overflow: hidden; text-overflow: ellipsis; }
+.tpw-composer-actions .ant-btn-circle {
+  width: var(--tp-metric-control-h); min-width: var(--tp-metric-control-h); height: var(--tp-metric-control-h);
+}
 
 /* ── 底部状态条 ── */
 .tpw-statusbar {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--tp-gap-xs);
-  padding: 6px var(--tp-gap-md); border-top: 1px solid var(--tp-split);
+  padding: var(--tp-gap-xs) var(--tp-gap-md); border-top: 1px solid var(--tp-split);
   font-size: var(--tp-fs-sm); color: var(--tp-text-3);
 }
 .tpw-statusbar-spacer { flex: 1 1 0; }
@@ -2349,6 +2480,10 @@ body {
 }
 /* 关闭 = 隐藏。窗口始终挂在 DOM 上：会话、在跑的 run、SSE、草稿都不因为关掉而消失。 */
 .tpf-win[data-open="0"] { display: none; }
+/* Pilot 窗里的 Select 下拉挂在 body 上，antd 默认 z-index 1050，低于窗的 1200，
+   展开的选项会被窗口整个盖住（看起来像点了没反应）。抬到窗之上，只作用于
+   Composer 显式挂了 tpf-popup 的三个下拉，不改页面其它弹层。 */
+.tpf-popup { z-index: 1210 !important; }
 
 .tpf-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--tp-gap-xs);
@@ -2445,18 +2580,51 @@ body {
 }
 .tpf-foot-spacer { flex: 1 1 0; }
 
-/* 悬浮球：窗开着时让位（用兄弟选择器，球自己从不卸载——卸载会让未读计数从 0 重来）。 */
+/* 悬浮球：位置由 useDragBall 算好写进 left/top（可拖动、松手吸附竖边）。
+   过渡只服务「吸附那一下」——拖动中 data-dragging=1 把它关掉，否则球会拖着走。
+   窗开着时让位（用兄弟选择器，球自己从不卸载——卸载会让未读计数从 0 重来）。 */
 .tpf-ball {
-  position: fixed; right: 22px; bottom: 22px; z-index: 1190;
+  position: fixed; z-index: 1190;
   display: inline-flex; align-items: center; justify-content: center;
   width: 46px; height: 46px; padding: 0; border-radius: 50%;
   border: 1px solid var(--tp-primary-200); background: var(--tp-bg-container);
-  color: var(--tp-domain-pilot); font-size: 20px; cursor: pointer;
+  color: var(--tp-domain-pilot); cursor: grab;
   box-shadow: var(--tp-shadow-s2);
+  transition: left .18s ease, top .18s ease, border-color .15s ease, background .15s ease;
+  touch-action: none; user-select: none; -webkit-user-select: none;
 }
+.tpf-ball[data-dragging="1"] { transition: none; cursor: grabbing; }
 .tpf-ball:hover { border-color: var(--tp-primary-400); background: var(--tp-bg-hover); }
 .tpf-ball:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 2px; }
 .tpf-win[data-open="1"] + .tpf-ball { display: none; }
+
+/* ── 球上那颗手画的机械头（PilotMark.tsx）：动画就是状态语言 ─────────────────
+   待机：天线缓慢明灭 + 眼睛左右巡视 + 整颗头轻微浮动；
+   运行中：三组动作一起提速；等待审批：眼睛钉住不动（盯着你等答复）。
+   颜色全部 currentColor，跟随 --tp-domain-pilot 的深浅两套。 */
+.pilot-mark { display: block; overflow: visible; animation: pilot-bob 4.2s ease-in-out infinite; }
+.pilot-mark-head { fill: none; stroke: currentColor; stroke-width: 1.9; }
+.pilot-mark-neck { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.pilot-mark-mouth { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; opacity: .65; }
+.pilot-mark-eyes { fill: currentColor; animation: pilot-scan 5.6s ease-in-out infinite; }
+.pilot-mark-antenna {
+  fill: currentColor; transform-origin: 16px 4.4px;
+  animation: pilot-ping 2.4s ease-in-out infinite;
+}
+@keyframes pilot-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.2px); } }
+@keyframes pilot-ping {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .4; transform: scale(.65); }
+}
+@keyframes pilot-scan {
+  0%, 100% { transform: translateX(-1.4px); }
+  50% { transform: translateX(1.4px); }
+}
+.tpf-ball[data-state="running"] .pilot-mark { animation-duration: 1.6s; }
+.tpf-ball[data-state="running"] .pilot-mark-eyes { animation-duration: 1.3s; }
+.tpf-ball[data-state="running"] .pilot-mark-antenna { animation-duration: .9s; }
+.tpf-ball[data-state="approval"] .pilot-mark-eyes { animation: none; transform: translateX(0); }
+.tpf-ball[data-state="approval"] .pilot-mark-antenna { animation-duration: 1.1s; }
 /* 运行中：一圈跟着转的弧，不用 emoji、不用第二个颜色语言。 */
 .tpf-ball-ring {
   position: absolute; inset: -4px; border-radius: 50%;
@@ -2464,7 +2632,11 @@ body {
   animation: tpf-spin 1.1s linear infinite;
 }
 @keyframes tpf-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .tpf-ball-ring { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) {
+  .tpf-ball-ring { animation-duration: 3s; }
+  .pilot-mark, .pilot-mark-eyes, .pilot-mark-antenna { animation: none !important; }
+  .tpf-ball { transition: none; }
+}
 .tpf-ball-dot {
   position: absolute; right: 2px; top: 2px; width: 10px; height: 10px;
   border-radius: 50%; background: var(--tp-func-warning); border: 2px solid var(--tp-bg-container);

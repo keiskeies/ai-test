@@ -12,7 +12,7 @@
 // 接口用例没有独立列表页（挂在接口定义详情里），后端 route 给 null，这里就不画
 // 「去查看」——画一个跳到不存在的列表，等于把「没做」演成「做好了」。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Descriptions, Empty, Select, Space, Spin, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Descriptions, Select, Space, Spin, Tag, Tooltip, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
@@ -136,8 +136,10 @@ function VersionViewWorkbench() {
           </div>
 
           <div className="tp-vv-assets" data-testid="vv-assets">
+            {/* 2026-12-04 模块分隔审计：这五块原来各是一张 Card，住在面板卡里 = 卡内套卡，
+                一屏数出六个框。资产规模是「卡内的一组」，按规矩用底色分组（.tp-inset）。 */}
             {overview.assets.map((a) => (
-              <Card key={a.key} size="small"
+              <div key={a.key} className="tp-inset tp-vv-asset"
                 data-testid={"vv-asset-" + a.key}>
                 <Typography.Text type="secondary" className="tp-text-sm">{a.label}</Typography.Text>
                 <div className="tp-vv-count" data-testid={"vv-asset-count-" + a.key}>{a.live_count}</div>
@@ -158,7 +160,7 @@ function VersionViewWorkbench() {
                     <Typography.Text type="secondary" className="tp-text-sm">在接口定义详情里看</Typography.Text>
                   )}
                 </div>
-              </Card>
+              </div>
             ))}
           </div>
         </div>

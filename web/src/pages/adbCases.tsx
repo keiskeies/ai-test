@@ -377,7 +377,8 @@ function CasesList() {
   return (
     /* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */
     <div className="tp-fill">
-      <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+      <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
         <Col flex="288px" className="tp-fill-side">
           <Card size="small">
             <ModuleTree

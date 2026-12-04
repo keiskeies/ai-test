@@ -195,7 +195,8 @@ function DatasetsWorkbench() {
        两栏都是「工具栏在卡内 / 内容吃剩余高度 / 脚注在卡底」。此前工具栏横在两张卡之上、
        直接画在页面底色里——业主点名的「筛选和按钮放外边」正是这一处。 */
     <div className="tp-fill">
-    <Row gutter={16} wrap={false} style={{ flex: "1 1 auto", minHeight: 0 }}>
+    <Row gutter={0} wrap={false}
+        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
       <Col flex="440px" className="tp-fill-body tp-fill-side">
         {/* 工具栏进左卡：它筛的就是这张列表（视图 / 高级搜索 / 列设置 + 新建）。
             左卡 440（可用 416）：视图 118（compact）+ 已存 32 + 高级搜索 ~108 + 列设置 32
