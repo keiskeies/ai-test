@@ -624,8 +624,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
   const tabs = (
     <Tabs activeKey={tab} onChange={setTab} items={[
         { key: "env", label: "环境", children: (
-          <Row gutter={16}>
-            <Col flex="1 1 0" style={{ minWidth: 0 }}>
+          // wrap={false} 不是可选项：antd 只在 wrap===false 时给 Col 补 min-width:0，
+          // 否则 flex-basis 会被 Tab 栏 12 个标签的 min-content 顶开——实测右列
+          // 「656px」渲染成 1225、左列表被压到 623（1980 视口）。
+          <Row gutter={16} wrap={false}>
+            <Col flex="0 0 240px" style={{ minWidth: 0 }}>
               <Space direction="vertical" style={{ width: "100%" }} size={8}>
                 <List size="small" bordered
                   dataSource={envs}
@@ -675,10 +678,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                 )}
               </Space>
             </Col>
-            {/* 656 = 动作行自然宽 612（名输入 220 + 序号 110 + 超时 170 + 保存钮 88 + 3×gap8）
-                + 保存钮 loading 图标 22（按下瞬间钮变宽，不许在那一秒换行）+ 列左右 gutter 垫 16
-                = 650 → 8 倍数取 656；左列 flex 吃余量（960 浮层下内容宽 912 − 656 = 256）。 */}
-            <Col flex="656px">
+            {/* 左列定宽 240（列表不需要更宽，长名字 ellipsis），右列吃余量：
+                浮层 960 下内容宽 912 − 240 − 16 = 656，动作行自然宽 612 + loading 22 + 垫 16
+                = 650 ≤ 656，不换行——所以 240 不是随手取的，它让窄容器下右列正好回到
+                原本算好的 656。宽屏下多出来的宽度给表单，比给列表有用。 */}
+            <Col flex="1 1 0" style={{ minWidth: 0 }}>
               {!draft ? (
                 <EmptyState compact variant="filtered" title="选择左侧环境进行编辑" />
               ) : (
