@@ -1341,8 +1341,32 @@ body {
   border: 1px solid var(--tp-border);
   border-radius: var(--tp-radius-md);
 }
+/* 键值表（环境变量 / 公共请求头 / Hosts / 接口参数…）：此前是一张「无框表」——
+   没有外框、表头底与白卡只差 1.04、行与行之间没有线，于是只剩一堆带框的输入框浮在白卡上，
+   列与列的关系只能靠猜（2026-12-04 业主指着环境管理说「这里面没个边框，看起来歪歪扭扭」）。
+   画法按「卡内的一张表」：1px 控件级外框 + 表头带 + 行线 + 表脚线，四边收口。 */
+.tp-pair-table {
+  border: 1px solid var(--tp-border);
+  border-radius: var(--tp-radius-lg);
+  overflow: hidden;
+}
+.tp-pair-table .ant-table { background: transparent; }
+/* 表头带用 inset 而不是 table-head：#FAFBFB 压在 #FFFFFF 上只有 1.04，等于没有带。
+   inset 是 1.09，够当「这是列名」的底，又不会在卡里再造一层白。 */
+.tp-pair-table .ant-table-thead > tr > th {
+  background: var(--tp-bg-inset);
+  color: var(--tp-text-2);
+  border-bottom: 1px solid var(--tp-border);
+}
+/* 行线：antd 的 size=small 默认不给 tbody 分隔线，只有 hover 时整行变色——
+   于是两行输入框之间是一条白，行高再大一点就分不清哪格里是哪行。 */
+.tp-pair-table .ant-table-tbody > tr > td { border-bottom: 1px solid var(--tp-split); }
+.tp-pair-table .ant-table-tbody > tr:last-child > td { border-bottom: 0; }
 /* 键值表：空态给一句能照做的事，添加行收进表脚（整条虚线长条在 1500 宽下像占位符） */
-.tp-pair-table .ant-table-footer { padding: 4px 8px; background: transparent; }
+.tp-pair-table .ant-table-footer {
+  padding: 4px 8px; background: transparent;
+  border-top: 1px solid var(--tp-split);
+}
 .tp-pair-empty { padding: 20px 0; text-align: center; color: var(--tp-text-3); }
 .tp-pair-empty__title { font-size: var(--tp-fs-md); line-height: 20px; color: var(--tp-text-2); }
 .tp-pair-empty__hint { margin-top: 2px; font-size: var(--tp-fs-sm); line-height: 18px; }
@@ -1803,6 +1827,10 @@ body {
 .tp-pagecard > .ant-space > .ant-space-item:last-child {
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
 }
+/* 页签底线：antd 给的是 split(#EDF1F3)，压在白卡上 1.05——页签名与下面的组标题之间
+   没有一条能看见的边，读起来像两段无关的文字叠在一起。这页的页签是「分区开关」，
+   线给到控件级。 */
+.tp-pagecard .ant-tabs-top > .ant-tabs-nav::before { border-bottom-color: var(--tp-border); }
 .tp-pagecard.tp-fill-body .ant-tabs-tabpane-active { overflow: hidden; }
 .tp-pagecard .tp-envsplit { flex: 1 1 auto; min-height: 0; }
 .tp-pagecard .tp-envsplit > .ant-col { min-height: 0; overflow-y: auto; }
@@ -1826,7 +1854,9 @@ body {
 /* 表单里的分组（环境变量 / 公共请求头 / Hosts 绑定 / 超时）：
    此前只有 14px 空隙，四组读成一片连续的输入框。每组一条顶线 + 统一的 13/500 组头。 */
 .tp-formcol { display: flex; flex-direction: column; width: 100%; }
-.tp-formgroup { padding: 16px 0; border-top: 1px solid var(--tp-split); min-width: 0; }
+/* 组与组之间是「换了一个话题」：线要有，但不必到模块级——控件级 border 在白卡上是 1.36，
+   看得见；split 只有 1.05，等于没画（业主截图里四组仍是一片连续的输入框）。 */
+.tp-formgroup { padding: 16px 0; border-top: 1px solid var(--tp-border); min-width: 0; }
 .tp-formgroup:first-child { padding-top: 4px; border-top: 0; }
 .tp-formgroup:last-child { padding-bottom: 0; }
 .tp-formgroup-head {

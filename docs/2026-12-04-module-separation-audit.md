@@ -198,3 +198,34 @@ TP_API=<dev 后端> TP_PASSWORD=<dev 口令> node scripts/dark-audit.mjs <front>
   这次只从页框层面兜住，不碰它的内部结构。
 
 契约钉在 `web/src/fillHeight.contract.test.ts`（「页框定高」「单卡页的卡吃满页框」两条）。
+
+## 7. 卡内键值表：三处默认值都太淡（2026-12-04 追加二）
+
+> 业主口径：「这里面没个边框，看起来歪歪扭扭的。」（指着环境管理的环境变量 / 公共请求头 / Hosts 三组）
+
+量出来的原因不是「有人忘了写边框」，而是三处默认值都落在「看得见与看不见」的边界下方：
+
+| 位置 | 原值 | 对白卡对比度 | 结果 |
+|---|---|---|---|
+| 键值表外框 | 无（antd Table 默认不画） | — | 只剩一堆带框的输入框浮在白卡上 |
+| 表头带 | `bg.tableHead #FAFBFB` | **1.04** | 等于没有带子 |
+| 数据行分隔 | `size="small"` 不给 tbody 线 | — | 两行输入框连成一片 |
+| 表脚「添加一行」 | 透明 + 无上边线 | — | 像挂在表外的一句链接 |
+| 分组顶线 | `split #EDF1F3` | **1.05** | 四组读成一片连续输入框 |
+| 页签底线 | `split #EDF1F3`（antd 默认） | **1.05** | 页签名与组标题之间没有边 |
+
+改法（都按「卡内的一张表 / 一条线」，不引入模块级重框）：
+
+- `.tp-pair-table`：`1px var(--tp-border)` 外框 + `radius-lg` + `overflow:hidden`（四角收口）
+- 表头：`bg.inset`（对白 1.09）替代 `tableHead`，下边线 `--tp-border`
+- 数据行：`td { border-bottom: 1px var(--tp-split) }`，末行去掉（否则和表脚线叠成双线）
+- 表脚：`border-top: 1px var(--tp-split)`
+- `.tp-formgroup` 顶线、`.tp-pagecard` 的页签底线：`split` → `--tp-border`
+
+判据还是第 2 节那条：**卡内不描模块级框**。这里的外框是控件级 `--tp-border`，
+它只声明「这是一张表」，不声明「这是另一个模块」——所以卡内仍然只有一层框。
+
+**影响面**：`.tp-pair-table` 只有 `RequestEditor` 一个渲染点，接口编辑器的参数 / 请求头 /
+断言表一并受益（同一个组件，同一套线）。详情抽屉里复核过：单层框，没有框套框。
+
+契约钉在 `web/src/cardSeparators.contract.test.ts`（三条：四边收口、分组线、页签线）。
