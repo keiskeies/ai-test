@@ -164,6 +164,30 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
       /width:\s*18px/, "折叠态一级图标退回 1em=14px");
   });
 
+  it("页框定高：内容区自己截断，页根一律吃掉页框", () => {
+    // 2026-12-04 业主：「整体高度固定一下，每个界面都要固定高度，不要一会高一会矮」。
+    // 改前量到 7 个不同的文档高度（工作台 2767 / 审计 1492 / 系统参数 1070 / 我的 1016 /
+    // 分析 989 / 环境 977 / 列表页 900）——换页时滚动条忽有忽无，滚动条本身还占 10px，
+    // 纵向横向一起抖。这几条规则一旦被谁删掉，页面会静默退回「内容撑多高页面就多高」。
+    assertRule(".tp-content", /height:\s*calc\(100dvh/, "内容区没从视口反解高度");
+    assertRule(".tp-content", /overflow:\s*hidden/, "内容区没截断，页面又能把文档撑高");
+    assertRule(".tp-content", /display:\s*flex/, "内容区不是 flex 列，页根没有可解的确定高度");
+    assertRule(".tp-content > *", /flex:\s*1 1 auto/, "页根没吃满页框");
+    assertRule(".tp-content > *", /min-height:\s*0/, "页根不放开最小高度就收不到页框里");
+    assertRule(".tp-content > *", /scrollbar-gutter:\s*stable/, "滚动条槽不常驻，换页时宽度会跳 10px");
+    // 满高页自己的 calc 必须交回 flex：两套高度算法在缩放/窄窗下会差 1~2px，
+    // 表现是「明明没内容却有一根假滚动条」。
+    assertRule(".tp-content > .tp-fill-stack", /height:\s*auto/, "满高页还在自己算高度");
+    assertRule(".tp-content > .tp-fill", /height:\s*auto/, "满高页还在自己算高度");
+  });
+
+  it("单卡页的卡吃满页框（环境管理 / 审计日志）", () => {
+    // 这两页整页只有一张卡：卡按内容高时（897 / 1412）整页比页框高一截，
+    // 就成了业主截图里「这张页明显比别人高一截」的样子。
+    assertRule(".tp-fill-stack > .tp-pagecard", /flex:\s*1 1 auto/, "单卡页的卡没吃满页框");
+    assertRule(".tp-fill-stack > .tp-pagecard", /overflow:\s*hidden/, "卡不吃高就会把页根撑出滚动条");
+  });
+
   it("左右两栏是同一种容器：都吃满列高，卡体也是 flex 列", () => {
     // 只有 max-height（封顶）时短树实测左卡 112 / 右卡 677 对列高 765：两条不齐的底边
     // 与「卡里再套一张带框的卡」是这轮被点名的版式缺陷。

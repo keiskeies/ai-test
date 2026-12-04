@@ -537,14 +537,43 @@ body {
 }
 :root[data-theme="dark"] .tp-avatar { color: var(--tp-primary-300); }
 
-/* 内容容器：ProLayout contentStyle 已置 0，这里负责页边距与最大宽度 */
+/* 内容容器：ProLayout contentStyle 已置 0，这里负责页边距与最大宽度。
+   2026-12-04（业主：整体高度固定一下，每个界面都要固定高度，不要一会高一会矮）：
+   此前这里没有高度——页面的**总高由内容决定**，于是同一套壳里量出 7 个不同的文档高度：
+   工作台 2767 / 审计日志 1492 / 系统参数 1070 / 我的 1016 / 分析 989 / 环境管理 977 /
+   其余列表页 900。换一次页，外层滚动条忽有忽无（滚动条本身还占 15px 宽），
+   整个版式横向抖一下、纵向也抖一下。
+
+   现在把「页框」定死在这里：内容区独占顶栏以下的全部高度，**任何页面都不许把它撑高**。
+   页面自己的高度一律 = 页框（`.tp-content > *` 那条 flex 把它按死），
+   内容多出来的部分在页面自己这一块里滚（页根的 overflow），文档高度恒等于视口。 */
 .tp-content {
   padding: var(--tp-metric-page-pad);
   max-width: var(--tp-metric-page-max);
   margin: 0 auto;
   width: 100%;
   box-sizing: border-box;
+  height: calc(100dvh - var(--tp-metric-topbar-h));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
+/* 页根：不论它自己写了 height: calc(100vh − …) 还是完全没写，一律吃满页框。
+   grow 不是 shrink：页框是硬的，页面只能往里收，不能把页框顶大。 */
+.tp-content > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  /* 高内容在自己这一块里滚；横向不外溢（横向溢出是缺陷，另有不变量在量页根 scrollWidth）。 */
+  overflow: hidden auto;
+  /* 滚动条槽常驻：有的页要滚、有的不用，滚动条一出现就吃掉 10px，
+     卡片宽度随之改变 —— 换页时横向也抖一下。留槽等于把这一档宽度固定下来。 */
+  scrollbar-gutter: stable;
+}
+/* 满高页的 calc 高度在新页框下是重复计算（两者算的是同一个数），统一交回 flex：
+   留着 calc 会在窄窗/缩放时和页框差 1~2px，多出一条假滚动条。 */
+.tp-content > .tp-fill,
+.tp-content > .tp-fill-stack { height: auto; min-height: 0; }
 /* 1024–1279：页边距回 16，把宽度让给表格（高密度下这 16px 值两列内容）。 */
 @media (max-width: 1279px) {
   .tp-content { padding: 16px; }
@@ -1758,6 +1787,25 @@ body {
 .tp-band-head { display: flex; flex-direction: column; gap: 4px; margin: 24px 0 12px; }
 .tp-band-title { font-size: var(--tp-fs-lg); line-height: 24px; font-weight: 600; color: var(--tp-text-1); }
 .tp-band-desc { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); display: flex; align-items: center; flex-wrap: wrap; }
+
+/* 单卡页（环境管理 / 审计日志）：整页只有一张卡，卡就是正文。
+   卡吃满页框、卡体自己滚，页根不再出现滚动条——否则「卡高 897 / 页框 796」这种
+   101px 的超出会让这一页明显比别的页高（2026-12-04 业主：不要一会高一会矮）。 */
+.tp-fill-stack > .tp-pagecard { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+/* 环境管理的页签自己不许滚：滚到表单下半段时，「我在哪个环境」的左栏不该跟着走。
+   （.tp-fill-body 的通用规则给的是 overflow:auto，这里按页面语义收回。） */
+/* 卡到页签之间还隔着一层 antd Space（顶部动作行 + 页签）：它默认不吃高也不缩，
+   于是卡被压到页框高、Space 仍是内容高——多出来的部分被卡裁掉且**滚不到**
+   （760 高的窗口下实测卡 656 / Space 863，表单下半截直接消失）。这一层必须接进满高链。 */
+.tp-pagecard > .ant-space { flex: 1 1 auto; min-height: 0; }
+/* 只有最后一项（页签）吃高；顶部动作行不许被压扁（min-height:0 会让按钮行缩成 23px）。 */
+.tp-pagecard > .ant-space > .ant-space-item { flex: 0 0 auto; }
+.tp-pagecard > .ant-space > .ant-space-item:last-child {
+  flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+}
+.tp-pagecard.tp-fill-body .ant-tabs-tabpane-active { overflow: hidden; }
+.tp-pagecard .tp-envsplit { flex: 1 1 auto; min-height: 0; }
+.tp-pagecard .tp-envsplit > .ant-col { min-height: 0; overflow-y: auto; }
 
 /* 环境管理的分栏：左「选环境」/ 右「编辑环境」。
    2026-12-04 业主指着这一页问「你能看出来界线在哪吗」——此前确实看不出来：两列底都是白的，

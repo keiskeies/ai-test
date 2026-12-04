@@ -19,7 +19,9 @@ function AuditWorkbench() {
     );
   }
   return (
-    <div className="tp-card" style={{ padding: "var(--tp-gap-md)" }} data-testid="audit-logs-page">
+    // 2026-12-04（页框定高）：同环境管理——整页一张卡，卡吃满页框、表在卡内滚。
+    // 此前卡是内容高（1412），整页比页框高 616px，是全站最「高」的一页。
+    <div className="tp-card tp-fill-body tp-pagecard" style={{ padding: "var(--tp-gap-md)" }} data-testid="audit-logs-page">
       <AuditTab projectId={project!.id}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")} />

@@ -40,7 +40,10 @@ function EnvironmentsWorkbench() {
   if (loading) return <SkeletonTable rows={6} />;
 
   return (
-    <div className="tp-card" style={{ padding: "var(--tp-gap-md)" }} data-testid="environments-page">
+    // 2026-12-04（页框定高）：这张卡是整页唯一的模块，卡必须吃满页框，
+    // 内容多了在卡内滚——此前卡是内容高（897 > 页框 796），于是整页比自己高 101px，
+    // 换页时高度跟着变。tp-pagecard 负责吃高，tp-fill-body 接上页签的满高链。
+    <div className="tp-card tp-fill-body tp-pagecard" style={{ padding: "var(--tp-gap-md)" }} data-testid="environments-page">
       {failed && <Alert type="error" showIcon message="环境列表没取到，请刷新重试；下方空表不代表项目没有环境。" style={{ marginBottom: 12 }} />}
       <EnvManager open embedded onClose={() => undefined} projectId={pid} envs={envs} failed={failed}
         onReload={load} canManage={canManage} canCreate={canCreate} selected={selected} onSelect={setSelected} />
