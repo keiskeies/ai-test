@@ -260,8 +260,6 @@ export interface ListToolbarProps {
   onResetFilters?: () => void;
   /** 页面自己的**动作**（刷新/导入/导出/回收站/新建…）：靠右对齐，主按钮放最右。 */
   extra?: React.ReactNode;
-  /** 列表锚点：当前范围标题（20px）。不传则不占高度。 */
-  scopeTitle?: React.ReactNode;
   /** 已提交的快捷关键词（页面持有）：只用于条件 chips 展示与单条清除。 */
   quickKeyword?: string;
   onQuickClear?: () => void;
@@ -274,7 +272,7 @@ export function ListToolbar(props: ListToolbarProps) {
   const { projectId, viewType, filter, onFilterChange, allColumns, valueOptions,
     filters, extra, canSaveView, canDeleteView, columnPref, onColumnPrefChange, compact,
     filtersCollapsible, activeFilterCount, onResetFilters, quickSearch, lead,
-    quickKeyword, onQuickClear, scopeTitle } = props;
+    quickKeyword, onQuickClear } = props;
   const metaState = useFilterMeta(projectId, viewType);
   const views = useSavedViews(projectId, viewType);
 
@@ -411,7 +409,6 @@ export function ListToolbar(props: ListToolbarProps) {
 
   return (
     <div className="tp-filterbar" data-testid="list-toolbar">
-      {scopeTitle ? <div className="tp-scope-row"><span className="tp-scope-title">{scopeTitle}</span></div> : null}
       {/* 左 = 影响「看到什么」的筛选件（视图 / 已存视图 / 高级搜索 / 列设置 / 页面筛选框）；
           右 = 页面自己的动作（extra：刷新/导入/导出/新建…）。
           两段分区（.tp-filterbar-main / -actions）：筛选项多了在左段内部换行，

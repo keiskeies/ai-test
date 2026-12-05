@@ -1149,7 +1149,6 @@ function ApiWorkbench() {
             不互相替代——MS 也是「快捷搜索 + 高级搜索」并存。 */}
         <ListToolbar
           projectId={pid} viewType="api"
-            scopeTitle={inRecycled ? "接口回收站" : "接口"}
           filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
           valueOptions={filterValueOptions}
           allColumns={API_COL_CHOICES} columnPref={effColPref} onColumnPrefChange={setColPref}

@@ -256,7 +256,6 @@ function RunsWorkbench() {
       {/* D242：高级搜索。条件是 WHERE（后端 RUN_LIST_FILTER），与三条快捷轴
           并行 AND；筛选一变回第 1 页。 */}
       <ListToolbar projectId={pid} viewType="run"
-        scopeTitle="运行记录"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
         quickSearch
         allColumns={RUN_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}

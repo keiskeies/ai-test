@@ -650,7 +650,6 @@ function DefectsList() {
             此前是上下两行、按钮夹在两行中间，看着像两套工具。 */}
         <ListToolbar
           projectId={pid} viewType="defect"
-            scopeTitle={inRecycled ? "缺陷回收站" : "缺陷"}
           filter={advFilter} onFilterChange={patchAdv}
           valueOptions={filterValueOptions}
           allColumns={DEFECT_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}

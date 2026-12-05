@@ -2048,7 +2048,6 @@ body {
 .tp-listpage-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .tp-listpage-body > * { min-width: 0; }
 .tp-listpage-foot { min-height: 48px; display: flex; align-items: center; gap: 12px; }
-.tp-scope-title { font-size: var(--tp-fs-xl); line-height: 28px; font-weight: 600; color: var(--tp-text-1); }
 .tp-scope-count { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
 
 /* 树选中行加左侧定位条（C4 试点）：只有底色时，深色主题下"选中了哪一行"要靠对比度猜。
@@ -2314,9 +2313,6 @@ body {
 .tp-onboard-title { font-size: var(--tp-fs-md); line-height: 20px; font-weight: 500; color: var(--tp-text-1); }
 .tp-onboard-desc { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
 @media (max-width: 1100px) { .tp-onboard { grid-template-columns: minmax(0, 1fr); } }
-
-/* 列表锚点：20px 当前范围标题，只此一处，不恢复页级大标题。 */
-.tp-scope-row { flex: 0 0 100%; display: flex; align-items: center; min-height: 36px; padding: 0 0 4px; }
 
 /* 左树上的「全部/未分组」是筛选轴，不是主操作：选中用浅底+品牌字，不与右侧 primary 抢主次。 */
 /* 左栏里的「视图行」（计划页：全部计划 / 未分组）。与模块树同一套行态：

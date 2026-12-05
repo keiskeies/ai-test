@@ -1051,7 +1051,6 @@ function CasesList() {
               统一）：筛选在左、动作在右。此前筛选与 11 个动作挤在两行里互相串位。 */}
           <ListToolbar
             projectId={pid} viewType="functional_case"
-            scopeTitle={inRecycled ? "用例回收站" : "功能用例"}
             filter={advFilter} onFilterChange={patchAdv}
             valueOptions={{
               priority: ["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v })),

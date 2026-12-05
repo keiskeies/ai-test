@@ -130,10 +130,11 @@ describe("空态与批量条统一（第二轮）", () => {
     }
   });
 
-  it("列表锚点：五个核心列表都有 20px 范围标题", () => {
+  it("列表内不再画范围大标题（2026-12-05 业主裁定：浪费一整行高度）", () => {
     for (const f of ["pages/api.tsx", "pages/functionalCases.tsx", "pages/defects.tsx", "pages/scenes.tsx", "pages/runs.tsx"]) {
-      expect(read(f), f + " 缺 scopeTitle").toContain("scopeTitle");
+      expect(read(f), f + " 又画了 scopeTitle").not.toContain("scopeTitle");
     }
+    expect(read("shared/listToolbar/ListToolbar.tsx")).not.toContain("tp-scope-row");
   });
 });
 

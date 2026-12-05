@@ -978,7 +978,6 @@ function ScenesWorkbench() {
             参数、并存不互相替代（接口页 D47-b 步4b 已定同款口径）。 */}
         <ListToolbar
           projectId={pid} viewType="scenario"
-            scopeTitle={inRecycled ? "场景回收站" : "场景"}
           filter={advFilter} onFilterChange={(f) => patchFilters({ advFilter: f })}
           valueOptions={filterValueOptions}
           allColumns={SCENARIO_COL_CHOICES} columnPref={colPref} onColumnPrefChange={setColPref}
