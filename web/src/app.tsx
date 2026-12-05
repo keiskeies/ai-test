@@ -23,6 +23,8 @@ import OrgsPage from "./pages/orgs";
 import UiElementsPage from "./pages/uiElements";
 import UiCasesPage from "./pages/uiCases";
 import AdbDevicesPage from "./pages/adbDevices";
+// D401：执行机 ADB 环境自检（GET /adb-platform/status）。
+import AdbPlatformPage from "./pages/adbPlatform";
 import AdbCasesPage from "./pages/adbCases";
 import NotifyChannelsPage from "./pages/notifyChannels";
 import SchedulesPage from "./pages/schedules";
@@ -194,6 +196,8 @@ const router = createHashRouter([
       ) },
       // 1D T9：设备卡片墙 + ADB 用例（列表静态、详情懒载，同 UI 用例的拆法）。
       { path: "adb/devices", element: <AdbDevicesPage /> },
+      // D401：执行机自检（不读库，报本机 adb 的路径/来源/版本/能力/mDNS/凭据存在性）。
+      { path: "adb/platform", element: <AdbPlatformPage /> },
       { path: "adb/cases", element: <AdbCasesPage /> },
       { path: "adb/cases/:id", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>

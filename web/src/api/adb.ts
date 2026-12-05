@@ -76,6 +76,59 @@ export interface AdbDevicePurgeDetails {
   referring_cases: { id: string; name: string }[];
 }
 
+// ── D401 执行机 ADB 环境自检（GET /adb-platform/status）────────────────────────
+// 整份本地类型而不引生成物：本窗口禁跑 gen:api（会自起后端抢业主 demo 的 :8321），
+// 与上面 AdbDeviceRowOccupation 同款显式补键债，字段名与后端
+// app/modules/adb_test/schemas.py 的 AdbPlatform* 逐字一致，收尾重画 OpenAPI 时统一还。
+/** `adb version` 两行：client 恒 1.0.41（十几年没动，**不能**用来判能力）、platform_tools 才是判据。 */
+export interface AdbPlatformVersion {
+  client: string | null;
+  platform_tools: string | null;
+  /** adb 原话照抄：排错要看得见它到底打了什么，不翻译不精简。 */
+  raw: string;
+}
+/** 一条顶层动词（mdns check / mdns services）的可用性读数。 */
+export interface AdbPlatformVerb {
+  ok: boolean;
+  rc: number | null;
+  text: string;
+  error: string;
+  timed_out: boolean;
+}
+/** 凭据**存在性**：只有布尔，永不带内容/大小/mtime（adbkey 私钥泄露 ≡ 工作站授权泄露，§2.6）。 */
+export interface AdbPlatformCredentials {
+  adbkey: boolean;
+  known_hosts: boolean;
+  dir: string;
+}
+/** 一条自检结论。按 code 判图标/测试锚点，文案只渲染后端给的 text（前端不许按 code 自己编话）。 */
+export interface AdbPlatformHint {
+  code: string;
+  level: "info" | "warn" | "error";
+  text: string;
+}
+export interface AdbPlatformStatus {
+  adb_path: string | null;
+  /** "settings.adb_path" / "PATH" / "Android SDK"：TP_ADB_PATH 配错时一眼看出吃的是哪条规则。 */
+  adb_path_source: string;
+  server_endpoint: string;
+  /** false = 平台一个 -H/-P 都没下发，吃 adb 自己的默认链——与「配成了默认值」必须可区分。 */
+  server_endpoint_configured: boolean;
+  version: AdbPlatformVersion;
+  /** 三态：null = 版本读不出（未知），与 false（读了、确实太老）是两句话，渲染必须分开。 */
+  pt_gte_30: boolean | null;
+  pt_gte_37: boolean | null;
+  host_caps: Record<string, boolean | null>;
+  mdns_check: AdbPlatformVerb | null;
+  mdns_services: AdbPlatformVerb | null;
+  mdns_services_count: number;
+  credentials: AdbPlatformCredentials;
+  ok: boolean;
+  /** false = 本次没起子进程（probe=false 或 adb 缺位）——页面不许把「没探」画成「探过且没事」。 */
+  probed: boolean;
+  hints: AdbPlatformHint[];
+}
+
 export const adbApi = {
   /** 设备列表（recycled=true 只看回收站；last_state 是最新心跳帧 {model,os,online,battery_level,last_check_at}）。 */
   listDevices: (q: DeviceListInput) =>
@@ -139,4 +192,14 @@ export const adbApi = {
   forceRelease: (projectId: string, deviceId: string) =>
     post<AdbDeviceForceReleaseOut>("/adb-devices/" + enc(deviceId) + "/force-release",
       { project_id: projectId } satisfies AdbDeviceForceReleaseBody),
+
+  /**
+   * 执行机 ADB 环境自检（D401，perm adb:device:read）：报的是**执行机**事实（adb 路径与来源、
+   * 生效端点、版本、能力、mDNS 可达性、凭据存在性），一行库都不读；project_id 只是权限门抓手。
+   * probe=false 只回配置面、不起子进程——adb 装都没装的机器上，每刷一次页等 10s 超时是折磨。
+   * silent：这页把失败原文画在正文里（排错抽屉的输入），不要 toast 与正文各说一遍。
+   */
+  platformStatus: (projectId: string, probe = true) =>
+    get<AdbPlatformStatus>("/adb-platform/status?project_id=" + enc(projectId)
+      + (probe ? "" : "&probe=false"), { silent: true }),
 };

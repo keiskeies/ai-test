@@ -9,7 +9,7 @@ import {
   AndroidOutlined, ApiOutlined, BellOutlined, BookmarkOutlined, BoxesOutlined, BugOutlined,
   ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
   ExperimentOutlined, FileTextOutlined, GaugeOutlined, HddOutlined, LayersOutlined,
-  NodeIndexOutlined, OrderedListOutlined, ProfileOutlined, ProjectOutlined,
+  NodeIndexOutlined, OrderedListOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
   ScheduleOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
   TerminalOutlined, ToolOutlined, UsergroupOutlined,
 } from "../ui/icons";
@@ -66,6 +66,8 @@ export const MENU: Group[] = [
     icon: <AndroidOutlined />,
     children: [
       { key: "adb-devices", label: "设备管理", testid: "nav-adb-devices", to: "/adb/devices", icon: <HddOutlined /> },
+      // D401：执行机自检——排查「设备连不上」之前先看执行机自己的 adb 是什么状况。
+      { key: "adb-platform", label: "ADB 环境自检", testid: "nav-adb-platform", to: "/adb/platform", icon: <SafetyOutlined /> },
       { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", to: "/adb/cases", icon: <TerminalOutlined /> },
     ],
   },
