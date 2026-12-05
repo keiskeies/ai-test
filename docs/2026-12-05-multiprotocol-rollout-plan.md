@@ -138,26 +138,21 @@
 
 ### 3.2 请求模型（`protocol_schemas.WsRequest`）
 
-字段逐字使用已登记键：
+字段逐字使用已登记键（`backend/app/modules/api_test/protocol_schemas.py`）：
 
 ```python
-class WsConnection(BaseModel):          # 嵌套对象，整键覆盖
-    model_config = ConfigDict(extra="forbid")
-    headers: list[list[str]] = []       # [[name, value]]，与 HTTP headers 同形状
-    subprotocols: list[str] = []
-    verify_tls: bool = True
-    origin: str | None = None
-
 class WsReceive(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mode: Literal["first", "count", "until_close"] = "first"
     count: int | None = Field(default=None, ge=1, le=1000)
     timeout_ms: int = Field(default=5000, ge=1, le=600000)
 
 class WsRequest(BaseModel):
-    url: str                                # ws:// 或 wss://，必填
-    headers: list[list[str]] = []
+    model_config = ConfigDict(extra="forbid")   # 见下方「实施修正 ①」
+    url: str                                    # ws:// 或 wss://，必填
+    headers: list[Pair] = []                    # 复用 schemas.check_pairs（2/4 元同一把尺）
     subprotocols: list[str] = []
-    send: str = ""                          # 要发送的帧内容
+    send: str = ""                              # 要发送的帧内容（恒文本帧）
     receive: WsReceive = WsReceive()
     close_after: bool = True
     assertions: list[Assertion] = []
@@ -167,7 +162,15 @@ class WsRequest(BaseModel):
 - `url` 必须以 `ws://` / `wss://` 开头，否则点名；
 - `receive.mode == "count"` 时 `count` 必填；
 - `close_after=False` 且 `receive.mode != "until_close"` → 允许（长连接单帧场景），但报告里记 `x-ws-closed: false`；
-- `send` 非空时按文本帧发送；二进制帧本批不做（避免引入 `send_encoding` 新键，与已登记键集冲突）。
+- `send` 非空时按文本帧发送；**接收**二进制帧时按 utf-8 解，解不出回退 hex（复用
+  `tcp_exec.decode_payload`），响应头不额外标记编码——body 是 hex 字符串这一点与 TCP 同款。
+
+**实施修正 ①（相对本节初稿）**：`verify_tls` / `open_timeout_ms` **不进请求模型**，只在环境
+`ws` 段（§3.5）。初稿把 `verify_tls` 放进请求里的 `WsConnection`，落地时判定为「同一份信任
+策略挂两处 = 两套真相」，与 HTTP 的 domains 同理。因此也不存在 `WsConnection` 这一层嵌套。
+**实施修正 ②**：`WsRequest` 显式 `extra="forbid"`。既有 `TcpRequest` / `SqlRequest` 是默认
+`ignore`（历史口径，本次不动），但新协议不再沿用——把 `method`/`body` 写进 WS 请求必须当场
+422，不能静默丢弃。
 
 ### 3.3 执行语义（`shared/ws_exec.py`）
 
@@ -195,30 +198,36 @@ connect(url, headers, subprotocols, verify_tls, open_timeout)
 |---|---|
 | `status` | 会话成功恒 `200`（与 TCP 同口径：非 HTTP 没有 HTTP 状态码） |
 | `body_text` | **最后一帧**的文本（多帧时前面的进 `x-ws-frames` 计数） |
-| `headers` | `content-type: text/plain`、`x-ws-frames`、`x-ws-close-code`、`x-ws-remote` |
+| `headers` | `content-type: text/plain`、`x-ws-frames`、`x-ws-close-code`、`x-ws-remote`、`x-ws-closed`、`x-ws-verified`（`x-ws-subprotocol` 仅协商成功时出现） |
 | `elapsed_ms` | 建连 + 收发总耗时 |
 
 可直接用的断言：`status_code`、`body_contains`、`regex`、`header_exists`、`response_time_lt`、`script`、`json_path_equals`（帧是 JSON 时）。
-`xpath` 不适用（不是 XML 响应体），前端 `AssertionEditor` 已按协议过滤则无需改，未过滤则本批顺带加一条过滤。
+`xpath` 不适用（不是 XML 响应体）；`AssertionEditor` 的词表本就全量可选，本批不做按协议过滤
+（不做 = 用户选 xpath 会得到一条失败行，不会静默通过，属可接受噪音；真要过滤是独立的一刀）。
 
 ### 3.5 环境段
 
-`env` 新增 `ws: {verify_tls: bool, open_timeout_ms: int}`（默认 `verify_tls=True`，与 HTTP 默认一致）。
+`env` 新增 `ws: {verify_tls: bool, open_timeout_ms: int}`（默认 `verify_tls=True` / `5000`，与 HTTP 默认一致）。
 **不加认证配置**——WS 鉴权走请求头，复用 `headers`，避免出现第二套 token 存放处。
+写侧 `_validate_ws` 用 `_unknown_keys` 拒未知键；读侧 `ws_config` 脏值回默认（旧环境不配此段，
+执行行为与上线前逐字相同）。`x-ws-verified=false` 是「这次没校验证书」的唯一证据。
 
 ### 3.6 场景 step（本批做）
 
 - kind `ws_request`，`config` 形状 = `WsRequest` 去掉 `assertions`；
-- `graph.py` 校验复用 `WsRequest` 的 Pydantic 校验（错误转 `bad_node`），与 `tcp_request` 同写法；
-- `handlers.py:h_ws_request` 照 `h_tcp_request`（`:607`）的结构写：取配置 → 校验 → 渲染 → 执行 → `_finalize_result`；
+- `graph.py` 校验：`_required_config` 只判「url 是否填了」，`_ws_problems` 判「填了但填错」
+  （scheme / 词表 / 边界）——「没填」与「填错」是两句话，混在一起用户不知道该改哪个；
+- `handlers.py:h_ws_request` **不重写一遍校验**：直接把 cfg 交给 `run_protocol("websocket", …)`，
+  与接口调试/用例运行共用同一份执行核；本函数只做两件场景特有的事——把 `MissingVar` 折成
+  步骤 error（不抛穿 runner）、把结论交给 `_finalize_result`；
 - 前端 `stepTypes.ts` 加 `ws_request: "WebSocket 请求"`，`PropsPanel` 加表单（字段与 `WsRequest` 逐字一致）。
 
 ### 3.7 测试清单
 
 | 文件 | 钉什么 |
 |---|---|
-| `backend/tests/test_ws_exec.py`（新） | 本地 `websockets.serve` 回显：单帧、多帧 count、until_close、超时零帧、握手 401、subprotocol 协商、非 UTF-8 二进制帧（应报错或回退 hex） |
-| `backend/tests/test_ws_step.py`（新） | 场景 step：变量渲染进 url/send、断言命中、错误转 `error` 而非 `pass` |
+| `backend/tests/test_ws_exec.py`（新，13 例） | 单帧、count、until_close（含对端不关的读超时收尾）、零帧、握手 401、subprotocol、非 UTF-8 二进制回退 hex、请求头真到达服务端 |
+| `backend/tests/test_ws_step.py`（新，19 例） | 写侧模型（scheme / count / extra=forbid / pairs）、`run_protocol` 往返与断言、变量渲染、零帧 `ok=False`、端口不通不抛、`ws_options` 进响应头、场景 step 四种结局、接口定义投影与 `/api-debug` 真回显 |
 | `test_d399_protocols.py:63-64` | `enabled["websocket"]` 由 `False` 改 `True`（**必改，否则 CI 红**） |
 | `web/src/api/ProtocolRequestEditor.test.tsx`（新） | 渲染出的 `data-testid` 集合（§5 重构的行为不变证明） |
 
@@ -453,3 +462,67 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
   列为差集项；本文是该项的落地计划，TCP/SQL 已完成，剩余 4 个按本文批次推进。
 - 本文不修改 `AGENTS.md` 的协作规矩；执行时仍遵守「5173 唯一 dev、`dev_backend.py` 起后端、
   小步提交、改前重读文件」。
+
+---
+
+## 11. 实施记录
+
+### 11.1 批 A（WebSocket，D400）——已落地
+
+| 层 | 落点 | 备注 |
+|---|---|---|
+| 依赖 | `backend/requirements.txt` / `pyproject.toml` 的 `websockets>=13` | 惰性 import；本机 17.4 实测 |
+| 词表 | `shared/protocol_specs.py` `websocket.enabled=true, batch="D400"` | 逐协议翻，其余四个仍 false |
+| 请求模型 | `api_test/protocol_schemas.py` `WsRequest` / `WsReceive` / `WsOverlay` | `extra="forbid"`；headers 走 `check_pairs` |
+| 执行器 | `shared/ws_exec.py`（`ws_roundtrip` / `WsExecError` / `WsOutcome`） | 一次往返；零帧判 error；二进制回退 hex |
+| 执行核 | `execution/protocols.py` `run_protocol(..., ws_options=)` + `_run_ws` | 未知协议仍 `ok=False` |
+| 接口链路 | `api_test/services.py` `_run_protocol_request` 传 `env["ws"]` | 提取器/环境断言/报告快照原样复用 |
+| 环境段 | `env/advanced_config.py` `ws_config`/`_validate_ws`；`env/schemas.py`、`env/services.py` | 无密钥，故无 `_seal_ws` |
+| 场景 | `scenario/graph.py`（KINDS/必填/`_ws_problems`）、`handlers.py:h_ws_request`、`context.py`、`runner.py` | 19 个 kind |
+| 前端 | `ProtocolRequestEditor`（表驱动 + ws 字段组）、`protocols.ts`、`CaseList.tsx`、`EnvPanel.tsx`（WebSocket 配置 Tab）、`stepTypes/AssetTree/ListMode/graphOps/dataStepConfig/PropsPanel` | 编辑器新增 `pairs` / `csv` 两种字段形态与点号路径写回 |
+| 测试 | `tests/test_ws_exec.py`(13) / `tests/test_ws_step.py`(19)；改 `test_d399_protocols` / `test_scenario_graph` / `test_engine_handlers` / `test_scenario_data_kinds` / `EnvPanel.test` / `PropsPanel.data.test` | 全绿 |
+
+**实施中做出的三个判断（与初稿不同，理由已写进代码注释）**：
+
+1. `verify_tls` / `open_timeout_ms` 只在环境 `ws` 段，不进请求模型（初稿 §3.2 有 `WsConnection`）。
+2. `WsRequest` 显式 `extra="forbid"`，TCP/SQL 两个既有模型保持 `ignore` 不动（历史口径）。
+3. 场景 `h_ws_request` 不重写一遍校验，直接交给 `run_protocol`——与接口调试/用例运行共用一份
+   执行核；只有「缺变量折成步骤 error」是场景特有的。
+
+**验收证据**：`tsc -b` 通过；`vitest` 199 文件 2880 例全绿；`ruff` / `mypy`（本次改动 11 个文件
+零问题）/ `import-linter` 4 条契约 KEPT；WS 往返在 `pytest` 里用真握手覆盖（含 401 握手、零帧、
+二进制回退）。
+
+### 11.2 下一批开工前要做的事（B：SSH）
+
+- 先确认 `asyncssh` 的 known_hosts 策略：`strict` 下没有 host key 库会让本地测试全部失败，
+  测试要么预置 known_hosts，要么显式 `ignore` 并在报告里标 `x-ssh-host-key-verified=false`。
+- 密钥/口令必须进环境 `ssh.connections[]` 并走 `_seal_*` 加密路径（本批 WS 没有密钥，所以
+  没验证到这条；SSH 是第一次真正踩它）。
+- 退出码断言用 `script` + `x-ssh-exit-code`，不新增断言类型（§8 R8 的既定策略）。
+
+### 11.3 全量 pytest 的基线现状（本批实测，供后续批次参考）
+
+本批把后端全量跑了一遍（3101 个 nodeid，约 87 分钟），结论分三类，**必须分开看**：
+
+| 类别 | 证据 | 处理 |
+|---|---|---|
+| **本批引入** | `test_d369_encoding_hygiene`：`api_test/services.py` 被按无 BOM 重写，而它还挂在 BOM 白名单里；`test_d378_pairs_shape_gate`：新增的 `config.url（ws:// 或 wss://）` 被该门的 `//` 注释切分规则截断，与后端文案对不上；`test_d372` 身份快照分母 +1 | **本批已修**（见下） |
+| **基线就有（与本批无关）** | `test_no_hardcoded_credentials` 命中 `test_sql_exec.py:37` 的 URL 编码假口令（`git show HEAD` 可复现）；`test_engine_runner` 因 `handlers.py` 注释里出现 "api_test" 而红；`test_agent_metatools_cards` 的 Pilot 路由白名单缺 `/plugins`、`/system/users` 等 5 条；`test_d372::test_no_self_granted_wildcard_perms_for_a_real_user` 命中 `test_env_advanced_config.py:46`、`test_env_secret_masking.py:116` | **不动**（属他人改动面 / 需业主裁定），已在此登记 |
+| **运行期环境性** | 76% 之后成片 F（先 `test_permission_matrix` 整块、随后 DB 相关用例），单独重跑对应文件即恢复；日志尾部没有 short summary 段 | 判为远程 MySQL / 会话级 DB 在长跑中断，不作代码结论 |
+
+**本批修掉的三处**：
+
+1. `test_d369_encoding_hygiene.py`：按该门自己的规矩把 `api_test/services.py` 从 `BOM_WHITELIST` 摘掉
+   （它现在是无 BOM 的 UTF-8，状态更好；白名单的作用是「今天还带着 BOM 的文件」）。
+2. `test_d378_pairs_shape_gate.py`：必填文案两端统一为 `config.url（WebSocket 地址，需以 ws 或
+   wss 开头）`——**刻意不在文案里写 `ws://`**，因为该门解析 `.ts` 时按 `//` 切注释，`ws://`
+   会把字符串截断成半句。顺带把 `config.data_source` 的既有漂移（后端有「」、前端没有）对齐，
+   这条在 HEAD 上就是红的。
+3. `test_d372_no_fabricated_admin.py`：`PIN_FILE_COUNTS` 补 4 个文件（本批新增 `test_ws_step.py`，
+   以及 HEAD 上就已漂移未登记的 `test_d399_protocols.py` / `test_env_advanced_config.py` /
+   `test_env_secret_masking.py`），`PIN_SHAPE_COUNTS` 两格 8→10、18→20。分母门的要求就是
+   「新增快照必须显式承认」，所以按实测值入册而不是改断言。
+
+> 口径：**「全量 pytest 绿」在本仓当前不是一个可达的状态**（基线有 3 处红门）。后续批次的验收应
+> 写成「本批触达的测试文件全绿 + 与基线红灯清单比对后无新增」，而不是笼统的「pytest 绿」。

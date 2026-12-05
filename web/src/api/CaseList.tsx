@@ -38,12 +38,16 @@ const KEY_LABEL: Record<string, string> = {
   read_bytes: "读取字节数", max_bytes: "最大字节数", connect_timeout_ms: "连接超时",
   read_timeout_ms: "读取超时", data_source: "数据源", sql: "SQL", max_rows: "最大行数",
   commit: "允许写入",
+  // D400：WebSocket 覆盖键（与后端 protocol_specs.OVERLAY_KEYS 同字符串；url 沿用上面的「URL」）
+  send: "发送内容", subprotocols: "子协议", receive: "收帧策略",
+  close_after: "收完关闭",
 };
 /** D399：非 HTTP 协议可覆盖的请求键（HTTP 仍用上面的 OVERLAY_KEYS）。 */
 const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
   tcp: ["host", "port", "payload", "encoding", "read_mode", "read_bytes",
         "max_bytes", "connect_timeout_ms", "read_timeout_ms"],
   sql: ["data_source", "sql", "params", "max_rows", "timeout_ms", "commit"],
+  websocket: ["url", "headers", "subprotocols", "send", "receive", "close_after"],
 };
 
 // —— 「被场景引用」409 的共用拦截态（D86）——

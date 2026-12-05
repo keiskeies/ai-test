@@ -696,6 +696,32 @@ async def h_tcp_request(node: Mapping, ctx: ExecutionContext, *, run_children,
                             error_prefix=None)
 
 
+async def h_ws_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                       in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """WebSocket 步骤：一次建连 → 发一帧 → 按模式收帧 → 关。
+
+    校验/执行都交给 `run_protocol("websocket", …)`——它与接口调试、用例运行共用同一份
+    请求模型与执行器。本函数只做两件场景特有的事：把缺失变量折成步骤 error（不让
+    MissingVar 抛穿 runner），以及把结论交给统一判定口。
+    环境 `ws` 段（verify_tls / open_timeout_ms）在这里真实生效。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    url_raw = cfg.get("url")
+    if not isinstance(url_raw, str) or not url_raw.strip():
+        msg = "WebSocket 步骤缺少 url（ws:// 或 wss://）"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        result = await run_protocol("websocket", dict(cfg), variables=ctx.vars,
+                                    ws_options=ctx.ws)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    sent = result.sent_request if isinstance(result.sent_request, Mapping) else {}
+    subject = "WS " + str(sent.get("url") or url_raw)
+    return _finalize_result(ctx, key, result, subject=subject, fake=False, error_prefix=None)
+
+
 async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
     """经注册表取「用例有效请求」（R44：引擎不 import 接口领域模块，也不复用 api_debug）。
 
@@ -772,7 +798,8 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
         # 环境变量、环境断言、提取器与场景公共断言仍由 _finalize_result 统一处理。
         try:
             result = await run_protocol(protocol, req, variables=ctx.vars,
-                                        databases=ctx.databases, tcp_options=ctx.tcp)
+                                        databases=ctx.databases, tcp_options=ctx.tcp,
+                                        ws_options=ctx.ws)
         except MissingVar as e:
             msg = "缺少变量：${" + e.name + "}"
             return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
@@ -1713,10 +1740,11 @@ HANDLERS: dict = {
     "scenario": h_scenario,
     "sql_request": h_sql_request,
     "tcp_request": h_tcp_request,
+    "ws_request": h_ws_request,
 }
-# 18/18 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
-# scenario + D397 的 sql_request/tcp_request）。PENDING_KINDS 清空但 dispatch 的闸保留
-# ——它是未来批次「未注册 kind 说清几期开放」的机制。
+# 19/19 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
+# scenario + D397 的 sql_request/tcp_request + D400 的 ws_request）。PENDING_KINDS 清空但
+# dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 
 async def dispatch(node: Mapping, ctx: ExecutionContext, *, run_children,

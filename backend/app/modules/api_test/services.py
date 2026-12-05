@@ -1092,7 +1092,8 @@ async def _run_protocol_request(req: dict, *, protocol: str, env: dict,
     保留环境级提取器与环境断言，顺序与 HTTP 相同（提取先、环境断言后）。"""
     result = await run_protocol(protocol, req, variables=variables,
                                 databases=env.get("databases") or [],
-                                tcp_options=env.get("tcp") or {})
+                                tcp_options=env.get("tcp") or {},
+                                ws_options=env.get("ws") or {})
     extract_vars: dict[str, str] = {}
     all_extractors = list(env.get("extractors") or []) + list(extractors or [])
     if result.ok and all_extractors:

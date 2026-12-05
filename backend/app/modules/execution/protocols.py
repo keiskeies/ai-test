@@ -1,6 +1,6 @@
-"""非 HTTP 协议执行核（D399：TCP/SQL）。
+"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket）。
 
-纯引擎无 DB：环境的 `databases[]` / `tcp` 段由调用方（api_test 或场景引擎）解析后传入，
+纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` 段由调用方（api_test 或场景引擎）解析后传入，
 与 `core.run_api` 同族——网络/驱动异常一律吸收成 `ok=False`，不向上抛。
 
 口径（计划批次 1）：
@@ -20,6 +20,7 @@ from app.shared.assertions import ResponseView, evaluate
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.tcp_exec import TcpExecError, decode_payload, encode_payload, tcp_roundtrip
 from app.shared.vars import render_deep
+from app.shared.ws_exec import WsExecError, ws_roundtrip
 
 
 def _int_or(req: Mapping[str, Any], name: str, default: int) -> int:
@@ -31,14 +32,17 @@ def _int_or(req: Mapping[str, Any], name: str, default: int) -> int:
 
 async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str] | None = None,
                        databases: list[dict] | None = None,
-                       tcp_options: Mapping[str, Any] | None = None) -> RunResult:
-    """渲染 → 执行一次 TCP/SQL 往返 → 评估断言。失败返回 ok=False（不抛）。"""
+                       tcp_options: Mapping[str, Any] | None = None,
+                       ws_options: Mapping[str, Any] | None = None) -> RunResult:
+    """渲染 → 执行一次 TCP/SQL/WS 往返 → 评估断言。失败返回 ok=False（不抛）。"""
     variables = variables or {}
     req = render_deep(request, variables)
     if protocol == "sql":
         return await _run_sql(req, variables=variables, databases=databases)
     if protocol == "tcp":
         return await _run_tcp(req, variables=variables, tcp_options=tcp_options or {})
+    if protocol == "websocket":
+        return await _run_ws(req, variables=variables, ws_options=ws_options or {})
     return RunResult(False, None, {}, None, False, 0, 0,
                      "协议 " + repr(protocol) + " 暂不支持执行", sent_request=req)
 
@@ -144,4 +148,82 @@ async def _run_tcp(req: dict, *, variables: dict[str, str],
     view = ResponseView(status=200, headers=headers, body_text=text, elapsed_ms=elapsed)
     rows = evaluate(req.get("assertions") or [], view, variables=variables)
     return RunResult(True, 200, headers, text, False, len(out.body), elapsed, None, rows,
+                     sent_request=_snapshot(req))
+
+
+async def _run_ws(req: dict, *, variables: dict[str, str],
+                  ws_options: Mapping[str, Any]) -> RunResult:
+    """一次 WebSocket 往返：建连 → 发一帧 → 收帧 → 关。零帧由执行器判 error。
+
+    信任策略（verify_tls）与建连超时只从环境 `ws` 段取：请求里再放一份就是两个开关，
+    用户在接口里关掉校验、在环境里开着，最后谁生效说不清。
+    """
+    url_raw = req.get("url")
+    url = str(url_raw or "").strip()
+    if not url:
+        return RunResult(False, None, {}, None, False, 0, 0, "WebSocket 请求缺少 url",
+                         sent_request=_snapshot(req))
+    if not url.startswith(("ws://", "wss://")):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "url 必须以 ws:// 或 wss:// 开头，收到 " + repr(url),
+                         sent_request=_snapshot(req))
+    headers_raw = req.get("headers") or []
+    if not isinstance(headers_raw, list):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "headers 必须是 [[name, value], …] 数组", sent_request=_snapshot(req))
+    headers: list[list[str]] = []
+    for item in headers_raw:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            return RunResult(False, None, {}, None, False, 0, 0,
+                             "headers 里有一项不是 [name, value]：" + repr(item)[:80],
+                             sent_request=_snapshot(req))
+        headers.append([str(item[0]), str(item[1])])
+    subprotocols_raw = req.get("subprotocols") or []
+    if not isinstance(subprotocols_raw, list):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "subprotocols 必须是字符串数组", sent_request=_snapshot(req))
+    send_raw = req.get("send", "")
+    send = send_raw if isinstance(send_raw, str) else ""
+    receive_raw = req.get("receive") or {}
+    receive: Mapping[str, Any] = receive_raw if isinstance(receive_raw, Mapping) else {}
+    mode = receive.get("mode") or "first"
+    if mode not in ("first", "count", "until_close"):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "不支持的收帧方式：" + repr(mode), sent_request=_snapshot(req))
+    count = receive.get("count")
+    if mode == "count" and (isinstance(count, bool) or not isinstance(count, int) or count <= 0):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "receive.mode=count 时 count 必须是正整数", sent_request=_snapshot(req))
+    close_after = req.get("close_after", True)
+    if not isinstance(close_after, bool):
+        close_after = True
+    verify_tls = ws_options.get("verify_tls", True)
+    if not isinstance(verify_tls, bool):
+        verify_tls = True
+    started = time.monotonic()
+    try:
+        out = await ws_roundtrip(
+            url, headers=headers, subprotocols=[str(s) for s in subprotocols_raw],
+            send=send, receive_mode=mode, receive_count=count,
+            receive_timeout_ms=_int_or(receive, "timeout_ms", 5000),
+            open_timeout_ms=_int_or(ws_options, "open_timeout_ms", 5000),
+            close_after=close_after, verify_tls=verify_tls)
+    except WsExecError as exc:
+        return RunResult(False, None, {}, None, False, 0, 0, str(exc), sent_request=_snapshot(req))
+    text = out.body_text
+    headers_out = {
+        "content-type": "text/plain",
+        "x-ws-frames": str(len(out.frames)),
+        "x-ws-remote": out.remote,
+        "x-ws-closed": "true" if close_after else "false",
+        "x-ws-verified": "true" if verify_tls else "false",
+        "x-ws-close-code": "" if out.close_code is None else str(out.close_code),
+    }
+    if out.subprotocol:
+        headers_out["x-ws-subprotocol"] = out.subprotocol
+    elapsed = int((time.monotonic() - started) * 1000)
+    view = ResponseView(status=200, headers=headers_out, body_text=text, elapsed_ms=elapsed)
+    rows = evaluate(req.get("assertions") or [], view, variables=variables)
+    return RunResult(True, 200, headers_out, text, out.truncated,
+                     len(text.encode("utf-8")), elapsed, None, rows,
                      sent_request=_snapshot(req))

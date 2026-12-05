@@ -14,7 +14,7 @@ import {
   type LayoutMap,
   type StepNode,
 } from "./stepTypes";
-import { sqlConfigProblems, tcpConfigProblems } from "./dataStepConfig";
+import { sqlConfigProblems, tcpConfigProblems, wsConfigProblems } from "./dataStepConfig";
 
 // —— §7.4 序列化协议 ——
 
@@ -580,7 +580,7 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
       break;
     }
     case "sql_request":
-      if (!nonEmptyStr(c.data_source)) miss.push("config.data_source（环境数据库配置里的数据源 id）");
+      if (!nonEmptyStr(c.data_source)) miss.push("config.data_source（环境「数据库配置」里的数据源 id）");
       if (!nonEmptyStr(c.sql)) miss.push("config.sql");
       break;
     case "tcp_request":
@@ -589,6 +589,9 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
         miss.push("config.port（1..65535 的整数）");
       }
       if (typeof c.payload !== "string") miss.push("config.payload（要发送的内容）");
+      break;
+    case "ws_request":
+      if (!nonEmptyStr(c.url)) miss.push("config.url（WebSocket 地址，需以 ws 或 wss 开头）");
       break;
     default:
       break;
@@ -653,10 +656,13 @@ function valWalk(
     for (const m of requiredConfig(kind, node.config ?? undefined)) {
       push(v, key, "missing_config", kind + " 缺少必填配置 " + m, p);
     }
-    // D397：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems 同尺。
-    if (kind === "sql_request" || kind === "tcp_request") {
+    // D397/D400：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems/
+    // _ws_problems 同尺。
+    if (kind === "sql_request" || kind === "tcp_request" || kind === "ws_request") {
       const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
-      const problems = kind === "sql_request" ? sqlConfigProblems(cfg) : tcpConfigProblems(cfg);
+      const problems = kind === "sql_request" ? sqlConfigProblems(cfg)
+        : kind === "tcp_request" ? tcpConfigProblems(cfg)
+        : wsConfigProblems(cfg);
       for (const m of problems) push(v, key, "bad_node", kind + " 的 " + m, p + ".config");
     }
 

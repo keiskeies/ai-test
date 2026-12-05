@@ -66,6 +66,8 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
       return "SQL·" + String(n.config?.data_source ?? "未选数据源");
     case "tcp_request":
       return "TCP·" + String(n.config?.host ?? "?") + ":" + String(n.config?.port ?? "?");
+    case "ws_request":
+      return "WS·" + String(n.config?.url ?? "未填地址");
     case "script":
       return "受限沙箱脚本";
     case "assert":
@@ -83,8 +85,8 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
 
 // D338：scenario 与 api_case 同列「添加」菜单（都是 ref 类叶子，插进去 ref 空着由
 // validateLocal 报 missing_ref）；不进 INSERT_KINDS——那条菜单是容器内补逻辑步用的。
-const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "group", "if", "loop", "foreach"];
-const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "group", "if", "loop"];
+const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "group", "if", "loop", "foreach"];
+const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "group", "if", "loop"];
 
 function Toolbar(props: { q: string; setQ: (v: string) => void }) {
   const clipboard = useSceneStore((s) => s.clipboard);

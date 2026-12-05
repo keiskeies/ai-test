@@ -539,6 +539,8 @@ class EnvLayers:
     certificate: dict = field(default_factory=dict)
     databases: list[dict] = field(default_factory=list)
     tcp: dict = field(default_factory=dict)
+    # D400：WebSocket 环境段（verify_tls / open_timeout_ms）。空 = 旧环境行为逐字不变。
+    ws: dict = field(default_factory=dict)
 
 
 def _clean_pairs(raw: object) -> list[list[str]]:
@@ -606,6 +608,7 @@ async def resolve_env_layers(db, *, project_id: str, env_id: str | None) -> EnvL
         layers.certificate = adv.certificate_config(cfg)
         layers.databases = adv.databases_config(cfg)
         layers.tcp = adv.tcp_config(cfg)
+        layers.ws = adv.ws_config(cfg)
     return layers
 
 
@@ -663,4 +666,4 @@ async def env_resolve(payload: schemas.EnvResolveIn, ctx) -> BaseModel:
         timeouts=layers.timeouts, auth=adv.resolve_auth(layers.auth),
         assertions=layers.assertions, extractors=layers.extractors,
         certificate=certificate, databases=adv.resolve_databases(layers.databases),
-        tcp=layers.tcp)
+        tcp=layers.tcp, ws=layers.ws)

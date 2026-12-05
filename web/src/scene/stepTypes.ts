@@ -6,11 +6,12 @@ import { tpv } from "../theme";
 
 /** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111）、adb_case 随 1D 开放、
  *  scenario 随 D338 开放 = 子场景步骤，ref 是**另一个场景**的 id、
- *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口）。 */
+ *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口、
+ *  ws_request 随 D400 开放 = 环境「WebSocket 配置」的执行入口）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
-  "sql_request", "tcp_request",
+  "sql_request", "tcp_request", "ws_request",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -89,6 +90,7 @@ const LABELS: Record<string, string> = {
   http_direct: "HTTP 直连",
   sql_request: "SQL 请求",
   tcp_request: "TCP 请求",
+  ws_request: "WebSocket 请求",
   sleep: "等待",
   loop: "循环",
   if: "判断",
@@ -110,6 +112,7 @@ const ICONS: Record<string, string> = {
   http_direct: "link",
   sql_request: "database",
   tcp_request: "hdd",
+  ws_request: "link",
   sleep: "clock",
   loop: "loop",
   if: "branch",
@@ -171,6 +174,9 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
     case "tcp_request":
       return { host: "", port: null, payload: "", encoding: "utf-8", read_mode: "one",
         max_bytes: 65536, connect_timeout_ms: 5000, read_timeout_ms: 5000 };
+    case "ws_request":
+      return { url: "", headers: [], subprotocols: [], send: "",
+        receive: { mode: "first", count: null, timeout_ms: 5000 }, close_after: true };
     case "sleep":
       return { ms: 1000 };
     case "loop":

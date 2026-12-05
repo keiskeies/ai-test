@@ -40,6 +40,12 @@ TCP_DEFAULTS: dict[str, Any] = {
     "nodelay": False,
     "close_connection": False,
 }
+# D400：WebSocket 环境段。只放「信任策略 + 建连超时」——认证走请求头，
+# 不在环境里再存一份 token（同 HTTP：凭据只在 auth 段，头里写 ${token}）。
+WS_DEFAULTS: dict[str, Any] = {
+    "verify_tls": True,
+    "open_timeout_ms": 5000,
+}
 MAX_DATABASES = 50
 MAX_ENV_ASSERTIONS = 100
 MAX_ENV_EXTRACTORS = 100
@@ -51,6 +57,7 @@ _EXTRACTOR_KEYS = {"var", "from", "expr"}
 _DB_KEYS = {"id", "name", "type", "host", "port", "database", "username",
             "password", "password_enc", "connect_timeout_ms", "options"}
 _TCP_KEYS = set(TCP_DEFAULTS)
+_WS_KEYS = set(WS_DEFAULTS)
 _TIMEOUT_KEYS = {"connect_ms", "response_ms"}
 _AUTH_KEYS = {"type", "config"}
 _AUTH_CONFIG_KEYS = {"username", "password", "password_enc", "token", "token_enc"}
@@ -139,6 +146,23 @@ def tcp_config(config: dict | None) -> dict[str, Any]:
             out[key] = val if isinstance(val, bool) else default
         elif isinstance(val, str) and val.strip():
             out[key] = val.strip()
+    return out
+
+
+def ws_config(config: dict | None) -> dict[str, Any]:
+    """环境 `ws` 段读侧：脏值跳过、缺省即旧行为（verify_tls=True / 5000ms）。"""
+    raw = _v(config, "ws")
+    if not isinstance(raw, dict):
+        return {}
+    out = dict(WS_DEFAULTS)
+    verify = raw.get("verify_tls")
+    if isinstance(verify, bool):
+        out["verify_tls"] = verify
+    open_ms = raw.get("open_timeout_ms")
+    # isinstance 而不是 _is_int：后者返回 bool（非 TypeGuard），mypy 不会据此收窄 Any|None
+    if isinstance(open_ms, int) and not isinstance(open_ms, bool) \
+            and 0 < open_ms <= MAX_TIMEOUT_MS:
+        out["open_timeout_ms"] = open_ms
     return out
 
 
@@ -455,6 +479,19 @@ def _validate_tcp(raw: Any) -> None:
             raise _bad("tcp." + key + " 必须是布尔值")
 
 
+def _validate_ws(raw: Any) -> None:
+    """ws 段：两个键都弱校验——写错键名当场 422，写错类型也当场 422。"""
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("ws 必须是对象")
+    _unknown_keys(raw, _WS_KEYS, "ws")
+    if "verify_tls" in raw and not isinstance(raw["verify_tls"], bool):
+        raise _bad("ws.verify_tls 必须是布尔值")
+    if "open_timeout_ms" in raw:
+        _positive_int(raw["open_timeout_ms"], "ws.open_timeout_ms")
+
+
 def validate_config(config: dict | None) -> None:
     """新增段的入库校验（旧段校验仍由 services._validate_config 负责）。"""
     if config is None:
@@ -468,6 +505,7 @@ def validate_config(config: dict | None) -> None:
     _validate_certificate(config.get("certificate"))
     _validate_databases(config.get("databases"))
     _validate_tcp(config.get("tcp"))
+    _validate_ws(config.get("ws"))
 
 
 # ══════════ 引用校验（证书 blob 归属/大小/可解析） ══════════

@@ -16,9 +16,9 @@ import AssertionEditor from "./AssertionEditor";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { fileApi } from "./filelib";
 import {
-  DB_DEFAULT_PORTS, DB_TYPES, TCP_DEFAULTS,
-  parseEnvDatabases, parseEnvTcp,
-  type DbType, type EnvDatabase, type EnvTcpOptions,
+  DB_DEFAULT_PORTS, DB_TYPES, TCP_DEFAULTS, WS_DEFAULTS,
+  parseEnvDatabases, parseEnvTcp, parseEnvWs,
+  type DbType, type EnvDatabase, type EnvTcpOptions, type EnvWsOptions,
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
 
@@ -184,6 +184,7 @@ interface DraftEnv {
   certificate: DraftCertificate;
   databases: DraftDatabase[];
   tcp: EnvTcpOptions;
+  ws: EnvWsOptions;
   http: DraftHttp;
   fake_error: DraftFakeError;
   scripts: { setup: DraftScript; teardown: DraftScript };
@@ -225,6 +226,7 @@ const blankEnv = (position: number): DraftEnv => ({
   domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
   auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
   certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
+  ws: { ...WS_DEFAULTS },
   http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
   scripts: { setup: blankScript(), teardown: blankScript() },
 });
@@ -298,6 +300,7 @@ const draftFrom = (e: EnvRow): DraftEnv => {
       ...d, password: "", password_clear: false,
     })),
     tcp: parseEnvTcp(cfg),
+    ws: parseEnvWs(cfg),
     http: {
       follow_redirects: asBool(http.follow_redirects, HTTP_DEFAULTS.follow_redirects),
       verify_ssl: asBool(http.verify_ssl, HTTP_DEFAULTS.verify_ssl),
@@ -539,6 +542,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         certificate: buildCertificateConfig(draft.certificate),
         databases: buildDatabaseConfig(draft.databases),
         tcp: { ...draft.tcp },
+        ws: { ...draft.ws },
         http: { ...draft.http },
         fake_error: { ...draft.fake_error },
         scripts: {
@@ -789,6 +793,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     ) },
                     { key: "tcp", label: "TCP 配置", children: (
                       <TcpTab value={draft.tcp} onChange={(v) => setDraft({ ...draft, tcp: v })} />
+                    ) },
+                    { key: "ws", label: "WebSocket 配置", children: (
+                      <WsTab value={draft.ws} onChange={(v) => setDraft({ ...draft, ws: v })} />
                     ) },
                     { key: "http", label: "HTTP 配置", children: (
                       <HttpTab value={draft.http} onChange={(v) => setDraft({ ...draft, http: v })} />
@@ -1319,6 +1326,31 @@ function TcpTab({ value, onChange }: { value: EnvTcpOptions; onChange: (v: EnvTc
       <Typography.Text type="secondary" className="tp-text-sm">
         TCP 场景步骤共用这套连接选项；连接地址与报文在步骤里配置。复用连接在单次运行内有效，
         运行结束统一关闭。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+
+function WsTab({ value, onChange }: { value: EnvWsOptions; onChange: (v: EnvWsOptions) => void }) {
+  return (
+    <Space direction="vertical" size={12} style={{ width: "100%" }}>
+      <Space wrap size={20}>
+        <Space>
+          <Typography.Text>校验证书</Typography.Text>
+          <Switch data-testid="env-ws-verify" checked={value.verify_tls}
+            onChange={(v) => onChange({ ...value, verify_tls: v })} />
+        </Space>
+        <Space>
+          <Typography.Text>建连超时</Typography.Text>
+          <InputNumber data-testid="env-ws-open-timeout" min={1} addonAfter="ms"
+            style={{ width: 180 }} value={value.open_timeout_ms}
+            onChange={(v) => onChange({ ...value, open_timeout_ms: Number(v ?? 5000) })} />
+        </Space>
+      </Space>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        只影响 wss:// 的信任策略与建连等待时间；握手请求头与发送内容在接口/步骤里配置。
+        关掉「校验证书」后，响应头 x-ws-verified=false，报告里能看见这次没校验。
       </Typography.Text>
     </Space>
   );

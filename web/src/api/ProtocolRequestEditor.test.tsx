@@ -85,6 +85,36 @@ describe("ProtocolRequestEditor 锚点集合（重构不变）", () => {
     expect(ids(container)).toEqual(["proto-assert-stub", "proto-editor"]);
   });
 
+  it("websocket：锚点 = 8 个字段（请求头表空态只露「添加一行」，count 仅 count 模式出现）", () => {
+    const { container } = mount("websocket");
+    expect(ids(container)).toEqual([
+      "proto-assert-stub",
+      "proto-editor",
+      "proto-ws-close-after",
+      "proto-ws-headers-add",
+      "proto-ws-receive-mode",
+      "proto-ws-receive-timeout",
+      "proto-ws-send",
+      "proto-ws-subprotocols",
+      "proto-ws-url",
+    ]);
+    cleanup();
+    const counted = mount("websocket", { receive: { mode: "count" } });
+    expect(ids(counted.container)).toContain("proto-ws-receive-count");
+  });
+
+  it("websocket：receive 嵌套写回不冲掉同层字段（点号路径逐字段更新）", () => {
+    const { container, onChange } = mount("websocket",
+      { url: "ws://h/p", receive: { mode: "count", count: 3, timeout_ms: 800 } });
+    const send = container.querySelector('[data-testid="proto-ws-send"]') as HTMLTextAreaElement;
+    fireEvent.change(send, { target: { value: "PING" } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      url: "ws://h/p",
+      receive: { mode: "count", count: 3, timeout_ms: 800 },
+      send: "PING",
+    });
+  });
+
   it("testIdPrefix 仍然整体前置（用例覆盖层与定义页共用同一套字段）", () => {
     const { container } = render(
       <ProtocolRequestEditor protocol="tcp" value={{}} onChange={() => {}} testIdPrefix="ov" />,

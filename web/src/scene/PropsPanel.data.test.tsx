@@ -97,12 +97,24 @@ afterEach(() => {
 });
 
 describe("D397 数据步骤", () => {
-  it("KINDS 18 种且新 kind 有标签与默认 config", () => {
-    expect(KINDS).toHaveLength(18);
+  it("KINDS 19 种且新 kind 有标签与默认 config", () => {
+    expect(KINDS).toHaveLength(19);
     expect(kindMeta("sql_request").label).toBe("SQL 请求");
     expect(kindMeta("tcp_request").label).toBe("TCP 请求");
+    expect(kindMeta("ws_request").label).toBe("WebSocket 请求");
     expect(kindMeta("sql_request").defaultConfig().max_rows).toBe(1000);
     expect(kindMeta("tcp_request").defaultConfig().read_mode).toBe("one");
+    expect((kindMeta("ws_request").defaultConfig().receive as { mode: string }).mode).toBe("first");
+  });
+
+  it("WS 收帧方式切到 count 才出现收帧数；url 非 ws:// 当场报形状问题", async () => {
+    mountStep({ key: "w", kind: "ws_request", name: "发一帧",
+      config: { ...kindMeta("ws_request").defaultConfig(), url: "ws://127.0.0.1:9000/ws" } });
+    expect(screen.queryByTestId("prop-ws-receive-count")).toBeNull();
+    fireEvent.mouseDown(selectSelector("prop-ws-receive-mode"));
+    fireEvent.click(await screen.findByText("收够 N 帧"));
+    await waitFor(() => expect((nodeOf("w").config?.receive as { mode: string }).mode).toBe("count"));
+    expect(await screen.findByTestId("prop-ws-receive-count")).toBeTruthy();
   });
 
   it("SQL 数据源下拉=当前环境 databases[]；选中后写 config.data_source", async () => {

@@ -627,7 +627,9 @@ function ApiWorkbench() {
       ? cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>
       : rawReq;
     if (!editorIsHttp && !protocolIdentity(editorProtocol, rawReq)) {
-      message.warning(editorProtocol === "tcp" ? "主机与端口必填" : "数据源必填");
+      message.warning(editorProtocol === "tcp" ? "主机与端口必填"
+        : editorProtocol === "websocket" ? "地址必填（ws:// 或 wss://）"
+        : "数据源必填");
       return;
     }
     setSaving(true);
@@ -1472,7 +1474,9 @@ function ApiWorkbench() {
                     ? "URL 与参数支持 ${var}；超时单位毫秒"
                     : editorProtocol === "tcp"
                       ? "TCP 明文往返；主机/端口/内容支持 ${var}"
-                      : "按环境数据源执行 SQL；参数用 :name 绑定"}
+                      : editorProtocol === "websocket"
+                        ? "WebSocket 一次往返；地址/发送内容支持 ${var}，证书与建连超时在环境里配"
+                        : "按环境数据源执行 SQL；参数用 :name 绑定"}
                 </span>
               </header>
               <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">

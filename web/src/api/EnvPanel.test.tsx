@@ -96,6 +96,8 @@ const ADVANCED_BODY = {
   hosts: [], timeouts: {}, auth: { type: "none", config: {} }, assertions: [], extractors: [],
   certificate: { mode: "none" }, databases: [],
   tcp: { classname: "TCPClientImpl", re_use_connection: true, nodelay: false, close_connection: false },
+  // D400：ws 段与 tcp 同规矩——即使没改也要显式写回，否则后端会继承旧值
+  ws: { verify_tls: true, open_timeout_ms: 5000 },
 };
 
 function res(status: number, body: unknown) {

@@ -55,5 +55,6 @@ export function protocolIdentity(protocol: string, req: Record<string, unknown> 
     return host ? host + (port ? ":" + port : "") : "";
   }
   if (protocol === "sql") return String(r.data_source ?? "").trim();
+  if (protocol === "websocket") return String(r.url ?? "").trim();
   return "";
 }

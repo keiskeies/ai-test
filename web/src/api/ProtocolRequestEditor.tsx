@@ -11,15 +11,20 @@ import type { ReactNode } from "react";
 import { Alert, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
 import EditorField from "../ui/EditorField";
 import AssertionEditor from "./AssertionEditor";
-import type { Assertion } from "./req";
+import { PairTable } from "./RequestEditor";
+import type { Assertion, Pair } from "./req";
 
 type Raw = Record<string, unknown>;
 
 /** 字段渲染形态。刻意不做成「万能控件」：多一种 kind 就多一处行为差异要测。 */
-type FieldKind = "text" | "number" | "select" | "switch" | "textarea" | "json";
+type FieldKind = "text" | "number" | "select" | "switch" | "textarea" | "json" | "pairs" | "csv";
 
 interface ProtoField {
-  /** 落库键（与后端请求模型字段逐字一致）。 */
+  /**
+   * 落库键（与后端请求模型字段逐字一致）。支持点号路径写嵌套对象：
+   * `receive.mode` → `{receive: {mode: …}}`，其余键保持不动（不做整对象替换，
+   * 因为界面是逐字段编辑，替换会把用户刚改的同层字段冲掉）。
+   */
   key: string;
   label: string;
   kind: FieldKind;
@@ -87,10 +92,39 @@ const SQL_FIELDS: ProtoField[] = [
     hint: "命名参数，如 {\"id\": 1}", rows: 4, layout: "full" },
 ];
 
+// D400：WebSocket。键名逐字对齐后端 WsRequest（url / headers / subprotocols / send /
+// receive / close_after）；receive 是嵌套对象，界面按「逐字段编辑」写点号路径，
+// 不做整对象替换——否则改 mode 会把刚填的 count 冲掉。
+const WS_FIELDS: ProtoField[] = [
+  { key: "url", label: "地址", kind: "text", testId: "ws-url", required: true,
+    hint: "ws:// 或 wss://，支持 ${var}", placeholder: "ws://127.0.0.1:9000/ws",
+    layout: "full" },
+  { key: "receive.mode", label: "收帧方式", kind: "select", testId: "ws-receive-mode",
+    def: "first", layout: "grid",
+    options: [
+      { value: "first", label: "收一帧（first）" },
+      { value: "count", label: "收够 N 帧（count）" },
+      { value: "until_close", label: "收到对端关闭（until_close）" },
+    ] },
+  { key: "receive.count", label: "收帧数", kind: "number", testId: "ws-receive-count",
+    required: true, min: 1, layout: "grid",
+    showIf: (v) => String(getPath(v, "receive.mode") ?? "first") === "count" },
+  { key: "receive.timeout_ms", label: "收帧超时（ms）", kind: "number",
+    testId: "ws-receive-timeout", min: 1, def: 5000, layout: "grid" },
+  { key: "close_after", label: "收完关闭连接", kind: "switch", testId: "ws-close-after",
+    switchDefault: true, layout: "grid" },
+  { key: "headers", label: "握手请求头", kind: "pairs", testId: "ws-headers", layout: "full" },
+  { key: "subprotocols", label: "子协议", kind: "csv", testId: "ws-subprotocols",
+    hint: "逗号分隔，如 chat, log", placeholder: "chat", layout: "full" },
+  { key: "send", label: "发送内容（文本帧）", kind: "textarea", testId: "ws-send",
+    hint: "支持 ${var}；留空则只收不发", rows: 4, mono: true, layout: "full" },
+];
+
 /** 协议 → 字段表。加协议只加一行；未登记协议走「尚未开放编辑器」的既有提示。 */
 const PROTO_FIELDS: Record<string, ProtoField[]> = {
   tcp: TCP_FIELDS,
   sql: SQL_FIELDS,
+  websocket: WS_FIELDS,
 };
 
 export default function ProtocolRequestEditor({
@@ -107,7 +141,8 @@ export default function ProtocolRequestEditor({
   onAssertionsChange?: (rows: Assertion[]) => void;
 }) {
   const rows = (assertions ?? (value.assertions as Assertion[] | undefined) ?? []) as Assertion[];
-  const write = (k: string, v: unknown) => onChange({ ...value, [k]: v });
+  // 点号路径写回：嵌套对象逐字段更新，不整对象替换（见 ProtoField.key 注释）
+  const write = (k: string, v: unknown) => onChange(setPath(value, k, v));
   const setRows = (rs: Assertion[]) =>
     (onAssertionsChange ? onAssertionsChange(rs) : write("assertions", rs));
 
@@ -147,11 +182,27 @@ function Field({ field: f, value, write, ro, prefix }: {
   field: ProtoField; value: Raw; write: (k: string, v: unknown) => void; ro: boolean; prefix: string;
 }) {
   const id = prefix + "-" + f.testId;
-  const v = value[f.key];
+  const v = getPath(value, f.key);
   const shell = (child: ReactNode) => (
     <EditorField label={f.label} required={f.required} hint={f.hint}>{child}</EditorField>
   );
 
+  if (f.kind === "pairs") {
+    const rows = Array.isArray(v) ? (v as Pair[]) : [];
+    return shell(
+      <PairTable rows={rows} ro={ro} idPrefix={id} kPh="头名" vPh="头值"
+        kHint="如 Authorization" vHint="如 Bearer ${token}"
+        onChange={(next) => write(f.key, next)} />,
+    );
+  }
+  if (f.kind === "csv") {
+    const list = Array.isArray(v) ? (v as unknown[]).map((x) => String(x)) : [];
+    return shell(
+      <Input data-testid={id} disabled={ro} value={list.join(", ")}
+        placeholder={f.placeholder}
+        onChange={(e) => write(f.key, splitCsv(e.target.value))} />,
+    );
+  }
   if (f.kind === "number") {
     // 缺省值参与显示与回填（既有口径：清空 number 写回默认值）
     const shown = typeof v === "number" ? v : (f.def as number | undefined) ?? null;
@@ -231,4 +282,30 @@ function JsonField({ id, rows, ro, value, resetKey, onChange }: {
       {err && <Typography.Text type="danger" className="tp-text-sm">{err}（保存时会用最后一次合法值）</Typography.Text>}
     </>
   );
+}
+
+/** 读点号路径；路径不存在返回 undefined（不抛）。 */
+export function getPath(obj: Raw, path: string): unknown {
+  const parts = path.split(".");
+  let cur: unknown = obj;
+  for (const p of parts) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = (cur as Raw)[p];
+  }
+  return cur;
+}
+
+/** 写点号路径：逐层浅拷贝，未涉及的键与同层兄弟键原样保留。 */
+export function setPath(obj: Raw, path: string, value: unknown): Raw {
+  const [head, ...rest] = path.split(".");
+  if (rest.length === 0) return { ...obj, [head]: value };
+  const child = obj[head];
+  const base: Raw = child !== null && typeof child === "object" && !Array.isArray(child)
+    ? (child as Raw) : {};
+  return { ...obj, [head]: setPath(base, rest.join("."), value) };
+}
+
+/** 逗号分隔的字符串列表：去空白、丢空项（空输入 = 空数组，不是 [""]）。 */
+function splitCsv(text: string): string[] {
+  return text.split(",").map((x) => x.trim()).filter((x) => x !== "");
 }

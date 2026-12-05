@@ -10,7 +10,7 @@ import { DND_KIND, DND_NAME, DND_REF } from "./Canvas";
 import { labelOf, type Kind } from "./stepTypes";
 import { useSceneStore, type AssetsFailureSlot } from "./store";
 
-const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request"];
+const LOGIC_KINDS: Kind[] = ["loop", "if", "foreach", "sleep", "script", "extract", "assert", "set_var", "group", "break", "continue", "http_direct", "sql_request", "tcp_request", "ws_request"];
 
 export default function AssetTree() {
   const cases = useSceneStore((s) => s.cases);

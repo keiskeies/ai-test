@@ -13,12 +13,15 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.modules.api_test.schemas import (
     Assertion,
     CaseOverlay,
+    Pair,
     RequestObject,
+    check_pairs,
     check_placeholders_deep,
 )
 
 TCP_ENCODINGS = ("utf-8", "hex", "base64")
 TCP_READ_MODES = ("one", "until_close", "bytes")
+WS_RECEIVE_MODES = ("first", "count", "until_close")
 
 
 def _check_port(v: int | str) -> int | str:
@@ -85,6 +88,59 @@ class SqlRequest(BaseModel):
         return self
 
 
+class WsReceive(BaseModel):
+    """收帧策略：first=收一帧就返回；count=收够 N 帧；until_close=收到对端关闭或读超时。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["first", "count", "until_close"] = "first"
+    count: int | None = Field(default=None, ge=1, le=1000)
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+
+    @model_validator(mode="after")
+    def _count_required(self) -> WsReceive:
+        if self.mode == "count" and self.count is None:
+            raise ValueError("receive.mode=count 时必须填写 count（要收几帧）")
+        return self
+
+
+class WsRequest(BaseModel):
+    """WebSocket 请求配置。
+
+    只描述「这一次往返」：url / 头 / 子协议 / 发一帧 / 怎么收 / 收完关不关。
+    `verify_tls` 与建连超时**不在请求里**，在环境 `ws` 段——同一份信任策略挂在两个地方
+    就是两套真相（同 domains 之于 HTTP）。
+    """
+
+    # extra="forbid"：把 method/body 这类 HTTP 键写进 WS 请求必须当场 422。
+    # TCP/SQL 两个既有模型是 ignore（历史口径，本次不动它们），新协议不再沿用。
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2000)
+    headers: list[Pair] = []
+    subprotocols: list[str] = []
+    send: str = ""
+    receive: WsReceive = WsReceive()
+    close_after: bool = True
+    assertions: list[Assertion] = []
+
+    @field_validator("headers", mode="after")
+    @classmethod
+    def _pairs(cls, v: list[Pair]) -> list[Pair]:
+        return check_pairs(v)
+
+    @model_validator(mode="after")
+    def _url_scheme(self) -> WsRequest:
+        if not self.url.startswith(("ws://", "wss://")):
+            raise ValueError("url 必须以 ws:// 或 wss:// 开头，收到 " + repr(self.url))
+        return self
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> WsRequest:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
+
 def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """按协议校验并标准化 request JSON；None = 无请求（仅 HTTP 草稿允许）。
 
@@ -99,6 +155,8 @@ def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return TcpRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     if protocol == "sql":
         return SqlRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    if protocol == "websocket":
+        return WsRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     raise ValueError("协议 " + protocol + " 的请求校验尚未实现")
 
 
@@ -151,6 +209,43 @@ class SqlOverlay(BaseModel):
         return self
 
 
+class WsOverlay(BaseModel):
+    """WebSocket 用例覆盖层：全部可选，缺省键 = 继承定义。
+
+    `receive` 整对象替换（不做深合并）——与 protocol_specs 里「嵌套对象整键覆盖」同一口径；
+    只改超时却要连带重写 mode 是刻意的：半合并会让「定义收 3 帧、用例只改超时」这种
+    组合的含义靠猜。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str | None = Field(default=None, min_length=1, max_length=2000)
+    headers: list[Pair] | None = None
+    subprotocols: list[str] | None = None
+    send: str | None = None
+    receive: WsReceive | None = None
+    close_after: bool | None = None
+
+    @field_validator("headers", mode="after")
+    @classmethod
+    def _pairs(cls, v: list[Pair] | None) -> list[Pair] | None:
+        return None if v is None else check_pairs(v)
+
+    @field_validator("url")
+    @classmethod
+    def _url_scheme(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        if not v.startswith(("ws://", "wss://")):
+            raise ValueError("url 必须以 ws:// 或 wss:// 开头，收到 " + repr(v))
+        return v
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> WsOverlay:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
+
 def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """用例覆盖层的按协议校验（None 透传 = 不动覆盖层，与历史口径一致）。"""
     if raw is None:
@@ -162,4 +257,6 @@ def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return TcpOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     if protocol == "sql":
         return SqlOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
+    if protocol == "websocket":
+        return WsOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     raise ValueError("协议 " + protocol + " 的用例覆盖层校验尚未实现")

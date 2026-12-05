@@ -564,7 +564,8 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
                            env_extractors=env.get("extractors") or [],
                            certificate=env.get("certificate") or {},
                            databases=env.get("databases") or [],
-                           tcp=env.get("tcp") or {})
+                           tcp=env.get("tcp") or {},
+                           ws=env.get("ws") or {})
     # T20b（R88）：公共断言是**运行期上下文**，由 handlers._send 在每一次真正发出请求
     # 并拿到响应后求值（与该步自己的断言同一轮判定）。空列表 = 不启用。
     ctx.common_assertions = [dict(a) for a in (common_assertions or [])]

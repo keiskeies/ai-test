@@ -39,6 +39,9 @@ dependencies = [
   # 1D ADB 测试（§5.4 点名，蓝图唯一新增依赖）。import 惰性（execution/adb_core.py 里才
   # import，同 playwright 的 R95 教训），import-linter 契约 4 保证 execution 零 app.modules。
   "uiautomator2>=3.0",
+  # D400 WebSocket 协议执行（shared/ws_exec.py）。import 惰性：没装它后端照常启动，
+  # 只有执行 websocket 请求时报「未安装依赖」。测试用同库的 asyncio server 起本地回显。
+  "websockets>=13",
   # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 惰性（shared/sql_exec.py）。
   # SQL Server 走 mssql+aioodbc，另需系统 ODBC Driver 18 for SQL Server。
   "asyncpg>=0.29",

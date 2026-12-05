@@ -64,3 +64,52 @@ export function tcpConfigProblems(cfg: Record<string, unknown>): string[] {
   }
   return out;
 }
+
+/** D400：WebSocket 收帧词表（与后端 shared/ws_exec.RECEIVE_MODES 同源）。 */
+export const WS_RECEIVE_MODES = [
+  { value: "first", label: "收一帧" },
+  { value: "count", label: "收够 N 帧" },
+  { value: "until_close", label: "收到对端关闭" },
+] as const;
+
+/** ws_request 的形状问题；url 的必填由 requiredConfig 报，scheme 在这里判。 */
+export function wsConfigProblems(cfg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const url = cfg.url;
+  if (typeof url === "string" && url.trim() !== ""
+    && !url.trim().startsWith("ws://") && !url.trim().startsWith("wss://")) {
+    out.push("config.url 必须以 ws:// 或 wss:// 开头");
+  }
+  for (const name of ["headers", "subprotocols"] as const) {
+    if (name in cfg && !Array.isArray(cfg[name])) {
+      out.push("config." + name + " 必须是数组");
+    }
+  }
+  const receive = cfg.receive;
+  if (receive !== undefined && receive !== null) {
+    if (typeof receive !== "object" || Array.isArray(receive)) {
+      out.push("config.receive 必须是对象（mode / count / timeout_ms）");
+    } else {
+      const r = receive as Record<string, unknown>;
+      if ("mode" in r && !WS_RECEIVE_MODES.some((m) => m.value === r.mode)) {
+        out.push("config.receive.mode 不支持：" + String(r.mode));
+      }
+      if (r.mode === "count" && !(int(r.count) && (r.count as number) > 0)) {
+        out.push("config.receive.count（mode=count 时必须是正整数）");
+      }
+      if ("timeout_ms" in r && !(int(r.timeout_ms) && (r.timeout_ms as number) > 0)) {
+        out.push("config.receive.timeout_ms 必须是正整数");
+      }
+    }
+  }
+  if ("send" in cfg && typeof cfg.send !== "string") {
+    out.push("config.send 必须是字符串");
+  }
+  if ("close_after" in cfg && typeof cfg.close_after !== "boolean") {
+    out.push("config.close_after 必须是布尔值");
+  }
+  if ("assertions" in cfg && !Array.isArray(cfg.assertions)) {
+    out.push("config.assertions 必须是数组");
+  }
+  return out;
+}

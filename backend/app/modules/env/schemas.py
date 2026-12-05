@@ -124,6 +124,8 @@ class EnvResolveOut(BaseModel):
     certificate: dict[str, Any] = {}
     databases: list[dict[str, Any]] = []
     tcp: dict[str, Any] = {}
+    # D400：WebSocket 环境段（verify_tls / open_timeout_ms）。空 = 旧环境行为逐字不变。
+    ws: dict[str, Any] = {}
 
 
 class EnvOut(BaseModel):

@@ -43,6 +43,14 @@ export const TCP_DEFAULTS: EnvTcpOptions = {
   nodelay: false, close_connection: false,
 };
 
+/** D400：WebSocket 环境段。只放信任策略与建连超时——认证走请求头，不在这里存凭据。 */
+export interface EnvWsOptions {
+  verify_tls: boolean;
+  open_timeout_ms: number;
+}
+
+export const WS_DEFAULTS: EnvWsOptions = { verify_tls: true, open_timeout_ms: 5000 };
+
 const asObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === "object" ? v as Record<string, unknown> : {});
 const asBool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
@@ -78,5 +86,16 @@ export function parseEnvTcp(config: unknown): EnvTcpOptions {
     re_use_connection: asBool(tcp.re_use_connection, TCP_DEFAULTS.re_use_connection),
     nodelay: asBool(tcp.nodelay, TCP_DEFAULTS.nodelay),
     close_connection: asBool(tcp.close_connection, TCP_DEFAULTS.close_connection),
+  };
+}
+
+/** D400：环境 `ws` 段读侧（脏值回默认，与后端 advanced_config.ws_config 同口径）。 */
+export function parseEnvWs(config: unknown): EnvWsOptions {
+  const ws = asObj(asObj(config).ws);
+  const ms = ws.open_timeout_ms;
+  return {
+    verify_tls: asBool(ws.verify_tls, WS_DEFAULTS.verify_tls),
+    open_timeout_ms: typeof ms === "number" && Number.isFinite(ms) && ms > 0
+      ? ms : WS_DEFAULTS.open_timeout_ms,
   };
 }

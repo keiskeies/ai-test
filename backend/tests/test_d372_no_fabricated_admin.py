@@ -132,11 +132,14 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_d373_queued_run_stranded.py": 1,
     "test_d374_plan_id_at_birth.py": 2,
     "test_d392_tree_dataset.py": 1,
+    "test_d399_protocols.py": 1,
     "test_dispatcher.py": 1,
     "test_engine_context.py": 2,
     "test_engine_handlers.py": 4,
     "test_engine_runner.py": 2,
+    "test_env_advanced_config.py": 1,
     "test_env_config_ext.py": 1,
+    "test_env_secret_masking.py": 1,
     "test_env_service.py": 1,
     "test_mcp_server.py": 2,
     "test_registry.py": 1,
@@ -150,6 +153,7 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_ui_case.py": 1,
     "test_ui_debug.py": 1,
     "test_ui_element.py": 2,
+    "test_ws_step.py": 1,
 }
 PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=False-literal uid=expr wild=False": 1,
@@ -160,11 +164,11 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=True-literal uid=synthetic wild=True": 8,
     "flag=absent uid=expr wild=False": 1,
     "flag=absent uid=real-row wild=False": 6,
-    "flag=absent uid=real-row wild=True": 8,
+    "flag=absent uid=real-row wild=True": 10,
     "flag=absent uid=synthetic wild=False": 3,
     "flag=absent uid=synthetic wild=True": 1,
     "flag=from-row/expr uid=expr wild=False": 2,
-    "flag=from-row/expr uid=real-row wild=False": 18,
+    "flag=from-row/expr uid=real-row wild=False": 20,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

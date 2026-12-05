@@ -14,12 +14,15 @@ import { useNavigate } from "react-router-dom";
 import { ASSERT_TYPES } from "../api/req";
 import type { ExtractorRow, SceneAssertion } from "../api/req";
 import ExtractorListEditor from "../api/ExtractorListEditor";
+import { PairTable } from "../api/RequestEditor";
+import type { Pair } from "../api/req";
 import { findByKey, walk } from "./graphOps";
 import { ELSE_COND, kindMeta, labelOf, LOOP_MODES, type StepNode } from "./stepTypes";
 import { parseEnvDatabases, type EnvDatabase } from "../api/envConfig";
 import {
   SQL_MAX_ROWS_DEFAULT, SQL_TIMEOUT_MS_DEFAULT, sqlConfigProblems,
   TCP_ENCODINGS, TCP_MAX_BYTES_DEFAULT, TCP_READ_MODES, TCP_TIMEOUT_MS_DEFAULT, tcpConfigProblems,
+  WS_RECEIVE_MODES, wsConfigProblems,
 } from "./dataStepConfig";
 import { useSceneApi, useSceneStore, type ListFailure } from "./store";
 import { listTasks, rebindTask } from "../api/schedule";
@@ -869,6 +872,8 @@ export default function PropsPanel() {
         return <SqlRequestEditor node={node} databases={databases} readOnly={readOnly} />;
       case "tcp_request":
         return <TcpRequestEditor node={node} readOnly={readOnly} />;
+      case "ws_request":
+        return <WsRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -939,12 +944,15 @@ export default function PropsPanel() {
   // 没页签就等于「这一步永远不许有断言」，而 500 也算通过，那是假绿（1A §5.3 同源口径）。
   // D397：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
   // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
-  if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request") {
+  if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request"
+      || node.kind === "ws_request") {
     const emptyHint = node.kind === "sql_request"
       ? "无断言：SQL 执行成功（含 0 行）就算通过。建议至少断言状态码或返回行内容。"
       : node.kind === "tcp_request"
         ? "无断言：收到任意非空字节就算通过。建议断言响应内容，否则对端回什么都算绿。"
-        : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
+        : node.kind === "ws_request"
+          ? "无断言：收到任意一帧就算通过。建议断言帧内容（body_contains）或 x-ws-close-code。"
+          : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
     tabs.push({ key: "assert", label: "断言", children: (
       <Space direction="vertical" style={{ width: "100%" }} size={8}>
         <AssertionListEditor
@@ -1347,5 +1355,75 @@ function JsonBox({ text, onCommit, ro = false }: { text: string; onCommit: (obj:
       )}
       {bad && <Typography.Text className="tp-text-sm" type="danger">JSON 解析失败，先改对再应用</Typography.Text>}
     </div>
+  );
+}
+
+/** D400：WebSocket 步骤配置。字段与后端 WsRequest 逐字一致（receive 是嵌套对象）。 */
+function WsRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const receive = (cfg.receive && typeof cfg.receive === "object" && !Array.isArray(cfg.receive)
+    ? cfg.receive : {}) as Record<string, unknown>;
+  const mode = typeof receive.mode === "string" ? receive.mode : "first";
+  const headers = Array.isArray(cfg.headers) ? (cfg.headers as Pair[]) : [];
+  const subprotocols = Array.isArray(cfg.subprotocols)
+    ? (cfg.subprotocols as unknown[]).map((x) => String(x)) : [];
+  const patchReceive = (patch: Record<string, unknown>) =>
+    updateConfig(node.key, { receive: { ...receive, ...patch } });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Labeled label="地址">
+        <Input data-testid="prop-ws-url" disabled={readOnly} value={String(cfg.url ?? "")}
+          placeholder="ws://127.0.0.1:9000/ws 或 ${ws_url}"
+          onChange={(e) => updateConfig(node.key, { url: e.target.value })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="收帧方式">
+          <Select data-testid="prop-ws-receive-mode" style={{ width: 180 }} disabled={readOnly}
+            value={mode}
+            options={WS_RECEIVE_MODES.map((m) => ({ value: m.value, label: m.label }))}
+            onChange={(v) => patchReceive({ mode: v })} />
+        </Labeled>
+        {mode === "count" && (
+          <Labeled label="收帧数">
+            <InputNumber data-testid="prop-ws-receive-count" min={1} max={1000} disabled={readOnly}
+              value={typeof receive.count === "number" ? receive.count as number : null}
+              onChange={(v) => patchReceive({ count: v == null ? null : Number(v) })} />
+          </Labeled>
+        )}
+        <Labeled label="收帧超时（ms）">
+          <InputNumber data-testid="prop-ws-receive-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof receive.timeout_ms === "number" ? receive.timeout_ms as number : 5000}
+            onChange={(v) => patchReceive({ timeout_ms: v == null ? 5000 : Number(v) })} />
+        </Labeled>
+        <Labeled label="收完关闭连接">
+          <Switch data-testid="prop-ws-close-after" disabled={readOnly}
+            checked={cfg.close_after !== false}
+            onChange={(v) => updateConfig(node.key, { close_after: v })} />
+        </Labeled>
+      </Space>
+      <Labeled label="发送内容（文本帧，支持 ${变量}）">
+        <Input.TextArea data-testid="prop-ws-send" rows={4} disabled={readOnly}
+          value={String(cfg.send ?? "")} placeholder="PING"
+          onChange={(e) => updateConfig(node.key, { send: e.target.value })} />
+      </Labeled>
+      <Labeled label={"握手请求头"}>
+        <PairTable rows={headers} ro={readOnly} idPrefix="prop-ws-header"
+          kPh="头名" vPh="头值" kHint="如 Authorization" vHint="如 Bearer ${token}"
+          onChange={(next) => updateConfig(node.key, { headers: next })} />
+      </Labeled>
+      <Labeled label="子协议（逗号分隔）">
+        <Input data-testid="prop-ws-subprotocols" disabled={readOnly}
+          value={subprotocols.join(", ")} placeholder="chat, log"
+          onChange={(e) => updateConfig(node.key, {
+            subprotocols: e.target.value.split(",").map((x) => x.trim()).filter((x) => x !== ""),
+          })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        证书校验与建连超时在环境面板「WebSocket 配置」统一设置。零帧响应判 error（没有响应就没有
+        可断言的东西），对端 close code 写进响应头 x-ws-close-code。
+      </Typography.Text>
+      <ConfigProblems problems={wsConfigProblems(cfg)} />
+    </Space>
   );
 }

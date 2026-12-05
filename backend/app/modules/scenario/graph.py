@@ -17,11 +17,12 @@ from typing import Any, TypeGuard
 
 from app.shared.pairs import pair_problems
 from app.shared.tcp_exec import ENCODINGS, READ_MODES
+from app.shared.ws_exec import RECEIVE_MODES as WS_RECEIVE_MODES
 
 KINDS = frozenset({
     "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
     "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
-    "sql_request", "tcp_request",
+    "sql_request", "tcp_request", "ws_request",
 })
 # D338：scenario 是「叶子形状的容器」——它不占 CONTAINER_KINDS（children 照样非法，
 # 子步骤在子场景自己的图里），但它的执行深度、步骤键、展开量都要跨图才算得清，
@@ -164,6 +165,40 @@ def _tcp_problems(cfg: dict) -> list[str]:
     return out
 
 
+def _ws_problems(cfg: dict) -> list[str]:
+    """ws_request 的形状问题（必填之外）；收帧词表直接取 shared.ws_exec，避免两份手抄漂移。"""
+    out: list[str] = []
+    url = cfg.get("url")
+    if _text(url) and not str(url).startswith(("ws://", "wss://")):
+        out.append("config.url 必须以 ws:// 或 wss:// 开头，收到 " + repr(url))
+    for field in ("headers", "subprotocols"):
+        if field in cfg and not isinstance(cfg[field], list):
+            out.append("config." + field + " 必须是数组")
+    for m in _pairs_problems(cfg) if isinstance(cfg.get("headers"), list) else []:
+        out.append(m)
+    receive = cfg.get("receive")
+    if receive is not None and not isinstance(receive, dict):
+        out.append("config.receive 必须是对象（mode / count / timeout_ms）")
+    elif isinstance(receive, dict):
+        mode = receive.get("mode", "first")
+        if mode not in WS_RECEIVE_MODES:
+            out.append("config.receive.mode 不支持：" + repr(mode) + "（可选："
+                       + " / ".join(WS_RECEIVE_MODES) + "）")
+        if mode == "count" and not (_is_int(receive.get("count")) and receive["count"] > 0):
+            out.append("config.receive.count（mode=count 时必须是正整数）")
+        if "timeout_ms" in receive and not (_is_int(receive["timeout_ms"])
+                                            and receive["timeout_ms"] > 0):
+            out.append("config.receive.timeout_ms 必须是正整数，收到 "
+                       + repr(receive["timeout_ms"]))
+    if "send" in cfg and not isinstance(cfg["send"], str):
+        out.append("config.send 必须是字符串")
+    if "close_after" in cfg and not isinstance(cfg["close_after"], bool):
+        out.append("config.close_after 必须是布尔值")
+    if "assertions" in cfg and not isinstance(cfg["assertions"], list):
+        out.append("config.assertions 必须是数组")
+    return out
+
+
 def _required_config(kind: str, cfg: dict) -> list[str]:
     """kind 必填 config 表：保存期校验、画布表单、handler 共用这一份口径。"""
     miss: list[str] = []
@@ -223,6 +258,10 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
             miss.append("config.port（1..65535 的整数）")
         if not isinstance(cfg.get("payload"), str):
             miss.append("config.payload（要发送的内容）")
+    elif kind == "ws_request":
+        # url 必填；scheme 的合法性在 _ws_problems（「填了但填错」与「没填」是两句话）
+        if not _text(cfg.get("url")):
+            miss.append("config.url（WebSocket 地址，需以 ws 或 wss 开头）")
     return miss
 
 
@@ -318,6 +357,9 @@ def _walk(nodes: list, path: str, parent_key: str | None, depth: int, factor: in
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
         elif kind == "tcp_request":
             for m in _tcp_problems(cfg):
+                st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
+        elif kind == "ws_request":
+            for m in _ws_problems(cfg):
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
 
         if kind not in CONTAINER_KINDS:
