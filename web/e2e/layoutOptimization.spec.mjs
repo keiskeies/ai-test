@@ -39,29 +39,29 @@ test("1440 左树内联；列表恒为紧凑档（没有密度开关）", async 
 // ① 筛选条 3 行吃 100px；② 空态占满整屏；③ 主按钮是最饱和的亮绿。
 // 三条都是"看起来"的问题，所以断言也用真实的盒子与计算样式，不用源码文本。
 
-test("1440 工具栏恒一行：筛选件收进「高级搜索」，展开后仍住在列表卡里", async ({ page }) => {
+test("1440 工具栏恒一行：筛选件收进「高级搜索」浮层，打开不挤压表格", async ({ page }) => {
   await seedProject(page, "t布局筛选");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/api");
   await expect(page.getByTestId("page-api")).toBeVisible();
 
   const bar = page.getByTestId("list-toolbar");
+  const table = page.locator(".tp-tablecard").first();
   const collapsed = (await bar.boundingBox()).height;
+  const tableBefore = (await table.boundingBox()).height;
   // 一行 = 30 控件 + 上下留白，56 是"两行"的下限（原先 3 行实测 100+）
   expect(collapsed).toBeLessThan(56);
   await expect(page.getByTestId("api-search")).toBeHidden();
 
   await page.getByTestId("lt-search").click();
   await expect(page.getByTestId("api-search")).toBeVisible();
+  // 浮层（2026-12-05 二次裁定）：打开面板后工具栏与表格高度都不许变——
+  // 就地展开会在条件多时把表格挤没，这条就是那个回归的哨兵。
   const expanded = (await bar.boundingBox()).height;
-  expect(expanded).toBeGreaterThan(collapsed + 20);
-  // 展开层在列表卡内部（不是 portal 到 body）：否则它不随页面滚动，也不再是列表的一部分
-  const inCard = await page.evaluate(() => {
-    const shelf = document.querySelector('[data-testid="lt-filter-shelf"]');
-    const body = document.querySelector('[data-testid="page-api"]') ?? document.body;
-    return !!shelf && body.contains(shelf);
-  });
-  expect(inCard).toBe(true);
+  expect(expanded).toBeLessThan(collapsed + 2);
+  const tableAfter = (await table.boundingBox()).height;
+  expect(Math.abs(tableAfter - tableBefore)).toBeLessThan(2);
+  await expect(page.getByTestId("lt-panel")).toBeVisible();
 });
 
 test("空表空态是一段 240px 的轻量提示，不再撑满整屏", async ({ page }) => {

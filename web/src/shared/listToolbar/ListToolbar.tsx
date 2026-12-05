@@ -333,18 +333,20 @@ export function ListToolbar(props: ListToolbarProps) {
   }
 
   const canPreset = !!(filters && filtersCollapsible);
-  // 高级搜索与预设筛选合并成一个入口（业主 2026-12-05 裁定）：面板就地展开在列表卡里，
+  // 高级搜索与预设筛选合并成一个入口（业主 2026-12-05 裁定）：一个**浮层**，
   // 上段是页面预设筛选件，下段是后端字段条件组。两者仍各打各的参数，互不冒充——
   // tag / version / env / followed 不在 filter 白名单，塞进条件组必 400。
+  // 浮层而不是就地展开（业主 2026-12-05 二次裁定）：条件一多就地展开会把表格挤没，
+  // 打开面板绝不能改变列表可用高度。
   const searchLabel = isFilterEmpty(filter)
     ? (activeFilterCount ? `高级搜索 · ${activeFilterCount}` : "高级搜索")
     : `${describeFilter(filter, fields)}${activeFilterCount ? ` · ${activeFilterCount}` : ""}`;
   const panel = (
-    <div className="tp-filter-shelf" hidden={!searchOpen} data-testid="lt-panel">
+    <div className="tp-adv-panel" data-testid="lt-panel">
       {canPreset && (
         <>
-          <div className="tp-filter-shelf-body" data-testid="lt-filter-shelf">{filters}</div>
-          <div className="tp-filter-shelf-foot">
+          <div className="tp-adv-presets" data-testid="lt-filter-shelf">{filters}</div>
+          <div className="tp-adv-presets-foot">
             {onResetFilters && (
               <Button size="small" data-testid="lt-filters-reset"
                 onClick={() => onResetFilters()}>重置筛选</Button>
@@ -369,7 +371,7 @@ export function ListToolbar(props: ListToolbarProps) {
           )}
         </div>
       )}
-      {supported && (<div style={{ width: 560, maxWidth: "100%" }}>
+      {supported && (<div>
       <Space size={8} style={{ marginBottom: 8 }}>
         <Typography.Text>条件之间</Typography.Text>
         <Select<SearchMode> size="small" style={{ width: 148 }} data-testid="lt-mode"
@@ -516,14 +518,18 @@ export function ListToolbar(props: ListToolbarProps) {
             data-testid="lt-search-unsupported" />
         </Tooltip>
       )}
+      {/* placement 用 bottom（居中）而不是 bottomLeft：面板宽 920，靠左对齐时右侧越界，
+          antd 会把整块翻到触发器右边、左缘反而被视口切掉。居中再自动收进视口更稳。 */}
       {(supported || canPreset) && (
-        <Button icon={<FilterOutlined />}
-          type={!isFilterEmpty(filter) || !!activeFilterCount || searchOpen ? "primary" : "default"}
-          className={activeFilterCount ? "tp-filter-active" : undefined}
-          aria-expanded={searchOpen} data-testid="lt-search"
-          onClick={() => setSearchOpen((v) => !v)}>
-          {searchLabel}
-        </Button>
+        <Popover content={panel} trigger="click" placement="bottom"
+          open={searchOpen} onOpenChange={setSearchOpen} destroyOnHidden>
+          <Button icon={<FilterOutlined />}
+            type={!isFilterEmpty(filter) || !!activeFilterCount || searchOpen ? "primary" : "default"}
+            className={activeFilterCount ? "tp-filter-active" : undefined}
+            aria-expanded={searchOpen} data-testid="lt-search">
+            {searchLabel}
+          </Button>
+        </Popover>
       )}
 
       {/* 存/删视图跟在**搜索之后**（业主 2026-12-03）：没有快捷搜索框的页面（接口管理）
@@ -671,10 +677,6 @@ export function ListToolbar(props: ListToolbarProps) {
             onClick={() => onFilterChange(emptyFilter())}>清空</Button>
         </div>
       )}
-      {/* 高级搜索面板（含预设筛选 + 条件组）挂在**整条工具栏**下（不是左段里）：
-          它要跨过右侧动作那一列占满整行，否则「完成」会停在与动作段的分界线上。
-          面板本体在上方 `panel` 里定义，就地展开、不进 portal。 */}
-      {panel}
       <Modal centered open={naming} title="存为视图" okText="保存" cancelText="取消"
         onCancel={() => { setNaming(false); setViewName(""); }} onOk={() => void doSaveView()}
         okButtonProps={{ "data-testid": "lt-view-name-ok" }}

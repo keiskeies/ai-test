@@ -135,6 +135,11 @@ beforeEach(() => {
 
 /** 展开指定 testid 的 antd 下拉，返回当前浮层里全部选项文案（同 reports.test.tsx）。 */
 async function openSelectOptions(testid: string): Promise<string[]> {
+  // 预设筛选住在高级搜索浮层里：没开面板先开（关闭时内容不挂载）。
+  if (!screen.queryByTestId("lt-filter-shelf")) {
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    await screen.findByTestId("lt-filter-shelf");
+  }
   const sel = screen.getByTestId(testid).querySelector(".ant-select-selector")!;
   fireEvent.mouseDown(sel);
   await waitFor(() => {
@@ -667,7 +672,8 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
     expect(listCalls()[0].url).toBe(BASE_URL);
-    const space = screen.getByTestId("runs-filters");
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    const space = await screen.findByTestId("runs-filters");
     expect(space.style.flexWrap).toBe("wrap");
     const kids = Array.from(space.children);
     expect(kids.map((n) => n.querySelector("[data-testid]")?.getAttribute("data-testid") ?? n.textContent))
@@ -722,8 +728,11 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(2));
     const body = screen.getByTestId("runs-body");
-    const marks = [screen.getByTestId("runs-filters"),
-      ...screen.getAllByTestId("run-row"), screen.getByTestId("list-pager")];
+    // 2026-12-05 裁定：预设筛选搬进高级搜索浮层（portal），不再住在 runs-body 里；
+    // 行与分页器仍必须住在 body 内（这条是原来那条断言真正要守的东西）。
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    expect(body.contains(await screen.findByTestId("runs-filters"))).toBe(false);
+    const marks = [...screen.getAllByTestId("run-row"), screen.getByTestId("list-pager")];
     for (const m of marks) expect(body.contains(m)).toBe(true);
     for (let i = 0; i < marks.length - 1; i++) {
       // 严格先后：筛选区在前、行居中、分页器垫底（DOM 顺序 = 页面读序）

@@ -147,6 +147,9 @@ async function renderAndSettle(rows = 2): Promise<number> {
   // 好读得多（那种挂法 CI 上只留一句 tinypool onUnexpectedExit，看不出是谁的锅）。
   await new Promise((r) => setTimeout(r, 300));
   expect(reportQueries).toHaveLength(1);
+  // 2026-12-05：预设筛选搬进高级搜索浮层，用户路径是先点开面板——测试照同一路径走。
+  // 打开面板不取数（不进 reportQueries），所以上面那条「恰好一条」的绊线不受影响。
+  fireEvent.click(await screen.findByTestId("lt-search"));
   return reportQueries.length;
 }
 
@@ -448,11 +451,14 @@ describe("行链接与时间列", () => {
 });
 
 describe("筛选条整体渲染（reports-body / reports-filters 正对照）", () => {
-  it("reports-filters 是 reports-body 的子树，且七个 Select 钩子全部真渲染出选择器", async () => {
+  it("七个 Select 钩子全部真渲染出选择器；筛选条住在高级搜索浮层里，不占表格高度", async () => {
     await renderAndSettle();
     const body = screen.getByTestId("reports-body");
     const bar = screen.getByTestId("reports-filters");
-    expect(body.contains(bar)).toBe(true);
+    // 2026-12-05 业主二次裁定：预设筛选并入高级搜索浮层（portal），
+    // 打开面板不挤压表格——所以筛选条不再要求是 reports-body 的子树。
+    expect(bar).toBeTruthy();
+    expect(body.contains(bar)).toBe(false);
     for (const id of ["reports-filter-days", "reports-filter-scene", "reports-filter-subject-type",
       "reports-filter-trigger", "reports-filter-status", "reports-filter-env", "reports-filter-creator"]) {
       const node = within(bar).getByTestId(id);

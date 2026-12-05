@@ -86,8 +86,17 @@ beforeEach(() => {
   mockBackend();
 });
 
+/** 预设筛选住在高级搜索浮层里：没开面板先开（关闭时内容不挂载）。 */
+async function openPresets(): Promise<void> {
+  if (!screen.queryByTestId("lt-filter-shelf")) {
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    await screen.findByTestId("lt-filter-shelf");
+  }
+}
+
 /** 展开「触发」下拉，返回浮层里全部选项文案。 */
 async function openTriggerOptions(): Promise<string[]> {
+  await openPresets();
   const sel = screen.getByTestId("reports-filter-trigger").querySelector(".ant-select-selector")!;
   fireEvent.mouseDown(sel);
   await waitFor(() => {
@@ -132,6 +141,7 @@ describe("执行人筛选项 Tooltip（数据源口径）", () => {
     // 没在本页出现过的成员照样筛得到——旧句把权威名单说成半截视图，是反向画饼。
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    await openPresets();
     const node = screen.getByTestId("reports-filter-creator");
     fireEvent.mouseOver(node);
     fireEvent.mouseEnter(node);
@@ -318,6 +328,7 @@ describe("结果筛选项里的「误报」（D325 四段之报告筛选）", ()
     mockStatusFiltering([fe, ok]);
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    await openPresets();
     const sel = screen.getByTestId("reports-filter-status").querySelector(".ant-select-selector")!;
     fireEvent.mouseDown(sel);
     await waitFor(() => {

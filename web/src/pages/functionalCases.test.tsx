@@ -756,7 +756,8 @@ describe("D234 关注", () => {
       c.method === "GET" && /\/functional-cases\?/.test(c.url)).map((c) => c.url);
     expect(qsOf(listUrls()[0]).has("followed_by_me")).toBe(false);
 
-    fireEvent.click(screen.getByTestId("fc-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("fc-followed-only"));
     await waitFor(() => expect(listUrls().length).toBeGreaterThan(1));
     expect(qsOf(listUrls()[listUrls().length - 1]).get("followed_by_me")).toBe("true");
 
@@ -769,7 +770,8 @@ describe("D234 关注", () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
     expect(screen.queryByTestId("fc-follow-c1")).toBeNull();
-    expect(screen.getByTestId("fc-followed-only")).toBeTruthy();
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    expect(await screen.findByTestId("fc-followed-only")).toBeTruthy();
   });
 });
 
@@ -818,7 +820,8 @@ describe("D235 导出范围", () => {
   it("「我关注的」开着导出时，URL 带 followed_by_me=true（所见即所得）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("fc-followed-only"));
     await waitFor(() => expect(calls.some((c) =>
       c.method === "GET" && /\/functional-cases\?/.test(c.url)
       && qsOf(c.url).get("followed_by_me") === "true")).toBe(true));
@@ -1154,7 +1157,8 @@ describe("D283 标签", () => {
       c.method === "GET" && /\/functional-cases\?/.test(c.url)).map((c) => c.url);
     expect(qsOf(listUrls()[0]).has("tag")).toBe(false);
 
-    const input = screen.getByTestId("fc-filter-tag");
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    const input = await screen.findByTestId("fc-filter-tag");
     expect(input.tagName).toBe("INPUT");
     fireEvent.change(input, { target: { value: "  回归  " } });
     // rc-input 的 Enter 有 keyLockRef：keyDown 后要 keyUp 才放行下一次

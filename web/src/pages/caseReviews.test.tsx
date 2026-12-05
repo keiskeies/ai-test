@@ -388,7 +388,8 @@ describe("D334 评审关注与批量移动", () => {
     await screen.findByTestId("review-follow-r1");
     expect(listQs(h.listUrls).some((q) => q.has("followed_by_me"))).toBe(false);
 
-    fireEvent.click(screen.getByTestId("review-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("review-followed-only"));
     await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
       .toEqual(["退款评审"]));
     expect(listQs(h.listUrls)[h.listUrls.length - 1].get("followed_by_me")).toBe("true");
@@ -401,7 +402,8 @@ describe("D334 评审关注与批量移动", () => {
     followMock(["r1", "r2"]);
     renderList();
     await screen.findByTestId("review-follow-r1");
-    fireEvent.click(screen.getByTestId("review-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("review-followed-only"));
     await waitFor(() => expect(screen.getAllByTestId("review-row-name")).toHaveLength(2));
 
     fireEvent.click(screen.getByTestId("review-follow-r1"));
@@ -474,7 +476,8 @@ describe("D334 评审关注与批量移动", () => {
 
     renderList();
     await waitFor(() => expect(screen.getByText("还没有评审，点「新建评审」开始")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("review-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("review-followed-only"));
     await waitFor(() => expect(screen.getByText("你还没关注任何评审（点行名左侧的星标关注）"))
       .toBeTruthy());
     expect(screen.queryByText("还没有评审，点「新建评审」开始")).toBeNull();
@@ -513,7 +516,8 @@ describe("D334 评审关注与批量移动", () => {
     await waitFor(() => expect(screen.getByText("登录评审")).toBeTruthy());
     expect(screen.queryByTestId("review-follow-r1")).toBeNull(); // 关注是写副作用，不借读位
     expect(boxes()).toHaveLength(0);
-    fireEvent.click(screen.getByTestId("review-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("review-followed-only"));
     await waitFor(() => expect(screen.getAllByTestId("review-row-name").map((e) => e.textContent))
       .toEqual(["登录评审"])); // 只读也能按关注筛（读路径）
   });

@@ -2246,7 +2246,9 @@ describe("D284 场景标签", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     expect(lastListQ(h).has("tag")).toBe(false);
-    const input = screen.getByTestId("scene-tags-filter");
+    // 预设筛选在高级搜索浮层里：先开面板再操作（用户同一条路径）
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    const input = await screen.findByTestId("scene-tags-filter");
     fireEvent.change(input, { target: { value: "  回归  " } });
     pressEnter(input);
     await waitFor(() => expect(h.listUrls.length).toBe(2));
@@ -2385,7 +2387,8 @@ describe("D333 场景关注", () => {
       .map((u) => new URL(u, "http://x").searchParams);
     expect(listQs().some((q) => q.has("followed_by_me"))).toBe(false);
 
-    fireEvent.click(screen.getByTestId("scene-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("scene-followed-only"));
     // 正向对照（第 4 条判据）：只看关注的时只剩库里真关注的那一行；关回来两行都在。
     // 「只剩一行」必须有这条反向腿，否则「把所有行都标成关注」的实现同样过。
     await waitFor(() => expect(screen.getAllByTestId("scene-row-name").map((e) => e.textContent))
@@ -2400,6 +2403,7 @@ describe("D333 场景关注", () => {
     sceneServer([scene({ id: "s9", name: "回收中的场景", status: "recycled" })],
       { followInitial: ["s9"] });
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("lt-search"));
     await screen.findByTestId("scene-followed-only"); // 首屏是正常视图：回收行本来就不在桌上
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await screen.findByTestId("scene-follow-s9");
@@ -2418,7 +2422,8 @@ describe("D333 场景关注", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name"); // 两行夹具 → findBy 遇多重命中会抛
     expect(screen.queryByTestId("scene-follow-s1")).toBeNull();
-    expect(screen.getByTestId("scene-followed-only")).toBeTruthy();
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    expect(await screen.findByTestId("scene-followed-only")).toBeTruthy();
   });
 });
 

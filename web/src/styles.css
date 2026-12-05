@@ -934,26 +934,23 @@ body {
   justify-content: flex-end;
 }
 
-/* 高级搜索面板（ListToolbar 的 filtersCollapsible）：预设筛选 + 条件组同住一层。
-   工具栏默认只占一颗「高级搜索」按钮，点开在**同一容器内**向下展开（不进 portal）：
-   筛选条是列表主体的一部分，弹层化会让它脱离页面滚动与「筛选件住在列表卡里」的既有契约。
-   flex: 1 0 100% 让它独占一整行，与上方视图/动作那一行不抢宽度。 */
-.tp-filter-shelf {
-  flex: 1 0 100%;
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--tp-split);
+/* 高级搜索浮层（ListToolbar 的 filtersCollapsible）：预设筛选 + 条件组同住一层。
+   必须是浮层而不是就地展开（业主 2026-12-05 裁定）：条件一多就地展开会把表格挤没，
+   打开面板不能改变列表可用高度。宽度取视口与 920 的较小值，条件多时面板内滚动。 */
+.tp-adv-panel {
+  width: min(920px, calc(100vw - 48px));
+  max-height: min(70vh, 640px);
+  overflow: auto;
 }
-.tp-filter-shelf[hidden] { display: none; }
-.tp-filter-shelf-body {
+.tp-adv-presets {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 /* 页面自带的 <Space wrap> 撑满一行后才轮得到它内部换行，否则会按内容收缩。 */
-.tp-filter-shelf-body > .ant-space { width: 100%; }
-.tp-filter-shelf-foot {
+.tp-adv-presets > .ant-space { width: 100%; }
+.tp-adv-presets-foot {
   display: flex;
   align-items: center;
   gap: 8px;

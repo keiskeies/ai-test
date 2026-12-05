@@ -2738,7 +2738,9 @@ describe("D286 标签精确筛选", () => {
     const h = serverMock([def({ tags: ["回归"] })]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
-    const input = screen.getByTestId("api-tags-filter");
+    // 预设筛选住在高级搜索浮层里：先开面板，再操作筛选件（用户同一条路径）
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    const input = await screen.findByTestId("api-tags-filter");
     expect(input.tagName).toBe("INPUT");
     const base = h.listUrls.length;
     fireEvent.change(input, { target: { value: "  回归  " } });
@@ -2819,7 +2821,8 @@ describe("D333 接口关注", () => {
     await screen.findByTestId("api-follow-d1");
     expect(listQs(h.listUrls).some((q) => q.has("followed_by_me"))).toBe(false);
 
-    fireEvent.click(screen.getByTestId("api-followed-only"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(await screen.findByTestId("api-followed-only"));
     await waitFor(() => expect(screen.getAllByTestId("api-row").map((e) => e.textContent))
       .toEqual(["退款"]));
     expect(listQs(h.listUrls)[h.listUrls.length - 1].get("followed_by_me")).toBe("true");
@@ -2848,7 +2851,8 @@ describe("D333 接口关注", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
     expect(screen.queryByTestId("api-follow-d1")).toBeNull();
-    expect(screen.getByTestId("api-followed-only")).toBeTruthy();
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    expect(await screen.findByTestId("api-followed-only")).toBeTruthy();
   });
 });
 
