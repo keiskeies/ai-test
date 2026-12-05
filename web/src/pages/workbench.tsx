@@ -189,7 +189,13 @@ function saveCardPrefs(prefs: CardPref[]): void {
   try { localStorage.setItem(CARD_PREF_KEY, JSON.stringify(prefs)); } catch { /* 隐私模式 */ }
 }
 
-function StatsSection({ project }: { project: ProjectOut }) {
+// cardsOpen 由页面持有（2026-12-05）：齿轮原先在统计区里自起一行右对齐，
+// 与顶栏下那条「让 Pilot 生成 / 新建项目」动作条重复成两行——第二行只剩一个孤零零的
+// 图标，右侧 1000px 空着，读起来像掉下来的一个零件。视图开关与页面动作同一排，
+// 才是「这一页能做的事」；抽屉本身仍住在统计区（它只管统计卡）。
+function StatsSection({ project, cardsOpen, onCardsClose }: {
+  project: ProjectOut; cardsOpen: boolean; onCardsClose: () => void;
+}) {
   const nav = useNavigate();
   const [st, setSt] = useState<WorkbenchStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -226,7 +232,6 @@ function StatsSection({ project }: { project: ProjectOut }) {
 
   // 卡片设置（本机偏好）：order 只改视觉顺序，不动任何取数——隐藏卡片不触发请求变化。
   const [prefs, setPrefs] = useState<CardPref[]>(loadCardPrefs);
-  const [cardsOpen, setCardsOpen] = useState(false);
   const prefIndex = new Map(prefs.map((p, i) => [p.key, i]));
   const prefVisible = new Map(prefs.map((p) => [p.key, p.visible]));
   const cardStyle = (key: CardKey): React.CSSProperties => ({
@@ -250,16 +255,9 @@ function StatsSection({ project }: { project: ProjectOut }) {
 
   return (
     <Spin spinning={loading}>
-      {/* 卡片设置：本机视图偏好（顺序 + 显隐），不进库；隐藏不停止取数，避免重开时再闪一次。
-          图标 + 右对齐（2026-12 版式统一）：与列表页「列设置」齿轮同语义，常驻长文案钮
-          孤零零顶在正文左缘，读起来像内容而不是视图开关。 */}
-      <Space style={{ marginBottom: 8, justifyContent: "flex-end", width: "100%" }}>
-        <Tooltip title="卡片设置（显示哪些卡、什么顺序，只存本机）">
-          <Button data-testid="wb-card-settings" icon={<SettingOutlined />} aria-label="卡片设置"
-            onClick={() => setCardsOpen(true)} />
-        </Tooltip>
-      </Space>
-      <DrawerShell title="卡片设置" open={cardsOpen} onClose={() => setCardsOpen(false)} size="sm"
+      {/* 卡片设置抽屉：只留抽屉，按钮已上移到页级动作条（与「让 Pilot 生成」同一排）。
+          抽屉仍住这里——它管的只有下面这几张统计卡。 */}
+      <DrawerShell title="卡片设置" open={cardsOpen} onClose={onCardsClose} size="sm"
         data-testid="wb-card-drawer">
         <Typography.Paragraph type="secondary" className="tp-text-sm">
           勾选要显示的卡片，用上下箭头调整顺序；设置只保存在本机浏览器，不影响他人。
@@ -652,6 +650,9 @@ export default function Workbench() {
   // 项目卡默认只画前 12 个：一个账号下可能有数百个项目（实测 200 个 ≈ 10000px 页面），
   // 全量渲染会让滚动条变成一根极细的线、页面像「长得离谱」。需要时一键展开全部。
   const [showAllProjects, setShowAllProjects] = useState(false);
+  // 卡片设置抽屉的开关（2026-12-05 从 StatsSection 提到页面：按钮进了页级动作条，
+  // 抽屉还留在统计区——一份状态，两个位置，不许各起一个）
+  const [cardsOpen, setCardsOpen] = useState(false);
   const [form] = Form.useForm();
 
   async function load() {
@@ -685,6 +686,15 @@ export default function Workbench() {
       <PageHead title="工作台"
         desc="当前项目的资产规模、近 7 天执行与通过率、最近编辑；项目卡决定全站范围。"
         extra={(<Space>
+          {/* 视图开关与页面动作同一排：齿轮在最前（它调的是「这一页怎么摆」，
+              不改任何数据），两个动作钮在后。图标 + tooltip，与列表页「列设置」同语义。
+              只在有项目时出现：抽屉住在统计区里，没项目就没有那几张卡可设置。 */}
+          {project && (
+            <Tooltip title="卡片设置（显示哪些卡、什么顺序，只存本机）">
+              <Button data-testid="wb-card-settings" icon={<SettingOutlined />} aria-label="卡片设置"
+                onClick={() => setCardsOpen(true)} />
+            </Tooltip>
+          )}
           {/* 1F T6 哨兵翻真：此前 disabled + title「由 1F 开放」（ledger R69 的批次口径），
               1F 落地后改真入口——2026-12-04 悬浮窗改版后是打开 Pilot 的悬浮窗（候选场景卡
               在窗里出卡），不再跳 /bench。「生成即落库」仍是二期（§4 :206 draft 表 /
@@ -699,7 +709,7 @@ export default function Workbench() {
       {/* §11.5.2 统计区：跟着当前项目走；没选项目时不猜一个项目画数（那是假数据） */}
       {project ? (
         <div data-testid="wb-stats-section">
-          <StatsSection project={project} />
+          <StatsSection project={project} cardsOpen={cardsOpen} onCardsClose={() => setCardsOpen(false)} />
         </div>
       ) : (
         <Card style={{ marginTop: 8 }}>
