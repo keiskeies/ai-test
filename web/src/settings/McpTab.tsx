@@ -3,9 +3,10 @@
 // 状态点的三种取值各有含义：在线（最近探测/常驻会话）/ 离线（最近探测失败）/ 停用。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Badge, Button, Descriptions, Divider, Input, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message,
+  Alert, Badge, Button, Descriptions, Divider, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import AdminTable from "../ui/AdminTable";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { ApiErr, del, get, patch, post } from "../api/client";
@@ -363,10 +364,9 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
               message="没取到 MCP 服务列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
           </div>
         ) : (
-          <Table<McpServer> rowKey="id" size="small" loading={loading} data-testid="mcp-table"
-            className="tp-tablecard" style={{ ["--tp-table-min" as string]: "980px" }}
-            columns={columns} dataSource={shown} pagination={false}
-            footer={() => (
+          <AdminTable<McpServer> rowKey="id" loading={loading} testId="mcp-table"
+            tableMinWidth={980} columns={columns} dataSource={shown}
+            cardFooter={(
               <div className="tp-cardfoot">
                 <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
                   共 {shown.length} 个服务 · 工具以 mcp__&lt;server&gt;__&lt;tool&gt; 的名字进入 Pilot 工具箱，写类默认需审批

@@ -3,8 +3,9 @@
 // 解析失败逐文件报告，且绝不动库里同名行（报错≠删除）。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Badge, Button, Input, Modal, Space, Table, Tag, Tooltip, Typography, message,
+  Alert, Badge, Button, Input, Modal, Space, Tag, Tooltip, Typography, message,
 } from "antd";
+import AdminTable from "../ui/AdminTable";
 import DrawerShell from "../ui/DrawerShell";
 import RowActions from "../ui/RowActions";
 import ReactMarkdown from "react-markdown";
@@ -200,10 +201,9 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
             message="没取到 Skills 列表" description="可能是网络/服务故障，稍后重试；本页仅系统管理员可读。" />
         </div>
       ) : (
-        <Table<Skill> rowKey="id" size="small" loading={loading} data-testid="skill-table"
-          className="tp-tablecard" style={{ ["--tp-table-min" as string]: "900px" }}
-          columns={columns} dataSource={shown} pagination={false}
-          footer={() => (
+        <AdminTable<Skill> rowKey="id" loading={loading} testId="skill-table"
+          tableMinWidth={900} columns={columns} dataSource={shown}
+          cardFooter={(
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
                 共 {shown.length} 个 Skill · 系统提示只带清单，正文由 Agent 按需 read_skill 读取

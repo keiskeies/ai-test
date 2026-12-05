@@ -501,28 +501,70 @@ TP_API=<dev 后端> TP_PASSWORD=<dev 口令> node scripts/dark-audit.mjs <front>
 判据改为几何，交给 `ui/AdminTable` 在挂载 / 行集变化 / 尺寸变化时现量：
 
 ```
-over = scrollWidth - clientWidth
+over          = scrollWidth - clientWidth
+blockWidth    = .tp-empty 直接子项（图标/标题/说明/动作）里最宽的那个，上限 560
 centeredRight = scrollWidth / 2 + blockWidth / 2
-pin  = over > 1 && centeredRight > clientWidth
+pin           = over > 1 && centeredRight > clientWidth
 ```
+
+`blockWidth` 必须取**子项**而不是 `.tp-empty` 自己：居中态的 `.tp-empty` 撑满占位格，
+量它就等于量 td，判据会退化成「一溢出就左贴」（第一版就是这个错，1080 下的 MCP 页
+980/838 明明居中后文字仍在视野内，却被判成 pin）。
 
 成立才给表卡外层挂 `data-emptypin="1"`；`styles.css` 里四条左贴规则改成 `[data-emptypin]` 作用域，
 其余表格回到 `.tp-empty` 默认的按容器居中。`sticky left:0` 仍然保留在 pin 分支里
 （横向滚到右边时空态不消失），`vertical-align: middle` 与 240px 占位高不动。
 
-### 14.3 读数（25 个带表格的页）
+### 14.3 读数（25 个带表格的页，按修正后的判据）
 
 | 视口 | 真溢出（scroll > client） | 空态 pin | 其余 |
 |---|---|---|---|
-| 1440×900 | 仅性能报告 1406/1182 | 无 | 全部居中 |
-| 1080×800 | 测试计划 812/534、文件 836/534、性能报告 1406/838 | 计划 / 文件 = Y（右缘会越界 32px） | 其余居中；性能报告居中后仍在可视区内（863 < 1182） |
+| 1440×900 | 仅性能报告 1406/1182 | 无 | 全部居中（性能报告居中后文字仍在视野内） |
+| 1080×800 | 文件 836/534、测试计划 812/534、性能报告 1406/838、MCP 980/838、Skills 900/838 | **文件 = Y**（说明块宽，右缘越界） | 计划/性能报告/MCP/Skills 居中——居中后文字块完整落在可视区内 |
 | 1440×900 | 场景 872 保底 / 878 容器（不溢出） | n | **居中**（本次要修的那张） |
 
-### 14.4 一处已知边界
+### 14.4 已并层
 
-`settings/McpTab.tsx`（980px 保底）与 `settings/SkillTab.tsx`（900px）用的是裸 antd `Table`，
-不经过 `AdminTable`，拿不到这个标记——它们的空态在 1080 下会居中在 980px 的表宽里。
-实测居中后右缘 650 < 可视 838，仍在视野内，故不追加一层检测；等这两处并进适配层再一并对齐。
+原先留的边界（MCP / Skills 用裸 antd `Table`、拿不到标记）已在本轮解决，见 §15。
 
-验收：`tsc -b` 通过；`vitest` 2867 例全绿；真浏览器对比两态——场景空态居中（图标落在表头
-「通过率」下方），测试计划 1080 下仍左贴且文字完整可见。
+验收：`tsc -b` 通过；`vitest` 全绿；真浏览器对比两态——场景空态居中（图标落在表头
+「通过率」下方），文件管理 1080 下仍左贴且文字完整可见。
+
+## 15. MCP / Skills 并进表格适配层（2026-12-05 追加六）
+
+> 业主口径：「把 McpTab 和 SkillTab 也并层适配。」
+
+这两个页签是 `tp-tablecard` 里最后两处手写 `<Table>`（`.tp-tablecard` 的 8 个使用点里，
+只有它们与分析页的表没走 `ui/AdminTable`）。并层之后，全站列表只有**一条**表格实现。
+
+### 15.1 改了什么
+
+| 项 | 之前 | 之后 |
+|---|---|---|
+| 表格本体 | antd `Table`，`size="small"`，手写 `className="tp-tablecard"` + `style={{--tp-table-min}}` | `AdminTable`（`className`/保底宽度都由适配层给） |
+| 密度 | `small` | 适配层默认 `middle`——与同页签的用户管理 / 项目成员表一致。密度是版式决定（§11.6.6），同一页签里出现两种行高才是问题 |
+| 卡底脚注 | `footer={() => …}` | `cardFooter={…}`（适配层转成 antd footer，DOM 位置不变） |
+| 空态标记 | 无 | 拿到 `data-emptypin` 判据（§14） |
+| 附带 | — | 行键盘导航（↑↓/Home/End/Space/Enter）、返回列表恢复滚动位置 |
+
+锚点（测试锚点）不变：`mcp-table` / `skill-table` 仍在，`mcp-row-actions` / `skill-view-*` 等行内 id 未动。
+
+### 15.2 适配层补的两个口子
+
+- **`tableMinWidth?: number`**：默认按「≥3 列写数字 width 且合计 ≥800」自动给保底宽度。
+  MCP（110+100+90+190+96=586）与 Skills（260+90+170+96=616）都不到 800，但页面另有口径
+  （名称列自适应 + 其余定宽），并层时把原 980 / 900 显式传进去，一字不改。
+- **`testId?: string`**：落在适配层的**外层 div**（`display:contents`）上。
+  不赌 ProTable 会把未知属性透到 DOM——测试里 `findByTestId("mcp-table")` 要的是「表存在」，
+  锚在自己的壳上最稳。
+
+### 15.3 读数
+
+| 页 | 1440×900 | 1080×800 |
+|---|---|---|
+| MCP | 卡 1 层、脚注在卡内、空态居中、`--tp-table-min:980px` | 980/838 → **居中不 pin**（居中后文字仍在视野内） |
+| Skills | 同上，`900px` | 900/838 → 居中不 pin |
+
+两页都核过：`.tp-tablecard` 只有 1 个（没有双卡双描边），脚注在卡内，横向溢出交给容器滚。
+
+验收：`tsc -b` 通过；`vitest` 198 文件全绿（`McpTab` 9 例 / `SkillTab` 6 例 / `AdminTable` 6 例直接覆盖）。

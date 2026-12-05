@@ -61,21 +61,39 @@ export type AdminTableProps<T extends object, U extends ParamsType = ParamsType>
     columns?: Array<ColumnsType<T>[number] & { hideInSetting?: boolean; defaultHidden?: boolean }>;
     /** 卡内脚注（页码 + 口径小字）：走 antd Table 的 footer，DOM 落在 .ant-table 里。 */
     cardFooter?: React.ReactNode;
+    /** 显式列宽保底（px）。默认按列宽合计算（≥3 列写数字 width 且合计 ≥800 才给），
+     *  页面有自己的口径时覆盖——MCP / Skills 这类「名称列自适应 + 其余定宽」的表，
+     *  合计不到 800 却仍需保底（2026-12-05 并层时保留原 980/900）。 */
+    tableMinWidth?: number;
+    /** 表锚点：落在本适配层的**外层 div**（display:contents）上，不依赖 ProTable 是否
+     *  把未知属性透到 DOM——测试与 e2e 的 find/getByTestId 都指向这里。 */
+    testId?: string;
   };
 
 export default function AdminTable<T extends object, U extends ParamsType = ParamsType>(
   props: AdminTableProps<T, U>,
 ) {
-  const { className, options, search, pagination, columns, cardFooter, style, size, ...rest } = props;
-  const minWidth = tableMinWidth(columns);
+  const { className, options, search, pagination, columns, cardFooter, style, size,
+    tableMinWidth: minWidthProp, testId, ...rest } = props;
+  const minWidth = minWidthProp ?? tableMinWidth(columns);
   // 网格键盘（交互规范 §9）：行可聚焦；↑↓/Home/End 移动，Space 勾选，Enter 打开。
   // 只接管这五个键，输入框/菜单里的按键原样透传（行内没有输入框时也安全）。
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  // 空态对齐（2026-12-05）：空表的占位格宽度 = 全部列之和。列宽保底一旦超过可视区，
+  // 空态对齐（2026-12-05）：空表的占位格宽度 = 全部列之和。列宽保底一旦大过可视区，
   // antd 的居中就把整段话推到屏幕外（18 列 2714px / 可视 1058，居中后文字落在 x≈1882）。
-  // 但列宽保底**不等于**溢出：场景列表 872px 保底装在 878px 容器里，一像素都没溢出，
-  // 这时居中才是对的（业主实机截图：空态贴在左缘，明明没有横向滚动）。
-  // 判据取几何而不是配置：居中后整块的右缘会越过可视右缘，才改为左贴。
+  // 但「有保底宽度」不等于「居中放不下」：场景列表 872px 保底装在 878px 容器里，一像素没溢出；
+  // 计划表 812px 保底装在 534px 可视区里，居中后文字仍然完整落在视野内。
+  // 所以判据只看几何：居中后的**文字块**右缘越过可视右缘，才改为左贴。
+  // 文字块宽度取 .tp-empty 的直接子项（图标/标题/说明）里最宽的那个——
+  // 块本身在居中态是撑满 td 的，量它等于量 td，判据会退化成「一溢出就左贴」。
+  const naturalWidth = (block: HTMLElement | null): number => {
+    if (!block) return 0;
+    const kids = Array.from(block.children)
+      .map((c) => c.getBoundingClientRect().width)
+      .filter((w) => w > 0);
+    // 上限 560 是 .tp-empty 的既有视觉上限（说明行 max-width 460 + 内边距），超过它没有意义
+    return kids.length ? Math.min(560, Math.max(...kids)) : 0;
+  };
   const markEmptyPin = () => {
     const wrap = wrapRef.current;
     if (!wrap) return;
@@ -85,7 +103,7 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
       return;
     }
     const block = el.querySelector<HTMLElement>(".ant-table-placeholder .tp-empty, .ant-table-placeholder .ant-empty");
-    const blockW = block ? block.getBoundingClientRect().width : 320;
+    const blockW = naturalWidth(block);
     const over = el.scrollWidth - el.clientWidth;
     const centeredRight = el.scrollWidth / 2 + blockW / 2;
     if (over > 1 && centeredRight > el.clientWidth) wrap.setAttribute("data-emptypin", "1");
@@ -162,7 +180,7 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
     };
   };
   return (
-    <div ref={wrapRef} style={{ display: "contents" }}>
+    <div ref={wrapRef} style={{ display: "contents" }} data-testid={testId}>
     <ProTable<T, U>
       search={search ?? false}
       options={options ?? false}
