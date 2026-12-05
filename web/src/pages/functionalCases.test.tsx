@@ -76,6 +76,15 @@ function qsOf(url: string): URLSearchParams {
   return new URLSearchParams(url.slice(url.indexOf("?") + 1));
 }
 
+/** 回收站入口：有模块管理权时左树那行是唯一入口，否则右工具栏那枚兜底。 */
+function recycledToggle(): HTMLElement {
+  return screen.queryByTestId("module-recycled-toggle")
+    ?? screen.getByTestId("fc-recycled");
+}
+function clickRecycled(): void {
+  fireEvent.click(recycledToggle());
+}
+
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
@@ -649,9 +658,11 @@ describe("D232 批量编辑", () => {
     useAuth.setState({ project: PROJECT });
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-recycled"));
+    clickRecycled();
     await waitFor(() => expect(calls.some((c) => c.method === "GET" && /recycled=true/.test(c.url))).toBe(true));
-    await waitFor(() => expect(screen.getByText(/退出回收站/)).toBeTruthy());
+    await waitFor(() =>
+  expect((recycledToggle().getAttribute("aria-label") ?? recycledToggle().textContent ?? ""))
+    .toContain("退出回收站"));
     expect(rowBoxes().length).toBe(2);
     expect(screen.queryByTestId("fc-batch-edit")).toBeNull();
     expect(screen.queryByTestId("fc-copy")).toBeNull();
@@ -713,7 +724,7 @@ describe("D233 批量复制", () => {
     useAuth.setState({ project: PROJECT });
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-recycled"));
+    clickRecycled();
     await waitFor(() => expect(calls.some((c) => c.method === "GET" && /recycled=true/.test(c.url))).toBe(true));
     expect(screen.queryByTestId("fc-copy")).toBeNull();
   });
@@ -966,8 +977,10 @@ describe("D236 统计", () => {
   it("回收站视图里统计范围跟随视图（recycled=true）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-recycled"));
-    await waitFor(() => expect(screen.getByText(/退出回收站/)).toBeTruthy());
+    clickRecycled();
+    await waitFor(() =>
+  expect((recycledToggle().getAttribute("aria-label") ?? recycledToggle().textContent ?? ""))
+    .toContain("退出回收站"));
     await openMore();
     fireEvent.click(screen.getByTestId("fc-stats"));
     await waitFor(() => expect(statCalls().length).toBe(1));
@@ -985,8 +998,10 @@ describe("D253 回收站批量恢复", () => {
   it("回收站勾 2 条 → 确认 → POST 带 ids，成功后清选择并重拉", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-recycled"));
-    await waitFor(() => expect(screen.getByText(/退出回收站/)).toBeTruthy());
+    clickRecycled();
+    await waitFor(() =>
+  expect((recycledToggle().getAttribute("aria-label") ?? recycledToggle().textContent ?? ""))
+    .toContain("退出回收站"));
     const recycledGets = () => calls.filter(
       (c) => c.method === "GET" && /recycled=true/.test(c.url)).length;
     const before = recycledGets();
@@ -1063,8 +1078,10 @@ describe("D254 回收站批量彻底删除", () => {
   it("勾 2 条 → 短语确认前禁用 → 输入「彻底删除」后提交", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("fc-recycled"));
-    await waitFor(() => expect(screen.getByText(/退出回收站/)).toBeTruthy());
+    clickRecycled();
+    await waitFor(() =>
+  expect((recycledToggle().getAttribute("aria-label") ?? recycledToggle().textContent ?? ""))
+    .toContain("退出回收站"));
     await waitFor(() => expect(rowBoxes().length).toBe(2));
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);

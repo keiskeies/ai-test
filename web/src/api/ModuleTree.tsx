@@ -272,8 +272,9 @@ export default function ModuleTree(p: Props) {
     children: m.children.length ? m.children.map(toNode) : undefined,
   });
 
+  // 树底常驻「新建模块」入口，更多菜单不再重复同一动作（2026-12-05）：
+  // 菜单只收「展开全部 / 收起全部」这两件和树底无关的视图操作。
   const moreItems = [
-    ...(p.canCreate && !p.inRecycled ? [{ key: "create", icon: <PlusOutlined />, label: "新建模块" }] : []),
     { key: "expand", label: "展开全部" },
     { key: "collapse", label: "收起全部" },
   ];
@@ -312,7 +313,6 @@ export default function ModuleTree(p: Props) {
           <Dropdown trigger={["click"]} menu={{
             items: moreItems,
             onClick: ({ key }) => {
-              if (key === "create") { setPrompt({ kind: "root", parent: null, name: "" }); setName(""); }
               // 「展开全部」必须带上树根 "__all"：只给模块 key 的话根仍折叠，
               // 一级行看着一个不少（其实一个都没出来），用户点了像没反应。
               if (key === "expand") {
@@ -322,7 +322,7 @@ export default function ModuleTree(p: Props) {
             },
           }}>
             <Tooltip title="更多操作：
-             新建模块 / 展开全部 / 收起全部">
+             展开全部 / 收起全部">
               <Button size="small" className="tp-modtree-more" data-testid="module-more"
                 aria-label="更多操作" icon={<MoreOutlined />} />
             </Tooltip>

@@ -438,7 +438,7 @@ function CasesList() {
         <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
           <ListPanel toolbar={(<>
       {/* D213：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到 UI 用例页。
-          条件与「回收站」开关并行（后者是视图轴，前者是业务属性）。 */}
+          条件与回收站是两件事：后者是视图轴，开关已归左树。 */}
       <ListToolbar
         projectId={pid} viewType="ui_case"
         filter={advFilter} onFilterChange={(f) => { setAdvFilter(f); setCurrent(1); }}
@@ -448,13 +448,14 @@ function CasesList() {
         canSaveView canDeleteView
         extra={(
           <>
-            {/* 回收站 toggle：照 adbCases.tsx 同位同文案。D303 起本页也有左树，
-                树标题行另有一个同义图标钮——两处入口都走 toggleRecycled 这一个写入口
-                （含回第 1 页），不是两套状态。 */}
-            <Button data-testid="ui-case-recycled" type={inRecycled ? "primary" : "default"}
-              onClick={toggleRecycled}>
-              {inRecycled ? "退出回收站" : "♻ 回收站"}
-            </Button>
+            {/* 有模块管理权时左树「回收站」行已是唯一视图开关（两者都走 toggleRecycled）；
+                无管理权时左树不画那行，这里保留唯一入口，只读成员仍能切回收站视图。 */}
+            {!canModDelete && (
+              <Button data-testid="ui-case-recycled" type={inRecycled ? "primary" : "default"}
+                onClick={toggleRecycled}>
+                {inRecycled ? "退出回收站" : "♻ 回收站"}
+              </Button>
+            )}
             {canCreate && !inRecycled && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
                 // D305：左树选着某个模块点新建 → 新用例直接落在那（详情页读 ?module=）

@@ -403,7 +403,7 @@ function CasesList() {
         </Col>
         <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
           <ListPanel toolbar={(<>
-      {/* D217：D47-a 三件套 + 新建/回收站**同一条线**（2026-11-26 统一）：动作在右。 */}
+      {/* D217：D47-a 三件套 + 新建在右；回收站视图开关归左树（只读成员才在此兜底）。 */}
       <ListToolbar
         projectId={pid} viewType="adb_case"
         filter={advFilter} onFilterChange={patchAdv}
@@ -414,8 +414,12 @@ function CasesList() {
         canDeleteView={can(perms, "search:view:delete")}
         extra={(
       <Space wrap>
-        <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
-          onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
+        {/* 有模块管理权时左树已有「回收站」行，工具栏不再重复一枚（2026-12-05）；
+            无管理权时左树不画那一行，这里保留唯一入口，只读成员仍能看回收站。 */}
+        {!canModDelete && (
+          <Button data-testid="adb-case-recycled" type={inRecycled ? "primary" : "default"}
+            onClick={toggleRecycled}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
+        )}
         {canCreate && !inRecycled && (
           <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new"
             // D305：同 uiCases——左树选着模块点新建就落在那

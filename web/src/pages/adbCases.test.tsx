@@ -62,6 +62,15 @@ function qsOf(url: string): URLSearchParams {
   return new URLSearchParams(url.slice(url.indexOf("?") + 1));
 }
 
+/** 回收站入口：有模块管理权时左树那行是唯一入口，否则右工具栏那枚兜底。 */
+function recycledToggle(): HTMLElement {
+  return screen.queryByTestId("module-recycled-toggle")
+    ?? screen.getByTestId("adb-case-recycled");
+}
+function clickRecycled(): void {
+  fireEvent.click(recycledToggle());
+}
+
 /** 每次调用现拷一份响应体（D127 桩纪律，runs.test.tsx :80-86 同款理由）：真 fetch 每次
  *  解析出一棵全新对象图，桩把同一对象反复交出，「响应→新 rows→load 换身份→effect 重跑」
  *  的无限回路就会藏进桩里（步3b 实测：线上必现、测试全绿）。桩不许比真接口更好说话。 */
@@ -188,8 +197,8 @@ describe("ADB 用例列表", () => {
     const dead = adbCase({ id: "c9", name: "旧用例", status: "recycled" });
     mockBackend({ normal: [], recycled: [dead] });
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
-    await waitFor(() => expect(screen.getByTestId("adb-case-recycled")).not.toBeNull());
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    await waitFor(() => expect(recycledToggle()).not.toBeNull());
+    clickRecycled();
     await openRowMenu(0, "adb-case-restore-c9");
     expect(screen.getByTestId("adb-case-purge-c9")).not.toBeNull();
 
@@ -219,7 +228,7 @@ describe("ADB 用例列表", () => {
     expect(screen.queryByTestId("adb-case-row-delat")).toBeNull();
     expect(document.body.textContent).not.toContain("回收的老王");
 
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     await openRowMenu(0, "adb-case-restore-c9");
     // 回收站视图：人名来自 updated_by_name（不是 id 的切片/变形），时间换算成东八区
     expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
@@ -388,7 +397,7 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
     const landed = await lastQuery(1);
     expect(landed.get("current")).toBe("2"); // 正对照：确实停在第 2 页，回页才有东西可回
     const before = listUrls.length;
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     const q = await lastQuery(before);
     expect(q.get("recycled")).toBe("true");
     expect(q.get("current")).toBe("1");
@@ -414,7 +423,7 @@ describe("页码分页 ListPager（D47-b 步5a）：共 N 只认服务端 total�
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(pager().textContent).toContain("共 45 条"));
     b.fail = true;
-    fireEvent.click(screen.getByTestId("adb-case-recycled")); // 无刷新钮，切视图同样重跑 load()
+    clickRecycled(); // 无刷新钮，切视图同样重跑 load()
     await screen.findByTestId("adb-case-load-error");
     expect(screen.queryAllByTestId("adb-case-row-name")).toHaveLength(0);
     expect(screen.queryByTestId("list-pager")).toBeNull();
@@ -483,7 +492,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     const ctl = mockRecycledFetch([dead], "hold");
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     // deferred 门：回收站请求已发出未 resolve——页面上是「新旗标 + 旧数据」。
     await waitFor(() => expect(ctl.recycledGets()).toBe(1));
     expect(screen.queryByTestId("adb-case-row-deleter")).toBeNull();
@@ -508,7 +517,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     mockRecycledFetch([dead], "fail");
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     const alert = await screen.findByTestId("adb-case-load-error");
     expect(alert.textContent).toContain("回收站取挂了");
     expect(screen.queryByTestId("adb-case-row-deleter")).toBeNull();
@@ -525,7 +534,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     mockRecycledFetch([dead], "ok");
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     await openRowMenu(0, "adb-case-restore-c9");
     expect(screen.getByTestId("adb-case-row-deleter").textContent).toBe("回收的老王");
     expect(screen.getByTestId("adb-case-row-delat").textContent).toBe("2026-11-16 10:00");
@@ -537,7 +546,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     mockRecycledFetch([dead, stray], "ok");
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(1));
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(2));
     // 混进来的活行（第二行）：删除人/删除时间格是空的（列头在但不给它编「删除人」），
     // ⋯ 里只有正常视图那个「删除」，没有恢复/彻底删除。先展开它这份，负断言才不是
@@ -565,7 +574,7 @@ describe("D180 回收站模板跟数据：点击与取数之间不给活行套�
     const emptyDesc = () => document
       .querySelector(".ant-table-placeholder .ant-empty-description, .ant-table-placeholder .tp-empty-title")?.textContent ?? "";
     expect(emptyDesc()).toContain("还没有 ADB 用例");
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     await waitFor(() => expect(ctl.recycledGets()).toBe(1)); // 已在途
     expect(emptyDesc()).not.toContain("回收站是空的");
     ctl.release();
@@ -635,7 +644,7 @@ describe("adbCases 批量回收/恢复（D273）", () => {
     mockBatch([], [adbCase({ id: "c9", status: "recycled" }), adbCase({ id: "c8", status: "recycled" })]);
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await waitFor(() => expect(document.body.textContent).toContain("还没有 ADB 用例"));
-    fireEvent.click(screen.getByTestId("adb-case-recycled"));
+    clickRecycled();
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(2));
     fireEvent.click(boxes()[0]);
     expect(await screen.findByTestId("adb-case-batch-restore")).not.toBeNull();

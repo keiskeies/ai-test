@@ -274,10 +274,13 @@ function FilesList() {
             extra={(<>
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
                 onClick={() => { void load(); void loadTree(); }} /></Tooltip>
-              <Button data-testid="file-recycled" type={inRecycled ? "primary" : "default"}
-                onClick={() => { setInRecycled((v) => !v); setSelected(null); setCurrent(1); }}>
-                {inRecycled ? "退出回收站" : "♻ 回收站"}
-              </Button>
+              {/* 左树已有「回收站」行时不重复；无模块管理权时左树不画，这里留唯一入口。 */}
+              {!canFolderDelete && (
+                <Button data-testid="file-recycled" type={inRecycled ? "primary" : "default"}
+                  onClick={() => { setInRecycled((v) => !v); setSelected(null); setCurrent(1); }}>
+                  {inRecycled ? "退出回收站" : "♻ 回收站"}
+                </Button>
+              )}
               {canUpload && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} loading={uploading}
                   data-testid="file-upload" onClick={() => inputRef.current?.click()}>

@@ -141,17 +141,17 @@ test("④ 回收站三件套：删除 → 恢复 → 彻底删除要逐字输名
   await expect(row).toHaveCount(0);
 
   // 回收站视图：恢复 → 主列表回来
-  await page.getByTestId("adb-case-recycled").click();
+  await page.getByTestId("module-recycled-toggle").click();
   await expect(page.getByTestId("adb-case-restore-" + c.body.id)).toBeVisible();
   await page.getByTestId("adb-case-restore-" + c.body.id).click();
   await expect(page.getByTestId("adb-case-restore-" + c.body.id)).toHaveCount(0);
-  await page.getByTestId("adb-case-recycled").click(); // 退出回收站
+  await page.getByTestId("module-recycled-toggle").click(); // 退出回收站
   await expect(row).toBeVisible();
 
   // 彻底删除：名字没输对之前按钮不放行；输对后物理删、列表消失
   await row.getByTestId("adb-case-del").click();
   await page.getByTestId("adb-case-del-ok").click();
-  await page.getByTestId("adb-case-recycled").click();
+  await page.getByTestId("module-recycled-toggle").click();
   await page.getByTestId("adb-case-purge-" + c.body.id).click();
   const ok = page.getByTestId("adb-case-purge-ok");
   await expect(ok).toBeDisabled();

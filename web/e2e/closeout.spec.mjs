@@ -357,7 +357,7 @@ test("UI 用例放入回收站后：回收站视图列出删除人/删除时间�
   await expect(page.getByTestId("ui-case-row-name").filter({ hasText: caseName })).toHaveCount(0);
 
   // 回收站视图：删除人/删除时间两列只在回收站出现（uiCases.tsx:183-190 inRecycled 守卫）
-  await page.getByTestId("ui-case-recycled").click(); // uiCases.tsx:153
+  await page.getByTestId("module-recycled-toggle").click(); // 左树回收站行，唯一视图开关
   await expect(page.getByRole("columnheader", { name: "删除人" })).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "删除时间" })).toBeVisible();
   const ghost = page.getByTestId("ui-case-row-name").filter({ hasText: caseName });
@@ -378,7 +378,7 @@ test("UI 用例放入回收站后：回收站视图列出删除人/删除时间�
   // 恢复 → 正常列表回来、库里 status 归 normal
   await page.getByTestId("ui-case-restore").click(); // uiCases.tsx:213
   await expect(page.locator(".ant-message")).toContainText("已恢复"); // uiCases.tsx:120
-  await page.getByTestId("ui-case-recycled").click(); // 退出回收站
+  await page.getByTestId("module-recycled-toggle").click(); // 退出回收站
   await expect(page.getByTestId("ui-case-row-name").filter({ hasText: caseName })).toBeVisible();
   const back = await asUser(token, "get", "ui-cases/" + c.body.id, { params: { project_id: projectId } });
   expect(back.status).toBe(200);

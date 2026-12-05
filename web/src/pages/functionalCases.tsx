@@ -1138,12 +1138,14 @@ function CasesList() {
                 data-testid="fc-import-input" onChange={(e) => void pickImport(e)} />
               <input ref={xmindRef} type="file" accept=".xmind" style={{ display: "none" }}
                 data-testid="fc-xmind-input" onChange={(e) => void pickXmind(e)} />
-              {/* 回收站是「在哪一格看数据」的开关，但文案要带状态（回收站 ⇄ 退出回收站），
-                  图标化会把状态读不出来，所以留文字——与接口页那个同为右段唯一的文字次按钮。 */}
-              <Button data-testid="fc-recycled" type={inRecycled ? "primary" : "default"}
-                onClick={toggleRecycled}>
-                {inRecycled ? "退出回收站" : "♻ 回收站"}
-              </Button>
+              {/* 有模块管理权时左树已有「回收站」行，这里不再重复；无管理权时保留唯一入口。
+                  保留的这枚文案要带状态（回收站 ⇄ 退出回收站），图标化读不出状态。 */}
+              {!canModuleDelete && (
+                <Button data-testid="fc-recycled" type={inRecycled ? "primary" : "default"}
+                  onClick={toggleRecycled}>
+                  {inRecycled ? "退出回收站" : "♻ 回收站"}
+                </Button>
+              )}
               {canCreate && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new"
                   onClick={() => { setEditing(null); setFormOpen(true); }}>

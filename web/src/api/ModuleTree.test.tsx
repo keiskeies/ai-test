@@ -717,11 +717,21 @@ describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
     expect(shownNames(container).join("/")).toContain("日切");
   });
 
-  it("更多操作里的「新建模块」与树底那颗钮同一条路（POST parent_id=null）", async () => {
-    const calls = mockBackend();
+  it("更多操作不再有「新建模块」——建根模块只有树底一颗入口", async () => {
+    mockBackend();
     renderTree();
     fireEvent.click(screen.getByTestId("module-more"));
-    await clickMenuText("新建模块");
+    await waitFor(() =>
+      expect(document.querySelector(".ant-dropdown:not(.ant-dropdown-hidden)")).not.toBeNull());
+    const items = Array.from(document.querySelectorAll<HTMLElement>(
+      ".ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu-item"))
+      .map((n) => n.textContent ?? "");
+    expect(items.some((t) => t.includes("新建模块"))).toBe(false);
+    expect(items.some((t) => t.includes("展开全部"))).toBe(true);
+    expect(items.some((t) => t.includes("收起全部"))).toBe(true);
+    // 树底那颗仍走同一条 POST（parent_id=null），没有因为菜单改版丢功能
+    const calls = mockBackend();
+    fireEvent.click(screen.getByTestId("module-create"));
     fireEvent.change(await screen.findByTestId("module-name"), { target: { value: "新根" } });
     fireEvent.click(await modalButton(/^保\s*存$/));
     await waitFor(() => expect(posts(calls, /^\/api\/v1\/api-modules$/)).toHaveLength(1));
