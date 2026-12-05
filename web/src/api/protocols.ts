@@ -56,5 +56,7 @@ export function protocolIdentity(protocol: string, req: Record<string, unknown> 
   }
   if (protocol === "sql") return String(r.data_source ?? "").trim();
   if (protocol === "websocket") return String(r.url ?? "").trim();
+  // SSH 的投影是环境连接 id（凭据不在请求里，没有 host/user 可拼）
+  if (protocol === "ssh") return String(r.connection ?? "").trim();
   return "";
 }

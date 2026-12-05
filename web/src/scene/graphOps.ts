@@ -14,7 +14,7 @@ import {
   type LayoutMap,
   type StepNode,
 } from "./stepTypes";
-import { sqlConfigProblems, tcpConfigProblems, wsConfigProblems } from "./dataStepConfig";
+import { sqlConfigProblems, sshConfigProblems, tcpConfigProblems, wsConfigProblems } from "./dataStepConfig";
 
 // —— §7.4 序列化协议 ——
 
@@ -593,6 +593,10 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
     case "ws_request":
       if (!nonEmptyStr(c.url)) miss.push("config.url（WebSocket 地址，需以 ws 或 wss 开头）");
       break;
+    case "ssh_request":
+      if (!nonEmptyStr(c.connection)) miss.push("config.connection（环境「SSH 连接」里的 id）");
+      if (!nonEmptyStr(c.command)) miss.push("config.command");
+      break;
     default:
       break;
   }
@@ -658,11 +662,13 @@ function valWalk(
     }
     // D397/D400：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems/
     // _ws_problems 同尺。
-    if (kind === "sql_request" || kind === "tcp_request" || kind === "ws_request") {
+    if (kind === "sql_request" || kind === "tcp_request" || kind === "ws_request"
+        || kind === "ssh_request") {
       const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
       const problems = kind === "sql_request" ? sqlConfigProblems(cfg)
         : kind === "tcp_request" ? tcpConfigProblems(cfg)
-        : wsConfigProblems(cfg);
+        : kind === "ws_request" ? wsConfigProblems(cfg)
+        : sshConfigProblems(cfg);
       for (const m of problems) push(v, key, "bad_node", kind + " 的 " + m, p + ".config");
     }
 

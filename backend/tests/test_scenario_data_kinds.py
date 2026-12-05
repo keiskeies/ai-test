@@ -80,17 +80,19 @@ def test_tcp_bytes_mode_requires_read_bytes() -> None:
 def test_data_kinds_are_leaves() -> None:
     for kind, cfg in (("sql_request", {"data_source": "d", "sql": "select 1"}),
                       ("tcp_request", {"host": "h", "port": 1, "payload": "x"}),
-                      ("ws_request", {"url": "ws://h/p"})):
+                      ("ws_request", {"url": "ws://h/p"}),
+                      ("ssh_request", {"connection": "c1", "command": "ls"})):
         node = {"key": "x", "kind": kind, "config": cfg,
                 "children": [{"key": "y", "kind": "sleep", "config": {"ms": 1}}]}
         assert "children_not_allowed" in codes(validate(wrap(node))), kind
 
 
 def test_handlers_registered() -> None:
-    assert KINDS >= {"sql_request", "tcp_request", "ws_request"}
+    assert KINDS >= {"sql_request", "tcp_request", "ws_request", "ssh_request"}
     assert HANDLERS["sql_request"].__name__ == "h_sql_request"
     assert HANDLERS["tcp_request"].__name__ == "h_tcp_request"
     assert HANDLERS["ws_request"].__name__ == "h_ws_request"
+    assert HANDLERS["ssh_request"].__name__ == "h_ssh_request"
 
 
 # —— 环境级全局断言/提取：每一次请求都生效 ——————————————————————

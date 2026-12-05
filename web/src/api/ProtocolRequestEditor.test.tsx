@@ -115,6 +115,45 @@ describe("ProtocolRequestEditor 锚点集合（重构不变）", () => {
     });
   });
 
+  it("ssh：锚点 = 6 个常显字段；PTY 关闭时不画 term/cols/rows", () => {
+    const { container } = mount("ssh");
+    expect(ids(container)).toEqual([
+      "proto-assert-stub",
+      "proto-editor",
+      "proto-ssh-command",
+      "proto-ssh-connection",
+      "proto-ssh-pty-enabled",
+      "proto-ssh-read-until",
+      "proto-ssh-timeout",
+    ]);
+    cleanup();
+    const withPty = mount("ssh", { pty: { enabled: true } });
+    expect(ids(withPty.container)).toEqual([
+      "proto-assert-stub",
+      "proto-editor",
+      "proto-ssh-command",
+      "proto-ssh-connection",
+      "proto-ssh-pty-cols",
+      "proto-ssh-pty-enabled",
+      "proto-ssh-pty-rows",
+      "proto-ssh-pty-term",
+      "proto-ssh-read-until",
+      "proto-ssh-timeout",
+    ]);
+  });
+
+  it("ssh：命令写回不丢 pty 嵌套（点号路径逐字段更新）", () => {
+    const { container, onChange } = mount("ssh",
+      { connection: "c1", pty: { enabled: true, term: "vt100", cols: 100, rows: 30 } });
+    const cmd = container.querySelector('[data-testid="proto-ssh-command"]') as HTMLTextAreaElement;
+    fireEvent.change(cmd, { target: { value: "uptime" } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      connection: "c1",
+      pty: { enabled: true, term: "vt100", cols: 100, rows: 30 },
+      command: "uptime",
+    });
+  });
+
   it("testIdPrefix 仍然整体前置（用例覆盖层与定义页共用同一套字段）", () => {
     const { container } = render(
       <ProtocolRequestEditor protocol="tcp" value={{}} onChange={() => {}} testIdPrefix="ov" />,

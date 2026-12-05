@@ -41,6 +41,8 @@ const KEY_LABEL: Record<string, string> = {
   // D400：WebSocket 覆盖键（与后端 protocol_specs.OVERLAY_KEYS 同字符串；url 沿用上面的「URL」）
   send: "发送内容", subprotocols: "子协议", receive: "收帧策略",
   close_after: "收完关闭",
+  // D402：SSH 覆盖键（connection 复用上面的「连接」语义，另给 command/pty/read_until）
+  connection: "连接", command: "命令", pty: "PTY", read_until: "读到即停",
 };
 /** D399：非 HTTP 协议可覆盖的请求键（HTTP 仍用上面的 OVERLAY_KEYS）。 */
 const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
@@ -48,6 +50,7 @@ const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
         "max_bytes", "connect_timeout_ms", "read_timeout_ms"],
   sql: ["data_source", "sql", "params", "max_rows", "timeout_ms", "commit"],
   websocket: ["url", "headers", "subprotocols", "send", "receive", "close_after"],
+  ssh: ["connection", "command", "pty", "timeout_ms", "read_until"],
 };
 
 // —— 「被场景引用」409 的共用拦截态（D86）——

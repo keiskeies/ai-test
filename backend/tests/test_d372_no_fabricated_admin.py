@@ -147,6 +147,7 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_scenario_run.py": 1,
     "test_scenario_run_adb.py": 1,
     "test_skill.py": 1,
+    "test_ssh_step.py": 1,
     "test_tool_surface_1a.py": 1,
     "test_tool_surface_1b.py": 1,
     "test_tool_surface_1c.py": 1,
@@ -168,7 +169,7 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=absent uid=synthetic wild=False": 3,
     "flag=absent uid=synthetic wild=True": 1,
     "flag=from-row/expr uid=expr wild=False": 2,
-    "flag=from-row/expr uid=real-row wild=False": 20,
+    "flag=from-row/expr uid=real-row wild=False": 21,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

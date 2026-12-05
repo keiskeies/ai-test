@@ -81,6 +81,7 @@ class ExecutionContext:
         databases: list[dict] | None = None,
         tcp: Mapping[str, Any] | None = None,
         ws: Mapping[str, Any] | None = None,
+        ssh: Mapping[str, Any] | None = None,
     ) -> None:
         self.db = db
         self.bus = bus
@@ -105,6 +106,8 @@ class ExecutionContext:
         self.tcp: dict[str, Any] = dict(tcp or {})
         # D400：WebSocket 环境段（verify_tls / open_timeout_ms）。缺省 = 校验证书 + 5s 建连。
         self.ws: dict[str, Any] = dict(ws or {})
+        # D402：SSH 连接段（env_resolve 已解密；只在执行链路里存在）。
+        self.ssh: dict[str, Any] = dict(ssh or {})
         # TCP 连接复用缓存（env.tcp.re_use_connection 时由 tcp_exec 读写；run 结束关闭）。
         self.tcp_cache: dict[tuple[str, int], Any] = {}
         # 证书材料（env_resolve 已规范化为 PEM）：有 cert/ca 才建 SSLContext；构建失败不抛穿

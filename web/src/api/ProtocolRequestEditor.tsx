@@ -120,11 +120,38 @@ const WS_FIELDS: ProtoField[] = [
     hint: "支持 ${var}；留空则只收不发", rows: 4, mono: true, layout: "full" },
 ];
 
+// D402：SSH。`connection` 只填环境连接 id——主机/口令/私钥都在环境「SSH 连接」里，
+// 请求 JSON 会被复制到用例/导出/报告，凭据不能进来（后端 extra=forbid 会直接 422）。
+const SSH_FIELDS: ProtoField[] = [
+  { key: "connection", label: "连接", kind: "text", testId: "ssh-connection", required: true,
+    hint: "环境「SSH 连接」里的 id", placeholder: "prod-web", layout: "grid" },
+  { key: "timeout_ms", label: "命令超时（ms）", kind: "number", testId: "ssh-timeout",
+    min: 1, def: 30000, layout: "grid" },
+  { key: "pty.enabled", label: "分配 PTY", kind: "switch", testId: "ssh-pty-enabled",
+    switchDefault: false, layout: "grid" },
+  { key: "pty.term", label: "终端类型", kind: "text", testId: "ssh-pty-term",
+    def: "xterm", placeholder: "xterm", layout: "grid",
+    showIf: (v) => Boolean(getPath(v, "pty.enabled")) },
+  { key: "pty.cols", label: "终端列数", kind: "number", testId: "ssh-pty-cols",
+    min: 1, def: 80, layout: "grid",
+    showIf: (v) => Boolean(getPath(v, "pty.enabled")) },
+  { key: "pty.rows", label: "终端行数", kind: "number", testId: "ssh-pty-rows",
+    min: 1, def: 24, layout: "grid",
+    showIf: (v) => Boolean(getPath(v, "pty.enabled")) },
+  { key: "command", label: "命令", kind: "textarea", testId: "ssh-command", required: true,
+    hint: "支持 ${var}；stdout 即响应体", placeholder: "uptime", rows: 6, mono: true,
+    layout: "full" },
+  { key: "read_until", label: "读到该串即停（可选）", kind: "text", testId: "ssh-read-until",
+    hint: "交互式命令用；命中后剩余输出丢弃并在报告标 truncated", placeholder: "Password:",
+    layout: "full" },
+];
+
 /** 协议 → 字段表。加协议只加一行；未登记协议走「尚未开放编辑器」的既有提示。 */
 const PROTO_FIELDS: Record<string, ProtoField[]> = {
   tcp: TCP_FIELDS,
   sql: SQL_FIELDS,
   websocket: WS_FIELDS,
+  ssh: SSH_FIELDS,
 };
 
 export default function ProtocolRequestEditor({

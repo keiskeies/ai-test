@@ -245,37 +245,48 @@ connect(url, headers, subprotocols, verify_tls, open_timeout)
 
 ### 4.1 批次 B：SSH
 
-**依赖**：`asyncssh>=2.14`。
+**依赖**：`asyncssh>=2.14`（本机 2.24.2 实测；import 惰性）。
 
-**字段**（已登记键）：
+**字段**（已登记键；`connection` 是**环境连接 id**，不是内联对象——落地时修正）：
 
 ```python
-class SshConnection(BaseModel):
-    host: str; port: int = 22; username: str
-    password: str | None = None            # 写侧加密，进 env 的 secret 路径
-    private_key: str | None = None          # PEM 文本；与 password 二选一
-    passphrase: str | None = None
-    known_hosts: Literal["strict", "ignore"] = "strict"
-
-class SshPty(BaseModel):
+class SshPty(BaseModel):                    # extra=forbid
     enabled: bool = False
     term: str = "xterm"
-    cols: int = 80; rows: int = 24
+    cols: int = Field(default=80, ge=1, le=1000)
+    rows: int = Field(default=24, ge=1, le=1000)
 
-class SshRequest(BaseModel):
-    connection: SshConnection
-    command: str
+class SshRequest(BaseModel):                # extra=forbid
+    connection: str = Field(min_length=1, max_length=64)   # env.ssh.connections[].id
+    command: str = Field(min_length=1, max_length=100000)
     pty: SshPty = SshPty()
     timeout_ms: int = Field(default=30000, ge=1, le=600000)
-    read_until: str | None = None
+    read_until: str | None = Field(default=None, max_length=500)
+    assertions: list[Assertion] = []
+```
+
+环境段（`env.ssh.connections[]`，与 `databases[]` 同构）：
+
+```python
+{"id", "name", "host", "port", "username",
+ "password" | "password_enc", "private_key" | "private_key_enc",
+ "passphrase" | "passphrase_enc", "known_hosts": "strict|ignore", "known_hosts_path"}
 ```
 
 **关键决策**：
-- 密钥/口令**不进 `request`**，进环境 `ssh: {connections: [...]}`，由 `_seal_ssh` 走既有加密（同 `_seal_databases`）；
-- `known_hosts="strict"` 默认，`ignore` 需显式选并进报告 `x-ssh-host-key-verified: false`；
-- **不引入新断言类型**：退出码放 `x-ssh-exit-code`，用 `script` 断言 `headers["x-ssh-exit-code"] == "0"`。理由：动 `ASSERTION_TYPES` 要同步改前端 `AssertionEditor` 与 `test_env_secret_masking` 一族，收益不值。
+- 凭据**不进 `request`**：请求 JSON 会被复制到用例、导出与报告，只放连接 id。写侧 `_seal_ssh`
+  把三件套加密（口径同 `_seal_databases`：留空沿用旧密文、点「清除」发空串），读侧只回
+  `password_set/private_key_set/passphrase_set`，执行侧 `resolve_ssh` 才解密。
+- `known_hosts="strict"` 默认，且**必须有文件**：文件不存在直接报错，不静默降级；
+  `ignore` 需显式选，并在响应头 `x-ssh-host-key-verified: false` 留证。
+- 退出码不用 HTTP 状态码表达：`status=200` = 会话完成，退出码放 `x-ssh-exit-code`。
+  远端 exit 127 不是「平台 5xx」。断言用 `script` 读 header，**不新增断言类型**（§8 R8）。
+- 列表投影（`derive_identity`）改成连接 id：同一台机两种写法不会变成两个接口，且投影里
+  不可能带出 host/user（更不可能带出凭据）。
 
-**ResponseView**：`status=200`（会话完成）、`body_text=stdout`、`headers` 带 `x-ssh-exit-code` / `x-ssh-stderr-b64`（base64，避免换行破坏 header）。
+**ResponseView**：`status=200`（会话完成）、`body_text=stdout`、`headers` 带
+`x-ssh-exit-code` / `x-ssh-stderr-b64`（base64，换行会破坏 header）/ `x-ssh-host-key-verified`
+/ `x-ssh-remote` / `x-ssh-truncated`。
 
 **难点与测试**：`read_until` 的匹配（读到即返回，剩余输出丢弃并标记 `truncated`）、PTY 模式下的 ANSI 转义（本批原样保留，不剥离，报告里说明）。测试用本地 `asyncssh` server 起一个跑 `echo` 的会话。
 
@@ -526,3 +537,32 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 
 > 口径：**「全量 pytest 绿」在本仓当前不是一个可达的状态**（基线有 3 处红门）。后续批次的验收应
 > 写成「本批触达的测试文件全绿 + 与基线红灯清单比对后无新增」，而不是笼统的「pytest 绿」。
+
+### 11.4 批 B（SSH，D402）——已落地
+
+| 层 | 落点 | 备注 |
+|---|---|---|
+| 依赖 | `asyncssh>=2.14`（`requirements.txt` / `pyproject.toml`） | 惰性 import；本机 2.24.2 |
+| 词表 | `protocol_specs` `ssh.enabled=true, batch="D402"`；`derive_identity` 改为连接 id | 其余三个仍置灰 |
+| 请求模型 | `protocol_schemas` `SshRequest` / `SshPty` / `SshOverlay` | `extra="forbid"`，凭据键写进来即 422 |
+| 执行器 | `shared/ssh_exec.py`（`ssh_run`） | 退出码/stderr/PTY/read_until/超时；strict 缺文件即报错 |
+| 执行核 | `execution/protocols.py` `_run_ssh` + `ssh_options` | 找不到连接 id → 指环境，不误导成「认证失败」 |
+| 环境段 | `advanced_config`：`ssh_config` / `_validate_ssh` / `_seal_ssh` / `resolve_ssh` + `sanitize` 掩码 | 三件套走既有 `enc_key`/`dec_key` |
+| 场景 | `graph.py`（KINDS/必填/`_ssh_problems`）、`handlers.h_ssh_request`、`context.ssh`、`runner` | 20 个 kind |
+| 前端 | 编辑器 ssh 字段组（PTY 三字段随开关出现）、`EnvPanel`「SSH 连接」Tab（增删行/密文三态/known_hosts）、`protocols.ts`、`CaseList`、场景 6 处 | — |
+| 测试 | `test_ssh_exec.py`(13) / `test_ssh_step.py`(19)；同步 kind 集合与协议开关；身份快照入册 | 210 例触达文件全绿 |
+
+**实施中遇到的两个真坑（后续批次会再撞）**：
+
+1. **asyncssh 的服务端会话写法会死锁**：用 `SSHServerSession` + `exec_requested` 手工写
+   stdout/exit，客户端 `run()` / `stdout.read()` 会在收到 exit-status 与 channel close 之后
+   仍然挂住（实测 8s 超时）。正解是 `create_server(..., process_factory=handle)`，由框架管
+   通道生命周期。测试靶子因此改用 `process_factory`。
+2. **异常类名不是文档里那个**：`asyncssh.Disconnected` 在 2.24 不存在（应为
+   `ConnectionLost` / `DisconnectError`），照文档抄会在 except 行抛 `AttributeError`——
+   「连接失败」那条路径反而 500。测试 `test_connect_refused_is_error` 现在钉住了它。
+
+**已知限制**（写进代码注释，不藏）：
+- 私钥只支持整段文本（OpenSSH/PEM），不支持「从文件选择」——那要接文件库 blob，属另一刀；
+- 会话不做复用（与 WS 同理：SSH 会话状态跨步骤会互相污染）；
+- 大输出不设上限（`max_bytes` 不在已登记键里），要限得先加键再谈。

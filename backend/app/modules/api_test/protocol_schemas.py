@@ -22,6 +22,7 @@ from app.modules.api_test.schemas import (
 TCP_ENCODINGS = ("utf-8", "hex", "base64")
 TCP_READ_MODES = ("one", "until_close", "bytes")
 WS_RECEIVE_MODES = ("first", "count", "until_close")
+SSH_KNOWN_HOSTS = ("strict", "ignore")
 
 
 def _check_port(v: int | str) -> int | str:
@@ -141,6 +142,44 @@ class WsRequest(BaseModel):
         return self
 
 
+class SshPty(BaseModel):
+    """PTY 分配：命令要读终端行为（分页、颜色、交互提示）时才开。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    term: str = Field(default="xterm", min_length=1, max_length=64)
+    cols: int = Field(default=80, ge=1, le=1000)
+    rows: int = Field(default=24, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _ptyless_ok(self) -> SshPty:
+        # term 只在 enabled 时有意义；不启用却填了 term 不算错（保留用户草稿）
+        return self
+
+
+class SshRequest(BaseModel):
+    """SSH 请求配置。
+
+    `connection` 只写**环境连接 id**（`env.ssh.connections[].id`）——主机/用户名/口令/私钥
+    全部留在环境段由服务端加密，请求 JSON 里不出现任何凭据（它会被复制到用例、导出、报告）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str = Field(min_length=1, max_length=64)
+    command: str = Field(min_length=1, max_length=100000)
+    pty: SshPty = SshPty()
+    timeout_ms: int = Field(default=30000, ge=1, le=600000)
+    read_until: str | None = Field(default=None, max_length=500)
+    assertions: list[Assertion] = []
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> SshRequest:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
+
 def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """按协议校验并标准化 request JSON；None = 无请求（仅 HTTP 草稿允许）。
 
@@ -157,6 +196,8 @@ def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return SqlRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     if protocol == "websocket":
         return WsRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    if protocol == "ssh":
+        return SshRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     raise ValueError("协议 " + protocol + " 的请求校验尚未实现")
 
 
@@ -246,6 +287,23 @@ class WsOverlay(BaseModel):
         return self
 
 
+class SshOverlay(BaseModel):
+    """SSH 用例覆盖层：`pty` 整对象替换（与 receive 同口径），其余逐键。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str | None = Field(default=None, min_length=1, max_length=64)
+    command: str | None = Field(default=None, min_length=1, max_length=100000)
+    pty: SshPty | None = None
+    timeout_ms: int | None = Field(default=None, ge=1, le=600000)
+    read_until: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> SshOverlay:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
+
 def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """用例覆盖层的按协议校验（None 透传 = 不动覆盖层，与历史口径一致）。"""
     if raw is None:
@@ -259,4 +317,6 @@ def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return SqlOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     if protocol == "websocket":
         return WsOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
+    if protocol == "ssh":
+        return SshOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     raise ValueError("协议 " + protocol + " 的用例覆盖层校验尚未实现")

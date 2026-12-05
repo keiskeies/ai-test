@@ -19,7 +19,7 @@ PROTOCOLS: tuple[dict[str, Any], ...] = (
     {"value": "websocket", "label": "WebSocket", "enabled": True, "batch": "D400"},
     {"value": "mqtt", "label": "MQTT", "enabled": False, "batch": "后续批次"},
     {"value": "amqp", "label": "AMQP", "enabled": False, "batch": "后续批次"},
-    {"value": "ssh", "label": "SSH", "enabled": False, "batch": "后续批次"},
+    {"value": "ssh", "label": "SSH", "enabled": True, "batch": "D402"},
 )
 
 PROTOCOL_VALUES: tuple[str, ...] = tuple(p["value"] for p in PROTOCOLS)
@@ -107,10 +107,7 @@ def derive_identity(protocol: str, request: dict[str, Any] | None) -> tuple[str,
         queue = str(req.get("queue") or "")
         return "AMQP", ((host + ":" + port) if host else "") + ("/" + queue if queue else "")
     if protocol == "ssh":
-        conn_raw = req.get("connection")
-        conn = conn_raw if isinstance(conn_raw, dict) else {}
-        user = str(conn.get("username") or "")
-        host = str(conn.get("host") or "")
-        port = str(conn.get("port") or "")
-        return "SSH", (user + "@" if user else "") + host + ((":" + port) if port else "")
+        # D402 落地时把凭据挪进了环境段：请求里只有连接 id（同 SQL 的 data_source），
+        # 所以列表行投影就是那个 id——用 host/user 拼投影会让「同一台机两种写法」看起来是两个接口。
+        return "SSH", str(req.get("connection") or "")[:500]
     raise ProtocolSpecError("上下文协议无法派生展示标识：" + repr(protocol))

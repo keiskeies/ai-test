@@ -51,6 +51,27 @@ export interface EnvWsOptions {
 
 export const WS_DEFAULTS: EnvWsOptions = { verify_tls: true, open_timeout_ms: 5000 };
 
+/** D402：SSH 连接（凭据只在这里；请求里只写 id）。 */
+export type EnvSshKnownHosts = "strict" | "ignore";
+export interface EnvSshConnection {
+  id: string;
+  name: string;
+  host: string;
+  port: number | null;
+  username: string;
+  /** 三件套都是「已设置」布尔 + 明文草稿，与 databases.password 同一套三态。 */
+  password_set: boolean;
+  private_key_set: boolean;
+  passphrase_set: boolean;
+  known_hosts: EnvSshKnownHosts;
+  known_hosts_path: string;
+}
+export const SSH_PORT_DEFAULT = 22;
+export const SSH_KNOWN_HOSTS: { value: EnvSshKnownHosts; label: string }[] = [
+  { value: "strict", label: "校验主机键（strict）" },
+  { value: "ignore", label: "不校验（ignore，报告会标 false）" },
+];
+
 const asObj = (v: unknown): Record<string, unknown> =>
   (v && typeof v === "object" ? v as Record<string, unknown> : {});
 const asBool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
@@ -87,6 +108,27 @@ export function parseEnvTcp(config: unknown): EnvTcpOptions {
     nodelay: asBool(tcp.nodelay, TCP_DEFAULTS.nodelay),
     close_connection: asBool(tcp.close_connection, TCP_DEFAULTS.close_connection),
   };
+}
+
+/** D402：环境 `ssh.connections[]` 读侧（密文不回，只回 *_set）。 */
+export function parseEnvSsh(config: unknown): EnvSshConnection[] {
+  const raw = asObj(asObj(config).ssh).connections;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const c = r as Record<string, unknown>;
+    const kh = c.known_hosts === "ignore" ? "ignore" : "strict";
+    const port = asNumOrNull(c.port);
+    return {
+      id: asStr(c.id), name: asStr(c.name), host: asStr(c.host),
+      port: port === null ? SSH_PORT_DEFAULT : port,
+      username: asStr(c.username),
+      password_set: c.password_set === true,
+      private_key_set: c.private_key_set === true,
+      passphrase_set: c.passphrase_set === true,
+      known_hosts: kh as EnvSshKnownHosts,
+      known_hosts_path: asStr(c.known_hosts_path),
+    };
+  });
 }
 
 /** D400：环境 `ws` 段读侧（脏值回默认，与后端 advanced_config.ws_config 同口径）。 */

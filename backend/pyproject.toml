@@ -42,6 +42,8 @@ dependencies = [
   # D400 WebSocket 协议执行（shared/ws_exec.py）。import 惰性：没装它后端照常启动，
   # 只有执行 websocket 请求时报「未安装依赖」。测试用同库的 asyncio server 起本地回显。
   "websockets>=13",
+  # D402 SSH 协议执行（shared/ssh_exec.py）。import 惰性：没装它后端照常启动。
+  "asyncssh>=2.14",
   # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 惰性（shared/sql_exec.py）。
   # SQL Server 走 mssql+aioodbc，另需系统 ODBC Driver 18 for SQL Server。
   "asyncpg>=0.29",

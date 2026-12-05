@@ -98,6 +98,8 @@ const ADVANCED_BODY = {
   tcp: { classname: "TCPClientImpl", re_use_connection: true, nodelay: false, close_connection: false },
   // D400：ws 段与 tcp 同规矩——即使没改也要显式写回，否则后端会继承旧值
   ws: { verify_tls: true, open_timeout_ms: 5000 },
+  // D402：ssh 段（空连接表也要写回，同规矩）
+  ssh: { connections: [] },
 };
 
 function res(status: number, body: unknown) {

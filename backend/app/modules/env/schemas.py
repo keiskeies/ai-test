@@ -126,6 +126,8 @@ class EnvResolveOut(BaseModel):
     tcp: dict[str, Any] = {}
     # D400：WebSocket 环境段（verify_tls / open_timeout_ms）。空 = 旧环境行为逐字不变。
     ws: dict[str, Any] = {}
+    # D402：SSH 连接（执行侧已解密，含口令/私钥明文，仅供执行链路）。
+    ssh: dict[str, Any] = {}
 
 
 class EnvOut(BaseModel):

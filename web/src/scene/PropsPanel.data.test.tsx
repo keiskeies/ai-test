@@ -97,14 +97,16 @@ afterEach(() => {
 });
 
 describe("D397 数据步骤", () => {
-  it("KINDS 19 种且新 kind 有标签与默认 config", () => {
-    expect(KINDS).toHaveLength(19);
+  it("KINDS 20 种且新 kind 有标签与默认 config", () => {
+    expect(KINDS).toHaveLength(20);
     expect(kindMeta("sql_request").label).toBe("SQL 请求");
     expect(kindMeta("tcp_request").label).toBe("TCP 请求");
     expect(kindMeta("ws_request").label).toBe("WebSocket 请求");
     expect(kindMeta("sql_request").defaultConfig().max_rows).toBe(1000);
     expect(kindMeta("tcp_request").defaultConfig().read_mode).toBe("one");
     expect((kindMeta("ws_request").defaultConfig().receive as { mode: string }).mode).toBe("first");
+    expect(kindMeta("ssh_request").label).toBe("SSH 请求");
+    expect((kindMeta("ssh_request").defaultConfig().pty as { enabled: boolean }).enabled).toBe(false);
   });
 
   it("WS 收帧方式切到 count 才出现收帧数；url 非 ws:// 当场报形状问题", async () => {

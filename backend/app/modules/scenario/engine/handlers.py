@@ -722,6 +722,30 @@ async def h_ws_request(node: Mapping, ctx: ExecutionContext, *, run_children,
     return _finalize_result(ctx, key, result, subject=subject, fake=False, error_prefix=None)
 
 
+async def h_ssh_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                        in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """SSH 步骤：按环境连接 id 建连 → 跑一条命令 → 收 stdout/退出码 → 统一判定口。
+
+    与 ws_request 同一分工：校验与执行都交给 `run_protocol("ssh", …)`（接口调试/用例运行
+    共用一份执行核），本函数只把 MissingVar 折成步骤 error、把结论交给 _finalize_result。
+    凭据在环境段（已解密），这一步的 request 快照里只有连接 id 与命令，报告不会带出私钥。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    conn_raw = cfg.get("connection")
+    if not isinstance(conn_raw, str) or not conn_raw.strip():
+        msg = "SSH 步骤缺少连接：请在步骤配置里选择环境中的 SSH 连接"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        result = await run_protocol("ssh", dict(cfg), variables=ctx.vars,
+                                    ssh_options=ctx.ssh)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    return _finalize_result(ctx, key, result, subject="SSH " + conn_raw.strip(),
+                            fake=False, error_prefix=None)
+
+
 async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
     """经注册表取「用例有效请求」（R44：引擎不 import 接口领域模块，也不复用 api_debug）。
 
@@ -799,7 +823,7 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
         try:
             result = await run_protocol(protocol, req, variables=ctx.vars,
                                         databases=ctx.databases, tcp_options=ctx.tcp,
-                                        ws_options=ctx.ws)
+                                        ws_options=ctx.ws, ssh_options=ctx.ssh)
         except MissingVar as e:
             msg = "缺少变量：${" + e.name + "}"
             return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
@@ -1741,10 +1765,11 @@ HANDLERS: dict = {
     "sql_request": h_sql_request,
     "tcp_request": h_tcp_request,
     "ws_request": h_ws_request,
+    "ssh_request": h_ssh_request,
 }
-# 19/19 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
-# scenario + D397 的 sql_request/tcp_request + D400 的 ws_request）。PENDING_KINDS 清空但
-# dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
+# 20/20 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
+# scenario + D397 的 sql_request/tcp_request + D400 的 ws_request + D402 的 ssh_request）。
+# PENDING_KINDS 清空但 dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 
 async def dispatch(node: Mapping, ctx: ExecutionContext, *, run_children,

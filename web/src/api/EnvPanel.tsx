@@ -16,9 +16,10 @@ import AssertionEditor from "./AssertionEditor";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { fileApi } from "./filelib";
 import {
-  DB_DEFAULT_PORTS, DB_TYPES, TCP_DEFAULTS, WS_DEFAULTS,
-  parseEnvDatabases, parseEnvTcp, parseEnvWs,
-  type DbType, type EnvDatabase, type EnvTcpOptions, type EnvWsOptions,
+  DB_DEFAULT_PORTS, DB_TYPES, SSH_KNOWN_HOSTS, SSH_PORT_DEFAULT, TCP_DEFAULTS, WS_DEFAULTS,
+  parseEnvDatabases, parseEnvSsh, parseEnvTcp, parseEnvWs,
+  type DbType, type EnvDatabase, type EnvSshConnection, type EnvSshKnownHosts,
+  type EnvTcpOptions, type EnvWsOptions,
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
 
@@ -111,6 +112,24 @@ interface DraftDatabase extends EnvDatabase {
   password: string;
   password_clear: boolean;
 }
+
+/** D402：SSH 连接草稿。三件套各有「明文草稿 + 是否点过清除」，与 databases.password 同规矩。 */
+interface DraftSsh extends EnvSshConnection {
+  password: string;
+  password_clear: boolean;
+  private_key: string;
+  private_key_clear: boolean;
+  passphrase: string;
+  passphrase_clear: boolean;
+}
+const blankSsh = (): DraftSsh => ({
+  id: "ssh_" + Math.random().toString(36).slice(2, 8), name: "", host: "",
+  port: SSH_PORT_DEFAULT, username: "", password_set: false, private_key_set: false,
+  passphrase_set: false, known_hosts: "strict", known_hosts_path: "",
+  password: "", password_clear: false,
+  private_key: "", private_key_clear: false,
+  passphrase: "", passphrase_clear: false,
+});
 const blankDatabase = (): DraftDatabase => ({
   id: "db_" + Math.random().toString(36).slice(2, 8), name: "", type: "mysql",
   host: "", port: DB_DEFAULT_PORTS.mysql, database: "", username: "",
@@ -166,6 +185,23 @@ const buildDatabaseConfig = (rows: DraftDatabase[]): Record<string, unknown>[] =
     return row;
   });
 
+const buildSshConfig = (rows: DraftSsh[]): Record<string, unknown>[] =>
+  rows.map((r) => {
+    const row: Record<string, unknown> = {
+      id: r.id.trim(), name: r.name.trim(), host: r.host.trim(),
+      username: r.username.trim(), known_hosts: r.known_hosts,
+    };
+    if (r.port) row.port = r.port;
+    if (r.known_hosts_path.trim()) row.known_hosts_path = r.known_hosts_path.trim();
+    const pwd = keepSecret(r.password, r.password_clear);
+    if (pwd !== undefined) row.password = pwd;
+    const key = keepSecret(r.private_key, r.private_key_clear);
+    if (key !== undefined) row.private_key = key;
+    const phrase = keepSecret(r.passphrase, r.passphrase_clear);
+    if (phrase !== undefined) row.passphrase = phrase;
+    return row;
+  });
+
 interface DraftEnv {
   id: string | null;
   name: string;
@@ -185,6 +221,7 @@ interface DraftEnv {
   databases: DraftDatabase[];
   tcp: EnvTcpOptions;
   ws: EnvWsOptions;
+  ssh: DraftSsh[];
   http: DraftHttp;
   fake_error: DraftFakeError;
   scripts: { setup: DraftScript; teardown: DraftScript };
@@ -226,7 +263,7 @@ const blankEnv = (position: number): DraftEnv => ({
   domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
   auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
   certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
-  ws: { ...WS_DEFAULTS },
+  ws: { ...WS_DEFAULTS }, ssh: [],
   http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
   scripts: { setup: blankScript(), teardown: blankScript() },
 });
@@ -301,6 +338,11 @@ const draftFrom = (e: EnvRow): DraftEnv => {
     })),
     tcp: parseEnvTcp(cfg),
     ws: parseEnvWs(cfg),
+    ssh: parseEnvSsh(cfg).map((c) => ({
+      ...c, password: "", password_clear: false,
+      private_key: "", private_key_clear: false,
+      passphrase: "", passphrase_clear: false,
+    })),
     http: {
       follow_redirects: asBool(http.follow_redirects, HTTP_DEFAULTS.follow_redirects),
       verify_ssl: asBool(http.verify_ssl, HTTP_DEFAULTS.verify_ssl),
@@ -543,6 +585,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         databases: buildDatabaseConfig(draft.databases),
         tcp: { ...draft.tcp },
         ws: { ...draft.ws },
+        ssh: { connections: buildSshConfig(draft.ssh) },
         http: { ...draft.http },
         fake_error: { ...draft.fake_error },
         scripts: {
@@ -796,6 +839,10 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     ) },
                     { key: "ws", label: "WebSocket 配置", children: (
                       <WsTab value={draft.ws} onChange={(v) => setDraft({ ...draft, ws: v })} />
+                    ) },
+                    { key: "ssh", label: `SSH 连接（${draft.ssh.length}）`, children: (
+                      <SshTab rows={draft.ssh}
+                        onChange={(v) => setDraft({ ...draft, ssh: v })} />
                     ) },
                     { key: "http", label: "HTTP 配置", children: (
                       <HttpTab value={draft.http} onChange={(v) => setDraft({ ...draft, http: v })} />
@@ -1296,6 +1343,85 @@ function DatabasesTab({ rows, onChange }: {
       <Typography.Text type="secondary" className="tp-text-sm">
         SQL 场景步骤按「数据源 ID」引用；密码加密落库，GET 只回「已设置」。SQL Server 需部署机
         安装 ODBC Driver 18，Oracle 走 thin 模式（无需客户端）。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+function SshTab({ rows, onChange }: {
+  rows: DraftSsh[];
+  onChange: (rows: DraftSsh[]) => void;
+}) {
+  const write = (i: number, p: Partial<DraftSsh>) =>
+    onChange(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  return (
+    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+      {rows.map((r, i) => (
+        <div key={r.id} data-testid={"env-ssh-row-" + i}
+          style={{ borderBottom: "1px solid var(--tp-border, #f0f0f0)", paddingBottom: 8 }}>
+          <Space wrap size={8}>
+            <Tooltip title="连接 ID：接口/步骤按它引用，创建后不建议修改">
+              <Input size="small" style={{ width: 120 }} value={r.id} readOnly />
+            </Tooltip>
+            <Input size="small" style={{ width: 120 }} placeholder="名称" data-testid={"env-ssh-name-" + i}
+              value={r.name} onChange={(e) => write(i, { name: e.target.value })} />
+            <Input size="small" style={{ width: 150 }} placeholder="主机" data-testid={"env-ssh-host-" + i}
+              value={r.host} onChange={(e) => write(i, { host: e.target.value })} />
+            <InputNumber size="small" style={{ width: 92 }} min={1} max={65535} placeholder="端口"
+              data-testid={"env-ssh-port-" + i} value={r.port}
+              onChange={(v) => write(i, { port: v == null ? null : Number(v) })} />
+            <Input size="small" style={{ width: 110 }} placeholder="用户名"
+              data-testid={"env-ssh-username-" + i} value={r.username}
+              onChange={(e) => write(i, { username: e.target.value })} />
+            <Select size="small" style={{ width: 190 }} value={r.known_hosts}
+              data-testid={"env-ssh-known-hosts-" + i} options={SSH_KNOWN_HOSTS}
+              onChange={(v: EnvSshKnownHosts) => write(i, { known_hosts: v })} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+              data-testid={"env-ssh-del-" + i}
+              onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+          </Space>
+          <Space wrap size={8} style={{ marginTop: 8 }}>
+            <Input.Password size="small" style={{ width: 180 }}
+              placeholder={r.password_set ? "口令已设置，留空保留" : "口令"}
+              data-testid={"env-ssh-password-" + i} value={r.password}
+              onChange={(e) => write(i, { password: e.target.value, password_clear: false })} />
+            {r.password_set && (
+              <Button size="small" type="text" data-testid={"env-ssh-password-clear-" + i}
+                onClick={() => write(i, { password: "", password_clear: true })}>清除口令</Button>
+            )}
+            {r.known_hosts === "strict" && (
+              <Input size="small" style={{ width: 260 }} placeholder="known_hosts 路径（留空用 ~/.ssh/known_hosts）"
+                data-testid={"env-ssh-known-hosts-path-" + i} value={r.known_hosts_path}
+                onChange={(e) => write(i, { known_hosts_path: e.target.value })} />
+            )}
+          </Space>
+          <div style={{ marginTop: 8 }}>
+            <Input.TextArea rows={3} className="tp-mono" style={{ maxWidth: 720 }}
+              placeholder={r.private_key_set ? "私钥已设置，留空保留；如需更换请整段粘贴" : "私钥（OpenSSH / PEM，可留空改用手令）"}
+              data-testid={"env-ssh-private-key-" + i} value={r.private_key}
+              onChange={(e) => write(i, { private_key: e.target.value, private_key_clear: false })} />
+          </div>
+          <Space wrap size={8} style={{ marginTop: 8 }}>
+            <Input.Password size="small" style={{ width: 200 }}
+              placeholder={r.passphrase_set ? "私钥口令已设置，留空保留" : "私钥口令（可空）"}
+              data-testid={"env-ssh-passphrase-" + i} value={r.passphrase}
+              onChange={(e) => write(i, { passphrase: e.target.value, passphrase_clear: false })} />
+            {r.private_key_set && (
+              <Button size="small" type="text" data-testid={"env-ssh-private-key-clear-" + i}
+                onClick={() => write(i, { private_key: "", private_key_clear: true })}>清除私钥</Button>
+            )}
+          </Space>
+        </div>
+      ))}
+      <Button size="small" type="dashed" block icon={<PlusOutlined />}
+        data-testid="env-ssh-add" disabled={rows.length >= 50}
+        onClick={() => onChange([...rows, blankSsh()])}>
+        添加 SSH 连接（最多 50 条）
+      </Button>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        接口与场景步骤只写「连接 ID」，主机与凭据留在环境里。口令/私钥/私钥口令加密落库，
+        GET 只回「已设置」；留空即保留旧值，点「清除」才是删。strict 需要目标主机已在
+        known_hosts 里，否则执行会报「主机键不可验证」。
       </Typography.Text>
     </Space>
   );

@@ -22,7 +22,7 @@ from app.shared.ws_exec import RECEIVE_MODES as WS_RECEIVE_MODES
 KINDS = frozenset({
     "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
     "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
-    "sql_request", "tcp_request", "ws_request",
+    "sql_request", "tcp_request", "ws_request", "ssh_request",
 })
 # D338：scenario 是「叶子形状的容器」——它不占 CONTAINER_KINDS（children 照样非法，
 # 子步骤在子场景自己的图里），但它的执行深度、步骤键、展开量都要跨图才算得清，
@@ -199,6 +199,30 @@ def _ws_problems(cfg: dict) -> list[str]:
     return out
 
 
+def _ssh_problems(cfg: dict) -> list[str]:
+    """ssh_request 的形状问题（必填之外）：pty 词表与数值、超时、read_until 类型。"""
+    out: list[str] = []
+    pty = cfg.get("pty")
+    if pty is not None and not isinstance(pty, dict):
+        out.append("config.pty 必须是对象（enabled / term / cols / rows）")
+    elif isinstance(pty, dict):
+        if "enabled" in pty and not isinstance(pty["enabled"], bool):
+            out.append("config.pty.enabled 必须是布尔值")
+        if "term" in pty and not (_text(pty["term"])):
+            out.append("config.pty.term 不能为空")
+        for name in ("cols", "rows"):
+            if name in pty and not (_is_int(pty[name]) and pty[name] > 0):
+                out.append("config.pty." + name + " 必须是正整数，收到 " + repr(pty[name]))
+    if "timeout_ms" in cfg and not (_is_int(cfg["timeout_ms"]) and cfg["timeout_ms"] > 0):
+        out.append("config.timeout_ms 必须是正整数，收到 " + repr(cfg["timeout_ms"]))
+    if "read_until" in cfg and cfg["read_until"] is not None \
+            and not isinstance(cfg["read_until"], str):
+        out.append("config.read_until 必须是字符串")
+    if "assertions" in cfg and not isinstance(cfg["assertions"], list):
+        out.append("config.assertions 必须是数组")
+    return out
+
+
 def _required_config(kind: str, cfg: dict) -> list[str]:
     """kind 必填 config 表：保存期校验、画布表单、handler 共用这一份口径。"""
     miss: list[str] = []
@@ -262,6 +286,11 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
         # url 必填；scheme 的合法性在 _ws_problems（「填了但填错」与「没填」是两句话）
         if not _text(cfg.get("url")):
             miss.append("config.url（WebSocket 地址，需以 ws 或 wss 开头）")
+    elif kind == "ssh_request":
+        if not _text(cfg.get("connection")):
+            miss.append("config.connection（环境「SSH 连接」里的 id）")
+        if not _text(cfg.get("command")):
+            miss.append("config.command")
     return miss
 
 
@@ -360,6 +389,9 @@ def _walk(nodes: list, path: str, parent_key: str | None, depth: int, factor: in
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
         elif kind == "ws_request":
             for m in _ws_problems(cfg):
+                st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
+        elif kind == "ssh_request":
+            for m in _ssh_problems(cfg):
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
 
         if kind not in CONTAINER_KINDS:

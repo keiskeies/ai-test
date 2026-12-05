@@ -7,11 +7,12 @@ import { tpv } from "../theme";
 /** §7.4 kind 全集（一期白名单 = 全集；ui_case 随 1C 开放（R111）、adb_case 随 1D 开放、
  *  scenario 随 D338 开放 = 子场景步骤，ref 是**另一个场景**的 id、
  *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口、
- *  ws_request 随 D400 开放 = 环境「WebSocket 配置」的执行入口）。 */
+ *  ws_request 随 D400 开放 = 环境「WebSocket 配置」的执行入口、
+ *  ssh_request 随 D402 开放 = 环境「SSH 连接」的执行入口）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
-  "sql_request", "tcp_request", "ws_request",
+  "sql_request", "tcp_request", "ws_request", "ssh_request",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -91,6 +92,7 @@ const LABELS: Record<string, string> = {
   sql_request: "SQL 请求",
   tcp_request: "TCP 请求",
   ws_request: "WebSocket 请求",
+  ssh_request: "SSH 请求",
   sleep: "等待",
   loop: "循环",
   if: "判断",
@@ -113,6 +115,7 @@ const ICONS: Record<string, string> = {
   sql_request: "database",
   tcp_request: "hdd",
   ws_request: "link",
+  ssh_request: "terminal",
   sleep: "clock",
   loop: "loop",
   if: "branch",
@@ -177,6 +180,9 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
     case "ws_request":
       return { url: "", headers: [], subprotocols: [], send: "",
         receive: { mode: "first", count: null, timeout_ms: 5000 }, close_after: true };
+    case "ssh_request":
+      return { connection: "", command: "", pty: { enabled: false, term: "xterm", cols: 80, rows: 24 },
+        timeout_ms: 30000, read_until: null };
     case "sleep":
       return { ms: 1000 };
     case "loop":

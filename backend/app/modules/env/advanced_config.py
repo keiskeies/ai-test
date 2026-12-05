@@ -58,6 +58,12 @@ _DB_KEYS = {"id", "name", "type", "host", "port", "database", "username",
             "password", "password_enc", "connect_timeout_ms", "options"}
 _TCP_KEYS = set(TCP_DEFAULTS)
 _WS_KEYS = set(WS_DEFAULTS)
+# D402：SSH 连接段。凭据三件套（口令/私钥/私钥口令）与 databases.password 同一套加密路径。
+_SSH_CONN_KEYS = {"id", "name", "host", "port", "username", "password", "password_enc",
+                  "private_key", "private_key_enc", "passphrase", "passphrase_enc",
+                  "known_hosts", "known_hosts_path"}
+_SSH_SECRETS = ("password", "private_key", "passphrase")
+MAX_SSH_CONNECTIONS = 50
 _TIMEOUT_KEYS = {"connect_ms", "response_ms"}
 _AUTH_KEYS = {"type", "config"}
 _AUTH_CONFIG_KEYS = {"username", "password", "password_enc", "token", "token_enc"}
@@ -149,6 +155,17 @@ def tcp_config(config: dict | None) -> dict[str, Any]:
     return out
 
 
+def ssh_config(config: dict | None) -> dict[str, Any]:
+    """环境 `ssh` 段读侧：只回 connections（密文原样，解密在 resolve_ssh）。"""
+    raw = _v(config, "ssh")
+    if not isinstance(raw, dict):
+        return {"connections": []}
+    rows = raw.get("connections")
+    if not isinstance(rows, list):
+        return {"connections": []}
+    return {"connections": [copy.deepcopy(r) for r in rows if isinstance(r, dict)]}
+
+
 def ws_config(config: dict | None) -> dict[str, Any]:
     """环境 `ws` 段读侧：脏值跳过、缺省即旧行为（verify_tls=True / 5000ms）。"""
     raw = _v(config, "ws")
@@ -194,6 +211,13 @@ def sanitize_config(config: dict | None) -> dict[str, Any] | None:
     if isinstance(cert, dict):
         cert["password_set"] = isinstance(cert.pop("password_enc", None), str)
         cert.pop("password", None)
+    ssh = out.get("ssh")
+    if isinstance(ssh, dict):
+        for row in ssh.get("connections") or []:
+            if isinstance(row, dict):
+                for name in _SSH_SECRETS:
+                    row[name + "_set"] = isinstance(row.pop(name + "_enc", None), str)
+                    row.pop(name, None)
     return out
 
 
@@ -277,6 +301,45 @@ def _seal_databases(new: Any, old: Any) -> Any:
     return out
 
 
+def _seal_ssh(new: Any, old: Any) -> Any:
+    """ssh 段写侧：三个凭据字段各自加密；没传的沿用旧密文（同 databases 口径）。"""
+    if new is None:
+        return None
+    if not isinstance(new, dict):
+        return new
+    out = copy.deepcopy(new)
+    rows = out.get("connections")
+    if not isinstance(rows, list):
+        return out
+    old_by_id = {
+        row.get("id"): row for row in ((old or {}).get("connections") or [])
+        if isinstance(row, dict) and isinstance(row.get("id"), str)
+    }
+    sealed: list[Any] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            sealed.append(row)
+            continue
+        conn = copy.deepcopy(row)
+        for name in _SSH_SECRETS:
+            conn.pop(name + "_set", None)
+        _reject_enc(conn, "ssh.connections")
+        prev = old_by_id.get(conn.get("id"))
+        for name in _SSH_SECRETS:
+            key = name + "_enc"
+            if name in conn:
+                plain = conn.pop(name)
+                if not isinstance(plain, str):
+                    raise _bad("ssh.connections." + name + " 必须是字符串")
+                if plain:
+                    conn[key] = enc_key(plain)
+            elif isinstance(prev, dict) and isinstance(prev.get(key), str):
+                conn[key] = prev[key]
+        sealed.append(conn)
+    out["connections"] = sealed
+    return out
+
+
 def _seal_certificate(new: Any, old: Any) -> Any:
     if new is None:
         return None
@@ -313,6 +376,8 @@ def seal_config(new: dict | None, old: dict | None) -> dict | None:
     if "certificate" in out:
         out["certificate"] = _seal_certificate(
             out.get("certificate"), (old or {}).get("certificate"))
+    if "ssh" in out:
+        out["ssh"] = _seal_ssh(out.get("ssh"), (old or {}).get("ssh"))
     if isinstance(out.get("assertions"), list):
         out["assertions"] = prune_rows([r for r in out["assertions"] if isinstance(r, dict)])
     if isinstance(out.get("extractors"), list):
@@ -492,6 +557,55 @@ def _validate_ws(raw: Any) -> None:
         _positive_int(raw["open_timeout_ms"], "ws.open_timeout_ms")
 
 
+def _validate_ssh(raw: Any) -> None:
+    """ssh 段：对象且只含 connections；每条连接必填 id/host/username，凭据至少一种。"""
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad("ssh 必须是对象（connections 数组）")
+    _unknown_keys(raw, {"connections"}, "ssh")
+    rows = raw.get("connections")
+    if rows is None:
+        return
+    if not isinstance(rows, list):
+        raise _bad("ssh.connections 必须是数组")
+    if len(rows) > MAX_SSH_CONNECTIONS:
+        raise _bad("ssh.connections 最多 " + str(MAX_SSH_CONNECTIONS) + " 条")
+    seen: set[str] = set()
+    for i, row in enumerate(rows):
+        label = "ssh.connections[" + str(i) + "]"
+        if not isinstance(row, dict):
+            raise _bad(label + " 必须是对象")
+        _unknown_keys(row, _SSH_CONN_KEYS, label)
+        conn_id = row.get("id")
+        if not isinstance(conn_id, str) or not conn_id.strip():
+            raise _bad(label + ".id 不能为空")
+        if conn_id in seen:
+            raise _bad("ssh.connections.id 重复：" + conn_id)
+        seen.add(conn_id)
+        for key in ("host", "username"):
+            val = row.get(key)
+            if not isinstance(val, str) or not val.strip():
+                raise _bad(label + "." + key + " 不能为空")
+        if "name" in row and not isinstance(row["name"], str):
+            raise _bad(label + ".name 必须是字符串")
+        port = row.get("port", 22)
+        if port is not None and (not _is_int(port) or not 1 <= port <= 65535):
+            raise _bad(label + ".port 必须在 1..65535 之间")
+        policy = row.get("known_hosts", "strict")
+        if policy not in ("strict", "ignore"):
+            raise _bad(label + ".known_hosts 只支持 strict / ignore，收到 " + repr(policy))
+        if "known_hosts_path" in row and not isinstance(row["known_hosts_path"], str):
+            raise _bad(label + ".known_hosts_path 必须是字符串")
+        for key in _SSH_SECRETS:
+            if key in row and not isinstance(row[key], str):
+                raise _bad(label + "." + key + " 必须是字符串")
+        has_pwd = isinstance(row.get("password_enc"), str) and row["password_enc"]
+        has_key = isinstance(row.get("private_key_enc"), str) and row["private_key_enc"]
+        if not has_pwd and not has_key:
+            raise _bad(label + " 既没有口令也没有私钥：至少配一种认证方式")
+
+
 def validate_config(config: dict | None) -> None:
     """新增段的入库校验（旧段校验仍由 services._validate_config 负责）。"""
     if config is None:
@@ -506,6 +620,7 @@ def validate_config(config: dict | None) -> None:
     _validate_databases(config.get("databases"))
     _validate_tcp(config.get("tcp"))
     _validate_ws(config.get("ws"))
+    _validate_ssh(config.get("ssh"))
 
 
 # ══════════ 引用校验（证书 blob 归属/大小/可解析） ══════════
@@ -591,6 +706,22 @@ def resolve_databases(databases: list[dict] | None) -> list[dict[str, Any]]:
         db.setdefault("port", DB_DEFAULT_PORTS.get(str(db.get("type")), None))
         out.append(db)
     return out
+
+
+def resolve_ssh(ssh: dict | None) -> dict[str, Any]:
+    """执行侧解密：三件套密文 → 明文（只进执行链路，绝不回 HTTP 出参）。"""
+    rows = []
+    for row in ((ssh or {}).get("connections") or []):
+        if not isinstance(row, dict):
+            continue
+        conn = {k: v for k, v in row.items()
+                if k in {"id", "name", "host", "port", "username", "known_hosts", "known_hosts_path"}}
+        for name in _SSH_SECRETS:
+            enc = row.get(name + "_enc")
+            if isinstance(enc, str) and enc:
+                conn[name] = dec_key(enc)
+        rows.append(conn)
+    return {"connections": rows}
 
 
 async def resolve_certificate(ctx, project_id: str, certificate: dict | None) -> dict[str, Any]:

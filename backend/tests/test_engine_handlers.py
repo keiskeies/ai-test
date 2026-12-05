@@ -137,15 +137,15 @@ def n_order() -> int:
 
 
 
-# —— 注册表形状（19 个 kind 全注册，两张闸表清空但机制保留） ————————
+# —— 注册表形状（20 个 kind 全注册，两张闸表清空但机制保留） ————————
 
 
 def test_registry_covers_exactly_the_runnable_kinds() -> None:
-    """D400：19/19 全部注册（17 个 + sql_request + tcp_request + ws_request）。"""
+    """D402：20/20 全部注册（17 个 + sql_request + tcp_request + ws_request + ssh_request）。"""
     assert set(HANDLERS) == {
         "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
         "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
-        "sql_request", "tcp_request", "ws_request",
+        "sql_request", "tcp_request", "ws_request", "ssh_request",
     }
 
 

@@ -22,7 +22,7 @@ import { parseEnvDatabases, type EnvDatabase } from "../api/envConfig";
 import {
   SQL_MAX_ROWS_DEFAULT, SQL_TIMEOUT_MS_DEFAULT, sqlConfigProblems,
   TCP_ENCODINGS, TCP_MAX_BYTES_DEFAULT, TCP_READ_MODES, TCP_TIMEOUT_MS_DEFAULT, tcpConfigProblems,
-  WS_RECEIVE_MODES, wsConfigProblems,
+  WS_RECEIVE_MODES, wsConfigProblems, sshConfigProblems,
 } from "./dataStepConfig";
 import { useSceneApi, useSceneStore, type ListFailure } from "./store";
 import { listTasks, rebindTask } from "../api/schedule";
@@ -874,6 +874,8 @@ export default function PropsPanel() {
         return <TcpRequestEditor node={node} readOnly={readOnly} />;
       case "ws_request":
         return <WsRequestEditor node={node} readOnly={readOnly} />;
+      case "ssh_request":
+        return <SshRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -945,14 +947,16 @@ export default function PropsPanel() {
   // D397：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
   // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
   if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request"
-      || node.kind === "ws_request") {
+      || node.kind === "ws_request" || node.kind === "ssh_request") {
     const emptyHint = node.kind === "sql_request"
       ? "无断言：SQL 执行成功（含 0 行）就算通过。建议至少断言状态码或返回行内容。"
       : node.kind === "tcp_request"
         ? "无断言：收到任意非空字节就算通过。建议断言响应内容，否则对端回什么都算绿。"
         : node.kind === "ws_request"
           ? "无断言：收到任意一帧就算通过。建议断言帧内容（body_contains）或 x-ws-close-code。"
-          : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
+          : node.kind === "ssh_request"
+            ? "无断言：命令跑完（哪怕退出码非 0）就算通过。建议断言 stdout 内容，或用 script 判 x-ssh-exit-code。"
+            : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
     tabs.push({ key: "assert", label: "断言", children: (
       <Space direction="vertical" style={{ width: "100%" }} size={8}>
         <AssertionListEditor
@@ -1424,6 +1428,71 @@ function WsRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean
         可断言的东西），对端 close code 写进响应头 x-ws-close-code。
       </Typography.Text>
       <ConfigProblems problems={wsConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** D402：SSH 步骤配置。只填环境连接 id——凭据不在请求里（报告/导出都吃这份 JSON）。 */
+function SshRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const pty = (cfg.pty && typeof cfg.pty === "object" && !Array.isArray(cfg.pty)
+    ? cfg.pty : {}) as Record<string, unknown>;
+  const ptyOn = pty.enabled === true;
+  const patchPty = (patch: Record<string, unknown>) =>
+    updateConfig(node.key, { pty: { ...pty, ...patch } });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Space wrap size={16}>
+        <Labeled label="连接（环境里的 id）">
+          <Input data-testid="prop-ssh-connection" style={{ width: 180 }} disabled={readOnly}
+            value={String(cfg.connection ?? "")} placeholder="prod-web"
+            onChange={(e) => updateConfig(node.key, { connection: e.target.value })} />
+        </Labeled>
+        <Labeled label="命令超时（ms）">
+          <InputNumber data-testid="prop-ssh-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof cfg.timeout_ms === "number" ? cfg.timeout_ms as number : 30000}
+            onChange={(v) => updateConfig(node.key, { timeout_ms: v == null ? 30000 : Number(v) })} />
+        </Labeled>
+        <Labeled label="分配 PTY">
+          <Switch data-testid="prop-ssh-pty-enabled" disabled={readOnly} checked={ptyOn}
+            onChange={(v) => patchPty({ enabled: v })} />
+        </Labeled>
+      </Space>
+      {ptyOn && (
+        <Space wrap size={16}>
+          <Labeled label="终端类型">
+            <Input data-testid="prop-ssh-pty-term" style={{ width: 120 }} disabled={readOnly}
+              value={String(pty.term ?? "xterm")}
+              onChange={(e) => patchPty({ term: e.target.value })} />
+          </Labeled>
+          <Labeled label="列数">
+            <InputNumber data-testid="prop-ssh-pty-cols" min={1} max={1000} disabled={readOnly}
+              value={typeof pty.cols === "number" ? pty.cols as number : 80}
+              onChange={(v) => patchPty({ cols: v == null ? 80 : Number(v) })} />
+          </Labeled>
+          <Labeled label="行数">
+            <InputNumber data-testid="prop-ssh-pty-rows" min={1} max={1000} disabled={readOnly}
+              value={typeof pty.rows === "number" ? pty.rows as number : 24}
+              onChange={(v) => patchPty({ rows: v == null ? 24 : Number(v) })} />
+          </Labeled>
+        </Space>
+      )}
+      <Labeled label="命令（支持 ${变量}；stdout 即响应体）">
+        <Input.TextArea data-testid="prop-ssh-command" rows={5} disabled={readOnly}
+          className="tp-mono" value={String(cfg.command ?? "")} placeholder="uptime"
+          onChange={(e) => updateConfig(node.key, { command: e.target.value })} />
+      </Labeled>
+      <Labeled label="读到该串即停（可选）">
+        <Input data-testid="prop-ssh-read-until" disabled={readOnly}
+          value={String(cfg.read_until ?? "")} placeholder="Password:"
+          onChange={(e) => updateConfig(node.key, { read_until: e.target.value || null })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        主机/口令/私钥在环境面板「SSH 连接」里配。远端退出码放响应头 x-ssh-exit-code，
+        known_hosts=ignore 时 x-ssh-host-key-verified=false。
+      </Typography.Text>
+      <ConfigProblems problems={sshConfigProblems(cfg)} />
     </Space>
   );
 }

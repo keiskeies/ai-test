@@ -113,3 +113,38 @@ export function wsConfigProblems(cfg: Record<string, unknown>): string[] {
   }
   return out;
 }
+
+/** D402：ssh_request 的形状问题；必填（connection/command）由 requiredConfig 报。 */
+export function sshConfigProblems(cfg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const pty = cfg.pty;
+  if (pty !== undefined && pty !== null) {
+    if (typeof pty !== "object" || Array.isArray(pty)) {
+      out.push("config.pty 必须是对象（enabled / term / cols / rows）");
+    } else {
+      const p = pty as Record<string, unknown>;
+      if ("enabled" in p && typeof p.enabled !== "boolean") {
+        out.push("config.pty.enabled 必须是布尔值");
+      }
+      if ("term" in p && (typeof p.term !== "string" || p.term.trim() === "")) {
+        out.push("config.pty.term 不能为空");
+      }
+      for (const name of ["cols", "rows"] as const) {
+        if (name in p && !(int(p[name]) && (p[name] as number) > 0)) {
+          out.push("config.pty." + name + " 必须是正整数");
+        }
+      }
+    }
+  }
+  if ("timeout_ms" in cfg && !(int(cfg.timeout_ms) && (cfg.timeout_ms as number) > 0)) {
+    out.push("config.timeout_ms 必须是正整数");
+  }
+  if ("read_until" in cfg && cfg.read_until !== null && cfg.read_until !== undefined
+    && typeof cfg.read_until !== "string") {
+    out.push("config.read_until 必须是字符串");
+  }
+  if ("assertions" in cfg && !Array.isArray(cfg.assertions)) {
+    out.push("config.assertions 必须是数组");
+  }
+  return out;
+}

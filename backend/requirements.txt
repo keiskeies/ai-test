@@ -34,6 +34,9 @@ uiautomator2>=3.0
 # 本机实测 17.4：asyncio 客户端 additional_headers / subprotocols / open_timeout 全可用，
 # 测试用同库的 asyncio server 起本地回显（不引入第二个 broker/靶子）。
 websockets>=13
+# D402 SSH 协议执行（shared/ssh_exec.py）。import 惰性；测试用同库的 asyncio server
+# 起本地回显（process_factory），不引入第二个靶子。本机实测 2.24.2。
+asyncssh>=2.14
 # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 是惰性的（shared/sql_exec.py
 # 建 engine 时才加载 dialect），没装某个驱动只影响该引擎，启动不受影响。
 # SQL Server 另需系统 ODBC Driver 18 for SQL Server（pyodbc 是 aioodbc 的前置）。

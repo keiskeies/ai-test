@@ -1,6 +1,6 @@
-"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket）。
+"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket；D402：SSH）。
 
-纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` 段由调用方（api_test 或场景引擎）解析后传入，
+纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` / `ssh` 段由调用方（api_test 或场景引擎）解析后传入，
 与 `core.run_api` 同族——网络/驱动异常一律吸收成 `ok=False`，不向上抛。
 
 口径（计划批次 1）：
@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import base64
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 from app.modules.execution.core import RunResult
 from app.shared.assertions import ResponseView, evaluate
 from app.shared.sql_exec import SqlExecError, execute_sql
+from app.shared.ssh_exec import SshExecError, ssh_run
 from app.shared.tcp_exec import TcpExecError, decode_payload, encode_payload, tcp_roundtrip
 from app.shared.vars import render_deep
 from app.shared.ws_exec import WsExecError, ws_roundtrip
@@ -33,8 +35,9 @@ def _int_or(req: Mapping[str, Any], name: str, default: int) -> int:
 async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str] | None = None,
                        databases: list[dict] | None = None,
                        tcp_options: Mapping[str, Any] | None = None,
-                       ws_options: Mapping[str, Any] | None = None) -> RunResult:
-    """渲染 → 执行一次 TCP/SQL/WS 往返 → 评估断言。失败返回 ok=False（不抛）。"""
+                       ws_options: Mapping[str, Any] | None = None,
+                       ssh_options: Mapping[str, Any] | None = None) -> RunResult:
+    """渲染 → 执行一次 TCP/SQL/WS/SSH 往返 → 评估断言。失败返回 ok=False（不抛）。"""
     variables = variables or {}
     req = render_deep(request, variables)
     if protocol == "sql":
@@ -43,6 +46,8 @@ async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str
         return await _run_tcp(req, variables=variables, tcp_options=tcp_options or {})
     if protocol == "websocket":
         return await _run_ws(req, variables=variables, ws_options=ws_options or {})
+    if protocol == "ssh":
+        return await _run_ssh(req, variables=variables, ssh_options=ssh_options or {})
     return RunResult(False, None, {}, None, False, 0, 0,
                      "协议 " + repr(protocol) + " 暂不支持执行", sent_request=req)
 
@@ -226,4 +231,52 @@ async def _run_ws(req: dict, *, variables: dict[str, str],
     rows = evaluate(req.get("assertions") or [], view, variables=variables)
     return RunResult(True, 200, headers_out, text, out.truncated,
                      len(text.encode("utf-8")), elapsed, None, rows,
+                     sent_request=_snapshot(req))
+
+
+async def _run_ssh(req: dict, *, variables: dict[str, str],
+                   ssh_options: Mapping[str, Any]) -> RunResult:
+    """一次 SSH 往返：建连 → 跑命令 → 收 stdout/stderr/退出码 → 断开。
+
+    连接凭据只在环境 `ssh.connections[]`（执行侧已解密）。请求里的 `connection` 是 id——
+    找不到就是配置错，报「环境未配置 SSH 连接」，不让它掉进「认证失败」那种误导性文案。
+    """
+    conn_id = str(req.get("connection") or "").strip()
+    if not conn_id:
+        return RunResult(False, None, {}, None, False, 0, 0, "SSH 请求缺少 connection（环境连接 id）",
+                         sent_request=_snapshot(req))
+    command = req.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return RunResult(False, None, {}, None, False, 0, 0, "SSH 请求缺少 command",
+                         sent_request=_snapshot(req))
+    connections = ssh_options.get("connections")
+    conn = None
+    if isinstance(connections, list):
+        conn = next((c for c in connections if isinstance(c, Mapping)
+                     and str(c.get("id")) == conn_id), None)
+    if conn is None:
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "环境未配置 SSH 连接「" + conn_id + "」：请先在环境面板「SSH 连接」中添加",
+                         sent_request=_snapshot(req))
+    pty_raw = req.get("pty")
+    pty: Mapping[str, Any] = pty_raw if isinstance(pty_raw, Mapping) else {}
+    read_until = req.get("read_until")
+    timeout_ms = _int_or(req, "timeout_ms", 30000)
+    try:
+        out = await ssh_run(conn, command=command, pty=pty, timeout_ms=timeout_ms,
+                            read_until=str(read_until) if isinstance(read_until, str) and read_until else None)
+    except SshExecError as exc:
+        return RunResult(False, None, {}, None, False, 0, 0, str(exc), sent_request=_snapshot(req))
+    headers_out = {
+        "content-type": "text/plain",
+        "x-ssh-remote": out.remote,
+        "x-ssh-exit-code": "" if out.exit_status is None else str(out.exit_status),
+        "x-ssh-host-key-verified": "true" if out.host_key_verified else "false",
+        "x-ssh-stderr-b64": base64.b64encode(out.stderr.encode("utf-8")).decode("ascii") if out.stderr else "",
+        "x-ssh-truncated": "true" if out.truncated else "false",
+    }
+    view = ResponseView(status=200, headers=headers_out, body_text=out.stdout, elapsed_ms=out.elapsed_ms)
+    rows = evaluate(req.get("assertions") or [], view, variables=variables)
+    return RunResult(True, 200, headers_out, out.stdout, out.truncated,
+                     len(out.stdout.encode("utf-8")), out.elapsed_ms, None, rows,
                      sent_request=_snapshot(req))
