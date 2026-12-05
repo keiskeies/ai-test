@@ -53,7 +53,13 @@ function RpsChart({ samples }: { samples: PerfSample[] }) {
 }
 
 function EmptyChart({ text }: { text: string }) {
-  return <div data-testid="perf-chart-empty" style={{ padding: 24, textAlign: "center", color: "#999" }}>{text}</div>;
+  // 语气色交给 Typography 的语义类型（主题已把 secondary 映到 tp.text[2]），
+  // 这里只留布局属性；不再内联一个野生 #999。
+  return (
+    <div data-testid="perf-chart-empty" style={{ padding: 24, textAlign: "center" }}>
+      <Typography.Text type="secondary">{text}</Typography.Text>
+    </div>
+  );
 }
 
 function Detail() {

@@ -649,10 +649,12 @@ function Detail() {
                 {statsByCommand
                   ? String(report.stats?.total ?? 0) + " 命令"
                   : report.steps.filter((s) => !s.parent_step_key && s.row_no === 0).length + " 顶层"}
-                <span style={{ color: tpv.func.success }}>过 {String(report.stats?.pass ?? 0)}</span>
-                <span style={{ color: tpv.func.warning }}>败 {String(report.stats?.fail ?? 0)}</span>
-                <span style={{ color: "var(--tp-text-3)" }}>跳 {String(report.stats?.skip ?? 0)}</span>
-                <span style={{ color: tpv.func.error }}>错 {String(report.stats?.error ?? 0)}</span>
+                {/* 语义色走 Typography 的类型：主题已把 success/warning/danger
+                    映射到 tp.func.*，这里不再内联颜色。 */}
+                <Typography.Text type="success">过 {String(report.stats?.pass ?? 0)}</Typography.Text>
+                <Typography.Text type="warning">败 {String(report.stats?.fail ?? 0)}</Typography.Text>
+                <span className="tp-tertiary">跳 {String(report.stats?.skip ?? 0)}</span>
+                <Typography.Text type="danger">错 {String(report.stats?.error ?? 0)}</Typography.Text>
               </Space>) },
           ]} />
         </Space>
@@ -778,7 +780,8 @@ function Detail() {
                           color={vocabMeta(STEP_STATUSES, r.status).color}>
                           {vocabMeta(STEP_STATUSES, r.status).label}</Tag>
                         <Typography.Text className="tp-text-sm" type="secondary" style={{ width: DEBUG_ROW.elapsedW }}>{r.elapsed_ms}ms</Typography.Text>
-                        <span className="tp-text-sm" style={{ color: "var(--tp-text-2)", flex: 1, minWidth: 120 }}>{r.message}</span>
+                        <Typography.Text className="tp-text-sm" type="secondary"
+                          style={{ flex: 1, minWidth: 120 }}>{r.message}</Typography.Text>
                         {(uiShots[r.id]?.length ?? 0) > 0 && (
                           <Space size={6} wrap style={{ width: "100%", paddingLeft: DEBUG_ROW.indent }}>
                             {uiShots[r.id].map((s, i) => (
@@ -835,9 +838,9 @@ function Detail() {
                       { title: "实际", dataIndex: "actual", ellipsis: true,
                         render: (v: unknown) => <span className="tp-mono">{JSON.stringify(v ?? null)}</span> },
                       { title: "", dataIndex: "passed", width: 36, render: (v: boolean) => (
-                        <span data-testid="report-assert-mark" style={{ color: v ? "var(--tp-func-success)" : "var(--tp-func-error)" }}>
+                        <Typography.Text data-testid="report-assert-mark" type={v ? "success" : "danger"}>
                           {v ? "✓" : "✗"}
-                        </span>) },
+                        </Typography.Text>) },
                     ]}
                     rowClassName={() => "assert-row"}
                     components={{ body: { row: (p: React.HTMLAttributes<HTMLTableRowElement>) => (

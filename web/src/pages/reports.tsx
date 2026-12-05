@@ -43,7 +43,8 @@ export function PassRing({ rate, size = 34 }: { rate: number | null; size?: numb
   if (rate == null) {
     return (
       <span data-testid="report-pass-rate" data-percent={pctAttr(rate)}
-        style={{ display: "inline-flex", width: size, alignItems: "center", justifyContent: "center", color: "var(--tp-text-3)" }}>
+        className="tp-tertiary"
+        style={{ display: "inline-flex", width: size, alignItems: "center", justifyContent: "center" }}>
         -
       </span>
     );

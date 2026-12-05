@@ -1378,7 +1378,7 @@ function CasesList() {
           ] : []}
           body={preview?.precondition ? (
             <div>
-              <div className="tp-text-sm" style={{ color: "var(--tp-text-3)", marginBottom: 4 }}>前置条件</div>
+              <div className="tp-text-sm tp-tertiary" style={{ marginBottom: 4 }}>前置条件</div>
               <div className="tp-text-md" style={{ whiteSpace: "pre-wrap" }}>{preview.precondition}</div>
             </div>
           ) : undefined}

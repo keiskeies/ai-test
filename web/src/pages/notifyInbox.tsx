@@ -174,7 +174,7 @@ export default function NotifyInboxPage() {
                   onClick={() => void onOpen(row)} strong={row.status === "UNREAD"}>
                   {messageText(row)}
                 </Typography.Link>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                <Typography.Text className="tp-text-sm" type="secondary">
                   {fmtTime(row.created_at) ?? "—"}
                 </Typography.Text>
               </Space>

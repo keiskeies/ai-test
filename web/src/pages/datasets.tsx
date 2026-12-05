@@ -137,7 +137,9 @@ function DatasetsWorkbench() {
         </Tooltip>
         {r.scenario_held && (
           <Tooltip title="绑定它的用例还被未回收场景引用：就算这里显示 0，删除也会被拦下。要先在场景里改掉引用，或彻底删除那些用例">
-            <LockOutlined data-testid="ds-held" style={{ color: "var(--tp-func-warning)" }} />
+            <Typography.Text type="warning">
+              <LockOutlined data-testid="ds-held" />
+            </Typography.Text>
           </Tooltip>
         )}
       </Space>
