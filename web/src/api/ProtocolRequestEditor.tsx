@@ -1,13 +1,97 @@
 // D399：TCP / SQL 请求编辑器（HTTP 仍用 RequestEditor.tsx，一行不改）。
 // 字段名与后端 protocol_schemas.TcpRequest / SqlRequest 逐字一致——执行器共用同一份语义，
 // 避免「界面叫 A、执行叫 B」。断言行编辑器复用 AssertionEditor（唯一实现点）。
+//
+// 多协议落地（2026-12-05 计划 §5）：协议从 2 个往 7 个走，if 链会在第 3 个协议开始失控，
+// 因此改成「字段表 + 一个渲染器」。加协议 = 往 PROTO_FIELDS 加一张表，不动渲染逻辑。
+// **行为不变是硬要求**：每个字段的 data-testid 由 testId 逐字给出（不复用 key 推导，
+// 因为既有锚点里有 `connect_timeout_ms` → `-tcp-connect-timeout` 这种不成规律的映射）。
 import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Alert, Input, InputNumber, Select, Space, Switch, Typography } from "antd";
 import EditorField from "../ui/EditorField";
 import AssertionEditor from "./AssertionEditor";
 import type { Assertion } from "./req";
 
 type Raw = Record<string, unknown>;
+
+/** 字段渲染形态。刻意不做成「万能控件」：多一种 kind 就多一处行为差异要测。 */
+type FieldKind = "text" | "number" | "select" | "switch" | "textarea" | "json";
+
+interface ProtoField {
+  /** 落库键（与后端请求模型字段逐字一致）。 */
+  key: string;
+  label: string;
+  kind: FieldKind;
+  /** 界面锚点后缀：完整 id = testIdPrefix + "-" + testId。 */
+  testId: string;
+  required?: boolean;
+  hint?: string;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  /** 缺省值。number/select 既用于显示也用于清空时回填。 */
+  def?: unknown;
+  /** switch 在键缺席时的勾选态（sql 的 commit 默认勾选，故不能一律 false）。 */
+  switchDefault?: boolean;
+  options?: { value: string; label?: string }[];
+  /** 条件显示（如 tcp 的 read_mode=bytes 才要 read_bytes）。 */
+  showIf?: (v: Raw) => boolean;
+  /** textarea / json 的行高。 */
+  rows?: number;
+  mono?: boolean;
+  /** grid = 进两列栅格；full = 栅格之后整宽（顺序即渲染顺序）。 */
+  layout: "grid" | "full";
+}
+
+const TCP_FIELDS: ProtoField[] = [
+  { key: "host", label: "主机", kind: "text", testId: "tcp-host", required: true,
+    placeholder: "127.0.0.1 或 ${host}", layout: "grid" },
+  { key: "port", label: "端口", kind: "text", testId: "tcp-port", required: true,
+    hint: "支持 ${var}", placeholder: "9000", layout: "grid" },
+  { key: "encoding", label: "编码", kind: "select", testId: "tcp-encoding", def: "utf-8",
+    options: [{ value: "utf-8" }, { value: "hex" }, { value: "base64" }], layout: "grid" },
+  { key: "read_mode", label: "读取方式", kind: "select", testId: "tcp-read-mode", def: "one",
+    options: [
+      { value: "one", label: "读一次（one）" },
+      { value: "until_close", label: "读到对端关闭（until_close）" },
+      { value: "bytes", label: "按字节数（bytes）" },
+    ], layout: "grid" },
+  { key: "read_bytes", label: "读取字节数", kind: "number", testId: "tcp-read-bytes",
+    required: true, min: 1, layout: "grid",
+    showIf: (v) => String(v.read_mode ?? "one") === "bytes" },
+  { key: "max_bytes", label: "最大字节数", kind: "number", testId: "tcp-max-bytes",
+    min: 1, def: 65536, layout: "grid" },
+  { key: "connect_timeout_ms", label: "连接超时（ms）", kind: "number",
+    testId: "tcp-connect-timeout", min: 1, def: 5000, layout: "grid" },
+  { key: "read_timeout_ms", label: "读取超时（ms）", kind: "number",
+    testId: "tcp-read-timeout", min: 1, def: 5000, layout: "grid" },
+  { key: "payload", label: "发送内容", kind: "textarea", testId: "tcp-payload", required: true,
+    hint: "支持 ${var}；hex/base64 编码时按对应格式填写", placeholder: "PING\n",
+    rows: 4, mono: true, layout: "full" },
+];
+
+const SQL_FIELDS: ProtoField[] = [
+  { key: "data_source", label: "数据源", kind: "text", testId: "sql-data-source",
+    required: true, hint: "环境「数据库配置」里的 id", placeholder: "main", layout: "grid" },
+  { key: "max_rows", label: "最大行数", kind: "number", testId: "sql-max-rows",
+    min: 1, def: 1000, layout: "grid" },
+  { key: "timeout_ms", label: "超时（ms）", kind: "number", testId: "sql-timeout",
+    min: 1, def: 10000, layout: "grid" },
+  { key: "commit", label: "允许写入（commit）", kind: "switch", testId: "sql-commit",
+    switchDefault: true, layout: "grid" },
+  { key: "sql", label: "SQL", kind: "textarea", testId: "sql-text", required: true,
+    hint: "只执行第一条语句；参数用 :name 绑定",
+    placeholder: "SELECT * FROM orders WHERE id = :id", rows: 6, mono: true, layout: "full" },
+  { key: "params", label: "参数（JSON 对象）", kind: "json", testId: "sql-params",
+    hint: "命名参数，如 {\"id\": 1}", rows: 4, layout: "full" },
+];
+
+/** 协议 → 字段表。加协议只加一行；未登记协议走「尚未开放编辑器」的既有提示。 */
+const PROTO_FIELDS: Record<string, ProtoField[]> = {
+  tcp: TCP_FIELDS,
+  sql: SQL_FIELDS,
+};
 
 export default function ProtocolRequestEditor({
   protocol, value, onChange, ro = false, testIdPrefix = "proto",
@@ -27,16 +111,29 @@ export default function ProtocolRequestEditor({
   const setRows = (rs: Assertion[]) =>
     (onAssertionsChange ? onAssertionsChange(rs) : write("assertions", rs));
 
+  const fields = PROTO_FIELDS[protocol];
+  const visible = (fields ?? []).filter((f) => !f.showIf || f.showIf(value));
+  const grid = visible.filter((f) => f.layout === "grid");
+  const full = visible.filter((f) => f.layout === "full");
+
   return (
     <div className="tp-proto-editor" data-testid={testIdPrefix + "-editor"}>
-      {protocol === "tcp" && (
-        <TcpFields value={value} write={write} ro={ro} prefix={testIdPrefix} />
-      )}
-      {protocol === "sql" && (
-        <SqlFields value={value} write={write} ro={ro} prefix={testIdPrefix} />
-      )}
-      {protocol !== "tcp" && protocol !== "sql" && (
-        <Alert type="info" showIcon message="该协议尚未开放编辑器" />
+      {!fields && <Alert type="info" showIcon message="该协议尚未开放编辑器" />}
+      {fields && (
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          {grid.length > 0 && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              {grid.map((f) => (
+                <Field key={f.key} field={f} value={value} write={write} ro={ro}
+                  prefix={testIdPrefix} />
+              ))}
+            </div>
+          )}
+          {full.map((f) => (
+            <Field key={f.key} field={f} value={value} write={write} ro={ro}
+              prefix={testIdPrefix} />
+          ))}
+        </Space>
       )}
       <div className="tp-field" style={{ marginTop: 12 }}>
         <div className="tp-field-label">断言</div>
@@ -46,129 +143,92 @@ export default function ProtocolRequestEditor({
   );
 }
 
-function TcpFields({ value, write, ro, prefix }: {
-  value: Raw; write: (k: string, v: unknown) => void; ro: boolean; prefix: string;
+function Field({ field: f, value, write, ro, prefix }: {
+  field: ProtoField; value: Raw; write: (k: string, v: unknown) => void; ro: boolean; prefix: string;
 }) {
-  const readMode = String(value.read_mode ?? "one");
-  return (
-    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <EditorField label="主机" required>
-          <Input data-testid={prefix + "-tcp-host"} disabled={ro} value={String(value.host ?? "")}
-            placeholder="127.0.0.1 或 ${host}"
-            onChange={(e) => write("host", e.target.value)} />
-        </EditorField>
-        <EditorField label="端口" required hint="支持 ${var}">
-          <Input data-testid={prefix + "-tcp-port"} disabled={ro} value={String(value.port ?? "")}
-            placeholder="9000" onChange={(e) => write("port", e.target.value)} />
-        </EditorField>
-        <EditorField label="编码">
-          <Select data-testid={prefix + "-tcp-encoding"} disabled={ro} style={{ width: "100%" }}
-            value={String(value.encoding ?? "utf-8")} onChange={(v) => write("encoding", v)}
-            options={[{ value: "utf-8" }, { value: "hex" }, { value: "base64" }]} />
-        </EditorField>
-        <EditorField label="读取方式">
-          <Select data-testid={prefix + "-tcp-read-mode"} disabled={ro} style={{ width: "100%" }}
-            value={readMode} onChange={(v) => write("read_mode", v)}
-            options={[
-              { value: "one", label: "读一次（one）" },
-              { value: "until_close", label: "读到对端关闭（until_close）" },
-              { value: "bytes", label: "按字节数（bytes）" },
-            ]} />
-        </EditorField>
-        {readMode === "bytes" && (
-          <EditorField label="读取字节数" required>
-            <InputNumber data-testid={prefix + "-tcp-read-bytes"} disabled={ro} min={1}
-              style={{ width: "100%" }} value={(value.read_bytes as number | null) ?? null}
-              onChange={(v) => write("read_bytes", v ?? undefined)} />
-          </EditorField>
-        )}
-        <EditorField label="最大字节数">
-          <InputNumber data-testid={prefix + "-tcp-max-bytes"} disabled={ro} min={1}
-            style={{ width: "100%" }} value={(value.max_bytes as number | null) ?? 65536}
-            onChange={(v) => write("max_bytes", v ?? 65536)} />
-        </EditorField>
-        <EditorField label="连接超时（ms）">
-          <InputNumber data-testid={prefix + "-tcp-connect-timeout"} disabled={ro} min={1}
-            style={{ width: "100%" }} value={(value.connect_timeout_ms as number | null) ?? 5000}
-            onChange={(v) => write("connect_timeout_ms", v ?? 5000)} />
-        </EditorField>
-        <EditorField label="读取超时（ms）">
-          <InputNumber data-testid={prefix + "-tcp-read-timeout"} disabled={ro} min={1}
-            style={{ width: "100%" }} value={(value.read_timeout_ms as number | null) ?? 5000}
-            onChange={(v) => write("read_timeout_ms", v ?? 5000)} />
-        </EditorField>
-      </div>
-      <EditorField label="发送内容" required hint="支持 ${var}；hex/base64 编码时按对应格式填写">
-        <Input.TextArea data-testid={prefix + "-tcp-payload"} disabled={ro} rows={4}
-          className="tp-mono" value={String(value.payload ?? "")}
-          placeholder="PING&#10;"
-          onChange={(e) => write("payload", e.target.value)} />
-      </EditorField>
-    </Space>
+  const id = prefix + "-" + f.testId;
+  const v = value[f.key];
+  const shell = (child: ReactNode) => (
+    <EditorField label={f.label} required={f.required} hint={f.hint}>{child}</EditorField>
+  );
+
+  if (f.kind === "number") {
+    // 缺省值参与显示与回填（既有口径：清空 number 写回默认值）
+    const shown = typeof v === "number" ? v : (f.def as number | undefined) ?? null;
+    return shell(
+      <InputNumber data-testid={id} disabled={ro} min={f.min} max={f.max} style={{ width: "100%" }}
+        value={shown}
+        onChange={(next) => write(f.key, next ?? f.def)} />,
+    );
+  }
+  if (f.kind === "select") {
+    return shell(
+      <Select data-testid={id} disabled={ro} style={{ width: "100%" }}
+        value={String(v ?? f.def ?? "")} onChange={(next) => write(f.key, next)}
+        options={f.options} />,
+    );
+  }
+  if (f.kind === "switch") {
+    const absent = f.switchDefault ?? false;
+    const checked = v === undefined ? absent : Boolean(v);
+    return shell(
+      <Switch data-testid={id} disabled={ro} checked={checked}
+        onChange={(next) => write(f.key, next)} />,
+    );
+  }
+  if (f.kind === "textarea") {
+    return shell(
+      <Input.TextArea data-testid={id} disabled={ro} rows={f.rows ?? 4}
+        className={f.mono ? "tp-mono" : undefined} value={String(v ?? "")}
+        placeholder={f.placeholder}
+        onChange={(e) => write(f.key, e.target.value)} />,
+    );
+  }
+  if (f.kind === "json") {
+    return shell(
+      <JsonField id={id} rows={f.rows ?? 4} ro={ro} value={v} resetKey={prefix}
+        onChange={(parsed) => write(f.key, parsed)} />,
+    );
+  }
+  return shell(
+    <Input data-testid={id} disabled={ro} value={String(v ?? "")}
+      placeholder={f.placeholder}
+      onChange={(e) => write(f.key, e.target.value)} />,
   );
 }
 
-function SqlFields({ value, write, ro, prefix }: {
-  value: Raw; write: (k: string, v: unknown) => void; ro: boolean; prefix: string;
+/** JSON 对象字段：键入期间只动本地文本，解析成功才回写；失败保留最后一次合法值。 */
+function JsonField({ id, rows, ro, value, resetKey, onChange }: {
+  id: string; rows: number; ro: boolean; value: unknown; resetKey: string;
+  onChange: (parsed: Record<string, unknown>) => void;
 }) {
-  const [paramsText, setParamsText] = useState(() => JSON.stringify(value.params ?? {}, null, 2));
-  const [paramsErr, setParamsErr] = useState<string | null>(null);
+  const [text, setText] = useState(() => JSON.stringify(value ?? {}, null, 2));
+  const [err, setErr] = useState<string | null>(null);
   // 只在协议/数据源外部变化时回填；用户键入的内容不被自己的 onChange 打断
   useEffect(() => {
-    setParamsText(JSON.stringify(value.params ?? {}, null, 2));
+    setText(JSON.stringify(value ?? {}, null, 2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prefix]);
+  }, [resetKey]);
   return (
-    <Space direction="vertical" size={12} style={{ width: "100%" }}>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-        <EditorField label="数据源" required hint="环境「数据库配置」里的 id">
-          <Input data-testid={prefix + "-sql-data-source"} disabled={ro}
-            value={String(value.data_source ?? "")} placeholder="main"
-            onChange={(e) => write("data_source", e.target.value)} />
-        </EditorField>
-        <EditorField label="最大行数">
-          <InputNumber data-testid={prefix + "-sql-max-rows"} disabled={ro} min={1}
-            style={{ width: "100%" }} value={(value.max_rows as number | null) ?? 1000}
-            onChange={(v) => write("max_rows", v ?? 1000)} />
-        </EditorField>
-        <EditorField label="超时（ms）">
-          <InputNumber data-testid={prefix + "-sql-timeout"} disabled={ro} min={1}
-            style={{ width: "100%" }} value={(value.timeout_ms as number | null) ?? 10000}
-            onChange={(v) => write("timeout_ms", v ?? 10000)} />
-        </EditorField>
-        <EditorField label="允许写入（commit）">
-          <Switch data-testid={prefix + "-sql-commit"} disabled={ro}
-            checked={value.commit !== false}
-            onChange={(v) => write("commit", v)} />
-        </EditorField>
-      </div>
-      <EditorField label="SQL" required hint="只执行第一条语句；参数用 :name 绑定">
-        <Input.TextArea data-testid={prefix + "-sql-text"} disabled={ro} rows={6}
-          className="tp-mono" value={String(value.sql ?? "")}
-          placeholder="SELECT * FROM orders WHERE id = :id"
-          onChange={(e) => write("sql", e.target.value)} />
-      </EditorField>
-      <EditorField label="参数（JSON 对象）" hint="命名参数，如 {&quot;id&quot;: 1}">
-        <Input.TextArea data-testid={prefix + "-sql-params"} disabled={ro} rows={4}
-          className="tp-mono" value={paramsText}
-          onChange={(e) => {
-            const text = e.target.value;
-            setParamsText(text);
-            try {
-              const parsed = JSON.parse(text || "{}");
-              if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-                setParamsErr("参数必须是 JSON 对象");
-                return;
-              }
-              setParamsErr(null);
-              write("params", parsed);
-            } catch {
-              setParamsErr("不是合法 JSON");
+    <>
+      <Input.TextArea data-testid={id} disabled={ro} rows={rows} className="tp-mono"
+        value={text}
+        onChange={(e) => {
+          const next = e.target.value;
+          setText(next);
+          try {
+            const parsed = JSON.parse(next || "{}");
+            if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+              setErr("参数必须是 JSON 对象");
+              return;
             }
-          }} />
-        {paramsErr && <Typography.Text type="danger" className="tp-text-sm">{paramsErr}（保存时会用最后一次合法值）</Typography.Text>}
-      </EditorField>
-    </Space>
+            setErr(null);
+            onChange(parsed as Record<string, unknown>);
+          } catch {
+            setErr("不是合法 JSON");
+          }
+        }} />
+      {err && <Typography.Text type="danger" className="tp-text-sm">{err}（保存时会用最后一次合法值）</Typography.Text>}
+    </>
   );
 }

@@ -1,0 +1,455 @@
+# 多协议落地计划：WebSocket / SSH / MQTT / AMQP / Dubbo（2026-12-05）
+
+> 状态：**计划，未开工**。本文只描述要做的事、每步落在哪个文件的哪个位置、怎么验收。
+> 第一批（WebSocket）开工前需业主确认 §5 的重构与 §7 的门禁改动。
+
+## 0. 结论
+
+当前**只有 HTTP/HTTPS、TCP、SQL 三个协议真正端到端可用**；Dubbo / WebSocket / MQTT / AMQP / SSH
+在词表里是 `enabled=false` 的占位，四层（词表、写入口、执行核、前端编辑器）同时封锁，
+库里不存在「能选但跑不了」的接口行。这一点由 `backend/tests/test_d399_protocols.py:60-65,117-118`
+钉死。
+
+落地顺序与理由：
+
+| 批次 | 协议 | 新依赖 | 依赖成熟度 | 一句话理由 |
+|---|---|---|---|---|
+| **A** | WebSocket | `websockets` | 高（aio-libs 官方） | 与 HTTP 用户心智最近，可复用 TCP 的编解码与读模式；顺带把前端编辑器重构成表驱动 |
+| **B** | SSH | `asyncssh` | 高（活跃） | 独立、无耦合、无共享语义债 |
+| **C** | MQTT + AMQP | `aiomqtt` / `aio-pika` | 高（均活跃） | 两者骨架同形（connection / operation / payload / wait），同批做可只设计一次 |
+| **D** | Dubbo | `hessian2` + 自写协议帧 | **低**（Python 侧无成熟稳定客户端） | 先做技术验证（spike），打通一个真实 Java 服务再决定是否立项 |
+
+**不做的事**（§9）：注册中心发现、TLS 客户端证书以外的传输层加密、gRPC、Kafka、协议插件化框架。
+
+---
+
+## 1. 现状基线（已有什么，在哪）
+
+### 1.1 已上线三协议的完整链路
+
+| 层 | 位置 | 说明 |
+|---|---|---|
+| 词表 | `backend/app/shared/protocol_specs.py:14-23` | 8 项，`enabled` 是唯一开关 |
+| 写入口归一 | `backend/app/modules/api_test/services.py:150-158 _write_protocol` | `normalize_protocol` → `require_enabled`，未上线协议 422 |
+| 请求校验 | `backend/app/modules/api_test/protocol_schemas.py:88-102 normalize_request` | 按协议分发 Pydantic 模型；HTTP 仍走 `schemas.RequestObject` |
+| 覆盖层校验 | 同文件 `:154-165 normalize_overlay` | `extra="forbid"`，写错键当场 422 |
+| 执行分发 | `backend/app/modules/execution/protocols.py:32-50 run_protocol` | 唯一分发点，未知协议返回 `ok=False` 而非抛异常 |
+| 执行器 | `backend/app/shared/tcp_exec.py`（210 行）、`sql_exec.py`（235 行） | 纯执行层，不认识领域模块 |
+| 环境段 | `backend/app/modules/env/schemas.py:118-126 EnvResolveOut` | `databases[]` / `tcp{}` 是扩展面 |
+| 环境写侧 | `backend/app/modules/env/advanced_config.py` | `*_config` / `_seal_*` / `_validate_*` / `resolve_*` 四组函数成对出现 |
+| 接口链路接线 | `api_test/services.py:1089-1116 _run_protocol_request` | 变量渲染 → 执行 → 提取器 → 环境断言，报告快照 |
+| 场景 step | `scenario/graph.py:22-27 KINDS`、`scenario/engine/handlers.py:538,607,1714` | 校验与执行器两处成对 |
+| 前端编辑器 | `web/src/api/ProtocolRequestEditor.tsx:32-40` | `{protocol === "tcp" && ...}` if 链 |
+| 前端环境面板 | `web/src/api/EnvPanel.tsx:786-796` | 每个环境段一个 Tab |
+| 前端列表投影 | `web/src/api/protocols.ts:49-60 protocolIdentity`、`CaseList.tsx:39-50` | 与后端 `derive_identity` 同口径 |
+| 契约测试 | `backend/tests/test_d399_protocols.py` | 词表 / 投影 / 覆盖层 / 真实 TCP 回显 / 真实 MySQL |
+
+### 1.2 五个未上线协议已有的「半成品」
+
+只有三样，**都不是实现**：
+
+1. 词表条目（`protocol_specs.py:18-22`）—— `enabled=false, batch="后续批次"`。
+2. `OVERLAY_KEYS`（`:31-45`）—— 已登记 5 个协议的**用例覆盖键**。这是字段形状契约，
+   新请求模型必须逐字使用这些键名，否则前端 `PROTO_OVERLAY_KEYS` 与后端两套真相。
+3. `derive_identity`（`:86-115`）—— 列表行的稳定投影（`DUBBO iface#method`、`SSH user@host:port`）。
+
+没有：请求 Pydantic 模型、执行器、环境段、场景 kind、前端表单。
+
+### 1.3 已登记但未使用的键（新模型必须对齐）
+
+| 协议 | `OVERLAY_KEYS` 已登记 |
+|---|---|
+| websocket | `url, headers, subprotocols, send, receive, close_after` |
+| ssh | `connection, command, pty, timeout_ms, read_until` |
+| mqtt | `connection, operation, topic, qos, retain, payload, payload_encoding, wait` |
+| amqp | `connection, operation, exchange, routing_key, queue, declare, payload, properties, wait` |
+| dubbo | `registry, interface, service_version, group, method, parameter_types, args, attachments, timeout_ms, serialization` |
+
+> 硬约束：**键名不改**。嵌套对象（如 `connection`）按「整键覆盖、整对象替换」语义，
+> 已在 `protocol_specs.py:29-30` 的注释里写明，不要改成深合并。
+
+---
+
+## 2. 统一扩展点地图
+
+每上一个协议，改动面固定为下面这些格子。**表里没有的层不要动**。
+
+### 2.1 接口定义链路（api_test）
+
+| # | 文件 | 改什么 |
+|---|---|---|
+| 1 | `shared/protocol_specs.py` | `enabled` 翻 `True`（**一次只翻一个**） |
+| 2 | `api_test/protocol_schemas.py` | 新增 `XRequest` / `XOverlay` 模型 + `normalize_request` / `normalize_overlay` 各加一个分支 |
+| 3 | `shared/<x>_exec.py`（新文件） | 执行器：连接、收发、超时、错误全部吸收成异常类型 |
+| 4 | `execution/protocols.py` | `run_protocol` 加分支；`_run_x` 把结果映射成 `RunResult` |
+| 5 | `api_test/services.py:1089` | `_run_protocol_request` 把新环境段传进去（现在是 `databases` / `tcp_options` 两个关键字） |
+
+### 2.2 环境链路（env）
+
+| # | 文件 | 改什么 |
+|---|---|---|
+| 6 | `env/advanced_config.py` | `x_config`（读）/ `_validate_x`（写侧校验）/ `_seal_x`（密钥加密）/ `resolve_x`（执行侧解密）四个函数 |
+| 7 | `env/schemas.py:118-126` | `EnvResolveOut` 加一个字段，默认空 = 旧环境行为不变 |
+| 8 | `env/services.py:539-540,606-607,656-665` | 把新段串进 `layers` 与 `EnvResolveOut` 构造 |
+
+### 2.3 场景链路（scenario）
+
+| # | 文件 | 改什么 |
+|---|---|---|
+| 9 | `scenario/graph.py:22-27` | `KINDS` 加 kind |
+| 10 | `scenario/graph.py:131-230,316-320` | 形状校验分支（`_x_problems` + `requiredConfig` 同源） |
+| 11 | `scenario/engine/handlers.py:1714` | `h_x_request` 实现 + `HANDLERS` 注册 |
+| 12 | `scenario/engine/context.py:81-106` | 新协议需要的连接缓存/配置字段（参照 `tcp_cache`） |
+
+### 2.4 前端
+
+| # | 文件 | 改什么 |
+|---|---|---|
+| 13 | `api/ProtocolRequestEditor.tsx` | 字段组（§5 重构后是往表里加一行） |
+| 14 | `api/EnvPanel.tsx` | 新 Tab（参照 `TcpTab`） |
+| 15 | `api/protocols.ts:49-60` | `protocolIdentity` 与后端 `derive_identity` 同步 |
+| 16 | `api/CaseList.tsx:36-50` | `KEY_LABEL` + `PROTO_OVERLAY_KEYS` 补新键的中文名 |
+| 17 | `scene/stepTypes.ts:13,91` | `Kind` 联合类型 + 中文 label |
+| 18 | `scene/AssetTree.tsx:13`、`scene/ListMode.tsx:86-87` | 可选 kind 列表 |
+| 19 | `scene/graphOps.ts:586,657`、`scene/dataStepConfig.ts:45` | 默认配置 + 必填校验 |
+| 20 | `scene/PropsPanel.tsx:870,942-945` | 步骤属性面板表单 |
+
+**结论：一个协议完整落地约 20 个触点**（接口链路 5 + 环境 3 + 场景 4 + 前端 8）。
+其中场景链路（9-12、17-20）可以**延后一版**——接口调试与用例运行不依赖它。
+每个批次开工前必须明确「本批是否含场景 step」，否则验收口径会打架。
+
+### 2.5 可复用的现成能力（不要重写）
+
+| 能力 | 位置 | 复用方式 |
+|---|---|---|
+| payload 编解码 | `shared/tcp_exec.py:encode_payload / decode_payload` | WS 二进制帧、MQTT/AMQP payload 直接 import，**不要复制一份** |
+| 断言唯一实现 | `shared/assertions.py:evaluate` + `ResponseView` | 结果映射进 `status/headers/body_text/elapsed_ms` 四字段即免费获得全部断言类型 |
+| 变量渲染 | `shared/vars.py:render_deep` / `ctx.render` | `run_protocol` 已统一渲染，新执行器只吃渲染后的值 |
+| 环境断言/提取器 | `api_test/services.py:1097-1114` | 非 HTTP 共用同一条出口，无需改动 |
+| 统一判定口 | `handlers.py:_finalize_result` / `_step_assertions` | 新 step 最后一行调它，误报/报告/提取全部自动一致 |
+
+---
+
+## 3. 批次 A：WebSocket
+
+### 3.1 依赖
+
+`websockets>=13`（aio-libs 官方，客户端 + 服务端同一库；测试用 `websockets.serve` 起本地回显，不需要额外靶子）。
+
+### 3.2 请求模型（`protocol_schemas.WsRequest`）
+
+字段逐字使用已登记键：
+
+```python
+class WsConnection(BaseModel):          # 嵌套对象，整键覆盖
+    model_config = ConfigDict(extra="forbid")
+    headers: list[list[str]] = []       # [[name, value]]，与 HTTP headers 同形状
+    subprotocols: list[str] = []
+    verify_tls: bool = True
+    origin: str | None = None
+
+class WsReceive(BaseModel):
+    mode: Literal["first", "count", "until_close"] = "first"
+    count: int | None = Field(default=None, ge=1, le=1000)
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+
+class WsRequest(BaseModel):
+    url: str                                # ws:// 或 wss://，必填
+    headers: list[list[str]] = []
+    subprotocols: list[str] = []
+    send: str = ""                          # 要发送的帧内容
+    receive: WsReceive = WsReceive()
+    close_after: bool = True
+    assertions: list[Assertion] = []
+```
+
+约束（写侧 422，不进库）：
+- `url` 必须以 `ws://` / `wss://` 开头，否则点名；
+- `receive.mode == "count"` 时 `count` 必填；
+- `close_after=False` 且 `receive.mode != "until_close"` → 允许（长连接单帧场景），但报告里记 `x-ws-closed: false`；
+- `send` 非空时按文本帧发送；二进制帧本批不做（避免引入 `send_encoding` 新键，与已登记键集冲突）。
+
+### 3.3 执行语义（`shared/ws_exec.py`）
+
+```
+connect(url, headers, subprotocols, verify_tls, open_timeout)
+  → send(send) if send
+  → 按 receive.mode 收集帧
+  → close(code) if close_after
+返回 WsOutcome(frames: list[str], close_code: int|None, elapsed_ms, remote)
+```
+
+错误口径（全部转 `WsExecError`，由 `_run_ws` 折成 `ok=False`）：
+
+| 场景 | error 文案要点 |
+|---|---|
+| 握手返回 401/403/404 | 点名状态码 + `Sec-WebSocket-Accept` 缺失，**不伪造 200** |
+| 证书校验失败（wss） | 点名 `verify_tls` 与目标主机，提示环境证书配置 |
+| 收到 `receive.timeout_ms` 内零帧 | 「等待 N ms 未收到任何帧」——零帧判 error，与 TCP 零字节同口径 |
+| 对端 close code ≠ 1000 | 不判失败（正常业务关闭），但写进 `x-ws-close-code` 供断言 |
+| 帧数超过 `count` | 只取前 N 帧，报告标 `truncated` |
+
+### 3.4 ResponseView 映射（决定能写什么断言）
+
+| 字段 | 值 |
+|---|---|
+| `status` | 会话成功恒 `200`（与 TCP 同口径：非 HTTP 没有 HTTP 状态码） |
+| `body_text` | **最后一帧**的文本（多帧时前面的进 `x-ws-frames` 计数） |
+| `headers` | `content-type: text/plain`、`x-ws-frames`、`x-ws-close-code`、`x-ws-remote` |
+| `elapsed_ms` | 建连 + 收发总耗时 |
+
+可直接用的断言：`status_code`、`body_contains`、`regex`、`header_exists`、`response_time_lt`、`script`、`json_path_equals`（帧是 JSON 时）。
+`xpath` 不适用（不是 XML 响应体），前端 `AssertionEditor` 已按协议过滤则无需改，未过滤则本批顺带加一条过滤。
+
+### 3.5 环境段
+
+`env` 新增 `ws: {verify_tls: bool, open_timeout_ms: int}`（默认 `verify_tls=True`，与 HTTP 默认一致）。
+**不加认证配置**——WS 鉴权走请求头，复用 `headers`，避免出现第二套 token 存放处。
+
+### 3.6 场景 step（本批做）
+
+- kind `ws_request`，`config` 形状 = `WsRequest` 去掉 `assertions`；
+- `graph.py` 校验复用 `WsRequest` 的 Pydantic 校验（错误转 `bad_node`），与 `tcp_request` 同写法；
+- `handlers.py:h_ws_request` 照 `h_tcp_request`（`:607`）的结构写：取配置 → 校验 → 渲染 → 执行 → `_finalize_result`；
+- 前端 `stepTypes.ts` 加 `ws_request: "WebSocket 请求"`，`PropsPanel` 加表单（字段与 `WsRequest` 逐字一致）。
+
+### 3.7 测试清单
+
+| 文件 | 钉什么 |
+|---|---|
+| `backend/tests/test_ws_exec.py`（新） | 本地 `websockets.serve` 回显：单帧、多帧 count、until_close、超时零帧、握手 401、subprotocol 协商、非 UTF-8 二进制帧（应报错或回退 hex） |
+| `backend/tests/test_ws_step.py`（新） | 场景 step：变量渲染进 url/send、断言命中、错误转 `error` 而非 `pass` |
+| `test_d399_protocols.py:63-64` | `enabled["websocket"]` 由 `False` 改 `True`（**必改，否则 CI 红**） |
+| `web/src/api/ProtocolRequestEditor.test.tsx`（新） | 渲染出的 `data-testid` 集合（§5 重构的行为不变证明） |
+
+### 3.8 验收
+
+- 本地起 `websockets.serve` 回显，`POST /api-debug` 带 `protocol=websocket` 返回 `ok=true`、`body_text` 等于回显内容；
+- 未上线协议（dubbo 等）仍 422「尚未开放」；
+- 列表行 `method=WS`、`path=ws://host:port/path`；
+- 场景画布能拖出 `ws_request` 并跑通；
+- `npx tsc -b && npx vitest run`、`pytest` 全绿。
+
+---
+
+## 4. 批次 B / C / D
+
+### 4.1 批次 B：SSH
+
+**依赖**：`asyncssh>=2.14`。
+
+**字段**（已登记键）：
+
+```python
+class SshConnection(BaseModel):
+    host: str; port: int = 22; username: str
+    password: str | None = None            # 写侧加密，进 env 的 secret 路径
+    private_key: str | None = None          # PEM 文本；与 password 二选一
+    passphrase: str | None = None
+    known_hosts: Literal["strict", "ignore"] = "strict"
+
+class SshPty(BaseModel):
+    enabled: bool = False
+    term: str = "xterm"
+    cols: int = 80; rows: int = 24
+
+class SshRequest(BaseModel):
+    connection: SshConnection
+    command: str
+    pty: SshPty = SshPty()
+    timeout_ms: int = Field(default=30000, ge=1, le=600000)
+    read_until: str | None = None
+```
+
+**关键决策**：
+- 密钥/口令**不进 `request`**，进环境 `ssh: {connections: [...]}`，由 `_seal_ssh` 走既有加密（同 `_seal_databases`）；
+- `known_hosts="strict"` 默认，`ignore` 需显式选并进报告 `x-ssh-host-key-verified: false`；
+- **不引入新断言类型**：退出码放 `x-ssh-exit-code`，用 `script` 断言 `headers["x-ssh-exit-code"] == "0"`。理由：动 `ASSERTION_TYPES` 要同步改前端 `AssertionEditor` 与 `test_env_secret_masking` 一族，收益不值。
+
+**ResponseView**：`status=200`（会话完成）、`body_text=stdout`、`headers` 带 `x-ssh-exit-code` / `x-ssh-stderr-b64`（base64，避免换行破坏 header）。
+
+**难点与测试**：`read_until` 的匹配（读到即返回，剩余输出丢弃并标记 `truncated`）、PTY 模式下的 ANSI 转义（本批原样保留，不剥离，报告里说明）。测试用本地 `asyncssh` server 起一个跑 `echo` 的会话。
+
+### 4.2 批次 C：MQTT + AMQP（同批）
+
+**依赖**：`aiomqtt>=2.0`、`aio-pika>=9.4`。
+
+两者骨架同形，**共享一个内部模块** `shared/broker_common.py`：
+
+```python
+async def wait_first_message(queue: asyncio.Queue, timeout_ms: int, what: str) -> Any
+# 超时抛 BrokerTimeoutError("等待 N ms 未收到 …")，统一零消息口径
+```
+
+**MQTT 字段**（已登记键）：
+
+```python
+connection: {host, port=1883, username, password, tls: bool, client_id, keepalive_s}
+operation: Literal["publish", "subscribe_once"]
+topic: str
+qos: Literal[0, 1, 2] = 0
+retain: bool = False
+payload: str = ""
+payload_encoding: Literal["utf-8", "hex", "base64"] = "utf-8"   # 复用 tcp_exec.encode_payload
+wait: {timeout_ms: 5000}
+```
+
+**AMQP 字段**（已登记键）：
+
+```python
+connection: {host, port=5672, vhost="/", username, password, tls: bool}
+operation: Literal["publish", "get"]
+exchange: str = ""; routing_key: str = ""; queue: str = ""
+declare: {exchange_type, exchange_durable, queue_durable, bind}
+payload: str = ""; properties: {content_type, headers, correlation_id, reply_to}
+wait: {timeout_ms: 5000}
+```
+
+**ResponseView**：`status=200`（publish ack / get 成功）；`body_text` = 收到的那条消息（publish 无等待时为空串）；`headers` 带 `x-mqtt-topic`/`x-mqtt-qos` 或 `x-amqp-queue`/`x-amqp-message-count`。
+
+**风险（本批最大）**：消息可能永不到达。口径必须是「超时 = error，不是 pass」，并且错误文案要说清是「等到超时」而不是「连接失败」——两者排查方向完全不同。测试用本地 broker：MQTT 用 `amqtt`（纯 Python broker）或 docker `eclipse-mosquitto`；AMQP 用 docker `rabbitmq:3`，CI 里用 `pytest.mark.skipif` 按环境变量跳过，**不允许假 mock 通过**。
+
+### 4.3 批次 D：Dubbo（先 spike，后立项）
+
+**依赖**：`hessian2`（序列化）+ 自写 Dubbo 协议帧（16 字节头：magic `0xdabb`、flag、status、request id、body length）。
+
+**范围收紧**：
+- 只做 `registry: {type: "direct", host, port}` —— **直连**，不做 zookeeper/nacos；
+- 只做 `serialization: "hessian2"`，不做 fastjson/protobuf；
+- 只做**泛化调用** `$invoke`：`args = [interface, method, parameter_types, args]`。
+
+**spike 的验收标准（不满足则不立项）**：
+1. 能连上一个真实 Java Dubbo 服务（`192.168.1.5` 上需新起一个 demo provider，**不属于现有靶子应用**）；
+2. 调通一个 `String echo(String)` 与一个带对象参数的方法；
+3. 拿到返回值的 JSON 投影，能被 `json_path_equals` 断言；
+4. 服务端异常（返回 status ≠ OK）能区分成 `error` 而不是 `pass`。
+
+**若 spike 失败**：结论写成「Python 侧无可靠客户端，建议改由 Java 侧边车（sidecar）代理」，不在本平台内硬啃 hessian2 全类型映射。
+
+**ResponseView**：`status=200`（返回码 OK）、`body_text` = 结果 JSON、`headers` 带 `x-dubbo-status`、`x-dubbo-attachments`。
+
+---
+
+## 5. 批 A 附带：`ProtocolRequestEditor` 表驱动重构
+
+### 5.1 为什么现在做
+
+现状 `ProtocolRequestEditor.tsx:32-40` 是 if 链，两个协议 174 行。加到 7 个协议约 500 行，
+且每加一个协议都要改同一个 `return` 块——这是 C 批开始必然踩的冲突点。**在只有 2 个协议时重构，
+成本最低、回归面最小。**
+
+### 5.2 方案
+
+```ts
+type FieldKind = "text" | "number" | "select" | "switch" | "textarea" | "json" | "kv";
+interface ProtoField {
+  key: string; label: string; kind: FieldKind;
+  required?: boolean; hint?: string; min?: number; max?: number;
+  options?: { value: string; label?: string }[];
+  showIf?: (v: Raw) => boolean;      // 取代 `readMode === "bytes" &&`
+  width?: 1 | 2;                      // 栅格占几列
+}
+const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
+```
+
+渲染器按 `PROTO_FIELDS[protocol]` 循环；`json` 字段沿用 SQL 的参数 JSON 编辑器（含「保存最后一次合法值」语义）。
+
+### 5.3 行为不变的证明方式
+
+1. 现有 `data-testid` **一个不改、一个不少**（`-tcp-host`、`-sql-params` …）；
+2. 新增 `ProtocolRequestEditor.test.tsx`：对 tcp / sql 各渲染一次，断言 `querySelectorAll("[data-testid]")`
+   的 id 集合与改前快照逐字相等；
+3. `npx vitest run` 全绿 + 手动在真浏览器打开两个协议各保存一次。
+
+> 这一条与仓库既有口径一致：布局/结构类改动必须真浏览器看，jsdom 绿不代表对。
+
+---
+
+## 6. 每批的 DoD（完成定义）
+
+一批算完成，必须同时满足：
+
+- [ ] 词表 `enabled=true`，且 `test_d399_protocols.py` 的 enabled 断言已同步改（**这一条不改就等于没上线**）
+- [ ] 请求模型 + 覆盖层模型都有 `extra="forbid"` 与占位符校验（`check_placeholders_deep`）
+- [ ] 执行器单测覆盖：成功、超时、连接失败、协议级错误码四类
+- [ ] `run_protocol` 未知协议分支仍返回 `ok=False`（不许抛异常）
+- [ ] 环境段：写侧校验 + 密钥加密 + 执行侧解密三件套齐全；密钥不出现在 `sent_request` 快照（照 `test_d399_protocols.py:222`）
+- [ ] 若含场景 step：`graph.py` 校验、`handlers.py` 注册、`test_engine_handlers.py:141-149` 的 `HANDLERS` 精确集合已同步
+- [ ] 前端：`protocolIdentity`、`KEY_LABEL`、`PROTO_OVERLAY_KEYS` 三处同步
+- [ ] 列表行投影稳定（`derive_identity` 已有实现，验证不 500、不空投影）
+- [ ] 真浏览器走一遍：新建接口 → 调试 → 建用例 → 运行 → 报告能看到响应体与断言行
+- [ ] `cd web && npx tsc -b && npx vitest run`；`pytest`；`ruff`；`mypy`
+
+---
+
+## 7. 门禁与契约改动清单（会红的测试，按批次）
+
+| 文件:行 | 内容 | 何时改 |
+|---|---|---|
+| `backend/tests/test_d399_protocols.py:60-61` | 词表顺序精确列表 | 仅在调整顺序时 |
+| `backend/tests/test_d399_protocols.py:63-64` | `enabled` 断言 | **每翻一个协议必须改** |
+| `backend/tests/test_d399_protocols.py:117-118` | 「dubbo 尚未开放」422 | 翻 dubbo 那批改 |
+| `backend/tests/test_engine_handlers.py:141-149` | `HANDLERS` 精确集合 | 每加一个场景 kind |
+| `backend/app/modules/scenario/graph.py:22-27` | `KINDS` 白名单 | 每加一个场景 kind |
+| `web/src/product.contract.test.ts` | 空态/行操作/批量条三把契约门 | 本计划**不触碰**（不加新列表页） |
+| `backend/tests/test_d47a_list_filters.py:478` | `filter-meta` 的 kinds 集合 | 若新协议要进筛选器（本计划不做） |
+
+---
+
+## 8. 风险登记
+
+| # | 风险 | 影响 | 缓解 |
+|---|---|---|---|
+| R1 | `require_enabled` 无灰度，翻开关即对外可见 | 半成品暴露给用户 | 逐协议翻，禁止批量；每批一个 commit |
+| R2 | 前端 if 链随协议数线性膨胀 | 后续批次改动互相冲突 | 批 A 先做 §5 重构 |
+| R3 | 长连接类协议（WS/MQTT/AMQP）的「零消息」被误判为通过 | 假绿，比报错更危险 | 零帧/零消息一律 `ok=False`，文案区分「等待超时」与「连接失败」 |
+| R4 | Dubbo Python 生态不可靠 | 投入后无法交付 | 先 spike，验收标准见 §4.3；失败即转向 sidecar 方案 |
+| R5 | 新协议密钥进 `config_json` 明文 | 安全事故 | 全部走 `_seal_*` 加密 + `test_env_secret_masking` 覆盖 |
+| R6 | 场景 step 与接口链路口径漂移（两份校验） | 界面能存、引擎跑不了 | `graph.py` 校验直接复用请求模型，不手写第二套 |
+| R7 | CI 无 broker/SSH 环境 | 测试只能 mock，等于没测 | docker 起 mosquitto/rabbitmq；无环境时 `skipif` 并**在报告里显式标 skip**，不静默绿 |
+| R8 | 断言类型不够用（退出码、帧数、消息数） | 用户写不出断言 | 本批用 `script` 兜；若三批后仍高频，再统一加类型（一次性动前后端） |
+
+---
+
+## 9. 范围外（明确不做）
+
+1. **注册中心发现**（zookeeper / nacos）——Dubbo 只做直连。
+2. **gRPC / Kafka / GraphQL / SOAP** ——不在本计划的 5 个协议内。
+3. **协议插件化框架**——不为「未来可能加协议」抽象一层注册机制；20 个触点的复制成本低于抽象成本，
+   等第 4 个协议落地后再评估是否抽。
+4. **TLS 双向认证的新增配置面**——复用环境既有证书段（`certificate`），不新开一套。
+5. **OpenAPI 导出支持非 HTTP**——`export_services.py:238-240` 现有行为（跳过并写 note）保持不变。
+
+---
+
+## 10. 附录
+
+### A. 新增依赖
+
+| 包 | 版本 | 引入批次 | import 时机 |
+|---|---|---|---|
+| `websockets` | `>=13` | A | 惰性（`shared/ws_exec.py` 内） |
+| `asyncssh` | `>=2.14` | B | 惰性 |
+| `aiomqtt` | `>=2.0` | C | 惰性 |
+| `aio-pika` | `>=9.4` | C | 惰性 |
+| `hessian2` | `>=0.1` | D（spike） | 惰性 |
+
+**惰性 import 是硬要求**：照 `sql_exec.py` / `playwright` / `uiautomator2` 的既有口径——
+没装某个协议依赖时，后端必须仍能启动，只影响该协议的执行。
+
+### B. 关键决策记录
+
+| 决策 | 理由 |
+|---|---|
+| 非 HTTP 成功恒 `status=200` | 与 TCP/SQL 已上线口径一致；协议真实状态放 `x-*` header，避免 `status_code` 断言语义分叉 |
+| 复用 `tcp_exec.encode_payload/decode_payload` | 编码词表（utf-8/hex/base64）已在 `shared/tcp_exec.py` 与 `graph.py` 两处引用；再抄一份就是第二套真相 |
+| 不新增断言类型 | 动 `ASSERTION_TYPES` 要同步前端编辑器与多份测试；`script` + `x-*` header 已够用 |
+| 场景 step 与接口链路同批 | 分两批会出现「接口能调试、场景存不进去」的中间态，用户会当成 bug 报 |
+| Dubbo 最后做且先 spike | Python 侧客户端生态是真实风险，不是排期问题 |
+
+### C. 与既有文档的关系
+
+- `docs/2026-11-28-metersphere-v210-parity-audit.md:540` 把「Dubbo/TCP/WebSocket/SQL 多协议定义」
+  列为差集项；本文是该项的落地计划，TCP/SQL 已完成，剩余 4 个按本文批次推进。
+- 本文不修改 `AGENTS.md` 的协作规矩；执行时仍遵守「5173 唯一 dev、`dev_backend.py` 起后端、
+  小步提交、改前重读文件」。
