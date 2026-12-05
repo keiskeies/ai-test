@@ -2165,21 +2165,6 @@ body {
 }
 .tp-modtree-section .tp-num { font-variant-numeric: tabular-nums; }
 
-.tp-modtree-empty {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  margin: 6px 4px 8px; padding: 20px 12px;
-  border: 1px dashed var(--tp-border); border-radius: var(--tp-radius-lg);
-  /* 左栏现在是导航底（.tp-fill-side 的 inset）：空态块要比它**亮一档**才看得出来，
-     所以这里用容器底而不是 inset。 */
-  background: var(--tp-bg-container); text-align: center;
-}
-.tp-modtree-empty-icon { font-size: 22px; color: var(--tp-text-4); }
-.tp-modtree-empty-title { font-size: var(--tp-fs-md); font-weight: 600; color: var(--tp-text-1); }
-.tp-modtree-empty-desc {
-  max-width: 240px; font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3);
-}
-.tp-modtree-empty .ant-btn { margin-top: 4px; }
-
 /* 底部入口：虚线整行按钮，明确是"可以点"而不是一行灰色说明 */
 .tp-modtree-new-btn.ant-btn {
   width: 100%; justify-content: flex-start;
@@ -2208,8 +2193,6 @@ body {
   padding-top: 8px;
   margin-top: 6px;
 }
-/* 空态块在滚动区里，按钮已移到 footer；块本身不再需要下边距贴着旧按钮 */
-.tp-modtree--sections .tp-modtree-empty { margin-bottom: 2px; }
 
 /* ── 平台管理二级导航（设置页内） ─────────────────────────────── */
 .tp-platform-hub { padding: 8px 4px 12px; }

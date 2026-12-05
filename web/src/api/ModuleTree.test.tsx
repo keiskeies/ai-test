@@ -233,7 +233,7 @@ describe("① 正常态/回收站态的渲染面", () => {
     expect(rowByName(container, "旧域").querySelectorAll(".ant-tag")).toHaveLength(0);
   });
 
-  it("空回收站画 Empty「回收站是空的」；空正常树仍画 __all 行", () => {
+  it("空回收站画 Empty「回收站是空的」；空正常树仍画 __all 行，不再重复画空态说明块", () => {
     mockBackend();
     const { container } = renderTree({ inRecycled: true, recycled: [] });
     expect(screen.getByText("回收站是空的")).not.toBeNull();
@@ -243,6 +243,9 @@ describe("① 正常态/回收站态的渲染面", () => {
     renderTree({ tree: [] });
     expect(screen.getByTestId("module-all")).not.toBeNull();
     expect(screen.queryByText("回收站是空的")).toBeNull();
+    // 底部已有「新建模块」常驻入口，空树不再重复画一段说明块。
+    expect(screen.queryByTestId("module-empty")).toBeNull();
+    expect(screen.getByTestId("module-create")).not.toBeNull();
   });
 
   // 第二十六轮：回收站那句「是空的」此前只有两个输入（nodes 空 + inRecycled），

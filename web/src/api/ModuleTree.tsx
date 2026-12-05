@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Button, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
-  DeleteOutlined, EditOutlined, FolderClosedOutlined, FolderTreeOutlined, MoreOutlined,
+  DeleteOutlined, EditOutlined, FolderClosedOutlined, MoreOutlined,
   PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
 } from "../ui/icons";
 import { patch, post } from "../api/client";
@@ -189,9 +189,6 @@ export default function ModuleTree(p: Props) {
   const kw = keyword.trim().toLowerCase();
   const shown = useMemo(() => filterTree(nodes, kw), [nodes, kw]);
   const total = p.totalCount ?? (sumCount(nodes) + (p.unfiledCount ?? 0));
-  // 「一棵模块都没有」与「搜不到」「回收站空」「取数失败」是四件事，画法必须不同：
-  // 第一种下面还有「全部接口」根目录可点，只是整块面板空得没有信息量——补一段说明与出口。
-  const showEmptyModules = !kw && !p.inRecycled && !p.loadError && shown.length === 0;
   // 搜索时强制全展开命中的路径：否则「匹配到了但藏在折叠的父模块里」等于没搜到。
   // 「全部」是树根：模块挂在它下面（MS 的层级就是 全部接口 > 模块 > 子模块），
   // 所以默认展开集必须带上 "__all"，否则首屏只看得见光秃秃一行「全部接口」。
@@ -418,17 +415,6 @@ export default function ModuleTree(p: Props) {
             p.onSelect(!k || k === "__all" ? null : k);
           }}
         />
-      )}
-      {showEmptyModules && (
-        <div className="tp-modtree-empty" data-testid="module-empty">
-          <FolderTreeOutlined className="tp-modtree-empty-icon" />
-          <div className="tp-modtree-empty-title">还没有模块</div>
-          <div className="tp-modtree-empty-desc">
-            现在可以直接用「{p.allLabel ?? "全部接口"}」浏览{noun}；
-            建一个模块后就能按模块分组筛选。
-          </div>
-          {/* 按钮不在空态块里：底部 footer 恒有一枚「新建模块」，滚树时它不动。 */}
-        </div>
       )}
       </ScrollArea>
 
