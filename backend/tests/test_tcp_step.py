@@ -1,4 +1,4 @@
-"""D395 tcp_request 步骤：三种 read_mode、环境 tcp 选项、编码、超时与零字节。
+"""D397 tcp_request 步骤：三种 read_mode、环境 tcp 选项、编码、超时与零字节。
 
 socket 执行器本体已在 tests/test_tcp_exec.py 覆盖；这一层钉 handler 契约：配置解析、
 环境 tcp 段（nodelay/re_use_connection/close_connection）真实传到执行器、结果进

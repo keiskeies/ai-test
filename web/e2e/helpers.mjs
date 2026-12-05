@@ -25,8 +25,7 @@ export async function seedProject(page, label) {
   return { token, projectId: project.id, project };
 }
 
-/** 带身份直连后端核对事实（UI 显示绿了不算，库里得真有一条）。 */
-export async function asUser(token, method, path, opts = {}) {
+/** 带身份直连后端核对事实（UI 显示绿了不算，库里得真有一条）。 */export async function asUser(token, method, path, opts = {}) {
   if (!["get", "post", "patch", "delete", "put"].includes(method)) throw new Error("unsupported method: " + method);
   const ctx = await pwRequest.newContext({
     baseURL: BASE + "/", extraHTTPHeaders: { Authorization: "Bearer " + token },
@@ -36,6 +35,28 @@ export async function asUser(token, method, path, opts = {}) {
   const body = await r.json().catch(() => null);
   await ctx.dispose();
   return { status: r.status(), ok: r.ok(), body };
+}
+
+/**
+ * 打开 Pilot 悬浮窗（2026-12-04：`/bench` 路由已删，Pilot 是挂在 App 上的全局悬浮宿主）。
+ *
+ * 为什么必须先点一下：窗口未打开时是 `display:none`——DOM 一直在（关闭不销毁），
+ * 但 Playwright 的 toBeVisible() 要的是真的看得见。所以「点悬浮球」取代了原来的
+ * `page.goto("/#/bench")`，而且**不换页**：人还站在原来那一页上。
+ *
+ * 调用前应当已经登录并落到任意一页（工作台/接口页都行）。
+ */
+export async function openPilot(page) {
+  await page.getByTestId("pilot-ball").click();
+  await expect(page.getByTestId("pilot-window")).toBeVisible();
+}
+
+/** 开窗 + 点「开始新会话」，把输入区武装出来（未武装时输入区根本不在 DOM 里）。 */
+export async function armPilot(page) {
+  await openPilot(page);
+  await expect(page.getByTestId("bench-start")).toBeEnabled();
+  await page.getByTestId("bench-start").click();
+  await expect(page.getByTestId("bench-input")).toBeVisible();
 }
 
 /**

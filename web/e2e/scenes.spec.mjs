@@ -128,10 +128,12 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   expect(purged.body.items.find((s) => s.name === "履约回归")).toBeFalsy();
 
   // 6) 1F T6 哨兵翻真：「让 Pilot 生成」此前点开只说明（Modal.info「1F 开放」），
-  //    1F 落地后是真入口——点了真跳 /bench。入口与断言同批改（导航诚实条款）。
+  //    1F 落地后是真入口。2026-12-04 改版：它不再跳 /bench，而是就地唤起全局悬浮窗，
+  //    人留在场景页——入口与断言同批改（导航诚实条款）。
   await page.getByTestId("module-recycled-toggle").click(); // 退出回收站；新建入口只在正常视图有
   await page.getByTestId("scene-new").click();
   await page.getByRole("menuitem", { name: /让 Pilot 生成/ }).click();
-  await expect(page).toHaveURL(/#\/bench/);
+  await expect(page.getByTestId("pilot-window")).toBeVisible();
   await expect(page.getByTestId("bench")).toBeVisible();
+  await expect(page).toHaveURL(/#\/scene/); // 不跳页
 });

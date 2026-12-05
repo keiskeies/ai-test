@@ -39,13 +39,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 
 from app.core.errors import ApiError
 from app.core.service import service
 from app.modules.notify import inbox_schemas as schemas
 from app.modules.notify.models import INBOX_STATUS, NotifyInbox
 from app.modules.notify.schemas import iso
+from app.shared.filters import _like
 
 
 def _objects(row: NotifyInbox) -> list[dict[str, Any]]:
@@ -96,6 +97,15 @@ async def notify_inbox_list(payload: schemas.InboxListIn, ctx) -> schemas.InboxL
         conds.append(NotifyInbox.status == payload.status)
     if payload.project_id:
         conds.append(NotifyInbox.project_id == payload.project_id)
+    if payload.keyword and payload.keyword.strip():
+        kw = payload.keyword.strip()
+        # 对象快照是 JSON 数组：按整段文本做包含（MySQL 把 JSON 转串时中文原样保留），
+        # 再并上操作人姓名。self_group 把 OR 关进括号——裸 or_ 会把可见性谓词一起吃进去。
+        # 转义走 _like：用户敲的 % / _ 是字面量。
+        conds.append(or_(
+            cast(NotifyInbox.objects, String).like(f"%{_like(kw)}%", escape="\\"),
+            NotifyInbox.operator_name.like(f"%{_like(kw)}%", escape="\\"),
+        ).self_group())
     total = int((await ctx.db.execute(
         select(func.count()).select_from(NotifyInbox).where(*conds))).scalar_one())
     rows = (await ctx.db.execute(

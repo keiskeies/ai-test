@@ -102,7 +102,8 @@ async def test_empty_and_too_many_ids_rejected(client, make_user, fake_bus) -> N
     pid = await _proj(client, h, "D237边界")
     empty = await _batch(client, h, pid, [])
     assert empty.status_code == 422
-    too_many = await _batch(client, h, pid, ["r" + str(i) for i in range(101)])
+    # D398：批量上限 100 → 500 与前端「选择所有数据」同尺，501 条才是越界
+    too_many = await _batch(client, h, pid, ["r" + str(i) for i in range(501)])
     assert too_many.status_code == 422
 
 

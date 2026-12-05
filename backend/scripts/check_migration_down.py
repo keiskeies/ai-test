@@ -177,6 +177,7 @@ EXPECT: dict[str, list[str]] = {
     "0088": [],
     # D394：场景 COUNTER 全局持久游标列 ctr_state（纯 add_column，无 drop）。
     "0089": [],
+    "0090": [],
 }
 
 

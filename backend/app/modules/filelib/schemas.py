@@ -184,7 +184,7 @@ class AttachmentDeleteIn(BaseModel):
     link_id: str
 
 
-# ══════════ 内部 blob 读取（D395：环境证书配置） ══════════
+# ══════════ 内部 blob 读取（D397：环境证书配置） ══════════
 class BlobGetIn(BaseModel):
     project_id: str
     blob_id: str

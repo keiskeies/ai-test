@@ -43,6 +43,8 @@ _SERVICE_MODULES = (
     "app.modules.api_test.sync_services",  # D345 OpenAPI 在线同步源 + 同步引擎（§145）
     "app.modules.api_test.export_services",  # 1E T5 导出备份（api_export → OpenAPI3 往返自证）
     "app.modules.api_test.module_services",
+    # D399：协议词表（/api-protocols），前端下拉与筛选的唯一真相
+    "app.modules.api_test.protocol_services",
     "app.modules.api_test.services",
     "app.modules.audit.services",
     "app.modules.env.services",

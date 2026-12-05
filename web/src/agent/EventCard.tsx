@@ -1,15 +1,24 @@
-// 事件卡（§11.3 最小子集 / §11.4.30 视觉 / 2026-11-21 会话流静默化改版）。
+// 事件卡（§11.3 最小子集 / §11.4.30 视觉 / 2026-11-21 会话流静默化改版 / 2026-12-04 步骤时间线）。
 // USER/THINKING/TEXT/TOOL_*/USAGE/ERROR/APPROVAL_REQ。
 // 改版口径：① 不再显示大写事件名徽标——「这是调用还是结果」由 chip 文案与状态标签承担；
 // ② 工具收成一行 chip，参数/返回进深色代码块（§11.6.7 tp.code）；
-// ③ TOOL_CALL 与配对的 TOOL_RESULT 由 turns.ts 合成一条，经 result 属性进来（见 props）。
+// ③ TOOL_CALL 与配对的 TOOL_RESULT 由 turns.ts 合成一条，经 result 属性进来（见 props）；
+// ④ 2026-12-04 新增 variant="step"：同一份读数改画成时间线里的一行（状态图标 + 工具名 +
+//    成败 + 参数摘要 + 时长），给 StepGroup 用。**默认仍是 card**，两种读法共用上面 ①–③
+//    的全部口径，没有第二套判定；卡片/审批/正文/USAGE 不受 variant 影响。
 import { Alert, Button, Collapse, Space, Tag, Typography } from "antd";
-import type { CSSProperties } from "react";
-import { ApiOutlined, BulbOutlined, CheckCircleOutlined, ClockCircleOutlined, UserOutlined } from "../ui/icons";
+import { useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import {
+  ApiOutlined, BulbOutlined, CheckCircleOutlined, ClockCircleOutlined, InfoCircleOutlined,
+  CloseCircleOutlined, LoadingOutlined, UserOutlined,
+} from "../ui/icons";
 import ReactMarkdown from "react-markdown";
 import type { AgentEvent } from "./sse";
 import { renderCard, isCardPayload } from "./cards";
 import type { CardContext, CardPayload } from "./cards";
+import { argsSummary, stepSeconds, stepState } from "./stepMeta";
+import type { StepState } from "./stepMeta";
 import { tp, tpv } from "../theme";
 import { fmtTime } from "../shared/timefmt";
 
@@ -58,7 +67,74 @@ const chipBase: CSSProperties = {
   padding: "6px 10px",
 };
 
-export default function EventCard({ ev, result, effects, cardCtx, onApproval, approvalDecision, approvalBusy }: {
+/** 效果词的单一口径：card 与 step 两种读法说同一句话，未知就说未知。 */
+const EFFECT_TEXT: Record<string, string> = {
+  read: "只读", write: "写入", destructive: "破坏性",
+};
+
+/** 一行步骤（2026-12-04 时间线读法）。
+ *  行上的每个字段都只从信封读：状态 = 结果信封的 ok，时长 = 两个 ts 之差，
+ *  摘要 = 参数里真有的键。展开块复用深色代码块，与 card 变体同一份 pretty()。 */
+function ToolStepRow({ name, eff, tone, state, args, resP, produced, sec }: {
+  name: string;
+  eff: EffectMap[string] | undefined;
+  tone: { color: string; border: string };
+  state: StepState;
+  args: unknown;
+  resP: Record<string, unknown> | undefined;
+  produced: unknown;
+  sec: number | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const hasArgs = args !== undefined;
+  const hasRes = resP !== undefined;
+  const foldLabel = hasArgs && hasRes ? "参数与返回" : hasArgs ? "参数" : hasRes ? "返回结果" : "无参数";
+  return (
+    <div data-testid="event-card" className="tpw-step" data-state={state}>
+      <span className="tpw-step-icon">{STEP_ICON[state]}</span>
+      <span className="tpw-step-name tp-mono" style={{ color: tone.color }}>{name || "（未带工具名）"}</span>
+      <span className="tpw-step-eff">{EFFECT_TEXT[eff ?? ""] ?? "效果未知"}</span>
+      <span className="tpw-step-state" {...(state === "run" ? { "data-testid": "tool-pending" } : {})}>
+        {STEP_STATE_TEXT[state]}
+      </span>
+      {hasArgs && argsSummary(args) !== "" && <span className="tpw-step-sum tp-mono">{argsSummary(args)}</span>}
+      {hasRes && Array.isArray(produced) && produced.length > 0 && (
+        <span className="tpw-step-prod" data-testid="tool-produced">产出 {produced.length} 个资源</span>
+      )}
+      {sec !== null && <span className="tpw-step-dur tp-mono">{sec === 0 ? "<1 秒" : `${sec} 秒`}</span>}
+      <button type="button" className="tpw-step-toggle" data-testid="tool-expand"
+        aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        {foldLabel}
+      </button>
+      {open && (
+        <div className="tpw-step-detail">
+          {hasArgs && <CodeBlock label={name + " 参数"} value={args ?? {}} />}
+          {hasRes && (
+            <CodeBlock label={name + (resP?.ok === false ? " 报错" : " 返回")}
+              value={resP?.ok === false ? { error: resP.error } : resP?.content ?? {}} />
+          )}
+          {!hasArgs && !hasRes && (
+            <Typography.Text className="tp-text-sm" type="secondary">这条信封既没带参数也没带返回</Typography.Text>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 步骤行的状态图标与措辞（2026-12-04）。措辞沿用 card 变体里已有的那几个词，
+ *  只是从 Tag 降成一行的第二段——同一件事在两种读法里不该有两种说法。 */
+const STEP_ICON: Record<StepState, ReactNode> = {
+  run: <LoadingOutlined />,
+  ok: <CheckCircleOutlined />,
+  fail: <CloseCircleOutlined />,
+  none: <InfoCircleOutlined />,
+};
+const STEP_STATE_TEXT: Record<StepState, string> = {
+  run: "执行中…", ok: "成功", fail: "失败", none: "结果未带成败",
+};
+
+export default function EventCard({ ev, result, effects, cardCtx, onApproval, approvalDecision, approvalBusy, variant = "card", now }: {
   ev: AgentEvent;
   /** 配对的 TOOL_RESULT（turns.ts 折叠而来）。缺省 = 结果还没回来，chip 停在「执行中」。 */
   result?: AgentEvent;
@@ -71,22 +147,49 @@ export default function EventCard({ ev, result, effects, cardCtx, onApproval, ap
   approvalDecision?: string | null;
   /** 回传在途：防连点（后端也会 409，但按钮不该看起来还能再按一次）。 */
   approvalBusy?: boolean;
+  /** step = 时间线一行（StepGroup 用）；card = 原来的整幅卡（默认，旧宿主不变）。 */
+  variant?: "card" | "step";
+  /** 渲染时刻（ms）：在跑的那一步算「到现在多久」。缺省回落到 Date.now()。 */
+  now?: number;
 }) {
   const p = ev.payload ?? {};
   const kind = ev.type;
 
   if (kind === "USER") {
+    // 2026-12-04：从「右对齐气泡」改成整幅问题块。气泡在会话流里有两个实测毛病：
+    // 长需求被压进 78% 宽的窄条里换行成一堵墙，而它正是这一轮要读的东西；
+    // 右对齐还让「谁说的」靠位置而不是靠内容表达，扫流时找不到本轮起点。
     return (
-      <div data-testid="event-card" style={{ display: "flex", gap: 8, justifyContent: "flex-end", margin: "10px 0" }}>
-        <div style={{ background: tpv.primary[50], border: `1px solid ${tpv.primary[100]}`, borderRadius: 10, padding: "8px 12px", maxWidth: "78%" }}>
-          <Typography.Text style={{ whiteSpace: "pre-wrap" }}>{String(p.text ?? "")}</Typography.Text>
+      <div data-testid="event-card" className="tpw-user">
+        <div className="tpw-user-head">
+          <UserOutlined aria-label="你的提问" />
+          <span>你的提问</span>
         </div>
-        <UserOutlined style={{ color: tpv.text[2], marginTop: 6 }} />
+        <Typography.Text className="tpw-user-text">{String(p.text ?? "")}</Typography.Text>
       </div>
     );
   }
 
   if (kind === "THINKING") {
+    if (variant === "step") {
+      // 时间线里的一行思考：图标 + 「思考」+ 时长，正文收在展开块里（默认不占行高）。
+      const sec = stepSeconds(ev, result, now);
+      return (
+        <div data-testid="event-card" className="tpw-step" data-state="ok">
+          <span className="tpw-step-icon" data-testid="tool-chip"><BulbOutlined /></span>
+          <span className="tpw-step-label">思考</span>
+          {sec !== null && <span className="tpw-step-dur tp-mono">{sec} 秒</span>}
+          <Collapse ghost size="small" className="tpw-step-fold" items={[{
+            key: "t",
+            label: <span data-testid="tool-expand">思考原文</span>,
+            children: (
+              <Typography.Text className="tp-text-md" type="secondary" italic
+                style={{ whiteSpace: "pre-wrap" }}>{String(p.text ?? "")}</Typography.Text>
+            ),
+          }]} />
+        </div>
+      );
+    }
     return (
       <div data-testid="event-card" style={{ margin: "4px 0", paddingLeft: 2 }}>
         <Collapse
@@ -113,8 +216,9 @@ export default function EventCard({ ev, result, effects, cardCtx, onApproval, ap
   }
 
   if (kind === "TEXT") {
+    // 助手正文是「答案」，不是「一张卡」：整幅排印，不描边、不加底，靠字号与行距立住。
     return (
-      <div data-testid="event-card" style={{ margin: "10px 0" }}>
+      <div data-testid="event-card" className="tpw-text">
         <div className="tp-md tp-text-base">
           <ReactMarkdown>{String(p.text ?? "")}</ReactMarkdown>
         </div>
@@ -165,6 +269,11 @@ export default function EventCard({ ev, result, effects, cardCtx, onApproval, ap
     const done = resP !== undefined;
     const ok = resP === undefined || resP.ok === undefined ? null : Boolean(resP.ok);
     const produced = resP?.produced;
+    if (variant === "step") return (
+      <ToolStepRow name={name} eff={eff} tone={tone} state={stepState(ev, result)}
+        args={callP?.args} resP={resP} produced={produced}
+        sec={stepSeconds(ev, result, now)} />
+    );
     return (
       <div data-testid="event-card" style={{ ...chipBase, borderColor: tone.border, borderLeft: `3px solid ${tone.color}` }}>
         <div data-testid="tool-chip" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

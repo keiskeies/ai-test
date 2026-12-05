@@ -51,6 +51,10 @@ class FilterMetaOut(BaseModel):
     # 请求带了 view_type 才填；没带 = 只回全局清单（前端启动时拉一次操作符表用）
     fields: list[dict] = Field(default_factory=list)
     view_label: str | None = None
+    # 快捷搜索的搜索面：字段名 + 人话名。空 = 这一页没有可搜的列（工具栏不画输入框——
+    # 画了也只会换来 400）。字段清单由页面自己登记，前端不另抄一份。
+    keyword_fields: list[str] = Field(default_factory=list)
+    keyword_labels: list[str] = Field(default_factory=list)
 
 
 class ViewOut(BaseModel):
@@ -130,6 +134,8 @@ async def filter_meta(payload: FilterMetaIn, ctx) -> FilterMetaOut:
         supported_view_types=view_types(),
         fields=entry.meta() if entry else [],
         view_label=entry.label if entry else None,
+        keyword_fields=(entry.keyword_meta()["fields"] if entry else []),
+        keyword_labels=(entry.keyword_meta()["labels"] if entry else []),
     )
 
 

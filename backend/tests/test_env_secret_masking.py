@@ -1,4 +1,4 @@
-"""环境敏感字段口径（D395）：GET 脱敏、更新保留旧密文、空串清除、拒绝客户端 *_enc。"""
+"""环境敏感字段口径（D397）：GET 脱敏、更新保留旧密文、空串清除、拒绝客户端 *_enc。"""
 from __future__ import annotations
 
 import pytest

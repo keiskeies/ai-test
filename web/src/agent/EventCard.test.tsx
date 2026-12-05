@@ -225,3 +225,99 @@ describe("EventCard 的审批门（D263）", () => {
     }
   });
 });
+
+// ── variant="step"（2026-12-04 时间线读法）─────────────────────────────────
+// 这里钉的是「换一种读法不许换一套判定」：行上的状态、时长、摘要全部来自 stepMeta，
+// 与 card 变体共用效果词与成败词；未知就说未知，没带 ts 就不报时长。
+describe('EventCard 的 variant="step" 分支', () => {
+  const T0 = "2026-12-04T10:00:00+08:00";
+  const T1 = "2026-12-04T10:00:07+08:00";
+  const call = (seq: number, payload: Record<string, unknown>, ts: string | null = T0): AgentEvent =>
+    ({ seq, ts, type: "TOOL_CALL", payload });
+  const res = (seq: number, payload: Record<string, unknown>, ts: string | null = T1): AgentEvent =>
+    ({ seq, ts, type: "TOOL_RESULT", payload });
+
+  it("调用 + 结果 → 一行之内有工具名、效果词、成败、参数摘要与实测时长", () => {
+    render(<EventCard effects={{ api_list: "read" }} variant="step"
+      ev={call(1, { tool_name: "api_list", args: { keyword: "订单" } })}
+      result={res(2, { ok: true, content: { items: [] } })} />);
+    const t = screen.getByTestId("event-card").textContent!;
+    expect(t).toContain("api_list");
+    expect(t).toContain("只读");
+    expect(t).toContain("成功");
+    expect(t).toContain("keyword=订单");
+    expect(t).toContain("7 秒");
+    expect(screen.queryByTestId("tool-pending")).toBeNull();
+  });
+
+  it("结果没回 → 「执行中…」挂在 tool-pending 上，展开钮只说「参数」", () => {
+    render(<EventCard effects={{ api_list: "read" }} variant="step" now={Date.parse(T0) + 3000}
+      ev={call(1, { tool_name: "api_list", args: {} })} />);
+    expect(screen.getByTestId("tool-pending").textContent).toContain("执行中");
+    expect(screen.getByTestId("event-card").textContent).not.toContain("成功");
+    expect(screen.getByTestId("tool-expand").textContent).toBe("参数");
+    // 参数是空对象：行上不编一个摘要出来
+    expect(screen.getByTestId("event-card").textContent).not.toContain("=");
+  });
+
+  it("展开钮就地换出深色代码块，收起时代码块不在 DOM（默认一行，密度优先）", () => {
+    render(<EventCard effects={{ api_list: "read" }} variant="step"
+      ev={call(1, { tool_name: "api_list", args: { keyword: "订单" } })}
+      result={res(2, { ok: true, content: { items: [] } })} />);
+    expect(screen.queryByTestId("tool-json")).toBeNull();
+    fireEvent.click(screen.getByTestId("tool-expand"));
+    expect(screen.getByTestId("tool-expand").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByTestId("tool-json")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("tool-expand"));
+    expect(screen.queryByTestId("tool-json")).toBeNull();
+  });
+
+  it("结果到场但没带 ok → 如实说「结果未带成败」，不借绿色的「成功」", () => {
+    render(<EventCard effects={{}} variant="step"
+      ev={call(1, { tool_name: "api_list", args: {} })}
+      result={res(2, { content: {} })} />);
+    expect(screen.getByTestId("event-card").textContent).toContain("结果未带成败");
+    expect(screen.getByTestId("event-card").textContent).not.toContain("成功");
+  });
+
+  it("ts 读不出来 → 整块不报时长（而不是报一个看着像实测的 0 秒）", () => {
+    render(<EventCard effects={{}} variant="step"
+      ev={call(1, { tool_name: "api_list", args: {} }, null)}
+      result={res(2, { ok: true, content: {} }, null)} />);
+    expect(screen.getByTestId("event-card").textContent).not.toContain("秒");
+  });
+
+  it("效果表没登记这个工具 → 「效果未知」，且不降级成「只读」", () => {
+    render(<EventCard effects={{ other_tool: "read" }} variant="step"
+      ev={call(1, { tool_name: "api_list", args: {} })}
+      result={res(2, { ok: true, content: {} })} />);
+    const t = screen.getByTestId("event-card").textContent!;
+    expect(t).toContain("效果未知");
+    expect(t).not.toContain("只读");
+  });
+
+  it("THINKING 一行只说「思考」，不替它编成败", () => {
+    render(<EventCard effects={{}} variant="step"
+      ev={{ seq: 1, ts: T0, type: "THINKING", payload: { text: "先看有哪些环境" } }} />);
+    const t = screen.getByTestId("event-card").textContent!;
+    expect(t).toContain("思考");
+    expect(t).not.toContain("成功");
+    expect(t).not.toContain("执行中");
+  });
+
+  it("卡片结果即使宿主按 step 变体渲染，也仍走整幅卡片分支（不能被折成一行）", () => {
+    render(<EventCard effects={{}} cardCtx={ctx} variant="step"
+      ev={res(1, {
+        tool_name: "ask_user", ui: "card", ok: true,
+        content: { card: { kind: "generic", form: "question", question: "部到哪个环境？", options: ["预发"] } },
+      })} />);
+    expect(screen.getByTestId("question-card")).toBeTruthy();
+    expect(screen.queryByTestId("tool-expand")).toBeNull();
+  });
+
+  it("USER 块保留原文（改版只换版式，一个字不改口径）", () => {
+    render(<EventCard effects={{}} variant="step"
+      ev={{ seq: 1, ts: null, type: "USER", payload: { text: "帮我建一个查询订单接口" } }} />);
+    expect(screen.getByTestId("event-card").textContent).toContain("帮我建一个查询订单接口");
+  });
+});

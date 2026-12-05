@@ -61,6 +61,8 @@ ADB_DEVICE_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(AdbDevice.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(AdbDevice.updated_at, "time", "更新时间", nullable=False),
     },
+    # 只搜人认得的东西：设备名。连接地址（serial/IP）不进去——没有人按 192.168. 找设备。
+    keyword_fields=("name",),
 )
 register(ADB_DEVICE_LIST_FILTER)
 

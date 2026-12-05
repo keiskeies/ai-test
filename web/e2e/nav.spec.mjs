@@ -156,12 +156,14 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   // D193：功能用例已解禁，灰项断言随入口同批摘除（真页面存在性由 test 1 钉住）。
   // T9 起设备管理 / ADB 用例都已解禁（真路由 /adb/devices、/adb/cases），
   // note 与 Tooltip 一起删了，这里不再断言。
-  // 1F T6 兑现：工作台「让 Pilot 生成」哨兵翻真——不再 disabled，点了真跳 /bench。
-  // 当年钉它是防「1A 起开放」式假承诺（ledger R69）；入口与断言同批翻，不许分两次提交。
+  // 1F T6 兑现：工作台「让 Pilot 生成」哨兵翻真——不再 disabled。
+  // 2026-12-04 改版：它不再跳 /bench（那个路由已删），而是就地唤起全局悬浮窗，
+  // 人留在工作台。当年钉它是防「1A 起开放」式假承诺（ledger R69）；入口与断言同批翻。
   const pilot = page.getByTestId("wb-pilot-generate");
   await expect(pilot).toBeEnabled();
   await pilot.click();
-  await expect(page).toHaveURL(/#\/bench/);
+  await expect(page.getByTestId("pilot-window")).toBeVisible();
   await expect(page.getByTestId("bench")).toBeVisible();
+  await expect(page).toHaveURL(/#\/$/); // 不跳页：还站在工作台
 });
 

@@ -2,7 +2,7 @@
 
 **上传/下载不是 @service**（multipart/流式返回走不了注册表投影），住 `routes.py`；
 本文件只做元数据与链接。blob 引用计数为 0 时删盘上字节（不留 MS 的空体死链）。
-D395 追加两个内部只读服务（file_blob_meta / file_blob_resolve），供 env 证书配置经
+D397 追加两个内部只读服务（file_blob_meta / file_blob_resolve），供 env 证书配置经
 REGISTRY 校验归属与读取字节；不暴露 HTTP/工具能力。
 """
 from __future__ import annotations

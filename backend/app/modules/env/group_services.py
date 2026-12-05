@@ -38,6 +38,8 @@ ENV_GROUP_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(EnvironmentGroup.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(EnvironmentGroup.updated_at, "time", "更新时间", nullable=False),
     },
+    # 「组内环境名」是 group_concat 拼出来的串，不让人按它搜（拼接口径一变就换结果）。
+    keyword_fields=("name", "description"),
 )
 register(ENV_GROUP_LIST_FILTER)
 

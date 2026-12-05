@@ -14,6 +14,10 @@ from app.shared.extract import EXTRACT_SOURCES
 # 键值对词表的唯一权威（D379）：两份 check_pairs 手抄并成这里的一份 + 各端一处宽度声明。
 from app.shared.pairs import pair_problems
 
+# D399：用例覆盖层的键集按协议分表登记在 shared/protocol_specs（HTTP 一行与原 OVERLAY_KEYS
+# 逐字相同）。schema 层只能拿到「全部协议键的并集」——具体协议在 service 里按定义行判定。
+from app.shared.protocol_specs import OVERLAY_KEYS as PROTOCOL_OVERLAY_KEYS
+
 # 变量词法与写侧门的唯一权威在 app/shared/vars.py（§206.4 第 2 项）：这里不再手写第二份
 # 形状——`Extractor.var` 与请求子树两处都从那里导，D353 改词法时只有一处可改。
 from app.shared.vars import check_placeholders, check_var_name
@@ -205,9 +209,12 @@ class ProducedRef(BaseModel):
 class ApiDefCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
-    method: str = Field(min_length=2, max_length=10)
-    path: str = Field(min_length=1, max_length=500)
-    request: RequestObject | None = None
+    # D399：协议行级真相；method/path 对非 HTTP 是后端派生投影，客户端传值忽略。
+    protocol: str = "http"
+    method: str = ""
+    path: str = ""
+    # D399：request 按 protocol 在 service 里校验（HTTP 仍落 RequestObject，形状不变）
+    request: dict[str, Any] | None = None
     module_id: str | None = None
     project_public: bool = True
     # D282：接口说明与标签（标签存逗号串，去重保序；空列表 = 无标签）
@@ -220,6 +227,8 @@ class ApiDefCreateIn(BaseModel):
 class ApiDefListIn(BaseModel):
     project_id: str
     recycled: bool = False  # True=回收站视图
+    # D399：协议筛选（None = 全部协议；非法值 422）
+    protocol: str | None = Field(default=None, description="协议筛选；None=全部")
     cursor: str | None = None
     # current（D47-b 步 4b）：页码分页入口，MS 页脚的 {current, pageSize, total} 口径。
     # None = 键集/游标路径（形状逐字节不变）；与 cursor 互斥，两者同时到场在 handler 里 400。
@@ -301,7 +310,8 @@ class ApiDefBatchDeleteIn(BaseModel):
     """
 
     project_id: str
-    definition_ids: list[str] = Field(min_length=1, max_length=200)
+    # D398：上限 500 与前端「选择所有数据」同尺。
+    definition_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class ApiDefBatchRestoreIn(BaseModel):
@@ -312,7 +322,8 @@ class ApiDefBatchRestoreIn(BaseModel):
     """
 
     project_id: str
-    definition_ids: list[str] = Field(min_length=1, max_length=200)
+    # D398：上限 500 与前端「选择所有数据」同尺。
+    definition_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class ApiDefPurgeIn(BaseModel):
@@ -327,12 +338,33 @@ class ApiDefPurgeIn(BaseModel):
     confirm_name: str = Field(min_length=1, max_length=200)
 
 
+class ApiProtocolItem(BaseModel):
+    """D399：一个协议的可选状态。enabled=false 的项前端置灰并显示批次。"""
+
+    value: str
+    label: str
+    enabled: bool
+    batch: str
+
+
+class ApiProtocolListIn(BaseModel):
+    project_id: str
+
+
+class ApiProtocolListOut(BaseModel):
+    items: list[ApiProtocolItem] = []
+    # 当前交付批次（协议地基 + HTTP/TCP/SQL），前端在提示里引用，不在前端抄批次名
+    batch: str = "D399"
+
+
 class ApiDefUpdateIn(BaseModel):
     project_id: str
     definition_id: str
     name: str | None = Field(default=None, min_length=1, max_length=200)
     path: str | None = Field(default=None, min_length=1, max_length=500)
-    request: RequestObject | None = None
+    # D399：传了且与库内不一致 → 409（协议不可改）；request 按库内协议校验
+    protocol: str | None = None
+    request: dict[str, Any] | None = None
     module_id: str | None = None
     project_public: bool | None = None
     version: int = Field(ge=1)  # 乐观锁
@@ -352,6 +384,8 @@ class ApiDefOut(BaseModel):
     project_id: str
     module_id: str | None = None
     name: str
+    # D399：HTTP 行新增该键（唯一出参增量）；非 HTTP 行是 tcp/sql/dubbo/…
+    protocol: str = "http"
     method: str
     path: str
     request: dict[str, Any] | None = None
@@ -467,7 +501,9 @@ class ApiDebugIn(BaseModel):
 
     project_id: str
     definition_id: str | None = None
-    request: RequestObject | None = None
+    # D399：inline 请求的协议（缺省 http）；按定义/用例调试时以库内协议为准
+    protocol: str = "http"
+    request: dict[str, Any] | None = None
     case_id: str | None = None
     env_id: str | None = None
     variables: dict[str, str] = {}
@@ -544,7 +580,8 @@ class ApiDefBatchUpdateIn(BaseModel):
 
     project_id: str
 
-    definition_ids: list[str] = Field(min_length=1, max_length=200)
+    # D398：上限 500 与前端「选择所有数据」同尺。
+    definition_ids: list[str] = Field(min_length=1, max_length=500)
 
     # 可见性：None = 不动（bool 没有「空值」可当哨兵，故用 None 本身）
 
@@ -586,7 +623,8 @@ class ApiDefBatchMoveIn(BaseModel):
 
     project_id: str
 
-    definition_ids: list[str] = Field(min_length=1, max_length=200)
+    # D398：上限 500 与前端「选择所有数据」同尺。
+    definition_ids: list[str] = Field(min_length=1, max_length=500)
 
     module_id: str | None = None
 
@@ -647,6 +685,9 @@ class ModuleNode(BaseModel):
 class ModuleTreeIn(BaseModel):
     project_id: str
     include_recycled: bool = False
+    # D399：徽标计数按协议筛（None = 全部协议）；前端切协议时树上的数字跟着变，
+    # 不筛会让「树写 5、列表只出 2 条 TCP」再次变成谎言。
+    protocol: str | None = None
 
 
 class ModuleTreeOut(BaseModel):
@@ -750,7 +791,9 @@ class CaseCreateIn(BaseModel):
     definition_id: str
     name: str = Field(min_length=1, max_length=200)
     priority: str = "P2"
-    request: CaseOverlay | None = None
+    # D399：覆盖层按定义协议校验（HTTP 仍走 CaseOverlay；TCP/SQL 走 protocol_schemas），
+    # schema 层只收形状，协议相关判定在 service。
+    request: dict[str, Any] | None = None
     assertions: list[Assertion] = []
     extractors: list[Extractor] = []
     dataset_id: str | None = None
@@ -784,6 +827,8 @@ class CaseResolveOut(BaseModel):
     case_name: str
     definition_id: str
     definition_name: str
+    # D399：引擎据此分发执行（http 走原路径；tcp/sql 走 run_protocol）
+    protocol: str = "http"
     priority: str = "P2"
     request: dict | None = None
     assertions: list[dict] = []
@@ -885,7 +930,8 @@ class CaseUpdateIn(BaseModel):
     case_id: str
     name: str | None = Field(default=None, min_length=1, max_length=200)
     priority: str | None = None
-    request: CaseOverlay | None = None
+    # D399：同 CaseCreateIn.request，协议相关判定在 service。
+    request: dict[str, Any] | None = None
     assertions: list[Assertion] | None = None
     # None = 不改这批提取器；[] = 清空（与 assertions 同口径，缺省值不能当「清空」用）
     extractors: list[Extractor] | None = None
@@ -911,8 +957,11 @@ class CaseUpdateIn(BaseModel):
     @field_validator("request_unset")
     @classmethod
     def _unset(cls, v: list[str]) -> list[str]:
-        # 打错的键名必须当场拒：静默忽略会让用户以为已恢复继承，实际还在覆盖
-        bad = [k for k in v if k not in OVERLAY_KEYS]
+        # 打错的键名必须当场拒：静默忽略会让用户以为已恢复继承，实际还在覆盖。
+        # D399：schema 层不知道定义协议，按**全部协议键的并集**拦拼写错误；
+        # 「这个键不属于该协议的覆盖层」由 case_services 按定义行再判一次（422）。
+        all_keys = {k for keys in PROTOCOL_OVERLAY_KEYS.values() for k in keys}
+        bad = [k for k in v if k not in all_keys]
         if bad:
             raise ValueError("request_unset 只能是覆盖层键，收到：" + ", ".join(bad))
         return v

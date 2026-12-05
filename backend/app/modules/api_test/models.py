@@ -23,6 +23,9 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     module_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # D399：协议是行级真相（http/tcp/sql/dubbo/…）；旧行由迁移 0090 回填 http。
+    # method/path 对非 HTTP 是**展示投影**（TCP/SQL/…），由后端统一派生，客户端传值忽略。
+    protocol: Mapped[str] = mapped_column(String(16), nullable=False, default="http")
     method: Mapped[str] = mapped_column(String(10), nullable=False)
     path: Mapped[str] = mapped_column(String(500), nullable=False)
     request: Mapped[dict | None] = mapped_column(JSON, nullable=True)

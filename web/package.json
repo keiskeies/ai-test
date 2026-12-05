@@ -12,6 +12,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "audit:debt": "node scripts/audit-test-debt.mjs --check",
+    "shots": "node scripts/visual-snapshot.mjs",
+    "shots:check": "node scripts/visual-snapshot.mjs http://localhost:5173 .tmp/snap --check",
     "e2e": "pnpm build:e2e && playwright test"
   },
   "dependencies": {

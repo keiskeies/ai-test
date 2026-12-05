@@ -227,7 +227,7 @@ def _validate_config(config: dict | None) -> None:
             problems = pair_problems(item, allow_meta=False)
             if problems:
                 raise ApiError("validation_error", fld + " 每行 " + problems[0], 422)
-    # D395：证书/数据库/TCP/全局认证/全局断言提取/双超时（客户端提交的 *_enc 在 seal 前已拦）。
+    # D397：证书/数据库/TCP/全局认证/全局断言提取/双超时（客户端提交的 *_enc 在 seal 前已拦）。
     adv.validate_config(config)
 
 
@@ -531,7 +531,7 @@ class EnvLayers:
     fake_error: dict[str, bool] = field(default_factory=lambda: dict(FAKE_ERROR_DEFAULTS))
     scripts: dict[str, dict] = field(default_factory=dict)
     env_name: str | None = None
-    # D395：环境高级配置（读侧原样，密文在 env_resolve 内才解密）。
+    # D397：环境高级配置（读侧原样，密文在 env_resolve 内才解密）。
     timeouts: dict[str, int] = field(default_factory=dict)
     auth: dict = field(default_factory=dict)
     assertions: list[dict] = field(default_factory=list)

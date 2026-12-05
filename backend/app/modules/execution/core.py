@@ -63,7 +63,7 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     """渲染后的 request dict → httpx 请求参数（§7.1 body 类型子集）。
 
     认证优先级：请求自带 auth（含显式 type=none）> 环境级全局认证 > 不认证。
-    超时：D395 拆成 {connect_ms, response_ms}；缺省回退旧的单个 timeout_ms。
+    超时：D397 拆成 {connect_ms, response_ms}；缺省回退旧的单个 timeout_ms。
     """
     kw: dict[str, Any] = {}
     # 参数支持四元 ["名","值","1|0","描述"]（D288）：执行只取前两位，后两位是文档信息。
@@ -131,7 +131,7 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     cookies 非 None = 调用方要求跨步骤共享 Cookie（场景级 jar）；请求结束后把客户端里的
     Cookie 合并回这只 jar，下一步新建 client 时再带上——`AsyncClient(cookies=...)` 会拷贝
     一份，不回写的话共享就是假的。
-    env_auth 来自环境「全局认证配置」（D395）；请求自身 auth 优先。
+    env_auth 来自环境「全局认证配置」（D397）；请求自身 auth 优先。
     ssl_context 来自环境「证书配置」（mTLS / 自定义 CA）；给了它就以它做 verify，忽略
     verify_ssl 布尔（证书材料由调用方经 shared.tls_material 构建）。
     """

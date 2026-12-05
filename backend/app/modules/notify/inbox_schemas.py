@@ -18,6 +18,10 @@ from pydantic import BaseModel, Field
 class InboxListIn(BaseModel):
     status: str | None = None
     project_id: str | None = None
+    # 快捷搜索：**对象名 + 操作人**两处（消息正文是读时现拼的，库里只存对象快照与事件码，
+    # 所以搜的是「谁的通知、关于哪个对象」——这正是用户找一条历史消息时记得的两件事）。
+    # 全空白 = 不过滤。
+    keyword: str | None = Field(default=None, max_length=200)
     page: int = Field(default=1, ge=1)
     size: int = Field(default=20, ge=1, le=200)
 

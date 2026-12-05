@@ -1,4 +1,4 @@
-"""kind handler 注册表：18 个 kind 全部能跑（1B 的 13 个 + 1C 补 ui_case + 1D T8 补 adb_case + D338 补 scenario + D395 补 sql_request/tcp_request；§8.1 §7.4 §8.2 §8.5 §8.6）。
+"""kind handler 注册表：18 个 kind 全部能跑（1B 的 13 个 + 1C 补 ui_case + 1D T8 补 adb_case + D338 补 scenario + D397 补 sql_request/tcp_request；§8.1 §7.4 §8.2 §8.5 §8.6）。
 
 分工要说清：runner（T8）负责「按顺序取节点、落库、发事件、展开数据集行」，本模块只负责
 **每种 kind 到底做什么**。所以每个 handler 都遵守同一份契约：
@@ -43,6 +43,7 @@ from app.core.errors import ApiError
 from app.core.registry import REGISTRY
 from app.core.service import ctx_from_actor
 from app.modules.execution.core import RunResult, run_api
+from app.modules.execution.protocols import run_protocol
 from app.modules.scenario.engine.context import ExecutionContext
 from app.modules.scenario.engine.events import is_cancelled
 from app.modules.scenario.graph import (
@@ -223,7 +224,7 @@ def _extract_step(extractors: list | None, result: Any, view: dict) -> tuple[dic
 
 
 def _apply_env_timeouts(req: dict, ctx: ExecutionContext, *, explicit: bool) -> None:
-    """D395：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。
+    """D397：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。
 
     与 api_test 的 `_apply_env_timeouts` 同一口径：显式超时（哪怕是从用例/步骤配置
     来的）优先；否则环境 `timeouts` 覆盖旧的 `timeout_ms`。两处各写一遍必然会漂，
@@ -292,7 +293,7 @@ async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | No
     在这里做而不是在 h_api_case 里 post-process：那里已经拿不到 `result.ok`（只有步骤状态），
     而「没收到响应就不提取」这条判据必须由看得见响应的人来执行。
     """
-    # D395：证书材料在 env_resolve 已规范化；构建 SSLContext 失败时这里点名报错，
+    # D397：证书材料在 env_resolve 已规范化；构建 SSLContext 失败时这里点名报错，
     # 不带着半个证书材料发请求（那会把「配置坏」演成「目标系统握手失败」）。
     if ctx.tls_error:
         msg = ctx.tls_error
@@ -354,7 +355,7 @@ def _finalize_result(ctx: ExecutionContext, key: str, result: Any, *,
                      variables: dict[str, str] | None = None,
                      common: bool = True, fake: bool = True,
                      error_prefix: str | None = "请求失败") -> StepOutcome:
-    """把一次已完成、已拿到响应的执行折成 StepOutcome（D395 抽出的唯一判定口）。
+    """把一次已完成、已拿到响应的执行折成 StepOutcome（D397 抽出的唯一判定口）。
 
     顺序固定：last_response → 提取（环境级先、步骤/用例级后）→ 环境断言 → 场景公共断言
     → 状态判定。与 api_test `_run_env_request` 同序，两处各自判定迟早对不上。
@@ -506,7 +507,7 @@ async def h_http_direct(node: Mapping, ctx: ExecutionContext, *, run_children,
     return await _send(ctx, key, req)
 
 
-# —— SQL / TCP（D395）：环境「数据库配置 / TCP 配置」的真实执行入口 ———————————
+# —— SQL / TCP（D397）：环境「数据库配置 / TCP 配置」的真实执行入口 ———————————
 
 
 def _int_cfg(cfg: Mapping, name: str, default: int | None, *, minimum: int = 1,
@@ -762,14 +763,28 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
         return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
     req = dict(resolved["request"])
     # resolve 已把「定义断言 + 用例断言」追加进 request["assertions"]；顶层 assertions
-    # 是同一份的副本。只交给 run_api 评估一次，重复传会得到双份断言行（报告翻倍）。
+    # 是同一份的副本。只交给执行核评估一次，重复传会得到双份断言行（报告翻倍）。
     req.setdefault("assertions", resolved.get("assertions") or [])
+    name = str(resolved.get("case_name") or node.get("name") or "用例")
+    protocol = str(resolved.get("protocol") or "http")
+    if protocol != "http":
+        # D399：非 HTTP 用例没有域名/环境头/环境脚本/误报这些 HTTP 概念；
+        # 环境变量、环境断言、提取器与场景公共断言仍由 _finalize_result 统一处理。
+        try:
+            result = await run_protocol(protocol, req, variables=ctx.vars,
+                                        databases=ctx.databases, tcp_options=ctx.tcp)
+        except MissingVar as e:
+            msg = "缺少变量：${" + e.name + "}"
+            return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
+        return _finalize_result(ctx, key, result, subject=name,
+                                extra_detail={"case_id": case_id, "case_name": name},
+                                extractors=list(resolved.get("extractors") or []),
+                                variables=ctx.vars, fake=False, error_prefix=None)
     _apply_env_timeouts(req, ctx, explicit=bool(resolved.get("timeout_explicit")))
     bad = _apply_domain(req, ctx, [str(x) for x in (resolved.get("module_chain") or [])])
     if bad:
         return StepOutcome("error", bad, _detail(ctx, key=key, request=req, error=bad))
     req = _apply_headers(req, ctx)
-    name = str(resolved.get("case_name") or node.get("name") or "用例")
     return await _send(ctx, key, req, subject=name,
                        extractors=list(resolved.get("extractors") or []),
                        extra_detail={"case_id": case_id, "case_name": name})
@@ -1700,7 +1715,7 @@ HANDLERS: dict = {
     "tcp_request": h_tcp_request,
 }
 # 18/18 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
-# scenario + D395 的 sql_request/tcp_request）。PENDING_KINDS 清空但 dispatch 的闸保留
+# scenario + D397 的 sql_request/tcp_request）。PENDING_KINDS 清空但 dispatch 的闸保留
 # ——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 

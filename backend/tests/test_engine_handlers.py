@@ -141,7 +141,7 @@ def n_order() -> int:
 
 
 def test_registry_covers_exactly_the_runnable_kinds() -> None:
-    """D395：18/18 全部注册（16 个 + sql_request + tcp_request）。"""
+    """D397：18/18 全部注册（16 个 + sql_request + tcp_request）。"""
     assert set(HANDLERS) == {
         "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
         "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",

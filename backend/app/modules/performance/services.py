@@ -22,7 +22,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate
@@ -31,6 +31,7 @@ from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
 from app.modules.performance import schemas
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
+from app.shared.filters import _like
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -357,6 +358,15 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
             .order_by(PerfCase.id))
     if payload.version_id:
         stmt = stmt.where(PerfCase.version_id == payload.version_id)
+    if payload.keyword and payload.keyword.strip():
+        kw = payload.keyword.strip()
+        # 三列 OR 自己带括号（self_group）：裸 or_ 编译出来不带括号，会与可见性谓词抢优先级。
+        # 转义复用 _like：用户敲的 % / _ 是字面量。
+        stmt = stmt.where(or_(
+            PerfCase.name.like(f"%{_like(kw)}%", escape="\\"),
+            PerfCase.url.like(f"%{_like(kw)}%", escape="\\"),
+            PerfCase.tags.like(f"%{_like(kw)}%", escape="\\"),
+        ).self_group())
     page = await paginate(ctx.db, stmt, cursor_col=PerfCase.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
     vnames = await version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
@@ -543,6 +553,11 @@ async def _resolve_source(ctx, payload: schemas.PerfCaseConvertIn) -> tuple[dict
         if not getattr(out, "executable", True):
             raise ApiError("conflict", "接口用例不可执行，无法转出", 409,
                            {"case_id": payload.source_id, "reason": out.reason or "用例未定义 url"})
+        protocol = getattr(out, "protocol", "http") or "http"
+        if protocol != "http":
+            # D399：性能用例只装 HTTP 请求面；非 HTTP 没有 method/url/headers/body 可搬
+            raise ApiError("conflict", "该接口用例不是 HTTP 协议，暂不支持转压测", 409,
+                           {"case_id": payload.source_id, "protocol": protocol})
         req = out.request or {}
         extra: list[schemas.ConvertDiscard] = []
         if out.extractors:

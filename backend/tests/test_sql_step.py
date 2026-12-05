@@ -1,4 +1,4 @@
-"""D395 sql_request 步骤：数据源解析、参数渲染、结果映射、环境断言/提取。
+"""D397 sql_request 步骤：数据源解析、参数渲染、结果映射、环境断言/提取。
 
 执行器本体（四种 URL、参数绑定、max_rows、commit）已在 tests/test_sql_exec.py 覆盖；
 这一层钉 handler 契约：数据源来自环境、detail 不泄密码、结果进 last_response、

@@ -94,7 +94,7 @@ class ExecutionContext:
         self.domains: list[list[str]] = [list(x) for x in (domains or [])]
         self.http_options: dict[str, Any] = dict(http_options or {})
         self.env_scripts: dict[str, Any] = dict(env_scripts or {})
-        # D395 环境高级层（对齐 MeterSphere）：双超时 / 全局认证 / 全局断言提取 /
+        # D397 环境高级层（对齐 MeterSphere）：双超时 / 全局认证 / 全局断言提取 /
         # 证书 / 数据库 / TCP。缺省值逐字等于本功能上线前：不配 = 不用，不改变旧路径。
         self.timeouts: dict[str, int] = dict(timeouts or {})
         self.env_auth: dict[str, Any] = dict(env_auth or {})

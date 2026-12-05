@@ -32,5 +32,9 @@ export default defineConfig({
     // 这不是把闸门拧松：断言一条没动，超时不是断言、是**卡死探测器**——真死循环照样红，
     // 只是从 5s 报变成 20s 报（全套本就 ~110s，换得值）。20000 = 最差实测 5.9s 的三倍余量。
     testTimeout: 20000,
+    // 收尾：关掉 antd 的 message/notification/Modal 定时器（见 src/test.setup.ts）。
+    // 不设这一条时，jsdom 拆掉后仍有一次 notice 的关闭回调在排队，vitest 记成
+    // Unhandled Error → 2750 条断言全绿但退出码 1。
+    setupFiles: ["./src/test.setup.ts"],
   },
 });

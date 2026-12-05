@@ -73,6 +73,8 @@ SCHEDULE_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(ScheduleTask.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(ScheduleTask.updated_at, "time", "更新时间", nullable=False),
     },
+    # cron 表达式不进去：没人按 "0 3 * * *" 找任务。
+    keyword_fields=("name",),
 )
 register(SCHEDULE_LIST_FILTER)
 

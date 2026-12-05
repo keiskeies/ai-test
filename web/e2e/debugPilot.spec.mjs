@@ -66,10 +66,11 @@ test("① 草稿调试真吃 500：出口出现，草稿带真状态码/断言�
   await expect(btn).toHaveText("让 Pilot 分析"); // DebugPanel.tsx:45
   await btn.click();
 
-  await expect(page).toHaveURL(/#\/bench$/);
+  await expect(page).toHaveURL(/#\/api/); // 2026-12-04：递草稿不跳页，人还站在接口页
+  await expect(page.getByTestId("pilot-window")).toBeVisible(); // Pilot 就地亮窗
   await expect(page.getByTestId("bench-status")).toHaveText("未开始"); // 落地瞬间仍是初值：自动发的构建这里已是「运行中」
   await expect(page.getByTestId("bench")).toBeVisible();
-  await page.getByTestId("bench-start").click(); // 未武装时输入区不在 DOM（bench.tsx:291 空态）
+  await page.getByTestId("bench-start").click(); // 未武装时输入区不在 DOM（PilotPanel 的 armed 门）
   const input = page.getByTestId("bench-input");
   await expect(input).toBeVisible();
 
@@ -119,7 +120,8 @@ test("③ 请求根本没发出去（端口没人听）：出口给，草稿说�
   const btn = panel.getByTestId("debug-ask-pilot");
   await expect(btn).toBeVisible(); // !ok 也是失败现场：蓝图的主场景
   await btn.click();
-  await expect(page).toHaveURL(/#\/bench$/);
+  await expect(page).toHaveURL(/#\/api/); // 不跳页（2026-12-04 悬浮窗改版）
+  await expect(page.getByTestId("pilot-window")).toBeVisible();
   await page.getByTestId("bench-start").click();
   const draft = await page.getByTestId("bench-input").inputValue();
   expect(draft).toContain("请求本身失败（没拿到响应）"); // debugPilot.ts:69

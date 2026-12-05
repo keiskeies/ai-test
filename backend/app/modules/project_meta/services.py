@@ -82,6 +82,8 @@ CUSTOM_FIELD_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(ProjectCustomField.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(ProjectCustomField.updated_at, "time", "更新时间", nullable=False),
     },
+    # field_key 是给接口/脚本用的英文标识，不是人找字段时敲的东西。
+    keyword_fields=("name", "description"),
 )
 register(CUSTOM_FIELD_LIST_FILTER)
 

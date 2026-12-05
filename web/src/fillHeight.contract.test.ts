@@ -175,6 +175,10 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     assertRule(".tp-content > *", /flex:\s*1 1 auto/, "页根没吃满页框");
     assertRule(".tp-content > *", /min-height:\s*0/, "页根不放开最小高度就收不到页框里");
     assertRule(".tp-content > *", /scrollbar-gutter:\s*stable/, "滚动条槽不常驻，换页时宽度会跳 10px");
+    // 槽常驻但不能露在正文右缘：负 margin 把它推回 .tp-content 的 padding，
+    // 否则无滚动条的页右侧白吃 10px，左右 padding 变 24/34（业主截图实测）。
+    assertRule(".tp-content > *", /margin-right:\s*calc\(-1 \* var\(--tp-metric-scrollbar-w\)\)/,
+      "滚动槽露在正文右缘，左右页边距不对称");
     // 满高页自己的 calc 必须交回 flex：两套高度算法在缩放/窄窗下会差 1~2px，
     // 表现是「明明没内容却有一根假滚动条」。
     assertRule(".tp-content > .tp-fill-stack", /height:\s*auto/, "满高页还在自己算高度");

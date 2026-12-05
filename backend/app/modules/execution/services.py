@@ -58,6 +58,8 @@ RUN_LIST_FILTER = ListViewFilter(
         "started_at": FieldDecl(RunRecord.started_at, "time", "开始时间"),
         "finished_at": FieldDecl(RunRecord.finished_at, "time", "结束时间"),
     },
+    # 错误信息是堆栈正文，搜它命中一片无关行；只搜对象名与环境名。
+    keyword_fields=("subject_name", "env_name"),
 )
 register(RUN_LIST_FILTER)
 

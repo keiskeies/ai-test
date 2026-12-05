@@ -330,11 +330,12 @@ class PlanLinkSortOut(BaseModel):
 
 
 class PlanLinkBatchDeleteIn(BaseModel):
-    """D206：批量取消关联（全有或全无：任一 link 不在本计划 → 404，一行都不删）。"""
+    """D206：批量取消关联（全有或全无：任一 link 不在本计划 → 404，一行都不删）。
+    D398：上限 500 与前端「选择所有数据」同尺。"""
 
     project_id: str
     plan_id: str
-    link_ids: list[str] = Field(min_length=1, max_length=200)
+    link_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class PlanLinkBatchDeleteOut(BaseModel):

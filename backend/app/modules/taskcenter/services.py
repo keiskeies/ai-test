@@ -83,6 +83,8 @@ TASK_LIST_FILTER = ListViewFilter(
         "started_at": FieldDecl(RUN.c.started_at, "time", "开始时间"),
         "finished_at": FieldDecl(RUN.c.finished_at, "time", "结束时间"),
     },
+    # 本页前端用的是 payload.keyword（名称 + run id），这里保持同一片语义：名称 + 环境。
+    keyword_fields=("subject_name", "env_name"),
 )
 register(TASK_LIST_FILTER)
 

@@ -1,4 +1,4 @@
-"""SQL 执行器单测：URL 构造、参数化约定、结果值转换、驱动缺失错误（D395）。"""
+"""SQL 执行器单测：URL 构造、参数化约定、结果值转换、驱动缺失错误（D397）。"""
 from __future__ import annotations
 
 import datetime as dt
@@ -98,6 +98,56 @@ async def test_error_message_scrubs_password(monkeypatch):
         raise ValueError("connect failed with password p@ss/word")
 
     monkeypatch.setattr(sql_exec, "create_async_engine", boom)
+    with pytest.raises(SqlExecError) as ei:
+        await execute_sql(_cfg("mysql"), "select 1")
+    assert "p@ss/word" not in str(ei.value)
+    assert "***" in str(ei.value)
+
+
+@pytest.mark.asyncio
+async def test_connect_phase_error_maps_to_sql_exec_error(monkeypatch):
+    """连接阶段（engine.connect()）的原始驱动异常须折算成 SqlExecError。
+
+    真实事故：容器刚起、端口已开但服务未就绪时，asyncpg 抛裸 ConnectionError，
+    不在内层 SQLAlchemyError 捕获范围内，会直接炸穿整个场景。
+    """
+
+    class _Conn:
+        async def __aenter__(self):
+            raise ConnectionError("unexpected connection_lost() call")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        async def dispose(self):
+            return None
+
+    monkeypatch.setattr(sql_exec, "create_async_engine", lambda *a, **k: _Engine())
+    with pytest.raises(SqlExecError, match="数据库连接/执行失败"):
+        await execute_sql(_cfg("postgresql"), "select 1")
+
+
+@pytest.mark.asyncio
+async def test_connect_phase_error_scrubs_password(monkeypatch):
+    class _Conn:
+        async def __aenter__(self):
+            raise ConnectionError("auth failed for password p@ss/word")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        async def dispose(self):
+            return None
+
+    monkeypatch.setattr(sql_exec, "create_async_engine", lambda *a, **k: _Engine())
     with pytest.raises(SqlExecError) as ei:
         await execute_sql(_cfg("mysql"), "select 1")
     assert "p@ss/word" not in str(ei.value)

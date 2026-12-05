@@ -1,10 +1,10 @@
-"""环境级全局认证 / 全局断言 / 全局提取 / 双超时（D395）。
+"""环境级全局认证 / 全局断言 / 全局提取 / 双超时（D397）。
 
 钉住的事实：
 - 环境 auth 默认生效；请求自带 auth（含显式 none）优先。
 - 环境断言对每次响应求值、行带 scope=env、失败判 fail；环境断言失败时误报规则不得免罪。
 - 环境提取写回 result.extracted；环境级先、请求/用例级后（同名后者覆盖）。
-- D395 双超时映射到 httpx.Timeout(connect/read)；缺省回退旧 timeout_ms。
+- D397 双超时映射到 httpx.Timeout(connect/read)；缺省回退旧 timeout_ms。
 """
 from __future__ import annotations
 

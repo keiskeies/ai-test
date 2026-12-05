@@ -1,18 +1,18 @@
-﻿"""api_definition @service 四件套（金线全形：HTTP+工具+权限+审计）。"""
+"""api_definition @service 四件套（金线全形：HTTP+工具+权限+审计）。"""
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.sql import column, table
 
 from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
-from app.modules.api_test import schemas
+from app.modules.api_test import protocol_schemas, schemas
 from app.modules.api_test.domains import module_chain
 from app.modules.api_test.models import (
     ApiCase,
@@ -23,6 +23,7 @@ from app.modules.api_test.models import (
 )
 from app.modules.api_test.module_services import _mod
 from app.modules.execution.core import run_api
+from app.modules.execution.protocols import run_protocol
 from app.modules.execution.services import save_run
 from app.shared.assertions import ResponseView, evaluate
 from app.shared.env_domains import DomainMissing, apply_domain
@@ -38,6 +39,7 @@ from app.shared.fake_error import (
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.protocol_specs import ProtocolSpecError, derive_identity, normalize_protocol, require_enabled
 from app.shared.tags import join_tags, split_tags
 from app.shared.tls_material import TlsMaterialError, build_client_ssl_context
 from app.shared.vars import MissingVar, merge_vars
@@ -61,12 +63,17 @@ API_LIST_FILTER = ListViewFilter(
         # method/status 在库里 NOT NULL：FieldDecl 因此自动拿不到「为空/不为空」，
         # 非空列上摆「为空」是点了没反应的假筛选项。
         "method": FieldDecl(ApiDefinition.method, "enum", "请求方法", nullable=False),
+        # D399：协议筛选（enum 的值表由前端从 /api-protocols 取，与后端同一份常量）
+        "protocol": FieldDecl(ApiDefinition.protocol, "enum", "协议", nullable=False),
         "status": FieldDecl(ApiDefinition.status, "enum", "定义状态", nullable=False),
         "module_id": FieldDecl(ApiDefinition.module_id, "id", "所属模块"),
         "owner_id": FieldDecl(ApiDefinition.owner_id, "id", "负责人"),
         "created_at": FieldDecl(ApiDefinition.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(ApiDefinition.updated_at, "time", "更新时间", nullable=False),
     },
+    # 快捷搜索只打名称与路径（本页实际走的是 payload.keyword，同样是这几列 + tags）。
+    # 说明/描述不进：它是自由文本，搜出来的命中率低、噪声大。
+    keyword_fields=("name", "path"),
 )
 register(API_LIST_FILTER)
 
@@ -105,7 +112,8 @@ def _produced(e: ApiDefinition) -> list[schemas.ProducedRef]:
 def _out(e: ApiDefinition, produced: bool = False, owner_name: str | None = None,
          version_name: str | None = None) -> schemas.ApiDefOut:
     return schemas.ApiDefOut(
-        id=e.id, project_id=e.project_id, module_id=e.module_id, name=e.name, method=e.method, path=e.path,
+        id=e.id, project_id=e.project_id, module_id=e.module_id, name=e.name, protocol=e.protocol,
+        method=e.method, path=e.path,
         request=e.request, status=e.status, version=e.version,
         owner_id=e.owner_id, owner_name=owner_name, project_public=e.project_public,
         description=e.description, tags=split_tags(e.tags),
@@ -138,6 +146,43 @@ def _norm_method(m: str) -> str:
     return m
 
 
+def _write_protocol(value: str | None) -> str:
+    """写入口的协议归一：非法值/未上线协议都是 422 人话（不落一个跑不了的库行）。"""
+    try:
+        protocol = normalize_protocol(value)
+        require_enabled(protocol)
+    except ProtocolSpecError as exc:
+        raise ApiError("validation_failed", str(exc), 422, {"protocol": value}) from exc
+    return protocol
+
+
+def _validation_text(exc: Exception) -> str:
+    """Pydantic 的 loc/msg 压成一句人话；非 Pydantic 异常原样带出。"""
+    if isinstance(exc, ValidationError):
+        parts = []
+        for err in exc.errors():
+            loc = ".".join(str(p) for p in err.get("loc", ()))
+            parts.append((loc + "：" if loc else "") + str(err.get("msg", "")))
+        return "；".join(parts) or str(exc)
+    return str(exc)
+
+
+def _normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    try:
+        return protocol_schemas.normalize_request(protocol, raw)
+    except ValueError as exc:
+        raise ApiError("validation_failed", "请求配置不合法：" + _validation_text(exc), 422,
+                       {"protocol": protocol}) from exc
+
+
+def _identity(protocol: str, request: dict[str, Any] | None) -> tuple[str, str]:
+    """非 HTTP 的展示投影；缺关键配置（没有 host/数据源）时 422，不造空投影行。"""
+    try:
+        return derive_identity(protocol, request)
+    except ProtocolSpecError as exc:
+        raise ApiError("validation_failed", str(exc), 422, {"protocol": protocol}) from exc
+
+
 @service(
     perm="api:def:create",
     effect="write",
@@ -156,11 +201,22 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
     if dup is not None:
         msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
         raise ApiError("conflict", msg, 409, {"name": payload.name})
-    method = _norm_method(payload.method)
-    req = payload.request.model_dump(exclude_none=True) if payload.request else None
+    protocol = _write_protocol(payload.protocol)
+    if protocol == "http":
+        method = _norm_method(payload.method)
+        path = payload.path
+        req = _normalize_request(protocol, payload.request)
+    else:
+        # 非 HTTP 不支持草稿：没有请求配置就没有可展示/可执行的接口。
+        if payload.request is None:
+            raise ApiError("validation_failed", "非 HTTP 接口必须填写请求配置（不支持草稿）", 422,
+                           {"protocol": protocol})
+        req = _normalize_request(protocol, payload.request)
+        # method/path 是后端派生投影：客户端传来的值不参与（TCP→host:port，SQL→数据源）
+        method, path = _identity(protocol, req)
     e = ApiDefinition(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
-                      method=method, path=payload.path, request=req,
-                      status="complete" if payload.request else "draft",
+                      protocol=protocol, method=method, path=path, request=req,
+                      status="complete" if req else "draft",
                       owner_id=ctx.user_id, project_public=payload.project_public,
                       version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
                       description=payload.description, tags=join_tags(payload.tags))
@@ -197,11 +253,11 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
     # - module_ids：前端把「选中节点 + 全部子孙」（MS 语义：点模块看整棵子树，owner 裁定
     #   推翻 T23/R120 的直属旧口径）算好后发来。None = 不加这一路；[] = `IN (NULL)`，
     #   对任何行都不成立——**含 module_id 为 NULL 的未分类行**，空集就是空集。
-    # - keyword：name/path/tags 三列的 OR 包含，`self_group()` 自己把 OR 关进括号（与
-    #   filters.build_conditions 同一条纪律：单独 compile 的 or_ 不带括号，括号必须是
-    #   我们能自己钉住的性质）。转义复用 filters._like + ESCAPE '\`：用户敲的 %/_ 是字面量。
-    #   **只匹配这三列**：MS 还匹配 num，本库的 api_definition 没有编号列
-    #   （列集见 models.py 的 ApiDefinition），不为此造列。tags 自 D282 起是真列。
+    # - keyword：name/path/tags/description 四列的 OR 包含，`self_group()` 自己把 OR 关进
+    #   括号（与 filters.build_conditions 同一条纪律：单独 compile 的 or_ 不带括号，括号必须
+    #   是我们能自己钉住的性质）。转义复用 filters._like + ESCAPE '\`：用户敲的 %/_ 是字面量。
+    #   **没有「编号」列可搜**：MS 匹配的 num 在本库的 api_definition 里不存在
+    #   （列集见 models.py），而 id 是 36 位 uuid——按它做子串搜索只会搜出零行，不造这个假能力。
     clauses: list[Any] = [
         ApiDefinition.project_id == payload.project_id, visible_clause(ApiDefinition, ctx),
         ApiDefinition.status == "recycled" if payload.recycled else ApiDefinition.status != "recycled",
@@ -215,6 +271,7 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
             ApiDefinition.name.like(f"%{_like(kw)}%", escape="\\"),
             ApiDefinition.path.like(f"%{_like(kw)}%", escape="\\"),
             ApiDefinition.tags.like(f"%{_like(kw)}%", escape="\\"),
+            ApiDefinition.description.like(f"%{_like(kw)}%", escape="\\"),
         ).self_group())
     # D286：标签精确筛选（FIND_IN_SET，不是 LIKE——「bug1」不被「bug」命中）；
     # 全空白 = 不过滤。与 keyword 并行 AND：关键字是「找一找」，tag 是「就这一档」。
@@ -223,6 +280,13 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
     # D295：版本筛选（None = 全部版本，含未绑版本的存量行）
     if payload.version_id:
         clauses.append(ApiDefinition.version_id == payload.version_id)
+    # D399：协议筛选（None = 全部协议）。只做词表校验，不要求 enabled——
+    # 筛一个未上线协议得到空列表是诚实的，拒绝筛选反而是假限制。
+    if payload.protocol:
+        try:
+            clauses.append(ApiDefinition.protocol == normalize_protocol(payload.protocol))
+        except ProtocolSpecError as exc:
+            raise ApiError("validation_failed", str(exc), 422, {"protocol": payload.protocol}) from exc
     # D333：只看我关注的（视图轴）。子查询按 (user, project) 收，所以「我在 A 项目关注的」
     # 不会漏进 B 项目的列表——project_id 冗余列在这条 SQL 上就是干这个的。
     if payload.followed_by_me:
@@ -480,11 +544,23 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
                        {"current_version": e.version, "your_version": payload.version})
     if payload.name is not None:
         e.name = payload.name
-    if payload.path is not None:
+    # D399：协议创建后不可改（改协议 = 换一种资产，请新建）；显式传同值不算冲突。
+    if payload.protocol is not None:
+        wanted = _write_protocol(payload.protocol)
+        if wanted != e.protocol:
+            raise ApiError("conflict", "协议创建后不可修改（请新建接口）", 409,
+                           {"protocol": e.protocol, "requested": wanted})
+    # 非 HTTP 的 path 是后端派生投影：客户端传值不参与（HTTP 路径照旧可改）
+    if payload.path is not None and e.protocol == "http":
         e.path = payload.path
     if payload.request is not None:
-        e.request = payload.request.model_dump(exclude_none=True)
-        e.method = payload.request.method
+        req = _normalize_request(e.protocol, payload.request)
+        assert req is not None  # raw 非 None ⇒ normalize 必给 dict
+        e.request = req
+        if e.protocol == "http":
+            e.method = req["method"]
+        else:
+            e.method, e.path = _identity(e.protocol, req)
         e.status = "complete"
     if payload.module_id is not None:
         e.module_id = payload.module_id
@@ -1000,7 +1076,7 @@ async def _fake_error_rules(ctx, project_id: str, env: dict) -> list:
 
 
 def _apply_env_timeouts(req: dict, env: dict, explicit: bool) -> None:
-    """D395：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。"""
+    """D397：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。"""
     if explicit:
         return
     timeouts = env.get("timeouts") or {}
@@ -1010,13 +1086,41 @@ def _apply_env_timeouts(req: dict, env: dict, explicit: bool) -> None:
         req["timeout_ms"] = env["timeout_ms"]
 
 
+async def _run_protocol_request(req: dict, *, protocol: str, env: dict,
+                                variables: dict[str, str], extractors: list | None):
+    """非 HTTP 的请求形状（D399）：域名/请求头/环境脚本/误报免罪都是 HTTP 钩子，不套用；
+    保留环境级提取器与环境断言，顺序与 HTTP 相同（提取先、环境断言后）。"""
+    result = await run_protocol(protocol, req, variables=variables,
+                                databases=env.get("databases") or [],
+                                tcp_options=env.get("tcp") or {})
+    extract_vars: dict[str, str] = {}
+    all_extractors = list(env.get("extractors") or []) + list(extractors or [])
+    if result.ok and all_extractors:
+        extract_vars = apply_extractors(result, all_extractors)
+    env_assertions = list(env.get("assertions") or [])
+    if result.ok and env_assertions:
+        assert result.status is not None
+        view = ResponseView(status=result.status, headers=result.headers,
+                            body_text=result.body_text, elapsed_ms=result.elapsed_ms)
+        env_rows = evaluate(env_assertions, view, variables={**variables, **extract_vars})
+        for row in env_rows:
+            row["scope"] = "env"
+        result.assertions = list(result.assertions or []) + env_rows
+    # 快照用执行核真正发出去的那一份（渲染后、去掉断言），与 HTTP 的报告口径一致
+    snapshot = dict(result.sent_request or req)
+    return result, snapshot, {**variables, **extract_vars}
+
+
 async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
                            chain: list[str], transport, fe_rules: list | None = None,
-                           extractors: list | None = None):
+                           extractors: list | None = None, protocol: str = "http"):
     """环境层 → 一次真实请求（域名 / 前置脚本 / HTTP 配置 / 后置脚本 / 用例提取器）。
 
     这一处是「单接口调试」与「用例运行」共用的唯一执行形状：两套各写一遍的话，
     域名或脚本在一条路上生效、另一条路上不生效，报告会给出两种自相矛盾的结论。
+
+    D399：`protocol != "http"` 时走 `_run_protocol_request`——非 HTTP 没有域名/请求头/
+    环境前后置脚本/误报这些 HTTP 概念，只保留环境变量、提取器、环境断言与超时配置。
 
     失败口径：
     - 相对路径但没有域名 → 422（配置缺失，明确说哪一层没配）；
@@ -1037,12 +1141,15 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
       它读的是 status/headers/body_text 三个原始字段，后置脚本改不到（脚本只写变量），
       所以提前一步不改变提取依据。
     """
+    if protocol != "http":
+        return await _run_protocol_request(req, protocol=protocol, env=env,
+                                           variables=variables, extractors=extractors)
     try:
         req["url"] = apply_domain(req.get("url") or "", env.get("domains"), chain)
     except DomainMissing as e:
         raise ApiError("validation_error", str(e), 422) from e
     http_opts = env.get("http") or {}
-    # D395：环境证书配置（mTLS / 自定义 CA）→ SSLContext；没有配时保持 None，旧行为不变。
+    # D397：环境证书配置（mTLS / 自定义 CA）→ SSLContext；没有配时保持 None，旧行为不变。
     ssl_ctx = None
     cert_material = env.get("certificate") or {}
     if cert_material.get("cert_pem") or cert_material.get("ca_pem"):
@@ -1078,7 +1185,7 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
     result = await run_api(req, variables=variables, transport=effective_transport,
                            http_options=http_opts, env_auth=env.get("auth") or None,
                            ssl_context=ssl_ctx)
-    # 提取器（D356 + D395 环境级）：网络失败时不作用——没有响应就没有「从响应里取」，而
+    # 提取器（D356 + D397 环境级）：网络失败时不作用——没有响应就没有「从响应里取」，而
     # ok=False 已经把这次执行判负了，再补一条「提取失败」只会把「靶场没起」说成「提取器写错」。
     #
     # **位置关键：必须在误报判定之前。** `decide(passed=result.passed())` 读的正是
@@ -1094,7 +1201,7 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
     all_extractors = list(env.get("extractors") or []) + list(extractors or [])
     if result.ok and all_extractors:
         extract_vars = apply_extractors(result, all_extractors)
-    # D395：环境级全局断言，对每次响应求值；失败使本次执行判 fail（不是 error），
+    # D397：环境级全局断言，对每次响应求值；失败使本次执行判 fail（不是 error），
     # 且不让误报规则把环境配置错误免罪。
     env_assert_failed = False
     env_assertions = list(env.get("assertions") or [])
@@ -1160,9 +1267,12 @@ async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
     defn = await ctx.db.get(_AD, cs.definition_id)
     if defn is None or defn.status == "recycled":
         raise ApiError("not_found", "用例所属接口在回收站", 404, {"case_id": cs.id})
+    protocol = getattr(defn, "protocol", "http") or "http"
     eff = merge_request(defn, cs)
     if eff is None:
-        raise ApiError("validation_failed", "用例不可执行：定义无请求对象且用例未覆盖 url", 422)
+        raise ApiError("validation_failed",
+                       "用例不可执行：定义无请求对象且用例未覆盖 url" if protocol == "http"
+                       else "用例不可执行：接口定义缺少请求配置", 422)
     req = eff
     explicit_timeout = "timeout_ms" in req
     dataset_row: dict[str, str] = {}
@@ -1173,21 +1283,27 @@ async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
             dataset_row = {str(k): str(v) for k, v in zip(ds.columns, ds.rows[0], strict=False)}
     env = await _resolve_via_registry(ctx, project_id, env_id)
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, extra_vars or {})
-    # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
-    own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
-    own_keys = {k.lower() for k, _v in own}
-    req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
-    _apply_env_timeouts(req, env, explicit_timeout)
-    transport = _transport_factory() if _transport_factory else None
-    chain = await module_chain(ctx.db, project_id, defn.module_id)
-    fe_rules = await _fake_error_rules(ctx, project_id, env)
+    if protocol == "http":
+        # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
+        own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
+        own_keys = {k.lower() for k, _v in own}
+        req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
+        _apply_env_timeouts(req, env, explicit_timeout)
+        transport = _transport_factory() if _transport_factory else None
+        chain = await module_chain(ctx.db, project_id, defn.module_id)
+        fe_rules = await _fake_error_rules(ctx, project_id, env)
+    else:
+        # D399：非 HTTP 不套域名/环境头/环境超时，也不参与误报免罪（没有 HTTP 响应主体）
+        transport = None
+        chain = []
+        fe_rules = None
     try:
         # 第三值是**终态变量表**（含 D356 提取器取到的值）。单用例这条路上没有「下一步」
         # 可喂，所以这里刻意丢弃——提取结论的消费点是 result.extracted 与断言表证据行
         # （报告回显），场景那条路（腿 B）才把变量回传给 ctx.vars。
         result, req, _vars = await _run_env_request(
             req, env=env, variables=variables, chain=chain, transport=transport,
-            fe_rules=fe_rules, extractors=list(cs.extractors or []))
+            fe_rules=fe_rules, extractors=list(cs.extractors or []), protocol=protocol)
     except MissingVar as e:
         raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
     except ValueError as e:
@@ -1218,9 +1334,11 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
         assert_row_visible(e, ctx, what="接口定义不存在")
         if e.status == "recycled":
             raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": e.id})
+        protocol = getattr(e, "protocol", "http") or "http"
         req = dict(e.request or {})
-        req.setdefault("method", e.method)
-        req.setdefault("url", e.path)
+        if protocol == "http":
+            req.setdefault("method", e.method)
+            req.setdefault("url", e.path)
         explicit_timeout = True  # 定义内 request 已含显式 timeout 默认值
         subject_type, subject_id, subject_name = "api_definition", e.id, e.name
         chain = await module_chain(ctx.db, payload.project_id, e.module_id)
@@ -1245,10 +1363,12 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
                                 env_name=env_name, run_status=rec.status,
                                 fake_error=result.fake_error, extracted=result.extracted)
     else:
-        ro = payload.request
-        assert ro is not None
-        req = ro.model_dump(exclude_none=True)
-        explicit_timeout = "timeout_ms" in (ro.model_fields_set or set())
+        protocol = _write_protocol(payload.protocol)
+        raw = payload.request
+        assert raw is not None
+        # D399：inline 请求按 protocol 校验（HTTP 仍是 RequestObject，形状不变）
+        req = _normalize_request(protocol, raw) or {}
+        explicit_timeout = "timeout_ms" in raw
         subject_type, subject_id, subject_name = "inline", "inline", "临时请求"
         # 临时请求没有自己的模块；若归属到某个定义（草稿调试）就借它的模块链取域名
         chain = []
@@ -1258,23 +1378,33 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             assert_row_visible(owner, ctx, what="接口定义不存在")
             if owner.status == "recycled":
                 raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": owner.id})
+            owner_protocol = getattr(owner, "protocol", "http") or "http"
+            if owner_protocol != protocol:
+                # 草稿调试不能偷偷换协议：跑出来的结果仍要归到该接口名下，协议必须一致
+                raise ApiError("validation_failed", "草稿请求的协议与接口定义的协议不一致", 422,
+                               {"protocol": protocol, "definition_protocol": owner_protocol})
             subject_type, subject_id, subject_name = "api_definition", owner.id, owner.name
             chain = await module_chain(ctx.db, payload.project_id, owner.module_id)
     env = await _resolve_via_registry(ctx, payload.project_id, payload.env_id)
     # 变量分层：全局⊕环境（env_resolve 已合并）→ 调试临时覆盖（§7.5 最高优先级）
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
-    # 请求头：环境层为底，请求自身同名（大小写不敏感）覆盖
-    # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
-    own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
-    own_keys = {k.lower() for k, _v in own}
-    req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
-    _apply_env_timeouts(req, env, explicit_timeout)
-    transport = _transport_factory() if _transport_factory else None
-    fe_rules = await _fake_error_rules(ctx, payload.project_id, env)
+    if protocol == "http":
+        # 请求头：环境层为底，请求自身同名（大小写不敏感）覆盖
+        # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
+        own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
+        own_keys = {k.lower() for k, _v in own}
+        req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
+        _apply_env_timeouts(req, env, explicit_timeout)
+        transport = _transport_factory() if _transport_factory else None
+        fe_rules = await _fake_error_rules(ctx, payload.project_id, env)
+    else:
+        # D399：非 HTTP 不套域名/环境头/环境超时/误报（那些是 HTTP 请求的钩子）
+        transport = None
+        fe_rules = None
     try:
         result, req, _vars = await _run_env_request(
             req, env=env, variables=variables, chain=chain, transport=transport,
-            fe_rules=fe_rules)
+            fe_rules=fe_rules, protocol=protocol)
     except MissingVar as e:
         raise ApiError("validation_error", "缺少变量：" + e.name, 422, {"var": e.name}) from e
     except ValueError as e:

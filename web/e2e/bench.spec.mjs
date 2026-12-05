@@ -1,5 +1,8 @@
 // T15 试验台：发消息 → 事件卡按序 → 工具卡展开 → USAGE → 终态；ASK 挂起可中断。
+// 2026-12-04：Pilot 改成全局悬浮窗，本文件的 `page.goto("/#/bench")` 换成点悬浮球开窗
+// （openPilot）——窗口未开时是 display:none，DOM 一直在但 Playwright 看不见，必须先点开。
 import { test, expect } from "@playwright/test";
+import { openPilot } from "./helpers.mjs";
 
 const uniq = Date.now().toString(36);
 
@@ -16,10 +19,10 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   await page.getByTestId("project-name").press("Enter");
   await expect(page.getByTestId("project-list").getByText("bench项目-" + uniq, { exact: true })).toBeVisible();
 
-  await page.goto("/#/bench");
+  await openPilot(page);
   await expect(page.getByTestId("bench")).toBeVisible();
 
-  // 项目跟随顶栏（工作台「新建项目」已把新项目置为当前），本页不再有第二个项目下拉。
+  // 项目跟随顶栏（工作台「新建项目」已把新项目置为当前），窗口里不再有第二个项目下拉。
   await expect(page.getByTestId("bench-project-hint")).toBeVisible();
   await expect(page.getByTestId("bench-start")).toBeEnabled();
   await page.getByTestId("bench-start").click();
@@ -64,7 +67,7 @@ test("ASK 模式写工具 → 审批卡挂起 → 中断恢复空闲", async ({ 
   await page.getByTestId("project-name").fill("benchASK-" + uniq);
   await page.getByTestId("project-name").press("Enter");
   await expect(page.getByTestId("project-list").getByText("benchASK-" + uniq, { exact: true })).toBeVisible();
-  await page.goto("/#/bench");
+  await openPilot(page);
   await expect(page.getByTestId("bench-start")).toBeEnabled();
   await page.getByTestId("bench-start").click();
   // 切 ASK（默认已是 ASK 也无妨）

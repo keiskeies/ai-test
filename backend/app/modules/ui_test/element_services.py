@@ -58,6 +58,8 @@ UI_ELEMENT_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(UiElement.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(UiElement.updated_at, "time", "更新时间", nullable=False),
     },
+    # 只搜元素名。定位表达式与备注是给编辑器看的，不是「找东西」的入口。
+    keyword_fields=("name",),
 )
 register(UI_ELEMENT_LIST_FILTER)
 

@@ -1,4 +1,4 @@
-"""TCP 执行器单测：三种 read_mode、超时、零字节、复用/关闭、编码（D395）。"""
+"""TCP 执行器单测：三种 read_mode、超时、零字节、复用/关闭、编码（D397）。"""
 from __future__ import annotations
 
 import asyncio

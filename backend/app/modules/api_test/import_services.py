@@ -111,7 +111,10 @@ async def api_import_preview(payload: schemas.ImportPreviewIn, ctx) -> ServiceRe
     outcome = _PARSERS[payload.source](text)
     rows = (
         await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
-                                                          ApiDefinition.status != "recycled"))
+                                                          ApiDefinition.status != "recycled",
+                                                          # D399：导入只处理 HTTP；非 HTTP 的派生物
+                                                          # （如 host:port）不能撞 HTTP 的 method+path 键
+                                                          ApiDefinition.protocol == "http"))
     ).scalars().all()
     existing = {_key(d.method, d.path): d.id for d in rows}
     items: list[schemas.ImportPreviewItem] = []
@@ -150,7 +153,9 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
     rows = (
         await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id))
     ).scalars().all()
-    by_key = {_key(d.method, d.path): d for d in rows if d.status != "recycled"}
+    by_key = {_key(d.method, d.path): d for d in rows
+              if d.status != "recycled" and (getattr(d, "protocol", "http") or "http") == "http"}
+    by_id = {d.id: d for d in rows}
     by_id = {d.id: d for d in rows}
     name_taken = {d.name for d in rows}  # 唯一约束含回收站行，占名一并算
 
@@ -163,6 +168,11 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
             planned.append((item, None, True))
             continue
         target = by_id.get(item.definition_id) if item.definition_id else by_key.get(_key(item.method, item.path))
+        if target is not None and (getattr(target, "protocol", "http") or "http") != "http":
+            # 按 id 点名了一个非 HTTP 接口：导入的请求对象是 §7.1 HTTP 形状，覆盖它会写坏请求
+            failures.append(schemas.ImportFailure(
+                name=item.name, reason="该接口不是 HTTP 协议，导入/同步只处理 HTTP 接口"))
+            continue
         try:
             req = _validate_request(item.request)
         except Exception as e:  # noqa: BLE001 —— 逐条人话原因，绝不 500
@@ -195,6 +205,7 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
                 # 无版本孤儿，「全部版本」筛选对这些行等于没有——下拉里明明有 v1.0.0，
                 # 选它却一条都筛不出来。覆盖既有接口不动版本（同编辑口径：导入不是搬迁）。
                 new_def = ApiDefinition(project_id=payload.project_id, name=item.name,
+                                        protocol="http",
                                         method=item.method.upper(), path=item.path, request=item.request,
                                         module_id=payload.module_id,
                                         version_id=await resolve_version_id(

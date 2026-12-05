@@ -252,6 +252,9 @@ export const metrics = {
   pagePad: 24,
   // 32 是工具型后台的通行控件高（原 30 与 13px 表格正文成比例，但按钮偏薄、点按框太小）。
   controlH: 32,
+  // 细滚动条的轨道宽：scrollbar-gutter:stable 常驻的槽等宽。页根用负 margin 把槽推回
+  // .tp-content 的 padding 区，正文左右仍是同一个 pagePad，右缘不再多出一条空白。
+  scrollbarW: 10,
   /**
    * 主从页的左栏宽与列间距（2026-12-04 模块分隔审计）。
    *

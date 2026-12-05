@@ -12,20 +12,21 @@ from app.core.errors import ApiError, Page, paginate
 from app.core.service import ServiceResult, ensure_project_access, service, trigger_from_entry
 from app.core.versioning import assert_version, default_version_id, resolve_version_id
 from app.core.versioning import version_names as api_version_names
-from app.modules.api_test import schemas
+from app.modules.api_test import protocol_schemas, schemas
 from app.modules.api_test.domains import module_chain
 from app.modules.api_test.models import ApiCase, ApiCaseFollower, ApiDefinition, DataSet
 from app.modules.execution.services import save_run
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.protocol_specs import OVERLAY_KEYS as PROTOCOL_OVERLAY_KEYS
 from app.shared.visibility import assert_row_visible, visible_clause
 
 if TYPE_CHECKING:  # 只给类型检查器看：运行期不需要，也别把 db 层拉进依赖图
     from sqlalchemy.ext.asyncio import AsyncSession
 
 # 覆盖层可触及的请求键（§7.5：整键替换，不做深合并）
-# 单一口径来自 schemas：合并、校验、取消覆盖三处必须看到同一份键名
-OVERLAY_KEYS = schemas.OVERLAY_KEYS
+# D399 起按定义协议分表：HTTP 一行与旧 OVERLAY_KEYS 逐字相同，TCP/SQL 各自的键表
+# 登记在 shared/protocol_specs；合并、校验、取消覆盖三处读同一份。
 
 # D223：数据集列表的可筛面（D47-a 三件套铺到数据集页）。白名单只收 `data_set` 上真实
 # 存在的列：name / created_at / updated_at。刻意不进的四项：
@@ -48,18 +49,24 @@ register(DATASET_LIST_FILTER)
 
 def merge_request(defn: ApiDefinition, case: ApiCase | None) -> dict | None:
     """定义 request ← 用例覆盖层按键替换；断言 = 定义断言 + 用例断言（追加）。
-    返回 None 表示不可执行（定义是草稿且用例未覆盖 url）。"""
+    返回 None 表示不可执行（HTTP 定义为草稿且用例未覆盖 url；非 HTTP 定义不允许草稿）。"""
+    protocol = getattr(defn, "protocol", "http") or "http"
     base = dict(defn.request) if defn.request else None
     if base is None:
+        if protocol != "http":
+            return None
         if case is None or not (case.request or {}).get("url"):
             return None
         base = {}
     if case is not None and case.request:
+        allowed = PROTOCOL_OVERLAY_KEYS.get(protocol, ())
         for k, v in case.request.items():
-            if k in OVERLAY_KEYS and v is not None:
+            if k in allowed and v is not None:
                 base[k] = v
-    base.setdefault("method", defn.method)
-    base.setdefault("url", defn.path)
+    if protocol == "http":
+        # method/url 只对 HTTP 有意义；非 HTTP 的 method/path 是后端派生投影，不进请求体
+        base.setdefault("method", defn.method)
+        base.setdefault("url", defn.path)
     merged_assertions = list((defn.request or {}).get("assertions") or [])
     if case is not None and case.assertions:
         merged_assertions += list(case.assertions)
@@ -68,11 +75,27 @@ def merge_request(defn: ApiDefinition, case: ApiCase | None) -> dict | None:
     return base
 
 
-def _overlay_dump(o: schemas.CaseOverlay | None) -> dict | None:
-    if o is None:
+def _overlay_dump(protocol: str, raw: dict | None) -> dict | None:
+    """按定义协议校验用例覆盖层；None 透传（不改覆盖层）。"""
+    if raw is None:
         return None
-    d = o.model_dump(exclude_none=True)
-    return d or None
+    try:
+        return protocol_schemas.normalize_overlay(protocol, raw)
+    except ValueError as exc:
+        raise ApiError("validation_failed", "覆盖层不合法：" + _overlay_error_text(exc), 422,
+                       {"protocol": protocol}) from exc
+
+
+def _overlay_error_text(exc: Exception) -> str:
+    from pydantic import ValidationError
+
+    if isinstance(exc, ValidationError):
+        parts = []
+        for err in exc.errors():
+            loc = ".".join(str(p) for p in err.get("loc", ()))
+            parts.append((loc + "：" if loc else "") + str(err.get("msg", "")))
+        return "；".join(parts) or str(exc)
+    return str(exc)
 
 
 async def _case(db, project_id: str, case_id: str) -> ApiCase:
@@ -206,9 +229,10 @@ async def api_case_create(payload: schemas.CaseCreateIn, ctx) -> schemas.CaseOut
         raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": payload.definition_id})
     if payload.dataset_id:
         await _dataset(ctx.db, payload.project_id, payload.dataset_id)
+    protocol = getattr(defn, "protocol", "http") or "http"
     c = ApiCase(project_id=payload.project_id, definition_id=payload.definition_id,
                   name=payload.name, priority=payload.priority,
-                  request=_overlay_dump(payload.request),
+                  request=_overlay_dump(protocol, payload.request),
                   assertions=[a.model_dump(exclude_none=True) for a in payload.assertions],
                   # by_alias：落库键必须是 `from`（词表口径），不是 python 字段名 from_
                   extractors=[e.model_dump(exclude_none=True, by_alias=True)
@@ -546,11 +570,21 @@ async def api_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.CaseOut
     if payload.priority is not None:
         c.priority = payload.priority
     if payload.request is not None:
-        new_ov = _overlay_dump(payload.request) or {}
+        defn = await ctx.db.get(ApiDefinition, c.definition_id)
+        protocol = (getattr(defn, "protocol", "http") if defn is not None else "http") or "http"
+        new_ov = _overlay_dump(protocol, payload.request) or {}
         merged = dict(c.request or {})
         merged.update(new_ov)  # 按键替换（与调试期同一语义）
         c.request = merged or None
     if payload.request_unset:
+        defn = await ctx.db.get(ApiDefinition, c.definition_id)
+        protocol = (getattr(defn, "protocol", "http") if defn is not None else "http") or "http"
+        allowed = PROTOCOL_OVERLAY_KEYS.get(protocol, ())
+        bad = [k for k in payload.request_unset if k not in allowed]
+        if bad:
+            raise ApiError("validation_failed",
+                           "该协议不支持这些覆盖键：" + ", ".join(bad), 422,
+                           {"protocol": protocol})
         # 同一请求里同时提交的键以 request 为准：只有本次没给的键才会被抹掉
         left = dict(c.request or {})
         for k in payload.request_unset:
@@ -1069,14 +1103,16 @@ async def api_case_resolve(payload: schemas.CaseResolveIn, ctx) -> schemas.CaseR
         raise ApiError("not_found", "用例所属接口不存在", 404, {"case_id": cs.id})
 
     chain = await module_chain(ctx.db, payload.project_id, defn.module_id)
+    protocol = getattr(defn, "protocol", "http") or "http"
     req = merge_request(defn, cs)
     if req is None:
-        # 草稿定义且用例未覆盖 url：可执行性交给引擎判定（见 CaseResolveOut 文档串）
+        # 草稿定义且用例未覆盖 url（仅 HTTP 可能）：可执行性交给引擎判定（见 CaseResolveOut 文档串）
         return schemas.CaseResolveOut(
             case_id=cs.id, case_name=cs.name, definition_id=defn.id, definition_name=defn.name,
-
+            protocol=protocol,
             priority=cs.priority, executable=False, module_chain=chain,
-            reason="接口定义为草稿且用例未覆盖 url，无法确定请求地址")
+            reason=("接口定义为草稿且用例未覆盖请求配置，无法确定请求地址"
+                    if protocol == "http" else "接口定义缺少请求配置，无法执行"))
     assertions = list(req.get("assertions") or [])
     ds_out = None
     if cs.dataset_id:
@@ -1089,7 +1125,7 @@ async def api_case_resolve(payload: schemas.CaseResolveIn, ctx) -> schemas.CaseR
                   "rows": [list(r) for r in (ds.rows or [])]}
     return schemas.CaseResolveOut(
         case_id=cs.id, case_name=cs.name, definition_id=defn.id, definition_name=defn.name,
-        priority=cs.priority, request=req, assertions=assertions,
+        protocol=protocol, priority=cs.priority, request=req, assertions=assertions,
         extractors=list(cs.extractors or []), dataset=ds_out,
 
         module_chain=chain,

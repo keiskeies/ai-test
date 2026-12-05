@@ -12,7 +12,7 @@
 // 诚实口径（写进手册同款）：这条 e2e 钉的是**协议 + 渲染 + 路径贯通**，
 // 不证明真模型聪明（§14 :1623：真模型冒烟放 nightly，不进 PR 门禁）。
 import { expect, test } from "@playwright/test";
-import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { asUser, openPilot, pickOption, seedProject } from "./helpers.mjs";
 
 const FIXTURE = "fake://two_candidate_plans";
 
@@ -46,9 +46,13 @@ async function seedBenchPage(page, label) {
 
 /** 建会话 → 选假模型 → 发 DoD 那句话 → 等候选卡出现（假模型回放是本地脚本，15s 足够）。 */
 async function sendDodMessage(page, cfgName) {
-  await page.goto("/#/bench");
+  // 2026-12-04：/bench 路由已删。Pilot 是全局悬浮宿主，所以先落到任意一页（工作台最中性），
+  // 再点悬浮球开窗——原来那句 goto("/#/bench") 同时干了两件事：加载应用 + 落到 Pilot 页。
+  await page.goto("/#/");
+  await expect(page.getByTestId("workbench")).toBeVisible();
+  await openPilot(page);
   await expect(page.getByTestId("bench")).toBeVisible();
-  // seedProject 注入的 tp_project 会被 bench 预选为当前项目，无需手选
+  // seedProject 注入的 tp_project 会被宿主预选为当前项目，无需手选
   await page.getByTestId("bench-start").click();
   await expect(page.getByTestId("bench-model-select")).toBeVisible();
   await page.getByTestId("bench-model-select").click();

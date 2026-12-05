@@ -29,6 +29,8 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy import and_, or_
+
 from app.core.errors import ApiError
 from app.shared.filters import BadFilter, FieldSpec, build_conditions, kind_ops
 
@@ -69,11 +71,18 @@ class FieldDecl:
 
 @dataclass(frozen=True)
 class ListViewFilter:
-    """一个列表页的可筛面：`view_type`（每页一枚）+ 人话页名 + 字段白名单。"""
+    """一个列表页的可筛面：`view_type`（每页一枚）+ 人话页名 + 字段白名单。
+
+    `keyword_fields` 是**快捷搜索**（工具栏那枚输入框）要打的列，与高级搜索的字段白名单
+    是两件事：前者是「一个词往哪几列里找」，后者是「一条条件能写在哪一列上」。默认
+    `None` = 本页所有可 CONTAINS 的文本列——这正是「这一页能搜什么」的既有真相，
+    不另立一份清单；个别页面要收窄或加入文本以外的列时显式写出来。
+    """
 
     view_type: str
     label: str
     fields: dict[str, FieldDecl]
+    keyword_fields: tuple[str, ...] | None = None
 
     def specs(self) -> dict[str, FieldSpec]:
         """给 `build_conditions` 的那份白名单（每次现取，不缓存——列对象是进程级常量，
@@ -84,6 +93,21 @@ class ListViewFilter:
         """给前端的字段清单：前端表单照这个渲染，不自己列字段名。"""
         return [{"field": k, "label": d.label, "kind": d.kind, "ops": d.ops()}
                 for k, d in self.fields.items()]
+
+    def keyword_names(self) -> tuple[str, ...]:
+        if self.keyword_fields is not None:
+            return self.keyword_fields
+        return tuple(k for k, d in self.fields.items()
+                     if d.kind == "text" and "CONTAINS" in d.ops())
+
+    def keyword_meta(self) -> dict[str, Any]:
+        """快捷搜索的搜索面（字段名 + 人话名），供前端算占位文案。
+
+        只给「有得搜」的页面：一个坐不了任何列的输入框，敲了也只会 400。
+        """
+        names = self.keyword_names()
+        pairs = [(n, self.fields[n].label) for n in names if n in self.fields]
+        return {"fields": [n for n, _ in pairs], "labels": [label for _, label in pairs]}
 
     def describe(self) -> str:
         """「这一页能按什么筛」的人话清单，进 400 的 message。"""
@@ -97,12 +121,32 @@ class ListViewFilter:
         逐条 `.where()` 会把用户勾的「或」静默变成「且」，界面上还一切正常
         （`shared/filters.py` 模块 docstring 那条）。
 
+        形状：`{"search_mode", "conditions", "keyword"?}`。`keyword` 是快捷搜索框那一个词，
+        在 `keyword_fields` 上做 OR 包含，与条件下标量**整体 AND**——所以「一个词搜多列」
+        不会把用户已有的条件拖成 OR（条件组只有一种 search_mode，嵌套表达不了，
+        把 keyword 提到顶层正是为了避开那个歧义）。
+
         两类失败都转 400 且**带上本页可筛清单**（`describe()`）：字段名是后端定的，
         用户看不见，只说「不合法」等于让人猜。绝不降级成「忽略这条继续查」——那会返回
         没筛过的全量结果，而用户以为筛过了。
         """
         try:
-            return build_conditions(parse_filter_json(raw), self.specs())
+            doc = parse_filter_json(raw)
+            pred = build_conditions(doc, self.specs())
+            kw = doc.get("keyword") if isinstance(doc, dict) else None
+            if kw is None:
+                return pred
+            if not isinstance(kw, str):
+                raise BadFilter(f"keyword 要字符串，收到 {kw!r}")
+            kw = kw.strip()
+            if not kw:      # 全空白 = 没搜（与「空格也算关键字」相比，后者必然零命中）
+                return pred
+            names = self.keyword_names()
+            if not names:
+                raise BadFilter(f"{self.label}没有可快捷搜索的列")
+            specs = self.specs()
+            alts = [specs[n].column.contains(kw, autoescape=True) for n in names]
+            return and_(pred, or_(*alts).self_group())
         except BadFilter as e:
             raise ApiError("bad_filter", f"高级搜索条件不合法：{e}；本页可筛：{self.describe()}",
                            400, {"view_type": self.view_type}) from e

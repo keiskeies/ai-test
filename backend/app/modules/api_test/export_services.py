@@ -234,6 +234,11 @@ async def api_export(payload: schemas.ApiExportIn, ctx) -> schemas.ApiExportOut:
     entries: list[tuple[str, str, str, dict[str, Any]]] = []
     notes: list[str] = []
     for r in rows:
+        # D399：OpenAPI 只有 HTTP 语义；非 HTTP 接口如实报「未导出」，不硬塞进 paths
+        protocol = getattr(r, "protocol", "http") or "http"
+        if protocol != "http":
+            notes.append("「" + r.name + "」是 " + protocol.upper() + " 协议，OpenAPI 导出只支持 HTTP，未导出")
+            continue
         if not isinstance(r.request, dict):
             notes.append("「" + r.name + "」没有请求（草稿），未导出（如实报）")
             continue

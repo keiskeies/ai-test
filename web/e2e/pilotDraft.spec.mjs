@@ -1,13 +1,13 @@
 // D84「预填不偷发」的浏览器层收口：两个入口（报告详情 / ADB 设备卡片墙）点「让 Pilot …」
 // 之后真实发生的事，vitest 结构上给不出来，这里逐个补真 e2e——
-//   ① 真路由跳转 + 预填不偷发：点发送端钮 → 落在 /#/bench，草稿整段坐在 bench-input 里
-//      （发送端拼好的 state 真的穿过 createHashRouter 送到了接收端，不是两个 jsdom 各自演
-//      一遍）。「没发出去」钉三样：草稿原封不动在输入框里（真发会被 send() 清空，
-//      bench.tsx:128）、一张 event-card 都没有、页面零写请求零开流——出货口径里预填后
-//      发送钮是开着的（bench.tsx:230，单测 bench.test.tsx:477 钉死），禁用态不是证据。
+//   ① 就地开窗 + 预填不偷发：点发送端钮 → 人留在原页，全局悬浮窗亮起来，草稿整段坐在
+//      bench-input 里（拼好的文本真的穿过 store 到了 Pilot 手里，不是两个 jsdom 各自演
+//      一遍）。「没发出去」钉三样：草稿原封不动在输入框里（真发会被 send() 清空）、
+//      一张 event-card 都没有、页面零写请求零开流——出货口径里预填后发送钮是开着的
+//      （单测 agent/pilot.test.tsx 钉死），禁用态不是证据。
 //      只断「输入框有字」的测试在一个会自动发送的构建上照样绿；上面三条不会。
-//   ② 注入一次性：落地后整页 reload 不再倒回同一段草稿（接收端 seed 后的 replace 清
-//      state，bench.tsx:65），改一笔再 reload 也不复活。
+//   ② 刷新不复活：seed 进的是内存里的 store，整页 reload 后回到「窗没开、草稿为空」，
+//      同一条草稿不许倒第二遍；改一笔再 reload 同样不复活。
 //   ③ 「运行级报错」行（reportDetail askPilot 里 report.error 的分支）：真实 error 运行
 //      （端口没人听）把落库的 run_record.error 逐字带上稿——单测用假报告钉形状，这里钉真
 //      数据；顺带对照「运行状态：请求失败」（STATUSES.error），并钉死 fail 与 error 的口径
@@ -24,7 +24,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { asUser, seedProject } from "./helpers.mjs";
+import { asUser, openPilot, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
 
 const APP = "http://127.0.0.1:5173";
@@ -64,16 +64,21 @@ async function runToTerminal(token, projectId, scenario, want) {
   return runId;
 }
 
-/** 落地 /#/bench：未武装时输入框不存在（bench.tsx:198 的 armed 门），点「开始新会话」才可见。 */
+/**
+ * 唤起 Pilot 悬浮窗并点「开始新会话」，把输入区武装出来。
+ * 2026-12-04 改版：`/#/bench` 路由已删——点「让 Pilot …」不再换页，而是就地开全局悬浮窗。
+ * 窗口没打开时是 display:none（DOM 一直在，但 Playwright 看不见），所以每次都得先点悬浮球；
+ * reload 之后同样要重点一次（store 只在内存里，刷新即回到「窗没开、会话没建」）。
+ */
 async function armBench(page) {
-  await expect(page.getByTestId("bench")).toBeVisible();
-  // bench.tsx:291 未武装空态原话——输入区此刻根本不在 DOM 里
+  await openPilot(page);
+  // 未武装时输入区根本不在 DOM 里（PilotPanel 的 armed 门）——先确认空态原话还在
   await expect(page.getByText("选择项目并点「开始新会话」")).toBeVisible();
-  await page.getByTestId("bench-start").click(); // bench.tsx:194-195
+  await page.getByTestId("bench-start").click();
   await expect(page.getByTestId("bench-input")).toBeVisible();
 }
 
-test("① 报告详情点「让 Pilot 总结失败原因」：真跳到 /#/bench，真实败因草稿整段落进输入框，一个字节都没发出去", async ({ page }) => {
+test("① 报告详情点「让 Pilot 总结失败原因」：不跳页、就地开悬浮窗，真实败因草稿整段落进输入框，一个字节都没发出去", async ({ page }) => {
   test.setTimeout(180_000);
   const t = tag();
   const { token, projectId } = await seedProject(page, "d84预填报告");
@@ -117,8 +122,10 @@ test("① 报告详情点「让 Pilot 总结失败原因」：真跳到 /#/bench
   await expect(btn).toHaveText("让 Pilot 总结失败原因"); // reportDetail.tsx:468-470
   await btn.click();
 
-  // 真路由跳转：不是 jsdom 里 spy 到的 nav 调用，是浏览器真的换了页
-  await expect(page).toHaveURL(/#\/bench$/);
+  // 不是 jsdom 里 spy 到的一次函数调用：草稿真穿过 store 到了 Pilot 手里，
+  // 而人**没被扔走**——还站在报告详情页上（2026-12-04 悬浮窗改版取代了原来的换页）
+  await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
+  await expect(page.getByTestId("pilot-window")).toBeVisible(); // 改为就地开全局悬浮窗
   // 落地瞬间（还没人点过「开始新会话」）：状态还是初值——自动发的构建这里已是「运行中」
   await expect(page.getByTestId("bench-status")).toHaveText("未开始"); // bench.tsx:36 初值
   await armBench(page);
@@ -171,7 +178,8 @@ test("② 注入是一次性的：落地后整页 reload 不再倒回同一段�
   await page.goto(APP + "/#/reports/" + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   await page.getByTestId("report-ask-pilot").click();
-  await expect(page).toHaveURL(/#\/bench$/);
+  await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
+  await expect(page.getByTestId("pilot-window")).toBeVisible(); // 改为就地开全局悬浮窗
   await armBench(page);
   const input = page.getByTestId("bench-input");
   const seeded = await input.inputValue();
@@ -243,7 +251,8 @@ test("③ 运行级报错的草稿：真实 error 运行（端口没人听）把
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   await expect(page.getByTestId("report-overview-status")).toHaveText("请求失败"); // :459 + runVocab.ts:57 error
   await page.getByTestId("report-ask-pilot").click();
-  await expect(page).toHaveURL(/#\/bench$/);
+  await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
+  await expect(page.getByTestId("pilot-window")).toBeVisible(); // 改为就地开全局悬浮窗
   await armBench(page);
 
   const draft = await page.getByTestId("bench-input").inputValue();
@@ -329,7 +338,7 @@ conn.close()
 print(json.dumps({"id": did}))
 `;
 
-test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的占用锁）逐字进草稿并真跳到 /#/bench，零写请求；回收站视图没有这个出口", async ({ page }) => {
+test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的占用锁）逐字进草稿并就地开悬浮窗、不跳页，零写请求；回收站视图没有这个出口", async ({ page }) => {
   test.setTimeout(180_000);
   const t = tag();
   // 设备直插走 SQL/Redis（seedDevice），这一侧不碰 API 写面，token 用不上就不解构
@@ -364,7 +373,8 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     await expect(ask).toHaveAttribute("aria-label", /^让 Pilot 排查-/);
     await ask.click();
 
-    await expect(page).toHaveURL(/#\/bench$/);
+    await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
+  await expect(page.getByTestId("pilot-window")).toBeVisible(); // 改为就地开全局悬浮窗
     // 落地瞬间（没人点过「开始新会话」）：状态还是初值；自动发的构建这里已是「运行中」
     await expect(page.getByTestId("bench-status")).toHaveText("未开始"); // bench.tsx:36 初值
     await armBench(page);

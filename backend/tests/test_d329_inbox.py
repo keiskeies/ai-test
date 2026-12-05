@@ -742,3 +742,38 @@ def test_inbox_services_are_self_scoped_and_registered() -> None:
         assert sp.perm == "auth:self", f"{name} 的权限位是 {sp.perm}：见模块口径 ①"
         assert sp.dynamic_perm is True, f"{name} 少了 dynamic_perm"
         assert sp.tool is False, f"{name} 不该暴露给 agent 工具面"
+
+
+# ———————————— D-快捷搜索：对象名（JSON 快照）与操作人两处，count 与列表同口径 ————————————
+
+async def test_inbox_keyword_searches_object_name_and_operator(client, session, make_user) -> None:
+    """搜索打的是「对象名 + 操作人」——用户找一条历史消息时记得的正是这两件事。
+
+    钉四件：① 对象名在 JSON 快照里也能搜到（cast 成文本做包含，不是只搜列）；② 操作人可搜；
+    ③ % / _ 当字面量；④ total 与 items 吃同一份条件（不同口径的话「共 N 条」会骗人）。
+    """
+    boss, hb = await make_user("i14boss", admin=True)
+    pid = await _proj(client, hb, "D329搜索")
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    def _row(name: str, op: str, i: int) -> NotifyInbox:
+        return NotifyInbox(project_id=pid, object_type="DEFECT", event="CREATE",
+                           receiver_id=boss.id, operator_id=boss.id, operator_name=op,
+                           objects=[{"id": f"o{i}", "name": name}],
+                           created_at=now, updated_at=now)
+
+    session.add(_row("登录失败", "张三", 1))
+    session.add(_row("支付超时", "李四", 2))
+    await session.commit()
+
+    def names(body: dict) -> list[str]:
+        return sorted(i["objects"][0]["name"] for i in body["items"])
+
+    hit = await _mine(client, hb, keyword="登录")
+    assert names(hit) == ["登录失败"] and hit["total"] == 1
+
+    by_op = await _mine(client, hb, keyword="李四")
+    assert names(by_op) == ["支付超时"] and by_op["total"] == 1
+
+    assert (await _mine(client, hb, keyword="%"))["total"] == 0     # 字面量，不是通配符
+    assert (await _mine(client, hb, keyword="   "))["total"] == 2   # 全空白 = 不过滤

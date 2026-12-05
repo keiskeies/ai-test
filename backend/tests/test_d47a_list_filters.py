@@ -486,6 +486,10 @@ async def test_filter_meta_drives_the_frontend_form(client, make_user) -> None:
     assert "EMPTY" not in fields["method"]["ops"]
     assert "EMPTY" in fields["module_id"]["ops"]
     assert fields["created_at"]["kind"] == "time" and "BETWEEN" in fields["created_at"]["ops"]
+    # 快捷搜索的搜索面也由这里下发（前端只拿它算占位文案，不自己列字段名）：
+    # 接口页显式登记为「名称 + 路径」（说明是自由文本，搜它噪声大，D-快捷搜索那一刀）。
+    assert body["keyword_fields"] == ["name", "path"]
+    assert body["keyword_labels"] == ["接口名称", "路径"]
 
 
 async def test_filter_meta_without_view_type_is_global_only(client, make_user) -> None:

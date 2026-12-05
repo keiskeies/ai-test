@@ -110,7 +110,7 @@ class EnvResolveOut(BaseModel):
     hosts: list[list[str]] = []
     fake_error: dict[str, bool]
     scripts: dict[str, Any] = {}
-    # D395：环境高级配置扩展面。默认全空 = 旧环境行为逐字不变。
+    # D397：环境高级配置扩展面。默认全空 = 旧环境行为逐字不变。
     # timeouts：{connect_ms, response_ms}（缺省回退 timeout_ms）；
     # auth：解密后的 {type, config:{username/password/token}}，空 = 未启用；
     # assertions/extractors：环境级全局断言/提取（作用于每次请求）；

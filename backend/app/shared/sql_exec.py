@@ -216,6 +216,14 @@ async def execute_sql(
         )
     except TimeoutError as exc:
         raise SqlExecError("数据库连接/执行超时") from exc
+    except SqlExecError:
+        raise
+    except Exception as exc:
+        # 连接阶段失败发生在 `engine.connect()`，不在 `_run` 内层的 SQLAlchemyError 捕获范围里；
+        # 而不同驱动的异常类型并不统一（asyncpg 直接抛 ConnectionError、pymysql 抛
+        # OperationalError 再被 SQLAlchemy 包一层）。对手方是数据库，不是本进程的编程错误，
+        # 统一折算成 SqlExecError，handler 才能判「这一步没跑成」而不是炸穿整个场景。
+        raise SqlExecError(_scrub("数据库连接/执行失败：" + str(exc), cfg)) from exc
     finally:
         await engine.dispose()
     return SqlOutcome(

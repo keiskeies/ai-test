@@ -122,10 +122,11 @@ class TaskRerunOut(BaseModel):
 
 
 class TaskBatchStopIn(BaseModel):
-    """D237：批量停止（对齐 MS `/task/center/stop/batch`）。上限 100 与其它批处理一致。"""
+    """D237：批量停止（对齐 MS `/task/center/stop/batch`）。
+    D398：上限 500 与前端「选择所有数据」同尺（停止只是置取消旗，不是删数据）。"""
 
     project_id: str
-    run_ids: list[str] = Field(min_length=1, max_length=100)
+    run_ids: list[str] = Field(min_length=1, max_length=500)
 
 
 class TaskBatchFailure(BaseModel):

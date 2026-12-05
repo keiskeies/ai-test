@@ -190,3 +190,30 @@ async def test_load_param_bounds(client, make_user, over, field) -> None:
     body.update(over)
     r = await client.post(_BASE + "/performance-cases", json=body, headers=h)
     assert r.status_code == 422, r.text
+
+
+# ————————————— D-快捷搜索：名称/请求地址/标签三列 OR，与回收站/版本并行 AND —————————————
+
+async def test_keyword_searches_name_url_and_tags(client, make_user) -> None:
+    """一个词在名称、url、标签三列里任一命中。
+
+    钉三件：① 不是「只搜名称」（三列各造一条正例）；② 命中只来自这三列——并发数是数字，
+    拿它当关键词一个都不该中；③ % / _ 是字面量（复用 _like，不是把用户输入当通配符）。
+    """
+    u, h = await make_user("perfkw")
+    pid = await _project(client, h, "K权限项目")
+    await _case(client, h, pid, "下单压测", url="http://perf.test/order", tags=["核心", "支付"])
+    await _case(client, h, pid, "登录压测", url="http://perf.test/login", tags=["冒烟"])
+
+    async def names(q: str) -> list[str]:
+        r = await client.get(_BASE + f"/performance-cases?project_id={pid}&keyword={q}", headers=h)
+        assert r.status_code == 200, r.text
+        return sorted(x["name"] for x in r.json()["items"])
+
+    assert await names("下单") == ["下单压测"]          # 名称
+    assert await names("order") == ["下单压测"]          # url 片段
+    assert await names("冒烟") == ["登录压测"]          # 标签
+    assert await names("perf.test") == ["下单压测", "登录压测"]   # 公共域名的 url 段
+    assert await names("4") == []                        # 并发数不是搜索面
+    assert await names("100%") == []                     # % 当字面量：没有名字含 "100%"
+    assert await names("   ") == ["下单压测", "登录压测"]  # 全空白 = 不过滤

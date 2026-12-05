@@ -8,6 +8,7 @@ from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
 from app.modules.api_test import schemas
 from app.modules.api_test.models import ApiDefinition, ApiModule
+from app.shared.protocol_specs import ProtocolSpecError, normalize_protocol
 
 
 async def _mod(db, project_id: str, module_id: str) -> ApiModule:
@@ -79,11 +80,18 @@ async def api_module_tree(payload: schemas.ModuleTreeIn, ctx) -> BaseModel:
 
     mods = (await ctx.db.execute(select(ApiModule).where(
         ApiModule.project_id == payload.project_id).order_by(ApiModule.sort, ApiModule.name))).scalars().all()
-    cnt_rows = (await ctx.db.execute(
+    cnt_stmt = (
         select(ApiDefinition.module_id, func.count())
         .where(ApiDefinition.project_id == payload.project_id,
                visible_clause(ApiDefinition, ctx), ApiDefinition.status != "recycled")
-        .group_by(ApiDefinition.module_id))).all()
+    )
+    if payload.protocol:
+        # D399：与列表的 protocol 筛选同一口径（非法值 422，不静默筛出空树）
+        try:
+            cnt_stmt = cnt_stmt.where(ApiDefinition.protocol == normalize_protocol(payload.protocol))
+        except ProtocolSpecError as exc:
+            raise ApiError("validation_failed", str(exc), 422, {"protocol": payload.protocol}) from exc
+    cnt_rows = (await ctx.db.execute(cnt_stmt.group_by(ApiDefinition.module_id))).all()
     counts = {m: c for m, c in cnt_rows if m}
     nodes = {m.id: schemas.ModuleNode(id=m.id, parent_id=m.parent_id, name=m.name, sort=m.sort,
                                        status=m.status, count=counts.get(m.id, 0), children=[])

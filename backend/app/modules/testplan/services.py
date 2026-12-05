@@ -349,6 +349,8 @@ PLAN_LIST_FILTER = ListViewFilter(
         "created_at": FieldDecl(PlanRecord.created_at, "time", "创建时间", nullable=False),
         "updated_at": FieldDecl(PlanRecord.updated_at, "time", "更新时间", nullable=False),
     },
+    # 测试阶段（smoke/regression 这类枚举码）不进去：它是档位不是名字。
+    keyword_fields=("name", "description"),
 )
 register(PLAN_LIST_FILTER)
 

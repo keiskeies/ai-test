@@ -140,7 +140,7 @@ async def _env_layers(db: Any, project_id: str, env_id: str | None,
         "hosts": {str(h): str(t) for h, t in (data.get("hosts") or [])},
         "scripts": dict(data.get("scripts") or {}),
         "fake_error": dict(data.get("fake_error") or {}),
-        # D395 环境高级层：env_resolve 已解密/规范化，执行核按需取段。
+        # D397 环境高级层：env_resolve 已解密/规范化，执行核按需取段。
         "timeouts": {str(k): int(v) for k, v in (data.get("timeouts") or {}).items()
                      if isinstance(v, int) and not isinstance(v, bool)},
         "auth": dict(data.get("auth") or {}),
@@ -636,7 +636,7 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
                 if _idx < len(_td_rows):
                     _advance_ctrs(state)
 
-    # D395：TCP 复用连接是 run 作用域资源，跑完（含出错路径）统一关闭，不留给事件循环。
+    # D397：TCP 复用连接是 run 作用域资源，跑完（含出错路径）统一关闭，不留给事件循环。
     try:
         await close_tcp_cache(ctx.tcp_cache)
     except Exception:  # noqa: BLE001 关连接失败不该改写本次运行结论

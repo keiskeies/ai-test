@@ -173,6 +173,9 @@ class PerfCaseListIn(BaseModel):
     cursor: str | None = None
     size: int = Field(default=50, ge=1, le=200)
     version_id: str | None = None  # D295：按版本筛（None = 全部版本）
+    # 快捷搜索：名称 / 请求地址 / 标签三列 OR 包含（与接口页同一口径：人找用例时敲的是
+    # 名字或 url 片段，没人按并发数或超时去搜）。全空白 = 不过滤。
+    keyword: str | None = Field(default=None, max_length=200)
 
 
 class PerfCaseGetIn(BaseModel):
