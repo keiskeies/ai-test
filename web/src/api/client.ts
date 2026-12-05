@@ -99,7 +99,13 @@ export async function api<T = unknown>(path: string, opts: RequestInit & { silen
   if (!res.ok) {
     const b = (body ?? {}) as { code?: string; message?: string; details?: unknown };
     const err = new ApiErr(b.code ?? "http_" + res.status, b.message ?? "请求失败", res.status, b.details);
-    if (!opts.silent) message.error(err.message);
+    // 2026-12-05：**没登录时的 401 不该弹提示**。登录页上还有跨路由常驻的组件在预取
+    // （Pilot 悬浮宿主会拉 /projects 与 /model-cfgs），它们必然 401——于是刚打开平台就
+    // 顶着两条红色「未认证」，像是登录坏了。401 且本地本就没有 token = 「还没登录」，
+    // 由路由把人带到登录页即可；有 token 却 401 才是「登录过期」，那种要继续提示。
+    // 登录接口自己除外：密码错也是 401，那句「账号或密码错误」正是用户要看的。
+    const notLoggedIn = res.status === 401 && !getToken() && !path.startsWith("/auth/login");
+    if (!opts.silent && !notLoggedIn) message.error(err.message);
     // 非登录接口的 401（含 refresh 失败/重试仍 401）：统一登出（登录失败留在登录页，只提示）
     if (res.status === 401 && !path.startsWith("/auth/login")) onUnauthorized();
     throw err;

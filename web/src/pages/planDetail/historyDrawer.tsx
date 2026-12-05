@@ -74,7 +74,7 @@ export function FunctionalHistoryDrawer({ target, planId, projectId, executorNam
   ];
 
   return (
-    <DrawerShell open={target !== null} onClose={onClose} size="md" destroyOnClose
+    <DrawerShell open={target !== null} onClose={onClose} size="md" destroyOnHidden
       title={"结论历史" + (target?.subject_name ? "——" + target.subject_name : "")}
       data-testid="plan-func-history">
       {failed && (

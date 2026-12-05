@@ -128,7 +128,7 @@ function SettingsWorkbench() {
           底色上，分不出「壳」与「页」。className 直接挂在 Tabs 根上（而不是再包一层 div）：
           Tabs 根自带 testid 与 ant-tabs 类，settings.test.tsx 钉着「body.children[0] 就是 tab 根」。 */}
       <Tabs type="line" className="tp-card" style={{ padding: "var(--tp-gap-xs) var(--tp-gap-md) var(--tp-gap-md)" }}
-        defaultActiveKey={items[0]?.key} items={items} data-testid="settings-tabs" destroyInactiveTabPane />
+        defaultActiveKey={items[0]?.key} items={items} data-testid="settings-tabs" destroyOnHidden />
     </div>
   );
 }

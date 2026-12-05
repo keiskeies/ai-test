@@ -22,6 +22,7 @@ import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
+import EmptyState from "../ui/EmptyState";
 import { useAuth } from "../auth/store";
 import { can, matchPerm, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -508,7 +509,15 @@ function ChannelsPanel() {
           onClose={() => setHitId(null)} />
       )}
       </>)}>
+      {/* 2026-12-05 全站扫描：这一页此前没给 locale.emptyText，空表时落回 antd 默认的
+          「暂无数据」小插图——全站其它 30 个列表页都是 EmptyState（标题 + 一句能照做的说明）。
+          同一套壳里唯一一处默认空态，切页时一眼能看出「这页没做完」。 */}
       <AdminTable rowKey="id" loading={loading} dataSource={rows}
+          locale={{ emptyText: (
+            <EmptyState testId="notify-channel-empty" variant={loadError ? "error" : "first"}
+              title={loadError ? "渠道列表未取到，以上方提示为准" : "还没有渠道"}
+              desc={loadError ? undefined : "点右上「新建渠道」接入企业微信、邮件或 Webhook：先建渠道，再在项目消息设置里选它。"} />
+          ) }}
           columns={applyColumnPrefs(columns, colPref)}
           rowClassName={(r: Row) => (r.id === hitId ? "tp-row-hit" : "")}
           pagination={false}

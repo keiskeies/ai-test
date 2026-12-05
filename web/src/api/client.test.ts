@@ -119,3 +119,39 @@ describe("401 → 单次 refresh → 重试原请求", () => {
     expect(f).toHaveBeenCalledTimes(1);
   });
 });
+
+// 2026-12-05：登录页上跨路由常驻的组件（Pilot 悬浮宿主）会预取 /projects 与 /model-cfgs，
+// 必然 401。此前它按普通错误弹「未认证」，于是刚打开平台就顶着两条红色提示，像登录坏了。
+// 这里的口径：**没有 token 的 401 = 还没登录**（不弹，交给路由），
+// 有 token 的 401 = 登录过期（照弹），登录接口自己的 401 = 密码错（照弹，那是用户要看的）。
+describe("401 的提示策略", () => {
+  const errBody = { code: "unauthorized", message: "未认证", details: {} };
+  // message.error 是模块级 vi.fn，前面几个用例已经调过；这里只断言「本用例弹没弹」。
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("anon_401_is_silent", async () => {
+    const { client } = await load();
+    const { message } = await import("antd");
+    vi.stubGlobal("fetch", vi.fn(async () => res(401, errBody)));
+    await expect(client.get("/projects")).rejects.toMatchObject({ status: 401 });
+    expect(message.error).not.toHaveBeenCalled();
+  });
+
+  it("token_401_still_toasts", async () => {
+    const { client } = await load();
+    const { message } = await import("antd");
+    client.setToken("expired");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      String(url).endsWith("/auth/refresh") ? res(401, errBody) : res(401, errBody)));
+    await expect(client.get("/projects")).rejects.toMatchObject({ status: 401 });
+    expect(message.error).toHaveBeenCalledWith("未认证");
+  });
+
+  it("login_401_still_toasts", async () => {
+    const { client } = await load();
+    const { message } = await import("antd");
+    vi.stubGlobal("fetch", vi.fn(async () => res(401, { code: "bad_credentials", message: "账号或密码错误", details: {} })));
+    await expect(client.post("/auth/login", { account: "a", password: "b" })).rejects.toMatchObject({ status: 401 });
+    expect(message.error).toHaveBeenCalledWith("账号或密码错误");
+  });
+});

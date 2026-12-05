@@ -26,6 +26,7 @@
   --tp-metric-page-max: 1600px;
   --tp-metric-page-pad: 24px;
   --tp-metric-control-h: 32px;
+  --tp-metric-scrollbar-w: 10px;
   --tp-metric-aside-w: 288px;
   --tp-metric-col-gap: 16px;
   /* 间距阶梯（theme.ts 的 tp.gap）：4 的倍数，8/12/16/24/32/40/48 七档 */
@@ -164,7 +165,7 @@ html, body, #root { height: 100%; margin: 0; }
 html { scrollbar-gutter: auto; }
 html, body { overflow-x: clip; }
 * { scrollbar-width: thin; scrollbar-color: var(--tp-border-hover) transparent; }
-*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar { width: var(--tp-metric-scrollbar-w); height: var(--tp-metric-scrollbar-w); }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
   background: var(--tp-border);
@@ -569,6 +570,11 @@ body {
   /* 滚动条槽常驻：有的页要滚、有的不用，滚动条一出现就吃掉 10px，
      卡片宽度随之改变 —— 换页时横向也抖一下。留槽等于把这一档宽度固定下来。 */
   scrollbar-gutter: stable;
+  /* 但槽本身不能露在正文右缘：实测 .tp-fill-stack offsetWidth 1184 / clientWidth 1174，
+     无滚动条的页右侧白吃 10px，左右 padding 变成 24 / 34。把页根往右撑一个槽宽，
+     让 stable 的槽落进 .tp-content 已有的 padding 里——正文右缘重新贴住 24px 页边距，
+     槽仍常驻，换页不抖。 */
+  margin-right: calc(-1 * var(--tp-metric-scrollbar-w));
 }
 /* 满高页的 calc 高度在新页框下是重复计算（两者算的是同一个数），统一交回 flex：
    留着 calc 会在窄窗/缩放时和页框差 1~2px，多出一条假滚动条。 */
@@ -1659,7 +1665,6 @@ body {
   font-size: var(--tp-fs-md); line-height: 1;
 }
 .tp-modtree-proto .anticon { font-size: 12px; color: var(--tp-text-4); }
-.tp-modtree-proto.ant-select .ant-select-selector { padding-inline: 6px !important; }
 .tp-modtree-searchgroup { display: flex; align-items: stretch; flex: 1 1 0; min-width: 0; }
 .tp-modtree-searchgroup .ant-input-affix-wrapper {
   flex: 1 1 auto; min-width: 0; height: var(--tp-metric-control-h);
@@ -1980,13 +1985,9 @@ body {
 .tp-shell-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 32px; }
 
 /* ── 登录页（W5） ─────────────────────────────────────────────────── */
-.tp-login {
-  min-height: 100dvh; display: flex; align-items: center; justify-content: center;
-  background:
-    radial-gradient(120% 80% at 50% 0%, var(--tp-primary-50) 0%, transparent 60%),
-    var(--tp-bg-layout);
-  padding: 24px;
-}
+/* 2026-12-05：这里原有第二份 `.tp-login`（flex 居中 + 径向渐变底 + padding 24）。
+   登录页改成两栏 grid（见下方 `.tp-login`）之后它整条被覆盖，是纯遗留：
+   留着只有坏处——哪天有人删掉新版，页面会静默退回旧版式而不报错。 */
 .tp-login-card.ant-card {
   width: 400px; max-width: 100%; border-radius: var(--tp-radius-xxl);
   box-shadow: var(--tp-shadow-s2);

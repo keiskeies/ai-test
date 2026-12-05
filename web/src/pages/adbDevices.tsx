@@ -323,7 +323,7 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
 function EditDeviceModal({ row, open, onClose, onSaved }: {
   row: Row | null; open: boolean; onClose: () => void; onSaved: () => Promise<void>;
 }) {
-  // 每次打开用当前行重置（antd Modal 不 destroyOnClose，不用 remount 就得自己同步）
+  // 每次打开用当前行重置（antd Modal 不 destroyOnHidden，不用 remount 就得自己同步）
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [pub, setPub] = useState(true);

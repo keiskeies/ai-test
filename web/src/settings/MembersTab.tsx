@@ -179,7 +179,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           {canManage && (
             // 打开时把角色退回 MEMBER：弹窗文案承诺「默认 MEMBER」（:145），而 role 是
             // 组件级 state、只初始化一次——上一个人在这里被设成 READONLY 后，第二次打开
-            // 仍停在 READONLY，文案却在说默认 MEMBER。destroyOnClose 清不掉父组件的 state。
+            // 仍停在 READONLY，文案却在说默认 MEMBER。destroyOnHidden 清不掉父组件的 state。
             <Button type="primary" icon={<PlusOutlined />} data-testid="member-add"
               onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); void search(""); }}>添加成员</Button>
           )}
@@ -203,7 +203,7 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
             : <EmptyState compact variant="first" title="还没有成员" /> }} />
       <Modal centered open={open} title="添加成员" data-testid="member-modal" okText="加入项目" cancelText="取消"
         okButtonProps={{ loading: saving, "data-testid": "member-add-ok" } as never}
-        onOk={() => void add()} onCancel={() => setOpen(false)} destroyOnClose>
+        onOk={() => void add()} onCancel={() => setOpen(false)} destroyOnHidden>
         <Typography.Paragraph type="secondary" className="tp-text-sm">
           按账号或姓名搜索平台用户。点「加入项目」即把该人设为下方「角色」下拉当前选中的角色（每次打开都是 MEMBER）；已在项目的人点确定会覆盖其原角色（后端只在「降级唯一的项目管理员」时拦下，平台管理员不受这条限制）。
         </Typography.Paragraph>

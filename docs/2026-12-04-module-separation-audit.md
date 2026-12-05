@@ -363,3 +363,50 @@ TP_API=<dev 后端> TP_PASSWORD=<dev 口令> node scripts/dark-audit.mjs <front>
 
 契约新增一条（`cardSeparators.contract.test.ts`）：深色 `tableHead` 与 `inset` 对卡 ≥1.08、
 两栏页卡边走 `borderStrong`——这三条都是「只看源码不会红、只在夜间截图里才看得见」的那类。
+
+## 11. 第二轮全局搜残留（2026-12-05 追加）
+
+> 业主口径：「再全局搜一遍，看还有没有别的遗留问题。」
+
+这一轮不看像素，改从源码与运行时找「早就过期但还挂着」的东西。
+
+### 11.1 找到并修掉的四处
+
+| # | 问题 | 证据 | 处理 |
+|---|---|---|---|
+| ① | **通知渠道**空表落回 antd 默认空态 | 全站唯一一处 `.ant-empty`；其它 30 个列表页都是 `EmptyState` | 补 `locale.emptyText`（标题 + 一句能照做的说明，错误态另一句） |
+| ② | **登录页顶着两条红色「未认证」** | 无 token 时 Pilot 悬浮宿主仍 `bootstrap()`，预取 `/projects`、`/model-cfgs`；`client` 把 401 当普通错误 `message.error` | `client`：无 token 的 401 不弹（交路由）；`store.bootstrap()`：无 token 直接 return。登录接口自身 401 仍弹「账号或密码错误」 |
+| ③ | **两处重复 CSS** | `.tp-login` 定义两份（旧 flex 居中版被新两栏 grid 完整覆盖）；`.tp-modtree-proto` 的 `padding-inline` 6px 被后文 7px 覆盖 | 删旧规则，只留生效的那份 |
+| ④ | **antd 废弃属性** | 控制台：`destroyOnClose`、`destroyInactiveTabPane` deprecated | 改 `destroyOnHidden`（antd 5.29 支持），两条警告清零 |
+
+②修的时候被自己的用例抓住一次：第一版把登录接口的 401 也一起静默了，
+`login.test.tsx` 里「密码错要逐字弹后端原话」立刻红。已改为只对「非登录接口 + 无 token」静默，
+并在 `api/client.test.ts` 补三条（无 token 不弹 / 有 token 照弹 / 登录接口照弹）。
+
+### 11.2 查过、确认没有问题的
+
+| 判据 | 结果 |
+|---|---|
+| 未定义 CSS 变量 | 仅 `--tp-table-min`，由页面行内提供（`AdminTable` 列宽合计），不是缺陷 |
+| 同上下文冲突规则 | 5 条，全部是登录页重复块 + 选择器 6/7px（已按 11.1 处理）；其余「冲突」都在 `@media` / 深色块里，属正常分层 |
+| 规则里的裸 hex | 6 处：两处 `color:#fff`（logo/登录标）、四处在 mask 渐变——都不随主题，安全 |
+| TSX 硬编码颜色 | 都在注释或第三方画布默认值里；`scene/Canvas.tsx` 的小地图三色已按 `tpv` 取值 |
+| 死设计变量 | 7 个，全是尺度项（`--tp-radius-xs`、`--tp-gap-xl/xxl/xxxl`、`--tp-fs-xxl`、两个 sider 宽），由 `theme.drift` 逐项比对，不算死 |
+| 文字对比度 < 3 | 38 页 × 日夜：**0 处** |
+| 重复 `data-testid` | 只出现在「表行内的锚点」（每行一个）+ antd 的 `measure-row`（高度 0 的隐藏表头副本），不是两个真控件 |
+| 悬浮球压住分页/按钮 | 8 页实测：**0 处重叠** |
+| 焦点环 | 计划页导航行 `outline 3px`；树与表行走 antd 键盘路径，正常 |
+
+### 11.3 已知但没动的（写在这里，避免下次重新推导）
+
+- **`InputNumber` 的 `addonBefore/addonAfter`**（8 处，环境管理 / ADB 步骤 / 断言编辑器）：
+  antd 建议换 `Space.Compact`，但那会改 DOM 结构与 `env-position` 这类测试锚点，
+  收益只是消掉 dev 警告，不值得在这轮做。
+- **React Router v7 future flag** 与 **`findDOMNode` deprecated**：前者是升级预告，
+  开 flag 会改路由提交时序（可能动到「深链停留/回页」那批用例）；后者来自 antd 内部组件，
+  不在本仓控制范围。
+- **deep link 详情页**（缺陷详情 / 用例详情）也抽查了日夜：页框锁死、容器层级与列表页一致；
+  但库里只有 1 条缺陷、2 条用例，覆盖不了富内容（长描述、多附件）。
+
+验收：`vitest` **2867 例全绿**（新增 3 条 401 提示策略用例）；`dark-audit` 0 处亮底；
+`visual-snapshot --check` 28 条不变量全过；控制台仅剩上面 11.3 的三条非本仓问题。
