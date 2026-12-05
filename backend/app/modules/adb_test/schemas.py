@@ -187,6 +187,90 @@ class AdbDeviceReconnectIn(BaseModel):
     device_id: str
 
 
+# ══════════════ 执行机自检（D401 / §7 `GET /adb-platform/status`）══════════════
+# 三态贯穿本组出参：`bool | None` 的 None 一律是「没读到」，不是「不支持」。
+# 把未知画成 False，自检页就会对一台从没探过的机器说"你这台不能用无线调试"——
+# 那是把探测能力不足说成客户环境不行（计划 §13 纪律 1 同一条口径）。
+class AdbPlatformVersionOut(BaseModel):
+    """`adb version` 两行的解析结果（唯一解析点 shared/adb_flavor，展示与闸门同源）。"""
+
+    client: str | None = None            # 恒 1.0.41 那行——**不能**用来判能力，只作展示
+    platform_tools: str | None = None    # `Version 37.0.0-14910828` 里的 37.0.0，判能力靠它
+    raw: str = ""                        # 原文照抄（排错要看得见 adb 到底打了什么）
+
+
+class AdbPlatformVerbOut(BaseModel):
+    """一条顶层动词（mdns check / mdns services）的可用性读数。"""
+
+    ok: bool
+    rc: int | None = None
+    text: str = ""          # 原文（失败时是人话排错的输入，不许被我们改写）
+    error: str = ""         # adb_cli 收集的错误面原文
+    timed_out: bool = False
+
+
+class AdbPlatformCredentialsOut(BaseModel):
+    """凭据**存在性**（D408-a）：两个布尔，永不带内容、大小、mtime。
+
+    adbkey 私钥泄露 ≡ 工作站授权泄露（§2.6 挑战-应答），本模型的字段设计就是它的
+    护栏：要往这里塞内容必须先改模型，评审看得见。
+    """
+
+    adbkey: bool = False
+    known_hosts: bool = False
+    dir: str = ""           # 目录路径（不是密钥）：给运维定位"我配的是哪台机器的家目录"
+
+
+class AdbPlatformHintOut(BaseModel):
+    """一条自检结论。`code` 是给测试与 UI 图标用的稳定标识，`text` 才是给人看的话。
+
+    为什么不只给 text：测试若断言中文整句，改一个标点就红；只给 code 又会让 UI 按 code
+    自己编文案——那正好绕过「原文照抄、不装懂」的口径。两句都要，且 code 词表在此冻结。
+    """
+
+    code: str
+    level: Literal["info", "warn", "error"] = "info"
+    text: str
+
+
+class AdbPlatformStatusIn(BaseModel):
+    """自检入参。
+
+    project_id 不是本端点的数据范围（它一行库都不读），它是**数据权限门的抓手**：
+    build_ctx 只有在 payload 带 project_id 时才会把 ctx.perms 解析成该项目位，否则只有
+    `auth:*`，`adb:device:read` 永远 403。带它同时也保证「只有看得懂设备页的人才会关心
+    执行机环境」——非成员拿不到执行机路径、版本、凭据存在性这些运维信息。
+
+    probe=False 时只回配置面（路径 / 端点 / 凭据存在性），不起任何 adb 子进程——
+    给"adb 装都没装"的机器一个不会每刷一次页就超时 10s 的自检页。
+    """
+
+    project_id: str
+    probe: bool = True
+
+
+class AdbPlatformStatusOut(BaseModel):
+    # —— 配置面（不起子进程就能知道的事实）——
+    adb_path: str | None = None      # None = 没找到可执行（此时 ok=false + 安装指引）
+    adb_path_source: str = ""        # "settings.adb_path" / "PATH" / "SDK"（配错时能一眼看出吃的哪条）
+    server_endpoint: str = ""        # 实际生效的 adb server 端点人话串（D409-b）
+    server_endpoint_configured: bool = False  # False = 我们一个 -H/-P 都没下发（与"配成默认值"必须可区分）
+    # —— 能力面 ——
+    version: AdbPlatformVersionOut = AdbPlatformVersionOut()
+    pt_gte_30: bool | None = None    # `adb pair` 的最低闸门（§2.8 PT 30.0.0）
+    pt_gte_37: bool | None = None    # adb Wi-Fi 2.0 / libadbmdns 默认（§2.8）
+    host_caps: dict[str, bool | None] = Field(default_factory=dict)
+    mdns_check: AdbPlatformVerbOut | None = None
+    mdns_services: AdbPlatformVerbOut | None = None
+    mdns_services_count: int = 0
+    # —— 资产面 ——
+    credentials: AdbPlatformCredentialsOut = AdbPlatformCredentialsOut()
+    # —— 人话 ——
+    ok: bool = False
+    probed: bool = False             # False = 本次没起子进程（probe=false 或 adb 缺位）
+    hints: list[AdbPlatformHintOut] = Field(default_factory=list)
+
+
 # ── 设备引用查询（T7 删除保护内部件；不暴露 HTTP，照 scenario_case_refs）──
 class AdbDeviceRefsIn(BaseModel):
     project_id: str

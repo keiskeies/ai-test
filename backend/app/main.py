@@ -88,6 +88,9 @@ _SERVICE_MODULES = (
     "app.modules.adb_test.debug_services",
     "app.modules.adb_test.device_services",
     "app.modules.adb_test.module_services",
+    # D401：执行机 ADB 环境自检（`GET /adb-platform/status`）。报的是**执行机**事实，
+    # 不是项目行——所以它独立成模块而不是挂进 device_services（那张表一行都不读）。
+    "app.modules.adb_test.platform_services",
     # 1E T2：notify 的服务面（§11.4.26 渠道 CRUD + 测试发送）。发送器是纯出站 I/O，
     # 只有这里 import 到服务层；自动通知的终态钩子归 T3（core 钩子注册表形状）。
     "app.modules.notify.service",
