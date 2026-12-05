@@ -22,6 +22,8 @@ import stat
 import tempfile
 from pathlib import Path
 
+from scripts.fake_device.fake_adb import clear_calls, read_calls
+
 _THIS = (Path(__file__).resolve().parent / "fake_adb.py")
 _WINDOWS = os.name == "nt"
 
@@ -85,3 +87,15 @@ class FakeDeviceManager:
     # —— 便捷：喂给 product 的 adb_cli/DeviceService 的路径 ——
     def adb(self) -> str:
         return str(self.executable)
+
+    # —— 调用留痕（D409-b：argv 断言的唯一证据源）——
+    def calls(self) -> list[dict]:
+        """本管理器这段时间收到的每一次 adb 调用（含 argv 原文与解析出的 server 端点）。
+
+        路径挂在 `self.state_path` 旁边，所以多夹具天然隔离；测一段新断言前应先
+        `clear_calls()`，否则上一条断言的调用会算进这一条的分母。
+        """
+        return read_calls(self.state_path)
+
+    def clear_calls(self) -> None:
+        clear_calls(self.state_path)

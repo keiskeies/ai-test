@@ -91,6 +91,17 @@ class Settings(BaseSettings):
     # 整条 ADB 用例默认上限（ui_default_max_runtime_ms 同量级：设备操作慢于 HTTP、
     # 快于场景；run_record.max_runtime_ms 为空时用它兜底）。
     adb_default_max_runtime_ms: int = 300_000
+    # D409-b：adb **server** 端点（不是设备地址）。client 默认连本机 5037 并由第一个
+    # client 自动 fork 出 server；同机 IDE 自带 adb 版本不同时会出现
+    # `adb server version (N) doesn't match this client (M); killing...`——设备被踢到
+    # IDE 那台 server 上「凭空消失」。官方解是一机多 server：各占一口，`adb -P <n>
+    # kill-server` 只杀该端口，各版本互不干涉。留空＝沿用 adb 自己的默认 5037
+    # （**不下发任何参数**，见 adb_path.adb_server_endpoint 的「留空即不注入」口径）；
+    # 端口非 0 时每个 adb 调用都带 `-H <host> -P <port>`。
+    # host 留空只配端口＝只换端口、仍绑本机——这是"躲 IDE 互踢"的最小配置；
+    # 填 IP/主机名才是"指到另一台能直达设备网段的机器"（跨网段的官方姿势）。
+    adb_server_host: str = ""
+    adb_server_port: int = 0
 
     @property
     def task_queue(self) -> str:

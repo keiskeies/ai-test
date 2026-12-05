@@ -22,7 +22,11 @@ import asyncio
 from collections.abc import Sequence
 from typing import Any
 
-from app.modules.execution.adb_path import ADB_INSTALL_HINT, resolve_adb_path
+from app.modules.execution.adb_path import (
+    ADB_INSTALL_HINT,
+    adb_server_flags,
+    resolve_adb_path,
+)
 
 # 单次 adb 子进程硬超时（秒）。screencap 取证量到 545ms，给足余量；心跳的 getprop 目测
 # 24–30ms，5s 对「本机 adb 在自己服务器上」足够宽。
@@ -87,21 +91,67 @@ class AdbResult:
 
 
 def _base(serial: str | None) -> list[str]:
-    return [adb_executable()] + (["-s", serial] if serial else [])
+    """全局选项必须在子命令**之前**（真 adb 的规矩，实测 `-H/-P` 放子命令后直接
+    `adb: unknown command`）：`adb [-H h -P p] [-s serial] <子命令> …`。
+
+    D409-b：端点前缀来自 adb_path.adb_server_flags()，未配置时是空列表——
+    「没配」与「配成默认值」在 argv 上必须可区分，否则运维的 ADB_SERVER_SOCKET 会被我们短路。
+    """
+    return [adb_executable()] + adb_server_flags() + (["-s", serial] if serial else [])
+
+
+def _global(argv: list[str]) -> list[str]:
+    """不带 -s 的顶层命令（devices/connect/mdns/version…）也要带端点前缀。
+
+    端点参数漏在一句上，那句话就会打到**默认 5037 那台 server**：专属端口配了却只生效一半，
+    `mdns check`/`version` 报的是 IDE 那台 server 的状态——正是本卡要消除的"互踢"假象。
+    """
+    return [adb_executable()] + adb_server_flags() + argv
 
 
 async def adb_devices(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
     """`adb devices`：在线设备列表（解析由调用方做——服务层想怎么展示自己定）。"""
-    return AdbResult(await _run([adb_executable(), "devices"], timeout=timeout, binary=False))
+    return AdbResult(await _run(_global(["devices"]), timeout=timeout, binary=False))
+
+
+async def adb_version(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb version`：客户端与 platform-tools 版本（D401 自检、D406/D407 的版本闸门读数）。
+
+    真机两行（本机 37.0.0 实测）：
+        Android Debug Bridge version 1.0.41
+        Version 37.0.0-14910828
+    解析在 shared/adb_flavor.py（**唯一**解析点）：闸门判定与自检页必须读同一个解析结果，
+    两处各解析一次就会在「一处认得第三行、一处不认」时分叉。
+    """
+    return AdbResult(await _run(_global(["version"]), timeout=timeout, binary=False))
+
+
+async def adb_mdns_check(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb mdns check`：本机 mDNS 发现层是否可用（§2.9 组播可达性的运行时探活）。
+
+    实测本机成功输出 `mdns daemon version [adb discovery 0.0.0]`、rc=0。**这是唯一能判
+    「容器/云 VPC 下 mDNS 全瞎」的办法**，静态版本号判不出来，所以 wireless_mdns 通路
+    不设版本闸门、只设这道探活（§5 矩阵那一格）。
+    """
+    return AdbResult(await _run(_global(["mdns", "check"]), timeout=timeout, binary=False))
+
+
+async def adb_mdns_services(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb mdns services`：已发现的 dns-sd 服务清单（首行恒为 `List of discovered mdns services`）。
+
+    真实命令**只有** `mdns services` 与 `mdns check`——`adb discover -s` 是中文博客讹传，
+    源码与文档都不存在（§2.9），所以本模块不许出现 discover 这个动词。
+    """
+    return AdbResult(await _run(_global(["mdns", "services"]), timeout=timeout, binary=False))
 
 
 async def adb_connect(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
     """`adb connect <serial>`：WiFi 设备建连验证（先 connect 再入库的那一步）。"""
-    return AdbResult(await _run([adb_executable(), "connect", serial], timeout=timeout, binary=False))
+    return AdbResult(await _run(_global(["connect", serial]), timeout=timeout, binary=False))
 
 
 async def adb_disconnect(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
-    return AdbResult(await _run([adb_executable(), "disconnect", serial], timeout=timeout, binary=False))
+    return AdbResult(await _run(_global(["disconnect", serial]), timeout=timeout, binary=False))
 
 
 async def adb_getprop(serial: str, prop: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
@@ -151,7 +201,8 @@ async def adb_shell_spawn(serial: str, args: list[str]) -> asyncio.subprocess.Pr
 
 
 __all__ = [
-    "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_getprop",
+    "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_version",
+    "adb_mdns_check", "adb_mdns_services", "adb_getprop",
     "adb_screencap", "adb_shell", "adb_push", "adb_pull", "adb_install", "adb_shell_spawn",
     "AdbResult",
 ]

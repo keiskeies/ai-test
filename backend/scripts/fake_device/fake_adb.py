@@ -25,6 +25,17 @@ fake 也是 list-form 解析，两边夹好再也不碰 shell 字符串。
     shell_rc:  dict             {"cmd": rc} 覆盖特定 shell 命令的退出码（默认全 0）
     install_fail: [apk名...]    这些包名的 `adb install` 退出码 1 + 失败文案（默认全 Success）
     install_no_success: [apk名..] 退出码 0 但**不打 Success**（测「只认 rc 就报成功」的假绿）
+    version:   {client, platform_tools}  `adb version` 的两行（默认 1.0.41 / 35.0.2-12147458）
+    mdns:      {check_ok: bool, services: [{service, instance, host, port}]}
+                                 `adb mdns check|services`（默认 check_ok=false：假设备没有
+                                 组播，**保守方向缺省**——忘了配就得到"不可用"，不会假绿）
+
+调用留痕（D409-b 的 argv 断言靠它，不是靠真 server）：每次调用往 `<状态文件>.calls.jsonl`
+追加一行 JSON（`{"argv": [...], "server": {host,port}|null, "cmd": "devices", "serial": ...}`）。
+单独一个文件而不是往状态 JSON 里塞：状态文件是**测试写给 fake 读**的输入，测试随时整体
+原子替换；调用记录是 **fake 写给测试读**的输出，两者同一文件会互相覆盖（set_state 的
+os.replace 会抹掉留痕，留痕的追加会读到半截状态）。`FAKE_ADB_CALLS` 可显式指定路径。
+
 """
 from __future__ import annotations
 
@@ -101,6 +112,64 @@ def _load_state() -> dict:
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def _calls_path(state_file: Path | None = None) -> Path:
+    """留痕文件路径的唯一解析（fake 写、测试读，两边不许各拼一遍）。
+
+    显式 `FAKE_ADB_CALLS` 优先；否则挂在状态文件旁边 `<state>.calls.jsonl`——跟着状态文件
+    走是关键：FakeDeviceManager 每次新建一个 temp 根，状态文件在根里，留痕若落在固定的
+    全局 temp 位置就会把不同夹具的调用混成一份，「这条测试看到 0 次 connect」立刻失真。
+    """
+    env = os.environ.get("FAKE_ADB_CALLS")
+    if env:
+        return Path(env)
+    base = state_file or _state_path()
+    return base.with_name(base.name + ".calls.jsonl")
+
+
+def _record_call(argv: list[str], *, server: dict | None, serial: str | None,
+                 cmd: str, mode: str) -> None:
+    """把这次调用的 argv 原样落一行 JSONL（D409-b 用它钉「每个动词都带了端点参数」）。
+
+    写失败**不许影响命令本身**：fake 首先是一个 adb 替身，留痕是附赠。真 adb 不会因为
+    日志盘满而不执行命令，这里也不许——测试若依赖留痕，它会在读不到时给出可诊断的空集，
+    而不是让被测代码换一条行为路径（那才是把测试脚手架长进产品替身里）。
+    """
+    try:
+        rec = {"argv": list(argv), "server": server, "serial": serial, "cmd": cmd, "mode": mode}
+        p = _calls_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def read_calls(state_file: Path | None = None) -> list[dict]:
+    """测试侧读取留痕。缺文件 = 空列表（调用方自己判「空＝没调过」还是「空＝没配留痕」）。"""
+    try:
+        lines = _calls_path(state_file).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out: list[dict] = []
+    for ln in lines:
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            continue  # 并发追加的半行：跳过比炸掉整份读数更有用
+    return out
+
+
+def clear_calls(state_file: Path | None = None) -> None:
+    """清空白板（同一份解析；文件不存在＝已清空）。"""
+    try:
+        _calls_path(state_file).unlink()
+    except FileNotFoundError:
+        pass
 
 
 def _file_root(state: dict) -> Path:
@@ -263,16 +332,83 @@ def _install(state: dict, args: list[str]) -> None:
     _print("Success")
 
 
+def _version(state: dict) -> None:
+    """`adb version`：两行真值形态，版本号可被状态文件驱动（版本闸门测试的前提）。
+
+    默认沿用本机取证到的老组合（1.0.41 / 35.0.2-12147458）。为什么默认不是最新的 37：
+    默认值落在"能用 pair 但没有 adb Wi-Fi 2.0"这一格，测试要 newer 能力必须显式配
+    `version`——写不出"忘了配所以恰好全绿"的测试。
+    """
+    v = state.get("version") or {}
+    client = v.get("client", "1.0.41")
+    if "platform_tools" in v and v["platform_tools"] is None:
+        # 显式 null = 只给第一行（老 adb / 输出被裁过）。这条形状必须能造出来：
+        # 产品侧「版本读不出」的分支否则只能靠改产品代码去触发。
+        _print(f"Android Debug Bridge version {client}")
+        return
+    pt = v.get("platform_tools", "35.0.2-12147458")
+    _print(f"Android Debug Bridge version {client}\nVersion {pt}")
+
+
+def _mdns(state: dict, sub: str) -> None:
+    """`adb mdns check` / `adb mdns services`（§2.9：真实命令只有这两条）。
+
+    check 的措辞照本机实测原文（`mdns daemon version [adb discovery 0.0.0]`），失败态给
+    rc=1 + 空输出：产品侧只该认 rc，但原文照抄进排错抽屉，措辞自造就等于自证假绿。
+    services 首行恒为 `List of discovered mdns services`（真机空清单也只有这一行 + 空行）。
+    """
+    m = state.get("mdns") or {}
+    if sub == "check":
+        if m.get("check_ok", False):
+            _print("mdns daemon version [adb discovery 0.0.0]")
+            return
+        sys.exit(1)
+    if sub == "services":
+        _print("List of discovered mdns services")
+        for s in m.get("services", []):
+            # 真机一行：`_adb-tls-connect._tcp    Pixel-7    192.168.1.23    42611`
+            _print(f"{s.get('service', '_adb-tls-connect._tcp')}\t"
+                   f"{s.get('instance', '')}\t{s.get('host', '')}\t{s.get('port', '')}")
+        _print("")
+        return
+    _print(f"adb: unknown mdns subcommand {sub}")
+    sys.exit(1)
+
+
 def _main(argv: list[str]) -> int:
     state = _load_state()
-    # 解析可变前缀 [-s SERIAL] + 可选 [exec-out|shell]，剩下的交给具体子命令。
-    # adb_cli 一定用 list-form（取证 ⑤），fake 同样只认 argv，两边夹好不碰 shell 字符串。
+    # 解析全局前缀：`adb [-H host] [-P port] [-s SERIAL|-d|-e] <子命令>`。真 adb 的全局选项
+    # 必须在子命令**之前**，fake 若不在这里消费它们，`-H` 就会被当成未知顶层命令报错——
+    # 于是 D409-b 的测试在假机上永远红，而那恰恰是它要钉的行为。
     rest: list[str] = list(argv)
-    while rest and rest[0] in ("-s", "-d", "-e"):
-        if rest[0] == "-s" and len(rest) >= 2:
-            rest = rest[2:]  # 消费 -s SERIAL（fake 的机器形状与串行无关，各命令自行读状态）
-        else:
+    server: dict | None = None
+    serial: str | None = None
+    while rest and rest[0] in ("-H", "-P", "-L", "-s", "-d", "-e"):
+        flag = rest[0]
+        if flag in ("-d", "-e"):
             rest = rest[1:]
+            continue
+        if len(rest) < 2:
+            _print(f"adb: {flag} requires an argument")
+            return 1
+        val = rest[1]
+        rest = rest[2:]
+        if flag == "-s":
+            serial = val
+        elif flag == "-H":
+            server = {"host": val, "port": (server or {}).get("port")}
+        elif flag == "-P":
+            # 端口按字符串原样留痕：真 adb 对 `-P 0` / `-P abc` 是**报错**的，fake 若替它
+            # 兜住就测不出"我们把非法值发出去了"这类缺陷。
+            server = {"host": (server or {}).get("host"), "port": val}
+        else:  # -L：本地 server 监听地址，fake 同样只留痕不解释
+            server = {"listen": val}
+    if server is not None and all(v is None for v in server.values()):
+        server = None
+    if server is not None and server.get("port") == "0":
+        # 实测：`$ANDROID_ADB_SERVER_PORT must be a positive number less than 65535: got "0"`
+        _print('adb: $ANDROID_ADB_SERVER_PORT must be a positive number less than 65535: got "0"')
+        return 1
     if rest and rest[0] == "exec-out":
         rest = rest[1:]
         mode = "exec-out"
@@ -282,6 +418,7 @@ def _main(argv: list[str]) -> int:
     else:
         mode = "direct"
     cmd = rest[0] if rest else ""
+    _record_call(argv, server=server, serial=serial, cmd=cmd, mode=mode)
 
     if mode == "exec-out" and cmd == "screencap":
         _exec_screencap()
@@ -305,7 +442,9 @@ def _main(argv: list[str]) -> int:
     elif cmd == "install":
         _install(state, rest[1:])
     elif cmd == "version":
-        _print("Android Debug Bridge version 1.0.41\nVersion 35.0.2-12147458")
+        _version(state)
+    elif cmd == "mdns":
+        _mdns(state, rest[1] if len(rest) > 1 else "")
     elif cmd:
         bool_cmds = ("kill-server", "start-server", "wait-for-device", "reverse", "forward")
         if cmd in bool_cmds:
