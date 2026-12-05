@@ -37,11 +37,13 @@ function assertRule(selector: string, pattern: RegExp, why: string): void {
   expect(hit, why + "：styles.css 里 " + selector + " 缺 " + pattern).toBe(true);
 }
 
-/** 从 :root 的浅色变量块取一个色值，与给定底色算对比度（「这条带看得见吗」这类硬门）。 */
-function lightContrast(varName: string, against: string): number {
-  const root = css.slice(0, css.indexOf(':root[data-theme="dark"]'));
+/** 从某个主题的变量块取一个色值，与给定底色算对比度（「这条带看得见吗」这类硬门）。 */
+function contrastIn(theme: "light" | "dark", varName: string, against: string): number {
+  const root = theme === "light"
+    ? css.slice(0, css.indexOf(':root[data-theme="dark"]'))
+    : css.slice(css.indexOf(':root[data-theme="dark"]'));
   const m = root.match(new RegExp(varName + ":\\s*(#[0-9A-Fa-f]{6})"));
-  if (!m) throw new Error("找不到浅色变量 " + varName);
+  if (!m) throw new Error("找不到" + (theme === "light" ? "浅色" : "深色") + "变量 " + varName);
   const lum = (hex: string) => {
     const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
       .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -50,6 +52,8 @@ function lightContrast(varName: string, against: string): number {
   const [hi, lo] = [lum(m[1]), lum(against)].sort((a, b) => b - a);
   return (hi + 0.05) / (lo + 0.05);
 }
+const lightContrast = (v: string, against: string) => contrastIn("light", v, against);
+const darkContrast = (v: string, against: string) => contrastIn("dark", v, against);
 
 describe("卡内表格与分组：线必须看得见", () => {
   it("键值表四边收口：外框 + 表头带 + 行线 + 表脚线", () => {
@@ -76,5 +80,19 @@ describe("卡内表格与分组：线必须看得见", () => {
       "分组顶线用 split(1.05) 等于没画，四组会读成一片连续的输入框");
     assertRule(".ant-tabs-top > .ant-tabs-nav::before",
       /border-bottom-color:\s*var\(--tp-border\)/, "页签底线太淡，页签名与下面的组标题之间没有边");
+  });
+
+  it("深色的「带」与「卡内分区」与浅色同档，不许比浅色更淡", () => {
+    // 2026-12-05 全站扫描：深色 tableHead 曾是 #182026（对卡 1.05）、inset 是 #10161B（对卡 1.048），
+    // 而浅色同一角色是 1.09。表现是「浅色看得出是一条带，深色看不出」——
+    // 夜间那两张带（表头 / 卡头）和导航轨在截图里全是平的。这里按数值钉死两套同档。
+    expect(darkContrast("--tp-bg-table-head", "#141B21"), "深色表头带对卡不足 1.08：夜间看不出是一条带")
+      .toBeGreaterThanOrEqual(1.08);
+    expect(darkContrast("--tp-bg-inset", "#141B21"), "深色卡内分区对卡不足 1.08：导航轨/分区在夜间消失")
+      .toBeGreaterThanOrEqual(1.08);
+    // 两栏页卡的边是模块级（borderStrong），一度被一条遗留规则压回控件级：
+    // 结果 /api /files 等页偏淡，/plans /reviews /functional-cases 同一屏左右一淡一浓。
+    assertRule(".tp-fill-side > .ant-card", /border-color:\s*var\(--tp-border-strong\)/,
+      "两栏页的卡边退回控件级，与单卡页不是同一个浓度");
   });
 });

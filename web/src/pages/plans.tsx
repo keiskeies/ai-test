@@ -879,11 +879,15 @@ function PlansPanel() {
               onClick={() => removeModule(activeModule)}>删除模块</Button>
           )}
         </Space>
+        {/* 2026-12-05 全站扫描：这两行原先是 block 按钮 + 1px 边框 + 选中换成绿框——
+            同一个左栏里，「全部计划/未分组」是带框的按钮，下面的模块树是无框行，
+            两套读法叠在一栏里；深色下那圈绿边尤其抢眼（看着像两个输入框）。
+            改成和树同款的「导航行」：无框、整行、hover 走 bg-hover、选中走 bg-selected。 */}
         <Button size="small" block data-testid="plan-module-all"
-          type="default" className={filter.kind === "all" ? "tp-pick-selected" : undefined}
+          type="text" className={"tp-rail-item" + (filter.kind === "all" ? " tp-rail-item--on" : "")}
           onClick={() => pickFilter({ kind: "all" })}>全部计划</Button>
         <Button size="small" block data-testid="plan-module-unassigned"
-          type="default" className={filter.kind === "unassigned" ? "tp-pick-selected" : undefined}
+          type="text" className={"tp-rail-item" + (filter.kind === "unassigned" ? " tp-rail-item--on" : "")}
           onClick={() => pickFilter({ kind: "unassigned" })}>
           未分组{tree ? "（" + tree.unassigned_count + "）" : ""}
         </Button>

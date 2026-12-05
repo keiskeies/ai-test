@@ -134,10 +134,10 @@
   --tp-bg-layout: #0B0F13;
   --tp-bg-container: #141B21;
   --tp-bg-elevated: #1A232B;
-  --tp-bg-table-head: #182026;
+  --tp-bg-table-head: #1B242B;
   --tp-bg-hover: #1D262D;
   --tp-bg-selected: #122A23;
-  --tp-bg-inset: #10161B;
+  --tp-bg-inset: #0C1216;
   --tp-split: #232C34;
   --tp-border: #2B353E;
   --tp-border-strong: #39434D;
@@ -2335,13 +2335,21 @@ body {
 .tp-scope-row { flex: 0 0 100%; display: flex; align-items: center; min-height: 36px; padding: 0 0 4px; }
 
 /* 左树上的「全部/未分组」是筛选轴，不是主操作：选中用浅底+品牌字，不与右侧 primary 抢主次。 */
-.tp-pick-selected.ant-btn {
-  background: var(--tp-primary-50);
-  border-color: var(--tp-primary-200);
-  color: var(--tp-primary-600);
-  font-weight: 500;
+/* 左栏里的「视图行」（计划页：全部计划 / 未分组）。与模块树同一套行态：
+   无边框、整行热区、hover 走 bg-hover、选中走 bg-selected。
+   此前它们是 block 按钮（1px 控制边 + 选中换绿框），一栏里两种读法。 */
+.tp-rail-item.ant-btn {
+  display: flex; align-items: center; justify-content: flex-start;
+  width: 100%; height: 32px; padding-inline: 8px; margin: 0;
+  background: transparent; box-shadow: none;
+  color: var(--tp-text-2); font-weight: 400; text-align: left;
 }
-:root[data-theme="dark"] .tp-pick-selected.ant-btn { color: var(--tp-primary-300); }
+.tp-rail-item.ant-btn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); }
+.tp-rail-item.ant-btn.tp-rail-item--on,
+.tp-rail-item.ant-btn.tp-rail-item--on:hover {
+  background: var(--tp-bg-selected); color: var(--tp-primary-600); font-weight: 500;
+}
+:root[data-theme="dark"] .tp-rail-item.ant-btn.tp-rail-item--on { color: var(--tp-primary-300); }
 
 /* 筛选是「当前视图状态」，不是主操作：激活用浅底+品牌字，不占 primary 名额。 */
 .tp-filter-active.ant-btn {
@@ -2352,8 +2360,13 @@ body {
 }
 :root[data-theme="dark"] .tp-filter-active.ant-btn { color: var(--tp-primary-300); }
 
-/* 列表页左侧树卡与表格卡同一材质（A8：列表页至少两处阴影）。 */
-.tp-fill-side > .ant-card { box-shadow: var(--tp-shadow-s1); border-color: var(--tp-border); }
+/* 列表页左侧树卡与表格卡同一材质（A8：列表页至少两处阴影）。
+   2026-12-05：边框这一行原来写的是 `--tp-border`（控件级），是模块分隔审计之前的遗留——
+   它把两栏页的卡边压回到「和输入框同浓度」，而单卡页（.tp-card / .tp-tablecard / antd Card
+   的 borderStrong）用的是模块级。全站逐页量出来是两种边框浓度混用：
+   /api、/files、/scene 等 10 页偏淡；/plans、/functional/cases、/reviews 更糟——
+   同一屏左右两张卡一淡一浓。这里改回模块级，和 antd Card 的 colorBorderSecondary 同值。 */
+.tp-fill-side > .ant-card { box-shadow: var(--tp-shadow-s1); border-color: var(--tp-border-strong); }
 :root[data-theme="dark"] .tp-fill-side > .ant-card { box-shadow: var(--tp-shadow-s1), var(--tp-shadow-inset); }
 
 /* ══════════════════════════════════════════════════════════════════════════
