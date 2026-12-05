@@ -269,9 +269,15 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
         position: "fixed", inset: 0, zIndex: 1100, background: tpv.mask,
         display: "flex", justifyContent: "center", alignItems: "flex-start", paddingTop: "min(12vh, 96px)",
       }}>
-      <div style={{ width: 640, maxWidth: "92vw", background: "var(--tp-bg-container)", borderRadius: 10,
-        boxShadow: "0 12px 48px rgba(16,24,40,.18)", overflow: "hidden" }}>
-        <div style={{ padding: 8, borderBottom: "1px solid var(--tp-split)" }}>
+      {/* 2026-12-05 浮层审计：面板原来只有圆角 + 一层手写阴影（rgba(16,24,40,.18)），
+          没有描边——浅色下白面板压在浅灰遮罩上，边缘是「渐隐」的，和站内每张卡都有 1px
+          模块边的读法不一致；深色下那层浅阴影又几乎不成立。
+          现在：1px borderStrong + 与卡片同一套阴影 token；输入行与结果之间走控件级线
+          （split 在白面板上只有 1.05，等于没画），输入区给一档 inset 底，读得出「这里是输入框」。 */}
+      <div style={{ width: 640, maxWidth: "92vw", background: "var(--tp-bg-container)",
+        border: "1px solid var(--tp-border-strong)", borderRadius: "var(--tp-radius-xl)",
+        boxShadow: "var(--tp-shadow-s2)", overflow: "hidden" }}>
+        <div style={{ padding: 8, borderBottom: "1px solid var(--tp-border)", background: "var(--tp-bg-inset)" }}>
           <Input ref={inputRef} data-testid="palette-input" variant="borderless"
             placeholder={"搜" + searchableLabels.join(" / ") + "（↑↓ 选择，Enter 打开，Esc 关闭）"}
             value={q} onChange={(e) => setQ(e.target.value)}

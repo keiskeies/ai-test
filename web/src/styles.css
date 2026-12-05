@@ -1243,6 +1243,11 @@ body {
 .tp-record-editor__side-foot {
   margin-top: auto;
   padding-top: 12px;
+  /* 2026-12-05 抽屉审计：脚注原来 `flex: 0 1 auto` + 贴死在抽屉裁切边，最后一行字的
+     下沿被切掉（缺陷新建抽屉里句子看着「说到一半断了」）。现在：不参与压缩（flex 0 0 auto），
+     下方留一档内边距，空间由上面可滚的 side-body 让出来。 */
+  flex: 0 0 auto;
+  padding-bottom: 12px;
   border-top: 1px dashed var(--tp-split);
   font-size: var(--tp-fs-sm);
   line-height: 18px;
@@ -1315,6 +1320,10 @@ body {
 }
 .tp-record-editor__switch .tp-field-label { color: var(--tp-text-1); }
 /* 功能用例 / 缺陷：内容在左、属性在右（MS v2 表单顺序）；side 换边只换描边 */
+/* 2026-12-05 抽屉审计：抽屉里的编辑区是「左正文 + 右档案」两列，右列字段多时比抽屉
+   正文高 3px（.ant-drawer-body 是 padding:0 + overflow:hidden），最后一行脚注被切掉一半。
+   正文本来就靠 overflow 收边，右列也必须自己收：让它滚动，而不是把抽屉撑破。 */
+.ant-drawer-body .tp-record-editor__side { overflow-y: auto; }
 .tp-record-editor--side-right .tp-record-editor__side {
   order: 2;
   border-right: 0;
@@ -2588,7 +2597,9 @@ body {
 .tpf-win {
   position: fixed; z-index: 1200; display: flex; flex-direction: column;
   min-width: 400px; min-height: 360px;
-  border: 1px solid var(--tp-border); border-radius: var(--tp-radius-xxl);
+  /* 2026-12-05 浮层审计：这是一扇**浮在页面上的窗**，边用模块级（控件级 #E2E7EB 对白 1.11，
+     压在白表格上几乎看不出窗口从哪开始）。 */
+  border: 1px solid var(--tp-border-strong); border-radius: var(--tp-radius-xxl);
   background: var(--tp-bg-container); box-shadow: var(--tp-shadow-s3);
   overflow: hidden;
 }
@@ -2602,7 +2613,10 @@ body {
 .tpf-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--tp-gap-xs);
   height: 36px; padding: 0 6px 0 10px; cursor: grab; user-select: none;
-  border-bottom: 1px solid var(--tp-split); background: var(--tp-bg-elevated);
+  border-bottom: 1px solid var(--tp-split);
+  /* 标题栏用 tableHead 带：elevated 在浅色下等于容器白（1.00），于是标题栏只在深色里
+     看得出是一条带，浅色里和正文糊成一块。全站「卡头 / 表头」都走 tableHead，这里跟随。 */
+  background: var(--tp-bg-table-head);
   box-shadow: var(--tp-shadow-inset);
 }
 .tpf-bar:active { cursor: grabbing; }
@@ -2711,6 +2725,13 @@ body {
 .tpf-ball:hover { border-color: var(--tp-primary-400); background: var(--tp-bg-hover); }
 .tpf-ball:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 2px; }
 .tpf-win[data-open="1"] + .tpf-ball { display: none; }
+/* 2026-12-05 抽屉审计：球常驻右下角，抽屉打开时正好压住抽屉底栏的「保存/创建」
+   （缺陷新建实测：球盖住主按钮的右半边）。这里把球降到 antd 浮层之下——它仍在，
+   只是被抽屉与遮罩盖住，关掉抽屉自动回到原位；不用 display:none，免得跟拖拽记忆、
+   未读计数这些状态耦合。 */
+body:has(.ant-drawer-open) .tpf-ball,
+body:has(.ant-modal-root) .tpf-ball { z-index: 900; }
+
 
 /* ── 球上那颗手画的机械头（PilotMark.tsx）：动画就是状态语言 ─────────────────
    待机：天线缓慢明灭 + 眼睛左右巡视 + 整颗头轻微浮动；
