@@ -39,7 +39,7 @@ test("1440 左树内联；列表恒为紧凑档（没有密度开关）", async 
 // ① 筛选条 3 行吃 100px；② 空态占满整屏；③ 主按钮是最饱和的亮绿。
 // 三条都是"看起来"的问题，所以断言也用真实的盒子与计算样式，不用源码文本。
 
-test("1440 工具栏恒一行：筛选件收进「筛选」，展开后仍住在列表卡里", async ({ page }) => {
+test("1440 工具栏恒一行：筛选件收进「高级搜索」，展开后仍住在列表卡里", async ({ page }) => {
   await seedProject(page, "t布局筛选");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/api");
@@ -51,7 +51,7 @@ test("1440 工具栏恒一行：筛选件收进「筛选」，展开后仍住在
   expect(collapsed).toBeLessThan(56);
   await expect(page.getByTestId("api-search")).toBeHidden();
 
-  await page.getByTestId("lt-filters").click();
+  await page.getByTestId("lt-search").click();
   await expect(page.getByTestId("api-search")).toBeVisible();
   const expanded = (await bar.boundingBox()).height;
   expect(expanded).toBeGreaterThan(collapsed + 20);

@@ -368,18 +368,22 @@ describe("列设置（受控：工具栏回报 → 页面落盘 → 表格真的
   });
 });
 
-describe("筛选件折叠（filtersCollapsible）", () => {
-  it("默认收起：筛选控件仍在列表主体里（不搬进 portal），但不可见", async () => {
+describe("预设筛选收进高级搜索面板（一个漏斗，2026-12-05 业主裁定）", () => {
+  it("默认收起：预设筛选与条件组同住一个面板，仍在列表主体里（不搬进 portal）", async () => {
     render(Harness({
       filtersCollapsible: true, activeFilterCount: 2,
       filters: <input data-testid="page-filter" readOnly />,
     }).ui);
-    await screen.findByTestId("lt-filters");
-    const shelf = screen.getByTestId("lt-filter-shelf");
-    expect(shelf.hasAttribute("hidden")).toBe(true);
+    const btn = await screen.findByTestId("lt-search");
+    const panel = screen.getByTestId("lt-panel");
+    expect(panel.hasAttribute("hidden")).toBe(true);
     // 契约：筛选件住在本页容器内（reports.filters.test.tsx 同样钉这一条），
     // 只是默认不占高度——portal 化的弹层会让它脱离页面滚动与「列表卡里的一部分」。
-    expect(shelf.contains(screen.getByTestId("page-filter"))).toBe(true);
+    expect(panel.contains(screen.getByTestId("page-filter"))).toBe(true);
+    expect(panel.contains(screen.getByTestId("lt-add-cond"))).toBe(true);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
+    // 工具栏不再有第二颗漏斗按钮
+    expect(screen.queryByTestId("lt-filters")).toBeNull();
   });
 
   it("按钮上说出已生效条数；点开才展开，再点收起", async () => {
@@ -387,16 +391,15 @@ describe("筛选件折叠（filtersCollapsible）", () => {
       filtersCollapsible: true, activeFilterCount: 3,
       filters: <input data-testid="page-filter" readOnly />,
     }).ui);
-    const btn = await screen.findByTestId("lt-filters");
+    const btn = await screen.findByTestId("lt-search");
     expect(btn.textContent).toContain("3");
-    expect(btn.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(btn);
-    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(false);
+    expect(screen.getByTestId("lt-panel").hasAttribute("hidden")).toBe(false);
     expect(btn.getAttribute("aria-expanded")).toBe("true");
 
     fireEvent.click(btn);
-    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(true);
+    expect(screen.getByTestId("lt-panel").hasAttribute("hidden")).toBe(true);
   });
 
   it("「重置筛选」交给页面（工具栏不猜各页怎么清），「完成」只收起", async () => {
@@ -405,13 +408,25 @@ describe("筛选件折叠（filtersCollapsible）", () => {
       filtersCollapsible: true, activeFilterCount: 1, onResetFilters: reset,
       filters: <input data-testid="page-filter" readOnly />,
     }).ui);
-    fireEvent.click(await screen.findByTestId("lt-filters"));
+    fireEvent.click(await screen.findByTestId("lt-search"));
     fireEvent.click(screen.getByTestId("lt-filters-reset"));
     expect(reset).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(false);
+    expect(screen.getByTestId("lt-panel").hasAttribute("hidden")).toBe(false);
 
     fireEvent.click(screen.getByTestId("lt-filters-done"));
-    expect(screen.getByTestId("lt-filter-shelf").hasAttribute("hidden")).toBe(true);
+    expect(screen.getByTestId("lt-panel").hasAttribute("hidden")).toBe(true);
+  });
+
+  it("后端配置拉挂了：预设筛选仍能打开（重试在面板里），不把整页筛选锁死", async () => {
+    mockFetch((u) => (u.includes("/filter-meta") ? errRes(500, "炸了") : undefined));
+    render(Harness({
+      filtersCollapsible: true, activeFilterCount: 1,
+      filters: <input data-testid="page-filter" readOnly />,
+    }).ui);
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    expect(screen.getByTestId("page-filter")).toBeTruthy();
+    expect(screen.getByTestId("lt-retry-in-panel")).toBeTruthy();
+    expect(screen.queryByTestId("lt-add-cond")).toBeNull();
   });
 
   it("不传 filtersCollapsible：保持平铺（老页面零改动）", async () => {
@@ -419,7 +434,6 @@ describe("筛选件折叠（filtersCollapsible）", () => {
     await screen.findByTestId("lt-search");
     expect(screen.getByTestId("page-filter")).toBeTruthy();
     expect(screen.queryByTestId("lt-filters")).toBeNull();
-    expect(screen.queryByTestId("lt-filter-shelf")).toBeNull();
   });
 });
 

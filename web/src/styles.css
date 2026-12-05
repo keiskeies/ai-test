@@ -934,8 +934,8 @@ body {
   justify-content: flex-end;
 }
 
-/* 折叠筛选条（ListToolbar 的 filtersCollapsible）。
-   默认只占一颗按钮，点开在**同一容器内**向下展开一层（不进 portal）：
+/* 高级搜索面板（ListToolbar 的 filtersCollapsible）：预设筛选 + 条件组同住一层。
+   工具栏默认只占一颗「高级搜索」按钮，点开在**同一容器内**向下展开（不进 portal）：
    筛选条是列表主体的一部分，弹层化会让它脱离页面滚动与「筛选件住在列表卡里」的既有契约。
    flex: 1 0 100% 让它独占一整行，与上方视图/动作那一行不抢宽度。 */
 .tp-filter-shelf {

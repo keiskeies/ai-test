@@ -16,7 +16,7 @@
 //    关在组件里，勾掉一列只写了 localStorage、列纹丝不动，就是「能设但不生效」的假功能。
 import { Button, Checkbox, Divider, Dropdown, Input, InputNumber, Modal, Popover, Select,
   Space, Tooltip, Typography, message } from "antd";
-import { ArrowDownOutlined, ArrowUpOutlined, BookmarkOutlined, FilterOutlined, FilterListOutlined,
+import { ArrowDownOutlined, ArrowUpOutlined, BookmarkOutlined, FilterOutlined,
   SaveOutlined, SettingOutlined, StarOutlined, TriangleAlertOutlined } from "../../ui/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pin } from "lucide-react";
@@ -246,12 +246,11 @@ export interface ListToolbarProps {
    *  恒在工具栏最前，**不随 `filtersCollapsible` 收进筛选弹层**：搜索是常用动作，
    *  藏在「筛选」按钮后面等于没有——接口页此前就是这样，页面上看不见任何搜索框。 */
   lead?: React.ReactNode;
-  /** 把 `filters` 收进「筛选」弹层，工具栏恒定一行。
+  /** 把 `filters` 收进「高级搜索」面板，工具栏恒定一行（业主 2026-12-05 裁定：
+   *  一个漏斗就够了，预设筛选作为高级搜索面板的上半段）。
    *
    *  为什么需要：报告页 8 个筛选件、缺陷页 5 个、功能用例 5 个，平铺时合计 900–1100px，
    *  1440 视口下必然折成 2–3 行、吃掉 70–110px 高度，且每次折行位置随窗口宽抖动。
-   *  行业做法（MeterSphere / Jira / Linear）都是「常用条件在行内，其余进筛选面板」：
-   *  这里保持同一语义——按钮上直接显示生效条数，不用点开才知道筛了什么。
    *  不传 = 保持平铺（老页面零改动，也不改变任何既有断言）。 */
   filtersCollapsible?: boolean;
   /** 折叠态按钮上的生效条件数（页面算，工具栏不猜）。0/未传只显示「筛选」。 */
@@ -278,7 +277,6 @@ export function ListToolbar(props: ListToolbarProps) {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [colOpen, setColOpen] = useState(false);
-  const [filterOpen, setFilterOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDoc>(filter);
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
@@ -334,8 +332,44 @@ export function ListToolbar(props: ListToolbarProps) {
     if (await views.save(name, filter)) { setNaming(false); setViewName(""); }
   }
 
+  const canPreset = !!(filters && filtersCollapsible);
+  // 高级搜索与预设筛选合并成一个入口（业主 2026-12-05 裁定）：面板就地展开在列表卡里，
+  // 上段是页面预设筛选件，下段是后端字段条件组。两者仍各打各的参数，互不冒充——
+  // tag / version / env / followed 不在 filter 白名单，塞进条件组必 400。
+  const searchLabel = isFilterEmpty(filter)
+    ? (activeFilterCount ? `高级搜索 · ${activeFilterCount}` : "高级搜索")
+    : `${describeFilter(filter, fields)}${activeFilterCount ? ` · ${activeFilterCount}` : ""}`;
   const panel = (
-    <div style={{ width: 560 }} data-testid="lt-panel">
+    <div className="tp-filter-shelf" hidden={!searchOpen} data-testid="lt-panel">
+      {canPreset && (
+        <>
+          <div className="tp-filter-shelf-body" data-testid="lt-filter-shelf">{filters}</div>
+          <div className="tp-filter-shelf-foot">
+            {onResetFilters && (
+              <Button size="small" data-testid="lt-filters-reset"
+                onClick={() => onResetFilters()}>重置筛选</Button>
+            )}
+            <span style={{ flex: 1 }} />
+            <Button size="small" data-testid="lt-filters-done"
+              onClick={() => setSearchOpen(false)}>完成</Button>
+          </div>
+          <Divider style={{ margin: "10px 0" }} />
+        </>
+      )}
+      {!supported && (
+        <div style={{ marginBottom: 8 }}>
+          <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block" }}>
+            {metaState.state === "loading" ? "高级条件加载中…"
+              : metaState.state === "failed" ? "筛选配置未取到"
+                : "本页不支持按字段组合筛选"}
+          </Typography.Text>
+          {metaState.state === "failed" && (
+            <Button size="small" type="link" data-testid="lt-retry-in-panel"
+              onClick={metaState.retry}>重试</Button>
+          )}
+        </div>
+      )}
+      {supported && (<div style={{ width: 560, maxWidth: "100%" }}>
       <Space size={8} style={{ marginBottom: 8 }}>
         <Typography.Text>条件之间</Typography.Text>
         <Select<SearchMode> size="small" style={{ width: 148 }} data-testid="lt-mode"
@@ -404,6 +438,7 @@ export function ListToolbar(props: ListToolbarProps) {
           <>暂不支持：{Object.keys(meta.unavailable).join("、")}。</>
         )}
       </Typography.Text>
+      </div>)}
     </div>
   );
 
@@ -459,14 +494,15 @@ export function ListToolbar(props: ListToolbarProps) {
         <Button size="small" type="link" data-testid="lt-view-retry" onClick={views.reload}>重试视图</Button>
       )}
 
-      {/* 三态各画各的：加载中不给可点入口、拉挂了指向重试、真不支持才说「不支持」 */}
-      {metaState.state === "loading" && (
+      {/* 三态各画各的：没有预设筛选时，加载中不给可点入口、拉挂了指向重试、真不支持才说「不支持」。
+          有预设筛选时（canPreset）三态都必须能开面板——否则后端一抖，整页快捷筛选跟着进不去。 */}
+      {metaState.state === "loading" && !canPreset && (
         <Tooltip title="高级搜索：筛选配置加载中">
           <Button icon={<FilterOutlined />} loading disabled aria-label="高级搜索加载中"
             data-testid="lt-search-loading" />
         </Tooltip>
       )}
-      {metaState.state === "failed" && (
+      {metaState.state === "failed" && !canPreset && (
         <Tooltip title={metaState.reason + "（点此重试）"}>
           {/* 故障必须在按钮上显形（icon-only 只把原因藏进 tooltip，等于把故障画小了）：
               保留「未取到」三个字，去掉后半句长文案，宽度减半。 */}
@@ -474,19 +510,20 @@ export function ListToolbar(props: ListToolbarProps) {
             data-testid="lt-search-failed" onClick={metaState.retry}>筛选配置未取到</Button>
         </Tooltip>
       )}
-      {metaState.state === "ready" && !supported && (
+      {metaState.state === "ready" && !supported && !canPreset && (
         <Tooltip title="这一页还没有登记可筛字段">
           <Button icon={<FilterOutlined />} disabled aria-label="本页不支持高级搜索"
             data-testid="lt-search-unsupported" />
         </Tooltip>
       )}
-      {supported && (
-        <Popover content={panel} trigger="click" open={searchOpen} onOpenChange={setSearchOpen}>
-          <Button icon={<FilterOutlined />} type={isFilterEmpty(filter) ? "default" : "primary"}
-            data-testid="lt-search">
-            {isFilterEmpty(filter) ? "高级搜索" : describeFilter(filter, fields)}
-          </Button>
-        </Popover>
+      {(supported || canPreset) && (
+        <Button icon={<FilterOutlined />}
+          type={!isFilterEmpty(filter) || !!activeFilterCount || searchOpen ? "primary" : "default"}
+          className={activeFilterCount ? "tp-filter-active" : undefined}
+          aria-expanded={searchOpen} data-testid="lt-search"
+          onClick={() => setSearchOpen((v) => !v)}>
+          {searchLabel}
+        </Button>
       )}
 
       {/* 存/删视图跟在**搜索之后**（业主 2026-12-03）：没有快捷搜索框的页面（接口管理）
@@ -596,20 +633,8 @@ export function ListToolbar(props: ListToolbarProps) {
       {/* 左右分区：筛选件在左（跟着三件套一条线扫下来），动作在右（主按钮恒最右）。
           两段各自可换行，但**不会互相串位**——此前页面把筛选和按钮塞进同一个 extra，
           窄屏上按钮就跑到筛选框前面去了。
-          折叠模式（filtersCollapsible）：工具栏只留一颗按钮 + 生效数，筛选件在
-          按钮下方就地展开（同一容器内，不搬进 portal）。为什么不用 Popover：
-          筛选条属于列表主体（reports.filters.test.tsx 钉着「筛选件住在本页容器里」），
-          portal 出去弹层就不再是列表的一部分，也不随页面滚动。 */}
-      {filters && filtersCollapsible && (
-        <Button icon={<FilterListOutlined />} data-testid="lt-filters"
-          type="default"
-          className={filterOpen || activeFilterCount ? "tp-filter-active" : undefined}
-          aria-expanded={filterOpen}
-          aria-label={activeFilterCount ? `筛选（已生效 ${activeFilterCount} 条）` : "筛选"}
-          onClick={() => setFilterOpen((v) => !v)}>
-          筛选{activeFilterCount ? ` · ${activeFilterCount}` : ""}
-        </Button>
-      )}
+          2026-12-05：预设筛选搬进「高级搜索」面板，工具栏不再有第二颗漏斗按钮。
+          不折叠的页面保持筛选件平铺（老页面零改动）。 */}
       {filters && !filtersCollapsible && filters}
       </div>
       {extra && <div className="tp-filterbar-actions">{extra}</div>}
@@ -646,22 +671,10 @@ export function ListToolbar(props: ListToolbarProps) {
             onClick={() => onFilterChange(emptyFilter())}>清空</Button>
         </div>
       )}
-      {/* 展开层挂在**整条工具栏**下（不是左段里）：它要跨过右侧动作那一列占满整行，
-          否则「完成」会停在与动作段的分界线上，看着像飘在中间。 */}
-      {filters && filtersCollapsible && (
-        <div className="tp-filter-shelf" hidden={!filterOpen} data-testid="lt-filter-shelf">
-          <div className="tp-filter-shelf-body">{filters}</div>
-          <div className="tp-filter-shelf-foot">
-            {onResetFilters && (
-              <Button size="small" data-testid="lt-filters-reset"
-                onClick={() => onResetFilters()}>重置筛选</Button>
-            )}
-            <span style={{ flex: 1 }} />
-            <Button size="small" type="primary" data-testid="lt-filters-done"
-              onClick={() => setFilterOpen(false)}>完成</Button>
-          </div>
-        </div>
-      )}
+      {/* 高级搜索面板（含预设筛选 + 条件组）挂在**整条工具栏**下（不是左段里）：
+          它要跨过右侧动作那一列占满整行，否则「完成」会停在与动作段的分界线上。
+          面板本体在上方 `panel` 里定义，就地展开、不进 portal。 */}
+      {panel}
       <Modal centered open={naming} title="存为视图" okText="保存" cancelText="取消"
         onCancel={() => { setNaming(false); setViewName(""); }} onOk={() => void doSaveView()}
         okButtonProps={{ "data-testid": "lt-view-name-ok" }}
