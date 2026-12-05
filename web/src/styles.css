@@ -751,13 +751,17 @@ body {
   .tp-statstrip > * { padding-inline: 0; }
   .tp-statstrip > * + * { border-inline-start: 0; }
 }
-/* 主从页的左栏是「导航」，右栏才是「内容」：给左卡一档更暗的底（.tp-bg-inset），
-   一眼分得出哪边是树、哪边是表。此前两栏都是纯白（深色都是 #141B21），
-   中间只隔 16px 的空隙——读起来是「两块一样的板」，不是「导航 + 正文」。
-   选择器靠既有约定：左栏只挂 .tp-fill-side，右栏挂 .tp-fill-body + .tp-fill-side
-   （pageLayout.contract.test.ts 把这两条类名钉在源码里，所以这里不会误伤右栏）。 */
-.tp-fill-side:not(.tp-fill-body) > .ant-card { background: var(--tp-bg-inset); }
-.tp-fill-side:not(.tp-fill-body) > .ant-card > .ant-card-head { background: transparent; }
+/* 2026-12-05 撤回「给主从页左卡刷导航底」这条（业主：为何两个模块的背景色不一致）。
+   撤回的理由是量出来的，不是审美偏好：
+   ① 浅色下 inset #F3F5F7 比页面底 #F1F4F6 **还亮**（1.01），它和页面底几乎同值，
+      却又比右卡（#FFFFFF）暗 1.09 —— 于是左卡既不像卡（边缘只剩 1px 线）、
+      又看不出是「轨道」，读起来像页面上漏了一块灰；
+   ② 选择器靠「右栏挂不挂 .tp-fill-body」推断谁是导航，结果**数据集页两栏都挂了**
+      （左栏本身就是一张表），那一页全白、api/files 两页左灰右白——同一种分栏两种底色；
+   ③ 两栏本来是两张并列的卡：16px 空隙 + 各自 1px 边已经是一条硬边界，
+      再叠一层底色差是在同一件事上说两遍。
+   「导航底 + 右侧竖线」这个形态保留给**同一张卡里的两块**（.tp-envsplit，环境管理），
+   那里没有空隙、没有第二条边，底色是唯一能用的分隔手段。 */
 
 /* 卡头带：一层极浅的底色让「这张卡从哪开始」一眼可见，也让堆叠的多张卡不至于连成一块。
    只用 1 档色（表头同色），不引入新色相——色彩区分留给状态与域，不留给容器。 */
@@ -1682,7 +1686,7 @@ body {
   background: transparent; color: var(--tp-text-1); font-size: var(--tp-fs-md);
   text-align: left; cursor: pointer;
 }
-.tp-modtree-recycled:hover { background: var(--tp-bg-elevated); }
+.tp-modtree-recycled:hover { background: var(--tp-bg-hover); }
 .tp-modtree-recycled[aria-pressed="true"] { background: var(--tp-bg-selected); }
 .tp-modtree-recycled .tp-modtree-name { font-weight: 500; }
 
@@ -1708,9 +1712,10 @@ body {
    悬停/选中底与导航底几乎同色（差 1.01），鼠标划过去整行不动——「悬停没反应」比没有底色更糟。
    现在按「导航轨」的读法：悬停提亮到容器底（浮起来一格），选中走品牌浅底（与表格选中同一口径）。 */
 .tp-modtree .ant-tree-treenode:hover {
-  /* 用 elevated 而不是 container：浅色下两者同值（白），深色下 elevated 比导航底亮两档，
-     悬停才不会只剩 1.06 的差别。 */
-  background: var(--tp-bg-elevated); border-radius: var(--tp-radius-sm);
+  /* 2026-12-05：左卡回到容器白之后，hover 不能再走 elevated（在白底上等于白＝划过去没反应）。
+     走 bg-hover（#F1F5F3）这一档，对白卡 1.09，与表格行 hover 同一个读法。
+     导航轨上的悬停另有规则（.tp-envsplit 那条），那里底色是 inset，要往亮走。 */
+  background: var(--tp-bg-hover); border-radius: var(--tp-radius-sm);
 }
 .tp-modtree .ant-tree-treenode-selected {
   background: var(--tp-bg-selected); border-radius: var(--tp-radius-sm);
