@@ -375,7 +375,7 @@ TP_API=<dev 后端> TP_PASSWORD=<dev 口令> node scripts/dark-audit.mjs <front>
 | # | 问题 | 证据 | 处理 |
 |---|---|---|---|
 | ① | **通知渠道**空表落回 antd 默认空态 | 全站唯一一处 `.ant-empty`；其它 30 个列表页都是 `EmptyState` | 补 `locale.emptyText`（标题 + 一句能照做的说明，错误态另一句） |
-| ② | **登录页顶着两条红色「未认证」** | 无 token 时 Pilot 悬浮宿主仍 `bootstrap()`，预取 `/projects`、`/model-cfgs`；`client` 把 401 当普通错误 `message.error` | `client`：无 token 的 401 不弹（交路由）；`store.bootstrap()`：无 token 直接 return。登录接口自身 401 仍弹「账号或密码错误」 |
+| ② | **登录页顶着两条红色「未认证」** | 无 token 时 Pilot 悬浮宿主仍 `bootstrap()`，预取 `/projects`、`/model-cfgs`；`client` 把 401 当普通错误 `message.error` | `client`：无 token 的 401 不弹（交路由）；`store.bootstrap()`：无 token 直接 return（这一行在 `agent/store.ts`——它属于并发中的 Pilot 新文件，已暂存于他人名下，本次留在工作区随其作者提交；登录页不再弹提示由 `client` 那半边独立生效）。登录接口自身 401 仍弹「账号或密码错误」 |
 | ③ | **两处重复 CSS** | `.tp-login` 定义两份（旧 flex 居中版被新两栏 grid 完整覆盖）；`.tp-modtree-proto` 的 `padding-inline` 6px 被后文 7px 覆盖 | 删旧规则，只留生效的那份 |
 | ④ | **antd 废弃属性** | 控制台：`destroyOnClose`、`destroyInactiveTabPane` deprecated | 改 `destroyOnHidden`（antd 5.29 支持），两条警告清零 |
 
