@@ -64,7 +64,7 @@
   --tp-bg-layout: #F1F4F6;
   --tp-bg-container: #FFFFFF;
   --tp-bg-elevated: #FFFFFF;
-  --tp-bg-table-head: #FAFBFB;
+  --tp-bg-table-head: #F3F5F7;
   --tp-bg-hover: #F1F5F3;
   --tp-bg-selected: #EAF6F1;
   --tp-bg-inset: #F3F5F7;
@@ -1351,10 +1351,10 @@ body {
   overflow: hidden;
 }
 .tp-pair-table .ant-table { background: transparent; }
-/* 表头带用 inset 而不是 table-head：#FAFBFB 压在 #FFFFFF 上只有 1.04，等于没有带。
-   inset 是 1.09，够当「这是列名」的底，又不会在卡里再造一层白。 */
+/* 表头带走 tableHead：2026-12-05 起它的浅色值是 #F3F5F7（对白 1.09），不再是原来那个
+   1.04 的 #FAFBFB；深色下 #182026 比容器亮一档，与列表表头同一读法。 */
 .tp-pair-table .ant-table-thead > tr > th {
-  background: var(--tp-bg-inset);
+  background: var(--tp-bg-table-head);
   color: var(--tp-text-2);
   border-bottom: 1px solid var(--tp-border);
 }
@@ -1752,7 +1752,8 @@ body {
 }
 .tp-modtree-act.ant-btn:hover { color: var(--tp-tree-action); background: var(--tp-bg-hover); }
 
-.tp-modtree-new { border-top: 1px solid var(--tp-split); margin-top: 4px; padding-top: 4px; }
+/* 树与底部「新建模块」是两块功能区：线用控件级（split 在导航底上只有 1.04，看不见）。 */
+.tp-modtree-new { border-top: 1px solid var(--tp-border); margin-top: 4px; padding-top: 4px; }
 
 /* W4 弹层兜底：页面里散落的 Drawer/Modal 宽度（480~960 / 100%）不逐个改，
    在全局给一层视口约束；窄屏不再出现超出视口的弹层。 */
@@ -1827,10 +1828,10 @@ body {
 .tp-pagecard > .ant-space > .ant-space-item:last-child {
   flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
 }
-/* 页签底线：antd 给的是 split(#EDF1F3)，压在白卡上 1.05——页签名与下面的组标题之间
-   没有一条能看见的边，读起来像两段无关的文字叠在一起。这页的页签是「分区开关」，
-   线给到控件级。 */
-.tp-pagecard .ant-tabs-top > .ant-tabs-nav::before { border-bottom-color: var(--tp-border); }
+/* 页签底线：antd 给的是 split(#EDF1F3)，压在白卡上 1.05~1.10——页签名与下面的工具条/正文
+   之间没有一条能看见的边。页签是「切哪一块」的开关，属结构线，给到控件级。
+   全站只有两处用 antd Tabs 做页签（项目设置、环境管理），一次对齐。 */
+.ant-tabs-top > .ant-tabs-nav::before { border-bottom-color: var(--tp-border); }
 .tp-pagecard.tp-fill-body .ant-tabs-tabpane-active { overflow: hidden; }
 .tp-pagecard .tp-envsplit { flex: 1 1 auto; min-height: 0; }
 .tp-pagecard .tp-envsplit > .ant-col { min-height: 0; overflow-y: auto; }
@@ -2192,10 +2193,12 @@ body {
 .tp-modtree--sections { height: 100%; }
 .tp-modtree-header { flex: 0 0 auto; }
 .tp-modtree-scroll { flex: 1 1 auto; min-height: 0; }
-/* 底部新建：固定带 + 顶部 1px 分隔，不随树滚 */
+/* 底部新建：固定带 + 顶部 1px 分隔，不随树滚。
+   线走控件级：这条规则在 2197 行，后于 1756 行那条同名规则，实际生效的是这里——
+   用 split 时压在导航底（inset）上只有 1.04，等于没画。 */
 .tp-modtree--sections .tp-modtree-new {
   flex: 0 0 auto;
-  border-top: 1px solid var(--tp-split);
+  border-top: 1px solid var(--tp-border);
   padding-top: 8px;
   margin-top: 6px;
 }

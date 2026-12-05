@@ -37,6 +37,20 @@ function assertRule(selector: string, pattern: RegExp, why: string): void {
   expect(hit, why + "：styles.css 里 " + selector + " 缺 " + pattern).toBe(true);
 }
 
+/** 从 :root 的浅色变量块取一个色值，与给定底色算对比度（「这条带看得见吗」这类硬门）。 */
+function lightContrast(varName: string, against: string): number {
+  const root = css.slice(0, css.indexOf(':root[data-theme="dark"]'));
+  const m = root.match(new RegExp(varName + ":\\s*(#[0-9A-Fa-f]{6})"));
+  if (!m) throw new Error("找不到浅色变量 " + varName);
+  const lum = (hex: string) => {
+    const c = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  };
+  const [hi, lo] = [lum(m[1]), lum(against)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 describe("卡内表格与分组：线必须看得见", () => {
   it("键值表四边收口：外框 + 表头带 + 行线 + 表脚线", () => {
     // 没有这几条时，环境变量/公共请求头/Hosts 三组只剩一堆带框的输入框浮在白卡上，
@@ -44,7 +58,11 @@ describe("卡内表格与分组：线必须看得见", () => {
     assertRule(".tp-pair-table", /border:\s*1px solid var\(--tp-border\)/, "键值表没有外框");
     assertRule(".tp-pair-table", /border-radius:\s*var\(--tp-radius-lg\)/, "外框没有圆角，与卡内其它块不是一套");
     assertRule(".tp-pair-table .ant-table-thead > tr > th",
-      /background:\s*var\(--tp-bg-inset\)/, "表头带用了 tableHead（对白 1.04），等于没有带");
+      /background:\s*var\(--tp-bg-table-head\)/, "表头带没走 tableHead，与列表表头两套读法");
+    // 「有背景」不够，还得看得见：浅色 tableHead 曾是 #FAFBFB（对白 1.04），
+    // 28 个列表页的表头全靠一条 1.10 的线撑着。这里直接量对比度，改回去会红。
+    expect(lightContrast("--tp-bg-table-head", "#FFFFFF"), "tableHead 对白卡不足 1.08：表头带看不见")
+      .toBeGreaterThanOrEqual(1.08);
     assertRule(".tp-pair-table .ant-table-tbody > tr > td",
       /border-bottom:\s*1px solid var\(--tp-split\)/, "数据行之间没有线，两行输入框会连成一片");
     assertRule(".tp-pair-table .ant-table-tbody > tr:last-child > td",
@@ -56,7 +74,7 @@ describe("卡内表格与分组：线必须看得见", () => {
   it("分组与页签的线走控件级，不走 split", () => {
     assertRule(".tp-formgroup", /border-top:\s*1px solid var\(--tp-border\)/,
       "分组顶线用 split(1.05) 等于没画，四组会读成一片连续的输入框");
-    assertRule(".tp-pagecard .ant-tabs-top > .ant-tabs-nav::before",
+    assertRule(".ant-tabs-top > .ant-tabs-nav::before",
       /border-bottom-color:\s*var\(--tp-border\)/, "页签底线太淡，页签名与下面的组标题之间没有边");
   });
 });

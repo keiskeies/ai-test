@@ -287,6 +287,10 @@ export function antdThemeFor(mode: ThemeMode): ThemeConfig {
         paddingLG: 20,
         headerFontSize: t.fontSize.lg,
         headerHeight: 48,
+        // 卡头带：antd 的卡头默认是「透明底 + 一条 1.04 的线」，标题等于浮在卡体上；
+        // 而 SectionCard 的卡头一直是 tableHead 带。两种卡头在同一屏里是两种读法
+        // （测试跟踪三张卡 vs 个人中心四张卡）。2026-12-05 统一走 tableHead。
+        headerBg: t.bg.tableHead,
         // 卡片外框走 borderStrong（2026-12-04 模块分隔审计）：antd 默认拿 colorBorderSecondary
         // 画卡片边，而那是「控件边」的浓度（对页面底 1.11，1px 在白卡边上等于没画）。
         // 模块边与控件边混用同一个 token，就是「该有边框的地方看不出来」的根因。

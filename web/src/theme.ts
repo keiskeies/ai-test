@@ -71,7 +71,10 @@ export const tp = {
     // 2026-12-04：layout 从 #F4F6F7 压到 #F1F4F6（对白 1.11）。压更狠会破一条硬约束：
     // func.warning(#9A6404) 在页面上要 ≥4.5，而 #EFF2F4 只有 4.45——页面底能压多深，
     // 是被状态色的对比度预算顶住的，不是审美。剩余的分离度由 borderStrong 与卡头带承担。
-    layout: "#F1F4F6", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#FAFBFB",
+    // 2026-12-05：tableHead 从 #FAFBFB 提到 #F3F5F7。原值对白卡只有 1.04——表头带
+    // 「画了但看不见」，28 个列表页的表头全靠一条 1.10 的线撑着（业主第二次指着环境页
+    // 说「没个边框」时一并量到）。现在 1.09：够当一条带，又不至于把表头做成第二张卡。
+    layout: "#F1F4F6", container: "#FFFFFF", elevated: "#FFFFFF", tableHead: "#F3F5F7",
     hover: "#F1F5F3", selected: "#EAF6F1",
     // 卡内分区底：比容器暗一档、与页面底几乎同亮度（对白 1.09 / 对页面底 1.01）。
     // 用在「一张卡里的一组指标 / 一组步骤 / 列表里的未选中占位」——替代那里的嵌套边框：
