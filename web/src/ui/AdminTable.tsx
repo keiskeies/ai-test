@@ -71,6 +71,26 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
   // 网格键盘（交互规范 §9）：行可聚焦；↑↓/Home/End 移动，Space 勾选，Enter 打开。
   // 只接管这五个键，输入框/菜单里的按键原样透传（行内没有输入框时也安全）。
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  // 空态对齐（2026-12-05）：空表的占位格宽度 = 全部列之和。列宽保底一旦超过可视区，
+  // antd 的居中就把整段话推到屏幕外（18 列 2714px / 可视 1058，居中后文字落在 x≈1882）。
+  // 但列宽保底**不等于**溢出：场景列表 872px 保底装在 878px 容器里，一像素都没溢出，
+  // 这时居中才是对的（业主实机截图：空态贴在左缘，明明没有横向滚动）。
+  // 判据取几何而不是配置：居中后整块的右缘会越过可视右缘，才改为左贴。
+  const markEmptyPin = () => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const el = wrap.querySelector<HTMLElement>(".ant-table-content");
+    if (!el || !wrap.querySelector(".ant-table-placeholder")) {
+      wrap.removeAttribute("data-emptypin");
+      return;
+    }
+    const block = el.querySelector<HTMLElement>(".ant-table-placeholder .tp-empty, .ant-table-placeholder .ant-empty");
+    const blockW = block ? block.getBoundingClientRect().width : 320;
+    const over = el.scrollWidth - el.clientWidth;
+    const centeredRight = el.scrollWidth / 2 + blockW / 2;
+    if (over > 1 && centeredRight > el.clientWidth) wrap.setAttribute("data-emptypin", "1");
+    else wrap.removeAttribute("data-emptypin");
+  };
   // 返回列表时恢复滚动位置（交互规范 §12）：按 path+query 分桶，筛选变了就不串。
   // 不依赖 useLocation：AdminTable 也被不挂 Router 的组件测试直接渲染；key 在读写时现取。
   useEffect(() => {
@@ -89,8 +109,13 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
       restored = true;
     };
     tryRestore();
-    const mo = new MutationObserver(tryRestore);
+    // 空态对齐与数据同批更新：行集一变（筛选到 0 行 / 清空筛选），表格宽与占位格宽都变。
+    markEmptyPin();
+    const mo = new MutationObserver(() => { tryRestore(); markEmptyPin(); });
     mo.observe(el, { childList: true, subtree: true });
+    // 视口/侧栏折叠都会改可视宽，居中判据要重算（ResizeObserver 在 jsdom 里可能没有）。
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => markEmptyPin());
+    ro?.observe(el);
     let raf = 0;
     const onScroll = () => {
       cancelAnimationFrame(raf);
@@ -103,6 +128,7 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
       el.removeEventListener("scroll", onScroll);
       cancelAnimationFrame(raf);
       mo.disconnect();
+      ro?.disconnect();
       try { sessionStorage.setItem(listKey(), String(el.scrollTop)); } catch { /* 隐私模式忽略 */ }
     };
   }, []);

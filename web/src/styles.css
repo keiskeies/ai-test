@@ -2124,32 +2124,40 @@ body {
   .tp-skel-line { animation: none; }
 }
 
-/* ── 空表的对齐（W5） ─────────────────────────────────────────────────
-   .tp-empty 是「按容器居中」的写法，在卡片、抽屉里都正确；但表格占位格的宽度是
-   **全部列之和**（实测 18 列 = 2714px，可视区 1058），居中就把整段话推到屏幕外——
-   实机截图里只剩右边缘半句「点「新」。占位格里改为左对齐、按内容宽度、贴住可视区左缘。
-   sticky left:0 同时解决"横向滚到右边时空态消失"的问题（列表宽表确实会滚）。 */
-.tp-tablecard .ant-table-placeholder .tp-empty {
+/* ── 空表的对齐（W5，2026-12-05 修订） ─────────────────────────────────
+   .tp-empty 是「按容器居中」的写法，在卡片、抽屉里都正确；表格占位格的宽度却是
+   **全部列之和**。列宽保底一旦大过可视区（曾实测 18 列 = 2714px / 可视 1058），
+   居中就把整段话推到屏幕外——实机截图只剩右缘半句「点「新」。
+   但「有保底宽度」不等于「溢出」：场景列表 872px 保底装在 878px 容器里，一像素没溢出，
+   业主截图里它却被贴到左缘（2026-12-05）。所以判据交给 AdminTable 现量：
+   居中后整块右缘越过可视右缘，才挂 data-emptypin=1，这里才左贴 + sticky
+   （sticky left:0 同时解决"横向滚到右边时空态消失"的问题）。 */
+[data-emptypin] .ant-table-placeholder .tp-empty {
   position: sticky; left: 0;
   width: max-content; max-width: min(560px, 100%);
   align-items: flex-start; text-align: left; padding: 32px 24px;
 }
-.tp-tablecard .ant-table-placeholder .tp-empty-desc { text-align: left; }
+[data-emptypin] .ant-table-placeholder .tp-empty-desc { text-align: left; }
 /* 直接传字符串的空态（多数列表页的写法）：给它正文的字号与色阶，
-   否则 13px text-3 一行字孤零零挂在大片白底上，更像没做完。
-   text-align 必须显式改：antd 给占位格 `text-align: center`，在 2714px 宽的 td 里
-   居中 = 文字落在 x≈1882（可视区只到 1583）——实机截图里整块空白，DOM 里却有那句话。 */
+   否则 13px text-3 一行字孤零零挂在大片白底上，更像没做完。 */
 .tp-tablecard .ant-table-placeholder > td {
   font-size: var(--tp-fs-md); color: var(--tp-text-2);
-  text-align: left; padding-inline-start: 24px;
+  padding-inline: 24px;
   /* 占位格有 240 固定高：默认顶对齐会让这句话像"表格第一行"，垂直居中才读成"这里没有数据"。
      必须 !important：antd 的 `.ant-table-wrapper .ant-table-tbody >tr >td.ant-table-cell`
      特异性高于本选择器（实测计算值仍是 top）。这里覆盖的正是 antd 的默认，不是抢业务样式。 */
   vertical-align: middle !important;
 }
-/* 没传 emptyText 的页面走 antd 默认 Empty（插画 + 一句 No Data），同样居中在整表宽度上。 */
+[data-emptypin] .ant-table-placeholder > td {
+  text-align: left; padding-inline-start: 24px;
+}
+/* 没传 emptyText 的页面走 antd 默认 Empty（插画 + 一句 No Data），按容器居中；
+   宽表里才同上左贴。 */
 .tp-tablecard .ant-table-placeholder > td > .ant-empty {
-  margin: 0; padding: 32px 24px; align-items: flex-start; text-align: left;
+  margin: 0; padding: 32px 24px;
+}
+[data-emptypin] .ant-table-placeholder > td > .ant-empty {
+  align-items: flex-start; text-align: left;
 }
 .tp-tablecard .ant-table-placeholder .ant-empty-image { height: 40px; }
 
