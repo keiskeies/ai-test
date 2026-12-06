@@ -545,7 +545,7 @@ list-form / 不抛 / 硬超时三条既有契约）：`adb_get_state`、`adb_rec
 | 设备卡片（`:666` `adb-device-dot` 一带） | 状态点从二值 → 六档着色；`unauthorized` 卡片**必须有主操作**（"去看授权引导"），不许只有一片灰 |
 | 排错抽屉 | 新增：`last_error` 原文（`<pre>` 不吞不译，沿用 `adb-echo-text` `:215` 的口径）+ 按 `error_kind` 的处置清单 + 该设备能力位（能不能无线、PT 够不够） |
 | 新页 `/adb/platform` | ADB 环境自检 + 发现设备列表（`GET /adb-platform/status`、`/adb-devices/discover`）；导航进 `layout/navMenu.tsx`（与 `/adb/devices` 同组） |
-| `web/src/adb/StepParams.tsx` | `connect` 步骤的 `addr` 提示补一句"USB 设备请留空走默认设备"（步骤词表 26 型**不增不改**，D406-a） |
+| `web/src/adb/StepParams.tsx` | `connect` 步骤的 `addr` 提示补一句"USB 设备请留空走默认设备"（步骤词表 26 型**不增不改**，D406-a）**｜已落地，但句子改了（2026-12-06 我裁，理由见 `StepParams.tsx` 的 `FIELD_HINT` 头注）**：原文兑现不了——`addr` 在 `commands.ts` 与 `commands.py` 两张同源的表里都是 `!addr` 必填，「请留空」当场撞必填校验；执行核对 USB 的实话在 `adb_core.py:332`（串号被 adb 当主机名解析、必然失败），处置是「**删掉这一步**」。界面按执行核的实话写，因为给的是能照着做且做了就好的动作；照原文写＝界面先说可以留空、用户留空、撞 422 |
 
 **版式硬约束**（AGENTS.md §6 + 前端契约门）：新页必须走 `PageHead`+`EmptyState`（禁 antd
 `<Empty>`）、行操作走 `ui/RowActions`（1 主操作 + `⋯`）、批量走 `ui/BulkBar`；

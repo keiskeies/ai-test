@@ -27,6 +27,30 @@ const KIND_PLACEHOLDER: Record<string, string> = {
   text: "",
 };
 
+/**
+ * 字段级补充提示（计划 §8 给 `connect.addr` 点名的那一格）。
+ *
+ * **写成「类型 → 键 → 一句话」的数据表，不写成 if 分支**：本文件的立身规矩是表单由
+ * CFG_SCHEMA 生成（手写分支迟早和校验表打架），提示也要守同一条——加字段就加一行表。
+ *
+ * **为什么这句不是计划原文的「USB 设备请留空走默认设备」**（业主已把口径裁定权下放，
+ * 此处按盘上事实落笔并留痕）：
+ * ① `connect` 的 addr 在**前后端两张同源的表里都是必填**（commands.ts / commands.py 的
+ *    `{"!addr": "addr"}`），留空当场撞必填校验，「请留空」是把界面写成一句当场兑现不了的承诺；
+ * ② 执行核对 USB 的实话在 adb_core.py:332——串号会被 adb 当主机名解析、必然失败，
+ *    处置是「**删掉这一步**」（USB 由 USB 栈建连，根本没有可 connect 的地址），
+ *    不是「留空后走默认设备」（发 `adb connect ""` 只会拿到一句 usage，不是默认设备）。
+ * 提示照 ② 说，是因为它给的是**能照着做且做了就好**的动作；照计划原文写就是假绿的一种：
+ * 界面先说「可以留空」，用户留空，撞 422，然后来报「前端骗人」。
+ */
+export const FIELD_HINT: Record<string, Record<string, string>> = {
+  connect: {
+    addr: "这条只给网络通路（tcpip / 无线调试）用：USB 设备不需要这一步——"
+      + "串号会被 adb 当主机名解析、必然失败，USB 由 USB 栈建连，把这一步删掉即可。"
+      + "地址不能留空（必填），无线调试的端口每次重启会变，漂移后回设备页「刷新地址」。",
+  },
+};
+
 /** 单键控件：值一律以字符串/数字原样进 config（空输入 = 删键，让 required 校验看得见「没填」）。 */
 function KeyField({ kspec, kind, value, testId, disabled, onPatch, onRemove }: {
   kspec: string; kind: string; value: unknown; testId: string; disabled: boolean;
@@ -140,11 +164,21 @@ export default function StepParams({ step, testIdPrefix, onChange, readOnly = fa
         Object.entries(schema).map(([kspec, kind]) => {
           const key = kspec.replace(/^!/, "");
           const problem = issueFor(key);
+          const hint = FIELD_HINT[t]?.[key];
           return (
             <div key={key}>
               <KeyField kspec={kspec} kind={kind} value={cfg[key]} disabled={readOnly}
                 testId={testIdPrefix + "-" + key}
                 onPatch={(v) => patchCfg(key, v)} onRemove={() => removeCfg(key)} />
+              {hint && (
+                // 与 -issue 同一排法（缩进 116 对齐控件左缘）。它是**常驻**说明不是 hover：
+                // 「USB 该删这一步」只有在动手前看得见才有用，藏在 tooltip 里等于等人撞错。
+                <Typography.Text className="tp-text-sm" type="secondary"
+                  data-testid={testIdPrefix + "-" + key + "-hint"}
+                  style={{ marginLeft: 116, display: "block", whiteSpace: "normal" }}>
+                  {hint}
+                </Typography.Text>
+              )}
               {problem && (
                 <Typography.Text className="tp-text-sm" type="danger" data-testid={testIdPrefix + "-" + key + "-issue"}
                   style={{ marginLeft: 116 }}>{problem}</Typography.Text>

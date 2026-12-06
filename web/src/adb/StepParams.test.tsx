@@ -15,7 +15,7 @@ vi.mock("../components/CodeEditor", () => ({
   ),
 }));
 
-import StepParams from "./StepParams";
+import StepParams, { FIELD_HINT } from "./StepParams";
 import { CFG_SCHEMA, newStep, type AdbStep } from "./commands";
 
 beforeEach(() => cleanup());
@@ -149,5 +149,43 @@ describe("optional 开关与校验表同规（界面先说、后端兜底）", (
       }
       cleanup();
     }
+  });
+});
+
+describe("字段级常驻提示 FIELD_HINT（§8「connect 的 addr 说明 USB 怎么办」）", () => {
+  it("connect 的 addr 下方常驻一句「USB 把这一步删掉」，且不承诺「留空」", () => {
+    renderStep({ ...newStep("connect"), id: "a1" });
+    const hint = screen.getByTestId("p-addr-hint");
+    expect(hint.textContent).toContain("把这一步删掉即可");
+    // 计划原文写的是「USB 设备请留空走默认设备」——addr 在前后端两张表里都是必填，
+    // 留空当场撞必填校验。界面先说「可以留空」再撞 422 就是骗人，这句不许回来。
+    expect(hint.textContent).not.toContain("请留空");
+    expect(hint.textContent).toContain("必填");
+  });
+
+  it("提示是常驻说明不是 hover：不悬停节点就在文档里", () => {
+    renderStep({ ...newStep("connect"), id: "a1" });
+    // antd Tooltip 的正文在 hover 前不进 DOM，所以「未悬停即存在」本身就排除了 tooltip 形态
+    expect(document.querySelector('[data-testid="p-addr-hint"]')).toBeTruthy();
+  });
+
+  it("每条 FIELD_HINT 都真的渲染得出来（键写错、或写进 shell 的 Monaco 分支 = 隐形提示）", () => {
+    // 正向对照：表里每格都挂一次并找到节点。写成「键集合对得上 CFG_SCHEMA」不够——
+    // shell 的字段走 Monaco 那条分支，不经过 KeyField，提示挂上去也永远渲染不出来。
+    const cells = Object.entries(FIELD_HINT).flatMap(([t, keys]) =>
+      Object.keys(keys).map((key) => [t, key] as const));
+    // 分母为空时上面那条循环什么都不做＝恒绿的空门，先把它判红
+    expect(cells.length, "FIELD_HINT 空表，本腿数不到任何东西").toBeGreaterThan(0);
+    for (const [t, key] of cells) {
+      renderStep({ ...newStep(t), id: "a1" });
+      expect(document.querySelector('[data-testid="p-' + key + '-hint"]'),
+        t + "." + key + " 写了提示但渲染不出来").toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("没配提示的类型一个 -hint 节点也不出（阴性对照）", () => {
+    renderStep({ ...newStep("input_text"), id: "a1" });
+    expect(document.querySelectorAll('[data-testid$="-hint"]').length).toBe(0);
   });
 });
