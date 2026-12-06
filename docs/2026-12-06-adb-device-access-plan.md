@@ -717,3 +717,15 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | PT 版本闸门把老环境判死（PT 29 及以下） | 只闸 `wireless_tls`，tcpip/USB 不受影响；`status` 页给升级指引（D413-c） |
 | 配对凭据在执行机上，换机/换容器即全体重授权 | 文档明确"adbkey + `adb_known_hosts.pb` 是执行机资产，需持久卷"；`status` 报存在性 |
 | 五处链头 pin 每次迁移都要动，漏一处就是多头假绿 | 已有断言 `heads == {唯一}` 兜底；本批把它从"钉 0089"改成**读迁移目录自证**（照 D369 把数文件字面量改读 AST 的同款翻案） |
+
+---
+
+## 15. 开发期环境陷阱（实施中实测，非产品缺陷）
+
+- **`uvicorn --reload` 下 adb 探针类端点整条 500（`NotImplementedError`）**：
+  `backend/app/modules/execution/adb_cli.py` 走 `asyncio.create_subprocess_exec`，而
+  `--reload` 让 uvicorn 在 Windows 上落在 Selector 事件循环——Selector 不支持子进程。
+  同一份 app 不带 `--reload` 起（如临时口 8345）同请求 200，可复现对照。**这不是本批代码的洞**：
+  门禁 ①/⑦ 与 `dev_backend.py` 之外的手测路径都会碰到它。处置口径：手测 adb 端点用
+  **不带 `--reload`** 的后端；不为此改 `adb_cli.py`（Proactor 是 Windows 默认循环，生产与
+  dev_backend 的正常形态本来就是它）。留这条是为了下一个人别把 500 当 D416 的回归查半天。
