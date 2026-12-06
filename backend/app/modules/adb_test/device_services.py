@@ -1,10 +1,13 @@
-"""设备服务面（§4.5 / §11.4.14 / D2）：CRUD + 先 connect 验证再入库 + 测试即拍 + 重连。
+"""设备服务面（§4.5 / §11.4.14 / D2）：CRUD + 按通路计划验证再入库 + 测试即拍 + 重连。
 
 三条这里特有的口径：
-- **先 connect 验证再入库**（§4.5 原文「先 adb connect 验证再入库」）：create 时设备必须
-  `adb connect` 得通 + getprop 拉得到机型。失败 → 422 `connect_failed` + 排错提示（那是
-  人话，不是 500）。成功才 201 且落 last_state 首帧。
-- **D14：connect_type=USB 写入口一期 422 拒绝**（静默改写成 WIFI 是 §13 纪律 1 的镜像违例）。
+- **先验证再入库**（§4.5 原文「先 adb connect 验证再入库」）：验证动作是
+  `connect_plan(transport).verbs`，不是无条件 `adb connect`（D410 把这句话里的动词
+  变成了按通路分派）。都要 getprop 拉得到机型。失败 → 422 `connect_failed` + 排错提示
+  （那是人话，不是 500）。成功才 201 且落 last_state 首帧。
+- **D412-a（翻案 1D 的 D14）：USB 写入口开放**，验证动作按 `connect_plan` 的 usb 格
+  （枚举命中 + 状态 `ready` 即已验证，一个 `adb connect` 都不发）。`connect_type` 由
+  `transport` **派生**，不再是客户端可自主表达的意图（见 `create_device_row`）。
 - **删除前占用检测**（D167，已实现）：delete/purge 动数据前都查执行锁（occupied），
   被占 ⇒ 409 in_use（holder 按 adb:device:read 隐瞒）；purge 里锁检测在引用检测之前
   （物理约束优先）。「被 adb_case.default_device 引用」的 purge 拦截与 detach 仍在
@@ -153,8 +156,37 @@ def _row_occupation(d: AdbDevice, occ: dict[str, dict[str, Any]]) -> schemas.Adb
 
 
 def _wifi_addr_from_serial(serial: str) -> str:
-    """WiFi serial `host:port` → host；给了完整 serial 时 wi wifi_addr 自动带出。"""
+    """WiFi serial `host:port` → host；给了完整 serial 时 wifi_addr 自动带出。"""
     return serial.rsplit(":", 1)[0] if ":" in serial else serial
+
+
+def _connect_type_of(transport: str) -> str:
+    """粗分类 `connect_type` 是 `transport` 的投影：usb ⇒ usb，其余三条网络通路 ⇒ wifi。
+
+    D412-a 之前这里是两件事：客户端用 `connect_type` 表达意图、服务层硬写 `"wifi"` 入库。
+    于是 transport=usb 的行（D410 起能建成）全被标成「连接方式 = WiFi」，而筛选面板上
+    「连接方式 = USB」那一项永远筛不出东西——同一件事有两种说法且互相打脸，正是 D410-a
+    要避免的一列两义。派生之后口径只有一句：**人说的是通路，粗分类是它的投影**。
+    """
+    return "usb" if transport == "usb" else "wifi"
+
+
+# 只有这两条通路的 serial 里**有地址**可提（§4.1：serial 的取值域跟着 transport 变）。
+# usb 存设备串号、wireless_mdns 存 dns-sd 实例名——后者按冒号切还会切出个假主机名。
+_ADDR_TRANSPORTS = ("tcpip", "wireless_tls")
+
+
+def _wifi_addr_of(transport: str, serial: str, provided: str | None) -> str | None:
+    """`wifi_addr` 只给地址型通路；非地址型通路一律 None（不许拿串号/实例名冒充地址）。
+
+    老写法是 `wifi_addr or _wifi_addr_from_serial(serial)`，而那个函数对**不含冒号**的值
+    回退成整串原值 ⇒ USB 行会躺一个 `R58N123ABC`、mdns 行躺一个实例名在这一列里。
+    消费方把它当地址用（卡片回落显示、§2.5 端口漂移的同主机认领），填了非地址就是让它撒谎。
+    前端 `d.wifi_addr ?? d.serial` 早按可空画，所以 None 只是让界面走它已有的那条分支。
+    """
+    if provided:
+        return provided
+    return _wifi_addr_from_serial(serial) if transport in _ADDR_TRANSPORTS else None
 
 
 def _state_frame(*, model: str | None, os_version: str | None, online: bool,
@@ -470,7 +502,8 @@ async def create_device_row(db, *, project_id: str, user_id: str | None, name: s
                               matched_by=_same_device(serial, verify.hw_serial,
                                                       hit.serial, hit.hw_serial) or "serial")
     d = AdbDevice(project_id=project_id, name=name, serial=serial,
-                  connect_type="wifi", wifi_addr=wifi_addr or (_wifi_addr_from_serial(serial)),
+                  connect_type=_connect_type_of(transport),
+                  wifi_addr=_wifi_addr_of(transport, serial, wifi_addr),
                   transport=transport, hw_serial=verify.hw_serial,
                   enabled=1 if enabled else 0,
                   last_state=_frame_of(verify.model_name, verify.os_version, verify.state,
@@ -484,16 +517,32 @@ async def create_device_row(db, *, project_id: str, user_id: str | None, name: s
 
 @service(
     perm="adb:device:create", effect="write", name="adb_device_create",
-    description="创建 ADB 设备（先 adb connect 验证再入库：连不上 → 422 排错提示；成功才 201）",
+    description="创建 ADB 设备（按 transport 计划的动词先验证再入库：连不上 → 422 排错提示；"
+                "成功才 201；USB 格发的是 get-state 不是 connect，见 connect_plan）",
     http={"method": "POST", "path": "/adb-devices", "tags": ["adb"], "status": 201},
 )
 async def adb_device_create(payload: schemas.AdbDeviceCreateIn, ctx) -> schemas.AdbDeviceOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("adb:device:create")
     assert ctx.db is not None
-    if payload.connect_type == "usb":
-        raise ApiError("validation_failed", "USB 连接设备一期暂不支持写入口（D14）：请用 WiFi 地址创建，"
-                       "或等待后续批次启用 USB", 422, {"connect_type": "usb"})
+    # D412-a（翻案 D14）：USB 写入口开放，但 connect_type 不再是客户端可自主表达的意图，
+    # 而是 transport 的投影（`_connect_type_of`）。**没发表态**（这一列缺省 → None）走派生：
+    # 老请求、以及只说 transport=usb 的新请求都走这条路。**明发了**却与派生值矛盾才拒——
+    # 「connect_type=usb + transport=tcpip」发进来若静默建成 wifi 行，就是 D14 注释当年
+    # 点名禁止的「静默改写成 WIFI」；响亮拒才是把那条纪律继承下来，删掉的是封锁而不是纪律。
+    #
+    # 判据是**值是不是 None**，不是 `model_fields_set`：HTTP 包装层把 body 过一遍
+    # `dict(body)` 再 `model_validate`（service.py 的 merged），pydantic 遍历模型会连**默认值**
+    # 一起灌进去，于是 model_fields_set 恒含这一列、分不出"没发"与"发了默认值"。所以缺省
+    # 值本身必须能表达"没说过"（schemas.AdbDeviceCreateIn.connect_type 因此是 `str | None`）。
+    derived = _connect_type_of(payload.transport)
+    if payload.connect_type is not None and payload.connect_type != derived:
+        raise ApiError("validation_failed",
+                       "connect_type 由 transport 派生（D412-a）：连 USB 设备请发 transport=\"usb\""
+                       "（connect_type 会自动落 usb），把 connect_type=\"usb\" 和 transport=\""
+                       + payload.transport + "\" 一起发是一行自相矛盾的档案",
+                       422, {"connect_type": payload.connect_type, "transport": payload.transport,
+                             "connect_type_derived": derived})
     d = await create_device_row(
         ctx.db, project_id=payload.project_id, user_id=ctx.user_id, name=payload.name,
         serial=payload.serial, transport=payload.transport, wifi_addr=payload.wifi_addr,
@@ -802,8 +851,11 @@ async def adb_device_reconnect(payload: schemas.AdbDeviceReconnectIn, ctx) -> sc
         # 读到才覆盖：None 是「这次没读到」，不是「这台没有序列号」——抹掉旧值会把
         # 一次读数失败说成永久事实（§2.5 身份键的三态口径）
         d.hw_serial = v.hw_serial
-    if ":" in serial:
-        d.wifi_addr = _wifi_addr_from_serial(serial)
+    # 地址这一列只跟**地址型通路**说话（§4.1 取值域）。非地址型通路必须显式清成 None，
+    # 不能靠「新 serial 里没有冒号所以不会覆盖」蒙过去——dns-sd 实例名里是可以有冒号的
+    # （`Pixel-3a:_adb-tls-connect._tcp` 那种写法），拿冒号左边当主机名是编出来的地址。
+    d.wifi_addr = (_wifi_addr_from_serial(serial)
+                   if d.transport in _ADDR_TRANSPORTS else None)
     d.last_state = _frame_of(v.model_name, v.os_version, v.state, battery_level=None,
                              sdk=v.sdk, hw_serial=v.hw_serial)
     d.updated_by = ctx.user_id

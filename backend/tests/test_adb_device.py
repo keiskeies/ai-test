@@ -155,17 +155,24 @@ async def test_create_bad_adb_path_is_loud_422(client, make_user, monkeypatch) -
     assert "adb 不存在" in body["message"], body["message"]
 
 
-async def test_duplicate_name_409_and_usb_write_rejected(client, make_user, fake_adb) -> None:
+async def test_duplicate_name_409_and_connect_type_contradiction_422(client, make_user, fake_adb) -> None:
     _, h, pid = await _setup(client, make_user, "D")
     await _mk(client, h, pid, "重名")
     r = await client.post("/api/v1/adb-devices", json=_mk_body(pid, "重名"), headers=h)
     assert r.status_code == 409 and r.json()["code"] == "conflict", r.text
-    # D14：USB 写入口一期显式 422，不静默改写成 wifi
+    # D412-a 翻案 D14：USB 写入口开了，所以这里 422 的**理由**换了——不再是「一期不支持」，
+    # 而是「connect_type 由 transport 派生，你明发的两列自相矛盾」。断言盯 details 的三枚键，
+    # 因为口径的证据在那儿：派生值 must 说出来，客户端才知道该改哪一列。
+    # 阳性对照在下面 test：同一台设备发 transport=usb 就 201（见 test_d412_usb_device.py 全谱）。
     r2 = await client.post("/api/v1/adb-devices",
                            json=_mk_body(pid, "USB", serial="emulator-5554", connect_type="usb"),
                            headers=h)
     assert r2.status_code == 422, r2.text
-    assert "USB" in r2.json()["message"] or "一期" in r2.json()["message"]
+    body = r2.json()
+    assert body["code"] == "validation_failed", body
+    assert "一期" not in body["message"], "D412-a 起 USB 不再是一期封锁，别把旧口径留在话里"
+    assert body["details"] == {"connect_type": "usb", "transport": "tcpip",
+                               "connect_type_derived": "wifi"}, body
 
 
 # —— 列表/详情/更新 —————————————————————————————————————

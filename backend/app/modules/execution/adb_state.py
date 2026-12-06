@@ -240,6 +240,17 @@ class DeviceRow:
     def model(self) -> str | None:
         return self.extras.get("model") or None
 
+    @property
+    def usb(self) -> bool:
+        """这一行是**真 USB transport** 吗：判据 = `-l` 给了 `usb:` 列（物理端口路径）。
+
+        为什么用「有没有这一列」而不是「serial 里有没有冒号」：serial 的取值域里
+        tcpip / wireless_tls 是 `ip:port`、wireless_mdns 是 dns-sd 实例名（§4.1），
+        实例名里也可以有冒号；而 `usb:` 是 adb 只在 USB transport 上打的列（§2.2 实测），
+        网络那一侧一个字都不给。拿列判是 adb 给的证据，拿串号形状判是我们猜的。
+        """
+        return bool(self.extras.get("usb"))
+
 
 def parse_device_row(line: str | None) -> DeviceRow | None:
     """一行（窄或 `-l`）**共用**的解析：列归属只在这里判一次。

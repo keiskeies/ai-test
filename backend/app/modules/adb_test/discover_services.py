@@ -55,12 +55,17 @@ _CONNECTABLE_MDNS_TYPES = ("_adb._tcp", "_adb-tls-connect._tcp")
 # 提示语里就会出现一个 adb 根本没有的服务名。
 _MDNS_PAIRING_TYPE = MDNS_SERVICE_TYPES[2]
 
-# 一条 mdns 记录能不能存成 `wireless_mdns`：§4.1 的取值域是"dns-sd 实例名"，
-# 没有实例名（真机确实会广播无实例名的服务）就只剩 `host:port` 那条会漂的老路。
+# 发现层给每条候选**建议**的通路（前端默认选中值，用户仍可改）。mdns 那两格的差别是
+# §4.1 的取值域：存 dns-sd 实例名才不漂（真机确实会广播无实例名的服务），
+# 没有实例名就只剩 `host:port` 那条会漂的老路。
 _SUGGEST_TRANSPORT: dict[str, str] = {
     "mdns_instance": "wireless_mdns",
     "mdns_addr": "tcpip",
+    # 枚举那一路的默认建议是 tcpip，但** `-l` 里带 `usb:` 列的那一行除外**：那是真 USB
+    # transport（§2.2 实测：`usb:` 只在 USB 上出现）。给它 tcpip 会让 import 去
+    # `adb connect R58N…`，而 adb 把串号当主机名解析、必失败（D412-b）。
     "enumerated": "tcpip",
+    "enumerated_usb": "usb",
 }
 
 
@@ -191,7 +196,8 @@ async def adb_device_discover(payload: schemas.AdbDiscoverIn,
                 serial=r.serial, source="enumerated", auth_state=st.auth_state,
                 raw_state=r.raw_state, model=_model_of_row(r), transport_id=r.transport_id,
                 hw_serial=hw,
-                suggested_transport=_SUGGEST_TRANSPORT["enumerated"],
+                suggested_transport=_SUGGEST_TRANSPORT["enumerated_usb" if r.usb
+                                                        else "enumerated"],
                 suggested_name=_name_seed(r.model or r.serial),
                 connectable=st.online,
                 note=note)

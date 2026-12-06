@@ -13,14 +13,15 @@ from pydantic import BaseModel, Field
 
 from app.modules.adb_test.models import CONNECT_TYPES, TRANSPORTS
 
-# 词表唯一来源是 models.CONNECT_TYPES（D14 的 wifi/usb 两值）。join 生成 pattern，
-# 加类型只改模型文件一处。
+# 词表唯一来源是 models.CONNECT_TYPES（wifi/usb 两值）。join 生成 pattern，
+# 加类型只改模型文件一处。D412-a 起这一列**由 transport 派生**，客户端明发矛盾组合才 422。
 _CONNECT_PATTERN = "^(" + "|".join(CONNECT_TYPES) + ")$"
 # D410：transport 词表同源（models.TRANSPORTS）。非法写法在 schema 门就 422，不进服务层、
 # 更不进库——库里躺一行 `bluetooth` 会让执行核拿到 unknown_transport 计划，那是**运行期**才炸。
 _TRANSPORT_PATTERN = "^(" + "|".join(TRANSPORTS) + ")$"
-# §4.5 serial：WiFi 是 host:port，USB 是设备串号（一期 422 拒绝写），校验宽松放行
-# ip:port / 串号两种形态。交给 D14 的服务层把关。
+# §4.5 serial：WiFi 通路是 host:port，USB 是设备串号，wireless_mdns 是 dns-sd 实例名
+# （§4.1 取值域三形态）。校验在这里**故意宽松**——放行三种形态，真正的可达性由服务层
+# 按 connect_plan 的动词实发验证（连不上 422），不在 schema 层猜形状。
 PRESET_STATUS_RECYCLED = "recycled"
 
 
@@ -40,7 +41,11 @@ class AdbDeviceCreateIn(BaseModel):
     project_id: str
     name: str = Field(min_length=1, max_length=200)
     serial: str = Field(min_length=1, max_length=64)  # 192.168.1.50:5555 / USB 串号
-    connect_type: str = Field(default="wifi", pattern=_CONNECT_PATTERN)
+    # D412-a：这一列是 transport 的**投影**，所以缺省必须是「没表态」而不是「表态成 wifi」。
+    # 写成 `default="wifi"` 会让没发这一列的请求看起来像明发了 wifi（服务包装层把 payload
+    # 过一遍 dict(model)，默认值会被重新灌进 model_fields_set，靠它分不出两者），
+    # 于是 transport=usb 的老请求会被自己的缺省判成自相矛盾。None 才是能表达"没说过"的值。
+    connect_type: str | None = Field(default=None, pattern=_CONNECT_PATTERN)
     # D410：第三维（通路）。缺省 tcpip = 现存数据的真实接入方式，老请求零改动同义（D410-b）。
     transport: str = Field(default="tcpip", pattern=_TRANSPORT_PATTERN)
     wifi_addr: str | None = Field(default=None, max_length=64)

@@ -7,7 +7,8 @@ T4/T5 的服务面测）。四条钉各有意图：
   NULL），归服务层自查，这里不断言（照 0016/0018 原话）。
 - 默认值：project_public=True 关键——visibility.py 读 getattr(row, "project_public", True)，
   漏建不报错而等于「全公开」，静默失效只能在这里钉住（计划 T2 点名）。
-- connect_type 默认 wifi：D14 说 USB 写入口一期 422，收敛到服务层；模型的缺省必须诚实。
+- connect_type 默认 wifi：D412-a 起这一列由 transport 派生写入，但**模型层的缺省仍要是 wifi**
+  ——绕过 `create_device_row` 直接构造行的代码（迁移脚本、测试 seed）拿到的是诚实的粗分类。
 - 迁移链：链条唯一 + 0020 的父是 0019（多头时 alembic 各升各的，表象是「演示库莫名其
   妙少一张表」）。
 """
@@ -80,7 +81,8 @@ async def test_defaults_are_the_honest_ones(session, two_projects) -> None:
     assert dev.project_public is True, "缺省即公开——visibility.py 的 getattr 默认也是 True"
     assert dev.status == "normal"
     assert dev.enabled == 1
-    assert dev.connect_type == "wifi", "D14：USB 写入口一期 422，模型缺省必须诚实落在 wifi"
+    assert dev.connect_type == "wifi", ("D412-a：connect_type 由 transport 派生，但绕过 "
+                                        "create_device_row 直接构造行的代码要靠模型缺省，缺省必须诚实落在 wifi")
     assert case.status == "normal"
     assert case.priority == "P2"
     assert case.enabled == 1

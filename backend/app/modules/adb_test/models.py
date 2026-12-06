@@ -5,9 +5,10 @@
 / ui_module，因为权限点与引用完整性不共享。
 
 字段只来自 §4.5 两个字段清单，一列不多（照 0019 的取舍纪律）：
-- connect_type 枚举预留 WIFI/USB 两值。**D14：USB 写入口一期显式 422 拒绝**，不静默改写成
-  WIFI（静默改值是 §13 纪律 1 的镜像违例）；所以枚举收 "wifi"/"usb" 两个字面，服务层把关。
-  wifi_addr 是收「WiFi 地址」的列（connect 的对象），connect_type 归联它。
+- connect_type 枚举收 WIFI/USB 两值。**D412-a（翻案 D14）：USB 写入口开放**，且这一列
+  由 transport 派生（usb ⇒ usb，其余 ⇒ wifi，见 device_services._connect_type_of），
+  客户端明发矛盾组合会被 422 拒——「静默改写成 WIFI」仍是纪律禁止的。
+  wifi_addr 只收地址型通路（tcpip/wireless_tls）的主机部分，usb/mdns 行为 None。
 - owner_id + project_public 两列必须建：shared/visibility.py 读的是 getattr(row,
   "project_public", True)，漏建不报错而等于「每一行都公开」——静默失效（计划 T2 点名）。
 - adb_case 的 default_device：指定设备 serial，或留空 =「空闲即可」（§4.5 原话）。
@@ -29,7 +30,7 @@ STATUS_NORMAL = "normal"
 STATUS_RECYCLED = "recycled"
 
 # §4.5 只能说 connect_type 是「WIFI;USB 枚举预留」的枚举。小写入库，UI 层映射显示名。
-# D14：USB 的写入口一期 422 拒绝（服务层把关），枚举先留两值等业主点名启用。
+# D412-a 起 USB 写入口开放，这一列由 transport 派生写入（不再是客户端的独立意图）。
 CONNECT_TYPES = ("wifi", "usb")
 
 # D410（§4.1 / 裁定 D410-a）：**通路**是第三维，不是 connect_type 的第二值。
