@@ -34,7 +34,7 @@ from app.modules.execution.adb_cli import (
     adb_reconnect,
     adb_screencap,
 )
-from app.modules.execution.adb_connect import VERBS, Plan, advisory_only, connect_plan
+from app.modules.execution.adb_connect import Plan, advisory_only, connect_plan
 from app.modules.execution.adb_ensure import ensure_transport
 from app.modules.execution.adb_lock import force_release, occupation_batch, occupied
 from app.modules.execution.adb_probe import host_readings
@@ -312,6 +312,9 @@ class _Verify(BaseModel):
     hw_serial: str | None
     plan: Plan
     battery_level: int | None = None
+    # 这一遍**实发**过 `adb connect` 吗（= 机器上多了一条我们刚建的 transport）。
+    # 撤销清理只能看这个，不能看 transport 的静态建连表：见 `create_device_row` 的 409 分支。
+    connect_sent: bool = False
 
 
 async def _rediscover_serial(d: AdbDevice, cause: ApiError) -> str:
@@ -405,13 +408,26 @@ async def _connect_verify(serial: str, *, transport: str = "tcpip") -> _Verify:
     if not final.ok:
         # 真读数到手，闸门不再含糊（多半是 device_sdk_unsupported）：如实拒绝，并把刚建好的
         # transport 收掉——留一条半开连接是最难查的脏状态（§2.4 的半开必须显式 disconnect）。
-        if "disconnect" in VERBS[transport]:
+        # 判据是**这一遍真发过 connect**（`"connect" in en.verbs_sent`），不是通路的静态建连表：
+        # `VERBS["tcpip"]` 是 (connect, get_state)，**没有 disconnect**，拿它当"该不该撤销"
+        # 的准绳会让 tcpip 这条最常见的通路正好漏掉清理——留一条没人认领的 transport。
+        # 而 disconnect 对 tcpip 是正当撤销（tcpip 自己的 reconnect_via 就是
+        # disconnect_connect，见 adb_connect.VERBS/RECONNECT_VIA），不存在"发不得"的问题；
+        # 唯一发不得的是 USB，而 USB 的 verbs 里根本没有 connect，用这个判据自动不会发。
+        if "connect" in en.verbs_sent:
             await adb_disconnect(serial)
         raise ApiError("connect_failed", final.reason or "该通路不被这台设备支持", 422,
                        {"serial": serial, "transport": transport, "gate": final.gate,
                         **final.details})
     return _Verify(model_name=model or "未知机型", os_version=osver or "未知系统",
-                   state=st, sdk=sdk, hw_serial=hw, plan=final)
+                   state=st, sdk=sdk, hw_serial=hw, plan=final,
+                   # 「刚才有没有为这台发过 connect」= 撤销清理的依据（消费点在下面
+                   # create_device_row 的 409 分支）。
+                   # 取 ensure 的**实发**动词表，既不复用入参 transport 的静态建连表、也不看
+                   # final：final 在 advisory 门被拒时回的是拒绝格（verbs 为空），拿它判就是
+                   # 「闸门拒了 ⇒ 没发过 connect」，而 connect 恰恰为了拿 sdk 已经发出去了
+                   # （两遍闸门口径的必然结果）。
+                   connect_sent="connect" in en.verbs_sent)
 
 
 async def create_device_row(db, *, project_id: str, user_id: str | None, name: str,
@@ -445,7 +461,10 @@ async def create_device_row(db, *, project_id: str, user_id: str | None, name: s
     hit = await _serial_conflict(db, project_id, serial=serial, hw_serial=verify.hw_serial)
     if hit is not None:
         # 权威一遍命中 ⇒ 撤掉刚建的 transport（§2.4：半开连接是最难查的脏状态）再报 409。
-        if "disconnect" in VERBS[transport]:
+        # 「刚建过」= verify.connect_sent（ensure 实发过 connect），不是通路静态表：tcpip 的
+        # 建连表里没有 disconnect，拿它判会让这条**最常见的通路**留一条活 transport 在机器上，
+        # 而它正是本函数要避免的那种残留。
+        if verify.connect_sent:
             await adb_disconnect(serial)
         raise _conflict_error(hit, serial=serial, hw_serial=verify.hw_serial,
                               matched_by=_same_device(serial, verify.hw_serial,
