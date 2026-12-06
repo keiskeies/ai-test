@@ -19,7 +19,10 @@ FakeDeviceManager 的可执行，同一份代码打真设备与打假设备一�
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from app.modules.execution.adb_path import (
@@ -27,6 +30,7 @@ from app.modules.execution.adb_path import (
     adb_server_flags,
     resolve_adb_path,
 )
+from app.modules.execution.adb_state import DeviceRow, parse_track_read
 
 # 单次 adb 子进程硬超时（秒）。screencap 取证量到 545ms，给足余量；心跳的 getprop 目测
 # 24–30ms，5s 对「本机 adb 在自己服务器上」足够宽。
@@ -205,6 +209,391 @@ async def adb_devices(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
     return AdbResult(await _run(_global(["devices"]), timeout=timeout, binary=False))
 
 
+async def adb_devices_detailed(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb devices -l`：带 `product/model/device/transport_id` 的宽清单（D403）。
+
+    与 `adb_devices` 的分工不是"要不要扩展列"，而是**窄命令压根不给 transport_id**：
+    §6 的端口找回要用它判断"这条 transport 是不是刚重建的"，只有 `-l` 给得出。
+    解析在 `adb_state.parse_devices_detailed`（唯一解析点），本函数不解释结果。
+
+    输出仍是**人类可读的窄文本表**，不是分帧格式——本机实测 `devices` 与 `devices -l` 的
+    stdout 只差在列，长度前缀一个字节都没有；分帧只有 `track-devices` 才用（见 adb_track_devices）。
+    """
+    return AdbResult(await _run(_global(["devices", "-l"]), timeout=timeout, binary=False))
+
+
+# ————————————————————————————— 推送式枚举（D409-c）—————————————————————————————
+
+# `adb track-devices` 是 adb 自己的设备清单推送协议：`adb devices` 本质上就是
+# 「开一条 track 流读一帧再关」（§2.2）。轮询它是退化用法，所以心跳改吃这条流。
+TRACK_CMD = "track-devices"
+
+# 建流后等**第一份**快照的兜底（秒）。本机实测 attach 帧 16ms 内就到（2026-12-06），
+# 5s 是留给"server 刚启动/正忙"的宽。稳态读**不要用这个默认值**：见 read_snapshot 正文
+# ——这条流只在清单变化时发帧，无事时永远沉默，每轮心跳白等 5s 会把 15s 的心跳拖成 20s。
+_TRACK_WAIT_S = 5.0
+# 一次 read 拿到字节后，再给这么宽的时间把同一批帧攒齐。它**不是**"等多久算流断"
+# （见 TrackStream._read_more：只有 read() 自己返回 b"" 才是 EOF）。
+_BATCH_GRACE_S = 0.05
+# 已有读数时每轮心跳向管道探针的宽度（秒）。见 read_snapshot：这一下不能省（否则
+# 死掉的流永远读不到 EOF），但也绝不能是 `timeout`——空闲期它是常态路径，
+# 0.05s 相对 15s 心跳可以忽略。
+_PROBE_S = 0.05
+# 距上次读数超过这么宽就打 `stale`（秒）。**这不是"流死了"的证据**：真机实测
+# track-devices 没有任何 keepalive，空闲 server 可以合法地沉默任意久（2026-12-06 连测
+# 6s/16s 两个窗口，0 设备时只有 attach 那一枚 `0000`）。所以本字段是**提示**：
+# 调用方据此补一次全量 `devices -l` 交叉核对，而不是据此判设备掉线。
+_TRACK_STALE_S = 120.0
+
+
+@dataclass(frozen=True)
+class TrackSnapshot:
+    """一次「读到当前清单」的结果（`TrackStream.read_snapshot` 的出参）。
+
+    **先摆实测事实（2026-12-06，真 adb PT 37.0.0，私有 `-P` 端口逐帧量）**：
+    `track-devices` 是**变化驱动**的推送流，没有 keepalive——
+
+      - attach 后**立刻**发一枚**恒空**的初始快照（裸 `0000`，实测 16ms 内到）；插着设备时
+        它**也**是空的——设备随后由 server 自己枚举到，作为**第一次变化**再推一份
+        （本机插 1 台实测第二帧在 +91ms）；
+      - 之后**只在清单变化时**再发一份快照，**清单不变就一直沉默**（空闲 server 连测
+        6s / 16s 两个窗口，除开场那枚外 0 帧）。
+
+    早先记录的"每约 1.25s 重发同一份快照"是**误读**：那是本机一台 `offline` 模拟器在
+    以 1.25s 周期反复掉线/回来，server 每次都如实广播——它证的是"变化就发"，不是"定时重发"。
+    把这个误读留在口径里会导出两个错结论：① 拿"每轮都该有新帧"当流的存活判据 ⇒ 空闲时
+    天天误报假死；② 拿"流会自己重发"当清单新鲜度 ⇒ 永远不需要 `devices -l` 交叉核对。
+
+    八个字段各管一件事，**不许合并**：
+      ok=False + error → 分帧错位（流读坏了，内容不可信）
+      ended=True       → 进程自己退了/EOF（流断了）
+      timed_out=True   → **建流后**到点连 attach 那份快照都没读到（这条流没建立起来）
+      stale=True       → 有读数但太久没新帧（见 `_TRACK_STALE_S`：是"去交叉核对"，不是"设备掉了"）
+      rows             → 最新一份**完整**清单（不是增量）；`()` 是 adb 明说的"0 台设备"
+      changed          → 与上一次交给调用方的清单相比是否不同（稳态恒假，这是正常）
+      snapshots        → 本次消费掉几份快照（看门狗与可观测性）
+
+    `rows == ()`、`timed_out`、`stale` 三者两两不能互推，因为盘上真有三种对应形状：
+    0 台设备（一份空快照，`ok`、不 `timed_out`、不 `stale`）、空闲（沿用上一份读数，
+    三者全假）、server 卡住（建流后 0 帧 ⇒ `timed_out`）。把它们并成一个 `bool`
+    就没法区分"adb 说没有设备"和"我没听见 adb 说话"——后者恰恰是最常见的那种假绿
+    （设备静静掉线，界面还亮着）。
+    """
+
+    ok: bool = True
+    rows: tuple[DeviceRow, ...] = ()
+    changed: bool = False
+    snapshots: int = 0
+    error: str | None = None
+    ended: bool = False
+    timed_out: bool = False
+    stale: bool = False
+
+
+class TrackStream:
+    """一路常驻 `adb track-devices -l` 子进程 + 增量分帧解析（D409-c 的唯一持有者）。
+
+    **为什么要常驻**：`adb devices` 每跑一次 = 开一条 track 流读一帧再关。30 台设备每 15s
+    轮询一次就是每轮白起一个 subprocess + 一次 server 往返；这条流挂在心跳上，清单一变
+    下一轮心跳就看得见，不需要为了"发现变化"而反复开关子进程。
+
+    **但常驻不等于它能自己报平安**：本机实测这条流是**变化驱动、无 keepalive**
+    （2026-12-06，见 `TrackSnapshot` 的实测段——空闲 server 连测 6s/16s 除 attach 帧外 0 帧）。
+    所以"这一轮没新帧"是完全正常的，**不能**当流死；反过来"流活着"也不能当清单新鲜。
+    本类把这两件事拆成 `stale`（读数太旧，建议交叉核对）与 `timed_out`（建流后 0 帧，
+    流真没建立）两个字段交回调用方，语义差别见 `TrackSnapshot`。
+
+    生命周期口径（与 `adb_shell_spawn` 同一族）：起进程不是跑命令，所以
+    **stderr 走 DEVNULL**（开了 PIPE 又没人读，管道塞满会把 adb 自己堵死），
+    `close()` 必须**杀整棵进程树**——Windows 上 `settings.adb_path` 指向假设备时是真
+    `.cmd` 包装，只杀包装会让 python 子进程变孤儿继续占着管道。
+    """
+
+    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+        self._proc = proc
+        self._buf = b""
+        self._last: tuple[DeviceRow, ...] | None = None
+        # 空清单是否已经"定档"（见 read_snapshot：开场那份 `0000` 是恒空的初始快照，
+        # 必须等过 server 自己的枚举窗口才能确定"真的 0 台"）。未定档前不许把空清单交出去。
+        self._empty_finalized = False
+        self.snapshots_seen = 0
+        # 最近一次"管道里真来了字节"的时刻。它与 `last_snapshot_at`（最近一次拿到完整清单）
+        # 是两回事：前者只说进程还在吐字节，后者才是可用读数。两者都**不能**当"清单新鲜"
+        # 的唯一依据，也不能当"流死了"的唯一依据——这条流空闲时合法地两者都不动。
+        self.last_byte_at: float | None = None
+        self.last_snapshot_at: float | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid
+
+    def alive(self) -> bool:
+        return self._proc.returncode is None
+
+    def _drain(self) -> tuple[tuple[DeviceRow, ...] | None, bool, bool, int]:
+        """消费缓冲里能凑齐的所有帧 → `(最新完整快照, 是否产出过快照, 中途是否变过, 快照份数)`。
+
+        第二个出参 `got` 与第一个**必须分开**：`rows=()` 是"adb 说现在 0 台设备"这个事实，
+        而"这一轮一份快照都没产出"是"我还没听见 adb 说话"。用 `rows is not None` 一个判断
+        同时表达两件事，就把拔光设备读成了沉默——心跳会把最后一批设备永远标成在线，
+        这正是 adb_state.parse_track_read 里花一整段推演要避免的那种假绿（解析器已经
+        老实交出空快照，消费侧不许又把它吃掉）。
+
+        **attach 那枚裸 `0000` 就是合法读数，不跳过**（2026-12-06 实测推翻早先口径）：
+        0 台设备的 server 建流时只发这一枚帧，之后一直沉默。曾把它当"纯同步帧"丢掉，
+        于是"一台设备都没插"与"这条流没建立"在盘上字节相同、消费侧却给出两种结论——
+        前者被误判成 `timed_out`。要区分这两种形状，靠的是**是否收到过任何快照**
+        （`got`/`timed_out`），而不是靠"扔掉第一枚"这种猜测。
+
+        排空而非只取一份：变化成簇来时（插拔 hubs、批量 connect）一次 `read()` 能攒好几份，
+        中间那些对"现在有哪些设备"没有额外信息。**逐份比较**而不是只比首末——
+        「掉线又回来」的净结果与上一份相同，但中途确实变过，只比首末会漏掉它。
+
+        切帧本身在 `adb_state.parse_track_read`（唯一解析点）：这里若再切一遍长度前缀，
+        两处就会在"帧尾那枚 `\\n` 算不算 payload"这种细节上分叉。
+        """
+        res = parse_track_read(self._buf)
+        if not res.ok:
+            # 错位后**丢掉整个缓冲**：留着半截歪字节下一轮还是歪，等于把一次瞬时错位
+            # 变成永久卡死。调用方按"分帧错位"重启流，从干净字节重新开始。
+            self._buf = b""
+            raise TrackFrameError(res.error or "未知分帧错位")
+        self._buf = res.rest
+        rows: tuple[DeviceRow, ...] | None = None
+        got = False
+        changed = False
+        for snap in res.snapshots:
+            self.snapshots_seen += 1
+            if self._last is None or snap != self._last:
+                changed = True
+            rows = snap
+            got = True
+        if got:
+            self._last = rows
+        return rows, got, changed, len(res.snapshots)
+
+    async def _read_more(self, deadline: float) -> bytes:
+        """向管道要一批字节。返回 `b""` 当且仅当**只有 `read()` 自己说 EOF**。
+
+        第二次的宽读超时**不是**流断的证据（那只是"这一瞬间没有更多字节"），它只用来把
+        adb 一次突发写来的多个帧攒成一轮，绝不参与流断判定——把宽读超时当 EOF 就是把
+        "设备清单这一秒没变"读成"adb 退出了"，然后每秒重启一次流。
+        """
+        stdout = self._proc.stdout
+        if stdout is None:
+            return b""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        try:
+            first = await asyncio.wait_for(stdout.read(4096), left)
+        except TimeoutError:
+            raise TimeoutError from None
+        if first == b"":
+            return b""
+        try:
+            more = await asyncio.wait_for(stdout.read(262144), _BATCH_GRACE_S)
+        except TimeoutError:
+            return first
+        return first + more
+
+    async def read_snapshot(
+        self,
+        *,
+        timeout: float = _TRACK_WAIT_S,
+        stale_after: float = _TRACK_STALE_S,
+    ) -> TrackSnapshot:
+        """取当前清单。**手里已有稳定读数时只为"也许已经到"付一个探针宽的等待**。
+
+        为什么必须这样：这条流是变化驱动的（见 `TrackSnapshot` 实测段），清单不变时它
+        **永远不发帧**。若按"每轮都要读出一帧"来写，空闲时段每次心跳都会白等满 `timeout`
+        再报 `timed_out`，把 15s 心跳拖成 20s 并且天天误报流死。所以 `timeout` 只在
+        **还没有稳定读数**时才是等待窗口；已有稳定读数时只等 `_PROBE_S`。
+
+        但**探针这一下不能省**（2026-12-06 由 `test_stream_break_reports_ended_*` 逼出来）：
+        若"有读数就直接返回、压根不 read"，一路死掉的流永远读不到 EOF——心跳会拿着
+        一份永远不再更新的清单一直报"在线"，`ended` 这条腿形同不存在。探针到点没字节
+        是正常（无事），读出 `b""` 才是流断。
+
+        **开场那份空快照是临时的，不能立刻交出去**（2026-12-06 逐毫秒取证）：server 建流
+        时先交一份**恒空**的初始快照（实测 16ms），设备是随后它自己枚举到时作为**第一次变化**
+        才推来的（插着 1 台时实测第二帧在 +91ms；第二帧起才是清单真相）。所以判"拿到稳定读数"
+        的条件是 `self._last is not None`（**含**"确实收到过一份非空快照"或"已定档的空清单"），
+        而不是"这次循环里产出了快照"。据此有三格，互不合并：
+          插着设备   → 两份快照（`0000` → 清单），几毫秒内返回真清单，`rows` 非空；
+          0 台且流正常 → 在 `timeout` 宽内一直只有 `0000` ⇒ 到点后这份空清单**定档**
+                        （`_empty_finalized`），此后走探针宽，不再每轮白等；
+          server 卡住 → 连 `0000` 都没有 ⇒ `timed_out`（与上一格字节不同，必须分开）。
+        把第一格与第二格合并（"收到快照就立刻返回"），建档与首屏会在插着设备时看到
+        "0 台"，症状是「设备明明在，界面说没有」——而且它只在快的时候出现，最难复现。
+
+        出口互不合并（见 `TrackSnapshot` 的口径）：EOF → `ended`、建流后一份快照都没读到 →
+        `timed_out`（此时"0 台设备"已被排除，0 台的 server 也发 attach 帧）、读数太旧 →
+        `stale`、分帧错位 → `ok=False`。
+        """
+        deadline = time.monotonic() + timeout
+        rows: tuple[DeviceRow, ...] = ()
+        changed = False
+        snaps = 0
+        got_any = False
+        probed = False
+        try:
+            while True:
+                snap_rows, got, snap_changed, n_snap = self._drain()
+                snaps += n_snap
+                if got:
+                    rows = snap_rows or ()
+                    got_any = True
+                    self.last_snapshot_at = time.time()
+                    if rows and not self._empty_finalized:
+                        # 第一份非空快照落地 ⇒ 初始空快照已被"变化"顶替，清单定档。
+                        self._empty_finalized = True
+                changed = changed or snap_changed
+                # `_last is not None` = 手里有一份**可交出去**的清单：非空，或是**已定档**的空。
+                # 未定档的空必须继续等（见正文：开场那枚 `0000` 是恒空的初始快照，
+                # 插着设备时也一样，立刻交出去就是"设备明明在，界面说 0 台"）。
+                settled = self._last is not None and (bool(self._last) or self._empty_finalized)
+                if settled:
+                    if probed:
+                        # **定档之后每轮至多付一次探针**（2026-12-06 由
+                        # `test_zero_device_is_a_reading_not_a_timeout` 的第二段量出来）：
+                        # 早先这里只看"缓冲干不干净"决定要不要再探针，于是**发送方一发得比
+                        # 探针窗（50ms）还快**就永远不干净——每轮探针都恰好捞到一帧、攒完
+                        # 又空、再探针……白等满整个 `timeout`（实测 5.03s）。真机对应
+                        # 「插一个带 N 台设备的 hub」那种连发：心跳会把 15s 拖成 20s。
+                        # 探针的用途只是"也许已经有帧躺在管道里"，捞到一次就够了；
+                        # 还没攒齐的半帧留在 `_buf`，下一轮开头 `_drain` 立刻接着用，不丢。
+                        break
+                    read_deadline = min(deadline, time.monotonic() + _PROBE_S)
+                else:
+                    read_deadline = deadline
+                # **已定档时也必须先探针一下**（2026-12-06 由
+                # `test_stream_break_reports_ended_*` + `test_change_is_pushed_*` 逼出来）：
+                # 早先在定档时直接 `break`，于是"流在两轮心跳之间死了"和"清单这一秒没变"
+                # 在盘上完全一样——`ended` 那条腿永远不会 fire，心跳拿着一份陈旧清单
+                # 天天报"在线"；同理，已经躺在管道里的新帧会被当成"下一轮再说"，
+                # 插拔延迟从 1 帧变成 2 帧。探针到点没字节才是"无事发生"。
+                try:
+                    chunk = await self._read_more(read_deadline)
+                except TimeoutError:
+                    if settled:
+                        break  # 探针到点：无事发生是正常，现有读数照给
+                    if got_any:
+                        # 建流窗口到点、只收到过空快照 ⇒ 这份空清单就是答案（0 台设备）。
+                        self._empty_finalized = True
+                        self._last = ()
+                        return TrackSnapshot(rows=(), changed=changed, snapshots=snaps,
+                                             stale=self._is_stale(stale_after))
+                    return TrackSnapshot(rows=(), changed=changed, snapshots=snaps,
+                                         timed_out=True)
+                if chunk == b"":
+                    # EOF：先把最后几字节能凑齐的快照吃掉，再报"流断了"。丢了这一步，
+                    # 「adb 在最后一帧中途退出」会被读成"那一帧从来没发生过"。
+                    snap_rows, got, snap_changed, n_snap = self._drain()
+                    snaps += n_snap
+                    if got:
+                        rows = snap_rows or ()
+                        self.last_snapshot_at = time.time()
+                        if rows:
+                            self._empty_finalized = True
+                    changed = changed or snap_changed
+                    return TrackSnapshot(rows=rows if got_any else (self._last or ()),
+                                         changed=changed, snapshots=snaps, ended=True)
+                self._buf += chunk
+                self.last_byte_at = time.time()
+                probed = probed or settled
+        except TrackFrameError as exc:
+            return TrackSnapshot(ok=False, rows=rows, changed=changed, snapshots=snaps,
+                                 error="track-devices 分帧错位：" + str(exc))
+        return TrackSnapshot(rows=rows if got_any else self._last or (),
+                             changed=changed, snapshots=snaps,
+                             stale=self._is_stale(stale_after))
+
+    def _is_stale(self, stale_after: float) -> bool:
+        if self.last_snapshot_at is None:
+            return False
+        return (time.time() - self.last_snapshot_at) > stale_after
+
+    def note_cross_check(self, rows: tuple[DeviceRow, ...]) -> None:
+        """用一次全量 `devices -l` 的读数刷新本地基准与新鲜度时钟。
+
+        为什么需要它：这条流没有 keepalive，**"沉默"在物理上无法区分"server 卡住"和
+        "今天没人动设备"**（2026-12-06 实测空闲 server 16s 零帧）。所以 `stale` 只能解释成
+        "该去交叉核对一次"，而不是"设备掉了"。核对完必须把时钟拨回来，否则一次空闲过后
+        `stale` 永远为真，每次心跳都白跑一条 `devices -l`——把一次兜底变成新的常态轮询，
+        恰好违背本卡"稳态 0 次枚举 subprocess"的验收口径。
+
+        同时更新 `_last`：核对读到的就是当前事实，之后 track 帧要与它比才能给出正确的
+        `changed`（否则"核对时已看到的设备"会在下一帧被误报成"新出现的设备"）。
+        """
+        self._last = tuple(rows)
+        self.last_snapshot_at = time.time()
+
+    async def close(self, *, kill_wait: float = 2.0) -> None:
+        """结束这路流：**杀整棵树**，不是 `proc.kill()`。
+
+        Windows 上 `settings.adb_path` 可以指向 `.cmd` 包装（假设备就是），`proc.kill()` 只
+        杀 cmd.exe，`py -3 fake_adb.py` 子进程会变成孤儿继续占着 stdout 管道——表现为
+        「测试永远等不到 EOF」而不是变红。真机 adb.exe 是单进程，这条对它只是多一次空 taskkill。
+        """
+        if self._proc.returncode is not None:
+            return
+        await _kill_tree(self._proc, kill_wait=kill_wait)
+
+
+class TrackFrameError(Exception):
+    """track-devices 的分帧读歪了（长度前缀非十六进制 / 声明长度离谱）。
+
+    错位的**判定在 `adb_state.parse_track_read`**（唯一解析点），本模块不定义第二枚长度上限：
+    两侧各一枚常量时，改一侧漏一侧会得到「解析器说这帧合法、CLI 却愿意为它等到超时」。
+    谁要把长度/帧尾判断搬回这一层，`test_stream_layer_does_not_reframe` 会先红。
+    """
+
+
+async def adb_track_devices(*, detailed: bool = True) -> TrackStream:
+    """起一路常驻 `adb track-devices[-l]`（§6 步骤 1 的推送式枚举来源）。
+
+    返回**未读**的句柄：第一条快照由 `read_snapshot()` 取。为什么不在这里读第一帧：
+    起进程与读流是两件事，建档/自检那些一次性调用不该为"顺便看一眼"付一次等帧的代价。
+
+    **不适用硬超时**（与 `adb_shell_spawn` 同一例外，§10 口径）：它是常驻读流，
+    超时属于 `read_snapshot()` 那一步，不属于"起进程"。adb 缺位时抛 RuntimeError
+    （adb_executable 带安装指引），由调用方转成"枚举不可用"的病历。
+    """
+    argv = _global([TRACK_CMD] + (["-l"] if detailed else []))
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    return TrackStream(proc)
+
+
+async def _kill_tree(proc: asyncio.subprocess.Process, *, kill_wait: float) -> None:
+    """杀掉进程**及其子进程**，然后收尸。永不抛。
+
+    Windows 用 `taskkill /F /T`（/T 连子树）；POSIX 上 adb 是单进程，直接 kill 再 wait。
+    `taskkill` 自己起 subprocess 而不是 shell 字符串——本仓的 list-form 铁律对所有子进程成立。
+    """
+    if os.name == "nt":
+        try:
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/F", "/T", "/PID", str(proc.pid),
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+            await asyncio.wait_for(killer.wait(), timeout=kill_wait)
+        except (OSError, TimeoutError):
+            pass
+    try:
+        proc.kill()
+    except (ProcessLookupError, OSError):
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=kill_wait)
+    except TimeoutError:
+        pass
+
+
 async def adb_version(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
     """`adb version`：客户端与 platform-tools 版本（D401 自检、D406/D407 的版本闸门读数）。
 
@@ -324,8 +713,9 @@ async def adb_shell_spawn(serial: str, args: list[str]) -> asyncio.subprocess.Pr
 
 
 __all__ = [
-    "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_version",
-    "adb_mdns_check", "adb_mdns_services", "adb_get_state", "adb_reconnect", "adb_getprop",
-    "adb_screencap", "adb_shell", "adb_push", "adb_pull", "adb_install", "adb_shell_spawn",
-    "AdbResult",
+    "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_devices_detailed",
+    "adb_version", "adb_mdns_check", "adb_mdns_services", "adb_get_state", "adb_reconnect",
+    "adb_getprop", "adb_screencap", "adb_shell", "adb_push", "adb_pull", "adb_install",
+    "adb_shell_spawn", "adb_track_devices",
+    "AdbResult", "TrackStream", "TrackSnapshot", "TrackFrameError",
 ]

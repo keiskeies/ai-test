@@ -14,7 +14,41 @@ fake 也是 list-form 解析，两边夹好再也不碰 shell 字符串。
 每次都读最新——所以后端 webServer 进程里跑着产品代码，e2e spec 却能实时改它看到的设备。
 
 状态文件 JSON 形状（全部可选，缺省即默认行为）：
-    devices:  [{serial, state: "device"|"offline"}]   「adb devices」的列（默认: 无）
+    devices:  [{serial, state, product?, model?, device?, usb?, transport_id?}]
+                                 「adb devices」的列（默认: 无）。state 支持 §2.2 的 11 档
+                                 与任意未知词（D403 的兜底腿要的就是"词表外的词"）；
+                                 后四枚只在 `devices -l` 的长格式里出现，缺就不打那一列
+    track_frames: [[{serial, state, …}] | "@__exit__" | "@__raw:<hex>"]
+                                 `adb track-devices` 逐帧吐的清单快照（每帧 = 一次**完整**
+                                 清单，不是增量）。未配时是**派生流**：attach 先交一份**恒空**
+                                 的初始快照（真机口径），之后每 `track_interval_s` 轮询一次
+                                 状态文件、**只在清单变了才发**（2026-12-06 对齐真机：这条流
+                                 变化驱动、无 keepalive，无事时一直沉默，见 _track_devices
+                                 的实测段）。
+                                 配了就按顺序播；**播完之后沉默、进程不退**——2026-12-06
+                                 对齐真机：这条流变化驱动、无 keepalive，"播完重复最后一帧"
+                                 正是被实测证伪的那条（空闲 server 连测 6s/16s 除开场帧外
+                                 0 帧）。重复吐同一帧会让消费侧的"沉默是正常"这条腿测不成，
+                                 还会把"错位后靠夹具再吐一次才恢复"洗成绿灯。
+                                 要造流断用 `"@__exit__"`；要让错帧之后留出一段真实沉默用
+                                 `"@__gap__"`（消费侧一批字节读完后还会宽等 50ms 攒突发，
+                                 没有它，紧跟其后的好帧会被同一轮读走并随错位一起丢掉）。
+                                 `"@__exit__"` = 在这一帧处让进程退出＝制造流断。它是
+                                 **假设备侧的测试构造**，不是 adb 真会发的帧内容：PT 37.0.0 的
+                                 adb.exe 里 `__exit__` **0 命中**（2026-12-06 扫串），真机流断
+                                 就是 EOF/进程结束。
+                                 `"@__raw:<hex>"` = **原样写这批字节、不加分帧**，用来喂分帧
+                                 错位的坏字节，以及把真机逐帧取证的字节当金样本回放。
+                                 `[]`（显式空序列）= attach 后**永远沉默**的流。真机**没有**
+                                 这种形状（空闲只是没变化，attach 帧照发），它只测消费侧
+                                 "建流后 0 帧 ⇒ timed_out"这一条；"0 台设备"是 `[[]]`，别混
+    track_interval_s: float      默认 1.0。**语义是夹具的轮询周期，不是"帧间隔"**：真机的
+                                 推送是事件驱动的、没有周期（清单不变就一直沉默），所以
+                                 派生流只能"每这么久看一眼状态、变了才发"。测试里
+                                 set_state 之后最迟一个周期能收到推送。
+                                 （早先这里写的"真机无变化时每 1.25s 重发"是误读：那是一台
+                                 `offline` 模拟器在 1.25s 周期反复掉线/回来。据此写出来的
+                                 "每轮都该有新帧"判据会在空闲期天天误报流死。）
     connect_fail: [serial...]   connect 这些串行必须失败（默认: 全成功）
     getprops: {prop: value}     getprop / shell getprop 的返回值（默认给机型/系统/序列号）
     dump_xml:  <hierarchy>      uiautomator dump 写入的 XML（默认内置一棵可命中文本的树）
@@ -51,6 +85,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import zlib
 from pathlib import Path
 
@@ -197,11 +232,235 @@ def _print(s: str) -> None:
     sys.stdout.write(s + "\n")
 
 
-def _devices(state: dict) -> None:
+def _row_extras(row: dict) -> str:
+    """`devices -l` / `track-devices -l` 行尾的扩展列，按 `key:value` 词拼。
+
+    列序按真机 `adb devices -l` 的观测（product/model/device 然后 transport_id），
+    `usb:` 由夹具显式给才打（本机当时没有真 USB transport，未取证到它的确切位置——
+    **消费侧不许按列序解析**，见 adb_state.parse_devices_detailed）。
+    """
+    parts: list[str] = []
+    for key in ("product", "model", "device", "usb"):
+        val = row.get(key)
+        if val:
+            parts.append(f"{key}:{val}")
+    tid = row.get("transport_id")
+    if tid:
+        parts.append(f"transport_id:{tid}")
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def _row_payload(row: dict, *, detailed: bool) -> bytes:
+    """一行的**线上字节**（不含 4 位长度前缀，含行尾 `\\r`）。
+
+    本机 PT 37.0.0 实测（2026-12-06，私有 `-P 5039` server）：
+      窄 `devices` 行  `emulator-5580\\toffline\\r`                      → 22 = 0x16
+      宽 `devices -l`  `emulator-5580          offline transport_id:299\\r` → 48 = 0x30
+    串号占 **22 宽字段 + 一个分隔空格**（实测 13 字符的串号后面恰好 10 个空格），窄格式用制表符。
+    """
+    serial = str(row.get("serial", ""))
+    state = str(row.get("state", "device"))
+    if detailed:
+        body = f"{serial:<22} {state}{_row_extras(row)}\r"
+    else:
+        body = f"{serial}\t{state}\r"
+    return body.encode("utf-8", "replace")
+
+
+def _write_frames(rows: list[dict], *, detailed: bool) -> None:
+    """把一份**完整清单**按 adb 的 DDPMSVC 分帧写进 stdout 并立即冲刷。
+
+    线上形态（本机逐字节实测，`track-devices` 与 `devices -l` 的 writer 同源）：
+        `0000` `0016`<payload>`\\n` `0000` `0030`<payload>`\\n` `0000` …
+    - 每帧 = 4 位 ASCII **十六进制**长度 + payload（长度含 payload 自己的 `\\r`）+ 一个 `\\n`；
+    - 一份清单以一枚零长帧 `0000` 收尾，而**同一枚既是上一份的结束也是下一份的开始**——
+      所以消费侧只能把 `0000` 当"清单边界"。
+    - **边界两侧都可能是空清单**：0 台设备时一份快照就只剩那枚 `0000`（2026-12-06 实测
+      空闲 server 只有 attach 那一枚）。所以"攒到的行非空才产出一份"是错的——空边界
+      必须产出空读数，否则"拔光设备"会被消费侧读成"adb 没说话"。
+    """
+    out = sys.stdout.buffer
+    for row in rows:
+        payload = _row_payload(row, detailed=detailed)
+        out.write(b"%04x" % len(payload) + payload + b"\n")
+    out.write(b"0000")
+    out.flush()
+
+
+def _devices(state: dict, *, detailed: bool = False) -> None:
+    """`adb devices[-l]`：人类看的窄格式（制表符 + 换行，**不是**分帧格式）。
+
+    只有 `track-devices` 才走分帧——这是 2026-12-06 实测出来的分工：`devices` 的 stdout 是
+    `List of devices attached\\r\\n` + 每行 `serial\\tstate\\r\\n`，长度前缀一个字节都没有。
+    假设备若在这里也发分帧，`parse_devices` 就会在一台真机上从没见过的形状上全绿。
+    """
     _print("List of devices attached")
     for d in state.get("devices", []):
-        _print(f"{d['serial']}\t{d.get('state', 'device')}")
+        serial = str(d.get("serial", ""))
+        st = str(d.get("state", "device"))
+        _print(f"{serial:<22} {st}{_row_extras(d)}" if detailed else f"{serial}\t{st}")
     _print("")
+
+
+def _track_frames(state: dict) -> tuple[list[object], float]:
+    """解析 `track_frames` / `track_interval_s`（未配则由 `_track_devices` 走派生流分支）。"""
+    raw = state.get("track_frames")
+    interval_s = float(state.get("track_interval_s", 1.0))
+    if not isinstance(raw, list):
+        return [], interval_s
+    return raw, interval_s
+
+
+def _track_devices(state: dict, *, detailed: bool) -> None:
+    """`adb track-devices[-l]`：**常驻推送流**（D409-c 的枚举来源）。
+
+    本机 PT 37.0.0 逐帧实测（2026-12-06，各自全新的私有 `-P` 端口），四条事实：
+
+    1. **变化驱动、没有 keepalive**。attach 后**立刻**发一份当前快照，之后**只在清单变化时**
+       再发一份；清单不变就一直沉默。实测：0 设备的空闲 server 在 6s 与 16s 两个观察窗口里
+       都只有 attach 那一枚裸 `0000`，之后 0 帧。
+       （早先两处记录都是错的：① "PT 37 发完首帧就退出"——把管道读法当命令结束条件；
+         ② "清单不变也每约 1.25s 重发"——那台机器上正有一台 `offline` 模拟器以 1.25s
+         周期反复掉线/回来，server 每次都如实广播。它证的是"变化就发"，不是"定时重发"。
+         误读会导出两个错结论：拿"每轮都该有新帧"当流存活判据 ⇒ 空闲天天误报假死；
+         拿"流会自己重发"当清单新鲜度 ⇒ 永远不想到要用 `devices -l` 交叉核对。）
+    2. **开场恒为一枚裸 `0000`（server 的"初始快照"，恒空）**，不是"当前清单"。两条取证合
+       起来才读出这条：0 设备的 server 整场只有这一枚（实测 16ms 内到）；有设备的 server
+       也是先 `0000`、约 90ms 后才来 `0031<行>\r\n0000`（server 自己枚举到设备＝第一次"变化"）。
+       所以消费侧不许"扔掉第一帧"，也不许把开场帧当清单真相：前者让"一台都没插"与"流没建立"
+       字节相同、给不出两种结论；后者会在设备其实存在时先判一次 0 台。
+    3. **`-l` 的帧里带 `transport_id`**：推送流自己就能给宽列，不必"窄流 + 变化时再
+       `devices -l`"两段拼（§6 步骤 1 的取法据此定）。
+    4. **写帧语法**：每台设备一帧 `四位十六进制长度 + payload`（长度含 payload 自己的 `\\r`），
+       一份快照以一枚 `0000` 收尾。这份快照为空时就只剩那枚 `0000`。
+
+    假设备按上面的形状做，但**把节奏压到测试可用**：
+
+      - **未配 `track_frames`（派生流）**：attach 先交一份**恒空**的初始快照，之后每
+        `track_interval_s` **轮询一次状态文件、只在清单与上一帧不同时才发**（2026-12-06
+        对齐真机：早先是 attach 直接发当前清单 + 无条件持续重发，前者把"开场帧恒空"这个
+        事实抹掉了，后者会把"稳态 `changed` 恒假""变化那一轮只多一次枚举"这两条腿测成
+        永真）。`track_interval_s` 因此是**夹具的轮询周期**、不是"帧间隔"——真机的推送是
+        事件驱动的、压根没有周期，测试里 set_state 后最迟一个轮询周期就能收到推送。
+      - **配了 `track_frames`**：**顺序播放**脚本，**播完之后沉默、进程不退**（2026-12-06
+        改：原先"播完重复最后一帧"把已被实测证伪的 keepalive 写进了夹具——它让"稳态沉默"
+        这条腿在显式脚本下根本测不成，而且会把"错位后其实没恢复"洗成绿灯：下一轮夹具又
+        吐一次好帧，消费侧就"恢复"了，测的是夹具的循环而不是产品）。
+        只有 `"@__exit__"` 让进程退出。显式序列不被状态文件拽回去，
+        否则「第 3 帧之后掉线」这种时序脚本无法成立。
+
+    一帧的四种形状：
+      - `list[dict]` → 按实测语法分帧写出（含 `0000` 收尾）；`[]` = 只写 `0000` = 0 台设备。
+      - `"@__exit__"` → 在这一帧处退出＝制造流断（真机流断是 EOF/进程退，见状态键注释）。
+      - `"@__gap__"` → **什么都不写、睡一个 `track_interval_s`**，在两份内容之间留出一段真实
+        沉默。为什么需要它：消费侧一批字节读完后还要宽等 `_BATCH_GRACE_S`（50ms）攒 adb
+        一次突发写来的多帧，所以"坏字节"与"紧随其后的好帧"若贴着写，会落进**同一轮**读、
+        好帧跟着错位一起被丢掉——那是真的产品行为，不是 bug。想测"错位这一轮判错、下一轮
+        恢复"就必须自己把这一秒的沉默造出来。
+      - `"@__raw:<hex>"` → **原样写这批字节，不加分帧**。用来喂"分帧错位"的坏字节，
+        以及把**真机逐帧取证的字节序列**当金样本回放（字节保真的阳性对照：假设备发的
+        字节与真 adb 一字节不差，消费侧才可能"打假设备绿、打真机红"）。
+      `track_frames: []`（显式空序列）= attach 后**永远沉默、进程不退**的流。
+      真机**没有**这种形状（空闲只是"没变化"，attach 帧照发），所以它只代表一件事：
+      **消费侧在"建流后一帧都没收到"时必须给 `timed_out`**，即"server 卡住但进程还活着"。
+      不要拿它当"0 台设备"的用例——那形状是 `track_frames: [[]]`。
+    """
+    frames, interval_s = _track_frames(state)
+    explicit = isinstance(state.get("track_frames"), list)
+    if not explicit:
+        # 派生流按真机的**两帧开场**来（2026-12-06 两次取证合起来读出的语法）：
+        # attach 先交一份**空清单快照**（裸 `0000`），随后每次轮询**只在清单与上次已发的
+        # 不同时**再发一份。这样两条真机取证都能逐字节复现——
+        #   0 台设备：只有 attach 那一枚 `0000`（清单从没"变"过）；
+        #   有设备 ：`0000` → ~90ms 后 `0031<行>\r\n0000`（server 枚举到设备＝第一次变化）。
+        # 早先的实现是 attach 直接发当前清单 + 无条件持续重发：前者把"attach 帧是空的"
+        # 这个真机事实抹掉了（消费侧就学不到"空快照是正常开场"），后者会造出真机不存在的
+        # 周期性帧，把"稳态 changed 恒假"这类腿测成永真。
+        _write_snapshot([], detailed=detailed)
+        last: tuple = ()
+        while True:
+            time.sleep(interval_s)
+            # **睡完再读**（不是发完再读）：读得晚一整周期，测试里 set_state 之后
+            # read_snapshot 会先拿到旧清单，那条腿就变成"赌时序"而不是"断言变化被推送"。
+            cur = _current_snapshot(_load_state())
+            key = _snapshot_key(cur)
+            if key == last:
+                continue  # 真机口径：没变化就不说话
+            _write_snapshot(cur, detailed=detailed)
+            last = key
+    _play_track_script(frames, interval_s=interval_s, detailed=detailed)
+
+
+def _stay_silent(interval_s: float) -> None:
+    """永远沉默、进程不退（脚本播完之后的稳态，或 `track_frames: []` 的整条流）。
+
+    真机**没有**"`track_frames: []` 那种 attach 后一帧不发"的形状（空闲只是"没变化"，
+    开场帧照发），它只代表消费侧的一条腿：建流后一帧都没收到时必须给 `timed_out`
+    （"server 卡住但进程还活着"）。
+    必须一直循环、**绝不能返回**：返回就等于假 adb 退进程＝EOF，于是"超时""稳态"这些腿
+    全被测成"流断"（2026-12-06 把"播完重复最后一帧"改成"播完沉默"时就这样自己踩过一次——
+    `test_zero_device_is_a_reading_not_a_timeout` 当场报 `ended=True`）。
+    也不能靠播放循环兜：空列表会让它 `frames[idx]` 抛 IndexError 退进程，
+    于是"超时"被测成"流断"，两种坏形状在测试里就分不开了。
+    """
+    while True:
+        time.sleep(interval_s)
+
+
+def _current_snapshot(state: dict) -> list[dict]:
+    """状态文件里 `devices` 的快照形状（与派生流每帧比较用的键一致）。"""
+    return [r for r in (state or {}).get("devices", []) if isinstance(r, dict)]
+
+
+def _snapshot_key(rows: list[dict]) -> tuple:
+    """清单的"变没变"指纹：只看 serial + state。
+
+    只比这两列：`extras`（product/model/usb/transport_id）在真机上是同一台设备重建
+    transport 时才变的，把它算进"变没变"会让"重连但清单没变"多推一帧——本夹具要推的是
+    "清单变化"，不是"transport 重建"。直接比 dict 也会有同一个毛病（多写一个 extras 键
+    就"变了"），所以指纹显式取两列。
+    """
+    return tuple((str(r.get("serial", "")), str(r.get("state", "device"))) for r in rows)
+
+
+def _write_snapshot(rows: list[dict], *, detailed: bool) -> None:
+    """写一份完整快照（每台一帧 + `0000` 收尾）。空清单就只写 `0000`。"""
+    _write_frames(rows, detailed=detailed)  # _write_frames 自己 flush：一份快照一次冲刷
+
+
+def _play_track_script(frames: list, *, interval_s: float, detailed: bool) -> None:
+    """显式 `track_frames` 顺序播放（含 `@__exit__` / `@__gap__` / `@__raw:` 三种特殊帧）。
+
+    播完就永远沉默、进程不退——这是真机的形状（变化驱动、无 keepalive）。
+    原先"播完重复最后一帧"是被实测证伪的假设，它会让"稳态沉默"在显式脚本下测不成，
+    并把"错位后其实没恢复"洗成绿灯（夹具替产品把坏字节后面又补了一遍）。
+    """
+    out = sys.stdout.buffer
+    if not frames:
+        _stay_silent(interval_s)
+    idx = 0
+    while idx < len(frames):
+        frame = frames[idx]
+        if frame == "@__exit__":
+            return
+        if frame == "@__gap__":
+            # 0.25s 是**对着 `_BATCH_GRACE_S = 0.05` 定的**（adb_cli 里攒突发的那次宽等）：
+            # 沉默必须明显长过它，否则"下一份内容"仍会被同一轮读走。改那边要回来看这里。
+            time.sleep(max(interval_s, 0.25))
+            idx += 1
+            continue
+        if isinstance(frame, str):
+            # hex 写错（奇数长度/非十六进制）会在这里抛 ValueError 让假 adb 响亮退进程——
+            # 悄悄发一批"看着像坏字节其实是对的"字节更糟：那会把错位门测成绿。
+            out.write(bytes.fromhex(frame[len("@__raw:"):]))
+            out.flush()
+        else:
+            _write_snapshot([r for r in frame if isinstance(r, dict)], detailed=detailed)
+        idx += 1
+        time.sleep(interval_s)
+    # 播完之后**留在原地沉默**：真机的推送流不会因为"脚本放完了"就结束。
+    # 少了这一句，假 adb 退进程＝EOF，"稳态沉默"会被读成"流断了"（ended=True）。
+    _stay_silent(interval_s)
 
 
 def _connect(state: dict, serial: str) -> None:
@@ -529,7 +788,9 @@ def _main(argv: list[str]) -> int:
         return 0
 
     if cmd == "devices":
-        _devices(state)
+        _devices(state, detailed="-l" in rest[1:])
+    elif cmd == "track-devices":
+        _track_devices(state, detailed="-l" in rest[1:])
     elif cmd == "connect":
         _connect(state, rest[1] if len(rest) > 1 else "")
     elif cmd == "disconnect":

@@ -19,7 +19,8 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 # 六档词表（§4.2）：卡片着色、筛选与 `online` 派生都只看这六个值。
@@ -180,7 +181,7 @@ def parse_devices(text: str | None) -> list[tuple[str, str]]:
 
     放这里而不是 adb_cli：CLI 层的职责是「发指令、收字节」，解析 state 与归一 state 是同一
     件事的两半，分在两个文件就会各认一种 state（§2.2 的 11 档里新加一档时必漏一处）。
-    只剥到「serial + state」两列——`-l` 的扩展列由 D403 的 `adb_devices_detailed` 自己解析，
+    只剥到「serial + state」两列——`-l` 的扩展列由本模块的 `parse_devices_detailed` 自己解析，
     它拿到的 raw_state 与本函数同源。
     """
     rows: list[tuple[str, str]] = []
@@ -199,5 +200,180 @@ def parse_devices(text: str | None) -> list[tuple[str, str]]:
     return rows
 
 
-__all__ = ["AUTH_HINTS", "AUTH_STATES", "ERROR_KINDS", "DeviceState", "auth_hint",
-           "classify_state", "clip_error", "parse_devices", "parse_get_state"]
+# `-l` 长格式与 track 帧的扩展列（本机 PT 37.0.0 实测：`product:` `model:` `device:`
+# `transport_id:` 都在，`usb:` 只在真 USB transport 上出现）。
+# 为什么**扫 key 而不是按列序切**：§4.1 里 serial 的取值域含 dns-sd 实例名，那玩意可以带空格
+# （实例名 `Pixel 7` 的 serial 就是 `Pixel 7:45123`——见 §4.1）。按第 1/2/3 个空格切列会把
+# `Pixel` 当 serial、`7:45123` 当 state；扫固定 key 与 serial 里有没有空格彻底无关。
+_EXTRAS_RE = re.compile(r"\b(product|model|device|usb|transport_id):(\S+)")
+
+# 长度前缀的合法形状：**恰好四位** `[0-9a-fA-F]`。为什么不直接 `int(head, 16)` 包 try：
+# Python 的 int() 接受 `-0016`（负数 → 后面切片悄悄歪一位，整份清单读歪且不报错）、
+# `0_16`（下划线分隔）、` 016`（前导空格），这些都不是 adb 会发的字节。把它们当"合法但读歪"
+# 是最坏的一种假绿：流继续活着、清单继续变。所以先匹配形状，形状不对＝错位＝重启流。
+_HEAD_RE = re.compile(r"[0-9a-fA-F]{4}")
+
+# 一帧 payload 的长度上限：实测最长行约 100 字节，adb 自己的 DDPMSVC 上限是 4096。
+# 超过它只可能是**错位**（长度前缀读歪了），此时"再等等就齐了"是假的——等下去就是
+# 计划 §13 风险表点名的「状态冻在上一轮」。判流断重启比等待诚实。
+_FRAME_MAX = 4096
+
+
+@dataclass(frozen=True)
+class DeviceRow:
+    """`devices -l` / track 帧里的一行：serial + state 原文 + 扩展列。
+
+    `raw_state` 保持**原文**（判定仍走 classify_state）；`extras` 只放 adb 真给了的 key，
+    缺的 key 是"没有这个字段"而不是"空字符串"——`usb` 在网络上就没有，编个空串会让
+    排错抽屉显示一条假的"USB 口：无"。
+    """
+
+    serial: str
+    raw_state: str
+    extras: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def transport_id(self) -> str | None:
+        return self.extras.get("transport_id") or None
+
+    @property
+    def model(self) -> str | None:
+        return self.extras.get("model") or None
+
+
+def parse_device_row(line: str | None) -> DeviceRow | None:
+    """一行（窄或 `-l`）**共用**的解析：列归属只在这里判一次。
+
+    serial/state 的切分顺序：① 制表符（窄格式的真分隔符）；② 连续 ≥2 空格（`-l` 的
+    22 宽补齐字段，本机实测 13 字符串号后正好 10 个空格）；③ 单个空格（老 fixture 手写的
+    `serial state`）。为什么留 ③：本机没有真 USB 设备，`usb:` 列的确切摆放**没取到证**，
+    真机万一在这里少补一个空格，宁可退回"两列读对、extras 少读"，也不要 serial 读歪——
+    serial 读歪是把一台好设备登记成一台不存在的机器，extras 少读只是少一列展示。
+    """
+    ln = (line or "").strip()
+    if not ln or ln.lower().startswith(_DEVICES_NOISE):
+        return None
+    hits = list(_EXTRAS_RE.finditer(ln))
+    prefix = ln[: hits[0].start()] if hits else ln
+    cut = -1
+    for sep in ("\t", "  "):
+        idx = prefix.find(sep)
+        if idx > 0:
+            cut = idx
+            break
+    if cut > 0:
+        serial, state = prefix[:cut].strip(), prefix[cut:].strip()
+    else:
+        parts = prefix.split(" ", 1)
+        if len(parts) != 2:
+            return None
+        serial, state = parts[0].strip(), parts[1].strip()
+    if not serial or not state:
+        return None
+    extras = {m.group(1): m.group(2) for m in hits}
+    return DeviceRow(serial=serial, raw_state=state, extras=extras)
+
+
+def parse_devices_detailed(text: str | None) -> list[DeviceRow]:
+    """`adb devices -l` 的 stdout → `DeviceRow` 列表（表头与 daemon 噪声同 parse_devices 滤）。"""
+    rows: list[DeviceRow] = []
+    for line in (text or "").splitlines():
+        row = parse_device_row(line)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+@dataclass(frozen=True)
+class TrackRead:
+    """track-devices 字节缓冲的一次消费结果。
+
+    - `snapshots`：本次读出的**完整清单**，每份都是全量（不是增量）；空清单是 `()` 而不是
+      缺席——「设备被拔干净」必须是一个能表达的事实，见 parse_track_read 里那段 0 台设备的推演。
+    - `rest`：还没凑齐一帧的尾巴，下一轮把新字节接在后面再喂进来。
+    - `ok=False` + `error`：分帧错位（长度前缀不是十六进制、或声明长度超上限）。这不是"再等等"，
+      是流读坏了：调用方按 §6 步骤 1 的口径**重启流并补一次全量枚举**。
+    """
+
+    ok: bool
+    snapshots: tuple[tuple[DeviceRow, ...], ...]
+    rest: bytes
+    error: str | None = None
+
+
+def parse_track_read(data: bytes) -> TrackRead:
+    """消费 track-devices 的字节流（DDPMSVC 分帧），唯一解析点。
+
+    本机 PT 37.0.0 逐帧实测（2026-12-06，私有 `-P 5039`，`track-devices[-l]`）：
+
+        `0000` `0016``emulator-5580\\toffline\\r``\\n` `0000` `0016`…`\\n` `0000` …
+
+    - 每帧 = 4 位 ASCII 十六进制长度 + payload（长度**含** payload 自己的 `\\r`）+ 一个 `\\n`；
+    - 一份清单以 `0000` 收尾，而**同一枚 `0000` 同时是下一份的开始**（连接后 t=0.01s 先发
+      一枚 `0000`，t=0.6s 才是第一份清单）——所以每个 `0000` 都产出一份快照（可能为空）；
+    - `-l` 的帧里带 `transport_id`（实测 `0030` + `…offline transport_id:299`），
+      所以推送流自己就能给宽列，不必"窄流 + 变化时再发 `devices -l`"两段拼。
+
+    **0 台设备为什么必须给空快照**（这里想过两种口径，取诚实的那种）：清单为空时 adb 只会
+    持续发裸 `0000`——它**没有别的字节**。若"空清单=不产快照"，那么「拔光所有设备」在字节上
+    与"流活着但什么都没变"完全一样，推送式心跳会把最后一批设备永远标成在线。所以这里
+    每个边界都产出一份，**包括开场那枚裸 `0000`**（2026-12-06 逐毫秒取证：它是 server 的
+    *初始快照*，恒空——插着 1 台设备时也是先 `0000`、约 91ms 后才来清单那一份）。
+    解析器**不**判断"这枚空快照能不能对外用"：那是流持有方（`TrackStream`）的活，
+    它才知道"我这台流刚建起来、server 还没跑完自己的枚举"。早先这里写着"第一枚由
+    `TrackStream` 丢弃"，两个后果都真实存在过：① 0 台设备被误判成 `timed_out`；
+    ② 插着设备时第一份可交出去的读数是"0 台"。丢弃解决不了这两种形状，
+    "等一等再定档"才行——见 `adb_cli.TrackStream.read_snapshot`。
+
+    **本函数无状态，靠"`rest` 从最后一枚已产出的边界算起"实现跨次读**（不靠调用方传
+    pending 行）：还没等到收尾 `0000` 的那几行帧，会被原样退回 `rest` 里下一轮重解析。
+    若在这里就地消费行帧再等边界，一次 `read()` 恰好切在"行已完整、边界还没来"的位置时，
+    下一轮就会把那份清单读成 0 台设备——**假绿里最难查的一种**（设备明明在，界面说拔光了）。
+    重解析是幂等的：行帧只是 append 到 current，产快照的唯一入口是 `0000`。
+    """
+    buf = bytes(data or b"")
+    snapshots: list[tuple[DeviceRow, ...]] = []
+    current: list[DeviceRow] = []
+    pos = 0
+    snap_start = 0  # 最后一枚已产出边界之后的位置＝未凑齐那份快照的起点
+    while True:
+        if len(buf) - pos < 4:
+            break
+        head = buf[pos:pos + 4]
+        head_text = head.decode("latin-1")
+        if _HEAD_RE.match(head_text) is None:
+            return TrackRead(ok=False, snapshots=tuple(snapshots), rest=b"",
+                             error="track-devices 分帧错位：长度前缀 " + repr(head) + " 不是四位十六进制")
+        size = int(head_text, 16)
+        if size > _FRAME_MAX:
+            return TrackRead(ok=False, snapshots=tuple(snapshots), rest=b"",
+                             error="track-devices 声明帧长 " + str(size) + " 超过上限 "
+                                   + str(_FRAME_MAX) + "（分帧错位）")
+        if size == 0:
+            pos += 4
+            snapshots.append(tuple(current))
+            current = []
+            snap_start = pos
+            continue
+        if len(buf) - pos - 4 < size + 1:
+            break  # 半帧（含帧尾那枚 `\n`）：整份未收尾快照退回 rest 等下一轮
+        payload = buf[pos + 4: pos + 4 + size]
+        pos += 4 + size
+        # 行帧后面实测恒为一枚 `\n`（`0000` 边界**没有**这个分隔符，上面那支不加）。
+        # 不是换行就是错位：继续按"下一枚四位是长度前缀"读，会把这枚垃圾字节并进
+        # 下一段前缀——偏移一位后仍能凑出合法十六进制的概率不低，那样会得到一份
+        # 看起来正常、其实整份歪掉的清单。宁可红也不要歪。
+        if buf[pos:pos + 1] != b"\n":
+            return TrackRead(ok=False, snapshots=tuple(snapshots), rest=b"",
+                             error="track-devices 分帧错位：帧尾 "
+                                   + repr(buf[pos:pos + 1]) + " 不是换行")
+        pos += 1
+        row = parse_device_row(payload.decode("utf-8", "replace").replace("\r", "").strip())
+        if row is not None:
+            current.append(row)
+    return TrackRead(ok=True, snapshots=tuple(snapshots), rest=buf[snap_start:])
+
+
+__all__ = ["AUTH_HINTS", "AUTH_STATES", "ERROR_KINDS", "DeviceRow", "DeviceState",
+           "TrackRead", "auth_hint", "classify_state", "clip_error", "parse_device_row",
+           "parse_devices", "parse_devices_detailed", "parse_get_state", "parse_track_read"]

@@ -152,12 +152,26 @@ authorizing / error`——**本批采 STF 六档**（11 种里 recovery/sideload
 > ⇒ `usb:` **不能当跨平台可靠键**，只能当"能拿到就更好"的辅助信息。本机是 Windows，正好命中。
 
 **枚举有两种取法，官方推荐的是推送不是轮询**：`adb track-devices` 是一条**长驻命令**，
-连接不断就一直往 stdout 逐行吐"整份设备清单快照"（每行 `serial<空白>state`，无序列号时同样是
-`(no serial number)`），清单不变就不吐——`adb devices` 每跑一次本质是"开一条 track 流读一帧再关"。
-两条含义：① 轮询是它的退化用法，30 台设备每 15s 一次 `devices` 是**在重造一个更差的 track 流**；
-② 它只给 `serial state`，**没有 `product/model/transport_id`**，所以推送流负责"变了没"、
-`devices -l` 负责"变成的那台长什么样"，两者是分工不是二选一（§6 步骤 1）。
-流断的官方结束标记是序列号 `__exit__` 那一行——fake 夹具用它造"流断"分支（§10）。
+连接不断就一直往 stdout 吐"整份设备清单快照"，清单不变就不吐——`adb devices` 每跑一次本质是
+"开一条 track 流读一帧再关"。两条含义：① 轮询是它的退化用法，30 台设备每 15s 一次 `devices` 是
+**在重造一个更差的 track 流**；② 窄格式只给 `serial state`，**没有 `product/model/transport_id`**
+（`-l` 有，见下），所以推送流负责"变了没"、`devices -l` 负责"变成的那台长什么样"，
+两者是分工不是二选一（§6 步骤 1）。
+
+> **本机 PT 37.0.0 逐帧实测更正（2026-12-06，各自全新的私有 `-P` 端口，不碰 IDE 的 5037）**。
+> 这一节早先按二手描述写过三句，全部被实测推翻，因为消费侧代码就是照这三句写的：
+>
+> | 早先那句 | 实测 | 写错的代价 |
+> |---|---|---|
+> | "逐行吐，每行 `serial state`" | **分帧**：每台设备一枚 `四位十六进制长度 + payload`（长度**含** payload 自己的 `\r`），一份快照以一枚裸 `0000` 收尾。`devices -l` 的 stdout **不是**分帧格式，只有 `track-devices` 是 | 按行切会把 serial 里出现的 `\n`、把跨 TCP 分片的半帧读成"一行"；`devices` 那边套分帧解析则永远读不出东西 |
+> | "清单不变也每约 1.25s 重发同一份" | **变化驱动、没有 keepalive**。2026-12-06 复测：0 台设备的 server，8s 窗口里总共只到 **5 字节**（就是开场那枚 `0000`），0 枚 keepalive；更早的 6s/16s 两个窗口同样。当时看到的"1.25s 一份"是一台 `offline` 模拟器在反复掉线/回来（`-l` 帧里 transport_id 1362→1366 一路在变，窄帧字节却相同），server 每次都如实广播 | 拿"每轮都该有新帧"当流存活判据 ⇒ **空闲期天天误报流死**，心跳永远在重启 + 补全量枚举，D409-c 想省的 subprocess 一个没省 |
+> | "流断的官方结束标记是序列号 `__exit__` 那一行" | adb.exe 里 `__exit__` **0 命中**（扫串）。真机流断＝EOF/进程退 | 拿"读到 `__exit__`"当 EOF，就永远等不到那条分支 |
+> | （没写过，但必须钉）"attach 后第一帧是当前清单" | 开场**恒为一枚裸 `0000`＝server 的初始快照，恒空**。0 台时整场只有这一枚；插着设备时也是先 `0000`、清单随后作为**第一次变化**才推来（当日一次取证里第二帧在 +91ms，**这条毫秒数本次没复测**——手上没设备可插，见 §13） | "扔掉第一帧"会让"一台都没插"与"这条流没建立"字节相同；"把开场帧当清单"会在设备其实存在时先判一次 **0 台**，症状是「设备明明在，界面说没有」，而且只在机器快的时候出现 |
+>
+> 由此定下消费侧四个互不合并的出口（`TrackSnapshot`）：`rows`（含**合法的空清单**）、
+> `timed_out`（建流后一帧都没收到）、`stale`（读数旧了，只提示"去交叉核对一次"）、
+> `ended`（EOF）。**沉默在物理上无法区分"server 卡住"和"今天没人动设备"**，
+> 所以它只能导出"再核一次 `devices -l`"，永远不许导出任何掉线结论。
 
 ### 2.3 错误原文表（源码字面量，可直接精确匹配）
 
@@ -437,11 +451,16 @@ def connect_plan(transport: str, serial: str, sdk: int | None, *, mdns_ok: bool)
 `adb_test/heartbeat.py:49-108` 重写为六步，保持既有三条纪律不变（缺 adb / 无设备 = 一次性
 warning 后静默；帧形状与建连首帧同一；周期任务永不外抛）：
 
-1. **枚举改推送（D409-c）**：起一路常驻 `adb_cli.adb_track_devices()`（`adb track-devices`，
-   每行一次设备清单快照，D403 的解析器复用），**代替每 15s 一次 `adb devices`**：无变化即无输出，
+1. **枚举改推送（D409-c）**：起一路常驻 `adb_cli.adb_track_devices()`（`adb track-devices -l`，
+   一份快照一次推送，D403 的解析器复用），**代替每 15s 一次 `adb devices`**：无变化即无输出，
    也就**一个 subprocess 都不起**；只在收到帧（清单变了）的那一轮补跑一次 `adb devices -l`
-   拿 `product/model/transport_id`（`track-devices` 只给 `serial state`，§2.2 的分工）。
-   流断（EOF / 超 2×周期无帧 / 进程退出）→ 立即一次 `devices -l` 兜底 + 重启该流 + 一次性 warning。
+   拿 `product/model/usb`（§2.2 的分工）。
+   **流断只能由 EOF / 进程退出判定**（§2.2 更正：这条流**没有 keepalive**，2026-12-06 复测
+   0 台设备 8s 窗口只到开场那 5 字节）。早先这里写的"超 2×周期无帧即判流断"是把被证伪的
+   keepalive 当成活判据，照它实现会在**每一个空闲期**误报流死、心跳永远在重启 + 补全量枚举。
+   代替它的是 `stale`：读数超过 `_TRACK_STALE_S` 没更新只置一个提示位，本轮**顺路**跑一次
+   `devices -l` 交叉核对（核对完必须拨回新鲜度时钟，否则兜底变成常态轮询），
+   **任何情况下都不许由"沉默"直接导出掉线**。
    **未知 state 归 `error` 并保留原文**（§2.2 有 11 种，硬编码白名单会漏）。
 2. **认领**：按 `hw_serial` 把漂移的新 `ip:port` 认领回既有行，并**更新 serial**——
    执行锁按 serial 命名（`adb_lock.py:38-40`），**换 serial 必须把锁与队列键一起搬**
@@ -543,7 +562,8 @@ list-form / 不抛 / 硬超时三条既有契约）：`adb_get_state`、`adb_rec
 
 ```
 devices: [{serial, state, usb?, product?, model?, transport_id?}]   # 支持 11 种 state 与缺字段
-track_frames: [[{serial, state}, ...] | "@__exit__"]                 # track-devices 逐帧吐，@__exit__=流断
+track_frames: [[{serial, state}, ...] | "@__exit__" | "@__gap__" | "@__raw:<hex>"]
+                                                                    # 逐份播快照；播完**沉默不退**
 mdns:      {services: [{service, instance, host, port}], check_ok: bool}
 pair:      {ok: true|false, fail_text: "..."}                        # adb pair 的回显与 rc
 get_state: {serial: "device"|"offline"|None}                          # adb get-state
@@ -552,8 +572,15 @@ server:    {host: "127.0.0.1", port: 5037}                           # 回显收
 version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动版本闸门测试
 ```
 
-`track_frames` 是唯一需要 fake 侧新机制的键：`track-devices` 不是一次性命令，fake 按调用次数
-递增消费帧列表、到尾后退出——**这正是"流断→重启"那条分支的唯一可测形态**。
+`track_frames` 是唯一需要 fake 侧新机制的键：`track-devices` 不是一次性命令，fake 在**同一个进程里**
+顺序播完这些帧，然后**保持沉默、进程不退**（§2.2 更正后的真机形状）。早先这里写的是"到尾后退出，
+这正是流断→重启那条分支的唯一可测形态"，两处都不成立：到尾退出把"稳态沉默"和"流断了"混成同一种
+字节（消费侧就无法分开 `ended` 与"无事发生"这两格），而"播完重复最后一帧"的中间版本更糟——它把
+"错位后其实没恢复"洗成绿灯（夹具替产品把坏字节后面又补吐一遍，测的是夹具的循环）。
+现在：`@__exit__` 造流断，`@__gap__` 在两份内容之间留一段真实沉默（消费侧一批字节读完后还要宽等
+50ms 攒突发，贴着写会落进同一轮读），`@__raw:<hex>` 喂分帧错位的坏字节与回放真机取证字节。
+未配 `track_frames` 时是**派生流**：开场恒为一枚裸 `0000`，之后每 `track_interval_s` 轮询状态文件、
+**只在清单变了才发**——`track_interval_s` 因此是夹具的轮询周期，不是"帧间隔"。
 `server` 让 D409-b 能静态钉住"每个 adb 调用都带了同一枚端点参数"（ argv 断言，不靠真 server）。
 
 **每批的测试分层**（照 `test_adb_device.py:24-47` 的 `fake_adb` 夹具口径，含换 fakeredis 防锁串台）：
@@ -562,13 +589,13 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 |---|---|---|
 | 静态/协议 | `tests/test_adb_cli_verbs.py`（新） | 新动词 argv 形状（pair 是**位置参数**、USB 分支**不发 connect**）、不抛、硬超时 |
 | 能力路由 | `tests/test_d407_adb_flavor.py`（新） | SDK/PT → 能力位矩阵逐格；PT<30 的 422 闸门 |
-| 连接计划 | `tests/test_d402_connect_plan.py`（新） | 矩阵逐格断言"该调哪个动词"，**USB 那一格断言 connect 调用次数 == 0** |
+| 连接计划 | `tests/test_d410_connect_plan.py`（新） | 矩阵逐格断言"该调哪个动词"，**USB 那一格断言 connect 调用次数 == 0** |
 | 状态机 | `tests/test_d403_device_state.py`（新） | 11 种 raw state → 6 档 + 未知态兜底；`online == (ready)`；**阳性对照**：植入一个 `unauthorized` 必须红 |
-| 心跳 | `tests/test_d404_heartbeat.py`（扩既有） | 推送帧驱动状态、**流断→兜底枚举+重启流**、重放、认领搬锁、二次确认才降级、退避复位、采样降频计数 |
+| 心跳 | `tests/test_d411_heartbeat.py`（扩既有） | 推送帧驱动状态、**流断→兜底枚举+重启流**、重放、认领搬锁、二次确认才降级、退避复位、采样降频计数 |
 | 发现寻址 | `tests/test_d409_mdns_transport.py`（新） | `wireless_mdns` 建档存实例名、`connect` 收到的是实例名而非 `ip:port`、`mdns check` 不通→422 不静默降级；冲突检测按 `hw_serial` **且**按字面两判据各一例 |
 | server 端点 | `tests/test_d409b_adb_server_endpoint.py`（新） | 配置非默认端口时**每个** adb 动词 argv 都带 `-P`（或 env 注入 `ADB_SERVER_SOCKET`，二者取一）；默认配置下**不带**任何端点参数（防"配了个默认值就多一串参数"） |
 | 配对 | `tests/test_d406_pairing.py`（新） | pair 成功→落表；`Wrong password`→422+`error_kind=pairing`；PT<30→422；会话 TTL |
-| USB | `tests/test_d405_usb_device.py`（新） | 解除 D14 的写入口；未授权/不在枚举 → 422 不入库；执行核 USB 分支 |
+| USB | `tests/test_d412_usb_device.py`（新） | 解除 D14 的写入口；未授权/不在枚举 → 422 不入库；执行核 USB 分支 |
 | 错误表 | `tests/test_d407_adb_errors.py`（新） | **每条规则都有正/负两对照**；未知原文不得被归类（阴性配阳性，见既有红线） |
 
 **门禁**：`ruff check` + `mypy`（现状 31/6 基线，不许新增）+ `lint-imports`（4 kept 0 broken）
@@ -638,6 +665,11 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
    **但 `-s` 选择器路径与 `connect` 路径是否同一解析器未取证**——这条不验完不许开 D409-a 的实现。
 10. 本仓 worker 若跑在容器/云主机：`adb mdns check` 的实际结果（决定发现层是"可选增强"还是
     "在本部署下等于不存在"，§2.9）。
+11. **有设备可插时**补测开场两帧的毫秒差：`0000` 与第一份非空快照之间的间隔（2026-12-06 一次
+    取证读到过 +91ms，**当天第二次复测手边没有设备，没复核**）。它决定 `_TRACK_WAIT_S`
+    （建流等待窗，现 5s）留多大余量——窗太短会把"设备还在枚举"定档成"0 台"，
+    正是 §2.2 更正表最后一行那个最难复现的症状。**空闲零 keepalive 这一条今天已复测**
+    （0 台、8s 窗口、总共 5 字节），不需要再验。
 
 ---
 
@@ -646,7 +678,7 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | 风险 | 缓解 |
 |---|---|
 | **同机 adb 版本互踢**：IDE 自带 adb 与 `TP_ADB_PATH` 不一致 → `adb server version ... doesn't match ...; killing...`，设备被踢到 IDE 的 server 上"凭空消失" | **主缓解＝平台专属 adb server 端口**（D409-b，§2.10：`adb -P <n> kill-server` 只杀该端口，各 server 各版本互不干涉）；`adb-platform/status` 显式报 server 归属与版本；文档仍建议跑测试的机器关 IDE 的 adb（双保险）。**`kill-server` 不给服务面**（§6） |
-| **推送式枚举的常驻子进程泄漏/假死**：`track-devices` 流挂住不再吐帧 → 状态"冻在上一轮"，比轮询更难发现 | 每帧带看门狗（超 2×周期无帧即判流断、重启流并**立刻补一次全量 `devices -l`**）；心跳落 `last_frame_at`；进程由 Job Object 收（AGENTS.md §2 的 dev_backend 同款父死子死）。测试用 `@__exit__` 帧钉这条分支 |
+| **推送式枚举的常驻子进程泄漏/假死**：`track-devices` 流挂住不再吐帧 → 状态"冻在上一轮"，比轮询更难发现 | **不要用"无帧即流断"当看门狗**（§6 步骤 1 更正：这条流没有 keepalive，空闲天天沉默，照此实现只会天天误报）。分两手：① EOF/进程退出才判 `ended` ⇒ 重启流 + 立刻补一次全量 `devices -l`；② 读数超过 `_TRACK_STALE_S` 只置 `stale` ⇒ 本轮顺路跑一次 `devices -l` 交叉核对并拨回时钟，**不由沉默导出掉线**。心跳落 `last_snapshot_at`/`last_byte_at`；进程由 Job Object 收（AGENTS.md §2 的 dev_backend 同款父死子死）。测试用 `@__exit__` 钉 ①、用"播完沉默"钉 ② |
 | **mDNS 组播在容器/云上不可达**，`wireless_mdns` 建了档却永远连不上 | 建档前必过 `mdns check`（D409-a）；自检页直报可用性；不可达时 UI 明确指向"用无线调试存地址"。**不把发现层做成默认通路** |
 | 心跳重放风暴（30 台全离线时一轮 30 次 connect × 10s 超时） | 并发上限 + 单轮 connect 预算 + 退避（§6） |
 | 搬 serial 时锁分裂（旧 serial 锁仍在 TTL 内） | 被占用不搬；搬时同事务锁/队列键一起改；测试专例钉住 |
