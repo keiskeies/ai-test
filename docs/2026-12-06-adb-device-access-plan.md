@@ -1,9 +1,18 @@
 # ADB 设备接入全面化计划：USB / 无线调试 / 多 Android 版本（2026-12-06）
 
-> 状态：**计划，未开工**。本文只描述要做的事、每步落在哪个文件的哪个位置、怎么验收。
-> D405 是对 1D 计划 D14「USB 写入口一期 422」的**正式翻案**，属口径变更而非顺手修：
-> 按 2026-11-19 起的授权口径由我裁定（理由见 §3 的 D405-a），此处**留痕而不挂待裁**——
-> 业主若要翻回，划掉 §3 的 D405-a 即可，影响面只有 C 批。
+> 状态：**开工中**（批 A 的 D401/D410/D409-b 已落盘，批 B–E 未动）。本文只描述要做的事、
+> 每步落在哪个文件的哪个位置、怎么验收。
+> D412 是对 1D 计划 D14「USB 写入口一期 422」的**正式翻案**，属口径变更而非顺手修：
+> 按 2026-11-19 起的授权口径由我裁定（理由见 §3 的 D412-a），此处**留痕而不挂待裁**——
+> 业主若要翻回，划掉 §3 的 D412-a 即可，影响面只有 C 批。
+>
+> **卡号改号留痕（2026-12-06）**：本文原用 D402/D404/D405 指 transport 建模 / 心跳重写 / USB 解禁，
+> 与同仓另一条线**已提交**的多协议批次（`docs/2026-12-05-multiprotocol-rollout-plan.md`：
+> D400 WebSocket / **D402 SSH** / **D404 MQTT** / **D405 AMQP**）撞号——同一号在两处各指一物，
+> 后来人 grep 到的是别人的卡。已提交的一方不动，本文与未提交代码全部改成空号：
+> **D402→D410、D404→D411、D405→D412**（D401/D403/D406/D407/D408/D409 未撞，保持原号）。
+> `tests/test_d402_connect_plan.py` 随之更名 `tests/test_d410_connect_plan.py`。
+> **下一张新卡从 D413 起**（D410–D412 已被本文占用）。
 
 ## 0. 结论
 
@@ -21,10 +30,10 @@
 
 | 批次 | 卡片 | 一句话理由 |
 |---|---|---|
-| **A 底座** | D401 平台自检 · D402 transport 建模（迁移 0091）· D409-b adb server 端点可配置 | 先让平台知道"我这台机器上 adb 是什么版本、能不能配对、mDNS 通不通、连的是哪台 adb server"——**不先做这条，后面每张卡都在猜**，而猜错的表现是"配不上对但不知道为什么" |
-| **B 状态** | D403 枚举与发现 · D404 心跳重写（含 D409-c 推送式枚举） | 状态机不修，USB/无线做出来也是"绿的全是绿的、红的全看不出为什么" |
-| **C USB** | D405 解除 D14 | 批 A/B 就绪后这是纯接线 |
-| **D 无线** | D406 `adb pair` + 端口刷新 · D409-a `wireless_mdns` 寻址 | 依赖 D401 的版本闸门与 D402 的 transport |
+| **A 底座** | D401 平台自检 · D410 transport 建模（迁移 0091）· D409-b adb server 端点可配置 | 先让平台知道"我这台机器上 adb 是什么版本、能不能配对、mDNS 通不通、连的是哪台 adb server"——**不先做这条，后面每张卡都在猜**，而猜错的表现是"配不上对但不知道为什么" |
+| **B 状态** | D403 枚举与发现 · D411 心跳重写（含 D409-c 推送式枚举） | 状态机不修，USB/无线做出来也是"绿的全是绿的、红的全看不出为什么" |
+| **C USB** | D412 解除 D14 | 批 A/B 就绪后这是纯接线 |
+| **D 无线** | D406 `adb pair` + 端口刷新 · D409-a `wireless_mdns` 寻址 | 依赖 D401 的版本闸门与 D410 的 transport |
 | **E 收尾** | D407 版本路由与排错知识库 · D408 安全收口 | 把 §2 的错误原文表变成用户看得见的处置建议 |
 
 **不做的事**（§12）：多执行机注册表与跨机调度、scrcpy/minicap 实时投屏、`adb root`/`remount`/
@@ -169,6 +178,44 @@ authorizing / error`——**本批采 STF 六档**（11 种里 recovery/sideload
 | `protocol fault (couldn't read status` | **对端不是 adb server**（5037/目标端口被别的进程占了），或配对流程被打断（PT 34.0.4 起配对失败即此文案 + exit 1） | 归 `error_kind="host"`：这是宿主机端口冲突，与设备无关 |
 | `more than one device/emulator` | 选择器歧义 | 内部错误（我们永远带 `-s`），出现即产品 bug |
 
+#### 2.3.1 本机实测：失败原文落在**哪条流**、**退出码是几**（2026-12-06，PT 37.0.0-14910828）
+
+§2.3 是从源码字面量推的**原文**，没写「这句走 stdout 还是 stderr、rc 是几」。这个缺口不是学术问题——
+本仓 `AdbResult.ok = rc==0`、展示位一律 `error or text`，两条口径都**默认了「失败＝rc≠0＋原文在
+stderr」**。实测证明这个默认对 `connect` 与 `reconnect` 是错的：
+
+| 命令（`-P 5039` 专属 server，测后 `kill-server`，未碰 IDE 的 5037） | rc | 原文所在流 | 原文 |
+|---|---|---|---|
+| `adb connect 127.0.0.1:59999`（无人监听） | **0** | **stdout**（stderr 0 B） | `cannot connect to 127.0.0.1:59999: 由于目标计算机积极拒绝，无法连接。 (10061)` |
+| `adb connect R58NOSUCHSERIAL`（串号被当主机名） | **0** | **stdout** | `cannot resolve host 'R58NOSUCHSERIAL' and port 5555: 不知道这样的主机。 (11001)` |
+| `adb disconnect 127.0.0.1:59999`（表里没这条） | 1 | stderr | `error: no such device '127.0.0.1:59999'` |
+| `adb -s NOSUCHSERIAL get-state` | 1 | stderr | `error: device 'NOSUCHSERIAL' not found` |
+| `adb -s NOSUCHSERIAL reconnect device` | **0** | **零输出**（stdout/stderr 皆 0 B） | — |
+| `adb -s NOSUCHSERIAL reconnect`（不带目标） | **0** | **stdout** | `device 'NOSUCHSERIAL' not found` |
+
+两个后果，都已按实测改码（不是待办）：
+
+1. **`connect` 失败被报成成功**。按 rc 判连接的地方（建档验证 `_connect_verify`、执行核
+   `ensure_transport`、`run_adb` 的 `connect` 步骤）在真机上会把连不通的地址**建档成功、步骤跑绿**，
+   第一条真正碰设备的指令才炸，而报错指向设备。修法是 `AdbResult.action_succeeded`：rc 之外再核
+   adb 的**失败**原话（`execution/adb_cli.py` 的 `_CONNECT_FAIL_MARKERS`）。刻意列**失败**词而不是
+   成功词——两者判错的代价不对称：成功文案换说法被误判成失败＝把一台好设备挡在门外；失败文案新增
+   一档没进表＝这一格退化成「rc 0 当成功」，而 `VERBS` 里 connect 之后**必跟 get-state**，假成功当场
+   被状态读数纠正。**宁可漏判，不可错挡。**
+2. **展示位全是死代码**。`AdbResult.error` 在 rc≠0 时永不为空（会兜一句我们编的「adb 命令退出码 N」），
+   所以 `error or text` 永远接不到 stdout 上的原话——rc=0 失败接不到（error 是空串走 text，那一格倒还
+   看得见），rc≠0 反而**看不见 adb 的原话**、只看见我们编的那句。修法是 `AdbResult.verbatim`
+   （stderr → stdout → 退出码兜底，**不设 ok 闸门**），已替换 adb_core / platform_services /
+   `parse_get_state` 的展示位。
+
+`adb.exe` 字面量扫描（同一份 PT 37.0.0，供 D407 词表用，别照抄二手文案）：
+`cannot connect to` 5、`failed to connect to` 2、`unable to connect` 3、`cannot resolve host` 1、
+`already connected to` 1、`connected to %s` 1、`reconnecting` 1、`successfully connected` **0**、
+**`unable to reconnect` 0**。reconnect 一族只有：`attempting to reconnect %s`、
+`attempting to reconnect %s failed`、`reconnection to %s succeeded`、`usage: adb reconnect`。
+⇒ 假设备原先那句 `adb: unable to reconnect <s>` 是编的，已换成二进制真字面量；测试里钉的期望同步改了。
+**教训：fake 与测试各钉一句编的原文，两边互相印证，就把「假设有 stderr 原文」这个错误前提续了两期。**
+
 ### 2.4 必须自存设备清单并重放连接
 
 官方运维文档明确：**adb server 不持久化远程设备列表**，且 Android Studio 会后台
@@ -261,13 +308,13 @@ serial 为空或 `????????????` 视为"未就绪"而非新设备（§4）。
 
 | # | 裁定 | 理由 |
 |---|---|---|
-| **D402-a** | `connect_type`（`wifi`/`usb`）**保留不动**，新增 `transport` 列承担精确通路 | `connect_type` 是用户可见粗分类，且 AGENTS.md 冻结诚实口径与既有 testid；`transport` 是机器可执行细分（`tcpip`/`wireless_tls`/`usb`）。**一列两义是 §13 纪律 1 的镜像违例** |
-| **D402-b** | `transport` 默认 `tcpip`，`connect_type=usb` 的历史行（0 行）不动 | 现存数据全是 wifi；默认值取"当前唯一真通路"，迁移零回填 |
-| **D405-a** | **推翻 1D 的 D14**，USB 写入口开放，但**必须枚举命中 + 授权态 `ready` 才允许入库** | D14 当年是"枚举/UI 都没做"的临时封锁；现在批 B 把枚举与授权态做出来了，封锁的理由消失。**"先 connect 再入库"对 USB 是错的验证动作**，换成"枚举命中即已验证" |
-| **D405-b** | 执行核建连按 `transport` 分支；**USB 绝不调 `adb_connect`** | `adb connect <USB 串号>` 会把它当主机名解析，必失败（§0 缺口 1） |
-| **D405-c** | 不做 `adb root`/`remount`/`disable-verity` | 与"跑测试"无关，且会把 transport 打死（官方：`adb root` 写 `service.adb.root` 后 `exit(3)` 由 init 重拉）——引入一类我们解释不了的掉线 |
-| **D404-a** | 心跳改「**推送式枚举 + 分类 + 重放 + 退避**」（枚举形态见 D409-c）；机型/电量从每轮 3 次降到每 4 轮 1 次 | 30 台设备现状 ≈ 91 次 subprocess/15s；改后稳态只剩常驻流 + 采样轮 30 次 |
-| **D404-b** | 心跳对**无线设备**在"不在 devices 里"时**先 `adb connect` 重放再判离线** | §2.4：server 不持久化远程清单，不重放＝假离线 |
+| **D410-a** | `connect_type`（`wifi`/`usb`）**保留不动**，新增 `transport` 列承担精确通路 | `connect_type` 是用户可见粗分类，且 AGENTS.md 冻结诚实口径与既有 testid；`transport` 是机器可执行细分（`tcpip`/`wireless_tls`/`usb`）。**一列两义是 §13 纪律 1 的镜像违例** |
+| **D410-b** | `transport` 默认 `tcpip`，`connect_type=usb` 的历史行（0 行）不动 | 现存数据全是 wifi；默认值取"当前唯一真通路"，迁移零回填 |
+| **D412-a** | **推翻 1D 的 D14**，USB 写入口开放，但**必须枚举命中 + 授权态 `ready` 才允许入库** | D14 当年是"枚举/UI 都没做"的临时封锁；现在批 B 把枚举与授权态做出来了，封锁的理由消失。**"先 connect 再入库"对 USB 是错的验证动作**，换成"枚举命中即已验证" |
+| **D412-b** | 执行核建连按 `transport` 分支；**USB 绝不调 `adb_connect`** | `adb connect <USB 串号>` 会把它当主机名解析，必失败（§0 缺口 1） |
+| **D412-c** | 不做 `adb root`/`remount`/`disable-verity` | 与"跑测试"无关，且会把 transport 打死（官方：`adb root` 写 `service.adb.root` 后 `exit(3)` 由 init 重拉）——引入一类我们解释不了的掉线 |
+| **D411-a** | 心跳改「**推送式枚举 + 分类 + 重放 + 退避**」（枚举形态见 D409-c）；机型/电量从每轮 3 次降到每 4 轮 1 次 | 30 台设备现状 ≈ 91 次 subprocess/15s；改后稳态只剩常驻流 + 采样轮 30 次 |
+| **D411-b** | 心跳对**无线设备**在"不在 devices 里"时**先 `adb connect` 重放再判离线** | §2.4：server 不持久化远程清单，不重放＝假离线 |
 | **D403-a** | 状态采 STF 六档 `ready/authorizing/unauthorized/connecting/offline/error`，**原始 state 与 adb 原文一并存进 `last_state`** | 判定用粗六档、排错用原文；不丢信息才敢收档 |
 | **D406-a** | 配对是**设备接入期动作**，不是用例步骤：新增端点，**不进 26 型步骤词表** | 配对凭据落主机侧 `adb_known_hosts.pb`，是执行机资产；进步骤词表等于把一次性配置变成每跑必做 |
 | **D406-b** | 配对会话状态放 **Redis（EventBus）**，不建新表、不加迁移 | 配对码分钟级即废，落库只会留一堆垃圾行；EventBus 已有 `tp.` 前缀与 TTL 语义 |
@@ -278,7 +325,7 @@ serial 为空或 `????????????` 视为"未就绪"而非新设备（§4）。
 | **D408-b** | 对 A11+ 且走 `tcpip:5555` 的设备给一条卡片黄条（建议迁移到无线调试） | §2.6 CVE-2026-0073。**只提示不阻断**——老设备只有这条路 |
 | **D409-a** | 新增 `transport=wireless_mdns`：库里存 dns-sd 实例名，端口漂移交给 adb 自己跟 | §2.9：`socket_spec.cpp` 原生支持实例名并跟随地址变化——这是无线端口每次重启即变的**官方解**，比"心跳猜新端口再重放"可靠。代价是依赖组播可达，故为**可选增强、非默认**。**实现前置＝§13 第 9 条实机验完**（`-s <实例名>` 选择器路径未取证），验不过就只做 §5 矩阵里那格的降级版（存实例名但每次 connect 前自己解析），不阻塞其余各批 |
 | **D409-b** | adb server 端点做成配置项（`TP_ADB_SERVER_HOST` / `TP_ADB_SERVER_PORT`，落 `adb_cli` 一个构造点），默认 `127.0.0.1:5037` | §2.10：①给平台**专属 server 端口**才是"IDE 互踢"的真缓解（`adb -P <n> kill-server` 只杀该端口）；②将来跨网段/第二台设备机靠 `ADB_SERVER_SOCKET` 指过去，不做配置项就要回头改每个调用点。**成本是一个函数，收益是不返工** |
-| **D409-c** | 心跳枚举改**推送式** `adb track-devices`（常驻读 + 断线重连），每轮枚举的 `get-state` 只对可疑行做二次确认 | §2.2：`track-devices` 是 adb 官方的设备清单推送协议，轮询 `devices` 是它的退化用法。**但常驻子进程要管生命周期**（Job Object 已保证父死子死），所以它跟着心跳重写那张卡走（批 B 的 D404），不塞进批 A 的底座 |
+| **D409-c** | 心跳枚举改**推送式** `adb track-devices`（常驻读 + 断线重连），每轮枚举的 `get-state` 只对可疑行做二次确认 | §2.2：`track-devices` 是 adb 官方的设备清单推送协议，轮询 `devices` 是它的退化用法。**但常驻子进程要管生命周期**（Job Object 已保证父死子死），所以它跟着心跳重写那张卡走（批 B 的 D411），不塞进批 A 的底座 |
 | **口径-1** | 添加设备弹窗按 transport 分支换必填提示（原「WiFi 地址必填（ip:port）」只在 tcpip 分支保留），**`data-testid` 全部沿用、新增项用新名** | AGENTS.md §6 冻结的是**数据口径**句子（"共 N 条"这类）；"WiFi 地址必填"在 USB 分支下是**错话**，留着一字不动就是装死。这是新增口径、不是改旧口径 |
 
 ---
@@ -385,7 +432,7 @@ def connect_plan(transport: str, serial: str, sdk: int | None, *, mdns_ok: bool)
 
 ---
 
-## 6. 心跳与状态机（D404）
+## 6. 心跳与状态机（D411）
 
 `adb_test/heartbeat.py:49-108` 重写为六步，保持既有三条纪律不变（缺 adb / 无设备 = 一次性
 warning 后静默；帧形状与建连首帧同一；周期任务永不外抛）：
@@ -540,11 +587,11 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 |---|---|---|---|
 | **前置** | — | 五处链头 pin 0089→0090 + 补 `parents["0090"]=="0089"` | 门禁 ① 转绿（当前 5 条红清零） |
 | **A** | D401 | `execution/adb_cli.py`(+`adb_version`/`mdns_*`)、`adb_test/platform_services.py`、`web/src/api/adb.ts`、`pages/adbPlatform.tsx`、`navMenu.tsx` | `/adb-platform/status` 报出本机 `1.0.41 / 37.0.0`、`pt_gte_30=true`、凭据两个存在性布尔为 true（本机实测可复现） |
-| **A** | D402 | 迁移 0091（**同步推五处 pin**）、`models.py`、`schemas.py`、`execution/adb_connect.py`、`adb_core.py:581-597` | 连接计划矩阵逐格绿；`connect` 调用计数 USB 格 == 0；迁移带 down 且 `alembic upgrade head` 到 0091 |
+| **A** | D410 | 迁移 0091（**同步推五处 pin**）、`models.py`、`schemas.py`、`execution/adb_connect.py`、`adb_core.py:581-597` | 连接计划矩阵逐格绿；`connect` 调用计数 USB 格 == 0；迁移带 down 且 `alembic upgrade head` 到 0091 |
 | **A** | D409-b | `core/config.py:87-93`、`execution/adb_path.py:71-82`（端点拼在此处）、`execution/adb_cli.py` | 配 `TP_ADB_SERVER_PORT=5038` 后 fake 收到的每个 argv 都带 `-P 5038`；不配时一个都不带；`/adb-platform/status` 回显实际端点 |
 | **B** | D403 | `adb_cli.adb_devices_detailed`、`adb_test/discover_services.py`、设备页弹窗、卡片着色 | 11 种 state 解析全绿 + 未知态兜底；discover 认出假设备上未登记那台并给 `import` 入口 |
-| **B** | D404 | `heartbeat.py`（含 D409-c `track-devices`）、`adb_lock` 搬锁、`_state_frame` | 30 台假设备**稳态一轮新起 0 个枚举 subprocess**（现状 91）；清单变化那一轮只多 1 次 `devices -l`；`@__exit__` 帧后重启流并补一次全量枚举；被占设备本轮不搬 serial |
-| **C** | D405 | `device_services.py:203-205` 删除、`test`/`reconnect` 分支、USB 表单 | USB 假设备端到端建档 + 跑通一步 shell；`connect` 全程未被调用（断言在案） |
+| **B** | D411 | `heartbeat.py`（含 D409-c `track-devices`）、`adb_lock` 搬锁、`_state_frame` | 30 台假设备**稳态一轮新起 0 个枚举 subprocess**（现状 91）；清单变化那一轮只多 1 次 `devices -l`；`@__exit__` 帧后重启流并补一次全量枚举；被占设备本轮不搬 serial |
+| **C** | D412 | `device_services.py:203-205` 删除、`test`/`reconnect` 分支、USB 表单 | USB 假设备端到端建档 + 跑通一步 shell；`connect` 全程未被调用（断言在案） |
 | **D** | D406 | `adb_test/pair_services.py`、`adb pair` 动词、pair 表单、`refresh-addr` | 假机下 pair→自动 connect→建档；`Wrong password` 原话可见且 `error_kind=pairing` |
 | **D** | D409-a | `models.py` `TRANSPORTS`、`adb_connect.py` 的 `wireless_mdns` 分支、`discover_services.py` 实例名入库、表单第四选项 | 实例名建档→connect 收到实例名；`mdns check` 不通时 422 且不静默改成 `wireless_tls`；该行不参与心跳搬 serial |
 | **E** | D407 | `shared/adb_flavor.py`、`shared/adb_errors.py`、排错抽屉 | 错误表逐条正负对照；未知原文不被归类 |
@@ -561,7 +608,7 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 |---|---|---|
 | 多执行机注册表与跨机调度 | 当前部署是单机（AGENTS.md §2：一个 5173、一个 8000），单机上 USB 天然可用；现在加 host 表是给假想需求做抽象。**注意本批已经把"连哪台 adb server"做成配置项**（D409-b），所以届时要做的是注册表与调度，不是回头改 adb 调用点 | **出现第二台接设备的机器时**——USB 设备物理上只能被它插着的那台 worker 看到，届时注册表是 USB 多机的前置 |
 | scrcpy / minicap 实时投屏 | 与本批正交；现在 `screencap`（`adb_cli.py:112-114`）+ 录屏够用 | 要做"设备实时预览/远程操作"时 |
-| `adb root` / `remount` / `disable-verity` | 与跑测试无关，且会重启 adbd 打死 transport（D405-c） | 永不，除非出现"必须 root 才能测"的需求 |
+| `adb root` / `remount` / `disable-verity` | 与跑测试无关，且会重启 adbd 打死 transport（D412-c） | 永不，除非出现"必须 root 才能测"的需求 |
 | 免弹窗批量授权 | 官方对 user 版无任何手段（§2.6） | 只有自研/解锁镜像：`PRODUCT_ADB_KEYS`+`ADB_VENDOR_KEYS` |
 | 设备农场物理槽位管理 | 无机架概念 | 上 USB 多机+Hub 时 |
 
@@ -579,6 +626,10 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
    实际生效与端口稳定度（源码级证据充分，**设备侧行为待实机**）。
 5. Windows 上 `adb devices -l` 确实**无 `usb:` 字段**（源码结论，本机可一条命令证）。
 6. `adb reconnect` / `reconnect offline` / `reconnect device` 三者在 Windows 上的实际差异。
+   **2026-12-06 部分结案**：`reconnect device` 与不带目标的 `reconnect` 都实测 rc=0，且**失败时
+   零输出或原话在 stdout**（见 §2.3.1 表）——所以「发完 reconnect 就算重连过」在 Windows 上不可判定，
+   在线结论只能来自事后再读一次 `get-state`（本仓 `VERBS[usb] = (get_state, reconnect)` + 调用方
+   再确认，口径已如此）。三种目标（无 / `offline` / `device`）在**真机有设备**时的差异仍待验。
 7. 重复序列号机型是否真的进本仓测试范围（决定 §4.3 冲突检测要不要扩成"跨项目也告警"）。
 8. uiautomator2/atx-agent 在 **A15 16KB page size** 设备上的可用性（NDK 二进制需重编）。
 9. **dns-sd 实例名当 `-s` 目标**的确切行为（D409-a 的全部前提）：`adb -s <实例名> shell …` 是否

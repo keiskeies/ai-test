@@ -175,8 +175,15 @@ def test_fake_adb_push_pull_roundtrip(tmp_path, monkeypatch) -> None:
 
 
 def test_fake_adb_connect_fail_is_real_failure(tmp_path, monkeypatch) -> None:
-    """connect_fail 必须真失败（装了 fail 的设备 connect 返回非 0）——「先 connect 验证再
-    入库」那条产品逻辑全靠它演。"""
+    """`connect_fail` 的失败必须**写在原话里**，而不是写在退出码里。
+
+    口径改过一次（2026-12-06 实测）：本机 PT 37.0.0 的 `adb connect` **失败也 rc=0**，
+    失败原文在 stdout（`cannot connect to <a>: …(10061)` / `cannot resolve host …(11001)`）。
+    fake 原先用 `exit(1)` 表达失败，等于替产品把真机最坑的一条兜掉了——产品写
+    `if r.ok: 连上了` 打假设备全绿，打真设备就把连不上的地址写进库。
+    所以本测试钉三件：rc **是** 0、失败词在 stdout、产品层 `action_succeeded` 判 False。
+    阳性对照（好地址）在同一张假设备上跑，否则「扫描器活着」不等于「这一格判得对」。
+    """
     from scripts.fake_device import FakeDeviceManager
 
     mgr = FakeDeviceManager(workdir=tmp_path)
@@ -186,7 +193,26 @@ def test_fake_adb_connect_fail_is_real_failure(tmp_path, monkeypatch) -> None:
         "file_root": str(mgr.file_root),
     })
     env = mgr.install_env(dict(os.environ))
-    r = subprocess.run([mgr.adb(), "connect", "9.9.9.9:5555"], capture_output=True,
-                       timeout=20, env=env, text=True, encoding="utf-8", cwd=tmp_path)
-    assert r.returncode != 0, "配置了 connect_fail 的串行必须 connect 失败（非 0）"
-    assert "cannot connect" in r.stdout.lower() or r.returncode != 0
+
+    def run(addr: str):
+        return subprocess.run([mgr.adb(), "connect", addr], capture_output=True,
+                              timeout=20, env=env, text=True, encoding="utf-8", cwd=tmp_path)
+
+    bad = run("9.9.9.9:5555")
+    assert bad.returncode == 0, "真机失败也是 rc=0，fake 不许把这条坑兜掉"
+    assert "cannot connect" in bad.stdout.lower(), \
+        f"失败原文要在 stdout（stderr 实测恒空）：{bad.stdout!r}/{bad.stderr!r}"
+
+    good = run("10.0.0.7:5555")
+    assert good.returncode == 0 and "connected to 10.0.0.7:5555" in good.stdout.lower(), good.stdout
+    assert "cannot connect" not in good.stdout.lower(), "阳性对照：成功输出里不许带失败词"
+
+    # 产品层必须只靠原话把这两枚分开（退出码同为 0，分不开就是假绿）
+    from app.modules.execution.adb_cli import AdbResult
+
+    def to_result(p):
+        return AdbResult({"rc": p.returncode, "out": p.stdout.encode(),
+                          "err": p.stderr.encode(), "timed_out": False}, verb="connect")
+
+    assert to_result(bad).action_succeeded is False
+    assert to_result(good).action_succeeded is True

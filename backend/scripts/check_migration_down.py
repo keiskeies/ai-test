@@ -178,6 +178,9 @@ EXPECT: dict[str, list[str]] = {
     # D394：场景 COUNTER 全局持久游标列 ctr_state（纯 add_column，无 drop）。
     "0089": [],
     "0090": [],
+    # D410：adb_device 加 transport / hw_serial 两列 + hw_serial 索引（纯加，无 drop 表）。
+    # 真判据在 tests/test_d410_connect_plan.py（列可空性/默认值 + 链头从迁移目录自证）。
+    "0091": [],
 }
 
 

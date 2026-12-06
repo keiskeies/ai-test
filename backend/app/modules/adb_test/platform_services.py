@@ -152,8 +152,10 @@ async def adb_platform_status(payload: schemas.AdbPlatformStatusIn, ctx) -> sche
     if not ver_res.ok or parsed.platform_tools is None:
         out.hints.append(schemas.AdbPlatformHintOut(
             code="version_unreadable", level="warn",
+            # `verbatim`：rc≠0 时 adb 的原话可能在 stdout（`error` 只会给一句我们编的退出码）；
+            # rc=0 但解析不出版本号时它就是那两行没认出来的原文——两种情况都是运维要看的字。
             text="读不出 platform-tools 版本，能力闸门按「未知」处理（不是「不支持」）："
-                 + (ver_res.error or ver_res.text or "adb version 无输出")))
+                 + (ver_res.verbatim or "adb version 无输出")))
     elif pt30 is False:
         out.hints.append(schemas.AdbPlatformHintOut(
             code="pair_cli_unavailable", level="warn",
@@ -171,7 +173,8 @@ async def adb_platform_status(payload: schemas.AdbPlatformStatusIn, ctx) -> sche
                 code="mdns_unavailable", level="warn",
                 text="本机 mDNS 发现层不可用（容器 NAT、云 VPC、多网卡常见）。通路 wireless_mdns "
                      "不可用，请改用无线调试并把连接地址存成 ip:port；经典 adb tcpip 不受影响。"
-                     + ("｜原文：" + (check.error or check.text) if (check.error or check.text) else "")))
+                     # 走到这一格必然 rc≠0（超时在上面已分流），verbatim 不会为空，不必再兜一句
+                     + "｜原文：" + check.verbatim))
     elif out.mdns_services_count == 0:
         out.hints.append(schemas.AdbPlatformHintOut(
             code="mdns_available_no_services", level="info",

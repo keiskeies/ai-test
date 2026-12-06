@@ -121,6 +121,6 @@ def host_capabilities(pt_gte_30: bool | None, pt_gte_37: bool | None, mdns_ok: b
         "pair_cli": pt_gte_30,
         # mDNS 发现层：探活结果，不是版本推断
         "mdns": mdns_ok,
-        # §2.8 PT 37.0.0 的 adb Wi-Fi 2.0（心跳可放宽重放频率，D404 用）
+        # §2.8 PT 37.0.0 的 adb Wi-Fi 2.0（心跳可放宽重放频率，D411 用）
         "adb_wifi2_auto_reconnect": pt_gte_37,
     }

@@ -40,6 +40,8 @@ from app.modules.execution.adb_cli import (
     adb_shell,
     adb_shell_spawn,
 )
+from app.modules.execution.adb_ensure import ensure_transport
+from app.modules.execution.adb_state import auth_hint
 from app.shared.vars import MissingVar, render
 
 # 取消检查粒度：与 ui_core/h_sleep 同值同意（500ms 切片 + deadline）。
@@ -181,11 +183,18 @@ def _center(node: ElementTree.Element) -> tuple[int, int] | None:
 async def run_adb(steps: list[dict], *, serial: str,
                   variables: dict[str, str] | None = None,
                   timeout_ms: int = 10_000, max_runtime_ms: int | None = None,
-                  should_cancel: Callable[[], Awaitable[bool]] | None = None) -> AdbRunResult:
+                  should_cancel: Callable[[], Awaitable[bool]] | None = None,
+                  transport: str = "tcpip", sdk: int | None = None,
+                  mdns_ok: bool | None = None) -> AdbRunResult:
     """跑一条 ADB 用例（§7.3 扁平步骤列表）。一切失败归一进行结果，不抛穿（同 run_ui）。
 
     serial 由调用方解析（步骤级 device 覆盖也在调用方折好）；should_cancel 是异步探测，
     每条步骤前、sleep 与断言轮询的每个切片后被查询（§8.7 取消在步边界生效）。
+
+    transport/sdk/mdns_ok（D410，全带缺省）：建连段按 `connect_plan` 分派（§5），
+    **缺省就是 D410 之前的行为**（tcpip = connect → get-state），老调用方不传照常跑。
+    transport 传词表外的值不是崩溃而是 `unknown_transport` 拒绝（绝不静默降级成 tcpip，
+    §13 纪律 1）。
     """
     result = AdbRunResult(ok=False, passed=False,
                           vars={str(k): str(v) for k, v in (variables or {}).items()})
@@ -227,7 +236,9 @@ async def run_adb(steps: list[dict], *, serial: str,
             result.artifacts.append({"kind": "SCREENSHOT", "blob": shot.out,
                                      "step_id": step_id, "reason": reason})
             return None
-        why = "失败（" + _short(shot.error or "返回的不是 PNG", 120) + "）"
+        # `verbatim` 只在**进程失败**时取：截图 ok 但字节不是 PNG 是另一种病（设备吐了别的东西），
+        # 那时 verbatim 是那堆字节的 utf-8-replace 结果——一屏乱码，比「返回的不是 PNG」更没用。
+        why = "失败（" + _short(shot.verbatim if not shot.ok else "返回的不是 PNG", 120) + "）"
         overflow.append(step_id + ": " + reason + why)
         return "截图" + why
 
@@ -238,12 +249,12 @@ async def run_adb(steps: list[dict], *, serial: str,
         d = await adb_shell(serial, ["uiautomator", "dump", _DUMP_REMOTE])
         if not d.ok:
             raise RuntimeError("uiautomator dump 失败（rc=" + str(d.rc) + "）："
-                               + _short(d.error or d.text, 150)
+                               + _short(d.verbatim, 150)
                                + ("；dump 与 uiautomator2 互斥（取证③），本案已在降级模式，"
                                   "多半是有别的 u2 会话占着设备" if d.rc == 137 else ""))
         c = await adb_shell(serial, ["cat", _DUMP_REMOTE])
         if not c.ok:
-            raise RuntimeError("读不回 dump 文件：" + _short(c.error or c.text, 150))
+            raise RuntimeError("读不回 dump 文件：" + _short(c.verbatim, 150))
         return c.text
 
     async def tap(x: int, y: int) -> None:
@@ -252,7 +263,7 @@ async def run_adb(steps: list[dict], *, serial: str,
         else:
             r = await adb_shell(serial, ["input", "tap", str(x), str(y)])
             if not r.ok:
-                raise RuntimeError("input tap 失败：" + _short(r.error or r.text, 120))
+                raise RuntimeError("input tap 失败：" + _short(r.verbatim, 120))
 
     async def tap_node(node: ElementTree.Element, label: str) -> str:
         c = _center(node)
@@ -312,13 +323,24 @@ async def run_adb(steps: list[dict], *, serial: str,
             # 与 ui_core 的 open 同款：连不上 = 这步没执行完 = error（处置动作是「修设备/配置」，
             # 不是「看断言」）。操作类一律不发 fail——没有断言行可展示，红行会渲染成「期望 null」。
             addr = str(cfg.get("addr") or "")
+            if transport == "usb" and addr == serial:
+                # 只有「拿本案的 USB 串号去 connect」这一格要拦（§0 缺口 1）：adb 会把
+                # `R58N123ABC` 当主机名解析，必失败，然后一份 USB 用例的病历写着「连接失败」。
+                # 别的 addr（例如用例刻意要切到网络 adb 的 ip:port）不在此列——那是用户写下的
+                # 明确指令，本核不该替他改（§13 纪律 1）。
+                row["status"] = "error"
+                return ("USB 设备不发 adb connect：串号 " + serial +
+                        " 会被当主机名解析，必然失败。USB 由 USB 栈建连，删掉这一步即可")
             r = await adb_connect(addr)
             if r.timed_out:
                 row["status"] = "error"
                 return "连接 " + addr + " 超时"
-            if not r.ok:
+            # `action_succeeded` 而不是 `ok`：实测 `adb connect` 失败也是 rc=0（原文在 stdout），
+            # 用 `.ok` 判就是「这一步没连上任何东西，但红行里没有『连不上』三个字」——
+            # 用例 pass、设备却根本没建连，是 §4.2 要消灭的那类假绿里最难查的一种。
+            if not r.action_succeeded:
                 row["status"] = "error"
-                return "连接 " + addr + " 失败：" + _short(r.error or r.text, 150)
+                return "连接 " + addr + " 失败：" + _short(r.verbatim, 150)
             return "已连接 " + addr
         if t == "shell":
             try:
@@ -336,7 +358,7 @@ async def run_adb(steps: list[dict], *, serial: str,
                 return "shell 超时（没跑完就是没跑完，不算判定）"
             if r.rc != 0:
                 row["status"] = "error"  # 操作类没有断言行可展示「期望/实际」，一律 error（见模块头）
-                return "shell 退出码 " + str(r.rc) + "：" + _short(r.error or r.text, 150)
+                return "shell 退出码 " + str(r.rc) + "：" + _short(r.verbatim, 150)
             return "shell 完成（rc=0）" + (" → " + _short(r.text, 80) if r.text.strip() else "")
         if t == "install":
             local = str(cfg.get("path") or "")
@@ -390,7 +412,7 @@ async def run_adb(steps: list[dict], *, serial: str,
                                          str(cfg["x"]), str(cfg["y"]), "800"])
             if not r.ok:
                 row["status"] = "error"
-                return "长按失败：" + _short(r.error or r.text, 120)
+                return "长按失败：" + _short(r.verbatim, 120)
             return "长按 (" + str(cfg["x"]) + "," + str(cfg["y"]) + ")"
         if t == "swipe":
             r = await adb_shell(serial, ["input", "swipe", str(cfg["x1"]), str(cfg["y1"]),
@@ -398,7 +420,7 @@ async def run_adb(steps: list[dict], *, serial: str,
                                          str(_ms(cfg.get("duration_ms"), 300))])
             if not r.ok:
                 row["status"] = "error"
-                return "滑动失败：" + _short(r.error or r.text, 120)
+                return "滑动失败：" + _short(r.verbatim, 120)
             return "滑动 (" + str(cfg["x1"]) + "," + str(cfg["y1"]) + ")→(" \
                 + str(cfg["x2"]) + "," + str(cfg["y2"]) + ")"
         if t == "input_text":
@@ -406,13 +428,13 @@ async def run_adb(steps: list[dict], *, serial: str,
                                          str(cfg.get("text") or "").replace(" ", "%s")])
             if not r.ok:
                 row["status"] = "error"
-                return "输入失败：" + _short(r.error or r.text, 120)
+                return "输入失败：" + _short(r.verbatim, 120)
             return "输入 " + repr(_short(str(cfg.get("text")), 40))
         if t in ("back", "home"):
             r = await adb_shell(serial, ["input", "keyevent", "4" if t == "back" else "KEYCODE_HOME"])
             if not r.ok:
                 row["status"] = "error"
-                return ("返回键" if t == "back" else "Home 键") + "失败：" + _short(r.error or r.text, 120)
+                return ("返回键" if t == "back" else "Home 键") + "失败：" + _short(r.verbatim, 120)
             return "返回键" if t == "back" else "Home 键"
 
         # —— 控件树类（建连阶段定的模式取树，同一份 _Tree 判定）——
@@ -575,9 +597,10 @@ async def run_adb(steps: list[dict], *, serial: str,
         return "未知步骤类型 " + repr(t) + "（§7.3 全集 26 种，本核全实现）"
 
     # —— 建连阶段：先验设备，再决定模式（R139），两件事都必须看得见 ——
-    # 两道闸门是两种病，别共用一句病历：下面 :583 是 adb 本体缺失（adb_connect 压根没被
-    # 调用，设备连没连过都还没测过），:589 才是真·连接失败。两处的 skip 行落进同一份
-    # detail.commands 并排显示在 run 报告里——同一句原因等于把配置故障伪装成设备故障。
+    # 三道闸门是三种病，别共用一句病历：adb 本体缺失（adb 压根没被调用，设备连没连过都
+    # 还没测过）、连接计划当场拒绝（宿主侧闸门没过，一个动词都没发）、真·连接失败/状态
+    # 不对。三种 skip 行落进同一份 detail.commands 并排显示在 run 报告里——同一句原因等于
+    # 把配置故障伪装成设备故障。
     try:
         adb_executable()
     except (RuntimeError, FileNotFoundError) as e:
@@ -585,14 +608,37 @@ async def run_adb(steps: list[dict], *, serial: str,
         for c in steps or []:
             result.commands.append(_row_cmd(c, "skip", "adb 不可用，全部步骤未执行", 0))
         return result
-    c0 = await adb_connect(serial)
-    if not c0.ok:
-        # 「设备未连接」这一句只有这里挣得起：adb_connect 真跑过、真失败了
-        result.error = "设备 " + serial + " 连不上：" + _short(c0.error or c0.text, 200)
+    # D410（§5）：按 transport 分派建连动词，USB 格一个 connect 都不发。走 `ensure_transport`
+    # 而不是在这里自己排 disconnect/connect/get-state 的顺序——那张表（`adb_connect.VERBS`）
+    # 是 §5 矩阵的唯一实现，建档验证与执行核各抄一遍迟早漂移。
+    en = await ensure_transport(serial, transport, sdk=sdk, mdns_ok=mdns_ok)
+    if not en.plan.ok:
+        # 硬闸门没过（platform-tools 太老 / mDNS 不可用 / 词表外通路）：动词一个都没发，
+        # 「设备未连接」这句在这里挣不起——病是「这台宿主机不该用这条通路」，不是「设备坏了」。
+        result.error = _short(en.plan.reason or "连接计划拒绝该通路", 280)
+        for c in steps or []:
+            result.commands.append(_row_cmd(c, "skip",
+                               "通路 " + transport + " 被连接计划拒绝（" + str(en.plan.gate) +
+                               "），未执行", 0))
+        return result
+    if en.connect_error is not None:
+        # 「设备未连接」这一句只有这里挣得起：plan.verbs 里的 connect 真跑过、真失败了
+        result.error = "设备 " + serial + " 连不上：" + _short(en.connect_error, 200)
         for c in steps or []:
             result.commands.append(_row_cmd(c, "skip", "设备未连接，未执行", 0))
         return result
-    result.ok = True  # 「跑起来了」的最小事实：adb 在、设备应得上
+    if not en.state.online:
+        # 连上了但状态不对（unauthorized / offline / 词表外 state）：不是「没连上」，
+        # 病历必须说真话——否则运维去拔插网线，而该做的其实是在设备上点「允许」。
+        hint = auth_hint(en.state.auth_state)
+        detail = en.state.last_error or en.state.raw_state or "未读到设备状态"
+        result.error = ("设备 " + serial + " 状态是 " + str(en.state.auth_state) +
+                        "，未接入执行：" + _short(detail, 200) + ("；" + hint if hint else ""))
+        for c in steps or []:
+            result.commands.append(_row_cmd(c, "skip",
+                               "设备状态 " + str(en.state.auth_state) + "，未执行", 0))
+        return result
+    result.ok = True  # 「跑起来了」的最小事实：adb 在、设备状态是 device
     session = await asyncio.to_thread(adb_u2.connect_session, serial)
     result.mode = "u2" if session is not None else "dump"
     # 降级不是错误，不写 error；它的可见性走 result.mode（T7 必须落进 run 详情与日志）——

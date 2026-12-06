@@ -33,7 +33,28 @@ export type AdbDeviceOut = AdbDeviceOutRaw & {
 };
 type AdbDeviceCreateIn = components["schemas"]["AdbDeviceCreateIn"];
 type AdbDeviceOccupationOut = components["schemas"]["AdbDeviceOccupationOut"];
-type AdbDeviceTestOut = components["schemas"]["AdbDeviceTestOut"];
+type AdbDeviceTestOutRaw = components["schemas"]["AdbDeviceTestOut"];
+/**
+ * 「测试连接」出参（D410 半边前端债，同 AdbDeviceOut 那段的手法）：后端
+ * `AdbDeviceTestOut` 已加七个诊断字段，但本窗口不重跑 gen:api（要自起后端抢 :8321）
+ * ⇒ 生成物里还没有它们。**不叠加的后果不是编译不过，是界面永远读不到**：
+ * 后端在服务面已经发出来了，前端类型没声明就是"能力落地了但没人消费"（第十三道门）。
+ * 字段名与 app/modules/adb_test/schemas.py 逐字一致，收尾整份重画 OpenAPI 时收敛为无害。
+ */
+export type AdbDeviceTestOut = AdbDeviceTestOutRaw & {
+  /** 授权态原文（device|unauthorized|offline|…）；null = 这次没读到。 */
+  auth_state?: string | null;
+  /** adb 原话（截断）。**不是**我们的处置建议——两句话分开存正是为了不混淆。 */
+  last_error?: string | null;
+  /** 我们能做的那句话（如「在设备上点允许 USB 调试」）；由后端词表给，前端不另抄一份。 */
+  auth_hint?: string | null;
+  /** 错误归类：auth|connection|host|other（词表 = adb_state.ERROR_KINDS）；null = 未归类。 */
+  error_kind?: string | null;
+  /** 这台设备的通路（tcpip|wireless_tls|wireless_mdns|usb）。 */
+  transport?: string | null;
+  sdk?: number | null;
+  hw_serial?: string | null;
+};
 type AdbDeviceForceReleaseOut = components["schemas"]["AdbDeviceForceReleaseOut"];
 // 带路径参数的 POST/PATCH 的 body 在 OpenAPI 里是匿名 *_body 模型（照 ui.ts/scene.ts 的口径）
 type AdbDeviceUpdateBody = components["schemas"]["adb_device_update_body"];

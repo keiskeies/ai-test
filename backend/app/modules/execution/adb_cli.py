@@ -69,17 +69,50 @@ def _text(x: bytes) -> str:
         return repr(x)
 
 
+# `adb connect` 的**失败**原文（本机 PT 37.0.0 二进制字面量 + 实测各一枚）。
+# 为什么必须有这张表：**`adb connect` 失败也返回 rc=0**（2026-12-06 实测两形态全如此：
+# 端口拒绝 `cannot connect to <a>: …(10061)`、串号当主机名解析 `cannot resolve host '<s>'
+# and port 5555: …(11001)`，两枚都在 **stdout** 且 rc=0）。所以「进程没报错」在这条命令上
+# 从来不等于「连上了」——只看退出码就是假绿：建档会把连不上的地址写进库，执行核会把
+# 「根本没连上」那一步判成 pass。
+# 为什么列**失败**词而不是成功词（成功是 `connected to <addr>` / `already connected to`）：
+# 反着列的两种错法代价不对称——成功文案换个说法被误判成失败 = 把一台好设备挡在门外；
+# 失败文案新增一档没进表 = 这一格退化成"rc 0 当成功"，而 verbs 里 connect 之后**必跟
+# get-state**（`adb_connect.VERBS`），假成功当场被状态读数纠正。宁可漏判、不可错挡。
+_CONNECT_FAIL_MARKERS = ("cannot connect to", "failed to connect to",
+                         "cannot resolve host", "unable to connect")
+
+# `adb reconnect` 的失败原文（本机 PT 37.0.0 adb.exe 二进制字面量：
+# `attempting to reconnect %s failed`、`reconnection to %s succeeded`）。
+# **fake 原先那句 `adb: unable to reconnect <s>` 在二进制里 0 命中**——是编的，
+# 已按实测词表换掉（2026-12-06）。
+# 与 connect 不同，这里的词表是**锦上添花**而不是必需：真正判定在线永远是发完之后的
+# get-state（`device_services.adb_device_reconnect` 靠 `_connect_verify` 收口）。
+# 之所以仍然认它：实测对一台不存在的 serial，reconnect 是 rc=0 + **零输出**，
+# 而"回显里写着 failed"与"回显什么都没有"是两种不同的病，前者是 adb 明说做不到、
+# 后者是这台根本不在 transport 表里——排错抽屉要分得开。
+_RECONNECT_FAIL_MARKERS = (" failed", "not found", "no such device")
+
+
 class AdbResult:
-    """一次 adb 调用的结构化结果（ok = 进程启动且 rc==0）。"""
+    """一次 adb 调用的结构化结果（ok = 进程启动且 rc==0）。
 
-    __slots__ = ("rc", "out", "err", "timed_out", "ok")
+    `ok` 只回答「adb 进程自己有没有报错」。**它不等于「这件事做到了」**：
+    `connect` 与 `reconnect` 实测都是失败也 rc=0（见 `_CONNECT_FAIL_MARKERS` 与
+    `adb_reconnect` 的 docstring）。所以判断动作成就用 `action_succeeded`，判断设备在不在线
+    用 `adb_state.parse_get_state` —— 三者混为一谈是本仓 adb 侧假绿的总根。
+    """
 
-    def __init__(self, raw: dict[str, Any]) -> None:
+    __slots__ = ("rc", "out", "err", "timed_out", "ok", "verb")
+
+    def __init__(self, raw: dict[str, Any], verb: str = "") -> None:
         self.rc: int = raw["rc"]
         self.out: bytes = raw["out"]
         self.err: bytes = raw["err"]
         self.timed_out: bool = raw["timed_out"]
         self.ok: bool = self.rc == 0 and not self.timed_out
+        # 只有需要「rc 不说真话」矫正的动词会传（现在是 connect）。空 = 按 rc 判。
+        self.verb: str = verb
 
     @property
     def text(self) -> str:
@@ -88,6 +121,64 @@ class AdbResult:
     @property
     def error(self) -> str:
         return _text(self.err) or ("adb 命令退出码 " + str(self.rc)) if not self.ok else ""
+
+    @property
+    def verbatim(self) -> str:
+        """adb 自己说的话：stderr → stdout → 退出码兜底，**顺序即口径**。
+
+        两条实测理由（本机 PT 37.0.0，2026-12-06）：
+
+        1. **失败原文常在 stdout，不在 stderr**。`connect` 被拒 `cannot connect to
+           127.0.0.1:59999: …(10061)`、`reconnect` 的 `device '<s>' not found` 都是
+           stdout 有字、stderr **0 字节**。所以 `error or text` 那种写法里 `text` 那一半是
+           **死代码**：`error` 在 rc≠0 时永远非空（空 stderr 被兜底成「adb 命令退出码 N」），
+           于是排错抽屉与 422 显示的是我们自己编的那句，adb 的原话一个字都看不见。
+        2. **不看 rc**：`connect`/`reconnect` 失败也是 rc=0，只在失败时取原话会把它们漏光。
+
+        两路都空且 rc=0 就是**真·零输出**，如实给空串——reconnect 成功时正是这个形状，
+        编一句「退出码 0」给运维看是噪音。判定不在这上面（用 `ok` 与 adb_state 的词表），
+        这里只负责"把 adb 的原话原样递出去"。
+        """
+        txt = _text(self.err) or _text(self.out)
+        if txt:
+            return txt
+        return ("adb 命令退出码 " + str(self.rc)) if self.rc != 0 else ""
+
+    @property
+    def state(self) -> str | None:
+        """`get-state` 口径的状态**原文**：进程成功且 stdout 有词才给词，否则 None。
+
+        这不是判定。判定在 `adb_state.parse_get_state`：unauthorized / offline 的原文在
+        **stderr 且 rc≠0**，只看这里会一律读成 None，于是把「没点允许」的机器判成「没状态」
+        ——那正是 §4.2 要消灭的假绿。本属性只是给「adb 明说了哪个词」一个便宜读法。
+        """
+        if not self.ok:
+            return None
+        stripped = self.text.strip()
+        if not stripped:
+            return None
+        return stripped.splitlines()[0].strip() or None
+
+    @property
+    def action_succeeded(self) -> bool:
+        """「这件事做到了吗」——比 `ok` 严：rc 之外还认 adb 的**原话**。
+
+        `connect` 必须矫正（失败 rc 也是 0，见 `_CONNECT_FAIL_MARKERS`）；`reconnect` 只认得
+        adb **明说**失败的那几种输出（见 `_RECONNECT_FAIL_MARKERS`）。其他动词 rc≠0 就是真
+        失败，本属性退化成 `ok`，语义不变。
+
+        **它给不出「肯定成功」**：`reconnect` 成功是 rc=0 + 零输出，对一台不存在的 serial
+        同样是 rc=0 + 零输出（本机实测），两种结局在输出上不可区分。所以在线判定永远只能靠
+        发完之后再读一次状态（`adb_state.parse_get_state`），这里只负责把「adb 自己说失败了」
+        这件事如实抬上来，别让调用方拿 `.ok` 当成功回执。
+        """
+        if not self.ok:
+            return False
+        if self.verb in ("connect", "reconnect"):
+            lowered = self.text.lower()
+            markers = _CONNECT_FAIL_MARKERS if self.verb == "connect" else _RECONNECT_FAIL_MARKERS
+            return not any(m in lowered for m in markers)
+        return True
 
 
 def _base(serial: str | None) -> list[str]:
@@ -146,12 +237,44 @@ async def adb_mdns_services(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult
 
 
 async def adb_connect(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
-    """`adb connect <serial>`：WiFi 设备建连验证（先 connect 再入库的那一步）。"""
-    return AdbResult(await _run(_global(["connect", serial]), timeout=timeout, binary=False))
+    """`adb connect <serial>`：WiFi 设备建连验证（先 connect 再入库的那一步）。
+
+    **判定用 `.action_succeeded`，不要用 `.ok`**：本机实测两枚失败形态（端口拒绝、串号被当
+    主机名解析）都是 rc=0 + 失败原文在 stdout，`ok` 会说「成功」。
+    """
+    return AdbResult(await _run(_global(["connect", serial]), timeout=timeout,
+                                binary=False), verb="connect")
 
 
 async def adb_disconnect(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
     return AdbResult(await _run(_global(["disconnect", serial]), timeout=timeout, binary=False))
+
+
+async def adb_get_state(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb -s <serial> get-state`：单台最廉价探活（§6 步骤 3 的二次确认）。
+
+    与 `adb devices` 的分工：后者一次看全部但每轮一个 subprocess，前者只问一台、代价最小，
+    所以只对「上一轮在、这一轮不在」或落 offline 的那几台发它。
+    **本函数不解释结果**——三态判定在 adb_state.parse_get_state（唯一解析点）：
+    rc=0 只说"这台 server 认识它"，unauthorized/offline 都是 rc≠0，看 rc 判在线就是假绿。
+    """
+    return AdbResult(await _run(_base(serial) + ["get-state"], timeout=timeout, binary=False))
+
+
+async def adb_reconnect(serial: str, target: str = "device",
+                        *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
+    """`adb -s <serial> reconnect device`：USB 通路**唯一**的重连手段（§5 矩阵 usb 格）。
+
+    `target` 只有 `device` / `offline` 两种（真机 usage 原文 `usage: adb reconnect
+    [device|offline]`）；默认 `device` = 从设备侧重踢。
+
+    **发完必须再 get-state 确认**：本机 PT 37.0.0 对一台不存在的 serial 实测 rc=0 且零输出
+    ——退出码在这条命令上不携带任何信息。谁写成 `if (await adb_reconnect(...)).ok: 成功`
+    谁就在报假成功，所以本函数的 ok 只说"adb 进程没报错"，不写进任何在线判定。
+    `action_succeeded` 只用来把 adb **明说**失败的那几种输出如实抬上来（rc 仍是 0）。
+    """
+    argv = _base(serial) + ["reconnect"] + ([target] if target else [])
+    return AdbResult(await _run(argv, timeout=timeout, binary=False), verb="reconnect")
 
 
 async def adb_getprop(serial: str, prop: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
@@ -202,7 +325,7 @@ async def adb_shell_spawn(serial: str, args: list[str]) -> asyncio.subprocess.Pr
 
 __all__ = [
     "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_version",
-    "adb_mdns_check", "adb_mdns_services", "adb_getprop",
+    "adb_mdns_check", "adb_mdns_services", "adb_get_state", "adb_reconnect", "adb_getprop",
     "adb_screencap", "adb_shell", "adb_push", "adb_pull", "adb_install", "adb_shell_spawn",
     "AdbResult",
 ]

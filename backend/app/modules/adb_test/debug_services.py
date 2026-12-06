@@ -110,6 +110,23 @@ async def _usable_devices(db, project_id: str) -> list[AdbDevice]:
     return list(rows)
 
 
+def _row_sdk(row: AdbDevice | None) -> int | None:
+    """从行的 last_state 里取 SDK 级别，取不到就是 None（三态，不许当 0 或「够新」）。
+
+    为什么要绕这一圈而不是现场 getprop：执行核每条命令前都要 plan，而 plan 只在
+    wireless_tls 这一格看 SDK；建档时已经读过一次（`device_services._read_sdk`），
+    心跳也会刷。读不出来 = 这台机器没报过版本号，连接计划会给出 `sdk_unknown`
+    的**建议性**放行（adb_connect.ADVISORY_GATES），不会因此把执行卡死。
+    """
+    if row is None:
+        return None
+    raw = (row.last_state or {}).get("sdk")
+    try:
+        return int(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 # ══════════════════════════ resolve（内部件） ══════════════════════════
 
 
@@ -510,9 +527,16 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
             return await bus.exists_key(_CANCEL_KEY + run_id)
 
         t0 = time.perf_counter()
+        # D410（§5）：建连段要知道「这条是 USB 还是网络」——transport 只能从抢到的那行
+        # AdbDevice 读，不能猜。行不在池里（default_device 指着一台已停用/回收的设备，
+        # 锁仍按 serial 抢得到）= 宿主对它一无所知 ⇒ 沿用 tcpip 的旧缺省，不是「降级」；
+        # 已知是 usb 却发 connect 才是纪律 1 禁止的静默改道。
+        device_row = next((d for d in devices if d.serial == device_serial), None)
         result = await run_adb(commands, serial=device_serial, variables=variables,
                                timeout_ms=settings.adb_command_timeout_ms,
-                               max_runtime_ms=max_runtime, should_cancel=should_cancel)
+                               max_runtime_ms=max_runtime, should_cancel=should_cancel,
+                               transport=(device_row.transport if device_row else "tcpip"),
+                               sdk=_row_sdk(device_row))
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         status, message = _run_status(result)
 

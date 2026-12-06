@@ -36,7 +36,7 @@ import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails,
-  type AdbDeviceRowOccupation, type DeviceListInput } from "../api/adb";
+  type AdbDeviceRowOccupation, type AdbDeviceTestOut, type DeviceListInput } from "../api/adb";
 import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -44,12 +44,13 @@ import { ListToolbar } from "../shared/listToolbar/ListToolbar";
 import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
-import type { components } from "../api/schema";
 import ModalShell from "../ui/ModalShell";
 
 // 本地别名沿用原形状（antd 的 Row 组件占值空间，import 改名会两头撞名）
 type Row = AdbDeviceOut;
-type TestOut = components["schemas"]["AdbDeviceTestOut"];
+// D410：走 api/adb 的叠加类型而不是生成物——生成物里还没有 auth_state/auth_hint 等
+// 七个诊断字段，这里引生成物的话界面就**读不到**后端已经发出来的东西（叠加上面那段说明）。
+type TestOut = AdbDeviceTestOut;
 
 // ── 纯逻辑（adbDevices.test.tsx 直接测这些，行为不靠浏览器）─────────────────────
 
@@ -219,6 +220,10 @@ function EchoBlock({ text }: { text: string }) {
 
 /** 卡片墙上「测试连接」的成功回执：连接原话 + 机型/系统 + base64 PNG 截图内联。 */
 function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; onClose: () => void }) {
+  // 「常见原因」那段是**网络通路**的排错话（connect / 网段 / 5555）。D410 之后同一颗按钮
+  // 也服务 USB 设备——对着一根线讲「先跑 adb connect」是把人往坑里带（§13 纪律 1 的反面：
+  // 不是改用户的指令，是别给驴唇不对马嘴的指引）。USB 时只说事实，不给猜的原因。
+  const networkish = out.transport !== "usb";
   return (
     <ModalShell open title={`测试连接：${name}`} size="sm" centered okText="关闭"
       cancelButtonProps={{ style: { display: "none" } }}
@@ -228,10 +233,20 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
           message={out.message}
           description={out.ok && (out.model || out.os_version)
             ? `机型 ${out.model ?? "未知"} · 系统 ${out.os_version ?? "未知"}` : undefined} />
-        {!out.ok && (
+        {/* 后端词表给的那句话（「去设备上点允许」)：与 adb 原话分两格，读者分得清谁说的。 */}
+        {!out.ok && out.auth_hint && (
+          <Alert style={{ marginBottom: 12 }} showIcon type="warning"
+            data-testid="adb-test-hint" message={out.auth_hint} />
+        )}
+        {!out.ok && networkish && (
           <Typography.Paragraph className="tp-text-sm" type="secondary">
             以上是 adb 的原始输出（未翻译未改写）。常见原因：设备未先执行过 adb connect、
             不在同一网段、5555 端口未开无线调试。
+          </Typography.Paragraph>
+        )}
+        {!out.ok && !networkish && (
+          <Typography.Paragraph className="tp-text-sm" type="secondary">
+            以上是 adb 的原始输出（未翻译未改写）。这台设备走 USB 线，不经 adb connect。
           </Typography.Paragraph>
         )}
         {out.screenshot_b64 ? (

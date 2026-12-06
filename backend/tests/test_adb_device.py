@@ -85,7 +85,12 @@ async def test_create_connects_first_then_201(client, make_user, fake_adb) -> No
 
 
 async def test_create_connect_fail_is_loud_422(client, make_user, fake_adb) -> None:
-    """connect 失败 → 422 connect_failed + 排错提示（不是 500），也不留脏行。"""
+    """connect 失败 → 422 connect_failed + 排错提示（不是 500），也不留脏行。
+
+    2026-12-06 起 fake 把这条失败改回真机的形状（**rc=0 + 原话在 stdout**），所以这条腿
+    顺带钉住了一个更贵的洞：按退出码判连接成功＝「连不通的地址建档成功」，用户要到第一条
+    用例在设备上炸才发现。断言因此要求 adb 的原话出现在 message 里，而不是我们编的退出码。
+    """
     from sqlalchemy import func, select
 
     from app.core.db import get_sessionmaker
@@ -103,6 +108,8 @@ async def test_create_connect_fail_is_loud_422(client, make_user, fake_adb) -> N
     body = r.json()
     assert body["code"] == "connect_failed", body
     assert "adb connect" in body["message"] and "9.9.9.9:5555" in body["message"], body["message"]
+    assert "cannot connect" in body["message"].lower(), \
+        f"要看见 adb 的原话，不是我们编的退出码：{body['message']}"
     # 没留脏行
 
     async with get_sessionmaker()() as s:

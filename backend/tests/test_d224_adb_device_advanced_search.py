@@ -2,8 +2,10 @@
 
 钉的契约：
 
-1. **字段白名单 = ADB_DEVICE_LIST_FILTER**（name / serial / connect_type / enabled /
-   project_public / created_at / updated_at），meta 与它同源；白名单外 400 带本页清单。
+1. **字段白名单 = ADB_DEVICE_LIST_FILTER**（name / serial / connect_type / transport /
+   enabled / project_public / created_at / updated_at），meta 与它同源；白名单外 400 带本页清单。
+   `transport`（D410）用「连接通路」，与 `connect_type` 的「连接方式」是两个词——
+   一名两列会让人以为「按连接方式筛」有两把尺子。
 2. **条件是 WHERE**：与项目轴、回收站视图轴、state 三档轴并行 AND。
 3. **两把尺子不混**：`state`（空闲/占用/离线）是 Redis 参与的两阶段轴，`recycled` 是视图轴，
    `last_state` 是心跳 JSON 帧，`owner_id`/`updated_by` 是裸 id——都不进条件组；点名它们必 400。
@@ -44,11 +46,14 @@ async def _proj(client, h, name: str) -> str:
 
 async def _dev(session, pid: str, *, did: str, name: str, serial: str,
                online: bool | None = True, enabled: bool = True,
-               project_public: bool = True, owner_id: str | None = None) -> str:
+               project_public: bool = True, owner_id: str | None = None,
+               transport: str = "tcpip", hw_serial: str | None = None) -> str:
     """直种一行设备：last_state 的在线位由用例给定（None = 列 NULL，从没测过）。"""
     frame = None if online is None else {"online": online, "model": "Pixel", "os": "13"}
     session.add(AdbDevice(id=did, project_id=pid, name=name, serial=serial,
-                          connect_type="wifi", enabled=1 if enabled else 0,
+                          connect_type="usb" if transport == "usb" else "wifi",
+                          transport=transport, hw_serial=hw_serial,
+                          enabled=1 if enabled else 0,
                           last_state=frame, status="normal", project_public=project_public,
                           owner_id=owner_id, created_at=_NOW, updated_at=_NOW))
     await session.commit()
@@ -85,16 +90,20 @@ async def test_filter_meta_registers_adb_device(client, make_user) -> None:
     assert "adb_device" in body["supported_view_types"]
     assert body["view_label"] == "设备管理"
     fields = {f["field"] for f in body["fields"]}
-    assert fields == {"name", "serial", "connect_type", "enabled", "project_public",
-                      "created_at", "updated_at"}
+    assert fields == {"name", "serial", "connect_type", "transport", "enabled",
+                      "project_public", "created_at", "updated_at"}
     # 三把尺子 + 心跳帧 + 裸 id 都不是可筛字段
     assert not ({"state", "recycled", "status", "last_state", "owner_id", "updated_by",
-                 "project_id"} & fields)
+                 "hw_serial", "project_id"} & fields)
     by_field = {f["field"]: f for f in body["fields"]}
     assert by_field["enabled"]["kind"] == "bool"
     assert by_field["connect_type"]["kind"] == "enum"
     assert by_field["created_at"]["kind"] == "time"
     assert "CONTAINS" not in by_field["enabled"]["ops"], "布尔列不该有包含语义"
+    # D410：transport 是枚举，且**显示名与 connect_type 不同**（同名 = 「按连接方式筛」两把尺子）
+    assert by_field["transport"]["kind"] == "enum"
+    assert by_field["transport"]["label"] == "连接通路"
+    assert by_field["connect_type"]["label"] == "连接方式"
 
 
 async def test_conditions_apply_as_where(client, session, make_user, fake_bus: EventBus) -> None:
@@ -103,9 +112,17 @@ async def test_conditions_apply_as_where(client, session, make_user, fake_bus: E
     await _dev(session, pid, did="d224-1", name="登录机", serial="10.1.0.1:5555")
     await _dev(session, pid, did="d224-2", name="支付机", serial="10.1.0.2:5555", enabled=False)
     await _dev(session, pid, did="d224-3", name="登录备用", serial="10.1.0.3:5555")
+    await _dev(session, pid, did="d224-4", name="插线上的机", serial="R5800ABCD",
+               transport="usb")
 
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "name", "operator": "CONTAINS", "value": "登录"}))) == {"登录机", "登录备用"}
+    # D410：通路真按 SQL 列筛（不是 JSON、不是 Redis）；正面命中 + 反面排除同一条腿
+    assert _names(await _list(client, h, pid, filter=_f(
+        {"field": "transport", "operator": "EQUALS", "value": "usb"}))) == {"插线上的机"}
+    assert _names(await _list(client, h, pid, filter=_f(
+        {"field": "transport", "operator": "NOT_EQUALS", "value": "usb"}))) == {
+        "登录机", "支付机", "登录备用"}
     # 串号是连接对象：按 host 前缀筛
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "serial", "operator": "CONTAINS", "value": "10.1.0.2"}))) == {"支付机"}
@@ -113,7 +130,8 @@ async def test_conditions_apply_as_where(client, session, make_user, fake_bus: E
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "enabled", "operator": "EQUALS", "value": False}))) == {"支付机"}
     assert _names(await _list(client, h, pid, filter=_f(
-        {"field": "enabled", "operator": "EQUALS", "value": True}))) == {"登录机", "登录备用"}
+        {"field": "enabled", "operator": "EQUALS", "value": True}))) == {
+        "登录机", "登录备用", "插线上的机"}
     # OR：名字含「支付」或串号含「.3:」→ 两台
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "name", "operator": "CONTAINS", "value": "支付"},
@@ -123,7 +141,7 @@ async def test_conditions_apply_as_where(client, session, make_user, fake_bus: E
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "created_at", "operator": "BETWEEN",
          "value": ["2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"]}))) == {
-        "登录机", "支付机", "登录备用"}
+        "登录机", "支付机", "登录备用", "插线上的机"}
     assert _names(await _list(client, h, pid, filter=_f(
         {"field": "created_at", "operator": "BETWEEN",
          "value": ["1990-01-01T00:00:00Z", "1991-01-01T00:00:00Z"]}))) == set()
@@ -155,6 +173,7 @@ async def test_axes_are_not_filterable(client, make_user) -> None:
     for field, op, value in (("state", "EQUALS", "idle"), ("recycled", "EQUALS", True),
                              ("status", "EQUALS", "normal"),
                              ("last_state", "CONTAINS", "Pixel"),
+                             ("hw_serial", "EQUALS", "R5800ABCD"),
                              ("owner_id", "EQUALS", "u-1")):
         bad = await client.get(_BASE + "/adb-devices", params={
             "project_id": pid,

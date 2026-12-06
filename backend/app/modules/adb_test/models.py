@@ -32,6 +32,16 @@ STATUS_RECYCLED = "recycled"
 # D14：USB 的写入口一期 422 拒绝（服务层把关），枚举先留两值等业主点名启用。
 CONNECT_TYPES = ("wifi", "usb")
 
+# D410（§4.1 / 裁定 D410-a）：**通路**是第三维，不是 connect_type 的第二值。
+# connect_type 是给人看的粗分类（wifi/usb，界面上「连接方式」那一列的口径已被诚实文案冻结），
+# transport 是机器可执行的细分——执行核每条命令前拿它选连接计划（`execution/adb_connect.py`）。
+# 让一列同时承担两义 = 「wifi」既可能是 tcpip 也可能是无线调试 = 计划 §13 纪律 1 的镜像违例。
+# 顺序是出参枚举顺序，`execution/adb_connect.TRANSPORTS` 必须与它一字不差（契约 4 拿不到本模块，
+# 由 tests/test_d410_connect_plan.py 钉两侧不漂移）。
+TRANSPORTS = ("tcpip", "wireless_tls", "wireless_mdns", "usb")
+# D410-b：默认 tcpip = 现存数据的真实接入方式（全是「adb connect ip:port」），迁移零回填。
+TRANSPORT_DEFAULT = "tcpip"
+
 
 class AdbDevice(ProjectScopedMixin, TimestampMixin, Base):
     """ADB 设备（§4.5）：服务器直连（D2），wireless 优先。
@@ -48,6 +58,12 @@ class AdbDevice(ProjectScopedMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     serial: Mapped[str] = mapped_column(String(64), nullable=False, index=True)  # 192.168.1.50:5555 / USB 串号
     connect_type: Mapped[str] = mapped_column(String(16), nullable=False, default="wifi")  # wifi/usb
+    # D410：机器可执行通路（执行核按它选连接计划）；serial 的**取值域**跟着它变——
+    # tcpip/wireless_tls 存 ip:port，usb 存设备串号，wireless_mdns 存 dns-sd 实例名（§2.9）。
+    transport: Mapped[str] = mapped_column(String(16), nullable=False, default=TRANSPORT_DEFAULT)
+    # getprop ro.serialno 的一次性快照（§2.5 身份键）：无线换端口后靠它把新 ip:port 认领回本行。
+    # 可空 = 「还没读到」（设备从没上线过）；读不到不许编一个，所以不给默认值。
+    hw_serial: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     wifi_addr: Mapped[str | None] = mapped_column(String(64), nullable=True)
     enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
     last_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 机型/电量/在线（T4 心跳写）

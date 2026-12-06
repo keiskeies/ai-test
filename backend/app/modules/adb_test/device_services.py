@@ -27,13 +27,23 @@ from app.modules.adb_test import schemas
 from app.modules.adb_test.case_services import _user_names
 from app.modules.adb_test.models import STATUS_RECYCLED, AdbCase, AdbDevice
 from app.modules.execution.adb_cli import (
-    adb_connect,
+    adb_devices,
     adb_disconnect,
     adb_executable,
     adb_getprop,
+    adb_reconnect,
     adb_screencap,
 )
+from app.modules.execution.adb_connect import VERBS, Plan, advisory_only, connect_plan
+from app.modules.execution.adb_ensure import ensure_transport
 from app.modules.execution.adb_lock import force_release, occupation_batch, occupied
+from app.modules.execution.adb_probe import host_readings
+from app.modules.execution.adb_state import (
+    DeviceState,
+    auth_hint,
+    classify_state,
+    parse_devices,
+)
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -49,6 +59,12 @@ REF_DETAIL_CAP = 20
 # - `recycled` / `status` 是视图轴（回收站开关），进 UI 是「换个视图」不是「按属性筛」；
 # - `owner_id` / `updated_by` 是裸 id：界面上没有人名可比，按 id 筛是给调用方用的；
 # - `last_state` 是心跳 JSON 帧（机型/电量/在线），不是属性列。
+#
+# D410（§7）加 `transport`，显示名用「连接通路」而不是「连接方式」：后者已被
+# `connect_type` 占着，且那句话是 AGENTS.md 冻结的诚实口径——两列同名会让「按连接方式筛」
+# 出现两把尺子（裁定 D410-a 说的正是"一列两义"，反过来一名两列同样是要防的形状）。
+# `hw_serial` 与 `last_state` 按计划继续不进白名单：前者是裸标识符（没有人按串号筛一整类
+# 设备，精确找一台用 keyword/serial 就够），后者是 JSON 帧（进不了 WHERE，见上）。
 ADB_DEVICE_LIST_FILTER = ListViewFilter(
     view_type="adb_device",
     label="设备管理",
@@ -56,6 +72,7 @@ ADB_DEVICE_LIST_FILTER = ListViewFilter(
         "name": FieldDecl(AdbDevice.name, "text", "设备名", nullable=False),
         "serial": FieldDecl(AdbDevice.serial, "text", "连接地址", nullable=False),
         "connect_type": FieldDecl(AdbDevice.connect_type, "enum", "连接方式", nullable=False),
+        "transport": FieldDecl(AdbDevice.transport, "enum", "连接通路", nullable=False),
         "enabled": FieldDecl(AdbDevice.enabled, "bool", "启用", nullable=False),
         "project_public": FieldDecl(AdbDevice.project_public, "bool", "项目内公开", nullable=False),
         "created_at": FieldDecl(AdbDevice.created_at, "time", "创建时间", nullable=False),
@@ -141,12 +158,28 @@ def _wifi_addr_from_serial(serial: str) -> str:
 
 
 def _state_frame(*, model: str | None, os_version: str | None, online: bool,
-                 battery_level: int | None) -> dict[str, Any]:
-    """设备 last_state 帧的标准形状（建连首帧与心跳帧同一形状：机型/系统/电量/在线）。"""
+                 battery_level: int | None, st: DeviceState | None = None,
+                 sdk: int | None = None, hw_serial: str | None = None,
+                 transport_id: str | None = None) -> dict[str, Any]:
+    """设备 last_state 帧的唯一构造点（建连首帧、心跳帧、重连帧同一形状）。
+
+    §4.2 的兼容性铁律写在读侧（一律 `.get()`），不在这里：本函数**总是**给全键，
+    缺的键来自历史行或别的工具写的行——那才是洞的真实来源。
+    """
+    s = st or classify_state(None)
     return {
         "model": model, "os": os_version, "online": online,
         "battery_level": battery_level,
         "last_check_at": datetime.now(UTC).isoformat(),
+        # ↓ D410（§4.2）：会互相打架的两维分开存——online 由 auth_state 派生，
+        #   raw_state/last_error 留原文，排错抽屉（D407）按 error_kind 出处置建议。
+        "auth_state": s.auth_state, "raw_state": s.raw_state,
+        "error_kind": s.error_kind, "last_error": s.last_error,
+        # `last_error` 按 §4.2 是 **adb 原话**，而 `devices` 那一列只给状态词、不给错误原文
+        # （unauthorized 在枚举里就是裸一个词）。没有原话时卡片仍要给一句能照着做的
+        # 话 ⇒ 单独一格，不与 adb 原文混写（混了就分不清哪句是 adb 说的、哪句是我们说的）。
+        "auth_hint": auth_hint(s.auth_state),
+        "sdk": sdk, "hw_serial": hw_serial, "transport_id": transport_id,
     }
 
 
@@ -163,6 +196,7 @@ def _out(d: AdbDevice, updated_by_name: str | None = None, *,
     return schemas.AdbDeviceOut(
         id=d.id, project_id=d.project_id, name=d.name, serial=d.serial,
         connect_type=d.connect_type, wifi_addr=d.wifi_addr, enabled=bool(d.enabled),
+        transport=d.transport, hw_serial=d.hw_serial,
         last_state=d.last_state, owner_id=d.owner_id, project_public=d.project_public,
         status=d.status, updated_by=d.updated_by, updated_by_name=updated_by_name,
         created_at=schemas.iso(d.created_at), updated_at=schemas.iso(d.updated_at),
@@ -170,25 +204,142 @@ def _out(d: AdbDevice, updated_by_name: str | None = None, *,
     )
 
 
-async def _connect_verify(serial: str) -> tuple[str, str]:
-    """先 connect 验证：connect 得通 + getprop 拉机型/系统。失败 → 422 排错提示。
+async def _read_sdk(serial: str) -> int | None:
+    """`ro.build.version.sdk` → int；读不到就是 None（未知），不是 0、不是"够新"。"""
+    txt = (await adb_getprop(serial, "ro.build.version.sdk")).text.strip()
+    return int(txt) if txt.isdigit() else None
 
-    返回 (model, os_version)；connect_fail 的设备（fake 或真实目标）在这条路上必须变成
-    可读的 422，不是 500——「连不上」是用户该修的配置问题。成功帧的组装由调用方
-    _state_frame 完成（建连与心跳同一形状）。
+
+async def _read_hw_serial(serial: str) -> str | None:
+    """`ro.serialno` → 硬件身份键；读不到 None = **还没读到**，≠「这台没有序列号」(§2.5)."""
+    txt = (await adb_getprop(serial, "ro.serialno")).text.strip()
+    return txt or None
+
+
+async def _transport_plan(transport: str, serial: str, sdk: int | None) -> Plan:
+    """按通路取连接计划；主机侧两枚闸门读数走 adb_probe 的 TTL 缓存（一处探、多处共用）。"""
+    host = await host_readings()
+    return connect_plan(transport, serial, sdk, pt_gte_30=host.pt_gte_30, mdns_ok=host.mdns_ok)
+
+
+def _frame_of(model: str | None, osver: str | None, st: DeviceState, *,
+              battery_level: int | None, sdk: int | None,
+              hw_serial: str | None) -> dict[str, Any]:
+    """把「一次读到的东西」组装成帧——online 与 auth_state 的绑定在这一处完成，不在各处手算。"""
+    return _state_frame(model=model, os_version=osver, online=st.online,
+                        battery_level=battery_level, st=st, sdk=sdk, hw_serial=hw_serial)
+
+
+class _Verify(BaseModel):
+    """一次「连接 + 读数」的完整成果（建连首帧、测试连接、重连三处共用同一个返回形状）。"""
+
+    model_name: str | None
+    os_version: str | None
+    state: DeviceState
+    sdk: int | None
+    hw_serial: str | None
+    plan: Plan
+    battery_level: int | None = None
+
+
+async def _rediscover_serial(d: AdbDevice, cause: ApiError) -> str:
+    """无线调试（存地址）的**端口找回**：原串号连不上时，在同一主机上找活着的那个端口。
+
+    连接端口每次重启即变（§2.5），所以库里那把 `ip:port` 是会被时间追过期的字符串。
+    找回依据**只用主机名**，不用 hw_serial：硬件身份键的认领策略要等 §13 第 9 条实机验完
+    才定（D406 的 `refresh-addr` 端点做完整版）。这里只承认「同主机唯一命中」这一格，
+    多命中就把名单原样报出来让人选——绝不替用户猜一个端口，那是 §13 纪律 1 的镜像。
+    """
+    host = _wifi_addr_from_serial(d.serial)
+    rows = parse_devices((await adb_devices()).text)
+    cands = sorted({s for s, state in rows if state == "device"
+                    and _wifi_addr_from_serial(s) == host and s != d.serial})
+    if len(cands) == 1:
+        return cands[0]
+    raise ApiError(
+        "connect_failed",
+        str(cause.message)
+        + ("；同一主机 " + host + " 上还有 " + str(len(cands)) + " 台在线设备，端口漂移后无法唯一确定——"
+           "请重新配对，或改用「无线调试·自动发现」通路"
+           if len(cands) > 1 else
+           "；同一主机 " + host + " 上没有其它在线 transport，端口多半已随设备重启变化——"
+           "请在设备上重新打开无线调试并回填新端口"),
+        422, {"device_id": d.id, "transport": d.transport, "host": host, "candidates": cands})
+
+
+async def _connect_verify(serial: str, *, transport: str = "tcpip") -> _Verify:
+    """按通路「先验证再入库」（§5）：verbs 由 `connect_plan` 给，服务面不自己判该发什么。
+
+    与 D410 之前那五行的差别，和差别背后的三条理由：
+
+    1. **发的就是 `plan.verbs`，顺序也照它**。这张表是 §5 矩阵的唯一实现，服务面再自己排
+       一遍顺序等于把同一份口径抄第二遍（本仓栽过太多次）。所以 tcpip 是
+       `connect → get-state`、wireless_* 是 `disconnect → connect → get-state`、usb 只有
+       `get-state`。把 get-state 排在 connect 之前是错的：一台还没 connect 的网络设备
+       本来就该回 `device ... not found`，先探活会把一次正常建档判成离线。
+       D410 收口后这段循环住在 `execution/adb_ensure.ensure_transport`（建档、执行核、
+       将来的心跳共用同一个发指令循环）——本函数只负责把它的成果翻成 422。
+    2. **状态确认排在任何 getprop 之前**（§4.2 要消灭的那类假绿）：`unauthorized` 的设备在
+       fake 和真机上对 `getprop` 都会照常吐机型文本，先拉读数就把「没点允许」的机器画成
+       在线好机器。状态不是 `device` 就地 422，一条读数指令都不发。
+    3. **USB 格一个 connect 都不发**（§0 缺口 1 / D412-b）：`adb connect R58N...` 会被当
+       主机名解析，失败后把一台插着线的好设备判成"连不上"。走 verbs 分派，而不是
+       「connect 失败再想想」。
+
+    `plan.verbs` 里的 `reconnect` 在这里**跳过**（`ensure_transport` 的
+    `include_reconnect=False`）：它是「重连端点」的动词（reconnect_via=adb_reconnect_device），
+    不是建档验证的动词。对一台状态已经是 device 的 USB 设备发 adb reconnect 会把 transport
+    拆掉重建——建档不该让设备闪断一次，更不该因此需要「重建后再确认一遍」的第二回 get-state。
     """
     try:
         adb_executable()
     except RuntimeError as e:
         raise ApiError("connect_failed", str(e), 422, {"serial": serial}) from e
-    c = await adb_connect(serial)
-    if not c.ok:
+
+    # 第一遍不带 sdk：两道闸门里只有 wireless_tls 的**设备侧**那一格会被它判，而这台设备还没
+    # 连上、必然读不到。那一格是 advisory（`adb_connect.ADVISORY_GATES`）：「因为连不上所以
+    # 读不到 sdk，所以不许连」是自我拆台的门，所以先按静态 verbs 把设备连起来，拿到真 sdk
+    # 再复算。宿主侧那两道（platform-tools / mDNS）不在此列——设备连不上照样读得到，硬门照拦，
+    # 而且 ensure 只在 wireless_* 两格才去探宿主（usb/tcpip 一格都不发探测子进程）。
+    en = await ensure_transport(serial, transport)
+    if en.connect_error is not None:
         # connect 的 stderr/stdout 原样回显 + 排错提示（§4.5「原样回显」）
+        raise ApiError("connect_failed", "adb connect " + serial + " 失败：" + en.connect_error,
+                       422, {"serial": serial, "transport": transport,
+                             "timed_out": en.connect_timed_out})
+    if not en.plan.ok and advisory_only(en.plan) is None:
+        raise ApiError("connect_failed", en.plan.reason or "连接计划拒绝该通路", 422,
+                       {"serial": serial, "transport": transport, "gate": en.plan.gate,
+                        **en.plan.details})
+
+    # 唯一的 online 判口。st 的初值是「没读到状态」（online=False），所以将来谁给某条通路加了
+    # 不含 get_state 的 verbs，得到的是响亮 422，而不是「没确认过就当在线」。
+    st = en.state
+    if not st.online:
+        # 「差一步就能用」与「连不上」是两种病历：前者把 auth_hint 原样递出去
+        hint = auth_hint(st.auth_state)
+        detail = st.last_error or st.raw_state or "未读到设备状态"
         raise ApiError("connect_failed",
-                       "adb connect " + serial + " 失败：" + (c.error or c.text), 422, {"serial": serial})
+                       "设备 " + serial + " 状态是 " + str(st.auth_state) + "，未接入执行：" + detail
+                       + ("；" + hint if hint else ""),
+                       422, {"serial": serial, "transport": transport,
+                             "auth_state": st.auth_state, "error_kind": st.error_kind})
+
     model = (await adb_getprop(serial, "ro.product.model")).text.strip()
     osver = (await adb_getprop(serial, "ro.build.version.release")).text.strip()
-    return model or "未知机型", osver or "未知系统"
+    sdk = await _read_sdk(serial)
+    hw = await _read_hw_serial(serial)
+    final = await _transport_plan(transport, serial, sdk)
+    if not final.ok:
+        # 真读数到手，闸门不再含糊（多半是 device_sdk_unsupported）：如实拒绝，并把刚建好的
+        # transport 收掉——留一条半开连接是最难查的脏状态（§2.4 的半开必须显式 disconnect）。
+        if "disconnect" in VERBS[transport]:
+            await adb_disconnect(serial)
+        raise ApiError("connect_failed", final.reason or "该通路不被这台设备支持", 422,
+                       {"serial": serial, "transport": transport, "gate": final.gate,
+                        **final.details})
+    return _Verify(model_name=model or "未知机型", os_version=osver or "未知系统",
+                   state=st, sdk=sdk, hw_serial=hw, plan=final)
 
 
 @service(
@@ -208,12 +359,14 @@ async def adb_device_create(payload: schemas.AdbDeviceCreateIn, ctx) -> schemas.
     if dup is not None:
         msg = "设备名在回收站占位，请先恢复或改名" if dup.status == STATUS_RECYCLED else "设备名已存在"
         raise ApiError("conflict", msg, 409, {"name": payload.name})
-    verify_model, verify_os = await _connect_verify(payload.serial)
+    verify = await _connect_verify(payload.serial, transport=payload.transport)
     d = AdbDevice(project_id=payload.project_id, name=payload.name, serial=payload.serial,
                   connect_type="wifi", wifi_addr=payload.wifi_addr or (_wifi_addr_from_serial(payload.serial)),
+                  transport=payload.transport, hw_serial=verify.hw_serial,
                   enabled=1 if payload.enabled else 0,
-                  last_state=_state_frame(model=verify_model, os_version=verify_os,
-                                          online=True, battery_level=None),
+                  last_state=_frame_of(verify.model_name, verify.os_version, verify.state,
+                                       battery_level=None, sdk=verify.sdk,
+                                       hw_serial=verify.hw_serial),
                   owner_id=ctx.user_id, project_public=payload.project_public, updated_by=ctx.user_id)
     ctx.db.add(d)
     await ctx.db.commit()
@@ -394,6 +547,18 @@ async def adb_device_update(payload: schemas.AdbDeviceUpdateIn, ctx) -> schemas.
         # 改串号 = 改连接对象，必须重验（不本地改，走测试连接端点）
         raise ApiError("validation_failed", "改 serial/connect_type 请用设备的「测试连接」端点完成重验，"
                        "不直接 PATCH——连不上的对象不该静默入库", 422, {"device_id": d.id, "serial": payload.serial})
+    if payload.transport is not None and payload.transport != d.transport:
+        # 口径同上但理由不同：transport 是「这把 serial 该怎么连」，改了它而 serial 还是老写法
+        # = 一行自相矛盾的档案（拿 dns-sd 实例名去发 adb connect ip:port）。换通路只有两条正路：
+        # 重新建档，或 refresh-addr（D406）在重验之后一起改 serial+transport。
+        raise ApiError("validation_failed", "改 transport 请重新建档，或用「测试连接/刷新地址」端点重验后再改"
+                       "——通路和串号写法必须一起变，只改其一会让这行档案自相矛盾", 422,
+                       {"device_id": d.id, "transport": payload.transport})
+    if payload.hw_serial is not None and payload.hw_serial != d.hw_serial:
+        # 硬件身份键是 §4.3 冲突判定与 §2.5 地址认领的**依据**，能随手 PATCH 就等于让人
+        # 伪造"这两台是同一台物理机"（或反过来让认领失效）。只由建连/心跳读数写入。
+        raise ApiError("validation_failed", "hw_serial 是设备硬件身份键，只由连接读数写入，不接受 PATCH",
+                       422, {"device_id": d.id, "hw_serial": payload.hw_serial})
     if payload.enabled is not None:
         d.enabled = 1 if payload.enabled else 0
     if payload.project_public is not None:
@@ -405,7 +570,7 @@ async def adb_device_update(payload: schemas.AdbDeviceUpdateIn, ctx) -> schemas.
 
 @service(
     perm="adb:device:read", effect="read", name="adb_device_test",
-    description="测试连接设备：adb connect + getprop 原样回显 + 截一张 screencap 缩略图（bytes→base64）；"
+    description="测试连接设备：按通路计划连接 + getprop 原样回显 + 截一张 screencap 缩略图（bytes→base64）；"
                 "不写库，卡片墙「测试连接」按钮",
     http={"method": "POST", "path": "/adb-devices/{device_id}/test", "tags": ["adb"]},
 )
@@ -418,22 +583,36 @@ async def adb_device_test(payload: schemas.AdbDeviceTestIn, ctx) -> schemas.AdbD
     if d.status == STATUS_RECYCLED:
         raise ApiError("not_found", "ADB 设备不存在（在回收站）", 404, {"device_id": d.id})
     try:
-        model, osver = await _connect_verify(d.serial)
+        v = await _connect_verify(d.serial, transport=d.transport)
     except ApiError as e:
-        return schemas.AdbDeviceTestOut(ok=False, connected=False, message=str(e.message))
+        # 失败也带 auth_state：抽屉要按它出「去设备上点允许」还是「检查网络」，
+        # 只回一句 message 就把 D403 的六档又压回成「连不上」两种。
+        # auth_hint 在服务面重算而不是从 details 取：details 是给日志用的最小集
+        # （serial/transport/gate），把整句指引塞进 details 会让日志里同一段话出现两次。
+        hint = auth_hint(str(e.details.get("auth_state") or ""))
+        return schemas.AdbDeviceTestOut(ok=False, connected=False, message=str(e.message),
+                                        transport=d.transport,
+                                        auth_state=e.details.get("auth_state"),
+                                        error_kind=e.details.get("error_kind"),
+                                        auth_hint=hint)
     shot = await adb_screencap(d.serial)
     b64 = None
     if shot.ok and shot.out[:4] == b"\x89PNG":
         b64 = base64.b64encode(shot.out).decode("ascii")
     return schemas.AdbDeviceTestOut(ok=True, connected=True,
                                     message="连接成功：" + d.serial,
-                                    model=model, os_version=osver,
-                                    battery_level=None, screenshot_b64=b64)
+                                    model=v.model_name, os_version=v.os_version,
+                                    battery_level=None, screenshot_b64=b64,
+                                    auth_state=v.state.auth_state, last_error=v.state.last_error,
+                                    auth_hint=auth_hint(v.state.auth_state),
+                                    error_kind=v.state.error_kind,
+                                    transport=d.transport, sdk=v.sdk, hw_serial=v.hw_serial)
 
 
 @service(
     perm="adb:device:update", effect="write", name="adb_device_reconnect",
-    description="重连设备：adb disconnect 后重连，刷新 last_state（§6.4 断开/重连）",
+    description="重连设备：按通路的 reconnect_via 分派（usb=adb reconnect device / "
+                "tcpip=断开重连 / 无线调试=断开重连并回写新端口 / mdns=只确认状态），刷新 last_state",
     http={"method": "POST", "path": "/adb-devices/{device_id}/reconnect", "tags": ["adb"]},
     resident=False,
 )
@@ -443,9 +622,62 @@ async def adb_device_reconnect(payload: schemas.AdbDeviceReconnectIn, ctx) -> sc
     assert ctx.db is not None
     d = await _device(ctx.db, payload.project_id, payload.device_id)
     assert_row_visible(d, ctx, what="ADB 设备不存在")
-    await adb_disconnect(d.serial)
-    model, osver = await _connect_verify(d.serial)
-    d.last_state = _state_frame(model=model, os_version=osver, online=True, battery_level=None)
+    # D410：动词由计划的 reconnect_via 给，不再无条件 adb disconnect 再 connect。
+    # 无条件 disconnect 对 USB 行是**有害**的——USB 没有「断开网络 transport」这件事，
+    # 发出去只会把一台好设备的 transport 拆掉，再靠一次注定失败的 connect 宣判它离线。
+    # 读数在这一步可能仍然是缺的（设备正 offline ⇒ sdk 读不到），所以拒绝格只认硬闸门：
+    # 「因为连不上所以读不到 sdk，所以不许重连」是自我拆台的门（见 ADVISORY_GATES）。
+    pre = await _transport_plan(d.transport, d.serial, None)
+    if not pre.ok and advisory_only(pre) is None:
+        raise ApiError("connect_failed", pre.reason or "连接计划拒绝该通路", 422,
+                       {"device_id": d.id, "transport": d.transport, "gate": pre.gate,
+                        **pre.details})
+    via = pre.reconnect_via
+    serial = d.serial
+    if via == "adb_reconnect_device":
+        rc = await adb_reconnect(serial)
+        if not rc.action_succeeded:
+            # 「静默失败＝不可重连」：原文回显，不许降级成「已发送重连指令」。
+            # 判据是 `action_succeeded` 而不是 `ok`：本机实测 adb reconnect 失败也 rc=0
+            # （对不存在的 serial 甚至零输出），`rc.ok` 在这条命令上永远为真。
+            # 原文走 `verbatim`：adb 把它写在 **stdout**，`rc.error` 只会给一句我们编的退出码。
+            raise ApiError("connect_failed",
+                           "adb reconnect " + serial + " 失败：" + rc.verbatim, 422,
+                           {"device_id": d.id, "transport": d.transport, "reconnect_via": via,
+                            "reconnect_refused": True})
+    elif via == "disconnect_connect":
+        # tcpip 的幂等重连是 disconnect → connect（§2.4：半开连接必须显式断开再连）。
+        # wireless_* 不在这里发：它们的**建连 verbs 里已经含 disconnect**，再发一次是
+        # 对同一台设备发两条同义指令——两条都留痕，排错的人就要多猜一条为什么来了两次。
+        await adb_disconnect(serial)
+    # via == "none"（wireless_mdns）不是「什么都不做」，是「**没有地址要刷**」：
+    # 库里存的是 dns-sd 实例名，端口漂移由 adb 自己跟（§2.9），所以 §5 那一格的幂等重连
+    # 仍是 disconnect → connect（同一个实例名，不需要人回填端口）。这正是 _connect_verify
+    # 按 verbs 会做的事，所以这里不需要额外动作——需要额外动作的只有存地址那一格。
+    try:
+        v = await _connect_verify(serial, transport=d.transport)
+    except ApiError as e:
+        # adb 已经**明说** reconnect 做不到：直接把这一步的病历交出去，不再补发一轮 verbs。
+        # 不拦这一条会很难看——USB 的 verbs 是 (get_state, reconnect)，`ensure_transport` 的
+        # include_reconnect=False 只挡"建档顺手拆设备"，走到这里等于对同一台设备连发两次
+        # adb reconnect，用户点一下按钮设备闪断两回，而第一回的「failed」已经在手上了。
+        if e.details.get("reconnect_refused"):
+            raise
+        # 只有「存地址的无线调试」值得找回端口：它的端口每次重启即变，库里那把串号会被时间
+        # 追过期。tcpip 的端口是设备侧 adb tcpip 5555 定死的，找回别的端口＝替用户编配置。
+        if via != "disconnect_connect_refresh_addr" or e.code != "connect_failed":
+            raise
+        serial = await _rediscover_serial(d, e)
+        v = await _connect_verify(serial, transport=d.transport)
+    d.serial = serial
+    if v.hw_serial:
+        # 读到才覆盖：None 是「这次没读到」，不是「这台没有序列号」——抹掉旧值会把
+        # 一次读数失败说成永久事实（§2.5 身份键的三态口径）
+        d.hw_serial = v.hw_serial
+    if ":" in serial:
+        d.wifi_addr = _wifi_addr_from_serial(serial)
+    d.last_state = _frame_of(v.model_name, v.os_version, v.state, battery_level=None,
+                             sdk=v.sdk, hw_serial=v.hw_serial)
     d.updated_by = ctx.user_id
     await ctx.db.commit()
     return _out(d)

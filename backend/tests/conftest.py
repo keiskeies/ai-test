@@ -103,6 +103,25 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def _adb_probe_cache_reset():
+    """每用例拨空 ADB 主机探活的 TTL 缓存（D410 `adb_probe`，90s）。
+
+    为什么必须是 autouse 而不是各测试自己调：假 adb 对 `version` 回 platform-tools
+    35.0.2（pt_gte_30=True）、对 `mdns check` 默认回 rc≠0（mdns_ok=False），两枚读数
+    都是**确定值** ⇒ 按 adb_probe 的口径会被缓存 90s。同一次 pytest 会话里前一条腿
+    探到的读数会供后一条腿使用，于是「把 mdns 设成可用再建 wireless_mdns 档案」这条腿
+    可能拿到上一条腿的 mdns_ok=False，红得跟本腿的 setup 毫无关系。
+    这类红只在用例顺序变了才出现，是全量 ① 里最难查的一种假象。
+    导入放在函数体内：不碰 adb 的测试不必为了这条清理而加载 execution 包。
+    """
+    from app.modules.execution import adb_probe
+
+    adb_probe.reset_cache()
+    yield
+    adb_probe.reset_cache()
+
+
 @pytest_asyncio.fixture()
 async def engine(db_url: str):
     """每用例独立引擎（NullPool），避免跨事件循环复用连接。"""

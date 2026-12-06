@@ -29,6 +29,11 @@ fake 也是 list-form 解析，两边夹好再也不碰 shell 字符串。
     mdns:      {check_ok: bool, services: [{service, instance, host, port}]}
                                  `adb mdns check|services`（默认 check_ok=false：假设备没有
                                  组播，**保守方向缺省**——忘了配就得到"不可用"，不会假绿）
+    get_state: {serial: state|null}      `adb -s <serial> get-state` 的**显式覆盖**；缺省从
+                                 devices 派生（同一份真相）。覆盖存在的唯一理由：造 D411
+                                 「枚举里还在、单台探活已拿不到」的瞬时错位那一格
+    reconnect_ok: bool                   `adb reconnect` 是否成功（默认 true；false 时打
+                                 `adb: unable to reconnect <serial>` + rc 1）
 
 调用留痕（D409-b 的 argv 断言靠它，不是靠真 server）：每次调用往 `<状态文件>.calls.jsonl`
 追加一行 JSON（`{"argv": [...], "server": {host,port}|null, "cmd": "devices", "serial": ...}`）。
@@ -39,6 +44,7 @@ os.replace 会抹掉留痕，留痕的追加会读到半截状态）。`FAKE_ADB
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -199,21 +205,116 @@ def _devices(state: dict) -> None:
 
 
 def _connect(state: dict, serial: str) -> None:
+    # 实测口径（本机 PT 37.0.0，2026-12-06，用私有的 -P 5039 server 量，不碰 IDE 的 5037）：
+    # 失败**也是 rc=0**，失败原文在 **stdout**——`cannot connect to <a>: …(10061)`（端口拒绝）、
+    # `cannot resolve host '<s>' and port 5555: …(11001)`（串号被当主机名）。fake 原先
+    # 「失败就 exit(1)」是把真机最坑的一条行为兜掉了：产品据此写 `if r.ok: 连上了`，
+    # 打假设备全绿，打真设备就把连不上的地址写进库。所以现在失败也 rc=0。
+    # 原文形态取二进制字面量 `failed to connect to ` / `cannot connect to `（都在 adb.exe 里），
+    # 不自造措辞——排错抽屉要原样回显它。
     if serial in state.get("connect_fail", []):
-        _print(f"failed to connect to '{serial}': cannot connect to {serial}: 设备不存在")
-        sys.exit(1)
+        _print("cannot connect to " + serial + ": 由于目标计算机积极拒绝，无法连接。 (10061)")
+        return
     _print(f"connected to {serial}")
 
 
-def _getprop(state: dict, prop: str) -> None:
+def _getprop(state: dict, prop: str, serial: str | None = None) -> None:
     props = {
         "ro.product.model": "Pixel 3a (fake)",
         "ro.build.version.release": "12",
-        "ro.serialno": "FAKEADB001",
         "ro.product.manufacturer": "Google (fake)",
     }
+    # 序列号**按设备派生**，不是一个常量：`ro.serialno` 是 D410 的 `hw_serial` 身份键，
+    # 全部假设备共用一枚常量会让任何两台看起来像同一台物理机，§4.3 的冲突门与 D411 的
+    # 「按 hw_serial 认领漂移地址」就永远测不到真东西。显式 getprops 仍可覆盖。
+    props["ro.serialno"] = _hw_serial_of(serial)
     props.update(state.get("getprops", {}))
     _print(props.get(prop, ""))
+
+
+def _hw_serial_of(serial: str | None) -> str:
+    """serial → 稳定的假硬件序列号（同一 serial 每次调用同值，不同 serial 不同值）。"""
+    if not serial:
+        return "FAKEADB001"
+    digest = hashlib.sha1(serial.encode("utf-8")).hexdigest()[:8].upper()
+    return "FAKE" + digest
+
+
+def _lookup(state: dict, serial: str | None) -> dict | None:
+    for d in state.get("devices", []):
+        if d.get("serial") == serial:
+            return d
+    return None
+
+
+def _get_state(state: dict, serial: str | None) -> None:
+    """`adb -s <serial> get-state`：单台最廉价探活（D411 步骤 3 的二次确认）。
+
+    原文照 PT 37.0.0 实测与二进制字面量，不自造措辞——排错抽屉要原样回显它：
+      在线   stdout `device`、rc 0
+      不在   stderr `error: device '<serial>' not found`、rc 1（本机实测原文）
+      授权/离线/其它 state：stderr `error: device <state>.`（二进制里的同族文案
+      `device unauthorized.` / `device still authorizing` / `device offline`）
+
+    **默认从 `devices` 派生**（同一份真相，不会出现"清单说在线、get-state 说没有"这种
+    自己造出来的矛盾）。`get_state: {serial: state|null}` 是**显式覆盖**，专门用来造
+    D411 步骤 3 要防的那一格：枚举与推送流瞬时错位（清单里还在、单台探活已经拿不到）。
+    没有这个覆盖，「二次确认」这条分支就只能靠改产品代码触发——那是假绿。
+    """
+    override = state.get("get_state")
+    if isinstance(override, dict) and serial in override:
+        st = override[serial]
+        if st is None:
+            sys.stderr.write("error: device '" + (serial or "") + "' not found\n")
+            sys.exit(1)
+        if st == "device":
+            _print("device")
+            return
+        sys.stderr.write("error: device " + str(st) + ".\n")
+        sys.exit(1)
+    dev = _lookup(state, serial)
+    if dev is None:
+        sys.stderr.write("error: device '" + (serial or "") + "' not found\n")
+        sys.exit(1)
+    st = dev.get("state", "device")
+    if st == "device":
+        _print("device")
+        return
+    sys.stderr.write("error: device " + str(st) + ".\n")
+    sys.exit(1)
+
+
+def _reconnect(state: dict, serial: str | None, target: str) -> None:
+    """`adb [-s <serial>] reconnect [device|offline]`（§5：USB 唯一的重连路）。
+
+    真机原文（PT 37.0.0 二进制字面量 `reconnecting ` + ` [` + `]`）：
+    `reconnecting <serial> [<state>]`。**关键陷阱**：本机对一台不存在的 serial 实测
+    rc=0 且**零输出**——所以调用方绝不可能只靠退出码判断重连成功，必须发完再 get-state
+    确认。fake 若替产品把这个坑兜住（比如缺设备就报错），这条真机行为就永远测不出来。
+    """
+    if target not in ("", "device", "offline"):
+        _print("usage: adb reconnect [device|offline]")
+        sys.exit(1)
+    if serial is None:
+        _print("adb reconnect: need a device")
+        sys.exit(1)
+    if target == "offline":
+        # 无 -s 的批量形态在本仓不用；带 serial 时真机同样按这台走，保持一致输出
+        target = ""
+    dev = _lookup(state, serial)
+    if dev is None:
+        return  # 实测：rc 0、无输出（见 docstring）
+    if state.get("reconnect_ok", True) is False:
+        # 原文取 adb.exe 的二进制字面量 `attempting to reconnect %s failed`（2026-12-06 扫串
+        # 确认存在）。原先那句 `adb: unable to reconnect <s>` 在二进制里 **0 命中**——是编的，
+        # 而配套测试还把它当"实测原文"钉住，等于用假原文校准排错文案。
+        # **rc 保持 0**：真机这条命令的失败不改退出码（实测对不存在的 serial 是 rc=0 + 零输出），
+        # 所以产品只能靠输出里的词 + 发完再 get-state 收口。fake 若在这里 exit(1)，
+        # 产品写 `if rc.ok: 已重连` 就能打假设备全绿、打真设备报假成功。
+        _print("attempting to reconnect " + str(serial) + " failed")
+        return
+    _print(f"reconnecting {serial} [{dev.get('state', 'device')}]")
+
 
 
 def _dumpsys_battery(state: dict) -> None:
@@ -258,7 +359,7 @@ def _screenrecord(state: dict, remote_path: str) -> None:
     _print("")
 
 
-def _shell(state: dict, args: list[str]) -> None:
+def _shell(state: dict, args: list[str], serial: str | None = None) -> None:
     """shell 子命令派发。args = shell 之后的词。"""
     if not args:
         return
@@ -268,7 +369,7 @@ def _shell(state: dict, args: list[str]) -> None:
     if cmd == "dumpsys" and len(args) >= 2 and args[1] == "battery":
         _dumpsys_battery(state)
     elif cmd == "getprop" and len(args) >= 2:
-        _getprop(state, args[1])
+        _getprop(state, args[1], serial)
     elif cmd == "uiautomator" and len(args) >= 3 and args[1] == "dump" and len(args) >= 3:
         _dump_command(state, args[2])
     elif cmd == "screenrecord":
@@ -424,7 +525,7 @@ def _main(argv: list[str]) -> int:
         _exec_screencap()
         return 0
     if mode == "shell":
-        _shell(state, rest)
+        _shell(state, rest, serial)
         return 0
 
     if cmd == "devices":
@@ -433,8 +534,12 @@ def _main(argv: list[str]) -> int:
         _connect(state, rest[1] if len(rest) > 1 else "")
     elif cmd == "disconnect":
         _print("disconnected " + (rest[1] if len(rest) > 1 else ""))
+    elif cmd == "get-state":
+        _get_state(state, serial)
     elif cmd == "getprop":
-        _getprop(state, rest[1] if len(rest) > 1 else "")
+        _getprop(state, rest[1] if len(rest) > 1 else "", serial)
+    elif cmd == "reconnect":
+        _reconnect(state, serial, rest[1] if len(rest) > 1 else "")
     elif cmd == "push":
         _push(state, rest[1], rest[2])
     elif cmd == "pull":

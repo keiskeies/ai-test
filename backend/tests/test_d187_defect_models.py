@@ -242,9 +242,9 @@ async def test_migration_0027_is_on_the_head_of_the_chain() -> None:
     # 0089（D394 场景 ctr_state 全局持久游标）接棒 0088。
     assert parents["0088"] == "0087"
     assert parents["0089"] == "0088"
-    # 0090（D399 api_definition.protocol 纯加列）接棒 0089：同款先例，改期望值不改判定逻辑。
-    assert parents["0090"] == "0089"
-    assert heads == {"0090"}, f"链头应为唯一 0090，实际 {sorted(heads)}"
+    # 0091（D410 adb_device.transport/hw_serial 纯加列）接棒 0090：同款先例，改期望值不改判定逻辑。
+    assert parents["0091"] == "0090"
+    assert heads == {"0091"}, f"链头应为唯一 0091，实际 {sorted(heads)}"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

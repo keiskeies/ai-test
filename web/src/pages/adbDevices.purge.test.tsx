@@ -387,6 +387,55 @@ describe("测试连接回执（:157 adb-test-result / :169 adb-test-shot）", ()
     expect(box.textContent).toContain("这次没截到图（screencap 未回 PNG 字节）。");
     expect(screen.queryByTestId("adb-test-shot")).toBeNull();
   });
+
+  // D410：auth_hint（我们给的那句话）与 adb 原话分两格渲染，且 USB 设备不配网络排错话。
+  // 两条互为阴阳：只有正例的话，「USB 也念一遍 5555」这种错没人拦；只有反例的话，
+  // 「hint 永远不渲染」也能绿。
+  it("ok=false 带 auth_hint：授权指引单独一格（adb-test-hint），原话仍在 Alert 里", async () => {
+    const failMsg = "adb connect 192.168.1.20:5555 失败: device unauthorized";
+    mockBackend({ items: [device()], testResp: [{ status: 200, body: {
+      ok: false, connected: false, message: failMsg, transport: "tcpip",
+      auth_state: "unauthorized", error_kind: "auth",
+      auth_hint: "设备未授权：点亮屏幕，在「允许 USB 调试」上点允许",
+    } }] });
+    renderPage();
+    fireEvent.click(await cardTestBtn());
+
+    const box = await screen.findByTestId("adb-test-result");
+    const hint = await screen.findByTestId("adb-test-hint");
+    expect(hint.textContent).toContain("允许 USB 调试");
+    // 两格各说各话：Alert 主消息是 adb 的原话，hint 里不含原话字节
+    expect(box.querySelector(".ant-alert-message")!.textContent).toBe(failMsg);
+    expect(hint.textContent).not.toContain("adb connect");
+    // 网络通路才给「常见原因」段
+    expect(box.textContent).toContain("5555 端口未开无线调试");
+  });
+
+  it("ok=false 且 transport=usb：不再念「先跑 adb connect / 5555」那段网络指引", async () => {
+    mockBackend({ items: [device({ connect_type: "usb" })], testResp: [{ status: 200, body: {
+      ok: false, connected: false, message: "adb: device offline", transport: "usb",
+      auth_state: "offline", error_kind: "connection",
+      auth_hint: "设备离线：先重连（USB 用 adb reconnect，网络通路断开再连）",
+    } }] });
+    renderPage();
+    fireEvent.click(await cardTestBtn());
+
+    const box = await screen.findByTestId("adb-test-result");
+    expect(box.textContent).not.toContain("5555 端口未开无线调试");
+    expect(box.textContent).toContain("这台设备走 USB 线，不经 adb connect。");
+    // USB 也照样给那句能照着做的话（离线 ≠ 只能干看着）
+    expect((await screen.findByTestId("adb-test-hint")).textContent).toContain("adb reconnect");
+  });
+
+  it("ok=false 但后端没给 auth_hint：不渲染空的 adb-test-hint 盒子", async () => {
+    mockBackend({ items: [device()], testResp: [{ status: 200, body: {
+      ok: false, connected: false, message: "failed to get screenshot", auth_hint: null,
+    } }] });
+    renderPage();
+    fireEvent.click(await cardTestBtn());
+    await screen.findByTestId("adb-test-result");
+    expect(screen.queryByTestId("adb-test-hint")).toBeNull();
+  });
 });
 
 describe("刷新与加载失败（:505/:516）", () => {

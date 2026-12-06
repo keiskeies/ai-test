@@ -11,11 +11,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.modules.adb_test.models import CONNECT_TYPES
+from app.modules.adb_test.models import CONNECT_TYPES, TRANSPORTS
 
 # 词表唯一来源是 models.CONNECT_TYPES（D14 的 wifi/usb 两值）。join 生成 pattern，
 # 加类型只改模型文件一处。
 _CONNECT_PATTERN = "^(" + "|".join(CONNECT_TYPES) + ")$"
+# D410：transport 词表同源（models.TRANSPORTS）。非法写法在 schema 门就 422，不进服务层、
+# 更不进库——库里躺一行 `bluetooth` 会让执行核拿到 unknown_transport 计划，那是**运行期**才炸。
+_TRANSPORT_PATTERN = "^(" + "|".join(TRANSPORTS) + ")$"
 # §4.5 serial：WiFi 是 host:port，USB 是设备串号（一期 422 拒绝写），校验宽松放行
 # ip:port / 串号两种形态。交给 D14 的服务层把关。
 PRESET_STATUS_RECYCLED = "recycled"
@@ -38,6 +41,8 @@ class AdbDeviceCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     serial: str = Field(min_length=1, max_length=64)  # 192.168.1.50:5555 / USB 串号
     connect_type: str = Field(default="wifi", pattern=_CONNECT_PATTERN)
+    # D410：第三维（通路）。缺省 tcpip = 现存数据的真实接入方式，老请求零改动同义（D410-b）。
+    transport: str = Field(default="tcpip", pattern=_TRANSPORT_PATTERN)
     wifi_addr: str | None = Field(default=None, max_length=64)
     enabled: bool = True
     project_public: bool = True
@@ -53,6 +58,11 @@ class AdbDeviceUpdateIn(BaseModel):
     # connect_type 改值要重新验证可连；UI 走「测试连接」端点批量改，这里只允许 name/enabled 等浅字段
     enabled: bool | None = None
     project_public: bool | None = None
+    # D410：**故意声明**成可收但不许改（与 serial 同款：见 device_services.adb_device_update 的 422）。
+    # 为什么不靠「不声明就被 pydantic 丢掉」：那条路是静默 200——调用方以为改了、库里没改，
+    # 比响亮拒绝更坏。hw_serial 是硬件身份键（§2.5），能随手 PATCH 就等于能伪造冲突判定的依据。
+    transport: str | None = None
+    hw_serial: str | None = None
 
 
 class AdbDeviceGetIn(BaseModel):
@@ -143,6 +153,10 @@ class AdbDeviceOut(BaseModel):
     name: str
     serial: str
     connect_type: str = "wifi"
+    # D410：通路（第三维）与硬件身份键。hw_serial=None 说「还没读到」（设备从没成功连过），
+    # 不是「这台设备没有序列号」——§2.5 的 `????????????` 就是这个读数。
+    transport: str = "tcpip"
+    hw_serial: str | None = None
     wifi_addr: str | None = None
     enabled: bool = True
     last_state: dict[str, Any] | None = None  # {model, os, battery_level, online, last_check_at}
@@ -179,6 +193,17 @@ class AdbDeviceTestOut(BaseModel):
     os_version: str | None = None
     battery_level: int | None = None
     screenshot_b64: str | None = None  # 截图缩略（exec-out screencap bytes → base64）
+    # ↓ D410（§4.2/§5）：「测试连接」按钮是用户排查一台连不上的设备时唯一当场会点的动作，
+    # 所以六档状态、通路、能力读数都要从这里出去。**声明而不赋值 = 孤儿能力**（第十三道门）：
+    # 服务面已经在传这五个键，本模型未声明时 pydantic 会**静默丢掉**它们，前端拿到的永远
+    # 是 undefined——所以这几行不是装饰，缺一个键就等于那个排错分支没接上。
+    auth_state: str | None = None
+    last_error: str | None = None      # adb 原话（截断），不是我们的处置建议
+    auth_hint: str | None = None       # 「去设备上点允许」那句——我们说的话
+    error_kind: str | None = None      # auth|connection|host|other，抽屉按它选处置清单
+    transport: str | None = None
+    sdk: int | None = None
+    hw_serial: str | None = None
 
 
 # —— 重连 / 断开（§6.4）——
