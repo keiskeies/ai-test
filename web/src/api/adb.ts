@@ -38,6 +38,12 @@ export type AdbDeviceOut = AdbDeviceOutRaw & {
   transport?: string | null;
   /** 硬件身份键；null = 还没读到（从没成功连过），与「没有」是两句话。 */
   hw_serial?: string | null;
+  /**
+   * CVE-2026-0073 黄条读数（D408-b）。**在行上而不是只在详情端点**：黄条挂卡片，
+   * 卡片墙吃的是列表端点——放详情就等于卡片墙拿不到，逼前端为每张卡再发一次请求。
+   * 与排错抽屉同一份算法（后端 `shared/adb_risk`），漂移由后端测试钉两处同值。
+   */
+  risk?: AdbDeviceRiskOut | null;
 };
 type AdbDeviceCreateInRaw = components["schemas"]["AdbDeviceCreateIn"];
 /**
@@ -290,6 +296,85 @@ export interface AdbDeviceRefreshAddrOut {
   note: string | null;
 }
 
+// ── D408-b / D415 CVE 安全读数 + 排错抽屉（GET /adb-devices/{id}/troubleshoot）──────
+// 整份本地类型（同 AdbPlatformStatus 的手法，本窗口禁跑 gen:api）：字段名与后端
+// adb_test/schemas.py 的 AdbDeviceRiskOut / AdbTroubleshoot* 逐字一致。
+/**
+ * CVE-2026-0073 黄条读数（`shared/adb_risk` 的三态出参抬上来）。
+ *
+ * **`triggered=null` 不是「没风险」**——它是有读数缺失、判不了。两种画法在界面上是两件事：
+ * false 可以理直气壮地什么都不画，null 连「这台没风险」都不该说出口（画黄条是冤枉，
+ * 画「无风险」是安全侧假绿）。所以 `riskText` 只在 true 时返回句子，null 走「读数不全」那一格。
+ * 三枚 `*_ok` 存在的理由是让界面能回答「你凭什么没提示」＝「因为 sdk 那格还没读到」。
+ */
+export interface AdbDeviceRiskOut {
+  triggered: boolean | null;
+  sdk: number | null;
+  port: number | null;
+  sdk_ok: boolean | null;
+  transport_ok: boolean | null;
+  port_ok: boolean | null;
+  /** 命中的那句诚实口径（句子在后端常量里，前端不另抄一份，只渲染）。 */
+  text: string | null;
+}
+/** adb 原文的分诊结果（§9 规则 1/2/3）。 */
+export interface AdbTroubleshootErrorOut {
+  /** ERROR_KINDS 九值之一；"unknown" = 没认出来。 */
+  kind: string;
+  /** device_ui（能在设备上点）| host（运维/驱动）| platform（我们的 bug）。 */
+  where: string;
+  /**
+   * 为 null **只可能**是没命中（§9 规则 2）。这时界面必须把 `text` 原样展示且**不许**
+   * 补一句通用建议——「装懂」比「装死」贵。前端不自己造兜底句，这一点由测试钉住。
+   */
+  message: string | null;
+  action: string | null;
+  /** 命中的键：回答「你凭什么这么说」。 */
+  marker: string | null;
+  /** 原文（后端已 clip 到 400，不翻译不改写）。 */
+  text: string | null;
+  /** where=host/platform 时那句「这不是你的设备的问题」。 */
+  ownership_note: string | null;
+  /** 状态表那一侧的病历值（auth|connection|host|other）；与 `kind` 是两张表的两个视角。 */
+  state_error_kind: string | null;
+}
+/** 这条通路**本该**怎么连（`connect_plan` 用库里的读数复算，一个动词都不发）。 */
+export interface AdbTroubleshootPlanOut {
+  ok: boolean;
+  /** 拒绝的那道门（GATES 词表）；ok 时为 null。 */
+  gate: string | null;
+  reason: string | null;
+  /** 将会发什么（说明文字，不是已发出的东西）。 */
+  verbs: string[];
+  reconnect_via: string;
+  /** true = 只因缺**设备侧**读数而拒（sdk_unknown），不是「这台不行」。 */
+  advisory: boolean;
+}
+export interface AdbDeviceTroubleshootOut {
+  device_id: string;
+  name: string;
+  serial: string;
+  transport: string;
+  // —— 设备侧读数（来自 last_state 帧，**不是实时 adb**）——
+  auth_state: string;
+  auth_hint: string | null;
+  raw_state: string | null;
+  sdk: number | null;
+  os_version: string | null;
+  model: string | null;
+  hw_serial: string | null;
+  /** 这几句凭的是**哪一次**读数；抽屉必须说「这是 X 前读到的」，不能说「现在」。 */
+  last_check_at: string | null;
+  error: AdbTroubleshootErrorOut | null;
+  /** 能力位三态：设备侧来自 SDK 表、主机侧来自缓存读数，**两侧主语不同不合并**。 */
+  device_caps: Record<string, boolean | null>;
+  host_caps: Record<string, boolean | null>;
+  /** false = 本次用的是 90s 缓存（默认如此，是成本闸）；界面据此提示可点「重新检测」。 */
+  host_readings_fresh: boolean;
+  plan: AdbTroubleshootPlanOut;
+  risk: AdbDeviceRiskOut | null;
+}
+
 export const adbApi = {
   /** 设备列表（recycled=true 只看回收站；last_state 是最新心跳帧 {model,os,online,battery_level,last_check_at}）。 */
   listDevices: (q: DeviceListInput) =>
@@ -401,4 +486,20 @@ export const adbApi = {
   refreshAddr: (projectId: string, deviceId: string, newAddr?: string | null) =>
     post<AdbDeviceRefreshAddrOut>("/adb-devices/" + enc(deviceId) + "/refresh-addr",
       { project_id: projectId, new_addr: newAddr ?? null }),
+
+  /**
+   * 排错抽屉（D415，perm adb:device:read，**只读**）：adb 原文分诊 + 设备/主机能力位
+   * + 通路计划复算 + CVE 黄条，四件事一次给齐。**不为「改动设备」发任何 adb 子进程**
+   * （复算计划是纯函数；真发 connect/disconnect 会把一次在跑的 run 挤掉）。
+   *
+   * `probe`（默认 false）是这唯一可能起子进程的一格：true 那次是真的重探宿主机
+   * （`adb version` + `adb mdns check`，最坏 13s），对应界面上的「重新检测」按钮；
+   * false 只吃 90s 缓存、**缓存不在就报未知**，所以出参带 `host_readings_fresh` 说明
+   * 这屏数字是哪来的。默认不探是有意的：打开一屏排错不该让人干等十几秒，
+   * 而把「没探」画成「不支持」又是纪律 1 明令禁止的。
+   * silent：这屏把失败原文画在正文里，不要 toast 与正文各说一遍。
+   */
+  troubleshoot: (projectId: string, deviceId: string, probe = false) =>
+    get<AdbDeviceTroubleshootOut>("/adb-devices/" + enc(deviceId) + "/troubleshoot?project_id="
+      + enc(projectId) + (probe ? "&host_probe=true" : ""), { silent: true }),
 };

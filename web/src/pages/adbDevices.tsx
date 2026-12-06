@@ -35,8 +35,9 @@ import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
-import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails,
-  type AdbDeviceRowOccupation, type AdbDeviceTestOut, type DeviceListInput } from "../api/adb";
+import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails, type AdbDeviceRiskOut,
+  type AdbDeviceRowOccupation, type AdbDeviceTestOut, type AdbDeviceTroubleshootOut,
+  type AdbTroubleshootPlanOut, type DeviceListInput } from "../api/adb";
 import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -580,6 +581,243 @@ function EditDeviceModal({ row, open, onClose, onSaved }: {
   );
 }
 
+/**
+ * CVE-2026-0073 黄条（D408-b）：**只有 `triggered === true` 才画**，且只画后端那一句。
+ *
+ * 为什么不把 `triggered === null` 也画点什么：null 是「有读数缺失、判不了」，而卡片上
+ * 每台从没跑过心跳的设备都会落进这一格——给它们各挂一条「风险未知」等于用噪音教人无视黄条。
+ * 诚实的做法是**沉默但不谎报**：不画黄条，也绝不画「无风险」这类反向结论（本页任何地方
+ * 都不出现「这台没风险」，所以沉默自动满足 §9 规则 4 的另一半）。要说清「凭什么没提示」，
+ * 那是排错抽屉的活（三枚 `*_ok` 分维读数在那里逐条列）。
+ *
+ * 句子取自后端常量，前端一个字不抄：卡片与抽屉各抄一份迟早漂移。
+ */
+export function riskBannerText(risk: AdbDeviceRiskOut | null | undefined): string | null {
+  return risk?.triggered === true ? (risk.text ?? null) : null;
+}
+
+/** 能力位三态的词（「未知」必须与「不支持」是两个词，同一份三态纪律）。 */
+export function capLabel(v: boolean | null | undefined): string {
+  if (v === true) return "是";
+  if (v === false) return "否";
+  return "未知";
+}
+
+/**
+ * 通路计划那一格的结论（§5 矩阵复算，一个动词都没发）。三种话分开：
+ * ok / 因缺设备侧读数而拒（advisory）/ 实读到的否定闸门。**advisory 不许写成「这台不行」**
+ * ——`sdk_unknown` 恰恰是「设备现在连不上所以读不到」，拿它下结论是自我拆台。
+ */
+export function planVerdict(plan: AdbTroubleshootPlanOut | null | undefined):
+  { tone: "ok" | "advisory" | "blocked"; label: string } | null {
+  if (!plan) return null;
+  if (plan.ok) return { tone: "ok", label: "这条通路当前判定可以连" };
+  if (plan.advisory) return { tone: "advisory", label: "只是缺设备侧读数，不是这台不行" };
+  return { tone: "blocked", label: "这条通路当前判定连不上" };
+}
+
+/**
+ * 排错抽屉（D415 / §8「排错抽屉」+ §9 四条规则）。
+ *
+ * 四段各管一件事，顺序就是排错时人眼要扫的顺序：**① 这屏是哪来的（出处时刻）→
+ * ② adb 到底说了什么 + 我们据此说的那句 → ③ 这条通路本该怎么连 → ④ 能力位 → ⑤ CVE**。
+ *
+ * 三条贯穿全组件的口径：
+ * - **原文直出**：`error.text` 走 `EchoBlock`（复用 `adb-echo-text`），不翻译不精简；
+ *   分诊的 `message`/`action` 是**另两格**，与原文分开放——把我们的建议混进原文引号里，
+ *   下一个人就分不清哪句是 adb 说的（§9 规则 1）。
+ * - **没命中就不建议**：`message === null` 只可能是没认出来，这时明说「没有对应的处置建议」，
+ *   **绝不**补一句通用安慰话（§9 规则 2：装了懂比装死更贵）。
+ * - **读数都有时刻**：设备侧来自 `last_state` 帧（心跳留下的），不是实时 adb，所以每屏
+ *   顶部先说「这是 X 前读到的」；主机侧另说「用的是缓存还是刚探的」（`host_readings_fresh`）。
+ *
+ * 取数默认 `probe=false`：打开抽屉不发子进程（冷缓存时那两个探活最坏 13s）。
+ * 「重新检测」才把 `host_probe=true` 发出去——那一次是真的重探，所以按钮按下了就必须看到
+ * 数字变化，比「点了没反应（拿的还是缓存）」诚实。
+ */
+function TroubleshootDrawer({ pid, row, onClose }: {
+  pid: string; row: Row; onClose: () => void;
+}) {
+  const [data, setData] = useState<AdbDeviceTroubleshootOut | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [probing, setProbing] = useState(false);
+  const [err, setErr] = useState<{ code: string; message: string } | null>(null);
+  // 打开抽屉那一刻的钟点：「X 前」按它算，抽屉开着不跳动（与占用详情抽屉同款快照口径，
+  // 排错时数字跳动会让人分不清「变好了」还是「时间在走」）。
+  const [openedAt] = useState(() => Date.now());
+
+  // useCallback 是本页惯例（adbPlatform.tsx:108 同款带参数的 loader）：不 memo 就直接进依赖数组
+  // 会每次渲染重跑＝无限循环，不进又会被 exhaustive-deps 挑出来。依赖只有 pid/row.id ——
+  // 正文取数只吃这两个，行内容变了（refetch）不该自动重取，那会把「重新检测」的语义
+  // （我主动点才探一次）冲成「列表一刷新就探」。
+  const loadTs = useCallback(async (probe: boolean): Promise<void> => {
+    if (probe) setProbing(true); else setLoading(true);
+    setErr(null);
+    try {
+      setData(await adbApi.troubleshoot(pid, row.id, probe));
+    } catch (e) {
+      // silent 请求：不弹 toast，原话画在正文里（排错抽屉本身就是看原话的地方）
+      const ae = e as ApiErr;
+      setErr({ code: ae?.code ?? "unknown", message: ae?.message ?? String(e) });
+    } finally {
+      if (probe) setProbing(false); else setLoading(false);
+    }
+  }, [pid, row.id]);
+
+  useEffect(() => { void loadTs(false); }, [loadTs]);
+
+  const errOut = data?.error ?? null;
+  const verdict = planVerdict(data?.plan);
+  const ago = agoLabel(data?.last_check_at, openedAt);
+
+  return (
+    <DrawerShell open destroyOnHidden size="md"
+      title={`排错 · ${row.name}`} data-testid="adb-ts-drawer" onClose={onClose}
+      footer={(
+        <>
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-ts-readings-fresh">
+            {data === null ? "" : data.host_readings_fresh
+              ? "本机读数是刚刚探的（本次真的重探了 adb）"
+              : "本机读数用的是缓存（未起子进程）"}
+          </Typography.Text>
+          <Button data-testid="adb-ts-probe" loading={probing}
+            onClick={() => void loadTs(true)}>重新检测本机 adb</Button>
+          <Button type="primary" data-testid="adb-ts-close" onClick={onClose}>关闭</Button>
+        </>
+      )}>
+      <Space direction="vertical" size={12} style={{ width: "100%" }} data-testid="adb-ts-body">
+        {loading && <Typography.Text type="secondary" data-testid="adb-ts-loading">排错信息取数中…</Typography.Text>}
+        {err && (
+          <Alert type="error" showIcon data-testid="adb-ts-error"
+            message={err.code === "not_found" ? "这台设备取不到排错信息" : "排错信息取数失败"}
+            description={<EchoBlock text={err.message} />} />
+        )}
+        {!loading && !err && data && (
+          <>
+            {/* ① 出处时刻。抽屉读的是心跳留下的帧，不是实时 adb——不说这句，用户会拿它去
+                解释「我刚刚明明点了允许为什么还不行」。 */}
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-ts-stamp">
+              设备侧读数来自 {ago ? `${ago}的那次心跳/测试` : "尚无心跳记录"}，不是此刻的 adb 状态。
+            </Typography.Text>
+
+            {/* ② 状态 + adb 原话 + 分诊。auth_hint 与 error 是两套来源：前者是状态表的
+                「我们能做的那句话」，后者是错误原文的病历，谁也不替谁编话。 */}
+            <div data-testid="adb-ts-auth">
+              <Space size={6} wrap>
+                <Tag data-testid="adb-ts-auth-state">{data.auth_state}</Tag>
+                {data.raw_state && (
+                  <Typography.Text type="secondary" className="tp-mono tp-text-sm">
+                    adb 原词：{data.raw_state}
+                  </Typography.Text>
+                )}
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  SDK {data.sdk ?? "未知"} · {data.os_version ? `Android ${data.os_version}` : "系统未知"}
+                </Typography.Text>
+              </Space>
+              {data.auth_hint && (
+                <Typography.Paragraph className="tp-text-sm" style={{ marginTop: 6, marginBottom: 0 }}
+                  data-testid="adb-ts-auth-hint">{data.auth_hint}</Typography.Paragraph>
+              )}
+            </div>
+
+            {errOut?.text && (
+              <div data-testid="adb-ts-error-text">
+                <Typography.Text type="secondary" className="tp-text-sm">adb 原话（未翻译、未精简）：</Typography.Text>
+                <div style={{ marginTop: 4 }}><EchoBlock text={errOut.text} /></div>
+              </div>
+            )}
+            {errOut?.message && (
+              <Alert type="warning" showIcon data-testid="adb-ts-advice"
+                message={errOut.message}
+                description={errOut.action ? <span data-testid="adb-ts-action">{errOut.action}</span> : undefined} />
+            )}
+            {/* 没命中：明说没有建议，并把「该补哪张表」指给人看。state_error_kind=other 与
+                kind=unknown 是两张表各自的缺口（后端 schemas 里那段注释是本句的唯一出处）。 */}
+            {errOut && errOut.message === null && (
+              <Typography.Paragraph type="secondary" className="tp-text-sm" data-testid="adb-ts-unknown"
+                style={{ marginBottom: 0 }}>
+                这条原文我们没有对应的处置建议，只做原文照抄。
+                {errOut.state_error_kind === "other" ? "（状态词也没认出来。）" : ""}
+              </Typography.Paragraph>
+            )}
+            {/* 没有原文 ≠ 没有错误：unauthorized 在 `adb devices` 里就是裸一个词。
+                这句要说出来，否则空块看着像「我们没查」。 */}
+            {errOut === null && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-ts-no-error-text">
+                这一轮没有记录到 adb 的错误原文（只有状态词），上面那格状态就是全部证据。
+              </Typography.Text>
+            )}
+            {/* §9 规则 3：host / platform 两类必须明说「不是你的设备的问题」，否则人会去折腾
+                一根没坏的 USB 线。这句话由后端给，前端只渲染。 */}
+            {errOut?.ownership_note && (
+              <Alert type="info" showIcon data-testid="adb-ts-ownership" message={errOut.ownership_note} />
+            )}
+
+            {/* ③ 通路计划复算：不发任何动词，所以这一格讲的是「本该怎样」。 */}
+            {verdict && (
+              <div data-testid="adb-ts-plan">
+                <Space size={6} wrap>
+                  <Tag color={verdict.tone === "ok" ? "green" : verdict.tone === "advisory" ? "gold" : "red"}
+                    data-testid="adb-ts-plan-tone">{verdict.label}</Tag>
+                  <Typography.Text className="tp-mono tp-text-sm">{data.transport}</Typography.Text>
+                  {data.plan.gate && (
+                    <Typography.Text type="secondary" className="tp-mono tp-text-sm">闸门 {data.plan.gate}</Typography.Text>
+                  )}
+                </Space>
+                {data.plan.reason && (
+                  <Typography.Paragraph className="tp-text-sm" style={{ marginTop: 6, marginBottom: 0 }}
+                    data-testid="adb-ts-plan-reason">{data.plan.reason}</Typography.Paragraph>
+                )}
+                <Typography.Text type="secondary" className="tp-text-sm tp-mono" data-testid="adb-ts-plan-verbs">
+                  {data.plan.verbs.length > 0
+                    ? `这一步会发的动词：${data.plan.verbs.join(" → ")}（本抽屉只复算，一个都没发）`
+                    : "这一步不会发任何动词"}
+                  {" · 重连策略 "}{data.plan.reconnect_via}
+                </Typography.Text>
+              </div>
+            )}
+
+            {/* ④ 能力位分两栏，**主语不同不许合并**：左边是这台设备（按 SDK），右边是这台
+                执行机（按 adb 版本与 mDNS 探活）。合成一栏就会长出「设备是 A14 所以 mDNS 可用」
+                这种跨主语的假绿。 */}
+            <div data-testid="adb-ts-caps">
+              <Typography.Text type="secondary" className="tp-text-sm">这台设备（按 Android 版本）：</Typography.Text>
+              <div style={{ marginTop: 4 }}>
+                {Object.entries(data.device_caps).map(([k, v]) => (
+                  <Tag key={k} data-testid={"adb-ts-cap-device-" + k}>{k} {capLabel(v)}</Tag>
+                ))}
+              </div>
+              {/* 缓存那一代读数的**时刻**后端没给（`adb_probe` 只给新鲜/过期两态），所以这里
+                  不说「X 秒前」——说得出来源、说不出时刻，就只说来源。 footer 那句同理。 */}
+              <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block", marginTop: 8 }}>
+                这台执行机（按 adb 版本与 mDNS 探活{data.host_readings_fresh ? "，本次实探" : "，用的是缓存读数"}）：
+              </Typography.Text>
+              <div style={{ marginTop: 4 }}>
+                {Object.entries(data.host_caps).map(([k, v]) => (
+                  <Tag key={k} data-testid={"adb-ts-cap-host-" + k}>{k} {capLabel(v)}</Tag>
+                ))}
+              </div>
+            </div>
+
+            {/* ⑤ CVE 黄条：卡片上那条同样的句子（同一份后端常量），这里额外把「凭什么」摊开。 */}
+            {riskBannerText(data.risk) && (
+              <Alert type="warning" showIcon data-testid="adb-ts-risk"
+                message={riskBannerText(data.risk)} />
+            )}
+            {data.risk && data.risk.triggered === null && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-ts-risk-unknown">
+                安全读数不全，判不了这台是否落在影响面里
+                （SDK {capLabel(data.risk.sdk_ok)} · 通路 {capLabel(data.risk.transport_ok)} ·
+                端口 {capLabel(data.risk.port_ok)}）。「没有提示」不等于「没有风险」。
+              </Typography.Text>
+            )}
+          </>
+        )}
+      </Space>
+    </DrawerShell>
+  );
+}
+
 function DevicesWall() {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -676,6 +914,10 @@ function DevicesWall() {
   const [adding, setAdding] = useState(false);
   // D121：编辑弹窗的目标行（null = 关）
   const [editing, setEditing] = useState<Row | null>(null);
+  // D415 排错抽屉的目标行。这里**不**做 authGuideLive 那种「按 id 现取」：抽屉正文全部来自
+  // troubleshoot 端点，行对象只出 id 和标题里的名字——把它绑成活行会让开着抽屉时的一次
+  // 列表 refetch 换掉 title，而读数没变，看起来像抽屉自己跳了一下。
+  const [tsRow, setTsRow] = useState<Row | null>(null);
 
   // 单点刷新（改动一台之后刷新这一台：重连/强制释放的收尾）——这不是 N+1，逐台 GET
   // /occupation 只留这一处按 id 取最新；读数写回该行的 occupation 键（随行读数的形状）。
@@ -959,6 +1201,20 @@ function DevicesWall() {
               </Typography.Text>
             )}
 
+            {/* D408-b CVE 黄条（§9 规则 4「只提示不阻断」）：一句短话占一行 + 完整句子进
+                tooltip，与上面 auth 行、「占用读数缺失」行同一套溢出纪律——后端那句 110 字
+                直接铺在卡面上会把同排卡片撑高两三行，露出大片空白。句子仍逐字取自后端
+                （tooltip 里就是原文，前端一个字的改写都没有），完整解释与三枚分维读数在
+                抽屉里。type=warning 的琥珀色不是 error：它是建议，不是故障。 */}
+            {riskBannerText(d.risk) && (
+              <Tooltip title={riskBannerText(d.risk)}>
+                <Typography.Text type="warning" className="tp-text-sm tp-device-risk"
+                  data-testid="adb-device-risk" ellipsis>
+                  {riskBannerText(d.risk)}
+                </Typography.Text>
+              </Tooltip>
+            )}
+
             {/* 「占用未知」卡（在线但行上 occupation=null，批量读锁故障整页同缺）明说读数
                 缺失——与「让 Pilot 排查」草稿同款话术（pilotDraftFor），不许让琥珀色标签
                 单独承载「我们不知道」这句话。 */}
@@ -1024,6 +1280,11 @@ function DevicesWall() {
                     // 未授权时「测试连接」换到 ⋯ 的第一位（查看类）：能力不撤，只是让位。
                     ...(guide ? [{ key: "test", label: "测试连接", testId: "adb-device-test",
                       onClick: () => void testOne(d) }] : []),
+                    // D415 排错抽屉：与「测试连接」同权限位（后端 perm 都是 adb:device:read，
+                    // 且都是只读——抽屉一个 adb 子进程都不为改动设备而发），所以也不另挂位。
+                    // 放在 Pilot 之前：先看证据再喊人，顺序就是排错的实际顺序。
+                    { key: "troubleshoot", label: "排错（为什么连不上）", testId: "adb-device-troubleshoot",
+                      onClick: () => setTsRow(d) },
                     { key: "pilot", label: "让 Pilot 排查", testId: "adb-device-ask-pilot",
                       onClick: () => askPilot(d) },
                     ...(canUpdate ? [
@@ -1233,6 +1494,11 @@ function DevicesWall() {
           </Space>
         )}
       </DrawerShell>
+
+      {/* D415 排错抽屉：与占用详情并列的第二个抽屉（互斥打开由入口决定，代码不强行互斥）。 */}
+      {tsRow && (
+        <TroubleshootDrawer pid={pid} row={tsRow} onClose={() => setTsRow(null)} />
+      )}
 
       {testRes && <TestResultModal name={testRes.name} out={testRes.out} onClose={() => setTestRes(null)} />}
       {authGuideLive && (

@@ -883,6 +883,9 @@ body {
 .tp-device-reads { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: nowrap; }
 .tp-device-beat { flex: 1 1 auto; min-width: 0; }
 .tp-device-serial { min-width: 0; }
+/* CVE 黄条那一行：与 serial 同因——flex 列里的行内元素默认按 min-content 撑开容器，
+   不给 min-width:0 就不省略、而是把整张卡横向撑爆（后端那句 110 字足以撑破最窄的网格列）。 */
+.tp-device-risk { min-width: 0; }
 /* 卡底动作区：一条分隔线划开「读数」与「操作」，动作恒一行——主操作在左，图标组贴右。
    图标按钮收窄内边距，一行放得下 5 枚仍不换行。 */
 .tp-device-actions {

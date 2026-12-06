@@ -27,11 +27,13 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import AdbDevicesPage, {
-  agoLabel, batteryBadge, cardStateOf, queueBadgeLabel, PILOT_DRAFT_MAX, pilotDraftFor,
+  agoLabel, batteryBadge, capLabel, cardStateOf, planVerdict, queueBadgeLabel, PILOT_DRAFT_MAX,
+  pilotDraftFor, riskBannerText,
 } from "./adbDevices";
 import { useAuth } from "../auth/store";
 import { resetPilot, usePilot } from "../agent/store";
-import type { AdbDeviceOut as Row, AdbDeviceRowOccupation } from "../api/adb";
+import type { AdbDeviceOut as Row, AdbDeviceRiskOut, AdbDeviceRowOccupation,
+  AdbDeviceTroubleshootOut } from "../api/adb";
 
 const NOW = Date.parse("2026-11-16T10:00:00+08:00"); // 东八区上午 10 点（UTC 02:00）
 
@@ -202,8 +204,11 @@ function pageResp(items: Row[], over: { total?: number | null } = {}) {
  */
 function mockBackend(items: Row[], opts: {
   recycledRows?: Row[]; total?: number | null; listStatus?: number; listBody?: unknown;
+  /** D415 排错抽屉的取数桩：不给这条 = 页面发 troubleshoot 时当场抛（静默降级演不成正常）。 */
+  ts?: (q: URLSearchParams) => unknown;
 } = {}) {
   const listUrls: string[] = [];
+  const tsUrls: string[] = [];
   const resp = (json: unknown, status = 200) =>
     ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
   global.fetch = vi.fn(stormyFetch(async (input: RequestInfo | URL) => {
@@ -211,6 +216,14 @@ function mockBackend(items: Row[], opts: {
     // D224：工具栏的两条配置读（不参与「列表请求」计数）
     if (url.includes("/filter-meta")) return resp(ADB_DEVICE_META);
     if (url.includes("/saved-views")) return resp([]);
+    // D415：抽屉取数。**排在列表正则之前且互不误伤**——/\/adb-devices\?/ 只认「紧跟 ?」的
+    // 列表 URL，troubleshoot 中间隔着 /{id}/，两条谓词天然正交（stormyFetch 的刹车同理
+    // 只数列表，抽屉不会把绊线吃成假数字）。
+    if (/\/adb-devices\/[^/]+\/troubleshoot\?/.test(url)) {
+      tsUrls.push(url);
+      if (!opts.ts) throw new Error("这条测试没备 troubleshoot 响应桩");
+      return resp(opts.ts(new URLSearchParams(url.split("?")[1])));
+    }
     if (/\/adb-devices\?/.test(url)) {
       listUrls.push(url);
       if (opts.listStatus) {
@@ -239,7 +252,7 @@ function mockBackend(items: Row[], opts: {
     }
     throw new Error("未 mock 的请求: " + url);
   })) as unknown as typeof fetch;
-  return { listUrls };
+  return { listUrls, tsUrls };
 }
 function lastListQ(h: { listUrls: string[] }): URLSearchParams {
   return new URLSearchParams(h.listUrls[h.listUrls.length - 1].split("?")[1]);
@@ -1333,5 +1346,315 @@ describe("§8 卡片六档着色：未授权抢主操作，标签文字一个字
     expect(screen.queryByTestId("adb-device-auth-line")).toBeNull();
     expect(card.querySelector('[data-testid="adb-device-auth-guide"]')).toBeNull();
     expect(card.querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
+  });
+});
+
+// ── D415 排错抽屉 + D408-b CVE 黄条 ──────────────────────────────────────────
+// 三条口径各配一条腿，因为它们是三种不同的错法：① 「没读到」被画成结论（三态塌缩）；
+// ② 我们的建议混进 adb 原话（§9 规则 1）；③ 没命中时补一句通用安慰话（§9 规则 2）。
+// 纯函数三条（riskBannerText/capLabel/planVerdict）在组件外就能判全，组件腿只补
+// 「这些判断真接到了 DOM 上」——第十三道门：能力被算出来但没派发，等于没有。
+
+const RISK_HIT: AdbDeviceRiskOut = {
+  triggered: true, sdk: 33, port: 5555, sdk_ok: true, transport_ok: true, port_ok: true,
+  text: "后端那句 CVE 原文（前端不抄，只渲染这一串）",
+};
+const RISK_UNKNOWN: AdbDeviceRiskOut = {
+  triggered: null, sdk: null, port: 5555, sdk_ok: null, transport_ok: true, port_ok: true, text: null,
+};
+const RISK_MISS: AdbDeviceRiskOut = {
+  triggered: false, sdk: 30, port: 5556, sdk_ok: true, transport_ok: true, port_ok: false, text: null,
+};
+
+function tsOut(over: Partial<AdbDeviceTroubleshootOut> = {}): AdbDeviceTroubleshootOut {
+  return {
+    device_id: "d1", name: "Pixel6", serial: "192.168.1.20:5555", transport: "tcpip",
+    auth_state: "unauthorized", auth_hint: "在设备屏幕上点「允许 USB 调试」",
+    raw_state: "unauthorized", sdk: 33, os_version: "13", model: "Pixel 6", hw_serial: "ABC",
+    last_check_at: RECENT_ISO,
+    error: null,
+    device_caps: { wireless_tls: true, tv_wear_wireless: false },
+    host_caps: { pair_cli: true, mdns: null, adb_wifi2_auto_reconnect: false },
+    host_readings_fresh: false,
+    plan: { ok: true, gate: null, reason: null, verbs: ["connect", "get_state"],
+      reconnect_via: "disconnect_connect", advisory: false },
+    risk: null, ...over,
+  };
+}
+
+/** 点开一张卡的排错抽屉并等取数落地（菜单是 portal，先展开再点，同 openCardMenu）。 */
+async function openTroubleshoot(cardId = "d1"): Promise<void> {
+  await openCardMenu(cardId, "adb-device-troubleshoot");
+  fireEvent.click(screen.getByTestId("adb-device-troubleshoot"));
+  await screen.findByTestId("adb-ts-body");
+}
+
+describe("riskBannerText（D408-b：只有 triggered===true 才画，且只画后端那句）", () => {
+  it("true → 后端原文；false / null / 缺键 / text=null → 什么都不画", () => {
+    expect(riskBannerText(RISK_HIT)).toBe(RISK_HIT.text);
+    // false =「实读且不成立」：理直气壮地不画
+    expect(riskBannerText(RISK_MISS)).toBeNull();
+    // null =「判不了」：不画黄条，也不许由这里返回一句「无风险」（调用方拿到 null 就是不渲染）
+    expect(riskBannerText(RISK_UNKNOWN)).toBeNull();
+    expect(riskBannerText(null)).toBeNull();
+    expect(riskBannerText(undefined)).toBeNull();
+    // triggered=true 但 text 缺失（后端常量被搬走）→ null，不画一个空警告条
+    expect(riskBannerText({ ...RISK_HIT, text: null })).toBeNull();
+  });
+  it("判据是 triggered 这一枚，不由 sdk_ok 之类分维代劳", () => {
+    // 反例形状：三枚分维全 true 但总判定是 null（分维与总值各自三态，前端不许自己「与」一遍）
+    expect(riskBannerText({ ...RISK_HIT, triggered: null })).toBeNull();
+    // 再钉另一个方向：**有句子但没有命中**也不画。后端当前保证 text 只在 triggered=True 时给
+    // （adb_risk.py:129），所以这条在真实响应里撞不到——它钉的是**前端的判据本身**：
+    // 万一哪天 text 改成「两种情况都填、由前端挑」，`triggered != null` 这种写法就会把
+    // false 也画成黄条。上一版的腿只喂 text=null 的 false，那条变异（`!= null`）当场存活。
+    expect(riskBannerText({ ...RISK_MISS, text: "一句后端给的话" })).toBeNull();
+    expect(riskBannerText({ ...RISK_UNKNOWN, text: "一句后端给的话" })).toBeNull();
+  });
+});
+
+describe("capLabel / planVerdict（能力位与通路结论的三态措辞）", () => {
+  it("true/false/null 是三个词：「未知」不等于「否」", () => {
+    expect(capLabel(true)).toBe("是");
+    expect(capLabel(false)).toBe("否");
+    expect(capLabel(null)).toBe("未知");
+    expect(capLabel(undefined)).toBe("未知");
+  });
+  it("advisory 那一格不许写成「这台不行」", () => {
+    const adv = planVerdict({ ok: false, gate: "sdk_unknown", reason: "读不到设备 SDK",
+      verbs: [], reconnect_via: "none", advisory: true });
+    expect(adv?.tone).toBe("advisory");
+    expect(adv?.label).toContain("不是这台不行");
+    // 真闸门与 advisory 是两种话：把 blocked 也写成软话等于替缺陷打掩护
+    expect(planVerdict({ ok: false, gate: "mdns_unavailable", reason: "宿主机没有 mDNS",
+      verbs: [], reconnect_via: "none", advisory: false })?.tone).toBe("blocked");
+    expect(planVerdict({ ok: true, gate: null, reason: null, verbs: ["connect"],
+      reconnect_via: "disconnect_connect", advisory: false })?.tone).toBe("ok");
+    expect(planVerdict(null)).toBeNull();
+    expect(planVerdict(undefined)).toBeNull();
+  });
+});
+
+describe("D415 排错抽屉：入口、出处时刻、原文/建议分离、能力位分栏", () => {
+  it("⋯ 菜单里有「排错」，点开默认不发 host_probe（打开抽屉不起 adb 子进程）", async () => {
+    const h = mockBackend([device()], { ts: () => tsOut() });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(h.tsUrls.length).toBe(1);
+    const q = new URLSearchParams(h.tsUrls[0].split("?")[1]);
+    expect(q.get("project_id")).toBe("p1");
+    // 「probe=false 不拼参数」是 api/adb.ts 的写法；这里钉的是**默认路径没有 true**
+    expect(q.has("host_probe")).toBe(false);
+  });
+
+  it("点「重新检测本机 adb」把 host_probe=true 发出去（第二次取数是真的重探）", async () => {
+    const h = mockBackend([device()], { ts: () => tsOut({ host_readings_fresh: true }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    fireEvent.click(screen.getByTestId("adb-ts-probe"));
+    await waitFor(() => expect(h.tsUrls.length).toBe(2));
+    const q = new URLSearchParams(h.tsUrls[1].split("?")[1]);
+    expect(q.get("host_probe")).toBe("true");
+    // footer 那句跟着读数走：这次说的是「刚刚探的」
+    await waitFor(() => expect(screen.getByTestId("adb-ts-readings-fresh").textContent)
+      .toContain("刚刚探的"));
+  });
+
+  it("打开即说「这是 X 前那次读到的」，缓存态与实探态两种措辞都在（不许冒充实时）", async () => {
+    mockBackend([device()], { ts: () => tsOut({ host_readings_fresh: false }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(screen.getByTestId("adb-ts-stamp").textContent).toContain("不是此刻的 adb 状态");
+    expect(screen.getByTestId("adb-ts-stamp").textContent).toMatch(/心跳\/测试/);
+    expect(screen.getByTestId("adb-ts-readings-fresh").textContent).toContain("缓存");
+    // 全抽屉不许出现「此刻一切正常」式的实时断言：「此刻」这个词只允许出现在上面那句否定里
+    expect((screen.getByTestId("adb-ts-body").textContent ?? "").split("此刻")).toHaveLength(2);
+  });
+
+  it("原文走 EchoBlock 直出，建议是另一格：两者不混排（§9 规则 1）", async () => {
+    mockBackend([device()], { ts: () => tsOut({
+      error: { kind: "auth", where: "device_ui", message: "设备端未点允许",
+        action: "在设备上点「允许」后重连", marker: "unauthorized",
+        text: "error: device unauthorized. This adb server $ADB_VENDOR_KEYS is not set",
+        ownership_note: null, state_error_kind: "auth" } }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    const pre = screen.getByTestId("adb-echo-text");
+    // 原话一格：逐字（未翻译未精简），且**只有**原话
+    expect(pre.textContent).toContain("$ADB_VENDOR_KEYS is not set");
+    expect(pre.textContent).not.toContain("设备端未点允许");
+    // 建议一格：message 与 action 各在其位
+    expect(screen.getByTestId("adb-ts-advice").textContent).toContain("设备端未点允许");
+    expect(screen.getByTestId("adb-ts-action").textContent).toContain("在设备上点「允许」后重连");
+  });
+
+  it("没命中（message=null）时明说没有建议，不补通用安慰话（§9 规则 2）", async () => {
+    mockBackend([device()], { ts: () => tsOut({
+      error: { kind: "unknown", where: "device_ui", message: null, action: null, marker: null,
+        text: "some brand-new adb wording nobody has seen", ownership_note: null,
+        state_error_kind: "other" } }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(screen.getByTestId("adb-echo-text").textContent)
+      .toContain("some brand-new adb wording nobody has seen");
+    expect(screen.getByTestId("adb-ts-unknown").textContent).toContain("没有对应的处置建议");
+    // 状态词也没认出来时那句附话要在（state_error_kind=other 的那格）
+    expect(screen.getByTestId("adb-ts-unknown").textContent).toContain("状态词也没认出来");
+    // 诚实口径的句子是冻结项 ⇒ **整句全等**，不是 toContain。上一版配的两条
+    // `not.toContain("重启设备试试")` / `not.toContain("换个 USB 线")` 全被
+    // 「试试重启设备或换一根 USB 线。」这种改写绕过（变异实测存活）——字符串型负向断言
+    // 挡不住换词的编造，只有整句锁定才行。
+    expect(screen.getByTestId("adb-ts-unknown").textContent?.replace(/\s+/g, "")).toBe(
+      "这条原文我们没有对应的处置建议，只做原文照抄。（状态词也没认出来。）");
+    // 硬负向：建议格不存在
+    expect(screen.queryByTestId("adb-ts-advice")).toBeNull();
+    // 全抽屉不出现「动手类」祈使句：按**语气**筛而不是按具体措辞列黑名单（黑名单可被换词绕过）。
+    // 抽屉里唯一许可的祈使来自后端 auth_hint（那句本就该是指路），所以只看未知那一格所在段。
+    const body = screen.getByTestId("adb-ts-body").textContent ?? "";
+    expect(/试试|换个?USB|重启一下/.test(body)).toBe(false);
+  });
+
+  it("没有原文 ≠ 没有错误：裸状态词时明说「只有状态词」", async () => {
+    mockBackend([device()], { ts: () => tsOut({ error: null }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(screen.getByTestId("adb-ts-no-error-text").textContent).toContain("只有状态词");
+    expect(screen.queryByTestId("adb-echo-text")).toBeNull();
+    // 状态那格仍在：它是此刻唯一的证据，不能因为「没有错误块」就一起消失
+    expect(screen.getByTestId("adb-ts-auth-state").textContent).toBe("unauthorized");
+    expect(screen.getByTestId("adb-ts-auth-hint").textContent).toContain("允许 USB 调试");
+  });
+
+  it("host/platform 的归属句单独一格（人不该去折腾没坏的 USB 线）", async () => {
+    mockBackend([device()], { ts: () => tsOut({
+      error: { kind: "permission", where: "host", message: "宿主机没装 adb 驱动",
+        action: null, marker: "no such device", text: "adb: no such device",
+        ownership_note: "这不是你的设备的问题，是这台执行机（宿主机）的问题。",
+        state_error_kind: "host" } }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(screen.getByTestId("adb-ts-ownership").textContent).toContain("不是你的设备的问题");
+  });
+
+  it("能力位分两栏且三态各自可见：设备侧与主机侧不合并（跨主语会造出假绿）", async () => {
+    mockBackend([device()], { ts: () => tsOut() });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    const body = screen.getByTestId("adb-ts-body");
+    // 两栏的标题都在（合并成一栏就没有第二句标题）
+    expect(body.textContent).toContain("这台设备（按 Android 版本）");
+    expect(body.textContent).toContain("这台执行机（按 adb 版本与 mDNS 探活");
+    // **键集合全等**，不是「该在的都在」。上一版只断言 device-wireless_tls / device-tv_wear /
+    // host-mdns 三枚存在，于是把 host 三枚并进设备栏的变异（主语合并，正是本卡要消灭的
+    // 「设备是 A14 所以 mDNS 可用」）照样存活——存在性断言看不见多出来的那一半。
+    const capIds = (prefix: string) => [...screen.getByTestId("adb-ts-caps")
+      .querySelectorAll(`[data-testid^="${prefix}"]`)]
+      .map((n) => n.getAttribute("data-testid"))!.sort();
+    expect(capIds("adb-ts-cap-device-")).toEqual([
+      "adb-ts-cap-device-tv_wear_wireless", "adb-ts-cap-device-wireless_tls"]);
+    expect(capIds("adb-ts-cap-host-")).toEqual([
+      "adb-ts-cap-host-adb_wifi2_auto_reconnect", "adb-ts-cap-host-mdns", "adb-ts-cap-host-pair_cli"]);
+    expect(screen.getByTestId("adb-ts-cap-device-wireless_tls").textContent).toContain("是");
+    expect(screen.getByTestId("adb-ts-cap-device-tv_wear_wireless").textContent).toContain("否");
+    // mdns=null → 画「未知」，不许塌成「否」（否＝探过且不支持，未知＝压根没探）
+    expect(screen.getByTestId("adb-ts-cap-host-mdns").textContent).toContain("未知");
+    expect(screen.getByTestId("adb-ts-cap-host-pair_cli").textContent).toContain("是");
+    expect(screen.getByTestId("adb-ts-cap-host-adb_wifi2_auto_reconnect").textContent).toContain("否");
+  });
+
+  it("通路那一格说清「这一步会发什么」并声明一个都没发", async () => {
+    mockBackend([device()], { ts: () => tsOut() });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    const verbs = screen.getByTestId("adb-ts-plan-verbs").textContent ?? "";
+    expect(verbs).toContain("connect → get_state");
+    expect(verbs).toContain("一个都没发");
+    expect(verbs).toContain("disconnect_connect");
+    expect(screen.getByTestId("adb-ts-plan-tone").textContent).toContain("可以连");
+  });
+
+  it("抽屉里 CVE 读数不全时说的是「判不了 + 三枚分维」，而不是「无风险」", async () => {
+    mockBackend([device()], { ts: () => tsOut({ risk: RISK_UNKNOWN }) });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    const txt = screen.getByTestId("adb-ts-risk-unknown").textContent ?? "";
+    // 诚实口径句子是冻结项 ⇒ 整句全等（子串 + 黑名单会被换词绕过，见上面那条「改写绕过」的学费）。
+    // 两侧同抹空白：JSX 里换行 + 缩进会造出/吞掉 textContent 的空格（`SDK {x}` 这种插值前后
+    // 根本没空格），只抹一侧等于把排版写进了断言。
+    const flat = (s: string) => s.replace(/\s+/g, "");
+    expect(flat(txt)).toBe(flat(
+      "安全读数不全，判不了这台是否落在影响面里（SDK 未知 · 通路 是 · 端口 是）。"
+      + "「没有提示」不等于「没有风险」。"));
+    expect(txt).toContain("SDK 未知");
+    expect(screen.queryByTestId("adb-ts-risk")).toBeNull();
+  });
+
+  it("取数失败：原话画在正文里（silent 请求不靠 toast 交代）", async () => {
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => json }) as unknown as Response;
+    global.fetch = vi.fn(stormyFetch(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/filter-meta")) return resp(ADB_DEVICE_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (/\/troubleshoot\?/.test(url)) {
+        return resp({ code: "not_found", message: "ADB 设备不存在（在回收站）" }, 404);
+      }
+      if (/\/adb-devices\?/.test(url)) return resp(pageResp([device()]));
+      throw new Error("未 mock 的请求: " + url);
+    })) as unknown as typeof fetch;
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    await openTroubleshoot();
+    expect(screen.getByTestId("adb-ts-error").textContent).toContain("取不到排错信息");
+    expect(screen.getByTestId("adb-echo-text").textContent).toContain("在回收站");
+  });
+});
+
+describe("D408-b 卡片黄条", () => {
+  it("triggered=true 的卡画黄条且句子逐字是后端那句；false/null/缺键的卡什么都不画", async () => {
+    mockBackend([
+      device({ id: "d1", risk: RISK_HIT }),
+      device({ id: "d2", name: "小米", risk: RISK_MISS }),
+      device({ id: "d3", name: "Nexus", risk: RISK_UNKNOWN }),
+      device({ id: "d4", name: "没这格", risk: undefined }),
+    ], { ts: () => tsOut() });
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-device-card-d1");
+    const banner = screen.getByTestId("adb-device-risk");
+    expect(banner.textContent).toBe(RISK_HIT.text);
+    // 只有一张卡有黄条：false 不画（读到了且不成立），null 也不画（判不了 ≠ 有风险）
+    expect(document.querySelectorAll('[data-testid="adb-device-risk"]').length).toBe(1);
+    for (const id of ["d2", "d3", "d4"]) {
+      expect(screen.getByTestId("adb-device-card-" + id)
+        .querySelector('[data-testid="adb-device-risk"]')).toBeNull();
+    }
+    // 卡片上**不**冒出反向结论：没黄条的三张卡也不许被标成「无风险」
+    expect(document.body.textContent).not.toContain("无风险");
+  });
+
+  it("回收站卡不给排错入口（与后端 not_found 拦截同一口径，前端不摆必败的按钮）", async () => {
+    const dead = device({ id: "d9", name: "被删的机器", status: "recycled", last_state: null });
+    mockBackend([device()], { recycledRows: [dead], ts: () => tsOut() });
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter><AdbDevicesPage /></MemoryRouter>
+      </ConfigProvider>,
+    );
+    await screen.findByTestId("adb-device-card-d1");
+    fireEvent.click(screen.getByTestId("adb-device-recycled"));
+    await screen.findByTestId("adb-device-card-d9");
+    // 回收站卡的 ⋯ 里只有「彻底删除」
+    await openCardMenu("d9", "adb-device-purge");
+    expect(screen.queryByTestId("adb-device-troubleshoot")).toBeNull();
   });
 });
