@@ -31,7 +31,22 @@ export type AdbDeviceOut = AdbDeviceOutRaw & {
   /** 占用读数；null/缺键 = 这次没读到（Redis 故障时整页同缺），画「读数缺失」。 */
   occupation?: AdbDeviceRowOccupation | null;
 };
-type AdbDeviceCreateIn = components["schemas"]["AdbDeviceCreateIn"];
+type AdbDeviceCreateInRaw = components["schemas"]["AdbDeviceCreateIn"];
+/**
+ * 创建入参（D410/D412-a 半边前端债，同 `AdbDeviceTestOut` 那段手法）：生成物里
+ * `AdbDeviceCreateIn` 还停在两维时代——`connect_type` 必填、没有 `transport`。
+ * 后端 `schemas.py:40-54` 现在的口径是三维：**人说通路（transport），粗分类是它的投影**，
+ * 所以 `connect_type` 变成可空（None = 没表态，走派生；明发且与派生矛盾才 422）。
+ * 本窗口不重跑 gen:api（要自起后端抢 :8321）⇒ 这里本地叠加。**不叠加的后果不是编译不过，
+ * 是界面画不出通路这一维**（第十三道门「能力被派发」）：后端 0091 起有 transport 列、
+ * `/adb-devices` 认这一列，前端不声明就永远只能建 tcpip。
+ */
+export type AdbDeviceCreateIn = Omit<AdbDeviceCreateInRaw, "connect_type"> & {
+  /** 通路（唯一由人表达的意图）：tcpip | wireless_tls | wireless_mdns | usb；缺省 tcpip。 */
+  transport?: "tcpip" | "wireless_tls" | "wireless_mdns" | "usb";
+  /** 粗分类，**transport 的投影**：省略即由后端派生。明发矛盾组合会被 422 拒（D412-a）。 */
+  connect_type?: "wifi" | "usb" | null;
+};
 type AdbDeviceOccupationOut = components["schemas"]["AdbDeviceOccupationOut"];
 type AdbDeviceTestOutRaw = components["schemas"]["AdbDeviceTestOut"];
 /**
@@ -150,6 +165,73 @@ export interface AdbPlatformStatus {
   hints: AdbPlatformHint[];
 }
 
+// ── D403 发现层（GET /adb-devices/discover + POST /adb-devices/import）──────────
+// 整份本地类型（同 AdbPlatformStatus 的手法）：字段名与后端 adb_test/schemas.py 的
+// AdbDiscoveredItem / AdbDeviceImport* 逐字一致。这三个类型是通路这一维在 UI 上唯一
+// 的数据来源——发现层的 suggested_transport 不上前端，§8 的「分通路表单」就无从分起。
+/** 发现清单里的一台。两个身份字段各管各的：serial 是**现在**发给 adb 的选择器（会漂），hw_serial 是硬件键。 */
+export interface AdbDiscoveredItem {
+  serial: string;
+  /** "enumerated" | "mdns" | "both"（两路都认到 = both）。 */
+  source: string;
+  /** adb_state 六档；mdns-only 项恒 unknown（没连过就没读数）。 */
+  auth_state: string;
+  raw_state: string | null;
+  model: string | null;
+  transport_id: string | null;
+  hw_serial: string | null;
+  host: string | null;
+  port: number | null;
+  /** 三类 mDNS 服务类型之一（§2.9），非 mdns 项 null。 */
+  mdns_service: string | null;
+  /** 建议通路：实例名→wireless_mdns、`devices -l` 带 usb: 列→usb、其余 tcpip。 */
+  suggested_transport: string;
+  suggested_name: string;
+  /** 命中库里已有行 ⇒ 出「改已有的」而不是「再入库」。 */
+  registered_device_id: string | null;
+  registered_recycled: boolean;
+  /** 没命中唯一判据但主机名相同：多半是那行端口漂移前的同一台（§2.5）。同主机 ≠ 同设备。 */
+  likely_same_host_device_id: string | null;
+  likely_same_host_serial: string | null;
+  /** 这一格现在能不能直接 import（未授权/离线 = false，配 note 给那句能照着做的话）。 */
+  connectable: boolean;
+  note: string;
+}
+export interface AdbDiscoverOut {
+  items: AdbDiscoveredItem[];
+  /** 两路各自的**健康度**，与「发现到 0 台」是两件事：把「这条路没探」画成「没有设备」是假阴性。 */
+  enumeration_ok: boolean;
+  enumeration_error: string | null;
+  mdns_probed: boolean;
+  /** 三态：可用 / 不可用 / 未知（没探或超时）。 */
+  mdns_ok: boolean | null;
+  mdns_error: string | null;
+  /** 发现结果归属于哪台执行机（多机时是唯一线索，§12）。 */
+  adb_path: string | null;
+  hints: AdbPlatformHint[];
+}
+export interface AdbImportItem {
+  serial: string;
+  name?: string | null;
+  transport?: "tcpip" | "wireless_tls" | "wireless_mdns" | "usb";
+  enabled?: boolean;
+  project_public?: boolean;
+}
+export interface AdbImportItemOut {
+  serial: string;
+  ok: boolean;
+  device: AdbDeviceOut | null;
+  /** 与 create 的 422/409 同一批 code：批量端点不自造错误词表。 */
+  error_code: string | null;
+  error_message: string | null;
+  error_details: Record<string, unknown> | null;
+}
+export interface AdbImportOut {
+  results: AdbImportItemOut[];
+  created: number;
+  failed: number;
+}
+
 export const adbApi = {
   /** 设备列表（recycled=true 只看回收站；last_state 是最新心跳帧 {model,os,online,battery_level,last_check_at}）。 */
   listDevices: (q: DeviceListInput) =>
@@ -160,9 +242,11 @@ export const adbApi = {
     get<AdbDeviceOut>("/adb-devices/" + enc(deviceId) + "?project_id=" + enc(projectId)),
 
   /**
-   * 创建设备：**先 adb connect + getprop 验证，连不上 422 connect_failed 且 adb 的
+   * 创建设备：**先按 transport 计划的动词验证，连不上 422 connect_failed 且 adb 的
    * stderr/stdout 原样回显**（§4.5 原话兑现——排错提示不是翻译腔，是真 adb 输出）；
-   * 成功才 201 且落 last_state 首帧。USB 写入口 422 拒绝（D14，静默改写成 wifi 是假数据）。
+   * 成功才 201 且落 last_state 首帧。D412-a 起 USB 写入口开放：usb 格发的是 get-state
+   * 而不是 connect（发 connect 必败，那是 D14 当年封锁的理由，不是 USB 本身不能测）；
+   * connect_type 不用再传，它是 transport 的投影，**明发矛盾组合才 422**。
    */
   createDevice: (body: AdbDeviceCreateIn) => post<AdbDeviceOut>("/adb-devices", body),
 
@@ -223,4 +307,23 @@ export const adbApi = {
   platformStatus: (projectId: string, probe = true) =>
     get<AdbPlatformStatus>("/adb-platform/status?project_id=" + enc(projectId)
       + (probe ? "" : "&probe=false"), { silent: true }),
+
+  /**
+   * 发现这台执行机看得见的设备（D403，perm adb:device:read）：枚举 + mDNS 两路合并，
+   * **纯读、不写库、不自动 connect**。两路健康度与「发现到 0 台」是两件事，页面必须分开画。
+   * include_mdns=false 给组播不可达的部署省一次必失败的子进程（§2.9：容器 NAT / 云 VPC 下
+   * mDNS 等于不存在，每次刷新白等 8s）。
+   */
+  discover: (projectId: string, includeMdns = true) =>
+    get<AdbDiscoverOut>("/adb-devices/discover?project_id=" + enc(projectId)
+      + (includeMdns ? "" : "&include_mdns=false"), { silent: true }),
+
+  /**
+   * 从发现结果一键入库（D403，perm adb:device:create）：走与 createDevice 同一套验证与
+   * 冲突检测。**刻意是数组**——第 2 项的冲突要等第 1 项落库后才看得见，单项版会让用户
+   * 点三次、每次等一次 connect。逐项返回 ok/error_code，不整批抛：3 台里成 2 台是真结果，
+   * 不是失败。
+   */
+  importDevices: (projectId: string, items: AdbImportItem[]) =>
+    post<AdbImportOut>("/adb-devices/import", { project_id: projectId, items }),
 };

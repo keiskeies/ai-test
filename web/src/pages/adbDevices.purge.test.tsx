@@ -472,8 +472,8 @@ describe("刷新与加载失败（:505/:516）", () => {
   });
 });
 
-describe("添加设备公开开关（:228 → submit :204-207）", () => {
-  it("开关默认开；关掉提交 body.project_public=false；成功复位后重开再提交是 true", async () => {
+describe("添加设备公开开关 + 通路提交（D412-a：connect_type 不再由前端发）", () => {
+  it("开关默认开；关掉提交 body.project_public=false；body 带 transport 且**不带** connect_type", async () => {
     const calls = mockBackend({ items: [] });
     renderPage();
     fireEvent.click(await screen.findByTestId("adb-device-add"));
@@ -484,13 +484,15 @@ describe("添加设备公开开关（:228 → submit :204-207）", () => {
     expect(sw.getAttribute("aria-checked")).toBe("false");
 
     fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "新机甲" } });
-    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: " 192.168.9.9:5555 " } });
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: " 192.168.9.9:38765 " } });
     fireEvent.click(screen.getByTestId("adb-device-add-ok"));
     await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(1));
-    // 字段名/值逐字对 adbDevices.tsx:204-207；serial 被 trim（:205 两侧空格吃掉）
+    // D412-a：这一格**没有** connect_type 键——它是 transport 的投影，后端缺省为 None 才
+    // 表达「没表态」。用 toEqual（不是 objectContaining）正是关键：多出 connect_type 就红，
+    // 那会让 transport=usb 的请求被前端自己的缺省判成自相矛盾（后端 device_services.py 的 422）。
     expect(jso(posts(calls, /\/api\/v1\/adb-devices$/)[0].body)).toEqual({
-      project_id: "p1", name: "新机甲", serial: "192.168.9.9:5555",
-      connect_type: "wifi", wifi_addr: null, enabled: true, project_public: false,
+      project_id: "p1", name: "新机甲", serial: "192.168.9.9:38765",
+      transport: "wireless_tls", wifi_addr: null, enabled: true, project_public: false,
     });
 
     // 成功后 submit 复位 pub=true（:209）→ 重开弹窗开关回到开，直接再提交 → true。
@@ -518,6 +520,66 @@ describe("添加设备公开开关（:228 → submit :204-207）", () => {
     fireEvent.click(screen.getByTestId("adb-device-add-ok"));
     await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(2));
     expect(jso(posts(calls, /\/api\/v1\/adb-devices$/)[1].body).project_public).toBe(true);
+  });
+});
+
+describe("添加弹窗的通路四选（D412-a §8 分通路表单）", () => {
+  /** Segmented 的 label 不是可点元素，点它的 input（同 adbDevices.test.tsx:633 的 pick 手法）。 */
+  const pickTransport = (label: string) => {
+    const seg = screen.getByTestId("adb-device-add-transport");
+    const input = Array.from(seg.querySelectorAll("input")).find((el) =>
+      (el.closest("label")?.textContent ?? "").includes(label)) as HTMLInputElement | undefined;
+    if (!input) throw new Error("通路选择里没有「" + label + "」");
+    fireEvent.click(input);
+  };
+
+  it("四选齐且顺序稳定；缺省是无线调试存地址；换通路时 serial 占位与动词说明跟着换", async () => {
+    mockBackend({ items: [] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+
+    const seg = screen.getByTestId("adb-device-add-transport");
+    const opts = Array.from(seg.querySelectorAll(".ant-segmented-item-label")).map((n) => n.textContent);
+    expect(opts).toEqual(["无线调试 · 存地址", "无线调试 · 自动发现", "网络 adb tcpip", "USB 线"]);
+
+    const serialInput = screen.getByTestId("adb-device-add-serial") as HTMLInputElement;
+    expect(serialInput.placeholder).toContain("配对后设备屏幕");
+
+    // D412 的口径：serial 的取值域跟着通路变（§4.1），所以占位必须跟着换。
+    // 「WiFi 地址 ip:port」在 USB 格是假话——USB 的 serial 是不含冒号的串号。
+    pickTransport("USB 线");
+    expect(serialInput.placeholder).toContain("设备串号");
+    expect(serialInput.placeholder).not.toContain("ip:port");
+    const hint = screen.getByTestId("adb-device-add-verify-hint").textContent ?? "";
+    expect(hint).toContain("不发 connect");
+    // 阳性对照（同命名空间）：同一谓词在 tcpip 格必须是红的，否则「不含 connect」只是恒真。
+    pickTransport("网络 adb tcpip");
+    expect(screen.getByTestId("adb-device-add-verify-hint").textContent ?? "").toContain("adb connect");
+    // D14 的封锁话术必须整页绝迹（本仓「已翻案的旧口径留在话里」出现过不止一次）。
+    // 阳性对照＝同一块里那句活着的口径确实在渲染——否则 not.toContain 数的是空文本。
+    expect(document.body.textContent).toContain("连不上不会入库");
+    expect(document.body.textContent).not.toContain("一期不开放");
+  });
+
+  it("选 USB 提交：body 带 transport=usb 且无 connect_type；必填提示跟着通路说人话", async () => {
+    const calls = mockBackend({ items: [] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+
+    // 阴性腿先跑：空 serial 点确定必须**不发请求**，且提示不能是「WiFi 地址必填」
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "USB机" } });
+    pickTransport("USB 线");
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(document.body.textContent).toContain("设备串号必填"));
+    expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(0);
+
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: "R58N123ABC" } });
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(1));
+    expect(jso(posts(calls, /\/api\/v1\/adb-devices$/)[0].body)).toEqual({
+      project_id: "p1", name: "USB机", serial: "R58N123ABC",
+      transport: "usb", wifi_addr: null, enabled: true, project_public: true,
+    });
   });
 });
 

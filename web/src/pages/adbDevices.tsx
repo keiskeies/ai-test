@@ -25,7 +25,7 @@
 // adb:device:read（读类动作不写库），所以「测试」按钮跟读权限走，不按「POST 即写」猜。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Checkbox, Input, Segmented, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Checkbox, Input, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -45,6 +45,7 @@ import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
+import { TRANSPORT_META, TRANSPORT_OPTIONS, type Transport } from "../adb/transports";
 
 // 本地别名沿用原形状（antd 的 Row 组件占值空间，import 改名会两头撞名）
 type Row = AdbDeviceOut;
@@ -262,32 +263,64 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
 }
 
 /**
- * 添加设备弹窗（§11.4.14：名称 + WiFi 地址 + [测试连接]，成功才允许保存）。
+ * 添加设备弹窗（§11.4.14 + 计划 §8：通路四选 + 分通路表单，验证通过才允许保存）。
  * 计划 vs 现实的形状差异（不藏）：后端**没有**「未入库 serial 的独立预验端点」——
- * /test 只认已入库的 device_id；连新串号的唯一入口就是 create 本身（先 connect+getprop
- * 验证、失败 422 且零脏行、成功才 201）。所以这里的 [测试连接] 就是「验证并添加」：
- * 失败 → 弹窗不关、adb 原话整段回显、库里没有这台设备（后端 test_create_connect_fail_is_loud_422
- * 钉过零脏行）；成功 → 真入库并刷新卡片墙。「失败绝不入库、成功才允许保存」由后端保证，
- * 界面不另造一个假的分步状态机。
+ * /test 只认已入库的 device_id；连新串号的唯一入口就是 create 本身（按 connect_plan 的
+ * 动词先验证、失败 422 且零脏行、成功才 201）。所以这里的 [测试连接并添加] 就是
+ * 「验证并添加」：失败 → 弹窗不关、adb 原话整段回显、库里没有这台设备（后端
+ * test_create_connect_fail_is_loud_422 钉过零脏行）；成功 → 真入库并刷新卡片墙。
+ * 「失败绝不入库、成功才允许保存」由后端保证，界面不另造一个假的分步状态机。
+ *
+ * D412-a 起通路（transport）是这一格唯一由人表达的意图：**人说通路，connect_type 是它的
+ * 投影**，所以提交里不再出现 connect_type（后端派生；明发矛盾组合会被 422 拒）。
+ * 「USB 直连一期不开放写入口（D14）」那句已删——USB 现在能建档，而且发的是 get-state
+ * 不是 connect（这正是 D14 当年封锁的理由不成立的原因）。
+ *
+ * 刻意**还没有**配对码输入框：`POST /adb-devices/pair` 是 D406 的端点，现在加一个
+ * 发不出去的六位码输入框就是画饼。wireless_tls 这一格走「已经在设备上配对过、手填
+ * 连接地址」这条路（Android 的无线调试面板上就写着那串 ip:port），配对动作在
+ * 页面上如实引导到 adb pair。
  */
 function AddDeviceModal({ open, pid, onClose, onCreated }: {
   open: boolean; pid: string; onClose: () => void; onCreated: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [serial, setSerial] = useState("");
+  const [transport, setTransport] = useState<Transport>("wireless_tls");
   const [pub, setPub] = useState(true);
   const [busy, setBusy] = useState(false);
   const [echo, setEcho] = useState<string | null>(null);
+  // wireless_mdns 的实例名靠发现层给（手抄 `_adb-tls-connect._tcp` 后缀是折磨且必错）。
+  const [instances, setInstances] = useState<string[] | null>(null);
+  const [loadingInstances, setLoadingInstances] = useState(false);
+
+  const meta = TRANSPORT_META[transport];
+
+  async function loadInstances(): Promise<void> {
+    setLoadingInstances(true);
+    setEcho(null);
+    try {
+      const out = await adbApi.discover(pid, true);
+      // 只列 mDNS 认到的：枚举路的 serial 是 ip:port/串号，塞进「实例名」下拉是两类东西混一格。
+      setInstances(Array.from(new Set(out.items
+        .filter((i) => i.source === "mdns" || i.source === "both")
+        .map((i) => i.serial))));
+      if (out.mdns_error) setEcho(out.mdns_error);
+    } catch (e) {
+      setInstances(null);
+      if (e instanceof ApiErr) setEcho(e.message);
+    } finally { setLoadingInstances(false); }
+  }
 
   async function submit(): Promise<void> {
     if (!name.trim()) { message.warning("设备名必填"); return; }
-    if (!serial.trim()) { message.warning("WiFi 地址必填（ip:port）"); return; }
+    if (!serial.trim()) { message.warning(meta.serialRequired); return; }
     setBusy(true);
     setEcho(null);
     try {
       await adbApi.createDevice({
         project_id: pid, name: name.trim(), serial: serial.trim(),
-        connect_type: "wifi", wifi_addr: null, enabled: true, project_public: pub,
+        transport, wifi_addr: null, enabled: true, project_public: pub,
       });
       message.success("连接验证通过，设备已入库（首帧已落）");
       setName(""); setSerial(""); setPub(true);
@@ -303,18 +336,41 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
       confirmLoading={busy} okButtonProps={{ "data-testid": "adb-device-add-ok" }}
       onCancel={() => { setEcho(null); onClose(); }} onOk={() => void submit()}>
       <Space direction="vertical" style={{ width: "100%" }} size={10}>
+        {/* **不加 block**：四枚标签的自然宽实测 126/142/112/54，block 把它们强行等分成 137
+            —— 于是 142 的「无线调试 · 自动发现」被 ellipsis 掉 9px。合计 434 < 弹窗可用 552，
+            按内容排反而宽松。这类截断 jsdom 量不出来（AGENTS.md §6：布局要在真浏览器里量）。 */}
+        <Segmented data-testid="adb-device-add-transport"
+          options={TRANSPORT_OPTIONS.map((o) => ({ label: o.label, value: o.value }))}
+          value={transport}
+          onChange={(v) => { setTransport(v as Transport); setSerial(""); setEcho(null); }} />
         <Input data-testid="adb-device-name" maxLength={200} value={name} autoFocus
           placeholder="设备名，如「Pixel6」（项目内唯一）" onChange={(e) => setName(e.target.value)} />
+        {transport === "wireless_mdns" && (
+          <Space>
+            <Button size="small" loading={loadingInstances} data-testid="adb-device-add-mdns-load"
+              onClick={() => void loadInstances()}>从这台执行机已发现的实例选</Button>
+            {instances !== null && (
+              <Typography.Text className="tp-text-sm" type="secondary"
+                data-testid="adb-device-add-mdns-count">发现 {instances.length} 个实例</Typography.Text>
+            )}
+          </Space>
+        )}
+        {instances !== null && instances.length > 0 && (
+          <Select data-testid="adb-device-add-mdns-instance" style={{ width: "100%" }}
+            placeholder="选一个 mDNS 实例名填进下面" value={undefined}
+            options={instances.map((s) => ({ label: s, value: s }))}
+            onChange={(v) => setSerial(String(v))} />
+        )}
         <Input data-testid="adb-device-add-serial" maxLength={64} value={serial}
-          placeholder="WiFi 地址 ip:port，如 192.168.1.20:5555"
+          placeholder={meta.serialPlaceholder}
           onChange={(e) => setSerial(e.target.value)} onPressEnter={() => void submit()} />
         <Space>
           <Switch data-testid="adb-device-public" checked={pub} onChange={setPub} size="small" />
           <Typography.Text className="tp-text-sm" type="secondary">项目内公开（关掉后仅自己可见）</Typography.Text>
         </Space>
-        <Typography.Text className="tp-text-sm" type="secondary">
-          保存前会真的执行 adb connect + getprop 验证；连不上不会入库，下面是 adb 的原话。
-          USB 直连一期不开放写入口（D14）。
+        <Typography.Text className="tp-text-sm" type="secondary" data-testid="adb-device-add-verify-hint">
+          {/* 每个通路各说一句真话：验证动作（§5 矩阵）与「失败绝不入库」是两件事，都得说。 */}
+          {meta.verify} 连不上不会入库，下面是 adb 的原话。
         </Typography.Text>
         {echo !== null && (
           <div data-testid="adb-device-add-echo">

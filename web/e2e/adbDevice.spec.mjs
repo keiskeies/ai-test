@@ -174,25 +174,39 @@ test("② 卡片墙三态 + 排队 #2 + 强制释放（数据直种 DB/Redis，�
   }
 });
 
-test("③ 添加弹窗的 422 原话整段回显且弹窗不关、零脏行（USB 写入口 D14 的确定性形状）", async ({ page }) => {
+test("③ 添加弹窗的 422 原话整段回显且弹窗不关、零脏行（D412-a 矛盾组合的确定性形状）", async ({ page }) => {
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t9-devices-echo");
+  // 门禁探针放**另一个项目**：阳性对照（只说 transport=usb）在有真机的机器上会真建出一行，
+  // 留在 UI 项目里就会把下面那条「UI 失败后库里零脏行」的断言污染成假红。
+  const gate = await seedProject(page, "t9-devices-echo-gate");
   await page.goto(APP + "/#/adb/devices");
   await page.getByTestId("adb-device-add").click();
   await page.getByTestId("adb-device-name").fill("USB机-" + Date.now().toString(36));
+  await page.getByTestId("adb-device-add-transport").getByText("网络 adb tcpip").click();
   await page.getByTestId("adb-device-add-serial").fill("emulator-5554");
-  // connect_type 在弹窗里固定 wifi（UI 不露 USB），这里从 API 侧钉 D14 的 422 文案，
-  // UI 侧钉「任何 422 都在弹窗里整段回显、弹窗不关、库里零脏行」这条通路。
-  const usb = await asUser(token, "post", "adb-devices", { data: {
-    project_id: projectId, name: "USB直连", serial: "emulator-5554", connect_type: "usb",
+  // D412-a 翻案 D14：USB 写入口开了，所以这里 422 的**理由**换了——不再是「一期不支持」，
+  // 而是「connect_type 由 transport 派生，明发的两列自相矛盾」。UI 不露 connect_type
+  // （它是投影，露出来就是让人去表达一件不该由人表达的事），所以从 API 侧钉这条门，
+  // details 三枚键逐字对上后端 device_services.py（派生值必须说出来，客户端才知道改哪列）。
+  const usb = await asUser(gate.token, "post", "adb-devices", { data: {
+    project_id: gate.projectId, name: "USB直连", serial: "emulator-5554", connect_type: "usb",
   } });
   expect(usb.status).toBe(422);
-  expect(JSON.stringify(usb.body)).toContain("D14");
+  expect(usb.body.code).toBe("validation_failed");
+  expect(usb.body.details).toEqual({ connect_type: "usb", transport: "tcpip", connect_type_derived: "wifi" });
+  expect(JSON.stringify(usb.body)).not.toContain("一期"); // 旧封锁口径不许还活在话里
+  // 阳性对照（同命名空间）：同一台设备只说 transport=usb 必须**过得了这一门**——否则上面
+  // 的 422 与 not.toContain("一期") 都可能是「任何请求都红」的假绿。真机不在时它会以
+  // connect_failed 红在下一步（枚举里没有这台），那同样是"门禁放行了"的证据。
+  const okUsb = await asUser(gate.token, "post", "adb-devices", { data: {
+    project_id: gate.projectId, name: "USB直连", serial: "emulator-5554", transport: "usb",
+  } });
+  expect([201, 422]).toContain(okUsb.status);
+  if (okUsb.status === 422) expect(okUsb.body.code).toBe("connect_failed");
 
-  // UI 通路：确定性 422 有两条（D14 的 USB 文案已由上面 API 侧钉过），UI 侧钉
-  // 「任何失败都在弹窗里整段回显、弹窗不关」这条通路。首台提交在有真 adb 的机器上
-  // 可能成功入库（弹窗关闭），在 CI（无 adb）必然 422（弹窗留开 + 回显）——两种终态
-  // 都等，谁先到算谁，不猜机器。
+  // UI 通路：首台提交在有真 adb 的机器上可能成功入库（弹窗关闭），在 CI（无 adb）必然
+  // 422（弹窗留开 + 回显）——两种终态都等，谁先到算谁，不猜机器。
   await page.getByTestId("adb-device-add-ok").click();
   const echo = page.getByTestId("adb-device-add-echo");
   const okBtn = page.getByTestId("adb-device-add-ok");
