@@ -11,11 +11,11 @@
 - **未知 state 归 `error` 并保留原文**（§2.2：adb 有 11 种 state，硬编码白名单一定会漏）。
   归 error 而不是 unknown：unknown 只留给「根本没读到 state」——两者病历不同。
 - **本模块只认状态串本身**。§2.3 那张完整错误原文表（配对码错、protocol fault、
-  connection refused…）归 D407 的 `shared/adb_errors.py`；这里只带上从 state 就能定性的
-  两种宿主机文本，因为它们是 `get-state` 的输出、心跳每轮都会碰到，等 D407 会让本卡的
+  connection refused…）归 D415 的 `shared/adb_errors.py`；这里只带上从 state 就能定性的
+  两种宿主机文本，因为它们是 `get-state` 的输出、心跳每轮都会碰到，等 D415 会让本卡的
   `error_kind` 出参缺一大截。
 
-契约 4：只依赖 stdlib。
+契约 4：只依赖 stdlib + `app.shared`（见下面 import `adb_errors` 处那段理由）。
 """
 from __future__ import annotations
 
@@ -23,16 +23,26 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+# 病历归属词表（§4.2 的 error_kind）：值域是 D415 合流表（`shared/adb_errors.ERROR_KINDS`，
+# 九值）的**子集**——状态读数这一侧只发得出 auth/connection/host/other 这四枚，
+# credential/permission/pairing/network/unknown 是**建连动作**的病历（D413 才有素材区分）。
+# 取引用而不是在这里再抄一份四元组：抄一份就出现「同一词表两处定义」，将来合流表加值
+# 这里必然漏。子集关系由 tests/test_d415_adb_errors.py 静态钉住。
+#
+# 为什么 import `app.shared` 不算破坏上面那句「只依赖 stdlib + 同包」：那条口径要挡的是
+# **别人反向指我**（adb_state 被心跳、执行核、服务层同时读）。同目录先例是
+# `execution/adb_probe.py` 早就 import `shared/adb_flavor.py`。这条边的方向性有实测依据：
+# `app/shared/*.py` 全树**零 `app.modules.*` import**（对 `app.core` 有依赖，但 core 在
+# 本模块下方，指不到 execution ⇒ 无环；由 `tests/test_d415_adb_errors.py` 的 AST 腿钉住，
+# 那条腿同时把 `shared/adb_errors.py` 自己钉成零 app.* —— 它是本模块唯一的 shared 依赖，
+# 它若开始 import 领域模块，环就从这里长出来）。
+# 契约 4（pyproject.toml:249）禁的也只是 `app.modules.*`。
+from app.shared.adb_errors import STATE_ERROR_KINDS as ERROR_KINDS
+from app.shared.adb_errors import classify_error
+
 # 六档词表（§4.2）：卡片着色、筛选与 `online` 派生都只看这六个值。
 AUTH_STATES = ("ready", "authorizing", "unauthorized", "connecting", "offline", "error",
                "unknown")
-
-# 病历归属词表（§4.2 的 error_kind）：`auth`=设备侧授权、`connection`=连不上/掉线、
-# `host`=**宿主机**问题（驱动/端口，与设备无关）、`other`=有错但归不了类。
-# 注意与 §4.2 那串 `credential|permission|pairing|network|host|unknown` 的关系：那几个是
-# **建连动作**的病历（D406/D407 才有素材区分 credential 与 pairing），这里只覆盖
-# **状态读数**能定性的那一截；两套词表由 D407 的 adb_errors 合流，本模块不预先发明。
-ERROR_KINDS = ("auth", "connection", "host", "other")
 
 # `last_error` 进 JSON 帧前的截断长度：原文一字不改地存会随每轮心跳把行撑大
 # （libusb 那条权限提示一行就几百字节），但排错抽屉要能看见开头——截尾不截头。
@@ -66,9 +76,9 @@ _STATE_TABLE: dict[str, tuple[str, str | None]] = {
 _HOST_MARKERS = ("no permissions (", "protocol fault (couldn't read status")
 
 # 六档 → 一句能照着做的话（§2.3 的「该给用户的话」列，逐字取自那张表）。
-# 为什么放在**这里**而不是等 D407 的 `shared/adb_errors.py`：`devices` 那一列只给状态词、
+# 为什么放在**这里**而不是等 D415 的 `shared/adb_errors.py`：`devices` 那一列只给状态词、
 # 不给错误原文，心跳抓到 `unauthorized` 时如果 last_error 留 None，卡片上就只有一个冷冰冰的
-# 「离线」——用户看不出「其实连着，只差在设备上点一下允许」。D407 合流时按 auth_state 复用
+# 「离线」——用户看不出「其实连着，只差在设备上点一下允许」。D415 合流时按 auth_state 复用
 # 这张表即可，别再手抄第二份。
 AUTH_HINTS: dict[str, str] = {
     "unauthorized": ("设备未授权：点亮屏幕，在「允许 USB 调试」上点允许；"
@@ -104,17 +114,21 @@ def clip_error(text: str | None) -> str | None:
     return one[:_ERROR_CLIP] + "…" if len(one) > _ERROR_CLIP else one
 
 
-def classify_state(raw: str | None, *, error_text: str | None = None) -> DeviceState:
+def classify_state(raw: str | None, *, error_text: str | None = None,
+                   error_kind: str | None = None) -> DeviceState:
     """把 adb 的 state 原文归成六档 + 病历；None/空 = 「没读到」= `unknown`。
 
-    `error_text` 是配套的 adb 原文（比如 get-state 的 stderr），只用来定 host 类病历；
-    全量原文分类在 D407，这里不做。
+    `error_text` 是配套的 adb 原文（比如 get-state 的 stderr），只用来定 host 类病历。
+    `error_kind` 是**兜底归属**：由调用方（`parse_get_state` 末段）从 D415 的分诊表拿到的
+    病历值，**只在本模块 marker 表全不命中时**采用——命中 marker 时以本模块为准，因为 state
+    列的文本比配套的错误原文更贴近「这台设备现在怎么了」。传 None（直接调用）时，
+    行为与 D415 之前一字不差——这条是既有 8 个调用点的兼容保证，由测试钉住。
     """
     text = (raw or "").strip()
     err = clip_error(error_text)
     if not text:
         return DeviceState(auth_state="unknown", raw_state=None, online=False,
-                           error_kind=None, last_error=err)
+                           error_kind=error_kind, last_error=err)
     hit = _STATE_TABLE.get(text)
     if hit is None:
         for marker in _HOST_MARKERS:
@@ -167,7 +181,10 @@ def parse_get_state(result: Any) -> DeviceState:
     for marker, raw in _ERROR_STATE_MARKERS:
         if marker in err:
             return classify_state(raw, error_text=err)
-    return classify_state(None, error_text=err)
+    # marker 表全不命中：这段原文本模块认不得，交给 D415 的分诊表（`shared/adb_errors.py`）
+    # 归一次病历。归不了它也给 `unknown` + 原文照抄——所以这里**不是**"看不懂就当 other"，
+    # 而是把"看不懂"如实写进帧里，排错抽屉据此展示原文而不是我们的猜测。
+    return classify_state(None, error_text=err, error_kind=classify_error(err).kind)
 
 
 # `adb devices` 的表头与噪声行：它们不是设备，混进返回值就等于凭空多一台机器。

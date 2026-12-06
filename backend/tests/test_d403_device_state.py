@@ -303,6 +303,6 @@ def test_track_read_bad_frame_tail_is_error() -> None:
 
 
 def test_track_error_text_mentions_track_devices() -> None:
-    """病历里要点名是哪条命令：排错抽屉（D407）只展示原文，读者得知道是谁在报错。"""
+    """病历里要点名是哪条命令：排错抽屉（D415）只展示原文，读者得知道是谁在报错。"""
     res = S.parse_track_read(b"0000zzzz")
     assert "track-devices" in (res.error or ""), res.error
