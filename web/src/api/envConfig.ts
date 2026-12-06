@@ -110,6 +110,74 @@ export function parseEnvTcp(config: unknown): EnvTcpOptions {
   };
 }
 
+/** D404：环境 `mqtt.connections[]` 读侧。 */
+export interface EnvMqttConnection {
+  id: string;
+  name: string;
+  host: string;
+  port: number | null;
+  username: string;
+  password_set: boolean;
+  tls: boolean;
+  tls_verify: boolean;
+  client_id: string;
+  keepalive_s: number | null;
+}
+export const MQTT_PORT_DEFAULT = 1883;
+export const MQTT_KEEPALIVE_DEFAULT = 60;
+
+/** D405：环境 `amqp.connections[]` 读侧。 */
+export interface EnvAmqpConnection {
+  id: string;
+  name: string;
+  host: string;
+  port: number | null;
+  vhost: string;
+  username: string;
+  password_set: boolean;
+  tls: boolean;
+  tls_verify: boolean;
+}
+export const AMQP_PORT_DEFAULT = 5672;
+
+export function parseEnvMqtt(config: unknown): EnvMqttConnection[] {
+  const raw = asObj(asObj(config).mqtt).connections;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const c = r as Record<string, unknown>;
+    const port = asNumOrNull(c.port);
+    const keepalive = asNumOrNull(c.keepalive_s);
+    return {
+      id: asStr(c.id), name: asStr(c.name), host: asStr(c.host),
+      port: port === null ? MQTT_PORT_DEFAULT : port,
+      username: asStr(c.username),
+      password_set: c.password_set === true,
+      tls: asBool(c.tls, false),
+      tls_verify: asBool(c.tls_verify, true),
+      client_id: asStr(c.client_id),
+      keepalive_s: keepalive === null ? MQTT_KEEPALIVE_DEFAULT : keepalive,
+    };
+  });
+}
+
+export function parseEnvAmqp(config: unknown): EnvAmqpConnection[] {
+  const raw = asObj(asObj(config).amqp).connections;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const c = r as Record<string, unknown>;
+    const port = asNumOrNull(c.port);
+    return {
+      id: asStr(c.id), name: asStr(c.name), host: asStr(c.host),
+      port: port === null ? AMQP_PORT_DEFAULT : port,
+      vhost: asStr(c.vhost) || "/",
+      username: asStr(c.username),
+      password_set: c.password_set === true,
+      tls: asBool(c.tls, false),
+      tls_verify: asBool(c.tls_verify, true),
+    };
+  });
+}
+
 /** D402：环境 `ssh.connections[]` 读侧（密文不回，只回 *_set）。 */
 export function parseEnvSsh(config: unknown): EnvSshConnection[] {
   const raw = asObj(asObj(config).ssh).connections;

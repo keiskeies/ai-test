@@ -14,7 +14,10 @@ import {
   type LayoutMap,
   type StepNode,
 } from "./stepTypes";
-import { sqlConfigProblems, sshConfigProblems, tcpConfigProblems, wsConfigProblems } from "./dataStepConfig";
+import {
+  amqpConfigProblems, mqttConfigProblems, sqlConfigProblems, sshConfigProblems,
+  tcpConfigProblems, wsConfigProblems,
+} from "./dataStepConfig";
 
 // —— §7.4 序列化协议 ——
 
@@ -597,6 +600,26 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
       if (!nonEmptyStr(c.connection)) miss.push("config.connection（环境「SSH 连接」里的 id）");
       if (!nonEmptyStr(c.command)) miss.push("config.command");
       break;
+    case "mqtt_request":
+      if (!nonEmptyStr(c.connection)) miss.push("config.connection（环境「MQTT 连接」里的 id）");
+      if (!nonEmptyStr(c.topic)) miss.push("config.topic");
+      break;
+    case "amqp_request":
+      if (!nonEmptyStr(c.connection)) miss.push("config.connection（环境「AMQP 连接」里的 id）");
+      if (c.operation === "get") {
+        if (!nonEmptyStr(c.queue)) miss.push("config.queue（get 要消费的队列名）");
+      } else if (c.operation === "publish") {
+        const declare = (c.declare && typeof c.declare === "object")
+          ? c.declare as Record<string, unknown> : {};
+        const fanout = declare.enabled === true && nonEmptyStr(c.exchange)
+          && declare.exchange_type === "fanout";
+        if (!nonEmptyStr(c.routing_key) && !fanout) {
+          miss.push("config.routing_key（默认交换机按队列名路由；fanout 可留空）");
+        }
+      } else {
+        miss.push("config.operation（publish / get）");
+      }
+      break;
     default:
       break;
   }
@@ -663,12 +686,14 @@ function valWalk(
     // D397/D400：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems/
     // _ws_problems 同尺。
     if (kind === "sql_request" || kind === "tcp_request" || kind === "ws_request"
-        || kind === "ssh_request") {
+        || kind === "ssh_request" || kind === "mqtt_request" || kind === "amqp_request") {
       const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
       const problems = kind === "sql_request" ? sqlConfigProblems(cfg)
         : kind === "tcp_request" ? tcpConfigProblems(cfg)
         : kind === "ws_request" ? wsConfigProblems(cfg)
-        : sshConfigProblems(cfg);
+        : kind === "ssh_request" ? sshConfigProblems(cfg)
+        : kind === "mqtt_request" ? mqttConfigProblems(cfg)
+        : amqpConfigProblems(cfg);
       for (const m of problems) push(v, key, "bad_node", kind + " 的 " + m, p + ".config");
     }
 

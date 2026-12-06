@@ -112,6 +112,7 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_agent_dod_cards.py": 1,
     "test_agent_metatools_cards.py": 1,
     "test_agent_metatools_read.py": 5,
+    "test_amqp_step.py": 1,
     "test_api_debug.py": 1,
     "test_api_definition.py": 1,
     "test_audit_operator_filter.py": 1,
@@ -142,6 +143,7 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_env_secret_masking.py": 1,
     "test_env_service.py": 1,
     "test_mcp_server.py": 2,
+    "test_mqtt_step.py": 1,
     "test_registry.py": 1,
     "test_rerun_step.py": 4,
     "test_scenario_run.py": 1,
@@ -169,7 +171,7 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=absent uid=synthetic wild=False": 3,
     "flag=absent uid=synthetic wild=True": 1,
     "flag=from-row/expr uid=expr wild=False": 2,
-    "flag=from-row/expr uid=real-row wild=False": 21,
+    "flag=from-row/expr uid=real-row wild=False": 23,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

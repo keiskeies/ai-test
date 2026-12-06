@@ -100,6 +100,9 @@ const ADVANCED_BODY = {
   ws: { verify_tls: true, open_timeout_ms: 5000 },
   // D402：ssh 段（空连接表也要写回，同规矩）
   ssh: { connections: [] },
+  // D404/D405：mqtt / amqp 段同规矩
+  mqtt: { connections: [] },
+  amqp: { connections: [] },
 };
 
 function res(status: number, body: unknown) {

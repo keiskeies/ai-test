@@ -154,6 +154,67 @@ describe("ProtocolRequestEditor 锚点集合（重构不变）", () => {
     });
   });
 
+  it("mqtt：锚点 = 7 个常显字段（wait.timeout_ms 是点号路径）", () => {
+    const { container } = mount("mqtt");
+    expect(ids(container)).toEqual([
+      "proto-assert-stub",
+      "proto-editor",
+      "proto-mqtt-connection",
+      "proto-mqtt-operation",
+      "proto-mqtt-payload",
+      "proto-mqtt-payload-encoding",
+      "proto-mqtt-qos",
+      "proto-mqtt-retain",
+      "proto-mqtt-topic",
+      "proto-mqtt-wait-timeout",
+    ]);
+  });
+
+  it("mqtt：qos 走 number 而不是 select——下拉会把 \"1\" 写回字符串，后端 Literal[0,1,2] 直接 422", () => {
+    const { container, onChange } = mount("mqtt", { connection: "m1", topic: "a" });
+    const qos = container.querySelector('[data-testid="proto-mqtt-qos"]') as HTMLInputElement;
+    fireEvent.change(qos, { target: { value: "2" } });
+    expect(onChange).toHaveBeenLastCalledWith({ connection: "m1", topic: "a", qos: 2 });
+  });
+
+  it("mqtt：改载荷不动 wait 嵌套（点号路径逐字段写回）", () => {
+    const { container, onChange } = mount("mqtt",
+      { connection: "m1", topic: "a", wait: { timeout_ms: 1000 } });
+    const payload = container.querySelector('[data-testid="proto-mqtt-payload"]') as HTMLTextAreaElement;
+    fireEvent.change(payload, { target: { value: "hi" } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      connection: "m1", topic: "a", wait: { timeout_ms: 1000 }, payload: "hi",
+    });
+  });
+
+  it("amqp：默认态 10 个字段；声明拓扑关闭时不画类型/绑定", () => {
+    const { container } = mount("amqp");
+    expect(ids(container)).toEqual([
+      "proto-amqp-connection",
+      "proto-amqp-content-type",
+      "proto-amqp-correlation-id",
+      "proto-amqp-declare-enabled",
+      "proto-amqp-exchange",
+      "proto-amqp-headers",
+      "proto-amqp-operation",
+      "proto-amqp-payload",
+      "proto-amqp-queue",
+      "proto-amqp-routing-key",
+      "proto-amqp-wait-timeout",
+      "proto-assert-stub",
+      "proto-editor",
+    ]);
+    cleanup();
+    const declared = mount("amqp", { declare: { enabled: true } });
+    const declaredIds = ids(declared.container);
+    expect(declaredIds).toContain("proto-amqp-declare-type");
+    // 绑定开关只在「声明了交换机」时才有意义
+    expect(declaredIds).not.toContain("proto-amqp-declare-bind");
+    cleanup();
+    const bound = mount("amqp", { exchange: "ex", declare: { enabled: true } });
+    expect(ids(bound.container)).toContain("proto-amqp-declare-bind");
+  });
+
   it("testIdPrefix 仍然整体前置（用例覆盖层与定义页共用同一套字段）", () => {
     const { container } = render(
       <ProtocolRequestEditor protocol="tcp" value={{}} onChange={() => {}} testIdPrefix="ov" />,

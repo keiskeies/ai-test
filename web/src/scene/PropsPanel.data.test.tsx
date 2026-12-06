@@ -97,8 +97,8 @@ afterEach(() => {
 });
 
 describe("D397 数据步骤", () => {
-  it("KINDS 20 种且新 kind 有标签与默认 config", () => {
-    expect(KINDS).toHaveLength(20);
+  it("KINDS 22 种且新 kind 有标签与默认 config", () => {
+    expect(KINDS).toHaveLength(22);
     expect(kindMeta("sql_request").label).toBe("SQL 请求");
     expect(kindMeta("tcp_request").label).toBe("TCP 请求");
     expect(kindMeta("ws_request").label).toBe("WebSocket 请求");
@@ -107,6 +107,11 @@ describe("D397 数据步骤", () => {
     expect((kindMeta("ws_request").defaultConfig().receive as { mode: string }).mode).toBe("first");
     expect(kindMeta("ssh_request").label).toBe("SSH 请求");
     expect((kindMeta("ssh_request").defaultConfig().pty as { enabled: boolean }).enabled).toBe(false);
+    expect(kindMeta("mqtt_request").label).toBe("MQTT 请求");
+    expect(kindMeta("amqp_request").label).toBe("AMQP 请求");
+    expect(kindMeta("mqtt_request").defaultConfig().operation).toBe("publish");
+    expect((kindMeta("amqp_request").defaultConfig().declare as { enabled: boolean }).enabled)
+      .toBe(false);
   });
 
   it("WS 收帧方式切到 count 才出现收帧数；url 非 ws:// 当场报形状问题", async () => {
@@ -117,6 +122,33 @@ describe("D397 数据步骤", () => {
     fireEvent.click(await screen.findByText("收够 N 帧"));
     await waitFor(() => expect((nodeOf("w").config?.receive as { mode: string }).mode).toBe("count"));
     expect(await screen.findByTestId("prop-ws-receive-count")).toBeTruthy();
+  });
+
+  it("MQTT 切到 subscribe_once 只改 operation；topic 带通配符在 publish 下当场报形状问题", async () => {
+    mountStep({ key: "m", kind: "mqtt_request", name: "发一条",
+      config: { ...kindMeta("mqtt_request").defaultConfig(), connection: "b1",
+        topic: "a/#" } });
+    // publish + 通配符 = 形状问题（后端同尺）
+    expect(await screen.findByText(/publish 不能含通配符/)).toBeTruthy();
+    fireEvent.mouseDown(selectSelector("prop-mqtt-operation"));
+    fireEvent.click(await screen.findByText("订阅收一条（subscribe_once）"));
+    await waitFor(() => expect(nodeOf("m").config?.operation).toBe("subscribe_once"));
+    // 切成订阅后，同一条通配符主题就不再是问题
+    await waitFor(() => expect(screen.queryByText(/publish 不能含通配符/)).toBeNull());
+  });
+
+  it("AMQP 打开「声明拓扑」才出现交换机类型；get 缺 queue 由预检拦下", async () => {
+    mountStep({ key: "a", kind: "amqp_request", name: "取一条",
+      config: { ...kindMeta("amqp_request").defaultConfig(), connection: "a1",
+        operation: "get" } });
+    expect(screen.queryByTestId("prop-amqp-declare-type")).toBeNull();
+    // 必填缺失由 validateLocal 报（PropsPanel 只报形状问题，两者分工固定）
+    expect(validateLocal(useSceneStore.getState().nodes).map((i) => i.message).join(" "))
+      .toContain("config.queue");
+    fireEvent.click(screen.getByTestId("prop-amqp-declare-enabled"));
+    await waitFor(() => expect(
+      (nodeOf("a").config?.declare as { enabled: boolean }).enabled).toBe(true));
+    expect(await screen.findByTestId("prop-amqp-declare-type")).toBeTruthy();
   });
 
   it("SQL 数据源下拉=当前环境 databases[]；选中后写 config.data_source", async () => {

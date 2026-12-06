@@ -6,6 +6,7 @@ HTTP 仍用 `schemas.RequestObject`（一行不改）；这里只新增 TCP/SQL 
 """
 from __future__ import annotations
 
+import base64
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -180,6 +181,110 @@ class SshRequest(BaseModel):
         return self
 
 
+class MqttWait(BaseModel):
+    """等消息的预算。零消息 = error（不是「通过」），文案要能区分「等到超时」与「连不上」。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+
+
+class MqttRequest(BaseModel):
+    """MQTT 请求配置。`connection` 只写**环境连接 id**（主机/口令在环境段加密，同 SSH）。
+
+    请求 JSON 会被复制到用例、导出与报告，凭据写进来即 422。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str = Field(min_length=1, max_length=64)
+    operation: Literal["publish", "subscribe_once"]
+    topic: str = Field(min_length=1, max_length=500)
+    qos: Literal[0, 1, 2] = 0
+    retain: bool = False
+    payload: str = Field(default="", max_length=10 * 1024 * 1024)
+    payload_encoding: Literal["utf-8", "hex", "base64"] = "utf-8"
+    wait: MqttWait = MqttWait()
+    assertions: list[Assertion] = []
+
+    @model_validator(mode="after")
+    def _topic_and_payload(self) -> MqttRequest:
+        if self.operation == "publish" and ("+" in self.topic or "#" in self.topic):
+            raise ValueError("publish 的 topic 不能含通配符 + / #（只有订阅允许）")
+        # 编码合法性只在「没有 ${变量}」时判：模板要等渲染后才知道内容，
+        # 这里判死会让「payload=${hex_body}」这种正常用法 422。
+        if self.payload and "${" not in self.payload and self.payload_encoding != "utf-8":
+            try:
+                if self.payload_encoding == "hex":
+                    bytes.fromhex(self.payload.strip())
+                else:
+                    base64.b64decode(self.payload, validate=True)
+            except (ValueError, TypeError) as exc:
+                raise ValueError("payload 不是合法的 " + self.payload_encoding
+                                 + "：" + str(exc)[:120]) from exc
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
+
+class AmqpWait(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+
+
+class AmqpProperties(BaseModel):
+    """消息属性（只收常用四件；headers 是 str→str 的 AMQP table 子集）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content_type: str = Field(default="text/plain", max_length=255)
+    headers: dict[str, str] = {}
+    correlation_id: str | None = Field(default=None, max_length=255)
+    reply_to: str | None = Field(default=None, max_length=255)
+
+
+class AmqpDeclare(BaseModel):
+    """拓扑声明：默认关。开着才会在 broker 上建交换机/队列并绑定。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    exchange_type: Literal["direct", "fanout", "topic", "headers"] = "direct"
+    exchange_durable: bool = True
+    queue_durable: bool = True
+    bind: bool = True
+
+
+class AmqpRequest(BaseModel):
+    """AMQP 0-9-1 请求配置。`connection` 只写环境连接 id（凭据在环境段）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str = Field(min_length=1, max_length=64)
+    operation: Literal["publish", "get"]
+    exchange: str = Field(default="", max_length=255)
+    routing_key: str = Field(default="", max_length=255)
+    queue: str = Field(default="", max_length=255)
+    declare: AmqpDeclare = AmqpDeclare()
+    payload: str = Field(default="", max_length=10 * 1024 * 1024)
+    properties: AmqpProperties = AmqpProperties()
+    wait: AmqpWait = AmqpWait()
+    assertions: list[Assertion] = []
+
+    @model_validator(mode="after")
+    def _routing_rules(self) -> AmqpRequest:
+        # 默认交换机（exchange=""）按 routing_key == 队列名路由，所以 publish 必须有
+        # routing_key；只有显式声明 fanout 交换机时，routing_key 才是无意义的。
+        fanout = self.declare.enabled and self.exchange and self.declare.exchange_type == "fanout"
+        if self.operation == "publish" and not self.routing_key and not fanout:
+            raise ValueError("publish 需要 routing_key（默认交换机按队列名路由；"
+                             "声明 fanout 交换机时可留空）")
+        if self.operation == "get" and not self.queue:
+            raise ValueError("get 需要 queue（要消费的队列名）")
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
+
 def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """按协议校验并标准化 request JSON；None = 无请求（仅 HTTP 草稿允许）。
 
@@ -198,6 +303,10 @@ def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return WsRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     if protocol == "ssh":
         return SshRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    if protocol == "mqtt":
+        return MqttRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    if protocol == "amqp":
+        return AmqpRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     raise ValueError("协议 " + protocol + " 的请求校验尚未实现")
 
 
@@ -304,6 +413,47 @@ class SshOverlay(BaseModel):
         return self
 
 
+class MqttOverlay(BaseModel):
+    """MQTT 用例覆盖层：`wait` 整对象替换（与 receive/pty 同口径），其余逐键。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str | None = Field(default=None, min_length=1, max_length=64)
+    operation: Literal["publish", "subscribe_once"] | None = None
+    topic: str | None = Field(default=None, min_length=1, max_length=500)
+    qos: Literal[0, 1, 2] | None = None
+    retain: bool | None = None
+    payload: str | None = Field(default=None, max_length=10 * 1024 * 1024)
+    payload_encoding: Literal["utf-8", "hex", "base64"] | None = None
+    wait: MqttWait | None = None
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> MqttOverlay:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
+
+class AmqpOverlay(BaseModel):
+    """AMQP 用例覆盖层：`declare` / `properties` / `wait` 整对象替换，其余逐键。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connection: str | None = Field(default=None, min_length=1, max_length=64)
+    operation: Literal["publish", "get"] | None = None
+    exchange: str | None = Field(default=None, max_length=255)
+    routing_key: str | None = Field(default=None, max_length=255)
+    queue: str | None = Field(default=None, max_length=255)
+    declare: AmqpDeclare | None = None
+    payload: str | None = Field(default=None, max_length=10 * 1024 * 1024)
+    properties: AmqpProperties | None = None
+    wait: AmqpWait | None = None
+
+    @model_validator(mode="after")
+    def _placeholders_renderable(self) -> AmqpOverlay:
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
+
 def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """用例覆盖层的按协议校验（None 透传 = 不动覆盖层，与历史口径一致）。"""
     if raw is None:
@@ -319,4 +469,8 @@ def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return WsOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     if protocol == "ssh":
         return SshOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
+    if protocol == "mqtt":
+        return MqttOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
+    if protocol == "amqp":
+        return AmqpOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     raise ValueError("协议 " + protocol + " 的用例覆盖层校验尚未实现")

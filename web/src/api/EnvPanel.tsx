@@ -16,10 +16,11 @@ import AssertionEditor from "./AssertionEditor";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { fileApi } from "./filelib";
 import {
-  DB_DEFAULT_PORTS, DB_TYPES, SSH_KNOWN_HOSTS, SSH_PORT_DEFAULT, TCP_DEFAULTS, WS_DEFAULTS,
-  parseEnvDatabases, parseEnvSsh, parseEnvTcp, parseEnvWs,
-  type DbType, type EnvDatabase, type EnvSshConnection, type EnvSshKnownHosts,
-  type EnvTcpOptions, type EnvWsOptions,
+  AMQP_PORT_DEFAULT, DB_DEFAULT_PORTS, DB_TYPES, MQTT_KEEPALIVE_DEFAULT, MQTT_PORT_DEFAULT,
+  SSH_KNOWN_HOSTS, SSH_PORT_DEFAULT, TCP_DEFAULTS, WS_DEFAULTS,
+  parseEnvAmqp, parseEnvDatabases, parseEnvMqtt, parseEnvSsh, parseEnvTcp, parseEnvWs,
+  type DbType, type EnvAmqpConnection, type EnvDatabase, type EnvMqttConnection,
+  type EnvSshConnection, type EnvSshKnownHosts, type EnvTcpOptions, type EnvWsOptions,
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
 
@@ -130,6 +131,29 @@ const blankSsh = (): DraftSsh => ({
   private_key: "", private_key_clear: false,
   passphrase: "", passphrase_clear: false,
 });
+/** D404/D405：broker 连接草稿（MQTT/AMQP 共用一套行；各自只保存自己的额外字段）。 */
+interface DraftBroker {
+  id: string;
+  name: string;
+  host: string;
+  port: number | null;
+  username: string;
+  password: string;
+  password_set: boolean;
+  password_clear: boolean;
+  tls: boolean;
+  tls_verify: boolean;
+  client_id: string;
+  keepalive_s: number | null;
+  vhost: string;
+}
+const blankBroker = (kind: "mqtt" | "amqp"): DraftBroker => ({
+  id: kind + "_" + Math.random().toString(36).slice(2, 8), name: "", host: "",
+  port: kind === "mqtt" ? MQTT_PORT_DEFAULT : AMQP_PORT_DEFAULT,
+  username: "", password: "", password_set: false, password_clear: false,
+  tls: false, tls_verify: true, client_id: "", keepalive_s: MQTT_KEEPALIVE_DEFAULT,
+  vhost: "/",
+});
 const blankDatabase = (): DraftDatabase => ({
   id: "db_" + Math.random().toString(36).slice(2, 8), name: "", type: "mysql",
   host: "", port: DB_DEFAULT_PORTS.mysql, database: "", username: "",
@@ -185,6 +209,25 @@ const buildDatabaseConfig = (rows: DraftDatabase[]): Record<string, unknown>[] =
     return row;
   });
 
+/** MQTT/AMQP 保存：只写本协议认识的键（后端按段做未知键 422，不能把 vhost 写进 mqtt）。 */
+const buildBrokerConfig = (rows: DraftBroker[], kind: "mqtt" | "amqp"): Record<string, unknown>[] =>
+  rows.map((r) => {
+    const row: Record<string, unknown> = {
+      id: r.id.trim(), name: r.name.trim(), host: r.host.trim(),
+      username: r.username.trim(), tls: r.tls, tls_verify: r.tls_verify,
+    };
+    if (r.port) row.port = r.port;
+    if (kind === "mqtt") {
+      if (r.client_id.trim()) row.client_id = r.client_id.trim();
+      if (r.keepalive_s) row.keepalive_s = r.keepalive_s;
+    } else {
+      row.vhost = r.vhost.trim() || "/";
+    }
+    const pwd = keepSecret(r.password, r.password_clear);
+    if (pwd !== undefined) row.password = pwd;
+    return row;
+  });
+
 const buildSshConfig = (rows: DraftSsh[]): Record<string, unknown>[] =>
   rows.map((r) => {
     const row: Record<string, unknown> = {
@@ -222,6 +265,8 @@ interface DraftEnv {
   tcp: EnvTcpOptions;
   ws: EnvWsOptions;
   ssh: DraftSsh[];
+  mqtt: DraftBroker[];
+  amqp: DraftBroker[];
   http: DraftHttp;
   fake_error: DraftFakeError;
   scripts: { setup: DraftScript; teardown: DraftScript };
@@ -263,7 +308,7 @@ const blankEnv = (position: number): DraftEnv => ({
   domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
   auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
   certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
-  ws: { ...WS_DEFAULTS }, ssh: [],
+  ws: { ...WS_DEFAULTS }, ssh: [], mqtt: [], amqp: [],
   http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
   scripts: { setup: blankScript(), teardown: blankScript() },
 });
@@ -342,6 +387,13 @@ const draftFrom = (e: EnvRow): DraftEnv => {
       ...c, password: "", password_clear: false,
       private_key: "", private_key_clear: false,
       passphrase: "", passphrase_clear: false,
+    })),
+    mqtt: parseEnvMqtt(cfg).map((c: EnvMqttConnection) => ({
+      ...c, password: "", password_clear: false, vhost: "/",
+    })),
+    amqp: parseEnvAmqp(cfg).map((c: EnvAmqpConnection) => ({
+      ...c, password: "", password_clear: false,
+      client_id: "", keepalive_s: MQTT_KEEPALIVE_DEFAULT,
     })),
     http: {
       follow_redirects: asBool(http.follow_redirects, HTTP_DEFAULTS.follow_redirects),
@@ -586,6 +638,8 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         tcp: { ...draft.tcp },
         ws: { ...draft.ws },
         ssh: { connections: buildSshConfig(draft.ssh) },
+        mqtt: { connections: buildBrokerConfig(draft.mqtt, "mqtt") },
+        amqp: { connections: buildBrokerConfig(draft.amqp, "amqp") },
         http: { ...draft.http },
         fake_error: { ...draft.fake_error },
         scripts: {
@@ -843,6 +897,14 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     { key: "ssh", label: `SSH 连接（${draft.ssh.length}）`, children: (
                       <SshTab rows={draft.ssh}
                         onChange={(v) => setDraft({ ...draft, ssh: v })} />
+                    ) },
+                    { key: "mqtt", label: `MQTT 连接（${draft.mqtt.length}）`, children: (
+                      <BrokerTab kind="mqtt" rows={draft.mqtt}
+                        onChange={(v) => setDraft({ ...draft, mqtt: v })} />
+                    ) },
+                    { key: "amqp", label: `AMQP 连接（${draft.amqp.length}）`, children: (
+                      <BrokerTab kind="amqp" rows={draft.amqp}
+                        onChange={(v) => setDraft({ ...draft, amqp: v })} />
                     ) },
                     { key: "http", label: "HTTP 配置", children: (
                       <HttpTab value={draft.http} onChange={(v) => setDraft({ ...draft, http: v })} />
@@ -1343,6 +1405,95 @@ function DatabasesTab({ rows, onChange }: {
       <Typography.Text type="secondary" className="tp-text-sm">
         SQL 场景步骤按「数据源 ID」引用；密码加密落库，GET 只回「已设置」。SQL Server 需部署机
         安装 ODBC Driver 18，Oracle 走 thin 模式（无需客户端）。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+/** D404/D405：MQTT / AMQP 连接表。两个协议的行长得几乎一样，差在「多一个字段」。 */
+function BrokerTab({ kind, rows, onChange }: {
+  kind: "mqtt" | "amqp";
+  rows: DraftBroker[];
+  onChange: (rows: DraftBroker[]) => void;
+}) {
+  const write = (i: number, patch: Partial<DraftBroker>) =>
+    onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const label = kind === "mqtt" ? "MQTT" : "AMQP";
+  const defaultPort = kind === "mqtt" ? MQTT_PORT_DEFAULT : AMQP_PORT_DEFAULT;
+  return (
+    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+      {rows.map((r, i) => (
+        <div key={r.id} data-testid={`env-${kind}-row-${i}`}
+          style={{ borderBottom: "1px solid var(--tp-border, #f0f0f0)", paddingBottom: 8 }}>
+          <Space wrap size={8}>
+            <Tooltip title="连接 ID：接口/步骤按它引用，创建后不建议修改">
+              <Input size="small" style={{ width: 120 }} value={r.id} readOnly />
+            </Tooltip>
+            <Input size="small" style={{ width: 120 }} placeholder="名称"
+              data-testid={`env-${kind}-name-${i}`} value={r.name}
+              onChange={(e) => write(i, { name: e.target.value })} />
+            <Input size="small" style={{ width: 160 }} placeholder="主机"
+              data-testid={`env-${kind}-host-${i}`} value={r.host}
+              onChange={(e) => write(i, { host: e.target.value })} />
+            <InputNumber size="small" style={{ width: 92 }} min={1} max={65535}
+              placeholder={String(defaultPort)} data-testid={`env-${kind}-port-${i}`}
+              value={r.port}
+              onChange={(v) => write(i, { port: v == null ? null : Number(v) })} />
+            <Input size="small" style={{ width: 110 }} placeholder="用户名"
+              data-testid={`env-${kind}-username-${i}`} value={r.username}
+              onChange={(e) => write(i, { username: e.target.value })} />
+            {kind === "mqtt" ? (
+              <Input size="small" style={{ width: 120 }} placeholder="client_id（可空）"
+                data-testid={`env-mqtt-client-id-${i}`} value={r.client_id}
+                onChange={(e) => write(i, { client_id: e.target.value })} />
+            ) : (
+              <Input size="small" style={{ width: 110 }} placeholder="vhost"
+                data-testid={`env-amqp-vhost-${i}`} value={r.vhost}
+                onChange={(e) => write(i, { vhost: e.target.value })} />
+            )}
+            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+              data-testid={`env-${kind}-del-${i}`}
+              onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+          </Space>
+          <Space wrap size={8} style={{ marginTop: 8 }}>
+            <Input.Password size="small" style={{ width: 180 }}
+              placeholder={r.password_set ? "口令已设置，留空保留" : "口令（可空 = 匿名）"}
+              data-testid={`env-${kind}-password-${i}`} value={r.password}
+              onChange={(e) => write(i, { password: e.target.value, password_clear: false })} />
+            {r.password_set && (
+              <Button size="small" type="text" data-testid={`env-${kind}-password-clear-${i}`}
+                onClick={() => write(i, { password: "", password_clear: true })}>清除口令</Button>
+            )}
+            <Space size={4}>
+              <Switch size="small" checked={r.tls} data-testid={`env-${kind}-tls-${i}`}
+                onChange={(v) => write(i, { tls: v })} />
+              <Typography.Text className="tp-text-sm">TLS</Typography.Text>
+            </Space>
+            {r.tls && (
+              <Space size={4}>
+                <Switch size="small" checked={r.tls_verify}
+                  data-testid={`env-${kind}-tls-verify-${i}`}
+                  onChange={(v) => write(i, { tls_verify: v })} />
+                <Typography.Text className="tp-text-sm">校验证书</Typography.Text>
+              </Space>
+            )}
+            {kind === "mqtt" && (
+              <InputNumber size="small" style={{ width: 130 }} min={1} max={3600}
+                placeholder="keepalive(s)" data-testid={`env-mqtt-keepalive-${i}`}
+                value={r.keepalive_s}
+                onChange={(v) => write(i, { keepalive_s: v == null ? null : Number(v) })} />
+            )}
+          </Space>
+        </div>
+      ))}
+      <Button size="small" type="dashed" block icon={<PlusOutlined />}
+        data-testid={`env-${kind}-add`} disabled={rows.length >= 50}
+        onClick={() => onChange([...rows, blankBroker(kind)])}>
+        添加 {label} 连接（最多 50 条）
+      </Button>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        接口与场景步骤只写「连接 ID」，地址与口令留在环境里。口令加密落库，GET 只回「已设置」；
+        留空即保留旧值，点「清除」才是删。关掉「校验证书」等于不校验 TLS 证书，报告里会留证。
       </Typography.Text>
     </Space>
   );

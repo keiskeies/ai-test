@@ -44,6 +44,11 @@ dependencies = [
   "websockets>=13",
   # D402 SSH 协议执行（shared/ssh_exec.py）。import 惰性：没装它后端照常启动。
   "asyncssh>=2.14",
+  # D404/D405 消息中间件：MQTT（aiomqtt）/ AMQP 0-9-1（aio-pika），import 惰性。
+  "aiomqtt>=2.0",
+  "aio-pika>=9.4",
+  # D404 测试靶子：纯 Python MQTT broker（只 tests 用；要求 websockets<16）。
+  "amqtt>=0.11",
   # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 惰性（shared/sql_exec.py）。
   # SQL Server 走 mssql+aioodbc，另需系统 ODBC Driver 18 for SQL Server。
   "asyncpg>=0.29",

@@ -82,6 +82,8 @@ class ExecutionContext:
         tcp: Mapping[str, Any] | None = None,
         ws: Mapping[str, Any] | None = None,
         ssh: Mapping[str, Any] | None = None,
+        mqtt: Mapping[str, Any] | None = None,
+        amqp: Mapping[str, Any] | None = None,
     ) -> None:
         self.db = db
         self.bus = bus
@@ -108,6 +110,9 @@ class ExecutionContext:
         self.ws: dict[str, Any] = dict(ws or {})
         # D402：SSH 连接段（env_resolve 已解密；只在执行链路里存在）。
         self.ssh: dict[str, Any] = dict(ssh or {})
+        # D404/D405：MQTT / AMQP 连接段（同上，口令已解密）。
+        self.mqtt: dict[str, Any] = dict(mqtt or {})
+        self.amqp: dict[str, Any] = dict(amqp or {})
         # TCP 连接复用缓存（env.tcp.re_use_connection 时由 tcp_exec 读写；run 结束关闭）。
         self.tcp_cache: dict[tuple[str, int], Any] = {}
         # 证书材料（env_resolve 已规范化为 PEM）：有 cert/ca 才建 SSLContext；构建失败不抛穿

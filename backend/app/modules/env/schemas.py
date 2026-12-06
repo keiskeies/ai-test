@@ -128,6 +128,9 @@ class EnvResolveOut(BaseModel):
     ws: dict[str, Any] = {}
     # D402：SSH 连接（执行侧已解密，含口令/私钥明文，仅供执行链路）。
     ssh: dict[str, Any] = {}
+    # D404/D405：MQTT / AMQP 连接（执行侧已解密，含口令明文，仅供执行链路）。
+    mqtt: dict[str, Any] = {}
+    amqp: dict[str, Any] = {}
 
 
 class EnvOut(BaseModel):

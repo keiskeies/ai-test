@@ -746,6 +746,50 @@ async def h_ssh_request(node: Mapping, ctx: ExecutionContext, *, run_children,
                             fake=False, error_prefix=None)
 
 
+async def h_mqtt_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                         in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """MQTT 步骤：按环境连接 id 建连 → publish 或 subscribe_once → 统一判定口。
+
+    与 ssh/ws 同一分工：校验与执行都交给 `run_protocol("mqtt", …)`；本函数只把 MissingVar
+    折成步骤 error、把结论交给 _finalize_result。凭据在环境段（已解密），快照里只有
+    连接 id 与 topic，报告不会带出口令。
+    """
+    key = _key_of(node)
+    cfg = _cfg(node)
+    conn_raw = cfg.get("connection")
+    if not isinstance(conn_raw, str) or not conn_raw.strip():
+        msg = "MQTT 步骤缺少连接：请在步骤配置里选择环境中的 MQTT 连接"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        result = await run_protocol("mqtt", dict(cfg), variables=ctx.vars,
+                                    mqtt_options=ctx.mqtt)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    return _finalize_result(ctx, key, result, subject="MQTT " + str(cfg.get("topic") or ""),
+                            fake=False, error_prefix=None)
+
+
+async def h_amqp_request(node: Mapping, ctx: ExecutionContext, *, run_children,
+                         in_loop: bool = False, run_lists: Mapping | None = None) -> StepOutcome:
+    """AMQP 步骤：按环境连接 id 建连 → publish 或 get → 统一判定口（同 MQTT）。"""
+    key = _key_of(node)
+    cfg = _cfg(node)
+    conn_raw = cfg.get("connection")
+    if not isinstance(conn_raw, str) or not conn_raw.strip():
+        msg = "AMQP 步骤缺少连接：请在步骤配置里选择环境中的 AMQP 连接"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    try:
+        result = await run_protocol("amqp", dict(cfg), variables=ctx.vars,
+                                    amqp_options=ctx.amqp)
+    except MissingVar as e:
+        msg = "缺少变量：${" + e.name + "}"
+        return StepOutcome("error", msg, _detail(ctx, key=key, error=msg))
+    target = str(cfg.get("queue") or cfg.get("routing_key") or "")
+    return _finalize_result(ctx, key, result, subject="AMQP " + target,
+                            fake=False, error_prefix=None)
+
+
 async def _resolve_case(ctx: ExecutionContext, case_id: str) -> dict:
     """经注册表取「用例有效请求」（R44：引擎不 import 接口领域模块，也不复用 api_debug）。
 
@@ -823,7 +867,8 @@ async def h_api_case(node: Mapping, ctx: ExecutionContext, *, run_children,
         try:
             result = await run_protocol(protocol, req, variables=ctx.vars,
                                         databases=ctx.databases, tcp_options=ctx.tcp,
-                                        ws_options=ctx.ws, ssh_options=ctx.ssh)
+                                        ws_options=ctx.ws, ssh_options=ctx.ssh,
+                                        mqtt_options=ctx.mqtt, amqp_options=ctx.amqp)
         except MissingVar as e:
             msg = "缺少变量：${" + e.name + "}"
             return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg))
@@ -1766,9 +1811,11 @@ HANDLERS: dict = {
     "tcp_request": h_tcp_request,
     "ws_request": h_ws_request,
     "ssh_request": h_ssh_request,
+    "mqtt_request": h_mqtt_request,
+    "amqp_request": h_amqp_request,
 }
-# 20/20 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
-# scenario + D397 的 sql_request/tcp_request + D400 的 ws_request + D402 的 ssh_request）。
+# 22/22 个 kind 全部注册（1B 的 13 个 + 1C 的 ui_case + 1D T8 的 adb_case + D338 的
+# scenario + D397 的 sql/tcp + D400 的 ws + D402 的 ssh + D404/D405 的 mqtt/amqp）。
 # PENDING_KINDS 清空但 dispatch 的闸保留——它是未来批次「未注册 kind 说清几期开放」的机制。
 
 

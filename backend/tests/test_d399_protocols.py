@@ -61,9 +61,10 @@ async def test_protocols_service_lists_all(client, make_user) -> None:
         "http", "tcp", "sql", "dubbo", "websocket", "mqtt", "amqp", "ssh"]
     enabled = {x["value"]: x["enabled"] for x in body["items"]}
     assert enabled["http"] and enabled["tcp"] and enabled["sql"]
-    # D400/D402：WebSocket、SSH 已上线；其余三个仍是置灰占位（翻开关必须同步改这条）
-    assert enabled["websocket"] and enabled["ssh"]
-    assert not enabled["dubbo"] and not enabled["mqtt"] and not enabled["amqp"]
+    # D400/D402/D404/D405：WebSocket、SSH、MQTT、AMQP 已上线；只剩 Dubbo 是置灰占位
+    # （翻开关必须同步改这条）
+    assert enabled["websocket"] and enabled["ssh"] and enabled["mqtt"] and enabled["amqp"]
+    assert not enabled["dubbo"]
     assert body["batch"] == "D399"
 
 

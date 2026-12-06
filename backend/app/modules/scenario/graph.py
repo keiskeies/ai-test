@@ -15,6 +15,8 @@ import re
 from collections.abc import Callable, Iterator
 from typing import Any, TypeGuard
 
+from app.shared.amqp_exec import AMQP_EXCHANGE_TYPES, AMQP_OPERATIONS
+from app.shared.mqtt_exec import MQTT_OPERATIONS
 from app.shared.pairs import pair_problems
 from app.shared.tcp_exec import ENCODINGS, READ_MODES
 from app.shared.ws_exec import RECEIVE_MODES as WS_RECEIVE_MODES
@@ -23,6 +25,7 @@ KINDS = frozenset({
     "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
     "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
     "sql_request", "tcp_request", "ws_request", "ssh_request",
+    "mqtt_request", "amqp_request",
 })
 # D338：scenario 是「叶子形状的容器」——它不占 CONTAINER_KINDS（children 照样非法，
 # 子步骤在子场景自己的图里），但它的执行深度、步骤键、展开量都要跨图才算得清，
@@ -199,6 +202,82 @@ def _ws_problems(cfg: dict) -> list[str]:
     return out
 
 
+def _wait_problems(wait: Any) -> list[str]:
+    """wait 段（MQTT/AMQP 同形）：只判 timeout_ms 是否正整数。"""
+    if wait is None:
+        return []
+    if not isinstance(wait, dict):
+        return ["config.wait 必须是对象（timeout_ms）"]
+    if "timeout_ms" in wait and not (_is_int(wait["timeout_ms"]) and wait["timeout_ms"] > 0):
+        return ["config.wait.timeout_ms 必须是正整数，收到 " + repr(wait["timeout_ms"])]
+    return []
+
+
+def _mqtt_problems(cfg: dict) -> list[str]:
+    """mqtt_request 的形状问题（必填之外）；词表直接取 shared.mqtt_exec，避免两份手抄漂移。"""
+    out: list[str] = []
+    operation = cfg.get("operation")
+    if operation is not None and operation not in MQTT_OPERATIONS:
+        out.append("config.operation 不支持：" + repr(operation)
+                   + "（可选：" + " / ".join(MQTT_OPERATIONS) + "）")
+    topic = cfg.get("topic")
+    if _text(topic) and operation == "publish" and ("+" in str(topic) or "#" in str(topic)):
+        out.append("config.topic：publish 不能含通配符 + / #（只有订阅允许）")
+    if "qos" in cfg and not (_is_int(cfg["qos"]) and 0 <= cfg["qos"] <= 2):
+        out.append("config.qos 只能是 0 / 1 / 2，收到 " + repr(cfg["qos"]))
+    if "retain" in cfg and not isinstance(cfg["retain"], bool):
+        out.append("config.retain 必须是布尔值")
+    if "payload" in cfg and not isinstance(cfg["payload"], str):
+        out.append("config.payload 必须是字符串")
+    encoding = cfg.get("payload_encoding", "utf-8")
+    if encoding not in ENCODINGS:
+        out.append("config.payload_encoding 不支持：" + repr(encoding)
+                   + "（可选：" + " / ".join(ENCODINGS) + "）")
+    out.extend(_wait_problems(cfg.get("wait")))
+    if "assertions" in cfg and not isinstance(cfg["assertions"], list):
+        out.append("config.assertions 必须是数组")
+    return out
+
+
+def _amqp_problems(cfg: dict) -> list[str]:
+    """amqp_request 的形状问题：declare/properties 的对象形状与词表、wait、文本字段类型。"""
+    out: list[str] = []
+    operation = cfg.get("operation")
+    if operation is not None and operation not in AMQP_OPERATIONS:
+        out.append("config.operation 不支持：" + repr(operation)
+                   + "（可选：" + " / ".join(AMQP_OPERATIONS) + "）")
+    for key in ("exchange", "routing_key", "queue", "payload"):
+        if key in cfg and not isinstance(cfg[key], str):
+            out.append("config." + key + " 必须是字符串")
+    declare = cfg.get("declare")
+    if declare is not None and not isinstance(declare, dict):
+        out.append("config.declare 必须是对象（enabled / exchange_type / …）")
+    elif isinstance(declare, dict):
+        if "enabled" in declare and not isinstance(declare["enabled"], bool):
+            out.append("config.declare.enabled 必须是布尔值")
+        ex_type = declare.get("exchange_type")
+        if ex_type is not None and ex_type not in AMQP_EXCHANGE_TYPES:
+            out.append("config.declare.exchange_type 不支持：" + repr(ex_type)
+                       + "（可选：" + " / ".join(AMQP_EXCHANGE_TYPES) + "）")
+        for key in ("exchange_durable", "queue_durable", "bind"):
+            if key in declare and not isinstance(declare[key], bool):
+                out.append("config.declare." + key + " 必须是布尔值")
+    props = cfg.get("properties")
+    if props is not None and not isinstance(props, dict):
+        out.append("config.properties 必须是对象（content_type / headers / …）")
+    elif isinstance(props, dict):
+        headers = props.get("headers")
+        if headers is not None and not isinstance(headers, dict):
+            out.append("config.properties.headers 必须是对象（名→值）")
+        elif isinstance(headers, dict) and any(
+                not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()):
+            out.append("config.properties.headers 的键和值都必须是字符串")
+    out.extend(_wait_problems(cfg.get("wait")))
+    if "assertions" in cfg and not isinstance(cfg["assertions"], list):
+        out.append("config.assertions 必须是数组")
+    return out
+
+
 def _ssh_problems(cfg: dict) -> list[str]:
     """ssh_request 的形状问题（必填之外）：pty 词表与数值、超时、read_until 类型。"""
     out: list[str] = []
@@ -291,6 +370,27 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
             miss.append("config.connection（环境「SSH 连接」里的 id）")
         if not _text(cfg.get("command")):
             miss.append("config.command")
+    elif kind == "mqtt_request":
+        if not _text(cfg.get("connection")):
+            miss.append("config.connection（环境「MQTT 连接」里的 id）")
+        if not _text(cfg.get("topic")):
+            miss.append("config.topic")
+    elif kind == "amqp_request":
+        if not _text(cfg.get("connection")):
+            miss.append("config.connection（环境「AMQP 连接」里的 id）")
+        operation = cfg.get("operation")
+        declare = cfg.get("declare")
+        fanout = (isinstance(declare, dict) and declare.get("enabled") is True
+                  and _text(cfg.get("exchange"))
+                  and declare.get("exchange_type") == "fanout")
+        if operation == "get":
+            if not _text(cfg.get("queue")):
+                miss.append("config.queue（get 要消费的队列名）")
+        elif operation == "publish":
+            if not _text(cfg.get("routing_key")) and not fanout:
+                miss.append("config.routing_key（默认交换机按队列名路由；fanout 可留空）")
+        else:
+            miss.append("config.operation（publish / get）")
     return miss
 
 
@@ -392,6 +492,12 @@ def _walk(nodes: list, path: str, parent_key: str | None, depth: int, factor: in
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
         elif kind == "ssh_request":
             for m in _ssh_problems(cfg):
+                st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
+        elif kind == "mqtt_request":
+            for m in _mqtt_problems(cfg):
+                st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
+        elif kind == "amqp_request":
+            for m in _amqp_problems(cfg):
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
 
         if kind not in CONTAINER_KINDS:

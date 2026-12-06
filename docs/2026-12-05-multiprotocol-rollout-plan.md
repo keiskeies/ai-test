@@ -292,61 +292,94 @@ class SshRequest(BaseModel):                # extra=forbid
 
 ### 4.2 批次 C：MQTT + AMQP（同批）
 
-**依赖**：`aiomqtt>=2.0`、`aio-pika>=9.4`。
+**依赖**：`aiomqtt>=2.0`、`aio-pika>=9.4`（均惰性 import）；测试用 `amqtt>=0.11`（纯 Python
+MQTT broker）+ 真实 RabbitMQ（AMQP 没有纯 Python broker）。
 
 两者骨架同形，**共享一个内部模块** `shared/broker_common.py`：
 
 ```python
-async def wait_first_message(queue: asyncio.Queue, timeout_ms: int, what: str) -> Any
-# 超时抛 BrokerTimeoutError("等待 N ms 未收到 …")，统一零消息口径
+async def wait_first(stream, timeout_ms: int, what: str) -> Any
+# 超时抛 BrokerExecError("等待 N ms 未收到 …：连接与订阅都已建立，但没有消息到达（…）")
+# —— 与「连不上」分成两句话，排查方向完全不同
+```
+
+**实施修正（相对初稿）**：`connection` 从**内联对象**改成**环境连接 id**（同 SQL 的
+`data_source`、SSH 的 `connection`）。理由是同一件事：请求 JSON 会被复制到用例、导出与报告，
+而 MQTT/AMQP 的连接都带口令。于是环境新增两段：
+
+```json
+{"mqtt": {"connections": [{"id","name","host","port":1883,"username",
+                           "password"|"password_enc","tls","tls_verify",
+                           "client_id","keepalive_s"}]},
+ "amqp": {"connections": [{"id","name","host","port":5672,"vhost","username",
+                           "password"|"password_enc","tls","tls_verify"}]}}
 ```
 
 **MQTT 字段**（已登记键）：
 
 ```python
-connection: {host, port=1883, username, password, tls: bool, client_id, keepalive_s}
-operation: Literal["publish", "subscribe_once"]
-topic: str
-qos: Literal[0, 1, 2] = 0
-retain: bool = False
-payload: str = ""
-payload_encoding: Literal["utf-8", "hex", "base64"] = "utf-8"   # 复用 tcp_exec.encode_payload
-wait: {timeout_ms: 5000}
+class MqttWait(BaseModel):                  # extra=forbid
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+
+class MqttRequest(BaseModel):               # extra=forbid
+    connection: str = Field(min_length=1, max_length=64)   # env.mqtt.connections[].id
+    operation: Literal["publish", "subscribe_once"]
+    topic: str = Field(min_length=1, max_length=500)       # publish 不许带 + / #
+    qos: Literal[0, 1, 2] = 0
+    retain: bool = False
+    payload: str = ""
+    payload_encoding: Literal["utf-8", "hex", "base64"] = "utf-8"
+    wait: MqttWait = MqttWait()
+    assertions: list[Assertion] = []
 ```
 
 **AMQP 字段**（已登记键）：
 
 ```python
-connection: {host, port=5672, vhost="/", username, password, tls: bool}
-operation: Literal["publish", "get"]
-exchange: str = ""; routing_key: str = ""; queue: str = ""
-declare: {exchange_type, exchange_durable, queue_durable, bind}
-payload: str = ""; properties: {content_type, headers, correlation_id, reply_to}
-wait: {timeout_ms: 5000}
+class AmqpDeclare(BaseModel):               # enabled 默认 False：不去动别人的 broker 拓扑
+    enabled: bool = False
+    exchange_type: Literal["direct", "fanout", "topic", "headers"] = "direct"
+    exchange_durable: bool = True
+    queue_durable: bool = True
+    bind: bool = True
+
+class AmqpProperties(BaseModel):
+    content_type: str = "text/plain"
+    headers: dict[str, str] = {}
+    correlation_id: str | None = None
+    reply_to: str | None = None
+
+class AmqpRequest(BaseModel):               # extra=forbid
+    connection: str                         # env.amqp.connections[].id
+    operation: Literal["publish", "get"]
+    exchange: str = ""; routing_key: str = ""; queue: str = ""
+    declare: AmqpDeclare = AmqpDeclare()
+    payload: str = ""                       # 本批只发 UTF-8 文本（见下）
+    properties: AmqpProperties = AmqpProperties()
+    wait: AmqpWait = AmqpWait()
+    assertions: list[Assertion] = []
 ```
 
-**ResponseView**：`status=200`（publish ack / get 成功）；`body_text` = 收到的那条消息（publish 无等待时为空串）；`headers` 带 `x-mqtt-topic`/`x-mqtt-qos` 或 `x-amqp-queue`/`x-amqp-message-count`。
+**ResponseView**：`status=200`；MQTT 的 `body_text` = 收到的那条消息（publish 为空串），
+headers 带 `x-mqtt-broker/-operation/-topic/-qos/-retain/-payload-encoding/-payload-bytes`；
+AMQP 带 `x-amqp-broker/-operation/-exchange/-routing-key/-queue/-message-count/...`。
 
-**风险（本批最大）**：消息可能永不到达。口径必须是「超时 = error，不是 pass」，并且错误文案要说清是「等到超时」而不是「连接失败」——两者排查方向完全不同。测试用本地 broker：MQTT 用 `amqtt`（纯 Python broker）或 docker `eclipse-mosquitto`；AMQP 用 docker `rabbitmq:3`，CI 里用 `pytest.mark.skipif` 按环境变量跳过，**不允许假 mock 通过**。
+**几个落地时才定下来的口径**：
 
-### 4.3 批次 D：Dubbo（先 spike，后立项）
+1. **qos 在前端用 number 而不是 select**：后端是 `Literal[0,1,2]`，下拉写回的是字符串 `"1"`，
+   落库前就 422。数字输入框是唯一不会说谎的控件。
+2. **AMQP 的 `payload` 只发 UTF-8**：`payload_encoding` 不在 AMQP 已登记键里。加键是独立一刀，
+   本批宁可窄一点，也不偷偷往覆盖键集合里塞东西。
+3. **`get` 的轮询必须自己 sleep**：`Queue.get(fail=False)` 在队列空时**立刻**回 None（broker 回
+   GetEmpty，不是等超时），不 sleep 会把整个等待预算变成 RPC 空转。单轮 timeout 压到 1s，
+   broker 卡住时还能在预算内重试。
+4. **`declare` 默认关**：测试工具不该悄悄在别人的生产 broker 上创建 durable 队列。
 
-**依赖**：`hessian2`（序列化）+ 自写 Dubbo 协议帧（16 字节头：magic `0xdabb`、flag、status、request id、body length）。
-
-**范围收紧**：
-- 只做 `registry: {type: "direct", host, port}` —— **直连**，不做 zookeeper/nacos；
-- 只做 `serialization: "hessian2"`，不做 fastjson/protobuf；
-- 只做**泛化调用** `$invoke`：`args = [interface, method, parameter_types, args]`。
-
-**spike 的验收标准（不满足则不立项）**：
-1. 能连上一个真实 Java Dubbo 服务（`192.168.1.5` 上需新起一个 demo provider，**不属于现有靶子应用**）；
-2. 调通一个 `String echo(String)` 与一个带对象参数的方法；
-3. 拿到返回值的 JSON 投影，能被 `json_path_equals` 断言；
-4. 服务端异常（返回 status ≠ OK）能区分成 `error` 而不是 `pass`。
-
-**若 spike 失败**：结论写成「Python 侧无可靠客户端，建议改由 Java 侧边车（sidecar）代理」，不在本平台内硬啃 hessian2 全类型映射。
-
-**ResponseView**：`status=200`（返回码 OK）、`body_text` = 结果 JSON、`headers` 带 `x-dubbo-status`、`x-dubbo-attachments`。
+**风险（本批最大）**：消息可能永不到达。口径是「超时 = error，不是 pass」，且错误文案必须
+说清是「等到超时」而不是「连接失败」。测试用真 broker：MQTT 用 `amqtt` 在**独立线程 + Selector
+事件循环**里起（Windows 的 Proactor 不支持 `add_reader`，而同进程换全局 policy 会污染 adb/ui
+那些要 Proactor 的测试）；AMQP 用真实 RabbitMQ，连不上就**显式 skip** 并写明起法，不允许假 mock
+通过。
 
 ---
 
@@ -566,3 +599,39 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 - 私钥只支持整段文本（OpenSSH/PEM），不支持「从文件选择」——那要接文件库 blob，属另一刀；
 - 会话不做复用（与 WS 同理：SSH 会话状态跨步骤会互相污染）；
 - 大输出不设上限（`max_bytes` 不在已登记键里），要限得先加键再谈。
+
+### 11.5 批 C（MQTT + AMQP，D404/D405）——已落地
+
+| 层 | 落点 | 备注 |
+|---|---|---|
+| 依赖 | `aiomqtt>=2.0` / `aio-pika>=9.4`（运行）、`amqtt>=0.11`（测试靶子） | 全惰性 import；amqtt 把 websockets 钉在 <16，实测 15.0.1 下 WS 13 例仍全绿 |
+| 公共件 | `shared/broker_common.py`（`BrokerExecError` / `wait_first` / `ssl_context` / `broker_target`） | 两个协议的超时口径逐字相同 |
+| 执行器 | `shared/mqtt_exec.py`、`shared/amqp_exec.py` | publish / subscribe_once、publish / get |
+| 请求模型 | `protocol_schemas` `MqttRequest`/`MqttWait`/`MqttOverlay`、`AmqpRequest`/`AmqpDeclare`/`AmqpProperties`/`AmqpWait`/`AmqpOverlay` | 均 `extra="forbid"`；凭据键写进来即 422 |
+| 执行核 | `execution/protocols.py` `_run_mqtt` / `_run_amqp` + `mqtt_options` / `amqp_options` | 成功恒 `status=200`，真实信息进 `x-mqtt-*` / `x-amqp-*` |
+| 环境段 | `advanced_config`：`_seal_conns`（通用，ssh/mqtt/amqp 共用）、`_validate_broker_conns`、`resolve_mqtt`/`resolve_amqp`、sanitize 三段统一 | 口令走既有 `enc_key`/`dec_key` |
+| 场景 | `graph.py`（KINDS 22、必填、`_mqtt_problems`/`_amqp_problems`）、`h_mqtt_request`/`h_amqp_request`、`context`/`runner` | 两个 kind 都复用 `run_protocol` |
+| 前端 | 编辑器 mqtt/amqp 字段组；环境面板「MQTT 连接 / AMQP 连接」Tab；`protocols.ts`、`CaseList`、api 页文案；场景 6 处 | 新增 `envConfig` 的 `parseEnvMqtt/parseEnvAmqp` |
+| 测试 | `test_mqtt_exec.py`(9) / `test_mqtt_step.py`(19) 全绿；`test_amqp_exec.py`(8 + 4 无 broker 契约) / `test_amqp_step.py` 共 12 跳过（本机无 broker） | 见下方环境限制 |
+
+**本批踩到的两个真坑**：
+
+1. **aiomqtt（paho）也走 `loop.add_reader/add_writer`**：Windows 的 ProactorEventLoop 直接
+   `NotImplementedError`。不只是 broker，**被测客户端**也必须在 Selector 循环上跑。做法是按
+   **模块**覆盖 pytest-asyncio 的 `event_loop_policy`（`tests/broker_targets.py`），不动全局
+   policy——adb/ui 那些测试要靠 Proactor 起子进程。
+2. **amqtt 的认证是「所有插件都 True 才放行」**：老的 `auth: {allow-anonymous: true}` 段仍会
+   从 EntryPoints 加载 `FileAuthPlugin`，而它没有口令文件时返回 False，于是「带用户名连接」
+   一律 `Not authorized`。正解是显式写 `plugins` 段（键名是 dataclass 字段的下划线形式：
+   `allow_anonymous` / `password_file`），并给真口令文件（argon2）。
+
+**环境限制（必须如实记录）**：本机 Docker Desktop 依赖 WSL2，而 `wsl.exe` 被安全策略拉黑，
+`docker desktop start` 起不来 → **AMQP 没有对真 broker 跑过一次往返**。已做的补偿：
+- 12 个 AMQP 用例全部写好，缺 broker 时 `pytest.skip` 并在原因里写明起法（不假绿）；
+- 另加 4 条**无 broker 也能跑**的契约检查（`aio_pika.connect_robust` / `Message` /
+  `ExchangeType` / `AbstractQueue.get` 的参数名与词表），API 漂移会立刻红；
+- 逐行读了 `Queue.get` 的实现，据此把轮询改成「每轮 sleep」而不是靠 timeout 阻塞
+  （详见 §4.2 第 3 条）。
+
+> 也就是说：MQTT 是端到端验证过的（真 broker 真往返），**AMQP 目前只有静态契约 + 逻辑审查**。
+> 第一次在有 RabbitMQ 的环境跑 `pytest tests/test_amqp_*.py` 时，请把它当「首次真验」看待。

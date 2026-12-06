@@ -543,6 +543,9 @@ class EnvLayers:
     ws: dict = field(default_factory=dict)
     # D402：SSH 连接段（读侧密文，env_resolve 才解密）。
     ssh: dict = field(default_factory=dict)
+    # D404/D405：MQTT / AMQP 连接段（读侧密文，env_resolve 才解密）。
+    mqtt: dict = field(default_factory=dict)
+    amqp: dict = field(default_factory=dict)
 
 
 def _clean_pairs(raw: object) -> list[list[str]]:
@@ -612,6 +615,8 @@ async def resolve_env_layers(db, *, project_id: str, env_id: str | None) -> EnvL
         layers.tcp = adv.tcp_config(cfg)
         layers.ws = adv.ws_config(cfg)
         layers.ssh = adv.ssh_config(cfg)
+        layers.mqtt = adv.mqtt_config(cfg)
+        layers.amqp = adv.amqp_config(cfg)
     return layers
 
 
@@ -669,4 +674,5 @@ async def env_resolve(payload: schemas.EnvResolveIn, ctx) -> BaseModel:
         timeouts=layers.timeouts, auth=adv.resolve_auth(layers.auth),
         assertions=layers.assertions, extractors=layers.extractors,
         certificate=certificate, databases=adv.resolve_databases(layers.databases),
-        tcp=layers.tcp, ws=layers.ws, ssh=adv.resolve_ssh(layers.ssh))
+        tcp=layers.tcp, ws=layers.ws, ssh=adv.resolve_ssh(layers.ssh),
+        mqtt=adv.resolve_mqtt(layers.mqtt), amqp=adv.resolve_amqp(layers.amqp))

@@ -23,6 +23,7 @@ import {
   SQL_MAX_ROWS_DEFAULT, SQL_TIMEOUT_MS_DEFAULT, sqlConfigProblems,
   TCP_ENCODINGS, TCP_MAX_BYTES_DEFAULT, TCP_READ_MODES, TCP_TIMEOUT_MS_DEFAULT, tcpConfigProblems,
   WS_RECEIVE_MODES, wsConfigProblems, sshConfigProblems,
+  MQTT_OPERATIONS, AMQP_OPERATIONS, AMQP_EXCHANGE_TYPES, mqttConfigProblems, amqpConfigProblems,
 } from "./dataStepConfig";
 import { useSceneApi, useSceneStore, type ListFailure } from "./store";
 import { listTasks, rebindTask } from "../api/schedule";
@@ -876,6 +877,10 @@ export default function PropsPanel() {
         return <WsRequestEditor node={node} readOnly={readOnly} />;
       case "ssh_request":
         return <SshRequestEditor node={node} readOnly={readOnly} />;
+      case "mqtt_request":
+        return <MqttRequestEditor node={node} readOnly={readOnly} />;
+      case "amqp_request":
+        return <AmqpRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -947,7 +952,8 @@ export default function PropsPanel() {
   // D397：SQL/TCP 与 http_direct 同属「发出请求并拿到响应」的步骤，断言页签/求值口一致；
   // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
   if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request"
-      || node.kind === "ws_request" || node.kind === "ssh_request") {
+      || node.kind === "ws_request" || node.kind === "ssh_request"
+      || node.kind === "mqtt_request" || node.kind === "amqp_request") {
     const emptyHint = node.kind === "sql_request"
       ? "无断言：SQL 执行成功（含 0 行）就算通过。建议至少断言状态码或返回行内容。"
       : node.kind === "tcp_request"
@@ -956,7 +962,9 @@ export default function PropsPanel() {
           ? "无断言：收到任意一帧就算通过。建议断言帧内容（body_contains）或 x-ws-close-code。"
           : node.kind === "ssh_request"
             ? "无断言：命令跑完（哪怕退出码非 0）就算通过。建议断言 stdout 内容，或用 script 判 x-ssh-exit-code。"
-            : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
+            : node.kind === "mqtt_request" || node.kind === "amqp_request"
+              ? "无断言：消息发出/收到就算通过。建议断言消息内容（body_contains）或 x-mqtt-topic / x-amqp-queue。"
+              : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
     tabs.push({ key: "assert", label: "断言", children: (
       <Space direction="vertical" style={{ width: "100%" }} size={8}>
         <AssertionListEditor
@@ -1493,6 +1501,178 @@ function SshRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolea
         known_hosts=ignore 时 x-ssh-host-key-verified=false。
       </Typography.Text>
       <ConfigProblems problems={sshConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** D404：MQTT 步骤配置。只填环境连接 id——broker 地址与口令都在环境段。 */
+function MqttRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const wait = (cfg.wait && typeof cfg.wait === "object" && !Array.isArray(cfg.wait)
+    ? cfg.wait : {}) as Record<string, unknown>;
+  const operation = typeof cfg.operation === "string" ? cfg.operation : "publish";
+  const patchWait = (patch: Record<string, unknown>) =>
+    updateConfig(node.key, { wait: { ...wait, ...patch } });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Space wrap size={16}>
+        <Labeled label="连接（环境里的 id）">
+          <Input data-testid="prop-mqtt-connection" style={{ width: 160 }} disabled={readOnly}
+            value={String(cfg.connection ?? "")} placeholder="prod-broker"
+            onChange={(e) => updateConfig(node.key, { connection: e.target.value })} />
+        </Labeled>
+        <Labeled label="操作">
+          <Select data-testid="prop-mqtt-operation" style={{ width: 200 }} disabled={readOnly}
+            value={operation}
+            options={MQTT_OPERATIONS.map((o) => ({ value: o.value, label: o.label }))}
+            onChange={(v) => updateConfig(node.key, { operation: v })} />
+        </Labeled>
+        <Labeled label="QoS">
+          <InputNumber data-testid="prop-mqtt-qos" min={0} max={2} disabled={readOnly}
+            value={typeof cfg.qos === "number" ? cfg.qos as number : 0}
+            onChange={(v) => updateConfig(node.key, { qos: v == null ? 0 : Number(v) })} />
+        </Labeled>
+        <Labeled label="保留消息">
+          <Switch data-testid="prop-mqtt-retain" disabled={readOnly} checked={cfg.retain === true}
+            onChange={(v) => updateConfig(node.key, { retain: v })} />
+        </Labeled>
+      </Space>
+      <Labeled label={operation === "publish" ? "主题（发布，不能带通配符）" : "主题（订阅，可用 + / #）"}>
+        <Input data-testid="prop-mqtt-topic" disabled={readOnly} value={String(cfg.topic ?? "")}
+          placeholder={operation === "publish" ? "sensors/lab/temp" : "sensors/+/temp"}
+          onChange={(e) => updateConfig(node.key, { topic: e.target.value })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="载荷编码">
+          <Select data-testid="prop-mqtt-payload-encoding" style={{ width: 130 }}
+            disabled={readOnly} value={String(cfg.payload_encoding ?? "utf-8")}
+            options={[{ value: "utf-8" }, { value: "hex" }, { value: "base64" }]}
+            onChange={(v) => updateConfig(node.key, { payload_encoding: v })} />
+        </Labeled>
+        <Labeled label="等消息超时（ms）">
+          <InputNumber data-testid="prop-mqtt-wait-timeout" min={1} max={600000}
+            disabled={readOnly}
+            value={typeof wait.timeout_ms === "number" ? wait.timeout_ms as number : 5000}
+            onChange={(v) => patchWait({ timeout_ms: v == null ? 5000 : Number(v) })} />
+        </Labeled>
+      </Space>
+      <Labeled label="载荷（支持 ${变量}）">
+        <Input.TextArea data-testid="prop-mqtt-payload" rows={4} disabled={readOnly}
+          className="tp-mono" value={String(cfg.payload ?? "")} placeholder="hello"
+          onChange={(e) => updateConfig(node.key, { payload: e.target.value })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        地址与口令在环境面板「MQTT 连接」里配。订阅只收一条，零消息判 error（没有响应就没有可断言
+        的东西）；消息不会补发——先发后订会丢，除非发布时勾了「保留消息」。
+      </Typography.Text>
+      <ConfigProblems problems={mqttConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** D405：AMQP 步骤配置。headers 是对象（不是键值对数组），用 JSON 文本编辑。 */
+function AmqpRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const declare = (cfg.declare && typeof cfg.declare === "object" && !Array.isArray(cfg.declare)
+    ? cfg.declare : {}) as Record<string, unknown>;
+  const props = (cfg.properties && typeof cfg.properties === "object"
+    && !Array.isArray(cfg.properties) ? cfg.properties : {}) as Record<string, unknown>;
+  const wait = (cfg.wait && typeof cfg.wait === "object" && !Array.isArray(cfg.wait)
+    ? cfg.wait : {}) as Record<string, unknown>;
+  const operation = typeof cfg.operation === "string" ? cfg.operation : "publish";
+  const declareOn = declare.enabled === true;
+  const patchDeclare = (patch: Record<string, unknown>) =>
+    updateConfig(node.key, { declare: { ...declare, ...patch } });
+  const patchProps = (patch: Record<string, unknown>) =>
+    updateConfig(node.key, { properties: { ...props, ...patch } });
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Space wrap size={16}>
+        <Labeled label="连接（环境里的 id）">
+          <Input data-testid="prop-amqp-connection" style={{ width: 160 }} disabled={readOnly}
+            value={String(cfg.connection ?? "")} placeholder="mq-prod"
+            onChange={(e) => updateConfig(node.key, { connection: e.target.value })} />
+        </Labeled>
+        <Labeled label="操作">
+          <Select data-testid="prop-amqp-operation" style={{ width: 170 }} disabled={readOnly}
+            value={operation}
+            options={AMQP_OPERATIONS.map((o) => ({ value: o.value, label: o.label }))}
+            onChange={(v) => updateConfig(node.key, { operation: v })} />
+        </Labeled>
+        <Labeled label="声明拓扑">
+          <Switch data-testid="prop-amqp-declare-enabled" disabled={readOnly} checked={declareOn}
+            onChange={(v) => patchDeclare({ enabled: v })} />
+        </Labeled>
+      </Space>
+      <Space wrap size={16}>
+        <Labeled label="交换机（留空 = 默认交换机）">
+          <Input data-testid="prop-amqp-exchange" style={{ width: 200 }} disabled={readOnly}
+            value={String(cfg.exchange ?? "")} placeholder="orders.ex"
+            onChange={(e) => updateConfig(node.key, { exchange: e.target.value })} />
+        </Labeled>
+        <Labeled label="路由键">
+          <Input data-testid="prop-amqp-routing-key" style={{ width: 200 }} disabled={readOnly}
+            value={String(cfg.routing_key ?? "")} placeholder="orders.created"
+            onChange={(e) => updateConfig(node.key, { routing_key: e.target.value })} />
+        </Labeled>
+        <Labeled label="队列">
+          <Input data-testid="prop-amqp-queue" style={{ width: 180 }} disabled={readOnly}
+            value={String(cfg.queue ?? "")} placeholder="orders"
+            onChange={(e) => updateConfig(node.key, { queue: e.target.value })} />
+        </Labeled>
+      </Space>
+      {declareOn && (
+        <Space wrap size={16}>
+          <Labeled label="交换机类型">
+            <Select data-testid="prop-amqp-declare-type" style={{ width: 130 }}
+              disabled={readOnly} value={String(declare.exchange_type ?? "direct")}
+              options={AMQP_EXCHANGE_TYPES.map((t) => ({ value: t }))}
+              onChange={(v) => patchDeclare({ exchange_type: v })} />
+          </Labeled>
+          <Labeled label="队列持久化">
+            <Switch data-testid="prop-amqp-queue-durable" disabled={readOnly}
+              checked={declare.queue_durable !== false}
+              onChange={(v) => patchDeclare({ queue_durable: v })} />
+          </Labeled>
+          <Labeled label="绑定队列到交换机">
+            <Switch data-testid="prop-amqp-declare-bind" disabled={readOnly}
+              checked={declare.bind !== false}
+              onChange={(v) => patchDeclare({ bind: v })} />
+          </Labeled>
+        </Space>
+      )}
+      <Space wrap size={16}>
+        <Labeled label="内容类型">
+          <Input data-testid="prop-amqp-content-type" style={{ width: 150 }} disabled={readOnly}
+            value={String(props.content_type ?? "text/plain")} placeholder="text/plain"
+            onChange={(e) => patchProps({ content_type: e.target.value })} />
+        </Labeled>
+        <Labeled label="关联 id">
+          <Input data-testid="prop-amqp-correlation-id" style={{ width: 150 }} disabled={readOnly}
+            value={String(props.correlation_id ?? "")} placeholder="req-1"
+            onChange={(e) => patchProps({ correlation_id: e.target.value || null })} />
+        </Labeled>
+        <Labeled label="等消息超时（ms）">
+          <InputNumber data-testid="prop-amqp-wait-timeout" min={1} max={600000}
+            disabled={readOnly}
+            value={typeof wait.timeout_ms === "number" ? wait.timeout_ms as number : 5000}
+            onChange={(v) => updateConfig(node.key, {
+              wait: { ...wait, timeout_ms: v == null ? 5000 : Number(v) },
+            })} />
+        </Labeled>
+      </Space>
+      <Labeled label="消息体（支持 ${变量}，本批只发 UTF-8 文本）">
+        <Input.TextArea data-testid="prop-amqp-payload" rows={4} disabled={readOnly}
+          className="tp-mono" value={String(cfg.payload ?? "")} placeholder="hello"
+          onChange={(e) => updateConfig(node.key, { payload: e.target.value })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        地址、vhost 与口令在环境面板「AMQP 连接」里配。默认不动 broker 拓扑——要建交换机/队列
+        才打开「声明拓扑」。取不到消息判 error，文案会区分「队列空」与「连不上」。
+      </Typography.Text>
+      <ConfigProblems problems={amqpConfigProblems(cfg)} />
     </Space>
   );
 }

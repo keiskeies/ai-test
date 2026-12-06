@@ -37,6 +37,15 @@ websockets>=13
 # D402 SSH 协议执行（shared/ssh_exec.py）。import 惰性；测试用同库的 asyncio server
 # 起本地回显（process_factory），不引入第二个靶子。本机实测 2.24.2。
 asyncssh>=2.14
+# D404 MQTT 协议执行（shared/mqtt_exec.py）：aiomqtt 是 paho 的 asyncio 封装，
+# import 惰性。注意它要求 websockets<16（amqtt 那条链），实测 15.0.1 下 WS 执行器
+# 13 例仍全绿——WS 只用到 connect/recv/send/close 这几个稳定 API。
+aiomqtt>=2.0
+# D405 AMQP 0-9-1 协议执行（shared/amqp_exec.py）：aio-pika 走 aiormq，import 惰性。
+aio-pika>=9.4
+# D404 测试用 broker：纯 Python 的 MQTT broker，在测试线程里起（真协议往返，不是 mock）。
+# 只被 tests/ 用；它把 websockets 钉在 <16，所以上面 WS 那条写的是 >=13 而不是 >=17。
+amqtt>=0.11
 # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 是惰性的（shared/sql_exec.py
 # 建 engine 时才加载 dialect），没装某个驱动只影响该引擎，启动不受影响。
 # SQL Server 另需系统 ODBC Driver 18 for SQL Server（pyodbc 是 aioodbc 的前置）。

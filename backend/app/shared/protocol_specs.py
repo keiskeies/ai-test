@@ -17,8 +17,8 @@ PROTOCOLS: tuple[dict[str, Any], ...] = (
     {"value": "sql", "label": "SQL", "enabled": True, "batch": "D399"},
     {"value": "dubbo", "label": "Dubbo", "enabled": False, "batch": "后续批次"},
     {"value": "websocket", "label": "WebSocket", "enabled": True, "batch": "D400"},
-    {"value": "mqtt", "label": "MQTT", "enabled": False, "batch": "后续批次"},
-    {"value": "amqp", "label": "AMQP", "enabled": False, "batch": "后续批次"},
+    {"value": "mqtt", "label": "MQTT", "enabled": True, "batch": "D404"},
+    {"value": "amqp", "label": "AMQP", "enabled": True, "batch": "D405"},
     {"value": "ssh", "label": "SSH", "enabled": True, "batch": "D402"},
 )
 
@@ -93,19 +93,22 @@ def derive_identity(protocol: str, request: dict[str, Any] | None) -> tuple[str,
     if protocol == "websocket":
         return "WS", str(req.get("url") or "")[:500]
     if protocol == "mqtt":
-        conn_raw = req.get("connection")
-        conn = conn_raw if isinstance(conn_raw, dict) else {}
-        host = str(conn.get("host") or "")
-        port = str(conn.get("port") or "")
-        topic = str(req.get("topic") or "")
-        return "MQTT", ((host + ":" + port) if host else "") + ("/" + topic if topic else "")
+        # 与 SSH 同口径：broker 地址与凭据都在环境段，请求里只有连接 id。
+        # 投影用「连接 id + topic」——topic 是这类接口的业务标识，id 是它落在哪个 broker。
+        conn_id = str(req.get("connection") or "").strip()
+        if not conn_id:
+            raise ProtocolSpecError("MQTT 接口缺少连接，无法生成展示标识")
+        topic = str(req.get("topic") or "").strip()
+        return "MQTT", (conn_id + (" " + topic if topic else ""))[:500]
     if protocol == "amqp":
-        conn_raw = req.get("connection")
-        conn = conn_raw if isinstance(conn_raw, dict) else {}
-        host = str(conn.get("host") or "")
-        port = str(conn.get("port") or "")
-        queue = str(req.get("queue") or "")
-        return "AMQP", ((host + ":" + port) if host else "") + ("/" + queue if queue else "")
+        conn_id = str(req.get("connection") or "").strip()
+        if not conn_id:
+            raise ProtocolSpecError("AMQP 接口缺少连接，无法生成展示标识")
+        queue = str(req.get("queue") or "").strip()
+        exchange = str(req.get("exchange") or "").strip()
+        routing_key = str(req.get("routing_key") or "").strip()
+        target = queue or ((exchange or "default") + "/" + routing_key).rstrip("/")
+        return "AMQP", (conn_id + (" " + target if target else ""))[:500]
     if protocol == "ssh":
         # D402 落地时把凭据挪进了环境段：请求里只有连接 id（同 SQL 的 data_source），
         # 所以列表行投影就是那个 id——用 host/user 拼投影会让「同一台机两种写法」看起来是两个接口。

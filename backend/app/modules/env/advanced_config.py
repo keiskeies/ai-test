@@ -64,6 +64,16 @@ _SSH_CONN_KEYS = {"id", "name", "host", "port", "username", "password", "passwor
                   "known_hosts", "known_hosts_path"}
 _SSH_SECRETS = ("password", "private_key", "passphrase")
 MAX_SSH_CONNECTIONS = 50
+# D404/D405：MQTT / AMQP 连接段。凭据只有口令一件，与 databases.password 同一套加密路径；
+# broker 地址与凭据都留在环境里，请求只写连接 id（同 SSH）。
+_MQTT_CONN_KEYS = {"id", "name", "host", "port", "username", "password", "password_enc",
+                   "tls", "tls_verify", "client_id", "keepalive_s"}
+_AMQP_CONN_KEYS = {"id", "name", "host", "port", "vhost", "username", "password", "password_enc",
+                   "tls", "tls_verify"}
+_BROKER_SECRETS = ("password",)
+MAX_BROKER_CONNECTIONS = 50
+MQTT_DEFAULT_PORT = 1883
+AMQP_DEFAULT_PORT = 5672
 _TIMEOUT_KEYS = {"connect_ms", "response_ms"}
 _AUTH_KEYS = {"type", "config"}
 _AUTH_CONFIG_KEYS = {"username", "password", "password_enc", "token", "token_enc"}
@@ -166,6 +176,25 @@ def ssh_config(config: dict | None) -> dict[str, Any]:
     return {"connections": [copy.deepcopy(r) for r in rows if isinstance(r, dict)]}
 
 
+def _conns_config(config: dict | None, segment: str) -> dict[str, Any]:
+    """连接段读侧（ssh/mqtt/amqp 同形）：只回 connections（密文原样，解密在 resolve_*）。"""
+    raw = _v(config, segment)
+    if not isinstance(raw, dict):
+        return {"connections": []}
+    rows = raw.get("connections")
+    if not isinstance(rows, list):
+        return {"connections": []}
+    return {"connections": [copy.deepcopy(r) for r in rows if isinstance(r, dict)]}
+
+
+def mqtt_config(config: dict | None) -> dict[str, Any]:
+    return _conns_config(config, "mqtt")
+
+
+def amqp_config(config: dict | None) -> dict[str, Any]:
+    return _conns_config(config, "amqp")
+
+
 def ws_config(config: dict | None) -> dict[str, Any]:
     """环境 `ws` 段读侧：脏值跳过、缺省即旧行为（verify_tls=True / 5000ms）。"""
     raw = _v(config, "ws")
@@ -211,11 +240,15 @@ def sanitize_config(config: dict | None) -> dict[str, Any] | None:
     if isinstance(cert, dict):
         cert["password_set"] = isinstance(cert.pop("password_enc", None), str)
         cert.pop("password", None)
-    ssh = out.get("ssh")
-    if isinstance(ssh, dict):
-        for row in ssh.get("connections") or []:
+    # 三个连接段同规矩：密文一律换成「已设置」布尔，明文键即使混进来也删掉。
+    for segment, secrets in (("ssh", _SSH_SECRETS), ("mqtt", _BROKER_SECRETS),
+                             ("amqp", _BROKER_SECRETS)):
+        block = out.get(segment)
+        if not isinstance(block, dict):
+            continue
+        for row in block.get("connections") or []:
             if isinstance(row, dict):
-                for name in _SSH_SECRETS:
+                for name in secrets:
                     row[name + "_set"] = isinstance(row.pop(name + "_enc", None), str)
                     row.pop(name, None)
     return out
@@ -301,8 +334,12 @@ def _seal_databases(new: Any, old: Any) -> Any:
     return out
 
 
-def _seal_ssh(new: Any, old: Any) -> Any:
-    """ssh 段写侧：三个凭据字段各自加密；没传的沿用旧密文（同 databases 口径）。"""
+def _seal_conns(new: Any, old: Any, *, label: str, secrets: tuple[str, ...]) -> Any:
+    """连接段写侧（ssh/mqtt/amqp 共用）：逐个凭据字段加密，没传的沿用旧密文。
+
+    三处连接表的语义完全一致（按 id 对齐、留空保留、点清除发空串），差别只有
+    「哪几个键是凭据」。抽成一份，避免第三个协议再抄一遍同样的 30 行。
+    """
     if new is None:
         return None
     if not isinstance(new, dict):
@@ -321,16 +358,16 @@ def _seal_ssh(new: Any, old: Any) -> Any:
             sealed.append(row)
             continue
         conn = copy.deepcopy(row)
-        for name in _SSH_SECRETS:
+        for name in secrets:
             conn.pop(name + "_set", None)
-        _reject_enc(conn, "ssh.connections")
+        _reject_enc(conn, label + ".connections")
         prev = old_by_id.get(conn.get("id"))
-        for name in _SSH_SECRETS:
+        for name in secrets:
             key = name + "_enc"
             if name in conn:
                 plain = conn.pop(name)
                 if not isinstance(plain, str):
-                    raise _bad("ssh.connections." + name + " 必须是字符串")
+                    raise _bad(label + ".connections." + name + " 必须是字符串")
                 if plain:
                     conn[key] = enc_key(plain)
             elif isinstance(prev, dict) and isinstance(prev.get(key), str):
@@ -338,6 +375,11 @@ def _seal_ssh(new: Any, old: Any) -> Any:
         sealed.append(conn)
     out["connections"] = sealed
     return out
+
+
+def _seal_ssh(new: Any, old: Any) -> Any:
+    """ssh 段写侧：三个凭据字段各自加密；没传的沿用旧密文（同 databases 口径）。"""
+    return _seal_conns(new, old, label="ssh", secrets=_SSH_SECRETS)
 
 
 def _seal_certificate(new: Any, old: Any) -> Any:
@@ -378,6 +420,12 @@ def seal_config(new: dict | None, old: dict | None) -> dict | None:
             out.get("certificate"), (old or {}).get("certificate"))
     if "ssh" in out:
         out["ssh"] = _seal_ssh(out.get("ssh"), (old or {}).get("ssh"))
+    if "mqtt" in out:
+        out["mqtt"] = _seal_conns(out.get("mqtt"), (old or {}).get("mqtt"),
+                                  label="mqtt", secrets=_BROKER_SECRETS)
+    if "amqp" in out:
+        out["amqp"] = _seal_conns(out.get("amqp"), (old or {}).get("amqp"),
+                                  label="amqp", secrets=_BROKER_SECRETS)
     if isinstance(out.get("assertions"), list):
         out["assertions"] = prune_rows([r for r in out["assertions"] if isinstance(r, dict)])
     if isinstance(out.get("extractors"), list):
@@ -606,6 +654,61 @@ def _validate_ssh(raw: Any) -> None:
             raise _bad(label + " 既没有口令也没有私钥：至少配一种认证方式")
 
 
+def _validate_broker_conns(raw: Any, *, label: str, allowed: set[str],
+                           default_port: int) -> None:
+    """MQTT / AMQP 连接段校验：id/host 必填、id 唯一、端口与布尔/字符串类型逐项判。"""
+    if raw is None:
+        return
+    if not isinstance(raw, dict):
+        raise _bad(label + " 必须是对象（connections 数组）")
+    _unknown_keys(raw, {"connections"}, label)
+    rows = raw.get("connections")
+    if rows is None:
+        return
+    if not isinstance(rows, list):
+        raise _bad(label + ".connections 必须是数组")
+    if len(rows) > MAX_BROKER_CONNECTIONS:
+        raise _bad(label + ".connections 最多 " + str(MAX_BROKER_CONNECTIONS) + " 条")
+    seen: set[str] = set()
+    for i, row in enumerate(rows):
+        where = label + ".connections[" + str(i) + "]"
+        if not isinstance(row, dict):
+            raise _bad(where + " 必须是对象")
+        _unknown_keys(row, allowed, where)
+        conn_id = row.get("id")
+        if not isinstance(conn_id, str) or not conn_id.strip():
+            raise _bad(where + ".id 不能为空")
+        if conn_id in seen:
+            raise _bad(label + ".connections.id 重复：" + conn_id)
+        seen.add(conn_id)
+        host = row.get("host")
+        if not isinstance(host, str) or not host.strip():
+            raise _bad(where + ".host 不能为空")
+        if "name" in row and not isinstance(row["name"], str):
+            raise _bad(where + ".name 必须是字符串")
+        port = row.get("port", default_port)
+        if port is not None and (not _is_int(port) or not 1 <= port <= 65535):
+            raise _bad(where + ".port 必须在 1..65535 之间")
+        for key in ("username", "password", "client_id", "vhost"):
+            if key in row and not isinstance(row[key], str):
+                raise _bad(where + "." + key + " 必须是字符串")
+        for key in ("tls", "tls_verify"):
+            if key in row and not isinstance(row[key], bool):
+                raise _bad(where + "." + key + " 必须是布尔值")
+        if "keepalive_s" in row:
+            _positive_int(row["keepalive_s"], where + ".keepalive_s", maximum=3600)
+
+
+def _validate_mqtt(raw: Any) -> None:
+    _validate_broker_conns(raw, label="mqtt", allowed=_MQTT_CONN_KEYS,
+                           default_port=MQTT_DEFAULT_PORT)
+
+
+def _validate_amqp(raw: Any) -> None:
+    _validate_broker_conns(raw, label="amqp", allowed=_AMQP_CONN_KEYS,
+                           default_port=AMQP_DEFAULT_PORT)
+
+
 def validate_config(config: dict | None) -> None:
     """新增段的入库校验（旧段校验仍由 services._validate_config 负责）。"""
     if config is None:
@@ -621,6 +724,8 @@ def validate_config(config: dict | None) -> None:
     _validate_tcp(config.get("tcp"))
     _validate_ws(config.get("ws"))
     _validate_ssh(config.get("ssh"))
+    _validate_mqtt(config.get("mqtt"))
+    _validate_amqp(config.get("amqp"))
 
 
 # ══════════ 引用校验（证书 blob 归属/大小/可解析） ══════════
@@ -722,6 +827,31 @@ def resolve_ssh(ssh: dict | None) -> dict[str, Any]:
                 conn[name] = dec_key(enc)
         rows.append(conn)
     return {"connections": rows}
+
+
+def _resolve_brokers(block: dict | None, default_port: int) -> dict[str, Any]:
+    """MQTT / AMQP 执行侧解密：口令密文 → 明文（只进执行链路，绝不回 HTTP 出参）。"""
+    rows = []
+    for row in ((block or {}).get("connections") or []):
+        if not isinstance(row, dict):
+            continue
+        conn = {k: v for k, v in row.items()
+                if not k.endswith("_enc") and not k.endswith("_set")}
+        enc = row.get("password_enc")
+        if isinstance(enc, str) and enc:
+            conn["password"] = dec_key(enc)
+        if not isinstance(conn.get("port"), int) or isinstance(conn.get("port"), bool):
+            conn["port"] = default_port
+        rows.append(conn)
+    return {"connections": rows}
+
+
+def resolve_mqtt(mqtt: dict | None) -> dict[str, Any]:
+    return _resolve_brokers(mqtt, MQTT_DEFAULT_PORT)
+
+
+def resolve_amqp(amqp: dict | None) -> dict[str, Any]:
+    return _resolve_brokers(amqp, AMQP_DEFAULT_PORT)
 
 
 async def resolve_certificate(ctx, project_id: str, certificate: dict | None) -> dict[str, Any]:

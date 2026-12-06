@@ -1,6 +1,7 @@
-"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket；D402：SSH）。
+"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket；D402：SSH；D404：MQTT/AMQP）。
 
-纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` / `ssh` 段由调用方（api_test 或场景引擎）解析后传入，
+纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` / `ssh` / `mqtt` / `amqp` 段由调用方
+（api_test 或场景引擎）解析后传入，
 与 `core.run_api` 同族——网络/驱动异常一律吸收成 `ok=False`，不向上抛。
 
 口径（计划批次 1）：
@@ -17,7 +18,10 @@ from collections.abc import Mapping
 from typing import Any
 
 from app.modules.execution.core import RunResult
+from app.shared.amqp_exec import AmqpOutcome, amqp_run
 from app.shared.assertions import ResponseView, evaluate
+from app.shared.broker_common import BrokerExecError
+from app.shared.mqtt_exec import MqttOutcome, mqtt_run
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.ssh_exec import SshExecError, ssh_run
 from app.shared.tcp_exec import TcpExecError, decode_payload, encode_payload, tcp_roundtrip
@@ -36,8 +40,10 @@ async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str
                        databases: list[dict] | None = None,
                        tcp_options: Mapping[str, Any] | None = None,
                        ws_options: Mapping[str, Any] | None = None,
-                       ssh_options: Mapping[str, Any] | None = None) -> RunResult:
-    """渲染 → 执行一次 TCP/SQL/WS/SSH 往返 → 评估断言。失败返回 ok=False（不抛）。"""
+                       ssh_options: Mapping[str, Any] | None = None,
+                       mqtt_options: Mapping[str, Any] | None = None,
+                       amqp_options: Mapping[str, Any] | None = None) -> RunResult:
+    """渲染 → 执行一次协议往返 → 评估断言。失败返回 ok=False（不抛）。"""
     variables = variables or {}
     req = render_deep(request, variables)
     if protocol == "sql":
@@ -48,6 +54,10 @@ async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str
         return await _run_ws(req, variables=variables, ws_options=ws_options or {})
     if protocol == "ssh":
         return await _run_ssh(req, variables=variables, ssh_options=ssh_options or {})
+    if protocol == "mqtt":
+        return await _run_mqtt(req, variables=variables, mqtt_options=mqtt_options or {})
+    if protocol == "amqp":
+        return await _run_amqp(req, variables=variables, amqp_options=amqp_options or {})
     return RunResult(False, None, {}, None, False, 0, 0,
                      "协议 " + repr(protocol) + " 暂不支持执行", sent_request=req)
 
@@ -280,3 +290,116 @@ async def _run_ssh(req: dict, *, variables: dict[str, str],
     return RunResult(True, 200, headers_out, out.stdout, out.truncated,
                      len(out.stdout.encode("utf-8")), out.elapsed_ms, None, rows,
                      sent_request=_snapshot(req))
+
+
+def _pick_conn(options: Mapping[str, Any], conn_id: str) -> Mapping[str, Any] | None:
+    """按 id 在环境连接表里找一条（执行侧已解密）。找不到返回 None，由调用方出人话。"""
+    rows = options.get("connections")
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if isinstance(row, Mapping) and str(row.get("id")) == conn_id:
+            return row
+    return None
+
+
+def _bool_str(value: bool) -> str:
+    return "true" if value else "false"
+
+
+async def _run_mqtt(req: dict, *, variables: dict[str, str],
+                    mqtt_options: Mapping[str, Any]) -> RunResult:
+    """一次 MQTT 操作：publish 或 subscribe_once。零消息由执行器判 error。"""
+    conn_id = str(req.get("connection") or "").strip()
+    if not conn_id:
+        return RunResult(False, None, {}, None, False, 0, 0, "MQTT 请求缺少 connection（环境连接 id）",
+                         sent_request=_snapshot(req))
+    conn = _pick_conn(mqtt_options, conn_id)
+    if conn is None:
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "环境未配置 MQTT 连接「" + conn_id + "」：请先在环境面板「MQTT 连接」中添加",
+                         sent_request=_snapshot(req))
+    operation = str(req.get("operation") or "")
+    wait = req.get("wait")
+    wait = wait if isinstance(wait, Mapping) else {}
+    qos = req.get("qos")
+    try:
+        out = await mqtt_run(
+            conn, operation=operation, topic=str(req.get("topic") or ""),
+            qos=qos if isinstance(qos, int) and not isinstance(qos, bool) else 0,
+            retain=req.get("retain") is True,
+            payload=str(req.get("payload") or ""),
+            payload_encoding=str(req.get("payload_encoding") or "utf-8"),
+            timeout_ms=_int_or(wait, "timeout_ms", 5000))
+    except BrokerExecError as exc:
+        return RunResult(False, None, {}, None, False, 0, 0, str(exc), sent_request=_snapshot(req))
+    headers_out = _mqtt_headers(out, operation)
+    view = ResponseView(status=200, headers=headers_out, body_text=out.body_text,
+                        elapsed_ms=out.elapsed_ms)
+    rows = evaluate(req.get("assertions") or [], view, variables=variables)
+    return RunResult(True, 200, headers_out, out.body_text, False, out.payload_bytes,
+                     out.elapsed_ms, None, rows, sent_request=_snapshot(req))
+
+
+def _mqtt_headers(out: MqttOutcome, operation: str) -> dict[str, str]:
+    return {
+        "content-type": "text/plain",
+        "x-mqtt-broker": out.broker,
+        "x-mqtt-operation": operation,
+        "x-mqtt-topic": out.topic,
+        "x-mqtt-qos": str(out.qos),
+        "x-mqtt-retain": _bool_str(out.retain),
+        "x-mqtt-payload-encoding": out.payload_encoding,
+        "x-mqtt-payload-bytes": str(out.payload_bytes),
+    }
+
+
+async def _run_amqp(req: dict, *, variables: dict[str, str],
+                    amqp_options: Mapping[str, Any]) -> RunResult:
+    """一次 AMQP 操作：publish 或 get。取不到消息由执行器判 error。"""
+    conn_id = str(req.get("connection") or "").strip()
+    if not conn_id:
+        return RunResult(False, None, {}, None, False, 0, 0, "AMQP 请求缺少 connection（环境连接 id）",
+                         sent_request=_snapshot(req))
+    conn = _pick_conn(amqp_options, conn_id)
+    if conn is None:
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "环境未配置 AMQP 连接「" + conn_id + "」：请先在环境面板「AMQP 连接」中添加",
+                         sent_request=_snapshot(req))
+    operation = str(req.get("operation") or "")
+    wait = req.get("wait")
+    wait = wait if isinstance(wait, Mapping) else {}
+    declare = req.get("declare")
+    properties = req.get("properties")
+    try:
+        out = await amqp_run(
+            conn, operation=operation,
+            exchange=str(req.get("exchange") or ""),
+            routing_key=str(req.get("routing_key") or ""),
+            queue=str(req.get("queue") or ""),
+            declare=declare if isinstance(declare, Mapping) else {},
+            payload=str(req.get("payload") or ""),
+            properties=properties if isinstance(properties, Mapping) else {},
+            timeout_ms=_int_or(wait, "timeout_ms", 5000))
+    except BrokerExecError as exc:
+        return RunResult(False, None, {}, None, False, 0, 0, str(exc), sent_request=_snapshot(req))
+    headers_out = _amqp_headers(out, operation)
+    view = ResponseView(status=200, headers=headers_out, body_text=out.body_text,
+                        elapsed_ms=out.elapsed_ms)
+    rows = evaluate(req.get("assertions") or [], view, variables=variables)
+    return RunResult(True, 200, headers_out, out.body_text, False, out.payload_bytes,
+                     out.elapsed_ms, None, rows, sent_request=_snapshot(req))
+
+
+def _amqp_headers(out: AmqpOutcome, operation: str) -> dict[str, str]:
+    return {
+        "content-type": "text/plain",
+        "x-amqp-broker": out.broker,
+        "x-amqp-operation": operation,
+        "x-amqp-exchange": out.exchange,
+        "x-amqp-routing-key": out.routing_key,
+        "x-amqp-queue": out.queue,
+        "x-amqp-message-count": str(out.message_count),
+        "x-amqp-payload-encoding": out.payload_encoding,
+        "x-amqp-payload-bytes": str(out.payload_bytes),
+    }

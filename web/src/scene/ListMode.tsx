@@ -71,6 +71,12 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
     case "ssh_request":
       return "SSH·" + String(n.config?.connection ?? "未选连接") + " · "
         + String(n.config?.command ?? "未填命令").split("\n")[0].slice(0, 24);
+    case "mqtt_request":
+      return "MQTT·" + String(n.config?.connection ?? "未选连接") + " "
+        + String(n.config?.topic ?? "未填主题");
+    case "amqp_request":
+      return "AMQP·" + String(n.config?.connection ?? "未选连接") + " "
+        + String(n.config?.queue ?? n.config?.routing_key ?? "未填队列");
     case "script":
       return "受限沙箱脚本";
     case "assert":
@@ -88,8 +94,8 @@ function summaryOf(n: StepNode, caseName: (ref: string) => string | null,
 
 // D338：scenario 与 api_case 同列「添加」菜单（都是 ref 类叶子，插进去 ref 空着由
 // validateLocal 报 missing_ref）；不进 INSERT_KINDS——那条菜单是容器内补逻辑步用的。
-const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "group", "if", "loop", "foreach"];
-const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "group", "if", "loop"];
+const ADD_KINDS: Kind[] = ["api_case", "scenario", "sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "group", "if", "loop", "foreach"];
+const INSERT_KINDS: Kind[] = ["sleep", "set_var", "assert", "extract", "script", "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request", "group", "if", "loop"];
 
 function Toolbar(props: { q: string; setQ: (v: string) => void }) {
   const clipboard = useSceneStore((s) => s.clipboard);

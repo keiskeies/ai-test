@@ -8,11 +8,12 @@ import { tpv } from "../theme";
  *  scenario 随 D338 开放 = 子场景步骤，ref 是**另一个场景**的 id、
  *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口、
  *  ws_request 随 D400 开放 = 环境「WebSocket 配置」的执行入口、
- *  ssh_request 随 D402 开放 = 环境「SSH 连接」的执行入口）。 */
+ *  ssh_request 随 D402 开放 = 环境「SSH 连接」的执行入口、
+ *  mqtt_request/amqp_request 随 D404/D405 开放 = 环境「MQTT / AMQP 连接」的执行入口）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
-  "sql_request", "tcp_request", "ws_request", "ssh_request",
+  "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -93,6 +94,8 @@ const LABELS: Record<string, string> = {
   tcp_request: "TCP 请求",
   ws_request: "WebSocket 请求",
   ssh_request: "SSH 请求",
+  mqtt_request: "MQTT 请求",
+  amqp_request: "AMQP 请求",
   sleep: "等待",
   loop: "循环",
   if: "判断",
@@ -116,6 +119,8 @@ const ICONS: Record<string, string> = {
   tcp_request: "hdd",
   ws_request: "link",
   ssh_request: "terminal",
+  mqtt_request: "message",
+  amqp_request: "inbox",
   sleep: "clock",
   loop: "loop",
   if: "branch",
@@ -183,6 +188,15 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
     case "ssh_request":
       return { connection: "", command: "", pty: { enabled: false, term: "xterm", cols: 80, rows: 24 },
         timeout_ms: 30000, read_until: null };
+    case "mqtt_request":
+      return { connection: "", operation: "publish", topic: "", qos: 0, retain: false,
+        payload: "", payload_encoding: "utf-8", wait: { timeout_ms: 5000 } };
+    case "amqp_request":
+      return { connection: "", operation: "publish", exchange: "", routing_key: "", queue: "",
+        declare: { enabled: false, exchange_type: "direct", exchange_durable: true,
+          queue_durable: true, bind: true },
+        payload: "", properties: { content_type: "text/plain", headers: {} },
+        wait: { timeout_ms: 5000 } };
     case "sleep":
       return { ms: 1000 };
     case "loop":

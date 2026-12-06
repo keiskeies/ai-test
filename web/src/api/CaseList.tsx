@@ -43,6 +43,10 @@ const KEY_LABEL: Record<string, string> = {
   close_after: "收完关闭",
   // D402：SSH 覆盖键（connection 复用上面的「连接」语义，另给 command/pty/read_until）
   connection: "连接", command: "命令", pty: "PTY", read_until: "读到即停",
+  // D404/D405：MQTT / AMQP 覆盖键
+  operation: "操作", topic: "主题", qos: "QoS", retain: "保留消息",
+  payload_encoding: "载荷编码", wait: "等待策略", exchange: "交换机",
+  routing_key: "路由键", queue: "队列", declare: "拓扑声明", properties: "消息属性",
 };
 /** D399：非 HTTP 协议可覆盖的请求键（HTTP 仍用上面的 OVERLAY_KEYS）。 */
 const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
@@ -51,6 +55,10 @@ const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
   sql: ["data_source", "sql", "params", "max_rows", "timeout_ms", "commit"],
   websocket: ["url", "headers", "subprotocols", "send", "receive", "close_after"],
   ssh: ["connection", "command", "pty", "timeout_ms", "read_until"],
+  mqtt: ["connection", "operation", "topic", "qos", "retain", "payload",
+         "payload_encoding", "wait"],
+  amqp: ["connection", "operation", "exchange", "routing_key", "queue",
+         "declare", "payload", "properties", "wait"],
 };
 
 // —— 「被场景引用」409 的共用拦截态（D86）——

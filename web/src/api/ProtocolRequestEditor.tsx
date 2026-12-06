@@ -146,12 +146,78 @@ const SSH_FIELDS: ProtoField[] = [
     layout: "full" },
 ];
 
+// D404：MQTT。`connection` 只填环境连接 id（broker 地址与口令都在环境「MQTT 连接」里）；
+// qos 用 number 而不是 select：后端是 Literal[0,1,2]，下拉会写回字符串 "1"，落库前就 422。
+const MQTT_FIELDS: ProtoField[] = [
+  { key: "connection", label: "连接", kind: "text", testId: "mqtt-connection", required: true,
+    hint: "环境「MQTT 连接」里的 id", placeholder: "prod-broker", layout: "grid" },
+  { key: "operation", label: "操作", kind: "select", testId: "mqtt-operation",
+    def: "publish", layout: "grid",
+    options: [
+      { value: "publish", label: "发布（publish）" },
+      { value: "subscribe_once", label: "订阅收一条（subscribe_once）" },
+    ] },
+  { key: "topic", label: "主题", kind: "text", testId: "mqtt-topic", required: true,
+    hint: "订阅可用 + / # 通配；发布不能带通配符", placeholder: "sensors/+/temp",
+    layout: "grid" },
+  { key: "qos", label: "QoS", kind: "number", testId: "mqtt-qos", min: 0, max: 2, def: 0,
+    hint: "0 / 1 / 2", layout: "grid" },
+  { key: "retain", label: "保留消息（retain）", kind: "switch", testId: "mqtt-retain",
+    switchDefault: false, layout: "grid" },
+  { key: "wait.timeout_ms", label: "等消息超时（ms）", kind: "number",
+    testId: "mqtt-wait-timeout", min: 1, def: 5000, layout: "grid" },
+  { key: "payload_encoding", label: "载荷编码", kind: "select", testId: "mqtt-payload-encoding",
+    def: "utf-8", layout: "grid",
+    options: [{ value: "utf-8" }, { value: "hex" }, { value: "base64" }] },
+  { key: "payload", label: "载荷", kind: "textarea", testId: "mqtt-payload",
+    hint: "支持 ${var}；发布时发送，订阅时忽略", rows: 4, mono: true, layout: "full" },
+];
+
+// D405：AMQP。headers 是对象（不是键值对数组），所以用 json 而不是 pairs。
+const AMQP_FIELDS: ProtoField[] = [
+  { key: "connection", label: "连接", kind: "text", testId: "amqp-connection", required: true,
+    hint: "环境「AMQP 连接」里的 id", placeholder: "mq-prod", layout: "grid" },
+  { key: "operation", label: "操作", kind: "select", testId: "amqp-operation",
+    def: "publish", layout: "grid",
+    options: [
+      { value: "publish", label: "发布（publish）" },
+      { value: "get", label: "取一条（get）" },
+    ] },
+  { key: "exchange", label: "交换机", kind: "text", testId: "amqp-exchange",
+    hint: "留空 = 默认交换机（按 routing_key 直接投队列）", placeholder: "orders.ex", layout: "grid" },
+  { key: "routing_key", label: "路由键", kind: "text", testId: "amqp-routing-key",
+    hint: "默认交换机下填队列名；fanout 可留空", placeholder: "orders.created", layout: "grid" },
+  { key: "queue", label: "队列", kind: "text", testId: "amqp-queue",
+    hint: "get 必填；publish + declare 时用于建队列", placeholder: "orders", layout: "grid" },
+  { key: "wait.timeout_ms", label: "等消息超时（ms）", kind: "number",
+    testId: "amqp-wait-timeout", min: 1, def: 5000, layout: "grid" },
+  { key: "declare.enabled", label: "声明拓扑", kind: "switch", testId: "amqp-declare-enabled",
+    switchDefault: false, hint: "开着才会在 broker 上建交换机/队列并绑定", layout: "grid" },
+  { key: "declare.exchange_type", label: "交换机类型", kind: "select",
+    testId: "amqp-declare-type", def: "direct", layout: "grid",
+    options: [{ value: "direct" }, { value: "fanout" }, { value: "topic" }, { value: "headers" }],
+    showIf: (v) => Boolean(getPath(v, "declare.enabled")) },
+  { key: "declare.bind", label: "绑定队列到交换机", kind: "switch", testId: "amqp-declare-bind",
+    switchDefault: true, layout: "grid",
+    showIf: (v) => Boolean(getPath(v, "declare.enabled")) && Boolean(v.exchange) },
+  { key: "properties.content_type", label: "内容类型", kind: "text",
+    testId: "amqp-content-type", def: "text/plain", placeholder: "text/plain", layout: "grid" },
+  { key: "properties.correlation_id", label: "关联 id", kind: "text",
+    testId: "amqp-correlation-id", placeholder: "req-1", layout: "grid" },
+  { key: "properties.headers", label: "消息头（JSON 对象）", kind: "json",
+    testId: "amqp-headers", hint: "字符串键值，如 {\"tenant\": \"t1\"}", rows: 3, layout: "full" },
+  { key: "payload", label: "消息体", kind: "textarea", testId: "amqp-payload",
+    hint: "支持 ${var}；本批只发 UTF-8 文本", rows: 4, mono: true, layout: "full" },
+];
+
 /** 协议 → 字段表。加协议只加一行；未登记协议走「尚未开放编辑器」的既有提示。 */
 const PROTO_FIELDS: Record<string, ProtoField[]> = {
   tcp: TCP_FIELDS,
   sql: SQL_FIELDS,
   websocket: WS_FIELDS,
   ssh: SSH_FIELDS,
+  mqtt: MQTT_FIELDS,
+  amqp: AMQP_FIELDS,
 };
 
 export default function ProtocolRequestEditor({

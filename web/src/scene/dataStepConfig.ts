@@ -148,3 +148,112 @@ export function sshConfigProblems(cfg: Record<string, unknown>): string[] {
   }
   return out;
 }
+
+// ── D404 / D405：MQTT / AMQP ────────────────────────────────────────────────
+// 词表与后端 shared/mqtt_exec.MQTT_OPERATIONS、shared/amqp_exec.AMQP_* 同源；
+// 后端最终真相是 app/modules/scenario/graph.py 的 `_mqtt_problems` / `_amqp_problems`。
+
+export const MQTT_OPERATIONS = [
+  { value: "publish", label: "发布（publish）" },
+  { value: "subscribe_once", label: "订阅收一条（subscribe_once）" },
+] as const;
+
+export const AMQP_OPERATIONS = [
+  { value: "publish", label: "发布（publish）" },
+  { value: "get", label: "取一条（get）" },
+] as const;
+
+export const AMQP_EXCHANGE_TYPES = ["direct", "fanout", "topic", "headers"] as const;
+
+const waitProblems = (wait: unknown): string[] => {
+  if (wait === undefined || wait === null) return [];
+  if (typeof wait !== "object" || Array.isArray(wait)) {
+    return ["config.wait 必须是对象（timeout_ms）"];
+  }
+  const ms = (wait as Record<string, unknown>).timeout_ms;
+  return ms !== undefined && !(int(ms) && ms > 0)
+    ? ["config.wait.timeout_ms 必须是正整数"] : [];
+};
+
+/** mqtt_request 的形状问题（必填 connection/topic 由 requiredConfig 报）。 */
+export function mqttConfigProblems(cfg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const op = cfg.operation;
+  if (op !== undefined && !MQTT_OPERATIONS.some((o) => o.value === op)) {
+    out.push("config.operation 不支持：" + String(op));
+  }
+  const topic = cfg.topic;
+  if (op === "publish" && typeof topic === "string"
+    && (topic.includes("+") || topic.includes("#"))) {
+    out.push("config.topic：publish 不能含通配符 + / #（只有订阅允许）");
+  }
+  if ("qos" in cfg && !(int(cfg.qos) && (cfg.qos as number) >= 0 && (cfg.qos as number) <= 2)) {
+    out.push("config.qos 只能是 0 / 1 / 2");
+  }
+  if ("retain" in cfg && typeof cfg.retain !== "boolean") {
+    out.push("config.retain 必须是布尔值");
+  }
+  if ("payload" in cfg && typeof cfg.payload !== "string") {
+    out.push("config.payload 必须是字符串");
+  }
+  const enc = cfg.payload_encoding;
+  if (enc !== undefined && !TCP_ENCODINGS.some((e) => e.value === enc)) {
+    out.push("config.payload_encoding 不支持：" + String(enc));
+  }
+  out.push(...waitProblems(cfg.wait));
+  if ("assertions" in cfg && !Array.isArray(cfg.assertions)) {
+    out.push("config.assertions 必须是数组");
+  }
+  return out;
+}
+
+/** amqp_request 的形状问题（必填 connection + operation 相关字段由 requiredConfig 报）。 */
+export function amqpConfigProblems(cfg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const op = cfg.operation;
+  if (op !== undefined && !AMQP_OPERATIONS.some((o) => o.value === op)) {
+    out.push("config.operation 不支持：" + String(op));
+  }
+  for (const key of ["exchange", "routing_key", "queue", "payload"]) {
+    if (key in cfg && typeof cfg[key] !== "string") {
+      out.push("config." + key + " 必须是字符串");
+    }
+  }
+  const declare = cfg.declare;
+  if (declare !== undefined && declare !== null) {
+    if (typeof declare !== "object" || Array.isArray(declare)) {
+      out.push("config.declare 必须是对象（enabled / exchange_type / …）");
+    } else {
+      const d = declare as Record<string, unknown>;
+      if ("enabled" in d && typeof d.enabled !== "boolean") {
+        out.push("config.declare.enabled 必须是布尔值");
+      }
+      if (d.exchange_type !== undefined
+        && !AMQP_EXCHANGE_TYPES.includes(d.exchange_type as never)) {
+        out.push("config.declare.exchange_type 不支持：" + String(d.exchange_type));
+      }
+      for (const key of ["exchange_durable", "queue_durable", "bind"]) {
+        if (key in d && typeof d[key] !== "boolean") {
+          out.push("config.declare." + key + " 必须是布尔值");
+        }
+      }
+    }
+  }
+  const props = cfg.properties;
+  if (props !== undefined && props !== null) {
+    if (typeof props !== "object" || Array.isArray(props)) {
+      out.push("config.properties 必须是对象（content_type / headers / …）");
+    } else {
+      const headers = (props as Record<string, unknown>).headers;
+      if (headers !== undefined && headers !== null
+        && (typeof headers !== "object" || Array.isArray(headers))) {
+        out.push("config.properties.headers 必须是对象（名→值）");
+      }
+    }
+  }
+  out.push(...waitProblems(cfg.wait));
+  if ("assertions" in cfg && !Array.isArray(cfg.assertions)) {
+    out.push("config.assertions 必须是数组");
+  }
+  return out;
+}
