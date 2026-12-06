@@ -25,6 +25,8 @@ const BACKEND_ERRORS = join(ROOT, "backend", "app", "shared", "adb_errors.py");
 const BACKEND_RISK = join(ROOT, "backend", "app", "shared", "adb_risk.py");
 const FRONT_API = join(HERE, "..", "api", "adb.ts");
 const FRONT_PAGE = join(HERE, "adbDevices.tsx");
+// D416：发现清单（discover/import）的手抄类型与消费端也进这扇门——同一批静默断裂形状。
+const FRONT_DISCOVER = join(HERE, "adbDiscover.tsx");
 
 /** 读盘并把 CRLF 归一成 LF。当前这几份 working tree 实测是纯 LF，但 `core.autocrlf=true`
  *  且仓里没有 `.gitattributes`（D375 还没落地），换个工具重新检出就可能拿到 CRLF——
@@ -178,5 +180,48 @@ describe("CVE-2026-0073 那句话全仓只有一份", () => {
     // 反向对照：前端确实走「渲染后端那一句」这条路——负向断言不是整段代码消失造成的
     expect(frontendPage).toMatch(/risk\.text/);
     expect(frontendApi).toMatch(/text: string \| null;/);
+  });
+});
+
+// ── D416 发现清单（discover / import）：同一批手抄类型并进这扇门 ────────────────
+// 发现清单把这四个类型第一次画到屏幕上（此前 AdbDiscoveredItem 只有「添加设备」弹窗里
+// 读 mDNS 实例名那一小口）。字段改名后的症状还是同一个：运行时 undefined，画出来是
+// 「未登记」「没探」，与真值长得一模一样——只有逐字段对集合能抓住。
+describe("发现清单出参：手抄 interface 与后端 pydantic 逐字段同集合", () => {
+  it("AdbDiscoveredItem ↔ 发现清单的一行", () => {
+    compare("AdbDiscoveredItem", "AdbDiscoveredItem");
+  });
+  it("AdbDiscoverOut ↔ 发现整屏出参（两路健康度各自独立，少一格就少一路诚实）", () => {
+    compare("AdbDiscoverOut", "AdbDiscoverOut");
+  });
+  it("AdbImportItem ↔ 入库请求项（后端类名 AdbDeviceImportOneIn：前端刻意短名，字段必须全等）", () => {
+    expect(frontendFields("AdbImportItem").slice().sort())
+      .toEqual(backendFields("AdbDeviceImportOneIn").slice().sort());
+  });
+  it("AdbImportItemOut / AdbImportOut ↔ 逐项回执（部分成功是真结果，词表不许自造）", () => {
+    compare("AdbDeviceImportItemOut", "AdbImportItemOut");
+    compare("AdbDeviceImportOut", "AdbImportOut");
+  });
+
+  it("一次入库 20 台的上限在前端也有，且与后端 max_length 同数（数字面量漂移门）", () => {
+    // 后端 items 的 max_length=20 是整批 422 的门；前端 adbDiscover.tsx 抄了一份 IMPORT_MAX
+    // 用来提前禁按钮。「抄」不可怕，抄了不核才可怕——这类数字面量两边各改一半时 TS 一声不响。
+    const src = stripComments(backendSchemas, "#");
+    const m = /items: list\[AdbDeviceImportOneIn\][^\n]*max_length=(\d+)/.exec(src);
+    if (!m) throw new Error("读不到 AdbDeviceImportIn.items 的 max_length（改了写法？本门要跟进）");
+    const fe = /IMPORT_MAX = (\d+)/.exec(stripComments(read(FRONT_DISCOVER, "前端 pages/adbDiscover.tsx"), "//"));
+    if (!fe) throw new Error("前端 adbDiscover.tsx 里没有 IMPORT_MAX = <数字>（禁门被删了？）");
+    expect(fe[1]).toBe(m[1]);
+    // 阳性对照：这个数字真的被用来做判据，不是定义完就丢
+    expect(read(FRONT_DISCOVER, "前端 pages/adbDiscover.tsx")).toMatch(/selected\.length > IMPORT_MAX/);
+  });
+
+  it("发现清单没有长出第四份通路中文映射（suggested_transport 与 gate 同口径直出）", () => {
+    // 同 adbDevices.tsx 的闸门口径：后端加一档通路时，前端映射表会把它静默画成空白。
+    const src = read(FRONT_DISCOVER, "前端 pages/adbDiscover.tsx");
+    expect(src).not.toMatch(/const TRANSPORT_[A-Z_]+\s*[:=]/);
+    expect(src).toMatch(/r\.suggested_transport/);
+    // 阳性对照：source 词表是「有映射但表外原样透出」的形状，映射确实接住了三档
+    expect(src).toMatch(/enumerated: "枚举"/);
   });
 });

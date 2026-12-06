@@ -16,13 +16,15 @@
 // 那条表格尺子管，但长路径同样会撑破容器，所有值域一律 word-break（本机实测把浏览器
 // 拉到 1024 宽确认无横向滚动条）。
 //
-// 计划 §7 里这页还要挂「发现设备列表」（`GET /adb-devices/discover`）——那是 D403 的端点，
-// 本批次只有 mDNS 探活读数与实例计数，D403 落地后在同一页下方并入发现清单。
+// D416 起「发现设备列表」（GET /adb-devices/discover + POST /adb-devices/import）就在本页
+// 下方（pages/adbDiscover.tsx）：自检回答「adb 本身怎么样」，发现清单回答「它看得见谁、
+// 谁还没登记」。两屏共用一扇门（adb:device:read），入库另看 adb:device:create。
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Descriptions, Space, Switch, Tag, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import StateView from "../ui/StateView";
+import DiscoverPanel from "./adbDiscover";
 import { adbApi, type AdbPlatformHint, type AdbPlatformStatus } from "../api/adb";
 import { ApiErr } from "../api/client";
 import { useAuth } from "../auth/store";
@@ -217,7 +219,11 @@ export default function AdbPlatformPage() {
   return (
     <ProjectGate>
       {project && (can(patternsForProject(project, user?.is_system_admin), "adb:device:read") ? (
-        <Panel projectId={project.id} />
+        <>
+          <Panel projectId={project.id} />
+          <DiscoverPanel projectId={project.id}
+            canCreate={can(patternsForProject(project, user?.is_system_admin), "adb:device:create")} />
+        </>
       ) : (
         <StateView kind="locked" title="没有自检入口" testId="adb-platform-locked"
           desc="需要本项目的 adb:device:read 权限——执行机路径、版本与凭据存在性属于运维信息，不对无设备读权限的人展示。" />
