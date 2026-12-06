@@ -457,7 +457,15 @@ async def heartbeat_once() -> int:
     「库里有没有启用的设备」在**枚举之前**判：没有设备就没有任何可做的事，连推送流都不该起
     （CI 与刚装好的空库是这个形状，白起一路常驻子进程是纯粹的浪费）。
     """
-    global _warned_missing_adb, _warned_no_devices, _round_no, _failure_count, _cooling_until
+    # 四枚旗标**全部**要在这句里：漏一枚，那一枚就编译成**本函数的局部名**（判据是
+    # `heartbeat_once.__code__.co_varnames`，不是源码文本——这次正是分两行写的，数字符的尺子会假红）。
+    # 局部化之后四枚都会在**自己那条 warning 路径**上「先 `if not` 读 → UnboundLocalError」，
+    # 而成功轮只写不读 ⇒ 心跳正常时看不出来，症状只落在「adb 缺位 / 无设备 / 流断 / 读不出」
+    # 这四格——也就是只有出毛病的时候崩，而崩掉的正是本函数唯一会说话的排障提示。
+    # mypy 之外没人会替你发现：tests/test_d411_flag_globals.py 把整类形状做成静态门
+    # （co_varnames + 全 app/ AST 扫描 + 植入正对照），红在测试而不是红在某个人的 beat log 里。
+    global _warned_missing_adb, _warned_no_devices, _warned_stream_down, _warned_read_failed
+    global _round_no, _failure_count, _cooling_until
     try:
         adb_executable()
         _warned_missing_adb = False  # adb 回来了，下次再缺位要重新提醒
