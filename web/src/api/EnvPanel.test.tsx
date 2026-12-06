@@ -103,6 +103,8 @@ const ADVANCED_BODY = {
   // D404/D405：mqtt / amqp 段同规矩
   mqtt: { connections: [] },
   amqp: { connections: [] },
+  // D406：dubbo 段同规矩（直连地址与 token 都在这段，请求只写连接 id）
+  dubbo: { connections: [] },
 };
 
 function res(status: number, body: unknown) {
@@ -1155,5 +1157,32 @@ describe("⑭ 环境扩展配置：域名、HTTP、脚本、误报判定、复�
     const copy = calls.find((c) => c.method === "POST" && c.url === "/api/v1/envs/e1/copy")!;
     expect(JSON.parse(copy.body!)).toEqual({ project_id: "p1" });
     await waitFor(() => expect(toastText()).toContain("已复制为「alpha_副本」"));
+  });
+});
+
+describe("⑮ D406：Dubbo 直连连接段", () => {
+  it("新增一条 Dubbo 连接 → 保存写出 dubbo.connections（token 发明文，不发明文以外的凭据键）", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByRole("tab", { name: /Dubbo 连接/ }));
+    fireEvent.click(await screen.findByTestId("env-dubbo-add"));
+    const host = screen.getByTestId("env-dubbo-host-0") as HTMLInputElement;
+    fireEvent.change(host, { target: { value: "127.0.0.1" } });
+    fireEvent.change(screen.getByTestId("env-dubbo-group-0"), { target: { value: "spike" } });
+    fireEvent.change(screen.getByTestId("env-dubbo-version-0"), { target: { value: "1.0.0" } });
+    fireEvent.change(screen.getByTestId("env-dubbo-token-0"), { target: { value: "t0k" } });
+    fireEvent.click(screen.getByTestId("env-save"));
+
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    const body = JSON.parse(envPatches(calls)[0].body!);
+    const rows = body.config.dubbo.connections as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      host: "127.0.0.1", port: 20880, group: "spike", version: "1.0.0", token: "t0k",
+    });
+    // 端口留默认也显式写回（同 tcp/ws 段规矩：不写键 = 后端继承旧值）
+    expect("token_enc" in rows[0]).toBe(false);
+    expect(String(rows[0].id)).toMatch(/^dubbo_/);
   });
 });

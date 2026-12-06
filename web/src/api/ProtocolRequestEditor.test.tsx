@@ -80,7 +80,9 @@ describe("ProtocolRequestEditor 锚点集合（重构不变）", () => {
   });
 
   it("未登记协议：只画提示，不画假控件", () => {
-    const { container, getByText } = mount("dubbo");
+    // 举例从 dubbo 换成 kafka：D406 起 dubbo 已有字段表（上面那条钉着），
+    // 这里要的只是一个「确实还没开放」的协议值。
+    const { container, getByText } = mount("kafka");
     expect(getByText("该协议尚未开放编辑器")).toBeTruthy();
     expect(ids(container)).toEqual(["proto-assert-stub", "proto-editor"]);
   });
@@ -213,6 +215,42 @@ describe("ProtocolRequestEditor 锚点集合（重构不变）", () => {
     cleanup();
     const bound = mount("amqp", { exchange: "ex", declare: { enabled: true } });
     expect(ids(bound.container)).toContain("proto-amqp-declare-bind");
+  });
+
+  it("dubbo：默认态 10 个字段（registry / 接口 / 方法 / 参数类型 / 参数数组 …）", () => {
+    const { container } = mount("dubbo");
+    expect(ids(container)).toEqual([
+      "proto-assert-stub",
+      "proto-dubbo-args",
+      "proto-dubbo-attachments",
+      "proto-dubbo-group",
+      "proto-dubbo-interface",
+      "proto-dubbo-method",
+      "proto-dubbo-parameter-types",
+      "proto-dubbo-registry",
+      "proto-dubbo-serialization",
+      "proto-dubbo-service-version",
+      "proto-dubbo-timeout",
+      "proto-editor",
+    ]);
+  });
+
+  it("dubbo：args 是数组字段，写对象要报错且不回写", () => {
+    const { container, onChange } = mount("dubbo");
+    const box = container.querySelector('[data-testid="proto-dubbo-args"]') as HTMLTextAreaElement;
+    // 空态显示 []（数组字段的缺省文本，不是 {}）
+    expect(box.value).toBe("[]");
+    fireEvent.change(box, { target: { value: '{"a":1}' } });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: '["world", 3]' } });
+    expect(onChange).toHaveBeenLastCalledWith({ args: ["world", 3] });
+  });
+
+  it("dubbo：parameter_types 按逗号拆成数组（空输入 = 空数组）", () => {
+    const { container, onChange } = mount("dubbo");
+    const box = container.querySelector('[data-testid="proto-dubbo-parameter-types"]') as HTMLInputElement;
+    fireEvent.change(box, { target: { value: "java.lang.String, int" } });
+    expect(onChange).toHaveBeenLastCalledWith({ parameter_types: ["java.lang.String", "int"] });
   });
 
   it("testIdPrefix 仍然整体前置（用例覆盖层与定义页共用同一套字段）", () => {

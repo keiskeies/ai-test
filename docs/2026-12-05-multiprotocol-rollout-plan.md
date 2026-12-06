@@ -669,3 +669,55 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 
 > 也就是说：MQTT 是端到端验证过的（真 broker 真往返），**AMQP 目前只有静态契约 + 逻辑审查**。
 > 第一次在有 RabbitMQ 的环境跑 `pytest tests/test_amqp_*.py` 时，请把它当「首次真验」看待。
+
+### 11.6 批 D（Dubbo，D406）——已落地
+
+| 层 | 落点 | 备注 |
+|---|---|---|
+| 依赖 | `hessian2>=0.2`（运行） | 全惰性 import；协议帧自写（约 250 行），**不引注册中心、不引 JVM、不引 sidecar** |
+| 执行器 | `shared/dubbo_exec.py`（`build_frame` / `parse_response_body` / `format_value` / `exception_text` / `error_body_text` / `parse_address` / `dubbo_invoke`） | 纯函数部分可单测；`dubbo_invoke` 用 `asyncio.open_connection`，一次调用一次连接 |
+| 请求模型 | `protocol_schemas` `DubboRequest` / `DubboOverlay` | 均 `extra="forbid"`；键名严格照 §1.3 登记的十个（`registry/interface/service_version/group/method/parameter_types/args/attachments/timeout_ms/serialization`） |
+| 执行核 | `execution/protocols.py` `_run_dubbo` + `dubbo_options`；`_dubbo_target` 解析 registry | 成功恒 `status=200`，真实信息进 `x-dubbo-address/-interface/-method/-group/-version/-exception` |
+| 环境段 | `advanced_config`：`dubbo.connections[]`（`_seal_conns` 复用，`_DUBBO_SECRETS=("token",)`）、`_validate_dubbo`、`resolve_dubbo`、sanitize 四段统一 | token 走既有 `enc_key`/`dec_key`；`group`/`version` 是连接的默认值 |
+| 场景 | `graph.py`（KINDS 23、必填、`_dubbo_problems`）、`h_dubbo_request`、`context`/`runner` | 复用 `run_protocol`；`x-dubbo-exception` 让「业务异常」可被断言 |
+| 前端 | 编辑器 dubbo 字段组（`args` 是新增的 **JSON 数组**字段形态）、`CaseList` 覆盖键与标签、`envConfig.parseEnvDubbo`、环境面板「Dubbo 连接」Tab | `ProtoField.jsonShape` 只影响 dubbo 的 args，其余 json 字段仍是对象 |
+| 测试 | `test_dubbo_codec.py`(24，无 Java) / `test_dubbo_exec.py`(12，真 provider) / `test_dubbo_step.py`(15，含 2 例真往返) | 靶子 `tests/dubbo_targets.py`：随机端口起 `spike/dubbo-spike`，缺 Java 显式 skip |
+
+**本批踩到的三个真坑**（都已写进代码注释，别再踩）：
+
+1. **JDK 17+ 必须给 provider 加 `--add-opens java.base/java.lang=ALL-UNNAMED`**：hessian 的
+   `ThrowableSerializer` 要反射 `Throwable.detailMessage`，模块系统默认不许 → provider 侧
+   `status=50 BAD_RESPONSE`（"Failed to send response"）。这是**环境**问题不是协议问题，
+   但现象极像协议写错，测试靶子已固定带上这个参数。
+2. **空 `service_version` / `group` 会让 provider 回 `status=40` + `parameterTypes=null`**：
+   真实原因是「服务键对不上」，可错误句完全看不出这一点。执行器现在在 40 时把本次发出的
+   `group`/`version` 摊进错误句里，并说明「留空也算不一致」。
+3. **异常对象要先解成字段字典**：`hessian2.loads_many(body)` 默认对未注册的 Java 类
+   `DecodeError`（`GenericException` 就是），加 `unknown_class="dict"` 才能拿到
+   `exceptionClass`/`exceptionMessage`。顺带的好处：Java Pojo 返回值也能解成字典转 JSON，
+   所以「本批不支持 Pojo」应理解为「不做 nativejava 反序列化」，而不是「解不出来」。
+
+**与 spike 报告的差异（已回写 §4.3 与报告 §6）**：
+- 报告 §6 曾提议 `parameter_types_mode: "jvm"` 作为高级选项——**没做**，因为 §1.3 的键表
+  里没有这个键，加键是独立一刀。强类型调用只在编解码单测里钉住（`generic=False`）。
+- 报告说「provider 抛异常只取可读前缀 + 原始 hex」——实际做到了更好：字段字典 + 砍堆栈，
+  报告里的 `x-dubbo-exception` 可直接断言。
+
+**场景画布的 6 处前端接线**（与前五批同构，漏一处就是「接口能跑、画布不能存」）：
+`stepTypes.ts`（kind/标签/图标/默认 config）、`dataStepConfig.ts`（`dubboConfigProblems` 形状预检）、
+`graphOps.ts`（必填 + 形状预检）、`ListMode.tsx`（摘要与添加/插入菜单）、`AssetTree.tsx`（逻辑控件
+清单）、`PropsPanel.tsx`（配置表单 + 断言页签）。`parameter_types` / `args` 用新增的
+`JsonArrayBox`（`JsonBox` 固定收对象，这是 antd 组件 API 覆盖不了的形状，只加这一层薄封装）。
+
+**本批新踩的第 4 个坑（d378 文案门）**：必填文案里写了 `dubbo://`，而该门按 `//` 切 `.ts`
+注释，前端只解析到半句；后端 AST 却能拿到整句，于是两端「看似同一句」却红。与 §11.3 里
+`ws://` 的处置一致——**凡是进 `requiredConfig()` 的文案都不写 `://`**，改成
+`config.registry（dubbo 直连地址 host:port 或环境「Dubbo 连接」里的 id）`，并把
+`config.interface` 一并逐字对齐到后端的「如 com.example.DemoService」。
+
+**最终验收（按 §11.3 的口径，不宣称「全量绿」）**：
+- 后端本批触达文件全绿：`test_dubbo_codec.py`(24) / `test_dubbo_exec.py`(12) /
+  `test_dubbo_step.py`(15) / `test_d399_protocols.py` / `test_engine_handlers.py` /
+  `test_scenario_graph.py` / `test_d378_pairs_shape_gate.py` 等；`ruff check app tests` 无输出。
+- 前端 `src/scene` 与 API 相关回归：31 个测试文件 / 388 例全绿；`tsc --noEmit` 通过。
+- 基线红灯仍按 §11.3 登记，未新增；AMQP 未真验的限制仍按 §11.5 保留（本机无 broker）。

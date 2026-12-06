@@ -43,6 +43,9 @@ asyncssh>=2.14
 aiomqtt>=2.0
 # D405 AMQP 0-9-1 协议执行（shared/amqp_exec.py）：aio-pika 走 aiormq，import 惰性。
 aio-pika>=9.4
+# D406 Dubbo 直连执行（shared/dubbo_exec.py）：协议帧自己写，只借 hessian2 编解码，
+# import 惰性（没装时只有 Dubbo 报「未安装依赖」）。实测 0.2.1 有 cp312 win_amd64 wheel。
+hessian2>=0.2
 # D404 测试用 broker：纯 Python 的 MQTT broker，在测试线程里起（真协议往返，不是 mock）。
 # 只被 tests/ 用；它把 websockets 钉在 <16，所以上面 WS 那条写的是 >=13 而不是 >=17。
 amqtt>=0.11

@@ -584,6 +584,30 @@ describe("validateLocal 与后端 T4 同源", () => {
     expect(validateLocal([{ key: "x", kind: "if",
       config: { branches: [{ cond: "else", children: [] }] } }])).toEqual([]);
   });
+  it("D406 dubbo：必填与形状都在保存前拦（与后端 graph._dubbo_problems 同尺）", () => {
+    const base = { registry: "d1", interface: "com.example.DemoService", method: "m" };
+    for (const [cfg, msg] of [
+      [{}, "config.registry"],
+      [{ registry: "d1" }, "config.interface"],
+      [{ registry: "d1", interface: "a.B" }, "config.method"],
+    ] as const) {
+      const issues = validateLocal([{ key: "x", kind: "dubbo_request", config: { ...cfg } }]);
+      expect(issues.length).toBeGreaterThan(0);
+      expect(codes(issues).every((c) => c === "missing_config")).toBe(true);
+      expect(issues.map((i) => i.message).join(" ")).toContain(msg);
+    }
+    expect(validateLocal([{ key: "x", kind: "dubbo_request", config: base }])).toEqual([]);
+
+    const bad = (patch: Record<string, unknown>) => validateLocal([
+      { key: "x", kind: "dubbo_request", config: { ...base, ...patch } },
+    ]);
+    expect(codes(bad({ registry: "zookeeper://h:2181" }))).toEqual(["bad_node"]);
+    expect(bad({ registry: "zookeeper://h:2181" })[0].message).toContain("dubbo://");
+    expect(bad({ parameter_types: ["int"], args: [1, 2] })[0].message).toContain("一一对应");
+    expect(bad({ parameter_types: ["Ljava/lang/String;"], args: ["x"] })[0].message)
+      .toContain("JVM 描述符");
+    expect(bad({ serialization: "json" })[0].message).toContain("hessian2");
+  });
 });
 
 // D147：fromGraphV1 的白名单过滤不许静默——被滤掉的原始条目逐字进 rejected。

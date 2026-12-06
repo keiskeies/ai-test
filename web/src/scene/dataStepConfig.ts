@@ -257,3 +257,76 @@ export function amqpConfigProblems(cfg: Record<string, unknown>): string[] {
   }
   return out;
 }
+
+/** D406：Dubbo 序列化词表（后端 shared/dubbo_exec.DUBBO_SERIALIZATIONS 同源）。 */
+export const DUBBO_SERIALIZATIONS = [
+  { value: "hessian2", label: "hessian2（唯一支持）" },
+] as const;
+
+/** dubbo_request 的形状问题（必填 registry/interface/method 由 requiredConfig 报）。
+ *
+ *  与后端 `graph._dubbo_problems` 同尺，但**不重复实现** registry 的 host:port 解析：
+ *  保存期只判「是不是 dubbo:// 或像不像连接 id」，端口细节留给执行期（唯一实现处）。
+ *  「JVM 描述符混进 parameter_types」是最常见的手误，这里必须拦——执行期只会在
+ *  provider 侧报一句难懂的错。
+ */
+export function dubboConfigProblems(cfg: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const registry = cfg.registry;
+  if (typeof registry === "string" && registry.trim() !== "" && !registry.includes("${")
+    && registry.includes("://") && !registry.toLowerCase().startsWith("dubbo://")) {
+    out.push("config.registry 只支持直连 dubbo://host:port 或环境「Dubbo 连接」的 id"
+      + "（本批不支持 zookeeper / nacos 注册中心），收到 " + registry);
+  }
+  for (const key of ["interface", "method", "service_version", "group"]) {
+    if (key in cfg && typeof cfg[key] !== "string") {
+      out.push("config." + key + " 必须是字符串");
+    }
+  }
+  const types = cfg.parameter_types;
+  if (types !== undefined && types !== null) {
+    if (!Array.isArray(types)) {
+      out.push("config.parameter_types 必须是数组（Java 类型名）");
+    } else {
+      for (const item of types) {
+        if (typeof item !== "string" || item.trim() === "") {
+          out.push("config.parameter_types 里不能有空项或非字符串：" + String(item));
+          break;
+        }
+        const t = item.trim();
+        if (t.includes("${")) continue;
+        if (t.startsWith("[") || (t.startsWith("L") && t.endsWith(";"))) {
+          out.push("config.parameter_types 要填 Java 类型名（java.lang.String / int），"
+            + "不是 JVM 描述符（" + t + "）");
+          break;
+        }
+      }
+    }
+  }
+  const args = cfg.args;
+  if (args !== undefined && args !== null && !Array.isArray(args)) {
+    out.push("config.args 必须是数组（按 parameter_types 顺序）");
+  } else if (Array.isArray(args) && Array.isArray(types) && args.length !== types.length) {
+    out.push("config.args 有 " + args.length + " 个，parameter_types 有 " + types.length
+      + " 个，两者必须一一对应");
+  }
+  const att = cfg.attachments;
+  if (att !== undefined && att !== null) {
+    if (typeof att !== "object" || Array.isArray(att)) {
+      out.push("config.attachments 必须是字符串键值对象");
+    } else if (Object.values(att as Record<string, unknown>).some((v) => typeof v !== "string")) {
+      out.push("config.attachments 的键和值都必须是字符串");
+    }
+  }
+  if ("timeout_ms" in cfg && !(int(cfg.timeout_ms) && (cfg.timeout_ms as number) > 0)) {
+    out.push("config.timeout_ms 必须是正整数");
+  }
+  const ser = cfg.serialization;
+  if (ser !== undefined && !DUBBO_SERIALIZATIONS.some((s) => s.value === ser)) {
+    out.push("config.serialization 只支持 hessian2，收到 " + String(ser));
+  }
+  if ("assertions" in cfg && !Array.isArray(cfg.assertions)) {
+    out.push("config.assertions 必须是数组");
+  }
+  return out;
+}

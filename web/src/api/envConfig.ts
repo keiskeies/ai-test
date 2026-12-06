@@ -140,6 +140,34 @@ export interface EnvAmqpConnection {
 }
 export const AMQP_PORT_DEFAULT = 5672;
 
+/** D406：环境 `dubbo.connections[]` 读侧。只做直连（不做注册中心），凭据只有 token。 */
+export interface EnvDubboConnection {
+  id: string;
+  name: string;
+  host: string;
+  port: number | null;
+  group: string;
+  version: string;
+  token_set: boolean;
+}
+export const DUBBO_PORT_DEFAULT = 20880;
+
+export function parseEnvDubbo(config: unknown): EnvDubboConnection[] {
+  const raw = asObj(asObj(config).dubbo).connections;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === "object").map((r) => {
+    const c = r as Record<string, unknown>;
+    const port = asNumOrNull(c.port);
+    return {
+      id: asStr(c.id), name: asStr(c.name), host: asStr(c.host),
+      port: port === null ? DUBBO_PORT_DEFAULT : port,
+      group: asStr(c.group),
+      version: asStr(c.version),
+      token_set: c.token_set === true,
+    };
+  });
+}
+
 export function parseEnvMqtt(config: unknown): EnvMqttConnection[] {
   const raw = asObj(asObj(config).mqtt).connections;
   if (!Array.isArray(raw)) return [];

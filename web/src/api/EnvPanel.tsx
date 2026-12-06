@@ -16,11 +16,13 @@ import AssertionEditor from "./AssertionEditor";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { fileApi } from "./filelib";
 import {
-  AMQP_PORT_DEFAULT, DB_DEFAULT_PORTS, DB_TYPES, MQTT_KEEPALIVE_DEFAULT, MQTT_PORT_DEFAULT,
-  SSH_KNOWN_HOSTS, SSH_PORT_DEFAULT, TCP_DEFAULTS, WS_DEFAULTS,
-  parseEnvAmqp, parseEnvDatabases, parseEnvMqtt, parseEnvSsh, parseEnvTcp, parseEnvWs,
-  type DbType, type EnvAmqpConnection, type EnvDatabase, type EnvMqttConnection,
-  type EnvSshConnection, type EnvSshKnownHosts, type EnvTcpOptions, type EnvWsOptions,
+  AMQP_PORT_DEFAULT, DB_DEFAULT_PORTS, DB_TYPES, DUBBO_PORT_DEFAULT, MQTT_KEEPALIVE_DEFAULT,
+  MQTT_PORT_DEFAULT, SSH_KNOWN_HOSTS, SSH_PORT_DEFAULT, TCP_DEFAULTS, WS_DEFAULTS,
+  parseEnvAmqp, parseEnvDatabases, parseEnvDubbo, parseEnvMqtt, parseEnvSsh, parseEnvTcp,
+  parseEnvWs,
+  type DbType, type EnvAmqpConnection, type EnvDatabase, type EnvDubboConnection,
+  type EnvMqttConnection, type EnvSshConnection, type EnvSshKnownHosts, type EnvTcpOptions,
+  type EnvWsOptions,
 } from "./envConfig";
 import ModalShell from "../ui/ModalShell";
 
@@ -154,6 +156,16 @@ const blankBroker = (kind: "mqtt" | "amqp"): DraftBroker => ({
   tls: false, tls_verify: true, client_id: "", keepalive_s: MQTT_KEEPALIVE_DEFAULT,
   vhost: "/",
 });
+/** D406：Dubbo 连接草稿。凭据只有 token 一件（Dubbo 的 TokenFilter 读 attachments.token）。 */
+interface DraftDubbo extends EnvDubboConnection {
+  token: string;
+  token_clear: boolean;
+}
+const blankDubbo = (): DraftDubbo => ({
+  id: "dubbo_" + Math.random().toString(36).slice(2, 8), name: "", host: "",
+  port: DUBBO_PORT_DEFAULT, group: "", version: "", token_set: false,
+  token: "", token_clear: false,
+});
 const blankDatabase = (): DraftDatabase => ({
   id: "db_" + Math.random().toString(36).slice(2, 8), name: "", type: "mysql",
   host: "", port: DB_DEFAULT_PORTS.mysql, database: "", username: "",
@@ -228,6 +240,19 @@ const buildBrokerConfig = (rows: DraftBroker[], kind: "mqtt" | "amqp"): Record<s
     return row;
   });
 
+/** D406：Dubbo 保存。group/version 是「连接默认值」——请求里留空就继承它。 */
+const buildDubboConfig = (rows: DraftDubbo[]): Record<string, unknown>[] =>
+  rows.map((r) => {
+    const row: Record<string, unknown> = {
+      id: r.id.trim(), name: r.name.trim(), host: r.host.trim(),
+      group: r.group.trim(), version: r.version.trim(),
+    };
+    if (r.port) row.port = r.port;
+    const token = keepSecret(r.token, r.token_clear);
+    if (token !== undefined) row.token = token;
+    return row;
+  });
+
 const buildSshConfig = (rows: DraftSsh[]): Record<string, unknown>[] =>
   rows.map((r) => {
     const row: Record<string, unknown> = {
@@ -267,6 +292,7 @@ interface DraftEnv {
   ssh: DraftSsh[];
   mqtt: DraftBroker[];
   amqp: DraftBroker[];
+  dubbo: DraftDubbo[];
   http: DraftHttp;
   fake_error: DraftFakeError;
   scripts: { setup: DraftScript; teardown: DraftScript };
@@ -308,7 +334,7 @@ const blankEnv = (position: number): DraftEnv => ({
   domains: [["", ""]], hosts: [["", ""]], timeouts: { ...TIMEOUT_DEFAULTS },
   auth: { ...AUTH_DEFAULTS }, assertions: [], extractors: [],
   certificate: { ...CERT_DEFAULTS }, databases: [], tcp: { ...TCP_DEFAULTS },
-  ws: { ...WS_DEFAULTS }, ssh: [], mqtt: [], amqp: [],
+  ws: { ...WS_DEFAULTS }, ssh: [], mqtt: [], amqp: [], dubbo: [],
   http: { ...HTTP_DEFAULTS }, fake_error: { ...FAKE_ERROR_DEFAULTS },
   scripts: { setup: blankScript(), teardown: blankScript() },
 });
@@ -394,6 +420,9 @@ const draftFrom = (e: EnvRow): DraftEnv => {
     amqp: parseEnvAmqp(cfg).map((c: EnvAmqpConnection) => ({
       ...c, password: "", password_clear: false,
       client_id: "", keepalive_s: MQTT_KEEPALIVE_DEFAULT,
+    })),
+    dubbo: parseEnvDubbo(cfg).map((c: EnvDubboConnection) => ({
+      ...c, token: "", token_clear: false,
     })),
     http: {
       follow_redirects: asBool(http.follow_redirects, HTTP_DEFAULTS.follow_redirects),
@@ -640,6 +669,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
         ssh: { connections: buildSshConfig(draft.ssh) },
         mqtt: { connections: buildBrokerConfig(draft.mqtt, "mqtt") },
         amqp: { connections: buildBrokerConfig(draft.amqp, "amqp") },
+        dubbo: { connections: buildDubboConfig(draft.dubbo) },
         http: { ...draft.http },
         fake_error: { ...draft.fake_error },
         scripts: {
@@ -905,6 +935,10 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                     { key: "amqp", label: `AMQP 连接（${draft.amqp.length}）`, children: (
                       <BrokerTab kind="amqp" rows={draft.amqp}
                         onChange={(v) => setDraft({ ...draft, amqp: v })} />
+                    ) },
+                    { key: "dubbo", label: `Dubbo 连接（${draft.dubbo.length}）`, children: (
+                      <DubboTab rows={draft.dubbo}
+                        onChange={(v) => setDraft({ ...draft, dubbo: v })} />
                     ) },
                     { key: "http", label: "HTTP 配置", children: (
                       <HttpTab value={draft.http} onChange={(v) => setDraft({ ...draft, http: v })} />
@@ -1494,6 +1528,67 @@ function BrokerTab({ kind, rows, onChange }: {
       <Typography.Text type="secondary" className="tp-text-sm">
         接口与场景步骤只写「连接 ID」，地址与口令留在环境里。口令加密落库，GET 只回「已设置」；
         留空即保留旧值，点「清除」才是删。关掉「校验证书」等于不校验 TLS 证书，报告里会留证。
+      </Typography.Text>
+    </Space>
+  );
+}
+
+/** D406：Dubbo 直连连接表。只做直连（无注册中心）；token 是 Dubbo TokenFilter 的凭据。 */
+function DubboTab({ rows, onChange }: {
+  rows: DraftDubbo[];
+  onChange: (rows: DraftDubbo[]) => void;
+}) {
+  const write = (i: number, patch: Partial<DraftDubbo>) =>
+    onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <Space direction="vertical" size={10} style={{ width: "100%" }}>
+      {rows.map((r, i) => (
+        <div key={r.id} data-testid={`env-dubbo-row-${i}`}
+          style={{ borderBottom: "1px solid var(--tp-border, #f0f0f0)", paddingBottom: 8 }}>
+          <Space wrap size={8}>
+            <Tooltip title="连接 ID：接口/步骤按它引用，创建后不建议修改">
+              <Input size="small" style={{ width: 130 }} value={r.id} readOnly />
+            </Tooltip>
+            <Input size="small" style={{ width: 120 }} placeholder="名称"
+              data-testid={`env-dubbo-name-${i}`} value={r.name}
+              onChange={(e) => write(i, { name: e.target.value })} />
+            <Input size="small" style={{ width: 160 }} placeholder="主机"
+              data-testid={`env-dubbo-host-${i}`} value={r.host}
+              onChange={(e) => write(i, { host: e.target.value })} />
+            <InputNumber size="small" style={{ width: 92 }} min={1} max={65535}
+              placeholder={String(DUBBO_PORT_DEFAULT)} data-testid={`env-dubbo-port-${i}`}
+              value={r.port}
+              onChange={(v) => write(i, { port: v == null ? null : Number(v) })} />
+            <Input size="small" style={{ width: 120 }} placeholder="group（可空）"
+              data-testid={`env-dubbo-group-${i}`} value={r.group}
+              onChange={(e) => write(i, { group: e.target.value })} />
+            <Input size="small" style={{ width: 120 }} placeholder="version（可空）"
+              data-testid={`env-dubbo-version-${i}`} value={r.version}
+              onChange={(e) => write(i, { version: e.target.value })} />
+            <Button size="small" type="text" danger icon={<DeleteOutlined />}
+              data-testid={`env-dubbo-del-${i}`}
+              onClick={() => onChange(rows.filter((_, j) => j !== i))} />
+          </Space>
+          <Space wrap size={8} style={{ marginTop: 8 }}>
+            <Input.Password size="small" style={{ width: 200 }}
+              placeholder={r.token_set ? "token 已设置，留空保留" : "token（可空 = provider 未开鉴权）"}
+              data-testid={`env-dubbo-token-${i}`} value={r.token}
+              onChange={(e) => write(i, { token: e.target.value, token_clear: false })} />
+            {r.token_set && (
+              <Button size="small" type="text" data-testid={`env-dubbo-token-clear-${i}`}
+                onClick={() => write(i, { token: "", token_clear: true })}>清除 token</Button>
+            )}
+          </Space>
+        </div>
+      ))}
+      <Button size="small" type="dashed" block icon={<PlusOutlined />}
+        data-testid="env-dubbo-add" disabled={rows.length >= 50}
+        onClick={() => onChange([...rows, blankDubbo()])}>
+        添加 Dubbo 连接（最多 50 条）
+      </Button>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        只支持直连（dubbo://host:port），本批不做 zookeeper / nacos 注册中心。group / version
+        是连接的默认值，接口里留空就继承它；token 加密落库，GET 只回「已设置」。
       </Typography.Text>
     </Space>
   );

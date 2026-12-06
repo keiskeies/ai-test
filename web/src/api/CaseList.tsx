@@ -47,6 +47,11 @@ const KEY_LABEL: Record<string, string> = {
   operation: "操作", topic: "主题", qos: "QoS", retain: "保留消息",
   payload_encoding: "载荷编码", wait: "等待策略", exchange: "交换机",
   routing_key: "路由键", queue: "队列", declare: "拓扑声明", properties: "消息属性",
+  // D406：Dubbo 覆盖键（registry 是「直连地址 / 连接」，与 ssh/mqtt 的 connection 不同名；
+  // method 沿用上面的「方法」）
+  registry: "直连地址", interface: "接口", service_version: "服务版本", group: "分组",
+  parameter_types: "参数类型", args: "参数", attachments: "附加信息",
+  serialization: "序列化",
 };
 /** D399：非 HTTP 协议可覆盖的请求键（HTTP 仍用上面的 OVERLAY_KEYS）。 */
 const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
@@ -59,6 +64,8 @@ const PROTO_OVERLAY_KEYS: Record<string, readonly string[]> = {
          "payload_encoding", "wait"],
   amqp: ["connection", "operation", "exchange", "routing_key", "queue",
          "declare", "payload", "properties", "wait"],
+  dubbo: ["registry", "interface", "service_version", "group", "method",
+          "parameter_types", "args", "attachments", "timeout_ms", "serialization"],
 };
 
 // —— 「被场景引用」409 的共用拦截态（D86）——

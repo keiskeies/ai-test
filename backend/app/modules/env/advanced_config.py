@@ -74,6 +74,12 @@ _BROKER_SECRETS = ("password",)
 MAX_BROKER_CONNECTIONS = 50
 MQTT_DEFAULT_PORT = 1883
 AMQP_DEFAULT_PORT = 5672
+# D406：Dubbo 直连段。凭据只有 token 一件（Dubbo 的 TokenFilter 读 attachments.token）；
+# 地址/分组/版本留在环境里，请求只写连接 id（同 SSH/MQTT/AMQP 口径）。
+_DUBBO_CONN_KEYS = {"id", "name", "host", "port", "group", "version",
+                    "token", "token_enc"}
+_DUBBO_SECRETS = ("token",)
+DUBBO_DEFAULT_PORT = 20880
 _TIMEOUT_KEYS = {"connect_ms", "response_ms"}
 _AUTH_KEYS = {"type", "config"}
 _AUTH_CONFIG_KEYS = {"username", "password", "password_enc", "token", "token_enc"}
@@ -195,6 +201,10 @@ def amqp_config(config: dict | None) -> dict[str, Any]:
     return _conns_config(config, "amqp")
 
 
+def dubbo_config(config: dict | None) -> dict[str, Any]:
+    return _conns_config(config, "dubbo")
+
+
 def ws_config(config: dict | None) -> dict[str, Any]:
     """环境 `ws` 段读侧：脏值跳过、缺省即旧行为（verify_tls=True / 5000ms）。"""
     raw = _v(config, "ws")
@@ -240,9 +250,9 @@ def sanitize_config(config: dict | None) -> dict[str, Any] | None:
     if isinstance(cert, dict):
         cert["password_set"] = isinstance(cert.pop("password_enc", None), str)
         cert.pop("password", None)
-    # 三个连接段同规矩：密文一律换成「已设置」布尔，明文键即使混进来也删掉。
+    # 四个连接段同规矩：密文一律换成「已设置」布尔，明文键即使混进来也删掉。
     for segment, secrets in (("ssh", _SSH_SECRETS), ("mqtt", _BROKER_SECRETS),
-                             ("amqp", _BROKER_SECRETS)):
+                             ("amqp", _BROKER_SECRETS), ("dubbo", _DUBBO_SECRETS)):
         block = out.get(segment)
         if not isinstance(block, dict):
             continue
@@ -426,6 +436,9 @@ def seal_config(new: dict | None, old: dict | None) -> dict | None:
     if "amqp" in out:
         out["amqp"] = _seal_conns(out.get("amqp"), (old or {}).get("amqp"),
                                   label="amqp", secrets=_BROKER_SECRETS)
+    if "dubbo" in out:
+        out["dubbo"] = _seal_conns(out.get("dubbo"), (old or {}).get("dubbo"),
+                                   label="dubbo", secrets=_DUBBO_SECRETS)
     if isinstance(out.get("assertions"), list):
         out["assertions"] = prune_rows([r for r in out["assertions"] if isinstance(r, dict)])
     if isinstance(out.get("extractors"), list):
@@ -709,6 +722,21 @@ def _validate_amqp(raw: Any) -> None:
                            default_port=AMQP_DEFAULT_PORT)
 
 
+def _validate_dubbo(raw: Any) -> None:
+    """Dubbo 连接段：复用 broker 那套（id/host 必填、id 唯一、端口范围），再补自己的键。"""
+    _validate_broker_conns(raw, label="dubbo", allowed=_DUBBO_CONN_KEYS,
+                           default_port=DUBBO_DEFAULT_PORT)
+    if not isinstance(raw, dict):
+        return
+    for i, row in enumerate(raw.get("connections") or []):
+        if not isinstance(row, dict):
+            continue
+        where = "dubbo.connections[" + str(i) + "]"
+        for key in ("group", "version", "token"):
+            if key in row and not isinstance(row[key], str):
+                raise _bad(where + "." + key + " 必须是字符串")
+
+
 def validate_config(config: dict | None) -> None:
     """新增段的入库校验（旧段校验仍由 services._validate_config 负责）。"""
     if config is None:
@@ -726,6 +754,7 @@ def validate_config(config: dict | None) -> None:
     _validate_ssh(config.get("ssh"))
     _validate_mqtt(config.get("mqtt"))
     _validate_amqp(config.get("amqp"))
+    _validate_dubbo(config.get("dubbo"))
 
 
 # ══════════ 引用校验（证书 blob 归属/大小/可解析） ══════════
@@ -852,6 +881,23 @@ def resolve_mqtt(mqtt: dict | None) -> dict[str, Any]:
 
 def resolve_amqp(amqp: dict | None) -> dict[str, Any]:
     return _resolve_brokers(amqp, AMQP_DEFAULT_PORT)
+
+
+def resolve_dubbo(dubbo: dict | None) -> dict[str, Any]:
+    """Dubbo 执行侧解密：token 密文 → 明文（只进执行链路，绝不回 HTTP 出参）。"""
+    rows = []
+    for row in ((dubbo or {}).get("connections") or []):
+        if not isinstance(row, dict):
+            continue
+        conn = {k: v for k, v in row.items()
+                if not k.endswith("_enc") and not k.endswith("_set")}
+        enc = row.get("token_enc")
+        if isinstance(enc, str) and enc:
+            conn["token"] = dec_key(enc)
+        if not isinstance(conn.get("port"), int) or isinstance(conn.get("port"), bool):
+            conn["port"] = DUBBO_DEFAULT_PORT
+        rows.append(conn)
+    return {"connections": rows}
 
 
 async def resolve_certificate(ctx, project_id: str, certificate: dict | None) -> dict[str, Any]:

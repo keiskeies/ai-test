@@ -134,6 +134,8 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_d374_plan_id_at_birth.py": 2,
     "test_d392_tree_dataset.py": 1,
     "test_d399_protocols.py": 1,
+    # D406：Dubbo 全链档的 ExecutionContext actor（真实 make_user 用户 + 显式权限集）
+    "test_dubbo_step.py": 1,
     "test_dispatcher.py": 1,
     "test_engine_context.py": 2,
     "test_engine_handlers.py": 4,
@@ -171,7 +173,7 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=absent uid=synthetic wild=False": 3,
     "flag=absent uid=synthetic wild=True": 1,
     "flag=from-row/expr uid=expr wild=False": 2,
-    "flag=from-row/expr uid=real-row wild=False": 23,
+    "flag=from-row/expr uid=real-row wild=False": 24,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

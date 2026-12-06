@@ -546,6 +546,8 @@ class EnvLayers:
     # D404/D405：MQTT / AMQP 连接段（读侧密文，env_resolve 才解密）。
     mqtt: dict = field(default_factory=dict)
     amqp: dict = field(default_factory=dict)
+    # D406：Dubbo 直连段（读侧密文，env_resolve 才解密）。
+    dubbo: dict = field(default_factory=dict)
 
 
 def _clean_pairs(raw: object) -> list[list[str]]:
@@ -617,6 +619,7 @@ async def resolve_env_layers(db, *, project_id: str, env_id: str | None) -> EnvL
         layers.ssh = adv.ssh_config(cfg)
         layers.mqtt = adv.mqtt_config(cfg)
         layers.amqp = adv.amqp_config(cfg)
+        layers.dubbo = adv.dubbo_config(cfg)
     return layers
 
 
@@ -675,4 +678,5 @@ async def env_resolve(payload: schemas.EnvResolveIn, ctx) -> BaseModel:
         assertions=layers.assertions, extractors=layers.extractors,
         certificate=certificate, databases=adv.resolve_databases(layers.databases),
         tcp=layers.tcp, ws=layers.ws, ssh=adv.resolve_ssh(layers.ssh),
-        mqtt=adv.resolve_mqtt(layers.mqtt), amqp=adv.resolve_amqp(layers.amqp))
+        mqtt=adv.resolve_mqtt(layers.mqtt), amqp=adv.resolve_amqp(layers.amqp),
+        dubbo=adv.resolve_dubbo(layers.dubbo))

@@ -122,11 +122,12 @@ def test_ui_case_requires_ref_like_api_case() -> None:
 
 
 def test_kind_enum_matches_spec() -> None:
-    """§7.4 kind 枚举：D404/D405 起 22 个（D397 sql/tcp、D400 ws、D402 ssh、D404/D405 mqtt/amqp）。"""
+    """§7.4 kind 枚举：D406 起 23 个（D397 sql/tcp、D400 ws、D402 ssh、D404/D405 mqtt/amqp、
+    D406 dubbo）。"""
     assert KINDS == {"api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if",
                      "foreach", "break", "continue", "script", "extract", "assert", "set_var",
                      "group", "scenario", "sql_request", "tcp_request", "ws_request",
-                     "ssh_request", "mqtt_request", "amqp_request"}
+                     "ssh_request", "mqtt_request", "amqp_request", "dubbo_request"}
     assert MAX_DEPTH == 10
 
 

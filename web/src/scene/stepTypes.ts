@@ -9,11 +9,13 @@ import { tpv } from "../theme";
  *  sql_request/tcp_request 随 D397 开放 = 环境「数据库/TCP 配置」的执行入口、
  *  ws_request 随 D400 开放 = 环境「WebSocket 配置」的执行入口、
  *  ssh_request 随 D402 开放 = 环境「SSH 连接」的执行入口、
- *  mqtt_request/amqp_request 随 D404/D405 开放 = 环境「MQTT / AMQP 连接」的执行入口）。 */
+ *  mqtt_request/amqp_request 随 D404/D405 开放 = 环境「MQTT / AMQP 连接」的执行入口、
+ *  dubbo_request 随 D406 开放 = 环境「Dubbo 连接」/ 直连地址的执行入口）。 */
 export const KINDS = [
   "api_case", "ui_case", "adb_case", "scenario", "http_direct", "sleep", "loop", "if", "foreach",
   "break", "continue", "script", "extract", "assert", "set_var", "group",
   "sql_request", "tcp_request", "ws_request", "ssh_request", "mqtt_request", "amqp_request",
+  "dubbo_request",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -96,6 +98,7 @@ const LABELS: Record<string, string> = {
   ssh_request: "SSH 请求",
   mqtt_request: "MQTT 请求",
   amqp_request: "AMQP 请求",
+  dubbo_request: "Dubbo 请求",
   sleep: "等待",
   loop: "循环",
   if: "判断",
@@ -121,6 +124,7 @@ const ICONS: Record<string, string> = {
   ssh_request: "terminal",
   mqtt_request: "message",
   amqp_request: "inbox",
+  dubbo_request: "share",
   sleep: "clock",
   loop: "loop",
   if: "branch",
@@ -197,6 +201,10 @@ function defaultConfigFor(kind: string): Record<string, unknown> {
           queue_durable: true, bind: true },
         payload: "", properties: { content_type: "text/plain", headers: {} },
         wait: { timeout_ms: 5000 } };
+    case "dubbo_request":
+      return { registry: "", interface: "", method: "", parameter_types: [], args: [],
+        service_version: "", group: "", attachments: {}, timeout_ms: 5000,
+        serialization: "hessian2" };
     case "sleep":
       return { ms: 1000 };
     case "loop":

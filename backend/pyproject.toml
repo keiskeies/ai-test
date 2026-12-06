@@ -47,6 +47,8 @@ dependencies = [
   # D404/D405 消息中间件：MQTT（aiomqtt）/ AMQP 0-9-1（aio-pika），import 惰性。
   "aiomqtt>=2.0",
   "aio-pika>=9.4",
+  # D406 Dubbo 直连：协议帧自写，只借 hessian2 编解码，import 惰性。
+  "hessian2>=0.2",
   # D404 测试靶子：纯 Python MQTT broker（只 tests 用；要求 websockets<16）。
   "amqtt>=0.11",
   # 环境数据库配置（sql_request 步骤）的四种引擎驱动；import 惰性（shared/sql_exec.py）。

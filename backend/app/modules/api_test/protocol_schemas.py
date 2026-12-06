@@ -1,7 +1,7 @@
-"""各协议请求对象的写侧校验（D399；本批 HTTP/TCP/SQL）。
+"""各协议请求对象的写侧校验（D399 TCP/SQL；D400 WS；D402 SSH；D404/D405 MQTT/AMQP；D406 Dubbo）。
 
-HTTP 仍用 `schemas.RequestObject`（一行不改）；这里只新增 TCP/SQL 的 Pydantic 模型，
-字段名与场景 `sql_request`/`tcp_request` 步骤逐字一致——执行器共用同一份配置语义，
+HTTP 仍用 `schemas.RequestObject`（一行不改）；这里只新增非 HTTP 协议的 Pydantic 模型，
+字段名与场景 `*_request` 步骤逐字一致——执行器共用同一份配置语义，
 避免「接口里叫 A、场景里叫 B」。
 """
 from __future__ import annotations
@@ -285,6 +285,106 @@ class AmqpRequest(BaseModel):
         return self
 
 
+def _dubbo_registry_problem(value: str) -> str | None:
+    """`registry` 只收两种形态：`dubbo://host:port` 或环境连接 id（本批不做注册中心）。"""
+    text = value.strip()
+    if not text:
+        return "registry 不能为空"
+    if "${" in text:  # 模板要等渲染后才知道，写侧不判死
+        return None
+    if "://" not in text:
+        return None  # 环境连接 id
+    scheme, rest = text.split("://", 1)
+    if scheme.lower() != "dubbo":
+        return ("registry 只支持直连 dubbo://host:port 或环境「Dubbo 连接」的 id，收到 "
+                + scheme + "://（本批不支持 zookeeper / nacos 注册中心）")
+    host_port = rest.split("/", 1)[0]
+    if not host_port:
+        return "registry 的 dubbo:// 后面缺少 host:port"
+    if host_port.startswith("["):  # IPv6 字面量 [::1]:20880
+        _, _, tail = host_port[1:].partition("]")
+        port_text = tail[1:] if tail.startswith(":") else ""
+    else:
+        port_text = host_port.rsplit(":", 1)[1] if ":" in host_port else ""
+    if port_text:
+        if not port_text.isdigit():
+            return "registry 里的端口不是整数：" + repr(port_text)
+        if not 1 <= int(port_text) <= 65535:
+            return "registry 里的端口必须在 1..65535 之间，收到 " + port_text
+    return None
+
+
+def _dubbo_interface_problem(value: str) -> str | None:
+    """接口全名：拒绝「把 URL 贴进来」这类最常见的手误。"""
+    text = value.strip()
+    if not text:
+        return "interface 不能为空"
+    if "${" in text:
+        return None
+    if any(ch.isspace() for ch in text):
+        return "interface 不能含空白：" + repr(value)
+    if "://" in text or "/" in text:
+        return ("interface 要填 Java 接口全名（如 com.example.DemoService），"
+                "不是地址：" + repr(value))
+    if "." not in text:
+        return ("interface 要填带包名的全名（如 com.example.DemoService），收到 "
+                + repr(value))
+    return None
+
+
+def _dubbo_types_problem(types: list[str]) -> str | None:
+    """`parameter_types` 是 **java 类型名**；JVM 描述符是另一种东西，混进来就 422。"""
+    for item in types:
+        text = item.strip()
+        if not text:
+            return "parameter_types 里不能有空项"
+        if "${" in text:
+            continue
+        if text.startswith("[") or (text.startswith("L") and text.endswith(";")):
+            return ("parameter_types 要填 Java 类型名（java.lang.String / int / java.util.Map），"
+                    "不是 JVM 描述符（" + text + "）")
+    return None
+
+
+class DubboRequest(BaseModel):
+    """Dubbo 直连请求（泛化调用）。
+
+    - `registry`：`dubbo://host:port` 或环境 `dubbo.connections[].id`。注册中心不在本批范围，
+      写 `zookeeper://` / `nacos://` 当场 422。
+    - `parameter_types`：java 类型名（不是 JVM 描述符），由执行器拼成 `$invoke` 调用。
+    - `serialization`：只允许 `hessian2`（唯一被验证过的线格式）。
+    - 凭据（token）只在环境连接段，请求 JSON 里不出现——它会被复制到用例/导出/报告。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    registry: str = Field(min_length=1, max_length=500)
+    interface: str = Field(min_length=1, max_length=500)
+    service_version: str = Field(default="", max_length=64)
+    group: str = Field(default="", max_length=128)
+    method: str = Field(min_length=1, max_length=200)
+    parameter_types: list[str] = []
+    args: list[Any] = []
+    attachments: dict[str, str] = {}
+    timeout_ms: int = Field(default=5000, ge=1, le=600000)
+    serialization: Literal["hessian2"] = "hessian2"
+    assertions: list[Assertion] = []
+
+    @model_validator(mode="after")
+    def _shape(self) -> DubboRequest:
+        problem = (_dubbo_registry_problem(self.registry)
+                   or _dubbo_interface_problem(self.interface)
+                   or _dubbo_types_problem(self.parameter_types))
+        if problem:
+            raise ValueError(problem)
+        if len(self.args) != len(self.parameter_types):
+            raise ValueError(
+                "args 有 " + str(len(self.args)) + " 个，parameter_types 有 "
+                + str(len(self.parameter_types)) + " 个，两者必须一一对应")
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        return self
+
+
 def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """按协议校验并标准化 request JSON；None = 无请求（仅 HTTP 草稿允许）。
 
@@ -307,6 +407,8 @@ def normalize_request(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return MqttRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     if protocol == "amqp":
         return AmqpRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
+    if protocol == "dubbo":
+        return DubboRequest.model_validate(raw).model_dump(mode="json", exclude_none=True)
     raise ValueError("协议 " + protocol + " 的请求校验尚未实现")
 
 
@@ -454,6 +556,41 @@ class AmqpOverlay(BaseModel):
         return self
 
 
+class DubboOverlay(BaseModel):
+    """Dubbo 用例覆盖层：全部可选，缺省键 = 继承定义。
+
+    不判 `args` 与 `parameter_types` 的个数对应——那一半可能来自定义（覆盖层只改方法名
+    是常见用法）；合并后的完整请求仍要过 `DubboRequest`，那里才判。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    registry: str | None = Field(default=None, min_length=1, max_length=500)
+    interface: str | None = Field(default=None, min_length=1, max_length=500)
+    service_version: str | None = Field(default=None, max_length=64)
+    group: str | None = Field(default=None, max_length=128)
+    method: str | None = Field(default=None, min_length=1, max_length=200)
+    parameter_types: list[str] | None = None
+    args: list[Any] | None = None
+    attachments: dict[str, str] | None = None
+    timeout_ms: int | None = Field(default=None, ge=1, le=600000)
+    serialization: Literal["hessian2"] | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> DubboOverlay:
+        problem = None
+        if self.registry is not None:
+            problem = _dubbo_registry_problem(self.registry)
+        if problem is None and self.interface is not None:
+            problem = _dubbo_interface_problem(self.interface)
+        if problem is None and self.parameter_types is not None:
+            problem = _dubbo_types_problem(self.parameter_types)
+        if problem:
+            raise ValueError(problem)
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="overlay")
+        return self
+
+
 def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, Any] | None:
     """用例覆盖层的按协议校验（None 透传 = 不动覆盖层，与历史口径一致）。"""
     if raw is None:
@@ -473,4 +610,6 @@ def normalize_overlay(protocol: str, raw: dict[str, Any] | None) -> dict[str, An
         return MqttOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     if protocol == "amqp":
         return AmqpOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
+    if protocol == "dubbo":
+        return DubboOverlay.model_validate(raw).model_dump(mode="json", exclude_none=True) or None
     raise ValueError("协议 " + protocol + " 的用例覆盖层校验尚未实现")

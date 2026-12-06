@@ -24,6 +24,7 @@ import {
   TCP_ENCODINGS, TCP_MAX_BYTES_DEFAULT, TCP_READ_MODES, TCP_TIMEOUT_MS_DEFAULT, tcpConfigProblems,
   WS_RECEIVE_MODES, wsConfigProblems, sshConfigProblems,
   MQTT_OPERATIONS, AMQP_OPERATIONS, AMQP_EXCHANGE_TYPES, mqttConfigProblems, amqpConfigProblems,
+  DUBBO_SERIALIZATIONS, dubboConfigProblems,
 } from "./dataStepConfig";
 import { useSceneApi, useSceneStore, type ListFailure } from "./store";
 import { listTasks, rebindTask } from "../api/schedule";
@@ -881,6 +882,8 @@ export default function PropsPanel() {
         return <MqttRequestEditor node={node} readOnly={readOnly} />;
       case "amqp_request":
         return <AmqpRequestEditor node={node} readOnly={readOnly} />;
+      case "dubbo_request":
+        return <DubboRequestEditor node={node} readOnly={readOnly} />;
       case "break":
       case "continue":
         return (
@@ -953,7 +956,8 @@ export default function PropsPanel() {
   // 环境级全局断言对三类步骤都生效（handlers._finalize_result 的唯一判定口）。
   if (node.kind === "http_direct" || node.kind === "sql_request" || node.kind === "tcp_request"
       || node.kind === "ws_request" || node.kind === "ssh_request"
-      || node.kind === "mqtt_request" || node.kind === "amqp_request") {
+      || node.kind === "mqtt_request" || node.kind === "amqp_request"
+      || node.kind === "dubbo_request") {
     const emptyHint = node.kind === "sql_request"
       ? "无断言：SQL 执行成功（含 0 行）就算通过。建议至少断言状态码或返回行内容。"
       : node.kind === "tcp_request"
@@ -964,7 +968,9 @@ export default function PropsPanel() {
             ? "无断言：命令跑完（哪怕退出码非 0）就算通过。建议断言 stdout 内容，或用 script 判 x-ssh-exit-code。"
             : node.kind === "mqtt_request" || node.kind === "amqp_request"
               ? "无断言：消息发出/收到就算通过。建议断言消息内容（body_contains）或 x-mqtt-topic / x-amqp-queue。"
-              : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
+              : node.kind === "dubbo_request"
+                ? "无断言：调用发出去就算通过，provider 抛业务异常也是绿的（status 仍是 200）。建议断言 body_contains，或断言 x-dubbo-exception 不存在。"
+                : "无断言：这一步只要请求发得出去就算通过——目标系统回 500 也是绿的。至少加一条状态码断言。";
     tabs.push({ key: "assert", label: "断言", children: (
       <Space direction="vertical" style={{ width: "100%" }} size={8}>
         <AssertionListEditor
@@ -1370,6 +1376,36 @@ function JsonBox({ text, onCommit, ro = false }: { text: string; onCommit: (obj:
   );
 }
 
+/** 数组版 JSON 盒：antd 没有数组编辑器，上面的 JsonBox 又固定收对象；Dubbo 的
+ *  parameter_types / args 必须是数组，才在这里加这一层薄封装，交互照抄 JsonBox。 */
+function JsonArrayBox({ text, onCommit, ro = false }: {
+  text: string; onCommit: (xs: unknown[]) => void; ro?: boolean;
+}) {
+  const [draft, setDraft] = useState(text);
+  useEffect(() => { setDraft(text); }, [text]);
+  const [bad, setBad] = useState(false);
+  return (
+    <div>
+      <Suspense fallback={editorFallback}>
+        <CodeEditor language="json" height={140} value={draft} onChange={setDraft} readOnly={ro} />
+      </Suspense>
+      {!ro && (
+        <Button size="small" style={{ marginTop: 8 }} onClick={() => {
+          try {
+            const parsed = JSON.parse(draft);
+            if (!Array.isArray(parsed)) { setBad(true); return; }
+            onCommit(parsed);
+            setBad(false);
+          } catch { setBad(true); }
+        }}>应用 JSON 数组</Button>
+      )}
+      {bad && <Typography.Text className="tp-text-sm" type="danger">
+        必须是合法 JSON 数组（例：["java.lang.String", 42]）
+      </Typography.Text>}
+    </div>
+  );
+}
+
 /** D400：WebSocket 步骤配置。字段与后端 WsRequest 逐字一致（receive 是嵌套对象）。 */
 function WsRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
   const updateConfig = useSceneStore((s) => s.updateConfig);
@@ -1673,6 +1709,78 @@ function AmqpRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boole
         才打开「声明拓扑」。取不到消息判 error，文案会区分「队列空」与「连不上」。
       </Typography.Text>
       <ConfigProblems problems={amqpConfigProblems(cfg)} />
+    </Space>
+  );
+}
+
+/** D406：Dubbo 步骤配置。registry 是「直连地址 / 环境连接 id」，凭据只进环境段；
+ *  parameter_types 与 args 必须一一对应，形状问题交给 dubboConfigProblems 统一报。 */
+function DubboRequestEditor({ node, readOnly }: { node: StepNode; readOnly: boolean }) {
+  const updateConfig = useSceneStore((s) => s.updateConfig);
+  const cfg = (node.config ?? {}) as Record<string, unknown>;
+  const att = (cfg.attachments && typeof cfg.attachments === "object"
+    && !Array.isArray(cfg.attachments) ? cfg.attachments : {}) as Record<string, unknown>;
+  const rows = Object.entries(att).map(([k, v]) => [k, String(v)] as Pair);
+  return (
+    <Space direction="vertical" style={{ width: "100%" }} size={8}>
+      <Labeled label="直连地址 / 环境「Dubbo 连接」的 id">
+        <Input data-testid="prop-dubbo-registry" disabled={readOnly}
+          value={String(cfg.registry ?? "")} placeholder="dubbo://127.0.0.1:20880 或 prod-dubbo"
+          onChange={(e) => updateConfig(node.key, { registry: e.target.value })} />
+      </Labeled>
+      <Space wrap size={16}>
+        <Labeled label="Java 接口全名">
+          <Input data-testid="prop-dubbo-interface" style={{ width: 240 }} disabled={readOnly}
+            value={String(cfg.interface ?? "")} placeholder="com.example.DemoService"
+            onChange={(e) => updateConfig(node.key, { interface: e.target.value })} />
+        </Labeled>
+        <Labeled label="方法">
+          <Input data-testid="prop-dubbo-method" style={{ width: 160 }} disabled={readOnly}
+            value={String(cfg.method ?? "")} placeholder="sayHello"
+            onChange={(e) => updateConfig(node.key, { method: e.target.value })} />
+        </Labeled>
+        <Labeled label="分组">
+          <Input data-testid="prop-dubbo-group" style={{ width: 120 }} disabled={readOnly}
+            value={String(cfg.group ?? "")} placeholder="可留空（随连接）"
+            onChange={(e) => updateConfig(node.key, { group: e.target.value })} />
+        </Labeled>
+        <Labeled label="服务版本">
+          <Input data-testid="prop-dubbo-version" style={{ width: 140 }} disabled={readOnly}
+            value={String(cfg.service_version ?? "")} placeholder="可留空（随连接）"
+            onChange={(e) => updateConfig(node.key, { service_version: e.target.value })} />
+        </Labeled>
+        <Labeled label="超时（ms）">
+          <InputNumber data-testid="prop-dubbo-timeout" min={1} max={600000} disabled={readOnly}
+            value={typeof cfg.timeout_ms === "number" ? cfg.timeout_ms as number : 5000}
+            onChange={(v) => updateConfig(node.key, { timeout_ms: v == null ? 5000 : Number(v) })} />
+        </Labeled>
+        <Labeled label="序列化">
+          <Select data-testid="prop-dubbo-serialization" style={{ width: 170 }} disabled={readOnly}
+            value={String(cfg.serialization ?? "hessian2")}
+            options={DUBBO_SERIALIZATIONS.map((s) => ({ value: s.value, label: s.label }))}
+            onChange={(v) => updateConfig(node.key, { serialization: v })} />
+        </Labeled>
+      </Space>
+      <Labeled label="参数类型（JSON 数组，Java 类型名；与参数一一对应）">
+        <JsonArrayBox text={JSON.stringify(cfg.parameter_types ?? [], null, 2)} ro={readOnly}
+          onCommit={(xs) => updateConfig(node.key, { parameter_types: xs })} />
+      </Labeled>
+      <Labeled label="参数（JSON 数组，支持 ${变量}）">
+        <JsonArrayBox text={JSON.stringify(cfg.args ?? [], null, 2)} ro={readOnly}
+          onCommit={(xs) => updateConfig(node.key, { args: xs })} />
+      </Labeled>
+      <Labeled label="附加信息（字符串键值）">
+        <PairTable rows={rows} ro={readOnly} idPrefix="prop-dubbo-attachment"
+          kPh="键" vPh="值" kHint="如 interface" vHint="如 com.example.DemoService"
+          onChange={(next) => updateConfig(node.key, {
+            attachments: Object.fromEntries(next.map(([k, v]) => [k, String(v)])),
+          })} />
+      </Labeled>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        本批只做直连 + hessian2 泛化调用，不接 zookeeper / nacos。group / version 留空时沿用
+        连接上的默认值；业务异常仍是 status 200，类名与消息写进 x-dubbo-exception 响应头。
+      </Typography.Text>
+      <ConfigProblems problems={dubboConfigProblems(cfg)} />
     </Space>
   );
 }

@@ -84,6 +84,7 @@ class ExecutionContext:
         ssh: Mapping[str, Any] | None = None,
         mqtt: Mapping[str, Any] | None = None,
         amqp: Mapping[str, Any] | None = None,
+        dubbo: Mapping[str, Any] | None = None,
     ) -> None:
         self.db = db
         self.bus = bus
@@ -113,6 +114,8 @@ class ExecutionContext:
         # D404/D405：MQTT / AMQP 连接段（同上，口令已解密）。
         self.mqtt: dict[str, Any] = dict(mqtt or {})
         self.amqp: dict[str, Any] = dict(amqp or {})
+        # D406：Dubbo 直连段（同上，token 已解密）。
+        self.dubbo: dict[str, Any] = dict(dubbo or {})
         # TCP 连接复用缓存（env.tcp.re_use_connection 时由 tcp_exec 读写；run 结束关闭）。
         self.tcp_cache: dict[tuple[str, int], Any] = {}
         # 证书材料（env_resolve 已规范化为 PEM）：有 cert/ca 才建 SSLContext；构建失败不抛穿

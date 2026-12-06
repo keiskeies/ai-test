@@ -1096,7 +1096,8 @@ async def _run_protocol_request(req: dict, *, protocol: str, env: dict,
                                 ws_options=env.get("ws") or {},
                                 ssh_options=env.get("ssh") or {},
                                 mqtt_options=env.get("mqtt") or {},
-                                amqp_options=env.get("amqp") or {})
+                                amqp_options=env.get("amqp") or {},
+                                dubbo_options=env.get("dubbo") or {})
     extract_vars: dict[str, str] = {}
     all_extractors = list(env.get("extractors") or []) + list(extractors or [])
     if result.ok and all_extractors:

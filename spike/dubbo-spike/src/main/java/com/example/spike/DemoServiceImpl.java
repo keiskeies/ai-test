@@ -23,4 +23,9 @@ public class DemoServiceImpl implements DemoService {
         out.put("echoed", "true");
         return out;
     }
+
+    @Override
+    public String boom(String reason) {
+        throw new IllegalStateException("boom: " + reason);
+    }
 }

@@ -171,3 +171,18 @@ GenericFilter，是否泛化由方法名决定）。
 - **成熟度风险已消除**（协议本身稳定，20 年老协议；hessian2 有可用 wheel）。
 - **注册中心风险仍在**，但已通过「只做直连」隔离，不影响本批立项。
 - **sidecar 方案不再需要**：直连 + 泛化调用已覆盖「调一个已知 Dubbo 服务」的主场景。
+
+## 10. 落地回执（2026-12-06，批 D 完成）
+
+按 §6 的收紧范围实现，全部触点见计划 §11.6。与本文档的三处差异，如实记录：
+
+| 本文档的写法 | 实际落地 | 原因 |
+|---|---|---|
+| §6 建议 `parameter_types_mode: "jvm"` 作高级选项 | **未做**，只保留泛化调用 | 计划 §1.3 登记的请求键里没有这个键，加键是独立一刀；强类型路径只在编解码单测里钉住 |
+| §8 风险表：provider 抛异常「只取可读前缀 + 原始 hex」 | 做到了「类名 + 消息」，堆栈被砍掉 | `hessian2.loads_many(body, unknown_class="dict")` 能把 `GenericException` 解成字段字典 |
+| 未提及 | **provider 侧必须 `--add-opens java.base/java.lang=ALL-UNNAMED`** | JDK 17+ 模块系统不许 hessian 反射 `Throwable.detailMessage`，否则 `status=50`「Failed to send response」 |
+| 未提及 | **空 `service_version`/`group` → `status=40` + `parameterTypes=null`** | 真实原因是服务键对不上；执行器已把发出的 group/version 摊进错误句 |
+
+测试现状：`test_dubbo_codec.py` 24 例（无 Java）、`test_dubbo_exec.py` 12 例（真 provider）、
+`test_dubbo_step.py` 15 例（其中 2 例真往返）全绿。靶子 `backend/tests/dubbo_targets.py`
+随机端口起本目录的 provider，缺 JDK/编译产物时显式 skip 并写明补法。

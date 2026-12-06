@@ -1,6 +1,6 @@
-"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket；D402：SSH；D404：MQTT/AMQP）。
+"""非 HTTP 协议执行核（D399：TCP/SQL；D400：WebSocket；D402：SSH；D404：MQTT/AMQP；D406：Dubbo）。
 
-纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` / `ssh` / `mqtt` / `amqp` 段由调用方
+纯引擎无 DB：环境的 `databases[]` / `tcp` / `ws` / `ssh` / `mqtt` / `amqp` / `dubbo` 段由调用方
 （api_test 或场景引擎）解析后传入，
 与 `core.run_api` 同族——网络/驱动异常一律吸收成 `ok=False`，不向上抛。
 
@@ -21,6 +21,7 @@ from app.modules.execution.core import RunResult
 from app.shared.amqp_exec import AmqpOutcome, amqp_run
 from app.shared.assertions import ResponseView, evaluate
 from app.shared.broker_common import BrokerExecError
+from app.shared.dubbo_exec import DubboExecError, DubboOutcome, dubbo_invoke, one_line, parse_address
 from app.shared.mqtt_exec import MqttOutcome, mqtt_run
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.ssh_exec import SshExecError, ssh_run
@@ -42,7 +43,8 @@ async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str
                        ws_options: Mapping[str, Any] | None = None,
                        ssh_options: Mapping[str, Any] | None = None,
                        mqtt_options: Mapping[str, Any] | None = None,
-                       amqp_options: Mapping[str, Any] | None = None) -> RunResult:
+                       amqp_options: Mapping[str, Any] | None = None,
+                       dubbo_options: Mapping[str, Any] | None = None) -> RunResult:
     """渲染 → 执行一次协议往返 → 评估断言。失败返回 ok=False（不抛）。"""
     variables = variables or {}
     req = render_deep(request, variables)
@@ -58,6 +60,8 @@ async def run_protocol(protocol: str, request: dict, *, variables: dict[str, str
         return await _run_mqtt(req, variables=variables, mqtt_options=mqtt_options or {})
     if protocol == "amqp":
         return await _run_amqp(req, variables=variables, amqp_options=amqp_options or {})
+    if protocol == "dubbo":
+        return await _run_dubbo(req, variables=variables, dubbo_options=dubbo_options or {})
     return RunResult(False, None, {}, None, False, 0, 0,
                      "协议 " + repr(protocol) + " 暂不支持执行", sent_request=req)
 
@@ -402,4 +406,96 @@ def _amqp_headers(out: AmqpOutcome, operation: str) -> dict[str, str]:
         "x-amqp-message-count": str(out.message_count),
         "x-amqp-payload-encoding": out.payload_encoding,
         "x-amqp-payload-bytes": str(out.payload_bytes),
+    }
+
+
+def _dubbo_target(registry: str, options: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """`registry` → 连接字典（host/port/token/group/version）或一句人话错误。
+
+    两种形态：`dubbo://host:port` 直连，或环境 `dubbo.connections[].id`。后者找不到时报
+    「环境未配置」，而不是掉进「连不上」——配置缺失与网络故障是两回事。
+    """
+    text = registry.strip()
+    if "://" in text:
+        try:
+            host, port = parse_address(text)
+        except DubboExecError as exc:
+            return None, str(exc)
+        return {"host": host, "port": port}, None
+    conn = _pick_conn(options, text)
+    if conn is None:
+        return None, ("环境未配置 Dubbo 连接「" + text + "」：请先在环境面板「Dubbo 连接」中添加，"
+                      "或把 registry 写成 dubbo://host:port")
+    return dict(conn), None
+
+
+async def _run_dubbo(req: dict, *, variables: dict[str, str],
+                     dubbo_options: Mapping[str, Any]) -> RunResult:
+    """一次 Dubbo 泛化调用。
+
+    provider 抛业务异常**不是**传输失败：与 HTTP 500 同理，那是「响应」——仍 `status=200`，
+    异常文本进 body 与 `x-dubbo-exception` 头，让断言自己去判（计划 §4.3）。
+    """
+    registry = str(req.get("registry") or "").strip()
+    if not registry:
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "Dubbo 请求缺少 registry（dubbo://host:port 或环境连接 id）",
+                         sent_request=_snapshot(req))
+    interface = str(req.get("interface") or "").strip()
+    if not interface:
+        return RunResult(False, None, {}, None, False, 0, 0, "Dubbo 请求缺少 interface（接口全名）",
+                         sent_request=_snapshot(req))
+    method = str(req.get("method") or "").strip()
+    if not method:
+        return RunResult(False, None, {}, None, False, 0, 0, "Dubbo 请求缺少 method",
+                         sent_request=_snapshot(req))
+    conn, bad = _dubbo_target(registry, dubbo_options)
+    if conn is None:
+        return RunResult(False, None, {}, None, False, 0, 0, bad or "Dubbo 地址不可用",
+                         sent_request=_snapshot(req))
+    param_types = req.get("parameter_types") or []
+    if not isinstance(param_types, list):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "parameter_types 必须是数组（Java 类型名）", sent_request=_snapshot(req))
+    args = req.get("args") or []
+    if not isinstance(args, list):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "args 必须是数组（按 parameter_types 顺序）", sent_request=_snapshot(req))
+    attachments_raw = req.get("attachments") or {}
+    if not isinstance(attachments_raw, Mapping):
+        return RunResult(False, None, {}, None, False, 0, 0,
+                         "attachments 必须是字符串键值对象", sent_request=_snapshot(req))
+    # group/version：请求非空就覆盖，空 = 继承环境连接（连接段配的那份就是默认值）
+    group = str(req.get("group") or conn.get("group") or "")
+    version = str(req.get("service_version") or conn.get("version") or "")
+    try:
+        out = await dubbo_invoke(
+            conn, interface=interface, method=method,
+            parameter_types=[str(t) for t in param_types], args=args,
+            group=group, version=version,
+            timeout_ms=_int_or(req, "timeout_ms", 5000),
+            attachments={str(k): str(v) for k, v in attachments_raw.items()})
+    except DubboExecError as exc:
+        return RunResult(False, None, {}, None, False, 0, 0, str(exc), sent_request=_snapshot(req))
+    headers_out = _dubbo_headers(out, interface=interface, method=method,
+                                 group=group, version=version)
+    view = ResponseView(status=200, headers=headers_out, body_text=out.body_text,
+                        elapsed_ms=out.elapsed_ms)
+    rows = evaluate(req.get("assertions") or [], view, variables=variables)
+    return RunResult(True, 200, headers_out, out.body_text, False, out.payload_bytes,
+                     out.elapsed_ms, None, rows, sent_request=_snapshot(req))
+
+
+def _dubbo_headers(out: DubboOutcome, *, interface: str, method: str,
+                   group: str, version: str) -> dict[str, str]:
+    """响应头带「这次到底调了谁」+ 异常标记：报告里不用回看请求就能定位。"""
+    return {
+        # 异常时 body 是异常文本，标 text/plain 才是诚实的
+        "content-type": "text/plain" if out.response_kind == "exception" else "application/json",
+        "x-dubbo-address": out.address,
+        "x-dubbo-interface": interface,
+        "x-dubbo-method": method,
+        "x-dubbo-group": group,
+        "x-dubbo-version": version,
+        "x-dubbo-exception": one_line(out.exception) if out.exception else "",
     }

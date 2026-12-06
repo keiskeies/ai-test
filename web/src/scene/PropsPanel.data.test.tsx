@@ -97,8 +97,8 @@ afterEach(() => {
 });
 
 describe("D397 数据步骤", () => {
-  it("KINDS 22 种且新 kind 有标签与默认 config", () => {
-    expect(KINDS).toHaveLength(22);
+  it("KINDS 23 种且新 kind 有标签与默认 config", () => {
+    expect(KINDS).toHaveLength(23);
     expect(kindMeta("sql_request").label).toBe("SQL 请求");
     expect(kindMeta("tcp_request").label).toBe("TCP 请求");
     expect(kindMeta("ws_request").label).toBe("WebSocket 请求");
@@ -112,6 +112,25 @@ describe("D397 数据步骤", () => {
     expect(kindMeta("mqtt_request").defaultConfig().operation).toBe("publish");
     expect((kindMeta("amqp_request").defaultConfig().declare as { enabled: boolean }).enabled)
       .toBe(false);
+    expect(kindMeta("dubbo_request").label).toBe("Dubbo 请求");
+    expect(kindMeta("dubbo_request").defaultConfig().serialization).toBe("hessian2");
+    expect(kindMeta("dubbo_request").defaultConfig().parameter_types).toEqual([]);
+  });
+
+  it("Dubbo 步骤：直连地址/接口/方法可编辑；注册中心写法当场报形状问题", async () => {
+    mountStep({ key: "d", kind: "dubbo_request", name: "调一次",
+      config: { ...kindMeta("dubbo_request").defaultConfig(),
+        registry: "dubbo://127.0.0.1:20880", interface: "com.example.DemoService",
+        method: "sayHello", parameter_types: ["java.lang.String"], args: ["world"] } });
+    expect((screen.getByTestId("prop-dubbo-registry") as HTMLInputElement).value)
+      .toBe("dubbo://127.0.0.1:20880");
+    fireEvent.change(screen.getByTestId("prop-dubbo-method"), { target: { value: "boom" } });
+    await waitFor(() => expect(nodeOf("d").config?.method).toBe("boom"));
+    expect(screen.queryByText(/只支持直连/)).toBeNull();
+
+    fireEvent.change(screen.getByTestId("prop-dubbo-registry"),
+      { target: { value: "zookeeper://127.0.0.1:2181" } });
+    expect(await screen.findByText(/只支持直连/)).toBeTruthy();
   });
 
   it("WS 收帧方式切到 count 才出现收帧数；url 非 ws:// 当场报形状问题", async () => {

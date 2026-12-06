@@ -61,10 +61,10 @@ async def test_protocols_service_lists_all(client, make_user) -> None:
         "http", "tcp", "sql", "dubbo", "websocket", "mqtt", "amqp", "ssh"]
     enabled = {x["value"]: x["enabled"] for x in body["items"]}
     assert enabled["http"] and enabled["tcp"] and enabled["sql"]
-    # D400/D402/D404/D405：WebSocket、SSH、MQTT、AMQP 已上线；只剩 Dubbo 是置灰占位
-    # （翻开关必须同步改这条）
+    # D400/D402/D404/D405/D406：WebSocket、SSH、MQTT、AMQP、Dubbo 全部上线，
+    # 词表里不再有置灰占位（翻开关必须同步改这条）
     assert enabled["websocket"] and enabled["ssh"] and enabled["mqtt"] and enabled["amqp"]
-    assert not enabled["dubbo"]
+    assert enabled["dubbo"]
     assert body["batch"] == "D399"
 
 
@@ -117,8 +117,11 @@ async def test_non_http_requires_request_and_protocol_immutable(client, make_use
         "project_id": pid, "name": "没有请求", "protocol": "tcp"}, headers=h)
     assert r.status_code == 422 and "必须填写请求配置" in r.text
 
-    r_off = await _create_def(client, h, pid, "未上线", "dubbo", {"interface": "a.B", "method": "m"})
-    assert r_off.status_code == 422 and "尚未开放" in r_off.text
+    r_off = await _create_def(client, h, pid, "Dubbo 直连", "dubbo",
+                              {"registry": "dubbo://127.0.0.1:20880",
+                               "interface": "com.example.DemoService", "method": "sayHello"})
+    # D406：词表里已经没有「未开放」的协议了，所以这里改钉「最后一个上线的也能建」。
+    assert r_off.status_code == 201, r_off.text
 
     r_bad = await _create_def(client, h, pid, "未知协议", "gopher", {})
     assert r_bad.status_code == 422 and "不支持的协议" in r_bad.text

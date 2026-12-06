@@ -15,7 +15,7 @@ import {
   type StepNode,
 } from "./stepTypes";
 import {
-  amqpConfigProblems, mqttConfigProblems, sqlConfigProblems, sshConfigProblems,
+  amqpConfigProblems, dubboConfigProblems, mqttConfigProblems, sqlConfigProblems, sshConfigProblems,
   tcpConfigProblems, wsConfigProblems,
 } from "./dataStepConfig";
 
@@ -620,6 +620,13 @@ function requiredConfig(kind: string, cfg: Record<string, unknown> | null | unde
         miss.push("config.operation（publish / get）");
       }
       break;
+    case "dubbo_request":
+      if (!nonEmptyStr(c.registry)) {
+        miss.push("config.registry（dubbo 直连地址 host:port 或环境「Dubbo 连接」里的 id）");
+      }
+      if (!nonEmptyStr(c.interface)) miss.push("config.interface（Java 接口全名，如 com.example.DemoService）");
+      if (!nonEmptyStr(c.method)) miss.push("config.method");
+      break;
     default:
       break;
   }
@@ -686,14 +693,16 @@ function valWalk(
     // D397/D400：除必填外的形状问题（类型/词表/边界），与后端 _sql_problems/_tcp_problems/
     // _ws_problems 同尺。
     if (kind === "sql_request" || kind === "tcp_request" || kind === "ws_request"
-        || kind === "ssh_request" || kind === "mqtt_request" || kind === "amqp_request") {
+        || kind === "ssh_request" || kind === "mqtt_request" || kind === "amqp_request"
+        || kind === "dubbo_request") {
       const cfg = (node.config && typeof node.config === "object" ? node.config : {}) as Record<string, unknown>;
       const problems = kind === "sql_request" ? sqlConfigProblems(cfg)
         : kind === "tcp_request" ? tcpConfigProblems(cfg)
         : kind === "ws_request" ? wsConfigProblems(cfg)
         : kind === "ssh_request" ? sshConfigProblems(cfg)
         : kind === "mqtt_request" ? mqttConfigProblems(cfg)
-        : amqpConfigProblems(cfg);
+        : kind === "amqp_request" ? amqpConfigProblems(cfg)
+        : dubboConfigProblems(cfg);
       for (const m of problems) push(v, key, "bad_node", kind + " 的 " + m, p + ".config");
     }
 

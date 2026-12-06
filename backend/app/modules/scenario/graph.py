@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from typing import Any, TypeGuard
 
 from app.shared.amqp_exec import AMQP_EXCHANGE_TYPES, AMQP_OPERATIONS
+from app.shared.dubbo_exec import DUBBO_SERIALIZATIONS
 from app.shared.mqtt_exec import MQTT_OPERATIONS
 from app.shared.pairs import pair_problems
 from app.shared.tcp_exec import ENCODINGS, READ_MODES
@@ -25,7 +26,7 @@ KINDS = frozenset({
     "api_case", "ui_case", "adb_case", "http_direct", "sleep", "loop", "if", "foreach",
     "break", "continue", "script", "extract", "assert", "set_var", "group", "scenario",
     "sql_request", "tcp_request", "ws_request", "ssh_request",
-    "mqtt_request", "amqp_request",
+    "mqtt_request", "amqp_request", "dubbo_request",
 })
 # D338：scenario 是「叶子形状的容器」——它不占 CONTAINER_KINDS（children 照样非法，
 # 子步骤在子场景自己的图里），但它的执行深度、步骤键、展开量都要跨图才算得清，
@@ -278,6 +279,62 @@ def _amqp_problems(cfg: dict) -> list[str]:
     return out
 
 
+def _dubbo_problems(cfg: dict) -> list[str]:
+    """dubbo_request 的形状问题：registry 形态、参数类型词表、args/attachments 形状。
+
+    与写侧 `DubboRequest` 同一口径，但**不重复实现** registry 的 host:port 解析——
+    保存期只要「是不是 dubbo:// 或像不像连接 id」这一层，端口细节留给执行期（那里有
+    `parse_address` 唯一实现）。这里多判一条「JVM 描述符混进 parameter_types」，
+    因为那是最常见的手误，且执行期只会在 provider 侧报一句难懂的错。
+    """
+    out: list[str] = []
+    registry = cfg.get("registry")
+    if isinstance(registry, str) and registry.strip() and "${" not in registry:
+        text = registry.strip()
+        if "://" in text and not text.lower().startswith("dubbo://"):
+            out.append("config.registry 只支持直连 dubbo://host:port 或环境「Dubbo 连接」的 id"
+                       "（本批不支持 zookeeper / nacos 注册中心），收到 " + repr(text))
+    for key in ("interface", "method", "service_version", "group"):
+        if key in cfg and not isinstance(cfg[key], str):
+            out.append("config." + key + " 必须是字符串")
+    types = cfg.get("parameter_types")
+    if types is not None and not isinstance(types, list):
+        out.append("config.parameter_types 必须是数组（Java 类型名）")
+    elif isinstance(types, list):
+        for item in types:
+            if not isinstance(item, str) or not item.strip():
+                out.append("config.parameter_types 里不能有空项或非字符串：" + repr(item))
+                break
+            if "${" in item:
+                continue
+            if item.strip().startswith("[") or (item.strip().startswith("L")
+                                               and item.strip().endswith(";")):
+                out.append("config.parameter_types 要填 Java 类型名（java.lang.String / int），"
+                           "不是 JVM 描述符（" + item + "）")
+                break
+    args = cfg.get("args")
+    if args is not None and not isinstance(args, list):
+        out.append("config.args 必须是数组（按 parameter_types 顺序）")
+    elif isinstance(args, list) and isinstance(types, list) and len(args) != len(types):
+        out.append("config.args 有 " + str(len(args)) + " 个，parameter_types 有 "
+                   + str(len(types)) + " 个，两者必须一一对应")
+    attachments = cfg.get("attachments")
+    if attachments is not None and not isinstance(attachments, dict):
+        out.append("config.attachments 必须是字符串键值对象")
+    elif isinstance(attachments, dict) and any(
+            not isinstance(k, str) or not isinstance(v, str) for k, v in attachments.items()):
+        out.append("config.attachments 的键和值都必须是字符串")
+    if "timeout_ms" in cfg and not (_is_int(cfg["timeout_ms"]) and cfg["timeout_ms"] > 0):
+        out.append("config.timeout_ms 必须是正整数，收到 " + repr(cfg["timeout_ms"]))
+    serialization = cfg.get("serialization")
+    if serialization is not None and serialization not in DUBBO_SERIALIZATIONS:
+        out.append("config.serialization 只支持 " + " / ".join(DUBBO_SERIALIZATIONS)
+                   + "，收到 " + repr(serialization))
+    if "assertions" in cfg and not isinstance(cfg["assertions"], list):
+        out.append("config.assertions 必须是数组")
+    return out
+
+
 def _ssh_problems(cfg: dict) -> list[str]:
     """ssh_request 的形状问题（必填之外）：pty 词表与数值、超时、read_until 类型。"""
     out: list[str] = []
@@ -391,6 +448,13 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
                 miss.append("config.routing_key（默认交换机按队列名路由；fanout 可留空）")
         else:
             miss.append("config.operation（publish / get）")
+    elif kind == "dubbo_request":
+        if not _text(cfg.get("registry")):
+            miss.append("config.registry（dubbo 直连地址 host:port 或环境「Dubbo 连接」里的 id）")
+        if not _text(cfg.get("interface")):
+            miss.append("config.interface（Java 接口全名，如 com.example.DemoService）")
+        if not _text(cfg.get("method")):
+            miss.append("config.method")
     return miss
 
 
@@ -498,6 +562,9 @@ def _walk(nodes: list, path: str, parent_key: str | None, depth: int, factor: in
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
         elif kind == "amqp_request":
             for m in _amqp_problems(cfg):
+                st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
+        elif kind == "dubbo_request":
+            for m in _dubbo_problems(cfg):
                 st.issue(key, "bad_node", kind + " 的 " + m, p + ".config")
 
         if kind not in CONTAINER_KINDS:

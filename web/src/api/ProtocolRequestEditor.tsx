@@ -45,6 +45,8 @@ interface ProtoField {
   /** textarea / json 的行高。 */
   rows?: number;
   mono?: boolean;
+  /** json 字段的合法形态：默认对象；`args` 这类是数组（写成 "array" 才允许 []）。 */
+  jsonShape?: "object" | "array";
   /** grid = 进两列栅格；full = 栅格之后整宽（顺序即渲染顺序）。 */
   layout: "grid" | "full";
 }
@@ -210,6 +212,35 @@ const AMQP_FIELDS: ProtoField[] = [
     hint: "支持 ${var}；本批只发 UTF-8 文本", rows: 4, mono: true, layout: "full" },
 ];
 
+// D406：Dubbo。registry 收两种形态（dubbo://host:port 或环境连接 id）；parameter_types 是
+// **java 类型名**（不是 JVM 描述符），用 csv；args 是 JSON **数组**，顺序与类型一一对应。
+const DUBBO_FIELDS: ProtoField[] = [
+  { key: "registry", label: "直连地址 / 连接", kind: "text", testId: "dubbo-registry",
+    required: true, hint: "dubbo://host:port，或环境「Dubbo 连接」里的 id",
+    placeholder: "dubbo://127.0.0.1:20880", layout: "full" },
+  { key: "interface", label: "接口", kind: "text", testId: "dubbo-interface", required: true,
+    hint: "Java 接口全名", placeholder: "com.example.DemoService", layout: "grid" },
+  { key: "method", label: "方法", kind: "text", testId: "dubbo-method", required: true,
+    placeholder: "sayHello", layout: "grid" },
+  { key: "service_version", label: "服务版本", kind: "text", testId: "dubbo-service-version",
+    hint: "留空 = 继承环境连接", placeholder: "1.0.0", layout: "grid" },
+  { key: "group", label: "分组", kind: "text", testId: "dubbo-group",
+    hint: "留空 = 继承环境连接", placeholder: "spike", layout: "grid" },
+  { key: "serialization", label: "序列化", kind: "select", testId: "dubbo-serialization",
+    def: "hessian2", layout: "grid",
+    options: [{ value: "hessian2" }] },
+  { key: "timeout_ms", label: "超时（ms）", kind: "number", testId: "dubbo-timeout",
+    min: 1, def: 5000, layout: "grid" },
+  { key: "parameter_types", label: "参数类型", kind: "csv", testId: "dubbo-parameter-types",
+    hint: "Java 类型名，逗号分隔，如 java.lang.String, int（不是 JVM 描述符）",
+    placeholder: "java.lang.String", layout: "full" },
+  { key: "args", label: "参数（JSON 数组）", kind: "json", testId: "dubbo-args",
+    jsonShape: "array", hint: "顺序与参数类型一一对应，如 [\"world\"]", rows: 4, layout: "full" },
+  { key: "attachments", label: "附加信息（JSON 对象）", kind: "json", testId: "dubbo-attachments",
+    hint: "字符串键值；path / interface / version / group 由客户端填，写了也不生效", rows: 3,
+    layout: "full" },
+];
+
 /** 协议 → 字段表。加协议只加一行；未登记协议走「尚未开放编辑器」的既有提示。 */
 const PROTO_FIELDS: Record<string, ProtoField[]> = {
   tcp: TCP_FIELDS,
@@ -218,6 +249,7 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = {
   ssh: SSH_FIELDS,
   mqtt: MQTT_FIELDS,
   amqp: AMQP_FIELDS,
+  dubbo: DUBBO_FIELDS,
 };
 
 export default function ProtocolRequestEditor({
@@ -331,6 +363,7 @@ function Field({ field: f, value, write, ro, prefix }: {
   if (f.kind === "json") {
     return shell(
       <JsonField id={id} rows={f.rows ?? 4} ro={ro} value={v} resetKey={prefix}
+        allowArray={f.jsonShape === "array"}
         onChange={(parsed) => write(f.key, parsed)} />,
     );
   }
@@ -341,16 +374,19 @@ function Field({ field: f, value, write, ro, prefix }: {
   );
 }
 
-/** JSON 对象字段：键入期间只动本地文本，解析成功才回写；失败保留最后一次合法值。 */
-function JsonField({ id, rows, ro, value, resetKey, onChange }: {
+/** JSON 字段：键入期间只动本地文本，解析成功才回写；失败保留最后一次合法值。
+ *  `allowArray` 为真时接受数组（dubbo 的 args），否则只收对象（SQL 参数 / 消息头）。 */
+function JsonField({ id, rows, ro, value, resetKey, onChange, allowArray = false }: {
   id: string; rows: number; ro: boolean; value: unknown; resetKey: string;
-  onChange: (parsed: Record<string, unknown>) => void;
+  allowArray?: boolean;
+  onChange: (parsed: never) => void;
 }) {
-  const [text, setText] = useState(() => JSON.stringify(value ?? {}, null, 2));
+  const empty = allowArray ? "[]" : "{}";
+  const [text, setText] = useState(() => JSON.stringify(value ?? (allowArray ? [] : {}), null, 2));
   const [err, setErr] = useState<string | null>(null);
   // 只在协议/数据源外部变化时回填；用户键入的内容不被自己的 onChange 打断
   useEffect(() => {
-    setText(JSON.stringify(value ?? {}, null, 2));
+    setText(JSON.stringify(value ?? (allowArray ? [] : {}), null, 2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
   return (
@@ -361,13 +397,18 @@ function JsonField({ id, rows, ro, value, resetKey, onChange }: {
           const next = e.target.value;
           setText(next);
           try {
-            const parsed = JSON.parse(next || "{}");
-            if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            const parsed = JSON.parse(next || empty);
+            if (allowArray) {
+              if (!Array.isArray(parsed)) {
+                setErr("参数必须是 JSON 数组，如 [\"a\", 1]");
+                return;
+              }
+            } else if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
               setErr("参数必须是 JSON 对象");
               return;
             }
             setErr(null);
-            onChange(parsed as Record<string, unknown>);
+            onChange(parsed as never);
           } catch {
             setErr("不是合法 JSON");
           }

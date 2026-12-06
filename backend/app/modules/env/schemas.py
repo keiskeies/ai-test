@@ -131,6 +131,8 @@ class EnvResolveOut(BaseModel):
     # D404/D405：MQTT / AMQP 连接（执行侧已解密，含口令明文，仅供执行链路）。
     mqtt: dict[str, Any] = {}
     amqp: dict[str, Any] = {}
+    # D406：Dubbo 直连连接（执行侧已解密，含 token 明文，仅供执行链路）。
+    dubbo: dict[str, Any] = {}
 
 
 class EnvOut(BaseModel):

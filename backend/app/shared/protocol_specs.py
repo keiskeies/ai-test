@@ -15,7 +15,7 @@ PROTOCOLS: tuple[dict[str, Any], ...] = (
     {"value": "http", "label": "HTTP/HTTPS", "enabled": True, "batch": "已支持"},
     {"value": "tcp", "label": "TCP", "enabled": True, "batch": "D399"},
     {"value": "sql", "label": "SQL", "enabled": True, "batch": "D399"},
-    {"value": "dubbo", "label": "Dubbo", "enabled": False, "batch": "后续批次"},
+    {"value": "dubbo", "label": "Dubbo", "enabled": True, "batch": "D406"},
     {"value": "websocket", "label": "WebSocket", "enabled": True, "batch": "D400"},
     {"value": "mqtt", "label": "MQTT", "enabled": True, "batch": "D404"},
     {"value": "amqp", "label": "AMQP", "enabled": True, "batch": "D405"},
