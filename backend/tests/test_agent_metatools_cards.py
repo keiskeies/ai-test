@@ -237,14 +237,16 @@ async def test_suggest_open_page_whitelist_gate(client, make_user, session) -> N
     boss, h, pid = await _setup(client, make_user, "O1")
     disp = ToolDispatcher(session)
     ctx = _ctx(boss, session)
-    r = await disp.call("suggest_open_page", {"route": "/bench", "params": {"project_id": pid}},
+    # 2026-12-07：样例行从 /bench 换成 /defects——悬浮窗改版把 /bench 路由删了（app.tsx:60），
+    # 正向腿的样例必须是真在路由表里的页，否则白名单一修它就假红。
+    r = await disp.call("suggest_open_page", {"route": "/defects", "params": {"project_id": pid}},
                         ctx, mode="PLAN", grants=set())
     assert r.ok is True and r.ui == "card"
     assert r.content["card"] == {"kind": "generic", "form": "open_page",
-                                 "route": "/bench", "params": {"project_id": pid}}
+                                 "route": "/defects", "params": {"project_id": pid}}
     # 白名单外（含带路径段的伪详情路由）→ ok=False + 说清可选项
     rb = await disp.call("suggest_open_page", {"route": "/scene/123"}, ctx, mode="PLAN", grants=set())
-    assert rb.ok is False and "白名单" in (rb.error or "") and "/bench" in (rb.error or "")
+    assert rb.ok is False and "白名单" in (rb.error or "") and "/defects" in (rb.error or "")
 
 
 async def test_five_tools_audited_as_agent(client, make_user, session) -> None:

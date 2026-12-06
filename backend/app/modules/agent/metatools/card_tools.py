@@ -64,9 +64,11 @@ PLAN_ITEM_STATES: frozenset[str] = frozenset({"pending", "doing", "done", "skipp
 # 拿到的是一句 422，而菜单里那个入口好端端地在——与「界面能配、跳了 404」方向相反的假门。
 # 详情类路由（/scene/:id 等）仍不在表内：params 走查询串（前端 OpenPageCard 拼接），
 # 拼不进路径段——放进来就是「跳了 404」的假门预备役。
+# 2026-12-07 第二次对账（双向门在本轮真的抓红了）：dcd9187 那批独立页（集成/资源池/插件/
+# 平台用户/审计日志）与 D401 的 /adb/platform 没进表；同时 2026-12-04 悬浮窗改版删掉了
+# /bench 路由（Pilot 改成全局常驻，见 app.tsx:60），表里的 "/bench" 留着就是「建议即 404」。
 OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/",  # 项目与工作台
-    "/bench",  # Pilot 试验台
     "/api",  # 接口管理
     "/scene",  # 场景编排
     "/datasets",  # 数据集
@@ -75,6 +77,7 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/ui/cases",  # UI 用例
     "/adb/devices",  # 设备管理
     "/adb/cases",  # ADB 用例
+    "/adb/platform",  # 执行机自检（D401，1D T9 同期落地的 /adb/platform）
     "/functional/cases",  # 功能用例（D193）
     "/public-cases",  # 公共用例库（D294）
     "/defects",  # 缺陷管理（D191）
@@ -98,6 +101,11 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/files",  # 文件管理（D195）
     "/environments",  # 环境管理（D295）
     "/project-versions",  # 版本管理（D295）
+    "/integrations",  # 服务集成（dcd9187 独立页，复用 PlatformOpsTab 的 IntegrationsSection）
+    "/resource-pools",  # 资源池（dcd9187 独立页，同上 PoolsSection）
+    "/plugins",  # 插件管理（dcd9187 独立页，同上 PluginsSection）
+    "/system/users",  # 平台用户（dcd9187：从「项目与成员」的 Tab 拆成独立页）
+    "/system/audit-logs",  # 审计日志（dcd9187：同上，审计 Tab 独立成页）
     "/version-view",  # 版本视图（D296）
     "/analysis",  # 分析域（D343，审计 A2，§139.4；app.tsx 路由 /analysis）
     "/track",  # 测试管理首页（D388，MS TrackController 只读投影；app.tsx 路由 /track）

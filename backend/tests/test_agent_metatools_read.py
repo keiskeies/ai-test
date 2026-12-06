@@ -49,7 +49,7 @@ async def test_card_tools_no_longer_skeleton(client, make_user, session) -> None
         "ask_user": {"question": "跑哪个环境？", "options": ["本地", "日常"]},
         "propose_plan": {"items": [{"id": "1", "text": "盘点资产"}]},
         "update_plan_item": {"id": "1", "state": "done"},
-        "suggest_open_page": {"route": "/bench"},
+        "suggest_open_page": {"route": "/defects"},  # 2026-12-07：样例随 /bench 路由删除换存活页
     }
     for name, args in cases.items():
         spec = REGISTRY.get(name)
