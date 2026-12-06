@@ -7,7 +7,7 @@
 // 而 borderless + 芯片底就是它们在这里该有的样子。参考图上的「+ / 回形针 / 麦克风」本后端
 // 没有对应的入口（不接附件、不接语音），画上去就是三个点了没反应的按钮，不画。
 import { Button, Select } from "antd";
-import { SendOutlined, StopOutlined } from "../ui/icons";
+import { ArrowUpOutlined, SafetyOutlined, StopOutlined } from "../ui/icons";
 
 export interface ComposerProps {
   draft: string;
@@ -30,6 +30,8 @@ export interface ComposerProps {
   onMode: (v: string) => void;
   onThinking: (v: string) => void;
   onModel: (v: string) => void;
+  /** 展开模型下拉前重拉一次清单：供应商页刚保存的模型不必整页刷新才能选。 */
+  onRefreshModels: () => void;
 }
 
 const THINK_OPTIONS = [
@@ -54,43 +56,60 @@ export default function Composer(p: ComposerProps) {
         rows={2}
       />
       <div className="tpw-composer-bar">
-        <Select
-          data-testid="bench-mode-select" className="tpw-chip" size="small" variant="borderless"
-          popupMatchSelectWidth={false} value={p.mode} disabled={p.running || p.locked}
-          onChange={(v) => p.onMode(v)} options={p.modeOptions}
-        />
-        <Select
-          data-testid="bench-thinking-select" className="tpw-chip" size="small" variant="borderless"
-          popupMatchSelectWidth={false} value={p.thinking} disabled={p.running || p.locked}
-          onChange={(v) => p.onThinking(v)} options={THINK_OPTIONS}
-        />
-        {p.canModelSelect && (
-          // D104 D 态：supports_tools=false 的模型照样可选（后端 gateway 丢 tools
-          // 优雅降级，禁选/隐藏都是过度纠正），但必须明说它不带工具。
-          <Select
-            data-testid="bench-model-select" className="tpw-chip" size="small" variant="borderless"
-            popupMatchSelectWidth={false} style={{ minWidth: 140 }} value={p.modelId ?? undefined}
-            disabled={p.running || p.locked} placeholder="平台默认模型"
-            onChange={(v) => p.onModel(v)}
-            showSearch optionFilterProp="label"
-            options={p.models.map((m) => ({
-              value: m.id,
-              label: m.name + (m.is_default ? "（默认）" : "")
-                + (m.supports_tools === false ? "（不支持工具）" : ""),
-            }))}
-          />
-        )}
-        <span className="tpw-composer-gap" />
-        {p.running && (
-          <Button danger shape="round" icon={<StopOutlined />} data-testid="bench-interrupt"
-            onClick={p.onInterrupt}>
-            中断
-          </Button>
-        )}
-        <Button type="primary" shape="round" icon={<SendOutlined />} data-testid="bench-send"
-          disabled={!p.draft.trim() || p.busy} loading={p.sending} onClick={p.onSend}>
-          发送
-        </Button>
+        {/* 对齐参考图：左边权限档（平面文字 + 盾牌），右边「模型 · 思考档」一颗胶囊
+            加圆形发送键。下拉层要抬到 Pilot 窗（z 1200）之上，否则 Select 展开的
+            选项会被窗口整个盖住。 */}
+        <div className="tpw-composer-left">
+          <span className="tpw-mode">
+            <SafetyOutlined />
+            <Select
+              data-testid="bench-mode-select" className="tpw-chip tpw-chip-plain"
+              variant="borderless" popupMatchSelectWidth={false} value={p.mode}
+              disabled={p.running || p.locked}
+              classNames={{ popup: { root: "tpf-popup" } }}
+              onChange={(v) => p.onMode(v)} options={p.modeOptions}
+            />
+          </span>
+        </div>
+        <div className="tpw-composer-actions">
+          <div className="tpw-model-chip">
+            {p.canModelSelect && (
+              // D104 D 态：supports_tools=false 的模型照样可选（后端 gateway 丢 tools
+              // 优雅降级，禁选/隐藏都是过度纠正），但必须明说它不带工具。
+              <Select
+                data-testid="bench-model-select" className="tpw-chip tpw-chip-model"
+                variant="borderless" popupMatchSelectWidth={false} value={p.modelId ?? undefined}
+                disabled={p.running || p.locked} placeholder="平台默认模型"
+                suffixIcon={null}
+                classNames={{ popup: { root: "tpf-popup" } }}
+                onOpenChange={(v) => { if (v) p.onRefreshModels(); }}
+                onChange={(v) => p.onModel(v)}
+                showSearch optionFilterProp="label"
+                options={p.models.map((m) => ({
+                  value: m.id,
+                  label: m.name + (m.is_default ? "（默认）" : "")
+                    + (m.supports_tools === false ? "（不支持工具）" : ""),
+                }))}
+              />
+            )}
+            <Select
+              data-testid="bench-thinking-select" className="tpw-chip tpw-chip-think"
+              variant="borderless" popupMatchSelectWidth={false} value={p.thinking}
+              disabled={p.running || p.locked}
+              classNames={{ popup: { root: "tpf-popup" } }}
+              // 胶囊里只留「中 / 高 / 关闭」，下拉选项仍是完整文案。
+              labelRender={(o) => String(o.label).replace("思考：", "").replace("（默认）", "")}
+              onChange={(v) => p.onThinking(v)} options={THINK_OPTIONS}
+            />
+          </div>
+          {p.running && (
+            <Button danger shape="circle" icon={<StopOutlined />} data-testid="bench-interrupt"
+              aria-label="中断" title="中断" onClick={p.onInterrupt} />
+          )}
+          <Button type="primary" shape="circle" icon={<ArrowUpOutlined />} data-testid="bench-send"
+            aria-label="发送" title="发送（Ctrl+Enter）"
+            disabled={!p.draft.trim() || p.busy} loading={p.sending} onClick={p.onSend} />
+        </div>
       </div>
     </div>
   );

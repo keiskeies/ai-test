@@ -158,6 +158,7 @@ export default function PilotPanel() {
         onMode={(v) => s.setMode(v as Mode)}
         onThinking={(v) => s.setThinking(v as Think)}
         onModel={(v) => s.setModel(v)}
+        onRefreshModels={() => s.refreshModels()}
       />
 
       {/* 底部那一行：左边是「项目从哪来、会话锁在哪个项目上」那句原话（口径未动），

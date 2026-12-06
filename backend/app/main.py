@@ -103,6 +103,12 @@ _SERVICE_MODULES = (
     # D401：执行机 ADB 环境自检（`GET /adb-platform/status`）。报的是**执行机**事实，
     # 不是项目行——所以它独立成模块而不是挂进 device_services（那张表一行都不读）。
     "app.modules.adb_test.platform_services",
+    # D415：排错抽屉（`GET /adb-devices/{device_id}/troubleshoot`）。独立成模块而不是塞进
+    # device_services（那张表 972 行，且本端点一行都不写库）；它 import device_services 的
+    # 取行与读数 helper，所以「卡片黄条」与「抽屉黄条」出自同一个函数（§9 规则 4 的口径）。
+    # 路径是 `{device_id}/troubleshoot`——带路径参数，靠 `_route_specificity` 排在
+    # 静态段之后（上面 D403/D413 那段注释记的就是这件事）。
+    "app.modules.adb_test.troubleshoot_services",
     # 1E T2：notify 的服务面（§11.4.26 渠道 CRUD + 测试发送）。发送器是纯出站 I/O，
     # 只有这里 import 到服务层；自动通知的终态钩子归 T3（core 钩子注册表形状）。
     "app.modules.notify.service",

@@ -56,6 +56,9 @@ Object.defineProperty(window, "matchMedia", {
 // jsdom 的 Element 没有 scrollTo（本文件实测 undefined）：事件流自动滚底那个 effect
 // 每推一条事件就跑一次，不补桩则第一条 SSE 直接把用例炸穿。
 Element.prototype.scrollTo = () => undefined;
+// jsdom 没有 PointerEvent：fireEvent.pointerDown 会降级成不带 clientX 的 Event，
+// useDragBall 读不到位移就测不到拖动。MouseEvent 接受同一组坐标参数，拿来顶上。
+Object.defineProperty(window, "PointerEvent", { writable: true, value: window.MouseEvent });
 // SSE 注入走裸 act()（非 RTL 包装路径）：React 18 要求显式声明 act 环境，否则只警告不 flush。
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -927,6 +930,43 @@ it("悬浮球只认窗口开合：开着时点开=收起，收起时点开=展�
   expect(usePilot.getState().open).toBe(true); // 开着时同样只有 pilot-close 能关
   fireEvent.click(screen.getByTestId("pilot-close"));
   expect(usePilot.getState().open).toBe(false);
+});
+
+// ── 悬浮球可拖动、松手自动贴边（2026-12-04）────────────────────────────────
+// 两条界线必须同时成立：① 拖动之后球停在最近的竖边、纵向保留人手放的位置；
+// ② 拖动的尾巴不许被当成「点了球」——否则每次拖动都会顺带弹窗。
+
+it("球默认在右下；拖到左侧松手贴左边，纵向保留落点，且这一下不弹窗、下一下照常开窗", async () => {
+  renderBench();
+  const ball = screen.getByTestId("pilot-ball");
+  // 默认位：右/下各留 22px（与 CSS 安装位一致）
+  expect(ball.style.left).toBe(window.innerWidth - 46 - 22 + "px");
+  expect(ball.style.top).toBe(window.innerHeight - 46 - 22 + "px");
+  // 从默认位中心按下，拖到左半屏（dx -679 / dy -223）
+  fireEvent.pointerDown(ball, { button: 0, clientX: 979, clientY: 723 });
+  fireEvent.pointerMove(document, { clientX: 300, clientY: 500 });
+  fireEvent.pointerUp(document, { clientX: 300, clientY: 500 });
+  // 吸附：贴左（22px），纵向 = 默认 700 - 223 = 477
+  expect(usePilot.getState().ball).toEqual({ x: 22, y: 477, side: "left" });
+  expect(ball.style.left).toBe("22px");
+  expect(ball.style.top).toBe("477px");
+  // 拖动尾巴的 click 被吞：拖完松手不许弹窗
+  fireEvent.click(ball);
+  expect(usePilot.getState().open).toBe(false);
+  // 下一次点击恢复成正常点击
+  fireEvent.click(ball);
+  expect(usePilot.getState().open).toBe(true);
+});
+
+it("手抖几个像素仍是点击：不改落点、照常开窗", async () => {
+  renderBench();
+  const ball = screen.getByTestId("pilot-ball");
+  fireEvent.pointerDown(ball, { button: 0, clientX: 979, clientY: 723 });
+  fireEvent.pointerMove(document, { clientX: 982, clientY: 724 }); // 位移约 3px < 5px 阈值
+  fireEvent.pointerUp(document, { clientX: 982, clientY: 724 });
+  expect(usePilot.getState().ball).toEqual({ x: null, y: null, side: null });
+  fireEvent.click(ball);
+  expect(usePilot.getState().open).toBe(true);
 });
 
 // ── 状态标签（bench-status-tag，:176-180）：四色映射 + 标签内含状态节点 ──────

@@ -47,6 +47,7 @@ from app.modules.execution.adb_state import (
     classify_state,
     parse_devices,
 )
+from app.shared.adb_risk import tcpip_cve_risk
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -223,6 +224,40 @@ async def _device(db, project_id: str, device_id: str) -> AdbDevice:
     return d
 
 
+def _frame_val(d: AdbDevice, key: str) -> Any:
+    """读 last_state 帧里的一格（§4.2 铁律：一律 .get()，缺键来自历史行是常态不是异常）。
+
+    帧不是本模块独占的：别的工具、更早版本的代码都写过这张 JSON。所以这里不做
+    「键一定在」的假设，也不 `str()`/`int()` 强转——强转会把一个坏读数变成一句看着能用的话。
+    """
+    frame = d.last_state if isinstance(d.last_state, dict) else {}
+    return frame.get(key)
+
+
+def _frame_str(d: AdbDevice, key: str) -> str | None:
+    v = _frame_val(d, key)
+    return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def _frame_sdk(d: AdbDevice) -> int | None:
+    """SDK 读数：只认 int（bool 是 int 的子类，帧里塞 True 也算坏数据，一并拒）。"""
+    v = _frame_val(d, "sdk")
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _risk_of(d: AdbDevice) -> schemas.AdbDeviceRiskOut:
+    """CVE-2026-0073 三态读数（D408-b）。判据在 shared/adb_risk，这里只做形状转换。
+
+    放在 `_out` 能拿到的位置是刻意的：**卡片黄条与排错抽屉必须是同一个函数算出来的**
+    （§3 D408-b 说卡片、§9 规则 4 说抽屉，两处各算一份迟早一个改了一个没改）。
+    成本是零子进程 + 一次整数比较，所以列表 30 行也无感。
+    """
+    r = tcpip_cve_risk(d.transport, d.serial, _frame_sdk(d))
+    return schemas.AdbDeviceRiskOut(
+        triggered=r.triggered, sdk=r.sdk, port=r.port,
+        sdk_ok=r.sdk_ok, transport_ok=r.transport_ok, port_ok=r.port_ok, text=r.text)
+
+
 def _out(d: AdbDevice, updated_by_name: str | None = None, *,
          occupation: schemas.AdbDeviceRowOccupation | None = None) -> schemas.AdbDeviceOut:
     return schemas.AdbDeviceOut(
@@ -232,7 +267,7 @@ def _out(d: AdbDevice, updated_by_name: str | None = None, *,
         last_state=d.last_state, owner_id=d.owner_id, project_public=d.project_public,
         status=d.status, updated_by=d.updated_by, updated_by_name=updated_by_name,
         created_at=schemas.iso(d.created_at), updated_at=schemas.iso(d.updated_at),
-        occupation=occupation,
+        occupation=occupation, risk=_risk_of(d),
     )
 
 

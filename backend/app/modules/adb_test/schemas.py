@@ -36,6 +36,27 @@ class OkOut(BaseModel):
     ok: bool = True
 
 
+# ── CVE-2026-0073 安全读数（D408-b，计划 §3 D408-b + §9 规则 4）──────────────────
+# 判据住在 `app/shared/adb_risk.py`（纯函数），本模型只是它的出参形状。
+# 为什么进 `AdbDeviceOut` 而不只进排错抽屉：D408-b 的原文是「给一条**卡片**黄条」，
+# 卡片的数据来自列表行；只在抽屉里给就等于把这一条口径的实现做半（第十三道门：能力被声明
+# 但没派发）。放列表行是零成本的——三个输入（transport / serial / last_state.sdk）全在行上，
+# 纯函数、不起子进程，所以每台设备不会多付一次 adb 调用。
+# **只提示不阻断**由形状本身兜着：这里没有任何 allow/blocked 字段可让调用方拿去拦连接。
+class AdbDeviceRiskOut(BaseModel):
+    """一台设备是否落在 CVE-2026-0073 影响面里（三态，None = 没读到，不是「没风险」）。"""
+
+    triggered: bool | None = None
+    sdk: int | None = None
+    port: int | None = None
+    # 三枚分维读数：让界面能回答「你凭什么没提示」＝「因为 sdk 那格还没读到」，
+    # 而不是让人以为我们没查端口（§13 纪律 1：没读到的事要明说）。
+    sdk_ok: bool | None = None
+    transport_ok: bool | None = None
+    port_ok: bool | None = None
+    text: str | None = None       # 命中的那句诚实口径（句子在 adb_risk 常量里，此处不重抄）
+
+
 # ══════════════════════════════════ 设备（§4.5 / §11.4.14 卡片墙）══════════════════════════════════
 class AdbDeviceCreateIn(BaseModel):
     project_id: str
@@ -182,6 +203,9 @@ class AdbDeviceOut(BaseModel):
     # dict = 读到（occupied 字段给真相）；None = 没读到（Redis 故障，整页缺失）——
     # 「没读到」绝不塌缩成 occupied:false 的空闲态（说谎页脚同款纪律）。
     occupation: AdbDeviceRowOccupation | None = None
+    # D408-b：安全读数（卡片黄条）。声明而不赋值 = 孤儿能力（第十三道门）：pydantic 会把
+    # 服务面多给的这个键**静默丢掉**，前端拿到的永远是 undefined，所以这行不是装饰。
+    risk: AdbDeviceRiskOut | None = None
 
 
 # —— 测试即拍（§11.4.14：读设备信息 + 截屏缩略图）——
@@ -723,3 +747,90 @@ class AdbCaseRefGroup(BaseModel):
 class AdbCaseRefsOut(BaseModel):
     groups: list[AdbCaseRefGroup] = Field(default_factory=list)
     details_hidden: bool = False
+
+
+# ══════════ 排错抽屉（D415 / 计划 §8「排错抽屉」+ §9 四条规则）══════════
+# 本组模型是 §9 那张「四条规则」的**形状化**：规则 1（原文照抄）落在 error 那一格，
+# 规则 2（不装懂）落在「message/action 可为 None 且 UI 必须照抄 text」，
+# 规则 3（归属）落在 where + ownership_note，规则 4（CVE 黄条）复用上面的 AdbDeviceRiskOut。
+#
+# 为什么不复用 `GET /adb-devices/{device_id}` 一次给全（曾考虑挂进 AdbDeviceOut）：
+# 抽屉里的三格（知识库分诊、能力位、通路计划）读的是**宿主机**与**该设备历史读数**，
+# 不是设备行；挂进列表出参会让 30 行的卡片墙每台都算一遍能力矩阵，而那三格只在点开时看一眼。
+# 于是设备身份走已有端点、这几格走本端点，抽屉自己说清「这几句来自哪一次读数」。
+class AdbDeviceTroubleshootIn(BaseModel):
+    project_id: str
+    device_id: str
+    # 主机侧两枚闸门读数（PT 版本 / mDNS）的来源。**默认 False = 只吃 `adb_probe` 的 90s 缓存，
+    # 缓存不在就报未知——打开一张抽屉不发子进程**，这是本端点的成本闸。
+    # 为什么不干脆永远探一次：冷缓存时 `adb version`(5s) + `adb mdns check`(8s) 最坏 13s，
+    # 抽屉不该为一屏排错信息让人干等十几秒；而把未知画成「不支持」又是 §13 纪律 1 明令禁止的。
+    # 所以给用户一个显式按钮（True）：那一次是真的重探（fresh），点完读数就变了——
+    # 比"点了没反应（拿的还是缓存）"诚实。
+    # 两条都**不碰 transport**：version/mdns check 是宿主机只读探活，不 connect/disconnect 任何设备。
+    host_probe: bool = False
+
+
+class AdbTroubleshootErrorOut(BaseModel):
+    """adb 原文的分诊结果（`shared/adb_errors.classify_error` 的出参原样抬上来）。
+
+    `message`/`action` 为 None **只可能**出现在没命中时（§9 规则 2）：那种时候界面必须把
+    `text` 原样展示，并且不许补一句通用建议。`marker` 是命中的键，用来回答「你凭什么这么说」。
+    """
+
+    kind: str                      # ERROR_KINDS 九值之一
+    where: str                     # device_ui | host | platform
+    message: str | None = None
+    action: str | None = None
+    marker: str | None = None
+    text: str | None = None        # 原文（已按 §4.2 clip 到 400，不翻译不改写）
+    ownership_note: str | None = None   # where=host/platform 时必给那句「不是你的设备的问题」
+    # 状态表那一侧的病历值（`last_state.error_kind`，四值词表 auth|connection|host|other）。
+    # 与 `kind` 分开的理由：两张表各自认字（§2.3 的状态列 vs 错误原文），一台设备的状态说
+    # connection、原文说 unknown 是**合法**的两种视角，合并成一枚就得有人替另一张表编话。
+    # 分开的第二个用处更实在：抽屉能回答"该去哪张表补行"——`state_error_kind=other` ⇒
+    # 状态词没认出来，补 `adb_state._STATE_TABLE`；`kind=unknown` ⇒ 错误原文没认出来，
+    # 补 `adb_errors._RULES`。（`other` 只可能出现在这一格：`_RULES` 里没有一条产出它。）
+    state_error_kind: str | None = None
+
+
+class AdbTroubleshootPlanOut(BaseModel):
+    """这条通路**本该**怎么连（`connect_plan` 用库里的读数复算，不发任何动词）。
+
+    为什么不直接调 `ensure_transport`：那个函数会真发 connect/disconnect——
+    排错抽屉是只读动作，用户点开一张卡不该改动 transport（更不该把一次在跑的 run 挤掉）。
+    `verbs` 因此只是「将会发什么」的说明文字。
+    """
+
+    ok: bool
+    gate: str | None = None
+    reason: str | None = None
+    verbs: list[str] = Field(default_factory=list)
+    reconnect_via: str = "none"
+    advisory: bool = False         # True = 只因缺设备侧读数而拒（sdk_unknown），不是「这台不行」
+
+
+class AdbDeviceTroubleshootOut(BaseModel):
+    device_id: str
+    name: str
+    serial: str
+    transport: str
+    # —— 设备侧读数（来自 last_state 帧，不是实时 adb）——
+    auth_state: str
+    auth_hint: str | None = None
+    raw_state: str | None = None
+    sdk: int | None = None
+    os_version: str | None = None
+    model: str | None = None
+    hw_serial: str | None = None
+    last_check_at: str | None = None   # 这几句凭的是**哪一次**读数（诚实口径，不说"现在"）
+    # —— §9 规则 1/2/3 ——
+    error: AdbTroubleshootErrorOut | None = None
+    # —— 能力位（三态；设备侧来自 SDK_CAPABILITY_ROWS，主机侧来自缓存读数）——
+    device_caps: dict[str, bool | None] = Field(default_factory=dict)
+    host_caps: dict[str, bool | None] = Field(default_factory=dict)
+    host_readings_fresh: bool = False   # False = 本次用的是缓存（默认如此，成本闸）
+    # —— §5 通路矩阵复算 ——
+    plan: AdbTroubleshootPlanOut
+    # —— §9 规则 4 ——
+    risk: AdbDeviceRiskOut | None = None

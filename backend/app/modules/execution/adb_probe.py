@@ -35,10 +35,18 @@ _MDNS_TIMEOUT_S = 8.0
 
 @dataclass(frozen=True)
 class HostReadings:
-    """主机侧两枚闸门读数。三态：None = 没读到，**不是** False。"""
+    """主机侧闸门读数。三态：None = 没读到，**不是** False。
+
+    `pt_gte_37` 是 D415 排错抽屉加的第二枚**能力**读数（§2.8 PT 37.0.0 的 adb Wi-Fi 2.0）。
+    它**不是闸门**——没有任何一格 connect_plan 因它而放行或拒绝，所以：
+    - `adb_ensure.resolve_readings()` 不填它（那条路只补闸门，填了反而暗示它是门）；
+    - 它的来源与 `pt_gte_30` 同一次 `adb version` 解析，**不多发一次子进程**。
+    放在同一份缓存里正是为了这个：一次 version、多处共用，且各读数的时间戳天然同代。
+    """
 
     pt_gte_30: bool | None
     mdns_ok: bool | None
+    pt_gte_37: bool | None = None
 
 
 _cache: tuple[HostReadings, float] | None = None
@@ -48,6 +56,24 @@ def reset_cache() -> None:
     """测试夹具用：拨回空缓存（同进程多测互不串读数的唯一方式）。"""
     global _cache
     _cache = None
+
+
+def cached_readings(*, ttl_s: float = _DEFAULT_TTL_S) -> HostReadings | None:
+    """**只看缓存，绝不探活**（D415 排错抽屉的成本闸）。None = 这一代读数过期或还没有。
+
+    为什么要有这一枚而不是让调用方直接 `await host_readings()`：后者在缓存冷的时候**会**
+    起子进程（version 5s + mdns check 8s）。排错抽屉打开一屏信息不该付这 13s，而"默认不探"
+    这句话只有在这个函数上才是真的——否则注释写的是不探、代码走的是必探。
+    拿不到读数的正确处置是按未知渲染（说「先去自检页跑一次」），不是猜一个。
+
+    TTL 在这里**照样判**：缓存只在写入时写过，没人读它就没人清理，若这里不看时间戳，
+    一次自检留下的读数会永远算「新鲜」——那比不缓存更糟（界面长期显示一台早已换掉的机器的
+    版本号，还说自己是读数）。过期就返回 None，让调用方去说「读数过期了，点一下重新检测」。
+    """
+    if _cache is None:
+        return None
+    readings, at = _cache
+    return readings if time.monotonic() - at < ttl_s else None
 
 
 def _mdns_verdict(res) -> bool | None:
@@ -67,18 +93,26 @@ async def host_readings(*, ttl_s: float = _DEFAULT_TTL_S,
 
     try:
         ver = await adb_version(timeout=_VERSION_TIMEOUT_S)
-        pt30 = parse_adb_version(ver.text).pt_gte_30
+        parsed = parse_adb_version(ver.text)
+        pt30 = parsed.pt_gte_30
+        # 同一次 version 解析顺手取第二枚（§2.8 PT 37.0.0）：多一枚读数的成本是 0 次子进程。
+        # 派生方式与自检页 `platform_services` 逐字相同（`pt_gte(37)`），两处不会漂。
+        pt37 = parsed.pt_gte(37)
     except Exception:  # noqa: BLE001  adb 缺位/起不来在这条路上是「读不出」，不是「太老」
         pt30 = None
+        pt37 = None
 
     try:
         mdns_ok = _mdns_verdict(await adb_mdns_check(timeout=_MDNS_TIMEOUT_S))
     except Exception:  # noqa: BLE001  同上：探不到就是未知，闸门按未知处理（说「先跑自检」）
         mdns_ok = None
 
-    out = HostReadings(pt_gte_30=pt30, mdns_ok=mdns_ok)
+    out = HostReadings(pt_gte_30=pt30, mdns_ok=mdns_ok, pt_gte_37=pt37)
     if pt30 is not None and mdns_ok is not None:
-        _cache = (out, now)  # 含未知就不缓存：缓存一个「不知道」会让后面 90s 全按不知道走
+        # 含未知就不缓存：缓存一个「不知道」会让后面 90s 全按不知道走。
+        # 条件里不必再问 pt37：它与 pt30 出自同一次解析，pt30 有值它必有值（不会缓存出
+        # 「闸门已知、能力未知」的半吊子世代）。
+        _cache = (out, now)
     return out
 
 

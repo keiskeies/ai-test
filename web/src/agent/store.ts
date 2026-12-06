@@ -13,7 +13,7 @@
 //  · 诚实口径不变：状态只由事件落定，回放不伪造「运行中」，拿不到的读数不编。
 import { create } from "zustand";
 import { message } from "antd";
-import { ApiErr, get as apiGet, post as apiPost } from "../api/client";
+import { ApiErr, get as apiGet, getToken, post as apiPost } from "../api/client";
 import { openAgentStream } from "./sse";
 import type { AgentEvent, SseHandle } from "./sse";
 import type { ProjectOut } from "../auth/store";
@@ -54,6 +54,17 @@ export const DEFAULT_GEO: WindowGeo = { x: null, y: null, w: 480, h: 620 };
 export const MIN_W = 400;
 export const MIN_H = 360;
 
+/** 悬浮球的落点，与窗口分开存——常见用法是把球停在左边缘、窗开在别处。
+ *  side 记住「贴的是哪条边」：视口变宽变窄时球仍贴在那条边上，而不是停在旧像素坐标里
+ *  慢慢飘离边缘；拖动过程中 side 为空（绝对 x/y），松手吸附时写回。 */
+export interface BallGeo {
+  x: number | null;
+  y: number | null;
+  side: "left" | "right" | null;
+}
+export const DEFAULT_BALL: BallGeo = { x: null, y: null, side: null };
+const BALL_KEY = "pilot.ball";
+
 // ── 模块级：不属于渲染树的东西 ─────────────────────────────────────────────
 let streamRef: SseHandle | null = null;
 // D179 世代号：SSE 落定屏上状态与「重新开始」都不是发送方自己做的跃迁，在途的 send/sendText
@@ -91,10 +102,13 @@ export interface PilotState {
   /** 窗口内「会话信息」展开区。收起只是不画，DOM 常驻（右栏那些读数测试靠这一点）。 */
   infoOpen: boolean;
   geo: WindowGeo;
+  ball: BallGeo;
   /** 面板隐藏期间到达的事件数；重新打开时清零。 */
   unread: number;
 
   bootstrap: () => void;
+  /** 重新拉对话模型清单：供应商目录刚保存完模型时，Pilot 不整页刷新也要能选到。 */
+  refreshModels: () => void;
   syncAuthProject: (pid: string | null) => void;
   restoreProject: (pid: string) => void;
   logoutReset: () => void;
@@ -117,6 +131,8 @@ export interface PilotState {
   toggleWindow: () => void;
   setInfoOpen: (v: boolean) => void;
   setGeo: (g: Partial<WindowGeo>) => void;
+  /** save=false 用于拖动途中的逐帧落点：只进内存，松手吸附时才落盘。 */
+  setBall: (g: Partial<BallGeo>, save?: boolean) => void;
   /** 「问 Pilot」入口：把草稿递进输入框并开窗，人过目后自己按发送——绝不自动发。 */
   seedDraft: (text: string) => void;
 }
@@ -143,6 +159,7 @@ export const usePilot = create<PilotState>((set, get) => ({
   open: false,
   infoOpen: false,
   geo: readPersistedUi<WindowGeo>(GEO_KEY, null, DEFAULT_GEO),
+  ball: readPersistedUi<BallGeo>(BALL_KEY, null, DEFAULT_BALL),
   unread: 0,
 
   // ── 生命周期 ────────────────────────────────────────────────────────────
@@ -150,17 +167,30 @@ export const usePilot = create<PilotState>((set, get) => ({
   bootstrap: () => {
     // 全局宿主只该拉一次首屏数据；重复挂载（StrictMode、热更新）不再发第二轮请求。
     if (bootstrapped) return;
+    // 2026-12-05：没登录就别预取。宿主跨路由常驻，登录页上它也会挂——
+    // 此前每次打开平台都先打两个 401（/projects、/model-cfgs），再弹出「未认证」。
+    if (!getToken()) return;
     bootstrapped = true;
     apiGet<{ items: ProjectOut[] }>("/projects?size=200")
       .then((r) => set({ projects: r.items }))
       .catch(() => undefined);
-    // 模型列表：model:cfg:* 仅系统管理员（R19）→ 403 时隐藏选择器，用后端默认模型
+    get().refreshModels();
+  },
+
+  refreshModels: () => {
+    // 模型列表：model:cfg:* 仅系统管理员（R19）→ 403 时隐藏选择器，用后端默认模型。
+    // 只在开窗/展开下拉时重拉；已经在跑的会话不受影响（它是建会话时的入参）。
     apiGet<{ items: ModelOut[] }>("/model-cfgs?size=200", { silent: true })
       .then((r) => {
         const chat = r.items.filter((m) => m.enabled && m.model_type === "CHAT");
         set({ models: chat, modelsFailed: false });
+        // 当前选中的模型若还在清单里就保留；被删掉了才回落到默认模型。
+        // 供应商页保存的模型不带 is_default，没有默认项时选第一个可用的——
+        // 否则留空发送会撞后端「尚未配置默认对话模型」的 422。
+        const cur = get().modelId;
+        if (cur && chat.some((m) => m.id === cur)) return;
         const d = chat.find((m) => m.is_default);
-        if (d) set({ modelId: d.id });
+        set({ modelId: d ? d.id : (chat[0]?.id ?? null) });
       })
       // 403 = 权限规则（R19），按设计静默降级；500/断网 = 取数失败，不许伪装成
       // 「你没权限/没模型」——那是把没拿到的判定说成拿到了。
@@ -415,7 +445,11 @@ export const usePilot = create<PilotState>((set, get) => ({
 
   // ── 窗口 ────────────────────────────────────────────────────────────────
 
-  openWindow: () => set({ open: true, unread: 0 }),
+  openWindow: () => {
+    set({ open: true, unread: 0 });
+    // 窗常驻 DOM，配置页改了模型不会触发重挂载：开窗时补一次清单。
+    get().refreshModels();
+  },
   // 关闭 = 隐藏。会话、在跑的 run、SSE、草稿一律不动——这是这次改版的核心承诺。
   closeWindow: () => set({ open: false }),
   toggleWindow: () => (get().open ? get().closeWindow() : get().openWindow()),
@@ -424,6 +458,11 @@ export const usePilot = create<PilotState>((set, get) => ({
     const next = { ...get().geo, ...g };
     set({ geo: next });
     writePersistedUi(GEO_KEY, null, next);
+  },
+  setBall: (g, save = true) => {
+    const next = { ...get().ball, ...g };
+    set({ ball: next });
+    if (save) writePersistedUi(BALL_KEY, null, next);
   },
   seedDraft: (text) => {
     gen.input += 1;
@@ -477,5 +516,6 @@ export function resetPilot(): void {
     mode: "PLAN", thinking: "medium", armed: false, sessionId: null, runId: null,
     status: "未开始", stream: "none", events: [], effects: {}, draft: "",
     approving: false, replaying: false, open: false, infoOpen: false, unread: 0,
+    ball: { ...DEFAULT_BALL },
   });
 }

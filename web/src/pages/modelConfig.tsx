@@ -24,6 +24,7 @@ import { can, patternsForProject } from "../auth/perms";
 import StateView from "../ui/StateView";
 import {
   modelProviderApi, type ModelKind, type Provider, type ProviderModel, type ProviderProtocol,
+  type ReasoningLevel,
 } from "../api/modelProvider";
 import {
   PRESET_GROUP_LABEL, PROVIDER_PRESETS, PROTOCOL_OPTIONS, RETRY_OPTIONS,
@@ -54,11 +55,30 @@ function parseTokens(text: string): number {
   return Number.isFinite(n) ? Math.round(n) : 0;
 }
 
+/** 打开「推理等级」时预置的常用档位：label 给人看，api 是发给网关的值。
+ *  与模型预设（modelPresets.ts）和卡片墙 Select 用同一套 low / medium / high。 */
+const DEFAULT_REASONING_LEVELS: ReasoningLevel[] = [
+  { label: "low", api: "low" },
+  { label: "medium", api: "medium" },
+  { label: "high", api: "high" },
+];
+
+/** 添加档位时优先补一个还没用过的常用档，都用过了才给空行让用户自己填。 */
+function nextReasoningLevel(levels: ReasoningLevel[]): ReasoningLevel {
+  const used = new Set(levels.map((lv) => lv.label));
+  return DEFAULT_REASONING_LEVELS.find((lv) => !used.has(lv.label)) ?? { label: "", api: "" };
+}
+
+function defaultReasoningLevels(): ReasoningLevel[] {
+  return DEFAULT_REASONING_LEVELS.map((lv) => ({ ...lv }));
+}
+
 function emptyModel(kind: ModelKind): ProviderModel {
   return {
     model_id: "", display_name: "", model_type: kind,
-    context_window: kind === "CHAT" ? 131072 : 8192,
-    max_output: kind === "CHAT" ? 8192 : 0,
+    // 对话模型默认 256K 上下文 / 32K 输出（供应商预设里写了更具体规格时以预设为准）。
+    context_window: kind === "CHAT" ? 262144 : 8192,
+    max_output: kind === "CHAT" ? 32768 : 0,
     input_modalities: ["text"], reasoning_levels: [],
     supports_thinking: false, supports_vision: false, supports_tools: kind === "CHAT",
     embed_dimensions: kind === "EMBEDDING" ? 1024 : null, enabled: true,
@@ -90,10 +110,16 @@ function ModelRow({ m, onChange, onRemove, kind }: {
     <div className="tp-model-row" data-testid="model-row">
       <div className="tp-model-row-head">
         <MenuOutlined className="tp-model-drag" />
-        <Input value={m.model_id} placeholder="模型 ID（发给网关的名字）"
-          data-testid="model-row-id" onChange={(e) => patch({ model_id: e.target.value })} />
-        <Input value={m.display_name ?? ""} placeholder="显示名称（可空）"
-          data-testid="model-row-name" onChange={(e) => patch({ display_name: e.target.value })} />
+        <label className="tp-field tp-model-field">
+          <span className="tp-field-label">模型 ID</span>
+          <Input value={m.model_id} placeholder="发给网关的名字"
+            data-testid="model-row-id" onChange={(e) => patch({ model_id: e.target.value })} />
+        </label>
+        <label className="tp-field tp-model-field">
+          <span className="tp-field-label">显示名称</span>
+          <Input value={m.display_name ?? ""} placeholder="可空，默认同模型 ID"
+            data-testid="model-row-name" onChange={(e) => patch({ display_name: e.target.value })} />
+        </label>
         <Button type="text" size="small" onClick={() => setOpen((v) => !v)}
           icon={open ? <ArrowUpOutlined /> : <ArrowDownOutlined />} />
         <Tooltip title="从这份目录里移除">
@@ -104,20 +130,20 @@ function ModelRow({ m, onChange, onRemove, kind }: {
       {open && (
         <div className="tp-model-row-body">
           <div className="tp-model-grid">
-            <label>
+            <label className="tp-field">
               <div className="tp-field-label">上下文窗口</div>
-              <Input value={tokensText(m.context_window)} data-testid="model-row-ctx"
+              <Input value={tokensText(m.context_window)} placeholder="256K" data-testid="model-row-ctx"
                 onChange={(e) => patch({ context_window: parseTokens(e.target.value) })} />
             </label>
-            <label>
+            <label className="tp-field">
               <div className="tp-field-label">最大输出 token 数</div>
-              <Input value={tokensText(m.max_output)} data-testid="model-row-out"
+              <Input value={tokensText(m.max_output)} placeholder="32K" data-testid="model-row-out"
                 onChange={(e) => patch({ max_output: parseTokens(e.target.value) })} />
             </label>
           </div>
 
           {isChat && (
-            <div>
+            <div className="tp-field">
               <div className="tp-field-label">输入类型</div>
               <Space size={16}>
                 <Checkbox checked={m.input_modalities.includes("text")} disabled>文本</Checkbox>
@@ -135,7 +161,7 @@ function ModelRow({ m, onChange, onRemove, kind }: {
 
           {kind === "EMBEDDING" && (
             <div className="tp-model-grid">
-              <label>
+              <label className="tp-field">
                 <div className="tp-field-label">向量维度</div>
                 <InputNumber value={m.embed_dimensions ?? undefined} min={1} max={100000}
                   style={{ width: "100%" }} data-testid="model-row-dims"
@@ -148,21 +174,31 @@ function ModelRow({ m, onChange, onRemove, kind }: {
           {isChat && (
             <div className="tp-reason">
               <div className="tp-reason-head">
-                <span className="tp-field-label" style={{ margin: 0 }}>
+                <span className="tp-field-label">
                   推理等级
                   <Tooltip title="有些模型按 reasoning_effort 收档位；这里配「显示名 → 发给网关的值」">
                     <span className="tp-help">?</span>
                   </Tooltip>
                 </span>
                 <Switch size="small" checked={m.supports_thinking} data-testid="model-row-thinking"
-                  onChange={(v) => patch({ supports_thinking: v })} />
+                  onChange={(v) => patch({
+                    supports_thinking: v,
+                    // 打开时把常用三档直接填好，不再是「空行 + 占位符」；已有档位不覆盖。
+                    ...(v && m.reasoning_levels.length === 0
+                      ? { reasoning_levels: defaultReasoningLevels() } : {}),
+                  })} />
               </div>
               {m.supports_thinking ? (
                 <>
-                  <div className="tp-level-head">
-                    <span>档位</span><span>API 参数量</span><span />
-                  </div>
-                  {(m.reasoning_levels.length ? m.reasoning_levels : [{ label: "", api: "" }]).map((lv, i) => (
+                  {m.reasoning_levels.length === 0 && (
+                    <div className="tp-field-hint">还没有档位：可以点下面按钮预置 low / medium / high。</div>
+                  )}
+                  {m.reasoning_levels.length > 0 && (
+                    <div className="tp-level-head">
+                      <span>档位</span><span>发给网关的值</span><span />
+                    </div>
+                  )}
+                  {m.reasoning_levels.map((lv, i) => (
                     <div className="tp-level-row" key={i}>
                       <Input value={lv.label} placeholder="high" data-testid="model-level-label"
                         onChange={(e) => {
@@ -177,15 +213,22 @@ function ModelRow({ m, onChange, onRemove, kind }: {
                           patch({ reasoning_levels: next });
                         }} />
                       <Button type="text" size="small" danger icon={<DeleteOutlined />}
+                        aria-label="删除档位"
                         onClick={() => patch({ reasoning_levels: m.reasoning_levels.filter((_, j) => j !== i) })} />
                     </div>
                   ))}
                   <Button size="small" icon={<PlusOutlined />} data-testid="model-level-add"
-                    onClick={() => patch({ reasoning_levels: [...m.reasoning_levels, { label: "", api: "" }] })}>
-                    添加档位
+                    onClick={() => patch({
+                      reasoning_levels: m.reasoning_levels.length
+                        ? [...m.reasoning_levels, nextReasoningLevel(m.reasoning_levels)]
+                        : defaultReasoningLevels(),
+                    })}>
+                    {m.reasoning_levels.length ? "添加档位" : "预置常用档位"}
                   </Button>
                 </>
-              ) : null}
+              ) : (
+                <div className="tp-field-hint">关闭时不发送推理参数；打开会预置 low / medium / high，可改。</div>
+              )}
             </div>
           )}
         </div>
@@ -281,6 +324,9 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
     setRows([...rows, ...add]);
   }
 
+  const fetchedItems = fetched ?? [];
+  const pickedCount = fetchedItems.filter((f) => picked.includes(f.id)).length;
+
   return (
     <div className="tp-prov-body" data-testid="provider-editor">
       <div className="tp-field">
@@ -369,10 +415,19 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
       </div>
 
       <ModalShell open={fetched !== null} centered size="md" title="可用模型"
-        okText={"添加选中（" + picked.length + "）"} cancelText="取消"
+        okText={"添加选中（" + pickedCount + "）"} cancelText="取消"
         onCancel={() => setFetched(null)} onOk={addPicked}>
+        <div className="tp-fetched-all">
+          <Checkbox checked={pickedCount > 0 && pickedCount === fetchedItems.length}
+            indeterminate={pickedCount > 0 && pickedCount < fetchedItems.length}
+            data-testid="fetched-select-all"
+            onChange={(e) => setPicked(e.target.checked ? fetchedItems.map((f) => f.id) : [])}>
+            {pickedCount > 0 && pickedCount === fetchedItems.length ? "取消全选" : "全选"}
+          </Checkbox>
+          <span className="tp-text-sm tp-secondary">已选 {pickedCount} / 共 {fetchedItems.length}</span>
+        </div>
         <ScrollArea maxHeight={420} label="可用模型清单" className="tp-modal-list">
-          {(fetched ?? []).map((f) => (
+          {fetchedItems.map((f) => (
             <label key={f.id} className="tp-fetched-row">
               <Checkbox checked={picked.includes(f.id)}
                 onChange={(e) => setPicked(e.target.checked
@@ -472,12 +527,23 @@ function Workbench({ canManage, canCreate, canDelete }: {
   }
 
   const shown = (p: Provider) => p.models.filter((m) => m.model_type === kind);
+  // 每个类型只展示「名下有该类型模型」的供应商：同一家厂商可以同时出现在对话/向量/重排
+  // 三个页签（比如通义千问），但只有对话模型的厂商不该串进向量/重排页签。
+  const visible = providers.filter((p) => shown(p).length > 0);
 
   return (
     <>
       <div className="tp-modelcfg-top">
         <Segmented value={kind} data-testid="model-kind"
-          onChange={(v) => setKind(v as ModelKind)}
+          onChange={(v) => {
+            const next = v as ModelKind;
+            if (next === kind) return;
+            // 编辑/新建草稿是按类型算行的（rows = draft.models 里当前 kind 的那些），
+            // 切页签必须收掉，否则上一个类型的草稿会跟着渲染到新页签里。
+            setDraft(null);
+            setPicking(false);
+            setKind(next);
+          }}
           options={[
             { value: "CHAT", label: "对话模型" },
             { value: "EMBEDDING", label: "向量模型" },
@@ -501,11 +567,15 @@ function Workbench({ canManage, canCreate, canDelete }: {
 
       <div className="tp-prov-list">
         {failed && <StateView kind="error" title="供应商列表没取到" desc="可能是网络或后端故障，点右上「刷新」重试。" />}
-        {!failed && !loading && providers.length === 0 && !draft && (
-          <StateView title="还没有供应商"
-            desc="点「添加供应商」从预设里挑一家（DeepSeek / 通义千问 / OpenAI / Ollama…），填上密钥即可。" />
+        {!failed && !loading && visible.length === 0 && !draft && (
+          providers.length === 0
+            ? <StateView title="还没有供应商"
+                desc="点「添加供应商」从预设里挑一家（DeepSeek / 通义千问 / OpenAI / Ollama…），填上密钥即可。" />
+            : <StateView title={"还没有" + KIND_LABEL[kind] + "模型的供应商"}
+                desc={"每个类型只展示名下有" + KIND_LABEL[kind] + "模型的供应商。点「添加供应商」新建一家，预设里的"
+                  + KIND_LABEL[kind] + "模型会一起带入。"} />
         )}
-        {providers.map((p) => {
+        {visible.map((p) => {
           const editing = draft?.id === p.id;
           return (
             <div className="tp-prov-card" key={p.id} data-testid="provider-card">

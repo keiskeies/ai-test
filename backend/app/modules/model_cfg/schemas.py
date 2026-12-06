@@ -94,8 +94,8 @@ class ModelIn(BaseModel):
     model_id: str = Field(min_length=1, max_length=200)
     display_name: str | None = Field(default=None, max_length=100)
     model_type: Literal["CHAT", "EMBEDDING", "RERANK"] = "CHAT"
-    context_window: int = Field(default=131072, ge=0, le=10_000_000)
-    max_output: int = Field(default=8192, ge=0, le=1_000_000)
+    context_window: int = Field(default=262144, ge=0, le=10_000_000)
+    max_output: int = Field(default=32768, ge=0, le=1_000_000)
     input_modalities: list[str] = ["text"]
     # [{"label": "high", "api": "high"}]：档位名给人看，api 是发给网关的值
     reasoning_levels: list[dict] | None = None

@@ -19,6 +19,8 @@ import { usePilot } from "../store";
 import { ballState, isRunning } from "../store";
 import { STATUS_TAG_COLOR, statusWord } from "../PilotPanel";
 import PilotPanel from "../PilotPanel";
+import PilotMark from "./PilotMark";
+import { useDragBall } from "./useDragBall";
 import { useDragWindow } from "./useDragWindow";
 import type { ResizeDir } from "./useDragWindow";
 
@@ -43,6 +45,7 @@ export default function PilotDock() {
   const closeWindow = usePilot((s) => s.closeWindow);
   const start = usePilot((s) => s.start);
   const { geo, onDragStart, onResizeStart } = useDragWindow();
+  const ball = useDragBall();
 
   // 首屏数据（项目列表 / 模型）与「项目跟随登录快照」都归宿主管：面板自己不再碰路由。
   useEffect(() => { usePilot.getState().bootstrap(); }, []);
@@ -105,11 +108,19 @@ export default function PilotDock() {
         ))}
       </section>
 
-      {/* 悬浮球：窗开着时让位（CSS 收掉，不卸载——卸载会让未读计数从 0 重新开始）。 */}
+      {/* 悬浮球：可拖动、松手吸附到最近的竖边；窗开着时让位（CSS 收掉，不卸载——
+          卸载会让未读计数从 0 重新开始）。拖完松手那次 click 由 consumeClick 吞掉，
+          否则「拖到左边」会被当成「点了球」而弹窗。 */}
       <button type="button" className="tpf-ball" data-testid="pilot-ball" data-state={state}
+        data-dragging={ball.dragging ? "1" : "0"}
+        style={{ left: ball.pos.x, top: ball.pos.y }}
         aria-label={open ? "收起 Pilot 窗口" : "打开 Pilot 窗口"} aria-expanded={open}
-        onClick={() => (open ? toggleWindow() : openWindow())}>
-        <RobotOutlined />
+        onPointerDown={ball.onPointerDown}
+        onClick={(e) => {
+          if (ball.consumeClick()) { e.preventDefault(); return; }
+          if (open) toggleWindow(); else openWindow();
+        }}>
+        <PilotMark />
         {state === "running" && <span className="tpf-ball-ring" aria-hidden="true" />}
         {state === "approval" && <span className="tpf-ball-dot" aria-label="等待审批" />}
         {state === "unread" && (
