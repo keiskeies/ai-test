@@ -67,7 +67,7 @@
 | import-linter 契约 1 | `backend/pyproject.toml:110-131` | `adb_test` 与其余领域模块 independence（零横向 import），新模块**必须显式登记**，漏登记＝静默不扫 |
 | import-linter 契约 4 | `pyproject.toml:239-243` | `execution` 禁止 import 任何 `app.modules.*` → **新增的 adb 动词只能进 `execution/adb_cli.py`** |
 | 依赖边界测试 | `backend/tests/test_adb_deps.py:1-35` | uiautomator2>=3.0；adb 缺位必须响亮；假设备夹具三平台可执行。**全部不接触真设备** |
-| 链头 pin（5 处） | `test_adb_models.py:202`、`test_d187_defect_models.py:245`、`test_role_services.py:379`、`test_schedule_models.py:202`、`test_ui_models.py:204` | 见 §1.3 |
+| 链头 pin（6 处） | `test_adb_models.py:203`、`test_d187_defect_models.py:246`、`test_role_services.py:380`、`test_schedule_models.py:203`、`test_ui_models.py:205`、`test_d410_connect_plan.py:922` | 见 §1.3 |
 | 凭据扫描 | `backend/tests/test_no_hardcoded_credentials.py` | 台账/文档/测试里的明文口令会触红（D393 栽过一次）→ 本文与错误表**不写含口令的连接串** |
 | 管理员身份 census | `backend/tests/test_d372_no_fabricated_admin.py` | 新增测试若给真人行硬写 `is_system_admin=True` 会双红；照 `conftest.py:176` 的「照行读」惯法（fixture 本身就用 `is_system_admin=admin` 传真实值） |
 | 编码卫生 | `backend/tests/test_d369_encoding_hygiene.py` | `tests/` 全树 AST 解析不许落进吞 `SyntaxError` 的 try；新测试文件读盘用 `utf-8-sig` |
@@ -75,17 +75,35 @@
 | 版式几何 | AGENTS.md §6 | 布局改动**必须真浏览器量**（jsdom 无排版引擎）；首屏可见列 ≤8、横向溢出必须为 0 |
 | 诚实口径 | AGENTS.md §6 | 「共 N 条」「当前筛选下没有 X」这类数据口径句子与 `data-testid` **一字不动** |
 
-### 1.3 开工前置：一处既存红灯（非本批引入）
+### 1.3 开工前置：一处既存红灯（**已兑现**，2026-12-06 Batch A）
 
-`migrations/versions/0090_api_definition_protocol.py:22` 的 `down_revision = "0089"`，
-即真链头是 **0090**；但 §1.2 列的五处断言仍写 `assert heads == {"0089"}`，且没有
-`assert parents["0090"] == "0089"`。这五处在门禁 ①（全量 pytest）上是红的，来源是多协议批次
-（0090 加列时没同步推 pin）。
+立项时的事实：`migrations/versions/0090_api_definition_protocol.py:22` 的
+`down_revision = "0089"`，即真链头是 **0090**；但 §1.2 列的五处断言仍写
+`assert heads == {"0089"}`，且没有 `assert parents["0090"] == "0089"`。这五处在门禁 ①
+（全量 pytest）上是红的，来源是多协议批次（0090 加列时没同步推 pin）。
 
-**开工前第一件事**：把五处 pin 推到 0090 并补 `parents["0090"]=="0089"`，单独一枚 commit。
-否则本批任何改动都会被这五处红污染，「本批零回归」这条判据就没法证。
-本批若加迁移 0091，**五处一次改全**（历史上每次迁移都推这五处，见 `test_adb_models.py:163-202`
-的逐条注释链）。
+**现状（Batch A `9d163d6` 之后，本轮对盘核过）**：本批迁移 0091 落地时按"一次改全"的
+house 口径推齐，五处 + D410 自己的门全部为
+
+    assert parents["0091"] == "0090" / assert heads == {"0091"}
+
+`grep -rn 'parents\["0091"\]' tests/*.py` 命中 6 处
+（`test_adb_models.py:203`、`test_d187_defect_models.py:246`、`test_d410_connect_plan.py:922`、
+`test_role_services.py:380`、`test_schedule_models.py:203`、`test_ui_models.py:205`）。
+**下一枚迁移落地时这六处一次改全**，别留红灯给门禁 ①。
+
+### 1.4 本轮新查出的两个"静默假绿"陷阱（改这批随时会再撞上）
+
+这两个都不是本批引入的，但都是**绿灯骗人**级别的，写在这里省得下一个工具重新推导一遍。
+
+| 陷阱 | 根因 | 症状 | 现在的门 |
+|---|---|---|---|
+| **caplog 整进程失明** | `migrations/env.py` 的 `fileConfig(config_file_name)` 用默认 `disable_existing_loggers=True`，而 `alembic.ini` 的 `[loggers] keys` 只有 `root,sqlalchemy,alembic` | 凡 `"testpilot"` logger 在 session 夹具跑 `command.upgrade` **之前**已存在，就被永久 `disabled=True`；之后全进程 `caplog.records` **恒空**——`at_level` 照设级别、`logging.disable` 读数正常，只有 `isEnabledFor()` 是 False。**同一测试单跑必绿，排在别人后面就红** | `tests/test_log_capture_hygiene.py`（静态 + 真 ini 行为 + 变异自证） |
+| **假 adb 状态文件被踩** | 状态文件有**两个写者**（测试进程 `set_state`、假 adb 子进程 `connect`/`disconnect` 回写）加**一个读者**（每次 adb 调用 `_load_state`）。旧写法两边共用一枚临时名 `state.json.tmp`，且读者窗口会让 Windows 的 `os.replace` 被拒 | `PermissionError [WinError 5] …state.json -> state.json` **偶发红**（实测：并发读者下 139/300 次换名失败；读者攥着句柄时 50/50）。读者侧更坏：旧 `_load_state` 把"打不开"咽成 `{}` ＝ 骗产品"一台设备都没有" | `tests/test_fake_adb_state_write.py`（真交错 + 复刻旧形状必须炸 + 重试/读侧确定性对照） |
+
+两条常驻口径顺带被证实：**"0 发现"在植入正对照打红之前只是对尺子的假设**（上面两个门
+都配了"把旧形状复刻一遍必须红"的腿），以及**分母要能自证**（并发腿一开始只读到 13 次，
+绿得毫无意义，改成紧循环才有 12812 次的分母）。
 
 ---
 

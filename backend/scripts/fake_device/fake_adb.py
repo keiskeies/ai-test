@@ -146,23 +146,78 @@ def state_path() -> Path:
     return _state_path()
 
 
+#: 换名重试预算。Windows 上 `os.replace` 失败是**瞬时**的（见 atomic_write 正文的实测），
+#: 重试即可；真被杀软长期占住时仍然要响亮失败，所以是"有限重试 + 原样抛出"而不是无限吞。
+_REPLACE_DEADLINE_S = 2.0
+_REPLACE_RETRY_S = 0.002
+
+
+def atomic_write(dst: Path, text: str) -> None:
+    """原子写：临时名按进程唯一 **＋** 换名有界重试。两个都必要，各挡一半真实故障。
+
+    状态文件有**两个写者**（测试进程的 `FakeDeviceManager.set_state`、活的假 adb 子进程
+    在 `connect`/`disconnect` 里的回写）加**一个读者**（假 adb 每次调用 `_load_state`）：
+
+    1. **临时名必须唯一**。旧写法两边都写 `state.json.tmp`
+       （`p.with_suffix(".json.tmp")` 算出来必然是这个名字）⇒ 后写的把先写的临时整份
+       覆盖掉。`os.replace` 的"原子"只保证目标读到一份**完整**文件，**保证不了两份内容
+       哪一份赢**；先写那位随后换名时源已不存在（POSIX `FileNotFoundError`）或正被持有
+       （Windows `WinError 5`）。用 `tempfile.mkstemp` 各写各的。
+    2. **换名要重试**。Windows 不允许把文件改名/替换成**正被别人打开**的目标：读者一个
+       普通 `open(dst,"rb")` 不留 `FILE_SHARE_DELETE`（Python 不给），写者的 rename 需要
+       目标的删除权限，于是拿到 `ERROR_ACCESS_DENIED`。本机实测（同一 temp 目录，
+       300 次换名）：**无并发读者 0/300 失败，配一个紧循环读者 139/300 失败**。
+       这不是"原子写写错了"，是 Windows 语义；读者是无时的，让写者等一小会儿即可。
+
+    症状长这样（2026-12-06 实测到偶发红）：
+    `PermissionError: [WinError 5] 拒绝访问。: '…\\state.json' -> '…\\state.json'`
+    出现在心跳把 tcpip 设备重放 `connect` 之后、测试侧下一次 `_state(...)`。
+    回归门与正对照：`tests/test_fake_adb_state_write.py`。
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=dst.name + ".", suffix=".tmp", dir=str(dst.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        deadline = time.monotonic() + _REPLACE_DEADLINE_S
+        while True:
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(_REPLACE_RETRY_S)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def write_state(data: dict) -> Path:
     """测试把想要的设备形状写进状态文件（原子写，避免与读竞争）。"""
     p = _state_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, p)
+    atomic_write(p, json.dumps(data))
     return p
 
 
 def _load_state() -> dict:
-    try:
-        raw = _state_path().read_bytes()
-        data = json.loads(raw)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    p = _state_path()
+    deadline = time.monotonic() + _REPLACE_DEADLINE_S
+    while True:
+        try:
+            data = json.loads(p.read_bytes())
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            # 读到半截 JSON 不可能（写侧是"临时文件 + 换名"），但**打开失败**在 Windows 上是
+            # 常态：换名的瞬间目标不可打开（实测并发下 reader 一千多次读里 649 次吃到
+            # Errno 13）。这里必须重试而不是立刻返回 {}——返回 {} 等于骗产品说"一台设备都没有"，
+            # 心跳那一轮就会当成"无设备"跳过，测试偶发红且查不出原因。
+            # 只有"确实没有写者在途"才认输：临时兄弟文件是写者唯一的在途痕迹；
+            # 状态文件从没建过时（夹具还没 set_state）走这条直接返回 {}，不许白等。
+            if time.monotonic() >= deadline or not any(p.parent.glob(p.name + ".*.tmp")):
+                return {}
+            time.sleep(_REPLACE_RETRY_S)
 
 
 def _calls_path(state_file: Path | None = None) -> Path:

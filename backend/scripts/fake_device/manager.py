@@ -22,7 +22,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from scripts.fake_device.fake_adb import clear_calls, read_calls
+from scripts.fake_device.fake_adb import atomic_write, clear_calls, read_calls
 
 _THIS = (Path(__file__).resolve().parent / "fake_adb.py")
 _WINDOWS = os.name == "nt"
@@ -77,10 +77,9 @@ class FakeDeviceManager:
         # 即便调用方 set_state 时忘了带（文件往返的路径契约不能靠记忆）。
         data = dict(data)
         data.setdefault("file_root", str(self.file_root))
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        os.replace(tmp, self.state_path)  # 原子写：fake 进程读到的一定是完整形状
+        # 走 fake_adb.atomic_write：与假 adb 子进程的回写共用同一把"进程唯一临时名"写法，
+        # 两边各写各的临时文件，谁也不会把对方那份覆盖掉或在 Windows 上撞 WinError 5。
+        atomic_write(self.state_path, json.dumps(data))
         self._last = data
         return self
 

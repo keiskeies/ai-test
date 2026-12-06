@@ -37,7 +37,15 @@ importlib.import_module("app.shared.object_change")
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers 默认 True：alembic.ini 的 [loggers] 只列了
+    # root/sqlalchemy/alembic，凡是不在这三份里的 logger——**包括全仓在用的 "testpilot"**——
+    # 只要在本句执行前已经存在，就会被 `logger.disabled = True` **永久**静默。
+    # 于是 tests/conftest.py 的 session 夹具里这句 upgrade 一跑完，之后任何 caplog /
+    # handler 都收不到 testpilot 的日志：caplog.at_level 照样设 handler 级别、
+    # logging.disable 照样是 20，但 isEnabledFor() 恒 False —— **断言全绿而 records 恒空**。
+    # 只有「先 import 了 app.core.service / adb_test.heartbeat 这类建 logger 的模块，
+    # 再碰 session 夹具」的测试才会中招，单独跑又全绿，所以必须在这里断掉根因。
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 url = config.get_main_option("sqlalchemy.url") or ""
 if not url or url.startswith("driver://"):
