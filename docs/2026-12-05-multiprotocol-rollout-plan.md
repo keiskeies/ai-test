@@ -1,14 +1,21 @@
 # 多协议落地计划：WebSocket / SSH / MQTT / AMQP / Dubbo（2026-12-05）
 
-> 状态：**计划，未开工**。本文只描述要做的事、每步落在哪个文件的哪个位置、怎么验收。
-> 第一批（WebSocket）开工前需业主确认 §5 的重构与 §7 的门禁改动。
+> 状态：**已结案（2026-12-06）**。A（WebSocket）、B（SSH）、C（MQTT + AMQP）、D（Dubbo）
+> 四批全部落地，`PROTOCOLS` 八个条目均 `enabled=true`；实施记录见 §11.1 / §11.4 / §11.5 / §11.6。
+> 下文 §1–§9 是**立项时的基线与设计**，保留作对照；当前真值以代码与 §11 为准。
+> 验收按 §11.3 口径（不宣称「全量 pytest 绿」）：AMQP 未做真 broker 往返（本机无 broker），
+> Dubbo 仅直连 + hessian2（不接注册中心）。
 
 ## 0. 结论
 
-当前**只有 HTTP/HTTPS、TCP、SQL 三个协议真正端到端可用**；Dubbo / WebSocket / MQTT / AMQP / SSH
-在词表里是 `enabled=false` 的占位，四层（词表、写入口、执行核、前端编辑器）同时封锁，
-库里不存在「能选但跑不了」的接口行。这一点由 `backend/tests/test_d399_protocols.py:60-65,117-118`
-钉死。
+立项时（2026-12-05）**只有 HTTP/HTTPS、TCP、SQL 三个协议真正端到端可用**；Dubbo /
+WebSocket / MQTT / AMQP / SSH 在词表里是 `enabled=false` 的占位，四层（词表、写入口、
+执行核、前端编辑器）同时封锁，库里不存在「能选但跑不了」的接口行。这一点当时由
+`backend/tests/test_d399_protocols.py` 钉死。
+
+> **结案更新（2026-12-06）**：八个协议现已全部 `enabled=true`。同一条门禁改为断言
+> 「WebSocket / SSH / MQTT / AMQP / Dubbo 全部上线，词表里不再有置灰占位」；翻开关
+> 或加新协议仍必须同步改这条测试。其余限制见文首状态段。
 
 落地顺序与理由：
 
@@ -25,7 +32,7 @@
 
 ## 1. 现状基线（已有什么，在哪）
 
-### 1.1 已上线三协议的完整链路
+### 1.1 立项时已上线三协议的完整链路（历史基线）
 
 | 层 | 位置 | 说明 |
 |---|---|---|
@@ -44,7 +51,7 @@
 | 前端列表投影 | `web/src/api/protocols.ts:49-60 protocolIdentity`、`CaseList.tsx:39-50` | 与后端 `derive_identity` 同口径 |
 | 契约测试 | `backend/tests/test_d399_protocols.py` | 词表 / 投影 / 覆盖层 / 真实 TCP 回显 / 真实 MySQL |
 
-### 1.2 五个未上线协议已有的「半成品」
+### 1.2 立项时五个未上线协议已有的「半成品」（历史基线）
 
 只有三样，**都不是实现**：
 
