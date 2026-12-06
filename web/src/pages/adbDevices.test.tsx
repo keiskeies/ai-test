@@ -1234,3 +1234,104 @@ describe("D224 高级搜索", () => {
     expect(lastListQ(h).get("state")).toBe("idle");
   });
 });
+// ── §8 六档着色与授权引导（卡片渲染层）─────────────────────────────────────────
+// 纯函数与词表的判据在 adb/authState.test.ts；这里只钉「读到了帧之后卡面长成什么样」。
+// 每档都配一枚同页对照：只有「未授权变了」的证据，无法排除「整页全变红」这种一起改坏。
+describe("§8 卡片六档着色：未授权抢主操作，标签文字一个字不动", () => {
+  const UNAUTH_HINT = "设备未授权：点亮屏幕，在「允许 USB 调试」上点允许；Android 11+ 的授权可能 7 天到期，需要重新授权";
+  const unauth = (over: Partial<Row> = {}) => device({
+    id: "d4", name: "Mi 10 Pro", serial: "c966ebc3", connect_type: "usb", wifi_addr: null,
+    last_state: { model: "Mi 10 Pro", os: "13", online: false, battery_level: 71,
+      last_check_at: RECENT_ISO, auth_state: "unauthorized", raw_state: "unauthorized",
+      error_kind: "auth", auth_hint: UNAUTH_HINT }, ...over,
+  });
+
+  it("未授权卡：点=红 var、标签仍是「离线」二字、卡不灰、主操作换成「去看授权引导」", async () => {
+    mockBackend([unauth(), OFFLINE]);
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("adb-device-card-d4")).not.toBeNull());
+    const card = screen.getByTestId("adb-device-card-d4");
+
+    // ① 点着色：读的是 auth_state 不是 online —— online 此刻是 false，若代码还读 online
+    //    这里就是灰色 var（下面的 offline 对照正是灰的，能区分开）。
+    expect(card.querySelector('[data-testid="adb-device-dot"]')!.getAttribute("style") ?? "")
+      .toContain("--tp-func-error");
+    // ② 诚实口径冻结：标签文字仍是「离线」（与筛选条/后端 state 词表逐字对齐），只有色跟手
+    expect(card.querySelector('[data-testid="adb-device-state"]')!.textContent).toBe("离线");
+    expect(card.querySelector('[data-testid="adb-device-state"]')!.className).toContain("ant-tag-red");
+    // ③ 不许只有一片灰：opacity 保持 1（灰的是同页那台真离线机）
+    expect(card.getAttribute("style") ?? "").toContain("opacity: 1");
+    expect(screen.getByTestId("adb-device-card-d3").getAttribute("style") ?? "")
+      .toContain("opacity: 0.72");
+    // ④ 卡面那句「动什么」用后端原话，一字不改
+    expect(screen.getByTestId("adb-device-auth-line").textContent).toBe(UNAUTH_HINT);
+    // ⑤ 主操作换人：引导在主操作位，「测试连接」退 ⋯（能力不撤，只是让位）
+    expect(screen.getByTestId("adb-device-auth-guide").textContent).toBe("去看授权引导");
+    expect(card.querySelector('[data-testid="adb-device-test"]')).toBeNull();
+    await openCardMenu("d4", "adb-device-test");
+    expect(screen.getAllByTestId("adb-device-test").length).toBeGreaterThan(0);
+    // 同页对照：真离线那台主操作仍是「测试连接」、没有引导入口
+    expect(screen.getByTestId("adb-device-card-d3").querySelector('[data-testid="adb-device-auth-guide"]')).toBeNull();
+    expect(screen.getByTestId("adb-device-card-d3").querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
+  });
+
+  it("点引导打开正文：步骤逐条列、出处单独一行、hint 与 adb 原词各占一格", async () => {
+    mockBackend([unauth()]);
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("adb-device-auth-guide")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("adb-device-auth-guide"));
+
+    const box = await screen.findByTestId("adb-auth-guide");
+    expect(screen.getByTestId("adb-auth-guide-dot").getAttribute("style") ?? "").toContain("--tp-func-error");
+    expect(screen.getByTestId("adb-auth-guide-hint").textContent).toBe(UNAUTH_HINT);
+    // 官方成文 vs 社区经验分开标：AOSP 常量是前者，「撤销授权在哪一版」是后者
+    expect(box.textContent).toContain("604800000");
+    expect(screen.getByTestId("adb-auth-guide-source").textContent).toContain("社区经验");
+    expect(screen.getAllByTestId("adb-auth-guide-steps").length).toBe(1);
+    expect(within(screen.getByTestId("adb-auth-guide-steps")).getAllByRole("listitem").length)
+      .toBeGreaterThanOrEqual(2);
+    // 关掉后不再占屏（弹窗是 open 直连，不关会带进下一条的「不在 DOM」断言）
+    fireEvent.click(screen.getByTestId("adb-auth-guide-close"));
+    await waitFor(() => expect(screen.queryByTestId("adb-auth-guide")).toBeNull());
+  });
+
+  it("authorizing 只给话不抢主操作（正确处置是「等」）；error 无 hint 时补 adb 原词", async () => {
+    mockBackend([
+      device({ id: "d5", last_state: { model: "Pixel 7", os: "14", online: false, battery_level: 55,
+        last_check_at: RECENT_ISO, auth_state: "authorizing", raw_state: "authorizing",
+        error_kind: "auth", auth_hint: "设备正在协商授权，等 2–5 秒再刷新，先别急着重连" } }),
+      device({ id: "d6", last_state: { model: "Nexus 5", os: "8", online: false, battery_level: 30,
+        last_check_at: RECENT_ISO, auth_state: "error", raw_state: "bootloader", error_kind: "other",
+        auth_hint: null } }),
+    ]);
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("adb-device-card-d5")).not.toBeNull());
+
+    const c5 = screen.getByTestId("adb-device-card-d5");
+    expect(screen.getByTestId("adb-device-card-d5").querySelector('[data-testid="adb-device-dot"]')!
+      .getAttribute("style") ?? "").toContain("--tp-func-processing");
+    // 等字辈不给动手入口：主操作仍是「测试连接」，引导钮不在（这一条钉住 authGuideOpen 的窄口径）
+    expect(c5.querySelector('[data-testid="adb-device-auth-guide"]')).toBeNull();
+    expect(c5.querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
+    // 协商中/连接中也不算「这台没了」：不压灰
+    expect(c5.getAttribute("style") ?? "").toContain("opacity: 1");
+
+    const c6 = screen.getByTestId("adb-device-card-d6");
+    expect(c6.querySelector('[data-testid="adb-device-dot"]')!.getAttribute("style") ?? "")
+      .toContain("--tp-func-warning");
+    expect(within(c6).getByTestId("adb-device-auth-line").textContent).toContain("bootloader");
+    expect(c6.getAttribute("style") ?? "").toContain("opacity: 0.72");
+  });
+
+  it("旧行没有 auth_state（历史帧）：点回到灰 var、无授权行、主操作仍是测试连接——不抛不猜", async () => {
+    mockBackend([device()]);
+    render(<MemoryRouter><AdbDevicesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("adb-device-card-d1")).not.toBeNull());
+    const card = screen.getByTestId("adb-device-card-d1");
+    expect(card.querySelector('[data-testid="adb-device-dot"]')!.getAttribute("style") ?? "")
+      .toContain("--tp-text-4");
+    expect(screen.queryByTestId("adb-device-auth-line")).toBeNull();
+    expect(card.querySelector('[data-testid="adb-device-auth-guide"]')).toBeNull();
+    expect(card.querySelector('[data-testid="adb-device-test"]')).not.toBeNull();
+  });
+});

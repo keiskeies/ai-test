@@ -46,6 +46,10 @@ import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
 import { TRANSPORT_META, TRANSPORT_OPTIONS, type Transport } from "../adb/transports";
+import {
+  AUTH_DOT_COLOR, AUTH_GUIDE_SOURCES, AUTH_GUIDE_STEPS, AUTH_TAG_COLOR,
+  authActionable, authGuideOpen, authRowText, authStateOf,
+} from "../adb/authState";
 
 // 本地别名沿用原形状（antd 的 Row 组件占值空间，import 改名会两头撞名）
 type Row = AdbDeviceOut;
@@ -55,14 +59,12 @@ type TestOut = AdbDeviceTestOut;
 
 // ── 纯逻辑（adbDevices.test.tsx 直接测这些，行为不靠浏览器）─────────────────────
 
-/** 卡片状态（§11.4.14 左状态带 4px）：离线灰 > 占用蓝 > 空闲绿；unknown 是仅显示态。
- *  色值一律取 CSS var（深浅两套自动跟随；`tp.*` 的静态值在深色下会偏暗）。 */
+/** 卡片状态（调度维）：占用蓝 > 空闲绿，离线灰，unknown 是仅显示态。
+ *  **着色已从这张四档表搬去 adb/authState.ts 的六档表**（§8）——四档读的是 `online`，
+ *  而 `online` 是 `auth_state == "ready"` 的派生，点继续读它就等于永远只有「绿/灰」两值。
+ *  这里只剩标签文字：它是与筛选条、后端 state 词表逐字对齐的诚实口径，冻结不动。 */
 export type DeviceCardState = "offline" | "occupied" | "idle" | "unknown";
 
-export const CARD_COLOR: Record<DeviceCardState, string> = {
-  offline: "var(--tp-text-4)", occupied: "var(--tp-func-processing)",
-  idle: "var(--tp-primary-500)", unknown: "var(--tp-func-warning)",
-};
 export const CARD_LABEL: Record<DeviceCardState, string> = {
   offline: "离线", occupied: "占用", idle: "空闲", unknown: "占用未知",
 };
@@ -216,6 +218,49 @@ function EchoBlock({ text }: { text: string }) {
   return (
     <pre data-testid="adb-echo-text" className="tp-mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all",
       background: "var(--tp-bg-layout)", padding: 12, borderRadius: "var(--tp-radius-md)", margin: 0 }}>{text}</pre>
+  );
+}
+
+/**
+ * 授权引导（§8：`unauthorized` 卡片**必须有主操作**，不许只有一片灰）。
+ *
+ * 内容按 `auth_state` 取（词表在 adb/authState.ts），出处单独一行——官方成文与社区经验
+ * 分开标，是因为「撤销 USB 调试授权入口在哪一版」官方没写（计划 §2.6），混在一起说
+ * 就是拿经验冒充权威。`adb-echo-text` 复用同一套「原文直出」纪律：步骤原文一字不改。
+ */
+function AuthGuideModal({ name, state, onClose }: {
+  name: string; state: Record<string, unknown> | null | undefined; onClose: () => void;
+}) {
+  const auth = authStateOf(state);
+  const steps = AUTH_GUIDE_STEPS[auth];
+  const hint = typeof state?.auth_hint === "string" ? state.auth_hint : null;
+  return (
+    <ModalShell open title={`授权引导：${name}`} size="md" centered okText="知道了"
+      cancelButtonProps={{ style: { display: "none" } }}
+      okButtonProps={{ "data-testid": "adb-auth-guide-close" }} onOk={onClose} onCancel={onClose}>
+      <div data-testid="adb-auth-guide">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+          <span aria-hidden data-testid="adb-auth-guide-dot"
+            style={{ width: 8, height: 8, borderRadius: "var(--tp-radius-pill)",
+              background: AUTH_DOT_COLOR[auth], display: "inline-block", flex: "0 0 auto" }} />
+          <Typography.Text className="tp-mono tp-text-sm">{auth}</Typography.Text>
+          {typeof state?.raw_state === "string" && (
+            <Typography.Text type="secondary" className="tp-mono tp-text-sm">adb 原词：{state.raw_state}</Typography.Text>
+          )}
+        </div>
+        {hint && (
+          <Alert style={{ marginBottom: 12 }} showIcon type="warning"
+            data-testid="adb-auth-guide-hint" message={hint} />
+        )}
+        <ol data-testid="adb-auth-guide-steps" className="tp-text-sm" style={{ paddingLeft: 20, margin: 0 }}>
+          {steps.map((s) => <li key={s} style={{ marginBottom: 6 }}>{s}</li>)}
+        </ol>
+        <Typography.Paragraph data-testid="adb-auth-guide-source" type="secondary"
+          className="tp-text-sm" style={{ marginTop: 12, marginBottom: 0 }}>
+          {AUTH_GUIDE_SOURCES[auth]}
+        </Typography.Paragraph>
+      </div>
+    </ModalShell>
   );
 }
 
@@ -554,6 +599,11 @@ function DevicesWall() {
 
   const [echo, setEcho] = useState<{ title: string; text: string } | null>(null);
   const [testRes, setTestRes] = useState<{ name: string; out: TestOut } | null>(null);
+  // §8：未授权卡的主操作打开的授权引导。存整行是因为正文要读 raw_state 与 auth_hint；
+  // 渲染时按 id 现取（authGuideLive）——弹窗开着时列表 refetch 就跟着读最新一帧，
+  // 行被筛走/删掉则退回点开那一刻的快照，不让弹窗在读到一半时凭空消失。
+  const [authGuide, setAuthGuide] = useState<Row | null>(null);
+  const authGuideLive = authGuide ? (rows.find((x) => x.id === authGuide.id) ?? authGuide) : null;
   const [adding, setAdding] = useState(false);
   // D121：编辑弹窗的目标行（null = 关）
   const [editing, setEditing] = useState<Row | null>(null);
@@ -710,10 +760,18 @@ function DevicesWall() {
     const st = cardStateOf(d, d.occupation);
     const o = d.occupation;
     const state = d.last_state ?? null;
+    // §8 六档着色：点读 auth_state（不是 online —— online 是 ready 的派生，读它就退回二值），
+    // Tag 的文字仍走 cardStateOf 的三档诚实口径。**两维各说各的、由 cardStateOf 的注释
+    // 与 adb/authState.ts 各自交代**，这是本仓「会打架的两维分开存」口径的读侧兑现。
+    const auth = authStateOf(state);
+    const guide = authGuideOpen(state);
+    const authText = authRowText(state);
     const bat = batteryBadge(state?.battery_level as number | null | undefined);
     const q = queueBadgeLabel(o?.queued);
     const ago = agoLabel(state?.last_check_at as string | null | undefined, nowMs);
-    const muted = st === "offline";
+    // 灰掉的含义是「这张卡此刻无事可做」。unauthorized 恰是反例：设备连着、只差在屏幕上
+    // 点一下允许，把它压成 0.72 的灰卡就是计划 §8 点名要治的「只有一片灰」。
+    const muted = st === "offline" && !authActionable(state);
     return (
       <div key={d.id} className="tp-device-cell">
         {/* 卡片是一张「设备条目」，结构固定四段（2026-11-26 重排）：
@@ -733,15 +791,16 @@ function DevicesWall() {
             height: "100%", borderRadius: "var(--tp-radius-lg)" }}>
           <div className="tp-device-inner">
             <div className="tp-device-head">
-              {/* 状态点：整墙扫读的第一级线索（比 Tag 更早被眼睛抓到） */}
+              {/* 状态点：整墙扫读的第一级线索（比 Tag 更早被眼睛抓到）。六档着色见 authState.ts */}
               <span aria-hidden data-testid="adb-device-dot"
                 style={{ width: 8, height: 8, borderRadius: "var(--tp-radius-pill)",
-                  background: CARD_COLOR[st], display: "inline-block", flex: "0 0 auto" }} />
+                  background: AUTH_DOT_COLOR[auth], display: "inline-block", flex: "0 0 auto" }} />
               <Typography.Text strong data-testid="adb-device-name-label"
                 className="tp-device-name" ellipsis={{ tooltip: d.name }}>{d.name}</Typography.Text>
               {/* D169：占用态的标签就是「占用详情」的入口（此前持有者只藏在排队徽标的
                   tooltip 里，没排队就哪儿都看不到）。沿用同一 testid，只在占用态可点；
-                  标签文本保持「占用」二字（既有断言逐字比 textContent），提示走 tooltip。 */}
+                  标签文本保持「占用」二字（既有断言逐字比 textContent），提示走 tooltip。
+                  非占用分支只把 color 换成与点同调的 auth 色，文字仍是 cardStateOf 那几个词。 */}
               {d.status === "recycled" ? (
                 /* 回收卡不报「离线」：设备已从清单删除、心跳早停，写「离线」会让人以为它
                    还在网里掉线了。状态位只说明它现在是什么。 */
@@ -752,7 +811,10 @@ function DevicesWall() {
                     onClick={() => void openOccDetail(d)}>{CARD_LABEL[st]}</Tag>
                 </Tooltip>
               ) : (
-                <Tag color={st === "idle" ? "green" : st === "unknown" ? "gold" : "default"}
+                /* 只有「离线族」的标签换色（今天它是死灰 default）。idle=绿 / unknown=琥珀
+                   都不动：occupied 在上面一个分支，unknown 的琥珀专指「占用读数没拿到」，
+                   换成 auth 色会让一台 ready 的设备看着像正常空闲——而它恰恰是读数缺失。 */
+                <Tag color={st === "idle" ? "green" : st === "unknown" ? "gold" : AUTH_TAG_COLOR[auth]}
                   data-testid="adb-device-state" style={{ marginInlineEnd: 0 }}>{CARD_LABEL[st]}</Tag>
               )}
               {!d.enabled && <Tag style={{ marginInlineEnd: 0 }}>停用</Tag>}
@@ -788,6 +850,17 @@ function DevicesWall() {
                 {ago ? `最后心跳 ${ago}` : "尚无心跳"}
               </Typography.Text>
             </div>
+            )}
+
+            {/* §8 六档着色的第二级：点只说「要不要动手」，这句说「动什么」。
+                文字优先用后端 auth_hint（词表在 adb_state.AUTH_HINTS，前端不另抄一份），
+                后端没给的档才用 authRowText 补的那句不同源信息；两者都没有就不占行。
+                回收卡不画：它的心跳早停了，那句读数讲的是历史。 */}
+            {authText && d.status !== "recycled" && (
+              <Typography.Text type={guide ? "danger" : "secondary"} data-testid="adb-device-auth-line"
+                className="tp-text-sm tp-device-auth" ellipsis={{ tooltip: authText }}>
+                {authText}
+              </Typography.Text>
             )}
 
             {/* 「占用未知」卡（在线但行上 occupation=null，批量读锁故障整页同缺）明说读数
@@ -828,6 +901,10 @@ function DevicesWall() {
                 主操作取本页唯一的高频状态动作「测试连接」（§3.1 设备页例外：主操作随状态变化，
                 这页兑现的那一枚就是它）；排查/编辑/重连/强制释放/回收按 查看 → 修改 → 危险
                 收进 ⋯，菜单项纯文字（图标 + tooltip 那套扫读更慢，也更难指认哪个是危险项）。
+                §8 把「随状态变化」真正兑现了一枚：**未授权的卡主操作换成「去看授权引导」**，
+                「测试连接」退到 ⋯ 第一项——对着未授权设备重发 connect 不解决任何事，
+                要解决的问题在设备屏幕上。判别见 authGuideOpen：只有「人现在能做、做完就好」
+                的档才抢主操作，authorizing/connecting 的正确处置是「等」，不给它们入口。
                 权限位分工一个字不动（文件头 :21-25）：test 跟 read、编辑/重连跟 update、
                 强制释放跟 manage、回收跟 delete；ask-pilot 不挂位（挂位就是发明产品合同）。
                 回收站卡反过来：主操作「恢复」（跟 update 走），⋯ 里只剩彻底删除——设备没有
@@ -844,8 +921,13 @@ function DevicesWall() {
                   }] : []} />
               ) : (
                 <RowActions testId="adb-device-row-actions"
-                  primary={{ label: "测试连接", testId: "adb-device-test", onClick: () => void testOne(d) }}
+                  primary={guide
+                    ? { label: "去看授权引导", testId: "adb-device-auth-guide", onClick: () => setAuthGuide(d) }
+                    : { label: "测试连接", testId: "adb-device-test", onClick: () => void testOne(d) }}
                   items={[
+                    // 未授权时「测试连接」换到 ⋯ 的第一位（查看类）：能力不撤，只是让位。
+                    ...(guide ? [{ key: "test", label: "测试连接", testId: "adb-device-test",
+                      onClick: () => void testOne(d) }] : []),
                     { key: "pilot", label: "让 Pilot 排查", testId: "adb-device-ask-pilot",
                       onClick: () => askPilot(d) },
                     ...(canUpdate ? [
@@ -1050,6 +1132,10 @@ function DevicesWall() {
       </DrawerShell>
 
       {testRes && <TestResultModal name={testRes.name} out={testRes.out} onClose={() => setTestRes(null)} />}
+      {authGuideLive && (
+        <AuthGuideModal name={authGuideLive.name} state={authGuideLive.last_state}
+          onClose={() => setAuthGuide(null)} />
+      )}
       {echo && (
         <ModalShell open title={echo.title} size="md" centered okText="知道了"
           cancelButtonProps={{ style: { display: "none" } }}
