@@ -7,9 +7,14 @@
 缺 `java` / 缺编译产物 / 缺依赖 jar 清单时**显式 skip**，并在原因里写清怎么补：
 `cd spike/dubbo-spike && javac -cp "$(cat cp.txt)" -d target/classes src/main/java/com/example/spike/*.java`
 
-JDK 17+ 必须带 `--add-opens java.base/java.lang=ALL-UNNAMED`：hessian 的
-`ThrowableSerializer` 要反射 `Throwable.detailMessage`，模块系统默认不许，provider 侧
-会以 `status=50 BAD_RESPONSE`（"Failed to send response"）失败——这是本批实测到的坑，
+JDK 17+ 必须带两个 `--add-opens`：
+- `java.base/java.lang=ALL-UNNAMED`：hessian 的 `ThrowableSerializer` 要反射
+  `Throwable.detailMessage`，模块系统默认不许，provider 侧会以
+  `status=50 BAD_RESPONSE`（"Failed to send response"）失败——这是本批实测到的坑。
+- `java.base/java.math=ALL-UNNAMED`：`SerializerFactory` 静态初始化会构造
+  `BigIntegerDeserializer`，缺省会打一屏 `InaccessibleObjectException` 栈。它不致命
+  （hessian 会兜底），但日志噪音会淹没真正的失败，一并打开。
+
 测试里固定带上，免得换台机器又变成一条难懂的假红。
 """
 from __future__ import annotations
@@ -33,7 +38,10 @@ CP_FILE = SPIKE_DIR / "cp.txt"
 INTERFACE = "com.example.spike.DemoService"
 GROUP = "spike"
 VERSION = "1.0.0"
-ADD_OPENS = "java.base/java.lang=ALL-UNNAMED"
+ADD_OPENS = (
+    "java.base/java.lang=ALL-UNNAMED",
+    "java.base/java.math=ALL-UNNAMED",
+)
 
 
 def _free_port() -> int:
@@ -72,8 +80,8 @@ class DubboProvider:
     def start(self, timeout: float = 60.0) -> DubboProvider:
         classpath = str(CLASSES_DIR) + os.pathsep + CP_FILE.read_text(encoding="utf-8").strip()
         self._proc = subprocess.Popen(
-            ["java", "--add-opens", ADD_OPENS, "-cp", classpath,
-             "com.example.spike.Provider", str(self.port)],
+            ["java", *[opt for pkg in ADD_OPENS for opt in ("--add-opens", pkg)],
+             "-cp", classpath, "com.example.spike.Provider", str(self.port)],
             cwd=str(SPIKE_DIR), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1)
         self._reader = threading.Thread(target=self._pump, name="dubbo-provider-log", daemon=True)
@@ -94,6 +102,10 @@ class DubboProvider:
             self._lines.append(line.rstrip("\n"))
             if "PROVIDER_READY" in line:
                 self._ready.set()
+
+    def log_text(self) -> str:
+        """已读到的 provider 日志（给「JDK 模块反射噪音不许淹没失败」那条测试用）。"""
+        return "\n".join(self._lines)
 
     def stop(self) -> None:
         proc = self._proc

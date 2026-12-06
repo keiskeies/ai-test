@@ -685,10 +685,13 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 
 **本批踩到的三个真坑**（都已写进代码注释，别再踩）：
 
-1. **JDK 17+ 必须给 provider 加 `--add-opens java.base/java.lang=ALL-UNNAMED`**：hessian 的
-   `ThrowableSerializer` 要反射 `Throwable.detailMessage`，模块系统默认不许 → provider 侧
-   `status=50 BAD_RESPONSE`（"Failed to send response"）。这是**环境**问题不是协议问题，
-   但现象极像协议写错，测试靶子已固定带上这个参数。
+1. **JDK 17+ 必须给 provider 加两个 `--add-opens`**：
+   `java.base/java.lang=ALL-UNNAMED` 是 hessian 的 `ThrowableSerializer` 反射
+   `Throwable.detailMessage` 所需，缺了会 `status=50 BAD_RESPONSE`（"Failed to send
+   response"）；
+   `java.base/java.math=ALL-UNNAMED` 是 `SerializerFactory` 静态初始化构造
+   `BigIntegerDeserializer` 所需，缺了虽不致命但会打一屏 `InaccessibleObjectException` 栈，
+   把真正的失败淹掉。两者都是**环境**问题不是协议问题，但现象极像协议写错，测试靶子已固定带上。
 2. **空 `service_version` / `group` 会让 provider 回 `status=40` + `parameterTypes=null`**：
    真实原因是「服务键对不上」，可错误句完全看不出这一点。执行器现在在 40 时把本次发出的
    `group`/`version` 摊进错误句里，并说明「留空也算不一致」。

@@ -180,7 +180,7 @@ GenericFilter，是否泛化由方法名决定）。
 |---|---|---|
 | §6 建议 `parameter_types_mode: "jvm"` 作高级选项 | **未做**，只保留泛化调用 | 计划 §1.3 登记的请求键里没有这个键，加键是独立一刀；强类型路径只在编解码单测里钉住 |
 | §8 风险表：provider 抛异常「只取可读前缀 + 原始 hex」 | 做到了「类名 + 消息」，堆栈被砍掉 | `hessian2.loads_many(body, unknown_class="dict")` 能把 `GenericException` 解成字段字典 |
-| 未提及 | **provider 侧必须 `--add-opens java.base/java.lang=ALL-UNNAMED`** | JDK 17+ 模块系统不许 hessian 反射 `Throwable.detailMessage`，否则 `status=50`「Failed to send response」 |
+| 未提及 | **provider 侧必须带两个 `--add-opens`：`java.base/java.lang=ALL-UNNAMED` + `java.base/java.math=ALL-UNNAMED`** | 前者供 hessian 反射 `Throwable.detailMessage`，缺则 `status=50`「Failed to send response」；后者供 `SerializerFactory` 静态初始化 `BigIntegerDeserializer`，缺则打一屏非致命 `InaccessibleObjectException` 栈 |
 | 未提及 | **空 `service_version`/`group` → `status=40` + `parameterTypes=null`** | 真实原因是服务键对不上；执行器已把发出的 group/version 摊进错误句 |
 
 测试现状：`test_dubbo_codec.py` 24 例（无 Java）、`test_dubbo_exec.py` 12 例（真 provider）、

@@ -63,6 +63,17 @@ async def test_say_hello_returns_value_and_headers(provider) -> None:
     assert "token" not in (out.sent_request or {})
 
 
+async def test_provider_log_has_no_jdk_module_reflection_warning(provider) -> None:
+    """两个 --add-opens 必须真生效：hessian 静态初始化不许往日志里倒反射栈。
+
+    这不是「日志洁癖」：真失败时同一个 stdout/stop 会只留最后 20 行，一屏
+    InaccessibleObjectException 会把 provider 侧的真实原因冲掉。
+    """
+    out = await run_protocol("dubbo", _req(provider.port))
+    assert out.ok, out.error
+    assert "InaccessibleObjectException" not in provider.log_text(), provider.log_text()[-2000:]
+
+
 async def test_primitive_and_map_arguments(provider) -> None:
     add = await run_protocol("dubbo", _req(provider.port, method="add",
                                            parameter_types=["int", "int"], args=[20, 22]))
