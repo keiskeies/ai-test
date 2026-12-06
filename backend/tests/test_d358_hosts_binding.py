@@ -96,7 +96,10 @@ def test_dispatch_scenario_seam() -> None:
     """场景缝：ExecutionContext 在 transport is None 时按 hosts 建池；runner 把 env.hosts 传进来。"""
     ctx_src = (BACKEND / "app" / "modules" / "scenario" / "engine" / "context.py").read_text(encoding="utf-8-sig")
     assert "build_hosts_transport" in ctx_src, "场景 context 未接 build_hosts_transport（死字段）"
-    assert "transport is None and self.hosts" in ctx_src, "场景 context 缺「没自带 transport」守卫"
+    # 守卫形状随 D406 长了 ssl_context 一档（没自带 transport 时，配了 hosts 或证书才建池），
+    # 2026-12-07 本腿红的就是这条字面量停在 `transport is None and self.hosts`——语义没变（仍是
+    # 「调用方没自带 transport」守卫），把钉的字面量跟到现势那行。
+    assert "transport is None and (self.hosts or self.ssl_context is not None)" in ctx_src, "场景 context 缺「没自带 transport」守卫"
     runner_src = (BACKEND / "app" / "modules" / "scenario" / "engine" / "runner.py").read_text(encoding="utf-8-sig")
     assert "hosts=env.get(\"hosts\")" in runner_src, "runner 未把 env.hosts 传进 ExecutionContext"
 
