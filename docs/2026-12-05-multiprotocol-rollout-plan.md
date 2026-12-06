@@ -381,6 +381,40 @@ AMQP 带 `x-amqp-broker/-operation/-exchange/-routing-key/-queue/-message-count/
 那些要 Proactor 的测试）；AMQP 用真实 RabbitMQ，连不上就**显式 skip** 并写明起法，不允许假 mock
 通过。
 
+### 4.3 批次 D：Dubbo
+
+> **spike 已完成（2026-12-06）：可行。** 直连 + hessian2 已打通真实 Java provider（强类型 3/3、
+> 泛化 `$invoke` 3/3，单次往返 0–31 ms）。协议帧、响应体「hessian int 而非裸字节」的坑、
+> 4 参 `$invoke` 失败原因，都写在 `docs/2026-12-06-dubbo-spike-report.md`。
+
+**依赖**：`hessian2>=0.2`（PyPI 有 cp312 wheel）。**不需要** JVM 客户端，**不需要** sidecar。
+
+**原计划的三条风险，spike 后的状态**：
+
+| 原风险 | 结论 |
+|---|---|
+| Python 侧无成熟客户端 | 已消除：协议 + hessian2 约 150 行，纯 `socket` + `struct` |
+| 注册中心三选一 | 仍在，但**用「只做直连」隔离**：本批不做 zookeeper/nacos |
+| 可能转 sidecar | 不再需要：直连 + 泛化调用覆盖主场景 |
+
+**请求字段（已登记键）**：`registry` / `interface` / `service_version` / `group` / `method` /
+`parameter_types` / `args` / `attachments` / `timeout_ms` / `serialization`。
+
+- `registry` 本批只接受**直连**：`dubbo://host:port`，或环境 `dubbo.connections[]` 的连接 id；
+  写 `zookeeper://…` / `nacos://…` 当场 422 并说明「本批不支持注册中心」。
+- `parameter_types` 是 **java 类型名**（`java.lang.String` / `int` / `java.util.Map`），
+  由客户端拼成 `$invoke` 调用；不需要用户写 JVM 描述符。
+- `serialization` 本批只允许 `hessian2`（其余值 422），因为只有这一种被验证过。
+- `attachments` 是 `Map<String,String>`，与 `dubbo`/`path`/`interface` 等内置键合并时
+  内置键优先（用户不能覆盖路由键，否则报错会变成「服务找不到」）。
+
+**ResponseView**：`status=200`；`body_text` = 返回值序列化成 JSON（字符串就是字符串本身，
+Map/List 转 JSON）；`headers` 带 `x-dubbo-address` / `x-dubbo-interface` / `x-dubbo-method` /
+`x-dubbo-group` / `x-dubbo-version` / `x-dubbo-exception`（provider 抛异常时非空）。
+
+**测试**：编解码单测（无 Java，任何机器可跑）+ 端到端（起 `spike/dubbo-spike` 的 provider，
+缺 java/jar 时显式 skip）。细节见 spike 报告 §8。
+
 ---
 
 ## 5. 批 A 附带：`ProtocolRequestEditor` 表驱动重构
