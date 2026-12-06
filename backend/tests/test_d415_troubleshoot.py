@@ -535,6 +535,11 @@ async def test_one_action_uses_one_readings_generation(client, make_user, sessio
 
     断言两条一起看：`calls == 1` 是不变量本体，一致性是它破掉时用户看得见的症状。
     两条通路各跑一遍，因为 `host_probe` 的两条分支（现取 / 只吃缓存）是两个调用点。
+
+    取的**方式**也要钉：probe 分支必须是 `host_readings(fresh=True)`。丢掉 `fresh=True`
+    在冷缓存下（其余腿都这样）看起来完全正常——缓存没命中照样会探——所以只有把 fake 的
+    实参记下来才抓得住：那个按钮的语义就是"缓存里那份不算，重新探"，静默变成"读缓存"
+    等于用户点了「重新检测」却看到同一组旧数字（实测：去掉该实参本文件全绿）。
     """
     from app.modules.execution.adb_probe import HostReadings
     from app.modules.adb_test import troubleshoot_services as ts_mod
@@ -542,14 +547,14 @@ async def test_one_action_uses_one_readings_generation(client, make_user, sessio
     g1 = HostReadings(pt_gte_30=True, mdns_ok=True, pt_gte_37=True)
     g2 = HostReadings(pt_gte_30=False, mdns_ok=False, pt_gte_37=False)
     gens = [g1, g2]
-    calls: list[str] = []
+    calls: list[tuple[str, bool | None]] = []
 
     async def _fresh(*, ttl_s: float = 90.0, fresh: bool = False) -> HostReadings:  # noqa: ARG001
-        calls.append("fresh")
+        calls.append(("host_readings", fresh))
         return gens[min(len(calls) - 1, 1)]
 
     def _cached(*, ttl_s: float = 90.0) -> HostReadings | None:  # noqa: ARG001
-        calls.append("cached")
+        calls.append(("cached_readings", None))
         return gens[min(len(calls) - 1, 1)]
 
     monkeypatch.setattr(ts_mod, "host_readings", _fresh)
@@ -563,10 +568,11 @@ async def test_one_action_uses_one_readings_generation(client, make_user, sessio
         calls.clear()
         query = {"host_probe": "true"} if probe else {}
         out = (await _ts(client, h, pid, did, **query)).json()
-        # 一次动作只取一次，而且取的必须是那一条分支该取的函数：
+        # 一次动作只取一次，而且取的必须是那一条分支该取的函数与实参：
         # 默认分支若偷偷走 host_readings，len 仍是 1、内容照样自洽，只有函数名能揭穿它，
         # 而「默认不发子进程」这句话恰恰挂在函数名上（cached_readings 才不发）。
-        assert calls == ["fresh" if probe else "cached"], f"{label}: 取数走了 {calls}"
+        expected = [("host_readings", True)] if probe else [("cached_readings", None)]
+        assert calls == expected, f"{label}: 取数走了 {calls}"
         # 两格必须来自同一代：这代 PT 够 ⇒ pair_cli True 且没有 PT 类闸门
         assert out["host_caps"]["pair_cli"] is True, label
         assert out["plan"]["ok"] is True and out["plan"]["gate"] is None, label
