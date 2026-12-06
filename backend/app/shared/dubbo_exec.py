@@ -161,7 +161,8 @@ def build_frame(*, path: str, version: str, group: str, method: str,
         h.dumps("".join(param_types)),
     ]
     parts.extend(h.dumps(a) for a in args)
-    parts.append(h.dumps(_merge_attachments(path, version, group, timeout_ms, attachments)))
+    parts.append(h.dumps(_merge_attachments(path, version, group, timeout_ms,
+                                            attachments, generic=generic)))
     body = b"".join(parts)
     flag = FLAG_REQUEST | FLAG_TWOWAY | SER_HESSIAN2
     return (MAGIC + bytes([flag, 0]) + struct.pack(">Q", request_id)
@@ -169,11 +170,15 @@ def build_frame(*, path: str, version: str, group: str, method: str,
 
 
 def _merge_attachments(path: str, version: str, group: str, timeout_ms: int,
-                       extra: Mapping[str, str] | None) -> dict[str, str]:
+                       extra: Mapping[str, str] | None, *, generic: bool) -> dict[str, str]:
     """用户 attachments 打底，内置键**覆盖**它们。
 
     内置键（path/interface/version/group）是 provider 找 exporter 的依据：让用户覆盖
     只会把「服务找不到」变成一句难以归因的错，所以这里静默以内置为准（计划 §4.3）。
+
+    `generic` 必须跟着帧体走：泛化调用写 `$invoke` + 描述符，attachment 才是
+    `generic=true`；强类型帧写真实方法 + 描述符时写 `true` 会让 provider 用泛化
+    解码器去解强类型 body，两边对不上。产品路径只用泛化，这条靠单测钉住。
     """
     out: dict[str, str] = {}
     if extra:
@@ -185,7 +190,7 @@ def _merge_attachments(path: str, version: str, group: str, timeout_ms: int,
         "version": version,
         "group": group,
         "timeout": str(timeout_ms),
-        "generic": "true",
+        "generic": "true" if generic else "false",
         "dubbo": DUBBO_PROTOCOL_VERSION,
     })
     return out

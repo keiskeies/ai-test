@@ -677,14 +677,15 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 是判断失误。真验起法（已实测）：
 
 ```bash
-docker run -d --name amqp-verify -p 5672:5672 \
+docker run -d --name amqp-loopback -p 127.0.0.1:5673:5672 \
   -e RABBITMQ_DEFAULT_USER=itest -e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine
-TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5672/ \
+TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5673/ \
   pytest tests/test_amqp_*.py
 ```
 
 `guest` 只许从 broker 自己的回环连入，走 Docker 端口映射会被拒
-（`Server connection unexpectedly closed`），必须建自定义账号。
+（`Server connection unexpectedly closed`），必须建自定义账号。端口绑 `127.0.0.1` 而非
+`0.0.0.0`：2026-12-06 review 发现原起法把 `itest/itest` 的 broker 暴露在局域网，已收紧。
 
 **首次真验结果**：`test_amqp_exec.py` + `test_amqp_step.py` **24 例全绿**，原先 12 个 skip
 全部转为通过。当时的补偿仍保留：无 broker 时显式 skip + 4 条 API 契约检查

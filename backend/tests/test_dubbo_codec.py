@@ -101,6 +101,9 @@ def test_non_generic_frame_uses_real_method_and_descriptors() -> None:
     assert items[3] == "add"
     assert items[4] == "II"
     assert items[5:7] == [20, 22]
+    # review 发现：帧体是强类型时 attachment 也必须说 generic=false，否则 provider
+    # 会拿泛化解码器来解强类型 body。与 test_generic_frame 的 generic=true 成对。
+    assert items[-1]["generic"] == "false"
 
 
 # —— 响应体三种形态 ————————————————————————————————————————

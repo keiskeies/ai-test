@@ -12,10 +12,11 @@ AMQP：没有纯 Python 的 0-9-1 broker，只能连真实 RabbitMQ。地址取
 
   Docker 端口映射注意：RabbitMQ 的 `guest` 用户只允许从 broker 自己的回环连入，
   从宿主机走 `-p 5672:5672` 会被拒（`Server connection unexpectedly closed`）。
-  容器要显式建自定义账号，并把 `TESTPILOT_AMQP_URL` 指到它：
-    docker run -d --name amqp-verify -p 5672:5672 \
+  容器要显式建自定义账号，并把 `TESTPILOT_AMQP_URL` 指到它。端口务必绑回环——
+  弱口令测试 broker 绑 `0.0.0.0` 等于把管理口敞开在局域网（review 发现后已收紧）：
+    docker run -d --name amqp-loopback -p 127.0.0.1:5673:5672 \
       -e RABBITMQ_DEFAULT_USER=itest -e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine
-    TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5672/ pytest tests/test_amqp_*.py
+    TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5673/ pytest tests/test_amqp_*.py
 """
 from __future__ import annotations
 
@@ -158,10 +159,10 @@ def amqp_url_or_skip() -> str:
     url = os.environ.get(AMQP_URL_ENV, AMQP_URL_DEFAULT)
     if not _amqp_reachable(url):
         pytest.skip("需要真实 RabbitMQ（AMQP 0-9-1 没有纯 Python broker）："
-                    "`docker run -d -p 5672:5672 -e RABBITMQ_DEFAULT_USER=itest "
+                    "`docker run -d -p 127.0.0.1:5673:5672 -e RABBITMQ_DEFAULT_USER=itest "
                     "-e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine` 后设 "
-                    + AMQP_URL_ENV + "=amqp://itest:itest@127.0.0.1:5672/"
-                    "（guest 只许 broker 本机回环，走端口映射会被拒）")
+                    + AMQP_URL_ENV + "=amqp://itest:itest@127.0.0.1:5673/"
+                    "（guest 只许 broker 本机回环，走端口映射会被拒；端口只绑回环避免弱口令 broker 暴露）")
     return url
 
 
