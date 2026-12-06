@@ -413,16 +413,36 @@ def trigger_from_entry(entry: str) -> str:
     return entry if entry in ("agent", "schedule") else "manual"
 
 
+def _route_specificity(spec: ToolSpec) -> int:
+    """路由排序键：路径参数个数。同 method 下**静态段先于 `{param}`**。
+
+    只用这一个键、且靠 `sorted` 的**稳定性**保留同计数路由的注册顺序：两条都带参数的
+    路由可以匹配同一个 URL（`/a/{b}` 与 `/{a}/b` 都吃 `/a/x`），它们之间谁先命中是
+    业务口径，不由投影来重排；这条排序只解决"静态段被参数段吃掉"这一类。
+    """
+    http = spec.http
+    assert http is not None, "http=None 的 service 不参与路由排序（build_router 已过滤）"
+    return http["path"].count("{")
+
+
 def build_router(*, get_db_dep, get_user_dep, user_model) -> APIRouter:
     """由注册表生成全部 HTTP 路由（金线：路由=注册表的投影）。
 
     依赖（get_db / get_current_user / User 模型）由组装层注入，
     core 不 import modules（import-linter 契约）。
+
+    这里排的是**注册表内**的顺序（跨 router 的 include 顺序由装配层 main.py 决定，
+    投影不动它）。为什么不照 `REGISTRY.all()` 的插入顺序直接建：Starlette 先到先得，
+    而插入顺序由「哪个模块先被 import」决定——D403 的 `GET /adb-devices/discover`
+    就是这么死的：discover_services 为了复用建档逻辑 import 了 device_services，
+    于是 `{device_id}` 先注册，把 discover 吃成「取 id=discover 的设备」并回 404
+    「设备不存在」。main.py 把 discover 排在 device 前面救不了它——import 一个模块
+    会连带执行它 import 的模块。静态段先于路径参数是路由的通用规矩，
+    在这里兑现一次，就别再要求每个模块的注册顺序恰好凑对。
     """
     router = APIRouter()
-    for spec in REGISTRY.all():
-        if spec.http is None:
-            continue
+    http_specs = [spec for spec in REGISTRY.all() if spec.http is not None]
+    for spec in sorted(http_specs, key=_route_specificity):
         _add_route(router, spec, get_db_dep, get_user_dep, user_model)
     return router
 
