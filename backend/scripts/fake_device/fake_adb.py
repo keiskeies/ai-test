@@ -78,6 +78,20 @@ fake 也是 list-form 解析，两边夹好再也不碰 shell 字符串。
                                  「枚举里还在、单台探活已拿不到」的瞬时错位那一格
     reconnect_ok: bool                   `adb reconnect` 是否成功（默认 true；false 时打
                                  `adb: unable to reconnect <serial>` + rc 1）
+    pair:      {ok: bool, fail_text?, fail_rc?, ok_text?}
+                                 `adb pair <host:port> <code>` 的**成功/失败**与失败原文
+                                 （D413）。**默认 ok=false + 失败原文「端口无人监听」那一格**
+                                 （与 `mdns.check_ok` 同一条保守缺省口径：忘配就得到"配不上"，
+                                 不会假绿）。`fail_rc` 默认 1、`fail_text` 默认走 stderr——
+                                 这两枚可配的理由是**产品不许按回显文本判 pair 成败**
+                                 （见 `_pair` 的实测段）。形状相关的三格（不给 code、空 code、
+                                 参数多于两个）**先于**本键判定**且不可配**：那是 adb 自己在
+                                 解析阶段拒绝的，与对端设备无关，让它可配就等于把"产品绕过了
+                                 adb 的参数校验"这类缺陷藏起来
+    pair_online: [配对地址...]    **opt-in**：pair 成功时把该地址写进 devices（state=device）
+                                 并派生 transport_id——真机配对成功后 adb 会自己 connect 一次
+                                 （§2.1）。与 `connect_online` 同理默认不开（不动既有测试的
+                                 分母），要测「配对 → 自动 connect → 建档」这条链才开
 
 调用留痕（D409-b 的 argv 断言靠它，不是靠真 server）：每次调用往 `<状态文件>.calls.jsonl`
 追加一行 JSON（`{"argv": [...], "server": {host,port}|null, "cmd": "devices", "serial": ...}`）。
@@ -814,6 +828,71 @@ def _install(state: dict, args: list[str]) -> None:
     _print("Success")
 
 
+def _pair(state: dict, args: list[str]) -> int:
+    """`adb pair <host:port> <code>`（D413）：回显与 rc 全由 `pair` 状态键驱动。
+
+    位置参数、**不经 `-s`**（§2.1：usage 只有 `adb pair HOST[:PORT] [PAIRING CODE]`
+    一句，没有任何选项）。形状相关的三种输入照 PT 37.0.0 本机实测（2026-12-06，私有
+    `-P 5039` server，见计划 §2.3.1）原样给，**先于**状态键判定——这三格是 adb 自己在
+    解析阶段就拒绝的，与对端设备无关，所以状态文件改不动它们：
+
+      参数多于两个 → rc 1 + `adb.exe: usage: adb pair HOST[:PORT] [PAIRING CODE]`（stderr）
+      不给 code   → **stdout** 上 20 字节 `Enter pairing code: `（无换行）+ rc 1，
+                    stderr 另给 `adb.exe: No pairing code provided`
+                    （stdin 真接上时 adb 会等输入；本假设备不读 stdin，直接按"没人敲码"结）
+      code 为空串 → rc 1 + `error: protocol fault (couldn't read status length): connection reset`
+
+    其余（含成功）由 `pair` 状态键决定。**默认是失败**，且默认失败原文就是"那个端口上没人
+    监听"那一格——没设备时打真 adb 得到的正是这句。把默认设在失败一侧才符合本文件的
+    保守缺省口径（与 `mdns.check_ok=false` 同一个理由）：忘配就得到"配不上"，不会假绿。
+
+    失败原文**落在哪条流、退出码是几**都可配（`fail_stream` / `fail_rc`），默认 stderr + rc 1。
+    这不是把选择权推给测试，而是**产品不许依赖这两件事**：2026-12-06 实测本机所有可观测的
+    pair 失败确实都是 stderr + rc 1，但成功侧从未在真机上取到过证（§13 第 2 条待验），
+    所以判定只许用 `.ok`（rc==0 且未超时）+ 之后的状态读数，不许按回显文本判成败
+    （`adb_pair` 的 docstring 记了这条口径，`tests/test_adb_cli_verbs.py` 钉住它）。
+
+    成功句默认 `Successfully paired to <addr>`：前缀 `Successfully paired to ` 是 2026-12-06
+    在 adb.exe 里扫到的字面量；真机在这句后面还跟了什么**没取到证**（同族另一句
+    `Successfully paired but server returned unknown response=` 的极性也判不出来），
+    所以默认只发到已证实的前缀为止，多余的字节宁可不写——写了就会有人拿它做断言，
+    而那半句是我编的。要造带尾巴的形状用 `ok_text` 自己给。产品代码不许匹配这句的任何部分。
+    """
+    usage = "adb.exe: usage: adb pair HOST[:PORT] [PAIRING CODE]"
+    addr = args[0] if len(args) > 0 else ""
+    if len(args) == 0 or len(args) > 2:
+        # 一个参数都不给也是 usage（2026-12-06 本机实测：裸 `adb pair` 只有这一行、rc 1，
+        # **不**进交互式提示）。只有恰好给了地址、缺码时才转 stdin 提示。
+        sys.stderr.write(usage + "\n")
+        return 1
+    if len(args) < 2:
+        sys.stdout.write("Enter pairing code: ")
+        sys.stderr.write("adb.exe: No pairing code provided\n")
+        return 1
+    code = args[1]
+    if code == "":
+        sys.stderr.write("error: protocol fault (couldn't read status length): connection reset\n")
+        return 1
+
+    cfg = state.get("pair")
+    if isinstance(cfg, bool):
+        cfg = {"ok": cfg}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    ok = bool(cfg.get("ok", False))
+    if ok:
+        _print(cfg.get("ok_text") or ("Successfully paired to " + addr))
+        # 真机配对成功后 adb 会**自己** connect 一次（§2.1）。这一格是跨进程可观测的
+        # 「配对真的把 transport 建起来了」，但默认不开：与 `connect_online` 同一个理由——
+        # 既有测试把 fake 当回显替身，凭空多出设备会把它们的分母改掉。要测
+        # 「pair → 自动 connect → 建档」这条链就把配对地址列进 `pair_online`。
+        if addr in state.get("pair_online", []):
+            _attach_online(state, addr)
+        return 0
+    sys.stderr.write((cfg.get("fail_text")
+                      or "error: protocol fault (couldn't read status message): No error") + "\n")
+    return int(cfg.get("fail_rc", 1))
+
+
 def _version(state: dict) -> None:
     """`adb version`：两行真值形态，版本号可被状态文件驱动（版本闸门测试的前提）。
 
@@ -936,6 +1015,8 @@ def _main(argv: list[str]) -> int:
         _version(state)
     elif cmd == "mdns":
         _mdns(state, rest[1] if len(rest) > 1 else "")
+    elif cmd == "pair":
+        return _pair(state, rest[1:])
     elif cmd:
         bool_cmds = ("kill-server", "start-server", "wait-for-device", "reverse", "forward")
         if cmd in bool_cmds:

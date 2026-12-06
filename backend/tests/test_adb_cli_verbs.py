@@ -113,6 +113,73 @@ async def test_mdns_services_lists_instances(fake_adb) -> None:
     assert "192.168.1.23" in text
 
 
+# ── D413：`adb pair` 的形状与「不许按回显判成败」────────────────────────
+
+
+async def test_pair_is_positional_without_serial(fake_adb) -> None:
+    """`adb pair <addr> <code>` 是位置参数、**没有 `-s`**，且它是全局动词（带 `-H/-P` 前缀）。
+
+    为什么这条值得单独立腿：`-s` 在这一刻根本没有对象可指——配对发生在设备进入 adb 清单
+    **之前**（§2.1），写成 `-s X pair …` 真 adb 会先去找那台不存在的 transport。这个错误
+    在返回值上表现为"配对失败"，与本卡要处理的真失败混在一起，只有 argv 能分开。
+    """
+    from app.modules.execution import adb_cli
+    from app.modules.execution.adb_cli import adb_pair
+
+    fake_adb.set_state({"version": _VERSION_STATE, "mdns": {"check_ok": True},
+                        "pair": {"ok": True}})
+    res = await adb_pair("192.168.1.55:37123", "246813")
+    assert res.ok, res.error
+    calls = fake_adb.calls()
+    assert len(calls) == 1, calls
+    assert calls[0]["argv"] == ["pair", "192.168.1.55:37123", "246813"], calls[0]["argv"]
+    assert calls[0]["serial"] is None, "pair 不许带 -s"
+    # 超时那一格：配对要人在手机上点确认，比一条 getprop 慢两个数量级，但也不是 install
+    # 那种长任务（§13 第 2 条待验的是 TLS 握手，不是安装）——钉住常数，改的人是在改口径。
+    assert adb_cli._PAIR_TIMEOUT_S == 30
+
+
+async def test_pair_default_is_fail_and_rc_is_the_only_verdict(fake_adb) -> None:
+    """忘配 `pair` 状态 ⇒ 失败（保守缺省），且成功句的字面量**不进入**产品判定。
+
+    这条是 `adb_pair` docstring 那条纪律（"不许按回显文本判成败"）的可执行证明：
+    假 adb 这里刻意把成功句配成一句极像失败的原文，若实现去 match `Successfully paired`，
+    这条会红。理由记在 `adb_pair`：真机成功句后半段未取证，同族另一句
+    `Successfully paired but server returned unknown response=` 极性都判不出来。
+    """
+    from app.modules.execution.adb_cli import adb_pair
+
+    s = {"version": _VERSION_STATE, "mdns": {"check_ok": True}}
+    fake_adb.set_state({**s, "pair": {"ok": True,
+                                      "ok_text": "error: looks-like-failure but rc==0"}})
+    res = await adb_pair("192.168.1.55:37123", "246813")
+    assert res.ok is True, "判定只看 rc：成功句长什么样都不许翻案"
+    assert "error" in res.text
+
+    # 反方向：默认态（没配 pair）必须是失败，否则"忘了配"就等於"配对成功"＝假绿。
+    fake_adb.set_state(s)
+    nope = await adb_pair("192.168.1.55:37123", "246813")
+    assert nope.ok is False
+    assert nope.rc == 1
+
+
+async def test_pair_empty_code_is_adb_side_rejection(fake_adb) -> None:
+    """空码：fake 照 PT 37.0.0 实测回 protocol fault + rc 1，产品侧只会看到 rc!=0。
+
+    这条不是给 fake 写的回归，而是钉住「形状错时 adb 的原话我们拿得到、且不会误判成成功」：
+    排错抽屉要展示原文（§9 规则 2）。真实产品链路里六位码由 schema 正则先拦（test_d413
+    的形状门），走到这里的空码只剩内部直调——所以本腿只需证明 adb 层不吞原话、不谎报 ok。
+    """
+    from app.modules.execution.adb_cli import adb_pair
+
+    fake_adb.set_state({"version": _VERSION_STATE, "mdns": {"check_ok": True},
+                        "pair": {"ok": True}})
+    empty = await adb_pair("192.168.1.55:37123", "")
+    assert empty.ok is False
+    assert "protocol fault" in empty.error, empty.error
+    # 状态键说 ok 也翻不了案：adb 在解析阶段就拒了，设备侧根本没发生任何事
+
+
 # ── D409-b：端点前缀进每一条 argv ───────────────────────────────────────
 
 async def test_endpoint_prefix_on_every_verb(fake_adb) -> None:

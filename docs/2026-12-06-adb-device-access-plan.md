@@ -13,6 +13,19 @@
 > **D402→D410、D404→D411、D405→D412**（D401/D403/D406/D407/D408/D409 未撞，保持原号）。
 > `tests/test_d402_connect_plan.py` 随之更名 `tests/test_d410_connect_plan.py`。
 > **下一张新卡从 D413 起**（D410–D412 已被本文占用）。
+>
+> **第二批改号留痕（2026-12-06，开工配对卡时）**：上面那句「D406 未撞，保持原号」**是错的**。
+> 第一次改号只拿**文档对文档**（查的是那份多协议计划），没拿**代码对代码**，而
+> `tests/test_dubbo_codec.py`、`test_dubbo_exec.py`、`test_dubbo_step.py`、`tests/dubbo_targets.py`
+> 的**卡头第一行**写的就是「D406 = Dubbo」，`test_d399_protocols.py:64`、
+> `test_engine_handlers.py:144`、`test_scenario_graph.py:125` 三处门也在数这枚号。
+> 「grep 到的是别人的卡」这件事只有真正动手写那张卡的人才会撞上——所以判撞号的分母
+> 是**全仓代码 + 测试 + 文档**，不是文档目录。
+> ⇒ 本文的配对卡 **D406 → D413**，本文内所有 D413-a/b/c 子裁同步跟着换号。
+> 顺手核实另两枚：D415 = 排错知识库（原编号 D407，`shared/adb_errors.py:1` 已改号留痕）、
+> 添加弹窗分通路表单（`b62aefb`）**没有自己的卡号**，它是 D412-a 的前端半边——
+> 上一轮我把它误记成 D413 占用者，据此一度取 D416 避让，核实提交信息后已改回低空号。
+> **下一张新卡从 D414 起**（D413 = 本文配对卡，D415 = 排错知识库）。
 
 ## 0. 结论
 
@@ -33,7 +46,7 @@
 | **A 底座** | D401 平台自检 · D410 transport 建模（迁移 0091）· D409-b adb server 端点可配置 | 先让平台知道"我这台机器上 adb 是什么版本、能不能配对、mDNS 通不通、连的是哪台 adb server"——**不先做这条，后面每张卡都在猜**，而猜错的表现是"配不上对但不知道为什么" |
 | **B 状态** | D403 枚举与发现 · D411 心跳重写（含 D409-c 推送式枚举） | 状态机不修，USB/无线做出来也是"绿的全是绿的、红的全看不出为什么" |
 | **C USB** | D412 解除 D14 | 批 A/B 就绪后这是纯接线 |
-| **D 无线** | D406 `adb pair` + 端口刷新 · D409-a `wireless_mdns` 寻址 | 依赖 D401 的版本闸门与 D410 的 transport |
+| **D 无线** | D413 `adb pair` + 端口刷新 · D409-a `wireless_mdns` 寻址 | 依赖 D401 的版本闸门与 D410 的 transport |
 | **E 收尾** | D407 版本路由与排错知识库 · D408 安全收口 | 把 §2 的错误原文表变成用户看得见的处置建议 |
 
 **不做的事**（§12）：多执行机注册表与跨机调度、scrcpy/minicap 实时投屏、`adb root`/`remount`/
@@ -240,7 +253,7 @@ stderr」**。实测证明这个默认对 `connect` 与 `reconnect` 是错的：
    （stderr → stdout → 退出码兜底，**不设 ok 闸门**），已替换 adb_core / platform_services /
    `parse_get_state` 的展示位。
 
-`adb.exe` 字面量扫描（同一份 PT 37.0.0，供 D407 词表用，别照抄二手文案）：
+`adb.exe` 字面量扫描（同一份 PT 37.0.0，供 D415 词表用，别照抄二手文案）：
 `cannot connect to` 5、`failed to connect to` 2、`unable to connect` 3、`cannot resolve host` 1、
 `already connected to` 1、`connected to %s` 1、`reconnecting` 1、`successfully connected` **0**、
 **`unable to reconnect` 0**。reconnect 一族只有：`attempting to reconnect %s`、
@@ -348,9 +361,9 @@ serial 为空或 `????????????` 视为"未就绪"而非新设备（§4）。
 | **D411-a** | 心跳改「**推送式枚举 + 分类 + 重放 + 退避**」（枚举形态见 D409-c）；机型/电量从每轮 3 次降到每 4 轮 1 次 | 30 台设备现状 ≈ 91 次 subprocess/15s；改后稳态只剩常驻流 + 采样轮 30 次 |
 | **D411-b** | 心跳对**无线设备**在"不在 devices 里"时**先 `adb connect` 重放再判离线** | §2.4：server 不持久化远程清单，不重放＝假离线 |
 | **D403-a** | 状态采 STF 六档 `ready/authorizing/unauthorized/connecting/offline/error`，**原始 state 与 adb 原文一并存进 `last_state`** | 判定用粗六档、排错用原文；不丢信息才敢收档 |
-| **D406-a** | 配对是**设备接入期动作**，不是用例步骤：新增端点，**不进 26 型步骤词表** | 配对凭据落主机侧 `adb_known_hosts.pb`，是执行机资产；进步骤词表等于把一次性配置变成每跑必做 |
-| **D406-b** | 配对会话状态放 **Redis（EventBus）**，不建新表、不加迁移 | 配对码分钟级即废，落库只会留一堆垃圾行；EventBus 已有 `tp.` 前缀与 TTL 语义 |
-| **D406-c** | PT < 30.0.0 时 `wireless_tls` 写入口 **422 且说清版本闸门**（不静默降级成 tcpip） | 静默降级是 §13 纪律 1 违例，也与 D14 当年的教训同形 |
+| **D413-a** | 配对是**设备接入期动作**，不是用例步骤：新增端点，**不进 26 型步骤词表** | 配对凭据落主机侧 `adb_known_hosts.pb`，是执行机资产；进步骤词表等于把一次性配置变成每跑必做 |
+| **D413-b** | 配对会话状态放 **Redis（EventBus）**，不建新表、不加迁移 | 配对码分钟级即废，落库只会留一堆垃圾行；EventBus 已有 `tp.` 前缀与 TTL 语义 |
+| **D413-c** | PT < 30.0.0 时 `wireless_tls` 写入口 **422 且说清版本闸门**（不静默降级成 tcpip） | 静默降级是 §13 纪律 1 违例，也与 D14 当年的教训同形 |
 | **D407-a** | 版本→能力表是**代码内 tuple**，不进 kv_setting、不做运行时配置 | 参照 D343 的 `analysis.enable` 零迁移口径；能力由 adb/Android 决定，不是用户偏好 |
 | **D407-b** | 不承诺"批量自动免弹窗授权" | §2.6：官方对 user 版无任何手段。承诺了就是假绿 |
 | **D408-a** | 新增 `GET /adb-platform/status` 只报 adb 版本/mDNS/凭据**存在性**，绝不回显密钥内容 | §2.6 凭据即授权 |
@@ -389,7 +402,7 @@ serial 为空或 `????????????` 视为"未就绪"而非新设备（§4）。
 
 **不加**的列及理由：`auth_state`/`last_error`/`sdk_int` 全进 `last_state` JSON 帧（沿用
 `device_services._state_frame` 的既有帧形状扩展，`:143-150`），因为它们**只读不筛**、且心跳每 15s
-重写；`pair_addr` 不进库（分钟级即废，见 D406-b）。
+重写；`pair_addr` 不进库（分钟级即废，见 D413-b）。
 
 ### 4.2 `last_state` 帧扩展（向后兼容）
 
@@ -545,7 +558,7 @@ list-form / 不抛 / 硬超时三条既有契约）：`adb_get_state`、`adb_rec
 | 设备卡片（`:666` `adb-device-dot` 一带） | 状态点从二值 → 六档着色；`unauthorized` 卡片**必须有主操作**（"去看授权引导"），不许只有一片灰 |
 | 排错抽屉 | 新增：`last_error` 原文（`<pre>` 不吞不译，沿用 `adb-echo-text` `:215` 的口径）+ 按 `error_kind` 的处置清单 + 该设备能力位（能不能无线、PT 够不够） |
 | 新页 `/adb/platform` | ADB 环境自检 + 发现设备列表（`GET /adb-platform/status`、`/adb-devices/discover`）；导航进 `layout/navMenu.tsx`（与 `/adb/devices` 同组） |
-| `web/src/adb/StepParams.tsx` | `connect` 步骤的 `addr` 提示补一句"USB 设备请留空走默认设备"（步骤词表 26 型**不增不改**，D406-a）**｜已落地，但句子改了（2026-12-06 我裁，理由见 `StepParams.tsx` 的 `FIELD_HINT` 头注）**：原文兑现不了——`addr` 在 `commands.ts` 与 `commands.py` 两张同源的表里都是 `!addr` 必填，「请留空」当场撞必填校验；执行核对 USB 的实话在 `adb_core.py:332`（串号被 adb 当主机名解析、必然失败），处置是「**删掉这一步**」。界面按执行核的实话写，因为给的是能照着做且做了就好的动作；照原文写＝界面先说可以留空、用户留空、撞 422 |
+| `web/src/adb/StepParams.tsx` | `connect` 步骤的 `addr` 提示补一句"USB 设备请留空走默认设备"（步骤词表 26 型**不增不改**，D413-a）**｜已落地，但句子改了（2026-12-06 我裁，理由见 `StepParams.tsx` 的 `FIELD_HINT` 头注）**：原文兑现不了——`addr` 在 `commands.ts` 与 `commands.py` 两张同源的表里都是 `!addr` 必填，「请留空」当场撞必填校验；执行核对 USB 的实话在 `adb_core.py:332`（串号被 adb 当主机名解析、必然失败），处置是「**删掉这一步**」。界面按执行核的实话写，因为给的是能照着做且做了就好的动作；照原文写＝界面先说可以留空、用户留空、撞 422 |
 
 **版式硬约束**（AGENTS.md §6 + 前端契约门）：新页必须走 `PageHead`+`EmptyState`（禁 antd
 `<Empty>`）、行操作走 `ui/RowActions`（1 主操作 + `⋯`）、批量走 `ui/BulkBar`；
@@ -554,7 +567,7 @@ list-form / 不抛 / 硬超时三条既有契约）：`adb_get_state`、`adb_rec
 
 ---
 
-## 9. 排错知识库（D407，把 §2.3 变成代码）
+## 9. 排错知识库（D415，把 §2.3 变成代码；原编号 D407，见文首改号留痕）
 
 `shared/adb_errors.py`：`{稳定前缀/正则 → (kind, 人话, 建议动作)}`。规则：
 
@@ -612,9 +625,9 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | 心跳 | `tests/test_d411_heartbeat.py`（扩既有） | 推送帧驱动状态、**流断→兜底枚举+重启流**、重放、认领搬锁、二次确认才降级、退避复位、采样降频计数 |
 | 发现寻址 | `tests/test_d409_mdns_transport.py`（新） | `wireless_mdns` 建档存实例名、`connect` 收到的是实例名而非 `ip:port`、`mdns check` 不通→422 不静默降级；冲突检测按 `hw_serial` **且**按字面两判据各一例 |
 | server 端点 | `tests/test_d409b_adb_server_endpoint.py`（新） | 配置非默认端口时**每个** adb 动词 argv 都带 `-P`（或 env 注入 `ADB_SERVER_SOCKET`，二者取一）；默认配置下**不带**任何端点参数（防"配了个默认值就多一串参数"） |
-| 配对 | `tests/test_d406_pairing.py`（新） | pair 成功→落表；`Wrong password`→422+`error_kind=pairing`；PT<30→422；会话 TTL |
+| 配对 | `tests/test_d413_pairing.py`（新） | pair 成功→落表；`Wrong password`→422+`error_kind=pairing`；PT<30→422；会话 TTL |
 | USB | `tests/test_d412_usb_device.py`（新） | 解除 D14 的写入口；未授权/不在枚举 → 422 不入库；执行核 USB 分支 |
-| 错误表 | `tests/test_d407_adb_errors.py`（新） | **每条规则都有正/负两对照**；未知原文不得被归类（阴性配阳性，见既有红线） |
+| 错误表 | `tests/test_d415_adb_errors.py`（新） | **每条规则都有正/负两对照**；未知原文不得被归类（阴性配阳性，见既有红线） |
 
 **门禁**：`ruff check` + `mypy`（现状 31/6 基线，不许新增）+ `lint-imports`（4 kept 0 broken）
 + `cd web && npx tsc -b && npx vitest run` + `pytest`（现状基线 2957 passed）+ e2e。
@@ -637,9 +650,9 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | **B** | D403 | `adb_cli.adb_devices_detailed`、`adb_test/discover_services.py`、设备页弹窗、卡片着色 | 11 种 state 解析全绿 + 未知态兜底；discover 认出假设备上未登记那台并给 `import` 入口 |
 | **B** | D411 | `heartbeat.py`（含 D409-c `track-devices`）、`adb_lock` 搬锁、`_state_frame` | 30 台假设备**稳态一轮新起 0 个枚举 subprocess**（现状 91）；清单变化那一轮只多 1 次 `devices -l`；`@__exit__` 帧后重启流并补一次全量枚举；被占设备本轮不搬 serial |
 | **C** | D412 | `device_services.py:203-205` 删除、`test`/`reconnect` 分支、USB 表单 | USB 假设备端到端建档 + 跑通一步 shell；`connect` 全程未被调用（断言在案） |
-| **D** | D406 | `adb_test/pair_services.py`、`adb pair` 动词、pair 表单、`refresh-addr` | 假机下 pair→自动 connect→建档；`Wrong password` 原话可见且 `error_kind=pairing` |
+| **D** | D413 | `adb_test/pair_services.py`、`adb pair` 动词、pair 表单、`refresh-addr` | 假机下 pair→自动 connect→建档；`Wrong password` 原话可见且 `error_kind=pairing` |
 | **D** | D409-a | `models.py` `TRANSPORTS`、`adb_connect.py` 的 `wireless_mdns` 分支、`discover_services.py` 实例名入库、表单第四选项 | 实例名建档→connect 收到实例名；`mdns check` 不通时 422 且不静默改成 `wireless_tls`；该行不参与心跳搬 serial |
-| **E** | D407 | `shared/adb_flavor.py`、`shared/adb_errors.py`、排错抽屉 | 错误表逐条正负对照；未知原文不被归类 |
+| **E** | D407 + D415 | `shared/adb_flavor.py`、`shared/adb_errors.py`、排错抽屉 | 错误表逐条正负对照；未知原文不被归类 |
 | **E** | D408 | 凭据存在性口径、CVE 黄条、审计、文档 | `status` 出参 grep 不到任何密钥字节；A11+·tcpip:5555 出黄条 |
 | **收口** | — | ① 全量 + ⑦ e2e 双证；台账纯追加一节 | 两枚 `.tmp/*.exit` 在盘且 rc=0 |
 
@@ -701,6 +714,6 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | 心跳重放风暴（30 台全离线时一轮 30 次 connect × 10s 超时） | 并发上限 + 单轮 connect 预算 + 退避（§6） |
 | 搬 serial 时锁分裂（旧 serial 锁仍在 TTL 内） | 被占用不搬；搬时同事务锁/队列键一起改；测试专例钉住 |
 | 状态档位收细后卡片文案变多，版式炸 | AGENTS.md §6 几何门：首屏 ≤8 列、横向溢出 0，真浏览器量 |
-| PT 版本闸门把老环境判死（PT 29 及以下） | 只闸 `wireless_tls`，tcpip/USB 不受影响；`status` 页给升级指引（D406-c） |
+| PT 版本闸门把老环境判死（PT 29 及以下） | 只闸 `wireless_tls`，tcpip/USB 不受影响；`status` 页给升级指引（D413-c） |
 | 配对凭据在执行机上，换机/换容器即全体重授权 | 文档明确"adbkey + `adb_known_hosts.pb` 是执行机资产，需持久卷"；`status` 报存在性 |
 | 五处链头 pin 每次迁移都要动，漏一处就是多头假绿 | 已有断言 `heads == {唯一}` 兜底；本批把它从"钉 0089"改成**读迁移目录自证**（照 D369 把数文件字面量改读 AST 的同款翻案） |

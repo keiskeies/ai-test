@@ -96,6 +96,10 @@ _SERVICE_MODULES = (
     "app.modules.adb_test.discover_services",
     "app.modules.adb_test.device_services",
     "app.modules.adb_test.module_services",
+    # D413：无线调试配对 + 端口漂移刷新。复用建档与发现层的命名件；`POST /adb-devices/pair`
+    # 是静态段，靠 `_route_specificity` 排在 `{device_id}/…` 之前（上面 D403 那段记的就是
+    # 「import 顺序不保障这件事」）。
+    "app.modules.adb_test.pair_services",
     # D401：执行机 ADB 环境自检（`GET /adb-platform/status`）。报的是**执行机**事实，
     # 不是项目行——所以它独立成模块而不是挂进 device_services（那张表一行都不读）。
     "app.modules.adb_test.platform_services",

@@ -204,7 +204,7 @@ def _state_frame(*, model: str | None, os_version: str | None, online: bool,
         "battery_level": battery_level,
         "last_check_at": datetime.now(UTC).isoformat(),
         # ↓ D410（§4.2）：会互相打架的两维分开存——online 由 auth_state 派生，
-        #   raw_state/last_error 留原文，排错抽屉（D407）按 error_kind 出处置建议。
+        #   raw_state/last_error 留原文，排错抽屉（D415）按 error_kind 出处置建议。
         "auth_state": s.auth_state, "raw_state": s.raw_state,
         "error_kind": s.error_kind, "last_error": s.last_error,
         # `last_error` 按 §4.2 是 **adb 原话**，而 `devices` 那一列只给状态词、不给错误原文
@@ -354,7 +354,7 @@ async def _rediscover_serial(d: AdbDevice, cause: ApiError) -> str:
 
     连接端口每次重启即变（§2.5），所以库里那把 `ip:port` 是会被时间追过期的字符串。
     找回依据**只用主机名**，不用 hw_serial：硬件身份键的认领策略要等 §13 第 9 条实机验完
-    才定（D406 的 `refresh-addr` 端点做完整版）。这里只承认「同主机唯一命中」这一格，
+    才定（D413 的 `refresh-addr` 端点做完整版）。这里只承认「同主机唯一命中」这一格，
     多命中就把名单原样报出来让人选——绝不替用户猜一个端口，那是 §13 纪律 1 的镜像。
     """
     host = _wifi_addr_from_serial(d.serial)
@@ -727,7 +727,7 @@ async def adb_device_update(payload: schemas.AdbDeviceUpdateIn, ctx) -> schemas.
     if payload.transport is not None and payload.transport != d.transport:
         # 口径同上但理由不同：transport 是「这把 serial 该怎么连」，改了它而 serial 还是老写法
         # = 一行自相矛盾的档案（拿 dns-sd 实例名去发 adb connect ip:port）。换通路只有两条正路：
-        # 重新建档，或 refresh-addr（D406）在重验之后一起改 serial+transport。
+        # 重新建档，或 refresh-addr（D413）在重验之后一起改 serial+transport。
         raise ApiError("validation_failed", "改 transport 请重新建档，或用「测试连接/刷新地址」端点重验后再改"
                        "——通路和串号写法必须一起变，只改其一会让这行档案自相矛盾", 422,
                        {"device_id": d.id, "transport": payload.transport})

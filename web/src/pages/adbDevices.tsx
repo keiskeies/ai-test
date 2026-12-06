@@ -321,7 +321,7 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
  * 「USB 直连一期不开放写入口（D14）」那句已删——USB 现在能建档，而且发的是 get-state
  * 不是 connect（这正是 D14 当年封锁的理由不成立的原因）。
  *
- * 刻意**还没有**配对码输入框：`POST /adb-devices/pair` 是 D406 的端点，现在加一个
+ * 刻意**还没有**配对码输入框：`POST /adb-devices/pair` 是 D413 的端点，现在加一个
  * 发不出去的六位码输入框就是画饼。wireless_tls 这一格走「已经在设备上配对过、手填
  * 连接地址」这条路（Android 的无线调试面板上就写着那串 ip:port），配对动作在
  * 页面上如实引导到 adb pair。

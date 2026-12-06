@@ -1,7 +1,7 @@
 """adb / platform-tools 的版本解析与版本→能力表（D401 自检 + §5 闸门的唯一读数点）。
 
 为什么单独一个文件、而且必须是**唯一**解析点：`adb version` 的输出被三处要（自检页、
-`wireless_tls` 的 422 闸门 D406-c、排错抽屉 D407）。各处自己 split 一遍，就会在
+`wireless_tls` 的 422 闸门 D413-c、排错抽屉 D415）。各处自己 split 一遍，就会在
 「一处认得 platform-tools 那行、一处不认」时分叉出两种结论——同一台机器上自检页说
 「支持无线调试」、建档时却说 422。闸门与展示读同一个解析结果才有得辩。
 
@@ -46,7 +46,7 @@ class AdbVersion:
     def pt_gte(self, major: int, minor: int = 0, patch: int = 0) -> bool | None:
         """platform-tools ≥ major.minor.patch；**读不出版本返回 None**（未知，不是 False）。
 
-        返回三态是有意的：D406-c 的 422 需要一个「我确实知道它太老」才说出口的口径，
+        返回三态是有意的：D413-c 的 422 需要一个「我确实知道它太老」才说出口的口径，
         版本读不出时报「版本太老」是冤枉（可能是 fake、可能是解析规则没覆盖到的发行版）。
         """
         t = self.pt_tuple

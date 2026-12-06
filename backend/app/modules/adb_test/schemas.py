@@ -392,6 +392,98 @@ class AdbDeviceImportOut(BaseModel):
     failed: int = 0
 
 
+# ── D413 无线调试配对 + 端口漂移刷新（计划 §7 第 528/529 行）───────────────────
+# 六位码的形状：`Field(pattern=r"^\d{6}$")`。这道门**必须在服务层显式再校验一遍**，
+# 不能只靠 schema —— 2026-12-06 实测 adb 自己对六位码一个字都不校验（`abc` / `12` /
+# 十六位全都照发，拿去握手然后吃 `protocol fault (couldn't read status message)`，
+# 见 adb_cli.adb_pair 的实测表）。只在 schema 拦有一个洞：带路径参数的 POST 的 body 模型
+# 是 core/service.py 用 create_model 重建的，@field_validator 不跟着继承（errors.py:71-73
+# 那条注释就是为这事写的）。所以本文件只用 pattern（重建后仍在），服务层再兜一遍形状，
+# 两处都不是「多余的防御」——一处管 HTTP 口径，一处管 import 进来的内部调用。
+_PAIR_CODE_PATTERN = r"^\d{6}$"
+# 配对地址与连接地址同宽（`AdbDevice.serial` 是 String(64)，§4.1 取值域的 `ip:port` 形态）。
+# 不校验 IPv4/IPv6 字面：§2.9 之后地址可能是 mDNS 主机名（`pixel-3a.local`），
+# 按 IPv4 正则会拒掉合法输入，而可达性本来就由实发的 `adb pair` 判。
+_ADDR_MAX_LEN = 64
+
+
+class AdbDevicePairIn(BaseModel):
+    """`adb pair <配对地址> <六位码>` → 建 transport → 验证 → 落表（D413）。
+
+    三个地址/码字段各自独立，因为它们在真机上是**三个不同的东西**（§2.1 实测）：
+    `pair_addr` 是「使用配对码配对设备」对话框里那行 `IP:端口` 的端口（配对口，
+    mDNS 类型 `_adb-tls-pairing._tcp`），`connect_addr` 是同一屏上另一行
+    「IP 地址与端口」（连接口，`_adb-tls-connect._tcp`），两者端口不同。
+    把它们合成一格是这一格最常见的实现错误：拿配对口去 connect 必失败。
+    """
+
+    project_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    pair_addr: str = Field(min_length=1, max_length=_ADDR_MAX_LEN)
+    pair_code: str = Field(pattern=_PAIR_CODE_PATTERN)
+    # 缺省 = 用配对地址的主机 + 无线调试默认连接口去试（真机上这两个端口不同，
+    # 所以缺省只是"少填一格的便利"，响应里如实回显实际连的是哪个地址）。
+    connect_addr: str | None = Field(default=None, max_length=_ADDR_MAX_LEN)
+    # 配完之后按哪条通路落表：wireless_tls 存 ip:port（会漂）、wireless_mdns 存实例名。
+    # 词表只收这两条——usb/tcpip 没有配对这件事，收到它们是自相矛盾的请求。
+    transport: Literal["wireless_tls", "wireless_mdns"] = "wireless_tls"
+    # transport=wireless_mdns 时 serial 存 dns-sd 实例名（§4.1），从 discover 结果带过来。
+    mdns_instance: str | None = Field(default=None, max_length=_ADDR_MAX_LEN)
+    enabled: bool = True
+    project_public: bool = True
+
+
+class AdbDevicePairOut(BaseModel):
+    """配对成果：设备行 + 这一趟「adb 自己说了什么」的原始证据。
+
+    `pair_text` 是 `adb pair` 的回显（原样）。**产品代码不许拿它判成败**——判定只看
+    rc（`.ok`）与之后的状态读数，理由见 `adb_cli.adb_pair` 的 docstring：成功句的后半段
+    从未在真机上取到证，按文本匹配等于把没测过的东西当事实。它进响应只为人看得到证据。
+    `paired_addr` 是会话键里那枚（见 pair_services.PAIR_SESSION_TTL_S），前端可据此
+    提示「这台已配对，端口漂了用刷新地址」。
+    """
+
+    device: AdbDeviceOut
+    paired_addr: str
+    connect_addr: str
+    pair_text: str
+    # 会话键写进 Redis 了吗？False = Redis 没写进去（故障或没配），**不是**「配对失败」——
+    # 配对与建档都成功了。三态纪律同 AdbDeviceOut.occupation：读不到不许塌缩成否定。
+    session_saved: bool | None = None
+
+
+class AdbDeviceRefreshAddrIn(BaseModel):
+    """无线端口漂移专用（D413）：找回这台此刻的连接地址，**重验通过后才改 serial**。
+
+    三种来源按优先级自动选（§7 原文「mDNS 优先、手填兜底、可走 USB
+    `getprop service.adb.tls.port`」），调用方只在自动找不着时补 `new_addr`：
+    `source` 回显这次实际用的是哪一路，`candidates` 把找到的候选原样报出去。
+    """
+
+    project_id: str
+    device_id: str
+    new_addr: str | None = Field(default=None, max_length=_ADDR_MAX_LEN)
+
+
+class AdbDeviceRefreshAddrOut(BaseModel):
+    device: AdbDeviceOut
+    # 本次实际采用的来源：mdns / usb_tls_port / manual。
+    # 词表里**没有** unchanged：`changed=False` 的那几格照样要说清地址是从哪一路找回来的
+    # （mDNS 找到且与库里一致 = 读数正常、库也新，这是最有信息量的一格，塌成 unchanged
+    # 就把「查过了、没问题」和「根本没查」压成同一个词）。
+    source: str
+    old_serial: str
+    new_serial: str
+    changed: bool
+    # 锁键跟着搬了吗（§6 步 2：serial 与锁键同批搬）。None = 没搬（serial 没变）。
+    lock_migrated: bool | None = None
+    candidates: list[str] = Field(default_factory=list)
+    # 「本轮没改成」的原因（人话），只在 `changed=False` 那几格出现。
+    # 单开一格而不是把说明塞进 `candidates`：那一列前端当**可选地址**渲染，
+    # 混进一句中文就会多出一个点开就 422 的假候选。
+    note: str | None = None
+
+
 # ── 设备引用查询（T7 删除保护内部件；不暴露 HTTP，照 scenario_case_refs）──
 class AdbDeviceRefsIn(BaseModel):
     project_id: str

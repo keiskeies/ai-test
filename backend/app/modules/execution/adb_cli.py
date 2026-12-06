@@ -36,6 +36,14 @@ from app.modules.execution.adb_state import DeviceRow, parse_track_read
 # 24–30ms，5s 对「本机 adb 在自己服务器上」足够宽。
 _DEFAULT_TIMEOUT_S = 10
 _SCREENCAP_TIMEOUT_S = 15
+# `adb pair` 的硬超时。为什么比默认宽，又为什么不抄 install 的 120s：
+# 2026-12-06 本机私有 server（`-P 5039`）实测失败的**上界**——端口无人监听 2073ms
+# （Windows 连不上要等一档）、对端是活的非 adb 端口 45ms、**冷启动那一次再 +2s**（4115ms，
+# daemon 自己被顺手拉起来）。也就是说失败最慢约 4s，10s 的默认值本来够用；
+# 但**成功**从未在本机测过（§13 第 2 条待实机：与真机的 TLS 握手 + 它自带的那次自动 connect），
+# 目标还是局域网里一台随时可能关掉配对对话框的设备，所以留到 30s。120s 那种"等大文件"的
+# 量级用不上——配对不是传输，多等的 90s 只会让表单看起来挂死。
+_PAIR_TIMEOUT_S = 30
 
 
 def adb_executable() -> str:
@@ -595,7 +603,7 @@ async def _kill_tree(proc: asyncio.subprocess.Process, *, kill_wait: float) -> N
 
 
 async def adb_version(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
-    """`adb version`：客户端与 platform-tools 版本（D401 自检、D406/D407 的版本闸门读数）。
+    """`adb version`：客户端与 platform-tools 版本（D401 自检、D413/D407 的版本闸门读数）。
 
     真机两行（本机 37.0.0 实测）：
         Android Debug Bridge version 1.0.41
@@ -623,6 +631,48 @@ async def adb_mdns_services(*, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult
     源码与文档都不存在（§2.9），所以本模块不许出现 discover 这个动词。
     """
     return AdbResult(await _run(_global(["mdns", "services"]), timeout=timeout, binary=False))
+
+
+async def adb_pair(addr: str, code: str, *, timeout: float = _PAIR_TIMEOUT_S) -> AdbResult:
+    """`adb pair <host:port> <code>`：Android 11+ 无线调试的**配对**（D413）。
+
+    argv 形状（§2.1，本机 PT 37.0.0 `adb help` 把 pair 归在 networking 组）：
+    **两个位置参数、全局发（不经 `-s`）**，usage 原文只有一句
+    `adb.exe: usage: adb pair HOST[:PORT] [PAIRING CODE]`，没有 `--connect-target` 这类选项。
+    code 省略时 adb 会转成**交互式 stdin 提示** `Enter pairing code: `（实测 stdout 上那 20B、
+    无换行）然后等输入。`_run` 没有接 stdin ⇒ 子进程继承服务进程自己的 stdin：开发机上可能是个
+    真终端，但绝不会有运维在旁边敲六位码，所以它只会挂到 `_PAIR_TIMEOUT_S` 被杀。
+    结论是**服务面必须把 code 带上，且先自己校验格式**：实测
+    `pair 127.0.0.1:59999 abc` / `… 12` / `… 1234567890123456` 全部照发不误
+    （adb **完全不校验六位码**，直接拿去握手然后吃 `protocol fault`）。
+
+    **判定用 `.ok`，不要给它加失败词矫正表**——这是与 `connect`/`reconnect` 相反的一格，
+    2026-12-06 在本机 PT 37.0.0 私有 server（`-P 5039`）逐形实测：
+
+    | 形态 | rc | 原文落在 | 原文 |
+    |---|---|---|---|
+    | 端口无人监听 | 1 | stderr | `error: protocol fault (couldn't read status message): No error`（~2.1s） |
+    | 对端是别的进程（HTTP/后端） | 1 | stderr | 同上（~45ms） |
+    | 不给 code（stdin=/dev/null） | 1 | stderr | `adb.exe: No pairing code provided`（stdout 另有 20B 的 `Enter pairing code: ` 提示，无换行） |
+    | code 格式随意（`abc`/`12`/16 位） | 1 | stderr | 同第一行（**没有本地格式校验**） |
+    | 空 code | 1 | stderr | `error: protocol fault (couldn't read status length): connection reset` |
+    | 参数多给一个 | 1 | stderr | usage 那句 |
+
+    即：**可观测的失败全是 rc=1 且原文在 stderr**，`ok`（rc==0 且未超时）在这里就是说真话的。
+    反过来 `connect` 的失败是 rc=0 + stdout，所以它有 `_CONNECT_FAIL_MARKERS`。给 pair 也
+    补一张矫正表看似"更保险"，实际是把「connect 会撒谎」这个从别处学来的错误前提续到这条
+    命令上（§2.3.1 记的正是这类账）。唯一的未知是**成功**那一格：没有真机可测
+    （§13 第 2 条待验），所以超时给 `_PAIR_TIMEOUT_S=30` 而不是默认 10s——多出来的额度是留给
+    没测过的 TLS 握手，失败侧实测最慢约 2s（无人监听要等一档）、最快 45ms，见 `_PAIR_TIMEOUT_S`。
+
+    成功句以 `Successfully paired to ` 开头（2026-12-06 在 adb.exe 二进制里扫到的字面量；
+    同族还有 `Successfully paired but server returned unknown response=`，光看字面判不出它
+    算成功还是失败，**所以本产品不许按 pair 的回显文本判成败**——rc 是唯一依据，
+    在线与否另有状态读数。这条也还没在真机上验过，后缀格式未实测）。adb 配对成功后会
+    **自动 connect** 一次（§2.1）——所以 D413 的建档把 pair 的 rc 当作"可以再探一次"的许可，
+    在线判定永远走 `_connect_verify` 的状态读数，不靠这句回显。
+    """
+    return AdbResult(await _run(_global(["pair", addr, code]), timeout=timeout, binary=False))
 
 
 async def adb_connect(serial: str, *, timeout: float = _DEFAULT_TIMEOUT_S) -> AdbResult:
@@ -715,6 +765,7 @@ async def adb_shell_spawn(serial: str, args: list[str]) -> asyncio.subprocess.Pr
 __all__ = [
     "adb_executable", "adb_connect", "adb_disconnect", "adb_devices", "adb_devices_detailed",
     "adb_version", "adb_mdns_check", "adb_mdns_services", "adb_get_state", "adb_reconnect",
+    "adb_pair",
     "adb_getprop", "adb_screencap", "adb_shell", "adb_push", "adb_pull", "adb_install",
     "adb_shell_spawn", "adb_track_devices",
     "AdbResult", "TrackStream", "TrackSnapshot", "TrackFrameError",

@@ -23,7 +23,7 @@
 4. **重放**（§2.4）：`transport ∈ {tcpip, wireless_tls, wireless_mdns}` 且**确认缺席** →
    `ensure_transport`（与建档、执行核**同一个** verbs 循环，不手抄 disconnect→connect）。
    退避窗口内连命令都不发。`wireless_tls` 重放失败时只记 `last_error`，**不许瞎猜端口**——
-   取新端口是 D406 `refresh-addr` 的职责（§7 表），心跳没有可写端点。
+   取新端口是 D413 `refresh-addr` 的职责（§7 表），心跳没有可写端点。
 5. **分类**：每台落 `auth_state`/`raw_state`/`error_kind`/`last_error`，判定只走 `adb_state`
    的解析器（唯一解析点），本模块一个字都不自己数。
 6. **采样降频 + 退避**：`model/os/battery` 与缺位的 `sdk`/`hw_serial` 每
@@ -604,7 +604,7 @@ async def _one_device(d: AdbDevice, rows: dict[str, DeviceRow], *,
                     if ens.connect_error:
                         # 覆盖而不是补空：`get-state` 只会说 `not found`，而 connect_error 是
                         # 端口拒绝/DNS 解析失败那种**能照着修**的原话（§2.3 要的就是这句）。
-                        # wireless_tls 重放失败后取新端口是 D406 refresh-addr 的职责：心跳
+                        # wireless_tls 重放失败后取新端口是 D413 refresh-addr 的职责：心跳
                         # 没有可写端点，也不许自己猜端口。
                         st = _override_error(st, ens.connect_error)
                     logger.info("ADB 心跳：%s 重放未成功（第 %s 次连续失败，退避 %ss）：%s",
