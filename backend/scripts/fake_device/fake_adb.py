@@ -50,6 +50,16 @@ fake 也是 list-form 解析，两边夹好再也不碰 shell 字符串。
                                  `offline` 模拟器在 1.25s 周期反复掉线/回来。据此写出来的
                                  "每轮都该有新帧"判据会在空闲期天天误报流死。）
     connect_fail: [serial...]   connect 这些串行必须失败（默认: 全成功）
+    connect_online: [serial...]  **opt-in**：connect 成功时把该 serial 写进 devices（state=device）
+                                 并派生一个新 transport_id；缺省**不改清单**（历史形状）。
+                                 真机口径是「connect 成功 ⇒ 清单里多出这台」，默认不改是为了
+                                 不动既有 8 个只把 fake 当**回显替身**的文件（建档/执行核只断言
+                                 stdout 原文）。要测「重放把设备捞回来」这类**跨轮因果**
+                                 （心跳 D411）必须开它，否则测的是 connect 发没发，不是捞没捞回。
+    disconnect_drops: bool       同上 opt-in：disconnect 命中 devices 里一条 `host:port` 形态的
+                                 serial 时把它从清单里去掉（真机断开远程 transport 的形状）。
+                                 开它之后，wireless_tls 那套 disconnect→connect 在**同一轮里**
+                                 也是自洽的：清单先少这台、connect 再把它加回来。
     getprops: {prop: value}     getprop / shell getprop 的返回值（默认给机型/系统/序列号）
     dump_xml:  <hierarchy>      uiautomator dump 写入的 XML（默认内置一棵可命中文本的树）
     dump_rc:   0 | 137          模拟 u2 占用时的 137（取证 ③ 的互斥）
@@ -463,6 +473,61 @@ def _play_track_script(frames: list, *, interval_s: float, detailed: bool) -> No
     _stay_silent(interval_s)
 
 
+def _next_transport_id(rows: list[dict]) -> int:
+    """清单里最大的 transport_id + 1（真机每次新建 transport 都发一枚新的）。
+
+    认领与重放那两条腿要断言「回来的设备带 transport_id」，所以假设备必须自己会发号；
+    从 1 起，和真机新建 server 后第一台是 `transport_id:1` 一致。
+    """
+    hi = 0
+    for r in rows:
+        try:
+            hi = max(hi, int(r.get("transport_id") or 0))
+        except (TypeError, ValueError):
+            continue
+    return hi + 1
+
+
+def _transport_row(serial: str) -> dict:
+    """connect 成功后写进清单的那一行：state=device，型号列按假设备默认值给。"""
+    return {"serial": serial, "state": "device", "model": "fake",
+            "transport_id": 0}
+
+
+def _attach_online(state: dict, serial: str) -> None:
+    """把 serial 变成「清单里一台在线设备」并落盘（`connect_online` 开了才调）。
+
+    已经在清单里就只把 state 拨回 device（真机对已连地址再 connect 一次是 no-op，
+    不会凭空多一行），transport_id 保持不动——transport 只有重建才换号。
+    """
+    rows = [r for r in (state.get("devices") or []) if isinstance(r, dict)]
+    hit = next((r for r in rows if str(r.get("serial", "")) == serial), None)
+    if hit is None:
+        row = _transport_row(serial)
+        row["transport_id"] = _next_transport_id(rows)
+        rows.append(row)
+    else:
+        hit["state"] = "device"
+    state["devices"] = rows
+    write_state(state)
+
+
+def _detach_offline(state: dict, serial: str) -> None:
+    """从清单里去掉这条远程 transport（`disconnect_drops` 开了且 serial 是 host:port 才调）。
+
+    只认 `host:port` 形态：真机 `adb disconnect` 只管 TCP/IP 与无线调试的 transport，
+    USB serial 是拔线掉的，不是 disconnect 掉的——把 USB 也删掉会让「USB 掉线」的夹具形状失真。
+    """
+    if ":" not in serial:
+        return
+    rows = [r for r in (state.get("devices") or []) if isinstance(r, dict)]
+    kept = [r for r in rows if str(r.get("serial", "")) != serial]
+    if len(kept) == len(rows):
+        return
+    state["devices"] = kept
+    write_state(state)
+
+
 def _connect(state: dict, serial: str) -> None:
     # 实测口径（本机 PT 37.0.0，2026-12-06，用私有的 -P 5039 server 量，不碰 IDE 的 5037）：
     # 失败**也是 rc=0**，失败原文在 **stdout**——`cannot connect to <a>: …(10061)`（端口拒绝）、
@@ -474,6 +539,8 @@ def _connect(state: dict, serial: str) -> None:
     if serial in state.get("connect_fail", []):
         _print("cannot connect to " + serial + ": 由于目标计算机积极拒绝，无法连接。 (10061)")
         return
+    if serial in state.get("connect_online", []):
+        _attach_online(state, serial)
     _print(f"connected to {serial}")
 
 
@@ -794,7 +861,10 @@ def _main(argv: list[str]) -> int:
     elif cmd == "connect":
         _connect(state, rest[1] if len(rest) > 1 else "")
     elif cmd == "disconnect":
-        _print("disconnected " + (rest[1] if len(rest) > 1 else ""))
+        target = rest[1] if len(rest) > 1 else ""
+        if state.get("disconnect_drops"):
+            _detach_offline(state, target)
+        _print("disconnected " + target)
     elif cmd == "get-state":
         _get_state(state, serial)
     elif cmd == "getprop":

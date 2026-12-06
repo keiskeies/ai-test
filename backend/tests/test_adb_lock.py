@@ -26,7 +26,10 @@ from app.core.eventbus import init_bus
 from app.modules.execution.adb_lock import (
     acquire,
     force_release,
+    lock_key,
+    migrate_keys,
     occupied,
+    queue_key,
     release,
     renew,
 )
@@ -207,3 +210,132 @@ async def test_positions_are_1_based_for_queue_display(fake_bus) -> None:
     assert (await acquire(d, "run:UNIQUE:1:host"))["position"] == 4
     snap = await occupied(d)
     assert snap["queued"] == 4, "持有者外 4 人排队，徽标如实显示数字"
+
+
+# ——— D411 的认领把这三条口径写进了产品（`migrate_keys`），本文件补它自己的三条契约 ———
+# 心跳侧（tests/test_d411_heartbeat.py）只观测得到「认领之后能不能在新地址抢到锁」这一层；
+# TTL 照抄、目标已存在整单拒绝、旧键没人也算成功——只能在锁这一层直接钉。
+
+
+async def test_migrate_lock_copies_remaining_ttl_not_a_fresh_one(fake_bus) -> None:
+    """口径 2「TTL 逐把照抄」：搬一把只剩几秒的锁若续满 60s，持有者崩了要多占 55 秒。
+
+    用 ttl=5 造一把短租约，搬完断言新键的剩余量级是「几秒钟」而不是默认 60s。
+    反向对照在同一条里：旧键必须删净（否则 serial 换了地址而旧地址还被占到 5s 之后）。
+    """
+    old, new = "d411-ttl-old", "d411-ttl-new"
+    tok = _tok("TTL")
+    assert (await acquire(old, tok, ttl=5))["acquired"] is True
+
+    res = await migrate_keys(old, new)
+
+    assert res.migrated is True and res.moved == ("lock",), res
+    assert await fake_bus.get_key(lock_key(old)) is None, "旧键必须删净"
+    assert await fake_bus.get_key(lock_key(new)) == tok
+    ttl = await fake_bus.ttl_key(lock_key(new))
+    assert 0 < ttl <= 5, "剩余租约要照抄，不许重设成 60s：" + str(ttl)
+
+
+async def test_migrate_keys_refuses_when_target_lock_exists(fake_bus) -> None:
+    """口径 1「目标键已存在就整单拒绝」：覆盖它等于把别人手里的设备偷走。
+
+    两侧都必须留在原地——半搬（新键被覆盖、旧键没删）比不搬更糟。
+    """
+    old, new = "d411-occ-old", "d411-occ-new"
+    mine, theirs = _tok("MINE"), _tok("THEIRS")
+    await acquire(old, mine)
+    await acquire(new, theirs)
+
+    res = await migrate_keys(old, new)
+
+    assert res.migrated is False and res.reason == "target_exists", res
+    assert res.moved == (), "拒绝那一单不许搬走任何东西"
+    assert await fake_bus.get_key(lock_key(old)) == mine
+    assert await fake_bus.get_key(lock_key(new)) == theirs, "别人的锁一个字都不许动"
+
+
+async def test_migrate_keys_refuses_when_only_target_queue_exists(fake_bus) -> None:
+    """目标侧只有**队列**没有锁，也一样拒绝：队列意味着有人在等这台，插队就是偷位置。
+
+    这条与上一条分开写是因为实现只判 `exists(dst_lock) or exists(dst_queue)` 里的
+    后半截时才需要单独的形状——写成一条就测不到「漏判队列」这种半修。
+    """
+    old, new = "d411-oq-old", "d411-oq-new"
+    await acquire(old, _tok("HOLDER"))
+    await fake_bus.rpush(queue_key(new), _tok("WAITER"))
+
+    res = await migrate_keys(old, new)
+
+    assert res.migrated is False and res.reason == "target_exists", res
+    assert await fake_bus.get_key(lock_key(old)) == _tok("HOLDER")
+    assert await fake_bus.lrange(queue_key(new), 0, -1) == [_tok("WAITER")], "队列不许被动"
+
+
+async def test_migrate_queue_follows_lock_and_keeps_fifo(fake_bus) -> None:
+    """队列必须跟着锁走且保序：半迁会让队首晋升永远找不到人（口径 3 的动机）。
+
+    形状：甲持锁、乙丙排队。搬完「新键持有者是甲、队首仍是乙」，且释放后乙真能晋升。
+    """
+    old, new = "d411-q-old", "d411-q-new"
+    a, b, c = _tok("QA"), _tok("QB"), _tok("QC")
+    await acquire(old, a)
+    assert (await acquire(old, b))["acquired"] is False
+    assert (await acquire(old, c))["acquired"] is False
+
+    res = await migrate_keys(old, new)
+
+    assert res.migrated is True and set(res.moved) == {"lock", "queue"}, res
+    assert await fake_bus.get_key(lock_key(new)) == a
+    assert await fake_bus.lrange(queue_key(new), 0, -1) == [b, c], "FIFO 顺序是承诺"
+    assert await fake_bus.lrange(queue_key(old), 0, -1) == []
+    assert await release(new, a) is True
+    assert await fake_bus.get_key(lock_key(new)) == b, "队首晋升必须还能找到队列"
+
+
+async def test_migrate_keys_on_empty_src_is_noop_success(fake_bus) -> None:
+    """旧键本来就没人 ⇒ `moved=()` 且 `migrated=True`：调用方据此照常搬 serial。
+
+    不许写成 `migrated=False`：那样每次「没人用的设备换了地址」都会走「整单作废」分支，
+    serial 永远追不上现实（D411 认领的主要场景恰恰是没人跑的时候端口漂移）。
+    也不许在新键写一把空锁：那会把新宿主伪造成「被持有」。
+    """
+    res = await migrate_keys("d411-empty-old", "d411-empty-new")
+
+    assert res.migrated is True and res.moved == () and res.reason is None, res
+    assert await fake_bus.get_key(lock_key("d411-empty-new")) is None, \
+        "没值就不搬：不许凭空造一把持有者未知的锁"
+    assert await fake_bus.lrange(queue_key("d411-empty-new"), 0, -1) == []
+
+
+async def test_migrate_queue_only_keeps_source_ttl_semantics(fake_bus) -> None:
+    """只有队列（锁已自然过期）也要搬；队列**没设过期**就照抄「永不过期」。
+
+    口径 2 的队列半边：`queue_ttl == -1` 时不许偷偷给它套上默认 TTL——
+    队列是排队事实，不是租约，给它 60s 过期等于让后面的人**无声消失**。
+    """
+    old, new = "d411-qonly-old", "d411-qonly-new"
+    await fake_bus.rpush(queue_key(old), _tok("W1"), _tok("W2"))
+
+    res = await migrate_keys(old, new)
+
+    assert res.migrated is True and res.moved == ("queue",), res
+    assert await fake_bus.lrange(queue_key(new), 0, -1) == [_tok("W1"), _tok("W2")]
+    assert await fake_bus.lrange(queue_key(old), 0, -1) == []
+    assert await fake_bus.ttl_key(queue_key(new)) == -1, \
+        "源队列没有 TTL ⇒ 目标也必须永不过期（-1），不许套默认 60s"
+
+
+async def test_migrate_keys_same_serial_is_idempotent_noop(fake_bus) -> None:
+    """old == new 直接成功返回：不能因为「目标键已存在」把自己判成冲突。
+
+    认领在连续两轮里可能对同一对新旧值各算一次（本轮没搬成、下轮才搬），
+    这条腿钉的是「自己搬自己」既不报错也不把锁弄丢。
+    """
+    s = "d411-same"
+    tok = _tok("SAME")
+    await acquire(s, tok)
+
+    res = await migrate_keys(s, s)
+
+    assert res.migrated is True and res.moved == (), res
+    assert await fake_bus.get_key(lock_key(s)) == tok, "自己搬自己不许把锁弄丢"

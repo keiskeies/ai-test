@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import socket
+from dataclasses import dataclass
 from typing import Any
 
 from app.core.eventbus import get_bus
@@ -199,7 +200,93 @@ async def occupied(device_id: str) -> dict[str, Any]:
     return {"holder": holder, "queued": len(queue)}
 
 
+@dataclass(frozen=True)
+class KeyMigration:
+    """一次「把锁与队列从旧键宿主搬到新键宿主」的结果。
+
+    `moved` 只列**真搬走**的那几把（`"lock"` / `"queue"`），空元组 = 旧键本来就没人，
+    这不是失败（`migrated=True`）——调用方据此照常搬数据库里的 serial。
+    `reason` 只在 `migrated=False` 时有值，目前只有一种：`"target_exists"`。
+    """
+
+    migrated: bool
+    moved: tuple[str, ...] = ()
+    reason: str | None = None
+
+
+async def migrate_keys(old_serial: str, new_serial: str, *,
+                       ttl: int = DEFAULT_LOCK_TTL_S) -> KeyMigration:
+    """原子地把 `lock/queue` 两把键从旧宿主挪到新宿主（D411 §6 步 2：serial 迁移搬锁）。
+
+    **形参是 serial 不是主键 id**：键的真实宿主是 serial（见 `occupation_batch` 的
+    WARNING——`occupied()` 形参叫 device_id 但每个调用点传的都是 serial）。心跳把一台
+    设备的 serial 从 `192.168.1.50:5555` 改成 `192.168.1.50:40785` 之后，如果锁键不跟着
+    走，正在跑的 run 释放时会去删一把不存在的键，而新 serial 上那把没人认领的锁会一直
+    占位到 TTL 到期——设备显示空闲却谁也抢不到，反过来也一样。
+
+    三条不偷懒的口径：
+
+    1. **目标键已存在就整单拒绝**（`reason="target_exists"`），不做「覆盖」。目标键上有
+       锁 = 另一台在册设备正被占用，覆盖它等于把别人手里的设备偷走；宁可让调用方本轮
+       跳过这次 serial 迁移，下一轮再来。
+    2. **TTL 逐把照抄，不重设成 `ttl`**。锁的剩余租约是持有者 renew 出来的事实：搬一把
+       还剩 3 秒的锁若给它续满 60s，持有者崩了以后这台设备要多被占 57 秒。队列同理
+       （没设过期就不设）。`pttl` 的 -1（无过期）/ -2（键不在）都如实翻译。
+    3. **WATCH 全部四把键**：搬的过程中有人 acquire/release/dequeue 就整体重读重试，
+       不会出现「锁搬到一半、队列还挂旧宿主」的半迁（那会让队首晋升永远找不到人）。
+
+    没值就不搬：旧锁不存在 → 不写新锁（写一把 `""` 锁会把新宿主伪造成「被持有」）。
+    """
+    if old_serial == new_serial:
+        return KeyMigration(migrated=True)
+    bus = get_bus()
+    src_lk, src_qk = lock_key(old_serial), queue_key(old_serial)
+    dst_lk, dst_qk = lock_key(new_serial), queue_key(new_serial)
+    # 物理键（tp. 前缀）与 set_nx/release 同一构造，读写对称
+    c_src_lk, c_src_qk = bus.channel(src_lk), bus.channel(src_qk)
+    c_dst_lk, c_dst_qk = bus.channel(dst_lk), bus.channel(dst_qk)
+    pipe = bus.client.pipeline(transaction=True)
+    from redis.exceptions import WatchError
+
+    while True:
+        try:
+            await pipe.watch(c_src_lk, c_src_qk, c_dst_lk, c_dst_qk)
+            holder = await pipe.get(c_src_lk)
+            holder_ttl = int(await pipe.pttl(c_src_lk))
+            queue = list(await pipe.lrange(c_src_qk, 0, -1))
+            queue_ttl = int(await pipe.pttl(c_src_qk))
+            if await pipe.exists(c_dst_lk) or await pipe.exists(c_dst_qk):
+                await pipe.reset()
+                return KeyMigration(migrated=False, reason="target_exists")
+            if holder is None and not queue:
+                await pipe.reset()
+                return KeyMigration(migrated=True)
+            pipe.multi()
+            moved: list[str] = []
+            if holder is not None:
+                if holder_ttl > 0:
+                    pipe.psetex(c_dst_lk, holder_ttl, holder)
+                else:  # -1 = 没设过期：照抄「永不过期」，不偷偷给它套上默认 TTL
+                    pipe.set(c_dst_lk, holder)
+                pipe.delete(c_src_lk)
+                moved.append("lock")
+            if queue:
+                pipe.rpush(c_dst_qk, *queue)
+                if queue_ttl > 0:
+                    pipe.pexpire(c_dst_qk, queue_ttl)
+                pipe.delete(c_src_qk)
+                moved.append("queue")
+            await pipe.execute()
+            return KeyMigration(migrated=True, moved=tuple(moved))
+        except WatchError:
+            continue
+        except Exception:
+            await pipe.reset()
+            raise
+
+
 __all__ = [
-    "DEFAULT_LOCK_TTL_S", "acquire", "force_release", "lock_key", "make_token",
-    "occupation_batch", "occupied", "queue_key", "release", "renew",
+    "DEFAULT_LOCK_TTL_S", "KeyMigration", "acquire", "force_release", "lock_key",
+    "make_token", "migrate_keys", "occupation_batch", "occupied", "queue_key",
+    "release", "renew",
 ]
