@@ -533,16 +533,17 @@ async def test_one_action_uses_one_readings_generation(client, make_user, sessio
     若分两次现取（一次喂 plan、一次喂 host_caps）就会拿到两代，给出
     「这条通路能连」+「本机没有 adb pair」这种自相矛盾的一屏。
 
-    断言两条一起看：`calls == 1` 是不变量本体，一致性是它破掉时用户看得见的症状。
+    断言两条一起看：`calls == [那一次取数]` 是不变量本体，一致性是它破掉时用户看得见的症状。
     两条通路各跑一遍，因为 `host_probe` 的两条分支（现取 / 只吃缓存）是两个调用点。
 
     取的**方式**也要钉：probe 分支必须是 `host_readings(fresh=True)`。丢掉 `fresh=True`
-    在冷缓存下（其余腿都这样）看起来完全正常——缓存没命中照样会探——所以只有把 fake 的
-    实参记下来才抓得住：那个按钮的语义就是"缓存里那份不算，重新探"，静默变成"读缓存"
-    等于用户点了「重新检测」却看到同一组旧数字（实测：去掉该实参本文件全绿）。
+    在冷缓存下（其余腿都这样）看起来完全正常——缓存没命中照样会探——所以 fake 既记函数名
+    也记实参：那个按钮的语义就是"缓存里那份不算，重新探"，静默退化成"读缓存"等于用户点了
+    「重新检测」却看到同一组旧数字。第一版 fake 只记函数名、把实参 `# noqa: ARG001` 吞掉，
+    于是删掉 `fresh=True` 全文件仍绿——那是 fake 的洞，实测补记实参后同一改动立刻变红。
     """
-    from app.modules.execution.adb_probe import HostReadings
     from app.modules.adb_test import troubleshoot_services as ts_mod
+    from app.modules.execution.adb_probe import HostReadings
 
     g1 = HostReadings(pt_gte_30=True, mdns_ok=True, pt_gte_37=True)
     g2 = HostReadings(pt_gte_30=False, mdns_ok=False, pt_gte_37=False)
@@ -581,13 +582,15 @@ async def test_one_action_uses_one_readings_generation(client, make_user, sessio
         assert out["host_caps"]["adb_wifi2_auto_reconnect"] is True, label
 
 
-async def test_two_generations_would_actually_contradict(client, make_user, session,
-                                                         monkeypatch) -> None:
+def test_two_generations_would_actually_contradict() -> None:
     """上一条腿的判别自证：两代读数之间**确有**可观测差别，否则一致性断言只是装饰。
 
     `calls == 1` 是结构断言；那三条内容一致性只有在两代结论不同时才真的在防什么。
     这里不靠"相信 fake 会不同"，而是直接把两代喂给同一段判定与同一份能力位函数，
     证明「plan 一边、caps 一边」如果各拿一代，界面就会拿到一对矛盾的结论。
+
+    刻意**不建库、不发请求**：本腿比的是两个纯函数在同一对输入上的输出差，挂 DB 夹具
+    会让人以为它走过端点（读代码的人据此以为"端点层也验过"就是假的信心）。
     """
     from app.modules.adb_test import troubleshoot_services as ts_mod
     from app.modules.execution.adb_connect import advisory_only, connect_plan
@@ -596,10 +599,6 @@ async def test_two_generations_would_actually_contradict(client, make_user, sess
 
     g1 = HostReadings(pt_gte_30=True, mdns_ok=True, pt_gte_37=True)
     g2 = HostReadings(pt_gte_30=False, mdns_ok=False, pt_gte_37=False)
-
-    _boss, h, pid = await _setup(client, make_user, "E3b")
-    did = await _device_row(session, pid, name="判别对照", serial="192.168.1.96:41000",
-                            transport="wireless_tls", frame=_frame(sdk=34))
 
     def _plan(r: HostReadings):
         return connect_plan("wireless_tls", "192.168.1.96:41000", 34,

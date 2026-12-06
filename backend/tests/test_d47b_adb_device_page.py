@@ -354,7 +354,11 @@ async def test_wire_shape_cursor_unchanged_and_paged_total(client, session, make
               "updated_by_name", "created_at", "updated_at", "occupied_by"}
     # occupation：占用锁（D47-b 立项时评审的就是这一组）
     # transport / hw_serial：D410 通路三维 + 硬件身份键，plan §4.1 + 迁移 0091（2026-12-06）
-    reviewed_new = {"occupation", "transport", "hw_serial"}
+    # risk：CVE-2026-0073 三态读数，plan §3 D408-b「给一条卡片黄条」——黄条挂在**卡片**上，
+    #       而卡片墙吃的是本列表端点，所以它必须在行上（放详情端点＝卡片墙拿不到，
+    #       逼前端为每张卡再发一次排请求）。算法与排错抽屉共用 `shared/adb_risk`，
+    #       由 test_d415 的 C3 钉两处同值。只读数不拦截，见该模块 docstring。
+    reviewed_new = {"occupation", "transport", "hw_serial", "risk"}
     assert set(body["items"][0]) == legacy | reviewed_new, \
         "行键集必须 = 旧键 + 已评审新增（" + str(sorted(reviewed_new)) + \
         "）：多一键=没评审过的契约变更，少一键=向后兼容回退：" \
