@@ -33,6 +33,7 @@ from app.modules.execution.adb_path import (
     adb_server_endpoint_display,
     resolve_adb_source,
 )
+from app.modules.execution.adb_state import parse_mdns_services
 from app.shared import adb_host
 from app.shared.adb_flavor import host_capabilities, parse_adb_version
 
@@ -40,8 +41,6 @@ from app.shared.adb_flavor import host_capabilities, parse_adb_version
 # 会让人觉得页面挂了）。version 本机实测是瞬时的，mdns services 要等组播应答所以放宽些。
 _VERSION_TIMEOUT_S = 5.0
 _MDNS_TIMEOUT_S = 8.0
-
-_MDNS_SERVICES_HEADER = "List of discovered mdns services"
 
 # hint 的 code 词表（测试与 UI 图标认它，句子可改、code 不改）：
 #   adb_path_config_broken / adb_missing / version_unreadable / pair_cli_unavailable /
@@ -64,18 +63,13 @@ def _verb_out(res, *, text_limit: int = 2000) -> schemas.AdbPlatformVerbOut:
 
 
 def _mdns_service_count(text: str) -> int:
-    """数 `mdns services` 清单里的服务条数（首行表头与空行不算）。
+    """数 `mdns services` 清单里的服务条数。
 
-    数的是「数据行」这一个域：真机空清单也会给表头 + 一个空行，直接数非空行会恒得 1，
-    "发现到 1 台"就是这么来的。
+    口径在这里，**解析在 `adb_state.parse_mdns_services`**：自检页的条数与发现层的清单
+    必须是同一个解析结果的 len 与它自己，否则会出现「自检页说 2 台、发现列表只有 1 条」
+    这种两边都"没错"的分裂（真机空清单也给表头 + 空行，所以直接数非空行会恒得 1）。
     """
-    n = 0
-    for ln in (text or "").splitlines():
-        s = ln.strip()
-        if not s or s == _MDNS_SERVICES_HEADER:
-            continue
-        n += 1
-    return n
+    return len(parse_mdns_services(text))
 
 
 @service(

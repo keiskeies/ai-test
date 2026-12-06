@@ -174,7 +174,13 @@ async def test_duplicate_name_409_and_usb_write_rejected(client, make_user, fake
 async def test_list_default_excludes_recycled(client, make_user, fake_adb) -> None:
     _, h, pid = await _setup(client, make_user, "E")
     d1 = await _mk(client, h, pid, "一号")
-    await _mk(client, h, pid, "二号")
+    # 二号必须是**另一台**设备（§4.3 起同项目同 serial 会 409）：把第二台放进假设备清单，
+    # 顺带让这条腿不依赖"两行同址"那个老默认——两行同址正是本批要拦的形状（互相抢锁）。
+    fake_adb.set_state({
+        "devices": [{"serial": "192.168.1.50:5555", "state": "device"},
+                    {"serial": "192.168.1.51:5555", "state": "device"}],
+    })
+    await _mk(client, h, pid, "二号", serial="192.168.1.51:5555")
     # 软删：POST delete
     await client.post("/api/v1/adb-devices/" + d1["id"] + "/delete",
                       json={"project_id": pid}, headers=h)

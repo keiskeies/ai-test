@@ -347,13 +347,17 @@ async def test_wire_shape_cursor_unchanged_and_paged_total(client, session, make
     assert body["next_cursor"], "3 行 / size=2 应有下一页"
     nxt = await _list(client, h, pid, size=2, cursor=body["next_cursor"])
     assert set(nxt) == {"items", "next_cursor"}, "游标续页形状变了：" + str(sorted(nxt))
-    # 行向后兼容：旧字段一个不丢（occupied_by 历史键仍在），且**只**新增 occupation 一个——
+    # 行向后兼容：旧字段一个不丢（occupied_by 历史键仍在），新增键**只能是有评审的那些**——
     # 精确键集钉（信封级同款纪律：凭空多键没人评审过就是改契约）
     legacy = {"id", "project_id", "name", "serial", "connect_type", "wifi_addr", "enabled",
               "last_state", "owner_id", "project_public", "status", "updated_by",
               "updated_by_name", "created_at", "updated_at", "occupied_by"}
-    assert set(body["items"][0]) == legacy | {"occupation"}, \
-        "行键集必须 = 旧键 + occupation（多一键=没评审过的契约变更，少一键=向后兼容回退）：" \
+    # occupation：占用锁（D47-b 立项时评审的就是这一组）
+    # transport / hw_serial：D410 通路三维 + 硬件身份键，plan §4.1 + 迁移 0091（2026-12-06）
+    reviewed_new = {"occupation", "transport", "hw_serial"}
+    assert set(body["items"][0]) == legacy | reviewed_new, \
+        "行键集必须 = 旧键 + 已评审新增（" + str(sorted(reviewed_new)) + \
+        "）：多一键=没评审过的契约变更，少一键=向后兼容回退：" \
         + str(sorted(set(body["items"][0])))
 
     paged = await _list(client, h, pid, size=10, current=1)

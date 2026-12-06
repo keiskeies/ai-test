@@ -86,6 +86,14 @@ _SERVICE_MODULES = (
     # 周期任务不住这里（app/worker.py 的任务体内 import）。
     "app.modules.adb_test.case_services",
     "app.modules.adb_test.debug_services",
+    # D403：发现层。放在这里只是为了读起来顺（先看见 /discover 再看见设备表），
+    # **它不是路由顺序的保障**——曾以为"排前面就能让静态段先注册"，实测是错的：
+    # discover_services 复用建档逻辑要 import device_services，import 一个模块会连带
+    # 执行它 import 的模块，于是 `{device_id}` 反而先注册，把 /adb-devices/discover
+    # 吃成「取 id=discover 的设备」回 404「设备不存在」。静态段先于路径参数现在由
+    # build_router 按"路径参数个数"稳定排序兑现（app/core/service.py:_route_specificity），
+    # 并由 tests/test_registry.py::test_no_static_route_shadowed_by_param_route 全仓扫描钉住。
+    "app.modules.adb_test.discover_services",
     "app.modules.adb_test.device_services",
     "app.modules.adb_test.module_services",
     # D401：执行机 ADB 环境自检（`GET /adb-platform/status`）。报的是**执行机**事实，

@@ -296,6 +296,97 @@ class AdbPlatformStatusOut(BaseModel):
     hints: list[AdbPlatformHintOut] = Field(default_factory=list)
 
 
+# ── 发现层（D403 §7：`GET /adb-devices/discover` + `POST /adb-devices/import`）──────
+class AdbDiscoverIn(BaseModel):
+    """发现入参。project_id 同 AdbPlatformStatusIn：它是数据权限门的抓手，不是数据范围。
+
+    `include_mdns=False` 给「组播在本部署不可达」的机器省一次必失败的子进程
+    （§2.9：容器 NAT / 云 VPC 下 mDNS 等于不存在，每次刷新白等 8s）。
+    """
+
+    project_id: str
+    include_mdns: bool = True
+
+
+class AdbDiscoveredItem(BaseModel):
+    """发现清单里的一台。
+
+    两个身份字段各管各的（§4.1/§4.3）：`serial` 是**现在**发给 adb 的选择器，会漂；
+    `hw_serial` 是硬件键，认领与冲突检测靠它。两者都给，前端才能解释"这台和库里那台是同一台"。
+    """
+
+    serial: str                                  # 可直接入库的 serial（mdns 项是实例名）
+    source: str                                  # "enumerated" | "mdns" | "both"
+    auth_state: str                              # adb_state 六档；mdns-only 项恒 unknown（没连过就没读数）
+    raw_state: str | None = None                 # adb 原话（"device" / "unauthorized" / …）
+    model: str | None = None                     # devices -l 的 model 列（没有就是没有，不给空串）
+    transport_id: str | None = None
+    hw_serial: str | None = None                 # 只有已连接的才读得到；None = 还没读到
+    host: str | None = None                      # mdns 项的当前解析地址（会漂，只作展示）
+    port: int | None = None
+    mdns_service: str | None = None              # 三类服务类型之一（§2.9），非 mdns 项 None
+    suggested_transport: str = "tcpip"           # 建议通路：实例名→wireless_mdns，其余 tcpip
+    suggested_name: str = ""                     # 一键入库的缺省设备名（可空则前端自己填）
+    registered_device_id: str | None = None      # 命中库里已有行 ⇒ 前端出"改已有的"而不是"入库"
+    registered_recycled: bool = False            # 命中的是回收站行（恢复比新建更该被推荐）
+    # 没命中唯一判据、但**主机名**与某行相同：多半是那行端口漂移前的同一台（§2.5）。
+    # 刻意与 registered_device_id 分开：同主机≠同设备（NAT / 一机双通路），合并成一枚
+    # 布尔会让人以为发现层把一台好设备判成了重复。
+    likely_same_host_device_id: str | None = None
+    likely_same_host_serial: str | None = None
+    connectable: bool = False                    # 这一格现在能不能直接 import（授权/离线 = False）
+    note: str = ""                               # 不能入库时那句能照着做的话
+
+
+class AdbDiscoverOut(BaseModel):
+    items: list[AdbDiscoveredItem] = Field(default_factory=list)
+    # 两路各自的**健康度**，与「发现到 0 台」是两件事（§2.9：把「这条路没探」画成
+    # 「这台机器上没有设备」是本计划反复点名要消灭的那类假阴性）
+    enumeration_ok: bool = False
+    enumeration_error: str | None = None
+    mdns_probed: bool = False
+    mdns_ok: bool | None = None                  # 三态：可用 / 不可用 / 未知（没探或超时）
+    mdns_error: str | None = None
+    adb_path: str | None = None                  # 发现结果归属于哪台执行机（多机时是唯一线索，§12）
+    hints: list[AdbPlatformHintOut] = Field(default_factory=list)
+
+
+class AdbDeviceImportOneIn(BaseModel):
+    serial: str = Field(min_length=1, max_length=64)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    transport: str = Field(default="tcpip", pattern=_TRANSPORT_PATTERN)
+    enabled: bool = True
+    project_public: bool = True
+
+
+class AdbDeviceImportIn(BaseModel):
+    """一键入库：走与 create 同一套验证与冲突检测（§7）。
+
+    刻意做成**数组**：发现层的价值是「看到 3 台没登记的，一次点完」。单项版会让用户
+    点三次、每次等一次 connect，而且第 2 项的冲突要等第 1 项落库后才看得见。
+    """
+
+    project_id: str
+    items: list[AdbDeviceImportOneIn] = Field(default_factory=list, max_length=20)
+
+
+class AdbDeviceImportItemOut(BaseModel):
+    serial: str
+    ok: bool
+    device: AdbDeviceOut | None = None
+    # 与 create 的 422/409 同一批 code：批量端点不能自造一套错误词表，
+    # 否则前端要为批量写一套排错、为单个写另一套。
+    error_code: str | None = None
+    error_message: str | None = None
+    error_details: dict[str, Any] | None = None
+
+
+class AdbDeviceImportOut(BaseModel):
+    results: list[AdbDeviceImportItemOut] = Field(default_factory=list)
+    created: int = 0
+    failed: int = 0
+
+
 # ── 设备引用查询（T7 删除保护内部件；不暴露 HTTP，照 scenario_case_refs）──
 class AdbDeviceRefsIn(BaseModel):
     project_id: str

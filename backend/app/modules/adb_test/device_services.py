@@ -204,6 +204,78 @@ def _out(d: AdbDevice, updated_by_name: str | None = None, *,
     )
 
 
+# 读不出来的 `ro.serialno` 占位读数（§2.5：`????????????` 是 adb 拿不到序列号时打的原话，
+# 不是某台设备的身份）。**它必须不参与身份比对**：否则两台都读不出序列号的真设备会被判成
+# 同一台，第二台永远建不了档——正是本检测要防止的"把不同的东西当成同一个"。
+_HW_SERIAL_PLACEHOLDERS = frozenset({"", "?" * 12})
+
+
+def _hw_identity(hw_serial: str | None) -> str | None:
+    """硬件身份键的可比形式；占位/空读数 → None（= 这台没有可用的身份键）。"""
+    s = (hw_serial or "").strip()
+    return None if s in _HW_SERIAL_PLACEHOLDERS else s
+
+
+def _same_device(new_serial: str, new_hw: str | None,
+                 row_serial: str, row_hw: str | None) -> str | None:
+    """§4.1 的"同一台"判据：命中则返回命中的那一判（`hw_serial` / `serial`），否则 None。
+
+    两判的顺序有意义，它决定 409 details 里给人看的是哪一句：
+    - **先比 `hw_serial`**：serial 会漂（§2.5 无线端口每次重启即变），硬件键不会。同一台物理
+      设备改过一次端口就有两个 serial 字面，只看字面会放它过、然后在项目里堆出第二行，
+      **两行去抢同一枚按 serial 命名的执行锁**（`adb_lock.py:38-40`）——抢锁是真故障，
+      不是数据洁癖（§4.3）。
+    - **再比 serial 字面**：`hw_serial` 读不到（None / `????????????`）时判据只剩这一条。
+      反过来同一字面 serial 却挂着不同 hw_serial 也算冲突（设备被换过、或 fake 里两行同址），
+      不能因为"硬件键不一样"就放行——同一台机器上不可能有两个 transport 共用一个 `-s` 目标。
+    """
+    new_hw_c = _hw_identity(new_hw)
+    row_hw_c = _hw_identity(row_hw)
+    if new_hw_c is not None and row_hw_c is not None and new_hw_c == row_hw_c:
+        return "hw_serial"
+    if new_serial == row_serial:
+        return "serial"
+    return None
+
+
+async def _serial_conflict(db, project_id: str, *, serial: str,
+                           hw_serial: str | None, exclude_id: str | None = None,
+                           ) -> AdbDevice | None:
+    """同项目内是否已有**同一台**设备的行（含回收站）？有就返回那一行。
+
+    为什么含回收站：回收站行仍然占着 serial 与执行锁的键空间，恢复出来就是两台抢一把锁。
+    为什么只在本项目内比：跨项目的设备归属是另一件事（§13 第 7 条待实机），
+    跨项目拦死会让两个团队无法各自登记同一台测试机——那是比"重复行"更糟的可用性。
+    """
+    conds = [AdbDevice.project_id == project_id]
+    if exclude_id:
+        conds.append(AdbDevice.id != exclude_id)
+    rows = (await db.execute(select(AdbDevice).where(*conds))).scalars().all()
+    for row in rows:
+        if _same_device(serial, hw_serial, row.serial, row.hw_serial) is not None:
+            return row
+    return None
+
+
+def _conflict_error(existing: AdbDevice, *, serial: str, hw_serial: str | None,
+                    matched_by: str) -> ApiError:
+    """409 `conflict`：把已存在行的 id 放进 details，供前端给"改已有的"入口（§4.3）。
+
+    `matched_by` 如实说明凭哪一条判成同一台——只看 serial 的人会以为系统在胡说
+    （"我填的是新端口，你凭什么说重复"），这一格就是那句话的答案。
+    """
+    via = ("硬件序列号相同（ro.serialno=" + str(_hw_identity(hw_serial)) + "，连接地址会变但设备是同一台）"
+           if matched_by == "hw_serial" else "连接地址一字不差")
+    return ApiError(
+        "conflict",
+        "这台设备已经登记过：" + existing.name + "（" + existing.serial + "，" + via + "）"
+        + ("；该行为回收站状态，可先恢复它" if existing.status == STATUS_RECYCLED else
+           "；请直接使用已有设备，或改连接地址后再建档"),
+        409,
+        {"device_id": existing.id, "device_name": existing.name, "serial": existing.serial,
+         "matched_by": matched_by, "recycled": existing.status == STATUS_RECYCLED})
+
+
 async def _read_sdk(serial: str) -> int | None:
     """`ro.build.version.sdk` → int；读不到就是 None（未知），不是 0、不是"够新"。"""
     txt = (await adb_getprop(serial, "ro.build.version.sdk")).text.strip()
@@ -342,6 +414,55 @@ async def _connect_verify(serial: str, *, transport: str = "tcpip") -> _Verify:
                    state=st, sdk=sdk, hw_serial=hw, plan=final)
 
 
+async def create_device_row(db, *, project_id: str, user_id: str | None, name: str,
+                            serial: str, transport: str, wifi_addr: str | None = None,
+                            enabled: bool = True, project_public: bool = True) -> AdbDevice:
+    """建档的**唯一实现**：名字查重 → 前置 serial 查重 → 连接验证 → 权威查重 → 落库。
+
+    为什么是函数而不是「import 端点再去调 create 服务」：service 装饰器把权限、审计、
+    事务边界都绑在 HTTP 那一层，端点调端点会重复记审计、且拿不到调用方那一份 `ctx.db`
+    （批量入库必须共用同一个会话：逐条各开各的会话，第 2 条就看不见第 1 条刚落库的行，
+    §4.3 的冲突检测在同一批重复项上直接失效）。§7 说 import「走与 create 同一套验证与
+    冲突检测」，落到代码上就是共用这个函数——两份实现必然长歪，这套码里已经吃过三次。
+    注意"共用会话"不等于"一次原子提交"：本函数**逐条 commit**，所以批量端点是
+    「成功的一条留得住、失败的一条只失败它自己」，见 `discover_services.adb_device_import`。
+
+    失败一律 `ApiError`（422 connect_failed / 409 conflict），由调用方决定是变成
+    HTTP 状态（create）还是批量结果里的一格（import）。
+    """
+    dup = (await db.execute(select(AdbDevice).where(
+        AdbDevice.project_id == project_id, AdbDevice.name == name))).scalar_one_or_none()
+    if dup is not None:
+        msg = "设备名在回收站占位，请先恢复或改名" if dup.status == STATUS_RECYCLED else "设备名已存在"
+        raise ApiError("conflict", msg, 409, {"name": name})
+    # §4.3 冲突检测的**前置廉价一遍**：只比 serial 字面（这时还没连过，拿不到 ro.serialno）。
+    # 它不是"够用就行"的近似——它的职责是别为一台重复设备白等一次 connect（默认超时 10s），
+    # 权威的按硬件键判定在下面的 verify 之后。
+    early = await _serial_conflict(db, project_id, serial=serial, hw_serial=None)
+    if early is not None:
+        raise _conflict_error(early, serial=serial, hw_serial=None, matched_by="serial")
+    verify = await _connect_verify(serial, transport=transport)
+    hit = await _serial_conflict(db, project_id, serial=serial, hw_serial=verify.hw_serial)
+    if hit is not None:
+        # 权威一遍命中 ⇒ 撤掉刚建的 transport（§2.4：半开连接是最难查的脏状态）再报 409。
+        if "disconnect" in VERBS[transport]:
+            await adb_disconnect(serial)
+        raise _conflict_error(hit, serial=serial, hw_serial=verify.hw_serial,
+                              matched_by=_same_device(serial, verify.hw_serial,
+                                                      hit.serial, hit.hw_serial) or "serial")
+    d = AdbDevice(project_id=project_id, name=name, serial=serial,
+                  connect_type="wifi", wifi_addr=wifi_addr or (_wifi_addr_from_serial(serial)),
+                  transport=transport, hw_serial=verify.hw_serial,
+                  enabled=1 if enabled else 0,
+                  last_state=_frame_of(verify.model_name, verify.os_version, verify.state,
+                                       battery_level=None, sdk=verify.sdk,
+                                       hw_serial=verify.hw_serial),
+                  owner_id=user_id, project_public=project_public, updated_by=user_id)
+    db.add(d)
+    await db.commit()
+    return d
+
+
 @service(
     perm="adb:device:create", effect="write", name="adb_device_create",
     description="创建 ADB 设备（先 adb connect 验证再入库：连不上 → 422 排错提示；成功才 201）",
@@ -354,22 +475,10 @@ async def adb_device_create(payload: schemas.AdbDeviceCreateIn, ctx) -> schemas.
     if payload.connect_type == "usb":
         raise ApiError("validation_failed", "USB 连接设备一期暂不支持写入口（D14）：请用 WiFi 地址创建，"
                        "或等待后续批次启用 USB", 422, {"connect_type": "usb"})
-    dup = (await ctx.db.execute(select(AdbDevice).where(
-        AdbDevice.project_id == payload.project_id, AdbDevice.name == payload.name))).scalar_one_or_none()
-    if dup is not None:
-        msg = "设备名在回收站占位，请先恢复或改名" if dup.status == STATUS_RECYCLED else "设备名已存在"
-        raise ApiError("conflict", msg, 409, {"name": payload.name})
-    verify = await _connect_verify(payload.serial, transport=payload.transport)
-    d = AdbDevice(project_id=payload.project_id, name=payload.name, serial=payload.serial,
-                  connect_type="wifi", wifi_addr=payload.wifi_addr or (_wifi_addr_from_serial(payload.serial)),
-                  transport=payload.transport, hw_serial=verify.hw_serial,
-                  enabled=1 if payload.enabled else 0,
-                  last_state=_frame_of(verify.model_name, verify.os_version, verify.state,
-                                       battery_level=None, sdk=verify.sdk,
-                                       hw_serial=verify.hw_serial),
-                  owner_id=ctx.user_id, project_public=payload.project_public, updated_by=ctx.user_id)
-    ctx.db.add(d)
-    await ctx.db.commit()
+    d = await create_device_row(
+        ctx.db, project_id=payload.project_id, user_id=ctx.user_id, name=payload.name,
+        serial=payload.serial, transport=payload.transport, wifi_addr=payload.wifi_addr,
+        enabled=payload.enabled, project_public=payload.project_public)
     return _out(d)
 
 

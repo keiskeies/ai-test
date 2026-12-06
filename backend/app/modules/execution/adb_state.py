@@ -284,6 +284,89 @@ def parse_devices_detailed(text: str | None) -> list[DeviceRow]:
     return rows
 
 
+# ── `adb mdns services` 的清单解析（D403 发现层与 D401 自检页共用）────────────
+# 为什么也放这里：`mdns services` 的原文有两处要读（自检页数条数、发现层逐条列设备），
+# 各切一遍就会在「一处认得表头、一处把表头当服务」时分叉出两个数字（§2.9）。
+# 数数与列清单必须是同一个解析结果的 len 与它自己。
+_MDNS_SERVICES_HEADER = "List of discovered mdns services"
+
+# 三类服务类型（§2.9 逐字来自 `adb_mdns.h` / `daemon/mdns.cpp`）。**认识它们才敢决定
+# 哪一条能连**：把 `_adb-tls-pairing._tcp`（配对口）当连接口去 connect 是 §2.9 明确禁止
+# 的动作（adb 的 `ADB_MDNS_AUTO_CONNECT=all` 就犯这个错，我们不许开 all）。
+MDNS_SERVICE_TYPES = ("_adb._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp")
+
+
+@dataclass(frozen=True)
+class MdnsService:
+    """一条已发现的 dns-sd 服务。
+
+    `instance` 就是 §4.1 里 `wireless_mdns` 通路存进 `serial` 列的那个值——
+    `socket_spec.cpp` 认它并在重连时跟随地址变化（§2.9），所以它是端口漂移的官方解。
+    没有实例名（真机确实会广播没有实例名的服务，adb 自己那一列给空）时它是 None：
+    **没有实例名就没法存成 `wireless_mdns`**，只能退回 `host:port`（会漂）。
+    """
+
+    service: str
+    instance: str | None
+    host: str | None
+    port: int | None
+    raw: str
+
+
+def _mdns_tail(tokens: list[str]) -> tuple[str, str | None, int | None]:
+    """从「service 之后的所有列」还原 (instance, host, port)，右端锚定。
+
+    为什么要这个函数而不是 `parts[1], parts[2], parts[3]`：真机与 fake 都用制表符分列
+    （空字段留空串，所以恒 4 段），但**空白分列时空字段会塌掉**——实例名为空的那台
+    （厂商固件真有这样的）只剩 3 段，按位置取就把 host 当 instance、port 当 host。
+    右端锚定的依据是各字段的性质：port 恒纯数字、host 恒不含空白，只有 instance 可能含空格，
+    所以「从右数」是唯一能保住 instance 里空格的切法。
+    某些 adb 版本把 host 与 port 合成一列 `192.168.1.23:42611`，一并在这里拆开。
+    """
+    port: int | None = None
+    host: str | None = None
+    rest = list(tokens)
+    if rest and rest[-1].isdigit():
+        port = int(rest.pop())
+    elif rest and ":" in rest[-1] and rest[-1].rsplit(":", 1)[1].isdigit():
+        host_txt, port_txt = rest[-1].rsplit(":", 1)
+        port = int(port_txt)
+        rest[-1] = host_txt
+    if rest:
+        host = rest.pop() or None
+    return " ".join(rest).strip(), host, port
+
+
+def parse_mdns_services(text: str | None) -> list[MdnsService]:
+    """`adb mdns services` 的 stdout → 结构化清单（唯一解析点）。
+
+    表头、空行与 daemon 提示都不算服务：真机空清单也只有表头 + 空行，
+    数非空行会恒得 1（platform_services 原来那句注释记的就是这个坑，解析收拢到
+    这里之后由本函数一处负责，自检页的条数与发现层的清单构造上是同一个 len）。
+
+    认不出来的行**整行跳过**，但认得出的行把原文留在 `raw` 里，排错抽屉要能看见
+    adb 到底打过什么——静默丢弃 + 不留原文＝「清单少了两条但没人知道为什么」。
+    """
+    out: list[MdnsService] = []
+    for line in (text or "").splitlines():
+        ln = line.strip()
+        if not ln or ln.lower() == _MDNS_SERVICES_HEADER.lower() \
+                or ln.lower().startswith(_DEVICES_NOISE):
+            continue
+        # 制表符分列保留空字段（列位固定），空白分列会塌掉空字段——两种都交给
+        # `_mdns_tail` 的右端锚定处理，所以这里只按分隔符切开、空白切法顺手去空串。
+        tokens = ln.split("\t") if "\t" in ln else [t for t in ln.split() if t]
+        if len(tokens) < 2:
+            continue
+        service, tail = tokens[0], tokens[1:]
+        # 制表符分列时列位是固定的（adb 按 `%s\t%s\t%s\t%s` 打，空字段是空串），
+        # 所以段数不足 4 也不能按位置硬取——统一交给右端锚定，两种分列法走同一条路。
+        instance, host, port = _mdns_tail(tail)
+        out.append(MdnsService(service=service, instance=instance or None,
+                               host=host, port=port, raw=ln))
+    return out
+
+
 @dataclass(frozen=True)
 class TrackRead:
     """track-devices 字节缓冲的一次消费结果。
@@ -375,5 +458,6 @@ def parse_track_read(data: bytes) -> TrackRead:
 
 
 __all__ = ["AUTH_HINTS", "AUTH_STATES", "ERROR_KINDS", "DeviceRow", "DeviceState",
-           "TrackRead", "auth_hint", "classify_state", "clip_error", "parse_device_row",
-           "parse_devices", "parse_devices_detailed", "parse_get_state", "parse_track_read"]
+           "MDNS_SERVICE_TYPES", "MdnsService", "TrackRead", "auth_hint", "classify_state",
+           "clip_error", "parse_device_row", "parse_devices", "parse_devices_detailed",
+           "parse_get_state", "parse_mdns_services", "parse_track_read"]
