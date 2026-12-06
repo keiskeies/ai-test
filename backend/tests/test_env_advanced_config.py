@@ -42,8 +42,20 @@ async def _upload(client, h, pid: str, filename: str, data: bytes) -> str:
 
 
 async def _resolve(client, h, session, pid: str, eid: str):
+    """直调 env_resolve，身份**照库读**：`me["is_system_admin"]` + resolver 解析出的权限集。
+
+    原先这里手写 `perms={"*"}`（管理员快路径的那份返回值）——看着能跑，但成员真实权限集
+    （PROJECT_ADMIN = `["*", "-system:*"]`）永远不被读，权限维覆盖面是 0；D372 的门 ② 因此
+    判红。改成走 `resolve_project_perms` 与 HTTP 运行时 `_build_ctx` 同源，顺带让「环境解析
+    对普通成员也该可用」这件事真的经过一次解析器。
+    """
+    from app.core.service import resolve_project_perms
+
     me = (await client.get(BASE + "/auth/me", headers=h)).json()
-    ctx = ServiceCtx(entry="http", user_id=me["id"], user_name="tester", perms={"*"}, db=session)
+    perms = await resolve_project_perms(session, me["id"], me["is_system_admin"], pid)
+    assert perms is not None, "发起人应当看得见这个项目（否则 env_resolve 拿到的就是 None 权限）"
+    ctx = ServiceCtx(entry="http", user_id=me["id"], user_name="tester",
+                     is_system_admin=me["is_system_admin"], perms=set(perms), db=session)
     spec = REGISTRY.get("env_resolve")
     assert spec is not None
     return await spec.handler(spec.model.model_validate({"project_id": pid, "env_id": eid}), ctx)

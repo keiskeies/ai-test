@@ -104,7 +104,9 @@ WILDCARD_FOR_REAL_ID_ALLOWED: dict[tuple[str, str], str] = {
     ("test_audit_query_1e.py", "'u-x'"): "审计查询档：is_system_admin 显式 False + 合成 id，只看审计行过滤",
 }
 
-# ── ③ 在册分母表（2026-11-29 由本文件自己的扫描器量出：55 个快照 / 36 文件 / 形状 14 种）──
+# ── ③ 在册分母表（首版 2026-11-29 量出 55/36/14；2026-12-06 由同一台扫描器重量为
+#    70 个快照 / 50 文件 / 形状 14 种——中途每张新卡都在往这里加格子，
+#    写着的数字只是"上一次量到的"，真判据是上面三张表逐格相等）──
 # 改了形状、加了快照、或把某处的身份来源换掉，都要跟着改这张表——那一步正是本门要你
 # 显式承认的东西（上一版分母只 print 不判，覆盖面缩了没人知道）。
 PIN_FILE_COUNTS: dict[str, int] = {
@@ -169,11 +171,14 @@ PIN_SHAPE_COUNTS: dict[str, int] = {
     "flag=True-literal uid=synthetic wild=True": 8,
     "flag=absent uid=expr wild=False": 1,
     "flag=absent uid=real-row wild=False": 6,
-    "flag=absent uid=real-row wild=True": 10,
+    "flag=absent uid=real-row wild=True": 8,
     "flag=absent uid=synthetic wild=False": 3,
     "flag=absent uid=synthetic wild=True": 1,
     "flag=from-row/expr uid=expr wild=False": 2,
-    "flag=from-row/expr uid=real-row wild=False": 24,
+    # 2026-12-06：env 两档（test_env_advanced_config / test_env_secret_masking）的
+    # `perms={"*"}` 改成 `resolve_project_perms` 解析 + `is_system_admin=me[...]` 照行读
+    # ⇒ 各从上一行迁到本行（10→8、24→26）。总数 70 不变：这是形状迁移，不是新增站点。
+    "flag=from-row/expr uid=real-row wild=False": 26,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

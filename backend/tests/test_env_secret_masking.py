@@ -100,7 +100,7 @@ async def test_get_env_never_leaks_secret(client, make_user):
 
 async def test_update_without_config_keeps_secrets(client, make_user, session):
     from app.core.registry import REGISTRY
-    from app.core.service import ServiceCtx
+    from app.core.service import ServiceCtx, resolve_project_perms
 
     _, h = await make_user("mask2")
     pid = (await client.post(BASE + "/projects", json={"name": "maskproj2"}, headers=h)).json()["id"]
@@ -113,7 +113,12 @@ async def test_update_without_config_keeps_secrets(client, make_user, session):
                             json={"project_id": pid, "name": "改名"})
     assert r2.status_code == 200, r2.text
     me = (await client.get(BASE + "/auth/me", headers=h)).json()
-    ctx = ServiceCtx(entry="http", user_id=me["id"], user_name="t", perms={"*"}, db=session)
+    # 权限集照 resolver 取，不手写 `{"*"}`：写死就是把「权限位够用」编进夹具，
+    # 成员的集合（`["*", "-system:*"]`）永远读不到（D372 门 ②）。
+    perms = await resolve_project_perms(session, me["id"], me["is_system_admin"], pid)
+    assert perms is not None
+    ctx = ServiceCtx(entry="http", user_id=me["id"], user_name="t",
+                     is_system_admin=me["is_system_admin"], perms=set(perms), db=session)
     spec = REGISTRY.get("env_resolve")
     out = await spec.handler(spec.model.model_validate({"project_id": pid, "env_id": eid}), ctx)
     assert out.auth["config"]["token"] == "tok"
