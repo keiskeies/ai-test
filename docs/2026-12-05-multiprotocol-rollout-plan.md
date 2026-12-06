@@ -3,8 +3,9 @@
 > 状态：**已结案（2026-12-06）**。A（WebSocket）、B（SSH）、C（MQTT + AMQP）、D（Dubbo）
 > 四批全部落地，`PROTOCOLS` 八个条目均 `enabled=true`；实施记录见 §11.1 / §11.4 / §11.5 / §11.6。
 > 下文 §1–§9 是**立项时的基线与设计**，保留作对照；当前真值以代码与 §11 为准。
-> 验收按 §11.3 口径（不宣称「全量 pytest 绿」）：AMQP 未做真 broker 往返（本机无 broker），
-> Dubbo 仅直连 + hessian2（不接注册中心）。
+> 验收按 §11.3 口径（不宣称「全量 pytest 绿」）：AMQP 已于 2026-12-06 用 Docker 里的
+> RabbitMQ 完成首次真 broker 往返（24 例全绿，见 §11.5）；Dubbo 仅直连 + hessian2
+> （不接注册中心）。
 
 ## 0. 结论
 
@@ -653,7 +654,7 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
 | 环境段 | `advanced_config`：`_seal_conns`（通用，ssh/mqtt/amqp 共用）、`_validate_broker_conns`、`resolve_mqtt`/`resolve_amqp`、sanitize 三段统一 | 口令走既有 `enc_key`/`dec_key` |
 | 场景 | `graph.py`（KINDS 22、必填、`_mqtt_problems`/`_amqp_problems`）、`h_mqtt_request`/`h_amqp_request`、`context`/`runner` | 两个 kind 都复用 `run_protocol` |
 | 前端 | 编辑器 mqtt/amqp 字段组；环境面板「MQTT 连接 / AMQP 连接」Tab；`protocols.ts`、`CaseList`、api 页文案；场景 6 处 | 新增 `envConfig` 的 `parseEnvMqtt/parseEnvAmqp` |
-| 测试 | `test_mqtt_exec.py`(9) / `test_mqtt_step.py`(19) 全绿；`test_amqp_exec.py`(8 + 4 无 broker 契约) / `test_amqp_step.py` 共 12 跳过（本机无 broker） | 见下方环境限制 |
+| 测试 | `test_mqtt_exec.py`(9) / `test_mqtt_step.py`(19) 全绿；`test_amqp_exec.py` / `test_amqp_step.py` 共 **24 例全绿**（2026-12-06 首次真 broker 验证） | 起法与 guest 账号坑见下方环境限制 |
 
 **本批踩到的两个真坑**：
 
@@ -666,16 +667,32 @@ const PROTO_FIELDS: Record<string, ProtoField[]> = { tcp: [...], sql: [...] };
    一律 `Not authorized`。正解是显式写 `plugins` 段（键名是 dataclass 字段的下划线形式：
    `allow_anonymous` / `password_file`），并给真口令文件（argon2）。
 
-**环境限制（必须如实记录）**：本机 Docker Desktop 依赖 WSL2，而 `wsl.exe` 被安全策略拉黑，
-`docker desktop start` 起不来 → **AMQP 没有对真 broker 跑过一次往返**。已做的补偿：
-- 12 个 AMQP 用例全部写好，缺 broker 时 `pytest.skip` 并在原因里写明起法（不假绿）；
-- 另加 4 条**无 broker 也能跑**的契约检查（`aio_pika.connect_robust` / `Message` /
-  `ExchangeType` / `AbstractQueue.get` 的参数名与词表），API 漂移会立刻红；
-- 逐行读了 `Queue.get` 的实现，据此把轮询改成「每轮 sleep」而不是靠 timeout 阻塞
-  （详见 §4.2 第 3 条）。
+**环境限制的结案（2026-12-06 补记）**：立项时本机 Docker Desktop 确实起不来——
+`wsl.exe` 被安全策略 Program Blacklist 拦住，`docker desktop start` 的日志明确写了
+`PROGRAM BLOCKED BY SECURITY POLICY`。所以当时 AMQP 只留了 12 个 skip + 4 个无 broker
+契约检查，并如实登记为「未真验」。
 
-> 也就是说：MQTT 是端到端验证过的（真 broker 真往返），**AMQP 目前只有静态契约 + 逻辑审查**。
-> 第一次在有 RabbitMQ 的环境跑 `pytest tests/test_amqp_*.py` 时，请把它当「首次真验」看待。
+后来直接用 `docker` 命令验证：Docker 服务端 27.4.0 实际可用，`docker ps` / `docker images`
+都正常；此前 `docker version` 的一次连接失败被我误判成「Docker 完全不可用」，绕去查 WSL
+是判断失误。真验起法（已实测）：
+
+```bash
+docker run -d --name amqp-verify -p 5672:5672 \
+  -e RABBITMQ_DEFAULT_USER=itest -e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine
+TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5672/ \
+  pytest tests/test_amqp_*.py
+```
+
+`guest` 只许从 broker 自己的回环连入，走 Docker 端口映射会被拒
+（`Server connection unexpectedly closed`），必须建自定义账号。
+
+**首次真验结果**：`test_amqp_exec.py` + `test_amqp_step.py` **24 例全绿**，原先 12 个 skip
+全部转为通过。当时的补偿仍保留：无 broker 时显式 skip + 4 条 API 契约检查
+（`aio_pika.connect_robust` / `Message` / `ExchangeType` / `AbstractQueue.get`），防止以后
+又变成假绿；逐行读 `Queue.get` 得到的「每轮 sleep」轮询也保留（详见 §4.2 第 3 条）。
+
+> 也就是说：MQTT 与 AMQP 现在都是端到端验证过的（真 broker 真往返）。此前「AMQP 只有静态
+> 契约 + 逻辑审查」是历史状态，不再是当前状态。
 
 ### 11.6 批 D（Dubbo，D406）——已落地
 

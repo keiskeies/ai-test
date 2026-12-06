@@ -2,7 +2,9 @@
 
 没有纯 Python 的 AMQP 0-9-1 broker，所以这组测试**需要真实 broker**：连不上就显式 skip
 （`tests/broker_targets.amqp_url_or_skip`），不允许用假 mock 让测试变绿（计划 §8 R7）。
-起法：`docker run -d -p 5672:5672 rabbitmq:3`，或设 `TESTPILOT_AMQP_URL`。
+起法：`docker run -d -p 5672:5672 -e RABBITMQ_DEFAULT_USER=itest -e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine`，
+再设 `TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5672/`（guest 只许 broker 本机回环，
+走 Docker 端口映射会被拒；详见 `broker_targets.py` 的顶部说明）。
 """
 from __future__ import annotations
 

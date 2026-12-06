@@ -1,6 +1,7 @@
 """AMQP 协议全链（D405）：写侧校验 → 环境连接（加密/解密）→ 执行核 → 场景步骤 → 接口链路。
 
-需要真实 RabbitMQ（见 test_amqp_exec.py 的说明）；没有 broker 时整组显式 skip。
+需要真实 RabbitMQ（见 test_amqp_exec.py / broker_targets.py 的起法：Docker 端口映射要建
+自定义账号并设 `TESTPILOT_AMQP_URL`）；没有 broker 时整组显式 skip。
 """
 from __future__ import annotations
 
