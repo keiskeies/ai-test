@@ -30,6 +30,14 @@ export type AdbDeviceOut = AdbDeviceOutRaw & {
   updated_by_name?: string | null;
   /** 占用读数；null/缺键 = 这次没读到（Redis 故障时整页同缺），画「读数缺失」。 */
   occupation?: AdbDeviceRowOccupation | null;
+  /**
+   * 通路（D410 迁移 0091 起的第三维，后端 schemas.py 的 AdbDeviceOut.transport）。
+   * 「刷新地址」这一枚入口按它判该不该出现（只有 tcpip/wireless_tls 会端口漂移），
+   * 不声明就读不到＝第十三道门「能力被派发」的老形状。词表见 adb/transports.ts。
+   */
+  transport?: string | null;
+  /** 硬件身份键；null = 还没读到（从没成功连过），与「没有」是两句话。 */
+  hw_serial?: string | null;
 };
 type AdbDeviceCreateInRaw = components["schemas"]["AdbDeviceCreateIn"];
 /**
@@ -232,6 +240,56 @@ export interface AdbImportOut {
   failed: number;
 }
 
+// ── D413 无线调试配对 + 端口漂移回填（POST /adb-devices/pair、/refresh-addr）──────
+// 整份本地类型（同 AdbPlatformStatus 的手法，本窗口禁跑 gen:api）：字段名与后端
+// adb_test/schemas.py 的 AdbDevicePair* / AdbDeviceRefreshAddr* 逐字一致。
+/**
+ * 配对入参。**pair_addr 与 connect_addr 是两格不是一个东西**（§2.1 实测）：前者是设备
+ * 「使用配对码配对设备」对话框里那行的端口（配对口），后者是同一屏另一行「IP 地址与端口」
+ * （连接口）——端口不同，拿配对口去 connect 必失败。所以后端不给「一个地址填两格」的便利，
+ * 这里也不合并成一个字段。
+ */
+export interface AdbDevicePairIn {
+  project_id: string;
+  name?: string | null;
+  /** 配对地址 `ip:port`（配对口，mDNS `_adb-tls-pairing._tcp` 那一行）。 */
+  pair_addr: string;
+  /** 六位数字码；后端 schema 的 pattern 会先拦一遍（adb 自己零校验）。 */
+  pair_code: string;
+  /** 留空 = 后端缺省用「配对地址主机 + 5555」去试，那个缺省在无线调试上几乎必错。 */
+  connect_addr?: string | null;
+  transport?: "wireless_tls" | "wireless_mdns";
+  mdns_instance?: string | null;
+  enabled?: boolean;
+  project_public?: boolean;
+}
+export interface AdbDevicePairOut {
+  device: AdbDeviceOut;
+  /** 会话键里那枚配对地址：端口漂了就拿它去「刷新地址」。 */
+  paired_addr: string;
+  /** 实际用来 connect 的地址（缺省补全后的结果，如实回显）。 */
+  connect_addr: string;
+  /** `adb pair` 的回显原文。**只给人看，产品与界面都不据它判成败**（判定在 rc）。 */
+  pair_text: string;
+  /** 三态：true=写进了 Redis / null=没读到（Redis 故障）/ false=没写。**都不是「配对失败」**。 */
+  session_saved: boolean | null;
+}
+/** 漂移回填出参：source 只说地址从哪一路找回来的，unchanged 用 changed 表达。 */
+export interface AdbDeviceRefreshAddrOut {
+  device: AdbDeviceOut;
+  /** mdns | usb_tls_port | manual。 */
+  source: string;
+  old_serial: string;
+  new_serial: string;
+  changed: boolean;
+  /** 锁键跟搬了吗；null = serial 没变，压根没搬（不是「搬失败」）。 */
+  lock_migrated: boolean | null;
+  /** 自动找到的候选地址（可手选）；后端承诺这一列只放能直接用的地址，说明句在 note 里。 */
+  candidates: string[];
+  /** 「本轮没改成」的原因（人话），只在 changed=false 那几格出现。 */
+  note: string | null;
+}
+
 export const adbApi = {
   /** 设备列表（recycled=true 只看回收站；last_state 是最新心跳帧 {model,os,online,battery_level,last_check_at}）。 */
   listDevices: (q: DeviceListInput) =>
@@ -326,4 +384,21 @@ export const adbApi = {
    */
   importDevices: (projectId: string, items: AdbImportItem[]) =>
     post<AdbImportOut>("/adb-devices/import", { project_id: projectId, items }),
+
+  /**
+   * 无线调试配对并建档（D413，perm adb:device:create）：`adb pair` 成功才走验证与落表，
+   * 失败 422 且 details 带 adb 原话 + error_kind（pairing/connection/host/…）+ matched_marker。
+   * **静默是这一格最大的敌人**：pair 是要人在手机前操作的长流程，浏览器 toast 三秒就消失，
+   * 所以调用方用 silent 把原话留在弹窗正文里自己画。
+   */
+  pairDevice: (body: AdbDevicePairIn) => post<AdbDevicePairOut>("/adb-devices/pair", body, { silent: true }),
+
+  /**
+   * 无线端口漂移刷新（D413，perm adb:device:update）：mDNS → USB getprop
+   * service.adb.tls.port → 手填三源自动找回此刻的地址，**重验通过才改 serial** 并搬执行锁键。
+   * changed=false 也照样回 source/note——「查过了、还是它」与「根本没查」必须是两句话。
+   */
+  refreshAddr: (projectId: string, deviceId: string, newAddr?: string | null) =>
+    post<AdbDeviceRefreshAddrOut>("/adb-devices/" + enc(deviceId) + "/refresh-addr",
+      { project_id: projectId, new_addr: newAddr ?? null }),
 };

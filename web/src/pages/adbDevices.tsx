@@ -213,6 +213,19 @@ const FILTER_TO_STATE: Record<Exclude<Filter, "全部">, "idle" | "occupied" | "
   空闲: "idle", 占用: "occupied", 离线: "offline",
 };
 
+/**
+ * 漂移回填的来源读数 → 人话（D413）。词表与后端 `pair_services.py` 的三源逐字一致：
+ * mdns / usb_tls_port / manual。词表外的值（后端将来扩源）原样显示而不是画「—」，
+ * 因为「后端多说了一种来源」是我们的类型没跟上，不是设备的事实。
+ */
+const REFRESH_SOURCE_TEXT: Record<string, string> = {
+  mdns: "mDNS 自动发现",
+  usb_tls_port: "USB 线上读 service.adb.tls.port",
+  manual: "手填地址",
+};
+/** 只有这两档会端口漂移（与后端 `device_services._ADDR_TRANSPORTS` 逐字同集合）。 */
+const ADDR_DRIFT_TRANSPORTS = new Set(["tcpip", "wireless_tls"]);
+
 /** adb 原样回显：错误 message（含 stderr/stdout 或安装指引）整段 <pre> 直出。 */
 function EchoBlock({ text }: { text: string }) {
   return (
@@ -321,17 +334,36 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
  * 「USB 直连一期不开放写入口（D14）」那句已删——USB 现在能建档，而且发的是 get-state
  * 不是 connect（这正是 D14 当年封锁的理由不成立的原因）。
  *
- * 刻意**还没有**配对码输入框：`POST /adb-devices/pair` 是 D413 的端点，现在加一个
- * 发不出去的六位码输入框就是画饼。wireless_tls 这一格走「已经在设备上配对过、手填
- * 连接地址」这条路（Android 的无线调试面板上就写着那串 ip:port），配对动作在
- * 页面上如实引导到 adb pair。
+ * D413 兑现了配对码输入框：wireless_tls 格上方多出的「配对地址 + 六位码」两格**按填写分路**——
+ * 两格全空 = 「已在设备上配对过，直接存连接地址」走 create；任一有值 = 先 `adb pair` 再验证
+ * 建档走 pair。选「填了才配对」而不是再摆一个开关：开关是第三个要理解的状态，而这三格
+ * （配对地址/码/连接地址）本来就该一起出现或一起消失，缺一个就是必填错误。pair_addr 与
+ * 连接地址是**两个端口**（§2.1：配对口和连接口在设备屏幕上是两行），所以绝不合并输入格、
+ * 也绝不用配对地址兜底去 connect。失败与 create 同一口径：弹窗不关、adb 原话整段回显；
+ * 「已配对但没连上」那格后端额外给 refresh_hint（比原话更要紧，排在原话前面）。
  */
+/**
+ * 失败回执的正文拼装（添加弹窗两条通路共用）。
+ *
+ * 顺序是刻意的：`refresh_hint`/`hint` 是「现在该做什么」，`message` 是 adb 的原话——
+ * 人要先看到能照做的动作，再看证据。两段都在，原话一个字不删（口径见 EchoBlock 与
+ * §9 规则 2：装了懂比装死更贵，但也不能替 adb 转达）。
+ */
+function failureText(e: ApiErr): string {
+  const d = (e.details ?? {}) as { hint?: string; refresh_hint?: string };
+  const lead = d.refresh_hint ?? d.hint;
+  return lead ? `${lead}\n\n${e.message}` : e.message;
+}
+
 function AddDeviceModal({ open, pid, onClose, onCreated }: {
   open: boolean; pid: string; onClose: () => void; onCreated: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [serial, setSerial] = useState("");
   const [transport, setTransport] = useState<Transport>("wireless_tls");
+  // D413 配对两格：任一有值即走 pair（分路口径见组件头注）。
+  const [pairAddr, setPairAddr] = useState("");
+  const [pairCode, setPairCode] = useState("");
   const [pub, setPub] = useState(true);
   const [busy, setBusy] = useState(false);
   const [echo, setEcho] = useState<string | null>(null);
@@ -340,6 +372,11 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
   const [loadingInstances, setLoadingInstances] = useState(false);
 
   const meta = TRANSPORT_META[transport];
+  // 只有无线调试存地址这一路有「配对」这件事（wireless_mdns 的 serial 是实例名、
+  // 由 adb 自己跟地址；tcpip/usb 根本没有配对码）。mdns 想配对走后端同一端点，
+  // 但要把实例名一起带上——那一格现在还没有入口，如实不给（别画发不出去的路）。
+  const canPair = transport === "wireless_tls";
+  const pairing = canPair && (pairAddr.trim() !== "" || pairCode.trim() !== "");
 
   async function loadInstances(): Promise<void> {
     setLoadingInstances(true);
@@ -360,24 +397,40 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
   async function submit(): Promise<void> {
     if (!name.trim()) { message.warning("设备名必填"); return; }
     if (!serial.trim()) { message.warning(meta.serialRequired); return; }
+    // 前端只做「填了一半」这一件形状检查：六位码正则是后端的门（schema 的 pattern），
+    // 这里再抄一份 pattern 就是第七份词表手抄（§9 的红线）。空/全填都交给后端判。
+    if (pairing && (!pairAddr.trim() || !pairCode.trim())) {
+      message.warning("配对地址与六位配对码要一起填（只填一个说明另一格还没看设备屏幕）");
+      return;
+    }
     setBusy(true);
     setEcho(null);
     try {
-      await adbApi.createDevice({
-        project_id: pid, name: name.trim(), serial: serial.trim(),
-        transport, wifi_addr: null, enabled: true, project_public: pub,
-      });
-      message.success("连接验证通过，设备已入库（首帧已落）");
-      setName(""); setSerial(""); setPub(true);
+      if (pairing) {
+        await adbApi.pairDevice({
+          project_id: pid, name: name.trim(),
+          pair_addr: pairAddr.trim(), pair_code: pairCode.trim(),
+          connect_addr: serial.trim(), transport: "wireless_tls",
+          enabled: true, project_public: pub,
+        });
+        message.success("配对与连接验证通过，设备已入库（首帧已落）");
+      } else {
+        await adbApi.createDevice({
+          project_id: pid, name: name.trim(), serial: serial.trim(),
+          transport, wifi_addr: null, enabled: true, project_public: pub,
+        });
+        message.success("连接验证通过，设备已入库（首帧已落）");
+      }
+      setName(""); setSerial(""); setPairAddr(""); setPairCode(""); setPub(true);
       onClose();
       await onCreated();
     } catch (e) {
-      if (e instanceof ApiErr) setEcho(e.message); // 422：adb 原话 / 安装指引；409：重名说法照报
+      if (e instanceof ApiErr) setEcho(failureText(e)); // 422：adb 原话 / 安装指引；409：重名说法照报
     } finally { setBusy(false); }
   }
 
   return (
-    <ModalShell open={open} title="添加设备" size="md" centered okText="测试连接并添加" cancelText="取消"
+    <ModalShell open={open} title="添加设备" size="md" centered okText={pairing ? "配对并添加" : "测试连接并添加"} cancelText="取消"
       confirmLoading={busy} okButtonProps={{ "data-testid": "adb-device-add-ok" }}
       onCancel={() => { setEcho(null); onClose(); }} onOk={() => void submit()}>
       <Space direction="vertical" style={{ width: "100%" }} size={10}>
@@ -387,9 +440,21 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
         <Segmented data-testid="adb-device-add-transport"
           options={TRANSPORT_OPTIONS.map((o) => ({ label: o.label, value: o.value }))}
           value={transport}
-          onChange={(v) => { setTransport(v as Transport); setSerial(""); setEcho(null); }} />
+          onChange={(v) => { setTransport(v as Transport); setSerial(""); setPairAddr(""); setPairCode(""); setEcho(null); }} />
         <Input data-testid="adb-device-name" maxLength={200} value={name} autoFocus
           placeholder="设备名，如「Pixel6」（项目内唯一）" onChange={(e) => setName(e.target.value)} />
+        {canPair && (
+          /* 配对两格放在连接地址**之前**：设备屏幕上就是这个先后（先开配对对话框、
+             再看另一行的连接端口），照着屏幕的顺序排，操作员不用在两行之间来回跳。 */
+          <Space.Compact block>
+            <Input data-testid="adb-device-add-pair-addr" maxLength={64} value={pairAddr}
+              placeholder="配对地址（可选）：配对对话框里的 IP:端口"
+              onChange={(e) => setPairAddr(e.target.value)} />
+            <Input data-testid="adb-device-add-pair-code" maxLength={6} value={pairCode}
+              placeholder="六位码" style={{ width: 120 }} inputMode="numeric"
+              onChange={(e) => setPairCode(e.target.value.replace(/\D/g, ""))} />
+          </Space.Compact>
+        )}
         {transport === "wireless_mdns" && (
           <Space>
             <Button size="small" loading={loadingInstances} data-testid="adb-device-add-mdns-load"
@@ -407,15 +472,19 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
             onChange={(v) => setSerial(String(v))} />
         )}
         <Input data-testid="adb-device-add-serial" maxLength={64} value={serial}
-          placeholder={meta.serialPlaceholder}
+          placeholder={pairing ? "连接地址：同一屏另一行「IP 地址与端口」（不是上面那个配对口）"
+            : meta.serialPlaceholder}
           onChange={(e) => setSerial(e.target.value)} onPressEnter={() => void submit()} />
         <Space>
           <Switch data-testid="adb-device-public" checked={pub} onChange={setPub} size="small" />
           <Typography.Text className="tp-text-sm" type="secondary">项目内公开（关掉后仅自己可见）</Typography.Text>
         </Space>
         <Typography.Text className="tp-text-sm" type="secondary" data-testid="adb-device-add-verify-hint">
-          {/* 每个通路各说一句真话：验证动作（§5 矩阵）与「失败绝不入库」是两件事，都得说。 */}
-          {meta.verify} 连不上不会入库，下面是 adb 的原话。
+          {/* 每个通路各说一句真话：验证动作（§5 矩阵）与「失败绝不入库」是两件事，都得说。
+              填了配对两格时说的是 pair 那一趟（先 pair 再验证），不照抄通路的静态动词。 */}
+          {pairing
+            ? "会先 adb pair 配对，再按连接地址验证；配对要在设备上点确认，慢是正常。"
+            : meta.verify} 连不上不会入库，下面是 adb 的原话。
         </Typography.Text>
         {echo !== null && (
           <div data-testid="adb-device-add-echo">
@@ -669,6 +738,33 @@ function DevicesWall() {
     } catch (e) {
       // disconnect 后重验失败 = 422 + adb 原话——弹窗直出，不缩成一句 toast
       if (e instanceof ApiErr) setEcho({ title: `重连失败：${d.name}`, text: e.message });
+    }
+  }
+
+  // D413 漂移回填：无线存地址那两档（tcpip/wireless_tls）端口会漂，其余通路没有这件事
+  // （usb 串号由 USB 栈给；wireless_mdns 的地址由 adb 自己跟）。菜单按这一判据出现，
+  // 后端还会再挡一道（transport 不在词表 422）——前端少挡一次就是多发一次必败请求。
+  async function refreshAddrOne(d: Row): Promise<void> {
+    try {
+      const out = await adbApi.refreshAddr(pid, d.id);
+      // changed=false 也要说清查没查过（后端把 unchanged 从 source 词表里删掉正是为了这个）：
+      // 「mDNS 找到且与库里一致」是最有信息量的一格，塌成一句「没变化」就是把它抹了。
+      const src = REFRESH_SOURCE_TEXT[out.source] ?? out.source;
+      if (out.changed) {
+        message.success(`地址已回填并复验通过：${out.old_serial} → ${out.new_serial}（来源 ${src}）`);
+        await refreshOne(d);
+      } else {
+        setEcho({
+          title: `刷新地址：${d.name}`,
+          text: [`${src}没有带回一个能用的新地址，档案未改。`,
+            out.note ? `后端原话：${out.note}` : "",
+            out.candidates.length > 0 ? `找到的候选：${out.candidates.join("、")}` : ""].filter(Boolean).join("\n\n"),
+        });
+        // 没改成也要刷这一台：refresh-addr 成功腿会重验并落状态帧，读数可能已经变了
+        await refreshOne(d);
+      }
+    } catch (e) {
+      if (e instanceof ApiErr) setEcho({ title: `刷新地址失败：${d.name}`, text: failureText(e) });
     }
   }
 
@@ -934,6 +1030,13 @@ function DevicesWall() {
                       { key: "edit", label: "编辑设备", testId: "adb-device-edit", onClick: () => setEditing(d) },
                       { key: "reconnect", label: "重连（重验并刷新心跳）", testId: "adb-device-reconnect",
                         onClick: () => void reconnectOne(d) },
+                      // D413：无线存地址那两档端口会漂——「重连」是拿**库里那把**地址再连一次，
+                      // 端口变了它必败；「刷新地址」是先找回此刻的地址、复验通过才改档案。
+                      // 两枚都留着不是重复：漂移前后各是正解。
+                      ...(ADDR_DRIFT_TRANSPORTS.has(d.transport ?? "") ? [{
+                        key: "refresh-addr", label: "刷新地址（端口漂移）", testId: "adb-device-refresh-addr",
+                        onClick: () => void refreshAddrOne(d),
+                      }] : []),
                     ] : []),
                     ...(canManage && st === "occupied" ? [{
                       // 管理员逃生门（D16）：锁泄漏时删锁 + 清队，带审计——危险项置底加红。

@@ -95,10 +95,14 @@ interface BackendOpts {
   purgeResp?: Resp[];
   recycledResp?: Resp[];
   createResp?: Resp[];
+  /** D413：详情腿（refreshOne 会 GET 单台）——不给桩就 throw「未 mock 的请求」。 */
+  detailResp?: Resp;
+  pairResp?: Resp[];
+  refreshResp?: Resp[];
 }
 function mockBackend(over: BackendOpts = {}): Req[] {
   const calls: Req[] = [];
-  const n = { list: 0, recycled: 0, test: 0, reconnect: 0, purge: 0, create: 0 };
+  const n = { list: 0, recycled: 0, test: 0, reconnect: 0, purge: 0, create: 0, pair: 0, refresh: 0 };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -116,15 +120,35 @@ function mockBackend(over: BackendOpts = {}): Req[] {
       return res(200, { device_id: occ[1], occupied: false, holder: null, queued: 0,
         ...(over.occ?.[occ[1]] ?? {}) });
     }
+    // D413 刷新地址要**排在本条之前**之外的顺序无关，但必须排在这两条 POST 之后不成问题：
+    // 详情腿是 GET，动词已经分流。刻意放在 list/occupation 之后：那条 URL 形状最具体。
+    const detail = url.match(/\/adb-devices\/([^/?]+)\?/);
+    if (method === "GET" && detail) {
+      // 必须过 res()：直接交 {status, body} 时 client.ts 的 `await res.json()` 会 TypeError，
+      // refreshOne 的 catch 静默吞掉 ⇒ 卡片永远停在列表那一行，断言红得像产品没回填。
+      return over.detailResp ? res(over.detailResp.status, over.detailResp.body)
+        : res(200, device({ id: detail[1] }));
+    }
     if (method === "POST" && url.endsWith("/test")) {
       return seqAt(over.testResp ?? [{ status: 200, body: { ok: true, connected: true,
         message: "默认回执" } }], n.test++);
+    }
+    if (method === "POST" && url.endsWith("/refresh-addr")) {
+      return seqAt(over.refreshResp ?? [{ status: 200, body: {
+        device: device(), source: "mdns", old_serial: "192.168.1.20:5555",
+        new_serial: "192.168.1.20:5555", changed: false, lock_migrated: null,
+        candidates: [], note: null } }], n.refresh++);
     }
     if (method === "POST" && url.endsWith("/reconnect")) {
       return seqAt(over.reconnectResp ?? [{ status: 200, body: device() }], n.reconnect++);
     }
     if (method === "POST" && url.endsWith("/purge")) {
       return seqAt(over.purgeResp ?? [{ status: 200, body: { ok: true } }], n.purge++);
+    }
+    if (method === "POST" && url.endsWith("/adb-devices/pair")) {
+      return seqAt(over.pairResp ?? [{ status: 201, body: {
+        device: device(), paired_addr: "192.168.1.20:39001", connect_addr: "192.168.1.20:38765",
+        pair_text: "Successfully paired to 192.168.1.20:39001", session_saved: true } }], n.pair++);
     }
     if (method === "POST" && url.endsWith("/api/v1/adb-devices")) {
       return seqAt(over.createResp ?? [{ status: 201, body: device() }], n.create++);
@@ -159,6 +183,18 @@ async function openCardMenu(cardId: string, expectId: string): Promise<void> {
   });
   fireEvent.click(more);
   await waitFor(() => expect(screen.getAllByTestId(expectId).length).toBeGreaterThan(0));
+}
+
+/**
+ * 通路四选是 Segmented：label 不是可点元素，点它对应的 input
+ * （同 adbDevices.test.tsx:633 的 pick 手法）。D412 与 D413 两组用例都要换档，放模块作用域。
+ */
+function pickTransport(label: string): void {
+  const seg = screen.getByTestId("adb-device-add-transport");
+  const input = Array.from(seg.querySelectorAll("input")).find((el) =>
+    (el.closest("label")?.textContent ?? "").includes(label)) as HTMLInputElement | undefined;
+  if (!input) throw new Error("通路选择里没有「" + label + "」");
+  fireEvent.click(input);
 }
 
 /** 进回收站视图并点开 d9 的「彻底删除」弹窗。 */
@@ -524,15 +560,6 @@ describe("添加设备公开开关 + 通路提交（D412-a：connect_type 不再
 });
 
 describe("添加弹窗的通路四选（D412-a §8 分通路表单）", () => {
-  /** Segmented 的 label 不是可点元素，点它的 input（同 adbDevices.test.tsx:633 的 pick 手法）。 */
-  const pickTransport = (label: string) => {
-    const seg = screen.getByTestId("adb-device-add-transport");
-    const input = Array.from(seg.querySelectorAll("input")).find((el) =>
-      (el.closest("label")?.textContent ?? "").includes(label)) as HTMLInputElement | undefined;
-    if (!input) throw new Error("通路选择里没有「" + label + "」");
-    fireEvent.click(input);
-  };
-
   it("四选齐且顺序稳定；缺省是无线调试存地址；换通路时 serial 占位与动词说明跟着换", async () => {
     mockBackend({ items: [] });
     renderPage();
@@ -600,5 +627,180 @@ describe("卡片名称标签（:418 adb-device-name-label）", () => {
     // 序列号在 serial 行如实出现（wifi_addr 为 null 时回落到 serial）
     const serials = screen.getAllByTestId("adb-device-serial").map((n) => n.textContent);
     expect(serials).toEqual(["192.168.1.20", "10.0.0.9:5555"]);
+  });
+});
+
+describe("添加弹窗的配对分路（D413 §8：填了配对两格才走 pair）", () => {
+  it("填了配对码：发 POST /adb-devices/pair 且 body 逐字；没填仍走 create（两条通路各说各话）", async () => {
+    const calls = mockBackend({ items: [] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+
+    // 阳性对照先跑：同一段代码不填配对两格必须走 create——否则下面的 pair 断言
+    // 可能只是「任何提交都打到 pair」。
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "已配对机" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: "192.168.1.20:38765" } });
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(1));
+    expect(posts(calls, /\/adb-devices\/pair$/)).toHaveLength(0);
+
+    // 等第 2 次列表拉取发出（= 上一轮 submit 的复位已应用，见上面那条用例的长注释）
+    await waitFor(() => expect(listGets(calls).length).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "新配的一台" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-pair-addr"), { target: { value: "192.168.1.20:39001" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-pair-code"), { target: { value: "246813" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: "192.168.1.20:38765" } });
+    // 按钮文案跟着分路变：这一趟真会 adb pair，写「测试连接并添加」是少说一件事
+    expect((screen.getByTestId("adb-device-add-ok") as HTMLButtonElement).textContent).toContain("配对");
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(posts(calls, /\/adb-devices\/pair$/)).toHaveLength(1));
+    // toEqual 而非 objectContaining：多出 serial/connect_type 就红——pair 入参里没有这两把旧尺
+    expect(jso(posts(calls, /\/adb-devices\/pair$/)[0].body)).toEqual({
+      project_id: "p1", name: "新配的一台", pair_addr: "192.168.1.20:39001", pair_code: "246813",
+      connect_addr: "192.168.1.20:38765", transport: "wireless_tls", enabled: true, project_public: true,
+    });
+  });
+
+  it("只填一半 = 不发请求；非无线存地址通路根本没有配对格（画饼的输入框比缺框更坏）", async () => {
+    const calls = mockBackend({ items: [] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "半台" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-pair-addr"), { target: { value: "192.168.1.20:39001" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: "192.168.1.20:38765" } });
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(document.body.textContent).toContain("要一起填"));
+    expect(posts(calls, /adb-devices/)).toHaveLength(0);
+
+    // 换到 USB：配对两格整块消失。判别句「这条在什么输入下会红？」——
+    // 只要配对输入框改成常驻，这条立刻红（USB 根本没有配对码这件事）。
+    pickTransport("USB 线");
+    expect(screen.queryByTestId("adb-device-add-pair-code")).toBeNull();
+    expect(screen.queryByTestId("adb-device-add-pair-addr")).toBeNull();
+    // 阳性对照（同命名空间）：切回无线存地址两格必须回来，否则上面的 null 是恒真
+    pickTransport("存地址");
+    expect(screen.getByTestId("adb-device-add-pair-code")).not.toBeNull();
+  });
+
+  it("pair 422：refresh_hint 排在 adb 原话前面、弹窗不关、原话一个字不删", async () => {
+    const RAW = "adb.exe: device not found\nerror: protocol fault (could not read status length)";
+    mockBackend({ items: [], pairResp: [{ status: 422, body: {
+      code: "connect_failed", message: RAW,
+      details: { paired: true, pair_addr: "192.168.1.20:39001",
+        refresh_hint: "配对已成功，只是没连上：把连接地址改对再提交一次即可建档" },
+    } }] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "漂移机" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-pair-addr"), { target: { value: "192.168.1.20:39001" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-pair-code"), { target: { value: "111222" } });
+    fireEvent.change(screen.getByTestId("adb-device-add-serial"), { target: { value: "192.168.1.20:40000" } });
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+
+    const echo = await screen.findByTestId("adb-device-add-echo");
+    const text = echo.textContent ?? "";
+    expect(text).toContain(RAW); // 原话逐字节进 <pre>（§9 规则 2）
+    expect(text).toContain("配对已成功，只是没连上");
+    // 顺序即口径：先给人能照做的动作，再给证据。反了就红。
+    expect(text.indexOf("配对已成功")).toBeLessThan(text.indexOf("adb.exe:"));
+    // 弹窗不关且值还在（还要改连接地址重交）——只查 ok 按钮存在证不了「值没被清」
+    expect((screen.getByTestId("adb-device-add-serial") as HTMLInputElement).value)
+      .toBe("192.168.1.20:40000");
+    expect((screen.getByTestId("adb-device-add-pair-code") as HTMLInputElement).value).toBe("111222");
+  });
+});
+
+describe("卡片「刷新地址」入口（D413：只在会端口漂移的两档出现）", () => {
+  /**
+   * 只渲染这一台设备 → 展开它的 ⋯ 菜单 → 返回这份菜单里的动作 testId 集合。
+   *
+   * 为什么一次只挂一张卡：⋯ 菜单是 body 上的 portal，antd 默认不销毁收起的浮层，
+   * 同一页展开过两张卡的菜单后 DOM 里同时挂着两份，而 jsdom 里**分不出哪份是收起的**
+   * （实测两份都是 `display:block`、无 `hidden` 属性、无 `ant-dropdown-hidden`）。
+   * 整页 querySelectorAll 因此会把「tcpip 那份」算进「USB 那份」的阴性分母里。
+   * 一次一张卡 ⇒ 菜单恰好一份，阴性断言数的就是这张卡自己的菜单；
+   * 「重连」在（所有非回收站卡都有）钉住这份菜单确实渲染了，不是数空气。
+   */
+  async function cardMenuTestIds(row: Row): Promise<string[]> {
+    cleanup();
+    mockBackend({ items: [row] });
+    renderPage();
+    const more = await waitFor(() => {
+      const el = screen.getByTestId("adb-device-card-" + row.id)
+        .querySelector('[data-testid="adb-device-row-actions-more"]') as HTMLElement | null;
+      if (!el) throw new Error("这张卡没有 ⋯ 菜单");
+      return el;
+    });
+    fireEvent.click(more);
+    await waitFor(() => expect(document.querySelectorAll(".ant-dropdown")).toHaveLength(1));
+    const menu = document.querySelector(".ant-dropdown") as HTMLElement;
+    const ids = Array.from(menu.querySelectorAll("[data-testid]"))
+      .map((n) => n.getAttribute("data-testid") ?? "");
+    expect(ids).toContain("adb-device-reconnect");
+    return ids;
+  }
+
+  it("wireless_tls 卡有这一枚；changed=true 时点名 old→new 并单独刷新这一台", async () => {
+    const calls = mockBackend({
+      items: [device({ transport: "wireless_tls" })],
+      // 详情腿回的是**回填之后**的档案（wifi_addr 置 null 让 serial 行走 serial，
+      // 否则卡片显示的是旧的 wifi_addr 主机名，断言就量不到新地址）
+      detailResp: { status: 200, body: device({ transport: "wireless_tls", serial: "192.168.1.20:41000", wifi_addr: null }) },
+      refreshResp: [{ status: 200, body: {
+        device: device({ serial: "192.168.1.20:41000", transport: "wireless_tls" }),
+        source: "usb_tls_port", old_serial: "192.168.1.20:5555", new_serial: "192.168.1.20:41000",
+        changed: true, lock_migrated: true, candidates: ["192.168.1.20:41000"], note: null } }],
+    });
+    renderPage();
+    await screen.findByTestId("adb-device-card-d1");
+    await openCardMenu("d1", "adb-device-refresh-addr");
+    fireEvent.click(screen.getByTestId("adb-device-refresh-addr"));
+    await waitFor(() => expect(posts(calls, /\/adb-devices\/d1\/refresh-addr$/)).toHaveLength(1));
+    // 没手填地址 ⇒ new_addr 显式 null（不是缺键）：后端把「手填兜底」表达成 None
+    expect(jso(posts(calls, /\/adb-devices\/d1\/refresh-addr$/)[0].body))
+      .toEqual({ project_id: "p1", new_addr: null });
+    // 卡片本身换成新地址（= refreshOne 的详情腿真写回了这一行），回执点名 old → new
+    await waitFor(() => expect(screen.getByTestId("adb-device-serial").textContent)
+      .toBe("192.168.1.20:41000"));
+    await waitFor(() => expect(document.body.textContent)
+      .toContain("192.168.1.20:5555 → 192.168.1.20:41000"));
+    // 整墙不重刷：回填只走单台详情腿，列表分页请求仍只有进来那一次
+    expect(listGets(calls)).toHaveLength(1);
+  });
+
+  it("tcpip 与 wireless_tls 长出这一枚，usb 与 wireless_mdns 没有", async () => {
+    // 阳性两档（同命名空间）：会端口漂移的才给入口
+    expect(await cardMenuTestIds(device({ id: "d2", transport: "tcpip" })))
+      .toContain("adb-device-refresh-addr");
+    expect(await cardMenuTestIds(device({ id: "d5", transport: "wireless_tls" })))
+      .toContain("adb-device-refresh-addr");
+    // 阴性：USB 串号由 USB 栈给，没有可回填的地址这件事
+    expect(await cardMenuTestIds(
+      device({ id: "d3", transport: "usb", serial: "R58N123ABC", wifi_addr: null })),
+    ).not.toContain("adb-device-refresh-addr");
+    // 阴性：mDNS 存的是实例名，端口由 adb 自己跟（后端同样会 422 挡一道）
+    expect(await cardMenuTestIds(device({ id: "d4", transport: "wireless_mdns",
+      serial: "Pixel-6:_adb-tls-connect._tcp", wifi_addr: null })),
+    ).not.toContain("adb-device-refresh-addr");
+  });
+
+  it("changed=false：弹窗说清来源与后端原话，不把「查过、没问题」塌成一句没变化", async () => {
+    mockBackend({
+      items: [device({ transport: "wireless_tls" })],
+      refreshResp: [{ status: 200, body: {
+        device: device({ transport: "wireless_tls" }), source: "mdns",
+        old_serial: "192.168.1.20:5555", new_serial: "192.168.1.20:5555",
+        changed: false, lock_migrated: null, candidates: [],
+        note: "mDNS 没认出这台主机下的实例，也没有可认领的 USB 线" } }],
+    });
+    renderPage();
+    await screen.findByTestId("adb-device-card-d1");
+    await openCardMenu("d1", "adb-device-refresh-addr");
+    fireEvent.click(screen.getByTestId("adb-device-refresh-addr"));
+    const text = (await screen.findByTestId("adb-echo-text")).textContent ?? "";
+    expect(text).toContain("mDNS 自动发现");
+    expect(text).toContain("mDNS 没认出这台主机下的实例");
   });
 });
