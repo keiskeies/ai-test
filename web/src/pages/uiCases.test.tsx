@@ -973,8 +973,12 @@ describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
   it("点子模块只发 deltas 一个 id（直属口径，不发 module_ids 数组、不展开子孙）", async () => {
     mockBackend({ normal: [], recycled: [], modules: TREE });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    // 两条独立请求要各等各的：列表落地（空态出现）只说明 /ui-cases 回了，树是 /ui-modules
+    // 那条，全量并行跑时它可能还在途 —— 同 describe 里「树是第二条请求」那条腿就是为这个洞
+    // 改成 findBy 的，本条当时漏改，点 `子模块A` 会 getByText 拿不到节点（2026-12-06 全量跑实测红）。
     await waitFor(() => expect(document.body.textContent).toContain("还没有 UI 用例"));
     const before = listUrls.length;
+    await screen.findByText("子模块A");
     fireEvent.click(screen.getByText("子模块A"));
     await waitFor(() => expect(listUrls.length).toBe(before + 1));
     const q = qsOf(listUrls[listUrls.length - 1]);
@@ -987,6 +991,9 @@ describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     // 先选一个模块，再切未分类：旧 module_id 必须被清掉（互斥）
+    // 树节点等 /ui-modules，不等 /ui-cases（上面等的正是后者）；`module-unfiled` 是常驻壳
+    // 不用等，数据节点要等 —— 同上一条腿的红就是这个形状。
+    await screen.findByText("登录模块");
     fireEvent.click(screen.getByText("登录模块"));
     await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("module_id")).toBe("m1"));
     fireEvent.click(screen.getByTestId("module-unfiled"));
