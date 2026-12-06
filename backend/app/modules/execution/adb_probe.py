@@ -116,4 +116,4 @@ async def host_readings(*, ttl_s: float = _DEFAULT_TTL_S,
     return out
 
 
-__all__ = ["HostReadings", "host_readings", "reset_cache"]
+__all__ = ["HostReadings", "cached_readings", "host_readings", "reset_cache"]
