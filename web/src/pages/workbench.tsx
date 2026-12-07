@@ -13,12 +13,10 @@
 //   没动静的假按钮（导入已在 1E T4 兑现为三步向导，不再是 disabled 占位）。
 import { lazy, Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import {
-  Button, Card, Checkbox, Col, Empty, Form, Input, List, Row, Space, Spin, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Button, Card, Checkbox, Col, Form, Input, List, Row, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
 import {
   AndroidOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, ImportOutlined,
-  NodeIndexOutlined, PlusOutlined, RobotOutlined, DesktopOutlined, SettingOutlined,
+  InfoCircleOutlined, NodeIndexOutlined, PlusOutlined, RobotOutlined, DesktopOutlined, SettingOutlined,
 } from "../ui/icons";
 import { useNavigate } from "react-router-dom";
 import { get, post } from "../api/client";
@@ -33,6 +31,8 @@ import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import type { ProjectOut } from "../auth/store";
 import { fmtTime } from "../shared/timefmt";
+import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall";
+import { trendDensity, trendSparseNote, TREND_CALIBER_TIP } from "./workbenchTrendRules";
 import { tpv } from "../theme";
 import { STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import type { TrendPoint } from "./workbenchTrend";
@@ -200,6 +200,9 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
   const [st, setSt] = useState<WorkbenchStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [wizardOpen, setWizardOpen] = useState(false);
+  // D419 缺陷 1：统计墙的列数跟**容器实测宽**走（jsdom 量不到时 width=null，
+  // 不写行内覆盖，CSS auto-fill 兜底——机制与 useNarrowColumns 同族）。
+  const wall = useWallWidth();
 
   useEffect(() => {
     let dead = false;
@@ -213,8 +216,12 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
 
   const noRuns = st !== null && st.runs_7d === 0;
   // 有「有效分母」的天数：只有 1~2 天时画折线等于画一条空坐标系（七格七条网格线里一个点），
-  // 观感上像图挂了。少于 3 天改为「一个大数字 + 七格柱 + 一句为什么」。
+  // 观感上像图挂了。§7.2 阈值表（D419 严格执行，判据住在 workbenchTrendRules.ts）：
+  // ≥5 画折线；2–4 主数字 + 迷你柱 + 一句为什么；0–1 **连迷你柱都不画**（坐标系零痕迹），
+  // 主数字 + 最近一次执行摘要 + 去运行按钮。口径注意：这把尺数的是 pass_rate !== null 的
+  // 天数（有有效分母），不是「有运行的日子」——跑过但分母为 0 的那天同样不算。
   const validRateDays = st ? st.daily.filter((d) => d.pass_rate !== null).length : 0;
+  const density = trendDensity(validRateDays);
   const totalAssets = st
     ? (st.assets.api_definition ?? 0) + (st.assets.api_case ?? 0) + (st.assets.scenario ?? 0)
       + (st.assets.ui_case ?? 0) + (st.assets.adb_case ?? 0)
@@ -222,6 +229,14 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
   // 请求失败（silent 之下 api() 不弹 toast）必须自己显形：否则 st=null && !loading 会
   // 让四张卡把「没取到」画成 0/0/-/「无」——四个数冒充实测结果。
   const failed = st === null && !loading;
+  // §7.3（D419）：≥2 张卡「没数可说」时在卡上方给**一条**「下一步」，而不是每张卡
+  // 各挂一句解释。空判据 = 该卡读数无信息量：资产 0 / 窗口 0 次 / 通过率无有效分母 /
+  // 无失败 TOP1。只在数据已落定时算（st 在场）——请求失败有 wb-stats-failed 那一行
+  // 在说「没取到」，两种缺数不叠加提示。
+  const emptyCards = st
+    ? [totalAssets === 0, st.runs_7d === 0, st.pass_rate === null, st.top_fail === null]
+      .filter(Boolean).length
+    : 0;
   const todos = st?.todos ?? EMPTY_TODOS;
   const contrib = st?.contribution ?? EMPTY_CONTRIBUTION;
   const editTypeLabel = ASSET_TYPE_NAMES;
@@ -285,12 +300,34 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
       </DrawerShell>
       <div style={{ display: "flex", flexDirection: "column" }}>
       <div style={cardStyle("stats")}>
-      {/* tp-wall：列数跟容器实测宽走，视口断点量不到本项目容器（见 styles.css 注释）。
-          --tp-wall-min=320：首卡副行自然宽实测约 191，据口径 +左右内边距 40 ≈ 231 是不绕行下限；
-          320 是列数取值——944 容器避开 3+1 孤卡（3 列要 min≤304）；1552 封顶容器出 4 列各 376、5 列要 min≤301，封顶 4 列。
+      {/* §7.3（D419）：≥2 张卡没数可说时，卡上方给**这一条**「下一步」——口径解释集中
+          说一次，不逐卡各挂一句（四张卡四句解释 = 四遍噪音）。数据落定（st 在场）且
+          emptyCards ≥ 2 才出现；取数失败走 wb-stats-failed 那条「没取到」，互不叠加。 */}
+      {emptyCards >= 2 && (
+        <div className="tp-card tp-cardfoot-strip" style={{ marginBottom: "var(--tp-gap-xs)" }}>
+          <Typography.Text type="secondary" data-testid="wb-stats-nextstep" className="tp-text-sm">
+            下一步：先接入接口、编排场景并跑一次——四张卡（当前 {emptyCards} 张还没数可说）就会有读数。
+          </Typography.Text>
+        </div>
+      )}
+      {/* tp-wall：列数跟容器实测宽走，视口断点量不到本项目容器（见 statsWall.ts 头注）。
+          D419 缺陷 1：纯 CSS auto-fill 只看「min 塞不塞得下」、不知道卡数——1285 视口下容器
+          1029、旧内联 min=260 时它给 3 列，4 张卡成了 3+1 孤行。现由 wallColumns 显式定列：
+          装得下的最大 c（c×240+(c−1)×16 ≤ W）且 cards mod c ≠ 1。240 是实算下限
+          （36px tnum 锚点数字「100.0%」138.4px + 行内 gap 2 + spark 8+64 + Card 内边距 24，
+          推导逐项写在 shared/statsWall.ts，不是拍的）。卡数就是下面四张 <Card>（卡片设置
+          抽屉管的是区块显隐，不动这四张），故 cards=4；函数本身按卡数参数化，加卡不用改规则。
+          jsdom/无 ResizeObserver：wall.width=null → 不写行内覆盖，回退 CSS auto-fill，
+          --tp-wall-min 同取推导值 240（1029 容器下 auto-fill 也给 4 列，两条路同结果）。
           四卡补齐同一内容层级（标题+值+一行副说明）：2/3 卡副行由后端真给的 daily/window 字段换算，
           4 卡副行读 top_fail；均不是新字段，不造数据。 */}
-      <div className="tp-wall" data-testid="wb-stats" style={{ "--tp-wall-min": "260px" } as React.CSSProperties}>
+      <div ref={wall.ref} className="tp-wall" data-testid="wb-stats"
+        style={{
+          "--tp-wall-min": `${WALL_MIN_CONTENT}px`,
+          ...(wall.width !== null
+            ? { gridTemplateColumns: `repeat(${wallColumns(wall.width, 4)}, minmax(${WALL_MIN_CONTENT}px, 1fr))` }
+            : {}),
+        } as React.CSSProperties}>
         <Card size="small" data-testid="wb-card-assets">
           <StatBlock label="资产数" size="md"
             value={st
@@ -360,18 +397,25 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
         </SectionCard>
       )}
 
+      {/* 口径解释（§7.2「不写字在画布旁」，D419）：这句话此前是卡头 desc，现逐字搬进
+          标题旁 info 浮层（TREND_CALIBER_TIP 常量在 workbenchTrendRules.ts，一字未动）。 */}
       <SectionCard title="近 7 天通过率趋势" className="mt-16" testId="wb-trend"
-        desc="每日通过率；无运行的日子断点，不连成直线">
+        actions={
+          <Tooltip title={TREND_CALIBER_TIP}>
+            <Button size="small" type="text" data-testid="wb-trend-tip" aria-label="口径说明"
+              icon={<InfoCircleOutlined />} />
+          </Tooltip>
+        }>
         {noRuns ? (
           <EmptyState compact testId="wb-trend-empty" title="近 7 天还没有执行记录"
             desc="去运行一次场景或用例，这里会出现每日通过率。"
             primary={<Button size="small" type="primary" onClick={() => nav("/runs")}>查看运行记录</Button>} />
-        ) : st && validRateDays >= 5 ? (
+        ) : st && density === "chart" ? (
           <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
             <WorkbenchTrend points={st.daily} />
           </Suspense>
-        ) : st ? (
-          // 稀疏态：不足 3 天有效分母，不画坐标系。保留主数字，柱的高度仍是每日通过率，
+        ) : st && density === "sparse" ? (
+          // 稀疏态（2–4 天有效分母）：不画坐标系。保留主数字，柱的高度仍是每日通过率，
           // 空白天画 2%（与 StatBlock 同一口径：柱看不见等于把「没数据」画成「0%」）。
           <div className="tp-trend-sparse" data-testid="wb-trend-sparse">
             <span className="tp-display tp-num">{fmtRate(st.pass_rate)}</span>
@@ -382,8 +426,36 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
               ))}
             </div>
             <span className="tp-text-sm tp-secondary" data-testid="wb-trend-sparse-note">
-              {validRateDays <= 1 ? `近 7 天只有 ${validRateDays} 天有执行` : `近 7 天有 ${validRateDays} 天数据`}
+              {trendSparseNote(validRateDays)}
             </span>
+            <Button type="link" size="small" data-testid="wb-trend-go-runs" onClick={() => nav("/runs")}>
+              查看运行记录
+            </Button>
+          </div>
+        ) : st ? (
+          // 0–1 天（D419 缺陷 2）：§7.2 的 0–1 档**不画坐标系**——一根柱立在七格轨道上
+          // 仍是一副坐标系，所以迷你柱也去掉。给：主数字（通过率 0 或无有效分母 →
+          // 「暂无数据」）、最近一次执行摘要、「去运行」按钮。那句「近 7 天只有 1 天有执行」
+          // 是冻结的诚实口径句子，从画布旁的 note 原样搬进数字旁的 info 浮层（字不改，只挪位置）。
+          <div className="tp-trend-sparse" data-testid="wb-trend-single">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--tp-gap-xs)" }}>
+              <span className="tp-display tp-num" data-testid="wb-trend-single-main">
+                {st.pass_rate === null || st.pass_rate === 0 ? "暂无数据" : fmtRate(st.pass_rate)}
+              </span>
+              {validRateDays === 1 && (
+                <Tooltip title={trendSparseNote(1)}>
+                  <Button size="small" type="text" data-testid="wb-trend-single-tip" aria-label="为什么只有一个数"
+                    icon={<InfoCircleOutlined />} />
+                </Tooltip>
+              )}
+            </span>
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-trend-single-summary">
+              {st.recent_runs.length > 0
+                ? `最近一次：${st.recent_runs[0].subject_name} · ${vocabMeta(STATUSES, st.recent_runs[0].status).label}`
+                  + ` · ${fmtTime(st.recent_runs[0].started_at, { seconds: false }) ?? "—"}`
+                  + ` · ${st.recent_runs[0].elapsed_ms == null ? "—" : st.recent_runs[0].elapsed_ms + " ms"}`
+                : "窗口内有执行但记录列表为空（以运行记录为准）"}
+            </Typography.Text>
             <Button type="link" size="small" data-testid="wb-trend-go-runs" onClick={() => nav("/runs")}>
               查看运行记录
             </Button>

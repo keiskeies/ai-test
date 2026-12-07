@@ -350,6 +350,17 @@ const fetchUrls = () => (global.fetch as unknown as { mock: { calls: unknown[][]
 const statValue = (cardTestid: string) =>
   screen.getByTestId(cardTestid).querySelector(".tp-stat-value")!.textContent;
 
+/** hover 一个 antd Tooltip 的靶子并读浮层文本（shell.test.tsx 同款选择器；
+ *  mouseEnterDelay 0.1s 由 waitFor 轮询吃掉，不裸 sleep）。返回全部可见浮层的拼接。 */
+async function hoverTipText(testid: string): Promise<string> {
+  fireEvent.mouseEnter(screen.getByTestId(testid));
+  const pick = () => Array.from(
+    document.querySelectorAll(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner"),
+  ).map((n) => n.textContent).join("|");
+  await waitFor(() => expect(pick()).not.toBe(""));
+  return pick();
+}
+
 describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () => {
   it("wb-stats：四卡按 资产→执行→通过率→TOP1 序排在 tp-wall 容器内；读数 FULL=54/7/85.7%/支付场景·失败3次，EMPTY=0/0/-/无", async () => {
     // 变异靶：两卡换序（cards 数组红）· Statistic 值硬编码不随 fixture 变（第二侧 0/0/-/无 红）
@@ -360,6 +371,10 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     await waitFor(() => expect(screen.getByTestId("wb-trend-chart")).not.toBeNull());
     const row = screen.getByTestId("wb-stats");
     expect(row.classList.contains("tp-wall")).toBe(true);
+    // D419：兜底下限从拍脑袋的 260px 换成实算推导的 240px（推导在 shared/statsWall.ts）。
+    // 变异靶：改回 260 字面量 → 这条红。（行内 gridTemplateColumns 在 jsdom 量不到宽度，
+    // width=null 不写——那条路归 statsWall.test.tsx 的纯函数与 hook 降级钉。）
+    expect(row.style.getPropertyValue("--tp-wall-min")).toBe("240px");
     const cards = Array.from(row.querySelectorAll('[data-testid^="wb-card-"]'))
       .map((n) => n.getAttribute("data-testid"));
     expect(cards).toEqual(["wb-card-assets", "wb-card-runs", "wb-card-rate", "wb-card-topfail"]);
@@ -385,20 +400,115 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     expect(screen.queryByText(/^失败 \d+ 次$/)).toBeNull();
   });
 
-  it("wb-trend 稀疏态：有效分母不足 3 天 → 不画坐标系，给主数字 + 七格柱 + 一句为什么", async () => {
-    // 病灶：7 天窗口只有 1 天有分母时，原实现画满 5 条网格线 + 180px 空白，看起来像图挂了。
-    const sparse: WorkbenchStats = {
+  it("wb-trend 稀疏态（2–4 天）：主数字 + 七格柱 + 一句为什么；0–1 天不再是这一支（D419）", async () => {
+    // 病灶（缺陷 2）：旧规则「<5 天一律柱状」让 1 有效日也画七格柱——一根柱立在
+    // 七格轨道上仍是一副坐标系，§7.2 明令 0–1 天不画坐标系。
+    // 第一侧：2 有效日 → 稀疏态照常（阳性对照：柱状没有被误删）。
+    const two: WorkbenchStats = {
+      ...FULL_STATS,
+      daily: EMPTY_STATS.daily.map((p, i) => ({
+        ...p, runs: i === 6 ? 7 : i === 5 ? 2 : 0, pass_rate: i === 6 ? 6 / 7 : i === 5 ? 0.5 : null,
+      })),
+    };
+    mockFetch(two);
+    renderPage();
+    const box = await screen.findByTestId("wb-trend-sparse");
+    expect(box.textContent).toContain("85.7%");
+    expect(box.querySelectorAll(".tp-trend-sparse-bar").length).toBe(7);
+    expect(screen.getByTestId("wb-trend-sparse-note").textContent).toBe("近 7 天有 2 天数据");
+    expect(screen.queryByTestId("wb-trend-chart")).toBeNull();
+    expect(screen.queryByTestId("wb-trend-single")).toBeNull();
+
+    // 第二侧：1 有效日 → single 分支，坐标系零痕迹（柱一根都不许有）
+    cleanup();
+    const one: WorkbenchStats = {
       ...FULL_STATS,
       daily: EMPTY_STATS.daily.map((p, i) => ({
         ...p, runs: i === 6 ? 7 : 0, pass_rate: i === 6 ? 6 / 7 : null,
       })),
     };
-    mockFetch(sparse);
+    mockFetch(one);
     renderPage();
-    const box = await screen.findByTestId("wb-trend-sparse");
-    expect(box.textContent).toContain("85.7%");
-    expect(box.querySelectorAll(".tp-trend-sparse-bar").length).toBe(7);
+    const single = await screen.findByTestId("wb-trend-single");
+    expect(single.querySelectorAll(".tp-trend-sparse-bar").length).toBe(0);
+    expect(screen.queryByTestId("wb-trend-sparse")).toBeNull();
     expect(screen.queryByTestId("wb-trend-chart")).toBeNull();
+    expect(single.textContent).toContain("85.7%"); // 主数字仍在（§7.3：0 是数、不是横杠）
+    // 「去运行」按钮的 testid 保留（诚实条款：锚点一字不动）
+    expect(within(single).getByTestId("wb-trend-go-runs")).not.toBeNull();
+  });
+
+  it("single 分支：冻结句「近 7 天只有 1 天有执行」只进 tooltip，不写字在画布旁（§7.2）", async () => {
+    const one: WorkbenchStats = {
+      ...FULL_STATS,
+      daily: EMPTY_STATS.daily.map((p, i) => ({
+        ...p, runs: i === 6 ? 7 : 0, pass_rate: i === 6 ? 6 / 7 : null,
+      })),
+    };
+    mockFetch(one);
+    renderPage();
+    await screen.findByTestId("wb-trend-single");
+    // 未悬停：DOM 里不该有这句（旧实现把它当 note 常驻画布旁——这条对新旧是两个方向的红）
+    expect(screen.queryByText("近 7 天只有 1 天有执行")).toBeNull();
+    expect(screen.getByTestId("wb-trend-single-tip")).not.toBeNull();
+    const tips = await hoverTipText("wb-trend-single-tip");
+    // 原句逐字（只能搬位置，不能改字）
+    expect(tips).toContain("近 7 天只有 1 天有执行");
+  });
+
+  it("卡头口径解释进 info 浮层：desc 不再是常驻小字，hover 后逐字可见", async () => {
+    mockFetch(FULL_STATS);
+    renderPage();
+    await screen.findByTestId("wb-trend-chart");
+    // 此前它是 SectionCard 的 desc（tp-section-desc 常驻）——§7.2「不写字在画布旁」后撤下
+    expect(screen.getByTestId("wb-trend").querySelector(".tp-section-desc")).toBeNull();
+    const tips = await hoverTipText("wb-trend-tip");
+    expect(tips).toContain("每日通过率；无运行的日子断点，不连成直线");
+  });
+
+  it("single 分支：通过率 0 / 无分母 → 主数字「暂无数据」+ 最近一次执行摘要", async () => {
+    // 0–1 天档的主数字：pass_rate=0（跑全挂）与 null（没分母）都读「暂无数据」——
+    // 这不是 §7.3 的「0 显示 0」：那条管四张卡的读数（卡上 0.0% 照画，上面 85.7% 那条已钉），
+    // 趋势区 0–1 档按 §7.2 给「暂无数据」。摘要吃 recent_runs[0]（真字段，不造数据）。
+    const zero: WorkbenchStats = {
+      ...FULL_STATS,
+      runs_7d: 3, pass_rate: 0,
+      daily: EMPTY_STATS.daily.map((p) => ({ ...p, runs: 0, pass_rate: null })),
+    };
+    mockFetch(zero);
+    renderPage();
+    const box = await screen.findByTestId("wb-trend-single");
+    expect(screen.getByTestId("wb-trend-single-main").textContent).toBe("暂无数据");
+    expect(screen.getByTestId("wb-trend-single-summary").textContent)
+      .toContain("支付场景"); // FULL 底 → recent_runs[0]
+    expect(box.textContent).toContain("断言失败"); // vocabMeta 的结论词
+    expect(box.textContent).toContain("1234 ms");
+    // 0 有效日没有「只有 1 天」可解释 → info 图标不出现（不虚浮一句解释）
+    expect(screen.queryByTestId("wb-trend-single-tip")).toBeNull();
+  });
+
+  it("§7.3 下一步提示：≥2 张卡没数才给一条；1 张缺数不给；成功满卡不给（阳性对照）", async () => {
+    // 第一侧：EMPTY（4 张全空）→ 一条「下一步」，且只此一条（不逐卡挂解释）
+    mockFetch(EMPTY_STATS);
+    renderPage();
+    const strip = await screen.findByTestId("wb-stats-nextstep");
+    expect(strip.textContent).toContain("下一步");
+    expect(strip.textContent).toContain("4 张");
+    expect(screen.getAllByTestId("wb-stats-nextstep").length).toBe(1);
+
+    // 第二侧（阳性对照）：FULL 满卡 → 一条都不许有
+    cleanup();
+    mockFetch(FULL_STATS);
+    renderPage();
+    await screen.findByTestId("wb-trend-chart");
+    expect(screen.queryByTestId("wb-stats-nextstep")).toBeNull();
+
+    // 第三侧：只缺 1 张（资产有、跑过、通过率有、仅无失败 TOP1）→ 不给
+    cleanup();
+    mockFetch({ ...FULL_STATS, top_fail: null });
+    renderPage();
+    await screen.findByTestId("wb-trend-chart");
+    expect(screen.queryByTestId("wb-stats-nextstep")).toBeNull();
   });
 
   it("wb-trend：卡头标题「近 7 天通过率趋势」逐字在、marginTop=16 在、序列条数跟 fixture 走（7 点→7 pts，截到 5 点→5 pts）；runs_7d=0 时卡内是「近 7 天还没有执行记录」的 Empty 而不是空图", async () => {

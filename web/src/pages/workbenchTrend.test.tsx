@@ -29,6 +29,11 @@ import { GridComponent, TooltipComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import WorkbenchTrend from "./workbenchTrend";
 import type { TrendPoint } from "./workbenchTrend";
+// D419：阈值判据从同一入口再导出（真相住 workbenchTrendRules.ts）——走这里 import
+// 同时钉「再导出没断」。
+import {
+  TREND_CALIBER_TIP, TREND_FULL_MIN_DAYS, TREND_SPARSE_MIN_DAYS, trendDensity, trendSparseNote,
+} from "./workbenchTrend";
 import { tp } from "../theme";
 
 const PTS: TrendPoint[] = [
@@ -139,5 +144,38 @@ describe("生命周期：监听器与实例必须原路归还", () => {
     rerender(<WorkbenchTrend points={PTS2} />);
     expect([h.dispose.mock.calls.length, h.init.mock.calls.length, h.setOption.mock.calls.length]).toEqual([1, 2, 2]);
     expect(h.setOption.mock.calls[1][0].xAxis.data).toEqual(["12-01"]);
+  });
+});
+
+// D419 §7.2 阈值表（纯判据，判据本体在 workbenchTrendRules.ts，这里经 workbenchTrend
+// 的再导出入口钉它——旧实现在 workbench.tsx 内联 `validRateDays >= 5` 与「<3 天走稀疏柱」，
+// 1 天仍画七格柱（坐标系痕迹），这条表就是钉它红给新规则的）。
+describe("trendDensity：§7.2 阈值表逐档钉死（含边界两侧）", () => {
+  it("0/1 → single；2/3/4 → sparse；5/6/7 → chart——边界 1|2 与 4|5 两侧各钉一个", () => {
+    expect(TREND_SPARSE_MIN_DAYS).toBe(2);
+    expect(TREND_FULL_MIN_DAYS).toBe(5);
+    // 0–1：不画坐标系（连迷你柱都不算画过）
+    expect(trendDensity(0)).toBe("single");
+    expect(trendDensity(1)).toBe("single");
+    // 边界下沿 1 / 上沿 2：旧实现 1 天走柱状（坐标系残留），这里必须不是 sparse
+    expect(trendDensity(2)).toBe("sparse");
+    expect(trendDensity(3)).toBe("sparse");
+    expect(trendDensity(4)).toBe("sparse");
+    // 边界下沿 4 / 上沿 5
+    expect(trendDensity(5)).toBe("chart");
+    expect(trendDensity(6)).toBe("chart");
+    expect(trendDensity(7)).toBe("chart");
+  });
+
+  it("trendSparseNote：2–4 说「有 N 天数据」；「只有 N 天有执行」整句原样保留（冻结句只挪位置不改字）", () => {
+    expect(trendSparseNote(2)).toBe("近 7 天有 2 天数据");
+    expect(trendSparseNote(4)).toBe("近 7 天有 4 天数据");
+    // 冻结句（D419 前画布旁的原文，现搬 single 分支 tooltip）——逐字断言
+    expect(trendSparseNote(1)).toBe("近 7 天只有 1 天有执行");
+    expect(trendSparseNote(0)).toBe("近 7 天只有 0 天有执行");
+  });
+
+  it("口径解释是同一句话：从 desc 搬进 tooltip 的常量与原 desc 逐字相同", () => {
+    expect(TREND_CALIBER_TIP).toBe("每日通过率；无运行的日子断点，不连成直线");
   });
 });

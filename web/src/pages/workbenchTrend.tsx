@@ -36,6 +36,15 @@ export interface TrendPoint {
   pass_rate: number | null; // null = 当日无有效分母（画断点，不是 0%）
 }
 
+// D419：数据密度 → 画法的阈值表（§7.2）住在 workbenchTrendRules.ts（零依赖纯逻辑，
+// 页面要同步问「渲染哪一支」而本模块静态引 echarts 只能 lazy 进）。这里原样再导出，
+// 「画图」与「判该不该画」两个入口指同一份真相。
+export {
+  TREND_FULL_MIN_DAYS, TREND_SPARSE_MIN_DAYS, trendDensity, trendSparseNote, TREND_CALIBER_TIP,
+} from "./workbenchTrendRules";
+export type { TrendDensity } from "./workbenchTrendRules";
+
+
 export default function WorkbenchTrend({ points }: { points: TrendPoint[] }) {
   const ref = useRef<HTMLDivElement>(null);
   // ECharts 把颜色画进 canvas，**不认 CSS 变量**——必须给具体值。按当前主题取一套，
