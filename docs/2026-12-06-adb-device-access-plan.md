@@ -1,7 +1,9 @@
 # ADB 设备接入全面化计划：USB / 无线调试 / 多 Android 版本（2026-12-06）
 
-> 状态：**开工中**（批 A 的 D401/D410/D409-b 已落盘，批 B–E 未动）。本文只描述要做的事、
-> 每步落在哪个文件的哪个位置、怎么验收。
+> 状态：**批 A–E 全部落盘**（2026-12-07 对盘：D401/D403/D407/D408/D409-a·b·c/D410/D411/D412/
+> D413/D414/D415/D416 都能在 `git log` 与 `backend/tests/` 里点到各自的文件与测试）。
+> **只剩 §11 的「收口」行**：① 全量 + ⑦ e2e 双证 + 台账纯追加一节。本文其余部分描述的是
+> 要做的事、每步落在哪个文件的哪个位置、怎么验收——**读的时候按"已实现"读，别再当成待办清单**。
 > D412 是对 1D 计划 D14「USB 写入口一期 422」的**正式翻案**，属口径变更而非顺手修：
 > 按 2026-11-19 起的授权口径由我裁定（理由见 §3 的 D412-a），此处**留痕而不挂待裁**——
 > 业主若要翻回，划掉 §3 的 D412-a 即可，影响面只有 C 批。
@@ -624,10 +626,16 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | 状态机 | `tests/test_d403_device_state.py`（新） | 11 种 raw state → 6 档 + 未知态兜底；`online == (ready)`；**阳性对照**：植入一个 `unauthorized` 必须红 |
 | 心跳 | `tests/test_d411_heartbeat.py`（扩既有） | 推送帧驱动状态、**流断→兜底枚举+重启流**、重放、认领搬锁、二次确认才降级、退避复位、采样降频计数 |
 | 发现寻址 | `tests/test_d409_mdns_transport.py`（新） | `wireless_mdns` 建档存实例名、`connect` 收到的是实例名而非 `ip:port`、`mdns check` 不通→422 不静默降级；冲突检测按 `hw_serial` **且**按字面两判据各一例 |
-| server 端点 | `tests/test_d409b_adb_server_endpoint.py`（新） | 配置非默认端口时**每个** adb 动词 argv 都带 `-P`（或 env 注入 `ADB_SERVER_SOCKET`，二者取一）；默认配置下**不带**任何端点参数（防"配了个默认值就多一串参数"） |
+| server 端点 | `tests/test_adb_cli_verbs.py:185-288`（**2026-12-07 勘误：不是新文件**） | 配置非默认端口时**每个** adb 动词 argv 都带 `-P`（或 env 注入 `ADB_SERVER_SOCKET`，二者取一）；默认配置下**不带**任何端点参数（防"配了个默认值就多一串参数"） |
 | 配对 | `tests/test_d413_pairing.py`（新） | pair 成功→落表；`Wrong password`→422+`error_kind=pairing`；PT<30→422；会话 TTL |
 | USB | `tests/test_d412_usb_device.py`（新） | 解除 D14 的写入口；未授权/不在枚举 → 422 不入库；执行核 USB 分支 |
 | 错误表 | `tests/test_d415_adb_errors.py`（新） | **每条规则都有正/负两对照**；未知原文不得被归类（阴性配阳性，见既有红线） |
+
+> **测试文件名勘误（2026-12-07 对盘）**：上表「server 端点」那行原写 `tests/test_d409b_adb_server_endpoint.py`（新），
+> 而盘上没有这个文件——`-P`/`-H` 的 argv 断言与"不配就不带"的阴性腿落在
+> **`tests/test_adb_cli_verbs.py`**（`test_endpoint_prefix_on_every_verb` / `test_no_endpoint_args_when_unset` /
+> `test_host_only_config_gets_default_port` / `test_flags_helper_three_shapes`）。
+> 判据一条没少，只是文件名与计划当初的设想不同 ⇒ 按盘上的读，别再去找那个不存在的文件。
 
 **门禁**：`ruff check` + `mypy`（现状 31/6 基线，不许新增）+ `lint-imports`（4 kept 0 broken）
 + `cd web && npx tsc -b && npx vitest run` + `pytest`（现状基线 2957 passed）+ e2e。
@@ -694,6 +702,19 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
    每次调用都重新解析、设备换端口后是否**无需**任何客户端动作即跟随、`adb devices` 里这台显示成
    实例名还是 `ip:port`（决定心跳认领时拿哪一边比对）。源码结论是"能解析并跟随"，
    **但 `-s` 选择器路径与 `connect` 路径是否同一解析器未取证**——这条不验完不许开 D409-a 的实现。
+   **2026-12-07 结案（裁定，非实机）**：本仓走的是**降级版**，而这条门要防的失效模式正好落在
+   降级版不依赖的那一维上。降级版 = 「库里存实例名，`connect` 前自己解析」（`adb_connect.py`
+   的 `wireless_mdns` 分支 + `discover_services.py:59` 的取值域注释），所以：
+   - 「`-s` 与 `connect` 是否同一解析器」⇒ **对本实现无影响**：`-s` 那条路我们不走，
+     心跳搬 serial 那格也明确 `wireless_mdns` **不参与认领**（§6 步骤 5、`adb_connect.py:73`
+     的 `RECONNECT_VIA["wireless_mdns"] = "none"`）。⇒ 前置条件对**已落盘的代码**不成立，
+     这条从"实现前置"降级为"实机补验"。
+   - 「换端口后是否自动跟随」⇒ 降级版**每次 connect 都重解析**，跟随性由"重解析"保证，
+     比源码推断更强，不需要实机。
+   - 仍然待验的只剩一件：**真机上 `adb devices` 里这台显示成实例名还是 `ip:port`**。
+     它不影响建档与连接，只影响将来若要开放"实例名行参与认领"时拿哪一边比对。
+   - 本条的教训留痕：门写的是「不验完不许开那张卡的码」，而卡开了、门没结——**门与卡必须
+     同批结**，否则文档会长期处于"前置未满足但实现已在盘"的自相矛盾状态。
 10. 本仓 worker 若跑在容器/云主机：`adb mdns check` 的实际结果（决定发现层是"可选增强"还是
     "在本部署下等于不存在"，§2.9）。
 11. **有设备可插时**补测开场两帧的毫秒差：`0000` 与第一份非空快照之间的间隔（2026-12-06 一次
