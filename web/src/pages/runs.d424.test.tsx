@@ -348,3 +348,44 @@ describe("D424③ run-detail 主操作没被 ⋯ 改造挤掉（防 RowActions �
     await screen.findByTestId("debug-panel"); // 抽屉真开：现场与档案同一套渲染
   });
 });
+
+describe("D424 双击行（计划 L288 矩阵首格「无（双击打开）」）", () => {
+  // 补这条的原因：`runs.tsx:492` 的 onDoubleClick 早就是产码，但全仓（vitest + e2e）0 断言，
+  // 删掉那一行测试照样全绿——正是 D422 栽过的「后端/纯函数齐备、页面接线没人钉」孤儿形状。
+  // 两行都取 **index 1（r_queued）**而不是 index 0：若 handler 取错行或把 id 写死成首行，
+  // 下面那条 URL 逐字断言当场红（全用首行的话，"接对"与"写死首行"这两种实现分不出来）。
+  const detailUrl = (id: string) => "/api/v1/runs/" + id + "?project_id=p1";
+  // 详情 GET 的判定域从 ROWS 派生，不写死行 id；也**不用** `/runs/[^/]+?` 这种宽正则——
+  // 它会连 /runs/filter-meta? 与 /runs/saved-views? 一起认成详情请求，「双击前 0 次」就恒假了。
+  const detailGets = () => calls.filter((c) =>
+    c.method === "GET" && ROWS.some((r) => c.url === detailUrl(r.id)));
+
+  it("双击第二行 ⇒ 只发该行的详情 GET，抽屉真开", async () => {
+    mockBackend();
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
+    expect(detailGets()).toEqual([]); // 双击前一次详情都没拉（这是前提，不是结论）
+    expect(screen.queryByTestId("debug-panel")).toBeNull();
+    fireEvent.doubleClick(screen.getAllByTestId("run-row")[1]);
+    await waitFor(() => expect(detailGets().map((c) => c.url))
+      .toEqual([detailUrl(ROWS[1].id)])); // 恰好一次、且是 r_queued 那行
+    await screen.findByTestId("debug-panel"); // 与主操作共用同一个 openDetail（同一套渲染）
+  });
+
+  // 反方向的阳性对照：**单击不得**开抽屉。若日后有人把 onDoubleClick 改成 onClick
+  // （或给 tr 补 onClick），上面那条照样绿——只有这条能判出「键绑在 dblclick 上」。
+  // 商用口径下单击误触是真缺陷：在行里选文字、点空白都会被强行拽进详情。
+  it("单击行不开抽屉、不发详情请求（钉住绑的是 dblclick 而非 click）", async () => {
+    mockBackend();
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
+    fireEvent.click(screen.getAllByTestId("run-row")[1]);
+    // 断连点：单击后详情请求数为 0、抽屉未渲染。若 onDoubleClick 被改成 onClick，这条红。
+    expect(detailGets()).toEqual([]);
+    expect(screen.queryByTestId("debug-panel")).toBeNull();
+    // 阳性对照（同一次点击的替代实现会不会响）：上面的谓词对「双击」那条是绿的，
+    // 对「单击」这条必须是红的——两条共用 detailGets，唯一变量就是触发的事件类型。
+    fireEvent.doubleClick(screen.getAllByTestId("run-row")[1]);
+    await waitFor(() => expect(detailGets().length).toBe(1));
+  });
+});
