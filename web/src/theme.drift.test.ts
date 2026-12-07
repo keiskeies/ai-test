@@ -107,14 +107,53 @@ function rgbTriple(hex: string): string {
   return `${(n >> 16) & 255} ${(n >> 8) & 255} ${n & 255}`;
 }
 
+/** 不归 theme.ts 管、但**必须有别的门管**的变量：变量名 → 那道门。
+ *
+ *  为什么不干脆塞进 `metrics`：`expectedVars` 把数字一律折成 `PX`，而 z-index 在 CSS 里
+ *  必须是无单位整数——`--tp-z-palette: 1100` 写成 `1100PX` 浏览器直接丢弃。浮层几何
+ *  （球径/窗下限）也不是页面骨架尺寸，它们是 Pilot 浮窗自己的参数，改动要跟 JS 侧的
+ *  `BALL_SIZE`/`MIN_W`/`MIN_H` 同步，那份同步由 `zLayer.contract.test.ts` 负责。
+ *
+ *  豁免不写成正则、写成逐名清单，并且下面有一条腿**去那道门里查这个名字还在不在**：
+ *  否则「加个前缀豁免」会变成一条空白支票——新写的 `--tp-z-xxx` 既没 theme.ts 也没人管，
+ *  两道门都绿。 */
+const OWNED_ELSEWHERE: Record<string, string> = {
+  "--tp-z-pilot-ball": "zLayer.contract.test.ts",
+  "--tp-z-anchor-mask": "zLayer.contract.test.ts",
+  "--tp-z-anchor-menu": "zLayer.contract.test.ts",
+  "--tp-z-palette": "zLayer.contract.test.ts",
+  "--tp-z-pilot-win": "zLayer.contract.test.ts",
+  "--tp-z-pilot-popup": "zLayer.contract.test.ts",
+  "--tp-metric-ball-size": "zLayer.contract.test.ts",
+  "--tp-metric-pilot-min-w": "zLayer.contract.test.ts",
+  "--tp-metric-pilot-min-h": "zLayer.contract.test.ts",
+};
+
 describe("--tp-* CSS 变量 ↔ theme.ts Token", () => {
-  it("每个在 :root 声明的 --tp-* 都能在 theme.ts 找到同值 Token", () => {
-    const unknown = Object.keys(vars).filter((v) => !(v in expected));
-    expect(unknown, "styles.css 新增了没进 theme.ts 的 --tp-* 变量").toEqual([]);
+  it("每个在 :root 声明的 --tp-* 都能在 theme.ts 找到同值 Token（或点名由别道门管）", () => {
+    const unknown = Object.keys(vars).filter((v) => !(v in expected) && !(v in OWNED_ELSEWHERE));
+    expect(unknown, "styles.css 新增了没进 theme.ts、也没别道门认领的 --tp-* 变量").toEqual([]);
     const mismatched = Object.entries(vars)
       .filter(([k, v]) => k in expected && expected[k] !== v)
       .map(([k, v]) => `${k}: css=${v} theme=${expected[k]}`);
     expect(mismatched, "--tp-* 与 theme.ts 不同值").toEqual([]);
+  });
+
+  it("豁免不是空白支票：每个被让给别道门的变量，那道门真在断言它", () => {
+    const gateSrc = (name: string): string => {
+      try {
+        return readFileSync(join(HERE, name), "utf8");
+      } catch {
+        throw new Error(`豁免指向的门读不到：${name}（豁免不能建在读不到的文件上）`);
+      }
+    };
+    const orphan = Object.entries(OWNED_ELSEWHERE)
+      .filter(([name, gate]) => !gateSrc(gate).includes(name))
+      .map(([name, gate]) => `${name} 说归 ${gate}，但那道门里查不到这个名字`);
+    expect(orphan, "豁免失效：没有第二道门认领").toEqual([]);
+    // 反向：清单里不许躺着盘上已经不存在的变量（删了 CSS 声明却不划清单＝假装还有人在管）。
+    const dead = Object.keys(OWNED_ELSEWHERE).filter((name) => !(name in vars));
+    expect(dead, `清单里的变量在 styles.css 已不存在，来划掉：${dead.join(", ")}`).toEqual([]);
   });
 
   it("分母站得住：浅色变量覆盖到了骨架/色/尺寸三类（防止抠法脱钩后这条变假绿）", () => {

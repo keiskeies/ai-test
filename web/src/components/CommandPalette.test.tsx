@@ -700,7 +700,9 @@ describe("W3 浮层焦点契约", () => {
     );
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("palette-input")));
     expect(overlay().getAttribute("role")).toBe("dialog");
-    expect(overlay().style.zIndex).toBe("1100");
+    // D418 起层级从 `--tp-z-palette` 取数（jsdom 不套 CSS，量不到解析后的数字，只能钉引用）。
+    // 「这个令牌到底是几」由 zLayer.contract.test.ts 从 antd 自己的常量推导，不在这里复写数字。
+    expect(overlay().style.zIndex).toBe("var(--tp-z-palette)");
     view.rerender(
       <ConfigProvider theme={{ token: { motion: false } }}>
         <CommandPalette open={false} onClose={onClose} />
