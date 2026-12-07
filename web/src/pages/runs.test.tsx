@@ -18,6 +18,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+// useNavigate 换成可断言的 spy（口径同 reports.filters.test.tsx:21-26：其余导出走真实现，
+// ProjectGate 也用 useNavigate，不能整体断掉）。D417 空态主行动「去接口管理调试一次」
+// 跳 /api，这条腿只有 spy 才钉得住。
+const navSpy = vi.fn();
+vi.mock("react-router-dom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-router-dom")>()),
+  useNavigate: () => navSpy,
+}));
+
 Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: (q: string) => ({
@@ -125,6 +134,7 @@ function mockBackend(over: BackendOpts = {}): BackendOpts {
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  navSpy.mockClear();
   // Pilot 是全局悬浮窗宿主：不每例清回初值，上一条的草稿会串进这一条的「draft 非空」waitFor。
   resetPilot();
   useAuth.setState({
@@ -228,8 +238,9 @@ describe("③ 故障 ≠ 空数据（403 摊开说，不演「暂无记录」）
     mockBackend({ pages: [{ items: [], next_cursor: null }] });
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId("runs-empty-hint")).not.toBeNull());
-    expect(screen.getByTestId("runs-empty-hint").textContent)
-      .toBe("还没有运行记录，去接口管理点一次「调试」就会出现在这里");
+    // D417：指路短语「去接口管理点一次「调试」…」从标题里拿掉了（锚点 runs-empty-hint
+    // 与「暂时取不到记录」是冻结契约；标题只留诚实口径句，行动变成空态正中的真按钮）。
+    expect(screen.getByTestId("runs-empty-hint").textContent).toBe("还没有运行记录");
     expect(screen.queryByText("运行记录没取到")).toBeNull();
   });
 });
@@ -411,9 +422,10 @@ describe("页码分页 ListPager（D47-b）：current / total 的线上形状与
   });
 });
 
-// 行操作已并进 RowActions（2026-12-03 §3），但本页不必像计划页那样先展开菜单再点：
-// 「详情」就是那一行的**主操作**（常驻），且规范里运行记录的 ⋯ 项（重跑/复制链接/导出）
-// 都还没有对应写路径，页面没传 items → ⋯ 压根不渲染。testid run-detail 原样留在主按钮上。
+// 行操作已并进 RowActions（2026-12-03 §3）：「详情」是那一行的**主操作**（常驻，
+// testid run-detail 原样留在主按钮上）。D424③ 起 ⋯ 也有了：重跑失败步骤 + 复制链接
+// 两项都有真写路径（旧注释「⋯ 都还没有对应写路径」已被裁定推翻一半，导出/删除仍裁不做），
+// 门的真值表与两条动作各有专块（见「D424③ 行操作 ⋯」）。
 describe("详情按钮（GET /runs/{id}?project_id= 后开抽屉，复用 DebugPanel）", () => {
   it("点击 → GET /api/v1/runs/r1?project_id=p1；抽屉里请求快照与 debug-panel 同屏", async () => {
     mockBackend();
@@ -749,7 +761,7 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     expect(listCalls().length).toBe(0);
   });
 
-  it("runs-empty：有行时 0 个、空集时恰好 1 个且描述是「去调试」引导；403 时文案换成「暂时取不到记录」——一套 Empty 两种文案按状态分派", async () => {
+  it("runs-empty：有行时 0 个、空集时恰好 1 个且标题是「还没有运行记录」；403 时文案换成「暂时取不到记录」——一套 Empty 两种文案按状态分派", async () => {
     // 变异靶：:163 的 failed 三元反向（两侧文案同时红）· 描述硬编码一种文案（另一侧红）·
     // 无条件多挂一个 Empty（「有行时 0 个」红）
     mockBackend();
@@ -762,8 +774,9 @@ describe("零引用 testid 补账：runs-body / runs-filters / runs-empty", () =
     render(<MemoryRouter><RunsPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("runs-empty").length).toBe(1));
     expect(screen.queryAllByTestId("run-row")).toHaveLength(0);
+    // D417：标题只留口径句，去调试的指路改由空态里的主行动按钮承担（见下方 D417 块）。
     expect(screen.getByTestId("runs-empty").querySelector(".ant-empty-description, .tp-empty-title")!.textContent)
-      .toBe("还没有运行记录，去接口管理点一次「调试」就会出现在这里");
+      .toBe("还没有运行记录");
 
     cleanup();
     mockBackend({ listStatus: 403 });
@@ -821,11 +834,17 @@ describe("D242 高级搜索 + 列设置（三件套铺到运行记录）", () =>
     await waitFor(() => expect(screen.getAllByTestId("run-row").length).toBe(3));
     // 2026-12-03：环境/响应码默认进「更多列」，首屏 ≤8 列。
     expect(thead()).not.toContain("环境");
+    // D422.8.1：失败类型列同样 defaultHidden（三个理由见 runs.tsx 的 CHOICES 注释）。
+    // 这句不是顺手加的——「面板里有这一项」与「首屏没有这一列」是两件事，
+    // 只钉前者的话，有人把它改成默认可见（首屏变 8 可见列 + 勾选 + 操作）也不会有人红。
+    expect(thead()).not.toContain("失败类型");
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["时间", "对象", "触发", "状态", "响应码", "耗时", "环境", "执行人"]);
+    // 2026-12-08 D422.8.1：状态之后多一项「失败类型」（defaultHidden 仍在面板里，
+    // 与「环境」同一形状）。顺序 = CHOICES 声明序 = 列序，逐项钉死防漂移。
+    expect(labels).toEqual(["时间", "对象", "触发", "状态", "失败类型", "响应码", "耗时", "环境", "执行人"]);
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).toContain("环境"));
     fireEvent.click(boxes[labels.indexOf("环境")]);
@@ -907,5 +926,93 @@ describe("?run=<id> 深链落点（adbCaseDetail 执行后的跳转真有人接�
       .toContain("zz 就在下表"));
     const rows = screen.getAllByTestId("run-row");
     expect(rows.find((r) => r.className.includes("tp-row-hit"))!.getAttribute("data-run-id")).toBe("zz");
+  });
+});
+
+// D417 空态自带主行动（runs 站的三条口径，样式照 reports.filters.test.tsx 的同名块）：
+// ① 首次为空递「去接口管理调试一次」——运行记录不能凭空新建，唯一产生入口是去接口
+//    管理点调试（后端写端点权限位 api:debug:run 同一条门控这枚钮）；
+// ② 被筛出的空表说「当前筛选下没有匹配的运行记录」+ 递「清除筛选」，不许递新建/调试
+//    （裁定 4：两态不共用 CTA）；
+// ③ 「清除筛选」一次清掉 isFiltered 读过的一切轴：三条快捷件 + 高级搜索条件组（裁定 A/D）。
+describe("空态自带主行动（D417）", () => {
+  /** 空表响应：total=0，所有页码都回空（清除后回到首屏也是空表）。 */
+  const EMPTY = [{ items: [] as RunRow[], next_cursor: null, total: 0 }];
+
+  /** 空表首屏。不能按 run-row 条数等待（0 行节点不存在），等锚点自己说话。 */
+  async function renderEmpty(): Promise<void> {
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await screen.findByTestId("runs-empty-hint");
+  }
+
+  it("首次为空：标题只说「还没有运行记录」，递「去接口管理调试一次」，点它导航 /api；不递清除筛选", async () => {
+    mockBackend({ pages: EMPTY });
+    await renderEmpty();
+    expect(screen.getByTestId("runs-empty-hint").textContent).toBe("还没有运行记录");
+    // 冻结锚点之外不许再有指路短语留在 DOM（行动已由按钮承担）
+    expect(screen.queryByText(/去接口管理点一次/)).toBeNull();
+    // 首屏没有任何条件被清——递「清除筛选」是假门
+    expect(screen.queryByTestId("runs-empty-clear")).toBeNull();
+    fireEvent.click(screen.getByTestId("runs-empty-debug"));
+    // 路由在 App.tsx:111（{ path: "api" }）；字面量目标另有 navTargets.contract.test.ts 兜底。
+    expect(navSpy).toHaveBeenCalledWith("/api");
+  });
+
+  it("快捷轴筛空：说「当前筛选下没有匹配的运行记录」，只递清除、不递调试（两态不共用 CTA）", async () => {
+    mockBackend({ pages: EMPTY });
+    await renderEmpty();
+    await openSelectOptions("runs-filter-trigger");
+    await clickOption("◷ 定时");
+    await waitFor(() => expect(screen.getByTestId("runs-empty-hint").textContent)
+      .toBe("当前筛选下没有匹配的运行记录"));
+    expect(screen.getByTestId("runs-empty-clear")).toBeTruthy();
+    expect(screen.queryByTestId("runs-empty-debug")).toBeNull();
+  });
+
+  it("快捷 + 高级搜索一起筛空：「清除筛选」一次把两条轴都摘掉（线上两轴同卸、屏上回首屏）", async () => {
+    mockBackend({ pages: EMPTY });
+    await renderEmpty();
+    // 轴①快捷：触发=定时（走用户路径，不 setState 后门）
+    await openSelectOptions("runs-filter-trigger");
+    await clickOption("◷ 定时");
+    // 轴②高级搜索：条件必须真落到线上，否则下面「filter 被清掉」是恒真断言
+    const panel = await screen.findByTestId("lt-panel");
+    fireEvent.click(within(panel).getByTestId("lt-add-cond"));
+    const cond = await within(panel).findByTestId("lt-cond-row");
+    fireEvent.change(within(cond).getByTestId("lt-val-text"), { target: { value: "不存在" } });
+    fireEvent.click(within(panel).getByTestId("lt-apply"));
+    await waitFor(() => expect(listCalls()[listCalls().length - 1].url).toContain("filter="));
+    await waitFor(() => expect(screen.getByTestId("runs-empty-clear")).toBeTruthy());
+    const before = listCalls().length;
+    fireEvent.click(screen.getByTestId("runs-empty-clear"));
+    await lastQuery(before);
+    const q = await lastQuery(before);
+    // 变异靶：clearAllFilters 漏一条轴（resetQuick 只清快捷 / 不清 setAdvFilter），这里红
+    expect(q.get("trigger")).toBeNull();
+    expect(q.get("filter")).toBeNull();
+    // 清完回到首屏口径：不再是「被筛了」，行动换回调试按钮
+    await waitFor(() => expect(screen.getByTestId("runs-empty-hint").textContent)
+      .toBe("还没有运行记录"));
+    expect(screen.getByTestId("runs-empty-debug")).toBeTruthy();
+  });
+
+  it("没有 api:debug:run 权限：首屏空态不递调试按钮（到 /api 也按不动的钮是假门），口径句原样", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["run:read"] },
+    });
+    mockBackend({ pages: EMPTY });
+    await renderEmpty();
+    expect(screen.getByTestId("runs-empty-hint").textContent).toBe("还没有运行记录");
+    expect(screen.queryByTestId("runs-empty-debug")).toBeNull();
+    expect(screen.queryByTestId("runs-empty-clear")).toBeNull();
+  });
+
+  it("故障优先于一切：403 时既无清除也无调试（error 变体不递行动）", async () => {
+    mockBackend({ listStatus: 403 });
+    render(<MemoryRouter><RunsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("runs-empty-hint").textContent)
+      .toBe("暂时取不到记录"));
+    expect(screen.queryByTestId("runs-empty-clear")).toBeNull();
+    expect(screen.queryByTestId("runs-empty-debug")).toBeNull();
   });
 });

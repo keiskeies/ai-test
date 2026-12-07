@@ -2,12 +2,12 @@
 // 详情抽屉复用 DebugPanel：调试页看到的断言卡与响应体，在记录里必须是同一套渲染，
 // 否则「现场」与「档案」给出两种结论，用户不知道该信谁。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Card, Empty, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import EmptyState from "../ui/EmptyState";
 import { ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -28,9 +28,16 @@ import { can, patternsForProject } from "../auth/perms";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
-  applyColumnPrefs, emptyFilter, isFilterEmpty,
+  applyColumnPrefs, appliedFilterCount, columnsScrollX, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
+import { sceneApi } from "../api/scene";
+import { siteOrigin } from "../api/systemParams";
+import { writeClipboard } from "../shared/clipboard";
+import { FailureKindCell } from "../shared/failureKindCell";
+import { FAILURE_KIND_LABELS, WRITTEN_STATUSES } from "../shared/failureVocab";
+import { askPilotAboutRun } from "../agent/runPilotContext";
+import { usePilot } from "../agent/store";
 import ScrollArea from "../ui/ScrollArea";
 
 // D242：列设置面板要露的列（key 与下方 columns 的 key 逐字一致；ops 是操作钮，不可隐藏）。
@@ -39,6 +46,13 @@ const RUN_COL_CHOICES: ColumnChoice[] = [
   { key: "subject", label: "对象" },
   { key: "trigger", label: "触发" },
   { key: "status", label: "状态" },
+  // D422.8.1：失败归因默认收起。三条理由，缺一不成立——
+  // ① 首屏可见列上限 8（视觉规范 §5.5 的硬门），本页默认已占 7（narrow 档 6）；
+  // ② 词表落地前**全部存量行的列值是 NULL**，默认铺满整屏「未分类」是把未知当结论卖；
+  // ③ 这列的默认受众只有排障的人，而排障的人已经在点「详情」——列设置里勾一下即可。
+  // 它**不进筛选快捷轴**但**能进高级搜索**：后端 RUN_LIST_FILTER 早注册了 failure_kind
+  // 的 FieldDecl(enum, nullable)，工具条字段目录是服务端下发的，前端零改动（详见下方注释）。
+  { key: "failure_kind", label: "失败类型", defaultHidden: true },
   { key: "code", label: "响应码", defaultHidden: true },
   { key: "elapsed", label: "耗时" },
   { key: "env", label: "环境", defaultHidden: true },
@@ -104,10 +118,40 @@ export function pickDeepLinkHit<T extends { id: string }>(rows: T[], target: str
   return rows.some((r) => r.id === target) ? target : null;
 }
 
+/**
+ * D424③ 「重跑失败步骤」的行级门（纯函数，runs.test.tsx 直接钉真值表）：
+ * 三个合取项，逐项有出处——
+ * ① scenario:run 权限位：写端点 runs/{id}/rerun-failed 的 require 就是这一位，
+ *    没位的人按了必 403 = 假门（reportDetail 的 canRerun 门同源）；
+ * ② subject_type === "scenario"：后端对非场景报告直接 422 rerun_unsupported
+ *    （scene.ts:350 注释；api/ui/adb 的整跑家是任务中心），入口就不该出现；
+ * ③ status 不在 queued/running：还没跑完就不知道有没有失败步，请求必被
+ *    nothing_to_rerun / 状态守卫挡回。
+ * reportDetail 额外要 failedTopKeys.length > 0 是它另拉了步骤行；列表行没有步骤
+ * 事实，前端不猜「有没有失败步」——没失败步时后端 409 nothing_to_rerun 的诚实
+ * toast 就是兜底，列表侧不编一个「看起来有失败」的假判据。
+ */
+export function canRerunFailedRow(r: RunRow, allowed: boolean): boolean {
+  return allowed && r.subject_type === "scenario" && r.status !== "queued" && r.status !== "running";
+}
+
+/**
+ * D424③ 深链的纯拼装（测试钉字面量）：路由是 createHashRouter（app.tsx:104），
+ * `/#/` 段是必须的——少一个 # 对端打开的是服务端路由 /runs，404 或空白，
+ * 链接发出去必坏，这不是样式而是正确性。origin 走 siteOrigin()（配了 site_url
+ * 用配置值——反向代理/容器内 origin 与外部访问地址不一致，现 window.location.origin
+ * 复制出来的链接对端打不开）。
+ */
+export function runDeepLink(origin: string, runId: string): string {
+  return origin + "/#/runs?run=" + runId;
+}
+
 function RunsWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
+  // D417：首次为空的空态自带主行动「去接口管理调试」，跳的是 App.tsx 路由表的 api 段。
+  const nav = useNavigate();
   const [items, setItems] = useState<RunRow[]>([]);
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
@@ -128,6 +172,20 @@ function RunsWorkbench() {
   // D242：高级搜索条件组 + 列设置偏好。筛选只有 patch 与 setAdvFilter 两个写入口，
   // 两处都回第 1 页（同下方快捷轴的口径）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
+  // D417（裁定 A）：全页唯一的「被筛了吗」谓词，读的就是 load() 真编进 WHERE 的那几把
+  // 尺子——三条快捷轴（f 已提交值，页面上没有草稿轴）+ 高级搜索条件组。它同时驱动
+  // 空态的 variant、口径句、primary 三样；两处各写一遍三元早晚分叉。
+  const isFiltered = quickActive > 0 || !isFilterEmpty(advFilter);
+  // D424② 脚注「当前筛选 M 项」的 M：数法只此一份（appliedFilterCount 是恒等式的宿主，
+  // 见 shared/listFilters.mirror.test.ts），isFiltered 恒等于 filterCount > 0——两处各数一遍早晚分叉。
+  const filterCount = appliedFilterCount(advFilter, quickActive);
+  // 裁定 D：「清除筛选」必须清掉 isFiltered 读过的一切轴（快捷三件 + 条件组），
+  // 留一条就是按钮说假话。colPref 是列显隐不是 WHERE 轴，不在清除范围。
+  function clearAllFilters(): void { resetQuick(); setAdvFilter(emptyFilter()); }
+  // D417：空态主行动「去接口管理调试」的权限门——与后端调试写端点同一条权限位
+  // （api_test/services.py 的 perm="api:debug:run"），也是接口管理页调试钮自己的门
+  // （api.tsx canDebug）。没这条权限的人到 /api 也按不动调试钮，空态不该给假门。
+  const canDebug = can(perms, "api:debug:run");
   const [colPref, setColPref] = useColumnPrefs("run", RUN_COL_CHOICES.map((c) => c.key));
   const narrowCols = useNarrowColumns();
   useEffect(() => registerCommandActions([
@@ -193,6 +251,62 @@ function RunsWorkbench() {
     try { setDetail(await get<RunDetail>("/runs/" + id + "?project_id=" + encodeURIComponent(pid))); }
     catch { /* client 已 toast，抽屉不打开 */ }
   }
+
+  // D424③ 「重跑失败步骤」：POST /runs/{id}/rerun-failed（sceneApi.rerunFailed）。
+  // 报数口径逐字跟随 reportDetail.tsx 的 rerunAllFailed（同端点、同一份 RerunFailedOut）：
+  // 一步一份新报告 ⇒ 没有「跳到新报告」这一步（跳哪条都是撒谎），留在列表报数；
+  // run_id 为空的子项是「这一步没出生」（缺快照等），必须单独数出来——只报「重跑了 N 步」
+  // 会把 3 步里 1 步没跑成静默说成 3 步全跑。失败（nothing_to_rerun 409 等）由 client toast。
+  async function rerunFailed(r: RunRow): Promise<void> {
+    try {
+      const out = await sceneApi.rerunFailed(r.id, { project_id: pid });
+      const deadSteps = out.runs.filter((x) => !x.run_id).map((x) => x.step_key);
+      const passed = out.runs.filter((x) => x.run_id && x.status === "passed").length;
+      message.success("已重跑 " + out.runs.filter((x) => x.run_id).length + " 个失败步骤"
+        + "（其中 " + passed + " 步这次通过），各出一份新报告"
+        + (deadSteps.length > 0
+            ? "；" + deadSteps.length + " 步缺快照没能重跑：" + deadSteps.slice(0, 3).join("、")
+              + (deadSteps.length > 3 ? "…" : "")
+            : "")
+        + (out.not_rerun_skipped > 0
+            ? "；" + out.not_rerun_skipped + " 个未执行步骤不随失败步重跑" : ""));
+      void load(); // 新 run 各是一条记录；不刷列表，用户看不到重跑出来的那几条（读动作，幂等）
+    } catch { /* client 已 toast（nothing_to_rerun / rerun_unsupported），历史不动 */ }
+  }
+
+  // D424③ 「复制链接」：把 siteOrigin() + /#/runs?run=<id> 写进剪贴板。失败必须摊出链接本身
+  // （writeClipboard 三态里的 rejected/unsupported——内网 HTTP 下 clipboard 是 undefined，
+  // 这条不是边角路径），Modal 里放可选中正文，抄得出才是出路；成功只 toast，不常驻多一块 UI。
+  function copyRunLink(r: RunRow): void {
+    const link = runDeepLink(siteOrigin(), r.id);
+    void writeClipboard(link).then((outcome) => {
+      if (outcome === "ok") {
+        message.success("链接已复制，发给别人可直接打开这条运行");
+        return;
+      }
+      Modal.info({
+        title: "链接没法直接复制",
+        content: (
+          <div>
+            <Typography.Text className="tp-text-sm" type="secondary">
+              {outcome === "rejected"
+                ? "复制失败，链接已在下方，可全选后自行复制"
+                : "当前浏览器不支持剪贴板，链接已在下方，可全选后自行复制"}
+            </Typography.Text>
+            <Typography.Paragraph
+              data-testid="runs-copy-fallback"
+              className="tp-mono tp-text-sm"
+              style={{ marginTop: 8, marginBottom: 0, userSelect: "text" }}
+            >
+              {link}
+            </Typography.Paragraph>
+          </div>
+        ),
+        okText: "知道了",
+      });
+    });
+  }
+
   // D242：key 与 RUN_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   const cols: Array<ColumnsType<RunRow>[number] & { defaultHidden?: boolean }> = [
@@ -222,6 +336,20 @@ function RunsWorkbench() {
       const m = vocabMeta(STATUSES, v);
       return <StatusDot testId="run-status" tone={toneOfTagColor(m.color)}>{m.label}</StatusDot>;
     } },
+    // D422.8.1 失败归因列。默认收起的三条理由见 RUN_COL_CHOICES 同 key 处注释。
+    // width 212 的推导（照 uiElements.tsx:552 的算法：量字宽 + 实测内边距，不是凑整）：
+    // · 不可省略的最长值 = 未分类话术 FAILURE_UNKNOWN_LABEL「未分类（存量未判定或信号不足）」
+    //   15 个等宽 CJK 字符 ×13px（.tp-tablecard 单元格 --tp-fs-md=13px，styles.css:1021）
+    //   = 195。这句话由契约门两端逐字钉死（failureVocab.test.ts ↔ failure_kind.py），
+    //   **不许为了塞进列而缩句**——缩句＝改诚实口径（AGENTS.md §6 冻结条款）；
+    // · 横向内边距 = antd middle 密度 cellPaddingInlineMD = paddingXS = 8px，左右 16
+    //   （table/style/index.js:219；styles.css 只改过本行的纵向 padding 与字号，横向没动）；
+    // · 195 + 16 = 211 → 取 4 的步长 → **212**。
+    // 表头不是下限：「失败类型」4 字 ×12px（thead --tp-fs-sm）= 48 + 16 = 64 ≤ 212。
+    // 十个正式标签最长 8 字（104 + 16 = 120），所以这列的宽度预算实际是**给未判定态买的**——
+    // 把「判不出来」演成「列不够宽所以省略」是本卡明确拒绝的取舍（故也不套 ellipsis 盒）。
+    { title: "失败类型", key: "failure_kind", dataIndex: "failure_kind", width: 212, defaultHidden: true,
+      render: (v: string | null | undefined) => <FailureKindCell value={v} /> },
     { title: "码", key: "code", dataIndex: "status_code", width: 74, align: "right", defaultHidden: true,
       render: (v: number | null) => (
       <Tag data-testid="run-code" color={statusColor(v)}>{v ?? "—"}</Tag>) },
@@ -230,14 +358,41 @@ function RunsWorkbench() {
       <Typography.Text className="tp-text-sm">{v == null ? "—" : v + " ms"}</Typography.Text>) },
     { title: "环境", key: "env", dataIndex: "env_name", width: 100, defaultHidden: true, render: (v: string | null) => v ?? "—" },
     ...(narrowCols ? [] : [{ title: "执行人", key: "operator", dataIndex: "created_by_name", width: 96, render: (v: string | null) => v ?? "—" }]),
-    // 行操作走 RowActions（2026-12-03 §3）：本页只有「详情」这一个入口，所以只给主操作、
-    // 不塞 ⋯——规范里运行记录的 ⋯（重跑/复制链接/导出）都还没有对应写路径，
-    // 摆三个点了必失败或压根不存在的项就是假门，等接口落地再补。
+    // 行操作走 RowActions（2026-12-03 §3）：主操作「详情」+ ⋯。
+    // D424③ 推翻了旧注释「⋯ 都还没有对应写路径」的一半：重跑（POST rerun-failed，
+    // sceneApi.rerunFailed）与复制链接（纯前端拼深链）的写路径是现成的，本轮补上。
+    // 另一半裁定仍然成立并原样记录在这里——「导出报告」与「删除」在 D424 裁定表里
+    // 明确**不渲染**：后端没有运行记录的导出端点，也没有单条删除的写路径，
+    // 摆两个点了必失败的项就是假门（规范 §8 假门禁令），等接口落地再补。
     { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: RunRow) => (
       <RowActions testId="runs-row-actions"
-        primary={{ label: "详情", testId: "run-detail", onClick: () => void openDetail(r.id) }} />) },
+        primary={{ label: "详情", testId: "run-detail", onClick: () => void openDetail(r.id) }}
+        items={[
+          ...(canRerunFailedRow(r, can(perms, "scenario:run"))
+            ? [{ key: "rerun-failed", label: "重跑失败步骤", testId: "runs-rerun-failed",
+                onClick: () => void rerunFailed(r) }]
+            : []),
+          { key: "copy-link", label: "复制链接", testId: "runs-copy-link", onClick: () => copyRunLink(r) },
+          // D425.3 「请解释这次失败」：拼草稿 → 交 seedDraft，纯客户端，**不引新权限位**
+          // （新权限位是口径决定，不该由 UX 卡顺手加）。未失败的行照样渲染——把「失败才给
+          // 入口」做成条件渲染，反而让人没法问「为什么这次是误报」。
+          // 追加裁定（留痕，业主划掉即翻案）：**标签跟着状态走**。D425.3 要求非失败行也渲染，
+          // 但对一条 passed 的行写「请解释这次失败」是在菜单里替用户断言一次并不存在的失败；
+          // 中性问法在 buildRunPilotDraft 里已经有分支（「请帮我解读这次运行的结果」），
+          // 标签没有理由不比草稿更诚实。判据用 WRITTEN_STATUSES（failureVocab，镜像后端
+          // 写归因值的三态），与草稿的分支同源——两处各数一遍早晚分叉。
+          // flaky 一律传 null（D425.4：列表行不拉 flaky，宁缺不编整段省略）。
+          { key: "ask-pilot",
+            label: WRITTEN_STATUSES.includes(r.status) ? "请解释这次失败" : "请解读这次运行",
+            testId: "runs-ask-pilot",
+            onClick: () => askPilotAboutRun(r, null, (t) => usePilot.getState().seedDraft(t)) },
+        ]} />) },
   ];
 
+  // D424① 可见列先算一份、两处共用（columns 与 scroll.x 必须从同一份列集来）：
+  // 原先 scroll.x 写死 980，而默认可见列宽合计只有 132+300+80+88+88+96+96=880——
+  // 凭空多出 100px 的幻影横向滚动，且藏列后也不会缩（写死的数感知不到列集变化）。
+  const shownCols = applyColumnPrefs(cols, colPref);
   // 高级搜索下拉候选：三轴直接用页面同一份词表（runVocab 是唯一真相）。
   // 触发**只给可承诺项**（与上方快捷筛选同口径）：webhook 零写入方，摆进下拉就是假门。
   // created_by 不给候选（本页不拉成员列表）：id 控件仍可手填，不演「没有这一项」。
@@ -246,6 +401,14 @@ function RunsWorkbench() {
     trigger: Object.entries(SELECTABLE_TRIGGERS).map(
       ([value, v]) => ({ value, label: v.icon + " " + v.label })),
     status: Object.entries(STATUSES).map(([value, v]) => ({ value, label: v.label })),
+    // D422.8.1 失败类型：字段目录与 WHERE 都是现成的（后端 services.py:59 的
+    // FieldDecl(RunRecord.failure_kind, "enum", "失败类型")），本行只补「候选值」这一层
+    // 便利——不补也能筛，但值控件会退化成自由文本框，逼用户背 assertion_failed 这种键名。
+    // 选项直接摊 failureVocab 的十个键（中文标签 = 列里那句话，两处永不分叉），
+    // 且**只给这十个**：unknown / 未分类**不是**列值（列上是 NULL），所以不塞进下拉，
+    // 「判不出来的那些」由后端给 nullable enum 开的「为空 / 不为空」两个操作符筛——
+    // 编一个 unknown 值进去，发出的 WHERE 永远匹配 0 行，是假门。
+    failure_kind: Object.entries(FAILURE_KIND_LABELS).map(([value, label]) => ({ value, label })),
   };
 
   return (
@@ -314,22 +477,54 @@ function RunsWorkbench() {
       <AdminTable<RunRow>
         rowKey="id"
         loading={loading}
-        columns={applyColumnPrefs(cols, colPref)}
+        columns={shownCols}
         dataSource={items}
         pagination={false}
-        scroll={{ x: 980 }}
+        // D424①：声明宽 = 可见列数字宽合计，藏一列就跟着缩（列集与 columns 同源，见 shownCols）。
+        // 两个附加量都是 0，各有一句出处：selectWidth=0 —— 本页没有勾选列（无 rowSelection）；
+        // flexibleFloor=0 —— 上面 cols 每一列都带数字 width（含 fixed right 的 ops 96），
+        // 没有弹性列就没有「保底地板」（reports.tsx 给 200 是因为它有不定宽的列）。
+        scroll={{ x: columnsScrollX(shownCols, 0, 0) }}
         rowClassName={(r: RunRow) => (r.id === hitId ? "tp-row-hit" : "")}
-        onRow={(r) => ({ "data-testid": "run-row", "data-run-id": r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
+        // D424③：双击行 = 点主操作（业主点名的高频动作）。键盘 Enter 走 AdminTable 的
+        // 网格处理器（首目标就是 run-detail），这里不重复接键。
+        onRow={(r) => ({ "data-testid": "run-row", "data-run-id": r.id,
+          onDoubleClick: () => void openDetail(r.id) } as React.HTMLAttributes<HTMLTableRowElement> & { "data-run-id": string })}
         locale={{ emptyText: (
-          <EmptyState testId="runs-empty" variant={failed ? "error" : "first"}
+          // D417（规范 §8）三档归因：故障 ≠ 被筛空 ≠ 真的没有。锚点 runs-empty-hint 与
+          // 「暂时取不到记录」是冻结契约（runs.test.tsx 逐字断言），标题只留诚实口径句；
+          // 原先标题里那半句「去接口管理点一次『调试』…」是指路文字，按规范换成
+          // 空态正中的真按钮（同权限位、跳 /api），不再让用户读完还得自己抬头找入口。
+          <EmptyState testId="runs-empty"
+            variant={failed ? "error" : isFiltered ? "filtered" : "first"}
             title={<span data-testid="runs-empty-hint">
-              {failed ? "暂时取不到记录" : "还没有运行记录，去接口管理点一次「调试」就会出现在这里"}
-            </span>} />
+              {failed ? "暂时取不到记录" : isFiltered ? "当前筛选下没有匹配的运行记录" : "还没有运行记录"}
+            </span>}
+            primary={failed ? undefined : isFiltered ? (
+              // 裁定 C：清除筛选是读动作，不看新建权限；裁定 4：两态不共用同一个 CTA。
+              <Button size="small" data-testid="runs-empty-clear" onClick={clearAllFilters}>清除筛选</Button>
+            ) : canDebug ? (
+              <Button size="small" type="primary" data-testid="runs-empty-debug"
+                onClick={() => nav("/api")}>去接口管理调试一次</Button>
+            ) : undefined} />
         ) }}
         cardFooter={(total === null ? undefined : (
           // 页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
           // total 缺键时 ListPager 自己不渲染，这里的壳也要跟着撤——否则卡底只剩一条分隔线。
-          <div className="tp-cardfoot--center">
+          // D424② 「共 N 条 · 当前筛选 M 项」的后半腿：M 的数法（条件组条数 + 关键词 0/1 +
+          // 快捷轴数）收在 shared/listFilters.appliedFilterCount，勿在此处重写；M 画成
+          // ListPager 的**兄弟节点**而不是塞进 ListPager——「共 N 条」话术冻结在 20+ 个页面，
+          // 动 ListPager = 动所有页的口径。M=0 时 span 整块不渲染：没筛就别喊「当前筛选 0 项」。
+          // 居中口径：M=0 时壳里只剩页码一个子节点，三列 grid 会把它甩进左轨（.tp-cardfoot 的
+          // :has 两列规则要恰好两个子节点才触发），这一格就自己顶成 flex 居中（等效原
+          // tp-cardfoot--center）；M>0 交回 grid 走 :has 两列规则——脚注左、页码右，与 plans/reports 同排法。
+          <div className="tp-cardfoot"
+            style={filterCount === 0 ? { display: "flex", justifyContent: "center" } : undefined}>
+            {filterCount > 0 && (
+              <span data-testid="runs-filter-count" className="tp-cardfoot-note tp-text-sm">
+                当前筛选 {filterCount} 项
+              </span>
+            )}
             <ListPager
               current={current}
               pageSize={pageSize}
