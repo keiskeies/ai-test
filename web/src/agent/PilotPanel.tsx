@@ -103,6 +103,10 @@ export default function PilotPanel() {
 
   if (!s.armed) {
     // 未武装：整块居中说明「为什么是空的」。同屏唯一主动作（开始新会话）在窗口标题栏。
+    // D427 豁免：「点『开始新会话』」是指路句，但入口已常驻同窗——PilotDock 标题栏的
+    // bench-start 无条件渲染（未选项目时置灰而不是消失），这里再挂一枚就是第二扇门；
+    // 且标题被 pilot.test.tsx:278 与 e2e/pilotDraft.spec.mjs:78 逐字冻结，就地加动作
+    // 还会造出两个「开始新会话」文本锚点。空态保持只说事实。
     return (
       <div data-testid="bench" className="tpf tpf--boot">
         <StateView title="选择项目并点「开始新会话」" desc="还没有会话，发第一条消息开始。" />
@@ -115,6 +119,9 @@ export default function PilotPanel() {
       <div className="tpf-main">
       <div ref={listRef} data-testid="bench-stream" className="tpf-thread">
         {s.events.length === 0 && (
+          // D427 豁免：armed 后的首屏空流——入口是正下方常驻的输入区（打字回车即发消息，
+          // 就是本页的「新建」），空态上再挂按钮既无处安放（它就在输入区上方几行）也无
+          // 第二扇门可开。挂载类：同屏常驻入口，空态只解释流里会长出什么。
           <StateView title="发一条消息，看 Pilot 一步步干活"
             desc="Pilot 会把每一步工具调用、参数与返回，以及产出的资源都落在这条流里。"
             testId="bench-stream-empty" />

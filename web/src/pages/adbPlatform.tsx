@@ -133,7 +133,11 @@ function Panel({ projectId }: { projectId: string }) {
           action={<Button onClick={() => void load(probe)}>重试</Button>} />
       )}
 
-      {!err && !data && !loading && <StateView kind="empty" title="还没有自检结果" testId="adb-platform-empty" />}
+      {/* D427：空态挂页头同一枚「重新自检」的同一个 load(probe) 处理器（裁定 A）——
+          此前「还没有自检结果」只能让人自己抬头找钮。 */}
+      {!err && !data && !loading && <StateView kind="empty" title="还没有自检结果"
+        action={<Button type="primary" icon={<ReloadOutlined />} loading={loading}
+          onClick={() => void load(probe)}>重新自检</Button>} testId="adb-platform-empty" />}
 
       {data && (
         <>

@@ -135,6 +135,8 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="pc-action-error"
           message="操作未完成" description={error} />
       )}
+      {/* D427 豁免：这是抽屉里「详情还没到货」的加载占位，不是空数据空态——口径句
+          「库详情加载中」说的就是还在读，加载完成前后这里换成真实内容或错误条。 */}
       {!detail && !error ? <StateView title="库详情加载中" /> : (
         <>
           {detail && (
@@ -349,9 +351,22 @@ function LibraryList() {
           <EmptyState variant="error" title="公共用例库没取到" desc="以上方的失败提示为准。"
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
         ) : (
+          // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。
+          // 关键词是**已提交**值（onSearch 才写），输入框里的草稿不背锅（D47-b 口径）。
+          // 抽屉里那张「加入库」卡片不在此列：它的出口就在同一个视图里、同一个谓词下渲染，
+          // 指路是真的能走到——空态自带主行动针对的是「把手在工具栏、要用户自己去找」。
           <EmptyState variant={keyword.trim() ? "filtered" : "first"}
             title={keyword.trim() ? "当前关键词下没有公共用例库"
-              : canCreate ? "还没有公共用例库，点「新建公共库」开始" : "还没有公共用例库"} />
+              : canCreate ? "还没有公共用例库" : "还没有公共用例库（你没有新建权限）"}
+            primary={keyword.trim() ? (
+              <Button size="small" data-testid="pc-empty-clear"
+                onClick={() => { setKeywordDraft(""); setKeyword(""); setCurrent(1); }}>
+                清除筛选
+              </Button>
+            ) : canCreate ? (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="pc-new-empty"
+                onClick={() => { setCreateErr(null); setCreateOpen(true); }}>新建公共库</Button>
+            ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
           { title: "库名称", dataIndex: "name", key: "name", width: 220,

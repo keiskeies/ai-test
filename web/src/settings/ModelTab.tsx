@@ -363,9 +363,19 @@ export default function ModelTab({ canManage, canCreate = false, canDelete = fal
         {items.map(renderCard)}
       </div>
       {!failed && items.length === 0 && (
+        // D427：两档都补把手（裁定 A）——搜索无结果直接给「清除搜索」（清 kw 与草稿两处，
+        // 与搜索框 onSearch 同一个 state 对），首屏为空复用工具栏同一枚 model-create-btn
+        // 的处理器且同卡 canCreate（裁定 C 只放开「清除」这一类，新建仍守权限门）。
         kw
-          ? <StateView title={"没有匹配「" + kw + "」的模型（搜名字 / 模型标识 / 网关地址）"} />
-          : <StateView title="还没有登记模型（出厂种子经 .env 注入网关地址后自动出现）" />
+          ? <StateView title={"没有匹配「" + kw + "」的模型（搜名字 / 模型标识 / 网关地址）"}
+              action={(
+                <Button size="small" onClick={() => { setKwDraft(""); setKw(""); }}>清除搜索</Button>
+              )} />
+          : <StateView title="还没有登记模型（出厂种子经 .env 注入网关地址后自动出现）"
+              action={canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />}
+                  onClick={() => { setCreateErr(null); setCreateForm(blankCreate()); }}>登记模型</Button>
+              ) : undefined} />
       )}
       {/* D39 §6.8 按用户/按会话用量：数据就是上面 load() 取回的那份 /model-usage 响应，
           不另发请求也不造按钮——两个表只是把 users/sessions 两组行摆出来。

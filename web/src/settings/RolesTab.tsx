@@ -196,9 +196,19 @@ export default function RolesTab({ projectId, canCreate, canUpdate, canDelete }:
         ))}
       </div>
       {roles.length === 0 && !failed && (
+        // D427：canCreate 档复用 FilterBar 同一枚 role-create-btn 的同一个 openDrawer
+        // 处理器（同一个模板兜底参数），空态自己就是入口（裁定 A）；无权限档照旧不摆
+        // 假把手——那句「这页上没有可点的入口」在挂了按钮的 canCreate 档根本不显示。
+        // 两句标题逐字未动（RolesTab.test 按文案断言）。
         <StateView title={canCreate
           ? "还没有自定义角色——从上方模板复制一个开始裁剪"
-          : "还没有自定义角色。你只能看：新建要 iam:role:create，这页上没有可点的入口"} />
+          : "还没有自定义角色。你只能看：新建要 iam:role:create，这页上没有可点的入口"}
+          action={canCreate ? (
+            <Button type="primary"
+              onClick={() => openDrawer({ mode: "create", template: "READONLY", initName: "", initPerms: [] })}>
+              新建自定义（从模板复制）
+            </Button>
+          ) : undefined} />
       )}
       {drawer && (
         <DrawerShell open size="lg" data-testid="role-drawer"

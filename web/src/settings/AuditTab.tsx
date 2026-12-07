@@ -241,8 +241,21 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
               action={<Button size="small" loading={loading} onClick={() => void load(true)}>重试</Button>} />
           ) : anyFilter ? (
             // 空态不许超出当前筛选条件说话：带筛选时的 0 条只说明「这些条件下没匹配」
-            <StateView compact title="当前筛选条件下没有匹配的记录" />
+            // D427：既然说「筛选下没匹配」，就得当场给撤掉筛选的手（裁定 C：清的是本页
+            // 六条就地轴，与新建权限无关）。六条轴的复位值与各控件 allowClear 的原值
+            // 一一对应（action 是受控字符串，清成 ""；advFilter 清回 emptyFilter()），
+            // 复位后上面那条「换筛选条件必须重查」的 effect 自己把表拉回来。
+            <StateView compact title="当前筛选条件下没有匹配的记录"
+              action={(
+                <Button size="small" onClick={() => {
+                  setEntry(undefined); setOk(undefined); setUid(undefined); setRange(null);
+                  setAction(""); setActionDraft(""); setAdvFilter(emptyFilter());
+                }}>清除筛选</Button>
+              )} />
           ) : (
+            // D427 豁免：这是「全局普查句」——没有任何筛选、这段时间确实零写操作，本页
+            // 根本没有新建入口（审计只由写操作被动产生，没有「新建一条审计」这种动作），
+            // 空态无把手可挂，也不该挂；括号里那句就是「为什么这是设计如此」的说明。
             <StateView compact title="这段时间没有写操作被记录（只读查询不进审计，这是设计如此）" />
           ) }}
         cardFooter={(cursor ? (

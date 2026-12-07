@@ -27,7 +27,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Card, Checkbox, Input, Segmented, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
-import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import RowActions from "../ui/RowActions";
@@ -929,6 +929,12 @@ function DevicesWall() {
     setCurrent(1);
   }, []);
 
+  // D427：空态口径的唯一谓词（裁定 A，与 runs.tsx / uiCases.tsx 同形）——读**已提交**值。
+  // 两轴与 load 的取数逐条对齐：状态档（filter，「全部」= 不带 state 参数）与高级搜索
+  // 条件组（含快捷搜索落进的 advFilter.keyword）；回收站是视图轴不是筛选（裁定 B），
+  // 不进谓词——回收站空了说「当前筛选下没有」同样是指着视图说谎。
+  const emptyIsFiltered = filter !== "全部" || !isFilterEmpty(advFilter);
+
   // load 依赖 [pid, inRecycled, filter, current, pageSize]，**绝不把 rows 或 total 放进去**：
   // load 自己 setRows/setTotal(新对象)——写者进自己的依赖就是「响应→新 rows→load 换身份→
   // effect 重跑→再请求」的无限回路（uiElements 步5d 实测：症状是整份测试文件挂死而不是
@@ -1453,13 +1459,34 @@ function DevicesWall() {
           {/* D47-b 步5e：墙画的就是服务端按 state 筛后的当前页，空墙只说明「当前条件下
               后端没给行」；旧「rows.length 还有行→怪筛选」那条归因腿随本地过滤一起退役
               （rows 本身就是筛后的）。归因只读已提交的 filter，没有第四把尺子。
-              空态用 StateView（不再是通用信封插画），文案逐字保留——测试按文案断言。 */}
-          <StateView testId="adb-device-empty" title={
+              空态用 StateView（不再是通用信封插画），文案逐字保留——测试按文案断言。
+          D427：套 EmptyState 挂上行动把手（裁定 A）——「还没有设备。点『添加设备』…」
+          此前是指路句配零把手，现在同一个 setAdding 处理器就长在空态上，那句随之
+          降为附注（裁定 A′），文案仍逐字未动。筛选无结果的「（换『全部』或换个筛看看）」
+          同理收到「清除筛选」钮上（裁定 C：清的是本页就地状态，不卡添加权限）；
+          回收站不是筛选（裁定 B），不塞 CTA。快捷搜索/高级条件命中而状态档仍「全部」时
+          补一句「当前筛选下没有设备」——这是原 ternary 没有的档，用全站统一口径家族，
+          不是改写既有句子。 */}
+          <EmptyState testId="adb-device-empty"
+            variant={!shownRecycled && emptyIsFiltered ? "filtered" : "first"}
+            title={
             shownRecycled ? "回收站是空的"
               : filter !== "全部" ? `「${filter}」这一档没有设备（换「全部」或换个筛看看）`
+              : emptyIsFiltered ? "当前筛选下没有设备"
               : canCreate ? "还没有设备。点「添加设备」输入 ip:port——添加会真的 adb connect 验证，连不上不入库并原样回显 adb 输出。"
                 : "还没有设备（你没有添加权限）。"
-          } />
+          }
+            primary={shownRecycled ? undefined : emptyIsFiltered ? (
+              <Button size="small" data-testid="adb-device-empty-clear"
+                onClick={() => { patchFilters({ filter: "全部" }); setAdvFilter(emptyFilter()); }}>
+                清除筛选
+              </Button>
+            ) : canCreate ? (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="adb-device-add-empty"
+                onClick={() => setAdding(true)}>
+                添加设备
+              </Button>
+            ) : undefined} />
           {/* D180：整条空态（含这段脚注）与回收模板同源——都读 shownRecycled。本渲染树里
               空态可见时 loading 已落且 loadError 已清空，两flag 事实上等值；选 shownRecycled
               是为了让「回收文案只认到货数据」这条不变式在本文件内可一眼审计。 */}

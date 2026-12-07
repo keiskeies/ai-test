@@ -15,9 +15,10 @@ import { useNavigate } from "react-router-dom";
 import { Alert, Button, Card, Col, Input, Modal, Row, Select, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
+import EmptyState from "../ui/EmptyState";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
-import { flatten, toModNode } from "../shared/moduleTree";
+import { flatten } from "../shared/moduleTree";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
@@ -33,6 +34,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
 import { uiApi, type UiCaseListRow } from "../api/ui";
+import type { components } from "../api/schema";
 import { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
@@ -46,6 +48,22 @@ type Row = UiCaseListRow;
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+
+// D423：toModNode（shared/moduleTree.ts，禁改文件）归一时只保留固定六字段，把
+// 后端 UiModuleNode 的 element_count / case_count 静默丢掉（schema.d.ts 里有这两个
+// 键、ui.ts 的 moduleTree 原样返回——字段到得了前端，断点在归一这一刀）。本页要在
+// 树上显示「纯用例数」徽标，所以在**页面侧**包一层把两个分项字段带过去，不动共用件
+// （共用件被 adbCases/files 等禁改页共用，动它就是扩大改动面）。
+// 必须整条递归自己走：toModNode 的返回值里子节点早已被它裁掉分项字段，浅拷外壳救不回子孙。
+type WireModuleNode = components["schemas"]["UiModuleNode"];
+function toModNodeKeep(n: WireModuleNode): ModNode {
+  return {
+    id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort,
+    status: n.status, count: n.count,
+    element_count: n.element_count, case_count: n.case_count,
+    children: n.children.map(toModNodeKeep),
+  };
+}
 
 // D213：列设置面板（正常视图六列）。回收站专属的「删除人/删除时间」不进面板——
 // 它们只在回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
@@ -141,6 +159,17 @@ function CasesList() {
   }, []);
   const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
 
+  // D427：空态口径的唯一谓词（裁定 A，与 runs.tsx / api.tsx 同形）——读**已提交**的筛选值。
+  // 三轴与 buildListQuery 逐条对齐：条件组（含快捷搜索的 filter.keyword）、模块、未分类；
+  // 回收站是视图轴不是筛选（裁定 B），不进谓词。模块/未分类只对正常视图取数生效，口径同
+  // buildListQuery:170-173 的注释——回收站列表根本不读这两轴，说「当前筛选下没有」就是说谎。
+  const isFiltered = !isFilterEmpty(advFilter) || (!inRecycled && (unfiled || moduleId !== null));
+  // D427：新建入口只留一个函数身份——工具栏钮与空态 CTA 共用同一个处理器、同一权限门，
+  // 免得两处各抄一遍 nav 拼串，日后左树口径变了空态那枚指错模块。
+  const openNewCase = (): void => {
+    nav("/ui/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""));
+  };
+
   // load 依赖 [pid, inRecycled, current, pageSize]，**绝不把 rows 放进去**：load 自己
   // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
   // 的无限回路（reports.tsx 步3b 刚为这个付过学费，fetch 桩深拷 + 挂载恰好一条请求的绊线
@@ -165,8 +194,8 @@ function CasesList() {
       // 树与列表同一把 Promise.all（元素页先例）：树失败时列表也别装作没事——
       // 两边共用同一个 loadError，ModuleTree 的「没取到」才有正确的话可说。
       const [t, r] = await Promise.all([uiApi.moduleTree(pid, true), uiApi.listCases(q)]);
-      setTree(t.tree.map(toModNode));
-      setRecycledTree(t.recycled.map(toModNode));
+      setTree(t.tree.map(toModNodeKeep));
+      setRecycledTree(t.recycled.map(toModNodeKeep));
       // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
       setRows(r.items);
       // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
@@ -420,11 +449,18 @@ function CasesList() {
               onChanged={() => void load()}
               canManage={canModDelete} canCreate={canModCreate}
               apiBase="/ui-modules" allLabel="全部用例" noun="用例"
-            totalCount={total}
-              // 徽标读 count = 该模块直属的「元素 + 用例」合计（module_services.py:100）——
-              // 本页只有用例，元素存在时徽标会比行数大。界面上不解释就是「计数坏了」。
-              countTip={"这个数字是这个模块下的未回收元素 + UI 用例合计（直属，不含子模块）。"
-                + "本页只列用例，所以模块里还有元素时徽标会比行数大。"}
+            // D423：徽标与「全部用例」行统一读 case_count（纯用例数）。此前根行读
+            // totalCount=列表 total（纯用例）、子行读 count（元素+用例合成）——业主实测
+            // 「全部用例 3、KBook 线上站 12」，同一棵树两把尺子；裁定「tooltip 解释不算修」。
+            // 换键后 totalCount 覆盖被 ModuleTree 跳过（树自算 Σcase_count + 未分类），
+            // 这里不再传 total：列表 total 还随模块筛选漂移，当根行数字用会重新制造不同口径。
+            // 树选中的过滤语义不动：module_id 仍是直属等值过滤（ownModuleIds 同口径），
+            // 与徽标「直属、不含子模块」这句话依旧严丝合缝。
+            countKey="case_count"
+              // 徽标读 case_count = 该模块直属的未回收 UI 用例数——与本页列表同一资产、
+              // 同一口径（旧文案解释的是合成数「元素 + UI 用例合计」，换键后那句话就是谎话）。
+              countTip={"这个数字是这个模块下的未回收 UI 用例数（直属，不含子模块）。"
+                + "与树上每一行、「全部用例」行同一个口径。"}
               // 树与列表同一把 Promise.all：失败时两边一起停，回收站视图才不会在
               // 「没取到」时画一句「回收站是空的」（元素页同款先例）。
               loadError={loadError}
@@ -459,7 +495,7 @@ function CasesList() {
             {canCreate && !inRecycled && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new"
                 // D305：左树选着某个模块点新建 → 新用例直接落在那（详情页读 ?module=）
-                onClick={() => nav("/ui/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
+                onClick={openNewCase}>
                 新建用例
               </Button>
             )}
@@ -537,10 +573,26 @@ function CasesList() {
           <StateView kind="error" title="用例列表没取到，以上方的加载失败提示为准"
             action={<Button size="small" onClick={() => void load()}>重试</Button>} />
         ) : (
-          <StateView
+          // D427：空态自己就是入口（裁定 A/E）——首次为空时 CTA 复用工具栏同一个 openNewCase
+          // 与同一权限门，指路句「点『新建用例』进命令编辑器」撤掉；无权限那句逐字保留；
+          // 回收站不是筛选（裁定 B），仍是 first 变体、不塞 CTA；筛选无结果给「清除筛选」
+          // （裁定 C：清的是本页就地状态，不卡新建权限）。
+          <EmptyState
+            variant={!shownRecycled && isFiltered ? "filtered" : "first"}
             title={shownRecycled ? "回收站是空的"
-              : canCreate ? "还没有 UI 用例，点「新建用例」进命令编辑器"
-                : "还没有 UI 用例（你没有新建权限）"} />
+              : isFiltered ? "当前筛选下没有 UI 用例"
+              : canCreate ? "还没有 UI 用例"
+                : "还没有 UI 用例（你没有新建权限）"}
+            primary={shownRecycled ? undefined : isFiltered ? (
+              <Button size="small" data-testid="ui-case-empty-clear"
+                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false }); }}>
+                清除筛选
+              </Button>
+            ) : canCreate ? (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-case-new-empty" onClick={openNewCase}>
+                新建用例
+              </Button>
+            ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
           { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (

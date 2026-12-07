@@ -85,18 +85,29 @@ function attrText(attrs: string, name: string): string | null {
   return null;
 }
 
-/** 扫出全部 `<EmptyState` 开标签。逐字符走（而非正则）是为了正确处理属性里的 `>`
- *  与引号，并让剥掉的注释不产生幻影站点。 */
+/** 扫出全部 `<EmptyState` / `<StateView` 开标签（D427：门此前只认 `<EmptyState`，
+ *  而 `EmptyState` 只是 `StateView` 的皮——直接手写 `<StateView` 的站点整批在门外面，
+ *  `pages/uiCases.tsx` 的教科书违规就是这么漏网的）。逐字符走（而非正则）是为了正确处理
+ *  属性里的 `>` 与引号，并让剥掉的注释不产生幻影站点。
+ *  两种组件的属性词汇不同：变体在 EmptyState 叫 `variant`、在 StateView 叫 `kind`；
+ *  把手在 EmptyState 是 primary/secondary/children、在 StateView 只有 `action`
+ *  （StateView 不渲染 children，塞进去的孩子节点根本画不出来，不算把手）。 */
 function sites(src: string, file: string): Site[] {
   const out: Site[] = [];
   let i = 0;
   for (;;) {
-    const at = src.indexOf("<EmptyState", i);
+    let at = -1;
+    let tag = "";
+    for (const t of ["<EmptyState", "<StateView"]) {
+      const p = src.indexOf(t, i);
+      if (p >= 0 && (at < 0 || p < at)) { at = p; tag = t; }
+    }
     if (at < 0) return out;
+    const name = tag === "<EmptyState" ? "EmptyState" : "StateView";
     let depth = 0;
     let end = -1;
     let quote: string | null = null;
-    for (let j = at + "<EmptyState".length; j < src.length; j += 1) {
+    for (let j = at + tag.length; j < src.length; j += 1) {
       const c = src[j];
       if (quote) {
         if (c === quote) quote = null;
@@ -109,26 +120,34 @@ function sites(src: string, file: string): Site[] {
     }
     if (end < 0) return out;
     const attrs = src.slice(at, end);
-    // children 也算把手：`EmptyState` 把 children 渲染进**同一个** `.tp-empty-actions`
-    // 槽（`ui/EmptyState.tsx:37-45`：`primary || secondary || extra` 才出动作区，extra 就是
-    // children）。只认 `primary=` 的门会把 `<EmptyState …><Button>新建项目</Button></EmptyState>`
-    // 判成「无把手」——那是把已经能点的站当欠账催，只会逼人为了过门把 children 改名成
-    // primary（纯化妆改动）。判据是「开标签非自闭合 + 闭合标签前有非空白内容」。
+    // children 也算把手（仅 EmptyState）：`EmptyState` 把 children 渲染进**同一个**
+    // `.tp-empty-actions` 槽（`ui/EmptyState.tsx:37-45`：`primary || secondary || extra` 才出
+    // 动作区，extra 就是 children）。只认 `primary=` 的门会把
+    // `<EmptyState …><Button>新建项目</Button></EmptyState>` 判成「无把手」——那是把已经能点
+    // 的站当欠账催，只会逼人为了过门把 children 改名成 primary（纯化妆改动）。
+    // 判据是「开标签非自闭合 + 闭合标签前有非空白内容」。
     const selfClosing = src[end - 1] === "/";
     let hasChildren = false;
-    if (!selfClosing) {
+    if (!selfClosing && name === "EmptyState") {
       const close = src.indexOf("</EmptyState>", end + 1);
       hasChildren = close > 0 && src.slice(end + 1, close).trim() !== "";
     }
-    out.push({
-      file,
-      line: src.slice(0, at).split("\n").length,
-      variant: attrText(attrs, "variant"),
-      hasPrimary: /(^|\s)primary=/.test(attrs),
-      hasSecondary: /(^|\s)secondary=/.test(attrs),
-      hasChildren,
-      words: [attrText(attrs, "title") ?? "", attrText(attrs, "desc") ?? ""].join(" ⧉ "),
-    });
+    // `ui/EmptyState.tsx` 里那个 `<StateView` 是**包装器自己的渲染**，不是产品站点——
+    // 算进去会把一个组件重复计成两个。
+    const isWrapperInternal = name === "StateView" && file.endsWith("ui/EmptyState.tsx");
+    if (!isWrapperInternal) {
+      out.push({
+        file,
+        line: src.slice(0, at).split("\n").length,
+        variant: attrText(attrs, name === "StateView" ? "kind" : "variant"),
+        hasPrimary: name === "StateView"
+          ? /(^|\s)action=/.test(attrs)
+          : /(^|\s)primary=/.test(attrs),
+        hasSecondary: name === "StateView" ? false : /(^|\s)secondary=/.test(attrs),
+        hasChildren,
+        words: [attrText(attrs, "title") ?? "", attrText(attrs, "desc") ?? ""].join(" ⧉ "),
+      });
+    }
     i = end + 1;
   }
 }
@@ -147,7 +166,9 @@ function pointerTargets(words: string): string[] {
   return hits;
 }
 
-/** 变体是否可能是 `first` / `filtered`（＝该有把手）。缺省 variant＝默认 `"first"`。
+/** 变体是否可能是 `first` / `filtered`（＝该有把手）。缺省 variant＝默认 `"first"`；
+ *  StateView 的 `kind="empty"`（它的默认值）与 `first` 同义，一并算「该有把手」，
+ *  `error`/`locked` 不算（裁定 L：错误态的「点右上角『刷新』」是真门，不该被扫）。
  *
  *  **这里匹配的是裸词，不是带引号的串**：`variant` 存的是 `attrText` 的产物，而 `attrText`
  *  对 `variant="filtered"` 返回的是剥掉引号的 `filtered`，对 `{a ? "error" : "filtered"}`
@@ -158,14 +179,18 @@ function pointerTargets(words: string): string[] {
  *  ——绕过扫描器喂字符串的对照只能证明 helper 没写错，证明不了整条管道通。
  *  `\b` 的边界要紧：`"first_run"` 里不能算命中 first（下划线是词字符，所以不算）。 */
 function needsCta(variant: string | null): boolean {
-  if (variant === null) return true; // 组件默认 first
-  return /\b(?:first|filtered)\b/.test(variant);
+  if (variant === null) return true; // 组件默认 first（StateView 默认 empty，同义）
+  return /\b(?:first|filtered|empty)\b/.test(variant);
 }
 
 /** 规则 A′ 具名豁免（**每条都要写为什么不是缺陷**）：
  *  - `pages/publicCases.tsx`：裁定 M——用例库详情抽屉里的子表，「加入库」按钮就在同一个
- *    抽屉头部、无条件渲染。子表里再放一枚是把同一个动作画两遍。 */
-const POINTER_ALLOW = new Set(["pages/publicCases.tsx"]);
+ *    抽屉头部、无条件渲染。子表里再放一枚是把同一个动作画两遍。
+ *  - `agent/PilotPanel.tsx`：D427 分诊——「选择项目并点『开始新会话』」的入口常驻同窗
+ *    （PilotDock 标题栏 bench-start，无条件渲染、未选项目时置灰），就地再挂一枚是第二扇
+ *    门；且该标题被 pilot.test.tsx 与 e2e/pilotDraft.spec.mjs 逐字冻结，加动作还会造出
+ *    两个「开始新会话」文本锚点。理由全文在该站源码的 D427 注释里。 */
+const POINTER_ALLOW = new Set(["pages/publicCases.tsx", "agent/PilotPanel.tsx"]);
 
 /** 规则 B 棘轮基线：`first`/`filtered` 且无 primary 的空态总数。
  *  **32 是这条门自己报出来的实测数**（我先前凭印象写 38，被下面那条「账还清了」的腿当场
@@ -194,8 +219,25 @@ const POINTER_ALLOW = new Set(["pages/publicCases.tsx"]);
  *  同动作已在同列常驻钮上）、只读窗口摘要（workbenchPanels、analysis——窗口来自后端
  *  `window.days`，前端就地换不掉，挂钮是假把手）、说明条而非空容器（PropsPanel 未选中步骤）、
  *  常驻草稿行/同抽屉钮（NotifySubscriptionTab、OrgGroupDrawer、OrgTab 两站）。
- *  逐站理由写在各站源码的 D417 注释里，不搬进这里（搬过来就会过期，源码不会）。 */
-const NO_PRIMARY_BASELINE = 42;
+ *  逐站理由写在各站源码的 D417 注释里，不搬进这里（搬过来就会过期，源码不会）。
+ *
+ *  **42 → 46（D427：`sites()` 学会扫 `<StateView` 后的一次性重测，实测值取自门自己的打印）**。
+ *  扫描面扩大让 21 处从未进账的裸 StateView 站点现形（现形不是新缺陷：它们从来没挂过把手，
+ *  只是尺子此前只认 `<EmptyState`）。分诊结果：
+ *  ① 13 处是真空档，当场还掉——adbDevices 空墙（EmptyState + 清除筛选/添加设备，同处理器
+ *     同权限门）、adbDiscover 四档（共用页头 load）、adbPlatform 首屏（同页头 load）、
+ *     modelConfig 供应商两档（同 provider-add 的 setPicking，canCreate 门）、ModelTab 两档
+ *     （清除搜索 / 登记模型同 model-create-btn）、RolesTab、UsersTab、AuditTab 筛选腿
+ *     （清除筛选，裁定 C 不卡权限）。
+ *  ② 4 处是分类错误而非缺把手：auditLogs / platformUsers / settings / modelConfig 的权限门
+ *     整页空态补 kind="locked"——StateView 头注里 locked 就是为这写的（锁形、不暗示重试），
+ *     此前漏标 kind 落成默认 empty 才被误计入账。
+ *  ③ 4 处正当无把手，留在账上：PilotPanel 未武装屏与空流屏（入口常驻同窗：标题栏
+ *     bench-start / 下方输入区；标题被单测与 e2e 逐字冻结）、publicCases 抽屉「库详情加载
+ *     中」占位（是加载中，不是空数据）、AuditTab「这段时间没有写操作」（全局普查句，
+ *     审计由写操作被动产生，本页根本没有新建入口）。四处各自源码里有 D427 豁免注释。
+ *  构成：46 = 42 处旧 EmptyState 存量（类别见上一段）+ 上面 ③ 的 4 处 StateView。 */
+const NO_PRIMARY_BASELINE = 46;
 
 // ── 尺子自己的阳性对照 ────────────────────────────────────────────────
 // 「扫到 0 处违规」在植入正对照打红之前只是对尺子的信仰（台账 §113~§123 反复栽的地方）。
@@ -228,6 +270,24 @@ const G = () => (
     <Button type="primary">新建项目</Button>
   </EmptyState>
 );
+// H/I/J/K 是 D427 补的 StateView 形状对照——门此前只认 EmptyState 标签，手写 StateView
+// 标签的站点全在门外（uiCases.tsx 的教科书违规就是这么漏网的）。逐条钉：
+//  H：StateView 缺省 kind（＝empty＝first 同义）+ 指路 + 无 action ⇒ 必须进违规集。
+//  I：kind="error" + 「点右上角『刷新』」不扫（裁定 L 同款）——新扫描不许把错误态卷进来。
+//  J：把手 prop 在 StateView 叫 **action** 不叫 primary——只认 primary= 会把它误判成欠账。
+//  K：kind="filtered" 字面量 + 指路 + 无 action ⇒ 进违规集。
+const H = () => (
+  <StateView title="还没有 UI 用例，点「新建用例」进编辑器" />
+);
+const I = () => (
+  <StateView kind="error" title="列表没取到——点右上角「刷新」重试" />
+);
+const J = () => (
+  <StateView kind="empty" title="还没有设备，点「添加设备」输入地址" action={<Button>添加设备</Button>} />
+);
+const K = () => (
+  <StateView kind="filtered" title="当前筛选下没有会话，点「清除筛选」换个条件" />
+);
 `;
 
 describe("D417 空态契约门的尺子（阳性对照）", () => {
@@ -250,9 +310,17 @@ describe("D417 空态契约门的尺子（阳性对照）", () => {
     expect(needsCta(byLine.get(9)!.variant)).toBe(false); // C：error
     expect(needsCta(byLine.get(12)!.variant)).toBe(false); // D：locked
     expect(byLine.get(22)!.variant).toBe("filtered"); // 钉住「扫描器给的是剥引号后的裸词」
+    // StateView 的 kind 词汇表（D427）：kind 住在 variant 字段里，empty＝first 同义要把手，
+    // error/locked 不要（裁定 L）。H 缺省 kind → null → 要把手。
+    expect(byLine.get(36)!.variant).toBeNull();
+    expect(needsCta(byLine.get(36)!.variant)).toBe(true);
+    expect(byLine.get(42)!.variant).toBe("empty");
+    expect(needsCta(byLine.get(42)!.variant)).toBe(true);
+    expect(needsCta(byLine.get(39)!.variant)).toBe(false); // I：StateView error
+    expect(byLine.get(45)!.variant).toBe("filtered"); // K：StateView filtered
   });
 
-  it("把手的三条渲染路径都认得（primary / secondary / children）", () => {
+  it("把手的三条渲染路径都认得（primary / secondary / children / StateView 的 action）", () => {
     const got = sites(stripComments(RULER_FIXTURE), "fixture.tsx");
     const byLine = new Map(got.map((s) => [s.line, s]));
     expect(byLine.get(15)!.hasPrimary).toBe(true); // E
@@ -260,20 +328,29 @@ describe("D417 空态契约门的尺子（阳性对照）", () => {
     expect(hasAction(byLine.get(25)!)).toBe(true);
     expect(hasAction(byLine.get(3)!)).toBe(false); // A：真没把手
     expect(hasAction(byLine.get(22)!)).toBe(false); // F：真没把手
+    // StateView：`action=` 就是把手（组件只有这一条动作渲染路径；children 它根本不画，不算）。
+    expect(byLine.get(42)!.hasPrimary).toBe(true); // J：action= 记进 hasPrimary
+    expect(hasAction(byLine.get(42)!)).toBe(true);
+    expect(hasAction(byLine.get(36)!)).toBe(false); // H：真没把手
+    expect(hasAction(byLine.get(45)!)).toBe(false); // K：真没把手
   });
 
-  it("夹具上数得出 7 个空态；指路只算「该有把手却没有」的那三个", () => {
+  it("夹具上数得出 11 个空态；指路只算「该有把手却没有」的那五个", () => {
     const got = sites(stripComments(RULER_FIXTURE), "fixture.tsx");
-    expect(got).toHaveLength(7);
+    expect(got).toHaveLength(11);
     const violating = got.filter((s) => needsCta(s.variant) && !hasAction(s)
       && pointerTargets(s.words).length > 0).map((s) => s.line);
     // C（error + 「点右上角「刷新」重试」）不在里面——那枚刷新是真门（裁定 L）。
     // 少了 needsCta 这一层，本门就会把错误态的正常指引判成违规，这条断言钉的就是这个。
     // F 在里面：字面量 filtered + 一句「切到『模块搜索』」的指路话、且没把手。
+    // H/K 在里面：StateView 形状的同款违规——新扫描若不认 `<StateView` 这条断言就红。
+    // J 不在：同样带指路话，但它有 action= 把手（A′：有把手的指路是附注）。
+    // I 不在：StateView 的 error（裁定 L 对两个组件同判）。
 //    （动词必须是 POINTER_RE 认的那五个之一——第一版我写成「清掉左侧『模块搜索』」，
 //     句式不匹配于是 F 不进违规集，**这条对照当场没立起来**；动词表见 POINTER_RE 注释。）
-    expect(violating).toEqual([3, 6, 22]);
-    expect(got.filter((s) => needsCta(s.variant) && !hasAction(s)).map((s) => s.line)).toEqual([3, 6, 22]);
+    expect(violating).toEqual([3, 6, 22, 36, 45]);
+    // 无把手全集与违规集同列表：I（StateView error）被 needsCta 挡在门外，J 有 action= 把手。
+    expect(got.filter((s) => needsCta(s.variant) && !hasAction(s)).map((s) => s.line)).toEqual([3, 6, 22, 36, 45]);
     // 「有把手 + 附注指路」是本仓最好的写法，A′ 不许咬它。
     expect(hasAction(got[4])).toBe(true);
   });
@@ -281,7 +358,8 @@ describe("D417 空态契约门的尺子（阳性对照）", () => {
 
   it("扫描器认得出 primary 的正方向（只认 false 的门等于没门）", () => {
     const got = sites(stripComments(RULER_FIXTURE), "fixture.tsx");
-    expect(got.filter((s) => s.hasPrimary)).toHaveLength(1);
+    // E 走 primary=、J 走 action=（StateView 的把手词汇），两条路都要被认成「有把手」。
+    expect(got.filter((s) => s.hasPrimary)).toHaveLength(2);
   });
 });
 

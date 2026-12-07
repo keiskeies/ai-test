@@ -230,7 +230,14 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
           // catch 里 setItems([])，500 与「平台真没用户」在这一格长得一模一样。
           ? <StateView compact kind="error" title="用户列表没取到，以上方的加载失败提示为准"
               action={<Button size="small" onClick={refresh} loading={loading}>重试</Button>} />
-          : <StateView compact title="还没有用户" /> }}
+          : <StateView compact title="还没有用户"
+              // D427：本页无筛选轴，空就是首屏为空——挂工具栏同一枚 user-create 的同一个
+              // 处理器、同一 canCreate 门（裁定 A；按钮文案与工具栏一致，无第二扇门）。
+              // 标题逐字未动（UsersTab.test 按「还没有用户」断言）。
+              action={canCreate ? (
+                <Button size="small" type="primary" icon={<PlusOutlined />}
+                  onClick={() => { setOpen(true); form.resetFields(); }}>新建用户</Button>
+              ) : undefined} /> }}
         cardFooter={(cursor ? (
           // 「加载更多」住进卡底（同列表页脚注口径：卡有边有角，控件不该散在卡外的页面底色上）。
           <div className="tp-cardfoot--center">

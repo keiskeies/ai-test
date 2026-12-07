@@ -14,7 +14,8 @@ function UsersWorkbench() {
   if (!canRead) {
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
-        <StateView title="没有用户管理权限" desc="平台用户管理只对系统管理员开放；需要开通请联系平台管理员。" />
+        {/* D427：同 auditLogs——权限门该画 locked（锁），不是默认 empty（信封）。文案逐字未动。 */}
+        <StateView kind="locked" title="没有用户管理权限" desc="平台用户管理只对系统管理员开放；需要开通请联系平台管理员。" />
       </div>
     );
   }

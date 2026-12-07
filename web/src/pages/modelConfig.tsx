@@ -9,9 +9,7 @@
 //   · 预设只是**默认值**，落库前都能改；「恢复默认模型」只补缺，不覆盖已改过的行；
 //   · 模型行草稿带 id 的是原地更新，不带 id 的是新增，保存时整表提交（后端做新增/改/删）。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Button, Checkbox, Divider, Empty, Input, InputNumber, Popconfirm, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Button, Checkbox, Divider, Input, InputNumber, Popconfirm, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import {
   ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, MenuOutlined, PlusOutlined,
   ReloadOutlined, RightOutlined, SearchOutlined,
@@ -396,7 +394,16 @@ function ProviderEditor({ draft, setDraft, kind, onSaved, onCancel, canManage }:
 
       <div className="tp-model-list">
         {rows.length === 0 && (
-          <EmptyState compact title={"还没有" + KIND_LABEL[kind] + "模型：加一行，或用「获取可用模型」从网关拉"} />
+          // D417：「：加一行，或用「获取可用模型」从网关拉」是指路句——那个「加一行」
+          // 就是正下方常驻的 provider-add-model（同一个 setRows 处理器），空态不该拿
+          // 一句话指着它让人自己找。口径句只留事实，主行动直接挂同一个钮（同一个
+          // 处理函数，不是第二扇门）；「获取可用模型」仍在其上方的目录头，不搬。
+          <EmptyState compact title={"还没有" + KIND_LABEL[kind] + "模型"}
+            primary={(
+              <Button size="small" type="primary" icon={<PlusOutlined />}
+                data-testid="provider-add-model-empty"
+                onClick={() => setRows([...rows, emptyModel(kind)])}>添加模型</Button>
+            )} />
         )}
         {rows.map((m, i) => (
           <ModelRow key={m.id ?? "new-" + i} m={m} kind={kind}
@@ -475,7 +482,16 @@ function PresetPicker({ open, onPick, onClose }: {
             </div>
           </div>
         ))}
-        {!groups.length && <EmptyState compact variant="filtered" title="没有匹配的厂商，用「OpenAI 兼容（自定义）」自己填" />}
+        {!groups.length && (
+          // D417：筛不到厂商时的「用『OpenAI 兼容（自定义）』自己填」指着的正是那个
+          // 被搜索词筛出清单的预设钮——主行动直接就是它本尊：点它走和点预设卡完全
+          // 相同的 onPick("custom")（startCreate → findPreset("custom")），不是第二扇门。
+          <EmptyState compact variant="filtered" title="没有匹配的厂商"
+            primary={(
+              <Button size="small" type="primary" data-testid="preset-pick-custom"
+                onClick={() => onPick("custom")}>OpenAI 兼容（自定义）</Button>
+            )} />
+        )}
       </ScrollArea>
     </ModalShell>
   );
@@ -568,12 +584,22 @@ function Workbench({ canManage, canCreate, canDelete }: {
       <div className="tp-prov-list">
         {failed && <StateView kind="error" title="供应商列表没取到" desc="可能是网络或后端故障，点右上「刷新」重试。" />}
         {!failed && !loading && visible.length === 0 && !draft && (
+          // D427：两句 desc 里的「点『添加供应商』」原是指路句——入口就是工具栏同一枚
+          // provider-add（同一个 setPicking 处理器），空态直接挂同一个钮（裁定 A）；
+          // 权限门外不摆假把手，按钮与工具栏同用 canCreate 门。desc 口径句逐字未动，
+          // 指路句自此是附注（裁定 A′）。error 那句「点右上『刷新』重试」按裁定 L 不扫。
           providers.length === 0
             ? <StateView title="还没有供应商"
-                desc="点「添加供应商」从预设里挑一家（DeepSeek / 通义千问 / OpenAI / Ollama…），填上密钥即可。" />
+                desc="点「添加供应商」从预设里挑一家（DeepSeek / 通义千问 / OpenAI / Ollama…），填上密钥即可。"
+                action={canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => setPicking(true)}>添加供应商</Button>
+                ) : undefined} />
             : <StateView title={"还没有" + KIND_LABEL[kind] + "模型的供应商"}
                 desc={"每个类型只展示名下有" + KIND_LABEL[kind] + "模型的供应商。点「添加供应商」新建一家，预设里的"
-                  + KIND_LABEL[kind] + "模型会一起带入。"} />
+                  + KIND_LABEL[kind] + "模型会一起带入。"}
+                action={canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => setPicking(true)}>添加供应商</Button>
+                ) : undefined} />
         )}
         {visible.map((p) => {
           const editing = draft?.id === p.id;
@@ -647,7 +673,8 @@ function ModelConfigBody() {
   if (!(isSysAdmin && can(perms, "model:cfg:read"))) {
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
-        <StateView title="没有模型治理权限"
+        {/* D427：同 auditLogs——权限门该画 locked（锁），不是默认 empty（信封）。文案逐字未动。 */}
+        <StateView kind="locked" title="没有模型治理权限"
           desc="模型配置只对平台管理员开放；需要开通请联系平台管理员。" />
       </div>
     );

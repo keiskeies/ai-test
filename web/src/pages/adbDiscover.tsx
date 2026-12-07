@@ -160,21 +160,28 @@ export default function DiscoverPanel({ projectId, canCreate }: { projectId: str
   );
 
   // 空态三档：判据只有「两条路是否都可信」。可信才配说「没有发现到设备」。
+  // D427：四档全部挂 action，共用页头同一枚「发现设备」的同一个处理器（load(includeMdns)）——
+  // 空态自己就是入口，不是拿一句话指着页头让人自己找（裁定 A）。desc 里的指路句自此是
+  // 附注而非唯一指引（裁定 A′），口径句一字未动。
+  const rediscover = (
+    <Button type="primary" icon={<SearchOutlined />} loading={loading}
+      onClick={() => void load(includeMdns)}>发现设备</Button>
+  );
   const emptyView = () => {
-    if (!data) return <StateView kind="empty" title="还没有发现结果" desc="点「发现设备」才起 adb 子进程，进页不自动探测。" testId="adb-discover-empty" />;
+    if (!data) return <StateView kind="empty" title="还没有发现结果" desc="点「发现设备」才起 adb 子进程，进页不自动探测。" action={rediscover} testId="adb-discover-empty" />;
     if (!data.enumeration_ok) {
       return <StateView kind="filtered" title="这条路没探通，不能断定没有设备"
         desc={data.enumeration_error || "枚举子进程失败了，先看上面的错误原话，或直接回上方「重新自检」。"}
-        testId="adb-discover-empty" />;
+        action={rediscover} testId="adb-discover-empty" />;
     }
     if (data.mdns_ok !== true) {
       return <StateView kind="filtered" title="枚举路没枚举到设备；mDNS 那条路没探通，无线的设备看不见"
         desc={data.mdns_error || (data.mdns_probed ? "mDNS 探活不可用或超时。" : "本次关掉了 mDNS。")}
-        testId="adb-discover-empty" />;
+        action={rediscover} testId="adb-discover-empty" />;
     }
     return <StateView kind="empty" title="这台执行机没有发现到设备"
       desc="两路都健康：枚举与 mDNS 都没返回任何设备。插上线或开设备端无线调试后再点一次。"
-      testId="adb-discover-empty" />;
+      action={rediscover} testId="adb-discover-empty" />;
   };
 
   return (

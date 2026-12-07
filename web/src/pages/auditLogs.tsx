@@ -14,7 +14,9 @@ function AuditWorkbench() {
   if (!canRead) {
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
-        <StateView title="没有审计日志权限" desc="审计日志只对系统管理员开放；需要开通请联系平台管理员。" />
+        {/* D427：权限门整页空态就是 StateView 头注里的 locked 语义（锁形图标、不暗示重试），
+            此前漏标 kind 落成 empty 图标——诚实分类，不是新口径。文案逐字未动。 */}
+        <StateView kind="locked" title="没有审计日志权限" desc="审计日志只对系统管理员开放；需要开通请联系平台管理员。" />
       </div>
     );
   }

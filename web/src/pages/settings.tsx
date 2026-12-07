@@ -145,7 +145,8 @@ function PlatformToolPanel({ kind }: { kind: "mcp" | "skills" }) {
     // 不给一个点了就 403 的界面：直访深链时如实说明，不给假按钮。
     return (
       <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
-        <StateView title={kind === "mcp" ? "没有 MCP 治理权限" : "没有 Skills 治理权限"}
+        {/* D427：同 auditLogs——权限门该画 locked（锁），不是默认 empty（信封）。文案逐字未动。 */}
+        <StateView kind="locked" title={kind === "mcp" ? "没有 MCP 治理权限" : "没有 Skills 治理权限"}
           desc="这一页只对平台管理员开放；需要开通请联系平台管理员。" />
       </div>
     );
