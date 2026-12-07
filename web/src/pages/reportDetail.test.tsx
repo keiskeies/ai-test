@@ -32,6 +32,9 @@ vi.mock("../components/CodeEditor", () => ({
 
 import ReportDetailPage from "./reportDetail";
 import type { ReportDetail } from "../api/report";
+import {
+  FAILURE_KIND_LABELS, FAILURE_UNKNOWN_LABEL, failureKindSuggestion,
+} from "../shared/failureVocab";
 import { useAuth } from "../auth/store";
 import { resetPilot, usePilot } from "../agent/store";
 import { useSceneStore } from "../scene/store";
@@ -70,6 +73,19 @@ const STEP_DETAIL = {
     error: "断言失败：期望 200，实际 500" },
 };
 
+// D422 §4.8.3 的 flaky 推断桩（字段逐字对齐后端 FlakyOut）。两档都是真形状：
+// suspect=false 是「样本够但没既过又败」的常见档，suspect=true 才出徽标。
+const FLAKY_NOT_SUSPECT = {
+  run_id: "r1", subject_type: "scenario", subject_id: "s1", suspect: false, label: null,
+  samples: 5, passes: 5, fails: 0, inconclusive: 0, window: 10, min_samples: 4,
+};
+const FLAKY_SUSPECT = {
+  run_id: "r1", subject_type: "scenario", subject_id: "s1", suspect: true, label: "疑似不稳定",
+  samples: 5, passes: 2, fails: 3, inconclusive: 0, window: 10, min_samples: 4,
+};
+/** mockBackend 的 flaky 档：给对象 = 200 回它；给 "fail" = 404（拉不到的真实形状）。 */
+const FLAKY_404 = "fail";
+
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 /** 报告可换 + 按 step_key 换步骤详情载荷（缺省回落 STEP_DETAIL）的 fetch 桩。 */
@@ -80,7 +96,10 @@ function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string
     rerun_of: "r1", status: "failed", not_rerun_skipped: 0,
     runs: [{ step_key: "post", run_id: "n1", status: "passed", message: null },
       { step_key: "login", run_id: "n2", status: "failed", message: null }],
-  }) {
+  },
+  // D422 §4.8.3：flaky 推断的默认档 = 「样本够但没既过又败」。桩必须答这一句，
+  // 否则页面上那个一次性拉取的 catch 之外还会多一条「未 mock 的请求」炸腿。
+  flaky: unknown | typeof FLAKY_404 = FLAKY_NOT_SUSPECT) {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -94,6 +113,13 @@ function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string
       return resp(stepOverrides[key] ?? STEP_DETAIL);
     }
     if (url.startsWith("/api/v1/reports/r1?") && method === "GET") return resp(report);
+    if (url.startsWith("/api/v1/runs/r1/flaky?") && method === "GET") {
+      if (flaky === FLAKY_404) {
+        return { ok: false, status: 404,
+          json: async () => ({ code: "not_found", message: "运行不存在" }) } as unknown as Response;
+      }
+      return resp(flaky);
+    }
     // endsWith 而不是 includes：api 层把路径写成 `/rerun-failed-all` 时 includes 照样为真，
     // 桩还会照样回 200 —— FE1 那条变异因此是假绿（§130 复盘）。前缀相同的近似路径必须落到
     // 最后的 throw，让「前端与后端端点脱钩」在测试里现形。
@@ -149,6 +175,9 @@ function mockArtifactBackend(mode: ArtifactMode = { kind: "ok" },
       ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
     if (url.includes("/reports/r1/steps?")) return resp(STEP_DETAIL);
     if (url.startsWith("/api/v1/reports/r1?")) return resp(report);
+    // 制品腿的桩也要答 flaky 那一句：不然这个 GET 会被 push 进 calls 再抛
+    // 「未 mock」（错误被 catch 吞掉，但 :924 那条「重试只发一条请求」的分母被污染）。
+    if (url.startsWith("/api/v1/runs/r1/flaky?")) return resp(FLAKY_NOT_SUSPECT);
     throw new Error("未 mock 的请求: GET " + url);
   }) as unknown as typeof fetch;
 }
@@ -175,6 +204,17 @@ function renderPage() {
       </Routes>
     </MemoryRouter>,
   );
+}
+
+/** 可见 Tooltip 的文本（reports.test.tsx:148 同款分工）。D421 起 disabled 钮被包在
+ *  span 壳里（antd 5.29.3 不给 disabled 子件自动包可悬停壳），悬停要打在 span 上。 */
+const visibleTips = () => Array.from(
+  document.querySelectorAll(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner"),
+).map((n) => n.textContent).join("|");
+
+function hoverTip(target: Element) {
+  fireEvent.mouseOver(target);
+  fireEvent.mouseEnter(target);
 }
 
 // ── 通过率环：概览卡**外壳**里确实存着第二份副本 ────────────────────────────
@@ -279,7 +319,7 @@ describe("reportDetail 权限门（重跑 = scenario:run 写端点）", () => {
     expect(screen.queryByTestId("report-rerun")).toBeNull();
   });
 
-  it("可重跑口径不放宽：选中通过步 → 钮仍在（有权限）但 disabled，交给 Tooltip 说原因", async () => {
+  it("可重跑口径不放宽：选中通过步 → 钮仍在（有权限）但 disabled，Tooltip 说出原因", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("report-rerun")).not.toBeNull());
@@ -289,6 +329,51 @@ describe("reportDetail 权限门（重跑 = scenario:run 写端点）", () => {
     fireEvent.click(loginRow);
     const btn = screen.getByTestId("report-rerun");
     await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(true));
+    // D421 缺陷 1：disabled 必须「说得出为什么」。disabled 的 <button> 不吃 mouseEnter
+    // （antd 5.29.3 不自动包可悬停壳），Tooltip 挂在包上去的 span 壳上——悬 span 才弹得出。
+    hoverTip(btn.parentElement!);
+    await waitFor(() => expect(visibleTips()).toContain("选中失败/错误步骤后可重跑"));
+  });
+
+  // D421 缺陷 1 的病根：100% 通过的报告以前也顶着「选中失败/错误步骤后可重跑」，
+  // 像「你选错了步」，其实整篇根本没有可重跑的料。裁定：disable + 说清，不隐藏。
+  it("全部通过的报告：钮仍在（入口不藏）但 disabled，Tooltip 说「本条报告全部通过」专属句", async () => {
+    mockBackend({
+      ...REPORT, status: "passed", error: null, pass_rate: 1,
+      stats: { total: 2, pass: 2, fail: 0, skip: 0, error: 0 },
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+      summary_graph: { version: 1, nodes: [
+        { key: "login", kind: "http_direct", name: "登录", config: {}, children: [], result: { status: "pass" } },
+        { key: "post", kind: "http_direct", name: "下单", config: {}, children: [], result: { status: "pass" } }] },
+    } as unknown as ReportDetail);
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun");
+    // 未选中任何步（全 pass 不触发自动选中）也照钉：禁而不说就是假门
+    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    hoverTip(btn.parentElement!);
+    await waitFor(() => expect(visibleTips()).toContain("本条报告全部通过，没有可重跑的失败步骤"));
+    // 逐字句不许被泛化句替换（两句都弹出来也不行：说明分流判据没接上）
+    expect(visibleTips()).not.toContain("选中失败/错误步骤后可重跑");
+    // 选中通过步后仍是专属句（口径跟报告走，不跟「选了谁」较劲）
+    fireEvent.click(screen.getAllByTestId("report-step-row")
+      .find((r) => r.getAttribute("data-key") === "post")!);
+    expect((screen.getByTestId("report-rerun") as HTMLButtonElement).disabled).toBe(true);
+    // 展开中的 Tooltip 会随 mouseLeave 收起：重新悬一次拿最新文案
+    hoverTip(screen.getByTestId("report-rerun").parentElement!);
+    await waitFor(() => expect(visibleTips()).toContain("本条报告全部通过，没有可重跑的失败步骤"));
+  });
+
+  it("queued/running 的运行不冒充「全部通过」：落泛化句（替没发生的事打包票就是撒谎）", async () => {
+    mockBackend({
+      ...REPORT, status: "queued", error: null,
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+    } as unknown as ReportDetail);
+    renderPage();
+    const btn = await screen.findByTestId("report-rerun");
+    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    hoverTip(btn.parentElement!);
+    await waitFor(() => expect(visibleTips()).toContain("选中失败/错误步骤后可重跑"));
+    expect(visibleTips()).not.toContain("全部通过");
   });
 });
 
@@ -643,6 +728,80 @@ describe("报告详情 Pilot 出口的失败态门（D143）", () => {
   });
 });
 
+// ── D422 §4.8.3 + D425 §2：报告页作为归因/flaky 读模型的消费端 ──────────────
+// 这三件事只有在本页才钉得住（纯函数面由 agent/runPilotContext.test.ts 钉，
+// 词表镜像由 shared/failureVocab.test.ts 钉，这里不重复一份）：
+// ① flaky 徽标的渲染门（只在 suspect=true 出现——画「稳定」就是把证据不足演成结论）；
+// ② 详情投影的 failure_kind 真的走进了草稿（后端 ReportGetOut 同批补的字段，
+//    缺它就是列表一套口径、详情另一套口径）；
+// ③ 草稿的**称呼**仍是报告页那三句冻结口径（首句/报告对象/报告 ID）——
+//    字段段与 runs.tsx 共用一份实现之后，最容易偷偷漂移的就是这个。
+describe("报告详情的 flaky 徽标与 Pilot 草稿归因段（D422 §4.8.3 / D425 §2）", () => {
+  it("suspect=true：徽标在场，文案用响应自带的 label 与样本数", async () => {
+    mockBackend(REPORT, {}, undefined, FLAKY_SUSPECT);
+    renderPage();
+    const badge = await screen.findByTestId("report-flaky-badge");
+    expect(badge.textContent).toContain("疑似不稳定");
+    expect(badge.textContent).toContain("近 5 次里 通过 2 / 失败 3");
+  });
+
+  it("suspect=false：徽标压根不在——样本够但没既过又败，不是「稳定」的结论", async () => {
+    // 正对照就是上一条：同一页、同一报告、同一字段面，只翻 suspect 一位。
+    mockBackend(REPORT, {}, undefined, FLAKY_NOT_SUSPECT);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-flaky-badge")).toBeNull();
+  });
+
+  it("flaky 拉不到（404）：无徽标且页面照常——宁缺不编，不打扰报告本体", async () => {
+    mockBackend(REPORT, {}, undefined, FLAKY_404);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-flaky-badge")).toBeNull();
+  });
+
+  it("flaky 在场 → 草稿写「稳定性推断」段，且是推断语气带样本数", async () => {
+    mockBackend(REPORT, {}, undefined, FLAKY_SUSPECT);
+    renderPage();
+    // 先等徽标出现 = flaky 已落进 state，再点钮，时序才是确定的（否则草稿可能没这段）
+    await screen.findByTestId("report-flaky-badge");
+    fireEvent.click(screen.getByTestId("report-ask-pilot"));
+    const draft = await seededDraft();
+    expect(draft).toContain("稳定性推断：疑似不稳定（近 5 次里 通过 2 / 失败 3）");
+  });
+
+  it("详情投影带了归因键 → 草稿写「失败类型：<词表标签>」＋下一步建议", async () => {
+    mockBackend({ ...REPORT, failure_kind: "timeout" } as unknown as ReportDetail);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("report-ask-pilot"));
+    const draft = await seededDraft();
+    // 标签/建议从词表镜像读，不在测试里抄第二份中文（抄了就钉不住漂移）
+    expect(draft).toContain("失败类型：" + FAILURE_KIND_LABELS.timeout);
+    expect(draft).toContain("下一步建议：" + failureKindSuggestion("timeout"));
+  });
+
+  it("归因键为 null（存量未判定）→ 草稿说「未分类」，不许演成「没失败」也不许编键", async () => {
+    mockBackend({ ...REPORT, failure_kind: null } as unknown as ReportDetail);
+    renderPage();
+    fireEvent.click(await screen.findByTestId("report-ask-pilot"));
+    const draft = await seededDraft();
+    expect(draft).toContain("失败类型：" + FAILURE_UNKNOWN_LABEL);
+  });
+
+  it("草稿的称呼仍是报告页那三句：首句＋「报告对象：」＋「报告 ID：」，不漂成运行页话术", async () => {
+    mockBackend();
+    renderPage();
+    fireEvent.click(await screen.findByTestId("report-ask-pilot"));
+    const draft = await seededDraft();
+    expect(draft.split("\n")[0]).toBe("请帮我总结这份运行报告的失败原因。");
+    expect(draft).toContain("报告对象：下单链路（场景）");
+    expect(draft).toContain("报告 ID：r1");
+    // 反向腿：字段段与 runs.tsx 共用一份实现，但运行页的称呼不许漏进报告页
+    expect(draft).not.toContain("运行对象：");
+    expect(draft).not.toContain("运行 ID：");
+  });
+});
+
 // 蓝图 :1544「截图灯箱全屏遮罩,S3」：点缩略图必须开**页内灯箱**（role=dialog +
 // tpv.mask 遮罩 + tpv.shadow.s3），不是 window.open 新标签页。断言全部在灯箱节点
 // 内部查 img——只断「函数被调」的测试换不回这条蓝图。
@@ -913,21 +1072,88 @@ describe("制品区标题（说的是入库机制，不是没发生的阈值）"
   });
 });
 
-// 只读画布（report-canvas）：Canvas 在 jsdom 换桩，这里钉两件事——
-// ① 桩件确实长在 report-canvas 这块区域里；② 灌给画布的是这份报告快照自己的终态
-// （scene store.run.stepStatus 就是 Canvas 的着色数据源，login 不在图上就不许有颜色）。
-describe("只读画布（report-canvas ← summary_graph 快照）", () => {
-  it("桩画布挂在 report-canvas 内；节点与终态色来自本报告的 summary_graph，不是 steps 的并集", async () => {
-    mockBackend();
+// 中段分流（D421 缺陷 2）：≤1 步 = 横向摘要条（无画布、无 minimap），≥2 步 = 只读画布。
+// 阈值推导住在 decideCanvasMode（reportDetailState.ts，迷你地图只在图大于一屏时有定位价值，
+// 单节点图永远整颗入屏 ⇒ 装饰）。这里钉 DOM 上可分辨的事实：compact 时 canvas-stub **不在
+// DOM**——这是可达性差异不是样式差异，jsdom 无排版引擎也测得出桩件缺席。
+// ③ 无论哪支，store.loadReport 照灌（终态着色的数据源装载与中段形状无关）。
+describe("中段分流：≥2 步画布 / ≤1 步摘要条（D421 缺陷 2）", () => {
+  const TWO_NODE = {
+    ...REPORT,
+    summary_graph: { version: 1, nodes: [
+      { key: "post", kind: "http_direct", name: "下单", config: {}, children: [], result: { status: "fail" } },
+      { key: "check", kind: "http_direct", name: "查单", config: {}, children: [], result: { status: "pass" } }] },
+  } as unknown as ReportDetail;
+
+  it("2 节点报告：桩画布挂在 report-canvas 内，摘要条整个不在 DOM", async () => {
+    mockBackend(TWO_NODE);
     renderPage();
     await screen.findByTestId("report-overview");
     const canvas = screen.getByTestId("report-canvas");
     expect(within(canvas).getByTestId("canvas-stub")).not.toBeNull();
+    expect(screen.queryByTestId("report-canvas-compact")).toBeNull();
+  });
+
+  it("1 节点报告：摘要条把唯一的节点说全（名/键/类型/终态），report-canvas 与桩件双双缺席", async () => {
+    mockBackend(); // REPORT：summary_graph 只有 post 一个节点
+    renderPage();
+    await screen.findByTestId("report-overview");
+    const bar = screen.getByTestId("report-canvas-compact");
+    expect(screen.queryByTestId("report-canvas")).toBeNull();
+    expect(screen.queryByTestId("canvas-stub")).toBeNull();
+    expect(within(bar).getAllByTestId("report-canvas-compact-node")).toHaveLength(1);
+    expect(bar.textContent).toContain("下单");
+    expect(bar.textContent).toContain("post");
+    expect(bar.textContent).toContain("HTTP 直连"); // labelOf(kind)，与画布同一词表
+    expect(bar.textContent).toContain("断言失败"); // 终态取快照 result.status=fail
+  });
+
+  it("compact 不旁落数据通路：store 仍灌本报告快照（readOnly/只 post 上色/login 不染色）", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-canvas-compact");
     const s = useSceneStore.getState();
     expect(s.readOnly).toBe(true);
     expect(s.nodes.map((n) => n.key)).toEqual(["post"]); // 图上只有 post；steps 里有 login
     expect(s.run.stepStatus.post.status).toBe("fail"); // 终态色取 result.status
     expect(s.run.stepStatus.login).toBeUndefined(); // 图上没有的步不许被染上色
+  });
+
+  it("空快照（summary_graph=null）：摘要条如实说「没有步骤节点」，不摆空画布装样子", async () => {
+    mockBackend({ ...REPORT, summary_graph: null } as unknown as ReportDetail);
+    renderPage();
+    const bar = await screen.findByTestId("report-canvas-compact");
+    expect(bar.textContent).toContain("这份报告的快照里没有步骤节点。");
+    expect(screen.queryByTestId("report-canvas")).toBeNull();
+  });
+});
+
+// D421 缺陷 2（右半边）：未选中步骤时 420px「步骤详情」卡整列只有一句引导——空转的侧栏。
+// 折叠成通栏引导条（句子与 testid 一字未动，只是从卡搬到条），选中那一刻展开成卡。
+describe("右栏折叠：未选中 = 引导条，选中 = 420px 详情卡（D421 缺陷 2）", () => {
+  it("全 pass 场景报（不触发自动选中）：引导条是通栏而非定宽卡；点步骤后展开且内容落地", async () => {
+    mockBackend({
+      ...REPORT, status: "passed",
+      steps: REPORT.steps.map((s) => ({ ...s, status: "pass" })),
+    } as unknown as ReportDetail, {
+      // login 的详情桩：不给就会回落 STEP_DETAIL（step_key=post），右栏「login」就不是证据
+      login: { ...STEP_DETAIL, step_key: "login", status: "pass",
+        detail: { request: {}, response: null, assertions: [], logs: [], error: null } },
+    });
+    renderPage();
+    const strip = await screen.findByTestId("report-step-detail");
+    // 折叠形状：条 flex:1 通栏（jsdom 归一成 "1 1 0%"；不是 420px 定宽），
+    // 「步骤详情」卡标题整块缺席
+    expect(strip.style.flex).toBe("1 1 0%");
+    expect(strip.style.width).toBe("");
+    expect(screen.queryByText("步骤详情")).toBeNull();
+    // 选中那一刻展开：卡标题回来，右栏内容等到 login（等内容不等壳，同文件既有教训）
+    fireEvent.click(screen.getAllByTestId("report-step-row")
+      .find((r) => r.getAttribute("data-key") === "login")!);
+    expect(screen.getByText("步骤详情")).not.toBeNull();
+    await waitFor(() => expect(screen.getByTestId("report-step-detail").textContent).toContain("login"));
+    // 展开形状：guidance 条（裸 div）换成挂在 420px 卡里的工作区
+    expect(screen.getByTestId("report-step-detail").closest(".ant-card")).not.toBeNull();
   });
 });
 
