@@ -85,6 +85,33 @@ export async function armPilot(page) {
 }
 
 /**
+ * 把 Pilot 悬浮球拖到左上角，让开右下角的行操作菜单（2026-12-04 起 Pilot 是全局
+ * 悬浮宿主，球默认停在右下——行 ⋯ 菜单弹出在行右缘，右下角的行点菜单项时会被球
+ * 压在下面，Playwright 的 click 会一直「intercepts pointer events」到超时）。
+ * 只拖不点：球是可拖动的（useDragBall），松手后吸附到近边。不幂等也安全——
+ * 球已经不在右下/persisted 位置时照拖一次，吸附结果一致。
+ */
+export async function parkBallAway(page) {
+  const ball = page.getByTestId("pilot-ball");
+  if (!(await ball.isVisible().catch(() => false))) return; // 窗开着球让位，无事可做
+  if (!(await ball.isEnabled().catch(() => false))) return;
+  const box = await ball.boundingBox();
+  if (!box) return;
+  // 拖到左上角：模拟 pointer 序列（useDragBall 监听 pointerdown/move/up），位移 >5px 算拖动
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(10, 10, { steps: 8 });
+  await page.mouse.up();
+  // 拖动会触发一次 click（useDragBall 的 consumeClick 吞掉），但球位置已刷新；
+  // 断言它真的让开了右下角（贴到左/上边）而不是拖了个寂寞
+  const after = await ball.boundingBox();
+  if (after && box) {
+    const movedAway = after.x < 200 || after.y < 200;
+    expect(movedAway, "悬浮球没挪开，后续行菜单点击会被它挡住").toBeTruthy();
+  }
+}
+
+/**
  * 选 AntD Select 的项：只点浮层里真正可见的那一项。
  * rc-select 在输入框内部还藏了一份 role=listbox 的无障碍副本，
  * getByRole("option") 会先命中那份隐藏节点并一直等可见。

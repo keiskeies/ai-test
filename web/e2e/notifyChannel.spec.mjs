@@ -15,7 +15,7 @@
 // ③ 渠道是平台级资源（表无 project_id，列表不带项目过滤）——行定位一律用唯一名称过滤，
 //    用例结束自删自己的渠道，不给共享 e2e 库留垃圾。
 import { expect, test } from "@playwright/test";
-import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { asUser, parkBallAway, pickOption, seedProject } from "./helpers.mjs";
 
 const APP = "http://127.0.0.1:5173";
 const OK_URL = "http://127.0.0.1:9999/ui/login"; // 302 < 400 → 如实 ✓
@@ -144,7 +144,9 @@ test("打码回显：列表显示的就是后端掩码原串；掩码原样保�
   await page.getByTestId("notify-test-close").click();
   await expect(row.getByTestId("notify-last-send")).toContainText("✓");
 
-  // 清理
+  // 清理：先挪开全局悬浮球（右下角默认位会压在行 ⋯ 菜单上，见 helpers.parkBallAway），
+  // 再开菜单删行
+  await parkBallAway(page);
   await openRowMenu(page, name);
   await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
