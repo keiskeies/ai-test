@@ -412,7 +412,7 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 ### D430 `web/scripts/*.py` 补一道 lint 门（批尾入库那枚 `.py` 查出的口径缺口）
 
 **怎么查出来的**：本批把提交树 import 检查器从 gitignore 的 `.tmp/` 入库成
-`web/scripts/commit_tree_import_check.py`（§210.63 十三）。入库后顺手想「CI 会替我 lint 它吗」，
+`web/scripts/commit_tree_import_check.py`（§210.63 十二）。入库后顺手想「CI 会替我 lint 它吗」，
 一量发现**谁都不管它**：
 
 - 门禁 ② 是 `ruff check app tests migrations scripts`，跑在 `working-directory: backend`
@@ -430,15 +430,23 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
    列进动手前要先问的那一类；而且加一步 CI 会让门在**推之后**才红。
 2. **改成在 pytest 车道补 `backend/tests/test_d430_web_scripts_ruff.py`**。本地与 CI 的 ① 都会跑到它，
    零共享面改动，且比 CI 步骤更早（提交前就红）。
-3. **规则集现读 `backend/pyproject.toml` 的 `[tool.ruff]`**，逐条翻译成 `--config` 传进去，
-   不在测试里抄第二份字面量（硬抄就是第二真源，与 D423 那两份归一函数同一个病）。
-4. **显式 `--isolated`**。实测 ruff 0.17.5 的规则集**随 cwd 变**：同一份文件从仓库根跑会冒出
-   `PLW1510`（`PL` 既不在本仓 `select` 也不在 ruff 默认里），从 `backend/` 跑就 0 命中，
-   而 `backend/`、仓库根、`web/` 三处都没有 `.ruff.toml`。门不能建在「恰好站在哪个目录敲命令」上。
+3. **规则集按引用传给 ruff**：`--config <backend/pyproject.toml 的绝对路径>`，不在测试里读出来
+   再逐条翻译成 `--config 'lint.select = [...]'`。这条是**被实测打回来重写的**——叠多个
+   `--config KEY = VALUE` 只有**一条**生效（现象：植入的超长行被判 `E501`，而 `E501` 明明在
+   `ignore` 里），于是门会比团队真正约定的口径**更严**，四项测试全绿也是假绿。传路径连
+   「抄漏一个键」这种错都不可能出现，且 `per-file-ignores` 之类将来新增的键自动一并生效。
+4. **不带 `--isolated`**（我第一版写了它，两个理由都是错的，在此留痕）：其一，`--isolated` 与
+   `--config <路径>` **互斥**，ruff 直接报错；其二，它会把规则集换成 ruff 默认 + 默认
+   `line-length = 88`，恰好把本门要复用的项目口径替掉。至于「规则集随 cwd 变」——那是
+   `E501` 恒假探针喂出来的**错觉**（我拿一条被 `ignore` 的规则当判据，两侧当然都"没命中"），
+   换用 `F401`/`B006` 做判据后重测：绝对路径配置从仓库根与从 `web/` 跑，命中集合完全一致。
 
-**DoD**：三条阳性对照 + 一条反假绿腿——未用导入判 `F401`、可变默认参数判 `B006`
-（后者只有 `select` 真带 `B` 才抓得到 ⇒ 顺带证明规则集确实从权威进了命令行）、
-`select` 读空即红、`web/scripts/` 下一枚 `.py` 都没扫到就当场红。
+**DoD**：一主判据 + 三对照——① 版本库里每枚 `web/scripts/*.py` 过 ruff（一枚都没扫到就当场红，
+不许静默绿）；② 植入未用导入判 `F401`（只证明 ruff 会响，是地基不是判据）；③ 植入可变默认参数
+判 `B006`（`B` 不在 ruff 默认集 ⇒ 证明 `select` 真从权威进了命令行）；④ 植入「默认参数是函数调用」
+**不判** `B008`（`B` 含 `B008` 但项目 `ignore` 豁免它 ⇒ 证明 `ignore` 也进了命令行；
+上面那个叠配置的 bug 正是被这条抓回来的）。命令行里出现任何规则字面量也算红——那说明有人又把
+权威抄成了第二真源。
 
 **落位口径（别踩 ① 的 taint）**：`backend/tests/` 的新文件会被在飞的 ① 收集，
 但收集完成后才落的文件**不在**那一轮的统计行里 ⇒ 那一轮的绿证是给旧树发的牌。
@@ -463,6 +471,9 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 1. 卡表 D417–D423 逐条落地，各自定向单测绿；本批新增契约门全部在场且带阳性对照。
 2. 门禁 ① 全量 `pytest -q` 与 ⑦ 全量 e2e 两枚 `.tmp/*.exit` 落盘且 `rc=0`
    （① 实测基线 3641 passed/12 skipped、约 1h54m；⑦ 133 passed/2 skipped、约 4.6m）。
+   **① 的那一枚必须是 D430 落盘之后跑的**：pytest 在会话开头一次性收集，收集结束后新落的
+   `backend/tests/*.py` 不进那一轮统计行 ⇒ 先落证书、后落门，那张绿证证明的是**没有这道门**的树
+   （判据同「改的时间 < ① 收集的时间」那条 taint 口径）。落 D430 后重跑，基线应为 3641+6 passed。
 3. 真浏览器量测：1440 与 1285 两档 × 日夜两主题，逐页复核——
    浮窗入屏、工作台无孤行、元素库表达式列可读、空表 0 横滚、空态有主按钮。
    **这是规范 §13 A1–A12 的正式复验，不能只靠测试绿。**
