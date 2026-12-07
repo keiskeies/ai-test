@@ -30,8 +30,8 @@ test("接口管理页：模块→环境→建接口→真调试→最近结果�
   await page.getByTestId("env-var-add").click();
   await page.getByTestId("env-var-key-1").fill("token");
   await page.getByTestId("env-var-val-1").fill("tk-demo");
-  // 公共请求头：靶场要 Bearer，值里再引用 ${token}（环境层变量参与渲染）
-  await page.getByRole("tab", { name: /^公共请求头/ }).click();
+  // 公共请求头：靶场要 Bearer，值里再引用 ${token}（环境层变量参与渲染）。
+  // 「公共请求头」是「通用配置」面板里的区块（EnvPanel.tsx:862），不是独立标签页。
   await page.getByTestId("env-header-add").click();
   await page.getByTestId("env-header-key-0").fill("Authorization");
   await page.getByTestId("env-header-val-0").fill("Bearer ${token}");

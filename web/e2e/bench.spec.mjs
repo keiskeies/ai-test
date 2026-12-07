@@ -40,10 +40,12 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   await page.getByTestId("bench-input").fill("帮我建一个查询订单接口");
   await page.getByTestId("bench-send").click();
 
-  // 事件卡按序出现：USER → 工具 chip（改版：一次工具 = 一条 chip，不再分 TOOL_CALL/TOOL_RESULT 两行）
+  // 事件卡按序出现：USER → 工具 chip（改版：一次工具 = 一条 chip，不再分 TOOL_CALL/TOOL_RESULT 两行）。
+  // 注意：tool-chip 这个 testid 被「思考」卡的灯泡（EventCard.tsx:179）与工具 chip（:279）
+  // 两处共用——工具卡的正确判据是 chip 里的「调用工具」strong（EventCard.tsx:281）。
   const cards = page.getByTestId("event-card");
   await expect(cards.filter({ hasText: "帮我建一个查询订单接口" }).first()).toBeVisible();
-  const toolBlock = page.getByTestId("event-card").filter({ has: page.getByTestId("tool-chip") }).first();
+  const toolBlock = page.getByTestId("event-card").filter({ hasText: "调用工具" }).first();
   await expect(toolBlock).toBeVisible({ timeout: 15_000 });
   // 徽标下线后口径改由 chip 文案承担：调用动作 + 工具名 + 结果成败在同一行
   await expect(toolBlock).toContainText("调用工具");

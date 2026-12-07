@@ -5,7 +5,8 @@ const uniq = Date.now().toString(36);
 test("登录 → 项目列表 → 新建项目 → 切换 → 刷新仍保持", async ({ page }) => {
   await page.goto("/");
   await page.waitForURL("**/login");
-  await expect(page.getByTestId("login-heading")).toBeVisible();
+  // 登录页可见锚：品牌 h1/h3 都在 aria-hidden/被 CSS 隐藏的区块里，只有「登录」h2 确定可见
+  await expect(page.getByRole("heading", { name: "登录", level: 2 })).toBeVisible();
 
   await page.getByTestId("login-account").fill("admin");
   await page.getByTestId("login-password").fill("E2e@Pass123");
