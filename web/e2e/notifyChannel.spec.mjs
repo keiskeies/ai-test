@@ -52,6 +52,11 @@ function channelRow(page, name) {
   return page.getByRole("row").filter({ hasText: name });
 }
 
+/** 行操作按 2026-12-03 §3 收进 ⋯ 菜单（RowActions）：先开菜单，菜单项走 body portal。 */
+async function openRowMenu(page, name) {
+  await channelRow(page, name).getByTestId("notify-channel-row-actions-more").click();
+}
+
 test("CRUD 贯通：UI 建 → 后端查 → 编辑改名（掩码原样 PATCH 不毁密钥）→ 测试发送 ✓ → UI 删 → 后端 404", async ({ page }) => {
   test.setTimeout(120_000);
   const { token } = await seedProject(page, "1e渠道crud");
@@ -64,8 +69,10 @@ test("CRUD 贯通：UI 建 → 后端查 → 编辑改名（掩码原样 PATCH �
   await expect(row.getByTestId("notify-channel-type")).toContainText("通用 Webhook WEBHOOK");
   await expect(row.getByText("从未发送")).toBeVisible();
 
-  // 编辑抽屉改名；config 未动 = 打码回显原样 PATCH（后端 merge 视为没改）
-  await row.getByTestId("notify-channel-edit-" + created.id).click();
+  // 编辑抽屉改名；config 未动 = 打码回显原样 PATCH（后端 merge 视为没改）。
+  // 「编辑」「删除」收进了行 ⋯ 菜单（RowActions），先开菜单再点菜单项（走 body portal）。
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-edit-" + created.id).click();
   await expect(page.getByTestId("notify-field-name")).toHaveValue(name);
   const renamed = name + "-改名";
   await page.getByTestId("notify-field-name").fill(renamed);
@@ -93,8 +100,9 @@ test("CRUD 贯通：UI 建 → 后端查 → 编辑改名（掩码原样 PATCH �
   const ls = (await asUser(token, "get", "notify-channels/" + created.id)).body.last_send;
   expect(ls.ok).toBe(true);
 
-  // UI 删除（确认弹窗）→ 行消失 → 后端 404
-  await channelRow(page, renamed).getByTestId("notify-channel-remove-" + created.id).click();
+  // UI 删除（确认弹窗）→ 行消失 → 后端 404。「删除」在行 ⋯ 菜单里。
+  await openRowMenu(page, renamed);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   await expect(channelRow(page, renamed)).toHaveCount(0);
   expect((await asUser(token, "get", "notify-channels/" + created.id)).status).toBe(404);
@@ -122,8 +130,9 @@ test("打码回显：列表显示的就是后端掩码原串；掩码原样保�
   await expect(cell).not.toContainText("tk-query-777");
   expect(JSON.stringify(created.config)).not.toContain("gAAAA"); // 掩码不是密文原串
 
-  // 编辑抽屉逐字预填掩码原串（显示口径 = PATCH 语义）
-  await row.getByTestId("notify-channel-edit-" + created.id).click();
+  // 编辑抽屉逐字预填掩码原串（显示口径 = PATCH 语义）。「编辑」在行 ⋯ 菜单里。
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-edit-" + created.id).click();
   await expect(page.getByTestId("notify-field-access_token")).toHaveValue(masked.access_token);
   await page.getByTestId("notify-channel-save").click(); // 一个字不改直接保存
   const again = (await asUser(token, "get", "notify-channels/" + created.id)).body.config;
@@ -136,7 +145,8 @@ test("打码回显：列表显示的就是后端掩码原串；掩码原样保�
   await expect(row.getByTestId("notify-last-send")).toContainText("✓");
 
   // 清理
-  await row.getByTestId("notify-channel-remove-" + created.id).click();
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   await expect(channelRow(page, name)).toHaveCount(0);
 });
@@ -157,7 +167,8 @@ test("对端 401 如实 ✗ 且原始响应直出：状态 ≥400 不算成功�
   await page.getByTestId("notify-test-close").click();
   await expect(row.getByTestId("notify-last-send")).toContainText("✗");
 
-  await row.getByTestId("notify-channel-remove-" + created.id).click();
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   await expect(channelRow(page, name)).toHaveCount(0);
 });
@@ -187,7 +198,8 @@ test("不可达目标如实 ✗：弹窗报错误原话、行内红标、刷新�
   await page.reload();
   await expect(channelRow(page, name).getByTestId("notify-last-send")).toContainText("✗");
 
-  await channelRow(page, name).getByTestId("notify-channel-remove-" + created.id).click();
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   await expect(channelRow(page, name)).toHaveCount(0);
 });
@@ -209,7 +221,8 @@ test("删除被 409 拦下：渠道被定时任务引用 → 弹窗点名引用�
   });
   expect(task.ok, JSON.stringify(task.body)).toBeTruthy();
 
-  await channelRow(page, name).getByTestId("notify-channel-remove-" + created.id).click();
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   // 拦截不是失败：弹窗点名计数与引用方（admin 有 schedule:read → 明细可见）
   await expect(page.getByTestId("notify-inuse")).toContainText("1");
@@ -222,7 +235,8 @@ test("删除被 409 拦下：渠道被定时任务引用 → 弹窗点名引用�
     data: { project_id: projectId, task_id: task.body.id },
   });
   expect(del.ok, JSON.stringify(del.body)).toBeTruthy();
-  await channelRow(page, name).getByTestId("notify-channel-remove-" + created.id).click();
+  await openRowMenu(page, name);
+  await page.getByTestId("notify-channel-remove-" + created.id).click();
   await page.getByTestId("notify-channel-delete-ok").click();
   await expect(channelRow(page, name)).toHaveCount(0);
 });
