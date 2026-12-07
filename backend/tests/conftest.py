@@ -139,6 +139,32 @@ def _adb_probe_cache_reset():
     adb_probe.reset_cache()
 
 
+@pytest.fixture(autouse=True)
+def _adb_server_endpoint_unset():
+    """每用例把 adb server 端点钉回「未配置」（`adb_server_host=""` / `port=0`），用完还原。
+
+    为什么必须是 autouse：这两项是 D409-b 的配置项，运维口径下**开发机就该配**
+    （`.env` 里写 `TP_ADB_SERVER_HOST/PORT` 给平台一枚专属 server 端口，躲 IDE 互踢）。
+    而 `get_settings()` 是 lru_cache 单例、按 pydantic-settings 的口径会读 `backend/.env`
+    ⇒ 谁按运维手册配了这两行，全仓所有「未配置时一个端点参数都不发」的 argv 断言
+    就集体变红（实测 2026-12-08 全量 ① 红 5 条，全在这一族上，且红的是**别人的机器配了什么**，
+    不是被测代码有没有回归）。各夹具自己 save/restore 挡不住这种红：它们还原的是
+    「进夹具前 .env 给的值」，而那份本来就不该是测试的输入。
+    要测「配了端点」的形状，用例自己设（`test_adb_cli_verbs` 的 `-P 5038` 阳性对照、
+    `test_d401_platform_status` 的回显腿都这么做），本夹具只保证**起点**是代码声明的默认值。
+    与 `_adb_probe_cache_reset` 同一族：都是把「跨用例串台的机器状态」按用例拨回确定值。
+    """
+    from app.core.config import get_settings
+
+    s = get_settings()
+    saved = (s.adb_server_host, s.adb_server_port)
+    s.adb_server_host, s.adb_server_port = "", 0
+    try:
+        yield
+    finally:
+        s.adb_server_host, s.adb_server_port = saved
+
+
 @pytest_asyncio.fixture()
 async def engine(db_url: str):
     """每用例独立引擎（NullPool），避免跨事件循环复用连接。"""
