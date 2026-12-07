@@ -41,6 +41,12 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
 
   // 2) 接口抽屉用例 Tab：新建完全继承的用例 + 一条自加断言
   await page.goto("http://127.0.0.1:5173/#/api");
+  // 环境选择器收进了高级搜索浮层（4a54397：filtersCollapsible），且浮层 destroyOnHidden
+  // 没打开时 EnvSelect 根本不挂载 → envId 一直 null，调试就缺 base_url（而不是数据集变量）。
+  // 打开浮层让 EnvSelect 挂载并自动选中项目里唯一的环境（EnvPanel.tsx:482-488）。
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("env-select")).toContainText("测试环境", { timeout: 10_000 });
+  await page.getByTestId("env-close").click();
   await page.getByTestId("api-row").filter({ hasText: "查询订单" }).click();
   const drawer = page.getByTestId("api-detail-drawer");
   await expect(drawer).toBeVisible();

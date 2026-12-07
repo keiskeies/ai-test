@@ -54,7 +54,9 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   // 返回结果可展开 JSON（默认折叠，折叠头只写「参数」「返回结果」，不再写事件名）
   await expect(toolBlock).toContainText(/env_list|api_definition_create/);
   await toolBlock.getByTestId("tool-expand").last().click();
-  await expect(toolBlock.getByTestId("tool-json")).toBeVisible();
+  // 展开后同一卡片渲染 参数 + 返回 两个 CodeBlock（EventCard.tsx:111-115）
+  await expect(toolBlock.getByTestId("tool-json")).toHaveCount(2);
+  await expect(toolBlock.getByTestId("tool-json").first()).toBeVisible();
 
   // USAGE 状态条 + 终态（RUN_END → 回到空闲、中断按钮消失）
   await expect(page.getByTestId("usage-bar").first()).toBeVisible({ timeout: 15_000 });

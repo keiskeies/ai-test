@@ -61,7 +61,8 @@ test("环境高级配置：认证/断言/提取/数据库/TCP 保存后落库且
   expect(env, "环境没有落库").toBeTruthy();
   const cfg = env.config;
 
-  expect(cfg.auth).toEqual({ type: "basic", config: { username: "reader", password_set: true } });
+  // token_set 由 sanitize_config 恒输出（advanced_config.py:241-242，Basic 无 token 时为 false）
+  expect(cfg.auth).toEqual({ type: "basic", config: { username: "reader", password_set: true, token_set: false } });
   expect(cfg.assertions).toEqual([{ type: "status_code", expected: 200 }]);
   expect(cfg.extractors).toEqual([{ var: "sid", from: "last_response", expr: "$.sid" }]);
   expect(cfg.databases).toHaveLength(1);

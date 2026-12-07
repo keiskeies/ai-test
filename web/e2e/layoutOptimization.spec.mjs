@@ -51,7 +51,9 @@ test("1440 工具栏恒一行：筛选件收进「高级搜索」浮层，打开
   const tableBefore = (await table.boundingBox()).height;
   // 一行 = 30 控件 + 上下留白，56 是"两行"的下限（原先 3 行实测 100+）
   expect(collapsed).toBeLessThan(56);
-  await expect(page.getByTestId("api-search")).toBeHidden();
+  // 主搜索位（lead，ListToolbar.tsx:246 注释）恒在工具栏最前、不进折叠弹层：
+  // 收进「高级搜索」的是条件/预设件，不是搜索框本身。因此搜索恒可见，没有隐藏态。
+  await expect(page.getByTestId("api-search")).toBeVisible();
 
   await page.getByTestId("lt-search").click();
   await expect(page.getByTestId("api-search")).toBeVisible();
