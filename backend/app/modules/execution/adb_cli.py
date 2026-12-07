@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -57,13 +58,10 @@ def adb_executable() -> str:
 async def _run(argv: Sequence[str], *, timeout: float, binary: bool) -> dict[str, Any]:
     """跑一个 list-form adb 子进程，返回 {rc, out_bytes, err_bytes, timed_out}。绝不抛。"""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        proc = await _spawn_subprocess(argv)
     except FileNotFoundError:
         return {"rc": -1, "out": b"", "err": (adb_executable() + " 不存在").encode(), "timed_out": False}
+    # 超时杀进程：kill 是**同步**的（asyncio.subprocess.Process 同款形态），再 await wait 收尸。
     try:
         out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         rc = proc.returncode if proc.returncode is not None else -1
@@ -72,6 +70,76 @@ async def _run(argv: Sequence[str], *, timeout: float, binary: bool) -> dict[str
         proc.kill()
         await proc.wait()
         return {"rc": -1, "out": b"", "err": ("adb 命令超时(>" + str(timeout) + "s)").encode(), "timed_out": True}
+
+
+async def _spawn_subprocess(argv: Sequence[str],
+                            *, stdin=asyncio.subprocess.PIPE,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE) -> Any:
+    """按当前 loop 类型起一个 adb 子进程，返回统一 asyncio 进程句柄。
+
+    **为什么不能只写 `asyncio.create_subprocess_exec`**（2026-12-07 根因）：
+    uvicorn 在 Windows + `--reload` 时 `use_subprocess=True`，`asyncio_loop_factory` 因此
+    返回 **SelectorEventLoop**（见 uvicorn loops/asyncio.py）。而 `create_subprocess_exec`
+    在 Selector loop 上是 stub（base_events `_make_subprocess_transport` 直接
+    `raise NotImplementedError`）——于是 dev 模式下 Discover/connect/心跳的 adb 全部炸
+    「服务内部错误」。pytest-asyncio 默认 Proactor，所以只有真实 uvicorn --reload 形态才红。
+
+    Proactor 走原生（返回真 Process，保持既有语义与测试）；Selector 用 `to_thread` 包
+    同步 `subprocess.Popen`（仓库先例：adb_core / notify 的阻塞调用都这么包），并包一层
+    `_PopenAdapter` 最小 asyncio 进程句柄（communicate / kill / wait / returncode）。
+    """
+    loop = asyncio.get_running_loop()
+    if isinstance(loop, asyncio.ProactorEventLoop):
+        return await asyncio.create_subprocess_exec(
+            *argv, stdin=stdin, stdout=stdout, stderr=stderr)
+
+    # Selector：Popen 起真进程，管道常量与 asyncio 同值（PIPE=-1/DEVNULL=-3），直接透传。
+    popen = subprocess.Popen(list(argv), stdin=stdin, stdout=stdout, stderr=stderr)
+    return _PopenAdapter(popen)
+
+
+class _PopenAdapter:
+    """Selector loop 下把同步 Popen 包成 asyncio.subprocess.Process 的薄壳。
+
+    只实现 adb_cli 用到的最小面：communicate / kill / wait / returncode / pid /
+    stdin / stdout / stderr。Popen 的 communicate 与 terminate 是阻塞的，统一经
+    `asyncio.to_thread` 跑，不卡事件循环。
+    """
+
+    def __init__(self, popen: subprocess.Popen[bytes]) -> None:
+        self._p = popen
+
+    @property
+    def returncode(self) -> int | None:
+        return self._p.poll()
+
+    @property
+    def pid(self) -> int:
+        return self._p.pid
+
+    @property
+    def stdin(self) -> Any:
+        return self._p.stdin
+
+    @property
+    def stdout(self) -> Any:
+        return self._p.stdout
+
+    @property
+    def stderr(self) -> Any:
+        return self._p.stderr
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        out, err = await asyncio.to_thread(self._p.communicate, None)
+        return out or b"", err or b""
+
+    def kill(self) -> None:
+        # 与 asyncio.subprocess.Process 同形态：kill 是**同步**的（发信号不阻塞）。
+        self._p.kill()
+
+    async def wait(self) -> int:
+        return await asyncio.to_thread(self._p.wait)
 
 
 def _text(x: bytes) -> str:
