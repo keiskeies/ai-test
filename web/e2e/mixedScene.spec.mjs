@@ -267,8 +267,13 @@ test("③ 独立 ADB 运行：报告页「ADB 用例」着色 + 截图真解码�
   expect(body.subject_type).toBe("adb_case");
   expect(body.trigger).toBe("manual");
 
-  // 报告中心按对象类型筛得出（R112 词表的 ADB 半边）
+  // 报告中心按对象类型筛得出（R112 词表的 ADB 半边）。
+  // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible），浮层 destroyOnHidden，
+  // 先开 lt-search 对象类型才挂载。
   await page.goto(APP + "/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("reports-filter-subject-type")).toBeVisible();
   await page.getByTestId("reports-filter-subject-type").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "ADB 用例" }).first().click();

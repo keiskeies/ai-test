@@ -318,9 +318,13 @@ test("⑥ 判据第 1 条链条：三夹具全导入(12 条/10 行, 真点选文
   expect(rep.body.subject_type).toBe("scenario");
   expect(rep.body.stats).toMatchObject({ total: 3, pass: 3, fail: 0, error: 0 });
 
-  // UI：报告中心（默认近 7 天视图）筛「场景」后能看见这条 run——判据的「看报告」落点
+  // UI：报告中心（默认近 7 天视图）筛「场景」后能看见这条 run——判据的「看报告」落点。
+  // 快捷筛选（reports-filters）收进了高级搜索浮层（reports.tsx:262 filtersCollapsible），
+  // 浮层 destroyOnHidden：不先开 lt-search，对象类型根本没挂载。
   await page.goto("/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("reports-filter-subject-type")).toBeVisible();
   await page.getByTestId("reports-filter-subject-type").click();
   await pickOption(page, "场景");
   const row = page.getByTestId("reports-row").filter({ hasText: "判据链场景-" + tag });

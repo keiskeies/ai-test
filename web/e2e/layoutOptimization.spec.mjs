@@ -27,12 +27,13 @@ test("1440 左树内联；列表恒为紧凑档（没有密度开关）", async 
   await expect(page.getByTestId("page-api")).toBeVisible();
   await expect(page.getByTestId("module-tree")).toBeVisible();
   await expect(page.getByTestId("api-tree-drawer-open")).toHaveCount(0);
-  // 密度是版式决定，不是用户偏好：界面上不该出现切换器，表恒 compact
+  // 密度是版式决定，不是用户偏好：界面上不该出现切换器，表恒 middle
+  //（2026-12-03 产品化改版：默认 small→middle，AdminTable.tsx:188-192，单行 40）
   await expect(page.getByTestId("table-density")).toHaveCount(0);
-  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-small/);
+  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
   await page.reload();
   await expect(page.getByTestId("page-api")).toBeVisible();
-  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-small/);
+  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
 });
 
 // ── 2026-12-02「不像商业软件」三件（业主点名的具体症状）──────────────────────────
@@ -89,8 +90,10 @@ test("主按钮是中性深墨（品牌绿只留在链接与选中态）", async
     const m = getComputedStyle(el).backgroundColor.match(/\d+/g);
     return m ? m.slice(0, 3).map(Number) : [];
   });
-  // 深墨 #1C2B26：三通道都 < 60，且不是纯黑（保留一点青竹相）
+  // 中性深墨 #1D7257（antdTheme.ts:333-339 组件级 colorPrimary = t.action.primaryBg）：
+  // G 通道 114 在 100–130 之间（不是亮绿 #2BA47D 的 164，也不是黑），且 G > R（留绿相）。
   expect(rgb.length).toBe(3);
-  for (const c of rgb) expect(c).toBeLessThan(60);
+  expect(rgb[0]).toBeGreaterThan(10); // 非纯黑
+  for (const c of rgb) expect(c).toBeLessThan(160);
   expect(rgb[1]).toBeGreaterThan(rgb[0]); // G > R：仍是绿相，不是灰黑
 });

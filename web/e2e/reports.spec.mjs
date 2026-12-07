@@ -247,9 +247,13 @@ test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非�
     screenshot: true,
   });
 
-  // 报告中心能按对象类型筛出这条（后端 where；R112 的前端可感知面）
+  // 报告中心能按对象类型筛出这条（后端 where；R112 的前端可感知面）。
+  // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible），浮层 destroyOnHidden，
+  // 先开 lt-search 对象类型才挂载。
   await page.goto("http://127.0.0.1:5173/#/reports");
   await expect(page.getByTestId("page-reports")).toBeVisible();
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("reports-filter-subject-type")).toBeVisible();
   await page.getByTestId("reports-filter-subject-type").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
@@ -324,8 +328,13 @@ test("T19① 失败的 UI 用例进报告中心（manual）：类型标签/通�
   expect(stats.fail).toBe(1);
   const expectedPct = String(Math.round(rep.body.pass_rate * 100));
 
-  // 列表：UI 运行按对象类型筛得出、贴「UI 用例」而不是「接口」（R112）
+  // 列表：UI 运行按对象类型筛得出、贴「UI 用例」而不是「接口」（R112）。
+  // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible），浮层 destroyOnHidden，
+  // 先开 lt-search 对象类型才挂载。
   await page.goto(APP + "/#/reports");
+  await expect(page.getByTestId("page-reports")).toBeVisible();
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("reports-filter-subject-type")).toBeVisible();
   await page.getByTestId("reports-filter-subject-type").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
