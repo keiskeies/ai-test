@@ -16,7 +16,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import StateView from "../ui/StateView";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
-  applyColumnPrefs, emptyFilter, isFilterEmpty,
+  applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty,
   type ColumnChoice, type FilterDoc,
 } from "../shared/listFilters";
 import type { AuditRow, CandidateRow, Page } from "../api/api";
@@ -219,7 +219,17 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
             : "可能是网络不通或后端没起，点「刷新」重试"} />
       )}
       <AdminTable<AuditRow> rowKey="id" loading={loading} columns={cols} dataSource={items}
-          scroll={{ x: 860 }}
+          // 表宽现算（交互规范 §7，同 reports.tsx:317）：写死的 860 藏列后不缩，多出的
+          // 那一截全灌进唯一没有宽的「动作」列——藏掉「操作人」110px 它反而更宽，横滚还在，
+          // 藏列等于白藏。0 = 本页没有勾选列（expandable 用 showExpandColumn:false 也不占列）。
+          // 220 是「动作」列的下限，推导：审计动作 = 注册服务的 name（core/service.py 的
+          // _http_audit(action=spec.name)），540 条注册名的 p90 是 24~26 字符；取盘上真值
+          // `api_def_case_summary_batch`（26 字符）在浏览器里量 tp-mono @13px（表格正文档
+          // --tp-fs-md，styles.css:1021）= 186px，加单元格左右各 12（antdTheme.ts:312/314
+          // SM/MD 同值）= 210，取整 220。**不是按「字符宽 × 字符数」乘出来的**——那是第二套
+          // 口径，换字体就假。超过 p90 的长尾（最长 38 字符）宁可横向滚动也不夸大下限：
+          // 按 38 字符定宽会让 90% 的行右边拖一条空白。
+          scroll={{ x: columnsScrollX(cols, 0, 220) }}
           onRow={(r: AuditRow) => ({ "data-testid": "audit-row", "data-audit-id": r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
           expandable={{ expandedRowRender: (r: AuditRow) => (
             <pre className="tp-mono" style={{ margin: 0, maxHeight: 240, overflow: "auto" }}
