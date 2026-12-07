@@ -273,6 +273,54 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 （5 行，纯增量，键盘 Enter 路径 AdminTable 已有）。`run-detail` testid 与 12+ 条既有断言
 （runs.test.tsx、e2e/runs.spec.mjs:138）逐字不动——⋯ 是 `items`，主按钮仍是 primary。
 
+### D426 性能报告列表首屏 15 列（批尾量测查出，`51c04a7`）
+
+§4.3 的真浏览器量测把 34 个路由全扫了一遍，`/performance-reports` 撞在 §5.5 的硬顶上：
+修复前该页列表是**13 根数据列 + 操作 + 勾选 = 15 根**（`git show 51c04a7~1:web/src/pages/performanceReports.tsx`
+数 `title:` 即得），而量测脚本的判据正是「首屏可见列（含勾选列与操作列）≤ 8」。
+它不在立项卡表里是因为立项时的量测样本只覆盖六张核心表——**同一族缺陷在未抽样页面存活**，
+这正是 §4.3 要求逐页扫的理由。（当轮日志已被后续覆盖，故本节只引「源码列数」这条可重放的分母，
+不转述当时的日志原文。）
+
+裁定（本会话定，留痕不挂待裁）：
+
+1. **默认可见 6 数据列**（用例/结果/RPS/错误率/P95/执行时间）+ 勾选 + 操作 = 8，拆分依据写在
+   `PERF_REPORT_COL_CHOICES` 注释头；7 根细节列 `defaultHidden` **双写**（choices + 列定义，
+   单写一处会静默失效，`caseReviews.tsx:37` 的教训）。
+2. **不接整条 `ListToolbar`**：后端 `filter_registry` 没有 perf 的 view_type，硬接等于摆一颗
+   没有字段的「高级搜索」假门（§13 纪律 1）。列设置不依赖 meta ⇒ 把浮层从 `ListToolbar`
+   本体抽成同文件导出组件、`ListToolbar` 自己消费，实现仍只有一份，`lt-cols`/`lt-col-panel`
+   一族 testid 原样随组件走。
+3. `scroll.x` 现算：定宽合计 + 勾选 32（`api.tsx` 实测口径）+ 柔性列地板 220（同型名称列实测）
+   = 868 ≤ 实测容器 1182/1027 ⇒ 溢出 0；窄档（<1440）再让位错误率与执行时间两根 → 618。
+4. 冻结面不动：「已选 N 项」/三向空态句/testid 逐字原样；CSV 仍导出全部 15 列
+   （`performanceReports.d426.test.tsx` 第 4 条钉死——**藏列是看的口径，不是导出的口径**）。
+
+### D427 空态门的结构性失明（批尾量测查出，`647d46d`）
+
+量测报出的「空态无把手」绝大多数是正当无把手（只读摘要卡、主从式同列常驻钮、页内根本没有
+新建 handler），但顺着查出一个**门的问题**，比单个页面的问题值钱：
+
+`emptyStateActions.contract.test.ts` 的 `sites()` 用 `indexOf("<EmptyState")` 找站点，而
+`EmptyState` 只是 `StateView` 的皮——**直接手写 `<StateView` 的 30 来站从头在门外面**。
+失明已经放跑一处教科书级违规：`uiCases.tsx:564` 的标题挂着「点「新建用例」」却连 action 都没有，
+而同页 :483 就有现成的 `openNewCase`。
+
+裁定：
+
+1. **门**：`sites()` 同时扫两种标签，按各自词汇表判定——变体在 `EmptyState` 叫 `variant`、
+   在 `StateView` 叫 `kind`（缺省 `kind`＝`empty`＝`first` 同义，要把手；`error` 不扫＝裁定 L，
+   `locked` 是门不是空信封）；把手在 `EmptyState` 是 `primary`/`secondary`/`children`、
+   在 `StateView` **只有 `action`**（`StateView` 不渲染 `children`，把钮塞进去根本画不出来，
+   所以不算把手）。`EmptyState.tsx` 内部那一次 `StateView` 渲染排除＝包装器自己。
+2. **阳性对照**补 H/I/J/K 四个 `StateView` 形状：违规集从 `[3,6,22]` 变 `[3,6,22,36,45]`；
+   J 专门钉住「只认 `primary=` 会把有把手的站误记成欠账」（**方向相反的对照**——
+   只补「漏判」方向的对照，会把门的口径悄悄改严）。
+3. **站点**：13 站按裁定 A/B/C/E 挂真把手，无权限不摆假把手；`uiCases` 用一个 `isFiltered`
+   谓词同时驱动变体、口径句与主把手，CTA 复用工具栏同一个 `openNewCase` 与同一 `canCreate` 门。
+4. **棘轮 42 → 46**：新增 4 站是门第一次看见的合法无把手（`PilotPanel`×2、`publicCases` 加载占位、
+   `AuditTab` 普查句），逐站理由写在**站点源码注释**里，不搬进测试文件。
+
 ## 3. 每卡 DoD
 
 沿用 `2026-12-05-multiprotocol-rollout-plan.md` §6 的严格度，本批统一要求：
@@ -295,6 +343,10 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 3. 真浏览器量测：1440 与 1285 两档 × 日夜两主题，逐页复核——
    浮窗入屏、工作台无孤行、元素库表达式列可读、空表 0 横滚、空态有主按钮。
    **这是规范 §13 A1–A12 的正式复验，不能只靠测试绿。**
+   **落盘为可重跑的工具：`web/scripts/ux-geom-sweep.mjs`**（本批收口时从 `.tmp/` 提进版本库，
+   读数落 `.tmp/ux-geom-sweep/measures.json` 供复核）。它自带三条阳性对照，
+   并把「本轮没跑到的判定」当**恒真提示**单独打印（分母缺失与全绿是两回事）。
+   **每批做完把自己那一站的空态 testid 加进 `CTA_SITES`**——不加，③ 对新一批就是恒真空。
    **补一页：系统设置 → 审计日志**（本批把它的 `scroll.x` 从写死 860 改成现算，
    且它没有勾选列、有一列无宽）——jsdom 无排版引擎，改动的真实效果只在浏览器里可判：
    默认列下横向溢出应为 0，藏掉「操作人」后表宽必须跟着缩（不缩＝改错了地方）。
