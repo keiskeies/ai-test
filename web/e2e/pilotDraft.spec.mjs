@@ -411,9 +411,10 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
 
     // 回收站视图没有这个出口（adbDevices.tsx:457 inRecycled 分支只渲染 恢复/彻底删除）：
     // 回收 → 进回收站视图 → 出口不存在 → 恢复回正常视图 → 出口回来。
+    // reload 后就地开窗不跳页（D84 改版：askPilot 是全局悬浮窗，reload 也不产生新的
+    // 历史条目）——这里直接站在设备页继续，绝不 goBack（会退回页面栈底的 about:blank）。
     // D167 新闸先钉住：这台设备占着执行锁（本测试开头真种的），删除必被 409 拦——
     // 「被占用删不掉」与「清锁后能回收」两个形状共用同一把锁，先钉拦、再钉放。
-    await page.goBack(); // 回设备页（SPA 内导航，零写请求不破）
     await expect(page.getByTestId("page-adb-devices")).toBeVisible();
     await card.getByTestId("adb-device-row-actions-more").click();
     await page.getByTestId("adb-device-delete").click(); // adbDevices.tsx:1310（⋯ 菜单危险项）
