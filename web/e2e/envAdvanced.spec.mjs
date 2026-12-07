@@ -43,7 +43,12 @@ test("环境高级配置：认证/断言/提取/数据库/TCP 保存后落库且
   await page.getByTestId("env-db-password-0").fill("DbP@ss!d395");
 
   // TCP：复用关闭 + NODELAY 开启
-  await page.getByRole("tab", { name: /^TCP 配置/ }).click();
+  // 16 个内层 tab 挤在窄列，rc-tabs 的 nav 在 Playwright 滚动定位时把 click 的 mouseup
+  // 落在滚动中的目标以外——快照里 TCP 是 focus（[active]）但面板没切过去。改用元素自身
+  // click()（DOM 事件直发，不经滚动+真实鼠标），再等面板真渲染出 env-tcp-reuse。
+  const tcpTab = page.getByRole("tab", { name: /^TCP 配置/ });
+  await tcpTab.evaluate((el) => el.click());
+  await expect(page.getByTestId("env-tcp-reuse")).toBeVisible({ timeout: 10_000 });
   await page.getByTestId("env-tcp-reuse").click();
   await page.getByTestId("env-tcp-nodelay").click();
 
