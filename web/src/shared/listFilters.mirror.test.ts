@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { OPERATOR_LABELS, describeFilter, emptyFilter, filterQuery, isFilterEmpty,
+  appliedFilterCount,
   hiddenFromChecked, checkedKeys, loadColumnPrefs, saveColumnPrefs, applyColumnPrefs, columnsScrollX,
   resetValueFor, valueControlKind, type FilterDoc, type FieldMeta } from "./listFilters";
 
@@ -252,6 +253,48 @@ describe("列设置本地持久化", () => {
       .toBe(252);
     // 藏一列就少一列的钱——这是「现算」相对写死 1800 的全部意义
     expect(columnsScrollX([{ width: 80 }], 32, 220)).toBeLessThan(columnsScrollX(shown, 32, 220));
+  });
+});
+
+// 「当前筛选 M 项」（§5.8 页脚）的算术只许住在这里。页面各算一份的话，
+// M 与「清空筛选」的可见性会分叉：出现「当前筛选 0 项」旁边挂着清空按钮。
+describe("appliedFilterCount：条件数的唯一口径（D424）", () => {
+  const cond = (field: string) => ({ field, operator: "CONTAINS", value: "x" });
+
+  it("keyword 记 1 条；空白 keyword 记 0（与 isFilterEmpty 同一句 trim）", () => {
+    expect(appliedFilterCount({ search_mode: "AND", conditions: [], keyword: "登录" }, 0)).toBe(1);
+    expect(appliedFilterCount({ search_mode: "AND", conditions: [], keyword: "   " }, 0)).toBe(0);
+  });
+
+  it("条件数 + keyword + 快捷筛选三者相加", () => {
+    const f: FilterDoc = { search_mode: "AND", conditions: [cond("name"), cond("status")], keyword: "abc" };
+    expect(appliedFilterCount(f, 2)).toBe(2 + 1 + 2);
+  });
+
+  it("无 FilterDoc 时退回快捷筛选数（快捷控件住页面 state，不住 FilterDoc）", () => {
+    expect(appliedFilterCount(null, 3)).toBe(3);
+    expect(appliedFilterCount(undefined, 0)).toBe(0);
+  });
+
+  // 恒等式：M=0 与「没有筛选」必须是同一件事，否则页脚与清空按钮各说一套。
+  // 这组样本是**阳性对照**——每条都刻意让两个谓词可能 disagree：
+  // 空白 keyword（只 trim 才判对）、无 conditions 键（只查 length 会 NaN/undefined）。
+  it("恒等式 isFilterEmpty(f) ⟺ appliedFilterCount(f,0)===0", () => {
+    const cases: Array<FilterDoc | null | undefined> = [
+      null,
+      undefined,
+      emptyFilter(),
+      { search_mode: "AND", conditions: [] },
+      { search_mode: "AND", conditions: [], keyword: "" },
+      { search_mode: "AND", conditions: [], keyword: "  " },
+      { search_mode: "OR", conditions: [cond("name")] },
+      { search_mode: "AND", conditions: [], keyword: "abc" },
+      { search_mode: "AND", conditions: [cond("name")], keyword: "abc" },
+    ];
+    for (const f of cases) {
+      expect(appliedFilterCount(f, 0) === 0, `口径分叉：${JSON.stringify(f)}`)
+        .toBe(isFilterEmpty(f));
+    }
   });
 });
 

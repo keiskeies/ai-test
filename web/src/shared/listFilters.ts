@@ -40,6 +40,35 @@ export function isFilterEmpty(f: FilterDoc | null | undefined): boolean {
   return (!f.conditions || f.conditions.length === 0) && !f.keyword?.trim();
 }
 
+/**
+ * 当前生效的筛选条件数（§5.8 页脚「当前筛选 M 项」的**唯一**口径）。
+ *
+ * 为什么不各页自己 `.conditions.length` 相加：那样「M=3」和「清空筛选」按钮的可见性
+ * 就是两份算术——一边把 keyword 算进去、另一边不算，就会出现「当前筛选 0 项」旁边挂着
+ * 一个清空按钮（或反过来）。本函数与 `isFilterEmpty` 的恒等式由测试钉死：
+ * `isFilterEmpty(f) === (appliedFilterCount(f, 0) === 0)`。
+ *
+ * 名字**刻意不叫 `activeFilterCount`**：`ListToolbar` 有个同名 prop，语义更窄
+ * （只收快捷筛选那几枚下拉，见 ListToolbar.tsx:342 把它拼成「高级搜索 · N」）。
+ * 同名两义会在同一个文件里并排出现（runs.tsx 既传那个 prop 又要算 M），
+ * 读的人必然把两个数当成一个——那正是本函数要消灭的病。
+ *
+ * `keyword` 记 **1** 不记 N：它是一个 OR 组在后端登记的一组列上做包含，
+ * 用户改这一个词只算改了一个条件（记成列数会把一次输入吹成六项筛选）。
+ * 空白 keyword 记 0——判空径路与 `isFilterEmpty` 同一句 `trim()`，不另立标准。
+ *
+ * `quickCount` 由调用方传：快捷筛选的控件是**页面自己的** state（如 runs 的
+ * 对象类型/触发/状态三枚下拉），不住在 FilterDoc 里，共享层无从知道有几枚。
+ * 这不是把算术推给调用方省事——是那一半的口径本来就归页面，且只有页面知道哪些算「生效」。
+ */
+export function appliedFilterCount(
+  f: FilterDoc | null | undefined, quickCount: number,
+): number {
+  if (!f) return quickCount;
+  const adv = (f.conditions?.length ?? 0) + (f.keyword?.trim() ? 1 : 0);
+  return quickCount + adv;
+}
+
 /** 操作符人话名（后端 OPERATOR_LABELS 的镜像，测试钉相等）。 */
 export const OPERATOR_LABELS: Record<string, string> = {
   CONTAINS: "包含", NOT_CONTAINS: "不包含",

@@ -249,10 +249,14 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 2. **反向红线**：`loadError ? "本次列表加载失败，本行计数不作数"` 这类**条件式错误声明**
    不许跟着搬进 tooltip——错误态藏在 hover 之后等于把真话做成第二等公民。
    本页没有这种小字，此条是给后续把同族小字搬进 tooltip 的人立的规矩。
-3. `共 N 条 · 当前筛选 M 项` 的 M 段：**只做 runs.tsx**（它有真 FilterDoc，M＝已生效条件数，
-   `isFilterEmpty` 已现成）。plans 的「筛选」是左树选中模块，不是条件集，M 无从诚实计算 ⇒ 不做。
-   M=0 时整段不渲染（不演「当前筛选 0 项」）。后缀是 ListPager **旁边**的独立 span，
-   不改 ListPager 本体（「共 N 条」算术是 20+ 个页面共用的冻结行为）。
+3. `共 N 条 · 当前筛选 M 项` 的 M 段：**只做 runs.tsx**（它有真 FilterDoc）。M 的算术落在
+   `shared/listFilters.ts:appliedFilterCount(doc, quickCount)`（**本会话已落盘 + 4 条腿，
+   含与 `isFilterEmpty` 的恒等式阳性对照**）——原先这里写的「`isFilterEmpty` 已现成」是错的：
+   它是个布尔，数不出 M；各页自己 `.conditions.length` 相加又会与「清空筛选」的可见性分叉。
+   函数名**刻意避开** `ListToolbar` 已有的同名 prop `activeFilterCount`（那个只收快捷筛选数），
+   同名两义必然被读成一个数。M=0 时整段不渲染（不演「当前筛选 0 项」）。后缀是 ListPager
+   **旁边**的独立 span，不改 ListPager 本体（「共 N 条」算术是 20+ 个页面共用的冻结行为）。
+   plans 的「筛选」是左树选中模块，不是条件集，M 无从诚实计算 ⇒ 不做。
 
 **③ 运行记录行 ⋯（§3.5）——矩阵三格里只有两格有真写路径，第三格裁不做。**
 
