@@ -102,8 +102,22 @@ function toForm(s: McpServer): FormState {
   };
 }
 
-function ToolList({ items }: { items: McpTool[] }) {
-  if (!items.length) return <EmptyState compact title="还没有发现工具，先点「测试连接」" />;
+// D417：这一格原来的话是「先点「测试连接」」，而它出现时预览弹窗正盖在表上——
+// 指路句指的是被遮罩挡住、还要先收进行动菜单里的东西。把手直接放进空态：重新探测。
+// 探测是只读动作（行主操作「工具预览」同一 handler），所以不受 canManage 门。
+function ToolList({ items, busy, onReprobe }: {
+  items: McpTool[]; busy: boolean; onReprobe: () => void;
+}) {
+  if (!items.length) {
+    return (
+      <EmptyState compact title="还没有发现工具"
+        desc="连接通了才会列出工具；没探到就先确认服务能连上，再重新探测一次。"
+        primary={(
+          <Button size="small" type="primary" loading={busy}
+            data-testid="mcp-tools-reprobe" onClick={onReprobe}>重新探测工具</Button>
+        )} />
+    );
+  }
   return (
     <Space direction="vertical" size={8} style={{ width: "100%" }}>
       {items.map((t) => (
@@ -373,10 +387,18 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
                 </Typography.Text>
               </div>
             )}
+            // D417：过滤是纯客户端（shown = items.filter），所以被它挡住的 0 条是「筛选」空态。
+            // 主钮沿用本页口径「无管理位置灰而不藏」（行操作同一套），不是换一套隐藏逻辑。
             locale={{ emptyText: kw
-              ? <EmptyState compact variant="filtered" title="没有匹配的服务（清空关键词看全部）" />
+              ? <EmptyState compact variant="filtered" title="没有匹配的服务"
+                  primary={<Button size="small" data-testid="mcp-empty-clear"
+                    onClick={() => setKw("")}>清除关键词</Button>} />
               : <EmptyState compact variant="first"
-                  title="还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。" /> }} />
+                  title="还没有 MCP 服务。stdio 型会拉起服务器上的命令，登记前请确认来源可信。"
+                  primary={(
+                    <Button size="small" type="primary" icon={<PlusOutlined />} disabled={!canManage}
+                      data-testid="mcp-add-empty" onClick={openCreate}>添加 MCP 服务</Button>
+                  )} /> }} />
         )}
       </ListPanel>
 
@@ -475,7 +497,8 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
             {preview ? statusMeta(preview.server.status).label : ""}
           </Descriptions.Item>
         </Descriptions>
-        <ToolList items={preview?.items ?? []} />
+        <ToolList items={preview?.items ?? []} busy={busy === "tools:" + (preview?.server.id ?? "")}
+          onReprobe={() => { if (preview) void previewTools(preview.server); }} />
       </ModalShell>
     </>
   );

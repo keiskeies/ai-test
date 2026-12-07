@@ -127,11 +127,19 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
         canSaveView={canSaveView} canDeleteView={canDeleteView} />
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={groups}
         // 三种空法说三种话：取失败/被筛空/真没有——挤在同一句「还没有」里就是拿空态骗人。
+        // D417：三种空态各带把手——被筛空的人递「清除筛选」，真没有的人递「新建环境组」
+        // （复用工具栏旁边那枚的同一个 open(null)）。「清除筛选」是读动作，不看 canEdit。
         locale={{ emptyText: err
           ? <EmptyState compact variant="error" title="环境组没取到，以上方的加载失败提示为准" />
           : !isFilterEmpty(advFilter)
-            ? <EmptyState compact variant="filtered" title="当前筛选条件下没有匹配的环境组" />
-            : <EmptyState compact variant="first" title="还没有环境组" /> }} columns={cols} />
+            ? <EmptyState compact variant="filtered" title="当前筛选条件下没有匹配的环境组"
+                primary={<Button size="small" data-testid="env-group-empty-clear"
+                  onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>} />
+            : <EmptyState compact variant="first" title="还没有环境组"
+                primary={canEdit && (
+                  <Button size="small" type="primary" icon={<PlusOutlined />}
+                    data-testid="env-group-new-empty" onClick={() => open(null)}>新建环境组</Button>
+                )} /> }} columns={cols} />
       <ModalShell open={modal !== null} onCancel={() => setModal(null)} centered size="md"
         title={modal?.editing ? "编辑环境组" : "新建环境组"} okText="保存" cancelText="取消"
         okButtonProps={{ loading: busy, "data-testid": "env-group-save" }} onOk={() => void submit()}>

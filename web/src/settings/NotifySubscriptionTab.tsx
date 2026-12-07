@@ -173,6 +173,11 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
           dataSource={items}
           // 取失败与真没订阅是两件事：list 的 catch 里 items 不动，首拉失败时这一格
           // 和「谁都没订过」同形，句子上必须分开（口径同 MembersTab/UsersTab）。
+          // D417 判定（裁定 M 同族）：**不挂 primary，这不是漏改**。新建入口不是要人
+          // 去找的远端把手——canCreate 时「新增订阅」草稿行（notify-sub-add）就压在这张
+          // 表头顶，同一屏、无条件渲染，空态再挂一个钮只是把同一个动作画两遍；而
+          // !canCreate 时压根没有新建权限，空态挂钮就是点不动的假门。两个分支各挂一边
+          // 都错，合起来的正确解是不挂——不要为了消灭台账里的一项而造一扇假门。
           locale={{ emptyText: err
             ? <EmptyState compact variant="error" title="订阅列表没取到，以上方的加载失败提示为准" />
             : <EmptyState compact variant="first" title="还没有订阅（不订阅就是不打扰）" /> }}

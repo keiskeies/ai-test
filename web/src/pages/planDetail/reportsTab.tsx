@@ -195,8 +195,14 @@ export default function ReportsTab({
           title={reportsError
             ? "没取到报告——原因见上方错误条，点右上角「刷新」重试"
             : canReportCreate
-              ? "还没有报告——点右上角「生成报告」把当前结论定格成快照"
-              : "还没有报告（你没有 testplan:report:create 权限）"} /> }} />
+              ? "还没有报告"
+              : "还没有报告（你没有 testplan:report:create 权限）"}
+          desc={reportsError || !canReportCreate ? undefined : "报告是生成时刻的定格快照：此后的执行不动已生成的报告。"}
+          // D417：复用卡头「生成报告」的同一个 handler 与同一份 in-flight 状态。
+          primary={!reportsError && canReportCreate ? (
+            <Button type="primary" loading={reportBusy}
+              data-testid="plan-report-generate-empty" onClick={generateReport}>生成报告</Button>
+          ) : undefined} /> }} />
       {/* 页码与脚注并成一排（卡内脚注格 .tp-cardfoot，口径同列表页）：省下卡体里整整一行。 */}
       <div className="tp-cardfoot">
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">

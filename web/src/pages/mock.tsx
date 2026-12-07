@@ -258,7 +258,16 @@ function MockWorkbench() {
         <AdminTable<MockService> rowKey="id" size="small" pagination={false} dataSource={services}
           // 空态走 EmptyState（以前是一句裸字符串，antd 拿默认「暂无数据」的 Empty 画它——
           // 首屏没数据与「你还没建服务」在语气上是一回事，但样式要和其余列表同套）。
-          locale={{ emptyText: <EmptyState compact variant="first" title="还没有 Mock 服务" /> }}
+          // D417（规范 §8）：空态自带主行动。服务表恒是 `first`——advFilter 只作用于规则
+          // 表（load 只把 filter 传给 rules），服务永远没被筛过，这里挂「清除筛选」是假门。
+          locale={{ emptyText: (
+            <EmptyState compact variant="first" title="还没有 Mock 服务"
+              primary={canEdit ? (
+                <Button size="small" type="primary" icon={<PlusOutlined />}
+                  data-testid="mock-service-new-empty"
+                  onClick={() => setSvcModal({ editing: null })}>新建服务</Button>
+              ) : undefined} />
+          ) }}
           onRow={(r) => ({ onClick: () => setSelected(r.id) })}
           rowClassName={(r) => r.id === selected ? "ant-table-row-selected" : ""}
           columns={[
@@ -317,8 +326,18 @@ function MockWorkbench() {
         /* 没选中服务：也给一张吃满剩余高度的卡，页面不会只剩上半截 + 一片空白 */
         <ListPanel>
           <div className="tp-empty-fill">
+            {/* D417：一个服务都没有时，这句「先新建一个」指的就是空态自己挂的钮——
+                复用工具栏 mock-service-new 的同一个门（canEdit）与同一个入口
+                （setSvcModal editing:null），不再让人抬头去找右上角。
+                有服务却没选中：那不是空态也不是筛选（advFilter 只喂规则表，裁定 G
+                同源），「选一个 Mock 服务」是点行指引，行就在左边，不挂钮。 */}
             <EmptyState compact variant={services.length ? "filtered" : "first"}
-              title={services.length ? "选一个 Mock 服务，查看并配置它的规则" : "还没有 Mock 服务，先新建一个"} />
+              title={services.length ? "选一个 Mock 服务，查看并配置它的规则" : "还没有 Mock 服务"}
+              primary={!services.length && canEdit ? (
+                <Button size="small" type="primary" icon={<PlusOutlined />}
+                  data-testid="mock-svc-pick-new"
+                  onClick={() => setSvcModal({ editing: null })}>新建服务</Button>
+              ) : undefined} />
           </div>
         </ListPanel>
       )}
@@ -347,8 +366,21 @@ function MockWorkbench() {
             // 空态两档（§6.5）：真的没有规则 ⇄ 被高级搜索筛空——此前是两条裸文案，画出来
             // 都是 antd 默认的同一个 Empty，读的人分不清该建规则还是该清条件。
             locale={{ emptyText: (
+              // 空态两档（§6.5）：真的没有规则 ⇄ 被高级搜索筛空——此前是两条裸文案，画出来
+              // 都是 antd 默认的同一个 Empty，读的人分不清该建规则还是该清条件。
+              // D417：两档各自配一枚真把手（清条件 / 新建规则），新建复用工具栏同一个 handler。
               <EmptyState compact variant={isFilterEmpty(advFilter) ? "first" : "filtered"}
-                title={isFilterEmpty(advFilter) ? "还没有规则" : "没有符合筛选条件的规则"} />
+                title={isFilterEmpty(advFilter) ? "还没有规则" : "没有符合筛选条件的规则"}
+                primary={isFilterEmpty(advFilter)
+                  ? (canEdit ? (
+                    <Button size="small" type="primary" icon={<PlusOutlined />}
+                      data-testid="mock-rule-new-empty"
+                      onClick={() => setRuleModal({ editing: null })}>新建规则</Button>
+                  ) : undefined)
+                  : (
+                    <Button size="small" data-testid="mock-rule-empty-clear"
+                      onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>
+                  )} />
             ) }}
             columns={applyColumnPrefs([
               { title: "顺序", key: "prio", width: 70,

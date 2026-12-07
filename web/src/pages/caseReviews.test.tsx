@@ -459,7 +459,7 @@ describe("D334 评审关注与批量移动", () => {
     });
   });
 
-  it("空表文案分两种：关注轴说「还没关注」，常规轴说「点新建评审」", async () => {
+  it("空表文案分两种：关注轴说「还没关注」，常规轴自带「新建评审」把手", async () => {
     // 两套 0 行（关注与否都空），否则「关掉关注轴回到常规文案」那条腿没法演：
     // 若只是「筛后没行」，关掉轴就有行了，断言的是行数而不是文案分支。
     const resp = (json: unknown) =>
@@ -475,12 +475,18 @@ describe("D334 评审关注与批量移动", () => {
     }) as unknown as typeof fetch;
 
     renderList();
-    await waitFor(() => expect(screen.getByText("还没有评审，点「新建评审」开始")).toBeTruthy());
+    // D417：常规空轴不再用指路句「点「新建评审」开始」——把手直接画在空态里，判据改成把手在。
+    await waitFor(() => expect(screen.getByText("还没有评审")).toBeTruthy());
+    expect(document.body.textContent).not.toContain("点「新建评审」开始");
+    expect(screen.getByTestId("review-new-empty")).toBeTruthy();
     fireEvent.click(await screen.findByTestId("lt-search"));
     fireEvent.click(await screen.findByTestId("review-followed-only"));
     await waitFor(() => expect(screen.getByText("你还没关注任何评审（点行名左侧的星标关注）"))
       .toBeTruthy());
-    expect(screen.queryByText("还没有评审，点「新建评审」开始")).toBeNull();
+    expect(screen.queryByText("还没有评审")).toBeNull();
+    // 关注轴也是筛选轴：递的是「清除筛选」（把轴关掉），不是又一枚新建。
+    expect(screen.queryByTestId("review-new-empty")).toBeNull();
+    expect(screen.getByTestId("review-empty-clear")).toBeTruthy();
   });
 
   it("权限分得开：只有 update → 星与勾选框在、删除不在；只有 delete → 反过来", async () => {

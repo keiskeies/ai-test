@@ -485,6 +485,17 @@ function DefectsList() {
     setStatus(undefined); setPriority(undefined);
     setTagDraft(""); setTag(""); setFollowedOnly(false);
   });
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
+   *  逐条对齐，读**已提交**值（kwDraft/tagDraft 是草稿，不参与归因）。 */
+  const isFiltered = Boolean(keyword.trim()) || Boolean(status) || Boolean(priority)
+    || Boolean(tag.trim()) || followedOnly || !isFilterEmpty(advFilter);
+  /** 「清除筛选」摘掉 `isFiltered` 看过的一切，含高级搜索——只清快捷那半会让按钮
+   *  按下去表格还是空。快捷层自带 resetPage（回第 1 页），高级层这里补一次。 */
+  const clearAllFilters = (): void => {
+    resetQuick();
+    setAdvFilter(emptyFilter());
+    setCurrent(1);
+  };
   // D216：高级搜索是第八类筛选，与快捷筛选同一条「改条件必回第 1 页」纪律
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
 
@@ -783,8 +794,22 @@ function DefectsList() {
           <EmptyState variant="error" title="缺陷列表没取到" desc="以上方的加载失败提示为准。"
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
         ) : (
-          <EmptyState title={shownRecycled ? "回收站是空的"
-            : canCreate ? "还没有缺陷，点「新建缺陷」开始记录" : "还没有缺陷（你没有新建权限）"} />
+          // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。
+          // 「清除筛选」不看新建权限——看的人也会把自己筛空，摘条件是读动作；
+          // 「新建缺陷」才要 canCreate（无权限的人那里工具栏那枚本就不在 DOM，指路＝假门）。
+          <EmptyState
+            variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+            title={shownRecycled ? "回收站是空的"
+              : isFiltered ? "当前筛选下没有缺陷，换个条件或清掉筛选看看"
+                : canCreate ? "还没有缺陷" : "还没有缺陷（你没有新建权限）"}
+            primary={shownRecycled ? undefined
+              : isFiltered ? (
+                <Button size="small" data-testid="defect-empty-clear"
+                  onClick={clearAllFilters}>清除筛选</Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new-empty"
+                  onClick={() => { setEditing(null); setFormOpen(true); }}>新建缺陷</Button>
+              ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
           { title: "ID", key: "num", width: 80, render: (_, r) => (

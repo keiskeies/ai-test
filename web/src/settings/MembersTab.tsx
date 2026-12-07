@@ -199,8 +199,17 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           ? <EmptyState compact variant="error"
               title="成员列表没取到，以上方的加载失败提示为准" /> : !isFilterEmpty(advFilter)
             // 带筛选的 0 条只说明「这些条件下没匹配」，不配说「还没有成员」。
-            ? <EmptyState compact variant="filtered" title="当前筛选下没有匹配的成员" />
-            : <EmptyState compact variant="first" title="还没有成员" /> }} />
+            ? <EmptyState compact variant="filtered" title="当前筛选下没有匹配的成员"
+                primary={<Button size="small" data-testid="member-empty-clear"
+                  onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>} />
+            : <EmptyState compact variant="first" title="还没有成员"
+                // D417：文案是冻结口径（"还没有成员"被测试钉着），只补把手不改口。
+                // 复用卡头「添加成员」的同一串 onClick——角色重置为 MEMBER 这一步不能漏。
+                primary={canManage && (
+                  <Button size="small" type="primary" icon={<PlusOutlined />}
+                    data-testid="member-add-empty"
+                    onClick={() => { setOpen(true); setPicked(null); setRole("MEMBER"); void search(""); }}>添加成员</Button>
+                )} /> }} />
       <Modal centered open={open} title="添加成员" data-testid="member-modal" okText="加入项目" cancelText="取消"
         okButtonProps={{ loading: saving, "data-testid": "member-add-ok" } as never}
         onOk={() => void add()} onCancel={() => setOpen(false)} destroyOnHidden>

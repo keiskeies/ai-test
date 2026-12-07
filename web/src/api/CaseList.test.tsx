@@ -740,3 +740,98 @@ describe("D396 表头全选范围", () => {
     expect(size200Gets()).toBe(before);
   });
 });
+
+// ── D417：空态自带主行动（三族 + 裁定 B 的回收站腿）────────────────────────
+// 钉的四件事：
+// ① 首次为空 → primary 就是「新建用例」本尊（复用 openCreate，和工具栏 case-new 同一个门）；
+// ② 「我关注的」筛空 → 口径句改「当前筛选下没有关注中的用例」（旧指路句「点『看全部用例』」
+//    指着要 canUpdate 才渲染的钮，是假门）+ 空态自带 case-empty-clear，点它 followed_by_me
+//    真的从下一次请求里消失（fetch 断言，不只看 UI）；
+// ③ 裁定 B：followedOnly 还开着就进回收站——空回收站说「回收站是空的」，不发筛选口径、
+//    不给清除钮（回收站是数据集，不是被筛空的）；
+// ④ 没有 api:case:create → 首次为空不摆新建钮；取数失败 → 两个钮都不出现（裁定 L：
+//    错误态不请人清一个本来就没生效的筛选）。
+describe("空态自带主行动（D417）", () => {
+  /** 按 followed_by_me / recycled 真切片的桩：筛选轴与数据集轴各走各的。 */
+  function d417Mock(rows: CaseRow[], followedIds: string[]) {
+    const listUrls: string[] = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api-cases?")) {
+        listUrls.push(url);
+        const q = new URL(url, "http://x").searchParams;
+        const items = q.get("recycled") === "true" ? []
+          : rows.filter((r) => q.get("followed_by_me") !== "true" || followedIds.includes(r.id));
+        return { ok: true, status: 200,
+          json: async () => ({ items, next_cursor: null }) } as unknown as Response;
+      }
+      return { ok: true, status: 200,
+        json: async () => ({ items: [], next_cursor: null }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return { listUrls };
+  }
+  function renderD417(rows: CaseRow[], followedIds: string[], perms: string[]) {
+    const h = d417Mock(rows, followedIds);
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <CaseList def={DEF} envId={null} perms={perms} />
+      </ConfigProvider>,
+    );
+    return h;
+  }
+  const waitEmptyTitle = (t: string) => screen.findByText(t,
+    { selector: ".ant-empty-description, .tp-empty-title" });
+
+  it("首次为空：primary 是新建用例本尊，点开就是新建弹窗；没有清除钮", async () => {
+    renderD417([], [], ["*"]);
+    expect((await waitEmptyTitle("还没有用例")).textContent).toBe("还没有用例");
+    expect(screen.queryByTestId("case-empty-clear")).toBeNull();
+    fireEvent.click(await screen.findByTestId("case-new-empty"));
+    await screen.findByTestId("case-modal");
+  });
+
+  it("「我关注的」筛空：口径句 + 自带清除钮；点清除后 followed_by_me 从请求里消失", async () => {
+    const h = renderD417([caseRow()], [], ["*"]);
+    await screen.findByTestId("case-new-empty"); // 先落在首次为空（有新建钮）
+    fireEvent.click(screen.getByTestId("case-followed-only"));
+    expect((await waitEmptyTitle("当前筛选下没有关注中的用例")).textContent)
+      .toBe("当前筛选下没有关注中的用例");
+    // 旧的指路句退役：那句指着 canUpdate 才渲染的把手，没权限的人照着找不到
+    expect(document.body.textContent).not.toMatch(/点「看全部用例」/);
+    // 筛选态换成清除钮（此时 canCreate 也不给新建钮——两族互斥）
+    expect(screen.queryByTestId("case-new-empty")).toBeNull();
+    fireEvent.click(screen.getByTestId("case-empty-clear"));
+    await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(1));
+    const last = new URL(h.listUrls[h.listUrls.length - 1], "http://x").searchParams;
+    expect(last.get("followed_by_me")).toBeNull();
+    // 行回来了，空态整块退场（不是空态换了个钮，是压根不空了）
+    await waitFor(() => expect(screen.queryByText("当前筛选下没有关注中的用例")).toBeNull());
+  });
+
+  it("裁定 B：开着「我关注的」进回收站 → 说「回收站是空的」，不给筛选口径也不给清除钮", async () => {
+    renderD417([caseRow()], ["c1"], ["*"]);
+    await screen.findByTestId("case-row");
+    fireEvent.click(screen.getByTestId("case-followed-only")); // 关注着 c1 → 有行，不空
+    await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("case-recycled-toggle"));
+    expect((await waitEmptyTitle("回收站是空的")).textContent).toBe("回收站是空的");
+    expect(document.body.textContent).not.toContain("当前筛选下没有关注中的用例");
+    expect(screen.queryByTestId("case-empty-clear")).toBeNull();
+    expect(screen.queryByTestId("case-new-empty")).toBeNull(); // 回收站里新建是假门
+  });
+
+  it("没有 api:case:create：首次为空不摆新建钮（后端会 403 的钮不摆）", async () => {
+    renderD417([], [], ["api:case:read", "api:case:update"]);
+    await waitEmptyTitle("还没有用例");
+    expect(screen.queryByTestId("case-new-empty")).toBeNull();
+    expect(screen.queryByTestId("case-empty-clear")).toBeNull();
+  });
+
+  it("裁定 L：取数失败 → 说「没取到」，清除/新建两个钮都不出现", async () => {
+    renderFailing(500);
+    expect((await waitEmptyTitle("用例没取到，以上方的加载失败提示为准")).textContent)
+      .toBe("用例没取到，以上方的加载失败提示为准");
+    expect(screen.queryByTestId("case-empty-clear")).toBeNull();
+    expect(screen.queryByTestId("case-new-empty")).toBeNull();
+  });
+});

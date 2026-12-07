@@ -237,3 +237,45 @@ describe("行操作两目标", () => {
       && /\/mock-rules\/r1\/delete$/.test(c.url))).toBe(true));
   });
 });
+
+// ── D417：空态自带主行动 ────────────────────────────────────────────────────
+// 一个服务都没有时，页面有两处空态：服务表（mock-service-new-empty，同事先行修好）
+// 和右侧「没选中服务」面板（mock-svc-pick-new，本批修的 :329 指路句）。
+// 钉三件事：① 空服务的 right 面板 primary 是新建服务本尊，点开就是新建弹窗；
+// ② 指路句「先新建一个」退役——钮就挂在句子旁边，不用再指路；
+// ③ 没有 mock:mock:update（canEdit）→ 两处新建钮都不在 DOM（后端 403 的钮不摆）。
+describe("空态自带主行动（D417）", () => {
+  function mockNoServices(): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: init?.body });
+      if (url.includes("/mock-services?") && method === "GET") return resp(200, { items: [] });
+      if (url.endsWith("/mock-services") && method === "POST") {
+        return resp(201, { ...SERVICE, id: "s2", ...((init?.body ?? {}) as object) });
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("空服务：右侧面板自带新建服务钮，点开就是新建弹窗；指路句退役", async () => {
+    mockNoServices();
+    renderPage();
+    const btn = await screen.findByTestId("mock-svc-pick-new");
+    expect(btn.textContent).toContain("新建服务");
+    // 服务表（先行的 mock-service-new-empty）与右侧面板各挂一个，两处都不许再写指路句
+    expect(screen.getByTestId("mock-service-new-empty")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("先新建一个");
+    fireEvent.click(btn);
+    await screen.findByTestId("mock-service-name");
+  });
+
+  it("READONLY（无 mock:mock:update）：两处空态新建钮都不在 DOM", async () => {
+    useAuth.setState({ project: READONLY });
+    mockNoServices();
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText("还没有 Mock 服务").length).toBe(2));
+    expect(screen.queryByTestId("mock-svc-pick-new")).toBeNull();
+    expect(screen.queryByTestId("mock-service-new-empty")).toBeNull();
+  });
+});

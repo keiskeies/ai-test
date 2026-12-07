@@ -1842,9 +1842,12 @@ describe("接口列表取数失败摊开说 + 「共 N 条」由服务端 total 
 // ── 第二十六轮：文案承诺 → 兑现 差集四处（本文件逐站钉死）───────────────────────
 // (A) 徽标 silent catch 留空 → 「没取到」被 BadgeCell 画成肯定的「未运行」（故障演成缺席）；
 // (B) 空态「点右上角新建」指着一个 canCreate=false 时压根不在 DOM 的钮；
+//     （D417 续注：那整句指路话已随 D417 从 api.tsx 退役——first 分支现在是「还没有接口」
+//     + 空态自带 api-new-empty 真钮，无权限分支整句逐字保留。下方站点 B 的 it 钉的
+//     正是无权限腿：诚实句在、钮与指路话都不在。）
 // (C) 详情「仅自己可见」与 visibility.py:13-25（项目管理员全见私有行）相反；
 // (D) removeDef 承诺「点名是哪些场景」，services.py:236 hidden 分支只报数不点名。
-// 变异即回退各站点那一处字面量，对应 it 必须红。
+// 变异即回退各站点那一处字面量，对应 it 必须红（B 站点的字面量现为无权限分支整句）。
 
 describe("行徽标「运行记录没取到」与「未运行」分两句话（R26 站点 A）", () => {
   // 按 subject_id 分路由：d1 可整体失败（reject=网络/异常；500=回 5xx），d2 恒真空。
@@ -1921,10 +1924,13 @@ function oneRow(items: ApiDef[]) {
 }
 
 it("无新建权限的空态不再指路：「还没有接口（你没有新建权限）」，且 [新建接口] 与那句指路话同屏消失（R26 站点 B）", async () => {
-  // 「点右上角新建」指向的钮在 canCreate && !inRecycled 之后（api.tsx :360）：
-  // 指路话必须跟钮共存亡，句式照 uiCases.tsx:180 / adbCases.tsx:146 已上线的诚实形状。
-  // canCreate=true 的正对照是同文件既有 it「游标为空才写「共 2 条」」那组（PROJECT_ADMIN → 「共 2 条」），
-  // 真分支「还没有接口，点右上角新建」的契约由既有 :1230 反向断言 + e2e api.spec.mjs:12 钉住。
+  // 「点右上角新建」指向的钮在 canCreate && !inRecycled 之后：指路话必须跟钮共存亡，
+  // 句式照 uiCases.tsx / adbCases.tsx 已上线的诚实形状。
+  // D417 续注：canCreate=true 的真分支已从「还没有接口，点右上角新建」改成
+  // 「还没有接口」+ 空态自带 api-new-empty（复用工具栏同一个 openEditor("new")）；
+  // 旧整串在全仓已无存活断言——e2e api.spec.mjs 现钉的是前缀「还没有接口」，
+  // :1230 那条与空态无关（D132 断言语义），此前注释误记为它的正对照。
+  // 本 it 仍钉无权限腿：诚实句整串在、工具栏钮与任何指路话都不在。
   useAuth.setState({ project: permsProject(["api:def:read"]) });
   oneRow([]);
   render(<MemoryRouter><ApiPage /></MemoryRouter>);

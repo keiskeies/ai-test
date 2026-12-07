@@ -515,7 +515,14 @@ export default function LinksTab({
             ? "没取到关联——原因见上方错误条，点右上角「刷新」重试"
             : linkType
               ? "这个类型在计划里还没有用例（切到「全部」看其他类型）"
-              : canLinkCreate ? "还没有关联，点右上角「加关联」" : "还没有关联（你没有 testplan:link:create 权限）"} /> }} />
+              : canLinkCreate ? "还没有关联" : "还没有关联（你没有 testplan:link:create 权限）"}
+          // D417：主钮复用卡头「加关联」的同一个 handler，指路句换成把手本身。
+          // 按类型筛空这一支不递「清除筛选」——唯一的条件就是卡内那枚类型分段器，
+          // 切回「全部」一次点击就在眼前，再加一枚按钮是重复把手。
+          primary={!linksError && !linkType && canLinkCreate ? (
+            <Button type="primary" icon={<PlusOutlined />}
+              data-testid="plan-link-create-empty" onClick={() => setPickerOpen(true)}>加关联</Button>
+          ) : undefined} /> }} />
       {/* 页码与脚注并成一排（卡内脚注格 .tp-cardfoot，口径同列表页）：省下卡体里整整一行。 */}
       <div className="tp-cardfoot">
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">

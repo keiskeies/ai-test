@@ -4,10 +4,7 @@
 // 执行超时 | 定时绑定（1E 已交付，真入口）| 公共断言 | 引用提示。变量/策略/超时都是
 // 草稿态——改了置 dirty、保存才落库，与画布编辑同一口径。
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Alert, Button, Empty, Input, InputNumber, Segmented, Select, Space, Spin, Switch, Tabs,
-  Typography, message,
-} from "antd";
+import { Alert, Button, Input, InputNumber, Segmented, Select, Space, Spin, Switch, Tabs, Typography, message } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, PlusOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
@@ -414,6 +411,10 @@ function ScenarioPanel() {
 
   return (
     <div data-testid="scene-props-scenario" style={{ height: "100%", overflow: "auto", padding: 12 }}>
+      {/* D417 判定：主从式占位，正当无把手。这枚空态只是「当前展示的是场景级设置而非
+          步骤属性」的说明条——它下面场景级设置整块照常渲染（锚点钮、基本信息、变量……），
+          不存在「空着的容器等一个动作把它填满」的语义缺口，所以既没有新建也没有清筛选可挂。
+          要造步骤的入口在左侧步骤列表（ListMode 的「+ 添加步骤」/画布），不在此面板。 */}
       <div style={{ margin: "0 0 8px" }}><EmptyState compact variant="filtered" title="没选中步骤：这里是场景级设置" /></div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {SECTIONS.map(([k, label]) => (

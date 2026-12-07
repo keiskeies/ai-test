@@ -291,6 +291,20 @@ function ReviewsList() {
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, keyword, tagKw, status, createdByMe, reviewingMe,
     myTodo, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
+   *  逐条对齐，读**已提交**值（kwDraft/tagDraft 是草稿，不参与归因）。
+   *  以前 variant 只看 followedOnly/keyword/advFilter 三轴，选中模块或状态筛空时嘴上说
+   *  「还没有评审」＝把有筛选说成没筛选。 */
+  const isFiltered = Boolean(selected) || Boolean(keyword) || Boolean(tagKw.trim())
+    || Boolean(status) || createdByMe || reviewingMe || myTodo || followedOnly
+    || !isFilterEmpty(advFilter);
+  /** 「清除筛选」摘掉 `isFiltered` 看过的一切，含高级搜索与左树选中——只清快捷那半会让
+   *  按钮按下去表格还是空。 */
+  const clearAllFilters = (): void => {
+    resetQuick();
+    setSelected(null);
+    setAdvFilter(emptyFilter());
+  };
 
   const load = useCallback(async () => {
     setLoading(true); setLoadError(null);
@@ -496,10 +510,23 @@ function ReviewsList() {
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="评审列表没取到" desc="以上方的失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
-          ) : <EmptyState variant={(followedOnly || keyword || !isFilterEmpty(advFilter)) ? "filtered" : "first"}
-            title={canCreate && !followedOnly
-            ? "还没有评审，点「新建评审」开始"
-            : (followedOnly ? "你还没关注任何评审（点行名左侧的星标关注）" : "当前筛选下还没有评审")} /> }}
+          ) : (
+            // D417（规范 §8）：空态自带主行动。「你还没关注任何评审」那句原样保留——
+            // 它指的星标在 DOM 里（读权限就有），不是假门，而且是既有测试锚定的口径。
+            // 「清除筛选」不看新建权限：把自己筛空的人未必有建权，摘条件是读动作。
+            <EmptyState
+              variant={isFiltered ? "filtered" : "first"}
+              title={followedOnly ? "你还没关注任何评审（点行名左侧的星标关注）"
+                : isFiltered ? "当前筛选下没有评审，换个条件或清掉筛选看看"
+                  : "还没有评审"}
+              primary={isFiltered ? (
+                <Button size="small" data-testid="review-empty-clear"
+                  onClick={clearAllFilters}>清除筛选</Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="review-new-empty"
+                  onClick={() => setCreateOpen(true)}>新建评审</Button>
+              ) : undefined} />
+          ) }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", dataIndex: "num", width: 90 },
             { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (

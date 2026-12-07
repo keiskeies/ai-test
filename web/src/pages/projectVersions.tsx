@@ -290,8 +290,20 @@ function VersionsWorkbench() {
           <EmptyState variant="error" title="版本列表没取到" desc="以上方的失败提示为准。"
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
         ) : (
+          // D417（规范 §8）：空态自带主行动。此前 variant 会随筛选切成 filtered，标题却
+          // 永远说「还没有版本」——按了「只看进行中」之后被筛空，也被告知一个版本都没有。
+          // 两个筛选件（关键词 / 含已关闭）都是服务端参数，一起摘才叫清除筛选。
           <EmptyState variant={keyword.trim() || !includeClosed ? "filtered" : "first"}
-            title={canCreate ? "还没有版本，点「新建版本」开始" : "还没有版本"} />
+            title={keyword.trim() || !includeClosed
+              ? "当前筛选下没有版本（关键词或「只看进行中」挡住了）"
+              : canCreate ? "还没有版本" : "还没有版本（你没有新建权限）"}
+            primary={keyword.trim() || !includeClosed ? (
+              <Button size="small" data-testid="version-empty-clear"
+                onClick={() => { setKeyword(""); setIncludeClosed(true); }}>清除筛选</Button>
+            ) : canCreate ? (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="version-new-empty"
+                onClick={() => setModal({ editing: null })}>新建版本</Button>
+            ) : undefined} />
         ) }}
         data-testid="version-table"
         columns={[

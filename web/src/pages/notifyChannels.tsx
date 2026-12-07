@@ -335,6 +335,10 @@ function ChannelsPanel() {
   // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③同一 hazard）。
   // 回页钉在这唯一入口处，测试从第 3 页改筛选钉它。
   const applyTypeFilter = (v: string | undefined): void => { setTypeFilter(v); setCurrent(1); };
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `load` 拼的参数
+   *  逐条对齐（类型 + 高级搜索）。此前 variant 恒为 `first`：按类型筛空后照样说
+   *  「还没有渠道」，把有筛选说成没筛选，还教用户去建一条本来就有的渠道。 */
+  const isFiltered = Boolean(typeFilter) || !isFilterEmpty(advFilter);
 
   // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
   // 自己绝不写 current/pageSize（只有 pager 回调和 applyTypeFilter 写），所以取数
@@ -514,9 +518,28 @@ function ChannelsPanel() {
           同一套壳里唯一一处默认空态，切页时一眼能看出「这页没做完」。 */}
       <AdminTable rowKey="id" loading={loading} dataSource={rows}
           locale={{ emptyText: (
-            <EmptyState testId="notify-channel-empty" variant={loadError ? "error" : "first"}
-              title={loadError ? "渠道列表未取到，以上方提示为准" : "还没有渠道"}
-              desc={loadError ? undefined : "点右上「新建渠道」接入企业微信、邮件或 Webhook：先建渠道，再在项目消息设置里选它。"} />
+            // D417（规范 §8）：空态自带主行动。说明句里那句「点右上「新建渠道」」换成了
+            // 空态里真的能按的那枚钮——把手在 canCreate 之后（:494），无 notify:channel:create
+            // 的人照着说明去点是空气（规则④）。被筛空时给「清除筛选」，不给新建。
+            <EmptyState testId="notify-channel-empty"
+              variant={loadError ? "error" : isFiltered ? "filtered" : "first"}
+              title={loadError ? "渠道列表未取到，以上方提示为准"
+                : isFiltered ? "当前筛选下没有渠道" : "还没有渠道"}
+              desc={loadError ? undefined
+                : isFiltered ? "清掉类型或高级条件即可看到全量渠道。"
+                  : canCreate ? "接入企业微信、邮件或 Webhook：先建渠道，再在项目消息设置里选它。"
+                    : undefined}
+              primary={loadError ? undefined
+                : isFiltered ? (
+                  <Button size="small" data-testid="notify-channel-empty-clear"
+                    onClick={() => { applyTypeFilter(undefined); setAdvFilter(emptyFilter()); }}>
+                    清除筛选
+                  </Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />}
+                    data-testid="notify-channel-create-empty"
+                    onClick={() => setDrawer({ editing: null })}>新建渠道</Button>
+                ) : undefined} />
           ) }}
           columns={applyColumnPrefs(columns, colPref)}
           rowClassName={(r: Row) => (r.id === hitId ? "tp-row-hit" : "")}

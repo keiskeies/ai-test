@@ -20,9 +20,7 @@ import EmptyState from "../ui/EmptyState";
 // 与若干列表，但从首页 index 路由静态引着会让每个页面首屏都背上它；与趋势图的 dynamic
 // import 同一理由。
 import { useEffect, useState } from "react";
-import {
-  Card, Empty, Progress, Select, Space, Spin, Statistic, Tag, Typography,
-} from "antd";
+import { Card, Progress, Select, Space, Spin, Statistic, Tag, Typography } from "antd";
 import { useNavigate } from "react-router-dom";
 import { get } from "../api/client";
 import type { ProjectOut } from "../auth/store";
@@ -311,6 +309,9 @@ function ChangesPanel({ c }: { c: ApiChanges }) {
       <StateBar state={c.state} />
       {c.state.ok && c.items.length === 0 ? (
         <div className="tp-list-window tp-list-window--empty">
+          {/* D417 判定：正当无把手（只读摘要卡）。这个「窗口」由后端统计口径定死，
+              本卡乃至整个工作台都没有可操作的窗口/筛选控件——就地既清不掉也换不了，
+              挂任何钮都是假把手；「去接口管理看看」则是指路文字，比没有更糟。 */}
           <EmptyState compact variant="filtered" title="窗口内没有接口变更" />
         </div>
       ) : c.state.ok ? (

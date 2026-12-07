@@ -850,6 +850,9 @@ function TasksPanel() {
   // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③同一 hazard）。
   // 回页钉在这唯一入口处，测试从第 3 页改筛选钉它。
   const applyEnabledFilter = (v: string | undefined): void => { setEnabledFilter(v); setCurrent(1); };
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `load` 拼的参数
+   *  逐条对齐（启停 + 高级搜索）。variant、标题、主行动三处都读它，不各写一遍三元。 */
+  const isFiltered = Boolean(enabledFilter) || !isFilterEmpty(advFilter);
 
   // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
   // 自己绝不写 current/pageSize（只有 pager 回调和 applyEnabledFilter 写），所以取数
@@ -1041,11 +1044,22 @@ function TasksPanel() {
             <EmptyState variant="error" title="定时任务列表没取到" desc="以上方的加载失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <EmptyState variant={enabledFilter || !isFilterEmpty(advFilter) ? "filtered" : "first"}
-              title={enabledFilter || !isFilterEmpty(advFilter)
+            // D417（规范 §8）：空态自带主行动。归因句照真实筛选态走，主行动按同一判据给：
+            // 被筛空 → 清除筛选（不看新建权限，摘条件是读动作）；真没有 → 新建任务
+            // （把手在 canCreate 之后，无权限的人那里指路＝假门）。
+            <EmptyState variant={isFiltered ? "filtered" : "first"}
+              title={isFiltered
                 ? "当前筛选下没有定时任务（清掉启停筛选或高级条件即可看全量）"
-                : canCreate ? "还没有定时任务，点右上角「新建任务」开始"
-                  : "还没有定时任务（你没有新建权限）"} />
+                : canCreate ? "还没有定时任务" : "还没有定时任务（你没有新建权限）"}
+              primary={isFiltered ? (
+                <Button size="small" data-testid="schedule-empty-clear"
+                  onClick={() => { applyEnabledFilter(undefined); setAdvFilter(emptyFilter()); }}>
+                  清除筛选
+                </Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="schedule-create-empty"
+                  onClick={() => setDrawer({ editing: null })}>新建任务</Button>
+              ) : undefined} />
           ) }}
           cardFooter={(
             // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。

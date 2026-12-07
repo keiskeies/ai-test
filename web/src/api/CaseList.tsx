@@ -4,7 +4,7 @@
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Empty, Input, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
 import { DeleteOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
@@ -246,6 +246,14 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   // 之所以放在这里而不是接口抽屉的外层：这一屏的行本来就是这一个接口的用例。
   // 抽屉 destroyOnHidden，换接口就是重新挂载，所以不需要「换接口时关掉」的副作用。
   const [followedOnly, setFollowedOnly] = useState(false);
+  // D417（裁定 A）：全页唯一的「被筛了吗」谓词——读的就是 listPath 真编进 WHERE 的轴，
+  // 且只看已提交值。listPath 逐行读过：recycled=true 换的是**数据集**（裁定 B，回收站
+  // 不是筛选，空回收站说「回收站是空的」而不是「当前筛选下没有」），剩下的尺子只有
+  // followed_by_me 一把。&!inRecycled 不是第二把尺子，而是裁定 B 的落点：「我关注的」
+  // 开关本就只在正常视图渲染（:716），但 followedOnly 在进回收站后仍为真、参数照发，
+  // 空回收站必须走「回收站是空的」而不是筛选口径。它同时驱动空态的 variant、口径句、
+  // primary 三样。
+  const isFiltered = followedOnly && !inRecycled;
 
   /** D396：列表地址的唯一组装点——load 与「选择所有数据」的游标翻页共用。 */
   function listPath(size: number, cursor: string | null): string {
@@ -784,11 +792,22 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         } : undefined}
         locale={{ emptyText: <EmptyState
           // 归因读真实状态（规范 §6.5）：取数失败 ≠「我关注的」筛空 ≠ 这个接口没建过用例。
-          variant={failed ? "error" : followedOnly && !inRecycled ? "filtered" : "first"}
+          // D417：variant 读唯一谓词 isFiltered（裁定 A/B 的落点见其定义处）。
+          variant={failed ? "error" : isFiltered ? "filtered" : "first"}
           title={failed
             ? (inRecycled ? "回收站没取到，以上方的加载失败提示为准" : "用例没取到，以上方的加载失败提示为准")
             : (inRecycled ? "回收站是空的"
-              : followedOnly ? "没有关注中的用例，点「看全部用例」回到全量" : "还没有用例")} /> }}
+              // D417：筛选态不再指路「点『看全部用例』」——那句指针话指着一个要
+              // canUpdate 才渲染的钮（:716），没权限的人照着找不到；改成口径句 +
+              // 空态自带的清除按钮（裁定 C：清除筛选不需要新建权限）。
+              : isFiltered ? "当前筛选下没有关注中的用例" : "还没有用例")}
+          primary={failed || inRecycled ? undefined : isFiltered ? (
+            <Button size="small" data-testid="case-empty-clear"
+              onClick={() => setFollowedOnly(false)}>清除筛选</Button>
+          ) : canCreate ? (
+            <Button size="small" type="primary" icon={<PlusOutlined />}
+              data-testid="case-new-empty" onClick={openCreate}>新建用例</Button>
+          ) : undefined} /> }}
         columns={[
           { title: "用例", dataIndex: "name", render: (v: string, r: CaseRow) => (
             <Space size={4}>

@@ -603,6 +603,18 @@ function CasesList() {
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, priority, keyword, tagFilter, versionFilter,
     inRecycled, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——读**已提交**的筛选轴，
+   *  与 `buildListQuery` 打的轴逐条对齐（草稿态的 kwDraft/tagDraft 不参与：输入框里没敲
+   *  回车的那半截关键词不许替用户背锅，同 api 页 D47-b 口径）。 */
+  const isFiltered = Boolean(selected) || Boolean(keyword) || Boolean(tagFilter)
+    || Boolean(priority) || Boolean(versionFilter) || followedOnly || !isFilterEmpty(advFilter);
+  /** 「清除筛选」摘的是 `isFiltered` 看过的那全部轴：摘一半会让按钮按下去表格还是空，
+   *  那比没有按钮更糟。页码由 resetQuick 归 1；模块树选择一并回「全部」。 */
+  const clearAllFilters = (): void => {
+    resetQuick();
+    setSelected(null);
+    setAdvFilter(emptyFilter());
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1225,8 +1237,26 @@ function CasesList() {
             <EmptyState variant="error" title="用例列表没取到" desc="以上方的失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <EmptyState title={shownRecycled ? "回收站是空的"
-              : canCreate ? "当前筛选下还没有用例，点「新建用例」开始" : "当前筛选下还没有用例"} />
+            // D417（规范 §8）：空态自带主行动，且「被筛空」与「真没有」是两句话。
+            // 从前两支都念「当前筛选下还没有用例」——一个新项目进来没设任何条件，也被
+            // 说成"你筛过了"，属把无筛选说成有筛选（计划裁定 5）。回收站不参与：
+            // 空回收站是真没有，挂「清除筛选」是假门。
+            <EmptyState
+              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下没有用例，换个条件或清掉筛选看看"
+                  : "还没有用例"}
+              primary={shownRecycled ? undefined
+                // 「清除筛选」不看新建权限：被自己筛空的人未必有建权，摘条件是读动作；
+                // 「新建用例」才要 canCreate（无权限的人那里工具栏那枚本就不在 DOM）。
+                : isFiltered ? (
+                  <Button size="small" data-testid="fc-empty-clear" onClick={clearAllFilters}>
+                    清除筛选
+                  </Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new-empty"
+                    onClick={() => { setEditing(null); setFormOpen(true); }}>新建用例</Button>
+                ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
             { title: "ID", key: "num", width: 90, render: (_, r) => (

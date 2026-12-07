@@ -7,9 +7,7 @@ import { useSearchParams } from "react-router-dom";
 import { versionApi, type VersionOption } from "../api/version";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
-import {
-  Alert, Button, Empty, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ChartOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -377,16 +375,27 @@ function Workbench() {
         locale={{ emptyText: (
           <div data-testid="perf-empty">
             {/* 四种空态里这一页有三种要说：取数失败 / 筛选空手 / 真的还没建过。
-                拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条。 */}
+                拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条。
+                D417（规范 §8）：空态自带主行动——被筛空给「清除筛选」，真没建过给
+                「新建用例」（复用工具栏那枚的同一个 open("new")，不另造第二条创建路径）。
+                「清除筛选」不看新建权限：把自己筛空的人未必有建权，摘条件是读动作。 */}
             <EmptyState compact
               variant={failed ? "error" : recycled || kw.trim() ? "filtered" : "first"}
               title={failed ? "列表没取到"
                 : recycled ? "回收站是空的"
                 : kw.trim() ? "当前筛选下没有性能用例"
-                : canCreate ? "还没有性能用例，点「新建用例」后可运行真实压测"
+                : canCreate ? "还没有性能用例"
                 : "还没有性能用例"}
               desc={failed ? "以上方的失败提示为准。" : undefined}
-              primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button> : undefined} />
+              primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button>
+                : recycled ? undefined
+                  : kw.trim() ? (
+                    <Button size="small" data-testid="perf-empty-clear"
+                      onClick={() => { setKwDraft(""); setKw(""); }}>清除筛选</Button>
+                  ) : canCreate ? (
+                    <Button size="small" type="primary" icon={<PlusOutlined />}
+                      data-testid="perf-new-empty" onClick={() => open("new")}>新建用例</Button>
+                  ) : undefined} />
           </div>
         ) }}
       />

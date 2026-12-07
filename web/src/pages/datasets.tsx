@@ -230,13 +230,23 @@ function DatasetsWorkbench() {
           locale={{ emptyText: (
             <div data-testid="ds-empty">
               {/* 失败 ≠ 空：403/500/断网都落到这里，说「还没有数据集」是编造测量结果。
-                  筛选空手 ≠ 库里没货：带条件时得让用户看见是条件挡掉的。 */}
+                  筛选空手 ≠ 库里没货：带条件时得让用户看见是条件挡掉的。
+                  D417：三档各配一枚真把手——失败给重试、筛空给清除筛选、真没建过给新建
+                  （复用工具栏同一个 open("new")，不另造第二条创建路径）。 */}
               <EmptyState compact variant={failed ? "error" : isFilterEmpty(advFilter) ? "first" : "filtered"}
                 title={failed ? "数据集列表没取到"
-                  : isFilterEmpty(advFilter) ? "还没有数据集，新建后直接粘贴表格"
+                  : isFilterEmpty(advFilter) ? "还没有数据集"
                   : "当前筛选下没有数据集"}
-                desc={failed ? "网络不通或权限变了，可重试。" : undefined}
-                primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button> : undefined} />
+                desc={failed ? "网络不通或权限变了，可重试。"
+                  : isFilterEmpty(advFilter) ? "新建后直接粘贴表格即可。" : undefined}
+                primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button>
+                  : isFilterEmpty(advFilter) ? (canCreate ? (
+                    <Button size="small" type="primary" icon={<PlusOutlined />}
+                      data-testid="ds-new-empty" onClick={() => open("new")}>新建</Button>
+                  ) : undefined) : (
+                    <Button size="small" data-testid="ds-empty-clear"
+                      onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>
+                  )} />
             </div>
           ) }}
           columns={applyColumnPrefs(cols, colPref)}
@@ -255,6 +265,10 @@ function DatasetsWorkbench() {
         {sel === null ? (
           <ListPanel>
             <div className="tp-empty-fill">
+              {/* D417 判定：主从式占位，正当无把手。左列表常在这枚空态旁边，「新建」
+                  （ds-new）就在左卡工具栏、canCreate 时无条件渲染；右栏再挂一枚是把同
+                  一个动作画两遍（裁定 M 同族），无权限者挂了则是假门。「左侧选一个」
+                  这半句是选主指引，不是「点右上角新建」那种把动作支使到视野外的指路句。 */}
               <EmptyState compact variant="filtered" title="左侧选一个数据集，或新建一个" />
             </div>
           </ListPanel>

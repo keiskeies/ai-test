@@ -10,7 +10,7 @@
 // Enter 落点映射在 ../ui/paletteNav（纯函数，vitest 钉着「每个 kind 都有落点」）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCommandActions } from "../shared/commandActions";
-import { Empty, Input, Spin, Tag, Typography, type InputRef } from "antd";
+import { Input, Spin, Tag, Typography, type InputRef } from "antd";
 import { MobileOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
@@ -304,6 +304,10 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
               title={ERR_TEXT[errKind](q.trim())} compact />
           )}
           {!loading && out && searchHitCount === 0 && (
+            // D417 判定：正当无把手。用户此刻就在输入框里打字——「换一个词」这个动作就是
+            // 继续编辑上方输入框本身，空态里再放一枚钮没有可执行的对象；而清空 q 只会退回
+            // 引导态（不是任何结果），那不叫把手。这句也不是指路文字：它如实列出搜过哪些类，
+            // 没把用户支使去别的页面点具名控件（规则 A′ 本来也不咬它）。
             <EmptyState variant="filtered" testId="palette-empty"
               title={"没有匹配「" + q.trim() + "」的接口定义 / 用例 / 场景 / 元素 / UI 用例 / ADB 用例 / 定时任务 / 通知渠道"
                 // 同一句话里不许一边说「都没有」、一边把没搜的组算进「都」：

@@ -7,7 +7,7 @@
 // ③ 关联用例的对象被删后**保留关联行并标缺失**（后端 case_exists=false），不悄悄消失。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, Button, Divider, Empty, Input, Select, Space, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Divider, Input, Select, Space, Tag, Timeline, Tooltip, Typography, message, Modal } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { tpv } from "../theme";
@@ -583,7 +583,16 @@ function Detail({ id }: { id: string }) {
               onSearch={(v) => void searchOptions(v)} />
           </Space>
           {options.length === 0 ? (
-            <EmptyState compact variant="filtered" title="没有可关联的用例（已关联的不会重复出现）" />
+            // D417：被名称搜索筛空 ⇒ 挂「清除名称搜索」：清 keyword 并按当前类型无关键词重查
+            // （同一个 searchOptions 处理函数，不是第二扇门；口径同 CaseList.tsx:804「清除筛选」）。
+            // 没有关键词时空态不挂把手是正当的：候选确实取完了（标题里「已关联的不会重复出现」
+            // 就是说这件事的口径句），而「换类型」的 Select（defect-link-type）常驻在这枚空态
+            // 正上方，同视图无条件渲染，不再画第二枚。
+            <EmptyState compact variant="filtered" title="没有可关联的用例（已关联的不会重复出现）"
+              primary={linkKeyword.trim() ? (
+                <Button size="small" data-testid="defect-link-clear"
+                  onClick={() => { setLinkKeyword(""); void searchOptions(undefined); }}>清除名称搜索</Button>
+              ) : undefined} />
           ) : (
             <Select mode="multiple" style={{ width: "100%" }} value={picked} onChange={setPicked}
               placeholder="选择要关联的用例" optionFilterProp="label"

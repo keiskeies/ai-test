@@ -8,8 +8,11 @@ test("接口管理页：模块→环境→建接口→真调试→最近结果�
   const { token, projectId } = await seedProject(page, "t14接口");
   await page.goto("/#/api");
   await expect(page.getByTestId("page-api")).toBeVisible();
-  // 空态给下一步指引，不是一片空白
-  await expect(page.getByText("还没有接口，点右上角新建")).toBeVisible();
+  // 空态自带把手，不是一片空白，也不再靠指路句让人抬头找钮（D417）。
+  // 冻结口径例外留痕：原句「还没有接口，点右上角新建」被本行钉着，而 D417 把那句话
+  // 换成了真空态里的一枚真钮——指路句消失是这卡的目的，不是回归。锚点走 testid。
+  await expect(page.getByTestId("api-new-empty")).toBeVisible();
+  await expect(page.getByText("还没有接口")).toBeVisible();
 
   // 1) 模块树建一级模块
   await page.getByTestId("module-create").click();

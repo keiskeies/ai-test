@@ -20,10 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNarrowLayout } from "../ui/useNarrowLayout";
 import { useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import {
-  Alert, Button, Card, Col, Drawer, Empty, Input, Menu, Modal, Row, Select, Space, Table, Tag,
-  Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Card, Col, Drawer, Input, Menu, Modal, Row, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import AnchorMenu from "../ui/AnchorMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds, fetchAllIdsByCursor } from "../shared/selectAll";
@@ -254,6 +251,18 @@ function ScenesWorkbench() {
   const resetQuick = (): void => {
     setQText(""); setTagText("");
     patchFilters({ kw: "", tag: "", versionFilter: undefined, followedOnly: false });
+  };
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
+   *  逐条对齐，读**已提交**值（qText/tagText 是输入框现值，不参与归因）。
+   *  以前 variant 只看 kw/模块/高级搜索三轴，标签、版本、「我关注的」筛空时照样走
+   *  `first` 分支＝把有筛选说成没筛选，还会递给用户一枚「新建」。 */
+  const isFiltered = Boolean(kw.trim()) || Boolean(tagKw.trim()) || Boolean(moduleId)
+    || Boolean(versionFilter) || followedOnly || !isFilterEmpty(advFilter);
+  /** 「清除筛选」摘掉 `isFiltered` 看过的一切（含模块与高级搜索），只走 patchFilters
+   *  这一个写入口——回第 1 页、退出跨页全选都由它负责。 */
+  const clearAllFilters = (): void => {
+    resetQuick();
+    patchFilters({ moduleId: null, advFilter: emptyFilter() });
   };
   const [loading, setLoading] = useState(false);
   const [sel, setSel] = useState<string[]>([]);
@@ -1093,8 +1102,9 @@ function ScenesWorkbench() {
               )}
             </>)} />
         )}
-        {/* 刻意不给 ×：与 api.tsx 同口径——关掉这条会把「场景没取到」擦成「还没有场景，
-            点右上角新建」，还能让脚注失去「这一屏是失败态」的唯一记号。 */}
+        {/* 刻意不给 ×：与 api.tsx 同口径——关掉这条会把「场景没取到」擦成「还没有场景」
+            （D417 后 first 空态自带新建钮，但那句口径照旧不许拿故障演实测零），
+            还能让脚注失去「这一屏是失败态」的唯一记号。 */}
         {runRetry && (
           <Alert type="warning" showIcon closable data-testid="scene-run-retry"
             style={{ marginBottom: 12 }}
@@ -1166,13 +1176,25 @@ function ScenesWorkbench() {
             <EmptyState variant="error" title="场景列表没取到" desc="以上方的加载失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
+            // D417（规范 §8）：空态自带主行动。「新建场景」在工具栏是一枚**下拉**（空白 /
+            // 从用例生成 / 让 Pilot 生成三条路），空态不复制那三选——空态要的是最短路径，
+            // 直接给「新建空白场景」，与下拉的默认项同一个 handler onNewMenuPick("blank")。
+            // 回收站不参与：空回收站是「真没有」，那里挂新建是假门（回收站视图没这出口）。
             <EmptyState
-              variant={kw.trim() || moduleId || !isFilterEmpty(advFilter) ? "filtered" : "first"}
+              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
               title={kw.trim() ? "没有匹配的场景，换个关键词试试"
                 : moduleId ? "这个模块下没有场景（换个模块或看「未分类」）"
-                : shownRecycled ? "回收站是空的"
-                : canCreate ? "还没有场景，点右上角新建"
-                : "还没有场景（你没有新建权限）"} />
+                  : shownRecycled ? "回收站是空的"
+                    : isFiltered ? "当前筛选下没有场景，换个条件或清掉筛选看看"
+                      : canCreate ? "还没有场景" : "还没有场景（你没有新建权限）"}
+              primary={shownRecycled ? undefined
+                : isFiltered ? (
+                  <Button size="small" data-testid="scene-empty-clear"
+                    onClick={clearAllFilters}>清除筛选</Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="scene-new-empty"
+                    onClick={() => onNewMenuPick("blank")}>新建空白场景</Button>
+                ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
             { key: "name", title: "名称", dataIndex: "name", width: 300, fixed: "left", render: (v: string, r) => (

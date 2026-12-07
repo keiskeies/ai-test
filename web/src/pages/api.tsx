@@ -6,10 +6,7 @@ import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import { useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import {
-  Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Dropdown, Empty, Input, Modal, Row, Select, Space, Switch, Tag,
-  Tooltip, Typography, message,
-} from "antd";
+import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -290,6 +287,10 @@ function ApiWorkbench() {
   // 模块子树也下推后端，三条筛选与回收站开关走同一个 patchFilters 写入口。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const hasAdv = !isFilterEmpty(advFilter);
+  // D417：「这一屏是被筛空的」这件事只能有一个判据。它同时决定空态的 variant 与空态里
+  // 画哪枚主行动（被筛空 → 清除筛选；真没有 → 新建）。两处各写一遍三元早晚分叉——
+  // 分叉的样子就是「嘴上说被筛了，手却递给你一枚新建」。回收站不参与：空回收站是「真没有」。
+  const isFiltered = hasAdv || Boolean(kw.trim()) || Boolean(moduleId);
   // 任一筛选（模块/已提交关键词/高级搜索/回收站开关）变化必回第 1 页：停在第 7 页改筛选，
   // 落的是新条件下无关的切片甚至空页（runs.tsx:84 同款 hazard，listPagination.tsx 注释③）。
   // 四类筛选只有 patchFilters 这一个写入口，回页钉在唯一入口处——各自 setState 漏接一个 reset 没人拦得住。
@@ -1304,7 +1305,7 @@ function ApiWorkbench() {
             <EmptyState variant="error" title="接口列表没取到" desc="以上方的加载失败提示为准。" />
           ) : (
             <EmptyState
-              variant={hasAdv || kw.trim() || moduleId ? "filtered" : "first"}
+              variant={!shownRecycled && isFiltered ? "filtered" : "first"}
               // D134（api 站点，台账「复用 D134」）：表渲染的就是服务端筛后的那一页，
               // 空表只说明「当前条件下后端没给行」。归因链照真实筛选态走：高级搜索排最前
               // （打到后端的那一层不摘掉，关键词与模块怎么调都是空）；有关键词怪关键词；
@@ -1315,11 +1316,25 @@ function ApiWorkbench() {
                 : hasAdv ? "当前高级搜索条件筛掉了全部接口（点上方条件条可清空）"
                   : kw.trim() ? "没有匹配的接口，换个关键词试试"
                     : moduleId ? "这个模块下没有接口（换个模块或看「未分类」）"
-                      // 「点右上角新建」指向的钮在 canCreate && !inRecycled 之后（:360）：
-                      // 无 api:def:create 的人那里它压根不在 DOM，指路就是假门。
-                      // 句式与 uiCases.tsx:180 / adbCases.tsx:146 同一套。
-                      // 真分支整串是 e2e api.spec.mjs:12 的契约，不许动。
-                      : canCreate ? "还没有接口，点右上角新建" : "还没有接口（你没有新建权限）"} />
+                      // D417（规范 §8）：`first` 空态自带主行动，不再只写「点右上角新建」。
+                      // 无 api:def:create 的人那里那枚钮压根不在 DOM，指路就是假门——所以
+                      // 主钮只在 canCreate 分支画，且复用工具栏那枚的**同一个** openEditor("new")。
+                      // 无权限分支整串逐字保留（诚实权限文案是既有契约）。
+                      : canCreate ? "还没有接口" : "还没有接口（你没有新建权限）"}
+              primary={shownRecycled ? undefined
+                // 摘条件只摘**决定 variant** 的那几维（kw / advFilter / moduleId）——版本、
+                // 环境、「我关注的」不在谓词里，动它们等于替用户改了他没抱怨过的筛选。
+                // patchFilters 自带 setCurrent(1)，不另拼页码。
+                // 「清除筛选」不看新建权限：被自己筛空的人未必有建权，摘条件是读动作。
+                : isFiltered ? (
+                  <Button size="small" data-testid="api-empty-clear"
+                    onClick={() => patchFilters({ kw: "", advFilter: emptyFilter(), moduleId: null })}>
+                    清除筛选
+                  </Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />} data-testid="api-new-empty"
+                    onClick={() => openEditor("new")}>新建接口</Button>
+                ) : undefined} />
           ) }}
           // 表宽由可见列现算（columnsScrollX）：默认视图 9 列 1058，1680 窗口下容器实测
           // 1124~1150（有没有竖滚条差 26px），装得下（2026-12-02 实测 scrollWidth 1150 =

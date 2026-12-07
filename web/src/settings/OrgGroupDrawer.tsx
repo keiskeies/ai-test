@@ -187,9 +187,15 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
               ),
             },
           ]}
+          // D417：主钮复用抽屉顶部「新建用户组」的同一个 openCreate。下方「还没有组员」
+          // 不补把手——账号输入框与「加入用户组」就在同一视图里、无条件渲染，再递一枚是重复把手。
           locale={{ emptyText: err
             ? <EmptyState compact variant="error" title="用户组没取到，以上方的加载失败提示为准" />
-            : <EmptyState compact variant="first" title="还没有用户组" /> }} />
+            : <EmptyState compact variant="first" title="还没有用户组"
+                primary={(
+                  <Button size="small" type="primary" data-testid="org-group-create-empty"
+                    onClick={openCreate}>新建用户组</Button>
+                )} /> }} />
       </div>
 
       <Modal open={open} title={editing ? "编辑用户组" : "新建用户组"} okText="保存" cancelText="取消"

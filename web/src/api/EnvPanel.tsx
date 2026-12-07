@@ -1,7 +1,7 @@
 // 环境下拉 + 环境与全局配置管理（§7.5 分层变量）。
 // 变量优先级：请求内写死 > 环境 vars > 项目全局配置；这里把两层都摊开，避免用户猜哪层生效。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Button, Checkbox, Col, Empty, Input, InputNumber, List, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Checkbox, Col, Input, InputNumber, List, Row, Select, Space, Switch, Tabs, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, PlusOutlined, SettingOutlined, UploadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { del, get, patch, post, ApiErr } from "./client";
@@ -824,6 +824,11 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                 原本算好的 656。宽屏下多出来的宽度给表单，比给列表有用。 */}
             <Col flex="1 1 0" style={{ minWidth: 0 }}>
               {!draft ? (
+                // D417 判定：主从式占位，正当无把手。这句是「等你在左侧选一个」的 detail
+                // 占位，没有「造一个」的语义缺口——新建环境那枚 env-new 就常驻在左列
+                // 列表底下（本文件 :816 附近，canCreate 门控），同一屏无条件渲染（对有
+                // 权限者而言），右栏再放一枚是把同一个动作画两遍；无权限者则压根不该有钮
+                // （假门）。清筛选也不适用：这里没有任何筛选可清。
                 <EmptyState compact variant="filtered" title="选择左侧环境进行编辑" />
               ) : (
                 <Space direction="vertical" style={{ width: "100%" }} size={12}>

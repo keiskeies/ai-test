@@ -9,7 +9,7 @@
 //    回收站入口是它的历史欠账，这里不做「跟孪生一样缺」的辩护——有端点就诚实给入口。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Col, Empty, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -140,6 +140,15 @@ function CasesList() {
   const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
   // D217：高级搜索是第二类筛选，与回收站开关同一条「改条件必回第 1 页」纪律
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与 `buildListQuery`
+   *  逐条对齐（回收站视图在调用点先分流，这里不必再排除 inRecycled）。 */
+  const isFiltered = !isFilterEmpty(advFilter) || unfiled || Boolean(moduleId);
+  /** 「清除筛选」摘掉 `isFiltered` 看过的一切：三轴走同一个 patchFilters 写入口，
+   *  回第 1 页由它负责。 */
+  const clearAllFilters = (): void => {
+    patchFilters({ moduleId: null, unfiled: false });
+    setAdvFilter(emptyFilter());
+  };
 
   // load 依赖 [pid, inRecycled, current, pageSize]，**绝不把 rows 放进去**：load 自己
   // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
@@ -492,9 +501,23 @@ function CasesList() {
         locale={{ emptyText: loadError ? <EmptyState variant="error" title="用例列表未取到"
           desc="以上方的加载失败提示为准。" />
           : (
-          <EmptyState title={shownRecycled ? "回收站是空的"
-            : canCreate ? "还没有 ADB 用例，点「新建用例」进步骤编辑器"
-            : "还没有 ADB 用例（你没有新建权限）"} />
+          // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。主行动复用
+          // 工具栏那枚的同一个跳转（含左树选中模块带进 ?module=），不另造第二条创建路径。
+          <EmptyState
+            variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+            title={shownRecycled ? "回收站是空的"
+              : isFiltered ? "当前筛选下没有 ADB 用例，换个条件或清掉筛选看看"
+                : canCreate ? "还没有 ADB 用例" : "还没有 ADB 用例（你没有新建权限）"}
+            primary={shownRecycled ? undefined
+              : isFiltered ? (
+                <Button size="small" data-testid="adb-case-empty-clear"
+                  onClick={clearAllFilters}>清除筛选</Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="adb-case-new-empty"
+                  onClick={() => nav("/adb/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""))}>
+                  新建用例
+                </Button>
+              ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
           { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (

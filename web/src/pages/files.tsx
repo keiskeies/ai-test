@@ -150,6 +150,9 @@ function FilesList() {
   // D222：高级搜索条件 + 列偏好（键 file，与后端 view_type 同字）。条件与目录树、
   // 关键词、回收站开关并行（后端同一个 WHERE），不是替代关系。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
+  /** D417：空态要说「是被筛空的还是真没有」，判据只能有一套——轴与列表请求逐条对齐，
+   *  读**已提交**值（kwDraft 是草稿）。目录不在里面：它是位置，标题本来就说「这个目录」。 */
+  const isFiltered = Boolean(keyword) || !isFilterEmpty(advFilter);
   const [colPref, setColPref] = useColumnPrefs("file", FILE_COL_CHOICES.map((c) => c.key));
   const [edit, setEdit] = useState<FileEntry | null>(null);
   const [purge, setPurge] = useState<FileEntry | null>(null);
@@ -298,9 +301,24 @@ function FilesList() {
             <EmptyState variant="error" title="文件列表没取到" desc="以上方的失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
           ) : (
-            <EmptyState title={shownRecycled ? "回收站是空的"
-              : (keyword || !isFilterEmpty(advFilter)) ? "当前筛选下这个目录没有文件"
-              : canUpload ? "这个目录还没有文件，点「上传文件」开始" : "这个目录还没有文件"} />
+            // D417（规范 §8）：空态自带主行动。目录是**位置**不是筛选（标题说的是「这个目录」），
+            // 所以不进 isFiltered；关键词与高级条件才是把行挡掉的把手。上传复用隐藏 input
+            // 的同一个把手（inputRef.current?.click()），不另起第二条上传路径。
+            <EmptyState variant={!shownRecycled && isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下这个目录没有文件"
+                  : canUpload ? "这个目录还没有文件" : "这个目录还没有文件（你没有上传权限）"}
+              primary={shownRecycled ? undefined
+                : isFiltered ? (
+                  <Button size="small" data-testid="file-empty-clear"
+                    onClick={() => { setKeyword(""); setAdvFilter(emptyFilter()); setCurrent(1); }}>
+                    清除筛选
+                  </Button>
+                ) : canUpload ? (
+                  <Button type="primary" icon={<PlusOutlined />} loading={uploading}
+                    data-testid="file-upload-empty"
+                    onClick={() => inputRef.current?.click()}>上传文件</Button>
+                ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
             // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成

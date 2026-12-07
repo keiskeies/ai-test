@@ -279,9 +279,20 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
             ),
           },
         ]}
+        // D417：搜索框是服务端条件（load 依赖 q），所以被它筛空要说「筛选」而不是「还没有」。
+        // 抽屉里的「还没有成员」「本组织还没有项目」不补把手：各自的入口（组织成员页签的
+        // 邀请、项目抽屉上方的选择器 + 「归档到本组织」）就在同一视图里，同一条件下已渲染。
         locale={{ emptyText: loadErr
           ? <EmptyState compact variant="error" title="组织没取到，以上方的加载失败提示为准" />
-          : <EmptyState compact variant="first" title="还没有组织" /> }} />
+          : q
+            ? <EmptyState compact variant="filtered" title="当前搜索条件下没有匹配的组织"
+                primary={<Button size="small" data-testid="org-empty-clear"
+                  onClick={() => setQ("")}>清除搜索</Button>} />
+            : <EmptyState compact variant="first" title="还没有组织"
+                primary={isSysAdmin && (
+                  <Button size="small" type="primary" data-testid="org-create-empty"
+                    onClick={openCreate}>新建组织</Button>
+                )} /> }} />
       </ListPanel>
 
       <Modal open={open} title={editing ? "编辑组织" : "新建组织"} okText="保存" cancelText="取消"
@@ -336,6 +347,9 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
+            // D417 判定（裁定 M 同族）：正当无把手——「添加/调整」（org-member-add，上方
+            // :329 附近）连账号输入框与角色选择一起，在本抽屉内无条件渲染，添加组员必须
+            // 先填账号，空态再递一枚钮没有独立动作可执行，只是把同一个动作画两遍。
             locale={{ emptyText: <EmptyState compact variant="first" title="还没有成员" /> }} />
         </div>
       </DrawerShell>
@@ -371,6 +385,10 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
+            // D417 判定（裁定 M 同族）：正当无把手——归档入口（org-project-select +
+            // 「归档到本组织」org-project-assign，上方 :359 附近）就驻在同一抽屉里，对
+            // 有 project 管理位者无条件渲染；无管理位者没有归档权限，空态挂钮就是假门。
+            // 两个分支各挂一边都错，合起来的正确解是不挂（同 NotifySubscriptionTab 的判词）。
             locale={{ emptyText: <EmptyState compact variant="first" title="本组织还没有项目" /> }} />
         </div>
       </DrawerShell>

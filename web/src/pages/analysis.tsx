@@ -10,10 +10,7 @@
 // 不 403（一块卡降级不拖垮整页）——取不到数就画说明条，不拿 0 冒充实测零值；
 // 通过率 null（无有效分母）画「—」不画 0%（「没数据」≠「全挂」）。
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import {
-  Button, Card, Col, Empty, Input, InputNumber, List, Modal, Popconfirm, Row, Select, Space, Spin,
-  Table, Tag, Typography, message,
-} from "antd";
+import { Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -126,6 +123,10 @@ function AnalysisWorkbench() {
                 </Typography.Text>
               </div>
             ) : trend && trend.total_created === 0 && trend.total_changed === 0 ? (
+              // D417 判定：正当无把手。「窗口」不是筛选器而是卡头常驻的天数控件
+              // （an-trend-days，本卡 extra 里无条件渲染，:111 附近）——换窗口就地可换且
+              // 那枚控件已在同一屏，空态里再放「放宽窗口」钮要么自造一个魔法天数（假口径），
+              // 要么把同一个控件画两遍。窗口内实测 0 条是测量结果，不是等人来清的缺省态。
               <EmptyState testId="an-trend-empty" variant="filtered" title="窗口内没有新建或变更的用例" />
             ) : trend ? (
               <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
