@@ -47,9 +47,18 @@ export async function seedProject(page, label) {
  * 调用前应当已经登录并落到任意一页（工作台/接口页都行）。
  */
 export async function openPilot(page) {
+  const ball = page.getByTestId("pilot-ball");
+  // reload 后 React 重挂载是异步的（user 从本地恢复前 PilotDock 先 return null，
+  // 球和窗都还没进 DOM）。isVisible() 是一次性探针，探早了会把「没挂载」看成
+  // 「关着窗」，跳过点球，窗就永远开不了。先等「球可见或窗可见」任一先到再行动。
+  await Promise.race([
+    page.getByTestId("pilot-window").waitFor({ state: "visible", timeout: 10_000 }),
+    ball.waitFor({ state: "visible", timeout: 10_000 }),
+  ]).catch(() => {
+    // 10s 内 App 都没起来是环境问题：下面照常探一次、断言，失败信息自然暴露。
+  });
   // 窗口开着时球被 CSS 让位成 display:none（styles.css .tpf-win[data-open="1"]+.tpf-ball），
   // 点一个隐藏的球会 auto-wait 到超时——已开就直接过关（seedDraft 已把窗口打开的路径）。
-  const ball = page.getByTestId("pilot-ball");
   const ballVisible = await ball.isVisible().catch(() => false);
   if (ballVisible) await ball.click();
   await expect(page.getByTestId("pilot-window")).toBeVisible();
