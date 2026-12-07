@@ -24,7 +24,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { asUser, openPilot, openRowMenu, seedProject } from "./helpers.mjs";
+import { asUser, openPilot, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
 
 const APP = "http://127.0.0.1:5173";
@@ -368,7 +368,7 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     // 「让 Pilot 排查」收进卡片 ⋯ 菜单（adbDevices.tsx:1288，D415 排错抽屉插在它前）、
     // ask 前先开菜单；菜单项是 body 级 portal，从 page 层定位（非 card 子树）
     await expect(card.getByTestId("adb-device-ask-pilot")).toHaveCount(0); // 入口只在菜单里
-    await openRowMenu(page, "adb-device-row-actions");
+    await card.getByTestId("adb-device-row-actions-more").click();
     const ask = page.getByTestId("adb-device-ask-pilot");
     await expect(ask).toBeVisible();
     await expect(ask).toContainText("让 Pilot 排查");
@@ -415,7 +415,7 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     // 「被占用删不掉」与「清锁后能回收」两个形状共用同一把锁，先钉拦、再钉放。
     await page.goBack(); // 回设备页（SPA 内导航，零写请求不破）
     await expect(page.getByTestId("page-adb-devices")).toBeVisible();
-    await openRowMenu(page, "adb-device-row-actions");
+    await card.getByTestId("adb-device-row-actions-more").click();
     await page.getByTestId("adb-device-delete").click(); // adbDevices.tsx:1310（⋯ 菜单危险项）
     const confirm = page.locator(".ant-modal-confirm").last();
     await expect(confirm).toContainText("放入回收站？"); // adbDevices.tsx:358 标题句式
@@ -423,7 +423,7 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     await expect(page.locator(".ant-message")).toContainText("设备正被执行锁占用"); // D167 原话
     await expect(page.getByTestId("adb-device-card-" + deviceId)).toBeVisible(); // 拦下了，行还在
     cleanDeviceLocks([dev.serial]); // 自清这把锁，继续钉正常回收路（finally 再清一次无害）
-    await openRowMenu(page, "adb-device-row-actions");
+    await card.getByTestId("adb-device-row-actions-more").click();
     await page.getByTestId("adb-device-delete").click();
     const confirm2 = page.locator(".ant-modal-confirm").last();
     await confirm2.getByRole("button", { name: "放入回收站" }).click();
