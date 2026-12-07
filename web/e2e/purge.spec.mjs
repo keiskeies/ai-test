@@ -139,7 +139,9 @@ test("用例回收站：能回来，也能彻底删掉", async ({ page }) => {
   await page.getByRole("button", { name: "回 收", exact: true }).click();
   await drawer.getByTestId("case-recycled-toggle").click();
   await openRowMenu(page, "case-row-actions");
-  await drawer.getByTestId("case-purge").click();
+  // case-purge 与 case-del/case-restore 一样渲染在 body 级 portal（RowActions Dropdown 菜单项），
+  // 不在 drawer 子树里——用 drawer 作用域会 60s 超时，前两步能过正是全页级定位。
+  await page.getByTestId("case-purge").click();
   const ok = page.getByTestId("case-purge-ok");
   await expect(ok).toBeDisabled();
   await page.getByTestId("case-purge-confirm").fill("已支付");

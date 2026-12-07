@@ -46,7 +46,9 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   // 打开浮层让 EnvSelect 挂载并自动选中项目里唯一的环境（EnvPanel.tsx:482-488）。
   await page.getByTestId("lt-search").click();
   await expect(page.getByTestId("env-select")).toContainText("测试环境", { timeout: 10_000 });
-  await page.getByTestId("env-close").click();
+  // 浮层是 Popover（trigger="click"），关掉 = 再点一次 lt-search toggle；env-close 是
+  // EnvManager 管理窗 Modal 的「完成」钮，浮层里不挂（datasets 此前误点导致 180s 超时）。
+  await page.getByTestId("lt-search").click();
   await page.getByTestId("api-row").filter({ hasText: "查询订单" }).click();
   const drawer = page.getByTestId("api-detail-drawer");
   await expect(drawer).toBeVisible();

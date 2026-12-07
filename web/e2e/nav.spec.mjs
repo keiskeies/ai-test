@@ -1,13 +1,15 @@
 import { test, expect } from "@playwright/test";
+import { seedProject } from "./helpers.mjs";
 
 const uniq = Date.now().toString(36);
 
 // 手风琴侧栏（2026-12-03，shell.tsx openKeys）：组默认折叠，最多展开 2 组。
 // 点叶子前先把它的组展开；组已展开（aria-expanded=true）就跳过——点已展开的组会把它收起。
-// 组标题是 li.ant-menu-submenu-title，叶子是 li.ant-menu-item："任务中心"既是组名也是叶子名，
-// 用 submenu-title 定位就只选中组标题那一行。
+// 组标题是 div.ant-menu-submenu-title（antd v5：role=menuitem 挂在 div 上，不是 li），
+// 叶子是 li.ant-menu-item；"任务中心"既是组名也是叶子名，用 submenu-title 定位就只
+// 选中组标题那一行。
 async function openGroup(page, label) {
-  const title = page.locator("li.ant-menu-submenu-title", { hasText: label });
+  const title = page.locator(".ant-menu-submenu-title", { hasText: label });
   await expect(title).toBeVisible();
   if ((await title.getAttribute("aria-expanded")) !== "true") await title.click();
 }
@@ -176,6 +178,9 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   await page.getByTestId("login-password").fill("E2e@Pass123");
   await page.getByTestId("login-submit").click();
   await expect(page.getByTestId("workbench")).toBeVisible();
+  // MCP / Skills 是平台治理页（settings.tsx PlatformToolPanel 里 project! 非空才给内容），
+  // 未选项目时 ProjectGate 直接给空态引导——先 seed 一个项目把「真入口真页面」钉出来。
+  await seedProject(page, "nav诚实标注");
 
   // 1E 补记：定时任务已开真页面（/schedules），note 与 Tooltip 一起删了，同 notify 的处理，不再断言。
   // 1E 补记：通知渠道已开真页面（/notify/channels），note 与 Tooltip 一起删了，不再断言。
@@ -186,13 +191,16 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   // 二期哨兵清零——入口与断言同批翻，别让已交付项继续挂「未开放」。
   // 2026-12-03 平台治理页收进「项目设置 → 平台管理」二级导航：这两枚叶子 hidden，
   // 侧栏不渲染（12-03 后 e2e 从未绿过，这里补上「直访真入口」的钉）。
-  // 两路由同构（settings.tsx:162），都渲染 page-settings；页头标题区分（PageHead）。
+  // 两路由同构（settings.tsx:162），都渲染 page-settings；页头标题区分（PageHead 只登记
+  // 面包屑 meta，不画标题块——正文首行就是工具面板本体，「入口是真路由」由 testid 钉住）。
   await page.goto("#/settings/mcp");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await expect(page.getByTestId("page-settings")).toContainText("MCP 服务");
+  await expect(page.locator(".tp-crumb-current")).toHaveText("MCP 服务");
+  await expect(page.getByTestId("mcp-filter")).toBeVisible();
   await page.goto("#/settings/skills");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await expect(page.getByTestId("page-settings")).toContainText("Skills");
+  await expect(page.locator(".tp-crumb-current")).toHaveText("Skills");
+  await expect(page.getByTestId("skill-filter")).toBeVisible();
   // D193：功能用例已解禁，灰项断言随入口同批摘除（真页面存在性由 test 1 钉住）。
   // T9 起设备管理 / ADB 用例都已解禁（真路由 /adb/devices、/adb/cases），
   // note 与 Tooltip 一起删了，这里不再断言。

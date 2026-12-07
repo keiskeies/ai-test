@@ -18,7 +18,9 @@ test("只读成员：nav-api 可进，但「+新建」等写按钮一律不渲�
   // 写入口一个都不渲染（不是 disabled，是不存在）
   await expect(page.getByTestId("api-new")).toHaveCount(0);
   await expect(page.getByTestId("module-create")).toHaveCount(0);
-  // 环境「查看」入口保留（只读也得知道跑的是哪个环境），但面板里的写按钮必须消失
+  // 环境「查看」入口保留（只读也得知道跑的是哪个环境），但面板里的写按钮必须消失。
+  // 环境选择器收进高级搜索浮层（filtersCollapsible，destroyOnHidden）——先开浮层才挂载。
+  await page.getByTestId("lt-search").click();
   await page.getByTestId("env-manage").click();
   await expect(page.getByTestId("env-new")).toHaveCount(0);
   await expect(page.getByTestId("env-delete")).toHaveCount(0);

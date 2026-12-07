@@ -94,7 +94,10 @@ test("候选卡 ×2 + 画布预览只读页：banner、[保存为场景] 落库�
 
   // D264：保存接真——[保存为场景] 可点；弹窗改名 → POST /scenarios → 「已保存」+ 场景链接
   // （e2e 库跨轮次保留，名字加时间戳避开 409 同名）
-  await preview.getByTestId("plan-save").click();
+  // popup 是完整 app 启动（window.open #/scene-preview），全局 PilotDock 也挂载在新窗口，
+  // 事件流里还带着 2 张候选卡自己的「保存为场景」→ 页面级 getByTestId 会 strict 撞 3 个。
+  // 预览页自己的那颗在 preview-banner 里（SavePlanAction），作用域到 banner。
+  await preview.getByTestId("preview-banner").getByTestId("plan-save").click();
   const savedName = "e2e落库-" + Date.now().toString(36);
   await preview.getByTestId("plan-save-name").fill(savedName);
   await preview.getByTestId("plan-save-ok").click();

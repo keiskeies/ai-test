@@ -9,8 +9,21 @@ const AUTH = [["Authorization", "Bearer tk-demo"]];
 
 const TARGET = "http://127.0.0.1:9999";
 
+// 筛选控件收在 filtersCollapsible 高级搜索浮层里（runs.tsx:265，Popover trigger="click"
+// + destroyOnHidden）——浮层关着时控件连 DOM 都不挂。Escape 关 AntD Select 下拉的同时
+// 可能把浮层一起关掉，所以每次操作前探测可见性、没开才点 lt-search 开。盲目再点一次
+// lt-search 会把已开的浮层关掉，探测是唯一稳的路。
+async function ensureFilterOpen(page, testid) {
+  const probe = page.getByTestId(testid);
+  if (!(await probe.isVisible().catch(() => false))) {
+    await page.getByTestId("lt-search").click();
+    await expect(probe).toBeVisible();
+  }
+}
+
 /** 清掉 AntD Select 的选中值：clear 图标只在 hover 时出现，先 hover 再点。 */
 async function clearFilter(page, testid) {
+  await ensureFilterOpen(page, testid);
   const box = page.getByTestId(testid);
   await box.hover();
   await box.locator(".ant-select-clear").click();
@@ -79,6 +92,8 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   }
 
   // 5) 状态筛选：只剩请求失败那条，且带得上失败原因
+  // 筛选收进高级搜索浮层（runs.tsx:265 filtersCollapsible，destroyOnHidden）——先开浮层
+  await ensureFilterOpen(page, "runs-filter-status");
   await page.getByTestId("runs-filter-status").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "请求失败" }).first().click();
@@ -91,6 +106,7 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 10_000 });
   // 筛选项必须与后端 pattern 同源（shared/runVocab + runVocab.test.ts 钉数据源，这里钉页面真用上没）：
   // 「用例」是老页面的本地词表里有的、后端 422 拒绝的取值——用户一选就演成「记录没取到」。
+  await ensureFilterOpen(page, "runs-filter-trigger");
   await page.getByTestId("runs-filter-trigger").click();
   const triggerOpts = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option");
@@ -102,6 +118,7 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   await expect(triggerOpts.filter({ hasText: "Webhook" })).toHaveCount(0);
   await expect(triggerOpts.filter({ hasText: "手动" })).toHaveCount(1);
   await page.keyboard.press("Escape");
+  await ensureFilterOpen(page, "runs-filter-trigger");
   await page.getByTestId("runs-filter-trigger").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "Pilot" }).first().click();
@@ -165,7 +182,9 @@ test("运行记录：ui_case 标签是「UI 用例」不是「接口」；未知
   // 回归钉：api_case 仍是「用例」（词表替换没把老值弄丢）
   await expect(tagOf("下单用例")).toHaveText("用例");
 
-  // 对象类型筛选：选「UI 用例」只剩那条（后端 where 真生效，不是前端装筛）
+  // 对象类型筛选：选「UI 用例」只剩那条（后端 where 真生效，不是前端装筛）。
+  // 筛选控件收在高级搜索浮层里（runs.tsx:265），本测试新建 seed 后是全新页面，先开浮层。
+  await ensureFilterOpen(page, "runs-filter-subject-type");
   await page.getByTestId("runs-filter-subject-type").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();

@@ -126,9 +126,19 @@ test("审计双栏 diff：覆盖导入落 before/after，[diff] 只在有对照�
   // 路由层成功审计（diff=produced，无对照物）——「[diff] 对没有快照的行诚实置灰」
   // （AuditTab 原文），这两行同屏就是它的现成靶。
   await expect(page.getByTestId("audit-row")).toHaveCount(2, { timeout: 15_000 });
-  await expect(page.locator('[data-testid="audit-diff"]:not([disabled])')).toHaveCount(1);
+  // 2026-12-03 行操作收口：audit-diff 收进 ⋯ 菜单（AuditTab.tsx:160，Dropdown 菜单项渲染
+  // 在 body portal），不在行内 DOM——先逐行开菜单，再断言菜单里 diff 的 enabled/disabled 态
+  //（「没有对照物 → 置灰」是这一行的结论，不是我没权限）。
+  // 每次开下一行菜单前先 Escape 兜底关掉上一个菜单（Dropdown 不销毁，重开可能叠层）。
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="audit-row"]')
+    .filter({ has: page.locator('[data-testid="audit-diff"][disabled]') }).first().getByTestId("audit-row-actions-more").click();
   await expect(page.locator('[data-testid="audit-diff"][disabled]')).toHaveCount(1);
-
+  await expect(page.locator('[data-testid="audit-diff"]:not([disabled])')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="audit-row"]')
+    .filter({ has: page.locator('[data-testid="audit-diff"]:not([disabled])') }).first().getByTestId("audit-row-actions-more").click();
+  await expect(page.locator('[data-testid="audit-diff"]:not([disabled])')).toHaveCount(1);
   await page.locator('[data-testid="audit-diff"]:not([disabled])').first().click();
   // Modal 的 data-testid 落在 ant-modal-root（hidden 壳，见 settings.spec 头注）——
   // 可见性问 .ant-modal-content，内容断言用真实渲染出的 testid。

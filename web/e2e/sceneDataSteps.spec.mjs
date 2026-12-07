@@ -42,6 +42,9 @@ test("SQL/TCP 步骤：数据源来自环境、字段保存进 step_graph、断�
 
   // TCP 步骤：地址/报文在步骤里；读取方式切 bytes 才要求 read_bytes
   await page.getByTestId("logic-add-tcp_request").click();
+  // 属性面板 Tabs 是独立非受控组件（PropsPanel.tsx:1011 无 activeKey），点「断言」后切到
+  // 新节点不重置页签——先切回「配置」才能看到 host（此前停在断言的 hidden 容器里）。
+  await page.getByRole("tab", { name: /^配置/ }).click();
   await expect(page.getByTestId("prop-tcp-host")).toBeVisible();
   await page.getByTestId("prop-tcp-host").fill("127.0.0.1");
   await page.getByTestId("prop-tcp-port").fill("9000");

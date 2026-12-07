@@ -25,6 +25,12 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   await page.goto("http://127.0.0.1:5173/#/scene");
   await expect(page.getByTestId("page-scene")).toBeVisible();
   await expect(page.getByTestId("scene-new")).toBeVisible();
+  // 步骤数 / 定时 两列 12-03 起 defaultHidden（首屏 ≤8 列，scenes.tsx:99/100），
+  // 断言前先开列设置把这两列勾出来（同 reports.spec 的 lt-colrow-steps 手法）。
+  await page.getByTestId("lt-cols").click();
+  await page.getByTestId("lt-colrow-steps").locator("input[type=checkbox]").check();
+  await page.getByTestId("lt-colrow-cron").locator("input[type=checkbox]").check();
+  await page.keyboard.press("Escape");
 
   // 1) 模块树：新建模块（沿用 1A 交互与 testid 约定）
   await page.getByTestId("module-create").click();
