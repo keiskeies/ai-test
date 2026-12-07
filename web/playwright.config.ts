@@ -2,9 +2,11 @@ import path from "node:path";
 import { defineConfig } from "@playwright/test";
 // e2e 库的连接串：进程环境 → backend/.env 派生 → 响亮报错（口径见 e2e/dbEnv.mjs 文件头）
 import { E2E_DB_URL, E2E_REDIS_URL } from "./e2e/dbEnv.mjs";
+// e2e 自己的前端车道（D428）：默认 5321，端口出处与理由见 e2e/frontLane.mjs 文件头
+import { APP, E2E_FRONT_PORT } from "./e2e/frontLane.mjs";
 
 const BACKEND = "http://127.0.0.1:8321";
-const FRONT = "http://127.0.0.1:5173";
+const FRONT = APP;
 const HERE = import.meta.dirname;
 const ROOT = path.resolve(HERE, "..");
 // Windows 开发用 venv 绝对路径；CI(Linux) 设 TP_PYTHON=python（setup-python 已装依赖）
@@ -63,12 +65,16 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
-      command: "npx vite preview --host 127.0.0.1 --port 5173 --strictPort",
+      // D428：前端车道是 e2e 专属端口（默认 5321），**不复用任何东西** ⇒
+      // `reuseExistingServer: false`。挂在 5173 上时，别人活着一个 dev 就会被静默复用，
+      // 测的其实是磁盘现编译的代码而不是这份 dist；换到专属端口后端口被占 = 上一轮
+      // preview 或占号者没清场，响亮失败比静默复用便宜。dist 新鲜度另由 globalSetup 拦。
+      command: `npx vite preview --host 127.0.0.1 --port ${E2E_FRONT_PORT} --strictPort`,
       cwd: HERE,
       env: { TP_BACKEND: BACKEND },
       url: FRONT,
       timeout: 120_000,
-      reuseExistingServer: true,
+      reuseExistingServer: false,
       stdout: "pipe",
       stderr: "pipe",
     },

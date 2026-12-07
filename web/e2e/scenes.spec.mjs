@@ -2,6 +2,7 @@
 // 造数据走 API，UI 只验 UI；「从用例生成」真调后端建场景并直连核对 step_graph。
 import { expect, test } from "@playwright/test";
 import { asUser, pickOption, seedProject, wallClock } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回收站恢复与彻底删除", async ({ page }) => {
   test.setTimeout(180_000);
@@ -22,7 +23,7 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
     caseIds.push(c.body.id);
   }
 
-  await page.goto("http://127.0.0.1:5173/#/scene");
+  await page.goto(`${APP}/#/scene`);
   await expect(page.getByTestId("page-scene")).toBeVisible();
   await expect(page.getByTestId("scene-new")).toBeVisible();
   // 步骤数 / 定时 / 优先级 / 模块 四列 12-03 起 defaultHidden（首屏 ≤8 列，

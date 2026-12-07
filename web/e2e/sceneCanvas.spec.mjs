@@ -3,6 +3,7 @@
 // 结构改动只走拖拽/右键：连线由树生成，用户拉不出边（onConnect 被显式关闭）。
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 /** 建一条真 UI 用例（打开登录页即可——画布侧只验 ref 与保存，不跑它）。 */
 async function seedUiCase(token, projectId, name) {
@@ -72,7 +73,7 @@ test("画布同源：编辑→保存→重载结构一致；拉边被拒；列�
   const uiCaseId = await seedUiCase(token, projectId, "登录工作台");
   const adbCaseId = await seedAdbCase(token, projectId, "连假设备");
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
   // 已有结构渲染出来：三个节点 + 环内无子 → 空态提示
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
@@ -187,7 +188,7 @@ test("混合画布：api_case + ui_case + adb_case 同场，保存零 issue（1D
   const uiCaseId = await seedUiCase(token, projectId, "演示UI步");
   const adbCaseId = await seedAdbCase(token, projectId, "演示ADB步");
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
 
   // 把 UI 用例拖到 api_case 节点之后：同场两种 ref 步骤，同一份校验表都放行
@@ -226,7 +227,7 @@ test("break 拖到循环外：红角标立刻出现、保存被拒、问题面�
   const { token, projectId } = await seedProject(page, "t19break");
   const { scenarioId } = await seedScenario(token, projectId, "break出界");
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
 
   // 从逻辑控件面板把「跳出循环」拖到顶层步骤 s1 之后（不点添加：走的就是拖拽路径）
@@ -266,7 +267,7 @@ test("乐观锁冲突：两个页面同开一个场景，后者保存弹真差�
   } });
   expect(sc.status).toBe(201);
   const scenarioId = sc.body.id;
-  const url = "http://127.0.0.1:5173/#/scene/" + scenarioId;
+  const url = `${APP}/#/scene/` + scenarioId;
 
   // 两个人都打开：都是 v1
   await page.goto(url);
@@ -334,7 +335,7 @@ test("Ctrl+S 保存；连按 5 次 Ctrl+Z 精确回到初态", async ({ page }) 
   const { token, projectId } = await seedProject(page, "t19undo");
   const { scenarioId } = await seedScenario(token, projectId, "撤销回归");
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
   const shape = () => page.evaluate(() =>
     [...document.querySelectorAll("[data-testid^='scene-node-']")]
@@ -373,7 +374,7 @@ test("未保存离开：拦截→留下→再走→确认离开", async ({ page 
   const { token, projectId } = await seedProject(page, "t19guard");
   const { scenarioId } = await seedScenario(token, projectId, "离开拦截");
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
   await page.getByTestId("logic-add-sleep").click(); // 制造 dirty
   await expect(page.getByTestId("scene-dirty-dot")).toBeVisible();
@@ -417,7 +418,7 @@ test("直连步可编辑断言（空态说明假绿），api_case 步的断言�
   } });
   expect(sc.status).toBe(201);
 
-  await page.goto("http://127.0.0.1:5173/#/scene/" + sc.body.id);
+  await page.goto(`${APP}/#/scene/` + sc.body.id);
   await expect(page.getByTestId("scene-node-s1")).toBeVisible();
 
   // api_case：断言页是只读说明（断言跟着用例走），不给行编辑控件

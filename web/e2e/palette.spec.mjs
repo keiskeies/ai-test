@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { asUser, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL } from "./dbEnv.mjs";
+import { APP } from "./frontLane.mjs";
 
 // UI 行的种子：ui_element/ui_case 的 CRUD API 到 T5/T6 才落，1C T12 时点唯一的真相源
 // 是表本身（migration 0018）。直插 e2e 库（playwright webServer 连的同一个库），
@@ -74,7 +75,7 @@ test("Ctrl+K：搜定义分组命中两条 → ↓ 移焦 → Enter 跳定义详
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t22pal");
   const ids = await seedAssets(token, projectId);
-  await page.goto("http://127.0.0.1:5173/#/scene");
+  await page.goto(`${APP}/#/scene`);
   await expect(page.getByTestId("page-scene")).toBeVisible();
 
   await openPalette(page);
@@ -108,7 +109,7 @@ test("Enter 用例跳所属定义详情并开用例页签；场景跳编辑器�
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t22pal2");
   const ids = await seedAssets(token, projectId);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   // 用例：副行要带所属定义名（同名用例分不出是谁家的）
@@ -147,7 +148,7 @@ test("空结果：三路都无匹配说人话；搜索走真后端（关键词�
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t22pal3");
   await seedAssets(token, projectId);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);
@@ -164,7 +165,7 @@ test("搜索失败 ≠ 没有匹配：搜索端点断供时报「暂时搜不到
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t22pal4");
   await seedAssets(token, projectId);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   // 断供：库里明明有「订单」，但搜索服务没回应——旧实现把失败塞成空结果，
@@ -196,7 +197,7 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   const { projectId } = await seedProject(page, "t12pal5"); // 不取 token：下面 seedUiRows 直连 SQL 造数，不发带鉴权的请求
   const ids = { elementId: "t12e-" + Date.now().toString(36), caseId: "t12c-" + Date.now().toString(36) };
   seedUiRows(projectId, ids);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);
@@ -212,7 +213,7 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   // 计划预留的追加（「注册路由后本用例只需追加落点可见一行」）今天兑现。
   // 顺带钉一条产品规矩：上面那次 Ctrl+K 的浮层**不许**跟着活过路由——hash 直访是同文档
   // 导航、组件不重建，浮层留着就是盖在元素库上的一层幕布 + 上一次搜索的残留结果。
-  await page.goto("http://127.0.0.1:5173/#/ui/elements?q=" + ids.elementId);
+  await page.goto(`${APP}/#/ui/elements?q=` + ids.elementId);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
   expect(page.url()).toContain("ui/elements?q=" + ids.elementId);
   await expect(page.getByTestId("palette-overlay")).toBeHidden();
@@ -225,12 +226,12 @@ test("1C：搜元素名 → 元素组命中，Enter 把 hash 打到元素库 ?q=
   // 反向钉：换一个不存在的 id 时不许硬说「定位到了」。D47-b 步5d 起落点横幅对缺失 id
   // 也如实画一条「查不到它」的诚实横幅（uiElements.tsx:458 的 missing 分支），不再是「无横幅」——
   // 旧断言 toHaveCount(0) 自那次改写起就是假红。现在钉「横幅在 + 明说查不到」。
-  await page.goto("http://127.0.0.1:5173/#/ui/elements?q=nope-" + ids.elementId);
+  await page.goto(`${APP}/#/ui/elements?q=nope-` + ids.elementId);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
   await expect(page.getByTestId("ui-element-hit")).toHaveCount(1);
   await expect(page.getByTestId("ui-element-hit")).toContainText("查不到它");
 
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
   await openPalette(page);
   await page.getByTestId("palette-input").fill("提交按钮");
@@ -247,7 +248,7 @@ test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 
   const { projectId } = await seedProject(page, "t12pal6"); // 同上：这条也不用 token
   const ids = { elementId: "t12e2-" + Date.now().toString(36), caseId: "t12c2-" + Date.now().toString(36) };
   seedUiRows(projectId, ids);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);
@@ -258,11 +259,11 @@ test("1C：搜 UI 用例名 → UI 用例组命中带优先级，Enter 把 hash 
   await expect(ucItems).toContainText("P1"); // 优先级徽标（与场景同形）
 
   // T17 之后详情页是真的：直访落点必须站在详情页（翻掉 T13 前的「回首页」钉）。
-  await page.goto("http://127.0.0.1:5173/#/ui/cases/" + ids.caseId);
+  await page.goto(`${APP}/#/ui/cases/` + ids.caseId);
   await expect(page.getByTestId("page-ui-case-detail")).toBeVisible();
   await expect(page.getByTestId("palette-overlay")).toBeHidden(); // 浮层不跟着换页（同上）
 
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
   await openPalette(page);
   await page.getByTestId("palette-input").fill("冒烟UI");
@@ -282,7 +283,7 @@ test("1C：只命中新两组时，老三组各自说「无匹配」（不是整
     caseId: "t12c3-" + Date.now().toString(36) });
   // 命中面隔离：「登录页」只在直插的两条 UI 行名字里（API 三组是 订单/登录冒烟/下单回归，
   // 都不含「登录页」三字连排）——老三组必须逐组说「无匹配」
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);
@@ -312,7 +313,7 @@ test("1D：设备组恒在且 Enter 落卡片墙；ADB 用例组存在、空时�
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t9pal");
   await seedAssets(token, projectId);
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);
@@ -363,7 +364,7 @@ test("1E：定时任务/通知渠道两组命中，Enter 分别落定时任务�
   } });
   expect(chan.status).toBe(201);
 
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   // 组内顺序 = flat 拼装顺序（schedule 在 notify_channel 前），默认焦点即 schedule 项
@@ -402,7 +403,7 @@ test("1E：新两组标题恒在，无匹配时逐组说「无匹配」（不是
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t9pal1e2");
   await seedAssets(token, projectId); // 只有「订单/登录冒烟/下单回归」字样
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
 
   await openPalette(page);

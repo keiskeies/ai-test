@@ -4,6 +4,7 @@
 // 回执修复——旧代码只认 detached_definitions/detached_scenarios，「N 个元素转为未分类」会静默丢失。
 import { expect, request, test } from "@playwright/test";
 import { ADMIN, BASE, asUser, pickOption, seedMember, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 /** 管理员 token（只读成员那条需要一个旁观者往她项目里放数据）。 */
 async function adminToken() {
@@ -18,7 +19,7 @@ async function adminToken() {
 test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删除 → 模块 purge 元素不陪葬", async ({ page }) => {
   test.setTimeout(180_000);
   const { token, projectId } = await seedProject(page, "ui-elements");
-  await page.goto("http://127.0.0.1:5173/#/ui/elements");
+  await page.goto(`${APP}/#/ui/elements`);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
   await expect(page.getByTestId("ui-element-new")).toBeVisible();
 
@@ -210,7 +211,7 @@ test("元素库只读成员：新建 / 删除 / 回收站入口不在 DOM 里（
   } });
   expect(made.status).toBe(201);
 
-  await page.goto("http://127.0.0.1:5173/#/ui/elements");
+  await page.goto(`${APP}/#/ui/elements`);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
   await expect(page.getByTestId("ui-element-row-name")).toHaveText("只读可见元素");
   // settings.spec 钉的手感：写入口一个都不渲染

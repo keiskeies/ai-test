@@ -81,8 +81,8 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { asUser, pickOption, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const TARGET = "http://127.0.0.1:9999";
 const HERE = import.meta.dirname;
 const BACKEND_DIR = path.resolve(HERE, "..", "..", "backend");

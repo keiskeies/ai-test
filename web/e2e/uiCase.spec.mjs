@@ -6,8 +6,9 @@
 // 组件的产品宿主，在它落地前，组件唯一的「可点」去处就是这个 e2e-only 夹具。
 import { expect, request, test } from "@playwright/test";
 import { BASE, asUser, pickOption, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
-const PROBE = "http://127.0.0.1:5173/probe.html?mount=ui-params";
+const PROBE = `${APP}/probe.html?mount=ui-params`;
 
 /** 夹具里 CommandParams 的当前命令 JSON（元素/定位器字段真值以它为准）。 */
 async function cmdJson(page) {
@@ -32,7 +33,7 @@ test("①③④ 选元素显示名 / 就地新建直接选中并入库 / 最近�
   const elA = created.body.items.find((e) => e.name === "元素甲");
   expect(elA).toBeTruthy();
   expect(elA.locator).toBe("#probe-el-a");
-  await page.goto("http://127.0.0.1:5173/#/ui/elements");
+  await page.goto(`${APP}/#/ui/elements`);
   await expect(page.getByRole("row").filter({ hasText: "元素甲" })).toBeVisible();
 
   // 库里有第二个元素供切换（**先建再挂载**：picker 的列表在挂载时拉一次，
@@ -138,7 +139,6 @@ test("⑤ 未开放类型在下拉里 disabled 且写明原因，点它不会选
 // 有未保存修改时调试先代存草稿再跑（面板 + toast 说出口「本次发起前已代为保存」），
 // 结论按屏幕上新改的断言判——用户视角「改了不点保存直接调，按新的算」成立。
 
-const APP = "http://127.0.0.1:5173";
 const TARGET = "http://127.0.0.1:9999";
 
 async function addCommand(page, typeName) {

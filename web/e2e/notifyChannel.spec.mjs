@@ -16,8 +16,8 @@
 //    用例结束自删自己的渠道，不给共享 e2e 库留垃圾。
 import { expect, test } from "@playwright/test";
 import { asUser, parkBallAway, pickOption, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const OK_URL = "http://127.0.0.1:9999/ui/login"; // 302 < 400 → 如实 ✓
 const DEAD_URL = "http://127.0.0.1:1/hook"; // 回环 1 端口必拒 → 如实 ✗
 

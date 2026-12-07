@@ -24,8 +24,8 @@ import { existsSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import path from "node:path";
 import { asUser, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const TARGET = "http://127.0.0.1:9999";
 const PY = process.env.TP_PYTHON
   ?? path.resolve(import.meta.dirname, "..", "..", "backend", ".venv", "Scripts", "python.exe");

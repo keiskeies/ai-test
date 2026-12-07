@@ -24,8 +24,8 @@
 // 监听器不是死器：本文件另一个用例真的等到了一次 POST /copy——「0 未命中」有分母才叫结论。
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const PERF_URL = "http://127.0.0.1:9999/ui/login"; // 靶场端点，1s 时长就够落一条 run
 
 const uniq = (tag) => "复制压测" + tag + "-" + Date.now().toString(36);

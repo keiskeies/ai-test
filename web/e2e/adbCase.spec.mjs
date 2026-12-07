@@ -16,8 +16,8 @@
 // ④ 回收站：删除 → 回收站视图恢复 → 彻底删除要逐字输名。
 import { expect, test } from "@playwright/test";
 import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 
 async function addStep(page, typeName) {
   await page.getByTestId("cmd-add").click();

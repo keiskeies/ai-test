@@ -12,11 +12,13 @@
 //      （端口没人听）把落库的 run_record.error 逐字带上稿——单测用假报告钉形状，这里钉真
 //      数据；顺带对照「运行状态：请求失败」（STATUSES.error），并钉死 fail 与 error 的口径
 //      差：断言失败步的 detail 里 error 键整个缺席 → 它的「报错」整行省略（宁缺不编，
-//      reportDetail.tsx:391-392 注释的分支），error 步才带报错行。
+//      reportDetail.tsx askPilot 里 errs 装配的 typeof 判据），error 步才带报错行。
 //   ④ ADB 侧：卡片读数（含 Redis 真种的占用锁）逐字进草稿 + 同样吃一次一次性注入；
 //      回收站视图没有这个出口（与「测试连接/重连」同进退，adbDevices.tsx:457-474 的
 //      inRecycled 分支里根本不渲染这两个钮）。
-// 每条断言的期望字符串都逐字抄自 web/src 现网渲染（断言上方一行注释给 file:line），不发明文案。
+// 每条断言的期望字符串都逐字抄自 web/src 现网渲染（断言上方一行注释给出处），不发明文案。
+// 出处写法（2026-12-08 起）：**函数名 + 段名**优先于 file:line ——报告草稿的拼装已拆进
+// agent/runPilotContext.ts，行号跨文件必然腐烂；仍在同一文件里且没动的锚（ADB 卡墙那组）保留行号。
 // 数据从真实执行来：报告侧用 reports.spec.mjs 的 /flaky?key=<唯一>&fail_first=1 必败配方
 // （key 每次运行唯一：计数器全局-per-key，reports.spec 第一轮已消耗掉固定 key 的 500）；
 // 设备侧沿用 adbDevice.spec.mjs 的 DB+Redis 直种（零 adb 依赖，占用读数是真的 /occupation
@@ -26,8 +28,8 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { asUser, openPilot, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const TARGET = "http://127.0.0.1:9999";
 const PY = process.env.TP_PYTHON
   ?? path.resolve(import.meta.dirname, "..", "..", "backend", ".venv", "Scripts", "python.exe");
@@ -96,7 +98,7 @@ test("① 报告详情点「让 Pilot 总结失败原因」：不跳页、就地
 
   // 库里两条事实：①失败步的 detail 里没有 error 键（断言失败不是请求失败；线上形状是
   // 键整个缺席，前端 typeof e === "string" 对 null/缺席同一处理，这里按线上形状断）——
-  // 草稿「报错」行的省略分支（reportDetail.tsx:397）踩的是真数据，不是桩；
+  // 草稿「报错」行的省略分支（reportDetail.tsx askPilot 的 errs 装配）踩的是真数据，不是桩；
   // ②failed 轮 runner 也写 rec.error = 首个坏步的结论（runner.py:528），
   // 所以「运行级报错」行在 failed 轮就在，③ 的 error 轮是它另一份真值而非它的存在前提。
   const detail = await asUser(token, "get", "reports/" + runId + "/steps?project_id=" + projectId
@@ -119,7 +121,7 @@ test("① 报告详情点「让 Pilot 总结失败原因」：不跳页、就地
   await page.goto(APP + "/#/reports/" + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   const btn = page.getByTestId("report-ask-pilot");
-  await expect(btn).toHaveText("让 Pilot 总结失败原因"); // reportDetail.tsx:468-470
+  await expect(btn).toHaveText("让 Pilot 总结失败原因"); // reportDetail.tsx 的 pilotApplies 门内那颗钮（钮名冻结）
   await btn.click();
 
   // 不是 jsdom 里 spy 到的一次函数调用：草稿真穿过 store 到了 Pilot 手里，
@@ -133,15 +135,20 @@ test("① 报告详情点「让 Pilot 总结失败原因」：不跳页、就地
   const input = page.getByTestId("bench-input");
   const draft = await input.inputValue();
   // 逐字（报告 ID 每跑不同，故逐行断骨架 + 动态值拼进模板）
-  expect(draft.split("\n")[0]).toBe("请帮我总结这份运行报告的失败原因。"); // reportDetail.tsx:400
-  expect(draft).toContain("报告对象：" + sceneName + "（场景）"); // :403 + runVocab.ts:86 scenario
-  expect(draft).toContain("报告 ID：" + runId); // :404
-  expect(draft).toContain("运行状态：断言失败"); // :404 + runVocab.ts:56 failed（STATUSES）
-  expect(draft).toContain("失败步骤（共 1 个）："); // :411（bad.length === shown.length 分支）
-  expect(draft).toContain("1. 必败步骤 · http_direct · 断言失败"); // :416-418 + runVocab.ts:69 fail
-  // failed 轮 runner 同样写 rec.error = 首个坏步的结论消息（runner.py:528）→ :406 分支在真数据上就在
-  expect(draft).toContain("运行级报错：" + runError); // :406 逐字（未超 PILOT_TEXT_CLIP=500，clip 原样返回）
-  // s1 的 detail 里没有 error 键 → 它名下不许有「报错」行：宁缺不编（:419 的 errs[i] 假值分支）
+  // 指针口径（2026-12-08 D425）：下面不再写 `reportDetail.tsx:NNN` 行号——草稿拼装已改走
+  // agent/runPilotContext.buildRunPilotDraft（字段段）+ 本页 voice 覆写（称呼段），
+  // 行号会随每次改动腐烂成一个骗人的引用。锚点改成「函数名 + 段名」，两文件都指得准。
+  expect(draft.split("\n")[0]).toBe("请帮我总结这份运行报告的失败原因。"); // reportDetail.tsx askPilot 的 voice.ask（冻结口径）
+  expect(draft).toContain("报告对象：" + sceneName + "（场景）"); // voice.subjectLabel + runVocab.ts scenario
+  expect(draft).toContain("报告 ID：" + runId); // voice.idLabel
+  expect(draft).toContain("运行状态：断言失败"); // runPilotContext 字段段 + runVocab.ts failed（STATUSES）
+  expect(draft).toContain("失败步骤（共 1 个）："); // reportDetail.tsx askPilot 的 rich 段（bad.length === shown.length 分支）
+  expect(draft).toContain("1. 必败步骤 · http_direct · 断言失败"); // rich 段 + runVocab.ts fail
+  // failed 轮 runner 同样写 rec.error = 首个坏步的结论消息（runner.py）→ 字段段的报错行在真数据上就在。
+  // clip 口径 2026-12-08 起住在共用 builder 里：RUN_ERROR_CLIP=300 = run_record.error 列宽，
+  // 库里存不下第 301 个字符 ⇒ 真数据逐字上稿这件事不变，只是超限时的截断标记话术换成全站一致的 clipMarked。
+  expect(draft).toContain("运行级报错：" + runError); // 逐字（列宽内，clipMarked 原样返回）
+  // s1 的 detail 里没有 error 键 → 它名下不许有「报错」行：宁缺不编（errs[i] 假值分支）
   const stepTail = draft.slice(draft.indexOf("1. 必败步骤"));
   expect(stepTail).not.toContain("报错");
 
@@ -183,8 +190,8 @@ test("② 注入是一次性的：落地后整页 reload 不再倒回同一段�
   await armBench(page);
   const input = page.getByTestId("bench-input");
   const seeded = await input.inputValue();
-  expect(seeded).toContain("请帮我总结这份运行报告的失败原因。"); // reportDetail.tsx:400
-  expect(seeded).toContain("报告 ID：" + runId); // :404
+  expect(seeded).toContain("请帮我总结这份运行报告的失败原因。"); // reportDetail.tsx askPilot 的 voice.ask（冻结口径）
+  expect(seeded).toContain("报告 ID：" + runId); // voice.idLabel
 
   // 整页 reload：data router 的 history.state 已被接收端 replace 清掉
   // （bench.tsx:65 nav(..., {replace:true, state:null})）→ 同一条草稿不许倒第二遍
@@ -249,19 +256,19 @@ test("③ 运行级报错的草稿：真实 error 运行（端口没人听）把
 
   await page.goto(APP + "/#/reports/" + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
-  await expect(page.getByTestId("report-overview-status")).toHaveText("请求失败"); // :459 + runVocab.ts:57 error
+  await expect(page.getByTestId("report-overview-status")).toHaveText("请求失败"); // reportDetail.tsx 概览 Tag + runVocab.ts error
   await page.getByTestId("report-ask-pilot").click();
   await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
   await expect(page.getByTestId("pilot-window")).toBeVisible(); // 改为就地开全局悬浮窗
   await armBench(page);
 
   const draft = await page.getByTestId("bench-input").inputValue();
-  expect(draft).toContain("运行状态：请求失败"); // reportDetail.tsx:404 + runVocab.ts:57
-  expect(draft).toContain("运行级报错：" + runError); // :406 —— 库里 run.error 逐字上稿
-  expect(draft).toContain("失败步骤（共 2 个）："); // :411 两步都败（e1 error + s1 fail）
-  expect(draft).toContain("1. 打不开的步骤 · http_direct · 请求失败"); // :416-418 + runVocab.ts:71
-  expect(draft).toContain("   报错：" + e1.body.detail.error); // :419 缩进三格
-  expect(draft).toContain("2. 必败步骤 · http_direct · 断言失败"); // :416-418 + runVocab.ts:69
+  expect(draft).toContain("运行状态：请求失败"); // runPilotContext 字段段 + runVocab.ts error
+  expect(draft).toContain("运行级报错：" + runError); // 同上（RUN_ERROR_CLIP=库宽，逐字上稿）
+  expect(draft).toContain("失败步骤（共 2 个）："); // reportDetail.tsx askPilot 的 rich 段：两步都败（e1 error + s1 fail）
+  expect(draft).toContain("1. 打不开的步骤 · http_direct · 请求失败"); // rich 段 + runVocab.ts fail
+  expect(draft).toContain("   报错：" + e1.body.detail.error); // rich 段的 errs[i] 腿：缩进三格
+  expect(draft).toContain("2. 必败步骤 · http_direct · 断言失败"); // rich 段 + runVocab.ts fail
   // fail 与 error 的口径差：s1 的报错行不许出现（error 键缺席的步整行省略）
   const tail = draft.slice(draft.indexOf("2. 必败步骤"));
   expect(tail).not.toContain("报错");

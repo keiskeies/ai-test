@@ -3,6 +3,7 @@
 // 所以「没绑数据集调试报缺变量、绑上就 200」这条对比就是数据驱动生效的铁证。
 import { expect, test } from "@playwright/test";
 import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 200", async ({ page }) => {
   test.setTimeout(180_000);
@@ -24,7 +25,7 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   expect(def.status).toBe(201);
 
   // 1) 数据集页：新建 + 粘贴 2 行（TSV，首行=列头）
-  await page.goto("http://127.0.0.1:5173/#/datasets");
+  await page.goto(`${APP}/#/datasets`);
   await expect(page.getByTestId("page-datasets")).toBeVisible();
   await expect(page.getByTestId("ds-empty")).toBeVisible();
   await page.getByTestId("ds-new").click();
@@ -40,7 +41,7 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   await expect(page.getByTestId("ds-row").filter({ hasText: "订单参数" })).toContainText("2 行");
 
   // 2) 接口抽屉用例 Tab：新建完全继承的用例 + 一条自加断言
-  await page.goto("http://127.0.0.1:5173/#/api");
+  await page.goto(`${APP}/#/api`);
   // 环境选择器收进了高级搜索浮层（4a54397：filtersCollapsible），且浮层 destroyOnHidden
   // 没打开时 EnvSelect 根本不挂载 → envId 一直 null，调试就缺 base_url（而不是数据集变量）。
   // 打开浮层让 EnvSelect 挂载并自动选中项目里唯一的环境（EnvPanel.tsx:482-488）。
@@ -104,7 +105,7 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   await expect(panel.getByTestId("debug-body")).toContainText("PAID");
 
   // 5) 被引用的数据集删不掉：409 文案得指路（先解绑或回收用例）
-  await page.goto("http://127.0.0.1:5173/#/datasets");
+  await page.goto(`${APP}/#/datasets`);
   const dsRow = page.getByTestId("ds-row").filter({ hasText: "订单参数" });
   await expect(dsRow.getByTestId("ds-usedby")).toContainText("1");
   await dsRow.getByTestId("ds-del").click();

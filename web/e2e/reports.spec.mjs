@@ -4,6 +4,7 @@
 // （trigger=debug 默认不进报告）各跑一遍——报告口径（Review Focus 11）两半边都要钉。
 import { expect, test } from "@playwright/test";
 import { asUser, insertRunDirect, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 const TARGET = "http://127.0.0.1:9999";
 
@@ -27,7 +28,7 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
   const scenarioId = sc.body.id;
 
   // 场景页：执行一次（manual，进报告）+ 调试一次（debug，默认不进报告）
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
   await page.getByTestId("scene-run").click();
   await expect(page.getByTestId("debug-run-badge")).toHaveAttribute("data-status", "failed",
@@ -41,7 +42,7 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
     { timeout: 30_000 });
 
   // 列表：默认不含调试 → 只有执行那一条
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
   await expect(page.locator(".tp-crumb-current")).toHaveText("报告中心");
   const rows = page.getByTestId("reports-row");
@@ -160,7 +161,7 @@ test("报告详情：点通过步骤也出详情；画布点击联动右栏；�
     return r.body.status;
   }, { timeout: 30_000 }).toBe("passed");
 
-  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await page.goto(`${APP}/#/reports/` + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   // 容器步 b 与子步 b.1 都在树上（parent 嵌套渲染）
   await expect(page.getByTestId("report-step-row")).toHaveCount(3);
@@ -196,7 +197,7 @@ test("公共断言逐步判定（R88）：必挂的门让请求步自己变红�
     return r.body.status;
   }, { timeout: 30_000 }).toBe("failed");
 
-  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await page.goto(`${APP}/#/reports/` + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   // 步骤自己 failed（门判在它头上、结果记在它身上）；环 0% 与徽标同向
   await expect(page.locator("[data-testid='report-step-row'][data-key='h']"))
@@ -238,7 +239,7 @@ test("步骤详情取失败：如实报错 + 可重试 + 选中态不丢；重�
 
   // 步骤详情端点断供：详情拉失败**不许**变成永久转圈（旧实现 catch→null 正是这个形状）
   await page.route("**/reports/*/steps?**", (route) => route.abort());
-  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await page.goto(`${APP}/#/reports/` + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   await page.getByTestId("report-step-row").first().click();
   await expect(page.getByTestId("report-step-error")).toBeVisible({ timeout: 10_000 });
@@ -269,7 +270,7 @@ test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非�
   // 报告中心能按对象类型筛出这条（后端 where；R112 的前端可感知面）。
   // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible），浮层 destroyOnHidden，
   // 先开 lt-search 对象类型才挂载。
-  await page.goto("http://127.0.0.1:5173/#/reports");
+  await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
   await page.getByTestId("lt-search").click();
   await expect(page.getByTestId("reports-filter-subject-type")).toBeVisible();
@@ -278,7 +279,7 @@ test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非�
     .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
   await expect(page.getByTestId("reports-row")).toHaveCount(1, { timeout: 10_000 });
 
-  await page.goto("http://127.0.0.1:5173/#/reports/" + runId);
+  await page.goto(`${APP}/#/reports/` + runId);
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
   // 单步自动选中：u1 就是这条用例自己（R102 的 summary_graph 单节点）
   await expect(page.getByTestId("report-step-row")).toHaveCount(1);
@@ -306,7 +307,6 @@ test("报告详情：SCREENSHOT 制品真解码内联（naturalWidth>0），非�
 //   场景内     制品 step_key = 画布步骤 key（h_ui_case 按节点 key 落库）
 // 真 UI 运行一轮 5~15s 是真实耗时；run 走 inline 执行档（playwright.config 的 TP_EXEC_MODE）。
 
-const APP = "http://127.0.0.1:5173";
 
 /** 建 UI 用例 → 真跑（POST run，inline 执行）→ 等终态，返回 {caseId, runId}。 */
 async function seedUiRun(token, projectId, name, steps) {

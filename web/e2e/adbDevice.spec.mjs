@@ -14,8 +14,8 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
+import { APP } from "./frontLane.mjs";
 
-const APP = "http://127.0.0.1:5173";
 const PY = process.env.TP_PYTHON
   ?? path.resolve(import.meta.dirname, "..", "..", "backend", ".venv", "Scripts", "python.exe");
 const DB = E2E_DB_URL;

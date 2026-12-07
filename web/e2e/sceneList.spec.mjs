@@ -4,6 +4,7 @@
 // SSE 实时呼吸/取消/正式执行归 T21——本文件不依赖它们。
 import { expect, test } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
+import { APP } from "./frontLane.mjs";
 
 /** 三个顶层步骤（其中一个容器带 1 个子步骤）：http_direct 打靶场 healthz，调试能真跑绿。 */
 const NODES3 = [
@@ -40,7 +41,7 @@ test("列表模式与画布同源：数量/序号/嵌套一致 → 拖拽换序 
   test.setTimeout(180_000);
   const { token, projectId } = await seedProject(page, "t20list");
   const scenarioId = await seedScenario(token, projectId, "双模式同源");
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
   await expect(page.getByTestId("scene-node-a")).toBeVisible();
 
@@ -144,7 +145,7 @@ test("D115 往下拖：a 落到 b 之后就是 b 紧接 a，两种模式同图�
     variables: {}, fail_fast: true, project_public: true,
   } });
   expect(sc.status).toBe(201);
-  await page.goto("http://127.0.0.1:5173/#/scene/" + sc.body.id);
+  await page.goto(`${APP}/#/scene/` + sc.body.id);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
 
   const topKeys = () => page.evaluate(() =>
@@ -178,7 +179,7 @@ test("场景级面板：变量 uid=1 保存重载仍在；失败策略切忽略�
   test.setTimeout(120_000);
   const { token, projectId } = await seedProject(page, "t20panel");
   const scenarioId = await seedScenario(token, projectId, "场景级面板");
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
 
   // 未选中步骤 → 右栏是场景级面板
@@ -272,7 +273,7 @@ test("调试抽屉：跑未保存草稿 → 步骤树 → 终态徽标 passed �
   test.setTimeout(180_000);
   const { token, projectId } = await seedProject(page, "t20debug");
   const scenarioId = await seedScenario(token, projectId, "草稿调试");
-  await page.goto("http://127.0.0.1:5173/#/scene/" + scenarioId);
+  await page.goto(`${APP}/#/scene/` + scenarioId);
   await expect(page.getByTestId("page-scene-editor")).toBeVisible();
 
   // 制造「未保存草稿」：画布上加一个等待步骤（不保存）
