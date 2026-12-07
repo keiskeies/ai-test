@@ -22,17 +22,54 @@
 // 默认 5175 而不是 5173：5173 归 main 的 vite dev（AGENTS.md §2），且 Playwright 的
 // webServer 用 `reuseExistingServer` —— 谁在那儿它就复用谁，量到旧界面就是假绿。
 import { chromium, request } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 const FRONT = process.env.SWEEP_FRONT ?? "http://127.0.0.1:5175";
 const API = FRONT + "/api/v1/";
 const OUT = ".tmp/ux-geom-sweep";
 const VIEWPORTS = [{ w: 1440, h: 900, tag: "1440" }, { w: 1285, h: 900, tag: "1285" }];
 const THEMES = ["light", "dark"];
-// D418 的钳制下限，与 useDragWindow 同源：入屏判定用 w，标题栏可见判定用 BAR_H。
-const WIN_W = 480;
-const BAR_H = 36;
-const BALL_SIZE = 46;
+// 入屏钳制的三个尺度**从权威声明里读**，不在这里抄第二份：MIN_W 在 `src/agent/store.ts`、
+// BAR_H 在 `src/agent/float/useDragWindow.ts`、BALL_SIZE 在 `src/agent/float/useDragBall.ts`，
+// 它们与 CSS 变量的同值另由 `src/zLayer.contract.test.ts` 的「浮窗尺寸」段钉住。
+// 为什么不 import 那三个模块：脚本跑在 Node，静态 import `.ts` 会连带整张 React/antd 模块图，
+// 测量工具不该被被测物自身拖崩；而手抄一份数字则是另一种拖崩——改了源常量忘了改这里，
+// 下面所有几何断言的口径就悄悄变成假的（而且量测全绿，最难查）。读源码文本两头都不占：
+// 唯一的耦合是「`export const X = <整数>;` 写成一行」，形状不符就当场抛，不留静默默认值。
+// `\r\n` 归一是必须的：本仓没有 `.gitattributes`（待办 D375），工作区里换行符按文件随机
+// ——`store.ts` 是 CRLF、`useDragWindow.ts` 是 LF。
+// 逐行配字面量正则而不是 `new RegExp("…\\\\d+…")`：模板串里写 `\d` 会掉成字面量 `d`，
+// 那样这把尺子对任何文件都读不到值（本卡写探针时真踩了一次，靠"读不到就抛"才没变成假绿）。
+const EXPORT_NUM_LINE = /^export const (\w+) = (\d+);$/;
+function readSource(rel) {
+  return readFileSync(path.resolve(import.meta.dirname, "..", rel), "utf8").replace(/\r\n/g, "\n");
+}
+function readConst(rel, name) {
+  const lines = readSource(rel).split("\n");
+  for (const line of lines) {
+    const m = EXPORT_NUM_LINE.exec(line);
+    if (m && m[1] === name) return Number(m[2]);
+  }
+  throw new Error(`${rel} 里找不到 \`export const ${name} = <整数>;\`（单行整数字面量）`
+    + "——测量脚本的尺子读不到权威值，宁可死跑也不拿默认值假绿。");
+}
+const MIN_W = readConst("src/agent/store.ts", "MIN_W"); // 窗口钳制下限
+const BAR_H = readConst("src/agent/float/useDragWindow.ts", "BAR_H"); // 标题栏高
+const BALL_SIZE = readConst("src/agent/float/useDragBall.ts", "BALL_SIZE"); // 悬浮球直径
+// 屏外对照要注入的窗口尺寸也读权威值（`store.ts` 的 `DEFAULT_GEO`）而不是挑个数：
+// 用产品默认尺寸，钳宽分支就必然不参与（默认值本就在下限之上，且随默认值一起演进）。
+const DEFAULT_GEO_LINE = /export const DEFAULT_GEO: WindowGeo = \{[^}]*\bw: (\d+), h: (\d+),?/;
+const DEFAULT_WIN = (() => {
+  const m = DEFAULT_GEO_LINE.exec(readSource("src/agent/store.ts"));
+  if (!m) throw new Error("store.ts 里读不到 `DEFAULT_GEO` 的 w/h（单行对象字面量）");
+  return { w: Number(m[1]), h: Number(m[2]) };
+})();
+if (DEFAULT_WIN.w < MIN_W) {
+  // 上游把默认宽改到下限之下 ⇒ 屏外对照会同时撞两条钳制分支，两种失效糊成一格分不出。
+  throw new Error(`DEFAULT_GEO.w=${DEFAULT_WIN.w} 低于 MIN_W=${MIN_W}，`
+    + "ux-geom-sweep 的 D418 屏外对照需要重新设计（不能再复用默认宽）。");
+}
 // 路由逐个取自 App.tsx 的 children。写错的路由会被 `path: "*"` 兜到工作台，
 // 那样「每页都绿」其实是同一页绿了 N 遍。
 const PAGES = ["/", "/api", "/functional/cases", "/scene", "/datasets", "/ui/elements",
@@ -317,10 +354,12 @@ for (const theme of THEMES) {
     // open 不持久化（store 里 open:false 是初值）⇒ 必须每次 reload 后重新点开球。
     page = await open();
     await page.goto(FRONT + "/#/api", { waitUntil: "networkidle" }).catch(() => {});
-    await page.evaluate(() => {
+    await page.evaluate((seed) => {
+      // 尺寸用产品默认值（见 DEFAULT_WIN）：这条对照只管 x/y 的入屏，宽/高落在钳制下限之上
+      // ⇒ 钳宽分支不参与，两种失效不会混在同一格里（w 若低于下限，宽被改与位被改不可分辨）。
       localStorage.setItem("tp.ui._global.pilot.window",
-        JSON.stringify({ v: 1, value: { x: -9999, y: -9999, w: 480, h: 520 } }));
-    });
+        JSON.stringify({ v: 1, value: { x: -9999, y: -9999, w: seed.w, h: seed.h } }));
+    }, DEFAULT_WIN);
     await page.reload({ waitUntil: "networkidle" }).catch(() => {});
     await page.waitForTimeout(600);
     await page.getByTestId("pilot-ball").click();
