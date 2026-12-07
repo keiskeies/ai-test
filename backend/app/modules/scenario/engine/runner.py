@@ -60,6 +60,7 @@ from app.modules.scenario.engine.handlers import (
     dispatch,
 )
 from app.modules.scenario.graph import iter_nodes
+from app.shared.failure_kind import classify_failure
 from app.shared.fake_error import (
     FAKE_ERROR_STATUS,
     STEP_NOT_FAILING,
@@ -701,6 +702,10 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
         rec.finished_at = _now()
         if status in ("failed", "error", "cancelled"):
             rec.error = (message or status)[:300]
+            # D422：定论同刻归因，吃的就是这份定论句（词表 shared/failure_kind.py）。
+            # 「运行超时」「环境不可用：」「执行异常：」等前缀都在这条腿上落进 error，
+            # classifier 按同一份规则判——不在这里另造一套失败定义。
+            rec.failure_kind = classify_failure(status=status, message=message or status)
         if status in ("passed", "failed", "error", "cancelled", "fake_error"):
             # 摘要在 commit **前**取齐标量：commit 会过期实例（expire_on_commit=True 的
             # 会话里 commit 后再触 ORM 属性 = MissingGreenlet，本仓踩过多次的坑）。
@@ -853,6 +858,7 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
         if rec0 is not None and rec0.status == "queued":
             rec0.status = "error"
             rec0.error = ("重跑异常：" + type(e).__name__ + ": " + str(e))[:300]
+            rec0.failure_kind = classify_failure(status="error", message=rec0.error)
             rec0.finished_at = _now()
             await db.commit()
         stats = {"status": "error", "message": str(e)[:280]}

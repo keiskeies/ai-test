@@ -143,6 +143,10 @@ class ReportGetOut(BaseModel):
     created_by_name: str | None = None
     status: str
     error: str | None = None
+    # D422：与 error 同刻写入的归因列（shared/failure_kind.py 词表）。报告页的
+    # 「失败类型」胶囊与 Pilot 归因段都读这一列——列表端点已带（RunOut），详情缺
+    # 就是同一字段两套口径；None = 未判定（存量行），前端如实显示「未分类」。
+    failure_kind: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
     elapsed_ms: int | None = None
@@ -380,7 +384,8 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
         report_type=report_type(r.subject_type),
         trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
-        status=r.status, error=r.error, started_at=iso_dt(r.started_at),
+        status=r.status, error=r.error, failure_kind=r.failure_kind,
+        started_at=iso_dt(r.started_at),
         finished_at=iso_dt(r.finished_at), elapsed_ms=r.elapsed_ms, stats=r.stats,
         pass_rate=_pass_rate(r.stats),
         summary_graph=r.summary_graph,

@@ -50,6 +50,8 @@ _SERVICE_MODULES = (
     "app.modules.env.services",
     "app.modules.env.group_services",
     "app.modules.execution.artifacts",
+    # D422：失败可解释性读面（/runs/failure-distribution、/runs/{run_id}/flaky）
+    "app.modules.execution.failure_services",
     "app.modules.execution.report_services",
     "app.modules.execution.services",
     "app.modules.iam.project_services",

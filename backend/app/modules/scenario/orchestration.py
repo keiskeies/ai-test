@@ -37,6 +37,7 @@ from app.core.config import get_settings
 from app.core.errors import ApiError
 from app.core.eventbus import get_bus
 from app.modules.execution.services import new_run
+from app.shared.failure_kind import classify_failure
 from app.shared.vars import (
     ctr_global_claim,
     ctr_global_commit,
@@ -216,6 +217,8 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             if not snap or not isinstance(snap.get("graph"), Mapping | list):
                 rec.status = "error"
                 rec.error = "debug 运行缺少入队时的图快照，无法执行"
+                # D422：定论同刻归因（config_missing 规则的信号句）
+                rec.failure_kind = classify_failure(status="error", message=rec.error)
                 rec.finished_at = _now()
                 await db.commit()
                 await publish(db, run_id, "run_end", {"status": "error",
@@ -255,6 +258,7 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             if scen is None or scen.status != STATUS_NORMAL:
                 rec.status = "error"
                 rec.error = "场景不存在或已被删除，无法执行"
+                rec.failure_kind = classify_failure(status="error", message=rec.error)
                 rec.finished_at = _now()
                 await db.commit()
                 await publish(db, run_id, "run_end", {"status": "error",
@@ -313,6 +317,7 @@ async def _run_claimed(maker: Any, run_id: str, *, owner: str,
             if rec is not None:
                 rec.status = "error"
                 rec.error = ("执行异常：" + type(e).__name__ + ": " + str(e))[:300]
+                rec.failure_kind = classify_failure(status="error", message=rec.error)
                 rec.finished_at = _now()
                 await db.commit()
             stats = {"status": "error", "message": str(e)[:280]}

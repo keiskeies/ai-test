@@ -181,6 +181,9 @@ EXPECT: dict[str, list[str]] = {
     # D410：adb_device 加 transport / hw_serial 两列 + hw_serial 索引（纯加，无 drop 表）。
     # 真判据在 tests/test_d410_connect_plan.py（列可空性/默认值 + 链头从迁移目录自证）。
     "0091": [],
+    # D422：run_record 加 failure_kind 一列 + 同名索引（纯加，无 drop 表）。
+    # 真判据在 tests/test_d422_failure_kind.py（列在、词表对表、写入路径落值、NULL=未判定）。
+    "0092": [],
 }
 
 

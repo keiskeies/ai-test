@@ -376,9 +376,9 @@ async def test_migration_0022_and_table_exists(conn) -> None:
     # 0089（D394 场景 ctr_state 全局持久游标）接棒 0088。
     assert parents["0088"] == "0087"
     assert parents["0089"] == "0088"
-    # 0091（D410 adb_device.transport/hw_serial 纯加列）接棒 0090：同款先例，改期望值不改判定逻辑。
-    assert parents["0091"] == "0090"
-    assert heads == {"0091"}, f"链头应唯一 0091：{sorted(heads)}"
+    # 0092（D422 run_record.failure_kind 纯加列）接棒 0091：同款先例，改期望值不改判定逻辑。
+    assert parents["0092"] == "0091"
+    assert heads == {"0092"}, f"链头应唯一 0092：{sorted(heads)}"
 
     def _read(sync_conn) -> dict:
         from sqlalchemy import inspect

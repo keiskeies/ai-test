@@ -60,6 +60,8 @@ export interface ReportDetail {
   created_by_name: string | null;
   status: string;
   error: string | null;
+  /** D422 归因列（shared/failure_kind.py 词表）。null = 未判定（含存量行）。 */
+  failure_kind: string | null;
   started_at: string | null;
   finished_at: string | null;
   elapsed_ms: number | null;

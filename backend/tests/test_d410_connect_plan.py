@@ -911,21 +911,21 @@ def _chain() -> tuple[dict[str, str | None], dict[str, str]]:
     return revs, parents
 
 
-def test_migration_chain_head_is_0091_and_derived_from_disk() -> None:
-    """0091（D410 transport 两列）接棒 0090；链头按 §14 从迁移目录**算**出来。
+def test_migration_chain_head_is_0092_and_derived_from_disk() -> None:
+    """0092（D422 run_record.failure_kind）接棒 0091；链头按 §14 从迁移目录**算**出来。
 
     §14 那条风险说的是「五处链头 pin 每次迁移都要动，漏一处就是多头假绿」。把链头从
     硬编码字面量改成读目录自证之后，加一条迁移只需改这一处的期望值，判定逻辑本身
     （唯一链头 + 从链头能走通全链 + 无孤立迁移）不再随迁移漂移。
     """
     revs, parents = _chain()
-    assert parents["0091"] == "0090", f"0091 的父是 {parents['0091']}，应是 0090"
+    assert parents["0092"] == "0091", f"0092 的父是 {parents['0092']}，应是 0091"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0091"}, f"链头应为唯一 0091，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0092"}, f"链头应为唯一 0092，实际 {sorted(heads)}（多头 = 各升各的）"
 
     # 从链头反向走：每一跳的父都必须存在（孤立迁移 = alembic 静默漏跑）
-    seen, cur = set(), "0091"
+    seen, cur = set(), "0092"
     while cur is not None:
         assert cur in revs, f"链上出现未注册的父 {cur}"
         assert cur not in seen, "迁移链出现环"
@@ -936,9 +936,9 @@ def test_migration_chain_head_is_0091_and_derived_from_disk() -> None:
 
 
 def test_check_migration_down_knows_the_new_head() -> None:
-    """`scripts/check_migration_down.py` 的 EXPECT 必须认得 0091，否则那个脚本对新迁移是瞎的。"""
+    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0092），否则那个脚本对新迁移是瞎的。"""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
            "check_migration_down.py").read_text(encoding="utf-8")
-    assert '"0091": []' in src, "0091 是纯加列迁移，EXPECT 里要有空列表那一行"
+    assert '"0092": []' in src, "0092 是纯加列迁移，EXPECT 里要有空列表那一行"

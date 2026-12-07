@@ -72,7 +72,9 @@ async def test_filter_meta_registers_run(client, make_user) -> None:
     fields = {f["field"] for f in body["fields"]}
     assert fields == {"subject_name", "subject_type", "trigger", "status", "status_code",
                       "elapsed_ms", "env_name", "error", "created_by", "created_at",
-                      "started_at", "finished_at"}
+                      "started_at", "finished_at",
+                      # D422：失败类型可筛（NULL=未判定真实存在，EMPTY/NOT_EMPTY 都有行可筛）
+                      "failure_kind"}
     # 取数/定位/JSON/机制列都不是业务字段
     assert not ({"project_id", "subject_id", "id", "request_snapshot", "response_snapshot",
                  "assertions", "stats", "summary_graph", "lease_owner", "cancel_requested",

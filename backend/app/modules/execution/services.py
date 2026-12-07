@@ -16,6 +16,7 @@ from app.core.errors import ApiError, Page, paginate_desc, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
+from app.shared.failure_kind import classify_failure
 from app.shared.fake_error import terminal_status
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 
@@ -53,6 +54,9 @@ RUN_LIST_FILTER = ListViewFilter(
         "elapsed_ms": FieldDecl(RunRecord.elapsed_ms, "number", "耗时(ms)"),
         "env_name": FieldDecl(RunRecord.env_name, "text", "环境名称"),
         "error": FieldDecl(RunRecord.error, "text", "错误信息"),
+        # D422：失败类型（词表唯一真源 shared/failure_kind.py）。nullable 保持默认 True：
+        # NULL = 「未判定」是真实存在的库内状态（含全部存量行），EMPTY/NOT_EMPTY 都有行可筛。
+        "failure_kind": FieldDecl(RunRecord.failure_kind, "enum", "失败类型"),
         "created_by": FieldDecl(RunRecord.created_by, "id", "执行人"),
         "created_at": FieldDecl(RunRecord.created_at, "time", "创建时间", nullable=False),
         "started_at": FieldDecl(RunRecord.started_at, "time", "开始时间"),
@@ -105,6 +109,9 @@ class RunOut(BaseModel):
     status_code: int | None = None
     elapsed_ms: int | None = None
     error: str | None = None
+    # D422：失败类型 key（词表 shared/failure_kind.py）。None = 未判定（含存量行），
+    # 不是「无失败」——前端展示走「未分类」，别拿它当 passed 的证据。
+    failure_kind: str | None = None
     created_at: str | None = None
     created_by_name: str | None = None
     # 1B 报告中心：真实执行窗口与统计（1A 老记录为 None）
@@ -144,6 +151,9 @@ async def settle_dead_run(db, rec: RunRecord) -> bool:
         return False
     rec.status = "error"
     rec.error = "执行进程中断"
+    # D422：与 status/error 同刻归因——这一腿的定论句就是词表 interrupted 规则的信号
+    # （「执行进程中断」前缀），写死在此处而不是让分布端点猜。
+    rec.failure_kind = classify_failure(status="error", message=rec.error)
     rec.finished_at = datetime.now(UTC).replace(tzinfo=None)
     await db.commit()
     return True
@@ -153,7 +163,8 @@ def _base_out(r: RunRecord, name: str | None) -> dict:
     return dict(id=r.id, subject_type=r.subject_type, subject_id=r.subject_id,
                 subject_name=r.subject_name, env_name=r.env_name, trigger=r.trigger,
                 status=r.status, status_code=r.status_code, elapsed_ms=r.elapsed_ms,
-                error=r.error, created_at=r.created_at.isoformat() if r.created_at else None,
+                error=r.error, failure_kind=r.failure_kind,
+                created_at=r.created_at.isoformat() if r.created_at else None,
                 created_by_name=name, started_at=iso_dt(r.started_at), finished_at=iso_dt(r.finished_at),
                 stats=r.stats)
 
@@ -306,7 +317,12 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                     elapsed_ms=result.elapsed_ms, request_snapshot=request_snapshot,
                     request_snapshot_grade=request_snapshot_grade,
                     response_snapshot=resp, assertions=result.assertions or None,
-                    error=result.error, created_by=created_by,
+                    error=result.error,
+                    # D422：与 status 同刻、由同一份信号归因（error 原文 + 断言行）。
+                    # passed/fake_error 恒 NULL——classifier 的门槛在内部，不在这里另判。
+                    failure_kind=classify_failure(status=status, message=result.error,
+                                                 assertions=result.assertions or None),
+                    created_by=created_by,
                     started_at=started_at, finished_at=finished_at, stats=stats,
                     summary_graph=summary_graph, max_runtime_ms=max_runtime_ms,
                     plan_id=plan_id)

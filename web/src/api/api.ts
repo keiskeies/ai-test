@@ -121,6 +121,12 @@ export interface RunRow {
   error: string | null;
   created_at: string | null;
   created_by_name: string | null;
+  /** D422 失败归因列：后端 `RunOut.failure_kind`，词表真源在 `app/shared/failure_kind.py`。
+   *  标可选是因为写回执与其它构造点（测试夹具）本来就没这一键，读路径恒有。
+   *  **NULL ≠ 无失败**——NULL 是「未判定」（词表落地前的存量，或定论句信号不足）；
+   *  渲染一律走 shared/failureVocab.failureKindLabel，画空/画「—」等于把「判不出来」
+   *  演成「没失败」。 */
+  failure_kind?: string | null;
 }
 
 /** D47-b：页码分页端点（入参带 current）的响应多一个 total；游标端点的响应里**压根没有这个键**

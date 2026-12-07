@@ -65,6 +65,7 @@ from app.modules.execution.adb_lock import (
 from app.modules.execution.artifacts import save_artifact
 from app.modules.execution.models import RunEvent, RunRecord
 from app.modules.execution.services import new_run
+from app.shared.failure_kind import classify_failure
 from app.shared.visibility import assert_row_visible
 
 logger = logging.getLogger("testpilot")
@@ -370,6 +371,9 @@ async def _finish_error(db: Any, bus: Any, rec: RunRecord, reason: str,
              "cancelled": 0, "elapsed_ms": 0, "rows_total": 0}
     rec.status = "error"
     rec.error = ("用例不可执行：" + reason)[:300]
+    # D422：定论同刻归因。reason 的真实来源分三种（resolve 的 problems、设备占用、
+    # 设备等待超时），classifier 按消息内容分流，不在这里硬贴一个 config_missing。
+    rec.failure_kind = classify_failure(status="error", message=rec.error)
     rec.elapsed_ms = 0
     rec.finished_at = _now()
     rec.stats = stats
@@ -474,6 +478,7 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
         if case is None or case.status == STATUS_RECYCLED:
             rec.status = "error"
             rec.error = "ADB 用例不存在或已被回收，无法执行"
+            rec.failure_kind = classify_failure(status="error", message=rec.error)
             rec.finished_at = _now()
             await db.commit()
             await _publish(db, bus, run_id, "run_end", {"status": "error",
@@ -497,6 +502,7 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
         if problem == "cancelled":
             rec.status = "cancelled"
             rec.error = "运行已被取消（等待设备期间）"
+            rec.failure_kind = classify_failure(status="cancelled")
             rec.finished_at = _now()
             await db.commit()
             await _publish(db, bus, run_id, "run_end",
@@ -583,6 +589,9 @@ async def _execute_adb_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bu
             "result": {"status": case_status, "message": message}}]}
         if message and status != "passed":
             rec.error = message
+        # D422：定论同刻归因（词表 shared/failure_kind.py）；cancelled 是状态事实直写。
+        if status in ("failed", "error", "cancelled"):
+            rec.failure_kind = classify_failure(status=status, message=message)
         await db.commit()
         await _publish(db, bus, run_id, "run_end",
                        {"status": status, "stats": stats, "message": message})

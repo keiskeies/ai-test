@@ -43,6 +43,12 @@ class RunRecord(ProjectScopedMixin, TimestampMixin, Base):
     response_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     assertions: Mapped[list | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # D422：失败类型归因（词表唯一真源 app/shared/failure_kind.py）。与 error 同刻写、
+    # 由同一份信号判——classifier 判不了就不写（None = 「未判定」，不是「无失败」，
+    # 更不是「没失败所以不用判」：passed 行同样是 NULL，两种 NULL 靠 status 区分）。
+    # 迁移 0092 不回填存量：老行不知道自己是哪一等（D368 同款纪律），分布端点把
+    # NULL 单列成「未分类」桶。带索引：分布聚合按 (project_id, failure_kind) 数行。
+    failure_kind: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # ---- 1B（迁移 0014）：报告主体与执行编排字段；全部可空，1A 老记录读出来是 None ----
     started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

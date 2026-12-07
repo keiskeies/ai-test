@@ -68,6 +68,7 @@ from app.modules.execution.services import new_run
 from app.modules.ui_test.case_services import _case, _element_ids
 from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
 from app.shared.env_domains import default_domain
+from app.shared.failure_kind import classify_failure
 from app.shared.visibility import assert_row_visible
 
 UI_RUN_TASK_NAME = "ui_case.run"
@@ -311,6 +312,8 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
         if case is None or case.status == STATUS_RECYCLED:
             rec.status = "error"
             rec.error = "UI 用例不存在或已被回收，无法执行"
+            # D422：定论同刻归因（词表 shared/failure_kind.py，config_missing 信号句）
+            rec.failure_kind = classify_failure(status="error", message=rec.error)
             rec.finished_at = _now()
             await db.commit()
             await _publish(db, bus, run_id, "run_end", {"status": "error",
@@ -343,6 +346,7 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
                      "elapsed_ms": 0, "rows_total": 0}
             rec.status = "error"
             rec.error = ("用例不可执行：" + reason)[:300]
+            rec.failure_kind = classify_failure(status="error", message=rec.error)
             rec.elapsed_ms = 0
             rec.finished_at = _now()
             rec.stats = stats
@@ -420,6 +424,10 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
             "result": {"status": case_status, "message": message}}]}
         if message and status != "passed":
             rec.error = message
+        # D422：定论同刻归因。cancelled 是状态事实直写；failed/error 吃 _run_status
+        # 的定论句（命令消息，如「定位器 … 没找到」「已达 max_runtime_ms 上限」）。
+        if status in ("failed", "error", "cancelled"):
+            rec.failure_kind = classify_failure(status=status, message=message)
         await db.commit()
         await _publish(db, bus, run_id, "run_end",
                        {"status": status, "stats": stats, "message": message})
