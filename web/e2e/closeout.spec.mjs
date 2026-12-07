@@ -126,7 +126,9 @@ test("用例被未回收场景引用：回收确认后被拦，case-scenario-blo
 
   // CaseList.tsx:355 Popconfirm「把这个用例放入回收站？」→ 回收
   // 行操作合并（2026-12-03 规范 §3）：回收收进 ⋯ 菜单——先展开（菜单项在 body portal）
-  await caseRow.getByTestId("case-row-actions-more").click();
+  // case-row 锚在名字文本（CaseList.tsx:795），⋯ 在相邻格子；要定位行操作必须回到
+  // 表格行（tr，含全部格子），像 :56 接口那条一样用 getByRole("row")。
+  await caseRow.locator("xpath=ancestor::tr").getByTestId("case-row-actions-more").click();
   await page.getByTestId("case-del").click();
   await page.getByRole("button", { name: "回 收", exact: true }).click();
 

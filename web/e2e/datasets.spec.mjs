@@ -68,24 +68,26 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   await page.getByRole("button", { name: "创 建" }).click();
   const row = drawer.getByTestId("case-row").filter({ hasText: "已支付订单" });
   await expect(row).toBeVisible();
+  // case-row 锚在名字文本（CaseList.tsx:795），⋯ 在相邻格子；行操作先爬回表格行再定位
+  const tr = row.locator("xpath=ancestor::tr");
 
   // 3) 还没绑数据集：${order_id} 无人供给 → 面板里摆着「缺少变量」，不是一闪而过的 toast
   // 行操作合并（2026-12-03 规范 §3）：调试/编辑收进 ⋯ 菜单——先展开（菜单项在 body portal）
-  await row.getByTestId("case-row-actions-more").click();
+  await tr.getByTestId("case-row-actions-more").click();
   await page.getByTestId("case-debug").click();
   const panel = page.getByTestId("case-debug-panel");
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("order_id");
 
   // 4) 编辑用例绑数据集 → 同一行数据把变量补齐 → 200 + 2 张断言卡
-  await row.getByTestId("case-row-actions-more").click();
+  await tr.getByTestId("case-row-actions-more").click();
   await page.getByTestId("case-edit").click();
   await expect(page.getByTestId("case-modal")).toBeVisible();
   await page.getByTestId("case-dataset").click();
   await pickOption(page, "订单参数");
   await page.getByRole("button", { name: "保 存" }).click();
   await expect(drawer.getByTestId("case-dataset-tag")).toContainText("订单参数");
-  await row.getByTestId("case-row-actions-more").click();
+  await tr.getByTestId("case-row-actions-more").click();
   await page.getByTestId("case-debug").click();
   await expect(panel.getByTestId("debug-status")).toHaveText("200");
   await expect(panel.getByTestId("assertion-card")).toHaveCount(2);

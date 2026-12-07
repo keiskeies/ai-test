@@ -40,15 +40,15 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
   await page.getByTestId("bench-input").fill("帮我建一个查询订单接口");
   await page.getByTestId("bench-send").click();
 
-  // 事件卡按序出现：USER → 工具 chip（改版：一次工具 = 一条 chip，不再分 TOOL_CALL/TOOL_RESULT 两行）。
-  // 注意：tool-chip 这个 testid 被「思考」卡的灯泡（EventCard.tsx:179）与工具 chip（:279）
-  // 两处共用——工具卡的正确判据是 chip 里的「调用工具」strong（EventCard.tsx:281）。
+  // 事件卡按序出现：USER → 工具行（step 模式：一次工具 = 一行 tpw-step，不再分
+  // TOOL_CALL/TOOL_RESULT 两行）。step 行上没有「调用工具」强文案（那是 card 变体
+  // EventCard.tsx:281 的读法）；工具名在行内 .tpw-step-name —— 思考/USER/总结行都不含
+  // 工具名，所以用工具名正则才是唯一判据。
   const cards = page.getByTestId("event-card");
   await expect(cards.filter({ hasText: "帮我建一个查询订单接口" }).first()).toBeVisible();
-  const toolBlock = page.getByTestId("event-card").filter({ hasText: "调用工具" }).first();
+  const toolBlock = page.getByTestId("event-card").filter({ hasText: /env_list|api_definition_create/ }).first();
   await expect(toolBlock).toBeVisible({ timeout: 15_000 });
-  // 徽标下线后口径改由 chip 文案承担：调用动作 + 工具名 + 结果成败在同一行
-  await expect(toolBlock).toContainText("调用工具");
+  // 行上状态段 .tpw-step-state 承担成败口径（与 card 变体同一组词：成功/失败）
   await expect(toolBlock).toContainText(/成功|失败/);
 
   // 返回结果可展开 JSON（默认折叠，折叠头只写「参数」「返回结果」，不再写事件名）
