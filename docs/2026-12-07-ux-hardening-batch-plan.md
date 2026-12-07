@@ -409,6 +409,41 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 ② 删掉 `visibleButtons > 0` 前置 ⇒ 对照 3 当场抛「不该报：零可见按钮…实得 true」。
 两次都**死在浏览器启动之前**（脚本 rc=1，没有任何页面被打开），这正是把尺子自证做成纯函数的收益。
 
+### D430 `web/scripts/*.py` 补一道 lint 门（批尾入库那枚 `.py` 查出的口径缺口）
+
+**怎么查出来的**：本批把提交树 import 检查器从 gitignore 的 `.tmp/` 入库成
+`web/scripts/commit_tree_import_check.py`（§210.63 十三）。入库后顺手想「CI 会替我 lint 它吗」，
+一量发现**谁都不管它**：
+
+- 门禁 ② 是 `ruff check app tests migrations scripts`，跑在 `working-directory: backend`
+  （`.github/workflows/ci.yml:32,44`）——四条路径**全是后端相对**，`web/` 下一枚 `.py` 都不在读集里。
+- 门禁 ⑤ 是 `pnpm lint`＝`eslint .`。它**确实**给 `scripts/**/*.{mjs,js}` 配了 rules 块
+  （`web/eslint.config.js:66,76`；我第一版写「rules 只挂 `**/*.{ts,tsx}`」不准确，已按原文改），
+  但 eslint 只认 JS/TS，`.py` 压根不进它的文件集。
+
+⇒ 那枚 `.py` 是**版本库里第一枚落在所有静态门之外的 Python 源文件**。按本仓「护栏本身没人钉 = 装饰」
+的口径，入库当天就得有门，否则它是第一枚、也只会是唯一一枚被注意到的。
+
+**裁定（留痕而不挂待裁，业主划掉即翻案）**：
+
+1. **不改 `.github/workflows/ci.yml`**。那是多个工具共享的流水线，AGENTS.md §4 把「改 CI/CD 管道」
+   列进动手前要先问的那一类；而且加一步 CI 会让门在**推之后**才红。
+2. **改成在 pytest 车道补 `backend/tests/test_d430_web_scripts_ruff.py`**。本地与 CI 的 ① 都会跑到它，
+   零共享面改动，且比 CI 步骤更早（提交前就红）。
+3. **规则集现读 `backend/pyproject.toml` 的 `[tool.ruff]`**，逐条翻译成 `--config` 传进去，
+   不在测试里抄第二份字面量（硬抄就是第二真源，与 D423 那两份归一函数同一个病）。
+4. **显式 `--isolated`**。实测 ruff 0.17.5 的规则集**随 cwd 变**：同一份文件从仓库根跑会冒出
+   `PLW1510`（`PL` 既不在本仓 `select` 也不在 ruff 默认里），从 `backend/` 跑就 0 命中，
+   而 `backend/`、仓库根、`web/` 三处都没有 `.ruff.toml`。门不能建在「恰好站在哪个目录敲命令」上。
+
+**DoD**：三条阳性对照 + 一条反假绿腿——未用导入判 `F401`、可变默认参数判 `B006`
+（后者只有 `select` 真带 `B` 才抓得到 ⇒ 顺带证明规则集确实从权威进了命令行）、
+`select` 读空即红、`web/scripts/` 下一枚 `.py` 都没扫到就当场红。
+
+**落位口径（别踩 ① 的 taint）**：`backend/tests/` 的新文件会被在飞的 ① 收集，
+但收集完成后才落的文件**不在**那一轮的统计行里 ⇒ 那一轮的绿证是给旧树发的牌。
+所以顺序固定为：① 落地 → 落该测试 + 两次提交 → **重跑一次全量 ①** 作为证书。
+
 ## 3. 每卡 DoD
 
 沿用 `2026-12-05-multiprotocol-rollout-plan.md` §6 的严格度，本批统一要求：
