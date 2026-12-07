@@ -25,7 +25,7 @@
 // adb:device:read（读类动作不写库），所以「测试」按钮跟读权限走，不按「POST 即写」猜。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Checkbox, Input, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Checkbox, Input, Segmented, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -37,6 +37,7 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails, type AdbDeviceRiskOut,
   type AdbDeviceRowOccupation, type AdbDeviceTestOut, type AdbDeviceTroubleshootOut,
+  type AdbDiscoveredItem, type AdbDiscoverOut,
   type AdbTroubleshootPlanOut, type DeviceListInput } from "../api/adb";
 import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
@@ -46,7 +47,7 @@ import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
-import { TRANSPORT_META, TRANSPORT_OPTIONS, type Transport } from "../adb/transports";
+import { TRANSPORT_META, TRANSPORT_OPTIONS, transportLabel, type Transport } from "../adb/transports";
 import {
   AUTH_DOT_COLOR, AUTH_GUIDE_SOURCES, AUTH_GUIDE_STEPS, AUTH_TAG_COLOR,
   authActionable, authGuideOpen, authRowText, authStateOf,
@@ -368,9 +369,12 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
   const [pub, setPub] = useState(true);
   const [busy, setBusy] = useState(false);
   const [echo, setEcho] = useState<string | null>(null);
-  // wireless_mdns 的实例名靠发现层给（手抄 `_adb-tls-connect._tcp` 后缀是折磨且必错）。
-  const [instances, setInstances] = useState<string[] | null>(null);
-  const [loadingInstances, setLoadingInstances] = useState(false);
+  // 扫描本机 ADB 设备（本会话）：复用 D403 发现层。清单 = 未登记可连的设备（可回填）；
+  // 已登记 / 未授权离线禁选，但如实列出（「连不了」不画成「没有」）。四路共用这一个
+  // 入口：wireless_mdns 的 serial 是实例名（mDNS 认得的那一行直接回填实例名进去），
+  // 其余三路回填 ip:port / 串号——本页不再需要手动手抄。
+  const [scan, setScan] = useState<AdbDiscoverOut | null>(null);
+  const [loadingScan, setLoadingScan] = useState(false);
 
   const meta = TRANSPORT_META[transport];
   // 只有无线调试存地址这一路有「配对」这件事（wireless_mdns 的 serial 是实例名、
@@ -379,20 +383,32 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
   const canPair = transport === "wireless_tls";
   const pairing = canPair && (pairAddr.trim() !== "" || pairCode.trim() !== "");
 
-  async function loadInstances(): Promise<void> {
-    setLoadingInstances(true);
+  async function loadScan(): Promise<void> {
+    setLoadingScan(true);
     setEcho(null);
     try {
       const out = await adbApi.discover(pid, true);
-      // 只列 mDNS 认到的：枚举路的 serial 是 ip:port/串号，塞进「实例名」下拉是两类东西混一格。
-      setInstances(Array.from(new Set(out.items
-        .filter((i) => i.source === "mdns" || i.source === "both")
-        .map((i) => i.serial))));
+      setScan(out);
       if (out.mdns_error) setEcho(out.mdns_error);
     } catch (e) {
-      setInstances(null);
+      setScan(null);
       if (e instanceof ApiErr) setEcho(e.message);
-    } finally { setLoadingInstances(false); }
+    } finally { setLoadingScan(false); }
+  }
+
+  /** 这一行能不能点选回填：未登记且可连（与发现页 importable() 同判据，只是不跨页 import）。 */
+  function pickable(it: AdbDiscoveredItem): boolean {
+    return !it.registered_device_id && it.connectable;
+  }
+
+  function pickIt(it: AdbDiscoveredItem): void {
+    if (!pickable(it)) return;
+    // 名字只在还没填时回填：人头一次输入的意图优先，扫描值只是缺省（suggested_name
+    // 本就是「缺省名」语义，见 discover_services.py §7）。
+    if (!name.trim()) setName(it.suggested_name);
+    setSerial(it.serial);
+    setTransport(it.suggested_transport as Transport);
+    setPairAddr(""); setPairCode("");
   }
 
   async function submit(): Promise<void> {
@@ -456,21 +472,74 @@ function AddDeviceModal({ open, pid, onClose, onCreated }: {
               onChange={(e) => setPairCode(e.target.value.replace(/\D/g, ""))} />
           </Space.Compact>
         )}
-        {transport === "wireless_mdns" && (
+        {/* 扫描本机 ADB 设备（四路共用，本会话）：D403 发现层是**纯读**（不写库不 connect），
+            所以「扫描」是安全的第一步——先看执行机现在看得见哪几台，再从清单里挑一台
+            回填，替代手抄名字/地址。清单在弹窗内，扫一次 = 两把 adb 子进程（枚举 + mDNS
+            各最多 8s），点按钮才发、进弹窗不自动扫（同 adbDiscover.tsx 的「进页不自动探测」）。 */}
+        <Space style={{ width: "100%", justifyContent: "space-between" }}>
           <Space>
-            <Button size="small" loading={loadingInstances} data-testid="adb-device-add-mdns-load"
-              onClick={() => void loadInstances()}>从这台执行机已发现的实例选</Button>
-            {instances !== null && (
+            <Button size="small" icon={<ReloadOutlined />} loading={loadingScan}
+              data-testid="adb-device-add-scan" onClick={() => void loadScan()}>扫描本机 ADB 设备</Button>
+            {scan !== null && (
               <Typography.Text className="tp-text-sm" type="secondary"
-                data-testid="adb-device-add-mdns-count">发现 {instances.length} 个实例</Typography.Text>
+                data-testid="adb-device-add-scan-count">扫到 {scan.items.length} 台（可回填的 {scan.items.filter((i) => pickable(i)).length} 台）</Typography.Text>
             )}
           </Space>
+        </Space>
+        {loadingScan && scan === null && (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-device-add-scan-loading">
+            扫描中…（枚举 + mDNS 各自最多 8s）
+          </Typography.Text>
         )}
-        {instances !== null && instances.length > 0 && (
-          <Select data-testid="adb-device-add-mdns-instance" style={{ width: "100%" }}
-            placeholder="选一个 mDNS 实例名填进下面" value={undefined}
-            options={instances.map((s) => ({ label: s, value: s }))}
-            onChange={(v) => setSerial(String(v))} />
+        {scan !== null && (
+          /* 扫描清单：所有通路的设备都列（枚举 + mDNS 两路合并是 discover 的本职）。
+             只列可回填的形状——已登记 / 未授权离线禁选但如实列出，note 原样给原因；
+             「打开已登记的」是发现页认领话术的事，这里是添加弹窗，只做回填一件事。 */
+          <div data-testid="adb-device-scan-list" style={{
+            border: "1px solid var(--tp-border)", borderRadius: "var(--tp-radius-md)",
+            padding: 8, maxHeight: 180, overflow: "auto", display: "flex", flexDirection: "column", gap: 4,
+          }}>
+            {scan.items.length === 0 ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="adb-device-scan-empty">
+                {scan.enumeration_ok
+                  ? (scan.mdns_ok === true ? "这台执行机没有发现到设备。" : "枚举路没扫到；mDNS 没探通，无线的设备看不见。")
+                  : "枚举这一路没跑通，不能断定没有设备（看下面的 adb 原话）。"}
+              </Typography.Text>
+            ) : scan.items.map((it) => {
+              const can = pickable(it);
+              const reason = it.registered_device_id
+                ? (it.registered_recycled ? "已登记（在回收站里）" : "已登记")
+                : (it.connectable ? "" : (it.note || "未授权/离线"));
+              return (
+                <button
+                  key={it.serial}
+                  type="button"
+                  data-testid={"adb-device-scan-item-" + it.serial}
+                  disabled={!can}
+                  onClick={() => pickIt(it)}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 8, padding: "4px 8px",
+                    border: can ? "1px solid var(--tp-border)" : "1px dashed var(--tp-border)",
+                    borderRadius: "var(--tp-radius-sm)", background: "transparent", textAlign: "left",
+                    cursor: can ? "pointer" : "not-allowed", opacity: can ? 1 : 0.6,
+                    color: "inherit", font: "inherit",
+                  }}
+                  title={can ? `点选回填：${it.suggested_name} / ${it.serial}（${transportLabel(it.suggested_transport)}）` : reason}
+                >
+                  <span className="tp-text-sm" style={{ fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {it.model || it.suggested_name || it.serial}
+                  </span>
+                  <span className="tp-mono tp-text-sm" style={{ color: "var(--tp-text-secondary)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {it.serial}
+                  </span>
+                  <span className="tp-text-sm" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }}>
+                    {transportLabel(it.suggested_transport)}
+                  </span>
+                  {!can && <span className="tp-text-sm" style={{ flex: "0 0 auto", color: "var(--tp-text-tertiary)" }}>{reason}</span>}
+                </button>
+              );
+            })}
+          </div>
         )}
         <Input data-testid="adb-device-add-serial" maxLength={64} value={serial}
           placeholder={pairing ? "连接地址：同一屏另一行「IP 地址与端口」（不是上面那个配对口）"

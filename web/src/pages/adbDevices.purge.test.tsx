@@ -99,14 +99,25 @@ interface BackendOpts {
   detailResp?: Resp;
   pairResp?: Resp[];
   refreshResp?: Resp[];
+  /** 添加弹窗「扫描本机 ADB 设备」（本会话新增）：GET /adb-devices/discover 的响应。
+   *  discover 是 silent 请求，失败时弹窗自己把原文转进 echo，测试给 200 正常形状即可。 */
+  discoverResp?: Resp[];
 }
 function mockBackend(over: BackendOpts = {}): Req[] {
   const calls: Req[] = [];
-  const n = { list: 0, recycled: 0, test: 0, reconnect: 0, purge: 0, create: 0, pair: 0, refresh: 0 };
+  const n = { list: 0, recycled: 0, test: 0, reconnect: 0, purge: 0, create: 0, pair: 0, refresh: 0, discover: 0 };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     calls.push({ url, method, body: init?.body ? String(init.body) : undefined });
+    if (method === "GET" && url.includes("/adb-devices/discover?")) {
+      // 每次都深拷贝：同引用反复交出会被 React 按同一性跳过（假绿）。discover 每次
+      // 扫描都要重算（两次扫描之间设备可能变了），列表桩的现拷同款纪律。
+      const one = over.discoverResp ?? [{ status: 200, body: { items: [] } }];
+      const r = one[Math.min(n.discover, one.length - 1)];
+      n.discover += 1;
+      return res(r.status, JSON.parse(JSON.stringify(r.body)));
+    }
     if (method === "GET" && url.includes("/adb-devices?")) {
       if (url.includes("recycled=true")) {
         return over.recycledResp ? seqAt(over.recycledResp, n.recycled++)
@@ -607,6 +618,120 @@ describe("添加弹窗的通路四选（D412-a §8 分通路表单）", () => {
       project_id: "p1", name: "USB机", serial: "R58N123ABC",
       transport: "usb", wifi_addr: null, enabled: true, project_public: true,
     });
+  });
+});
+
+// ── 添加弹窗「扫描本机 ADB 设备」回填（本会话）：──────────────────────────────
+// 后端零改动（复用 D403 discover/import）。点「扫描」→ 弹窗内出未登记可连的设备清单 →
+// 选一台回填 name（仅当名字还没填）/ serial / transport（跟 suggested_transport，不跟人
+// 手选——拿 USB 串号去 tcpip connect 必失败，D412-b）。已登记 / 未授权离线禁选：「连不了」
+// 不画成「没有」。失败回执与手输同口径：echo 原样回显（复用 failureText/EchoBlock）。
+function discoverItem(over: Record<string, unknown>): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    serial: "192.168.1.20:38765", source: "enumerated", auth_state: "ready",
+    raw_state: null, model: "Pixel 6", transport_id: null, hw_serial: "R58N123ABC",
+    host: "192.168.1.20", port: 38765, mdns_service: null,
+    suggested_transport: "wireless_tls", suggested_name: "Pixel 6",
+    registered_device_id: null, registered_recycled: false,
+    likely_same_host_device_id: null, likely_same_host_serial: null,
+    connectable: true, note: "",
+  };
+  return { ...base, ...over };
+}
+
+describe("添加弹窗「扫描本机 ADB 设备」回填", () => {
+  it("扫描 → 选未登记可连的行：name（名字未填时）/ serial / transport 一起回填，提交 body 三者齐全；已登记行禁选", async () => {
+    const calls = mockBackend({
+      items: [],
+      discoverResp: [{ status: 200, body: { items: [
+        discoverItem({}),
+        discoverItem({
+          serial: "192.168.1.21:5555", suggested_transport: "tcpip",
+          suggested_name: "OnePlus 12", model: "OnePlus 12", connectable: true,
+        }),
+        // 已登记：置灰禁选（进弹窗清单但不可点），与「未授权离线」是同一档禁选
+        discoverItem({
+          serial: "192.168.1.22:5555", suggested_transport: "tcpip",
+          suggested_name: "已登记的机器", registered_device_id: "d-reg", registered_recycled: false,
+        }),
+        // 未授权/离线：可连性为 false，note 给原因（"unauthorized"）——禁选但如实列出
+        discoverItem({
+          serial: "192.168.1.23:5555", suggested_transport: "tcpip",
+          suggested_name: "没授权的机器", connectable: false, note: "unauthorized: 去设备上点允许",
+        }),
+      ] } }],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+    fireEvent.click(screen.getByTestId("adb-device-add-scan"));
+
+    // 弹窗内清单：四行都在（含 suggested_transport/suggested_name 的投影）
+    const row2 = await screen.findByTestId("adb-device-scan-item-192.168.1.21:5555");
+    expect(row2.textContent).toContain("OnePlus 12");
+    expect(row2.textContent).toContain("网络 adb tcpip");
+    expect(screen.getByTestId("adb-device-scan-item-192.168.1.20:38765").textContent).toContain("Pixel 6");
+
+    // 已登记 / 未授权离线：禁选（button disabled）+ 原因在行里
+    const reg = screen.getByTestId("adb-device-scan-item-192.168.1.22:5555");
+    expect((reg as HTMLButtonElement).disabled).toBe(true);
+    expect(reg.textContent).toContain("已登记");
+    const noAuth = screen.getByTestId("adb-device-scan-item-192.168.1.23:5555");
+    expect((noAuth as HTMLButtonElement).disabled).toBe(true);
+    expect(noAuth.textContent).toContain("unauthorized");
+
+    // 名字还没填 → 点 tcpip 那一行，name+serial+transport 一起回填
+    fireEvent.click(row2);
+    expect((screen.getByTestId("adb-device-name") as HTMLInputElement).value).toBe("OnePlus 12");
+    expect((screen.getByTestId("adb-device-add-serial") as HTMLInputElement).value).toBe("192.168.1.21:5555");
+    // transport 跟 suggested_transport（Segmented 舛选文本；点 tcpip 行必须从缺省
+    // wireless_tls 切到 tcpip，否则「transport 跟着回填」就是恒真的）
+    const seg = screen.getByTestId("adb-device-add-transport");
+    const sel = seg.querySelector(".ant-segmented-item-selected")?.textContent ?? "";
+    expect(sel).toContain("网络 adb tcpip");
+
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(1));
+    expect(jso(posts(calls, /\/api\/v1\/adb-devices$/)[0].body)).toEqual({
+      project_id: "p1", name: "OnePlus 12", serial: "192.168.1.21:5555",
+      transport: "tcpip", wifi_addr: null, enabled: true, project_public: true,
+    });
+  });
+
+  it("名字已经手输了：扫描回填只填 serial/transport，不覆盖名字", async () => {
+    const calls = mockBackend({
+      items: [],
+      discoverResp: [{ status: 200, body: { items: [discoverItem({
+        serial: "192.168.1.21:5555", suggested_transport: "tcpip", suggested_name: "OnePlus 12",
+      })] } }],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+    fireEvent.change(screen.getByTestId("adb-device-name"), { target: { value: "我的机器" } });
+    fireEvent.click(screen.getByTestId("adb-device-add-scan"));
+    fireEvent.click(await screen.findByTestId("adb-device-scan-item-192.168.1.21:5555"));
+
+    expect((screen.getByTestId("adb-device-name") as HTMLInputElement).value).toBe("我的机器");
+    expect((screen.getByTestId("adb-device-add-serial") as HTMLInputElement).value).toBe("192.168.1.21:5555");
+    // 名字已被尊重 → 提交 body 用「我的机器」，不用 suggested_name
+    fireEvent.click(screen.getByTestId("adb-device-add-ok"));
+    await waitFor(() => expect(posts(calls, /\/api\/v1\/adb-devices$/)).toHaveLength(1));
+    expect(jso(posts(calls, /\/api\/v1\/adb-devices$/)[0].body).name).toBe("我的机器");
+  });
+
+  it("扫描失败 422：弹窗不关、adb 原话逐字进 echo（回头手输的路子还在）", async () => {
+    mockBackend({
+      items: [],
+      discoverResp: [{ status: 422, body: { code: "adb_missing", message: "adb: 不是有效命令（安装指引）" } }],
+    });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("adb-device-add"));
+    fireEvent.click(screen.getByTestId("adb-device-add-scan"));
+
+    // 回执原样进 echo（复用 EchoBlock），弹窗还开着（手输格子仍在）
+    await waitFor(() => expect(screen.getByTestId("adb-device-add-echo").textContent)
+      .toContain("adb: 不是有效命令"));
+    expect(screen.getByTestId("adb-device-name")).not.toBeNull();
+    expect(screen.getByTestId("adb-device-add-serial")).not.toBeNull();
   });
 });
 
