@@ -62,6 +62,34 @@ D424 排在 D417 之后（同文件 `plans.tsx`，避免并发改同一文件）
 `caseReviews.test.tsx:478`）。那些测试的真实意图是「空态指的路必须是真门」，按意图改断言，
 不许把按钮藏进 title 文字里让旧断言变绿。
 
+#### D417 落地期追加裁定（A–O）
+
+以下都是开工后逐页撞出来的分支，不是原表遗漏。**均已裁定并照此实现，留痕而不挂待裁**；
+业主划掉某条即翻案，不需要我再问一遍。
+
+| 号 | 裁定 | 理由 |
+|---|---|---|
+| A | 每页**只有一个** `isFiltered` 谓词，读的就是该页 `load()`/`buildListQuery` 真拿去编 WHERE 的那几把尺子，且只看**已提交**值（绝不读 `kwDraft` 这类草稿）。它同时驱动 `variant`、口径句、primary 三样 | 两处各写一遍三元早晚分叉——分叉的样子就是「嘴上说被筛了，手却递给你一枚新建」 |
+| B | 回收站不是筛选：`variant={!shownRecycled && isFiltered ? "filtered" : "first"}` | 回收站是另一个数据集，说「当前筛选下没有」是错的口径 |
+| C | 「清除筛选」不看新建权限 | 清筛选是读动作；只有新建 CTA 才归 `canCreate` 管 |
+| D | `clearAllFilters()` 必须清掉 `isFiltered` 读过的一切轴（快捷件 + 模块树 + 高级搜索条件组） | 按钮说「清除筛选」就得真清干净，留一条就是按钮说假话 |
+| E | 无权限句「还没有 X（你没有新建权限）」**逐字保留**，指路短语只从 canCreate 分支里删 | 见上文第 1 条；诚实权限文案是既有契约 |
+| F | 场景页 CTA = 「新建空白场景」→ `onNewMenuPick("blank")` | 场景的新建是分类型的下拉菜单，空态只递「新建」二字等于把菜单的选择题推回给用户 |
+| G | Mock 服务列表表体恒 `first` | 它是「选一个服务」的主从选择页，不是被筛空的列表 |
+| H | `publicCases` 详情抽屉里的空态不动 | 抽屉内的动作归抽屉，本卡只管页面级空态 |
+| I | `files.tsx` 的当前文件夹是**位置**不是筛选 | 面包屑已经在说位置，空态再说「当前筛选下」是两套真值 |
+| J | `api.tsx` 的 e2e 断言走例外（不改成按钮文案断言） | 该 spec 的真实意图是「指的路必须是真门」，按钮落地后由 DOM 腿自证 |
+| K | `planDetail/linksTab` 的 filtered 分支不给「清除筛选」 | 该页的链接类型切换是视图不是筛选条件，清了没东西可回来 |
+| L | `error` 变体的「点右上角「刷新」重试」**保留**，新契约门不许扫 `error` | 刷新确实住卡片头，那枚指路是真的；门扫它会造出假红 |
+| M | 抽屉/详情内、且入口在同视图无条件渲染的子表空态排除：`OrgTab.tsx:350/385`、`OrgGroupDrawer.tsx:244`、`publicCases.tsx:194`、`datasets.tsx:268` | 用户在同一屏就看得见新建钮，再在子表里放一枚是重复 |
+| N | `McpTab` 工具列表给一枚真的「重新探测」，**不看** `canManage` | 探测是读；没管理权限的人也该能刷新工具清单 |
+| O | 页面头的**说明句**同罪：它指向的控件搬走之后，指路即失效（`reports.tsx` 的「含调试」2026-12-05 起住进高级搜索浮层）；且**被筛出的空表不得替一根没拉过的拉杆解释后果** | 「右上角「含调试」可看」现在是死指路；只开高级搜索筛出的空表说「调试运行默认不显示」，那一次请求根本没带 `include_debug` |
+
+**同批追加的门**：`web/src/emptyStateActions.contract.test.ts` —— ① 任一 `first` 分支的标题不许
+含指路短语（`点右上角`/`点右上「`/`点「新建`/`先点「`/`右上角「`），② `first`/`filtered` 无 primary
+的站点走**具名豁免表**（表在债务还清时会因「豁免未命中」变红）。正对照是植入的假站点，
+不是「扫到 0 条」就算过。
+
 ### D418 浮窗钳制 + 层级表
 
 1. `resolveGeo` 两条轴只夹锚点（`x ≤ vw-KEEP_VISIBLE`）、从不夹对边，与文件头注释
@@ -123,6 +151,60 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 6. 写入点唯一：在「运行状态被定论」的那一处写，多处写=口径分叉。
 7. 跨模块读数据走既有 `REGISTRY.get(...)`，守 import-linter 四条独立性契约。
 
+8. **补裁（2026-12-07 收盘）：本卡没画 UI 消费端，卡尾未结**。卡表把 D422 标成 `backend`，
+   但本卡开头那句动机——「QA 复盘要的是本周失败 60% 是元素找不到」——是**聚合可见性**要求。
+   词表与两个端点落了盘、`grep -rn "failure-distribution\|flaky" web/src` 零命中 ⇒
+   这正是本仓门禁第十三道点名的「能力被派发」孤儿。**三个消费端，按证据面各归其位**：
+
+   1. `runs.tsx` 加**失败类型列 + 该列筛选轴**。列用 `shared/failureVocab` 的中文标签，
+      NULL 行走 `failureKindLabel(null)` 的未分类话术（不得画空、不得画「—」暗示无失败）；
+      筛选轴**零后端改动**——`RUN_LIST_FILTER` 已注册 `failure_kind` 的 `FieldDecl(enum)`。
+      色值不新造：词表文件头注明「色值归调用方按 theme token 走」，本列不指定色（标签即结论）。
+   2. 「失败类型分布」墙落 `reports.tsx`（报告中心），**不新开路由**——一个只装一张图的
+      独立页面是假门。图表与数字一律复用同批落地的 `shared/statsWall.ts` + `shared/numfmt.ts`，
+      不新造第二套；桶序用 `FAILURE_KIND_ORDER`（后端 docstring：枚举序即展示序，前端不排序），
+      未分类桶在场就排最后并如实标「未分类（存量未判定或信号不足）」。
+   3. flaky 只在 `reportDetail.tsx` 出现，**且只在 `suspect=true` 时渲染徽章**
+      （文案取响应自带 `label`，证据面取 `samples`/`passes`/`fails`）。
+      `suspect=false` **不渲染「稳定」徽章**：样本 < `FLAKY_MIN_SAMPLES`(5) 时后端恒回 false，
+      前端据此画「稳定」就是把「证据不足」演成结论（§4 同条禁令的读侧镜像）。
+      前端不重算 suspect。
+
+### D425 Pilot 与 run/report 上下文联动
+
+> 排位说明：紧接 D422 而不是排在 D424 之后——它就是 D422 那套词表/端点的**消费端**，按依赖读才顺。
+
+已落盘的半件（本会话对盘核实）：`web/src/agent/runPilotContext.ts`（纯函数，注入 `seedDraft`，
+不引 antd/router/store，故 node 环境可测）+ `web/src/shared/failureVocab.ts`（后端词表的前端投影，
+契约测试 `failureVocab.test.ts` 读后端源码当场对表）。**两者在生产代码里零消费者，
+`runPilotContext` 还零测试**——本卡因此未结。裁定：
+
+1. **先拆一句假话**：`reportDetail.tsx` askPilot 上方注释写「不给 sessions 加 context 字段
+   （**协议变更待业主裁**）」。这句与事实不符：预填草稿是纯客户端字符串，不碰 sessions 协议、
+   不建会话、不发消息，D84 那条触点早已落地。把没做的事写成「等业主裁」正是本批要清的病，
+   改成如实的话（不挂待裁）。
+2. **接线只接一处，不造第二份草稿口径**：`reportDetail.tsx` 的 askPilot **保留**它独有的
+   步骤树富上下文（顶层 `row_no===0` 的失败步 + 按需取单步 detail 的报错原文——报告页才有步骤树），
+   但把与 run 行同名的那段（对象/状态/失败类型+建议/稳定性/ID/环境/报错）改为消费
+   `buildRunPilotDraft` 的输出。两稿重叠的字段由此一处定义。
+   归因段与 flaky 段是 reportDetail 相对 D84 旧草稿的**净新增**（旧稿只列步骤，不说类型、不给建议）。
+3. **`runs.tsx` 行 ⋯ 加「请解释这次失败」**（挂在 D424 的 `items` 里）：
+   调 `askPilotAboutRun(row, null, seedDraft)`。不加权限位——`seedDraft` 纯客户端，
+   不引新权限面（新权限位是口径决定，不该由 UX 卡顺手加）。
+   未失败的行**照样渲染**：`buildRunPilotDraft` 已有中性问法分支（「请帮我解读这次运行的结果」），
+   把「失败才给入口」做成条件渲染反而让人无法问「为什么这次是误报」。
+4. **列表行不拉 flaky**：`flaky` 传 `null` ⇒ 草稿整段省略（宁缺不编，不写「稳定性未知」占位）。
+   理由：⋯ 是每行一个的常驻把手，点击代价应与请求代价相称；且该端点统计的是
+   **同 subject 的时间窗**，不是这一行——在列表里逐行拉它既贵又容易被读成「这一行的稳定性」。
+   flaky 归 reportDetail（单份报告、一次点击一次请求、语义也对得上）。
+5. **不做的**：不给 sessions 加 `context` 字段；不建会话、不自动发送（D29/D84 口径维持，
+   「预填不偷发」）；不做「把分布图一键发给 Pilot」这类无写路径的入口。
+6. **落地判据**：`runPilotContext.test.ts` 必须存在并钉——NULL 归因行出现「未分类」字样
+   （正向：不得演成没失败）、词表外键渲染原文（不回落友好标签）、`flaky=null` 整段省略、
+   `suspect=true` 用后端 `label` 原文、超限腿（正对照：草稿不超限时提示句**不出现**）。
+   接线腿：两处 DOM 测试点把手 → `seedDraft` spy 收到的串含「失败类型：」，
+   且 `store` 的消息数不变（钉「预填不偷发」）。
+
 ### D423 树计数口径
 
 1. 一棵树上父行（`totalCount`=纯用例数）与子行（`count`=元素+用例合计）**两套口径**——
@@ -131,6 +213,61 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
    「只算用例」（后端 `UiModuleNode` 已分开返回 `element_count`/`case_count`，前端拿得到就不动后端）。
 3. 三处必须同批动：根行求和的 `sumCount`、`countTip` 文案（新口径下旧解释变成假话）、
    以及**不动** `shared/moduleTree.ts` 的直属过滤语义（单边动就出事）。
+
+### D424 空表横向溢出 + 页脚口径入 tooltip + 运行记录行 ⋯
+
+本卡登记时只有卡表一行，没有裁定节；下面三条是本会话补的裁定（留痕而不挂待裁）。
+
+**① 横向溢出（A2、§5.9）——两处，各有独立病灶，不是一处。**
+
+1. `runs.tsx:333` 的 `scroll={{ x: 980 }}` 是**不随藏列收缩的死数**，正是 `columnsScrollX`
+   docstring 点名的病灶（「写死的 x 在藏列后不会缩……横向滚动条也还在，藏列等于白藏」）。
+   实测分母：默认可见列宽合计 = 132+300+80+88+88+96(执行人)+96(操作) = **880**，
+   死数 980 比它大 100——**藏掉执行人（窄屏）后仍保证 100px 横滚**，A2 的「收 2 列后 0 溢出」
+   被这一行直接否决。改法不新造机制：`columnsScrollX(shownCols, 0, 0)`——runs 无勾选列
+   （selectWidth=0）且**每一列都有数值 width**（无弹性列，floor=0），调用点自己推得出这两个 0。
+   入参必须是 `applyColumnPrefs` 之后的那套列（reports.tsx:317 已是同族正确用法）。
+2. `plans.tsx` 是六张核心表里**唯一没接 `useNarrowColumns` 的**（api/defects/functionalCases/
+   runs/scenes 五张都接了）。1280–1439 档它不自动收列，§5.9 那一档直接不成立。
+   裁定：接入既有 hook，窄档收起**首屏可见列里优先级最低的两列**——`progress`（132）与
+   `planned_end`（150），合计让出 282px。选这两列的理由：优先级按 `PLAN_COL_CHOICES`
+   的数组序（页面自己写下的优先级表达），两者都在「结论轴」（名称/状态/通过率）之外，
+   且详情页各自有独立呈现；收 `status`/`pass_rate` 是把结论收走，不许。
+   与 runs 同族：jsdom 里 matchMedia 桩恒 false ⇒ 列集与 1440 一致，单测不受影响，
+   **0 溢出结论仍以批尾真浏览器量测为准**（jsdom 无排版引擎）。
+3. `plans.tsx` 刻意不写 `scroll.x` 的既有裁定**维持**（:687 注释：卡内 `.ant-table-content`
+   自滚 + AdminTable CSS 保底随列集现算）——它不是病灶，不在本卡翻案。
+
+**② 页脚口径入 tooltip（§5.8）——plans.tsx 的静态口径长句进图标，错误态小字不许进。**
+
+§5.8：页脚一行 `共 N 条` + 分页，「表下口径小字」收进 tooltip 图标，不得占两行正文。
+
+1. plans 卡底那句「『归档』是终态列（无反归档）……0/0 画「—」而非 0%）」是**静态口径解释**，
+   移进 `QuestionCircleOutlined` 的 Tooltip title。**句子逐字搬家**——它是
+   `pageLayout.contract.test.ts` 诚实口径名单里钉着的串（[:285](web/src/pageLayout.contract.test.ts)），
+   搬家后仍在 plans.tsx 源文件内、`toContain` 照常绿。动的是位置，不是口径。
+2. **反向红线**：`loadError ? "本次列表加载失败，本行计数不作数"` 这类**条件式错误声明**
+   不许跟着搬进 tooltip——错误态藏在 hover 之后等于把真话做成第二等公民。
+   本页没有这种小字，此条是给后续把同族小字搬进 tooltip 的人立的规矩。
+3. `共 N 条 · 当前筛选 M 项` 的 M 段：**只做 runs.tsx**（它有真 FilterDoc，M＝已生效条件数，
+   `isFilterEmpty` 已现成）。plans 的「筛选」是左树选中模块，不是条件集，M 无从诚实计算 ⇒ 不做。
+   M=0 时整段不渲染（不演「当前筛选 0 项」）。后缀是 ListPager **旁边**的独立 span，
+   不改 ListPager 本体（「共 N 条」算术是 20+ 个页面共用的冻结行为）。
+
+**③ 运行记录行 ⋯（§3.5）——矩阵三格里只有两格有真写路径，第三格裁不做。**
+
+`:246-248` 的原注释说「重跑/复制链接/导出都还没有对应写路径」——**本会话逐条对盘后翻半句**：
+
+| 矩阵格 | 现状取证 | 裁定 |
+|---|---|---|
+| 重跑 | `POST /runs/{id}/rerun-failed` 在场（scenario/services.py:1572），仅场景、无失败步 409 `nothing_to_rerun`、非场景 422 `rerun_unsupported` | **只给 `subject_type==="scenario"` 且非 queued/running 的行**渲染「重跑失败步骤」，权限位 `scenario:run`（与 reportDetail:331 同位）。标签不叫矩阵里的光「重跑」——它实际是**每失败步各出一份新报告**（D336 语义），叫「重跑失败步骤」才是诚实名字。整 run 级重跑无写路径，不演。 |
+| 复制链接 | 深链真实存在：runs.tsx:162 吃 `?run=<id>`，`siteOrigin()` 已处理反向代理 origin | 做。目标 `siteOrigin() + /#/runs?run=<id>`（createHashRouter，hash 段必须带上）。剪贴板逻辑照 `components/PermEmpty.tsx:58-70` 的谨慎形状（内网 HTTP 下 `navigator.clipboard` 是 undefined，失败要有 fallback 话术），提一份 `shared/clipboard.ts` 供两处复用，**不新造第二套**。 |
+| 导出报告 | 全仓无 run 报告导出端点（仅 testplan 有 `plan_report_export`；execution/report_services 无 export） | **裁不做**（留痕）。§13 纪律 1 假门禁令优先于 §3.5 矩阵：摆了必 404 的菜单项就是假门。要做的前提是后端导出写路径，属独立卡，不塞进本 UX 卡。 |
+| 删除（仅管理员） | 无 `DELETE /runs` 端点（execution/scenario 两模块 grep 零命中） | 同上，裁不做留痕。 |
+
+矩阵首格「无（双击打开）」：runs 主操作「详情」已满足「打开」；**补 `onRow` 双击 = openDetail**
+（5 行，纯增量，键盘 Enter 路径 AdminTable 已有）。`run-detail` testid 与 12+ 条既有断言
+（runs.test.tsx、e2e/runs.spec.mjs:138）逐字不动——⋯ 是 `items`，主按钮仍是 primary。
 
 ## 3. 每卡 DoD
 
@@ -163,6 +300,13 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
    其中 `test_d410_connect_plan.py` 最重：除 `parents`/`heads` 外还有 `:928` 的**回溯walk起点**
    `seen, cur = set(), "0091"` 与 `:944` 的 `'"0091": []' in src`（EXPECT 表必须补 `"0092": [...]` 一行）——
    漏掉这两处会得到「链头绿、链路红」的半修即绿。
+6. **接线的收口断言（防孤儿能力，逐条 grep 才算数）**：批尾在工作区跑
+   `grep -rn "failure-distribution\|flaky\|buildRunPilotDraft\|askPilotAboutRun" web/src --include=*.tsx --include=*.ts | grep -v "\.test\."`
+   ——四者都必须有**生产代码**命中（不是只有词表/纯函数自己）。D422 那一刀就是栽在
+   「后端 + 纯函数齐备、页面一个没接」，本批若仍以「纯函数有单测」交卡，等于把一个孤儿
+   留进商用代码。为避并发（两 agent 同改 `runs.tsx` 会互毁），**失败类型列接进 `runs.tsx`
+   这一条被显式后置**：单元格渲染器与标签逻辑先落在独立模块并自带单测，接进列数组是两行活——
+   批尾必须补完再跑 ①/⑦，否则本条判红。
 
 ## 4.5 批前基线与门禁运行陷阱（先钉死，否则批尾红无法归因）
 
@@ -182,6 +326,11 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
    且 `dist` 必须来自 `pnpm build:e2e`（`probe.html` 夹具只在 e2e mode 进构建入口）。
    ①/⑦ 不并跑。
 4. 新卡若加迁移，链头 pin 与 `test_d410` 的 walk 起点/EXPECT 表必须同批改（见 §4 第 5 条）。
+5. **变异自证绝不用 `git checkout --` / `git restore`**（本批实际踩过一次）：工作区里
+   **未提交**的卡片改动会被打回 HEAD，只能靠人肉复原，而"复原后测试全绿"证明不了复原完整——
+   少一行不会自己报错。要植入违规再回滚，只允许两种形状：① 改动写进 `tmp_path` 的临时副本；
+   ② 改动只在内存字符串里（扫描器读的是传进去的路径/内容）。已发生的代价：
+   `execution/services.py` 的 6 处 D422 改动被打回、按子代理会话记录逐字重放 Edit 复原。
 
 ## 5. 不做的事
 
