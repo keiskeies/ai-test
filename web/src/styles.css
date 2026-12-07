@@ -29,6 +29,40 @@
   --tp-metric-scrollbar-w: 10px;
   --tp-metric-aside-w: 288px;
   --tp-metric-col-gap: 16px;
+  /* 悬浮球尺寸与安全距：TS 侧真相在 agent/float/useDragBall.ts 的 BALL_SIZE / BALL_GAP
+     （吸附数学必须按真实直径算）。这两项是它们的 CSS 影子，由
+     `web/src/zLayer.contract.test.ts` 逐字比对，飘了就红——别再靠注释说「同源」。 */
+  /* 悬浮球尺寸：TS 侧真相在 agent/float/useDragBall.ts 的 BALL_SIZE（吸附数学按真实直径算）。
+     下面是它的 CSS 影子，由 `web/src/zLayer.contract.test.ts` 逐字比对，飘了就红——
+     别再靠一句注释宣称「同源」。（BALL_GAP 只被 JS 用来算 left/top，CSS 从不消费，
+     所以刻意不在这里开一个没人读的令牌：没人读的影子迟早变成假话。） */
+  --tp-metric-ball-size: 46px;
+  /* 同上：Pilot 窗的下限，TS 侧真相在 agent/store.ts 的 MIN_W / MIN_H。
+     CSS 的 min-width/min-height 与 JS 的夹取下限必须同值，否则会出现「JS 放行、CSS 又撑开」
+     的抖动手感。 */
+  --tp-metric-pilot-min-w: 400px;
+  --tp-metric-pilot-min-h: 360px;
+
+  /* ── 浮层层级表（D418，2026-12-07）────────────────────────────────
+     全站 fixed 浮层的 z-index 只许从这里取，别再散着写裸数。**数值依据**（antd 5.29.3，
+     本轮直读 node_modules 源码，不是记忆）：
+       · seed `zIndexPopupBase = 1000`（theme/themes/seed）＝一切弹层的基准带下沿；
+       · Drawer = base、Modal 蒙层 = base、Modal.confirm = base+10、Popover = base+30、
+         Dropdown = base+50、Tooltip = base+70（各组件 style/index.js 的 zIndexPopup）；
+       · 嵌套弹层按 `CONTAINER_OFFSET = 100` 为一档递增（_util/hooks/useZIndex.js），
+         message = base+1000+10、notification = base+1000+50；
+       · antd 自己给「自定义 z-index」画的安全上限 = base+100×11 = 2100（开发态告警线）。
+     于是分带：**内容 < 900 ≤ 页面家具 < 1000 ≤ antd 弹层 < 1100 ≤ 我们自己的整窗浮层 < 2000 ≤ 全站通告**。
+     `BALL` 取 900 = base − 1 档 CONTAINER_OFFSET：既高于页面里一切局部层（表头 sticky 才 3），
+     又永远落在 antd 弹层带（base + n·100）之下——按档位取数，将来 antd 多加一层也撞不上。
+     **这正是悬浮球压住行 `⋯` 菜单那个真实缺陷的根修**：旧值 1190 高于 Dropdown 的 1050，
+     菜单项被球吃掉点击（e2e 靠 helpers.parkBallAway 把球挪开绕行）。 */
+  --tp-z-pilot-ball: 900;          /* 悬浮球：内容带顶格，让位给一切弹层 */
+  --tp-z-anchor-mask: 1049;        /* 自绘锚点菜单的遮罩，贴在自己的菜单下面 */
+  --tp-z-anchor-menu: 1050;        /* 与 antd Dropdown 同档：同一时刻只会有一个开，遮罩已挡住页面 */
+  --tp-z-palette: 1100;            /* 命令面板：盖住普通弹层 */
+  --tp-z-pilot-win: 1200;          /* Pilot 浮窗 */
+  --tp-z-pilot-popup: 1210;        /* Pilot 窗内的 Select 下拉：必须压在窗之上（见 .tpf-popup） */
   /* 间距阶梯（theme.ts 的 tp.gap）：4 的倍数，8/12/16/24/32/40/48 七档 */
   --tp-gap-xs: 8px;
   --tp-gap-sm: 12px;
@@ -1520,9 +1554,9 @@ body {
    浏览器里弹层还会停在预定位 -1000vw/-1000vh（实测 -9600px/-6320px），菜单永久
    留在视口外——用户只看到滚动条闪一下。ui/AnchorMenu 在点击时按按钮实时 rect 定位
    fixed 菜单，坐标不经过二次测量，也不再参与文档滚动区域计算。 */
-.tp-anchor-menu-mask { position: fixed; inset: 0; z-index: 1049; }
+.tp-anchor-menu-mask { position: fixed; inset: 0; z-index: var(--tp-z-anchor-mask); }
 .tp-anchor-menu {
-  position: fixed; z-index: 1050; min-width: 134px; padding: 4px;
+  position: fixed; z-index: var(--tp-z-anchor-menu); min-width: 134px; padding: 4px;
   background: var(--tp-bg-elevated); border-radius: var(--tp-radius-md);
   box-shadow: var(--tp-shadow-s2);
 }
@@ -2603,8 +2637,8 @@ body {
    要靠这个才成立：抽屉开着时 Pilot 仍然可用、仍然看得见。
    ══════════════════════════════════════════════════════════════════════════ */
 .tpf-win {
-  position: fixed; z-index: 1200; display: flex; flex-direction: column;
-  min-width: 400px; min-height: 360px;
+  position: fixed; z-index: var(--tp-z-pilot-win); display: flex; flex-direction: column;
+  min-width: var(--tp-metric-pilot-min-w); min-height: var(--tp-metric-pilot-min-h);
   /* 2026-12-05 浮层审计：这是一扇**浮在页面上的窗**，边用模块级（控件级 #E2E7EB 对白 1.11，
      压在白表格上几乎看不出窗口从哪开始）。 */
   border: 1px solid var(--tp-border-strong); border-radius: var(--tp-radius-xxl);
@@ -2616,7 +2650,7 @@ body {
 /* Pilot 窗里的 Select 下拉挂在 body 上，antd 默认 z-index 1050，低于窗的 1200，
    展开的选项会被窗口整个盖住（看起来像点了没反应）。抬到窗之上，只作用于
    Composer 显式挂了 tpf-popup 的三个下拉，不改页面其它弹层。 */
-.tpf-popup { z-index: 1210 !important; }
+.tpf-popup { z-index: var(--tp-z-pilot-popup) !important; }
 
 .tpf-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--tp-gap-xs);
@@ -2720,9 +2754,10 @@ body {
    过渡只服务「吸附那一下」——拖动中 data-dragging=1 把它关掉，否则球会拖着走。
    窗开着时让位（用兄弟选择器，球自己从不卸载——卸载会让未读计数从 0 重来）。 */
 .tpf-ball {
-  position: fixed; z-index: 1190;
+  position: fixed; z-index: var(--tp-z-pilot-ball);
   display: inline-flex; align-items: center; justify-content: center;
-  width: 46px; height: 46px; padding: 0; border-radius: 50%;
+  width: var(--tp-metric-ball-size); height: var(--tp-metric-ball-size);
+  padding: 0; border-radius: 50%;
   border: 1px solid var(--tp-primary-200); background: var(--tp-bg-container);
   color: var(--tp-domain-pilot); cursor: grab;
   box-shadow: var(--tp-shadow-s2);
@@ -2733,12 +2768,12 @@ body {
 .tpf-ball:hover { border-color: var(--tp-primary-400); background: var(--tp-bg-hover); }
 .tpf-ball:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 2px; }
 .tpf-win[data-open="1"] + .tpf-ball { display: none; }
-/* 2026-12-05 抽屉审计：球常驻右下角，抽屉打开时正好压住抽屉底栏的「保存/创建」
-   （缺陷新建实测：球盖住主按钮的右半边）。这里把球降到 antd 浮层之下——它仍在，
-   只是被抽屉与遮罩盖住，关掉抽屉自动回到原位；不用 display:none，免得跟拖拽记忆、
-   未读计数这些状态耦合。 */
+/* D418：球的基准档就是 900（见 :root 层级表），旧值 1190 高于 antd Dropdown 的 1050，
+   右下角的球会压在行 `⋯` 菜单项上把点击吃掉（e2e 的 helpers.parkBallAway 就是绕它写的）。
+   下面两条让位规则因此从「降到 900」变成「本来就在 900」——保留它们是因为语义仍然成立
+   （抽屉/弹窗打开时球**必须**在其下），删掉就等于把不变量交给上一条的巧合。 */
 body:has(.ant-drawer-open) .tpf-ball,
-body:has(.ant-modal-root) .tpf-ball { z-index: 900; }
+body:has(.ant-modal-root) .tpf-ball { z-index: var(--tp-z-pilot-ball); }
 
 
 /* ── 球上那颗手画的机械头（PilotMark.tsx）：动画就是状态语言 ─────────────────

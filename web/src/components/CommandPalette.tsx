@@ -266,7 +266,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
       role="dialog" aria-modal="true" aria-label="全局快捷查找"
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
-        position: "fixed", inset: 0, zIndex: 1100, background: tpv.mask,
+        position: "fixed", inset: 0, zIndex: "var(--tp-z-palette)", background: tpv.mask,
         display: "flex", justifyContent: "center", alignItems: "flex-start", paddingTop: "min(12vh, 96px)",
       }}>
       {/* 2026-12-05 浮层审计：面板原来只有圆角 + 一层手写阴影（rgba(16,24,40,.18)），
