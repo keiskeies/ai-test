@@ -23303,3 +23303,45 @@ D426/D427）开发已落盘，本轮做计划 §4.3 的**批尾真浏览器量�
 ⑦ 全量 e2e 待 ① 落地后再起（`.tmp/g7_e2e_2026_12_08_d425.sh` 已 green-match，且它会先
 `pnpm build:e2e`——**不许静默复用别人那台 5173 vite dev**）。①/⑦ 在飞期间不许起任何连库 pytest。
 旧工件已改名避让：`.tmp/g1_full_2026_12_08_d425_r1_aborted.{start,runner.log}`。
+**勘误（同日追加，订正本节第七段）**：第七段说"另一件工具把链头推到 0092"是**错的**。
+`0092_failure_kind.py` 的文件头第一行就写着 D422，而 D422 是本批卡表里的卡；计划 §1 卡表也早把
+迁移号 **0092 预分配给 D422**。所以 0092 与那 6 枚链头 pin 是本批自己（含本会话派出的子代理）落的，
+不是盘外变化。错的成因值得记一句：我看到 `HEAD` 是 0091、工作区是 0092，就用"谁改的"替代了
+"改了什么"——**未提交工作区的归属要靠内容标记判，不能靠我发现它的时刻**。
+按"每个改动/未跟踪文件命中哪个卡号"逐个 grep 复核，全树 106 项里只有两处不含 `D4xx` 字样：
+`web/src/theme.drift.test.ts`（D418 层级表落 CSS 变量后，把 `--tp-z-*` 交给 `zLayer.contract.test.ts`
+管、并加一条腿去那道门里查名字还在不在）与 `web/src/pages/reports.test.tsx`（D422 分布卡的断言）。
+⇒ **本批未提交的全树就是本批的**，没有别人的在飞改动混在里面。
+
+**计划 §4 第 5 条随之判绿**，且它警告的"链头绿、链路红"半修形状没发生（逐条核过工作区）：
+`test_d410_connect_plan.py` 除 `heads=={"0092"}` / `parents["0092"]=="0091"` 外，
+`:928` 的回溯起点已是 `seen, cur = set(), "0092"`、`:944` 的 EXPECT 断言已是 `'"0092": []'`；
+其余五枚 model 测试的 pin 同步为 0092，`grep -rn '"0091"' backend/tests backend/scripts` 只剩
+`parents["0092"] == "0091"` 这类**正确**的父指针与 `check_migration_down.py:183` 的历史表项。
+
+**十、逐卡收口指针（补 §210.63 的缺口：前九段只写了批尾，没写卡身）**
+
+| 卡 | 落点提交 / 未提交 | 自带测试 | 阳性对照 |
+|---|---|---|---|
+| D417 空态主行动 | `02447ae`＋`6aed936`＋`647d46d` | `emptyStateActions.contract.test.ts`（棘轮 42→46）、`pages/modelConfig.d417.test.tsx`、`e2e/api.spec.mjs` | 有（12 处对照腿） |
+| D418 浮窗钳制 + 层级表 | `e8eb275` | `agent/float/useDragWindow.test.ts`、`zLayer.contract.test.ts`、`theme.drift.test.ts` | 有：钳制腿 + 层级表**反向腿**（`theme.drift.test.ts` 去 `zLayer.contract.test.ts` 里查该名还在不在，防前缀豁免变空白支票） |
+| D419 窄容器编排 + 趋势阈值 | 未提交 | `shared/statsWall.ts`+`.test.tsx`、`workbenchTrendRules.ts`+`workbenchTrend.test.tsx` | 有；**但 reports 墙那腿本轮 vacuous（见第三段）** |
+| D420 numfmt 单一真源 + 保留期表单 | 未提交 | `shared/numfmt.ts`+`.test.ts`、`numfmt.contract.test.ts`、`pages/taskCenter.test.tsx`、`backend/tests/test_d420_taskcenter_numfmt.py` | 有（10 处） |
+| D421 报告详情失败态可达性 | 未提交 | `reportDetailState.ts`+`.test.ts`、`reportDetail.test.tsx` | 有：a/b/c/d 四支可达性矩阵 16 腿，`:115` 是与后端权威桶的**镜像腿**（改一边即红）——形状是镜像而非植入 |
+| D422 失败可解释性 | 未提交（含迁移 **0092**） | `shared/failureVocab.ts`+`.test.ts`、`shared/failureKindCell.tsx`+`.test.tsx`、`backend/tests/test_d422_failure_kind.py`、`pages/reports.failure.test.tsx` | 有（15 处） |
+| D423 树计数口径 + 表达式列宽 | 未提交 | `api/ModuleTree.test.tsx`、`pages/uiCases.test.tsx`、`pages/uiElements.test.tsx` | 有：对照腿命中 4 / 11 / 17（含"根行只数用例、子行是合计"的口径对照） |
+| D424 表宽现算 + 页脚 tooltip + 行 ⋯ | `ad356d8`＋`7314d19` | `scrollX.contract.test.ts`（债已还清，上界腿判全部 `toEqual([])`）、`pages/plans.d424.test.tsx`、`pages/runs.d424.test.tsx` | 有（`:80` 谓词判别力腿） |
+| D425 Pilot 上下文联动 | 未提交 | `agent/runPilotContext.ts`+`.test.ts`、`pages/runs.d425.test.tsx` | 有 |
+
+**§4 第 6 条"防孤儿能力"的接线断言已在工作区跑过，四符号都有生产代码命中**：
+`buildRunPilotDraft`/`askPilotAboutRun` 被 `pages/runs.tsx:39,388` 与 `pages/reportDetail.tsx:28,550` 调用；
+`failure-distribution` 由 `api/failure.ts:86` 发、`failureKindCell` 由 `runs.tsx:37` 渲染、
+`flaky` 由 `reportDetail.tsx:410` 取并渲染成 `data-testid="report-flaky-badge"`。
+计划里显式后置的那一刀（失败类型列接进 `runs.tsx`）**已补完**：`runs.tsx:351` 有
+`{ title: "失败类型", … width: 212, defaultHidden: true }`，且 `:55` 的列设置项与 `:411` 的高级搜索
+候选值同源 `FAILURE_KIND_LABELS`——不是只落了单元格渲染器的半刀。
+
+**十一、`rfailWall` vacuous 的处置（不挂待裁）**：本批不为此 seed 数据。理由是量测脚本的定位是
+"改版式后回归几何"，而它的前置数据来自 `pnpm build:e2e` 的静态夹具；为一条腿在夹具里造失败数据，
+会把量测工具和 e2e 数据工厂耦起来。**改成显式豁免**已在工具的 `note()` 里可见（打印而不是静默），
+下一批若要真判这条腿，应在 e2e 侧造数据后用 `SWEEP_*` 指过去，而不是在量测脚本里塞 seed。
