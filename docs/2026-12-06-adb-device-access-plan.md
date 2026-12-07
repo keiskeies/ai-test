@@ -662,6 +662,7 @@ version:   {client: "1.0.41", platform_tools: "37.0.0-14910828"}      # 驱动�
 | **D** | D409-a | `models.py` `TRANSPORTS`、`adb_connect.py` 的 `wireless_mdns` 分支、`discover_services.py` 实例名入库、表单第四选项 | 实例名建档→connect 收到实例名；`mdns check` 不通时 422 且不静默改成 `wireless_tls`；该行不参与心跳搬 serial |
 | **E** | D407 + D415 | `shared/adb_flavor.py`、`shared/adb_errors.py`、排错抽屉 | 错误表逐条正负对照；未知原文不被归类 |
 | **E** | D408 | 凭据存在性口径、CVE 黄条、审计、文档 | `status` 出参 grep 不到任何密钥字节；A11+·tcpip:5555 出黄条 |
+| **E** | D414 · D416 | 实施中新开的两枚（**原表没有行，2026-12-07 补记**）：D414 = `shared/adb_risk.py` 的 A11+·tcpip:5555 黄条**判据**（D408-b 的三态不塌腿，`tests/test_d414_adb_risk.py`）；D416 = §8 发现设备清单并入 `/adb/platform` 的一键入库（`2e7d6f4`，带三态与逐项回执） | D414：三种缺失读数各落该落的一格、`sdk=None` 永不塌成"无风险"、`text` 只在 `triggered` 时出现；D416：清单能认出没登记那台并给 `import` 入口，逐项回执不吞失败 |
 | **收口** | — | ① 全量 + ⑦ e2e 双证；台账纯追加一节 | 两枚 `.tmp/*.exit` 在盘且 rc=0 |
 
 每批一枚 commit，批次前缀 `(adb/N)`（照 1D 的 `(1d/tN)` 口径）。
