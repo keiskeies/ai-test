@@ -22,12 +22,25 @@ interface WireModuleNode {
   status: string;
   count: number;
   children: WireModuleNode[];
+  // D423：UI 模块树额外下发的分项计数（schema.d.ts UiModuleNode 同名字段）。其余树
+  // （adb 模块 / 文件目录）后端没这两个键，留可选，缺键方仍是 undefined。
+  element_count?: number;
+  case_count?: number;
 }
 
+/**
+ * 归一**只改名与补默认**，不裁字段。
+ *
+ * D423 补刀：旧实现把 element_count/case_count 静默丢掉，UI 用例页为了拿回它们只能在
+ * 页面侧另写一份递归（uiCases.tsx 的 toModNodeKeep）——两份归一并存，下一位读码的人
+ * 挑错那份就得到「徽标恒为 0」（本卡实测撞到过）。共用件丢字段是陷阱，不是省改动面。
+ */
 export function toModNode(n: WireModuleNode): ModNode {
   return {
     id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort,
-    status: n.status, count: n.count, children: n.children.map(toModNode),
+    status: n.status, count: n.count,
+    element_count: n.element_count, case_count: n.case_count,
+    children: n.children.map(toModNode),
   };
 }
 

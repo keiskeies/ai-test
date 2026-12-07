@@ -18,7 +18,7 @@ import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
-import { flatten } from "../shared/moduleTree";
+import { flatten, toModNode } from "../shared/moduleTree";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
@@ -34,7 +34,6 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
 import { uiApi, type UiCaseListRow } from "../api/ui";
-import type { components } from "../api/schema";
 import { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
@@ -49,21 +48,11 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 
-// D423：toModNode（shared/moduleTree.ts，禁改文件）归一时只保留固定六字段，把
-// 后端 UiModuleNode 的 element_count / case_count 静默丢掉（schema.d.ts 里有这两个
-// 键、ui.ts 的 moduleTree 原样返回——字段到得了前端，断点在归一这一刀）。本页要在
-// 树上显示「纯用例数」徽标，所以在**页面侧**包一层把两个分项字段带过去，不动共用件
-// （共用件被 adbCases/files 等禁改页共用，动它就是扩大改动面）。
-// 必须整条递归自己走：toModNode 的返回值里子节点早已被它裁掉分项字段，浅拷外壳救不回子孙。
-type WireModuleNode = components["schemas"]["UiModuleNode"];
-function toModNodeKeep(n: WireModuleNode): ModNode {
-  return {
-    id: n.id, parent_id: n.parent_id ?? null, name: n.name, sort: n.sort,
-    status: n.status, count: n.count,
-    element_count: n.element_count, case_count: n.case_count,
-    children: n.children.map(toModNodeKeep),
-  };
-}
+// D423：徽标读 case_count（本页资产 = 用例），字段由 shared/moduleTree.ts 的
+// toModNode 归一时带过来（该函数原本裁掉分项字段，本页曾因此自写一份递归——两份归一
+// 并存会让人挑错那份得到「徽标恒为 0」，已收归共用件）。计划 §D423 的「不动
+// shared/moduleTree.ts」指的是 ownModuleIds/subtreeIds 的**直属过滤语义**，
+// 那两函数一字未动。
 
 // D213：列设置面板（正常视图六列）。回收站专属的「删除人/删除时间」不进面板——
 // 它们只在回收站视图出现，是视图态列而不是用户可裁的常态列；操作列同理（藏了就没有入口）。
@@ -194,8 +183,8 @@ function CasesList() {
       // 树与列表同一把 Promise.all（元素页先例）：树失败时列表也别装作没事——
       // 两边共用同一个 loadError，ModuleTree 的「没取到」才有正确的话可说。
       const [t, r] = await Promise.all([uiApi.moduleTree(pid, true), uiApi.listCases(q)]);
-      setTree(t.tree.map(toModNodeKeep));
-      setRecycledTree(t.recycled.map(toModNodeKeep));
+      setTree(t.tree.map(toModNode));
+      setRecycledTree(t.recycled.map(toModNode));
       // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
       setRows(r.items);
       // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。

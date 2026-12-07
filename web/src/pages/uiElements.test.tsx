@@ -128,7 +128,9 @@ function mockBackend(recycledRows: Row[]) {
 // keyword 的大小写不敏感是后端契约（只打 name、不敏感），桩照抄；测试钉的是
 // 「我们把 keyword 原样送上线」，不是「浏览器替后端做了小写化」。
 type ServerTree = { id: string; parent_id: string | null; name: string; sort: number;
-  status: string; count: number; children: ServerTree[] };
+  status: string; count: number; children: ServerTree[];
+  // D423：后端 UiModuleNode 真发的分项字段（count = 两者之和），本页徽标读 element_count
+  element_count?: number; case_count?: number };
 function elementServer(rows: Row[], opts: {
   tree?: ServerTree[]; recycledRows?: Row[];
   total?: number | null; // total: null = 整键不给（游标式旧形状）
@@ -1533,5 +1535,51 @@ describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => 
     expect(cell).toBeDefined();
     expect(cell!.textContent).toContain(long);
     expect(cell!.querySelector(".ant-typography-copy")).not.toBeNull();
+  });
+});
+
+// ── D423 补刀：本页徽标读 element_count，不再拿 tooltip 替矛盾数字打圆场 ──────────
+// 业主裁定「解释不等于修好」——旧实现读合成 count（元素+用例），再在 tooltip 里写
+// 「用例存在时徽标会比行数大」，同一棵树 UI 用例页实测「根 3 / 子 12」。修法只有换键。
+// fixture 刻意让三键互不相同（count 5=4+1 / 子 5=2+3 ⇒ Σcount=10、Σelement_count=6、
+// Σcase_count=4），任何"顺手读回 count"或"根行与子行不同键"的实现都当场红。
+describe("uiElements D423 徽标口径：树徽标 = 本页资产（元素）数", () => {
+  const MIXED_TREE = [{
+    id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal",
+    count: 5, element_count: 4, case_count: 1,
+    children: [{
+      id: "m2", parent_id: "m1", name: "子模块B", sort: 0, status: "normal",
+      count: 5, element_count: 2, case_count: 3, children: [],
+    }],
+  }];
+
+  it("徽标读 element_count（4，不是合成数 5）；根行同键自算 Σ=6", async () => {
+    elementServer([element("e1")], { tree: MIXED_TREE });
+    renderPage();
+    await waitForRows(1);
+    const badge = await waitFor(() => {
+      const el = screen.getByTestId("module-count-登录模块");
+      expect(el.textContent).toBe("4"); // 旧实现此处是 "5"（合成数）⇒ 本行判红
+      return el;
+    });
+    expect(badge).not.toBeNull();
+    expect(screen.getByTestId("module-count-子模块B").textContent).toBe("2");
+    // 根行「全部元素」必须与子行同一把尺子（4+2，不是 Σcount 的 10）
+    expect(screen.getByTestId("module-total").textContent).toBe("6");
+  });
+
+  it("tooltip 说「未回收元素数」，且旧那句「元素 + UI 用例合计」整页不再出现", async () => {
+    elementServer([element("e1")], { tree: MIXED_TREE });
+    renderPage();
+    await waitForRows(1);
+    const badge = screen.getByTestId("module-count-登录模块");
+    // 未 hover 时这句话压根不在 DOM（不是常驻 + tooltip 复读的假搬家）
+    expect(document.body.textContent).not.toContain("未回收元素数（直属，不含子模块）");
+    fireEvent.mouseEnter(badge);
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("未回收元素数（直属，不含子模块）");
+    });
+    // 口径已换键 ⇒ 旧句子在这页就是说谎，整页不许再出现（钉文案不钉节点）
+    expect(document.body.textContent).not.toContain("元素 + UI 用例合计");
   });
 });

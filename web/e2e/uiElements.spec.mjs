@@ -145,16 +145,17 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("ui-element-new-ok").click();
   const rowC = page.getByRole("row").filter({ hasText: "用户名输入框" });
   // 选中的是叶子模块「表单」，列表就是它自己的行（按模块筛选只看该模块自己的行，
-  // 与树徽标「count=直属…」同口径，R120——这里不是「含子树」的证明，叶子没子孙）
+  // 与树徽标「element_count=直属…」同口径，R120——这里不是「含子树」的证明，叶子没子孙）
   await expect(rowC).toBeVisible();
   const els2 = await asUser(token, "get", "ui-elements?project_id=" + projectId);
   const rowCEl = els2.body.items.find((e) => e.name === "用户名输入框");
   expect(rowCEl.module_id).toBeTruthy(); // 归属子模块坐实
 
-  // ⑤′ 徽标口径（R122）：UI 模块树的 count = 直属「未回收元素 + UI 用例」合计，
-  //    而本页列表只列元素。往「表单」模块里塞一条用例，徽标就从 1 变 2、行数还是 1——
-  //    这正是演示项目里「徽标 5 / 列表 4 行」的真冲突形状。界面上必须有 Tooltip 说清，
-  //    否则看着像计数坏了（演示时真被问过）。
+  // ⑤′ 徽标口径（R122 → D423）：往「表单」模块塞一条用例后，后端 count 从 1 变 2
+  //    （元素 1 + 用例 1），而本页列表还是 1 行。旧实现让徽标读 count、再拿 Tooltip
+  //    解释「用例存在时徽标会比行数大」——业主裁定「解释不等于修好」，这正是演示项目
+  //    里「徽标 5 / 列表 4 行」被当场问住的那个形状。D423 改成本页徽标读 element_count：
+  //    **徽标必须与本页行数一致**，多出来的那条用例不许把徽标顶到 2。
   const mods = await asUser(token, "get", "ui-modules?project_id=" + projectId);
   const formMod = (function find(ns) {
     for (const n of ns || []) { if (n.name === "表单") return n; const r = find(n.children); if (r) return r; }
@@ -167,14 +168,25 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
     steps: [{ id: "s1", type: "click", element_id: rowCEl.id }],
   } });
   expect(inForm.status).toBe(201);
+  // 分母坐实：这条用例真挂进了「表单」，后端合成数确实变成 2（徽标若跟着变 2 就是缺陷复发）
+  const mods2 = await asUser(token, "get", "ui-modules?project_id=" + projectId);
+  const formMod2 = (function find(ns) {
+    for (const n of ns || []) { if (n.name === "表单") return n; const r = find(n.children); if (r) return r; }
+    return null;
+  })(mods2.body.tree);
+  expect(formMod2.count).toBe(2);
+  expect(formMod2.element_count).toBe(1);
+  expect(formMod2.case_count).toBe(1);
   await page.getByTestId("ui-element-reload").click();
   const badge = page.getByTestId("module-count-表单");
-  await expect(badge).toHaveText("2"); // 元素 1 + 用例 1
+  await expect(badge).toHaveText("1"); // D423：读 element_count，不是合成数 2
   await expect(rowC).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: "用户名输入框" })).toHaveCount(1);
   await badge.hover();
-  await expect(page.locator(".ant-tooltip:not(.ant-tooltip-hidden)"))
-    .toContainText("元素 + UI 用例合计");
+  const tip = page.locator(".ant-tooltip:not(.ant-tooltip-hidden)");
+  await expect(tip).toContainText("未回收元素数（直属，不含子模块）");
+  // 旧那句「解释」在新口径下是说谎，整页不许再出现（钉文案不钉节点）
+  await expect(page.locator("body")).not.toContainText("元素 + UI 用例合计");
 
   // 「放入回收站」也是行内 icon（aria-label「删除-<名>」，hover 才显形，同 :124 注释），
   // 不是历史版本的菜单项

@@ -54,14 +54,16 @@ interface Props {
   noun?: string;                 // 删除/彻底删除文案里的资产名词，默认「接口」
   // 徽标数字口径的悬停说明（R122）。三棵树的 count 都是 group_by(module_id) 的**直属**
   // 计数，而 UI 树那份还把「用例」也算进去（ui_test/module_services.py:100）——于是元素库
-  // 里出现过「徽标写 5、列表只有 4 行」的真冲突（演示项目：4 元素 + 1 用例），
-  // 界面上一个字不解释，看着就像计数坏了。徽标是共用组件画的，解释也放在这里。
+  // 里出现过「徽标写 5、列表只有 4 行」的真冲突（演示项目：4 元素 + 1 用例）。
+  // D423 之后这类冲突的**修法**是 countKey（各页读本页资产的键），tooltip 只负责说清
+  // "这个数数的是什么"，不再负责替自相矛盾的数字打圆场——业主裁定「解释不等于修好」。
   countTip?: string;
   // D423：徽标读哪个计数键。默认 "count"（合成口径 = 后端算好的总数），所有既有
-  // 调用方（api/scenes/adbCases/files/caseReviews/functionalCases/uiElements）一字不改。
-  // UI 用例页传 "case_count"：那棵树的 count 是「元素+用例」合成数，而本页列表只有
-  // 用例——父行「全部用例」读列表 total（纯用例数）、子行读合成数，同一棵树两把尺子
-  // （业主实测：根行 3、子行 12）。业主裁定「tooltip 解释不算修」，父子必须同键。
+  // 调用方（api/scenes/adbCases/files/caseReviews/functionalCases）一字不改。
+  // UI 用例页传 "case_count"、UI 元素库页传 "element_count"：UI 树的 count 是
+  // 「元素+用例」合成数，而这两页的列表各只有一种资产——父行「全部」读列表 total
+  // （纯本页资产数）、子行读合成数，同一棵树两把尺子（业主实测：根行 3、子行 12）。
+  // 业主裁定「tooltip 解释不算修」，父子必须同键、且键必须是本页资产。
   // 选了这个键后，徽标、sumCount、「全部」行的自算合计三处同源（见下 total 的 ?? 链），
   // 缺键节点按 0 算（ModNode 的可选字段；不造假数据，后端没给就是 0）。
   countKey?: ModCountKey;

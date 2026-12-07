@@ -4,7 +4,7 @@
 // 「N 个元素转为未分类」会被静默算成 0（成功提示说错话，R112 同型缺陷）；
 // R122 又补了第二侧——UI 模块挂着用例时 detached_cases 也被漏掉。
 import { describe, expect, it } from "vitest";
-import { flatten, ownModuleIds, purgeDetachedClauses, subtreeIds, type PurgeReceipt } from "./moduleTree";
+import { flatten, ownModuleIds, purgeDetachedClauses, subtreeIds, toModNode, type PurgeReceipt } from "./moduleTree";
 import type { ModNode } from "../api/ModuleTree";
 
 function node(id: string, name: string, children: ModNode[] = []): ModNode {
@@ -119,5 +119,39 @@ describe("purgeDetachedClauses：三棵模块树的彻底删除回执都要接�
   });
   it("回执没有任何转出键 → 空数组（调用方据此省略整个从句）", () => {
     expect(purgeDetachedClauses(r({}), "元素")).toEqual([]);
+  });
+});
+
+// ── D423 补刀：归一只补默认、不裁字段 ─────────────────────────────────────────
+// 旧 toModNode 把后端 UiModuleNode 的 element_count/case_count 丢掉，逼 UI 用例页自写
+// 一份递归；两份归一并存后，元素库页挑了共用那份 ⇒ 徽标恒为 0（实测撞到）。
+// 这两条钉的是**根因**：字段必须穿过归一、且必须穿过整条递归（浅拷外壳救不回子孙）。
+describe("toModNode：归一不裁字段（D423）", () => {
+  const WIRE = {
+    id: "m1", parent_id: undefined, name: "登录", sort: 0, status: "normal",
+    count: 5, element_count: 4, case_count: 1,
+    children: [{
+      id: "m2", parent_id: "m1", name: "表单", sort: 0, status: "normal",
+      count: 5, element_count: 2, case_count: 3, children: [],
+    }],
+  };
+
+  it("分项计数穿过归一：父与子都带 element_count/case_count", () => {
+    const out = toModNode(WIRE);
+    expect(out.element_count).toBe(4);
+    expect(out.case_count).toBe(1);
+    expect(out.children[0].element_count).toBe(2); // 递归里被裁掉就是这个缺陷的形状
+    expect(out.children[0].case_count).toBe(3);
+    expect(out.parent_id).toBeNull(); // parent_id 缺省补 null 的既有行为不动
+  });
+
+  it("非 UI 树（后端没这两个键）归一后是 undefined，不是 0", () => {
+    const out = toModNode({
+      id: "f1", parent_id: null, name: "目录", sort: 0, status: "normal",
+      count: 7, children: [],
+    });
+    expect(out.element_count).toBeUndefined();
+    expect(out.case_count).toBeUndefined();
+    expect(out.count).toBe(7); // 合成键照旧：默认 countKey 的调用方行为一字不变
   });
 });

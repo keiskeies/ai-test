@@ -411,8 +411,11 @@ function ElementsWorkbench() {
             // 树与列表在同一把 Promise.all 里（load :88），失败时两边一起停：
             // 不传给树的话，回收站视图会在「没取到」时画一句「回收站是空的」。
             loadError={loadError}
-            countTip={"这个数字是这个模块下的未回收元素 + UI 用例合计（直属，不含子模块）。"
-              + "下面的列表只有元素，所以用例存在时徽标会比行数大。"}
+            // D423（补刀）：本页列表只有元素，徽标就必须只数元素。旧做法是读合成数
+            // count（元素+用例）再拿 tooltip 解释「徽标比行数大是正常的」——同一个
+            // 业主裁定在 UI 用例页已判过：解释不等于修好，数字自相矛盾的徽标看着就是坏了。
+            countKey="element_count"
+            countTip={"这个数字是这个模块下的未回收元素数（直属，不含子模块）——与下面的列表同一口径。"}
           />
         </Card>
       </Col>
@@ -656,10 +659,10 @@ function ElementsWorkbench() {
                 「共」归 ListPager 报服务端 total，脚注不再现攒。失败清行清 total，
                 「上次取到 N 条」那条腿也没有意义了——失败就清行，这里只剩一句真话（照 uiCases.tsx）。
                 「选中模块」不写「含子模块」：按模块筛选只看这个模块自己的行，与树徽标
-                「count=直属未回收元素+用例」同口径（后端 module_services.py:100）。
-                文案不许比代码多说（R120）。D423 注：三页里只有 UI 用例页的徽标换读
-                case_count（纯用例数，ModuleTree countKey），本页与 ADB 页仍读合成 count——
-                「直属」这个词三页仍然同义，「徽标数什么」从 D423 起各按本页资产另说。 */}
+                同口径（后端 module_services.py:100）。文案不许比代码多说（R120）。
+                D423 注：三棵 UI/ADB 树里，UI 用例页读 case_count、本页读 element_count
+                （ModuleTree countKey），ADB 页只有一种资产、仍读合成 count。
+                「直属」三页同义；「徽标数什么」各按本页资产说。 */}
             {loadError ? "本次列表加载失败，本行计数不作数" : ""}
             {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
           </Typography.Text>
