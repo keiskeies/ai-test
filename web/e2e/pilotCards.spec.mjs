@@ -1,6 +1,6 @@
 // 1F T6：候选场景卡片的业主 e2e 演示路径（一期 DoD 第四条 §1.5 :51 的 UI 半边）。
 // 动线：进 bench → 选假模型 → 发一句话 → ≥2 张候选卡 → [画布预览] 新 Tab 只读画布
-// → 预览页顶部「Pilot 候选预览（未落库）」+ [保存为场景] 接真（D264：弹窗落库 → 已保存）
+// → 预览页顶部「Pilot 候选预览（尚未保存）」+ [保存为场景] 接真（D264：弹窗落库 → 已保存）
 // → [选择] 回写用户消息进事件流。
 //
 // 模型走行（计划 T6 原文 + 1A 金线先例）：seed 一条 base_url=fake://two_candidate_plans
@@ -88,7 +88,7 @@ test("候选卡 ×2 + 画布预览只读页：banner、[保存为场景] 落库�
   await expect(preview.getByTestId("page-scene-preview")).toBeVisible();
 
   // 顶部说明条：预览 ≠ 落库（一句话口径逐字钉，改了字就是改了诚实承诺）
-  await expect(preview.getByTestId("preview-banner")).toContainText("Pilot 候选预览（未落库）");
+  await expect(preview.getByTestId("preview-banner")).toContainText("Pilot 候选预览（尚未保存）");
   await expect(preview.getByTestId("preview-banner"))
     .toContainText("方案「登录冒烟（方案A）」是 Pilot 给出的候选，尚未保存为场景，仅在此只读预览。");
 

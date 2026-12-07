@@ -42,7 +42,9 @@ test("顶栏与全局浮层点击后立即可见，且不撑出页面滚动条",
   await page.keyboard.press("Escape");
   await expect(projectDropdown).toBeHidden();
 
-  await page.getByTestId("theme-toggle").hover();
+  // 业主裁定（c6cc9f9）后 ThemeToggle 是纯双态钮、无 Tooltip；顶栏唯一带 Tooltip 的
+  // 件是全局搜索钮（shell.tsx:299）——它的提示浮层也需要在视口内且不撑出滚动条。
+  await page.getByTestId("shell-search").hover();
   const tooltip = page.locator(".ant-tooltip:not(.ant-tooltip-hidden)").last();
   await expectPopupInViewport(page, tooltip);
   await page.mouse.move(0, 200);

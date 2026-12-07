@@ -47,7 +47,11 @@ export async function seedProject(page, label) {
  * 调用前应当已经登录并落到任意一页（工作台/接口页都行）。
  */
 export async function openPilot(page) {
-  await page.getByTestId("pilot-ball").click();
+  // 窗口开着时球被 CSS 让位成 display:none（styles.css .tpf-win[data-open="1"]+.tpf-ball），
+  // 点一个隐藏的球会 auto-wait 到超时——已开就直接过关（seedDraft 已把窗口打开的路径）。
+  const ball = page.getByTestId("pilot-ball");
+  const ballVisible = await ball.isVisible().catch(() => false);
+  if (ballVisible) await ball.click();
   await expect(page.getByTestId("pilot-window")).toBeVisible();
 }
 

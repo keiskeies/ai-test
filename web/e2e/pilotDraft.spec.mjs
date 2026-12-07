@@ -24,7 +24,7 @@
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { asUser, openPilot, seedProject } from "./helpers.mjs";
+import { asUser, openPilot, openRowMenu, seedProject } from "./helpers.mjs";
 import { E2E_DB_URL, E2E_REDIS_URL } from "./dbEnv.mjs";
 
 const APP = "http://127.0.0.1:5173";
@@ -365,12 +365,13 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     // 占用读数到位（卡片状态徽标是 /occupation 的下游：卡变「占用」= occ[deviceId] 已就位，
     // askPilot 那一刻 pilotDraftFor 拿到的就是带真值的 occ，不会踩「读数缺失」分支）
     await expect(card.getByTestId("adb-device-state")).toHaveText("占用"); // adbDevices.tsx:44 CARD_LABEL
-    const ask = card.getByTestId("adb-device-ask-pilot");
-    // 钮是 ant-btn-icon-only（图标钮，可见文字恒为 ""）：「让 Pilot 排查」挪进了 Tooltip +
-    // aria-label（adbDevices.tsx:775，D272 起），旧断言比可见文字自 D272 起就是假红。
-    // 改比可见性 + aria-label 前缀（设备名拼在后面，只钉前缀，别把随机尾巴写死）。
+    // 「让 Pilot 排查」收进卡片 ⋯ 菜单（adbDevices.tsx:1288，D415 排错抽屉插在它前）、
+    // ask 前先开菜单；菜单项是 body 级 portal，从 page 层定位（非 card 子树）
+    await expect(card.getByTestId("adb-device-ask-pilot")).toHaveCount(0); // 入口只在菜单里
+    await openRowMenu(page, "adb-device-row-actions");
+    const ask = page.getByTestId("adb-device-ask-pilot");
     await expect(ask).toBeVisible();
-    await expect(ask).toHaveAttribute("aria-label", /^让 Pilot 排查-/);
+    await expect(ask).toContainText("让 Pilot 排查");
     await ask.click();
 
     await expect(page).not.toHaveURL(/#\/bench/); // 路由已删：把人扔走的那个构建在这里红
@@ -414,16 +415,16 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     // 「被占用删不掉」与「清锁后能回收」两个形状共用同一把锁，先钉拦、再钉放。
     await page.goBack(); // 回设备页（SPA 内导航，零写请求不破）
     await expect(page.getByTestId("page-adb-devices")).toBeVisible();
-    await page.getByTestId("adb-device-card-" + deviceId)
-      .getByTestId("adb-device-delete").click(); // adbDevices.tsx:488
+    await openRowMenu(page, "adb-device-row-actions");
+    await page.getByTestId("adb-device-delete").click(); // adbDevices.tsx:1310（⋯ 菜单危险项）
     const confirm = page.locator(".ant-modal-confirm").last();
     await expect(confirm).toContainText("放入回收站？"); // adbDevices.tsx:358 标题句式
     await confirm.getByRole("button", { name: "放入回收站" }).click(); // :361 okText
     await expect(page.locator(".ant-message")).toContainText("设备正被执行锁占用"); // D167 原话
     await expect(page.getByTestId("adb-device-card-" + deviceId)).toBeVisible(); // 拦下了，行还在
     cleanDeviceLocks([dev.serial]); // 自清这把锁，继续钉正常回收路（finally 再清一次无害）
-    await page.getByTestId("adb-device-card-" + deviceId)
-      .getByTestId("adb-device-delete").click();
+    await openRowMenu(page, "adb-device-row-actions");
+    await page.getByTestId("adb-device-delete").click();
     const confirm2 = page.locator(".ant-modal-confirm").last();
     await confirm2.getByRole("button", { name: "放入回收站" }).click();
     await expect(page.getByTestId("adb-device-card-" + deviceId)).toHaveCount(0);
