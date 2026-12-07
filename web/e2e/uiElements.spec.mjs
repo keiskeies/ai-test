@@ -55,7 +55,9 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   expect(uc.status).toBe(201);
   await page.getByTestId("ui-element-reload").click();
   await expect(rowA.getByTestId("ui-element-used-by")).toHaveText("1"); // used_by 与拦截同源
-  await rowA.getByTestId("ui-element-delete").click();
+  // 行操作合并（2026-12-03 规范 §3）：normal 行「回收」收进 ⋯ 菜单，先开菜单再点菜单项
+  await rowA.getByTestId("ui-element-row-actions-more").click();
+  await page.getByTestId("ui-element-delete").click();
   await page.getByTestId("ui-element-del-ok").click();
   const refs = page.getByTestId("ui-element-refs");
   await expect(refs).toBeVisible();
@@ -74,7 +76,8 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("ui-element-new-ok").click();
   const rowB = page.getByRole("row").filter({ hasText: "临时占位" });
   await expect(rowB).toBeVisible();
-  await rowB.getByTestId("ui-element-delete").click();
+  await rowB.getByTestId("ui-element-row-actions-more").click();
+  await page.getByTestId("ui-element-delete").click();
   await page.getByTestId("ui-element-del-ok").click();
   await expect(rowB).toHaveCount(0);
   await page.getByTestId("module-recycled-toggle").click();
@@ -82,12 +85,14 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await rowB.getByTestId("ui-element-restore").click();
   await page.getByTestId("module-recycled-toggle").click();
   await expect(rowB.getByTestId("ui-element-delete")).toBeVisible();
+  await rowB.getByTestId("ui-element-row-actions-more").click();
 
   // ④ 彻底删除要逐字输名：差一个字符按钮是灰的
   await rowB.getByTestId("ui-element-delete").click();
   await page.getByTestId("ui-element-del-ok").click();
   await page.getByTestId("module-recycled-toggle").click();
-  await rowB.getByTestId("ui-element-purge").click();
+  await rowB.getByTestId("ui-element-row-actions-more").click();
+  await page.getByTestId("ui-element-purge").click();
   const ok = page.getByTestId("ui-element-purge-ok");
   await expect(ok).toBeDisabled();
   await page.getByTestId("ui-element-purge-confirm").fill("临时占位 ");

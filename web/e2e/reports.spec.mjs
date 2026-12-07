@@ -50,6 +50,13 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
   await expect(row).toContainText("报告验证场景");
   await expect(row.getByTestId("report-trigger")).toContainText("手动");
   await expect(row.getByTestId("report-pass-rate")).toHaveAttribute("data-percent", "50"); // 过1/(总3-跳1)
+  // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible，destroyOnHidden）：
+  // include-debug 开关也住在同一个 filters 容器里，不先开浮层两者都不挂载
+  await page.getByTestId("lt-search").click();
+  // 步骤列 12-03 起 defaultHidden（首屏 ≤8 列），断言前先开列设置把「步骤」勾出来
+  // （reports.tsx:224 defaultHidden;true + applyColumnPrefs 在 pref=null 时滤掉隐藏列）
+  await page.getByTestId("lt-cols").click();
+  await page.getByTestId("lt-colrow-steps").locator("input[type=checkbox]").check();
   await expect(row.getByTestId("report-steps")).toHaveText("3"); // stats.total 顶层步数
 
   // 「含调试」开关：打开后调试那条出现（Review Focus 11 的开关半边）

@@ -587,6 +587,10 @@ print(json.dumps(asyncio.run(fire_task(sys.argv[1]))))
   // 还在退场动画（不带 hidden 类），裸 .first() 会点到退场浮层里的场景项等到超时——
   // 所以场景选完先 Escape 关掉浮层，触发选择走 pickOption（.last() = 最新打开的浮层）。
   await page.goto(APP + "/#/reports");
+  // 快捷筛选收进高级搜索浮层（reports.tsx:262 filtersCollapsible），浮层 destroyOnHidden：
+  // 不先开 lt-search，reports-filter-scene 根本没挂载（round-5 300s 挂在它身上）
+  await page.getByTestId("lt-search").click();
+  await expect(page.getByTestId("reports-filter-scene")).toBeVisible();
   await page.getByTestId("reports-filter-scene").click();
   await page.keyboard.type(sceneName);
   await pickOption(page, sceneName);
@@ -605,8 +609,9 @@ print(json.dumps(asyncio.run(fire_task(sys.argv[1]))))
   await expect(srow.first().getByTestId("report-pass-rate")).toHaveAttribute("data-percent", "75");
 
   // UI：审计页「入口=定时」有 schedule_task.run 行（R144：机器触发 entry=schedule、user NULL）
-  await page.goto(APP + "/#/settings");
-  await page.locator(".ant-tabs-tab").filter({ hasText: "审计日志" }).click();
+  // 审计日志 2026-12-02/03 已独立成页，不再有 settings 里的审计 Tab
+  await page.goto(APP + "/#/system/audit-logs");
+  await expect(page.getByTestId("page-audit-logs")).toBeVisible();
   await expect(page.getByTestId("tab-audit")).toBeVisible();
   await page.getByTestId("audit-filter-action").fill("schedule_task.run");
   await page.getByTestId("audit-filter-action").press("Enter");
