@@ -71,8 +71,10 @@ _ALLOWED: tuple[tuple[str, str, str], ...] = (
     ),
 )
 
-# 占位符口令位：文档/示例里合法的写法。
-_PLACEHOLDER_PW = re.compile(r"^(<[^>]*>|CHANGE_ME\S*|\*+|password|pw|pass|xxx+)$", re.I)
+# 占位符口令位：文档/示例里合法的写法。`<…>` 是尖括号占位，`${…}` 是 shell 变量占位
+# （2026-12-07 补：AMQP 起法示例改用 `${TEST_USER}:${TEST_PASS}` 过守卫——两者都是
+# 「一看就不是真值」的形状，与文件头「口令位允许占位符」同一口径）。
+_PLACEHOLDER_PW = re.compile(r"^(<[^>]*>|\$\{[^}]*\}|CHANGE_ME\S*|\*+|password|pw|pass|xxx+)$", re.I)
 
 
 def _tracked_files() -> list[str]:

@@ -226,9 +226,9 @@ def _extract_step(extractors: list | None, result: Any, view: dict) -> tuple[dic
 def _apply_env_timeouts(req: dict, ctx: ExecutionContext, *, explicit: bool) -> None:
     """D397：环境双超时只在请求自身没显式超时时生效；缺省回退旧的单超时。
 
-    与 api_test 的 `_apply_env_timeouts` 同一口径：显式超时（哪怕是从用例/步骤配置
+    与 api 模块的 `_apply_env_timeouts` 同一口径：显式超时（哪怕是从用例/步骤配置
     来的）优先；否则环境 `timeouts` 覆盖旧的 `timeout_ms`。两处各写一遍必然会漂，
-    但 handler 不能 import api_test 私有件（independence 契约），所以这行口径由
+    但 handler 不能 import api 模块私有件（independence 契约），所以这行口径由
     `test_env_global_auth_assertions.py` 与场景侧测试各自钉住。
     """
     if explicit:
@@ -358,7 +358,7 @@ def _finalize_result(ctx: ExecutionContext, key: str, result: Any, *,
     """把一次已完成、已拿到响应的执行折成 StepOutcome（D397 抽出的唯一判定口）。
 
     顺序固定：last_response → 提取（环境级先、步骤/用例级后）→ 环境断言 → 场景公共断言
-    → 状态判定。与 api_test `_run_env_request` 同序，两处各自判定迟早对不上。
+    → 状态判定。与 api 模块 `_run_env_request` 同序，两处各自判定迟早对不上。
 
     - 环境断言行打 `scope="env"`；失败使本步 **fail**（不是 error），且不参与误报免罪
       （环境配置写错却被一条响应正则免成「已知问题」是最危险的假绿）。

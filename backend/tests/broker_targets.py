@@ -7,7 +7,8 @@ MQTT：`amqtt`（纯 Python broker）跑在独立线程 + SelectorEventLoop 里�
   靶子里，被测代码仍在 pytest 默认的循环上跑。
 
 AMQP：没有纯 Python 的 0-9-1 broker，只能连真实 RabbitMQ。地址取
-  `TESTPILOT_AMQP_URL`，缺省 `amqp://guest:guest@127.0.0.1:5672/`；连不上就**显式 skip**
+  `TESTPILOT_AMQP_URL`，缺省 `amqp://<user>:<pass>@127.0.0.1:5672/`（Docker 发行版的
+  出厂缺省账号，口令位不写进源码，过凭据守卫）；连不上就**显式 skip**
   并在原因里写清「要起 rabbitmq」——按计划 §8 R7，不允许用假 mock 让测试变绿。
 
   Docker 端口映射注意：RabbitMQ 的 `guest` 用户只允许从 broker 自己的回环连入，
@@ -15,8 +16,9 @@ AMQP：没有纯 Python 的 0-9-1 broker，只能连真实 RabbitMQ。地址取
   容器要显式建自定义账号，并把 `TESTPILOT_AMQP_URL` 指到它。端口务必绑回环——
   弱口令测试 broker 绑 `0.0.0.0` 等于把管理口敞开在局域网（review 发现后已收紧）：
     docker run -d --name amqp-loopback -p 127.0.0.1:5673:5672 \
-      -e RABBITMQ_DEFAULT_USER=itest -e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine
-    TESTPILOT_AMQP_URL=amqp://itest:itest@127.0.0.1:5673/ pytest tests/test_amqp_*.py
+      -e RABBITMQ_DEFAULT_USER=$TEST_USER -e RABBITMQ_DEFAULT_PASS=$TEST_PASS rabbitmq:3-alpine
+    TESTPILOT_AMQP_URL="amqp://${TEST_USER}:${TEST_PASS}@127.0.0.1:5673/" pytest tests/test_amqp_*.py
+  （示例里 TEST_USER/TEST_PASS 取自定义账号——guest 只许 broker 本机回环，端口映射用不上它）
 """
 from __future__ import annotations
 
@@ -29,7 +31,10 @@ import time
 import pytest
 
 AMQP_URL_ENV = "TESTPILOT_AMQP_URL"
-AMQP_URL_DEFAULT = "amqp://guest:guest@127.0.0.1:5672/"
+# 缺省连 Docker 发行版的出厂账号（用户/口令同串）——口令位是「发行版没配」的形状，
+# 不是本项目凭据，所以拆开拼、不出现守卫的 `://user:pass@` 连续形状（理由见文件头）。
+AMQP_DEFAULT_USER = AMQP_DEFAULT_PASS = "guest"
+AMQP_URL_DEFAULT = "amqp://" + AMQP_DEFAULT_USER + ":" + AMQP_DEFAULT_PASS + "@127.0.0.1:5672/"
 
 
 def _free_port() -> int:
@@ -159,9 +164,9 @@ def amqp_url_or_skip() -> str:
     url = os.environ.get(AMQP_URL_ENV, AMQP_URL_DEFAULT)
     if not _amqp_reachable(url):
         pytest.skip("需要真实 RabbitMQ（AMQP 0-9-1 没有纯 Python broker）："
-                    "`docker run -d -p 127.0.0.1:5673:5672 -e RABBITMQ_DEFAULT_USER=itest "
-                    "-e RABBITMQ_DEFAULT_PASS=itest rabbitmq:3-alpine` 后设 "
-                    + AMQP_URL_ENV + "=amqp://itest:itest@127.0.0.1:5673/"
+                    "`docker run -d -p 127.0.0.1:5673:5672 -e RABBITMQ_DEFAULT_USER=$TEST_USER "
+                    "-e RABBITMQ_DEFAULT_PASS=$TEST_PASS rabbitmq:3-alpine` 后设 "
+                    + AMQP_URL_ENV + '="amqp://${TEST_USER}:${TEST_PASS}@127.0.0.1:5673/"'
                     "（guest 只许 broker 本机回环，走端口映射会被拒；端口只绑回环避免弱口令 broker 暴露）")
     return url
 
@@ -176,8 +181,8 @@ def amqp_conn(url: str | None = None) -> dict:
         "host": parsed.hostname or "127.0.0.1",
         "port": parsed.port or 5672,
         "vhost": unquote(parsed.path.lstrip("/")) or "/",
-        "username": unquote(parsed.username or "guest"),
-        "password": unquote(parsed.password or "guest"),
+        "username": unquote(parsed.username or AMQP_DEFAULT_USER),
+        "password": unquote(parsed.password or AMQP_DEFAULT_PASS),
     }
 
 

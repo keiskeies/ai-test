@@ -91,8 +91,12 @@ async def test_bad_args_then_fix(client, session, engine, bus, make_user, tmp_pa
     assert types == ["USER", "THINKING", "TOOL_CALL", "TOOL_RESULT", "TOOL_CALL", "TOOL_RESULT", "TEXT", "USAGE", "RUN_END"]
     bad = rows[3].payload
     assert bad["ok"] is False and bad["tool_call_id"] == "bad_1"
-    for field in ("name", "method", "path"):
-        assert field in bad["error"]
+    # 2026-12-07 换钉现势形状：D399 后 method/path 是协议行级派生投影、schema 不再必填，
+    # 「一次报错列多个字段名」这个形状已经**构造不出来**——pydantic 对缺失的必填顶层字段
+    # 会短路（实测只报 name，嵌套 request 的 method 错不冒头），而 request.method 的校验
+    # 在 service 层、要等 pydantic 全过才跑（两条错误路径不同时在场）。所以这条钉的是
+    # 「校验失败仍回注含字段名的人话、模型据此一轮自纠」——自纠叙事不变，只是字段名单数。
+    assert "name" in bad["error"], bad["error"]
     good = rows[5].payload
     assert good["ok"] is True
     run = (await s2.execute(select(AgentRun).where(AgentRun.session_id == sess.id))).scalars().one()

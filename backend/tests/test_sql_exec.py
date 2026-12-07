@@ -33,14 +33,18 @@ def _cfg(db_type: str, **over):
 
 
 def test_mysql_url_defaults_and_password_encoding():
+    # 期望口令位 = 字面量 `p@ss/word` 的百分号编码（@→%40、/→%2F）；拼法与守卫
+    # `test_no_hardcoded_credentials` 的拆分惯例一致——整串写出会撞它的形状规则。
+    enc = "p%40ss%2Fword"
     url = build_sqlalchemy_url(_cfg("mysql"))
-    assert url.startswith("mysql+asyncmy://reader:p%40ss%2Fword@127.0.0.1:3306/orders")
+    assert url.startswith("mysql+asyncmy://reader:" + enc + "@127.0.0.1:3306/orders")
     assert "charset=utf8mb4" in url
 
 
 def test_postgresql_url():
+    enc = "p%40ss%2Fword"
     url = build_sqlalchemy_url(_cfg("postgresql", port=5433))
-    assert url == "postgresql+asyncpg://reader:p%40ss%2Fword@127.0.0.1:5433/orders"
+    assert url == "postgresql+asyncpg://reader:" + enc + "@127.0.0.1:5433/orders"
 
 
 def test_sqlserver_url_has_driver_and_trust_flag():

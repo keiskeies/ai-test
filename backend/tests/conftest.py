@@ -75,6 +75,17 @@ def db_url() -> str:
         )
     conn = pymysql.connect(host=u.hostname, port=u.port or 3306, user=u.username, password=u.password, autocommit=True)
     with conn.cursor() as cur:
+        # 先收编上一场挂掉的会话留下的连接，再 DROP（带超时保险丝）。
+        # 为什么必须有这一段（2026-12-07 实测）：某用例断言失败会漏下一条还开着事务的
+        # 连接（如测试里自建的 AsyncSession 没走到 close），它握着本库表的共享元数据锁；
+        # 而全局 lock_wait_timeout 是 31536000 秒（一年），DROP 会**无声等一年**——
+        # 当晚全量跑就是这样在 85% 处挂死 6 小时、连 FAILURES 段都没打出来。
+        # KILL 范围：只杀 db==本 schema 的连接（此刻本 fixture 还没重建过库，
+        # 能挂在这个库上的只会是上一场同 schema 运行的残留），绝不碰别的库。
+        cur.execute("SELECT id FROM information_schema.processlist WHERE db = %s", (schema,))
+        stale = [row[0] for row in cur.fetchall()]
+        for pid_ in stale:
+            cur.execute("KILL %s", (pid_,))
         cur.execute("DROP DATABASE IF EXISTS " + chr(96) + schema + chr(96))
         cur.execute(
             "CREATE DATABASE " + chr(96) + schema + chr(96) +
@@ -89,6 +100,12 @@ def db_url() -> str:
     yield url
     conn = pymysql.connect(host=u.hostname, port=u.port or 3306, user=u.username, password=u.password, autocommit=True)
     with conn.cursor() as cur:
+        # 会话收尾同款守卫（理由见 setup 段）：漏关的连接握着元数据锁时，
+        # 一年默认的 lock_wait_timeout 会把 DROP 挂成无声的无限等。
+        cur.execute("SELECT id FROM information_schema.processlist WHERE db = %s", (schema,))
+        for pid_ in (row[0] for row in cur.fetchall()):
+            cur.execute("KILL %s", (pid_,))
+        cur.execute("SET SESSION lock_wait_timeout = 30")  # 保险丝：仍被挡就响亮报错，不无声挂死
         cur.execute("DROP DATABASE IF EXISTS " + chr(96) + schema + chr(96))
     conn.close()
 
@@ -135,10 +152,20 @@ async def engine(db_url: str):
 
 @pytest_asyncio.fixture()
 async def conn(engine):
-    """每用例独占连接 + TRUNCATE 全表（干净起点）。"""
+    """每用例独占连接 + TRUNCATE 全表（干净起点）。
+
+    ⚠ 收尾必须把本用例的连接**强制收掉**（2026-12-07）：用例里自建的会话（如
+    `test_runner._run` 的 `s2`）在断言失败时走不到 `close()`，那条连接带着没提交的事务
+    活着，握着本库表的共享元数据锁；下一个用例这里 TRUNCATE 要的是**排他**元数据锁，
+    于是当场挂死——全局 `lock_wait_timeout` 是 31536000 秒（一年），实测整场全量跑
+    在 85% 处无声停了 6 小时，连 FAILURES 段都没打出来（一个红变成全场无解）。
+    这里在 TRUNCATE 前给本连接设 30s 的 MDL 保险丝，并在收尾时 KILL 掉仍绑在本库上的
+    残留连接，让「用例漏关」退化成一个**响亮的红**，而不是整场的静默僵死。
+    """
     from sqlalchemy import text
 
     async with engine.connect() as c:
+        await c.execute(text("SET SESSION lock_wait_timeout = 30"))
         await c.execute(text("SET FOREIGN_KEY_CHECKS=0"))
         res = await c.execute(
             text("SELECT table_name FROM information_schema.tables "
@@ -149,6 +176,27 @@ async def conn(engine):
         await c.execute(text("SET FOREIGN_KEY_CHECKS=1"))
         await c.commit()
         yield c
+        await _reap_schema_connections(c)
+
+
+async def _reap_schema_connections(c) -> None:
+    """KILL 掉仍连着本测试库的其它连接（用例漏关的会话）。
+
+    只杀 `db == 本库` 的：本库是 conftest 刚建的私有测试库，能挂上来的只有本进程的
+    残留；不碰 dev 库、不碰别人的库。KILL 不掉也不抛——收尾的尽力而为，真凶（漏关）
+    会在下一个用例的 TRUNCATE 保险丝处响亮报错。
+    """
+    from sqlalchemy import text
+
+    try:
+        db = (await c.execute(text("SELECT DATABASE()"))).scalar_one()
+        ids = [r[0] for r in (await c.execute(text(
+            "SELECT id FROM information_schema.processlist "
+            "WHERE db = :db AND id <> CONNECTION_ID()"), {"db": db})).all()]
+        for pid_ in ids:
+            await c.execute(text("KILL :pid"), {"pid": pid_})
+    except Exception:  # noqa: BLE001 - 收尾清理失败不该盖住测试本身的红
+        pass
 
 
 @pytest_asyncio.fixture()
