@@ -8,6 +8,7 @@ import { Button, Card, Empty, Typography, message } from "antd";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { ApiErr } from "../api/client";
+import { writeClipboard } from "../shared/clipboard";
 
 /** 锁形插画：自绘 SVG（视觉规范点名「锁形插画」；emoji 不算插画，且跨平台渲染不可控）。 */
 function LockArt() {
@@ -60,16 +61,19 @@ export default function PermEmpty({ error, projectName, context, children }: {
   // 这条路不是边角：摊出来才是给得出的出路（选中 → 自行复制，或直接照抄发给管理员）。
   // 成功态不摊：既有契约是成功只弹 toast，页面上多一段常驻文案是另一件事。
   const [shown, setShown] = useState(false);
+  // D424③：守卫 + 三态判定抽进 shared/clipboard（writeClipboard），这里只留话术映射。
+  // 抽走的是「复制成了吗」，留下的是「失败后把什么摊在哪」——三条话术逐字不动（钉在 PermEmpty.test.tsx）。
   const copy = () => {
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(
-        () => message.success("申请文案已复制，发给项目管理员即可"),
-        () => { setShown(true); message.warning("复制失败，申请文案已显示在下方，可选中后自行复制"); },
-      );
-    } else {
+    void writeClipboard(text).then((outcome) => {
+      if (outcome === "ok") {
+        message.success("申请文案已复制，发给项目管理员即可");
+        return;
+      }
       setShown(true);
-      message.warning("当前浏览器不支持剪贴板，申请文案已显示在下方，可选中后自行复制");
-    }
+      message.warning(outcome === "rejected"
+        ? "复制失败，申请文案已显示在下方，可选中后自行复制"
+        : "当前浏览器不支持剪贴板，申请文案已显示在下方，可选中后自行复制");
+    });
   };
   return (
     <div data-testid="perm-empty">

@@ -826,20 +826,42 @@ describe("失败与空态（空态文案不许指向不在 DOM 的按钮）", ()
     await waitFor(() => expect(screen.queryByText(/还没有计划/)).toBeNull());
   });
 
-  it("空表两分支：无 :create 说「你没有新建权限」且新建不在 DOM；有 :create 才指路右上角；total=0 大方说「共 0 条」", async () => {
+  it("空表两分支：无 :create 说「你没有新建权限」且新建不在 DOM；有 :create 才给把手；total=0 大方说「共 0 条」", async () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend({ fixedItems: [], fixedTotal: 0 });
     renderPage();
     await waitFor(() => expect(screen.getByText("共 0 条")).not.toBeNull());
     await waitFor(() => expect(screen.getByText(/还没有计划（你没有新建权限）/)).not.toBeNull());
     expect(screen.queryByTestId("plans-create")).toBeNull();
+    // 无建权的人也不该在空态里摸到一枚建不动的钮（不是置灰版假门）
+    expect(screen.queryByTestId("plans-create-empty")).toBeNull();
   });
 
-  it("空表（有新建权限）：指路「点右上角新建」，且该钮真在 DOM 里（指路不是假门）", async () => {
+  // D417 改口径：原先「指路右上角」由「那句话 + 那枚钮真在 DOM」两条腿钉。现在把手
+  // 直接搬进空态，判据升级成「把手点得开那个弹窗」——指路句改成动作，测试也跟着测动作。
+  it("空表（有新建权限）：空态自带「新建计划」，点它真开弹窗（不是指路句）", async () => {
     mockBackend({ fixedItems: [], fixedTotal: 0 });
     renderPage();
-    await waitFor(() => expect(screen.getByText(/还没有计划，点右上角新建/)).not.toBeNull());
-    expect(screen.getByTestId("plans-create")).not.toBeNull();
+    await waitFor(() => expect(screen.getByText("还没有计划")).not.toBeNull());
+    expect(document.body.textContent).not.toContain("点右上角新建");
+    fireEvent.click(screen.getByTestId("plans-create-empty"));
+    await screen.findByTestId("plan-field-name");
+  });
+
+  // 被筛空 ≠ 真没有：条件挡出 0 条时空态说「筛选」并递「清除筛选」，
+  // 且清除真把条件摘干净（请求里不再带该条件，空态回到「还没有计划」）。
+  it("被筛选挡出的空表：空态说筛选、递清除，清除后请求不再带条件", async () => {
+    mockBackend({ fixedItems: [], fixedTotal: 0 });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plans-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("plans-followed-only"));
+    await waitFor(() => expect(listReqs().at(-1)!.url).toContain("followed_by_me=true"));
+    await waitFor(() => expect(screen.getByText(/当前筛选下没有计划/)).not.toBeNull());
+    expect(screen.queryByText(/还没有计划/)).toBeNull();
+    expect(screen.queryByTestId("plans-create-empty")).toBeNull();
+    fireEvent.click(screen.getByTestId("plans-empty-clear"));
+    await waitFor(() => expect(screen.getByText("还没有计划")).not.toBeNull());
+    await waitFor(() => expect(listReqs().at(-1)!.url).not.toContain("followed_by_me"));
   });
 });
 

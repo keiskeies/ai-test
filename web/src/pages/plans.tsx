@@ -20,11 +20,12 @@ import { Alert, Button, Card, Input, Progress, Select, Space, Switch, Tag, Toolt
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
-import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
 import BulkBar from "../ui/BulkBar";
+import EmptyState from "../ui/EmptyState";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import ScrollArea from "../ui/ScrollArea";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
@@ -40,6 +41,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty, timeFromLocalInput, timeToLocalInput } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 // D212：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是
 // 「面板能勾、表头不动」的假把手——plans.test.tsx 的勾掉列用例钉这一环）。
@@ -371,6 +373,9 @@ function PlansPanel() {
   const [tagText, setTagText] = useState("");
   const [tagKw, setTagKw] = useState("");
   const [colPref, setColPref] = useColumnPrefs("plan", PLAN_COL_CHOICES.map((c) => c.key));
+  // D424①：窄档（<1440，useNarrowColumns 的断点与 runs/reports 同源）只收两列——
+  // 进度 132 + 计划结束 150 = 282px，见下方列数组里的两处 narrowCols 门。
+  const narrowCols = useNarrowColumns();
 
   const loadTree = useCallback(async (): Promise<void> => {
     try {
@@ -415,6 +420,20 @@ function PlansPanel() {
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([projectId, filter, isFilterEmpty(advFilter) ? null : advFilter,
     followedOnly, tagKw]);
+
+  // D417（规范 §8）：空态说「被筛空」还是「真没有」，判据必须与 buildListQuery 同一批轴——
+  // 两处各写一遍三元早晚分叉，分叉的样子就是「嘴上说被筛了，手却递给你一枚新建」。
+  // 读的全是**已提交**值：tagKw 而非 tagText（输入框现值没回车不进 load，筛不了任何东西）。
+  const isFiltered = filter.kind !== "all" || !isFilterEmpty(advFilter) || followedOnly || Boolean(tagKw.trim());
+
+  /** 清掉 isFiltered 读过的一切——按钮说「清除筛选」就得真清干净，留一条是骗人。 */
+  function clearAllFilters(): void {
+    pickFilter({ kind: "all" }); // pickFilter 自己回第 1 页
+    setAdvFilter(emptyFilter());
+    setFollowedOnly(false);
+    setTagText("");
+    setTagKw("");
+  }
 
   // D127 教训：load 读 current/pageSize 并把它们放进依赖，但 load 自己绝不写它们
   // （只有 pager 回调写）——取数落地不会重建 load、不会重跑 effect，点一次页恰好一条请求。
@@ -719,8 +738,13 @@ function PlansPanel() {
         return <StatusDot tone={toneOfTagColor(m.color)}
           testId={"plans-status-" + r.id}>{m.label}</StatusDot>;
       } },
-    { title: "进度", key: "progress", width: 132,
-      render: (_: unknown, r) => {
+    // D424①：窄档（<1440）收起「进度」132px。裁定收窄范围只有进度与计划结束两列：
+    // 状态/通过率是「结论轴」——两列合计 214px，收掉任何一列都不够买回窄屏的横向溢出，
+    // 却把「过没过」这个首要判据从首屏拿掉，不值。进度画的百分比与通过率列的百分比
+    // 在扫读上高度同形（执行率 ≠ 通过率是详情页的事），进度条本体又与状态点同屏冗余，
+    // 是窄档最先让位的数据列。恒等式：宽档可见列合计 1036，收两列后 1036-132-150=754。
+    ...(narrowCols ? [] : [{ title: "进度", key: "progress", width: 132,
+      render: (_: unknown, r: PlanRow) => {
         const s = summaries[r.id];
         if (!s) return <Typography.Text type="secondary" data-testid={"plans-progress-" + r.id}>—</Typography.Text>;
         if (s.total === 0) return <Tooltip title="空计划：没有可执行的关联用例">
@@ -731,7 +755,7 @@ function PlansPanel() {
               data-testid={"plans-progress-" + r.id} />
           </Tooltip>
         );
-      } },
+      } }]),
     // 数字列右对齐 + 等宽（.tp-num）：一列百分比左对齐时，位数不同的行首会对不齐，
     // 扫读要靠眼睛重新找起点。这是「表看起来专业」最便宜的一条。
     { title: "通过率", key: "pass_rate", width: 118, align: "right",
@@ -787,11 +811,13 @@ function PlansPanel() {
           {fmtTime(v) ?? "—"}
         </Typography.Text>) },
     // 计划结束是首屏唯一留下来的时刻列：过期没过期就看这一格（§7 首屏 ≤8 列的取舍）。
-    { title: "计划结束", dataIndex: "planned_end", key: "planned_end", width: 150,
+    // D424①：但窄档（<1440）它与进度一起收起（150px）——窄屏下「过没过期」退到
+    // 详情页看，换回其余各列不被挤出容器；宽档仍然首屏在位。收窄的裁决见「进度」列注释。
+    ...(narrowCols ? [] : [{ title: "计划结束", dataIndex: "planned_end", key: "planned_end", width: 150,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plans-planned-end">
           {fmtTime(v) ?? "—"}
-        </Typography.Text>) },
+        </Typography.Text>) }]),
     { title: "实际开始", dataIndex: "actual_start", key: "actual_start", width: 150,
       defaultHidden: true,
       render: (v: string | null) => (
@@ -994,16 +1020,40 @@ function PlansPanel() {
                 onSelectAll={() => void selectAllData()} />
             ),
           } : undefined}
+          // D417（规范 §8）：`first` 空态自带主行动。原来只写「点右上角新建」，读完还要
+          // 抬头去工具栏找同一个动作——把「指路」当成了「代办」。指路短语去掉、主钮搬进空态，
+          // 复用的是工具栏那枚钮的**同一个** handler 与同一个 canCreate 闸（不新造状态）。
+          // 三态各自的口径句照旧：失败态不画 CTA（空表 ≠ 没有计划），无权限分支逐字保留。
           locale={{ emptyText: loadError
             ? "没取到计划——原因见上方错误条，点「刷新」重试"
-            : canCreate ? "还没有计划，点右上角新建" : "还没有计划（你没有新建权限）" }}
+            : isFiltered ? (
+              <EmptyState variant="filtered" title="当前筛选下没有计划，换个条件或清掉筛选看看"
+                primary={<Button size="small" data-testid="plans-empty-clear"
+                  onClick={clearAllFilters}>清除筛选</Button>} />
+            ) : canCreate ? (
+              <EmptyState title="还没有计划" desc="计划用来圈定一批用例，跟踪它们的执行结论并挂缺陷与报告。"
+                primary={<Button type="primary" icon={<PlusOutlined />} data-testid="plans-create-empty"
+                  onClick={() => setModal({ editing: null })}>新建计划</Button>} />
+            ) : "还没有计划（你没有新建权限）" }}
           cardFooter={(
             // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
             // grid 三列与内边距归 .tp-cardfoot / .ant-table-footer（styles.css）。
+            // D424② 口径句收进 ⓘ Tooltip（业主点名：常驻小字在每张列表页重复占一排，
+            // 读的人早已跳过）：句子**逐字**进 tooltip 的 title，一字未改——钉在
+            // pageLayout.contract.test.ts「诚实口径」清单（对 plans.tsx 源码 toContain）。
+            // 红线（裁定原文）：**错误/失败声明永远不许挪进 tooltip**——loadError 的提示条
+            // 必须一眼可见，藏进要 hover 才出现的气泡等于出事时没人看见。本页 loadError
+            // 走表头上方 Alert（见 emptyText 分支），不在这条红线范围内挪动。
+            // M（当前筛选 N 项）不在本页做：左树模块选择不是条件集（与高级搜索条件是
+            // 后端分开接的两入口，文件头②），把树选中数进 M 会说谎；runs.tsx 的 M 只数
+            // appliedFilterCount 认得的轴。
             <div className="tp-cardfoot">
               <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
-              「归档」是终态列（无反归档）；状态/进度/通过率/用例数为当前页一次批量现算
-              （与详情页同源，空计划的 0/0 画「—」而非 0%）。
+                <Tooltip title="「归档」是终态列（无反归档）；状态/进度/通过率/用例数为当前页一次批量现算（与详情页同源，空计划的 0/0 画「—」而非 0%）。">
+                  <span data-testid="plans-caliber-tip" style={{ cursor: "help" }}>
+                    <QuestionCircleOutlined /> 口径
+                  </span>
+                </Tooltip>
               </Typography.Text>
               <ListPager
                 current={current}
