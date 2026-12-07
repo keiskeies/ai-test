@@ -33,12 +33,19 @@ function row(id: string, over: Partial<TaskRow> = {}): TaskRow {
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 
+// D420：按用例改判通过率/平均耗时的回执（默认路由在**调用时**读这份覆写，
+// beforeEach 里重置）。用于「分母 0」「avg null」这类默认 mock 演不出的三态分支。
+const SUMMARY_DEFAULT = { total: 2, queued: 1, running: 0, passed: 1, failed: 0,
+  error: 0, cancelled: 0, active: 1, executed: 1, pass_rate: 100, avg_elapsed_ms: 1200 };
+let summaryOverride: Record<string, unknown> | null = null;
+
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
 
 beforeEach(() => {
   calls.length = 0;
+  summaryOverride = null;
   localStorage.clear();
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -47,8 +54,7 @@ beforeEach(() => {
     if (typeof body === "string") body = JSON.parse(body);
     calls.push({ url, method, body });
     if (url.includes("/task-center/summary")) {
-      return resp(200, { total: 2, queued: 1, running: 0, passed: 1, failed: 0,
-        error: 0, cancelled: 0, active: 1, pass_rate: 100, avg_elapsed_ms: 1200 });
+      return resp(200, { ...SUMMARY_DEFAULT, ...(summaryOverride ?? {}) });
     }
     // D239：高级搜索三件套的依赖（元数据 / 个人视图 / 触发人候选）
     if (url.includes("/filter-meta?")) {
@@ -82,10 +88,14 @@ beforeEach(() => {
     if (url.includes("/task-center/queue")) {
       return resp(200, { available: true, queue_length: 1, items: [row("r1")] });
     }
-    // D381 首刀：保留期 dry-run 预览（读「将清理多少」，不删除）
+    // D381 首刀：保留期 dry-run 预览（读「将清理多少」，不删除）。
+    // D420：回显**请求里带的** retention_days（真实后端的窗口解析语义），
+    // 这样「输入框改成 30 → 清理确认按 30」这条链路测的是真接线而不是 mock 硬编码。
     if (url.includes("/task-center/retention-preview")) {
+      const asked = new URL(url, "http://x").searchParams.get("retention_days");
       return resp(200, {
-        retention_days: 90, cutoff: "2026-08-31T03:00:00",
+        retention_days: asked !== null ? Number(asked) : 90,
+        cutoff: "2026-08-31T03:00:00",
         terminal_total: 3, would_archive: 1, would_archive_steps: 4,
         would_archive_artifacts: 2, note: "dry-run：仅预览将清理数量",
       });
@@ -131,6 +141,15 @@ afterEach(cleanup);
 
 function renderPage(): void {
   render(<MemoryRouter><TaskCenterPage /></MemoryRouter>);
+}
+
+/** 等 summary 与列表**同批到货**后再断言（`setSummary`/`setRows` 在同一次 commit，
+ *  taskCenter.tsx:208）。首帧 summary=null 时 KPI 全画 `NO_DATA`，与「回执说没取到」
+ *  长得一模一样——不等就断言，测的是加载骨架而不是那条回执（avg 那两条腿原本全靠
+ *  微任务恰好先 flush 才没变假绿）。 */
+async function renderAndWaitData(): Promise<void> {
+  renderPage();
+  await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
 }
 
 /** 行操作合并为「详情 + ⋯」（§3.1）：次要动作要点开这一行的菜单才进 DOM。
@@ -316,25 +335,53 @@ describe("任务中心", () => {
     });
   });
 
-  // ── D389 第二刀：真清理＋全局保留期设置（能力被派发的腿，防孤儿端点）──────
-  it("执行清理：预览后点执行→二次确认→发 POST 带 project_id＋confirm＝预览值", async () => {
+  // ── D389 第二刀＋D420 修正：真清理＋全局保留期设置（能力被派发的腿，防孤儿端点）──
+  it("执行清理：预览后点执行→二次确认→发 POST 带 project_id＋confirm＝输入值（同窗预览已载）", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
     fireEvent.click(screen.getByTestId("retention-preview-btn"));
-    await screen.findByTestId("retention-preview"); // retention.retention_days=90 已落
+    await screen.findByTestId("retention-preview"); // 90 天窗口的预览已落，与输入框一致
     fireEvent.click(screen.getByTestId("retention-cleanup-btn"));
     // Modal.confirm 是静态弹层：按标题收窄（与 D237 同法），避免点到别家按钮
     const titles = await screen.findAllByText("按保留 90 天清理本项目的终态报告？");
-    const modal = titles[0].closest(".ant-modal") as HTMLElement;
+    const modal = titles[titles.length - 1].closest(".ant-modal") as HTMLElement;
+    // D420：确认文案必须报出「将清理多少」（数字来自 dry-run 预览回执）
+    expect(modal.textContent).toContain("将清理 1 run");
     fireEvent.click(within(modal).getByRole("button", { name: /执行清理/ }));
     await waitFor(() => {
       const c = calls.find((x) => x.method === "POST" && /\/task-center\/retention-cleanup$/.test(x.url));
       expect(c).toBeTruthy();
-      // confirm_retention_days＝预览的 90；retention_days 缺省不上线（undefined 被 JSON 剥掉）
-      expect(c!.body).toEqual({ project_id: "p1", confirm_retention_days: 90 });
+      // D420：confirm 与 retention_days 都发**输入框当下**的 90——显式窗口在场，
+      // 后端解析窗口必然等于用户所见（旧版只发 confirm、窗口靠 kv 全局值，两者能脱节）
+      expect(c!.body).toEqual({ project_id: "p1", confirm_retention_days: 90, retention_days: 90 });
     });
     const out = await screen.findByTestId("retention-cleanup");
     expect(out.textContent).toContain("归档 1 run");
+  });
+
+  // D420：确认框里的 N ＝ 用户当下填的天数，不是上一次预览回填的旧窗口。
+  // 这条是旧 bug 的反案：输入框改 30、预览停在 90 时，旧版照 90 删。
+  it("执行清理按输入框当下的 30 天：先现取 30 天预览，确认与请求体都是 30", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    // 不做任何预览，直接把默认 90 改成 30 —— 没有任何「旧窗口」可回填
+    fireEvent.change(screen.getByTestId("retention-set-input"), { target: { value: "30" } });
+    fireEvent.click(screen.getByTestId("retention-cleanup-btn"));
+    // 页面必须先按 30 天窗口现取一份预览（确认框的「将清理 N」只能来自真实 dry-run）
+    await waitFor(() => {
+      const p = calls.find((x) => x.method === "GET" && /\/task-center\/retention-preview/.test(x.url));
+      expect(p).toBeTruthy();
+      expect(p!.url).toContain("retention_days=30");
+    });
+    const titles = await screen.findAllByText("按保留 30 天清理本项目的终态报告？");
+    const modal = titles[titles.length - 1].closest(".ant-modal") as HTMLElement;
+    expect(modal.textContent).toContain("将清理 1 run");
+    fireEvent.click(within(modal).getByRole("button", { name: /执行清理/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/task-center\/retention-cleanup$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", confirm_retention_days: 30, retention_days: 30 });
+    });
   });
 
   it("取消执行清理＝不发删除请求（二次确认门防无差别删）", async () => {
@@ -368,5 +415,73 @@ describe("任务中心", () => {
     });
     const out = await screen.findByTestId("retention-set-out");
     expect(out.textContent).toContain("全局保留期 90 天");
+  });
+
+  // ── D420：数字呈现三态 + 通过率可见分母 + 保留期区 ─────────────────────────
+  // 口径：这些是 jsdom 的 DOM 断言（内容/存在性），**不宣称验证布局**——列宽、
+  // 横滚、危险按钮位置的实际排版要在真浏览器里量（AGENTS.md §6）。
+
+  it("D420 通过率带可见分母：62.5%（20/32），数字与 % 之间无空格", async () => {
+    summaryOverride = { passed: 20, failed: 10, error: 2, cancelled: 5, executed: 32, pass_rate: 62.5 };
+    await renderAndWaitData();
+    const stat = screen.getByTestId("task-pass-stat");
+    expect(stat.textContent).toContain("62.5%");
+    expect(stat.textContent).not.toContain("62.5 %");
+    // 分母用后端回执的 passed/executed 摆出（cancelled 不进分母：executed=32≠20+10+2+5）
+    expect(screen.getByTestId("task-pass-denom").textContent).toContain("20/32");
+  });
+
+  it("D420 executed=0 → 通过率无数据样式，hover 说明「已执行 0 条，无分母」", async () => {
+    summaryOverride = { passed: 0, failed: 0, error: 0, cancelled: 0, executed: 0, pass_rate: 0 };
+    await renderAndWaitData();
+    // getByTestId 而不是 findBy：数据已到货，此刻的节点就是最终那份，hover 才有意义。
+    const stat = screen.getByTestId("task-pass-stat");
+    // 不是「0%」——无分母的率没有读数（§7.3：哨兵只表示没取到，这里是没有分母可算）
+    expect(stat.textContent).not.toContain("0%");
+    expect(stat.querySelector(".ant-statistic-content")?.textContent).toBe("-");
+    expect(screen.queryByTestId("task-pass-denom")).toBeNull();
+    // Tooltip 恒在（taskCenter.tsx 里 title 只在 executed===0 时给）。hover 三件套：
+    // React 的合成 mouseenter 由原生 mouseover 派生，fireEvent.mouseEnter 只发
+    // mouseenter 不认（StepListEditor 同法）。
+    fireEvent.pointerOver(stat);
+    fireEvent.mouseOver(stat);
+    fireEvent.mouseEnter(stat);
+    expect(await screen.findByText("已执行 0 条，无分母")).toBeTruthy();
+  });
+
+  it("D420 avg_elapsed_ms=null → 平均耗时画哨兵，不演 0 ms；0 → 画真 0", async () => {
+    summaryOverride = { avg_elapsed_ms: null };
+    await renderAndWaitData();
+    const stat = screen.getByTestId("task-avg-stat");
+    expect(stat.querySelector(".ant-statistic-content")?.textContent).toBe("-");
+  });
+
+  it("D420 avg_elapsed_ms=0 → 平均耗时「0 ms」（真 0 不画哨兵）", async () => {
+    summaryOverride = { avg_elapsed_ms: 0 };
+    await renderAndWaitData();
+    // 不等到货就拿哨兵帧比 "0 ms" 是巧合：首帧 summary=null 也画 "-"，而 "0 ms" 只有
+    // 回执到货才可能出现——反过来 null 那条则会在骨架帧上**假绿**（两条都靠运气）。
+    const stat = screen.getByTestId("task-avg-stat");
+    expect(stat.querySelector(".ant-statistic-content")?.textContent).toBe("0 ms");
+  });
+
+  it("D420 保留期独立成区：清理钮不在 KPI 卡内；越界输入只报界值提示且不发请求", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景r1")).toBeTruthy());
+    const section = await screen.findByTestId("task-retention");
+    // 三个既有 testid 原样在区里；KPI 卡里不再混动作
+    expect(within(section).getByTestId("retention-preview-btn")).toBeTruthy();
+    expect(within(section).getByTestId("retention-set")).toBeTruthy();
+    expect(within(section).getByTestId("retention-cleanup-btn")).toBeTruthy();
+    expect(screen.getByTestId("task-summary").querySelector('[data-testid^="retention-"]')).toBeNull();
+
+    // 越界（>36500）：预览与设置各自报界值句（数字来自 numfmt 真源），且一条请求都不发
+    fireEvent.change(screen.getByTestId("retention-set-input"), { target: { value: "99999" } });
+    fireEvent.click(screen.getByTestId("retention-preview-btn"));
+    expect(await screen.findByText("保留期须为 1..36500 天")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("retention-set-btn"));
+    await waitFor(() => {
+      expect(calls.some((x) => /\/task-center\/retention/.test(x.url))).toBe(false);
+    });
   });
 });

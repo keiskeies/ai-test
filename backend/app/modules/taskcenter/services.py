@@ -173,6 +173,9 @@ async def task_summary(payload: schemas.TaskSummaryIn, ctx) -> schemas.TaskSumma
         failed=counts.get("failed", 0), error=counts.get("error", 0),
         cancelled=counts.get("cancelled", 0), fake_error=counts.get("fake_error", 0),
         active=counts.get("queued", 0) + counts.get("running", 0),
+        # D420：executed 就是上面那个权威变量本体（不是前端可拼的桶组合镜像），
+        # pass_rate 与它共用同一分母——回执里两者永远对得上。
+        executed=executed,
         pass_rate=round(passed * 100.0 / executed, 2) if executed else 0,
         avg_elapsed_ms=int(avg) if avg is not None else None,
     )

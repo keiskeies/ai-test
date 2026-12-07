@@ -11,6 +11,7 @@ import ListPanel from "../ui/ListPanel";
 import BulkBar from "../ui/BulkBar";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import SectionCard from "../ui/SectionCard";
 
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -21,6 +22,10 @@ import {
   type TaskDetail, type TaskRow, type TaskSummary,
 } from "../api/taskcenter";
 import { fmtTime } from "../shared/timefmt";
+import {
+  NO_DATA, RETENTION_DEFAULT_DAYS,
+  fmtCount, fmtDuration, fmtPercent, parseRetentionDays, retentionRangeHint,
+} from "../shared/numfmt";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -47,12 +52,7 @@ const TASK_COL_CHOICES: ColumnChoice[] = [
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
-function fmtElapsed(ms: number | null): string {
-  if (ms == null) return "—";
-  if (ms < 1000) return ms + " ms";
-  if (ms < 60_000) return (ms / 1000).toFixed(1) + " s";
-  return (ms / 60_000).toFixed(1) + " min";
-}
+// D420：页面私有的 fmtElapsed 已删——数字↔单位（分段阈值/精度/空格）收口 shared/numfmt.ts。
 
 function Center() {
   const { project, user } = useAuth();
@@ -103,35 +103,60 @@ function Center() {
   const [cleanupErr, setCleanupErr] = useState<string | null>(null);
   const [cleanupBusy, setCleanupBusy] = useState(false);
   // D389 第二刀：全局保留期设置（缺省 90，落 kv_setting，无项目作用域）。
-  const [setDays, setSetDays] = useState<string>("90");
+  // D420：缺省值来自 numfmt 真源（与后端 _RETENTION_DEFAULT_DAYS 契约对表），不再手抄。
+  const [setDays, setSetDays] = useState<string>(String(RETENTION_DEFAULT_DAYS));
   const [setBusy, setSetBusy] = useState(false);
   const [setOut, setSetOut] = useState<RetentionSetOut | null>(null);
   const [setErr, setSetErr] = useState<string | null>(null);
 
+  // D420：预览吃**输入框当下**的天数（合法才发；不合法只报界值提示，不发半吊子请求）。
   const loadRetention = useCallback(async () => {
+    const days = parseRetentionDays(setDays);
+    if (days === null) { setRetentionErr(retentionRangeHint()); return; }
     setRetentionBusy(true); setRetentionErr(null);
     try {
-      setRetention(await taskCenterApi.retentionPreview(pid));
+      setRetention(await taskCenterApi.retentionPreview(pid, days));
     } catch (e) {
       setRetention(null);
       setRetentionErr(e instanceof ApiErr ? e.message : "保留期预览加载失败");
     } finally { setRetentionBusy(false); }
-  }, [pid]);
+  }, [pid, setDays]);
 
-  // D389 第二刀：真清理。二次确认门＝回填当前 preview 的 retention_days 当 confirm 值，
-  // 用户确认后才发请求（取消＝不删任何东西）。未先出 preview 时用 90 天缺省。
-  const runCleanup = useCallback(() => {
-    const days = retention?.retention_days ?? 90;
+  // D389 第二刀＋D420 修正：真清理。确认框里的 N ＝ **用户当下输入的天数**（旧版回填
+  // preview.retention_days，输入框改成 30 也照 90 删——确认值与实际窗口脱节）；
+  // 确认框必须报出「将清理多少」，且数字只能来自真实 dry-run 预览：
+  // 输入窗口与已载入预览窗口不一致（或还没预览）时，先按输入窗口现取一份预览再弹确认，
+  // 拿不到预览就不弹确认（宁可多点一次，不许拿旧窗口数字哄人删）。
+  // 请求体 confirm_retention_days 与 retention_days 都发输入值：后者显式在场，
+  // 后端解析窗口才必然等于用户所见（防 kv 全局值 ≠ 输入值时 confirm 门 409 兜圈子）。
+  const runCleanup = useCallback(async () => {
+    const days = parseRetentionDays(setDays);
+    if (days === null) { setCleanupErr(retentionRangeHint()); return; }
+    let preview: RetentionPreview | null =
+      retention && retention.retention_days === days ? retention : null;
+    if (!preview) {
+      setCleanupBusy(true);
+      try {
+        preview = await taskCenterApi.retentionPreview(pid, days);
+        setRetention(preview);
+      } catch (e) {
+        setCleanupErr(e instanceof ApiErr ? e.message : "清理前预览失败，未执行清理");
+        return;
+      } finally { setCleanupBusy(false); }
+    }
     Modal.confirm({
       centered: true,
       title: "按保留 " + days + " 天清理本项目的终态报告？",
-      content: "将归档过期终态 run 的步骤明细到冷表、删除其明细/制品行与磁盘字节；"
+      content: "将清理 " + preview.would_archive + " run / " + preview.would_archive_steps
+        + " 明细 / " + preview.would_archive_artifacts + " 制品（dry-run 预览口径，保留 "
+        + preview.retention_days + " 天窗口）。"
+        + "将归档过期终态 run 的步骤明细到冷表、删除其明细/制品行与磁盘字节；"
         + "run 行与报告列表/统计永久保留。越界 ref 会被跳过、不删。",
       okText: "执行清理", cancelText: "取消", okButtonProps: { danger: true },
       onOk: async () => {
         setCleanupBusy(true); setCleanupErr(null);
         try {
-          setCleanupOut(await taskCenterApi.retentionCleanup(pid, days));
+          setCleanupOut(await taskCenterApi.retentionCleanup(pid, days, days));
           setRetention(null);
           message.success("已按保留期清理");
         } catch (e) {
@@ -139,12 +164,12 @@ function Center() {
         } finally { setCleanupBusy(false); }
       },
     });
-  }, [pid, retention]);
+  }, [pid, retention, setDays]);
 
   const applySetDays = useCallback(async () => {
-    const d = parseInt(setDays, 10);
-    if (!Number.isFinite(d) || d < 1 || d > 36500) {
-      setSetErr("保留期须为 1..36500 天");
+    const d = parseRetentionDays(setDays);
+    if (d === null) {
+      setSetErr(retentionRangeHint());
       return;
     }
     setSetBusy(true); setSetErr(null);
@@ -303,22 +328,57 @@ function Center() {
     created_by: members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id })),
   };
 
+  // D420：通过率 = 「回执上的率 + 回执上的分母」。分子（passed）与分母（executed）
+  // 都是后端 task_summary 的现成字段，前端只摆不加减（自拼桶求和错一次就是永久假账）。
+  // 三态：executed>0 → 「62.5%（20/32）」；executed=0 → 无数据样式 + tooltip 说明
+  // 无分母（0 是合法读数＝还没有已执行的终态，不是 0% 通过）；executed 缺字段
+  // （旧后端回执）→ 同样按「没取到」处理，绝不把无分母的率演成 0%。
+  const executed = summary ? summary.executed : null;
+  const passHasDenom = typeof executed === "number" && executed > 0;
+  // **Tooltip 恒在、只在 executed===0 时才给 title**（D420 修正）。原先写成
+  // `executed === 0 ? <Tooltip>{passStat}</Tooltip> : passStat`，React 在
+  // summary 到货那一次重渲染里换掉的是**元素类型**⇒ 整棵子树卸载重建。真实后果：
+  // 首帧（summary=null，走 else）画的 Statistic 会被销毁，用户此刻正指着它就没有
+  // tooltip；测试里则是拿到的节点变僵尸、hover 永远弹不出来。antd 对空 title
+  // 不渲染浮层，所以「恒包一层」没有视觉代价。
+  const passStat = (
+    <Tooltip title={executed === 0 ? "已执行 0 条，无分母" : undefined}>
+      <Statistic
+        data-testid="task-pass-stat"
+        title={passHasDenom
+          ? <>通过率 <span data-testid="task-pass-denom">（{fmtCount(summary?.passed)}/{executed}）</span></>
+          : "通过率"}
+        value={passHasDenom ? fmtPercent(summary?.pass_rate) : NO_DATA}
+      />
+    </Tooltip>
+  );
+
   return (
     <div className="tp-fill tp-fill-body">
       <div style={{ flex: "0 0 auto" }} data-testid="task-summary-strip">
         <div className="tp-card" style={{ padding: 12, marginBottom: 12 }} data-testid="task-summary">
           <Space size={32} wrap>
-            <Statistic title="任务总数" value={summary?.total ?? 0} />
-            <Statistic title="排队中" value={summary?.queued ?? 0} />
-            <Statistic title="运行中" value={summary?.running ?? 0} />
-            <Statistic title="通过率" value={summary?.pass_rate ?? 0} suffix="%" precision={2} />
-            <Statistic title="平均耗时" value={summary?.avg_elapsed_ms ?? 0}
-              formatter={(v) => fmtElapsed(Number(v))} />
+            <Statistic title="任务总数" value={fmtCount(summary?.total)} />
+            <Statistic title="排队中" value={fmtCount(summary?.queued)} />
+            <Statistic title="运行中" value={fmtCount(summary?.running)} />
+            {passStat}
+            <Statistic title="平均耗时" data-testid="task-avg-stat"
+              value={fmtDuration(summary?.avg_elapsed_ms)} />
             {state === "active" && (
-              <Statistic title="队列长度" value={queueAvailable ? (queueLength ?? 0) : "—"} />
+              <Statistic title="队列长度" value={queueAvailable ? fmtCount(queueLength) : NO_DATA} />
             )}
           </Space>
-          <div style={{ marginTop: 12, display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+        </div>
+      </div>
+      {/* D420：保留期从 KPI 读数卡里搬出来，独立成区（SectionCard「保留期」）。
+          原先预览/设置/清理三条工具挤在统计卡下沿，「执行清理」（删数据的危险动作）
+          和只读读数同层混排，看不出它重。现在：读数归读数，动作归动作；区内顺序
+          预览 → 设置 → **执行清理放最后**（危险项殿后，与 RowActions/BulkBar 同律）。
+          界值提示语由 numfmt 常量生成（retentionRangeHint），不再手抄。 */}
+      <div style={{ flex: "0 0 auto", marginBottom: 12 }}>
+        <SectionCard testId="task-retention" title="保留期"
+          desc={"预览、设置与清理都按输入框当下的天数执行；" + retentionRangeHint()}>
+          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
             <Button size="small" data-testid="retention-preview-btn" loading={retentionBusy}
               onClick={() => void loadRetention()}>
               保留期预览
@@ -329,23 +389,6 @@ function Center() {
                 保留 {retention.retention_days} 天 · 终态 {retention.terminal_total} 条 ·
                 将清理 {retention.would_archive} run / {retention.would_archive_steps} 明细 /{" "}
                 {retention.would_archive_artifacts} 制品（dry-run，不删除）
-              </Typography.Text>
-            )}
-            {/* D389 第二刀：真清理（项目写位 task:center:manage），二次确认后才发删除请求。 */}
-            {canManage && (
-              <Button size="small" danger data-testid="retention-cleanup-btn" loading={cleanupBusy}
-                onClick={() => void runCleanup()}>
-                执行清理
-              </Button>
-            )}
-            {cleanupErr && <Typography.Text type="danger" className="tp-text-sm">{cleanupErr}</Typography.Text>}
-            {cleanupOut && (
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid="retention-cleanup">
-                已按 {cleanupOut.retention_days} 天清理：归档 {cleanupOut.archived_runs} run ·
-                删 {cleanupOut.archived_steps} 明细 / {cleanupOut.archived_artifacts} 制品 ·
-                清 {cleanupOut.archived_artifact_files} 字节文件
-                {cleanupOut.skipped_bad_ref > 0
-                  ? ` · 跳过 ${cleanupOut.skipped_bad_ref} 越界 ref` : ""}
               </Typography.Text>
             )}
             {/* D389 第二刀：全局保留期设置（系统参数位 system:info:update，无项目作用域）。 */}
@@ -366,8 +409,26 @@ function Center() {
                 全局保留期 {setOut.retention_days} 天（{setOut.source}）
               </Typography.Text>
             )}
+            {/* D389 第二刀：真清理（项目写位 task:center:manage），二次确认后才发删除请求。
+                D420：危险动作排本区最后一位；确认框报「将清理多少」且天数取输入值。 */}
+            {canManage && (
+              <Button size="small" danger data-testid="retention-cleanup-btn" loading={cleanupBusy}
+                onClick={() => void runCleanup()}>
+                执行清理
+              </Button>
+            )}
+            {cleanupErr && <Typography.Text type="danger" className="tp-text-sm">{cleanupErr}</Typography.Text>}
+            {cleanupOut && (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="retention-cleanup">
+                已按 {cleanupOut.retention_days} 天清理：归档 {cleanupOut.archived_runs} run ·
+                删 {cleanupOut.archived_steps} 明细 / {cleanupOut.archived_artifacts} 制品 ·
+                清 {cleanupOut.archived_artifact_files} 字节文件
+                {cleanupOut.skipped_bad_ref > 0
+                  ? ` · 跳过 ${cleanupOut.skipped_bad_ref} 越界 ref` : ""}
+              </Typography.Text>
+            )}
           </div>
-        </div>
+        </SectionCard>
       </div>
       {/* D239：高级搜索 + 本页快捷筛选**同一条线**（2026-11-26 统一）：筛选在左、
           动作在右。统计条留在上方自己一张卡（它是读数，不是筛选件）。 */}
@@ -469,7 +530,7 @@ function Center() {
           { title: "排队位次", key: "pos", width: 100, render: (_, r) => (
             r.queue_position != null ? "#" + r.queue_position : "—") },
           { title: "耗时", key: "elapsed", width: 100, defaultHidden: true,
-            render: (_, r) => fmtElapsed(r.elapsed_ms) },
+            render: (_, r) => fmtDuration(r.elapsed_ms) },
           { title: "触发人", key: "by", width: 110, render: (_, r) => r.created_by_name ?? "—" },
           { title: "创建时间", key: "at", width: 150, render: (_, r) => (
             <Typography.Text type="secondary" className="tp-text-sm">
@@ -518,7 +579,7 @@ function Center() {
               <Typography.Text type="secondary">{detail.trigger}</Typography.Text>
             </Space>
             <Typography.Text>run id：{detail.id}</Typography.Text>
-            <Typography.Text>耗时：{fmtElapsed(detail.elapsed_ms)}</Typography.Text>
+            <Typography.Text>耗时：{fmtDuration(detail.elapsed_ms)}</Typography.Text>
             <Typography.Text>创建：{fmtTime(detail.created_at) ?? "—"} · 开始：{fmtTime(detail.started_at) ?? "—"} · 结束：{fmtTime(detail.finished_at) ?? "—"}</Typography.Text>
             {detail.error && <Alert type="error" showIcon message={detail.error} />}
             <Typography.Text strong>步骤状态</Typography.Text>

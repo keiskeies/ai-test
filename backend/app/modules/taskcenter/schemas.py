@@ -38,6 +38,12 @@ class TaskSummaryOut(BaseModel):
     # （混进 failed 会让规则库白配，混进 passed 会抬高通过率）。
     fake_error: int = 0
     active: int = 0
+    # D420：通过率的分母**随回执一起发**，前端不许自己拼桶求和（拼错一次就是永久的假账）。
+    # 定义与 services.task_summary 里 executed 变量同源：已执行终态条数
+    # = passed + failed + error + fake_error（口径同 MS executedCount，**不含 cancelled**）。
+    # 0 是合法读数＝「还没有已执行的终态」，此时 pass_rate 无分母；
+    # 显示层按《交互规范》§7.3 决定画 0 还是「没取到」哨兵，后端不掺假。
+    executed: int = 0
     pass_rate: float = 0
     avg_elapsed_ms: int | None = None
 

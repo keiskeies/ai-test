@@ -10,6 +10,10 @@ export type TaskSummary = {
   error: number;
   cancelled: number;
   active: number;
+  // D420：通过率分母＝后端权威 executed 变量本体（passed+failed+error+fake_error，
+  // 不含 cancelled；见 services.task_summary）。前端只读不拼：分子分母都来自回执，
+  // 0 是合法读数（无分母），缺字段才是「没取到」。
+  executed: number;
   pass_rate: number;
   avg_elapsed_ms: number | null;
 };
