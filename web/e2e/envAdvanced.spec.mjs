@@ -12,6 +12,8 @@ test("环境高级配置：认证/断言/提取/数据库/TCP 保存后落库且
   await page.goto("/#/api");
   await expect(page.getByTestId("page-api")).toBeVisible();
 
+  // 环境选择器收进了高级搜索浮层（4a54397：filtersCollapsible）——先展开浮层
+  await page.getByTestId("lt-search").click();
   await page.getByTestId("env-manage").click();
   await page.getByTestId("env-new").click();
   await page.getByTestId("env-name").fill("高级环境");

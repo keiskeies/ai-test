@@ -136,22 +136,27 @@ test("④ 回收站三件套：删除 → 恢复 → 彻底删除要逐字输名
   await page.goto(APP + "/#/adb/cases");
   const row = page.getByRole("row").filter({ hasText: "回收对象" });
   await expect(row).toBeVisible();
-  await row.getByTestId("adb-case-del").click();
+  // 行操作合并（2026-12-03 交互规范 §3）：删除收进 ⋯ 菜单，先展开菜单再点
+  // （菜单项在 body 级 portal，非行子树内 → 用 page 定位，不能套在 row 里）
+  await row.getByTestId("adb-case-row-actions-more").click();
+  await page.getByTestId("adb-case-del").click();
   await page.getByTestId("adb-case-del-ok").click();
   await expect(row).toHaveCount(0);
 
-  // 回收站视图：恢复 → 主列表回来
+  // 回收站视图：恢复 → 主列表回来（恢复在 ⋯ 菜单里）
   await page.getByTestId("module-recycled-toggle").click();
-  await expect(page.getByTestId("adb-case-restore-" + c.body.id)).toBeVisible();
+  await row.getByTestId("adb-case-row-actions-more").click();
   await page.getByTestId("adb-case-restore-" + c.body.id).click();
   await expect(page.getByTestId("adb-case-restore-" + c.body.id)).toHaveCount(0);
   await page.getByTestId("module-recycled-toggle").click(); // 退出回收站
   await expect(row).toBeVisible();
 
   // 彻底删除：名字没输对之前按钮不放行；输对后物理删、列表消失
-  await row.getByTestId("adb-case-del").click();
+  await row.getByTestId("adb-case-row-actions-more").click();
+  await page.getByTestId("adb-case-del").click();
   await page.getByTestId("adb-case-del-ok").click();
   await page.getByTestId("module-recycled-toggle").click();
+  await row.getByTestId("adb-case-row-actions-more").click();
   await page.getByTestId("adb-case-purge-" + c.body.id).click();
   const ok = page.getByTestId("adb-case-purge-ok");
   await expect(ok).toBeDisabled();

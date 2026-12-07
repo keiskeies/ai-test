@@ -51,6 +51,18 @@ export async function openPilot(page) {
   await expect(page.getByTestId("pilot-window")).toBeVisible();
 }
 
+/**
+ * 打开某个容器的「⋯」行操作菜单（2026-12-04 交互规范 §3：次要动作都收进菜单）。
+ * scope 是 RowActions 的容器 testid（如 case-row-actions / api-row-actions）：
+ * 该容器上渲染的唯一 ⋯ 触发钮 testid = `${scope}-more`（见 ui/RowActions.tsx）。
+ * 调用前确保目标行/卡已在 scope 容器内（卡片墙的 scope 是卡片子树）。
+ * 菜单项在 body 级 portal（antd Dropdown），不在容器子树里——点菜单项请用
+ * page.getByTestId(...)，不要套在 row 里查。
+ */
+export async function openRowMenu(page, scope) {
+  await page.getByTestId(scope + "-more").click();
+}
+
 /** 开窗 + 点「开始新会话」，把输入区武装出来（未武装时输入区根本不在 DOM 里）。 */
 export async function armPilot(page) {
   await openPilot(page);

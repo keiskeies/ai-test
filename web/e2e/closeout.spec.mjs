@@ -52,7 +52,9 @@ test("接口被未回收场景引用：回收被 409 拦成点名弹窗，取消
   await page.goto("/#/api");
   const row = page.getByRole("row").filter({ hasText: defName });
   await expect(row).toBeVisible();
-  await row.getByTestId("api-delete").click();
+  // 行操作合并（2026-12-03 规范 §3）：回收收进 ⋯ 菜单——先展开再点（菜单项在 body portal）
+  await row.getByTestId("api-row-actions-more").click();
+  await page.getByTestId("api-delete").click();
   // api.tsx:279-282 回收确认（Modal.confirm）；last() 防同一测试内第二次弹 confirm 后旧壳留 DOM
   const delConfirm = page.locator(".ant-modal-confirm").last();
   await expect(delConfirm).toContainText("接口放入回收站？");
@@ -83,7 +85,8 @@ test("接口被未回收场景引用：回收被 409 拦成点名弹窗，取消
   expect(check.body.status).not.toBe("recycled");
 
   // force 第二步（明细可见才给的出口，services.py:273 同源）
-  await row.getByTestId("api-delete").click();
+  await row.getByTestId("api-row-actions-more").click();
+  await page.getByTestId("api-delete").click();
   await page.locator(".ant-modal-confirm").last()
     .getByRole("button", { name: "放入回收站" }).click();
   await expect(block).toBeVisible();
@@ -122,7 +125,9 @@ test("用例被未回收场景引用：回收确认后被拦，case-scenario-blo
   await expect(caseRow).toBeVisible();
 
   // CaseList.tsx:355 Popconfirm「把这个用例放入回收站？」→ 回收
-  await drawer.getByLabel("回收" + caseName).click();
+  // 行操作合并（2026-12-03 规范 §3）：回收收进 ⋯ 菜单——先展开（菜单项在 body portal）
+  await caseRow.getByTestId("case-row-actions-more").click();
+  await page.getByTestId("case-del").click();
   await page.getByRole("button", { name: "回 收", exact: true }).click();
 
   const block = page.getByTestId("case-scenario-block"); // CaseList.tsx:67 + 438
@@ -209,7 +214,9 @@ test("用例一条断言都没有时点调试：面板同样如实标「未校�
   await page.getByTestId("api-row").filter({ hasText: defName }).click();
   const drawer = page.getByTestId("api-detail-drawer");
   await drawer.getByTestId("detail-tab-case").click();
-  await drawer.getByTestId("case-debug").click();
+  // 行操作合并（2026-12-03 规范 §3）：调试收进 ⋯ 菜单——先展开再点（菜单项在 body portal）
+  await drawer.getByTestId("case-row-actions-more").click();
+  await page.getByTestId("case-debug").click();
   // CaseList.tsx:374 用例调试面板 + DebugPanel.tsx:43-47 零结果行分支
   const panel = drawer.getByTestId("case-debug-panel");
   await expect(panel.getByTestId("debug-status")).toHaveText("200", { timeout: 20_000 });
@@ -349,7 +356,9 @@ test("UI 用例放入回收站后：回收站视图列出删除人/删除时间�
   await expect(page.getByTestId("page-ui-cases")).toBeVisible();
   const row = page.getByRole("row").filter({ hasText: caseName });
   await expect(row).toBeVisible();
-  await row.getByTestId("ui-case-del").click(); // uiCases.tsx:225
+  // 行操作合并（2026-12-03 规范 §3）：删除收进 ⋯ 菜单——先展开再点（菜单项在 body portal）
+  await row.getByTestId("ui-case-row-actions-more").click();
+  await page.getByTestId("ui-case-del").click(); // uiCases.tsx:225
   // uiCases.tsx:110-112 软删确认文案（前缀截断：句式以文件现网为准，只钉到「逐字确认名称」）
   await expect(page.locator(".ant-modal-confirm"))
     .toContainText("软删，可随时恢复；彻底删除需逐字确认名称。");
@@ -375,7 +384,9 @@ test("UI 用例放入回收站后：回收站视图列出删除人/删除时间�
   const shown = await page.getByTestId("ui-case-recycled-at").innerText(); // uiCases.tsx:189
   expect(shown).toBe(wallClock(row_.updated_at).slice(0, 16));
 
-  // 恢复 → 正常列表回来、库里 status 归 normal
+  // 恢复 → 正常列表回来、库里 status 归 normal（恢复在回收站行的 ⋯ 菜单里）
+  const recycleRow = page.getByRole("row").filter({ hasText: caseName });
+  await recycleRow.getByTestId("ui-case-row-actions-more").click();
   await page.getByTestId("ui-case-restore").click(); // uiCases.tsx:213
   await expect(page.locator(".ant-message")).toContainText("已恢复"); // uiCases.tsx:120
   await page.getByTestId("module-recycled-toggle").click(); // 退出回收站

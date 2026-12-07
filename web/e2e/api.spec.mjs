@@ -19,6 +19,8 @@ test("接口管理页：模块→环境→建接口→真调试→最近结果�
   await expect(tree.getByText("订单模块", { exact: true })).toBeVisible();
 
   // 2) 环境下拉里建环境（变量 base_url）；保存后自动选中它
+  // 环境选择器收进了高级搜索浮层（4a54397：filtersCollapsible）——先展开浮层
+  await page.getByTestId("lt-search").click();
   await page.getByTestId("env-manage").click();
   await page.getByTestId("env-new").click();
   await page.getByTestId("env-name").fill("测试环境");
@@ -96,11 +98,14 @@ test("接口管理页：模块→环境→建接口→真调试→最近结果�
   await expect(page.getByTestId("run-badge").first()).toHaveText("200", { timeout: 15_000 });
 
   // 8) 回收站往返：进去后正常列表空，恢复后徽标还在
+  // 行操作合并（2026-12-03 规范 §3）：回收/恢复收进 ⋯ 菜单（菜单项在 body portal）
+  await page.getByTestId("api-row-actions-more").first().click();
   await page.getByTestId("api-delete").first().click();
   await page.getByRole("button", { name: "放入回收站" }).click();
   await expect(page.getByTestId("api-row")).toHaveCount(0);
   await page.getByTestId("module-recycled-toggle").click();
   await expect(page.getByTestId("api-row").filter({ hasText: "查询订单" })).toBeVisible();
+  await page.getByTestId("api-row-actions-more").first().click();
   await page.getByTestId("api-restore").first().click();
   await page.getByTestId("module-recycled-toggle").click();
   await expect(page.getByTestId("api-row").filter({ hasText: "查询订单" })).toBeVisible();

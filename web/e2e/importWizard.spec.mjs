@@ -70,6 +70,8 @@ const BOOKS_DEFS = [
 async function openWizard(page) {
   await page.goto("/#/api");
   await expect(page.getByTestId("page-api")).toBeVisible();
+  // 导入/导出收进了「更多」溢出菜单（api.tsx:1206-1218）——先展开再点
+  await page.getByTestId("api-more").click();
   await page.getByTestId("api-import").click();
   // Modal 的 data-testid 落在 ant-modal-root（零尺寸包裹层，Playwright 判 hidden）——
   // 断第①步的活控件 iw-parse 可见才算向导真开

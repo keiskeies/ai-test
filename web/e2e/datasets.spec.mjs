@@ -70,19 +70,23 @@ test("数据集与用例：粘贴两行 → 绑数据 → 调试从缺变量到 
   await expect(row).toBeVisible();
 
   // 3) 还没绑数据集：${order_id} 无人供给 → 面板里摆着「缺少变量」，不是一闪而过的 toast
-  await drawer.getByTestId("case-debug").click();
+  // 行操作合并（2026-12-03 规范 §3）：调试/编辑收进 ⋯ 菜单——先展开（菜单项在 body portal）
+  await row.getByTestId("case-row-actions-more").click();
+  await page.getByTestId("case-debug").click();
   const panel = page.getByTestId("case-debug-panel");
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("order_id");
 
   // 4) 编辑用例绑数据集 → 同一行数据把变量补齐 → 200 + 2 张断言卡
-  await drawer.getByTestId("case-edit").click();
+  await row.getByTestId("case-row-actions-more").click();
+  await page.getByTestId("case-edit").click();
   await expect(page.getByTestId("case-modal")).toBeVisible();
   await page.getByTestId("case-dataset").click();
   await pickOption(page, "订单参数");
   await page.getByRole("button", { name: "保 存" }).click();
   await expect(drawer.getByTestId("case-dataset-tag")).toContainText("订单参数");
-  await drawer.getByTestId("case-debug").click();
+  await row.getByTestId("case-row-actions-more").click();
+  await page.getByTestId("case-debug").click();
   await expect(panel.getByTestId("debug-status")).toHaveText("200");
   await expect(panel.getByTestId("assertion-card")).toHaveCount(2);
   // 响应体默认折叠（一屏先看结论），展开后 PAID 来自靶场真实响应

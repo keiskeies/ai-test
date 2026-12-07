@@ -21,11 +21,14 @@ test("Pilot 试验台: fake 模型全流程事件流", async ({ page }) => {
 
   await openPilot(page);
   await expect(page.getByTestId("bench")).toBeVisible();
-
-  // 项目跟随顶栏（工作台「新建项目」已把新项目置为当前），窗口里不再有第二个项目下拉。
-  await expect(page.getByTestId("bench-project-hint")).toBeVisible();
-  await expect(page.getByTestId("bench-start")).toBeEnabled();
+  // 未武装：整块是「选择项目并点开始新会话」引导（项目说明在武装后才会出现）
+  await expect(page.getByTestId("bench")).toContainText("开始新会话");
   await page.getByTestId("bench-start").click();
+
+  // 项目跟随顶栏（工作台「新建项目」已把新项目置为当前）：武装后窗口里不再有第二个项目下拉，
+  // 底部那句「会话进行中——项目已锁定」点名项目来源。
+  await expect(page.getByTestId("bench-project-hint")).toContainText("项目已锁定");
+  await expect(page.getByTestId("bench-start")).toBeEnabled();
 
   // 会话就绪：三个选择器 + 输入区出现
   await expect(page.getByTestId("bench-mode-select")).toBeVisible();

@@ -157,7 +157,10 @@ test("② 卡片墙三态 + 排队 #2 + 强制释放（数据直种 DB/Redis，�
     // 强制释放（D16）：确认弹窗点名越权+审计；确认后 /occupation 真回到空闲
     // D159 改口后原话是「项目管理员及以上的越权动作」（门禁位也从 :update 换成 :manage）——
     // 断言跟原话走，不迁就旧串。
-    await card("10.99.0.2:5555").getByTestId("adb-device-force-release").click();
+    // 行操作合并（2026-12-03 规范 §3）：强制释放收进 ⋯ 菜单——先展开卡上菜单再点；
+    // 菜单项在 body 级 portal，用 page 定位。
+    await card("10.99.0.2:5555").getByTestId("adb-device-row-actions-more").click();
+    await page.getByTestId("adb-device-force-release").click();
     const confirm = page.locator(".ant-modal-confirm");
     await expect(confirm).toContainText("项目管理员及以上的越权动作");
     await expect(confirm).toContainText("审计");
@@ -214,7 +217,7 @@ test("③ 添加弹窗的 422 原话整段回显且弹窗不关、零脏行（D4
     .then(() => true).catch(() => false);
   if (echoed) {
     // CI 形状：422 安装指引整段回显 + 弹窗不关 + 零脏行
-    await expect((echo.textContent() ?? "").toLowerCase()).toContain("adb");
+    await expect(((await echo.textContent()) ?? "").toLowerCase()).toContain("adb");
     await expect(okBtn).toBeVisible();
     const list = await asUser(token, "get", "adb-devices?project_id=" + projectId);
     expect(list.body.items).toHaveLength(0);
