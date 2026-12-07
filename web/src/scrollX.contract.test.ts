@@ -62,31 +62,18 @@ describe("表宽现算门：scroll.x 不许是写死的数字", () => {
     expect(all.length, `只扫到 ${all.length} 处 scroll={{ x: }}：扫描面失效`).toBeGreaterThanOrEqual(4);
   });
 
-  /** 还欠的写死表宽（口径：见文件头注）。2026-12-07 立门时的实测分母＝1：
-   *  `pages/runs.tsx` 的 `x: 980`——D424 主刀，立门时它还在飞，不能把已知在飞的
-   *  一处写成永久豁免，也不能提交一条红门（红门＝教人忽略红）。棘轮两腿的口径
-   *  逐字同 emptyStateActions.contract.test.ts 的 NO_PRIMARY_BASELINE。
-   *  钉的是「文件 + 那个数字」而不是行号：行号会随邻居改动漂移，漂了就把红误读成
-   *  「别人动了我的锚」；也不只数个数——只数个数允许「把 runs 的 980 换成别页的
-   *  一个写死数」这种左右腾挪照样绿。 */
-  const DEAD_SCROLLX_ALLOWED = ["pages/runs.tsx=980"];
+  /** 欠债表已清空（2026-12-08）：立门时唯一在飞的 `pages/runs.tsx` `x: 980` 由 D424①
+   *  改成现算（现值 `columnsScrollX(shownCols, 0, 0)`），于是上界腿直接判「一处都不许有」，
+   *  不再需要棘轮表。口径沿革留在这里，别把它当成「本来就这么严」：
+   *  emptyStateActions.contract.test.ts 那类还没还清的债仍用两腿棘轮。 */
   const deadSites = (): string[] =>
     all.filter((s) => isLiteralNumber(s.value)).map((s) => `${s.file}=${s.value}`);
 
-  it("写死的表宽只能是在飞的那几处（棘轮上界，不许新增）", () => {
-    const extra = deadSites().filter((d) => !DEAD_SCROLLX_ALLOWED.includes(d));
-    expect(extra,
-      "写死表宽藏列后不会缩（见文件头注）。新出现的欠债：" + extra.join("；"))
+  it("没有任何写死的表宽（还清后升级成判全部，见上方注释）", () => {
+    expect(deadSites(),
+      "写死表宽藏列后不会缩（见文件头注）。修法：columnsScrollX(过 applyColumnPrefs 的列, 勾选列宽, 弹性列下限)。违规："
+      + deadSites().join("；"))
       .toEqual([]);
-  });
-
-  // 下界腿让欠债不会静默还清：还完必须显式改这张表，这条门的措辞才能从「别变多」
-  // 升级成「一律不许有」——否则门会停在 1 上，把「还剩一处」当成合规状态。
-  it("写死的表宽没有预期那么多（棘轮下界：还完债就清空 DEAD_SCROLLX_ALLOWED）", () => {
-    expect(deadSites().length,
-      `写死表宽已少于登记（实测 ${deadSites().join("；") || "0 处"}）`
-      + "——把 DEAD_SCROLLX_ALLOWED 改成实测值；清空后请把上界腿改成 toEqual([]) 判全部")
-      .toBeGreaterThanOrEqual(DEAD_SCROLLX_ALLOWED.length);
   });
 
   // 阳性对照：同一个谓词必须能抓出植入的违规形状。没有它，「0 违规」只是对尺子的信仰。
