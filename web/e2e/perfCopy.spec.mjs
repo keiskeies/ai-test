@@ -62,11 +62,12 @@ async function resultColIndex(page) {
   throw new Error("表头里没有「最近结果」列：列名改了要同步改这里");
 }
 
-/** 打开某个用例的复制弹窗；返回源行 + 弹窗控件。 */
+/** 打开某个用例的复制弹窗；返回源行 + 弹窗控件。复制收在行 ⋯ 菜单里（RowActions），先开菜单。 */
 async function openCopyModal(page, name, caseId) {
   const row = page.getByRole("row").filter({ hasText: name });
   await expect(row).toBeVisible();
-  await row.getByTestId("perf-copy-" + caseId).click();
+  await row.getByTestId("perf-row-actions-more").click();
+  await page.getByTestId("perf-copy-" + caseId).click();
   await expect(page.getByTestId("perf-copy-source")).toBeVisible();
   return row;
 }
