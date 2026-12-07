@@ -19,12 +19,62 @@ import { perfApi } from "../api/performance";
 import type { PerfRun } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 const STATUS: Record<string, { color: string; label: string }> = {
   passed: { color: "success", label: "通过" },
   failed: { color: "error", label: "失败" },
   error: { color: "warning", label: "错误" },
 };
+
+/**
+ * D426 首屏可见列拆分（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
+ *
+ * 默认可见 6 列 = 用例 / 结果 / RPS / 错误率 / P95 / 执行时间，加勾选列与操作列正好 8。
+ * 依据是这一页的主用途——**triage 与两份报告对比**：
+ * - 用例 + 结果：先定位"哪条用例、过没过"，任何列表的入口两列；
+ * - RPS / 错误率 / P95：压测 triage 三件套——吞吐够不够、错没错、尾延迟胖不胖，
+ *   三个数字就能判断要不要打开详情；
+ * - 执行时间：同一条用例会反复压，"哪一轮"是对比场景的第一排序维度。
+ * 收起的 7 列（总请求/成功/失败/错误/平均耗时/并发/实际耗时）都是**同一信号的分解或
+ * 派生**：成功+失败+错误 ≈ 总请求，错误率已浓缩失败/错误，平均耗时被 P95 覆盖，
+ * 并发与实际耗时是执行参数而非结果判据——细节在详情页与 CSV（导出列一根没动）都在。
+ *
+ * 列设置入口走 ColumnSettingsPopover（从 ListToolbar 抽出的同一份实现），**不接整条
+ * ListToolbar**：本页筛选是客户端关键词，后端 filter_registry 没登记 perf 的 view_type
+ * （backend/app/shared/filter_registry.py 全量注册表核对过），接三件套会拖出一颗点开
+ * 没有字段的「高级搜索」= 假门。列设置不依赖后端 meta，单独可拆——见该组件注释头。
+ */
+const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
+  { key: "case_name", label: "用例" },
+  { key: "status", label: "结果" },
+  { key: "total_requests", label: "总请求", defaultHidden: true },
+  { key: "success", label: "成功", defaultHidden: true },
+  { key: "failed", label: "失败", defaultHidden: true },
+  { key: "error", label: "错误", defaultHidden: true },
+  { key: "rps", label: "RPS" },
+  { key: "error_rate", label: "错误率" },
+  { key: "avg_ms", label: "平均耗时", defaultHidden: true },
+  { key: "p95_ms", label: "P95" },
+  { key: "concurrency", label: "并发", defaultHidden: true },
+  { key: "actual_seconds", label: "实际耗时", defaultHidden: true },
+  { key: "created_at", label: "执行时间" },
+];
+const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
+
+/** 勾选列宽 32：沿用 api.tsx 的 API_SELECT_WIDTH 实测口径（16 内边距 ×2，
+ *  16 复选框本体装得下，无数字推导就是拍脑袋）。 */
+const PERF_SELECT_WIDTH = 32;
+/** 柔性列（用例名）地板 220：沿用 api.tsx 对同类"名称/链接"单元格已实测过的
+ *  API_NAME_FLOOR = 220（正文 13px 下常见用例名 + 16 内边距，两处同型内容同一把尺）。
+ *  scroll.x = 定宽合计 + 32 + 220：默认可见定宽列 90+90+90+90+160+96 = 616，
+ *  616 + 32 + 220 = 868 ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）
+ *  ⇒ 横向溢出 0；窄屏（<1440）再收错误率与执行时间两列，定宽合计 366，
+ *  366 + 32 + 220 = 618，同样不溢出。用例列吃掉 1182−648=534（1285 视口 379），
+ *  均高于地板，不会被挤出竖排。 */
+const PERF_NAME_FLOOR = 220;
 
 function csvCell(v: unknown): string {
   const s = String(v ?? "");
@@ -97,6 +147,10 @@ function ReportsWorkbench() {
   const [selected, setSelected] = useState<string[]>([]);
   const [compareIds, setCompareIds] = useState<string[] | null>(null);
 
+  // 列偏好与窄屏判定：必须挂在 !canRead 提前 return 之前（hooks 次序不能分支）。
+  const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);
+  const narrowCols = useNarrowColumns();
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true); setFailed(false);
     try {
@@ -148,23 +202,34 @@ function ReportsWorkbench() {
     });
   }
 
-  const columns: ColumnsType<PerfRun> = [
-    { title: "用例", dataIndex: "case_name", key: "case_name", width: 200,
+  // defaultHidden 必须同时写在 COL_CHOICES 与列定义上（caseReviews.tsx:37 的教训）：
+  // 面板按 choices 算勾选项，applyColumnPrefs 按列上的 defaultHidden 过滤，两处漏一处
+  // 就是"面板说隐藏、表格里还在"。每列显式 key 是 applyColumnPrefs 的过滤键。
+  const cols: Array<ColumnsType<PerfRun>[number] & { defaultHidden?: boolean }> = [
+    // 用例列不定宽：整表唯一的柔性列，吃掉容器剩余宽度（scroll.x 的地板见 PERF_NAME_FLOOR）。
+    // 写死 200 会让富余宽度无处可去、尾部留白条——同 runs/AuditTab 的"一根柔性列"口径。
+    { title: "用例", dataIndex: "case_name", key: "case_name",
       render: (v: string, r) => <Button type="link" style={{ padding: 0 }}
         onClick={() => nav("/performance-reports/" + r.id)}>{v}</Button> },
-    { title: "结果", dataIndex: "status", width: 90,
+    { title: "结果", dataIndex: "status", key: "status", width: 90,
       render: (v: string) => <Tag color={STATUS[v]?.color ?? "default"}>{STATUS[v]?.label ?? v}</Tag> },
-    { title: "总请求", dataIndex: "total_requests", width: 90 },
-    { title: "成功", dataIndex: "success", width: 80 },
-    { title: "失败", dataIndex: "failed", width: 80 },
-    { title: "错误", dataIndex: "error", width: 80 },
-    { title: "RPS", dataIndex: "rps", width: 90, render: (v: number) => v.toFixed(1) },
-    { title: "错误率", dataIndex: "error_rate", width: 90, render: (v: number) => (v * 100).toFixed(2) + "%" },
-    { title: "平均耗时", dataIndex: "avg_ms", width: 100, render: (v: number) => v.toFixed(1) + " ms" },
-    { title: "P95", dataIndex: "p95_ms", width: 90, render: (v: number) => v.toFixed(1) + " ms" },
-    { title: "并发", dataIndex: "concurrency", width: 70 },
-    { title: "实际耗时", dataIndex: "actual_seconds", width: 90, render: (v: number) => v.toFixed(1) + " s" },
-    { title: "执行时间", dataIndex: "created_at", width: 160, render: (v: string | null) => fmtTime(v) || "—" },
+    { title: "总请求", dataIndex: "total_requests", key: "total_requests", width: 90, defaultHidden: true },
+    { title: "成功", dataIndex: "success", key: "success", width: 80, defaultHidden: true },
+    { title: "失败", dataIndex: "failed", key: "failed", width: 80, defaultHidden: true },
+    { title: "错误", dataIndex: "error", key: "error", width: 80, defaultHidden: true },
+    { title: "RPS", dataIndex: "rps", key: "rps", width: 90, render: (v: number) => v.toFixed(1) },
+    // 窄屏（<1440）在默认收起之外再让位两列：错误率（对失败/错误的派生浓缩，
+    // 详情必查）与执行时间（最宽的一根，160，让位收益最大）→ 首屏 6 列。
+    ...(narrowCols ? [] : [{ title: "错误率", dataIndex: "error_rate", key: "error_rate", width: 90,
+      render: (v: number) => (v * 100).toFixed(2) + "%" }]),
+    { title: "平均耗时", dataIndex: "avg_ms", key: "avg_ms", width: 100, defaultHidden: true,
+      render: (v: number) => v.toFixed(1) + " ms" },
+    { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, render: (v: number) => v.toFixed(1) + " ms" },
+    { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 70, defaultHidden: true },
+    { title: "实际耗时", dataIndex: "actual_seconds", key: "actual_seconds", width: 90, defaultHidden: true,
+      render: (v: number) => v.toFixed(1) + " s" },
+    ...(narrowCols ? [] : [{ title: "执行时间", dataIndex: "created_at", key: "created_at", width: 160,
+      render: (v: string | null) => fmtTime(v) || "—" }]),
     // 行操作（规范 §3.1）：详情 + ⋯ 两个点击目标；删除是不可逆项，收进菜单置底。
     // 没有 delete 位时这一行只剩「详情」一个动作——单动作不套 ⋯（§3.1 只在 ≥2 动作时合并）。
     { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
@@ -180,6 +245,7 @@ function ReportsWorkbench() {
       )
     ) },
   ];
+  const shownCols = applyColumnPrefs(cols, colPref);
 
   if (!canRead) {
     return <PermEmpty error={new ApiErr("insufficient_permission", "缺少权限：performance:report:read", 403,
@@ -195,6 +261,10 @@ function ReportsWorkbench() {
               勾选驱动的「对比」不住工具栏——搬进下方批量条，宽度不随勾选抖动。 */}
           <FilterBar actions={(
             <>
+              {/* 列设置（D426）：与 ListToolbar 共用同一实现（ColumnSettingsPopover），
+                  不 fork；放动作区最左——它改的是表形态，不是页面动作。 */}
+              <ColumnSettingsPopover allColumns={PERF_REPORT_COL_CHOICES} pref={colPref}
+                onChange={setColPref} />
               <Tooltip title="按当前筛选导出 CSV">
                 <Button icon={<DownloadOutlined />} aria-label="导出 CSV" disabled={!filtered.length}
                   onClick={exportCsv} />
@@ -226,7 +296,9 @@ function ReportsWorkbench() {
           )}
         </>
       )}>
-        <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={filtered} columns={columns}
+        <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={filtered} columns={shownCols}
+          // 定宽列合计 + 勾选列 32 + 柔性列地板 220：推导逐字写在 PERF_NAME_FLOOR 注释里。
+          scroll={{ x: columnsScrollX(shownCols, PERF_SELECT_WIDTH, PERF_NAME_FLOOR) }}
           rowSelection={{ selectedRowKeys: selected,
             onChange: (keys) => setSelected(keys.map(String)),
             getCheckboxProps: (r) => ({ disabled: selected.length >= 2 && !selected.includes(r.id) }),

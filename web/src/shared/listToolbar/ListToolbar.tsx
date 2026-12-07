@@ -267,6 +267,113 @@ export interface ListToolbarProps {
   compact?: boolean;
 }
 
+/**
+ * D426：列设置浮层从 ListToolbar 本体抽出成导出组件——**实现仍只有一份**，
+ * ListToolbar 自己消费的也就是这一个（同文件抽出，不复制不另起）。
+ *
+ * 为什么要单独露：三件套里「高级搜索/视图」的前提是后端登记了该页的 filter_meta，
+ * 而**列设置不需要后端**——它只吃页面自带的 ColumnChoice 清单与受控偏好。
+ * `/performance-reports` 正是这种页：筛选是客户端关键词，后端没有登记它的 view_type
+ * （backend 全仓 grep `view_type=` 无 perf 条目），接整条 ListToolbar 会拖出一颗
+ * 没有字段的「高级搜索」钮 = 假门（AGENTS.md §13 纪律 1 / 本文件头裁定②）。
+ * 假门禁令拦的是"点了必报错的按钮"，不该连坐纯显示偏好，所以这一颗单独可拆。
+ *
+ * testid（lt-cols / lt-col-panel / lt-colrow-*）随组件走：所有吃它的页面同一把尺，
+ * 既有 e2e 与页面测试（runs.d425 的 toggleColumn）零改动继续成立。
+ */
+export function ColumnSettingsPopover(props: {
+  allColumns: ColumnChoice[];
+  pref: ColumnPref | null;
+  onChange: (next: ColumnPref | null) => void;
+}) {
+  const { allColumns, pref, onChange } = props;
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover trigger="click" open={open} onOpenChange={setOpen} title="列设置"
+      content={(
+        <div style={{ width: 232 }} data-testid="lt-col-panel">
+          {(() => {
+            const all = allColumns;
+            const checkedSet = new Set(checkedKeys(all, pref ?? null));
+            const baseOrder = pref?.order ?? all.map((c) => c.key);
+            const order = [
+              ...baseOrder.filter((k) => all.some((c) => c.key === k)),
+              ...all.map((c) => c.key).filter((k) => !baseOrder.includes(k)),
+            ];
+            const byKey = new Map(all.map((c) => [c.key, c]));
+            const pinLeft = new Set(pref?.pinned?.left ?? []);
+            const pinRight = new Set(pref?.pinned?.right ?? []);
+            const commit = (keys: Set<string>, nextOrder: string[], nextPinned = pref?.pinned) => {
+              onChange({
+                ...hiddenFromChecked(all, Array.from(keys)),
+                order: nextOrder,
+                pinned: nextPinned,
+              });
+            };
+            /** 固定循环：不钉 → 左 → 右 → 不钉。 */
+            const pinCycle = (key: string) => {
+              const left = new Set(pinLeft);
+              const right = new Set(pinRight);
+              if (left.has(key)) { left.delete(key); right.add(key); }
+              else if (right.has(key)) { right.delete(key); }
+              else { left.add(key); }
+              commit(checkedSet, order, { left: Array.from(left), right: Array.from(right) });
+            };
+            const toggle = (key: string, on: boolean) => {
+              const next = new Set(checkedSet);
+              if (on) next.add(key); else next.delete(key);
+              commit(next, order);
+            };
+            const move = (key: string, dir: -1 | 1) => {
+              const i = order.indexOf(key);
+              const j = i + dir;
+              if (i < 0 || j < 0 || j >= order.length) return;
+              const next = order.slice();
+              [next[i], next[j]] = [next[j], next[i]];
+              commit(checkedSet, next);
+            };
+            return (
+              <div className="tp-colrows">
+                {order.map((k, idx) => {
+                  const c = byKey.get(k);
+                  if (!c) return null;
+                  return (
+                    <div className="tp-colrow" key={k} data-testid={"lt-colrow-" + k}>
+                      <Checkbox checked={checkedSet.has(k)} onChange={(e) => toggle(k, e.target.checked)}>
+                        {c.label}
+                      </Checkbox>
+                      <span className="tp-colrow-move">
+                        <Button type="text" size="small"
+                          aria-label={`固定 ${c.label}（当前：${pinLeft.has(k) ? "左" : pinRight.has(k) ? "右" : "未固定"}）`}
+                          data-testid={"lt-col-pin-" + k}
+                          icon={<Pin size={12} style={pinLeft.has(k) || pinRight.has(k) ? undefined : { opacity: 0.35 }} />}
+                          onClick={() => pinCycle(k)} />
+                        <Button type="text" size="small" aria-label={`上移 ${c.label}`} disabled={idx === 0}
+                          data-testid={"lt-col-up-" + k} icon={<ArrowUpOutlined size={12} />}
+                          onClick={() => move(k, -1)} />
+                        <Button type="text" size="small" aria-label={`下移 ${c.label}`} disabled={idx === order.length - 1}
+                          data-testid={"lt-col-down-" + k} icon={<ArrowDownOutlined size={12} />}
+                          onClick={() => move(k, 1)} />
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          <Divider style={{ margin: "8px 0" }} />
+          {/* 只回报「恢复默认」，删键由 useColumnPrefs 做：受控组件不碰 localStorage，
+              否则落盘逻辑两处各一份，早晚分叉（写盘与写 state 只中一个就是假设置）。 */}
+          <Button size="small" data-testid="lt-col-reset"
+            onClick={() => onChange(null)}>恢复默认</Button>
+        </div>
+      )}>
+      <Tooltip title="列设置"><Button icon={<SettingOutlined />} aria-label="列设置"
+        data-testid="lt-cols" /></Tooltip>
+    </Popover>
+  );
+}
+
 export function ListToolbar(props: ListToolbarProps) {
   const { projectId, viewType, filter, onFilterChange, allColumns, valueOptions,
     filters, extra, canSaveView, canDeleteView, columnPref, onColumnPrefChange, compact,
@@ -276,7 +383,6 @@ export function ListToolbar(props: ListToolbarProps) {
   const views = useSavedViews(projectId, viewType);
 
   const [searchOpen, setSearchOpen] = useState(false);
-  const [colOpen, setColOpen] = useState(false);
   const [draft, setDraft] = useState<FilterDoc>(filter);
   const [naming, setNaming] = useState(false);
   const [viewName, setViewName] = useState("");
@@ -551,89 +657,11 @@ export function ListToolbar(props: ListToolbarProps) {
         </Tooltip>
       )}
 
-      {(allColumns?.length ?? 0) > 0 && (
-        <Popover trigger="click" open={colOpen} onOpenChange={setColOpen} title="列设置"
-          content={(
-            <div style={{ width: 232 }} data-testid="lt-col-panel">
-              {(() => {
-                const all = allColumns ?? [];
-                const checkedSet = new Set(checkedKeys(all, columnPref ?? null));
-                const baseOrder = columnPref?.order ?? all.map((c) => c.key);
-                const order = [
-                  ...baseOrder.filter((k) => all.some((c) => c.key === k)),
-                  ...all.map((c) => c.key).filter((k) => !baseOrder.includes(k)),
-                ];
-                const byKey = new Map(all.map((c) => [c.key, c]));
-                const pinLeft = new Set(columnPref?.pinned?.left ?? []);
-                const pinRight = new Set(columnPref?.pinned?.right ?? []);
-                const commit = (keys: Set<string>, nextOrder: string[], nextPinned = columnPref?.pinned) => {
-                  onColumnPrefChange?.({
-                    ...hiddenFromChecked(all, Array.from(keys)),
-                    order: nextOrder,
-                    pinned: nextPinned,
-                  });
-                };
-                /** 固定循环：不钉 → 左 → 右 → 不钉。 */
-                const pinCycle = (key: string) => {
-                  const left = new Set(pinLeft);
-                  const right = new Set(pinRight);
-                  if (left.has(key)) { left.delete(key); right.add(key); }
-                  else if (right.has(key)) { right.delete(key); }
-                  else { left.add(key); }
-                  commit(checkedSet, order, { left: Array.from(left), right: Array.from(right) });
-                };
-                const toggle = (key: string, on: boolean) => {
-                  const next = new Set(checkedSet);
-                  if (on) next.add(key); else next.delete(key);
-                  commit(next, order);
-                };
-                const move = (key: string, dir: -1 | 1) => {
-                  const i = order.indexOf(key);
-                  const j = i + dir;
-                  if (i < 0 || j < 0 || j >= order.length) return;
-                  const next = order.slice();
-                  [next[i], next[j]] = [next[j], next[i]];
-                  commit(checkedSet, next);
-                };
-                return (
-                  <div className="tp-colrows">
-                    {order.map((k, idx) => {
-                      const c = byKey.get(k);
-                      if (!c) return null;
-                      return (
-                        <div className="tp-colrow" key={k} data-testid={"lt-colrow-" + k}>
-                          <Checkbox checked={checkedSet.has(k)} onChange={(e) => toggle(k, e.target.checked)}>
-                            {c.label}
-                          </Checkbox>
-                          <span className="tp-colrow-move">
-                            <Button type="text" size="small"
-                              aria-label={`固定 ${c.label}（当前：${pinLeft.has(k) ? "左" : pinRight.has(k) ? "右" : "未固定"}）`}
-                              data-testid={"lt-col-pin-" + k}
-                              icon={<Pin size={12} style={pinLeft.has(k) || pinRight.has(k) ? undefined : { opacity: 0.35 }} />}
-                              onClick={() => pinCycle(k)} />
-                            <Button type="text" size="small" aria-label={`上移 ${c.label}`} disabled={idx === 0}
-                              data-testid={"lt-col-up-" + k} icon={<ArrowUpOutlined size={12} />}
-                              onClick={() => move(k, -1)} />
-                            <Button type="text" size="small" aria-label={`下移 ${c.label}`} disabled={idx === order.length - 1}
-                              data-testid={"lt-col-down-" + k} icon={<ArrowDownOutlined size={12} />}
-                              onClick={() => move(k, 1)} />
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-              <Divider style={{ margin: "8px 0" }} />
-              {/* 只回报「恢复默认」，删键由 useColumnPrefs 做：受控组件不碰 localStorage，
-                  否则落盘逻辑两处各一份，早晚分叉（写盘与写 state 只中一个就是假设置）。 */}
-              <Button size="small" data-testid="lt-col-reset"
-                onClick={() => onColumnPrefChange?.(null)}>恢复默认</Button>
-            </div>
-          )}>
-          <Tooltip title="列设置"><Button icon={<SettingOutlined />} aria-label="列设置"
-            data-testid="lt-cols" /></Tooltip>
-        </Popover>
+      {/* D426：浮层本体抽到同文件的 ColumnSettingsPopover（列设置不依赖后端 meta，
+          纯显示偏好的页面可单独吃它）——这里仍由 ListToolbar 消费，实现只有一份。 */}
+      {(allColumns && allColumns.length > 0) && (
+        <ColumnSettingsPopover allColumns={allColumns} pref={columnPref ?? null}
+          onChange={(next) => onColumnPrefChange?.(next)} />
       )}
 
       {/* 左右分区：筛选件在左（跟着三件套一条线扫下来），动作在右（主按钮恒最右）。
