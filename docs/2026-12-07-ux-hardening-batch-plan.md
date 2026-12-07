@@ -321,6 +321,78 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 4. **棘轮 42 → 46**：新增 4 站是门第一次看见的合法无把手（`PilotPanel`×2、`publicCases` 加载占位、
    `AuditTab` 普查句），逐站理由写在**站点源码注释**里，不搬进测试文件。
 
+### D428 e2e 前端车道从 5173 搬家（批尾收口时被迫立项）
+
+**触发**：本批要跑 ⑦，而 §4.5 第 3 条的前置「5173 没有 dev」在盘上实测不成立——5173 被
+**别的工具**的 `vite dev`（PID 52516，命令行逐字 `vite.js --host 127.0.0.1 --port 5173 --strictPort`）
+占着。AGENTS.md §4 规定杀不是自己起的进程要先取得业主同意，所以⑦不能照原口径跑。
+
+**为什么这不是环境问题而是设计缺陷**：`reuseExistingServer: true` + 共享端口这两个设定叠起来，
+让「⑦ 到底测了这份 dist，还是测了别人 dev 现编译的磁盘代码」在物理上不可判定。查 Playwright
+文档确认过：顶层 `webServer` 的启动**排在 `globalSetup` 之前**，且 `reuseExistingServer: true`
+只看「这个 url 有没有人应答」。⇒ 想靠 globalSetup 拦 stale 是拦不住的（它跑起来时那个复用的
+dev 已经在服务了）。**修法只能是让 e2e 不复用任何东西**，不是加一道更晚的检查。
+
+裁定：
+
+1. **端口 5321**，出处与排除过程写进 `web/e2e/frontLane.mjs` 文件头（5173 被 AGENTS §2 钉给
+   唯一的 dev；5175/8320/8322 已各有主；5321 与 e2e 后端 8321 成对可读，且 netstat 实测空闲）。
+   允许 `TP_E2E_FRONT_PORT` 覆盖，覆盖值非 1..65535 的整数就**抛错**而不是静默回落——静默回落
+   会把 CI 配错变成「测了另一个端口」。
+2. **单一真相源**：16 个 spec 里 53 处 `http://127.0.0.1:5173` 出现次数改读 `APP`
+   ——其中 **9 个文件原本各自写着 `const APP = "http://127.0.0.1:5173";`**（局部常量，名字已经
+   叫 APP 了，只是没人收口），它们的声明行被 import 顶掉，所以新增行里 `APP` 只多 44 处；
+   `playwright.config.ts` 的 `FRONT` 也读同一个模块。此前出口分散在 17 个文件，改端口要改 17 处，
+   这正是「各自起一套」的老形状。
+3. 前端 preview 的 `reuseExistingServer` 改 **false**：端口被占＝上一轮没清场，响亮失败比
+   静默复用便宜。另在 `globalSetup` 补一道 dist mtime 门（构建输入比 `dist/index.html` 新就中止）。
+   这道门是**次级**的：`pnpm e2e` 自带 build，它只兜「手敲 `npx playwright test` 吃旧 dist」这条
+   本批脚本正在走的路。口径＝扩展名白名单（进 bundle 的才算输入），`*.test.*` 不算——
+   改单测不该拦住 e2e。
+4. **不新增「仓库里不许出现 5173」的守卫**：凭据扫描的阳性对照表里本来就存着一行 5173 字面量，
+   那种门会恒假。
+
+代价与残留：本卡只搬前端车道，8321/9999 仍 `reuseExistingServer: true`（后端复用是好事，
+它没有「吃快照」问题）；`web/e2e/globalSetup.mjs` 的 mtime 门只保证「构建后没人动过输入」，
+不保证「这份构建对应某个 commit」——后者仍是调用方 build 步骤的职责。
+
+### D429 ③ 的覆盖分母从手工名单改成自动判（批尾收口自查查出）
+
+触发：收口 §4.3 时逐条核对自己写的规范，撞上那条常驻要求——「**每批做完把自己那一站的空态
+testid 加进 `CTA_SITES`**」。查盘结果：本批在 `web/src` 新增了 **26 个** `*-empty` 把手
+testid（`git diff` 实测：adb-case / api / case / defect / ds / env-group / fc / file-upload /
+mcp-add / member-add / mock-rule / mock-service / notify-channel-create / org-create /
+org-group-create / perf / plan-link-create / plan-report-generate / plans-create / review /
+runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` 里只有 2 条。
+**没有任何门判「加没加」**——这条纪律的执行方式就是「下一个人记得」，而这正是本文件 §2 开头
+反复在治的那个形状。
+
+为什么不只是「把 26 条补进去」：补完之后下一批照样会漏，而且**没人能发现**（漏了不红）。
+手工名单当分母必然随批次落后，落后了不响——恒真空的 ③ 比没有 ③ 更贵，因为它印「判定全通过」。
+
+裁定（从产品设计/可维护性角度自行定的）：
+
+1. **覆盖分母改成自动取**：新增纯函数 `primaryRule(tag, empties)`，对**本轮真的画出、且带可见
+   按钮**的空态一律要求 primary（`ui/EmptyState` 的渲染契约：动作区仅在
+   `primary || secondary || children` 非空时才出现，故「有可见按钮 ⇒ 有动作区」成立）。
+   逐页自动跑 ⇒ 分母只取决于代码真实画出了什么，不取决于有没有人记得登记。本轮实盘分母＝
+   **68 个**（34 页 × 2 视口 × 2 主题里真画出带按钮的空态），0 违规。
+2. **「零可见按钮」明确不归本判据**：那是 `emptyStateActions` 棘轮的职责（基线 46，逐站有理由）。
+   两处都判会造出两套会分叉的口径——同一个空态静态门说「正当无把手」、浏览器说「缺陷」。
+3. `CTA_SITES` **保留但换职责**：只管「该画没画」。空态压根没渲染时 blanket 判据静默跳过
+   （无对象可判），只有点名式 `mustNotPaint` 能发现「把手按下去没长出来」。这两件事不同源，
+   合并成一条就会有一件被漏掉。名单前置自证（两站列表必须为空）原样保留。
+4. **三条纯函数尺子自证**（植入即测、不等浏览器，任一没红就抛）：
+   「无 primary 必须报」「有 primary 不许报」「零按钮不许报」。第二条防的是判据过严把最好的
+   写法（有把手＋一句口径附注）判成缺陷；第三条防的是把棘轮的活抢过来。
+5. **分母自己也要打印**：`primaryJudged === 0` 落成恒真提示。分母是 0 和全绿是两回事
+   （本文件 §4.3 自己写的口径，现在轮到这条判据兑现它）。
+
+变异自证（两次，都不靠 `git checkout --`：改动前先 `cp` 到自己名下的 `.tmp` 备份，改完用备份覆盖）：
+① `!e.primary` → `e.primary === undefined` ⇒ 对照 1 当场抛「该报…实得 false」；
+② 删掉 `visibleButtons > 0` 前置 ⇒ 对照 3 当场抛「不该报：零可见按钮…实得 true」。
+两次都**死在浏览器启动之前**（脚本 rc=1，没有任何页面被打开），这正是把尺子自证做成纯函数的收益。
+
 ## 3. 每卡 DoD
 
 沿用 `2026-12-05-multiprotocol-rollout-plan.md` §6 的严格度，本批统一要求：
@@ -344,21 +416,25 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
    浮窗入屏、工作台无孤行、元素库表达式列可读、空表 0 横滚、空态有主按钮。
    **这是规范 §13 A1–A12 的正式复验，不能只靠测试绿。**
    **落盘为可重跑的工具：`web/scripts/ux-geom-sweep.mjs`**（本批收口时从 `.tmp/` 提进版本库，
-   读数落 `.tmp/ux-geom-sweep/measures.json` 供复核）。它自带三条阳性对照，
+   读数落 `.tmp/ux-geom-sweep/measures.json` 供复核）。它自带三条**浏览器内**阳性对照，另有
+   三条**纯函数**尺子自证（D429 补，植入即测、不等浏览器），
    并把「本轮没跑到的判定」当**恒真提示**单独打印（分母缺失与全绿是两回事）。
    **每批做完把自己那一站的空态 testid 加进 `CTA_SITES`**——不加，③ 对新一批就是恒真空。
+   （**D429 已作废这条**：③ 的覆盖分母改成自动取「本轮真的画出且带可见按钮的空态」，
+   见 §D429；`CTA_SITES` 只保留「该画没画」那一半。）
    **补一页：系统设置 → 审计日志**（本批把它的 `scroll.x` 从写死 860 改成现算，
    且它没有勾选列、有一列无宽）——jsdom 无排版引擎，改动的真实效果只在浏览器里可判：
    默认列下横向溢出应为 0，藏掉「操作人」后表宽必须跟着缩（不缩＝改错了地方）。
 4. 台账纯追加一节（`§210.63`）：前缀行数与 md5 先抓后证，只追加不改写历史。
    **锚已抓（2026-12-07 16:22Z 实测）**：`wc -l` = 23206 行，
    `head -23206 … | md5sum` = `b619af78754ae99914de4147143ad45d`；追加后必须仍以此前缀摘要为前缀。
-5. 迁移链头推进到 `0092`，5 处 pin 已同步。**盘上实测：`ls backend/migrations/versions/*.py` = 92 项**
-   （含 `__init__.py`，真迁移 91 个），链头 `0091_adb_transport.py`，`parents["0091"] == "0090"`。
-   要同步的不止 5 个文件而是 6 个共 14 行断言（`grep -rn '"0091"' backend/tests` 逐条），
-   其中 `test_d410_connect_plan.py` 最重：除 `parents`/`heads` 外还有 `:928` 的**回溯walk起点**
-   `seen, cur = set(), "0091"` 与 `:944` 的 `'"0091": []' in src`（EXPECT 表必须补 `"0092": [...]` 一行）——
-   漏掉这两处会得到「链头绿、链路红」的半修即绿。
+   **✅ 已兑现（2026-12-08）**：`head -23206` 复算仍是 `b619af78…`，
+   `grep -c '^### 210\.63 '` = 1，全文件 U+FFFD = 0、行尾全 CRLF（字节级判，不信 `grep \r`）。
+5. 迁移链头推进到 `0092`。**✅ 已兑现（2026-12-08，逐条核过工作区）**：`0092_failure_kind.py` 在盘，
+   6 个 model 测试的 `heads == {"0092"}` + `parents["0092"] == "0091"` 全同步；本条原本警告的
+   「链头绿、链路红」半修没发生——`test_d410_connect_plan.py:928` 的回溯起点已是 `"0092"`、
+   `:944` 的 EXPECT 断言已是 `'"0092": []'`，`check_migration_down.py` 的表也认得链尾。
+   （开工前盘上实测是链头 `0091` / 92 项目录，那两句是**当时的现状**，不是目标值，别照抄。）
 6. **接线的收口断言（防孤儿能力，逐条 grep 才算数）**：批尾在工作区跑
    `grep -rn "failure-distribution\|flaky\|buildRunPilotDraft\|askPilotAboutRun" web/src --include=*.tsx --include=*.ts | grep -v "\.test\."`
    ——四者都必须有**生产代码**命中（不是只有词表/纯函数自己）。D422 那一刀就是栽在
@@ -406,8 +482,11 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
    （留档 `.tmp/g1_full_2026_12_06_d415_TAINTED_manual-db-drop.log`）。
 2. 两枚脚本一律 `unset TP_DB_URL TP_REDIS_URL TP_E2E_DB_URL TP_E2E_REDIS_URL TP_BACKEND TP_TEST_SCHEMA`
    ——继承到这些 env 会把测试打到 dev 库/错 Redis（queued-stall 陷阱）；退出码一律不经管道。
-3. ⑦ 要求 **5173 没有 dev**（playwright webServer 自起 `vite preview` 吃 `dist/`），
-   且 `dist` 必须来自 `pnpm build:e2e`（`probe.html` 夹具只在 e2e mode 进构建入口）。
+3. ~~⑦ 要求 **5173 没有 dev**~~ —— **D428 作废这条**：e2e 前端车道搬到专属端口（默认 5321，
+   出处与推导见 `web/e2e/frontLane.mjs` 文件头），且 preview 的 `reuseExistingServer: false`
+   ⇒ 既不复用别人的 dev，也不接受端口被占。**新的前置改成两条**：a) 5321 空闲（被占＝上一轮
+   preview 没清场，响亮失败）；b) `dist` 必须来自 `pnpm build:e2e`（`probe.html` 夹具只在 e2e
+   mode 进构建入口）——b 现在除了脚本自带 build 外，还有 `globalSetup` 的 mtime 门兜一道。
    ①/⑦ 不并跑。
 4. 新卡若加迁移，链头 pin 与 `test_d410` 的 walk 起点/EXPECT 表必须同批改（见 §4 第 5 条）。
 5. **变异自证绝不用 `git checkout --` / `git restore`**（本批实际踩过一次）：工作区里

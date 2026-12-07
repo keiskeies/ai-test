@@ -11,12 +11,14 @@
 // 本脚本只量四件静态门量不到的事：
 //   ① 可见列宽合计 ≤ 容器 clientWidth ⇒ 横向溢出为 0（AGENTS.md §6）；
 //   ② 首屏可见列（含勾选列与操作列）≤ 8（视觉规范 §5.5）；
-//   ③ 本批挂上的那枚空态主把手**真的画出来了且没被 CSS 藏掉**
-//      （静态门只看 JSX 里有没有 primary=，看不到它是否真的 paint）；
+//   ③ 空态主把手**真的画出来了且没被 CSS 藏掉**（静态门只看 JSX 里有没有 primary=，
+//      看不到它是否真的 paint）——判据是「**画出来的**空态只要有可见按钮就必须有 primary」，
+//      逐页自动跑，不靠人往名单里加站（见 CTA_SITES 的注释）；
 //   ④ D418 的入屏钳制 与 D424 的「藏列即缩表」在真视口下成立。
 //
 // 每条判定都配阳性对照（CONTROL 段）。不植入正对照就宣称「0 发现」，那只是对尺子的信仰。
-// **每批做完要把自己那一站的 testid 加进 CTA_SITES**，否则 ③ 对新一批恒真空（见该常量注释）。
+// ③ 的覆盖分母**自动**取「本轮真的画出的空态」（`primaryRule`），不需要每批手工登记；
+// `CTA_SITES` 只保留「该画没画」那一半（手工名单当分母会随批次静默落后，见该常量注释）。
 //
 // 前置：FRONT 必须吃**本批的 dist**（先 `pnpm build:e2e`，本脚本会核对时间戳）。
 // 默认 5175 而不是 5173：5173 归 main 的 vite dev（AGENTS.md §2），且 Playwright 的
@@ -87,6 +89,14 @@ const PAGES = ["/", "/api", "/functional/cases", "/scene", "/datasets", "/ui/ele
 //   · mustPaint + primary：画出来了就得是 primary（裁定 A：空态自带主行动）。
 // 不写「没把手的都是缺陷」——那是 emptyStateActions 棘轮的职责（基线 46 逐站有理由），
 // 在浏览器里重判一遍只会造出两套会分叉的口径。
+//
+// **这份名单不再承担「覆盖分母」**（2026-12-08 改版，原注释要求「每批把自己的 testid 加进来」）：
+// 手工名单的分母只会随批次落后，而「加没加」这件事本身没人判——新一批不还账，③ 就静默恒真空。
+// 现在分母由 `primaryRule` 自动取：**凡这一轮真的画出、且带可见按钮的空态**一律要求 primary，
+// 逐页跑，不需要有人记得登记。实测分母见结尾打印（本轮 68 个）。
+// 名单本身保留，因为它管的是另一件事：**库必须是空的、first 变体必须真的渲染出来**——
+// 空态压根没画时 blanket 判据会静默跳过（无对象可判），只有这里能发现「该画没画」。
+// 新站点若要钉「first 变体真的出现」，加一条并把该站列表计数探针加进下面的前置自证循环。
 const CTA_SITES = [
   { path: "/ui/cases", testid: "ui-case-new-empty",
     mustNotPaint: true, primary: true,
@@ -95,6 +105,23 @@ const CTA_SITES = [
     mustNotPaint: true, primary: true,
     note: "D427：同一个 setAdding 处理器长在空态上（空库 first 变体）" },
 ];
+
+/** ③ 的 blanket 判据：画出来且带可见按钮的空态必须有 primary。纯函数，正对照直接喂它探针产物。
+ *  「有可见按钮」是前置而非缺陷：无按钮的空态归 emptyStateActions 棘轮（正当无把手 46 站）。
+ *
+ *  **本判据比静态门严，而且必须更严**，别在"统一两套口径"的名义下把它放宽：静态门只看
+ *  JSX 里有没有 `primary=` 这个 prop，两类写法它照样放行而本判据判红——
+ *    · `primary={<Button>新建</Button>}` 漏写 `type="primary"`（静态验"把手存在"，本判据验"它长得像主行动"）；
+ *    · 只给 `secondary=`（`hasAction` 认 secondary，规范 §8 裁定 A 要的是**主**行动）。
+ *  漏写 type 这种缺陷在 jsdom 的类名断言里也常绿（组件测的多是自己搭的那棵树），只有真渲染看得出来。
+ *  所以「静态绿 + 这里红」不是门打架，是两把尺子量的两件事；反过来（这里有 primary、静态门算欠账）
+ *  才会打架，那种情况归棘轮的基线维护，不改这里。 */
+function primaryRule(tag, empties) {
+  return empties
+    .filter((e) => (e.visibleButtons ?? 0) > 0 && !e.primary)
+    .map((e) => `${tag} 空态「${e.title}」画了 ${e.visibleButtons} 个按钮却无 primary（${JSON.stringify(e.buttonTestids)}）`);
+}
+let primaryJudged = 0; // blanket 判据的真实分母（0 ⇒ 本轮什么都没判，必须打印成提示）
 
 const mkdir = () => mkdirSync(OUT, { recursive: true });
 
@@ -214,6 +241,24 @@ function orphanRow(cards) {
   return lastRow[0].w < avg * 1.6 ? { cards: cards.length, lastId: lastRow[0].id, lastW: lastRow[0].w, avgW: avg } : null;
 }
 
+// ── ③ blanket 判据的尺子自证（纯函数，植入即测，不等浏览器）────────────────
+// 「68 个画出的空态全都有 primary」在植入正对照打红之前，只是对 primaryRule 的信仰：
+// 它若写成 `e.primary !== undefined`（antd 类名一漏就永真）或对 visibleButtons 读错键，
+// 盘上照样一句不报。三条对照各钉一种失明形状，任一没红就当场死跑——
+// 尺子坏了还打印「判定全通过」，比不跑更贵。
+for (const [shape, fixture] of [
+  // 有可见按钮、className 里没有 primary ⇒ 必须报。这是判据要抓的唯一形状。
+  ["该报：两个按钮都没 primary", [{ title: "t", visibleButtons: 2, primary: false, buttonTestids: ["a", "b"] }]],
+  // 有 primary ⇒ 不许报（否则 blanket 会把最好的写法判成缺陷，和 emptyStateActions 打架）。
+  ["不该报：带 primary", [{ title: "t", visibleButtons: 1, primary: true, buttonTestids: ["a"] }]],
+  // 一个可见按钮都没有 ⇒ 不归本判据（无把手空态由静态棘轮管，基线 46 逐站有理由）。
+  ["不该报：零可见按钮", [{ title: "t", visibleButtons: 0, primary: false, buttonTestids: [] }]],
+]) {
+  const hit = primaryRule("CONTROL", fixture).length > 0;
+  const want = shape.startsWith("该报");
+  if (hit !== want) throw new Error(`primaryRule 阳性对照没立起来（${shape}）：实得 ${hit}，期望 ${want}`);
+}
+
 const browser = await chromium.launch();
 for (const theme of THEMES) {
   for (const vp of VIEWPORTS) {
@@ -251,6 +296,8 @@ for (const theme of THEMES) {
         if (t.th > 8) bad(tag, `首屏可见列 ${t.th} > 8（${t.labels.join("/")}）`);
         if (t.vertical > 0) bad(tag, `${t.vertical} 个单元格疑似竖排（宽 <60 且高 >46）`);
       }
+      for (const msg of primaryRule(tag, m.empties)) bad(tag, msg);
+      primaryJudged += m.empties.filter((e) => (e.visibleButtons ?? 0) > 0).length;
       for (const site of CTA_SITES) {
         if (site.path !== path) continue;
         // testid 优先按**把手按钮**匹配（代码把它们挂在 button 上），退一步再看容器。
@@ -411,9 +458,14 @@ mkdir();
 writeFileSync(OUT + "/measures.json", JSON.stringify({
   capturedAt: new Date().toISOString(), viewports: VIEWPORTS, themes: THEMES,
   front: FRONT, project: project.name, pages: PAGES.length, notes, measures,
+  primaryJudged,
 }, null, 2) + "\n");
 
 console.log(`读数落 ${OUT}/measures.json（${measures.length} 条：${PAGES.length} 页 + 藏列 + 3 条对照，×${VIEWPORTS.length * THEMES.length} 组）`);
+console.log(`③ blanket 判据分母＝本轮画出的「带可见按钮空态」${primaryJudged} 个`);
+if (primaryJudged === 0) {
+  note("③ blanket 判据本轮 0 个对象（没有任何「画出且带可见按钮」的空态）⇒ 该条恒真空");
+}
 if (notes.length) {
   console.log("恒真提示 " + notes.length + " 条（不是缺陷，但那几条判定本轮没跑到）：");
   for (const n of notes) console.log(" · " + n);
