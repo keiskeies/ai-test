@@ -25,11 +25,15 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   await page.goto("http://127.0.0.1:5173/#/scene");
   await expect(page.getByTestId("page-scene")).toBeVisible();
   await expect(page.getByTestId("scene-new")).toBeVisible();
-  // 步骤数 / 定时 两列 12-03 起 defaultHidden（首屏 ≤8 列，scenes.tsx:99/100），
-  // 断言前先开列设置把这两列勾出来（同 reports.spec 的 lt-colrow-steps 手法）。
+  // 步骤数 / 定时 / 优先级 / 模块 四列 12-03 起 defaultHidden（首屏 ≤8 列，
+  // scenes.tsx:95/99/100/1226），断言前先开列设置把这 4 列勾出来
+  // （同 reports.spec 的 lt-colrow-steps 手法；mod 列是「批量移动后行显模块归属」
+  // 的断言依赖——不勾就是「登录接口集」名里没有「履约」找不到 cell）。
   await page.getByTestId("lt-cols").click();
   await page.getByTestId("lt-colrow-steps").locator("input[type=checkbox]").check();
   await page.getByTestId("lt-colrow-cron").locator("input[type=checkbox]").check();
+  await page.getByTestId("lt-colrow-prio").locator("input[type=checkbox]").check();
+  await page.getByTestId("lt-colrow-mod").locator("input[type=checkbox]").check();
   await page.keyboard.press("Escape");
 
   // 1) 模块树：新建模块（沿用 1A 交互与 testid 约定）
@@ -108,19 +112,27 @@ test("场景列表：模块 → 空白/从用例生成 → 批量移动 → 回�
   await expect(rowB.getByRole("cell").filter({ hasText: "履约" }).first()).toBeVisible();
 
   // 5) 回收站三件套：删除 → 恢复 → 再删 → 彻底删除（输名确认）
-  await rowA.getByTestId("scene-delete").click();
+  // 行操作 12-03 起收进 ⋯ 菜单（scenes.tsx:1274-1297 RowActions，同 uiElements）：
+  // 菜单项渲染在 body portal，Dropdown 关闭后菜单 DOM 保留（隐藏态）——统一用 :visible
+  // 只看当前打开的菜单，strict mode 不会撞「残留 + 当前」两枚同 testid。
+  const sceneAction = (testid) => page.locator(`[data-testid="${testid}"]:visible`);
+  await rowA.getByTestId("scene-row-actions-more").click();
+  await sceneAction("scene-delete").click();
   await page.getByTestId("scene-del-ok").click();
   await expect(rowA).toHaveCount(0);
   await page.getByTestId("module-recycled-toggle").click();
-  await expect(rowA.getByTestId("scene-restore")).toBeVisible();
-  await rowA.getByTestId("scene-restore").click();
+  await rowA.getByTestId("scene-row-actions-more").click();
+  await expect(sceneAction("scene-restore")).toBeVisible();
+  await sceneAction("scene-restore").click();
   await page.getByTestId("module-recycled-toggle").click();
-  await expect(rowA.getByTestId("scene-delete")).toBeVisible();
-
-  await rowA.getByTestId("scene-delete").click();
+  // normal 行（恢复后）的「回收」也在 ⋯ 菜单里：先开菜单再断言可见，别拿关着的菜单当行内钮
+  await rowA.getByTestId("scene-row-actions-more").click();
+  await expect(sceneAction("scene-delete")).toBeVisible();
+  await sceneAction("scene-delete").click();
   await page.getByTestId("scene-del-ok").click();
   await page.getByTestId("module-recycled-toggle").click();
-  await rowA.getByTestId("scene-purge").click();
+  await rowA.getByTestId("scene-row-actions-more").click();
+  await sceneAction("scene-purge").click();
   const ok = page.getByTestId("scene-purge-ok");
   await page.getByTestId("scene-purge-confirm").fill("履约");
   await expect(ok).toBeDisabled(); // 名字差一点都不行（与 1A 回收站同款手感）

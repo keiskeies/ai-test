@@ -58,6 +58,11 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
   await page.getByTestId("lt-cols").click();
   await page.getByTestId("lt-colrow-steps").locator("input[type=checkbox]").check();
   await expect(row.getByTestId("report-steps")).toHaveText("3"); // stats.total 顶层步数
+  // 列设置浮层（Popover trigger=click）不收掉就遮着 lt-search 浮层：Escape 先关列设置，
+  // 再重开 lt-search（Popover destroyOnHidden——关掉再开才会重新 mount include-debug）
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(300); // 浮层退场动画
+  await page.getByTestId("lt-search").click();
 
   // 「含调试」开关：打开后调试那条出现（Review Focus 11 的开关半边）
   await page.getByTestId("reports-include-debug").click();
@@ -80,6 +85,13 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
   await page.getByTestId("reports-include-debug").click(); // 关掉「含调试」
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toHaveAttribute("data-trigger", "manual");
+  // 高级搜索浮层开着与否在两轮验证跑间观察不一致：Select 下拉是 body portal，点下拉
+  // 选项/清除图标有时会先触发 Popover 外部点击把面板销毁（destroyOnHidden），于是
+  // 「完成」按钮跟着不在 DOM——不赌状态：「完成」在才点，浮层已被下拉带走就直接放过，
+  // 关闭与否由下面 count=0 断言兜底。
+  const ltDone = page.getByTestId("lt-filters-done");
+  if (await ltDone.isVisible()) await ltDone.click();
+  await expect(page.getByTestId("reports-include-debug")).toHaveCount(0); // 浮层连带销毁
   await rows.first().click();
   await expect(page).toHaveURL(new RegExp("#/reports/" + runId));
   await expect(page.getByTestId("page-report-detail")).toBeVisible();
@@ -345,6 +357,11 @@ test("T19① 失败的 UI 用例进报告中心（manual）：类型标签/通�
   await page.getByTestId("reports-filter-subject-type").click();
   await page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")
     .locator(".ant-select-item-option").filter({ hasText: "UI 用例" }).first().click();
+  // 筛完浮层开着与否在两轮验证跑间观察不一致（Select 下拉 body portal 有时带着关掉
+  // Popover）：不赌状态，「完成」在才点，已被下拉带走就直接放过，count=0 兜底。
+  const done = page.getByTestId("lt-filters-done");
+  if (await done.isVisible()) await done.click();
+  await expect(page.getByTestId("reports-filter-subject-type")).toHaveCount(0);
   const row = page.getByTestId("reports-row");
   await expect(row).toHaveCount(1, { timeout: 10_000 });
   await expect(row.first()).toContainText("T19必败UI用例");

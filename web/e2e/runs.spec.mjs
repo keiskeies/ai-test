@@ -65,6 +65,11 @@ test("运行记录：三种状态入表 → 筛选 → 详情抽屉与调试页�
   // 4) 进页面：三条都在，触发来源是「调试」
   await page.goto("/#/runs");
   await expect(page.getByTestId("page-runs")).toBeVisible();
+  // 响应码列 12-03 起 defaultHidden（首屏 ≤8 列，runs.tsx:225 runs-tsx key:"code"），
+  // 后面 :102 run-code 要断言「—」——先开列设置把它勾出来（同 scenes/reports 手法）
+  await page.getByTestId("lt-cols").click();
+  await page.getByTestId("lt-colrow-code").locator("input[type=checkbox]").check();
+  await page.keyboard.press("Escape");
   await expect(page.getByTestId("run-row")).toHaveCount(3, { timeout: 15_000 });
   const rows = page.getByTestId("run-row");
   await expect(page.getByTestId("run-trigger")).toHaveCount(3);

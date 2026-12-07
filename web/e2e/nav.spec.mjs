@@ -16,6 +16,7 @@ async function openGroup(page, label) {
 
 // 叶子 testid → 所在组名。叶子落点不同组时（手风琴会让旧组让位），每次点击前都重展开目标组。
 const NAV_GROUP = {
+  "nav-home": "工作台",
   "nav-api": "API 测试", "nav-datasets": "API 测试", "nav-mock": "API 测试", "nav-scene": "API 测试",
   "nav-ui-elements": "UI 测试", "nav-ui-cases": "UI 测试",
   "nav-adb-devices": "ADB 测试", "nav-adb-cases": "ADB 测试",
@@ -207,6 +208,10 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   // 1F T6 兑现：工作台「让 Pilot 生成」哨兵翻真——不再 disabled。
   // 2026-12-04 改版：它不再跳 /bench（那个路由已删），而是就地唤起全局悬浮窗，
   // 人留在工作台。当年钉它是防「1A 起开放」式假承诺（ledger R69）；入口与断言同批翻。
+  // 该钮只在工作台页头渲染（workbench.tsx:702）——上面停在 #/settings/skills，
+  // 先回到工作台再取它（真入口语义：想用先回工作台）。
+  await navLeaf(page, "nav-home");
+  await expect(page.getByTestId("workbench")).toBeVisible();
   const pilot = page.getByTestId("wb-pilot-generate");
   await expect(pilot).toBeEnabled();
   await pilot.click();

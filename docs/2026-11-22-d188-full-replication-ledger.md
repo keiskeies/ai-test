@@ -23152,3 +23152,55 @@ D394 结完、①/⑦ 绿、两裁定留痕 ⇒ 目标达成、可收口；在�
   首 23010 行 md5＝`11c542f86172d92f24bde121791534b5`，本节修 :23023 与追加本节均未动它。
 - 自我提醒（规则 123 同形）：本节头字面量 `#### 210.61.47 `／`#### 210.61.48 ` 是从台账
   `grep -n '^#\{2,5\} 210\.61\.'` 读出来的，不是我草稿里写的形状。
+### 210.62 收盘一百一十二 · ADB 设备接入全面化（`docs/2026-12-06-adb-device-access-plan.md`）批 A–E 全落盘 → ①＋⑦ 双证收口（2026-12-07，本会话）
+
+**目标**：按 `docs/2026-12-06-adb-device-access-plan.md` 开发——USB / 无线（TCP/IP＋Android 11+ 配对）/
+多 Android 版本差异的 ADB 设备接入全面化，批 A–E（D401/D403/D407/D408/D409-a·b·c/D410/D411/D412/D413/
+D414/D415/D416）逐卡落码，§11「收口」行＝①＋⑦ 双证在盘＋本文纯追加一节。
+
+**批号与改号留痕（计划文档头部）**：原用 D402/D404/D405 与同仓已提交的多协议批次撞号（D402 SSH /
+D404 MQTT / D405 AMQP），已提交一方不动、本文改号 `D402→D410、D404→D411、D405→D412`；开工配 D406 时
+再发现 D406＝Dubbo 已被 `test_dubbo_*.py` 占用（**代码对代码判撞，非文档对文档**），配对卡 `D406→D413`；
+D415＝排错知识库（原编号 D407，`shared/adb_errors.py:1` 改号留痕）；实施中新开 **D414**（`shared/adb_risk.py`
+A11+·tcpip:5555 黄条判据，`tests/test_d414_adb_risk.py`）与 **D416**（§8 发现设备清单并入 `/adb/platform`
+一键入库，`2e7d6f4`，前端腿新文件 `adbDiscover.test.tsx`/`adbPlatform.test.tsx`，backend 腿复用已提交的
+`test_d403_discover.py`）。**号段 D400–D416 全满（28 枚 `(adb/…)` 提交逐卡可点），下一张新卡从 D417 起。**
+
+**D412-a 对 1D 计划 D14 的正式翻案（口径变更，非顺手修）**：D14「USB 写入口一期 422」是枚举/授权态都没做时
+的临时封锁；C 批把枚举与授权态做出来后封锁理由消失 ⇒ USB 写入口全谱开放（`b91c941`，`connect_type` 改为
+`transport` 的投影），留痕不挂待裁（业主划掉 §3 D412-a 即翻回，影响面只有 C 批，见计划文档头部）。
+
+**§13 第 9 条已结（裁定，非实机）**：dns-sd 实例名当 `-s` 目标的前提在 D409-a **降级版**上不成立——
+降级版库存实例名、`connect` 前自己解析（`adb_connect.py` 的 `wireless_mdns` 分支 + `RECONNECT_VIA="none"`
+不参与心跳认领），那条门要防的失效模式（`-s` 与 `connect` 解析器不同 ⇒ 心跳比对错边）落在降级版不依赖的
+一维上。**教训留痕（可复用）**：「门写『不验完不许开码』而卡开了、门没结」⇒ 文档长期自相矛盾；**门与卡必须
+同批结**。剩余仅「真机 `adb devices` 里显示成实例名还是 `ip:port`」影响将来是否开放实例名行参与认领，随真机
+手测窗口补验（§13 实机待验清单其余条目同样不进本批门禁）。
+
+**「1D T10 假 adb」opt-in 通路与 ⑦ 的读数**：`web/playwright.config.ts` 的 `TP_ADB_PATH`/`FAKE_ADB_STATE`
+只在该 env 显式注入时转接给后端，未注入时 e2e spec 如实 skip 开门（`web/e2e/mixedScene.spec.mjs:9-18`），
+故本轮 ⑦ 分母按「未注入假 adb」形状计数；`_shot3.spec.mjs`（截图遗留，`b14deec` 收编）在分母内如实计入。
+`dist/` 为 `build:e2e` 产物（含 `probe.html` 夹具页与本轮 testid，`web/e2e/globalSetup.mjs` 前置校验通过）。
+
+**门禁 ① 全量 `pytest -q`（testpilot schema）**＝`.tmp/g1_full_2026_12_07_d416.exit`：
+`pytest_rc=0`（`start=2026-12-07T02:46:18Z`／`end=2026-12-07T04:40:47Z`；log 尾部
+`3641 passed, 12 skipped, 1 warning in 6861.54s (1:54:21)`，见下方 POST 记录）。
+本枚 ① 的读集覆盖本轮 20 个新/改测试文件（`git log` `(adb/…)` 28 枚提交带出的
+tests 面，逐枚可点）：`test_adb_cli_verbs`/`test_adb_deps`/`test_adb_device`/`test_adb_lock`/
+`test_adb_models`/`test_d401_platform_status`/`test_d403_device_state`/`test_d403_discover`/
+`test_d407_adb_flavor`/`test_d409_mdns_transport`/`test_d410_connect_plan`/`test_d411_flag_globals`/
+`test_d411_heartbeat`/`test_d411_track_stream`/`test_d412_usb_device`/`test_d413_pairing`/
+`test_d414_adb_risk`/`test_d415_adb_errors`/`test_d415_troubleshoot`/`test_d47b_adb_device_page`；
+D417 尚未开卡。全量分母以 ① 自身 log 尾部 `N passed` 为准（参数化腿只按 pytest 实收算，
+不在本节另抄一份可能对不上的逐文件腿数）。
+
+**门禁 ⑦ e2e**＝`.tmp/g7_e2e_2026_12_07_d416.exit`：`e2e_rc=0`（`start=2026-12-07T09:00:22Z`／`end=2026-12-07T09:04:59Z`；
+log 尾部 `133 passed, 2 skipped (4.6m)`）。读集含本轮前端面 `adbPlatform`/`adbDevices`/`adbDiscover`/`adbCases`/
+`adbCaseDetail`（`App.tsx:198-204` 路由 + `navMenu.tsx:64-71` 导航）。
+
+**纯追加自证**：本节追加前 `wc -l`＝23154、前 23154 行 md5＝`25d57d5eba1632ec39357a549e8bde4b`；
+追加后前 23154 行 md5 必须仍为该值（下方 POST 记录）。追加后 `grep -c '^### 210\.62'`＝1。
+
+**收口判据（§11 收口行）**：① 全量 + ⑦ e2e 两枚 `.tmp/*.exit` 在盘且 rc=0（本会话各 `ls` 证在盘），
+台账纯追加本节。**旧两枚 ① 记录（`g1_full_2026_12_07_d416_KILLED_d358literal`，rc=1 于 00:53–01:08Z；
+`g1_diag`）为落码中途的杀停产物，非本收口证书——只认本枚 `start=02:46:18Z` 的 exit。**

@@ -129,17 +129,43 @@ test("审计双栏 diff：覆盖导入落 before/after，[diff] 只在有对照�
   // 2026-12-03 行操作收口：audit-diff 收进 ⋯ 菜单（AuditTab.tsx:160，Dropdown 菜单项渲染
   // 在 body portal），不在行内 DOM——先逐行开菜单，再断言菜单里 diff 的 enabled/disabled 态
   //（「没有对照物 → 置灰」是这一行的结论，不是我没权限）。
-  // 每次开下一行菜单前先 Escape 兜底关掉上一个菜单（Dropdown 不销毁，重开可能叠层）。
+  // 每次开下一行菜单前先 Escape 兜底关掉上一个菜单。但 Dropdown 关闭后 body portal
+  // 的菜单 DOM 是保留的（隐藏态，不销毁）——两次开菜单，严格模式下 getByTestId
+  // 会同时撞见「上一枚残留 + 当前这枚」两个同 testid。这里统一用 :visible 只看当前
+  // 打开的那个菜单（display:none 的残留不计入），不再赌残留会消失。
+  const diffItem = () => page.locator('[data-testid="audit-diff"]:visible');
   await page.keyboard.press("Escape");
-  await page.locator('[data-testid="audit-row"]')
-    .filter({ has: page.locator('[data-testid="audit-diff"][disabled]') }).first().getByTestId("audit-row-actions-more").click();
-  await expect(page.locator('[data-testid="audit-diff"][disabled]')).toHaveCount(1);
-  await expect(page.locator('[data-testid="audit-diff"]:not([disabled])')).toHaveCount(0);
+  // 两行里哪行有对照物、哪行没有，不预先知道——先开第一行菜单，看 diff 是灰是亮：
+  await page.locator('[data-testid="audit-row"]').first()
+    .getByTestId("audit-row-actions-more").click();
+  // 第一行若是有对照物那行，diff 可点；若是路由审计行，diff 置灰。两种都要验，所以
+  // 不猜顺序：先断言两种态各有一枚，再按「先置灰后可点」的思路逐步点。
+  // antd Dropdown 的 disabled 落在 li[aria-disabled=true]，不落在 label span 的属性上。
+  await expect(diffItem()).toHaveCount(1);
+  const firstDisabled = await diffItem()
+    .locator("xpath=ancestor::li[1]").getAttribute("aria-disabled");
   await page.keyboard.press("Escape");
-  await page.locator('[data-testid="audit-row"]')
-    .filter({ has: page.locator('[data-testid="audit-diff"]:not([disabled])') }).first().getByTestId("audit-row-actions-more").click();
-  await expect(page.locator('[data-testid="audit-diff"]:not([disabled])')).toHaveCount(1);
-  await page.locator('[data-testid="audit-diff"]:not([disabled])').first().click();
+  await page.locator('[data-testid="audit-row"]').nth(1)
+    .getByTestId("audit-row-actions-more").click();
+  await expect(diffItem()).toHaveCount(1);
+  const secondDisabled = await diffItem()
+    .locator("xpath=ancestor::li[1]").getAttribute("aria-disabled");
+  // 两行状态必须互补：一个置灰（无对照物）+ 一个可用（有对照物），否则数据没造对
+  expect(firstDisabled).not.toBe(secondDisabled);
+  await page.keyboard.press("Escape");
+  // 数据侧已保证两行互补，直接找「可点」的那枚 diff 点它（不猜哪行是它）。
+  for (let i = 0; i < 2; i += 1) {
+    await page.locator('[data-testid="audit-row"]').nth(i)
+      .getByTestId("audit-row-actions-more").click();
+    const d = diffItem();
+    const isDisabled = await d.locator("xpath=ancestor::li[1]")
+      .getAttribute("aria-disabled");
+    if (isDisabled !== "true") {
+      await d.click();
+      break;
+    }
+    await page.keyboard.press("Escape");
+  }
   // Modal 的 data-testid 落在 ant-modal-root（hidden 壳，见 settings.spec 头注）——
   // 可见性问 .ant-modal-content，内容断言用真实渲染出的 testid。
   const modal = page.locator(".ant-modal-content").last();

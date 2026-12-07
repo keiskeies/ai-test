@@ -56,8 +56,11 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("ui-element-reload").click();
   await expect(rowA.getByTestId("ui-element-used-by")).toHaveText("1"); // used_by 与拦截同源
   // 行操作合并（2026-12-03 规范 §3）：normal 行「回收」收进 ⋯ 菜单，先开菜单再点菜单项
+  // Dropdown 关闭后 body portal 菜单 DOM 保留（隐藏态）——strict mode 下 getByTestId
+  // 会撞「残留 + 当前」两枚同 testid。统一用 :visible 只看当前打开的菜单（同 settingsTabs）。
+  const deleteItem = () => page.locator('[data-testid="ui-element-delete"]:visible');
   await rowA.getByTestId("ui-element-row-actions-more").click();
-  await page.getByTestId("ui-element-delete").click();
+  await deleteItem().click();
   await page.getByTestId("ui-element-del-ok").click();
   const refs = page.getByTestId("ui-element-refs");
   await expect(refs).toBeVisible();
@@ -67,7 +70,11 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   const still = await asUser(token, "get", "ui-elements/" + elId + "?project_id=" + projectId);
   expect(still.status).toBe(200);
   expect(still.body.status).toBe("normal");
+  // 先点「知道了」关掉 refs Modal（Modal 默认 keyboard:true，Escape 会连弹窗一起关），
+  // 再 Escape 收掉残留的行菜单（body portal Dropdown 不销毁，不关会 strict mode 撞两个
+  // 同 testid「回收」菜单项）
   await page.getByTestId("ui-element-refs-ok").click();
+  await page.keyboard.press("Escape");
 
   // ③ 回收 → 回收站视图能恢复
   await page.getByTestId("ui-element-new").click();
@@ -77,18 +84,20 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   const rowB = page.getByRole("row").filter({ hasText: "临时占位" });
   await expect(rowB).toBeVisible();
   await rowB.getByTestId("ui-element-row-actions-more").click();
-  await page.getByTestId("ui-element-delete").click();
+  await deleteItem().click();
   await page.getByTestId("ui-element-del-ok").click();
   await expect(rowB).toHaveCount(0);
   await page.getByTestId("module-recycled-toggle").click();
   await expect(rowB.getByTestId("ui-element-restore")).toBeVisible();
   await rowB.getByTestId("ui-element-restore").click();
   await page.getByTestId("module-recycled-toggle").click();
-  await expect(rowB.getByTestId("ui-element-delete")).toBeVisible();
+  // normal 行（恢复后）的「回收」收在 ⋯ 菜单里（uiElements.tsx:572-576 RowActions 菜单项）：
+  // 菜单关着时 ui-element-delete 不在 DOM，先开菜单再断言可见，别拿关着的菜单当行内钮。
   await rowB.getByTestId("ui-element-row-actions-more").click();
+  await expect(deleteItem()).toBeVisible();
 
   // ④ 彻底删除要逐字输名：差一个字符按钮是灰的
-  await rowB.getByTestId("ui-element-delete").click();
+  await deleteItem().click();
   await page.getByTestId("ui-element-del-ok").click();
   await page.getByTestId("module-recycled-toggle").click();
   await rowB.getByTestId("ui-element-row-actions-more").click();
@@ -112,8 +121,11 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await page.getByTestId("module-name").press("Enter");
   const modNode = page.locator(".ant-tree-treenode").filter({ hasText: "登录页" }).first();
   await expect(modNode).toBeVisible();
-  await modNode.getByLabel("模块菜单-登录页").click();
-  await page.getByRole("menuitem", { name: "新建子模块" }).click();
+  // 模块节点操作是行内 icon 按钮（styles.css:1765-1767，hover/focus-within 才显形，
+  // 2026-12-05 改版）：先 hover 节点让按钮可点，点 aria-label「新建子模块-<名>」，
+  // 不再是历史版本的「模块菜单」下拉（ModuleTree.test.tsx:313 断言旧钮已绝迹）。
+  await modNode.hover();
+  await modNode.getByLabel("新建子模块-登录页").click();
   await page.getByTestId("module-name").fill("表单");
   await page.getByTestId("module-name").press("Enter");
   // ⑥ 父节点此刻是「全展开」：@104 切出回收站把 ModuleTree 的 expanded 重置为 null（:79），
@@ -163,10 +175,17 @@ test("元素库：新建 → 引用拦截 → 回收恢复 → 输名彻底删�
   await expect(page.locator(".ant-tooltip:not(.ant-tooltip-hidden)"))
     .toContainText("元素 + UI 用例合计");
 
-  await subNode.getByLabel("模块菜单-表单").click();
-  await page.getByRole("menuitem", { name: "放入回收站" }).click();
+  // 「放入回收站」也是行内 icon（aria-label「删除-<名>」，hover 才显形，同 :124 注释），
+  // 不是历史版本的菜单项
+  await subNode.hover();
+  await subNode.getByLabel("删除-表单").click();
   await page.getByRole("button", { name: "放入回收站" }).click(); // Modal.confirm 的确认
   await page.getByTestId("module-recycled-toggle").click();
+  // 回收站视图的「彻底删除」同样在 .tp-modtree-actions 里（ModuleTree.tsx:255，display:none
+  // 直到 hover），先 hover 节点再断言与点击
+  const recycledNode = page.locator(".ant-tree-treenode").filter({ hasText: "表单" }).first();
+  await expect(recycledNode).toBeVisible();
+  await recycledNode.hover();
   await expect(page.getByTestId("module-purge-表单")).toBeVisible();
   await page.getByTestId("module-purge-表单").click();
   await page.getByTestId("module-purge-confirm").fill("表单");
