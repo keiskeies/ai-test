@@ -22,6 +22,7 @@ Object.defineProperty(window, "matchMedia", {
 import ReportsPage from "./reports";
 import type { ReportRow } from "../api/report";
 import { useAuth } from "../auth/store";
+import { FAILURE_KIND_LABELS, FAILURE_KIND_ORDER, FAILURE_KIND_SUGGESTIONS, FAILURE_UNKNOWN_KEY, FAILURE_UNKNOWN_LABEL, FAILURE_UNKNOWN_SUGGESTION } from "../shared/failureVocab";
 
 function row(id: string, trigger: string): ReportRow {
   return {
@@ -41,6 +42,21 @@ const ROWS: ReportRow[] = [row("r1", "manual"), row("r2", "webhook")];
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 
+/** 失败类型分布的**全 0** 响应（本页多数测试不关心墙，只须给一个形状属实的回执）。
+ *  形状照后端：11 桶全在场、计数 0 的键也出行（failure_services.py 的 items 由
+ *  FAILURE_KINDS 全量铺，缺桶就不是后端会给的东西）。label/suggestion 从
+ *  shared/failureVocab 现取——测试手抄一份词表＝第二套口径，词表改了它照样绿。 */
+function emptyDist() {
+  return {
+    project_id: "p1", since: null, until: null, include_debug: false,
+    subject_type: null, subject_id: null, total: 0,
+    items: [...FAILURE_KIND_ORDER.map((k) => ({
+      kind: k, label: FAILURE_KIND_LABELS[k], suggestion: FAILURE_KIND_SUGGESTIONS[k], count: 0,
+    })), { kind: FAILURE_UNKNOWN_KEY, label: FAILURE_UNKNOWN_LABEL,
+      suggestion: FAILURE_UNKNOWN_SUGGESTION, count: 0 }],
+  };
+}
+
 function mockBackend() {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -50,6 +66,7 @@ function mockBackend() {
     if (url.includes("/reports?")) return resp(page(ROWS));
     if (url.includes("/filter-meta")) return resp(REPORT_META);
     if (url.includes("/saved-views")) return resp([]);
+    if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
     if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
     if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
     if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
@@ -168,7 +185,8 @@ describe("subject_name 列头（对象类型混排的诚实性）", () => {
         ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
       const page = (items: unknown[]) => ({ items, next_cursor: null });
       if (url.includes("/reports?")) return resp(page([uiRow]));
-      if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
       if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
       if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
       throw new Error("未 mock 的请求: GET " + url);
@@ -200,7 +218,8 @@ describe("通过率列的环：只许有一个算式（6b V1 变异的形状）"
         ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
       const page = (items: unknown[]) => ({ items, next_cursor: null });
       if (url.includes("/reports?")) return resp(page([skipRow, nullRow]));
-      if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
       if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
       if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
       throw new Error("未 mock 的请求: GET " + url);
@@ -238,7 +257,8 @@ describe("环境列 render（v ?? 「—」）的两个分支", () => {
         ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
       const page = (items: unknown[]) => ({ items, next_cursor: null });
       if (url.includes("/reports?")) return resp(page([withEnv, noEnv]));
-      if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
       if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
       if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
       throw new Error("未 mock 的请求: GET " + url);
@@ -273,7 +293,8 @@ describe("结果列词表外 status（R112：不回落友好标签）", () => {
         ({ ok: true, status: 200, json: async () => json }) as unknown as Response;
       const page = (items: unknown[]) => ({ items, next_cursor: null });
       if (url.includes("/reports?")) return resp(page([weird, ok]));
-      if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp(page([{ id: "s1", name: "履约场景A" }]));
       if (url.includes("/envs?")) return resp(page([{ id: "e1", name: "测试环境" }]));
       if (url.includes("/members")) return resp(page([{ user_id: "u1", name: "张三", account: "a" }]));
       throw new Error("未 mock 的请求: GET " + url);
@@ -306,7 +327,8 @@ describe("结果筛选项里的「误报」（D325 四段之报告筛选）", ()
       const url = String(input);
       if (url.includes("/filter-meta")) return resp(REPORT_META);
       if (url.includes("/saved-views")) return resp([]);
-      if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
       if (url.includes("/envs?")) return resp({ items: [], next_cursor: null });
       if (url.includes("/members")) return resp({ items: [], next_cursor: null });
       if (/\/reports\?/.test(url)) {
@@ -365,7 +387,8 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
       const url = String(input);
       if (url.includes("/filter-meta")) return resp(REPORT_META);
       if (url.includes("/saved-views")) return resp([]);
-      if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
+    if (url.includes("/scenarios?")) return resp({ items: [], next_cursor: null });
       if (url.includes("/envs?")) return resp({ items: [], next_cursor: null });
       if (url.includes("/members")) return resp({ items: [], next_cursor: null });
       if (/\/reports\?/.test(url)) {

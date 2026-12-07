@@ -36,6 +36,7 @@ Object.defineProperty(window, "matchMedia", {
 import ReportsPage from "./reports";
 import type { ReportRow } from "../api/report";
 import { useAuth } from "../auth/store";
+import { FAILURE_KIND_LABELS, FAILURE_KIND_ORDER, FAILURE_KIND_SUGGESTIONS, FAILURE_UNKNOWN_KEY, FAILURE_UNKNOWN_LABEL, FAILURE_UNKNOWN_SUGGESTION } from "../shared/failureVocab";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -70,6 +71,23 @@ function page(items: ReportRow[], total: number): PageResp {
 /** 每次 /reports 请求的原始 query string（含被 URLSearchParams 编码后的形状）。 */
 let reportQueries: string[] = [];
 let cfg: Cfg = {};
+
+/** 失败类型分布的**全 0** 响应。本页的断言轴是筛选条→线上参数，墙的消费面另有专职
+ *  文件（reports.failure.test.tsx），这里只须给一个形状属实的回执让页面正常渲染。
+ *  形状照后端：计数 0 的键也出行、total=Σcounts。label/suggestion 从
+ *  shared/failureVocab 现取——测试手抄一份词表＝第二套口径，词表改了它照样绿。 */
+function emptyDist() {
+  const items = [...FAILURE_KIND_ORDER.map((k) => ({
+    kind: k, label: FAILURE_KIND_LABELS[k], suggestion: FAILURE_KIND_SUGGESTIONS[k], count: 0,
+  })), { kind: FAILURE_UNKNOWN_KEY, label: FAILURE_UNKNOWN_LABEL,
+    suggestion: FAILURE_UNKNOWN_SUGGESTION, count: 0 }];
+  return {
+    project_id: "p1", since: null, until: null, include_debug: false,
+    subject_type: null, subject_id: null,
+    total: items.reduce((s, i) => s + i.count, 0),
+    items,
+  };
+}
 
 function installFetch(): void {
   reportQueries = [];
@@ -107,6 +125,8 @@ function installFetch(): void {
       });
     }
     if (url.includes("/saved-views")) return resp([]);
+    // D422 §8.2 的墙也走同一条 fetch：不 mock 就 throw（漏 mock 必须响，不许静默演成「墙正常」）。
+    if (url.includes("/runs/failure-distribution")) return resp(emptyDist());
     if (url.includes("/scenarios?")) return resp(plain([{ id: "s1", name: "履约场景A" }]));
     if (url.includes("/envs?")) {
       return resp(plain([
@@ -267,8 +287,105 @@ describe("取数失败：reports-failed 的两半", () => {
     const cell = within(screen.getByTestId("reports-body"))
       .getByRole("cell", { name: "暂时取不到报告" });
     expect(cell.textContent).toBe("暂时取不到报告");
-    expect(screen.queryByText(
-      "还没有报告（调试运行默认不显示，右上角「含调试」可看）")).toBeNull();
+    // D417 后「（…右上角「含调试」可看）」这半句整体不存在了——原来不Contain 全句会变成
+    // 恒真的瞎断言，收窄成钉「不许把取不到说成确实没有」这一维。
+    expect(screen.queryByText("还没有报告")).toBeNull();
+  });
+});
+
+// D417 空态自带主行动：这一页的三条口径。
+// ① 首次为空递「去场景执行一次」（报告不能凭空新建，唯一产生入口是跑一次场景）；
+// ② 被筛出的空表**只**说「当前筛选下没有匹配的报告」+ 递「清除筛选」——此前它按
+//    f.includeDebug 分叉出「调试运行默认不显示」，而只开高级搜索的那次请求根本没带
+//    include_debug，等于替一根没拉的拉杆解释后果（裁定 A：三样读同一个谓词）；
+// ③ 「清除筛选」必须真清干净 isFiltered 读过的一切：七个快捷件 + 高级搜索条件组（裁定 D）。
+describe("空态自带主行动（D417）", () => {
+  /** 空表响应：total=0 让卡底照旧渲染（页脚口径不受本卡影响）。 */
+  const EMPTY = { items: [] as ReportRow[], next_cursor: null, total: 0 };
+
+  /** 在高级搜索浮层里加一条「对象名称 包含 value」并应用（应用后面板自行收起）。
+   *  本文件的 filter-meta 桩只给 subject_name 一个字段，「加条件」已把它填进首行，
+   *  所以这里只补值——不点那枚必然只有一项的字段下拉（多一步脆断言，零判别力）。 */
+  async function applyNameCondition(value: string): Promise<void> {
+    const box = await screen.findByTestId("lt-panel");
+    fireEvent.click(within(box).getByTestId("lt-add-cond"));
+    await within(box).findByTestId("lt-cond-row");
+    fireEvent.change(await within(box).findByTestId("lt-val-text"), { target: { value } });
+    fireEvent.click(within(box).getByTestId("lt-apply"));
+  }
+
+  /** 空表首屏。不能用 renderAndSettle：它按 reports-row 的**条数**等待，0 行的节点
+   *  根本不存在，getAllByTestId 永远抛 ⇒ 只能等到超时。空态自己会说话，就等它。 */
+  async function renderEmpty(): Promise<void> {
+    render(<MemoryRouter><ReportsPage /></MemoryRouter>);
+    // 默认档（days=7、无快捷、无高级搜索）＝首次为空，主行动是「去场景执行一次」。
+    await screen.findByTestId("reports-run-scene");
+  }
+
+  it("首次为空：说「还没有报告」并递「去场景执行一次」，点它导航到场景页", async () => {
+    cfg = { first: EMPTY };
+    await renderEmpty();
+    const btn = screen.getByTestId("reports-run-scene");
+    expect(within(screen.getByTestId("reports-body")).getByText("还没有报告")).toBeTruthy();
+    // 全页不许再有「右上角「含调试」可看」这枚失效指路（空态与 PageHead 说明都不许）。
+    expect(screen.queryByText(/右上角「含调试」/)).toBeNull();
+    // 首次为空不递「清除筛选」——没有任何条件被清，那是一扇假门。
+    expect(screen.queryByTestId("reports-empty-clear")).toBeNull();
+    fireEvent.click(btn);
+    // 路由是 `/scene`（app.tsx 单数）。我一开始写的是 `/scenes`，这条断言**照样绿**——
+    // 组件测试挂的是自己搭的 MemoryRouter，弹回首页和跳到真页在这棵树上是同一句真话。
+    // 把它抓出来的是 `navTargets.contract.test.ts`（扫全仓字面量跳转目标比 app.tsx 路由表）。
+    expect(navSpy).toHaveBeenCalledWith("/scene");
+  });
+
+  it("只开高级搜索筛出的空表：不替没拉过的「含调试」解释，要说被筛了", async () => {
+    cfg = { first: EMPTY };
+    await renderEmpty();
+    // 走用户路径：开浮层 → 加一条「对象名称 包含 …」条件 → 应用。includeDebug 全程没碰。
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    await applyNameCondition("不存在的场景");
+
+    await waitFor(() => expect(screen.getByText("当前筛选下没有匹配的报告")).toBeTruthy());
+    // 本测试的真目标：与 includeDebug 有关的那句话在「只有高级搜索」时必须整页缺席。
+    expect(screen.queryByText(/调试运行默认不显示/)).toBeNull();
+    expect(within(screen.getByTestId("reports-body")).queryByText("还没有报告")).toBeNull();
+    // 高级搜索筛出来的表，主行动只能是清除，不许递「去场景执行一次」。
+    expect(screen.getByTestId("reports-empty-clear")).toBeTruthy();
+    expect(screen.queryByTestId("reports-run-scene")).toBeNull();
+  });
+
+  it("快捷 + 高级搜索一起筛空：「清除筛选」一次把两条轴都摘掉", async () => {
+    cfg = { first: EMPTY };
+    await renderEmpty();
+    const afterMount = reportQueries.length; // 此刻恰好 1 条（首屏）
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    // 轴①快捷：days 切到「不限时间」——这是唯一一个让 since **消失**的档位，
+    // 于是清除后「since 重新出现」才可判别（若留在近 7/近 30 天，清除前后都有 since，断言恒真）。
+    await pickOption("reports-filter-days", "不限时间");
+    await lastQuery(afterMount);
+    // 轴②高级搜索：条件必须真的落到线上，否则下面「filter 被清掉」是恒真断言。
+    await applyNameCondition("不存在的场景");
+    const filtered = await lastQuery(afterMount + 1);
+    expect(filtered.get("since")).toBeNull();
+    expect(filtered.get("filter")).toContain("subject_name");
+    await waitFor(() => expect(screen.getByText("当前筛选下没有匹配的报告")).toBeTruthy());
+
+    const beforeClear = reportQueries.length;
+    fireEvent.click(screen.getByTestId("reports-empty-clear"));
+    const q = await lastQuery(beforeClear);
+    // 两条轴都要动到：高级搜索轴摘干净（留一条就是按钮说假话），快捷轴回到默认档
+    // （since 回到近 7 天窗口，用文件级 sinceDaysAgo 校**数值**而不只是键）。
+    expect(q.get("filter")).toBeNull();
+    expect(q.get("include_debug")).toBeNull();
+    const since = q.get("since");
+    expect(since).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+    const [lo, hi] = sinceDaysAgo(7, 120_000);
+    const t = Date.parse((since as string) + "Z"); // naive 串按 UTC 解释（R62 口径）
+    expect(t).toBeGreaterThanOrEqual(lo);
+    expect(t).toBeLessThanOrEqual(hi);
+    // 清空后翻回 first 态：口径句与主行动跟着翻（同一个谓词驱动三样，不会分叉）。
+    await waitFor(() => expect(screen.getByTestId("reports-run-scene")).toBeTruthy());
+    expect(screen.queryByText("当前筛选下没有匹配的报告")).toBeNull();
   });
 });
 

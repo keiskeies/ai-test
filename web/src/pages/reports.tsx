@@ -4,21 +4,26 @@
 // 计划里的「批量[删除]」随现实修正为不做，不做假按钮。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Button, Progress, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
-import { ReloadOutlined } from "../ui/icons";
+import { Alert, Button, Card, Progress, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
+import { InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import StatBlock from "../ui/StatBlock";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportRow } from "../api/report";
 import { sceneApi } from "../api/scene";
 import { get } from "../api/client";
+import { failureApi, type FailureDistributionOut, type FailureDistributionQuery } from "../api/failure";
 import { fmtTime } from "../shared/timefmt";
+import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall";
+import { fmtCount, fmtPercent, NO_DATA } from "../shared/numfmt";
+import { FAILURE_UNKNOWN_KEY } from "../shared/failureVocab";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -59,6 +64,129 @@ export function PassRing({ rate, size = 34 }: { rate: number | null; size?: numb
       <Progress type="circle" size={size} percent={pct} strokeColor={color} trailColor={t.split}
         format={() => <span style={{ fontSize: 10 }}>{pct}%</span>} />
     </span>
+  );
+}
+
+/** D422 §8.2「失败类型分布」墙（报告中心消费面）。
+ *
+ *  口径全部复用页面已应用的筛选（计划原文「先定口径再画数——和报告列表同一次
+ *  筛选算出来的数」）：days → daysAgoIso（0=不限则不传 since，不另造时间轴）、
+ *  subject/subjectType → subject_id/subject_type（有值才传）、includeDebug →
+ *  include_debug（只 true 才传，与 load() 同形：qs() 会把 false 也编码上线，
+ *  传了就是第二套默认）。不读 current/pageSize——墙是项目级聚合，分页不是筛选，
+ *  「刷新」按钮重取列表时墙不动，下一次筛选变化才随同重取（计划口径：随页面
+ *  既有筛选节奏重取）。
+ *  桶序 / label / suggestion 一律用响应原样（后端 docstring：枚举序即展示序，
+ *  前端不排序、不重算）；占比 fmtPercent(ratePctNum(count/total))——先过 passRate
+ *  的单根分数轴，不在此处第二次四舍五入；total≤0 → NO_DATA「-」守卫不拆（PassRing
+ *  同源：0% 是结论，「-」是没结论；畸形回执 total=0 而桶带计数时画 Infinity% 是撒谎）。
+ *
+ *  裁 0 计数桶是设计裁定（计划 D422 §8.2 明许，非默认动作）：11 桶直排太碎、且一排
+ *  「0」对「哪里在坏」零信息量；被裁桶不静默——有正值桶时上方一句话写明「另有 N 类
+ *  计数为 0」并指路运行记录页的失败类型筛选（runs.tsx 的 failure_kind 候选 + 「为空/
+ *  不为空」操作符覆盖全量十键与未分类），信息量有交代。全量桶序仍是后端的事实，前端不重排。
+ *  全 0（健康项目的常态）单独一句「没有失败、出错或被取消的终态运行」——口径词照
+ *  WRITTEN_STATUSES 的三终态说，不写「没有运行」（跑过且全通过 ≠ 没跑）。
+ *  未分类桶（kind=unknown）随 items 原位垫底，副行同样是占比（见下方 hint 裁定：它
+ *  也在墙上，就吃同一把尺），它的处置建议走标签旁 info 浮层；本组件族不指定色。 */
+function FailureWall({ pid, perms, f }: { pid: string; perms: string[]; f: Filters }) {
+  // 门禁在后端（failure_services.py perm="api:run:read"）；前端缺位时整块不渲染——
+  // 空墙会把「无权看」演成「没有失败」，那是撒谎。
+  const canRunRead = can(perms, "api:run:read");
+  const [dist, setDist] = useState<FailureDistributionOut | null>(null);
+  // 静默失败显形（同 workbench 统计墙 wb-stats-failed）：loading 期不许闪「没取到」，
+  // 落定失败才说；改筛选先撤回旧「没取到」——本轮还没结论。
+  const [failed, setFailed] = useState(false);
+  // 列数跟容器实测宽走（D419 同族机制）；jsdom 量不到 → width=null → 不写行内覆盖，
+  // 落 CSS .tp-wall 的 auto-fill 兜底。
+  const wall = useWallWidth();
+  useEffect(() => {
+    if (!canRunRead) return undefined;
+    let dead = false;
+    const q: FailureDistributionQuery = { project_id: pid };
+    if (f.days > 0) q.since = daysAgoIso(f.days);
+    if (f.subject) q.subject_id = f.subject;
+    if (f.subjectType) q.subject_type = f.subjectType;
+    if (f.includeDebug) q.include_debug = true;
+    setFailed(false);
+    // silent 请求失败不弹 toast，页面自己说明白（墙是辅助信息，不抢红 Alert）。
+    failureApi.distribution(q)
+      .then((r) => { if (!dead) setDist(r); })
+      .catch(() => { if (!dead) { setDist(null); setFailed(true); } });
+    return () => { dead = true; };
+  }, [canRunRead, pid, f.days, f.subject, f.subjectType, f.includeDebug]);
+  if (!canRunRead) return null;
+  const total = dist?.total ?? 0;
+  // 只留 count>0 的桶上墙（裁桶裁定见组件头注）；filter 保序，不排序。
+  const shown = (dist?.items ?? []).filter((i) => i.count > 0);
+  const zeroCount = (dist?.items ?? []).filter((i) => i.count === 0).length;
+  return (
+    <div style={{ flex: "0 0 auto", marginBottom: "var(--tp-gap-sm)" }}>
+      {dist && shown.length === 0 && (
+        // 全 0 是这张墙最常出现的形态（健康项目），所以它得有一句好话可说，
+        // 而不是「另有 11 类计数为 0」这种把结论推给读者的注脚。口径词照
+        // WRITTEN_STATUSES 的三个终态说（failed/error/cancelled），不写「没有运行」
+        // ——窗口里可能跑了几十次全通过，那是通过，不是没跑。
+        <div className="tp-card tp-cardfoot-strip" style={{ marginBottom: "var(--tp-gap-xs)" }}>
+          <Typography.Text type="secondary" data-testid="rfail-wall-clean" className="tp-text-sm">
+            当前口径下没有失败、出错或被取消的终态运行。
+          </Typography.Text>
+        </div>
+      )}
+      {zeroCount > 0 && shown.length > 0 && (
+        <div className="tp-card tp-cardfoot-strip" style={{ marginBottom: "var(--tp-gap-xs)" }}>
+          <Typography.Text type="secondary" data-testid="rfail-wall-zero-note" className="tp-text-sm">
+            另有 {zeroCount} 类在当前口径下计数为 0——全量桶序与 0 计数桶在「运行记录」页的失败类型筛选里逐个可查。
+          </Typography.Text>
+        </div>
+      )}
+      <div ref={wall.ref} className="tp-wall" data-testid="rfail-wall"
+        style={{
+          "--tp-wall-min": `${WALL_MIN_CONTENT}px`,
+          ...(wall.width !== null
+            ? { gridTemplateColumns: `repeat(${wallColumns(wall.width, shown.length)}, minmax(${WALL_MIN_CONTENT}px, 1fr))` }
+            : {}),
+        } as React.CSSProperties}>
+        {shown.map((it) => (
+          <Card size="small" key={it.kind}>
+            {/* 副行一律「占比 X」——这张墙的全部价值是横向比较，九行占比 + 一行长句
+                就读不出「谁占大头」。计划 §8.2 只规定未分类桶**如实标注 label**，没
+                规定副行内容，所以这里由设计裁定统一形状（口径同 numfmt：一处定，页
+                面不再各写各的）。未分类桶的处置建议没丢：挪进标签旁的 info 浮层
+                （§7.2「口径解释写字不写画布旁」同族）。StatBlock 的 hint 是
+                nowrap + ellipsis，78 字的建议在那一行会被静默裁成半句——这才是必须
+                换位置的真实理由（不是审美）。
+                total 守卫不许拆：后端事实是 total=Σcounts，但畸形回执下 2/0 会画
+                「占比 Infinity%」——「没结论」一律 NO_DATA「-」，绝不画假百分比
+                （与 PassRing 同源）。 */}
+            <StatBlock size="sm" testId={`rfail-bucket-${it.kind}`}
+              label={it.kind === FAILURE_UNKNOWN_KEY ? (
+                <span style={{ display: "inline-flex", alignItems: "center", gap: "var(--tp-gap-xs)" }}>
+                  {it.label}
+                  <Tooltip title={it.suggestion}>
+                    {/* testid 刻意不落 `rfail-bucket-` 前缀：桶序断言用
+                        [data-testid^='rfail-bucket-'] 数墙上的桶，挂在这个前缀下会多出一个幽灵桶。 */}
+                    <Button size="small" type="text" data-testid="rfail-unknown-tip"
+                      aria-label="未分类口径说明" icon={<InfoCircleOutlined />} />
+                  </Tooltip>
+                </span>
+              ) : it.label}
+              value={fmtCount(it.count)}
+              unit="次"
+              hint={`占比 ${dist && total > 0 ? fmtPercent(ratePctNum(it.count / total)) : NO_DATA}`}
+            />
+          </Card>
+        ))}
+      </div>
+      {failed && (
+        // 「取不到」与「没有」两态不共用容器（§7.3）：空墙是「没有失败」，这句是「没取到」。
+        <div className="tp-card tp-cardfoot-strip">
+          <Typography.Text type="secondary" data-testid="rfail-wall-failed" className="tp-text-sm">
+            失败类型分布没取到，改筛选或刷新后可重试
+          </Typography.Text>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -130,6 +258,17 @@ function ReportsWorkbench() {
     !!f.status, !!f.envId, !!f.createdBy, f.includeDebug,
   ].filter(Boolean).length;
   const resetQuick = (): void => { setF({ days: 7, subject: "", includeDebug: false }); setCurrent(1); };
+  // D417 裁定 A：空态要说的「被筛了」与「清除筛选」必须读同一批轴——就是上面 load()
+  // 真拿去编 WHERE 的那几把尺子（七个快捷 + 高级搜索）。此前 variant 只看 quickActive，
+  // 高级搜索筛出的空表会被标成 first 并解释「调试运行默认不显示」：那一次查询根本没带
+  // include_debug，等于对着一枚没拉过的拉杆解释后果。
+  const isFiltered = quickActive > 0 || !isFilterEmpty(advFilter);
+  // D417 裁定 D：按钮说「清除筛选」就得真清干净——isFiltered 读过的一把都不留。
+  // quickActive=0 时 resetQuick 本身不发请求，所以两条都无条件调（多发一次无害，漏一条是骗人）。
+  function clearAllFilters(): void {
+    resetQuick();
+    patchAdv(emptyFilter());
+  }
 
   useEffect(() => {
     get<Page<EnvRow>>("/envs?project_id=" + encodeURIComponent(pid) + "&size=200", { silent: true })
@@ -244,6 +383,8 @@ function ReportsWorkbench() {
 
   return (
     <div className="tp-fill tp-fill-body" data-testid="reports-body">
+      {/* D422 §8.2：失败类型分布墙（口径读上方 Filters 的已应用值；无 api:run:read 整块不渲染）。 */}
+      <FailureWall pid={pid} perms={perms} f={f} />
       <ListPanel toolbar={(<>
       {/* D215：D47-a 三件套 + 七个快捷筛选**同一条线**（2026-11-26 统一）：
           筛选在左、动作（刷新）在右。高级搜索是「任意组合」，快捷筛选是「常用一刀」。 */}
@@ -313,10 +454,25 @@ function ReportsWorkbench() {
             /* 三态各有各的语气（§6.5）：取不到 ≠ 没有——这句必须只说「取不到」，
                与上方 reports-failed 警告同义，不许混进下面两条「确实没有」的文案。 */
             <EmptyState variant="error" title="暂时取不到报告" />
+          ) : isFiltered ? (
+            // 口径句统一成「当前筛选下没有 X」一族（同 plans/api/defects…）。此前这里另写
+            // 一句按 includeDebug 分叉的话，于是**只开高级搜索**筛出的空表会读成
+            // 「调试运行默认不显示」——那一次请求根本没带 include_debug，替一根没拉的
+            // 拉杆解释后果。裁定 A：variant / 口径句 / 主行动三样读同一个 isFiltered。
+            <EmptyState variant="filtered" title="当前筛选下没有匹配的报告"
+              primary={<Button size="small" data-testid="reports-empty-clear"
+                onClick={clearAllFilters}>清除筛选</Button>} />
           ) : (
-            <EmptyState variant={quickActive > 0 ? "filtered" : "first"}
-              title={f.includeDebug ? "这个条件下还没有报告——跑一次场景就有了"
-                : "还没有报告（调试运行默认不显示，右上角「含调试」可看）"} />
+            // D417：指路句「右上角「含调试」可看」换成把手本身。报告不能凭空新建，
+            // 唯一的产生入口是跑一次场景 → 主行动跳场景页；权限位与场景「执行」写端点
+            // 同一条 scenario:run，没这位的用户不画点不动的假门。
+            // 「调试运行默认不显示」留在这里——这是首次为空的真实口径（默认视图确实不含调试）。
+            <EmptyState variant="first" title="还没有报告"
+              desc="跑一次场景就有了（默认视图不含调试运行，可在筛选里打开「含调试」）。"
+              primary={can(perms, "scenario:run") ? (
+                <Button size="small" type="primary" data-testid="reports-run-scene"
+                  onClick={() => nav("/scene")}>去场景执行一次</Button>
+              ) : undefined} />
           ) }}
           cardFooter={(total === null ? undefined : (
             // 页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
@@ -341,7 +497,9 @@ export default function ReportsPage() {
   return (
     <div data-testid="page-reports" className="tp-fill-stack">
       <PageHead title="报告中心"
-        desc="场景与 UI 执行的报告归档；调试运行默认不入榜，右上角「含调试」可看。" />
+        // 2026-12-05 起「含调试」住进高级搜索浮层，不再在右上角——旧句子的指路已失效。
+        // 这条是页面说明（不是空态），保留口径本体「调试运行默认不入榜」，只把指路改准。
+        desc="场景与 UI 执行的报告归档；调试运行默认不入榜，在「高级搜索」里可打开「含调试」。" />
       <ProjectGate>
         <ReportsWorkbench />
       </ProjectGate>
