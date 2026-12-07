@@ -14,16 +14,12 @@
 //
 // D387：模型卡墙随 2026-11-26 供应商化重构从设置页 Tab 移走，活入口现在是 /models 的
 // 「模型卡片墙」视图（modelConfig.tsx 挂 ModelTab，供应商目录仍是默认首屏）。本文件的
-// 卡墙那条改指 /models；审计/只读两条仍验设置页 Tab（审计没挪走）。
+// 卡墙那条改指 /models。
+// 2026-12-02/03：审计日志 / 平台用户 / 模型配置全部独立成页（/system/audit-logs、
+// /system/users、/models），设置页只剩项目级 Tab——审计与只读两条改直访独立页，
+// 权限闸行为照旧钉（audit-* testid 在独立页原样保留）。
 import { expect, test } from "@playwright/test";
 import { asUser, seedMember, seedProject } from "./helpers.mjs";
-
-/** 打开设置页并切到某个 Tab（AntD 的 tab 是 div，按类名取；settings.spec 同款）。 */
-async function openSettingsTab(page, label) {
-  await page.goto("/#/settings");
-  await expect(page.getByTestId("page-settings")).toBeVisible();
-  await page.locator(".ant-tabs-tab").filter({ hasText: label }).click();
-}
 
 test("模型卡墙：✓/✗/? 三态 + 默认★ + 向量隐藏思考/视觉且不猜维度", async ({ page }) => {
   test.setTimeout(120_000);
@@ -120,7 +116,9 @@ test("审计双栏 diff：覆盖导入落 before/after，[diff] 只在有对照�
   expect(commit.ok, JSON.stringify(commit.body)).toBeTruthy();
   expect(commit.body.updated).toBe(1);
 
-  await openSettingsTab(page, "审计日志");
+  // 2026-12-02/03：审计日志已独立成页（/system/audit-logs），不再挂在设置页 Tab 里
+  await page.goto("/#/system/audit-logs");
+  await expect(page.getByTestId("page-audit-logs")).toBeVisible();
   await expect(page.getByTestId("tab-audit")).toBeVisible();
   await page.getByTestId("audit-filter-action").fill("api_import_commit");
   await page.getByTestId("audit-filter-action").press("Enter");
@@ -161,10 +159,13 @@ test("READONLY：审计/模型 Tab 不在 Tab 栏，直连 GET /audit 403（系�
 
   await page.goto("/#/settings");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  const tabs = page.locator(".ant-tabs-tab");
-  await expect(tabs.filter({ hasText: "审计日志" })).toHaveCount(0);
-  // 模型配置同口径（settings.tsx 的 isSysAdmin 门）：只读点了也是恒 403，Tab 不该出现
-  await expect(tabs.filter({ hasText: "模型配置" })).toHaveCount(0);
+  // 设置页只剩项目级 Tab——平台级（审计/模型）既不在这里，也不对只读开放。
+  // 直访独立页必须被权限闸拦成诚实空态（不能拿到半个真页面）。
+  await page.goto("/#/system/audit-logs");
+  await expect(page.getByTestId("page-audit-logs")).toContainText("没有审计日志权限");
+  await page.goto("/#/models");
+  await expect(page.getByTestId("page-model-config")).toBeVisible();
+  await expect(page.getByTestId("page-model-config")).toContainText("没有模型治理权限");
 
   // 绕过 UI 直打读口：D23 身份硬门（audit_list 开头）先于一切查询——不带 project_id、
   // 带 project_id 都是 403，错误码与前端按钮隐藏用的是同一口径（insufficient_permission）。

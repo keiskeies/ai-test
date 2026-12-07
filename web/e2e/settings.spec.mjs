@@ -41,10 +41,15 @@ test("只读成员：nav-api 可进，但「+新建」等写按钮一律不渲�
   // 角色下拉也不给：只读改不了角色（后端 project:member:manage 会 403）
   await expect(page.getByTestId("member-role")).toHaveCount(0);
   await expect(page.getByTestId("member-role-static")).not.toHaveCount(0);
-  // 那两个口对只读成员永远 403，所以整个 Tab 都不出现（AntD 的 tab 是 div，按类名取）
-  const tabs = page.locator(".ant-tabs-tab");
-  await expect(tabs.filter({ hasText: "平台用户" })).toHaveCount(0);
-  await expect(tabs.filter({ hasText: "审计日志" })).toHaveCount(0);
+  // 平台用户 / 审计日志 2026-12-02/03 已独立成页（#/system/users、#/system/audit-logs），
+  // 设置页不再有这两个 Tab；对只读成员这两页整体 403。直访路由必须被诚实空态拦住
+  // （平台级页面各自挂 StateView 权限闸，不是画一组点了就 403 的假按钮）。
+  await page.goto("/#/system/users");
+  await expect(page.getByTestId("page-platform-users")).toBeVisible();
+  await expect(page.getByTestId("page-platform-users")).toContainText("没有用户管理权限");
+  await page.goto("/#/system/audit-logs");
+  await expect(page.getByTestId("page-audit-logs")).toBeVisible();
+  await expect(page.getByTestId("page-audit-logs")).toContainText("没有审计日志权限");
 
   // 后端仍然兜底：绕过 UI 直接调写接口 → 403（按钮只是省得你撞墙）
   const roToken = await page.evaluate(() => localStorage.getItem("tp_token"));
@@ -96,8 +101,10 @@ test("项目管理员：加成员→改角色→对方按钮立刻跟着变", as
   expect(ms2.body.items.find((m) => m.account === "admin").role_code).toBe("MEMBER");
 
 
-  // 4) 平台管理员看得到「平台用户」Tab，并且建用户 Modal 里写清了密码去向
-  await page.locator(".ant-tabs-tab").filter({ hasText: "平台用户" }).click();
+  // 4) 系统管理员看得到独立「用户管理」页（原先的「平台用户」Tab 已独立成页），
+  //    建用户 Modal 里写清了密码去向
+  await page.goto("/#/system/users");
+  await expect(page.getByTestId("page-platform-users")).toBeVisible();
   await expect(page.getByTestId("tab-users")).toBeVisible();
   await page.getByTestId("user-create").click();
   await expect(page.locator(".ant-modal-content").last()).toBeVisible();
@@ -115,8 +122,8 @@ test("系统管理员：审计 Tab 查得到刚才的写操作", async ({ page }
   const dup = await asUser(token, "post", "envs", { data: { project_id: projectId, name: "审计靶环境" } });
   expect(dup.status).toBe(409);
 
-  await page.goto("/#/settings");
-  await page.locator(".ant-tabs-tab").filter({ hasText: "审计日志" }).click();
+  await page.goto("/#/system/audit-logs");
+  await expect(page.getByTestId("page-audit-logs")).toBeVisible();
   await expect(page.getByTestId("tab-audit")).toBeVisible();
   await page.getByTestId("audit-filter-action").fill("env_create");
   await page.getByTestId("audit-filter-action").press("Enter");
