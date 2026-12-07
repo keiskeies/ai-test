@@ -12,7 +12,7 @@
 // 未上线协议从 /api-protocols 拿到 enabled=false，置灰并显示批次——不画假控件。
 import { useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Dropdown, Empty, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
+import { Button, Dropdown, Input, Modal, Select, Tag, Tooltip, Tree, Typography, message } from "antd";
 import {
   DeleteOutlined, EditOutlined, FolderClosedOutlined, MoreOutlined,
   PlusCircleOutlined, PlusOutlined, SearchOutlined, UndoOutlined,
@@ -26,7 +26,15 @@ import ScrollArea from "../ui/ScrollArea";
 export interface ModNode {
   id: string; parent_id: string | null; name: string; sort: number;
   status: string; count: number; children: ModNode[];
+  // D423：UI 模块树独有的分项计数（schema.d.ts UiModuleNode 同名字段，后端把
+  // count = element_count + case_count 合成好后一并下发）。可选——其余调用方的
+  // 归一函数不产出这两项；只有 UI 两页（uiCases/uiElements）的本地包装会带上。
+  element_count?: number;
+  case_count?: number;
 }
+
+/** 徽标可读的计数键（D423）：默认 count（合成口径），也可选分项键。 */
+export type ModCountKey = "count" | "element_count" | "case_count";
 
 interface Props {
   projectId: string;
@@ -49,6 +57,14 @@ interface Props {
   // 里出现过「徽标写 5、列表只有 4 行」的真冲突（演示项目：4 元素 + 1 用例），
   // 界面上一个字不解释，看着就像计数坏了。徽标是共用组件画的，解释也放在这里。
   countTip?: string;
+  // D423：徽标读哪个计数键。默认 "count"（合成口径 = 后端算好的总数），所有既有
+  // 调用方（api/scenes/adbCases/files/caseReviews/functionalCases/uiElements）一字不改。
+  // UI 用例页传 "case_count"：那棵树的 count 是「元素+用例」合成数，而本页列表只有
+  // 用例——父行「全部用例」读列表 total（纯用例数）、子行读合成数，同一棵树两把尺子
+  // （业主实测：根行 3、子行 12）。业主裁定「tooltip 解释不算修」，父子必须同键。
+  // 选了这个键后，徽标、sumCount、「全部」行的自算合计三处同源（见下 total 的 ?? 链），
+  // 缺键节点按 0 算（ModNode 的可选字段；不造假数据，后端没给就是 0）。
+  countKey?: ModCountKey;
   // 可选：本页模块回收是「非空拒绝」而不是「资产转未分类」时，用这句话替换默认承诺，
   // 免得确认框说「资产不会删」而后端回 409（假承诺）。默认 undefined = 沿用原行为。
   deleteHint?: string;
@@ -68,6 +84,8 @@ interface Props {
   onSelectUnfiled?: () => void;
   // 「全部」行右侧的计数。默认 = 树内直属计数之和（+ 未分类计数，如果父页给了）；
   // 父页有更准的 total（例如列表未筛选时的 total）时传进来覆盖它。
+  // D423 注意：countKey 生效时这条覆盖链被跳过（见 render 里 total 的 ?? 链）——
+  // 树自算才能保住「根 = Σ子（同键）+ 未分类」的同口径不变量。
   totalCount?: number | null;
   // D399：协议筛选。只有传了 onProtocolChange 的接口页才画协议控件——
   // 场景/UI/功能用例/文件等复用方跟 HTTP 协议毫无关系，画一个静态「HTTP」框
@@ -87,9 +105,16 @@ function allKeys(ns: ModNode[]): string[] {
   return ns.flatMap((n) => [n.id, ...allKeys(n.children)]);
 }
 
-/** 树内直属计数之和：与徽标同一口径（不含未分类，未分类由父页单独给）。 */
-function sumCount(ns: ModNode[]): number {
-  return ns.reduce((acc, n) => acc + n.count + sumCount(n.children), 0);
+/** 节点在指定口径键上的计数；缺键（非 UI 树 / 后端没给）按 0 算，不造假数据。 */
+function nodeCount(n: ModNode, key: ModCountKey): number {
+  return n[key] ?? 0;
+}
+
+/** 树内直属计数之和：与徽标同一口径同键（D423——sumCount 必须跟着 countKey 走，
+ *  否则「全部」行按 A 键、子行徽标按 B 键，就又是业主点名要修的「一棵树两把尺子」）。
+ *  不含未分类，未分类由父页单独给。 */
+function sumCount(ns: ModNode[], key: ModCountKey): number {
+  return ns.reduce((acc, n) => acc + nodeCount(n, key) + sumCount(n.children, key), 0);
 }
 
 /** 搜索过滤：名字命中就整棵留下；否则只留下有命中的子孙（祖先必须留，否则匹配行无处可挂）。 */
@@ -106,6 +131,8 @@ function filterTree(ns: ModNode[], kw: string): ModNode[] {
 export default function ModuleTree(p: Props) {
   const base = p.apiBase ?? "/api-modules";
   const noun = p.noun ?? "接口";
+  // D423：徽标口径键。默认 "count" = 既有全部调用方的行为一字不变。
+  const countKey: ModCountKey = p.countKey ?? "count";
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -188,7 +215,14 @@ export default function ModuleTree(p: Props) {
   const nodes = p.inRecycled ? p.recycled : p.tree;
   const kw = keyword.trim().toLowerCase();
   const shown = useMemo(() => filterTree(nodes, kw), [nodes, kw]);
-  const total = p.totalCount ?? (sumCount(nodes) + (p.unfiledCount ?? 0));
+  // D423：默认键（"count"）下沿用旧链——父页的 totalCount 覆盖优先，行为一字不改。
+  // 显式选了分项键时改为**自算**（Σ子行同键 + 未分类），并跳过 totalCount：
+  // 父页的 total 是列表口径（还随模块筛选漂移——选中模块后它变成该模块的行数），
+  // 拿它当根行数字就重新制造「根 ≠ Σ子」的两把尺子。根行与子行同源同键，
+  // 「根 = 直属之和（同键）+ 未分类」才是业主裁要的同一把尺。
+  const total = countKey === "count"
+    ? (p.totalCount ?? (sumCount(nodes, countKey) + (p.unfiledCount ?? 0)))
+    : (sumCount(nodes, countKey) + (p.unfiledCount ?? 0));
   // 搜索时强制全展开命中的路径：否则「匹配到了但藏在折叠的父模块里」等于没搜到。
   // 「全部」是树根：模块挂在它下面（MS 的层级就是 全部接口 > 模块 > 子模块），
   // 所以默认展开集必须带上 "__all"，否则首屏只看得见光秃秃一行「全部接口」。
@@ -250,7 +284,7 @@ export default function ModuleTree(p: Props) {
       icon: <FolderClosedOutlined />,
       label: m.name,
       name: m.name,
-      count: p.inRecycled ? null : countTag(m.count, m.name),
+      count: p.inRecycled ? null : countTag(nodeCount(m, countKey), m.name),
       actions: p.inRecycled ? (
         <span className="tp-modtree-actions" onClick={(e) => e.stopPropagation()}>
           {p.canManage && (
@@ -364,7 +398,12 @@ export default function ModuleTree(p: Props) {
 
       {shown.length === 0 && kw ? (
         // 搜索无命中优先于「回收站是空的」：搜索是用户当下的动作，空回收站是背景状态。
-        <EmptyState compact variant="filtered" title="没有匹配的模块" />
+        // D417：筛选就地清得掉 ⇒ 挂「清除搜索」（口径同 CaseList.tsx:804、OrgTab.tsx:289——
+        // 清筛选是读动作，不看 canCreate/canManage）。清空走 setKeyword("")，与输入框
+        // allowClear 同一个状态、同一个落点，不另造第二条清除路径。
+        <EmptyState compact variant="filtered" title="没有匹配的模块"
+          primary={<Button size="small" data-testid="module-empty-clear"
+            onClick={() => setKeyword("")}>清除搜索</Button>} />
       ) : shown.length === 0 && p.inRecycled && !p.loadError ? (
         <EmptyState compact title="回收站是空的" />
       ) : (

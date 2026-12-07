@@ -111,6 +111,19 @@ function ElementsWorkbench() {
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
     setCurrent(1);
   }, []);
+  // D417（规范 §8）：空态说「被筛空」还是「真没有」，与它递哪枚把手，共用这一条判据。
+  // 只读**已提交**值（kw 不是 qText）——与 load 的依赖逐字同一批，两处各写一遍早晚分叉。
+  const isFiltered = Boolean(kw.trim()) || Boolean(moduleId) || !isFilterEmpty(advFilter);
+
+  /** 清掉 isFiltered 读过的一切。按钮说「清除筛选」就得真清干净，留一条就是骗人。
+   *  qText 不是筛选轴（不进 load），但它是对着用户的那张脸：条件清了他框里还留着
+   *  上个关键词，下一次回车会被这句「没筛」的话误导。 */
+  function clearAllFilters(): void {
+    patchFilters({ moduleId: null, kw: "" }); // patchFilters 自己回第 1 页
+    setQText("");
+    setAdvFilter(emptyFilter());
+  }
+
   const [loading, setLoading] = useState(false);
   // 取数失败与「项目里真的没有元素」必须分两句话说：把失败画成实测零，是把故障演成空数据
   // （同一句病灶在 adbCases.tsx 的 loadError 上已修；runs.tsx 写明 403 与网络故障都要摊开说）。
@@ -499,14 +512,27 @@ function ElementsWorkbench() {
               // 没给行」。归因读的全是**已提交**的筛选（kw 不是 qText）——输入框里没敲
               // 回车的那半截关键词不许替用户背锅；旧「rows.length 还有行→怪筛选」那条腿
               // 随本地过滤一起退役（rows 本身就是筛后的）。（scenes.tsx 步5b 同口径）
-              variant={kw.trim() || moduleId || !isFilterEmpty(advFilter) ? "filtered" : "first"}
+              // D417：同一个 isFiltered 同时决定变体与把手——两把尺子早晚分叉。
+              variant={shownRecycled ? "first"
+                : isFiltered ? "filtered" : "first"}
               title={shownRecycled ? "回收站是空的"
                 : kw.trim() ? "没有匹配的元素，换个关键词试试"
                   : moduleId ? "该模块下还没有元素"
-                    // 「点右上角新建元素」指的那扇钮挂在上面 FilterBar 的 canCreate 之后（隐藏不是
-                    // 禁用）：无新建权限时空态还指路，就是同一棵渲染树承诺自己藏掉的把手（假门）。
-                    // 真分支逐字不许动——测试与 e2e 都按「点右上角新建元素」这句钉。
-                    : canCreate ? "还没有元素，点右上角新建元素" : "还没有元素（你没有新建权限）"} />
+                    // D417 改口径（口径见 D417 台账留痕）：原先这句指路右上角，而那枚钮
+                    // 挂在 FilterBar 的 canCreate 之后——无新建权限时空态承诺自己藏掉的把手。
+                    // 现在把手画在空态里、且只在 canCreate 分支画，指路句随之退役。
+                    : canCreate ? "还没有元素" : "还没有元素（你没有新建权限）"}
+              primary={shownRecycled ? undefined
+                : isFiltered ? (
+                  <Button size="small" data-testid="ui-element-empty-clear"
+                    onClick={clearAllFilters}>清除筛选</Button>
+                ) : canCreate ? (
+                  <Button type="primary" icon={<PlusOutlined />}
+                    data-testid="ui-element-new-empty"
+                    onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
+                    新建元素
+                  </Button>
+                ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
             { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string) => (
@@ -523,22 +549,45 @@ function ElementsWorkbench() {
                 r.status === "recycled"
                   ? <span data-testid="ui-element-recycled-by">{r.updated_by_name ?? "—"}</span>
                   : <span>—</span>) },
-              { title: "删除时间", key: "delat", width: 150, render: (_: unknown, r: Row) => (
-                // 换算走 shared/timefmt（§3.4-6，R68 教训），非回收行不画（同删除人列）
+              { title: "删除时间", key: "delat", width: 132, render: (_: unknown, r: Row) => (
+                // 换算走 shared/timefmt（§3.4-6，R68 教训），非回收行不画（同删除人列）。
+                // D423 宽度推导（同「更新时间」列，见下）：值「2026-11-15 11:24」16 字符
+                // tabular-nums（body --tp-fs-md 13px）≈ 16×7 ≈ 112 + middle 内边距 16 ≈ 128 → 取 132；
+                // 表头「删除时间」4 字 × 12（thead --tp-fs-sm）= 48 + 16 = 64 ≤ 132，整词不折。
                 r.status === "recycled" ? (
                   <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-element-recycled-at">
                     {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
                   </Typography.Text>) : <span>—</span>) },
             ] : []),
-            { title: "定位方式", key: "locator_type", dataIndex: "locator_type", width: 110, render: (v: string) => (
+            { title: "定位方式", key: "locator_type", dataIndex: "locator_type", width: 80, render: (v: string) => (
+              // D423 宽度推导：这是枚举列，实际要装的只有 5 个词表标签
+              // （LOCATOR_COLOR：id/css/xpath/text/name，最长「xpath」5 拉丁字符）。
+              // Tag 用 --tp-fs-sm 12px，拉丁字符 ≈7px → 内容 ≈35 + antd Tag padding-inline
+              // 7×2 = 49；表头「定位方式」4 中文字 ×12 = 48；两者取大约 49 + middle
+              // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
+              // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
               <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
-            { title: "表达式", key: "locator", dataIndex: "locator", ellipsis: true, render: (v: string) => (
-              // 省略 + hover 复制：定位表达式经常长到读不完，复制是刚需不是装饰
+            { title: "表达式", key: "locator", dataIndex: "locator", width: 360, ellipsis: true, render: (v: string) => (
+              // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
+              // antd auto layout 连同定宽列一起压成「i...」。**给它显式最大宽 360**
+              // （列里最宽），配合其余列的合计触发 AdminTable 的 --tp-table-min 保底，
+              // 让 colgroup 宽度真正生效、窄视口改横向滚而不是压死内容。
+              // 360 的推导：主内容区 ≈ 视口 - 左树 288 - 卡/列间距，1285px 下约 973px；
+              // 全列合计 964（见各列注释），表达式吃掉剩余最大份额 ≈ 360，够常见
+              // 「login-form-submit」这类表达式整条读出来（304px 文本区 ≥ 常见长度假设）。
+              // 值不进「只在 tooltip」：整条值直接渲染（超长才就地省略 + hover 复制）——
+              // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
               <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
                 ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
-            { title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 110, render: (v: number) => (
+            { title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
+              // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
+              // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
               <span data-testid="ui-element-used-by">{v}</span>) },
-            { title: "更新时间", key: "upd", width: 150, render: (_, r) => (
+            { title: "更新时间", key: "upd", width: 132, render: (_, r) => (
+              // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
+              // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132
+              // （场景页 upd 列同值先例 scenes.tsx:1262）；表头「更新时间」4×12=48+16=64 ≤ 132。
+              // 原 150 是宽裕估计，收窄 18px 让表达式列多出实际可读宽度。
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
@@ -608,7 +657,9 @@ function ElementsWorkbench() {
                 「上次取到 N 条」那条腿也没有意义了——失败就清行，这里只剩一句真话（照 uiCases.tsx）。
                 「选中模块」不写「含子模块」：按模块筛选只看这个模块自己的行，与树徽标
                 「count=直属未回收元素+用例」同口径（后端 module_services.py:100）。
-                三页同一个词，文案不许比代码多说（R120）。 */}
+                文案不许比代码多说（R120）。D423 注：三页里只有 UI 用例页的徽标换读
+                case_count（纯用例数，ModuleTree countKey），本页与 ADB 页仍读合成 count——
+                「直属」这个词三页仍然同义，「徽标数什么」从 D423 起各按本页资产另说。 */}
             {loadError ? "本次列表加载失败，本行计数不作数" : ""}
             {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
           </Typography.Text>

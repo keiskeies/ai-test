@@ -618,7 +618,9 @@ describe("列表取数失败不许演成空数据（loadError 态）", () => {
     mockListFailing();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("ui-element-load-error")).not.toBeNull());
-    expect(document.body.textContent).not.toContain("还没有元素，点右上角新建元素");
+    // D417 后指路句整体不存在了，原来那句「不Contain 全句」变成恒真（瞎了的断言）。
+    // 收紧到只钉那半句宣称——失败态若改回「还没有元素」，这条必须红。
+    expect(document.body.textContent).not.toContain("还没有元素");
     expect(document.body.textContent).toContain("元素列表没取到");
     // 不给 ×：脚注（:313）与空态读同一个 loadError，× 就是「把故障擦成还没有元素」的按钮
     expect(screen.getByTestId("ui-element-load-error").querySelector(".ant-alert-close-icon")).toBeNull();
@@ -808,6 +810,27 @@ describe("无新建权限的空态不许指路到藏掉的[新建元素]（空�
     // 空态说「没有新建权限」的当帧，按钮本体（ui-element-new）必须真的不在 DOM——
     // 两句要是能同时成立，说明分支读的不是同一个 canCreate。
     expect(screen.queryByTestId("ui-element-new")).toBeNull();
+    // D417：把手搬进空态后，无建权同样不许有一枚置灰/建不动的空态钮（换个地方的假门）。
+    expect(screen.queryByTestId("ui-element-new-empty")).toBeNull();
+  });
+
+  it("被筛空 + 有建权：空态递「清除筛选」而不是新建，清除真把模块与关键词一起摘掉", async () => {
+    // 杀什么：把 isFiltered 与 handler 各写一遍——筛空时仍递新建（清不掉条件），
+    // 或 clearAllFilters 只清关键词不清模块（按了按钮还是空表，按钮成为谎话）。
+    mockElements({ liveRows: [] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-element-new")).not.toBeNull());
+    fireEvent.click(await screen.findByTestId("ui-element-search"));
+    fireEvent.change(screen.getByTestId("ui-element-search"), { target: { value: "按钮" } });
+    fireEvent.keyDown(screen.getByTestId("ui-element-search"), { key: "Enter", code: "Enter", keyCode: 13 });
+    await waitFor(() => expect(document.querySelector(".ant-table-placeholder")?.textContent)
+      .toContain("没有匹配的元素"));
+    expect(screen.queryByTestId("ui-element-new-empty")).toBeNull();
+    fireEvent.click(screen.getByTestId("ui-element-empty-clear"));
+    await waitFor(() => expect(document.querySelector(".ant-table-placeholder")?.textContent)
+      .toContain("还没有元素"));
+    expect(screen.getByTestId("ui-element-new-empty")).not.toBeNull();
+    expect(screen.getByTestId("ui-element-search")).toHaveProperty("value", "");
   });
 });
 
@@ -1003,7 +1026,8 @@ describe("D180 切回收站的竞态窗口（模板滞后于数据，不是滞�
       // 占位单元格里没有 .ant-empty-description。契约不变：钉的仍是「占位区说了哪句话」，
       // 所以改读整个 .ant-table-placeholder 的文本，文案断言一个字不动。
       .querySelector(".ant-table-placeholder")?.textContent ?? "";
-    expect(emptyDesc()).toContain("还没有元素，点右上角新建元素");
+    // D417：那半句指路（「，点右上角新建元素」）换成了空态里的一枚真钮，句子只剩「还没有元素」。
+    expect(emptyDesc()).toContain("还没有元素");
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(recycledCalls()).toBe(1)); // 已在途
     expect(emptyDesc()).not.toContain("回收站是空的");
@@ -1161,9 +1185,16 @@ describe("D120 编辑入口（权限门 + 回收行不给 + prefill + PATCH 只�
 // ── D134 空态按真实筛选态归因（D47-b 步5d：归因读**已提交**的 kw，桩真按 keyword/
 // module_ids 过滤——行集与归因一起对，桩与页面不许各滤各的；scenes.test.tsx 同名组孪生）──
 describe("D134 空态按真实筛选态归因（uiElements.tsx）", () => {
-  const emptyDesc = () => document
-    // 空态换 StateView 后没有 .ant-empty-description，读整个占位单元格（文案断言不变）。
-    .querySelector(".ant-table-placeholder")?.textContent ?? "";
+  const emptyDesc = () => {
+    // 空态换 StateView 后没有 .ant-empty-description，读占位区的**文案两层**（title + desc）。
+    // D417 起空态自带把手，整块 textContent 会把「清除筛选」按钮字拼进句子，下面两条
+    // `toBe` 会假红；被钉的句子本身一个字不动（读法见 :1024 那个 toContain 孪生 helper）。
+    const cell = document.querySelector(".ant-table-placeholder");
+    if (!cell) return "";
+    return Array.from(cell.querySelectorAll(".tp-empty-title, .tp-empty-desc"))
+      .map((n) => n.textContent ?? "")
+      .join("");
+  };
   const TREE_M: ServerTree[] = [{ id: "m1", parent_id: null, name: "空的模块", sort: 0,
     status: "normal", count: 0, children: [] }];
   async function selectModule(name: string): Promise<void> {
@@ -1452,5 +1483,55 @@ describe("uiElements D220 高级搜索与列设置", () => {
     fireEvent.click(boxes[labels.indexOf("关联用例数")]);
     await waitFor(() => expect(thead()).not.toContain("关联用例数"));
     expect(thead()).toContain("定位方式");
+  });
+});
+
+// ── D423 表达式列不再被压死：列宽定义门 ──────────────────────────────────────
+// jsdom 没有排版引擎——这里只能钉「列定义事实」（colgroup 宽度、保底变量、表头顺序），
+// 「1285px 视口下表达式不再渲染成 i...」必须由真浏览器验收（报告里单列）。
+// 阳性对照：旧实现（表达式列没写 width、定位方式 110、更新时间 150、合计 916 且
+// 表达式不在 colgroup 里）在下面每条都红：
+// ① 表达式列 col 宽度 0（自适应没有 col）≠ 360；② --tp-table-min 不存在 ≠ 964px；
+// ③ 枚举列宽于表达式列（110 > 无宽度）的倒挂正是缺陷本身。
+describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => {
+  it("colgroup 钉死：表达式 360 是全列最大；定位方式收窄到 80；保底变量 964px", async () => {
+    elementServer([element("e1", { locator: "css=#login-form > button.submit" })]);
+    renderPage();
+    await waitForRows(1);
+    // 正常视图六列（name/locator_type/locator/used_by/upd/ops）的 colgroup 顺序
+    const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
+      .map((c) => c.getAttribute("style") ?? "");
+    // rc-table 给写死 width 的列渲染 width 内联样式；顺序与列定义一致
+    expect(cols.length).toBeGreaterThanOrEqual(6);
+    const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
+    // 名称 200 | 定位方式 80 | 表达式 360 | 关联用例数 96 | 更新时间 132 | 操作 96
+    expect(px(0)).toBe(200);
+    expect(px(1)).toBe(80);
+    expect(px(2)).toBe(360);
+    expect(px(3)).toBe(96);
+    expect(px(4)).toBe(132);
+    expect(px(5)).toBe(96);
+    // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤120 由
+    // product.contract.test.ts 全站门兜，这里钉「最宽 = 表达式」这一条本页独有的。
+    const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
+    expect(Math.max(...widths)).toBe(360);
+    // 合计 ≥800 → AdminTable 写 --tp-table-min（styles.css 靠它让 colgroup 真生效）
+    const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
+      .map((n) => n.getAttribute("style") ?? "").join(" | ");
+    expect(styles).toContain("--tp-table-min: 964px");
+  });
+
+  it("表达式的整条值渲染在单元格里（不只活在 tooltip），复制钮保留（e2e 依赖）", async () => {
+    const long = "xpath=//form[@id='login-form']//button[contains(@class,'submit')]";
+    elementServer([element("e1", { locator: long })]);
+    renderPage();
+    await waitForRows(1);
+    // 完整值就在 DOM 文本里（旧实现同样在，但被 auto layout 压成 i...——视觉那一半
+    // jsdom 测不了，这里钉的是「值不藏进 tooltip/aria 独占」这条数据侧下限）。
+    const cell = Array.from(document.querySelectorAll(".ant-table-tbody td"))
+      .find((td) => (td.textContent ?? "").includes(long.slice(0, 20)));
+    expect(cell).toBeDefined();
+    expect(cell!.textContent).toContain(long);
+    expect(cell!.querySelector(".ant-typography-copy")).not.toBeNull();
   });
 });

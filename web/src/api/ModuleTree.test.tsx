@@ -669,6 +669,55 @@ describe("⑨ MS 复刻面板：顶栏 / 计数 / 搜索", () => {
     expect(screen.getByTestId("module-total").textContent).toBe("231");
   });
 
+  // D423 · 徽标口径键 countKey。阳性对照两头都要立起来：
+  // ① 默认键（不传）行为与旧实现逐字节同——上面那条「=6 / 231」就是它的既有对照；
+  // ② 换键后若实现没接线（徽标仍读 count、总和仍读 count、或根行仍吃 totalCount），
+  //    下面每条都红。fixtures 里刻意让 count ≠ case_count ≠ 任何外部数，
+  //    「碰巧相等而假绿」不可能发生。
+  describe("D423 countKey：徽标/求和/根行三处同源", () => {
+    // 复用 ⑨ 的 TREE（count 3+2+1+0=6），给每个节点挂一套互异的 case_count：
+    // 支付域 1、对账 2、日切 0、交易域 4 → Σcase_count = 7 ≠ Σcount = 6。
+    const caseNode = (id: string, name: string, count: number, caseCount: number,
+      children: ModNode[] = []): ModNode =>
+      ({ ...node(id, name, count, children), element_count: count - caseCount, case_count: caseCount });
+    const CASE_TREE: ModNode[] = [
+      caseNode("m1", "支付域", 3, 1, [caseNode("m2", "对账", 2, 2, [caseNode("m3", "日切", 1, 0)])]),
+      caseNode("m4", "交易域", 0, 4),
+    ];
+
+    it("默认键不传 = 旧行为：徽标读 count（支付域 3）、根行 6（阳性对照，证明新默认没漂）", () => {
+      mockBackend();
+      renderTree({ tree: CASE_TREE });
+      expect(screen.getByTestId("module-count-支付域").textContent).toBe("3");
+      expect(screen.getByTestId("module-total").textContent).toBe("6");
+    });
+
+    it('countKey="case_count"：徽标改读 case_count（支付域 3→1、交易域 0→4）', () => {
+      mockBackend();
+      renderTree({ tree: CASE_TREE, countKey: "case_count" });
+      expect(screen.getByTestId("module-count-支付域").textContent).toBe("1");
+      expect(screen.getByTestId("module-count-交易域").textContent).toBe("4");
+      // 深层节点同样换键（递归，不是只换了第一层）
+      expect(screen.getByTestId("module-count-对账").textContent).toBe("2");
+    });
+
+    it('countKey="case_count"：根行自算 Σ=1+2+0+4=7，且**跳过** totalCount 覆盖', () => {
+      mockBackend();
+      // A11 不变量的组件侧形态：根 = Σ子（同键）。传一个故意矛盾的 totalCount——
+      // 换键实现若还吃它，根行报 231，红。
+      renderTree({ tree: CASE_TREE, countKey: "case_count", totalCount: 231 });
+      expect(screen.getByTestId("module-total").textContent).toBe("7");
+    });
+
+    it("缺分项键的节点按 0 算（不造假数据；旧调用方节点没有这两个字段）", () => {
+      mockBackend();
+      // 默认 TREE 的节点没有 case_count：换键后全 0 —— 空树报 0 而不是 NaN/undefined。
+      renderTree({ countKey: "case_count" });
+      expect(screen.getByTestId("module-total").textContent).toBe("0");
+      expect(screen.getByTestId("module-count-支付域").textContent).toBe("0");
+    });
+  });
+
   it("搜索按名字过滤，祖先保留（否则匹配行无处可挂）；清空后回到全量", () => {
     mockBackend();
     const { container } = renderTree();

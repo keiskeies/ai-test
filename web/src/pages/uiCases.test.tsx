@@ -942,10 +942,14 @@ describe("uiCases 批量回收/恢复（D273）", () => {
 // ③ 点「未分类」→ unfiled_only=true 且**不带** module_id（两个筛子不许同时上线）；
 // ④ 徽标口径提示在场（UI 树 count 是元素+用例合计，本页只列用例）。
 describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
+  // D423：桩节点补上后端真发的分项字段（UiModuleNode.element_count/case_count，
+  // count = 两者之和）。登录模块 2 元素 + 3 用例 = 5，子模块 0 + 1 = 1。
   const TREE = [{
     id: "m1", parent_id: null, name: "登录模块", sort: 0, status: "normal", count: 5,
+    element_count: 2, case_count: 3,
     children: [{
-      id: "m2", parent_id: "m1", name: "子模块A", sort: 0, status: "normal", count: 1, children: [],
+      id: "m2", parent_id: "m1", name: "子模块A", sort: 0, status: "normal", count: 1,
+      element_count: 0, case_count: 1, children: [],
     }],
   }];
 
@@ -958,7 +962,8 @@ describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
     expect(screen.getByTestId("module-unfiled").textContent).toContain("未分类");
     // 树是第二条请求（/ui-modules），列表先回不代表树已回：全量并行跑时这里曾偶发红。
     // 用 findBy 等它落地，不靠"渲染顺序恰好"。
-    expect((await screen.findByTestId("module-count-登录模块")).textContent).toBe("5");
+    // D423：徽标改读 case_count（纯用例数，直属）——合成数 5（2 元素 + 3 用例）换成 3。
+    expect((await screen.findByTestId("module-count-登录模块")).textContent).toBe("3");
     expect(await screen.findByText("子模块A")).not.toBeNull();
 
     const before = listUrls.length;
@@ -1005,15 +1010,37 @@ describe("D303 左树：选中模块 / 未分类 / 徽标口径", () => {
     expect(q.has("module_id")).toBe(false);
   });
 
-  it("徽标口径提示：count = 元素 + 用例合计，本页只列用例——工具提示必须说这句话", async () => {
+  // D423：徽标口径从「元素 + 用例合计」统一成「纯用例数」（case_count）后，
+  // 口径提示必须改口——旧句子在新口径下就是说谎。
+  it("徽标口径提示：徽标 = 直属未回收 UI 用例数——工具提示必须说这句话", async () => {
     mockBackend({ normal: [], recycled: [], modules: TREE });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("module-count-登录模块");
     fireEvent.mouseEnter(screen.getByTestId("module-count-登录模块"));
     // antd Tooltip 挂 body：等它出现再说，不靠「有 tooltip 类名」猜
     await waitFor(() => {
-      expect(document.body.textContent).toContain("元素 + UI 用例合计");
+      expect(document.body.textContent).toContain("未回收 UI 用例数（直属，不含子模块）");
     });
+    // 旧口径句一个字不许残留（合成口径时代的话）
+    expect(document.body.textContent).not.toContain("元素 + UI 用例合计");
+  });
+
+  // D423 · A11（一棵树只许一把尺）跨行不变量门。
+  // 阳性对照（先立门再验它抓得住坏版本的规程，同「0 发现」教训）：
+  // 旧实现在这里必红——旧根行 = totalCount（列表 total，桩给 9），旧子行徽标 = count
+  // （5 与 1），9 ≠ 5+1；新实现根行自算 Σcase_count（3+1=4）。下面的期望数字
+  // 是**新口径**的算术（3+1），桩里 count 之和（6）与列表 total（9）是三个互不相等的
+  // 数——门若被改回旧实现（读任意外部数或读合成键），两处断言同时红。
+  it("A11：「全部用例」行 = 树内子行同键之和（3+1=4），既不读合成数 6 也不读列表 total 9", async () => {
+    mockBackend({ normal: [], recycled: [], total: 9, modules: TREE });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    // 三个数互异：徽标 3/1（case_count）、Σcount=6（合成）、列表 total=9。
+    expect((await screen.findByTestId("module-count-登录模块")).textContent).toBe("3");
+    expect((await screen.findByTestId("module-count-子模块A")).textContent).toBe("1");
+    const root = screen.getByTestId("module-total");
+    expect(root.textContent).toBe("4"); // 3 + 1 = Σcase_count，同键同口径
+    expect(root.textContent).not.toBe("6"); // 不许滑回元素+用例合成口径
+    expect(root.textContent).not.toBe("9"); // 不许再读列表 total（两把尺子的根源）
   });
 });
 
