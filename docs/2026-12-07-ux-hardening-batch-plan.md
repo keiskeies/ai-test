@@ -337,6 +337,13 @@ Sentry：**列表层给失败一个归一化类型**（超时 / 断言不符 / �
 
 **批前基线（2026-12-07 16:23–16:25Z 实测，当时工作区＝HEAD＋仅本计划文档）**：
 `tsc -b` rc=0；`vitest run` **203 files / 2994 passed**（85.29s，日志 `.tmp/prebatch_web_vitest.log`）。
+**后端 mypy 基线已漂移，批尾别拿台账的 31/6 对**（2026-12-08 02:52Z 实测
+`.venv/Scripts/mypy.exe app` = **9 errors in 5 files（checked 283 source files）**，
+九条全在 beat/defect/functional/schedule/scenario，D422 实现文件 0 条）：台账末段反复记录的
+是 `31 errors in 6 files (checked 255 source files)`（`grep -oE "[0-9]+ errors in [0-9]+ files" 台账`
+实测：229/238/239/240/252/255 六档源文件数都出现过，最近一档 255），而盘上已到 283 个源文件、
+错误反而少了 22 条——期间别的工具修掉一批。**本批的判据是「相对 9/5 零新增」，不是「相对 31/6」**；
+沿用旧数会把「存量已被别人修掉」误读成「我修好了 22 条」，反过来也会让归因失真。
 ①/⑦ 的上一枚绿证（基线，非本批）：`.tmp/g1_full_2026_12_07_d416.exit` `pytest_rc=0`
 3641 passed/12 skipped（1:54:21）、`.tmp/g7_e2e_2026_12_07_d416.exit` `e2e_rc=0` 133 passed/2 skipped。
 批尾任何红先与这四个数对照，才能区分「本批引入」与「存量」。
