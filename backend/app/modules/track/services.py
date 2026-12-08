@@ -12,19 +12,38 @@ testplan 领域模型。形状照 `workbench/panels.py` 的 `defect_handlers` �
 **词表 B4 同源红线**：本文件不抄第三份词表——缺陷轴复用 `defect.models` 的
 `DEFECT_STATUSES`/`DEFECT_END_STATUSES`（workbench 缺陷处理人段同口径）；失败判定复用
 `testplan.services` 的 `FAILING_STATUSES`/`PERF_FAILING_STATUSES` 命名常量（不是手抄
-`("failed","error")`）；分桶复用 `workbench.services` 的 `window_start_utc`（全仓一份尺）。
+`("failed","error")`）；分桶复用 `workbench.services` 的 `window_start_utc`（全仓一份尺）；
+G13 扩展段再复用 `functional.models.PRIORITIES`（等级四档）、`review.models` 的结论词表值
+（经 `CaseReviewCase.result` 列语义）与 `review.queries.my_todo_review_ids`（待我评审谓词
+全仓一份，workbench 同先例）、`execution.timefmt.APP_USER`（表名反射，执行人/责任人名字批量补）。
+
+**G13 扩展（1.3 派工）**：八条新只读 slice（priority/coverage/owner/review-rate/my-review/
+pass-rate/failed-top/schedules），全部收在本文件（main.py 已登记本模块，零新增登记）。
+老三条的假缺口口径**不推翻**：slice③ 仍是「当前失败态」；新增的 failed-top 是**执行次数**
+聚合（run_record/perf_run 历史失败次数），与「关联行当前态」是两把尺、两张卡，note 各自点名。
+「每计划 bug」维持不做（defect_case_link 无 plan_id 的事实没变）。
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, column, func, or_, select, table
 
 from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
 from app.modules.defect.models import DEFECT_END_STATUSES, DEFECT_STATUSES, Defect
-from app.modules.testplan.models import PlanCaseLink, PlanFunctionalExec, PlanRecord
+from app.modules.execution.timefmt import APP_USER
+from app.modules.functional.models import PRIORITIES, FunctionalCase, FunctionalCaseAutomationLink
+from app.modules.review.models import CaseReview, CaseReviewCase, CaseReviewReviewer
+from app.modules.review.queries import my_todo_review_ids
+from app.modules.schedule.models import ScheduleTask
+from app.modules.testplan.models import (
+    PlanCaseLink,
+    PlanFunctionalExec,
+    PlanRecord,
+    PlanReport,
+)
 from app.modules.testplan.services import (
     FAILING_STATUSES,
     PERF_FAILING_STATUSES,
@@ -42,6 +61,12 @@ _FUNC_TYPE: str = "functional_case"
 _PERF_TYPE: str = "perf_case"
 # slice ③ 首页清单的上限（total 仍按全量失败行报，items 裁到这条线；同 workbench HANDLER_LIMIT 纪律）。
 FAILED_ITEM_LIMIT = 100
+# G13 的 TOP 类清单上限：MS 首页失败 TOP 榜是 10 行（对位值，非拍脑袋）；owner/schedules
+# 同借这条线——首页卡片只画 TOP，长尾进 other_count/enabled_total 如实报，不静默丢数。
+TOP_LIMIT = 10
+# 评审结论终态两值＝review.models.CASE_RESULTS 里除 "pending" 外的两支（写入方是评审域
+# 自己；这里用字面量是因为它就是列注释钉死的 stable wire 值，与 workbench 直传 result 同源）。
+_REVIEW_DONE: tuple[str, ...] = ("pass", "fail")
 # SQLite/MySQL 绑定参数上限的既有分块纪律（照 _link_results 的 300，见 testplan/services.py:2205）。
 _CHUNK = 300
 
@@ -235,5 +260,391 @@ async def track_failed_cases(payload: schemas.TrackIn, ctx) -> BaseModel:
         out.items.append(schemas.TrackFailedCase(
             id=link_id, subject_type=stype, subject_name=sname,
             plan_name=plan_names.get(plan_id, ""),
+        ))
+    return out
+
+
+# ═══════════════ G13 扩展 slice（④–⑪，2026-12-08 派工 1.3）═══════════════
+#
+# 跨域读法沿本文件既有口径：组合层正向读领域模型（workbench 同族先例），人名批量补
+# 一次走 execution.timefmt.APP_USER 表名反射。failed-top 需要 RUN_RECORD 反射里没有的
+# subject_name/聚合列，本地补一只带名列的反射（列对 execution.models.RunRecord 现核，
+# 照 testplan 反射 RUN_RECORD 的同款做法——不改共享表对象，那文件不归 track）。
+
+# 列对 execution/models.py::RunRecord 现核（subject_name 是出生快照名，删对象后仍可读）。
+RUN_RECORD_NAMED = table(
+    "run_record",
+    column("project_id"),
+    column("subject_type"),
+    column("subject_id"),
+    column("subject_name"),
+    column("status"),
+    column("trigger"),
+)
+# 列对 performance/models.py::PerfRun 现核（case_name 同为快照名；比共享 PERF_RUN 反射多带它）。
+PERF_RUN_NAMED = table(
+    "perf_run",
+    column("project_id"),
+    column("case_id"),
+    column("case_name"),
+    column("status"),
+)
+
+
+def _rate(numer: int, denom: int) -> float | None:
+    """率：分母 0 ⇒ None（前端画「—」）——D10「不拿 0 冒充没数据」的算术侧。"""
+    return numer / denom if denom else None
+
+
+async def _user_names(db, ids: set[str]) -> dict[str, str]:
+    """user_id → 名字，批量补一次（APP_USER 表名反射，同 workbench 的名字批量补纪律）。
+
+    反射列无类型，比对统一两侧转字符串（与 workbench 的 `cast(APP_USER.c.id, String(36))`
+    join 同一事实的另一种写法）。
+    """
+    if not ids:
+        return {}
+    rows = (await db.execute(
+        select(APP_USER.c.id, APP_USER.c.name).where(func.cast(APP_USER.c.id, String(36)).in_(sorted(ids)))
+    )).all()
+    return {str(i): str(n) for i, n in rows}
+
+
+# ═══════════ ④ /track/priority（功能用例按等级计数，MS 首页「用例数量按等级」）═══════════
+@service(
+    perm="track:read", effect="read", name="track_priority",
+    description="未回收功能用例按等级计数（G13）：词表复用 functional.models.PRIORITIES"
+                "（本仓是 P0–P3 四档，不是 MS 首页的三档，按本仓词表如实出四档）；"
+                "词表外存量值另起 out_of_vocab 如实回显。缺 functional:case:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/priority", "tags": ["track"]},
+    resident=False,
+)
+async def track_priority(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackPriorityOut()
+    if not match_perm(ctx.perms, "functional:case:read"):
+        out.state = _no_perm("functional:case:read")
+        return out
+
+    rows = (await db.execute(
+        select(FunctionalCase.priority, func.count()).where(
+            FunctionalCase.project_id == pid, FunctionalCase.status != "recycled"
+        ).group_by(FunctionalCase.priority)
+    )).all()
+    counts: dict[str, int] = {str(p): int(n) for p, n in rows}
+    for lv in PRIORITIES:  # 词表四档恒出（count 0＝该档确实没用例，不是没取到）
+        out.buckets.append(schemas.TrackPriorityBucket(level=lv, count=counts.get(lv, 0)))
+        out.total += counts.get(lv, 0)
+    out.out_of_vocab = sorted(set(counts) - set(PRIORITIES))
+    out.total += sum(counts[k] for k in out.out_of_vocab)
+    return out
+
+
+# ═══════════ ⑤ /track/coverage（自动化覆盖率，分子分母都摆到页面上）═══════════
+@service(
+    perm="track:read", effect="read", name="track_coverage",
+    description="功能用例自动化覆盖率（G13）：分子＝挂有自动化关联"
+                "（functional_case_automation_link）的未回收功能用例数，分母＝未回收功能用例数。"
+                "分母 0 ⇒ rate=None（前端画「—」，不画 0%）。缺 functional:case:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/coverage", "tags": ["track"]},
+    resident=False,
+)
+async def track_coverage(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackCoverageOut()
+    if not match_perm(ctx.perms, "functional:case:read"):
+        out.state = _no_perm("functional:case:read")
+        return out
+
+    out.case_total = int((await db.execute(
+        select(func.count()).select_from(FunctionalCase).where(
+            FunctionalCase.project_id == pid, FunctionalCase.status != "recycled"
+        )
+    )).scalar_one())
+    # 分子走 join：只数「关联挂在未回收用例上」的 distinct 用例——挂在回收站用例上的关联
+    # 不进分子（分子分母同一把尺，否则覆盖数可虚高于分母）。
+    out.covered = int((await db.execute(
+        select(func.count(func.distinct(FunctionalCaseAutomationLink.case_id)))
+        .select_from(FunctionalCaseAutomationLink)
+        .join(FunctionalCase, FunctionalCase.id == FunctionalCaseAutomationLink.case_id)
+        .where(FunctionalCaseAutomationLink.project_id == pid,
+               FunctionalCase.status != "recycled")
+    )).scalar_one())
+    out.rate = _rate(out.covered, out.case_total)
+    return out
+
+
+# ═══════════ ⑥ /track/owner（功能用例责任人分布，TOP + 长尾如实报）═══════════
+@service(
+    perm="track:read", effect="read", name="track_owner",
+    description="未回收功能用例按责任人（owner_id）分布（G13）：按用例数降序裁到 TOP 上限，"
+                "长尾进 other_count 不静默丢数；owner 为空＝未定责（真实状态，单列一段）。"
+                "名字批量补一次（APP_USER 反射）。缺 functional:case:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/owner", "tags": ["track"]},
+    resident=False,
+)
+async def track_owner(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackOwnerOut()
+    if not match_perm(ctx.perms, "functional:case:read"):
+        out.state = _no_perm("functional:case:read")
+        return out
+
+    rows = (await db.execute(
+        select(FunctionalCase.owner_id, func.count()).where(
+            FunctionalCase.project_id == pid, FunctionalCase.status != "recycled"
+        ).group_by(FunctionalCase.owner_id)
+        # 排序确定性：同数按 owner_id 升序（NULL 在两库都按最小参与排序，方向一致），
+        # 未定责段与并列段都可复现，TOP 裁线不因驱动差异抖动。
+        .order_by(func.count().desc(), FunctionalCase.owner_id)
+    )).all()
+    buckets: list[tuple[str | None, int]] = [
+        (None if uid is None else str(uid), int(n)) for uid, n in rows
+    ]
+    out.total = sum(n for _, n in buckets)
+    head, tail = buckets[:TOP_LIMIT], buckets[TOP_LIMIT:]
+    out.other_count = sum(n for _, n in tail)
+    name_map = await _user_names(db, {u for u, _ in head if u is not None})
+    for uid, n in head:
+        out.items.append(schemas.TrackOwnerItem(
+            user_id=uid, name=name_map.get(uid, "") if uid else "", count=n))
+    return out
+
+
+# ═══════════ ⑦ /track/review-rate（用例评审率：分母＝进入评审的行）═══════════
+@service(
+    perm="track:read", effect="read", name="track_review_rate",
+    description="用例评审率（G13）：分母＝进入评审的用例行（case_review_case）总数，"
+                "分子＝结论终态（pass/fail）的行——分母**不是**功能用例全集（页面文案必须写明）。"
+                "分母 0 ⇒ rate=None（前端画「—」）。缺 review:review:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/review-rate", "tags": ["track"]},
+    resident=False,
+)
+async def track_review_rate(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackReviewRateOut()
+    if not match_perm(ctx.perms, "review:review:read"):
+        out.state = _no_perm("review:review:read")
+        return out
+
+    # 一条 GROUP BY result 拿齐三档（词表 CASE_RESULTS=pending/pass/fail；词表外实见值并进
+    # 分母如实计，不单列——同 track_bug 的「词表改过、存量行不改」轴）。
+    rows = (await db.execute(
+        select(CaseReviewCase.result, func.count()).where(
+            CaseReviewCase.project_id == pid
+        ).group_by(CaseReviewCase.result)
+    )).all()
+    for result, n in rows:
+        out.total += int(n)
+        if str(result) in _REVIEW_DONE:
+            out.reviewed += int(n)
+        elif str(result) == "pending":
+            out.pending += int(n)
+    out.rate = _rate(out.reviewed, out.total)
+    return out
+
+
+# ═══════════ ⑧ /track/my-review（待我评审，per-user）═══════════
+@service(
+    perm="track:read", effect="read", name="track_my_review",
+    description="待我评审（G13）：我是评审人且结论仍为待评审的评审数与用例行数。"
+                "谓词复用 review.queries.my_todo_review_ids（全仓一份，workbench 同先例），"
+                "不抄第二份。缺 review:review:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/my-review", "tags": ["track"]},
+    resident=False,
+)
+async def track_my_review(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackMyReviewOut()
+    if not match_perm(ctx.perms, "review:review:read"):
+        out.state = _no_perm("review:review:read")
+        return out
+
+    todo = my_todo_review_ids(ctx.user_id)
+    # 评审个数走 workbench 同款谓词：CaseReview ∈ 我的待办评审集（my_todo_review_ids 一份尺）。
+    out.review_count = int((await db.execute(
+        select(func.count()).select_from(CaseReview).where(
+            CaseReview.project_id == pid, CaseReview.id.in_(todo)
+        )
+    )).scalar_one())
+    # 用例行数另数一遍：我是该行评审人且该行仍 pending（个数≠行数，两个口径都要）。
+    out.case_count = int((await db.execute(
+        select(func.count())
+        .select_from(CaseReviewCase)
+        .join(CaseReviewReviewer, and_(
+            CaseReviewReviewer.review_id == CaseReviewCase.review_id,
+            CaseReviewReviewer.case_id == CaseReviewCase.case_id))
+        .where(CaseReviewCase.project_id == pid,
+               CaseReviewReviewer.user_id == ctx.user_id,
+               CaseReviewCase.result == "pending")
+    )).scalar_one())
+    return out
+
+
+# ═══════════ ⑨ /track/pass-rate（计划通过率：最近一次报告快照求和）═══════════
+@service(
+    perm="track:read", effect="read", name="track_pass_rate",
+    description="计划通过率（G13）：各计划「最近一次报告快照」（plan_report 按 created_at 取最新）"
+                "的 passed 之和 ÷ total 之和。快照口径、生成后不重算；没生成过报告的计划不进分母"
+                "（plan_with_report 如实给出有几个）。分母 0 ⇒ rate=None（前端画「—」）。"
+                "缺 testplan:plan:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/pass-rate", "tags": ["track"]},
+    resident=False,
+)
+async def track_pass_rate(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackPassRateOut()
+    if not match_perm(ctx.perms, "testplan:plan:read"):
+        out.state = _no_perm("testplan:plan:read")
+        return out
+
+    out.plan_total = int((await db.execute(
+        select(func.count()).select_from(PlanRecord).where(PlanRecord.project_id == pid)
+    )).scalar_one())
+    # 每计划最近一份报告：按 (plan_id, created_at, id) 全序取每组末条。created_at 同秒
+    # 并列时以 id 定序（id 是 uuid4 hex，仅保证确定性，不声称时间序）。组数远小于分页线，
+    # 直接拉本项目报告行内存分组，不用窗口函数（MySQL 5.7/SQLite 形状都要跑）。
+    rows = (await db.execute(
+        select(PlanReport.plan_id, PlanReport.total, PlanReport.passed, PlanReport.failed)
+        .where(PlanReport.project_id == pid)
+        .order_by(PlanReport.plan_id, PlanReport.created_at, PlanReport.id)
+    )).all()
+    latest: dict[str, tuple[int, int, int]] = {}
+    for plan_id, total, passed, failed in rows:
+        latest[str(plan_id)] = (int(total), int(passed), int(failed))
+    out.plan_with_report = len(latest)
+    for total, passed, failed in latest.values():
+        out.total += total
+        out.passed += passed
+        out.failed += failed
+    out.rate = _rate(out.passed, out.total)
+    return out
+
+
+# ═══════════ ⑩ /track/failed-top（失败执行次数 TOP：历史累计聚合）═══════════
+@service(
+    perm="track:read", effect="read", name="track_failed_top",
+    description="失败执行次数 TOP（G13）：run_record（status∈FAILING、非 debug）按"
+                "(subject_type,subject_id) 聚合次数、perf_run（PERF_FAILING）按用例聚合次数，"
+                "合并降序裁到 TOP 上限。**执行次数**口径（历史累计、查询时聚合），区别于 "
+                "/track/failed-cases 的「关联行当前失败态」——两把尺两张卡，note 各自点名。"
+                "缺 testplan:plan:read 时降级为空 + 点名（200，与失败清单同内容位：同一页同一数据面）。",
+    http={"method": "GET", "path": "/track/failed-top", "tags": ["track"]},
+    resident=False,
+)
+async def track_failed_top(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackFailedTopOut()
+    if not match_perm(ctx.perms, "testplan:plan:read"):
+        out.state = _no_perm("testplan:plan:read")
+        return out
+
+    # 自动执行体按 (subject_type, subject_id) 聚合；subject_name 取该对象**最近一次** run 的
+    # 快照名（GROUP BY 里取 MAX(created_at) 对应行不便宜，直接按对象分批：先聚合计数，
+    # 名字从上表任取一列——subject_name 是出生快照，同对象各次 run 可能不同名，取 MAX
+    # 定序值＝最近一次改名的语义近似，note 不声称精确名次）。
+    agg: dict[tuple[str, str], list] = {}  # (type,id) -> [次数, 名字MAX]
+    rows = (await db.execute(
+        select(RUN_RECORD_NAMED.c.subject_type, RUN_RECORD_NAMED.c.subject_id,
+               func.count(), func.max(RUN_RECORD_NAMED.c.subject_name)).where(
+            RUN_RECORD_NAMED.c.project_id == pid,
+            RUN_RECORD_NAMED.c.status.in_(FAILING_STATUSES),
+            RUN_RECORD_NAMED.c.trigger != "debug",
+            RUN_RECORD_NAMED.c.subject_type.in_(sorted(_AUTO_TYPES)),
+        ).group_by(RUN_RECORD_NAMED.c.subject_type, RUN_RECORD_NAMED.c.subject_id)
+    )).all()
+    for stype, sid, n, sname in rows:
+        agg[(str(stype), str(sid))] = [int(n), str(sname or "")]
+    perf_rows = (await db.execute(
+        select(PERF_RUN_NAMED.c.case_id, func.count(), func.max(PERF_RUN_NAMED.c.case_name)).where(
+            PERF_RUN_NAMED.c.project_id == pid,
+            PERF_RUN_NAMED.c.status.in_(PERF_FAILING_STATUSES),
+        ).group_by(PERF_RUN_NAMED.c.case_id)
+    )).all()
+    for cid, n, cname in perf_rows:
+        key = (_PERF_TYPE, str(cid))
+        cur = agg.get(key, [0, ""])
+        cur[0] += int(n)
+        if not cur[1]:
+            cur[1] = str(cname or "")
+        agg[key] = cur
+
+    ranked = sorted(agg.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    out.exec_total = sum(v[0] for v in agg.values())
+    out.subject_total = len(agg)
+    for (stype, sid), (n, sname) in ranked[:TOP_LIMIT]:
+        out.items.append(schemas.TrackFailedTopItem(
+            subject_type=stype, subject_id=sid, subject_name=sname, fail_count=n))
+    return out
+
+
+# ═══════════ ⑪ /track/schedules（启用中定时任务 + 最近回执，诚实口径）═══════════
+@service(
+    perm="track:read", effect="read", name="track_schedules",
+    description="启用中定时任务清单（G13）：本仓定时触发是**同步落回执**，没有「运行中」"
+                "瞬时态——如实画「启用中任务 + 最近一次触发回执」，last_ok=None 表示从没触发过"
+                "（不代表失败）。按 updated_at 降序裁到 TOP 上限，enabled_total 全量报。"
+                "缺 schedule:task:read 时降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/track/schedules", "tags": ["track"]},
+    resident=False,
+)
+async def track_schedules(payload: schemas.TrackIn, ctx) -> BaseModel:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("track:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = schemas.TrackSchedulesOut()
+    if not match_perm(ctx.perms, "schedule:task:read"):
+        out.state = _no_perm("schedule:task:read")
+        return out
+
+    out.enabled_total = int((await db.execute(
+        select(func.count()).select_from(ScheduleTask).where(
+            ScheduleTask.project_id == pid, ScheduleTask.enabled == 1
+        )
+    )).scalar_one())
+    rows = (await db.execute(
+        select(ScheduleTask).where(
+            ScheduleTask.project_id == pid, ScheduleTask.enabled == 1
+        ).order_by(ScheduleTask.updated_at.desc(), ScheduleTask.id)
+    )).scalars().all()
+    for row in rows[:TOP_LIMIT]:
+        receipt = row.last_run if isinstance(row.last_run, dict) else {}
+        fired = receipt.get("fired_at")
+        ok = receipt.get("ok")
+        out.items.append(schemas.TrackScheduleItem(
+            id=row.id, name=row.name, subject_type=row.subject_type, cron=row.cron,
+            last_fired_at=str(fired) if fired is not None else None,
+            last_ok=bool(ok) if isinstance(ok, bool) else None,
+            consecutive_failures=int(row.consecutive_failures),
         ))
     return out

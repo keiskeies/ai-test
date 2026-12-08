@@ -1,6 +1,7 @@
-// 测试管理首页统计（D388 / MS TrackController 只读投影面）：消费链 DOM 腿。
-// 钉的是「后端三条只读 slice 被前端派发」那一段——断言 URL 带 project_id 与三个端点、
-// 缺权限位时画说明条（不拿 0 冒充实测值）、空态文案。不钉 antd 像素。
+// 测试管理首页统计（D388 三条 + G13 八条只读 slice / MS TrackController 只读投影面）：消费链 DOM 腿。
+// 钉的是「后端 slice 被前端派发」那一段——断言 URL 带 project_id 与各端点、
+// 缺权限位时画说明条（不拿 0 冒充实测值）、请求失败时画「未加载」且不拖垮整页、
+// 率类卡分母口径写进正文、分母 0 画「—」不画 0%、空态文案。不钉 antd 像素。
 // 形状照 analysis.test.tsx（fetch 桩 + useAuth.setState + testid 断言）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -47,6 +48,46 @@ function okFail() {
     note: "失败判定走 FAILING_STATUSES 尺" };
 }
 
+// ── G13 八条新 slice 的默认桩（字段形状以后端 schemas.py 为准）──
+function okPrio() {
+  return { state: { ok: true },
+    buckets: [{ level: "P0", count: 3 }, { level: "P1", count: 7 },
+              { level: "P2", count: 20 }, { level: "P3", count: 1 }],
+    out_of_vocab: [], total: 31, note: "本仓四档 P0–P3" };
+}
+function okCov() {
+  return { state: { ok: true }, case_total: 20, covered: 5, rate: 0.25, note: "分母口径" };
+}
+function okOwn() {
+  return { state: { ok: true }, total: 12, other_count: 2,
+    items: [{ user_id: "u1", name: "张三", count: 7 }, { user_id: null, name: "", count: 3 }],
+    note: "TOP 段 + 长尾" };
+}
+function okRrate() {
+  return { state: { ok: true }, total: 8, reviewed: 6, pending: 2, rate: 0.75, note: "分母＝进入评审的行" };
+}
+function okMrev() {
+  return { state: { ok: true }, review_count: 2, case_count: 5, note: "per-user" };
+}
+function okPas() {
+  return { state: { ok: true }, plan_total: 4, plan_with_report: 3, total: 40,
+    passed: 30, failed: 6, rate: 0.75, note: "最近一次快照" };
+}
+function okFtop() {
+  return { state: { ok: true }, exec_total: 9, subject_total: 3,
+    items: [{ subject_type: "api_case", subject_id: "a1", subject_name: "下单接口", fail_count: 5 },
+            { subject_type: "perf_case", subject_id: "p1", subject_name: "压测甲", fail_count: 4 }],
+    note: "历史累计不含 debug" };
+}
+function okSch() {
+  return { state: { ok: true }, enabled_total: 3,
+    items: [{ id: "t1", name: "夜间回归", subject_type: "plan", cron: "0 2 * * *",
+              last_fired_at: "2026-12-07T18:00:00+00:00", last_ok: true, consecutive_failures: 0 },
+            { id: "t2", name: "从没跑的", subject_type: "scenario", cron: "0 3 * * *",
+              last_fired_at: null, last_ok: null, consecutive_failures: 0 }],
+    note: "无运行中瞬时态" };
+}
+
 function stubFetch(extra: Record<string, unknown> = {}) {
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -55,7 +96,26 @@ function stubFetch(extra: Record<string, unknown> = {}) {
     if (url.includes("/track/bug")) return resp(200, extra.bug ?? okBug());
     if (url.includes("/track/relevance")) return resp(200, extra.rel ?? okRel());
     if (url.includes("/track/failed-cases")) return resp(200, extra.fail ?? okFail());
+    if (url.includes("/track/priority")) return resp(200, extra.prio ?? okPrio());
+    if (url.includes("/track/coverage")) return resp(200, extra.cov ?? okCov());
+    if (url.includes("/track/owner")) return resp(200, extra.own ?? okOwn());
+    if (url.includes("/track/review-rate")) return resp(200, extra.rrate ?? okRrate());
+    if (url.includes("/track/my-review")) return resp(200, extra.mrev ?? okMrev());
+    if (url.includes("/track/pass-rate")) return resp(200, extra.pas ?? okPas());
+    if (url.includes("/track/failed-top")) return resp(200, extra.ftop ?? okFtop());
+    if (url.includes("/track/schedules")) return resp(200, extra.sch ?? okSch());
     return resp(200, {});
+  }) as unknown as typeof fetch;
+}
+
+/** 让某一条 slice 的请求直接失败（HTTP 500 → silent 请求 reject）。 */
+function failUrl(fragment: string) {
+  const base = global.fetch;
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: (init?.method ?? "GET").toUpperCase() });
+    if (url.includes(fragment)) return resp(500, { code: "server_error", message: "boom" });
+    return (base as typeof fetch)(input, init);
   }) as unknown as typeof fetch;
 }
 
@@ -146,5 +206,101 @@ describe("测试管理首页统计消费链", () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("tk-relevance-empty")).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("tk-failed-empty")).toBeTruthy());
+  });
+
+  // ══ G13 八条新 slice ══
+
+  it("G13：八条新端点都按当前项目取数", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-prio-P0")).toBeTruthy());
+    const urls = calls.map((c) => c.url);
+    for (const p of ["priority", "coverage", "owner", "review-rate",
+                     "my-review", "pass-rate", "failed-top", "schedules"]) {
+      expect(urls.some((u) => u.includes("/track/" + p) && u.includes("project_id=p1"))).toBe(true);
+    }
+  });
+
+  it("G13：等级四档如实 + 词表外如实回显；覆盖/评审/通过率正常出数", async () => {
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-prio-P3")).toBeTruthy());
+    expect(screen.getByTestId("tk-prio-P0").textContent).toContain("3");
+    expect(screen.getByTestId("tk-prio-total").textContent).toContain("31");
+    await waitFor(() => expect(screen.getByTestId("tk-coverage-rate").textContent).toContain("25.0"));
+    expect(screen.getByTestId("tk-coverage-denom").textContent).toContain("未回收功能用例 20 条");
+    await waitFor(() => expect(screen.getByTestId("tk-review-rate").textContent).toContain("75.0"));
+    // 分母口径必须进正文（D10：不藏 tooltip）
+    expect(screen.getByTestId("tk-review-denom").textContent).toContain("进入评审的用例行 8 条");
+    expect(screen.getByTestId("tk-review-denom").textContent).toContain("不是用例全集");
+    await waitFor(() => expect(screen.getByTestId("tk-pass-rate").textContent).toContain("75.0"));
+    expect(screen.getByTestId("tk-pass-denom").textContent).toContain("3/4");
+    await waitFor(() => expect(screen.getByTestId("tk-myreview-count").textContent).toContain("2"));
+    await waitFor(() => expect(screen.getByTestId("tk-ftop-table")).toBeTruthy());
+    expect(screen.getByTestId("tk-ftop-total").textContent).toContain("9 次");
+    await waitFor(() => expect(screen.getByTestId("tk-schedule-table")).toBeTruthy());
+    expect(screen.getByTestId("tk-schedule-ok-t1").textContent).toContain("成");
+    expect(screen.getByTestId("tk-schedule-ok-t2").textContent).toContain("从没触发");
+  });
+
+  it("G13：率类分母 0 → 画「—」并说明没有分母（不是 0%）", async () => {
+    stubFetch({
+      cov: { state: { ok: true }, case_total: 0, covered: 0, rate: null, note: "x" },
+      rrate: { state: { ok: true }, total: 0, reviewed: 0, pending: 0, rate: null, note: "x" },
+      pas: { state: { ok: true }, plan_total: 2, plan_with_report: 0, total: 0,
+             passed: 0, failed: 0, rate: null, note: "x" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-coverage-rate")).toBeTruthy());
+    expect(screen.getByTestId("tk-coverage-rate").textContent).toContain("—");
+    expect(screen.getByTestId("tk-coverage-rate").textContent).not.toContain("0.0");
+    expect(screen.getByTestId("tk-coverage-denom").textContent).toContain("不代表 0%");
+    expect(screen.getByTestId("tk-review-rate").textContent).toContain("—");
+    expect(screen.getByTestId("tk-pass-rate").textContent).toContain("—");
+    expect(screen.getByTestId("tk-pass-denom").textContent).toContain("没生成过报告的计划不进分母");
+  });
+
+  it("G13：一块卡的 slice 请求失败 → 只那块画「未加载…不代表 0」，其余卡照画", async () => {
+    stubFetch();
+    failUrl("/track/owner");
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-owner-degrade")).toBeTruthy());
+    expect(screen.getByTestId("tk-owner-degrade").textContent)
+      .toContain("未加载（本次请求失败）——以上不代表 0");
+    // 兄弟卡不受影响
+    await waitFor(() => expect(screen.getByTestId("tk-coverage-rate")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("tk-prio-P0")).toBeTruthy());
+  });
+
+  it("G13：后端逐段点名 → 对应卡画 detail，别的卡不降级", async () => {
+    stubFetch({
+      sch: { state: { ok: false, reason: "no_perm", detail: "缺 schedule:task:read" },
+             items: [], enabled_total: 0, note: "x" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-schedule-degrade")).toBeTruthy());
+    expect(screen.getByTestId("tk-schedule-degrade").textContent).toContain("schedule:task:read");
+    await waitFor(() => expect(screen.getByTestId("tk-ftop-table")).toBeTruthy());
+  });
+
+  it("G13：没进门位时八条新端点也一条不打", async () => {
+    useAuth.setState({
+      user: { id: "u2", account: "b", name: "李四", email: null, is_system_admin: false, status: "active" },
+      project: { ...PROJECT, my_role: "PROJECT_MEMBER", my_perms: ["defect:defect:read"] }, ready: true,
+    });
+    stubFetch();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("track-no-gate-body")).toBeTruthy());
+    expect(calls.filter((c) => c.url.includes("/track/")).length).toBe(0);
+  });
+
+  it("G13：空态卡（无失败执行记录 / 没有启用中任务）画诚实空态", async () => {
+    stubFetch({
+      ftop: { state: { ok: true }, items: [], exec_total: 0, subject_total: 0, note: "x" },
+      sch: { state: { ok: true }, items: [], enabled_total: 0, note: "x" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-ftop-empty")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("tk-schedule-empty")).toBeTruthy());
   });
 });

@@ -76,4 +76,110 @@ export const trackApi = {
     get<TrackRelevanceOut>("/track/relevance" + qs({ project_id: projectId }), { silent: true }),
   failedCases: (projectId: string) =>
     get<TrackFailedOut>("/track/failed-cases" + qs({ project_id: projectId }), { silent: true }),
+  // ── G13 扩展（1.3 完整面板）：八条新只读 slice，同样 silent（缺位回「空 + 点名」不 403）──
+  priority: (projectId: string) =>
+    get<TrackPriorityOut>("/track/priority" + qs({ project_id: projectId }), { silent: true }),
+  coverage: (projectId: string) =>
+    get<TrackCoverageOut>("/track/coverage" + qs({ project_id: projectId }), { silent: true }),
+  owner: (projectId: string) =>
+    get<TrackOwnerOut>("/track/owner" + qs({ project_id: projectId }), { silent: true }),
+  reviewRate: (projectId: string) =>
+    get<TrackReviewRateOut>("/track/review-rate" + qs({ project_id: projectId }), { silent: true }),
+  myReview: (projectId: string) =>
+    get<TrackMyReviewOut>("/track/my-review" + qs({ project_id: projectId }), { silent: true }),
+  passRate: (projectId: string) =>
+    get<TrackPassRateOut>("/track/pass-rate" + qs({ project_id: projectId }), { silent: true }),
+  failedTop: (projectId: string) =>
+    get<TrackFailedTopOut>("/track/failed-top" + qs({ project_id: projectId }), { silent: true }),
+  schedules: (projectId: string) =>
+    get<TrackSchedulesOut>("/track/schedules" + qs({ project_id: projectId }), { silent: true }),
 };
+
+// ═══ G13 扩展 slice ④–⑪（后端 app/modules/track/services.py 为准）═══
+// 率类字段（rate）后端在**分母 0** 时回 null——前端画「—」，不画 0%（D10 口径：
+// 「没有分母」和「率是 0」是两件事）。分母口径同时写进 note，页面上直接可见。
+
+// ④ 功能用例按等级（本仓词表 P0–P3 四档，非 MS 三档；词表外存量值进 out_of_vocab）
+export interface TrackPriorityBucket { level: string; count: number }
+export interface TrackPriorityOut {
+  state: TrackSectionState;
+  buckets: TrackPriorityBucket[];
+  out_of_vocab: string[];
+  total: number;
+  note: string;
+}
+
+// ⑤ 自动化覆盖率（分母＝未回收功能用例数）
+export interface TrackCoverageOut {
+  state: TrackSectionState;
+  case_total: number;
+  covered: number;
+  rate: number | null;   // 分母 0 → null → 画「—」
+  note: string;
+}
+
+// ⑥ 责任人分布（TOP 段 + 长尾 other_count；user_id null＝未定责）
+export interface TrackOwnerItem { user_id: string | null; name: string; count: number }
+export interface TrackOwnerOut {
+  state: TrackSectionState;
+  items: TrackOwnerItem[];
+  total: number;
+  other_count: number;
+  note: string;
+}
+
+// ⑦ 评审率（分母＝进入评审的用例行，**不是**用例全集；口径在页面上写死）
+export interface TrackReviewRateOut {
+  state: TrackSectionState;
+  total: number;
+  reviewed: number;
+  pending: number;
+  rate: number | null;
+  note: string;
+}
+
+// ⑧ 待我评审（per-user）
+export interface TrackMyReviewOut {
+  state: TrackSectionState;
+  review_count: number;
+  case_count: number;
+  note: string;
+}
+
+// ⑨ 计划通过率（每计划最近一次报告快照求和；无报告的计划不进分母）
+export interface TrackPassRateOut {
+  state: TrackSectionState;
+  plan_total: number;
+  plan_with_report: number;
+  total: number;
+  passed: number;
+  failed: number;
+  rate: number | null;
+  note: string;
+}
+
+// ⑩ 失败执行次数 TOP（历史累计聚合，区别于 ③ 的「当前失败态」）
+export interface TrackFailedTopItem {
+  subject_type: string; subject_id: string; subject_name: string; fail_count: number;
+}
+export interface TrackFailedTopOut {
+  state: TrackSectionState;
+  items: TrackFailedTopItem[];
+  exec_total: number;
+  subject_total: number;
+  note: string;
+}
+
+// ⑪ 启用中定时任务（本仓无「运行中」瞬时态：启用中 + 最近回执；last_ok null＝从没触发过）
+export interface TrackScheduleItem {
+  id: string; name: string; subject_type: string; cron: string;
+  last_fired_at: string | null;
+  last_ok: boolean | null;
+  consecutive_failures: number;
+}
+export interface TrackSchedulesOut {
+  state: TrackSectionState;
+  items: TrackScheduleItem[];
+  enabled_total: number;
+  note: string;
+}

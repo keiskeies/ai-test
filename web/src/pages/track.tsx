@@ -11,6 +11,12 @@
 //
 // 诚实条款（§210.58 假缺口四条）：不画「每计划 bug 数」（本仓 defect_case_link 无 plan_id）、
 // 不画 failureTimes（无累计列）、六类→四类如实映射、this_week 走项目全域。
+// G13 扩展（1.3 完整面板，2026-12-08）：新增八块卡（等级/覆盖/责任人/评审率/待我评审/
+// 通过率/失败执行 TOP/定时任务），每块**独立**请求、独立降级，一块红不拖垮整页。
+// 「不画 failureTimes」这条**没有被推翻**：「失败执行 TOP」画的是 run_record/perf_run 的
+// 查询时聚合次数（本仓真算得出、每次查都重算），不是 MS 那个存量 failureTimes 累积列——
+// 两张卡两把尺（当前失败态 vs 历史执行次数），note 与卡内文案各自点名。「每计划 bug」维持不做。
+// 率类卡（覆盖/评审/通过）：分母口径写在卡面正文（不藏 tooltip）；分母 0 → 后端回 null → 画「—」。
 // perm 门在**页内**（`can(perms, "track:read")`，同 analysis 不在路由层）。
 import { useCallback, useEffect, useState } from "react";
 import { Card, Col, Row, Space, Table, Tag, Typography } from "antd";
@@ -20,7 +26,9 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import {
-  trackApi, type TrackBugOut, type TrackFailedOut, type TrackRelevanceOut, type TrackSectionState,
+  trackApi, type TrackBugOut, type TrackCoverageOut, type TrackFailedOut, type TrackFailedTopOut,
+  type TrackMyReviewOut, type TrackOwnerOut, type TrackPassRateOut, type TrackPriorityOut,
+  type TrackRelevanceOut, type TrackReviewRateOut, type TrackSchedulesOut, type TrackSectionState,
 } from "../api/track";
 
 /** 一段 slice 的「没取到」文案：请求失败优先，其次后端点名，都没有则 null（画正常数据）。 */
@@ -28,6 +36,11 @@ function degradeText(failed: boolean, state: TrackSectionState | undefined): str
   if (failed) return "未加载（本次请求失败）——以上不代表 0";
   if (state && !state.ok) return state.detail ?? "缺权限位，该段不可见";
   return null;
+}
+
+/** 率的画法：null（分母 0，「没有分母」）→「—」；有值 → 一位小数百分比。「—」≠ 0%。 */
+function rateText(rate: number | null): string {
+  return rate === null ? "—" : (rate * 100).toFixed(1);
 }
 
 function TrackBody() {
@@ -42,19 +55,55 @@ function TrackBody() {
   const [relErr, setRelErr] = useState(false);
   const [fail, setFail] = useState<TrackFailedOut | null>(null);
   const [failErr, setFailErr] = useState(false);
+  // G13 八块新卡各自一份「数据 + 请求失败位」——独立降级的前提是独立状态。
+  const [prio, setPrio] = useState<TrackPriorityOut | null>(null);
+  const [prioErr, setPrioErr] = useState(false);
+  const [cov, setCov] = useState<TrackCoverageOut | null>(null);
+  const [covErr, setCovErr] = useState(false);
+  const [own, setOwn] = useState<TrackOwnerOut | null>(null);
+  const [ownErr, setOwnErr] = useState(false);
+  const [rrate, setRrate] = useState<TrackReviewRateOut | null>(null);
+  const [rrateErr, setRrateErr] = useState(false);
+  const [mrev, setMrev] = useState<TrackMyReviewOut | null>(null);
+  const [mrevErr, setMrevErr] = useState(false);
+  const [pas, setPas] = useState<TrackPassRateOut | null>(null);
+  const [pasErr, setPasErr] = useState(false);
+  const [ftop, setFtop] = useState<TrackFailedTopOut | null>(null);
+  const [ftopErr, setFtopErr] = useState(false);
+  const [sch, setSch] = useState<TrackSchedulesOut | null>(null);
+  const [schErr, setSchErr] = useState(false);
 
   const load = useCallback(async () => {
-    if (noGate) return;   // 没有进门位就不打三条：画一句说明，不拿 0 冒充实测
+    if (noGate) return;   // 没有进门位就不打这些请求：画一句说明，不拿 0 冒充实测
     setBugErr(false); setRelErr(false); setFailErr(false);
-    const [b, r, f] = await Promise.allSettled([
+    setPrioErr(false); setCovErr(false); setOwnErr(false); setRrateErr(false);
+    setMrevErr(false); setPasErr(false); setFtopErr(false); setSchErr(false);
+    const settled = await Promise.allSettled([
       trackApi.bug(pid), trackApi.relevance(pid), trackApi.failedCases(pid),
+      trackApi.priority(pid), trackApi.coverage(pid), trackApi.owner(pid),
+      trackApi.reviewRate(pid), trackApi.myReview(pid), trackApi.passRate(pid),
+      trackApi.failedTop(pid), trackApi.schedules(pid),
     ]);
-    if (b.status === "fulfilled") setBug(b.value); else setBug(null);
-    setBugErr(b.status === "rejected");
-    if (r.status === "fulfilled") setRel(r.value); else setRel(null);
-    setRelErr(r.status === "rejected");
-    if (f.status === "fulfilled") setFail(f.value); else setFail(null);
-    setFailErr(f.status === "rejected");
+    // 一条 rejected 只把自己置 err，别的一律不受影响（Promise.allSettled 的本意）。
+    const apply = <T,>(
+      res: PromiseSettledResult<T>,
+      setData: (v: T | null) => void,
+      setErr: (v: boolean) => void,
+    ) => {
+      setData(res.status === "fulfilled" ? res.value : null);
+      setErr(res.status === "rejected");
+    };
+    apply(settled[0], setBug, setBugErr);
+    apply(settled[1], setRel, setRelErr);
+    apply(settled[2], setFail, setFailErr);
+    apply(settled[3], setPrio, setPrioErr);
+    apply(settled[4], setCov, setCovErr);
+    apply(settled[5], setOwn, setOwnErr);
+    apply(settled[6], setRrate, setRrateErr);
+    apply(settled[7], setMrev, setMrevErr);
+    apply(settled[8], setPas, setPasErr);
+    apply(settled[9], setFtop, setFtopErr);
+    apply(settled[10], setSch, setSchErr);
   }, [pid, noGate]);
 
   useEffect(() => { void load(); }, [load]);
@@ -71,6 +120,14 @@ function TrackBody() {
   const bugDeg = degradeText(bugErr, bug?.state);
   const relDeg = degradeText(relErr, rel?.state);
   const failDeg = degradeText(failErr, fail?.state);
+  const prioDeg = degradeText(prioErr, prio?.state);
+  const covDeg = degradeText(covErr, cov?.state);
+  const ownDeg = degradeText(ownErr, own?.state);
+  const rrateDeg = degradeText(rrateErr, rrate?.state);
+  const mrevDeg = degradeText(mrevErr, mrev?.state);
+  const pasDeg = degradeText(pasErr, pas?.state);
+  const ftopDeg = degradeText(ftopErr, ftop?.state);
+  const schDeg = degradeText(schErr, sch?.state);
 
   return (
     <div data-testid="track-body">
@@ -153,6 +210,192 @@ function TrackBody() {
             ) : null}
           </Card>
         </Col>
+
+        {/* ══ G13 扩展八卡（每卡独立请求独立降级；率类卡分母口径写在卡面正文）══ */}
+
+        <Col span={24}>
+          <Card size="small" title="用例数量按等级" data-testid="tk-prio"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 本仓四档 P0–P3</Typography.Text>}>
+            {prioDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-prio-degrade">{prioDeg}</Typography.Text>
+            ) : prio && (
+              <>
+                <div className="tp-statstrip">
+                  {prio.buckets.map((bk) => (
+                    <StatBlock key={bk.level} size="md" label={bk.level} value={bk.count}
+                      testId={"tk-prio-" + bk.level} />
+                  ))}
+                  <StatBlock size="md" label="合计" value={prio.total} testId="tk-prio-total" />
+                </div>
+                {prio.out_of_vocab.length > 0 && (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-prio-ooV">
+                    另有等级 {prio.out_of_vocab.join(" / ")} 不在词表内（存量行如实计数，不并进四档）
+                  </Typography.Text>
+                )}
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="自动化覆盖率" data-testid="tk-coverage">
+            {covDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-coverage-degrade">{covDeg}</Typography.Text>
+            ) : cov && (
+              <>
+                <div className="tp-statstrip">
+                  <StatBlock size="md" label="覆盖率" value={rateText(cov.rate)}
+                    unit={cov.rate === null ? undefined : "%"} testId="tk-coverage-rate" />
+                  <StatBlock size="md" label="已挂自动化" value={cov.covered} testId="tk-coverage-covered" />
+                </div>
+                {/* 分母口径进正文（D10：不藏 tooltip）；「—」代表没有分母，不是 0%。 */}
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-coverage-denom">
+                  分母＝未回收功能用例 {cov.case_total} 条{cov.case_total === 0 ? "（分母为 0，无率可画，「—」不代表 0%）" : ""}
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="用例责任人分布" data-testid="tk-owner"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">未回收功能用例 · 按用例数 TOP 10</Typography.Text>}>
+            {ownDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-degrade">{ownDeg}</Typography.Text>
+            ) : own && own.items.length === 0 ? (
+              <EmptyState testId="tk-owner-empty" title="还没有未回收的功能用例" />
+            ) : own && (
+              <>
+                <Table<TrackOwnerOut["items"][number]> size="small" rowKey={(r) => r.user_id ?? "__unowned__"}
+                  data-testid="tk-owner-table" pagination={false} dataSource={own.items}
+                  columns={[
+                    { title: "责任人", key: "n", render: (_, r) => r.user_id === null ? "未定责" : (r.name || r.user_id) },
+                    { title: "用例数", dataIndex: "count", key: "c", width: 90 },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-total">
+                  共 {own.total} 条用例；榜外长尾 {own.other_count} 条（TOP 之外的如实合计，不是 0）
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="用例评审率" data-testid="tk-review">
+            {rrateDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-review-degrade">{rrateDeg}</Typography.Text>
+            ) : rrate && (
+              <>
+                <div className="tp-statstrip">
+                  <StatBlock size="md" label="评审率" value={rateText(rrate.rate)}
+                    unit={rrate.rate === null ? undefined : "%"} testId="tk-review-rate" />
+                  <StatBlock size="md" label="已出结论" value={rrate.reviewed} testId="tk-review-reviewed" />
+                  <StatBlock size="md" label="仍待评审" value={rrate.pending} testId="tk-review-pending" />
+                </div>
+                {/* 分母口径进正文（D10：不藏 tooltip）——「进入评审的行」与「用例全集」是两个数。 */}
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-review-denom">
+                  分母＝进入评审的用例行 {rrate.total} 条（是用例行、不是用例全集）
+                  {rrate.total === 0 ? "；分母为 0，无率可画，「—」不代表 0%" : ""}
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="待我评审" data-testid="tk-myreview"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">当前登录人 · 我名下的待办</Typography.Text>}>
+            {mrevDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-myreview-degrade">{mrevDeg}</Typography.Text>
+            ) : mrev && (
+              <div className="tp-statstrip">
+                <StatBlock size="md" label="待我评审（评审数）" value={mrev.review_count} testId="tk-myreview-count" />
+                <StatBlock size="md" label="待我评审（用例行数）" value={mrev.case_count} testId="tk-myreview-cases" />
+              </div>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="计划通过率" data-testid="tk-pass">
+            {pasDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-pass-degrade">{pasDeg}</Typography.Text>
+            ) : pas && (
+              <>
+                <div className="tp-statstrip">
+                  <StatBlock size="md" label="通过率" value={rateText(pas.rate)}
+                    unit={pas.rate === null ? undefined : "%"} testId="tk-pass-rate" />
+                  <StatBlock size="md" label="通过（快照和）" value={pas.passed} testId="tk-pass-passed" />
+                  <StatBlock size="md" label="失败（快照和）" value={pas.failed} hintTone={pas.failed > 0 ? "danger" : "default"}
+                    hint="最近一次报告快照口径" testId="tk-pass-failed" />
+                </div>
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-pass-denom">
+                  分母＝{pas.plan_with_report}/{pas.plan_total} 个有报告计划的最近一次快照 total 之和（{pas.total} 条）；
+                  没生成过报告的计划不进分母{pas.rate === null ? "，分母为 0 时无率可画，「—」不代表 0%" : ""}
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="失败执行次数 TOP" data-testid="tk-ftop"
+            extra={<Tag data-testid="tk-ftop-note">历史累计 · 不含 debug</Tag>}>
+            {ftopDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-degrade">{ftopDeg}</Typography.Text>
+            ) : ftop && ftop.items.length === 0 ? (
+              <EmptyState testId="tk-ftop-empty" title="还没有失败过的执行记录" />
+            ) : ftop && (
+              <>
+                <Table<TrackFailedTopOut["items"][number]> size="small"
+                  rowKey={(r) => r.subject_type + ":" + r.subject_id}
+                  data-testid="tk-ftop-table" pagination={false} dataSource={ftop.items}
+                  columns={[
+                    { title: "类型", dataIndex: "subject_type", key: "t", width: 120,
+                      render: (t: string) => <Tag>{t}</Tag> },
+                    { title: "对象", dataIndex: "subject_name", key: "n" },
+                    { title: "失败次数", dataIndex: "fail_count", key: "c", width: 100 },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-total">
+                  共 {ftop.subject_total} 个对象失败过 {ftop.exec_total} 次（查询时聚合的历史执行次数，
+                  与上方「当前失败态」是两把尺）
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="启用中的定时任务" data-testid="tk-schedule"
+            extra={<Typography.Text type="secondary" className="tp-text-sm">本仓无「运行中」瞬时态 · 列表为启用中 + 最近回执</Typography.Text>}>
+            {schDeg ? (
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-degrade">{schDeg}</Typography.Text>
+            ) : sch && sch.items.length === 0 ? (
+              <EmptyState testId="tk-schedule-empty" title="没有启用中的定时任务" />
+            ) : sch && (
+              <>
+                <Table<TrackSchedulesOut["items"][number]> size="small" rowKey={(r) => r.id}
+                  data-testid="tk-schedule-table" pagination={false} dataSource={sch.items}
+                  columns={[
+                    { title: "名称", dataIndex: "name", key: "n" },
+                    { title: "对象", dataIndex: "subject_type", key: "s", width: 90 },
+                    { title: "Cron", dataIndex: "cron", key: "c", width: 120 },
+                    { title: "最近触发", key: "f", width: 200,
+                      // 回执三态如实画：null＝从没触发过（不代表失败），true/false＝最近一次成败
+                      render: (_, r) => r.last_ok === null
+                        ? <Tag data-testid={"tk-schedule-ok-" + r.id}>从没触发</Tag>
+                        : <Tag color={r.last_ok ? "success" : "error"} data-testid={"tk-schedule-ok-" + r.id}>
+                            {r.last_ok ? "成" : "败"}{r.last_fired_at ? " · " + r.last_fired_at : ""}
+                            {r.consecutive_failures > 0 ? ` · 连败 ${r.consecutive_failures}` : ""}
+                          </Tag> },
+                  ]} />
+                <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-total">
+                  启用中 {sch.enabled_total} 个（榜上列最近更新的 {sch.items.length} 个）
+                </Typography.Text>
+              </>
+            )}
+          </Card>
+        </Col>
       </Row>
     </div>
   );
@@ -162,7 +405,7 @@ export default function TrackPage() {
   return (
     <div data-testid="page-track" className="tp-fill-stack">
       <PageHead title="测试管理首页"
-        desc="缺陷概览、四类用例关联概览与计划里失败态的用例（只读投影，非 MS 全量复刻项）。" />
+        desc="缺陷概览、用例关联/等级/覆盖率/责任人、评审率与待我评审、计划通过率、失败态与失败执行 TOP、启用中定时任务（只读投影，非 MS 全量复刻项）。" />
       <ProjectGate>
         <TrackBody />
       </ProjectGate>

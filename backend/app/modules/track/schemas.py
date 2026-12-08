@@ -89,3 +89,108 @@ class TrackFailedOut(BaseModel):
     total: int = 0                # 当前失败态的关联行总数（不裁；items 才裁到上限）
     items: list[TrackFailedCase] = Field(default_factory=list)
     note: str = "「当前失败态」非累计：接口/场景/UI/ADB 走 run_record(FAILING)，性能走 perf_run(PERF_FAILING)，功能走人工 result=fail"
+
+
+# ═══ G13 扩展 slice（④–⑧，2026-12-08 派工 1.3）：老三条的字段集被 test_d388 钉死，═══
+# ═══ 新面板各起新 out-shape，绝不动 TrackBugOut / TrackFailedOut 的字段集合。     ═══
+
+# ── ④ /track/priority（功能用例按等级计数）──────────────────────────────
+class TrackPriorityBucket(BaseModel):
+    level: str                    # 本仓 functional.models.PRIORITIES 词表值（P0–P3）
+    count: int
+
+
+class TrackPriorityOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    buckets: list[TrackPriorityBucket] = Field(default_factory=list)  # 词表 4 档恒出
+    out_of_vocab: list[str] = Field(default_factory=list)  # 词表外实见值（存量行不改，另起如实回显）
+    total: int = 0
+    note: str = "分母＝未回收功能用例数；本仓等级词表是 P0–P3 四档（MS 首页为 P0/P1/P2 三档，本页按本仓词表如实四档）"
+
+
+# ── ⑤ /track/coverage（自动化覆盖率）────────────────────────────────────
+class TrackCoverageOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    case_total: int = 0           # 分母：未回收功能用例数
+    covered: int = 0              # 分子：其中挂有自动化关联（functional_case_automation_link）的用例数
+    rate: float | None = None     # 分母 0 ⇒ None（前端画「—」，不拿 0% 冒充）
+    note: str = "覆盖率＝挂有自动化关联的未回收功能用例数 ÷ 未回收功能用例数；分母 0 时无率（非 0%）"
+
+
+# ── ⑥ /track/owner（功能用例责任人分布）─────────────────────────────────
+class TrackOwnerItem(BaseModel):
+    user_id: str | None = None    # None＝没定责（真实状态，不是脏数据）
+    name: str = ""                # 批量补一次的名字；查不到 user 也保留 id 段
+    count: int
+
+
+class TrackOwnerOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    items: list[TrackOwnerItem] = Field(default_factory=list)  # 按用例数降序，裁到 TOP 上限
+    total: int = 0                # 未回收功能用例总数（items 是它的分布，不是它的全集）
+    other_count: int = 0          # TOP 上限之外的长尾合计（不静默丢数）
+    note: str = "未回收功能用例按 owner_id 分布（TOP 上限外的长尾进 other_count）；空 owner＝未定责"
+
+
+# ── ⑦ /track/review-rate（用例评审率）───────────────────────────────────
+class TrackReviewRateOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    total: int = 0                # 分母：进入评审的用例行（case_review_case）总数
+    reviewed: int = 0             # 分子：结论终态（pass/fail）的行
+    pending: int = 0              # 仍 pending 的行
+    rate: float | None = None     # 分母 0 ⇒ None（前端画「—」）
+    note: str = "评审率＝结论为终态（通过/不通过）的评审用例行 ÷ 进入评审的评审用例行；分母是「进入评审的行」，不是功能用例全集；分母 0 时无率（非 0%）"
+
+
+# ── ⑧ /track/my-review（待我评审，per-user）─────────────────────────────
+class TrackMyReviewOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    review_count: int = 0         # 我名下仍有 pending 待办的评审个数
+    case_count: int = 0           # 其中指派给我、仍 pending 的用例行数
+    note: str = "per-user 口径：我是评审人且该行结论仍为待评审（复用 review 域 my_todo_review_ids 同一谓词）"
+
+
+# ── ⑨ /track/pass-rate（计划通过率：最近一次报告快照）───────────────────
+class TrackPassRateOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    plan_total: int = 0           # 本项目计划数（含无报告的）
+    plan_with_report: int = 0     # 其中生成过至少一份报告的（＝进分母的计划数）
+    total: int = 0                # 分母：各计划「最近一次报告快照」total 之和
+    passed: int = 0               # 分子：同口径 passed 之和
+    failed: int = 0               # 同口径 failed 之和（如实多给一列，不算率）
+    rate: float | None = None     # 分母 0 ⇒ None（前端画「—」）
+    note: str = "通过率＝有报告的计划「最近一次报告快照」的 passed 之和 ÷ total 之和；快照口径（生成后不重算），没生成报告的计划不进分母（不算 0）；分母 0 时无率（非 0%）"
+
+
+# ── ⑩ /track/failed-top（失败执行次数 TOP）─────────────────────────────
+class TrackFailedTopItem(BaseModel):
+    subject_type: str
+    subject_id: str
+    subject_name: str
+    fail_count: int               # 失败执行次数（历史累计、不含 debug）
+
+
+class TrackFailedTopOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    items: list[TrackFailedTopItem] = Field(default_factory=list)  # 按 fail_count 降序，裁到 TOP 上限
+    exec_total: int = 0           # 全部失败执行次数合计（items 只是 TOP，不是全集）
+    subject_total: int = 0        # 有失败执行记录的对象数
+    note: str = "失败执行次数（历史累计、不含 debug）：自动/场景/UI/ADB 聚合 run_record(FAILING)，性能聚合 perf_run(PERF_FAILING)。本仓无 failureTimes 累积列，此数是查询时聚合，不是存量列"
+
+
+# ── ⑪ /track/schedules（启用中定时任务 + 最近回执）──────────────────────
+class TrackScheduleItem(BaseModel):
+    id: str
+    name: str
+    subject_type: str
+    cron: str
+    last_fired_at: str | None = None   # 最近回执 fired_at（ISO）；从没触发过＝None
+    last_ok: bool | None = None        # 回执 ok；None＝从没触发过或回执无该键（不是「失败」）
+    consecutive_failures: int = 0      # 连续失败计数（告警阈值之账，schedule 域原值）
+
+
+class TrackSchedulesOut(BaseModel):
+    state: SectionState = Field(default_factory=_default_state)
+    items: list[TrackScheduleItem] = Field(default_factory=list)  # 启用中任务，按最近更新降序，裁到 TOP 上限
+    enabled_total: int = 0        # 启用中任务全量数（items 是它的 TOP 段）
+    note: str = "本仓定时触发为同步落回执，没有「运行中」瞬时态——此清单是启用中任务 + 最近一次触发回执（None＝从没触发过，不代表失败）"
