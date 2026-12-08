@@ -166,6 +166,28 @@
   顺序统一为 **归档门 → 配额门 → 本项目自己的校验（重名等）**，每发都做过变异验证
   （逐条拆门看哪几条测试红）。**新模块要接门就调这两个 shared 函数，别在模块里另写一份。**
 
+### L8 G17 的「UI 设置（selenium）」不照搬——MS 那一屏是 xpack 收费件里的一栏 Selenium 地址
+
+计划 G17 写「个人设置补齐：修改密码、UI 设置（selenium）、关注中心」。对着 MS 源码逐 Tab 核过
+（`framework/sdk-parent/frontend/src/components/personal/`）：`PersonRouter.vue:4-19` 一共五个
+`el-tab-pane`——个人设置 / API Keys / 修改密码 / 第三方账号 / UI 设置，**没有「关注中心」这一格**；
+而 UI 设置的挂载条件是 `hasPermission('PERSONAL_INFORMATION:READ+UI_SETTING') && isXpack`
+（同文件第 17 行），即**企业版收费模块**，内容只有 `UiSetting.vue` 一栏 `seleniumServer`
+（示例 `http://localhost:4444`，写走 `updateSeleniumServer`）。两个结论：
+
+1. **关注中心不属于个人设置**。MS 把它放工作台，本仓已由 G18 交付：路由 `workbench/focus`
+   （`app.tsx` 的 `WorkbenchFocusPage`）+ 入口在 `workbench.tsx` 的「我的关注」链接。
+   G17 这一项按「已由 G18 满足」记账，**不再造第二个入口**——同一份关注数据画两个页面，
+   两处口径迟早分叉（D9 的「散落 if」在页面上的形状）。
+2. **UI 设置里的 selenium 一栏不补**。本平台 UI 执行器是 Playwright（CDP），Selenium Grid 说
+   W3C WebDriver，**协议不通**，这不是「还没接线」。平台级那个 `selenium_grid_url` 已在 `27be15e`
+   把说明改成「当前未接入 / 填了不会改变任何一屏」；在个人设置再画一栏同名地址＝把同一个假开关
+   画两遍，业主第 2 条明令禁止。将来真要远程执行，正面做法是 Playwright browser-server 地址
+   + 一次改名迁移，而不是留着 Selenium 这个词。
+   ⇒ **G17 判为已交付**：`me.tsx` 现有四格（个人设置 / API Keys / 修改密码 / UI 设置=主题），
+   已覆盖 MS **免费版可达**的个人设置；第三方账号那一格是 MS 的平台插件集成（Tapd / Azure
+   DevOps），本平台无对应第三方，造出来是空壳，同样不做。
+
 ## 七、波次
 
 - **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
