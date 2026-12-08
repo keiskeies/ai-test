@@ -1,8 +1,12 @@
-"""1C T4：§7.2 UI 命令协议与保存期校验（纯函数、无 DB）。
+"""1C T4 + G05：§7.2 UI 命令协议与保存期校验（纯函数、无 DB）。
 
 钉的是「保存期能不能拦住」：`empty_steps` 最重要——空用例跑起来「零步全绿」是假绿，
 必须保存期就拦（与 R48 kind_not_available 同一诚实口径）。validate_commands 对任何
 输入只产 issue、绝不抛异常——前端自由 JSON 不能变成 500。
+
+G05（业主计划 3.3）解锁 R101 的 5 种并追加 drag/rightclick/dialog_dismiss/if/loop，
+共 29 种；流程控制的作用域/失败语义在 commands.py 的模块注释里定死，这里钉结构闸：
+区间不越界、不交叉、不嵌套。
 
 前端 web/src/ui/commands.ts 是同一套规则的第二个实现；两边由**同一批用例表**钉住不漂
 （case 名与本文件对齐，见该文件测试）。
@@ -13,35 +17,52 @@ import copy
 
 from app.modules.ui_test.commands import (
     BLOCKED_1C,
+    COMMAND_CATEGORIES,
     COMMAND_TYPES,
     ELEMENT_TYPES,
+    MAX_LOOP_COUNT,
     summarize,
     validate_commands,
 )
 
-# §7.2 需要定位器的 12 种（24 - 5 blocked - open/sleep/screenshot/js/assert_title/key/scroll）
+# 需要定位器的 16 种（G05：+ rightclick/drag/upload/download；drag 的定位器是拖拽源）
 LOCATOR_REQUIRED = [
-    "click", "dblclick", "input", "clear", "select", "hover",
+    "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
     "wait_element", "wait_text", "assert_text", "assert_element",
-    "get_text", "get_attr",
+    "get_text", "get_attr", "upload", "download",
 ]
-# 不需要定位器的 7 种（前 4 个是任务点名的，assert_title 是页面级标题，
-# key/scroll 可以页面级按键/滚轮，不需要元素）
-NO_LOCATOR = ["open", "sleep", "screenshot", "js", "assert_title", "key", "scroll"]
-# §7.2/T4「必须有值」的 6 种
-INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title"]
+# 不需要定位器的命令（页面级 + 弹窗 + 窗口；switch_frame 按需——input="top" 免定位器，
+# 单独立用例；if/loop 有自己的必填补集，也单独立用例）
+NO_LOCATOR = ["open", "sleep", "screenshot", "js", "assert_title", "key", "scroll",
+              "dialog_accept", "dialog_dismiss", "switch_window"]
+# 「必须有值」的 8 种（G05：+ upload/if；loop 的轮数由 bad_loop_count 报，见 commands.py 注释）
+INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title", "upload", "if"]
 
 
 def step(t: str, **extra) -> dict:
-    """一条最小可保存命令：需要定位器/输入值的类型自动补上。"""
+    """一条最小可保存命令：需要定位器/输入值/扩展字段的类型自动补上。"""
     s: dict = {"id": "u1", "type": t, "element_id": None, "inline_locator": None,
                "input": None, "timeout_ms": None, "save_var": None, "optional": False}
     if t in LOCATOR_REQUIRED:
         s["element_id"] = "e1"
     if t in INPUT_REQUIRED:
         s["input"] = "v"
+    if t == "switch_frame":
+        s["element_id"] = "e1"  # 非 top 路径要定位器
+    if t == "drag":
+        s["target_element_id"] = "e2"
+    if t == "if":
+        s["if_skip"] = 1
+    if t == "loop":
+        s["input"] = "2"
+        s["loop_body"] = 1
     s.update(extra)
     return s
+
+
+def pair(t: str, **extra) -> list:
+    """if/loop 的合法最小形态是**两条**：作用域必须罩得住至少一条后续命令。"""
+    return [step(t, **extra), step("screenshot", id="u2")]
 
 
 def doc_example() -> list:
@@ -62,25 +83,56 @@ def test_doc_example_is_valid() -> None:
 
 
 def test_command_types_verbatim_from_blueprint() -> None:
-    """24 个 type 逐字取自 §7.2 line 393，顺序也不许动。"""
+    """前 24 个 type 逐字取自 §7.2 line 393 且顺序不动；G05 的 5 种只许**尾部追加**。"""
     assert COMMAND_TYPES == (
         "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
         "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
         "get_text", "get_attr", "screenshot", "js",
         "upload", "download", "switch_frame", "switch_window", "dialog_accept",
+        "drag", "rightclick", "dialog_dismiss", "if", "loop",
     )
-    assert len(COMMAND_TYPES) == 24
+    assert len(COMMAND_TYPES) == 29
+    assert COMMAND_TYPES[:24] == (
+        "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
+        "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
+        "get_text", "get_attr", "screenshot", "js",
+        "upload", "download", "switch_frame", "switch_window", "dialog_accept")
 
 
-def test_blocked_1c_five_types() -> None:
-    """R101：5 种在保存期就诚实拒绝，值带批次。"""
-    assert BLOCKED_1C == {"upload": "1C+", "download": "1C+", "switch_frame": "1C+",
-                          "switch_window": "1C+", "dialog_accept": "1C+"}
-    for t in BLOCKED_1C:
-        issues = validate_commands([step(t)])
-        assert codes(issues) == ["command_not_available"], t
-        assert t in issues[0]["message"], "要点名是哪条命令"
-        assert "1C+" in issues[0]["message"], "要告诉用户什么时候能用，不是只说不支持"
+def test_blocked_1c_is_empty() -> None:
+    """G05 收口 R101：曾被拦的 5 种全部开放，空表保留（前端按成员关系渲染 disabled）。"""
+    assert BLOCKED_1C == {}
+    # 解锁不是口号：这 5 种的最小步必须真的零 issue（upload 另有 input/定位器必填）
+    for t in ("upload", "download", "switch_frame", "switch_window", "dialog_accept"):
+        assert codes(validate_commands([step(t)])) == [], t
+
+
+def test_reblocking_names_the_batch(monkeypatch) -> None:
+    """把表临时填回去，"未开放必须说清哪个批次"那句话仍然成立。
+
+    空表下 command_not_available 分支不可达——不填就测不到，填了才测得到，所以用
+    monkeypatch 造一条临时拦门。留这条的理由：将来某条命令确实要回炉（执行核坏了、
+    依赖的机制被摘掉），得有人把「用户看到的那句话点名批次」这个口径继续钉着，
+    否则回滚那天顺手把 message 改成"暂不支持"也没人拦。
+    """
+    from app.modules.ui_test import commands as cmds
+
+    monkeypatch.setattr(cmds, "BLOCKED_1C", {"upload": "1C+"})
+    issues = validate_commands([step("upload")])
+    assert codes(issues) == ["command_not_available"]
+    msg = issues[0]["message"]
+    assert "1C+" in msg, "未开放必须说清哪个批次开放，否则用户以为是 bug"
+    # 拦下就不再往下查定位器：continue 的功劳，同一命令只出一句话
+    assert len(issues) == 1
+
+
+def test_command_categories_seven_per_plan() -> None:
+    """7 分类名逐字 = 计划 line 133；每条已定义命令恰好归一类，谁都不许没户口。"""
+    assert [c["label"] for c in COMMAND_CATEGORIES] == [
+        "浏览器操作", "弹窗操作", "元素操作", "鼠标操作", "输入操作", "流程控制", "UI 列表导入"]
+    all_types = [t for c in COMMAND_CATEGORIES for t in c["types"]]
+    assert sorted(all_types) == sorted(COMMAND_TYPES), "每条已定义命令恰好归一类，谁都不许没户口"
+    assert len(all_types) == len(set(all_types)), "同一条命令不许进两个分类"
 
 
 def test_element_types_is_five_per_R100() -> None:
@@ -88,13 +140,12 @@ def test_element_types_is_five_per_R100() -> None:
     assert ELEMENT_TYPES == ("id", "css", "xpath", "text", "name")
 
 
-# —— 24 种 type 的最小合法步 ——
+# —— 29 种 type 的最小合法步（if/loop 用两条的最小形态，单条必越界）——
 
 def test_every_type_minimal_legal() -> None:
     for t in COMMAND_TYPES:
-        issues = validate_commands([step(t)])
-        expect = ["command_not_available"] if t in BLOCKED_1C else []
-        assert codes(issues) == expect, (t, issues)
+        seq = pair(t) if t in ("if", "loop") else [step(t)]
+        assert codes(validate_commands(seq)) == [], (t, seq)
 
 
 # —— element_id 与 inline_locator 二选一（§7.2 line 393）——
@@ -114,7 +165,7 @@ def test_both_locators_rejected() -> None:
 
 
 def test_missing_element_ref_for_locator_types() -> None:
-    assert len(LOCATOR_REQUIRED) == 12
+    assert len(LOCATOR_REQUIRED) == 16
     for t in LOCATOR_REQUIRED:
         issues = validate_commands([step(t, element_id=None)])
         assert codes(issues) == ["missing_element_ref"], (t, issues)
@@ -132,6 +183,116 @@ def test_bad_locator_shapes() -> None:
     for bad in bads:
         issues = validate_commands([step("click", element_id=None, inline_locator=bad)])
         assert codes(issues) == ["bad_locator"], (bad, issues)
+
+
+# —— drag 的第二定位器（源=element_id/inline_locator，目标=target_element_id/target_locator）——
+
+def test_drag_needs_target_locator() -> None:
+    issues = validate_commands([step("drag", target_element_id=None)])
+    assert codes(issues) == ["missing_element_ref"]
+    assert "拖拽目标" in issues[0]["message"], "要说缺的是目标而不是源"
+    assert validate_commands([step("drag", target_element_id=None,
+                                   target_locator={"type": "css", "value": "#dst"})]) == []
+
+
+def test_drag_target_locator_xor_and_shape() -> None:
+    issues = validate_commands([step("drag", target_element_id="e2",
+                                     target_locator={"type": "css", "value": "#d"})])
+    assert codes(issues) == ["both_locators"]
+    issues = validate_commands([step("drag", target_element_id=None,
+                                     target_locator={"type": "jquery", "value": "#d"})])
+    assert codes(issues) == ["bad_locator"]
+    assert "target_locator" in issues[0]["message"], "issue 要指名是哪个定位器坏了"
+
+
+# —— switch_frame：input="top" 回主文档免定位器，否则必须能定位 iframe ——
+
+def test_switch_frame_needs_locator_unless_top() -> None:
+    issues = validate_commands([step("switch_frame", element_id=None)])
+    assert codes(issues) == ["missing_element_ref"]
+    assert "top" in issues[0]["message"], "要把回主文档的出口写进 issue"
+    assert validate_commands([step("switch_frame", element_id=None, input="top")]) == []
+    assert validate_commands([step("switch_frame", element_id=None, input=" TOP ")]) == []
+
+
+# —— switch_window：input 可选，0 起整数或 last ——
+
+def test_switch_window_input_shape() -> None:
+    for ok in [None, 0, 3, "last"]:
+        assert validate_commands([step("switch_window", input=ok)]) == [], ok
+    for bad in ["2nd", -1, 1.5, ""]:
+        issues = validate_commands([step("switch_window", input=bad)])
+        assert codes(issues) == ["bad_switch_window"], (bad, issues)
+
+
+# —— 流程控制 if：input + if_skip ——
+
+def test_if_requires_condition_and_skip() -> None:
+    assert validate_commands(pair("if")) == []
+    issues = validate_commands([step("if", input=None, if_skip=1), step("screenshot", id="u2")])
+    assert codes(issues) == ["missing_input"]
+    for bad in [None, 0, -1, "2", 1.5, True]:
+        issues = validate_commands([step("if", input="x", if_skip=bad), step("screenshot", id="u2")])
+        assert codes(issues) == ["bad_if_skip"], (bad, issues)
+
+
+# —— 流程控制 loop：轮数 + loop_body ——
+
+def test_loop_requires_count_and_body() -> None:
+    assert validate_commands(pair("loop")) == []
+    # 轮数：1..100 的整数或纯数字串；bool 不算（True 是 int 子类，静默变 1 轮最坏）
+    for bad in [None, "", 0, -1, 101, "101", "x", True, 1.5]:
+        issues = validate_commands([step("loop", input=bad, loop_body=1), step("screenshot", id="u2")])
+        assert "bad_loop_count" in codes(issues), (bad, issues)
+    assert validate_commands(pair("loop", input=str(MAX_LOOP_COUNT))) == []
+    for bad in [None, 0, -1, "2", True]:
+        issues = validate_commands([step("loop", input="2", loop_body=bad), step("screenshot", id="u2")])
+        assert "bad_loop_body" in codes(issues), (bad, issues)
+
+
+def test_loop_failure_semantics_are_stated_in_issue() -> None:
+    """计划 G05 红线：失败语义必须有确定答案——缺 loop_body 的报错里就要把答案说出口。"""
+    issues = validate_commands([step("loop", input="2", loop_body=None), step("screenshot", id="u2")])
+    msg = next(i["message"] for i in issues if i["code"] == "bad_loop_body")
+    assert "中断整个循环" in msg and "fail_fast" in msg and "optional" in msg
+
+
+# —— 作用域区间闸：越界 / 交叉 / 嵌套 ——
+
+def test_control_scope_overflow() -> None:
+    issues = validate_commands([step("if", if_skip=2), step("screenshot", id="u2")])
+    assert codes(issues) == ["control_scope_overflow"]
+    issues = validate_commands([step("loop", input="2", loop_body=2), step("screenshot", id="u2")])
+    assert codes(issues) == ["control_scope_overflow"]
+
+
+def test_control_scope_overlap() -> None:
+    """扁平数组上「交叉」只有一条来路：后来者的起点已落在前者区间内——那条同时就是嵌套。
+    所以两个 code 会一起出现：nested 报在先来者头上、overlap 报在后来者头上。
+    overlap 是防御闸（万一将来允许嵌套，交叉仍要单独拦），这条用例把它连体关系钉死。"""
+    seq = [step("loop", id="c1", input="2", loop_body=2), step("if", id="c2", input="x", if_skip=1),
+           step("screenshot", id="u2"), step("screenshot", id="u3")]
+    issues = validate_commands(seq)
+    assert codes(issues) == ["control_scope_overlap", "nested_control"], issues
+    by_code = {i["code"]: i for i in issues}
+    assert by_code["nested_control"]["index"] == 0
+    assert by_code["control_scope_overlap"]["index"] == 1, "交叉报在后来者（第 1 位的 if）头上"
+
+
+def test_nested_control_rejected() -> None:
+    seq = [step("loop", id="c1", input="2", loop_body=1), step("if", id="c2", input="x", if_skip=1),
+           step("screenshot", id="u2")]
+    issues = validate_commands(seq)
+    assert codes(issues) == ["nested_control"], issues
+    assert "不嵌套" in issues[0]["message"]
+
+
+def test_sequential_controls_are_fine() -> None:
+    """并列（不交叉、不嵌套）的 if/loop 是正常写法：if(1)+body / loop(1)+body / screenshot。"""
+    seq = [step("if", id="u1", if_skip=1), step("click", id="u2"),
+           step("loop", id="u3", input="2", loop_body=1), step("click", id="u4"),
+           step("screenshot", id="u5")]
+    assert validate_commands(seq) == []
 
 
 # —— timeout / id / save_var ——
@@ -172,13 +333,17 @@ def test_empty_steps_blocked() -> None:
     assert "假绿" in issues[0]["message"], "要说清为什么空数组不能存"
 
 
-# —— missing_input：这 6 类必须有值 ——
+# —— missing_input：这 8 类必须有值 ——
 
 def test_missing_input_types() -> None:
-    assert len(INPUT_REQUIRED) == 6
+    assert len(INPUT_REQUIRED) == 8
     for t in INPUT_REQUIRED:
         for bad in [None, "", 42]:
-            issues = validate_commands([step(t, input=bad)])
+            if t == "if":  # if 要带合法 if_skip，否则 bad_if_skip 混进 issue 集
+                issues = validate_commands([step(t, input=bad, if_skip=1),
+                                            step("screenshot", id="u2")])
+            else:
+                issues = validate_commands([step(t, input=bad)])
             assert codes(issues) == ["missing_input"], (t, bad, issues)
 
 
@@ -231,6 +396,22 @@ SUMMARY_CASES = [
     ({"id": "u1", "type": "js", "input": "1+1"}, "执行JS 1+1"),
     ({"id": "u1", "type": "screenshot"}, "截图"),
     ({"id": "u1", "type": "dance"}, "dance"),
+    # —— G05 ——
+    ({"id": "u1", "type": "drag", "element_id": "e1", "target_element_id": "e1"},
+     "拖拽 登录按钮 → 登录按钮"),
+    ({"id": "u1", "type": "drag", "element_id": "e1"}, "拖拽 登录按钮 → （未指定目标）"),
+    ({"id": "u1", "type": "upload", "element_id": "e1", "input": "C:/a.png"},
+     "上传 C:/a.png → 登录按钮"),
+    ({"id": "u1", "type": "download", "element_id": "e1", "save_var": "f"},
+     "下载 登录按钮 → $f"),
+    ({"id": "u1", "type": "switch_frame", "element_id": "e1"}, "切frame 登录按钮"),
+    ({"id": "u1", "type": "switch_frame", "input": "top"}, "切frame 回主文档"),
+    ({"id": "u1", "type": "switch_window"}, "切窗口 最后窗口"),
+    ({"id": "u1", "type": "switch_window", "input": "last"}, "切窗口 last"),
+    ({"id": "u1", "type": "if", "input": "$x == 1", "if_skip": 2}, "如果 $x == 1 跳过 2 条"),
+    ({"id": "u1", "type": "loop", "input": "3", "loop_body": 2}, "循环 3 轮 × 2 条"),
+    ({"id": "u1", "type": "rightclick", "element_id": "e1"}, "右键 登录按钮"),
+    ({"id": "u1", "type": "dialog_dismiss"}, "关闭弹窗"),
 ]
 
 

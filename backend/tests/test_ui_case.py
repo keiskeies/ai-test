@@ -167,19 +167,28 @@ async def test_unknown_and_recycled_element_blocked(client: AsyncClient, make_us
     assert "不存在" in r3.json()["details"]["issues"][0]["message"]
 
 
-async def test_blocked_command_message_names_the_batch(client: AsyncClient, make_user) -> None:
-    """④ `upload` 这类未开放命令 → 422 且 message 带批次（R101，不是静默忽略）。"""
+async def test_g05_commands_save_cleanly(client: AsyncClient, make_user) -> None:
+    """G05 开放的五条命令存得进去（R101 那道拦门已随执行核落地撤掉）。
+
+    这条替代原「upload 未开放 → 422 带批次」的断言。会红的位置：BLOCKED_1C 重新填了
+    东西（那就是回滚了 G05，执行核 ui_core 里 upload/download/switch_frame/
+    switch_window/dialog_accept 五段真实现白写了），或某条命令的校验器多要了参数。
+    「未开放必须说清哪个批次」那句话本身仍由 test_ui_commands.py 的
+    test_reblocking_names_the_batch 用 monkeypatch 钉住——空表下它不可达，
+    只有把表临时填上才测得到，所以那里测、这里不测。
+    """
     _, h, pid = await _setup(client, make_user, "D")
-    r = await client.post("/api/v1/ui-cases", json={"project_id": pid, "name": "带上传", "steps": [
+    r = await client.post("/api/v1/ui-cases", json={"project_id": pid, "name": "G05 五连", "steps": [
         {"id": "open1", "type": "open", "input": "/ui/home"},
         {"id": "up1", "type": "upload", "inline_locator": {"type": "css", "value": "#file"}, "input": "a.txt"},
+        {"id": "dl1", "type": "download", "inline_locator": {"type": "css", "value": "#a"}},
+        {"id": "fr1", "type": "switch_frame", "input": "top"},
+        {"id": "wd1", "type": "switch_window", "input": "last"},
+        {"id": "dg1", "type": "dialog_accept"},
     ]}, headers=h)
-    assert r.status_code == 422, r.text
-    j = r.json()
-    assert j["code"] == "validation_error"
-    iss = j["details"]["issues"][0]
-    assert iss["index"] == 1 and iss["code"] == "command_not_available"
-    assert "1C+" in iss["message"], "未开放必须说清哪个批次开放，否则用户以为是 bug"
+    assert r.status_code == 201, r.text
+    got = await _get(client, h, pid, r.json()["id"])
+    assert got.json()["issues"] == [], "五条都开放了，打开却带 issue = 校验器与执行核口径不一致"
 
 
 async def test_existing_case_shows_live_issues(client: AsyncClient, make_user, session) -> None:
@@ -187,12 +196,16 @@ async def test_existing_case_shows_live_issues(client: AsyncClient, make_user, s
 
     直插库绕过保存门，模拟「当年合法、今天非法」的用例——这正是 live issues 存在的
     唯一理由（scenario_get 同一手感）。
+
+    脏样本从 download 换成了 unknown_type：G05 把 download 开放了，它今天完全合法，
+    拿它当"脏数据"会让这条测试静默变成"干净数据也过"的假绿。unknown_type 是同一
+    类真相的现役样本（命令集收缩过：R100 之前的元素/命令名今天不再认）。
     """
     from app.modules.ui_test.models import UiCase
 
     _, h, pid = await _setup(client, make_user, "F")
     row = UiCase(project_id=pid, name="老用例", priority="P2", enabled=1,
-                 steps=[{"id": "dl1", "type": "download",
+                 steps=[{"id": "ez1", "type": "drag_drop",
                          "inline_locator": {"type": "css", "value": "#a"}}],
                  step_count=1, project_public=True)
     session.add(row)
@@ -200,14 +213,14 @@ async def test_existing_case_shows_live_issues(client: AsyncClient, make_user, s
 
     got = (await _get(client, h, pid, row.id)).json()
     codes = [i["code"] for i in got["issues"]]
-    assert "command_not_available" in codes, "老问题必须打开就看见"
+    assert "unknown_type" in codes, "老问题必须打开就看见"
     assert got["issues"][0]["index"] == 0
     # 列表页不跑校验（每条都跑 validate 会让列表随命令数变慢），回空数组
     lst = (await client.get("/api/v1/ui-cases", params={"project_id": pid}, headers=h)).json()["items"]
     assert [i for i in lst if i["name"] == "老用例"][0]["issues"] == []
     # 看得见 + 改不动：原样存回去会被门拦住
     r = await _patch(client, h, pid, row.id, steps_set=True,
-                     steps=[{"id": "dl1", "type": "download",
+                     steps=[{"id": "ez1", "type": "drag_drop",
                              "inline_locator": {"type": "css", "value": "#a"}}])
     assert r.status_code == 422, r.text
 

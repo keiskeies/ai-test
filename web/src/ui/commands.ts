@@ -6,7 +6,10 @@ import {
   duplicateRowAt, insertAfterRow, moveRow, nextRowId, removeRowAt, updateRowAt,
 } from "../shared/stepList";
 
-/** §7.2 命令对象（steps JSON 数组元素，line 389-391）。 */
+/** §7.2 命令对象（steps JSON 数组元素，line 389-391）。
+ *  G05 扩展字段：if_skip（if 分支长度）、loop_body（循环体长度）、
+ *  target_element_id/target_locator（drag 的第二定位器）。协议仍是扁平 JSON，
+ *  扩展键走既有 [key: string] 索引签名，老数据零迁移。 */
 export interface UiCommand {
   id: string;
   type: string;
@@ -16,35 +19,63 @@ export interface UiCommand {
   timeout_ms?: number | null;
   save_var?: string | null;
   optional?: boolean;
+  if_skip?: number | null;
+  loop_body?: number | null;
+  target_element_id?: string | null;
+  target_locator?: { type: string; value: string } | null;
   [key: string]: unknown;
 }
 
-// 24 种 type 逐字取自蓝图 §7.2 line 393 的枚举串，顺序即原文顺序（与后端 COMMAND_TYPES 同）。
+// 前 24 种逐字取自蓝图 §7.2 line 393 的枚举串，顺序即原文顺序（与后端 COMMAND_TYPES 同）。
+// G05 波次（业主计划 3.3）在**尾部追加** drag/rightclick/dialog_dismiss/if/loop——
+// 追加不重排：历史 steps JSON、行摘要、e2e 锚点都按老顺序引用，插入中间是全线震动。
 export const COMMAND_TYPES = [
   "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
   "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
   "get_text", "get_attr", "screenshot", "js",
   "upload", "download", "switch_frame", "switch_window", "dialog_accept",
+  "drag", "rightclick", "dialog_dismiss", "if", "loop",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
-/** R101：5 种 1C 不开放（下拉可见但 disabled；保存必被后端拒，本地预检同口径）。 */
-export const BLOCKED_1C: Record<string, string> = {
-  upload: "1C+", download: "1C+", switch_frame: "1C+", switch_window: "1C+", dialog_accept: "1C+",
-};
+/** R101 曾拦的 5 种在 G05 波次全部开放（执行核给了真实实现）。空表保留而不删键：
+ *  CommandParams 按成员关系渲染 disabled 选项，留空是零破坏的向后兼容——
+ *  「现在没有任何被拦的命令」由 blocked_1c_is_empty 用例钉住。 */
+export const BLOCKED_1C: Record<string, string> = {};
 
 /** R100/D2：§4.4 表 5 种 vs §6.3「六类型」是蓝图自相矛盾，一期按表做 5 个。 */
 export const ELEMENT_TYPES = ["id", "css", "xpath", "text", "name"] as const;
 export type ElementType = (typeof ELEMENT_TYPES)[number];
 
-/** 需要定位器的 12 种（24 − 5 blocked − 7 个页面级命令，与后端 LOCATOR_REQUIRED 同）。 */
+/** 需要定位器的 16 种（24 原语去掉 7 个页面级，再 + G05 的 rightclick/drag/upload/download；
+ *  drag 的定位器是拖拽**源**，目标走 target_element_id/target_locator）。
+ *  switch_frame 不在表内：input="top" 回主文档时不需要定位器，条件分支在 validate 里。 */
 export const LOCATOR_REQUIRED = [
-  "click", "dblclick", "input", "clear", "select", "hover",
+  "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
   "wait_element", "wait_text", "assert_text", "assert_element",
-  "get_text", "get_attr",
+  "get_text", "get_attr", "upload", "download",
 ] as const;
-/** 「必须有值」6 种（与后端 INPUT_REQUIRED 同）。 */
-export const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title"] as const;
+/** 「必须有值」6 种 + G05 的 upload/if（与后端 INPUT_REQUIRED 同）。
+ *  loop 的轮数也走 input，但空/越界由 bad_loop_count 一并报（见后端注释）。 */
+export const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title",
+  "upload", "if"] as const;
+
+/** 循环轮数上限（与后端 MAX_LOOP_COUNT 同）。设计依据：UI 循环对象是一页列表的行操作，
+ *  一页分页尺寸 20/50 的两倍余量；更大的量级属于参数化场景回放。防死循环写进库。 */
+export const MAX_LOOP_COUNT = 100;
+
+/** 指令面板 7 分类，分类名逐字取自业主对齐计划 line 133。归属口径=动作作用在什么上。
+ *  「UI 列表导入」一期是空组（实体在元素库/场景视图的导入入口，不是 step 命令）——
+ *  保留空条目是诚实的「分类存在、暂无命令」。 */
+export const COMMAND_CATEGORIES: { key: string; label: string; types: readonly string[] }[] = [
+  { key: "browser", label: "浏览器操作", types: ["open", "sleep", "js", "screenshot", "switch_frame", "switch_window"] },
+  { key: "dialog", label: "弹窗操作", types: ["dialog_accept", "dialog_dismiss"] },
+  { key: "element", label: "元素操作", types: ["wait_element", "wait_text", "assert_element", "assert_text", "assert_title", "get_text", "get_attr", "upload", "download"] },
+  { key: "mouse", label: "鼠标操作", types: ["click", "dblclick", "rightclick", "hover", "scroll", "drag"] },
+  { key: "input", label: "输入操作", types: ["input", "clear", "select", "key"] },
+  { key: "flow", label: "流程控制", types: ["if", "loop"] },
+  { key: "list_import", label: "UI 列表导入", types: [] },
+];
 
 const MAX_ID_LENGTH = 40; // 同后端：id 写进 run_step_result.step_key（R102）
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -52,6 +83,7 @@ const SAVE_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // §6.3 括号里的中文命令名（§11.4.12 行摘要用，与后端 _LABELS 同表）。
 // T16 起导出：CommandParams 的下拉选项名必须与摘要同一张表，两处各写一份迟早漂。
+// 键顺序 = 后端 _LABELS 键顺序 = 命令面板插入顺序（INSERTABLE_UI 由 Object.keys 生成）。
 export const LABELS: Record<string, string> = {
   open: "打开", click: "点击", dblclick: "双击", input: "输入", clear: "清除",
   select: "选择", hover: "悬停", key: "按键", scroll: "滚动",
@@ -60,23 +92,31 @@ export const LABELS: Record<string, string> = {
   get_text: "获取文本", get_attr: "获取属性", screenshot: "截图", js: "执行JS",
   upload: "上传", download: "下载", switch_frame: "切frame",
   switch_window: "切窗口", dialog_accept: "处理弹窗",
+  drag: "拖拽", rightclick: "右键", dialog_dismiss: "关闭弹窗",
+  if: "如果", loop: "循环",
 };
 
-/** 可插入清单（§11.4.12 的「+ 添加命令」下拉）：被拦的 5 种不进——插进去就是一条
- *  存不了的命令。已在的老数据坏了由 CommandParams 的 disabled 下拉 + 保存期 422 兜住。
+/** 可插入清单（§11.4.12 的「+ 添加命令」下拉）：按 BLOCKED_1C 成员关系滤掉未开放的命令
+ *  ——插进去就是一条存不了的命令。G05 起该表为空，全部命令可插；留着这层 filter 是为了
+ *  将来某条命令回炉时前端零改动。老数据坏了由 CommandParams 的 disabled 下拉 + 保存期 422 兜住。
  *  位置注意：必须在 LABELS 之后——这是模块加载期求值的表达式，写前面是 TDZ 崩溃。 */
 export const INSERTABLE_UI: readonly string[] = Object.keys(LABELS).filter((t) => !BLOCKED_1C[t]);
 
 // —— 列表操作（1D T9 起委托 shared/stepList 内核：与 adb/commands.ts 共用一份实现；
 //  下标非法一律返回等值新数组，绝不抛。签名不变——孪生测试与页面 import 一行不改。）——
 
-/** 新建一条命令底稿：id 留空由调用方用 nextId 分配；需要 input 的类型给空串占位。 */
+/** 新建一条命令底稿：id 留空由调用方用 nextId 分配；需要 input 的类型给空串占位；
+ *  G05 扩展字段给 null 占位（if_skip/loop_body 由 CommandParams 的数字框填，
+ *  drag 的第二定位器与主定位器同规矩走 null=未给）。 */
 export function newCommand(type: string): UiCommand {
   const cmd: UiCommand = {
     id: "", type, element_id: null, inline_locator: null,
     input: null, timeout_ms: null, save_var: null, optional: false,
   };
   if ((INPUT_REQUIRED as readonly string[]).includes(type)) cmd.input = "";
+  if (type === "if") cmd.if_skip = null;
+  if (type === "loop") cmd.loop_body = null;
+  if (type === "drag") { cmd.target_element_id = null; cmd.target_locator = null; }
   return cmd;
 }
 
@@ -130,15 +170,42 @@ function nonEmptyStr(x: unknown): x is string {
   return typeof x === "string" && x.trim() !== "";
 }
 
-function locatorProblem(loc: unknown): string | null {
+/** switch_frame 的回主文档开关：input 为 "top"（忽略大小写与首尾空白）。 */
+function isToTop(x: unknown): boolean {
+  return typeof x === "string" && x.trim().toLowerCase() === "top";
+}
+
+function isPlainPositiveInt(x: unknown): x is number {
+  return typeof x === "number" && Number.isInteger(x) && x > 0;
+}
+
+/** 循环轮数（后端 _loop_count 的孪生）：int 或纯数字串，1..MAX_LOOP_COUNT；bool 排除。 */
+function loopCount(x: unknown): number | null {
+  if (typeof x === "boolean") return null;
+  let n: number;
+  if (typeof x === "number" && Number.isInteger(x)) n = x;
+  else if (typeof x === "string" && /^\d+$/.test(x.trim())) n = parseInt(x.trim(), 10);
+  else return null;
+  return n >= 1 && n <= MAX_LOOP_COUNT ? n : null;
+}
+
+/** if/loop 作用域长度；非控制命令或数值非法返回 null（逐条路径已报过坏值）。 */
+function controlSpan(step: Record<string, unknown>): number | null {
+  const t = step.type;
+  const k = t === "if" ? step.if_skip : t === "loop" ? step.loop_body : undefined;
+  if (t !== "if" && t !== "loop") return null;
+  return typeof k === "number" && Number.isInteger(k) && k >= 1 ? k : null;
+}
+
+function locatorProblem(loc: unknown, field = "inline_locator"): string | null {
   if (!loc || typeof loc !== "object" || Array.isArray(loc))
-    return "inline_locator 必须是 {type, value} 对象，实际是 " + (Array.isArray(loc) ? "array" : typeof loc);
+    return field + " 必须是 {type, value} 对象，实际是 " + (Array.isArray(loc) ? "array" : typeof loc);
   const l = loc as { type?: unknown; value?: unknown };
   if (!(ELEMENT_TYPES as readonly string[]).includes(l.type as string))
-    return "inline_locator.type " + JSON.stringify(l.type ?? "(未填)")
+    return field + ".type " + JSON.stringify(l.type ?? "(未填)")
       + " 不是定位器类型；一期支持（R100/D2，§4.4 表 5 种）：" + ELEMENT_TYPES.join(" / ");
   if (!nonEmptyStr(l.value))
-    return "inline_locator.value 不能为空：定位器类型后面得真的写出表达式";
+    return field + ".value 不能为空：定位器类型后面得真的写出表达式";
   return null;
 }
 
@@ -159,6 +226,7 @@ export function validateCommands(steps: unknown): UiIssue[] {
     return issues;
   }
   const seen = new Set<string>();
+  const dicts: [number, Record<string, unknown>][] = []; // 合法 dict 行，供尾部控制流区间扫描
   steps.forEach((raw: unknown, i: number) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
       push(i, "bad_step", "命令必须是 JSON 对象（§7.2），实际是 " + (Array.isArray(raw) ? "array" : typeof raw));
@@ -180,7 +248,7 @@ export function validateCommands(steps: unknown): UiIssue[] {
 
     const t = step.type;
     if (typeof t !== "string" || !(COMMAND_TYPES as readonly string[]).includes(t)) {
-      push(i, "unknown_type", "未知命令类型 " + JSON.stringify(t ?? "") + "；§7.2 全集共 "
+      push(i, "unknown_type", "未知命令类型 " + JSON.stringify(t ?? "") + "；命令全集共 "
         + COMMAND_TYPES.length + " 种：" + COMMAND_TYPES.join("|"));
       return;
     }
@@ -189,6 +257,7 @@ export function validateCommands(steps: unknown): UiIssue[] {
         + "文件选择/下载监听/frame 与窗口句柄/原生弹窗各需独立机制，半做等于做假），现在保存会被拒绝");
       return;
     }
+    dicts.push([i, step]);
 
     if ((LOCATOR_REQUIRED as readonly string[]).includes(t)) {
       const eid = step.element_id;
@@ -205,6 +274,30 @@ export function validateCommands(steps: unknown): UiIssue[] {
       }
     }
 
+    // drag 的第二定位器（拖拽目标）：与主定位器同样的二选一 + 形状校验，同源函数。
+    if (t === "drag") {
+      const teid = step.target_element_id;
+      const tloc = step.target_locator;
+      if (teid != null && tloc != null) {
+        push(i, "both_locators", "target_element_id 与 target_locator 二选一（拖拽目标与主定位器同规矩）："
+          + "两个都给了，运行时不知道听谁的");
+      } else if (teid == null && tloc == null) {
+        push(i, "missing_element_ref", "drag 需要拖拽目标：选一个元素库元素，"
+          + "或用 target_locator 就地定位（源用 element_id/inline_locator，"
+          + "目标用 target_element_id/target_locator）");
+      } else if (teid == null) {
+        const prob = locatorProblem(tloc, "target_locator");
+        if (prob) push(i, "bad_locator", prob);
+      }
+    }
+
+    // switch_frame 的条件定位器：input="top" 回主文档（不需要定位器），否则必须给。
+    if (t === "switch_frame" && !isToTop(step.input)
+      && step.element_id == null && step.inline_locator == null) {
+      push(i, "missing_element_ref", "switch_frame 需要定位要进入的 iframe 元素"
+        + "（选元素库元素或 inline_locator 就地定位）；想回主文档把 input 填 top");
+    }
+
     const tm = step.timeout_ms;
     if (tm != null && !(isPlainInt(tm) && (tm as number) > 0)) {
       push(i, "bad_timeout", "timeout_ms 给了就必须是正整数毫秒（§7.2 示例 10000），实际是 "
@@ -214,7 +307,35 @@ export function validateCommands(steps: unknown): UiIssue[] {
     const sv = step.save_var;
     if (sv != null && !(typeof sv === "string" && SAVE_VAR_RE.test(sv))) {
       push(i, "bad_save_var", "save_var " + JSON.stringify(sv) + " 不是合法变量名："
-        + "只能是字母/数字/下划线，且不能以数字开头（get_text/get_attr/js 的结果要存进变量）");
+        + "只能是字母/数字/下划线，且不能以数字开头（get_text/get_attr/js/download 的结果要存进变量）");
+    }
+
+    // switch_window 可选指定窗口（0 起整数或 last）；不填=最后打开的窗口。
+    if (t === "switch_window") {
+      const w = step.input;
+      if (w != null && w !== "last" && !(isPlainInt(w) && (w as number) >= 0)) {
+        push(i, "bad_switch_window", "switch_window 的 input 给窗口序号（0 起整数）"
+          + "或 last（最后打开的窗口）；留空同 last。实际是 " + JSON.stringify(w));
+      }
+    }
+
+    if (t === "if") {
+      // 空 input 由 INPUT_REQUIRED 的 missing_input 统一报（if 在其表内）——这里只报分支长度。
+      if (!isPlainPositiveInt(step.if_skip)) {
+        push(i, "bad_if_skip", "if 必须有 if_skip（正整数）：条件不成立时跳过其后 if_skip 条命令"
+          + "——这是扁平数组上的分支长度，N 条之后恢复执行。实际是 " + JSON.stringify(step.if_skip ?? null));
+      }
+    } else if (t === "loop") {
+      if (loopCount(step.input) === null) {
+        push(i, "bad_loop_count", "loop 的 input 是轮数：1-" + MAX_LOOP_COUNT
+          + " 的整数（数字或纯数字串）。上限是防死循环写进库（每轮还要在整案时限预算内跑完），"
+          + "大批量回放属于参数化场景，不归 UI 循环。实际是 " + JSON.stringify(step.input ?? null));
+      }
+      if (!isPlainPositiveInt(step.loop_body)) {
+        push(i, "bad_loop_body", "loop 必须有 loop_body（正整数）：其后 loop_body 条命令构成循环体，"
+          + "每轮顺序执行一遍。循环体内命令失败 = 中断整个循环并按 fail_fast 停案"
+          + "（该条 optional=true 可豁免）。实际是 " + JSON.stringify(step.loop_body ?? null));
+      }
     }
 
     if ((INPUT_REQUIRED as readonly string[]).includes(t) && !nonEmptyStr(step.input)) {
@@ -225,10 +346,55 @@ export function validateCommands(steps: unknown): UiIssue[] {
         js: "要执行什么脚本",
         assert_text: "要断言什么文本",
         assert_title: "要断言什么标题",
+        upload: "要知道上传哪个文件（执行机本地路径；远程 worker 模式下文件必须在 worker 机器上存在）",
+        if: "要有条件表达式（如 ${count} == 3；不成立时跳过其后 if_skip 条命令）",
       } as Record<string, string>)[t]);
     }
   });
+  validateControlSpans(steps, dicts, push);
   return issues;
+}
+
+/** if/loop 作用域区间的整体校验（后端 _validate_control_spans 的孪生）：
+ *  区间不越界、命令不被两条控制流同时罩住、不嵌套。只吃数值合法的区间。 */
+function validateControlSpans(
+  steps: unknown[], dicts: [number, Record<string, unknown>][],
+  push: (index: number, code: string, message: string) => void,
+): void {
+  const total = steps.length;
+  const covered = new Map<number, [number, string]>();
+  for (const [i, step] of dicts) {
+    const t = step.type as string;
+    if (t !== "if" && t !== "loop") continue;
+    const n = controlSpan(step);
+    if (n === null) continue; // 逐条路径已报 bad_if_skip/bad_loop_body
+    if (i + n >= total) {
+      const word = t === "if" ? "if_skip" : "loop_body";
+      push(i, "control_scope_overflow", t + " 的作用域越过用例末尾：" + word + "=" + n
+        + " 要罩住第 " + (i + 1) + " 到 " + (i + n) + " 条，但全用例只有 " + total
+        + " 条命令（下标从 0 起，本条命令在 " + i + " 位）");
+      continue;
+    }
+    for (let j = i + 1; j <= i + n; j++) {
+      const owner = covered.get(j);
+      if (owner) {
+        push(i, "control_scope_overlap", "第 " + j + " 条命令同时落在 " + owner[0] + " 位 "
+          + owner[1] + " 和本条 " + t + " 的作用域里：扁平数组上的分支/循环体不许交叉，"
+          + "执行顺序无法确定（要并行就拆成两条用例）");
+        break;
+      }
+      covered.set(j, [i, t]);
+      const target = steps[j];
+      if (target && typeof target === "object" && !Array.isArray(target)) {
+        const tt = (target as Record<string, unknown>).type;
+        if (tt === "if" || tt === "loop") {
+          push(i, "nested_control", "第 " + j + " 条是 " + tt + "，落在了本条 " + t
+            + " 的作用域内：一期流程控制不嵌套。理由：「一条命令一行 run_step_result」的"
+            + "记账模型下，嵌套循环的轮数无法如实落账（内层每轮都会覆盖外层的行状态），宁可拒也不记糊");
+        }
+      }
+    }
+  }
 }
 
 // —— 行摘要（§11.4.12；前端的唯一真相，后端 summarize 是孪生）——
@@ -244,6 +410,21 @@ function elementRef(step: Record<string, unknown>, names: Record<string, string>
     return typeof name === "string" && name !== "" ? name : "元素 " + eid;
   }
   const loc = step.inline_locator;
+  if (loc && typeof loc === "object") {
+    const l = loc as { type?: unknown; value?: unknown };
+    return (typeof l.type === "string" ? l.type : "?") + ":" + (typeof l.value === "string" ? l.value : "?");
+  }
+  return "";
+}
+
+/** drag 目标段（后端 _target_ref 孪生）：target_element_id 优先，退回 target_locator。 */
+function targetRef(step: Record<string, unknown>, names: Record<string, string>): string {
+  const eid = step.target_element_id;
+  if (typeof eid === "string" && eid !== "") {
+    const name = names?.[eid];
+    return typeof name === "string" && name !== "" ? name : "元素 " + eid;
+  }
+  const loc = step.target_locator;
   if (loc && typeof loc === "object") {
     const l = loc as { type?: unknown; value?: unknown };
     return (typeof l.type === "string" ? l.type : "?") + ":" + (typeof l.value === "string" ? l.value : "?");
@@ -274,5 +455,29 @@ export function summary(cmd: unknown, elementNames: Record<string, string>): str
       + (typeof sv === "string" && sv !== "" ? " → $" + sv : "");
   }
   if (t === "scroll") return label + (step.input != null ? " " + short(step.input) : "");
+  // —— G05 新增/解锁（与后端 summarize 的分支逐字同串）——
+  if (t === "drag")
+    return label + " " + (obj || "（未指定源）") + " → " + (targetRef(step, elementNames) || "（未指定目标）");
+  if (t === "upload") return label + " " + short(step.input) + (obj ? " → " + obj : "");
+  if (t === "download") {
+    const sv = step.save_var;
+    return label + " " + (obj || "（未指定元素）")
+      + (typeof sv === "string" && sv !== "" ? " → $" + sv : "");
+  }
+  if (t === "switch_frame") {
+    if (isToTop(step.input)) return label + " 回主文档";
+    return label + " " + (obj || "（未指定元素）");
+  }
+  if (t === "switch_window") return label + (nonEmptyStr(step.input) ? " " + short(step.input) : " 最后窗口");
+  if (t === "if") {
+    const k = step.if_skip;
+    return label + " " + short(step.input)
+      + (typeof k === "number" && Number.isInteger(k) ? " 跳过 " + k + " 条" : "");
+  }
+  if (t === "loop") {
+    const k = step.loop_body;
+    return label + " " + short(step.input) + " 轮"
+      + (typeof k === "number" && Number.isInteger(k) ? " × " + k + " 条" : "");
+  }
   return label + (obj ? " " + obj : "");
 }

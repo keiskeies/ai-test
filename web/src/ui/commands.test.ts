@@ -4,8 +4,10 @@
 import { describe, expect, it } from "vitest";
 import {
   BLOCKED_1C,
+  COMMAND_CATEGORIES,
   COMMAND_TYPES,
   ELEMENT_TYPES,
+  MAX_LOOP_COUNT,
   duplicateAt,
   insertAfter,
   move,
@@ -18,14 +20,15 @@ import {
   type UiCommand,
 } from "./commands";
 
-// §7.2 需要定位器的 12 种 / 不需要的 7 种 / 必须有值的 6 种（与后端测试同名常量）
+// 需要定位器的 16 种 / 不需要的 10 种 / 必须有值的 8 种（与后端测试同名常量，G05）
 const LOCATOR_REQUIRED = [
-  "click", "dblclick", "input", "clear", "select", "hover",
+  "click", "dblclick", "input", "clear", "select", "hover", "rightclick", "drag",
   "wait_element", "wait_text", "assert_text", "assert_element",
-  "get_text", "get_attr",
+  "get_text", "get_attr", "upload", "download",
 ];
-const NO_LOCATOR = ["open", "sleep", "screenshot", "js", "assert_title", "key", "scroll"];
-const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title"];
+const NO_LOCATOR = ["open", "sleep", "screenshot", "js", "assert_title", "key", "scroll",
+  "dialog_accept", "dialog_dismiss", "switch_window"];
+const INPUT_REQUIRED = ["input", "key", "select", "js", "assert_text", "assert_title", "upload", "if"];
 
 /** 一条最小可保存命令（后端同名 step() 的镜像）。 */
 function step(t: string, extra: Partial<UiCommand> = {}): UiCommand {
@@ -35,7 +38,16 @@ function step(t: string, extra: Partial<UiCommand> = {}): UiCommand {
   };
   if (LOCATOR_REQUIRED.includes(t)) s.element_id = "e1";
   if (INPUT_REQUIRED.includes(t)) s.input = "v";
+  if (t === "switch_frame") s.element_id = "e1"; // 非 top 路径要定位器
+  if (t === "drag") s.target_element_id = "e2";
+  if (t === "if") s.if_skip = 1;
+  if (t === "loop") { s.input = "2"; s.loop_body = 1; }
   return { ...s, ...extra };
+}
+
+/** if/loop 的合法最小形态是**两条**：作用域必须罩得住至少一条后续命令。 */
+function pair(t: string, extra: Partial<UiCommand> = {}): UiCommand[] {
+  return [step(t, extra), step("screenshot", { id: "u2" })];
 }
 
 /** §7.2 示例逐字誊写（与后端 doc_example 同构）。 */
@@ -61,19 +73,33 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
       "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
       "get_text", "get_attr", "screenshot", "js",
       "upload", "download", "switch_frame", "switch_window", "dialog_accept",
+      "drag", "rightclick", "dialog_dismiss", "if", "loop",
     ]);
-    expect(COMMAND_TYPES.length).toBe(24);
+    expect(COMMAND_TYPES.length).toBe(29);
+    // G05 的 5 种只许尾部追加：前 24 个逐字保持 §7.2 line 393 原序
+    expect([...COMMAND_TYPES.slice(0, 24)]).toEqual([
+      "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
+      "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
+      "get_text", "get_attr", "screenshot", "js",
+      "upload", "download", "switch_frame", "switch_window", "dialog_accept",
+    ]);
   });
 
-  it("blocked_1c_five_types", () => {
-    expect(BLOCKED_1C).toEqual({ upload: "1C+", download: "1C+", switch_frame: "1C+",
-      switch_window: "1C+", dialog_accept: "1C+" });
-    for (const t of Object.keys(BLOCKED_1C)) {
-      const issues = validateCommands([step(t)]);
-      expect(codes(issues), t).toEqual(["command_not_available"]);
-      expect(issues[0].message).toContain(t);
-      expect(issues[0].message).toContain("1C+"); // 要告诉用户什么时候能用
+  it("blocked_1c_is_empty", () => {
+    // G05 收口 R101：曾被拦的 5 种全部开放，空表保留（CommandParams 按成员关系渲染 disabled）
+    expect(BLOCKED_1C).toEqual({});
+    for (const t of ["upload", "download", "switch_frame", "switch_window", "dialog_accept"]) {
+      expect(codes(validateCommands([step(t)])), t).toEqual([]); // 解锁不是口号
     }
+  });
+
+  it("command_categories_seven_per_plan", () => {
+    // 7 分类名逐字 = 计划 line 133；每条命令恰好一类，谁都不许没户口
+    expect(COMMAND_CATEGORIES.map((c) => c.label)).toEqual(
+      ["浏览器操作", "弹窗操作", "元素操作", "鼠标操作", "输入操作", "流程控制", "UI 列表导入"]);
+    const all = COMMAND_CATEGORIES.flatMap((c) => [...c.types]);
+    expect([...all].sort()).toEqual([...COMMAND_TYPES].sort());
+    expect(all.length).toBe(new Set(all).size); // 同一条命令不许进两个分类
   });
 
   it("element_types_is_five_per_R100", () => {
@@ -82,8 +108,8 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
 
   it("every_type_minimal_legal", () => {
     for (const t of COMMAND_TYPES) {
-      const expectCodes = t in BLOCKED_1C ? ["command_not_available"] : [];
-      expect(codes(validateCommands([step(t)])), t).toEqual(expectCodes);
+      const seq = t === "if" || t === "loop" ? pair(t) : [step(t)];
+      expect(codes(validateCommands(seq)), t).toEqual([]);
     }
   });
 
@@ -107,7 +133,7 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
   });
 
   it("missing_element_ref_for_locator_types", () => {
-    expect(LOCATOR_REQUIRED.length).toBe(12);
+    expect(LOCATOR_REQUIRED.length).toBe(16);
     for (const t of LOCATOR_REQUIRED) {
       const issues = validateCommands([step(t, { element_id: null })]);
       expect(codes(issues), t).toEqual(["missing_element_ref"]);
@@ -130,6 +156,119 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
       const issues = validateCommands([step("click", { element_id: null, inline_locator: bad as never })]);
       expect(codes(issues), JSON.stringify(bad)).toEqual(["bad_locator"]);
     }
+  });
+
+  it("drag_needs_target_locator", () => {
+    const issues = validateCommands([step("drag", { target_element_id: null })]);
+    expect(codes(issues)).toEqual(["missing_element_ref"]);
+    expect(issues[0].message).toContain("拖拽目标"); // 要说缺的是目标而不是源
+    expect(validateCommands([step("drag", {
+      target_element_id: null, target_locator: { type: "css", value: "#dst" },
+    })])).toEqual([]);
+  });
+
+  it("drag_target_locator_xor_and_shape", () => {
+    expect(codes(validateCommands([step("drag", {
+      target_element_id: "e2", target_locator: { type: "css", value: "#d" },
+    })]))).toEqual(["both_locators"]);
+    const issues = validateCommands([step("drag", {
+      target_element_id: null, target_locator: { type: "jquery", value: "#d" },
+    })]);
+    expect(codes(issues)).toEqual(["bad_locator"]);
+    expect(issues[0].message).toContain("target_locator"); // 指名是哪个定位器坏了
+  });
+
+  it("switch_frame_needs_locator_unless_top", () => {
+    const issues = validateCommands([step("switch_frame", { element_id: null })]);
+    expect(codes(issues)).toEqual(["missing_element_ref"]);
+    expect(issues[0].message).toContain("top"); // 把回主文档的出口写进 issue
+    expect(validateCommands([step("switch_frame", { element_id: null, input: "top" })])).toEqual([]);
+    expect(validateCommands([step("switch_frame", { element_id: null, input: " TOP " })])).toEqual([]);
+  });
+
+  it("switch_window_input_shape", () => {
+    for (const ok of [null, 0, 3, "last"]) {
+      expect(validateCommands([step("switch_window", { input: ok as never })]), String(ok)).toEqual([]);
+    }
+    for (const bad of ["2nd", -1, 1.5, ""]) {
+      const issues = validateCommands([step("switch_window", { input: bad as never })]);
+      expect(codes(issues), String(bad)).toEqual(["bad_switch_window"]);
+    }
+  });
+
+  it("if_requires_condition_and_skip", () => {
+    expect(validateCommands(pair("if"))).toEqual([]);
+    expect(codes(validateCommands([step("if", { input: null, if_skip: 1 }), step("screenshot", { id: "u2" })])))
+      .toEqual(["missing_input"]);
+    for (const bad of [null, 0, -1, "2", 1.5, true]) {
+      const issues = validateCommands([step("if", { input: "x", if_skip: bad as never }),
+        step("screenshot", { id: "u2" })]);
+      expect(codes(issues), String(bad)).toEqual(["bad_if_skip"]);
+    }
+  });
+
+  it("loop_requires_count_and_body", () => {
+    expect(validateCommands(pair("loop"))).toEqual([]);
+    // 轮数：1..100 的整数或纯数字串；bool 不算（true 是数字的最坏伪装）
+    for (const bad of [null, "", 0, -1, 101, "101", "x", true, 1.5]) {
+      const issues = validateCommands([step("loop", { input: bad as never, loop_body: 1 }),
+        step("screenshot", { id: "u2" })]);
+      expect(codes(issues), String(bad)).toContain("bad_loop_count");
+    }
+    expect(validateCommands(pair("loop", { input: String(MAX_LOOP_COUNT) }))).toEqual([]);
+    for (const bad of [null, 0, -1, "2", true]) {
+      const issues = validateCommands([step("loop", { input: "2", loop_body: bad as never }),
+        step("screenshot", { id: "u2" })]);
+      expect(codes(issues), String(bad)).toContain("bad_loop_body");
+    }
+  });
+
+  it("loop_failure_semantics_are_stated_in_issue", () => {
+    // 计划 G05 红线：失败语义必须有确定答案——缺 loop_body 的报错里就要把答案说出口
+    const issues = validateCommands([step("loop", { input: "2", loop_body: null }),
+      step("screenshot", { id: "u2" })]);
+    const msg = issues.find((i) => i.code === "bad_loop_body")!.message;
+    expect(msg).toContain("中断整个循环");
+    expect(msg).toContain("fail_fast");
+    expect(msg).toContain("optional");
+  });
+
+  it("control_scope_overflow", () => {
+    expect(codes(validateCommands([step("if", { if_skip: 2 }), step("screenshot", { id: "u2" })])))
+      .toEqual(["control_scope_overflow"]);
+    expect(codes(validateCommands([step("loop", { input: "2", loop_body: 2 }),
+      step("screenshot", { id: "u2" })]))).toEqual(["control_scope_overflow"]);
+  });
+
+  it("control_scope_overlap", () => {
+    // 扁平数组上「交叉」只有一条来路：后来者起点已在前者区间内——那条同时就是嵌套。
+    // 两个 code 连体出现：nested 报在先来者头上、overlap 报在后来者头上。
+    const issues = validateCommands([
+      step("loop", { id: "c1", input: "2", loop_body: 2 }), step("if", { id: "c2", input: "x", if_skip: 1 }),
+      step("screenshot", { id: "u2" }), step("screenshot", { id: "u3" }),
+    ]);
+    expect(codes(issues)).toEqual(["control_scope_overlap", "nested_control"]);
+    const by = Object.fromEntries(issues.map((i) => [i.code, i.index]));
+    expect(by.nested_control).toBe(0);
+    expect(by.control_scope_overlap).toBe(1);
+  });
+
+  it("nested_control_rejected", () => {
+    const issues = validateCommands([
+      step("loop", { id: "c1", input: "2", loop_body: 1 }), step("if", { id: "c2", input: "x", if_skip: 1 }),
+      step("screenshot", { id: "u2" }),
+    ]);
+    expect(codes(issues)).toEqual(["nested_control"]);
+    expect(issues[0].message).toContain("不嵌套");
+  });
+
+  it("sequential_controls_are_fine", () => {
+    // 并列（不交叉、不嵌套）的 if/loop 是正常写法
+    expect(validateCommands([
+      step("if", { id: "u1", if_skip: 1 }), step("click", { id: "u2" }),
+      step("loop", { id: "u3", input: "2", loop_body: 1 }), step("click", { id: "u4" }),
+      step("screenshot", { id: "u5" }),
+    ])).toEqual([]);
   });
 
   it("bad_timeout_values", () => {
@@ -172,10 +311,13 @@ describe("协议对齐（与后端 test_ui_commands.py 逐条同名）", () => {
   });
 
   it("missing_input_types", () => {
-    expect(INPUT_REQUIRED.length).toBe(6);
+    expect(INPUT_REQUIRED.length).toBe(8);
     for (const t of INPUT_REQUIRED) {
       for (const bad of [null, "", 42]) {
-        const issues = validateCommands([step(t, { input: bad as never })]);
+        // if 要带合法 if_skip，否则 bad_if_skip 混进 issue 集
+        const issues = t === "if"
+          ? validateCommands([step(t, { input: bad as never, if_skip: 1 }), step("screenshot", { id: "u2" })])
+          : validateCommands([step(t, { input: bad as never })]);
         expect(codes(issues), t + String(bad)).toEqual(["missing_input"]);
       }
     }
@@ -224,6 +366,19 @@ const SUMMARY_CASES: [UiCommand, string][] = [
   [{ id: "u1", type: "js", input: "1+1" }, "执行JS 1+1"],
   [{ id: "u1", type: "screenshot" }, "截图"],
   [{ id: "u1", type: "dance" }, "dance"],
+  // —— G05（与后端 SUMMARY_CASES 同批追加，逐字同串）——
+  [{ id: "u1", type: "drag", element_id: "e1", target_element_id: "e1" }, "拖拽 登录按钮 → 登录按钮"],
+  [{ id: "u1", type: "drag", element_id: "e1" }, "拖拽 登录按钮 → （未指定目标）"],
+  [{ id: "u1", type: "upload", element_id: "e1", input: "C:/a.png" }, "上传 C:/a.png → 登录按钮"],
+  [{ id: "u1", type: "download", element_id: "e1", save_var: "f" }, "下载 登录按钮 → $f"],
+  [{ id: "u1", type: "switch_frame", element_id: "e1" }, "切frame 登录按钮"],
+  [{ id: "u1", type: "switch_frame", input: "top" }, "切frame 回主文档"],
+  [{ id: "u1", type: "switch_window" }, "切窗口 最后窗口"],
+  [{ id: "u1", type: "switch_window", input: "last" }, "切窗口 last"],
+  [{ id: "u1", type: "if", input: "$x == 1", if_skip: 2 }, "如果 $x == 1 跳过 2 条"],
+  [{ id: "u1", type: "loop", input: "3", loop_body: 2 }, "循环 3 轮 × 2 条"],
+  [{ id: "u1", type: "rightclick", element_id: "e1" }, "右键 登录按钮"],
+  [{ id: "u1", type: "dialog_dismiss" }, "关闭弹窗"],
 ];
 
 describe("summarize（§11.4.12 行摘要，前端真相）", () => {

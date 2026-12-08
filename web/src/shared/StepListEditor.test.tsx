@@ -239,7 +239,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
-  it("cmd-add 选「断言文本」→ 追加末尾、id=u5（descriptor 前缀 max+1）、草稿=newCommand 逐字、新行自动展开 cmdp-4；可选项=insertable（被拦 5 种搜不到）；合法草稿零预检", async () => {
+  it("cmd-add 选「断言文本」→ 追加末尾、id=u5（descriptor 前缀 max+1）、草稿=newCommand 逐字、新行自动展开 cmdp-4；可选项=insertable（G05 起「上传」也在表里）；合法草稿零预检", async () => {
     // 阴性对照先行：这条 4 步链经真实 validateCommands 必须零 issue（⑦ 的「不凭空冒块」靠它）
     expect(validateCommands(uiFixture())).toEqual([]);
     const rows = uiFixture();
@@ -248,9 +248,11 @@ describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
     expect(screen.queryByTestId("case-local-issues")).toBeNull();
 
     openAddSelect();
-    // 虚拟列表不给全量，用 searchText 取证「集合 = insertable」：被拦的上传压根不在表里
+    // 虚拟列表不给全量，用 searchText 取证「集合 = insertable」。G05 前这里断言的是
+    // 「被拦的上传压根不在表里」；BLOCKED_1C 现在为空，上传既然存得了、跑得了，
+    // 不给出入口才是 bug——所以改成断言它命中且唯一（少了它这条立刻红）。
     typeAddSearch("上传");
-    await waitFor(() => expect(visibleSelectTexts()).toEqual([]));
+    await waitFor(() => expect(visibleSelectTexts()).toEqual(["上传"]));
     typeAddSearch("断言文本");
     await clickSelectOption("断言文本"); // 唯一命中：assert_text 的 searchText「断言文本 assert_text」
 
@@ -280,7 +282,7 @@ describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
 });
 
 describe("② 行菜单插入：insertRow 接在「在这一行后插入…」子菜单", () => {
-  it("第 2 行的子菜单点「断言文本」→ 插在 u2 之后（u1,u2,u5,u3,u4）、id=u5；钉当前行为：展开态落在锚行 cmdp-1 而非新行 cmdp-2（FINDINGS F1：rc-menu 浮层是 React portal，菜单项 click 顺 React 树回冒到行 onClick，setExpanded(after+1) 被更晚执行的行内 toggle 覆盖）；子菜单同样不含被拦类型", async () => {
+  it("第 2 行的子菜单点「断言文本」→ 插在 u2 之后（u1,u2,u5,u3,u4）、id=u5；钉当前行为：展开态落在锚行 cmdp-1 而非新行 cmdp-2（FINDINGS F1：rc-menu 浮层是 React portal，菜单项 click 顺 React 树回冒到行 onClick，setExpanded(after+1) 被更晚执行的行内 toggle 覆盖）", async () => {
     const rows = uiFixture();
     const onChange = vi.fn();
     renderEditor({ descriptor: uiDescriptor(), initial: rows, onChange });
@@ -295,7 +297,7 @@ describe("② 行菜单插入：insertRow 接在「在这一行后插入…」�
     expect(screen.queryByTestId("cmdp-2-panel")).toBeNull();
   });
 
-  it("子菜单项集合 = descriptor.insertable：「滚动」在、「上传」不在（R101 被拦类型连行内入口也不给）", async () => {
+  it("子菜单项集合 = descriptor.insertable：「滚动」与「上传」都在（G05 起 BLOCKED_1C 为空，行内入口与工具条入口同一张表）", async () => {
     const rows = uiFixture();
     renderEditor({ descriptor: uiDescriptor(), initial: rows });
     await openRowMenu(0);
@@ -303,10 +305,13 @@ describe("② 行菜单插入：insertRow 接在「在这一行后插入…」�
     fireEvent.pointerOver(parent);
     fireEvent.mouseOver(parent);
     fireEvent.mouseEnter(parent);
+    // 原来这条断言的是「上传不在」——那是 R101 拦截期的真相。G05 把执行核补齐后，
+    // 「存得了跑得了却插不进来」反倒成了缺陷，所以改成点名它必须在。
     await waitFor(() => {
-      expect(menuItems().some((el) => (el.textContent ?? "").trim() === "滚动")).toBe(true);
+      const texts = menuItems().map((el) => (el.textContent ?? "").trim());
+      expect(texts).toContain("滚动");
+      expect(texts).toContain("上传");
     }, { timeout: 4000 });
-    expect(menuItems().some((el) => (el.textContent ?? "").trim() === "上传")).toBe(false);
   });
 });
 

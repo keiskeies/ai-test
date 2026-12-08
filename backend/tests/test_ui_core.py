@@ -273,20 +273,36 @@ async def test_sleep_passes_normally(base_url, browser_version) -> None:
     assert by_id(res, "u1")["elapsed_ms"] >= 250
 
 
-# —— ⑨ 未开放 type：error 且文案点名批次（R101 防御纵深） —————————————————
+# —— ⑨ 未开放 type：error 且文案点名批次（R101 防御纵深，G05 后只剩枚举这道） —————
 
 
-async def test_blocked_command_types_error_with_batch(base_url, browser_version) -> None:
+async def test_unknown_command_type_errors_and_g05_types_reach_real_code(
+    base_url, browser_version
+) -> None:
+    """G05 后执行核的防御纵深只剩「枚举里没有的 type」这一条，但它必须还在。
+
+    这条原名 test_blocked_command_types_error_with_batch，钉的是 upload/switch_frame
+    「运行期也拦一道并说清哪个批次开放」。G05 把执行核补齐后那句话成了假话——
+    现在它们真跑，所以改成钉两件更硬的事：
+
+    - upload/switch_frame 落进**真代码**，失败原因是真机制给出的（文件不存在 / 目标不是
+      iframe），不再是「要到 X 批次」。要是哪天有人把执行核摘回拦截桩，这两句立刻对不上。
+    - 枚举外的 type 仍然 error 且说「未知」：保存门之外，执行核自己也不肯猜。
+    """
     from app.modules.execution.ui_core import run_ui
 
     res = await run_ui(
-        [cmd("u1", "upload", element_id="el_account", optional=True),
+        [cmd("u0", "open", input="/ui/login"),
+         cmd("u1", "upload", element_id="el_account", input="no-such-file.txt", optional=True),
          cmd("u2", "switch_frame", element_id="el_account", optional=True),
          cmd("u3", "teleport", optional=True)],  # 连 §7.2 枚举都不在
         elements=ELEMENTS, base_url=base_url)
-    for id_ in ("u1", "u2"):
-        row = by_id(res, id_)
-        assert row["status"] == "error" and "1C" in row["message"], row
+    up = by_id(res, "u1")
+    assert up["status"] == "error" and "上传文件不存在" in up["message"], up
+    assert "执行机" in up["message"], "远程 worker 下路径在哪台机器解析必须说清，否则排查方向就是错的"
+    fr = by_id(res, "u2")
+    # el_account 是 <input>，不是 iframe：真执行核查了 content_frame 才敢说这句
+    assert fr["status"] == "error" and "不是 iframe" in fr["message"], fr
     assert by_id(res, "u3")["status"] == "error" and "未知" in by_id(res, "u3")["message"]
 
 

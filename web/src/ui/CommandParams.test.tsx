@@ -315,7 +315,7 @@ describe("⑤ 定位器互斥做实（后端 both_locators 只是老数据防线
 });
 
 describe("⑥ 控件按 type 精确给（写了执行核也不读的控件就是假控件）", () => {
-  it("screenshot 零控件、save-var 只 get_text/get_attr/js、js 走 TextArea、R101 blocked 项 disabled", async () => {
+  it("screenshot 零控件、save-var 只 get_text/get_attr/js、js 走 TextArea、G05 五连可选不 disabled", async () => {
     renderParams({ ...newCommand("screenshot"), id: "u1" });
     expect(screen.queryByTestId("cmdp-input")).toBeNull(); // 截图没有参数位
     expect(document.body.textContent).toContain("制品"); // 但要说明制品去哪了
@@ -329,16 +329,17 @@ describe("⑥ 控件按 type 精确给（写了执行核也不读的控件就是
     renderParams({ ...newCommand("js"), id: "u4" });
     expect(screen.getByTestId("cmdp-input").tagName).toBe("TEXTAREA"); // 整段表达式，不是单行框
     cleanup();
-    // BLOCKED_1C 5 种：看得见但选不了，且原因写在 label 里（「选得到存不了」是计划红线）
+    // G05：upload/download/switch_frame/switch_window/dialog_accept 全开放，BLOCKED_1C
+    // 为空 → 下拉里这些项可选、不再 disabled。「上传」曾在这里断言 disabled + 「要到 1C+
+    // 批次才开放」，那是 R101 拦截期的真相；执行核补齐后它反倒必须可选。disabled 分支的
+    // 那段文案由 validateCommands 侧的 test_reblocking_names_the_batch（monkeypatch）继续钉住。
     renderParams({ ...newCommand("click"), id: "u5" });
     const sel = screen.getByTestId("cmdp-type");
     const wrap = sel.closest(".ant-select")!;
     fireEvent.mouseDown(wrap.querySelector(".ant-select-selector")!);
     fireEvent.change(wrap.querySelector("input")!, { target: { value: "上传" } });
-    // 注：disabled 项的 label 是 Tooltip 包 span，文本不在 option-content 直子上，
-    // 所以按 span 全文匹配再 closest 回 option 查 disabled 类
-    const opt = await screen.findByText(/上传（要到 1C\+ 批次才开放）/);
-    expect(opt.closest(".ant-select-item-option")!.className).toContain("ant-select-item-option-disabled");
+    const opt = await screen.findByText("上传");
+    expect(opt.closest(".ant-select-item-option")!.className).not.toContain("ant-select-item-option-disabled");
   });
 });
 

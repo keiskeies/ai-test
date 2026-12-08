@@ -1,22 +1,40 @@
-"""UI 执行核（§6.3/§8.1，计划 T7）：Playwright 驱动，纯引擎无 DB，异常归一不抛。
+"""UI 执行核（§6.3/§8.1，计划 T7 + G05/3.3）：Playwright 驱动，纯引擎无 DB，异常归一不抛。
 
 与 1A 的 `core.py:run_api` 同层同风格：关键字参数 + 结构化结果，浏览器/网络一切异常
 吸收成 `ok=False` / 命令行 `error`，绝不抛穿给引擎。驱动器**不认识资产**——元素由调用方
 解析成 `{element_id: {name, locator_type, locator}}` 传进来（R94 分层的实质：资产住在
 `ui_test`，驱动住在 `execution`，独立调试与场景步骤共用这一份代码，不可能跑出两种结论）。
 
+G05（计划 3.3）把 R101 欠的账全部还清：upload/download/switch_frame/switch_window/
+dialog_accept 五种 + drag/rightclick/dialog_dismiss 三种新原语 + if/loop 流程控制。
+执行核覆盖**命令全集**：`ui_test/commands.py` 的 `COMMAND_TYPES` 有几种，这里就实现几种
+（tests/test_ui_core.py 的契约回归把两边集合钉成相等——同源靠测试而不是 import）。
+
 三条铁律，都被 tests/test_ui_core.py 钉着：
 - **契约 4**：模块级零 `app.modules.*` import；`playwright` 在 `run_ui` 体内延迟 import
-  （R95——「后端没装浏览器」绝不能表现为「整个后端起不来」）。
+  （R95——「后端没装浏览器」绝不能表现为「整个后端起不来」）。命令词表/流程控制文法
+  同样是**第二实现**，不许 import 领域模块共享 parser——两份文法由同一批测试期望锁死。
 - **async API only**（R96）：sync API 在 `asyncio.run` 内直接抛异常（前置取证 1 实测），
   而 worker 的真实形态就是 `asyncio.run` 包一层协程。
 - **fail ≠ error**：断言跑成了但结论不成立 = fail（橙）；这一步没能执行完（缺元素、超时、
   浏览器死了）= error（红）。两色在报告页是不同处置动作，串色等于伪造结论。
+
+if/loop 的作用域与失败语义（与 ui_test/commands.py 注释块逐字同源，两实现不许漂）：
+- if：input=条件（先走 ${var} 渲染，再 `==`/`!=` 比较或 truthy）；if_skip=N。成立 → 其后
+  N 条按普通命令执行；不成立 → N 条逐条落 **skip 行**（R102 一条命令一行：不执行也有行，
+  缺行和 skipped 是两回事），执行从分支之后继续。
+- loop：input=轮数 1..100；loop_body=N。其后 N 条为循环体，每轮顺序执行；体内每条命令
+  仍只有一行（step_key=命令 id），状态 = **最后一轮**结果，message 注记「第 r/R 轮」。
+- **循环体内失败 = 中断整个循环**，随后按 fail_fast 停整案（该条 optional=true 只豁免
+  它自己这一条命令，循环照常跑完剩余轮）。答案没有第二种：UI 步骤作用在同一页面状态上，
+  一步失败说明页面已不在预期状态，继续循环只会把同一个错误再报 N 遍——红淹明细。
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -31,19 +49,31 @@ SLEEP_SLICE_MS = 500
 # 目录撑爆——裁掉的不截，但必须在 message 里说出口，静默不截是假绿。
 MAX_SHOTS_PER_CASE = 2
 MAX_DOM_PER_CASE = 1
-# R101：这 5 种各需独立机制（文件选择/下载监听/frame 与窗口句柄/原生弹窗），1C 半做
-# 等于做假。保存期 validate_commands 已拒，这里仍防御——收到就给 error + 点名批次，
-# 绝不 KeyError。刻意本地硬编码而不是 import ui_test.commands：契约 4 禁止 execution
-# 认识领域模块；名单与 BLOCKED_1C 的同源由 T21 契约回归共同钉住。
-_BLOCKED_1C = ("upload/download/switch_frame/switch_window/dialog_accept 命令要到 1C+ "
-               "批次才开放（R101：各需独立机制，半做等于做假）")
-# §7.2 枚举（24）里本驱动器有实现的 19 种；其余走 blocked/unknown 两条 error 路。
+# 下载制品的条数闸：下载字节直接进制品（save_artifact 没有大小闸，前置取证 5），而循环体
+# 里可以放 download——100 轮循环 × 1 下载就是 100 个 blob 进库。条数与 D5 截图同思路：
+# 每案硬上限，裁掉的走 overflow 在 message 里说出口，静默不存是假绿。
+MAX_DOWNLOADS_PER_CASE = 2
+# 单文件下载制品的字节上限：5 MiB——量级取「一屏截图的百倍、一次会话制品的零头」，
+# 超了照常报文件名（save_var 仍存），只是不把内容归档；同样进 overflow 记账。
+MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024
+# 循环轮数上限：与 ui_test/commands.MAX_LOOP_COUNT 同值（契约 4 禁止 import 领域模块，
+# 词表常量本地重述、由 tests/test_ui_core.py 的同源断言钉住）。
+MAX_LOOP_COUNT = 100
+# 执行核支持的命令全集 = ui_test/commands.COMMAND_TYPES 全集（G05 后无缺口）。
+# 故意本地硬编码而不是 import：契约 4 禁止 execution 认识领域模块；两边集合相等由
+# test_ui_core 的词表契约回归共同钉住，与 BLOCKED 名单下线后的 T21 口径一致。
 _SUPPORTED = frozenset({
     "open", "click", "dblclick", "input", "clear", "select", "hover", "key", "scroll",
     "wait_element", "wait_text", "sleep", "assert_text", "assert_element", "assert_title",
     "get_text", "get_attr", "screenshot", "js",
+    "upload", "download", "switch_frame", "switch_window", "dialog_accept", "dialog_dismiss",
+    "drag", "rightclick", "if", "loop",
 })
 _ASSERT_TYPES = frozenset({"assert_text", "assert_element", "assert_title"})
+_CONTROL_TYPES = frozenset({"if", "loop"})
+# 条件表达式：`A == B` / `A != B`，两侧渲染后去引号；无比较符走 truthy。
+_COND_RE = re.compile(r"^(.*?)\s*(==|!=)\s*(.*)$", re.DOTALL)
+_FALSY = ("", "0", "false", "none", "null")
 
 
 @dataclass
@@ -55,7 +85,7 @@ class UiResult:
     commands: list[dict] = field(default_factory=list)   # {id,type,status,message,elapsed_ms,assertions,detail}
     vars: dict[str, str] = field(default_factory=dict)
     error: str | None = None
-    artifacts: list[dict] = field(default_factory=list)  # [{kind:"SCREENSHOT"|"DOM", blob, step_id, reason}]
+    artifacts: list[dict] = field(default_factory=list)  # [{kind:"SCREENSHOT"|"DOM"|"DOWNLOAD", blob, step_id, reason}]
 
 
 def _stringify(value: Any) -> str:
@@ -87,9 +117,14 @@ def _selector(loc: Mapping) -> str:
     raise ValueError("未知定位器类型 " + repr(t) + "，一期支持 id/css/xpath/text/name（R100）")
 
 
-def _resolve(step: Mapping, elements: Mapping) -> tuple[str | None, str]:
-    """命令 → (selector | None, 人话描述)。element_id 与 inline_locator 二选一（§7.2）。"""
-    eid = step.get("element_id")
+def _resolve(step: Mapping, elements: Mapping, src_field: str = "element_id",
+             inline_field: str = "inline_locator") -> tuple[str | None, str]:
+    """命令 → (selector | None, 人话描述)。element_id 与 inline_locator 二选一（§7.2）。
+
+    src_field/inline_field 让 drag 的第二定位器（target_*）复用同一套解析——两处各写
+    一份迟早漂成两种方言（保存期校验的 _locator_problem 同理同源）。
+    """
+    eid = step.get(src_field)
     if eid is not None and str(eid) != "":
         el = elements.get(str(eid))
         if not isinstance(el, Mapping):
@@ -98,9 +133,9 @@ def _resolve(step: Mapping, elements: Mapping) -> tuple[str | None, str]:
         label = str(el.get("name") or eid) + "[" + str(el.get("locator_type")) + ":" \
             + str(el.get("locator")) + "]"
     else:
-        raw = step.get("inline_locator")
+        raw = step.get(inline_field)
         if not isinstance(raw, Mapping):
-            return None, "命令既没有 element_id 也没有 inline_locator，没有定位目标"
+            return None, "命令既没有 " + src_field + " 也没有 " + inline_field + "，没有定位目标"
         loc = raw
         label = str(loc.get("type")) + ":" + str(loc.get("value"))
     try:
@@ -121,6 +156,70 @@ def _render_maybe(text: Any, variables: dict[str, str]) -> tuple[str, str | None
         return render(text, variables), None
     except MissingVar as e:
         return text, str(e)
+
+
+def _unquote(x: str) -> str:
+    x = x.strip()
+    if len(x) >= 2 and x[0] == x[-1] and x[0] in "\"'":
+        return x[1:-1]
+    return x
+
+
+def _eval_condition(raw: str, variables: dict[str, str]) -> tuple[bool | None, str | None]:
+    """if 条件求值：渲染 → `==`/`!=` 比较（能转 float 按数比）→ 否则 truthy。
+
+    返回 (True/False, None) 或 (None, 错误说明)——求值器住在执行核（保存期只查非空，
+    这里不许再造第二份文法之外的规则）。truthy 口径逐字定死：空串/0/false/none/null
+    （忽略大小写与首尾空白）算假，其余算真——「有值即真」不数「0」是假的宽容。
+    """
+    text, err = _render_maybe(raw, variables)
+    if err is not None:
+        return None, err
+    m = _COND_RE.match(text)
+    if m:
+        left, op, right = _unquote(m.group(1)), m.group(2), _unquote(m.group(3))
+        try:
+            eq = float(left) == float(right)
+        except ValueError:
+            eq = left == right
+        return (eq if op == "==" else not eq), None
+    return text.strip().lower() not in _FALSY, None
+
+
+def _is_int(x: Any) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _control_plan(steps: list, i: int, step: Mapping) -> tuple[int | None, str | None]:
+    """控制命令的作用域计划：返回 (N | None, 拒绝原因 | None)。
+
+    与保存期 _validate_control_spans 同一套规则的执行侧镜像（契约 4 不许共享代码）：
+    数值非法 / 区间越界 / 区间内嵌套 / 区间内非 dict —— 一律拒绝原因（error 行，绝不
+    「尽力而为」地猜一个区间跑）。保存期已拦住的畸形到这里属于旁路进入（历史数据、
+    直接调 run_ui），防御不缺席。
+    """
+    t = step.get("type")
+    k = step.get("if_skip") if t == "if" else step.get("loop_body")
+    if not (_is_int(k) and k >= 1):
+        return None, ("if_skip" if t == "if" else "loop_body") + " 必须是正整数（" \
+            + t + " 的作用域长度），实际是 " + repr(k)
+    n: int = k
+    if t == "loop":
+        rounds = step.get("input")
+        if isinstance(rounds, bool) or not (_is_int(rounds) and 1 <= rounds <= MAX_LOOP_COUNT):
+            return None, "loop 的轮数必须是 1-" + str(MAX_LOOP_COUNT) + " 的整数，实际是 " \
+                + repr(rounds)
+    if i + n >= len(steps):
+        return None, t + " 的作用域越过用例末尾（罩住第 " + str(i + 1) + " 到 " + str(i + n) \
+            + " 条，但全用例只有 " + str(len(steps)) + " 条命令）"
+    for j in range(i + 1, i + 1 + n):
+        target = steps[j]
+        if not isinstance(target, Mapping):
+            return None, t + " 作用域内的第 " + str(j) + " 条不是 JSON 对象"
+        if target.get("type") in _CONTROL_TYPES:
+            return None, "第 " + str(j) + " 条是 " + str(target.get("type")) + "，落在本条 " \
+                + t + " 的作用域内：一期流程控制不嵌套（嵌套轮数在一条命令一行的记账模型里无法如实落账）"
+    return n, None
 
 
 def _row(a_type: str, passed: bool, expected: Any, actual: Any,
@@ -153,12 +252,89 @@ class _DeadlineHit(Exception):
     """sleep 切片撞到 max_runtime_ms：主循环据此记 error + 后续 skip + 整案 运行超时。"""
 
 
+class _Browser:
+    """会话状态容器（G05）：当前窗口 / 当前 frame / 原生弹窗队列 / 下载配额 / 全部窗口。
+
+    执行核原先把 `page` 一路透传——那等于假设「永远只有一个窗口、没有 frame、弹窗会
+    把页面冻死」。switch_window/switch_frame/dialog_*/download 四个机制都要求把这些
+    状态集中到一个对象上，否则「当前 page」的读写会散落在十几处参数里必漏。
+
+    - **弹窗不自动 accept/dismiss**：原生弹窗会冻结该 page 的 JS 引擎，「页面弹了东西
+      用例就红」是诚实现象（错误文案教用户加 dialog_accept）。唯一的例外：同一个 page
+      积压第二个弹窗时，第一个被自动 dismiss——不这么做页面永远僵死，后面的 dialog_accept
+      连执行机会都没有，诚实反而无从谈起。积压账记进 overflow 在 message 说出口。
+    - frame 作用域按 **page 身份**记：切窗口后各自回主文档（frame 句柄跨窗口无意义，
+      假装继承是假绿）。
+    """
+
+    def __init__(self, context: Any, page: Any, overflow: list[str],
+                 timeout_ms: int) -> None:
+        self.context = context
+        self.default_page = page
+        self.page = page
+        self.overflow = overflow
+        self.timeout_ms = timeout_ms
+        self.frames: dict[int, Any] = {}
+        self.pending_dialogs: dict[int, Any] = {}
+        self.auto_dismissed = 0
+        self.download_count = 0
+        context.on("page", self._on_page)
+        self._instrument(page)
+
+    def _on_page(self, page: Any) -> None:
+        # 新窗口（window.open / target=_blank 点击产生）：超时口径与弹窗监听必须与
+        # 初始页一致，否则「切过去的第一条命令」吃浏览器默认 30s，超时文案会指着错误方向。
+        self._instrument(page)
+
+    def _instrument(self, page: Any) -> None:
+        page.set_default_timeout(self.timeout_ms)
+        page.on("dialog", lambda d: self._on_dialog(page, d))
+
+    def _on_dialog(self, page: Any, dialog: Any) -> None:
+        key = id(page)
+        old = self.pending_dialogs.get(key)
+        if old is not None:
+            self.auto_dismissed += 1
+            self.overflow.append("同页积压的第 " + str(self.auto_dismissed)
+                                 + " 个原生弹窗被自动关闭（前一个未被 dialog 命令处理，"
+                                 "页面已冻结，不关掉后面一步都跑不动）")
+            asyncio.ensure_future(old.dismiss())
+        self.pending_dialogs[key] = dialog
+
+    def scope(self) -> Any:
+        """元素动作的作用域：当前 frame（若有）否则当前 page。
+
+        Page 与 Frame 的 actionability 方法族（locator/click/fill/select_option/
+        set_input_files/inner_text/query_selector…）签名一致，动作代码对两者同写。
+        keyboard/mouse/evaluate/screenshot/goto 是 page 级，永远走 self.page。
+        """
+        return self.frames.get(id(self.page)) or self.page
+
+    def set_frame(self, frame: Any | None) -> None:
+        self.frames[id(self.page)] = frame
+
+    @property
+    def frame(self) -> Any | None:
+        return self.frames.get(id(self.page))
+
+    def pop_dialog(self) -> Any | None:
+        return self.pending_dialogs.pop(id(self.page), None)
+
+    def pages(self) -> list[Any]:
+        return list(self.context.pages)
+
+    def switch_page(self, page: Any) -> None:
+        # 切窗口 = 换「当前 page」。旧 page 的 frame/弹窗记录保留（切回来仍是它的现场）；
+        # 新 page 的超时与弹窗监听在 _instrument 已挂（context.on("page")），这里不重复。
+        self.page = page
+
+
 async def run_ui(commands: list[dict], *, elements: dict[str, dict],
                  variables: dict[str, str] | None = None, base_url: str | None = None,
                  headless: bool = True, browser_channel: str = "",
                  timeout_ms: int = 10_000, max_runtime_ms: int | None = None,
                  should_cancel: Callable[[], Awaitable[bool]] | None = None) -> UiResult:
-    """跑一条 UI 用例（§7.2 扁平命令列表）。一切失败归一进行结果，不抛穿（同 run_api）。
+    """跑一条 UI 用例（§7.2 扁平命令列表 + G05 流程控制）。一切失败归一进行结果，不抛穿（同 run_api）。
 
     elements 由调用方解析好传入（驱动器不懂数据库，R94）；should_cancel 是异步探测，
     在每条命令前与 sleep 的每个 500ms 切片后被查询。
@@ -176,7 +352,7 @@ async def run_ui(commands: list[dict], *, elements: dict[str, dict],
         # 仍当它可能是 None 而报「None not callable」。语义一字不差。
         return False if should_cancel is None else await should_cancel()
 
-    async def capture(page: Any, step_id: str, reason: str, need: str) -> None:
+    async def capture(need: str, step_id: str, reason: str) -> None:
         """截图/DOM 采集，带 D5 配额；裁掉的记账，绝不静默不截。"""
         if budget[need] <= 0:
             overflow.append(step_id + ": " + reason + "因每案制品配额（"
@@ -186,17 +362,18 @@ async def run_ui(commands: list[dict], *, elements: dict[str, dict],
         budget[need] -= 1
         try:
             if need == "shot":
-                blob = await page.screenshot(full_page=True)
+                blob = await b.page.screenshot(full_page=True)
                 result.artifacts.append({"kind": "SCREENSHOT", "blob": blob,
                                          "step_id": step_id, "reason": reason})
             else:
-                html = await page.content()
+                html = await b.page.content()
                 result.artifacts.append({"kind": "DOM", "blob": html.encode("utf-8"),
                                          "step_id": step_id, "reason": reason})
         except Exception as e:  # noqa: BLE001 采集失败要说出口，不能让报告假装截过了
             overflow.append(step_id + ": " + reason + "采集失败 " + type(e).__name__
                             + ": " + _short(str(e), 120))
 
+    b: _Browser | None = None
     try:
         async with async_playwright() as pw:
             launch_kw: dict[str, Any] = {"headless": headless}
@@ -212,10 +389,13 @@ async def run_ui(commands: list[dict], *, elements: dict[str, dict],
                     result.commands.append(_row_cmd(c, "skip", "浏览器未启动，未执行", 0))
                 return result
             try:
-                context = await browser.new_context()
+                # accept_downloads=True：Chromium 的下载行为默认允许，但 Playwright 的
+                # context 若关闭该开关，expect_download 永远等不到——download 命令会全红。
+                # 开着它没有任何额外代价（不触发下载就什么都不发生）。
+                context = await browser.new_context(accept_downloads=True)
                 page = await context.new_page()
-                page.set_default_timeout(timeout_ms)
-                await _run_commands(page, commands or [], elements, vars_, result,
+                b = _Browser(context, page, overflow, timeout_ms)
+                await _run_commands(b, commands or [], elements, vars_, result,
                                     base_url, timeout_ms, deadline, cancelled, capture)
             finally:
                 try:
@@ -241,50 +421,96 @@ def _row_cmd(step: Any, status: str, message: str | None, elapsed_ms: int) -> di
             "message": message, "elapsed_ms": elapsed_ms, "assertions": [], "detail": {}}
 
 
-async def _run_commands(page: Any, commands: list, elements: Mapping, vars_: dict[str, str],
+class _Stopped:
+    """主循环的中止状态：None | "timeout" | "cancel" | "fail_fast"。用对象包一层是因为
+    嵌套控制流里多个函数都要读写它，非局部赋值（nonlocal）串三层函数不如一个容器清楚。"""
+
+    def __init__(self) -> None:
+        self.reason: str | None = None
+
+    def skip_message(self) -> str:
+        return ("运行超时（max_runtime_ms），未执行" if self.reason == "timeout"
+                else "运行已中止（取消或前序失败），未执行")
+
+
+async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: dict[str, str],
                         result: UiResult, base_url: str | None, default_ms: int,
                         deadline: float | None, cancelled, capture) -> None:
-    """主循环：逐命令执行，红即停（fail_fast），停后剩余补 skip；D5 制品在这里记账。"""
+    """主循环：逐命令执行，红即停（fail_fast），停后剩余补 skip；D5 制品在这里记账。
+
+    G05 起这是**下标遍历**而不是 for-each：if/loop 要整段消费/跳过其后的 N 条命令。
+    R102 的「一条命令一行」不变量在这里靠三条纪律维持：①每条被消费的命令（含被 if
+    跳过的、被 loop 折叠的）都必须产出行；②中止后的剩余（含控制流区间内的）逐条补
+    skip 行；③loop 体内命令只留最后一轮的行（轮次注记在 message）。
+    """
     result.ok = True  # 走到这里 = 浏览器起得来、页面建得起（「跑起来了」的最小事实）
-    stopped_reason: str | None = None   # None | "timeout" | "cancel" | "fail_fast"
+    stopped = _Stopped()
     has_failure = False
-    for step in commands:
+    total = len(commands)
+    i = 0
+
+    def fail_stop(step: Mapping) -> None:
+        nonlocal has_failure
+        has_failure = True
+        if not step.get("optional"):
+            stopped.reason = "fail_fast"
+
+    async def finalize_failure(row: dict, step: Mapping) -> None:
+        # 失败自动制品（§6.3 + D5）：当场 1 图 + 1 DOM，配额内
+        await capture("shot", row["id"], "命令失败自动截图")
+        await capture("dom", row["id"], "命令失败自动 DOM 快照")
+        fail_stop(step)
+
+    while i < total:
+        step = commands[i]
         row = _row_cmd(step, "pass", None, 0)
-        t0 = time.perf_counter()
+        if stopped.reason is not None:
+            row.update(status="skip", message=stopped.skip_message(), elapsed_ms=0)
+            result.commands.append(row)
+            i += 1
+            continue
         if not isinstance(step, Mapping):
             row.update(status="error", message="命令必须是 JSON 对象（§7.2），实际是 "
-                       + type(step).__name__)
-            row["elapsed_ms"] = 0
+                       + type(step).__name__, elapsed_ms=0)
             result.commands.append(row)
             has_failure = True
-            stopped_reason = "fail_fast"
-            continue
-        if stopped_reason is not None:
-            reason = ("运行超时（max_runtime_ms），未执行" if stopped_reason == "timeout"
-                      else "运行已中止（取消或前序失败），未执行")
-            row.update(status="skip", message=reason, elapsed_ms=0)
-            result.commands.append(row)
+            stopped.reason = "fail_fast"
+            i += 1
             continue
         if deadline is not None and time.perf_counter() >= deadline:
-            stopped_reason = "timeout"
+            stopped.reason = "timeout"
             result.error = "运行超时：已达 max_runtime_ms 上限，剩余命令已跳过"
-            row.update(status="skip", message="运行超时（max_runtime_ms），未执行", elapsed_ms=0)
+            row.update(status="skip", message=stopped.skip_message(), elapsed_ms=0)
             result.commands.append(row)
+            i += 1
             continue
         if await cancelled():
-            stopped_reason = "cancel"
+            stopped.reason = "cancel"
             row.update(status="cancelled", message="运行已取消，本步未执行", elapsed_ms=0)
             result.commands.append(row)
+            i += 1
             continue
+
+        t = step.get("type")
+        if t in _CONTROL_TYPES:
+            consumed = await _run_control(b, commands, i, elements, vars_, result,
+                                          base_url, default_ms, deadline, cancelled,
+                                          capture, stopped)
+            has_failure = has_failure or consumed["has_failure"]
+            i += consumed["advance"]
+            continue
+
+        t0 = time.perf_counter()
         try:
-            message = await _exec_one(page, step, elements, vars_, result, base_url,
+            message = await _exec_one(b, step, elements, vars_, result, base_url,
                                       default_ms, deadline, cancelled, capture, row)
             row["message"] = message
         except _Cancelled:
             row.update(status="cancelled", message="等待被取消",
                        elapsed_ms=int((time.perf_counter() - t0) * 1000))
             result.commands.append(row)
-            stopped_reason = "cancel"
+            stopped.reason = "cancel"
+            i += 1
             continue
         except _DeadlineHit:
             row.update(status="error",
@@ -293,7 +519,8 @@ async def _run_commands(page: Any, commands: list, elements: Mapping, vars_: dic
             result.commands.append(row)
             result.error = "运行超时：已达 max_runtime_ms 上限，剩余命令已跳过"
             has_failure = True
-            stopped_reason = "timeout"
+            stopped.reason = "timeout"
+            i += 1
             continue
         except Exception as e:  # noqa: BLE001 单命令一切意外 = error 行（红），不抛穿
             row.update(status="error", message=type(e).__name__ + ": " + _short(str(e), 180),
@@ -301,33 +528,190 @@ async def _run_commands(page: Any, commands: list, elements: Mapping, vars_: dic
         row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
         result.commands.append(row)
         if row["status"] in ("fail", "error"):
-            has_failure = True
-            # 失败自动制品（§6.3 + D5）：当场 1 图 + 1 DOM，配额内
-            await capture(page, row["id"], "命令失败自动截图", "shot")
-            await capture(page, row["id"], "命令失败自动 DOM 快照", "dom")
-            if not step.get("optional"):
-                stopped_reason = "fail_fast"
+            await finalize_failure(row, step)
+        i += 1
 
     # D5 终态截图：无论绿红都留一张现场（配额未尽时；裁掉的已记进 overflow 说出口）
     last_id = result.commands[-1]["id"] if result.commands else "?"
-    await capture(page, last_id, "整案终态截图", "shot")
+    await capture("shot", last_id, "整案终态截图")
     result.passed = (not has_failure and result.error is None
                      and all(c["status"] in ("pass", "skip") for c in result.commands))
 
 
-async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str, str],
+async def _exec_tracked(b: _Browser, step: Mapping, elements: Mapping, vars_: dict[str, str],
+                        result: UiResult, base_url: str | None, default_ms: int,
+                        deadline: float | None, cancelled, capture, row: dict) -> None:
+    """把一条普通命令跑进给定 row（状态/消息/计时/异常归一全在这里，主循环与循环体共用）。
+
+    抛 _Cancelled/_DeadlineHit 让调用方决定是「中断循环」还是「中断整案」；其余异常
+    就地折成 error 行——这是「失败语义」与「记账形状」的分界点，两处调用必须同行为。
+    """
+    t0 = time.perf_counter()
+    try:
+        message = await _exec_one(b, step, elements, vars_, result, base_url,
+                                  default_ms, deadline, cancelled, capture, row)
+        row["message"] = message
+    except _Cancelled:
+        row.update(status="cancelled", message="等待被取消",
+                   elapsed_ms=int((time.perf_counter() - t0) * 1000))
+        raise
+    except _DeadlineHit:
+        row.update(status="error", message="运行超时：已达 max_runtime_ms 上限，本步被中止",
+                   elapsed_ms=int((time.perf_counter() - t0) * 1000))
+        raise
+    except Exception as e:  # noqa: BLE001 同主循环：意外 = error 行，不抛穿
+        row.update(status="error", message=type(e).__name__ + ": " + _short(str(e), 180))
+    row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+
+
+async def _run_control(b: _Browser, commands: list, i: int, elements: Mapping,
+                       vars_: dict[str, str], result: UiResult, base_url: str | None,
+                       default_ms: int, deadline: float | None, cancelled, capture,
+                       stopped: _Stopped) -> dict:
+    """执行 i 位的 if/loop。返回 {"advance": 消费条数(含自身), "has_failure": bool}。
+
+    行形状（R102，见 docstring）：控制命令本身一行；体内命令各一行——if 假分支补 skip，
+    loop 折叠成「最后一轮」的行。中止（取消/超时/fail_fast）落在体内时，本控制区间内
+    未产行的命令由这里补齐 skip 行，区间外的交给主循环兜底。
+    """
+    step = commands[i]
+    t = step.get("type")
+    row = _row_cmd(step, "pass", None, 0)
+    t0 = time.perf_counter()
+    plan_n, why = _control_plan(commands, i, step)
+    if why is not None:
+        row.update(status="error", message=why, elapsed_ms=0)
+        result.commands.append(row)
+        # 拒绝执行时不猜作用域（advance 只算自身）：区间内的命令交回主循环逐条**按普通
+        # 命令执行**——「控制命令没跑成」不等于「区间里的命令凭空消失」（缺行 ≠ skipped），
+        # 而把它们一律补成 skip 又要求我们知道区间边界，恰恰是这次校验失败说不清的东西。
+        return {"advance": 1, "has_failure": True}
+
+    n = plan_n or 0
+    body = list(commands[i + 1:i + 1 + n])
+    has_failure = False
+
+    if t == "if":
+        cond, err = _eval_condition(str(step.get("input", "")), vars_)
+        if err is not None:
+            row.update(status="error", message="条件求值失败：" + err, elapsed_ms=0)
+            result.commands.append(row)
+            for j in body:
+                result.commands.append(_row_cmd(j, "skip", "if 条件求值失败，未执行", 0))
+            return {"advance": 1 + n, "has_failure": True}
+        result.commands.append(row)
+        if cond:
+            row["message"] = "条件 " + repr(_short(str(step.get("input", "")), 60)) \
+                + " 成立，其后 " + str(n) + " 条按普通命令执行"
+            # 分支执行交回主循环：body 逐条走普通路径（各自的取消/超时/失败语义不另设规则）。
+            return {"advance": 1, "has_failure": False}
+        row["message"] = "条件 " + repr(_short(str(step.get("input", "")), 60)) \
+            + " 不成立，跳过其后 " + str(n) + " 条"
+        for j in body:
+            result.commands.append(_row_cmd(j, "skip",
+                                            "if 条件不成立，本条被跳过（未执行 ≠ 缺行，R102）", 0))
+        return {"advance": 1 + n, "has_failure": False}
+
+    # —— loop ——
+    rounds = int(str(step.get("input")))
+    rows: dict[str, dict] = {}       # 体内命令 id → 行（每轮覆盖 = 「最后一轮结果」口径）
+    order: list[str] = []
+    interrupted: str | None = None   # None | "fail" | "error" | "cancel" | "timeout"
+    done_rounds = 0
+    hard: Mapping | None = None
+    for r in range(1, rounds + 1):
+        if stopped.reason is not None or (deadline is not None and time.perf_counter() >= deadline):
+            interrupted = "timeout" if (deadline is not None and time.perf_counter() >= deadline) \
+                else ("cancel" if stopped.reason == "cancel" else "fail")
+            break
+        if await cancelled():
+            interrupted = "cancel"
+            break
+        broke_round = False
+        for j in body:
+            bid = str(j.get("id"))
+            brow = rows.get(bid)
+            if brow is None:
+                brow = _row_cmd(j, "pass", None, 0)
+                rows[bid] = brow
+                order.append(bid)
+            try:
+                await _exec_tracked(b, j, elements, vars_, result, base_url,
+                                    default_ms, deadline, cancelled, capture, brow)
+                brow["message"] = "第 " + str(r) + "/" + str(rounds) + " 轮：" \
+                    + str(brow.get("message") or "")
+            except _Cancelled:
+                interrupted = "cancel"
+                broke_round = True
+                break
+            except _DeadlineHit:
+                interrupted = "timeout"
+                broke_round = True
+                break
+            if brow["status"] in ("fail", "error"):
+                await capture("shot", bid, "命令失败自动截图")
+                await capture("dom", bid, "命令失败自动 DOM 快照")
+                if not j.get("optional"):
+                    # 确定语义：体内非 optional 失败 = 中断整个循环（optional 只豁免这一条，
+                    # 记账行已带 fail/error，循环照常跑完剩余轮）。
+                    interrupted = brow["status"]
+                    hard = j
+                    broke_round = True
+                    break
+        done_rounds = r
+        if broke_round:
+            break
+    # 体内没跑过任何轮的命令（第一轮就中断时后面的体命令）也要有行：skip。
+    for j in body:
+        if str(j.get("id")) not in rows:
+            brow = _row_cmd(j, "skip", "循环在第 " + str(done_rounds or 1) + "/"
+                            + str(rounds) + " 轮前中止，未执行", 0)
+            rows[str(j.get("id"))] = brow
+            order.append(str(j.get("id")))
+    for bid in order:
+        result.commands.append(rows[bid])
+    result.commands.append(row)
+
+    if interrupted is None:
+        row["message"] = "循环 " + str(rounds) + " 轮 × " + str(n) + " 条，全部完成"
+    elif interrupted == "cancel":
+        row["message"] = "第 " + str(done_rounds) + "/" + str(rounds) + " 轮被取消，循环中断"
+        stopped.reason = "cancel"
+    elif interrupted == "timeout":
+        row["message"] = "第 " + str(done_rounds) + "/" + str(rounds) + " 轮撞上运行时限，循环中断"
+        row["status"] = "error"
+        result.error = "运行超时：已达 max_runtime_ms 上限，剩余命令已跳过"
+        stopped.reason = "timeout"
+        has_failure = True
+    else:  # fail / error：确定语义 = 中断整个循环 + fail_fast 停整案
+        row["status"] = interrupted
+        row["message"] = "第 " + str(done_rounds) + "/" + str(rounds) + " 轮体内命令失败，" \
+            "中断整个循环（确定语义：UI 步骤作用在同一页面状态上，一步失败后继续只会把同一" \
+            "错误再报 N 遍；该条 optional=true 可豁免自身）"
+        if hard is not None and not hard.get("optional"):
+            stopped.reason = "fail_fast"
+        has_failure = True
+    row["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
+    return {"advance": 1 + n, "has_failure": has_failure}
+
+
+async def _exec_one(b: _Browser, step: Mapping, elements: Mapping, vars_: dict[str, str],
                     result: UiResult, base_url: str | None, default_ms: int,
                     deadline: float | None, cancelled, capture, row: dict) -> str:
     """执行一条命令，返回 message。判定不成立 → row.status=fail 后正常返回；
-    这一步跑不动 → 抛异常/置 error（fail/error 之分就钉在这一个函数里）。"""
+    这一步跑不动 → 抛异常/置 error（fail/error 之分就钉在这一个函数里）。
+
+    元素动作走 b.scope()（当前 frame 或当前 page）；键盘/鼠标/JS/截图/导航是 page 级。
+    """
     t = step.get("type")
     tm = _cmd_timeout(step, default_ms)
+    page = b.page
+    scope = b.scope()
 
     if t not in _SUPPORTED:
         row["status"] = "error"
-        if t in ("upload", "download", "switch_frame", "switch_window", "dialog_accept"):
-            return _BLOCKED_1C + "；保存期已拒（T4），执行核仍防御性拒绝，不静默跳过"
-        return "未知命令类型 " + repr(t) + "（§7.2 全集 24 种，本核实现 19 种）"
+        return "未知命令类型 " + repr(t) + "（§7.2 + G05 全集 " + str(len(_SUPPORTED)) \
+            + " 种，执行核全部有实现；词表漂移由 test_ui_core 契约回归钉住）"
 
     text, err = _render_maybe(step.get("input"), vars_)
     if err is not None:
@@ -339,7 +723,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
         await page.goto(url, timeout=tm)
         return "打开 " + url
 
-    if t in ("click", "dblclick", "hover", "input", "clear", "select"):
+    if t in ("click", "dblclick", "rightclick", "hover", "input", "clear", "select"):
         sel, label = _resolve(step, elements)
         if sel is None:
             row["status"] = "error"
@@ -347,20 +731,39 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
         action = {"input": "fill", "clear": "clear_fill", "select": "select_option"}.get(t, t)
         try:
             if action == "fill":
-                await page.fill(sel, text, timeout=tm)
+                await scope.fill(sel, text, timeout=tm)
             elif action == "clear_fill":
-                await page.fill(sel, "", timeout=tm)
+                await scope.fill(sel, "", timeout=tm)
             elif action == "select_option":
-                await page.select_option(sel, text, timeout=tm)
+                await scope.select_option(sel, text, timeout=tm)
             elif action == "dblclick":
-                await page.dblclick(sel, timeout=tm)
+                await scope.dblclick(sel, timeout=tm)
+            elif action == "rightclick":
+                await scope.click(sel, button="right", timeout=tm)
             elif action == "hover":
-                await page.hover(sel, timeout=tm)
+                await scope.hover(sel, timeout=tm)
             else:
-                await page.click(sel, timeout=tm)
+                await scope.click(sel, timeout=tm)
         except Exception as e:  # noqa: BLE001 定位/动作失败 = error（红），说人话
             raise _locator_error(e, label, tm) from e
         return t + " " + label + (" ← " + _short(text, 60) if t == "input" else "")
+
+    if t == "drag":
+        # HTML5 draggable 在 Playwright 不响应合成事件（前置取证），drag_to 走真实鼠标
+        # 按下-移动-抬起序列，对 HTML5 DnD 与自绘拖拽都成立；失败诚实报红。
+        sel, label = _resolve(step, elements)
+        if sel is None:
+            row["status"] = "error"
+            return "拖拽源：" + label
+        tsel, tlabel = _resolve(step, elements, "target_element_id", "target_locator")
+        if tsel is None:
+            row["status"] = "error"
+            return "拖拽目标：" + tlabel
+        try:
+            await scope.locator(sel).drag_to(scope.locator(tsel), timeout=tm)
+        except Exception as e:  # noqa: BLE001
+            raise _locator_error(e, label + " → " + tlabel, tm) from e
+        return "拖拽 " + label + " → " + tlabel
 
     if t == "key":
         try:
@@ -377,7 +780,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
                 row["status"] = "error"
                 return label
             try:
-                await page.locator(sel).scroll_into_view_if_needed(timeout=tm)
+                await scope.locator(sel).scroll_into_view_if_needed(timeout=tm)
             except Exception as e:  # noqa: BLE001
                 raise _locator_error(e, label, tm) from e
             return "滚动到 " + label
@@ -395,7 +798,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
             row["status"] = "error"
             return label
         try:
-            await page.wait_for_selector(sel, state="visible", timeout=tm)
+            await scope.wait_for_selector(sel, state="visible", timeout=tm)
         except Exception as e:  # noqa: BLE001 等不到 = 没跑成 = error（红）
             raise _locator_error(e, label, tm) from e
         return "等到 " + label
@@ -412,7 +815,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
             # 这一组合在超时前永远等不到，报的却是「含文本找不到」，指向了错误的方向
             # （KBook 接入时 3 条用例全红在这一句上）。用 locator().filter(has_text=)
             # 表达同一个语义，5 种定位器都成立。
-            await page.locator(sel).filter(has_text=text).first.wait_for(state="visible", timeout=tm)
+            await scope.locator(sel).filter(has_text=text).first.wait_for(state="visible", timeout=tm)
         except Exception as e:  # noqa: BLE001
             raise _locator_error(e, label + " 含文本 " + _short(text, 40), tm) from e
         return "等到 " + label + " 含文本 " + repr(text)
@@ -438,7 +841,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
         return "等待 " + str(ms) + "ms"
 
     if t in _ASSERT_TYPES:
-        return await _assert(page, step, elements, t, text, tm, row)
+        return await _assert(b, step, elements, t, text, tm, row)
 
     if t in ("get_text", "get_attr"):
         sel, label = _resolve(step, elements)
@@ -447,9 +850,9 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
             return label
         try:
             if t == "get_text":
-                value: Any = await page.inner_text(sel, timeout=tm)
+                value: Any = await scope.inner_text(sel, timeout=tm)
             else:
-                value = await page.get_attribute(sel, text, timeout=tm)
+                value = await scope.get_attribute(sel, text, timeout=tm)
         except Exception as e:  # noqa: BLE001
             raise _locator_error(e, label, tm) from e
         sv = step.get("save_var")
@@ -459,7 +862,7 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
 
     if t == "screenshot":
         # 显式截图同样吃 D5 配额——命令级截图不能把失败截图的配额吃光（裁掉会记账说出口）
-        await capture(page, row["id"], "screenshot 命令", "shot")
+        await capture("shot", row["id"], "screenshot 命令")
         return "已截图"
 
     if t == "js":
@@ -473,6 +876,134 @@ async def _exec_one(page: Any, step: Mapping, elements: Mapping, vars_: dict[str
             vars_[sv] = _stringify(value)
         return "JS 结果 " + _short(_stringify(value), 120)
 
+    if t == "upload":
+        sel, label = _resolve(step, elements)
+        if sel is None:
+            row["status"] = "error"
+            return label
+        path = os.path.abspath(str(text))
+        if not os.path.isfile(path):
+            row["status"] = "error"
+            return ("上传文件不存在：" + path + "（该路径在**执行机**文件系统上解析，"
+                    "不在用例来源机器上——远程 worker 模式下先确认文件已随任务分发）")
+        try:
+            await scope.set_input_files(sel, path, timeout=tm)
+        except Exception as e:  # noqa: BLE001
+            raise _locator_error(e, label, tm) from e
+        return "上传 " + os.path.basename(path) + " → " + label
+
+    if t == "download":
+        sel, label = _resolve(step, elements)
+        if sel is None:
+            row["status"] = "error"
+            return label
+        if b.download_count >= MAX_DOWNLOADS_PER_CASE:
+            row["status"] = "error"
+            return ("超过每案下载制品上限（" + str(MAX_DOWNLOADS_PER_CASE) + " 个/案，防循环体"
+                    "把制品库灌满）；后续下载改存 URL 或拆用例——静默丢文件是假绿，这里直接红")
+        b.download_count += 1
+        try:
+            async with page.expect_download(timeout=tm) as info:
+                await scope.click(sel, timeout=tm)
+            dl = await info.value
+            name = dl.suggested_filename
+            sv = step.get("save_var")
+            if isinstance(sv, str) and sv:
+                vars_[sv] = name
+            blob: bytes | None = None
+            note = ""
+            try:
+                p = await dl.path()
+                if p is not None and os.path.getsize(p) <= MAX_DOWNLOAD_BYTES:
+                    with open(p, "rb") as f:
+                        blob = f.read()
+                else:
+                    note = "（超 " + str(MAX_DOWNLOAD_BYTES // (1024 * 1024)) + "MiB，文件名已存变量，内容未归档）"
+            except Exception as e:  # noqa: BLE001 取字节失败不吞掉「下载发生了」这个事实
+                note = "（制品归档失败 " + type(e).__name__ + ": " + _short(str(e), 100) + "）"
+            if blob is not None:
+                result.artifacts.append({"kind": "DOWNLOAD", "blob": blob,
+                                         "step_id": row["id"], "reason": "下载文件 " + name})
+            return "下载 " + label + " → " + name + note
+        except Exception as e:  # noqa: BLE001 点了没下载/超时 = 没跑成 = error
+            raise _locator_error(e, label + "（点击后 " + str(max(1, round(tm / 1000)))
+                                 + "s 内没有发生下载）", tm) from e
+
+    if t == "switch_frame":
+        if isinstance(step.get("input"), str) and str(step.get("input")).strip().lower() == "top":
+            had = b.frame is not None
+            b.set_frame(None)
+            return "回主文档" + ("" if had else "（本来就在主文档，幂等）")
+        sel, label = _resolve(step, elements)
+        if sel is None:
+            row["status"] = "error"
+            return label
+        try:
+            el = await scope.query_selector(sel)
+        except Exception as e:  # noqa: BLE001
+            raise _locator_error(e, label, tm) from e
+        if el is None:
+            row["status"] = "error"
+            return "定位器 " + label + " 没找到，切不进 frame（超时 " \
+                + str(max(1, round(tm / 1000))) + "s 内没有可用句柄）"
+        frame = await el.content_frame()
+        if frame is None:
+            row["status"] = "error"
+            return "元素 " + label + " 不是 iframe（content_frame 为空）——切 frame 只对 " \
+                "iframe 元素有效，普通容器请用普通定位器"
+        b.set_frame(frame)
+        return "切入 frame " + label + "（此后元素动作都作用在 frame 内，switch_frame input=top 回主文档）"
+
+    if t == "switch_window":
+        pages = b.pages()
+        raw = step.get("input")
+        if raw is None or (isinstance(raw, str) and raw.strip() == ""):
+            idx = -1
+        elif raw == "last":
+            idx = -1
+        else:
+            try:
+                idx = int(str(raw))
+            except ValueError:
+                row["status"] = "error"
+                return "switch_window 的 input 是窗口序号（0 起）或 last，收到 " + repr(raw)
+            if idx < 0 or idx >= len(pages):
+                row["status"] = "error"
+                return "窗口序号 " + str(idx) + " 越界：当前只有 " + str(len(pages)) \
+                    + " 个窗口（0 起；留空/last = 最后打开的窗口）"
+        target = pages[idx]
+        if target is b.page:
+            return "切到窗口 " + str(idx) + "（当前就在这个窗口，幂等）"
+        b.switch_page(target)
+        try:
+            url = _short(target.url or "", 60)
+        except Exception:  # noqa: BLE001 url 读取失败不该改写「窗口已切过去」的事实
+            url = "?"
+        return "切到窗口 " + str(idx) + "（" + url + "，共 " + str(len(pages)) + " 个）"
+
+    if t in ("dialog_accept", "dialog_dismiss"):
+        d = b.pop_dialog()
+        if d is None:
+            row["status"] = "error"
+            return ("当前页面没有待处理的原生弹窗（alert/confirm/prompt）。dialog 命令只处理"
+                    "**还没被处理**的弹窗：它必须紧跟在触发弹窗的动作之后")
+        verb = "accept" if t == "dialog_accept" else "dismiss"
+        try:
+            if verb == "accept":
+                await d.accept()
+            else:
+                await d.dismiss()
+        except Exception as e:  # noqa: BLE001 弹窗已被浏览器侧收掉等
+            row["status"] = "error"
+            return "处理弹窗失败 " + type(e).__name__ + ": " + _short(str(e), 150)
+        return verb + " 弹窗 " + str(d.type) + "（" + _short(str(d.message), 60) + "）"
+
+    if t == "if" or t == "loop":
+        # 不可达：主循环对 if/loop 走 _run_control，永远不会把控制命令派发到 _exec_one。
+        # 留这一行而不是 assert：执行核吸收一切异常不抛穿的口径下，静默错比响亮错更难查。
+        row["status"] = "error"
+        return "控制命令 " + repr(t) + " 不应进入单命令执行器（主循环缺陷，请报缺陷）"
+
     row["status"] = "error"
     return "命令类型未实现（不应到达）: " + repr(t)
 
@@ -482,15 +1013,18 @@ def _cmd_timeout(step: Mapping, default_ms: int) -> int:
     return tm if isinstance(tm, int) and not isinstance(tm, bool) and tm > 0 else default_ms
 
 
-async def _assert(page: Any, step: Mapping, elements: Mapping, t: str, text: str,
+async def _assert(b: _Browser, step: Mapping, elements: Mapping, t: str, text: str,
                   tm: int, row: dict) -> str:
     """三种断言。判定不成立 → fail（橙）；连判定对象都没有 → error（红，走异常/置位）。
 
     assert_element 的语义就是「在不在」——等不到是**判定结论**（fail），不是没跑成；
     assert_text 找不到元素则连文本都没得读，属于没跑成（error），两色不混。
+    断言作用在 b.scope()（当前 frame）——「切进 frame 断言 frame 里的文本」是 G05
+    switch_frame 的原生组合，断言不许假装只认主文档。
     """
+    scope = b.scope()
     if t == "assert_title":
-        actual = await page.title()
+        actual = await b.page.title()
         passed = text in actual
         row["assertions"] = [_row("assert_title", passed, text, actual, None, "page.title()")]
         row["status"] = "pass" if passed else "fail"
@@ -501,7 +1035,7 @@ async def _assert(page: Any, step: Mapping, elements: Mapping, t: str, text: str
         return label
     if t == "assert_element":
         try:
-            await page.wait_for_selector(sel, state="visible", timeout=tm)
+            await scope.wait_for_selector(sel, state="visible", timeout=tm)
             found = True
         except Exception:  # noqa: BLE001 TimeoutError 即「不在」——这是判定结论
             found = False
@@ -514,8 +1048,8 @@ async def _assert(page: Any, step: Mapping, elements: Mapping, t: str, text: str
         row["status"] = "pass" if passed else "fail"
         return "元素 " + label + (" " if found else " 未") + "可见"
     try:
-        await page.wait_for_selector(sel, state="visible", timeout=tm)
-        actual_text = await page.inner_text(sel, timeout=tm)
+        await scope.wait_for_selector(sel, state="visible", timeout=tm)
+        actual_text = await scope.inner_text(sel, timeout=tm)
     except Exception as e:  # noqa: BLE001 判定对象都没有 = error
         raise _locator_error(e, label, tm) from e
     passed = text in actual_text
