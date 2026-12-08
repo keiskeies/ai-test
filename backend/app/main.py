@@ -45,6 +45,10 @@ _SERVICE_MODULES = (
     "app.modules.api_test.module_services",
     # D399：协议词表（/api-protocols），前端下拉与筛选的唯一真相
     "app.modules.api_test.protocol_services",
+    # P0 Phase 2.1/2.2（G14）：接口首页只读聚合 + 跨定义平铺 CASE 视图。
+    # 漏登记的表现是前端 404 而不是启动报错，所以和它的两个消费页同批发。
+    "app.modules.api_test.home_services",
+    "app.modules.api_test.case_view_services",
     "app.modules.api_test.services",
     "app.modules.audit.services",
     "app.modules.env.services",
@@ -139,6 +143,8 @@ _SERVICE_MODULES = (
     "app.modules.project_settings.services",
     # D201：API Mock（服务/规则；公开路由走独立 router）。
     "app.modules.mock.services",
+    # P0 Phase 2.3（G14）：单接口 MOCK Tab 的绑定面（走 0097 的显式 api_definition_id）。
+    "app.modules.mock.api_binding_services",
     # D202：分享链接（公开只读路由走独立 router）。
     "app.modules.share.services",
     # D203：平台运维登记面（服务集成 / 资源池 / 插件 / 系统信息）。
