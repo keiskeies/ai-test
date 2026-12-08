@@ -302,6 +302,57 @@ async def test_resolve_cross_project_404(client, session, make_user, base_url) -
     assert ei.value.http_status == 404
 
 
+async def test_resolve_case_variables_override_env(client, session, make_user, base_url) -> None:
+    """场景变量真被消费：用例层覆盖环境层，且能新增环境没有的键。
+
+    这条测试存在的理由是 D10：`case.variables` 有列、有 PATCH、有场景面板，一度**零消费方**
+    （`_resolve_parts` 只取 `env["vars"]`）——面板当时是一块撒谎的 UI。这里钉住三层顺序
+    「域名设置默认值 < 环境 vars < 用例 variables」，谁把合并删掉谁就地变红。
+    """
+    _, h, pid = await _setup(client, make_user, "CV1")
+    env_id = (await client.post("/api/v1/envs", json={
+        "project_id": pid, "name": "变量环境" + str(time.time_ns() % 10**6),
+        "config": {"vars": [["base_url", base_url], ["token", "env-token"], ["only_env", "E"]]}},
+        headers=h)).json()["id"]
+    r = await client.post("/api/v1/ui-cases", json={
+        "project_id": pid, "name": "带场景变量" + str(time.time_ns() % 10**6),
+        "steps": [{"id": "u1", "type": "open", "input": "${base_url}/ui/login"}],
+        "env_id": env_id, "variables": {"token": "case-token", "only_case": "C"}}, headers=h)
+    assert r.status_code == 201, r.text
+    out = await _resolve(client, session, pid, r.json()["id"])
+    v = out["variables"]
+    assert v["token"] == "case-token", "用例层必须覆盖环境层（写用例的人敲的是这一条要换的值）"
+    assert v["only_case"] == "C" and v["only_env"] == "E", "两层都要在：覆盖不等于替换"
+    assert v["base_url"] == base_url, "用例没写 base_url ⇒ 环境的 base_url 原样留着"
+
+
+async def test_resolve_case_variables_unset_and_cleared(client, session, make_user, base_url) -> None:
+    """未配置（null）与配置过又清空（{}）在**解析层**同义：都不贡献键，环境原样赢。
+
+    两态的可分辨性属于 wire 与编辑器（保存时要能区分「从没配过」和「配过又清空」），
+    不属于解析结果——这里如果写成「{} 把环境变量清空」就是编造一个执行期没有的行为。
+    """
+    _, h, pid = await _setup(client, make_user, "CV2")
+    env_id = (await client.post("/api/v1/envs", json={
+        "project_id": pid, "name": "兜底环境" + str(time.time_ns() % 10**6),
+        "config": {"vars": [["base_url", base_url], ["token", "env-token"]]}}, headers=h)).json()["id"]
+    steps = [{"id": "u1", "type": "open", "input": "${base_url}/ui/login"}]
+    outs = []
+    for tag, body in (("unset", None), ("cleared", {})):
+        r = await client.post("/api/v1/ui-cases", json={
+            "project_id": pid, "name": "空场景变量-" + tag + str(time.time_ns() % 10**6),
+            "steps": steps, "env_id": env_id}, headers=h)
+        assert r.status_code == 201, r.text
+        cid = r.json()["id"]
+        if body is not None:
+            p = await client.patch("/api/v1/ui-cases/" + cid, json={
+                "project_id": pid, "variables": {}, "variables_set": True}, headers=h)
+            assert p.status_code == 200, p.text
+        outs.append((await _resolve(client, session, pid, cid))["variables"])
+    assert outs[0] == outs[1] == {"base_url": base_url, "token": "env-token"}, \
+        "null 与 {} 解析结果必须一致，且环境变量一条都不许被清空：" + repr(outs)
+
+
 async def test_debug_pass_writes_run_steps_artifacts(client, session, make_user, base_url,
                                                      fake_bus, browser_version) -> None:
     """⑤ debug 跑通 → run_record.status=passed、run_step_result 行数==命令数、制品入库。

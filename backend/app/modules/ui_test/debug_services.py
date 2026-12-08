@@ -182,9 +182,16 @@ async def _resolve_parts(db, ctx, c: UiCase) -> tuple[dict[str, dict], dict[str,
     """
     commands = [s for s in (c.steps or []) if isinstance(s, dict)]
     env = await _env_via_registry(ctx, c.project_id, c.env_id)
-    variables = env["vars"]
+    # 变量三层，从弱到强：域名设置默认值 < 环境 vars < 用例 variables。
+    # 用例层必须在这里并进——`case.variables` 有列、有 PATCH（case_services.py:553 一族）、
+    # 有场景面板，唯独没消费方时，面板就是一块撒谎的 UI（D10）。合并顺序与面板口径一致：
+    # 用例覆盖环境，因为写用例的人敲的是「这一条要换的值」，环境是别人定的底。
+    # `None`（从未配置）与 `{}`（配置过又清空）在**这一层**同义——都不贡献键；
+    # 两态的可分辨性属于 wire 与编辑器（保存时要能区分），不属于解析结果。
+    case_vars = {str(k): str(v) for k, v in (c.variables or {}).items()}
+    variables = {**env["vars"], **case_vars}
     # 环境「域名设置」的默认项兜底成 base_url（MeterSphere 的 UI 用例同样吃 base_url）。
-    # 只在变量层没有 base_url 时才填：显式变量永远比域名设置的默认值更具体。
+    # 只在变量层（含用例层）没有 base_url 时才填：显式变量永远比域名设置的默认值更具体。
     if "base_url" not in variables:
         d = default_domain(env.get("domains"))
         if d:
