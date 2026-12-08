@@ -138,6 +138,9 @@ _SERVICE_MODULES = (
     "app.modules.project_meta.services",
     # D193：功能用例本体 + 第 5 份模块树（模板/取号经 REGISTRY 调 project_meta）。
     "app.modules.functional.services",
+    # P0 Phase 1.5（G03）：功能用例脑图工作视图的只读树（GET /functional-mind/tree）。
+    # 漏登记的表现是这条路径静默 404，不是启动报错。
+    "app.modules.functional.mind_services",
     # D194：用例评审（评审/评审模块树/评审内用例与结论历史）。
     "app.modules.review.services",
     # D195：文件库/附件（元数据与链接；上传/下载走独立 router）。
