@@ -135,7 +135,7 @@
    的 `WRITE_TAIL` 要同步加，否则后端 `test_r158` 红）。
 5. **CSS**：新类名 + 为什么 token 不够用（leader 写进 `styles.css`）。
 
-已知需要 leader 提前定的两件（agent 可直接按此实现，不必等）：
+已知需要 leader 提前定的（agent 可直接按此实现，不必等）：
 
 - **L4**：`plan_report.summary` 的写入口沿用 `testplan:report:update`（与改名同权限位，
   见 0098 迁移 §二），A 不必申请新位。
@@ -147,6 +147,20 @@
   C1 的 CASE 视图 / MOCK Tab、E1 的 JMX 导入 + 三页签）的**挂载点一律由 leader 在 Wave 2 写**。
   组件 owner 交"自包含组件 + 逐字挂载补丁 + testid"，不许自己去改这三个文件——
   这三个文件是本轮唯一"多人想改但只有一个主人"的地方，也是丢改动概率最高的地方。
+- **L7 配额的插入点归 leader，且必须走 REGISTRY 不许 import iam**：G1 把
+  `check_quota` 与注册表服务 `workspace_quota_check` 做完了，但它只在自己模块内被调
+  （`workspace_services.py:296,373` 两处：加成员 / 建项目）。**词表五格里另外三格
+  （`api` / `performance` / `resource_pool`）今天没有任何调用点**——配额页能把上限改成 3、
+  接口照样能建到第 300 条，这是计划 D10 说的"假门"，`main.py` 的登记注释就是在指这件事。
+  跨模块**不许 `import app.modules.iam.quota_services`**（契约 1 的 iam↔领域模块独立性），
+  口径抄 `defect/services.py:610` 调 `org_cap_check` 的写法：
+  `spec = REGISTRY.get("workspace_quota_check")` + `spec.handler(spec.model.model_validate({...}), ctx)`。
+  插入点（leader 在 Wave 2 做，一轮一个文件、每个都配一条"超限建不出来"的测试）：
+  `api_test/services.py::api_definition_create`（kind=`api`）、
+  `performance/services.py::perf_case_create` 与 `perf_case_import_commit`（kind=`performance`，
+  **导入腿也要插**，否则绕门只有一条路：批量导入）、
+  `platform_ops/services.py::resource_pool_create`（kind=`resource_pool`）。
+  模块开关（`QUOTA_MODULES` 五格）同理，落点是各模块的**创建**服务、不是读服务。
 
 ## 七、波次
 
