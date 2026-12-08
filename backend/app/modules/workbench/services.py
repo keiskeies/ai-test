@@ -31,26 +31,23 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, exists, func, select
+from sqlalchemy import String, cast, func, select
 
 from app.core.service import ensure_project_access, service
 from app.modules.adb_test.models import AdbCase
 from app.modules.api_test.models import ApiCase, ApiDefinition
-from app.modules.defect.models import Defect, DefectFollower
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
-from app.modules.functional.models import (
-    STATUS_NORMAL as FUNCTIONAL_STATUS_NORMAL,
-)
-from app.modules.functional.models import (
-    FunctionalCase,
-    FunctionalCaseFollower,
-)
-from app.modules.review.models import CaseReview
-from app.modules.review.queries import my_todo_review_ids
 from app.modules.scenario.models import Scenario
-from app.modules.testplan.models import PlanCaseLink, PlanFollower, PlanFunctionalExec, PlanRecord
 from app.modules.ui_test.models import UiCase
+from app.modules.workbench.follow_queries import (
+    created_case_src,
+    created_defect_src,
+    followed_case_src,
+    followed_defect_src,
+    followed_plan_src,
+)
+from app.modules.workbench.todo_queries import exec_todo_src, review_todo_src
 from app.shared.visibility import visible_clause
 
 # 展示时区（蓝图 §3.4-6 写死；后端要切「上海日历日」就必须自己算，不能指望前端）
@@ -170,6 +167,116 @@ class WorkbenchStatsOut(BaseModel):
     todos: WorkbenchTodos = Field(default_factory=WorkbenchTodos)
     # D238：我的关注与创建（只含本仓有创建者列的两种；口径见类 docstring）
     contribution: WorkbenchContribution = Field(default_factory=WorkbenchContribution)
+
+
+# ——————— 7.1（G18）：三张列表页端点。计数与 stats 的对应数字吃 todo_queries /
+# follow_queries 的同一份 Select——「计数与对应列表一致」由共享谓词在结构上保证，
+# 不靠两处代码碰巧写一样。分页只动 offset/limit，不动 WHERE。 ———————
+
+class WorkbenchTodosIn(BaseModel):
+    project_id: str
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class WorkbenchTodoPageOut(BaseModel):
+    """待办列表页：两桶各带 total + 当页 items。
+
+    my_execution_total / my_review_total 与 /workbench-stats 的 todos.* 是**同一个
+    count(select_from(src.subquery()))**，src 来自 todo_queries——工作台卡与本页
+    不存在第二份谓词。items 是当页，总数不是当页长度。
+    """
+    my_execution_total: int = 0
+    my_executions: list[TodoExecutionItem] = Field(default_factory=list)
+    my_review_total: int = 0
+    my_reviews: list[TodoReviewItem] = Field(default_factory=list)
+    page: int = 1
+    size: int = 20
+
+
+class WorkbenchFocusIn(BaseModel):
+    project_id: str
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class FocusPlanItem(BaseModel):
+    plan_id: str
+    plan_name: str
+    archived: bool | None = None  # None = 计划行已不在（理论形状，见 follow_queries 模块注）
+    followed_at: str | None = None
+
+
+class FocusCaseItem(BaseModel):
+    case_id: str
+    case_name: str
+    num: int | None = None
+    case_status: str | None = None  # normal / recycled / None（用例行已不在）
+    followed_at: str | None = None
+
+
+class FocusDefectItem(BaseModel):
+    defect_id: str
+    title: str
+    num: int | None = None
+    recycled: bool | None = None
+    followed_at: str | None = None
+
+
+class WorkbenchFocusOut(BaseModel):
+    """我的关注列表页：三桶各带 total + 当页 items。
+
+    三个 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）。
+    计数吃关注表行数、列表对回收态对象**不过滤**（status 如实带出）——回收站里的
+    关注行还挂在计数里，列表若滤掉就成了「计数 5、列表 4」。
+    """
+    plan_total: int = 0
+    plans: list[FocusPlanItem] = Field(default_factory=list)
+    case_total: int = 0
+    cases: list[FocusCaseItem] = Field(default_factory=list)
+    defect_total: int = 0
+    defects: list[FocusDefectItem] = Field(default_factory=list)
+    followed_total: int = 0
+    page: int = 1
+    size: int = 20
+
+
+class WorkbenchCreatedIn(BaseModel):
+    project_id: str
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class CreatedCaseItem(BaseModel):
+    case_id: str
+    case_name: str
+    num: int | None = None
+    priority: str | None = None
+    created_at: str | None = None
+
+
+class CreatedDefectItem(BaseModel):
+    defect_id: str
+    title: str
+    num: int | None = None
+    status: str | None = None
+    created_at: str | None = None
+
+
+class WorkbenchCreatedOut(BaseModel):
+    """我创建的列表页：功能用例 / 缺陷两桶（只有这两张表有 created_by，D238 口径）。
+
+    case_total 与 stats 的 contribution.functional_case_created 同源；
+    defect_total 是**全部**非回收缺陷，defect_total_7d 才是贡献卡那个近 7 天数——
+    两数同源于 created_defect_src（7 天版只是多叠一个 since），页面必须把两把尺说明白。
+    """
+    case_total: int = 0
+    cases: list[CreatedCaseItem] = Field(default_factory=list)
+    defect_total: int = 0
+    defect_total_7d: int = 0
+    defects: list[CreatedDefectItem] = Field(default_factory=list)
+    page: int = 1
+    size: int = 20
 
 
 def _utc_naive(dt: datetime) -> datetime:
@@ -310,25 +417,11 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
 
     # —— 我的待办（D227）：两桶各自「total + 前 10 条」，谓词只此一份 ——
     #
-    # 待我执行 = 计划未归档 + 关联指派给我 + 尚未有当前结论。只认 functional_case：
-    # 其余类型（场景/UI/ADB/接口）由计划「执行」自动跑，没有「人工点结论」的动作，
-    # 放进待办就是把自动化的事派给人（说得出理由的不做，比多一张卡片重要）。
-    # 功能用例本体被回收时也不算待办——回收站里的用例没有可执行的正文。
-    no_exec = ~exists().where(PlanFunctionalExec.link_id == PlanCaseLink.id)
-    exec_src = (
-        select(PlanCaseLink.id, PlanCaseLink.plan_id, PlanRecord.name,
-               PlanCaseLink.subject_id, FunctionalCase.name, FunctionalCase.num,
-               FunctionalCase.priority)
-        .join(PlanRecord, PlanRecord.id == PlanCaseLink.plan_id)
-        .join(FunctionalCase, FunctionalCase.id == PlanCaseLink.subject_id)
-        .where(PlanCaseLink.project_id == pid,
-               PlanCaseLink.subject_type == "functional_case",
-               PlanCaseLink.executor_id == ctx.user_id,
-               PlanRecord.archived.is_(False),
-               FunctionalCase.status != "recycled",
-               no_exec)
-        .order_by(PlanRecord.updated_at.desc(), PlanCaseLink.sort_order, PlanCaseLink.id)
-    )
+    # 谓词住在 todo_queries（7.1 收口）：/workbench-todos 列表端点从这里拿**同一个
+    # Select**，count 用 subquery、items 用 limit——工作台说「12 条」而列表页第一屏
+    # 只有 10 条时，差的是分页，绝不是两把尺。
+    # 口径（为何只认 functional_case）见 todo_queries 模块 docstring 与 D227 用例。
+    exec_src = exec_todo_src(pid, ctx.user_id)
     exec_total = int((await db.execute(
         select(func.count()).select_from(exec_src.subquery()))).scalar_one())
     exec_rows = (await db.execute(exec_src.limit(10))).all()
@@ -339,30 +432,25 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
     ]
 
     # 待我评审：谓词与评审页 my_todo 共用 review/queries.my_todo_review_ids（同一把尺）。
-    review_src = select(CaseReview.id, CaseReview.name, CaseReview.num).where(
-        CaseReview.project_id == pid, CaseReview.id.in_(my_todo_review_ids(ctx.user_id)))
+    review_src = review_todo_src(pid, ctx.user_id)
     review_total = int((await db.execute(
         select(func.count()).select_from(review_src.subquery()))).scalar_one())
-    review_rows = (await db.execute(
-        review_src.order_by(CaseReview.created_at.desc(), CaseReview.id.desc()).limit(10))).all()
+    review_rows = (await db.execute(review_src.limit(10))).all()
     my_reviews = [TodoReviewItem(review_id=i, review_name=n, num=num)
                   for i, n, num in review_rows]
 
     # D238：我创建（功能用例 / 近 7 天缺陷）+ 我关注（计划/功能用例/缺陷三张表）。
-    async def _my_count(model, *extra) -> int:
-        return int((await db.execute(select(func.count()).select_from(model).where(
-            model.project_id == pid, model.created_by == ctx.user_id, *extra))).scalar_one())
+    # 谓词住在 follow_queries（7.1 收口）：/workbench-focus 与 /workbench-created
+    # 从这里拿同一份源，计数与列表页逐桶对得上。
+    async def _src_count(src) -> int:
+        return int((await db.execute(
+            select(func.count()).select_from(src.subquery()))).scalar_one())
 
-    async def _follow_count(model) -> int:
-        return int((await db.execute(select(func.count()).select_from(model).where(
-            model.project_id == pid, model.user_id == ctx.user_id))).scalar_one())
-
-    fc_created = await _my_count(FunctionalCase, FunctionalCase.status == FUNCTIONAL_STATUS_NORMAL)
-    defect_created = await _my_count(Defect, Defect.recycled.is_(False),
-                                     Defect.created_at >= since)
-    followed_plan = await _follow_count(PlanFollower)
-    followed_case = await _follow_count(FunctionalCaseFollower)
-    followed_defect = await _follow_count(DefectFollower)
+    fc_created = await _src_count(created_case_src(pid, ctx.user_id))
+    defect_created = await _src_count(created_defect_src(pid, ctx.user_id, since=since))
+    followed_plan = await _src_count(followed_plan_src(pid, ctx.user_id))
+    followed_case = await _src_count(followed_case_src(pid, ctx.user_id))
+    followed_defect = await _src_count(followed_defect_src(pid, ctx.user_id))
 
     return WorkbenchStatsOut(
         window={"days": WINDOW_DAYS, "since": since.isoformat(), "until": now.isoformat()},
@@ -377,4 +465,119 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
             followed_plan=followed_plan, followed_functional_case=followed_case,
             followed_defect=followed_defect,
             followed_total=followed_plan + followed_case + followed_defect),
+    )
+
+
+@service(
+    perm="workbench:read", effect="read", name="workbench_todos",
+    description="我的待办列表页（7.1/G18）：待我执行 / 待我评审两桶，各带 total 与当页 items；"
+                "谓词与 /workbench-stats 的 todos 计数同源（todo_queries），总数不是当页长度",
+    http={"method": "GET", "path": "/workbench-todos", "tags": ["workbench"]},
+    resident=False,
+)
+async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("workbench:read")
+    assert ctx.db is not None
+    db = ctx.db
+    offset = (payload.page - 1) * payload.size
+
+    exec_src = exec_todo_src(payload.project_id, ctx.user_id)
+    exec_total = int((await db.execute(
+        select(func.count()).select_from(exec_src.subquery()))).scalar_one())
+    exec_rows = (await db.execute(exec_src.offset(offset).limit(payload.size))).all()
+
+    review_src = review_todo_src(payload.project_id, ctx.user_id)
+    review_total = int((await db.execute(
+        select(func.count()).select_from(review_src.subquery()))).scalar_one())
+    review_rows = (await db.execute(review_src.offset(offset).limit(payload.size))).all()
+
+    return WorkbenchTodoPageOut(
+        my_execution_total=exec_total,
+        my_executions=[TodoExecutionItem(plan_id=r[1], plan_name=r[2], link_id=r[0],
+                                         case_id=r[3], case_name=r[4], num=r[5], priority=r[6])
+                       for r in exec_rows],
+        my_review_total=review_total,
+        my_reviews=[TodoReviewItem(review_id=i, review_name=n, num=num)
+                    for i, n, num in review_rows],
+        page=payload.page, size=payload.size,
+    )
+
+
+@service(
+    perm="workbench:read", effect="read", name="workbench_focus",
+    description="我的关注列表页（7.1/G18）：计划/功能用例/缺陷三桶，各带 total 与当页 items；"
+                "三个 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）",
+    http={"method": "GET", "path": "/workbench-focus", "tags": ["workbench"]},
+    resident=False,
+)
+async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("workbench:read")
+    assert ctx.db is not None
+    db = ctx.db
+    offset = (payload.page - 1) * payload.size
+
+    async def _page(src):
+        total = int((await db.execute(
+            select(func.count()).select_from(src.subquery()))).scalar_one())
+        rows = (await db.execute(src.offset(offset).limit(payload.size))).all()
+        return total, rows
+
+    plan_total, plan_rows = await _page(followed_plan_src(payload.project_id, ctx.user_id))
+    case_total, case_rows = await _page(followed_case_src(payload.project_id, ctx.user_id))
+    defect_total, defect_rows = await _page(followed_defect_src(payload.project_id, ctx.user_id))
+
+    return WorkbenchFocusOut(
+        plan_total=plan_total,
+        plans=[FocusPlanItem(plan_id=r[0], plan_name=r[1] or "", archived=r[2],
+                             followed_at=iso_dt(r[3])) for r in plan_rows],
+        case_total=case_total,
+        cases=[FocusCaseItem(case_id=r[0], case_name=r[1] or "", num=r[2],
+                             case_status=r[3], followed_at=iso_dt(r[4])) for r in case_rows],
+        defect_total=defect_total,
+        defects=[FocusDefectItem(defect_id=r[0], title=r[1] or "", num=r[2],
+                                 recycled=r[3], followed_at=iso_dt(r[4])) for r in defect_rows],
+        followed_total=plan_total + case_total + defect_total,
+        page=payload.page, size=payload.size,
+    )
+
+
+@service(
+    perm="workbench:read", effect="read", name="workbench_created",
+    description="我创建的列表页（7.1/G18）：功能用例 / 缺陷两桶（仅这两张表有 created_by）；"
+                "case_total 与 /workbench-stats 的 functional_case_created 同源，"
+                "defect_total_7d 与 contribution.defect_created_7d 同源（follow_queries）",
+    http={"method": "GET", "path": "/workbench-created", "tags": ["workbench"]},
+    resident=False,
+)
+async def workbench_created(payload: WorkbenchCreatedIn, ctx) -> BaseModel:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("workbench:read")
+    assert ctx.db is not None
+    db = ctx.db
+    since = window_start_utc(datetime.now(UTC))
+    offset = (payload.page - 1) * payload.size
+
+    async def _page(src):
+        total = int((await db.execute(
+            select(func.count()).select_from(src.subquery()))).scalar_one())
+        rows = (await db.execute(src.offset(offset).limit(payload.size))).all()
+        return total, rows
+
+    case_total, case_rows = await _page(created_case_src(payload.project_id, ctx.user_id))
+    # 全部与近 7 天是同一份源叠一枚 since——与 stats 的 defect_created_7d 逐字同一调用形状。
+    defect_total, defect_rows = await _page(created_defect_src(payload.project_id, ctx.user_id))
+    defect_total_7d = int((await db.execute(select(func.count()).select_from(
+        created_defect_src(payload.project_id, ctx.user_id, since=since).subquery()))).scalar_one())
+
+    return WorkbenchCreatedOut(
+        case_total=case_total,
+        cases=[CreatedCaseItem(case_id=r[0], case_name=r[1], num=r[2], priority=r[3],
+                               created_at=iso_dt(r[4])) for r in case_rows],
+        defect_total=defect_total,
+        defect_total_7d=defect_total_7d,
+        defects=[CreatedDefectItem(defect_id=r[0], title=r[1], num=r[2], status=r[3],
+                                   created_at=iso_dt(r[4])) for r in defect_rows],
+        page=payload.page, size=payload.size,
     )
