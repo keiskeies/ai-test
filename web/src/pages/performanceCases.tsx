@@ -25,12 +25,14 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
-import type { PerfCase, PerfCaseUpdateBody, PerfAssertion } from "../api/performance";
+import type { PerfCase, PerfCaseUpdateBody, PerfAssertion, OnSampleError } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
 import EnvSelect from "../api/EnvPanel";
 import ModalShell from "../ui/ModalShell";
 // G07：新建的四来源页签（手动/转换/场景/JMX）。组件自带取数与权限判定，本页只管开关与刷新。
 import PerfCreateTabs from "./performance/PerfCreateTabs";
+// G08：失败样本策略词表（唯一前端标签源，parity 门对后端 jmx_schemas.ON_SAMPLE_ERRORS）。
+import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint, onSampleErrorLabel } from "./performance/onSampleError";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const RESULT_META: Record<string, { color: string; label: string }> = {
@@ -52,6 +54,9 @@ type Draft = {
   ramp_up_seconds: number;
   think_time_seconds: number;
   timeout_ms: number;
+  /** G08 失败样本策略。**只有 source=request 的用例读它执行**（services.py:316-323），
+   *  所以编辑弹窗只在 request 形态出现这一栏——jmx/scenario 改了不会生效，画出来就是撒谎。 */
+  on_sample_error: OnSampleError;
   env_id: string;
   tagsText: string;
   description: string;
@@ -73,12 +78,26 @@ function toDraft(c: PerfCase | null): Draft {
     ramp_up_seconds: c?.ramp_up_seconds ?? 0,
     think_time_seconds: c?.think_time_seconds ?? 0,
     timeout_ms: c?.timeout_ms ?? 10000,
+    on_sample_error: c?.on_sample_error ?? ON_SAMPLE_ERROR_DEFAULT,
     env_id: c?.env_id ?? "",
     tagsText: (c?.tags ?? []).join(","),
     description: c?.description ?? "",
     version_id: c?.version_id ?? "",
     project_public: c?.project_public ?? true,
   };
+}
+
+/** jmx/scenario 形态的组级失败策略回显：读 thread_groups 快照（执行读的正是这一份），
+ *  多个线程组各写各的，所以逐个点名，不折成一句"按 X 执行"糊过去。 */
+function groupPolicies(groups: PerfCase["thread_groups"]): string {
+  if (!groups || groups.length === 0) return "快照里没有线程组（请重新导入 JMX）";
+  return groups.map((g) => {
+    const name = typeof g.name === "string" && g.name ? g.name : "未命名组";
+    // 老快照（0099 之前入库）没有这一键：执行侧兜底 continue（executor_map.py:252），
+    // 这里照实说"快照里没写、按 continue 跑"，而不是替它伪装成用户选过 continue。
+    const raw = typeof g.on_sample_error === "string" ? g.on_sample_error : "";
+    return `${name}：${raw ? onSampleErrorLabel(raw) : "快照未记录（按「继续」执行）"}`;
+  }).join("；");
 }
 
 function parseHeaders(text: string): string[][] {
@@ -134,6 +153,8 @@ function Workbench() {
   const versionFilter = gvVersion ?? undefined;
   const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const [form] = Form.useForm<Draft>();
+  // 失败样本策略的副标题要随选择变（getFieldValue 不触发重渲染，useWatch 才会）。
+  const oseValue = Form.useWatch("on_sample_error", form);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true); setFailed(false);
@@ -186,11 +207,16 @@ function Workbench() {
     setSaving(true);
     try {
       if (editing) {
+        // source != request 时**不发**这一键：后端 update 白名单里有它（services.py:494），
+        // 发过去就写进列，而执行侧根本不读那一列（:316-318）——存一个没人读的值就是
+        // 把"我改过了"演成"生效了"。同口径处理见表单里这一栏只在 request 形态出现。
+        const editablePolicy = (editing.source || "request") === "request";
         const payload: PerfCaseUpdateBody = {
           project_id: pid, case_id: editing.id, name: d.name, method: d.method, url: d.url,
           headers, body, assertions, concurrency: d.concurrency,
           duration_seconds: d.duration_seconds, ramp_up_seconds: d.ramp_up_seconds,
           think_time_seconds: d.think_time_seconds, timeout_ms: d.timeout_ms,
+          ...(editablePolicy ? { on_sample_error: d.on_sample_error } : {}),
           env_id: d.env_id || null, env_id_set: true,
           tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
           description: d.description || null, description_set: true,
@@ -446,6 +472,21 @@ function Workbench() {
               <InputNumber data-testid="perf-form-timeout" min={1} max={120000} />
             </Form.Item>
           </Space>
+          {/* G08 失败样本策略：**只在 request 形态出现**（同 save() 里的 editablePolicy）。
+              jmx/scenario 的组级策略在 thread_groups 快照里，改这一列执行侧不读；给一个
+              改了不生效的下拉，比不给这一栏更糟。 */}
+          {editing !== null && (editing.source || "request") === "request" && (
+            <Form.Item label="取样器错误后的动作" name="on_sample_error"
+              extra={<span data-testid="perf-form-ose-hint">{onSampleErrorHint(oseValue)}</span>}>
+              <Select data-testid="perf-form-ose" showSearch optionFilterProp="searchText"
+                style={{ width: 320 }} options={ON_SAMPLE_ERROR_OPTIONS} />
+            </Form.Item>
+          )}
+          {editing !== null && (editing.source || "request") !== "request" && (
+            <Alert type="info" showIcon data-testid="perf-ose-source-note" style={{ marginBottom: 12 }}
+              message={`这条用例的负载形状由${editing.source === "jmx" ? "导入的 JMX" : "引用的场景"}定义，压力参数（并发/时长/失败动作）在各自的快照里，本弹窗改不了`}
+              description={`当前失败样本策略：${groupPolicies(editing.thread_groups)}`} />
+          )}
           <Form.Item label="运行环境" name="env_id">
             <EnvSelect projectId={pid} testId="perf-form-env" width={360}
               canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")} />

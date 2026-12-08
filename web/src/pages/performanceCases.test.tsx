@@ -29,7 +29,11 @@ const CASE: PerfCase = {
   headers: [["X-A", "1"]], body: { type: "none", content: null },
   assertions: [{ type: "status_code", expected: 200 }],
   concurrency: 8, duration_seconds: 3, ramp_up_seconds: 1, think_time_seconds: 0.1,
-  timeout_ms: 5000, env_id: "env-1", tags: ["冒烟"], description: "desc",
+  timeout_ms: 5000, on_sample_error: "continue",
+  // source=request：这一条走 run_load，读的是用例列（services.py:323），所以编辑弹窗
+  // 该给出「取样器错误后的动作」这一栏。jmx/scenario 的对偶用例见下面 JMX_CASE。
+  source: "request", thread_groups: [],
+  env_id: "env-1", tags: ["冒烟"], description: "desc",
   status: "normal", project_public: true, created_by_name: "张三",
   updated_at: "2026-11-24T10:00:00+00:00", last_run_id: "r0", last_run_status: "passed",
 };
@@ -106,6 +110,21 @@ async function openRowMenu(index = 0, waitTestid = "perf-edit-c1"): Promise<void
   await waitFor(() => expect(screen.getByTestId(waitTestid)).not.toBeNull());
 }
 
+/** 真开真点 antd Select：认 option-content 的文本，不拼 locale 文案（adbDevices pickSize 同口径）。 */
+async function pickOption(testid: string, label: string): Promise<void> {
+  const el = screen.getByTestId(testid);
+  fireEvent.mouseDown(el.querySelector(".ant-select-selector") ?? el);
+  await waitFor(() => expect(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content").length)
+    .toBeGreaterThan(0));
+  const opt = Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+    .find((n) => (n.textContent ?? "") === label);
+  if (!opt) throw new Error("下拉里没有这一项：" + label);
+  fireEvent.click(opt);
+  await waitFor(() => expect(el.textContent).toContain(label));
+}
+
 beforeEach(() => {
   cleanup();
   localStorage.clear();
@@ -141,7 +160,7 @@ describe("performanceCases 列表/弹窗/运行", () => {
       "perf-form-name", "perf-form-method", "perf-form-url", "perf-form-headers",
       "perf-form-body-type", "perf-form-body-content", "perf-form-assertions",
       "perf-form-concurrency", "perf-form-duration", "perf-form-ramp", "perf-form-think",
-      "perf-form-timeout", "perf-form-env", "perf-form-tags", "perf-form-desc",
+      "perf-form-timeout", "perf-form-ose", "perf-form-env", "perf-form-tags", "perf-form-desc",
     ]) {
       expect(screen.getByTestId(id), "弹窗缺少字段：" + id).not.toBeNull();
     }
@@ -203,7 +222,18 @@ describe("performanceCases 列表/弹窗/运行", () => {
 describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性能用例页）", () => {
   const RECYCLED: PerfCase = { ...CASE, id: "c9", name: "旧压测", status: "recycled", last_run_id: null, last_run_status: null };
 
-  function mockExtended() {
+  // source=jmx：负载形状由导入的 JMX 定义，组级失败策略在 thread_groups 快照里。
+  // 第二个组**故意不写 on_sample_error**，复刻 0099 之前入库的老快照——回显必须说
+  // "快照未记录（按「继续」执行）"，不许替它伪装成用户选过 continue。
+  const JMX_CASE: PerfCase = {
+    ...CASE, name: "JMX 压测", source: "jmx",
+    thread_groups: [
+      { name: "主线程组", threads: 3, loops: 5, on_sample_error: "stopthread" },
+      { name: "备份组", threads: 2, loops: 5 },
+    ],
+  };
+
+  function mockExtended(listCase: PerfCase = CASE) {
     mockBackend();
     global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -214,13 +244,17 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
         ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
       if (url.includes("/performance-cases?") && method === "GET") {
         const recycled = url.includes("recycled=true");
-        return resp({ items: [recycled ? RECYCLED : CASE], next_cursor: null });
+        return resp({ items: [recycled ? RECYCLED : listCase], next_cursor: null });
       }
       if (url.endsWith("/performance-cases/c1/copy") && method === "POST") {
-        return resp({ ...CASE, ...(body ?? {}), id: "c2" });
+        return resp({ ...listCase, ...(body ?? {}), id: "c2" });
       }
       if (url.endsWith("/performance-cases/c9/restore") && method === "POST") {
         return resp({ ...RECYCLED, status: "normal" });
+      }
+      if (url.match(/\/performance-cases\/c1$/) && method === "PATCH") {
+        // 回显保存后的行：把 body 原样贴回夹具，让"改了却没生效"这类问题在断言里可见。
+        return resp({ ...listCase, ...(body ?? {}) });
       }
       if (url.includes("/envs?") && method === "GET") {
         return resp({ items: [{ id: "env-1", project_id: "p1", name: "测试环境", position: 0, config: {} }], next_cursor: null });
@@ -296,6 +330,48 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("工具栏有独立「性能报告」入口", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-open-reports")).not.toBeNull());
+  });
+
+  // G08 失败样本策略（对偶两腿）——D10：这一栏只在执行侧真读它的时候才可编辑。
+  // 后端 services.py:323 仅 source == "request" 分支读用例列，jmx/scenario 读的是
+  // thread_groups 快照；所以"能不能改"必须由 source 决定，两腿缺一侧就会悄悄退化。
+  it("request 来源：编辑弹窗给出失败样本策略下拉，真选中后中文回显且新值进 PATCH", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    await openRowMenu(0, "perf-edit-c1");
+    fireEvent.click(screen.getByTestId("perf-edit-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-form-ose")).not.toBeNull());
+    // 夹具是 continue → 选择框显示中文 label（不是裸英文值），副标题给出口径说明
+    expect(screen.getByTestId("perf-form-ose").textContent).toContain("继续（continue）");
+    expect(screen.getByTestId("perf-form-ose-hint").textContent).toContain("默认");
+    // 真点开下拉、选第五项 stoptestnow：副标题必须跟着换（useWatch 而不是 getFieldValue）
+    await pickOption("perf-form-ose", "立即停止测试（stoptestnow）");
+    await waitFor(() => expect(screen.getByTestId("perf-form-ose-hint").textContent)
+      .toContain("不进报表"));
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const patched = calls.find((c) => c.method === "PATCH");
+    expect(patched?.body?.on_sample_error).toBe("stoptestnow");
+  });
+
+  it("jmx 来源：不给可编辑下拉，改给快照回显，且 PATCH 整键不带这一栏", async () => {
+    mockExtended(JMX_CASE);
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    await openRowMenu(0, "perf-edit-c1");
+    fireEvent.click(screen.getByTestId("perf-edit-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-ose-source-note")).not.toBeNull());
+    expect(screen.queryByTestId("perf-form-ose")).toBeNull();
+    // 回显读的是快照里那一组的真实值（夹具是 stopthread），不是表单默认的 continue
+    const note = screen.getByTestId("perf-ose-source-note").textContent ?? "";
+    expect(note).toContain("导入的 JMX");
+    expect(note).toContain("主线程组：停止当前线程（stopthread）");
+    expect(note).toContain("备份组：快照未记录（按「继续」执行）");
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const patched = calls.find((c) => c.method === "PATCH");
+    expect("on_sample_error" in (patched?.body ?? {}),
+      "非 request 来源发这一键就写进了执行侧不读的列").toBe(false);
   });
 });
 

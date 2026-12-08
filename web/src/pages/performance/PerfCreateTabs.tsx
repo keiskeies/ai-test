@@ -27,6 +27,9 @@ import { versionApi, type VersionOption } from "../../api/version";
 import { perfApi, JMX_LIMITS } from "../../api/performance";
 import type { PerfAssertion, PerfCaseCreateBody } from "../../api/performance";
 import JmxImport from "./JmxImport";
+// G08：失败样本策略词表（与 performanceCases.tsx 同一份前端标签源，不各抄一遍）。
+import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint } from "./onSampleError";
+import type { OnSampleError } from "../../api/performance";
 
 // 与 performanceCases.tsx 同一组词表/默认值（那边冻结，这里同步一份；改一边忘了另一边
 // 会以「新建弹窗字段对不上」的红测试暴露，不是静默漂移）。
@@ -36,14 +39,18 @@ type Draft = {
   name: string; method: string; url: string; headersText: string;
   bodyType: string; bodyContent: string; assertionsText: string;
   concurrency: number; duration_seconds: number; ramp_up_seconds: number;
-  think_time_seconds: number; timeout_ms: number; env_id: string;
+  think_time_seconds: number; timeout_ms: number;
+  /** G08：手动新建产出 source=request，这一栏执行侧真读（services.py:323）。 */
+  on_sample_error: OnSampleError;
+  env_id: string;
   tagsText: string; description: string; version_id: string; project_public: boolean;
 };
 
 const EMPTY_DRAFT: Draft = {
   name: "", method: "GET", url: "", headersText: "", bodyType: "none", bodyContent: "",
   assertionsText: "[]", concurrency: 10, duration_seconds: 5, ramp_up_seconds: 0,
-  think_time_seconds: 0, timeout_ms: 10000, env_id: "", tagsText: "", description: "",
+  think_time_seconds: 0, timeout_ms: 10000, on_sample_error: ON_SAMPLE_ERROR_DEFAULT,
+  env_id: "", tagsText: "", description: "",
   version_id: "", project_public: true,
 };
 
@@ -107,6 +114,8 @@ export default function PerfCreateTabs(props: {
 
   // —— 手动新建（performanceCases 创建路径的等价复制）——
   const [form] = Form.useForm<Draft>();
+  // 失败样本策略副标题随选择变（getFieldValue 不触发重渲染）。
+  const manualOse = Form.useWatch("on_sample_error", form);
 
   // —— 从接口用例转换 ——
   const [apiKw, setApiKw] = useState("");
@@ -123,7 +132,8 @@ export default function PerfCreateTabs(props: {
   const [scPicked, setScPicked] = useState<ScenarioListRow | null>(null);
   const [scForm, setScForm] = useState({
     name: "", threads: 10, duration_seconds: 5, ramp_seconds: 0, think_time_seconds: 0,
-    timeout_ms: 10000, env_id: null as string | null, tagsText: "", description: "",
+    timeout_ms: 10000, on_sample_error: ON_SAMPLE_ERROR_DEFAULT,
+    env_id: null as string | null, tagsText: "", description: "",
     project_public: true, version_id: undefined as string | undefined,
   });
   const [scOut, setScOut] = useState<null | Awaited<ReturnType<typeof perfApi.fromScenario>>>(null);
@@ -182,7 +192,8 @@ export default function PerfCreateTabs(props: {
       headers, body: { type: d.bodyType, content: d.bodyContent || null }, assertions,
       concurrency: d.concurrency, duration_seconds: d.duration_seconds,
       ramp_up_seconds: d.ramp_up_seconds, think_time_seconds: d.think_time_seconds,
-      timeout_ms: d.timeout_ms, env_id: d.env_id || null,
+      timeout_ms: d.timeout_ms, on_sample_error: d.on_sample_error,
+      env_id: d.env_id || null,
       tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
       description: d.description || null, project_public: d.project_public,
       version_id: d.version_id || undefined,
@@ -213,7 +224,8 @@ export default function PerfCreateTabs(props: {
       name: scForm.name.trim() || undefined,
       threads: scForm.threads, duration_seconds: scForm.duration_seconds,
       ramp_seconds: scForm.ramp_seconds, think_time_seconds: scForm.think_time_seconds,
-      timeout_ms: scForm.timeout_ms, env_id: scForm.env_id,
+      timeout_ms: scForm.timeout_ms, on_sample_error: scForm.on_sample_error,
+      env_id: scForm.env_id,
       tags: scForm.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
       description: scForm.description || null, project_public: scForm.project_public,
       version_id: scForm.version_id || undefined,
@@ -282,6 +294,12 @@ export default function PerfCreateTabs(props: {
             <InputNumber data-testid="perf-form-timeout" min={1} max={JMX_LIMITS.timeoutMsMax} />
           </Form.Item>
         </Space>
+        {/* G08：手动新建= source request，这一栏执行侧真读（与编辑弹窗同口径）。 */}
+        <Form.Item label="取样器错误后的动作" name="on_sample_error"
+          extra={<span data-testid="perf-form-ose-hint">{onSampleErrorHint(manualOse)}</span>}>
+          <Select data-testid="perf-form-ose" showSearch optionFilterProp="searchText"
+            style={{ width: 320 }} options={ON_SAMPLE_ERROR_OPTIONS} />
+        </Form.Item>
         <Form.Item label="运行环境" name="env_id">
           <EnvSelect projectId={pid} testId="perf-form-env" width={360}
             canManage={permsCan("env:config:update")} canCreate={permsCan("env:config:create")} />
@@ -407,6 +425,15 @@ export default function PerfCreateTabs(props: {
                   onChange={(v) => setScForm({ ...scForm, timeout_ms: v ?? 10000 })} />
               </Form.Item>
             </Space>
+            {/* G08：场景形态只有一个合成线程组，选中的策略落进那份快照（services 建组处
+                读 payload.on_sample_error），不是写那条永远不被读的用例列。 */}
+            <Form.Item label="取样器错误后的动作" style={{ marginBottom: 8 }}
+              extra={<span data-testid="perf-scenario-ose-hint">{onSampleErrorHint(scForm.on_sample_error)}</span>}>
+              <Select data-testid="perf-scenario-ose" showSearch optionFilterProp="searchText"
+                style={{ width: 320 }} value={scForm.on_sample_error}
+                options={ON_SAMPLE_ERROR_OPTIONS}
+                onChange={(v: OnSampleError) => setScForm({ ...scForm, on_sample_error: v })} />
+            </Form.Item>
             <Form.Item label="运行环境" style={{ marginBottom: 8 }}>
               <EnvSelect projectId={pid} value={scForm.env_id}
                 onChange={(v) => setScForm({ ...scForm, env_id: v })}

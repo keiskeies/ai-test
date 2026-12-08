@@ -52,6 +52,9 @@ const CASE_OUT = {
 function cleanPreview(csv: boolean): JmxPreview {
   const groups = [{
     name: "TG-A", threads: 500, ramp_seconds: 0, loops: -1, duration_seconds: 30,
+    // 非默认策略是刻意的：JMX 原值那一行要把组级失败动作也露出来，夹具写 continue 就
+    // 永远测不出"露的是不是 JMX 里那一个"。
+    on_sample_error: "stopthread" as const,
     samplers: [{ name: "A", method: "GET", url: "http://x/a", headers: [],
       body: { type: "none", content: null }, think_ms: 0, assertions: [],
       variables: csv ? ["username"] : [] }],
@@ -160,6 +163,21 @@ function pickFile(testId: string, file: File): void {
   fireEvent.change(screen.getByTestId(testId), { target: { files: [file] } });
 }
 
+/** 真开真点 antd Select：认 option-content 文本，不拼 locale 文案（adbDevices pickSize 同口径）。 */
+async function pickOption(testid: string, label: string): Promise<void> {
+  const el = screen.getByTestId(testid);
+  fireEvent.mouseDown(el.querySelector(".ant-select-selector") ?? el);
+  await waitFor(() => expect(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content").length)
+    .toBeGreaterThan(0));
+  const opt = Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+    .find((n) => (n.textContent ?? "") === label);
+  if (!opt) throw new Error("下拉里没有这一项：" + label);
+  fireEvent.click(opt);
+  await waitFor(() => expect(el.textContent).toContain(label));
+}
+
 beforeEach(() => {
   cleanup();
   localStorage.clear();
@@ -178,7 +196,7 @@ describe("PerfCreateTabs 页签壳", () => {
       "perf-form-name", "perf-form-method", "perf-form-url", "perf-form-headers",
       "perf-form-body-type", "perf-form-body-content", "perf-form-assertions",
       "perf-form-concurrency", "perf-form-duration", "perf-form-ramp", "perf-form-think",
-      "perf-form-timeout", "perf-form-env", "perf-form-tags", "perf-form-desc",
+      "perf-form-timeout", "perf-form-ose", "perf-form-env", "perf-form-tags", "perf-form-desc",
     ]) {
       expect(screen.getByTestId(id), "弹窗缺少字段：" + id).not.toBeNull();
     }
@@ -202,6 +220,31 @@ describe("PerfCreateTabs 页签壳", () => {
     expect(created?.body?.tags).toEqual(["冒烟", "核心"]);
     expect(created?.body?.concurrency).toBe(10);
     expect(created?.body?.duration_seconds).toBe(5);
+    // G08：手动新建就是 source=request，执行侧真读这一列，所以这一键必须上送（默认 continue）。
+    expect(created?.body?.on_sample_error).toBe("continue");
+  });
+
+  // G08 交互腿（不提交，避开"创建成功后弹窗关掉"）：五项全给得到 + 副标题随选择变。
+  // 副标题那句是**口径说明**（单请求压测里 startnextloop 与 continue 等价、stoptestnow
+  // 的在途请求不进报表），不是装饰；用 getFieldValue 而不是 useWatch 就会永远停在默认那句。
+  it("失败样本策略下拉：五项齐全，副标题随选择切换", async () => {
+    renderTabs();
+    await waitFor(() => expect(screen.getByTestId("perf-form-ose")).not.toBeNull());
+    expect(screen.getByTestId("perf-form-ose").textContent).toContain("继续（continue）");
+    expect(screen.getByTestId("perf-form-ose-hint").textContent).toContain("默认");
+    const el = screen.getByTestId("perf-form-ose");
+    fireEvent.mouseDown(el.querySelector(".ant-select-selector") ?? el);
+    await waitFor(() => expect(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content").length)
+      .toBe(5));
+    const contents = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"));
+    expect(contents.map((n) => n.textContent)).toEqual([
+      "继续（continue）", "开始下一轮循环（startnextloop）", "停止当前线程（stopthread）",
+      "停止测试（stoptest）", "立即停止测试（stoptestnow）",
+    ]);
+    fireEvent.click(contents[4]);
+    await waitFor(() => expect(screen.getByTestId("perf-form-ose-hint").textContent).toContain("不进报表"));
   });
 });
 
@@ -242,6 +285,10 @@ describe("PerfCreateTabs 从场景创建", () => {
     await waitFor(() => expect(screen.getByTestId("perf-scenario-row-0")).not.toBeNull());
     fireEvent.click(screen.getByTestId("perf-scenario-pickbtn-0"));
     await waitFor(() => expect(screen.getByTestId("perf-scenario-picked")).not.toBeNull());
+    // G08：场景形态只有一个合成线程组，这一栏选的值必须落进那份快照。
+    // 用非默认值是刻意的——默认就是后端的 continue，断默认值分不开"读了 payload"
+    // 与"建组处硬编码 continue"（对偶腿在 backend tests/performance 里）。
+    await pickOption("perf-scenario-ose", "停止当前线程（stopthread）");
     fireEvent.click(screen.getByTestId("perf-save"));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/performance-cases/from-scenario"))).toBe(true));
     const req = calls.find((c) => c.url.endsWith("/performance-cases/from-scenario"));
@@ -249,6 +296,7 @@ describe("PerfCreateTabs 从场景创建", () => {
     expect(req?.body?.threads).toBe(10);
     expect(req?.body?.duration_seconds).toBe(5);
     expect(req?.body?.timeout_ms).toBe(10000);
+    expect(req?.body?.on_sample_error).toBe("stopthread");
     await waitFor(() => expect(screen.getByTestId("perf-scenario-result")).not.toBeNull());
     expect(screen.getByTestId("perf-scenario-result-discard-0").textContent).toContain("steps");
     expect(screen.getByTestId("perf-scenario-result-discard-1").textContent).toContain("extractors");
@@ -298,14 +346,19 @@ describe("JmxImport 三步曲", () => {
 
   it("压力覆盖 + 整体回传：commit body 带完整 preview 与按组名匹配的 load_overrides", async () => {
     await toPreview();
+    // G08：组级失败动作也在"原值"那一行露出来。夹具是 stopthread（非默认），露成
+    // continue 就说明摆的是表单默认而不是 JMX 里真写的那一个。
+    expect(screen.getByTestId("jmx-group-0").textContent).toContain("停止当前线程（stopthread）");
     fireEvent.change(screen.getByTestId("jmx-ov-threads-0"), { target: { value: "50" } });
+    // 不覆盖的字段（ramp/duration）整键不进数组 → 后端保持 JMX 原值；这里只多覆盖策略一项。
+    await pickOption("jmx-ov-ose-0", "立即停止测试（stoptestnow）");
     fireEvent.click(screen.getByTestId("jmx-commit"));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/performance-cases/import-jmx"))).toBe(true));
     const commit = calls.find((c) => c.url.endsWith("/performance-cases/import-jmx"));
     expect(commit?.body?.name).toBe("plan");
     expect(commit?.body?.jmx_file_id).toBe("f-plan.jmx");
     expect(commit?.body?.load_overrides)
-      .toEqual([{ name: "TG-A", threads: 50 }]);
+      .toEqual([{ name: "TG-A", threads: 50, on_sample_error: "stoptestnow" }]);
     // 预览响应整体回传（同一份解析结果，不是前端重拼的第二份）
     const sent = commit?.body?.preview as JmxPreview;
     expect(sent.thread_groups[0].name).toBe("TG-A");

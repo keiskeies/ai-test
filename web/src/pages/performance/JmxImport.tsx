@@ -22,7 +22,10 @@ import { ApiErr } from "../../api/client";
 import {
   JMX_LIMITS, perfApi,
   type JmxCsvFileIn, type JmxLoadOverride, type JmxNode, type JmxPreview,
+  type OnSampleError,
 } from "../../api/performance";
+// G08：组级失败样本策略的词表与中文标签（唯一前端真值，parity 门对后端 ON_SAMPLE_ERRORS）。
+import { ON_SAMPLE_ERROR_OPTIONS, onSampleErrorLabel } from "./onSampleError";
 import { tpv } from "../../theme";
 
 const VERDICT_META: Record<string, { color: string; label: string }> = {
@@ -36,6 +39,9 @@ type OverrideDraft = {
   threads?: number | null;
   ramp_seconds?: number | null;
   duration_seconds?: number | null;
+  /** G08 组级失败样本策略。undefined = 不覆盖——词表里没有 null 这个值，所以"清空"
+   *  与"改回 continue"是两件事，前端用 allowClear 只表达前者（不覆盖）。 */
+  on_sample_error?: OnSampleError | null;
 };
 
 export default function JmxImport(props: {
@@ -149,6 +155,7 @@ export default function JmxImport(props: {
       if (d.threads != null) item.threads = d.threads;
       if (d.ramp_seconds != null) item.ramp_seconds = d.ramp_seconds;
       if (d.duration_seconds != null) item.duration_seconds = d.duration_seconds;
+      if (d.on_sample_error != null) item.on_sample_error = d.on_sample_error;
       if (Object.keys(item).length > 1) out.push(item);
     }
     return out;
@@ -278,6 +285,9 @@ export default function JmxImport(props: {
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     原值 {g.threads} 并发 / {g.duration_seconds}s / 爬坡 {g.ramp_seconds}s /
                     {g.loops === -1 ? " 无限循环" : ` ${g.loops} 轮`} / {g.samplers.length} 请求
+                    {/* G08：策略也在"原值"里露出来——它是 JMX 里真写的组级值，
+                        覆盖栏不填就按它跑（services._apply_overrides 未覆盖保持原值）。 */}
+                    {" / "}{onSampleErrorLabel(g.on_sample_error)}
                   </Typography.Text>
                   {/* 上限 = 后端 THREADS_MAX / DURATION_MAX_SECONDS（api/performance.ts JMX_LIMITS 注出处）；
                       预览允许原样显示超限值（如 threads=500），提交前必须先覆盖到限内。 */}
@@ -293,6 +303,13 @@ export default function JmxImport(props: {
                     placeholder="爬坡秒" value={o.ramp_seconds ?? null}
                     data-testid={`jmx-ov-ramp-${gi}`}
                     onChange={(v) => setOverride(g.name, { ramp_seconds: v ?? undefined })} />
+                  {/* G08：留空 = 不覆盖，按上面那行"原值"里的策略跑。 */}
+                  <Select size="small" allowClear style={{ width: 220 }}
+                    placeholder="失败动作（不覆盖）" showSearch optionFilterProp="searchText"
+                    value={o.on_sample_error ?? undefined}
+                    data-testid={`jmx-ov-ose-${gi}`}
+                    options={ON_SAMPLE_ERROR_OPTIONS}
+                    onChange={(v: OnSampleError | undefined) => setOverride(g.name, { on_sample_error: v ?? undefined })} />
                 </div>
               );
             })}

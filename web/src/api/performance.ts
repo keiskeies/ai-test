@@ -4,6 +4,12 @@
 import { get, patch, post } from "./client";
 import type { Page } from "./api";
 
+/** 取样器错误后的动作（JMeter 的 ThreadGroup.on_sample_error）——后端
+ *  jmx_schemas.OnSampleError 的 Literal 镜像。词表唯一真值在后端
+ *  `jmx_schemas.ON_SAMPLE_ERRORS`，由 pages/performance/onSampleError.contract.test.ts
+ *  当场对源文本；中文标签与一句话说明在 pages/performance/onSampleError.ts。 */
+export type OnSampleError = "continue" | "startnextloop" | "stopthread" | "stoptest" | "stoptestnow";
+
 export type PerfAssertion = {
   type: string;
   path?: string | null;
@@ -27,6 +33,15 @@ export type PerfCase = {
   ramp_up_seconds: number;
   think_time_seconds: number;
   timeout_ms: number;
+  /** G08 失败样本策略（后端列，schemas.py:162）。**只有 source === "request" 读它执行**
+   *  （services.py:316-323 的读点纪律）：jmx/scenario 的组级策略在 thread_groups 快照里。
+   *  所以这条不是"每条用例都生效的一个设置"，编辑弹窗按 source 决定它可不可见。 */
+  on_sample_error: OnSampleError;
+  /** 负载形状由谁定义（request | jmx | scenario，schemas.py:176-178）。
+   *  != request 时上面的 method/url/headers/body 是**占位快照**，不许当"请求内容"展示。 */
+  source: string;
+  /** source != request 时的负载真相（组级 threads/loops/on_sample_error 都在这里面）。 */
+  thread_groups: Record<string, unknown>[];
   env_id: string | null;
   tags: string[];
   description: string | null;
@@ -99,6 +114,8 @@ export type PerfCaseCreateBody = {
   ramp_up_seconds?: number;
   think_time_seconds?: number;
   timeout_ms?: number;
+  /** 缺省 = 后端默认 continue。只有建出来的 source=request 会读它执行（见 PerfCase 同名字段）。 */
+  on_sample_error?: OnSampleError;
   env_id?: string | null;
   tags?: string[];
   description?: string | null;
@@ -113,6 +130,8 @@ export type PerfCaseUpdateBody = Omit<Partial<PerfCaseCreateBody>, "project_id">
   description_set?: boolean;
   version_id?: string | null;
   version_set?: boolean;
+  // on_sample_error 故意**没有** *_set 声明位：词表里没有 null 这个值，"改回默认"就显式
+  // 传 "continue"，与"不改"（不传）天然可分——schemas.py:121-125 同口径。
 };
 
 export type PerfRunOut = {
@@ -192,6 +211,10 @@ export type JmxThreadGroup = {
   ramp_seconds: number;           // ge=0
   loops: number;                  // -1 = 无限循环（JMeter continue_forever）
   duration_seconds: number;       // ge=1
+  /** 组级失败样本策略（jmx_schemas.JmxThreadGroup:104）。jmx/scenario 形态执行读快照里
+   *  的这一项、**不读** perf_case.on_sample_error 列（services.py:316-318）——两个线程组
+   *  一个 stopthread 一个 continue 在 JMX 里是合法的，压成用例级一列会丢信息。 */
+  on_sample_error: OnSampleError;
   samplers: JmxSampler[];
 };
 
@@ -230,6 +253,8 @@ export type JmxLoadOverride = {
   threads?: number;               // 1..threadsMax
   ramp_seconds?: number;          // ge=0
   duration_seconds?: number;      // 1..durationMaxSeconds
+  /** 缺省 = 不覆盖，保持 JMX 原值（不是"改回 continue"——词表里没有 null 这个值）。 */
+  on_sample_error?: OnSampleError;
 };
 
 export type JmxImportCommitIn = {
@@ -258,6 +283,8 @@ export type PerfFromScenarioIn = {
   ramp_seconds?: number;          // 默认 0，ge=0 且 ≤ duration_seconds（后端 model_validator）
   think_time_seconds?: number;    // 默认 0，0..60
   timeout_ms?: number;            // 默认 10000，1..timeoutMsMax
+  /** 默认 continue；落进那一个合成线程组的快照（不是用例列——source=scenario 不读列）。 */
+  on_sample_error?: OnSampleError;
   env_id?: string | null;
   tags?: string[];
   description?: string | null;
