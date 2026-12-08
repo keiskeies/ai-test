@@ -165,6 +165,13 @@ class PerfCaseOut(BaseModel):
     last_run_id: str | None = None
     last_run_status: str | None = None
     last_run_at: str | None = None
+    # 0095 场景化一族（G07/G08）：source 决定负载形状由谁定义；source != request 时
+    # 上面的 method/url/headers/body 是占位快照，前端不许当"请求内容"展示（models.py 同口径）。
+    source: str = "request"
+    jmx_file_id: str | None = None
+    thread_groups: list[dict[str, Any]] = []
+    csv_files: list[dict[str, Any]] = []
+    source_scenario_id: str | None = None
 
 
 class PerfCaseListIn(BaseModel):

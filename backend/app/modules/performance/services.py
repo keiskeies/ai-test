@@ -103,61 +103,23 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
         last_run_id=last.id if last else None,
         last_run_status=last.status if last else None,
         last_run_at=schemas.iso(last.created_at) if last else None,
+        source=c.source or "request", jmx_file_id=c.jmx_file_id,
+        thread_groups=[dict(g) for g in (c.thread_groups or [])],
+        csv_files=[dict(f) for f in (c.csv_files or [])],
+        source_scenario_id=c.source_scenario_id,
     )
 
 
 # ── 执行引擎（真实 HTTP 并发） ─────────────────────────────────────────────
+# 断言器与分位数从 executor_map 导入——Phase 4.3 说"断言复用现有断言器"，复用的
+# 诚实形态是只有一份代码：词表实现住在那边，run_load（单请求形态）与 execute_plan
+# （JMX/场景形态）调同一个函数。改名 _assert_ok/_percentile 保留旧调用点零改动。
 
-
-def _json_get(obj: Any, path: str) -> Any:
-    cur = obj
-    for part in (p for p in path.split(".") if p):
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        elif isinstance(cur, list) and part.isdigit() and int(part) < len(cur):
-            cur = cur[int(part)]
-        else:
-            return None
-    return cur
-
-
-def _assert_ok(assertions: list[dict], status: int, headers: Any, text: str, elapsed_ms: float) -> bool:
-    """逐条断言；一条不满足即失败。词表与 schemas.ASSERTION_TYPES 同源。"""
-    for a in assertions or []:
-        if a.get("enabled") is False:
-            continue
-        typ, exp = a.get("type"), a.get("expected")
-        if typ == "status_code":
-            # exp 缺失 = 断言没写完，判失败（不是「跳过」——跳过的断言等于没判）
-            if exp is None or status != int(exp):
-                return False
-        elif typ == "body_contains":
-            if str(exp) not in text:
-                return False
-        elif typ == "json_path_equals":
-            try:
-                body = json.loads(text) if text else None
-            except (ValueError, TypeError):
-                return False
-            if _json_get(body, str(a.get("path") or "")) != exp:
-                return False
-        elif typ == "header_exists":
-            if str(a.get("path") or "") not in headers:
-                return False
-        elif typ == "response_time_lt":
-            if exp is None or elapsed_ms >= float(exp):
-                return False
-    return True
-
-
-def _percentile(sorted_vals: list[float], p: float) -> float:
-    """最近秩分位数（nearest-rank）：p=95 → 第 ceil(0.95*N) 个（1-based）。"""
-    if not sorted_vals:
-        return 0.0
-    import math
-
-    rank = max(1, math.ceil(len(sorted_vals) * p))
-    return float(sorted_vals[rank - 1])
+from app.modules.performance.executor_map import assert_fail_reason as _assert_fail_reason
+from app.modules.performance.executor_map import assert_ok as _assert_ok
+from app.modules.performance.executor_map import build_run_plan as _build_run_plan
+from app.modules.performance.executor_map import execute_plan as _execute_plan
+from app.modules.performance.executor_map import percentile as _percentile
 
 
 def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
@@ -292,7 +254,55 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
     }
 
 
+# ── source 分派执行（Phase 4.3） ────────────────────────────────────────────
+# models.py 的纪律：source != "request" 时 method/url/headers/body 是占位快照，
+# 执行侧不许读。request → run_load（单请求形态，原路）；jmx/scenario → 读落库的
+# thread_groups/csv_files 快照翻译成 RunPlan 再执行（executor_map）。
+
+async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
+    source = (c.source or "request").lower()
+    if source == "request":
+        return await run_load(c)
+    if source not in ("jmx", "scenario"):
+        raise ApiError("conflict", f"暂不支持的执行来源：{source}", 409, {"source": source})
+    if not (c.thread_groups or []):
+        raise ApiError("conflict", "用例没有落库的线程组快照，无法执行（请重新导入 JMX）", 409,
+                       {"case_id": c.id})
+    csv_bytes: dict[str, bytes] = {}
+    if ctx is not None:
+        csv_bytes = await _load_csv_blobs(ctx, c)
+    plan = _build_run_plan(list(c.thread_groups or []), list(c.csv_files or []), csv_bytes)
+    return await _execute_plan(plan, timeout_ms=c.timeout_ms)
+
+
+async def _load_csv_blobs(ctx, c: PerfCase) -> dict[str, bytes]:
+    """按 csv_files[].file_id 经 REGISTRY 的 filelib 内部服务读原始字节（契约 1：零横向
+    import，形状同 env/advanced_config 的证书读取先例）。file_id 是 file_entry.id，
+    先 file_get 拿 blob id，再 file_blob_resolve 拿 base64 内容。"""
+    import base64
+
+    out: dict[str, bytes] = {}
+    for entry in c.csv_files or []:
+        file_id = str(entry.get("file_id") or "")
+        if not file_id:
+            continue
+        fspec = REGISTRY.get("file_get")
+        bspec = REGISTRY.get("file_blob_resolve")
+        assert fspec is not None and bspec is not None, "filelib 内部服务未注册"
+        finfo = await fspec.handler(fspec.model.model_validate(
+            {"project_id": c.project_id, "file_id": file_id}), ctx)
+        blob_id = getattr(getattr(finfo, "blob", None), "id", None)
+        if not blob_id:
+            continue
+        bout = await bspec.handler(bspec.model.model_validate(
+            {"project_id": c.project_id, "blob_id": blob_id}), ctx)
+        out[file_id] = base64.b64decode(bout.content_b64)
+    return out
+
+
 async def _persist_run(db, c: PerfCase, metrics: dict, actor_id: str | None) -> PerfRun:
+    # 并发/时长优先取**本次执行实际使用**的值（execute_plan 带回）；run_load（单请求
+    # 形态）不带这两个键，回落用例列——两条路径的 run 行都记真话而不是抄快照。
     run = PerfRun(
         id=new_id(), project_id=c.project_id, case_id=c.id, case_name=c.name,
         status=metrics["status"], total_requests=metrics["total_requests"],
@@ -300,8 +310,10 @@ async def _persist_run(db, c: PerfCase, metrics: dict, actor_id: str | None) -> 
         avg_ms=metrics["avg_ms"], min_ms=metrics["min_ms"], max_ms=metrics["max_ms"],
         p50_ms=metrics["p50_ms"], p90_ms=metrics["p90_ms"], p95_ms=metrics["p95_ms"],
         p99_ms=metrics["p99_ms"], rps=metrics["rps"], error_rate=metrics["error_rate"],
-        duration_seconds=c.duration_seconds, actual_seconds=metrics["actual_seconds"],
-        concurrency=c.concurrency, env_id=c.env_id, created_by=actor_id,
+        duration_seconds=int(metrics.get("duration_seconds") or c.duration_seconds),
+        actual_seconds=metrics["actual_seconds"],
+        concurrency=int(metrics.get("concurrency") or c.concurrency),
+        env_id=c.env_id, created_by=actor_id,
         error_message=metrics["error_message"],
     )
     db.add(run)
@@ -632,7 +644,7 @@ async def perf_case_run(payload: schemas.PerfCaseRunIn, ctx) -> schemas.PerfCase
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     if c.status != "normal":
         raise ApiError("not_found", "性能用例不存在（已回收）", 404, {"case_id": c.id})
-    metrics = await run_load(c)
+    metrics = await _metrics_for_case(c, ctx)
     run = await _persist_run(ctx.db, c, metrics, ctx.user_id)
     return schemas.PerfCaseRunOut(
         run_id=run.id, status=run.status,
@@ -690,7 +702,10 @@ async def amain_perf_case(project_id: str, case_id: str, *,
             if c is None or c.status != "normal":
                 return {"ok": False, "case_id": case_id,
                         "reason": "性能用例不存在" if c is None else "性能用例在回收站"}
-            metrics = await run_load(c)
+            # source 分派同 perf_case_run：worker 侧没有登录态 ctx，用创建者快照重建
+            # （csv blob 读取按创建者权限过 filelib 门，同 schedule 的 actor 口径）
+            from app.core.service import ctx_from_actor
+            metrics = await _metrics_for_case(c, ctx_from_actor(actor, db))
             run = await _persist_run(db, c, metrics, _actor_id(actor))
             return {"ok": True, "run_id": run.id, "case_id": case_id, "status": run.status}
     finally:
@@ -773,3 +788,228 @@ async def perf_report_delete(payload: schemas.PerfRunDeleteIn, ctx) -> schemas.O
     await ctx.db.delete(run)
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
+
+
+# ── G07：JMX 导入（预览 + 提交） ─────────────────────────────────────────────
+# 预览 = 解析（jmx.parse_jmx 纯函数）；提交 = 同一份 JmxPreview 原样回传 + 压力覆盖，
+# 落进 thread_groups/csv_files 快照。"预览与落库同一份解析结果"钉在类型上：commit 的
+# 入参模型就是预览的返回模型（jmx_schemas.JmxPreview），没有第二条解析路径。
+
+import base64  # noqa: E402  （放使用点附近：与文件既有"函数体内 import"纪律同一取向）
+
+from app.modules.performance import jmx as jmx_parse  # noqa: E402
+from app.modules.performance import jmx_schemas  # noqa: E402
+
+
+async def _registry_call(name: str, payload: dict, ctx) -> Any:
+    spec = REGISTRY.get(name)
+    if spec is None:
+        raise ApiError("internal_error", name + " 未注册（服务尚未初始化完成）", 500)
+    return await spec.handler(spec.model.model_validate(payload), ctx)
+
+
+async def _blob_bytes(ctx, project_id: str, file_id: str) -> tuple[str, bytes]:
+    """file_entry.id → (文件名, 原始字节)。经 filelib 内部服务，契约 1 零横向 import。"""
+    finfo = await _registry_call("file_get", {"project_id": project_id, "file_id": file_id}, ctx)
+    blob_id = getattr(getattr(finfo, "blob", None), "id", None)
+    if not blob_id:
+        raise ApiError("not_found", "文件内容不存在", 404, {"file_id": file_id})
+    bout = await _registry_call("file_blob_resolve",
+                                {"project_id": project_id, "blob_id": blob_id}, ctx)
+    return finfo.name, base64.b64decode(bout.content_b64)
+
+
+@service(
+    perm="performance:case:create", effect="read", name="perf_case_import_preview",
+    description="JMX 导入预览：解析线程组/请求/CSV/断言，逐节点给出 支持/忽略/拒绝 三张清单；"
+                "返回体原样作为提交入参（预览与落库同一份解析结果）",
+    http={"method": "POST", "path": "/performance-cases/import-jmx/preview", "tags": ["performance"]},
+)
+async def perf_case_import_preview(payload: jmx_schemas.ImportPreviewIn,
+                                   ctx) -> jmx_schemas.JmxPreview:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:create")
+    assert ctx.db is not None
+    jmx_name, jmx_bytes = await _blob_bytes(ctx, payload.project_id, payload.file_id)
+    csv_bytes: dict[str, bytes] = {}
+    for f in payload.csv_files:
+        _, data = await _blob_bytes(ctx, payload.project_id, f.file_id)
+        csv_bytes[f.name] = data
+    return jmx_parse.parse_jmx(jmx_bytes, source_file=jmx_name, csv_bytes=csv_bytes)
+
+
+def _apply_overrides(preview: jmx_schemas.JmxPreview, overrides: list[jmx_schemas.LoadOverrideIn],
+                     ) -> jmx_schemas.JmxPreview:
+    """压力页签的显式覆盖写回线程组（改完再校验上限）——这是"预览即落库"的唯一合法
+    变形通道：用户没覆盖的字段保持 JMX 原值，覆盖了什么前端预览里就显示什么。"""
+    by_name = {o.name: o for o in overrides}
+    if not by_name:
+        return preview
+    groups = []
+    for g in preview.thread_groups:
+        o = by_name.get(g.name)
+        if o is None:
+            groups.append(g)
+            continue
+        groups.append(g.model_copy(update={
+            k: v for k, v in (("threads", o.threads), ("ramp_seconds", o.ramp_seconds),
+                              ("duration_seconds", o.duration_seconds)) if v is not None}))
+    unknown = set(by_name) - {g.name for g in preview.thread_groups}
+    if unknown:
+        raise ApiError("validation_error", "压力覆盖里的线程组名在预览里不存在：" + "、".join(sorted(unknown)),
+                       422, {"groups": sorted(unknown)})
+    return preview.model_copy(update={"thread_groups": groups})
+
+
+def _validate_loaded_preview(preview: jmx_schemas.JmxPreview) -> None:
+    """覆盖合并后的最终校验：JMX 里的原始值可以超限显示（预览必须说真话），但落库/执行
+    不许超过本仓引擎承诺的能力（jmx_schemas 模块头的出处注释）。"""
+    for g in preview.thread_groups:
+        if g.threads > jmx_schemas.THREADS_MAX:
+            raise ApiError("validation_error",
+                           f"线程组「{g.name}」并发 {g.threads} 超过引擎上限 {jmx_schemas.THREADS_MAX}"
+                           "（单进程 asyncio 池口径），请在压力页签改小后提交", 422,
+                           {"group": g.name, "threads": g.threads})
+        if g.duration_seconds > jmx_schemas.DURATION_MAX_SECONDS:
+            raise ApiError("validation_error",
+                           f"线程组「{g.name}」持续 {g.duration_seconds}s 超过引擎上限 "
+                           f"{jmx_schemas.DURATION_MAX_SECONDS}s，请在压力页签改小后提交", 422,
+                           {"group": g.name, "duration_seconds": g.duration_seconds})
+        if g.ramp_seconds > g.duration_seconds:
+            raise ApiError("validation_error", f"线程组「{g.name}」爬坡秒数不能大于持续时间", 422,
+                           {"group": g.name})
+
+
+@service(
+    perm="performance:case:create", effect="write", name="perf_case_import_commit",
+    description="JMX 导入提交：预览结果原样回传（可带压力覆盖），拒绝节点非空则阻断；"
+                "解析快照落 thread_groups/csv_files，执行读快照不重解 XML",
+    http={"method": "POST", "path": "/performance-cases/import-jmx", "tags": ["performance"], "status": 201},
+)
+async def perf_case_import_commit(payload: jmx_schemas.ImportCommitIn,
+                                  ctx) -> schemas.PerfCaseOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:create")
+    assert ctx.db is not None
+    if payload.preview.has_rejects or payload.preview.counts.get("rejected"):
+        rejects = [n.model_dump() for n in payload.preview.nodes if n.verdict == "rejected"]
+        raise ApiError("conflict", "JMX 含不支持且影响流量结论的节点，先按清单改文件再提交", 409,
+                       {"rejected": rejects})
+    preview = _apply_overrides(payload.preview, payload.load_overrides)
+    _validate_loaded_preview(preview)
+    # JMX 本体必须真实存在于本项目文件库（预览与提交之间可能被删）；字节不再解析——
+    # 落库的就是预览那份快照，重解析反而制造"第二份真相"。
+    await _blob_bytes(ctx, payload.project_id, payload.jmx_file_id)
+    # CSV：每个数据集必须匹配到一个提交文件（执行期要读行）；列名以提交时重读为准
+    # （预览与提交之间 CSV 可能被换掉，列对不上会被执行期列校验拦，这里先给明确报错）。
+    csv_rows: list[dict] = []
+    for ds in preview.csv_datasets:
+        match = next((f for f in payload.csv_files if f.name.lower().rsplit("/", 1)[-1]
+                      == ds.basename.lower()), None)
+        if match is None:
+            raise ApiError("conflict", f"数据集「{ds.name}」缺少对应 CSV 文件：{ds.basename}", 409,
+                           {"dataset": ds.name, "basename": ds.basename})
+        _, data = await _blob_bytes(ctx, payload.project_id, match.file_id)
+        cols = jmx_parse.csv_columns(data, ds.has_header) or ds.columns
+        if not cols:
+            raise ApiError("validation_error",
+                           f"数据集「{ds.name}」无法读出列名（缺表头且 JMX 未声明 variableNames）", 422,
+                           {"dataset": ds.name})
+        csv_rows.append({"name": ds.name, "file_id": match.file_id, "basename": ds.basename,
+                         "columns": cols, "has_header": ds.has_header, "recycle": ds.recycle})
+    first = preview.thread_groups[0].samplers[0] if preview.thread_groups and \
+        preview.thread_groups[0].samplers else None
+    c = PerfCase(
+        project_id=payload.project_id, name=payload.name,
+        # 占位快照（models.py 纪律：source != request 时执行侧不许读这几列）：
+        # 取首个请求只为列表页"长得像有内容"，不代表执行形状。截到列宽（2000/10）。
+        method=(first.method if first else "GET")[:10], url=(first.url if first else "")[:2000],
+        headers=[list(h) for h in (first.headers if first else [])],
+        body=dict(first.body if first else {"type": "none", "content": None}),
+        assertions=[a.model_dump() for a in (first.assertions if first else [])],
+        concurrency=max(g.threads for g in preview.thread_groups),
+        duration_seconds=max(g.duration_seconds for g in preview.thread_groups),
+        ramp_up_seconds=preview.thread_groups[0].ramp_seconds,
+        think_time_seconds=0, timeout_ms=payload.timeout_ms,
+        env_id=payload.env_id, tags=_tags_dump(payload.tags), description=payload.description,
+        project_public=payload.project_public,
+        version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
+        created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
+        source="jmx", jmx_file_id=payload.jmx_file_id,
+        thread_groups=[g.model_dump() for g in preview.thread_groups],
+        csv_files=csv_rows,
+    )
+    ctx.db.add(c)
+    await ctx.db.commit()
+    return await _case_out(ctx.db, c)
+
+
+@service(
+    perm="performance:case:create", effect="write", name="perf_case_from_scenario",
+    description="引用接口场景建压测用例：场景内全部 HTTP 步骤按顺序映射为线程组采样器，"
+                "负载参数入参给定；抄一次后各自演化（source_scenario_id 只做溯源不级联）",
+    http={"method": "POST", "path": "/performance-cases/from-scenario", "tags": ["performance"], "status": 201},
+)
+async def perf_case_from_scenario(payload: jmx_schemas.FromScenarioIn,
+                                  ctx) -> schemas.PerfCaseConvertOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("performance:case:create")
+    assert ctx.db is not None
+    spec = REGISTRY.get("scenario_resolve")
+    assert spec is not None, "scenario_resolve 服务未注册"
+    out = await spec.handler(spec.model.model_validate({
+        "project_id": payload.project_id, "scenario_id": payload.scenario_id,
+    }), ctx)
+    reqs = _first_http_requests(out.step_graph)
+    if not reqs:
+        raise ApiError("conflict", "场景里没有可直接压测的 HTTP 请求步骤", 409,
+                       {"scenario_id": payload.scenario_id})
+    # 与 convert 同口径的诚实清单：非 HTTP 步骤/提取器/步骤间变量传递不搬，逐条回显
+    discarded = [
+        schemas.ConvertDiscard(
+            field="steps", reason=f"场景共 {len(reqs)} 个 HTTP 步骤全部映射为顺序采样器；"
+                                  "步骤间变量传递与非 HTTP 步骤不参与压测"),
+        schemas.ConvertDiscard(
+            field="extractors", reason="提取器是执行期动作，压测引擎无变量池"),
+    ]
+    think_ms = int(payload.think_time_seconds * 1000)
+    from app.modules.performance.jmx import _vars_in
+    samplers = []
+    for req in reqs:
+        fields, _ = _perf_from_request(req)
+        samplers.append({
+            "name": (fields["url"][:100] or "请求"), "method": fields["method"], "url": fields["url"],
+            "headers": fields["headers"], "body": fields["body"], "think_ms": think_ms,
+            "assertions": [], "variables": _vars_in(fields["url"], str(fields["body"].get("content") or "")),
+        })
+    groups = [{"name": (out.scenario_name or "场景")[:100], "threads": payload.threads,
+               "ramp_seconds": payload.ramp_seconds, "loops": -1,
+               "duration_seconds": payload.duration_seconds, "samplers": samplers}]
+    src_name = out.scenario_name or payload.scenario_id
+    name = (payload.name or src_name + "（压测）").strip()
+    dup = (await ctx.db.execute(select(PerfCase.id).where(
+        PerfCase.project_id == payload.project_id, PerfCase.name == name,
+        PerfCase.status == "normal").limit(1))).first()
+    if dup is not None:
+        name = name + " - 副本"
+    first = samplers[0]
+    c = PerfCase(
+        project_id=payload.project_id, name=name,
+        method=first["method"][:10], url=first["url"][:2000],  # 占位快照，同 jmx 提交口径
+        headers=first["headers"], body=first["body"],
+        concurrency=payload.threads, duration_seconds=payload.duration_seconds,
+        ramp_up_seconds=payload.ramp_seconds, think_time_seconds=payload.think_time_seconds,
+        timeout_ms=payload.timeout_ms, env_id=payload.env_id, tags=_tags_dump(payload.tags),
+        description=payload.description, project_public=payload.project_public,
+        version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
+        created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
+        source="scenario", source_scenario_id=payload.scenario_id,
+        thread_groups=groups, csv_files=[],
+    )
+    ctx.db.add(c)
+    await ctx.db.commit()
+    return schemas.PerfCaseConvertOut(
+        perf_case=await _case_out(ctx.db, c),
+        source={"kind": "scenario", "id": payload.scenario_id, "name": src_name},
+        discarded=discarded,
+    )
