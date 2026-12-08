@@ -67,6 +67,11 @@ import PilotDock from "./agent/float/PilotDock";
 // 免得 T17 接线那天才发现首屏悄悄胖了 4.5MB。
 const SceneEditorPage = lazy(() => import("./scene/SceneEditor"));
 const ReportDetailPage = lazy(() => import("./pages/reportDetail"));
+// 7.1（G18）工作台四页里的三张整页（待办/关注/我创建的）：入口只有工作台卡上的三个链接，
+// 不是任何页面的首屏依赖——懒载让 index chunk 不为「点开一次看全部」背三张表格的代码。
+const WorkbenchTodoPage = lazy(() => import("./pages/workbenchTodo"));
+const WorkbenchFocusPage = lazy(() => import("./pages/workbenchFocus"));
+const WorkbenchCreationPage = lazy(() => import("./pages/workbenchCreation"));
 // D183 步 6b：计划详情（/plans/:id）懒载，形状逐字对齐下方 reports/:id 的 Suspense+Spin。
 // 路由是它的前提：在文件末尾那条 `{path:"*"}` catch-all 下点不存在的 /plans/:id 不会 404，
 // 而是静默弹回工作台（丢筛选丢页码）——plans.tsx 名称列与 ⑬ 测试都等这条路由才翻。
@@ -108,6 +113,11 @@ const router = createHashRouter([
     element: <RequireAuth><Shell /></RequireAuth>,
     children: [
       { index: true, element: <Workbench /> },
+      // 7.1（G18）：工作台三张整页。路径挂在 workbench/ 下是刻意的——工作台是它们的唯一入口，
+      // 挂在根级会让侧栏出现三个与工作台重复的叶子（侧栏收敛那轮的口径）。
+      { path: "workbench/todo", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchTodoPage /></Suspense> },
+      { path: "workbench/focus", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchFocusPage /></Suspense> },
+      { path: "workbench/creation", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchCreationPage /></Suspense> },
       { path: "api", element: <ApiPage /> },
       { path: "datasets", element: <DatasetsPage /> },
       { path: "runs", element: <RunsPage /> },

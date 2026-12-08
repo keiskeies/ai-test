@@ -48,6 +48,9 @@ export type PlanReportListRow = {
   not_executed: number;
   pass_rate: number;
   execute_rate: number;
+  /** Phase 1.2：报告总结。与详情 PlanReportOut.summary 同一列——列表/预览/详情三个读面
+   *  一份真相。NULL = 从未写过，与 "" (写过又清空) 是两件事，所以类型保留 null 不用 undefined 兜。 */
+  summary?: string | null;
   created_by?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
