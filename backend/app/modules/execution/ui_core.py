@@ -331,13 +331,18 @@ class _Browser:
 
 async def run_ui(commands: list[dict], *, elements: dict[str, dict],
                  variables: dict[str, str] | None = None, base_url: str | None = None,
-                 headless: bool = True, browser_channel: str = "",
+                 headless: bool = True, browser_channel: str = "", auto_capture: bool = True,
                  timeout_ms: int = 10_000, max_runtime_ms: int | None = None,
                  should_cancel: Callable[[], Awaitable[bool]] | None = None) -> UiResult:
     """跑一条 UI 用例（§7.2 扁平命令列表 + G05 流程控制）。一切失败归一进行结果，不抛穿（同 run_api）。
 
     elements 由调用方解析好传入（驱动器不懂数据库，R94）；should_cancel 是异步探测，
     在每条命令前与 sleep 的每个 500ms 切片后被查询。
+
+    auto_capture 是四处**自动**取证（命令失败自动截图/DOM × 主循环与循环体两处、
+    整案终态截图）的总闸，对应 `ui_case.performance_mode` 的语义（§L15 裁定 A：
+    performance_mode=True ⇒ auto_capture=False）。默认 True = 既有行为一条不改。
+    用户自己写的 `screenshot` 命令是测试内容，**不受本开关影响**，永远照常执行。
     """
     from playwright.async_api import async_playwright  # R95：延迟 import，见模块 docstring
 
@@ -353,7 +358,11 @@ async def run_ui(commands: list[dict], *, elements: dict[str, dict],
         return False if should_cancel is None else await should_cancel()
 
     async def capture(need: str, step_id: str, reason: str) -> None:
-        """截图/DOM 采集，带 D5 配额；裁掉的记账，绝不静默不截。"""
+        """截图/DOM 采集，带 D5 配额；裁掉的记账，绝不静默不截。
+
+        这是**无条件**采集器：自动取证的开关（auto_capture）不放在这里 —— 用户显式
+        写的 `screenshot` 命令与四处自动取证走同一个采集器，开关若放这里会把用户命令
+        一起闸掉。自动闸见 _run_commands/_run_control 内 `if auto_capture:` 的三处。"""
         if budget[need] <= 0:
             overflow.append(step_id + ": " + reason + "因每案制品配额（"
                             + str(MAX_SHOTS_PER_CASE) + " 图 + " + str(MAX_DOM_PER_CASE)
@@ -396,7 +405,8 @@ async def run_ui(commands: list[dict], *, elements: dict[str, dict],
                 page = await context.new_page()
                 b = _Browser(context, page, overflow, timeout_ms)
                 await _run_commands(b, commands or [], elements, vars_, result,
-                                    base_url, timeout_ms, deadline, cancelled, capture)
+                                    base_url, timeout_ms, deadline, cancelled, capture,
+                                    auto_capture)
             finally:
                 try:
                     await browser.close()
@@ -435,7 +445,7 @@ class _Stopped:
 
 async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: dict[str, str],
                         result: UiResult, base_url: str | None, default_ms: int,
-                        deadline: float | None, cancelled, capture) -> None:
+                        deadline: float | None, cancelled, capture, auto_capture: bool) -> None:
     """主循环：逐命令执行，红即停（fail_fast），停后剩余补 skip；D5 制品在这里记账。
 
     G05 起这是**下标遍历**而不是 for-each：if/loop 要整段消费/跳过其后的 N 条命令。
@@ -456,9 +466,12 @@ async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: d
             stopped.reason = "fail_fast"
 
     async def finalize_failure(row: dict, step: Mapping) -> None:
-        # 失败自动制品（§6.3 + D5）：当场 1 图 + 1 DOM，配额内
-        await capture("shot", row["id"], "命令失败自动截图")
-        await capture("dom", row["id"], "命令失败自动 DOM 快照")
+        # 失败自动制品（§6.3 + D5）：当场 1 图 + 1 DOM，配额内。
+        # auto_capture=False（用例开 performance_mode）时整段跳过——这不是配额裁掉，
+        # 是用户主动不要取证，故不写 overflow 账（写了反而是谎账）。
+        if auto_capture:
+            await capture("shot", row["id"], "命令失败自动截图")
+            await capture("dom", row["id"], "命令失败自动 DOM 快照")
         fail_stop(step)
 
     while i < total:
@@ -495,7 +508,7 @@ async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: d
         if t in _CONTROL_TYPES:
             consumed = await _run_control(b, commands, i, elements, vars_, result,
                                           base_url, default_ms, deadline, cancelled,
-                                          capture, stopped)
+                                          capture, stopped, auto_capture)
             has_failure = has_failure or consumed["has_failure"]
             i += consumed["advance"]
             continue
@@ -531,9 +544,11 @@ async def _run_commands(b: _Browser, commands: list, elements: Mapping, vars_: d
             await finalize_failure(row, step)
         i += 1
 
-    # D5 终态截图：无论绿红都留一张现场（配额未尽时；裁掉的已记进 overflow 说出口）
-    last_id = result.commands[-1]["id"] if result.commands else "?"
-    await capture("shot", last_id, "整案终态截图")
+    # D5 终态截图：无论绿红都留一张现场（配额未尽时；裁掉的已记进 overflow 说出口）。
+    # performance_mode（auto_capture=False）下跳过，同 finalize_failure 的口径。
+    if auto_capture:
+        last_id = result.commands[-1]["id"] if result.commands else "?"
+        await capture("shot", last_id, "整案终态截图")
     result.passed = (not has_failure and result.error is None
                      and all(c["status"] in ("pass", "skip") for c in result.commands))
 
@@ -567,7 +582,7 @@ async def _exec_tracked(b: _Browser, step: Mapping, elements: Mapping, vars_: di
 async def _run_control(b: _Browser, commands: list, i: int, elements: Mapping,
                        vars_: dict[str, str], result: UiResult, base_url: str | None,
                        default_ms: int, deadline: float | None, cancelled, capture,
-                       stopped: _Stopped) -> dict:
+                       stopped: _Stopped, auto_capture: bool) -> dict:
     """执行 i 位的 if/loop。返回 {"advance": 消费条数(含自身), "has_failure": bool}。
 
     行形状（R102，见 docstring）：控制命令本身一行；体内命令各一行——if 假分支补 skip，
@@ -649,8 +664,11 @@ async def _run_control(b: _Browser, commands: list, i: int, elements: Mapping,
                 broke_round = True
                 break
             if brow["status"] in ("fail", "error"):
-                await capture("shot", bid, "命令失败自动截图")
-                await capture("dom", bid, "命令失败自动 DOM 快照")
+                # 循环体内失败自动制品，闸与主循环 finalize_failure 同源（performance_mode
+                # 下跳过，不写 overflow 账，口径同前）。
+                if auto_capture:
+                    await capture("shot", bid, "命令失败自动截图")
+                    await capture("dom", bid, "命令失败自动 DOM 快照")
                 if not j.get("optional"):
                     # 确定语义：体内非 optional 失败 = 中断整个循环（optional 只豁免这一条，
                     # 记账行已带 fail/error，循环照常跑完剩余轮）。

@@ -990,6 +990,11 @@ async def h_ui_case(node: Mapping, ctx: ExecutionContext, *, run_children,
     # 劈叉成「命令拼出来是 A 站、前缀指 B 站」。运行期变量层（ctx.vars）优先，
     # 用例自己环境里解析出的 base_url 兜底（与 resolve 的可执行判定口径兼容）。
     base_url = ctx.vars.get("base_url") or resolved.get("base_url")
+    # 浏览器与取证开关取 resolve 出参的最终值（G04 §L15）：解析规则住在用例侧模块的
+    # 单一 helper 里，本处理器只是传送带的另一头——这里再读一遍全局 settings 就会
+    # 出现「调试入口按用例换浏览器、场景入口永远跟随全局」的分裂行为。
+    # ctx.vars 优先口径只适用于 base_url（运行期换环境），不适用浏览器/取证开关：
+    # 那是用例资产，不是运行期变量。
     t0 = time.perf_counter()
     result = await run_ui(
         list(resolved.get("commands") or []),
@@ -997,7 +1002,8 @@ async def h_ui_case(node: Mapping, ctx: ExecutionContext, *, run_children,
         variables=input_vars,
         base_url=base_url,
         headless=settings.ui_headless,
-        browser_channel=settings.ui_browser_channel,
+        browser_channel=str(resolved.get("browser_channel") or ""),
+        auto_capture=not bool(resolved.get("performance_mode") or False),
         timeout_ms=settings.ui_command_timeout_ms,
         should_cancel=lambda: is_cancelled(ctx.bus, ctx.run_id))
     elapsed_ms = int((time.perf_counter() - t0) * 1000)

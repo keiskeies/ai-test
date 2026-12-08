@@ -166,8 +166,42 @@ class UiCaseResolveOut(BaseModel):
     elements: dict[str, dict] = Field(default_factory=dict)  # id → {name, locator_type, locator}
     variables: dict[str, str] = Field(default_factory=dict)
     base_url: str | None = None
+    # G04 §L15：执行剖面两字段（浏览器 channel 最终值 + 自动取证开关）。放进**出参**
+    # 而不是让两个调用点各自从列重算，是单一真相源的要求：debug/worker 走
+    # _execute_ui_run、场景走 ui_case_resolve，谁都不许再碰 settings 兜底逻辑。
+    browser_channel: str = ""
+    performance_mode: bool = False
     executable: bool = True
     reason: str | None = None
+
+
+def _exec_profile(case: UiCase) -> tuple[str, bool]:
+    """ui_case 两列 → 执行核入参的唯一一份解析（§L15 裁定 A/B）。
+
+    为什么在这里解析、而不是 debug 与 scenario 两个调用点各写一遍：
+    - 两个调用点（`_execute_ui_run` 与场景引擎的 ui_case 处理器）必须对同一条用例
+      得出**同一个**浏览器与取证结论。解析规则一旦有两份，改一份漏一份就是
+      「调试能跑、场景里换浏览器」这类分裂 bug 的标准产地。
+    - 场景侧被契约 1 挡着（不许 import 本模块），只能经 `ui_case_resolve` 出参拿值——
+      所以规则的本体必须落在 resolve 经过的这里，出参字段就是它的传送带。
+    - settings 兜底也收在这一个函数里：调用点侧看不到「NULL 意味着读全局」这件事，
+      它们只看见最终值。
+
+    规则（裁定 B，与前端 web/src/api/uiSuite.ts 的 BROWSER_VALUES 手抄对齐）：
+    - browser == "chromium" → ""（执行器内置引擎，不传 channel）
+    - browser in ("chrome", "msedge") → 原值（Playwright channel，用系统浏览器）
+    - browser is None → 跟随全局 settings.ui_browser_channel（"" = 内置 chromium）
+    词表之外的值不可能从 API 进来（schemas.BROWSER_VALUES 在写侧闸住），这里不再设防——
+    多写一层"防御"反而暗示存在第四种值，那是对词表的第二次撒谎。
+    """
+    settings = get_settings()
+    if case.browser == "chromium":
+        channel = ""
+    elif case.browser in ("chrome", "msedge"):
+        channel = case.browser
+    else:  # None = 从未设置，跟随全局；其余值被写侧词表挡住，理论不可达
+        channel = settings.ui_browser_channel
+    return channel, bool(case.performance_mode)
 
 
 # commands 是**列表**（§7.2 扁平命令序列），当年声明手滑写成 dict：dict 一路传给
@@ -220,7 +254,7 @@ async def _resolve_parts(db, ctx, c: UiCase) -> tuple[dict[str, dict], dict[str,
 
 @service(
     perm="ui:case:read", effect="read", name="ui_case_resolve",
-    description="解析 UI 用例的有效执行形态（命令/元素/变量/base_url）；"
+    description="解析 UI 用例的有效执行形态（命令/元素/变量/base_url/浏览器 channel/性能模式）；"
                 "不可执行回 executable=False + reason，绝不 422；供执行链与调试端点内部调用",
     http=None, tool=False, resident=False,
 )
@@ -234,10 +268,12 @@ async def ui_case_resolve(payload: UiCaseResolveIn, ctx) -> UiCaseResolveOut:
         raise ApiError("not_found", "UI 用例不存在（在回收站）", 404, {"case_id": c.id})
     elements, variables, commands, base_url, env_name, problems = await _resolve_parts(
         ctx.db, ctx, c)
+    channel, perf = _exec_profile(c)
     return UiCaseResolveOut(
         case_id=c.id, case_name=c.name, priority=c.priority, env_id=c.env_id,
         env_name=env_name, commands=commands, elements=elements, variables=variables,
-        base_url=base_url, executable=not problems,
+        base_url=base_url, browser_channel=channel, performance_mode=perf,
+        executable=not problems,
         reason="；".join(problems) if problems else None)
 
 
@@ -386,10 +422,15 @@ async def _execute_ui_run(db: Any, rec: RunRecord, *, actor: Mapping | None, bus
             return await bus.exists_key(_CANCEL_KEY + run_id)
 
         t0 = time.perf_counter()
+        # G04 §L15：浏览器与取证开关吃用例列（经 _exec_profile 的唯一解析），不再
+        # 硬填全局——全局只在 browser IS NULL 时经 helper 兜底。headless 仍走全局：
+        # 那是部署形态不是用例语义（裁定 A 明确 performance_mode ≠ headless）。
+        browser_channel, performance_mode = _exec_profile(case)
         async with ui_run_gate():
             result = await run_ui(
                 commands, elements=elements, variables=variables, base_url=base_url,
-                headless=settings.ui_headless, browser_channel=settings.ui_browser_channel,
+                headless=settings.ui_headless, browser_channel=browser_channel,
+                auto_capture=not performance_mode,
                 timeout_ms=settings.ui_command_timeout_ms, max_runtime_ms=max_runtime,
                 should_cancel=should_cancel)
         elapsed_ms = int((time.perf_counter() - t0) * 1000)

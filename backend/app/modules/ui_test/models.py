@@ -118,8 +118,14 @@ class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     # 浏览器词表 = 执行器真相：execution/ui_core.py 只起 chromium，browser_channel
     # 只认 ""/chrome/msedge。存 firefox 的用例永远跑不起来——一列装着执行器拒绝的值
     # 就是撒谎的列。所以这里不照抄 MS 的 firefox/safari 全集，只开执行器支持的三个。
+    # 解析规则（§L15 裁定 B，单一真相源在 debug_services._exec_profile）：
+    # chromium→""（内置引擎）、chrome/msedge→原值当 channel、NULL→跟随全局
+    # settings.ui_browser_channel。前端手抄同一词表（web/src/api/uiSuite.ts）。
     browser: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    # 性能模式：不截图、不存 trace、不等稳定，把 UI 执行压成尽量接近纯请求耗时。
+    # 性能模式（§L15 裁定 A）：为真 = 执行时跳过**自动**取证（命令失败自动截图/DOM、
+    # 整案终态截图，见 execution/ui_core.py 的 auto_capture 闸）；用户自己写的
+    # screenshot 命令是测试内容，照常执行。旧注释里"不存 trace、不等稳定"是执行核
+    # 里不存在的行为，已删（D10：注释也不许撒谎）。不承诺提速幅度——没实测过。
     # 默认关：关是既有行为，存量行的 0 是真话而不是「未知」。
     performance_mode: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0"
