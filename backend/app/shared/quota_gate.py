@@ -8,8 +8,10 @@ REGISTRY 派发，零 import iam。同形状的另一例是 shared/project_gate�
 **为什么要有这个文件**：`workspace_quota_check` 注册了却只有 iam 自己两处调用
 （加成员 / 建项目），另外三格（api / performance / resource_pool）零调用点——
 配额页能把接口数上限改成 3、接口照样能建到第 300 条。那就是计划 D10 说的假门：
-一个能设、能显示、但不拦任何东西的控件。四个创建入口各写一段 REGISTRY 取 spec 的
-样板也是 D9 明令禁止的「散落 if」，所以样板收在这一个函数里，调用点只一行。
+一个能设、能显示、但不拦任何东西的控件。缺的那三格现已全部接线（api 2 处 = create +
+import-commit，performance 1 个 helper 覆盖五个建入口，resource_pool 1 处 = create），
+本文件是它们共用的唯一调用形态。各创建入口各写一段 REGISTRY 取 spec 的样板也是 D9
+明令禁止的「散落 if」，所以样板收在这一个函数里，调用点只一行。
 
 口径（与 iam/quota_services.check_quota 一致，本文件不复制判定逻辑）：
 - **硬拦截（hard_enforce=True）**：超限 409 `quota_exceeded`、停用模块 409
