@@ -3,8 +3,8 @@
 钉四条：
 ① create/PATCH 的词表门（schemas 的 Literal 直接 422，不落库脏值）；PATCH 缺省不改。
 ② copy 逐字段带上策略列。
-③ from-scenario 的快照**显式**写 loops=-1 / on_sample_error="continue"（"预览即落库"
-   的诚实形态，不靠翻译层兜底演戏）。
+③ from-scenario 的快照**显式**写 loops=-1 与用户选的组级策略（"预览即落库"的诚实形态，
+   不靠翻译层兜底演戏；缺省 continue = JMeter 自己的默认）。
 ④ G08 纪律的执行侧读点：request 形态 _metrics_for_case 读列；jmx/scenario 形态读快照
    ——列上写 stoptestnow、快照写 continue 时，进入执行层的组策略必须是 continue。
    这一条用替身 spy 抓 `_execute_plan` 的入参：既钉住"快照赢列"，也顺手钉住一个
@@ -85,19 +85,23 @@ async def test_copy逐字段带上策略列(client, make_user, session) -> None:
     assert r.json()["on_sample_error"] == "stoptestnow"
 
 
-# ── ③ from-scenario 快照显式带 loops=-1 / on_sample_error="continue" ─────────
+# ── ③ from-scenario 快照显式带 loops=-1 与用户选的组级策略 ───────────────────
 
-async def test_from_scenario快照显式写无限与continue(client, make_user, session) -> None:
-    _, h = await make_user("oseapi5", admin=True)
-    pid = await _project(client, h, "OSE API 5")
+async def _scenario(client, h, pid: str, name: str) -> str:
     r = await client.post(_BASE + "/scenarios", headers=h, json={
-        "project_id": pid, "name": "OSE 源场景", "step_graph": {"version": 1, "nodes": [
+        "project_id": pid, "name": name, "step_graph": {"version": 1, "nodes": [
             {"key": "a", "kind": "http_direct",
              "config": {"method": "GET", "url": "http://ose.test/a"}},
             {"key": "b", "kind": "http_direct",
              "config": {"method": "POST", "url": "http://ose.test/b"}}]}})
     assert r.status_code in (200, 201), r.text
-    sid = r.json()["id"]
+    return r.json()["id"]
+
+
+async def test_from_scenario快照显式写无限与continue(client, make_user, session) -> None:
+    _, h = await make_user("oseapi5", admin=True)
+    pid = await _project(client, h, "OSE API 5")
+    sid = await _scenario(client, h, pid, "OSE 源场景")
     r = await client.post(_BASE + "/performance-cases/from-scenario", headers=h, json={
         "project_id": pid, "scenario_id": sid, "name": "场景转压测",
         "threads": 2, "duration_seconds": 1})
@@ -108,6 +112,57 @@ async def test_from_scenario快照显式写无限与continue(client, make_user, 
     # "预览即落库"：显式写出来，而不是留缺键让翻译层兜底演戏。
     assert g["loops"] == -1 and g["on_sample_error"] == "continue"
     assert [s["url"] for s in g["samplers"]] == ["http://ose.test/a", "http://ose.test/b"]
+
+
+async def test_from_scenario用户选的策略落进快照而不是被硬编码吃掉(
+        client, make_user, session) -> None:
+    # 建组那一行曾经是 "on_sample_error": "continue" 字面量——传 stopthread 也会被写成
+    # continue（默认值恰好相同，所以③那条测不出来）。这条用**非默认值**把"读 payload"
+    # 与"写死 continue"分开：变异回字面量必须红。
+    _, h = await make_user("oseapi5b", admin=True)
+    pid = await _project(client, h, "OSE API 5B")
+    sid = await _scenario(client, h, pid, "OSE 源场景 B")
+    r = await client.post(_BASE + "/performance-cases/from-scenario", headers=h, json={
+        "project_id": pid, "scenario_id": sid, "name": "场景转压测停线程",
+        "threads": 2, "duration_seconds": 1, "on_sample_error": "stopthread"})
+    assert r.status_code == 201, r.text
+    g = r.json()["perf_case"]["thread_groups"][0]
+    assert g["on_sample_error"] == "stopthread"
+
+
+# ── ③b 压力覆盖能改组级策略（未覆盖保持原值） ───────────────────────────────
+
+def _preview_with(groups: list[dict]):
+    from app.modules.performance import jmx_schemas
+    return jmx_schemas.JmxPreview(thread_groups=[jmx_schemas.JmxThreadGroup(**g) for g in groups])
+
+
+def test_压力覆盖未给的字段保持JMX原值_给策略就换掉它() -> None:
+    # 这条同时补 _apply_overrides 的空白覆盖：它此前**零测试**，"未覆盖保持原值"全靠注释。
+    from app.modules.performance import jmx_schemas
+    preview = _preview_with([
+        {"name": "A", "threads": 3, "ramp_seconds": 1, "loops": 5,
+         "duration_seconds": 20, "on_sample_error": "stoptestnow"},
+        {"name": "B", "threads": 4, "ramp_seconds": 2, "loops": 6,
+         "duration_seconds": 30, "on_sample_error": "continue"},
+    ])
+    out = svc._apply_overrides(preview, [
+        jmx_schemas.LoadOverrideIn(name="A", on_sample_error="continue"),
+        jmx_schemas.LoadOverrideIn(name="B", threads=9),
+    ])
+    a, b = out.thread_groups
+    assert a.on_sample_error == "continue"  # 覆盖生效
+    assert (a.threads, a.loops, a.duration_seconds) == (3, 5, 20)  # 没覆盖的一个没动
+    assert b.on_sample_error == "continue" and b.threads == 9
+
+
+def test_覆盖里的策略也要过词表门_脏值422不落库() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    from app.modules.performance import jmx_schemas
+    with pytest.raises(ValidationError):
+        jmx_schemas.LoadOverrideIn(name="A", on_sample_error="fail_fast")
 
 
 # ── ④ G08 读点纪律：request 读列、jmx/scenario 读快照 ────────────────────────

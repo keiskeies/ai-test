@@ -938,7 +938,8 @@ def _apply_overrides(preview: jmx_schemas.JmxPreview, overrides: list[jmx_schema
             continue
         groups.append(g.model_copy(update={
             k: v for k, v in (("threads", o.threads), ("ramp_seconds", o.ramp_seconds),
-                              ("duration_seconds", o.duration_seconds)) if v is not None}))
+                              ("duration_seconds", o.duration_seconds),
+                              ("on_sample_error", o.on_sample_error)) if v is not None}))
     unknown = set(by_name) - {g.name for g in preview.thread_groups}
     if unknown:
         raise ApiError("validation_error", "压力覆盖里的线程组名在预览里不存在：" + "、".join(sorted(unknown)),
@@ -1071,9 +1072,10 @@ async def perf_case_from_scenario(payload: jmx_schemas.FromScenarioIn,
         })
     groups = [{"name": (out.scenario_name or "场景")[:100], "threads": payload.threads,
                "ramp_seconds": payload.ramp_seconds, "loops": -1,
-               # 快照显式带组级失败策略（JMeter/MS 默认 continue）：执行读快照不读列，
-               # 缺键虽会兜底 continue，但快照里写明才是"预览即落库"的诚实形态。
-               "on_sample_error": "continue",
+               # 快照显式带组级失败策略（执行读快照不读列，services.py:316-318 的纪律）：
+               # 缺键虽会兜底 continue，但快照里写明才是"预览即落库"的诚实形态——所以这一键
+               # 取用户选的 payload.on_sample_error，而不是硬编码 continue。
+               "on_sample_error": payload.on_sample_error,
                "duration_seconds": payload.duration_seconds, "samplers": samplers}]
     src_name = out.scenario_name or payload.scenario_id
     name = (payload.name or src_name + "（压测）").strip()

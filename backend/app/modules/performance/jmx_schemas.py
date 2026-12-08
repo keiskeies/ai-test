@@ -154,6 +154,10 @@ class LoadOverrideIn(BaseModel):
     threads: int | None = Field(default=None, ge=1, le=THREADS_MAX)
     ramp_seconds: float | None = Field(default=None, ge=0)
     duration_seconds: int | None = Field(default=None, ge=1, le=DURATION_MAX_SECONDS)
+    # 组级失败样本策略也可覆盖：JMX 里写死 stoptestnow、这一轮只想让它 continue 跑完看
+    # 全量失败分布，是改 JMX 之外的正当诉求。与 threads 同口径——None = 不改、保持原值，
+    # 所以这一栏**不是**"清空"而是"未覆盖"（词表里没有 null 这个值，见 ON_SAMPLE_ERRORS）。
+    on_sample_error: OnSampleError | None = None
 
 
 class ImportCommitIn(BaseModel):
@@ -188,6 +192,9 @@ class FromScenarioIn(BaseModel):
     ramp_seconds: float = Field(default=0, ge=0, le=DURATION_MAX_SECONDS)
     think_time_seconds: float = Field(default=0, ge=0, le=60)
     timeout_ms: int = Field(default=10000, ge=1, le=120000)
+    # 组级失败样本策略：场景形态只有一个合成线程组，策略落进那份快照（services 建组处）。
+    # 词表五值全认——不在这替用户砍成三值（台账 L9 裁定）。
+    on_sample_error: OnSampleError = "continue"
     env_id: str | None = None
     tags: list[str] = Field(default_factory=list)
     description: str | None = None
