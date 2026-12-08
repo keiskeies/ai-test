@@ -33,6 +33,8 @@ from app.modules.performance import schemas
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.filters import _like
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.project_gate import ensure_project_writable
+from app.shared.quota_gate import quota_gate
 from app.shared.visibility import assert_row_visible, visible_clause
 
 if TYPE_CHECKING:  # 运行期不把 AsyncSession 拉进依赖图
@@ -330,6 +332,28 @@ async def _persist_run(db, c: PerfCase, metrics: dict, actor_id: str | None) -> 
 # ── @service 注册（perm / http path 见各装饰器） ───────────────────────────
 
 
+async def _gate_new_case(ctx, project_id: str) -> None:
+    """新建性能用例前的两道项目级门（G10 归档 / G25 配额），五个建入口共用一个口子。
+
+    为什么是这五个而不是只有 perf_case_create：配额数的是 `perf_case` 行数
+    （iam/quota_services.py:133 `_perf_case`），所以**任何一条长出 PerfCase 行的路都必须
+    过门**——只钉 create 等于给了四条绕门路线（copy / convert / import-jmx /
+    from-scenario 全吃 `performance:case:create`，谁都不会去找 create 那条门）。
+    api 域当初只有两个插入点，所以那里写成两处；这里是五个，改成收敛成一个函数——
+    五个调用点各写一遍顺序，早晚会有一处写反。
+
+    顺序 = 归档 → 配额，且都在任何"这一条行不行"的判断（重名、JMX 节点拒绝、
+    数据集缺 CSV）之前：先答「这个地方能不能长新资产」，再答「这一条行不行」。
+    反过来的话，配额已满的空间里用户会先被引去改名/改文件，白跑一趟还会让他以为
+    409 是那一步搞出来的。见 shared/project_gate 与 shared/quota_gate 的文件头。
+
+    `adding` 全为 1：这五个服务每个都只落一行（JMX 导入再怎么多线程组也只建一条
+    PerfCase，与 api 域 import 一次落几百行不是一回事）。
+    """
+    await ensure_project_writable(ctx, project_id)
+    await quota_gate(ctx, project_id, kind="performance", module="performance")
+
+
 @service(
     perm="performance:case:create", effect="write", name="perf_case_create",
     description="创建性能用例（HTTP 请求形态 + 并发/持续/爬坡/思考时间/超时等负载参数）",
@@ -339,6 +363,7 @@ async def perf_case_create(payload: schemas.PerfCaseCreateIn, ctx) -> schemas.Pe
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:create")
     assert ctx.db is not None
+    await _gate_new_case(ctx, payload.project_id)
     c = PerfCase(
         project_id=payload.project_id, name=payload.name, method=payload.method, url=payload.url,
         headers=[list(h) for h in payload.headers], body=_body_dump(payload.body),
@@ -484,6 +509,7 @@ async def perf_case_copy(payload: schemas.PerfCaseCopyIn, ctx) -> schemas.PerfCa
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:create")
     assert ctx.db is not None
+    await _gate_new_case(ctx, payload.project_id)
     src = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     if src.status != "normal":
         raise ApiError("not_found", "性能用例不存在（已回收）", 404, {"case_id": src.id})
@@ -606,6 +632,7 @@ async def perf_case_convert(payload: schemas.PerfCaseConvertIn, ctx) -> schemas.
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:create")
     assert ctx.db is not None
+    await _gate_new_case(ctx, payload.project_id)
     req, src_name, extra = await _resolve_source(ctx, payload)
     fields, req_discard = _perf_from_request(req)
     discarded = req_discard + extra
@@ -891,6 +918,7 @@ async def perf_case_import_commit(payload: jmx_schemas.ImportCommitIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:create")
     assert ctx.db is not None
+    await _gate_new_case(ctx, payload.project_id)
     if payload.preview.has_rejects or payload.preview.counts.get("rejected"):
         rejects = [n.model_dump() for n in payload.preview.nodes if n.verdict == "rejected"]
         raise ApiError("conflict", "JMX 含不支持且影响流量结论的节点，先按清单改文件再提交", 409,
@@ -955,6 +983,7 @@ async def perf_case_from_scenario(payload: jmx_schemas.FromScenarioIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("performance:case:create")
     assert ctx.db is not None
+    await _gate_new_case(ctx, payload.project_id)
     spec = REGISTRY.get("scenario_resolve")
     assert spec is not None, "scenario_resolve 服务未注册"
     out = await spec.handler(spec.model.model_validate({
