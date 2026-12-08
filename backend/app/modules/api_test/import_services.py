@@ -26,6 +26,8 @@ from app.modules.api_test import (
     schemas,
 )
 from app.modules.api_test.models import ApiDefinition
+from app.shared.project_gate import ensure_project_writable
+from app.shared.quota_gate import quota_gate
 
 # C2 Phase 2.4：六源分派。postman/har 切到同级保真矩阵模块（错误消息与 importers
 # 版逐字兼容，增强位只在 auth 提取/聚合计数上新增）；jmeter/metersphere 是新增格式。
@@ -205,6 +207,17 @@ async def api_import_commit(payload: schemas.ImportCommitIn, ctx) -> ServiceResu
         return schemas.ImportCommitOut(
             ok=False, created=0, updated=0, skipped=0, failed=len(failures), failures=failures,
         )
+
+    # 项目级两道门（G10 归档 / G25 配额）。这里的位置和单条创建（services.py
+    # api_definition_create：紧接 ensure_project_access）不一样，是被 `adding` 逼的——
+    # 只有逐条校验跑完才知道这批真会新增几条，而 adding 写死 1 等于门形同虚设：
+    # 上限 5 的空间一次导 300 条照样过（计划对性能导入腿的警告，这里是它的另一半）。
+    # 顺带一个好处：一批里有不合法条目时先报校验失败，不会把用户引向「去找配额」。
+    # 覆盖既有接口不计、也不拦：归档门的口径是「新增资产不行」，配额数的也是新增行。
+    to_create = sum(1 for _item, target, is_skip in planned if not is_skip and target is None)
+    if to_create:
+        await ensure_project_writable(ctx, payload.project_id)
+        await quota_gate(ctx, payload.project_id, kind="api", module="api", adding=to_create)
 
     created = updated = skipped = 0
     produced: list[schemas.ProducedRef] = []
