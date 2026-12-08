@@ -5,7 +5,8 @@
 // ② 「没改动不发请求」：编辑弹窗一行没改点保存，PATCH 请求计数必须为 0（不是「发了但
 //    后端没改」，是根本不发）；改了名只带 name，清空描述必带 description_set=true；
 // ③ 彻底删除逐字输名才放行，回执 detached_cases 要出现在提示里（用例没陪葬这件事得说出口）；
-// ④ 回收站视图不画「删除人」列——UiSuiteOut 在 wire 上没有 updated_by_name，画了就是假列；
+// ④ 回收站「删除人/删除时间」两列只在回收站出现（同字段在正常行上是最后编辑人/时间），
+//    且删除人渲染的是 updated_by_name（人名），查不到落「—」——绝不渲染 updated_by 那个 UUID；
 // ⑤ 取数失败 ≠ 空：画错误条 + error 空态，绝不画「还没有套件」。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -32,7 +33,7 @@ const READONLY_PROJECT = { ...PROJECT, my_role: "READONLY", my_perms: ["*:read",
 function suiteRow(id: string, over: Partial<UiSuiteRow> = {}): UiSuiteRow {
   return { id, project_id: "p1", name: "登录冒烟" + id, description: null, sort: 0,
     status: "normal", case_count: 2, created_by: null, updated_by: null,
-    created_at: null, updated_at: null, ...over };
+    updated_by_name: null, created_at: null, updated_at: null, ...over };
 }
 
 let posts: { url: string; body: Record<string, unknown> }[] = [];
@@ -219,7 +220,7 @@ describe("新建/编辑（口径②：没改动连列表都不重拉，清空描
   });
 });
 
-describe("回收 / 恢复 / 彻底删除（口径③：容器动，用例不动；口径④：不画删除人）", () => {
+describe("回收 / 恢复 / 彻底删除（口径③：容器动，用例不动）", () => {
   it("放入回收站：POST /ui-suites/{id}/delete 带 project_id（组内用例一条都不动）", async () => {
     mockBackend({ normal: [suiteRow("s1", { case_count: 4 })], recycled: [] });
     renderPage();
@@ -278,12 +279,48 @@ describe("回收 / 恢复 / 彻底删除（口径③：容器动，用例不动�
     spy.mockRestore();
   });
 
-  it("回收站视图不画「删除人」列（口径④：UiSuiteOut 在 wire 上没有 updated_by_name，画了就是假列）", async () => {
-    mockBackend({ normal: [], recycled: [suiteRow("s9", { status: "recycled", updated_by: "u2" })] });
+  it("回收站视图：删除人画人名（不是 user id），删除时间走 Asia/Shanghai 换算", async () => {
+    mockBackend({ normal: [], recycled: [suiteRow("s9", {
+      status: "recycled", updated_by: "u2", updated_by_name: "王小回收",
+      updated_at: "2026-11-01T02:34:56+00:00",
+    })] });
     renderPage();
     fireEvent.click(await screen.findByTestId("ui-suite-recycled"));
+    // waitFor 不是摆设：切换瞬间的首帧还是切换前那批行，findByTestId 会在这一帧放行，
+    // 断言必须等回收站那次请求把行换掉（uiElements.test.tsx:309 同教训）。
+    await waitFor(() =>
+      expect(screen.getByTestId("ui-suite-recycled-by").textContent).toContain("王小回收"));
+    // 02:34:56 UTC + 8h = 10:34 上海——谁退回 slice 就露出 UTC 钟点 02:34（R68 的坑）
+    await waitFor(() =>
+      expect(screen.getByTestId("ui-suite-recycled-at").textContent).toContain("2026-11-01 10:34"));
+    // 回收站里不并排一个同源的「更新时间」列（同一 updated_at 两列一样会让人觉得有一个算错）
+    expect(screen.queryByText("更新时间")).toBeNull();
+  });
+
+  it("删除人查不到 → 「—」，绝不把 updated_by 那个 UUID 冒充人名", async () => {
+    mockBackend({ normal: [], recycled: [suiteRow("s9", {
+      status: "recycled", updated_by: "7f0c1a9e-2b3d-4e5f-8a1b-2c3d4e5f6a7b", updated_by_name: null,
+    })] });
+    renderPage();
+    fireEvent.click(await screen.findByTestId("ui-suite-recycled"));
+    await waitFor(() =>
+      expect(screen.getByTestId("ui-suite-recycled-by").textContent).toBe("—"));
+    expect(document.body.textContent).not.toContain("7f0c1a9e");
+  });
+
+  it("正常列表不许出现这两列（同字段在正常行上是最后编辑人，标成删除人即说谎）", async () => {
+    // 正常视图的行照带 updated_by_name/updated_at——钉的是列渲染守卫，不是数据缺席
+    mockBackend({ normal: [suiteRow("s1", {
+      updated_by: "u2", updated_by_name: "最后编辑的老李",
+      updated_at: "2026-11-01T02:34:56+00:00",
+    })], recycled: [] });
+    renderPage();
     await screen.findByTestId("ui-suite-row-name");
+    expect(screen.queryByTestId("ui-suite-recycled-by")).toBeNull();
+    expect(screen.queryByTestId("ui-suite-recycled-at")).toBeNull();
     expect(screen.queryByText("删除人")).toBeNull();
+    expect(screen.queryByText("删除时间")).toBeNull();
+    // 正常视图照旧有「更新时间」（撤掉的是回收站里那份重复）
     expect(screen.getByText("更新时间")).toBeTruthy();
   });
 

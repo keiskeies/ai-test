@@ -7,9 +7,11 @@
 // ① 回收站是**附加数组**不是第二视图接口：list(project_id, include_recycled=true) 一次
 //   回 {items, recycled}（后端注释原话），所以「进/出回收站」只是本地换一摞显示 +
 //   重新拉一次拿新鲜 case_count，视图位跟数据走（D180：取数成功那一刻才翻，失败不翻）。
-// ② 回收站**不画「删除人」列**：后端 _suite_out() 传了 updated_by_name，但 UiSuiteOut
-//   没声明该键，Pydantic 直接丢弃（wire 实测无此字段）——画出来就是拿 user id 冒充
-//   人名的假列。修复归后端补字段，前端跟手补列（见交付报告）。
+// ② 回收站的「删除人」读 updated_by_name（后端 list 侧一次 IN 批量回填）。这一列差点
+//   不存在：suite_services 一路把人名算好传进 _suite_out，但 UiSuiteOut 没声明该键，
+//   Pydantic 直接丢弃（wire 实测无此字段）——查询白跑、列也画不出来。字段已在
+//   schemas.UiSuiteOut 补上，前端跟手补列。查不到 = null → 画「—」，永远不许拿
+//   updated_by（UUID）冒充人名。
 // ③ 容器回收 ≠ 用例回收：删除/彻底删除套件都只动套件本身，组内用例只被摘掉 suite_id
 //   （purge 回执 detached_cases 就是被摘的条数，删完必须把这条数报给用户，
 //   「用例没事」不能只靠用户自己猜）。
@@ -237,13 +239,40 @@ function SuitesWorkbench() {
               // 口径：组内**未回收**用例数（后端 _suite_out 与 GET /ui-cases?suite_id= 同口径）
               <span data-testid="ui-suite-case-count">{v}</span>) },
             { title: "排序", key: "sort", dataIndex: "sort", width: 72 },
-            { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
+            // §11.4.18 回收站「删除人/删除时间」两列 —— 模板整组读 shownRecycled
+            // （D180：跟数据走），单元格再按 r.status 逐行兜底；口径逐字同
+            // uiElements.tsx:522-543 / uiCases.tsx:602-618。
+            // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
+            // （ui_suite_update 也写它们，suite_services.py:156），标成「删除人」就是说谎；
+            // 只有回收站里每行都是回收过的，最后那次写才恰好是回收本身
+            // （回收落 updated_by 见 suite_services.py:182），「删除人」才名副其实。
+            // 回收站里同时撤掉「更新时间」列：它就是同一条 updated_at、同一 fmtTime，
+            // 并排两列一模一样只会让人怀疑其中一个算错了。元素页当前是两列并排
+            // （uiElements.tsx:528-543 + :568 的 upd 列不进回收站守卫），本页不跟这个重复。
+            ...(shownRecycled ? [
+              { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
+                // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，
+                // 绝不退化成渲染 r.updated_by（那是 UUID，冒充人名的假列）。
+                r.status === "recycled"
+                  ? <span data-testid="ui-suite-recycled-by">{r.updated_by_name ?? "—"}</span>
+                  : <span>—</span>) },
+              { title: "删除时间", key: "delat", width: 132, render: (_: unknown, r: Row) => (
+                // 宽度推导同元素页 D423：值「2026-11-15 11:24」16 字符 tabular-nums
+                // ≈112 + middle 内边距 16 ≈128 → 132；表头 4 字×12=48+16=64 ≤132 整词不折。
+                r.status === "recycled" ? (
+                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-suite-recycled-at">
+                    {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+                  </Typography.Text>) : <span>—</span>) },
+            ] : []),
+            // 正常视图的「最后编辑时间」：回收站视图由上面的「删除时间」承担（同源同格式）。
+            ...(shownRecycled ? [] : [
+              { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+                </Typography.Text>) },
+            ]),
             // 行操作（规范 §3.1）：1 主 + ⋯、危险置底；行身份按 r.status 逐行判（D180），
             // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
-            // 回收站不画删除人列：UiSuiteOut 在 wire 上根本没有 updated_by_name（文件头口径②）。
             { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
               r.status === "recycled"
                 ? (canUpdate || canDelete ? (

@@ -158,6 +158,14 @@ class UiSuiteOut(BaseModel):
     case_count: int = 0
     created_by: str | None = None
     updated_by: str | None = None
+    # §11.4.18 回收站「删除人」列（与 UiElementOut / UiCaseOut 同口径：列表侧一次 IN
+    # 批量回填，查不到 → None，前端画「—」，**不许**拿 user id 冒充人名）。
+    # 这一行不是新增语义，是**补一条早就存在的意图**：`_suite_out` 一直收
+    # `updated_by_name=`（`suite_services.py:86`）、`ui_suite_list` 也一直真发那条
+    # IN 查询（`:109`），只是这个模型没声明该键 ⇒ Pydantic 直接丢弃，查询白跑一趟，
+    # 回收站永远拿不到删除人。字段语义随视图变：回收站=删除人，正常行=最后编辑人，
+    # 变的只是列的标题与出现与否（前端只在回收站视图渲染）。
+    updated_by_name: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
 

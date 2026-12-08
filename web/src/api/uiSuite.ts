@@ -40,12 +40,14 @@ export interface UiSuiteRow {
   case_count: number;
   created_by: string | null;
   updated_by: string | null;
+  /**
+   * `updated_by` 的人名形态，仅回收站「删除人」列消费（与 UiElementRow / UiCaseRow 同口径）。
+   * 查不到 = null，前端画「—」；**永远不许**退化成渲染 `updated_by`（那是 UUID）。
+   * 语义随视图变：回收站里是删除人，正常行是最后编辑人——所以列只在回收站出现。
+   */
+  updated_by_name: string | null;
   created_at: string | null;
   updated_at: string | null;
-  // 注意：后端 _suite_out() 传了 updated_by_name，但 UiSuiteOut 没声明该字段，
-  // Pydantic 直接丢弃（本仓 python 实测 model_dump 无此键）——回收站「删除人」列
-  // 在 wire 上拿不到名字，前端**不画这一列**（画了就是拿 id 冒充人名的假列）。
-  // 修复归后端（UiSuiteOut 补字段或列表回填），前端跟手补列，见交付报告。
 }
 
 export interface UiSuiteListOut {
