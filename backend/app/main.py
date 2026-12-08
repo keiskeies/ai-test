@@ -159,6 +159,8 @@ _SERVICE_MODULES = (
     "app.modules.share.services",
     # D203：平台运维登记面（服务集成 / 资源池 / 插件 / 系统信息）。
     "app.modules.platform_ops.services",
+    # P0 Phase 6.4（G22）：系统设置首页只读总览（GET /system/dashboard）。
+    "app.modules.platform_ops.dashboard_services",
     # D295：项目版本（发布版本 CRUD + latest + 应用开关）。业务域只经 core.versioning 读默认版本。
     "app.modules.versioning.services",
     # D293：性能测试（性能用例 / 压测报告；JMeter 编排在 worker 侧，服务面只登记与查询）。

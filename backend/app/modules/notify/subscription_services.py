@@ -28,11 +28,14 @@ from sqlalchemy import bindparam, select, text
 
 from app.core.errors import ApiError, OkOut
 from app.core.service import ensure_project_access, service
+from app.modules.notify import subscription_hooks as hooks
 from app.modules.notify import subscription_schemas as schemas
+from app.modules.notify import template
 from app.modules.notify.models import (
     RECEIVER_PLACEHOLDERS,
     SUBSCRIPTION_EVENTS_BY_OBJECT,
     SUBSCRIPTION_OBJECT_TYPES,
+    NotifyChannel,
     NotifySubscription,
 )
 from app.modules.notify.schemas import iso
@@ -206,3 +209,136 @@ async def notify_subscription_delete(payload: schemas.SubscriptionGetIn, ctx) ->
     await ctx.db.delete(row)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+# ══════════ 6.5 补齐：模板预览 + 测试发送（G3）══════════
+#
+# 模板**没有可复用的持久化载体**（notify 三张表 channel/subscription/inbox 均无模板位，
+# 见 models 顶部对齐注释）：正文词表的唯一真源是 template.py 的代码级词表，预览渲染的
+# 就是发送时用的同一个 render_object_event——预览与真发分叉比没有预览更坏。若将来要
+# 用户自定义模板，那是新表的事（已按分工报 leader），不往别的表塞 JSON。
+
+# 示例载荷的对象值：演示数据，形状（键名）与 hooks._build_payload 的白名单逐字相同，
+# 值只在预览/测试发送里出现、由出参 sample=True / 「测试发送」横幅明说。事件与对象值
+# 本身仍来自 models 的真枚举（_check_enum 把关），这里编的只有演示标题/人名。
+_SAMPLE = {
+    "operator_name": "张三",
+    "receiver_names": ["李四", "王五"],
+    "title": "示例对象：登录页点击登录没有反应",
+    "num": 1001,
+    "status_names": ("待处理", "处理中"),  # 仅 STATUS_CHANGED 用（真值是状态流显示名）
+    "assignee_name": "王五",
+    "comment": "示例评论：复现步骤是打开登录页、输入任意账号密码、点击登录。",
+}
+
+
+def _sample_items(object_type: str, event: str) -> list[dict]:
+    """按事件拼示例对象行：与真实载荷同键（assignee_name 是 hooks 为 ASSIGN 补读的那两键）。"""
+    item: dict = {"id": "sample", "num": _SAMPLE["num"], "title": _SAMPLE["title"]}
+    if event == "STATUS_CHANGED":
+        item["from_status_name"], item["status_name"] = _SAMPLE["status_names"]
+    if event == "COMMENT":
+        item["comment"] = _SAMPLE["comment"]
+    if event == "ASSIGN":
+        item["assignee_id"], item["assignee_name"] = "sample-user", _SAMPLE["assignee_name"]
+    return [item]
+
+
+@service(
+    perm="notify:subscription:read", effect="read", name="notify_subscription_preview",
+    description="预览某类对象某个事件的通知正文（渲染真模板 + 服务端示例载荷，不发任何东西）",
+    http={"method": "GET", "path": "/notify-subscriptions/template-preview", "tags": ["notify"]},
+    tool=False, resident=False,
+)
+async def notify_subscription_preview(payload: schemas.SubscriptionPreviewIn,
+                                      ctx) -> schemas.SubscriptionPreviewOut:
+    """预览 = 发送的镜像：同一个 render_object_event、同一张词表，只是载荷换成示例。
+
+    载荷只能由服务端拼（_sample_items），调用方递不进正文——否则这个接口就成了
+    「往渠道截图里塞任意话」的口子。样例是单对象；批量事件的「（共 N 条）」尾巴
+    要真实事件才会出现，这里不模拟。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("notify:subscription:read")
+    _check_enum(payload.object_type, payload.event)
+    md = template.render_object_event(hooks._build_payload(
+        payload.object_type, payload.event, _sample_items(payload.object_type, payload.event),
+        _SAMPLE["operator_name"], list(_SAMPLE["receiver_names"])))
+    return schemas.SubscriptionPreviewOut(markdown=md)
+
+
+# 测试发送的正体横幅：真发到群里/邮箱的内容必须自带「这是测试」，否则示例标题
+# 「示例对象：……」会以真实事件的相貌出现在别人的群里。预览（不发出）不加这条，
+# 预览看的是将来真实通知的原样。
+TEST_BANNER = "> 测试发送：以下是示例内容，不是真实事件。\n\n"
+
+
+@service(
+    perm="notify:subscription:update", effect="write", name="notify_subscription_test_send",
+    description="测试发送：按这条订阅的渠道与接收人真发一次示例通知（不写站内信、不要求订阅启用）",
+    http={"method": "POST", "path": "/notify-subscriptions/{subscription_id}/test-send",
+          "tags": ["notify"]},
+    tool=False, resident=False,
+)
+async def notify_subscription_test_send(payload: schemas.SubscriptionTestSendIn,
+                                        ctx) -> schemas.SubscriptionTestSendOut:
+    """真发一次，回执逐渠道如实返回——「发送成功」四个字必须有真凭据（D319 同族判断：
+
+    - 权限取 :update 而不是新增动词：外发是副作用，参照 notify_channel_test 用
+      `notify:channel:update` 的裁定；能改订阅的人本来就能让真事件走这些渠道发出去。
+    - **不 emit_inbox**：站内信是真事件的留痕，测试内容进盒子就是污染别人的未读数。
+    - 接收人解集走 hooks._resolve 全量口径（占位符按示例上下文解、非成员跳过并点名），
+      地址只从 app_user.email 来（D319：请求体递不进地址）。
+    - 停用中的订阅也允许测：enabled 管的是真事件打扰不打扰，测试是配置者的权利。
+    - 发送后逐渠道写 last_send（D28）并 commit——渠道行的健康状态是这份回执的落账处。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("notify:subscription:update")
+    assert ctx.db is not None
+    row = await _one(ctx.db, payload.project_id, payload.subscription_id)
+    items = _sample_items(row.object_type, row.event)
+    tokens = hooks._as_list(row.receivers)
+    # operator 用当前用户占位（示例正文里的「操作人」是操作这台电脑的人，不是编的第三人）；
+    # CREATE_USER/PROCESSOR 两个占位符在示例上下文里没有真值，_resolve 自然解空并跳过。
+    user_ids, skipped = await hooks._resolve(
+        ctx.db, payload.project_id, row.object_type, tokens, items, ctx.user_id)
+    info = await hooks._names(ctx.db, user_ids)
+    addrs: list[str] = [mail for u in user_ids if (mail := (info.get(u) or ("", None))[1])]
+    names = [info[u][0] or u for u in user_ids if u in info]
+    no_email = [u for u in user_ids if u in info and not info[u][1]]
+    out = schemas.SubscriptionTestSendOut(
+        receivers=names, skipped_not_member=list(skipped[hooks.SKIPPED_NOT_MEMBER]),
+        skipped_no_email=no_email)
+    if not user_ids or not names:
+        # 与真发同口径的「解不出人就不发」：每个配置渠道给一条 sent=False 的如实回执，
+        # 而不是发一条没有「通知给」的空消息。
+        reason = ("接收人均已不是本项目成员，未发送"
+                  if out.skipped_not_member else "没有可通知的接收人，未发送")
+        out.results = [schemas.ChannelSendResult(channel_id=cid, sent=False, error=reason)
+                       for cid in hooks._as_list(row.channel_ids)]
+        return out
+    md = TEST_BANNER + template.render_object_event(hooks._build_payload(
+        row.object_type, row.event, items, ctx.user_name or None, names))
+    failures: list[Exception] = []
+    for cid in hooks._as_list(row.channel_ids):
+        chan = (await ctx.db.execute(
+            select(NotifyChannel).where(NotifyChannel.id == cid))).scalar_one_or_none()
+        if chan is None:
+            out.results.append(schemas.ChannelSendResult(
+                channel_id=cid, sent=False, error="渠道不存在"))
+            continue
+        if chan.type == "EMAIL" and not addrs:
+            out.results.append(schemas.ChannelSendResult(
+                channel_id=cid, name=chan.name, type=chan.type, sent=False,
+                error="接收人均无邮箱地址，未发送"))
+            continue
+        res = await hooks._send_one(ctx.db, chan, md,
+                                    addrs if chan.type == "EMAIL" else None, failures)
+        out.results.append(schemas.ChannelSendResult(
+            channel_id=cid, name=chan.name, type=chan.type, sent=True,
+            ok=res.ok, latency_ms=res.latency_ms, error=res.error, raw=res.raw))
+    # last_send 落账要 commit（与 channel 测试发送同法）；failures 不回抛——回执已逐渠道
+    # 如实（SendResult.ok=False + error），把「实现炸了」再变成一次 500 只会让操作者
+    # 看不到哪条渠道坏了。
+    await ctx.db.commit()
+    return out
