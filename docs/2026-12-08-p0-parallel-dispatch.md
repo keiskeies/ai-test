@@ -2,7 +2,8 @@
 
 计划的执行层文件。计划本身见 `2026-12-08-metersphere-full-parity-plan.md`，本轮范围 =
 **P0 全量（Phase 0-7）**，Phase 8 留后。这份文件只解决一件事：**多个 agent 同时改一个
-工作区时，谁碰哪个文件**。计划里写的文件落点有两处已经过期（见 §五），照抄会撞车或扑空。
+工作区时，谁碰哪个文件**。计划里写的文件落点有多处已经过期（见 §二这张勘误表），
+照抄会撞车或扑空。
 
 ## 一、分工与文件所有权
 
@@ -26,8 +27,8 @@
 | **G1** | 6.1-6.2 | `backend/app/modules/iam/workspace_services.py`(新)、`quota_services.py`(新)、`web/src/settings/WorkspaceTab.tsx`(新)、`web/src/settings/QuotaTab.tsx`(新)。**不碰** `project_services.py`（归 G2） |
 | **G2** | 6.3 | `backend/app/modules/iam/project_services.py`(归档/软删改造)、`project_lifecycle_services.py`(新)、`web/src/pages/projects.tsx`(新)、`web/src/pages/projectHome.tsx`(新)、`web/src/api/projects.ts`(新)、`web/src/api/projectAssets.ts` |
 | **G3** | 6.4-6.5 | `web/src/settings/SystemDashboardTab.tsx`(新)、`web/src/settings/UserGroupsTab.tsx`(新)、`web/src/settings/OrgGroupDrawer.tsx`、`web/src/settings/LicenseSection.tsx`、`web/src/pages/systemParameters.tsx`、`backend/app/modules/platform_ops/dashboard_services.py`(新)、`web/src/settings/NotifySubscriptionTab.tsx`、`backend/app/modules/notify/subscription_services.py`、`subscription_schemas.py`、`template.py` |
-| **H1** | 7.1-7.3 | `web/src/pages/workbench.tsx`、`workbenchFocus.tsx`(新)、`workbenchCreation.tsx`(新)、`workbenchUpcoming.tsx`(新)、`me.tsx`、`notifyInbox.tsx`、`notifyChannels.tsx`、`web/src/api/workbench.ts`、`backend/app/modules/workbench/services.py`、`backend/app/modules/iam/personal_services.py`、`backend/app/modules/notify/inbox_services.py` |
-| **H2** | 7.4-7.5 | `web/src/layout/ShellTabs.tsx`(新)、`web/src/layout/shellTabs.ts`(新)、`web/src/layout/helpDocs.ts`(新) |
+| **H1** | 7.1-7.3 | `web/src/pages/workbench.tsx`、`workbenchFocus.tsx`(新)、`workbenchCreation.tsx`(新)、`workbenchTodo.tsx`(新)、`me.tsx`、`notifyInbox.tsx`、`notifyChannels.tsx`、`web/src/api/workbench.ts`、`backend/app/modules/workbench/services.py`、`backend/app/modules/iam/personal_services.py`、`backend/app/modules/notify/inbox_services.py` |
+| **H2** | 7.4-7.5 | `web/src/layout/ShellTabs.tsx`(新)、`web/src/layout/shellTabsStore.ts`(新)、`web/src/layout/helpDocs.ts`(新) |
 
 ### leader 独占（任何 agent 不许改，包括"顺手加一行"）
 
@@ -57,9 +58,9 @@
 | 批量条 | `web/src/ui/BulkBar.tsx` | 批量操作只走这里 |
 | 空态 | `web/src/ui/EmptyState.tsx` | **禁用 antd `<Empty>`** |
 | 状态视图 | `web/src/ui/StateView.tsx` | 权限不足用 `kind="locked"`，不是 `empty` |
-| 列表工具条 | `web/src/ui/ListToolbar.tsx` | 密度、列设置、搜索 |
-| 页面骨架 | `web/src/layout/ProjectGate.tsx` 的 `PageHead` + `.tp-fill-stack`/`.tp-fill`/`.tp-fill-body` | 新页照 `pages/track.tsx`（171 行，最短的合格样例）抄 |
-| 前端取数 | `web/src/api/client.ts` 的 `apiGet/apiPost/apiPatch/apiDelete` | 统一错误口径，别裸 fetch |
+| 列表工具条 | `web/src/ui/Toolbar.tsx` 的 `FilterBar` / `Toolbar` | 左筛选右动作，一屏只有一个 primary |
+| 页面骨架 | `web/src/layout/ProjectGate.tsx` 的 `PageHead` + `.tp-fill-stack`/`.tp-fill`/`.tp-fill-body` | 新页照 `pages/datasets.tsx`（369 行）或 `pages/files.tsx`（405 行）抄——两个都当场用到 `PageHead` + `FilterBar` + `RowActions` + `EmptyState`，是最短的合格整页样例 |
+| 前端取数 | `web/src/api/client.ts` 的 `get`/`post`/`put`/`patch`/`del`/`postForm` | 统一错误口径，别裸 fetch |
 | 权限判定 | `web/src/auth/perms.ts` 的 `can(perms, "a:b:c")` | 入口按权限隐藏，门禁永远在后端 |
 | 后端服务面 | `@service` 装饰器（`app/core/service.py`） | 一个注解 = 路由 + OpenAPI + 工具 schema + 权限点 + 审计 |
 | 项目越权门 | `ensure_project_access(ctx, project_id)` | 顶层带 `project_id` 的服务**必须**调，否则 `test_r157` 红 |
@@ -147,20 +148,23 @@
   C1 的 CASE 视图 / MOCK Tab、E1 的 JMX 导入 + 三页签）的**挂载点一律由 leader 在 Wave 2 写**。
   组件 owner 交"自包含组件 + 逐字挂载补丁 + testid"，不许自己去改这三个文件——
   这三个文件是本轮唯一"多人想改但只有一个主人"的地方，也是丢改动概率最高的地方。
-- **L7 配额的插入点归 leader，且必须走 REGISTRY 不许 import iam**：G1 把
-  `check_quota` 与注册表服务 `workspace_quota_check` 做完了，但它只在自己模块内被调
-  （`workspace_services.py:296,373` 两处：加成员 / 建项目）。**词表五格里另外三格
-  （`api` / `performance` / `resource_pool`）今天没有任何调用点**——配额页能把上限改成 3、
-  接口照样能建到第 300 条，这是计划 D10 说的"假门"，`main.py` 的登记注释就是在指这件事。
-  跨模块**不许 `import app.modules.iam.quota_services`**（契约 1 的 iam↔领域模块独立性），
-  口径抄 `defect/services.py:610` 调 `org_cap_check` 的写法：
-  `spec = REGISTRY.get("workspace_quota_check")` + `spec.handler(spec.model.model_validate({...}), ctx)`。
-  插入点（leader 在 Wave 2 做，一轮一个文件、每个都配一条"超限建不出来"的测试）：
-  `api_test/services.py::api_definition_create`（kind=`api`）、
-  `performance/services.py::perf_case_create` 与 `perf_case_import_commit`（kind=`performance`，
-  **导入腿也要插**，否则绕门只有一条路：批量导入）、
-  `platform_ops/services.py::resource_pool_create`（kind=`resource_pool`）。
-  模块开关（`QUOTA_MODULES` 五格）同理，落点是各模块的**创建**服务、不是读服务。
+- **L7 配额插入点：leader 已全部接完（Wave 2 已完成，agent 不要再插第二道门）**：
+  G1 把 `check_quota` 与注册表服务 `workspace_quota_check` 做完时，它只在自己模块内被调
+  （加成员 / 建项目），另外三格零调用点——那是计划 D10 说的"假门"。跨模块**不许
+  `import app.modules.iam.quota_services`**（契约 1 的 iam↔领域模块独立性），做法是把
+  REGISTRY 取 spec 的样板收进 `app/shared/quota_gate.py::quota_gate`，调用点只一行；
+  归档只读门同形状，住 `app/shared/project_gate.py::ensure_project_writable`。
+  已落地点（`f69401c` / `33598c4` / `c0966bb` / `22a64ea`）：
+
+  | 文件 | 位置 | kind | 测试 |
+  |---|---|---|---|
+  | `api_test/services.py` | `api_definition_create` | `api` | `test_g25_quota_gate.py` |
+  | `api_test/import_services.py` | `api_import_commit`（`adding` = 本批真新增条数） | `api` | `test_g25_import_gate.py` |
+  | `performance/services.py` | `_gate_new_case` 被五个建入口各调一次（create/copy/convert/import-jmx/from-scenario） | `performance` | `test_g25_perf_quota_gate.py` |
+  | `platform_ops/services.py` | `resource_pool_create`（`module` 传 None：资源池不是模块开关的一档） | `resource_pool` | `test_g25_pool_quota_gate.py` |
+
+  顺序统一为 **归档门 → 配额门 → 本项目自己的校验（重名等）**，每发都做过变异验证
+  （逐条拆门看哪几条测试红）。**新模块要接门就调这两个 shared 函数，别在模块里另写一份。**
 
 ## 七、波次
 
