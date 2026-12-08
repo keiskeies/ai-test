@@ -84,6 +84,8 @@ const RESP = {
   // D226：计划候选（主体类型 = plan 时抽屉/主体列共用）
   plans: { items: [{ id: "p9", name: "夜间回归计划" }], next_cursor: null },
   envs: { items: [{ id: "e1", name: "测试环境" }], next_cursor: null },
+  // G15：openapi_sync 主体的候选（形状 = SyncSourceListOut：只有 items，标签用 url）。
+  syncSources: { items: [{ id: "y1", url: "https://pet.example.com/openapi.json", source: "openapi3" }] },
   channels: { items: [{ id: "c1", name: "钉钉值班群" }], next_cursor: null },
   NEXT5: { cron: "*/5 * * * *", times: ["2026-11-16T10:05:00+08:00", "2026-11-16T10:10:00+08:00",
     "2026-11-16T10:15:00+08:00", "2026-11-16T10:20:00+08:00", "2026-11-16T10:25:00+08:00"] },
@@ -191,6 +193,8 @@ function mockBackend(over: BackendOpts = {}) {
     if (url.includes("/scenarios?")) return resp(200, RESP.scenarios);
     if (url.includes("/plans?")) return resp(200, RESP.plans);
     if (url.includes("/envs?")) return resp(200, RESP.envs);
+    // G15：同步源候选走 api/apiSync.ts 共享客户端（GET /api-sync-sources?project_id=）。
+    if (url.includes("/api-sync-sources?")) return resp(200, RESP.syncSources);
     if (url.includes("/notify-channels?")) {
       if (over.channelsStatus === 403) {
         return resp(403, { code: "forbidden", message: "无权查看通知渠道", details: {} });
@@ -902,6 +906,43 @@ describe("主体类型控件（D226 两值：场景 / 测试计划，显示值�
     expect(body.subject_type).toBe("plan");
     expect(body.subject_id).toBe("p9");
     expect(body.env_id).toBeNull(); // 切主体后旧环境不许带进 body
+  });
+
+  it("G15：切到 openapi_sync → 候选来自共享客户端的 /api-sync-sources，标签=url，POST body 绑源 id", async () => {
+    mockBackend();
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("schedule-create"));
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_type")).not.toBeNull());
+    openSelectByTestId("schedule-field-subject_type");
+    await clickOption("OpenAPI同步（openapi_sync）");
+    // 候选真的取自 GET /api-sync-sources（api/apiSync.ts 共享客户端），标签是 url 不是编的名字
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/api-sync-sources?")
+      && c.url.includes("project_id=p1"))).toBe(true));
+    fireEvent.change(screen.getByTestId("schedule-field-name"), { target: { value: "接口同步" } });
+    openSelectByTestId("schedule-field-subject_id");
+    await clickOption("https://pet.example.com/openapi.json");
+    fireEvent.click(screen.getByTestId("schedule-save"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/schedule-tasks") && c.method === "POST")).toBe(true));
+    const body = calls.find((c) => c.url.endsWith("/schedule-tasks") && c.method === "POST")!.body as Record<string, unknown>;
+    expect(body.subject_type).toBe("openapi_sync");
+    expect(body.subject_id).toBe("y1");
+  });
+
+  it("G15：*:read 角色（无 api:def:create）→ 同步源候选请求压根不发，抽屉里原话说明原因", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    render(<MemoryRouter><SchedulesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("schedule-view-t1")).not.toBeNull());
+    expect(calls.some((c) => c.url.includes("/api-sync-sources"))).toBe(false);
+    // 发这条 GET 必 403（派发层验 api:def:create）——不发，切主体后抽屉里是缺权说明而不是候选下拉
+    fireEvent.click(screen.getByTestId("schedule-view-t1"));
+    await waitFor(() => expect(screen.getByTestId("schedule-field-subject_type")).not.toBeNull());
+    openSelectByTestId("schedule-field-subject_type");
+    await clickOption("OpenAPI同步（openapi_sync）");
+    await waitFor(() => expect(screen.getByTestId("schedule-subjects-error")).not.toBeNull());
+    expect(screen.getByTestId("schedule-subjects-error").textContent).toContain("api:def:create");
+    expect(calls.some((c) => c.url.includes("/api-sync-sources"))).toBe(false);
   });
 
   it("主体列按类型各查各的名单：plan 行显示计划名，不拿场景表去猜", async () => {

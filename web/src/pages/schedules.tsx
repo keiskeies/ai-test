@@ -43,6 +43,7 @@ import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
+import { syncApi } from "../api/apiSync";
 import type { Page } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -802,20 +803,28 @@ function TasksPanel() {
   }, [perfCases]);
 
   // D345：OpenAPI 在线同步源候选（openapi_sync 主体列 + 抽屉下拉共用）。url 展示为标签。
+  // G15 起改走 api/apiSync.ts 共享客户端（apiSyncSources.tsx 管理页同一份，形状不再两处手写）。
+  // 取数前按 api:def:create 自闸：这条 GET 的派发层验的就是它（core/service.py 对 GET 也
+  // ctx.require(spec.perm)），*:read 角色发了必 403——不发、把原因放进 Cands.error 给抽屉
+  // 原话回显（schedules.tsx:583 的 cands?.error 分支），比让用户看一次失败请求诚实。
+  const mayListSyncSources = can(perms, "api:def:create");
   const [syncSources, setSyncSources] = useState<Cands | null>(null);
   useEffect(() => {
+    if (!mayListSyncSources) {
+      setSyncSources({ options: [], error: "缺少权限：api:def:create（同步源列表后端只对这一位开放，未发起请求）" });
+      return;
+    }
     let dead = false;
     void (async () => {
       try {
-        const r = await get<{ items: { id: string; url: string; source: string }[] }>(
-          "/api-sync-sources?" + new URLSearchParams({ project_id: projectId }), { silent: true });
+        const r = await syncApi.list(projectId, { silent: true });
         if (!dead) setSyncSources({ options: r.items.map((s) => ({ value: s.id, label: s.url })), error: null });
       } catch (e) {
         if (!dead) setSyncSources({ options: [], error: e instanceof ApiErr ? e.message : "同步源列表加载失败" });
       }
     })();
     return () => { dead = true; };
-  }, [projectId]);
+  }, [projectId, mayListSyncSources]);
   const syncSourceName = useMemo(() => {
     const m = new Map<string, string>();
     for (const o of syncSources?.options ?? []) if (typeof o.value === "string") m.set(o.value, o.label);

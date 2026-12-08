@@ -8,7 +8,7 @@ import { Tooltip } from "antd";
 import {
   AndroidOutlined, ApiOutlined, BellOutlined, BookmarkOutlined, BoxesOutlined, BugOutlined,
   ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
-  ExperimentOutlined, FileTextOutlined, GaugeOutlined, HddOutlined, LayersOutlined,
+  ExperimentOutlined, FileTextOutlined, GaugeOutlined, HddOutlined, ImportOutlined, LayersOutlined,
   NodeIndexOutlined, OrderedListOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
   ScheduleOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
   TerminalOutlined, ToolOutlined, UsergroupOutlined,
@@ -50,6 +50,9 @@ export const MENU: Group[] = [
       // G14：MS 把「用例」与「接口」并列为两个一级落点，本仓此前只有「点开接口再看用例」，
       // 跨接口的用例视角没有入口。与 api/scene 同挂 api.test 开关（见 LEAF_APP 的理由）。
       { key: "api-cases", label: "接口用例", testid: "nav-api-cases", to: "/api-cases", icon: <OrderedListOutlined /> },
+      // G15：同步源是「外部定义 → 本仓接口」的入口，与接口用例并列值得一等菜单项。
+      // 图标用 ImportOutlined（拉取导入的语义），不重复用 ApiOutlined——同一组里 API Mock 已占它。
+      { key: "api-sync", label: "同步源", testid: "nav-api-sync", to: "/api-sync-sources", icon: <ImportOutlined /> },
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
       { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
@@ -237,6 +240,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   // G14：接口用例是 api.test 那个模块的对象面之一（关掉接口测试后还画着它的存量列表
   // = 假入口），与 api-home / api / scene 同挂同一档。
   "api-cases": "api.test",
+  // G15：同步源产出的是接口定义，关掉接口测试后它还画着就是假入口，与 api-cases 同挂一档。
+  "api-sync": "api.test",
   scene: "api.test",
   mock: "mock.enable",
   "ui-elements": "ui.test",
