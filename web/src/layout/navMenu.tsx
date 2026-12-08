@@ -47,6 +47,9 @@ export const MENU: Group[] = [
     children: [
       { key: "api-home", label: "接口首页", testid: "nav-api-home", to: "/api-home", icon: <DashboardOutlined /> },
       { key: "api", label: "接口管理", testid: "nav-api", to: "/api", icon: <CodeOutlined /> },
+      // G14：MS 把「用例」与「接口」并列为两个一级落点，本仓此前只有「点开接口再看用例」，
+      // 跨接口的用例视角没有入口。与 api/scene 同挂 api.test 开关（见 LEAF_APP 的理由）。
+      { key: "api-cases", label: "接口用例", testid: "nav-api-cases", to: "/api-cases", icon: <OrderedListOutlined /> },
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
       { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
@@ -219,6 +222,9 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   // 一个已停用模块的存量数字 = 假入口，所以与 api/scene 同挂 api.test。
   "api-home": "api.test",
   api: "api.test",
+  // G14：接口用例是 api.test 那个模块的对象面之一（关掉接口测试后还画着它的存量列表
+  // = 假入口），与 api-home / api / scene 同挂同一档。
+  "api-cases": "api.test",
   scene: "api.test",
   mock: "mock.enable",
   "ui-elements": "ui.test",

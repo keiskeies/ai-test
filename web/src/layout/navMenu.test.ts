@@ -65,9 +65,10 @@ describe("开关筛子只动受它管的叶子", () => {
     for (const key of ["datasets", "runs", "task-center", "cron", "adb-devices", "adb-cases"]) {
       expect(unmapped, key + " 何时挂上开关的？口径见 LEAF_APP 注释").toContain(key);
     }
-    // api-home + api + scene 同挂 api.test → 问三次（G14 加了接口首页；它挂这个开关的
-    // 理由写在 LEAF_APP 注释里：开关关掉还画存量数字就是假入口）；其余映射键各问一次，且一个不漏
-    expect(asked.filter((k) => k === "api.test")).toHaveLength(3);
+    // api-home + api + api-cases + scene 同挂 api.test → 问四次（G14 先加接口首页、
+    // 再加接口用例；挂这个开关的理由写在 LEAF_APP 注释里：开关关掉还画存量列表就是假入口）。
+    // 这条计数门是故意的：往某个开关下挂新叶子时必须当场在这里加一个数，逼一次确认。
+    expect(asked.filter((k) => k === "api.test")).toHaveLength(4);
     expect(new Set(asked).size).toBe(new Set(Object.values(LEAF_APP)).size);
   });
 });

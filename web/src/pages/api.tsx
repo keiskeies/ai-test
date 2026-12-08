@@ -45,6 +45,7 @@ import type { DebugResult } from "../api/DebugPanel";
 import ImportWizard, { downloadBlob } from "../api/ImportWizard";
 import CaseList, { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
+import ApiMockTab from "./api/ApiMockTab";
 import EnvSelect from "../api/EnvPanel";
 import { cleanRequest, varRefs, METHODS } from "../api/req";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -1714,7 +1715,7 @@ function ApiWorkbench() {
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
 function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
-  initialTab?: "def" | "case" | "refs"; onChanged: () => void;
+  initialTab?: "def" | "case" | "refs" | "mock"; onChanged: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
@@ -1827,6 +1828,10 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
           data-testid="detail-tab-refs" onClick={() => setTab("refs")}>
           场景引用{refs != null ? "(" + refs.items.length + ")" : ""}
         </Button>
+        {/* G14：MS 的单接口详情有 MOCK 页签。这里不加权限条件——ApiMockTab 自己按
+            mock:mock:read 渲染 locked 态（它内部 :255），藏起把手反而让人以为本仓没有这功能。 */}
+        <Button size="small" type={tab === "mock" ? "primary" : "default"}
+          data-testid="detail-tab-mock" onClick={() => setTab("mock")}>MOCK</Button>
       </Space>
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
@@ -1945,6 +1950,12 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
               ))}
             </ul>
           )}
+        </div>
+      )}
+      {/* G14：单接口 MOCK 规则。组件自持取数与权限（含 locked 态），这里只给页签位。 */}
+      {tab === "mock" && (
+        <div data-testid="detail-mock">
+          <ApiMockTab def={def} perms={perms} />
         </div>
       )}
     </div>

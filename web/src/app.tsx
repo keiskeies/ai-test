@@ -38,6 +38,8 @@ import FilesPage from "./pages/files";
 import TaskCenterPage from "./pages/taskCenter";
 import MePage from "./pages/me";
 import MockPage from "./pages/mock";
+// G14：接口用例独立页（跨接口平铺），组件本体在 pages/api/ApiCaseView.tsx。
+import ApiCasesPage from "./pages/apiCases";
 // D329：站内信收件箱（审计 A1）——铃铛与消息中心。不依赖项目，形状同 me。
 import NotifyInboxPage from "./pages/notifyInbox";
 // D293/D294/D295：性能测试、公共用例库、项目版本（后端模块同期落地）。
@@ -129,6 +131,8 @@ const router = createHashRouter([
       { path: "workbench/creation", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchCreationPage /></Suspense> },
       { path: "api", element: <ApiPage /> },
       { path: "api-home", element: <ApiHomePage /> },
+      // G14：跨接口平铺的用例列表（MS 的「接口测试→用例」一等页）。无重依赖，同 api 静态挂载。
+      { path: "api-cases", element: <ApiCasesPage /> },
       { path: "datasets", element: <DatasetsPage /> },
       { path: "runs", element: <RunsPage /> },
       // D183 步 6a：测试计划列表（任务中心）。只引 antd，无重依赖，静态挂载（同 runs/reports）。

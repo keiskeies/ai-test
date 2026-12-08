@@ -729,6 +729,58 @@ describe("接口详情「场景引用」Tab（D69，§11.4.3）", () => {
   });
 });
 
+// ── G14 挂载腿：单接口详情的 MOCK 页签 ─────────────────────────────────────────
+// ApiMockTab 自己的测试（api/ApiMockTab.test.tsx）测的是它的绑定面契约；这里只钉**挂载**
+// 这一件事，因为挂载坏了组件测试全绿也照样看不见功能：
+// ① 把手在（且不加权限条件——缺 mock:mock:read 时组件画 locked 态，藏把手等于说"本仓没这功能"）；
+// ② 切过去才渲染面板并取数（惰性，开抽屉不顺手打 mock 请求）；
+// ③ 缺读位时把手仍可点、面板画 locked，且一个请求都不发。
+describe("接口详情「MOCK」Tab 挂载（G14）", () => {
+  function mockRows(items: ApiDef[]) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items, next_cursor: null }
+        : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+
+  function urlsHit(fragment: string): number {
+    return (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String(c[0]).includes(fragment)).length;
+  }
+
+  async function openDetail() {
+    mockRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+  }
+
+  it("把手在；默认不渲染面板也不取数，点下去才渲染并打 by-definition", async () => {
+    await openDetail();
+    expect(screen.getByTestId("detail-tab-mock").textContent).toBe("MOCK");
+    expect(screen.queryByTestId("detail-mock")).toBeNull();
+    expect(urlsHit("/mock-rules-by-definition")).toBe(0);
+    fireEvent.click(screen.getByTestId("detail-tab-mock"));
+    const panel = await screen.findByTestId("detail-mock");
+    // 面板里就是那个组件本体（不是另写一份简化表）
+    expect(within(panel).getByTestId("apimock-tab")).toBeTruthy();
+    await waitFor(() => expect(urlsHit("/mock-rules-by-definition")).toBe(1));
+    expect(within(panel).getByTestId("apimock-table")).toBeTruthy();
+  });
+
+  it("缺 mock:mock:read：把手仍在且能切，面板画 locked 且不打请求", async () => {
+    // my_perms 优先于内置角色表（perms.ts:48），给一份只有接口读写的权限就能演"没有 mock 读位"
+    useAuth.setState({ project: { ...PROJECT, my_perms: ["api:def:read", "api:def:update"] } });
+    await openDetail();
+    fireEvent.click(screen.getByTestId("detail-tab-mock"));
+    const panel = await screen.findByTestId("detail-mock");
+    expect(within(panel).getByTestId("apimock-no-gate").textContent).toContain("mock:mock:read");
+    expect(urlsHit("/mock-rules-by-definition")).toBe(0);
+  });
+});
+
 // ── §11.5.1 违例修复二：只读角色顶部横幅（挂在 ProjectGate，所有项目页共用这一份）──
 describe("只读横幅（§11.5.1，经 ApiPage→ProjectGate 渲染）", () => {
   function mockRows(items: ApiDef[]) {
