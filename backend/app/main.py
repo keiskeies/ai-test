@@ -183,6 +183,10 @@ _SERVICE_MODULES = (
     # 正向读 functional/testplan 领域模型，分桶复用 workbench.services；跨模块取数走表名反射，
     # 零横向 import 领域模块）。
     "app.modules.analysis.services",
+    # P0 Phase 5（G09）：报表构建器——口径目录 + 定义 CRUD + 实时取数 + 不可变快照 + 导出。
+    # 与 analysis/services（固定看板）分开：这一组是「用户自己定义查询意图」的那一侧，
+    # 目录口径见 datasets.py，快照语义见 models 里 ReportSnapshot 的 docstring。
+    "app.modules.analysis.report_definition_services",
     # D344（审计 A12 + B14）：对象变更时间线读面（POST dynamic_perm，权限位随 object_type
     # 定）。表 object_change 住 shared，写腿由 defect/env handler 各调一次 record_change；
     # 本模块只是读面，零横向 import 领域模块。
