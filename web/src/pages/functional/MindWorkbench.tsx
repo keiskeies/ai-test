@@ -1,8 +1,8 @@
 // 1.5 功能用例脑图工作视图（B2，计划卡 G16「列表/脑图切换；脑图只读 + 编辑入口；保存回步骤」）。
 //
 // 自包含：给 projectId（可选 module_id 限定子树）就自取数、自渲染、自管空/错/降级态。
-// 列表页要接它只需（leader 挂接口径见交付报告）：
-//   <MindWorkbench projectId={pid} onCaseSaved={() => void listReload()} />
+// 挂载点：功能用例页脑图视图的「工作视图」档（functionalCases.tsx 的 showMindWb），
+// 与既有的结构画布并排两档——那份管"用例挂在哪儿"（可拖可改名、含便签），这份管"用例怎么验"。
 //
 // 三条硬口径：
 // · **只读优先**。树由 `api/CaseMindmap` 以 canEdit=false 画（写 UI 整块不在 DOM），
@@ -14,7 +14,7 @@
 //   时默认只画前 2 层模块并挂横幅说明总数，「展开全部」由用户显式按下才画完整树。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, message } from "antd";
+import { Alert, Button, Input, Typography, message } from "antd";
 import { functionalApi } from "../../api/functional";
 import type { CaseStep } from "../../api/functional";
 import { ApiErr } from "../../api/client";
@@ -27,7 +27,6 @@ import { useAuth } from "../../auth/store";
 import { useAppEnabled } from "../../shared/projectApps";
 import EmptyState from "../../ui/EmptyState";
 import DrawerShell from "../../ui/DrawerShell";
-import PageHead from "../../ui/PageHead";
 import { LoadingBlock } from "../../ui/StateView";
 import { MIND_DEGRADE_THRESHOLD, MIND_KEEP_LEVELS, pruneToLevels } from "./mindLayout";
 
@@ -142,9 +141,17 @@ export default function MindWorkbench({ projectId, moduleId, onCaseSaved }: Mind
 
   return (
     <div data-testid="mind-workbench" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      <PageHead title="脑图工作视图"
-        desc="按模块树看功能用例骨架（只读；点用例叶进详情，编步骤走既有保存）"
-        extra={<Button data-testid="mind-reload" onClick={() => void load()}>重新加载</Button>} />
+      {/* 第一行只解释"这块画布为什么不能拖"。不写 PageHead：本组件只嵌在功能用例页的脑图
+          视图里，URL 不变；PageHead 的作用是把 title 登记成顶栏面包屑尾节点，同一 URL 上
+          换成「脑图工作视图」会让面包屑与侧栏高亮的那一项对不上，而且本组件卸载时宿主页
+          的声明不会重跑（依赖没变），面包屑会一直停在这里写的文案上。 */}
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <Typography.Text type="secondary" className="tp-text-sm" data-testid="mind-wb-hint">
+          只读骨架（不含便签）：点用例叶进详情，编步骤就地保存
+        </Typography.Text>
+        <span style={{ flex: 1 }} />
+        <Button size="small" data-testid="mind-reload" onClick={() => void load()}>重新加载</Button>
+      </div>
       {!canRead ? (
         <EmptyState variant="locked" testId="mind-locked"
           title="没有「功能用例」的查看权限" desc="找项目管理员开通后重新加载。" />

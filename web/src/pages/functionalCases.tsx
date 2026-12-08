@@ -26,6 +26,8 @@ import BulkBar from "../ui/BulkBar";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
+// G16：脑图的第二种看法（只读骨架 + 就地编步骤），组件自持取数与权限判定。
+import MindWorkbench from "./functional/MindWorkbench";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
@@ -478,6 +480,10 @@ function CasesList() {
   // 层级一深就得横向拖着看），左树照旧在侧边；全屏只收起左树，不动站内顶栏。
   const [view, setView] = useState<"list" | "mind">("list");
   const [mindFull, setMindFull] = useState(false);
+  // G16：脑图里的两种看法。structure = 既有结构编辑面（模块/便签/用例叶，能拖能改名）；
+  // workbench = 只读骨架 + 就地编步骤（把用例内容带进脑图，不掺便签）。两者不是同一件事：
+  // 前者答「用例挂在哪儿」，后者答「用例怎么验」。默认 structure，保留旧页的既有习惯。
+  const [mindMode, setMindMode] = useState<"structure" | "workbench">("structure");
   // 脑图首开才拉数据（列表视图不该为一个没打开的视图付一次请求）；开过就保活，
   // 切回列表再切回来时不丢展开状态、也不把用户刚拖过的节点重排一次。
   const [mindMounted, setMindMounted] = useState(false);
@@ -487,6 +493,12 @@ function CasesList() {
   // 派生而不是写回 state：开关是别人手里的，不该拿它去改用户的视图选择——万一又打开，
   // 人还回到自己那格脑图。
   const showMind = minderOn && view === "mind";
+  // G16：工作视图那一档在回收站里不出现。理由不是"顺手藏一下"，而是它的读面
+  // /functional-mind/tree 只查 status==normal（mind_services.py:83/94）——回收站语境下画它，
+  // 画的是一棵正常用例的树，把"当前视图里的东西"说成树里那些，是假话。
+  // 派生而不写回 mindMode：人在回收站里翻一次视图不改变他选过的那档，出来还在。
+  const mindWbAvailable = minderOn && !inRecycled;
+  const showMindWb = showMind && mindWbAvailable && mindMode === "workbench";
   // D219：高级搜索条件组 + 列设置偏好（键 functional_case，与后端 view_type 同字）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("functional_case",
@@ -1050,7 +1062,8 @@ function CasesList() {
             只剩「列表」一段的 Segmented 是点了没动静的假控件，看着像多出来的标签。
             脑图开着才需要这个把手。 */}
         {minderOn && (
-        <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+        <div style={{ flex: "0 0 auto", display: "flex", alignItems: "center", gap: 8,
+          marginBottom: 8, flexWrap: "wrap" }}>
           <Segmented size="small" data-testid="fc-view" value={showMind ? "mind" : "list"}
             onChange={(v) => { setView(v as "list" | "mind"); if (v === "mind") setMindMounted(true); }}
             options={[
@@ -1059,9 +1072,24 @@ function CasesList() {
             ]} />
           {showMind && (
             <>
-              <Typography.Text type="secondary" className="tp-text-sm">
-                脑图 = 模块树 + 便签 + 用例；用例只挂模块，便签用来写字
-              </Typography.Text>
+              {/* G16：脑图内部的两种看法。放在同一行、紧邻视图切换器，是因为它们回答的是
+                  同一个问题的两半（这块区域画什么），而不是两个层级。窄屏靠 flexWrap 换行，
+                  不换行的话这一段会在 1280 以下把「全屏」钮挤出可视区。
+                  回收站里不画这一段（mindWbAvailable）：工作视图那档在回收站不可用，
+                  留一档点了没动静 = 假控件（与 D318 收掉单档 Segmented 同口径）。 */}
+              {mindWbAvailable && (
+                <Segmented size="small" data-testid="fc-mind-mode" value={mindMode}
+                  onChange={(v) => setMindMode(v as "structure" | "workbench")}
+                  options={[
+                    { label: <span data-testid="fc-mind-mode-structure">结构</span>, value: "structure" },
+                    { label: <span data-testid="fc-mind-mode-workbench">工作视图</span>, value: "workbench" },
+                  ]} />
+              )}
+              {mindMode === "structure" && (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  脑图 = 模块树 + 便签 + 用例；用例只挂模块，便签用来写字
+                </Typography.Text>
+              )}
               <span style={{ flex: 1 }} />
               <Button size="small" data-testid="fc-mind-full" onClick={() => setMindFull((v) => !v)}>
                 {mindFull ? "退出全屏" : "全屏"}
@@ -1394,13 +1422,32 @@ function CasesList() {
         </ListPanel>
         </>
         )}
-        {/* 脑图视图：占满右栏（切到列表时只是 display:none，不卸载——回来时展开状态还在）。 */}
+        {/* 脑图视图：占满右栏（切到列表时只是 display:none，不卸载——回来时展开状态还在）。
+            G16 在里面又分两种看法，两块的保活策略**故意不同**，理由各自成立：
+            · 结构画布照旧保活（外面那层 display 收放）——它值得保的是用户手动展开/拖拽过的
+              层级，卸载一次就得重新点开，代价真实。
+            · 工作视图只在轮到它时挂载：它没有值得保的状态（唯一的视图状态是降级"展开全部"，
+              而每次取数都会把它重置），常驻反而要为"看不见的面板跟着左树每次点模块重取一遍"
+              解释。两份取数本来就不同：结构 = /functional-minder（模块 + 便签 + 用例叶，可拖
+              可改名）；工作视图 = /functional-mind/tree（模块 + 带步骤的用例叶、无便签，只读
+              + 就地编步骤），不共用一份数据。
+            回收站里不给工作视图：那个端点只查 status==normal 的模块与用例
+            （mind_services.py:83/94），在回收站语境下画一棵正常用例的树，是把"当前视图"
+            指到别处去——一句假话。回收站中时那一档切换器整条不画（mindWbAvailable）。 */}
         {minderOn && mindMounted && (
           <div data-testid="fc-mind-pane"
             style={{ display: showMind ? "flex" : "none", flex: 1, minHeight: 0,
               overflow: "auto", flexDirection: "column" }}>
-            <CaseMindmap projectId={pid} canEdit={canUpdate}
-              onOpenCase={(id) => nav("/functional/cases/" + id)} />
+            <div data-testid="fc-mind-structure"
+              style={{ display: showMindWb ? "none" : "flex", flex: 1, minHeight: 0,
+                flexDirection: "column" }}>
+              <CaseMindmap projectId={pid} canEdit={canUpdate}
+                onOpenCase={(id) => nav("/functional/cases/" + id)} />
+            </div>
+            {showMindWb && (
+              <MindWorkbench projectId={pid} moduleId={selected}
+                onCaseSaved={() => { void reload(); void loadTree(); }} />
+            )}
           </div>
         )}
 

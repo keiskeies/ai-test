@@ -58,6 +58,8 @@ const calls: { url: string; method: string; body: unknown; form?: FormData }[] =
 /** 列表这一路的盘面：有数据 / 数据集真为空 / 请求挂了。逐条空态腿自己拧，default 在
  *  `mockBackend()` 里复位（那是唯一装配点，漏复位就会污染下一条腿，同 appFlag 的注释）。 */
 let listMode: "rows" | "empty" | "fail" = "rows";
+/** G16：工作视图读面的调用序列（懒挂与回收站那两腿全靠它数）。 */
+let wbReqs: string[] = [];
 
 // D219：功能用例页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 functional_case，否则工具栏按「本页不支持」画——
@@ -96,6 +98,7 @@ function resp(status: number, json: unknown): Response {
 function mockBackend(): void {
   calls.length = 0;
   listMode = "rows";
+  wbReqs = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -121,6 +124,20 @@ function mockBackend(): void {
           case_count: 1, cases: [{ id: "c1", num: 100001, name: "登录成功", priority: "P0" }],
           children: [] }],
         unfiled_cases: [], total_cases: 1,
+      });
+    }
+    // G16：工作视图那份读面（模块 + 带步骤的用例叶，无便签）。与上一条**故意不同形**：
+    // 少了便签、用例叶多 steps——两档取的不是同一份数据，桩共用就会把"接错端点"演成绿的。
+    if (url.includes("/functional-mind/tree") && method === "GET") {
+      wbReqs.push(url);
+      return resp(200, {
+        project_id: "p1", module_id: null,
+        nodes: [{ id: "m1", kind: "module", name: "登录模块", parent_id: null, sort: 0,
+          case_count: 1,
+          cases: [{ id: "c1", num: 100001, name: "登录成功", priority: "P0",
+            steps: [{ desc: "点登录", expected: "进入首页" }], step_count: 1 }],
+          children: [] }],
+        unfiled_cases: [], module_count: 1, total_cases: 1, total_nodes: 2,
       });
     }
     if (url.includes("/templates?") && method === "GET") {
@@ -413,6 +430,78 @@ describe("功能用例列表", () => {
     expect(screen.queryByTestId("fc-view-mind")).toBeNull();
     // 正对照：让位的只有脑图，列表还在原位（不是整页被开关收走）
     expect(screen.getByText("登录成功")).toBeTruthy();
+  });
+
+  // ── G16：脑图里的第二档「工作视图」（挂 MindWorkbench）────────────────────────
+  // 结构画布管"用例挂在哪儿"，工作视图管"用例怎么验"（带步骤、无便签、只读）。
+  // 这里只钉挂载那一件事（组件本体在 MindWorkbench.test.tsx 有九条）：
+  // ① 默认仍是结构档，且一个 /functional-mind/tree 请求都不发；
+  // ② 切到工作视图才挂、才取数，切回列表再切回脑图仍在；
+  // ③ 回收站里那一档整条不画（端点只查 status==normal，画出来就是把"当前视图"指到别处）。
+  it("G16：脑图默认结构档，工作视图不预取；切过去才挂 MindWorkbench 并取数", async () => {
+    appFlag("minder.enable", true);
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
+    await waitFor(() => expect(screen.getByTestId("minder-module-m1")).toBeTruthy());
+    // 结构档在画，工作视图零请求（懒挂：看不见的取数不该已经在打后端）
+    expect(wbReqs).toHaveLength(0);
+    expect(screen.getByTestId("fc-mind-structure").style.display).toBe("flex");
+    // 切档
+    fireEvent.click(screen.getByTestId("fc-mind-mode-workbench"));
+    const wb = await screen.findByTestId("mind-workbench");
+    expect(wb.textContent).toContain("登录成功");
+    expect(wbReqs).toHaveLength(1);
+    expect(wbReqs[0]).toContain("project_id=p1");
+    // 结构画布让位但没卸载（它的展开层级是用户点出来的，值一次保活）
+    expect(screen.getByTestId("fc-mind-structure").style.display).toBe("none");
+    // 切回结构档：不重新取数（工作视图那份也没白扔）
+    fireEvent.click(screen.getByTestId("fc-mind-mode-structure"));
+    await waitFor(() => expect(screen.getByTestId("minder-module-m1")).toBeTruthy());
+    expect(wbReqs).toHaveLength(1);
+  });
+
+  it("G16：工作视图跟着左树选的模块取子树；保存步骤后列表与左树计数都重取", async () => {
+    appFlag("minder.enable", true);
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
+    fireEvent.click(screen.getByTestId("fc-mind-mode-workbench"));
+    await screen.findByTestId("mind-workbench");
+    // 左树点「登录模块」→ 工作视图按 module_id 重取（它没有"保活"，换范围就该换数据）
+    fireEvent.click(within(screen.getByTestId("fc-tree-aside")).getByText("登录模块"));
+    await waitFor(() => expect(wbReqs.some((u) => u.includes("module_id=m1"))).toBe(true));
+    // 就地编步骤：PATCH 走既有用例端点，成功后列表页自己的行与左树计数都重取一遍
+    fireEvent.click(screen.getByTestId("mind-edit-c1"));
+    const save = await screen.findByTestId("step-save");
+    const listCallsBefore = calls.filter((c) => /\/functional-cases\?/.test(c.url)).length;
+    const treeCallsBefore = calls.filter((c) => c.url.includes("/functional-modules/tree")).length;
+    fireEvent.click(save);
+    await waitFor(() => {
+      const p = calls.find((c) => c.method === "PATCH" && /\/functional-cases\/c1$/.test(c.url));
+      expect(p).toBeTruthy();
+    });
+    await waitFor(() => {
+      expect(calls.filter((c) => /\/functional-cases\?/.test(c.url)).length).toBeGreaterThan(listCallsBefore);
+      expect(calls.filter((c) => c.url.includes("/functional-modules/tree")).length).toBeGreaterThan(treeCallsBefore);
+    });
+  });
+
+  it("G16：回收站里脑图只剩结构档（工作视图那一档整条不画，也不发它的请求）", async () => {
+    // /functional-mind/tree 只查 status==normal 的模块与用例（mind_services.py:83/94）。
+    // 在回收站语境下画那棵树 = 把「当前视图里的东西」指到正常库上去，是一句假话；
+    // 而留一档点了没动静的切换器是假控件（D318 收掉单档 Segmented 同口径）。所以整档收掉。
+    appFlag("minder.enable", true);
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    clickRecycled();
+    fireEvent.click(screen.getByTestId("fc-view-mind"));
+    await waitFor(() => expect(screen.getByTestId("minder-module-m1")).toBeTruthy());
+    expect(screen.queryByTestId("fc-mind-mode")).toBeNull();
+    expect(screen.queryByTestId("mind-workbench")).toBeNull();
+    expect(wbReqs).toHaveLength(0);
+    // 正对照：结构档在回收站照旧可用（收掉的只有借正常数据说话的那一档）
+    expect(screen.getByTestId("fc-mind-structure").style.display).toBe("flex");
   });
 
   it("READONLY：新建/删除/编辑不在 DOM", async () => {
