@@ -1,0 +1,151 @@
+# P0 并行开发调度台账（2026-12-08）
+
+计划的执行层文件。计划本身见 `2026-12-08-metersphere-full-parity-plan.md`，本轮范围 =
+**P0 全量（Phase 0-7）**，Phase 8 留后。这份文件只解决一件事：**多个 agent 同时改一个
+工作区时，谁碰哪个文件**。计划里写的文件落点有两处已经过期（见 §五），照抄会撞车或扑空。
+
+## 一、分工与文件所有权
+
+**规则：一个文件只有一个主人。** 主人不在场时别人不许改；需要主人配合的，写进
+§六「跨agent接口需求」，由 leader 改。
+
+| Agent | Phase | 独占文件（新增/修改） |
+|---|---|---|
+| — | 0.2 | 测试夹具本轮不做（业主定的口径：开发期不做测试，全量测试最后统一跑） |
+| **A** | 1.1+1.2 | `web/src/pages/planDetail.tsx`、`planDetail.test.tsx`、`web/src/pages/planDetail/caseTabs.tsx`(新)、`web/src/pages/planDetail/summaryTab.tsx`(新)、`web/src/pages/planReportSections.tsx`(新)、`planReportDetail.tsx`、`planReportDetail.test.tsx`、`web/src/api/plan.ts`、`backend/app/modules/testplan/services.py`、`schemas.py` |
+| **A2** | 1.3 | `web/src/pages/track.tsx`、`web/src/pages/track.test.tsx`、`web/src/api/track.ts`、`backend/app/modules/track/services.py`、`schemas.py`、`backend/tests/track/` |
+| **B1** | 1.4+1.6 | `web/src/pages/functionalCaseDetail.tsx`、`caseReviews.tsx`、`caseReviewDetail.tsx`、`web/src/api/functional.ts`、`web/src/api/review.ts`、`backend/app/modules/functional/services.py`、`schemas.py`、`backend/app/modules/review/*`（含新增评审流程服务文件）、对应 `.test.` |
+| **B2** | 1.5 后端 + 脑图件 | `backend/app/modules/functional/mind_services.py`(新)、`mind_schemas.py`(新)、`web/src/pages/functional/MindWorkbench.tsx`(新)、`web/src/pages/functional/mindLayout.ts`(新)、对应 `.test.`。**不碰** `functionalCases.tsx`、`xmind_routes.py`、`xmind_codec.py`、`planDetail/minderTab.tsx`、`api/CaseMindmap.tsx` |
+| **C1** | 2.1-2.3 | `web/src/pages/apiHome.tsx`(新)、`web/src/api/apiHome.ts`(新)、`web/src/pages/api/ApiCaseView.tsx`(新)、`web/src/pages/api/ApiMockTab.tsx`(新)、`web/src/api/apiCase.ts`(新)、`backend/app/modules/api_test/home_services.py`(新)、`case_view_services.py`(新)、`backend/app/modules/mock/api_binding_services.py`(新)。**不碰** `api.tsx`、`mock/services.py`、`api_test/services.py`、`api_test/case_services.py` |
+| **C2** | 2.4 | `backend/app/modules/api_test/importer_postman.py`(新)、`importer_har.py`(新)、`importer_jmeter.py`(新)、`importer_metersphere.py`(新)、`import_services.py`、`web/src/api/ImportWizard.tsx`、`web/src/api/ImportWizard.test.tsx`、`backend/app/modules/schedule/service.py` |
+| **D1** | 3.1+3.2 | `web/src/pages/ui/`(新目录：`CommandView.tsx`、`SceneEditorPanels.tsx`、`SuiteTree.tsx`)、`web/src/pages/uiCases.tsx`、`uiCaseDetail.tsx`、`web/src/api/ui.ts`、`backend/app/modules/ui_test/suite_services.py`(新)、`case_services.py`、`schemas.py` |
+| **D2** | 3.3+3.4+3.5 | `web/src/ui/commands.ts`、`web/src/ui/CommandParams.tsx`、`web/src/pages/uiReports.tsx`(新)、`uiElements.tsx`、`reports.tsx`、`web/src/api/uiReport.ts`(新)、`backend/app/modules/ui_test/commands.py`、`command_services.py`(新)、`report_services.py`(新)、`element_ref_services.py`(新)、`element_services.py`、`backend/app/modules/execution/ui_core.py` |
+| **E1** | 4.1-4.3 | `backend/app/modules/performance/jmx.py`(新)、`jmx_schemas.py`(新)、`executor_map.py`(新)、`services.py`、`schemas.py`、`web/src/pages/performance/JmxImport.tsx`(新)、`web/src/pages/performance/PerfCreateTabs.tsx`(新)、`web/src/api/performance.ts` |
+| **E2** | 4.4-4.5 | `web/src/pages/performanceReport.tsx`、`web/src/pages/performanceHome.tsx`(新)、`backend/app/modules/performance/report_services.py`(新)、`home_services.py`(新)、`web/src/pages/schedules.tsx` |
+| **F** | 5 | `backend/app/modules/analysis/report_definition_services.py`(新)、`report_def_schemas.py`(新)、`datasets.py`(新)、`services.py`、`schemas.py`、`web/src/api/analysis.ts`、`web/src/pages/analysis/ReportDrawer.tsx`(新)、`ReportChartTable.tsx`(新)、`AxisConfig.tsx`(新)、`HistoryTab.tsx`(新)、`web/src/pages/analysis.tsx` |
+| **G1** | 6.1-6.2 | `backend/app/modules/iam/workspace_services.py`(新)、`quota_services.py`(新)、`web/src/settings/WorkspaceTab.tsx`(新)、`web/src/settings/QuotaTab.tsx`(新)。**不碰** `project_services.py`（归 G2） |
+| **G2** | 6.3 | `backend/app/modules/iam/project_services.py`(归档/软删改造)、`project_lifecycle_services.py`(新)、`web/src/pages/projects.tsx`(新)、`web/src/pages/projectHome.tsx`(新)、`web/src/api/projects.ts`(新)、`web/src/api/projectAssets.ts` |
+| **G3** | 6.4-6.5 | `web/src/settings/SystemDashboardTab.tsx`(新)、`web/src/settings/UserGroupsTab.tsx`(新)、`web/src/settings/OrgGroupDrawer.tsx`、`web/src/settings/LicenseSection.tsx`、`web/src/pages/systemParameters.tsx`、`backend/app/modules/platform_ops/dashboard_services.py`(新)、`web/src/settings/NotifySubscriptionTab.tsx`、`backend/app/modules/notify/subscription_services.py`、`subscription_schemas.py`、`template.py` |
+| **H1** | 7.1-7.3 | `web/src/pages/workbench.tsx`、`workbenchFocus.tsx`(新)、`workbenchCreation.tsx`(新)、`workbenchUpcoming.tsx`(新)、`me.tsx`、`notifyInbox.tsx`、`notifyChannels.tsx`、`web/src/api/workbench.ts`、`backend/app/modules/workbench/services.py`、`backend/app/modules/iam/personal_services.py`、`backend/app/modules/notify/inbox_services.py` |
+| **H2** | 7.4-7.5 | `web/src/layout/ShellTabs.tsx`(新)、`web/src/layout/shellTabs.ts`(新)、`web/src/layout/helpDocs.ts`(新) |
+
+### leader 独占（任何 agent 不许改，包括"顺手加一行"）
+
+`web/src/app.tsx`、`web/src/styles.css`、`web/src/layout/navMenu.tsx`、
+`web/src/layout/shell.tsx`、`web/src/pages/settings.tsx`、`web/src/settings/PlatformHub.tsx`、
+`web/src/auth/perms.ts`、`backend/app/main.py`、`backend/migrations/**`、
+`backend/scripts/check_migration_down.py`、`web/e2e/**`。
+
+需要新路由 / 新菜单位 / 新 Tab 槽 / 新 CSS 类 / 新权限动词 → 写进 §六，leader 改。
+
+## 二、计划里的文件落点勘误（照这张表，不要照计划）
+
+| 计划写的 | 实际情况 | 按这个做 |
+|---|---|---|
+| `migrations/versions/0051_workspace_layer.py` | Alembic 线性链，head 已是 **0098**，工作空间层是 **0093** | 表结构**已经建好了**，本轮不写任何迁移；缺列就报 leader |
+| `web/src/pages/settings/WorkspaceTab.tsx` | 不存在这个目录；设置页 Tab 实际住 `web/src/settings/`（`MembersTab.tsx` 等同级） | 新 Tab 放 `web/src/settings/` |
+| `backend/app/modules/api_test/importers/`（目录） | 实际是单文件 `importers.py` | 加同级新模块 `importer_postman.py` 等，`import_services.py` 里按格式分派；**不要把 `importers.py` 翻成包**（会连带改所有 import 点） |
+| `web/src/pages/functionalCases.tsx` 加脑图工作视图（1633 行） | 文件过大，并行改必丢 | 新代码进 `web/src/pages/functional/MindWorkbench.tsx`，B2 **不改** `functionalCases.tsx`；入口挂载由 leader 加 |
+| `web/src/pages/api.tsx` 加 CASE 视图 / MOCK Tab（1966 行） | 同上 | 新代码进 `web/src/pages/api/ApiCaseView.tsx`、`api/ApiMockTab.tsx`，C1 **不改** `api.tsx`；入口挂载由 leader 加 |
+| `web/src/pages/planDetail.tsx`（346 行） | 只有 A 一个主人，可以直接改 | 按 A 的方案：5 个 Tab 的表格本体抽 `web/src/pages/plan/PlanCaseTable.tsx`，别把 5 套列配置堆进 346 行的文件 |
+
+## 三、共用件（已存在，必须复用，不许另造）
+
+| 用途 | 文件 | 硬规矩 |
+|---|---|---|
+| 行操作 | `web/src/ui/RowActions.tsx` | 1 个主操作 + `⋯`，危险项置底；契约门会红 |
+| 批量条 | `web/src/ui/BulkBar.tsx` | 批量操作只走这里 |
+| 空态 | `web/src/ui/EmptyState.tsx` | **禁用 antd `<Empty>`** |
+| 状态视图 | `web/src/ui/StateView.tsx` | 权限不足用 `kind="locked"`，不是 `empty` |
+| 列表工具条 | `web/src/ui/ListToolbar.tsx` | 密度、列设置、搜索 |
+| 页面骨架 | `web/src/layout/ProjectGate.tsx` 的 `PageHead` + `.tp-fill-stack`/`.tp-fill`/`.tp-fill-body` | 新页照 `pages/track.tsx`（171 行，最短的合格样例）抄 |
+| 前端取数 | `web/src/api/client.ts` 的 `apiGet/apiPost/apiPatch/apiDelete` | 统一错误口径，别裸 fetch |
+| 权限判定 | `web/src/auth/perms.ts` 的 `can(perms, "a:b:c")` | 入口按权限隐藏，门禁永远在后端 |
+| 后端服务面 | `@service` 装饰器（`app/core/service.py`） | 一个注解 = 路由 + OpenAPI + 工具 schema + 权限点 + 审计 |
+| 项目越权门 | `ensure_project_access(ctx, project_id)` | 顶层带 `project_id` 的服务**必须**调，否则 `test_r157` 红 |
+
+## 四、agent 纪律（违反即返工）
+
+1. **不写 git。** 不 `git add`、不 `commit`、不 `stash`、不 `checkout`。提交由 leader 统一做。
+2. **不起服务、不占端口。** 不许碰 5173 / 8000；不许 `vite`、`uvicorn`、`dev_backend.py`。
+3. **不连 dev 库。** 只读都不行（dev 库 `testpilot` 是业主正在看的那份）。跑单测必须
+   `TP_TEST_SCHEMA=testpilot_<agentid> python -m pytest <只你自己那几个文件>`，
+   schema 名必须唯一且以 `testpilot_` 开头。**禁止跑全量 pytest、禁止跑 vitest 全量、禁止跑 e2e。**
+4. **新表 = 禁止。** 本轮不写迁移。缺列/缺表就在报告里写"需要 leader 补迁移 00XX：……"。
+   新增服务模块也要在报告里写"需要 leader 在 `app/main.py` 的 `_SERVICE_MODULES` 加
+   `app.modules.xxx`"——漏登记的表现是 404，不是报错，最后统一测的时候极难定位。
+5. **新权限动词只能从这个词表里选**：`create|update|delete|run|debug|manage|write|disable|comment|stop|execute|add|copy|grant`。
+   要新动词（`archive`/`restore`/`sync`/`test`）→ 写进 §六，由 leader 同步改
+   `web/src/auth/perms.ts` 的 `WRITE_TAIL`（后端 `test_r158` 会钉这条跨语言漂移）。
+6. **只许改自己名下的文件**，改之前先 Read 一遍（别的 agent 可能刚改过共享件）。
+   单次 Edit 的替换块 ≤ 120 行。
+7. **中文文件写完自检**：`grep -c $'\ufffd' <文件>` 必须为 0。
+8. **前端新样式**：允许 `style={{...}}` + `var(--tp-*)` token；`borderRadius` **禁止裸数字**
+   （`styleTokens.contract.test.ts` 会红），只用 `var(--tp-radius-*)`。需要新 CSS 类 → 报 leader。
+9. **不许编数字。** 没实测过的量（宽度、耗时、条数）在报告里写"未实测"。宁可少说，不可假绿。
+10. **诚实口径文案与 `data-testid` 不许改**：`共 N 条`、`当前筛选下没有 X`、
+    空态不许用 0 冒充"没数据"（计划 D10）。
+
+## 五、已完成的地基（不用重做）
+
+`bd15746` 落了 0093–0098 六个迁移 + ORM 同步，都验证过 up/down/up：
+
+- **0093** `workspace_member`、`workspace_quota`、`project.workspace_id`（含 org→workspace 回填）→ G1
+- **0094** `ui_suite`、`ui_case.browser/performance_mode/variables/suite_id` → D1
+- **0095** `perf_case.source/jmx_file_id/thread_groups/csv_files/source_scenario_id` → E1
+- **0096** `report_definition`、`report_snapshot` → F
+- **0097** `mock_rule.api_definition_id`（显式绑定，不猜 method+path）→ C1
+- **0098** `project.archived/deleted_at/deleted_by`、`plan_report.summary` → G2、A
+
+**用户组不需要新表**：`org_user_group` + `org_user_group_member`（D270，迁移 0051）已经把
+「建组 / 改名 / 描述 / 勾权限位 / 加成员」整套做完了，`web/src/settings/OrgGroupDrawer.tsx`
+是现成的编辑器。MS 用户组比它多的两样——`scope`（system/workspace/project 三层）与
+「应用范围」——正是计划自己标 **P1** 的 G26，不在本轮。所以 G3 的 6.4 用户组任务收敛为
+「把已有的组织级用户组接进系统设置信息架构 + 组内成员/权限的只读总览」，**不建表、不加列**。
+系统参数的邮件/LDAP/模块/显示/认证多页签（G24）、插件上传（G27）同为 P1，同样不做。
+
+## 六、跨 agent 接口需求（leader 处理）
+
+**本轮不预铺占位页。** 理由不是省事：空壳页会展示一句"该功能开发中"，而计划 D10 明令
+不许有撒谎 UI；`navTargets` 契约的教训恰好相反——它要的是"有落点的路由"，不是"有路由的空页"。
+所以口径改成：**agent 交付真页，leader 在收口时一次接**。为避免各 agent 猜路由名，
+路由名由本文件 §一 的 owner 列 + 下表约定，不许自创。
+
+固定路由名（agent 内部深链只用这些）：
+
+| 路由 | 页 | owner |
+|---|---|---|
+| `/projects` | 项目列表 | G2 |
+| `/projects/:id/home` | 项目首页（D8 原名） | G2 |
+| `/workbench/focus`、`/workbench/creation`、`/workbench/todo` | 我的关注 / 我创建的 / 我的待办 | H1 |
+| `/api-home` | 接口首页 | C1 |
+| `/ui/reports` | UI 报告列表 | D2 |
+| `/performance` | 性能首页 | E2 |
+
+> 工作台文件名勘误：计划写的 `workbenchUpcoming.tsx` 里的 "upcoming" 不说明任何事
+> （待办不是"即将发生"，是"指派给我待处理"），H1 用 `workbenchTodo.tsx` + `/workbench/todo`。
+> 这是业主第 2 条「魔数/怪名必须有设计依据」的应用，不是风格偏好。
+
+**每个 agent 结束时必须交这五张清单**（leader 照单接线，不猜）：
+
+1. **路由**：需要 leader 在 `app.tsx` 加的 `{ path, element }` 逐字代码（含是否 lazy）。
+2. **菜单**：需要 leader 在 `navMenu.tsx` / `PlatformHub.tsx` / `settings.tsx` 加的项（含 testid 与归属分组）。
+3. **服务登记**：需要 leader 在 `backend/app/main.py` 的 `_SERVICE_MODULES` 加的模块名。
+4. **新动词**：用到的、不在 §四第 5 条词表里的权限动词（若用了新动词，`web/src/auth/perms.ts`
+   的 `WRITE_TAIL` 要同步加，否则后端 `test_r158` 红）。
+5. **CSS**：新类名 + 为什么 token 不够用（leader 写进 `styles.css`）。
+
+已知需要 leader 提前定的两件（agent 可直接按此实现，不必等）：
+
+- **L4**：`plan_report.summary` 的写入口沿用 `testplan:report:update`（与改名同权限位，
+  见 0098 迁移 §二），A 不必申请新位。
+- **L5**：G2 的归档/软删沿用 `project:update` 与 `project:delete`，动词 `archive`/`restore`
+  **不引入**——`archived` 是 `project_update` 的一个字段开关（Boolean 列，见 0098），
+  软删是 `project_delete` 从硬删改语义，两条都不需要新动词位。这样 `WRITE_TAIL` 一行都不用改。
+
+## 七、波次
+
+- **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
+  ——文件互不相交，一次发完，比"波次串行"省一截等待。
+- **Wave 2**：leader 收口（按五张清单接路由/菜单/Tab 槽/服务登记/CSS），跑 `npx tsc -b`。
+- **Wave 3**：全量门禁 + 真浏览器布局量测（业主口径：这之前不做全量测试）。
