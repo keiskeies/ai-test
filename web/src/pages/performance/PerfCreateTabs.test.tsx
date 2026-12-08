@@ -37,8 +37,18 @@ const CASE_OUT = {
   status: "normal", project_public: true,
 };
 
-/** 预览夹具：threads=500 是**故意的**——超过 THREADS_MAX=200，后端预览原样显示、
- *  由 commit 在覆盖合并后拦（jmx_schemas.JmxThreadGroup 头注），前端不许夹取。 */
+/**
+ * 预览夹具 = `parse_jmx` 对一份真实形状 JMX 的响应**逐字段照抄**（源数据见
+ * backend/tests/test_g07_jmx_audit.py 用的同一份形状；这份 dump 由
+ * `JmxPreview.model_dump()` 打出后人工搬进来）。为什么必须照抄：这一页测的是
+ * "界面怎么摆后端给的三判定清单"，夹具里的 verdict/reason 一旦是编的，
+ * 界面就照着编的那套口径摆——前端绿着教用户一个后端给不出的结论。
+ *
+ * threads=500 是**故意的**——超过 THREADS_MAX=200，后端预览原样显示、
+ * 由 commit 在覆盖合并后拦（jmx_schemas.JmxThreadGroup 头注），前端不许夹取。
+ * counts 恒等于 nodes 按 verdict 数出来的结果（jmx.py parse_jmx 尾部就是这么算的），
+ * 夹具自己也要满足这条，否则"清单和计数对不上"这种 bug 在夹具里就被养住了。
+ */
 function cleanPreview(csv: boolean): JmxPreview {
   const groups = [{
     name: "TG-A", threads: 500, ramp_seconds: 0, loops: -1, duration_seconds: 30,
@@ -46,24 +56,31 @@ function cleanPreview(csv: boolean): JmxPreview {
       body: { type: "none", content: null }, think_ms: 0, assertions: [],
       variables: csv ? ["username"] : [] }],
   }];
+  const nodes: JmxPreview["nodes"] = [
+    { tag: "TestPlan", name: "计划", verdict: "ignored", reason: "测试计划根节点：结构容器，子节点直接参与解析" },
+    { tag: "ThreadGroup", name: "TG-A", verdict: "supported", reason: "500 并发 × 30s（爬坡 0.0s）→ 并发池压测窗口", maps_to: "thread_groups[]" },
+    { tag: "HTTPSamplerProxy", name: "A", verdict: "supported", reason: "映射为线程组内的压测请求（method/url/headers/body/断言）", maps_to: "samplers[]" },
+    { tag: "CookieManager", name: "cookie", verdict: "ignored", reason: "Cookie 管理器：JMeter 会话内自动带 Cookie；本引擎每请求独立、不跨请求共享 Cookie（语义偏移，无态压测通常等价）" },
+  ];
+  if (csv) {
+    nodes.push({ tag: "CSVDataSet", name: "acct", verdict: "supported", reason: "映射为执行期数据集（按线程轮次分派行）", maps_to: "csv_files[]" });
+  }
   return {
     source_file: "plan.jmx",
     thread_groups: groups,
     csv_datasets: csv ? [{ name: "acct", filename: "data/users.csv", basename: "users.csv",
-      has_header: true, recycle: true, columns: [] }] : [],
-    nodes: [
-      { tag: "TestPlan", name: "计划", verdict: "supported", reason: "取首个线程组", maps_to: "perf_case" },
-      { tag: "CookieManager", name: "cookie", verdict: "ignored", reason: "会话缓存不改变流量形状" },
-    ],
-    counts: csv ? { supported: 3, ignored: 1, rejected: 0 } : { supported: 2, ignored: 1, rejected: 0 },
+      has_header: true, recycle: true, columns: ["username"] }] : [],
+    nodes,
+    counts: csv ? { supported: 3, ignored: 2, rejected: 0 } : { supported: 2, ignored: 2, rejected: 0 },
     has_rejects: false,
   };
 }
 
+/** 新版 CSVDataSource 是白名单外元素（jmx.py _REJECT_REASONS），拒绝理由照抄后端原句。 */
 function rejectedPreview(): JmxPreview {
   const p = cleanPreview(false);
-  p.nodes.push({ tag: "JSR223Sampler", name: "脚本", verdict: "rejected", reason: "任意脚本无法映射为固定请求" });
-  p.counts = { supported: 2, ignored: 1, rejected: 1 };
+  p.nodes.push({ tag: "CSVDataSource", name: "acct", verdict: "rejected", reason: "新版 CSV Data Source 暂未支持（旧版 CSVDataSet 支持），请在 JMeter 里换回旧元素" });
+  p.counts = { supported: 2, ignored: 2, rejected: 1 };
   p.has_rejects = true;
   return p;
 }
@@ -270,8 +287,8 @@ describe("JmxImport 三步曲", () => {
     nextPreviewRejected = true;
     pickFile("jmx-file-input", new File(["<jmeterTestPlan/>"], "bad.jmx", { type: "application/xml" }));
     await waitFor(() => expect(screen.getByTestId("jmx-rejected")).not.toBeNull());
-    expect(screen.getByTestId("jmx-node-rejected-0").textContent).toContain("JSR223Sampler");
-    expect(screen.getByTestId("jmx-node-rejected-0").textContent).toContain("任意脚本无法映射为固定请求");
+    expect(screen.getByTestId("jmx-node-rejected-0").textContent).toContain("CSVDataSource");
+    expect(screen.getByTestId("jmx-node-rejected-0").textContent).toContain("新版 CSV Data Source 暂未支持");
     expect(screen.getByTestId("jmx-blocked-hint")).not.toBeNull();
     const btn = screen.getByTestId("jmx-commit") as HTMLButtonElement;
     expect(btn.disabled).toBe(true);

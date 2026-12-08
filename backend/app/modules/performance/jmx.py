@@ -412,78 +412,80 @@ def _csv_dataset(el: Any, csv_bytes: dict[str, bytes]) -> JmxCsvDataset:
 # ── 审计（三张清单） ─────────────────────────────────────────────────────────
 
 def _audit(pairs: list[Pair], in_group: bool, nodes: list[JmxNode]) -> None:
+    # 记账口写在循环外：三个逐轮字段从参数拿，不闭包捕获 for 的循环变量（B023）。
+    # 元素 → 审计行的字段口径只在这里一份。
+    def push(el: Any, verdict: str, reason: str, maps_to: str | None = None) -> None:
+        nodes.append(JmxNode(tag=el.tag, testclass=el.get("testclass"),
+                             name=el.get("testname") or "",
+                             verdict=verdict, reason=reason, maps_to=maps_to))
+
     for el, kids in pairs:
         cls = _testclass(el) or el.tag
-        name = el.get("testname") or ""
-        rec = {"tag": el.tag, "testclass": el.get("testclass"), "name": name}
-
-        def push(verdict: str, reason: str, maps_to: str | None = None) -> None:
-            nodes.append(JmxNode(**rec, verdict=verdict, reason=reason, maps_to=maps_to))
 
         if el.get("enabled") == "false":
             # JMeter 对禁用元素：采样器/线程组整块跳过；容器的孩子是否照跑各版本有出入，
             # 我们按"禁用即整块跳过"定义（口径钉在单测，不猜 JMeter 内部行为）。
-            push("ignored", "元素在 JMX 里已禁用（enabled=false），不产生流量；其子节点一并跳过")
+            push(el, "ignored", "元素在 JMX 里已禁用（enabled=false），不产生流量；其子节点一并跳过")
             continue
         if cls in THREAD_GROUP_TAGS:
             if in_group:
-                push("rejected", "线程组嵌套在线程组内部：并发池模型不认嵌套，请把内层组移出")
+                push(el, "rejected", "线程组嵌套在线程组内部：并发池模型不认嵌套，请把内层组移出")
                 continue
             info = _group_schedule(el)
             if info["problems"]:
-                push("rejected", "；".join(info["problems"]))
+                push(el, "rejected", "；".join(info["problems"]))
             else:
-                push("supported",
+                push(el, "supported",
                      f"{info['threads']} 并发 × {info['duration']}s（爬坡 {info['ramp']}s）→ 并发池压测窗口",
                      "thread_groups[]")
             _audit(kids, True, nodes)
             continue
         if cls in HTTP_SAMPLERS:
             if not in_group:
-                push("rejected", "HTTP 请求在线程组之外：没有线程组驱动它，不会发流量")
+                push(el, "rejected", "HTTP 请求在线程组之外：没有线程组驱动它，不会发流量")
             else:
-                push("supported", "映射为线程组内的压测请求（method/url/headers/body/断言）", "samplers[]")
+                push(el, "supported", "映射为线程组内的压测请求（method/url/headers/body/断言）", "samplers[]")
             _audit(kids, True, nodes)
             continue
         if cls == _CSV_DATASET:
-            push("supported", "映射为执行期数据集（按线程轮次分派行）", "csv_files[]")
+            push(el, "supported", "映射为执行期数据集（按线程轮次分派行）", "csv_files[]")
             continue
         if cls == _TIMER:
             if in_group:
-                push("supported", "映射为所属请求的固定思考时间", "samplers[].think_ms")
+                push(el, "supported", "映射为所属请求的固定思考时间", "samplers[].think_ms")
             else:
-                push("ignored", "线程组外的定时器无请求可附着")
+                push(el, "ignored", "线程组外的定时器无请求可附着")
             continue
         if cls == _HTTP_DEFAULTS:
-            push("supported", "HTTP 请求默认值：域名/协议/端口/路径合并进引用它的采样器 URL", "samplers[].url")
+            push(el, "supported", "HTTP 请求默认值：域名/协议/端口/路径合并进引用它的采样器 URL", "samplers[].url")
             continue
         if cls == "HeaderManager":
-            push("supported", "信息头管理器：并入所属线程组内采样器的请求头", "samplers[].headers")
+            push(el, "supported", "信息头管理器：并入所属线程组内采样器的请求头", "samplers[].headers")
             _audit(kids, in_group, nodes)
             continue
         if cls in _ASSERTION_CLASSES:
             if not in_group:
-                push("ignored", "线程组外的断言不附着任何请求")
+                push(el, "ignored", "线程组外的断言不附着任何请求")
             else:
                 mapped, maps_or_shift = _assertion_translate(el)
                 if mapped is not None:
-                    push("supported", "翻译成执行期断言", maps_or_shift)
+                    push(el, "supported", "翻译成执行期断言", maps_or_shift)
                 else:
-                    push("ignored", maps_or_shift)
+                    push(el, "ignored", maps_or_shift)
             continue
         if cls in _MERGE_CONTROLLERS:
-            push("ignored", _MERGE_CONTROLLERS[cls])
+            push(el, "ignored", _MERGE_CONTROLLERS[cls])
             _audit(kids, in_group, nodes)
             continue
         if cls in _IGNORED:
-            push("ignored", _IGNORED[cls])
+            push(el, "ignored", _IGNORED[cls])
             _audit(kids, in_group, nodes)
             continue
         if cls in _REJECT_REASONS:
-            push("rejected", _REJECT_REASONS[cls])
+            push(el, "rejected", _REJECT_REASONS[cls])
             _audit(kids, in_group, nodes)
             continue
-        push("rejected", f"未识别的测试元素 {cls}（白名单制：不猜语义，请移除或替换后重试）")
+        push(el, "rejected", f"未识别的测试元素 {cls}（白名单制：不猜语义，请移除或替换后重试）")
         _audit(kids, in_group, nodes)
 
 
