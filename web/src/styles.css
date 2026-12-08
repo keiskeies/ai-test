@@ -595,8 +595,15 @@ body {
   flex-direction: column;
 }
 /* 页根：不论它自己写了 height: calc(100vh − …) 还是完全没写，一律吃满页框。
-   grow 不是 shrink：页框是硬的，页面只能往里收，不能把页框顶大。 */
-.tp-content > * {
+   grow 不是 shrink：页框是硬的，页面只能往里收，不能把页框顶大。
+
+   :not(.tp-shell-tabs) 是壳层例外（2026-12-08 接多页签栏）：那条栏是 chrome 不是页面，
+   跟着 grow 就和正文抢高度，常驻滚动槽与负 margin 对它也没有意义（它不竖滚）。
+   用「除…外的直接子项」而不是"后来再覆盖一条"，是因为结构性排除不会漏：
+   以后往 .tp-content 里加属性时，栏不会静默继承到一条本该只属于页根的规则。
+   代价是这个选择器读起来像"少了一项"，所以 fillHeight.contract.test.ts 同时钉住
+   排除项本身 + .tp-shell-tabs 自己不 grow，两头都有门。 */
+.tp-content > *:not(.tp-shell-tabs) {
   flex: 1 1 auto;
   min-height: 0;
   height: auto;
@@ -615,6 +622,14 @@ body {
    留着 calc 会在窄窗/缩放时和页框差 1~2px，多出一条假滚动条。 */
 .tp-content > .tp-fill,
 .tp-content > .tp-fill-stack { height: auto; min-height: 0; }
+/* 多页签栏（G12）铺满页框的四条边：条是壳层的边，不是正文里的卡片——
+   跟着页边距缩进去会比下面的正文窄一截，读起来像"浮在页面上方的一个控件"。
+   四条边全用 page-pad 这个既有 token（上/左/右反吃 padding，下重新留一个页边距，
+   于是接了条之后正文顶部的留空和接条之前一模一样），不新增任何像素数。
+   条自己不 grow、也不竖滚，所以页根那条（滚动槽 + 负 margin）不适用，见上面 :not()。 */
+.tp-content > .tp-shell-tabs {
+  margin: calc(-1 * var(--tp-metric-page-pad)) calc(-1 * var(--tp-metric-page-pad)) var(--tp-metric-page-pad);
+}
 
 /* 浮层不许把视口撑宽（右缘按钮的 tooltip/popover 越界时会出现横向滚动条） */
 .ant-tooltip, .ant-popover, .ant-dropdown, .ant-select-dropdown { max-width: calc(100vw - 16px); }

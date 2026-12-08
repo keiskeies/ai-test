@@ -29,6 +29,7 @@ Object.defineProperty(window, "matchMedia", {
 });
 
 import Shell from "./shell";
+import { resetShellTabs } from "./shellTabsStore";
 import { menuRoutes } from "./navMenu";
 import PlatformHub from "../settings/PlatformHub";
 
@@ -569,5 +570,26 @@ describe("W3 顶栏可访问性与快捷键", () => {
     expect(search.getAttribute("aria-label")).toContain("全局快捷查找");
     // 不再有可聚焦的输入域（假输入框退场的判定口径）
     expect(search.querySelector("input")).toBeNull();
+  });
+});
+
+// G12：多页签栏挂在壳里。行为全在 shellTabs.test.tsx，这里只钉「接线」这一环——
+// 组件写好却没挂进 shell 时，那边 20 条全绿（它们自己 render 的是裸 <ShellTabs />）。
+describe("G12 多页签栏已挂进壳层内容区", () => {
+  it("渲染出带壳层例外类的页签条，且当前地址已入栈", async () => {
+    // 状态层是模块级单例 + sessionStorage，跨用例继承会让「几个页签」不确定。
+    resetShellTabs();
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    const bar = await waitFor(() => {
+      const el = screen.getByTestId("shell-tabs");
+      expect(el).not.toBeNull();
+      return el;
+    });
+    expect(bar.getAttribute("role")).toBe("tablist");
+    // 这个类是 fillHeight 契约里「页根规则排除壳层 chrome」的钩子：类名一旦被改，
+    // 栏会静默继承页根那套 grow + 滚动槽负 margin（styles.css:599 的 :not 说明）。
+    expect(bar.classList.contains("tp-shell-tabs")).toBe(true);
+    expect(screen.getByTestId("shell-tab-0")).not.toBeNull();
   });
 });

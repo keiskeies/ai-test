@@ -34,6 +34,7 @@ import { ROUTES, currentKey, leafOf, menuRoutes, trailFor } from "./navMenu";
 import HeaderCrumbs from "./HeaderCrumbs";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
+import ShellTabs from "./ShellTabs";
 import HelpMenu from "./HelpMenu";
 import { initInboxPolling } from "../shared/inboxStore";
 // 系统参数（site_url / help_url）：登录壳挂载时拉一次，供分享/Mock 地址与顶栏帮助入口消费。
@@ -306,6 +307,10 @@ export default function Shell() {
         contentStyle={{ padding: 0 }}
       >
         <div className="tp-content">
+          {/* 全局多页签栏（G12）：URL 仍是真相，这条只是本窗口导航历史的可视化。
+              放在 .tp-content 之内而不是之外——页框高度是从视口反解的（见 styles.css
+              .tp-content），移到外面就要再减一个条高，等于把同一笔高度算两遍。 */}
+          <ShellTabs />
           <Outlet />
         </div>
       </ProLayout>
