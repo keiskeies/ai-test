@@ -22,8 +22,9 @@ from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.sql import column, table
 
-from app.core.errors import ApiError, Page, paginate, paginate_page
+from app.core.errors import ApiError, Page, decode_cursor, encode_cursor, paginate, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.ui_test import schemas
 from app.modules.ui_test.commands import validate_commands
@@ -31,11 +32,72 @@ from app.modules.ui_test.commands import validate_commands
 # _user_names 住在 element_services：域内正向 import 是既有惯例（ui_element_update 走
 # element_services、两文件共用 _ui_module 同法），契约 1 只禁跨领域模块。
 from app.modules.ui_test.element_services import _user_names
-from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
+from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement, UiSuite
 from app.modules.ui_test.module_services import _ui_module
+from app.modules.ui_test.suite_services import _ui_suite
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.vars import check_placeholders, check_var_name
 from app.shared.visibility import assert_row_visible, visible_clause
+
+# 跨域只读投影走表名反射（api_test services._RUN_RECORD / _APP_USER 同款纪律，不 import
+# execution/env/schedule 的模型，零横向依赖）：
+# · environment 名字 → 列表「环境」列（env_id 是外键语义列，名字不落在 ui_case 上）；
+# · run_record → 「通过率」批量口（见 ui_case_run_summary_batch，列表零 run_record 的
+#   契约由 test_ui_case.py::test_list_does_not_touch_run_record 钉死，绝不能并进列表）；
+# · schedule_task → 「定时」批量口（今天白名单不含 ui_case，恒 0 是诚实测量值，见下）。
+_ENVIRONMENT = table("environment", column("id"), column("name"))
+_RUN_RECORD = table("run_record", column("id"), column("project_id"), column("subject_type"),
+                    column("subject_id"), column("status"), column("trigger"),
+                    column("stats"), column("created_at"))
+_SCHEDULE_TASK = table("schedule_task", column("project_id"), column("subject_type"),
+                       column("subject_id"), column("cron"), column("enabled"))
+# UI 执行链的终态词表 = ui_test/debug_services.py:79 的 TERMINAL（口径同源：last_run_*
+# 冗余列就是「非 debug 且落进这组状态」才回写的）。「通过率」读最近一次正式执行的 stats，
+# 排队/运行中的行没有结论性 stats，不算「最近结果」——与列表页冻结文案同一句话。
+_UI_TERMINAL = ("passed", "failed", "error", "cancelled")
+
+
+def _rate_from_stats(stats: Any) -> float | None:
+    """pass/(total−skip)，分母 ≤0 → None。
+
+    口径的唯一权威是 execution/report_services._pass_rate（§8.6）；那是 D2 的私有函数，
+    契约 1 禁止跨域 import，所以这里是五行的镜像而不是调用。**只镜像公式，不发明口径**：
+    stats 是执行器终态回写的唯一真相，前端永远不做二次聚合（shared/passRate.ts 同纲）。
+    """
+    if not isinstance(stats, dict):
+        return None
+    denom = int(stats.get("total") or 0) - int(stats.get("skip") or 0)
+    if denom <= 0:
+        return None
+    return float(int(stats.get("pass") or 0) / denom)
+
+
+def _check_variables(variables: dict[str, str]) -> None:
+    """场景变量的写侧门：名字过执行器词法，值过占位符门。
+
+    名字的权威词法住在 shared/vars._VAR_NAME_PAT（与 `${名}` 的写法逐字同一份，
+    D367「恰 1 份」的红线），这里只把 ValueError 翻成 422 + 逐条 issues。
+    值同样过 check_placeholders：`${a-b}` 这类形状渲染器原样放过，但写侧按全仓
+    「这种形状根本存不进来」的口径拦下（与 scenario/api 的写侧门同尺）。
+    """
+    issues: list[dict] = []
+    for name, value in variables.items():
+        try:
+            check_var_name(name)
+        except ValueError as e:
+            issues.append({"field": "variables", "name": name, "code": "bad_var_name",
+                           "message": str(e)})
+        if isinstance(value, str):
+            try:
+                check_placeholders(value, where="场景变量「" + name + "」的值")
+            except ValueError as e:
+                issues.append({"field": "variables", "name": name, "code": "bad_placeholder",
+                               "message": str(e)})
+    if issues:
+        raise ApiError("validation_error",
+                       "场景变量校验未通过：共 " + str(len(issues)) + " 个问题", 422,
+                       {"issues": issues})
 
 
 def _issues_for(steps: Any) -> list[dict]:
@@ -95,7 +157,8 @@ async def _check_elements(db, project_id: str, steps: Any) -> None:
 
 
 def _case_out(c: UiCase, issues: list[dict] | None = None,
-              updated_by_name: str | None = None) -> schemas.UiCaseOut:
+              updated_by_name: str | None = None,
+              env_name: str | None = None, suite_name: str | None = None) -> schemas.UiCaseOut:
     return schemas.UiCaseOut(
         id=c.id, project_id=c.project_id, module_id=c.module_id, name=c.name,
         priority=c.priority, enabled=bool(c.enabled), steps=list(c.steps or []),
@@ -105,7 +168,36 @@ def _case_out(c: UiCase, issues: list[dict] | None = None,
         updated_by_name=updated_by_name,
         created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
         issues=issues if issues is not None else _issues_for(c.steps),
+        browser=c.browser, performance_mode=bool(c.performance_mode),
+        variables=c.variables, suite_id=c.suite_id,
+        env_name=env_name, suite_name=suite_name,
     )
+
+
+async def _name_backfill_ids(db, project_id: str, env_ids: set[str],
+                             suite_ids: set[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """「环境 / 套件」两个名字的批量回填（场景视图与指令视图共用）。
+
+    各一条 IN 小查询（updated_by_name 同法，不给主 SELECT 添 join——join 会把两条独立
+    回填焊死进用例表扫描，环境/套件谁变了都要重跑整表）。查不到的 id 缺席，前端画「—」。
+    environment 走表名反射（跨域零横向 import 的既有纪律）；ui_suite 同域直查。"""
+    env_names: dict[str, str] = {}
+    suite_names: dict[str, str] = {}
+    if env_ids:
+        env_names = {e: n for e, n in (await db.execute(
+            select(_ENVIRONMENT.c.id, _ENVIRONMENT.c.name)
+            .where(_ENVIRONMENT.c.id.in_(sorted(env_ids))))).all()}
+    if suite_ids:
+        suite_names = {s: n for s, n in (await db.execute(
+            select(UiSuite.id, UiSuite.name)
+            .where(UiSuite.project_id == project_id, UiSuite.id.in_(sorted(suite_ids))))).all()}
+    return env_names, suite_names
+
+
+async def _name_backfill(db, project_id: str, rows: list[UiCase]) -> tuple[dict[str, str], dict[str, str]]:
+    return await _name_backfill_ids(db, project_id,
+                                    {r.env_id for r in rows if r.env_id},
+                                    {r.suite_id for r in rows if r.suite_id})
 
 
 async def _case(db, project_id: str, case_id: str) -> UiCase:
@@ -151,6 +243,10 @@ async def _gate(db, project_id: str, steps: Any) -> int:
 # ui_case 上真实存在的业务列；project_id / status 之外的取数开关（cursor/current/
 # recycled/module_id/unfiled_only）仍是顶层参数——它们一个管可见性、一个管视图，
 # 进了 filter 就等于让两套开关抢同一个名字。
+# suite_id（0094）同样走**顶层参数**而不进这里：一是套件是树侧栏的常驻筛子（和 module_id
+# 的顶层一路同构），二是 test_d213_ui_case_advanced_search.py 把本白名单逐字钉死
+# （字段集 == 那 12 个），加列要连着改那条断言——不是错，但那是别的测试主人的门，
+# 不该由这条新功能顺手翻案。想进高级搜索条件组请单独提给 leader 裁决。
 UI_CASE_LIST_FILTER = ListViewFilter(
     view_type="ui_case",
     label="UI 用例",
@@ -174,10 +270,22 @@ register(UI_CASE_LIST_FILTER)
 
 @service(
     perm="ui:case:read", effect="read", name="ui_case_list",
-    description="列出项目下的 UI 用例（默认不含回收站；§11.5.4 六列的最近结果读冗余列，不 N+1 查 run_record）",
+    description="列出项目下的 UI 用例（默认不含回收站；§11.5.4 六列的最近结果读冗余列，不 N+1 查 run_record；"
+                "view=command 时同一批用例按步骤摊平成指令视图，两视图吃同一条 WHERE）",
     http={"method": "GET", "path": "/ui-cases", "tags": ["ui"]},
 )
 async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
+    """双视图（决策 D4，计划 3.1）：`view=command` 不是第二个对象，是本查询同一批
+    ui_case 行的**步骤展开投影**——过滤谓词（project/可见性/status/filter/module/
+    unfiled/suite）两视图逐字同一条，所以「指令视图覆盖了多少条用例」与场景视图的
+    计数天然一致（command 路径把 case_total 一并回出来，前端要能对账）。
+
+    步骤数、通过率、定时的同源口径：
+    · 步骤数 = ui_case.step_count 冗余列（保存期 _gate 算的），不是前端数 steps.length；
+    · 通过率不在本查询里（列表对 run_record 零 SELECT 是被钉死的契约，见
+      ui_case_run_summary_batch）；
+    · 环境/套件两个名字是结果集之后的两次 IN 小查询（updated_by_name 同法）。
+    """
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("ui:case:read")
     assert ctx.db is not None
@@ -189,12 +297,17 @@ async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
         stmt = stmt.where(UiCase.module_id.is_(None))
     elif payload.module_id:
         stmt = stmt.where(UiCase.module_id == payload.module_id)
+    if payload.suite_id:
+        # 套件轴与模块轴正交（套件是跨模块编组，models.UiSuite docstring），可叠加。
+        stmt = stmt.where(UiCase.suite_id == payload.suite_id)
     stmt = stmt.order_by(UiCase.id)
     # D47-b 步 5a：cursor 与 current 二选一（同 api_definition_list / report_list）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
     if payload.current is not None and payload.cursor is not None:
         raise ApiError("bad_request", "cursor 与 current 只能给一个", 400,
                        {"cursor": payload.cursor, "current": payload.current})
+    if payload.view == "command":
+        return await _command_page(ctx, payload, stmt)
     if payload.current is not None:
         # 页码模式在**同一条已排序 stmt** 上 OFFSET：ORDER BY 与键集逐字同一条（判据 5），
         # 且 total 与 items 吃同一份 WHERE——筛选在前、数数在后（MS 的 PageHelper 同构）。
@@ -207,8 +320,148 @@ async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
     # updated_by_name 是唯一的例外：出结果之后一次 IN 小查询补人名（与元素列表同法，
     # 不动 paginate 的键集游标），§11.4.18 回收站的「删除人」列读它。
     names = await _user_names(ctx.db, {c.updated_by for c in page.items if c.updated_by})
-    return Page(items=[_case_out(c, issues=[], updated_by_name=names.get(c.updated_by or ""))
+    env_names, suite_names = await _name_backfill(ctx.db, payload.project_id, list(page.items))
+    return Page(items=[_case_out(c, issues=[], updated_by_name=names.get(c.updated_by or ""),
+                                 env_name=env_names.get(c.env_id or ""),
+                                 suite_name=suite_names.get(c.suite_id or ""))
                        for c in page.items], next_cursor=page.next_cursor, total=page.total)
+
+
+def _expand_step(case_row: UiCase, start: int = 0) -> list[schemas.UiCaseCommandRow]:
+    """一条用例 → N 行指令投影（start = 跳过前 start 步，续页用）。
+
+    摊平不加工：step 原样带出（含前置/后置/错误处理等进阶键）；非 dict 的畸形旧步骤
+    亮成 step=None 的一行——协议问题在指令视图直接可见，与场景视图靠 issues 标红互补。
+    """
+    rows: list[schemas.UiCaseCommandRow] = []
+    steps = case_row.steps if isinstance(case_row.steps, list) else []
+    for idx in range(start, len(steps)):
+        raw = steps[idx]
+        step = raw if isinstance(raw, dict) else None
+        sid = step.get("id") if step else None
+        stype = step.get("type") if step else None
+        rows.append(schemas.UiCaseCommandRow(
+            case_id=case_row.id, case_name=case_row.name, case_priority=case_row.priority,
+            case_enabled=bool(case_row.enabled), module_id=case_row.module_id,
+            suite_id=case_row.suite_id, env_id=case_row.env_id,
+            step_index=idx, key=case_row.id + "#" + str(idx),
+            step_id=sid if isinstance(sid, str) else None,
+            step_type=stype if isinstance(stype, str) else None,
+            step=step))
+    return rows
+
+
+async def _command_page(ctx, payload: schemas.UiCaseListIn, stmt) -> BaseModel:
+    """指令视图的分页：行序 = (case_id ↑, step_index ↑)，游标/页码都定义在这条摊平序上。
+
+    为什么不把展开下推 SQL：JSON_TABLE 只在部分 MySQL 方言存在（仓内既有纪律就不赌方言
+    ——track/services.py:530 同一理由不用窗口函数），摊平只能活在 Python 里。为了不让
+    「找第 N 页的起点」扫整行，先取一条 (id, step_count) 轻列（排序键 + 展开长度，与
+    场景视图的 COUNT 同量级；定位游标本来就要按 id 走，这一趟不是额外成本），
+    再只对覆盖本页所需的用例取整行。
+
+    total = Σstep_count（步数），case_total = COUNT(用例)——两个数一起回，「同一份数据
+    两种视图计数一致」（计划 3.1 验收）就有可对账的落点：case_total 恒等于场景视图
+    同筛选下的 total。两视图吃同一条已过滤 stmt，这不是巧合，是构造性保证。
+    """
+    assert ctx.db is not None
+    size = max(1, min(int(payload.size or 50), 200))
+    sub = stmt.order_by(UiCase.id).subquery()
+    counts = [(str(r[0]), int(r[1] or 0))
+              for r in (await ctx.db.execute(select(sub.c.id, sub.c.step_count))).all()]
+    case_total = len(counts)
+    total = sum(sc for _cid, sc in counts)
+
+    # 起点 (case_pos, step_offset)：键集 = 游标之后第一条；页码 = 摊平序 offset 落点。
+    start_cid, start_idx = "", -1
+    if payload.cursor:
+        try:
+            raw = decode_cursor(payload.cursor)
+            start_cid, idx_s = raw.rsplit("#", 1)
+            start_idx = int(idx_s)
+        except (ValueError, TypeError) as e:
+            raise ApiError("bad_cursor", "游标非法（指令视图游标是 case_id#步序）", 400,
+                           {"cursor": payload.cursor}) from e
+        if start_idx < 0 or not start_cid:
+            raise ApiError("bad_cursor", "游标非法（指令视图游标是 case_id#步序）", 400,
+                           {"cursor": payload.cursor})
+        need = _window_after(counts, start_cid, start_idx, size)
+    elif payload.current is not None:
+        need = _window_offset(counts, (max(1, payload.current) - 1) * size, size)
+    else:
+        need = _window_offset(counts, 0, size)
+
+    rows = await _materialize(ctx.db, payload.project_id, need)
+    page_items = rows[:size]
+    nxt = encode_cursor(page_items[-1].key) if len(rows) > size and page_items else None
+    # 名字回填：只对**本页**行涉及的两个集合各一条 IN（updated_by_name 同法；查不到 →
+    # None 画「—」——环境被删/套件被物理摘掉时的诚实形状）。
+    env_names, suite_names = await _name_backfill_ids(
+        ctx.db, payload.project_id,
+        {r.env_id for r in page_items if r.env_id}, {r.suite_id for r in page_items if r.suite_id})
+    for r in page_items:
+        r.env_name = env_names.get(r.env_id or "")
+        r.suite_name = suite_names.get(r.suite_id or "")
+    return schemas.UiCaseCommandPageOut(items=page_items, next_cursor=nxt,
+                                        total=total, case_total=case_total)
+
+
+def _window_after(counts: list[tuple[str, int]], start_cid: str,
+                  start_idx: int, size: int) -> list[tuple[str, int]]:
+    """键集续页窗口：游标 (case_id, step_idx) **之后**至少 size 步的 (用例, 起始步) 序列。"""
+    need: list[tuple[str, int]] = []
+    window = 0
+    for cid, sc in counts:
+        if cid < start_cid:
+            continue
+        if cid == start_cid:
+            if start_idx + 1 >= sc:
+                continue  # 这条用例在游标之前已取完
+            need.append((cid, start_idx + 1))
+            window += sc - (start_idx + 1)
+        else:
+            need.append((cid, 0))
+            window += sc
+        if window >= size:
+            break
+    return need
+
+
+def _window_offset(counts: list[tuple[str, int]], offset: int, size: int) -> list[tuple[str, int]]:
+    """页码窗口：摊平序 [offset, offset+size) 覆盖的 (用例, 起始步) 序列。"""
+    need: list[tuple[str, int]] = []
+    skipped = 0
+    for cid, sc in counts:
+        if skipped + sc <= offset:
+            skipped += sc
+            continue
+        so = max(0, offset - skipped)
+        need.append((cid, so))
+        skipped += sc
+        if skipped >= offset + size:
+            break
+    return need
+
+
+async def _materialize(db, project_id: str, need: list[tuple[str, int]]) -> list[schemas.UiCaseCommandRow]:
+    """按 (case_id, start_step) 窗口取整行并摊平（IN 按 300 切块，SQLite 999 参数上限）。"""
+    if not need:
+        return []
+    wanted = {cid for cid, _s in need}
+    starts = dict(need)
+    out: list[schemas.UiCaseCommandRow] = []
+    ids = sorted(wanted)
+    rows: dict[str, UiCase] = {}
+    for i in range(0, len(ids), 300):
+        chunk = ids[i:i + 300]
+        for c in (await db.execute(select(UiCase).where(
+                UiCase.project_id == project_id, UiCase.id.in_(chunk)))).scalars().all():
+            rows[c.id] = c
+    for cid in ids:
+        c = rows.get(cid)
+        if c is not None:
+            out.extend(_expand_step(c, starts[cid]))
+    return out
 
 
 @service(
@@ -222,6 +475,13 @@ async def ui_case_create(payload: schemas.UiCaseCreateIn, ctx) -> schemas.UiCase
     assert ctx.db is not None
     if payload.module_id is not None:
         await _ui_module(ctx.db, payload.project_id, payload.module_id)
+    # 套件与模块同尺：只验「本项目存在」，不验套件是否回收——suite_id 是归属指针，
+    # 挂进回收站套件裸用例跟着不见？不，用例自己的 status 才是生死；指针指向回收
+    # 套件的后果只是「套件列表默认不列回收项」，恢复套件时编组原样回来（同 module 纪律）。
+    if payload.suite_id is not None:
+        await _ui_suite(ctx.db, payload.project_id, payload.suite_id)
+    if payload.variables is not None:
+        _check_variables(payload.variables)
     await _name_dup(ctx.db, payload.project_id, payload.name)
     # steps 缺省 = None → 协议门给 empty_steps（"空用例跑起来零步全绿是假绿"）。
     # 刻意不给默认 []：那会把「前端忘了传」和「用户真存了空序列」混成同一句话。
@@ -229,7 +489,9 @@ async def ui_case_create(payload: schemas.UiCaseCreateIn, ctx) -> schemas.UiCase
     c = UiCase(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
                priority=payload.priority, enabled=1 if payload.enabled else 0,
                steps=list(payload.steps or []), env_id=payload.env_id, owner_id=ctx.user_id,
-               project_public=payload.project_public, step_count=count, updated_by=ctx.user_id)
+               project_public=payload.project_public, step_count=count, updated_by=ctx.user_id,
+               browser=payload.browser, performance_mode=payload.performance_mode,
+               variables=payload.variables, suite_id=payload.suite_id)
     ctx.db.add(c)
     await ctx.db.commit()
     return _case_out(c, issues=[])
@@ -286,6 +548,22 @@ async def ui_case_update(payload: schemas.UiCaseUpdateIn, ctx) -> schemas.UiCase
         # 与 scenario 一致：环境**不在保存期校验**，跑的时候才解析（env_resolve 失败=跑不了，
         # 不是存不了）。存期拦环境等于把「先存草稿、环境还没建好」的正常顺序堵死。
         c.env_id = payload.env_id
+    # ── 0094 场景层四字段（browser 词表在 schema 层已过 pattern=chromium|chrome|msedge，
+    # 这里只处理「改不改、清不干净」；firefox 到不了这一行，Pydantic 先挡）──────
+    if payload.browser_set:
+        # None = 跟随系统默认（执行器读 settings.ui_browser_channel），不是「无浏览器」。
+        c.browser = payload.browser
+    if payload.performance_mode is not None:
+        c.performance_mode = payload.performance_mode
+    if payload.variables_set:
+        if payload.variables is not None:
+            _check_variables(payload.variables)
+        # 声明位 + null = 清空回 NULL（「从未配过」），与 {} （配过且清空）保持两态。
+        c.variables = payload.variables
+    if payload.suite_set:
+        if payload.suite_id is not None:
+            await _ui_suite(ctx.db, payload.project_id, payload.suite_id)
+        c.suite_id = payload.suite_id
     if payload.steps_set:
         c.step_count = await _gate(ctx.db, payload.project_id, payload.steps)
         c.steps = list(payload.steps or [])
@@ -580,6 +858,159 @@ async def ui_case_batch_move(payload: schemas.UiCaseBatchMoveIn, ctx) -> BaseMod
         r.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.UiCaseBatchMoveOut(moved=len(rows))
+
+
+@service(
+    perm="ui:case:update", effect="write", name="ui_case_batch_suite",
+    description="批量把 UI 用例移入/移出套件（suite_id=null = 移出编组；全有或全无："
+                "任一不存在/已回收 → 404 整批不动）",
+    http={"method": "POST", "path": "/ui-cases/batch-suite", "tags": ["ui"]},
+    tool=False,
+    resident=False,
+)
+async def ui_case_batch_suite(payload: schemas.UiCaseBatchSuiteIn, ctx) -> BaseModel:
+    """套件维度的批量编组（计划 3.1）：与 ui_case_batch_move 逐字同纪律。
+
+    目标套件只验**存在与项目归属**（`_ui_suite`），不验其是否回收——与单条 PATCH 的
+    suite_set 口径一致，两处不许分叉；回收套件下的裸用例照常可见可执行（套件的回收
+    只影响套件列表默认列不列它）。全有或全无与逐行可见性判定的理由同 batch_move。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    if payload.suite_id is not None:
+        await _ui_suite(ctx.db, payload.project_id, payload.suite_id)
+    rows = (await ctx.db.execute(select(UiCase).where(
+        UiCase.project_id == payload.project_id,
+        UiCase.id.in_(uniq),
+    ).order_by(UiCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != "normal"]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        assert_row_visible(r, ctx, what="UI 用例不存在")
+    for r in rows:
+        r.suite_id = payload.suite_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.UiCaseBatchSuiteOut(moved=len(rows))
+
+
+@service(
+    perm="ui:case:read", effect="read", name="ui_case_run_summary_batch",
+    description="UI 用例列表「通过率」批量投影：最近一次正式执行的 pass/(total−skip)"
+                "（只回仍存在且可见的用例；从没跑过 → null，不是 0）",
+    http={"method": "POST", "path": "/ui-cases/run-summary-batch", "tags": ["ui"], "status": 200},
+)
+async def ui_case_run_summary_batch(
+    payload: schemas.UiCaseRunSummaryIn, ctx,
+) -> schemas.UiCaseRunSummaryOut:
+    """「通过率」为什么住在这个批量口而不是 GET /ui-cases 的一列：
+
+    列表有一条钉死的契约——纯列表查询对 run_record **零 SELECT**
+    （test_ui_case.py::test_list_does_not_touch_run_record），所以这列必须走二次请求
+    （`api_def_case_summary_batch` 同法，列表渲染完当前页后补）。
+
+    判据与 ui_case.last_run_* 冗余列逐字同一句话：`trigger != "debug"` 且状态落进
+    执行链终态（_UI_TERMINAL）才算「正式执行的最近结果」——调试是过程，不回写结论
+    （列表页那句冻结文案）。口径 pass/(total−skip) 镜像 report_services._pass_rate，
+    分母 ≤0 → None；前端只渲染不回算（shared/passRate.ts）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:read")
+    assert ctx.db is not None
+    ids = list(dict.fromkeys(payload.case_ids))
+    live = set((await ctx.db.execute(select(UiCase.id).where(
+        UiCase.project_id == payload.project_id,
+        UiCase.id.in_(ids),
+        UiCase.status != STATUS_RECYCLED,
+        visible_clause(UiCase, ctx),
+    ))).scalars().all())
+    # 每个用例取「最近一条正式执行的终态记录」：一次 IN 扫（300 一切片，绑定参数
+    # 分块纪律同 _materialize/_link_results），Python 侧按 created_at（同刻按 id）取最新。
+    # 不在 SQL 里做 window/子查询：仓内既有纪律不赌方言（track/services.py:530 同理由）；
+    # 单页 ≤500 个 id 的候选行数 = 这些用例的历史正式执行数，Python 取最新最稳。
+    latest: dict[str, tuple] = {}   # case_id -> (created_at, run_id, stats)
+    live_ids = sorted(live)
+    for i in range(0, len(live_ids), 300):
+        chunk = live_ids[i:i + 300]
+        rows = (await ctx.db.execute(
+            select(_RUN_RECORD.c.subject_id, _RUN_RECORD.c.stats,
+                   _RUN_RECORD.c.created_at, _RUN_RECORD.c.id)
+            .where(_RUN_RECORD.c.project_id == payload.project_id,
+                   _RUN_RECORD.c.subject_type == "ui_case",
+                   _RUN_RECORD.c.subject_id.in_(chunk),
+                   _RUN_RECORD.c.status.in_(_UI_TERMINAL),
+                   _RUN_RECORD.c.trigger != "debug")
+        )).all()
+        for sid, stats, created_at, rid in rows:
+            key = str(sid)
+            prev = latest.get(key)
+            cur = (created_at, str(rid), stats)
+            if prev is None or (cur[0], cur[1]) > (prev[0], prev[1]):
+                latest[key] = cur
+    return schemas.UiCaseRunSummaryOut(items=[
+        schemas.UiCaseRunSummaryRow(case_id=cid, pass_rate=_rate_from_stats(latest[cid][2]))
+        for cid in ids if cid in live])
+
+
+@service(
+    perm="ui:case:read", effect="read", name="ui_case_schedule_batch",
+    description="UI 用例列表「定时」批量投影（schedule_task 计数；today 白名单不含 ui_case，"
+                "恒 0 是诚实测量值，等 C2 加白名单后零改动开始出数）",
+    http={"method": "POST", "path": "/ui-cases/schedule-batch", "tags": ["ui"], "status": 200},
+)
+async def ui_case_schedule_batch(
+    payload: schemas.UiCaseScheduleIn, ctx,
+) -> schemas.UiCaseScheduleOut:
+    """跨域只读投影走表名反射（_SCHEDULE_TASK，api_test._RUN_RECORD 同款纪律）。
+
+    今天 schedule_task 的 subject_type 白名单（C2 域）不含 ui_case，所以这个口对任何
+    用例都回 0——这是**诚实测量值**，不是没接好：把它做成批量投影而不是冗余列，就是为了
+    让白名单放开的那天零改动开始出数（冗余列则要补回写触发器 + 回填）。
+    前端今天把这列渲染成「—」并说明原因，不放假数。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:read")
+    assert ctx.db is not None
+    ids = list(dict.fromkeys(payload.case_ids))
+    live = set((await ctx.db.execute(select(UiCase.id).where(
+        UiCase.project_id == payload.project_id,
+        UiCase.id.in_(ids),
+        UiCase.status != STATUS_RECYCLED,
+        visible_clause(UiCase, ctx),
+    ))).scalars().all())
+    total_by: dict[str, int] = {}
+    enabled_by: dict[str, int] = {}
+    cron_by: dict[str, set[str]] = {}
+    live_ids = sorted(live)
+    for i in range(0, len(live_ids), 300):
+        chunk = live_ids[i:i + 300]
+        for sid, cron, enabled in (await ctx.db.execute(
+            select(_SCHEDULE_TASK.c.subject_id, _SCHEDULE_TASK.c.cron,
+                   _SCHEDULE_TASK.c.enabled)
+            .where(_SCHEDULE_TASK.c.project_id == payload.project_id,
+                   _SCHEDULE_TASK.c.subject_type == "ui_case",
+                   _SCHEDULE_TASK.c.subject_id.in_(chunk))
+        )).all():
+            key = str(sid)
+            total_by[key] = total_by.get(key, 0) + 1
+            enabled_by[key] = enabled_by.get(key, 0) + int(enabled or 0)
+            cron_by.setdefault(key, set()).add(str(cron))
+    return schemas.UiCaseScheduleOut(items=[
+        schemas.UiCaseScheduleRow(
+            case_id=cid,
+            schedule_total=total_by.get(cid, 0),
+            schedule_enabled=enabled_by.get(cid, 0),
+            # 恰好一条定时才给 cron（多行拼一格读不出下次触发，见 schema 注释）
+            cron=(next(iter(cron_by[cid])) if total_by.get(cid) == 1 and len(cron_by.get(cid) or ()) == 1
+                  else None))
+        for cid in ids if cid in live])
 
 
 @service(

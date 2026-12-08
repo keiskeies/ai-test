@@ -21,6 +21,14 @@ from app.modules.ui_test.models import LOCATOR_TYPES, PRIORITIES
 _LOCATOR_PATTERN = "^(" + "|".join(LOCATOR_TYPES) + ")$"
 _PRIORITY_PATTERN = "^(" + "|".join(PRIORITIES) + ")$"
 
+# 浏览器词表（0094/G04，D1 场景层）：值域 = 执行器真相，不是 MS 的全集。
+# execution/ui_core.py 只起 chromium，`browser_channel` 认 ""/chrome/msedge；
+# 模型注释（models.UiCase.browser）已把这条钉成「一列装着执行器拒绝的值就是撒谎的列」。
+# `chromium` 在这里是「显式声明用默认内核」的持久化写法（等价于 channel=""），
+# chrome/msedge 走 channel 参数；firefox 存进来永远跑不起来，所以模式校验直接拒。
+BROWSER_VALUES = ("chromium", "chrome", "msedge")
+_BROWSER_PATTERN = "^(" + "|".join(BROWSER_VALUES) + ")$"
+
 
 def iso(dt: datetime | None) -> str | None:
     """datetime → 带时区偏移的 ISO；None 透传（前端画「—」）。
@@ -96,6 +104,75 @@ class UiModulePurgeOut(BaseModel):
     ok: bool = True
     purged_modules: int = 0
     detached_elements: int = 0
+    detached_cases: int = 0
+
+
+# ══════════════════════════════ UI 套件（0094 / G04，计划 3.1）══════════════════
+class UiSuiteCreateIn(BaseModel):
+    project_id: str
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    sort: int = 0
+
+
+class UiSuiteUpdateIn(BaseModel):
+    """PATCH 语义：None = 不改。`description_set` 是清空声明位（同 UiCaseUpdateIn.steps_set 手法）。"""
+
+    project_id: str
+    suite_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    description_set: bool = False
+    sort: int | None = None
+
+
+class UiSuiteDeleteIn(BaseModel):
+    project_id: str
+    suite_id: str
+
+
+class UiSuitePurgeIn(BaseModel):
+    """彻底删除套件（R53 同款）：confirm_name 逐字相等 + 仅回收站。
+    与模块 purge 同一口径——收纳盒陪葬制不成立：套件物理删除时组内用例**不删**，
+    只把 suite_id 摘掉（用例是资产，套件是编组）。"""
+
+    project_id: str
+    suite_id: str
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
+class UiSuiteListIn(BaseModel):
+    project_id: str
+    include_recycled: bool = False
+
+
+class UiSuiteOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    description: str | None = None
+    sort: int = 0
+    status: str = "normal"
+    # 组内**未回收**用例数：与列表的 suite_id 筛选同源（同一张 ui_case 表、同一套
+    # 可见性谓词）。回收站里的套件给 0 没有意义，所以徽标只在正常列表有意义。
+    case_count: int = 0
+    created_by: str | None = None
+    updated_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class UiSuiteListOut(BaseModel):
+    items: list[UiSuiteOut] = Field(default_factory=list)
+    recycled: list[UiSuiteOut] = Field(default_factory=list)
+
+
+class UiSuitePurgeOut(BaseModel):
+    """purge 回执（照 UiModulePurgeOut）：detached_cases = 被摘掉 suite_id 的用例数。
+    数字必须回出来——前端提示「套件已删除，N 条用例回到未编组」没有它就只能含糊。"""
+
+    ok: bool = True
+    purged_suites: int = 0
     detached_cases: int = 0
 
 
@@ -238,6 +315,17 @@ class UiCaseCreateIn(BaseModel):
     steps: list[dict[str, Any]] | None = None
     env_id: str | None = None
     project_public: bool = True
+    # ── 0094 场景层（计划 3.1/3.2，D4/G04）──────────────────────────────
+    # browser：词表 = 执行器真相（BROWSER_VALUES）；None = 跟随系统默认（执行器读
+    # settings.ui_browser_channel），不是「没有浏览器」。
+    browser: str | None = Field(default=None, pattern=_BROWSER_PATTERN)
+    performance_mode: bool = False
+    # 场景变量：名字→值的扁平映射（执行器 render 吃的就是这个形状，shared/vars.py）。
+    # 0094 迁移注释写的是「JSON 列表 [{name,value,remark}]」——那是编辑器的**展示行**形状；
+    # 传输与落库用 dict 才是执行器真相（render(text, variables: Mapping[str,str])），
+    # 备注不进执行路径，留在前端草稿里。NULL=从未配过 vs {}=配过且清空，两态在 Out 上可分辨。
+    variables: dict[str, str] | None = None
+    suite_id: str | None = None
 
 
 class UiCaseUpdateIn(BaseModel):
@@ -255,6 +343,14 @@ class UiCaseUpdateIn(BaseModel):
     env_id: str | None = None
     env_set: bool = False
     project_public: bool | None = None
+    # ── 0094 场景层：三个可清空字段同样需要声明位（None=不改，声明位+null=清空）──
+    browser: str | None = Field(default=None, pattern=_BROWSER_PATTERN)
+    browser_set: bool = False
+    performance_mode: bool | None = None
+    variables: dict[str, str] | None = None
+    variables_set: bool = False
+    suite_id: str | None = None
+    suite_set: bool = False
 
 
 class UiCaseGetIn(BaseModel):
@@ -286,6 +382,15 @@ class UiCaseListIn(BaseModel):
     size: int = Field(default=50, ge=1, le=200)
     # D213：高级搜索条件（JSON 串，字段白名单在 case_services.UI_CASE_LIST_FILTER）。
     filter: str | None = None
+    # ── 0094 场景层（计划 3.1）────────────────────────────────────────────
+    # 按套件筛（套件树是跨模块的执行编组，与模块树正交，两把筛子可叠加）。
+    suite_id: str | None = None
+    # 双视图（决策 D4）：command 不是新对象，是同一批 ui_case 的**步骤展开投影**。
+    # 过滤条件（module/suite/recycled/filter/keyword）两视图吃同一份 WHERE，
+    # 场景视图的「共 N 条」与指令视图的「共 M 步」由同一批用例算出（M = Σstep_count）。
+    # 测试锚点：test 里「计数一致」验收就是拿两视图的 case_total 对比（见 case_services
+    # .ui_case_list 的 docstring）。
+    view: str = Field(default="scene", pattern="^(scene|command)$")
 
 
 class UiCasePurgeIn(BaseModel):
@@ -327,6 +432,112 @@ class UiCaseBatchMoveOut(BaseModel):
     moved: int
 
 
+class UiCaseBatchSuiteIn(BaseModel):
+    """批量移入/移出套件（计划 3.1，照 UiCaseBatchMoveIn 的纪律）。
+    `suite_id=None` = 移出套件（回到未编组）——端点语义就是移动，不需要声明位。
+    全有或全无：任一 id 不在本项目的正常集合里 → 404 整批不动。
+    上限 500 与「选择所有数据」同尺（D396）。"""
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+    suite_id: str | None = None
+
+
+class UiCaseBatchSuiteOut(BaseModel):
+    moved: int
+
+
+class UiCaseRunSummaryIn(BaseModel):
+    """当前页用例的「通过率」批量投影入参（计划 3.1）。
+
+    为什么不并进 GET /ui-cases：列表有一条钉死的契约——纯列表查询对 run_record
+    **零 SELECT**（tests/test_ui_case.py::test_list_does_not_touch_run_record，
+    「列表页随运行数线性变慢」是它防的病）。通过率住在运行表，所以它走独立批量口
+    （`api_def_case_summary_batch` 同法）：列表渲染完当前页后二次请求补这列。
+    上限 500 = 页大小上限 200 的富余（批选「所有数据」也不至于开第二刀）。"""
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class UiCaseRunSummaryRow(BaseModel):
+    case_id: str
+    # 最近一次**正式执行**（trigger != debug）的通过率：pass/(total−skip)，
+    # 口径逐字同 execution/report_services._pass_rate（分母 ≤0 → None，前端画「—」）。
+    # 「只记正式执行」与 ui_case.last_run_* 冗余列同一句话（列表页那句冻结文案的口径）。
+    # 没有任何正式执行 → None（不是 0：从没跑过和跑过全挂是两句不同的话）。
+    pass_rate: float | None = None
+
+
+class UiCaseRunSummaryOut(BaseModel):
+    # 只回仍存在且可见的用例行；被删/不可见的 id 直接缺席，前端画「—」（同批量投影纪律）
+    items: list[UiCaseRunSummaryRow] = Field(default_factory=list)
+
+
+class UiCaseScheduleIn(BaseModel):
+    """当前页用例的「定时」批量投影入参（同 RunSummary 的分离理由）。"""
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class UiCaseScheduleRow(BaseModel):
+    case_id: str
+    # schedule_task 行 today 的 subject_type 白名单**不含 ui_case**（C2 域），所以这个数
+    # 今天是恒 0 的诚实测量值，不是「没接好」的谎：列渲染成「—」并带说明。
+    # 等白名单加上 ui_case，本投影零改动开始出数——这是把它做成批量口而不是冗余列的原因。
+    schedule_total: int = 0
+    schedule_enabled: int = 0
+    # 恰好一条定时时给出 cron（两行以上只报计数：多个 cron 拼一格读不出下次触发）
+    cron: str | None = None
+
+
+class UiCaseScheduleOut(BaseModel):
+    items: list[UiCaseScheduleRow] = Field(default_factory=list)
+
+
+class UiCaseCommandRow(BaseModel):
+    """指令视图的一行 = （用例，步骤）对（决策 D4：同一份 ui_case.steps 的展开投影，
+    不是新对象、不是新表）。用例侧字段是随行冗余，让表格不用回头 join 场景视图。"""
+
+    case_id: str
+    case_name: str
+    case_priority: str = "P2"
+    case_enabled: bool = True
+    # 用例级筛选轴（指令视图同样要按模块/套件/环境筛，谓词与场景视图逐字同一条）
+    module_id: str | None = None
+    suite_id: str | None = None
+    env_id: str | None = None
+    env_name: str | None = None
+    suite_name: str | None = None
+    # 步骤在用例内的 0 起序号（协议按序执行，§7.2；执行结果 step_key 用的是 step id）
+    step_index: int
+    # 摊平后的键集游标（f"{case_id}#{step_index}"）：前端翻页只回这个串，别自己拼
+    key: str
+    # 步骤协议 id（run_step_result.step_key）；旧脏数据缺 id → None，不编一个
+    step_id: str | None = None
+    step_type: str | None = None
+    # 原始步骤对象原样带出（含前置/后置/错误处理这些进阶键）——投影不改写数据。
+    # 非 dict 的畸形旧步骤 → None + step_type=None：指令视图把它亮出来正是它的价值
+    # （场景视图的逐行标红靠 issues，指令视图按步摊平后这一行直接可见）。
+    step: dict[str, Any] | None = None
+
+
+class UiCaseCommandPageOut(BaseModel):
+    """指令视图的分页回执。为什么不复用 core 的 Page 壳：Page 只有
+    items/next_cursor/total 三格，而 3.1 的验收句「同一数据两种视图计数一致」需要一个
+    能直接对的数——case_total 是本次筛选下的**用例数**，与场景视图同筛选条件下的
+    total 必须相等（两视图共用同一条筛选语句是构造性保证，这个字段让它可以被断言）。
+    total 则是展开后的**步骤行数**（= Σ step_count，口径同场景视图的「步骤数」列）。
+    注：test_d47b 钉死的是场景视图（view 缺省）的键集合，本壳只服务 view=command，
+    两种形状互不冲突。"""
+
+    items: list[UiCaseCommandRow] = Field(default_factory=list)
+    next_cursor: str | None = None
+    total: int = 0
+    case_total: int = 0
+
+
 class UiCaseOut(BaseModel):
     id: str
     project_id: str
@@ -349,6 +560,20 @@ class UiCaseOut(BaseModel):
     updated_at: str | None = None
     # 打开老用例就看见问题，不必等保存 422（scenario_get 的 live issues 同手感）
     issues: list[dict[str, Any]] = Field(default_factory=list)
+    # ── 0094 场景层（计划 3.1/3.2）──────────────────────────────────────────
+    # browser：None = 跟随系统默认（执行器读 settings.ui_browser_channel）。
+    browser: str | None = None
+    performance_mode: bool = False
+    # variables：NULL（None）= 从未配过；{} = 配过且清空。两态必须可分辨——
+    # 前端「场景变量」面板用它区分「没配」与「配了个空」，执行器合并口径也看它
+    # （env.vars 打底、case.variables 覆盖，见 debug_services 的接线依赖报告）。
+    variables: dict[str, str] | None = None
+    suite_id: str | None = None
+    # 列表页专用的人名/名字回填（与 updated_by_name 同法，一次 IN 小查询）：
+    # env_name/suite_name 只在 GET /ui-cases 回填；create/update/get 回 None
+    # ——详情页编辑器的名字来自它自己的下拉数据源，不给同一张表开两条回填路。
+    env_name: str | None = None
+    suite_name: str | None = None
 
 
 class UiCaseReferencesIn(BaseModel):
