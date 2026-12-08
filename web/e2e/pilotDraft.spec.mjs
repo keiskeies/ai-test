@@ -416,6 +416,21 @@ test("④ ADB 设备卡点「让 Pilot 排查」：卡片读数（含真种的�
     await armBench(page);
     await expect(page.getByTestId("bench-input")).toHaveValue("");
 
+    // 上面那段对草稿的断言到这就是全部了，下面回收站那三段不再需要窗开着 ⇒ 按真人做法收掉。
+    // **为什么必须收**：D418（e8eb275）把浮窗夹取从「只夹锚点」改成「视口装得下就整窗入屏」，
+    // 于是 1440×900 的默认位（DEFAULT_GEO 480×620 落右下、给悬浮球让一格）实算成
+    // x∈[952,1432]、y∈[204,824]——回收站里那张卡的操作钮正落在这块地方。浮窗无遮罩但盖在上面，
+    // 点「恢复」会被 `bench-stream` 吃掉（本轮 trace 实测：同一句 click 重试 2410 次，
+    // 理由每行都是 "…pilot-window…subtree intercepts pointer events"，后端连一条
+    // POST /adb-devices/<id>/restore 都没收到）。基线 ⑦（133 passed）跑在 D418 落盘之前，
+    // 所以这一腿此前从没在新夹取规则下跑过——不是抖动，是确定性的形状变化。
+    // 同族先例：parkBallAway（8306557）也是浮层压住行钮，e2e 侧先挪开再点。
+    // 产品侧不改：可拖、可缩、可关的浮层压住底下内容时，真人的动作就是关掉或拖开，
+    // 关闭键的原话「关闭 Pilot（会话继续运行）」说的正是这个用途。
+    await page.getByTestId("pilot-close").click(); // PilotDock.tsx 标题栏关闭键
+    await expect(page.getByTestId("pilot-window")).toBeHidden();
+    await expect(page.getByTestId("pilot-ball")).toBeVisible(); // 球回来（窗开时球让位成 display:none）
+
     // 回收站视图没有这个出口（adbDevices.tsx:457 inRecycled 分支只渲染 恢复/彻底删除）：
     // 回收 → 进回收站视图 → 出口不存在 → 恢复回正常视图 → 出口回来。
     // reload 后就地开窗不跳页（D84 改版：askPilot 是全局悬浮窗，reload 也不产生新的
