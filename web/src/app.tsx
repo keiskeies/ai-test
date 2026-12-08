@@ -12,6 +12,9 @@ import { useAuth } from "./auth/store";
 import LoginPage from "./pages/login";
 import Workbench from "./pages/workbench";
 import ApiPage from "./pages/api";
+// G14（Phase 2.1）：接口测试首页（GET /api-home 聚合）。静态挂载同 track.tsx——只引 antd
+// 与共用件，没有图/编辑器分片，lazy 反而多一次往返。门在页内（api:def:read）。
+import ApiHomePage from "./pages/apiHome";
 import DatasetsPage from "./pages/datasets";
 import RunsPage from "./pages/runs";
 import ScenesPage from "./pages/scenes";
@@ -119,6 +122,7 @@ const router = createHashRouter([
       { path: "workbench/focus", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchFocusPage /></Suspense> },
       { path: "workbench/creation", element: <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}><WorkbenchCreationPage /></Suspense> },
       { path: "api", element: <ApiPage /> },
+      { path: "api-home", element: <ApiHomePage /> },
       { path: "datasets", element: <DatasetsPage /> },
       { path: "runs", element: <RunsPage /> },
       // D183 步 6a：测试计划列表（任务中心）。只引 antd，无重依赖，静态挂载（同 runs/reports）。

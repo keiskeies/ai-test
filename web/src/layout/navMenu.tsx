@@ -45,6 +45,7 @@ export const MENU: Group[] = [
     label: "API 测试",
     icon: <ApiOutlined />,
     children: [
+      { key: "api-home", label: "接口首页", testid: "nav-api-home", to: "/api-home", icon: <DashboardOutlined /> },
       { key: "api", label: "接口管理", testid: "nav-api", to: "/api", icon: <CodeOutlined /> },
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
@@ -207,6 +208,9 @@ export function trailFor(pathname: string): Array<{ label: string; to?: string }
  *   页面自己给诚实空态。侧栏是导航，不是权限。
  */
 export const LEAF_APP: Record<string, AppFlagKey> = {
+  // G14：接口首页是 API 模块的概览（定义/用例/场景/运行的聚合数），开关关掉后它还画着
+  // 一个已停用模块的存量数字 = 假入口，所以与 api/scene 同挂 api.test。
+  "api-home": "api.test",
   api: "api.test",
   scene: "api.test",
   mock: "mock.enable",

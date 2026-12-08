@@ -30,6 +30,9 @@ describe("开关筛子只动受它管的叶子", () => {
     const ps = pathsOf(menuRoutes(true, off));
     expect(ps.has(ROUTES.api)).toBe(false);
     expect(ps.has(ROUTES.scene)).toBe(false);
+    // G14：接口首页同挂这个开关——模块停了还展示它的存量计数就是假入口。
+    expect(LEAF_APP["api-home"], "接口首页丢了 api.test 映射就会在模块停用后留守").toBe("api.test");
+    expect(ps.has(ROUTES["api-home"])).toBe(false);
     expect(ps.has(ROUTES.mock)).toBe(true);         // mock 由 mock.enable 管，这个谓词里它是开的
     // 裁定口径（navMenu.tsx LEAF_APP 注释）：数据集/运行记录/任务中心/定时任务不挂这个开关。
     // 场景里已选的数据集仍要看得懂、在途与历史的运行记录仍要查得到——
@@ -62,8 +65,9 @@ describe("开关筛子只动受它管的叶子", () => {
     for (const key of ["datasets", "runs", "task-center", "cron", "adb-devices", "adb-cases"]) {
       expect(unmapped, key + " 何时挂上开关的？口径见 LEAF_APP 注释").toContain(key);
     }
-    // api + scene 同挂 api.test → 问两次；其余映射键各问一次，且一个不漏
-    expect(asked.filter((k) => k === "api.test")).toHaveLength(2);
+    // api-home + api + scene 同挂 api.test → 问三次（G14 加了接口首页；它挂这个开关的
+    // 理由写在 LEAF_APP 注释里：开关关掉还画存量数字就是假入口）；其余映射键各问一次，且一个不漏
+    expect(asked.filter((k) => k === "api.test")).toHaveLength(3);
     expect(new Set(asked).size).toBe(new Set(Object.values(LEAF_APP)).size);
   });
 });

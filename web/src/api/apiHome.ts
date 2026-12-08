@@ -1,0 +1,69 @@
+// 接口测试首页只读聚合（Phase 2.1 / 差距 G14）。
+// 后端 app/modules/api_test/home_services.py 为准：口径词表（_COUNT_NOTES、失败率分母）
+// 的真源在后端出参里（*_note / fail_rate.note），前端不重抄、只把收到的原文摆上页面。
+//
+// 进门位 api:def:read（缺位整页 403，由页面在页内 can() 挡住不打请求）；
+// 内容位缺位时后端回「空 + 点名」不 403（state.ok=false + detail），所以这里 silent。
+// days 的范围来自后端 HomeIn（ge=1, le=90，默认 7）：页面档位 1/7/30/90 与这条约束对齐。
+import { get } from "./client";
+
+export interface HomeSectionState {
+  ok: boolean;
+  reason?: string | null;   // 稳定码：no_perm
+  detail?: string | null;   // 人话说明（点名缺哪一位）
+}
+
+export interface HomeRecentItem {
+  kind: string;             // "api_definition"（词表 = run_record.subject_type 既有值）
+  id: string;
+  name: string;
+  method: string;
+  path: string;
+  updated_at: string | null;
+}
+
+export interface HomeRecentBlock {
+  state: HomeSectionState;
+  items: HomeRecentItem[];
+  // total 按窗口内全量报、items 裁到后端 _RECENT_LIMIT=50 —— 页脚必须说明裁切，不拿 50 冒充实数。
+  total: number;
+  days: number;
+}
+
+export interface HomeFailRateBlock {
+  state: HomeSectionState;
+  window_days: number;
+  // 三格全 None = 「本窗没有可计的运行」——None 不是 0：页面画「—」，不画 0%。
+  failed: number | null;
+  total: number | null;
+  rate: number | null;
+  note: string;
+}
+
+export interface ApiHomeOut {
+  state: HomeSectionState;      // counts 段（缺 api:case:read 时点名）
+  definitions: number;
+  cases: number | null;
+  scenarios: number | null;
+  // 同源登记（后端 _COUNT_NOTES 的出参副本）：必须原样上屏，不许前端另写一句。
+  cases_note: string;
+  definitions_note: string;
+  scenarios_note: string;
+  recent: HomeRecentBlock;
+  fail_rate: HomeFailRateBlock;
+}
+
+function qs(q: Record<string, unknown>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) {
+    if (v === undefined || v === null || v === "") continue;
+    sp.append(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? "?" + s : "";
+}
+
+export const apiHomeApi = {
+  home: (projectId: string, days: number) =>
+    get<ApiHomeOut>("/api-home" + qs({ project_id: projectId, days }), { silent: true }),
+};
