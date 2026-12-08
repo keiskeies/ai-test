@@ -56,6 +56,19 @@ function mockBackend() {
       return resp({ run_id: "r1", status: "passed", passed: true, total_requests: 12,
         success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
     }
+    // G07 挂载腿要的两条候选/转换端点：默认兜底是空 items，不写死就永远"列表为空"，
+    // 转换页签那条测试会假绿（它要点到 perf-apicase-pick-0）。
+    if (url.includes("/api-case-view") && method === "GET") {
+      return resp({ items: [{ id: "ac1", name: "登录", priority: "P0", definition_id: "d1",
+        definition_name: "登录接口", definition_method: "POST", definition_path: "/login",
+        owner_id: null, owner_name: null, last_run_status: null, last_run_at: null,
+        env_name: null, updated_at: null }], next_cursor: null });
+    }
+    if (url.endsWith("/performance-cases/convert") && method === "POST") {
+      return resp({ perf_case: { ...CASE, id: "c3", name: "登录接口压测" },
+        source: { kind: "api_case", id: "ac1", name: "登录" },
+        discarded: [{ field: "params", reason: "性能域没有查询参数槽位，已并入 URL" }] });
+    }
     if (url.includes("/performance-reports/") && method === "GET") {
       // 011c18d 把报告详情改成读 4.4 那一族字段（samples_enough / error_distribution /
       // time_series / environment / resource_pool / summary_note）——夹具必须跟着长，
@@ -283,6 +296,55 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
   it("工具栏有独立「性能报告」入口", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("perf-open-reports")).not.toBeNull());
+  });
+});
+
+// ── G07 挂载腿：新建走四来源页签 ───────────────────────────────────────────────
+// PerfCreateTabs 自己的测试（performance/PerfCreateTabs.test.tsx）测的是它内部四条创建路径；
+// 这里只钉**挂载**这三件事，因为挂载坏了组件测试全绿也照样看不见功能：
+// ① 「新建用例」打开的是页签壳（不是本页原来的单表单弹窗）；
+// ② 转换页签的候选读取由**父页传下去的 perms** 把关——父页传错函数（比如恒 false 或漏传
+//    某位）只有挂载这一层能发现；
+// ③ 创建成功回来要刷列表，且「转换」不关窗（关了用户就看不见 discarded 回显）。
+describe("新建走 PerfCreateTabs 四来源页签（G07 挂载）", () => {
+  it("「新建用例」打开页签壳；转换页签的候选随父页权限放行", async () => {
+    renderPage();
+    await screen.findByText("压测首页");
+    fireEvent.click(screen.getByTestId("perf-new"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "导入 JMX" })).not.toBeNull());
+    // 懒加载：没点开转换页签之前不打候选端点
+    expect(calls.some((c) => c.url.includes("/api-case-view"))).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "从接口用例转换" }));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/api-case-view"))).toBe(true));
+  });
+
+  it("缺 api:case:read：父页把权限传到位，转换页签画 locked 且不打候选请求", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["performance:*", "env:config:*", "version:read"] },
+    });
+    renderPage();
+    await screen.findByText("压测首页");
+    fireEvent.click(screen.getByTestId("perf-new"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: "从接口用例转换" })).not.toBeNull());
+    fireEvent.click(screen.getByRole("tab", { name: "从接口用例转换" }));
+    await waitFor(() => expect(screen.getByTestId("perf-convert-locked")).not.toBeNull());
+    expect(calls.some((c) => c.url.includes("/api-case-view"))).toBe(false);
+  });
+
+  it("转换创建成功：列表重取且弹窗留着看 discarded 回显", async () => {
+    renderPage();
+    await screen.findByText("压测首页");
+    const before = calls.filter((c) => c.url.includes("/performance-cases?")).length;
+    fireEvent.click(screen.getByTestId("perf-new"));
+    fireEvent.click(await screen.findByRole("tab", { name: "从接口用例转换" }));
+    fireEvent.click(await screen.findByTestId("perf-apicase-pick-0"));
+    await screen.findByTestId("perf-convert-name");
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/performance-cases/convert"))).toBe(true));
+    // 弹窗不关：手动/JMX 建完关窗，转换/场景要留窗看"哪些字段被丢了、为什么丢"
+    expect(screen.getByTestId("perf-convert-name")).not.toBeNull();
+    await waitFor(() =>
+      expect(calls.filter((c) => c.url.includes("/performance-cases?")).length).toBeGreaterThan(before));
   });
 });
 

@@ -148,6 +148,137 @@ export type PerfCaseConvertOut = {
   discarded: ConvertDiscard[];
 };
 
+// ── G07 JMX 导入（后端 app/modules/performance/jmx_schemas.py 为准，手写逐字段镜像）──
+// 口径：预览与落库同一份解析结果——importPreview 返回 JmxPreview，importCommit 把它
+// **原样回传**，唯一合法变形是 load_overrides（按线程组名匹配，未覆盖字段保持 JMX 原值）。
+// 数字全部来自后端源码，注释标出处；后端改了这里会编译报错而不是静默漂移。
+
+/** 节点三判定（jmx_schemas.Verdict）：supported 映射进内部模型 / ignored 显式忽略并说明
+ *  为何无害 / rejected 映射不了且影响流量结论——预览仍完整列出，但 commit 被阻断。 */
+export type JmxNodeVerdict = "supported" | "ignored" | "rejected";
+
+export type JmxNode = {
+  tag: string;            // XML 标签（JMeter 元素类名）
+  testclass?: string | null;
+  name: string;           // testname 属性
+  verdict: JmxNodeVerdict;
+  reason: string;         // 后端逐条给用户的中文说明
+  maps_to?: string | null; // supported 时的映射去向
+};
+
+/** 映射后的断言，形状与 performance/schemas.Assertion 对齐（执行器直接消费）。 */
+export type JmxAssertion = {
+  type: string;
+  path?: string | null;
+  expected?: unknown;
+};
+
+export type JmxSampler = {
+  name: string;
+  method: string;                 // 默认 "GET"
+  url: string;
+  headers: string[][];            // 2 元键值对，口径同 PerfCase.headers（shared/pairs.py）
+  body: { type: string; content?: string | null };
+  think_ms: number;               // ConstantTimer 映射的固定思考时间
+  assertions: JmxAssertion[];
+  variables: string[];            // ${col} 引用的数据集列名
+};
+
+/** 线程组。注意：预览**不设**上限夹取——JMX 里 threads=500 原样显示，
+ *  commit 在合并 load_overrides 后按 threadsMax/durationMaxSeconds 校验并给可操作报错。 */
+export type JmxThreadGroup = {
+  name: string;
+  threads: number;                // ge=1
+  ramp_seconds: number;           // ge=0
+  loops: number;                  // -1 = 无限循环（JMeter continue_forever）
+  duration_seconds: number;       // ge=1
+  samplers: JmxSampler[];
+};
+
+export type JmxCsvDataset = {
+  name: string;
+  filename: string;               // JMX 里的原始路径（可能带目录）
+  basename: string;               // 与上传件按 basename 匹配
+  has_header: boolean;            // ignoreFirstLine
+  recycle: boolean;
+  columns: string[];              // 预览时按 basename 匹配上传 CSV 读首行回填
+};
+
+export type JmxPreview = {
+  source_file: string;
+  thread_groups: JmxThreadGroup[];
+  csv_datasets: JmxCsvDataset[];
+  nodes: JmxNode[];
+  counts: Record<string, number>; // supported/ignored/rejected 三计数
+  has_rejects: boolean;           // true = 前端必须阻断提交（后端 commit 也会 409）
+};
+
+export type JmxCsvFileIn = {
+  name: string;                   // 1..255，同名（不分大小写）会被后端 422
+  file_id: string;                // 1..36，filelib 文件 id
+};
+
+export type JmxImportPreviewIn = {
+  project_id: string;
+  file_id: string;                // JMX 本体的 filelib id（fileApi.upload 拿到）
+  csv_files?: JmxCsvFileIn[];
+};
+
+/** 压力覆盖（LoadOverrideIn）：按线程组名匹配；未知组名后端 422 并回报可选组列表。 */
+export type JmxLoadOverride = {
+  name: string;                   // 1..255
+  threads?: number;               // 1..threadsMax
+  ramp_seconds?: number;          // ge=0
+  duration_seconds?: number;      // 1..durationMaxSeconds
+};
+
+export type JmxImportCommitIn = {
+  project_id: string;
+  name: string;                   // 1..200（ImportCommitIn.name max_length=200）
+  jmx_file_id: string;
+  preview: JmxPreview;            // 预览响应整体回传
+  csv_files?: JmxCsvFileIn[];
+  load_overrides?: JmxLoadOverride[];
+  timeout_ms?: number;            // 默认 10000，1..timeoutMsMax
+  env_id?: string | null;
+  tags?: string[];
+  description?: string | null;
+  project_public?: boolean;
+  version_id?: string | null;
+};
+
+/** 引用接口场景建压测用例（FromScenarioIn）；返回与 convert 同一 PerfCaseConvertOut，
+ *  discarded 恒含 steps/提取器两条如实回显（后端 from_scenario 固定追加）。 */
+export type PerfFromScenarioIn = {
+  project_id: string;
+  scenario_id: string;
+  name?: string | null;           // 1..200，缺省用场景名
+  threads?: number;               // 默认 10，1..threadsMax
+  duration_seconds?: number;      // 默认 5，1..durationMaxSeconds
+  ramp_seconds?: number;          // 默认 0，ge=0 且 ≤ duration_seconds（后端 model_validator）
+  think_time_seconds?: number;    // 默认 0，0..60
+  timeout_ms?: number;            // 默认 10000，1..timeoutMsMax
+  env_id?: string | null;
+  tags?: string[];
+  description?: string | null;
+  project_public?: boolean;
+  version_id?: string | null;
+};
+
+/** 前端输入框的夹取值——每个数字都注后端出处（业主纪律：不许编数）。 */
+export const JMX_LIMITS = {
+  jmxMaxBytes: 2 * 1024 * 1024,   // jmx_schemas.JMX_MAX_BYTES（外部导入内容 2MB，同 import_services._FETCH_MAX_BYTES 口径）
+  csvMaxBytes: 1024 * 1024,       // jmx_schemas.CSV_MAX_BYTES（执行期整集驻内存，推导口径）
+  threadsMax: 200,                // jmx_schemas.THREADS_MAX（沿用 performance/schemas.py concurrency 1..200）
+  durationMaxSeconds: 60,         // jmx_schemas.DURATION_MAX_SECONDS（同上 duration 1..60）
+  csvFilesMax: 50,                // jmx_schemas.CSV_FILES_MAX（查证自 MS v2.10 PerformanceBasicConfig.vue:169 fileNumLimit:50）
+  timeoutMsMax: 120000,           // ImportCommitIn/FromScenarioIn.timeout_ms le=120000
+  nameMaxLen: 200,                // ImportCommitIn.name / FromScenarioIn.name max_length=200
+  samplersMaxPerGroup: 200,       // JmxThreadGroup.samplers max_length=200
+  groupsMax: 50,                  // JmxPreview.thread_groups max_length=50
+  thinkTimeMaxSeconds: 60,        // FromScenarioIn.think_time_seconds le=60
+} as const;
+
 export const perfApi = {
   list: (projectId: string,
          opts: { recycled?: boolean; cursor?: string; size?: number; version_id?: string;
@@ -192,4 +323,19 @@ export const perfApi = {
     source_id: string;
     name?: string;
   }) => post<PerfCaseConvertOut>("/performance-cases/convert", body),
+
+  // G07：JMX 导入三步——fileApi.upload 拿 file_id → importPreview（三判定清单）→
+  // importCommit（预览响应整体回传 + load_overrides）。预览接口 effect=read，但仍要
+  // performance:case:create（与 commit 同权限，services.py:857）。422 里的可操作报错
+  // 走 ApiErr.details（client.ts 统一抛）。
+  importPreview: (body: JmxImportPreviewIn) =>
+    post<JmxPreview>("/performance-cases/import-jmx/preview", body),
+
+  // 有拒绝节点（has_rejects / counts.rejected>0）时后端 422/409 阻断（services.py:921），
+  // 前端必须先在预览界面挡下来，不把拒绝项留到提交才暴雷。
+  importCommit: (body: JmxImportCommitIn) =>
+    post<PerfCase>("/performance-cases/import-jmx", body),
+
+  fromScenario: (body: PerfFromScenarioIn) =>
+    post<PerfCaseConvertOut>("/performance-cases/from-scenario", body),
 };

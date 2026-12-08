@@ -1,6 +1,10 @@
 // 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
-// 新建/编辑弹窗覆盖用例的全部可写字段；行内「运行」真发 POST /performance-cases/{id}/run，
-// 成功后跳报告详情——指标来自后端真压测落库，页面不编造任何数。
+// 行内「运行」真发 POST /performance-cases/{id}/run，成功后跳报告详情——指标来自后端真压测
+// 落库，页面不编造任何数。
+//
+// G07 起本页只有两个写口：**新建**走 PerfCreateTabs 四来源页签（手动 / 从接口用例转换 /
+// 从场景创建 / 导入 JMX），**编辑**走本页原来的弹窗。原弹窗的"新建"那一档已删——同一件事
+// 留两条路径，用户无法判断哪条是正门，两个表单也会各自漂移。
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 // D296：版本筛选（版本视图页跳进来的入口与手工切换同一个控件）
@@ -21,10 +25,12 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
-import type { PerfCase, PerfCaseCreateBody, PerfCaseUpdateBody, PerfAssertion } from "../api/performance";
+import type { PerfCase, PerfCaseUpdateBody, PerfAssertion } from "../api/performance";
 import { fmtTime } from "../shared/timefmt";
 import EnvSelect from "../api/EnvPanel";
 import ModalShell from "../ui/ModalShell";
+// G07：新建的四来源页签（手动/转换/场景/JMX）。组件自带取数与权限判定，本页只管开关与刷新。
+import PerfCreateTabs from "./performance/PerfCreateTabs";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 const RESULT_META: Record<string, { color: string; label: string }> = {
@@ -105,7 +111,9 @@ function Workbench() {
   const [items, setItems] = useState<PerfCase[]>([]);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [editing, setEditing] = useState<PerfCase | "new" | null>(null);
+  // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
+  const [editing, setEditing] = useState<PerfCase | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [recycled, setRecycled] = useState(false);
@@ -153,10 +161,10 @@ function Workbench() {
 
   useEffect(() => {
     if (!editing) return;
-    form.setFieldsValue(toDraft(editing === "new" ? null : editing));
+    form.setFieldsValue(toDraft(editing));
   }, [editing, form]);
 
-  function open(c: PerfCase | "new"): void {
+  function open(c: PerfCase): void {
     setEditing(c);
   }
 
@@ -177,19 +185,7 @@ function Workbench() {
     const body = { type: d.bodyType, content: d.bodyContent || null };
     setSaving(true);
     try {
-      if (editing === "new") {
-        const payload: PerfCaseCreateBody = {
-          project_id: pid, name: d.name, method: d.method, url: d.url,
-          headers, body, assertions, concurrency: d.concurrency,
-          duration_seconds: d.duration_seconds, ramp_up_seconds: d.ramp_up_seconds,
-          think_time_seconds: d.think_time_seconds, timeout_ms: d.timeout_ms,
-          env_id: d.env_id || null, tags: d.tagsText.split(",").map((t) => t.trim()).filter(Boolean),
-          description: d.description || null, project_public: d.project_public,
-          version_id: d.version_id || undefined,
-        };
-        await perfApi.create(payload);
-        message.success("已创建性能用例");
-      } else if (editing) {
+      if (editing) {
         const payload: PerfCaseUpdateBody = {
           project_id: pid, case_id: editing.id, name: d.name, method: d.method, url: d.url,
           headers, body, assertions, concurrency: d.concurrency,
@@ -344,7 +340,7 @@ function Workbench() {
           <Tooltip title="性能报告"><Button icon={<ChartOutlined />} aria-label="性能报告"
             data-testid="perf-open-reports" onClick={() => nav("/performance-reports")} /></Tooltip>
           {!recycled && canCreate && <Button type="primary" icon={<PlusOutlined />} data-testid="perf-new"
-            onClick={() => open("new")}>新建用例</Button>}
+            onClick={() => setCreateOpen(true)}>新建用例</Button>}
         </>
       )}>
         <Input.Search data-testid="perf-search" allowClear style={{ width: 220 }}
@@ -377,7 +373,7 @@ function Workbench() {
             {/* 四种空态里这一页有三种要说：取数失败 / 筛选空手 / 真的还没建过。
                 拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条。
                 D417（规范 §8）：空态自带主行动——被筛空给「清除筛选」，真没建过给
-                「新建用例」（复用工具栏那枚的同一个 open("new")，不另造第二条创建路径）。
+                「新建用例」（复用工具栏那枚的同一个 setCreateOpen(true)，不另造第二条创建路径）。
                 「清除筛选」不看新建权限：把自己筛空的人未必有建权，摘条件是读动作。 */}
             <EmptyState compact
               variant={failed ? "error" : recycled || kw.trim() ? "filtered" : "first"}
@@ -394,14 +390,14 @@ function Workbench() {
                       onClick={() => { setKwDraft(""); setKw(""); }}>清除筛选</Button>
                   ) : canCreate ? (
                     <Button size="small" type="primary" icon={<PlusOutlined />}
-                      data-testid="perf-new-empty" onClick={() => open("new")}>新建用例</Button>
+                      data-testid="perf-new-empty" onClick={() => setCreateOpen(true)}>新建用例</Button>
                   ) : undefined} />
           </div>
         ) }}
       />
       </ListPanel>
 
-      <ModalShell open={editing !== null} title={editing === "new" ? "新建性能用例" : "编辑性能用例"}
+      <ModalShell open={editing !== null} title="编辑性能用例"
         okText="保存" cancelText="取消" size="lg" destroyOnHidden
         confirmLoading={saving} okButtonProps={{ "data-testid": "perf-save" }}
         onCancel={() => setEditing(null)} onOk={() => void save()}>
@@ -470,6 +466,15 @@ function Workbench() {
           </Form.Item>
         </Form>
       </ModalShell>
+
+      {/* G07：新建的四来源页签。手动/JMX 建完关窗刷列表；转换/场景留窗看 discarded 回显
+          （那两条是"批量转 + 哪些被丢掉"，窗一关用户就看不见丢了什么、为什么丢）。 */}
+      <PerfCreateTabs projectId={pid} open={createOpen} onClose={() => setCreateOpen(false)}
+        permsCan={(p) => can(perms, p)}
+        onCreated={(source) => {
+          if (source === "manual" || source === "jmx") setCreateOpen(false);
+          void load();
+        }} />
 
       {/* 复制弹窗：深拷贝请求头/体/断言/负载参数/环境/标签/版本/公开性，不复制历史报告。 */}
       <Modal open={copying !== null} title="复制性能用例" okText="复制" cancelText="取消"
