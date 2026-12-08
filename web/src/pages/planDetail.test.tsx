@@ -45,6 +45,10 @@
 //    过报告」不演假 0；率只 data-rate 原值 + ratePct（fixture 的 1/4 配 0.75，naive
 //    除法必红）；pool_note 后端原话逐字 toBe（抄池名/翻译必红）；env_ids 空是「沿用对象
 //    默认」，非空才多拉一次 env 清单画名字。
+// ㉓ G03 收尾·报告总结（本轮）：三态不折叠（null「没写过」/ ""「写过又清空」的 data-state
+//    与文案都分家）；缺 :update 编辑钮不渲染；PATCH body 恰好 {project_id, summary,
+//    summary_set:true}（桩扣哨兵，漏发必 422）；成功画**回包**不画草稿、绝不重取
+//    /report-preview（裁定 5）；失败旧值留屏 + 原话错误条。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -170,6 +174,11 @@ const POOL_NOTE = "未采集：本仓执行面（接口/场景/UI/ADB 的 worker
   + "没有把执行器/资源池绑定落到计划可读的位置；平台「资源池」登记表与本计划的执行无绑定关系，"
   + "不拿它冒充。";
 
+// ㉓ 总结 PATCH 的桩素材：回包时刻与 REPORT.updated_at:null 不同值；回包 summary 比草稿
+// 多一个句号——「画回包」还是「回显草稿」，渲染断言就此分得开。
+const PATCHED_AT = "2026-12-09T09:30:00+08:00";
+const SUMMARY_FAIL_RAW = "总结保存失败：DB 连接超时（预览页腿，码 0xg03f2）";
+
 interface Opts {
   /** GET /plans/{id} 的状态码覆盖（403/404/503…）。 */
   planStatus?: number;
@@ -201,6 +210,11 @@ interface Opts {
   previewFail?: boolean;
   /** G03：report-preview 响应整块覆盖（report:null / env_ids 非空等腿）。 */
   previewOver?: Record<string, unknown>;
+  /** ㉓ 预览里报告 fixture 的 summary 字段。**键在场与否**有意义：不传 = 回包缺键
+   *  （契约破裂形状）；传 null = 后端答「没写过」。两种形状画成一样就是折叠。 */
+  summary?: string | null;
+  /** ㉓ PATCH /plan-reports/r1/summary 的状态码覆盖（保存失败腿）。 */
+  summaryFailStatus?: number;
 }
 
 // D206：执行人下拉的成员名单（GET /projects/p1/members）。
@@ -310,6 +324,20 @@ function mockBackend(over: Opts = {}) {
     if (url.startsWith("/api/v1/plans/p1/functional-cases?") && method === "GET") {
       return resp(200, { items: [{ link_id: "lkF", result: "pass", updated_at: null }],
         next_cursor: null });
+    }
+    if (url.startsWith("/api/v1/plan-reports/r1/summary") && method === "PATCH") {
+      // ㉓ 桩比真接口严格：哨兵不在场直接 422 形状回包——真后端 summary 缺省是「不碰」，
+      // 前端漏发 summary_set 是「200 + 一列没动」的静默谎，这里让它当场露馅。
+      if (!body || body.summary_set !== true) {
+        return resp(422, { code: "summary_sentinel_missing",
+          message: "PATCH 缺 summary_set 哨兵：这一列不会被改（200 也不代表写了）", details: {} });
+      }
+      if (over.summaryFailStatus) {
+        return resp(over.summaryFailStatus, { code: "summary_update_failed",
+          message: SUMMARY_FAIL_RAW, details: {} });
+      }
+      return resp(200, { report_id: "r1", plan_id: "p1",
+        summary: body.summary === null ? null : body.summary + "。", updated_at: PATCHED_AT });
     }
     if (url.startsWith("/api/v1/plan-reports/r1") && (method === "PATCH" || method === "DELETE")) {
       if (method === "PATCH") {
@@ -428,8 +456,13 @@ function mockBackend(over: Opts = {}) {
         subject_type, total: 0, passed: 0, failed: 0, fake_error: 0,
         executed: 0, executing: 0, not_executed: 0, pass_rate: 0.0, execute_rate: 0.0, ...x,
       });
+      // ㉓ summary 的「键在场与否」两件事：over 没给 → 报告行缺键；给了（哪怕 null）→ 键在场。
+      // previewOver.report 整体覆盖时以其为准（既有 report:null 等腿不动）。
+      const po = over.previewOver ?? {};
+      const reportRow = "report" in po ? po.report
+        : ("summary" in over ? { ...REPORT, summary: over.summary } : REPORT);
       return resp(200, {
-        plan_id: "p1", project_id: "p1", report: REPORT,
+        plan_id: "p1", project_id: "p1", report: reportRow,
         types: [
           stat("functional_case", { total: 4, passed: 1, failed: 1, executed: 2,
             not_executed: 2, pass_rate: 0.75, execute_rate: 0.5 }),
@@ -1725,5 +1758,105 @@ describe("G02/G03 权限门：缺位整块不演空屏、零请求", () => {
     expect(gets("/plans/p1/report-preview")).toHaveLength(0);
     expect(gets("/plans/p1?")).toHaveLength(1);
     expect(gets("/plans/p1/status")).toHaveLength(1);
+  });
+});
+
+// ── ㉓ G03 收尾：预览页的报告总结块（三态 / 写门 / PATCH / 回包写回不重取） ──
+describe("G03 报告总结（预览页）", () => {
+  it("㉓ null 与 \"\" 的 data-state 与文案都分家；缺键与 null 同画 unset", async () => {
+    mockBackend({ summary: null });
+    renderPage();
+    await openSummaryTab();
+    const nullLeg = screen.getByTestId("plan-preview-summary-text");
+    expect(nullLeg.getAttribute("data-state")).toBe("unset");
+    const nullCopy = nullLeg.textContent ?? "";
+    expect(nullCopy).toContain("还没人写");
+    cleanup();
+
+    // 同一个「空」的另一半：塌回上一句就是折叠后端保住的区分。
+    mockBackend({ summary: "" });
+    renderPage();
+    await openSummaryTab();
+    const emptyLeg = screen.getByTestId("plan-preview-summary-text");
+    expect(emptyLeg.getAttribute("data-state")).toBe("cleared");
+    const emptyCopy = emptyLeg.textContent ?? "";
+    expect(emptyCopy).toContain("清空");
+    expect(emptyCopy).not.toBe(nullCopy); // 两句折叠成一句的变异在这里红
+
+    // 对照：回包缺 summary 键（契约破裂形状）→ 与 null 同画 unset，不崩不演 cleared。
+    cleanup();
+    mockBackend(); // over 不带 summary → 键不在场
+    renderPage();
+    await openSummaryTab();
+    expect(screen.getByTestId("plan-preview-summary-text").getAttribute("data-state")).toBe("unset");
+  });
+
+  it("㉓ 缺 :update：编辑钮不渲染（读照常）；有 :update：钮在场", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["testplan:plan:read", "testplan:report:read", "-system:*"] } });
+    mockBackend({ summary: "有总结" });
+    renderPage();
+    await openSummaryTab();
+    expect(screen.getByTestId("plan-preview-summary-text").textContent).toContain("有总结");
+    // 假门禁令：一个点了必 403 的钮（哪怕 disabled）都不该在场。
+    expect(screen.queryByTestId("plan-preview-summary-edit")).toBeNull();
+
+    cleanup();
+    useAuth.setState({ project: PROJECT }); // 回到 ["*"]（beforeEach 只在用例之间复位，不在腿之间）
+    mockBackend({ summary: "有总结" });
+    renderPage();
+    await openSummaryTab();
+    expect(screen.getByTestId("plan-preview-summary-edit")).not.toBeNull();
+  });
+
+  it("㉓ 保存：PATCH body 恰好 {project_id, summary, summary_set:true}；画回包不画草稿；不重取 preview", async () => {
+    mockBackend({ summary: "旧总结" });
+    renderPage();
+    await openSummaryTab();
+    fireEvent.click(screen.getByTestId("plan-preview-summary-edit"));
+    const input = screen.getByTestId("plan-preview-summary-input") as HTMLTextAreaElement;
+    expect(input.value).toBe("旧总结"); // 草稿初值 = 当前值
+    fireEvent.change(input, { target: { value: "新总结草稿" } });
+    fireEvent.click(screen.getByTestId("plan-preview-summary-save"));
+
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH"
+      && c.url === "/api/v1/plan-reports/r1/summary")).toHaveLength(1));
+    const patch = calls.find((c) => c.method === "PATCH")!;
+    // 恰好三键：report_id 从路径来（后端 @service 合并进 payload），漏哨兵被桩 422。
+    expect(patch.body).toEqual({ project_id: "p1", summary: "新总结草稿", summary_set: true });
+
+    // 屏上是回包（桩加了句号）而不是草稿；且 /report-preview 没有第二条（裁定 5：不整屏重取）。
+    await waitFor(() => expect(screen.getByTestId("plan-preview-summary-text").textContent)
+      .toBe("新总结草稿。"));
+    expect(gets("/plans/p1/report-preview")).toHaveLength(1);
+  });
+
+  it("㉓ 保存失败：原话错误条上屏，旧值原样留屏，也不顺手重取 preview", async () => {
+    mockBackend({ summary: "不该被冲掉的旧总结", summaryFailStatus: 503 });
+    renderPage();
+    await openSummaryTab();
+    fireEvent.click(screen.getByTestId("plan-preview-summary-edit"));
+    fireEvent.change(screen.getByTestId("plan-preview-summary-input"),
+      { target: { value: "写坏的新值" } });
+    fireEvent.click(screen.getByTestId("plan-preview-summary-save"));
+
+    await waitFor(() => expect(screen.getByTestId("plan-preview-summary-error")).not.toBeNull());
+    expect(screen.getByTestId("plan-preview-summary-error").textContent).toContain(SUMMARY_FAIL_RAW);
+    expect(screen.getByTestId("plan-preview-summary-text").textContent).toBe("不该被冲掉的旧总结");
+    expect(gets("/plans/p1/report-preview")).toHaveLength(1);
+  });
+
+  it("㉓ 清空走 summary:null 一支；成功回 unset 态", async () => {
+    mockBackend({ summary: "写过的总结" });
+    renderPage();
+    await openSummaryTab();
+    fireEvent.click(screen.getByTestId("plan-preview-summary-edit"));
+    fireEvent.click(screen.getByTestId("plan-preview-summary-clear"));
+
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PATCH")!.body)
+      .toEqual({ project_id: "p1", summary: null, summary_set: true });
+    await waitFor(() => expect(screen.getByTestId("plan-preview-summary-text")
+      .getAttribute("data-state")).toBe("unset"));
   });
 });

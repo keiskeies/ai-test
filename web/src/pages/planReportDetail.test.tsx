@@ -26,7 +26,12 @@
 // ⑫ 时间只走 fmtTime（+08:00 ISO → 上海墙钟逐字对，slice/toLocaleString 变异会红）；
 // ⑬ env 诚实：env_id=null 渲染「沿用对象默认」不是「无环境」；有 id 画短 id 不编名；
 // ⑭ 返回所属计划 / 所属计划链接真导航（探针页手法，6b ⑰ 同款）；
-// ⑮ 页面契约：page-plan-report-detail + PageHead 标题「计划报告详情」（nav.spec 钉的同一对）。
+// ⑮ 页面契约：page-plan-report-detail + PageHead 标题「计划报告详情」（nav.spec 钉的同一对）；
+// ⑯ G03 报告总结：三态不折叠（null「没写过」/ ""「写过又清空」各自一句、data-state 互异）；
+//    缺 :update 编辑钮不渲染；PATCH body 恰好 {project_id, summary, summary_set:true}
+//    （少哨兵=200 但一列没动，界面信了就是谎）；成功用**回包**写回本地（回包带落库后缀，
+//    画草稿原文=回显变异必红；updated_at 从「—」换成回包新值），**不重走 GET**；
+//    失败旧值留屏 + 原话错误条；「清空」走 summary:null 一支。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -113,7 +118,17 @@ interface Opts {
   emptyReport?: boolean;
   /** D230：导出端点状态码覆盖（失败腿）。 */
   exportStatus?: number;
+  /** ⑯ 报告 fixture 的 summary 字段覆盖。**键的在场与否**有意义：不传 = 回包缺键，
+   *  传 null = 后端答「没写过」——两种形状前端画成一样是折叠，分开测才杀得死。 */
+  summary?: string | null;
+  /** ⑯ PATCH /summary 的状态码覆盖（保存失败腿）。 */
+  summaryFailStatus?: number;
 }
+
+/** ⑯ PATCH 回包的时刻：与 fixture 的 updated_at:null 不同值，「更新时间跟着回包走」才测得出。 */
+const PATCHED_AT = "2026-12-09T09:30:00+08:00";
+/** ⑯ 后端原话：独特到不可能被硬编码。 */
+const SUMMARY_FAIL_RAW = "总结保存失败：DB 连接超时（码 0xg03f1）";
 
 /** D230 导出载体 fixture：内容独特到不可能被前端现拼（透传不等于字面相等即红）。 */
 const EXPORT_HTML = "<!DOCTYPE html><html><body><h1>计划报告 · 结算回归 报告</h1>"
@@ -149,6 +164,22 @@ function mockBackend(over: Opts = {}) {
         ? { items, next_cursor: null }
         : { items, next_cursor: null, total: ITEMS_TOTAL });
     }
+    if (url.startsWith("/api/v1/plan-reports/r1/summary") && method === "PATCH") {
+      // ⑯ 桩比真接口严格：哨兵不在场直接 422 形状回包——真后端 summary 缺省就是「不碰」，
+      // 前端漏发 summary_set 是「200 + 一列没动」的静默谎，这里让它当场露馅。
+      if (!body || body.summary_set !== true) {
+        return resp(422, { code: "summary_sentinel_missing",
+          message: "PATCH 缺 summary_set 哨兵：这一列不会被改（200 也不代表写了）", details: {} });
+      }
+      if (over.summaryFailStatus) {
+        return resp(over.summaryFailStatus, { code: "summary_update_failed",
+          message: SUMMARY_FAIL_RAW, details: {} });
+      }
+      // 回包 = 后端落库后的真值（PlanReportSummaryOut 形状）。故意与草稿差一个句号：
+      // 页面画「回包」还是顺手回显「草稿」，渲染断言就此分得开（回显变异必红）。
+      return resp(200, { report_id: "r1", plan_id: "p1",
+        summary: body.summary === null ? null : body.summary + "。", updated_at: PATCHED_AT });
+    }
     if (url.startsWith("/api/v1/plan-reports/r1/export") && method === "GET") {
       if (over.exportStatus) {
         return resp(over.exportStatus, { code: "export_failed",
@@ -173,10 +204,14 @@ function mockBackend(over: Opts = {}) {
         return resp(503, { code: "report_unavailable", message: "报告服务暂不可用：DB 连接超时",
           details: {} });
       }
-      return resp(200, report(over.emptyReport
+      // ⑯ summary 的「键在场与否」是两件事：over 没给 summary → 回包缺键（契约破裂形状）；
+      // 给了（哪怕 null）→ 键在场。用 in 判，不能用真值判。
+      const head: Record<string, unknown> = over.emptyReport
         ? { total: 0, passed: 0, failed: 0, fake_error: 0, cancelled: 0, executed: 0, executing: 0,
             not_executed: 0, pass_rate: 0, execute_rate: 0, status: "not_started", items: [] }
-        : over.displayStatus ? { status: over.displayStatus } : {}));
+        : over.displayStatus ? { status: over.displayStatus } : {};
+      if ("summary" in over) head.summary = over.summary;
+      return resp(200, report(head));
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
@@ -526,5 +561,120 @@ describe("导出报告（D230 ⑧）", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(lastBlob).toBeNull();
     expect(document.body.textContent).toContain("导出失败：storage 不可写");
+  });
+});
+
+// G03 报告总结（口径 ⑨/⑯）：三态各画各的、写门缺位不渲染、PATCH 带哨兵、
+// 成功用回包写回本地且不重走 GET、失败旧值留屏。
+describe("报告总结三态与编辑（⑯）", () => {
+  it("⑯ null 与 \"\" 渲染必须不同（data-state + 文案都分家）；缺键与 null 同画 unset", async () => {
+    // 腿 A：summary:null —— 「还没人写过」。
+    mockBackend({ summary: null });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary")).not.toBeNull());
+    const nullLeg = screen.getByTestId("plan-report-summary-text");
+    expect(nullLeg.getAttribute("data-state")).toBe("unset");
+    const nullCopy = nullLeg.textContent ?? "";
+    expect(nullCopy).toContain("还没人写");
+    cleanup();
+
+    // 腿 B：summary:"" —— 同一个「空」的另一半，绝不能塌回腿 A 那句话。
+    mockBackend({ summary: "" });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-text")).not.toBeNull());
+    const emptyLeg = screen.getByTestId("plan-report-summary-text");
+    expect(emptyLeg.getAttribute("data-state")).toBe("cleared");
+    const emptyCopy = emptyLeg.textContent ?? "";
+    expect(emptyCopy).toContain("清空");
+    expect(emptyCopy).not.toBe(nullCopy); // 折叠成同一句话的变异在这里红
+
+    // 腿 C（对照）：回包**缺 summary 键**（契约破裂形状）→ 与 null 同画 unset，不是崩溃。
+    cleanup();
+    mockBackend(); // over 不带 summary → 键不在场
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-text")).not.toBeNull());
+    expect(screen.getByTestId("plan-report-summary-text").getAttribute("data-state")).toBe("unset");
+  });
+
+  it("⑯ 有 :update 编辑钮在场；缺 :update 整钮不渲染（不是禁用），读照常", async () => {
+    mockBackend({ summary: "本轮结算回归全过，余 1 条误报为环境抖动。" });
+    await renderSettled();
+    expect(screen.getByTestId("plan-report-summary-edit")).not.toBeNull();
+    expect(screen.getByTestId("plan-report-summary-text").getAttribute("data-state")).toBe("written");
+    expect(screen.getByTestId("plan-report-summary-text").textContent)
+      .toContain("余 1 条误报为环境抖动");
+
+    cleanup();
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["testplan:report:read"] } });
+    mockBackend({ summary: "另一段总结" });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-text")).not.toBeNull());
+    // 假门禁令：摆一个点了必 403 的钮（哪怕 disabled）都不许——钮根本不在场。
+    expect(screen.queryByTestId("plan-report-summary-edit")).toBeNull();
+    expect(screen.getByTestId("plan-report-summary-text").textContent).toContain("另一段总结");
+  });
+
+  it("⑯ 保存：PATCH body 恰好 {project_id, summary, summary_set:true}；画回包不画草稿；不重走 GET", async () => {
+    mockBackend({ summary: "旧总结" });
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plan-report-summary-edit"));
+    const input = screen.getByTestId("plan-report-summary-input") as HTMLTextAreaElement;
+    // 草稿初值 = 当前值（编辑既有总结不该从空串开始）。
+    expect(input.value).toBe("旧总结");
+    fireEvent.change(input, { target: { value: "新总结草稿" } });
+    fireEvent.click(screen.getByTestId("plan-report-summary-save"));
+
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH"
+      && c.url.startsWith("/api/v1/plan-reports/r1/summary"))).toHaveLength(1));
+    const patch = calls.find((c) => c.method === "PATCH")!;
+    // 恰好这三个键：report_id 从路径来（后端 @service 合并），多塞/漏哨兵都红。
+    expect(patch.body).toEqual({ project_id: "p1", summary: "新总结草稿", summary_set: true });
+
+    // 屏上必须是**回包**（桩在落库值尾巴上加了句号）：回显草稿的变异在这红。
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-text").textContent)
+      .toBe("新总结草稿。"));
+    expect(screen.getByTestId("plan-report-summary-text").getAttribute("data-state")).toBe("written");
+    // 更新时间跟着回包走（fixture 是 null →「—」）；且全程没重走 GET（裁定 5）。
+    expect(screen.getByTestId("plan-report-detail-updated").textContent).toBe("2026-12-09 09:30:00");
+    expect(gets("/plan-reports/r1?")).toHaveLength(1);
+  });
+
+  it("⑯ 保存失败：错误条上屏（后端原话），旧值原样留在屏上，也不重走 GET", async () => {
+    mockBackend({ summary: "不该被冲掉的旧总结", summaryFailStatus: 503 });
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plan-report-summary-edit"));
+    fireEvent.change(screen.getByTestId("plan-report-summary-input"),
+      { target: { value: "写坏的新值" } });
+    fireEvent.click(screen.getByTestId("plan-report-summary-save"));
+
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-error")).not.toBeNull());
+    expect(screen.getByTestId("plan-report-summary-error").textContent).toContain(SUMMARY_FAIL_RAW);
+    // 旧事实不许被乐观预写冲掉——失败后屏上仍是保存前的值。
+    expect(screen.getByTestId("plan-report-summary-text").textContent).toBe("不该被冲掉的旧总结");
+    expect(gets("/plan-reports/r1?")).toHaveLength(1); // 失败也不许顺手整屏重取
+  });
+
+  it("⑯ 清空走 summary:null 一支；成功后回到 unset 态（与 \"\" 的 cleared 不是一回事）", async () => {
+    mockBackend({ summary: "写过的总结" });
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plan-report-summary-edit"));
+    fireEvent.click(screen.getByTestId("plan-report-summary-clear"));
+
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(1));
+    expect(calls.find((c) => c.method === "PATCH")!.body)
+      .toEqual({ project_id: "p1", summary: null, summary_set: true });
+    await waitFor(() => expect(screen.getByTestId("plan-report-summary-text")
+      .getAttribute("data-state")).toBe("unset"));
+    expect(screen.getByTestId("plan-report-summary-text").textContent).toContain("还没人写");
+  });
+
+  it("⑯ summary 不是报告快照列：总结块在场不碰明细/刷新请求形状（正对照防误伤）", async () => {
+    // renderSettled 的 D127 绊线（GET 头 + /items 各恰好一条）在有总结块的世界里照绿，
+    // 证明编辑件没有偷偷多发/重发任何读请求。
+    mockBackend({ summary: "总结在场" });
+    await renderSettled();
+    expect(screen.getByTestId("plan-report-summary")).not.toBeNull();
+    expect(calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
   });
 });

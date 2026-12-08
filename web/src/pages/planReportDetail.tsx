@@ -28,6 +28,11 @@
 //    content 是后端渲染好的**快照 HTML**（读的还是报告行与明细副本，零现算零 join）。
 //    页面只做 Blob 落地（downloadBlob），不拼内容、不补数、不换算率——导出文件里的
 //    每个数与页面上的每个数同源（同一份 PlanReportOut）。按钮由本页读门兜着，不另设位。
+// ⑨ G03 报告总结：summary 是报告行里唯一不在快照冻结族的列（NULL「没写过」/ ""
+//    「写过又清空」/ 非空串原文，三态不许折叠）。写门 testplan:report:update（裁定 L4），
+//    缺位编辑器不渲染。编辑件与预览页共用 summaryTab 导出的 ReportSummaryBlock——
+//    三态文案与 PATCH 形状只有一份真相。保存成功后用 PATCH 回包写回本地 report
+//    （summary + updated_at），不重走 GET（裁定 5：回包就是新事实，再取一次是第二真相）。
 // 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-report-detail" + PageHead 标题「计划报告详情」。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -49,6 +54,7 @@ import { LINK_RESULTS, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { ratePct } from "../shared/passRate"; // 同源理由见 planDetail.tsx 同处注释
 import { planDisplayMeta } from "./plans";
 import { PassRing } from "./reports";
+import { ReportSummaryBlock } from "./planDetail/summaryTab";
 import ShareButton from "../ui/ShareButton";
 import { tpv } from "../theme";
 import { SkeletonDetail } from "../ui/Skeleton";
@@ -102,6 +108,8 @@ function Detail() {
   const mayRead = can(perms, "testplan:report:read");
   const canDelete = can(perms, "testplan:report:delete");
   const canShare = can(perms, "share:link:create");
+  // 口径 ⑨：总结写位与改名同位（裁定 L4），缺位编辑器整个不渲染（不是禁用）。
+  const canUpdateSummary = can(perms, "testplan:report:update");
 
   // 主读（GET /plan-reports/{id}）的四态：在读 / 读到了 / 403（PermEmpty）/ 404·410（原话）/ 其它失败。
   const [report, setReport] = useState<PlanReportOut | null>(null);
@@ -342,6 +350,17 @@ function Detail() {
             { key: "ut", label: "更新时间", children: (
               <span data-testid="plan-report-detail-updated">{fmtTime(report.updated_at) ?? "—"}</span>) },
           ]} />
+        {/* 口径 ⑨：总结块（三态 + 缺位不渲染的编辑器）。保存成功用回包写回本地这一份，
+            不重走 GET——updated_at 也跟着换成回包的新值，页面不许有第二真相。 */}
+        <ReportSummaryBlock
+          reportId={report.id}
+          projectId={projectId}
+          summary={report.summary}
+          canUpdate={canUpdateSummary}
+          idPrefix="plan-report-summary"
+          onSaved={(summary, updated_at) => setReport((prev) =>
+            (prev === null ? prev : { ...prev, summary, updated_at }))}
+        />
       </Card>
 
       <Card size="small" title="明细（生成时刻的副本）" data-testid="plan-report-detail-items">

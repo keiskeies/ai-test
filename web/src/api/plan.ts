@@ -68,11 +68,33 @@ export type PlanFakeErrorField = { fake_error: number };
 /** D363：取消计数（计 total、不计 executed；取消仍算未执行 ⇒ 与恒等式正交）。
  *  同样刻意不给 `?`：后端是必填出参，`?? 0` 会把「契约破了」演成「这条报告没取消」的假话。 */
 export type PlanCancelledField = { cancelled: number };
-/** 导出这两个**加宽后**的形状：页面不要再各自 `components["schemas"][...]` 起别名——
+/** Phase 1.2 收尾（G03）：报告总结列。后端 PlanReportOut.summary 与 PlanReportListRowOut.summary
+ *  是同一列（迁移 0098；PlanReportSummaryUpdateIn 的三态就是写它）——列表/预览/详情三个读面、一份真相。
+ *  生成物过期（gen:api 禁跑，schema.d.ts 的 PlanReportOut 还没有这一键），按 D279 同款手写交集补齐；
+ *  下次真跑 gen:api 后可退化掉。三态口径：null = 从未写过，"" = 写过又清空——两种事实，界面上
+ *  各说各的句，不许折叠（这正是后端 summary_set 哨兵存在的理由）。 */
+export type PlanSummaryField = { summary?: string | null };
+/** 总结写入回包（镜像后端 schemas.PlanReportSummaryOut：只回总结本体与报告定位，不整行回头。
+ *  生成物没有这一模型（gen:api 禁跑），长期手写；后端改模型时手动来改这里。 */
+export type PlanReportSummaryOut = {
+  report_id: string;
+  plan_id: string;
+  summary: string | null;
+  updated_at?: string | null;
+};
+/** 总结写入 body（镜像 PlanReportSummaryUpdateIn）。三态哨兵口径与 PlanScheduleSentinels 同款：
+ *  必须带 summary_set: true 才表「我要写」；省略哨兵 = 不动这一列。body 用**判别式**把
+ *  「忘带哨兵的写入」变成编译错误——那条请求发出去是 200 + 一列没动，界面还以为是写入成功。 */
+export type PlanReportSummaryBody = { project_id: string } & (
+  | { summary: string; summary_set: true }
+  | { summary: null; summary_set: true }
+);
+/** 导出这几个**加宽后**的形状：页面不要再各自 `components["schemas"][...]` 起别名——
  *  那样 D325 这一真字段就得在每个页面手写一遍交集，漏一个页面那一格就画 undefined。 */
 export type PlanReportOut = components["schemas"]["PlanReportOut"]
   & PlanFakeErrorField
-  & PlanCancelledField;
+  & PlanCancelledField
+  & PlanSummaryField;
 type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
 /** D230 导出载体（content = 自包含 HTML 文本；由前端 downloadBlob 落地为文件）。 */
 type PlanReportExport = { filename: string; media_type: string; content: string; item_count: number };
@@ -685,6 +707,18 @@ export const planApi = {
    *  不重新生成报告。响应是列表行形状（PlanReportListRowOut），不是详情（没有 items）。 */
   renameReport: (reportId: string, body: { project_id: string; name: string }) =>
     patch<PlanReportListRow>("/plan-reports/" + enc(reportId), body),
+
+  /** G03 收尾：写报告总结（PATCH /plan-reports/{report_id}/summary，perm testplan:report:update
+   *  ——与改名同权限位，调度台账裁定 L4，不申请新位）。只写 summary 一列，快照冻结族一个字不碰。
+   *  三态走 summary_set 哨兵（PlanReportSummaryBody 用判别式强制带上）：
+   *  {summary:"…",summary_set:true} 写入（空串 = 写过又清空）；{summary:null,summary_set:true}
+   *  清空回 NULL（NULL = 从未写过）。不带哨兵 = 不动这一列，本仓页面永远带。
+   *  report_id 不用塞 body：路径带，后端 @service 把路径参数合并进 payload（改名同法）。
+   *  回包是 PlanReportSummaryOut（只回总结与定位），页面据此更新本地值——不整屏重取。
+   *  不传 silent（client 的 patch 不收 opts，见 renameReport 同款）：失败由 client toast，
+   *  页面再在原地留一条错误条——createLink 撞 409 的 toast+原地双报先例。 */
+  updateReportSummary: (reportId: string, body: PlanReportSummaryBody) =>
+    patch<PlanReportSummaryOut>("/plan-reports/" + enc(reportId) + "/summary", body),
 
   /** D230：导出报告（GET /plan-reports/{id}/export，perm testplan:report:read）。
    *  载体是 JSON 文本（content = 自包含 HTML），**不是** Blob 响应：本仓端点全在
