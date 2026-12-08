@@ -17,17 +17,32 @@
 //    点进去由详情页第 404 说「不存在」，比在列表里点不动更诚实。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { BellOutlined, ReloadOutlined } from "../ui/icons";
 import PageHead from "../ui/PageHead";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { fmtTime } from "../shared/timefmt";
-import { ApiErr } from "../api/client";
+import { ApiErr, get } from "../api/client";
 import { deepLinkFor, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
 import { useInbox } from "../shared/inboxStore";
 
 type Row = InboxMessage;
+
+/** 事件筛选选项（7.3）：词表 = 后端 INBOX_EVENTS（五个可订阅事件 + 只进盒子的 REPLY，
+ *  backend/models.py:159）。REPLY 必须出现在这里——它不进订阅配置面，但盒子里真有它的行
+ *  （缺陷/用例评论的回复，D331），筛选词漏了它就永远筛不出回复通知。
+ *  用中性词而不是 eventLabel(obj, ev)：本筛选只按事件码过滤、不分公司对象，
+ *  「新建缺陷」这种按对象给的词在这里对别的对象就是假话；消息正文里的对象化文案
+ *  仍由 messageText() 现拼，两处不共享是因为**语义不同**（一列 vs 一把全局尺）。 */
+const EVENT_FILTER_OPTIONS = [
+  { value: "CREATE", label: "新建" },
+  { value: "STATUS_CHANGED", label: "状态变化" },
+  { value: "DELETED", label: "删除 / 移入回收站" },
+  { value: "COMMENT", label: "新增评论" },
+  { value: "ASSIGN", label: "指派 / 分配" },
+  { value: "REPLY", label: "回复了你的评论" },
+];
 
 export default function NotifyInboxPage() {
   const nav = useNavigate();
@@ -43,13 +58,25 @@ export default function NotifyInboxPage() {
   // 否则「登录缺陷」四个字会打出四条请求。
   const [kwDraft, setKwDraft] = useState("");
   const [kw, setKw] = useState("");
+  // 事件筛选（7.3）：与 status/project/keyword 一样是服务端参数。计数一致性由后端保证：
+  // 列表的 total 与未读数都从 inbox_services._base_conds 同一份谓词起手，未读数本来也
+  // 不跟筛选走（口径 ②）——这里的筛选只影响列表自己那一屏。
+  const [event, setEvent] = useState<string | undefined>();
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const r = await notifyInboxApi.list({
-        status: tab === "ALL" ? undefined : tab, page, size, keyword: kw.trim() || undefined,
-      });
+      // 列表请求在本页拼 URL 而不是走 notifyInboxApi.list：api/notifyInbox.ts 不归本轮改动
+      // （只 import 不改），而它还没有 event 参数。形状逐字对齐它的实现（silent、同名参数、
+      // 空值不拼），日后那边补了 event 参数就换回去。
+      const sp = new URLSearchParams();
+      if (tab !== "ALL") sp.set("status", tab);
+      if (event) sp.set("event", event);
+      if (kw.trim()) sp.set("keyword", kw.trim());
+      sp.set("page", String(page));
+      sp.set("size", String(size));
+      const r = await get<{ items: InboxMessage[]; total: number; page: number; size: number }>(
+        `/notify-inbox?${sp.toString()}`, { silent: true });
       setRows(r.items);
       setTotal(r.total);
       setErr(null);
@@ -61,11 +88,11 @@ export default function NotifyInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [tab, page, size, kw]);
+  }, [tab, event, page, size, kw]);
 
   useEffect(() => { void load(); }, [load]);
-  // 换页签 / 换关键词都回第一页：停在第 3 页再收紧条件，用户得到的是一个空列表。
-  useEffect(() => { setPage(1); }, [tab, kw]);
+  // 换页签 / 换关键词 / 换事件都回第一页：停在第 3 页再收紧条件，用户得到的是一个空列表。
+  useEffect(() => { setPage(1); }, [tab, kw, event]);
 
   const afterWrite = useCallback((count: number) => {
     setUnread(count);       // 铃铛当场掉数
@@ -136,6 +163,10 @@ export default function NotifyInboxPage() {
               { key: "ALL", label: "全部" },
             ]} />
           <Space wrap size={8}>
+            {/* 事件筛选（7.3）：词表含 REPLY（只进盒子不进订阅面，见 EVENT_FILTER_OPTIONS 注释）。 */}
+            <Select allowClear placeholder="按事件筛选" style={{ width: 168 }} value={event}
+              data-testid="inbox-event-filter" onChange={(v) => setEvent(v)}
+              options={EVENT_FILTER_OPTIONS} />
             <Input.Search data-testid="inbox-search" allowClear style={{ width: 220 }}
               placeholder="搜索对象名 / 操作人" value={kwDraft}
               onChange={(e) => {
@@ -155,9 +186,18 @@ export default function NotifyInboxPage() {
         className="tp-tablecard"
         data-testid="inbox-table" rowKey="id" loading={loading} dataSource={rows}
         locale={{ emptyText: (
-          <EmptyState testId="inbox-empty" variant={err ? "error" : "first"}
-            title={err ? "消息没取到，以上方提示为准" : "这里还没有消息"}
-            desc={err ? undefined : "项目消息设置里订了什么事件，触发后就会出现在这里。"} />
+          // 被事件筛选筛空时不许说「这里还没有消息」（notifyChannels D417 同尺）：
+          // 有消息但被条件挡着 ≠ 一条没有，还要给一只能清掉那只手。
+          <EmptyState testId="inbox-empty" variant={err ? "error" : event ? "filtered" : "first"}
+            title={err ? "消息没取到，以上方提示为准"
+              : event ? "当前事件筛选下没有消息" : "这里还没有消息"}
+            desc={err ? undefined
+              : event ? "清掉「按事件筛选」即可看到全部消息。"
+                : "项目消息设置里订了什么事件，触发后就会出现在这里。"}
+            primary={event && !err ? (
+              <Button size="small" data-testid="inbox-empty-clear-event"
+                onClick={() => setEvent(undefined)}>清除事件筛选</Button>
+            ) : undefined} />
         ) }}
         pagination={{
           current: page, pageSize: size, total, showSizeChanger: true,

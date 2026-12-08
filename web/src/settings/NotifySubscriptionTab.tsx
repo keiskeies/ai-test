@@ -13,15 +13,17 @@
 //    本页不写死任何一类的词。切换对象时清掉草稿的事件——「新建缺陷」的草稿带着
 //    object_type=FUNCTIONAL_CASE 发出去，建出来就是一条词表外的订阅行。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Popconfirm, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Modal, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
+import ModalShell from "../ui/ModalShell";
+import RowActions from "../ui/RowActions";
 import { ApiErr, get } from "../api/client";
 import type { MemberRow } from "../api/api";
 import {
   OBJECT_TYPES, eventLabel, eventsFor, notifySubscriptionApi, objectLabel,
   placeholderLabel, placeholdersFor,
-  type NotifyEvent, type NotifyObjectType, type NotifySubscription,
+  type ChannelSendResult, type NotifyEvent, type NotifyObjectType, type NotifySubscription,
 } from "../api/notifySubscription";
 
 type ChannelRow = { id: string; name: string; type: string };
@@ -102,6 +104,47 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "删除失败");
     } finally { setBusy(false); }
+  }
+
+  // 删除确认原先挂在行内 Popconfirm 上；⋯ 弹层里点不到第二层气泡，改走 Modal.confirm。
+  // 文案「删除这条订阅？」逐字保留（契约钉住的诚实文案）。
+  function confirmRemove(row: NotifySubscription): void {
+    Modal.confirm({
+      centered: true, title: "删除这条订阅？",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => void remove(row),
+    });
+  }
+
+  // ── 模板预览（读动作）：正文由服务端渲染真模板 + 示例载荷，界面上必须明说「示例」──
+  const [preview, setPreview] = useState<{ row: NotifySubscription; md: string } | null>(null);
+  const [previewErr, setPreviewErr] = useState<string | null>(null);
+  async function openPreview(row: NotifySubscription): Promise<void> {
+    setPreview(null); setPreviewErr(null);
+    try {
+      const out = await notifySubscriptionApi.preview(projectId, row.object_type, row.event);
+      setPreview({ row, md: out.markdown });
+    } catch (e) {
+      setPreviewErr(e instanceof ApiErr ? e.message : "预览没取到，以上方提示为准");
+    }
+  }
+
+  // ── 测试发送（写动作，:update）：后端**真发一次**，界面只转述逐渠道回执 ──
+  // 这里没有任何本地判ok的路径：ok/失败/未发送全部来自后端回执，界面上不出现无凭据的
+  // 「发送成功」（D319 同族：假成功比失败坏——它让人以为渠道通了）。
+  const [testResult, setTestResult] = useState<{ row: NotifySubscription; results: ChannelSendResult[];
+    receivers: string[]; skipped_not_member: string[]; skipped_no_email: string[] } | null>(null);
+  const [testErr, setTestErr] = useState<string | null>(null);
+  const [sending, setSending] = useState<string | null>(null);
+  async function runTestSend(row: NotifySubscription): Promise<void> {
+    setSending(row.id); setTestResult(null); setTestErr(null);
+    try {
+      const out = await notifySubscriptionApi.testSend(projectId, row.id);
+      setTestResult({ row, results: out.results, receivers: out.receivers,
+        skipped_not_member: out.skipped_not_member, skipped_no_email: out.skipped_no_email });
+    } catch (e) {
+      setTestErr(e instanceof ApiErr ? e.message : "测试发送失败");
+    } finally { setSending(null); }
   }
 
   const chanName = (id: string) => channels.find((c) => c.id === id)?.name ?? id;
@@ -213,16 +256,92 @@ export default function NotifySubscriptionTab({ projectId, canCreate, canUpdate,
                   disabled={!canUpdate || busy} onChange={(v) => void toggle(row, v)} />
               ),
             },
-            ...(canDelete ? [{
-              title: "操作", key: "ops", width: 84, render: (_: unknown, row: NotifySubscription) => (
-                <Popconfirm title="删除这条订阅？" okText="删除" cancelText="取消"
-                  onConfirm={() => void remove(row)}>
-                  <Button size="small" danger data-testid={"notify-sub-del-" + row.id}>删除</Button>
-                </Popconfirm>
+            {
+              // 2026-12-08（G3 / §3）：动作收成「预览 + ⋯」。预览是纯读动作，每个看得见
+              // 本页的人都能点（后端 notify:subscription:read）；测试发送按 canUpdate、
+              // 删除按 canDelete 进菜单，删除置底 + 分隔线。删钮 testid 逐字保留。
+              title: "", key: "ops", width: 96, render: (_: unknown, row: NotifySubscription) => (
+                <RowActions testId={"notify-sub-row-actions-" + row.id}
+                  primary={{ label: "预览", testId: "notify-sub-preview-" + row.id,
+                    onClick: () => void openPreview(row) }}
+                  items={[
+                    ...(canUpdate ? [{ key: "test", label: sending === row.id ? "发送中…" : "测试发送",
+                      testId: "notify-sub-test-" + row.id, disabled: sending !== null,
+                      onClick: () => void runTestSend(row) }] : []),
+                    ...(canDelete ? [{ key: "del", label: "删除", testId: "notify-sub-del-" + row.id,
+                      danger: true, separatorBefore: true,
+                      onClick: () => confirmRemove(row) }] : []),
+                  ]} />
               ),
-            }] : []),
+            },
           ]} />
       </Space>
+
+      {/* 模板预览：正文来自服务端真模板渲染，载荷是代码里的示例常量——界面上必须明说
+          「示例载荷」，不然人会拿这屏内容当真事件内容的保证。 */}
+      <ModalShell open={preview !== null || previewErr !== null} centered size="md"
+        onCancel={() => { setPreview(null); setPreviewErr(null); }} footer={null}
+        title={preview ? "模板预览 · " + objectLabel(preview.row.object_type)
+          + " · " + eventLabel(preview.row.object_type, preview.row.event) : ""}
+        data-testid="notify-sub-preview-modal">
+        {previewErr && (
+          <Alert type="error" showIcon data-testid="notify-sub-preview-error" message={previewErr} />
+        )}
+        {preview && (
+          <>
+            <Alert type="info" showIcon style={{ marginBottom: 8 }}
+              data-testid="notify-sub-preview-sample"
+              message="以下是示例载荷渲染出来的样式，不是某条真实对象的内容。" />
+            <pre data-testid="notify-sub-preview-md"
+              style={{ whiteSpace: "pre-wrap", background: "var(--tp-bg-layout)",
+                padding: 12, borderRadius: "var(--tp-radius-md)", margin: 0 }}>
+              {preview.md}
+            </pre>
+          </>
+        )}
+      </ModalShell>
+
+      {/* 测试发送回执：逐渠道如实列 sent/ok/error，界面不自造「发送成功」。 */}
+      <ModalShell open={testResult !== null || testErr !== null} centered size="md"
+        onCancel={() => { setTestResult(null); setTestErr(null); }} footer={null}
+        title="测试发送回执" data-testid="notify-sub-test-result">
+        {testErr && <Alert type="error" showIcon data-testid="notify-sub-test-error" message={testErr} />}
+        {testResult && (
+          <div data-testid="notify-sub-test-receipts">
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="notify-sub-test-receivers">
+              收件人解析：{testResult.receivers.length > 0
+                ? testResult.receivers.join("、")
+                : "没有解析到收件人"}
+              {testResult.skipped_not_member.length > 0 &&
+                `；跳过（不是本项目成员）：${testResult.skipped_not_member.join("、")}`}
+              {testResult.skipped_no_email.length > 0 &&
+                `；跳过（无邮箱）：${testResult.skipped_no_email.join("、")}`}
+            </Typography.Text>
+            <Table<ChannelSendResult> size="small" rowKey="channel_id" pagination={false}
+              style={{ marginTop: 8 }}
+              dataSource={testResult.results}
+              columns={[
+                { title: "渠道", dataIndex: "name", width: 150,
+                  render: (v: string | null, r: ChannelSendResult) => (v ?? r.channel_id)
+                    + (r.type ? "（" + r.type + "）" : "") },
+                { title: "结果", key: "verdict", render: (_: unknown, r: ChannelSendResult) => (
+                  !r.sent
+                    ? <Tag color="default" data-testid={"notify-sub-test-unsent-" + r.channel_id}>未发送</Tag>
+                    : r.ok
+                      ? <Tag color="success" data-testid={"notify-sub-test-ok-" + r.channel_id}>已送达</Tag>
+                      : <Tag color="error" data-testid={"notify-sub-test-fail-" + r.channel_id}>失败</Tag>
+                ) },
+                { title: "说明", key: "why", render: (_: unknown, r: ChannelSendResult) => (
+                  <Typography.Text className="tp-text-sm">
+                    {!r.sent ? (r.error ?? "未走外呼") : (r.ok
+                      ? `耗时 ${r.latency_ms} ms`
+                      : (r.error ?? "渠道返回失败"))}
+                  </Typography.Text>
+                ) },
+              ]} />
+          </div>
+        )}
+      </ModalShell>
     </div>
   );
 }

@@ -18,6 +18,10 @@ from pydantic import BaseModel, Field
 class InboxListIn(BaseModel):
     status: str | None = None
     project_id: str | None = None
+    # 事件过滤（7.3）：词表 = SUBSCRIPTION_EVENTS + INBOX_ONLY_EVENTS（REPLY 只进盒子不进
+    # 订阅面，但盒子里确实有它的行，过滤词表不带上它就永远筛不出回复通知）。枚外值 422，
+    # 与 status 同口径（显式拒绝不静默改值）。
+    event: str | None = None
     # 快捷搜索：**对象名 + 操作人**两处（消息正文是读时现拼的，库里只存对象快照与事件码，
     # 所以搜的是「谁的通知、关于哪个对象」——这正是用户找一条历史消息时记得的两件事）。
     # 全空白 = 不过滤。

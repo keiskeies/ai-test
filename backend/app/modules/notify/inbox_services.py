@@ -44,7 +44,7 @@ from sqlalchemy import String, cast, func, or_, select, update
 from app.core.errors import ApiError
 from app.core.service import service
 from app.modules.notify import inbox_schemas as schemas
-from app.modules.notify.models import INBOX_STATUS, NotifyInbox
+from app.modules.notify.models import INBOX_EVENTS, INBOX_STATUS, NotifyInbox
 from app.modules.notify.schemas import iso
 from app.shared.filters import _like
 
@@ -75,10 +75,35 @@ def _check_status(status: str | None) -> None:
                        {"status": status, "allowed": list(INBOX_STATUS)})
 
 
-async def _unread(db, user_id: str, project_id: str | None = None) -> int:
-    conds: list[Any] = [NotifyInbox.receiver_id == user_id, NotifyInbox.status == "UNREAD"]
+def _check_event(event: str | None) -> None:
+    """枚外 event 422（与 _check_status 同口径）。
+
+    词表用 INBOX_EVENTS 而不是 SUBSCRIPTION_EVENTS：REPLY 只进盒子、不进订阅配置面
+    （D331），但盒子里有它的行——筛选用词表漏了它，回复通知就永远筛不出来。
+    """
+    if event is not None and event not in INBOX_EVENTS:
+        raise ApiError("invalid_event", "event 不在事件词表内", 422,
+                       {"event": event, "allowed": list(INBOX_EVENTS)})
+
+
+def _base_conds(user_id: str, status: str | None = None,
+                project_id: str | None = None) -> list[Any]:
+    """收件箱可见性 + 状态 + 项目三个谓词的**唯一**出处。
+
+    未读数（count / read / read_all / delete 回包）与列表 total 必须从这里起手：
+    「未读数与列表一致」不是靠两处各写一遍再祈祷对齐，是同一份谓词对象。
+    列表再往上叠 keyword/event；count 端点不叠（口径 ②：未读就是未读，不跟筛选走）。
+    """
+    conds: list[Any] = [NotifyInbox.receiver_id == user_id]
+    if status is not None:
+        conds.append(NotifyInbox.status == status)
     if project_id:
         conds.append(NotifyInbox.project_id == project_id)
+    return conds
+
+
+async def _unread(db, user_id: str, project_id: str | None = None) -> int:
+    conds = _base_conds(user_id, "UNREAD", project_id)
     return int((await db.execute(
         select(func.count()).select_from(NotifyInbox).where(*conds))).scalar_one())
 
@@ -92,11 +117,11 @@ async def _unread(db, user_id: str, project_id: str | None = None) -> int:
 async def notify_inbox_list(payload: schemas.InboxListIn, ctx) -> schemas.InboxListOut:
     assert ctx.db is not None
     _check_status(payload.status)
-    conds: list[Any] = [NotifyInbox.receiver_id == ctx.user_id]
-    if payload.status is not None:
-        conds.append(NotifyInbox.status == payload.status)
-    if payload.project_id:
-        conds.append(NotifyInbox.project_id == payload.project_id)
+    _check_event(payload.event)
+    # 与 _unread 同源（_base_conds）：status=UNREAD 的列表 total 与铃铛未读数从此是同一份谓词。
+    conds: list[Any] = _base_conds(ctx.user_id, payload.status, payload.project_id)
+    if payload.event is not None:
+        conds.append(NotifyInbox.event == payload.event)
     if payload.keyword and payload.keyword.strip():
         kw = payload.keyword.strip()
         # 对象快照是 JSON 数组：按整段文本做包含（MySQL 把 JSON 转串时中文原样保留），
@@ -169,9 +194,7 @@ async def notify_inbox_read(payload: schemas.InboxReadIn, ctx) -> schemas.InboxC
 async def notify_inbox_read_all(payload: schemas.InboxReadAllIn,
                                 ctx) -> schemas.InboxCountChangedOut:
     assert ctx.db is not None
-    conds: list[Any] = [NotifyInbox.receiver_id == ctx.user_id, NotifyInbox.status == "UNREAD"]
-    if payload.project_id:
-        conds.append(NotifyInbox.project_id == payload.project_id)
+    conds: list[Any] = _base_conds(ctx.user_id, "UNREAD", payload.project_id)
     await ctx.db.execute(update(NotifyInbox).where(*conds).values(status="READ"))
     await ctx.db.commit()
     return schemas.InboxCountChangedOut(count=await _unread(ctx.db, ctx.user_id))

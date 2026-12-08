@@ -58,3 +58,51 @@ class SubscriptionListOut(BaseModel):
     # 订阅数量天然是「事件数 × 对象类数」这个小数目（当前五条事件），没有分页面：
     # 订阅列表页要一次看全才知道「哪个事件还没订」，翻页反而把已订阅的事件藏起来。
     items: list[SubscriptionOut] = Field(default_factory=list)
+
+
+class SubscriptionPreviewIn(BaseModel):
+    """模板预览的入参：只描「要预览哪一格」，正文由 template 的既有词表现拼。
+
+    样例对象行是**服务端造的**（见 subscription_services._sample_items）：请求体递不进
+    任何正文内容，也就递不进钓鱼文案——预览接口能渲染任意调用方给的文本的话，它就成
+    了往渠道截图里塞任意话的口子，而截图会被人当真。
+
+    project_id 是必需的：订阅位从项目成员位解出（ctx.perms），不带就永远过不了体内的
+    ctx.require；同时它触发 R157 口径——带 project_id 的 payload 必须过 ensure_project_access。
+    """
+
+    project_id: str
+    object_type: str = "DEFECT"
+    event: str
+
+
+class SubscriptionPreviewOut(BaseModel):
+    markdown: str
+    # 明说这是示例：预览正文里的编号/标题/人名全是编的演示数据，不是库里的真对象。
+    sample: bool = True
+
+
+class SubscriptionTestSendIn(BaseModel):
+    project_id: str
+    subscription_id: str
+
+
+class ChannelSendResult(BaseModel):
+    """逐渠道回执（与 ChannelTestOut 同族但多一列渠道身份：一次测多个渠道要认得谁是谁）。"""
+
+    channel_id: str
+    name: str | None = None
+    type: str | None = None
+    sent: bool  # False = 没打出去（渠道不存在 / EMAIL 无地址），此时 ok/error 不表发送结果
+    ok: bool = False
+    latency_ms: int = 0
+    error: str | None = None
+    raw: str | None = None
+
+
+class SubscriptionTestSendOut(BaseModel):
+    results: list[ChannelSendResult] = Field(default_factory=list)
+    # 与正文同源的「通知给」解集 + 跳过点名（不是成员/查不到），口径同 hooks._resolve。
+    receivers: list[str] = Field(default_factory=list)
+    skipped_not_member: list[str] = Field(default_factory=list)
+    skipped_no_email: list[str] = Field(default_factory=list)

@@ -27,7 +27,11 @@ const SUBS = [
   },
 ];
 
-function mockFetch(opts: { channelsDenied?: boolean; subs?: typeof SUBS } = {}) {
+function mockFetch(opts: {
+  channelsDenied?: boolean; subs?: typeof SUBS;
+  previewDenied?: boolean;
+  testSend?: { results: unknown[]; receivers: string[]; skipped_not_member: string[]; skipped_no_email: string[] };
+} = {}) {
   const calls: Call[] = [];
   let subs = [...(opts.subs ?? SUBS)];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -43,6 +47,20 @@ function mockFetch(opts: { channelsDenied?: boolean; subs?: typeof SUBS } = {}) 
     }
     if (url.includes("/members")) {
       return res(200, { items: [{ id: "m1", project_id: "p1", user_id: "u9", role_code: "MEMBER", account: "qa", name: "张三" }] });
+    }
+    // 模板预览（GET，query 带 project_id/object_type/event）——分支必须排在通用
+    // notify-subscriptions GET 之前，否则会被 { items } 列表响应吞掉。
+    if (url.includes("/template-preview")) {
+      if (opts.previewDenied) return res(500, { code: "internal", message: "模板渲染失败" });
+      return res(200, { markdown: "### 缺陷 · 新建\n\n示例正文（服务端渲染）", sample: true });
+    }
+    // 测试发送回执（POST /notify-subscriptions/{id}/test-send）——同样要排在通用 POST 前。
+    if (url.includes("/test-send")) {
+      return res(200, opts.testSend ?? {
+        results: [{ channel_id: "c1", name: "研发群", type: "DINGTALK", sent: true, ok: true,
+          latency_ms: 128, error: null, raw: null }],
+        receivers: ["张三"], skipped_not_member: [], skipped_no_email: [],
+      });
     }
     if (url.includes("/notify-subscriptions") && url.endsWith("/delete")) {
       subs = subs.filter((s) => s.id !== "s1");
@@ -385,29 +403,112 @@ describe("对象轴（D323）：测试计划只给三条事件", () => {
 });
 
 describe("权限位各管各的入口", () => {
-  it("只有读位：草稿与删列都不画，但行照旧看得见", async () => {
+  it("只有读位：草稿与写动作都不画，但行照旧看得见、预览点得到", async () => {
     mockFetch();
     render(<NotifySubscriptionTab projectId="p1"
       canCreate={false} canUpdate={false} canDelete={false} />);
     await screen.findByText("新建缺陷");
     expect(screen.queryByTestId("notify-sub-draft")).toBeNull();
     expect(screen.queryByTestId("notify-sub-del-s1")).toBeNull();
+    // 测试发送是写动作（后端 :update），读位下菜单里不许有它。
+    expect(screen.queryByTestId("notify-sub-test-s1")).toBeNull();
+    // 预览是纯读动作（后端 :read）：读位用户照样点得到——这不是漏收的按钮。
+    expect(screen.getByTestId("notify-sub-preview-s1")).not.toBeNull();
     // 开关还在，只是禁用：看得见状态但改不动，与后端 403 同向
     expect(screen.getByTestId("notify-sub-enabled-s1").hasAttribute("disabled")).toBe(true);
   });
 
-  it("有删位才有删钮，点确认后发一条 delete", async () => {
+  it("有删位才有删钮：⋯ 菜单里点删除，Modal.confirm 确认后发一条 delete", async () => {
     const calls = mockFetch();
     render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    // 行操作合并后删除收进 ⋯（契约门：key:"ops" 里多钮不许用 Popconfirm 旁路，
+    // 且 ⋯ 弹层里点不到第二层气泡——确认走 Modal.confirm，OrgTab 同款口径）。
+    fireEvent.click(await screen.findByTestId("notify-sub-row-actions-s1-more"));
     fireEvent.click(await screen.findByTestId("notify-sub-del-s1"));
-    // Popconfirm 的确认钮文本被 antd 空格化成「删 除」，且页面上行内也有一枚同名钮：
-    // 只从气泡自己的按钮容器里认（notifyChannels.test.tsx:671 同款口径）。
-    await screen.findByText("删除这条订阅？", { selector: ".ant-popconfirm-title" });
-    const ok = Array.from(document.querySelectorAll<HTMLElement>(".ant-popconfirm-buttons button"))
+    await screen.findByText("删除这条订阅？", { selector: ".ant-modal-confirm-title" });
+    // 菜单项本身也叫「删除」，只从确认框自己的按钮容器里认（notifyChannels.test.tsx 同款）。
+    const ok = Array.from(document.querySelectorAll<HTMLElement>(".ant-modal-confirm-btns button"))
       .find((b) => /^删\s*除$/.test((b.textContent ?? "").trim()))!;
     fireEvent.click(ok);
     await waitFor(() => expect(
       calls.filter((c) => c.url.endsWith("/delete") && c.method === "POST")).toHaveLength(1));
-    await waitFor(() => expect(screen.queryByTestId("notify-sub-del-s1")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("notify-sub-preview-s1")).toBeNull());
+  });
+});
+
+// G3（6.5）：模板预览与测试发送。这两条腿各自拦一种假绿：
+// ① 预览若在前端拼模板，接口挂了也能"预览成功"——所以 mock 只回服务端 markdown，
+//    断言渲染的就是它，且失败走错误条而不是空弹窗；
+// ② 测试发送若前端自造"发送成功"，渠道坏了没人知道（D319 同族）——所以回执逐项
+//    钉 sent/ok 两态，界面文本里永远不许出现无凭据的「发送成功」。
+describe("模板预览与测试发送（G3）", () => {
+  it("预览：主钮点开，正文是服务端渲染的 markdown，且明说载荷是示例", async () => {
+    const calls = mockFetch();
+    render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    fireEvent.click(await screen.findByTestId("notify-sub-preview-s1"));
+    expect((await screen.findByTestId("notify-sub-preview-md")).textContent)
+      .toContain("示例正文（服务端渲染）");
+    expect(screen.getByTestId("notify-sub-preview-sample").textContent).toContain("示例载荷");
+    const req = calls.find((c) => c.url.includes("/template-preview"))!;
+    expect(req.method).toBe("GET");
+    expect(req.url).toContain("project_id=p1");
+    expect(req.url).toContain("object_type=DEFECT");
+    expect(req.url).toContain("event=CREATE");
+  });
+
+  it("预览取不到：如实报错，不弹一个空壳", async () => {
+    mockFetch({ previewDenied: true });
+    render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    fireEvent.click(await screen.findByTestId("notify-sub-preview-s1"));
+    expect((await screen.findByTestId("notify-sub-preview-error")).textContent).toBeTruthy();
+    expect(screen.queryByTestId("notify-sub-preview-md")).toBeNull();
+  });
+
+  it("测试发送：⋯ 里点一次，回执逐渠道如实渲染送达态", async () => {
+    const calls = mockFetch();
+    render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    fireEvent.click(await screen.findByTestId("notify-sub-row-actions-s1-more"));
+    fireEvent.click(await screen.findByTestId("notify-sub-test-s1"));
+    const receipts = await screen.findByTestId("notify-sub-test-receipts");
+    expect(receipts.textContent).toContain("已送达");
+    expect(receipts.textContent).toContain("128 ms");
+    expect(receipts.textContent).toContain("张三");
+    const req = calls.find((c) => c.url.includes("/test-send"))!;
+    expect(req.method).toBe("POST");
+    expect(req.url).toContain("/notify-subscriptions/s1/test-send");
+    // 界面不造无凭据的成功话术：「发送成功」四个字永远不许出现（回执只说送达与否）。
+    expect(document.body.textContent).not.toContain("发送成功");
+  });
+
+  it("渠道失败照实念失败与原因，不粉饰", async () => {
+    mockFetch({ testSend: {
+      results: [{ channel_id: "c1", name: "研发群", type: "DINGTALK", sent: true, ok: false,
+        latency_ms: 900, error: "机器人被移出群", raw: null }],
+      receivers: ["张三"], skipped_not_member: [], skipped_no_email: [],
+    } });
+    render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    fireEvent.click(await screen.findByTestId("notify-sub-row-actions-s1-more"));
+    fireEvent.click(await screen.findByTestId("notify-sub-test-s1"));
+    const receipts = await screen.findByTestId("notify-sub-test-receipts");
+    expect(receipts.textContent).toContain("失败");
+    expect(receipts.textContent).toContain("机器人被移出群");
+    expect(receipts.textContent).not.toContain("已送达");
+  });
+
+  it("没打出去的渠道念「未发送」，与「失败」是两回事", async () => {
+    mockFetch({ testSend: {
+      results: [{ channel_id: "c1", name: "值班邮箱", type: "EMAIL", sent: false, ok: false,
+        latency_ms: 0, error: "接收人均无邮箱地址，未发送", raw: null }],
+      receivers: ["张三"], skipped_not_member: [], skipped_no_email: ["张三"],
+    } });
+    render(<NotifySubscriptionTab projectId="p1" {...ALL} />);
+    fireEvent.click(await screen.findByTestId("notify-sub-row-actions-s1-more"));
+    fireEvent.click(await screen.findByTestId("notify-sub-test-s1"));
+    const receipts = await screen.findByTestId("notify-sub-test-receipts");
+    expect(receipts.textContent).toContain("未发送");
+    expect(receipts.textContent).toContain("接收人均无邮箱地址，未发送");
+    expect(receipts.textContent).toContain("跳过（无邮箱）：张三");
+    expect(receipts.textContent).not.toContain("已送达");
+    expect(receipts.textContent).not.toContain("失败");
   });
 });

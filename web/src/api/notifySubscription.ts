@@ -154,4 +154,33 @@ export const notifySubscriptionApi = {
   remove: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/notify-subscriptions/" + encodeURIComponent(id) + "/delete",
       { project_id: projectId, subscription_id: id }),
+  /** 模板预览：正文由服务端渲染真模板 + 服务端示例载荷（调用方递不进正文内容）。 */
+  preview: (projectId: string, objectType: NotifyObjectType, event: NotifyEvent) =>
+    get<{ markdown: string; sample: boolean }>(
+      "/notify-subscriptions/template-preview?project_id=" + encodeURIComponent(projectId)
+      + "&object_type=" + encodeURIComponent(objectType) + "&event=" + encodeURIComponent(event)),
+  /** 测试发送：按这条订阅的渠道与接收人**真发一次**示例通知，回执逐渠道如实返回。 */
+  testSend: (projectId: string, id: string) =>
+    post<SubscriptionTestSendOut>("/notify-subscriptions/" + encodeURIComponent(id) + "/test-send",
+      { project_id: projectId, subscription_id: id }),
+};
+
+/** 逐渠道回执（镜像后端 ChannelSendResult；sent=false 时 ok/error 不表发送结果）。 */
+export type ChannelSendResult = {
+  channel_id: string;
+  name: string | null;
+  type: string | null;
+  sent: boolean;
+  ok: boolean;
+  latency_ms: number;
+  error: string | null;
+  raw: string | null;
+};
+
+export type SubscriptionTestSendOut = {
+  results: ChannelSendResult[];
+  /** 后端从占位符/成员 id 解出的「通知给」名单（显示名）。 */
+  receivers: string[];
+  skipped_not_member: string[];
+  skipped_no_email: string[];
 };
