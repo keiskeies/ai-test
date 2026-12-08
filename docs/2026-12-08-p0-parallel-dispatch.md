@@ -188,6 +188,39 @@
    已覆盖 MS **免费版可达**的个人设置；第三方账号那一格是 MS 的平台插件集成（Tapd / Azure
    DevOps），本平台无对应第三方，造出来是空壳，同样不做。
 
+### L9 G08 不照计划那三项做——计划把资源池放错了页签，而「失败策略」在 MS 里根本不叫这个名字
+
+计划 §4.1 G08 与 §6.4 写：高级配置 = **资源池 / 超时 / 失败策略**。对着 MS 源码核过，
+这三项里只有一项站得住：
+
+| 计划说的 | MS 实际 | 结论 |
+|---|---|---|
+| 资源池绑定 | 池在**压力配置**页签（`PerformancePressureConfig.vue:7-9` → `test.testResourcePoolId`），**不在高级配置**；且 `EngineFactory.java:41-63` 在 poolId 为空时直接抛 `test_resource_pool_id_is_null`——池是**必填**，类型只有 `NODE`/`K8S`（`ResourcePoolTypeEnum`） | **不做** |
+| 失败策略 | 全模块搜 `failFast/stopOnFailure/errorRate/tolerance/failurePolicy` **零命中**。真正对应的是线程组的「取样器错误后的动作」`onSampleError`（continue/startnextloop/stopthread/stoptest/stoptestnow），在压力配置页签，消费于 `JmeterDocumentParser.java:877-885` | **做**，按真名 |
+| 超时 | 是高级配置里的 `timeout` + `responseTimeout` 两个数（`PerformanceAdvancedConfig.vue:8-30`），整个测试级、写进 JMX 每个 HTTPSampler | 已有 `perf_case.timeout_ms`，**等价物已在位** |
+
+**资源池为什么不补**（与 L8 同一条理由，不是怕工作量）：MS 的"池"是"把 JMX 发到哪台
+Docker/K8s 上跑 JMeter"——`DockerTestEngine.java:66` POST `/jmeter/container/start`，容器
+再回来 `GET /jmeter/download` 拉 zip。本仓压测是**后端进程内 asyncio 协程**
+（`report_services.py:75-81` 的 `PerfReportPoolOut` 已把这条写死成 `state: not_collected`，
+注释原话「画一栏『0 台 / 空闲』才是撒谎」）。没有远程执行器这个进程，`pool_id` 存下来
+**没有任何代码会读它**——那是业主第 2 条禁止的"魔数为演示而存在"，形状与我刚在
+`systemParameters.tsx` 修掉的 `selenium_grid_url` 一模一样。本仓 `ResourcePool.kind` 的词表
+是 `^(api|ui|adb|local)$`（`platform_ops/schemas.py:102`），**没有 `performance` 这一档**，
+也不是加个枚举值就能补的：加完仍然零消费方。
+⇒ 真要远程压测，前置是"压测执行器外置"这套架构本身，届时 `PerfReportPoolOut.state`
+从 `not_collected` 起新枚举、`kind` 加 `performance`、池选择器落**压力配置**页签，
+与本页这条一起改回来。**不在这轮用一个假字段糊过 G08。**
+
+**`onSampleError` 补，且只补这个**：它是真字段（JMX 里就是
+`ThreadGroup.on_sample_error`）、真语义（MS 认五个值）、真能执行（本仓 worker 循环
+`executor_map.py:334-372` 现在对所有异常一律「不中断整场」，`stopthread`/`stoptest` 就是
+一个能落地的分支）。落点：`jmx.py` 解析 + 不支持节点清单 → `jmx_schemas.JmxThreadGroup` →
+`executor_map.PlanPool` → worker 循环；`request` 来源的用例同样在压力配置里给同一栏，
+两种来源同口径。**五值全认**，因为砍到三值就是替用户决定"另外两种不要"，而 MS 有。
+CSV 的 `csvSplit/csvHasHeader/recycle/stopThread` 同理是高级配置里的真字段，
+本仓已有 `PlanDataset.recycle`，其余值另议。
+
 ## 七、波次
 
 - **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
