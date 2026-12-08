@@ -554,9 +554,15 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
           「待我执行 12」而列表 10 条时必须写出「另有 2 条」，不许让列表长度冒充总数。 */}
       <Card size="small" title="我的待办" style={{ marginTop: 16 }} data-testid="wb-todos"
         extra={st && (
-          <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-todos-counts">
-            待我执行 {todos.my_execution_total} · 待我评审 {todos.my_review_total}
-          </Typography.Text>
+          <Space size={10}>
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-todos-counts">
+              待我执行 {todos.my_execution_total} · 待我评审 {todos.my_review_total}
+            </Typography.Text>
+            {/* 7.1（G18）整页入口：卡只列前 10 条，翻页去 /workbench/todo。
+                那个列表页与这里的 total 在后端吃同一份谓词（todo_queries），不是第二把尺子。 */}
+            <Typography.Link className="tp-text-sm" data-testid="wb-todos-all"
+              onClick={() => nav("/workbench/todo")}>看全部</Typography.Link>
+          </Space>
         )}>
         {failed ? (
           <Typography.Text type="secondary">统计未加载</Typography.Text>
@@ -635,10 +641,18 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
           接口/场景/UI/ADB 没有 created_by，不能拿资产总数冒充「我创建的」。 */}
       <Card size="small" title="我的关注与创建" style={{ marginTop: 16 }} data-testid="wb-contribution"
         extra={st && (
-          <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-contribution-counts">
-            我关注 {contrib.followed_total} · 我创建 {contrib.functional_case_created
-              + contrib.defect_created_7d}
-          </Typography.Text>
+          <Space size={10}>
+            <Typography.Text type="secondary" className="tp-text-sm" data-testid="wb-contribution-counts">
+              我关注 {contrib.followed_total} · 我创建 {contrib.functional_case_created
+                + contrib.defect_created_7d}
+            </Typography.Text>
+            {/* 7.1（G18）整页入口：关注明细在 /workbench/focus、创建明细在 /workbench/creation，
+                两页的 total 与这里的分桶数在后端同出一份 Select（follow_queries）。 */}
+            <Typography.Link className="tp-text-sm" data-testid="wb-contrib-focus-all"
+              onClick={() => nav("/workbench/focus")}>我的关注</Typography.Link>
+            <Typography.Link className="tp-text-sm" data-testid="wb-contrib-created-all"
+              onClick={() => nav("/workbench/creation")}>我创建的</Typography.Link>
+          </Space>
         )}>
         {failed ? (
           <Typography.Text type="secondary">统计未加载</Typography.Text>
