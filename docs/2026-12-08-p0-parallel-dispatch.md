@@ -305,6 +305,37 @@ G16 脑图「就地编辑」的真实交互。这两条是"内容完整度"级�
 本轮派出的四张返工卡：perf（L11 发现 1 + 3）、G04 套件页 + 发现 2、G15 同步源管理入口、
 G05 分类面板（发现 4）。发现 2b 不在其中——它依赖 G04 的产出形状，串行在它后面。
 
+### L13 perf 卡断在半路：生产代码 223 行已落、测试与前端为零——按实测切给接手卡
+
+`perf-wiring` 的完成通知回来了，`<result>` 只有一句「Now I'll write the two new test files」。
+那不是收尾语，是它**最后一句工作叙述**：进程在写测试时挂了。按「completed 通知会早到、
+通知是调度事件不是证据」的既有口径，先量盘再决定重派范围，不重做整张卡：
+
+- **生产改动已落工作区**（未提交，6 文件 / +223 −17）：`jmx_schemas.py` 补上
+  `ON_SAMPLE_ERRORS` + `OnSampleError`、`JmxThreadGroup.on_sample_error`；`jmx.py` 解析
+  stringProp；`executor_map.py` 的 `PlanPool` 加 `loops`/`on_sample_error`，`execute_plan`
+  用 `stop_all: asyncio.Event` + `stop_now` flag 分五个检查点实现五语义；`services.py` 的
+  `run_load` 加同形参、create/update/copy/from_scenario 写列、`_case_out` 出参；
+  `schemas.py` 入出参；`models.py` 注释。
+- **我独立复核过的三点**：① 词表与 MS 逐字一致且**没有第六值**；② `except TimeoutError`
+  在本仓 Python 3.12.9 下确实等于 `asyncio.TimeoutError`（实测
+  `asyncio.TimeoutError is TimeoutError` → True，3.10/3.11 上这行会静默漏接，值得记）；
+  ③ `run_load` 的 docstring **明写**「本形态每轮只一条请求，`startnextloop` 与 `continue`
+  行为完全等价」——这正是 L9 要的诚实，不是偷懒，别为了"看着对称"去伪造差异。
+- **没落的两半**：测试（`backend/tests/performance/` 零新增）与前端（`api/performance.ts`
+  与 `performanceCases.tsx` 未改，`perf-form-on-sample-error` 这一栏不存在）。
+⇒ 重派 `perf-tests-ui`：**只补测试 + 前端 + 审前一手**，明令不许重写生产实现，
+除非审出明确错误。要盯的最危险一处是 `stoptestnow` 的"记录闸"——`if stop_now: return`
+在 `records.append` **之前**，注释声称"触发者不会误伤，因为 stop_now 总在自己记录进表后
+才置位"；这句是可证伪断言，必须有用例钉住，否则触发停的那条既成事实会被自己丢掉。
+
+**并发 pytest 的库冲突（本轮新查清，写死在这里免得下次再撞）**：
+`tests/conftest.py:89` 会话开始 `DROP DATABASE IF EXISTS`，默认 schema `testpilot_pytest`
+——**两个 pytest 并发就是互删测试库**。conftest 支持 `TP_TEST_SCHEMA` 环境变量改名，
+所以并行的实现卡各占一个 schema（本轮约定 `testpilot_pytest_perfpolicy` 等）。
+另注意 conftest `:108` 把 `lock_wait_timeout` 设成 30 秒当保险丝：全局默认是
+31536000 秒（一年），没保险丝时 DROP 会**无声等一年**而不是报错。
+
 ## 七、波次
 
 - **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
