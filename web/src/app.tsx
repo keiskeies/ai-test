@@ -25,6 +25,8 @@ import ModelConfigPage from "./pages/modelConfig";
 import OrgsPage from "./pages/orgs";
 import UiElementsPage from "./pages/uiElements";
 import UiCasesPage from "./pages/uiCases";
+// G04：UI 套件（场景层容器）管理页。只引 antd + ui 共用件，静态挂载同 ui-cases。
+import UiSuitesPage from "./pages/uiSuites";
 import UiReportsPage from "./pages/uiReports";
 import AdbDevicesPage from "./pages/adbDevices";
 // D401：执行机 ADB 环境自检（GET /adb-platform/status）。

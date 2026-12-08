@@ -1,0 +1,339 @@
+// UI 测试套件页（G04 任务一①）：套件列表 + 新建/编辑 + 回收站（恢复/彻底删除），
+// 消费 api/uiSuite.ts 的 uiSuiteApi（后端 suite_services.py，0094 表）。
+// 路由/菜单挂在 leader 属地（app.tsx / navMenu.tsx），本页只交根锚点
+// data-testid="page-ui-suites"，挂载补丁写在交付报告里。
+//
+// 三个口径必须说在前面（都是实测出来的，不是设计偏好）：
+// ① 回收站是**附加数组**不是第二视图接口：list(project_id, include_recycled=true) 一次
+//   回 {items, recycled}（后端注释原话），所以「进/出回收站」只是本地换一摞显示 +
+//   重新拉一次拿新鲜 case_count，视图位跟数据走（D180：取数成功那一刻才翻，失败不翻）。
+// ② 回收站**不画「删除人」列**：后端 _suite_out() 传了 updated_by_name，但 UiSuiteOut
+//   没声明该键，Pydantic 直接丢弃（wire 实测无此字段）——画出来就是拿 user id 冒充
+//   人名的假列。修复归后端补字段，前端跟手补列（见交付报告）。
+// ③ 容器回收 ≠ 用例回收：删除/彻底删除套件都只动套件本身，组内用例只被摘掉 suite_id
+//   （purge 回执 detached_cases 就是被摘的条数，删完必须把这条数报给用户，
+//   「用例没事」不能只靠用户自己猜）。
+// 「用例数」列读 case_count = 组内**未回收**用例数（与 GET /ui-cases?suite_id= 同口径，
+// 后端注释原话）——列名与脚注都说实话，不承诺「全部」。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Alert, Button, Input, InputNumber, Space, Tooltip, Typography, message,
+} from "antd";
+import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import EmptyState from "../ui/EmptyState";
+import RowActions from "../ui/RowActions";
+import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import AdminTable from "../ui/AdminTable";
+import ListPanel from "../ui/ListPanel";
+import { FilterBar } from "../ui/Toolbar";
+import ModalShell from "../ui/ModalShell";
+import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import { ApiErr } from "../api/client";
+import { uiSuiteApi, type UiSuiteRow } from "../api/uiSuite";
+import { fmtTime } from "../shared/timefmt";
+
+type Row = UiSuiteRow;
+
+/** 新建 / 编辑弹窗的两种打开态共用一个 state：new 无初值，edit 带整行。 */
+type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
+
+function SuitesWorkbench() {
+  const { project, user } = useAuth();
+  const pid = project!.id;
+  const perms = patternsForProject(project, user?.is_system_admin);
+  const canCreate = can(perms, "ui:suite:create");
+  const canUpdate = can(perms, "ui:suite:update");
+  const canDelete = can(perms, "ui:suite:delete");
+
+  const [items, setItems] = useState<Row[]>([]);
+  const [recycled, setRecycled] = useState<Row[]>([]);
+  const [loading, setLoading] = useState(false);
+  // 失败文案要能复述后端原话（不吞成一句「加载失败」）；非 null 即「这次没取到」。
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [inRecycled, setInRecycled] = useState(false);
+  // D180：视图模板读 shownRecycled——只在取数成功那一刻跟行一起翻，失败不翻。
+  const [shownRecycled, setShownRecycled] = useState(false);
+  const inRecycledRef = useRef(false);
+  // 套件是本地小表（一次全量、无服务端分页），关键词就地过滤即可；
+  // 「共 N 个」报的是**当前这一摞**的全量，筛后行不配报「共」。
+  const [kw, setKw] = useState("");
+
+  const load = useCallback(async (): Promise<void> => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      // include_recycled 恒取 true：回收站与正常列表一次拿齐（见文件头口径①）
+      const r = await uiSuiteApi.list(pid, true);
+      setItems(r.items ?? []);
+      setRecycled(r.recycled ?? []);
+      setShownRecycled(inRecycledRef.current);
+    } catch (e) {
+      setItems([]); setRecycled([]);
+      setLoadError(e instanceof ApiErr ? e.message : "套件列表没取到（网络或后端故障）");
+    } finally { setLoading(false); }
+  }, [pid]);
+  useEffect(() => { void load(); }, [load]);
+
+  function toggleRecycled(v: boolean): void {
+    inRecycledRef.current = v;
+    setInRecycled(v);
+    // 重新拉一次：视图位仍等取数成功才跟 shownRecycled 翻（失败停在原视图 + 报错）
+    void load();
+  }
+
+  const isFiltered = kw.trim() !== "";
+  const rows = useMemo(() => {
+    const src = shownRecycled ? recycled : items;
+    const q = kw.trim().toLowerCase();
+    if (!q) return src;
+    return src.filter((r) => r.name.toLowerCase().includes(q)
+      || (r.description ?? "").toLowerCase().includes(q));
+  }, [shownRecycled, items, recycled, kw]);
+
+  // —— 新建 / 编辑（一个弹窗两种用途；PATCH 只带改过的字段）——
+  const [form, setForm] = useState<FormOpen>(null);
+  const [fName, setFName] = useState("");
+  const [fDesc, setFDesc] = useState("");
+  const [fSort, setFSort] = useState(0);
+  const [busy, setBusy] = useState(false);
+  function openNew(): void {
+    setFName(""); setFDesc(""); setFSort(0); setForm({ mode: "new" });
+  }
+  function openEdit(r: Row): void {
+    setFName(r.name); setFDesc(r.description ?? ""); setFSort(r.sort); setForm({ mode: "edit", row: r });
+  }
+
+  async function submitForm(): Promise<void> {
+    if (!form) return;
+    const v = fName.trim();
+    if (!v) { message.warning("套件名必填"); return; }
+    setBusy(true);
+    try {
+      if (form.mode === "new") {
+        await uiSuiteApi.create({
+          project_id: pid, name: v,
+          description: fDesc.trim() === "" ? null : fDesc.trim(), sort: fSort,
+        });
+        message.success("套件已创建");
+      } else {
+        const r = form.row;
+        // PATCH 缺省 = 不改：只带真改过的键。描述清空必须走 description_set=true
+        // （UiSuiteUpdateBody 的声明位语义，同 steps_set 手法）。
+        const body: Parameters<typeof uiSuiteApi.update>[1] = { project_id: pid };
+        if (v !== r.name) body.name = v;
+        const desc = fDesc.trim() === "" ? null : fDesc.trim();
+        if (desc !== (r.description ?? null)) {
+          body.description = desc;
+          body.description_set = true;
+        }
+        if (fSort !== r.sort) body.sort = fSort;
+        // 一个字段都没改就不发这个 PATCH：空 body 的请求「收了、什么都没做」，
+        // 成功后还会刷一遍列表——看着像保存过，其实是无事发生。
+        if (Object.keys(body).length === 1) { setForm(null); return; }
+        await uiSuiteApi.update(r.id, body);
+        message.success("套件已保存");
+      }
+      setForm(null);
+      await load();
+    } catch { /* 409 重名（含回收站墓碑）：client 已 toast，弹窗留着改名重试 */ }
+    finally { setBusy(false); }
+  }
+
+  // —— 回收：容器专属，组内用例一条都不动（见文件头口径③）——
+  async function removeOne(r: Row): Promise<void> {
+    try {
+      await uiSuiteApi.remove(pid, r.id);
+      message.success(r.case_count > 0
+        ? `套件已放入回收站，组内 ${r.case_count} 条用例没动（仍各自保留）`
+        : "套件已放入回收站");
+      await load();
+    } catch { /* toast */ }
+  }
+
+  async function restoreOne(r: Row): Promise<void> {
+    try {
+      await uiSuiteApi.restore(pid, r.id);
+      message.success("已恢复");
+      await load();
+    } catch { /* 同名被占 409：不静默改名，toast 说人话 */ }
+  }
+
+  // —— 彻底删除：逐字输名（同元素库口径）；回执 detached_cases 必须报出来 ——
+  const [purge, setPurge] = useState<Row | null>(null);
+  const [purgeName, setPurgeName] = useState("");
+  const [purging, setPurging] = useState(false);
+
+  async function submitPurge(): Promise<void> {
+    if (!purge) return;
+    setPurging(true);
+    try {
+      const out = await uiSuiteApi.purge(pid, purge.id, purgeName);
+      message.success(out.detached_cases > 0
+        ? `已彻底删除，${out.detached_cases} 条用例回到未编组（用例本身没删）`
+        : "已彻底删除，套件名可以重新使用");
+      setPurge(null); setPurgeName("");
+      await load();
+    } catch { /* name_mismatch 等保持弹窗打开，改名重试或取消 */ }
+    finally { setPurging(false); }
+  }
+
+  return (
+    <>
+      <ListPanel toolbar={(
+        <FilterBar
+          actions={(<>
+            <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-suite-reload"
+              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            {/* 回收站是这一页唯一的视图轴（附加数组同一次取数，见文件头口径①）。 */}
+            <Button data-testid="ui-suite-recycled" type={inRecycled ? "primary" : "default"}
+              onClick={() => toggleRecycled(!inRecycled)}>
+              {inRecycled ? "退出回收站" : "♻ 回收站"}
+            </Button>
+            {canCreate && !inRecycled && (
+              <Button type="primary" icon={<PlusOutlined />} data-testid="ui-suite-new"
+                onClick={openNew}>新建套件</Button>
+            )}
+          </>)}>
+          <Input.Search data-testid="ui-suite-search" allowClear style={{ width: 220 }}
+            placeholder="搜套件名/描述" value={kw} onChange={(e) => setKw(e.target.value)} />
+        </FilterBar>
+      )}>
+        {/* 刻意不给 ×：空态与脚注都读 loadError，关掉这条会把「套件没取到」
+            擦成「还没有套件」——能消证的错误提示比没有更会骗人（uiCases 同口径）。 */}
+        {loadError && (
+          <Alert type="error" showIcon style={{ margin: "0 12px 8px" }} data-testid="ui-suite-load-error"
+            message="套件列表加载失败" description={loadError} />
+        )}
+        <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          locale={{ emptyText: loadError ? (
+            <EmptyState variant="error" title="套件列表没取到，以上方的加载失败提示为准"
+              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+          ) : (
+            // D417：变体与把手读同一条 isFiltered；回收站不是筛选（uiCases 裁定 B 同口径），
+            // 空回收站不塞 CTA；无新建权限那句直说，不指路右上角。
+            <EmptyState
+              variant={shownRecycled ? "first" : isFiltered ? "filtered" : "first"}
+              title={shownRecycled ? "回收站是空的"
+                : isFiltered ? "当前筛选下没有套件"
+                : canCreate ? "还没有套件" : "还没有套件（你没有新建权限）"}
+              desc={shownRecycled
+                ? "套件放入回收站后，组内用例仍各自保留；这里可恢复或彻底删除。" : undefined}
+              primary={shownRecycled ? undefined : isFiltered ? (
+                <Button size="small" data-testid="ui-suite-empty-clear" onClick={() => setKw("")}>清除筛选</Button>
+              ) : canCreate ? (
+                <Button type="primary" icon={<PlusOutlined />} data-testid="ui-suite-new-empty"
+                  onClick={openNew}>新建套件</Button>
+              ) : undefined} />
+          ) }}
+          columns={[
+            { title: "名称", key: "name", dataIndex: "name", width: 220, render: (v: string) => (
+              <span data-testid="ui-suite-row-name">{v}</span>) },
+            { title: "描述", key: "desc", dataIndex: "description", ellipsis: true,
+              render: (v: string | null) => (v
+                ? <Typography.Text type="secondary" className="tp-text-sm">{v}</Typography.Text>
+                : <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>) },
+            { title: "用例数", key: "case_count", dataIndex: "case_count", width: 96, render: (v: number) => (
+              // 口径：组内**未回收**用例数（后端 _suite_out 与 GET /ui-cases?suite_id= 同口径）
+              <span data-testid="ui-suite-case-count">{v}</span>) },
+            { title: "排序", key: "sort", dataIndex: "sort", width: 72 },
+            { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r) => (
+              <Typography.Text type="secondary" className="tp-text-sm">
+                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+              </Typography.Text>) },
+            // 行操作（规范 §3.1）：1 主 + ⋯、危险置底；行身份按 r.status 逐行判（D180），
+            // 恢复/彻底删除绝不落到正常行，正常行也不给回收入口；无权限位不渲染（隐藏不是禁用）。
+            // 回收站不画删除人列：UiSuiteOut 在 wire 上根本没有 updated_by_name（文件头口径②）。
+            { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
+              r.status === "recycled"
+                ? (canUpdate || canDelete ? (
+                  <RowActions testId="ui-suite-row-actions"
+                    primary={canUpdate ? { label: "恢复", testId: "ui-suite-restore",
+                      onClick: () => void restoreOne(r) } : undefined}
+                    items={canDelete ? [{ key: "purge", label: "彻底删除", danger: true,
+                      separatorBefore: canUpdate, testId: "ui-suite-purge",
+                      onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
+                ) : null)
+                : (canUpdate || canDelete ? (
+                  <RowActions testId="ui-suite-row-actions"
+                    primary={canUpdate ? { label: "编辑", testId: "ui-suite-edit",
+                      onClick: () => openEdit(r) } : undefined}
+                    items={canDelete ? [{ key: "del", label: "放入回收站", danger: true,
+                      separatorBefore: canUpdate, testId: "ui-suite-delete",
+                      onClick: () => void removeOne(r) }] : []} />
+                ) : null)
+            ) },
+          ]}
+        />
+        <div className="tp-panel-foot">
+          <Typography.Text type="secondary" className="tp-text-sm">
+            {loadError ? "计数不作数（列表没取到）"
+              : shownRecycled ? `回收站共 ${recycled.length} 个`
+              : isFiltered ? `筛出 ${rows.length} 个（未回收共 ${items.length} 个）`
+              : `未回收共 ${items.length} 个`}
+            {" · 用例数只数组内未回收用例；删除套件不动用例"}
+          </Typography.Text>
+        </div>
+      </ListPanel>
+
+      {/* 新建 / 编辑套件共用一扇窗：字段一样，只是初值与提交的请求不同。
+          同名撞 409（含回收站墓碑）由 client toast 说人话，弹窗留在原地改名重试。 */}
+      <ModalShell centered open={form !== null} size="sm"
+        title={form?.mode === "edit" ? "编辑套件" : "新建套件"}
+        data-testid="ui-suite-form-modal"
+        okText="保存" cancelText="取消" confirmLoading={busy}
+        okButtonProps={{ "data-testid": "ui-suite-form-ok" }}
+        onOk={() => void submitForm()} onCancel={() => setForm(null)}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Input data-testid="ui-suite-form-name" maxLength={200} value={fName} autoFocus
+            placeholder="套件名，如「登录冒烟」（项目内唯一）" onChange={(e) => setFName(e.target.value)} />
+          <Input.TextArea data-testid="ui-suite-form-desc" maxLength={500} rows={2} value={fDesc}
+            placeholder="描述（可选；清空保存会写真话的空，不是留着不改）"
+            onChange={(e) => setFDesc(e.target.value)} />
+          <Space size={6}>
+            <Typography.Text type="secondary" className="tp-text-sm">排序</Typography.Text>
+            <InputNumber data-testid="ui-suite-form-sort" min={0} value={fSort}
+              onChange={(v) => setFSort(typeof v === "number" ? v : 0)} />
+            <Typography.Text type="secondary" className="tp-text-sm">数字小的排前面</Typography.Text>
+          </Space>
+        </Space>
+      </ModalShell>
+
+      {/* 彻底删除（回收站出口）：逐字输名二确（同元素库 R53 口径）。
+          后果文案说的是实测语义：用例不陪葬，只被摘掉 suite_id 回到未编组。 */}
+      <ModalShell centered open={purge !== null} size="sm" title="彻底删除套件"
+        data-testid="ui-suite-purge-modal"
+        okText="彻底删除" cancelText="取消" confirmLoading={purging}
+        okButtonProps={{ danger: true, disabled: purgeName !== (purge?.name ?? "\u0000"),
+          "data-testid": "ui-suite-purge-ok" }}
+        onOk={() => void submitPurge()} onCancel={() => { setPurge(null); setPurgeName(""); }}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <Typography.Paragraph>
+            彻底删除「{purge?.name}」后不可恢复，套件名会空出来。
+            {(purge?.case_count ?? 0) > 0
+              ? `组内 ${purge?.case_count} 条用例不会被删除，只会回到未编组。`
+              : "组内没有用例。"}
+          </Typography.Paragraph>
+          <Input data-testid="ui-suite-purge-name" value={purgeName} autoFocus
+            placeholder={"逐字输入套件名：" + (purge?.name ?? "")}
+            onChange={(e) => setPurgeName(e.target.value)}
+            onPressEnter={() => { if (purgeName === (purge?.name ?? "\u0000")) void submitPurge(); }} />
+        </Space>
+      </ModalShell>
+    </>
+  );
+}
+
+export default function UiSuitesPage() {
+  const { project } = useAuth();
+  return (
+    <div data-testid="page-ui-suites" className="tp-fill-stack">
+      <PageHead title="UI 测试套件"
+        desc="把相关 UI 用例编成一组：套件只是容器，回收/彻底删除都不动用例本身。" />
+      <ProjectGate>
+        {project ? <SuitesWorkbench /> : null}
+      </ProjectGate>
+    </div>
+  );
+}
+

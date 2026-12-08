@@ -64,6 +64,9 @@ export const MENU: Group[] = [
     icon: <DesktopOutlined />,
     children: [
       { key: "ui-elements", label: "元素库", testid: "nav-ui-elements", to: "/ui/elements", icon: <LayersOutlined /> },
+      // G04：套件是「用例的容器」，排在 UI 用例前面（先看组、再看组里的用例）。
+      // 图标用 BoxesOutlined（成组装物），不与元素库的 LayersOutlined 撞语义。
+      { key: "ui-suites", label: "UI 套件", testid: "nav-ui-suites", to: "/ui/suites", icon: <BoxesOutlined /> },
       { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", to: "/ui/cases", icon: <OrderedListOutlined /> },
       // G06：UI 执行的结论面（报告中心混排所有对象类型，这一页只讲 UI）。
       { key: "ui-reports", label: "UI 报告", testid: "nav-ui-reports", to: "/ui/reports", icon: <FileTextOutlined /> },
@@ -245,6 +248,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   scene: "api.test",
   mock: "mock.enable",
   "ui-elements": "ui.test",
+  // G04：套件是 UI 用例的容器，与用例同生共死——关掉 UI 测试还留着套件入口就是假入口。
+  "ui-suites": "ui.test",
   "ui-cases": "ui.test",
   // G06：UI 报告同属 ui.test 那个模块（关掉 UI 测试后还留着报告入口 = 假入口，
   // 点进去是一页恒为空的列表）。
