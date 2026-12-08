@@ -221,6 +221,63 @@ Docker/K8s 上跑 JMeter"——`DockerTestEngine.java:66` POST `/jmeter/containe
 CSV 的 `csvSplit/csvHasHeader/recycle/stopThread` 同理是高级配置里的真字段，
 本仓已有 `PlanDataset.recycle`，其余值另议。
 
+### L10 P0 逐条审计（G01–G17）落定：已交付 11 条、部分 6 条，另揪出 4 处装饰字段
+
+只读核查全仓两端（前端消费方 + 后端登记/执行路径逐条 grep），结论如下。
+「已交付」= 两端都接线且有测试锚；「部分」= 有一端缺 UI 消费方或有常量无消费者。
+
+| Gap | 裁定 | 依据（文件:行） | 缺什么 |
+|---|---|---|---|
+| G01 组织/配额 | 已交付 | `main.py:71-72` 登记；`quota_gate` 四处真拦（`api_test/services.py:206`、`import_services.py:220`、`performance/services.py:353`、`platform_ops/services.py:286`）；`app.tsx:273` + `navMenu.tsx:138` | 隔离口径是自定的方案 B（不做行级隔离，`WorkspaceTab.tsx:3` 自注），不是 MS 口径 |
+| G02 计划五类型页签 | 已交付 | `planDetail/caseTabs.tsx:38-44` → `planDetail.tsx:64,291`；`testplan/services.py:1429` | 无 |
+| G03 报告总结 | 已交付 | 前端 `api/plan.ts` + `planDetail/summaryTab.tsx` 两块共用件落提交 `40e1f58`；后端 `testplan/services.py:2843` 写 / `:2625` 读 | 无 |
+| G04 UI 套件 | 部分 | 后端 CRUD 已登记（`main.py:99`，`suite_services.py:124-190`） | 前端零消费方（`uiSuite.ts` 在飞）；套件页/场景视图未挂载 |
+| G05 命令分类面板 | 部分 | 阻塞命令补到底（`ui_test/commands.py:42`、`ui/commands.ts:44`）；if/loop/switch_frame/dialog_* 引擎实现（`execution/ui_core.py:8,69`） | 7 分类表（`commands.py:102`、`commands.ts:70`）**零组件消费**，插入菜单仍平铺（`shared/StepListEditor.tsx:91,124`） |
+| G06 UI 报告 | 已交付 | `main.py:103`；`report_services.py:107,169` → `api/uiReport.ts:104,108` → `uiReports.tsx:23` → `app.tsx:226` | 详情是抽屉非独立页，逐项完整度未核 |
+| G07 JMX 导入 | 已交付 | preview/commit `performance/services.py:852,913`；线程组/CSV 执行时真读（`executor_map.py:180,231`）；四来源页签 `performanceCases.tsx:32,470` | 线程组 `loops` 解析了（`jmx.py:227,506`）但执行丢弃（见下发现 3） |
+| G08 压测高级配置 | 部分 | 资源池按 L9 裁定不做并诚实标 `not_collected`（`report_services.py:74-79`） | `on_sample_error` 只补了列、零消费（见下发现 1） |
+| G09 报表构建器 | 已交付 | `main.py:191`，routes `:113-462` 含 export/history；`ReportDrawer`/`HistoryTab` 挂 `analysis.tsx:35,432`；导出有前端调用 `api/analysis.ts:349` | 无 |
+| G10 项目归档/回收站 | 已交付 | `main.py:65`；`projects.tsx:140-168` 真调；项目首页 `app.tsx:278` | 无 |
+| G11 系统设置四页 | 部分 | 工作空间/用户组/系统仪表盘/系统参数四路由在位（`app.tsx:273,274,269,217`） | 系统参数仍单页（拆 P1 的 G24）；插件页无上传/安装（拆 G27） |
+| G12 页签壳 | 已交付 | `shell.tsx:313` 挂 ShellTabs，可关闭（`ShellTabs.tsx:112`） | 口径是导航历史可视化，非 MS 全语义 |
+| G13 跟踪八块卡 | 已交付 | `track.tsx:241,261,286,322,372`；`main.py:199`，`track/services.py:353-619` | 无 |
+| G14 API 首页/视图/MOCK | 已交付 | `main.py:50-51`；`apiHome.tsx:63`、`app.tsx:141,143`；MOCK 页签 `api.tsx:1831,1955` | 无 |
+| G15 六源导入 + Swagger 同步 | 部分 | 六源矩阵两端齐（`ImportWizard.tsx:15,217-220` 挂 `api.tsx:45,1709`；`import_services.py:21-41` 分派）；同步后端齐（`sync_services.py:79-159`） | **前端无「新建同步源」入口**：全 `web/src` 中 `api-sync-sources` 仅 `schedules.tsx:811` 一处 GET |
+| G16 用例脑图工作视图 | 部分 | `functionalCases.tsx:30` → `functional/MindWorkbench.tsx`，`main.py:149`；关联缺陷/依赖/变更历史三卡 `functionalCaseDetail.tsx:50,163,281` | 用例版本历史零实现（grep 零命中；`:646` 只是项目版本绑定列） |
+| G17 个人设置 | 已交付（L8 裁定关闭） | `me.tsx:110,159,189,207` 四页签在位 | 无 |
+
+### L11 审计揪出的四处装饰字段——D10 口径逐个处理
+
+审计列了五项，其中一项经复核是误报（见发现 5）。处理口径按"有没有真消费方"分,
+不按"看起来危不危险"分：
+
+1. **`perf_case.on_sample_error`（我上一枚 `6c17f72` 留下的半成品）——最严重**：全仓除
+   模型定义外零读零写，API 写不了它；且 `models.py:74` 注释声称「五值词表见
+   `jmx_schemas.ON_SAMPLE_ERRORS`」，**该常量根本不存在**（全仓 grep 仅注释自身一处命中）
+   ——列假 + 注释也假。五值词表我已回 MS 源码逐字核过：
+   `PerformancePressureConfig.vue:403-411` 的下拉就是 `continue` / `startnextloop` /
+   `stopthread` / `stoptest` / `stoptestnow`，解析侧 `JmeterDocumentParser.java:877-885`
+   默认 `continue`。L9 说的那条链一个字节都没接。**⇒ 本轮我自己接完，不再派出去。**
+2. **`ui_case.browser` / `ui_case.performance_mode`（`ui_test/models.py:121,124`）**：schema
+   可写（`schemas.py:321-322`）、出参可读回（`case_services.py:171-172`），但两条执行路径
+   都只吃 `settings.ui_browser_channel`、从不读 `performance_mode`
+   （`debug_services.py:385`、`scenario/engine/handlers.py:1000`）；前端两词零命中，连编辑
+   入口都没有。D10 同款——**填了不生效的字段比没有这个字段更坏**（`27be15e` 刚为
+   `selenium_grid_url` 犯过的同一个病）。
+3. **JMX 线程组 `loops`**：解析进快照（`jmx.py:227,240,506`）但 `PlanPool` 无此字段
+   （`executor_map.py:119-124`），`_build_run_plan` 只取 threads/ramp/duration
+   （`:231-235`）——循环次数在执行时静默丢失。用户导入一个"循环 3 次"的线程组，实际
+   跑的是按时长跑，这是**错**而不只是"没接"。
+4. **`COMMAND_CATEGORIES`（`ui_test/commands.py:102`、`web/src/ui/commands.ts:70`）**：
+   除自身与测试外零消费者，G05 的"7 类面板"目前只是一张数据表。
+5. **误报复核（避免误伤）**：审计把 `QuotaTab.enabled_modules` 列为可疑，但它真拦
+   （`quota_services.py:206-217` 拦 `module_disabled`，四处调用带 `module` 参数）——**不是**
+   装饰字段。`UiCase.suite_id` 后端有真 join（`case_services.py:190-200`），只是前端未接，
+   归 G04 而不是归装饰字段。
+
+处理归属：发现 1 leader 本轮自接；发现 2 归 UI 用例返工卡；发现 3 归 G07 返工卡；
+发现 4 归 G05 返工卡（面板真做出来，不是把常量删掉——常量是对的，缺的是消费方）。
+
 ## 七、波次
 
 - **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
