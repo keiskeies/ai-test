@@ -12,7 +12,7 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Modal, Select, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
@@ -36,6 +36,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
 import { uiApi, type UiCaseListRow } from "../api/ui";
+import { uiSuiteApi, type UiSuiteRow } from "../api/uiSuite";
 import { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
@@ -47,13 +48,14 @@ import ModalShell from "../ui/ModalShell";
 
 type Row = UiCaseListRow;
 
-/** 取数轴：回站视图 / 高级条件 / 未分类 / 模块 / 页码。memo 化后交给 useServerList。 */
+/** 取数轴：回站视图 / 高级条件 / 未分类 / 模块 / 套件 / 页码。memo 化后交给 useServerList。 */
 type UiCasesQuery = {
   pid: string;
   inRecycled: boolean;
   filter: FilterDoc;
   unfiled: boolean;
   moduleId: string | null;
+  suiteId: string | null;
   current: number;
   pageSize: number;
 };
@@ -77,9 +79,21 @@ const UI_CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "priority", label: "优先级" },
   { key: "enabled", label: "启用" },
   { key: "last", label: "最近结果" },
+  // G04 编排：套件维度列。正常视图首屏 = 勾选(64) + 名称 + 优先级(80) + 启用(78)
+  // + 最近结果(110) + 所属套件(130) + 操作(96) = 7 列，仍守 2026-12-03 §7 的 ≤8；
+  // 「负责人/更新时间」维持 defaultHidden，不换进换出。
+  { key: "suite", label: "所属套件" },
   { key: "owner", label: "负责人", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
 ];
+
+/** G04：套件名的降级口径（照 apiSyncSources.tsx 的 moduleLabel 先例）——
+ *  未编组说「未编组」；有 id 但名字没回（后端 _name_backfill 只回填存量行的 suite_name，
+ *  单测/裁剪响应可能缺键）就截断 id 加省略号，**永不现编一个名字**。 */
+function suiteLabel(id: string | null | undefined, name: string | null | undefined): string {
+  if (!id) return "未编组";
+  return name ?? id.slice(0, 8) + "…";
+}
 
 function CasesList() {
   const { project, user } = useAuth();
@@ -119,6 +133,16 @@ function CasesList() {
   // 「未分类」是视图入口不是模块节点（后端 unfiled_only 真布尔）。与 moduleId 互斥：
   // 两个同时在场就是两把筛子，后端 elif 只会认一个，界面上却两个都亮着。
   const [unfiled, setUnfiled] = useState(false);
+  // G04：套件筛选轴。null = 不按套件筛。后端 /ui-cases 的 suite_id 是**等值**过滤
+  // （case_services.py:300-302 只有 `== payload.suite_id` 一个分支），库里没有
+  // 「suite_id IS NULL」谓词（对照 unfiled_only → module_id.is_(None) 的存在）——
+  // 所以筛选下拉只列具名套件，不摆「未编组」假选项：拿哨兵值冒充会被后端当字面 id
+  // 查不到任何行，筛选条亮着、结果却是空表 = 界面说谎。后端补 suite_unfiled 谓词前，
+  // 「未编组」这一档诚实的到达方式是清空本筛选（全量里眼看）或详情面板。
+  // 名字来源两跳：列表行自带后端回填的 suite_name（主路径），uiSuiteApi.list 兜底
+  // 补选项与名字（silent——拉挂了列仍按行内字段说话，降级口径见 suiteLabel）。
+  const [suiteId, setSuiteId] = useState<string | null>(null);
+  const [suites, setSuites] = useState<UiSuiteRow[]>([]);
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
@@ -131,10 +155,10 @@ function CasesList() {
   useEffect(() => {
     if (selAllRef.current) return; // 全选模式是显式例外：翻页不清
     setSelected([]);
-  }, [inRecycled, current, pageSize, moduleId, unfiled]);
+  }, [inRecycled, current, pageSize, moduleId, unfiled, suiteId]);
   /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, inRecycled,
-    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled]);
+    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled, suiteId]);
   useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
@@ -142,24 +166,25 @@ function CasesList() {
       setSelected([]);
     }
   }, [filterSig]);
-  // 筛选三轴（模块/未分类/回收站）只有这一个写入口，「回第 1 页」钉在入口处——停在第 3 页
+  // 筛选四轴（模块/未分类/套件/回收站）只有这一个写入口，「回第 1 页」钉在入口处——停在第 3 页
   // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③的 hazard；
   // 各 setState 各写各的时漏接一个 setCurrent(1) 没人拦得住，元素页同款先例）。
   const patchFilters = useCallback((p: {
-    moduleId?: string | null; unfiled?: boolean; inRecycled?: boolean;
+    moduleId?: string | null; unfiled?: boolean; inRecycled?: boolean; suiteId?: string | null;
   }): void => {
     if ("moduleId" in p) setModuleId(p.moduleId!);
     if ("unfiled" in p) setUnfiled(p.unfiled!);
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
+    if ("suiteId" in p) setSuiteId(p.suiteId!);
     setCurrent(1);
   }, []);
   const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
 
   // D427：空态口径的唯一谓词（裁定 A，与 runs.tsx / api.tsx 同形）——读**已提交**的筛选值。
-  // 三轴与 buildListQuery 逐条对齐：条件组（含快捷搜索的 filter.keyword）、模块、未分类；
-  // 回收站是视图轴不是筛选（裁定 B），不进谓词。模块/未分类只对正常视图取数生效，口径同
-  // buildListQuery:170-173 的注释——回收站列表根本不读这两轴，说「当前筛选下没有」就是说谎。
-  const isFiltered = !isFilterEmpty(advFilter) || (!inRecycled && (unfiled || moduleId !== null));
+  // 四轴与 buildListQuery 逐条对齐：条件组（含快捷搜索的 filter.keyword）、模块、未分类、套件；
+  // 回收站是视图轴不是筛选（裁定 B），不进谓词。模块/未分类/套件只对正常视图取数生效，口径同
+  // buildListQuery 的注释——回收站列表根本不读这几轴，说「当前筛选下没有」就是说谎。
+  const isFiltered = !isFilterEmpty(advFilter) || (!inRecycled && (unfiled || moduleId !== null || suiteId !== null));
   // D427：新建入口只留一个函数身份——工具栏钮与空态 CTA 共用同一个处理器、同一权限门，
   // 免得两处各抄一遍 nav 拼串，日后左树口径变了空态那枚指错模块。
   const openNewCase = (): void => {
@@ -168,8 +193,8 @@ function CasesList() {
 
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步5a 逐字一致。
   const query = useMemo<UiCasesQuery>(() => ({
-    pid, inRecycled, filter: advFilter, unfiled, moduleId, current, pageSize,
-  }), [pid, inRecycled, advFilter, unfiled, moduleId, current, pageSize]);
+    pid, inRecycled, filter: advFilter, unfiled, moduleId, suiteId, current, pageSize,
+  }), [pid, inRecycled, advFilter, unfiled, moduleId, suiteId, current, pageSize]);
 
   /** D396：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
    *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
@@ -181,6 +206,10 @@ function CasesList() {
     // 未分类与 module_id 互斥，后端 elif 只认第一个，请求里也只发一个。
     ...(!axes.inRecycled && axes.unfiled ? { unfiled_only: true } : {}),
     ...(!axes.inRecycled && !axes.unfiled && axes.moduleId ? { module_id: axes.moduleId } : {}),
+    // 套件轴同样只对正常视图发（与上面三轴同一个守卫形状）：回收站列表不读它，
+    // 若在回收站视图还带着 suite_id，「回收站是空的」就会对着一张被筛过的脸说谎。
+    // qs() 会丢 null/undefined——未选时这个键根本不出现在请求里，不是 `suite_id=`。
+    ...(!axes.inRecycled && axes.suiteId ? { suite_id: axes.suiteId } : {}),
   }), []);
 
   const fetchPage = useCallback(async (q: UiCasesQuery) => {
@@ -272,6 +301,31 @@ function CasesList() {
       } catch { setMembers(MEMBERS_FAILED); }
     })();
   }, [pid]);
+
+  // G04：套件候选（筛选下拉 + 批量编组落点 + 名字兜底表）。include_recycled=true 一次拿
+  // 两摞（uiSuites.tsx 同口径），但本页只把 normal 那摞当合法落点与选项——回收站里的
+  // 套件不是筛选目标（回收的容器默认不列，编到它名下是给用例找看不见的路）。
+  // silent 拉取：uiSuiteApi.list 挂了也不许把列表页拖成错误态（列的口径由行内
+  // suite_name 独立撑着），只是下拉里没得选——与成员表失败走 ownerLabel 降级同哲学。
+  // 权限面：端点挂 ui:suite:read（suite_services.py:99）；ui:case:read 是本页门槛，
+  // 自定义角色可以只带 case 不带 suite 位，403 也走这条静默降级，不许弹错吓读者。
+  useEffect(() => {
+    let dead = false;
+    void (async () => {
+      try {
+        const r = await uiSuiteApi.list(pid, true);
+        if (!dead) setSuites(r.items ?? []);
+      } catch { if (!dead) setSuites([]); }
+    })();
+    return () => { dead = true; };
+  }, [pid]);
+  const suiteOptions = useMemo(() => suites.map((s) => ({ value: s.id, label: s.name })), [suites]);
+  /** 行内没带 suite_name 时的名字兜底：只认列表给过的真名，查不到交给 suiteLabel 截 id。 */
+  const suiteNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const s of suites) m.set(s.id, s.name);
+    return m;
+  }, [suites]);
 
   // —— 回收站三件套（端点语义见 case_services.py；uiApi 未收录，走 client.post，
   //    请求体逐字对齐 ui_case_delete/restore/purge_body = {project_id[, confirm_name][, force]}） ——
@@ -410,6 +464,62 @@ function CasesList() {
     finally { setMoving(false); }
   }
 
+  // G04：套件维度的批量编组（POST /ui-cases/batch-suite，case_services.py:864-903）。
+  // 与 batch-move 逐字同纪律：全有或全无（任一 id 不存在/已回收 → 404 整批不动），
+  // 回执 {moved} 是真实移动条数——提示读 moved，不拿 selected.length 冒充结论。
+  // 上限：后端 UiCaseBatchSuiteIn.case_ids 是 max_length=500（schemas.py），与
+  // shared/selectAll.ts 的 MAX_SELECT_ALL 同一把尺；UI 路径其实到不了 >500
+  // （fetchAllIds 自己就在 500 截断并 toast），这里仍按后端合同先行拦下——
+  // 拿 422 当校验器是白跑一趟网络。
+  const [suiteModal, setSuiteModal] = useState(false);
+  const [suiteTarget, setSuiteTarget] = useState<string | undefined>(undefined);
+  const [suiteBusy, setSuiteBusy] = useState(false);
+  const overSuiteCap = (): boolean => {
+    if (selected.length <= MAX_SELECT_ALL) return false;
+    message.warning("一次最多操作 " + MAX_SELECT_ALL + " 条（后端批量编组上限），请先用筛选缩小范围");
+    return true;
+  };
+  /** moved 回执口径的统一句子：移入点名套件、移出说「回到未编组」（用例本身没删，
+   *  与 uiSuites.tsx 的拆除/删除回执句同一口径）。 */
+  function suiteReceipt(moved: number, targetName: string | null): void {
+    message.success(targetName === null
+      ? "已移出套件，" + moved + " 条用例回到未编组（用例本身没删）"
+      : "已移入「" + targetName + "」，共 " + moved + " 条用例");
+  }
+  async function submitBatchSuite(): Promise<void> {
+    if (!suiteTarget || overSuiteCap()) return;
+    setSuiteBusy(true);
+    try {
+      const res = await uiSuiteApi.batchSuite(pid, selected, suiteTarget);
+      suiteReceipt(res.moved, suiteNameById.get(suiteTarget) ?? suiteLabel(suiteTarget, undefined));
+      setSuiteModal(false);
+      clearSel();
+      await reload();
+    } catch { /* 全有或全无：404（整批不动）/422（重复 id）由 client toast 原话，
+                 成功提示只在 await 之后——失败路径绝不演成「移了一半」 */ }
+    finally { setSuiteBusy(false); }
+  }
+  function batchUnassignSuite(): void {
+    if (overSuiteCap()) return;
+    Modal.confirm({
+      centered: true,
+      title: "把选中的 " + selected.length + " 条用例移出套件？",
+      // suite_id=null 是端点语义里的「移出」（UiCaseBatchSuiteIn 注释：不需要声明位）。
+      content: "全有或全无：只要有一条已被回收或不存在，整批都不会动。移出后用例回到未编组，本身不会被删除。",
+      okText: "移出套件",
+      onOk: async () => {
+        // 与 doBatchRemove 同处理：错误在内部吞掉（client 已 toast），成功回执走 moved；
+        // 全有或全无由后端保证，前端任何失败路径都不许报「已移出」。
+        try {
+          const res = await uiSuiteApi.batchSuite(pid, selected, null);
+          suiteReceipt(res.moved, null);
+          clearSel();
+          await reload();
+        } catch { /* 404 整批不动等由 client 弹原话，选择保留让用户改名单 */ }
+      },
+    });
+  }
+
   // 彻底删除：逐字输名（confirm_name != c.name → 409 name_mismatch，:338；前端 disabled 只是少跑一次腿）
   const [purge, setPurge] = useState<Row | null>(null);
   const [purgeName, setPurgeName] = useState("");
@@ -476,6 +586,19 @@ function CasesList() {
         allColumns={UI_CASE_COL_CHOICES}
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView canDeleteView
+        // G04：套件就地筛选（runs.tsx 的平铺 filters 先例，不进折叠弹层）。
+        // 只列具名套件、allowClear 回「不按套件筛」——**没有**「未编组」选项：
+        // 后端只有等值谓词，哨兵值会被当字面 id（见 state 声明处注释），假选项 = 假筛子。
+        // 回收站视图里整条不渲染：列表根本不读套件轴，留着就是亮着不生效的假筛子。
+        filters={shownRecycled ? undefined : (
+          <Space wrap data-testid="ui-case-filters">
+            <Select allowClear showSearch optionFilterProp="label" placeholder="所属套件"
+              style={{ width: 180 }} value={suiteId ?? undefined} data-testid="ui-case-filter-suite"
+              onChange={(v) => patchFilters({ suiteId: v ?? null })}
+              options={suiteOptions}
+              notFoundContent={suites.length === 0 ? "本项目还没有套件" : undefined} />
+          </Space>
+        )}
         extra={(
           <>
             {/* 有模块管理权时左树「回收站」行已是唯一视图开关（两者都走 toggleRecycled）；
@@ -517,6 +640,15 @@ function CasesList() {
             {canUpdate && (
               <Button size="small" data-testid="ui-case-batch-move"
                 onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
+            )}
+            {/* G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
+                排序按 BulkBar 纪律「安全→中性→不可逆」：改编组在回收之前、取消选择压轴。 */}
+            {canUpdate && (
+              <Button size="small" data-testid="ui-case-batch-suite"
+                onClick={() => { setSuiteTarget(undefined); setSuiteModal(true); }}>移入套件</Button>
+            )}
+            {canUpdate && (
+              <Button size="small" data-testid="ui-case-batch-unassign" onClick={batchUnassignSuite}>移出套件</Button>
             )}
             {canDelete && (
               <Button size="small" danger data-testid="ui-case-batch-delete"
@@ -579,7 +711,7 @@ function CasesList() {
                 : "还没有 UI 用例（你没有新建权限）"}
             primary={shownRecycled ? undefined : isFiltered ? (
               <Button size="small" data-testid="ui-case-empty-clear"
-                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false }); }}>
+                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null }); }}>
                 清除筛选
               </Button>
             ) : canCreate ? (
@@ -634,6 +766,17 @@ function CasesList() {
             return <StatusDot tone={toneOfTagColor(m?.color)}>
               {m?.label ?? r.last_run_status}</StatusDot>;
           } },
+          // G04「所属套件」：名字优先读行内后端回填的 suite_name（列表 IN 查询，
+          // case_services.py:323-326），行内缺键才落套件列表兜底，再查不到截断 id——
+          // 三档都是真名或真 id，**永不现编名字**（apiSyncSources.tsx 的降级先例）。
+          // null → 「未编组」是数据口径句，不是样式占位。回收站视图照常渲染：
+          // 回收行也有套件归属，这句话对它同样成立（不像删除人列会串行说谎）。
+          { title: "所属套件", key: "suite", width: 130, render: (_, r) => (
+            <span data-testid={"ui-case-suite-" + r.id}>
+              {r.suite_id
+                ? <>{suiteLabel(r.suite_id, r.suite_name ?? suiteNameById.get(r.suite_id) ?? null)}</>
+                : <Typography.Text type="secondary">未编组</Typography.Text>}
+            </span>) },
           { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
             <span>{ownerLabel(r.owner_id, members)}</span>) },
           { title: "更新时间", key: "upd", width: 150, defaultHidden: true, render: (_, r) => (
@@ -702,6 +845,23 @@ function CasesList() {
         </Typography.Paragraph>
         <Select data-testid="ui-case-move-target" style={{ width: "100%" }}
           value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
+      </Modal>
+
+      {/* G04：批量移入套件（单选一个落点，D307 移动弹窗同形）。弹窗不摆「未编组」落点——
+          那是「移出套件」按钮的语义（suite_id=null），两条路各说各话，别在一扇弹窗里
+          既当落点选择器又当拆除开关。没有套件时 here-and-now 说清楚去哪建。 */}
+      <Modal centered open={suiteModal} title={"把 " + selected.length + " 条用例移入哪个套件？"}
+        okText="移入" cancelText="取消" confirmLoading={suiteBusy}
+        okButtonProps={{ "data-testid": "ui-case-suite-ok", disabled: !suiteTarget }}
+        onOk={() => void submitBatchSuite()} onCancel={() => setSuiteModal(false)}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          全有或全无：只要有一条已被回收或不存在，整批都不会动。移入只是编组，用例仍留在原模块，
+          一次最多 {MAX_SELECT_ALL} 条。
+        </Typography.Paragraph>
+        <Select data-testid="ui-case-suite-target" style={{ width: "100%" }} showSearch
+          optionFilterProp="label" placeholder={suites.length === 0 ? "本项目还没有套件" : "选择套件"}
+          value={suiteTarget} options={suiteOptions} onChange={setSuiteTarget}
+          notFoundContent={suites.length === 0 ? "还没有套件——先到「套件」页建一个再回来编组" : undefined} />
       </Modal>
 
       {/* 彻底删除：不可逆，逐字输名才放行 ok（与元素/场景/ADB 页同手感；服务端 :338 同样硬校验） */}

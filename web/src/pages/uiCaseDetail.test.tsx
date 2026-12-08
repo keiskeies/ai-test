@@ -40,11 +40,14 @@ const MODULES = [{
 
 function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?: number;
   caseOver?: Record<string, unknown>;
+  suites?: Array<{ id: string; name: string; recycled?: boolean }>;
   refs?: { items: Array<{ scenario_id: string; scenario_name: string; step_keys: string[] }>;
            details_hidden: boolean };
   refsFail?: boolean } = {}) {
   const envs = opts.envs ?? [{ id: "e1", project_id: "p1", name: "测试环境", position: 0,
     config: null }];
+  // G04：套件候选（面板自拉 GET /ui-suites）。默认两枚正常套件；recycled:true 进回收摞。
+  const suites = opts.suites ?? [{ id: "s1", name: "冒烟集" }, { id: "s2", name: "回归集" }];
   const state = { patched: [] as Record<string, unknown>[] };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -69,6 +72,13 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
     if (url === "/api/v1/ui-cases/c1" && method === "PATCH") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       state.patched.push(body);
+      const over = opts.caseOver ?? {};
+      // G04：场景四字段的回显按**声明位**取值（browser_set/variables_set/suite_set
+      // 在 body 里才写，缺省 = 不改）——与后端 case_services.py 同一套语义。
+      // 主保存的 body 不带这些位，走 over 原样回显；面板的 body 只带改过的位。
+      const has = (k: string) => Object.prototype.hasOwnProperty.call(body, k);
+      const backSuiteId = has("suite_set") ? (body.suite_id ?? null) : (over.suite_id ?? null);
+      const backSuite = backSuiteId ? suites.find((s) => s.id === backSuiteId) : null;
       // 像后端一样回显库里改后的值（priority/env_id/steps 都取 body）：
       // 保存后 dirty 收回走的就是这份回包（:142 用它重建 savedJson）
       return resp({ ...CASE, priority: body.priority, env_id: body.env_id ?? null,
@@ -77,7 +87,24 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
         // 页面会永远挂着「未保存修改」——一个假 dirty）
         enabled: body.enabled ?? CASE.enabled,
         // D302：可见性像后端一样回显（前端保存后拿回包重建基线，不然会一直挂着脏）
-        project_public: body.project_public ?? CASE.project_public });
+        project_public: body.project_public ?? CASE.project_public,
+        // G04 场景字段回显（null 与 {} 两态分开走，不许 ?? 把 {} 吞成默认值）
+        browser: has("browser_set") ? (body.browser ?? null) : (over.browser ?? null),
+        performance_mode: has("performance_mode")
+          ? body.performance_mode : (over.performance_mode ?? false),
+        variables: has("variables_set")
+          ? (body.variables === undefined ? null : body.variables)
+          : (over.variables ?? null),
+        suite_id: backSuiteId,
+        suite_name: backSuite ? backSuite.name : null });
+    }
+    // G04：套件候选（uiSuiteApi.list → GET /ui-suites?project_id=p1&include_recycled=true）
+    if (url.startsWith("/api/v1/ui-suites?") && method === "GET") {
+      const all = suites
+        .map((s) => ({ id: s.id, project_id: "p1", name: s.name, description: null,
+          sort: 0, status: s.recycled ? "recycled" : "normal", case_count: 0 }));
+      return resp({ items: all.filter((s) => s.status === "normal"),
+        recycled: all.filter((s) => s.status === "recycled") });
     }
     if (url.includes("/ui-elements?") && method === "GET") {
       return resp({ items: [], next_cursor: null });
@@ -513,5 +540,213 @@ describe("D335③ 场景引用块（ui-case-references 消费链）", () => {
     // 重试入口在场（点了会真重发；这里只钉「失败不是空态、有可点重试」，不追重发成功——
     // 那半与 mock 是否仍 500 耦合，ADB 侧同款口径也只钉到错误分支的互斥文案）
     expect(Array.from(n.querySelectorAll("button")).some((b) => b.textContent === "重试")).toBe(true);
+  });
+});
+
+// ── G04：执行场景面板（ScenePanel 经详情页挂载的消费链）────────────────────
+// 钉的东西按状态机走：① 干净面板 scene-save 禁用且一次请求都不发（diff===null
+// 不发是硬约束，空 PATCH 会写出「请求收了、字段没动」的静默谎话）；② 只改浏览器 ⇒
+// body 恰好 {project_id, case_id, browser, browser_set:true}，别的键一个不带；
+// ③ null（从未配置）与 {}（配置过又清空）两条保存写法在 body 上可分辨——
+// variables:null+set 与 variables:{}+set 是两份不同的配置史（产品裁定 3）；
+// ④ 非法变量名当场点名行号且零请求；⑤ 无 ui:case:update ⇒ 保存入口不在 DOM；
+// ⑥ 浏览器词表只有 Chromium 内核三家 + 跟随默认，firefox/safari 永远不许长出来；
+// ⑦ 主保存（steps 半边）永不带场景声明位——两个编辑器各写各的字段。
+describe("G04 执行场景面板（null vs {} / 声明位 / 词表）", () => {
+  async function pickOption(testId: string, label: string) {
+    const sel = screen.getByTestId(testId);
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") ?? sel);
+    const opt = await waitFor(() => {
+      const dds = document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+      const dd = dds[dds.length - 1] as HTMLElement;
+      const el = Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
+        .find((n) => n.textContent === label);
+      if (!el) throw new Error(testId + " 的下拉里还没有「" + label + "」");
+      return el as HTMLElement;
+    });
+    fireEvent.click(opt);
+  }
+  /** 等面板挂上并等到套件候选落地（suite 下拉的 name 来自自拉的 GET /ui-suites）。 */
+  async function panelReady() {
+    const panel = await screen.findByTestId("ui-case-scene");
+    await screen.findByTestId("case-name");
+    return panel;
+  }
+
+  it("干净面板：scene-save 禁用；改回原值重新禁用——全程零 PATCH", async () => {
+    const state = mockBackend();
+    renderPage();
+    await panelReady();
+    const save = screen.getByTestId("scene-save") as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    // 改浏览器 → 脏；再改回「跟随系统默认」→ diff 归零 → 重新禁用。
+    // 反向腿：diffScenePatch 若把「改回原值」也算脏，这里红。
+    await pickOption("scene-browser", "Chrome");
+    await waitFor(() => expect((screen.getByTestId("scene-save") as HTMLButtonElement).disabled).toBe(false));
+    await pickOption("scene-browser", "跟随系统默认");
+    await waitFor(() => expect((screen.getByTestId("scene-save") as HTMLButtonElement).disabled).toBe(true));
+    // 禁用的钮点了也不许漏发（disabled 是闸，不是化妆）
+    fireEvent.click(save);
+    expect(state.patched).toHaveLength(0);
+  });
+
+  it("只改浏览器：body 恰好 project_id/case_id/browser/browser_set 四键；保存后收回禁用", async () => {
+    const state = mockBackend();
+    renderPage();
+    await panelReady();
+    await pickOption("scene-browser", "Chrome");
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    expect(Object.keys(state.patched[0]).sort())
+      .toEqual(["browser", "browser_set", "case_id", "project_id"]);
+    expect(state.patched[0]).toEqual({
+      project_id: "p1", case_id: "c1", browser: "chrome", browser_set: true });
+    // 基线追平草稿：保存钮收回禁用（服务端回执不参与基线）
+    await waitFor(() => expect((screen.getByTestId("scene-save") as HTMLButtonElement).disabled).toBe(true));
+  });
+
+  it("浏览器词表：跟随默认 + Chromium 内核三家；firefox/safari 永远不许出现", async () => {
+    mockBackend();
+    renderPage();
+    await panelReady();
+    const sel = screen.getByTestId("scene-browser");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") ?? sel);
+    await waitFor(() => {
+      const dds = document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden)");
+      const dd = dds[dds.length - 1] as HTMLElement;
+      const texts = Array.from(dd.querySelectorAll(".ant-select-item-option"))
+        .map((n) => n.textContent);
+      expect(texts).toEqual(["跟随系统默认", "Chromium（内置）", "Chrome", "Microsoft Edge"]);
+    });
+    const ddText = Array.from(document.querySelectorAll(".ant-select-dropdown"))
+      .map((n) => n.textContent?.toLowerCase() ?? "").join("|");
+    expect(ddText).not.toContain("firefox");
+    expect(ddText).not.toContain("safari");
+  });
+
+  it("性能模式句子逐字（L15 裁定 A）；切开关 ⇒ body 只带 performance_mode", async () => {
+    const state = mockBackend();
+    renderPage();
+    const panel = await panelReady();
+    // 逐字钉：不许「提速/更快」这类性能承诺溜回来
+    expect(panel.querySelector('[data-testid="scene-performance-note"]')!.textContent)
+      .toBe("跳过自动截图/DOM 取证（你自己写的 screenshot 命令不受影响）");
+    fireEvent.click(screen.getByTestId("scene-performance"));
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    expect(state.patched[0]).toEqual({
+      project_id: "p1", case_id: "c1", performance_mode: true });
+  });
+
+  it("null→{}：配置过又清空 = variables:{} + variables_set:true（不是省略键）", async () => {
+    const state = mockBackend(); // 库里 variables=null（CASE fixture 不带场景键）
+    renderPage();
+    const panel = await panelReady();
+    // 未配置态的自述句在场，{} 态句子缺席（两句话互斥）
+    expect(panel.querySelector('[data-testid="scene-vars-never"]')!.textContent)
+      .toContain("尚未配置变量");
+    fireEvent.click(screen.getByTestId("scene-vars-configure"));
+    // 配置动作本身带出一行空行；删掉它 = 「配置过、当前没有变量」
+    fireEvent.click(screen.getByTestId("scene-var-remove-0"));
+    expect(panel.querySelector('[data-testid="scene-vars-empty"]')!.textContent)
+      .toContain("这与「尚未配置」是两种保存写法");
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    // {} 与 null 的差就在键必须在、值是 {}：摘键或写成 null 都算篡改配置史
+    expect(Object.keys(state.patched[0]).sort())
+      .toEqual(["case_id", "project_id", "variables", "variables_set"]);
+    expect(state.patched[0].variables).toEqual({});
+    expect(state.patched[0].variables_set).toBe(true);
+  });
+
+  it("{}→null：「清回从未配置」= variables:null + variables_set:true（键必须在）", async () => {
+    const state = mockBackend({ caseOver: { variables: { token: "abc" } } });
+    renderPage();
+    const panel = await panelReady();
+    // 库里已有配置 → 行铺出来，读的是库值不是空表
+    await waitFor(() =>
+      expect((screen.getByTestId("scene-var-key-0") as HTMLInputElement).value).toBe("token"));
+    fireEvent.click(screen.getByTestId("scene-vars-clear-all"));
+    expect(panel.querySelector('[data-testid="scene-vars-never"]')).not.toBeNull();
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    const body = state.patched[0];
+    expect(Object.keys(body).sort()).toEqual(["case_id", "project_id", "variables", "variables_set"]);
+    // 「清回从未配置」必须发 null；发 {} 是把用户刚抹掉的配置史又坐实成空档
+    expect("variables" in body).toBe(true);
+    expect(body.variables).toBeNull();
+    expect(body.variables_set).toBe(true);
+  });
+
+  it("非法变量名当场点名行号，保存被闸死：零请求", async () => {
+    const state = mockBackend();
+    renderPage();
+    const panel = await panelReady();
+    fireEvent.click(screen.getByTestId("scene-vars-configure"));
+    fireEvent.change(screen.getByTestId("scene-var-key-0"), { target: { value: "1bad" } });
+    const err = panel.querySelector('[data-testid="scene-vars-error"]');
+    expect(err).not.toBeNull();
+    expect(err!.textContent).toContain("第 1 行的变量名「1bad」不合法");
+    fireEvent.click(screen.getByTestId("scene-save"));
+    // 三道闸的第一道：脏数据不出前端，一条请求都不许发
+    expect(state.patched).toHaveLength(0);
+    // 改合法后放行（证明刚才的零请求是闸拦的，不是钮永远坏）
+    fireEvent.change(screen.getByTestId("scene-var-key-0"), { target: { value: "ok_1" } });
+    expect(panel.querySelector('[data-testid="scene-vars-error"]')).toBeNull();
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    expect(state.patched[0].variables).toEqual({ ok_1: "" });
+  });
+
+  it("套件编组：s1→未编组发 suite_id:null+suite_set:true；再选回归集发 s2", async () => {
+    const state = mockBackend({ caseOver: { suite_id: "s1" } });
+    renderPage();
+    await panelReady();
+    // 当前值 s1 显示的是套件名（来自面板自拉的 /ui-suites），不是裸 id
+    await waitFor(() =>
+      expect(screen.getByTestId("scene-suite").textContent).toContain("冒烟集"));
+    await pickOption("scene-suite", "未编组");
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    expect(Object.keys(state.patched[0]).sort())
+      .toEqual(["case_id", "project_id", "suite_id", "suite_set"]);
+    expect("suite_id" in state.patched[0]).toBe(true);
+    expect(state.patched[0].suite_id).toBeNull();
+    expect(state.patched[0].suite_set).toBe(true);
+    // 反向腿：摘掉 null 分支（把未编组发成省略键）上一条红；这里是「指到具体套件」的腿
+    await pickOption("scene-suite", "回归集");
+    fireEvent.click(screen.getByTestId("scene-save"));
+    await waitFor(() => expect(state.patched.length).toBe(2));
+    expect(state.patched[1].suite_id).toBe("s2");
+    expect(state.patched[1].suite_set).toBe(true);
+  });
+
+  it("主保存（steps 半边）永不带场景声明位：两个编辑器各写各的", async () => {
+    const state = mockBackend();
+    renderPage();
+    await panelReady();
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "改了名字" } });
+    fireEvent.click(screen.getByTestId("ui-case-save"));
+    await waitFor(() => expect(state.patched.length).toBe(1));
+    for (const k of ["browser", "browser_set", "performance_mode",
+      "variables", "variables_set", "suite_id", "suite_set"]) {
+      expect(k in state.patched[0]).toBe(false);
+    }
+  });
+
+  it("READONLY：场景面板字段在场但禁编辑，保存入口不在 DOM（隐藏不是禁用）", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ caseOver: { variables: { token: "abc" }, suite_id: "s1" } });
+    renderPage();
+    const panel = await panelReady();
+    expect(screen.queryByTestId("scene-save")).toBeNull();
+    expect(screen.queryByTestId("scene-reset")).toBeNull();
+    expect(screen.queryByTestId("scene-vars-configure")).toBeNull();
+    expect(screen.queryByTestId("scene-vars-clear-all")).toBeNull();
+    expect(screen.getByTestId("scene-browser").className).toContain("ant-select-disabled");
+    expect(screen.getByTestId("scene-suite").className).toContain("ant-select-disabled");
+    expect((screen.getByTestId("scene-var-key-0") as HTMLInputElement).disabled).toBe(true);
+    expect(panel.querySelector('[data-testid="scene-var-remove-0"]')).toBeNull();
+    expect((screen.getByTestId("scene-performance") as HTMLButtonElement).disabled).toBe(true);
   });
 });

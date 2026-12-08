@@ -64,6 +64,10 @@ function mockBackend(pages: {
   normal: Row[]; recycled: Row[]; total?: number | null;
   /** D303：左树。默认空树（老用例一个字不改），树相关用例才传。 */
   modules?: unknown[]; recycledModules?: unknown[];
+  /** G04：套件候选（默认空——列表列只靠行内回填也能活，这是降级路径的默认形态）。 */
+  suites?: { id: string; name: string }[];
+  /** G04：batch-suite 回 404（全有或全无一腿：任一 id 不存在/已回收整批不动）。 */
+  suiteFail?: boolean;
 }) {
   posts = [];
   listUrls = [];
@@ -73,6 +77,25 @@ function mockBackend(pages: {
     const resp = (json: unknown) => deepResp(json);
     if (url.includes("/ui-modules?") && method === "GET") {
       return resp({ tree: pages.modules ?? [], recycled: pages.recycledModules ?? [] });
+    }
+    // G04：套件列表（筛选下拉/批量落点/名字兜底三合一的那次 silent 拉取）。
+    if (url.includes("/ui-suites?") && method === "GET") {
+      const items = (pages.suites ?? []).map((s) => ({
+        id: s.id, project_id: "p1", name: s.name, description: null, sort: 0,
+        status: "normal", case_count: 0, created_by: null, updated_by: null,
+        updated_by_name: null, created_at: null, updated_at: null,
+      }));
+      return resp({ items, recycled: [] });
+    }
+    // G04：批量编组（回执 {moved}——放在通用 POST 分支**之前**，否则被 {ok:true} 吞掉，
+    // moved 变 undefined，提示句就会把「共 undefined 条」演成结论）。
+    if (method === "POST" && url.includes("/ui-cases/batch-suite")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { case_ids?: unknown[] };
+      posts.push({ url, body });
+      if (pages.suiteFail) {
+        return deepResp({ code: "not_found", message: "演示：用例不存在", details: null }, 404);
+      }
+      return resp({ moved: Array.isArray(body.case_ids) ? body.case_ids.length : 0 });
     }
     if (method === "POST" && url.includes("/ui-cases/")) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
@@ -91,8 +114,12 @@ function mockBackend(pages: {
       listUrls.push(url);
       // 桩按真实 query 参数切片（current/size/recycled）：永远交出同一批行，
       // 「点第 2 页行没换」「翻页不生效」这类 bug 就测不出（桩纪律，runs.test.tsx 同款）。
+      // G04：suite_id 按后端同款**等值**谓词过滤（case_services.py:300-302 只有 == 一个分支）——
+      // 桩要是无视这个参数，「筛了个寂寞」的回归就永远绿着。
       const q = qsOf(url);
-      const pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+      let pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+      const sid = q.get("suite_id");
+      if (sid) pool = pool.filter((r) => r.suite_id === sid);
       const cur = Number(q.get("current") ?? "1");
       const size = Number(q.get("size") ?? "20");
       const items = pool.slice((cur - 1) * size, (cur - 1) * size + size);
@@ -869,7 +896,9 @@ describe("D213 UI 用例列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["名称", "优先级", "启用", "最近结果", "负责人", "更新时间"]);
+    // G04 起了「所属套件」列，面板清单跟着变（这是列集变更，不是冻结文案变更——
+    // 句子与 testid 逐字未动）。顺序 = UI_CASE_COL_CHOICES 声明序。
+    expect(labels).toEqual(["名称", "优先级", "启用", "最近结果", "所属套件", "负责人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("优先级")]);
     await waitFor(() => expect(thead()).not.toContain("优先级"));
     expect(thead()).toContain("最近结果");
@@ -1178,5 +1207,178 @@ describe("D396 表头全选范围", () => {
     fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
     await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent).toContain("已选 20 项"));
     expect(size200Calls()).toBe(before);
+  });
+});
+// ── G04：套件维度（所属套件列 / 套件筛选 / 批量编组）────────────────────────────
+// 钉五件容易说谎的事：
+// ① 列的名字三档全是真话：行内回填名 → 套件列表兜底名 → 截断 id，永不现编；
+//    suite_id=null 画「未编组」（数据口径句）；
+// ② 筛选下拉**没有**「未编组」选项——后端只有 suite_id 等值谓词（case_services.py:300-302），
+//    哨兵值会被当字面 id 查出空表，亮着的筛子配空结果就是说谎（裁定写进页面注释与本报告）；
+// ③ 选中套件后列表请求真的带 suite_id（不带就是点了没反应的假筛子），空结果走
+//    「当前筛选下没有 UI 用例」+ 清除筛选（D427 口径，清除连套件轴一起清），
+//    清除后请求回到不带 suite_id；回收站视图里整条筛选不渲染；
+// ④ batch-suite 恰好一次 POST、body 逐字 {project_id, case_ids, suite_id}；移出必须带
+//    suite_id:null 这个键（缺键的「不改」式误读在这个端点不存在，但键在不在仍是合同）；
+// ⑤ 全有或全无：404 失败路径绝不演成「移了一半」（成功句子只在 await 之后出现）。
+describe("G04 套件列/筛选/批量编组", () => {
+  const SUITES = [{ id: "s1", name: "回归集" }, { id: "s2", name: "冒烟集" }];
+  const boxes = (): HTMLElement[] => Array.from(
+    document.querySelectorAll(".ant-table-tbody tr.ant-table-row input[type=\"checkbox\"]"),
+  ) as HTMLElement[];
+
+  /** 展开套件筛选/落点下拉并按文案点选项（runs/D307 同款把手，多处复用故提成局部件）。 */
+  async function pickOption(testId: string, text: string): Promise<void> {
+    const sel = await screen.findByTestId(testId);
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes(text));
+      if (!o) throw new Error("下拉里没有" + text);
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+  }
+
+  it("列三档：回填名照画 / 行内缺名落套件列表兜底 / 两摞都没有截断 id；null 画「未编组」", async () => {
+    mockBackend({ normal: [
+      uiCase("c1", { suite_id: "s1", suite_name: "回归集" }),
+      uiCase("c2", { suite_id: "s2" }), // 行内没带名字 → 兜底「冒烟集」
+      uiCase("c3", { suite_id: "s-gone-0123456789" }), // 查无此套件 → 截断 id
+      uiCase("c4"), // suite_id null → 未编组
+    ], recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(4));
+    expect(screen.getByTestId("ui-case-suite-c1").textContent).toBe("回归集");
+    expect(screen.getByTestId("ui-case-suite-c2").textContent).toBe("冒烟集");
+    expect(screen.getByTestId("ui-case-suite-c3").textContent).toBe("s-gone-0…");
+    expect(screen.getByTestId("ui-case-suite-c4").textContent).toBe("未编组");
+  });
+
+  it("筛选带 suite_id 且行跟着变；下拉里没有「未编组」假选项；× 清除后请求回到不带", async () => {
+    mockBackend({ normal: [
+      uiCase("c1", { suite_id: "s1", suite_name: "回归集" }),
+      uiCase("c2", { suite_id: "s2", suite_name: "冒烟集" }),
+    ], recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findAllByTestId("ui-case-row-name");
+
+    const sel = await screen.findByTestId("ui-case-filter-suite");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    await waitFor(() => {
+      const found = Array.from(document.querySelectorAll(".ant-select-item-option-content"))
+        .some((n) => (n.textContent ?? "").includes("回归集"));
+      expect(found).toBe(true);
+    });
+    // 负向腿：选项全集里没有「未编组」——后端无 suite_id IS NULL 谓词，假选项=假筛子。
+    const allOpts = Array.from(document.querySelectorAll(".ant-select-item-option-content"))
+      .map((n) => n.textContent ?? "");
+    expect(allOpts.some((t) => t.includes("未编组"))).toBe(false);
+    const opt = Array.from(document.querySelectorAll(".ant-select-item-option"))
+      .find((e) => (e.textContent ?? "").includes("回归集")) as HTMLElement;
+    fireEvent.click(opt);
+
+    await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("suite_id")).toBe("s1"));
+    // 桩按等值真切片：屏上只剩 c1（点了要真生效）。findAll 而不是 getBy——同一时刻
+    // 表格里若还没收敛会「Found multiple」，长度断言才是同步点。
+    await waitFor(() => {
+      const names = screen.getAllByTestId("ui-case-row-name").map((n) => n.textContent);
+      expect(names).toEqual(["登录冒烟c1"]);
+    });
+
+    // allowClear 的 × 清除：请求回到「根本没有 suite_id 这个键」，行回来两条。
+    listUrls.length = 0;
+    const clearBtn = sel.querySelector(".ant-select-clear") as HTMLElement;
+    expect(clearBtn).toBeTruthy();
+    fireEvent.mouseDown(clearBtn);
+    await waitFor(() => expect(listUrls.length).toBeGreaterThan(0));
+    expect(qsOf(listUrls[listUrls.length - 1]).has("suite_id")).toBe(false);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+  });
+
+  it("筛选到空表：说「当前筛选下没有 UI 用例」而不是「还没有」；空态清除筛选连套件轴一起清", async () => {
+    // 桩里没有任何用例属于 s2 —— 选「冒烟集」必空。
+    mockBackend({ normal: [uiCase("c1", { suite_id: "s1", suite_name: "回归集" })],
+      recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    await pickOption("ui-case-filter-suite", "冒烟集");
+    await waitFor(() => expect(document.body.textContent).toContain("当前筛选下没有 UI 用例"));
+    expect(document.body.textContent).not.toContain("还没有 UI 用例");
+    listUrls.length = 0;
+    fireEvent.click(screen.getByTestId("ui-case-empty-clear"));
+    await waitFor(() => expect(listUrls.length).toBeGreaterThan(0));
+    expect(qsOf(listUrls[listUrls.length - 1]).has("suite_id")).toBe(false);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(1));
+  });
+
+  it("回收站视图不渲染套件筛选（列表根本不读这条轴，留着就是亮着不生效的假筛子）", async () => {
+    mockBackend({ normal: [uiCase("c1", { suite_id: "s1" })],
+      recycled: [uiCase("c9", { status: "recycled", suite_id: "s1" })], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    expect(screen.getByTestId("ui-case-filter-suite")).toBeTruthy();
+    clickRecycled();
+    await waitFor(() => expect(screen.getByTestId("ui-case-recycled-by")).toBeTruthy());
+    expect(screen.queryByTestId("ui-case-filter-suite")).toBeNull();
+  });
+
+  it("移入套件：恰好一次 POST batch-suite，body 逐字 {project_id, case_ids, suite_id}；回执读 moved", async () => {
+    mockBackend({ normal: [uiCase("c1"), uiCase("c2")], recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(await screen.findByTestId("ui-case-batch-suite"));
+    await pickOption("ui-case-suite-target", "冒烟集");
+    fireEvent.click(screen.getByTestId("ui-case-suite-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-suite"))).toBe(true));
+    // 恰好一次（双击/重放把「移了两次」演给后端看是不允许的）。
+    expect(posts.filter((p) => p.url.includes("/ui-cases/batch-suite"))).toHaveLength(1);
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-suite"))!;
+    expect(Object.keys(call.body).sort()).toEqual(["case_ids", "project_id", "suite_id"]);
+    expect(call.body.project_id).toBe("p1");
+    expect((call.body.case_ids as string[]).sort()).toEqual(["c1", "c2"]);
+    expect(call.body.suite_id).toBe("s2");
+    // 提示句子读 moved 回执（桩按 case_ids 长度给 moved=2），并点名目标套件。
+    await waitFor(() => expect(document.body.textContent).toContain("已移入「冒烟集」，共 2 条用例"));
+  });
+
+  it("移出套件：确认框 → POST 带 suite_id:null（键必须在，不是省略）+「回到未编组」句", async () => {
+    mockBackend({ normal: [uiCase("c1", { suite_id: "s1" })], recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(await screen.findByTestId("ui-case-batch-unassign"));
+    const titles = await screen.findAllByText("把选中的 1 条用例移出套件？");
+    const modal = titles.at(-1)!.closest(".ant-modal") as HTMLElement;
+    fireEvent.click(within(modal).getByRole("button", { name: "移出套件" }));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-suite"))).toBe(true));
+    const call = posts.find((p) => p.url.includes("/ui-cases/batch-suite"))!;
+    expect("suite_id" in call.body).toBe(true);
+    expect(call.body.suite_id).toBe(null);
+    expect(call.body.case_ids).toEqual(["c1"]);
+    await waitFor(() => expect(document.body.textContent)
+      .toContain("已移出套件，1 条用例回到未编组（用例本身没删）"));
+  });
+
+  it("全有或全无：batch-suite 404 整批不动 → 绝不说「已移入」", async () => {
+    mockBackend({ normal: [uiCase("c1"), uiCase("c2")], recycled: [], suites: SUITES, suiteFail: true });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+    // 兄弟用例的 toast 残根先摘干净：antd message 挂在 body 独立 root，cleanup 管不到，
+    // 「已移入/回到未编组」会串进本用例的负向断言（实测红过）。只摘 notice 节点、
+    // 不动 holder —— message.destroy() 会把后续 toast 一并打死（也实测红过）。
+    document.querySelectorAll(".ant-message-notice").forEach((n) => n.remove());
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(await screen.findByTestId("ui-case-batch-suite"));
+    await pickOption("ui-case-suite-target", "回归集");
+    fireEvent.click(screen.getByTestId("ui-case-suite-ok"));
+    await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-suite"))).toBe(true));
+    // 给失败 toast 一拍落地，再钉成功句子必须不在——「部分成功」的谎就是这么被演出来的。
+    await new Promise((r) => setTimeout(r, 150));
+    expect(document.body.textContent).not.toContain("已移入");
+    expect(document.body.textContent).not.toContain("回到未编组");
   });
 });

@@ -10,6 +10,7 @@ import { get, patch, post } from "./client";
 import type { components, operations } from "./schema";
 import type { Page } from "./api";
 import type { UiDebugResult } from "../ui/debugRows";
+import type { CaseSceneState } from "./uiSuite";
 
 type UiElementOut = components["schemas"]["UiElementOut"];
 type UiCaseOut = components["schemas"]["UiCaseOut"];
@@ -34,7 +35,16 @@ type CaseListQuery = operations["get_ui_case_list_api_v1_ui_cases_get"]["paramet
 // 手写层加，字段名与后端 schemas.UiElementOut/UiCaseOut 逐字一致，下次 gen 合流不漂移）。
 // 单行出口（get/create/…）不带这个名字，所以是可选。
 export type UiElementListRow = UiElementOut & { updated_by_name?: string | null };
-export type UiCaseListRow = UiCaseOut & { updated_by_name?: string | null };
+export type UiCaseListRow = UiCaseOut & UiCaseSceneFields & { updated_by_name?: string | null };
+
+// G04 场景字段（browser / performance_mode / variables / suite_id + 回填的 suite_name）：
+// 后端 schemas.UiCaseOut 早已带这些字段（case 详情与列表回填都给），但 schema.d.ts 是
+// gen:api 生成物、本刀禁跑（会自起后端抢 8321 业主 demo），按本文件头「手写镜像补生成物
+// 缺项」的既有约定在这里补形状。字段语义与 api/uiSuite.ts 的 CaseSceneState 逐字同源
+// （type-only import，两文件无运行期依赖，不产生环）；Optional 是因为生成物半边同样不知
+// 道它们的存在——消费端要把「后端没给」与「后端给了 null」分开谈时，得先看字段在不在。
+export type UiCaseSceneFields = Partial<CaseSceneState> & { suite_name?: string | null };
+export type UiCaseDetailRow = UiCaseOut & UiCaseSceneFields & { updated_by_name?: string | null };
 
 const enc = encodeURIComponent;
 
@@ -61,7 +71,11 @@ export type ElementListInput = Pick<ElementListQuery, "project_id"> & Partial<Om
 // demo 服务，本刀不许跑），operations 的 query 里还没有这个参数。收尾时整份重画生成物
 // 统一还这笔债；不许挑单个字段手补 schema.d.ts（那是生成物）。
 export type CaseListInput = Pick<CaseListQuery, "project_id"> & Partial<Omit<CaseListQuery, "project_id">>
-  & { current?: number; /** D213：高级搜索条件（JSON 串；生成物尚未收录，同 current 手补） */ filter?: string };
+  & { current?: number; /** D213：高级搜索条件（JSON 串；生成物尚未收录，同 current 手补） */ filter?: string;
+      /** G04 编排：套件维度筛选（后端 UiCaseListIn.suite_id，等值过滤；生成物尚未收录，
+       *  同 current 手补。注意后端只有等值档，**没有**「未编组」谓词——传空即不过滤，
+       *  前端不许拿哨兵值冒充未编组，见 uiCases.tsx 套件筛选处的注释）。 */
+        suite_id?: string };
 
 /** 409 referenced_by_case 的 details（element_services._guard_delete）：
  * 无 ui:case:read 时数量照报、明细隐瞒（details_hidden=true 且 cases=[]）。 */
@@ -118,9 +132,11 @@ export const uiApi = {
   listCases: (q: CaseListInput) =>
     get<Page<UiCaseListRow>>("/ui-cases?" + qs(q), { silent: true }),
 
-  /** UI 用例详情（含 live issues：打开老用例就看得见校验问题，不必等保存 422）。 */
+  /** UI 用例详情（含 live issues：打开老用例就看得见校验问题，不必等保存 422）。
+   *  G04：返回形状带场景字段叠加（后端 UiCaseOut 一直下发 browser/performance_mode/
+   *  variables/suite_id/suite_name，生成物不知道——见 UiCaseSceneFields 注释）。 */
   getCase: (projectId: string, caseId: string) =>
-    get<UiCaseOut>("/ui-cases/" + enc(caseId) + "?project_id=" + enc(projectId)),
+    get<UiCaseDetailRow>("/ui-cases/" + enc(caseId) + "?project_id=" + enc(projectId)),
 
   /** 场景引用（用例详情「场景引用」块的只读事实）：GET /ui-case-references 按 case_id 查
    *  引用这条 UI 用例的未回收场景（含命中步骤 key）。无 scenario:read 时数量照报、

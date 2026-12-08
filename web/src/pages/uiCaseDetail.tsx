@@ -34,6 +34,7 @@ import { STATUSES } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
 import { flatten, toModNode } from "../shared/moduleTree";
 import { SkeletonDetail } from "../ui/Skeleton";
+import ScenePanel from "./ui/ScenePanel";
 
 const PRIO_OPTIONS = ["P0", "P1", "P2", "P3"].map((p) => ({ value: p, label: p }));
 
@@ -352,6 +353,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
 
       <StepListEditor descriptor={descriptor} steps={steps} onChange={setSteps}
         canUpdate={canUpdate} saveIssues={saveIssues} dirty={dirty} />
+
+      {/* G04 执行场景面板（浏览器/性能模式/变量/套件编组）：独立组件、独立保存通道
+          （diffScenePatch 最小 PATCH），新建态没有 case 行可 PATCH，不渲染。 */}
+      {!isNew && meta && (
+        <ScenePanel projectId={pid} caseId={caseId} initial={meta} canUpdate={canUpdate} />
+      )}
 
       {/* 场景引用（只读事实；ui_case 上画布后「这条用例被谁用了」必须看得见）——
           同 adbCaseDetail 的引用区：同一套卡壳（.tp-card）；details_hidden 时数量照报、
