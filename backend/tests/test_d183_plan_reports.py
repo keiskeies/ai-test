@@ -178,9 +178,12 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
 
     got = await conn.run_sync(_read)
     assert {"plan_report", "plan_report_item"} <= got["tables"], "迁移没建表（alembic 没跑到 0026）"
+    # summary（0098）是这一族里唯一的**可编辑元数据**列（同 name）：人写的报告结论，
+    # 生成时刻没有源可抄，所以它不进「快照冻结的内容列」那一族（status + 七个计数）。
+    # 写入方 = plan_report_update（Phase 1.2），读方 = 详情 / 报告预览 / 导出与分享正文。
     assert got["head"] == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
                            "failed", "fake_error", "cancelled", "executed", "executing",
-                           "created_by", "created_at", "updated_at"}, \
+                           "summary", "created_by", "created_at", "updated_at"}, \
         "报告头列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["head"]))
     assert got["item"] == {"id", "project_id", "report_id", "link_id", "subject_type", "subject_id",
                            "subject_name", "env_id", "executed", "executing", "result",
@@ -194,7 +197,7 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
     bad = {"pass_threshold", "run_id", "last_run_id", "last_exec_report_id",
            "last_result", "owner_id", "project_public"}
     assert not (bad & got["head"]) and not (bad & got["item"]), \
-        "阈值/指针/摘要列冒出来了（§四 偏差条款 / §三 2 / 取证 §6.2）：" + str(sorted(bad & (got["head"] | got["item"])))
+        "阈值/指针列冒出来了（§四 偏差条款 / §三 2 / 取证 §6.2）：" + str(sorted(bad & (got["head"] | got["item"])))
     # 存的是结论与计数，不是率——率是两份会各自漂移的真相
     assert not ({"pass_rate", "execute_rate"} & got["head"]), \
         "率进了存储列：读路径与写路径各算一份 = 会漂移的数（口径只在 _rates 一个函数）"

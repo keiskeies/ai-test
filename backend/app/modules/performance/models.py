@@ -19,6 +19,9 @@ from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
 class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     """性能用例：一个可执行的 HTTP 请求 + 一组负载参数。
 
+    0095 起 `source` 决定负载形状由谁定义（request 自建 / jmx 导入 / 抄自场景），
+    见下面 source 一族列的注释。
+
     status 只有 normal / recycled 两态（软删可恢复，无硬删出口——与 api_case 同款）。
     created_by_name 是创建时刻的人名快照：列表「创建人」列要画人话，而模块不许 import
     iam（import-linter 契约），快照比跨模块 join 更诚实（改名后旧记录仍记当时执行人）。
@@ -47,6 +50,26 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     created_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     # D295：所属项目版本（可空；新建取项目默认版本，旧数据不回填假版本）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # ── 0095 场景化增列（计划 D5 / 6.4，G07/G08）─────────────────────────
+    # 来源三态，决定「谁定义了这个用例的负载形状」：
+    #   request  = 本表单的 method/url/headers/body + 下面四个负载参数（既有形态）
+    #   jmx      = 形状在 jmx_file_id 指向的 JMX 里，thread_groups 是解析出的线程组预览
+    #   scenario = 形状抄自 source_scenario_id 指向的功能场景（抄一次，之后各自演化）
+    # 回填取 "request"：存量 perf_case 全部是单请求表单建的，这个词是它们的真话。
+    # 执行路径按 source 分派；source != request 时上面那几列是占位快照，不参与执行
+    # （method/url 是 NOT NULL 的既有列，JMX 形态没有单条 url 可填——执行侧不许读它们，
+    # 这条纪律由 Phase 4.3 的执行映射用例钉住，不在这里假称「它们仍然有效」）。
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="request", server_default="request")
+    # file_entry.id（文件库内容寻址那套），NULL = 不是 JMX 来源。
+    jmx_file_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 预览与执行都读这份解析结果，而不是每次重新解析 XML：解析器升版不许让存量用例的
+    # 负载形状悄悄变化（同 plan_report 的快照口径——存的是生成时刻的副本）。
+    # 形状：[{name, threads, ramp_seconds, loops, duration_seconds, samplers: [...]}]
+    thread_groups: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # CSV 参数化文件：[{name, file_id, columns: [...]}]，执行时映射成数据集。
+    csv_files: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # 只有 source == "scenario" 才有值；不做级联（源场景后来改了/删了，压测用例不动）。
+    source_scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class PerfRun(ProjectScopedMixin, TimestampMixin, Base):

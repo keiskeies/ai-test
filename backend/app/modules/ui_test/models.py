@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, SmallInteger, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Integer, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -65,6 +65,32 @@ class UiElement(ProjectScopedMixin, TimestampMixin, Base):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
+class UiSuite(ProjectScopedMixin, TimestampMixin, Base):
+    """UI 套件（0094，计划 6.3 / G04）：把若干 UI 用例编成一组按序执行。
+
+    计划把这张表标为「可选，先不做」，但同一份计划又给 ui_case 加了 `suite_id`——
+    指向不存在容器的指针是死指针（能写不能读，正是本仓「有 schema 没写入方」判据
+    禁的病）。二选一里选了建表：套件本身是 MS 的一等对象（场景视图的分组单位），
+    不是可有可无的装饰。
+
+    没有 module_id：用例自己带 module_id 定位模块树，套件是「跨模块的一条执行编组」，
+    再挂模块会让一棵套件树和一棵用例树互相矛盾（同一用例经两条路径归属两个模块）。
+    `status` 词表跟 ui_module（normal/recycled）：分组容器的回收站语义跟模块走，
+    不跟用例走（用例回收是「这条不测了」，容器回收是「这组不看了」，组内用例不动）。
+    """
+
+    __tablename__ = "ui_suite"
+    __table_args__ = (UniqueConstraint("project_id", "name", name="uq_ui_suite_project_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL, server_default=STATUS_NORMAL)
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
 class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     """UI 用例（§4.4 + §11.5.4）：一条扁平的命令列表（§7.2 协议）+ 执行元信息。"""
 
@@ -88,3 +114,18 @@ class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # R104：**没有 version**（不做乐观锁，与 ApiCase 对齐）。加它要走批次决定，
     # tests/test_ui_models.py::test_ui_case_has_no_version_column 钉着这条决定。
+    # ── 0094 场景化增列（计划 D4 / G04–G06）──────────────────────────────
+    # 浏览器词表 = 执行器真相：execution/ui_core.py 只起 chromium，browser_channel
+    # 只认 ""/chrome/msedge。存 firefox 的用例永远跑不起来——一列装着执行器拒绝的值
+    # 就是撒谎的列。所以这里不照抄 MS 的 firefox/safari 全集，只开执行器支持的三个。
+    browser: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 性能模式：不截图、不存 trace、不等稳定，把 UI 执行压成尽量接近纯请求耗时。
+    # 默认关：关是既有行为，存量行的 0 是真话而不是「未知」。
+    performance_mode: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    # 场景级变量（名字→值），执行时喂给 §7.2 命令的参数插值。NULL = 没定义变量，
+    # 与 {} 有别：前者是「从未配过」，后者是「配过且清空」。
+    variables: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 所属套件（ui_suite.id）。可空：套件是可选的分组，裸用例继续存在。
+    suite_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)

@@ -911,21 +911,27 @@ def _chain() -> tuple[dict[str, str | None], dict[str, str]]:
     return revs, parents
 
 
-def test_migration_chain_head_is_0092_and_derived_from_disk() -> None:
-    """0092（D422 run_record.failure_kind）接棒 0091；链头按 §14 从迁移目录**算**出来。
+def test_migration_chain_head_is_0098_and_derived_from_disk() -> None:
+    """0098（项目生命周期 + 报告总结）是链尾；链头按 §14 从迁移目录**算**出来再钉值。
 
     §14 那条风险说的是「五处链头 pin 每次迁移都要动，漏一处就是多头假绿」。把链头从
     硬编码字面量改成读目录自证之后，加一条迁移只需改这一处的期望值，判定逻辑本身
     （唯一链头 + 从链头能走通全链 + 无孤立迁移）不再随迁移漂移。
+
+    期望值仍然钉死（不改成「有几个算几个」）：链尾的字面值是「这六条迁移确实在链上」
+    的证据，动态推导会在有人删掉 0093–0098 时照样绿。
     """
     revs, parents = _chain()
     assert parents["0092"] == "0091", f"0092 的父是 {parents['0092']}，应是 0091"
+    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）：同款先例。
+    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098"):
+        assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0092"}, f"链头应为唯一 0092，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0098"}, f"链头应为唯一 0098，实际 {sorted(heads)}（多头 = 各升各的）"
 
     # 从链头反向走：每一跳的父都必须存在（孤立迁移 = alembic 静默漏跑）
-    seen, cur = set(), "0092"
+    seen, cur = set(), "0098"
     while cur is not None:
         assert cur in revs, f"链上出现未注册的父 {cur}"
         assert cur not in seen, "迁移链出现环"
@@ -936,9 +942,12 @@ def test_migration_chain_head_is_0092_and_derived_from_disk() -> None:
 
 
 def test_check_migration_down_knows_the_new_head() -> None:
-    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0092），否则那个脚本对新迁移是瞎的。"""
+    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0098），否则那个脚本对新迁移是瞎的。"""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
            "check_migration_down.py").read_text(encoding="utf-8")
-    assert '"0092": []' in src, "0092 是纯加列迁移，EXPECT 里要有空列表那一行"
+    assert '"0098"' in src, "链尾 0098 没进 EXPECT：那个脚本对它睁眼瞎"
+    # 本轮六条一起登记（不止链尾）：漏一条，那条的父子与清单就没人交叉核对过。
+    for _rev in ("0093", "0094", "0095", "0096", "0097"):
+        assert f'"{_rev}"' in src, f"{_rev} 没进 EXPECT"

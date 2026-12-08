@@ -316,10 +316,13 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
       取消的」这件事除了这一格无处可报（total − passed − failed 那个差额既不能算失败也不能
       算未执行，那正是 D363 要堵的折回）。取消仍留在 not_executed 里（未执行 = total − executed）。
     - `created_by/created_at/updated_at`：语义与 plan_record 同族。updated_at 的第二个写入方
-      是 D210 的改名服务（只改 name）；**内容列**（status/七个计数）仍无列外路径——
-      「行内容不可变 ⇒ 未改名的行 updated_at ≡ created_at」仍是快照语义的断言
+      是 D210 的改名服务（只改 name）；0098 起 `summary`（报告总结）是第三个（只改 summary，
+      写入方 = plan_report_update，Phase 1.2 接线）——它改的是**可编辑元数据**，与 name 同类，
+      所以「内容列不可变」的判定族一直是 status + 七个计数 + 明细行，summary 从第一天起就不在
+      这一族里（它没有可抄的源，不是副本，也就无从「漂」）。**内容列**仍无列外路径——
+      「未改名/未写总结的行 updated_at ≡ created_at」仍是快照语义的断言
       （用例 test_generated_rows_are_immutable_stamp 从库侧逐行钉；D210 起该断言的
-      口径是「改名之外没有任何路径动过内容」，改名用例单独钉「改名只动 name/updated_at」）。
+      口径是「改名与写总结之外没有任何路径动过内容」，改名用例单独钉「改名只动 name/updated_at」）。
       若业主判这列多余，删列与删那条断言是同一个提交。
     """
 
@@ -341,6 +344,12 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
     cancelled: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     executed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     executing: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # 0098：报告总结（人写的结论，MS 报告「报告总结」的同位）。这是**可编辑列**，
+    # 与 name 同类（元数据），不属于上面那族「生成时刻聚合结果副本」——快照冻结的是
+    # status + 七个计数 + 明细行，那九格有源可抄、重算会漂；总结在生成时刻根本没有源。
+    # NULL = 还没人写过（≠ 空串「写过但清空了」）。写入方 = plan_report_update（Phase 1.2），
+    # 读方 = 详情 / 报告预览 / 导出与分享正文。
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 

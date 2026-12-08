@@ -48,5 +48,12 @@ class MockRule(ProjectScopedMixin, TimestampMixin, Base):
     delay_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # 0097：这条规则是为哪个接口定义写的（接口详情 MOCK Tab 的归属轴）。可空 = 未绑定，
+    # 存量规则本来就不是从接口建的，NULL 是它们的真话（零回填）。
+    # 为什么不用 method+path 反推：接口 path 一改，Mock「消失」在用户眼里就是丢了配置——
+    # 静默断链。绑定的是身份不是坐标：接口改 path 不动 Mock（Mock 匹配的是 mock 服务的
+    # path，本来就与接口真实 path 解耦）。删接口也不级联删规则（接口进回收站时 Mock
+    # 还得继续演，这正是 Mock 的存在理由之一）。
+    api_definition_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

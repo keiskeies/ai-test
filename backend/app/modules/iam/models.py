@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, TimestampMixin, UtcDateTime, new_id
@@ -29,6 +29,14 @@ ORG_GROUP_PERMS: tuple[str, ...] = (
 
 # 升级迁移 0050 建出的默认组织；create_project 未指定组织时落到它（不存在则留空）。
 DEFAULT_ORG_CODE = "default"
+
+# 工作空间成员角色（0093）：词表与 ORG_ROLES 分开，因为两层的职责不同——
+# 组织层管「谁能管组织本身」，空间层管「谁能管这个空间下的项目与成员」。
+# 名字沿用 MS 的 WORKSPACE_ADMIN / WORKSPACE_MEMBER，前端 perms.ts 的 WRITE_TAIL 判定
+# 与角色下拉都直接吃这两个字面值。
+WORKSPACE_ADMIN = "WORKSPACE_ADMIN"
+WORKSPACE_MEMBER = "WORKSPACE_MEMBER"
+WORKSPACE_ROLES: tuple[str, ...] = (WORKSPACE_ADMIN, WORKSPACE_MEMBER)
 
 
 class Org(TimestampMixin, Base):
@@ -67,6 +75,49 @@ class Workspace(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
 
 
+class WorkspaceMember(TimestampMixin, Base):
+    """工作空间成员（0093，计划 D2 方案 B / G01）。
+
+    词表独立于 ORG_ROLES：组织层管「谁能管组织」，空间层管「谁能管这个空间里的项目」。
+    WORKSPACE_ADMIN 可管本空间的项目与成员；WORKSPACE_MEMBER 是默认值，兼容期与
+    「项目成员」等价（6.1 的验收口径：切换空间只影响治理页与项目列表，不改项目内可见性）。
+    回填来源 = org_member（ORG_ADMIN→WORKSPACE_ADMIN），迁移侧已做重行检查。
+    """
+
+    __tablename__ = "workspace_member"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    role_code: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=WORKSPACE_MEMBER, server_default=WORKSPACE_MEMBER
+    )
+
+
+class WorkspaceQuota(TimestampMixin, Base):
+    """工作空间配额（0093，计划 6.2 / G11）：一枚空间最多一行。
+
+    两列 JSON 都**只存偏离默认的格子**，不是全量快照：
+    - `limits` 的键集 = `iam/quota.py::QUOTA_KEYS`（Phase 6.2 落地），缺省的键 = 不限。
+    - `enabled_modules` 缺省跟随代码默认（全开），只有显式关掉的模块才写进来。
+    存全量快照的后果：以后新增一格配额，所有历史行都携带那个时代不存在的键——
+    那是把「当时没这项」写成谎话。缺省值改主意时不迁数据（见 6.2 的口径说明）。
+
+    `hard_enforce=false` = 只告警不拦截（D9 先软后硬）。默认软，逐空间由业主确认后打开。
+    零回填：没有配额的现状就是「全部不限 + 全开」，不需要行来表达。
+    """
+
+    __tablename__ = "workspace_quota"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    workspace_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    limits: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    enabled_modules: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    hard_enforce: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
 class User(TimestampMixin, Base):
     __tablename__ = "app_user"
 
@@ -90,6 +141,16 @@ class Project(TimestampMixin, Base):
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # D269：项目归属组织（可空=尚未归档）。只做分组，不参与数据权限。
     organization_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 0093：项目归属工作空间（可空=回填时该项目还没有组织）。治理页与项目列表按它筛，
+    # 项目内数据可见性仍由 project_member 决定（兼容期口径，见计划 6.1 验收）。
+    workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 0098 生命周期两轴，都不折进 status（理由见迁移 docstring）：
+    # status == "normal" 是现存读路径的谓词，新状态各走各的列，旧谓词继续为真。
+    archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # 软删用时间戳而不是布尔：回收站按删除时间倒序要「何时」，恢复要能置回 NULL，
+    # 而 IS NULL / IS NOT NULL 同时表达「是否」——一份真相两件事（同 share_link.revoked_at）。
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 class ProjectMember(TimestampMixin, Base):

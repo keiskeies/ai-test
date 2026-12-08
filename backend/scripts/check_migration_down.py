@@ -184,6 +184,23 @@ EXPECT: dict[str, list[str]] = {
     # D422：run_record 加 failure_kind 一列 + 同名索引（纯加，无 drop 表）。
     # 真判据在 tests/test_d422_failure_kind.py（列在、词表对表、写入路径落值、NULL=未判定）。
     "0092": [],
+    # ── MeterSphere 全量对齐（docs/2026-12-08-metersphere-full-parity-plan.md）──────────
+    # 0093 工作空间兼容层：workspace_member + workspace_quota 两张新表 + project.workspace_id。
+    # up 里有 DML 回填（op.get_bind）⇒ 走源码正则回落；回填四脚（每组织一枚 workspace、
+    # 项目按 organization_id 归属、无组织项目留空、org_member→workspace_member 角色映射 +
+    # 幂等重升）的一次性判据见本轮 §Phase 0.3 记录，不在本脚本里（本脚本只验 down 脱得干净）。
+    "0093": ["workspace_member", "workspace_quota"],
+    # 0094 UI 场景层：ui_suite 一张表 + ui_case 四列（browser/performance_mode/variables/suite_id）。
+    "0094": ["ui_suite"],
+    # 0095 性能场景来源：perf_case 五列（source/jmx_file_id/thread_groups/csv_files/source_scenario_id）。
+    "0095": [],
+    # 0096 报表构建器存储层：report_definition + report_snapshot 两张表（都不是项目级混入，
+    # project_id 可空装平台级行）。
+    "0096": ["report_definition", "report_snapshot"],
+    # 0097 Mock 显式绑定接口定义：mock_rule 加 api_definition_id 一列 + 索引，零回填。
+    "0097": [],
+    # 0098 项目生命周期 + 报告总结：project 三列（archived/deleted_at/deleted_by）+ plan_report.summary。
+    "0098": [],
 }
 
 
