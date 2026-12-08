@@ -142,6 +142,11 @@
 - **L5**：G2 的归档/软删沿用 `project:update` 与 `project:delete`，动词 `archive`/`restore`
   **不引入**——`archived` 是 `project_update` 的一个字段开关（Boolean 列，见 0098），
   软删是 `project_delete` 从硬删改语义，两条都不需要新动词位。这样 `WRITE_TAIL` 一行都不用改。
+- **L6 无人认领页的入口挂载全归 leader**：`functionalCases.tsx`（1633 行）、`api.tsx`（1966 行）、
+  `performanceCases.tsx`（506 行）这三个大页**没有任何 agent 拥有**，因此新组件（B2 脑图工作视图、
+  C1 的 CASE 视图 / MOCK Tab、E1 的 JMX 导入 + 三页签）的**挂载点一律由 leader 在 Wave 2 写**。
+  组件 owner 交"自包含组件 + 逐字挂载补丁 + testid"，不许自己去改这三个文件——
+  这三个文件是本轮唯一"多人想改但只有一个主人"的地方，也是丢改动概率最高的地方。
 
 ## 七、波次
 
