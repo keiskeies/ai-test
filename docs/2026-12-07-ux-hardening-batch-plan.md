@@ -452,6 +452,44 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 但收集完成后才落的文件**不在**那一轮的统计行里 ⇒ 那一轮的绿证是给旧树发的牌。
 所以顺序固定为：① 落地 → 落该测试 + 两次提交 → **重跑一次全量 ①** 作为证书。
 
+### D431 证书 ⑦ 红查出的一条：D418 的新夹取让 Pilot 浮窗压住回收站操作钮（批尾收口时被迫立项）
+
+**怎么查出来的**：批尾全量 ⑦ 首跑（`.tmp/g7_e2e_2026_12_08_d429.r1.exit`，`e2e_rc=1`，
+1 failed / 132 passed / 2 skipped）红在本批 D425 自己写的那条 `pilotDraft` ④「ADB 设备卡点让 Pilot 排查」，
+而它在基线 ⑦（`.tmp/g7_e2e_2026_12_07_d416.exit`，133 passed）里是 `ok`。定向隔离重跑必红 ⇒ **不是抖动**。
+
+**定位方法（留形，下批撞见同类不必再猜）**：`--trace=on` 跑那一腿，把 `trace.zip` 里的 `2-trace.trace`
+按 JSONL 解：pending action = 有 `before` 无 `after` 的那一条，它的 `log` 事件（按 `callId` 归组）逐行写着重试理由。
+本轮唯一 pending 的 `click` 目标是 `adb-device-restore`，理由每行都是
+「`bench-stream` from `pilot-window` subtree intercepts pointer events」；后端日志同时**一条
+`POST /adb-devices/<id>/restore` 都没收到** ⇒ 点击从未派发，不是断言写错、也不是服务端慢。
+
+**根因**：D418（`e8eb275`，2026-12-08 落盘）把横/纵夹取从「只夹锚点」改成「视口装得下就整窗入屏」，
+于是 `DEFAULT_GEO` 480×620 在 e2e 的 1440×900（`web/playwright.config.ts:24`）默认位算成
+`x∈[952,1432]`、`y∈[204,824]`——回收站那张卡的操作钮正落在这块地方。**基线 ⑦ 跑在 D418 之前**，
+所以这一腿从没在新夹取规则下跑过：绿证按时间边界划的覆盖面，盖不住它之后落盘的几何改动。
+
+**裁定（留痕而不挂待裁，业主划掉即翻案）**：**产品侧不改，改测试**。非模态、可拖、可缩、可关的浮层
+压住底下内容时，真人的动作就是关掉或拖开；关闭键的原话「关闭 Pilot（会话继续运行）」说的正是这个用途
+（`web/src/agent/float/PilotDock.tsx:90`）。所以 `web/e2e/pilotDraft.spec.mjs:430` 在回收站那三段之前
+按真人做法关窗，并断言球回来（窗开时球让位成 `display:none`）。同族先例＝`parkBallAway`（`8306557`：
+悬浮球默认停在右下、压在行 `⋯` 菜单项上，测试先把球挪到左上角）。
+**不采用的两种弱化**：给 `click` 加 `force` 或 `pointer-events: none` —— 那等于把「浮层压住按钮」这个
+真实可用性缺陷从测试里抹掉，而不是处理它。
+
+**顺带记一笔存量（不修）**：`cancelled` 被 `backend/app/modules/functional/schemas.py:553` 的 `status`
+pattern 拒掉，异常又被 `backend/app/core/automation_sync.py:63` 的 `except Exception` 吞成 warning
+⇒ 基线绿证里同样有这一发，与本批无关；要不要让 pattern 接受 `cancelled` 属下一批口径。
+
+**落位**：`web/e2e/pilotDraft.spec.mjs` +15 行（提交 `f4fdca8`）。`web/e2e/**` 不在 ① 的读集里
+（现量 `backend/tests` 无任何测试读 `web/e2e/`）⇒ 本改动不 taint 证书 ①，只需重跑 ⑦。
+
+**DoD**：定向 `pilotDraft -g "④"` 绿（`.tmp/d455_fix_pilot4.log` 的汇总行 `1 passed`——**这份日志没有
+`*_rc=` 字段**，按本批 §二十 立的口径它只算"正文证据"，不算证书；当时没带 rc 是因为修法要抢在 ⑦ 重跑前自证，
+而 ⑦ 一在飞就独占 5321/8321/9999，没法再补跑一次带字段的定向跑）；⑥ 在含本改动的树上复量
+（`tsc_rc=0` 见 `.tmp/d455_tsc.log`，`vitest_rc=0` 见 `.tmp/d455_vitest.log`，两份都有字段）；全量 ⑦ 重跑落
+`.tmp/g7_e2e_2026_12_08_d429.exit` 且 `e2e_rc=0`，分母与基线 133 passed / 2 skipped 对齐。
+
 ## 3. 每卡 DoD
 
 沿用 `2026-12-05-multiprotocol-rollout-plan.md` §6 的严格度，本批统一要求：
