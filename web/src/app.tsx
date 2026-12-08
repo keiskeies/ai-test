@@ -227,6 +227,8 @@ const router = createHashRouter([
       { path: "orgs", element: <OrgsPage /> },
       { path: "ui/elements", element: <UiElementsPage /> },
       { path: "ui/cases", element: <UiCasesPage /> },
+      // G04：UI 套件（场景层容器）。静态挂载同两个兄弟页——本页只引 antd + ui 共用件。
+      { path: "ui/suites", element: <UiSuitesPage /> },
       // G06：UI 报告。详情是本页 Drawer 而非子路由，所以没有 ui/reports/:id。
       // 静态挂载与两个兄弟页一致（本页无 Monaco/图表分片，lazy 只会多一次往返）。
       { path: "ui/reports", element: <UiReportsPage /> },
