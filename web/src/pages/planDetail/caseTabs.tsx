@@ -1,0 +1,256 @@
+// 计划详情·类型页签（G02，Phase 1.1：MS 计划详情五个类型页签）。
+//
+// 一份实现、五个页签：五个类型页签共用下面这一个 PlanCaseTable 形状的组件，
+// 只有「结论列 + 行操作」随类型分支（功能走人工结论四值，其余走 run 折叠四值）——
+// 五份列定义就是五份会各自漂移的真相，parity 计划 §6.2 点名的正是这件事。
+//
+// 词表（重要）：页签的 type ↔ subject_type 映射**只在后端一处**
+// （schemas.PLAN_CASE_TYPE_TABS，schemas.py:312）。下面的 PLAN_TYPE_TABS 是那份映射的
+// 前端镜像，键序与配对由 planDetail.test.tsx 的源码对表门钉住（subjectVocab 同法）。
+// adb_case 能挂进计划、但没有 MS 页签——映射表里故意没有它，后端对词表外 type 走 422
+// 而不是静默空表；ADB 关联的看处在「关联用例」页签的类型分段器，脚注里写明指路。
+//
+// 数据面：GET /plans/{id}/cases（plan_cases_by_type，perm testplan:link:read）。
+// 与「关联用例」页签读同一张 plan_case_link、逐字同序（sort_order, seq, id），type 只是
+// 查询分流。结论仍按 link_id join 页级 /status（口径 ②：join 不上画「—」，绝不现算）；
+// 功能列走 /functional-cases 的精确四值（/status 只有 passed/failed 两轴，画不出「阻塞」）。
+// 关键词是**服务端** LIKE（打在关联行的名称快照上）——搜索框说的是真话，与 D15 里
+// 「在本页已加载的 N 条里筛」那种客户端框相对，两种诚实各标各的。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Button, Input, Modal, Space, Table, Typography, message } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import { can } from "../../auth/perms";
+import { ApiErr } from "../../api/client";
+import { planApi, type PlanFunctionalCaseRow, type PlanLinkRow, type PlanStatusOut } from "../../api/plan";
+import { fmtTime } from "../../shared/timefmt";
+import { ListPager } from "../../shared/listPagination";
+import SectionCard from "../../ui/SectionCard";
+import RowActions from "../../ui/RowActions";
+import EmptyState from "../../ui/EmptyState";
+import { EchoBlock, ENV_INHERIT, FuncResultCell, LinkResultCell, shortId,
+  type PlanLinkStatusOut } from "./cells";
+import { FuncExecModal } from "./execModal";
+import { FunctionalHistoryDrawer } from "./historyDrawer";
+
+/** 后端 PLAN_CASE_TYPE_TABS（schemas.py）的前端镜像：type = MS 页签词表（URL 参数），
+ *  subjectType = 本仓词表（画标签用）；label 是页签文案（UI 文案，不参与对表）。
+ *  键序也钉着——页签顺序是产品承诺的排班，后端字典序变了这里要一起看见。 */
+export const PLAN_TYPE_TABS = [
+  { type: "functional", subjectType: "functional_case", label: "功能用例" },
+  { type: "api", subjectType: "api_case", label: "接口用例" },
+  { type: "api_scenario", subjectType: "scenario", label: "接口场景" },
+  { type: "ui", subjectType: "ui_case", label: "UI 用例" },
+  { type: "performance", subjectType: "perf_case", label: "性能用例" },
+] as const;
+export type PlanCaseTab = (typeof PLAN_TYPE_TABS)[number];
+
+export default function CaseTypeTab({ tab, planId, projectId, perms, status, archived,
+  refreshToken, onStatusChanged }: {
+  tab: PlanCaseTab;
+  planId: string;
+  projectId: string;
+  perms: string[];
+  /** 页级实时状态：结论 join 的唯一来源（与「关联用例」页签同一份，页面不另取）。 */
+  status: PlanStatusOut | null;
+  archived: boolean;
+  refreshToken: number;
+  onStatusChanged: () => void;
+}) {
+  const canLinkRead = can(perms, "testplan:link:read");
+  const canLinkDelete = can(perms, "testplan:link:delete");
+  const canFuncExec = can(perms, "testplan:functional:execute");
+  const isFunc = tab.type === "functional";
+
+  const [rows, setRows] = useState<PlanLinkRow[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [current, setCurrent] = useState(1);
+  const [pageSize, setPageSize] = useState(50); // = 后端 PlanCasesByTypeIn size 默认
+  // 关键词是服务端过滤：输入框（kwInput）与**已提交**的关键词（keyword）分开——
+  // 每敲一个字符发一条 LIKE 请求不是「搜索」，是刷屏。
+  const [kwInput, setKwInput] = useState("");
+  const [keyword, setKeyword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyLinkId, setBusyLinkId] = useState<string | null>(null);
+  const [funcMap, setFuncMap] = useState<Map<string, PlanFunctionalCaseRow>>(new Map());
+  const [execTarget, setExecTarget] = useState<PlanLinkRow | null>(null);
+  const [histTarget, setHistTarget] = useState<PlanLinkRow | null>(null);
+
+  const load = useCallback(async (): Promise<void> => {
+    if (!canLinkRead) return;
+    setLoading(true);
+    try {
+      const page = await planApi.casesByType(planId, {
+        project_id: projectId, type: tab.type, current, size: pageSize,
+        ...(keyword ? { keyword } : {}),
+      });
+      setRows(page.items);
+      setTotal(page.total ?? null);
+      setError(null);
+    } catch (e: unknown) {
+      setRows([]); setTotal(null);
+      setError(e instanceof ApiErr ? e.message : "这一类用例没取到");
+    } finally { setLoading(false); }
+  }, [canLinkRead, planId, projectId, tab.type, current, pageSize, keyword]);
+  useEffect(() => { void load(); }, [load, refreshToken]);
+
+  /** 功能页签才有精确结论可取（size 取后端上限 200 ≥ 本页 50；失败空 Map → 画「—」）。 */
+  useEffect(() => {
+    if (!canLinkRead || !isFunc || rows.length === 0) { setFuncMap(new Map()); return; }
+    void (async () => {
+      try {
+        const r = await planApi.listFunctional(planId, { project_id: projectId, current: 1, size: 200 });
+        setFuncMap(new Map(r.items.map((x) => [x.link_id, x])));
+      } catch { setFuncMap(new Map()); }
+    })();
+  }, [canLinkRead, isFunc, planId, projectId, rows]);
+
+  // join 的唯一键：status.links[i].link_id == 行 id（与 linksTab 口径 ② 逐字同）。
+  const statusMap = useMemo(
+    () => new Map((status?.links ?? []).map((l) => [l.link_id, l as PlanLinkStatusOut])),
+    [status],
+  );
+
+  function removeLink(row: PlanLinkRow): void {
+    Modal.confirm({
+      title: `从计划摘除「${row.subject_name}」？`,
+      content: "摘挂只删关联行，用例对象本身毫发无损；已生成的报告是快照副本，也不动。",
+      okText: "摘除", okButtonProps: { danger: true, "data-testid": "plan-case-remove-ok" },
+      cancelText: "取消", centered: true,
+      onOk: async () => {
+        setBusyLinkId(row.id);
+        try {
+          await planApi.deleteLink(row.plan_id, row.id, { project_id: projectId });
+          message.success("已摘除");
+          void load();
+          onStatusChanged(); // 分母变了：状态卡的计数与两个率跟着重取
+        } catch { /* toast 已在 client 弹 */ } finally { setBusyLinkId(null); }
+      },
+    });
+  }
+
+  const cols: ColumnsType<PlanLinkRow> = [
+    { title: "对象", key: "subject",
+      render: (_: unknown, r) => (
+        <Typography.Text className="tp-text-sm"
+          data-testid={"plan-case-row-" + r.id}>{r.subject_name}</Typography.Text>
+      ) },
+    { title: "对象 id", dataIndex: "subject_id", key: "subject_id", width: 120,
+      render: (v: string) => (
+        <Typography.Text type="secondary" className="tp-mono tp-text-xs" title={v}>{shortId(v)}</Typography.Text>) },
+    { title: "执行结论", key: "result", width: 150,
+      render: (_: unknown, r) => isFunc
+        ? <FuncResultCell row={funcMap.get(r.id)} linkId={r.id} />
+        : <LinkResultCell st={statusMap.get(r.id)} rowId={r.id} /> },
+    { title: "环境", key: "env", width: 130,
+      render: (_: unknown, r) => (
+        // 短 id 是生码；改环境去「关联用例」页签（那一节才有 env 编辑把手与名称清单）。
+        <Typography.Text className="tp-text-sm" data-testid={"plan-case-env-" + r.id}>
+          {r.env_id ? shortId(r.env_id) : ENV_INHERIT}
+        </Typography.Text>) },
+    { title: "挂入时间", dataIndex: "created_at", key: "created_at", width: 150,
+      render: (v: string | null) => (
+        <Typography.Text className="tp-text-sm">{fmtTime(v) ?? "—"}</Typography.Text>) },
+    // 行操作（规范 §3.1）：功能行 记录结论/历史/摘除 → 主操作 + ⋯；其余类型只剩摘除
+    // 一个把手 → 原样画按钮不套 ⋯（单动作不合并，与 linksTab 同尺）。
+    { title: "", key: "ops", width: 96, fixed: "right",
+      render: (_: unknown, row: PlanLinkRow) => {
+        const canExec = isFunc && canFuncExec && !archived;
+        const actCount = (canExec ? 1 : 0) + (isFunc ? 1 : 0) + (canLinkDelete ? 1 : 0);
+        if (actCount < 2) {
+          if (canExec) {
+            return <Button size="small" data-testid={"plan-func-exec-" + row.id}
+              onClick={() => setExecTarget(row)}>记录结论</Button>;
+          }
+          if (isFunc) {
+            return <Button size="small" data-testid={"plan-func-history-" + row.id}
+              onClick={() => setHistTarget(row)}>历史</Button>;
+          }
+          if (canLinkDelete) {
+            return <Button size="small" danger data-testid={"plan-case-remove-" + row.id}
+              disabled={busyLinkId === row.id} onClick={() => removeLink(row)}>摘除</Button>;
+          }
+          return null;
+        }
+        return (
+          <RowActions testId="plan-case-row-actions"
+            primary={canExec
+              ? { label: "记录结论", testId: "plan-func-exec-" + row.id, onClick: () => setExecTarget(row) }
+              : { label: "历史", testId: "plan-func-history-" + row.id, onClick: () => setHistTarget(row) }}
+            items={[
+              ...(canExec ? [{ key: "history", label: "历史", testId: "plan-func-history-" + row.id,
+                onClick: () => setHistTarget(row) }] : []),
+              ...(canLinkDelete ? [{
+                key: "del", label: "摘除", danger: true, separatorBefore: true,
+                testId: "plan-case-remove-" + row.id, disabled: busyLinkId === row.id,
+                onClick: () => removeLink(row),
+              }] : []),
+            ]} />
+        );
+      } },
+  ];
+
+  if (!canLinkRead) {
+    return (
+      <Alert type="warning" showIcon data-testid={"plan-detail-cases-noread-" + tab.type}
+        message="当前项目没有 testplan:link:read 权限"
+        description="这一类用例清单需要读权限，缺位时这一节整块不演空表。" />
+    );
+  }
+
+  return (
+    <SectionCard title={tab.label + "（计划内）"} testId={"plan-detail-cases-" + tab.type}>
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Input.Search allowClear style={{ width: 260 }} placeholder="按名称过滤（服务端）"
+          data-testid={"plan-case-kw-" + tab.type} loading={loading}
+          value={kwInput} onChange={(e) => setKwInput(e.target.value)}
+          onSearch={(v) => { setKeyword(v.trim()); setCurrent(1); }} />
+      </Space>
+      {error && (
+        <Alert type="error" showIcon style={{ marginBottom: 8 }}
+          data-testid={"plan-detail-cases-error-" + tab.type}
+          message="这一类用例加载失败" description={<EchoBlock text={error} />} />
+      )}
+      <Table<PlanLinkRow> size="small" rowKey="id" dataSource={rows} columns={cols}
+        loading={loading} pagination={false}
+        locale={{ emptyText: <EmptyState
+          variant={error ? "error" : keyword ? "filtered" : "first"}
+          title={error
+            ? "没取到这一类用例——原因见上方错误条"
+            : keyword
+              ? "当前筛选下没有这一类用例（清空关键词看全部）"
+              : "这一类在计划里还没有用例（去「关联用例」页签加关联）"}
+          // D417：错误与筛选两支各递原地把手（同 projects.tsx 口径）——「点右上角刷新」
+          // 那种指路句把同一件事推到页头，用户在空态前就能点的动作不该长在外面。
+          primary={error ? (
+            <Button size="small" type="primary" data-testid={"plan-case-retry-" + tab.type}
+              onClick={() => void load()}>重试</Button>
+          ) : keyword ? (
+            <Button size="small" data-testid={"plan-case-clear-" + tab.type}
+              onClick={() => { setKwInput(""); setKeyword(""); setCurrent(1); }}>清除筛选</Button>
+          ) : undefined} /> }} />
+      <div className="tp-cardfoot">
+        <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
+          {isFunc
+            ? "「执行结论」读功能用例的精确四值（通过/失败/阻塞/跳过），不是 /status 的两轴折叠。"
+            : "「执行结论」按 link_id join 实时状态——join 不上画「—」（跨页时是常态，不是没跑过）。"}
+          {" "}改名/排序/批量摘除在「关联用例」页签（排序要求整页覆盖全部关联，类型切片给不出这个答案）；
+          ADB 用例可挂进计划但没有对应类型页签，看处在「关联用例」的类型分段器。
+        </Typography.Text>
+        <ListPager current={current} pageSize={pageSize} total={total}
+          onPage={(p) => setCurrent(p)} onPageSize={(n) => { setPageSize(n); setCurrent(1); }} />
+      </div>
+
+      <FuncExecModal open={execTarget !== null} row={execTarget} planId={planId}
+        projectId={projectId} onClose={() => setExecTarget(null)}
+        onDone={() => {
+          setExecTarget(null);
+          void load(); // 结论列重取
+          onStatusChanged(); // 两率重取：同源不同出口
+        }} />
+      {/* 本页签没拉成员名单（那是「关联用例」节的事）：历史里的执行人画短 id——生码不编名。 */}
+      <FunctionalHistoryDrawer target={histTarget} planId={planId} projectId={projectId}
+        executorName={(uid) => shortId(uid)} onClose={() => setHistTarget(null)} />
+    </SectionCard>
+  );
+}

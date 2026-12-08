@@ -282,6 +282,57 @@ export type PlanMinderTree = {
   total_cases: number;
 };
 
+// ── Phase 1.1 / 1.2：MS 类型页签取数 + 报告预览（G02 / G03） ────────────────
+/** GET /plans/{id}/cases 的入参镜像（后端 schemas.PlanCasesByTypeIn 逐字）。
+ *  type 是 **MS 页签词表**（五值），不是本仓 subject_type 六值——映射只在后端
+ *  PLAN_CASE_TYPE_TABS 一处（schemas.py），前端跟着页签词表走，不另拼 subject_type。
+ *  词表外 type 后端 422（不是静默空表）；生成物没有这条 operations（gen:api 禁跑），
+ *  整个入参类型手写，字段一改不会编译报错——改后端 PlanCasesByTypeIn 时手动来改这里。 */
+export type PlanCasesByTypeQuery = {
+  project_id: string;
+  type: string;
+  /** 打在关联行的 subject_name 快照列上（服务端 LIKE，不 join 用例本体） */
+  keyword?: string;
+  current: number;
+  size: number;
+};
+
+/** Phase 1.2：分类型统计一行 = 一个 subject_type 的实时折叠（镜像 PlanPreviewTypeStat）。
+ *  率不在前端重算：pass_rate/execute_rate 与 _rates 同式（分母 = 本类型 total，
+ *  空类型 0.0 不是 1.0）。 */
+export type PlanPreviewTypeStat = {
+  subject_type: string;
+  total: number;
+  passed: number;
+  failed: number;
+  fake_error: number;
+  executed: number;
+  executing: number;
+  not_executed: number;
+  pass_rate: number;
+  execute_rate: number;
+};
+
+/** Phase 1.2：报告预览回包（镜像 PlanReportPreviewOut——端点返回标注是具体模型，
+ *  但 gen:api 禁跑，生成物里暂时没有它；字段与后端 schemas.py 逐字一致）。
+ *  report 复用 PlanReportListRow（同一份 _report_row 投影）：
+ *  · report = null 是「还没生成过报告」，不是 0；数字是冻结快照。
+ *  · types/bug_count/blocked/skipped/env_ids 是**实时**现算（与 /status 同一折叠）。
+ *  · pool_state/pool_note：资源池的诚实占位（本仓执行面不落执行器绑定，未采集）。 */
+export type PlanReportPreviewOut = {
+  plan_id: string;
+  project_id: string;
+  report: PlanReportListRow | null;
+  types: PlanPreviewTypeStat[];
+  bug_count: number;
+  blocked: number;
+  skipped: number;
+  /** 关联行里出现过的 env_id（去重升序）。空列表 = 全部沿用对象默认，不是「无环境」。 */
+  env_ids: string[];
+  pool_state: string;
+  pool_note: string;
+};
+
 // ── D207：计划缺陷清单（只读聚合） ─────────────────────────────────────────
 // 行类型镜像后端 schemas.PlanBugOut（逐字段一致）；数据是缺陷本体的实时投影，
 // 不存快照，前端也不缓存成第二份真相。
@@ -574,6 +625,25 @@ export const planApi = {
    *  perm testplan:link:read；回收站里的缺陷不出现（读的是「这个计划暴露了哪些缺陷」）。 */
   listBugs: (planId: string, q: PlanBugListQuery) =>
     get<Page<PlanBugRow>>("/plans/" + enc(planId) + "/bugs?" + qs(q), { silent: true }),
+
+  // ── Phase 1.1：MS 类型页签取数（G02；planDetail/caseTabs.tsx 消费） ────────
+
+  /** 按 MS 类型页签读计划关联行（perm testplan:link:read；与 listLinks 同一张
+   *  plan_case_link，type 只是查询分流）。响应外壳手写 Page<PlanLinkRow>：services 返回
+   *  core Page(items, next_cursor=None, total=…)，200 在生成物里是裸 `{}`（返回标注
+   *  ServiceResult，与 listLinks/listReports 同病）。行 = _link_out，与 listLinks 逐字同形，
+   *  所以复用 PlanLinkRow 镜像。排序口径与 listLinks 逐字相同（sort_order, seq, id）。 */
+  casesByType: (planId: string, q: PlanCasesByTypeQuery) =>
+    get<Page<PlanLinkRow>>("/plans/" + enc(planId) + "/cases?" + qs(q), { silent: true }),
+
+  // ── Phase 1.2：报告预览（G03；planDetail/summaryTab.tsx 消费） ─────────────
+
+  /** 报告预览一屏（perm testplan:report:read——与报告列表同一读位）。
+   *  返回标注是具体模型 PlanReportPreviewOut，但生成物里还没有（gen:api 禁跑），
+   *  响应类型引上方的手写镜像。silent：预览页签自己有失败提示条。 */
+  reportPreview: (projectId: string, planId: string) =>
+    get<PlanReportPreviewOut>("/plans/" + enc(planId) + "/report-preview?"
+      + qs({ project_id: projectId }), { silent: true }),
 
   // ── 报告家族（列表 + 生成）：6b 详情页消费；报告详情一族归 6c ─────────────
 

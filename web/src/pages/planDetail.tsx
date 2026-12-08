@@ -61,6 +61,8 @@ import LinksTab from "./planDetail/linksTab";
 import MinderTab from "./planDetail/minderTab";
 import BugsTab from "./planDetail/bugsTab";
 import ReportsTab from "./planDetail/reportsTab";
+import CaseTypeTab, { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
+import SummaryTab from "./planDetail/summaryTab";
 import { EchoBlock } from "./planDetail/cells";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
@@ -275,6 +277,22 @@ function Detail() {
                 onStatusChanged={() => void loadStatus()} />
             ),
           },
+          /* G02（Phase 1.1）：MS 计划详情的五个类型页签。词表不在这里再写一遍——
+             PLAN_TYPE_TABS 是后端 PLAN_CASE_TYPE_TABS（schemas.py）的镜像，配对与键序
+             由 planDetail.test.tsx 的源码对表门钉住。故意**不加 forceRender**：
+             老四页签进页就取数（D298 时只有四份），再叠六份按需懒挂的页签若也 forceRender，
+             进页就是十条请求的扇出，且每份数据都有人按需看——没打开的页签先取数，
+             取的就是「用户没要的旧快照」。adb_case 没有对应页签（后端映射表里就没有它，
+             词表外 type 走 422），看处在「关联用例」的类型分段器。 */
+          ...PLAN_TYPE_TABS.map((t) => ({
+            key: "case-" + t.type,
+            label: <span data-testid={"plan-tab-case-" + t.type}>{t.label}</span>,
+            children: (
+              <CaseTypeTab tab={t} planId={plan.id} projectId={projectId} perms={perms}
+                status={status} archived={!!plan.archived} refreshToken={refreshToken}
+                onStatusChanged={() => void loadStatus()} />
+            ),
+          })),
           ...(minderOn ? [{
             key: "minder",
             label: <span data-testid="plan-tab-minder">功能脑图</span>,
@@ -298,6 +316,17 @@ function Detail() {
             forceRender: true,
             children: (
               <ReportsTab planId={plan.id} projectId={projectId} perms={perms}
+                refreshToken={refreshToken} />
+            ),
+          },
+          /* G03（Phase 1.2）：报告统计预览的页签壳。同样懒挂——预览的读门是
+             report:read，没有这一位的用户连页签都不会点开；权限缺失的说明在组件内部
+             （与 reportsTab 的 plan-detail-reports-noread 同款分流）。 */
+          {
+            key: "summary",
+            label: <span data-testid="plan-tab-summary">统计预览</span>,
+            children: (
+              <SummaryTab planId={plan.id} projectId={projectId} perms={perms}
                 refreshToken={refreshToken} />
             ),
           },

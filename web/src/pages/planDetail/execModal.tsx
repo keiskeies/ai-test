@@ -42,6 +42,7 @@ export function FuncExecModal({ open, row, planId, projectId, onClose, onDone }:
 
   return (
     <ModalShell open={open} onCancel={onClose} centered size="sm" destroyOnHidden
+      data-testid="plan-func-exec-modal"
       title={`记录执行结论——${row?.subject_name ?? ""}`}
       okText="保存结论" cancelText="取消" confirmLoading={busy}
       okButtonProps={{ "data-testid": "plan-func-exec-ok" }}
