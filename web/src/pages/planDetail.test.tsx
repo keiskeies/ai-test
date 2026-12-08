@@ -195,7 +195,7 @@ interface Opts {
   functionalLinks?: boolean;
   /** D398：关联列表换成 N 条、按 current/size 真切片（全选翻页腿）。 */
   manyLinks?: number;
-  /** G02：类型页签 /cases 首拉 503（错误条 + 空态文案分岔腿）。 */
+  /** G02：类型页签 /cases **首拉** 503（错误条 + 空态文案分岔 + 原地重试真重发腿）。 */
   casesFail?: boolean;
   /** G03：report-preview 首拉 503（错误条 + 「失败不留谎」清屏腿）。 */
   previewFail?: boolean;
@@ -213,6 +213,7 @@ function mockBackend(over: Opts = {}) {
   calls.length = 0;
   let planFailed = false;
   let statusFailed = false;
+  let casesFailed = false; // casesFail 的「已失败过一次」闩：第二次放行，供原地重试腿验证恢复
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -391,7 +392,8 @@ function mockBackend(over: Opts = {}) {
     // type 决定查询分流（映射外的 type → 422，不是静默空表）；keyword 是 subject_name
     // 快照上的服务端 LIKE；total 是过滤后的真分母（不是 items.length）。
     if (url.startsWith("/api/v1/plans/p1/cases?") && method === "GET") {
-      if (over.casesFail) {
+      if (over.casesFail && !casesFailed) {
+        casesFailed = true;
         return resp(503, { code: "cases_unavailable", message: "类型服务暂不可用：分片超时", details: {} });
       }
       const byType: Record<string, PlanLinkOut[]> = {
@@ -1638,9 +1640,19 @@ describe("G02 类型页签：空态 / 失败 / 摘除 / 功能页人工结论", 
     expect(await screen.findByTestId("plan-detail-cases-error-performance")).toBeTruthy();
     expect(screen.getByTestId("plan-detail-cases-performance").textContent)
       .toContain("类型服务暂不可用：分片超时"); // ApiErr.message 原话，不翻译
-    expect(screen.getByText("没取到这一类用例——原因见上方错误条，点右上角「刷新」重试")).toBeTruthy();
+    // 空态改口只说「原因见上方错误条」——D417 追加裁定把「点右上角『刷新』重试」那句指路
+    // 换成了原地「重试」把手（caseTabs.tsx:223-227）。指路句不配把手是这条门的现行违规，
+    // 所以这里钉的是**把手真能重发**，而不是那句已经被判违规的话。
+    expect(screen.getByText("没取到这一类用例——原因见上方错误条")).toBeTruthy();
     // 失败把数据清干净再挂错误：不许在空/旧行上盖一条「加载失败」。
     expect(screen.queryByTestId("plan-case-row-lkA1")).toBeNull();
+    // 原地「重试」不是装饰：点下去真发第二次请求，错误条随之消失（桩第二次放行）。
+    const casesCalls = calls.filter((c) => c.url.startsWith("/api/v1/plans/p1/cases")).length;
+    fireEvent.click(screen.getByTestId("plan-case-retry-performance"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.url.startsWith("/api/v1/plans/p1/cases")).length,
+    ).toBe(casesCalls + 1));
+    await waitFor(() => expect(screen.queryByTestId("plan-detail-cases-error-performance")).toBeNull());
   });
 
   it("接口行只剩摘除一个把手 → 不套 ⋯（§3.1 单动作不合并）；DELETE body 恰 {project_id}，确认后重拉本页与状态", async () => {
