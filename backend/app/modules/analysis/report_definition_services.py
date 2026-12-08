@@ -36,7 +36,7 @@ from app.modules.analysis.datasets import (
 from app.modules.analysis.models import ReportDefinition, ReportSnapshot
 from app.modules.analysis.services import _iso
 from app.modules.defect.services import _csv_safe
-from app.modules.workbench.services import window_start_utc
+from app.shared.daywindow import window_start_utc
 
 DEFAULT_DAYS = 30
 

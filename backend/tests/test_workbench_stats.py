@@ -22,7 +22,7 @@ from app.modules.api_test.models import ApiCase, ApiDefinition
 from app.modules.execution.models import RunRecord
 from app.modules.scenario.models import Scenario
 from app.modules.ui_test.models import UiCase
-from app.modules.workbench.services import window_start_utc
+from app.shared.daywindow import window_start_utc
 
 TZ_OFFSET = timedelta(hours=8)
 

@@ -23,7 +23,7 @@ cancelled 归属、可按哪些维度分组、可按哪些时间字段过滤、�
 - debug 运行：`trigger != "debug"` 是 base 谓词（testplan 的 plan_status 同款），
   筛选条件改不动 base（filters 与 base 是 AND 的两叠，白名单字段里没有 trigger 的
   「反选」路径）。
-- 时间分桶复用 `workbench.services` 的 `window_start_utc`/`_day_local`（台账 §139.4：
+- 时间分桶复用 `shared/daywindow` 的 `window_start_utc`/`day_local`（台账 §139.4：
   全仓 0 处 SQL strftime/DATE(，分桶在 Python 侧，别写第四份）。粒度只开 day/month
   两个**日历**桶——周桶要做也得按日历周边界，拍脑袋的「每 7 天」是编造口径。
 
@@ -50,7 +50,7 @@ from app.modules.testplan.services import (
     FAILING_STATUSES,
     TERMINAL_STATUSES,
 )
-from app.modules.workbench.services import _day_local, _utc_naive
+from app.shared.daywindow import day_local, utc_naive
 
 # 口径版本：写进每个快照 payload。目录里的口径将来修订（改分子/分母/词表）必须 bump，
 # 历史快照凭这格 + 自己存的 measures 元数据自证「我是按哪一版口径算的」。
@@ -320,7 +320,7 @@ def _bucket_label(raw: object | None, dim: DimSpec, names: dict[str, str]) -> st
 
 
 def _time_label(dt: object, granularity: str) -> str:
-    day = _day_local(_utc_naive(dt))  # 分桶唯一入口（workbench 纪律）
+    day = day_local(utc_naive(dt))  # 分桶唯一入口（workbench 纪律）
     return day[:7] if granularity == "month" else day
 
 
@@ -445,9 +445,9 @@ async def compute_report(
     where += [p() for p in ds.base]
     where += _filter_predicates(ds, filters or [])
     if since_utc is not None:
-        where.append(ds.time_field >= _utc_naive(since_utc))
+        where.append(ds.time_field >= utc_naive(since_utc))
     if until_utc is not None:
-        where.append(ds.time_field <= _utc_naive(until_utc))
+        where.append(ds.time_field <= utc_naive(until_utc))
 
     stmt = select(*cols).select_from(ds.model)
     for target, on in ds.joins:

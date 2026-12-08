@@ -40,8 +40,8 @@ async def record(
 # 契约 1：audit 不 import iam → user_name 用表名 join（与 execution 同手法）。
 _APP_USER = table("app_user", column("id"), column("name"))
 
-# 展示时区（§3.4-6）：与 workbench.services.DISPLAY_TZ 同值不同源——audit 是领域模块，
-# 不 import composition 层（import-linter 契约 1 的形状纪律），3 行常量的重复换零跨模块边。
+# 展示时区（§3.4-6）：正身在 shared/daywindow.py，此处同值重述——audit 只用常量、
+# 不用那套窗口算术，为一行常量的 import 不值得牵一条依赖边。同值由测试钉住。
 DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
 
 # D246：审计日志页高级搜索（D47-a 三件套铺到设置页「审计」Tab）。白名单只收表格里

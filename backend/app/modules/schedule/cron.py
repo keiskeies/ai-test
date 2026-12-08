@@ -32,8 +32,8 @@ from celery.schedules import crontab
 
 from app.core.errors import ApiError
 
-# 展示日历与 workbench/services.py:46 的 DISPLAY_TZ 同一把尺（§3.4-6）——但不 import 它：
-# workbench 是 composition 模块，契约 1 禁止领域模块横向依赖。同值就地重述，测试钉同值。
+# 展示日历与 shared/daywindow.py 的 DISPLAY_TZ 同一把尺（§3.4-6）——就地重述、不 import：
+# 本模块只要一个常量，牵一条依赖线换不来任何算术。同值由 test_schedule_service 钉住。
 DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
 
 # crontab 的 tz 解析需要一个 app 上下文；显式桩（不接 broker），口径同 orchestration._celery_client。

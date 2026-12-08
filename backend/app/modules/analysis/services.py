@@ -1,8 +1,8 @@
 """分析域 @service（D343 / 审计 A2）：四条只读聚合端点 + 存档 CRUD。
 
 形状照 `workbench/panels.py`（同族 composition 模块，`@service(effect="read")` +
-逐段判内容权限位、缺位降级不拖垮整页）。**分桶复用 `workbench.services` 的
-`window_start_utc`/`_day_local`/`_utc_naive`**（台账 §139.4：全仓 0 处 SQL
+逐段判内容权限位、缺位降级不拖垮整页）。**分桶复用 `shared/daywindow` 的
+`window_start_utc`/`day_local`/`utc_naive`**（台账 §139.4：全仓 0 处 SQL
 strftime/DATE(，别再写第四份分桶；composition 层跨组合层 import 私有 helper 是既有先例）。
 
 **两层权限位**（§140.1）：进门位统一 `analysis:read`（`ctx.require`，缺位 403——
@@ -31,7 +31,7 @@ from app.modules.analysis import schemas
 from app.modules.analysis.models import AnalysisReport
 from app.modules.functional.models import CASE_STATUSES, FunctionalCase, FunctionalModule
 from app.modules.testplan.models import PlanReport
-from app.modules.workbench.services import DISPLAY_TZ, _day_local, _utc_naive, window_start_utc
+from app.shared.daywindow import DISPLAY_TZ, day_local, utc_naive, window_start_utc
 
 # 「未分类」固定名：模块维里 module_id 为空的用例归它。同 workbench 的 UNASSIGNED 纪律——
 # 它是「没归到任何模块」这个真实状态，不写成空串（空会被读成数据丢了）。
@@ -68,8 +68,8 @@ async def analysis_case_trend(payload: schemas.CaseTrendIn, ctx) -> BaseModel:
     days = payload.days
     now = datetime.now(UTC)
     since = window_start_utc(now, days)
-    start_day = _day_local(since)
-    end_day = _day_local(now)
+    start_day = day_local(since)
+    end_day = day_local(now)
 
     out = schemas.CaseTrendOut(project_id=pid, days=days,
                                since=since.isoformat(), until=now.isoformat())
@@ -88,14 +88,14 @@ async def analysis_case_trend(payload: schemas.CaseTrendIn, ctx) -> BaseModel:
     created_by_day: dict[str, int] = {}
     changed_by_day: dict[str, int] = {}
     for created_at, updated_at in rows:
-        c = _utc_naive(created_at)
-        d = _day_local(c)
+        c = utc_naive(created_at)
+        d = day_local(c)
         if _in_window(d, start_day, end_day):
             created_by_day[d] = created_by_day.get(d, 0) + 1
         # 「变更」＝最后改动时间（updated_at）且非纯新建（updated_at != created_at）：
         # 一条刚建未改的行只进 created，不进 changed（对齐 MS 的 create_time != update_time 判「动过」）。
-        if updated_at is not None and _utc_naive(updated_at) != c:
-            ud = _day_local(_utc_naive(updated_at))
+        if updated_at is not None and utc_naive(updated_at) != c:
+            ud = day_local(utc_naive(updated_at))
             if _in_window(ud, start_day, end_day):
                 changed_by_day[ud] = changed_by_day.get(ud, 0) + 1
     today_local = now.astimezone(DISPLAY_TZ).date()

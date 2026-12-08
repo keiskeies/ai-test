@@ -222,12 +222,19 @@ async def test_next_5_bad_cron_422_same_gate(client, admin_h) -> None:
 
 
 def test_display_tz_single_ruler() -> None:
-    """展示日历一把尺：schedule 侧 DISPLAY_TZ 与 workbench 的 DISPLAY_TZ 同值
-    （领域模块不许 import composition 层，常量同值由本钉守，漂移即红）。"""
-    from app.modules.schedule.cron import DISPLAY_TZ
-    from app.modules.workbench.services import DISPLAY_TZ as W
+    """展示日历一把尺：四处同值的 DISPLAY_TZ 必须一起漂（§3.4-6 写死东八区）。
 
-    assert str(DISPLAY_TZ) == str(W) == "Asia/Shanghai"
+    尺的**正身**是 `shared/daywindow`（契约 1 允许领域模块正向依赖的位置）；schedule /
+    audit / platform_ops 各自就地重述一份常量、刻意不 import——那三处靠本钉守同值。
+    原先拿 workbench 当正身，现 workbench 自己也读 shared，再指它只是绕一圈。
+    """
+    from app.modules.audit.services import DISPLAY_TZ as AUDIT
+    from app.modules.platform_ops.dashboard_services import DISPLAY_TZ as DASH
+    from app.modules.schedule.cron import DISPLAY_TZ as SCHED
+    from app.shared.daywindow import DISPLAY_TZ as SRC
+
+    for name, tz in (("schedule", SCHED), ("audit", AUDIT), ("platform_ops", DASH)):
+        assert str(tz) == str(SRC) == "Asia/Shanghai", f"{name} 的展示日历与正身漂移"
 
 
 # ── ④ schedule.fire：run 行 + R144 审计 + last_run 回执 + 不留孤儿 ───────────────

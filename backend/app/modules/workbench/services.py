@@ -9,6 +9,9 @@ run_record——从任何一边 import 另一边都破契约 1（领域模块互
 - 窗口：近 7 天 = 展示时区 Asia/Shanghai 的「含今天的 7 个日历日」（§3.4-6 展示口径）。
   时刻存储是 UTC naive（core/db 约定），窗口起点在 Shanghai 本地零点算好再换回 UTC，
   **不在 UTC 上切日**——UTC 切日会把东八区 0~8 点的运行划进昨天。
+  这套算术原先住在本模块，现搬 `app/shared/daywindow.py`：analysis / track / api_test
+  要的只是算术，从 composition 层 import 算术会把本模块整张领域依赖网拖进它们（契约 1
+  一次红 7 条）。本模块与它们读同一份，仍是全仓一把尺。
 - 运行时刻排序键 = COALESCE(started_at, created_at)，与 report_list / R70 同一把尺。
 - 通过率 = Σpass / Σ(total−skip)（§8.6 口径按窗口聚合；stats 缺行的运行不进分母，
   全 skip / 无 stats 时返回 None，前端画「-」，不画 0%）。
@@ -28,7 +31,6 @@ run_record——从任何一边 import 另一边都破契约 1（领域模块互
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, func, select
@@ -48,11 +50,9 @@ from app.modules.workbench.follow_queries import (
     followed_plan_src,
 )
 from app.modules.workbench.todo_queries import exec_todo_src, review_todo_src
+from app.shared.daywindow import DEFAULT_WINDOW_DAYS, DISPLAY_TZ, day_local, utc_naive, window_start_utc
 from app.shared.visibility import visible_clause
 
-# 展示时区（蓝图 §3.4-6 写死；后端要切「上海日历日」就必须自己算，不能指望前端）
-DISPLAY_TZ = ZoneInfo("Asia/Shanghai")
-WINDOW_DAYS = 7
 # 「失败」的运行状态：断言失败 + 请求失败都算失败（queued/running 不是失败）
 FAIL_STATUSES = ("failed", "error")
 
@@ -279,31 +279,6 @@ class WorkbenchCreatedOut(BaseModel):
     size: int = 20
 
 
-def _utc_naive(dt: datetime) -> datetime:
-    """列值归一：UtcDateTime 读回是 aware UTC，裸 DateTime 列读回是 naive UTC——都折成 naive UTC。"""
-    return dt.astimezone(UTC).replace(tzinfo=None) if dt.tzinfo is not None else dt
-
-
-def window_start_utc(now_utc: datetime, days: int = WINDOW_DAYS) -> datetime:
-    """近 N 天窗口起点（含今天）：Asia/Shanghai 的 (今天−(N−1)) 日 00:00 → UTC naive。
-
-    先换到 Shanghai 日历、再归零、再回 UTC——顺序反了（UTC 先归零）就会把
-    东八区 00:00~08:00 的运行划到前一天去。
-    入参 naive 视为 UTC（naive.astimezone 会按**系统时区**解读——Windows 开发机与
-    服务器时区不同结果就漂移，这是 R68 的变种，先把口径钉进函数里）。
-    """
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=UTC)
-    today_local = now_utc.astimezone(DISPLAY_TZ).date()
-    start_local = datetime.combine(today_local - timedelta(days=days - 1), datetime.min.time(), tzinfo=DISPLAY_TZ)
-    return start_local.astimezone(UTC).replace(tzinfo=None)
-
-
-def _day_local(dt_utc_naive: datetime) -> str:
-    """UTC naive 运行时刻 → Shanghai 日历日字符串（分桶唯一入口，测试钉边界）。"""
-    return dt_utc_naive.replace(tzinfo=UTC).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d")
-
-
 def _rate(pass_sum: int, total_sum: int, skip_sum: int) -> float | None:
     """窗口聚合通过率，口径同 report_services._pass_rate（Σ 版）：分母 ≤ 0 → None。"""
     denom = total_sum - skip_sum
@@ -368,7 +343,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
             f = fails.setdefault(sid, {"subject_id": sid, "subject_name": sname, "fail_count": 0})
             f["fail_count"] += 1
             f["subject_name"] = sname  # 名称快照取最近一条
-        d = _day_local(_utc_naive(started_at or created_at))
+        d = day_local(utc_naive(started_at or created_at))
         cell = by_day.setdefault(d, [0, 0, 0, 0])
         cell[0] += 1
         if stats:
@@ -379,7 +354,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
 
     today_local = now.astimezone(DISPLAY_TZ).date()
     daily: list[DailyPoint] = []
-    for i in range(WINDOW_DAYS - 1, -1, -1):
+    for i in range(DEFAULT_WINDOW_DAYS - 1, -1, -1):
         day = (today_local - timedelta(days=i)).isoformat()
         n, p, t, s = by_day.get(day, [0, 0, 0, 0])
         daily.append(DailyPoint(date=day, runs=n, pass_rate=_rate(p, t, s)))
@@ -453,7 +428,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
     followed_defect = await _src_count(followed_defect_src(pid, ctx.user_id))
 
     return WorkbenchStatsOut(
-        window={"days": WINDOW_DAYS, "since": since.isoformat(), "until": now.isoformat()},
+        window={"days": DEFAULT_WINDOW_DAYS, "since": since.isoformat(), "until": now.isoformat()},
         assets=assets, runs_7d=runs_7d, pass_rate=_rate(p_sum, t_sum, s_sum),
         top_fail=TopFailScenario(**top_fail) if top_fail else None,
         daily=daily, recent_runs=recent_runs, my_recent_edits=edits[:10],

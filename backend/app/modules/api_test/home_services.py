@@ -39,7 +39,7 @@ from sqlalchemy import table as sa_table
 from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
 from app.modules.api_test.models import ApiCase, ApiDefinition
-from app.modules.workbench.services import window_start_utc
+from app.shared.daywindow import window_start_utc
 from app.shared.visibility import visible_clause as _vis
 
 # 跨模块 run_record：表名反射（api_test services._RUN_RECORD / testplan _link_results 同法，

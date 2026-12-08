@@ -12,7 +12,7 @@ testplan 领域模型。形状照 `workbench/panels.py` 的 `defect_handlers` �
 **词表 B4 同源红线**：本文件不抄第三份词表——缺陷轴复用 `defect.models` 的
 `DEFECT_STATUSES`/`DEFECT_END_STATUSES`（workbench 缺陷处理人段同口径）；失败判定复用
 `testplan.services` 的 `FAILING_STATUSES`/`PERF_FAILING_STATUSES` 命名常量（不是手抄
-`("failed","error")`）；分桶复用 `workbench.services` 的 `window_start_utc`（全仓一份尺）；
+`("failed","error")`）；分桶复用 `shared/daywindow` 的 `window_start_utc`（全仓一份尺）；
 G13 扩展段再复用 `functional.models.PRIORITIES`（等级四档）、`review.models` 的结论词表值
 （经 `CaseReviewCase.result` 列语义）与 `review.queries.my_todo_review_ids`（待我评审谓词
 全仓一份，workbench 同先例）、`execution.timefmt.APP_USER`（表名反射，执行人/责任人名字批量补）。
@@ -51,7 +51,7 @@ from app.modules.testplan.services import (
     RUN_RECORD,
 )
 from app.modules.track import schemas
-from app.modules.workbench.services import window_start_utc
+from app.shared.daywindow import window_start_utc
 
 # slice ② 的 4 显示类＝本仓 6 类 subject_type 里 MS 那 4 张卡（见 schemas.TRACK_DISPLAY_TYPES）。
 # 失败判定按 type 分三路（§210.58.2 第 3 条）：接口/场景/UI/ADB 走 run_record（非 debug 失败），

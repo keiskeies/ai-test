@@ -180,7 +180,7 @@ _SERVICE_MODULES = (
     # composition 层：工作台统计聚合（与 search 同族）
     "app.modules.workbench.services",
     # D343（审计 A2）：分析域四条只读聚合 + 存档 CRUD（composition 层，与 workbench 同族，
-    # 正向读 functional/testplan 领域模型，分桶复用 workbench.services；跨模块取数走表名反射，
+    # 正向读 functional/testplan 领域模型，分桶复用 shared/daywindow；跨模块取数走表名反射，
     # 零横向 import 领域模块）。
     "app.modules.analysis.services",
     # P0 Phase 5（G09）：报表构建器——口径目录 + 定义 CRUD + 实时取数 + 不可变快照 + 导出。

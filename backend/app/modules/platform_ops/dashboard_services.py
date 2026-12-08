@@ -28,16 +28,18 @@ from sqlalchemy import text
 from app.core.service import service
 from app.shared.utcnow import utc_now_iso
 
-# 与 workbench/services.py 同值：展示日历固定东八区，跟服务器系统时区无关。
+# 与 shared/daywindow.DISPLAY_TZ 同值：展示日历固定东八区，跟服务器系统时区无关。
 DISPLAY_TZ: tzinfo = ZoneInfo("Asia/Shanghai")
 
 
 def _today_start_utc(now_utc: datetime) -> datetime:
     """今天（Asia/Shanghai 日历日 00:00）→ UTC naive。
 
-    实现与 workbench.window_start_utc(days=1) 同一步序（换日历→归零→回 UTC）。
-    不复用那个函数：workbench 不在 import-linter 允许 platform_ops 依赖的位置，
-    而把同一段三行日历算术抄在这里、注释互指，比跨模块牵一条依赖线便宜。
+    与 `shared/daywindow.window_start_utc(days=1)` 同一步序（换日历→归零→回 UTC），
+    是本函数的一份抄本。抄它的历史理由（"workbench 不在 platform_ops 允许依赖的位置"）
+    在日历算术搬进 shared 后已不成立——shared 正是领域模块允许正向依赖的位置。
+    留抄本只为不在这发无关改动里动一个没坏的东西；收敛成一行 import 是下一处的活，
+    shared/daywindow 的文件头记着这笔。
     """
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=UTC)
