@@ -39,7 +39,9 @@ from app.shared.fake_error import (
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import ProtocolSpecError, derive_identity, normalize_protocol, require_enabled
+from app.shared.quota_gate import quota_gate
 from app.shared.tags import join_tags, split_tags
 from app.shared.tls_material import TlsMaterialError, build_client_ssl_context
 from app.shared.vars import MissingVar, merge_vars
@@ -194,6 +196,14 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("api:def:create")
     assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    # 两道门成对、同序（归档 → 配额），且都抢在逐条校验（重名）之前：先答「这个地方
+    # 能不能长新资产」，再答「这一条行不行」。反过来的话，配额已满的项目里用户会先被
+    # 告知「接口名已存在，请改名」，改完再撞 409——白跑一趟，而且那趟白跑会让他以为
+    # 409 是改名改出来的。抢在前面的每一条文案都指向唯一能解开的动作（解除归档 / 找
+    # 管理员调配额）。位置口径全仓同一个形状（紧接 ensure_project_access、每个创建入口
+    # 一行），便于逐点对审——见 shared/project_gate 与 shared/quota_gate 的文件头。
+    await quota_gate(ctx, payload.project_id, kind="api", module="api")
     dup = (
         await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
                                                           ApiDefinition.name == payload.name))
