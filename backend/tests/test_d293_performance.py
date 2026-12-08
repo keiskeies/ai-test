@@ -2,8 +2,9 @@
 
 transport 注入 httpx.MockTransport：不是假门——执行服务仍真发请求、真并发、真统计，
 只是字节不出进程；断言全部针对落库的 perf_run / perf_run_sample 与执行回执。
-顶层 import services 是为了让 @service 注册在 create_app() 投影路由之前发生
-（main.py 的 _SERVICE_MODULES 不含本模块，接线说明已发给 team-lead）。
+顶层 import 只为拿 set_transport（注入 mock transport）——`performance.services` 本身
+早就在 main.py 的 _SERVICE_MODULES 里（171 行），注册由 conftest 的 create_app() 完成，
+与这条 import 无关。
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from app.modules.performance.models import PerfRun, PerfRunSample
-from app.modules.performance.services import set_transport  # noqa: F401  顶层触发注册
+from app.modules.performance.services import set_transport  # 正文用它注入 mock transport
 
 _BASE = "/api/v1"
 

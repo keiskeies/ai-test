@@ -1,7 +1,9 @@
 """G2（6.3 / G10）：项目软删、回收站、恢复、彻底删除、归档只读门。
 
-顶层 import 生命周期模块是为了让 @service 注册在 create_app() 投影路由之前发生
-（main.py 的 _SERVICE_MODULES 不含本模块，接线说明已发给 team-lead；同 test_d293 口径）。
+顶层 import 生命周期模块是本仓通行的防御写法（确保 @service 在 create_app() 投影路由前
+注册）。需勘误：原注释写「main.py 的 _SERVICE_MODULES 不含本模块，接线说明已发给
+team-lead」——这是假话，`iam.project_lifecycle_services` 早在 main.py:65 登记（HEAD 即如此），
+本文件是纯增测、不欠任何接线。
 
 工作台（/personal/recent-projects）的软删过滤落在 H1 的 personal_services.py，
 已实测在盘上（那行的 `deleted_at.is_(None)` 是 H1 落的地基）；归属所限本文件不代测
