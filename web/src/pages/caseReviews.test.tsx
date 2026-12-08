@@ -89,6 +89,15 @@ function mockBackend(): void {
     if (/\/case-reviews\/r1\/cases\?/.test(url) && method === "GET") {
       return resp(200, { items: [RCASE], next_cursor: null, total: 1 });
     }
+    // 1.6 起详情页的数据腿是 distribution（合计 + 关注态 + 评审人结果分布一枪取回），
+    // 不再是裸的 GET /case-reviews/{id}。桩必须接住它：这个桩对未 mock 的 URL 是直接抛的，
+    // 漏一条 = 详情页画成加载失败 = 下面那一组"找不到 review-detail-title"的红，
+    // 红得像详情页坏了，其实坏的是桩。
+    if (/\/case-reviews\/r1\/distribution/.test(url) && method === "GET") {
+      return resp(200, { ...REVIEW, followed: false, follower_count: 0,
+        reviewer_results: [{ user_id: "u2", name: "李四", assigned: 1,
+          pass_count: 0, fail_count: 0, pending_count: 1 }] });
+    }
     if (/\/case-reviews\/r1\?/.test(url) && method === "GET") return resp(200, REVIEW);
     // D342：评审脑图（作用域树，只读投影 + 结论字段）
     if (/\/case-reviews\/r1\/minder/.test(url) && method === "GET") {

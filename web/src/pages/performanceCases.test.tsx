@@ -57,16 +57,24 @@ function mockBackend() {
         success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
     }
     if (url.includes("/performance-reports/") && method === "GET") {
+      // 011c18d 把报告详情改成读 4.4 那一族字段（samples_enough / error_distribution /
+      // time_series / environment / resource_pool / summary_note）——夹具必须跟着长，
+      // 否则页面 render 期就 TypeError，红得像是报告页坏了。字段口径逐字对
+      // backend/app/modules/performance/report_services.py 的 PerfReportDetailOut。
       return resp({
         id: "r1", project_id: "p1", case_id: "c1", case_name: "压测首页", status: "passed",
         total_requests: 12, success: 12, failed: 0, error: 0, passed: 12,
         avg_ms: 12.3, min_ms: 8, max_ms: 20, p50_ms: 11, p90_ms: 18, p95_ms: 19, p99_ms: 20,
         rps: 12.0, error_rate: 0, duration_seconds: 1, actual_seconds: 1.02, concurrency: 8,
         env_id: null, created_by: "u1", created_at: "2026-11-24T10:00:00+00:00",
-        samples: [
-          { id: "s0", run_id: "r1", second: 0, requests: 12, success: 12, failed: 0, error: 0,
-            rps: 12.0, avg_ms: 12.3 },
+        samples_enough: true,
+        error_distribution: [],
+        time_series: [
+          { second: 0, requests: 12, success: 12, rps: 12.0, avg_ms: 12.3, failed: 0, error: 0 },
         ],
+        environment: { state: "none", env_id: null, name: null, detail: "未绑定环境：压测直打用例里配置的 URL" },
+        resource_pool: { state: "not_collected", note: "资源池读数未采集" },
+        summary_note: "汇总与 GET /performance-runs 列表行读同一行 perf_run，不重算",
       });
     }
     return resp({ items: [], next_cursor: null });
