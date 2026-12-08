@@ -131,6 +131,29 @@ describe("系统参数页", () => {
     expect((screen.getByTestId("sysparam-save") as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("两个没有消费点的键，说明文字不许承诺生效（全仓 grep 只有键白名单命中）", async () => {
+    // selenium_grid_url / prometheus_url 存得下、校验得了，但**没有任何读取方**：执行器起浏览器
+    // 读的是部署配置 settings.ui_browser_channel，性能报告也没接监控源。原话「留空表示使用本地
+    // 浏览器」把一栏装饰性输入说成了开关——那是为演示而存在的字段（业主口径 2 / 计划 D10）。
+    // 这里钉的是「不许回滚成承诺生效」，不是钉某一句具体措辞：接入真消费点后改文案，
+    // 连同这条断言一起改成新口径，而不是把这条删掉。
+    mockBackend({});
+    render(<ConfigProvider><MemoryRouter><SystemParametersPage /></MemoryRouter></ConfigProvider>);
+    await screen.findByTestId("sysparam-site_url");
+    for (const k of ["selenium_grid_url", "prometheus_url"]) {
+      const hint = screen.getByTestId("sysparam-hint-" + k).textContent ?? "";
+      expect(hint, k + " 必须明说当前未接入").toContain("未接入");
+      expect(hint, k + " 必须明说存了不生效").toContain("填了不会改变任何一屏");
+      // 反向：不许出现「填了就换执行环境」那类因果句。
+      expect(hint, k + " 不许承诺留空/填写切换行为").not.toMatch(/留空表示/);
+    }
+    // 有消费点的两个键反过来：它们本来就在生效，不该被这句「不生效」污染。
+    for (const k of ["site_url", "help_url"]) {
+      expect(screen.getByTestId("sysparam-hint-" + k).textContent ?? "")
+        .not.toContain("填了不会改变任何一屏");
+    }
+  });
+
   it("保存：PUT 整批四个键（含空串），成功后缓存同步、保存钮回到禁用", async () => {
     mockBackend({});
     render(<ConfigProvider><MemoryRouter><SystemParametersPage /></MemoryRouter></ConfigProvider>);

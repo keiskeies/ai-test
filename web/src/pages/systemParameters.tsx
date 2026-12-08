@@ -19,10 +19,16 @@ import {
 
 const EMPTY: SystemParameterValues = { site_url: "", prometheus_url: "", selenium_grid_url: "", help_url: "" };
 
+// 四个键里 site_url / help_url 有真消费点（siteOrigin 拼外链、顶栏帮助入口），另两个**没有**：
+// 全仓 grep「selenium」只有 platform_ops/models.py 的那份键白名单命中，prometheus 同理——
+// 执行器起浏览器读的是 `settings.ui_browser_channel`（进程配置，不是这张表），性能报告也没接监控源。
+// 所以这两句**不许**写成「填了就生效」：那是一栏为演示而存在的字段（业主口径 2）。
+// 改口成「当前未接入 + 存了不生效」是本仓 D10「不许撒谎 UI」的最小正确形态；真要接，
+// 接上执行器/监控源之后连同这两句一起改回来。systemParameters.test.tsx 钉着这两句。
 const HINT: Record<keyof SystemParameterValues, string> = {
   site_url: "用于拼接分享链接、Mock 公开地址等对外可访问的地址。反向代理或容器部署时浏览器 origin 可能不是外部地址，此时在此填外部入口。只填协议与主机（可带端口）。",
-  prometheus_url: "监控数据源地址，供性能报告关联监控指标使用；留空表示未接入。",
-  selenium_grid_url: "UI 自动化远程节点地址；留空表示使用本地浏览器。",
+  prometheus_url: "监控数据源地址，格式 http(s)://主机:端口。**当前性能报告尚未接入监控源**：这个值只存下来，填了不会改变任何一屏。",
+  selenium_grid_url: "UI 自动化远程节点地址，格式 http(s)://主机:端口。**当前执行器未接入远程节点**：UI 用例始终跑在服务端本地浏览器（内核由部署配置 ui_browser_channel 决定，不在这里）。这个值只存下来，填了不会改变任何一屏。",
   help_url: "配置后顶栏显示「帮助」入口并跳到此地址；留空则不显示。",
 };
 
@@ -97,7 +103,7 @@ function Workbench() {
           style={{ maxWidth: 720 }}>
           {SYSTEM_PARAMETER_KEYS.map((key) => (
             <Form.Item key={key} label={KEY_LABEL[key]} name={key}
-              extra={HINT[key]}
+              extra={<span data-testid={"sysparam-hint-" + key}>{HINT[key]}</span>}
               rules={[{ validator: (_, v: string | undefined) => {
                 const err = validateSystemParameters({ ...EMPTY, [key]: v ?? "" });
                 return err ? Promise.reject(new Error(err)) : Promise.resolve();
