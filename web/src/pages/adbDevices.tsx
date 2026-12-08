@@ -23,7 +23,7 @@
 // 无 :manage（D159：管理员位，MEMBER 被 -*:manage 拒）不渲染强制释放，
 // 无 :delete 不渲染删除。/test 是 POST 但权限是
 // adb:device:read（读类动作不写库），所以「测试」按钮跟读权限走，不按「POST 即写」猜。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Card, Checkbox, Input, Segmented, Space, Switch, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
@@ -42,6 +42,7 @@ import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails, type AdbDeviceRi
 import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { ListToolbar } from "../shared/listToolbar/ListToolbar";
 import ListPanel from "../ui/ListPanel";
 import { emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -312,7 +313,7 @@ function TestResultModal({ name, out, onClose }: { name: string; out: TestOut; o
         )}
         {out.screenshot_b64 ? (
           <img data-testid="adb-test-shot" alt="设备截屏"
-            style={{ maxWidth: 220, borderRadius: 8, border: "1px solid var(--tp-border)" }}
+            style={{ maxWidth: 220, borderRadius: "var(--tp-radius-lg)", border: "1px solid var(--tp-border)" }}
             src={"data:image/png;base64," + out.screenshot_b64} />
         ) : out.ok ? (
           <Typography.Text type="secondary">这次没截到图（screencap 未回 PNG 字节）。</Typography.Text>
@@ -897,24 +898,22 @@ function DevicesWall() {
   const canManage = can(perms, "adb:device:manage");
   const canDelete = can(perms, "adb:device:delete");
 
-  const [rows, setRows] = useState<Row[]>([]);
   const [filter, setFilter] = useState<Filter>("全部");
   const [inRecycled, setInRecycled] = useState(false);
   // D180：回收站模板跟「已到货的数据」而不是点击。inRecycled 在点击瞬间翻，行却要等
   // 下一次 list() 落定才换——那段窗口（和取数一直失败期间）按视图位挂回收模板，就是
   // 给活行套「删除人/彻底删除」。shownRecycled 只在 fetch 成功路径赋值，模板只认它。
   const [shownRecycled, setShownRecycled] = useState(false);
-  const [loading, setLoading] = useState(false);
   // 503 lock_store_unavailable（占用档读不到锁）与 400 state_filter_too_broad（在线超 2000）
   // 各说自己那腿的话（title 按 code 分流）；其余失败维持通用标题 + 原话回显。
-  const [loadError, setLoadError] = useState<{ code: string; message: string } | null>(null);
+  // 文案归 useServerList，这里只留 code 供标题分流。
+  const [errCode, setErrCode] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
   // D47-b 步5e：页码分页（current/pageSize/total）替换「拉 200 条本地过滤 + 游标 hasMore」。
   // 默认档位 20 在 ListPager 档位表（20/50/100）里、后端 size 上限（le=200）内。
   // current 只有 pager 回调与 patchFilters 写，load 永不写它（一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // D224：高级搜索条件（D47-a 三件套铺到设备页）。卡片墙不是表格——没有可切列的列设置，
   // 所以不给 allColumns（组件在 allColumns 为空时不渲染那个按钮，不摆一个点了没反应的假钮）；
   // state 三档仍是页面自己的 Segmented，两条轴在服务端并行 AND。
@@ -939,41 +938,40 @@ function DevicesWall() {
   // load 自己 setRows/setTotal(新对象)——写者进自己的依赖就是「响应→新 rows→load 换身份→
   // effect 重跑→再请求」的无限回路（uiElements 步5d 实测：症状是整份测试文件挂死而不是
   // 报红，5s 用例超时被同一条微任务链饿死；测试侧 LIST_STORM_CAP 刹车兜它）。
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      // 页码模式（D47-b 步5e）：current 一上线就是「这页要第几页」的唯一口径，请求永不带
-      // cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
-      const q: DeviceListInput = { project_id: pid, size: pageSize, current };
-      if (inRecycled) q.recycled = true;
-      if (filter !== "全部") q.state = FILTER_TO_STATE[filter]; // 全部 = 不带 state 参数
-      // D224：空条件整个参数不上线（与 filterQuery 同口径）；qs() 负责 URL 编码。
-      if (!isFilterEmpty(advFilter)) q.filter = JSON.stringify(advFilter);
-      const r = await adbApi.listDevices(q);
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setRows(r.items);
-      // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端未给 total 的响应形状）→ null → ListPager 整块不渲染。
-      setTotal(r.total ?? null);
+  type AdbDeviceQuery = {
+    pid: string; inRecycled: boolean; filter: Filter; filterDoc: FilterDoc;
+    current: number; pageSize: number;
+  };
+  const query = useMemo<AdbDeviceQuery>(() => ({
+    pid, inRecycled, filter, filterDoc: advFilter, current, pageSize,
+  }), [pid, inRecycled, filter, advFilter, current, pageSize]);
+
+  const fetchPage = useCallback(async (q: AdbDeviceQuery) => {
+    // 页码模式（D47-b 步5e）：current 一上线就是「这页要第几页」的唯一口径，请求永不带
+    // cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
+    const p: DeviceListInput = { project_id: q.pid, size: q.pageSize, current: q.current };
+    if (q.inRecycled) p.recycled = true;
+    if (q.filter !== "全部") p.state = FILTER_TO_STATE[q.filter]; // 全部 = 不带 state 参数
+    // D224：空条件整个参数不上线（与 filterQuery 同口径）；qs() 负责 URL 编码。
+    if (!isFilterEmpty(q.filterDoc)) p.filter = JSON.stringify(q.filterDoc);
+    const r = await adbApi.listDevices(p);
+    return { items: r.items, total: r.total ?? null };
+  }, []);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: (e) => {
+      setErrCode(e instanceof ApiErr ? e.code : "");
+      return e instanceof ApiErr ? e.message : "设备列表加载失败";
+    },
+    onLoaded: (q) => {
       // D180：模板只在这一行（成功路径）追平点击；失败路径不动 shownRecycled——
       // 「回收站视图」不先于到货的回收行说出口。
-      setShownRecycled(inRecycled);
+      setShownRecycled(q.inRecycled);
       setNowMs(Date.now());
-    } catch (e) {
-      // D47-b 步5e：页码模式下失败**清行清 total**（旧「失败不清行」的口径随游标世界一起
-      // 退役，这是有意分歧不是回归，scenes/uiCases/uiElements 同款）：陈旧行 + 新 current
-      // 同屏就是「我在第几页」的两把尺子，与后端禁 cursor+current 同罪。
-      // 503/400 尤其不许演成「这一档没有设备」：行与 total 都清零后，空态卡被 loadError
-      // 挡住、pager 被 total=null 挡住，屏幕上只剩下面那条分腿说清的 Alert（§13 纪律 1）。
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr
-        ? { code: e.code, message: e.message }
-        : { code: "", message: "设备列表加载失败" });
-    } finally { setLoading(false); }
-  }, [pid, inRecycled, filter, current, pageSize, advFilter]);
-  useEffect(() => { void load(); }, [load]);
+    },
+  });
 
   // D47-b 步5e：旧「filter 在本地按卡片状态过滤 visible」的 useMemo 已整块删除——
   // 三档筛选全部下推成 state= 参数（词表与后端逐字对齐），墙上画的就是服务端筛后的当前页；
@@ -1131,7 +1129,7 @@ function DevicesWall() {
         try {
           await adbApi.removeDevice(pid, d.id);
           message.success("已放入回收站");
-          await load();
+          await reload();
         } catch { /* toast */ }
       },
     });
@@ -1148,7 +1146,7 @@ function DevicesWall() {
     try {
       await adbApi.restoreDevice(pid, d.id);
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* 回收期间重名被占 409：toast 说人话，不静默改名 */ }
   }
 
@@ -1159,7 +1157,7 @@ function DevicesWall() {
       await adbApi.purgeDevice(pid, purge.id, purgeName, detach);
       message.success("已彻底删除，设备名可以重新使用");
       setPurge(null); setPurgeName(""); setDetach(false);
-      await load();
+      await reload();
     } catch (e) {
       if (e instanceof ApiErr && e.code === "in_use") {
         // 硬拦不是失败是保护：details.referring_cases 点名是哪几条，别让它只化成一句 toast
@@ -1416,7 +1414,7 @@ function DevicesWall() {
         extra={(
         <>
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="adb-device-reload"
-            aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            aria-label="刷新" onClick={() => void reload()} /></Tooltip>
           <Tooltip title="回收站（软删的设备在这里恢复或彻底删除）">
             <Button data-testid="adb-device-recycled" type={inRecycled ? "primary" : "default"}
               onClick={() => patchFilters({ inRecycled: !inRecycled })}>{inRecycled ? "退出回收站" : "♻ 回收站"}</Button>
@@ -1431,16 +1429,16 @@ function DevicesWall() {
           把「设备没取到」擦成一面空墙 + pager 的「共 0 条」——正是本页最怕被误读的现场。 */}
       {loadError && (
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="adb-device-load-error"
-          action={<Button size="small" onClick={() => void load()}>重试</Button>}
-          message={loadError.code === "lock_store_unavailable"
+          action={<Button size="small" onClick={() => void reload()}>重试</Button>}
+          message={errCode === "lock_store_unavailable"
             ? "占用读数不可用，这一档列不出来"
-            : loadError.code === "state_filter_too_broad"
+            : errCode === "state_filter_too_broad"
               ? "占用/空闲这一档的筛选范围过大"
               : "设备列表加载失败"}
           description={
             <>
-              <EchoBlock text={loadError.message} />
-              {loadError.code === "lock_store_unavailable" && (
+              <EchoBlock text={loadError} />
+              {errCode === "lock_store_unavailable" && (
                 <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginBottom: 0 }}>
                   这是设备锁读数（Redis）故障：占用/空闲/全部三档里只有「全部」「离线」不依赖它——
                   切到那两档能照常看设备清单（占用读数会在卡上明说缺失），或稍后点「刷新」重试。
@@ -1540,12 +1538,12 @@ function DevicesWall() {
       )}
       </ListPanel>
 
-      <AddDeviceModal open={adding} pid={pid} onClose={() => setAdding(false)} onCreated={load} />
+      <AddDeviceModal open={adding} pid={pid} onClose={() => setAdding(false)} onCreated={async () => { await reload(); }} />
 
       {/* D121 编辑弹窗：PATCH 只送改动字段；保存成功后整墙 load() 刷新（卡片会换行，
           编辑目标随之失效，弹窗此时已关） */}
       <EditDeviceModal row={editing} open={editing !== null}
-        onClose={() => setEditing(null)} onSaved={load} />
+        onClose={() => setEditing(null)} onSaved={async () => { await reload(); }} />
 
       {/* D169 占用详情抽屉（蓝图 :1391）：实时「当前步骤」需要不存在的 REST 回放——
           如实写「已完成 N 步 · 末步」，绝不拿末行冒充当前步；run 取数失败明说取不到，

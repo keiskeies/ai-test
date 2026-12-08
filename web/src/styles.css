@@ -23,8 +23,7 @@
   --tp-metric-topbar-h: 56px;
   --tp-metric-sider-w: 208px;
   --tp-metric-sider-collapsed-w: 56px;
-  --tp-metric-page-max: 1600px;
-  --tp-metric-page-pad: 24px;
+  --tp-metric-page-pad: 16px;
   --tp-metric-control-h: 32px;
   --tp-metric-scrollbar-w: 10px;
   --tp-metric-aside-w: 288px;
@@ -572,7 +571,7 @@ body {
 }
 :root[data-theme="dark"] .tp-avatar { color: var(--tp-primary-300); }
 
-/* 内容容器：ProLayout contentStyle 已置 0，这里负责页边距与最大宽度。
+/* 内容容器：ProLayout contentStyle 已置 0，这里负责页边距。
    2026-12-04（业主：整体高度固定一下，每个界面都要固定高度，不要一会高一会矮）：
    此前这里没有高度——页面的**总高由内容决定**，于是同一套壳里量出 7 个不同的文档高度：
    工作台 2767 / 审计日志 1492 / 系统参数 1070 / 我的 1016 / 分析 989 / 环境管理 977 /
@@ -581,10 +580,12 @@ body {
 
    现在把「页框」定死在这里：内容区独占顶栏以下的全部高度，**任何页面都不许把它撑高**。
    页面自己的高度一律 = 页框（`.tp-content > *` 那条 flex 把它按死），
-   内容多出来的部分在页面自己这一块里滚（页根的 overflow），文档高度恒等于视口。 */
+   内容多出来的部分在页面自己这一块里滚（页根的 overflow），文档高度恒等于视口。
+
+   宽度不再封顶（2026-12-08 业主：1600px 上限把宽屏两侧空成一片）。内容区吃满
+   「视口 − 侧栏 − 页边距」；列表页的列宽分配本来就跟容器走，不需要另一道上限。 */
 .tp-content {
   padding: var(--tp-metric-page-pad);
-  max-width: var(--tp-metric-page-max);
   margin: 0 auto;
   width: 100%;
   box-sizing: border-box;
@@ -614,10 +615,6 @@ body {
    留着 calc 会在窄窗/缩放时和页框差 1~2px，多出一条假滚动条。 */
 .tp-content > .tp-fill,
 .tp-content > .tp-fill-stack { height: auto; min-height: 0; }
-/* 1024–1279：页边距回 16，把宽度让给表格（高密度下这 16px 值两列内容）。 */
-@media (max-width: 1279px) {
-  .tp-content { padding: 16px; }
-}
 
 /* 浮层不许把视口撑宽（右缘按钮的 tooltip/popover 越界时会出现横向滚动条） */
 .ant-tooltip, .ant-popover, .ant-dropdown, .ant-select-dropdown { max-width: calc(100vw - 16px); }
@@ -873,8 +870,8 @@ body {
 }
 
 /* 卡片墙：列数由容器宽度决定，而不是视口断点。
-   与 <Row xs/md/xl/xxl> 的区别是致命的——断点量视口，容器恒 = 视口 − 侧栏 208 − 页边距 32
-   且被 pageMax 封在 1568，于是 md={6} 生效瞬间卡宽 116（workbench 统计卡）、
+   与 <Row xs/md/xl/xxl> 的区别是致命的——断点量视口，容器恒 = 视口 − 侧栏 208 − 页边距，
+   于是 md={6} 生效瞬间卡宽 116（workbench 统计卡）、
    xl={6} 只有 216 而角色卡标题自然宽 250（settings 角色卡被裁）。
    用法：<div className="tp-wall" style={{ '--tp-wall-min': '280px' }}>，
    --tp-wall-min 取「卡片内容自然宽 + 左右内边距 40」。 */
@@ -1118,6 +1115,22 @@ body {
 }
 /* 面板里的表自动免边框（不必每页再挂 .tp-inpanel：漏挂就是「两层框」） */
 .tp-listpanel .tp-tablecard { border: 0; border-radius: 0; background: transparent; }
+/* 卡底脚注（ui/ListFooter.tsx）：左注 / 居中页码 / 右侧空位三段 grid。
+   左注为空也占格，页码才不随注文有无左右横跳（2026-12-08 统一，逐页抄了 20 份）。 */
+.tp-list-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--tp-gap-xs);
+  padding: 12px;
+  flex: 0 0 auto;
+}
+.tp-list-footer-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 卡片墙版的面板（设备管理）：卡体就是滚动区，墙在里面铺开。
    2026-11-26 二次统一——此前工具栏 / 墙 / 脚注是三个各自贴着页面底色的块，
    现在与接口管理页一样「一张卡装下工具栏 + 内容 + 卡底页码」。 */
@@ -2082,15 +2095,9 @@ body {
 .tp-bulkbar-spacer { flex: 1 1 auto; }
 .tp-bulkbar-actions { display: flex; align-items: center; gap: 4px; }
 
-/* ── 列表页骨架（范围 → 工具栏 → chips → 批量 → 表 → 页脚） ───────── */
-.tp-listpage { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.tp-listpage-row { flex: 0 0 auto; }
-.tp-listpage-scope { min-height: 48px; display: flex; align-items: center; gap: 12px; }
-.tp-listpage-toolbar { min-height: 40px; display: flex; align-items: center; gap: 8px; }
-.tp-listpage-chips { min-height: 40px; display: flex; align-items: center; }
-.tp-listpage-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.tp-listpage-body > * { min-width: 0; }
-.tp-listpage-foot { min-height: 48px; display: flex; align-items: center; gap: 12px; }
+/* ── 列表页骨架（范围 → 工具栏 → chips → 批量 → 表 → 页脚）：2026-12-08 删除 ──
+   这套类只服务 ui/ListPageFrame，而该组件自 2026-12-03 写好后 0 个页面采用；
+   列表页统一走 ListPanel（工具栏/表/卡底同卡）+ MasterDetail（主从两栏）+ ListFooter。 */
 .tp-scope-count { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
 
 /* 树选中行加左侧定位条（C4 试点）：只有底色时，深色主题下"选中了哪一行"要靠对比度猜。

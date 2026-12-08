@@ -41,6 +41,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty, timeFromLocalInput, timeToLocalInput } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import { useServerList } from "../shared/useServerList";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 // D212：列设置面板要露的列（key 与下方 columns 的 key 逐字对上，对不上就是
@@ -97,7 +98,7 @@ export function planDisplayMeta(v: string): { label: string; color: TagProps["co
 function EchoBlock({ text, testid }: { text: string; testid?: string }) {
   return (
     <pre data-testid={testid} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all",
-      background: tpv.bg.layout, padding: 12, borderRadius: 6, margin: 0 }}>{text}</pre>
+      background: tpv.bg.layout, padding: 12, borderRadius: "var(--tp-radius-lg)", margin: 0 }}>{text}</pre>
   );
 }
 
@@ -337,7 +338,6 @@ function PlansPanel() {
   // 行入口：6b 已落地 /plans/:id（app.tsx 真路由），名称恢复为链接——当初不挂链接的
   // 唯一原因是 catch-all 会把人弹回工作台，那条前提已随 6b 路由消失（⑬ 同批翻）。
   const nav = useNavigate();
-  const [rows, setRows] = useState<PlanRow[]>([]);
   // D275：当前页的状态/规模摘要（plan_id → 摘要）。**不逐行拉 /status**（N+1），
   // 一次 /plan-status-batch 拿齐；失败时清空并亮提示条，绝不把「没取到」画成 0。
   const [summaries, setSummaries] = useState<Record<string, PlanStatusSummary>>({});
@@ -345,9 +345,6 @@ function PlansPanel() {
   // 页码状态只有这一份 useState（不进 URL、不进 localStorage——一页两把真相的老账）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(50); // = 后端 PlanListIn 的 size 默认，起步不钳不漂
-  const [total, setTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [modal, setModal] = useState<{ editing: PlanOut | null } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   // D209：批量删的勾选集。只存 id（不存行对象——行对象会随刷新变成陈旧副本）。
@@ -404,19 +401,37 @@ function PlansPanel() {
     setCurrent(1); // 换过滤必然换结果集，停在第 3 页看新过滤的空白页是假空表
   }
 
-  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: projectId, size: sizeArg, current: currentArg,
+  /** 取数轴：左树过滤 / 高级条件 / 关注 / 标签 / 页码。 */
+  type PlansQuery = {
+    projectId: string;
+    filter: ModuleFilter;
+    advFilter: FilterDoc;
+    followedOnly: boolean;
+    tagKw: string;
+    current: number;
+    pageSize: number;
+  };
+
+  // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与既有口径逐字一致；
+  // mayRead 为假时整块不取数（enabled=false），与旧 `if (mayRead) void reload()` 同义。
+  const query = useMemo<PlansQuery>(() => ({
+    projectId, filter, advFilter, followedOnly, tagKw, current, pageSize,
+  }), [projectId, filter, advFilter, followedOnly, tagKw, current, pageSize]);
+
+  /** D395：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
+   *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: PlansQuery) => ({
+    project_id: axes.projectId, size: sizeArg, current: currentArg,
     // D211：左树过滤两键与后端 PlanListIn 逐字（module_id = 整棵子树；unassigned = 未分组）
-    ...(filter.kind === "module" ? { module_id: filter.id } : {}),
-    ...(filter.kind === "unassigned" ? { unassigned: true } : {}),
+    ...(axes.filter.kind === "module" ? { module_id: axes.filter.id } : {}),
+    ...(axes.filter.kind === "unassigned" ? { unassigned: true } : {}),
     // 空条件不拼参数：留一条 filter= 在 URL 上是骗人的参数（api.tsx 同款口径）。
-    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+    ...(isFilterEmpty(axes.advFilter) ? {} : { filter: JSON.stringify(axes.advFilter) }),
     // D231：攒参也只在这个开关打开时出现（关掉 = 后端不筛，不是 followed_by_me=false）。
-    ...(followedOnly ? { followed_by_me: true } : {}),
+    ...(axes.followedOnly ? { followed_by_me: true } : {}),
     // D285：标签精确筛选（后端 FIND_IN_SET）；空/全空白 = 不过滤。
-    ...(tagKw.trim() ? { tag: tagKw.trim() } : {}),
-  }), [projectId, filter, advFilter, followedOnly, tagKw]);
+    ...(axes.tagKw.trim() ? { tag: axes.tagKw.trim() } : {}),
+  }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([projectId, filter, isFilterEmpty(advFilter) ? null : advFilter,
     followedOnly, tagKw]);
@@ -435,31 +450,26 @@ function PlansPanel() {
     setTagKw("");
   }
 
-  // D127 教训：load 读 current/pageSize 并把它们放进依赖，但 load 自己绝不写它们
-  // （只有 pager 回调写）——取数落地不会重建 load、不会重跑 effect，点一次页恰好一条请求。
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setLoadError(null);
-    // D395：换筛选 = 换集合，退出全选模式并清空。
+  // D395：换筛选 = 换集合，退出全选模式并清空。从旧 load 里搬出来单独成 effect：
+  // 它只依赖筛选指纹，不该跟取数成败绑定。
+  useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
       setSelAll(false);
       setSelected([]);
     }
-    try {
-      const page = await planApi.list(buildListQuery(pageSize, current));
-      setRows(page.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）；
-      // 缺键 → null → ListPager 整块不渲染。
-      setTotal(page.total ?? null);
-    } catch (e) {
-      setRows([]);
-      // 失败不留谎脚注：total 清空，不许在空表上面挂一条陈旧的「共 N 条」。
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "测试计划列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, filterSig, current, pageSize]);
-  useEffect(() => { if (mayRead) void load(); }, [mayRead, load]);
+  }, [filterSig]);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    enabled: mayRead,
+    load: async (q) => {
+      const page = await planApi.list(buildListQuery(q.pageSize, q.current, q));
+      // total 只从响应来，永不由 items.length 客户端现攒；缺键 → null → ListPager 整块不渲染。
+      return { items: page.items, total: page.total ?? null };
+    },
+    errorText: "测试计划列表加载失败",
+  });
 
   // D275：状态/进度/通过率/用例数一次批量取（依赖 rows 身份：列表任何刷新都会重算，
   // 归档返回的新行也会让摘要跟着更新）。空页不发请求；失败只清摘要 + 亮提示条。
@@ -512,7 +522,7 @@ function PlansPanel() {
     try {
       const copied = await planApi.copy(row.id, { project_id: projectId });
       message.success(`已复制为「${copied.name}」`);
-      await load();
+      await reload();
     } catch { /* toast 已在 client 弹 */ } finally { setBusyId(null); }
   }
 
@@ -546,7 +556,7 @@ function PlansPanel() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await planApi.list(buildListQuery(200, cur));
+          const page = await planApi.list(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -584,7 +594,7 @@ function PlansPanel() {
           await planApi.batchDelete({ project_id: projectId, plan_ids: ids });
           message.success(`已删除 ${ids.length} 个计划`);
           clearSel();
-          await load();
+          await reload();
         } catch { /* toast 已在 client 弹 */ }
       },
     });
@@ -653,7 +663,7 @@ function PlansPanel() {
         ? await planApi.unfollow(row.id, { project_id: projectId })
         : await planApi.follow(row.id, { project_id: projectId });
       if (followedOnly && !out.following) {
-        await load();
+        await reload();
       } else {
         setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, followed: out.following } : r)));
       }
@@ -965,7 +975,7 @@ function PlansPanel() {
               主按钮「新建计划」恒在最右。勾选驱动的批量删除不住这里——
               与接口页同口径搬进下方批量条，工具栏宽度不随勾选抖动。 */}
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-            data-testid="plans-reload" onClick={() => void load()} /></Tooltip>
+            data-testid="plans-reload" onClick={() => void reload()} /></Tooltip>
           {/* 刷新 = 重发当前页（load 读 current），不回第 1 页：把用户从第 3 页弹回
               第 1 页不是「刷新」这个词的意思。 */}
           {canCreate && (
@@ -1070,7 +1080,7 @@ function PlansPanel() {
 
       <PlanFormModal open={modal !== null} editing={modal?.editing ?? null} projectId={projectId}
         moduleId={filter.kind === "module" ? filter.id : null}
-        onClose={() => setModal(null)} onSaved={() => void load()} />
+        onClose={() => setModal(null)} onSaved={() => void reload()} />
     </div>
   );
 }

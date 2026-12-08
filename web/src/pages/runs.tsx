@@ -1,7 +1,7 @@
 // 运行记录（§11.4.26 子集 + §13「1A：列表可看，详情后补」）。
 // 详情抽屉复用 DebugPanel：调试页看到的断言卡与响应体，在记录里必须是同一套渲染，
 // 否则「现场」与「档案」给出两种结论，用户不知道该信谁。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, Modal, Select, Space, Tag, Tooltip, Typography, message } from "antd";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import EmptyState from "../ui/EmptyState";
@@ -21,6 +21,7 @@ import { statusColor } from "../api/req";
 import { get } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import type { Page, RunRow } from "../api/api";
 import { useAuth } from "../auth/store";
@@ -152,13 +153,11 @@ function RunsWorkbench() {
   const perms = patternsForProject(project, user?.is_system_admin);
   // D417：首次为空的空态自带主行动「去接口管理调试」，跳的是 App.tsx 路由表的 api 段。
   const nav = useNavigate();
-  const [items, setItems] = useState<RunRow[]>([]);
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   // 默认档位 20：与退役前的 PAGE=20 同行，且是 ListPager 档位表（20/50/100）里的真值。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // 三个筛选合一份状态（reports.tsx 同款）：为的是「回第 1 页」能收在唯一写入口 patch 上，
   // 三个 setState 各写各的时，漏接一个 reset 没人拦得住（reports 转换时被测试逼出来的形状）。
   const [f, setF] = useState<{ trigger?: string; status?: string; subjectType?: string }>({});
@@ -189,10 +188,8 @@ function RunsWorkbench() {
   const [colPref, setColPref] = useColumnPrefs("run", RUN_COL_CHOICES.map((c) => c.key));
   const narrowCols = useNarrowColumns();
   useEffect(() => registerCommandActions([
-    { id: "runs-refresh", label: "刷新运行记录", run: () => void load() },
+    { id: "runs-refresh", label: "刷新运行记录", run: () => void reload() },
   ]), []);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [detail, setDetail] = useState<RunDetail | null>(null);
 
   // D123 的另一半：adbCaseDetail「执行」投完队列跳 /runs?run=<id>，此前没有任何代码读
@@ -207,44 +204,44 @@ function RunsWorkbench() {
   const runTarget = sp.get("run");
   const [hitId, setHitId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  useEffect(() => {
-    if (!runTarget || runTarget === dismissed || items.length === 0) return;
-    setHitId(pickDeepLinkHit(items, runTarget));
-  }, [runTarget, dismissed, items]);
 
   // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
   // 自己绝不写 current/pageSize（只有 pager 回调和 patch 写），也不把 items 放进依赖
   // （load 自己 setItems——写者进自己的依赖就是「响应→新 items→load 换身份→effect 重跑」
   // 的无限回路，reports.tsx 步3b 刚为这个付过学费），所以取数落地不会重建 load、
   // 不会重跑下面的 effect——点一次页码恰好一条请求。
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setFailed(false);
-    try {
-      const q = new URLSearchParams({ project_id: pid, size: String(pageSize), current: String(current) });
-      if (f.trigger) q.set("trigger", f.trigger);
-      if (f.status) q.set("status", f.status);
-      // R112：UI 运行会出现在列表里——没有这个筛选，它就只能混在全量里看
-      if (f.subjectType) q.set("subject_type", f.subjectType);
-      // D242：空条件不拼参数（URL 里不出现骗人的 filter=），非空才交给后端编 WHERE。
-      if (!isFilterEmpty(advFilter)) q.set("filter", JSON.stringify(advFilter));
-      // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
-      const r = await get<Page<RunRow>>("/runs?" + q.toString(), { silent: true });
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setItems(r.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）。
-      // 缺键（游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(r.total ?? null);
-    } catch {
-      // 403（角色被改）与网络故障都要摊开说：装成「暂无记录」是把故障演成空数据
-      setFailed(true);
-      // 失败不留谎脚注：total 清空，不许在空表上面挂一条陈旧的「共 N 条」。
-      setItems([]);
-      setTotal(null);
-    } finally { setLoading(false); }
-  }, [pid, f, advFilter, current, pageSize]);
+  /* D242/D47-b：列表条件的唯一组装点（页码模式：请求永不带 cursor）。 */
+  type RunQuery = {
+    pid: string; trigger: string | undefined; status: string | undefined;
+    subjectType: string | undefined; filter: FilterDoc; current: number; pageSize: number;
+  };
+  const query = useMemo<RunQuery>(() => ({
+    pid, trigger: f.trigger, status: f.status, subjectType: f.subjectType,
+    filter: advFilter, current, pageSize,
+  }), [pid, f, advFilter, current, pageSize]);
 
-  useEffect(() => { void load(); }, [load]);
+  const fetchPage = useCallback(async (q: RunQuery) => {
+    const u = new URLSearchParams({ project_id: q.pid, size: String(q.pageSize), current: String(q.current) });
+    if (q.trigger) u.set("trigger", q.trigger);
+    if (q.status) u.set("status", q.status);
+    if (q.subjectType) u.set("subject_type", q.subjectType);
+    if (!isFilterEmpty(q.filter)) u.set("filter", JSON.stringify(q.filter));
+    const r = await get<Page<RunRow>>("/runs?" + u.toString(), { silent: true });
+    return { items: r.items, total: r.total ?? null };
+  }, []);
+
+  const { rows: items, total, loading, error: loadError, reload } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: "运行记录加载失败",
+  });
+  const failed = loadError !== null;
+
+  // D123 另一半：?run= 只认已加载行（见上方注释）。
+  useEffect(() => {
+    if (!runTarget || runTarget === dismissed || items.length === 0) return;
+    setHitId(pickDeepLinkHit(items, runTarget));
+  }, [runTarget, dismissed, items]);
 
   async function openDetail(id: string): Promise<void> {
     setDetail(null);
@@ -270,7 +267,7 @@ function RunsWorkbench() {
             : "")
         + (out.not_rerun_skipped > 0
             ? "；" + out.not_rerun_skipped + " 个未执行步骤不随失败步重跑" : ""));
-      void load(); // 新 run 各是一条记录；不刷列表，用户看不到重跑出来的那几条（读动作，幂等）
+      void reload(); // 新 run 各是一条记录；不刷列表，用户看不到重跑出来的那几条（读动作，幂等）
     } catch { /* client 已 toast（nothing_to_rerun / rerun_unsupported），历史不动 */ }
   }
 
@@ -445,7 +442,7 @@ function RunsWorkbench() {
         /* 刷新重发**当前页**（load 不带重置语义）：停在第 3 页点刷新被弹回第 1 页，
            等于页码控件说了话而不算数。 */
         <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="runs-refresh"
-          aria-label="刷新" onClick={() => void load()} loading={loading} /></Tooltip>
+          aria-label="刷新" onClick={() => void reload()} loading={loading} /></Tooltip>
         )} />
       {failed && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}

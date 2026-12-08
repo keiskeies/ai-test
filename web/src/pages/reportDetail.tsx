@@ -15,7 +15,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
 import { CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { modeBadge } from "../adb/AdbDebugPanel";
 import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
@@ -263,7 +264,7 @@ function ArtifactImage({ runId, pid, name }: { runId: string; pid: string; name:
         title="点击放大查看" data-testid="report-artifact-img-open">
         {/* naturalWidth>0 由 e2e 钉：src 拼错的碎图标不许演绿（纪律 1） */}
         <img data-testid="report-artifact-img" src={st.url} alt={"失败截图 " + name}
-          style={{ maxWidth: "100%", borderRadius: 6, display: "block" }} />
+          style={{ maxWidth: "100%", borderRadius: "var(--tp-radius-lg)", display: "block" }} />
       </a>
       {lightbox && (
         <div role="dialog" aria-label={"失败截图 " + name}
@@ -273,7 +274,7 @@ function ArtifactImage({ runId, pid, name }: { runId: string; pid: string; name:
             position: "fixed", inset: 0, zIndex: 1000, background: tpv.mask,
             display: "flex", alignItems: "center", justifyContent: "center",
           }}>
-          <div style={{ position: "relative", background: tpv.bg.container, borderRadius: 8,
+          <div style={{ position: "relative", background: tpv.bg.container, borderRadius: "var(--tp-radius-xxl)",
             padding: 8, boxShadow: tpv.shadow.s3 }}>
             <img data-testid="report-artifact-lightbox-img" src={st.url}
               alt={"失败截图 " + name}
@@ -1000,7 +1001,7 @@ function Detail() {
                   <div>
                     <Typography.Text className="tp-text-sm" type="secondary">日志</Typography.Text>
                     <pre className=" tp-text-sm" data-testid="report-detail-logs"
-                      style={{ margin: 0, background: "var(--tp-bg-layout)", padding: 8, borderRadius: 6, whiteSpace: "pre-wrap" }}>
+                      style={{ margin: 0, background: "var(--tp-bg-layout)", padding: 8, borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap" }}>
                       {logs.join("\n")}
                     </pre>
                   </div>
@@ -1044,11 +1045,10 @@ function Detail() {
 
 export default function ReportDetailPage() {
   return (
-    <div data-testid="page-report-detail">
-      <PageHead title="报告详情" />
+    <DetailPage testId="page-report-detail" title="报告详情" className="">
       <ProjectGate>
         <Detail />
       </ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

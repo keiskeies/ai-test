@@ -7,7 +7,8 @@ import { Alert, Button, Card, Space, Spin, Statistic, Table, Tag, Typography } f
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -179,9 +180,9 @@ function Detail() {
 
 export default function PerformanceReportPage() {
   return (
-    <div data-testid="page-performance-report" className="tp-fill-stack">
-      <PageHead title="性能报告详情" desc="汇总指标与每秒采样，数据来自真实 HTTP 压测。" />
+    <DetailPage testId="page-performance-report" title="性能报告详情"
+      desc="汇总指标与每秒采样，数据来自真实 HTTP 压测。">
       <ProjectGate><Detail /></ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

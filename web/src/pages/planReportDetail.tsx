@@ -34,7 +34,8 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -65,7 +66,7 @@ function shortId(id: string): string {
 function EchoBlock({ text, testid }: { text: string; testid?: string }) {
   return (
     <pre data-testid={testid} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all",
-      background: tpv.bg.layout, padding: 12, borderRadius: 6, margin: 0 }}>{text}</pre>
+      background: tpv.bg.layout, padding: 12, borderRadius: "var(--tp-radius-lg)", margin: 0 }}>{text}</pre>
   );
 }
 
@@ -369,9 +370,8 @@ function Detail() {
 
 export default function PlanReportDetailPage() {
   return (
-    <div data-testid="page-plan-report-detail">
-      <PageHead title="计划报告详情" />
+    <DetailPage testId="page-plan-report-detail" title="计划报告详情" className="">
       <ProjectGate><Detail /></ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

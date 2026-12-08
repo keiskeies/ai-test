@@ -7,9 +7,9 @@
 //    列表不显示它就等于让用户对着「不知道会打到哪台机器」的用例做决策；
 // ② 有回收站视图：adb 端点 delete/restore/purge 三件套已落地（T7），UI 侧列表没做
 //    回收站入口是它的历史欠账，这里不做「跟孪生一样缺」的辩护——有端点就诚实给入口。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -19,6 +19,7 @@ import BulkBar from "../ui/BulkBar";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
+import MasterDetail from "../ui/MasterDetail";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
@@ -32,12 +33,24 @@ import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { useServerList } from "../shared/useServerList";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
 
 type Row = AdbCaseOut;
+
+/** 取数轴：回收站 / 高级条件 / 未分类 / 模块 / 页码。memo 化后交给 useServerList。 */
+type AdbCasesQuery = {
+  pid: string;
+  inRecycled: boolean;
+  filter: FilterDoc;
+  unfiled: boolean;
+  moduleId: string | null;
+  current: number;
+  pageSize: number;
+};
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -74,23 +87,19 @@ function CasesList() {
   // 本页树不提供拖拽，故不单独门）。
   const canModCreate = can(perms, "adb:module:create");
   const canModDelete = can(perms, "adb:module:delete");
-  const [rows, setRows] = useState<Row[]>([]);
   // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
   // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
-  const [loading, setLoading] = useState(false);
   const [inRecycled, setInRecycled] = useState(false);
   // D180：回收站模板跟「已到货的数据」而不是点击——inRecycled 点击瞬间翻，行要等下一次
   // list() 落定才换，那窗口按视图位挂回收列就是给活行套「删除人/彻底删除」。shownRecycled
   // 只在成功路径赋值；失败不翻（页码模式失败清行，旧行不留在屏上——「不翻」此刻的意义是
   // 空表也不许挂回收站列/字样，见 adbCases.test.tsx 的 500 用例）。
   const [shownRecycled, setShownRecycled] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   // D47-b 步5a：页码分页（current/size/total）退役「拉一页 200 + 脚注猜有没有下一页」。
   // 默认档位 20 是 ListPager 档位表（20/50/100）里的真值（口径同 uiCases.tsx 孪生页）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // D217：高级搜索条件 + 列偏好（列设置落盘键 adb_case，与 filter-meta 的 view_type 同源）
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("adb_case", ADB_COL_CHOICES.map((c) => c.key));
@@ -150,51 +159,49 @@ function CasesList() {
     setAdvFilter(emptyFilter());
   };
 
-  // load 依赖 [pid, inRecycled, current, pageSize]，**绝不把 rows 放进去**：load 自己
-  // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
-  // 的无限回路（reports.tsx 步3b 付过的学费），fetch 桩深拷 + 挂载恰好一条请求的绊线在
-  // adbCases.test.tsx 头一条用例上兜它。load 也从不写 current/pageSize/inRecycled。
-  /** D396：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, size: sizeArg, current: currentArg,
-    ...(inRecycled ? { recycled: true } : {}),
-    // D217：空条件不上线（不是 filter=），非空才拼条件组 JSON
-    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
-    // D304：模块轴只对正常视图有意义；未分类与 module_id 互斥，只发一个。
-    ...(!inRecycled && unfiled ? { unfiled_only: true } : {}),
-    ...(!inRecycled && !unfiled && moduleId ? { module_id: moduleId } : {}),
-  }), [pid, inRecycled, advFilter, unfiled, moduleId]);
+  // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步5a 逐字一致。
+  const query = useMemo<AdbCasesQuery>(() => ({
+    pid, inRecycled, filter: advFilter, unfiled, moduleId, current, pageSize,
+  }), [pid, inRecycled, advFilter, unfiled, moduleId, current, pageSize]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
-      const q = buildListQuery(pageSize, current);
-      // 树与列表同一把 Promise.all：树失败时列表也停，ModuleTree 的「没取到」才说得准
-      // （uiCases/uiElements 同款先例）。
-      const [t, r] = await Promise.all([adbCaseApi.moduleTree(pid, true), adbCaseApi.listCases(q)]);
-      setTree(t.tree.map(toModNode));
-      setRecycledTree(t.recycled.map(toModNode));
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setRows(r.items);
-      // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式的游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(r.total ?? null);
-      // D180：模板只在这一行（成功路径）追平点击；catch 里照旧清行，但
-      // shownRecycled 不动——「回收站视图」的列/文案不先于到货的回收行说出口。
-      setShownRecycled(inRecycled);
-    } catch (e) {
-      // 清行本来就是本页既有口径（孪生 uiCases 的老「不清行」随页码一起退役，见其 catch 注释）；
-      // 页码模式下它还多了一层必要性：陈旧行 + 新 current 同屏就是「我在第几页」的两把尺子，
-      // 与后端禁 cursor+current 同罪（api.tsx 步4b 同款理由）。total 一并清空——
-      // 空表上面挂一条陈旧的「共 N 条」是第二句谎（D180 不变量不丢：shownRecycled 失败不翻）。
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, pid, inRecycled, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  /** D396：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
+   *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: AdbCasesQuery) => ({
+    project_id: axes.pid, size: sizeArg, current: currentArg,
+    ...(axes.inRecycled ? { recycled: true } : {}),
+    // D217：空条件不上线（不是 filter=），非空才拼条件组 JSON
+    ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
+    // D304：模块轴只对正常视图有意义；未分类与 module_id 互斥，只发一个。
+    ...(!axes.inRecycled && axes.unfiled ? { unfiled_only: true } : {}),
+    ...(!axes.inRecycled && !axes.unfiled && axes.moduleId ? { module_id: axes.moduleId } : {}),
+  }), []);
+
+  const fetchPage = useCallback(async (q: AdbCasesQuery) => {
+    // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
+    // 树与列表同一把 Promise.all：树失败时列表也停，ModuleTree 的「没取到」才说得准。
+    const [t, r] = await Promise.all([
+      adbCaseApi.moduleTree(q.pid, true),
+      adbCaseApi.listCases(buildListQuery(q.pageSize, q.current, q)),
+    ]);
+    return {
+      items: r.items,
+      // total 只从响应来，永不由 rows.length 客户端现攒；缺键 → null → ListPager 整块不渲染。
+      total: r.total ?? null,
+      side: { tree: t.tree.map(toModNode), recycled: t.recycled.map(toModNode) },
+    };
+  }, [buildListQuery]);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: "用例列表加载失败",
+    // onLoaded 只在最新一次成功时被调：视图模板追平点击（D180），失败不翻。
+    onLoaded: (q, payload) => {
+      setTree(payload.side!.tree);
+      setRecycledTree(payload.side!.recycled);
+      setShownRecycled(q.inRecycled);
+    },
+  });
 
   // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -208,7 +215,7 @@ function CasesList() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await adbCaseApi.listCases(buildListQuery(200, cur));
+          const page = await adbCaseApi.listCases(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -240,7 +247,7 @@ function CasesList() {
       });
       message.success(next ? "已启用" : "已停用：不再允许加入计划或正式执行");
     } catch {
-      await load();
+      await reload();
     }
   }
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
@@ -267,7 +274,7 @@ function CasesList() {
         try {
           await adbCaseApi.removeCase(pid, r.id);
           message.success("已放入回收站");
-          await load();
+          await reload();
         } catch { /* toast 已在 client 里弹 */ }
       },
     });
@@ -277,7 +284,7 @@ function CasesList() {
     try {
       await adbCaseApi.restoreCase(pid, r.id);
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* 回收期间重名被占 409：toast 说人话，不静默改名 */ }
   }
 
@@ -289,7 +296,7 @@ function CasesList() {
       await post("/adb-cases/batch-delete", { project_id: pid, case_ids: selected });
       message.success("已放入回收站（" + selected.length + " 条用例）");
       clearSel();
-      await load();
+      await reload();
     } catch (e) {
       const blk = (e instanceof ApiErr
         ? (e.details as { blocked?: { name: string; count: number }[] } | null)
@@ -326,7 +333,7 @@ function CasesList() {
       await post("/adb-cases/batch-restore", { project_id: pid, case_ids: selected });
       message.success("已恢复（" + selected.length + " 条用例）");
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast（名被占 409 等）；选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
   }
@@ -367,7 +374,7 @@ function CasesList() {
       message.success("已移动 " + selected.length + " 条用例");
       setMoveOpen(false);
       clearSel();
-      await load();
+      await reload();
     } catch { /* toast */ } finally { setMoving(false); }
   }
 
@@ -378,24 +385,23 @@ function CasesList() {
       await adbCaseApi.purgeCase(pid, purge.id, purgeName);
       message.success("已彻底删除，用例名可以重新使用");
       setPurge(null); setPurgeName("");
-      await load();
+      await reload();
     } catch { /* name_mismatch 等保持弹窗打开重试（toast 已弹） */ }
     finally { setPurging(false); }
   }
 
   return (
-    /* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */
-    <div className="tp-fill">
-      <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-        <Col flex="288px" className="tp-fill-side">
+    <>
+    {/* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */}
+    <MasterDetail
+      side={(
           <Card size="small">
             <ModuleTree
               projectId={pid} tree={tree} recycled={recycledTree}
               inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
               selected={moduleId}
               onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
-              onChanged={() => void load()}
+              onChanged={() => void reload()}
               canManage={canModDelete} canCreate={canModCreate}
               apiBase="/adb-modules" allLabel="全部用例" noun="用例"
             totalCount={total}
@@ -409,8 +415,8 @@ function CasesList() {
               onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
             />
           </Card>
-        </Col>
-        <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+      )}
+    >
           <ListPanel toolbar={(<>
       {/* D217：D47-a 三件套 + 新建在右；回收站视图开关归左树（只读成员才在此兜底）。 */}
       <ListToolbar
@@ -621,8 +627,7 @@ function CasesList() {
         )}
       />
           </ListPanel>
-        </Col>
-      </Row>
+    </MasterDetail>
 
       {/* D307：批量移动到模块 */}
       <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}
@@ -650,7 +655,7 @@ function CasesList() {
         <Input data-testid="adb-case-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </ModalShell>
-    </div>
+    </>
   );
 }
 

@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip,
+  Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Tooltip,
   Typography, message,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
@@ -28,6 +28,8 @@ import RowActions from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import ListFooter from "../ui/ListFooter";
+import MasterDetail from "../ui/MasterDetail";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -39,7 +41,7 @@ import { toModNode as toMod } from "../shared/moduleTree";
 import { ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
-import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
@@ -66,6 +68,17 @@ const UI_ELEMENT_COL_CHOICES: ColumnChoice[] = [
   { key: "upd", label: "更新时间" },
 ];
 
+/** 取数轴：分页 + 已提交关键词 + 模块 + 回收站 + 高级条件。memo 化后交给 useServerList。 */
+type ElementsQuery = {
+  pid: string;
+  inRecycled: boolean;
+  kw: string;
+  moduleId: string | null;
+  current: number;
+  pageSize: number;
+  filter: FilterDoc;
+};
+
 function ElementsWorkbench() {
   const { project, user } = useAuth();
   const pid = project!.id;
@@ -76,7 +89,6 @@ function ElementsWorkbench() {
   const canModCreate = can(perms, "ui:module:create");
   const canModDelete = can(perms, "ui:module:delete");
 
-  const [rows, setRows] = useState<Row[]>([]);
   const [tree, setTree] = useState<ModNode[]>([]);
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
   const [inRecycled, setInRecycled] = useState(false);
@@ -94,7 +106,6 @@ function ElementsWorkbench() {
   // 与 patchFilters 写，load 永不写它（一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // D220：高级搜索条件 + 列偏好（键 ui_element，与后端 view_type 同字）。条件与模块/关键词/
   // 回收站这些顶层轴并行（后端同一个 WHERE），不是替代关系。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
@@ -123,11 +134,6 @@ function ElementsWorkbench() {
     setQText("");
     setAdvFilter(emptyFilter());
   }
-
-  const [loading, setLoading] = useState(false);
-  // 取数失败与「项目里真的没有元素」必须分两句话说：把失败画成实测零，是把故障演成空数据
-  // （同一句病灶在 adbCases.tsx 的 loadError 上已修；runs.tsx 写明 403 与网络故障都要摊开说）。
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Ctrl+K 直达落点（T12 的 ?q=<元素id>，R121）。
   // D47-b 步5d 的语义改变：页码模式后 rows 只是**当前页**，深链那条元素被筛选挡住或在
@@ -169,81 +175,60 @@ function ElementsWorkbench() {
       });
   }, [sp, pid]);
 
-  // 模块 id 集合必须从**已到手**的树算（ownModuleIds 是纯内存游走）。load 自己也写 tree，
-  // 把 tree 放进 load 依赖就是 D127 记过的回路（响应→新 tree→load 换身份→effect 重跑）；
+  // 模块 id 集合必须从**已到手**的树算（ownModuleIds 是纯内存游走）。取数本身也写 tree，
+  // 把 tree 放进取数依赖就是 D127 记过的回路（响应→新 tree→请求换身份→effect 重跑）；
   // 树与列表在同一次点击里必然先后落地（首帧取回树才可能点到节点），用 ref 镜像即可
   // （scenes.tsx 步5b 同法）。
   const treeRef = useRef<{ tree: ModNode[]; recycled: ModNode[] }>({ tree: [], recycled: [] });
 
-  // load 依赖 [pid, inRecycled, kw, moduleId, current, pageSize]，**绝不把 rows 或 tree 放进去**：
-  // load 自己 setRows/setTree(新对象)——写者进自己的依赖就是「响应→新 rows→load 换身份→
-  // effect 重跑→再请求」的无限回路（scenes/uiCases 同法，绊线在测试第一条用例上兜它）。
-  // 实测口径（别只看注释就信这条依赖）：把 rows 塞回来，整份 uiElements.test.tsx
-  // **跑不完**——600s 无汇总行。原因不是慢，是这条回路的每一跳都排在微任务里
-  // （响应→setRows→load 换身份→effect 重跑→再请求），act() 冲不干净、vitest 的
-  // 5s 用例超时本身是个宏任务、同样被饿死 → 连第一条用例的绊线都执行不到。
-  // 也就是说：这条依赖一旦回来，症状是「挂住」而不是「报红」，测试等于没守。
-  // 测试侧因此加了请求风暴刹车（uiElements.test.tsx 的 LIST_STORM_CAP），让它红得出来。
-  // tree 同理走 treeRef 镜像（上面那段），两个写者都不许进依赖。
-  // 请求代次：restore/purge/切回收站各自触发一次 load，两次在途时**只有最新那次**能落库——
-  // 旧的一次（还停在回收站视图的 load）回来晚了会把新视图的行与模板盖掉，正是「模块树画正常、
-  // 列表却停在回收站」的树/列表两把尺脱节（破 D180「行与模板同批」）。stale 结果一行不碰。
-  const loadGen = useRef(0);
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    const gen = ++loadGen.current;
-    try {
-      // 页码模式（D47-b 步5d）：current 一上线就是「这页要第几页」的唯一口径，
-      // 请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。
-      const q: ElementListInput = { project_id: pid, size: pageSize, current };
-      if (inRecycled) q.recycled = true;
-      if (kw.trim()) q.keyword = kw.trim(); // 空/纯空白 = 不过滤，参数整个不上线
-      // D220：空条件整个参数不上线（不是 filter=）——后端把空串读成「没筛选」只是兜底，
-      // 请求里少一个参数才是「空条件」这一意图的唯一写法。
-      if (!isFilterEmpty(advFilter)) q.filter = JSON.stringify(advFilter);
-      if (moduleId) {
-        // **直属口径**（ownModuleIds = 只有选中节点自身），不是接口页那个 subtreeIds：
-        // UI 树徽标还是直属数（_counts docstring），发子树就是「徽标写 3、列表出 7」的
-        // R120 谎；子树化要连后端徽标一起改、业主先裁（shared/moduleTree.ts 注释记着这笔账）。
-        // 树里查不到该节点时不发 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
-        const sub = ownModuleIds(inRecycled ? treeRef.current.recycled : treeRef.current.tree, moduleId);
-        if (sub) q.module_ids = [...sub]; // 重复 query 键由 uiApi.listElements 拼（list[str] 的收法）
-      }
-      const [t, l] = await Promise.all([
-        uiApi.moduleTree(pid, true),
-        uiApi.listElements(q),
-      ]);
-      // 代次门：两次 load 在途（restore/purge 触发的旧视图请求 + 切视图触发的新请求）时，
-      // 只有最新那次能落库；更旧的那次回来晚了就整批丢弃——否则它把「模块树已翻正常、
-      // 列表还停在回收站」的两把尺脱节盖到屏上（破 D180 行与模板同批）。
-      if (gen !== loadGen.current) return;
-      const tm = t.tree.map(toMod); const rm = t.recycled.map(toMod);
-      setTree(tm); setRecycledTree(rm);
-      treeRef.current = { tree: tm, recycled: rm };
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setRows(l.items);
-      // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式的游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(l.total ?? null);
-      // D180：视图模板只在这一行（成功路径）追平点击——行与模板同一批提交；失败不碰。
-      setShownRecycled(inRecycled);
-    } catch (e) {
-      // 更旧的一次请求失败回来，不许盖掉在途新请求的清行/报错（两把尺子同病）。
-      if (gen !== loadGen.current) return;
-      // D47-b 步5d：页码模式下失败**清行清 total**（旧「失败不清行」的口径随游标世界一起
-      // 退役，这是有意分歧不是回归，scenes/uiCases 同款）：陈旧行 + 新 current 同屏就是
-      // 「我在第几页」的两把尺子，与后端禁 cursor+current 同罪。故障仍摊开说（loadError
-      // Alert + 空态改口）。D180 不变量一条不丢：shownRecycled 失败不翻。
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "元素列表加载失败");
-    } finally {
-      // 只有最新那次 load 才许收起 spinner：旧的回来晚了一撤，就把新请求转着的圈灭了。
-      if (gen === loadGen.current) setLoading(false);
+  // 取数交给 shared/useServerList（Batch 0，2026-12-08）：分页/关键词/筛选/模块/回收站
+  // 拼成一个 memo 化的 query，请求代次与「失败清行清 total」由 hook 统一兜住。
+  // 请求形状与 D47-b 步5d 逐字一致：页码模式永不带 cursor；空条件整个参数不上线；
+  // 模块走**直属**口径（ownModuleIds，只发选中节点那一枚 id）——UI 树徽标还是直属数
+  // （_counts docstring），发子树就是「徽标写 3、列表出 7」的 R120 谎。
+  const query = useMemo<ElementsQuery>(() => ({
+    pid, inRecycled, kw, moduleId, current, pageSize, filter: advFilter,
+  }), [pid, inRecycled, kw, moduleId, current, pageSize, advFilter]);
+
+  const fetchPage = useCallback(async (q: ElementsQuery) => {
+    const input: ElementListInput = { project_id: q.pid, size: q.pageSize, current: q.current };
+    if (q.inRecycled) input.recycled = true;
+    if (q.kw.trim()) input.keyword = q.kw.trim(); // 空/纯空白 = 不过滤，参数整个不上线
+    // D220：空条件整个参数不上线（不是 filter=）——后端把空串读成「没筛选」只是兜底，
+    // 请求里少一个参数才是「空条件」这一意图的唯一写法。
+    if (!isFilterEmpty(q.filter)) input.filter = JSON.stringify(q.filter);
+    if (q.moduleId) {
+      // 树里查不到该节点时不发 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
+      const sub = ownModuleIds(q.inRecycled ? treeRef.current.recycled : treeRef.current.tree, q.moduleId);
+      if (sub) input.module_ids = [...sub]; // 重复 query 键由 uiApi.listElements 拼（list[str] 的收法）
     }
-  }, [pid, inRecycled, kw, moduleId, current, pageSize, advFilter]);
-  useEffect(() => { void load(); }, [load]);
+    const [t, l] = await Promise.all([
+      uiApi.moduleTree(q.pid, true),
+      uiApi.listElements(input),
+    ]);
+    return {
+      items: l.items,
+      // total 只从响应来，永不由 rows.length 客户端现攒；缺键 → null → ListPager 整块不渲染。
+      total: l.total ?? null,
+      // 树与列表同一批交给 onLoaded（D180：行与模板同批，失败不翻）。
+      side: { tree: t.tree.map(toMod), recycled: t.recycled.map(toMod) },
+    };
+  }, []);
+
+  const { rows, total, loading, error: loadError, reload } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: "元素列表加载失败",
+    // onLoaded 只在**最新一次成功**时被调：视图模板在这条成功路径上追平点击（D180），
+    // 失败不碰；旧响应晚到也进不来（代次门在 hook 里）。
+    onLoaded: (q, payload) => {
+      const tm = payload.side!.tree; const rm = payload.side!.recycled;
+      treeRef.current = { tree: tm, recycled: rm };
+      setTree(tm);
+      setRecycledTree(rm);
+      setShownRecycled(q.inRecycled);
+    },
+  });
 
   // D47-b 步5d：旧「模块 + 关键词都在本地过滤」的 visible useMemo 已整块删除——
   // keyword= 与 module_ids 都下推到后端（keyword 大小写不敏感是后端契约，浏览器不再
@@ -278,7 +263,7 @@ function ElementsWorkbench() {
       });
       message.success("元素已创建");
       setCreating(false); setCName(""); CLocator(""); setCComment(""); setCType("css");
-      await load();
+      await reload();
     } catch { /* toast；重名 409 等留在弹窗里改 */ } finally { setBusy(false); }
   }
 
@@ -320,7 +305,7 @@ function ElementsWorkbench() {
       await uiApi.updateElement(editing.id, body as components["schemas"]["ui_element_update_body"]);
       message.success("元素已更新");
       setEditing(null);
-      await load();
+      await reload();
     } catch (e) {
       if (e instanceof ApiErr && e.code === "referenced_by_case") {
         // PATCH 路的引用门只挂在「定位器真的被改掉」上（后端 element_services.py:255
@@ -352,7 +337,7 @@ function ElementsWorkbench() {
         try {
           await uiApi.removeElement(pid, r.id);
           message.success("已放入回收站");
-          await load();
+          await reload();
         } catch (e) {
           // 硬拦不是失败是保护：409 的 details 直接开清单弹窗，别让它只化成一句 toast
           if (e instanceof ApiErr && e.code === "referenced_by_case") {
@@ -367,7 +352,7 @@ function ElementsWorkbench() {
     try {
       await uiApi.restoreElement(pid, r.id);
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* toast；同名被占 409 要说人话，不静默改名 */ }
   }
 
@@ -383,7 +368,7 @@ function ElementsWorkbench() {
       await uiApi.purgeElement(pid, purge.id, purgeName);
       message.success("已彻底删除，元素名可以重新使用");
       setPurge(null); setPurgeName("");
-      await load();
+      await reload();
     } catch (e) {
       if (e instanceof ApiErr && e.code === "referenced_by_case") {
         setRefs({ name: purge.name, details: e.details as ElementRefDetails });
@@ -393,22 +378,18 @@ function ElementsWorkbench() {
   }
 
   return (
-    /* 满高页 + 主从（master–detail）两栏：口径同 api.tsx，两栏各一张吃满列高的面板卡，
-       共用上下两条边。此前左卡按内容长、右栏三段是列的裸子项——同一页两套容器语义。 */
-    <div className="tp-fill">
-      {/* wrap={false}：多行弹性容器的行高按内容算，交叉轴没有确定高度可解（api.tsx 同判）。 */}
-      <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-      <Col flex="288px" className="tp-fill-side">
+    <>
+    <MasterDetail
+      side={(
         <Card size="small">
           <ModuleTree
             projectId={pid} tree={tree} recycled={recycledTree}
             inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
             selected={moduleId} onSelect={(id) => patchFilters({ moduleId: id })}
-            onChanged={() => void load()}
+            onChanged={() => void reload()}
             canManage={canModDelete} canCreate={canModCreate}
             apiBase="/ui-modules" allLabel="全部元素" noun="元素"
-            // 树与列表在同一把 Promise.all 里（load :88），失败时两边一起停：
+            // 树与列表在同一把 Promise.all 里（fetchPage），失败时两边一起停：
             // 不传给树的话，回收站视图会在「没取到」时画一句「回收站是空的」。
             loadError={loadError}
             // D423（补刀）：本页列表只有元素，徽标就必须只数元素。旧做法是读合成数
@@ -418,10 +399,8 @@ function ElementsWorkbench() {
             countTip={"这个数字是这个模块下的未回收元素数（直属，不含子模块）——与下面的列表同一口径。"}
           />
         </Card>
-      </Col>
-      {/* flex 基准必须是 0：`auto` 会拿表格内容的 max-content 当基准，288+宽表 > 行宽，
-          antd Row 的 flex-wrap 就把右列整块折到下一行、横跨全宽（2026-11-22 截图实测）。 */}
-      <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+      )}
+    >
         {/* 与左栏同构的一张面板卡：工具条 / 表 / 页码三段都住进卡体，两栏共用上下两条边。 */}
         <ListPanel toolbar={(<>
         {/* D220：D47-a 三件套 + 关键词**同一条线**（2026-11-26 统一）：筛选在左、动作在右。 */}
@@ -447,7 +426,7 @@ function ElementsWorkbench() {
           extra={(
           <>
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="ui-element-reload"
-              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+              aria-label="刷新" onClick={() => void reload()} /></Tooltip>
             {canCreate && !inRecycled && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="ui-element-new"
                 onClick={() => { setCreating(true); setCName(""); CLocator(""); setCComment(""); setCType("css"); }}>
@@ -506,7 +485,7 @@ function ElementsWorkbench() {
           locale={{ emptyText: loadError ? (
             // 失败不许画成空（§11.7.5）：error 变体 + 真重试把手，文案逐字保留。
             <EmptyState variant="error" title="元素列表没取到，以上方的加载失败提示为准"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+              primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
           ) : (
             <EmptyState
               // 归因读真实筛选态（规范 §6.5，口径同 api.tsx:1302）：关键词/模块/高级条件
@@ -651,9 +630,10 @@ function ElementsWorkbench() {
             现攒「共」的日子随本地过滤一起退役了。
             版式：脚注与页码同排三列 grid（左注 / 中页码 / 右空位），页码仍精确居中，
             表下方少一整行（口径同 api.tsx 的页码行）。 */}
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)", alignItems: "center", gap: 8, padding: "12px 12px", flex: "0 0 auto" }}>
-          <Typography.Text type="secondary" className="tp-text-sm"
-            style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <ListFooter
+          current={current} pageSize={pageSize} total={total}
+          onPage={setCurrent} onPageSize={setPageSize}
+          note={<>
             {/* D47-b 步5d：hasMore 那句「本页取到 N 条（单页上限 200，后面还有没取的）」随游标
                 世界退役——页码模式下下一页永远点得到，「还有没取的」不再是脚注能说的事；
                 「共」归 ListPager 报服务端 total，脚注不再现攒。失败清行清 total，
@@ -665,17 +645,10 @@ function ElementsWorkbench() {
                 「直属」三页同义；「徽标数什么」各按本页资产说。 */}
             {loadError ? "本次列表加载失败，本行计数不作数" : ""}
             {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
-          </Typography.Text>
-          <ListPager
-            current={current}
-            pageSize={pageSize}
-            total={total}
-            onPage={setCurrent}
-            onPageSize={setPageSize}
-          />
-        </div>
+          </>}
+        />
         </ListPanel>
-      </Col>
+    </MasterDetail>
 
       {/* 新建元素：快速弹窗（§11.4.11） */}
       <Modal centered open={creating} title="新建元素" okText="创建" cancelText="取消"
@@ -793,8 +766,7 @@ function ElementsWorkbench() {
         <Input data-testid="ui-element-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </ModalShell>
-    </Row>
-    </div>
+    </>
   );
 }
 

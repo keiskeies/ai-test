@@ -9,11 +9,19 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const PAGES = join(dirname(fileURLToPath(import.meta.url)), "pages");
+const UI = join(dirname(fileURLToPath(import.meta.url)), "ui");
 const src = (name: string): string => {
   try {
     return readFileSync(join(PAGES, name), "utf8");
   } catch {
     throw new Error("读不到 " + name + "（版式契约不能跳过）");
+  }
+};
+const comp = (name: string): string => {
+  try {
+    return readFileSync(join(UI, name), "utf8");
+  } catch {
+    throw new Error("读不到 ui/" + name + "（版式契约不能跳过）");
   }
 };
 
@@ -22,12 +30,13 @@ const MASTER_DETAIL: Array<[string, string]> = [
   ["api.tsx", "page-api"],
   ["scenes.tsx", "page-scene"],
   ["uiElements.tsx", "page-ui-elements"],
+  // 2026-12-08 Batch 1：uiCases/adbCases 从单栏表改成左树 + 右表（D303/D304），一并纳入主从契约。
+  ["uiCases.tsx", "page-ui-cases"],
+  ["adbCases.tsx", "page-adb-cases"],
 ];
 
 /** 单表页：表卡自己就是正文，工具条用裸的 flex:0 0 auto 块钉在卡外。 */
 const SINGLE_TABLE: Array<[string, string]> = [
-  ["uiCases.tsx", "page-ui-cases"],
-  ["adbCases.tsx", "page-adb-cases"],
   ["plans.tsx", "page-plans"],
   ["schedules.tsx", "page-schedules"],
   ["notifyChannels.tsx", "page-notify-channels"],
@@ -80,10 +89,22 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
 
   it.each(MASTER_DETAIL)("%s 的两栏是同一种容器（等高的面板卡）", (file) => {
     const s = src(file);
-    expect(s, "工作台根缺 .tp-fill：.tp-fill-stack > .tp-fill 的 grow 不生效").toContain('className="tp-fill"');
-    expect(s, "侧栏列宽不足 288：树节点会折行").toContain('flex="288px" className="tp-fill-side"');
-    expect(s, "两栏不同 class：底边对不齐（被点名的版式缺陷）").toContain(
-      'className="tp-fill-body tp-fill-side"');
+    // 2026-12-08 Batch 0：主从两栏有了共用件 ui/MasterDetail——页面只传 slot，
+    // 四条结构不变量改钉在组件本体上（页面里搜不到那串字不代表结构丢了）。
+    if (s.includes("<MasterDetail")) {
+      const md = comp("MasterDetail.tsx");
+      expect(md, "MasterDetail 根缺 .tp-fill：.tp-fill-stack > .tp-fill 的 grow 不生效")
+        .toContain('className="tp-fill"');
+      expect(md, "MasterDetail 左列默认宽不是 288：树节点会折行").toContain("sideWidth = 288");
+      expect(md, "MasterDetail 两栏不同 class：底边对不齐（被点名的版式缺陷）")
+        .toContain('className="tp-fill-body tp-fill-side"');
+      expect(md, "MasterDetail 左列没挂 .tp-fill-side：卡不长到列高").toContain('className="tp-fill-side"');
+    } else {
+      expect(s, "工作台根缺 .tp-fill：.tp-fill-stack > .tp-fill 的 grow 不生效").toContain('className="tp-fill"');
+      expect(s, "侧栏列宽不足 288：树节点会折行").toContain('flex="288px" className="tp-fill-side"');
+      expect(s, "两栏不同 class：底边对不齐（被点名的版式缺陷）").toContain(
+        'className="tp-fill-body tp-fill-side"');
+    }
     // 2026-11-26：`.tp-listpanel .tp-tablecard` 在样式表里统一免掉了内层边框，页面不必再挂类；
     // 仍挂着 tp-inpanel 的旧页同样合法——两处表达的是同一件事：面板里不要第二层框。
     expect(s.includes('className="tp-inpanel"') || s.includes("<ListPanel"),
@@ -118,7 +139,8 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
     for (const [file] of ALL) {
       const s = src(file);
       const want = PAGER_COUNT[file] ?? 1;
-      expect((s.match(/<ListPager/g) ?? []).length,
+      // ListFooter 内部就渲染一个受控 ListPager（2026-12-08 Batch 0），所以两种写法都算「一块页码」。
+      expect((s.match(/<ListPager|<ListFooter/g) ?? []).length,
         file + " 的页码块数不符（同一张表复制出第二个页码 = 页码画两遍，没有测试会红）").toBe(want);
       // 放宽到 >1 的那格必须是「独立态」：第二块走自己的 doc* 分页态（文档视图抽屉）。
       // 若有人把主列表页码复制成两份，docCurrent 缺席，这里仍红，不会变假绿。
@@ -159,6 +181,22 @@ describe("列表页外壳：满高、单行页头、页码只画一次", () => {
   it("脚注与页码同排：脚注在左格、页码恒居中", () => {
     for (const [file] of ALL) {
       const s = src(file);
+      // 2026-12-08 Batch 0：脚注走 ui/ListFooter 的页面，三列 grid 与「左注在页码之前」
+      // 钉在组件与 CSS 上，页面本身只剩调用——断言不跟着搬到页面里，也不会因此放水。
+      if (s.includes("<ListFooter")) {
+        const lf = comp("ListFooter.tsx");
+        const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "styles.css"), "utf8");
+        expect(lf, file + " 的脚注没走 .tp-list-footer 容器").toContain('className="tp-list-footer"');
+        expect(css, file + " 的 .tp-list-footer 不是三列 grid")
+          .toContain("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);");
+        const note = lf.indexOf("tp-list-footer-note");
+        const pager = lf.indexOf("<ListPager");
+        expect(note, file + " 的脚注没有左格").toBeGreaterThan(-1);
+        expect(pager, file + " 的页码不在脚注之后").toBeGreaterThan(note);
+        const rule = css.match(/\.tp-list-footer-note \{([^}]*)\}/)?.[1] ?? "";
+        expect(rule, file + " 的脚注格没放开 min-width：长文案会把页码挤走").toContain("min-width: 0");
+        continue;
+      }
       // 主从页的脚注在面板卡体内（不是 AdminTable 卡底），三列 grid 留在页内，口径不变。
       const inCard = s.includes(CARD_FOOT) || s.includes(CARD_FOOT_CENTER);
       if (!inCard) {

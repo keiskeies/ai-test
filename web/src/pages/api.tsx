@@ -6,7 +6,7 @@ import { useNarrowLayout } from "../ui/useNarrowLayout";
 import EmptyState from "../ui/EmptyState";
 import { useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
-import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Row, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Collapse, Descriptions, Drawer, Dropdown, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { DeleteOutlined, EditOutlined, ExportOutlined, ImportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -51,6 +51,9 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, emptyFilter, filterQuery, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, ColumnPref, FilterDoc } from "../shared/listFilters";
+import { useServerList } from "../shared/useServerList";
+import MasterDetail from "../ui/MasterDetail";
+import ListFooter from "../ui/ListFooter";
 import type { ApiDef, ApiDefCaseSummary, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
@@ -180,7 +183,6 @@ function ApiWorkbench() {
   const canShare = can(perms, "share:link:create");
   const canDebug = can(perms, "api:debug:run");
 
-  const [defs, setDefs] = useState<ApiDef[]>([]);
   const [tree, setTree] = useState<ModNode[]>([]);
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
   const [inRecycled, setInRecycled] = useState(false);
@@ -219,12 +221,9 @@ function ApiWorkbench() {
   // 回调与 patchFilters 写，load 永不写它（runs.tsx 同法，一页只许有一个「我在第几页」的真相）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
   // 取数失败与「项目里真的没有接口」必须分两句话说（本文件原来的 catch 注释写着
   // 「toast 已在 client 里弹」，而这两个请求都是 silent:true —— 连 toast 都没有，
   // 故障只剩一句「还没有接口」把挂掉的请求演成实测零条）。
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [envId, setEnvId] = useState<string | null>(null);
   const [badges, setBadges] = useState<Record<string, Badge>>({});
   // D276：当前页接口下的用例规模/聚合结果（一次 /api-def-case-summary-batch）。
@@ -360,6 +359,111 @@ function ApiWorkbench() {
   }, [sp, setGvVersion]);
   const deepRef = useRef({ consumed: false });
   const [firstLoaded, setFirstLoaded] = useState(false);
+  const [deepCase, setDeepCase] = useState(false);
+
+  // 模块子树集合要从**已到手**的树里算（subtreeIds 是纯内存 DFS）。load 自己也写 tree，
+  // 把 tree 放进 load 依赖就是 D127 记过的回路（响应→新 tree→load 换身份→effect 重跑）；
+  // 树与列表在同一次点击里必然先后落地（首帧取回树才可能点到节点），用 ref 镜像即可。
+  const treeRef = useRef<{ tree: ModNode[]; recycled: ModNode[] }>({ tree: [], recycled: [] });
+
+  /** 取数轴：回收站 / 协议 / 关键词 / 标签 / 版本 / 关注 / 模块 / 高级条件 / 页码。 */
+  type ApiQuery = {
+    pid: string;
+    inRecycled: boolean;
+    protocol: string | null;
+    kw: string;
+    tagKw: string;
+    moduleId: string | null;
+    versionFilter: string | undefined;
+    followedOnly: boolean;
+    filter: FilterDoc;
+    current: number;
+    pageSize: number;
+  };
+
+  // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步4b 逐字一致。
+  const query = useMemo<ApiQuery>(() => ({
+    pid, inRecycled, protocol: filterProtocol, kw, tagKw, moduleId,
+    versionFilter, followedOnly, filter: advFilter, current, pageSize,
+  }), [pid, inRecycled, filterProtocol, kw, tagKw, moduleId, versionFilter,
+    followedOnly, advFilter, current, pageSize]);
+
+  /** D398：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
+   *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。
+   *  页码模式（D47-b）：current 一上线就是「这页要第几页」的唯一口径，
+   *  请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: ApiQuery): string => {
+    const q = new URLSearchParams({ project_id: axes.pid, size: String(sizeArg), current: String(currentArg) });
+    if (axes.inRecycled) q.set("recycled", "true");
+    // D399：协议筛选（null = 全部协议，参数不上线）
+    if (axes.protocol) q.set("protocol", axes.protocol);
+    if (axes.kw.trim()) q.set("keyword", axes.kw.trim()); // 空/纯空白 = 不过滤，参数整个不上线
+    // D286：标签精确筛选（后端 FIND_IN_SET；与关键字的包含搜索并存）
+    if (axes.tagKw.trim()) q.set("tag", axes.tagKw.trim());
+    // D296：按版本筛（undefined = 全部版本，参数不上线）
+    if (axes.versionFilter) q.set("version_id", axes.versionFilter);
+    // D333：只看我关注的（false = 参数不上线，与 keyword 空值同法）
+    if (axes.followedOnly) q.set("followed_by_me", "true");
+    if (axes.moduleId) {
+      // 子树 = 选中节点 + 全部子孙，与步4a 的子树徽标配套（subtreeIds 的注释记着这笔账）；
+      // 树里查不到该节点时不拼 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
+      const sub = subtreeIds(axes.inRecycled ? treeRef.current.recycled : treeRef.current.tree, axes.moduleId);
+      if (sub) for (const id of sub) q.append("module_ids", id); // 重复键（后端 list[str] 的收法）
+    }
+    // 空筛选不拼参数（filterQuery 内建）：留一条 `filter=` 在 URL 上是骗人的参数
+    return "/api-definitions?" + q.toString() + filterQuery(axes.filter);
+  }, []);
+  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
+  const filterSig = JSON.stringify([pid, inRecycled, kw, tagKw, moduleId, versionFilter, followedOnly,
+    filterProtocol, isFilterEmpty(advFilter) ? null : advFilter]);
+
+  // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  // 从旧 load 里搬出来单独成 effect：它只依赖筛选指纹，不该跟取数成败绑定。
+  useEffect(() => {
+    if (selAllRef.current && selAllSigRef.current !== filterSig) {
+      selAllRef.current = false;
+      setSelAll(false);
+      setSelected([]);
+    }
+  }, [filterSig]);
+
+  const fetchPage = useCallback(async (q: ApiQuery) => {
+    const [t, d] = await Promise.all([
+      get<{ tree: ModNode[]; recycled: ModNode[] }>(
+        "/api-modules?project_id=" + encodeURIComponent(q.pid) + "&include_recycled=true"
+          + (q.protocol ? "&protocol=" + encodeURIComponent(q.protocol) : ""),
+        { silent: true }),
+      get<Page<ApiDef>>(buildListQuery(q.pageSize, q.current, q), { silent: true }),
+    ]);
+    return {
+      items: d.items,
+      // total 只从响应来，永不由 items.length 客户端现攒；缺键 → null → ListPager 整块不渲染。
+      total: d.total ?? null,
+      side: { tree: t.tree, recycled: t.recycled },
+    };
+  }, [buildListQuery]);
+
+  const { rows: defs, total, loading, error: loadError, reload, setRows: setDefs } = useServerList({
+    query,
+    load: fetchPage,
+    // 失败也置 firstLoaded：旧 load 的 finally 两条路径都置它，深链 effect 靠这枚闩等到首帧落地。
+    errorText: (e) => {
+      setFirstLoaded(true);
+      return e instanceof ApiErr ? e.message : "接口列表加载失败";
+    },
+    onLoaded: (q, payload) => {
+      setTree(payload.side!.tree); setRecycledTree(payload.side!.recycled);
+      treeRef.current = { tree: payload.side!.tree, recycled: payload.side!.recycled };
+      // D180：模板与模块树选择在成功路径追平点击——行、树、模板同一批提交；失败路径不碰。
+      setShownRecycled(q.inRecycled);
+      // D232/D398：普通勾选只对眼前这批行负责；全选模式是显式例外（翻页保留）
+      if (!selAllRef.current) setSelected([]);
+      // 每次成功自增：徽标/用例规模两个 effect 靠它重跑（ids 不变时也要刷新）。
+      setSeq((n) => n + 1);
+      setFirstLoaded(true);
+    },
+  });
+
   useEffect(() => {
     if (deepRef.current.consumed) return;
     const target = sp.get("def");
@@ -381,85 +485,6 @@ function ApiWorkbench() {
     })();
     // defs 进依赖只为让命中判断看到已落地行；consumed latch 后本 effect 直接 return
   }, [sp, firstLoaded, defs, pid]);
-  const [deepCase, setDeepCase] = useState(false);
-
-  // 模块子树集合要从**已到手**的树里算（subtreeIds 是纯内存 DFS）。load 自己也写 tree，
-  // 把 tree 放进 load 依赖就是 D127 记过的回路（响应→新 tree→load 换身份→effect 重跑）；
-  // 树与列表在同一次点击里必然先后落地（首帧取回树才可能点到节点），用 ref 镜像即可。
-  const treeRef = useRef<{ tree: ModNode[]; recycled: ModNode[] }>({ tree: [], recycled: [] });
-
-  /** D398：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。
-   *  页码模式（D47-b）：current 一上线就是「这页要第几页」的唯一口径，
-   *  请求永不带 cursor——current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number): string => {
-    const q = new URLSearchParams({ project_id: pid, size: String(sizeArg), current: String(currentArg) });
-    if (inRecycled) q.set("recycled", "true");
-    // D399：协议筛选（null = 全部协议，参数不上线）
-    if (filterProtocol) q.set("protocol", filterProtocol);
-    if (kw.trim()) q.set("keyword", kw.trim()); // 空/纯空白 = 不过滤，参数整个不上线
-    // D286：标签精确筛选（后端 FIND_IN_SET；与关键字的包含搜索并存）
-    if (tagKw.trim()) q.set("tag", tagKw.trim());
-    // D296：按版本筛（undefined = 全部版本，参数不上线）
-    if (versionFilter) q.set("version_id", versionFilter);
-    // D333：只看我关注的（false = 参数不上线，与 keyword 空值同法）
-    if (followedOnly) q.set("followed_by_me", "true");
-    if (moduleId) {
-      // 子树 = 选中节点 + 全部子孙，与步4a 的子树徽标配套（subtreeIds 的注释记着这笔账）；
-      // 树里查不到该节点时不拼 module_ids——与本地过滤时代的「找不到当不过滤」同款语义。
-      const sub = subtreeIds(inRecycled ? treeRef.current.recycled : treeRef.current.tree, moduleId);
-      if (sub) for (const id of sub) q.append("module_ids", id); // 重复键（后端 list[str] 的收法）
-    }
-    // 空筛选不拼参数（filterQuery 内建）：留一条 `filter=` 在 URL 上是骗人的参数
-    return "/api-definitions?" + q.toString() + filterQuery(advFilter);
-  }, [pid, inRecycled, kw, tagKw, moduleId, versionFilter, followedOnly, advFilter, filterProtocol]);
-  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
-  const filterSig = JSON.stringify([pid, inRecycled, kw, tagKw, moduleId, versionFilter, followedOnly,
-    filterProtocol, isFilterEmpty(advFilter) ? null : advFilter]);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
-    if (selAllRef.current && selAllSigRef.current !== filterSig) {
-      selAllRef.current = false;
-      setSelAll(false);
-      setSelected([]);
-    }
-    try {
-      const [t, d] = await Promise.all([
-        get<{ tree: ModNode[]; recycled: ModNode[] }>(
-          "/api-modules?project_id=" + encodeURIComponent(pid) + "&include_recycled=true"
-            + (filterProtocol ? "&protocol=" + encodeURIComponent(filterProtocol) : ""),
-          { silent: true }),
-        get<Page<ApiDef>>(buildListQuery(pageSize, current), { silent: true }),
-      ]);
-      setTree(t.tree); setRecycledTree(t.recycled);
-      treeRef.current = { tree: t.tree, recycled: t.recycled };
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setDefs(d.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式的游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(d.total ?? null);
-      // D180：模板与模块树选择在成功路径追平点击——行、树、模板同一批提交；失败路径不碰，
-      // 留在屏上的旧行继续按正常模板说话（失败时按点击位换 recycledTree 还会把活行筛没了）。
-      setShownRecycled(inRecycled);
-      // D232/D398：普通勾选只对眼前这批行负责；全选模式是显式例外（翻页保留）
-      if (!selAllRef.current) setSelected([]);
-      setSeq((s) => s + 1);
-    } catch (e) {
-      // D47-b 步4b：页码模式下失败**清行**（旧「失败不清行」的世界随本地过滤一起退役了）：
-      // 陈旧行 + 新 current 同屏就是「我在第几页」的两把尺子，与后端禁 cursor+current 同罪。
-      // 故障仍然摊开说（loadError Alert），只是不再拿上一批行冒充当前页。
-      setDefs([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "接口列表加载失败");
-    } finally {
-      setLoading(false);
-      setFirstLoaded(true);
-    }
-  }, [buildListQuery, filterSig, pid, inRecycled, current, pageSize, filterProtocol]);
-
-  useEffect(() => { void load(); }, [load]);
 
   // ── D398：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -473,7 +498,7 @@ function ApiWorkbench() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await get<Page<ApiDef>>(buildListQuery(200, cur), { silent: true });
+          const page = await get<Page<ApiDef>>(buildListQuery(200, cur, query), { silent: true });
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -667,7 +692,7 @@ function ApiWorkbench() {
         return;
       }
       setEditing(null);
-      await load();
+      await reload();
     } catch { /* toast */ } finally { setSaving(false); }
   }
 
@@ -684,7 +709,7 @@ function ApiWorkbench() {
         ...(editingId ? { subject_definition_id: editingId } : {}),
       });
       setResult(r);
-      await load();
+      await reload();
     } catch { /* toast */ } finally { setDebugging(false); }
   }
 
@@ -701,7 +726,7 @@ function ApiWorkbench() {
         "/api-definitions/" + r.id + (r.followed ? "/unfollow" : "/follow"),
         { project_id: pid, definition_id: r.id });
       if (followedOnly && !out.following) {
-        await load(); // 「我关注的」视图里取关 = 这行不该再在桌上
+        await reload(); // 「我关注的」视图里取关 = 这行不该再在桌上
       } else {
         setDefs((prev) => prev.map((x) => (x.id === r.id ? { ...x, followed: out.following } : x)));
         setDetail((prev) => (prev && prev.id === r.id
@@ -720,7 +745,7 @@ function ApiWorkbench() {
       await post("/api-definitions/" + d.id + "/delete", { project_id: pid, ...(force ? { force: true } : {}) });
       message.success(force ? "已放入回收站（引用它的场景步骤会当场解析失败）" : "已放入回收站");
       if (detail?.id === d.id) setDetail(null);
-      await load();
+      await reload();
       return true;
     } catch (e) {
       // 被场景引用的 409 是保护不是失败：details.scenarios 里点名了是谁（services._blocked_definition）
@@ -738,7 +763,7 @@ function ApiWorkbench() {
     try {
       await post("/api-definitions/batch-restore", { project_id: pid, definition_ids: ids });
       message.success("已撤销回收");
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
   }
   async function doBatchRemove(): Promise<void> {
@@ -755,7 +780,7 @@ function ApiWorkbench() {
         </span>),
       });
       clearSel();
-      await load();
+      await reload();
     } catch (e) {
       const blk = (e instanceof ApiErr
         ? (e.details as { blocked?: { name: string; count: number }[]; reason?: string } | null)
@@ -796,7 +821,7 @@ function ApiWorkbench() {
         { project_id: pid, definition_ids: selected });
       message.success("已恢复（" + selected.length + " 个接口）");
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast；弹窗关闭，选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
   }
@@ -830,7 +855,7 @@ function ApiWorkbench() {
       message.success("已移动 " + r.moved + " 个接口");
       setMoveOpen(false);
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast（404 整批不动等原话） */ }
     finally { setMoving(false); }
   }
@@ -871,7 +896,7 @@ function ApiWorkbench() {
       setEditTagsAdd(""); setEditTagsRemove("");
       setEditPublic(KEEP); setEditVersion(KEEP);
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
     finally { setEditBusy(false); }
   }
@@ -908,7 +933,7 @@ function ApiWorkbench() {
     try {
       await post("/api-definitions/" + d.id + "/restore", { project_id: pid });
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* toast */ }
   }
 
@@ -919,7 +944,7 @@ function ApiWorkbench() {
       await post("/api-definitions/" + purge.id + "/purge", { project_id: pid, confirm_name: purge.name });
       message.success("已彻底删除，接口名可以重新使用");
       setPurge(null); setPurgeName("");
-      await load();
+      await reload();
     } catch { /* toast 已在 client 里弹；保持弹窗打开，让用户改名字重试或放弃 */ } finally {
       setPurging(false);
     }
@@ -941,7 +966,7 @@ function ApiWorkbench() {
         projectId={pid} tree={tree} recycled={recycledTree}
         inRecycled={inRecycled} onToggleRecycled={(v) => patchFilters({ inRecycled: v })}
         selected={moduleId} onSelect={(id) => { patchFilters({ moduleId: id }); if (narrow) setTreeDrawerOpen(false); }}
-        onChanged={() => void load()}
+        onChanged={() => void reload()}
         canManage={canDelete} canCreate={canCreate}
         protocol={filterProtocol}
         protocolOptions={protocolOptions.items}
@@ -1098,56 +1123,29 @@ function ApiWorkbench() {
   // 命令面板「当前页操作」：离开页面即注销（动作只属于现在这一页）。
   useEffect(() => registerCommandActions([
     ...(canCreate && !inRecycled ? [{ id: "api-new", label: "新建接口", run: () => openEditor("new") }] : []),
-    { id: "api-refresh", label: "刷新接口列表", run: () => void load() },
+    { id: "api-refresh", label: "刷新接口列表", run: () => void reload() },
     ...(canRead && !inRecycled ? [{ id: "api-export", label: "全量导出当前结果", run: () => void exportDefs(null) }] : []),
   ]), [canCreate, canRead, inRecycled]);
 
   const apiScrollX = columnsScrollX(apiColumns, API_SELECT_WIDTH, API_NAME_FLOOR);
 
+  /* 满高页：主从两栏统一走 ui/MasterDetail（2026-12-08 收拢，口径见组件头注释）。
+     side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
-    /* 满高页：外层 .tp-fill-stack 算到内容区底，正文（.tp-fill）拿剩下的高度。
-       页头已撤（2026-11-26 标题进顶栏面包屑），这里不再扣任何页头常量。
-       此前这里根本没有满高约束，表格卡 min-height 实测 0px 纯内容撑高——空项目时一张
-       295px 的小卡浮在 915px 视口里（下方空 414px = 45%），有数据时又长出一条竖滚，
-       同一页的版式跟着数据变。 */
-    <div className="tp-fill">
-      {/* wrap={false}：antd Row 默认 flex-wrap: wrap，而**多行**弹性容器的行高按内容算
-          （align-content 只在有余量时才补，20 行时是 −725 的负余量）。于是整行的交叉轴
-          尺寸跟着表格内容走：行 729 高、右列实测 1454，卡里根本不存在「剩余高度」，
-          min-height:0 那条链在第一环就断了——20 行时表格卡长到 1366、整页滚到 1617
-          （视口 915），分页器掉到 1616。关掉换行后行回到单行模式，交叉轴用容器自身的
-          确定高度 729，卡 641、正文内滚 725/1364、分页器钉在 891、整页 915/915。 */}
-      <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-        {/* 288 与 scenes.tsx:451 的模块树同宽（此前 208）：模块名是用户起的中文长句，
-            208 下二级模块普遍截断；两棵树的省略口径应该一致。 */}
-        {/* 列本身吃满行高；卡的高度上下界都由 styles.css 管——.tp-fill .ant-col > .ant-card
-            封顶（max-height:100%，展开到 31 个节点时在列里内滚）+ .tp-fill-side 拉满
-            （与右卡同底，短树不再 112 对 641）。这里不写 alignSelf: flex-start——那一行会让
-            列高变成「随内容」，卡的 max-height:100% 就没有确定基准可解，实测 896 的树卡照样
-            溢出 167px 把整页顶滚。 */}
-      {narrow ? (
-        <Col flex="120px" className="tp-fill-side" style={{ marginBottom: 8 }}>
+    <>
+    <MasterDetail
+      sideWidth={narrow ? 120 : 288}
+      sideStyle={narrow ? { marginBottom: 8 } : undefined}
+      side={narrow ? (
+        <>
           <Button data-testid="api-tree-drawer-open" onClick={() => setTreeDrawerOpen(true)}>模块树</Button>
           <Drawer title="模块树" placement="left" width="min(320px, 90vw)"
             open={treeDrawerOpen} onClose={() => setTreeDrawerOpen(false)} destroyOnHidden>
             {treeNode}
           </Drawer>
-        </Col>
-      ) : (
-        <Col flex="288px" className="tp-fill-side">{treeNode}</Col>
-      )}
-      {/* minWidth: 0 是必需的：flex 项的 min-width:auto 会拿内容的 min-content 当下限，
-          表就压不进这一列、只能把列撑宽（内滚也就无从谈起）。基准值 0/auto 实测无差别
-          （1180 宽下 bodyW 都是 642），折行这件事由上面的 wrap={false} 兜住——
-          此前这里靠 `1 1 0` 防折行（2026-11-22 截图：右列整块折到下一行横跨全宽），
-          现在两道闸都在，留着 0 只是让它不必去解内容基准。
-          右栏与左栏同构（.tp-fill-side）：一张吃满列高的面板卡，筛选条 / 表 / 页码
-          三段都住在这张卡里，于是左右两栏共用上下两条边。此前这三段是列的裸子项，
-          卡只有 677、列 765，上下各缩 44/44——同一页里两套容器语义。
-          .tp-fill-body 挂在列上：满高表格卡那串 flex 链（styles.css）按后代选择器命中，
-          搬进卡里不改一行。 */}
-      <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
+        </>
+      ) : treeNode}
+    >
         <ListPanel toolbar={(<>
         {/* D47-a 三件套（视图 / 高级搜索 / 列设置）。关键词框保留在 extra 里：D47-b 步4b 起
             它不再是本地子串，而是把已提交关键词以 keyword= 打到后端（name OR path 的
@@ -1202,7 +1200,7 @@ function ApiWorkbench() {
           extra={(<>
           {/* 动作在右：刷新/导入/导出是次要动作，主按钮「新建接口」恒在最右。 */}
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-            data-testid="api-reload" onClick={() => void load()} /></Tooltip>
+            data-testid="api-reload" onClick={() => void reload()} /></Tooltip>
           {((canCreate || canRead) && !inRecycled) && (
             <Dropdown trigger={["click"]} menu={{
               items: [
@@ -1347,32 +1345,19 @@ function ApiWorkbench() {
           scroll={{ x: apiScrollX }}
           columns={apiColumns}
         />
-        {/* 页脚小字与分页器同一行：满高页的纵向是稀缺资源，这一行口径此前单独吃掉
-            18px 行高 + 12 间距。grid 的最小宽度写死 0（不是 auto），左栏放不下就省略号，
-            不许把中间的分页器挤走；分页器因此仍精确居中，与其余列表页同形。 */}
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)", alignItems: "center", gap: 8, padding: "12px 12px", flex: "0 0 auto" }}>
-          <Typography.Text className="tp-text-sm" type="secondary"
-            style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {/* D47-b 步4b：hasMore 那句「本页取到 N 条（单页上限 200，后面还有没取的）」随游标
-                世界退役——页码模式下下一页永远点得到，「还有没取的」不再是脚注能说的事。
-                失败路径清行清 total（load 的 catch），这句只说「计数不作数」，
-                上一批行与陈旧「共 N」都不再留在屏上冒充当前页。 */}
+        <ListFooter
+          note={<>
             {loadError ? "本次列表加载失败，本行计数不作数" : ""}
-            {/* 「选中模块」四个字的口径随徽标一起改了：徽标与列表如今都是子树口径
-                （步4a 徽标卷算 + 步4b module_ids 带上全部子孙，subtreeIds 的注释记着这笔账），
-                这句只说「你选了哪个模块」，不承诺直属/子树——两个口径下它都是真话。 */}
             {moduleId ? "（选中模块）" : ""}{shownRecycled ? " · 回收站视图" : ""}
-          </Typography.Text>
-          <ListPager
-            current={current}
-            pageSize={pageSize}
-            total={total}
-            onPage={setCurrent}
-            onPageSize={setPageSize}
-          />
-        </div>
+          </>}
+          current={current}
+          pageSize={pageSize}
+          total={total}
+          onPage={setCurrent}
+          onPageSize={setPageSize}
+        />
         </ListPanel>
-      </Col>
+    </MasterDetail>
 
       {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
       <DrawerShell
@@ -1563,7 +1548,7 @@ function ApiWorkbench() {
       >
         {detail && (
           <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
-            initialTab={deepCase ? "case" : "def"} onChanged={() => void load()} />
+            initialTab={deepCase ? "case" : "def"} onChanged={() => void reload()} />
         )}
       </DrawerShell>
 
@@ -1614,7 +1599,7 @@ function ApiWorkbench() {
                   </Typography.Paragraph>
                 ) : null}
                 <pre className="tp-text-sm tp-mono" style={{ margin: 0, background: "var(--tp-bg-layout)",
-                  padding: 12, borderRadius: 6, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+                  padding: 12, borderRadius: "var(--tp-radius-lg)", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
                   {JSON.stringify(d.request ?? {}, null, 2)}
                 </pre>
               </div>
@@ -1721,9 +1706,8 @@ function ApiWorkbench() {
       {/* versions 传的是本页已经取好的 D295 候选（与筛选下拉同源）：导入向导默认选最新版本，
           这样「导入进来的接口挂在哪个版本」在建的时候就是确定的，而不是事后批量补。 */}
       <ImportWizard projectId={pid} open={importOpen} onClose={() => setImportOpen(false)}
-        versions={versionOpts} onImported={() => void load()} />
-      </Row>
-    </div>
+        versions={versionOpts} onImported={() => void reload()} />
+    </>
   );
 }
 

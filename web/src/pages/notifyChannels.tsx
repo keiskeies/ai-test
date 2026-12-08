@@ -29,6 +29,7 @@ import { get, patch, post, ApiErr } from "../api/client";
 import type { Page } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { tp, tpv } from "../theme";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -289,7 +290,6 @@ function ChannelsPanel() {
   // 409 引用明细后端按 schedule:read 门控（details_hidden），前端同尺判断要不要显示列表
   const maySeeSchedule = matchPerm(perms, "schedule:read");
 
-  const [rows, setRows] = useState<Row[]>([]);
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   // 原固定 size=200 不在档位表（20/50/100）里，取最接近的 100 起步：单页确实比以前少拉一半，
@@ -297,14 +297,11 @@ function ChannelsPanel() {
   // （抽屉里候选渠道、以及 schedules.tsx 的渠道候选仍 size=200：那是选项全集，不是本页列表。）
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(100);
-  const [total, setTotal] = useState<number | null>(null);
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
   // D243：高级搜索条件组 + 列设置偏好。筛选写入口只有 applyTypeFilter 与 setAdvFilter，
   // 两处都回第 1 页（与类型筛选同一口径）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("channel", CHANNEL_COL_CHOICES.map((c) => c.key));
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<{ editing: Row | null } | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testRes, setTestRes] = useState<{ name: string; out: TestOut } | null>(null);
@@ -324,12 +321,6 @@ function ChannelsPanel() {
   const [sp] = useSearchParams();
   const [hitId, setHitId] = useState<string | null>(null);
   const seenQ = useRef<string | null>(null);
-  useEffect(() => {
-    const target = sp.get("q");
-    if (!target || seenQ.current === target || rows.length === 0) return;
-    seenQ.current = target;
-    setHitId(pickDeepLinkHit(rows, target));
-  }, [sp, rows]);
 
   // 类型筛选是页体唯一的列表筛选，也是它唯一的写入口：改筛选必回第 1 页——停在第 7 页
   // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③同一 hazard）。
@@ -343,27 +334,35 @@ function ChannelsPanel() {
   // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
   // 自己绝不写 current/pageSize（只有 pager 回调和 applyTypeFilter 写），所以取数
   // 落地不会重建 load、不会重跑下面的 effect——点一次页码恰好一条请求。
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const q = new URLSearchParams({ size: String(pageSize), current: String(current),
-        ...(typeFilter ? { type: typeFilter } : {}),
-        // D243：空条件不拼参数（URL 里不出现骗人的 filter=），非空才交给后端编 WHERE。
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }) });
-      const page = await get<Page<Row>>("/notify-channels?" + q.toString(), { silent: true });
-      setRows(page.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式）→ null → ListPager 整块不渲染。
-      setTotal(page.total ?? null);
-    } catch (e) {
-      setRows([]);
-      // 失败不留谎脚注：total 清空，不许在空表上面挂一条陈旧的「共 N 条」。
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "渠道列表加载失败");
-    } finally { setLoading(false); }
-  }, [typeFilter, advFilter, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  type ChannelQuery = {
+    typeFilter: string | undefined; filter: FilterDoc; current: number; pageSize: number;
+  };
+  const query = useMemo<ChannelQuery>(() => ({
+    typeFilter, filter: advFilter, current, pageSize,
+  }), [typeFilter, advFilter, current, pageSize]);
+
+  const fetchPage = useCallback(async (q: ChannelQuery) => {
+    const u = new URLSearchParams({ size: String(q.pageSize), current: String(q.current),
+      ...(q.typeFilter ? { type: q.typeFilter } : {}),
+      // D243：空条件不拼参数（URL 里不出现骗人的 filter=），非空才交给后端编 WHERE。
+      ...(isFilterEmpty(q.filter) ? {} : { filter: JSON.stringify(q.filter) }) });
+    const page = await get<Page<Row>>("/notify-channels?" + u.toString(), { silent: true });
+    return { items: page.items, total: page.total ?? null };
+  }, []);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: (e) => (e instanceof ApiErr ? e.message : "渠道列表加载失败"),
+  });
+
+  // 落点（?q=<渠道id>）：三条来由见上方注释。
+  useEffect(() => {
+    const target = sp.get("q");
+    if (!target || seenQ.current === target || rows.length === 0) return;
+    seenQ.current = target;
+    setHitId(pickDeepLinkHit(rows, target));
+  }, [sp, rows]);
 
   const upsert = (row: Row) => setRows((prev) => {
     const i = prev.findIndex((r) => r.id === row.id);
@@ -493,7 +492,7 @@ function ChannelsPanel() {
           {/* 刷新 = 重发当前页（load() 读 current），不回第 1 页：把用户从第 3 页弹回
               第 1 页不是「刷新」这个词的意思。 */}
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="notify-channel-reload"
-            aria-label="刷新" onClick={() => void load()} /></Tooltip>
+            aria-label="刷新" onClick={() => void reload()} /></Tooltip>
           {canCreate && (
             <Button type="primary" icon={<PlusOutlined />} data-testid="notify-channel-create"
               onClick={() => setDrawer({ editing: null })}>新建渠道</Button>

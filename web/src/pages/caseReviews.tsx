@@ -1,6 +1,6 @@
 // 用例评审列表（D194）：评审模块树 + 评审列表 + 新建评审（选用例/评审人）。
 // 评审状态与通过率由后端读时聚合，前端不重算。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Alert, Button, Card, Checkbox, Input, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
@@ -27,6 +27,7 @@ import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import { useServerList } from "../shared/useServerList";
 import ModalShell from "../ui/ModalShell";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
@@ -189,6 +190,22 @@ function CreateReviewModal({ open, projectId, modules, members, onClose, onSaved
   );
 }
 
+/** 取数轴：模块 / 关键词 / 标签 / 状态 / 三个「我」的开关 / 关注的 / 高级条件 / 页码。 */
+type ReviewsQuery = {
+  pid: string;
+  selected: string | null;
+  keyword: string;
+  tagKw: string;
+  status: string | undefined;
+  createdByMe: boolean;
+  reviewingMe: boolean;
+  myTodo: boolean;
+  followedOnly: boolean;
+  filter: FilterDoc;
+  current: number;
+  pageSize: number;
+};
+
 function ReviewsList() {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -208,12 +225,8 @@ function ReviewsList() {
   const [selected, setSelected] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
   const [members, setMembers] = useState<MemberRow[]>([]);
-  const [rows, setRows] = useState<ReviewRow[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   // D291：标签精确筛选——草稿框与已提交值分开，回车/清空才进 load（与计划页同款）。
@@ -279,15 +292,24 @@ function ReviewsList() {
     })();
   }, [pid]);
 
-  /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, module_id: selected ?? undefined, keyword: keyword || undefined,
-    status, created_by_me: createdByMe || undefined, reviewing_me: reviewingMe || undefined,
-    my_todo: myTodo || undefined, followed_by_me: followedOnly || undefined,
-    tag: tagKw.trim() || undefined, current: currentArg, size: sizeArg,
+  // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与既有口径逐字一致。
+  const query = useMemo<ReviewsQuery>(() => ({
+    pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo,
+    followedOnly, filter: advFilter, current, pageSize,
+  }), [pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo,
+    followedOnly, advFilter, current, pageSize]);
+
+  /** D395：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
+   *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: ReviewsQuery) => ({
+    project_id: axes.pid, module_id: axes.selected ?? undefined, keyword: axes.keyword || undefined,
+    status: axes.status, created_by_me: axes.createdByMe || undefined,
+    reviewing_me: axes.reviewingMe || undefined, my_todo: axes.myTodo || undefined,
+    followed_by_me: axes.followedOnly || undefined,
+    tag: axes.tagKw.trim() || undefined, current: currentArg, size: sizeArg,
     // D221：空条件整个参数不上线（后端把空串读成「没筛选」只是兜底）
-    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-  }), [pid, selected, keyword, tagKw, status, createdByMe, reviewingMe, myTodo, followedOnly, advFilter]);
+    filter: isFilterEmpty(axes.filter) ? undefined : JSON.stringify(axes.filter),
+  }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, keyword, tagKw, status, createdByMe, reviewingMe,
     myTodo, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
@@ -306,23 +328,24 @@ function ReviewsList() {
     setAdvFilter(emptyFilter());
   };
 
-  const load = useCallback(async () => {
-    setLoading(true); setLoadError(null);
-    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  // 从旧 load 里搬出来单独成 effect：它只依赖筛选指纹，不该跟取数成败绑定。
+  useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
       setSelAll(false);
       setChecked([]);
     }
-    try {
-      const r = await reviewApi.list(buildListQuery(pageSize, current));
-      setRows(r.items); setTotal(r.total);
-    } catch (e) {
-      setRows([]); setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "评审列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, filterSig, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  }, [filterSig]);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: async (q) => {
+      const r = await reviewApi.list(buildListQuery(q.pageSize, q.current, q));
+      return { items: r.items, total: r.total ?? null };
+    },
+    errorText: "评审列表加载失败",
+  });
 
   // D334：关注/取关以服务端回执为准（回执的 follower_count 是操作后现查的行数）。
   // 不做「先翻本地旗标、失败再翻回来」的乐观更新：两个人同时点星时数字会各说各话。
@@ -330,7 +353,7 @@ function ReviewsList() {
     try {
       const out = r.followed ? await reviewApi.unfollow(pid, r.id) : await reviewApi.follow(pid, r.id);
       if (followedOnly && !out.following) {
-        await load(); // 「我关注的」视图里取关 = 这行不该再在桌上
+        await reload(); // 「我关注的」视图里取关 = 这行不该再在桌上
       } else {
         setRows((prev) => prev.map((x) => (x.id === r.id ? { ...x, followed: out.following } : x)));
       }
@@ -349,7 +372,7 @@ function ReviewsList() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await reviewApi.list(buildListQuery(200, cur));
+          const page = await reviewApi.list(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -380,7 +403,7 @@ function ReviewsList() {
         moveTarget === "__unfiled__" ? null : moveTarget);
       message.success("已移动 " + r.moved + " 个评审");
       setMoveOpen(false); clearSel();
-      await Promise.all([load(), loadTree()]);
+      await Promise.all([reload(), loadTree()]);
     } catch { /* client 已 toast（404 整批不动等原话） */ }
     finally { setMoving(false); }
   }
@@ -392,7 +415,7 @@ function ReviewsList() {
       await reviewApi.remove(pid, del.id, delName);
       message.success("评审已删除");
       setDel(null); setDelName("");
-      await load();
+      await reload();
     } catch { /* toast */ } finally { setDeleting(false); }
   }
 
@@ -405,7 +428,7 @@ function ReviewsList() {
           inRecycled={inRecycled}
           onToggleRecycled={(v) => { setInRecycled(v); setSelected(null); }}
           selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
-          onChanged={() => { void loadTree(); void load(); }}
+          onChanged={() => { void loadTree(); void reload(); }}
           canManage={canModuleDelete} canCreate={canModuleCreate}
           apiBase="/case-review-modules" allLabel="全部评审" noun="评审"
             totalCount={total}
@@ -463,7 +486,7 @@ function ReviewsList() {
             extra={(<>
               {/* 动作在右（接口页口径）：刷新是次要动作只留图标，主按钮「新建评审」恒在最右。 */}
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-                data-testid="review-reload" onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+                data-testid="review-reload" onClick={() => { void reload(); void loadTree(); }} /></Tooltip>
               {canCreate && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="review-new"
                   onClick={() => setCreateOpen(true)}>
@@ -509,7 +532,7 @@ function ReviewsList() {
           } : undefined}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="评审列表没取到" desc="以上方的失败提示为准。"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+              primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
           ) : (
             // D417（规范 §8）：空态自带主行动。「你还没关注任何评审」那句原样保留——
             // 它指的星标在 DOM 里（读权限就有），不是假门，而且是既有测试锚定的口径。
@@ -602,7 +625,7 @@ function ReviewsList() {
         <CreateReviewModal open={createOpen} projectId={pid} modules={tree} members={members}
           onClose={() => setCreateOpen(false)}
           onSaved={(id) => {
-            void load(); void loadTree();
+            void reload(); void loadTree();
             // D296：新建完直接进详情页 —— 那里才是「规划&执行」发生的地方。
             if (id) nav("/reviews/" + id);
           }} />

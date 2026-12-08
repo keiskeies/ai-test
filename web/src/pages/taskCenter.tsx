@@ -1,12 +1,13 @@
 // 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
 // 数据只来自后端读时聚合（run_record + Celery 队列），页面不编造后台任务。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Statistic, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
+import { useServerList } from "../shared/useServerList";
 import ListPanel from "../ui/ListPanel";
 import BulkBar from "../ui/BulkBar";
 import EmptyState from "../ui/EmptyState";
@@ -67,12 +68,8 @@ function Center() {
 
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [state, setState] = useState<"active" | "finished">("active");
-  const [rows, setRows] = useState<TaskRow[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   const [subjectType, setSubjectType] = useState<string | undefined>();
@@ -182,45 +179,60 @@ function Center() {
   }, [setDays]);
 
   /** D398：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, state, subject_type: subjectType,
-    keyword: keyword || undefined, current: currentArg, size: sizeArg,
+  type TaskQuery = {
+    pid: string; state: "active" | "finished"; subjectType: string | undefined;
+    keyword: string; filter: FilterDoc; current: number; pageSize: number;
+  };
+  const query = useMemo<TaskQuery>(() => ({
+    pid, state, subjectType, keyword, filter: advFilter, current, pageSize,
+  }), [pid, state, subjectType, keyword, advFilter, current, pageSize]);
+
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, q: TaskQuery) => ({
+    project_id: q.pid, state: q.state, subject_type: q.subjectType,
+    keyword: q.keyword || undefined, current: currentArg, size: sizeArg,
     // 空条件不拼参数（与列表页同一把尺：URL 里不出现骗人的 filter=）
-    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-  }), [pid, state, subjectType, keyword, advFilter]);
+    filter: isFilterEmpty(q.filter) ? undefined : JSON.stringify(q.filter),
+  }), []);
   /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, state, subjectType, keyword,
     isFilterEmpty(advFilter) ? null : advFilter]);
 
-  const load = useCallback(async () => {
-    setLoading(true); setLoadError(null);
-    // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  const fetchPage = useCallback(async (q: TaskQuery) => {
+    const [s, r] = await Promise.all([
+      taskCenterApi.summary(q.pid),
+      taskCenterApi.list(buildListQuery(q.pageSize, q.current, q)),
+    ]);
+    const queue = q.state === "active"
+      ? await taskCenterApi.queue(q.pid).catch(() => null)
+      : null;
+    return { items: r.items, total: r.total, side: { summary: s, queue } };
+  }, [buildListQuery]);
+
+  const { rows, total, loading, error: loadError, reload } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: (e) => (e instanceof ApiErr ? e.message : "任务列表加载失败"),
+    onLoaded: (q, payload) => {
+      setSummary(payload.side!.summary);
+      // 普通勾选只保留本页仍可停的行；全选模式是显式例外（跨页保留，后端按条跳过）。
+      if (!selAllRef.current) {
+        setSelected((prev) => prev.filter((id) => payload.items.some((x) => x.id === id && x.can_stop)));
+      }
+      if (q.state === "active") {
+        setQueueLength(payload.side!.queue?.queue_length ?? null);
+        setQueueAvailable(payload.side!.queue?.available ?? false);
+      }
+    },
+  });
+
+  // D398：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
       setSelAll(false);
       setSelected([]);
     }
-    try {
-      const [s, r] = await Promise.all([
-        taskCenterApi.summary(pid),
-        taskCenterApi.list(buildListQuery(pageSize, current)),
-      ]);
-      setSummary(s); setRows(r.items); setTotal(r.total);
-      // 普通勾选只保留本页仍可停的行；全选模式是显式例外（跨页保留，后端按条跳过）。
-      if (!selAllRef.current) {
-        setSelected((prev) => prev.filter((id) => r.items.some((x) => x.id === id && x.can_stop)));
-      }
-      if (state === "active") {
-        const q = await taskCenterApi.queue(pid).catch(() => null);
-        setQueueLength(q?.queue_length ?? null);
-        setQueueAvailable(q?.available ?? false);
-      }
-    } catch (e) {
-      setRows([]); setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "任务列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, filterSig, pid, state, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  }, [filterSig]);
 
   // ── D398：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -234,7 +246,7 @@ function Center() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await taskCenterApi.list(buildListQuery(200, cur));
+          const page = await taskCenterApi.list(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -279,7 +291,7 @@ function Center() {
         try {
           await taskCenterApi.stop(pid, row.id);
           message.success("已请求停止");
-          await load();
+          await reload();
         } catch { /* toast */ }
       },
     });
@@ -298,7 +310,7 @@ function Center() {
             + (out.failed.length ? "，失败 " + out.failed.length : "");
           message.success("已停止 " + out.stopped + " 个任务" + extra);
           clearSel();
-          await load();
+          await reload();
         } catch { /* toast */ }
       },
     });
@@ -309,7 +321,7 @@ function Center() {
       const out = await taskCenterApi.rerun(pid, row.id);
       message.success("已重新投递：" + out.run_id.slice(0, 8));
       setState("active");
-      await load();
+      await reload();
     } catch { /* toast */ }
   }
 
@@ -459,7 +471,7 @@ function Center() {
           extra={(
           <>
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-              data-testid="task-reload" onClick={() => void load()} /></Tooltip>
+              data-testid="task-reload" onClick={() => void reload()} /></Tooltip>
           </>
           )} />
         {/* 批量条（接口页口径）：选中才出现，另起一行——此前「批量停止（N）」常驻右段，
@@ -500,7 +512,7 @@ function Center() {
         } : undefined}
         locale={{ emptyText: loadError ? (
           <EmptyState variant="error" title="任务列表没取到，以上方提示为准"
-            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+            primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
         ) : (
           /* 空态分「真的没有」与「被筛空的」两种语气（§6.5）：关键词/类型/高级条件
              任一在场时，这一屏的空是筛出来的，不能说成「这个项目没有任务」。 */

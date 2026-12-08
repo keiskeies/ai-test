@@ -10,7 +10,8 @@ import {
   Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
 } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
@@ -193,9 +194,7 @@ function Detail({ id }: { id: string }) {
   ];
 
   return (
-    <div data-testid="page-functional-case-detail" className="tp-fill-stack">
-      <PageHead title="用例详情" />
-      <Space style={{ marginBottom: 12 }} wrap>
+    <DetailPage testId="page-functional-case-detail" title="用例详情" actions={<>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/functional/cases")}>返回列表</Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
         {canUpdate && (
@@ -209,7 +208,7 @@ function Detail({ id }: { id: string }) {
         <Typography.Text type="secondary" className="tp-text-sm">
           编号 {row.num} · 创建于 {fmtTime(row.created_at) ?? "—"} · 更新于 {fmtTime(row.updated_at) ?? "—"}
         </Typography.Text>
-      </Space>
+      </>}>
 
       {/* 两栏共用一条滚动轴（C3）：整块只在右栏之外滚，主栏与侧栏不会各滚各的。
           用 ScrollArea 而不是裸 div：滚动阴影 + 底部渐隐在这里最有意义——侧栏比主栏长时，
@@ -408,7 +407,7 @@ function Detail({ id }: { id: string }) {
           </Button>
         </div>
       )}
-    </div>
+    </DetailPage>
   );
 }
 

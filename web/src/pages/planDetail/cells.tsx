@@ -21,7 +21,7 @@ export function shortId(id: string): string {
 export function EchoBlock({ text, testid }: { text: string; testid?: string }) {
   return (
     <pre data-testid={testid} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all",
-      background: tpv.bg.layout, padding: 12, borderRadius: 6, margin: 0 }}>{text}</pre>
+      background: tpv.bg.layout, padding: 12, borderRadius: "var(--tp-radius-lg)", margin: 0 }}>{text}</pre>
   );
 }
 

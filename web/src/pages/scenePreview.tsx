@@ -81,7 +81,7 @@ export default function ScenePreviewPage() {
       {/* 顶部说明条：说清「没落库」这件事，预览 ≠ 已有场景 */}
       <div data-testid="preview-banner" style={{
         display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap",
-        padding: "8px 12px", background: "var(--tp-bg-layout)", border: "1px solid var(--tp-split)", borderRadius: 8,
+        padding: "8px 12px", background: "var(--tp-bg-layout)", border: "1px solid var(--tp-split)", borderRadius: "var(--tp-radius-lg)",
       }}>
         <Typography.Text strong className="tp-text-md">
           {saved ? "已保存为正式场景" : "Pilot 候选预览（尚未保存）"}

@@ -46,6 +46,7 @@ import { get, patch, post, ApiErr } from "../api/client";
 import type { Page } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { STATUSES } from "../shared/runVocab";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -147,7 +148,7 @@ const enc = encodeURIComponent;
 function EchoBlock({ text, testid }: { text: string; testid?: string }) {
   return (
     <pre data-testid={testid} style={{ whiteSpace: "pre-wrap", wordBreak: "break-all",
-      background: "var(--tp-bg-layout)", padding: 12, borderRadius: 6, margin: 0 }}>{text}</pre>
+      background: "var(--tp-bg-layout)", padding: 12, borderRadius: "var(--tp-radius-lg)", margin: 0 }}>{text}</pre>
   );
 }
 
@@ -723,19 +724,15 @@ function TasksPanel() {
   const canUpdate = can(perms, "schedule:task:update");
   const canDelete = can(perms, "schedule:task:delete");
 
-  const [rows, setRows] = useState<TaskRow[]>([]);
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   // 原固定 size=50 恰好是档位表里的 50，保持 50 起步（不是「悄悄变少」——数值没动）。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [total, setTotal] = useState<number | null>(null);
   const [enabledFilter, setEnabledFilter] = useState<string | undefined>();
   // D240：高级搜索条件组 + 列设置偏好（D47-a 三件套铺到定时任务页）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("schedule", SCHEDULE_COL_CHOICES.map((c) => c.key));
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<{ editing: TaskRow | null } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
 
@@ -839,12 +836,6 @@ function TasksPanel() {
   const [sp] = useSearchParams();
   const [hitId, setHitId] = useState<string | null>(null);
   const seenQ = useRef<string | null>(null);
-  useEffect(() => {
-    const target = sp.get("q");
-    if (!target || seenQ.current === target || rows.length === 0) return;
-    seenQ.current = target;
-    setHitId(pickDeepLinkHit(rows, target));
-  }, [sp, rows]);
 
   // 启停筛选是页体唯一的列表筛选，也是它唯一的写入口：改筛选必回第 1 页——停在第 7 页
   // 换筛选，落的是新条件下无关的切片甚至空页（listPagination.tsx 注释③同一 hazard）。
@@ -857,28 +848,38 @@ function TasksPanel() {
   // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
   // 自己绝不写 current/pageSize（只有 pager 回调和 applyEnabledFilter 写），所以取数
   // 落地不会重建 load、不会重跑下面的 effect——点一次页码恰好一条请求。
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const q = new URLSearchParams({ project_id: projectId, size: String(pageSize), current: String(current),
-        ...(enabledFilter ? { enabled: enabledFilter } : {}),
-        // 空条件不拼参数（与列表页同一把尺：URL 里不出现骗人的 filter=）。
-        // D240：条件是服务端 WHERE，与 enabled 快捷轴并行 AND。
-        ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }) });
-      const page = await get<Page<TaskRow>>("/schedule-tasks?" + q.toString(), { silent: true });
-      setRows(page.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式）→ null → ListPager 整块不渲染。
-      setTotal(page.total ?? null);
-    } catch (e) {
-      setRows([]);
-      // 失败不留谎脚注：total 清空，不许在空表上面挂一条陈旧的「共 N 条」。
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "定时任务列表加载失败");
-    } finally { setLoading(false); }
-  }, [projectId, enabledFilter, current, pageSize, advFilter]);
-  useEffect(() => { if (mayRead) void load(); }, [mayRead, load]);
+  type SchedQuery = {
+    projectId: string; enabledFilter: string | undefined; filter: FilterDoc;
+    current: number; pageSize: number;
+  };
+  const query = useMemo<SchedQuery>(() => ({
+    projectId, enabledFilter, filter: advFilter, current, pageSize,
+  }), [projectId, enabledFilter, advFilter, current, pageSize]);
+
+  const fetchPage = useCallback(async (q: SchedQuery) => {
+    const u = new URLSearchParams({ project_id: q.projectId, size: String(q.pageSize), current: String(q.current),
+      ...(q.enabledFilter ? { enabled: q.enabledFilter } : {}),
+      // 空条件不拼参数（与列表页同一把尺：URL 里不出现骗人的 filter=）。
+      // D240：条件是服务端 WHERE，与 enabled 快捷轴并行 AND。
+      ...(isFilterEmpty(q.filter) ? {} : { filter: JSON.stringify(q.filter) }) });
+    const page = await get<Page<TaskRow>>("/schedule-tasks?" + u.toString(), { silent: true });
+    return { items: page.items, total: page.total ?? null };
+  }, []);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    enabled: mayRead,
+    errorText: (e) => (e instanceof ApiErr ? e.message : "定时任务列表加载失败"),
+  });
+
+  // 落点（?q=<任务id>）：见上方注释三条来由。
+  useEffect(() => {
+    const target = sp.get("q");
+    if (!target || seenQ.current === target || rows.length === 0) return;
+    seenQ.current = target;
+    setHitId(pickDeepLinkHit(rows, target));
+  }, [sp, rows]);
 
   const upsert = (row: TaskRow) => setRows((prev) => {
     const i = prev.findIndex((r) => r.id === row.id);
@@ -1014,7 +1015,7 @@ function TasksPanel() {
             {/* 刷新 = 重发当前页（load() 读 current），不回第 1 页：把用户从第 3 页弹回
                 第 1 页不是「刷新」这个词的意思。 */}
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="schedule-reload"
-              aria-label="刷新" onClick={() => void load()} /></Tooltip>
+              aria-label="刷新" onClick={() => void reload()} /></Tooltip>
             {canCreate && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="schedule-create"
                 onClick={() => setDrawer({ editing: null })}>新建任务</Button>
@@ -1042,7 +1043,7 @@ function TasksPanel() {
           // locale，antd 一律画「暂无数据」——失败时上方已有错误条、表里却说「没有」，两句话打架。
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="定时任务列表没取到" desc="以上方的加载失败提示为准。"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+              primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
           ) : (
             // D417（规范 §8）：空态自带主行动。归因句照真实筛选态走，主行动按同一判据给：
             // 被筛空 → 清除筛选（不看新建权限，摘条件是读动作）；真没有 → 新建任务

@@ -5,7 +5,8 @@ import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
 import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
@@ -289,12 +290,10 @@ function Detail({ id }: { id: string }) {
   const sm = REVIEW_STATUS_META[review.status] ?? { label: review.status, color: "default" };
 
   return (
-    <div data-testid="page-case-review-detail" className="tp-fill-stack">
-      <PageHead title="评审详情" />
-      <Space style={{ marginBottom: 12 }} wrap>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/reviews")}>返回列表</Button>
-        <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
-      </Space>
+    <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
+      <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/reviews")}>返回列表</Button>
+      <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+    </>}>
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Space align="center" size={12} wrap>
@@ -510,7 +509,7 @@ function Detail({ id }: { id: string }) {
             { title: "时间", key: "t", width: 150, render: (_, x) => fmtTime(x.created_at) ?? "—" },
           ]} />
       </ModalShell>
-    </div>
+    </DetailPage>
   );
 }
 

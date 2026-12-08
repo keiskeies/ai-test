@@ -11,7 +11,8 @@ import { Alert, Button, Divider, Input, Select, Space, Tag, Timeline, Tooltip, T
 import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import { tpv } from "../theme";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
@@ -309,11 +310,8 @@ function Detail({ id }: { id: string }) {
 
   const statusChoices = flowAllowed(flow, row.status);
   return (
-    <div data-testid="page-defect-detail" className="tp-fill-stack">
-      {/* 详情页也要有面包屑尾节点：没有它，顶栏只能说「测试跟踪 / 缺陷管理」，
-          说不出「正在看哪一条」。实体名在正文卡里，尾节点只报页面类型。 */}
-      <PageHead title="缺陷详情" />
-      <Space style={{ marginBottom: 12 }} wrap>
+    /* 面包屑尾节点只报页面类型（实体名在正文卡里）。 */
+    <DetailPage testId="page-defect-detail" title="缺陷详情" actions={<>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/defects")}>返回列表</Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
         {canUpdate && (
@@ -327,10 +325,10 @@ function Detail({ id }: { id: string }) {
         <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-detail-num">
           编号 {row.num}
         </Typography.Text>
-        <Typography.Text type="secondary" className="tp-text-sm">
-          创建于 {fmtTime(row.created_at) ?? "—"} · 更新于 {fmtTime(row.updated_at) ?? "—"}
-        </Typography.Text>
-      </Space>
+      <Typography.Text type="secondary" className="tp-text-sm">
+        创建于 {fmtTime(row.created_at) ?? "—"} · 更新于 {fmtTime(row.updated_at) ?? "—"}
+      </Typography.Text>
+    </>}>
 
       {/* D302：回收站态。缺陷详情此前根本不显示这一轴（列表有「回收站」视图、详情却与正常缺陷
           长得一模一样），于是在回收站里点进一条，看不出它已经不在活跃列表里。 */}
@@ -600,7 +598,7 @@ function Detail({ id }: { id: string }) {
           )}
         </Space>
       </ModalShell>
-    </div>
+    </DetailPage>
   );
 }
 

@@ -25,6 +25,7 @@ import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall
 import { fmtCount, fmtPercent, NO_DATA } from "../shared/numfmt";
 import { FAILURE_UNKNOWN_KEY } from "../shared/failureVocab";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -230,14 +231,10 @@ function ReportsWorkbench() {
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const nav = useNavigate();
-  const [items, setItems] = useState<ReportRow[]>([]);
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [sceneOpts, setSceneOpts] = useState<Array<{ value: string; label: string }>>([]);
   const [members, setMembers] = useState<Array<{ user_id: string; name: string | null; account: string | null }>>([]);
@@ -286,38 +283,36 @@ function ReportsWorkbench() {
       .then((r) => setMembers(r.items)).catch(() => undefined);
   }, [pid]);
 
-  // D127 的教训换了形态仍然成立：load 读 current/pageSize 并把它们放进依赖，但 load
-  // 自己绝不写 current/pageSize（只有 pager 回调和 patch 写），所以取数落地不会重建
-  // load、不会重跑下面的 effect——点一次页码恰好一条请求，没有多余的「回第 1 页」重置。
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true);
-    setFailed(false);
-    try {
-      const q: Record<string, unknown> = { project_id: pid, size: pageSize, current };
-      if (f.days > 0) q.since = daysAgoIso(f.days);
-      if (f.subject) q.subject_id = f.subject;
-      if (f.subjectType) q.subject_type = f.subjectType;
-      if (f.trigger) q.trigger = f.trigger;
-      if (f.status) q.status = f.status;
-      if (f.envId) q.env_id = f.envId;
-      if (f.createdBy) q.created_by = f.createdBy;
-      if (f.includeDebug) q.include_debug = true;
-      // D215：空条件不上线（与 keyword/since 同口径）；非空才拼 filter JSON 串。
-      if (!isFilterEmpty(advFilter)) q.filter = JSON.stringify(advFilter);
-      const r = await reportApi.list(q as Parameters<typeof reportApi.list>[0]);
-      setItems(r.items);
-      // total 只从响应来，永不由 items.length 客户端现攒（页内行数不是总数）。
-      // 缺键（游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(r.total ?? null);
-    } catch {
-      setFailed(true);
-      // 失败不留谎脚注：total 清空，不许在空表上面挂一条陈旧的「共 N 条」。
-      setItems([]);
-      setTotal(null);
-    } finally { setLoading(false); }
-  }, [pid, f, advFilter, current, pageSize]);
+  type ReportQuery = {
+    pid: string; filters: typeof f; filter: FilterDoc; current: number; pageSize: number;
+  };
+  const query = useMemo<ReportQuery>(() => ({
+    pid, filters: f, filter: advFilter, current, pageSize,
+  }), [pid, f, advFilter, current, pageSize]);
 
-  useEffect(() => { void load(); }, [load]);
+  const fetchPage = useCallback(async (q: ReportQuery) => {
+    const fl = q.filters;
+    const p: Record<string, unknown> = { project_id: q.pid, size: q.pageSize, current: q.current };
+    if (fl.days > 0) p.since = daysAgoIso(fl.days);
+    if (fl.subject) p.subject_id = fl.subject;
+    if (fl.subjectType) p.subject_type = fl.subjectType;
+    if (fl.trigger) p.trigger = fl.trigger;
+    if (fl.status) p.status = fl.status;
+    if (fl.envId) p.env_id = fl.envId;
+    if (fl.createdBy) p.created_by = fl.createdBy;
+    if (fl.includeDebug) p.include_debug = true;
+    // D215：空条件不上线（与 keyword/since 同口径）；非空才拼 filter JSON 串。
+    if (!isFilterEmpty(q.filter)) p.filter = JSON.stringify(q.filter);
+    const r = await reportApi.list(p as Parameters<typeof reportApi.list>[0]);
+    return { items: r.items, total: r.total ?? null };
+  }, []);
+
+  const { rows: items, total, loading, error: loadError, reload } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: "测试报告加载失败",
+  });
+  const failed = loadError !== null;
 
   // 场景/执行人筛选项走各自的权威列表：从已加载结果里现攒是假筛选
   // （没进过当前结果页的场景/人永远筛不到）。执行人选项=项目成员（value=user_id，
@@ -398,7 +393,7 @@ function ReportsWorkbench() {
         canDeleteView={can(perms, "search:view:delete")}
         extra={(
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} data-testid="reports-refresh"
-            aria-label="刷新" loading={loading} onClick={() => void load()} /></Tooltip>
+            aria-label="刷新" loading={loading} onClick={() => void reload()} /></Tooltip>
         )}
         filtersCollapsible activeFilterCount={quickActive} onResetFilters={resetQuick}
         filters={(

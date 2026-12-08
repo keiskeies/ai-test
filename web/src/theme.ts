@@ -247,9 +247,8 @@ export const metrics = {
   topbarH: 56,
   siderW: 208,
   siderCollapsedW: 56,
-  pageMax: 1600,
-  // 2026-12-03 产品化改版：页边距 16 → 24（≥1280 的现实密度），窄屏仍由 CSS 断点回 16。
-  pagePad: 24,
+  // 2026-12-08 业主：宽屏两侧空白太多 → 页边距 24 收回 16（原 2026-12-03 曾 16→24）。
+  pagePad: 16,
   // 32 是工具型后台的通行控件高（原 30 与 13px 表格正文成比例，但按钮偏薄、点按框太小）。
   controlH: 32,
   // 细滚动条的轨道宽：scrollbar-gutter:stable 常驻的槽等宽。页根用负 margin 把槽推回

@@ -14,7 +14,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Input, Select, Space, Switch, Tooltip, Typography, message } from "antd";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -395,11 +396,11 @@ export default function UiCaseDetailPage() {
   const { id } = useParams();
   return (
     // 父级链路（page 容器 → ProjectGate 片段）带 true minHeight:0，让子级 flex:1 有高度可用
-    <div data-testid="page-ui-case-detail" style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
-      {/* 面包屑的父级（UI 测试 / UI 用例）由路由前缀推出来，页面只报自己的名字。 */}
-      <PageHead title="UI 用例详情"
-        desc="按顺序执行命令；保存写回 steps_set，调试跑的是已保存的序列（有未保存修改会先代存并说明）。" />
+    <DetailPage testId="page-ui-case-detail" className="" title="UI 用例详情"
+      /* 面包屑的父级（UI 测试 / UI 用例）由路由前缀推出来，页面只报自己的名字。 */
+      desc="按顺序执行命令；保存写回 steps_set，调试跑的是已保存的序列（有未保存修改会先代存并说明）。"
+      style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
       <ProjectGate>{project ? <Editor caseId={id ?? "new"} /> : null}</ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

@@ -22,7 +22,8 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, Button, Input, Segmented, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -444,9 +445,8 @@ export default function AdbCaseDetailPage() {
   const { project } = useAuth();
   const { id } = useParams();
   return (
-    <div data-testid="page-adb-case-detail">
-      <PageHead title="ADB 用例详情" />
+    <DetailPage testId="page-adb-case-detail" title="ADB 用例详情" className="">
       <ProjectGate>{project ? <Editor caseId={id ?? "new"} /> : null}</ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

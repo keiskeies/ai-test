@@ -8,7 +8,7 @@
 //    一个 defect_list），删除人/删除时间两列只在回收站视图渲染——正常行标「删除人」就是说谎。
 // ③ ID 列是项目内人读编号 `num`（D192 起由 project_num_next 取号，非 id 前缀）；
 //    状态词表与转移边以项目状态图为准（D267），拉不到图才退回内置五态。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
@@ -43,6 +43,7 @@ import { projectMetaApi, type TemplateDetail, type TemplateField, type TemplateI
 import CustomFieldForm from "../ui/CustomFields";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -298,30 +299,26 @@ function DefectsList() {
   const canUpdate = can(perms, "defect:defect:update");
   const canDelete = can(perms, "defect:defect:delete");
 
-  const [rows, setRows] = useState<DefectRow[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
   /** B7：批量回收 8 秒撤销（真实 batch-restore）。 */
   async function undoBatchDelete(ids: string[]): Promise<void> {
     try {
       await defectApi.batchRestore(pid, ids);
       message.success("已撤销回收");
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
   }
 
   useEffect(() => registerCommandActions([
     ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "新建缺陷", run: () => { setEditing(null); setFormOpen(true); } }] : []),
-    { id: "defect-refresh", label: "刷新缺陷列表", run: () => void load() },
+    { id: "defect-refresh", label: "刷新缺陷列表", run: () => void reload() },
     { id: "defect-export", label: "导出 CSV", run: () => void exportCsv() },
   ]), [canCreate, inRecycled]);
   const [shownRecycled, setShownRecycled] = useState(false);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // 输入草稿与已应用筛选分开：load 只依赖已应用值，否则每敲一个字都发一条列表请求。
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
@@ -362,12 +359,6 @@ function DefectsList() {
     setPreview(null);
     setSp((prev) => { const n = new URLSearchParams(prev); n.delete("detail"); return n; }, { replace: true });
   };
-  useEffect(() => {
-    const id = sp.get("detail");
-    if (!id) return;
-    const hit = rows.find((r) => r.id === id);
-    if (hit) setPreview(hit);
-  }, [rows, sp]);
   const [purge, setPurge] = useState<DefectRow | null>(null);
   const [purgeTitle, setPurgeTitle] = useState("");
   const [purging, setPurging] = useState(false);
@@ -381,41 +372,61 @@ function DefectsList() {
   const [importErrs, setImportErrs] = useState<{ message: string; rows: { row: number; message: string }[] } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  type DefectQuery = {
+    pid: string; inRecycled: boolean; status: string | undefined; priority: string | undefined;
+    keyword: string; tag: string; followedOnly: boolean; filter: FilterDoc;
+    current: number; pageSize: number;
+  };
+  const query = useMemo<DefectQuery>(() => ({
+    pid, inRecycled, status, priority, keyword, tag, followedOnly, filter: advFilter,
+    current, pageSize,
+  }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter, current, pageSize]);
+
   /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, current: currentArg, size: sizeArg, recycled: inRecycled,
-    status, priority, keyword: keyword.trim() || undefined, tag: tag.trim() || undefined,
-    followed_by_me: followedOnly || undefined,
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, q: DefectQuery) => ({
+    project_id: q.pid, current: currentArg, size: sizeArg, recycled: q.inRecycled,
+    status: q.status, priority: q.priority,
+    keyword: q.keyword.trim() || undefined, tag: q.tag.trim() || undefined,
+    followed_by_me: q.followedOnly || undefined,
     // D216：空条件不上线（不是 filter=），非空才拼条件组 JSON
-    filter: isFilterEmpty(advFilter) ? undefined : JSON.stringify(advFilter),
-  }), [pid, inRecycled, status, priority, keyword, tag, followedOnly, advFilter]);
+    filter: isFilterEmpty(q.filter) ? undefined : JSON.stringify(q.filter),
+  }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, inRecycled, status, priority, keyword, tag, followedOnly,
     isFilterEmpty(advFilter) ? null : advFilter]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  const fetchPage = useCallback(async (q: DefectQuery) => {
+    const r = await defectApi.list(buildListQuery(q.pageSize, q.current, q));
+    return { items: r.items, total: r.total };
+  }, [buildListQuery]);
+
+  const { rows, total, loading, error: loadError, reload } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: (e) => (e instanceof ApiErr ? e.message : "缺陷列表加载失败"),
+    onLoaded: (q) => {
+      // D180：视图模板随成功路径追平（失败路径不碰）。
+      setShownRecycled(q.inRecycled);
+      // 普通勾选：每次列表重取都清空（只对眼前这批行负责）；全选模式是显式例外。
+      if (!selAllRef.current) setSelected([]);
+    },
+  });
+
+  // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
       setSelAll(false);
     }
-    // 普通勾选：每次列表重取都清空（只对眼前这批行负责）；全选模式是显式例外。
-    if (!selAllRef.current) setSelected([]);
-    try {
-      const r = await defectApi.list(buildListQuery(pageSize, current));
-      setRows(r.items);
-      setTotal(r.total);
-      setShownRecycled(inRecycled);
-    } catch (e) {
-      // 失败不拿上一批行冒充当前页（页码模式下 current 变了，旧行与新页码同屏就是两套真相）。
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "缺陷列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, filterSig, current, pageSize, inRecycled]);
-  useEffect(() => { void load(); }, [load]);
+  }, [filterSig]);
+
+  // 深链 ?detail=<id>：行到货后再认。
+  useEffect(() => {
+    const id = sp.get("detail");
+    if (!id) return;
+    const hit = rows.find((r) => r.id === id);
+    if (hit) setPreview(hit);
+  }, [rows, sp]);
 
   // D267：状态图只随项目变；拉失败静默回落默认词表（列表/表单照常可用）。
   useEffect(() => {
@@ -514,7 +525,7 @@ function DefectsList() {
     try {
       if (r.followed) await defectApi.unfollow(pid, r.id);
       else await defectApi.follow(pid, r.id);
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
   }
 
@@ -522,7 +533,7 @@ function DefectsList() {
     try {
       await defectApi.remove(pid, r.id);
       message.success("已放入回收站");
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
   }
 
@@ -530,7 +541,7 @@ function DefectsList() {
     try {
       await defectApi.restore(pid, r.id);
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
   }
 
@@ -541,7 +552,7 @@ function DefectsList() {
       await defectApi.purge(pid, purge.id, purgeTitle);
       message.success("已彻底删除");
       setPurge(null); setPurgeTitle("");
-      await load();
+      await reload();
     } catch { /* title_mismatch 等保持弹窗重试 */ }
     finally { setPurging(false); }
   }
@@ -558,7 +569,7 @@ function DefectsList() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await defectApi.list(buildListQuery(200, cur));
+          const page = await defectApi.list(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -589,7 +600,7 @@ function DefectsList() {
       message.success("已更新 " + selected.length + " 个缺陷的标签");
       setBatchOpen(false);
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast */ }
     finally { setBatchBusy(false); }
   }
@@ -635,7 +646,7 @@ function DefectsList() {
       fd.append("file", f);
       const r = await defectApi.importDefects(fd);
       message.success(`导入成功：${r.created} 条`);
-      await load();
+      await reload();
     } catch (err: unknown) {
       if (err instanceof ApiErr) {
         const det = err.details as { errors?: { row: number; message: string }[] } | undefined;
@@ -695,7 +706,7 @@ function DefectsList() {
                 主按钮「新建缺陷」恒在最右。回收站保留文字——它是当前视图的声明，
                 点开之后必须读得出「进/出」。 */}
             <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-              data-testid="defect-refresh" onClick={() => void load()} /></Tooltip>
+              data-testid="defect-refresh" onClick={() => void reload()} /></Tooltip>
             {/* 2026-12-03：导出/模板/导入收进「更多」，工具栏可见控件 ≤8。 */}
             <Dropdown trigger={["click"]} menu={{
               items: [
@@ -761,7 +772,7 @@ function DefectsList() {
                           </span>),
                         });
                         clearSel();
-                        await load();
+                        await reload();
                       },
                     });
                   }}>
@@ -792,7 +803,7 @@ function DefectsList() {
         }}
         locale={{ emptyText: loadError ? (
           <EmptyState variant="error" title="缺陷列表没取到" desc="以上方的加载失败提示为准。"
-            primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+            primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
         ) : (
           // D417（规范 §8）：空态自带主行动，「被筛空」与「真没有」分两句话。
           // 「清除筛选」不看新建权限——看的人也会把自己筛空，摘条件是读动作；
@@ -943,7 +954,7 @@ function DefectsList() {
 
       <DefectFormDrawer open={formOpen} editing={editing} projectId={pid} members={members}
         flow={flow} statusOptions={statusOptions}
-        onClose={() => setFormOpen(false)} onSaved={() => void load()} />
+        onClose={() => setFormOpen(false)} onSaved={() => void reload()} />
 
       <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeTitle(""); }}
         size="sm" title="彻底删除缺陷？" okText="我已确认，彻底删除" cancelText="取消"

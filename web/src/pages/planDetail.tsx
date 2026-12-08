@@ -42,7 +42,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Modal, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import { ReloadOutlined, StarOutlined } from "../ui/icons";
-import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectGate from "../layout/ProjectGate";
+import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
@@ -338,9 +339,8 @@ function Detail() {
 
 export default function PlanDetailPage() {
   return (
-    <div data-testid="page-plan-detail">
-      <PageHead title="计划详情" />
+    <DetailPage testId="page-plan-detail" title="计划详情" className="">
       <ProjectGate><Detail /></ProjectGate>
-    </div>
+    </DetailPage>
   );
 }

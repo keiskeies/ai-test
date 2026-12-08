@@ -10,9 +10,9 @@
 // 与「正常行标删除人就是说谎」的口径同 uiElements.tsx:232-247。
 // 三件套端点 uiApi 尚未收录（ui.ts 本任务只许动类型镜像），照 ModuleTree.tsx 先例直接走
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Col, Input, Modal, Row, Select, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
@@ -22,6 +22,7 @@ import { flatten, toModNode } from "../shared/moduleTree";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
+import { useServerList } from "../shared/useServerList";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
@@ -30,6 +31,7 @@ import SelectScopeTitle from "../ui/SelectScopeTitle";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
+import MasterDetail from "../ui/MasterDetail";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
@@ -44,6 +46,17 @@ import type { Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
 
 type Row = UiCaseListRow;
+
+/** 取数轴：回站视图 / 高级条件 / 未分类 / 模块 / 页码。memo 化后交给 useServerList。 */
+type UiCasesQuery = {
+  pid: string;
+  inRecycled: boolean;
+  filter: FilterDoc;
+  unfiled: boolean;
+  moduleId: string | null;
+  current: number;
+  pageSize: number;
+};
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -82,23 +95,17 @@ function CasesList() {
   // 在树上只有「重命名」与拖拽入口时才是必需——本页树不提供拖拽，故不单独门）。
   const canModCreate = can(perms, "ui:module:create");
   const canModDelete = can(perms, "ui:module:delete");
-  const [rows, setRows] = useState<Row[]>([]);
   // 成员表是「负责人」列的名字来源。三态而不是 {}：加载中/拉挂了都不能把人判成
   // 「非项目成员」（那是冤枉人），详见 shared/ownerName.ts。
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
-  const [loading, setLoading] = useState(false);
   const [inRecycled, setInRecycled] = useState(false);
   // D180：视图模板读 shownRecycled——只在取数成功那一刻跟行一起翻，失败不翻。
   // 在途/失败窗口里留着的还是正常行，模板不许先换成回收站那套（说谎窗口）。
   const [shownRecycled, setShownRecycled] = useState(false);
-  // 取数失败与「项目里真的没有用例」是两句话：把失败画成实测零，是把故障演成空数据
-  // （adbCases / uiElements 已按同口径修过，本页是同一病灶的第三个站点）。
-  const [loadError, setLoadError] = useState<string | null>(null);
   // D47-b 步5a：页码分页（current/size/total）退役「拉一页 200 + 脚注猜有没有下一页」。
   // 一页只许有一个「我在第几页」的真相；默认档位 20 是 ListPager 档位表（20/50/100）里的真值。
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   // D213：高级搜索条件 + 列偏好。条件与回收站/模块等顶层开关并行（后端同一个 WHERE）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_case", UI_CASE_COL_CHOICES.map((c) => c.key));
@@ -159,51 +166,50 @@ function CasesList() {
     nav("/ui/cases/new" + (moduleId ? "?module=" + encodeURIComponent(moduleId) : ""));
   };
 
-  // load 依赖 [pid, inRecycled, current, pageSize]，**绝不把 rows 放进去**：load 自己
-  // setRows(新数组)——写者进自己的依赖就是「响应→新 rows→load 换身份→effect 重跑→再请求」
-  // 的无限回路（reports.tsx 步3b 刚为这个付过学费，fetch 桩深拷 + 挂载恰好一条请求的绊线
-  // 在 uiCases.test.tsx 头一条用例上兜它）。load 也从不写 current/pageSize/inRecycled。
-  /** D396：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, size: sizeArg, current: currentArg,
-    ...(inRecycled ? { recycled: true } : {}),
-    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
+  // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步5a 逐字一致。
+  const query = useMemo<UiCasesQuery>(() => ({
+    pid, inRecycled, filter: advFilter, unfiled, moduleId, current, pageSize,
+  }), [pid, inRecycled, advFilter, unfiled, moduleId, current, pageSize]);
+
+  /** D396：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
+   *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: UiCasesQuery) => ({
+    project_id: axes.pid, size: sizeArg, current: currentArg,
+    ...(axes.inRecycled ? { recycled: true } : {}),
+    ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
     // 模块轴只对正常视图有意义（回收站行按 r.status 逐行判，模块归属不是回收视图的筛子）；
     // 未分类与 module_id 互斥，后端 elif 只认第一个，请求里也只发一个。
-    ...(!inRecycled && unfiled ? { unfiled_only: true } : {}),
-    ...(!inRecycled && !unfiled && moduleId ? { module_id: moduleId } : {}),
-  }), [pid, inRecycled, advFilter, unfiled, moduleId]);
+    ...(!axes.inRecycled && axes.unfiled ? { unfiled_only: true } : {}),
+    ...(!axes.inRecycled && !axes.unfiled && axes.moduleId ? { module_id: axes.moduleId } : {}),
+  }), []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
-      const q = buildListQuery(pageSize, current);
-      // 树与列表同一把 Promise.all（元素页先例）：树失败时列表也别装作没事——
-      // 两边共用同一个 loadError，ModuleTree 的「没取到」才有正确的话可说。
-      const [t, r] = await Promise.all([uiApi.moduleTree(pid, true), uiApi.listCases(q)]);
-      setTree(t.tree.map(toModNode));
-      setRecycledTree(t.recycled.map(toModNode));
-      // 页码模式是替换语义：第 3 页的行就只画第 3 页的，别页的行必须下桌。
-      setRows(r.items);
-      // total 只从响应来，永不由 rows.length 客户端现攒（页内行数不是总数）。
-      // 缺键（后端尚未上页码模式的游标式响应）→ null → ListPager 整块不渲染。
-      setTotal(r.total ?? null);
-      // D180：视图模板只在这一行（成功路径）追平点击——行与模板同一批提交；失败不碰。
-      setShownRecycled(inRecycled);
-    } catch (e) {
-      // D47-b 步5a：页码模式下失败**清行清 total**——旧「失败不清行」的口径随游标世界一起
-      // 退役（这是有意分歧，不是回归）：陈旧行 + 新 current 同屏就是「我在第几页」的两把
-      // 尺子，与后端禁 cursor+current 同罪（接口页步4b 已为此改过一次，理由在 api.tsx catch）。
-      // 故障仍摊开说（loadError Alert + 空态改口），只是不再拿上一批行冒充当前页。
-      // D180 不变量一条不丢：shownRecycled 失败不翻——清行后屏上无行、无回收列、无「回收站视图」字样。
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, pid, inRecycled, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  const fetchPage = useCallback(async (q: UiCasesQuery) => {
+    // 请求永不带 cursor：current+cursor 同传后端直接 400，一页两把尺子正是被禁的那件事
+    // 树与列表同一把 Promise.all（元素页先例）：树失败时列表也别装作没事——
+    // 两边共用同一个 error，ModuleTree 的「没取到」才有正确的话可说。
+    const [t, r] = await Promise.all([
+      uiApi.moduleTree(q.pid, true),
+      uiApi.listCases(buildListQuery(q.pageSize, q.current, q)),
+    ]);
+    return {
+      items: r.items,
+      // total 只从响应来，永不由 rows.length 客户端现攒；缺键 → null → ListPager 整块不渲染。
+      total: r.total ?? null,
+      side: { tree: t.tree.map(toModNode), recycled: t.recycled.map(toModNode) },
+    };
+  }, [buildListQuery]);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: "用例列表加载失败",
+    // onLoaded 只在最新一次成功时被调：视图模板追平点击（D180），失败不翻。
+    onLoaded: (q, payload) => {
+      setTree(payload.side!.tree);
+      setRecycledTree(payload.side!.recycled);
+      setShownRecycled(q.inRecycled);
+    },
+  });
 
   // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -217,7 +223,7 @@ function CasesList() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await uiApi.listCases(buildListQuery(200, cur));
+          const page = await uiApi.listCases(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -250,7 +256,7 @@ function CasesList() {
       });
       message.success(next ? "已启用" : "已停用：不再允许加入计划或正式执行");
     } catch {
-      await load();
+      await reload();
     }
   }
   // 负责人列要名字不是 id：成员表拉一次。失败如实标 failed（ownerLabel 会说「名字未取到」），
@@ -279,7 +285,7 @@ function CasesList() {
       await post("/ui-cases/" + encodeURIComponent(r.id) + "/delete",
         { project_id: pid, ...(force ? { force: true } : {}) });
       message.success(force ? "已放入回收站（引用它的场景步骤会当场解析失败）" : "已放入回收站");
-      await load();
+      await reload();
       return true;
     } catch (e) {
       // 被场景引用的 409 是保护不是失败：details.scenarios 点名了是谁（case_services._blocked），
@@ -318,7 +324,7 @@ function CasesList() {
     try {
       await post("/ui-cases/" + encodeURIComponent(r.id) + "/restore", { project_id: pid });
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* 回收期间名字被占 409（:307-309）：toast 说人话，不静默改名 */ }
   }
 
@@ -330,7 +336,7 @@ function CasesList() {
       await post("/ui-cases/batch-delete", { project_id: pid, case_ids: selected });
       message.success("已放入回收站（" + selected.length + " 条用例）");
       clearSel();
-      await load();
+      await reload();
     } catch (e) {
       const blk = (e instanceof ApiErr
         ? (e.details as { blocked?: { name: string; count: number }[] } | null)
@@ -367,7 +373,7 @@ function CasesList() {
       await post("/ui-cases/batch-restore", { project_id: pid, case_ids: selected });
       message.success("已恢复（" + selected.length + " 条用例）");
       clearSel();
-      await load();
+      await reload();
     } catch { /* client 已 toast（名被占 409 等）；选择保留让用户改名单 */ }
     finally { setBatchRestoring(false); }
   }
@@ -399,7 +405,7 @@ function CasesList() {
       message.success("已移动 " + selected.length + " 条用例");
       setMoveOpen(false);
       clearSel();
-      await load();
+      await reload();
     } catch { /* toast（404 整批不动等由 client 弹原话） */ }
     finally { setMoving(false); }
   }
@@ -416,26 +422,25 @@ function CasesList() {
         { project_id: pid, confirm_name: purgeName });
       message.success("已彻底删除，用例名可以重新使用");
       setPurge(null); setPurgeName("");
-      await load();
+      await reload();
     } catch { /* name_mismatch/not_recycled 等保持弹窗打开重试（toast 已弹） */ }
     finally { setPurging(false); }
   }
 
   return (
-    /* D303：主从两栏（口径同 api.tsx / uiElements.tsx）——左模块树、右列表，
-       两栏各一张吃满列高的面板卡，共用上下两条边。此前是单栏满宽表，
-       模块归属只能靠「高级搜索」里的 module_id 字段猜，MS 页面的左树在这里落地。 */
-    <div className="tp-fill">
-      <Row gutter={0} wrap={false}
-        style={{ flex: "1 1 auto", minHeight: 0, gap: "var(--tp-metric-col-gap)" }}>
-        <Col flex="288px" className="tp-fill-side">
+    <>
+    {/* D303：主从两栏（口径同 api.tsx / uiElements.tsx）——左模块树、右列表，
+        两栏各一张吃满列高的面板卡，共用上下两条边。此前是单栏满宽表，
+        模块归属只能靠「高级搜索」里的 module_id 字段猜，MS 页面的左树在这里落地。 */}
+    <MasterDetail
+      side={(
           <Card size="small">
             <ModuleTree
               projectId={pid} tree={tree} recycled={recycledTree}
               inRecycled={inRecycled} onToggleRecycled={() => toggleRecycled()}
               selected={moduleId}
               onSelect={(id) => patchFilters({ moduleId: id, unfiled: false })}
-              onChanged={() => void load()}
+              onChanged={() => void reload()}
               canManage={canModDelete} canCreate={canModCreate}
               apiBase="/ui-modules" allLabel="全部用例" noun="用例"
             // D423：徽标与「全部用例」行统一读 case_count（纯用例数）。此前根行读
@@ -458,9 +463,9 @@ function CasesList() {
               onSelectUnfiled={() => patchFilters({ moduleId: null, unfiled: true })}
             />
           </Card>
-        </Col>
+      )}
+    >
         {/* flex 基准必须是 0（不用 auto）：否则表格 max-content 会撑破行宽、整块折行。 */}
-        <Col flex="1 1 0" className="tp-fill-body tp-fill-side" style={{ minWidth: 0 }}>
           <ListPanel toolbar={(<>
       {/* D213：D47-a 三件套（视图保存 / 高级搜索 / 列设置）铺到 UI 用例页。
           条件与回收站是两件事：后者是视图轴，开关已归左树。 */}
@@ -560,7 +565,7 @@ function CasesList() {
         locale={{ emptyText: loadError ? (
           // 失败不许画成空：kind="error" + 真重试把手，原文案逐字保留
           <StateView kind="error" title="用例列表没取到，以上方的加载失败提示为准"
-            action={<Button size="small" onClick={() => void load()}>重试</Button>} />
+            action={<Button size="small" onClick={() => void reload()}>重试</Button>} />
         ) : (
           // D427：空态自己就是入口（裁定 A/E）——首次为空时 CTA 复用工具栏同一个 openNewCase
           // 与同一权限门，指路句「点『新建用例』进命令编辑器」撤掉；无权限那句逐字保留；
@@ -685,8 +690,7 @@ function CasesList() {
         )}
       />
           </ListPanel>
-        </Col>
-      </Row>
+    </MasterDetail>
 
       {/* D307：批量移动到模块（单选一个落点；「未分类」= module_id 不传） */}
       <Modal centered open={moveOpen} title={"移动 " + selected.length + " 条用例到哪个模块？"}
@@ -728,7 +732,7 @@ function CasesList() {
         onCancel={() => setBlocked(null)}
         onForce={() => void forceRemove()}
       />
-    </div>
+    </>
   );
 }
 

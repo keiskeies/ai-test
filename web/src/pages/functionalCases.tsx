@@ -1,7 +1,7 @@
 // 功能用例列表（D193）：第 5 份模块树 + 用例本体 + 回收站 + 动态字段。
 // 模块树复用 ModuleTree（apiBase=/functional-modules），但本域模块回收是**非空拒绝**
 // （deleteHint 写明），不承诺「资产转未分类」。
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
@@ -43,6 +43,7 @@ import CustomFieldForm from "../ui/CustomFields";
 import { downloadBlob } from "../api/ImportWizard";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -428,17 +429,13 @@ function CasesList() {
   const [selected, setSelected] = useState<string | null>(null);
   const [inRecycled, setInRecycled] = useState(false);
   const [shownRecycled, setShownRecycled] = useState(false);
-  const [rows, setRows] = useState<CaseRow[]>([]);
   // D277：当前页用例的评审/执行结论（一次批量）。null 值代表「从未发生」，摘要缺席
   // （取数失败）才画「—」——两者不许混。
   const [summaries, setSummaries] = useState<Record<string, CaseSummary>>({});
   const [summaryError, setSummaryError] = useState(false);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [current, setCurrent] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [total, setTotal] = useState<number | null>(null);
   const [kwDraft, setKwDraft] = useState("");
   const [keyword, setKeyword] = useState("");
   // D283：标签精确筛选（与关键字/优先级并行）
@@ -451,12 +448,6 @@ function CasesList() {
   // D296：版本筛选的真相在全局（顶栏切换器与这里读写同一个 store）。
   // URL 只做「进场口径」：版本视图页的「查看」带 ?version_id= 跳过来时写进全局一次。
   const [sp, setSp] = useSearchParams();
-  useEffect(() => {
-    const id = sp.get("detail");
-    if (!id) return;
-    const hit = rows.find((r) => r.id === id);
-    if (hit) setPreview(hit);
-  }, [rows, sp]);
   const gvVersion = useCurrentVersion(pid);
   const setGvVersion = useGlobalVersion((s) => s.setVersion);
   // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
@@ -502,7 +493,7 @@ function CasesList() {
     FUNCTIONAL_COL_CHOICES.map((c) => c.key));
   useEffect(() => registerCommandActions([
     ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "新建用例", run: () => { setEditing(null); setFormOpen(true); } }] : []),
-    { id: "fc-refresh", label: "刷新用例列表", run: () => { void load(); void loadTree(); } },
+    { id: "fc-refresh", label: "刷新用例列表", run: () => { void reload(); void loadTree(); } },
     ...(!inRecycled ? [{ id: "fc-export", label: "导出当前结果", run: () => void exportCases() }] : []),
   ]), [canCreate, inRecycled]);
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
@@ -592,14 +583,27 @@ function CasesList() {
 
   /** D395：列表条件的唯一组装点——load 与「选择所有数据」的翻页拉取共用，
    *  避免两条路径各拼一套参数、筛出两份不同的集合。 */
-  const buildListQuery = useCallback((sizeArg: number, currentArg: number) => ({
-    project_id: pid, module_id: selected ?? undefined, priority,
-    keyword: keyword || undefined, tag: tagFilter || undefined,
-    version_id: versionFilter,
-    recycled: inRecycled, current: currentArg, size: sizeArg,
-    ...(followedOnly ? { followed_by_me: true } : {}),
-    ...(isFilterEmpty(advFilter) ? {} : { filter: JSON.stringify(advFilter) }),
-  }), [pid, selected, priority, keyword, tagFilter, versionFilter, inRecycled, advFilter, followedOnly]);
+  type FcQuery = {
+    pid: string; moduleId: string | null; priority: string | undefined;
+    keyword: string; tag: string; versionId: string | undefined;
+    inRecycled: boolean; followedOnly: boolean; filter: FilterDoc;
+    current: number; pageSize: number;
+  };
+  const query = useMemo<FcQuery>(() => ({
+    pid, moduleId: selected, priority, keyword, tag: tagFilter,
+    versionId: versionFilter, inRecycled, followedOnly, filter: advFilter,
+    current, pageSize,
+  }), [pid, selected, priority, keyword, tagFilter, versionFilter, inRecycled,
+    followedOnly, advFilter, current, pageSize]);
+
+  const buildListQuery = useCallback((sizeArg: number, currentArg: number, axes: FcQuery) => ({
+    project_id: axes.pid, module_id: axes.moduleId ?? undefined, priority: axes.priority,
+    keyword: axes.keyword || undefined, tag: axes.tag || undefined,
+    version_id: axes.versionId,
+    recycled: axes.inRecycled, current: currentArg, size: sizeArg,
+    ...(axes.followedOnly ? { followed_by_me: true } : {}),
+    ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
+  }), []);
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, priority, keyword, tagFilter, versionFilter,
     inRecycled, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
@@ -616,28 +620,38 @@ function CasesList() {
     setAdvFilter(emptyFilter());
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  const fetchPage = useCallback(async (q: FcQuery) => {
+    const r = await functionalApi.listCases(buildListQuery(q.pageSize, q.current, q));
+    return { items: r.items, total: r.total };
+  }, [buildListQuery]);
+
+  const { rows, total, loading, error: loadError, reload, setRows } = useServerList({
+    query,
+    load: fetchPage,
+    errorText: (e) => (e instanceof ApiErr ? e.message : "用例列表加载失败"),
+    onLoaded: (q) => {
+      // D180：视图模板随成功路径追平（失败路径不碰，防「回收站视图」标签说谎）。
+      setShownRecycled(q.inRecycled);
+      // D232：结果集变了，勾选作废（只对眼前这批行负责）；全选模式是显式例外。
+      if (!selAllRef.current) setSelectedIds([]);
+    },
+  });
+
+  // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
+  useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
       setSelAll(false);
     }
-    // D232：结果集变了，勾选作废（只对眼前这批行负责）；全选模式是显式例外。
-    if (!selAllRef.current) setSelectedIds([]);
-    try {
-      const r = await functionalApi.listCases(buildListQuery(pageSize, current));
-      setRows(r.items);
-      setTotal(r.total);
-      setShownRecycled(inRecycled);
-    } catch (e) {
-      setRows([]);
-      setTotal(null);
-      setLoadError(e instanceof ApiErr ? e.message : "用例列表加载失败");
-    } finally { setLoading(false); }
-  }, [buildListQuery, filterSig, inRecycled, current, pageSize]);
-  useEffect(() => { void load(); }, [load]);
+  }, [filterSig]);
+
+  // 深链 ?detail=<id>：行到货后再认（避免拿空列表判否）。
+  useEffect(() => {
+    const id = sp.get("detail");
+    if (!id) return;
+    const hit = rows.find((r) => r.id === id);
+    if (hit) setPreview(hit);
+  }, [rows, sp]);
 
   // D277：当前页评审/执行结论一次批量取（rows 身份变化 = 任何刷新/翻页/筛选）。
   useEffect(() => {
@@ -707,7 +721,7 @@ function CasesList() {
         ? await functionalApi.unfollowCase(pid, r.id)
         : await functionalApi.followCase(pid, r.id);
       if (followedOnly && !out.following) {
-        await load();
+        await reload();
       } else {
         setRows((prev) => prev.map((x) =>
           x.id === r.id ? { ...x, followed: out.following } : x));
@@ -718,14 +732,14 @@ function CasesList() {
     try {
       await functionalApi.deleteCase(pid, r.id);
       message.success("已放入回收站");
-      await load();
+      await reload();
     } catch { /* toast */ }
   }
   async function restoreOne(r: CaseRow): Promise<void> {
     try {
       await functionalApi.restoreCase(pid, r.id);
       message.success("已恢复");
-      await load();
+      await reload();
     } catch { /* toast */ }
   }
   async function submitPurge(): Promise<void> {
@@ -735,7 +749,7 @@ function CasesList() {
       await functionalApi.purgeCase(pid, purge.id, purgeName);
       message.success("已彻底删除");
       setPurge(null); setPurgeName("");
-      await load();
+      await reload();
     } catch { /* toast */ } finally { setPurging(false); }
   }
 
@@ -753,7 +767,7 @@ function CasesList() {
     try {
       const { ids, truncated } = await fetchAllIds(
         async (cur) => {
-          const page = await functionalApi.listCases(buildListQuery(200, cur));
+          const page = await functionalApi.listCases(buildListQuery(200, cur, query));
           return { items: page.items, total: page.total ?? null };
         },
         (r) => r.id,
@@ -798,7 +812,7 @@ function CasesList() {
             message.success("已恢复 " + r.affected + " 条");
           }
           clearSel();
-          await load();
+          await reload();
           await loadTree(); // 模块计数与回收站计数都会变
         } catch { /* client 已 toast；选择保留让用户改名单 */ }
         finally { setRestoring(false); }
@@ -827,7 +841,7 @@ function CasesList() {
       setBatchPurgeOpen(false);
       setBatchPurgeWord("");
       clearSel();
-      await load();
+      await reload();
       await loadTree();
     } catch { /* client 已 toast；弹窗留着让用户重试 */ }
     finally { setBatchPurging(false); }
@@ -869,7 +883,7 @@ function CasesList() {
       message.success(`已更新 ${r.affected} 条`);
       setBatchOpen(false);
       clearSel();
-      await load();
+      await reload();
       await loadTree(); // 模块计数会变（直属用例数）
     } catch { /* toast 已由 client 出 */ } finally { setBatchBusy(false); }
   }
@@ -895,7 +909,7 @@ function CasesList() {
       message.success(`已复制 ${r.affected} 条`);
       setCopyOpen(false);
       clearSel();
-      await load();
+      await reload();
       await loadTree(); // 模块计数会变（副本落在哪个模块由这里重算）
     } catch { /* toast 已由 client 出 */ } finally { setCopyBusy(false); }
   }
@@ -937,7 +951,7 @@ function CasesList() {
       fd.append("file", f);
       const r = await functionalApi.importCases(fd);
       message.success(`导入成功：${r.created} 条`);
-      await load();
+      await reload();
       await loadTree();
     } catch (err: unknown) {
       if (err instanceof ApiErr) {
@@ -977,7 +991,7 @@ function CasesList() {
       fd.append("file", f);
       const r = await functionalApi.importXmind(fd);
       message.success(`导入成功：新建 ${r.created} 条、更新 ${r.updated} 条`);
-      await load();
+      await reload();
       await loadTree();
     } catch (err: unknown) {
       if (err instanceof ApiErr) {
@@ -1019,7 +1033,7 @@ function CasesList() {
         <ModuleTree projectId={pid} tree={toModNodes(tree)} recycled={toModNodes(recycledModules)}
           inRecycled={inRecycled} onToggleRecycled={toggleRecycled}
           selected={selected} onSelect={(id) => { setSelected(id); setCurrent(1); }}
-          onChanged={() => { void loadTree(); void load(); }}
+          onChanged={() => { void loadTree(); void reload(); }}
           canManage={canModuleDelete} canCreate={canModuleCreate}
           apiBase="/functional-modules" allLabel="全部用例" noun="用例"
             totalCount={total}
@@ -1117,7 +1131,7 @@ function CasesList() {
               {/* 右段 = 影响数据的动作。2026-12-03：可见控件收到 7 个——统计/模板/导入导出
                   全部进「更多」菜单（工具栏可见控件 ≤8，一屏一个 primary）。 */}
               <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-                data-testid="fc-reload" onClick={() => { void load(); void loadTree(); }} /></Tooltip>
+                data-testid="fc-reload" onClick={() => { void reload(); void loadTree(); }} /></Tooltip>
               <Dropdown trigger={["click"]} menu={{
                 items: [
                   { key: "stats", label: <span data-testid="fc-stats">统计</span> },
@@ -1235,7 +1249,7 @@ function CasesList() {
           } : undefined}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="用例列表没取到" desc="以上方的失败提示为准。"
-              primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+              primary={<Button size="small" onClick={() => void reload()}>重试</Button>} />
           ) : (
             // D417（规范 §8）：空态自带主行动，且「被筛空」与「真没有」是两句话。
             // 从前两支都念「当前筛选下还没有用例」——一个新项目进来没设任何条件，也被
@@ -1417,7 +1431,7 @@ function CasesList() {
 
         <CaseFormDrawer open={formOpen} editing={editing} projectId={pid} modules={tree}
           members={members}
-          onClose={() => setFormOpen(false)} onSaved={() => { void load(); void loadTree(); }} />
+          onClose={() => setFormOpen(false)} onSaved={() => { void reload(); void loadTree(); }} />
 
         <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
           size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"
