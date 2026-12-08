@@ -375,6 +375,63 @@ G06 从「已交付（逐项未核）」升为「已交付（逐项已核）」�
 「grep 零命中 ⇒ 未做」这条推断在 G16 上错了源——它把 P1 行号的要求安到了 P0 行号上。
 **以后按行号引用计划条目，得同时核对计划自己的 P0/P1 标注列**，否则账会越记越宽。
 
+### L15 「性能模式」回 MS 源码查到的是**标签撒谎**，不是字段撒谎——两条死列按证据分派，不再靠猜
+
+上一轮我把 `ui_case.browser` / `ui_case.performance_mode` 记成 L11 发现 2（装饰字段），
+但没有回答"接上之后它该管什么"。这次回 `G:\meterspher` 查到了实证，两条一起定死。
+
+**先记一条方法错误（比结论重要）**：我第一次查 `performance_mode` 用的是
+`grep -rl … packages`，而 MS 根目录**根本没有 `packages` 这个目录**（它的模块是
+`ui-test/`、`test-track/`、`api-test/`…）。空结果是**搜索面为空**，不是"MS 没这个概念"。
+我差点把"grep 零命中"又当成一次裁定写进账里——和 L14 刚记下的「grep 零命中 ⇒ 未做」
+是同一类错。**改用正确目录后 4 个文件命中**。以后对陌生仓库做"有没有 X"的否定式断言，
+必须先证明搜索面非空（`find . -name '*.java' | wc -l` 这一步不能省）。
+
+**发现 1：MS 的「性能模式」= headless 复选框，字段名是它的标签。**
+`test-track/frontend/src/business/plan/view/comonents/ui/UiRunMode.vue:61-63` 与
+`:123-125` 两处，`v-model="runConfig.headlessEnabled"` 旁边挂的文案就是
+`{{ $t("ui.performance_mode") }}`；后端侧 `UiExecutionQueueParam.headlessEnabled`、
+`HttpConfig.headlessEnabled`（`ui-test/backend/…/dto/`）是真消费方。也就是说 MS 把
+"无头运行"包装成了"性能模式"这个词。**照抄这个词就是照抄一句假话。**
+
+**发现 2：我们这列接成 headless 会是二阶撒谎，所以不照抄。**
+本仓 `settings.ui_headless` 默认已是 `True`（`core/config.py:72`），执行核
+`run_ui(headless=…)` 一直吃它。若把 `performance_mode` 接成"强制 headless"，默认配置下
+它勾与不勾**几乎没有可观测差别**（真话只有在用户显式关掉全局 headless 时才成立）——
+换一列继续撒谎。而 0094 当初给它写的注释是
+「不截图、不存 trace、不等稳定，把 UI 执行压成尽量接近纯请求耗时」（`models.py:122-123`），
+这三项里**只有"不截图"在执行核里真实存在**：自动取证只有
+`capture("shot"/"dom")` 四处调用（`execution/ui_core.py:460-461` 命令失败自动截图/DOM、
+`:536` 整案终态截图、`:652-653` 循环体内同两条），**没有 trace、也没有"等稳定"开关**——
+注释本身已经是半句假话。
+
+**裁定 A（`performance_mode`：接成"跳过自动取证"，并修注释，不改列名）**
+- 语义定死：为真时**只**跳过上述四处**自动**截图/DOM 取证；用户自己写的 `screenshot`
+  命令（`:865`）是测试内容而不是取证，**永远照常执行**——这条边界是这列唯一诚实的落点，
+  也是本仓比 MS 更实在的地方（MS 那版根本不提供）。
+- `models.py:122-123` 注释同步改成上面这句，删掉"不存 trace、不等稳定"两个不存在的承诺。
+- 不改列名：`performance_mode` 与 MS 的 UI 标签同名，用户找得到；诚实性靠**面板文案**兜住，
+  面板必须写"跳过自动截图/DOM 取证（你自己写的 screenshot 命令不受影响）"，
+  不许写"提升执行速度"这类没量过的承诺。
+
+**裁定 B（`browser`：直连执行器已有的入参，这是三条里最干净的一条）**
+`run_ui(… browser_channel: str = "")`（`execution/ui_core.py:334`）本来就是入参，
+`launch_kw["channel"] = browser_channel`（`:381`）；两个调用点
+（`ui_test/debug_services.py:392`、`scenario/engine/handlers.py:1000`）此前**硬填
+`settings.ui_browser_channel`、从不看用例列**。接法：`c.browser` 非空时覆盖全局，
+`chromium` → `""`（内置引擎）、`chrome`/`msedge` → 原值，`null` → 跟随全局。
+词表就是前端 `api/uiSuite.ts:17` 的 `BROWSER_VALUES` 三值，**永远不许长 firefox/safari**
+（执行核只起 chromium，存 firefox 的用例永远跑不起来 = 撒谎的列，0094 注释已钉死）。
+
+**裁定 C（这四列的"撒谎"半边在**读侧**，不在写侧）**
+`api/uiSuite.ts` 里 `diffScenePatch`/`patchCaseScene` 全仓**零消费方**，`uiCaseDetail.tsx`
+对四个词零命中——即后端 PATCH 早就能写、前端连编辑入口都没有。所以 G04 的收口不是
+"再接一条后端链"，而是**把面板做出来 + 把 `suite_id` 的批量编组接进 `uiCases.tsx`**
+（`batchSuite` 后端在 `suite_services`，前端零调用；`uiCases.tsx` 现在零 suite 支持）。
+
+**据此派发（Wave 2 补刀，两张互不重叠）**：`g04-scene-be` 接裁定 A/B 的执行核与 resolve；
+`g04-scene-fe` 接裁定 C 的套件批量编组 + 场景面板。leader 仍独占挂载五件与 `migrations/**`。
+
 ## 七、波次
 
 - **Wave 1**（现在）：A、A2、B1、B2、C1、C2、D1、D2、E1、E2、F、G1、G2、G3、H1、H2 全部并行
