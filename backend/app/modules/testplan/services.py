@@ -1420,6 +1420,63 @@ async def plan_link_list(payload: schemas.PlanLinkListIn, ctx) -> ServiceResult:
 
 
 @service(
+    perm="testplan:link:read",
+    effect="read",
+    name="plan_cases_by_type",
+    description="按 MS 类型页签读计划关联行（type ∈ functional/api/api_scenario/ui/performance；"
+    "keyword 打关联行名字快照；页码分页；与 /case-links 共用同一张 plan_case_link——"
+    "type 只是查询分流，不开第二张关联表）",
+    http={"method": "GET", "path": "/plans/{plan_id}/cases", "tags": ["testplan"], "status": 200},
+)
+async def plan_cases_by_type(payload: schemas.PlanCasesByTypeIn, ctx) -> ServiceResult:
+    """Phase 1.1：MS 计划详情五个类型页签的后端读面。
+
+    D3 的复用纪律在这一条上落成形状：**读的是同一张 plan_case_link**，`type` 经查表
+    （schemas.PLAN_CASE_TYPE_TABS，唯一映射源）折成 subject_type 谓词——不开第二张关联表、
+    不复制行。与 plan_link_list 的分工：那条按本仓六值词表过滤，这条按 MS 五值页签词表
+    过滤 + 关键词；排序口径逐字相同（sort_order, seq, id），两条路对同一个筛选给出同一个序。
+
+    词表外的 type 走 422 而不是静默空表（D300 同纪律）：空表会被界面读成「这一类还没挂
+    用例」，那是另一句话。adb_case 在本仓能挂进计划、但没有对应 MS 页签——422 文案把这
+    件事说破（「这一类型根本不在页签词表里」与「这个类型还没有用例」必须能分开），
+    不悄悄吞掉，也不假装存在一个 performance 之外的第六页签。
+
+    计划不存在/跨项目 → 404 先于词表 422（plan_link_list 同纪律：列表面不泄它有无关联）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:link:read")
+    assert ctx.db is not None
+    await _plan(ctx.db, payload.project_id, payload.plan_id)  # 不存在/跨项目 → 404，先于词表判定
+    subject_type = schemas.PLAN_CASE_TYPE_TABS.get(payload.type)
+    if subject_type is None:
+        raise ApiError(
+            "validation_failed",
+            "type 只支持 " + "/".join(schemas.PLAN_CASE_TYPE_TABS)
+            + "；本仓另有 adb_case 可挂进计划，但 MS 的五个类型页签没有 ADB 这一页"
+              "（要看 ADB 关联走 /case-links 的 subject_type 过滤）",
+            422,
+            {"type": payload.type},
+        )
+    stmt = (
+        select(PlanCaseLink)
+        .where(
+            PlanCaseLink.plan_id == payload.plan_id,
+            PlanCaseLink.project_id == payload.project_id,
+            PlanCaseLink.subject_type == subject_type,
+        )
+        # 与 plan_link_list 逐字同序：手工序优先 → 同对象多次关联按 seq → id 兜底。
+        .order_by(PlanCaseLink.sort_order, PlanCaseLink.seq, PlanCaseLink.id)
+    )
+    if payload.keyword:
+        # 打在关联行的名字快照列上（不 join 用例本体：用例改名不许让分页脚跳数）。
+        # LIKE 元字符转义与 plan_bug_list 逐字同款（% _ 反斜杠转义，MySQL/SQLite 皆成立）。
+        kw = "%" + payload.keyword.replace("%", "\\%").replace("_", "\\_") + "%"
+        stmt = stmt.where(PlanCaseLink.subject_name.like(kw))
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    return Page(items=[_link_out(lk) for lk in page.items], next_cursor=None, total=page.total)
+
+
+@service(
     perm="testplan:link:update",
     effect="write",
     name="plan_link_update",
@@ -2562,6 +2619,10 @@ def _report_row(r: PlanReport) -> schemas.PlanReportListRowOut:
         not_executed=r.total - r.executed,
         pass_rate=pass_rate,
         execute_rate=execute_rate,
+        # Phase 1.2：报告总结（可编辑元数据列，与 name 同族；NULL = 从未写过 ≠ "" 写过清空）。
+        # 快照冻结族 = status + 七个计数 + 明细行——summary 不在那一族里（models docstring），
+        # 它的读面就是列表行/详情/预览/导出正文四个，各面读同一列，没有第二份真相。
+        summary=r.summary,
         created_by=r.created_by,
         created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at),
@@ -2732,6 +2793,10 @@ async def _report_out(db, r: PlanReport) -> schemas.PlanReportOut:
         not_executed=r.total - r.executed,
         pass_rate=pass_rate,
         execute_rate=execute_rate,
+        # Phase 1.2：summary 进详情形状（与 _report_row 同一列，读者两处、值一份）。
+        # 快照逐字节用例比的是同一份 payload 的两次读（summary 恒定时仍逐字节相等）；
+        # 导出的 _report_html 不读这一格之外的东西，正文带不带总结见 plan_report_export。
+        summary=r.summary,
         created_by=r.created_by,
         created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at),
@@ -2766,6 +2831,45 @@ async def plan_report_rename(payload: schemas.PlanReportRenameIn, ctx) -> schema
     r.name = payload.name
     await ctx.db.commit()
     return _report_row(r)
+
+
+@service(
+    perm="testplan:report:update",
+    effect="write",
+    name="plan_report_update",
+    description="写报告总结（只写 summary 一列；三态：不带 summary_set 不动、"
+    "summary_set=true 写入（含空串=写过又清空）、summary_set=true+null 清空回 NULL；"
+    "快照冻结族 status+七个计数+明细行一个字不碰）",
+    http={"method": "PATCH", "path": "/plan-reports/{report_id}/summary", "tags": ["testplan"],
+          "status": 200},
+)
+async def plan_report_update(
+    payload: schemas.PlanReportSummaryUpdateIn, ctx
+) -> schemas.PlanReportSummaryOut:
+    """Phase 1.2：MS 报告「报告总结」的同位写入面（models docstring 从 0098 起就给它留了名）。
+
+    与改名同族、同纪律：只动一列。快照冻结族（status + 七个计数 + 明细行）不在这条路径上
+    ——总结在生成时刻**没有源**，它不是副本，也就无从「漂」（PlanReport docstring 原话）。
+    updated_at 由 onupdate 跟跳，行不可变用例的口径从「改名之外」同步收窄为
+    「改名与写总结之外」（与 D210 那次收窄同法）。
+
+    三态用 `summary_set` 显式开关（PlanUpdateIn 的 *_set 哨兵先例）：本仓 pydantic 层
+    未知/缺失键静默忽略，「没带 summary」与「带了 null」在 body 里不可区分，不立开关
+    就没法表达「清空」——NULL（从未填写）与 ""（写过又清空）是两种事实，都得能表达。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:update")
+    assert ctx.db is not None
+    r = await _report(ctx.db, payload.project_id, payload.report_id)
+    if payload.summary_set:
+        r.summary = payload.summary
+    await ctx.db.commit()
+    return schemas.PlanReportSummaryOut(
+        report_id=r.id,
+        plan_id=r.plan_id,
+        summary=r.summary,
+        updated_at=schemas.iso(r.updated_at),
+    )
 
 
 @service(
@@ -2833,6 +2937,13 @@ def _report_html(r: schemas.PlanReportOut) -> str:
             + "<td>" + esc(result) + "</td></tr>")
     body_rows = "\n".join(rows) if rows else \
         '<tr><td colspan="5" class="empty">（该报告没有明细行）</td></tr>'
+    # Phase 1.2：报告总结进导出正文（models docstring 给 summary 点名的读者之一）。
+    # NULL = 从未填写 → 整段不出现（不是空白一段假装"有总结但没写"）；空串 = 写过但清空
+    # → 出现且内容为空是事实。转义与其余用户输入同一把尺（导出文件在浏览器里打开）。
+    summary_block = (
+        '<h2>报告总结</h2><div class="summary">'
+        + esc(r.summary).replace("\n", "<br>") + "</div>"
+        if r.summary is not None else "")
     return """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>计划报告 · {name}</title>
@@ -2849,6 +2960,8 @@ th,td{{border-bottom:1px solid #dee0e3;padding:8px 10px;text-align:left}}
 th{{background:#f5f6f7;font-weight:600}}
 td.n{{color:#646a73;width:48px}}
 td.empty{{color:#646a73;text-align:center}}
+h2{{font-size:15px;margin:20px 0 6px}}
+.summary{{border-left:3px solid #dee0e3;padding:2px 0 2px 10px;color:#1f2329;font-size:13px;white-space:normal}}
 footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 </style></head><body>
 <h1>计划报告 · {name}</h1>
@@ -2863,6 +2976,7 @@ footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 <div class="card"><b>{pass_rate}</b><span>通过率</span></div>
 <div class="card"><b>{execute_rate}</b><span>执行率</span></div>
 </div>
+{summary_block}
 <table><thead><tr><th>#</th><th>用例名称</th><th>对象类型</th><th>环境</th><th>结论</th></tr></thead>
 <tbody>
 {rows}
@@ -2871,6 +2985,7 @@ footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 </body></html>
 """.format(name=esc(r.name), status=esc(status), plan_id=esc(r.plan_id),
            created_at=esc(r.created_at or "—"), id=esc(r.id), total=r.total,
+           summary_block=summary_block,
            passed=r.passed, failed=r.failed, fake_card=fake_card,
            # D363：取消卡恒画（与上一行 fake_card 的「零存量不画」刻意相反）——这一格是这次口径的交付物，
            # 0 本身就是「这批里没人取消」这条信息，藏掉等于让读者以为这一列根本不存在。
@@ -3011,37 +3126,21 @@ def _plan_bug_out(row, names: dict[str, str]) -> schemas.PlanBugOut:
     )
 
 
-@service(
-    perm="testplan:link:read",
-    effect="read",
-    name="plan_bug_list",
-    description="计划缺陷清单（计划内用例关联的缺陷，按缺陷去重；只读、页码分页）",
-    http={"method": "GET", "path": "/plans/{plan_id}/bugs", "tags": ["testplan"], "status": 200},
-)
-async def plan_bug_list(payload: schemas.PlanBugListIn, ctx) -> ServiceResult:
-    """口径 = MS `ExtTestCaseMapper.getTestPlanBug`：计划内用例关联的缺陷，distinct。
+def _plan_bug_stmt(project_id: str, plan_id: str, *cols) -> Select:
+    """计划缺陷 join 的**唯一一份**谓词（plan_bug_list 与报告预览的缺陷数共用）。
 
+    口径 = MS `ExtTestCaseMapper.getTestPlanBug`：计划内用例关联的缺陷，distinct。
     链路：`plan_case_link (subject_type, subject_id)` ← `defect_case_link (case_type, case_id)`
     → `defect`。三张表都用本域 ORM / 反射表，**不 import defect 领域模块**（契约 1）。
     回收站里的缺陷不出现（`recycled = 0`）：清单读的是「这个计划暴露了哪些缺陷」，
     已回收的缺陷已经不在缺陷面上，出现在这里会变成一条点进去 404 的死行。
+
+    收成一份语句的理由与 _report_item_stmt 同条纪律：预览格「缺陷 N」与缺陷清单页
+    「共 N 条」若各写一份 join，就是同一个数字两份真相（一边改了 recycled 口径另一边忘改）。
+    cols 只换投影列（清单要整行、预览只要 id 数个数），FROM/WHERE/distinct 一处写死。
     """
-    await ensure_project_access(ctx, payload.project_id)
-    ctx.require("testplan:link:read")
-    assert ctx.db is not None
-    await _plan(ctx.db, payload.project_id, payload.plan_id)  # 不存在/跨项目 → 404（与 link_list 同纪律）
-    stmt = (
-        select(
-            DEFECT.c.id,
-            DEFECT.c.num,
-            DEFECT.c.title,
-            DEFECT.c.status,
-            DEFECT.c.priority,
-            DEFECT.c.handle_user_id,
-            DEFECT.c.tags,
-            DEFECT.c.created_at,
-            DEFECT.c.updated_at,
-        )
+    return (
+        select(*(cols or (DEFECT.c.id,)))
         .select_from(
             DEFECT.join(
                 DEFECT_CASE_LINK,
@@ -3054,20 +3153,46 @@ async def plan_bug_list(payload: schemas.PlanBugListIn, ctx) -> ServiceResult:
                 and_(
                     PlanCaseLink.subject_id == DEFECT_CASE_LINK.c.case_id,
                     PlanCaseLink.subject_type == DEFECT_CASE_LINK.c.case_type,
-                    PlanCaseLink.plan_id == payload.plan_id,
-                    PlanCaseLink.project_id == payload.project_id,
+                    PlanCaseLink.plan_id == plan_id,
+                    PlanCaseLink.project_id == project_id,
                 ),
             )
         )
         .where(
-            DEFECT.c.project_id == payload.project_id,
+            DEFECT.c.project_id == project_id,
             # 反射列无 Boolean 类型 ⇒ 用 `= 0` 显式写（MySQL tinyint / SQLite 皆成立）。
             DEFECT.c.recycled == 0,
         )
         .distinct()
-        # 确定性排序：updated_at 同秒（DATETIME 精度 0）时以 id 兜底，页码不重不漏。
-        .order_by(DEFECT.c.updated_at.desc(), DEFECT.c.id.desc())
     )
+
+
+@service(
+    perm="testplan:link:read",
+    effect="read",
+    name="plan_bug_list",
+    description="计划缺陷清单（计划内用例关联的缺陷，按缺陷去重；只读、页码分页）",
+    http={"method": "GET", "path": "/plans/{plan_id}/bugs", "tags": ["testplan"], "status": 200},
+)
+async def plan_bug_list(payload: schemas.PlanBugListIn, ctx) -> ServiceResult:
+    """口径与 join 谓词都在 _plan_bug_stmt（与报告预览的缺陷数共用，一份真相）。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:link:read")
+    assert ctx.db is not None
+    await _plan(ctx.db, payload.project_id, payload.plan_id)  # 不存在/跨项目 → 404（与 link_list 同纪律）
+    stmt = _plan_bug_stmt(
+        payload.project_id, payload.plan_id,
+        DEFECT.c.id,
+        DEFECT.c.num,
+        DEFECT.c.title,
+        DEFECT.c.status,
+        DEFECT.c.priority,
+        DEFECT.c.handle_user_id,
+        DEFECT.c.tags,
+        DEFECT.c.created_at,
+        DEFECT.c.updated_at,
+    ).order_by(DEFECT.c.updated_at.desc(), DEFECT.c.id.desc())
+    # 确定性排序：updated_at 同秒（DATETIME 精度 0）时以 id 兜底，页码不重不漏。
     if payload.status:
         stmt = stmt.where(DEFECT.c.status == payload.status)
     if payload.priority:
@@ -3088,6 +3213,121 @@ async def plan_bug_list(payload: schemas.PlanBugListIn, ctx) -> ServiceResult:
         names = {str(i): str(n) for i, n in user_rows}
     return Page(
         items=[_plan_bug_out(r, names) for r in rows], next_cursor=None, total=page.total
+    )
+
+
+# ── Phase 1.2：报告预览（计划详情内的一屏；快照头 + 实时分型 + 三块诚实占位） ──────────
+
+# 资源池/执行器一格的口径常量。本仓执行面（api/ui/adb 的 worker、perf 的进程内协程）
+# 不把执行器/池绑定信息落到计划可读的位置；perf 侧先例 = performance/report_services.py
+# 的 `state="not_collected"` 注（R28 裁决）。platform_ops 的资源池登记表与本计划的执行
+# **没有任何绑定关系**，从那里抄一个名字上屏就是撒谎——所以这一格只报「未采集」与原因。
+_PREVIEW_POOL_STATE = "not_collected"
+_PREVIEW_POOL_NOTE = (
+    "未采集：本仓执行面（接口/场景/UI/ADB 的 worker、压测的后端进程内协程）没有把"
+    "执行器/资源池绑定落到计划可读的位置；平台「资源池」登记表与本计划的执行无绑定关系，"
+    "不拿它冒充。"
+)
+
+
+@service(
+    perm="testplan:report:read",
+    effect="read",
+    name="plan_report_preview",
+    description="计划详情的报告预览屏（最近一份报告头含总结 + 分类型实时统计 + "
+    "缺陷/阻塞/跳过 + 在用环境 + 资源池诚实占位；率与恒等式出自 _rates 同一函数）",
+    http={"method": "GET", "path": "/plans/{plan_id}/report-preview", "tags": ["testplan"],
+          "status": 200},
+)
+async def plan_report_preview(
+    payload: schemas.PlanReportPreviewIn, ctx
+) -> schemas.PlanReportPreviewOut:
+    """Phase 1.2：MS 报告页同屏信息量的本仓形状。三块数据、两种时间语义，形状上分开：
+
+    1. `report` = **最近一份已生成报告**的头（冻结快照，含 summary）。None = 还没生成过
+       报告——是「还没有」，不是 0（验收句「无数据时是『当前筛选下没有 X』，不是 0」的同款
+       纪律）。"最近" = created_at 降序、同秒（DATETIME 秒精度分不出先后）以本族规范序 id
+       兜底——uuid 主键不编码生成序，光按 id 排会把「后生成的」读成「id 大的」。
+    2. 分类型统计/四格/环境 = **实时**现算，走 plan_status 与 plan_report_create 共用的
+       同一个 _aggregate_links 折叠——第三处不许另写一份判定（两套判定 = 两份会各自漂移
+       的真相，_rates/_plan_display docstring 反复说过的那件事）。分类型行含 adb_case：
+       本屏不是 MS 五页签的读面，是事实面，仓里挂着什么就照实分什么。
+    3. 缺陷数走 _plan_bug_stmt（与缺陷清单页同一条 join）；blocked/skip 从
+       plan_functional_exec 的**原始** result 数（列表显示原始值、率折进 failed 的既有
+       口径——_functional_result 的裁定，这里只换一双数数的手，不改折算）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:read")
+    assert ctx.db is not None
+    p = await _plan(ctx.db, payload.project_id, payload.plan_id)  # 404 门（列表同纪律）
+    # 最近一份 = 生成时间降序、同秒以 id（本族规范序）兜底。只取头，明细留给报告详情/分页端点。
+    latest = (
+        await ctx.db.execute(
+            select(PlanReport)
+            .where(PlanReport.plan_id == p.id, PlanReport.project_id == p.project_id)
+            .order_by(PlanReport.created_at.desc(), PlanReport.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    agg = await _aggregate_links(ctx.db, p.project_id, p.id)
+    # 分类型桶：六类全画（含 adb_case——预览是事实面，不是 MS 页签面；空的类型照画 0 行，
+    # 类型行是「这一类的账」，0 是本类内的合法事实，与「词表外类型 422」不冲突）。
+    buckets: dict[str, dict[str, int]] = {
+        t: {"total": 0, "passed": 0, "failed": 0, "fake_error": 0,
+            "executed": 0, "executing": 0}
+        for t in ("functional_case", "api_case", "scenario", "ui_case", "adb_case", "perf_case")
+    }
+    blocked = skipped = 0
+    for lk, (ex, ing, result, _cancel) in agg:
+        b = buckets.get(lk.subject_type)
+        if b is None:  # 防御：词表外的存量脏行不炸预览（plan_status_batch 同款 counts 兜法）
+            continue
+        b["total"] += 1
+        if result == "passed":
+            b["passed"] += 1
+        elif result == "failed":
+            b["failed"] += 1
+        elif result == "fake_error":
+            b["fake_error"] += 1
+        b["executed"] += int(ex)
+        b["executing"] += int(ing)
+    # 阻塞/跳过：功能用例的原始结论（rate 折算不改变列表可见事实，这一屏显示原始值）。
+    manual_ids = [lk.id for lk, _ in agg if lk.subject_type == "functional_case"]
+    if manual_ids:
+        execs = await _functional_exec_map(ctx.db, manual_ids)
+        for ex in execs.values():
+            if ex.result == "blocked":
+                blocked += 1
+            elif ex.result == "skip":
+                skipped += 1
+    types: list[schemas.PlanPreviewTypeStat] = []
+    for t, b in buckets.items():
+        # _rates 一个函数、每个类型只算一次：空类型 0.0 不是 1.0（分母 0 的除法没有「全过」捷径）。
+        pass_rate, execute_rate = _rates(b["total"], b["passed"], b["executed"])
+        types.append(schemas.PlanPreviewTypeStat(
+            subject_type=t,
+            total=b["total"], passed=b["passed"], failed=b["failed"],
+            fake_error=b["fake_error"], executed=b["executed"], executing=b["executing"],
+            not_executed=b["total"] - b["executed"],
+            pass_rate=pass_rate,
+            execute_rate=execute_rate,
+        ))
+    # 缺陷数 = 与缺陷清单页同一条 join 的 distinct 行数（子查询包一层 count，口径不分叉）。
+    bug_count = int((await ctx.db.execute(
+        select(func.count()).select_from(_plan_bug_stmt(p.project_id, p.id).subquery())
+    )).scalar_one())
+    env_ids = sorted({lk.env_id for lk, _ in agg if lk.env_id})
+    return schemas.PlanReportPreviewOut(
+        plan_id=p.id,
+        project_id=p.project_id,
+        report=_report_row(latest) if latest is not None else None,
+        types=types,
+        bug_count=bug_count,
+        blocked=blocked,
+        skipped=skipped,
+        env_ids=env_ids,
+        pool_state=_PREVIEW_POOL_STATE,
+        pool_note=_PREVIEW_POOL_NOTE,
     )
 
 

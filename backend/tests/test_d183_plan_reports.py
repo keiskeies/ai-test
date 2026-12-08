@@ -236,9 +236,9 @@ async def test_report_values_written_by_generation_path(client, session, make_us
     b = r.json()
     assert set(b) == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
                       "failed", "fake_error", "cancelled", "executed", "executing",
-                      "not_executed", "pass_rate", "execute_rate", "created_by",
+                      "not_executed", "pass_rate", "execute_rate", "summary", "created_by",
                       "created_at", "updated_at", "items"}, \
-        "报告详情键恰好这十九键：" + str(sorted(b))
+        "报告详情键恰好这二十键：" + str(sorted(b))
     assert set(b["items"][0]) == {"id", "report_id", "link_id", "subject_type", "subject_id",
                                   "subject_name", "env_id", "executed", "executing", "result",
                                   "created_at", "updated_at"}, \
@@ -645,8 +645,10 @@ async def test_report_list_page_number_semantics(client, session, make_user) -> 
     assert [x["id"] for x in b["items"]] == ["rp-a", "rp-b"], "第一页不是 id 升序前两条"
     # 十七键 = 原十六键 + fake_error（D325：报告头多一格结论计数，列表行与详情同一份投影）
     # 十八键 = 再加 cancelled（D363：取消计数，同样头/列表/详情同一份投影）
-    assert "items" not in b["items"][0] and len(b["items"][0]) == 18, \
-        "列表行必须恰好十八键（头 + 派生数）且**不带 items**：" + str(sorted(b["items"][0]))
+    # 十九键 = 再加 summary（Phase 1.2 / 0098：报告总结，列表/预览/详情三个读面同一列，
+    # 写入方 = plan_report_update——bd15746 把列写进 schema 钉时就点名了这一族读面）
+    assert "items" not in b["items"][0] and len(b["items"][0]) == 19, \
+        "列表行必须恰好十九键（头 + 派生数）且**不带 items**：" + str(sorted(b["items"][0]))
     walk: list[str] = []
     for cur in (1, 2, 3):
         bb = (await client.get(_BASE + f"/plans/{pl['id']}/reports",

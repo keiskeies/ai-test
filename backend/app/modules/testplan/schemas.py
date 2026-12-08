@@ -304,6 +304,38 @@ class PlanLinkDeleteIn(BaseModel):
     link_id: str
 
 
+# Phase 1.1（MS 计划详情五个类型页签）：MS 的页签词表 → 本仓 subject_type 词表的唯一映射。
+# 放在 schemas 顶层（与 PLAN_LINK_SUBJECT_TYPES 同一纪律）：写校验与单测读同一份，不分叉。
+# adb_case 在本仓可挂进计划（D292 词表里有它），但 **MS v2.10 的五个页签没有 ADB 这一页**——
+# 映射表里故意没有它，`plan_cases_by_type` 收到词表外的 type 走 422（不是静默空表）。
+# 五个键逐字 =  parity 计划与前端页签的 type 取值，两边不许各起一套拼写。
+PLAN_CASE_TYPE_TABS: dict[str, str] = {
+    "functional": "functional_case",
+    "api": "api_case",
+    "api_scenario": "scenario",
+    "ui": "ui_case",
+    "performance": "perf_case",
+}
+
+
+class PlanCasesByTypeIn(BaseModel):
+    """Phase 1.1：按 MS 类型页签读计划关联行（type 过滤 + 关键词 + 页码分页）。
+
+    与 PlanLinkListIn 的分工：那条按**本仓词表**（subject_type 六值）过滤，本条按
+    **MS 页签词表**（五值）过滤——两个词表各管各的入口，映射只在 services 里查
+    PLAN_CASE_TYPE_TABS 一处。keyword 打在 subject_name 快照列上（关联行的名字快照，
+    与 link_list 的排序列同源，不 join 用例本体——用例改名不许让分页脚跳数）。
+    """
+
+    project_id: str
+    plan_id: str
+    type: str
+    keyword: str | None = Field(default=None, max_length=100)
+    # 页码制（plan_list / plan_link_list 同款裁决：只做页码、不挂 cursor）。
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=50, ge=1, le=200)
+
+
 class PlanLinkAssignIn(BaseModel):
     """D206：批量指派执行人。`executor_id=None` = 取消指派（不是「不改」）。"""
 
@@ -747,6 +779,14 @@ class PlanReportGetIn(BaseModel):
     report_id: str
 
 
+class PlanReportPreviewIn(BaseModel):
+    """Phase 1.2：报告预览的入参 = 计划定位（与 PlanStatusIn 同形，不共用类：
+    两条端点的参数 schema 各归各，日后一边加筛选不许牵连另一边）。"""
+
+    project_id: str
+    plan_id: str
+
+
 class PlanReportItemListIn(BaseModel):
     """报告明细分页入参（步 5）。
 
@@ -779,6 +819,41 @@ class PlanReportRenameIn(BaseModel):
     project_id: str
     report_id: str
     name: str = Field(min_length=1, max_length=200)
+
+
+class PlanReportSummaryUpdateIn(BaseModel):
+    """Phase 1.2：写报告总结（MS 报告「报告总结」的同位）。只改 `summary` 一列。
+
+    与改名同族：总结是**可编辑元数据**（models.PlanReport docstring：0098 起 updated_at
+    的第三个写入方就是它），快照冻结族 = status + 七个计数 + 明细行，从第一天起就不含
+    summary——它有源可抄的是那九格，总结在生成时刻根本没有源。
+
+    三态口径 = PlanUpdateIn 的 `*_set` 哨兵先例（本仓未知键静默忽略是全局行为，
+    「不带 summary」与「带了但为 null」在 pydantic 层不可区分，必须显式开关注表）：
+    - `summary_set` 缺省 False ⇒ 本请求不动 summary（改了个别的字段顺手带上本模型时不误伤）；
+    - `summary_set=true` + `summary` 为字符串（含空串）⇒ 写入该值（空串 = 写过但清空）；
+    - `summary_set=true` + `summary=null` ⇒ 清空回 NULL（NULL = 还没人写过，两态在
+      models docstring 里就是分开定义的，界面上「从未填写」与「填写后清空」要能分辨）。
+    """
+
+    project_id: str
+    report_id: str
+    summary: str | None = Field(default=None, max_length=2000)
+    summary_set: bool = False
+
+
+class PlanReportSummaryOut(BaseModel):
+    """总结写入回包：只回总结本体与报告定位，不整行回报告头。
+
+    不返回 PlanReportListRowOut 是有意的：写入方只动了 summary 一格，回一整行
+    「别的格子也没变」的快照是多余承诺（列表行的重新获取归列表自己的刷新路径）。
+    summary 原样回显写入结果，前端据此区分 NULL（未填写）与 ""（已清空）。
+    """
+
+    report_id: str
+    plan_id: str
+    summary: str | None = None
+    updated_at: str | None = None
 
 
 class PlanReportItemOut(BaseModel):
@@ -836,6 +911,10 @@ class PlanReportOut(BaseModel):
     not_executed: int
     pass_rate: float
     execute_rate: float
+    # Phase 1.2：报告总结（可编辑元数据，与 name 同族；0098 加列，写入方 = plan_report_update）。
+    # None = 从未写过 ≠ ""（写过又清空）——两态在 models docstring 里就是分开定义的。
+    # 不属于上面冻结的那族计数副本（它们有源可抄、这一格没有源），故不进快照语义的判定族。
+    summary: str | None = None
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -864,6 +943,8 @@ class PlanReportListRowOut(BaseModel):
     not_executed: int
     pass_rate: float
     execute_rate: float
+    # Phase 1.2：与 PlanReportOut.summary 同一列（列表/预览/详情三个读面、一份真相）。
+    summary: str | None = None
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -882,6 +963,60 @@ class PlanReportExportOut(BaseModel):
     media_type: str
     content: str
     item_count: int
+
+
+class PlanPreviewTypeStat(BaseModel):
+    """分类型统计一行 = 一个 subject_type 的实时折叠（口径见 services 端 docstring）。"""
+
+    subject_type: str
+    total: int
+    passed: int
+    failed: int
+    fake_error: int
+    executed: int
+    executing: int
+    not_executed: int
+    # 与 _rates 同式：分母 = 本类型 total，空类型 0.0 不是 1.0（率不在前端重算）。
+    pass_rate: float
+    execute_rate: float
+
+
+class PlanReportPreviewOut(BaseModel):
+    """Phase 1.2：计划详情「报告预览」屏的回包（MS 报告页同屏信息量的本仓形状）。
+
+    三块数据的**时间语义**不同，回包用形状把它们分开，界面上不许互相冒充：
+    - `report`：最近一份**已生成报告**的头（含 summary）。None = 这个计划还没生成过
+      报告——是「还没有」，不是 0（分页脚式的假 0 正是验收句要杀的形状）。数字是冻结快照。
+    - 分类型统计 + 结果分类 + env_ids：**实时**现算（与 /status 同一个 _aggregate_links
+      折叠，plan_status/plan_report_create/本预览三处共用一份代码——两套判定 = 两份真相）。
+    - `pool_state`/`pool_note`：资源池/执行器的**诚实占位**。本仓执行面（api_test/ui/adb 的
+      worker、perf 的进程内协程）不落执行器/资源池数据到计划可读的位置（perf 侧的先例见
+      performance/report_services.py 的 `state="not_collected"` 注），MS 那一格在这里
+      只能报「未采集」，不许从 platform_ops 的资源池登记表里编一个名字出来——那些池
+      与本计划的执行没有任何绑定关系，抄过来就是撒谎。
+
+    率与 not_executed 全部出自 _rates/同一恒等式（`总数 = 通过 + 失败 + 误报 + 未执行`；
+    functional 的 blocked/skip 折进 failed 的口径与 _functional_result 一致，前端不重算）。
+    """
+
+    plan_id: str
+    project_id: str
+    report: PlanReportListRowOut | None = None
+    types: list[PlanPreviewTypeStat]
+    # 结果分类五格（验收句「测试结果 / 缺陷 / 失败 / 阻塞 / 跳过」的本仓口径）：
+    # failed 在上面 report（快照）与 types（实时）里；blocked/skip 只对 functional_case 存在，
+    # 直接从 plan_functional_exec 的原始 result 数出来（列表显示原始值、率折进 failed，
+    # 与 _functional_result/plan_functional_case_list 的口径同一份）。
+    # bug_count = 计划内用例关联的缺陷条数（去重，与 plan_bug_list 同一条 join：
+    # 回收站缺陷不计——两处各写一份 join 就是「预览说 3 个、清单页列 2 条」的产房）。
+    bug_count: int
+    blocked: int
+    skipped: int
+    # 运行环境：计划关联行里出现过的 env_id（去重、升序）。空列表 = 全部行都「沿用对象默认」
+    # （link env_id 为 NULL 的执行语义，见 ENV_INHERIT），不是「环境都有问题」。
+    env_ids: list[str]
+    pool_state: str
+    pool_note: str
 
 
 class PlanExecuteIn(BaseModel):
