@@ -508,8 +508,15 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
    批尾必须补完再跑 ①/⑦，否则本条判红。
 7. **写死表宽归零（D424 溢出那一族的类门）**：`web/src/scrollX.contract.test.ts`。
    它扫 `src/**.tsx`（排除测试）里所有 `scroll={{ x: … }}`，x 是字面量数字即判违规。
-   四处调用点全部现算：`api.tsx`（`apiScrollX`）、`reports.tsx:317`（下限 200）、
-   `settings/AuditTab.tsx`（下限 220，推导在源注释）、`runs.tsx:441`（下限 0）。
+   调用点全部现算：`api.tsx`（`apiScrollX`）、`reports.tsx`（下限 200）、
+   `settings/AuditTab.tsx`（下限 220，推导在源注释）、`runs.tsx`（下限 0）、
+   `performanceReports.tsx`（走 `columnsScrollX`，立门之后新长出来的一处）。
+   **调用点的个数与行号都不写在这里**（2026-12-08 勘：原文写「四处调用点」并带
+   `reports.tsx:317` / `runs.tsx:441` 两个行号，实测已多出 `performanceReports.tsx` 且行号全漂移——
+   那句话是立门当时的现状，第 5 条早就警告过「现状当目标值」会自己变假，而**勘误段自己写下的
+   新个数与行号同样会变假**，所以这里一个数都不留）。现量（阳性对照，同域不限值）：
+   `grep -rn "scroll={{ *x:" web/src --include=*.tsx | grep -v "\.test\."`；
+   其中「值为裸数字」那条腿判全部为空（阴性——必须有前面那条阳性才引得住）。
    **✅ 已收口（2026-12-08，原「批尾必须清空棘轮表」这条已兑现）**：D424① 把
    `runs.tsx` 的 `x: 980` 改成现算后实测写死数＝0 处，于是删掉 `DEAD_SCROLLX_ALLOWED`
    与下界腿，上界腿直接判 `toEqual([])`（判全部）。两腿棘轮的口径沿革留在测试文件头注，
