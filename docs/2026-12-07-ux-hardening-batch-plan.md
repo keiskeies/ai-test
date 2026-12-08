@@ -455,8 +455,11 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 ### D431 证书 ⑦ 红查出的一条：D418 的新夹取让 Pilot 浮窗压住回收站操作钮（批尾收口时被迫立项）
 
 **怎么查出来的**：批尾全量 ⑦ 首跑（`.tmp/g7_e2e_2026_12_08_d429.r1.exit`，`e2e_rc=1`，
-1 failed / 132 passed / 2 skipped）红在本批 D425 自己写的那条 `pilotDraft` ④「ADB 设备卡点让 Pilot 排查」，
-而它在基线 ⑦（`.tmp/g7_e2e_2026_12_07_d416.exit`，133 passed）里是 `ok`。定向隔离重跑必红 ⇒ **不是抖动**。
+1 failed / 132 passed / 2 skipped）红在 `pilotDraft` ④「ADB 设备卡点让 Pilot 排查」，而它在基线 ⑦
+（`.tmp/g7_e2e_2026_12_07_d416.exit`，133 passed）里是 `ok`。定向隔离重跑必红 ⇒ **不是抖动**。
+**2026-12-08 勘**：本卡首版写的是「红在本批 D425 自己写的那条腿」，那是叙事不是归属——④ 这条腿自仓库重开基线
+`7fc85c6`（2026-11-22）就在，D425 那枚 `3dba674` 的 `--name-only` 里一个 e2e 文件都没有，批期内唯一动过这份 spec 的
+是 D428 `3d8fb0d`（端口搬家）。取证见台账 §210.63 §二十三。
 
 **定位方法（留形，下批撞见同类不必再猜）**：`--trace=on` 跑那一腿，把 `trace.zip` 里的 `2-trace.trace`
 按 JSONL 解：pending action = 有 `before` 无 `after` 的那一条，它的 `log` 事件（按 `callId` 归组）逐行写着重试理由。
@@ -464,10 +467,16 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 「`bench-stream` from `pilot-window` subtree intercepts pointer events」；后端日志同时**一条
 `POST /adb-devices/<id>/restore` 都没收到** ⇒ 点击从未派发，不是断言写错、也不是服务端慢。
 
-**根因**：D418（`e8eb275`，2026-12-08 落盘）把横/纵夹取从「只夹锚点」改成「视口装得下就整窗入屏」，
-于是 `DEFAULT_GEO` 480×620 在 e2e 的 1440×900（`web/playwright.config.ts:24`）默认位算成
-`x∈[952,1432]`、`y∈[204,824]`——回收站那张卡的操作钮正落在这块地方。**基线 ⑦ 跑在 D418 之前**，
-所以这一腿从没在新夹取规则下跑过：绿证按时间边界划的覆盖面，盖不住它之后落盘的几何改动。
+**能钉死的事实**：`DEFAULT_GEO` 480×620 在 e2e 的 1440×900（`web/playwright.config.ts:24`）默认位实算成
+`x∈[952,1432]`、`y∈[204,824]`（`defaultGeo`，`web/src/agent/float/useDragWindow.ts:38-43`），回收站那张卡的操作钮
+正落在这块地方里；关掉窗才点得到。**基线 ⑦ 跑在这段区间落盘的改动之前**，所以这一腿没在那个末态几何下跑过。
+**2026-12-08 勘（本卡首版把机制写错了）**：首版写「D418 把夹取改成整窗入屏 ⇒ 默认位压住按钮」。现量对不上——
+默认位由 `defaultGeo` 产、不经夹取；D418 只把纵轴让位从裸 `88` 改成 `BALL_CLEARANCE`（46+22+8=76），窗脚 812→824，
+横轴 `clampX(952,480,1440)` 新旧同值、`.tpf-win` 的 z 仍是 1200 ⇒ D418 带来的唯一新覆盖是 `y∈(812,824]` 那 12px。
+同一区间 `web/src/pages/adbDevices.tsx` 被 `5df4baa`／`647d46d` 重写过标记（按钮位置随布局走）。
+**归因因此降到「基线 ⑦ 之后落盘的 `web/src` 改动」这一族，不指名哪一枚**——二分的证据（那份 trace）已被
+自己的重跑覆盖。判别句：**「我算出来的是「现在的矩形」，而句子里写的是「什么动了」——这两个命题要的是同一份证据吗？」**
+全量取证见台账 §210.63 §二十三。
 
 **裁定（留痕而不挂待裁，业主划掉即翻案）**：**产品侧不改，改测试**。非模态、可拖、可缩、可关的浮层
 压住底下内容时，真人的动作就是关掉或拖开；关闭键的原话「关闭 Pilot（会话继续运行）」说的正是这个用途
@@ -481,8 +490,13 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
 pattern 拒掉，异常又被 `backend/app/core/automation_sync.py:63` 的 `except Exception` 吞成 warning
 ⇒ 基线绿证里同样有这一发，与本批无关；要不要让 pattern 接受 `cancelled` 属下一批口径。
 
-**落位**：`web/e2e/pilotDraft.spec.mjs` +15 行（提交 `f4fdca8`）。`web/e2e/**` 不在 ① 的读集里
-（现量 `backend/tests` 无任何测试读 `web/e2e/`）⇒ 本改动不 taint 证书 ①，只需重跑 ⑦。
+**落位**：`web/e2e/pilotDraft.spec.mjs` +15 行（提交 `f4fdca8`）。**2026-12-08 勘（首版的谓词是假的）**：
+首版写「`web/e2e/**` 不在 ① 的读集里（现量 `backend/tests` 无任何测试读 `web/e2e/`）」——现量正相反，
+`backend/tests/test_no_hardcoded_credentials.py:50` 就把 `web/e2e/` 列在 `_CODE_DIRS` 里，且
+`_tracked_files()` 走 `git ls-files`（`:82`），所以门禁 ① **确实读这份 spec**。结论不变但理由要换：
+新增的 15 行拿同一把尺子扫（形状规则 `_SHAPE` + 已知串规则）零命中，凭证门当场重跑
+`pytest tests/test_no_hardcoded_credentials.py -q` rc=0（`.tmp/d456_cred_gate.log`）⇒
+**被读 ≠ 被改变判定**。判别句：**「我说的是「没人读它」还是「读了但结论不变」？这两个谓词的验证方式完全不同。」**
 
 **DoD**：定向 `pilotDraft -g "④"` 绿（`.tmp/d455_fix_pilot4.log` 的汇总行 `1 passed`——**这份日志没有
 `*_rc=` 字段**，按本批 §二十 立的口径它只算"正文证据"，不算证书；当时没带 rc 是因为修法要抢在 ⑦ 重跑前自证，
