@@ -5,6 +5,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+// G09：ReportChartTable / AnalysisTrendChart 都在模块顶层 echarts.use——jsdom 没 canvas，
+// 把 echarts 四个入口 mock 在模块边界（workbenchTrend.test 同法），钉 setOption 不钉像素。
+const h = vi.hoisted(() => {
+  const setOption = vi.fn(); const resize = vi.fn(); const dispose = vi.fn();
+  const chart = { setOption, resize, dispose };
+  return { setOption, resize, dispose, chart, init: vi.fn(() => chart), use: vi.fn() };
+});
+vi.mock("echarts/core", () => ({ use: h.use, init: h.init }));
+vi.mock("echarts/charts", () => ({
+  LineChart: { __stub: "LineChart" }, BarChart: { __stub: "BarChart" }, PieChart: { __stub: "PieChart" },
+}));
+vi.mock("echarts/components", () => ({
+  GridComponent: { __stub: "Grid" }, TooltipComponent: { __stub: "Tooltip" }, LegendComponent: { __stub: "Legend" },
+}));
+vi.mock("echarts/renderers", () => ({ CanvasRenderer: { __stub: "CanvasRenderer" } }));
+
 Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: (q: string) => ({
@@ -32,6 +48,64 @@ function emptyTrend() {
     points: [], total_created: 0, total_changed: 0, note: "「变更」按最后改动时间计，非改动次数" };
 }
 
+// ── G09 报表构建器夹具（形状 = api/analysis.ts 的类型；口径元数据走目录/数据下发）──
+// downloadBlob 走这两个 jsdom 没实现的 API（defects.test 同法补）。
+URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
+URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+
+const M_COUNT = { key: "case_total", label: "用例数", kind: "count",
+  numerator_label: "命中行", denominator_label: "", null_semantics: "计数没有空值", cancelled_note: "" };
+const M_RATE = { key: "exec_pass_rate", label: "执行通过率", kind: "rate",
+  numerator_label: "通过", denominator_label: "有结果执行", null_semantics: "分母 0 = 未采集",
+  cancelled_note: "cancelled 自成一桶，不进分母" };
+
+const CATALOG = { caliber_version: "f1", datasets: [
+  { key: "cases", label: "用例集", time_note: "按创建时间", content_perm: "case:read",
+    dimensions: [{ key: "time", label: "时间", null_label: "—", granularities: ["day", "month"] },
+      { key: "priority", label: "优先级", null_label: "未设" }],
+    filters: [{ key: "priority", label: "优先级", ops: ["eq", "in"] }],
+    measures: [M_COUNT, M_RATE] },
+  { key: "defects", label: "缺陷集", time_note: "按创建时间", content_perm: "defect:read",
+    dimensions: [{ key: "severity", label: "严重级", null_label: "未设" }],
+    filters: [{ key: "status", label: "状态", ops: ["eq"] }],
+    measures: [M_COUNT] },
+] };
+
+const DEFS1 = [{ id: "d1", project_id: "p1", name: "通过率周报", description: null, dataset: "cases",
+  dimensions: [{ field: "time", granularity: "day" }], measures: ["exec_pass_rate"], chart_type: "table",
+  filters: [{ field: "time", op: "days", value: 30 }],
+  owner_id: "u1", created_by: "u1",
+  created_at: "2026-12-01T00:00:00+08:00", updated_at: "2026-12-02T00:00:00+08:00", is_mine: true }];
+
+// rows 里率值 null：消费端必须画「—」不画 0%（本文件最硬的一条断言素材）。
+const DATA1 = { project_id: "p1", definition_id: "d1", dataset: "cases", x_field: "time", x_granularity: "day",
+  measures: [M_RATE], rows: [{ key: "2026-12-01", label: "2026-12-01", values: { exec_pass_rate: null } }],
+  scanned: 12, days: 30, caliber_version: "f1", note: "" };
+
+const EXPORT_OUT = { filename: "report.csv", content: "\uFEFFa,b\n", exported: 2,
+  notes: ["执行通过率：分母 0 = 未采集"] };
+
+const SNAP_A = { id: "s1", project_id: "p1", definition_id: "d1", name: "快照甲", created_by: "u1",
+  created_at: "2026-12-01T10:00:00+08:00", caliber_version: "f1", definition_alive: true };
+const SNAP_B = { id: "s2", project_id: "p1", definition_id: "d1", name: "快照乙", created_by: "u1",
+  created_at: "2026-12-02T10:00:00+08:00", caliber_version: "f0", definition_alive: false };
+
+function snapOut(id: string, name: string, caliber: string, alive: boolean) {
+  return { id, project_id: "p1", definition_id: "d1", name, caliber_version: caliber, definition_alive: alive,
+    created_by: "u1", created_at: "2026-12-01T10:00:00+08:00",
+    payload: { generated_at: "2026-12-01T10:00:00+08:00", caliber_version: caliber,
+      definition: { id: "d1", name: "通过率周报", dataset: "cases", chart_type: "table",
+        dimensions: [{ field: "time", granularity: "day" }], measures: ["exec_pass_rate"],
+        filters: [{ field: "time", op: "days", value: 30 }], days: 30 },
+      data: { x_field: "time", x_granularity: "day", measures: [M_RATE], rows: DATA1.rows, scanned: 12 } } };
+}
+const SNAP_A_OUT = snapOut("s1", "快照甲", "f1", true);
+const SNAP_B_OUT = snapOut("s2", "快照乙", "f0", false);
+
+const COMPARE_OUT = { left: SNAP_A_OUT, right: SNAP_B_OUT,
+  diff: { "2026-12-01": { exec_pass_rate: null }, "2026-12-02": { exec_pass_rate: 0.15 } },
+  notes: ["两份快照口径版本不同（f1 vs f0），差值仅示趋势"] };
+
 beforeEach(() => {
   calls.length = 0;
   localStorage.clear();
@@ -55,6 +129,28 @@ beforeEach(() => {
         created_by: "u1", created_at: "2026-11-30T00:00:00+08:00", updated_at: "2026-11-30T00:00:00+08:00",
       });
       if (url.includes("/delete")) return resp(200, { items: [] });
+      return resp(200, { items: [] });
+    }
+    // ── G09 默认桩：定义/目录/历史全走通，具体测试再覆写 ──
+    // 注意顺序：/report-definitions 前缀包含 preview/export/data/delete 子路径，先分支子路径。
+    if (url.includes("/analysis/report-catalog")) return resp(200, CATALOG);
+    if (url.includes("/analysis/report-definitions/preview")) return resp(200, DATA1);
+    if (url.includes("/analysis/report-definitions/export")) return resp(200, EXPORT_OUT);
+    if (/\/analysis\/report-definitions\/[^/]+\/data(\?|$)/.test(url)) return resp(200, DATA1);
+    if (/\/analysis\/report-definitions\/[^/]+\/delete(\?|$)/.test(url)) return resp(200, { items: [] });
+    if (method === "PATCH" && /\/analysis\/report-definitions\/[^/?]+(\?|$)/.test(url)) return resp(200, DEFS1[0]);
+    if (url.endsWith("/analysis/report-definitions") || url.includes("/analysis/report-definitions?")) {
+      if (method === "POST") return resp(201, DEFS1[0]);
+      if (method === "PATCH") return resp(200, DEFS1[0]);
+      return resp(200, { items: [] });
+    }
+    if (url.includes("/analysis/report-history/compare")) return resp(200, COMPARE_OUT);
+    if (/\/analysis\/report-history\/[^/]+\/delete(\?|$)/.test(url)) return resp(200, { items: [] });
+    if (/\/analysis\/report-history\/[^/?]+(\?|$)/.test(url)) {
+      return resp(200, url.includes("s2") ? SNAP_B_OUT : SNAP_A_OUT);
+    }
+    if (url.includes("/analysis/report-history")) {
+      if (method === "POST") return resp(201, SNAP_A_OUT);
       return resp(200, { items: [] });
     }
     return resp(200, {});
@@ -197,5 +293,180 @@ describe("分析域消费链", () => {
       expect(b.report_id).toBe("r1");
     });
     await waitFor(() => expect(screen.getByTestId("an-saved-empty")).toBeTruthy());
+  });
+});
+
+// ── G09 报表构建器 / 历史快照（消费链 DOM 腿）──────────────────────────────
+// 钉的是"形状对不对"：预览发拆开的 filters+days、落库发带时间伪条目的整包、
+// PATCH 打到 /report-definitions/<id>；率值 null 渲染「—」；失败条不装 0。
+async function pickOption(testId: string, label: string): Promise<void> {
+  const el = screen.getByTestId(testId);
+  // 多选选中后下拉不关：先点外面确保收起，再 mouseDown 必开（否则对同一 Select 连选会toggle到关）。
+  fireEvent.mouseDown(document.body);
+  fireEvent.mouseDown(el.querySelector(".ant-select-selector") as HTMLElement);
+  const opt = await screen.findByText(label, {
+    selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
+  });
+  fireEvent.click(opt);
+}
+
+async function openCreateDrawer(): Promise<void> {
+  renderPage();
+  await waitFor(() => expect(screen.getByTestId("an-defs-empty")).toBeTruthy());
+  fireEvent.click(screen.getByTestId("an-defs-empty-add"));
+  await screen.findByTestId("rb-form"); // lazy 抽屉 + 目录加载完成才出表单
+}
+
+function pickChartType(label: string): void {
+  const group = screen.getByTestId("rb-axis-chart-type-group");
+  const btn = Array.from(group.querySelectorAll("label.ant-radio-button-wrapper"))
+    .find((l) => l.textContent === label) as HTMLElement;
+  fireEvent.click(btn.querySelector("input") as HTMLElement);
+}
+
+describe("G09 报表构建器", () => {
+  it("新建：预览请求拆 filters/days；存档 POST 带时间伪条目且 body 无 days 字段", async () => {
+    await openCreateDrawer();
+    // 未选数据集/指标：预览禁用且就近说明原因
+    expect((screen.getByTestId("rb-preview") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("rb-need-hint").textContent).toContain("先选数据集");
+    // 还没预览 → 诚实空态（不是"没数据"），自带同一个预览把手
+    expect(screen.getByTestId("rb-no-preview")).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId("rb-name"), { target: { value: "通过率周报" } });
+    await pickOption("rb-dataset-select", "用例集");
+    await pickOption("rb-axis-measures-select", "执行通过率");
+    pickChartType("表格");
+
+    fireEvent.click(screen.getByTestId("rb-preview"));
+    await waitFor(() => expect(screen.getByTestId("rb-preview-view")).toBeTruthy());
+    const pv = calls.find((c) => c.method === "POST" && c.url.includes("/report-definitions/preview"));
+    expect(pv).toBeTruthy();
+    const pb = pv!.body as Record<string, unknown>;
+    // 后端 preview 不拆时间伪条目（filters 直接喂白名单）——前端必须发拆开的形状。
+    expect(pb.days).toBe(30);
+    expect((pb.filters as unknown[]).length).toBe(0);
+    expect(pb.measures).toEqual(["exec_pass_rate"]);
+    // null 率值 → 「—」（口径地板：没测过 ≠ 测出 0%）
+    expect(screen.getByTestId("rb-preview-view-cell-2026-12-01-exec_pass_rate").textContent).toBe("—");
+    // 分子/分母/空值口径上屏（不进 tooltip）
+    expect(screen.getByTestId("rb-caliber-exec_pass_rate").textContent).toContain("分母 0 = 未采集");
+
+    fireEvent.click(screen.getByTestId("rb-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/analysis/report-definitions"));
+      expect(c).toBeTruthy();
+      const b = c!.body as Record<string, unknown>;
+      expect(b.name).toBe("通过率周报");
+      expect(b.project_id).toBe("p1");
+      expect(b.chart_type).toBe("table");
+      // 落库整包：时间窗以 {"field":"time","op":"days"} 伪条目进 filters（无 days 列）
+      expect(b.filters).toEqual([{ field: "time", op: "days", value: 30 }]);
+      expect("days" in b).toBe(false);
+    });
+    await waitFor(() => expect(screen.queryByTestId("rb-form")).toBeNull());
+  });
+
+  it("导出：POST export 用整包 filters，notes 上屏", async () => {
+    await openCreateDrawer();
+    fireEvent.change(screen.getByTestId("rb-name"), { target: { value: "导出用" } });
+    await pickOption("rb-dataset-select", "用例集");
+    await pickOption("rb-axis-measures-select", "用例数");
+    fireEvent.click(screen.getByTestId("rb-export"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.includes("/report-definitions/export"));
+      expect(c).toBeTruthy();
+      const b = c!.body as Record<string, unknown>;
+      // 导出端点先 _split_days：发的是带伪条目的整包（和预览不同形，两条校验路径各自对齐）
+      expect(b.filters).toEqual([{ field: "time", op: "days", value: 30 }]);
+      expect(b.days).toBe(30);
+    });
+  });
+
+  it("编辑：列表行操作开抽屉回填，保存 PATCH /report-definitions/d1（body 不带 definition_id）", async () => {
+    // 只覆写定义列表 GET 一条路，其余全部委托 beforeEach 的默认桩（先留住再包一层）。
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: DEFS1 });
+      return def(input, init);
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("an-defs-table")).toBeTruthy());
+    // 时间窗列从伪条目还原（"近 30 天"），不是凭空数字
+    expect(screen.getByTestId("an-defs-table").textContent).toContain("近 30 天");
+    fireEvent.click(screen.getByTestId("an-defs-ops-d1-more"));
+    fireEvent.click(await screen.findByTestId("an-defs-edit-d1"));
+    await screen.findByTestId("rb-form");
+    expect((screen.getByTestId("rb-name") as HTMLInputElement).value).toBe("通过率周报");
+    expect(screen.getByTestId("rb-time-note").textContent).toBe("按创建时间");
+    fireEvent.change(screen.getByTestId("rb-name"), { target: { value: "通过率周报 v2" } });
+    fireEvent.click(screen.getByTestId("rb-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "PATCH" && x.url.endsWith("/analysis/report-definitions/d1"));
+      expect(c).toBeTruthy();
+      const b = c!.body as Record<string, unknown>;
+      expect(b.name).toBe("通过率周报 v2");
+      expect(b.project_id).toBe("p1");
+      // core/service.py 路径参数覆盖 body：body 不需要 definition_id
+      expect("definition_id" in b).toBe(false);
+    });
+  });
+
+  it("定义列表失败 → 诚实条「不是没有定义」，不装空", async () => {
+    const orig = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions?")) return resp(500, { code: "e", message: "炸了" });
+      return orig(input, init);
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("an-defs-failed")).toBeTruthy());
+    expect(screen.getByTestId("an-defs-failed").textContent).toContain("不是没有定义");
+    expect(screen.queryByTestId("an-defs-empty")).toBeNull();
+  });
+});
+
+describe("G09 历史快照", () => {
+  beforeEach(() => {
+    const orig = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-history?")) return resp(200, { items: [SNAP_A, SNAP_B] });
+      return orig(input, init);
+    });
+  });
+
+  it("列表标注旧口径与定义已删；对比差值 null 画「—」不做减法", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("an-history-table")).toBeTruthy());
+    // caliber f0 ≠ 目录 f1 → 旧口径；f1 一致 → 普通口径
+    expect(screen.getByTestId("an-history-stale-s2").textContent).toContain("旧口径");
+    expect(screen.getByTestId("an-history-cal-s1")).toBeTruthy();
+    expect(screen.getByTestId("an-history-gone-s2").textContent).toContain("定义已删");
+
+    await pickOption("an-history-pick", "快照甲 · 2026-12-01 10:00");
+    await pickOption("an-history-pick", "快照乙 · 2026-12-02 10:00");
+    fireEvent.click(screen.getByTestId("an-history-compare"));
+    await waitFor(() => expect(screen.getByTestId("an-history-diff")).toBeTruthy());
+    expect(screen.getByTestId("an-history-diff-note-0").textContent).toContain("口径版本不同");
+    // null 差值 = 任一侧未采集 → 「—」（画 0.x 就是编数）
+    expect(screen.getByTestId("an-history-diff-2026-12-01-exec_pass_rate").textContent).toBe("—");
+    expect(screen.getByTestId("an-history-diff-2026-12-02-exec_pass_rate").textContent).toBe("+0.15");
+  });
+
+  it("回放零取数：账本直接渲染，且不再打 /data 或取数端点", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("an-history-table")).toBeTruthy());
+    calls.length = 0;
+    fireEvent.click(screen.getByTestId("an-history-replay-s1"));
+    await waitFor(() => expect(screen.getByTestId("an-history-replay-s1-body")).toBeTruthy());
+    expect(screen.getByTestId("an-history-replay-s1-body").textContent).toContain("回放不再查库");
+    // 账本里的率值 null 原样「—」
+    expect(screen.getByTestId("an-history-replay-view-cell-2026-12-01-exec_pass_rate").textContent).toBe("—");
+    // 点回放只取账本本体（snapshotGet），**不再取数**：没有 /data、没有 trend/definitions 重查。
+    expect(calls.length).toBeGreaterThan(0); // 防假绿：确实发过且只发过账本请求
+    expect(calls.every((c) => c.url.includes("/report-history/s1"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("/data") || c.url.includes("report-definitions"))).toBe(false);
   });
 });

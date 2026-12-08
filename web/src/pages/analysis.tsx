@@ -10,24 +10,38 @@
 // 不 403（一块卡降级不拖垮整页）——取不到数就画说明条，不拿 0 冒充实测零值；
 // 通过率 null（无有效分母）画「—」不画 0%（「没数据」≠「全挂」）。
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
+import { Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
+import ModalShell from "../ui/ModalShell";
+import RowActions from "../ui/RowActions";
+import { SkeletonTable } from "../ui/Skeleton";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
+import { downloadBlob } from "../api/ImportWizard";
 import {
-  analysisApi, type CaseCountDim, type CaseTrendOut, type PlanTrendOut,
+  analysisApi, pickDays, type CaseCountDim, type CaseTrendOut, type PlanTrendOut,
   type AnalysisReportItem, type PlanTrendPoint,
+  type ReportChartType, type ReportDefinitionItem, type ReportDataOut,
 } from "../api/analysis";
 import { fmtTime } from "../shared/timefmt";
+import HistoryTab from "./analysis/HistoryTab";
 
 // ECharts 走 lazy（同 workbenchTrend 的理由）：静态引着 echarts 会让每个页面首屏
 // main chunk 背着它；按需注册（Line+Bar）真正省的是「进了分析页才付的那份」。
 const AnalysisTrendChart = lazy(() => import("./analysisTrendChart"));
+// G09：构建器抽屉与渲染分发都吃 echarts（抽屉里还嵌一层 lazy），同样不进首屏 main chunk。
+const ReportDrawer = lazy(() => import("./analysis/ReportDrawer"));
+const ReportChartTable = lazy(() => import("./analysis/ReportChartTable"));
 
 const DIM_LABELS: Record<CaseCountDim, string> = {
   module: "按模块", priority: "按优先级", case_status: "按用例状态",
+};
+
+// 图型中文名与 AxisConfig 的四档一一对应（schema chart_type pattern 只有这四个值）。
+const CHART_LABELS: Record<ReportChartType, string> = {
+  line: "折线", bar: "柱状", pie: "饼", table: "表格",
 };
 
 function AnalysisWorkbench() {
@@ -52,6 +66,43 @@ function AnalysisWorkbench() {
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState("");
   const [saving, setSaving] = useState(false);
+
+  // G09 报表定义（report_definition_services 那套，与上面"存档"是两回事：
+  // 定义存数据集查询包，可预览/导 CSV/存快照；存档只存本工作台视图配置）。
+  const [defTab, setDefTab] = useState<"mine" | "all">("mine");
+  const [defs, setDefs] = useState<ReportDefinitionItem[]>([]);
+  const [defsFailed, setDefsFailed] = useState(false);
+  const [defsLoading, setDefsLoading] = useState(true);
+  const [caliber, setCaliber] = useState(""); // 目录口径版本；没取到 = 空串，旧口径标注就不画（不装知道）
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerInitial, setDrawerInitial] = useState<ReportDefinitionItem | null>(null);
+  const [dataView, setDataView] = useState<{ def: ReportDefinitionItem; data: ReportDataOut } | null>(null);
+  const [dataLoadingId, setDataLoadingId] = useState<string | null>(null);
+
+  // 抽屉入口：initial=null 新建；给定义 = 编辑（后端再按 owner 把关，is_mine 只是少画按钮）。
+  const openCreate = () => { setDrawerInitial(null); setDrawerOpen(true); };
+  const openEdit = (d: ReportDefinitionItem) => { setDrawerInitial(d); setDrawerOpen(true); };
+
+  const loadDefs = useCallback(async () => {
+    setDefsFailed(false); setDefsLoading(true);
+    try {
+      const out = await analysisApi.reportDefinitions(pid, defTab);
+      setDefs(out.items ?? []);
+    } catch {
+      setDefs([]); setDefsFailed(true); // reportDefinitions 非 silent：client.ts 已 toast，这里再画一条「没取到 ≠ 没有」
+    } finally {
+      setDefsLoading(false);
+    }
+  }, [pid, defTab]);
+
+  // 目录静默取一次（口径版本喂历史快照的「旧口径」标注）；失败就空串，不重试不炸卡。
+  useEffect(() => {
+    let dead = false;
+    analysisApi.reportCatalog(pid).then((o) => { if (!dead) setCaliber(o.caliber_version ?? ""); }).catch(() => undefined);
+    return () => { dead = true; };
+  }, [pid]);
+
+  useEffect(() => { void loadDefs(); }, [loadDefs]);
 
   const load = useCallback(async () => {
     setTrendFailed(false); setPlanFailed(false); setCountFailed(false);
@@ -96,6 +147,52 @@ function AnalysisWorkbench() {
     await analysisApi.deleteReport(pid, id);
     setReports((rs) => rs.filter((r) => r.id !== id));
     message.success("存档已删除");
+  }
+
+  // ── G09 报表定义的行动作 ──
+  // 「查看数据」= /data 实时查（不是回放）；导出 = /export 拿 CSV 文本再 downloadBlob
+  // （同 defects 的 CSV 先例）；存快照 = /report-history POST（把此刻算好的值记账）。
+  async function viewData(d: ReportDefinitionItem) {
+    if (dataLoadingId != null) return;
+    setDataLoadingId(d.id);
+    try {
+      const data = await analysisApi.reportData(pid, d.id);
+      setDataView({ def: d, data });
+    } catch {
+      // client.ts 已 toast（缺内容位是 403 也走这条路）；弹窗不假装打开。
+    } finally {
+      setDataLoadingId(null);
+    }
+  }
+
+  async function exportDef(d: ReportDefinitionItem) {
+    try {
+      const out = await analysisApi.reportExport({ project_id: pid, definition_id: d.id });
+      downloadBlob(new Blob([out.content], { type: "text/csv;charset=utf-8" }), out.filename);
+      message.success("已导出 " + out.exported + " 行（未超上限则全量，见文件内 notes 段）");
+      if (out.notes.length > 0) message.warning(out.notes.join("；"));
+    } catch { /* client.ts 已 toast（缺内容位 403 也走这条路），这里不假装导出成功 */ }
+  }
+
+  async function snapshotDef(d: ReportDefinitionItem) {
+    try {
+      const snap = await analysisApi.snapshotCreate(pid, d.id);
+      message.success("快照「" + snap.name + "」已入账（口径 " + snap.caliber_version + "，回放不再查库）");
+    } catch { /* 403/404 由 client.ts toast，不假装入账 */ }
+  }
+
+  function confirmDelDef(d: ReportDefinitionItem) {
+    Modal.confirm({
+      centered: true,
+      title: "删报表「" + d.name + "」？",
+      content: "只删这份定义，不动它查的用例/缺陷数据；已生成的历史快照保留（列表会标「定义已删」）。",
+      okText: "确认删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        await analysisApi.reportDefinitionDelete(pid, d.id);
+        setDefs((xs) => xs.filter((x) => x.id !== d.id));
+        message.success("报表定义已删除（历史快照不受影响）");
+      },
+    });
   }
 
   return (
@@ -209,6 +306,82 @@ function AnalysisWorkbench() {
         </Col>
 
         <Col span={24}>
+          <Card size="small" title="报表定义" data-testid="an-defs"
+            extra={(
+              <Space>
+                <Segmented
+                  value={defTab} onChange={(v) => setDefTab(v as "mine" | "all")}
+                  options={[{ value: "mine", label: "我的" }, { value: "all", label: "全部" }]}
+                  data-testid="an-defs-tab" />
+                <Button type="primary" icon={<PlusOutlined />} disabled={!canSave}
+                  onClick={openCreate} data-testid="an-defs-add">新建报表</Button>
+              </Space>
+            )}>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              定义存的是「数据集 + 维度 + 指标 + 筛选」查询包，每次都实时查；要留底走行操作里的存为快照。
+            </Typography.Text>
+            {defsFailed ? (
+              <div className="tp-cardfoot-strip" data-testid="an-defs-failed">
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  报表定义未加载（本次请求失败）——下表为空不是没有定义
+                </Typography.Text>
+              </div>
+            ) : defsLoading ? (
+              <SkeletonTable testId="an-defs-skeleton" rows={3} />
+            ) : defs.length === 0 ? (
+              // D417：空态自带把手——有编辑位给「新建」，没有也给「刷新」（都是就地动作，不指路别处）。
+              <EmptyState testId="an-defs-empty" variant="first"
+                title={defTab === "mine" ? "你还没有报表定义" : "这个项目还没有报表定义"}
+                primary={canSave ? (
+                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}
+                    data-testid="an-defs-empty-add">新建报表</Button>
+                ) : (
+                  <Button icon={<ReloadOutlined />} onClick={() => void loadDefs()}
+                    data-testid="an-defs-empty-reload">刷新</Button>
+                )} />
+            ) : (
+              <Table<ReportDefinitionItem> size="small" rowKey="id" data-testid="an-defs-table"
+                pagination={false} dataSource={defs}
+                columns={[
+                  { title: "名称", key: "name", render: (_, r) => (
+                    <Space direction="vertical" size={0}>
+                      <Typography.Text strong>{r.name}</Typography.Text>
+                      {r.description ? (
+                        <Typography.Text type="secondary" className="tp-text-sm">{r.description}</Typography.Text>
+                      ) : null}
+                    </Space>) },
+                  { title: "数据集", dataIndex: "dataset", key: "ds", width: 110 },
+                  { title: "图型", key: "ct", width: 80, render: (_, r) => CHART_LABELS[r.chart_type] },
+                  { title: "时间窗", key: "days", width: 90, render: (_, r) => "近 " + pickDays(r.filters ?? []) + " 天" },
+                  { title: "更新时间", key: "ua", width: 160,
+                    render: (_, r) => fmtTime(r.updated_at, { seconds: false }) ?? "—" },
+                  { key: "ops", title: "操作", width: 120, render: (_, r) => (
+                    <RowActions testId={"an-defs-ops-" + r.id}
+                      primary={{ label: "查看数据", testId: "an-defs-view-" + r.id,
+                        disabled: dataLoadingId != null, onClick: () => void viewData(r) }}
+                      items={[
+                        ...(r.is_mine && canSave ? [{ key: "edit", label: "编辑", testId: "an-defs-edit-" + r.id,
+                          onClick: () => openEdit(r) }] : []),
+                        ...(canSave ? [{ key: "snap", label: "存为快照", testId: "an-defs-snap-" + r.id,
+                          onClick: () => void snapshotDef(r) }] : []),
+                        { key: "exp", label: "导出 CSV", testId: "an-defs-exp-" + r.id,
+                          onClick: () => void exportDef(r) },
+                        ...(r.is_mine && canSave ? [{ key: "del", label: "删除", danger: true,
+                          separatorBefore: true, testId: "an-defs-del-" + r.id,
+                          onClick: () => confirmDelDef(r) }] : []),
+                      ]} />) },
+                ]} />
+            )}
+          </Card>
+        </Col>
+
+        <Col span={24}>
+          <Card size="small" title="历史快照" data-testid="an-history">
+            <HistoryTab projectId={pid} currentCaliber={caliber} testId="an-history" />
+          </Card>
+        </Col>
+
+        <Col span={24}>
           <Card size="small" title="报表存档" data-testid="an-saved"
             extra={(
               <Button type="primary" icon={<PlusOutlined />} disabled={!canSave}
@@ -252,6 +425,31 @@ function AnalysisWorkbench() {
         <Input placeholder="存档名（必填）" value={saveName} onChange={(e) => setSaveName(e.target.value)}
           data-testid="an-saved-name" maxLength={200} />
       </Modal>
+
+      {/* G09 构建器抽屉：保存后只重拉定义列表（口径目录按项目稳定，不重复请）。 */}
+      {drawerOpen ? (
+        <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
+          <ReportDrawer projectId={pid} canUpdate={canSave} open={drawerOpen}
+            initial={drawerInitial}
+            onClose={() => setDrawerOpen(false)}
+            onSaved={() => { void loadDefs(); }} />
+        </Suspense>
+      ) : null}
+
+      {/* 查看数据 = /data 实时查的渲染（弹窗只是外壳，数据在打开那一刻已取到）。 */}
+      <ModalShell size="lg" open={dataView != null}
+        title={dataView ? "报表数据 · " + dataView.def.name : ""}
+        desc="实时查询结果；要留底请在行操作里存为快照。"
+        onCancel={() => setDataView(null)}
+        footer={<Button onClick={() => setDataView(null)}>关闭</Button>}>
+        {dataView ? (
+          <Suspense fallback={<Spin style={{ display: "block", margin: "40px auto" }} />}>
+            <ReportChartTable data={dataView.data} chartType={dataView.def.chart_type}
+              testId="an-defs-dataview"
+              emptyPrimary={<Button onClick={() => setDataView(null)}>关闭</Button>} />
+          </Suspense>
+        ) : null}
+      </ModalShell>
     </div>
   );
 }
