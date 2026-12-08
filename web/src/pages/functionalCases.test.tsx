@@ -55,6 +55,10 @@ const ROWS = [
 
 const calls: { url: string; method: string; body: unknown; form?: FormData }[] = [];
 
+/** 列表这一路的盘面：有数据 / 数据集真为空 / 请求挂了。逐条空态腿自己拧，default 在
+ *  `mockBackend()` 里复位（那是唯一装配点，漏复位就会污染下一条腿，同 appFlag 的注释）。 */
+let listMode: "rows" | "empty" | "fail" = "rows";
+
 // D219：功能用例页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 functional_case，否则工具栏按「本页不支持」画——
 // 那会把「桩没 mock 到」演成「功能不存在」。
@@ -91,6 +95,7 @@ function resp(status: number, json: unknown): Response {
 
 function mockBackend(): void {
   calls.length = 0;
+  listMode = "rows";
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -160,8 +165,14 @@ function mockBackend(): void {
             exec_result: null, exec_at: null }), total: ids.length });
     }
     if (/\/functional-cases\?/.test(url) && method === "GET") {
+      // D417 空态腿要分得开「数据集真为空」与「请求挂了」：前者 items=[] + total=0，
+      // 后者 500。both 都会画空态，但话术与主行动必须不同（error 变体 vs first/filtered）。
+      if (listMode === "fail") {
+        return resp(500, { code: "db_error", message: "用例库挂了", details: null });
+      }
       const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
       const recycled = q.get("recycled") === "true";
+      if (listMode === "empty") return resp(200, { items: [], next_cursor: null, total: 0 });
       const items = recycled ? ROWS.map((r) => ({ ...r, recycled: true })) : ROWS;
       return resp(200, { items, next_cursor: null, total: items.length });
     }
@@ -1282,5 +1293,125 @@ describe("D296 全局版本上下文", () => {
     act(() => useGlobalVersion.getState().setVersion(null));
     await waitFor(() => expect(calls.some((c) => c.url.includes("/functional-cases?"))).toBe(true));
     expect(calls.some((c) => c.url.includes("version_id="))).toBe(false);
+  });
+});
+
+// D417 页面级空态三态（计划第 5 条 + 追加裁定 A/B/C/D/E）。
+// 为什么共享组件那套（api/CaseList.test.tsx）不够：它验的是 EmptyState 拿到什么 prop，
+// 而本卡的病灶在**页面怎么决定那个 prop**——`isFiltered` 读哪几把尺子、只看已提交值、
+// 回收站不参与、「清除筛选」真清干净。这几条只能从 functionalCases.tsx 的 DOM 腿量。
+// 静态门 emptyStateActions.contract.test.ts 结构上抓不到它：那只扫指路短语与缺 primary，
+// 「无筛选也说被筛了」两句都不违反。
+//
+// 全部断言走 emptyBox()（表格自己那格占位）而**不查 body**：「回收站是空的」这句
+// ModuleTree.tsx:410 的侧栏也在画，body 级断言会拿侧栏那一处替表格作证——实测 M2
+// 变异（把回收站当筛选轴）在 body 级口径下 60 条全绿。同族先例见 api.test.tsx:2067
+// 「闸门用『回收站视图』而不是『回收站是空的』」。
+describe("D417 空态说清「真没有 / 被筛空 / 没取到」", () => {
+  const listUrls = (): string[] => calls.filter((c) =>
+    c.method === "GET" && /\/functional-cases\?/.test(c.url)).map((c) => c.url);
+  const lastListQ = (): URLSearchParams => qsOf(listUrls()[listUrls().length - 1]);
+
+  /** 表格自己的空态格子。侧栏模块树、抽屉里的空态都在它外面，所以量它 = 只量本页表格。 */
+  const emptyBox = (): HTMLElement => {
+    const cell = document.querySelector(".ant-table-placeholder");
+    if (!cell) throw new Error("表格空态格子还没画出来（分母为空，断言会恒绿）");
+    return cell as HTMLElement;
+  };
+
+  /** rc-input 的 Enter 有 keyLockRef：keyDown 后必须 keyUp 才放行下一次（同 D283 标签腿）。 */
+  async function submitKeyword(value: string): Promise<void> {
+    const input = await screen.findByTestId("fc-filter-keyword");
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    fireEvent.keyUp(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(listUrls().length).toBeGreaterThan(1));
+  }
+
+  it("没筛过 ⇒「还没有用例」+ 新建把手，且不提筛选", async () => {
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    expect(within(emptyBox()).getByTestId("fc-new-empty")).toBeTruthy();
+    expect(within(emptyBox()).queryByTestId("fc-empty-clear")).toBeNull();
+    expect(emptyBox().textContent).not.toContain("当前筛选下");
+  });
+
+  it("裁定 A：输入框里的草稿不算筛选轴——没敲回车仍是「还没有用例」", async () => {
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    const input = screen.getByTestId("fc-filter-keyword");
+    fireEvent.change(input, { target: { value: "登录" } });
+    expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy();
+    expect(within(emptyBox()).queryByTestId("fc-empty-clear")).toBeNull();
+  });
+
+  it("提交筛选 ⇒ 换成「当前筛选下没有用例」+ 清除筛选，新建把手让位", async () => {
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    await submitKeyword("  登录  ");
+    expect(lastListQ().get("keyword")).toBe("登录");
+    await waitFor(() => expect(
+      within(emptyBox()).getByText("当前筛选下没有用例，换个条件或清掉筛选看看")).toBeTruthy());
+    expect(within(emptyBox()).getByTestId("fc-empty-clear")).toBeTruthy();
+    expect(within(emptyBox()).queryByTestId("fc-new-empty")).toBeNull();
+  });
+
+  it("裁定 D：「清除筛选」把拉过的轴全摘掉，口径句跟着改口", async () => {
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    await submitKeyword("登录");
+    await waitFor(() => expect(within(emptyBox()).getByTestId("fc-empty-clear")).toBeTruthy());
+    // 第二把尺子：视图轴「我关注的」也是 isFiltered 读过的那一条（functionalCases.tsx:609）。
+    // 它在可折叠的 filters 槽里，展开态不保证跨渲染保留——每次都重新点开再取（同 D283 腿）。
+    fireEvent.click(await screen.findByTestId("lt-search"));
+    fireEvent.click(screen.getByTestId("fc-followed-only"));
+    await waitFor(() => expect(listUrls().length).toBeGreaterThan(2));
+    expect(lastListQ().get("followed_by_me")).toBe("true");
+    const at = listUrls().length;
+    fireEvent.click(within(emptyBox()).getByTestId("fc-empty-clear"));
+    await waitFor(() => expect(listUrls().length).toBe(at + 1));
+    // 按钮说「清除筛选」就得真清干净：留下的那一次请求两条轴都不许带。
+    expect(lastListQ().has("keyword")).toBe(false);
+    expect(lastListQ().has("followed_by_me")).toBe(false);
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    expect(within(emptyBox()).queryByTestId("fc-empty-clear")).toBeNull();
+  });
+
+  it("裁定 B：回收站是另一个数据集，不参与「被筛空」话术", async () => {
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    clickRecycled();
+    await waitFor(() => expect(within(emptyBox()).getByText("回收站是空的")).toBeTruthy());
+    // 回收站为空是真没有：挂「清除筛选」是假门，挂「新建用例」则新建不进回收站。
+    expect(within(emptyBox()).queryByTestId("fc-empty-clear")).toBeNull();
+    expect(within(emptyBox()).queryByTestId("fc-new-empty")).toBeNull();
+  });
+
+  it("取数失败走 error 变体：两态话术都不许出现", async () => {
+    listMode = "fail";
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("fc-load-error")).toBeTruthy());
+    expect(screen.getByTestId("fc-load-error").textContent).toContain("用例库挂了");
+    expect(within(emptyBox()).getByText("用例列表没取到")).toBeTruthy();
+    expect(within(emptyBox()).queryByText("还没有用例")).toBeNull();
+    expect(within(emptyBox()).queryByText(/当前筛选下没有用例/)).toBeNull();
+    expect(within(emptyBox()).queryByTestId("fc-empty-clear")).toBeNull();
+  });
+
+  it("裁定 E：无新建权限 ⇒ 空态不画点不动的按钮", async () => {
+    useAuth.setState({ project: READONLY });
+    listMode = "empty";
+    renderPage();
+    await waitFor(() => expect(within(emptyBox()).getByText("还没有用例")).toBeTruthy());
+    expect(within(emptyBox()).queryByTestId("fc-new-empty")).toBeNull();
+    // 清筛选是读动作（裁定 C）：只读角色照样要给他摘条件的把手。
+    await submitKeyword("登录");
+    await waitFor(() => expect(within(emptyBox()).getByTestId("fc-empty-clear")).toBeTruthy());
+    expect(within(emptyBox()).queryByTestId("fc-new-empty")).toBeNull();
   });
 });
