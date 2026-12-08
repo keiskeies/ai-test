@@ -11,8 +11,10 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert, Button, Dropdown, Input, Select, Space, Tooltip, Typography, message,
+  type SelectProps,
 } from "antd";
 import { DeleteOutlined, DownOutlined, PlusOutlined, RightOutlined } from "../ui/icons";
+import CommandInsertMenu, { type CommandCategory } from "../ui/CommandInsertMenu";
 import {
   duplicateRowAt, insertAfterRow, moveRow, nextRowId, removeRowAt, updateRowAt,
   type StepRowLike,
@@ -27,6 +29,12 @@ export interface StepDescriptor<T extends StepLike> {
   labels: Record<string, string>;
   /** 可添加类型清单（被拦类型不进——插进去就是一条存不了的命令，§13 纪律 1）。 */
   insertable: readonly string[];
+  /** G05：7 分类表（唯一真值 = ui/commands.COMMAND_CATEGORIES）。给了它，行菜单的
+   *  「在这一行后插入…」从平铺子菜单换成分类面板，工具条下拉按分类分组；
+   *  不给（ADB 现状）两处都保持平铺——两家差异仍走 descriptor 注入。 */
+  categories?: readonly CommandCategory[];
+  /** G05：type → 一句话说明（面板行副标题 + 下拉 searchText）。配合 categories 用。 */
+  descriptions?: Record<string, string>;
   /** 末尾「添加命令」按钮用的类型（UI=open 的浏览链首步；ADB=connect 的设备链首步）。 */
   defaultAppendType: string;
   /** 草稿（id 留空，由本件按 max+1 分配，R102）。 */
@@ -58,6 +66,11 @@ export default function StepListEditor<T extends StepLike>({
   const [expanded, setExpanded] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [clipboard, setClipboard] = useState<T[]>([]);
+  // G05 分类面板的开关状态：记「插在第几行之后 + 锚在哪枚行菜单钮上」。
+  // 面板只在 descriptor.categories 给了的情况下存在（UI 侧）；ADB 侧永远 null。
+  const [insertPanel, setInsertPanel] = useState<{ after: number; anchor: HTMLElement | null } | null>(null);
+  /** 行菜单钮的 DOM 引用：面板经 AnchorMenu 钉在这枚钮下方（rect 定位，D291 口径）。 */
+  const moreRefs = useRef<Record<number, HTMLElement | null>>({});
 
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -68,6 +81,35 @@ export default function StepListEditor<T extends StepLike>({
   }, [steps, q, descriptor]);
 
   const localIssues = useMemo(() => descriptor.validate(steps), [steps, descriptor]);
+
+  // G05 工具条下拉消费同一张分类表：给了 categories 就按分类分组（antd 组头渲染成
+  // .ant-select-item-group，与 .ant-select-item-option 不同 class——e2e 的 pickOption
+  // 只点 option，不会把组头当选项）。searchText 额外带上说明文字，按说明搜也命中。
+  // 没给 categories（ADB）→ 逐字保持原平铺形状，⑥ 的隔离契约不受影响。
+  // 未被任何分类覆盖的 insertable 类型垫在末尾「未分类」组：表漂了也插得进去，不静默丢。
+  const toolbarOptions = useMemo<SelectProps["options"]>(() => {
+    const leaf = (t: string) => ({
+      value: t, label: descriptor.labels[t],
+      searchText: descriptor.labels[t] + " " + t
+        + (descriptor.descriptions?.[t] ? " " + descriptor.descriptions[t] : ""),
+    });
+    if (!descriptor.categories) {
+      return descriptor.insertable.map((t) => ({
+        value: t, label: descriptor.labels[t], searchText: descriptor.labels[t] + " " + t,
+      }));
+    }
+    const cover = new Set<string>();
+    const groups = descriptor.categories
+      .map((c) => {
+        const opts = c.types.filter((t) => descriptor.insertable.includes(t));
+        opts.forEach((t) => cover.add(t));
+        return { label: c.label, options: opts.map(leaf) };
+      })
+      .filter((g) => g.options.length > 0);
+    const rest = descriptor.insertable.filter((t) => !cover.has(t));
+    if (rest.length > 0) groups.push({ label: "未分类", options: rest.map(leaf) });
+    return groups;
+  }, [descriptor]);
 
   const insertRow = (after: number, type: string) => {
     const row = { ...descriptor.makeRow(type), id: nextRowId(descriptor.idPrefix, steps) };
@@ -87,10 +129,20 @@ export default function StepListEditor<T extends StepLike>({
   }
 
   function rowMenu(i: number) {
-    return { items: [
+    // G05：descriptor 给了 categories（UI 侧）→「在这一行后插入…」不再是平铺子菜单，
+    // 点开分类面板（折叠/搜索/说明都在面板里）。插入位置语义一字不动：面板选中后
+    // 仍走 insertRow(i, type)。ADB 没给 categories，保持原平铺子菜单（⑥ 的隔离契约）。
+    const insertItem = descriptor.categories ? (
+      { key: "insert", label: "在这一行后插入…", onClick: () => {
+        setInsertPanel({ after: i, anchor: moreRefs.current[i] ?? null });
+      } }
+    ) : (
       { key: "insert", label: "在这一行后插入…", children: descriptor.insertable.map((t) => ({
         key: "ins-" + t, label: descriptor.labels[t], onClick: () => insertRow(i, t),
-      })) },
+      })) }
+    );
+    return { items: [
+      insertItem,
       { key: "dup", label: "复制（duplicate）", onClick: () => {
         const [next, copy] = duplicateRowAt(steps, i, descriptor.idPrefix, descriptor.cloneRow);
         onChange(next);
@@ -121,8 +173,7 @@ export default function StepListEditor<T extends StepLike>({
         {canUpdate && (
           <Select data-testid="cmd-add" style={{ width: 220 }} showSearch optionFilterProp="searchText"
             placeholder="+ 添加命令" value={null}
-            options={descriptor.insertable.map((t) => ({ value: t, label: descriptor.labels[t],
-              searchText: descriptor.labels[t] + " " + t }))}
+            options={toolbarOptions}
             onChange={(t: string) => insertRow(steps.length - 1, t)}
             suffixIcon={<PlusOutlined />}
           />
@@ -232,6 +283,7 @@ export default function StepListEditor<T extends StepLike>({
                 {canUpdate && (
                   <Dropdown menu={rowMenu(i)} trigger={["click"]}>
                     <Button size="small" type="text" data-testid={"cmd-more-" + i}
+                      ref={(el) => { moreRefs.current[i] = el as HTMLElement | null; }}
                       onClick={(e) => e.stopPropagation()}>···</Button>
                   </Dropdown>
                 )}
@@ -256,6 +308,23 @@ export default function StepListEditor<T extends StepLike>({
           </Button>
         )}
       </div>
+
+      {/* G05 分类插入面板（锚在打开它的那枚 cmd-more-N 钮下方）。挂在列表容器**外面**：
+          面板里的点击沿 React 树冒泡只到本组件顶层，不会再触发行 onClick 把展开态翻掉。
+          onPick 走的仍是同一个 insertRow(after, type)——「插在第 N 行后」语义零改动。 */}
+      {descriptor.categories && (
+        <CommandInsertMenu
+          open={insertPanel !== null}
+          anchor={insertPanel?.anchor ?? null}
+          onClose={() => setInsertPanel(null)}
+          onPick={(t) => { if (insertPanel) insertRow(insertPanel.after, t); }}
+          categories={descriptor.categories}
+          labels={descriptor.labels}
+          descriptions={descriptor.descriptions}
+          insertable={descriptor.insertable}
+          testId="cmd-insert-panel"
+        />
+      )}
     </>
   );
 }

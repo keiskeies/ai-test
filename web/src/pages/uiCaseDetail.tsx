@@ -26,7 +26,8 @@ import CommandParams from "../ui/CommandParams";
 import UiDebugPanel from "../ui/UiDebugPanel";
 import StepListEditor, { type StepDescriptor, type StepIssue } from "../shared/StepListEditor";
 import {
-  LABELS, INSERTABLE_UI, newCommand, summary, validateCommands, type UiCommand,
+  COMMAND_CATEGORIES, COMMAND_HINTS, LABELS, INSERTABLE_UI, newCommand, summary,
+  validateCommands, type UiCommand,
 } from "../ui/commands";
 import type { UiDebugResult } from "../ui/debugRows";
 import { STATUSES } from "../shared/runVocab";
@@ -168,6 +169,10 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const descriptor = useMemo<StepDescriptor<UiCommand>>(() => ({
     labels: LABELS,
     insertable: INSERTABLE_UI,
+    // G05：7 分类表 + 一句话说明喂给共用件——行菜单插入面板与工具条下拉都从这里取
+    // 分组（面板不许自带第二张映射，uiCommandsParity 门钉前后端表一致）。
+    categories: COMMAND_CATEGORIES,
+    descriptions: COMMAND_HINTS,
     defaultAppendType: "open",
     makeRow: newCommand,
     idPrefix: "u",

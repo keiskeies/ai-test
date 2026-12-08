@@ -77,6 +77,24 @@ export const COMMAND_CATEGORIES: { key: string; label: string; types: readonly s
   { key: "list_import", label: "UI 列表导入", types: [] },
 ];
 
+/** G05 插入面板的「命令名 + 一句话说明」：面板行与工具条下拉的 searchText 用。
+ *  只补说明，命令名与参数 schema 一字不动（冻结口径）；键必须恰好覆盖 COMMAND_TYPES，
+ *  漏一个由 commands.test.ts 的 command_hints_cover_every_type 红给你看。 */
+export const COMMAND_HINTS: Record<string, string> = {
+  open: "打开 URL，进入目标页面", click: "单击元素", dblclick: "双击元素",
+  input: "往输入框填入文本", clear: "清空输入框内容",
+  select: "选择下拉框选项", hover: "悬停到元素上", key: "发送键盘按键",
+  scroll: "滚动页面或元素",
+  wait_element: "等元素出现再继续", wait_text: "等文本出现再继续", sleep: "固定等待若干毫秒",
+  assert_text: "断言元素上有指定文本", assert_element: "断言元素存在", assert_title: "断言页面标题",
+  get_text: "读元素文本存进变量", get_attr: "读元素属性存进变量", screenshot: "给当前页面截图",
+  js: "在页面里执行一段 JS",
+  upload: "给文件输入元素上传文件", download: "触发元素下载并等文件落地", switch_frame: "切入 iframe，top 回主文档",
+  switch_window: "切换到最新窗口", dialog_accept: "接受原生弹窗（alert/confirm）",
+  drag: "把源元素拖到目标元素上", rightclick: "右键单击元素", dialog_dismiss: "取消/关闭原生弹窗",
+  if: "条件成立才执行其后 N 条", loop: "把其后 N 条重复执行指定轮数",
+};
+
 const MAX_ID_LENGTH = 40; // 同后端：id 写进 run_step_result.step_key（R102）
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const SAVE_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;

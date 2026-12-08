@@ -14,7 +14,9 @@
 //    展开（:75 setExpanded）、参数面板 testIdPrefix=cmdp-N；可选项集合 = insertable（被拦的
 //    5 种不进，§13 纪律 1，走 searchText 过滤取证——选项是虚拟列表，DOM 里没有全量）；
 //    空列表时 cmd-add-end 不出现（:249 filtered>0）且 cmd-add 仍能在头部落第一条；
-// ② 行菜单「在这一行后插入…」子菜单 = insertRow(i)：插在**本行后**（工具条给不了的位置）；
+// ② 行菜单「在这一行后插入…」：G05 起给了 categories 的家（UI）打开分类面板
+//    （CommandInsertMenu 单测钉面板本体；这里钉接线——行菜单入口、集合 = insertable∩表、
+//    选中仍走 insertRow(i) 且面板收起）；没给 categories 的家（ADB）保持平铺子菜单。
 // ③ 「复制（duplicate）」= duplicateRowAt(steps,i,prefix,cloneRow)：副本换新 id 插本行后、
 //    descriptor.cloneRow 钩子真的在链上、toast「已复制为 <新id>」、源数组不原地改；
 // ④ 拖拽 = moveRow：落在后面行 = 前移（:199 的 i-1 校正）、落在前面行 = 后移、落回自己 = 零回调；
@@ -35,7 +37,10 @@
 //    渲染（§11.5.1 藏把手而非置灰），行不可拖不可展开，但 cmd-search 与行内容照常读得到。
 // 两处「钉现状不修」的骨架缺陷（详见 describe 内注释，报 FINDINGS F1/F2）：
 // F1 行菜单项的 click 沿 React portal 回冒到行 onClick，行内动作（插入/删除）后的
-//    setExpanded 会被行 toggle 覆盖——行菜单插入后展开的是**锚行**（cmdp-i）而非新行；
+//    setExpanded 会被行 toggle 覆盖——行内菜单动作后展开的是**锚行**（cmdp-i）而非新行。
+//    G05 范围修正：面板挂在列表容器外，面板里选命令不再触发这个回冒（② 第一例
+//    改钉 cmdp-2）；F1 残留在其余行内菜单项（复制/粘贴等）上，⑤ 删除路径不受影响
+//    （删完 setExpanded(null) 反正收起）。
 // F2 saveIssues=[]（truthy 空数组）时 :164 `!saveIssues` 把本地预检块也压掉，两块都不出。
 //    两家页面今天只喂 null|非空数组够不到，但这是改 422 复位方式时的静默哑火位。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,8 +49,8 @@ import { cleanup, fireEvent, render, screen, waitFor, type RenderResult } from "
 import { ConfigProvider, message } from "antd";
 import StepListEditor, { type StepDescriptor, type StepIssue, type StepLike } from "./StepListEditor";
 import {
-  INSERTABLE_UI, LABELS as UI_LABELS, newCommand, summary as uiSummary,
-  validateCommands, type UiCommand,
+  COMMAND_CATEGORIES, COMMAND_HINTS, INSERTABLE_UI, LABELS as UI_LABELS, newCommand,
+  summary as uiSummary, validateCommands, type UiCommand,
 } from "../ui/commands";
 import {
   INSERTABLE_ADB, LABELS as ADB_LABELS, newStep, summary as adbSummary,
@@ -79,6 +84,8 @@ function uiDescriptor(over: Partial<StepDescriptor<UiCommand>> = {}): StepDescri
   return {
     labels: UI_LABELS,
     insertable: INSERTABLE_UI,
+    categories: COMMAND_CATEGORIES,
+    descriptions: COMMAND_HINTS,
     defaultAppendType: "open",
     makeRow: newCommand,
     idPrefix: "u",
@@ -211,8 +218,10 @@ async function openRowMenu(i: number): Promise<void> {
   }, { timeout: 3000 });
 }
 
-/** hover 打开「在这一行后插入…」子菜单再点目标类型。rc-menu 的 onMouseEnter 需要原生
- *  mouseover 衍生（fireEvent.mouseEnter 只发 mouseenter，React 不认），所以三件套齐上；
+/** hover 打开「在这一行后插入…」子菜单再点目标类型（**平铺路径**：只有不给
+ *  categories 的 descriptor 走到这里——ADB 现状；UI 侧 G05 起换成分类面板，见
+ *  openInsertPanelPick）。rc-menu 的 onMouseEnter 需要原生 mouseover 衍生
+ *  （fireEvent.mouseEnter 只发 mouseenter，React 不认），所以三件套齐上；
  *  子菜单 mouseEnterDelay ~0.1s，超时给足。 */
 async function hoverInsertSubmenuClick(typeLabel: string): Promise<void> {
   const parent = menuItemWith("在这一行后插入");
@@ -224,6 +233,20 @@ async function hoverInsertSubmenuClick(typeLabel: string): Promise<void> {
   }, { timeout: 4000 });
   fireEvent.click(menuItemWith(typeLabel));
 }
+
+/** G05 面板路径：行菜单点「在这一行后插入…」→ 分类面板浮出 → 点目标类型。
+ *  先顺手收起别的分类不做的理由：面板命令按钮 testid 唯一，直接点最省事也最贴用户路径。 */
+async function openInsertPanelPick(type: string): Promise<void> {
+  fireEvent.click(menuItemWith("在这一行后插入"));
+  await waitFor(() => {
+    expect(screen.queryByTestId("cmd-insert-panel")).not.toBeNull();
+  }, { timeout: 3000 });
+  fireEvent.click(screen.getByTestId("cmd-insert-panel-cmd-" + type));
+}
+
+const panelCmdTypes = () => Array.from(document.querySelectorAll<HTMLElement>(
+  "[data-testid^='cmd-insert-panel-cmd-']"))
+  .map((el) => el.getAttribute("data-testid")!.replace("cmd-insert-panel-cmd-", ""));
 
 const fakeDt = () => ({ effectAllowed: "", setData: () => {}, getData: () => "" });
 
@@ -279,39 +302,80 @@ describe("① 工具条添加：insertRow 接到 cmd-add / cmd-add-end", () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     expect(lastRows<UiCommand>(onChange).map((r) => r.id)).toEqual(["u1"]); // 空列表 → u1
   });
+
+  it("G05：给了 categories → cmd-add 下拉按分类分组（组头 .ant-select-item-group 与选项不同 class，e2e pickOption 只点 option 不受扰）；ADB 没给 → 零组头（⑥ 的隔离在工具条同样成立）", async () => {
+    const groupHeads = () => Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-group"))
+      .map((el) => (el.textContent ?? "").trim());
+    renderEditor({ descriptor: uiDescriptor(), initial: uiFixture() });
+    openAddSelect();
+    // jsdom 下虚拟列表不给全量（本文件开头注释），只钉「组头确实渲染了且第一组是表首类」——
+    // 平铺实现时组头恒为 0，这条必红；全量成员关系由上面的 searchText 取证与面板单测钉。
+    await waitFor(() => expect(groupHeads().length).toBeGreaterThan(0));
+    expect(groupHeads()[0]).toBe("浏览器操作");
+    cleanup();
+
+    const steps: AdbStep[] = [{ id: "a1", type: "connect", config: { device: "auto", addr: "x" } }];
+    renderEditor({ descriptor: adbDescriptor(), initial: steps });
+    openAddSelect();
+    await waitFor(() => expect(visibleSelectTexts().length).toBeGreaterThan(0)); // 平铺选项照常出
+    expect(groupHeads()).toEqual([]); // 没给表就不许分组
+  });
 });
 
-describe("② 行菜单插入：insertRow 接在「在这一行后插入…」子菜单", () => {
-  it("第 2 行的子菜单点「断言文本」→ 插在 u2 之后（u1,u2,u5,u3,u4）、id=u5；钉当前行为：展开态落在锚行 cmdp-1 而非新行 cmdp-2（FINDINGS F1：rc-menu 浮层是 React portal，菜单项 click 顺 React 树回冒到行 onClick，setExpanded(after+1) 被更晚执行的行内 toggle 覆盖）", async () => {
+describe("② 行菜单插入：G05 起「在这一行后插入…」开分类面板，选中仍走 insertRow(i)", () => {
+  it("中间第 2 行开面板点「断言文本」→ 插在 u2 之后（u1,u2,u5,u3,u4 逐位钉死）、id=u5、草稿=newCommand；面板收起；面板路径上展开态落在**新行** cmdp-2（F1 的行内回冒只发生在行内菜单里；面板挂在列表容器外，点击不再触发行 toggle——插入位置语义一字未动）", async () => {
     const rows = uiFixture();
     const onChange = vi.fn();
     renderEditor({ descriptor: uiDescriptor(), initial: rows, onChange });
     await openRowMenu(1);
-    await hoverInsertSubmenuClick("断言文本");
+    await openInsertPanelPick("assert_text");
     await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
     const out = lastRows<UiCommand>(onChange);
+    // 目标是中间行（u2 后）：末行会被 insertAfterRow 的 Math.min 裁端点，错位测不出来
     expect(out.map((r) => r.id)).toEqual(["u1", "u2", "u5", "u3", "u4"]);
     expect(out[2].type).toBe("assert_text");
-    // 数组语义（插在 i 后）是契约；展开位是 F1 现状：toggle(锚行 i=1) 排在 setExpanded(2) 之后赢批处理
-    expect(screen.getByTestId("cmdp-1-panel")).not.toBeNull();
-    expect(screen.queryByTestId("cmdp-2-panel")).toBeNull();
+    expect(out[2]).toEqual({ ...newCommand("assert_text"), id: "u5" });
+    // 面板选完即收（onClose 接进 onPick 链）
+    expect(screen.queryByTestId("cmd-insert-panel")).toBeNull();
+    // 面板路径的展开位：setExpanded(after+1) 不再被行 toggle 覆盖（见文件头 F1 注记的范围修正）
+    expect(screen.getByTestId("cmdp-2-panel")).not.toBeNull();
+    expect(screen.queryByTestId("cmdp-1-panel")).toBeNull();
   });
 
-  it("子菜单项集合 = descriptor.insertable：「滚动」与「上传」都在（G05 起 BLOCKED_1C 为空，行内入口与工具条入口同一张表）", async () => {
+  it("面板命令集合 = descriptor.insertable ∩ 分类表：29 条一条不少（「滚动」「上传」都点名），分类头 = COMMAND_CATEGORIES 的 7 类；行菜单不再画平铺子菜单", async () => {
     const rows = uiFixture();
     renderEditor({ descriptor: uiDescriptor(), initial: rows });
     await openRowMenu(0);
-    const parent = menuItemWith("在这一行后插入");
-    fireEvent.pointerOver(parent);
-    fireEvent.mouseOver(parent);
-    fireEvent.mouseEnter(parent);
-    // 原来这条断言的是「上传不在」——那是 R101 拦截期的真相。G05 把执行核补齐后，
-    // 「存得了跑得了却插不进来」反倒成了缺陷，所以改成点名它必须在。
+    fireEvent.click(menuItemWith("在这一行后插入"));
     await waitFor(() => {
-      const texts = menuItems().map((el) => (el.textContent ?? "").trim());
-      expect(texts).toContain("滚动");
-      expect(texts).toContain("上传");
-    }, { timeout: 4000 });
+      expect(screen.queryByTestId("cmd-insert-panel")).not.toBeNull();
+    }, { timeout: 3000 });
+    // 平铺子菜单时代终结于 UI 侧：hover 不再浮出类型子菜单（子菜单标题只有 insert 本身）
+    expect(menuItems().some((el) => (el.textContent ?? "").trim() === "滚动")).toBe(false);
+    const types = panelCmdTypes();
+    expect([...new Set(types)].sort()).toEqual([...INSERTABLE_UI].sort());
+    expect(types).toContain("scroll");
+    expect(types).toContain("upload");
+    expect(screen.getByTestId("cmd-insert-panel-cat-browser").textContent).toContain("浏览器操作");
+    expect(screen.getByTestId("cmd-insert-panel-cat-list_import")).not.toBeNull();
+  });
+
+  it("descriptor 不给 categories（ADB 现状）→ 行菜单保持平铺子菜单，hover 点「Shell 命令」照旧插在锚行后（前缀 a、位置 i）——面板化不许伤到没接线的家", async () => {
+    const steps: AdbStep[] = [
+      { id: "a1", type: "connect", config: { device: "auto", addr: "x" } },
+      { id: "a2", type: "shell", config: { cmd: "ls" } },
+      { id: "a3", type: "shell", config: { cmd: "pwd" } },
+    ];
+    const onChange = vi.fn();
+    renderEditor({ descriptor: adbDescriptor(), initial: steps, onChange });
+    await openRowMenu(1); // 中间行
+    expect(screen.queryByTestId("cmd-insert-panel")).toBeNull(); // 没给表就不许冒面板
+    await hoverInsertSubmenuClick("Shell 命令");
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+    const out = lastRows<AdbStep>(onChange);
+    expect(out.map((r) => r.id)).toEqual(["a1", "a2", "a4", "a3"]);
+    expect(out[2].type).toBe("shell");
   });
 });
 
