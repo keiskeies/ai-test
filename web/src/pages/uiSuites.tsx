@@ -247,8 +247,9 @@ function SuitesWorkbench() {
             // 只有回收站里每行都是回收过的，最后那次写才恰好是回收本身
             // （回收落 updated_by 见 suite_services.py:182），「删除人」才名副其实。
             // 回收站里同时撤掉「更新时间」列：它就是同一条 updated_at、同一 fmtTime，
-            // 并排两列一模一样只会让人怀疑其中一个算错了。元素页当前是两列并排
-            // （uiElements.tsx:528-543 + :568 的 upd 列不进回收站守卫），本页不跟这个重复。
+            // 并排两列一模一样只会让人怀疑其中一个算错了。元素页曾有这处重复
+            // （L17 记下等 Wave 3 判），本轮已同口径收窄（uiElements.tsx 的 upd 列现在
+            // 也进回收站守卫）——两页这一族口径重新一致，别再把它当漂移"修回去"。
             ...(shownRecycled ? [
               { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
                 // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，

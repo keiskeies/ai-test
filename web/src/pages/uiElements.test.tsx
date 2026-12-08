@@ -314,6 +314,11 @@ describe("回收站两列（§11.4.18）", () => {
     // 02:34:56 UTC + 8h = 10:34 上海——若谁退回 slice 会露出 UTC 钟点 02:34（R68 的坑）
     await waitFor(() =>
       expect(screen.getByTestId("ui-element-recycled-at").textContent).toContain("2026-11-01 10:34"));
+    // 回收站里**不许**再并排画「更新时间」：它与「删除时间」是同一条 updated_at、同一
+    // fmtTime，两格永远同值只会让人怀疑其中一格算错了（套件页早已同口径，本轮元素页跟上）。
+    // 列设置面板里的「更新时间」勾选项不算——面板要点 lt-cols 才出现，这里没点。
+    expect(screen.queryByText("更新时间"), "回收站里同值两列并排").toBeNull();
+    expect(screen.getByText("删除时间")).not.toBeNull();
   });
 
   it("正常列表不许出现这两列（同字段在正常行上是最后编辑人，标成删除人即说谎）", async () => {

@@ -565,7 +565,12 @@ function ElementsWorkbench() {
               // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
               // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
               <span data-testid="ui-element-used-by">{v}</span>) },
-            { title: "更新时间", key: "upd", width: 132, render: (_, r) => (
+            // 回收站里撤掉「更新时间」：它与上面那格「删除时间」是**同一条 updated_at、
+            // 同一个 fmtTime**，并排两格永远一模一样——不会让人多知道一件事，只会让人
+            // 怀疑其中一格算错了。套件页 uiSuites.tsx:268 早已同口径（L17 记的那处
+            // "明知与兄弟页不一致"就是这一处，本轮收口）。
+            ...(shownRecycled ? [] : [
+            { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
               // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
               // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132
               // （场景页 upd 列同值先例 scenes.tsx:1262）；表头「更新时间」4×12=48+16=64 ≤ 132。
@@ -573,6 +578,7 @@ function ElementsWorkbench() {
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
+            ]),
             // 行操作（规范 §3.1）：两个动作以上的行合并成「主操作 + ⋯」，危险项进菜单置底；
             // 只有一个动作的行不套 ⋯（§3.1：单动作列保持原样），所以这里逐行按权限数动作。
             // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
