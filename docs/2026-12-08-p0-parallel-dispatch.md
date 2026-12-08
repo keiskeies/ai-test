@@ -608,3 +608,45 @@ antd 5.29.3 + 本仓 jsdom 垫片（matchMedia / ResizeObserver）能把下拉�
 其中 ①③ 值得说明：`editablePolicy` 在**当前** antd 行为下与渲染门**冗余**——未挂载的
 `Form.Item` 不进 `validateFields()`，所以摘掉它行为测试仍绿。这类"行为测试测不到的
 防线"正是本仓契约门（源码文本断言）存在的理由，不要因为它不是行为断言就删掉。
+
+### L22 Wave 3 第一遍全量门禁：3520 全绿，但**两次跑的 errors 不一样**——那是 flaky，记账别记错人
+
+按业主口径（开发全部做完才开始全量测试）跑了第一遍前端全量：
+
+- 第 1 遍：**241 files / 3520 tests passed**，末尾另挂 **2 errors**
+  （`src/adb/DeviceSelect.test.tsx`、`src/ui/CellMain.test.tsx` 报 `window is not defined`，
+  栈里有 `rc-select/lib/hooks/useDelayReset.js`，vitest 自己写着
+  "This error was caught after test environment was torn down"）。
+- 这两个文件单独跑（10 passed，零 error）。
+- 排除本轮性能页那一族再跑：第 1 次 **1 failed**，第 2 次 **234 files / 3460 passed 全绿零 error**。
+- 含本轮改动再跑第二遍：**241 files / 3520 passed，零 error**。
+
+结论：errors 与那条 failed **都不是本轮改动引入的**，是**跨文件时序 flaky**（组件卸载后
+仍有延时 setState 落在已拆掉的 jsdom 上）。记下来是为了下一次——**全量门禁的 flaky 必须
+用"同一条命令跑两遍"来定性**，只看一遍就把红账算到刚提交的那刀头上，是本项目最贵的一种
+误判（它会诱导人去"修"一个不存在的产品缺陷）。真要治本，是给 `DeviceSelect` / `CellMain`
+这类挂延时器的组件补卸载清理，那是独立的一刀，不混在功能对齐里。
+
+### L23 §L11 那五条发现的现状复核：三条已经修完，别照旧账返工
+
+§L11 末尾写了处理归属（「发现 1 leader 本轮自接；发现 2 归 UI 用例返工卡；发现 3 归 G07
+返工卡；发现 4 归 G05 返工卡」）。本轮逐条对源码复核，三条**已经修完了**，账却还挂着：
+
+- **发现 2（`ui_case.browser` / `performance_mode` 填了不生效）— 已接**。
+  `debug_services.py:198-204` 现在按 `case.browser` 三分支映射 channel
+  （`chromium` → 内置引擎、`chrome`/`msedge` → 原值、`NULL` → 兜全局
+  `settings.ui_browser_channel`），`performance_mode` 也在 `:204` 真读并透传（`:275`）。
+- **发现 2 的 `case.variables` 那一段 — 已接**。`debug_services.py:225-226`
+  `variables = {**env["vars"], **case_vars}` 就是注释承诺的那句"env 打底、用例覆盖"。
+- **发现 3（JMX 线程组 `loops` 执行时静默丢失）— 已接**。`PlanPool.loops`（`executor_map.py:131`）
+  + 翻译层取快照（`:248-249`）+ 执行侧终止条件（`:385`、`:392`、`:406`），口径是
+  **loops 与 duration 谁先到谁生效**（JMeter 同口径），并且 `loops != -1` 而不是
+  `loops > 0` 的写法有注释解释为什么（解析层不钳制负值）。
+- 发现 1（`on_sample_error`）本轮 G08 收口（见 §L20）；发现 4（`COMMAND_CATEGORIES` 零消费）
+  在 §L19 已证实是**过期的账**——三个真消费者在册。
+- 发现 5 是误报复核，本来就不需要动作。
+
+**这条与 §L19 是同一个病的第二次发作**：账本记的是"当时的事实"，而它一旦被下游当成
+"待办清单"读，过期账就会指挥人去重做已完成的事。规矩补一句：**照着账本动手之前，
+先对当前源码复核那一条本身**（grep 消费点/读实现，两步），复核结果与账本冲突时以源码为准、
+并把冲突就地记进账本（就像这一节）。
