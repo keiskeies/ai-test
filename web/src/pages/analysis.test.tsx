@@ -462,8 +462,10 @@ describe("G09 历史快照", () => {
     fireEvent.click(screen.getByTestId("an-history-replay-s1"));
     await waitFor(() => expect(screen.getByTestId("an-history-replay-s1-body")).toBeTruthy());
     expect(screen.getByTestId("an-history-replay-s1-body").textContent).toContain("回放不再查库");
-    // 账本里的率值 null 原样「—」
-    expect(screen.getByTestId("an-history-replay-view-cell-2026-12-01-exec_pass_rate").textContent).toBe("—");
+    // 账本里的率值 null 原样「—」。
+    // **await 而不是同步 get**：回放表在 `<Suspense>` 里走 lazy import（HistoryTab.tsx:21），
+    // `-body` 出现时那一格还没挂上——同步查是拿父节点绿、拿子节点赌。
+    expect((await screen.findByTestId("an-history-replay-view-cell-2026-12-01-exec_pass_rate")).textContent).toBe("—");
     // 点回放只取账本本体（snapshotGet），**不再取数**：没有 /data、没有 trend/definitions 重查。
     expect(calls.length).toBeGreaterThan(0); // 防假绿：确实发过且只发过账本请求
     expect(calls.every((c) => c.url.includes("/report-history/s1"))).toBe(true);

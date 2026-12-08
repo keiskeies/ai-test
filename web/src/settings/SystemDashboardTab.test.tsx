@@ -100,7 +100,12 @@ describe("系统仪表盘：一个出处、零位不冒充未加载", () => {
   it("刷新钮再发一次请求", async () => {
     const calls = mockDash();
     render(<SystemDashboardTab perms={["system:info:read"]} />);
-    await waitFor(() => expect(calls).toHaveLength(1));
+    // 等**首屏落地**再点，不是等请求发出：antd 的 Button 在 loading 期间直接吞掉点击
+    // （button.js:184 `if (innerLoading || mergedDisabled) return`），而 mockDash 在发请求的
+    // 那一刻就 push，所以按 calls 长度等会点在一次加载的中途——机器快时绿、满负荷时红。
+    // 数字上屏＝setData 与 setLoading(false) 同批落地，这才是「按钮可点」的真前置。
+    await waitFor(() => expect(screen.getByTestId("sys-dash-users")).not.toBeNull());
+    expect(calls).toHaveLength(1);
     fireEvent.click(screen.getByTestId("system-dash-refresh"));
     await waitFor(() => expect(calls).toHaveLength(2));
   });

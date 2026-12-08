@@ -134,7 +134,10 @@ describe("系统参数页", () => {
   it("保存：PUT 整批四个键（含空串），成功后缓存同步、保存钮回到禁用", async () => {
     mockBackend({});
     render(<ConfigProvider><MemoryRouter><SystemParametersPage /></MemoryRouter></ConfigProvider>);
-    await waitFor(() => expect(calls.some((c) => c.method === "GET" && c.url.endsWith("/system-parameters"))).toBe(true));
+    // 等**输入框真出现**，不是等 GET 发出：整张表单在 `<Card loading={loading}>` 里，antd 会把
+    // children 换成骨架（systemParameters.tsx:89），请求发出的那一刻 sysparam-site_url 还不在 DOM 上。
+    // 快机器上两件事落同一 tick，满负荷下差一帧——本文件在满负荷下变红只可能是这一处。
+    await screen.findByTestId("sysparam-site_url");
     fireEvent.change(screen.getByTestId("sysparam-site_url"), { target: { value: "https://tp.example.com" } });
     fireEvent.change(screen.getByTestId("sysparam-prometheus_url"), { target: { value: "http://p:9090" } });
     await waitFor(() => expect((screen.getByTestId("sysparam-save") as HTMLButtonElement).disabled).toBe(false));
@@ -153,7 +156,8 @@ describe("系统参数页", () => {
   it("前端拦下非法 site_url：不发 PUT（后端是最终裁决，但别把明显错的整批送出去）", async () => {
     mockBackend({});
     render(<ConfigProvider><MemoryRouter><SystemParametersPage /></MemoryRouter></ConfigProvider>);
-    await waitFor(() => expect(calls.some((c) => c.method === "GET")).toBe(true));
+    // 同上一发：等表单落地（Card loading 时 children 是骨架），不是等请求发出。
+    await screen.findByTestId("sysparam-site_url");
     fireEvent.change(screen.getByTestId("sysparam-site_url"), { target: { value: "https://tp.example.com/sub" } });
     await waitFor(() => expect((screen.getByTestId("sysparam-save") as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByTestId("sysparam-save"));
