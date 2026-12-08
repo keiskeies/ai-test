@@ -185,7 +185,7 @@ class FromScenarioIn(BaseModel):
     version_id: str | None = None
 
     @model_validator(mode="after")
-    def _ramp(self) -> "FromScenarioIn":
+    def _ramp(self) -> FromScenarioIn:
         if self.ramp_seconds > self.duration_seconds:
             raise ValueError("爬坡秒数不能大于持续时间")
         return self

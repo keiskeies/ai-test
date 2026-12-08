@@ -31,6 +31,7 @@ from sqlalchemy import func, select, text
 from app.core.permissions import match_perm
 from app.core.service import ensure_project_access, service
 from app.modules.performance.models import PerfCase, PerfRun
+
 # 可见性尺借 app.shared（契约 1 允许 shared）。借 _is_project_admin 而不是重抄一遍
 # 「管理员 = 持 *:delete」的判据：那条尺在 shared/visibility.py 只应有一份。
 from app.shared.visibility import _is_project_admin
@@ -43,7 +44,7 @@ CALENDAR_DAYS = 28
 WEEK_SECONDS = 7 * 24 * 3600
 
 
-def _default_state() -> "PerfHomeSectionState":
+def _default_state() -> PerfHomeSectionState:
     return PerfHomeSectionState()
 
 
