@@ -539,3 +539,72 @@ vitest 更不可能知道点了会去哪。这正是 AGENTS.md §6「布局类�
   ——文件互不相交，一次发完，比"波次串行"省一截等待。
 - **Wave 2**：leader 收口（按五张清单接路由/菜单/Tab 槽/服务登记/CSS），跑 `npx tsc -b`。
 - **Wave 3**：全量门禁 + 真浏览器布局量测（业主口径：这之前不做全量测试）。
+
+## 八、Wave 2 收口补记（L19–L21，leader 亲自动手的两刀）
+
+### L19 审计表自己也会过期：G05/G15 那两格是假的，照它做就去做完的活
+
+本轮开工前把 §L10 那张 P0 记分板逐行对着**当前源码**复核了一遍（不是照着上一轮的
+结论走），结果两格站不住：
+
+- **G05「命令分类词表零消费」是旧的**。现在有三个真消费者：
+  `web/src/pages/ui/uiCaseDetail.tsx:175` 把 `COMMAND_CATEGORIES` 塞进描述符 →
+  `web/src/ui/StepListEditor.tsx:321` `categories={descriptor.categories}` →
+  `web/src/ui/CommandInsertMenu.tsx` 渲染插入菜单。链路是通的。
+- **G15「同步源无入口」也是旧的**。`web/src/layout/navMenu.tsx:55` 有
+  `{ key: "api-sync", label: "同步源", testid: "nav-api-sync", to: "/api-sync-sources" }`，
+  `web/src/app.tsx:149` 挂了路由，页面 `web/src/pages/apiSyncSources.tsx` 与它的测试都在。
+
+登记这件事本身不是终点：**审计行的有效期只到下一次改动为止**。谁照着一行三个月前
+（哪怕是一周前）的"零消费/无入口"去补功能，就是在给已交付的东西再造一份第二实现,
+那才是本项目最贵的浪费。复核口径：grep 消费点 + 看路由/菜单在册，两步都过才算缺口。
+
+### L20 G08 的"做完了"不等于"能编辑"：失败样本策略可编辑性必须由 source 决定
+
+L9 把词表定了（五值、真名、放压力配置、五种全给），但界面那一刀真正的判断不在词表，
+在**什么时候不许编辑**。执行侧的读法决定了这件事（`backend/app/modules/performance/services.py`）：
+
+- `source == "request"` → 走 `run_load`，读 `perf_case.on_sample_error` 列
+  （`:323`，全仓唯一一处把这一列交给引擎的地方）；
+- `source in ("jmx", "scenario")` → 走 `execute_plan`，读的是**落库快照**
+  `thread_groups[].on_sample_error`，由 `build_run_plan` 翻进 `RunPlan.pools`——
+  函数签名上根本接不到用例列，"非 request 不读列"是签名保证的，不是注释保证的。
+
+而 update 白名单（`:494`）是**收**这一键的。所以如果界面无条件给一个下拉：用户对
+一条 JMX 导入的用例改了策略 → 写进列 → 保存成功 → 执行照旧按快照跑。**这就是
+`pool_id`/`selenium_grid_url` 那一类死字段的生成器**：存了一个没人读的值，把
+"我改过了"演成"生效了"。裁定：
+
+1. `source == request` 才渲染可编辑下拉（编辑弹窗、手动新建两处）；
+2. `source != request` 改给**只读快照回显**，逐组点名（多组各写各的，不折成一句
+   "按 X 执行"糊过去），PATCH 请求体**整键不发**；
+3. 0099 之前入库的老快照没这一键，回显写「快照未记录（按「继续」执行）」——
+   执行侧兜底 `continue`（`executor_map.py:252`），但不能替它伪装成"用户选过 continue"；
+4. 场景形态只有一个合成线程组，选中的值落进那份快照（`FromScenarioIn` + 建组处
+   读 `payload.on_sample_error`），而不是写那条永远不被读的用例列。
+
+顺带补的两个洞：`_apply_overrides`（JMX"预览—落库"的合并，也是组级压力值唯一的
+合法变更通道）**此前零测试**；场景建组此前硬编码 `continue`——默认值恰好等于旧
+字面量，所以**断默认值永远测不出这两种实现的区别**，后端那条腿必须传非默认值。
+
+### L21 本仓第一次真开 antd Select：下拉可以点，别再退回"只断默认值"
+
+写 G08 的测试时按"L10 时代的老规矩"（全仓无一条测试在 jsdom 里打开 Select）打算只
+断默认值。用最小探针实测：**`fireEvent.mouseDown` 打在 `.ant-select-selector` 上，
+antd 5.29.3 + 本仓 jsdom 垫片（matchMedia / ResizeObserver）能把下拉渲染出来，
+点 `.ant-select-item-option-content` 真能改表单值**。仓里其实早有先例，只是它开的是
+分页档位而非 Select：`web/src/pages/adbDevices.test.tsx:732` 的 `pickSize`。
+
+于是三条腿升级成真读→真选→真写体。这条值得单记，因为它直接决定断言强度：
+只断默认值的腿，把实现改成"永远送 continue"照样全绿（正向对照 F 实测如此）。
+照 pickSize 口径认 `option-content` 的**文本**，不拼 locale 文案（测试环境里
+"50 / page" 这类是 AntD locale 拼的，拼全文会假红）。
+
+**正向对照清单（逐个把缺陷放回源码，各自点红自己那条腿，还原后 md5 复初）**：
+① PATCH 无条件带这一键 → 契约门红；② 摘掉渲染门 → jmx 对偶腿红；③ `editablePolicy`
+恒真 → 契约门红；④ 场景 payload 漏键 → 场景腿红；⑤ 手动 payload 漏键 → 手动腿红；
+⑥ JMX 覆盖漏策略 / 原值行不露策略 → JMX 腿红；⑦ 保存永远送 continue → request 腿红。
+
+其中 ①③ 值得说明：`editablePolicy` 在**当前** antd 行为下与渲染门**冗余**——未挂载的
+`Form.Item` 不进 `validateFields()`，所以摘掉它行为测试仍绿。这类"行为测试测不到的
+防线"正是本仓契约门（源码文本断言）存在的理由，不要因为它不是行为断言就删掉。
