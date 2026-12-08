@@ -4,7 +4,7 @@
 // 这里用一张两列索引页承接它们——路由不变、深链不变，只是入口从侧栏移到设置页内。
 import { Link } from "react-router-dom";
 import {
-  Bell, Boxes, Cpu, FileClock, GitBranch, Plug, ScrollText, Server, SlidersHorizontal, Sparkles,
+  Activity, Bell, Boxes, Cpu, FileClock, GitBranch, Plug, ScrollText, Server, SlidersHorizontal, Sparkles,
 } from "lucide-react";
 
 type Entry = { to: string; title: string; desc: string; icon: typeof Cpu };
@@ -19,6 +19,10 @@ const ENTRIES: Entry[] = [
   { to: "/notify/channels", title: "通知渠道", desc: "邮件 / Webhook 等消息通道", icon: Bell },
   { to: "/settings/system-parameters", title: "系统参数", desc: "站点地址、帮助链接等基础配置", icon: FileClock },
   { to: "/system/audit-logs", title: "审计日志", desc: "平台级操作留痕", icon: ScrollText },
+  // G3：系统仪表盘与审计日志同类（读位 system:info:read，仅系统管理员的只读读数面）。
+  // 工作空间与用户组不在这张表里：它们的读门是空间角色 / 组织管理位，入口常驻侧栏，
+  // 收进这张"仅平台管理员"的索引等于把非管理员的使用者挡在门外（D270 的老病）。
+  { to: "/system/dashboard", title: "系统仪表盘", desc: "用户 / 项目 / 今日执行的平台级计数", icon: Activity },
   { to: "/version-view", title: "版本视图", desc: "按版本横切查看资产", icon: GitBranch },
 ];
 

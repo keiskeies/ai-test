@@ -299,6 +299,7 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
 const PLATFORM_PATHS = [
   "/models", "/integrations", "/resource-pools", "/plugins", "/settings/mcp", "/settings/skills",
   "/notify/channels", "/settings/system-parameters", "/system/audit-logs", "/version-view",
+  "/system/dashboard",
 ];
 
 describe("平台治理入口：侧栏不再平铺、平台管理索引页承接", () => {
@@ -307,7 +308,7 @@ describe("平台治理入口：侧栏不再平铺、平台管理索引页承接"
     for (const p of PLATFORM_PATHS) expect(paths.has(p)).toBe(false);
   });
 
-  it("平台管理索引页列出全部 10 个入口", () => {
+  it("平台管理索引页列出全部 11 个入口", () => {
     render(<MemoryRouter><PlatformHub /></MemoryRouter>);
     for (const p of PLATFORM_PATHS) expect(screen.getByTestId(`platform-link-${p}`)).not.toBeNull();
   });

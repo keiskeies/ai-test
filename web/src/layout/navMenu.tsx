@@ -125,6 +125,11 @@ export const MENU: Group[] = [
       // D270：组织是平台级分组层，不依赖当前项目——独立成页，组织管理员（非系统管理员）
       // 也有入口；此前只挂在设置页的系统管理员 Tab 下，组织管理员界面是死路。
       { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined /> },
+      // G1：工作空间（含配额）。与组织同为"分组与管理层"，读门是空间角色而非系统管理员位，
+      // 所以它是可见叶子、不进 PLATFORM_ONLY——收进平台管理索引等于把空间管理员挡在门外。
+      { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined /> },
+      // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进），同上一条口径。
+      { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined /> },
       { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
       // 2026-12-02：平台用户 / 审计日志从「项目与成员」Tab 拆成独立页（MS 同为系统设置独立入口）。
       { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined /> },
@@ -141,6 +146,8 @@ export const MENU: Group[] = [
       // 系统参数（平台级基础配置）：与通知渠道同口径，非系统管理员不留恒 403 的入口。
       { key: "sysparams", label: "系统参数", testid: "nav-sysparams", to: "/settings/system-parameters", icon: <ToolOutlined />, hidden: true },
       { key: "audit-logs", label: "审计日志", testid: "nav-audit-logs", to: "/system/audit-logs", icon: <FileTextOutlined />, hidden: true },
+      // G3：系统仪表盘（读位 system:info:read，仅系统管理员）——与审计日志同类，收进索引页。
+      { key: "system-dashboard", label: "系统仪表盘", testid: "nav-system-dashboard", to: "/system/dashboard", icon: <DashboardOutlined />, hidden: true },
     ],
   },
 ];

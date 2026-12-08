@@ -115,4 +115,15 @@ describe("分组显隐", () => {
     expect(ps.has(ROUTES.sysparams)).toBe(false);
     expect(ps.has(ROUTES.settings)).toBe(true);
   });
+
+  // G1 / G3：工作空间与用户组的读门是「空间角色 / 组织管理位」，不是系统管理员位。
+  // 它们因此必须是**非 hidden** 且不在 PLATFORM_ONLY 里——收进「平台管理」索引页就等于
+  // 把空间管理员与组织管理员挡在门外（D270 组织页当年正是这么变成死路的）。
+  it("工作空间与用户组对非系统管理员也在侧栏（不是平台管理员专属索引里的卡片）", () => {
+    const ps = pathsOf(menuRoutes(false, ALL_ON));
+    expect(ps.has("/workspaces")).toBe(true);
+    expect(ps.has("/user-groups")).toBe(true);
+    // 反面对照：真正仅系统管理员的系统仪表盘不在侧栏（它在平台管理索引里）。
+    expect(ps.has("/system/dashboard")).toBe(false);
+  });
 });

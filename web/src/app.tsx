@@ -52,6 +52,12 @@ import PlatformUsersPage from "./pages/platformUsers";
 import AuditLogsPage from "./pages/auditLogs";
 import PerformanceReportsPage from "./pages/performanceReports";
 import SystemParametersPage from "./pages/systemParameters";
+// G1 / G3：工作空间（含配额）、用户组、系统仪表盘三个平台面独立成页。
+// 文件名不叫 systemXxx：/system/* 前缀在本仓是"仅系统管理员"的读门口径
+// （见下面路由段注释），而工作空间与用户组的读门是空间角色 / 组织管理位。
+import WorkspacesPage from "./pages/workspaces";
+import UserGroupsPage from "./pages/userGroups";
+import SystemDashboardPage from "./pages/systemDashboard";
 // D343（审计 A2）：分析域（用例趋势/交叉分析/计划通过率/报表存档）。页面静态挂载，
 // 里面的 ECharts 图走 lazy 分片（analysisTrendChart），不背进主 chunk（同 workbenchTrend 的拆法）。
 import AnalysisPage from "./pages/analysis";
@@ -240,6 +246,13 @@ const router = createHashRouter([
       { path: "plugins", element: <PluginsPage /> },
       { path: "system/users", element: <PlatformUsersPage /> },
       { path: "system/audit-logs", element: <AuditLogsPage /> },
+      // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
+      { path: "system/dashboard", element: <SystemDashboardPage /> },
+      // G1 / G3：工作空间与用户组不挂 /system/ 前缀——它们的读门是"空间角色 / 组织管理位"，
+      // 空间管理员与组织管理员都要能进。前缀在这里就是门禁语义的一部分，
+      // 写成 /system/* 会让下一个人以为非系统管理员进不来（D270 组织页的旧病）。
+      { path: "workspaces", element: <WorkspacesPage /> },
+      { path: "user-groups", element: <UserGroupsPage /> },
       // D296：版本视图（选版本 → 五类资产规模 → 直奔已筛好的列表）。
       { path: "version-view", element: <VersionViewPage /> },
     ],
