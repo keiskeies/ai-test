@@ -99,6 +99,9 @@ export const MENU: Group[] = [
     label: "性能测试",
     icon: <GaugeOutlined />,
     children: [
+      // G12：性能首页（对位 MS「性能测试 → 概览」）。与 api-home 同口径：模块的概览页
+      // 是一等入口，不是从列表页里翻出来的第二层。
+      { key: "performance-home", label: "性能首页", testid: "nav-performance-home", to: "/performance", icon: <DashboardOutlined /> },
       { key: "performance", label: "性能用例", testid: "nav-performance", to: "/performance-cases", icon: <GaugeOutlined /> },
       { key: "performance-reports", label: "性能报告", testid: "nav-performance-reports", to: "/performance-reports", icon: <FileTextOutlined /> },
     ],

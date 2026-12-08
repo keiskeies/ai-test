@@ -54,6 +54,9 @@ import PluginsPage from "./pages/plugins";
 import PlatformUsersPage from "./pages/platformUsers";
 import AuditLogsPage from "./pages/auditLogs";
 import PerformanceReportsPage from "./pages/performanceReports";
+// G12（4.5）：性能首页（测试概览/报告概览/运行中任务/测试日历四段一条 GET 回齐）。
+// 静态挂载：零图表库（日历是纯 CSS 网格），与 api-home 同口径。
+import PerformanceHomePage from "./pages/performanceHome";
 import SystemParametersPage from "./pages/systemParameters";
 // G1 / G3：工作空间（含配额）、用户组、系统仪表盘三个平台面独立成页。
 // 文件名不叫 systemXxx：/system/* 前缀在本仓是"仅系统管理员"的读门口径
@@ -242,6 +245,10 @@ const router = createHashRouter([
       { path: "schedules", element: <SchedulesPage /> },
       // D293：性能测试（用例列表 + 压测报告详情）。
       { path: "performance-cases", element: <PerformanceCasesPage /> },
+      // G12：性能首页。路由名按派发文档 §六 的固定表取 /performance（agent 深链只认这张表，
+      // 自创名字会让对方的深链被 catch-all 弹回首页）；不与 /performance-cases 抢前缀——
+      // 两者是不同的整段，matchable 按段比，navTargets 门也按段比。
+      { path: "performance", element: <PerformanceHomePage /> },
       { path: "performance-reports", element: <PerformanceReportsPage /> },
       { path: "performance-reports/:runId", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
