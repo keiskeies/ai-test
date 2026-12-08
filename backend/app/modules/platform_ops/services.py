@@ -23,6 +23,8 @@ from app.modules.platform_ops.models import (
     ServiceIntegration,
     SystemParameter,
 )
+from app.shared.project_gate import ensure_project_writable
+from app.shared.quota_gate import quota_gate
 
 APP_VERSION = "0.1.0"  # 与 app/main.py 的 FastAPI(version=...) 同值；两处改动同一次提交
 
@@ -275,6 +277,13 @@ async def resource_pool_create(payload: schemas.PoolCreateIn, ctx) -> schemas.Po
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("resource:pool:create")
     assert ctx.db is not None
+    # 五格配额里 resource_pool 这一格此前也是假门（配额页能改、资源池照样建）。
+    # 门挪到重名判断之前：与 api/performance 两域同一个顺序口径——两道都该撞时先答
+    # 「能不能长」，别让 409 把用户支去改一个改了也没用的名字。
+    # module 传 None：QUOTA_MODULES 只有五个测试域，资源池不是模块开关的一档，
+    # 硬编一个"资源池模块"等于自造词表（该词表扩展属业主裁定）。
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="resource_pool")
     if await _pool_name_taken(ctx.db, payload.project_id, payload.name):
         raise ApiError("conflict", "资源池名已存在", 409, {"name": payload.name})
     row = ResourcePool(project_id=payload.project_id, name=payload.name, kind=payload.kind,
