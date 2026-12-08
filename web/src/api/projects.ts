@@ -1,0 +1,124 @@
+// 项目列表 / 详情 / 归档 / 软删 / 回收站 / 恢复 / 彻底删除（G10 / 0098 生命周期两轴）。
+//
+// 口径对表（逐端点核过源码，改后端先看这里）：
+// · GET /projects（routes.py:107）：keyset 分页，响应 {items, next_cursor}——**没有 total**，
+//   排序 created_at DESC（routes 层直接 dump dict，不是 @service 的 Page）。size 硬上限 200
+//   （core/errors.paginate）。ProjectOut 没有 created_at 字段（list_projects 查了列但没进
+//   出参），所以列表页画不出「创建时间」列——这不是遗漏，是出参里就没有。
+// · 生命周期五端点（project_lifecycle_services.py，L5 裁定不开新动词）：
+//   POST /projects/{id}/delete   perm project:delete  body {project_id, confirm_name} → OkOut
+//   POST /projects/{id}/purge    perm project:delete  body {project_id, confirm_name} → OkOut
+//   POST /projects/{id}/restore  perm project:update  body {project_id}               → OkOut
+//   GET  /project-recycle?current=&size=  perm auth:self + dynamic，页码分页**带 total**，
+//   返回 RecycleProjectOut（只有 my_role，没有 my_perms）。
+// · PATCH /projects/{id} 的 archived 轴：None = 不动（PATCH 语义）；翻归档本身不受
+//   archived 拦（update_project 注释：不然归档进去就再也出不来）。
+// 软删逐字确认（confirm_name 必须全等，后端 409 name_mismatch）：前端把「输入全等才可提交」
+// 做在按钮禁用上，但**不许**据此省掉输入框——后端的逐字校验是门禁，前端只是把失败提前。
+import { get, patch, post } from "./client";
+
+/** ProjectOut 的前端镜像（iam/schemas.py:197-228，逐字段核对）。 */
+export interface ProjectRow {
+  id: string;
+  name: string;
+  description: string | null;
+  status: string;
+  my_role: string | null;
+  my_perms: string[];
+  archived: boolean;
+  /** 列表与详情都填；类型仍留 null 通道：出参声明是 Optional，前端不许替后端打包票。 */
+  member_count: number | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  /** 列表谓词已滤 deleted_at IS NULL，活列表里恒 null；详情按出参形状保留。 */
+  deleted_at: string | null;
+}
+
+/** RecycleProjectOut 镜像（project_lifecycle_services.py:63-70）。 */
+export interface RecycleProjectRow {
+  id: string;
+  name: string;
+  description: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  deleted_by_name: string | null;
+  my_role: string | null;
+}
+
+export interface ProjectPage {
+  items: ProjectRow[];
+  next_cursor: string | null;
+}
+
+/** 回收站是页码分页：total 有值（Page dump 时 None 会省略键，所以类型上是可选）。 */
+export interface RecyclePage {
+  items: RecycleProjectRow[];
+  next_cursor?: string | null;
+  total?: number | null;
+}
+
+/** 每页 200 = 后端 paginate 的 size 硬上限，取上限是为了少跑几趟网络。 */
+export const PROJECT_PAGE_SIZE = 200;
+/**
+ * 翻页安全网：最多 5 页（= 1000 条）。这不是产品阈值，是防 cursor 异常时死循环的兜底——
+ * 项目是小体量实体（工作台按 size=200 单页取完不翻页），正常永远走不到第 5 页；
+ * 真走到了就按「只取到前 1000 条，列表可能不全」的截断句显形，不假装取全了。
+ */
+export const PROJECT_FETCH_MAX_PAGES = 5;
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === "") continue;
+    sp.append(k, String(v));
+  }
+  const s = sp.toString();
+  return s ? "?" + s : "";
+}
+
+const enc = encodeURIComponent;
+
+export const projectsApi = {
+  listPage: (cursor?: string | null, size = PROJECT_PAGE_SIZE) =>
+    get<ProjectPage>("/projects" + qs({ cursor: cursor ?? undefined, size })),
+
+  /**
+   * 取全量活项目（后端不收 keyword/archived 参数，业主钦定的首选方案是前端本地筛）：
+   * 沿 next_cursor 翻到尽头或撞上安全网。truncated = 安全网触发，调用方必须显形。
+   */
+  listAll: async (): Promise<{ items: ProjectRow[]; truncated: boolean }> => {
+    const items: ProjectRow[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < PROJECT_FETCH_MAX_PAGES; page += 1) {
+      const r = await projectsApi.listPage(cursor);
+      items.push(...r.items);
+      cursor = r.next_cursor;
+      if (cursor == null) return { items, truncated: false };
+    }
+    return { items, truncated: true };
+  },
+
+  get: (projectId: string) => get<ProjectRow>("/projects/" + enc(projectId)),
+
+  create: (body: { name: string; description?: string | null }) =>
+    post<ProjectRow>("/projects", body),
+
+  update: (projectId: string, body: { name?: string; description?: string | null; archived?: boolean }) =>
+    patch<ProjectRow>("/projects/" + enc(projectId), body),
+
+  /** 移入回收站（软删）：confirm_name 必须与项目名逐字全等，否则后端 409。 */
+  softDelete: (projectId: string, confirmName: string) =>
+    post<{ ok: boolean }>("/projects/" + enc(projectId) + "/delete",
+      { project_id: projectId, confirm_name: confirmName }),
+
+  restore: (projectId: string) =>
+    post<{ ok: boolean }>("/projects/" + enc(projectId) + "/restore", { project_id: projectId }),
+
+  /** 彻底删除：物理删行不可恢复，同样逐字确认。 */
+  purge: (projectId: string, confirmName: string) =>
+    post<{ ok: boolean }>("/projects/" + enc(projectId) + "/purge",
+      { project_id: projectId, confirm_name: confirmName }),
+
+  recycleList: (current = 1, size = 20) =>
+    get<RecyclePage>("/project-recycle" + qs({ current, size })),
+};

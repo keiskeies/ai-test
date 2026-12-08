@@ -133,6 +133,10 @@ export const MENU: Group[] = [
       // G1：工作空间（含配额）。与组织同为"分组与管理层"，读门是空间角色而非系统管理员位，
       // 所以它是可见叶子、不进 PLATFORM_ONLY——收进平台管理索引等于把空间管理员挡在门外。
       { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined /> },
+      // G10：项目本体。与组织/工作空间同为"分组与管理层"，顺序按层级从上到下（组织 → 空间 → 项目）。
+      // 不挂项目应用开关：这一页正是"换项目/建项目"的地方，任何项目级开关都不该把它藏起来
+      // （藏起来等于把人锁在当前项目里，与本页存在的理由相反）。
+      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined /> },
       // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进），同上一条口径。
       { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined /> },
       { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
@@ -170,6 +174,9 @@ export const PREFIX_TO_KEY: Array<[string, string]> = [
   // D293/D295：性能报告详情回落「性能用例」；版本页没有详情路由，前缀留给未来的 /project-versions/:id。
   ["/performance-reports/", "performance"], ["/performance-cases/", "performance"],
   ["/project-versions/", "versions"],
+  // G10：项目首页 /projects/:id/home 回落「项目列表」——高亮与面包屑都跟着列表走，
+  // 与 /plans/:id 回落 plans 同一口径。
+  ["/projects/", "projects"],
 ];
 
 export function currentKey(pathname: string): string {

@@ -61,6 +61,10 @@ import SystemParametersPage from "./pages/systemParameters";
 import WorkspacesPage from "./pages/workspaces";
 import UserGroupsPage from "./pages/userGroups";
 import SystemDashboardPage from "./pages/systemDashboard";
+// G10：项目本体独立成页（列表 + 按 :id 看的项目首页）。与 workspaces 同为跨项目页，
+// 不挂 /system/ 前缀、也不套 ProjectGate——理由见 pages/projects.tsx 头注。
+import ProjectsPage from "./pages/projects";
+import ProjectHomePage from "./pages/projectHome";
 // D343（审计 A2）：分析域（用例趋势/交叉分析/计划通过率/报表存档）。页面静态挂载，
 // 里面的 ECharts 图走 lazy 分片（analysisTrendChart），不背进主 chunk（同 workbenchTrend 的拆法）。
 import AnalysisPage from "./pages/analysis";
@@ -261,6 +265,10 @@ const router = createHashRouter([
       // 写成 /system/* 会让下一个人以为非系统管理员进不来（D270 组织页的旧病）。
       { path: "workspaces", element: <WorkspacesPage /> },
       { path: "user-groups", element: <UserGroupsPage /> },
+      // G10：项目列表 + 项目首页。首页路由写成 projects/:id/home 而不是 projects/:id——
+      // 后者会与未来的项目级子页（设置/成员）抢一段，且页内 nav 已按 /home 落。
+      { path: "projects", element: <ProjectsPage /> },
+      { path: "projects/:id/home", element: <ProjectHomePage /> },
       // D296：版本视图（选版本 → 五类资产规模 → 直奔已筛好的列表）。
       { path: "version-view", element: <VersionViewPage /> },
     ],
