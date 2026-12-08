@@ -115,6 +115,24 @@ export type CaseReviewLink = {
   pass_rate: number;
 };
 
+/** 1.6 评审人结果分布一行（后端 review_distribution 现算，前端零聚合）。
+ *  各行 assigned **不能相加当评审总数**——multiple 规则下一条用例分派给多人会在
+ *  每人行各计一次；用例级合计永远看 ReviewDistribution 继承自 ReviewRow 的那组数。 */
+export type ReviewerResultRow = {
+  user_id: string;
+  name: string | null;
+  assigned: number;
+  pass_count: number;
+  fail_count: number;
+  pending_count: number;
+};
+
+export type ReviewDistribution = ReviewRow & {
+  followed?: boolean;
+  follower_count?: number;
+  reviewer_results: ReviewerResultRow[];
+};
+
 function qs(q: Record<string, unknown>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) {
@@ -229,6 +247,17 @@ export const reviewApi = {
       + "/results" + qs({ project_id: projectId })),
   caseReviews: (projectId: string, caseId: string) =>
     get<{ items: CaseReviewLink[] }>("/functional-cases/" + enc(caseId) + "/reviews"
+      + qs({ project_id: projectId })),
+
+  // ── 1.6 评审流程化（2026-12-08 对齐波 B1）───────────────────────────────
+  /** 开始评审（幂等；已开始的再点也回详情，回执以服务端为准）。
+   *  刻意没有「结束评审」：库里没有完成位，completed 是 resolved==total 的读时派生。 */
+  start: (projectId: string, reviewId: string) =>
+    post<ReviewRow>("/case-reviews/" + enc(reviewId) + "/start",
+      { project_id: projectId, review_id: reviewId }),
+  /** 详情 + 评审人结果分布一枪取回（合计与列表同源，前端不做二次聚合）。 */
+  distribution: (projectId: string, reviewId: string) =>
+    get<ReviewDistribution>("/case-reviews/" + enc(reviewId) + "/distribution"
       + qs({ project_id: projectId })),
 };
 

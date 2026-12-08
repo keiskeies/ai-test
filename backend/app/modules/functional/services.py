@@ -46,6 +46,7 @@ from app.shared.custom_fields import (
     validate_custom_values,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.object_change import ObjectChange, record_change
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.tags import join_tags, split_tags
 
@@ -68,6 +69,14 @@ PLAN_RECORD = table("plan_record", column("id"), column("project_id"),
 # D376 已退役）。RUN_RECORD 反射表列：主键 + 作用域 + D374 新增列。
 RUN_RECORD = table("run_record", column("id"), column("project_id"), column("plan_id"))
 PROJECT_VERSION = table("project_version", column("id"), column("project_id"), column("name"))
+# 1.4 关联缺陷（详情读面）：defect 域模型不许横向 import（契约 1），按表名反射只取渲染
+# 一行关联缺陷要用的列（testplan D207 / 本文件 D277 同款先例）。写面不在这边——
+# 加/删关联永远走 defect 域自己的 defect_link_add / defect_link_remove，写入口只有一份。
+DEFECT = table("defect", column("id"), column("project_id"), column("num"), column("title"),
+               column("status"), column("priority"), column("severity"),
+               column("recycled"), column("handle_user_id"))
+DEFECT_CASE_LINK = table("defect_case_link", column("id"), column("project_id"),
+                         column("defect_id"), column("case_id"), column("case_type"))
 AUTOMATION_SUBJECT_TABLES = {
     "api_case": table("api_case", column("id"), column("project_id"), column("name")),
     "scenario": table("scenario", column("id"), column("project_id"), column("name")),
@@ -111,6 +120,12 @@ register(FUNCTIONAL_CASE_LIST_FILTER)
 # 逐槽对表 MS 的 message_task.json FUNCTIONAL_CASE_TASK 见
 # docs/2026-11-24-metersphere-parity-gap.md 的 D322 一节（REVIEW_* / EXECUTE_* 为何不做）。
 OBJECT_TYPE = "FUNCTIONAL_CASE"
+# 1.4：object_change 表的 object_type 值（D344 家族用小写域码：defect / env），
+# 与上面订阅轴的 OBJECT_TYPE（notify 词表用大写）不是一回事，别混用。
+CHANGE_OBJECT_TYPE = "functional_case"
+# 关联缺陷读面固定过滤：defect_case_link.case_type 的用例类型码（缺陷域 CASE_TABLES
+# 同一字面量；契约 1 不许 import，值由 tests 的相等断言钉住分叉）。
+CASE_LINK_TYPE = "functional_case"
 CASE_EVENT_CREATE = "CREATE"
 CASE_EVENT_STATUS_CHANGED = "STATUS_CHANGED"
 CASE_EVENT_DELETED = "DELETED"
@@ -658,57 +673,86 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
     assert ctx.db is not None
     c = await _case(ctx.db, payload.project_id, payload.case_id)
     content_changed = False
+    # 1.4 变更流水（对齐 D344 口径，写法照 defect_update）：旧值必须在动手**之前**取，
+    # 下面逐字段比对、只收「真变了」的进 changes（每条 append 都写在该字段赋值之前）；
+    # 没改任何东西的保存不往时间线塞空流水（record_change 对空 changes 返回 0、不落行）。
+    changes: list[dict] = []
     if payload.name is not None:
         if payload.name != c.name:
             content_changed = True
+            changes.append({"field": "name", "from": c.name, "to": payload.name})
         c.name = payload.name
     if payload.priority is not None:
+        if payload.priority != c.priority:
+            changes.append({"field": "priority", "from": c.priority, "to": payload.priority})
         c.priority = payload.priority
     if payload.description_set:
         if (payload.description or "") != (c.description or ""):
             content_changed = True
+            changes.append({"field": "description", "from": c.description,
+                            "to": payload.description})
         c.description = payload.description
     # D289：前置条件/步骤/备注是「用例内容」，改动同样触发自动重评审。
     if payload.precondition_set:
         if (payload.precondition or "") != (c.precondition or ""):
             content_changed = True
+            changes.append({"field": "precondition", "from": c.precondition,
+                            "to": payload.precondition})
         c.precondition = payload.precondition
     if payload.steps_set:
         dumped = _dump_steps(payload.steps or [])
         if dumped != c.steps:
             content_changed = True
+            # 步骤是 JSON 结构体：整体记 from/to（摊平成字段级没有稳定 key，整体才是事实）
+            changes.append({"field": "steps", "from": c.steps, "to": dumped})
         c.steps = dumped
     if payload.remark_set:
         if (payload.remark or "") != (c.remark or ""):
             content_changed = True
+            changes.append({"field": "remark", "from": c.remark, "to": payload.remark})
         c.remark = payload.remark
     # 用例状态是流程轴，不是内容：改了不该触发重评审。
     # D322：快照原值供发射点判「真的变了没」——payload 带了和当前一样的值很常见（表单原样
     # 送回），按「请求带了就发」写会让一次只改标题的保存顺带发一条状态通知（缺陷轴同一洞）。
     from_case_status = c.case_status
     if payload.case_status is not None:
+        if payload.case_status != c.case_status:
+            changes.append({"field": "case_status", "from": c.case_status,
+                            "to": payload.case_status})
         c.case_status = payload.case_status
     # D281：责任人三态——不带 = 不改、带 null = 清空、带值 = 改且必须是本项目成员。
     from_owner_id = c.owner_id
     if payload.owner_set:
         if payload.owner_id is not None:
             await _check_member(ctx.db, payload.project_id, payload.owner_id)
+        if payload.owner_id != c.owner_id:
+            changes.append({"field": "owner_id", "from": c.owner_id, "to": payload.owner_id})
         c.owner_id = payload.owner_id
     # D283：标签 None = 不改、[] = 清空
     if payload.tags is not None:
-        c.tags = join_tags(payload.tags)
+        new_tags = join_tags(payload.tags)
+        if new_tags != c.tags:
+            changes.append({"field": "tags", "from": c.tags, "to": new_tags})
+        c.tags = new_tags
     if payload.module_set:
         if payload.module_id is not None:
             await _module(ctx.db, payload.project_id, payload.module_id)
+        if payload.module_id != c.module_id:
+            changes.append({"field": "module_id", "from": c.module_id, "to": payload.module_id})
         c.module_id = payload.module_id
     # D295：版本三态（version_set=true 时 version_id 可为 null 清空）
     if payload.version_set:
         if payload.version_id:
             await assert_version(ctx.db, c.project_id, payload.version_id)
+        if payload.version_id != c.version_id:
+            changes.append({"field": "version_id", "from": c.version_id,
+                            "to": payload.version_id})
         c.version_id = payload.version_id
     # D330：需求单号三态（不带 = 不改、带 null = 解绑、带值 = 改）。没有成员/项目归属可校验
     # ——它是别家系统的单号，本仓没有需求平台，校验「存在」等于凭空发明一个真值来源。
     if payload.demand_id_set:
+        if payload.demand_id != c.demand_id:
+            changes.append({"field": "demand_id", "from": c.demand_id, "to": payload.demand_id})
         c.demand_id = payload.demand_id
     if payload.template_id is not None or payload.custom_fields is not None:
         current = (await _load_custom_values(ctx.db, [c.id])).get(c.id, {})
@@ -720,6 +764,9 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
         incoming = current if payload.custom_fields is None else payload.custom_fields
         values = _validate_custom(resolved.fields, incoming, require_all=True)
         await _replace_custom_values(ctx.db, c.id, payload.project_id, values)
+        if resolved.template_id != c.template_id:
+            changes.append({"field": "template_id", "from": c.template_id,
+                            "to": resolved.template_id})
         c.template_id = resolved.template_id
     if content_changed:
         spec = REGISTRY.get("project_application_enabled")
@@ -734,6 +781,14 @@ async def functional_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.
                         "project_id": payload.project_id, "case_id": c.id,
                     }), ctx)
     c.updated_by = ctx.user_id
+    # 1.4：变更流水与用例本体同事务落库（调用方 commit 一并提交）；actor 记当前操作人。
+    # 口径与 defect_update 的 D344 调用逐字同源。已知边界：自定义字段的值级 diff 不入
+    # 流水（只在模板切换时记 template_id 一项）——值的载荷形状经 load/dump 两次变换，
+    # 直接比对会造出假 diff，留给值快照口径统一后再补，不假装已有。
+    await record_change(
+        ctx.db, project_id=c.project_id, object_type=CHANGE_OBJECT_TYPE, object_id=c.id,
+        action="functional_case_update", changes=changes or None, actor_id=ctx.user_id,
+    )
     await ctx.db.commit()
     # D322 发射点：状态**真的**换了才发（判据与缺陷轴同形）。payload 带了与当前一样的值很常见
     # （表单原样送回），按「请求带了 case_status 就发」写会让一次只改标题的保存顺带发一条状态通知。
@@ -1837,3 +1892,104 @@ async def functional_case_automation_status_sync(
                                from_status_name=CASE_STATUS_LABEL.get(old, old))
                                for c, old in from_status])
     return OkOut(ok=True)
+
+
+# ══════════════════ 1.4 详情补齐：关联缺陷 / 变更历史（2026-12-08 对齐波 B1） ══════════════════
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_defect_links",
+    description="用例视角的关联缺陷（双向读面的用例侧；写面在 defect 域）",
+    http={"method": "GET", "path": "/functional-cases/{case_id}/defect-links",
+          "tags": ["functional"]},
+)
+async def functional_case_defect_links(payload: schemas.CaseDefectListIn,
+                                       ctx) -> schemas.CaseDefectListOut:
+    """关联缺陷的用例侧读面：`defect_case_link(case_id, case_type)` 反查 + defect 行投影。
+
+    双向口径：缺陷侧已有 `defect_link_list`（GET /defects/{id}/case-links），这边补上
+    反方向，两条读腿查同一张表，没有第二张关联表（对齐计划 D3）。加/删关联永远走
+    defect 域的 defect_link_add / defect_link_remove（perm defect:link:update），
+    本域不开写腿——写入口只有一份，权限语义也只在缺陷域解释一次。
+
+    回收站里的缺陷照常列出并带 recycled=True：关联是事实，缺陷进回收站不抹掉事实；
+    前端如实标注，不静默消失（对齐计划 D10 的反面——「藏着不算没有」）。
+    悬挂链接（defect 行被彻底删除）不显示——行没了就没有可渲染的事实，与 defect 侧
+    对悬挂用例的「查不到即不显示」同口径（DefectCaseLink 类注释登记的已知债）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id, include_recycled=True)
+    links = (await ctx.db.execute(
+        select(DEFECT_CASE_LINK.c.id, DEFECT_CASE_LINK.c.defect_id)
+        .where(DEFECT_CASE_LINK.c.project_id == payload.project_id,
+               DEFECT_CASE_LINK.c.case_id == payload.case_id,
+               DEFECT_CASE_LINK.c.case_type == CASE_LINK_TYPE)
+    )).all()
+    if not links:
+        return schemas.CaseDefectListOut(items=[], total=0)
+    defect_ids = [d for _, d in links]
+    defects = (await ctx.db.execute(
+        select(DEFECT).where(DEFECT.c.id.in_(defect_ids))
+    )).all()
+    by_id = {d.id: d for d in defects}
+    # 原写法把 `if did in by_id` 挂在外层推导式上，而 did 只在内层生成器里绑定 →
+    # 只要有一条关联就 NameError（能 import、能过类型检查，跑起来必炸）。
+    # 改成显式循环，语义与原意图一致：关联行指向已物理删除的缺陷 → 跳过，不画半行。
+    items: list[schemas.CaseDefectOut] = []
+    for link_id, defect_id in links:
+        d = by_id.get(defect_id)
+        if d is None:
+            continue
+        items.append(schemas.CaseDefectOut(
+            link_id=link_id, defect_id=d.id, num=d.num, title=d.title, status=d.status,
+            priority=d.priority, severity=d.severity, recycled=bool(d.recycled),
+            handle_user_id=d.handle_user_id))
+    # 人读编号降序：新缺陷在上面，与缺陷列表默认排序同一口径（defect 列表按 num 排）。
+    items.sort(key=lambda x: x.num, reverse=True)
+    return schemas.CaseDefectListOut(items=items, total=len(items))
+
+
+@service(
+    perm="functional:case:read", effect="read", name="functional_case_change_list",
+    description="用例变更历史（object_change 流水，seq 最新在前）",
+    http={"method": "GET", "path": "/functional-cases/{case_id}/changes",
+          "tags": ["functional"]},
+)
+async def functional_case_change_list(payload: schemas.CaseChangeListIn,
+                                      ctx) -> schemas.CaseChangeListOut:
+    """功能用例的变更时间线读面。
+
+    为什么不复用 `object_change_list`（POST /object-changes）：那张读面的
+    `_TYPE_READ_PERM` 只认 defect / env，未知类型 400（D344 第一刀口径），而
+    objectchange 模块在只读名单里不许我动。查询形状逐字同源：同一张
+    `app.shared.object_change`、同样按 (object_type, object_id) 过滤 + seq 降序 +
+    paginate_page 翻页——读的是同一份事实，只是权限位换成用例域的读位。
+
+    诚实边界：流水自 functional_case_update 接入 record_change 那天起才有；此前改过
+    多少轮，没有可考的记录，空列表就渲染空态，不编历史。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:read")
+    assert ctx.db is not None
+    await _case(ctx.db, payload.project_id, payload.case_id, include_recycled=True)
+    stmt = (
+        select(ObjectChange)
+        .where(
+            ObjectChange.project_id == payload.project_id,
+            ObjectChange.object_type == CHANGE_OBJECT_TYPE,
+            ObjectChange.object_id == payload.case_id,
+        )
+        .order_by(ObjectChange.seq.desc())
+    )
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    names = await _user_names(ctx.db, {r.actor_id for r in page.items})
+    return schemas.CaseChangeListOut(
+        items=[schemas.CaseChangeOut(
+            id=r.id, seq=r.seq, action=r.action, entry=r.entry,
+            actor_id=r.actor_id, actor_name=names.get(r.actor_id or ""),
+            ts=schemas.iso(r.ts), changes=r.changes,
+        ) for r in page.items],
+        total=page.total,
+    )

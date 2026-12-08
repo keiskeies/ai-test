@@ -1265,3 +1265,85 @@ async def review_case_auto_re_review(payload: schemas.AutoReReviewIn,
         await _re_review_one(ctx.db, await _review(ctx.db, payload.project_id, lnk.review_id), lnk)
     _ = review_ids
     return schemas.AutoReReviewOut(affected=len(links))
+
+
+# ══════════════════ 1.6 评审流程化（2026-12-08 对齐波 B1） ══════════════════
+
+
+@service(
+    perm="review:review:update", effect="write", name="review_start",
+    description="开始评审（幂等；把评审从「存在」变成「在跑」）",
+    http={"method": "POST", "path": "/case-reviews/{review_id}/start", "tags": ["review"]},
+    tool=False,
+)
+async def review_start(payload: schemas.ReviewStartIn, ctx) -> schemas.ReviewDetailOut:
+    """MS 详情页「开始评审」的等价面：显式把 started 翻成 True。
+
+    此前 `started` 只有第一条结论提交时才顺带翻真（_submit_one），评审从头到尾没有
+    一个「让评审跑起来」的动作。这个入口是幂等的：已开始的再点是 no-op，回执照常是
+    详情（前端据此刷新状态徽章，不本地乐观翻转——与关注回执同一口径，服务端现查）。
+
+    刻意**没有**「结束评审」：库里没有可写的完成位（status 是读时聚合，库里只有
+    started 一个布尔；resolved==total 才叫 completed，见 _summary），硬造一个「结束」
+    要么加列（本轮禁迁移）要么造第二份真相（对齐计划 D 系列明令禁止）。完成态的出口
+    就是把最后一条用例出完结论，已登记给 leader 的设计异议见交付报告。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:update")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    if not r.started:
+        r.started = True
+        r.updated_by = ctx.user_id
+        await ctx.db.commit()
+    return await _review_detail_out(ctx.db, r, ctx.user_id)
+
+
+@service(
+    perm="review:review:read", effect="read", name="review_distribution",
+    description="评审详情 + 评审人结果分布（用例级合计与列表同源，前端不做二次聚合）",
+    http={"method": "GET", "path": "/case-reviews/{review_id}/distribution", "tags": ["review"]},
+)
+async def review_distribution(payload: schemas.ReviewGetIn,
+                              ctx) -> schemas.ReviewDistributionOut:
+    """详情页一枪取回「合计 + 每人分布 + 关注态」。
+
+    同源保证写死在代码形状里：合计字段来自 `_review_detail_out` → `_review_fields` →
+    `_summary` ——与列表页每一行是同一个函数；人员分布的 pass/fail 读的是每位评审人
+    最新 active 结论（`_latest_active`），与 `_case_result` 判定用例结论用的是同一批
+    行。前端只渲染，不再扫列表自己加总。
+
+    每人口径：assigned = 分派行（CaseReviewReviewer）里还在评审里的用例数；
+    pass/fail = 该评审人 active 结论的 action 计数；pending = assigned − pass − fail。
+    已出结论但从未分派（或已被摘掉评审人）的结论不进任何人的行——归属看分派行，
+    与「谁能提交」的判定（_submit_one 的 reviewers 门槛）同一事实来源。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:read")
+    assert ctx.db is not None
+    r = await _review(ctx.db, payload.project_id, payload.review_id)
+    detail = await _review_detail_out(ctx.db, r, ctx.user_id)
+    live_case_ids = {lnk.case_id for lnk in (await ctx.db.execute(
+        select(CaseReviewCase).where(CaseReviewCase.review_id == r.id))).scalars().all()}
+    assigned: dict[str, set[str]] = {}
+    for row in (await ctx.db.execute(select(CaseReviewReviewer.user_id, CaseReviewReviewer.case_id)
+                                     .where(CaseReviewReviewer.review_id == r.id))).all():
+        if row.case_id in live_case_ids:
+            assigned.setdefault(row.user_id, set()).add(row.case_id)
+    # 每个评审人在每条用例上的最新 active 结论：先按 (case, user) 摊开再逐人计数。
+    counts: dict[str, dict[str, int]] = {u: {"pass": 0, "fail": 0} for u in assigned}
+    for case_id in live_case_ids:
+        latest = await _latest_active(ctx.db, r.id, case_id)
+        for user_id, res in latest.items():
+            bucket = counts.get(user_id)
+            if bucket is not None and res.action in ("pass", "fail"):
+                bucket[res.action] += 1
+    names = await _user_names(ctx.db, set(assigned))
+    rows = [schemas.ReviewReviewerResultOut(
+        user_id=u, name=names.get(u), assigned=len(cids),
+        pass_count=counts[u]["pass"], fail_count=counts[u]["fail"],
+        pending_count=len(cids) - counts[u]["pass"] - counts[u]["fail"],
+    ) for u, cids in assigned.items()]
+    # 承担多的在前，同量按名字排；没分派过的人不出现（分布说的是「谁干了多少」）。
+    rows.sort(key=lambda x: (-x.assigned, x.name or x.user_id))
+    return schemas.ReviewDistributionOut(reviewer_results=rows, **detail.model_dump())

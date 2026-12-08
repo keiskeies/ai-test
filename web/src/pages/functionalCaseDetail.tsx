@@ -4,12 +4,17 @@
 // 这四项在列表页的抽屉里能改，详情页却一个字都不显示——点进来看不到「这条用例怎么执行」，
 // 详情页就只剩名称与优先级。模板仍在创建后固定（与 MS 的模板选择器只在新建时出现一致），
 // 模块可移动。
+// 1.4 详情补齐（2026-12-08 对齐波 B1）：在主栏补上三块此前没有的从属数据——
+// 关联缺陷（defect_case_link 的双向读面：写面在缺陷域，这里只反查）、前后置依赖
+// （带计数与诚实空态，替代此前无计数的共享卡）、变更历史（object_change 流水，
+// 口径与缺陷详情 D344 同源）。页内自建呈现而非改 ui/CaseRelations：那一刀不在
+// 本刀所有权内，见开发波次派发 §一。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Alert, Button, Input, Select, Space, Table, Tag, Typography, message,
 } from "antd";
-import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
@@ -17,15 +22,18 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import {
   CASE_STATUS_OPTIONS, caseStatusLabel, functionalApi,
-  type CaseDetail, type CaseStep, type FunctionalModuleNode,
+  type CaseChangeRow, type CaseDefectLink, type CaseDetail, type CaseRelationItem,
+  type CaseRelations, type CaseRow, type CaseStep, type FunctionalModuleNode,
 } from "../api/functional";
+import { defectApi, severityMeta, statusMeta, type DefectRow } from "../api/defect";
 import { projectMetaApi, type TemplateDetail } from "../api/projectMeta";
 import { reviewApi, REVIEW_STATUS_META, RESULT_META, type CaseReviewLink } from "../api/review";
 import CustomFieldForm from "../ui/CustomFields";
 import Attachments from "../ui/Attachments";
 import CaseComments from "../ui/CaseComments";
-import CaseRelations from "../ui/CaseRelations";
 import AutomationLinks from "../ui/AutomationLinks";
+import EmptyState from "../ui/EmptyState";
+import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
 import { fmtTime } from "../shared/timefmt";
 import { flattenModules } from "./functionalCases";
@@ -38,6 +46,288 @@ type MemberRow = { user_id: string; account: string | null; name: string | null 
 type StepRow = CaseStep & { key: number };
 let stepKeySeq = 0;
 const nextStepKey = (): number => { stepKeySeq += 1; return stepKeySeq; };
+
+/** 1.4 关联缺陷卡（双向读面的用例侧）。写面刻意不在这里新造一条：加/删都调缺陷域
+ *  既有的 defectApi.addLinks / removeLink（perm defect:link:update），单一写入口。
+ *  读入口随 functional:case:read（新端点本身就挂这一位，后端门禁永远在服务端）；
+ *  候选挑选还要 defect:defect:read——缺它就不画「关联缺陷」钮，点开的 403 不该存在。 */
+function DefectLinksCard({ projectId, caseId, canLink, canPick }: {
+  projectId: string; caseId: string; canLink: boolean; canPick: boolean;
+}) {
+  const nav = useNavigate();
+  const [items, setItems] = useState<CaseDefectLink[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<string | undefined>();
+  const [candidates, setCandidates] = useState<DefectRow[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try { setItems((await functionalApi.defectLinks(projectId, caseId)).items); }
+    catch { setErr("关联缺陷没取到——不代表没有关联，刷新或重试本卡片"); }
+  }, [projectId, caseId]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function openAdd(): Promise<void> {
+    setOpen(true); setPicked(undefined); setModalErr(null);
+    try {
+      const r = await defectApi.list({ project_id: projectId, current: 1, size: 200 });
+      const linked = new Set(items.map((x) => x.defect_id));
+      setCandidates(r.items.filter((d) => !d.recycled && !linked.has(d.id)));
+    } catch { setCandidates([]); }
+  }
+
+  async function submit(): Promise<void> {
+    if (!picked) return;
+    setBusy(true); setModalErr(null);
+    try {
+      const out = await defectApi.addLinks(projectId, picked, "functional_case", [caseId]);
+      message.success(out.created > 0 ? "已关联" : "该缺陷本来就已关联");
+      setOpen(false); await load();
+    } catch (e) {
+      if (e instanceof ApiErr) setModalErr(e.message);
+    } finally { setBusy(false); }
+  }
+
+  async function remove(r: CaseDefectLink): Promise<void> {
+    try {
+      await defectApi.removeLink(projectId, r.defect_id, r.link_id);
+      message.success("已取消关联");
+      await load();
+    } catch { /* toast */ }
+  }
+
+  return (
+    <div data-testid="fcd-defects">
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Typography.Title level={5} style={{ margin: 0 }}>关联缺陷（{items.length}）</Typography.Title>
+        {canLink && canPick && (
+          <Button size="small" data-testid="fcd-defect-add" onClick={() => void openAdd()}>关联缺陷</Button>
+        )}
+      </Space>
+      {err ? (
+        <EmptyState variant="error" compact testId="fcd-defects-error" title={err}
+          primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
+      ) : items.length === 0 ? (
+        <EmptyState compact testId="fcd-defects-empty"
+          title="当前没有关联缺陷"
+          primary={canLink && canPick
+            ? <Button size="small" data-testid="fcd-defects-empty-add" onClick={() => void openAdd()}>关联缺陷</Button>
+            : undefined} />
+      ) : (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          {items.map((d) => {
+            const sm = statusMeta(d.status);
+            return (
+              <Space key={d.link_id} size={8} wrap data-testid="fcd-defect-row">
+                <Typography.Link data-testid={`fcd-defect-${d.defect_id}`}
+                  onClick={() => nav("/defects/" + d.defect_id)}>
+                  {d.num} {d.title}
+                </Typography.Link>
+                <Tag color={sm.color}>{sm.label}</Tag>
+                <Tag>{d.priority}</Tag>
+                {d.severity && <Tag color={severityMeta(d.severity).color}>{severityMeta(d.severity).label}</Tag>}
+                {d.recycled && <Tag color="red">回收站</Tag>}
+                {canLink && (
+                  <Button size="small" type="link" danger data-testid={`fcd-defect-remove-${d.link_id}`}
+                    onClick={() => void remove(d)}>
+                    取消关联
+                  </Button>
+                )}
+              </Space>
+            );
+          })}
+        </Space>
+      )}
+
+      <ModalShell open={open} onCancel={() => setOpen(false)} centered size="md"
+        title="关联缺陷" okText="关联" cancelText="取消"
+        okButtonProps={{ loading: busy, disabled: !picked, "data-testid": "fcd-defect-link-ok" }}
+        onOk={() => void submit()}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Select showSearch optionFilterProp="label" style={{ width: "100%" }} value={picked}
+            data-testid="fcd-defect-link-select" onChange={setPicked} placeholder="选择缺陷（名称或编号搜索）"
+            options={candidates.map((d) => ({ value: d.id, label: d.num + " " + d.title }))} />
+          <Typography.Text type="secondary" className="tp-text-sm">
+            回收站里的缺陷不出现在候选里；已关联过的也不会重复出现。
+          </Typography.Text>
+          {modalErr && <Typography.Text type="danger">{modalErr}</Typography.Text>}
+        </Space>
+      </ModalShell>
+    </div>
+  );
+}
+
+/** 1.4 前后置依赖卡：与共享 ui/CaseRelations 同款交互，但补齐派发点名要的两件事——
+ *  标题带计数、空态对读的人也在（共享卡无计数，且「没有前后置关系」只在 canEdit 时画，
+ *  只读用户看到的是两块裸「无」；那一刀不在本刀所有权内，故在本页自建呈现）。
+ *  读写仍走 functional:case:read / functional:case:update 同一组端点，不是第二套数据。 */
+function RelationsCard({ projectId, caseId, canEdit }: {
+  projectId: string; caseId: string; canEdit: boolean;
+}) {
+  const [rel, setRel] = useState<CaseRelations>({ predecessors: [], successors: [] });
+  const [err, setErr] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [type, setType] = useState<"predecessor" | "successor">("predecessor");
+  const [target, setTarget] = useState<string | undefined>();
+  const [candidates, setCandidates] = useState<CaseRow[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [modalErr, setModalErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try { setRel(await functionalApi.relations(projectId, caseId)); }
+    catch { setErr("前后置关系没取到——不代表没有关系，刷新或重试本卡片"); }
+  }, [projectId, caseId]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function openAdd(kind: "predecessor" | "successor"): Promise<void> {
+    setType(kind); setOpen(true); setTarget(undefined); setModalErr(null);
+    try {
+      const r = await functionalApi.listCases({ project_id: projectId, current: 1, size: 200 });
+      setCandidates(r.items.filter((c) => !c.recycled && c.id !== caseId));
+    } catch { setCandidates([]); }
+  }
+
+  async function submit(): Promise<void> {
+    if (!target) return;
+    setBusy(true); setModalErr(null);
+    try {
+      await functionalApi.addRelation(projectId, caseId, target, type);
+      message.success("关系已添加");
+      setOpen(false); await load();
+    } catch (e) {
+      if (e instanceof ApiErr) setModalErr(e.message);
+    } finally { setBusy(false); }
+  }
+
+  async function remove(r: CaseRelationItem): Promise<void> {
+    try {
+      await functionalApi.deleteRelation(projectId, r.relation_id);
+      message.success("关系已删除");
+      await load();
+    } catch { /* toast */ }
+  }
+
+  const group = (items: CaseRelationItem[], label: string, kind: "predecessor" | "successor") => (
+    <Space size={6} wrap>
+      <Typography.Text strong>{label}</Typography.Text>
+      {items.length === 0 ? <Typography.Text type="secondary" className="tp-text-sm">无</Typography.Text>
+        : items.map((x) => (
+          <Tag key={x.relation_id} closable={canEdit}
+            onClose={(e) => { e.preventDefault(); void remove(x); }}>
+            {x.case.num} {x.case.name}
+          </Tag>
+        ))}
+      {canEdit && items.length === 0 && (
+        <Button size="small" type="link" icon={<PlusOutlined />}
+          onClick={() => void openAdd(kind)}>
+          添加
+        </Button>
+      )}
+    </Space>
+  );
+  const empty = rel.predecessors.length === 0 && rel.successors.length === 0;
+
+  return (
+    <div data-testid="fcd-relations">
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Typography.Title level={5} style={{ margin: 0 }} data-testid="fcd-relations-title">
+          前后置用例（前置 {rel.predecessors.length} / 后置 {rel.successors.length}）
+        </Typography.Title>
+        {canEdit && (
+          <Button size="small" data-testid="fcd-relation-add" icon={<PlusOutlined />}
+            onClick={() => void openAdd("predecessor")}>
+            添加关系
+          </Button>
+        )}
+      </Space>
+      {err ? (
+        <EmptyState variant="error" compact testId="fcd-relations-error" title={err}
+          primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
+      ) : empty ? (
+        <EmptyState compact testId="fcd-relations-empty"
+          title="当前没有前后置关系"
+          primary={canEdit
+            ? <Button size="small" data-testid="fcd-relations-empty-add"
+                onClick={() => void openAdd("predecessor")}>添加关系</Button>
+            : undefined} />
+      ) : (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          {group(rel.predecessors, "前置", "predecessor")}
+          {group(rel.successors, "后置", "successor")}
+        </Space>
+      )}
+
+      <ModalShell open={open} onCancel={() => setOpen(false)} centered size="md"
+        title="添加前后置关系" okText="添加" cancelText="取消"
+        okButtonProps={{ loading: busy, disabled: !target }} onOk={() => void submit()}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Select value={type} style={{ width: 160 }} onChange={(v) => setType(v as "predecessor" | "successor")}
+            options={[{ value: "predecessor", label: "前置（它先跑）" },
+              { value: "successor", label: "后置（它后跑）" }]} />
+          <Select showSearch optionFilterProp="label" style={{ width: "100%" }} value={target}
+            onChange={setTarget} placeholder="选择用例"
+            options={candidates.map((c) => ({ value: c.id, label: c.num + " " + c.name }))} />
+          {modalErr && <Typography.Text type="danger">{modalErr}</Typography.Text>}
+        </Space>
+      </ModalShell>
+    </div>
+  );
+}
+
+/** 1.4 变更历史卡：object_change 流水（append-only，seq 最新在前），渲染口径与缺陷
+ *  详情 D344 同款。actor 只存 id，名字由后端在页内成员里解好送过来（actor_name），
+ *  解不出就报 id 前段——不演成「某个人」。 */
+function ChangeHistoryCard({ projectId, caseId, reloadKey }: {
+  projectId: string; caseId: string; reloadKey: number;
+}) {
+  const [rows, setRows] = useState<CaseChangeRow[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try { setRows((await functionalApi.changes(projectId, caseId, 1, 100)).items); }
+    catch { setErr("变更历史没取到——不代表没有改动，刷新或重试本卡片"); }
+  }, [projectId, caseId]);
+  // reloadKey：保存成功后由父层 +1 触发重拉（流水是服务端真值，不在前端拼假行）。
+  useEffect(() => { void load(); }, [load, reloadKey]);
+
+  return (
+    <div data-testid="fcd-history">
+      <Typography.Title level={5} style={{ marginTop: 0 }} data-testid="fcd-history-title">
+        变更历史（{rows.length}）
+      </Typography.Title>
+      {err ? (
+        <EmptyState variant="error" compact testId="fcd-history-error" title={err}
+          primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
+      ) : rows.length === 0 ? (
+        <EmptyState compact testId="fcd-history-empty" title="暂无变更记录"
+          desc="字段级流水从本次改造上线后开始积累，更早的改动不会追溯出现。" />
+      ) : (
+        <Space direction="vertical" size={8} style={{ width: "100%" }}>
+          {rows.map((h) => (
+            <div key={h.id} data-testid="fcd-history-row">
+              <Space size={8} wrap>
+                <Typography.Text strong>{h.action}</Typography.Text>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {(h.actor_name ?? h.actor_id?.slice(0, 8)) || "系统"} · {fmtTime(h.ts) ?? "—"}
+                </Typography.Text>
+              </Space>
+              {(h.changes ?? []).map((c, i) => (
+                <Typography.Text key={i} className="tp-text-sm" data-testid="fcd-history-change">
+                  {c.field}：{JSON.stringify(c.from ?? "∅")} → {JSON.stringify(c.to ?? "∅")}
+                </Typography.Text>
+              ))}
+            </div>
+          ))}
+        </Space>
+      )}
+    </div>
+  );
+}
 
 function Detail({ id }: { id: string }) {
   const { project, user } = useAuth();
@@ -70,6 +360,8 @@ function Detail({ id }: { id: string }) {
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  // 1.4：保存成功后 bump 一下，变更历史卡据此重拉服务端流水（不在前端拼假行）。
+  const [historyKey, setHistoryKey] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -133,6 +425,7 @@ function Detail({ id }: { id: string }) {
       setSteps((out.steps ?? []).map((s) => ({ ...s, key: nextStepKey() })));
       setRemark(out.remark ?? "");
       setCaseStatus(out.case_status || "prepare");
+      setHistoryKey((k) => k + 1);
       message.success("已保存");
     } catch (e) {
       if (e instanceof ApiErr) setSaveErr(e.message);
@@ -283,11 +576,20 @@ function Detail({ id }: { id: string }) {
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
-            <CaseRelations projectId={pid} caseId={row.id} canEdit={canUpdate} />
+            <RelationsCard projectId={pid} caseId={row.id} canEdit={canUpdate} />
+          </div>
+
+          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+            <DefectLinksCard projectId={pid} caseId={row.id}
+              canLink={can(perms, "defect:link:update")} canPick={can(perms, "defect:defect:read")} />
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
             <AutomationLinks projectId={pid} caseId={row.id} canEdit={canUpdate} />
+          </div>
+
+          <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+            <ChangeHistoryCard projectId={pid} caseId={row.id} reloadKey={historyKey} />
           </div>
 
           <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>

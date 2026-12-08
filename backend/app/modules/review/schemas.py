@@ -197,6 +197,45 @@ class ReviewFollowOut(BaseModel):
     follower_count: int = 0
 
 
+# ══════════ 1.6 评审流程化（2026-12-08 对齐波 B1）══════════
+
+
+class ReviewStartIn(BaseModel):
+    project_id: str
+    review_id: str
+
+
+class ReviewReviewerResultOut(BaseModel):
+    """一位评审人在该评审里的结论分布。
+
+    `assigned` = 分派给他、且仍在评审里的用例数；`pass/fail` = 他本人最新有效结论
+    （active result）的 pass/fail 条数；`pending` = assigned - pass - fail。
+    各评审人的数字**不能相加当作评审总数**——multiple 规则下一条用例分派给多人会
+    在每人行各计一次，用例级合计永远看 `ReviewDistributionOut.case_count`（与列表
+    同源的那份）。
+    """
+
+    user_id: str
+    name: str | None = None
+    assigned: int = 0
+    pass_count: int = 0
+    fail_count: int = 0
+    pending_count: int = 0
+
+
+class ReviewDistributionOut(ReviewDetailOut):
+    """评审详情（含关注态）+ 评审人结果分布。
+
+    继承 ReviewDetailOut：用例级合计（status/case_count/pass_count/resolved_count/
+    pass_rate）与服务端 `_summary` 一次算出，和列表行是**同一函数同一口径**——前端
+    详情页只发这一枪就拿到「合计 + 人员分布 + 关注态」，不再自己扫用例表二次聚合
+    （对齐计划 1.6 的「同一处取数」）。
+    未分派给任何人但有结论的用例没有「人」可归属，只进合计、不进任何一行人员分布。
+    """
+
+    reviewer_results: list[ReviewReviewerResultOut] = []
+
+
 class ReviewBatchMoveIn(BaseModel):
     """D334：评审批量移模块（MS `TestCaseReviewController.java:170 /batch/move` 的等价面）。
 

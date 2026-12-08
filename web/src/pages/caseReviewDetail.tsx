@@ -1,10 +1,12 @@
 // 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
 // 状态/通过率只从后端读（读时聚合），页面不重算。
+// 1.6 流程化：开始评审 / 关注 / 评审人结果分布——分布与合计都出自 review_distribution
+// 一个端点（与列表同一份 _summary），页面自己不加总任何一个数。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Input, Progress, Segmented, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
-import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { useAuth } from "../auth/store";
@@ -13,7 +15,8 @@ import { ApiErr, get } from "../api/client";
 import { functionalApi, type CaseRow, type MinderCase } from "../api/functional";
 import {
   ACTION_LABEL, RESULT_META, REVIEW_STATUS_META, reviewApi,
-  type ReviewCaseRow, type ReviewMinderCase, type ReviewMinderTree, type ReviewResultRow, type ReviewRow,
+  type ReviewCaseRow, type ReviewDistribution, type ReviewMinderCase, type ReviewMinderTree,
+  type ReviewResultRow,
 } from "../api/review";
 import { useAppEnabled } from "../shared/projectApps";
 import CaseMindmap from "../api/CaseMindmap";
@@ -79,7 +82,9 @@ function Detail({ id }: { id: string }) {
   const [view, setView] = useState<"list" | "mind">("list");
   const showMind = minderOn && view === "mind";
 
-  const [review, setReview] = useState<ReviewRow | null>(null);
+  // 1.6：详情改走 review_distribution 一枪取回——合计（status/pass_rate/…）+ 关注态 +
+  // 评审人分布同源同帧。列表页每行的合计来自同一个 _summary，这里永远不再自己算。
+  const [review, setReview] = useState<ReviewDistribution | null>(null);
   const [rows, setRows] = useState<ReviewCaseRow[]>([]);
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +104,9 @@ function Detail({ id }: { id: string }) {
 
   const [submitTarget, setSubmitTarget] = useState<ReviewCaseRow | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
+  // 1.6 批量不通过：专用意见弹窗（fail 无意见后端 422，弹窗先立门）
+  const [batchFailOpen, setBatchFailOpen] = useState(false);
+  const [batchFailComment, setBatchFailComment] = useState("");
   const [assocOpen, setAssocOpen] = useState(false);
   const [reviewerOpen, setReviewerOpen] = useState(false);
   const [history, setHistory] = useState<{ caseId: string; name: string; rows: ReviewResultRow[] } | null>(null);
@@ -124,8 +132,8 @@ function Detail({ id }: { id: string }) {
       setSelected([]);
     }
     try {
-      const [r, cs] = await Promise.all([reviewApi.get(pid, id), reviewApi.cases(buildListQuery(pageSize, current))]);
-      setReview(r); setRows(cs.items); setTotal(cs.total);
+      const [d, cs] = await Promise.all([reviewApi.distribution(pid, id), reviewApi.cases(buildListQuery(pageSize, current))]);
+      setReview(d); setRows(cs.items); setTotal(cs.total);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "评审详情加载失败");
     } finally { setLoading(false); }
@@ -193,7 +201,7 @@ function Detail({ id }: { id: string }) {
     try {
       const out = await reviewApi.batchSubmit(pid, id, selected, action, comment || undefined);
       message.success("已提交 " + out.affected + " 条" + (out.skipped.length ? "，跳过 " + out.skipped.length + " 条" : ""));
-      setBatchOpen(false); clearSel();
+      setBatchOpen(false); setBatchFailOpen(false); clearSel();
       await load();
     } catch { /* toast */ } finally { setBusy(false); }
   }
@@ -204,6 +212,28 @@ function Detail({ id }: { id: string }) {
       message.success("已重新提审");
       await load();
     } catch { /* toast */ }
+  }
+
+  /** 1.6 开始评审：幂等写面，回执就是详情（服务端现查），不本地乐观翻转 started。
+   *  回执形状是详情（ReviewOut + 关注态），没有分布字段——开始这个动作不改任何结论，
+   *  分布原样保留，合计/关注态/状态徽章用回执刷新。 */
+  async function startReview(): Promise<void> {
+    setBusy(true);
+    try {
+      const d = await reviewApi.start(pid, id);
+      setReview((prev) => (prev ? { ...prev, ...d } : prev));
+      message.success("评审已开始");
+    } catch { /* toast */ } finally { setBusy(false); }
+  }
+
+  /** 1.6 关注：与列表页星标同口径（服务端回执为准，不乐观翻转）。 */
+  async function toggleFollow(): Promise<void> {
+    if (!review) return;
+    setBusy(true);
+    try {
+      const out = review.followed ? await reviewApi.unfollow(pid, id) : await reviewApi.follow(pid, id);
+      setReview({ ...review, followed: out.following, follower_count: out.follower_count });
+    } catch { /* toast */ } finally { setBusy(false); }
   }
 
   async function removeRow(row: ReviewCaseRow): Promise<void> {
@@ -291,6 +321,23 @@ function Detail({ id }: { id: string }) {
 
   return (
     <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
+      {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
+          回执是服务端现查的人数，不乐观翻转（D334 口径）。 */}
+      {canUpdate && (
+        <Button type="text" data-testid="review-detail-follow"
+          data-followed={review.followed ? "1" : "0"}
+          aria-label={review.followed ? "取消关注" : "关注"}
+          loading={busy}
+          onClick={() => void toggleFollow()}
+          icon={<StarOutlined
+            style={review.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+      )}
+      {/* 1.6 开始评审：只在「未开始」且有写位时出现。刻意没有「结束评审」——库里没有
+          完成位，completed 是「所有用例都出了结论」的读时派生，硬造按钮就是假门。 */}
+      {canUpdate && review.status === "not_started" && (
+        <Button type="primary" data-testid="review-detail-start" loading={busy}
+          onClick={() => void startReview()}>开始评审</Button>
+      )}
       <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/reviews")}>返回列表</Button>
       <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
     </>}>
@@ -311,10 +358,35 @@ function Detail({ id }: { id: string }) {
           <Typography.Text>通过 {review.pass_count} / 共 {review.case_count} 条</Typography.Text>
           <Typography.Text type="secondary">已出结论 {review.resolved_count} 条</Typography.Text>
           <Typography.Text type="secondary">评审人 {review.reviewer_count} 人</Typography.Text>
+          <Typography.Text type="secondary" data-testid="review-detail-follower-count">
+            {review.follower_count ?? 0} 人关注
+          </Typography.Text>
         </Space>
         {review.description && (
           <Typography.Paragraph style={{ marginTop: 8, marginBottom: 0 }}>{review.description}</Typography.Paragraph>
         )}
+      </div>
+
+      {/* 1.6 评审人结果分布：整张表来自 review_distribution 一个端点（后端现算），
+          页面不加总任何一个数。各行 assigned 在 multiple 规则下会重复计同一用例，
+          所以这里不放「合计行」——用例级合计永远看上方那张卡（同源的那份）。 */}
+      <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
+        <Typography.Title level={5} style={{ margin: 0, marginBottom: 10 }}>
+          评审人结果分布（{(review.reviewer_results ?? []).length} 人）
+        </Typography.Title>
+        <Table key="reviewer-dist" rowKey="user_id" size="small" pagination={false}
+          dataSource={review.reviewer_results ?? []}
+          locale={{ emptyText: <EmptyState variant="first" title="当前没有分派评审人" compact /> }}
+          columns={[
+            { title: "评审人", key: "u", render: (_, x) => x.name ?? x.user_id },
+            { title: "分派", dataIndex: "assigned", width: 90 },
+            { title: "通过", dataIndex: "pass_count", width: 90,
+              render: (v: number) => <Tag color="success">{v}</Tag> },
+            { title: "不通过", dataIndex: "fail_count", width: 90,
+              render: (v: number) => <Tag color="error">{v}</Tag> },
+            { title: "待评审", dataIndex: "pending_count", width: 90,
+              render: (v: number) => <Tag>{v}</Tag> },
+          ]} />
       </div>
 
       <div className="tp-card" style={{ padding: 16 }}>
@@ -352,6 +424,16 @@ function Detail({ id }: { id: string }) {
               {canSubmit && (
                 <Button size="small" type="primary" data-testid="review-batch-submit"
                   onClick={() => setBatchOpen(true)}>批量评审（{selected.length}）</Button>
+              )}
+              {/* 1.6 快捷批量结论：通过不欠意见所以一键直提；不通过永远欠一条意见，
+                  所以只弹意见框（后端对 fail 无意见 422，前端先把门立起来）。 */}
+              {canSubmit && (
+                <Button size="small" data-testid="review-batch-pass" loading={busy}
+                  onClick={() => void submitBatch("pass", "")}>批量通过</Button>
+              )}
+              {canSubmit && (
+                <Button size="small" danger data-testid="review-batch-fail"
+                  onClick={() => { setBatchFailComment(""); setBatchFailOpen(true); }}>批量不通过</Button>
               )}
               {canUpdate && (
                 <Button size="small" data-testid="review-batch-reviewers"
@@ -472,6 +554,20 @@ function Detail({ id }: { id: string }) {
       <SubmitModal open={batchOpen} title={"批量评审 " + selected.length + " 条用例"}
         busy={busy} onClose={() => setBatchOpen(false)}
         onSubmit={(action, comment) => submitBatch(action, comment)} />
+
+      <ModalShell open={batchFailOpen} centered size="sm"
+        title={"批量不通过 " + selected.length + " 条用例"}
+        okText="提交" cancelText="取消"
+        okButtonProps={{ loading: busy, disabled: !batchFailComment.trim(), "data-testid": "review-batch-fail-ok" }}
+        onCancel={() => setBatchFailOpen(false)}
+        onOk={() => void submitBatch("fail", batchFailComment.trim())}>
+        <Input.TextArea data-testid="review-batch-fail-comment" rows={4} value={batchFailComment}
+          placeholder="不通过必须填写意见"
+          onChange={(e) => setBatchFailComment(e.target.value)} />
+        <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ marginTop: 8 }}>
+          未分派给你的用例会跳过并回报。
+        </Typography.Paragraph>
+      </ModalShell>
 
       <ModalShell open={assocOpen} onCancel={() => setAssocOpen(false)} centered size="md"
         title="关联用例" okText={"关联" + (assocIds.length ? "（" + assocIds.length + "）" : "")}

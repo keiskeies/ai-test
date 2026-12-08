@@ -117,6 +117,35 @@ export type CaseRelationItem = {
 
 export type CaseRelations = { predecessors: CaseRelationItem[]; successors: CaseRelationItem[] };
 
+/** 1.4 关联缺陷（详情读面，双向读面的用例侧）。写面走缺陷域
+ *  `defectApi.addLinks/removeLink`（perm defect:link:update），这里只读。
+ *  `recycled` 为真的缺陷仍在列表里——回收不抹掉关联事实，前端如实标注。 */
+export type CaseDefectLink = {
+  link_id: string;
+  defect_id: string;
+  num: number;
+  title: string;
+  status: string;
+  priority: string;
+  // 后端 defect.severity 可空（nullable 列），这里写 string 会让「没填严重程度」的
+  // 关联缺陷在类型上假装非空、渲染侧却已按可空分支处理——两侧口径必须一致。
+  severity: string | null;
+  recycled: boolean;
+  handle_user_id: string | null;
+};
+
+/** 1.4 变更历史一行（object_change 流水，口径与缺陷/环境时间线 D344 同源）。 */
+export type CaseChangeRow = {
+  id: string;
+  seq: number;
+  action: string;
+  entry: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  ts: string | null;
+  changes: { field: string; from: unknown; to: unknown }[] | null;
+};
+
 export type CaseCreateBody = {
   project_id: string;
   module_id?: string | null;
@@ -327,6 +356,16 @@ export const functionalApi = {
   deleteRelation: (projectId: string, relationId: string) =>
     post<{ ok: boolean }>("/functional-case-relations/" + enc(relationId) + "/delete",
       { project_id: projectId, relation_id: relationId }),
+
+  // ── 1.4 详情补齐（2026-12-08 对齐波 B1）─────────────────────────────────
+  /** 关联缺陷（只读反查）。加/删关联用 defectApi.addLinks / removeLink。 */
+  defectLinks: (projectId: string, caseId: string) =>
+    get<{ items: CaseDefectLink[]; total: number }>("/functional-cases/" + enc(caseId)
+      + "/defect-links" + qs({ project_id: projectId })),
+  /** 变更历史（seq 最新在前；流水自写面接入日起才有，空列表如实渲染空态）。 */
+  changes: (projectId: string, caseId: string, current = 1, size = 20) =>
+    get<{ items: CaseChangeRow[]; total: number }>("/functional-cases/" + enc(caseId)
+      + "/changes" + qs({ project_id: projectId, current, size })),
 
   // ── D205：Excel 模板 / 导入 / 导出 ───────────────────────────────────────
   /** 模板下载（当前/默认模板的自定义字段列 + 填写说明页）。 */

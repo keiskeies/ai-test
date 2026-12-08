@@ -551,3 +551,67 @@ class AutomationStatusSyncIn(BaseModel):
     subject_type: str
     subject_id: str
     status: str = Field(pattern="^(passed|failed|error|fake_error)$")
+
+
+# ══════════ 1.4 详情补齐：关联缺陷 / 变更历史（2026-12-08 对齐波 B1） ══════════
+
+
+class CaseDefectListIn(BaseModel):
+    project_id: str
+    case_id: str
+
+
+class CaseDefectOut(BaseModel):
+    """关联到这条用例的一个缺陷。
+
+    `link_id` + `defect_id` 一起回：解除关联走缺陷域既有的 `defect_link_remove`，
+    它的入参正好要这两个 id，用例侧不再开第二条写腿（写入口只有一份）。
+    `status` 是缺陷工作流状态码（显示名由前端缺陷域词表渲染），`recycled` 是回收站轴
+    ——回收站里的缺陷仍算关联，前端要如实标出来，不静默消失。
+    """
+
+    link_id: str
+    defect_id: str
+    num: int
+    title: str
+    status: str
+    priority: str
+    # severity 可空：defect 表这列 nullable=True（defect 自己的 schema 也是 str|None）。
+    # 写 str 会让「没填严重程度的缺陷」在构造出参时 ValidationError → 整页 500。
+    severity: str | None
+    recycled: bool = False
+    handle_user_id: str | None = None
+
+
+class CaseDefectListOut(BaseModel):
+    items: list[CaseDefectOut] = Field(default_factory=list)
+    total: int = 0
+
+
+class CaseChangeListIn(BaseModel):
+    project_id: str
+    case_id: str
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class CaseChangeOut(BaseModel):
+    """一行变更流水（`object_change` 表，append-only）。
+
+    `changes` 是 [{field, from, to}] 字段级前后值，口径与缺陷/环境时间线（D344）逐字
+    同源；`actor_name` 现查（流水表只存 actor_id，名字不是不可变事实）。
+    """
+
+    id: str
+    seq: int
+    action: str
+    entry: str
+    actor_id: str | None = None
+    actor_name: str | None = None
+    ts: str | None = None
+    changes: list[dict[str, Any]] | None = None
+
+
+class CaseChangeListOut(BaseModel):
+    items: list[CaseChangeOut] = Field(default_factory=list)
+    total: int = 0

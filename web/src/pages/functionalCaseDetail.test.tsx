@@ -20,7 +20,8 @@ window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import FunctionalCaseDetailPage from "./functionalCaseDetail";
 import { useAuth } from "../auth/store";
-import type { CaseDetail } from "../api/functional";
+import type { CaseChangeRow, CaseDefectLink, CaseDetail, CaseRelations } from "../api/functional";
+import type { DefectRow } from "../api/defect";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -42,13 +43,34 @@ const CASE: CaseDetail = {
   followed: false, follower_count: 1,
 };
 
+const DEFECT: DefectRow = {
+  id: "d1", num: 900001, project_id: "p1", template_id: "td1", title: "登录页白屏",
+  description: null, status: "in_process", priority: "P1", source: null, severity: "major",
+  handle_user_id: null, handle_user_name: null, tags: [], custom_fields: {}, recycled: false,
+  created_by: "u1", created_by_name: "张三", updated_by: null, updated_by_name: null,
+  created_at: null, updated_at: null, delete_user: null, delete_user_name: null, delete_time: null,
+  link_count: 1, comment_count: 0, follower_count: 0, followed: false,
+};
+const LINK: CaseDefectLink = {
+  link_id: "l1", defect_id: "d1", num: 900001, title: "登录页白屏",
+  status: "in_process", priority: "P1", severity: "major", recycled: false, handle_user_id: null,
+};
+const CHANGE: CaseChangeRow = {
+  id: "g1", seq: 2, action: "functional_case_update", entry: "web", actor_id: "u1",
+  actor_name: "张三", ts: "2026-12-08T10:00:00+08:00",
+  changes: [{ field: "priority", from: "P2", to: "P0" }],
+};
+
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
 
-function mockBackend(over: { caseFail?: string; demandId?: string | null } = {}): void {
+function mockBackend(over: {
+  caseFail?: string; demandId?: string | null;
+  defectLinks?: CaseDefectLink[]; changes?: CaseChangeRow[]; relations?: CaseRelations;
+} = {}): void {
   calls.length = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -71,7 +93,24 @@ function mockBackend(over: { caseFail?: string; demandId?: string | null } = {})
       return resp(200, { items: [], total: 0 });
     }
     if (/\/functional-cases\/c1\/relations/.test(url)) {
-      return resp(200, { predecessors: [], successors: [] });
+      return resp(200, over.relations ?? { predecessors: [], successors: [] });
+    }
+    // 1.4：关联缺陷读面 / 变更历史读面（未覆写时给空集——空态本身就是被测形状）
+    if (/\/functional-cases\/c1\/defect-links/.test(url)) {
+      return resp(200, { items: over.defectLinks ?? [], total: (over.defectLinks ?? []).length });
+    }
+    if (/\/functional-cases\/c1\/changes/.test(url)) {
+      return resp(200, { items: over.changes ?? [], total: (over.changes ?? []).length });
+    }
+    // 缺陷候选（只在「关联缺陷」弹窗打开时拉）与写面回执
+    if (url.includes("/defects?") && method === "GET") {
+      return resp(200, { items: [DEFECT], total: 1 });
+    }
+    if (/\/defect-links$/.test(url) && method === "POST") {
+      return resp(200, { created: 1, skipped: 0 });
+    }
+    if (/\/defect-links\/l1\/delete$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, affected: 1 });
     }
     if (/\/templates\/tpl1(\?|$)/.test(url)) {
       return resp(200, { id: "tpl1", project_id: "p1", scene: "functional",
@@ -239,5 +278,127 @@ describe("D330 详情页需求单号", () => {
     renderPage();
     await settle();
     expect(screen.getByTestId("fcd-demand").textContent).toBe("未关联需求");
+  });
+});
+
+// ── 1.4 详情补齐（2026-12-08 对齐波 B1）：关联缺陷 / 依赖计数 / 变更历史 ──────────
+describe("1.4 关联缺陷卡", () => {
+  it("空集画「当前没有关联缺陷」空态，计数为 0（0 不当没有演，也没有假数据）", async () => {
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-defects").textContent).toContain("关联缺陷（0）");
+    expect(screen.getByTestId("fcd-defects-empty").textContent).toContain("当前没有关联缺陷");
+  });
+
+  it("有值：编号+标题、状态/优先级/严重程度中文标签、回收站如实标注、计数一致", async () => {
+    mockBackend({ defectLinks: [LINK, { ...LINK, link_id: "l2", defect_id: "d2", num: 900002,
+      title: "已回收的缺陷", recycled: true, severity: null }] });
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-defects").textContent).toContain("关联缺陷（2）");
+    expect(screen.getByTestId("fcd-defect-d1").textContent).toContain("900001 登录页白屏");
+    // 状态/严重程度标签在行的 Tag 里，不在链接元素内：major→严重，null 不画默认等级
+    expect(screen.getAllByTestId("fcd-defect-row")[0].textContent).toContain("处理中");
+    expect(screen.getAllByTestId("fcd-defect-row")[0].textContent).toContain("严重");
+    expect(screen.getByTestId("fcd-defects").textContent).toContain("回收站");
+    expect(screen.queryByTestId("fcd-defects-empty")).toBeNull();
+  });
+
+  it("添加：弹窗挑候选 → POST /defect-links 带 case_type=functional_case，成功后重拉", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-defect-add"));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/defects?"))).toBe(true));
+    const sel = screen.getByTestId("fcd-defect-link-select");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") ?? sel);
+    fireEvent.click(await screen.findByText("900001 登录页白屏"));
+    fireEvent.click(screen.getByTestId("fcd-defect-link-ok"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && c.url.endsWith("/defect-links"))).toBe(true));
+    const body = calls.find((c) => c.url.endsWith("/defect-links") && c.method === "POST")!
+      .body as { defect_id: string; case_type: string; case_ids: string[] };
+    expect(body).toMatchObject({ defect_id: "d1", case_type: "functional_case", case_ids: ["c1"] });
+    await waitFor(() => expect(calls.filter((c) => c.url.includes("/defect-links")).length)
+      .toBeGreaterThanOrEqual(3)); // 读 → 写 → 重拉读
+  });
+
+  it("取消关联：POST /defect-links/{link_id}/delete（写面在缺陷域，不在用例域新造）", async () => {
+    mockBackend({ defectLinks: [LINK] });
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fcd-defect-remove-l1"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && c.url.endsWith("/defect-links/l1/delete"))).toBe(true));
+    const body = calls.find((c) => c.url.includes("/defect-links/l1/delete"))!.body as {
+      defect_id: string; link_id: string;
+    };
+    expect(body).toMatchObject({ defect_id: "d1", link_id: "l1" });
+  });
+
+  it("没有 defect:link:update：列表仍可读，但添加/取消入口都不画（缺权限隐藏入口）", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["functional:*", "file:*", "review:*"] }, ready: true,
+    });
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-defects").textContent).toContain("关联缺陷（0）");
+    expect(screen.queryByTestId("fcd-defect-add")).toBeNull();
+    expect(screen.queryByTestId("fcd-defects-empty-add")).toBeNull();
+  });
+});
+
+describe("1.4 前后置依赖：计数与诚实空态", () => {
+  it("标题带「前置 N / 后置 M」计数", async () => {
+    mockBackend({ relations: {
+      predecessors: [{ relation_id: "r1", case: { id: "c9", num: 9, name: "前置用例" },
+        relation_type: "predecessor" }],
+      successors: [],
+    } });
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-relations-title").textContent)
+      .toContain("前后置用例（前置 1 / 后置 0）");
+    expect(screen.getByTestId("fcd-relations").textContent).toContain("9 前置用例");
+  });
+
+  it("只读用户看空依赖也得到「当前没有前后置关系」空态（旧共享卡对读者什么都没有）", async () => {
+    useAuth.setState({ project: READONLY, ready: true });
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-relations-empty").textContent).toContain("当前没有前后置关系");
+    expect(screen.queryByTestId("fcd-relations-empty-add")).toBeNull();
+    expect(screen.queryByTestId("fcd-relation-add")).toBeNull();
+  });
+});
+
+describe("1.4 变更历史卡", () => {
+  it("空流水画「暂无变更记录」并写明口径（流水自改造上线起积累）", async () => {
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-history-title").textContent).toContain("变更历史（0）");
+    expect(screen.getByTestId("fcd-history-empty").textContent).toContain("暂无变更记录");
+    expect(screen.getByTestId("fcd-history-empty").textContent).toContain("本次改造上线后开始积累");
+  });
+
+  it("有流水：seq 行渲染动作 / actor_name / 时间 / 字段级 from→to", async () => {
+    mockBackend({ changes: [CHANGE] });
+    renderPage();
+    await settle();
+    expect(screen.getByTestId("fcd-history-title").textContent).toContain("变更历史（1）");
+    const row = screen.getByTestId("fcd-history-row");
+    expect(row.textContent).toContain("functional_case_update");
+    expect(row.textContent).toContain("张三");
+    expect(screen.getByTestId("fcd-history-change").textContent)
+      .toContain('priority："P2" → "P0"');
+  });
+
+  it("保存成功后重拉流水（historyKey 联动，不在前端拼假行）", async () => {
+    renderPage();
+    await settle();
+    const before = calls.filter((c) => c.url.includes("/changes")).length;
+    fireEvent.click(screen.getByTestId("fc-detail-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    await waitFor(() => expect(calls.filter((c) => c.url.includes("/changes")).length)
+      .toBeGreaterThan(before));
   });
 });
