@@ -89,3 +89,44 @@ export const mockApi = {
       { project_id: projectId, service_id: serviceId, method, path,
         ...req }),
 };
+
+// ═══ 单接口 MOCK Tab 的绑定面（Phase 2.3 / G14，api_binding_services.py 为准）═══
+// 归属轴 = mock_rule.api_definition_id（绑身份不绑 method+path，见后端文件头）。
+// 上面的 mockApi 签名一律未动；下面全部是**新增导出**。
+//
+// mock_url 是相对 URL（"/mock/{service_id}" + 规则 path）：完整地址由前端拼 siteOrigin()
+// （后端不知道外部域名）。regex/prefix 规则下它是「示例入口」，页面文案必须说明匹配语义。
+
+export type BoundRule = MockRule & {
+  api_definition_id: string | null;
+  service_name: string;         // 服务已删 → 后端回「（服务已删除）」
+  service_enabled: boolean;     // 服务已删 → false
+  mock_base: string;
+  mock_url: string;
+};
+
+/** 新建入参：既有 RuleBody 形状 + 必填绑定身份（api_definition_id），service_id 显式给、后端不猜。 */
+export type BoundRuleCreateBody = RuleBody & { api_definition_id: string };
+
+export const mockBindingApi = {
+  /** 按接口列规则。接口不可见/不存在 → 空集 + note 点名，不 403。 */
+  listByDefinition: (projectId: string, apiDefinitionId: string) =>
+    get<{ items: BoundRule[]; note: string | null }>(
+      "/mock-rules-by-definition" + qs({ project_id: projectId, api_definition_id: apiDefinitionId })),
+  createForDefinition: (body: BoundRuleCreateBody) =>
+    post<BoundRule>("/mock-rules-for-definition", body),
+  /** 启停位（perm mock:mock:disable；角色模板是否授予由 owner 裁定，后端恒拦）。 */
+  setEnabled: (projectId: string, ruleId: string, enabled: boolean) =>
+    patch<BoundRule>("/mock-rules-enabled/" + enc(ruleId),
+      { project_id: projectId, rule_id: ruleId, enabled }),
+  /** 编辑弹窗回显源（未绑定规则 404——本面只服务绑定轴）。 */
+  getForDefinition: (projectId: string, ruleId: string) =>
+    get<BoundRule>("/mock-rules-for-definition/" + enc(ruleId) + qs({ project_id: projectId })),
+  updateForDefinition: (projectId: string, ruleId: string,
+                        body: Partial<Omit<BoundRuleCreateBody, "api_definition_id">>) =>
+    patch<BoundRule>("/mock-rules-for-definition/" + enc(ruleId),
+      { ...body, project_id: projectId, rule_id: ruleId }),
+  deleteForDefinition: (projectId: string, ruleId: string) =>
+    post<{ ok: boolean }>("/mock-rules-for-definition/" + enc(ruleId) + "/delete",
+      { project_id: projectId, rule_id: ruleId }),
+};
