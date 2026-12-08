@@ -15,7 +15,7 @@ import { Dropdown, Select, Tooltip, Typography } from "antd";
 // D296：全局版本上下文（顶栏切换器与各列表页共用一份真相）
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { versionApi, type VersionOption } from "../api/version";
-import { QuestionCircleOutlined, RobotOutlined, SearchOutlined, UserOutlined } from "../ui/icons";
+import { RobotOutlined, SearchOutlined, UserOutlined } from "../ui/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
 import CommandPalette from "../components/CommandPalette";
@@ -34,9 +34,10 @@ import { ROUTES, currentKey, leafOf, menuRoutes, trailFor } from "./navMenu";
 import HeaderCrumbs from "./HeaderCrumbs";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
+import HelpMenu from "./HelpMenu";
 import { initInboxPolling } from "../shared/inboxStore";
 // 系统参数（site_url / help_url）：登录壳挂载时拉一次，供分享/Mock 地址与顶栏帮助入口消费。
-import { bootstrapSiteUrl, useSiteUrl } from "../api/systemParams";
+import { bootstrapSiteUrl } from "../api/systemParams";
 // D318：项目应用开关（关掉即从侧栏/分享/脑图入口消失）——口径与消费点见 shared/projectApps.ts。
 import { bootstrapProjectApps, useAppEnabledFn } from "../shared/projectApps";
 
@@ -75,19 +76,7 @@ function VersionSwitcher() {
   );
 }
 
-/** 顶栏帮助入口：管理员在「系统参数」配了 help_url 才出现，新标签打开；没配就不画。 */
-function HelpEntry() {
-  const helpUrl = useSiteUrl((s) => s.helpUrl);
-  if (!helpUrl) return null;
-  return (
-    <Tooltip title="帮助文档">
-      <a className="tp-iconbtn" data-testid="shell-help" href={helpUrl} target="_blank" rel="noopener noreferrer"
-        aria-label="帮助文档" style={{ display: "inline-flex", alignItems: "center" }}>
-        <QuestionCircleOutlined size={17} />
-      </a>
-    </Tooltip>
-  );
-}
+/** 顶栏帮助入口已抽成 HelpMenu.tsx（冻结锚点 shell-help 随组件迁移，见该文件头注释）。 */
 
 export default function Shell() {
   const nav = useNavigate();
@@ -311,7 +300,7 @@ export default function Shell() {
           </Tooltip>,
           <ThemeToggle key="theme" />,
           <InboxBell key="inbox" />,
-          <HelpEntry key="help" />,
+          <HelpMenu key="help" />,
           <span key="user">{userMenu}</span>,
         ]}
         contentStyle={{ padding: 0 }}
