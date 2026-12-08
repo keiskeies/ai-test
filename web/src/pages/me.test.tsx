@@ -61,6 +61,7 @@ beforeEach(() => {
       return resp(201, { ...KEY, id: "k9", name: body.name, key: "tp_plain_once" });
     }
     if (/\/personal\/api-keys\/k1\/revoke$/.test(url) && method === "POST") return resp(200, { ok: true });
+    if (url.endsWith("/auth/password") && method === "POST") return resp(200, { ok: true });
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   useAuth.setState({
@@ -73,6 +74,11 @@ afterEach(cleanup);
 
 function renderPage(): void {
   render(<MemoryRouter><MePage /></MemoryRouter>);
+}
+
+/** 7.2 四页签：antd Tabs 只挂载当前页签，测试按名切过去（与真实用户同路径）。 */
+async function openTab(name: string): Promise<void> {
+  fireEvent.click(await screen.findByRole("tab", { name }));
 }
 
 /** 打开 antd Select 并点掉某个选项（下拉是 portal，只能从 document 里捞）。 */
@@ -92,12 +98,17 @@ async function pickOption(testId: string, label: string): Promise<void> {
 }
 
 describe("个人中心", () => {
-  it("渲染资料/资产/最近项目/Key", async () => {
+  it("四页签齐；默认页签渲染资料/资产/最近项目，Key 表在 API Keys 页签里", async () => {
     renderPage();
-    await waitFor(() => expect(screen.getByText("CI")).toBeTruthy());
+    // 7.2/G17：Tabs 只挂载当前页签，Key 表不再与资料同屏——按用户路径切过去看。
+    for (const name of ["个人设置", "API Keys", "修改密码", "UI 设置"]) {
+      expect(await screen.findByRole("tab", { name })).toBeTruthy();
+    }
     expect((screen.getByTestId("me-name") as HTMLInputElement).value).toBe("系统管理员");
     expect(screen.getByText("缺陷")).toBeTruthy();
     expect(screen.getByText("履约")).toBeTruthy();
+    await openTab("API Keys");
+    await waitFor(() => expect(screen.getByText("CI")).toBeTruthy());
   });
 
   it("保存资料：PATCH 带 name/email，不再带没有任何消费者的 prefs", async () => {
@@ -114,6 +125,7 @@ describe("个人中心", () => {
 
   it("切主题：真正改到 <html data-theme> 与 tp_theme，不再只是存值", async () => {
     renderPage();
+    await openTab("UI 设置");
     await waitFor(() => expect(screen.getByTestId("me-theme")).toBeTruthy());
     expect(document.documentElement.dataset.theme).toBeUndefined();
     await pickOption("me-theme", "深色");
@@ -131,8 +143,25 @@ describe("个人中心", () => {
     expect(screen.queryByText("语言")).toBeNull();
     expect(screen.queryByTestId("me-language")).toBeNull();
   });
+  it("修改密码页签：入口打开复用弹窗，提交走 POST /auth/password", async () => {
+    renderPage();
+    await openTab("修改密码");
+    fireEvent.click(await screen.findByTestId("me-pwd-open"));
+    await waitFor(() => expect(screen.getByTestId("pwd-change-modal")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("pwd-field-old"), { target: { value: "oldpass1" } });
+    fireEvent.change(screen.getByTestId("pwd-field-new"), { target: { value: "newpass123" } });
+    fireEvent.change(screen.getByTestId("pwd-field-confirm"), { target: { value: "newpass123" } });
+    fireEvent.click(screen.getByTestId("pwd-change-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/auth/password"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ old_password: "oldpass1", new_password: "newpass123" });
+    });
+  });
+
   it("签发 Key：明文只显示一次；吊销走 revoke", async () => {
     renderPage();
+    await openTab("API Keys");
     await waitFor(() => expect(screen.getByTestId("me-key-new")).toBeTruthy());
     fireEvent.click(screen.getByTestId("me-key-new"));
     fireEvent.change(screen.getByPlaceholderText("名称（如 CI）"), { target: { value: "CI2" } });

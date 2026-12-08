@@ -79,3 +79,26 @@ async def test_readonly_can_manage_own_keys(client, make_user) -> None:
     assert (await client.get(_BASE + "/personal/profile", headers=hr)).status_code == 200
     created = await client.post(_BASE + "/personal/api-keys", json={"name": "RO"}, headers=hr)
     assert created.status_code == 201
+
+
+async def test_recent_projects_hide_soft_deleted(client, make_user) -> None:
+    """软删的项目不许再出现在「最近项目」里。
+
+    personal_recent_projects 原本只过滤 status == "normal"，而软删（project_delete）
+    只置 deleted_at、不动 status——所以软删后项目仍满足 status=="normal"，会赖在
+    最近项目里。G2 的软删红线（列表/详情/回收站）在它自己文件里钉，那一头不覆盖
+    个人面这条腿，故在此补一条：删前在、删后不在。
+    """
+    boss, h = await make_user("d198soft", admin=True)
+    pid = await _proj(client, h, "D198待删")
+
+    async def _in_recent() -> bool:
+        r = await client.get(_BASE + "/personal/recent-projects", headers=h)
+        assert r.status_code == 200
+        return any(x["id"] == pid for x in r.json()["items"])
+
+    assert await _in_recent()
+    d = await client.post(_BASE + f"/projects/{pid}/delete",
+                          json={"confirm_name": "D198待删"}, headers=h)
+    assert d.status_code == 200, d.text
+    assert not await _in_recent()

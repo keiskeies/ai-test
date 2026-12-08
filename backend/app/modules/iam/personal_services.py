@@ -115,7 +115,8 @@ async def personal_recent_projects(payload: schemas.ProfileGetIn,
     rows = (await ctx.db.execute(
         select(Project, ProjectMember.role_code)
         .join(ProjectMember, ProjectMember.project_id == Project.id)
-        .where(ProjectMember.user_id == ctx.user_id, Project.status == "normal")
+        .where(ProjectMember.user_id == ctx.user_id, Project.status == "normal",
+               Project.deleted_at.is_(None))
         .order_by(Project.updated_at.desc())
         .limit(10))).all()
     return schemas.RecentProjectsOut(items=[schemas.RecentProjectOut(
