@@ -504,6 +504,15 @@ pattern 拒掉，异常又被 `backend/app/core/automation_sync.py:63` 的 `exce
 （`tsc_rc=0` 见 `.tmp/d455_tsc.log`，`vitest_rc=0` 见 `.tmp/d455_vitest.log`，两份都有字段）；全量 ⑦ 重跑落
 `.tmp/g7_e2e_2026_12_08_d429.exit` 且 `e2e_rc=0`，分母与基线 133 passed / 2 skipped 对齐。
 
+**2026-12-08 补（引证书要钉 `end=`，见台账 §210.63 §二十五）**：上面那句只写了证书**路径**，而 `.exit`
+会被启动器覆写——该路径下今天有过三枚读数（红证 `.r1`、收盘那枚绿证 `.r2`、以及为覆盖本勘误而重跑的
+第三枚）。本卡引用的这一枚是 **`end=2026-12-08T04:37:49Z`**（`e2e_rc=0`，`133 passed / 2 skipped`，
+skip 的是 `mixedScene.spec.mjs:172`／`:243` 两条假设备腿，与基线同档）。
+覆盖面不靠"`end` 晚于全部提交"来保证——那份 bundle 是脚本**开头**的 `pnpm build:e2e` 产的
+（`.build.log` mtime `04:33:20Z`），早于本勘误的提交，所以判据换成两条现量：构建后落盘的提交
+`git show --name-only` 命中 `^web/` 的行数为 0；`git diff --stat 5d4675d..HEAD -- . ':(exclude)docs/'`
+输出为空 ⇒ 除 `docs/` 外整棵树一个字节没变，被测 bundle 与 HEAD 的 `web/` 同源。
+
 ## 3. 每卡 DoD
 
 沿用 `2026-12-05-multiprotocol-rollout-plan.md` §6 的严格度，本批统一要求：
