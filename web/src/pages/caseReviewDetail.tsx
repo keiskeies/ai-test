@@ -369,7 +369,9 @@ function Detail({ id }: { id: string }) {
 
       {/* 1.6 评审人结果分布：整张表来自 review_distribution 一个端点（后端现算），
           页面不加总任何一个数。各行 assigned 在 multiple 规则下会重复计同一用例，
-          所以这里不放「合计行」——用例级合计永远看上方那张卡（同源的那份）。 */}
+          所以这里不放「合计行」——用例级合计永远看上方那张卡（同源的那份）。
+          D417 账上正当无把手：这是详情页里的只读分布子表，分派评审人住在评审单的编辑
+          把手里，在这张表上再挂一枚是把同一个动作画两遍。 */}
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Typography.Title level={5} style={{ margin: 0, marginBottom: 10 }}>
           评审人结果分布（{(review.reviewer_results ?? []).length} 人）

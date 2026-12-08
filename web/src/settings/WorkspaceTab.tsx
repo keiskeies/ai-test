@@ -329,6 +329,11 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
+            // D417 账上正当无把手（与 OrgTab 同形，但理由**不同**，别抄那边那句）：
+            // 这边的「添加/调整」（ws-member-add，上方 :311）由 canManage 门控，不像 OrgTab
+            // 那样无条件渲染。两种角色都指向同一个结论——可管理时动作住在同抽屉的账号输入
+            // 行里（先填账号才谈得上添加），空态再递一枚是把同一动作画两遍；不可管理时压根
+            // 没有添加权，递一枚按下去只会 403 的钮是假把手。
             locale={{ emptyText: <EmptyState compact variant="first" title="还没有成员" /> }} />
         </div>
       </DrawerShell>
@@ -364,6 +369,8 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
                 ),
               },
             ]}
+            // D417 账上正当无把手：与上方成员抽屉同尺——「归档到本空间」（ws-project-assign）
+            // 住在同一抽屉的选择器行里，且由 canManage 门控；空态再递一枚要么重复动作、要么 403。
             locale={{ emptyText: <EmptyState compact variant="first" title="本空间还没有项目" /> }} />
         </div>
       </DrawerShell>

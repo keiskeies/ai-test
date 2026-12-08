@@ -304,6 +304,8 @@ function ChangeHistoryCard({ projectId, caseId, reloadKey }: {
         <EmptyState variant="error" compact testId="fcd-history-error" title={err}
           primary={<Button size="small" onClick={() => void load()}>重试本卡片</Button>} />
       ) : rows.length === 0 ? (
+        // D417 账上正当无把手：详情页里的只读历史子表——变更记录由字段级写入被动产生，
+        // 本页没有「补一条历史」的动作；desc 只解释追溯口径，不指路去别处点具名控件。
         <EmptyState compact testId="fcd-history-empty" title="暂无变更记录"
           desc="字段级流水从本次改造上线后开始积累，更早的改动不会追溯出现。" />
       ) : (

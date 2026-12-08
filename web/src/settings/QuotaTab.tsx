@@ -208,6 +208,9 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
             ? <EmptyState compact variant="filtered" title="当前搜索条件下没有匹配的工作空间"
                 primary={<Button size="small" data-testid="quota-empty-clear"
                   onClick={() => setQ("")}>清除搜索</Button>} />
+            // D417 账上正当无把手：建空间的动作在**同一张卡的相邻页签**（workspaces.tsx 的
+            // 「空间管理」→ ws-create），本页签套 Tabs 的 destroyOnHidden——就地挂一枚等于
+            // 把同一个入口在同一页开两扇门。所以这里给的是指路话，不挂假把手。
             : <EmptyState compact variant="first" title="还没有工作空间，先去工作空间页建一个" /> }} />
       </ListPanel>
 

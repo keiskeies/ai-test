@@ -263,6 +263,8 @@ function TrackBody() {
             {ownDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-owner-degrade">{ownDeg}</Typography.Text>
             ) : own && own.items.length === 0 ? (
+              // D417 账上正当无把手：本页只读摘要卡（TOP 10 分布），新建入口在功能用例页，
+              // 挂在这里等于把「去别处建数据」伪装成本卡的行动。
               <EmptyState testId="tk-owner-empty" title="还没有未回收的功能用例" />
             ) : own && (
               <>
@@ -344,6 +346,7 @@ function TrackBody() {
             {ftopDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-ftop-degrade">{ftopDeg}</Typography.Text>
             ) : ftop && ftop.items.length === 0 ? (
+              // D417 账上正当无把手：只读 TOP 榜（历史累计），本页无「造失败记录」的动作。
               <EmptyState testId="tk-ftop-empty" title="还没有失败过的执行记录" />
             ) : ftop && (
               <>
@@ -371,6 +374,7 @@ function TrackBody() {
             {schDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-schedule-degrade">{schDeg}</Typography.Text>
             ) : sch && sch.items.length === 0 ? (
+              // D417 账上正当无把手：只读摘要卡，新建定时任务住在调度页，不在本卡。
               <EmptyState testId="tk-schedule-empty" title="没有启用中的定时任务" />
             ) : sch && (
               <>
