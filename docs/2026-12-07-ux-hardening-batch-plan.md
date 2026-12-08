@@ -480,7 +480,7 @@ runs / scene / schedule-create / ui-element / version 等），而 `CTA_SITES` �
    浮窗入屏、工作台无孤行、元素库表达式列可读、空表 0 横滚、空态有主按钮。
    **这是规范 §13 A1–A12 的正式复验，不能只靠测试绿。**
    **落盘为可重跑的工具：`web/scripts/ux-geom-sweep.mjs`**（本批收口时从 `.tmp/` 提进版本库，
-   读数落 `.tmp/ux-geom-sweep/measures.json` 供复核）。它自带三条**浏览器内**阳性对照，另有
+   读数落 `web/.tmp/ux-geom-sweep/measures.json` 供复核（**2026-12-08 勘**：原文写的是 `.tmp/ux-geom-sweep/measures.json`，那是死指针——`ux-geom-sweep.mjs` 的 `OUT` 是相对路径，而脚本按本条用法从 `web/` 起跑，所以文件落在 `web/.tmp/…`；照原文在仓根找不到，且脚本 stdout 打印的也是它自己那份相对路径，**连 stdout 都会指错地方**。已登记下一批：让脚本打印绝对路径，别让人靠猜 cwd 复核）。它自带三条**浏览器内**阳性对照，另有
    三条**纯函数**尺子自证（D429 补，植入即测、不等浏览器），
    并把「本轮没跑到的判定」当**恒真提示**单独打印（分母缺失与全绿是两回事）。
    **每批做完把自己那一站的空态 testid 加进 `CTA_SITES`**——不加，③ 对新一批就是恒真空。
