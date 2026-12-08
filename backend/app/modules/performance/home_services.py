@@ -1,0 +1,190 @@
+"""性能首页只读投影（4.5，Wave 1 E2；对位 MS 性能首页「测试概览 / 报告概览 / 运行中的任务 / 测试日历」）。
+
+形状照 composition 层的 track 首页（workbench 面板同形）：一条 GET 回全部分段，
+每段自带 `state`——缺某内容权限位时段内降级「空 + 点名」（200），不拖垮整页；
+「没取到」永远画说明条，不画 0（计划 D10）。
+
+**两层权限位**：进门位 `performance:report:read`（@service 静态门 + 体内 require，缺位 403）；
+内容位逐段 `performance:case:read`（用例段）／`schedule:task:read`（定时段）——
+全部是已存在的位，零新动词、零新权限点。
+
+**同源红线**：
+- 用例总数谓词 = `/performance-cases` 列表谓词（project_id + status='normal' + visible_clause），
+  报告总数/按状态/近 7 天 = `/performance-runs` 列表谓词（project_id，无其它过滤）。
+  首页的数与列表的数分叉的唯一成因是各写各的谓词——这里谓词就是照着列表抄的同一条。
+- 定时任务计数走表名 SQL（R28 先例）：schedule 是别的模块，契约 1 不许 import；
+  `project_id + subject_type='perf_case'` 与 schedules 列表按主体筛选的谓词一致。
+
+**「运行中任务」的诚实口径**：本仓压测在任务体内一次跑完（services.py 文件头：协程执行，
+PerfRun 行在 worker 体内 new_id() 落库即终态）——`perf_run.status` 只有
+passed/failed/error 三值，**没有 running 态**，所以这里如实回 running_note 说明
+「无运行中数据源」，而不是画一个永远为 0 的「运行中：0」。等执行引擎引入排队/在途态，
+这段换成真列表，note 跟着退场。
+"""
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, text
+
+from app.core.permissions import match_perm
+from app.core.service import ensure_project_access, service
+from app.modules.performance.models import PerfCase, PerfRun
+# 可见性尺借 app.shared（契约 1 允许 shared）。借 _is_project_admin 而不是重抄一遍
+# 「管理员 = 持 *:delete」的判据：那条尺在 shared/visibility.py 只应有一份。
+from app.shared.visibility import _is_project_admin
+
+# 日历窗口：4 整周（28 天）。月视图要求前端做时区对齐的月首/月末切割，本仓
+# created_at 是 UTC，展示时区在浏览器——28 天滚动窗口是把「今天」钉在最后一格的
+# 最小诚实形状；桶宽=1 天（按 UTC 日切，note 里说明）。
+CALENDAR_DAYS = 28
+# 「近 7 天新建/执行」窗口，与 track/workbench 的 window 语义同宽（自然日 7 天）。
+WEEK_SECONDS = 7 * 24 * 3600
+
+
+def _default_state() -> "PerfHomeSectionState":
+    return PerfHomeSectionState()
+
+
+class PerfHomeSectionState(BaseModel):
+    """一段取数状态（track/analysis/workbench 的 PanelState 形状，本包本地一份）。"""
+
+    ok: bool = True
+    reason: str | None = None       # 稳定码：no_perm
+    detail: str | None = None       # 人话说明（点名缺哪一位）
+
+
+class PerfHomeIn(BaseModel):
+    project_id: str
+
+
+class PerfHomeCasesOut(BaseModel):
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    total: int = 0                  # 在库用例（normal），谓词同 /performance-cases 列表
+    recycled: int = 0               # 回收站（列表 recycled=true 那条轴）
+    jmx: int = 0                    # source='jmx' 的用例（0095 三态之一，E1 导入后才有数）
+    note: str = ("总数谓词同用例列表：项目内 normal + 可见性；不含回收站。"
+                 "perf_case 没有 owner 列，可见性尺 = 管理员全见 / 其余只看 project_public 行")
+
+
+class PerfHomeCalendarDay(BaseModel):
+    day: str                        # YYYY-MM-DD（UTC 日切，前端按本地日期标签展示）
+    count: int
+
+
+class PerfHomeReportsOut(BaseModel):
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    total: int = 0                  # 报告总数，谓词同 /performance-runs 列表（project_id）
+    by_status: dict[str, int] = Field(default_factory=dict)
+    this_week: int = 0              # 近 7 天（UTC 时刻往前推 7×24h）
+    calendar: list[PerfHomeCalendarDay] = Field(default_factory=list)
+    note: str = ("计数谓词同报告列表（项目内全量 perf_run）；日历按 UTC 日切，"
+                 f"近 {CALENDAR_DAYS} 天，0 执行的日不补格（前端画空日历，不画假 0 柱）")
+
+
+class PerfHomeRunningOut(BaseModel):
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    running: int | None = None      # 恒 None：无在途态可数（见模块 docstring）
+    note: str = ("无运行中数据源：本仓压测在任务体内一次跑完，perf_run 落库即终态，"
+                 "没有 running 态可列——这里不画 0（0 也是编的）")
+
+
+class PerfHomeSchedulesOut(BaseModel):
+    state: PerfHomeSectionState = Field(default_factory=_default_state)
+    total: int = 0                  # 绑定性能用例的定时任务（含停用）
+    enabled: int = 0                # 启用中（schedules 列表 enabled=1 轴）
+    note: str = "表名 SQL 读 schedule_task（契约 1），谓词同定时列表按 perf_case 主体筛选"
+
+
+class PerfHomeOut(BaseModel):
+    cases: PerfHomeCasesOut = PerfHomeCasesOut()
+    reports: PerfHomeReportsOut = PerfHomeReportsOut()
+    running: PerfHomeRunningOut = PerfHomeRunningOut()
+    schedules: PerfHomeSchedulesOut = PerfHomeSchedulesOut()
+
+
+def _no_perm(perm: str) -> PerfHomeSectionState:
+    return PerfHomeSectionState(ok=False, reason="no_perm", detail="缺 " + perm)
+
+
+def _case_visible(ctx):
+    """perf_case 的可见性尺。shared.visible_clause 要求 owner_id 列，PerfCase 没有这一列，
+    非管理员走到它里面会 AttributeError（E1 的 perf_case_list 同一潜在雷，已作为跨 agent
+    需求上报）。判据对齐 shared 的语义：管理员全见，其余只看 project_public 行——
+    「自己 owner 的行」在没有 owner 列的表上就是没有这一档，不猜。"""
+    if _is_project_admin(ctx):
+        return True
+    return PerfCase.project_public.is_(True)
+
+
+@service(
+    perm="performance:report:read", effect="read", name="perf_home_summary",
+    description="性能首页只读投影（4.5）：用例/报告计数（与列表谓词同源）、近 28 天执行日历、"
+                "运行中任务（如实：无在途态数据源，不画 0）、性能定时任务计数（表名 SQL，契约 1）。"
+                "内容位 performance:case:read / schedule:task:read 缺位时段内降级为空 + 点名（200）。",
+    http={"method": "GET", "path": "/performance-home", "tags": ["performance"]},
+    resident=False,
+)
+async def perf_home_summary(payload: PerfHomeIn, ctx) -> PerfHomeOut:
+    pid = payload.project_id
+    await ensure_project_access(ctx, pid)
+    ctx.require("performance:report:read")
+    assert ctx.db is not None
+    db = ctx.db
+    out = PerfHomeOut()
+
+    # ── 段① 测试概览（内容位 performance:case:read）──
+    if not match_perm(ctx.perms, "performance:case:read"):
+        out.cases.state = _no_perm("performance:case:read")
+    else:
+        async def _count(status: str, **kw) -> int:
+            stmt = select(func.count()).select_from(PerfCase).where(
+                PerfCase.project_id == pid, PerfCase.status == status,
+                _case_visible(ctx))
+            if kw.get("jmx"):
+                stmt = stmt.where(PerfCase.source == "jmx")
+            return int((await db.execute(stmt)).scalar_one())
+
+        out.cases.total = await _count("normal")
+        out.cases.recycled = await _count("recycled")
+        out.cases.jmx = await _count("normal", jmx=True)
+
+    # ── 段② 报告概览 + 日历（进门位已保证 performance:report:read）──
+    rows = (await db.execute(
+        select(PerfRun.status, func.count()).where(PerfRun.project_id == pid)
+        .group_by(PerfRun.status))).all()
+    for status, n in rows:
+        out.reports.total += int(n)
+        out.reports.by_status[str(status)] = out.reports.by_status.get(str(status), 0) + int(n)
+    since = datetime.now(UTC) - timedelta(seconds=WEEK_SECONDS)
+    since_naive = since.replace(tzinfo=None)  # UtcDateTime 列存 naive-UTC，比较用同族值
+    out.reports.this_week = int((await db.execute(
+        select(func.count()).select_from(PerfRun).where(
+            PerfRun.project_id == pid, PerfRun.created_at >= since_naive)
+    )).scalar_one())
+    # 日历窗口：含今天在内 4 整周，起点 = （今天的 UTC 日首 − 27 天）。
+    cal_since = (datetime.now(UTC).replace(tzinfo=None)
+                 .replace(hour=0, minute=0, second=0, microsecond=0)
+                 - timedelta(days=CALENDAR_DAYS - 1))
+    cal_rows = (await db.execute(
+        select(func.date(PerfRun.created_at), func.count()).where(
+            PerfRun.project_id == pid, PerfRun.created_at >= cal_since)
+        .group_by(func.date(PerfRun.created_at)))).all()
+    out.reports.calendar = [PerfHomeCalendarDay(day=str(d), count=int(n)) for d, n in
+                            sorted(cal_rows, key=lambda x: str(x[0]))]
+
+    # ── 段③ 运行中任务：无数据源，note 说真话（构造默认即 running=None + note）──
+
+    # ── 段④ 性能定时（内容位 schedule:task:read；表名 SQL，R28 先例）──
+    if not match_perm(ctx.perms, "schedule:task:read"):
+        out.schedules.state = _no_perm("schedule:task:read")
+    else:
+        row = (await db.execute(text(
+            "SELECT COUNT(*), COALESCE(SUM(enabled = 1), 0) FROM schedule_task "
+            "WHERE project_id = :p AND subject_type = 'perf_case'"),
+            {"p": pid})).first()
+        if row is not None:
+            out.schedules.total = int(row[0])
+            out.schedules.enabled = int(row[1])
+    return out

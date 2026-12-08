@@ -1,6 +1,9 @@
-// 性能执行报告详情（D293）：汇总卡 + 每秒采样表 + 纯 SVG 柱状图（零新依赖）。
-// 所有数字直读 GET /performance-reports/{id} 的后端出参（指标由真压测落 perf_run /
-// perf_run_sample），页面只做展示换算（错误率 ×100、耗时保留 1 位），不重算、不编造。
+// 性能执行报告详情（D293；4.4/G29 增强）：汇总卡 + 错误分布 + 每秒采样表 + 纯 SVG 柱状图
+// + 执行环境/资源池（零新依赖、零新图表库）。
+// 数据腿切到 GET /performance-reports/{id}/detail（report_services.py）：汇总字段与
+// /performance-runs 列表行是同一行 perf_run 的同一次 SELECT——「与列表汇总一致」不靠
+// 两边算得一样，靠根本不重算。空样本场次分位是 0.0 占位（引擎 _percentile 空→0.0），
+// 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Space, Spin, Statistic, Table, Tag, Typography } from "antd";
@@ -13,8 +16,8 @@ import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
-import { perfApi } from "../api/performance";
-import type { PerfSample, PerfRun } from "../api/performance";
+import { perfReportApi } from "../api/perfReport";
+import type { PerfReportDetail, PerfReportPoint } from "../api/perfReport";
 import { fmtTime } from "../shared/timefmt";
 
 const STATUS_META: Record<string, { color: string; label: string }> = {
@@ -27,8 +30,9 @@ function ms(v: number): string {
   return Number(v || 0).toFixed(1) + " ms";
 }
 
-/** 纯 SVG 每秒 RPS 柱状图：宽度固定、按最大桶归一；空样本画「暂无采样」不画一条假平线。 */
-function RpsChart({ samples }: { samples: PerfSample[] }) {
+/** 纯 SVG 每秒 RPS 柱状图：宽度固定、按最大桶归一；空样本画「暂无采样」不画一条假平线。
+ *  数据腿是 detail 的 time_series（perf_run_sample 原行，含空桶——0 请求也要画在轴上）。 */
+function RpsChart({ samples }: { samples: PerfReportPoint[] }) {
   if (!samples.length) return <EmptyChart text="暂无每秒采样" />;
   const W = 680, H = 180, PAD = 24;
   const max = Math.max(1, ...samples.map((s) => s.rps));
@@ -43,7 +47,7 @@ function RpsChart({ samples }: { samples: PerfSample[] }) {
         const bh = Math.max(1, (s.rps / max) * h);
         const x = PAD + i * slot + (slot - barW) / 2;
         const y = H - PAD - bh;
-        return <rect key={s.id || i} x={x} y={y} width={barW} height={bh} fill="#1677ff"
+        return <rect key={i} x={x} y={y} width={barW} height={bh} fill="#1677ff"
           data-testid={"perf-bar-" + s.second}><title>{`第 ${s.second}s：${s.rps.toFixed(1)} req/s`}</title></rect>;
       })}
       <text x={PAD} y={H - 6} fontSize={11} fill="#888">第 {samples[0].second}s</text>
@@ -63,6 +67,60 @@ function EmptyChart({ text }: { text: string }) {
   );
 }
 
+function ErrorDistribution({ report }: { report: PerfReportDetail }) {
+  // 空分布有两种真话：① 没有分母（total=0，D10 不许画 0% 假柱）；② 有分母且真测出
+  // 零错误（这是测量值，可以如实说「没有错误」）。两种文案分开，不共用一句含糊话。
+  if (!report.error_distribution.length) {
+    return report.total_requests > 0 ? (
+      <Typography.Text type="secondary" data-testid="perf-errdist-clean">
+        本次 {report.total_requests} 条请求里没有断言失败，也没有请求异常（这是测量结果，不是缺数据）
+      </Typography.Text>
+    ) : (
+      <Typography.Text type="secondary" data-testid="perf-errdist-empty">
+        总请求为 0——没有分母的「0%」是假测量，这里不画分布
+      </Typography.Text>
+    );
+  }
+  return (
+    <div data-testid="perf-errdist">
+      {report.error_distribution.map((b) => (
+        <div key={b.kind} data-testid={"perf-errdist-" + b.kind} style={{ marginBottom: 8 }}>
+          <Space>
+            <Typography.Text>{b.label}</Typography.Text>
+            <Typography.Text strong>{b.count} 条</Typography.Text>
+            <Typography.Text type="secondary">
+              {(b.share * 100).toFixed(2)}%（占 {report.total_requests} 条总请求）
+            </Typography.Text>
+          </Space>
+          <div style={{ height: 8, background: "rgba(0,0,0,0.06)", borderRadius: "var(--tp-radius-sm)" }}>
+            <div data-testid={"perf-errdist-bar-" + b.kind}
+              style={{ height: 8, width: `${Math.min(100, b.share * 100)}%`,
+                background: b.kind === "failed" ? "#ff4d4f" : "#fa8c16" }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function EnvironmentSection({ report }: { report: PerfReportDetail }) {
+  const env = report.environment;
+  return (
+    <div data-testid="perf-env-section">
+      <div data-testid={"perf-env-" + env.state}>
+        <Typography.Text>
+          {env.state === "bound" ? `执行环境：${env.name}` : env.detail}
+        </Typography.Text>
+      </div>
+      {/* 资源池：本仓压测在进程内以协程执行，没有池/执行器数据源——如实一句话，
+          画一栏「0 台 / 空闲」才是撒谎。 */}
+      <div style={{ marginTop: 8 }} data-testid="perf-pool-note">
+        <Typography.Text type="secondary">{report.resource_pool.note}</Typography.Text>
+      </div>
+    </div>
+  );
+}
+
 function Detail() {
   const { runId } = useParams();
   const nav = useNavigate();
@@ -72,7 +130,7 @@ function Detail() {
   const canRead = can(perms, "performance:report:read");
   const canShare = can(perms, "share:link:create");
 
-  const [report, setReport] = useState<PerfRun | null>(null);
+  const [report, setReport] = useState<PerfReportDetail | null>(null);
   const [denied, setDenied] = useState<ApiErr | null>(null);
   const [notFound, setNotFound] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -82,7 +140,7 @@ function Detail() {
     if (!runId) return;
     setLoading(true);
     try {
-      const r = await perfApi.report(runId, pid);
+      const r = await perfReportApi.detail(runId, pid);
       setReport(r); setDenied(null); setNotFound(null); setLoadError(null);
     } catch (e: unknown) {
       setReport(null);
@@ -102,7 +160,7 @@ function Detail() {
     return <Alert type="error" showIcon message={notFound} data-testid="perf-report-notfound" />;
   }
 
-  const cols: ColumnsType<PerfSample> = [
+  const cols: ColumnsType<PerfReportPoint> = [
     { title: "秒", dataIndex: "second", key: "second", width: 70,
       render: (v: number) => `第 ${v}s` },
     { title: "请求数", dataIndex: "requests", key: "requests" },
@@ -151,24 +209,42 @@ function Detail() {
                 value={Number(report.actual_seconds.toFixed(1))} suffix="s" />
             </div>
             <div style={{ marginTop: 12 }}>
+              {/* p95/p99 的确定性答案：samples_enough=false 时分位的 0.0 是引擎占位
+                  （_percentile 空列表 → 0.0），这里画「样本不足」——二选一选了「样本不足」，
+                  因为「—」分不清是没测还是测了 0。 */}
               <Typography.Text type="secondary" data-testid="perf-report-percentiles">
-                耗时分位：P50 {ms(report.p50_ms)} · P90 {ms(report.p90_ms)} · P95 {ms(report.p95_ms)} · P99 {ms(report.p99_ms)}
-                （最小 {ms(report.min_ms)} / 最大 {ms(report.max_ms)}）
+                {report.samples_enough ? (
+                  <>耗时分位：P50 {ms(report.p50_ms)} · P90 {ms(report.p90_ms)} · P95 {ms(report.p95_ms)} · P99 {ms(report.p99_ms)}
+                    （最小 {ms(report.min_ms)} / 最大 {ms(report.max_ms)}）</>
+                ) : "耗时分位：样本不足（总请求为 0，分位列的 0 是占位，不是测出来的耗时）"}
               </Typography.Text>
             </div>
             {report.error_message && <Alert type="warning" showIcon message={report.error_message} style={{ marginTop: 8 }} />}
             <div style={{ marginTop: 8 }}>
               <Typography.Text type="secondary">执行时间：{fmtTime(report.created_at) || "—"}</Typography.Text>
             </div>
+            <div style={{ marginTop: 4 }}>
+              <Typography.Text type="secondary" className="tp-text-sm" data-testid="perf-report-summary-note">
+                {report.summary_note}
+              </Typography.Text>
+            </div>
+          </Card>
+
+          <Card size="small" title="错误分布" data-testid="perf-report-errdist-card">
+            <ErrorDistribution report={report} />
+          </Card>
+
+          <Card size="small" title="执行环境与资源池" data-testid="perf-report-env-card">
+            <EnvironmentSection report={report} />
           </Card>
 
           <Card size="small" title="每秒 RPS" data-testid="perf-report-chart-card">
-            <RpsChart samples={report.samples} />
+            <RpsChart samples={report.time_series} />
           </Card>
 
           <Card size="small" title="每秒采样明细" data-testid="perf-report-samples">
-            <Table<PerfSample> rowKey={(r) => r.id || String(r.second)} size="small"
-              pagination={false} dataSource={report.samples} columns={cols} />
+            <Table<PerfReportPoint> rowKey={(r) => String(r.second)} size="small"
+              pagination={false} dataSource={report.time_series} columns={cols} />
           </Card>
         </>
       ) : (

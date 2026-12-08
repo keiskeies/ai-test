@@ -91,6 +91,8 @@ _SERVICE_MODULES = (
     # 漏一个就是「路由不存在 404」而不是报错，测试只会看到 404，很容易误判成权限问题。
     "app.modules.ui_test.case_services",
     "app.modules.ui_test.debug_services",
+    # P0 Phase 3.1（G08）：UI 测试套件（场景分组）的 CRUD + 回收站。
+    "app.modules.ui_test.suite_services",
     "app.modules.ui_test.element_services",
     "app.modules.ui_test.module_services",
     # 1D：adb_test 的服务面（§11.4.14 设备卡片墙 + R99 第四棵模块树）。心跳是 celery
@@ -158,6 +160,9 @@ _SERVICE_MODULES = (
     "app.modules.versioning.services",
     # D293：性能测试（性能用例 / 压测报告；JMeter 编排在 worker 侧，服务面只登记与查询）。
     "app.modules.performance.services",
+    # P0 Phase 4.4-4.5（G11/G12）：压测报告详情（逐秒曲线 + 阈值判定）与性能首页聚合。
+    "app.modules.performance.report_services",
+    "app.modules.performance.home_services",
     # D294：公共用例库（workspace 级用例池 + 导入项目）。
     "app.modules.publiccase.services",
     # 1E T1：schedule 的服务面（§11.4.17 定时任务 CRUD + 草稿 cron 预览）。读表调度器
