@@ -91,6 +91,11 @@ function relImports(rev: string): Array<{ from: string; spec: string; kind: numb
     if (line === "") continue;
     const parts = splitGrepLine(line, rev);
     if (!parts || !/\.tsx?$/.test(parts.from)) continue;
+    // 注释行里的示例 import 不算——git grep 分不清注释与代码，本文件上面那条注释就写着
+    // `import ( "./x" )` 当形状说明，不挡掉的话这条门会把自己钉红（实测踩过）。
+    // 真 import 语句永远不在注释行上，口径与 pyModuleImports 里挡 `# from app…` 那一条对称。
+    const code = parts.content.trimStart();
+    if (code.startsWith("//") || code.startsWith("/*") || code.startsWith("*")) continue;
     for (let k = 0; k < IMPORT_PATS.length; k++) {
       const p = IMPORT_PATS[k];
       p.lastIndex = 0;
