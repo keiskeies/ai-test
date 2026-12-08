@@ -106,8 +106,12 @@ describe("导入向导状态机", () => {
     expect(screen.getByTestId("iw-source")).not.toBeNull();
     expect(screen.getByTestId("iw-text")).not.toBeNull();
     expect(screen.getByTestId("iw-parse")).not.toBeNull();
-    // D347：来源三选一扩成四选一——HAR（浏览器录制）是后端 _PARSERS 新加的第 4 路，前端 Radio 必须派发出
+    // D347 扩到四源，P0 Phase 2.4 扩到六源：JMeter/MeterSphere 是"从别的平台搬家"那一路。
+    // 钉的是**后端 _PARSERS 有这一路，前端就得派发得出这一个按钮**——少一个按钮，后端那个
+    // 解析器就是永远点不到的死代码；所以逐个源点名，不写"数量是 6"这种看不出少了谁的红。
     expect(screen.getByRole("radio", { name: /HAR/ })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: /JMeter/ })).not.toBeNull();
+    expect(screen.getByRole("radio", { name: /MeterSphere/ })).not.toBeNull();
     // 第②步（预览）与第③步（结果）的控件一个都不许提前出现
     expect(screen.queryByTestId("iw-counts")).toBeNull();
     expect(screen.queryByTestId("iw-commit")).toBeNull();

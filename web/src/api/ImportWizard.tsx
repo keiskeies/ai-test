@@ -10,7 +10,9 @@ import { post } from "./client";
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
 
-export type ImportSource = "openapi3" | "swagger2" | "postman" | "har";
+// 六源与后端 schemas.IMPORT_SOURCES 同源（P0 Phase 2.4 把 jmeter/metersphere 放进来）。
+// 这里少一个，后端就多一条永远点不到的路；这里多一个，用户选了就是 422。
+export type ImportSource = "openapi3" | "swagger2" | "postman" | "har" | "jmeter" | "metersphere";
 
 export interface PreviewItem {
   name: string;
@@ -53,9 +55,12 @@ export function downloadErrorReport(lines: string[], filename = "导入错误报
  *  ①空文件/二进制给一句人话提示，不静默不崩；②maxChars 只对齐后端 schema 已有的约束
  *  （ImportPreviewIn.text 无长度限制故不传；UserImportPreviewIn.text 是 2_000_000 故传它），
  *  不自己发明上限；③选文件覆盖当前文本框——写在按钮旁边的说明里，不静默覆盖。 */
-export function FileTextPicker({ testId, maxChars, onText }: {
+export function FileTextPicker({ testId, maxChars, accept, onText }: {
   testId: string;
   maxChars?: number;
+  /** 文件选择器的扩展名过滤。默认是"文本类导入"那一组；接口导入要额外放行 .jmx
+   *  （JMX 是 XML，扩展名不在通用组里），但环境/用户导入不该在对话框里看见它。 */
+  accept?: string;
   onText: (text: string, filename: string) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -80,7 +85,7 @@ export function FileTextPicker({ testId, maxChars, onText }: {
     <Space size={8} wrap data-testid={testId}>
       <Button onClick={() => ref.current?.click()}>选择文件</Button>
       <input ref={ref} type="file" data-testid={testId + "-input"} style={{ display: "none" }}
-        accept=".json,.yaml,.yml,.csv,.tsv,.txt"
+        accept={accept ?? ".json,.yaml,.yml,.csv,.tsv,.txt"}
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) void pick(f);
@@ -206,16 +211,21 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
 
       {step === 0 && (
         <Space direction="vertical" style={{ width: "100%" }} size={12}>
+          {/* 六个 Radio 在 960 模态里会顶满一行，让它换行而不是挤成两行高的截断标签。 */}
           <Radio.Group data-testid="iw-source" value={source} onChange={(e) => setSource(e.target.value)}>
-            <Radio value="openapi3">OpenAPI3</Radio>
-            <Radio value="swagger2">Swagger2</Radio>
-            <Radio value="postman">Postman</Radio>
-            <Radio value="har">HAR（浏览器录制）</Radio>
+            <Space wrap size={12}>
+              <Radio value="openapi3">OpenAPI3</Radio>
+              <Radio value="swagger2">Swagger2</Radio>
+              <Radio value="postman">Postman</Radio>
+              <Radio value="har">HAR（浏览器录制）</Radio>
+              <Radio value="jmeter">JMeter（JMX）</Radio>
+              <Radio value="metersphere">MeterSphere（导出包）</Radio>
+            </Space>
           </Radio.Group>
           <Input.TextArea data-testid="iw-text" rows={10} value={text} className="tp-mono"
-            placeholder="粘贴 JSON 文档（HAR/OpenAPI3/Swagger2/Postman，与 URL 二选一）" onChange={(e) => setText(e.target.value)} />
+            placeholder="粘贴文档文本（OpenAPI3/Swagger2/Postman/HAR/MeterSphere 是 JSON，JMeter 是 XML；与 URL 二选一）" onChange={(e) => setText(e.target.value)} />
           {/* 后端 ImportPreviewIn.text 无长度限制——前端照实不设限 */}
-          <FileTextPicker testId="iw-file" onText={(t) => setText(t)} />
+          <FileTextPicker testId="iw-file" accept=".json,.yaml,.yml,.jmx,.txt" onText={(t) => setText(t)} />
           <Input data-testid="iw-url" value={url} placeholder="或填文档 URL（后端代拉：5s 超时 / 2MB 上限）"
             onChange={(e) => setUrl(e.target.value)} />
           {(versions?.length ?? 0) > 0 && (

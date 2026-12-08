@@ -1012,7 +1012,12 @@ class DatasetOut(BaseModel):
 
 
 # —— 导入向导（1E T4，§11.4.6）——
-IMPORT_SOURCES = {"openapi3", "swagger2", "postman", "har"}
+# 六源（P0 Phase 2.4 / G05）：前三源是最早的文档/集合导入，har 是 D347 的浏览器录制，
+# jmeter/metersphere 是从别的测试平台搬家的路（本项目要做的是"能接手存量资产"，不是"只认自己的格式"）。
+# 白名单与 import_services._PARSERS 是同一件事的两面：这里管 HTTP 层收哪些 source 值
+# （不收 → 422，永远不到解析器），那里管每个 source 由哪个 parse 处理。**两边必须同时改**，
+# 只改一边会出现「422 说支持 / 支持但 500」这类最难查的红。
+IMPORT_SOURCES = {"openapi3", "swagger2", "postman", "har", "jmeter", "metersphere"}
 # D26：一期只有 跳过/覆盖 两策略——「新版本」与版本历史二期打架，按钮都不出现。
 IMPORT_STRATEGIES = {"skip", "overwrite"}
 

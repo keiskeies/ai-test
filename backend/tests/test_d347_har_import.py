@@ -138,7 +138,9 @@ async def test_har_bad_source_rejected(client, make_user) -> None:
     _, h = await make_user("d347b", admin=True)
     r = await client.post(_BASE + "/projects", json={"name": "D347 源"}, headers=h)
     pid = r.json()["id"]
+    # 探针源换过：这一条原本拿 `jmeter` 当"我们不认的格式"，P0 Phase 2.4 之后 jmeter 是
+    # 受支持源（白名单六源），拿它当反例会一直绿得没意义。soapui 是没解析器的那一类。
     bad = await client.post(_BASE + "/api-import-preview",
-                            json={"project_id": pid, "source": "jmeter",
+                            json={"project_id": pid, "source": "soapui",
                                   "text": "{}"}, headers=h)
     assert bad.status_code == 422

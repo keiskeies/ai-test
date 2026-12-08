@@ -17,14 +17,27 @@ from sqlalchemy import select
 from app.core.errors import ApiError
 from app.core.service import ServiceResult, ensure_project_access, service, write_audit
 from app.core.versioning import resolve_version_id
-from app.modules.api_test import importers, schemas
+from app.modules.api_test import (
+    importer_har,
+    importer_jmeter,
+    importer_metersphere,
+    importer_postman,
+    importers,
+    schemas,
+)
 from app.modules.api_test.models import ApiDefinition
 
+# C2 Phase 2.4：六源分派。postman/har 切到同级保真矩阵模块（错误消息与 importers
+# 版逐字兼容，增强位只在 auth 提取/聚合计数上新增）；jmeter/metersphere 是新增格式。
+# 注意：jmeter/metersphere 从 HTTP 进来要先过 schemas.IMPORT_SOURCES 白名单——
+# 集合扩到 6 源由 leader 统一改（含 test_d347 的 422 钉子同步），这里先备好分派。
 _PARSERS = {
     "openapi3": importers.parse_openapi3,
     "swagger2": importers.parse_swagger2,
-    "postman": importers.parse_postman,
-    "har": importers.parse_har,  # D347 / A15：浏览器录制 HAR → 接口定义（不做 HAR→场景）
+    "postman": importer_postman.parse,
+    "har": importer_har.parse,  # D347 / A15：浏览器录制 HAR → 接口定义（不做 HAR→场景）
+    "jmeter": importer_jmeter.parse,               # C2 2.4：JMeter JMX（XML，安全解析器）
+    "metersphere": importer_metersphere.parse,     # C2 2.4：MS 自有导出包（request 是 JSON 串）
 }
 
 # URL 来源（步骤① 的 URL 框）：R143 第四次踩坑预防——代理环境不许悄悄改写请求。
@@ -98,7 +111,8 @@ def _key(method: str, path: str) -> tuple[str, str]:
     perm="api:def:create",
     effect="read",
     name="api_import_preview",
-    description="导入向导步骤②：解析 OpenAPI3/Swagger2/Postman/HAR 并与现有接口做冲突比对"
+    description="导入向导步骤②：解析 OpenAPI3/Swagger2/Postman/HAR/JMeter/MeterSphere "
+                "并与现有接口做冲突比对"
                 "（method+归一路径；解析错误进 errors 人话列表，不抛）",
     http={"method": "POST", "path": "/api-import-preview", "tags": ["api_test"], "status": 200},
     tool=False,
