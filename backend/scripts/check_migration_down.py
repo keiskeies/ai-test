@@ -201,6 +201,9 @@ EXPECT: dict[str, list[str]] = {
     "0097": [],
     # 0098 项目生命周期 + 报告总结：project 三列（archived/deleted_at/deleted_by）+ plan_report.summary。
     "0098": [],
+    # 0099 G08 的 on_sample_error：perf_case 纯加一列（NOT NULL + server_default 'continue'，
+    # 零回填——默认值就是存量行为）。没有新表，列由整库快照差集查。
+    "0099": [],
 }
 
 

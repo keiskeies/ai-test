@@ -70,6 +70,14 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     csv_files: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # 只有 source == "scenario" 才有值；不做级联（源场景后来改了/删了，压测用例不动）。
     source_scenario_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 取样器出错后的动作（JMeter 的 ThreadGroup.on_sample_error），五值词表见
+    # jmx_schemas.ON_SAMPLE_ERRORS，默认 continue = JMeter 自己的默认值。
+    # **只有 source == "request" 读这一列**：jmx/scenario 形态的每个线程组各有自己的
+    # on_sample_error，存在上面那份 thread_groups 快照里——两个线程组一个 stopthread
+    # 一个 continue 在 JMX 里是合法的，压成用例级一列会丢信息，所以两处不是冗余。
+    # 迁移 0099；资源池那列**故意没建**，理由写在 0099 的迁移文档串与调度台账 L9。
+    on_sample_error: Mapped[str] = mapped_column(String(16), nullable=False,
+                                                 default="continue", server_default="continue")
 
 
 class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
