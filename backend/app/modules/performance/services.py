@@ -30,6 +30,10 @@ from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
 from app.modules.performance import schemas
+from app.modules.performance.executor_map import assert_ok as _assert_ok
+from app.modules.performance.executor_map import build_run_plan as _build_run_plan
+from app.modules.performance.executor_map import execute_plan as _execute_plan
+from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.filters import _like
 from app.shared.plan_refs import plan_blocked, plan_refs
@@ -113,15 +117,10 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
 
 
 # ── 执行引擎（真实 HTTP 并发） ─────────────────────────────────────────────
-# 断言器与分位数从 executor_map 导入——Phase 4.3 说"断言复用现有断言器"，复用的
-# 诚实形态是只有一份代码：词表实现住在那边，run_load（单请求形态）与 execute_plan
-# （JMX/场景形态）调同一个函数。改名 _assert_ok/_percentile 保留旧调用点零改动。
-
-from app.modules.performance.executor_map import assert_fail_reason as _assert_fail_reason
-from app.modules.performance.executor_map import assert_ok as _assert_ok
-from app.modules.performance.executor_map import build_run_plan as _build_run_plan
-from app.modules.performance.executor_map import execute_plan as _execute_plan
-from app.modules.performance.executor_map import percentile as _percentile
+# 断言器与分位数从 executor_map 导入（import 在本文件顶部）——Phase 4.3 说"断言复用
+# 现有断言器"，复用的诚实形态是只有一份代码：词表实现住在那边，run_load（单请求形态）
+# 与 execute_plan（JMX/场景形态）调同一个函数。改名 _assert_ok/_percentile 保留旧调用点
+# 零改动。
 
 
 def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
