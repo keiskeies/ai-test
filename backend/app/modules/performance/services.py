@@ -34,6 +34,7 @@ from app.modules.performance.executor_map import assert_ok as _assert_ok
 from app.modules.performance.executor_map import build_run_plan as _build_run_plan
 from app.modules.performance.executor_map import execute_plan as _execute_plan
 from app.modules.performance.executor_map import percentile as _percentile
+from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.filters import _like
 from app.shared.plan_refs import plan_blocked, plan_refs
@@ -101,7 +102,8 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
         assertions=[dict(a) for a in (c.assertions or [])],
         concurrency=c.concurrency, duration_seconds=c.duration_seconds,
         ramp_up_seconds=c.ramp_up_seconds, think_time_seconds=c.think_time_seconds,
-        timeout_ms=c.timeout_ms, env_id=c.env_id, tags=_tags_load(c.tags),
+        timeout_ms=c.timeout_ms, on_sample_error=c.on_sample_error or "continue",
+        env_id=c.env_id, tags=_tags_load(c.tags),
         description=c.description, status=c.status, project_public=c.project_public,
         created_by=c.created_by, created_by_name=c.created_by_name,
         version_id=c.version_id, version_name=vnames.get(c.version_id or ""),
@@ -145,12 +147,28 @@ def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
 
 
 async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = None,
-                   _client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+                   _client: httpx.AsyncClient | None = None,
+                   on_sample_error: str = "continue") -> dict[str, Any]:
     """真发请求直到 duration 截止，返回汇总指标 + 每秒样本（不落库，落库由调用方做）。
 
     concurrency 个 worker 同时在跑；ramp_up 把它们的**启动时刻**错峰摊到 [0, ramp_up]；
     每个 worker 每轮请求后 sleep think_time（被 deadline 截断）。所有记录带完成时刻，
-    按秒分桶。异常一律记 error，不中断整场——一次超时不该让整轮压测消失。
+    按秒分桶。
+
+    失败样本策略（词表 jmx_schemas.ON_SAMPLE_ERRORS，由 `_metrics_for_case` 从
+    perf_case.on_sample_error 列传入；默认 continue = 历史行为"异常记 error 不中断整场"）。
+    **本形态的关键事实（不假装与多采样器形态对称）**：一个 worker 每轮只发一条请求，
+    "一轮迭代"就是"这一条请求"——所以 `startnextloop`（放弃本轮剩余 sampler）在这里
+    与 `continue` **行为完全等价**：无"剩余 sampler"可放弃。代码里它显式并进 continue
+    分支并在注释写明，而不是编造一个可观测差异。其余四值在本形态都有真实差别：
+    - continue / startnextloop：记失败，下一轮照开。
+    - stopthread：当前 worker 结束，其他 worker 与整场不受影响。
+    - stoptest：优雅全局停——置位后不再有任何新请求发出；已在途的请求跑完并记录，
+      各 worker 在检查点（轮顶 / think 前）收敛退出。
+    - stoptestnow：立即全局停——置位后无新请求；在途请求跑完后**结果不进报表**
+      （与 stoptest 的唯一可观测区别；触发停的那条失败样本本身已先入表，是既成事实）。
+      think 不睡。
+    提前收场时 actual_seconds 是真实墙钟，秒桶仍按 duration 铺满、后段为真实的 0。
     """
     dur = int(c.duration_seconds)
     conc = int(c.concurrency)
@@ -159,11 +177,20 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
     timeout = c.timeout_ms / 1000.0
     assertions = [dict(a) for a in (c.assertions or [])]
     kwargs = _build_request_kwargs(c)
+    policy = on_sample_error if on_sample_error in ON_SAMPLE_ERRORS else "continue"
     # record = (second_bucket, elapsed_ms, kind)  kind ∈ success/failed/error
     records: list[tuple[int, float, str]] = []
     records_lock = asyncio.Lock()
     start = time.monotonic()
     stop = start + dur
+    stop_all = asyncio.Event()
+    stop_now = False
+
+    def request_stop(p: str) -> None:
+        nonlocal stop_now
+        if p == "stoptestnow":
+            stop_now = True
+        stop_all.set()
 
     owns_client = _client is None
     client = _client or httpx.AsyncClient(transport=transport if transport is not None else _transport,
@@ -172,11 +199,17 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
         async def worker(idx: int) -> None:
             allowed_at = start + (ramp * idx / conc if conc else 0)
             while True:
+                # 检查点：开新轮之前（全局停在此收口）
+                if stop_all.is_set():
+                    return
                 now = time.monotonic()
                 if now >= stop:
                     return
                 if now < allowed_at:
-                    await asyncio.sleep(min(allowed_at - now, stop - now))
+                    try:
+                        await asyncio.wait_for(stop_all.wait(), min(allowed_at - now, stop - now))
+                    except TimeoutError:
+                        pass
                     continue
                 t0 = time.monotonic()
                 kind = "error"
@@ -192,13 +225,34 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                     kind = "error"
                 done = time.monotonic()
                 bucket = max(0, min(int(done - start), dur - 1))
+                # 记录闸（stoptestnow）：全局立即停已置位，这条在途请求的结果不进报表。
+                # 触发者自己不会误伤——stop_now 总在"自己的记录已进表"之后才置位。
+                if stop_now:
+                    return
                 async with records_lock:
                     records.append((bucket, elapsed, kind))
+                if kind != "success":
+                    if policy == "stoptest":
+                        request_stop(policy)
+                        return
+                    if policy == "stoptestnow":
+                        request_stop(policy)
+                        return
+                    if policy == "stopthread":
+                        return  # 只结束这个 worker，其他 worker 无感知
+                    # continue / startnextloop：本形态每轮只有这一条请求，"跳过本轮剩余"
+                    # 无剩余可跳——startnextloop 与 continue 等价（见 docstring），落回继续。
+                # think 前检查点：等待不是请求，被全局停叫醒就别再等
                 if think > 0:
                     left = stop - time.monotonic()
                     if left <= 0:
                         return
-                    await asyncio.sleep(min(think, left))
+                    try:
+                        await asyncio.wait_for(stop_all.wait(), min(think, left))
+                    except TimeoutError:
+                        pass
+                    if stop_all.is_set():
+                        return
 
         await asyncio.gather(*(worker(i) for i in range(conc)))
     finally:
@@ -259,11 +313,14 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
 # models.py 的纪律：source != "request" 时 method/url/headers/body 是占位快照，
 # 执行侧不许读。request → run_load（单请求形态，原路）；jmx/scenario → 读落库的
 # thread_groups/csv_files 快照翻译成 RunPlan 再执行（executor_map）。
+# 失败样本策略同纪律：request 读 perf_case.on_sample_error 列（下面唯一一处读点）；
+# jmx/scenario 的组级策略在快照 thread_groups[].on_sample_error 里，由 build_run_plan
+# 翻进 RunPlan.pools——引擎不接 case 列，"非 request 形态不读列"由签名保证。
 
 async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
     source = (c.source or "request").lower()
     if source == "request":
-        return await run_load(c)
+        return await run_load(c, on_sample_error=c.on_sample_error or "continue")
     if source not in ("jmx", "scenario"):
         raise ApiError("conflict", f"暂不支持的执行来源：{source}", 409, {"source": source})
     if not (c.thread_groups or []):
@@ -369,7 +426,8 @@ async def perf_case_create(payload: schemas.PerfCaseCreateIn, ctx) -> schemas.Pe
         assertions=[a.model_dump(exclude_none=False) for a in payload.assertions],
         concurrency=payload.concurrency, duration_seconds=payload.duration_seconds,
         ramp_up_seconds=payload.ramp_up_seconds, think_time_seconds=payload.think_time_seconds,
-        timeout_ms=payload.timeout_ms, env_id=payload.env_id, tags=_tags_dump(payload.tags),
+        timeout_ms=payload.timeout_ms, on_sample_error=payload.on_sample_error,
+        env_id=payload.env_id, tags=_tags_dump(payload.tags),
         description=payload.description, project_public=payload.project_public,
         version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
         created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
@@ -433,7 +491,7 @@ async def perf_case_update(payload: schemas.PerfCaseUpdateIn, ctx) -> schemas.Pe
     assert ctx.db is not None
     c = await _visible_case(ctx.db, ctx, payload.project_id, payload.case_id)
     simple = ("name", "method", "url", "concurrency", "duration_seconds", "ramp_up_seconds",
-              "think_time_seconds", "timeout_ms", "project_public")
+              "think_time_seconds", "timeout_ms", "on_sample_error", "project_public")
     for field in simple:
         v = getattr(payload, field)
         if v is not None:
@@ -526,6 +584,7 @@ async def perf_case_copy(payload: schemas.PerfCaseCopyIn, ctx) -> schemas.PerfCa
         assertions=copy.deepcopy(src.assertions), concurrency=src.concurrency,
         duration_seconds=src.duration_seconds, ramp_up_seconds=src.ramp_up_seconds,
         think_time_seconds=src.think_time_seconds, timeout_ms=src.timeout_ms,
+        on_sample_error=src.on_sample_error,
         env_id=src.env_id, tags=src.tags, description=src.description,
         project_public=src.project_public, version_id=src.version_id,
         created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
@@ -1012,6 +1071,9 @@ async def perf_case_from_scenario(payload: jmx_schemas.FromScenarioIn,
         })
     groups = [{"name": (out.scenario_name or "场景")[:100], "threads": payload.threads,
                "ramp_seconds": payload.ramp_seconds, "loops": -1,
+               # 快照显式带组级失败策略（JMeter/MS 默认 continue）：执行读快照不读列，
+               # 缺键虽会兜底 continue，但快照里写明才是"预览即落库"的诚实形态。
+               "on_sample_error": "continue",
                "duration_seconds": payload.duration_seconds, "samplers": samplers}]
     src_name = out.scenario_name or payload.scenario_id
     name = (payload.name or src_name + "（压测）").strip()

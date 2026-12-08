@@ -41,6 +41,13 @@ FAILURE_DETAIL_MAX = 50
 
 Verdict = Literal["supported", "ignored", "rejected"]
 
+# `ThreadGroup.on_sample_error` 的五值词表（唯一定义点；models.py 列注释、schemas.py、
+# executor_map.py、前端下拉都以这一处为准）。词表与 JMeter 线程组 UI 逐字一致，MeterSphere
+# v2.10（GPLv3，仅核对语义未抄代码）的下拉默认同样是 continue——没有第六值。
+# 五值语义与两条执行路径的行为差异见 executor_map.py 的 worker 循环注释。
+ON_SAMPLE_ERRORS = ("continue", "startnextloop", "stopthread", "stoptest", "stoptestnow")
+OnSampleError = Literal["continue", "startnextloop", "stopthread", "stoptest", "stoptestnow"]
+
 
 class JmxNode(BaseModel):
     """一条节点判定：JMX 里每个测试元素都有一条，逐条显示，不许静默丢。
@@ -92,6 +99,9 @@ class JmxThreadGroup(BaseModel):
     ramp_seconds: float = Field(ge=0)
     loops: int = -1               # -1 = 无限循环（JMeter continue_forever 语义）
     duration_seconds: int = Field(ge=1)
+    # 组级失败样本策略：随 thread_groups 快照走（models.py 纪律——jmx/scenario 形态
+    # 执行读快照里的这一项，不读 perf_case.on_sample_error 列）。词表见上方 ON_SAMPLE_ERRORS。
+    on_sample_error: OnSampleError = "continue"
     samplers: list[JmxSampler] = Field(default_factory=list, max_length=200)
 
 

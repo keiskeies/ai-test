@@ -39,7 +39,12 @@ import httpx
 from pydantic import BaseModel, Field
 
 from app.core.errors import ApiError
-from app.modules.performance.jmx_schemas import CSV_MAX_BYTES, FAILURE_DETAIL_MAX
+from app.modules.performance.jmx_schemas import (
+    CSV_MAX_BYTES,
+    FAILURE_DETAIL_MAX,
+    ON_SAMPLE_ERRORS,
+    OnSampleError,
+)
 
 # ── 断言词表（唯一出处；run_load 从这里 import，"复用断言器"落实为同一份代码） ──
 
@@ -121,6 +126,12 @@ class PlanPool(BaseModel):
     threads: int
     ramp_seconds: float
     duration_seconds: int
+    # -1 = 无限循环（JMeter continue_forever），只被 duration 窗口截停；>0 = 每个 worker
+    # 跑满 loops 轮迭代即退出。loops 与 duration 同时设置时**谁先到谁生效**（JMeter 同口径）。
+    loops: int = -1
+    # 组级失败样本策略（词表 jmx_schemas.ON_SAMPLE_ERRORS，五值语义见 execute_plan 注释）。
+    # 老快照没这一键 → 默认 continue，与列的 server_default 同口径。
+    on_sample_error: OnSampleError = "continue"
     samplers: list[PlanSampler]
 
 
@@ -229,10 +240,16 @@ def build_run_plan(thread_groups: list[dict], csv_entries: list[dict],
                                     recycle=entry.get("recycle", True) is not False))
     pools: list[PlanPool] = []
     for g in thread_groups or []:
+        raw_ose = str(g.get("on_sample_error") or "continue")
         pools.append(PlanPool(
             name=str(g.get("name") or "线程组"), threads=int(g.get("threads") or 1),
             ramp_seconds=float(g.get("ramp_seconds") or 0),
             duration_seconds=int(g.get("duration_seconds") or 1),
+            # loops 快照里可能是 int/None/数字串；缺键 = 无限（老快照与 from_scenario 都缺省 -1）。
+            loops=int(g.get("loops") if g.get("loops") is not None else -1),
+            # 快照正常由 jmx 解析归一化过（词表外值在解析层已折 continue 并在审计里说明）；
+            # 手改库等极端情况在这里兜底为 continue——执行层不猜词表外语义。
+            on_sample_error=raw_ose if raw_ose in ON_SAMPLE_ERRORS else "continue",  # type: ignore[arg-type]
             samplers=[PlanSampler.model_validate({
                 "name": s.get("name"), "method": s.get("method", "GET"), "url": s.get("url", ""),
                 "headers": [list(h) for h in (s.get("headers") or [])],
@@ -301,6 +318,30 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
     池间并发（JMeter 默认行为：线程组并行跑），池内 threads 个 worker 错峰启动、
     每轮按 samplers 顺序各发一次请求、请求后 sleep think_ms；全局 deadline = 各池自身
     duration。记录带完成秒桶（全局起点对齐，空桶保留）。
+
+    **终止条件（loops × duration，谁先到谁生效——JMeter 同口径）**：
+    - `duration_seconds`：窗口截止，到点即停（原行为）。
+    - `loops > 0`：每个 worker 完成 loops 轮迭代后自己退出，不再开新一轮。
+    - `loops == -1`（continue_forever）：只被 duration 截停（原行为）。
+    - 两者同时设置：迭代数先到 loops 或时间先到 deadline，任一满足即停，互不等待。
+    loops 提前跑完时 `actual_seconds` 是真实墙钟（远小于 total_dur），秒桶仍按 total_dur
+    铺满、后半段是真实的 0——空桶是"确实没流量"，不是假数据。
+
+    **失败样本策略五语义**（词表 jmx_schemas.ON_SAMPLE_ERRORS；组级，取自快照；
+    某 worker 一轮里多条 sampler 连续失败时按"最先提出的诉求"生效——已经触发的全局/
+    线程级停不会后来者居上）。一个"失败"= kind != success（断言 failed 与连接 error 同权）：
+    - continue：记失败，本轮剩余 sampler 照发、下一轮照开（= 历史行为，异常从不中断整场）。
+    - startnextloop：本轮该 worker 剩余 sampler 全部放弃，直接进下一轮
+      （JMeter 的"跳到下一循环"，跳过的是本轮后续采样器，不是整轮）。
+    - stopthread：当前 worker（= JMeter 的一个线程）立即结束；同场其他 worker、其他池不受影响。
+    - stoptest：**优雅**全局停。置位后：没有任何 sampler 会在检查点之后再被发出；
+      已在途的 sampler 自然跑完、正常记录；各 worker 在下一个检查点（开新轮前 / 本轮
+      sampler 循环顶 / think 前）收敛退出。
+    - stoptestnow：**立即**全局停。置位后没有任何 sampler 会在置位后启动；已在途的 sampler
+      无法收回，跑完后**结果不进报表**（直接丢弃）——这正是与 stoptest 的可观测区别：
+      优雅停记录在途请求的结果，立即停在触发那一刻之后完成的结果一律不算数。
+      触发停的那条失败样本本身照常记录（它是既成事实，JMeter 报表也留着它）。
+      think 不睡、各 worker 到检查点即退。
     """
     views = [(_DatasetView(d), d.columns) for d in plan.datasets]
     total_dur = max((p.duration_seconds for p in plan.pools), default=1)
@@ -310,6 +351,16 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
     failures: list[tuple[int, str, int, int, str]] = []
     lock = asyncio.Lock()
     start = time.monotonic()
+    # 全局停事件（stoptest / stoptestnow 共享一个"是否已停"开关，用 flag 区分优雅与立即，
+    # 以便在途请求失败时知道要不要记录）。asyncio.Event 本身不携带值，值放旁变量。
+    stop_all = asyncio.Event()
+    stop_now = False
+
+    def request_stop(policy: str) -> None:
+        nonlocal stop_now
+        if policy == "stoptestnow":
+            stop_now = True
+        stop_all.set()
 
     def values_for(worker: int, iteration: int) -> dict[str, str]:
         vals: dict[str, str] = {}
@@ -331,19 +382,43 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
             stop = start + dur
             conc = max(pool.threads, 1)
             ramp = max(0.0, pool.ramp_seconds)
+            loops = pool.loops
+            policy = pool.on_sample_error
 
             async def worker(idx: int) -> None:
                 allowed_at = start + (ramp * idx / conc)
                 iteration = 0
                 while True:
+                    # 检查点 1：开新轮之前——全局停 / 窗口截止 / loops 跑满都在这里收口。
+                    if stop_all.is_set():
+                        return
                     now = time.monotonic()
                     if now >= stop:
                         return
+                    # loops>0：本轮是最后允许的一轮之后 → 退出。放在轮顶而不是轮尾，
+                    # 是为了"跑完 loops 轮"精确等于发出 loops × len(samplers) 条请求
+                    # （轮尾计数会被全局停/窗口截停路径绕开，产生少发/多发的口径漂移）。
+                    # **只认 -1 这一个无限哨兵**（jmx.py:256 的 continue_forever 就产 -1）。
+                    # 不许写成 `if loops > 0`：解析层对 loops 不做钳制（jmx.py:270 只钳
+                    # threads/ramp），0 与 -2 这类脏值真能走到这里——按 `>0` 判会把它们
+                    # 折成"无限循环"，那是一台被脏数据点着的发电机（压测里少跑最多是没数据，
+                    # 多跑是打爆被测系统）。非哨兵的非正值一律按"没有轮次可跑"就地收口。
+                    if loops != -1 and iteration >= max(loops, 0):
+                        return
                     if now < allowed_at:
-                        await asyncio.sleep(min(allowed_at - now, stop - now))
+                        # 爬坡错峰等待：等到位或被全局停叫醒（"立即/优雅停"都不该让
+                        # 还没起跑的 worker 睡到点才醒）。
+                        try:
+                            await asyncio.wait_for(stop_all.wait(), min(allowed_at - now, stop - now))
+                        except TimeoutError:
+                            pass
                         continue
                     values = values_for(idx, iteration)
                     for s in pool.samplers:
+                        # 检查点 2：本轮 sampler 循环顶（stoptest 的"在途跑完、新请求不发"
+                        # 正是靠这里 + 记录前的全局停检实现的）。
+                        if stop_all.is_set():
+                            return
                         if time.monotonic() >= stop:
                             break
                         url = render(s.url, values)
@@ -358,20 +433,41 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                             reason = assert_fail_reason(s.assertions, resp.status_code, resp.headers,
                                                         text, elapsed)
                             kind = "failed" if reason else "success"
-                        except Exception as exc:  # noqa: BLE001 连接/超时统一 error，不中断整场
+                        except Exception as exc:  # noqa: BLE001 连接/超时统一 error；是否中断按失败策略
                             elapsed = (time.monotonic() - t0) * 1000
                             kind, reason = "error", f"{type(exc).__name__}: {str(exc)[:160]}"
                         done = time.monotonic()
                         bucket = max(0, min(int(done - start), total_dur - 1))
+                        # 记录闸：stoptestnow 已置位时才完成的在途请求——结果不进报表，直接退。
+                        # 触发者自己不会误伤：stop_now 总是在"自己的记录已进表"之后才置位，
+                        # 所以触发失败样本一定留表，只有"停之后才跑完的别人"被丢弃。
+                        # stoptest（优雅）不走这道闸：在途结果照常进表，只在检查点收口。
+                        if stop_now:
+                            return
                         async with lock:
                             records.append((bucket, elapsed, kind))
                             if kind != "success":
                                 failures.append((bucket, s.name, idx, iteration, reason or "未知错误"))
+                        if kind != "success":
+                            if policy in ("stoptest", "stoptestnow"):
+                                request_stop(policy)
+                                return  # 本 worker 没有在途了，收工；别人在检查点/记录闸收敛
+                            if policy == "stopthread":
+                                return  # 只结束这个 worker（线程），其他 worker 无感知
+                            if policy == "startnextloop":
+                                break  # 本轮剩余 sampler 放弃，直接进下一轮
+                            # continue（含词表外兜底）：本轮剩余 sampler 照发，什么都不做
+                        # 检查点 3 + think：think 是等待不是请求，被全局停叫醒就别再等
                         if s.think_ms > 0:
                             left = stop - time.monotonic()
                             if left <= 0:
                                 break
-                            await asyncio.sleep(min(s.think_ms / 1000.0, left))
+                            try:
+                                await asyncio.wait_for(stop_all.wait(), min(s.think_ms / 1000.0, left))
+                            except TimeoutError:
+                                pass
+                            if stop_all.is_set():
+                                return
                     iteration += 1
 
             await asyncio.gather(*(worker(i) for i in range(conc)))

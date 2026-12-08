@@ -45,6 +45,7 @@ from app.modules.performance.jmx_schemas import (
     CSV_MAX_BYTES,
     JMX_MAX_BYTES,
     JMX_MAX_NODES,
+    ON_SAMPLE_ERRORS,
     JmxAssertion,
     JmxCsvDataset,
     JmxNode,
@@ -197,6 +198,34 @@ def _num(raw: Any, default: float) -> float:
 _VAR_RE = re.compile(r"\$\{([^{}]+)\}")
 
 
+def _on_sample_error(raw: Any) -> tuple[str, str | None]:
+    """`ThreadGroup.on_sample_error` → (归一化词表值, 偏移说明或 None)。
+
+    词表见 jmx_schemas.ON_SAMPLE_ERRORS（五值，MeterSphere/JMeter 都没有第六值）。三档口径：
+    - 属性缺失/空串 → continue，不记偏移。JMeter 自己保存的文件会写这一项，但第三方
+      导出件常省略；JMeter 缺省即 continue，MS 的下拉默认也是 continue——省略不是错误。
+    - 五值之一 → 原样收。先转小写再比对：JMeter UI 写的就是全小写，大小写差异按
+      JMeter 运行期同口径收编（归一化后入库），偏移说明里如实记录原值。
+    - 词表外的值（第六值）→ 按 continue 执行 + 在审计 reason 里显式说明偏移，**不 reject**。
+      理由：① combo 驱动的 JMeter 不会写出第六值，出现它只能来自手改/第三方生成，
+      不是"JMeter 合法产物被拒"；② JMeter 运行期对不认识的失败策略值就是落到 continue
+      分支（只对五个常量做特判），照 continue 跑 + 把偏移写进清单，比拒绝一个流量形状
+      完全可执行的文件更符合"逐条判定、不许静默丢"的审计纪律；③ 静默 continue 才是罪，
+      所以偏移必须进 reason 让用户看得见。
+    """
+    raw_s = ("" if raw is None else str(raw)).strip()
+    if not raw_s:
+        return "continue", None
+    low = raw_s.lower()
+    if low in ON_SAMPLE_ERRORS:
+        if low != raw_s:
+            return low, f"on_sample_error 原值「{raw_s}」按大小写归一化收编为「{low}」"
+        return low, None
+    return "continue", (f"on_sample_error 原值「{raw_s}」不在五值词表"
+                        f"（{ '/'.join(ON_SAMPLE_ERRORS) }），按 JMeter 运行期兜底行为视作 continue")
+
+
+
 def _vars_in(*texts: str) -> list[str]:
     found: list[str] = []
     for t in texts:
@@ -225,6 +254,7 @@ def _group_schedule(el: Any) -> dict[str, Any]:
     scheduler_on = props.get("ThreadGroup.scheduler") == "true"
     duration = int(_num(props.get("ThreadGroup.duration"), 0))
     loops = -1 if props.get("LoopController.continue_forever") == "true" else int(_num(props.get("LoopController.loops"), -1))
+    on_sample_error, ose_shift = _on_sample_error(props.get("ThreadGroup.on_sample_error"))
     problems: list[str] = []
     name = el.get("testname") or "线程组"
     if threads < 1:
@@ -238,6 +268,7 @@ def _group_schedule(el: Any) -> dict[str, Any]:
     elif duration <= 0:
         problems.append(f"线程组「{name}」调度器已开但持续时间未填或为 0")
     return {"threads": max(threads, 1), "ramp": max(ramp, 0.0), "loops": loops,
+            "on_sample_error": on_sample_error, "ose_shift": ose_shift,
             "duration": duration, "scheduler_on": scheduler_on, "problems": problems, "name": name}
 
 
@@ -435,9 +466,11 @@ def _audit(pairs: list[Pair], in_group: bool, nodes: list[JmxNode]) -> None:
             if info["problems"]:
                 push(el, "rejected", "；".join(info["problems"]))
             else:
-                push(el, "supported",
-                     f"{info['threads']} 并发 × {info['duration']}s（爬坡 {info['ramp']}s）→ 并发池压测窗口",
-                     "thread_groups[]")
+                reason = (f"{info['threads']} 并发 × {info['duration']}s（爬坡 {info['ramp']}s）→ 并发池压测窗口"
+                          f"；失败样本策略按「{info['on_sample_error']}」执行")
+                if info["ose_shift"]:
+                    reason += f"（{info['ose_shift']}）"
+                push(el, "supported", reason, "thread_groups[]")
             _audit(kids, True, nodes)
             continue
         if cls in HTTP_SAMPLERS:
@@ -503,7 +536,8 @@ def _extract(pairs: list[Pair], csv_bytes: dict[str, bytes], groups: list[JmxThr
             samplers, local_datasets = _extract_group(kids, csv_bytes, defaults, headers)
             groups.append(JmxThreadGroup(
                 name=info["name"], threads=info["threads"], ramp_seconds=info["ramp"],
-                loops=info["loops"], duration_seconds=info["duration"] or 1, samplers=samplers))
+                loops=info["loops"], duration_seconds=info["duration"] or 1,
+                on_sample_error=info["on_sample_error"], samplers=samplers))
             for d in local_datasets:
                 if not any(x.name == d.name for x in datasets):
                     datasets.append(d)

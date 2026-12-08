@@ -64,7 +64,8 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     jmx_file_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # 预览与执行都读这份解析结果，而不是每次重新解析 XML：解析器升版不许让存量用例的
     # 负载形状悄悄变化（同 plan_report 的快照口径——存的是生成时刻的副本）。
-    # 形状：[{name, threads, ramp_seconds, loops, duration_seconds, samplers: [...]}]
+    # 形状：[{name, threads, ramp_seconds, loops, duration_seconds, on_sample_error, samplers: [...]}]
+    # （on_sample_error 是组级失败策略；老快照没这一键，执行侧按 continue 兜底。）
     thread_groups: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # CSV 参数化文件：[{name, file_id, columns: [...]}]，执行时映射成数据集。
     csv_files: Mapped[list | None] = mapped_column(JSON, nullable=True)

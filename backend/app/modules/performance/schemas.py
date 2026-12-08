@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.modules.performance.jmx_schemas import OnSampleError
 from app.shared.pairs import pair_problems
 
 ASSERTION_TYPES = {"status_code", "body_contains", "json_path_equals", "response_time_lt", "header_exists"}
@@ -77,6 +78,9 @@ class PerfCaseCreateIn(BaseModel):
     ramp_up_seconds: float = Field(default=0, ge=0, le=60)
     think_time_seconds: float = Field(default=0, ge=0, le=60)
     timeout_ms: int = Field(default=10000, ge=1, le=120000)
+    # 失败样本策略（词表 jmx_schemas.ON_SAMPLE_ERRORS，五值；默认 continue）。
+    # 只有 source=request 的用例真正读它执行；jmx/scenario 用快照里的组级策略（models.py 口径）。
+    on_sample_error: OnSampleError = "continue"
     env_id: str | None = None
     tags: list[str] = Field(default_factory=list)
     description: str | None = None
@@ -116,6 +120,9 @@ class PerfCaseUpdateIn(BaseModel):
     ramp_up_seconds: float | None = Field(default=None, ge=0, le=60)
     think_time_seconds: float | None = Field(default=None, ge=0, le=60)
     timeout_ms: int | None = Field(default=None, ge=1, le=120000)
+    # None = 不改。不需要 *_set 声明位：词表里没有 null 这个值，"改回默认"就显式传
+    # "continue"，与"不改"（不传/null）天然可区分——给一个永远用不上的清空位只会撒谎。
+    on_sample_error: OnSampleError | None = None
     env_id: str | None = None
     env_id_set: bool = False        # true 才认 env_id（含 null=清空）
     tags: list[str] | None = None   # None=不改；[]=清空
@@ -152,6 +159,7 @@ class PerfCaseOut(BaseModel):
     ramp_up_seconds: float = 0
     think_time_seconds: float = 0
     timeout_ms: int = 10000
+    on_sample_error: str = "continue"
     env_id: str | None = None
     tags: list[str] = []
     description: str | None = None
