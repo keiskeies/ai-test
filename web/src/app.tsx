@@ -25,6 +25,7 @@ import ModelConfigPage from "./pages/modelConfig";
 import OrgsPage from "./pages/orgs";
 import UiElementsPage from "./pages/uiElements";
 import UiCasesPage from "./pages/uiCases";
+import UiReportsPage from "./pages/uiReports";
 import AdbDevicesPage from "./pages/adbDevices";
 // D401：执行机 ADB 环境自检（GET /adb-platform/status）。
 import AdbPlatformPage from "./pages/adbPlatform";
@@ -213,6 +214,9 @@ const router = createHashRouter([
       { path: "orgs", element: <OrgsPage /> },
       { path: "ui/elements", element: <UiElementsPage /> },
       { path: "ui/cases", element: <UiCasesPage /> },
+      // G06：UI 报告。详情是本页 Drawer 而非子路由，所以没有 ui/reports/:id。
+      // 静态挂载与两个兄弟页一致（本页无 Monaco/图表分片，lazy 只会多一次往返）。
+      { path: "ui/reports", element: <UiReportsPage /> },
       { path: "ui/cases/:id", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
           <UiCaseDetailPage />

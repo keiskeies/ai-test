@@ -1,0 +1,109 @@
+// UI 测试报告读面（G06 / 计划 §6.3）——后端 app/modules/ui_test/report_services.py 的镜像。
+// 出参手写的原因与 api/report.ts 相同：后端 report_* 返回类型标注为 BaseModel，
+// OpenAPI 里 200 响应是 unknown（schema.d.ts 提不出行类型），照 perfReport.ts 的手写镜像约定，
+// 字段与后端 report_schemas.py 逐字段一致（UiReportListIn / UiReportItemOut / UiReportGetIn /
+// UiReportGetOut / UiReportStepOut / UiReportArtifactOut）。
+import { get } from "./client";
+import type { Page } from "./api";
+
+/** 列表行（UiReportItemOut）。subject_name 是执行时快照——用例删了报告名还在（§14 自包含）。 */
+export interface UiReportItem {
+  id: string;
+  subject_id: string;
+  subject_name: string;
+  trigger: string;
+  env_name: string | null;
+  created_by_name: string | null;
+  status: string;
+  stats: Record<string, unknown> | null;
+  /** pass/(total−skip)，分母 ≤0 或缺 stats 时为 null（画「-」，不画假 0%）。 */
+  pass_rate: number | null;
+  /** 老数据缺耗时就是 null，不伪造 0（D10）。 */
+  elapsed_ms: number | null;
+  started_at: string | null;
+}
+
+/** 命令步（UiReportStepOut，R102 一命令一行）：step_key=命令 id、kind=命令类型。 */
+export interface UiReportStep {
+  step_key: string;
+  kind: string;
+  status: string;
+  elapsed_ms: number | null;
+  /** null = detail 没记（老行/半截行）；与「记了但为空」区分开。 */
+  message: string | null;
+  /** null = 没存；[] = 真·零断言。两态不许混写。 */
+  assertions: unknown;
+}
+
+/** 制品引用（UiReportArtifactOut）：ref 是 artifacts 根下相对路径。
+ *  取字节走统一端点 GET /api/v1/artifacts/{run_id}/{name}?project_id=
+ *  （shared/artifactSrc.ts::fetchArtifactBlob，R107：裸 href 不带 token 会 401）。 */
+export interface UiReportArtifact {
+  step_key: string | null;
+  kind: string;
+  ref: string;
+  bytes: number | null;
+  created_at: string | null;
+}
+
+/** 详情（UiReportGetOut）：steps 已按 "case" 快照的原生命令序回放，"case" 汇总节点不在其中。 */
+export interface UiReportDetail {
+  id: string;
+  subject_id: string;
+  subject_name: string;
+  trigger: string;
+  env_id: string | null;
+  env_name: string | null;
+  created_by_name: string | null;
+  status: string;
+  error: string | null;
+  /** D422 归因列。null = 未判定（含存量行），前端如实显示「未分类」。 */
+  failure_kind: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_ms: number | null;
+  stats: Record<string, unknown> | null;
+  pass_rate: number | null;
+  summary_graph: Record<string, unknown> | null;
+  steps: UiReportStep[];
+  artifacts: UiReportArtifact[];
+}
+
+/** 列表入参（UiReportListIn）：cursor 与 current 是两套「我在哪」的真相，同传后端 400（D47-b）。
+ *  页码模式请求永不带 cursor（useServerList 口径）。
+ *  必须写成 type 别名而不是 interface：qs() 收 Record<string, unknown>，
+ *  只有类型别名享受隐式索引签名（api/report.ts 的 ReportListFilter 同因同形）。 */
+export type UiReportListQuery = {
+  project_id: string;
+  status?: string;
+  trigger?: string;
+  /** ISO 8601；naive 按 UTC 解读（R62），与报告中心 daysAgoIso 同尺。 */
+  since?: string;
+  until?: string;
+  /** 打 subject_name 快照列（后端 autoescape，%/_ 按字面量处理）。 */
+  keyword?: string;
+  /** 默认 false = 过滤 trigger=debug（Review Focus 11）；只 true 才上线，不传第二套默认。 */
+  include_debug?: boolean;
+  current?: number;
+  size?: number;
+}
+
+const enc = encodeURIComponent;
+
+function qs(o: Record<string, unknown>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) {
+    if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+  }
+  return q.toString();
+}
+
+export const uiReportApi = {
+  /** 列表：默认不含 trigger=debug；页码模式（current/size）带 total 给页脚，键集路径无 total 键。 */
+  list: (f: UiReportListQuery) =>
+    get<Page<UiReportItem>>("/ui-reports?" + qs(f), { silent: true }),
+
+  /** 详情：概要 + 命令步明细 + 制品引用；跨项目/非 ui_case 的 run_id 一律 404（不泄露存在性）。 */
+  get: (projectId: string, runId: string) =>
+    get<UiReportDetail>("/ui-reports/" + enc(runId) + "?project_id=" + enc(projectId)),
+};

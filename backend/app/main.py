@@ -99,6 +99,8 @@ _SERVICE_MODULES = (
     "app.modules.ui_test.suite_services",
     "app.modules.ui_test.element_services",
     "app.modules.ui_test.module_services",
+    # G06：UI 报告的读腿（列表 + 详情，读执行域三表，不建新表）。
+    "app.modules.ui_test.report_services",
     # 1D：adb_test 的服务面（§11.4.14 设备卡片墙 + R99 第四棵模块树）。心跳是 celery
     # 周期任务不住这里（app/worker.py 的任务体内 import）。
     "app.modules.adb_test.case_services",

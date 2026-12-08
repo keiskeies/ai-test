@@ -74,12 +74,13 @@ describe("开关筛子只动受它管的叶子", () => {
 });
 
 describe("分组显隐", () => {
-  it("关掉 UI 测试（整组两项都挂同一个开关）→ 组标题整条不画，不是留一根分隔线", () => {
+  it("关掉 UI 测试（整组三项都挂同一个开关）→ 组标题整条不画，不是留一根分隔线", () => {
     const off = (k: AppFlagKey) => k !== "ui.test";
     const routes = menuRoutes(true, off);
     const ps = pathsOf(routes);
     expect(ps.has(ROUTES["ui-elements"])).toBe(false);
     expect(ps.has(ROUTES["ui-cases"])).toBe(false);
+    expect(ps.has(ROUTES["ui-reports"])).toBe(false);      // G06
     expect(groupTitles(routes)).not.toContain("UI 测试");
     expect(groupTitles(routes)).toContain("API 测试");     // 正对照：不是整棵树没挂
     expect(groupTitles(routes).length).toBe(MENU.length - 1);

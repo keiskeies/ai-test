@@ -62,6 +62,8 @@ export const MENU: Group[] = [
     children: [
       { key: "ui-elements", label: "元素库", testid: "nav-ui-elements", to: "/ui/elements", icon: <LayersOutlined /> },
       { key: "ui-cases", label: "UI 用例", testid: "nav-ui-cases", to: "/ui/cases", icon: <OrderedListOutlined /> },
+      // G06：UI 执行的结论面（报告中心混排所有对象类型，这一页只讲 UI）。
+      { key: "ui-reports", label: "UI 报告", testid: "nav-ui-reports", to: "/ui/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -229,6 +231,9 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   mock: "mock.enable",
   "ui-elements": "ui.test",
   "ui-cases": "ui.test",
+  // G06：UI 报告同属 ui.test 那个模块（关掉 UI 测试后还留着报告入口 = 假入口，
+  // 点进去是一页恒为空的列表）。
+  "ui-reports": "ui.test",
   plans: "testplan.enable",
   reports: "testplan.enable",
 };
