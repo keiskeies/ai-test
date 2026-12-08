@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from sqlalchemy import func as sa_func
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -111,8 +112,15 @@ def require_perm(patterns: set[str], perm: str) -> None:
 
 
 async def ensure_member(db: AsyncSession, user: User, project_id: str) -> tuple[Project, str | None, set[str]]:
-    """项目可见性=成员制；返回 (project, role_code, perms)。非成员/不存在 → 同一 403。"""
-    proj = (await db.execute(select(Project).where(Project.id == project_id))).scalar_one_or_none()
+    """项目可见性=成员制；返回 (project, role_code, perms)。非成员/不存在 → 同一 403。
+
+    6.3：软删（deleted_at 非空）的项目在这里与「不存在」同码 403——详情、更新、成员
+    三条读路径共用这一道门，回收站里的项目不进任何常规入口。回收站自身的读/恢复/
+    彻底删除走 project_lifecycle_services，不经这里（见 perms_for_user 的边界注释）。
+    """
+    proj = (await db.execute(
+        select(Project).where(Project.id == project_id, Project.deleted_at.is_(None))
+    )).scalar_one_or_none()
     if proj is None:
         raise forbidden()
     if user.is_system_admin:
@@ -127,7 +135,12 @@ async def ensure_member(db: AsyncSession, user: User, project_id: str) -> tuple[
 
 
 async def create_project(db: AsyncSession, user: User, payload: schemas.ProjectIn) -> schemas.ProjectOut:
-    dup = (await db.execute(select(Project).where(Project.name == payload.name))).scalar_one_or_none()
+    # 6.3：查重只数活项目——软删的项目让名（回收站里占着名字，新项目的名字唯一性
+    # 就会被一个用户已经看不见的东西拦死）。代价是「回收期间同名新项目能建出来」，
+    # 由 project_restore 的 409 口径承接（不静默改名）。
+    dup = (await db.execute(
+        select(Project).where(Project.name == payload.name, Project.deleted_at.is_(None))
+    )).scalar_one_or_none()
     if dup is not None:
         raise ApiError("conflict", "项目名称已存在", 409, {"name": payload.name})
     org_id = await _resolve_org_for_new_project(db, user, payload.organization_id)
@@ -164,13 +177,15 @@ async def _resolve_org_for_new_project(db: AsyncSession, user: User, org_id: str
 
 
 async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, size: int) -> Page[schemas.ProjectOut]:
-    cols = (Project.id, Project.name, Project.description, Project.status, Project.created_at)
+    # 6.3：软删的项目从列表消失（deleted_at IS NULL）。回收站走 project_recycle_list。
+    cols = (Project.id, Project.name, Project.description, Project.status, Project.created_at,
+            Project.archived, Project.created_by)
     if user.is_system_admin:
-        stmt = select(*cols)
+        stmt = select(*cols).where(Project.deleted_at.is_(None))
     else:
         stmt = (select(*cols)
                 .join(ProjectMember, ProjectMember.project_id == Project.id)
-                .where(ProjectMember.user_id == user.id))
+                .where(ProjectMember.user_id == user.id, Project.deleted_at.is_(None)))
     # **最新在前**（created_at↓ + id↓）。原先按 UUID 主键升序：主键是 UUID 时升序毫无时间
     # 含义（paginate_desc 的 docstring 早写着这句），而工作台一次拉 size=200 且不翻页
     # （paginate 的 size 硬上限也是 200，前端加不动）。项目攒多之后新建的项目有相当概率落在
@@ -183,8 +198,10 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
         cursor=cursor, size=size,
     )
     pat = await _patterns_map(db, user, [r[0] for r in page.items])
+    counts = await _member_counts_map(db, [r[0] for r in page.items])
+    creators = await _user_names_map(db, [r[6] for r in page.items])
     out: list[schemas.ProjectOut] = []
-    for rid, name, desc, status, _created in page.items:
+    for rid, name, desc, status, _created, archived, created_by in page.items:
         role = "SYSTEM_ADMIN" if user.is_system_admin else None
         if role is None:
             m = (
@@ -194,14 +211,40 @@ async def list_projects(db: AsyncSession, user: User, *, cursor: str | None, siz
             ).scalar_one_or_none()
             role = m
         out.append(schemas.ProjectOut(id=rid, name=name, description=desc, status=status, my_role=role,
-                               my_perms=pat.get(rid, [])))
+                               my_perms=pat.get(rid, []), archived=bool(archived),
+                               member_count=counts.get(rid, 0), created_by=created_by,
+                               created_by_name=creators.get(created_by) if created_by else None))
     return Page(items=out, next_cursor=page.next_cursor)
+
+
+async def _member_counts_map(db: AsyncSession, ids: list[str]) -> dict[str, int]:
+    """列表「成员数」列：一次 GROUP BY 数完（逐行数就是 N+1）。0 也要如实回。"""
+    if not ids:
+        return {}
+    rows = (await db.execute(
+        select(ProjectMember.project_id, sa_func.count())
+        .where(ProjectMember.project_id.in_(ids)).group_by(ProjectMember.project_id)
+    )).all()
+    return {pid: int(n) for pid, n in rows}
+
+
+async def _user_names_map(db: AsyncSession, user_ids: list[str | None]) -> dict[str, str]:
+    """列表「创建人」列：把 created_by 的 UUID 换成人能看的名字（一次批查）。"""
+    uniq = [i for i in dict.fromkeys(user_ids) if i]
+    if not uniq:
+        return {}
+    rows = (await db.execute(select(User.id, User.name).where(User.id.in_(uniq)))).all()
+    return {uid: nm for uid, nm in rows}
 
 
 async def get_project(db: AsyncSession, user: User, project_id: str) -> schemas.ProjectOut:
     proj, role, perms = await ensure_member(db, user, project_id)
+    counts = await _member_counts_map(db, [proj.id])
+    creators = await _user_names_map(db, [proj.created_by])
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status, my_role=role,
-                               my_perms=sorted(perms))
+                               my_perms=sorted(perms), archived=bool(proj.archived),
+                               member_count=counts.get(proj.id, 0), created_by=proj.created_by,
+                               created_by_name=creators.get(proj.created_by) if proj.created_by else None)
 
 
 async def update_project(db: AsyncSession, user: User, project_id: str, payload: schemas.ProjectUpdateIn) -> schemas.ProjectOut:
@@ -211,9 +254,13 @@ async def update_project(db: AsyncSession, user: User, project_id: str, payload:
         proj.name = payload.name
     if payload.description is not None:
         proj.description = payload.description
+    # 6.3：归档开关。None = 不动这一轴（PATCH 语义）；归档 = 只读态，翻它本身不受
+    # archived 拦（不然归档进去就再也出不来了），新资产创建由 ensure_project_writable 拦。
+    if payload.archived is not None:
+        proj.archived = payload.archived
     await db.commit()
     return schemas.ProjectOut(id=proj.id, name=proj.name, description=proj.description, status=proj.status,
-                              my_role=role_of(perms), my_perms=sorted(perms))
+                              my_role=role_of(perms), my_perms=sorted(perms), archived=bool(proj.archived))
 
 
 

@@ -204,6 +204,9 @@ class ProjectIn(BaseModel):
 class ProjectUpdateIn(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=1000)
+    # 6.3：归档开关（0098 生命周期轴，与 status 正交）。归档 = 只读态：新资产创建
+    # 由各创建服务里的 ensure_project_writable 硬拦，这里只负责翻这一列。
+    archived: bool | None = None
 
 
 class ProjectOut(BaseModel):
@@ -215,6 +218,14 @@ class ProjectOut(BaseModel):
     # 服务端权威权限模式串（§10.1 按钮级渲染）：角色模板可编辑，
     # 前端只按内置角色表猜会让自定义角色既看不见也说不清为什么看不见。
     my_perms: list[str] = []
+    # 6.3 生命周期补充（全部可选、有默认值——老响应逐字节不变，只增不改）：
+    # archived/deleted_at 是 0098 两轴；member_count 与 created_by 给项目列表列用，
+    # 批量解析在 project_services（一次 GROUP BY + 一次用户名批查，不做 N+1）。
+    archived: bool = False
+    member_count: int | None = None
+    created_by: str | None = None
+    created_by_name: str | None = None
+    deleted_at: str | None = None
 
 
 class MemberIn(BaseModel):

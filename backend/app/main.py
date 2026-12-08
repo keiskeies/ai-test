@@ -59,6 +59,10 @@ _SERVICE_MODULES = (
     "app.modules.execution.report_services",
     "app.modules.execution.services",
     "app.modules.iam.project_services",
+    # P0 Phase 6.3（G02）：项目归档 / 软删的生命周期服务面（列表筛回收站 + 恢复 + 彻底删除）。
+    # 与 project_services 分开：归档开关是 project_update 的字段，软删改的是 project_delete
+    # 的语义（dispatch §六 L5），生命周期那一组单独成模块，避免把回收站读写混进日常项目 CRUD。
+    "app.modules.iam.project_lifecycle_services",
     # D269：组织层（组织 CRUD / 成员 / 项目归属）。口径见 org_services 文件头。
     "app.modules.iam.org_services",
     # P0 Phase 6.1/6.2（G01）：工作空间兼容层（方案 B，不做行级隔离）+ 配额。
