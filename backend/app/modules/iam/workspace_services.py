@@ -1,0 +1,430 @@
+"""工作空间层服务（计划 6.1 / G1，方案 B「组织是工作空间的脸」）。
+
+口径（兼容期 Plan B，不回归是验收主线）：
+- 工作空间是**治理分组层**：可见 / 可切换 / 可配额。本模块**不**给空间成员任何
+  项目数据访问，也不改任何既有读路径谓词（`perms_for_user`、项目内 visibility
+  一概不碰）；切换工作空间只影响治理页与项目列表口径。
+- 空间角色两枚：`WORKSPACE_ADMIN`（管本空间成员与项目归属）/ `WORKSPACE_MEMBER`
+  （只读本空间）。系统管理员对所有空间等价于 WORKSPACE_ADMIN，并独占创建/删除。
+- 授权与 org_services 同构：读接口也用 POST + `dynamic_perm=True`，因为授权按
+  「是否为该空间成员/管理员」在体内定，静态位投影不出来。
+- 配额（6.2）在这里只落「成员数 / 项目数」两格的入口调用；计数的唯一入口是
+  `quota_services.check_quota`，本模块不散布配额 if。
+"""
+from __future__ import annotations
+
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.db import new_id
+from app.core.errors import ApiError
+from app.core.service import service
+from app.modules.iam import workspace_schemas as schemas
+from app.modules.iam.models import (
+    WORKSPACE_ROLES,
+    Org,
+    Project,
+    User,
+    Workspace,
+    WorkspaceMember,
+    WorkspaceQuota,
+)
+from app.modules.iam.quota_services import check_quota
+
+
+def _forbidden() -> ApiError:
+    """不存在与不可见同一响应：空间 id 不该成为探测面（与 org 同口径）。"""
+    return ApiError("forbidden", "无此工作空间权限", 403)
+
+
+def _role_of_ctx(ctx, role: str | None) -> str | None:
+    return "SYSTEM_ADMIN" if ctx.is_system_admin else role
+
+
+async def _workspace(db: AsyncSession, workspace_id: str) -> Workspace:
+    row = (await db.execute(
+        select(Workspace).where(Workspace.id == workspace_id))).scalar_one_or_none()
+    if row is None:
+        raise _forbidden()
+    return row
+
+
+async def _member(db: AsyncSession, workspace_id: str, user_id: str) -> WorkspaceMember | None:
+    return (await db.execute(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id))).scalar_one_or_none()
+
+
+async def _role_of(db: AsyncSession, ctx, workspace_id: str) -> str | None:
+    if ctx.is_system_admin:
+        return "SYSTEM_ADMIN"
+    m = await _member(db, workspace_id, ctx.user_id)
+    return m.role_code if m is not None else None
+
+
+async def _require_read(db: AsyncSession, ctx, workspace_id: str) -> Workspace:
+    """系统管理员或该空间任意成员可读。"""
+    ws = await _workspace(db, workspace_id)
+    if ctx.is_system_admin:
+        return ws
+    if await _member(db, ws.id, ctx.user_id) is None:
+        raise _forbidden()
+    return ws
+
+
+async def _require_admin(db: AsyncSession, ctx, workspace_id: str) -> Workspace:
+    """系统管理员或该空间 WORKSPACE_ADMIN 才能管理。"""
+    ws = await _workspace(db, workspace_id)
+    if ctx.is_system_admin:
+        return ws
+    m = await _member(db, ws.id, ctx.user_id)
+    if m is None or m.role_code != "WORKSPACE_ADMIN":
+        raise _forbidden()
+    return ws
+
+
+async def _ws_counts(db: AsyncSession, workspace_id: str) -> tuple[int, int]:
+    mc = (await db.execute(select(func.count(WorkspaceMember.id)).where(
+        WorkspaceMember.workspace_id == workspace_id))).scalar_one()
+    pc = (await db.execute(select(func.count(Project.id)).where(
+        Project.workspace_id == workspace_id))).scalar_one()
+    return int(mc), int(pc)
+
+
+async def _admin_count(db: AsyncSession, workspace_id: str) -> int:
+    n = (await db.execute(select(func.count(WorkspaceMember.id)).where(
+        WorkspaceMember.workspace_id == workspace_id,
+        WorkspaceMember.role_code == "WORKSPACE_ADMIN"))).scalar_one()
+    return int(n)
+
+
+def _ws_out(ws: Workspace, org_name: str | None, member_count: int, project_count: int,
+            my_role: str | None) -> schemas.WorkspaceOut:
+    return schemas.WorkspaceOut(
+        id=ws.id, org_id=ws.org_id, org_name=org_name, name=ws.name,
+        member_count=member_count, project_count=project_count,
+        my_role=my_role, created_at=ws.created_at,
+    )
+
+
+async def _org_name(db: AsyncSession, org_id: str) -> str | None:
+    return (await db.execute(select(Org.name).where(Org.id == org_id))).scalar_one_or_none()
+
+
+# 注册表要求 perm 是 module:action 形状；`system` 族已在权限矩阵的已知前缀里
+# （计划里的 `workspace:read` 前缀会踩 leader 的 test_perm_prefix_coverage，故随 system:org 命名）。
+@service(
+    perm="system:workspace:read", effect="read", name="workspace_list",
+    description="列出工作空间（系统管理员看全部；成员只看自己所在的空间）",
+    http={"method": "POST", "path": "/system/workspaces/query", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_list(payload: schemas.WorkspaceListIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    q = payload.q.strip()
+    member_count = (
+        select(func.count(WorkspaceMember.id))
+        .where(WorkspaceMember.workspace_id == Workspace.id)
+        .correlate(Workspace).scalar_subquery()
+    )
+    project_count = (
+        select(func.count(Project.id))
+        .where(Project.workspace_id == Workspace.id)
+        .correlate(Workspace).scalar_subquery()
+    )
+    if ctx.is_system_admin:
+        stmt = select(Workspace, Org.name, member_count, project_count).join(
+            Org, Org.id == Workspace.org_id)
+        if q:
+            stmt = stmt.where(Workspace.name.contains(q, autoescape=True))
+        if payload.org_id:
+            stmt = stmt.where(Workspace.org_id == payload.org_id)
+        rows = (await db.execute(
+            stmt.order_by(Workspace.created_at.desc(), Workspace.id.desc()))).all()
+        items = [_ws_out(w, on, int(mc), int(pc), "SYSTEM_ADMIN")
+                 for w, on, mc, pc in rows]
+    else:
+        stmt = (
+            select(Workspace, Org.name, member_count, project_count, WorkspaceMember.role_code)
+            .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+            .join(Org, Org.id == Workspace.org_id)
+            .where(WorkspaceMember.user_id == ctx.user_id)
+        )
+        if q:
+            stmt = stmt.where(Workspace.name.contains(q, autoescape=True))
+        if payload.org_id:
+            stmt = stmt.where(Workspace.org_id == payload.org_id)
+        rows = (await db.execute(
+            stmt.order_by(Workspace.created_at.desc(), Workspace.id.desc()))).all()
+        items = [_ws_out(w, on, int(mc), int(pc), role)
+                 for w, on, mc, pc, role in rows]
+    return {"items": [x.model_dump() for x in items]}
+
+
+@service(
+    perm="system:workspace:read", effect="read", name="workspace_get",
+    description="工作空间详情（含成员数/项目数；系统管理员或该空间成员）",
+    http={"method": "POST", "path": "/system/workspaces/get", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_get(payload: schemas.WorkspaceGetIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_read(db, ctx, payload.workspace_id)
+    mc, pc = await _ws_counts(db, ws.id)
+    return _ws_out(ws, await _org_name(db, ws.org_id), mc, pc,
+                   await _role_of(db, ctx, ws.id)).model_dump()
+
+
+@service(
+    perm="system:workspace:create", effect="write", name="workspace_create",
+    description="创建工作空间（仅系统管理员；创建者自动成为该空间管理员）",
+    http={"method": "POST", "path": "/system/workspaces", "tags": ["system"], "status": 201},
+    tool=False,
+)
+async def workspace_create(payload: schemas.WorkspaceIn, ctx) -> dict:
+    ctx.require("system:workspace:create")
+    assert ctx.db is not None
+    db = ctx.db
+    org = (await db.execute(select(Org).where(Org.id == payload.org_id))).scalar_one_or_none()
+    if org is None:
+        raise ApiError("not_found", "所属组织不存在", 404, {"org_id": payload.org_id})
+    # 同组织内不重名。workspace 表没有 (org_id, name) 唯一约束（蓝图未承诺，见模型
+    # docstring），这是应用层守卫；跨组织重名允许。
+    dup = (await db.execute(select(Workspace.id).where(
+        Workspace.org_id == org.id, Workspace.name == payload.name))).scalar_one_or_none()
+    if dup is not None:
+        raise ApiError("conflict", "同组织下已有同名工作空间", 409, {"name": payload.name})
+    ws = Workspace(id=new_id(), org_id=org.id, name=payload.name)
+    db.add(ws)
+    db.add(WorkspaceMember(workspace_id=ws.id, user_id=ctx.user_id, role_code="WORKSPACE_ADMIN"))
+    await db.commit()
+    return _ws_out(ws, org.name, 1, 0, "SYSTEM_ADMIN").model_dump()
+
+
+@service(
+    perm="system:workspace:update", effect="write", name="workspace_update",
+    description="改工作空间名称（系统管理员或该空间管理员）",
+    http={"method": "POST", "path": "/system/workspaces/update", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_update(payload: schemas.WorkspaceUpdateIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_admin(db, ctx, payload.workspace_id)
+    if payload.name != ws.name:
+        dup = (await db.execute(select(Workspace.id).where(
+            Workspace.org_id == ws.org_id, Workspace.name == payload.name,
+            Workspace.id != ws.id))).scalar_one_or_none()
+        if dup is not None:
+            raise ApiError("conflict", "同组织下已有同名工作空间", 409, {"name": payload.name})
+        ws.name = payload.name
+    await db.commit()
+    mc, pc = await _ws_counts(db, ws.id)
+    return _ws_out(ws, await _org_name(db, ws.org_id), mc, pc,
+                   await _role_of(db, ctx, ws.id)).model_dump()
+
+
+@service(
+    perm="system:workspace:delete", effect="destructive", name="workspace_delete",
+    description="删除工作空间（仅系统管理员；仍有项目的空间不可删；不删项目本身）",
+    http={"method": "POST", "path": "/system/workspaces/delete", "tags": ["system"]},
+    tool=False,
+)
+async def workspace_delete(payload: schemas.WorkspaceDeleteIn, ctx) -> dict:
+    ctx.require("system:workspace:delete")
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _workspace(db, payload.workspace_id)
+    mc, pc = await _ws_counts(db, ws.id)
+    if pc > 0:
+        raise ApiError("workspace_not_empty", "工作空间下仍有项目，先移出再删除", 409,
+                       {"project_count": pc})
+    await db.execute(sa_delete(WorkspaceMember).where(WorkspaceMember.workspace_id == ws.id))
+    # 配额行是空间附属数据，随空间一起清。
+    await db.execute(sa_delete(WorkspaceQuota).where(WorkspaceQuota.workspace_id == ws.id))
+    await db.delete(ws)
+    await db.commit()
+    return {"ok": True}
+
+
+@service(
+    perm="system:workspace:read", effect="read", name="workspace_member_list",
+    description="工作空间成员列表（系统管理员或该空间成员；空间是成员可见的分组）",
+    http={"method": "POST", "path": "/system/workspaces/members/query", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_list(payload: schemas.WorkspaceMemberListIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_read(db, ctx, payload.workspace_id)
+    rows = (await db.execute(
+        select(WorkspaceMember, User.account, User.name)
+        .join(User, User.id == WorkspaceMember.user_id)
+        .where(WorkspaceMember.workspace_id == ws.id)
+        .order_by(WorkspaceMember.created_at, WorkspaceMember.id)
+    )).all()
+    return {"items": [schemas.WorkspaceMemberOut(
+        id=m.id, workspace_id=m.workspace_id, user_id=m.user_id, role_code=m.role_code,
+        account=account, name=name).model_dump() for m, account, name in rows]}
+
+
+@service(
+    perm="system:workspace:member:manage", effect="write", name="workspace_member_set",
+    description="添加/调整工作空间成员角色（系统管理员或该空间管理员）",
+    http={"method": "POST", "path": "/system/workspaces/members/set", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_set(payload: schemas.WorkspaceMemberSetIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_admin(db, ctx, payload.workspace_id)
+    target = (await db.execute(
+        select(User).where(User.account == payload.account))).scalar_one_or_none()
+    if target is None:
+        raise ApiError("not_found", "用户不存在", 404, {"account": payload.account})
+    if payload.role_code not in WORKSPACE_ROLES:
+        raise ApiError("bad_request", "工作空间角色不合法", 400, {"role_code": payload.role_code})
+    m = await _member(db, ws.id, target.id)
+    warning: str | None = None
+    if m is None:
+        # 新增成员才计成员数配额（改角色不计数）；软模式带告警不阻断，硬模式 409。
+        # 告警走响应的 quota_warning 字段（6.2 验收「超限提示可读；关闭硬拦截后不阻断」）。
+        check = await check_quota(db, workspace_id=ws.id, kind="member", adding=1)
+        warning = check.warning
+        m = WorkspaceMember(workspace_id=ws.id, user_id=target.id,
+                            role_code=payload.role_code)
+        db.add(m)
+    else:
+        if m.role_code == "WORKSPACE_ADMIN" and payload.role_code != "WORKSPACE_ADMIN":
+            if await _admin_count(db, ws.id) <= 1:
+                raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
+        m.role_code = payload.role_code
+    await db.commit()
+    return schemas.WorkspaceMemberOut(
+        id=m.id, workspace_id=m.workspace_id, user_id=m.user_id, role_code=m.role_code,
+        account=target.account, name=target.name, quota_warning=warning).model_dump()
+
+
+@service(
+    perm="system:workspace:member:manage", effect="destructive", name="workspace_member_remove",
+    description="移出工作空间成员（系统管理员或该空间管理员；最后一名管理员不可移出）",
+    http={"method": "POST", "path": "/system/workspaces/members/remove", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_member_remove(payload: schemas.WorkspaceMemberRemoveIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_admin(db, ctx, payload.workspace_id)
+    m = await _member(db, ws.id, payload.user_id)
+    if m is None:
+        raise ApiError("not_found", "该用户不是工作空间成员", 404)
+    if m.role_code == "WORKSPACE_ADMIN" and await _admin_count(db, ws.id) <= 1:
+        raise ApiError("last_workspace_admin", "工作空间至少保留一名管理员", 409)
+    await db.delete(m)
+    await db.commit()
+    return {"ok": True}
+
+
+@service(
+    perm="system:workspace:read", effect="read", name="workspace_project_list",
+    description="工作空间下的项目列表（系统管理员或任意空间成员；只列治理信息）",
+    http={"method": "POST", "path": "/system/workspaces/projects/query", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_project_list(payload: schemas.WorkspaceProjectListIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_read(db, ctx, payload.workspace_id)
+    rows = (await db.execute(
+        select(Project).where(Project.workspace_id == ws.id)
+        .order_by(Project.created_at.desc(), Project.id.desc())
+    )).scalars().all()
+    return {"items": [schemas.WorkspaceProjectOut(
+        id=p.id, name=p.name, description=p.description, status=p.status).model_dump()
+        for p in rows]}
+
+
+@service(
+    perm="system:workspace:update", effect="write", name="workspace_project_assign",
+    description="把项目归档到工作空间（系统管理员或该空间管理员；不改变项目成员与数据权限）",
+    http={"method": "POST", "path": "/system/workspaces/projects/assign", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_project_assign(payload: schemas.WorkspaceProjectAssignIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_admin(db, ctx, payload.workspace_id)
+    proj = (await db.execute(
+        select(Project).where(Project.id == payload.target_project_id))).scalar_one_or_none()
+    if proj is None:
+        raise ApiError("not_found", "项目不存在", 404, {"project_id": payload.target_project_id})
+    # 非系统管理员不能把别的空间的项目抢过来（与 org_project_assign 同口径）。
+    # 先判归属再判配额：抢别人的项目时 409 原因必须是「归属冲突」，不是配额。
+    if (proj.workspace_id is not None and proj.workspace_id != ws.id
+            and not ctx.is_system_admin):
+        raise ApiError("project_in_other_workspace", "该项目属于其他工作空间，先由原空间移出",
+                       409)
+    if proj.workspace_id is None:
+        # 归档进空间才计项目数配额；换空间（旧->新）总数不变，不重复计数。
+        check = await check_quota(db, workspace_id=ws.id, kind="project", adding=1)
+    else:
+        check = None
+    proj.workspace_id = ws.id
+    await db.commit()
+    return schemas.WorkspaceProjectOut(
+        id=proj.id, name=proj.name, description=proj.description, status=proj.status,
+        quota_warning=check.warning if check is not None else None).model_dump()
+
+
+@service(
+    perm="system:workspace:update", effect="destructive", name="workspace_project_unassign",
+    description="把项目移出工作空间（系统管理员或该空间管理员；项目本身不删）",
+    http={"method": "POST", "path": "/system/workspaces/projects/remove", "tags": ["system"]},
+    tool=False, dynamic_perm=True,
+)
+async def workspace_project_unassign(payload: schemas.WorkspaceProjectAssignIn, ctx) -> dict:
+    assert ctx.db is not None
+    db = ctx.db
+    ws = await _require_admin(db, ctx, payload.workspace_id)
+    proj = (await db.execute(
+        select(Project).where(Project.id == payload.target_project_id))).scalar_one_or_none()
+    if proj is None or proj.workspace_id != ws.id:
+        raise ApiError("not_found", "项目不在该工作空间下", 404)
+    proj.workspace_id = None
+    await db.commit()
+    return {"ok": True}
+
+
+@service(
+    perm="auth:self", effect="read", name="workspace_mine",
+    description="当前用户可切换的工作空间（自助；顶部切换器与登录后默认空间的数据源）",
+    http={"method": "POST", "path": "/my-workspaces", "tags": ["iam"]},
+    tool=False,
+)
+async def workspace_mine(payload: schemas.WorkspaceMineIn, ctx) -> dict:
+    ctx.require("auth:self")
+    assert ctx.db is not None
+    db = ctx.db
+    if ctx.is_system_admin:
+        rows = (await db.execute(
+            select(Workspace, Org.name)
+            .join(Org, Org.id == Workspace.org_id)
+            .order_by(Workspace.created_at.desc(), Workspace.id.desc())
+        )).all()
+        return {"items": [schemas.WorkspaceMineOut(
+            workspace_id=w.id, name=w.name, org_id=w.org_id, org_name=on,
+            role_code="SYSTEM_ADMIN").model_dump() for w, on in rows]}
+    rows = (await db.execute(
+        select(Workspace, Org.name, WorkspaceMember.role_code)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .join(Org, Org.id == Workspace.org_id)
+        .where(WorkspaceMember.user_id == ctx.user_id)
+        .order_by(Workspace.created_at.desc(), Workspace.id.desc())
+    )).all()
+    return {"items": [schemas.WorkspaceMineOut(
+        workspace_id=w.id, name=w.name, org_id=w.org_id, org_name=on,
+        role_code=role).model_dump() for w, on, role in rows]}

@@ -61,6 +61,11 @@ _SERVICE_MODULES = (
     "app.modules.iam.project_services",
     # D269：组织层（组织 CRUD / 成员 / 项目归属）。口径见 org_services 文件头。
     "app.modules.iam.org_services",
+    # P0 Phase 6.1/6.2（G01）：工作空间兼容层（方案 B，不做行级隔离）+ 配额。
+    # 配额的唯一入口是 quota_services.check_quota，配额页能改数却拦不住东西的
+    # 表现就是这里登记了、各创建路径却没插检查——见 dispatch §六 L7。
+    "app.modules.iam.workspace_services",
+    "app.modules.iam.quota_services",
     "app.modules.iam.services",
     "app.modules.iam.user_services",
     # D37（1G）：自定义角色服务面（§11.4.21 从模板复制 + 权限菜单树裁剪 + 引用检测删除）。

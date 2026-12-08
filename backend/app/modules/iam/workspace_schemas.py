@@ -1,0 +1,115 @@
+"""工作空间层 schemas（计划 6.1 / G1，方案 B）。
+
+口径（与 org_schemas 同族）：工作空间是「可见 / 可切换 / 可配额」的治理分组层，
+**不是**行级租户边界——本模块不改任何既有项目读路径谓词，项目数据可见性仍由
+project_member 决定。
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+# 逐字等于 iam.models.WORKSPACE_ROLES（测试钉死两边一致）。
+WorkspaceRole = Literal["WORKSPACE_ADMIN", "WORKSPACE_MEMBER"]
+
+
+class WorkspaceIn(BaseModel):
+    # 工作空间必须有主（workspace.org_id 非空，见 models.Workspace docstring）；
+    # 新建口仅系统管理员（与 org_create 同口径）。
+    org_id: str
+    name: str = Field(min_length=1, max_length=200)
+
+
+class WorkspaceListIn(BaseModel):
+    q: str = Field(default="", max_length=100)
+    org_id: str | None = None
+
+
+class WorkspaceOut(BaseModel):
+    id: str
+    org_id: str
+    org_name: str | None = None
+    name: str
+    member_count: int = 0
+    project_count: int = 0
+    # 系统管理员 = SYSTEM_ADMIN；空间管理员/成员 = WORKSPACE_ADMIN/WORKSPACE_MEMBER；
+    # 非成员在列表里根本不出现。
+    my_role: str | None = None
+    created_at: datetime | None = None
+
+
+class WorkspaceGetIn(BaseModel):
+    workspace_id: str
+
+
+class WorkspaceUpdateIn(BaseModel):
+    # workspace 表只有 name 可改（无 status/description 列，本轮不加列）。
+    workspace_id: str
+    name: str = Field(min_length=1, max_length=200)
+
+
+class WorkspaceDeleteIn(BaseModel):
+    workspace_id: str
+
+
+class WorkspaceMemberListIn(BaseModel):
+    workspace_id: str
+
+
+class WorkspaceMemberOut(BaseModel):
+    id: str
+    workspace_id: str
+    user_id: str
+    role_code: str
+    account: str | None = None
+    name: str | None = None
+    # 6.2 软告警通道：成员数超限但未开硬拦截时给一句可读提示（不阻断）；None = 无告警。
+    quota_warning: str | None = None
+
+
+class WorkspaceMemberSetIn(BaseModel):
+    # 与 org_member_set 同口径：按账号定位用户，服务端查 app_user。
+    workspace_id: str
+    account: str = Field(min_length=1, max_length=64)
+    role_code: WorkspaceRole
+    # 配额口径（6.2）：仅新增成员时计成员数配额；改角色不计数。
+    # （不是 R157 的「当前项目作用域」入参——本模块没有项目作用域。）
+
+
+class WorkspaceMemberRemoveIn(BaseModel):
+    workspace_id: str
+    user_id: str
+
+
+class WorkspaceProjectListIn(BaseModel):
+    workspace_id: str
+
+
+class WorkspaceProjectOut(BaseModel):
+    id: str
+    name: str
+    description: str | None = None
+    status: str = "normal"
+    # 6.2 软告警通道：仅 assign 回显时有意义（项目数软超限提示）；列表里恒为 None。
+    quota_warning: str | None = None
+
+
+class WorkspaceProjectAssignIn(BaseModel):
+    workspace_id: str
+    # 故意不叫 project_id：这不是「当前项目作用域」入参（R157 的口径），
+    # 而是「要被归档进本空间」的目标项目；授权来自空间角色，不是项目成员制。
+    target_project_id: str
+
+
+class WorkspaceMineIn(BaseModel):
+    pass
+
+
+class WorkspaceMineOut(BaseModel):
+    workspace_id: str
+    name: str
+    org_id: str
+    org_name: str | None = None
+    role_code: str
