@@ -1799,3 +1799,101 @@ B 自己未读 0。前端词表接得住：消息文案含「回复了你的评�
 + 全套 e2e 跑一次并出 verdict。**跑全套之前必须先确认 8321 上没有孤儿后端**：
 `playwright.config.ts` 的 backend webServer 是 `reuseExistingServer: true`，
 旧代码会被原样端上来——那一跑无论多绿都不作数。
+
+## §L45 · 第八笔：§L39 两笔债一起结清 —— 新量 20 张列表页 + 3 项非表/弹层形状，外加一把尺子挨的三发补丁
+
+### 一、先给结论：债单清零
+
+§L44 尾部记的「还没还的债」两半——**① §L39 的 23 张列表页表格尺、② 没碰过的路由的语义 e2e、
+外加「全套 e2e 跑一次并出 verdict」**——这一笔全部落地：
+
+- 路由触达：`node web/scripts/audit-route-touch.mjs` = **67 触达 / 0 未触达**（routeCount 67）。
+- 表格尺：新量 23 项 = 20 张列表页 + 卡片墙（/#/adb/devices）+ 版本视图（无表）+ MOCK 抽屉里的
+  表（逐项见 §二）。全仓 `<AdminTable>` 真页 27 个，除 `adbDiscover.tsx`（设备相关，偏差①写死在
+  spec 头注）外全部在册；加上基线 10 项，在册共 33 项（基线 9 条路由 + 系统仪表盘非表形状）。
+- 全套 verdict：`174 passed (6.9m) / 2 skipped`（`.tmp/e2e-full-final2.log` = 抽屉腿落地、
+  `pnpm build:e2e` 重建 dist 后的终跑；8321 起跑前确认无孤儿、日志头部有 alembic 迁移行 =
+  新代码自起，非复用；抽屉腿 ok 在日志第 54 条）。2 条 skip 是 mixedScene 的假设备腿
+  （`② 混合一景真跑（假设备）`、`③ 独立 ADB 运行`，ADB 环境变量未设时的既定分叉）。
+  分母自证：跑前 `--list` = **176 = 基线 169 + 本轮 7 条新测试**，与 verdict 174+2 对得上账。
+- `npx vitest run`：`241 passed (241)` / `3539 passed (3539)`（抽屉修页后复跑
+  `.tmp/vitest-mockfull.log`，与修页前 `.tmp/vitest-full-fix2.log` 同值）。
+
+### 二、23 项新量是这么分卷的
+
+`layoutParity.spec.mjs` 留基线 10 项（9 条路由 + 系统仪表盘的文档级非表形状，一字未动，
+搬家前后读数逐字对账过）。新增四卷 + 一腿：
+
+| 卷 | 项 | verdict 日志 |
+|---|---|---|
+| `layoutSweepTrack.spec.mjs`（1 test，6 页 + 版本视图非表补量） | 缺陷/计划/评审/功能用例/公共用例库/项目版本 + /#/version-view（无表，文档级溢出口径） | 首两跑红（`.tmp/e2e-sweep-track1.log` 播种缺 project_id 是脚本病、`track2.log` 评审竖排是页病）→ 修后 `.tmp/e2e-sweep-track3.log` 1 passed |
+| `layoutSweepUiPerf.spec.mjs`（1 test，4 页） | 元素库/UI 用例/性能用例/性能报告 | 首跑红 `.tmp/e2e-sweep-uiperm1.log`（元素库溢出 + 尺子失明）→ 修后并入 `.tmp/e2e-refix1.log` ok |
+| `layoutSweepExec.spec.mjs`（2 test，4 页 + 卡片墙） | 运行记录/报告/场景/ADB 用例 + /#/adb/devices 卡片墙 | 首跑即绿 `.tmp/e2e-sweep-exec1.log` 2 passed (14.2s) |
+| `layoutSweepData.spec.mjs`（1 test，6 页 + 抽屉腿） | 数据集/文件/任务中心/定时/Mock/通知渠道 + MOCK 签抽屉 | 首跑红 `.tmp/e2e-sweep-data1.log`（尺子串味假红）→ 抽屉腿 `.tmp/e2e-mockdrawer2.log` 1 passed |
+| `adbPlatformChain.spec.mjs`（2 test） | /#/adb/platform 语义腿 + 缺位腿 | 首跑红 `.tmp/e2e-adbchain1.log`（腿⑥探针失明）→ `.tmp/e2e-adbchain2.log` 2 passed |
+
+诚实偏差，逐条写死在 spec 头注里，不混进"合规"：
+1. `adbDiscover.tsx` 那张发现表挂在 /#/adb/platform 的发现区里，**设备相关**，版式轨不扫它
+   （adbPlatformChain 语义腿对它做了逐台对账，但那是语义、不是三档版式尺）。
+2. /#/adb/devices 是卡片墙不是列表页：barCtl 无处挂，读数如实标 `条尺[跳过：非列表页]`
+   （`barSkipped: true`），不是绿，是"这条尺没处量"。
+
+### 三、量出来的东西：四个真页病 + 四个脚本/尺子病（五个红腿的账单）
+
+**真页病**（改页面）：
+
+| 病灶 | 实测证据 | 修法 |
+|---|---|---|
+| `/#/files` @1280 溢出 102px | 可见声明 836 vs 表体可视 **734**（= 836−102 反推；左侧树 288 之外还有全局导航那层） | narrowCols 收「类型」「上传人」→ 632px |
+| `/#/ui/elements` @1440 溢出 70px | D423 原设计漏算全局导航：「1285px 下约 973px」忘了减壳层，真可视 **894**（= 964−70） | 表达式列 360→280、总声明 964→884；窄档收「关联用例数」「更新时间」/「删除人」「删除时间」；D423 单测门同值勘正（280 / `--tp-table-min: 884px`） |
+| `/#/reviews` @1280 有 2 格文字竖排 | `.tmp/e2e-sweep-track2.log`：「量测评审需求评审gqfv」「量测评审回归评审gqfv」两格（`stacked=2`） | narrowCols 收「标签」「评审人」（c5da4e0） |
+| /#/api MOCK 抽屉：名称列 8 字竖成 8 行 + 表头「名称」竖排，三档全红 | 七列定宽 952 + 名称不定宽，xl 抽屉内容宽 960（1000−20×2）⇒ auto 布局把只剩的 8px 全给名称列 | `ApiMockTab.tsx` 八列全定宽合计 950 + 长文本 word-break:break-all（adbPlatform.tsx:161 同款先例） |
+
+**脚本/尺子病**（改测试与尺子，不是页病——红腿里有四条是这一类，逐条对着日志分账）：
+
+| 病灶 | 实测证据 | 修法 |
+|---|---|---|
+| track 卷播种腿：公共库清单 422 | `.tmp/e2e-sweep-track1.log`：`GET /public-cases` 缺 `project_id`（`{"loc":["query","project_id"],"msg":"Field required"}`）——脚本病不是页病 | 播种调用补参 |
+| positiveControl 定长注入几何失明 | `.tmp/e2e-sweep-uiperm1.log` @1440：「注入 +300 没被读出，over=0 不可信」——over=70 本来溢出的页上 delta 只剩 230<250 | §四① 相对注入（同日志里 70px 溢出本身才是元素库页病） |
+| `/#/mock` firstScreen=11 > 8 假红 | `.tmp/e2e-sweep-data1.log` @1680/@1440：服务表 5 头 + 规则表 6 头同时挂着，**量的是两张表** | §四② th/td 查询收进首表子树——尺子病，非页病 |
+| adb 链腿⑥文档级溢出探针失明 | `.tmp/e2e-adbchain1.log` / `.tmp/e2e-refix1.log` 唯一红腿：「注入 300px 没让文档横向滚动条动起来」——300px 定长盒塞 left:0 整块落在 1280 视口内 | 改相对注入（与 §四① 同一种病，见 §四尾注）；`.tmp/e2e-adbchain2.log` 2 passed |
+
+MOCK 抽屉这条腿的归属是我裁的（不是业主的事）：uiPerf 卷头注当时判"量了必是假绿"而跳过，
+理由成立但前提变了——layoutRulers 归我修，修完"假绿"变成"scoped 真量"。跳过理由与改判
+记录都在两份 spec 头注里。
+
+### 四、`layoutRulers.mjs` 这一笔挨的三发补丁（都有实测依据，头注不再声称"逐字未改"）
+
+1. **positiveControl 改相对注入**：定长注入在"本来就溢出"的页上数学上不可满足
+   （over=70 的页注入 300 后 delta=230 < 250，真页病被自证挡住看不见）。改 `clientWidth +
+   max(0,before) + 300` 后 delta 恒 ≈300；尺子失明依旧 delta=0 判红，一条没放松。
+2. **measure 的 th/td 查询收进首表子树**：几何从第一分钟就是 wrap 口径，th/td 却是
+   document 级——多表页串味（实证 /#/mock 11>8 假红）。wrap 是 `.ant-table-content`，
+   thead/tbody 都在它里面，子树化即正确口径。
+3. **可选 scope 前置限定**（`measure/positiveControl/sweep`，默认路径表达式逐字不变）：
+   抽屉/弹窗 portal 到 body 末尾，first-match 永远落在页底表上——量出来的读数描述错了
+   对象。scope 把首表查找与两条工具栏尺一起限定进弹层容器。默认调用零行为变化，
+   基线三 test + track 卷重跑全绿（`.tmp/e2e-parity-recheck1.log` 4 passed），
+   uiperm/data 两卷改后 ok 见 `.tmp/e2e-refix1.log`。
+
+**同一段注释里栽过两次的同一类错，记下来**：定长注入的探针会几何失明——positiveControl
+（容器本来溢出）与 adbPlatformChain 腿⑥的文档级溢出探针（300px 定长盒塞 left:0，整块落在
+1280 视口内，scrollWidth 一步不动 ⇒ delta=0，炸的是尺子不是页面）是同一种病。**注入量永远
+相对当前值取 `current + delta`**，这条已写进两处 docstring。
+
+### 五、验证与分母
+
+- 四卷 + 抽屉腿的逐卷账单（verdict 全部 grep 日志，不用退出码）：**exec 首跑即绿**
+  （`.tmp/e2e-sweep-exec1.log` 2 passed (14.2s)）；track 首两跑红（播种病 + 评审竖排页病）→
+  `.tmp/e2e-sweep-track3.log` 1 passed；uiperm/data 首跑红（尺子病，见 §三右表）→ 修尺后
+  `.tmp/e2e-refix1.log` 里 data 六页与 uiperm 四页 ok，该日志唯一红腿是 adb 链腿⑥探针失明，
+  修后 `.tmp/e2e-adbchain2.log` 2 passed (9.5s)；抽屉腿 `.tmp/e2e-mockdrawer1.log` 首跑
+  1 failed（抓到名称列竖排真页病），修页后复跑 `.tmp/e2e-mockdrawer2.log` 1 passed
+  （三档读数 cols=8 first=8 over=0 stacked=0 wrapped=0）。每轮绿之前都重跑
+  `pnpm build:e2e`（e2e 吃 `dist/` 快照）。
+- `npx playwright test --list` = 176（=169+7），跑前 8321/5321 各只一个 LISTENING、跑完归零。
+- `npx tsc -b` exit 0；改动文件 `grep -c $'\ufffd'` 均 0。
+
+**还没还的债**：§L39 那张债单本身清空了。往后新页按头注口径进卷即可，不再记"欠账"；
+剩下的都是机会型工作（G11/G16 的 P1 差口、DeviceSelect/CellRender 卸载 flake），
+不属于"欠了没还"。
