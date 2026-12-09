@@ -99,7 +99,8 @@ class WorkspaceQuota(TimestampMixin, Base):
     """工作空间配额（0093，计划 6.2 / G11）：一枚空间最多一行。
 
     两列 JSON 都**只存偏离默认的格子**，不是全量快照：
-    - `limits` 的键集 = `iam/quota.py::QUOTA_KEYS`（Phase 6.2 落地），缺省的键 = 不限。
+    - `limits` 的键集 = `quota_services.QUOTA_KEYS`（唯一真源在 `quota_services.py:41`；
+      0093 的 docstring 写的 `iam/quota.py` 从来没建过，那是一份没落地的拆分方案）。缺省的键 = 不限。
     - `enabled_modules` 缺省跟随代码默认（全开），只有显式关掉的模块才写进来。
     存全量快照的后果：以后新增一格配额，所有历史行都携带那个时代不存在的键——
     那是把「当时没这项」写成谎话。缺省值改主意时不迁数据（见 6.2 的口径说明）。
