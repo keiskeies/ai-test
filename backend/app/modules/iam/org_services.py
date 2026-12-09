@@ -30,6 +30,7 @@ from app.modules.iam.models import (
     OrgUserGroupMember,
     Project,
     User,
+    Workspace,
 )
 
 
@@ -285,7 +286,7 @@ async def org_update(payload: schemas.OrgUpdateIn, ctx) -> dict:
 
 @service(
     perm="system:org:delete", effect="destructive", name="org_delete",
-    description="删除组织（仅系统管理员；默认组织与仍有项目的组织不可删）",
+    description="删除组织（仅系统管理员；默认组织、仍有空间或仍有项目的组织不可删）",
     http={"method": "POST", "path": "/system/orgs/delete", "tags": ["system"]},
     tool=False,
 )
@@ -296,6 +297,11 @@ async def org_delete(payload: schemas.OrgDeleteIn, ctx) -> dict:
     org = await _org(db, payload.org_id)
     if org.code == DEFAULT_ORG_CODE:
         raise ApiError("default_org", "默认组织不可删除", 409)
+    r = (await db.execute(
+        select(Workspace.id).where(Workspace.org_id == org.id))).scalars().first()
+    if r is not None:
+        raise ApiError("org_has_workspace",
+                       "组织下仍有工作空间，先删除空间再删组织", 409, {"workspace_id": r})
     mc, pc = await _org_counts(db, org.id)
     if pc > 0:
         raise ApiError("org_not_empty", "组织下仍有项目，先移出再删除", 409, {"project_count": pc})

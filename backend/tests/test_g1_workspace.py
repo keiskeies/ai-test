@@ -274,3 +274,29 @@ async def test_workspace_perms_stay_in_system_family() -> None:
         if spec.effect in ("write", "destructive"):
             assert spec.perm.split(":")[-1] in tail, spec.perm
     assert seen == names
+
+
+async def test_org_with_workspace_cannot_be_deleted(client, make_user) -> None:
+    """组织删除闸：名下还有空间就删不掉。
+
+    没有这道闸时 org_delete 只拦「名下还有项目」，删掉组织会把空间留在库里变成孤儿行
+    ——`workspace_list` 是 inner join org 的，孤儿既列不出来（前端删不到）也再没有入口删
+    （`workspace_get` 走 `_require_read`，同样要 org 在场）。2026-12-09 e2e 清残实测到四条
+    这种行，只能拿库里的 id 直递 delete 口才收得掉。
+    """
+    _, admin = await make_user("root", admin=True)
+    org = await _create_org(client, admin, name="有空间的组织", code="hasws")
+    ws = await _create_ws(client, admin, org_id=org["id"])
+
+    r = await client.post("/api/v1/system/orgs/delete", headers=admin, json={"org_id": org["id"]})
+    assert r.status_code == 409 and r.json()["code"] == "org_has_workspace"
+    # 409 必须是一条什么都没改的失败：空间还在、还读得到
+    r = await client.post("/api/v1/system/workspaces/get", headers=admin,
+                          json={"workspace_id": ws["id"]})
+    assert r.status_code == 200
+
+    r = await client.post("/api/v1/system/workspaces/delete", headers=admin,
+                          json={"workspace_id": ws["id"]})
+    assert r.status_code == 200
+    r = await client.post("/api/v1/system/orgs/delete", headers=admin, json={"org_id": org["id"]})
+    assert r.status_code == 200 and r.json()["ok"] is True
