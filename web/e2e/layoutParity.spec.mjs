@@ -199,10 +199,11 @@ function dumpReadings(label) {
       + ` over=${n(r.over).padEnd(5)} rows=${n(r.rows).padEnd(3)}`
       + ` stacked=${n(r.stacked).padEnd(2)} wrapped=${n(r.wrapped).padEnd(2)}`
       + ` wrapLoose=${n(r.wrappedLoose)}`
-      + ` bar=${n(r.barMax)}`
+      + ` bar=${r.barSkipped ? "-" : n(r.barMax)}`
       + (r.stackedSamples?.length ? ` 如[${r.stackedSamples.join("|")}]` : "")
       + (r.stackCtl ? ` 尺[塞${r.stackCtl.chars}字→${r.stackCtl.lines}行${r.stackCtl.detected ? "抓到" : "**瞎**"}]` : "")
-      + (r.barCtl ? ` 条尺[${r.barCtl.before}→${r.barCtl.after}px${r.barCtl.detected ? "" : " **瞎**"}]` : "")
+      + (r.barCtl ? ` 条尺[${r.barCtl.before}→${r.barCtl.after}px${r.barCtl.detected ? "" : " **瞎**"}]`
+        : r.barSkipped ? " 条尺[跳过：非列表页]" : "")
       + (r.aborted ? ` <-${r.aborted}` : "")).join("\n"));
 }
 
@@ -445,4 +446,66 @@ test("§9.3 补齐：接口首页三档 + 工作空间跨项目档 + 系统仪�
   expect((await asUser(token, "post", "system/orgs/delete", {
     data: { org_id: org.body.id },
   })).ok, "组织没删掉，下跑会多一行").toBe(true);
+});
+
+/**
+ * workbench 待办页（`/#/workbench/todo`）：表尺三条照跑，**工具栏尺显式跳过**。
+ * 为什么这里允许跳过而 sweep() 里要硬停：sweep 的 `barCtl` 硬断言钉的是
+ * 「列表页该有工具栏」（在册那 26 页全有 ListPanel/ListToolbar），而这一页的操作面是
+ * Tabs（workbenchTodo.tsx:94，两桶切换不是筛选件）。对非列表页硬判 bar 就是拿列表页的
+ * 尺量别的东西。跳过必须留痕（读数表 `bar=-` + `条尺[跳过：非列表页]`），
+ * 否则"跳过了"与"尺子瞎了"在日志里同形。
+ *
+ * 分母靠真谓词喂，不走 `insertRunDirect`：`exec_todo_src`（todo_queries.py:27-47）要的是
+ * 「计划挂功能用例 + executor_id = 我 + 该 link 还没有任何执行记录」，运行记录压根不是它的
+ * 输入。所以播种是 functional-case → plan → case-links → case-links/assign 四步 HTTP，
+ * 第三条腿由新建关联天然满足（新 link 不可能已有 PlanFunctionalExec）。
+ */
+test("§9.3 workbench 待办：三档表尺（工具栏尺按页型显式跳过并留痕）", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "g93-待办");
+  const me = await asUser(token, "get", "auth/me");
+  expect(me.ok, "拿不到自己的 user_id 就没法指派执行人").toBe(true);
+
+  // 名字都要 ≥6 字：竖排尺的自证要在真格子里塞字（stackCtl=null 时它没处挂）
+  const tag = Date.now().toString(36).slice(-6);
+  const fc = await asUser(token, "post", "functional-cases", {
+    data: { project_id: projectId, name: "待办用例甲乙丙" + tag, priority: "P2" },
+  });
+  expect(fc.status).toBe(201);
+  const plan = await asUser(token, "post", "plans", {
+    data: { project_id: projectId, name: "待办计划丁戊己" + tag },
+  });
+  expect(plan.status, "同项目重名会 409，所以名字带时间戳").toBe(201);
+  const link = await asUser(token, "post", `plans/${plan.body.id}/case-links`, {
+    data: { project_id: projectId, plan_id: plan.body.id,
+      subject_type: "functional_case", subject_id: fc.body.id },
+  });
+  expect(link.status).toBe(201);
+  const assign = await asUser(token, "post", `plans/${plan.body.id}/case-links/assign`, {
+    data: { project_id: projectId, plan_id: plan.body.id,
+      link_ids: [link.body.id], executor_id: me.body.id },
+  });
+  expect(assign.ok, "指派失败：执行人必须是本项目成员（_check_executor）").toBe(true);
+
+  for (const width of TIERS) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(APP + "/#/workbench/todo");
+    await parkBallAway(page);
+    await expect(page.getByTestId("page-wb-todos")).toBeVisible();
+    await expect.poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+      .toBeGreaterThan(0);
+    const m = await measure(page);
+    READINGS.push({ w: width, route: "/#/workbench/todo", ...m, barSkipped: true });
+    const tag2 = `/#/workbench/todo @${width}`;
+    const ctl = await positiveControl(page);
+    expect(ctl, `${tag2} 没找到滚动容器，尺子失明`).not.toBeNull();
+    expect(ctl.delta, `${tag2} 注入 +300 没被读出，over=0 不可信`).toBeGreaterThanOrEqual(250);
+    expect(m.stackCtl?.detected, `${tag2} 竖排尺失明`).toBe(true);
+    expect(m.cols, `${tag2} 一个表头都没量到，列数尺失明`).toBeGreaterThan(0);
+    expect(m.over, `${tag2} 横向溢出 ${m.over}px`).toBe(0);
+    expect(m.firstScreen, `${tag2} 首屏可见列 ${m.firstScreen} > 8`).toBeLessThanOrEqual(8);
+    expect(m.stacked, `${tag2} 有 ${m.stacked} 格文字竖排（如 ${m.stackedSamples.join(" | ")}）`).toBe(0);
+  }
+  dumpReadings("待办页（bar 按页型跳过）");
 });
