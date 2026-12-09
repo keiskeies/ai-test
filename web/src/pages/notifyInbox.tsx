@@ -94,6 +94,10 @@ export default function NotifyInboxPage() {
   // 换页签 / 换关键词 / 换事件都回第一页：停在第 3 页再收紧条件，用户得到的是一个空列表。
   useEffect(() => { setPage(1); }, [tab, kw, event]);
 
+  // 空态分叉用的「有没有条件在场」：event 与关键词任一非空都算筛过。两处（variant/title/desc
+  // 与把手）必须同源于这一个变量，否则「标题说是筛选、把手却不出来」这类半句话会自己长出来。
+  const filterActive = Boolean(event) || Boolean(kw.trim());
+
   const afterWrite = useCallback((count: number) => {
     setUnread(count);       // 铃铛当场掉数
     void load();            // 本页重拉：已读的行在「未读」页签下本就该消失
@@ -143,7 +147,12 @@ export default function NotifyInboxPage() {
 
   return (
     <div className="tp-fill-stack" data-testid="page-inbox">
-      <PageHead title="消息中心" desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么。" />
+      {/* desc 的诚实口径（2026-12-10 勘）：原先写「订了什么事件，这里就有什么」，把盒子说成
+          只有订阅一个入口。后端有两条投递面（inbox_hooks.py 头注）：订阅顺带落一份盒子，
+          REPLY 一行订阅都不读、直接进盒子。少说后者，没订任何事件的人收到回复提醒时
+          会以为系统在乱发。 */}
+      <PageHead title="消息中心"
+        desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么；回复你的评论不看订阅，也会到这里。" />
       {err && <Alert data-testid="inbox-error" type="error" showIcon style={{ marginBottom: 12 }}
         message={err} action={<Button data-testid="inbox-retry" size="small" onClick={() => void load()}>重试</Button>} />}
       {/* 2026-12-04 模块分隔审计：此前搜索条、页签、表格三段都裸画在页面底上——
@@ -186,17 +195,24 @@ export default function NotifyInboxPage() {
         className="tp-tablecard"
         data-testid="inbox-table" rowKey="id" loading={loading} dataSource={rows}
         locale={{ emptyText: (
-          // 被事件筛选筛空时不许说「这里还没有消息」（notifyChannels D417 同尺）：
-          // 有消息但被条件挡着 ≠ 一条没有，还要给一只能清掉那只手。
-          <EmptyState testId="inbox-empty" variant={err ? "error" : event ? "filtered" : "first"}
+          // 被条件筛空时不许说「这里还没有消息」（notifyChannels D417 同尺）：有消息但被条件
+          // 挡着 ≠ 一条没有。原先这一支只看 event，打了关键词筛空照样念「这里还没有消息」——
+          // 同一个屏上搜索框里还写着四个字，空态却说一条都没有，是假话。
+          // 把手也一并清两个条件：只清 event 的话关键词还留在框里，点完仍是空列表（假把手）。
+          // testid 仍是 inbox-empty-clear-event（测试锚点冻结，不随口径改名），但它现在清的是两个条件。
+          <EmptyState testId="inbox-empty"
+            variant={err ? "error" : filterActive ? "filtered" : "first"}
             title={err ? "消息没取到，以上方提示为准"
-              : event ? "当前事件筛选下没有消息" : "这里还没有消息"}
+              : filterActive ? "当前筛选条件下没有消息" : "这里还没有消息"}
             desc={err ? undefined
-              : event ? "清掉「按事件筛选」即可看到全部消息。"
-                : "项目消息设置里订了什么事件，触发后就会出现在这里。"}
-            primary={event && !err ? (
+              : filterActive
+                ? (event && kw.trim() ? "清掉「按事件筛选」与关键词搜索即可看到全部消息。"
+                  : event ? "清掉「按事件筛选」即可看到全部消息。"
+                    : "清掉关键词搜索即可看到全部消息。")
+                : "项目消息设置里订了什么事件，触发后就会出现在这里；回复你的评论不看订阅。"}
+            primary={filterActive && !err ? (
               <Button size="small" data-testid="inbox-empty-clear-event"
-                onClick={() => setEvent(undefined)}>清除事件筛选</Button>
+                onClick={() => { setEvent(undefined); setKwDraft(""); setKw(""); }}>清除筛选</Button>
             ) : undefined} />
         ) }}
         pagination={{
