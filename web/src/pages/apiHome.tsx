@@ -18,6 +18,7 @@ import { Button, Card, Select, Space, Table, Tag, Typography } from "antd";
 import { useNavigate } from "react-router-dom";
 import { ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
+import { FilterBar } from "../ui/Toolbar";
 import StatBlock from "../ui/StatBlock";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
@@ -79,14 +80,18 @@ function ApiHomeBody() {
 
   return (
     <div data-testid="apihome-body">
-      <Space size={8} style={{ marginBottom: 12 }} wrap>
+      {/* 统计窗口 = 影响「看到什么」→ 左段；刷新 = 动作 → 右段（Toolbar.tsx:5-8 的分区口径，
+          与 reports.tsx 的「九个筛选件 + 刷新」同形）。原先用裸 <Space> 时这一条不挂
+          .tp-filterbar，§9.3 的工具栏尺在这页没有出处（barCtl=null 会让 sweep 直接停）。 */}
+      <FilterBar actions={(
+        <Button size="small" icon={<ReloadOutlined />} data-testid="apihome-reload"
+          loading={loading} onClick={() => void load()}>刷新</Button>
+      )}>
         <Typography.Text className="tp-text-sm" type="secondary">统计窗口</Typography.Text>
         <Select data-testid="apihome-days" size="small" style={{ width: 120 }} value={days}
           onChange={(v) => setDays(v)}
           options={DAY_OPTIONS.map((d) => ({ value: d, label: `近 ${d} 天` }))} />
-        <Button size="small" icon={<ReloadOutlined />} data-testid="apihome-reload"
-          loading={loading} onClick={() => void load()}>刷新</Button>
-      </Space>
+      </FilterBar>
 
       {failed && (
         <Card size="small" style={{ marginBottom: 12 }}>
