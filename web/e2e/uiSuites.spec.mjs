@@ -361,3 +361,38 @@ test("⑧ 深链指向查无此套件的 id：坦白而不是静默清空，清�
     .poll(() => gets.length > before && !gets.slice(before).some((u) => u.includes(ghost)))
     .toBe(true);
 });
+
+test("⑨ 跑完的结论回到用例行上：「未运行」→「通过」是同一次执行的终态回写", async ({ page }) => {
+  test.setTimeout(180_000);
+  const { token, projectId } = await seedProject(page, "g04-lastresult");
+  const s = await mkSuite(token, projectId, "回写组");
+  const c = await mkCase(token, projectId, "回写1", s.id);
+
+  // 起跑前：这一列必须是「未运行」。不量这个前置态，下面的「通过」就只是
+  // 「页面上恰好有这两个字」——列永远显示「通过」的 bug 也能绿。
+  await page.goto(APP + "/#/ui/cases");
+  await parkBallAway(page);
+  const caseRow = page.getByRole("row").filter({ hasText: "回写1" });
+  await expect(caseRow.getByTestId("ui-case-row-name")).toBeVisible();
+  await expect(caseRow.getByText("未运行")).toHaveCount(1);
+
+  // 从套件页发起（执行入口只有这一个），等库里到终态
+  await page.goto(APP + "/#/ui/suites");
+  const suiteRow = page.getByRole("row").filter({ hasText: "回写组" });
+  await suiteRow.getByTestId("ui-suite-row-actions-more").click();
+  await clickMenuItem(page, "ui-suite-row-run-" + s.id);
+  await page.getByRole("button", { name: "入队执行" }).click();
+  await expect
+    .poll(async () => (await uiRuns(token, projectId))
+      .filter((x) => x.subject_id === c.id && x.status === "passed").length,
+    { timeout: 90_000 })
+    .toBe(1);
+
+  // 回读列表：冗余列 last_run_status（debug_services.py:483-487 的终态回写）
+  // 经 UI 渲染成人话「通过」。这一跳是"执行域写的列 → 用例域读出来"的接缝，
+  // jsdom 那侧永远只能验桩，所以真浏览器证据只能长在这里。
+  await page.goto(APP + "/#/ui/cases");
+  const after = page.getByRole("row").filter({ hasText: "回写1" });
+  await expect(after.getByText("通过")).toHaveCount(1);
+  await expect(after.getByText("未运行")).toHaveCount(0);
+});
