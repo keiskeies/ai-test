@@ -323,6 +323,11 @@ describe("版式改造不许动诚实口径", () => {
       ["workbench.tsx", "统计未加载（本次请求失败）——以上「-」表示没取到，不是 0"],
       ["plans.tsx", "（与详情页同源，空计划的 0/0 画「—」而非 0%）。"],
       ["uiCases.tsx", "「最近结果」只记正式执行（调试是过程，不回写结论）"],
+      // §9.1 分母口径句：UI 报告详情（uiReports）与接口报告详情（reportDetail）是两处独立
+      // 渲染，句子必须逐字同一份（_pass_rate 两边都是 pass/(total−skip)）。任一边改字，
+      // 这个 toContain 只可能因为两边不再是同一串而红——jsdom 里两句都在就绿，抓不到漂移。
+      ["uiReports.tsx", "（跳步不计入分母）"],
+      ["reportDetail.tsx", "（跳步不计入分母）"],
     ];
     for (const [file, sentence] of honest) {
       expect(src(file), file + " 丢了这句真话：" + sentence).toContain(sentence);
