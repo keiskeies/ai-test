@@ -270,12 +270,20 @@ async def version_usage(payload: schemas.VersionGetIn, ctx) -> schemas.VersionUs
 
 
 @service(perm="project:version:read", effect="read", name="version_options",
-         description="版本下拉选项（只列 open；用于资产表单/筛选）",
+         description="版本下拉选项（只列 open；项目关闭版本管理时回空）",
          http={"method": "GET", "path": "/project-version-options", "tags": ["versioning"]})
 async def version_options(payload: schemas.VersionOptionsIn, ctx) -> list[schemas.VersionOptionOut]:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("project:version:read")
     assert ctx.db is not None
+    # 「启用版本管理」开关兑现它自己的承诺（版本管理页那句 tooltip：关闭后，资产表单不再显示
+    # 版本下拉）。此前这个标志只有管理页自己读，关掉之后那些下拉一个都不消失——开关成了摆设。
+    # 在这里回空而不是各消费点各读一次标志：消费点的既有约定就是「候选为空 = 不画这个控件」
+    # （shell.tsx 的 opts.length===0、各页 versionOpts.length>0），一处改完全站生效。
+    # 只影响「候选」，不动数据：已有行的 version_id 与出参 version_name 一律保留。
+    setting = await ctx.db.get(ProjectVersionSetting, payload.project_id)
+    if setting is not None and not setting.enabled:
+        return []
     await _ensure_default(ctx.db, payload.project_id)
     rows = (await ctx.db.execute(select(ProjectVersion).where(
         ProjectVersion.project_id == payload.project_id,

@@ -224,6 +224,17 @@ async def test_version_update_tristate_and_enable_switch(client, make_user) -> N
     r = await client.get(_BASE + f"/project-version-enable?project_id={pid}", headers=h)
     assert r.json()["enabled"] is False
 
+    # 关掉必须**真的关掉**点什么：options 回空 = 全站版本下拉一起消失（消费点的既有
+    # 约定是「候选为空 = 不画控件」）。只测 GET/POST 往返还漏着那个真话——当年就是这个形状：
+    # 标志存得下来、读得回来，开关却什么也不管（tooltip 那句承诺没人兑现）。
+    assert await _options(client, h, pid) == []
+
+    # 重新启用后候选回来（关掉不是删版本：行还在、latest 还在）
+    r = await client.post(_BASE + "/project-version-enable",
+                          json={"project_id": pid, "enabled": True}, headers=h)
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    assert [o["name"] for o in await _options(client, h, pid)] == ["v1.0.0"]
+
     # 非法状态 422（词表只有 open/closed）
     r = await client.patch(_BASE + f"/project-versions/{v['id']}", headers=h, json={
         "project_id": pid, "version_id": v["id"], "status": "archived"})
