@@ -154,6 +154,30 @@ export interface UiCaseBatchSuiteOut {
   moved: number;
 }
 
+// ── 套件执行（UiSuiteRunIn / UiSuiteRunOut / UiSuiteRunFailed，G04 ③）─────────
+/** 回执里一条没投递成功的用例：code/message 是后端 ApiError 的原话，界面逐条列出不汇总。 */
+export interface UiSuiteRunFailed {
+  case_id: string;
+  code: string;
+  message: string;
+}
+
+/**
+ * 「执行这组」的回执。产品模型（裁定见 ledger §L28/§L31）：**投 N 条独立 run**，
+ * 每条一份执行记录——run_record 没有 batch/group 列，这里也就没有任何"聚合数"可报。
+ * enqueued 恒等于 run_ids.length（后端同一条 stmt 现查名单，两处不是一个数就是谎话），
+ * 所以界面只报一个数，**不许**再造 "runnable/共 N" 这类第二数字。
+ * env_id 缺省 = 每条用例各用自己保存的环境（组是编组单位，不是配置单位）。
+ */
+export interface UiSuiteRunOut {
+  ok: boolean;
+  enqueued: number;
+  run_ids: string[];
+  failed: UiSuiteRunFailed[];
+  suite_id: string;
+  suite_name: string;
+}
+
 const enc = encodeURIComponent;
 
 function qs(o: Record<string, unknown>): string {
@@ -195,6 +219,14 @@ export const uiSuiteApi = {
   batchSuite: (projectId: string, caseIds: string[], suiteId: string | null) =>
     post<UiCaseBatchSuiteOut>("/ui-cases/batch-suite",
       { project_id: projectId, case_ids: caseIds, suite_id: suiteId }),
+
+  /**
+   * 执行这组（G04 ③）：按下这一刻现查组内可见用例，逐条投独立 run。
+   * 权限是 `ui:case:run`（不是 ui:suite:*）——跑的是用例，套件的位只够编组。
+   * envId 缺省 = 每条用自己保存的环境；传了就是整批统一覆盖。
+   */
+  run: (suiteId: string, body: { project_id: string; suite_id: string; env_id?: string | null }) =>
+    post<UiSuiteRunOut>("/ui-suites/" + enc(suiteId) + "/run", body),
 
   /** 用例场景字段 PATCH（组件保存走这条；请求体由 diffScenePatch 生成，
    *  没改动时组件根本不调这里）。 */

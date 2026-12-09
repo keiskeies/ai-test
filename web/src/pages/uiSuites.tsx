@@ -30,7 +30,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, Button, Input, InputNumber, Space, Tooltip, Typography, message,
+  Alert, Button, Input, InputNumber, Modal, Space, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -62,6 +62,9 @@ function SuitesWorkbench() {
   // G04 ①-a：跳转入口的权限轴。/ui/cases 页对无 ui:case:read 的人只会是一张 403 脸，
   // 递过去的门牌号指着一扇打不开的门就是说谎——无位整项不传（隐藏不是禁用，文件头④）。
   const canCaseRead = can(perms, "ui:case:read");
+  // G04 ③：执行入口的权限轴。跑的是用例，所以认的是 `ui:case:run`（与后端
+  // ui_suite_run 的 ctx.require 同一位）——套件的 create/update/delete 位都够不着执行。
+  const canRun = can(perms, "ui:case:run");
   // 跳转只带 ?suite=<id>：用例页首屏接手这个参数落到套件筛选（G04 ①-b），
   // 数据仍是 /ui-cases 那一份，本页不留副本（文件头④「第二份真相」）。
   const goSuiteCases = (id: string): void => { nav("/ui/cases?suite=" + encodeURIComponent(id)); };
@@ -177,6 +180,56 @@ function SuitesWorkbench() {
       message.success("已恢复");
       await load();
     } catch { /* 同名被占 409：不静默改名，toast 说人话 */ }
+  }
+
+  // —— 执行这组（G04 ③，裁定 ledger §L31）——
+  // 语义 = 投 N 条**独立**执行记录（run_record 没有 batch 列，不造聚合 run），
+  // 名单是后端按下这一刻现查的「组内可见且未回收」，与用例数徽标同源同谓词。
+  // 这里不做环境覆盖：缺省 env_id = 每条用例各用自己保存的环境（套件是编组单位、
+  // 不是配置单位）；scenes.tsx 的批量执行要环境弹窗是因为场景有跨环境执行需求，
+  // 这一处照抄就是给不需要选择的人摆一个必须点的下一步。
+  // 也不跳转：N 条 run 各有各的 run_id，跳到任何一条都在谎称"这就是你刚跑的那次"，
+  // 所以口径句直接把去处说出来（报告页按时间自己找），比一个假定位置诚实。
+  async function runSuite(r: Row): Promise<void> {
+    try {
+      const out = await uiSuiteApi.run(r.id, { project_id: pid, suite_id: r.id });
+      if (out.failed.length === 0) {
+        message.success(out.enqueued === 0
+          ? `「${out.suite_name}」里没有可跑的用例，这次一条都没入队`
+          : `已入队 ${out.enqueued} 条独立执行，逐条结果到 UI 报告页按时间看`);
+        return;
+      }
+      // 有没投递成功的：一条都不概括成"成功"，逐条列后端原话（scenes.tsx 同口径）。
+      Modal.warning({
+        title: `「${out.suite_name}」：${out.enqueued} 条已入队，${out.failed.length} 条没投进去`,
+        content: (
+          <div data-testid="ui-suite-run-failed">
+            {out.failed.map((f) => (
+              <div key={f.case_id} className="tp-text-sm">· {f.message}</div>
+            ))}
+            <Typography.Text type="secondary" className="tp-text-sm">
+              已入队的 {out.enqueued} 条照常执行，逐条结果到 UI 报告页按时间看。
+            </Typography.Text>
+          </div>
+        ),
+        okText: "知道了",
+      });
+    } catch { /* 整批没跑成（套件被回收 409 / 执行器不可用 503 等），client 已 toast */ }
+  }
+
+  /** 执行确认：数字口径说清"按当下的名单、N 条各自一份记录"，不承诺聚合视图。 */
+  function confirmRun(r: Row): void {
+    Modal.confirm({
+      title: `执行套件「${r.name}」`,
+      content: (
+        <div data-testid="ui-suite-run-confirm">
+          按这一刻组内可见的用例启 <strong>{r.case_count}</strong> 条独立执行，
+          每条一份执行记录；每条用它自己保存的环境跑。
+        </div>
+      ),
+      okText: "入队执行", cancelText: "取消",
+      onOk: async () => { await runSuite(r); },
+    });
   }
 
   // —— 彻底删除：逐字输名（同元素库口径）；回执 detached_cases 必须报出来 ——
@@ -316,13 +369,16 @@ function SuitesWorkbench() {
                       separatorBefore: canUpdate, testId: "ui-suite-purge",
                       onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
                 ) : null)
-                : (canUpdate || canDelete ? (
+                : (canUpdate || canDelete || canRun ? (
                   // G04 ①-a：「查看用例」排菜单首位（查看→修改→危险的既定序），跳
                   // /ui/cases?suite=<id>（文件头④：跳转是取景器，不是第二份真相）。
                   // 无 ui:case:read 整项不传（隐藏不是禁用）；case_count=0 禁用 + Tooltip
-                  // 说清「为什么点不动」而不是悄悄收掉入口。整块仍在 (canUpdate||canDelete)
-                  // 门内——只读成员本来就没有 ⋯，这是冻结断言（无操作位不渲染行操作）
-                  // 的既有口径，跳转入口不开第二扇绕过权限门的口。
+                  // 说清「为什么点不动」而不是悄悄收掉入口。
+                  // G04 ③：整块的门扩成 (canUpdate||canDelete||canRun)——**不是**给跳转开缝
+                  // （跳转是读轴，本来就归 canCaseRead 管），是执行位本身要能开门：
+                  // 项目里可以有"只许跑、不许改套件"的角色，把 ⋯ 锁在套件写位后面，
+                  // 那种角色连按「入队执行」的地方都找不到。READONLY 仍一个都不进来
+                  // （`*:read` 兜不住 ui:case:run），冻结断言「无操作位不渲染行操作」照绿。
                   <RowActions testId="ui-suite-row-actions"
                     primary={canUpdate ? { label: "编辑", testId: "ui-suite-edit",
                       onClick: () => openEdit(r) } : undefined}
@@ -334,8 +390,21 @@ function SuitesWorkbench() {
                         disabled: r.case_count === 0,
                         testId: "ui-suite-row-cases-" + r.id,
                         onClick: () => goSuiteCases(r.id) }] : []),
+                      // 「执行这组」：跑的是用例，认 ui:case:run（与后端 ctx.require 同位）。
+                      // case_count=0 禁用 + 同一句 Tooltip：case_count 与后端执行名单
+                      // 同谓词同源（suite_services.ui_suite_run 注释原话），0 就是"按下也
+                      // 一条都不会入队"的死按钮——死按钮点了要给解释，不许摆着让人试。
+                      // 禁用不等于那支 enqueued=0 的 Honest 回执可以删：数字是渲染时取的，
+                      // 按下那一刻名单可能已经空了（别人刚移出用例），回执是那一刻竞态的真相。
+                      ...(canRun ? [{ key: "run",
+                        label: r.case_count === 0
+                          ? <Tooltip title="这个套件里现在没有可见的用例"><span>执行这组</span></Tooltip>
+                          : "执行这组",
+                        disabled: r.case_count === 0,
+                        testId: "ui-suite-row-run-" + r.id,
+                        onClick: () => confirmRun(r) }] : []),
                       ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                        separatorBefore: canUpdate || canCaseRead, testId: "ui-suite-delete",
+                        separatorBefore: canUpdate || canCaseRead || canRun, testId: "ui-suite-delete",
                         onClick: () => void removeOne(r) }] : []),
                     ]} />
                 ) : null)

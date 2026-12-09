@@ -47,6 +47,8 @@ const deepResp = (json: unknown, status = 200) =>
 
 function mockBackend(pages: {
   normal: UiSuiteRow[]; recycled: UiSuiteRow[]; listFail?: boolean;
+  /** 「执行这组」的回执（不给就是 500：默认没有这个端点，测试必须显式摆出回执）。 */
+  runResp?: unknown; runFail?: boolean;
 }) {
   posts = []; patches = []; listUrls = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -59,6 +61,13 @@ function mockBackend(pages: {
     }
     if (method === "POST" && url.startsWith("/api/v1/ui-suites")) {
       posts.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+      if (url.endsWith("/run")) {
+        if (pages.runFail) return deepResp({ code: "executor_unavailable", message: "执行器现在不可用" }, 503);
+        if (pages.runResp === undefined) {
+          throw new Error("测试没摆 run 回执（桩不许替测试编答案）");
+        }
+        return deepResp(pages.runResp);
+      }
       if (url.endsWith("/purge")) {
         return deepResp({ ok: true, purged_suites: 1, detached_cases: 3 });
       }
@@ -77,15 +86,25 @@ function renderPage() {
   return render(<MemoryRouter><UiSuitesPage /></MemoryRouter>);
 }
 
-/** RowActions 的 ⋯ 菜单：waitFor 展开到 expectId 出现（uiCases 同款，不 setTimeout 猜动画）。 */
+/**
+ * RowActions 的 ⋯ 菜单：点开第 index 行，直到 expectId 出现在屏上。
+ *
+ * 为什么不是 waitFor（uiCases 同款写法）：正向对照 F1（把「执行这组」整项删掉）实测
+ * 把整个 vitest 进程**冻死** 420s 连一行汇总都没吐——waitFor 每次重试都再点一次 ⋯、
+ * 每点一次挂一个 antd Dropdown 门户，DOM 不停变化让 React 的 act 队列永远排不空，
+ * 测试的 promise 既不 resolve 也不 reject，连 vitest 的 testTimeout 都送不走它。
+ * 入口没了必须**红**，不能挂：改成有界轮询——最多 10 次 × 200ms（比那三个等 fetch 的
+ * waitFor 实测 1.3~1.5s 宽裕），到点没货就抛，并把缺的 testid 写进失败信息里。
+ */
 async function openRowMenu(index: number, expectId: string): Promise<void> {
-  await waitFor(() => {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
     if (screen.queryByTestId(expectId)) return;
-    const more = screen.getAllByTestId("ui-suite-row-actions-more");
-    expect(more.length).toBeGreaterThan(index);
-    fireEvent.click(more[index] as HTMLElement);
-    expect(screen.getByTestId(expectId)).toBeTruthy();
-  });
+    const more = screen.queryAllByTestId("ui-suite-row-actions-more");
+    if (more.length > index) fireEvent.click(more[index] as HTMLElement);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const seen = screen.queryAllByTestId("ui-suite-row-actions").length;
+  throw new Error(`第 ${index} 行的 ⋯ 菜单里始终没有 ${expectId}（屏上有 ${seen} 组行操作）`);
 }
 
 beforeEach(() => {
@@ -445,5 +464,148 @@ describe("G04 ①-a 跳转取景器", () => {
     fireEvent.click(await screen.findByTestId("ui-suite-cases-s1"));
     await screen.findByTestId("landed");
     expect(screen.getByTestId("landed").textContent).toBe("/ui/cases|s1");
+  });
+});
+
+// ── G04 ③：「执行这组」（裁定 ledger §L31）────────────────────────────────────
+// 钉四件容易说谎的事：
+// ① 端点存在而界面没入口 = G04 要治的病本身，所以第一腿钉"入口在、点得动、请求形状对"；
+// ② 数字口径：确认框说的是"按当下名单启 N 条独立执行、每条一份记录"，
+//    绝不承诺聚合视图（run_record 没有 batch 列，聚合就是假话）；
+// ③ 回执有几条没投进去，就不许说"成功"——逐条列后端原话，一条不藏；
+// ④ 空套件的按钮是禁用 + 同一句解释（点了必然 enqueued=0 的死按钮不该让人试），
+//    执行位认的是 ui:case:run（跑的是用例，不是套件），READONLY 拿不到。
+describe("G04 ③ 执行这组", () => {
+  const RUN_OK = { ok: true, enqueued: 2, run_ids: ["r1", "r2"], failed: [],
+    suite_id: "s1", suite_name: "登录冒烟s1" };
+
+  /** 点行菜单里的「执行这组」并停在确认框。 */
+  async function openRunConfirm(id = "s1"): Promise<void> {
+    await openRowMenu(0, "ui-suite-row-run-" + id);
+    fireEvent.click(screen.getByTestId("ui-suite-row-run-" + id));
+    await screen.findByTestId("ui-suite-run-confirm");
+  }
+
+  // 它在拦什么谎：后端有端点、页面没按钮（G04 立项要治的病）；或按钮接错行——
+  // 点 A 组跑的却是 B 组的名单，回执 suite_name 看着还是真的。
+  it("菜单里有「执行这组」：确认框 → POST /ui-suites/{id}/run 带 project_id 与 suite_id", async () => {
+    mockBackend({ normal: [suiteRow("s1"), suiteRow("s2", { case_count: 5 })],
+      recycled: [], runResp: RUN_OK });
+    renderPage();
+    await screen.findAllByTestId("ui-suite-row-name");
+    await openRowMenu(1, "ui-suite-row-run-s2");
+    fireEvent.click(screen.getByTestId("ui-suite-row-run-s2"));
+    await screen.findByTestId("ui-suite-run-confirm");
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(posts.some((p) =>
+      p.url === "/api/v1/ui-suites/s2/run"
+      && p.body.project_id === "p1" && p.body.suite_id === "s2")).toBe(true));
+  });
+
+  // 它在拦什么谎：确认框把"N 条独立执行"写成"1 次套件执行"——用户以为报告中心
+  // 会有一条聚合记录，实际那里躺着 N 条各说各话的记录。数字也得是当下这个数。
+  it("确认框口径：说「启 5 条独立执行、每条一份执行记录」，不说一次跑完", async () => {
+    mockBackend({ normal: [suiteRow("s1", { case_count: 5 })], recycled: [], runResp: RUN_OK });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    const t = screen.getByTestId("ui-suite-run-confirm").textContent ?? "";
+    expect(t).toContain("5");
+    expect(t).toContain("独立执行");
+    expect(t).toContain("每条一份执行记录");
+    expect(t).not.toMatch(/一次跑完|聚合/);
+    // 缺省不发 env_id：每条用例各用自己保存的环境（套件是编组单位不是配置单位）。
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/run"))).toBe(true));
+    const body = posts.find((p) => p.url.endsWith("/run"))!.body;
+    expect("env_id" in body).toBe(false);
+  });
+
+  // 它在拦什么谎：回执 failed 非空却弹"已入队"——停用用例、投递失败的用例根本没跑，
+  // 用户按"全跑了"去等结果。后端原话必须逐条出现（一条不概括）。
+  it("回执 failed 非空：不报成功，逐条列后端原话", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: {
+      ok: true, enqueued: 1, run_ids: ["r1"], suite_id: "s1", suite_name: "登录冒烟s1",
+      failed: [{ case_id: "c9", code: "subject_disabled",
+        message: "UI 用例已停用，不能执行（先启用再跑）" }],
+    } });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    const box = await screen.findByTestId("ui-suite-run-failed");
+    expect(box.textContent).toContain("UI 用例已停用，不能执行（先启用再跑）");
+    expect(box.textContent).toContain("1 条照常执行");
+    expect(document.body.textContent).toContain("1 条没投进去");
+  });
+
+  // 它在拦什么谎：enqueued=0 也报"已入队 0 条执行"——把"什么都没跑"演成一个动作结果。
+  it("回执 enqueued=0：说「没有可跑的用例，一条都没入队」，不报成功", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: {
+      ok: true, enqueued: 0, run_ids: [], failed: [], suite_id: "s1", suite_name: "登录冒烟s1" } });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    const warn = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(0));
+    const said = spy.mock.calls.map((c) => String(c[0])).join("|");
+    expect(said).toContain("一条都没入队");
+    // 正则不是字符串：字符串参数是子串匹配，"已入队 0 条"这种写法永远不会命中，
+    // 整条断言会静默失效（绿得毫无意义）。这里要拦的是「已入队 <数> 条」这个句式本身。
+    expect(said).not.toMatch(/已入队\s*0\s*条/);
+    spy.mockRestore(); warn.mockRestore();
+  });
+
+  // 它在拦什么谎：case_count=0 的套件摆一枚点了必然空跑的按钮（与「查看用例」同尺：
+  // 内容空要说实话，不告而别和死按钮都不诚实）。
+  it("case_count=0：「执行这组」禁用且点了不发请求", async () => {
+    mockBackend({ normal: [suiteRow("s0", { case_count: 0 })], recycled: [], runResp: RUN_OK });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRowMenu(0, "ui-suite-row-run-s0");
+    const li = screen.getByTestId("ui-suite-row-run-s0").closest("li") as HTMLElement;
+    expect(li.className).toContain("ant-dropdown-menu-item-disabled");
+    fireEvent.click(screen.getByTestId("ui-suite-row-run-s0"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts.some((p) => p.url.endsWith("/run"))).toBe(false);
+  });
+
+  // 它在拦什么谎：执行位认成套件的写位——"只许跑、不许改套件"的角色连按扭的地方都
+  // 没有；反过来给 READONLY 开 ⋯ 是越权。两个方向各钉一条。
+  it("执行位独立：只给 ui:case:run（无套件写位）也有 ⋯ 与执行；READONLY 整体不在", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM",
+      my_perms: ["ui:case:run", "ui:case:read"] } });
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: RUN_OK });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRowMenu(0, "ui-suite-row-run-s1");
+    expect(screen.queryByTestId("ui-suite-edit")).toBeNull();
+    expect(screen.queryByTestId("ui-suite-delete")).toBeNull();
+    cleanup();
+
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ normal: [suiteRow("s1")], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    expect(screen.queryByTestId("ui-suite-row-actions")).toBeNull();
+    expect(screen.queryByTestId("ui-suite-row-run-s1")).toBeNull();
+  });
+
+  // 它在拦什么谎：整批没跑成（503 执行器不可用 / 409 套件在回收站）却弹"已入队 0 条"
+  // ——一个 run 都没建，界面得让后端的原话说话，不许自造一句安慰话。
+  it("整批失败（503）：不自造口径，client 的 toast 是唯一说法，确认框不假装成功", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runFail: true });
+    renderPage();
+    await screen.findByTestId("ui-suite-row-name");
+    const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/run"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("ui-suite-run-failed")).toBeNull();
+    spy.mockRestore();
   });
 });
