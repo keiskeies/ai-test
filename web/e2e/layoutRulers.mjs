@@ -1,5 +1,10 @@
-// 表格版式尺（从 layoutParity.spec.mjs 原样抽出，逐字未改——所有断言形状、自证纪律、
-// 读数表格式都留在那边的头注里，这里是唯一实现）。
+// 表格版式尺（从 layoutParity.spec.mjs 抽出，断言形状、自证纪律、读数表格式都留在那边的
+// 头注里，这里是唯一实现）。
+//
+// 抽出后打过两次补丁（都带实测依据，见各自 docstring）：① positiveControl 改相对注入
+// （定长注入在"本来就溢出"的页上数学上不可满足）；② measure 的 th/td 查询收进首表子树
+// （document 级在多表页串味）。所以这里不再声称"逐字未改"——搬家本身零行为变化那条验收
+// 已达成，之后的是修正，不是搬家。
 //
 // 为什么抽出来：§L39 还欠 23 张列表页的表尺，每张要先喂出让 rows>0 的种子。尺子内嵌在
 // layoutParity.spec.mjs 里时，任何新页要量都得改那个文件——多个 agent 并行还债必撞。
@@ -11,7 +16,13 @@ import { parkBallAway } from "./helpers.mjs";
 
 export const TIERS = [1680, 1440, 1280];
 
-/** 已知量注入：把 table 撑到滚动容器 clientWidth+300，返回探针读到的位移。 */
+/**
+ * 已知量注入：在当前滚动宽之上再撑 +300（目标宽 = clientWidth + before + 300），返回探针
+ * 读到的位移。为什么不是定长 clientWidth+300（2026-12-10 实测修正）：表格**本来就在溢出**
+ * 的页（如 /#/ui/elements @1440 实测 over=70），注入后 after=300、delta=300−before=230，
+ * ≥250 的自证在数学上不可满足——真页病（over=70）会被这条误炸的自证挡住看不见。
+ * 改成相对注入后 delta 恒 ≈300：尺子失明（scrollWidth 不跟）依旧 delta=0 判红，一条没放松。
+ */
 export async function positiveControl(page) {
   return page.evaluate(() => {
     const wrap = document.querySelector(".ant-table-content");
@@ -19,11 +30,12 @@ export async function positiveControl(page) {
     if (!wrap || !table) return null;
     const before = wrap.scrollWidth - wrap.clientWidth;
     const prev = table.style.width;
-    table.style.width = wrap.clientWidth + 300 + "px";
+    const prevMin = table.style.minWidth;
+    table.style.width = wrap.clientWidth + Math.max(0, before) + 300 + "px";
     table.style.minWidth = table.style.width;
     const after = wrap.scrollWidth - wrap.clientWidth;
     table.style.width = prev;
-    table.style.minWidth = "";
+    table.style.minWidth = prevMin;
     return { before, after, delta: after - before };
   });
 }
@@ -36,12 +48,16 @@ export async function measure(page) {
   return page.evaluate(() => {
     const wrap = document.querySelector(".ant-table-content");
     if (!wrap) return null;
+    // 所有 th/td 查询收进 wrap 子树（2026-12-10 实测修正）：几何（over/firstScreen）从第一
+    // 分钟起就是 wrap 口径，但 th/td 原来是 document 级——多表页串味。实证 /#/mock：
+    // 服务表(5 头)+规则表(6 头)同时挂着，firstScreen 读成 11>8 判红，量的其实是两张表。
+    // wrap 是 .ant-table-content，antd 的 thead/tbody 都在它里面，子树化即正确口径。
     const box = wrap.getBoundingClientRect();
-    const heads = Array.from(document.querySelectorAll(".ant-table-thead th"))
+    const heads = Array.from(wrap.querySelectorAll(".ant-table-thead th"))
       .map((th) => th.getBoundingClientRect())
       .filter((r) => r.width > 0 && r.height > 0);
     const firstScreen = heads.filter((r) => r.left < box.right - 1).length;
-    const rows = document.querySelectorAll(".ant-table-tbody tr.ant-table-row").length;
+    const rows = wrap.querySelectorAll(".ant-table-tbody tr.ant-table-row").length;
     // 行盒数按**垂直中线**聚类，不是数 getClientRects() 的条数，也不能只按 top 去重：
     // Range 的矩形是「每个行内盒一块」，一个格子里两个相邻的 <span>/<Tag>/图标即使同处
     // 一行也会给出两块；图标与文字垂直居中，top 差可达 3–4px。同一行的中线相距 <8px，
@@ -63,7 +79,7 @@ export async function measure(page) {
     // 就是人眼里的竖排，与字号无关。样本随读数回传：只报"有 N 格"没法修。
     let stacked = 0;
     const stackedSamples = [];
-    for (const td of document.querySelectorAll(".ant-table-tbody td")) {
+    for (const td of wrap.querySelectorAll(".ant-table-tbody td")) {
       const text = (td.textContent || "").replace(/\s+/g, "");
       if (text.length < 2) continue;
       if (lineCount(td) > text.length / 2) {
@@ -73,7 +89,7 @@ export async function measure(page) {
     }
     let wrapped = 0;
     let wrappedLoose = 0;   // 只记录不判红：表头占两行（每行 ≥2 字）先留证据再裁
-    for (const th of document.querySelectorAll(".ant-table-thead th")) {
+    for (const th of wrap.querySelectorAll(".ant-table-thead th")) {
       const text = (th.textContent || "").replace(/\s+/g, "");
       if (text.length < 2) continue;
       const lines = lineCount(th);
@@ -84,7 +100,7 @@ export async function measure(page) {
     // break-all 的盒子里——那就是"必竖排"的已知量。抓不到 = 尺子失明，stacked=0
     // 与"根本没这毛病"同形，不可信。
     let stackCtl = null;
-    const host = Array.from(document.querySelectorAll(".ant-table-tbody td"))
+    const host = Array.from(wrap.querySelectorAll(".ant-table-tbody td"))
       .find((t) => (t.textContent || "").replace(/\s+/g, "").length >= 6);
     if (host) {
       const text = (host.textContent || "").replace(/\s+/g, "");
