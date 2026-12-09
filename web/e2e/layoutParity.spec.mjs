@@ -121,10 +121,11 @@ async function measure(page) {
       box.remove();
       stackCtl = { chars: text.length, lines, detected: lines > text.length / 2 };
     }
-    // §9.3 第四条「页签/工具栏不换行堆叠」。选择器取**两条**：ListPanel 的 26 个列表页挂
-    // `.tp-panel-toolbar`（ListPanel.tsx:33），基线那几页走 ListToolbar 挂 `.tp-filterbar`
-    // （ListToolbar.tsx:554，data-testid=list-toolbar）。只认一条会让另一种页面 barMax=0，
-    // 而 0 与"这页没工具栏"同形——那种页要单独列出来，不能混进"合规"里。
+    // §9.3 第四条「页签/工具栏不换行堆叠」。选择器取**两条**：传了 `toolbar` 的 ListPanel
+    // 挂 `.tp-panel-toolbar`（ListPanel.tsx:33），走 ListToolbar 的页挂 `.tp-filterbar`
+    // （shared/listToolbar/ListToolbar.tsx:554，data-testid=list-toolbar）。只认一条会让
+    // 另一种页面 barMax=0，而 0 与"这页没工具栏"同形——那种页要单独列出来，不能混进"合规"里。
+    // （这里刻意不写"共 N 页"：写死个数每加一页就烂一次，而上面那句判据本身是闭合的。）
     //
     // **为什么这里只记数不判红**（本仓自己的裁定压过计划里那句话的字面口径）：
     // `.tp-filterbar` 是 `flex-wrap: wrap`（styles.css:961），而且那一条注释写明了为什么
@@ -134,7 +135,8 @@ async function measure(page) {
     // 真正被硬判的是既有那条腿（layoutOptimization.spec.mjs:54）：基线页 1440 档工具栏
     // 高度 <56（一行）**且**打开高级搜索面板后工具栏与表格高度都不动——那才是
     // "堆叠把表格挤没"这个真回归的哨兵。这里补的是它没覆盖的部分：逐页、三档的**读数**，
-    // 让"某页工具栏忽然涨到两行"在日志里看得见（当前 16 个读数恒 69 = 一行）。
+    // 让"某页工具栏忽然涨到两行"在日志里看得见（一行的页在同一次运行里读数恒定，
+    // 涨档就直接体现在读数表上——具体数值随在册页数变，所以不写进注释）。
     const BAR_SEL = ".tp-panel-toolbar, .tp-filterbar";
     const bars = Array.from(document.querySelectorAll(BAR_SEL)).map((el) => {
       const r = el.getBoundingClientRect();
@@ -451,9 +453,9 @@ test("§9.3 补齐：接口首页三档 + 工作空间跨项目档 + 系统仪�
 /**
  * workbench 待办页（`/#/workbench/todo`）：表尺三条照跑，**工具栏尺显式跳过**。
  * 为什么这里允许跳过而 sweep() 里要硬停：sweep 的 `barCtl` 硬断言钉的是
- * 「列表页该有工具栏」（在册那 26 页全有 ListPanel/ListToolbar），而这一页的操作面是
- * Tabs（workbenchTodo.tsx:94，两桶切换不是筛选件）。对非列表页硬判 bar 就是拿列表页的
- * 尺量别的东西。跳过必须留痕（读数表 `bar=-` + `条尺[跳过：非列表页]`），
+ * 「列表页该有工具栏」（传 toolbar 的 ListPanel 与走 ListToolbar 的页两条线都挂得上），
+ * 而这一页的操作面是 Tabs（workbenchTodo.tsx:94，两桶切换不是筛选件）。对非列表页硬判 bar
+ * 就是拿列表页的尺量别的东西。跳过必须留痕（读数表 `bar=-` + `条尺[跳过：非列表页]`），
  * 否则"跳过了"与"尺子瞎了"在日志里同形。
  *
  * 分母靠真谓词喂，不走 `insertRunDirect`：`exec_todo_src`（todo_queries.py:27-47）要的是
