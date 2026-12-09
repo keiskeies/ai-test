@@ -1279,3 +1279,49 @@ script 把两步写在一起不是没原因）；绕开它 = 测旧代码还全�
 `pageLayout` 的诚实口径门，并用变异验证它能红（把 `uiReports` 改成「（跳步不计）」当场报
 「丢了这句真话」，改回后全量 vitest 3538 passed / 241 files）。
 局限说清：两边同时改成同一串，这枚字面同源门锁不住。
+
+### L38 §9.3 补到最后一类页（workbench 待办）+ 全量 Playwright 145/0/2；顺带勘掉我自己写的两个会烂的数
+
+**全量 Playwright 判决（新代码 + 本轮所有 spec 改动之后）**：`145 passed / 0 failed / 2 skipped`，
+`PLAYWRIGHT_EXIT=0`，5.0m。 collected 147。比 §L37 记的 `144/2` 正好 +1，那一条就是本轮新加的
+workbench 待办腿（`layoutParity.spec.mjs:464`）。两条 skip 仍是 `mixedScene` 的
+`test.skip(!backendHasAdb())`，本机无 adb → 合理跳过（口径同 §L37，没变）。
+
+**§9.3 这轮补的四页腿**（都不动 5173/8000，走 5321/8321 自己的 e2e 车道，不需业主点头）：
+- `/#/api-home` 三档 `cols=4 first=4 over=0 rows=3 bar=24`，条尺自证 24→72px 抓到；
+- `/#/workspaces` 一档 `cols=6 first=6 over=0 rows=5 bar=69`（跨项目页，与 projects 同处理）；
+- `/#/system/dashboard` 无表无工具条，只用文档级 `scrollWidth<=clientWidth` 那条非表尺；
+- `/#/workbench/todo` 三档 `cols=2 first=2 over=0 rows=1`，**工具条尺显式跳过并留痕**
+  （读数表画 `bar=- 条尺[跳过：非列表页]`，与"尺子瞎了"不同形）。分母走真谓词
+  （`exec_todo_src` = 计划挂功能用例 + `executor_id=我` + 该 link 无 `PlanFunctionalExec`），
+  `insertRunDirect` 不是它的输入，所以播种是 functional-case→plan→case-links→assign 四步 HTTP，
+  第三条腿由"新建关联不可能已有执行记录"天然满足。四步一次过。
+
+**三个本轮修掉的真东西**：
+1. `parkBallAway` 在第二档视口硬失败「悬浮球没挪开」——不是球赖着，是 `setViewportSize` 后
+   球的落点由 React 在 resize 事件里重算，helper 读早一次拿到**上一档视口**的坐标
+   （1680→1440 后 boundingBox 仍报 x=1612，右缘已出屏），`mouse.down` 落在窗口外 → 拖动压根没开始。
+   改成先等 boundingBox 回到视口内再按，始终不出视口就抛硬错。探针 spec 用完即删。
+2. `dumpReadings` 把 `/#/api-home` 印了 6 遍——模块级 `READINGS` 从不清空 + 两个 print 点。
+   改成 `splice(0, len)` 取一次清一次。
+3. 播的组织/空间会漏进常驻 e2e schema（`rows` 会一跑一涨）——补了显式
+   `system/workspaces/delete` + `system/orgs/delete` 收尾，复跑确认 `rows=5` 稳住不再涨。
+
+**勘掉我自己写的两个"加一页就烂"的数**（`eb28e89`，纯注释，无逻辑改动）：
+`layoutParity` 里 "ListPanel 的 26 个列表页" 实测是 **28**（传 `toolbar=` 的 ListPanel 页 28 个，
+`grep -l "import.*ListPanel" | grep -v test` 与逐个 `grep toolbar=` 两法互验）；"当前 16 个读数恒 69"
+本轮实测是 **69→109px 34 条 + 24→72px 6 条**。两处都删数、不换数——上面那句判据本身闭合
+（两条选择器各管一种宿主、涨档直接体现在读数表），不需要一个会过期的个数背书。这正是 §L36
+"证书文件名不是证书的身份"同族病：把会变的观测写进本该恒真的说明里。
+
+**§9.3 还剩多少（诚实分母，别再说明年再做）**：以 `ListPanel`/`ListToolbar` 为"列表页形状"的口径，
+`src/pages/**`（含 `api/` 子目录）非测试文件共 **29** 个；表尺已量到 **6** 个
+（`api` `apiSyncSources` `uiSuites` `uiReports` `projects` `api/ApiCaseView`）。
+**未量的 23 个**：`adbCases adbDevices api/ApiMockTab caseReviews datasets defects files
+functionalCases mock notifyChannels performanceCases performanceReports plans projectVersions
+publicCases reports runs scenes schedules taskCenter uiCases uiElements versionView`。
+每一条都要单独播种才出得来 `rows>0`（`sweep` 的 `rows>0` 是硬停，空表混不过去）——这是下一批 e2e 的活。
+
+**还欠的债（复述，不是新账）**：P0 那批新功能**没有配新的 e2e 用例**——147 条里的绝大多数早于
+P0 功能。本轮只给"版式/布局"这一类补了腿，功能语义的 e2e 仍是空白。全仓 67 条路由里 e2e 目前
+文本触达 34 条。下一批要还的是这两笔：①23 个列表页的表尺腿；②P0 新功能的语义 e2e。
