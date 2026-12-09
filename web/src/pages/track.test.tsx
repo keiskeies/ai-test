@@ -199,13 +199,35 @@ describe("测试管理首页统计消费链", () => {
   });
 
   it("空态：无关联用例 / 无失败用例都画诚实空态（不画 0）", async () => {
+    // rel 的桩用**真后端形状**：4 张卡恒出、count 全 0（TRACK_DISPLAY_TYPES）。
+    // 早前这里写成 buckets: [] ——那是契约想当然，页面照它写的 `buckets.length === 0`
+    // 判空在真库里永不成立，e2e 实测抓到空态是死代码。桩必须照 schemas 写。
     stubFetch({
-      rel: { state: { ok: true }, buckets: [], undisplayed: [], note: "x" },
+      rel: { state: { ok: true },
+        buckets: [{ type: "api_case", label: "接口用例", count: 0 },
+                  { type: "scenario", label: "场景用例", count: 0 },
+                  { type: "perf_case", label: "性能用例", count: 0 },
+                  { type: "ui_case", label: "UI 场景", count: 0 }],
+        undisplayed: [], note: "x" },
       fail: { state: { ok: true }, total: 0, items: [], note: "x" },
     });
     renderPage();
     await waitFor(() => expect(screen.getByTestId("tk-relevance-empty")).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId("tk-failed-empty")).toBeTruthy());
+  });
+
+  it("空态反向腿：4 张卡全 0 但隐藏类有数 ⇒ 不画空态（undisplayed 也是数）", async () => {
+    stubFetch({
+      rel: { state: { ok: true },
+        buckets: [{ type: "api_case", label: "接口用例", count: 0 },
+                  { type: "scenario", label: "场景用例", count: 0 },
+                  { type: "perf_case", label: "性能用例", count: 0 },
+                  { type: "ui_case", label: "UI 场景", count: 0 }],
+        undisplayed: ["functional_case"], note: "x" },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("tk-relevance-undisp")).toBeTruthy());
+    expect(screen.queryByTestId("tk-relevance-empty")).toBeNull();
   });
 
   // ══ G13 八条新 slice ══

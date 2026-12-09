@@ -43,6 +43,11 @@ function rateText(rate: number | null): string {
   return rate === null ? "—" : (rate * 100).toFixed(1);
 }
 
+/** 关联总数：后端恒出 4 张卡（count 可为 0），所以「有没有关联」只能把卡上的数加起来。 */
+function relTotal(buckets: { count: number }[]): number {
+  return buckets.reduce((s, bk) => s + bk.count, 0);
+}
+
 function TrackBody() {
   const { project, user } = useAuth();
   const pid = project!.id;
@@ -165,7 +170,11 @@ function TrackBody() {
             extra={<Tag data-testid="tk-relevance-note">内部 6 类 · 显 4 类</Tag>}>
             {relDeg ? (
               <Typography.Text type="secondary" className="tp-text-sm" data-testid="tk-relevance-degrade">{relDeg}</Typography.Text>
-            ) : rel && (rel.buckets.length === 0 && rel.undisplayed.length === 0 ? (
+            ) : rel && (relTotal(rel.buckets) === 0 && rel.undisplayed.length === 0 ? (
+              // 判定条件是「一条关联都没有」而不是「buckets 为空」：后端那 4 张卡恒出
+              // （TRACK_DISPLAY_TYPES，count 可为 0），所以 `buckets.length === 0` 是对契约的
+              // 误解——真库里永不成立，这个空态在浏览器里是死代码（e2e 实测抓到）。
+              // undisplayed 只收 count>0 的隐藏类，两者同时为 0 才是真没有。
               <EmptyState testId="tk-relevance-empty" title="本项目的计划里还没有关联任何用例" />
             ) : (
               <>
