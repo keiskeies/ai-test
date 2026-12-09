@@ -18,10 +18,11 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import {
-  SUBJECT_LABELS, TASK_STATUS_META, TRIGGER_LABELS, taskCenterApi,
+  SUBJECT_LABELS, taskCenterApi,
   type RetentionCleanupOut, type RetentionPreview, type RetentionSetOut,
   type TaskDetail, type TaskRow, type TaskSummary,
 } from "../api/taskcenter";
+import { SELECTABLE_TRIGGERS, STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
 import {
   NO_DATA, RETENTION_DEFAULT_DAYS,
@@ -331,12 +332,14 @@ function Center() {
     catch (e) { setDetailErr(e instanceof ApiErr ? e.message : "详情加载失败"); }
   }
 
-  // 高级搜索下拉候选：类型/触发/状态三轴直接用页面上同一份词表（runVocab 是唯一真相）；
-  // 触发人是成员列表（拉不到就空着——仍可按 id 筛，不把拉取失败演成页面故障）。
+  // 高级搜索下拉候选：类型用本页的 SUBJECT_LABELS（见 taskcenter.ts 的注释，api_case 在
+  // 这页必须叫「接口用例」，与 runVocab 的「用例」是有意的两套口径）；触发/状态直接用
+  // runVocab——触发用 SELECTABLE_TRIGGERS（webhook 是 reserved，不作为候选，但库里真存了
+  // webhook 的行仍在下方用全量 TRIGGERS 渲染，不会变成一个筛不出来的隐形值，与 runs.tsx 同法）。
   const filterValueOptions: Record<string, Option[]> = {
     subject_type: Object.entries(SUBJECT_LABELS).map(([value, label]) => ({ value, label })),
-    trigger: Object.entries(TRIGGER_LABELS).map(([value, label]) => ({ value, label })),
-    status: Object.entries(TASK_STATUS_META).map(([value, m]) => ({ value, label: m.label })),
+    trigger: Object.entries(SELECTABLE_TRIGGERS).map(([value, v]) => ({ value, label: v.label })),
+    status: Object.entries(STATUSES).map(([value, v]) => ({ value, label: v.label })),
     created_by: members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id })),
   };
 
@@ -529,9 +532,9 @@ function Center() {
             <Tag>{SUBJECT_LABELS[v] ?? v}</Tag>) },
           { title: "触发", key: "trigger", dataIndex: "trigger", width: 90, defaultHidden: true,
             render: (v: string) => (
-            TRIGGER_LABELS[v] ?? v) },
+            TRIGGERS[v]?.label ?? v) },
           { title: "状态", key: "status", dataIndex: "status", width: 100, render: (v: string, r) => {
-            const m = TASK_STATUS_META[v] ?? { label: v, color: "default" };
+            const m = vocabMeta(STATUSES, v);
             return (
               <Space size={4}>
                 <Tag color={m.color}>{m.label}</Tag>
@@ -585,10 +588,9 @@ function Center() {
             <Typography.Title level={5} style={{ margin: 0 }}>{detail.subject_name}</Typography.Title>
             <Space size={8} wrap>
               <Tag>{SUBJECT_LABELS[detail.subject_type] ?? detail.subject_type}</Tag>
-              <Tag color={(TASK_STATUS_META[detail.status] ?? { color: "default" }).color}>
-                {(TASK_STATUS_META[detail.status] ?? { label: detail.status }).label}
-              </Tag>
-              <Typography.Text type="secondary">{detail.trigger}</Typography.Text>
+              {(() => { const m = vocabMeta(STATUSES, detail.status); return (
+                <Tag color={m.color}>{m.label}</Tag>); })()}
+              <Typography.Text type="secondary">{TRIGGERS[detail.trigger]?.label ?? detail.trigger}</Typography.Text>
             </Space>
             <Typography.Text>run id：{detail.id}</Typography.Text>
             <Typography.Text>耗时：{fmtDuration(detail.elapsed_ms)}</Typography.Text>

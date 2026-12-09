@@ -173,6 +173,41 @@ describe("任务中心", () => {
     expect(screen.getByTestId("task-rerun")).toBeTruthy();
   });
 
+  it("状态徽标用 runVocab 的词：fake_error 叫「误报」，不把生码甩给读的人", async () => {
+    // 这一条钉的是本轮把 TASK_STATUS_META 并进 runVocab 的**动机**，不是顺手加的样式断言：
+    // 那份本地词表只有六态，没有 fake_error，于是同一条 run 在运行记录页叫「误报」、
+    // 在任务中心直接渲染成 `fake_error`；failed 也叫「失败」而非「断言失败」。
+    // 少了这条，把词表换回本地六态表照样全绿——生码漏回界面上没人拦。
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      const resp = (json: unknown) =>
+        ({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+      if (url.includes("/task-center/queue")) return resp({ available: true, queue_length: 0, items: [] });
+      if (/\/task-center\/tasks\?/.test(url) && method === "GET") {
+        return resp({ items: [
+          row("rf", { status: "fake_error", can_stop: false, can_rerun: true, queue_position: null }),
+          row("rx", { status: "failed", can_stop: false, can_rerun: true, queue_position: null }),
+        ], next_cursor: null, total: 2 });
+      }
+      if (url.includes("/task-center/summary")) {
+        return resp({ total: 2, queued: 0, running: 0, passed: 0, failed: 1, error: 0,
+          cancelled: 0, active: 0, executed: 2, pass_rate: 0, avg_elapsed_ms: null });
+      }
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+
+    renderPage();
+    await waitFor(() => expect(screen.getByText("场景rf")).toBeTruthy());
+    // 逐字比 Tag 的 textContent，不用 toContain：toContain("误报") 会被 `fake_error`
+    // 这个生码满足（它就含「error」），用子串断言等于把这条门自己写空。
+    const tags = Array.from(document.querySelectorAll(".ant-table-tbody .ant-tag")).map((t) => t.textContent);
+    expect(tags).toContain("误报");
+    expect(tags).toContain("断言失败");
+    expect(tags.some((t) => /fake_error|^failed$/.test(t ?? ""))).toBe(false);
+  });
+
   it("停止：POST 后重拉", async () => {
     renderPage();
     await openRowMenu(0, "task-stop");

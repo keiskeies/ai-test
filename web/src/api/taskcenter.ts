@@ -141,14 +141,14 @@ export const taskCenterApi = {
     put<RetentionSetOut>("/task-center/retention", { retention_days: days }),
 };
 
-export const TASK_STATUS_META: Record<string, { label: string; color: string }> = {
-  queued: { label: "排队中", color: "default" },
-  running: { label: "运行中", color: "processing" },
-  passed: { label: "通过", color: "success" },
-  failed: { label: "失败", color: "error" },
-  error: { label: "错误", color: "warning" },
-  cancelled: { label: "已取消", color: "default" },
-};
+// 状态与触发的词表**不在这里定义**——数据源是 run_record.status / .trigger（见
+// app/modules/taskcenter/services.py:3「数据源 = run_record」），词表归 shared/runVocab 一处。
+// 此前这有一份 TASK_STATUS_META：passed 叫「通过」但画成绿色 success、failed 叫「失败」
+// 而不是同一条 run 在运行记录页的「断言失败」，而且**没有 fake_error**——那条 run 在别的
+// 页叫「误报」，在任务中心直接渲染成生码 `fake_error`。同一个数在两个页面说法不同，
+// 是 §9.1「cancelled/跳过/阻塞只在 runVocab 一处定义」点名的病。
+// SUBJECT_LABELS 保留在本地且**不合并**：这是有意的另一套口径——列表里接口用例与接口
+// 定义并排出现，「用例」会被读成「接口」，故本页把 api_case 写成「接口用例」。
 
 export const SUBJECT_LABELS: Record<string, string> = {
   scenario: "场景",
@@ -156,12 +156,4 @@ export const SUBJECT_LABELS: Record<string, string> = {
   api_definition: "接口",
   ui_case: "UI 用例",
   adb_case: "ADB 用例",
-};
-
-export const TRIGGER_LABELS: Record<string, string> = {
-  manual: "手动",
-  debug: "调试",
-  schedule: "定时",
-  agent: "Pilot",
-  webhook: "Webhook",
 };
