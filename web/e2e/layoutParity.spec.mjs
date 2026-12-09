@@ -187,9 +187,14 @@ const READINGS = [];
 /** 读数表：绿的时候也要留证据（否则"全绿"与"没量"在日志里长得一样）。 */
 function dumpReadings(label) {
   if (!READINGS.length) return;
+  // 出完即清：READINGS 是**模块级**的，同一文件里第二条 test 接着往同一个数组里塞，
+  // 不清会让每条 test 把前一条的读数原样重打一遍（第二条 test 落地时实测到 api-home
+  // 出现 6 行 = 自己 3 行 × 两个 dump 点）。清完每次 dump 只打"这一段新量的"，
+  // 而"中途硬断言抛了也不丢前面几页"仍然成立——dump 就挂在 finally 里。
+  const rows = READINGS.splice(0, READINGS.length);
   const n = (v) => (v === undefined || v === null ? "-" : String(v));
   console.log("[layout-parity] " + label + "\n"
-    + READINGS.map((r) => `  ${String(r.w).padEnd(5)} ${r.route.padEnd(22)}`
+    + rows.map((r) => `  ${String(r.w).padEnd(5)} ${r.route.padEnd(22)}`
       + ` cols=${n(r.cols).padEnd(3)} first=${n(r.firstScreen).padEnd(3)}`
       + ` over=${n(r.over).padEnd(5)} rows=${n(r.rows).padEnd(3)}`
       + ` stacked=${n(r.stacked).padEnd(2)} wrapped=${n(r.wrapped).padEnd(2)}`
@@ -353,3 +358,91 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
 // 真哨兵是 layoutOptimization.spec.mjs:54（基线页 1440：一行 <56px + 展开面板后
 // 工具栏与表格高度都不动）；这条腿补的是**逐页三档的可见读数**，让"某页忽然涨到两行"
 // 在日志里看得见，而不是再多一条会误伤的硬阈值。
+/**
+ * §L36 点名的三页补齐：`/#/api-home`、`/#/workspaces` 进表尺，`/#/system/dashboard`
+ * 走**非表**形状。为什么不能三页一起塞进 sweep()：
+ *
+ * - `api-home` 的「最近更新」是**窗口内更新过的接口定义**（home_services.py:198-205
+ *   谓词 `ApiDefinition.updated_at >= since`，不是运行记录），所以播 api-definitions
+ *   就有线；它自己就是项目内页，三档循环照跑。控制条原是裸 `<Space>`（不挂
+ *   `.tp-filterbar`）⇒ 工具栏尺 barCtl=null 会被 sweep 的硬断言当场停，已改成
+ *   FilterBar（左=统计窗口这个"看什么"、右=刷新这个动作，Toolbar.tsx:5-8 分区口径）。
+ * - `workspaces` 是跨项目页（页头注：不套 ProjectGate），与 /#/projects 同一档裁定：
+ *   列数不随项目内数据变，一档定住横向溢出即可。表在 Tabs 里，默认签「空间管理」
+ *   就是那张 AdminTable（WorkspaceTab.tsx:216-227，ListPanel 挂 .tp-panel-toolbar）；
+ *   destroyOnHidden 让每次 goto 回到默认签，所以"切签"这条依赖根本不存在。
+ *   播种必须 POST /system/orgs → /system/workspaces，且 **org.code 有小写正则
+ *   （OrgIn `_ORG_CODE`）+ 真唯一约束**（test_org_workspace_tables.py:49）⇒ 每轮唯一，
+ *   否则第二跑撞 409，会被读成扫描器的 bug。
+ * - `system/dashboard` 没有 `<Table>` 也没有工具条（systemDashboard.tsx:26-31 只挂一张卡）
+ *   ⇒ 四条尺全无出处。它用**文档级横向溢出 + 关键读数在场**这条非表形状量，
+ *   诚实口径（null→「未加载」）的逐格断言在 SystemDashboardTab.test.tsx:82-88，
+ *   这里只补 jsdom 给不了的那一半：真视口下它到底有没有撑出滚动条。
+ */
+test("§9.3 补齐：接口首页三档 + 工作空间跨项目档 + 系统仪表盘非表形状", async ({ page }) => {
+  test.setTimeout(240_000);
+  const { token, projectId } = await seedProject(page, "g93-补齐");
+
+  // 接口首页「最近更新」的分母：三条窗口内更新的接口定义（每轮新建，updated_at 恒为当下）
+  for (const n of ["甲", "乙", "丙"]) {
+    expect((await asUser(token, "post", "api-definitions", {
+      data: { project_id: projectId, name: "首页接口" + n, method: "GET", path: "/h/" + n, request: REQ },
+    })).status).toBe(201);
+  }
+  // 空间的分母：组织 → 空间（code 每轮唯一，见头注）
+  const stamp = Date.now().toString(36).slice(-6);
+  const org = await asUser(token, "post", "system/orgs", {
+    data: { name: "版式组织" + stamp, code: "lay" + stamp },
+  });
+  expect(org.status, "建组织失败：code 规则见 OrgIn").toBe(201);
+  const ws = await asUser(token, "post", "system/workspaces", {
+    data: { org_id: org.body.id, name: "版式空间" + stamp },
+  });
+  expect(ws.status).toBe(201);
+
+  await sweep(page, [
+    { route: "/#/api-home", testId: "page-api-home", name: "接口首页" },
+  ], "接口首页");
+
+  // 跨项目页一档（与 /#/projects 同裁定）
+  await page.setViewportSize({ width: 1680, height: 900 });
+  await page.goto(APP + "/#/workspaces");
+  await parkBallAway(page);
+  await expect(page.getByTestId("page-system-workspaces")).toBeVisible();
+  await expect.poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+    .toBeGreaterThan(0);
+  const wm = await measure(page);
+  expect(wm.rows, "空间页一行都没有，分母是空的").toBeGreaterThan(0);
+  expect((await positiveControl(page)).delta, "空间页注入 +300 没被读出").toBeGreaterThanOrEqual(250);
+  expect(wm.stackCtl?.detected, "空间页的竖排尺失明").toBe(true);
+  expect(wm.cols, "空间页一个表头都没量到，列数尺失明").toBeGreaterThan(0);
+  expect(wm.barCtl?.detected, "空间页的工具栏尺失明").toBe(true);
+  expect(wm.over, `空间页横向溢出 ${wm.over}px`).toBe(0);
+  expect(wm.firstScreen, `空间页首屏可见列 ${wm.firstScreen} > 8`).toBeLessThanOrEqual(8);
+  expect(wm.stacked, `空间页有 ${wm.stacked} 格文字竖排`).toBe(0);
+  READINGS.push({ w: 1680, route: "/#/workspaces", ...wm });
+
+  // 系统仪表盘：非表形状。量文档级横向溢出（表尺的滚动容器在这里没有对应物）
+  await page.goto(APP + "/#/system/dashboard");
+  await parkBallAway(page);
+  await expect(page.getByTestId("page-system-dashboard")).toBeVisible();
+  await expect(page.getByTestId("system-dashboard-page")).toBeVisible();
+  const dash = await page.evaluate(() => ({
+    client: document.documentElement.clientWidth,
+    scroll: document.documentElement.scrollWidth,
+  }));
+  expect(dash.scroll, `系统仪表盘撑出文档横向滚动：${dash.scroll} > ${dash.client}`)
+    .toBeLessThanOrEqual(dash.client);
+  dumpReadings("补齐页");
+
+  // 收自己的数据：e2e 库常驻（本文件只 alembic upgrade head、不 wipe），组织/空间是
+  // 平台级表——不清就是每跑一次长一行，`/#/workspaces` 与组织页的"空间列表"无界变长，
+  // 和 D387 卡墙那次一模一样（见 globalSetup.mjs:11-13）。删除前置都是空的（新建空间
+  // 不挂项目 ⇒ workspace_delete 的 pc>0 闸不会响；org_delete 同形）。
+  expect((await asUser(token, "post", "system/workspaces/delete", {
+    data: { workspace_id: ws.body.id },
+  })).ok, "空间没删掉，下跑会多一行").toBe(true);
+  expect((await asUser(token, "post", "system/orgs/delete", {
+    data: { org_id: org.body.id },
+  })).ok, "组织没删掉，下跑会多一行").toBe(true);
+});

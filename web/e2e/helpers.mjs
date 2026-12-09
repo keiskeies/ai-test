@@ -95,8 +95,20 @@ export async function parkBallAway(page) {
   const ball = page.getByTestId("pilot-ball");
   if (!(await ball.isVisible().catch(() => false))) return; // 窗开着球让位，无事可做
   if (!(await ball.isEnabled().catch(() => false))) return;
-  const box = await ball.boundingBox();
-  if (!box) return;
+  // 视口刚换过（setViewportSize）时球的落点是 React 在 resize 事件里重算的，
+  // 读早一次会拿到**上一档视口**的坐标。2026-12-09 实测：1680→1440 后 boundingBox
+  // 仍报 x=1612（右缘 1658 已在 1440 视口外），mouse.down 落在窗口外 ⇒ 拖动根本没开始，
+  // 于是下面那句「没挪开」的断言把"没按到球"报成了"球赖着不走"。先等它回到视口内。
+  let box = null;
+  for (let i = 0; i < 40; i += 1) {
+    box = await ball.boundingBox();
+    if (!box) return;
+    const vp = page.viewportSize() ?? { width: box.x + box.width, height: box.y + box.height };
+    if (box.x + box.width <= vp.width && box.y + box.height <= vp.height) break;
+    await page.waitForTimeout(50);
+    box = null;
+  }
+  if (!box) throw new Error("悬浮球始终在视口外，拖不动（视口/吸附算错了）");
   // 拖到左上角：模拟 pointer 序列（useDragBall 监听 pointerdown/move/up），位移 >5px 算拖动
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
