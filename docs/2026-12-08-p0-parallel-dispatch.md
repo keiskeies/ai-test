@@ -1325,3 +1325,85 @@ publicCases reports runs scenes schedules taskCenter uiCases uiElements versionV
 **还欠的债（复述，不是新账）**：P0 那批新功能**没有配新的 e2e 用例**——147 条里的绝大多数早于
 P0 功能。本轮只给"版式/布局"这一类补了腿，功能语义的 e2e 仍是空白。全仓 67 条路由里 e2e 目前
 文本触达 34 条。下一批要还的是这两笔：①23 个列表页的表尺腿；②P0 新功能的语义 e2e。
+
+
+### L39 G01 语义 e2e 闭环 + 顺手挖出「删组织把空间删成孤儿」；并勘掉 §L38 那个我自己算错的分母
+
+**这条 spec 证明的是 pytest 证不到的那一段**（`web/e2e/workspaceQuota.spec.mjs`，`86eae7f`）。
+`tests/test_g25_quota_gate.py` 钉的是 HTTP 口上的软放行/硬 409，
+`test_g1_workspace.py::test_workspace_roles_scope_and_isolation` 钉的是逐空间授权矩阵——全是 API 级。
+而本仓最大的假门形状恰恰是「配额页能设、能显示、但不拦任何东西」（`shared/quota_gate.py` 头注原话），
+所以要在真浏览器里走**真表单 → 真保存 → 真换页 → 真点新建**，证「页面输入框里存的数字就是创建门读的那个数字」：
+页面填限额 1 → 软模式照样建到第 2 条且页面用量显示「已用 2」、告警写明「未开硬拦截，只告警不阻断」→
+同一抽屉翻成硬拦截 → UI 点「新建接口」撞出的红字含「配额超限」「上限 1」，且 409 之后列表里没有半条脏行
+→ API 直连撞同一扇门（409 `quota_exceeded`，同一句文案）。第二腿证空间管理员**自己**在页面把限额改成 7
+真能落库（`quota/get` 回读 `limits.api === 7`），别人的空间读 403、改也 403。连跑两次 `2 passed`、零残留。
+
+**清残时挖出的真缺陷**（`ccfa765`）：`org_delete` 只拦「默认组织」和「名下还有项目」，
+**不拦「名下还有空间」**。而 `workspace_list` 对非系统管理员是 inner join `Org`
+（`workspace_services.py:145-158`）、`_require_read` 也要经 Org——于是删掉组织把它名下的空间
+变成**列不出来也就删不掉**的孤儿行（`Workspace.org_id` 无 FK、无级联，`models.py:74`）。
+这不是理论风险。可证的读数是清场那一刻的 dry-run：**能列出来的空间 3 条、组织 4 条，另有 2 条
+列不出来的空间**（`1b691e71…` `d40972f3…`）——它们就是我这两跑中途失败漏下的。先把组织删了再回头删空间，
+这 2 条就从此列不出来、只能拿库里的 id 直递 delete 口才收得掉。**一个用户点「删除组织」也会撞出同样的两行**。
+补 409 `org_has_workspace`（先删空间再删组织）+ 一条 pytest
+（断 409 且 409 什么都没改、删完空间组织才删得掉）。
+
+**三条写 spec 的教训**（每条都对应一次真实失败，不是假想）：
+1. **抽屉异步回填会把提前填的数字冲掉**。QuotaTab 挂载后异步拉 `quota/get`，回填是 `setLimits(服务端那份)`；
+   抢在它落地之前填 `quota-limit-api`，打的「1」会被那份 `null` 洗成「不限」——首跑 `quota-exceeded`
+   压根不出现就是这个。人眼看见的是「数字闪一下就没了」。修法是先等 `quota-label-*` 出现「已用」再动手，
+   这句等待的语义是「眼前这份已经是库里的了」。
+2. **`getByText("配额")` 在 Tabs 容器里必然撞严格模式**：空间名本身含「配额」，行名、组织名一起被捞进来
+   （叠上第 3 条的残留，实测一次匹到 17 个元素）。按 `getByRole("tab", { name: "配额" })` 点签。
+3. **平台级对象漏删会被下一跑继承**。`testpilot_e2e` 跨跑常驻，中途失败不清就是给下一跑埋行
+   （配额页一多行，上面那条严格模式撞得更狠）。加了 `created[]` 登记 + `afterEach` best-effort 回收，
+   收尾函数仍用断言式删除——漏删是要报红的债，不能只靠兜底静默。
+
+**勘误 §L38 的分母，并且先勘我自己**：§L38 line 1326 写「全仓 67 条路由里 e2e 目前文本触达 34 条」，
+`67` 是错的。路由是 `app.tsx` 末尾那个对象数组，逐条数：**69 个 `path:` 字面量 + 1 个 `{ index: true }` = 70 条路由条目**，
+与同文件 `element:` 计数 70 **互验相等**；去掉壳 `/`（RequireAuth+Shell）与 catch-all `*` →
+**68 条页面路由，e2e 文本触达 34、未触达 34**。
+更要紧的是过程：我第一版审计脚本把 `plans` 与 `plans/:id` 归一化折成同一条，算出「触达 33 / 未触达 36」——
+**为了省事做的归一化直接把分母压掉了**（参数路由是不同的可达 URL，不该折叠）。两个数都不对，
+而错的根因是同一个：分母没有自证口径。这次留下的自证是 `path 字面量数 + index 数 == element: 数`，
+不成立就说明数漏了或数重了（本轮第一次跑就是靠这个差 1 抓出「注释里那句 `{path:"*"}` 也被正则捞进来了」）。
+
+**模块开关不记这笔债**：`module_disabled` 在 `test_g1_quota.py:159/184/197`、
+`test_g25_import_gate.py:77`、`test_g25_perf_quota_gate.py:252`、`test_g25_quota_gate.py:107`
+都有 409 断言，API 口已钉死；缺的只是浏览器腿，风险等级低于下面这两笔，不单列。
+
+**还欠的债（口径换成分母可自证的版本）**：①§L38 记的 23 个未量表尺的列表页，每条要单独播种才出 `rows>0`；
+②34 条未触达页面路由的语义 e2e（清单：`workbench/focus` `workbench/creation` `plans` `plans/:id`
+`defects` `defects/:id` `functional/cases` `functional/cases/:id` `reviews` `reviews/:id` `files`
+`task-center` `me` `messages` `mock` `plan-reports/:id` `analysis` `track` `settings/system-parameters`
+`orgs` `adb/platform` `performance` `performance-reports` `performance-reports/:runId` `public-cases`
+`project-versions` `environments` `integrations` `resource-pools` `plugins` `user-groups`
+`projects/:id/home` `version-view` `/share/:token`）。
+
+**全量判决**：
+
+- **Playwright**：`147 passed / 0 failed / 2 skipped`，collected **149**，`PLAYWRIGHT_EXIT=0`，5.2m。
+  collected 从 §L38 的 147 涨到 149，正是本轮 +2（G01 两腿）。两条 skip 仍是 `mixedScene` 的
+  `test.skip(!backendHasAdb())`，本机无 adb → 口径没变。零残留是**从日志里数出来的**，不是"跑绿了所以干净"：
+  `system/workspaces/delete` 与 `system/orgs/delete` 各 4 次、**全 200、无一非 200**
+  （G01 两腿 3 空间 + 3 组织，layoutParity 那腿 1 空间 + 1 组织，正好对上）。
+- **pytest**：这里给的是**分解式判决，不是单发全量的汇总行**，两者不许混着引用——
+  八批 17:07→19:15 逐批 `pytest_rc=0`，合计 `3929 passed / 0 failed / 12 skipped`，但**它跑的是
+  改动之前的代码**（`find -newermt "2026-12-09 17:07"` 只捞到 `tests/test_g1_workspace.py` 20:45
+  与 `app/modules/iam/org_services.py` 20:46 两个文件，都晚于起跑）。补的两块：
+  ①影响面——`org_delete` 全仓只被 4 个测试文件调用（`grep` 同时确认 `app/` 与 conftest **无间接调用点**），
+  这四只横跨 b0/b1/b6/b7，一起跑 `22 passed`；②阳性对照——collected **3941 → 3942**，
+  `+1` 那条就是新钉且它 passed。`3929 + 1 = 3930`，与 collected 3942 − 12 skip 严丝合缝。
+  所以"b6 那 35 分钟不必重跑"不是偷懒，是**影响面被证明只有 22 条**；单凭"改动很小"跳过重跑才是偷懒。
+- **单发全量又死了一次，死法与 §L36 记的同一种**：这轮先用 `pytest -q` 单发，撞 3000s 后台上限被杀在
+  **34%**，而日志经 `| tail -15` 缓冲 → 被杀时**盘上 0 字节**，连"跑到哪"都得靠另开进程查 CPU 增量才知道。
+  ⇒ 两条硬规矩再确认一次：全量后端一律走 `.tmp/p0_batch_pytest.sh`（被杀只丢在飞那一批）；
+  **任何长跑命令的 stdout 直接重定向落盘，不许接管道**（本轮 Playwright 就直写 `.tmp/pw_full.log`，
+  546544 字节全程可见）。
+
+**顺手勘掉 `ccfa765` 提交说明里的一个数**（提交已落盘改不了，这里就地更正）：它写"实测到 4 条这种行"，
+实情是**孤儿 2 条**（`1b691e71…`、`d40972f3…`）。4 是我自己那两跑失败漏进库的**平台对象总数**
+（3 个可见空间 + 4 个组织，另有 2 条已成孤儿）。把"漏了几行"写成"孤儿几行"正是 §L38
+"把会变的观测写进本该恒真的说明里"的同族病——按 4 引用会误导下一个清点 e2e 库的人。
+
