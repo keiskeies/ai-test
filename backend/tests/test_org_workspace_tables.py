@@ -56,16 +56,21 @@ async def test_org_code_unique(session) -> None:
     await session.rollback()
 
 
-async def test_project_has_no_workspace_id_yet(session) -> None:
-    """④ 三期钉：project 此刻**不许**有 workspace_id（§4.1 明示三期才补列并回填）。
+async def test_project_has_workspace_id_since_g01(session) -> None:
+    """④ 勘正（G01 / 迁移 0093）：本测试原钉「project 不许有 workspace_id」。
 
-    若三期按蓝图加列，删掉本断言并在迁移里补回填——不许绕过本测试悄悄加。
+    旧前提（§4.1「三期才补列」）已被 MeterSphere 全量对齐的 G01 落地推翻：0093 建了
+    workspace_member / workspace_quota 两张表并给 project 补上可空的 workspace_id，
+    按 organization_id 回填（无组织的项目留空，由 create_project 代码路径兜底）——
+    正是旧 docstring 预留的那条路：「若三期按蓝图加列，删掉本断言并在迁移里补回填」。
+    回填在 0093 的 upgrade() 里，本测试就地翻向：钉列存在、可空、ORM 侧同步长出属性。
     """
-    cols = (await session.execute(
-        text("SELECT column_name FROM information_schema.columns "
-             "WHERE table_schema = DATABASE() AND table_name = 'project'")
-    )).scalars().all()
-    assert "workspace_id" not in cols, \
-        "workspace_id 是 §4.1 的三期项，一期建了半截功能树（见 0019 迁移文档字符串）"
-    # 顺带钉模型侧也干净：ORM 类同样不许长出这个属性
-    assert not hasattr(Project, "workspace_id")
+    rows = (await session.execute(
+        text("SELECT column_name, is_nullable FROM information_schema.columns "
+             "WHERE table_schema = DATABASE() AND table_name = 'project' "
+             "AND column_name = 'workspace_id'")
+    )).all()
+    assert [r[0] for r in rows] == ["workspace_id"], \
+        "0093 已给 project 补 workspace_id：列不见了 = 迁移链被动过，回台账改口径而不是改本测试"
+    assert rows[0][1] == "YES", "workspace_id 必须可空（空 = 未归属，与 organization_id 同口径）"
+    assert hasattr(Project, "workspace_id"), "库里有列而 ORM 没属性：两边会静默漂移"
