@@ -296,28 +296,36 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
           // 后端在接口不可见时回「空集 + note」（不 403）——note 原样上屏，不翻译成猜测。
           <Alert type="warning" showIcon data-testid="apimock-note" message={note} />
         ) : (
+          // 列宽按抽屉容器反推（2026-12-10 版式尺实测）：xl 抽屉 1000（DrawerShell.tsx:21）
+          // − body padding 20×2（DrawerShell.tsx:42）= 内容宽 960。原来七列定宽 952 +
+          // 「名称」不定宽，antd auto 布局把只剩的 8px 全给名称列：格宽 8px，8 字名竖成
+          // 8 行、表头「名称」竖排——sweep 抓到 stacked=1/wrapped=1。改八列全定宽合计 950
+          // （留 10px 余量防舍入），长文本 word-break:break-all（路径/Mock 地址，
+          // adbPlatform.tsx:161 同款先例）：定宽格里的长 URL 只有可断行才不撑破 min-width。
           <AdminTable<BoundRule> testId="apimock-table" rowKey="id" size="small" loading={loading}
             dataSource={rows}
             columns={[
-              { title: "名称", dataIndex: "name", key: "name" },
-              { title: "匹配", key: "m", width: 200, render: (_: unknown, r) => (
+              { title: "名称", dataIndex: "name", key: "name", width: 140, render: (v: string) => (
+                <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{v}</Typography.Text>
+              ) },
+              { title: "匹配", key: "m", width: 160, render: (_: unknown, r) => (
                 <span>
                   <Tag>{r.method}</Tag>
                   <Tag>{MATCH_LABEL[r.match_type] ?? r.match_type}</Tag>
-                  <Typography.Text className="tp-text-sm tp-mono">{r.path}</Typography.Text>
+                  <Typography.Text className="tp-text-sm tp-mono" style={{ wordBreak: "break-all" }}>{r.path}</Typography.Text>
                 </span>
               ) },
-              { title: "响应", key: "resp", width: 110, render: (_: unknown, r) => (
+              { title: "响应", key: "resp", width: 90, render: (_: unknown, r) => (
                 <Typography.Text className="tp-text-sm">
                   {r.status_code}{r.delay_ms > 0 ? " · 延迟 " + r.delay_ms + "ms" : ""}
                 </Typography.Text>
               ) },
-              { title: "顺序", dataIndex: "priority", key: "prio", width: 64 },
-              { title: "启用", dataIndex: "enabled", key: "enabled", width: 72,
+              { title: "顺序", dataIndex: "priority", key: "prio", width: 60 },
+              { title: "启用", dataIndex: "enabled", key: "enabled", width: 64,
                 render: (v: boolean) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-              { title: "服务", key: "svc", width: 130, render: (_: unknown, r) => (
+              { title: "服务", key: "svc", width: 120, render: (_: unknown, r) => (
                 <div>
-                  <Typography.Text className="tp-text-sm">{r.service_name}</Typography.Text>
+                  <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{r.service_name}</Typography.Text>
                   {!r.service_enabled && (
                     <div><Typography.Text type="danger" className="tp-text-sm">
                       {r.service_name === "（服务已删除）" ? "服务已删除，规则不会命中" : "服务已停用，规则不会命中"}
@@ -325,9 +333,9 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
                   )}
                 </div>
               ) },
-              { title: "Mock 地址", key: "url", width: 280, render: (_: unknown, r) => (
-                <Space size={6}>
-                  <Typography.Text code className="tp-text-sm">{siteOrigin() + r.mock_url}</Typography.Text>
+              { title: "Mock 地址", key: "url", width: 220, render: (_: unknown, r) => (
+                <Space size={6} wrap>
+                  <Typography.Text code className="tp-text-sm" style={{ wordBreak: "break-all" }}>{siteOrigin() + r.mock_url}</Typography.Text>
                   <Button size="small" data-testid={"apimock-copy-" + r.id} onClick={() => {
                     void navigator.clipboard?.writeText(siteOrigin() + r.mock_url);
                     message.success("已复制");
