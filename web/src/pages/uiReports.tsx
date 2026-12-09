@@ -151,7 +151,16 @@ function ReportDrawer({ pid, runId, onClose }: { pid: string; runId: string; onC
               const m = TRIGGERS[detail.trigger] ?? { icon: "?", label: detail.trigger, color: "default" as const };
               return <Tag color={m.color}>{m.icon + " " + m.label}</Tag>;
             })() },
-            { key: "pass", label: "通过率", children: <PassRing rate={detail.pass_rate} /> },
+            // §9.1「每个报告的数字有分母说明」：详情视图写明分母口径，句子与
+            // reportDetail.tsx:729 逐字同一份（caliber 同源：ui_test/report_services
+            // ._pass_rate = pass/(total−skip)，与 execution 同尺）。列表列（:277）保持裸环
+            // ——§7.2 只在详情展开解释。null 不补这句：环画「-」已是「没分母」，
+            // 再挂「跳步不计入分母」会把「没分母」演成「扣过跳步之后的某个数」。
+            { key: "pass", label: "通过率", children: (<>
+              <PassRing rate={detail.pass_rate} />
+              {detail.pass_rate != null && (
+                <Typography.Text type="secondary" className="tp-text-xs">（跳步不计入分母）</Typography.Text>)}
+            </>) },
             { key: "elapsed", label: "耗时", children: fmtDuration(detail.elapsed_ms) },
             { key: "env", label: "环境", children: detail.env_name ?? "-" },
             { key: "creator", label: "执行人", children: detail.created_by_name ?? "-" },
