@@ -1,4 +1,5 @@
-// 表格版式尺·数据面轮：§L39 欠账里的 6 张列表页，用 layoutRulers.sweep 三档视口量
+// 表格版式尺·数据面轮：§L39 欠账里的 6 张列表页 + /#/api MOCK 签抽屉里的绑定规则表，
+// 用 layoutRulers.sweep 三档视口量
 // （TIERS=[1680,1440,1280]，layoutRulers.mjs:12）。尺子纪律（分母非空、每条尺已知量
 // 自证、读数在 finally 出）见 layoutRulers.mjs 头注与 layoutParity.spec.mjs 头注，不重抄。
 //
@@ -66,17 +67,31 @@
 //   （service.py notify_channel_delete 的 _schedule_refs 闸），本轮渠道 id 是新生成
 //   UUID，不可能被任何任务引用。
 //
+// · /#/api MOCK 签（详情抽屉里的绑定规则表，testId=apimock-table）：量，且必须 scoped 量
+//   归属裁定（2026-12-10，leader）：layoutSweepUiPerf.spec.mjs 头注当时按「layoutRulers
+//   不许改」判它诚实跳过；量不量的口径归我定——这条腿首跑就抓到真页病：七列定宽 952
+//   （ApiMockTab.tsx 200+110+64+72+130+280+96）+「名称」不定宽，装进 xl 抽屉
+//   （DrawerShell.tsx:21 定 1000，body padding 20×2 :42）内容宽 960 后 auto 布局把只剩
+//   的 8px 全给名称列 ⇒ 8 字名竖成 8 行（stacked=1）、表头「名称」竖排（wrapped=1），
+//   三档全红。修法：八列全定宽合计 950 + 长文本 word-break:break-all（见该文件注释）。
+//   配套给 layoutRulers 加了可选 scope（补丁③，默认路径逐字不变，layoutParity 基线不动）。
+//   第一张表：prepare 开抽屉+切 MOCK 签后，drawer body 里只有 ListPanel 这一张 AdminTable
+//   （mockBindingApi 取数后渲染；BoundRuleModal destroyOnHidden 未开不在 DOM）⇒ scope
+//   ".ant-drawer-body" 的 first-match 必是 apimock-table。tab 条件渲染互斥（api.tsx:1848/
+//   1913/1922/1950），其它签的表不在 DOM。
+//   分母：POST /api-definitions 一条（201，closeout.spec.mjs:44 同款 REQ 形状）+
+//   POST /mock-rules-for-definition 一条（api_binding_services.py:74 的创建入参 =
+//   RuleCreateIn 全字段 + api_definition_id 必填；service_id 显式给，复用上面
+//   版式服务甲乙）。抽屉里 200+ 张接口表时按名称定位行再点主操作「详情」
+//   （api.tsx:1102-1103 testId=api-detail）。
+//
 // 名字一律 ≥6 字：竖排尺自证要在真格子里找 ≥6 非空格字符的 td（layoutRulers.mjs:87-88；
 // 同口径注释 layoutParity.spec.mjs:242-243）。
-//
-// 诚实声明：本文件按上述 file:line 的代码事实写成，**未跑过 Playwright**（协调方串行
-// 跑）。最不确定的一条腿：multipart 经 asUser 透传（helpers.mjs asUser 把 opts 原样
-// 交给 Playwright request 上下文的方法），web/e2e 此前没有 multipart 播种先例。
 import { expect, test } from "@playwright/test";
 import { asUser, insertRunDirect, seedProject } from "./helpers.mjs";
 import { sweep } from "./layoutRulers.mjs";
 
-test("§L44 数据面六页：三档视口表尺（数据集/文件/任务中心/定时/Mock/通知渠道）", async ({ page }) => {
+test("§L44 数据面六页+MOCK 签抽屉：三档视口表尺（数据集/文件/任务中心/定时/Mock/通知渠道/抽屉 Mock 表）", async ({ page }) => {
   test.setTimeout(300_000);
   const { token, projectId } = await seedProject(page, "版式数据面");
   // 全局唯一面只有通知渠道名（notify/service.py:109-110）；后缀先例
@@ -136,6 +151,32 @@ test("§L44 数据面六页：三档视口表尺（数据集/文件/任务中心
   });
   expect(rule.status, "Mock 规则播种失败：" + JSON.stringify(rule.body)).toBe(201);
 
+  // MOCK 签抽屉的分母：一条接口定义 + 一条绑到它的规则（绑定轴独立于上面的服务内规则，
+  // 归属轴 api_definition_id，见头注）。规则名 ≥6 字，Mock 地址格自带长 URL，稳过竖排自证。
+  const def = await asUser(token, "post", "api-definitions", {
+    data: { project_id: projectId, name: "版式绑定接口甲乙", method: "GET",
+      path: "/layout/sample", request: { method: "GET",
+        url: "http://127.0.0.1:9999/healthz", body: { type: "none" },
+        assertions: [{ type: "status_code", expected: 200 }] } },
+  });
+  expect(def.status, "接口定义播种失败：" + JSON.stringify(def.body)).toBe(201);
+  const brule = await asUser(token, "post", "mock-rules-for-definition", {
+    data: { project_id: projectId, service_id: svc.body.id,
+      api_definition_id: def.body.id, name: "版式绑定规则甲乙", path: "/layout/sample" },
+  });
+  expect(brule.status, "绑定规则播种失败：" + JSON.stringify(brule.body)).toBe(201);
+
+  // 抽屉里那张 MOCK 表：prepare 每档都会执行（sweep 循环内 goto→prepare，
+  // layoutRulers.mjs:214-218）——抽屉 destroyOnHidden，每档 sweep 自己 goto 后是干净页，
+  // 这里只负责点开（sweep 已导航到 /#/api 并验过 page-api 可见，不再重复 goto）。
+  const openMockDrawer = async (p) => {
+    const row = p.getByRole("row").filter({ hasText: "版式绑定接口甲乙" });
+    await expect(row).toBeVisible();
+    await row.getByTestId("api-detail").click();
+    await p.getByTestId("detail-tab-mock").click();
+    await expect(p.getByTestId("apimock-table")).toBeVisible();
+  };
+
   // 通知渠道：平台级，名称全局唯一（service.py:109-110），url 用 :9999 靶场 302 端点
   const ch = await asUser(token, "post", "notify-channels", {
     data: { name: "版式渠道甲乙-" + tag, type: "WEBHOOK",
@@ -150,7 +191,9 @@ test("§L44 数据面六页：三档视口表尺（数据集/文件/任务中心
     { route: "/#/schedules", testId: "page-schedules", name: "定时任务" },
     { route: "/#/mock", testId: "page-mock", name: "Mock" },
     { route: "/#/notify/channels", testId: "page-notify-channels", name: "通知渠道" },
-  ], "数据面六页");
+    { route: "/#/api", testId: "page-api", name: "MOCK 签抽屉",
+      prepare: openMockDrawer, scope: ".ant-drawer-body" },
+  ], "数据面七页");
 
   // 平台级行收干净（layoutParity.spec.mjs:305-313 先例）；body 形状照页面自己的删除
   // 调用 notifyChannels.tsx:406（channel_id 由路径注入，UI 就是发空对象）。

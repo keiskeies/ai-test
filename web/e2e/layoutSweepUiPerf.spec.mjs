@@ -58,23 +58,18 @@
 // 体形夹具在 :61-64）。
 // 即便如此仍对 GET /performance-runs 上 expect.poll 兜一层底（异步投影不 sleep）。
 //
-// # 接口页 MOCK 签（/#/api 详情抽屉里的 Mock 表）：诚实跳过，本文件不量，待业主裁定
-// 不是「没试」，是读码后判定**量了必是假绿**：
+// # 接口页 MOCK 签（/#/api 详情抽屉里的 Mock 表）：本文件不量——2026-12-10 裁定改由
+//   layoutSweepData.spec.mjs 以 scoped sweep 量（归属与理由见那边头注）。当时的分析保留：
 // 1) MOCK 签确实可达——行点开详情抽屉（api.tsx:1510 DrawerShell，destroyOnHidden size="xl"，
 //    未传 getContainer ⇒ antd Drawer 默认 portal 到 document.body，排在 #root 之后），
 //    抽屉内 MOCK 按钮 data-testid="detail-tab-mock"（api.tsx:1828）置 tab="mock"，
 //    随后渲染 data-testid="detail-mock" 的 ApiMockTab（api.tsx:1951-1952），
 //    其表为 AdminTable testId="apimock-table"（pages/api/ApiMockTab.tsx:299）。
-// 2) 但 measure() 读的是**全页第一个** document.querySelector(".ant-table-content")
-//    （layoutRulers.mjs:37），工具栏尺读的第一个 .tp-panel-toolbar/.tp-filterbar
-//    （layoutRulers.mjs:116/131）——抽屉里的表排在 body 末尾，两个 first-match 都会落在
-//    **抽屉底下那张 /#/api 接口定义列表**上。sweep 会记录一组「描述错了对象」的读数
-//    并以 apimock 的名义出表，这正是尺子纪律禁的冒名/假绿。layoutRulers 不许改，
-//    按任务口径「不要硬凑、不要改源码」→ 标注诚实跳过。
+// 2) measure() 读第一个 .ant-table-content、工具栏尺读第一个 .tp-panel-toolbar/.tp-filterbar
+//    ——不限定作用域时两个 first-match 都落在抽屉底下的 /#/api 接口定义列表上，
+//    读数会「描述错了对象」。当时的解法是跳过；后来的解法是给 layoutRulers 加可选
+//    scope 前置限定（补丁③，默认路径逐字不变），data 轮以 scope=".ant-drawer-body" 量它。
 // 3) /#/api 那张底表本身不是漏网：layoutParity.spec.mjs:91 已把它作为基线扫过。
-//    若业主裁定要量 Mock 表，需要 ruler 侧支持作用域限定（如 measure(page, scope) 传
-//    抽屉容器）或给 ApiMockTab 的表单独提供首表判定——那是 layoutRulers/页面的源码改动，
-//    不在本文件权限内。
 //
 // # 播种唯一性：seedProject 每 run 新项目（helpers.mjs:9），项目内唯一约束
 //   （ui_element (project_id,name) models.py:51、ui_case models.py:98、ui_suite models.py:83）

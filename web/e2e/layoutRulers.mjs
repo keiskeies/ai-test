@@ -1,10 +1,11 @@
 // 表格版式尺（从 layoutParity.spec.mjs 抽出，断言形状、自证纪律、读数表格式都留在那边的
 // 头注里，这里是唯一实现）。
 //
-// 抽出后打过两次补丁（都带实测依据，见各自 docstring）：① positiveControl 改相对注入
+// 抽出后打过三次补丁（都有实测依据，见各自 docstring）：① positiveControl 改相对注入
 // （定长注入在"本来就溢出"的页上数学上不可满足）；② measure 的 th/td 查询收进首表子树
-// （document 级在多表页串味）。所以这里不再声称"逐字未改"——搬家本身零行为变化那条验收
-// 已达成，之后的是修正，不是搬家。
+// （document 级在多表页串味）；③ measure/positiveControl/sweep 增加可选 scope 前置限定
+// （抽屉/弹窗 portal 在 body 末尾，页底表会抢走 first-match；默认行为逐字不变）。
+// 所以这里不再声称"逐字未改"——搬家本身零行为变化那条验收已达成，之后的是修正，不是搬家。
 //
 // 为什么抽出来：§L39 还欠 23 张列表页的表尺，每张要先喂出让 rows>0 的种子。尺子内嵌在
 // layoutParity.spec.mjs 里时，任何新页要量都得改那个文件——多个 agent 并行还债必撞。
@@ -22,10 +23,16 @@ export const TIERS = [1680, 1440, 1280];
  * 的页（如 /#/ui/elements @1440 实测 over=70），注入后 after=300、delta=300−before=230，
  * ≥250 的自证在数学上不可满足——真页病（over=70）会被这条误炸的自证挡住看不见。
  * 改成相对注入后 delta 恒 ≈300：尺子失明（scrollWidth 不跟）依旧 delta=0 判红，一条没放松。
+ *
+ * scope（可选，CSS 选择器）：把"第一个 .ant-table-content"的查找限定在该容器内。
+ * 抽屉/弹窗 portal 到 document.body、排在 #root 之后（antd 默认 getContainer），
+ * 不限定作用域时 first-match 永远落在页底那张表上——量出来的读数描述错了对象。
+ * 不传 scope 时 querySelector 的表达式与原来逐字相同，行为零变化。
  */
-export async function positiveControl(page) {
-  return page.evaluate(() => {
-    const wrap = document.querySelector(".ant-table-content");
+export async function positiveControl(page, scope) {
+  const P = scope ? scope + " " : "";
+  return page.evaluate(([p]) => {
+    const wrap = document.querySelector(p + ".ant-table-content");
     const table = wrap && wrap.querySelector("table");
     if (!wrap || !table) return null;
     const before = wrap.scrollWidth - wrap.clientWidth;
@@ -37,17 +44,25 @@ export async function positiveControl(page) {
     table.style.width = prev;
     table.style.minWidth = prevMin;
     return { before, after, delta: after - before };
-  });
+  }, [P]);
 }
 
 /**
  * 一页的量测读数。cols 只数**首屏**可见的表头格（含勾选列与操作列）：
  * 判据是"左缘落在滚动容器可视区内"，滚动后才露出来的列不计入首屏。
+ * scope（可选）同 positiveControl：抽屉/弹窗里的表要限定在弹层容器内找，
+ * 否则 wrap 与工具栏两条尺的 first-match 都落在弹层底下的页面表上。
  */
-export async function measure(page) {
-  return page.evaluate(() => {
-    const wrap = document.querySelector(".ant-table-content");
+export async function measure(page, scope) {
+  const P = scope ? scope + " " : "";
+  return page.evaluate(([p, sc]) => {
+    const wrap = document.querySelector(p + ".ant-table-content");
     if (!wrap) return null;
+    // 工具栏两条尺同样吃 scope（2026-12-10）：原来 bars 取 document 级——抽屉开着时
+    // 页底列表的工具栏也在里面，barMax 读到的是"这一页最高的那条"，不是"要量的这张
+    // 表所在弹层里的那条"；barCtl 的 first-match 同理会挂错容器。
+    const root = sc ? document.querySelector(sc) : document;
+    if (!root) return null;
     // 所有 th/td 查询收进 wrap 子树（2026-12-10 实测修正）：几何（over/firstScreen）从第一
     // 分钟起就是 wrap 口径，但 th/td 原来是 document 级——多表页串味。实证 /#/mock：
     // 服务表(5 头)+规则表(6 头)同时挂着，firstScreen 读成 11>8 判红，量的其实是两张表。
@@ -130,7 +145,7 @@ export async function measure(page) {
     // 让"某页工具栏忽然涨到两行"在日志里看得见（一行的页在同一次运行里读数恒定，
     // 涨档就直接体现在读数表上——具体数值随在册页数变，所以不写进注释）。
     const BAR_SEL = ".tp-panel-toolbar, .tp-filterbar";
-    const bars = Array.from(document.querySelectorAll(BAR_SEL)).map((el) => {
+    const bars = Array.from(root.querySelectorAll(BAR_SEL)).map((el) => {
       const r = el.getBoundingClientRect();
       return { h: Math.round(r.height), w: Math.round(r.width) };
     });
@@ -144,7 +159,7 @@ export async function measure(page) {
     // 而不只是"尺子会读高度"。没有这一段，bar=69（一行）与 bar=0（那页根本没量到工具栏）
     // 在日志里同形，而"只记数"的门禁一旦尺子瞎了就永久静默。
     let barCtl = null;
-    const barEl = document.querySelector(BAR_SEL);
+    const barEl = root.querySelector(BAR_SEL);
     if (barEl) {
       const before = barEl.getBoundingClientRect().height;
       const filler = document.createElement("div");
@@ -172,7 +187,7 @@ export async function measure(page) {
       barMax,
       barCtl,
     };
-  });
+  }, [P, scope]);
 }
 
 /** 读数表：绿的时候也要留证据（否则"全绿"与"没量"在日志里长得一样）。 */
@@ -215,12 +230,12 @@ export async function sweep(page, pages, label) {
         // 有了这个口子，Tab 形页面也走同一条 sweep，不用各写各的循环。
         if (item.prepare) await item.prepare(page);
         // 纪律 1：分母
-        let m = await measure(page);
+        let m = await measure(page, item.scope);
         try {
           await expect
-            .poll(async () => (await measure(page))?.rows ?? 0, { timeout: 15_000 })
+            .poll(async () => (await measure(page, item.scope))?.rows ?? 0, { timeout: 15_000 })
             .toBeGreaterThan(0);
-          m = await measure(page);
+          m = await measure(page, item.scope);
         } catch (e) {
           READINGS.push({ w: width, route: item.route, ...(m ?? {}), aborted: "rows=0" });
           throw e;
@@ -228,7 +243,7 @@ export async function sweep(page, pages, label) {
         // 纪律 2：尺子自证（硬断言——尺子死了后面全不可信，必须停）
         // 先留读数再判红：失败信息里要能看见"量到了什么"，而不是只有一行断言差值。
         READINGS.push({ w: width, route: item.route, ...m });
-        const ctl = await positiveControl(page);
+        const ctl = await positiveControl(page, item.scope);
         expect(ctl, `${item.route} @${width} 没找到滚动容器，尺子失明`).not.toBeNull();
         expect(ctl.delta, `${item.route} @${width} 注入 +300 没被读出，over=0 不可信`)
           .toBeGreaterThanOrEqual(250);
