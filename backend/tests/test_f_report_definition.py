@@ -167,6 +167,46 @@ async def test_null_versus_zero(client, session, make_user) -> None:
     assert "0.00%" in out2.content
 
 
+# ═══════ ③′ 窗口上界 × DATETIME(0) 舍入（真缺陷回归钉）═══════
+async def test_window_bound_survives_datetime_rounding(client, session, make_user) -> None:
+    """刚写入的行不许被「截至此刻」判成未来的。
+
+    列是 DATETIME(0)，MySQL 写入把微秒**四舍五入**（`…:05.700` 落成 `:06`——先例勘误见
+    test_d183_plan_links.py 的 `_backdate`）。所以「一秒的后半秒」里创建的资产，落库值比
+    创建时刻**大一秒**；上界若带微秒取 now，这些行会被静默漏掉。生产里这只在 seed 恰好
+    落在后半秒时红（实测症状：本文件 ②③④ 三档在连跑时 rows 为空、单跑偶发）——
+    时钟不可控就钉不住，这里把两个时刻都摆成显式值，两条腿各自必红/必绿：
+    旧上界（带微秒的 now）丢行 = 缺陷 leg，新上界（floor(秒)+1s）收行 = 修复 leg。
+    """
+    from app.modules.analysis.datasets import compute_report
+    from app.shared.daywindow import window_start_utc, window_until_naive
+
+    _, h = await make_user("f-round", admin=True)
+    pid = await _proj(client, h, "F舍入")
+    seed_at = datetime(2026, 12, 9, 3, 4, 5, 700_000, tzinfo=UTC)   # 后半秒：落库 → 03:04:06
+    read_at = datetime(2026, 12, 9, 3, 4, 5, 900_000, tzinfo=UTC)   # 同一秒的读数时刻
+    await _seed_case(session, pid, "fc-round", num=1, created_at=seed_at)
+    await session.commit()
+    row = await session.get(FunctionalCase, "fc-round")
+    await session.refresh(row)  # d183 教训：commit 后身份映射里是内存值，不刷就是拿内存比库
+    assert row.created_at == datetime(2026, 12, 9, 3, 4, 6, tzinfo=UTC), \
+        f"前置不成立：MySQL 没按四舍五入落库（实际 {row.created_at}），本钉的两条腿都失去意义"
+
+    kw = dict(dataset_key="cases", project_id=pid, dimensions=[],
+              measures=["case_count"], filters=[], since_utc=window_start_utc(read_at, 30))
+    broken = await compute_report(session, until_utc=read_at, **kw)
+    assert broken["scanned"] == 0, \
+        "缺陷腿失守：带微秒的上界本该漏掉这行——漏不掉说明舍入前提或谓词形状变了"
+    fixed = await compute_report(session, until_utc=window_until_naive(read_at), **kw)
+    assert fixed["scanned"] == 1 and fixed["rows"][0]["values"]["case_count"] == 1, fixed
+    # 未来倒拨（> floor+1s）的行照旧被挡：容差只有一秒的舍入尾巴，不是放行未来
+    await _seed_case(session, pid, "fc-future", num=2,
+                     created_at=datetime(2026, 12, 9, 3, 5, 0, tzinfo=UTC))
+    await session.commit()
+    again = await compute_report(session, until_utc=window_until_naive(read_at), **kw)
+    assert again["scanned"] == 1, again
+
+
 # ═══════ ④ 导出注入面：公式转义 + 报表名洗 filename ═══════
 async def test_export_escapes_formula_injection(client, session, make_user) -> None:
     _, h = await make_user("f-inj", admin=True)

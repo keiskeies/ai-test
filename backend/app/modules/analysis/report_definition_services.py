@@ -36,7 +36,7 @@ from app.modules.analysis.datasets import (
 from app.modules.analysis.models import ReportDefinition, ReportSnapshot
 from app.modules.analysis.services import _iso
 from app.modules.defect.services import _csv_safe
-from app.shared.daywindow import window_start_utc
+from app.shared.daywindow import window_start_utc, window_until_naive
 
 DEFAULT_DAYS = 30
 
@@ -231,7 +231,7 @@ async def _compute_for(ctx, *, dataset: str, dimensions: list,
         return await compute_report(
             ctx.db, dataset_key=dataset, project_id=project_id,
             dimensions=dimensions, measures=measures, filters=filters,
-            since_utc=window_start_utc(now, days), until_utc=now,
+            since_utc=window_start_utc(now, days), until_utc=window_until_naive(now),
         )
     except CatalogError as e:
         # 定义里存着目录已不认识的轴（口径目录演化后的旧定义）→ 422 说清是哪条轴，

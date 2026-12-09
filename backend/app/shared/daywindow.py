@@ -56,3 +56,21 @@ def window_start_utc(now_utc: datetime, days: int = DEFAULT_WINDOW_DAYS) -> date
 def day_local(dt_utc_naive: datetime) -> str:
     """naive UTC 时刻 → 上海日历日字符串（分桶唯一入口，测试钉边界）。"""
     return dt_utc_naive.replace(tzinfo=UTC).astimezone(DISPLAY_TZ).strftime("%Y-%m-%d")
+
+
+def window_until_naive(now_utc: datetime) -> datetime:
+    """「截至此刻」窗口的上界（naive UTC，秒精度），所有 `time_field <= 此刻` 谓词的唯一出处。
+
+    为什么不能直接拿 `utc_naive(now)` 当上界：created_at 那批列是 DATETIME(**0**)，MySQL
+    写入把微秒**四舍五入**（information_schema 实测 precision=0；探针复现：`…:00.600`
+    落成 `…:01`；先例勘误见 test_d183_plan_links.py 的 `_backdate`）。于是「这一秒的后半
+    秒」写进去的行会落在**下一秒**——比此刻更大。带着微秒的上界就把这些刚创建的资产判成
+    「未来的」，报表静默漏数（实测症状：报表构建器 seed 一条 run 后取数 rows 直接为空，
+    单跑偶发、整文件连跑必红）。
+
+    口径推导（+1s 是算出来的，不是凑的）：查询能看到的行都在 SELECT 前提交，其落库值
+    = 四舍五入(创建时刻) ≤ 此刻 + 0.5s；上界必须落在列的秒刻度上，能盖住此刻+0.5s 的最小
+    秒刻度就是 floor(此刻)+1s。多出的不足一秒只可能吞进「同一瞬间并发落库」的行——那本来
+    就该算进"截至此刻"；刻意倒拨到 +1s 之后的行（测试里造未来数据）照旧被挡。
+    """
+    return utc_naive(now_utc).replace(microsecond=0) + timedelta(seconds=1)
