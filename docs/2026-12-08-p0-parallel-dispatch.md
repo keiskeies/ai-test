@@ -1407,3 +1407,43 @@ P0 功能。本轮只给"版式/布局"这一类补了腿，功能语义的 e2e 
 （3 个可见空间 + 4 个组织，另有 2 条已成孤儿）。把"漏了几行"写成"孤儿几行"正是 §L38
 "把会变的观测写进本该恒真的说明里"的同族病——按 4 引用会误导下一个清点 e2e 库的人。
 
+
+### L40 §L39 债务②首笔还款：计划主链 e2e 走穿；并把 §L39 那个「触达分母」的尺子重铸落盘
+
+**新增 `web/e2e/planChain.spec.mjs`（`1c04fdf`），全部 151 collected / 149 passed / 2 skipped**
+（5.1m，`.tmp/e2e-full-planchain.log`；+2 条恰好全来自这份 spec，Scoped 先跑 2 passed / 11.5s）。
+计划域五条路由（functional/cases、plans、plans/:id、报告快照、状态机）此前 e2e **零触达**，
+评审页也只被导航路过。两个用例都立了两条自纪律：**UI 与 API 各写一半**（页面负责导航与操作，
+每个期望值只认 `asUser` 回执或字面量，绝不从页面上读回来再断言页面）；**取数只认后端原值**。
+主链走穿到快照语义：生成报告后把用例乙翻成通过，断言**报告仍是 failed=1/pass_rate=0.5**
+（快照不活）而**计划活动状态 pass_rate=1**——两条都断，缺后者时前一条是假绿（本来就没变过）。
+
+**这条 spec 里最值钱的三个发现（都是等待点/键的坑，下一个人不必再踩）**：
+- **`data-testid` 落在 `<Modal>` 上≠可断言可见**。`plan-func-exec-modal` 挂在 antd 的
+  `ant-modal-root` 包裹层：失败快照的 a11y 树里 `dialog` 与「保存结论」按钮明明都在，
+  `toBeVisible()` 仍连读 14 次 `hidden`——包裹层没有可判定的盒子。正确等待点是**弹窗内真按钮**
+  （`plan-func-exec-ok`）；关闭断言落在同一按钮的 `toBeHidden` 上（execModal 带
+  `destroyOnHidden`，关闭=整棵移出 DOM，判真成立）。与 memory `wait-point-shell-rule` 同族。
+- **计划详情的行 testid 按 link_id 键**（`plan-link-row-<id>`、`plan-func-exec-<id>` 的 `<id>`
+  是 `PlanCaseLink.id`，`linksTab.tsx:312/406/422`），不是用例 id——脚本必须先从
+  `GET plans/{id}/case-links` 建 `subject_id→link_id` 映射再点行。
+- **`forceRender: true` ≠ 可见**：报告 tab 的 pane 一直在 DOM 里但是 hidden，不先点
+  `plan-tab-reports` 就点 `plan-report-generate` 会撞「intercepts pointer events」。
+
+**重铸 §L39 的触达分母，并把尺子本身落盘**。§L39 报「34/68 未触达」时脚本没存，这次尺子进仓：
+`web/scripts/audit-route-touch.mjs`（`AUDIT_EVIDENCE=1` 逐路由打印命中形状）。当前口径下
+**67 条页面路由，45 触达 / 22 未触达**（未触达名单见脚本输出）。校准本身返工三轮，每一轮都是一种病：
+①裸 `"/<prefix>"` 子串把 `asUser` 的 `"/api/v1"` 数成 api 域触达（**虚高，危险方向**，§L39 原病）；
+②只认 `"/#/"` 导航串，把 `toHaveURL(/#\/defects/)`、`toContain("/plan-reports/"+id)` 这些真形状说成没到过（虚低）；
+③子串版让 `/#/api` 靠 `/#/api-home` 蹭分、`"/messages"` 靠 API 端点拼接串蹭分、
+`page-projects` 让 `projects/:id/home` 靠列表页蹭分（本轮实测抓到三处，全部靠**定界符 +
+形状归属规则**修掉：hash 导航后一位不许是词字符/连字符；导航实参锚在左括号；页面根 testid
+只对静态路由有效——父前缀不能替子路由作证）。分母侧自证 `69 path + 1 index == 70 element`
+（§L39 的差 1 就是 app.tsx:99 注释里的 `{path:"*"}`，去注释后消失）。
+已知盲区如实写死：只在运行时拼出来、源码里从不完整出现的 URL 文本会漏判——方向是**保守**
+（把到过的说成没到过），不虚增。
+
+**还没还的债**：22 条未触达路由（workbench/focus、analysis、track、environments、integrations、
+resource-pools、plugins、user-groups、orgs、me、messages、performance(/-reports)、project-versions、
+version-view、projects/:id/home、public-cases、adb/platform、settings/system-parameters、share/:token、
+workbench/creation）+ §L39 记的 23 张列表页表格尺（每张要先喂出让 rows>0 的种子）。
