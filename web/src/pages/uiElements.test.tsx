@@ -1498,10 +1498,12 @@ describe("uiElements D220 高级搜索与列设置", () => {
 // 「1285px 视口下表达式不再渲染成 i...」必须由真浏览器验收（报告里单列）。
 // 阳性对照：旧实现（表达式列没写 width、定位方式 110、更新时间 150、合计 916 且
 // 表达式不在 colgroup 里）在下面每条都红：
-// ① 表达式列 col 宽度 0（自适应没有 col）≠ 360；② --tp-table-min 不存在 ≠ 964px；
+// ① 表达式列 col 宽度 0（自适应没有 col）≠ 280；② --tp-table-min 不存在 ≠ 884px；
 // ③ 枚举列宽于表达式列（110 > 无宽度）的倒挂正是缺陷本身。
+// 2026-12-10 值勘正（360→280、964→884）：D423 原来的推导漏算全局导航，1440 档表体
+// 实测可视宽 894（版式量测轨 over=70 与合计 964 相减）——964 的表在 1440 就横滚。
 describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => {
-  it("colgroup 钉死：表达式 360 是全列最大；定位方式收窄到 80；保底变量 964px", async () => {
+  it("colgroup 钉死：表达式 280 是全列最大；定位方式收窄到 80；保底变量 884px", async () => {
     elementServer([element("e1", { locator: "css=#login-form > button.submit" })]);
     renderPage();
     await waitForRows(1);
@@ -1511,21 +1513,21 @@ describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => 
     // rc-table 给写死 width 的列渲染 width 内联样式；顺序与列定义一致
     expect(cols.length).toBeGreaterThanOrEqual(6);
     const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
-    // 名称 200 | 定位方式 80 | 表达式 360 | 关联用例数 96 | 更新时间 132 | 操作 96
+    // 名称 200 | 定位方式 80 | 表达式 280 | 关联用例数 96 | 更新时间 132 | 操作 96
     expect(px(0)).toBe(200);
     expect(px(1)).toBe(80);
-    expect(px(2)).toBe(360);
+    expect(px(2)).toBe(280);
     expect(px(3)).toBe(96);
     expect(px(4)).toBe(132);
     expect(px(5)).toBe(96);
     // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤120 由
     // product.contract.test.ts 全站门兜，这里钉「最宽 = 表达式」这一条本页独有的。
     const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
-    expect(Math.max(...widths)).toBe(360);
+    expect(Math.max(...widths)).toBe(280);
     // 合计 ≥800 → AdminTable 写 --tp-table-min（styles.css 靠它让 colgroup 真生效）
     const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
       .map((n) => n.getAttribute("style") ?? "").join(" | ");
-    expect(styles).toContain("--tp-table-min: 964px");
+    expect(styles).toContain("--tp-table-min: 884px");
   });
 
   it("表达式的整条值渲染在单元格里（不只活在 tooltip），复制钮保留（e2e 依赖）", async () => {

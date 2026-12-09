@@ -41,6 +41,7 @@ import { toModNode as toMod } from "../shared/moduleTree";
 import { ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useServerList } from "../shared/useServerList";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -111,6 +112,11 @@ function ElementsWorkbench() {
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_element",
     UI_ELEMENT_COL_CHOICES.map((c) => c.key));
+  // 窄档（<1440）收列（同 defects/plans 两处门）：1280 档表体可视宽 734px
+  // （版式量测轨在/files 同布局实测：声明 836 − over 102），正常视图六列声明 884px。
+  // 正常视图收「关联用例数」（计数，详情页可读）与「更新时间」（审计信息）；
+  // 回收站视图收同为审计信息的「删除人」「删除时间」。
+  const narrowCols = useNarrowColumns();
   // 三类筛选（模块/已提交关键词/回收站开关）只有 patchFilters 这一个写入口，「回第 1 页」
   // 钉在唯一入口处——停在第 7 页改筛选，落的是新条件下无关的切片甚至空页
   // （listPagination.tsx 注释③同款 hazard）；各 setState 漏接一个回页没人拦得住。
@@ -525,7 +531,7 @@ function ElementsWorkbench() {
             // （update 也写它们），标成「删除人」就是说谎；只有回收站里每行都是回收过的，
             // 最后那次写操作才恰好是回收本身（回收落 updated_by 见 element_services.ui_element_delete），
             // 「删除人」才名副其实。
-            ...(shownRecycled ? [
+            ...(shownRecycled && !narrowCols ? [
               { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
                 // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，不拿 user id 冒充人名
                 r.status === "recycled"
@@ -549,27 +555,27 @@ function ElementsWorkbench() {
               // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
               // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
               <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
-            { title: "表达式", key: "locator", dataIndex: "locator", width: 360, ellipsis: true, render: (v: string) => (
+            { title: "表达式", key: "locator", dataIndex: "locator", width: 280, ellipsis: true, render: (v: string) => (
               // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
-              // antd auto layout 连同定宽列一起压成「i...」。**给它显式最大宽 360**
-              // （列里最宽），配合其余列的合计触发 AdminTable 的 --tp-table-min 保底，
-              // 让 colgroup 宽度真正生效、窄视口改横向滚而不是压死内容。
-              // 360 的推导：主内容区 ≈ 视口 - 左树 288 - 卡/列间距，1285px 下约 973px；
-              // 全列合计 964（见各列注释），表达式吃掉剩余最大份额 ≈ 360，够常见
-              // 「login-form-submit」这类表达式整条读出来（304px 文本区 ≥ 常见长度假设）。
+              // antd auto layout 连同定宽列一起压成「i...」——给它显式宽度是对的，
+              // 但 D423 那份推导算错了可内容宽：它只减了左树 288，漏掉全局导航那一层。
+              // 2026-12-10 表尺实测（layoutSweepUiPerf）：1440 档 .ant-table-content 的
+              // clientWidth = 894（over=70 与列宽合计 964 相减得到，不是估的），
+              // 所以"1285px 下约 973px"这个前提不成立。取 280 = 894 − 其余四列 604 − 10（留余量防舍入），
+              // 让六列在 1440 档整表不滚；窄档另有收列（见 narrowCols）。
               // 值不进「只在 tooltip」：整条值直接渲染（超长才就地省略 + hover 复制）——
               // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
               <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
                 ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
-            { title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
+            ...(narrowCols ? [] : [{ title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
               // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
               // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
-              <span data-testid="ui-element-used-by">{v}</span>) },
+              <span data-testid="ui-element-used-by">{v}</span>) }]),
             // 回收站里撤掉「更新时间」：它与上面那格「删除时间」是**同一条 updated_at、
             // 同一个 fmtTime**，并排两格永远一模一样——不会让人多知道一件事，只会让人
             // 怀疑其中一格算错了。套件页 uiSuites.tsx:268 早已同口径（L17 记的那处
             // "明知与兄弟页不一致"就是这一处，本轮收口）。
-            ...(shownRecycled ? [] : [
+            ...(shownRecycled || narrowCols ? [] : [
             { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
               // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
               // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132

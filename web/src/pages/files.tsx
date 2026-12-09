@@ -15,6 +15,7 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { fileApi, fmtSize, type FileEntry, type FolderNode } from "../api/filelib";
 import { fmtTime } from "../shared/timefmt";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -130,6 +131,11 @@ function FilesList() {
   const canUpload = can(perms, "file:file:create");
   const canUpdate = can(perms, "file:file:update");
   const canDelete = can(perms, "file:file:delete");
+  // 窄档（<1440）收列（同 defects/plans 两处门）：1280 档表体实测可视宽 734px
+  // （版式量测轨 .ant-table-content clientWidth），而可见列声明合计 836px——不点名收列
+  // 时 antd 按比例缩窄名称列，中文文件名逐字断行=竖排。收哪两列按「低优先级先让位」：
+  // 类型（mime 后缀，文件名本身就能读出来）与上传人（审计信息，详情面另有）。
+  const narrowCols = useNarrowColumns();
   const canFolderCreate = can(perms, "file:folder:create");
   const canFolderDelete = can(perms, "file:folder:delete");
 
@@ -327,13 +333,13 @@ function FilesList() {
             { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
               <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
             { title: "大小", key: "size", width: 88, render: (_, r) => fmtSize(r.blob.size) },
-            { title: "类型", key: "mime", width: 104, render: (_, r) => (
-              <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) },
+            ...(narrowCols ? [] : [{ title: "类型", key: "mime", width: 104, render: (_: unknown, r: FileEntry) => (
+              <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) }]),
             { title: "目录", key: "folder", width: 118, render: (_, r) => (
               r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类") },
             { title: "标签", key: "tags", dataIndex: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
               v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
-            { title: "上传人", key: "by", width: 100, render: (_, r) => r.created_by_name ?? "—" },
+            ...(narrowCols ? [] : [{ title: "上传人", key: "by", width: 100, render: (_: unknown, r: FileEntry) => r.created_by_name ?? "—" }]),
             { title: "更新时间", key: "upd", width: 130, render: (_, r) => (
               <Typography.Text type="secondary" className="tp-text-sm">
                 {fmtTime(r.updated_at, { seconds: false }) ?? "—"}

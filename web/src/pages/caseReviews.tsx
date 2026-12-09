@@ -28,6 +28,7 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModalShell from "../ui/ModalShell";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
@@ -242,6 +243,11 @@ function ReviewsList() {
   const [colPref, setColPref] = useColumnPrefs("case_review",
     REVIEW_COL_CHOICES.map((c) => c.key));
   const [createOpen, setCreateOpen] = useState(false);
+  // 窄档（<1440）收列：这张表 1440 档声明宽合计 1016px，而左树+右栏留出的表体可视宽
+  // 实测只有 878px（版式量测轨 1280 档读数）——不点名收列时 antd 按比例缩窄名称列，
+  // 中文逐字断行=竖排。收哪两列按「低优先级先让位」定：评审人数只是计数、标签在本页
+  // 是过滤维度而非阅读对象（口径同 defects/plans 的 narrowCols 两处门）。
+  const narrowCols = useNarrowColumns();
   const [del, setDel] = useState<ReviewRow | null>(null);
   const [delName, setDelName] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -582,7 +588,7 @@ function ReviewsList() {
               render: (v: string) => (
               <Tag>{v === "multiple" ? "多人" : "单人"}</Tag>) },
             // D291：标签（最多两枚 + 溢出计数，空画「—」；与功能用例同口径）
-            { title: "标签", key: "tags", width: 140, render: (_, r) => {
+            ...(narrowCols ? [] : [{ title: "标签", key: "tags", width: 140, render: (_: unknown, r: ReviewRow) => {
                 if (!r.tags?.length) return <Typography.Text type="secondary"
                   data-testid={"review-tags-" + r.id}>—</Typography.Text>;
                 return <Tooltip title={r.tags.join("、")}>
@@ -591,8 +597,8 @@ function ReviewsList() {
                     {r.tags.length > 2 ? <Tag>+{r.tags.length - 2}</Tag> : null}
                   </Space>
                 </Tooltip>;
-              } },
-            { title: "评审人", key: "reviewer_count", dataIndex: "reviewer_count", width: 80 },
+              } }]),
+            ...(narrowCols ? [] : [{ title: "评审人", key: "reviewer_count", dataIndex: "reviewer_count", width: 80 }]),
             { title: "创建人", key: "creator", width: 110, defaultHidden: true,
               render: (_, r) => r.created_by_name ?? "—" },
             { title: "更新时间", key: "upd", width: 140, defaultHidden: true, render: (_, r) => (
