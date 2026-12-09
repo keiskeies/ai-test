@@ -47,6 +47,10 @@ FRONTEND_SITES = {
     "adb/commands.ts": "VAR_RE",
     "ui/commands.ts": "SAVE_VAR_RE",
     "api/req.ts": "varRefs()（只喂提示区，不拦写入）",
+    # G04 UI 套件页（480acb4）的第 4 份前端抄本：套件变量名的形状校验。前端没有可导入的权威
+    # （权威是 py 模块），所以走「进表 + S3 逐字节对齐」这条腿，与上面三处同构——
+    # 权威核心改了它照样红，只是红在比对而不是红在导入。
+    "api/uiSuite.ts": "VAR_NAME_RE（套件变量名）",
 }
 
 

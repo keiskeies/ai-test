@@ -15,8 +15,9 @@
 - 体积双保险：service 层粘贴 4MB / URL 2MB，本模块再兜 8MB（直接 import 调用的场景）。
 
 **#{var} → ${var} 转换口径**（写侧门 shared/vars.py 的语法是权威）：
-窄尺变量 `[A-Za-z_][A-Za-z0-9_]*` 与「函数(无嵌套括号参数)」两形才转——它们分别命中
-`_PAT` 与 `_FUNC_CALL_PAT`，转换后提交门必过；参数里带括号/非法名的（如
+窄尺变量名与「函数(无嵌套括号参数)」两形才转——变量名形状一律用权威的 `IDENT_CORE` 派生，
+本文件**不重抄字符类**（重抄就是 D367 S5 扫得到的表外抄本，权威改了这里不会跟着改）。
+两形分别命中权威的 `_PAT` 与 `_FUNC_CALL_PAT`，转换后提交门必过；参数里带括号/非法名的（如
 `#{__groovy(if(a>b))}`）保留字面 `#{...}`（门只盯 `${`，字面量安全过关），
 但逐条 note「执行期不会被替换」——不转换是诚实，偷偷截断才是骗。
 
@@ -38,6 +39,7 @@ from app.modules.api_test.importers import (
     _request_obj,
     normalize_path,
 )
+from app.shared.vars import IDENT_CORE
 
 FIDELITY_MATRIX: dict[str, tuple[str, str]] = {
     "jmeterTestPlan/hashTree": ("支持", "hashTree 的「元素+兄弟hashTree」结构按 JMeter 作用域规则展开"),
@@ -70,8 +72,8 @@ FIDELITY_MATRIX: dict[str, tuple[str, str]] = {
 
 _MAX_CHARS = 8 * 1024 * 1024
 _MAX_DEPTH = 64  # 设计依据见模块 docstring：5 倍于 GUI 实测深度，且必须 < lxml 硬顶 256
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_FUNC_NO_PAREN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\([^()]*\)")
+_IDENT = re.compile(IDENT_CORE)
+_FUNC_NO_PAREN = re.compile(IDENT_CORE + r"\([^()]*\)")
 _JVAR_PAT = re.compile(r"#\{([^{}]*)\}")
 # 预扫描用：开标签/闭标签/自闭合，带引号感知（属性值里的 > 不误判）；不做真解析。
 _TAG_PAT = re.compile(r"<(/?)([A-Za-z_:][^\s/>]*)((?:[^>'\"]|\"[^\"']*\"|'[^']*')*?)(/?)>")

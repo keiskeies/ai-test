@@ -47,6 +47,12 @@ def _group_body(pattern: str) -> str:
 # fullmatch 一律搬到这里，D353 以后只改一处）。
 _VAR_NAME_PAT = re.compile(_group_body(_PAT.pattern))
 
+# 变量名核心的**裸形状**（同一条派生腿，§206.4 第 2 项）：给「手里没有 `${}` 包裹、只想按
+# 变量名形状设门」的消费方用。此前 JMeter 导入器为判 `#{var}` 能否转成 `${var}` 手抄了一份
+# 字符类——那是 S5 扫得到的第 8 份抄本（权威改了它不会跟着改，正是本门要消灭的病）。
+# 注意这是**形状**而非门：它不抛错，要不要拦由消费方自己定。
+IDENT_CORE = _group_body(_PAT.pattern)
+
 # D353 占位符函数库 + `$$` 转义（§174.10 四态词法；比 MS 更严，口径见 functions.py 模块 docstring）。
 # 运行期渲染器用的**合并**正则，函数/变量名一律从 `_PAT` 的捕获组派生（`_group_body`，**不是再抄一遍
 # IDENT 字符类**——那会触发 D367 S2 的「vars.py 恰好 1 份」红）。单次 `re.sub` 收掉三类：
