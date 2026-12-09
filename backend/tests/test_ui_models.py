@@ -211,7 +211,9 @@ async def test_migration_0018_is_on_the_head_of_the_chain() -> None:
     assert parents["0096"] == "0095"
     assert parents["0097"] == "0096"
     assert parents["0098"] == "0097"
-    assert heads == {"0098"}, f"链头应为唯一 0098，实际 {sorted(heads)}（多头 = 各升各的）"
+    # 0099（G08 perf_case.on_sample_error 纯加列）接棒 0098：同款先例。
+    assert parents["0099"] == "0098"
+    assert heads == {"0099"}, f"链头应为唯一 0099，实际 {sorted(heads)}（多头 = 各升各的）"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

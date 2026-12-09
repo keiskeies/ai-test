@@ -203,10 +203,10 @@ async def test_migration_0020_is_on_the_head_of_the_chain() -> None:
     assert parents["0089"] == "0088"
     # 0092（D422 run_record.failure_kind 纯加列）接棒 0091：同款先例，改期望值不改判定逻辑。
     assert parents["0092"] == "0091"
-    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）接棒 0092：同款先例。
-    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098"):
+    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 压测失败策略）接棒 0092：同款先例。
+    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0098"}, f"链头应为唯一 0098，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0099"}, f"链头应为唯一 0099，实际 {sorted(heads)}（多头 = 各升各的）"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:
