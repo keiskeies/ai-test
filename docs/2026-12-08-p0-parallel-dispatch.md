@@ -831,3 +831,22 @@ G16 归 P1 G31）。其余十行不必这轮再判——**§L10 那张逐条审�
 `run_record` 没有 batch/group 列，**"跑这组"的产品模型是"投 N 条独立 run"**，
 名单按下那一刻现查（与 `case_count` 同谓词同一条 stmt），预检全有或全无只针对
 「套件本身能不能跑」，停用用例走 `subject_disabled` 进逐条 `failed` 而不炸整批。
+
+### L29 在飞占用（读到这段时请先 `git status` 核对，别照抄）：G04 两刀正在改这六个文件
+
+§一 那张所有权表是开工前的分工，**不反映此刻谁在改什么**。这一条是给"此刻刚进仓的
+另一个工具"看的：下面这些文件此刻正被两个 agent 改，你要动请先 `git status` +
+`git diff` 看清现场，**改前重读文件**（§3 提交纪律），别拿一周前读到的内容覆盖。
+
+| 文件 | 此刻在飞的动作 |
+|---|---|
+| `backend/app/modules/ui_test/schemas.py` | 加 `UiCaseListIn.suite_unfiled_only` + `ui_suite_run` 的入参/回执模型 |
+| `backend/app/modules/ui_test/case_services.py` | 套件轴「未编组」谓词（`:296-302` 那一段旁边） |
+| `backend/app/modules/ui_test/suite_services.py` | 新增 `ui_suite_run`；`ui_case_run` 的函数体抽成共用协程 |
+| `backend/app/modules/ui_test/debug_services.py` | 同上——抽取点在这，单跑行为/错误码/句子逐字不变 |
+| `web/src/pages/uiSuites.tsx` | 加"看这组用例"跳转（`case_count=0` 置灰 + Tooltip） |
+| `web/src/pages/uiCases.tsx` | 收 `?suite=` 深链 + 补「未编组」筛选一档（`isFiltered`/`buildListQuery`/`filterSig`/`patchFilters` 四处同步） |
+
+新增文件（不冲突）：`backend/tests/test_g04_suite_run.py`。
+**`web/src/pages/uiSuites.test.tsx` / `uiCases.test.tsx` 只许新增断言**，现有断言与
+`data-testid` 是冻结项（§6 口径）。`backend/tests/test_g04_ui_suite.py` 只读不改。
