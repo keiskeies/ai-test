@@ -1668,3 +1668,134 @@ IntegrityError 分支，第二次 SELECT 走真的读到赢家。变异证明：
 **还没还的债**：61 分母剩下的 6 条里可写的 4 条（`me` `orgs` `user-groups` `messages`）
 + §L39 记的 23 张列表页表格尺（每张要先喂出让 rows>0 的种子）+ 全套 e2e 跑一次并出 verdict
 （跑之前必须确认 8321 上没有孤儿后端：webServer 的 `reuseExistingServer: true` 会把旧代码端上来）。
+
+## §L44 · 第七笔：组织面 + 消息中心/个人中心主链，外加一次「空态文案自己说假话」的三处勘
+
+本节覆盖三发提交：`1a7dd72`（组织面 4 条腿）、`fc975db`（消息中心口径三处诚实化）、
+`6905eaf`（消息中心+个人中心 5 条腿）。前一笔是纯还债，后两笔是**写债的过程中抓到产品
+文案说假话**——所以它们必须记在一起：那条断言的存在理由就是那个假话。
+
+### 一、组织面（`/orgs` + `/user-groups`）：一条链测的是「同一份数据被两个界面读」
+
+两页共用的是 `org_list` 每行自带的 `my_perms`（`org_services.py:214-220`，全仓只在这一处
+下发）。前端所有钮的藏/显、以及用户组页**发不发** `system/orgs/groups/query` 那记请求，
+全部读它。拆成两个 spec 就只剩「两页各自渲染得出来」，而真正的产品保证是「读的是同一位」。
+D270 当年的病正是接口按组织角色放行了、界面却是死路——所以这条链的方向是**逐位藏钮**。
+
+② 那条有变异证明：删掉 `UserGroupsTab.tsx:58-61` 的 skip 分支重新构建后，
+`system/orgs/groups/query` 发出 1 记（断言读 `toHaveLength(0)` → **`Received length: 1`**），
+页面文案同时从「你在该组织没有「管用户组」位，组列表不可读」变成「**无此组织权限**」——
+把"没权限"演成"系统坏了"就是这一行之差。这条腿把**请求计数放在文案断言之前**：
+文案可以照抄，请求发没发是事实。
+
+自己踩到的坑（同 §L42 ShareButton 一族，**第二次**）：抽屉标题在 `DrawerShell` header 的
+`.tp-shell-title`，`org-group-drawer` 那枚 testid 挂的是正文 div；把标题断在正文范围里
+读到的是「新建用户组名称管理位组员…」。**同一族坑第二次咬人，说明它该进通则而不只是
+记在一节里**：*挂在容器上的 testid，量不出容器外那层的东西（标题、页脚）。* 本轮 ⑤ 的
+弹窗尺（见第四节第 3 条）是同一句话的第三种形状。
+
+收尾用 `afterEach` **断言式**删组织（漏删报红）：组织是平台级对象、e2e 库跨跑常驻，
+静默兜底（`try { } catch {}`）不算还债。用户没有删除口（只有 `/status`），账号名每跑唯一。
+
+### 二、消息中心三处假话：写断言之前先被自己的产品文案骗一次
+
+`notifyInbox.tsx` 原先有三句话在说谎。它们的共同点：**每句都单看成立，且都写在
+「诚实口径」的名义下**——这正是危险的地方。
+
+1. **顶栏悬停说明**（`PageHead desc`）「项目消息设置里订了什么事件，这里就有什么」——
+   把盒子说成只有订阅一个入口。后端有两条投递面（`inbox_hooks.py` 头注）：订阅顺带落一份
+   盒子，`REPLY` 一行订阅都不读、直接进盒子。没订任何事件的人收到回复提醒时，
+   会以为系统在乱发。补上「回复你的评论不看订阅，也会到这里」。
+2. **空态的 first 变体 desc** 同病，补同样的后半句。
+3. **空态的分叉只看 `event`，不看关键词**：只打关键词筛空时，空态直接念「这里还没有消息」，
+   而同一个屏的搜索框里还写着四个字。这一条最刺：文件的注释**声称**在防 notifyChannels
+   D417 那种病（「被条件筛空时不许说还没有」），代码却没防——**注释里的决心不是实现**。
+   现在 `filterActive = Boolean(event) || Boolean(kw.trim())` 作唯一源，
+   variant/title/desc/把手四项同源于它。
+4. 顺手抓到第四处：**清除把手只清 `event`**，关键词留在框里——点完仍是空列表，是假把手。
+   现在一次清两个条件（testid 按锚点冻结规矩仍叫 `inbox-empty-clear-event`）。
+
+> 一句通则可复用：**"筛空"与"为空"是两个命题，任何用同一句文案同时回答两者的界面都在
+> 说假话**。判据是界面上在场的所有条件（不是其中某一个），把手必须清掉它指认的全部条件。
+
+### 三、四条腿的空态形状，与「mut2 通过」这个发现
+
+`inboxMeChain.spec.mjs` ③ 现在有四场：仅事件 / 双条件 / **仅关键词** / 零消息人。
+"仅关键词"那场是后加的，加它的理由是一条**通过**的记录，值得原样写下来：
+
+| 变异 | 改动 | 结果 | 抓到它的断言 |
+|---|---|---|---|
+| mut1 | `filterActive` 退回 `Boolean(event)` + 空态 desc 删后半句 | 红 | 场景四的 desc 断言 |
+| **mut2** | **只留 `filterActive` 退回**（desc 已恢复） | **绿** | **无** |
+| mut3 | 同 mut2 的变异，但 spec 加了"仅关键词"那场 | 红 | 「当前筛选条件下没有消息」↔ 实收「这里还没有消息」 |
+| mut4 | 只把空态 desc 删后半句 | 红 | 场景四的 desc 断言 |
+| mut5 | 只把顶栏 `PageHead` desc 删后半句 | 红 | `.ant-tooltip-inner` 悬停断言 |
+
+**mut2 是绿的**——意思是我最初写的 ③（场景一/二）根本测不到本轮修的那个 bug：场景二
+两个条件一起在场，`Boolean(event)` 已经够它绿。**一条断言"测了修复"的资格，是它在修复
+被撤销时会红**，与它写了多少行、断了几句文案无关。加"仅关键词"那场之后，mut3 立刻红。
+
+另外 mut1 与 mut4 都死在同一行（空态 desc），不是巧合而是**覆盖缺口**：那句被删的文案
+是本轮改动里最常被读到的一句（顶栏 ⓘ），却没有任何门禁钉它——`PageHead` 的 desc 只活在
+Tooltip 里，全仓 e2e 当时没有一处悬停 `crumb-desc`（`grep` 为空）。所以 mut5 补了悬停断言，
+让顶栏那句与空态那句**各有各的 catcher**，而不是共用一个。
+
+### 四、消息中心 + 个人中心主链的其余四条腿与它们的尺
+
+① **REPLY 落盒子（零订阅路径）**：新项目零订阅是结构事实（订阅行只在显式创建时写，
+`subscription_services` 无默认订阅），且 `subscription_hooks.py:260` 在无订阅时先 `return []`、
+`emit_inbox` 在其后——所以盒子确实只有 REPLY 这一条路进来。分母用 A 的**自回复**立：
+按 `inbox_hooks` 口径②（操作人自己不进盒子）自回复必零行，再让 B 回复 → A 恰好 1 条、
+B 自己未读 0。前端词表接得住：消息文案含「回复了你的评论」且**不含裸 `REPLY ·`**。
+
+② **三个写动作**：`/read`、`/read-all`、`DELETE /{id}` 回的都是 `{count}` = **还剩几条未读**，
+不是"标了几条"；铃铛当场掉数。删除走 `⋯` 菜单、硬删无回收站（口径④）。全部已读那记
+用 `waitForWrite` 等页面自己的响应落地后再 `asUser` 现查——直接 GET 会把"还没写"读成"写坏了"
+（helpers.mjs 明写的坑，本轮又踩到一次才改对）。
+
+④ **API Key 生命周期**：明文只在签发回执出现一次（关窗后**整页可见文本扫不到**它——
+这条才是真尺，见下面第 3 条为什么不能用节点数）→ 前缀格画 `{prefix}…`，期望值从签发回执的
+明文派生、不从页面读回 → 吊销幂等（二次 200 `{ok:true}`）→ 已吊销的 `tp_` 拿去 Bearer 必 401
+**且有效 Key 同头必 200**（前腿不配这条后腿，"401"就没证：任何 `tp_` 都被拦也是 401）→
+`last_used_at` 落账（`resolve_api_key` 的 touch）。
+
+⑤ **改密与主题**：旧密错 → 403 原话「旧密码不正确」上 toast、**窗不关**（就地重填）；
+主题落 `tp_theme`，删键 + reload 后回落「跟随系统」——证明 store 跟着存储走，
+而不是反过来（`setPref("system")` 走 `removeItem`，所以断的是键为 `null`）。
+
+### 五、本轮新踩的三条通用尺（都会造成**永久假红**，不是抖动）
+
+1. **`loginInto` 换人必须硬 `reload`**。`page.goto` 到同一个 hash 路由**不算文档加载**，
+   `addInitScript` 一个字都不执行。首跑实测：注了 C 的 token，页面顶栏还写着「链人A」、
+   未读还是 A 的那 1 条，断 `inbox-empty` 报 element(s) not found。修法是函数内部自查
+   （`if (page.url().startsWith(APP)) await page.reload()`）——把规矩放在 helper 里，
+   而不是要求每个调用点记得。**与 §L43 第 3 条是同一条物理**（hash 路由下 goto 是 no-op），
+   那次表现为"数据不刷新"，这次表现为"身份不换"。
+2. **antd 原生 `Modal` 的 testid 落在 `.ant-modal-root` 上**，那是一个零盒子的包装层：
+   `expect(getByTestId("pwd-change-modal")).toBeVisible()` 永远是"hidden"——而快照里对话框
+   好好开着（`dialog "修改密码"` 与三个 textbox 都在）。尺子得量 `[data-testid=…] .ant-modal`。
+   同类：`ModalShell` 不传 `destroyOnHidden`，关闭后节点仍在 DOM 里，所以"关掉了"只能断
+   `not.toBeVisible()`；而 ④ 里"明文不再回"靠的是整页文本扫描，不是节点缺席。
+3. 把这三条并起来看：**testid 挂在哪一层，就决定了它能回答什么问题**。挂容器的 testid
+   回答不了标题（组织抽屉）、回答不了可见性（modal-root）；要断可见性就往上有盒子的那层走。
+
+### 六、验证与分母
+
+- `inboxMeChain.spec.mjs`：`5 passed (16.4s)`（`.tmp/e2e-inboxme5.log`，无 flaky 行）。
+  变异运行各自单跑 -g "③"：mut1 `1 failed`（`.tmp/e2e-mut1.log`）、mut2 `1 passed`
+  （`.tmp/e2e-mut2.log`）、mut3/4/5 各 `1 failed`（`.tmp/e2e-mut3/4/5.log`）。
+  verdict 全部从日志里 grep，不用退出码；每轮绿之前都重跑 `pnpm build:e2e`
+  （e2e 吃 `dist/` 快照，不重建的绿不证明磁盘上这一份）。
+- `orgSurfaceChain.spec.mjs`：`4 passed (11.0s)`（`.tmp/e2e-orgchain3.log`，记于 `1a7dd72`）。
+- `npx vitest run`：`241 passed (241)` / `3539 passed (3539)`（`.tmp/vitest-inbox1.log`）——
+  本轮改的文案没和契约门抢话（先 `grep` 确认没有测试钉着那三句假话，才动它们）。
+- `npx tsc -b` exit 0；改动文件 `grep -c $'\ufffd'` 均 0。
+- **触达分母 61/6 → 65 触达 / 2 未触达**（`node web/scripts/audit-route-touch.mjs`，
+  自证仍 `69 path + 1 index == 70 element`、`routeCount 67`）。剩余 2 条：
+  `adb/platform`（与 mixedScene 同条件：要真机，§L42 的分母清单记过）与 `public-cases`（页面根无 testid，
+  要么先补锚点要么承认它只有薄封装可测）。
+
+**还没还的债**：§L39 记的 23 张列表页表格尺（每张要先喂出让 `rows > 0` 的种子）
++ 全套 e2e 跑一次并出 verdict。**跑全套之前必须先确认 8321 上没有孤儿后端**：
+`playwright.config.ts` 的 backend webServer 是 `reuseExistingServer: true`，
+旧代码会被原样端上来——那一跑无论多绿都不作数。
