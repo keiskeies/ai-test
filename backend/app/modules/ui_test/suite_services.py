@@ -19,8 +19,8 @@
   「容器启停跟模块走」——模块树今天也没有启停位，所以这里**没有** enable/disable 端点，
   不是漏了。要加得先有列（需要 leader 补迁移），编一个不落库的开关是假门。
 
-登记说明：本模块尚未进 `main.py::_SERVICE_MODULES`（leader 独占文件，见派发 §六
-服务登记清单）；测试侧 import 本模块即可让 REGISTRY 收到这批服务。
+登记说明：本模块已在 `app/main.py::_SERVICE_MODULES` 登记（`ui_test.suite_services`，
+见该文件的 G08 注释行）——漏登记的表现是七个端点全 404 而不是启动报错。
 """
 from __future__ import annotations
 
