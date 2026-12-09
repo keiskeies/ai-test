@@ -1241,3 +1241,41 @@ g25 的 `'u-gate'` 与 g10 生命周期档的 `user.id` 走 `WILDCARD_FOR_REAL_I
 `SystemDashboardTab.test.tsx:82-88` 已断 `null → 「未加载」` 而同屏他格仍是数字。
 workbench 待办两表（`workbenchTodo.tsx:103,126`）谓词是计划挂接的用例与待评审
 （`workbench/services.py:399-410`），`insertRunDirect` 喂不出行，要单独一步建计划+挂用例。
+
+### L37 全量 Playwright 在新代码上重跑：143 passed / 0 failed / 2 skipped（基线不再是"旧基线"）
+
+**判决**：`dist/` 用 `vite build --mode e2e` 重建（`dist/probe.html` 在场）后
+`npx playwright test`（`workers: 1`、5.0m）落在 **143 passed / 0 failed / 2 skipped**，
+`--list` 的 `Total: 145 tests in 40 files` 与之严丝合缝（143+2）。
+车道全程自起自收：前端 5321（`vite preview --strictPort`、`reuseExistingServer: false`）、
+后端 8321、靶子 9999，一个都没碰 5173/8000。
+
+**先拦下来的一次假跑**：第一次 launch 直接被 `globalSetup` 的 dist 新鲜度门打死、
+**0 条没跑**，报错点名 `uiReports.tsx`（改于 04:24:08Z）比 `dist/index.html`（02:03:14Z）新。
+这道门是对的——5321 上服务的是 `dist/` 快照，不重建就是在拿上一份构建冒充现在。
+⇒ 口径：**e2e 前置是"先 build 再 test"，不是 `playwright test` 一步**（`pnpm e2e` 那个
+script 把两步写在一起不是没原因）；绕开它 = 测旧代码还全绿。
+
+**145 这个数一字没动，是"没动"而不是"刚好"。** `git log 9bb3e2c..HEAD -- web/e2e` 为空 ⇒
+这 7 发提交里**一个 e2e 文件都没碰**，spec 与基线逐字相同，测试总数当然不可能变。
+基线自 `c512c4e`（第四条尺）以来就没再长过。真正变的是被测代码：
+`git diff 9bb3e2c..HEAD -- web/src backend/app` 只有 5 个文件（`daywindow.py`、
+`report_definition_services.py`、`importer_jmeter.py`、`shared/vars.py`、`uiReports.tsx`）。
+⇒ 所以这一轮证明的是"那 5 处改动没把 145 条里任何一条碰坏"，
+**不是**"P0 那批新功能都有 e2e 覆盖"——新功能没有配新的 e2e 用例，这是下一批要还的债。
+
+**2 条 skip 是有条件的、不是恒跳**：`mixedScene.spec.mjs:173,244` 的
+`test.skip(!backendHasAdb())`，探针是 `TP_ADB_PATH` 指的文件在不在
+（`mixedScene.spec.mjs:51-54`）。本机没配 → 合理跳过；配了 adb 的机器会真跑。
+
+**§9.3 扫描这轮真量到东西**（不是"没数据所以绿"）：三档视口 × 5 页 = 15 组，
+每组 `over=0 / stacked=0 / wrapped=0`、首屏列数 ≤8（1680 下 `/#/api`、`/#/ui/reports`
+顶到 8 列，正好卡在阈上）；四条尺每条都在同一次运行里自证——宽度尺"塞 N 字→N 行抓到"、
+工具条尺 69→109px。`rows>0` 硬断言让"空表混过去"这条路也封着。
+
+**顺手补的一颗真钉子**：`adeb812` 给 `uiReports` 详情加了「（跳步不计入分母）」，
+注释声称与 `reportDetail.tsx:729` 逐字同一份，但全仓 grep 只有两处渲染、**零断言**
+（`reportDetail.test.tsx:237-252` 只钉数字同源，没钉这句话）。已把两份句子加进
+`pageLayout` 的诚实口径门，并用变异验证它能红（把 `uiReports` 改成「（跳步不计）」当场报
+「丢了这句真话」，改回后全量 vitest 3538 passed / 241 files）。
+局限说清：两边同时改成同一串，这枚字面同源门锁不住。
