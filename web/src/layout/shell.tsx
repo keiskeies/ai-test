@@ -14,7 +14,8 @@ import { ProLayout } from "@ant-design/pro-components";
 import { Dropdown, Select, Tooltip, Typography } from "antd";
 // D296：全局版本上下文（顶栏切换器与各列表页共用一份真相）
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
-import { versionApi, type VersionOption } from "../api/version";
+// 版本下拉候选与七个列表/表单共用一份（关掉「启用版本管理」时一起消失，见该文件头）
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { RobotOutlined, SearchOutlined, UserOutlined } from "../ui/icons";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
@@ -57,16 +58,10 @@ function VersionSwitcher() {
   const versionId = useCurrentVersion(pid);
   const setVersion = useGlobalVersion((s) => s.setVersion);
   const bind = useGlobalVersion((s) => s.bind);
-  const [opts, setOpts] = useState<VersionOption[]>([]);
+  const opts = useVersionOptionsFetch(pid);
 
   // 进项目时重置（项目换了，上一个项目的版本 id 只会筛出空列表）
   useEffect(() => { if (pid) bind(pid); }, [pid, bind]);
-  useEffect(() => {
-    if (!pid) { setOpts([]); return; }
-    void (async () => {
-      try { setOpts(await versionApi.options(pid)); } catch { setOpts([]); }
-    })();
-  }, [pid]);
 
   if (!pid || opts.length === 0) return null;
   return (

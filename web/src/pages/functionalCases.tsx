@@ -36,7 +36,7 @@ import {
   type CaseStats, type CaseStatsGroupBy, type CaseStep, type FunctionalModuleNode,
 } from "../api/functional";
 // D295：项目版本（用例的版本列/表单下拉/列表筛选共用一处口径：只列 open 版本）。
-import { versionApi, type VersionOption } from "../api/version";
+import { useVersionOptions, useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 // D318：脑图入口受项目应用开关 minder.enable 管。
 import { useAppEnabled } from "../shared/projectApps";
@@ -153,7 +153,9 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
   const [tags, setTags] = useState<string[]>([]);
   // D295：版本（null = 不绑版本；下拉只列 open 版本）
   const [versionId, setVersionId] = useState<string | null>(null);
-  const [versions, setVersions] = useState<VersionOption[]>([]);
+  // 版本候选：读 CasesList 拉的那一份共用候选（见 shared/versionOptions）。
+  // 抽屉自己不再各拉一次——它在页面挂载时就在树里，自己拉等于每进一次页面多打一次。
+  const versions = useVersionOptions(projectId);
   const [templates, setTemplates] = useState<TemplateItem[]>([]);
   const [templateId, setTemplateId] = useState("");
   const [tpl, setTpl] = useState<TemplateDetail | null>(null);
@@ -195,10 +197,6 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
     setTemplates([]);
     setTpl(null);
     setCustom({});
-    // D295：版本下拉与模板并行取（版本取不到不影响写用例：下拉为空 = 不绑版本）
-    void (async () => {
-      try { setVersions(await versionApi.options(projectId)); } catch { setVersions([]); }
-    })();
     void (async () => {
       try {
         const r = await projectMetaApi.templates(projectId, "functional");
@@ -461,7 +459,6 @@ function CasesList() {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   // D234：「我关注的」是后端视图轴（与模块/关键词/高级搜索并行 AND），不做本地过滤。
   const [followedOnly, setFollowedOnly] = useState(false);
   // 快捷筛选收进「筛选」弹层（5 个件平铺约 620px，加上三件套必然折行）。
@@ -577,12 +574,8 @@ function CasesList() {
     }
   }, [pid, inRecycled]);
   useEffect(() => { void loadTree(); }, [loadTree]);
-  // D295：版本筛选的候选（版本管理关掉/无权限时下拉为空，筛选自然不出现）
-  useEffect(() => {
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [pid]);
+  // D295：版本筛选的候选（一份共用，见 shared/versionOptions；关掉/无权限 → 空 → 筛选不出现）
+  const versionOpts = useVersionOptionsFetch(pid);
   useEffect(() => {
     void (async () => {
       try {

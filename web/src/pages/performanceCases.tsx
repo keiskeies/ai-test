@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 // D296：版本筛选（版本视图页跳进来的入口与手工切换同一个控件）
-import { versionApi, type VersionOption } from "../api/version";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
@@ -151,7 +151,6 @@ function Workbench() {
   const bindGv = useGlobalVersion((s) => s.bind);
   useEffect(() => { bindGv(pid); }, [bindGv, pid]);
   const versionFilter = gvVersion ?? undefined;
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const [form] = Form.useForm<Draft>();
   // 失败样本策略的副标题要随选择变（getFieldValue 不触发重渲染，useWatch 才会）。
   const oseValue = Form.useWatch("on_sample_error", form);
@@ -173,12 +172,8 @@ function Workbench() {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
-  // D296：版本下拉候选（版本管理关掉/无权限 → 空 → 控件不出现）
-  useEffect(() => {
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [pid]);
+  // D296：版本下拉候选（一份共用，见 shared/versionOptions；关掉/无权限 → 空 → 控件不出现）
+  const versionOpts = useVersionOptionsFetch(pid);
 
   useEffect(() => {
     if (!editing) return;

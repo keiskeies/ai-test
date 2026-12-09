@@ -22,7 +22,7 @@ import ConflictModal from "./ConflictModal";
 import DebugDrawer, { startRun } from "./DebugDrawer";
 import { sceneApi } from "../api/scene";
 // D296：项目版本（只列 open 版本；与 env 同款「改了进草稿，保存才落库」）
-import { versionApi, type VersionOption } from "../api/version";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import IssuePanel from "./IssuePanel";
 import ListMode from "./ListMode";
 import PropsPanel from "./PropsPanel";
@@ -81,19 +81,14 @@ function Editor(props: { sceneId?: string; embedded?: boolean; onClose?: () => v
   const setEnvId = useSceneStore((s) => s.setEnvId);
   const versionId = useSceneStore((s) => s.versionId);
   const setVersionId = useSceneStore((s) => s.setVersionId);
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const doUndo = useSceneStore((s) => s.doUndo);
   const doRedo = useSceneStore((s) => s.doRedo);
   const runPhase = useSceneStore((s) => s.run.phase);
   const cancelRequested = useSceneStore((s) => s.run.cancelRequested);
   const toggleRunPanel = useSceneStore((s) => s.toggleRunPanel);
   const [leaveOpen, setLeaveOpen] = useState(false);
-  // 版本候选：取不到就空（下拉不出现），不影响画布与保存
-  useEffect(() => {
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [pid]);
+  // 版本候选（一份共用，见 shared/versionOptions）：取不到就空（下拉不出现），不影响画布与保存
+  const versionOpts = useVersionOptionsFetch(pid);
   // D262：变更历史是只读面（scenario:read 即可），所以入口留在只读组之外。
   const [historyOpen, setHistoryOpen] = useState(false);
   // D309：场景级设置（失败即停 / 超时 / 可见性）。只读也能打开看现状，控件由 readOnly 关。

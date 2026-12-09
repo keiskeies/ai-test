@@ -23,7 +23,7 @@ import StateView from "../../ui/StateView";
 import EnvSelect from "../../api/EnvPanel";
 import { apiCaseViewApi, type CaseViewRow } from "../../api/apiCase";
 import { sceneApi, type ScenarioListRow } from "../../api/scene";
-import { versionApi, type VersionOption } from "../../api/version";
+import { useVersionOptions } from "../../shared/versionOptions";
 import { perfApi, JMX_LIMITS } from "../../api/performance";
 import type { PerfAssertion, PerfCaseCreateBody } from "../../api/performance";
 import JmxImport from "./JmxImport";
@@ -110,7 +110,6 @@ export default function PerfCreateTabs(props: {
   const { projectId: pid, permsCan, open, onClose, onCreated } = props;
   const [tab, setTab] = useState("manual");
   const [busy, setBusy] = useState(false);
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
 
   // —— 手动新建（performanceCases 创建路径的等价复制）——
   const [form] = Form.useForm<Draft>();
@@ -138,13 +137,10 @@ export default function PerfCreateTabs(props: {
   });
   const [scOut, setScOut] = useState<null | Awaited<ReturnType<typeof perfApi.fromScenario>>>(null);
 
-  // 版本候选（与 performanceCases 同一来源；接口关时为空 → 控件不出现）。
-  useEffect(() => {
-    if (!open) return;
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [open, pid]);
+  // 版本候选：读父页 performanceCases 拉的那一份共用候选（见 shared/versionOptions）。
+  // 本组件常驻挂载（ModalShell 靠 open 控制显隐），自己拉会变成「每进一次列表页就打一次、
+  // 弹窗没开也打」；父页进项目时必然拉一次，这里只读那一件。
+  const versionOpts = useVersionOptions(pid);
 
   useEffect(() => { if (open) form.setFieldsValue(EMPTY_DRAFT); }, [open, form]);
 

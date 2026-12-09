@@ -24,7 +24,7 @@ import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import ShareButton from "../ui/ShareButton";
 import { ApiErr, get, patch, post } from "../api/client";
-import { versionApi, type VersionOption } from "../api/version";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -245,8 +245,8 @@ function ApiWorkbench() {
   const editorIsHttp = editorProtocol === "http";
   const [form, setForm] = useState({ name: "", path: "", module_id: null as string | null, project_public: true,
     description: "", tags: [] as string[], version_id: null as string | null });
-  // D295：版本下拉候选（只列 open 版本；版本管理关掉/无权限时为空 → 下拉不出现）
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
+  // D295：版本下拉候选（一份共用，见 shared/versionOptions；取不到 = 下拉不出现，不影响建接口）
+  const versionOpts = useVersionOptionsFetch(pid);
   const [saving, setSaving] = useState(false);
   const [debugging, setDebugging] = useState(false);
   const [result, setResult] = useState<DebugResult | null>(null);
@@ -546,12 +546,6 @@ function ApiWorkbench() {
   }, [pid, docSize, docCurrent, moduleId, treeRef]);
 
   useEffect(() => { if (docOpen) void loadDoc(); }, [docOpen, loadDoc]);
-  // D295：版本下拉候选（与列表并行取；取不到 = 下拉不出现，不影响建接口）
-  useEffect(() => {
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [pid]);
 
   // D47-b 步4b：旧「子树 + 关键词过滤都在本地」的 visible useMemo 已整块删除——
   // 子树（module_ids 重复键）与关键词（keyword=）都下推到 SQL（步4a 落地、步4b 前端接线），

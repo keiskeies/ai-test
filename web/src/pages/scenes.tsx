@@ -48,7 +48,7 @@ import { sceneApi, type ScenarioImportEntry, type ScenarioListQuery, type Scenar
 import { perfApi, type PerfCaseConvertOut } from "../api/performance";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 // D296：版本筛选（版本视图页点卡片跳过来时带 ?version_id=）
-import { versionApi, type VersionOption } from "../api/version";
+import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
@@ -220,7 +220,6 @@ function ScenesWorkbench() {
   const bindGv = useGlobalVersion((s) => s.bind);
   useEffect(() => { bindGv(pid); }, [bindGv, pid]);
   const versionFilter = gvVersion ?? undefined;
-  const [versionOpts, setVersionOpts] = useState<VersionOption[]>([]);
   const [tagText, setTagText] = useState("");
   const [tagKw, setTagKw] = useState("");
   // D214：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
@@ -395,13 +394,8 @@ function ScenesWorkbench() {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
-  // D296：版本下拉候选（版本管理关掉/无权限 → 空 → 控件不出现）
-  useEffect(() => {
-    void (async () => {
-      try { setVersionOpts(await versionApi.options(pid)); } catch { setVersionOpts([]); }
-    })();
-  }, [pid]);
-
+  // D296：版本下拉候选（一份共用，见 shared/versionOptions；关掉/无权限 → 空 → 控件不出现）
+  const versionOpts = useVersionOptionsFetch(pid);
   // D47-b 步5b：旧「模块 + 关键词都在本地过滤」的 visible useMemo 已整块删除——
   // keyword= 与 module_ids 都下推到后端（keyword 大小写不敏感是后端契约，浏览器不再
   // toLowerCase），表里画的就是服务端筛后的当前页。

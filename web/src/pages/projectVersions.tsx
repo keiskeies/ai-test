@@ -21,6 +21,7 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { versionApi, type ProjectVersion, type VersionStatus, type VersionUsage } from "../api/version";
 import { fmtTime } from "../shared/timefmt";
+import { refreshVersionOptions } from "../shared/versionOptions";
 import { ListPager } from "../shared/listPagination";
 import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
@@ -205,11 +206,22 @@ function VersionsWorkbench() {
   }, [pid, keyword, includeClosed, current, size]);
   useEffect(() => { void load(); }, [load]);
 
+  /**
+   * 本页任何写完之后要做两件事：重拉自己的表，**并把版本候选推平给全站**。
+   * 顶栏与各列表/表单读的是 shared/versionOptions 那一份；本页不推的话，
+   * 新建的版本要刷新页面才出现在下拉里，关掉「启用版本管理」后那些下拉还挂着。
+   * force=true：刚发出去的改动不能复用改动之前的在途请求。
+   */
+  async function afterMutate(): Promise<void> {
+    await load();
+    void refreshVersionOptions(pid, true);
+  }
+
   async function remove(row: ProjectVersion): Promise<void> {
     try {
       await versionApi.remove(row.id, { project_id: pid, version_id: row.id });
       message.success("已删除");
-      await load();
+      await afterMutate();
     } catch (e) {
       if (e instanceof ApiErr) {
         // 409 version_in_use：details 是五类计数（functional_case/scenario/api_definition/
@@ -271,6 +283,8 @@ function VersionsWorkbench() {
                   try {
                     const r = await versionApi.enableSet(pid, v);
                     setEnabled(r.enabled);
+                    // 关掉开关要立刻让全站的下拉消失（承诺就写在这颗开关的 tooltip 里）
+                    void refreshVersionOptions(pid, true);
                     message.success(r.enabled ? "已启用版本管理" : "已关闭版本管理");
                   } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
                 }} />
@@ -342,7 +356,7 @@ function VersionsWorkbench() {
                     try {
                       await versionApi.setLatest(r.id, { project_id: pid, version_id: r.id });
                       message.success("已设为最新版本");
-                      await load();
+                      await afterMutate();
                     } catch (e) { message.error(e instanceof ApiErr ? e.message : "设置失败"); }
                   },
                 }] : []),
@@ -363,7 +377,7 @@ function VersionsWorkbench() {
       </ListPanel>
 
       <VersionModal open={modal !== null} projectId={pid} editing={modal?.editing ?? null}
-        onClose={() => setModal(null)} onSaved={() => void load()} />
+        onClose={() => setModal(null)} onSaved={() => void afterMutate()} />
 
       <ModalShell open={usageFor !== null} onCancel={() => setUsageFor(null)} footer={null} centered
         size="sm" title={"版本引用明细 · " + (usageFor?.row.name ?? "")}>
