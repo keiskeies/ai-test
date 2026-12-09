@@ -17,7 +17,18 @@
 //   「用例没事」不能只靠用户自己猜）。
 // 「用例数」列读 case_count = 组内**未回收**用例数（与 GET /ui-cases?suite_id= 同口径，
 // 后端注释原话）——列名与脚注都说实话，不承诺「全部」。
+// ④（G04 ①-a）套件页**不内嵌第二张用例表**：用例的唯一真相在 /ui/cases，本页只给跳转
+//   入口（行菜单「查看用例」+ 用例数列的链接，都带 ?suite=<id>）。在套件页里再画一张
+//   用例小表 = 第二份真相——两处各拉各的数据、各裁各的列，套件页那份永远慢半拍，
+//   「套件页显示 3 条、用例页筛出 2 条」的谎就是这么长出来的。跳转是唯一一份数据的
+//   取景器，不是第二个副本。
+//   入口的置灰口径：case_count === 0 的行菜单项禁用并挂 Tooltip
+//   「这个套件里现在没有可见的用例」——这是**内容空**不是无权限：无权限位（ui:case:read
+//   缺位）按本页纪律「隐藏不是禁用」整项不传，而空套件把入口收掉会让人找不到它去哪了，
+//   禁用 + 一句话解释比消失诚实（RowActions 的「不可用项直接不传」管的是权限轴，
+//   内容空这一轴要有话可说才有禁用 + Tooltip 这条例外）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Alert, Button, Input, InputNumber, Space, Tooltip, Typography, message,
 } from "antd";
@@ -42,11 +53,18 @@ type FormOpen = { mode: "new" } | { mode: "edit"; row: Row } | null;
 
 function SuitesWorkbench() {
   const { project, user } = useAuth();
+  const nav = useNavigate();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "ui:suite:create");
   const canUpdate = can(perms, "ui:suite:update");
   const canDelete = can(perms, "ui:suite:delete");
+  // G04 ①-a：跳转入口的权限轴。/ui/cases 页对无 ui:case:read 的人只会是一张 403 脸，
+  // 递过去的门牌号指着一扇打不开的门就是说谎——无位整项不传（隐藏不是禁用，文件头④）。
+  const canCaseRead = can(perms, "ui:case:read");
+  // 跳转只带 ?suite=<id>：用例页首屏接手这个参数落到套件筛选（G04 ①-b），
+  // 数据仍是 /ui-cases 那一份，本页不留副本（文件头④「第二份真相」）。
+  const goSuiteCases = (id: string): void => { nav("/ui/cases?suite=" + encodeURIComponent(id)); };
 
   const [items, setItems] = useState<Row[]>([]);
   const [recycled, setRecycled] = useState<Row[]>([]);
@@ -235,9 +253,23 @@ function SuitesWorkbench() {
               render: (v: string | null) => (v
                 ? <Typography.Text type="secondary" className="tp-text-sm">{v}</Typography.Text>
                 : <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>) },
-            { title: "用例数", key: "case_count", dataIndex: "case_count", width: 96, render: (v: number) => (
+            { title: "用例数", key: "case_count", dataIndex: "case_count", width: 96, render: (v: number, r: Row) => (
               // 口径：组内**未回收**用例数（后端 _suite_out 与 GET /ui-cases?suite_id= 同口径）
-              <span data-testid="ui-suite-case-count">{v}</span>) },
+              // G04 ①-a：>0 时这个数本身就是取景器——点它跳 /ui/cases?suite=<id>，
+              // 用例永远只有一份真相（文件头④，禁止在本页内嵌第二张小表）。
+              // 0 时不可点并挂 Tooltip 解释「为什么点不动」；无 ui:case:read 位整格退回
+              // 纯文本（隐藏不是禁用——那扇门本来就不归这个人开）。内层冻结锚点一字未动。
+              // 回收行不给链接：用例页只把正常摞套件当合法落点（uiCases.tsx 拉候选处
+              // 原话「回收的容器不是筛选目标」），从这里跳过去就是一个界面上选不中的筛子。
+              canCaseRead && v > 0 && r.status !== "recycled" ? (
+                <Typography.Link data-testid={"ui-suite-cases-" + r.id} onClick={() => goSuiteCases(r.id)}>
+                  <span data-testid="ui-suite-case-count">{v}</span>
+                </Typography.Link>
+              ) : (
+                <Tooltip title={canCaseRead && v === 0 ? "这个套件里现在没有可见的用例" : undefined}>
+                  <span data-testid="ui-suite-case-count">{v}</span>
+                </Tooltip>
+              )) },
             { title: "排序", key: "sort", dataIndex: "sort", width: 72 },
             // §11.4.18 回收站「删除人/删除时间」两列 —— 模板整组读 shownRecycled
             // （D180：跟数据走），单元格再按 r.status 逐行兜底；口径逐字同
@@ -285,12 +317,27 @@ function SuitesWorkbench() {
                       onClick: () => { setPurge(r); setPurgeName(""); } }] : []} />
                 ) : null)
                 : (canUpdate || canDelete ? (
+                  // G04 ①-a：「查看用例」排菜单首位（查看→修改→危险的既定序），跳
+                  // /ui/cases?suite=<id>（文件头④：跳转是取景器，不是第二份真相）。
+                  // 无 ui:case:read 整项不传（隐藏不是禁用）；case_count=0 禁用 + Tooltip
+                  // 说清「为什么点不动」而不是悄悄收掉入口。整块仍在 (canUpdate||canDelete)
+                  // 门内——只读成员本来就没有 ⋯，这是冻结断言（无操作位不渲染行操作）
+                  // 的既有口径，跳转入口不开第二扇绕过权限门的口。
                   <RowActions testId="ui-suite-row-actions"
                     primary={canUpdate ? { label: "编辑", testId: "ui-suite-edit",
                       onClick: () => openEdit(r) } : undefined}
-                    items={canDelete ? [{ key: "del", label: "放入回收站", danger: true,
-                      separatorBefore: canUpdate, testId: "ui-suite-delete",
-                      onClick: () => void removeOne(r) }] : []} />
+                    items={[
+                      ...(canCaseRead ? [{ key: "cases",
+                        label: r.case_count === 0
+                          ? <Tooltip title="这个套件里现在没有可见的用例"><span>查看用例</span></Tooltip>
+                          : "查看用例",
+                        disabled: r.case_count === 0,
+                        testId: "ui-suite-row-cases-" + r.id,
+                        onClick: () => goSuiteCases(r.id) }] : []),
+                      ...(canDelete ? [{ key: "del", label: "放入回收站", danger: true,
+                        separatorBefore: canUpdate || canCaseRead, testId: "ui-suite-delete",
+                        onClick: () => void removeOne(r) }] : []),
+                    ]} />
                 ) : null)
             ) },
           ]}

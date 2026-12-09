@@ -10,7 +10,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider, Modal } from "antd";
-import { MemoryRouter } from "react-router-dom";
+import { HashRouter, MemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -120,6 +120,9 @@ function mockBackend(pages: {
       let pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
       const sid = q.get("suite_id");
       if (sid) pool = pool.filter((r) => r.suite_id === sid);
+      // G04 ①-c：未编组按后端契约谓词切片（suite_id IS NULL，同族先例 unfiled_only）。
+      // 桩要是无视这个参数，「发了参数但筛子没跟上」的回归就永远绿着。
+      if (q.get("suite_unfiled_only") === "true") pool = pool.filter((r) => !r.suite_id);
       const cur = Number(q.get("current") ?? "1");
       const size = Number(q.get("size") ?? "20");
       const items = pool.slice((cur - 1) * size, (cur - 1) * size + size);
@@ -1213,8 +1216,9 @@ describe("D396 表头全选范围", () => {
 // 钉五件容易说谎的事：
 // ① 列的名字三档全是真话：行内回填名 → 套件列表兜底名 → 截断 id，永不现编；
 //    suite_id=null 画「未编组」（数据口径句）；
-// ② 筛选下拉**没有**「未编组」选项——后端只有 suite_id 等值谓词（case_services.py:300-302），
-//    哨兵值会被当字面 id 查出空表，亮着的筛子配空结果就是说谎（裁定写进页面注释与本报告）；
+// ② 筛选下拉里有「未编组」且发送时翻成 suite_unfiled_only（G04 ①-c 换向：后端谓词按
+//    契约补位后，哨兵本体仍绝不上线——等值时代它会被当字面 id 查出空表，亮着的筛子配
+//    空结果就是说谎；翻译发生在 buildListQuery，这一腿钉的就是「翻译没发生」的谎）；
 // ③ 选中套件后列表请求真的带 suite_id（不带就是点了没反应的假筛子），空结果走
 //    「当前筛选下没有 UI 用例」+ 清除筛选（D427 口径，清除连套件轴一起清），
 //    清除后请求回到不带 suite_id；回收站视图里整条筛选不渲染；
@@ -1255,7 +1259,7 @@ describe("G04 套件列/筛选/批量编组", () => {
     expect(screen.getByTestId("ui-case-suite-c4").textContent).toBe("未编组");
   });
 
-  it("筛选带 suite_id 且行跟着变；下拉里没有「未编组」假选项；× 清除后请求回到不带", async () => {
+  it("筛选带 suite_id 且行跟着变；下拉里有「未编组」（谓词到位后必须有）；× 清除后请求回到不带", async () => {
     mockBackend({ normal: [
       uiCase("c1", { suite_id: "s1", suite_name: "回归集" }),
       uiCase("c2", { suite_id: "s2", suite_name: "冒烟集" }),
@@ -1270,10 +1274,14 @@ describe("G04 套件列/筛选/批量编组", () => {
         .some((n) => (n.textContent ?? "").includes("回归集"));
       expect(found).toBe(true);
     });
-    // 负向腿：选项全集里没有「未编组」——后端无 suite_id IS NULL 谓词，假选项=假筛子。
+    // G04 ①-c 换向腿：后端补上 suite_unfiled_only 谓词（并行后端任务，契约同族先例
+    // unfiled_only → module_id.is_(None)）后，「未编组」从**假选项**变成**必须存在**的
+    // 一档——这条当年钉「没有未编组」（等值谓词时代假选项=假筛子），现在钉的是谓词到位
+    // 而选项没跟上（用户到不了这一档，只能眼看全量）。换向的正当性逐字记在交付报告：
+    // 它是那条必须跟着谓词一起换向的断言，留着旧负向腿才是纵容界面落后于谓词。
     const allOpts = Array.from(document.querySelectorAll(".ant-select-item-option-content"))
       .map((n) => n.textContent ?? "");
-    expect(allOpts.some((t) => t.includes("未编组"))).toBe(false);
+    expect(allOpts.some((t) => t.includes("未编组"))).toBe(true);
     const opt = Array.from(document.querySelectorAll(".ant-select-item-option"))
       .find((e) => (e.textContent ?? "").includes("回归集")) as HTMLElement;
     fireEvent.click(opt);
@@ -1380,5 +1388,192 @@ describe("G04 套件列/筛选/批量编组", () => {
     await new Promise((r) => setTimeout(r, 150));
     expect(document.body.textContent).not.toContain("已移入");
     expect(document.body.textContent).not.toContain("回到未编组");
+  });
+});
+
+// ── G04 ①-b / ①-c：?suite= 接手 与「未编组」翻译 ────────────────────────────────
+// 钉四件容易说谎的事：
+// ① ?suite=<id> 首屏真的接成筛选轴（不接手 = 链接是死链，套件页那个跳转入口在说谎）；
+// ② 「未编组」下发的是 suite_unfiled_only=true，哨兵 "__unfiled__" 绝不出现在任何请求里
+//    （等值时代它会被当字面 id 查出空表 = 亮着的假筛子），且与 suite_id 互斥、
+//    并进跨页全选的指纹（shift 后还按旧轴答数就是答非所问）；
+// ③ 地址里指着一个查无此物的套件 id 时坦白（Alert + 一键清除），既不现编名字也不偷偷清；
+// ④ 筛选条与 URL 说的是同一句话（state→URL 的 replace 镜像）：清掉筛选地址必须跟着瘦，
+//    刷新复现的是屏上那套筛选而不是首屏快照。
+describe("G04 ①-b/①-c ?suite= 接手与未编组翻译", () => {
+  const SUITES = [{ id: "s1", name: "回归集" }, { id: "s2", name: "冒烟集" }];
+  // 25 字符 = 200/页 + 1 条尾page，fetchAllIds 恰好两轮（同 D396 的 205 条手法）。
+  const many = (n: number, over: Partial<Row> = {}) =>
+    Array.from({ length: n }, (_, i) => uiCase("c" + (i + 1), over));
+
+  /** 带初始地址渲染（?suite= 的接手只有走真实 router 入口才测得出来）。 */
+  function renderAt(entry: string): void {
+    render(<MemoryRouter initialEntries={[entry]}><UiCasesPage /></MemoryRouter>);
+  }
+
+  /** 展开套件筛选并按文案点选项（上一 describe 同款把手，跨 describe 不可见故重声明）。 */
+  async function pickOption(testId: string, text: string): Promise<void> {
+    const sel = await screen.findByTestId(testId);
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    const opt = await waitFor(() => {
+      const o = Array.from(document.querySelectorAll(".ant-select-item-option"))
+        .find((e) => (e.textContent ?? "").includes(text));
+      if (!o) throw new Error("下拉里没有" + text);
+      return o as HTMLElement;
+    });
+    fireEvent.click(opt);
+  }
+
+  /** 当前所有 fetch 调用里是否有人把哨兵当字面 id 发了出去。 */
+  function sentinelShipped(): boolean {
+    return (global.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .some((c) => String(c[0]).includes("__unfiled__"));
+  }
+
+  // 它在拦什么谎：套件页精心放了跳转入口、地址也带过来了，落地页却装看不见——
+  // 用户看到「全量」会以为套件里就这些，跳转入口的存在本身就成了谎言的一部分。
+  it("首屏 ?suite=s1 接成筛选轴：第一批请求就带 suite_id=s1 且行跟着切片", async () => {
+    mockBackend({ normal: [
+      uiCase("c1", { suite_id: "s1", suite_name: "回归集" }),
+      uiCase("c2", { suite_id: "s2", suite_name: "冒烟集" }),
+    ], recycled: [], suites: SUITES });
+    renderAt("/ui/cases?suite=s1");
+    // 不是「渲染后补一枪」：挂载首发的列表请求就必须带轴，接手发生在取数之前。
+    await waitFor(() => expect(listUrls.length).toBeGreaterThan(0));
+    expect(qsOf(listUrls[0]).get("suite_id")).toBe("s1");
+    await waitFor(() => {
+      const names = screen.getAllByTestId("ui-case-row-name").map((n) => n.textContent);
+      expect(names).toEqual(["登录冒烟c1"]);
+    });
+  });
+
+  // 它在拦什么谎：界面上选中的是「未编组」、发出去的却是另一回事——
+  // 要么哨兵当字面 id 上线（等值谓词查空，空态对着一张被筛过的脸说谎），
+  // 要么翻译根本没发生（请求里没有谓词，屏上却是切过片的行，桩不切片就永远测不出）。
+  it("Select 点「未编组」：下发 suite_unfiled_only=true、哨兵绝不上线、与 suite_id 互斥", async () => {
+    mockBackend({ normal: [
+      ...many(3), // 未编组
+      uiCase("s1a", { suite_id: "s1", suite_name: "回归集" }),
+      uiCase("s2a", { suite_id: "s2", suite_name: "冒烟集" }),
+    ], recycled: [], suites: SUITES });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(5));
+    await pickOption("ui-case-filter-suite", "未编组");
+    await waitFor(() => {
+      const q = qsOf(listUrls[listUrls.length - 1]);
+      expect(q.get("suite_unfiled_only")).toBe("true");
+    });
+    const q = qsOf(listUrls[listUrls.length - 1]);
+    expect(q.has("suite_id")).toBe(false); // 互斥：两把套件筛子不许同时在场
+    expect(sentinelShipped()).toBe(false); // 保留字只活在界面态
+    // 桩按契约谓词真切片：屏上只剩 3 条未编组（发了参数、筛子没跟上就红在这）。
+    await waitFor(() => {
+      const names = screen.getAllByTestId("ui-case-row-name").map((n) => n.textContent);
+      expect(names).toEqual(["登录冒烟c1", "登录冒烟c2", "登录冒烟c3"]);
+    });
+    // 同一枚 Select 直接换到具名套件（没有先 clear 的中间步）：翻译必须整体掉头。
+    listUrls.length = 0;
+    await pickOption("ui-case-filter-suite", "回归集");
+    await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("suite_id")).toBe("s1"));
+    const q2 = qsOf(listUrls[listUrls.length - 1]);
+    expect(q2.has("suite_unfiled_only")).toBe(false);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(1));
+    expect(sentinelShipped()).toBe(false);
+  });
+
+  // 它在拦什么谎：按「未编组」按下跨页全选、换了筛选后批量条还亮着——
+  // 用户以为手里还握着 25 条未编组，实际那批 id 答的是旧轴的题。
+  // 清除那一腿是这条的刀锋：suiteId 前后都是 null，指纹里唯一动的分量就是
+  // suiteUnfiled——把 ①-c 新加的这半根轴从 filterSig 里删掉，这一腿才会红
+  // （切具名那腿 suiteId 自己就动了，杀不掉那个变异，两条都要）。
+  it("按「未编组」全选 25 条后清除、再切具名套件：全选必须退出（filterSig 含未编组轴）", async () => {
+    mockBackend({ normal: many(25), recycled: [], total: 25, suites: SUITES });
+    renderAt("/ui/cases?suite=__unfiled__");
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 25 条"));
+    expect(qsOf(listUrls[0]).get("suite_unfiled_only")).toBe("true"); // boot 接成语义态
+    expect(sentinelShipped()).toBe(false);
+
+    fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
+    fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择所有数据（共 25 条）"));
+    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent)
+      .toContain("已全选当前筛选下 25 项"));
+    // 全选翻页（size=200）也走 buildListQuery——翻译点只有一处，翻页拉 id 也不能漏轴。
+    const size200 = listUrls.filter((u) => qsOf(u).get("size") === "200");
+    expect(size200.length).toBeGreaterThan(0);
+    for (const u of size200) expect(qsOf(u).get("suite_unfiled_only")).toBe("true");
+    expect(sentinelShipped()).toBe(false);
+
+    // × 清除：suiteUnfiled true→false、suiteId 保持 null——指纹必须认下这次换轴。
+    const sel = screen.getByTestId("ui-case-filter-suite");
+    const clearBtn = sel.querySelector(".ant-select-clear") as HTMLElement;
+    expect(clearBtn).toBeTruthy();
+    fireEvent.mouseDown(clearBtn);
+    await waitFor(() => expect(screen.queryByTestId("ui-case-batch-bar")).toBeNull());
+
+    // 再切到具名套件：套件轴整体掉头（谓词下掉、等值上线，哨兵始终没露面）。
+    await pickOption("ui-case-filter-suite", "回归集");
+    await waitFor(() => expect(qsOf(listUrls[listUrls.length - 1]).get("suite_id")).toBe("s1"));
+    expect(qsOf(listUrls[listUrls.length - 1]).has("suite_unfiled_only")).toBe(false);
+    expect(sentinelShipped()).toBe(false);
+  });
+
+  // 它在拦什么谎：地址里的 id 早已不存在（套件被删/换项目），界面却若无其事——
+  // 要么现编一个名字冒充，要么静默清掉筛选（用户以为筛选还在生效）。
+  // 诚实形态 = 坦白不可见 + 列表照 id 等值过滤（地址的字面语义）+ 一键清除。
+  it("?suite=<查无此物>：Alert 坦白截断 id、列表仍按 id 等值过滤、一键清除后地址与请求一起瘦", async () => {
+    mockBackend({ normal: [
+      uiCase("c1", { suite_id: "s1", suite_name: "回归集" }),
+      uiCase("cg", { suite_id: "7f0c1a9e-2b3d-4e5f-8a1b-2c3d4e5f6a7b" }),
+    ], recycled: [], suites: SUITES });
+    renderAt("/ui/cases?suite=7f0c1a9e-2b3d-4e5f-8a1b-2c3d4e5f6a7b");
+    const alert = await screen.findByTestId("ui-case-suite-missing");
+    expect(alert.textContent).toContain("筛选指向的套件在当前项目不可见（7f0c1a9e…）");
+    // 绝不现编名字：整串 UUID 与「回归集」都不许出现在坦白里。
+    expect(alert.textContent).not.toContain("7f0c1a9e-2b3d");
+    expect(alert.textContent).not.toContain("回归集");
+    // 等值筛选仍在生效（桩真切片）：屏上只有那条指向幽灵套件的行。
+    await waitFor(() => {
+      const names = screen.getAllByTestId("ui-case-row-name").map((n) => n.textContent);
+      expect(names).toEqual(["登录冒烟cg"]);
+    });
+    // 一键清除：请求回到「根本没有 suite_id 这个键」，Alert 消失，行回来。
+    fireEvent.click(screen.getByTestId("ui-case-suite-missing-clear"));
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+    expect(qsOf(listUrls[listUrls.length - 1]).has("suite_id")).toBe(false);
+    expect(screen.queryByTestId("ui-case-suite-missing")).toBeNull();
+  });
+
+  // 它在拦什么谎：镜像 effect 一断，清掉筛选后地址还挂着 suite=s1——刷新的人被
+  // 首屏快照劫持回一个屏上根本没亮的筛子（URL 与界面各说各话，正是任务禁的那件事）。
+  // 另一半：镜像若用 push，每拨一次筛选都在历史里堆一帧——退出不了一次就退出不了。
+  it("state→URL 镜像：boot 筛选出现在地址里，清除后 suite 键跟着消失（replace，不 push）", async () => {
+    // 这一腿必须让地址真的可变：MemoryRouter 从不碰 window.location，镜像断没断都读不出。
+    // HashRouter 与真应用的 createHashRouter 同为 hash 语义（query 在 # 之后），
+    // replace/push 分别落到 window.history.replaceState/pushState—— spyOn 直接钉种类。
+    window.history.replaceState(null, "", "#/ui/cases?suite=s1");
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+    mockBackend({ normal: [uiCase("c1", { suite_id: "s1", suite_name: "回归集" }), uiCase("c2")],
+      recycled: [], suites: SUITES });
+    render(<HashRouter><UiCasesPage /></HashRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    await waitFor(() => expect(window.location.href).toContain("#/ui/cases?suite=s1"));
+    const sel = await screen.findByTestId("ui-case-filter-suite");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector") as Element);
+    const clearBtn = await waitFor(() => {
+      const b = sel.querySelector(".ant-select-clear") as HTMLElement | null;
+      if (!b) throw new Error("× 清除把手没出现");
+      return b;
+    });
+    fireEvent.mouseDown(clearBtn);
+    await waitFor(() => expect(window.location.href).not.toContain("suite="));
+    expect(window.location.href).toContain("#/ui/cases"); // 还在这页，不是跳走
+    // replace 而非 push 的直证：整个生命周期里 pushState 零调用，镜像那次写走的是
+    // replaceState（第三条参数是带 hash 的新地址）。push 一进来这条就红。
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy.mock.calls.some((c) => String(c[2] ?? "").includes("/ui/cases"))).toBe(true);
+    pushSpy.mockRestore();
+    replaceSpy.mockRestore();
   });
 });

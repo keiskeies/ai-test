@@ -11,7 +11,7 @@
 // 三件套端点 uiApi 尚未收录（ui.ts 本任务只许动类型镜像），照 ModuleTree.tsx 先例直接走
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
@@ -56,6 +56,8 @@ type UiCasesQuery = {
   unfiled: boolean;
   moduleId: string | null;
   suiteId: string | null;
+  /** G04 ①-c：套件轴的「未编组」档（与 suiteId 互斥，同 Select 两态）。 */
+  suiteUnfiled: boolean;
   current: number;
   pageSize: number;
 };
@@ -95,9 +97,24 @@ function suiteLabel(id: string | null | undefined, name: string | null | undefin
   return name ?? id.slice(0, 8) + "…";
 }
 
+/** G04：「未编组」在套件筛选里的保留字（同 D307 移动弹窗 module 落点的 "__unfiled__" 先例）。
+ *  它**只是界面态**：buildListQuery 是唯一翻译点——下发时翻成 suite_unfiled_only=true，
+ *  保留字本身绝不上线。历史教训原样保留：后端 suite_id 是等值谓词（case_services.py 只有
+ *  `== payload.suite_id` 一个分支），哨兵值会被当字面 id 查不到任何行，筛选条亮着、结果
+ *  却是空表 = 界面说谎。这一档如今允许存在，是因为「suite_id IS NULL」谓词按后端契约
+ *  （suite_unfiled_only，对照模块轴 unfiled_only → module_id.is_(None) 的同族先例）由
+ *  并行后端任务补齐——谓词没进仓前旧后端只会忽略这个未知参数（全量返回，筛子对不上数），
+ *  那种「诚实」由后端交付解决，前端不许退回发哨兵的老谎。 */
+const SUITE_UNFILED = "__unfiled__";
+
 function CasesList() {
   const { project, user } = useAuth();
   const nav = useNavigate();
+  // G04 ①-b：/ui/cases?suite=<id|__unfiled__> 的接手。URL 只在**首屏**读一次
+  // （useRef 快照当初始值）——进页之后界面是真相，用户改筛选不与 URL 抢方向盘；
+  // 反向同步（state→URL，见下方 setSp effect）保证此后任一时刻两者说的是同一句话。
+  const [sp, setSp] = useSearchParams();
+  const bootSuiteRef = useRef<string | null>(sp.get("suite"));
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canCreate = can(perms, "ui:case:create");
@@ -133,16 +150,36 @@ function CasesList() {
   // 「未分类」是视图入口不是模块节点（后端 unfiled_only 真布尔）。与 moduleId 互斥：
   // 两个同时在场就是两把筛子，后端 elif 只会认一个，界面上却两个都亮着。
   const [unfiled, setUnfiled] = useState(false);
-  // G04：套件筛选轴。null = 不按套件筛。后端 /ui-cases 的 suite_id 是**等值**过滤
-  // （case_services.py:300-302 只有 `== payload.suite_id` 一个分支），库里没有
-  // 「suite_id IS NULL」谓词（对照 unfiled_only → module_id.is_(None) 的存在）——
-  // 所以筛选下拉只列具名套件，不摆「未编组」假选项：拿哨兵值冒充会被后端当字面 id
-  // 查不到任何行，筛选条亮着、结果却是空表 = 界面说谎。后端补 suite_unfiled 谓词前，
-  // 「未编组」这一档诚实的到达方式是清空本筛选（全量里眼看）或详情面板。
+  // G04：套件筛选轴（UI 两态：具名套件 suiteId / 「未编组」suiteUnfiled，互斥如
+  // unfiled 与 moduleId 那对）。null/false = 不按套件筛。后端 /ui-cases 的 suite_id 是
+  // **等值**过滤（case_services.py 只有 `== payload.suite_id` 一个分支），「suite_id IS
+  // NULL」档由 suite_unfiled_only 谓词承担（并行后端任务补齐，同族先例 unfiled_only →
+  // module_id.is_(None)）。教训原样保留：哨兵绝不上线——等值谓词会把 "__unfiled__" 当
+  // 字面 id 查不到任何行，筛选条亮着、结果空表 = 界面说谎；翻译只发生在 buildListQuery
+  // （见 SUITE_UNFILED 注释）。
   // 名字来源两跳：列表行自带后端回填的 suite_name（主路径），uiSuiteApi.list 兜底
   // 补选项与名字（silent——拉挂了列仍按行内字段说话，降级口径见 suiteLabel）。
-  const [suiteId, setSuiteId] = useState<string | null>(null);
+  const [suiteId, setSuiteId] = useState<string | null>(
+    // G04 ①-b：首屏 ?suite=<id> 直接落筛选（保留字走未编组档）；此后 URL 只跟随界面。
+    () => { const b = bootSuiteRef.current; return b && b !== SUITE_UNFILED ? b : null; });
+  const [suiteUnfiled, setSuiteUnfiled] = useState(() => bootSuiteRef.current === SUITE_UNFILED);
   const [suites, setSuites] = useState<UiSuiteRow[]>([]);
+  // G04 ①-b：?suite=<id> 指向不存在/已回收/无权限见的套件时的诚实态——存的是那个
+  // 查无此名的 boot id；套件候选到达后比对，缺位就挂降级提示而不是静默清空。
+  const [bootSuiteMissing, setBootSuiteMissing] = useState<string | null>(null);
+  // URL↔筛选全时镜像（strategy 见交付报告）：界面是唯一方向盘，URL 是它的实时投影，
+  // replace 写回不留历史垃圾；值相同直接跳过——首屏 state 就来自 URL，第一次 effect
+  // 天然是 no-op，不发空导航。
+  useEffect(() => {
+    const want = suiteUnfiled ? SUITE_UNFILED : suiteId;
+    if ((sp.get("suite") ?? null) === want) return;
+    setSp((prev) => {
+      const next = new URLSearchParams(prev);
+      if (want === null) next.delete("suite");
+      else next.set("suite", want);
+      return next;
+    }, { replace: true });
+  }, [suiteId, suiteUnfiled, sp, setSp]);
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
@@ -155,10 +192,12 @@ function CasesList() {
   useEffect(() => {
     if (selAllRef.current) return; // 全选模式是显式例外：翻页不清
     setSelected([]);
-  }, [inRecycled, current, pageSize, moduleId, unfiled, suiteId]);
-  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。 */
+  }, [inRecycled, current, pageSize, moduleId, unfiled, suiteId, suiteUnfiled]);
+  /** 筛选指纹：全选只对「按下全选时的那套条件」负责；一切筛选变化都退出。
+   *  G04 ①-c：suiteUnfiled 必须进指纹——漏掉它，按「未编组」按下全选后切到具名套件，
+   *  跨页全选会继续按旧条件答是非题（选了屏幕上没有的行）。 */
   const filterSig = JSON.stringify([pid, inRecycled,
-    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled, suiteId]);
+    isFilterEmpty(advFilter) ? null : advFilter, moduleId, unfiled, suiteId, suiteUnfiled]);
   useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
       selAllRef.current = false;
@@ -171,20 +210,25 @@ function CasesList() {
   // 各 setState 各写各的时漏接一个 setCurrent(1) 没人拦得住，元素页同款先例）。
   const patchFilters = useCallback((p: {
     moduleId?: string | null; unfiled?: boolean; inRecycled?: boolean; suiteId?: string | null;
+    suiteUnfiled?: boolean;
   }): void => {
     if ("moduleId" in p) setModuleId(p.moduleId!);
     if ("unfiled" in p) setUnfiled(p.unfiled!);
     if ("inRecycled" in p) setInRecycled(p.inRecycled!);
     if ("suiteId" in p) setSuiteId(p.suiteId!);
+    if ("suiteUnfiled" in p) setSuiteUnfiled(p.suiteUnfiled!);
     setCurrent(1);
   }, []);
+  // 回收站切换维持原口径（只顺手清 unfiled）：套件两轴状态留着，由 buildListQuery 的
+  // 回收站守卫统一不发，回正常视图时筛选恢复——这是既有行为，本刀不改。
   const toggleRecycled = (): void => { patchFilters({ inRecycled: !inRecycled, unfiled: false }); };
 
   // D427：空态口径的唯一谓词（裁定 A，与 runs.tsx / api.tsx 同形）——读**已提交**的筛选值。
   // 四轴与 buildListQuery 逐条对齐：条件组（含快捷搜索的 filter.keyword）、模块、未分类、套件；
   // 回收站是视图轴不是筛选（裁定 B），不进谓词。模块/未分类/套件只对正常视图取数生效，口径同
   // buildListQuery 的注释——回收站列表根本不读这几轴，说「当前筛选下没有」就是说谎。
-  const isFiltered = !isFilterEmpty(advFilter) || (!inRecycled && (unfiled || moduleId !== null || suiteId !== null));
+  const isFiltered = !isFilterEmpty(advFilter)
+    || (!inRecycled && (unfiled || moduleId !== null || suiteId !== null || suiteUnfiled));
   // D427：新建入口只留一个函数身份——工具栏钮与空态 CTA 共用同一个处理器、同一权限门，
   // 免得两处各抄一遍 nav 拼串，日后左树口径变了空态那枚指错模块。
   const openNewCase = (): void => {
@@ -193,8 +237,8 @@ function CasesList() {
 
   // 取数交给 shared/useServerList（Batch 1，2026-12-08）：请求形状与 D47-b 步5a 逐字一致。
   const query = useMemo<UiCasesQuery>(() => ({
-    pid, inRecycled, filter: advFilter, unfiled, moduleId, suiteId, current, pageSize,
-  }), [pid, inRecycled, advFilter, unfiled, moduleId, suiteId, current, pageSize]);
+    pid, inRecycled, filter: advFilter, unfiled, moduleId, suiteId, suiteUnfiled, current, pageSize,
+  }), [pid, inRecycled, advFilter, unfiled, moduleId, suiteId, suiteUnfiled, current, pageSize]);
 
   /** D396：列表条件的唯一组装点——列表取数与「选择所有数据」的翻页拉取共用。
    *  axes 由调用方给（列表取数传自己的 query 快照，全选翻页传当前 state 的同构对象）。 */
@@ -204,12 +248,17 @@ function CasesList() {
     ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
     // 模块轴只对正常视图有意义（回收站行按 r.status 逐行判，模块归属不是回收视图的筛子）；
     // 未分类与 module_id 互斥，后端 elif 只认第一个，请求里也只发一个。
+    // G04 ①-c：套件轴的「未编组」档是保留字面的唯一翻译点——界面里 Select 存
+    // "__unfiled__"，这里翻成 suite_unfiled_only=true，哨兵本体绝不上线。互斥只发生在
+    // 套件轴内部（未编组 vs 具名，同列两态）；模块轴是另一根列，照常并行下发——
+    // 左树亮着 M 而请求里偷偷不发 module_id，那才是亮着不生效的假筛子。
     ...(!axes.inRecycled && axes.unfiled ? { unfiled_only: true } : {}),
     ...(!axes.inRecycled && !axes.unfiled && axes.moduleId ? { module_id: axes.moduleId } : {}),
     // 套件轴同样只对正常视图发（与上面三轴同一个守卫形状）：回收站列表不读它，
     // 若在回收站视图还带着 suite_id，「回收站是空的」就会对着一张被筛过的脸说谎。
     // qs() 会丢 null/undefined——未选时这个键根本不出现在请求里，不是 `suite_id=`。
-    ...(!axes.inRecycled && axes.suiteId ? { suite_id: axes.suiteId } : {}),
+    ...(!axes.inRecycled && axes.suiteId && !axes.suiteUnfiled ? { suite_id: axes.suiteId } : {}),
+    ...(!axes.inRecycled && axes.suiteUnfiled ? { suite_unfiled_only: true } : {}),
   }), []);
 
   const fetchPage = useCallback(async (q: UiCasesQuery) => {
@@ -314,12 +363,36 @@ function CasesList() {
     void (async () => {
       try {
         const r = await uiSuiteApi.list(pid, true);
-        if (!dead) setSuites(r.items ?? []);
+        if (dead) return;
+        const items = r.items ?? [];
+        setSuites(items);
+        // G04 ①-b：消费一次首屏 ?suite=<id> 的快照，判定它是否存在。只在**真拿到
+        // 正常摞**时判缺失——候选拉挂了判「不存在」是冤枉人（与 ownerLabel 三态同理）；
+        // 回收摞里找得到也不豁免：本页筛选项只认正常摞（回收的容器不是筛选目标，
+        // 文件头注释原话），指向回收套件的链接同样要坦白。
+        const boot = bootSuiteRef.current;
+        bootSuiteRef.current = null; // 一次性：判定只发生在首屏，此后不再抢方向盘
+        if (boot && boot !== SUITE_UNFILED && !items.some((s) => s.id === boot)) {
+          setBootSuiteMissing(boot);
+        }
       } catch { if (!dead) setSuites([]); }
     })();
     return () => { dead = true; };
   }, [pid]);
   const suiteOptions = useMemo(() => suites.map((s) => ({ value: s.id, label: s.name })), [suites]);
+  // G04 ①-c：筛选下拉专用——具名套件 + 「未编组」保留字收尾。批量「移入套件」的落点
+  // 用的仍是纯 suiteOptions：弹窗注释早已写明未编组不是编组落点（移出走独立按钮），
+  // 两拨选项刻意不同，不许顺手合并成一个 memo。
+  // G04 ①-b：?suite= 递进来一个候选里没有的 id 时补一枚合成选项——antd 对没有选项的
+  // 值直接渲染原始 id（一整串 UUID 顶在筛选条上），这里改按 suiteLabel 的截断口径显示
+  // （没名字可给就是没名字，截 id 加省略号，永不现编）。
+  const suiteFilterOptions = useMemo(() => {
+    const opts = [...suiteOptions, { value: SUITE_UNFILED, label: "未编组" }];
+    if (suiteId && !suiteId.startsWith(SUITE_UNFILED) && !suiteOptions.some((o) => o.value === suiteId)) {
+      opts.unshift({ value: suiteId, label: suiteLabel(suiteId, undefined) });
+    }
+    return opts;
+  }, [suiteOptions, suiteId]);
   /** 行内没带 suite_name 时的名字兜底：只认列表给过的真名，查不到交给 suiteLabel 截 id。 */
   const suiteNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -587,15 +660,21 @@ function CasesList() {
         columnPref={colPref} onColumnPrefChange={setColPref}
         canSaveView canDeleteView
         // G04：套件就地筛选（runs.tsx 的平铺 filters 先例，不进折叠弹层）。
-        // 只列具名套件、allowClear 回「不按套件筛」——**没有**「未编组」选项：
-        // 后端只有等值谓词，哨兵值会被当字面 id（见 state 声明处注释），假选项 = 假筛子。
+        // 具名套件 + 「未编组」（G04 ①-c 补上：后端 suite_unfiled_only 谓词按契约就位，
+        // 见 SUITE_UNFILED 注释——当年「只有等值谓词所以不摆假选项」的禁令随谓词作废，
+        // 教训本身留着：哨兵只在界面态，下发前必须翻译）。allowClear 回「不按套件筛」。
         // 回收站视图里整条不渲染：列表根本不读套件轴，留着就是亮着不生效的假筛子。
         filters={shownRecycled ? undefined : (
           <Space wrap data-testid="ui-case-filters">
             <Select allowClear showSearch optionFilterProp="label" placeholder="所属套件"
-              style={{ width: 180 }} value={suiteId ?? undefined} data-testid="ui-case-filter-suite"
-              onChange={(v) => patchFilters({ suiteId: v ?? null })}
-              options={suiteOptions}
+              style={{ width: 180 }}
+              value={suiteUnfiled ? SUITE_UNFILED : suiteId ?? undefined}
+              data-testid="ui-case-filter-suite"
+              onChange={(v) => patchFilters({
+                suiteId: v === SUITE_UNFILED ? null : v ?? null,
+                suiteUnfiled: v === SUITE_UNFILED,
+              })}
+              options={suiteFilterOptions}
               notFoundContent={suites.length === 0 ? "本项目还没有套件" : undefined} />
           </Space>
         )}
@@ -674,6 +753,25 @@ function CasesList() {
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-load-error"
           message="用例列表加载失败" description={loadError} />
       )}
+      {/* G04 ①-b：?suite=<id> 指向查无此名（不存在/已回收/无 ui:suite:read 可见面之外）的
+          套件时的诚实态。口径同 suiteLabel——查不到真名就截 id，**永不现编一个名字**，
+          也永不静默清空（清空 = 悄悄改掉别人递给 URL 的筛选，表会变脸而人不知道为什么）。
+          筛选保持生效：后端 suite_id 是等值谓词，按 id 过滤本身就是这个 URL 的字面语义，
+          空结果配空态「当前筛选下没有 UI 用例」各说各的真话；这一条补的是「为什么不也
+          名字都没有」的解释加一把清除的手。候选拉挂时不判缺失（判了就是冤枉人，
+          见取数 effect 注释），所以此条只可能出现在候选真到了之后。回收站视图不画
+          （套件轴根本不生效，对着一张不读筛子的脸解释筛子）。 */}
+      {!inRecycled && bootSuiteMissing !== null && suiteId === bootSuiteMissing && (
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="ui-case-suite-missing"
+          message={"筛选指向的套件在当前项目不可见（" + bootSuiteMissing.slice(0, 8) + "…）"}
+          description="地址里带过来的套件 id 没有对应的可见名字，列表仍按这个 id 过滤；点清除回到不按套件筛的全量。"
+          action={(
+            <Button size="small" data-testid="ui-case-suite-missing-clear"
+              onClick={() => patchFilters({ suiteId: null, suiteUnfiled: false })}>
+              清除筛选
+            </Button>
+          )} />
+      )}
       </>)}>
       <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
         pagination={false}
@@ -711,7 +809,7 @@ function CasesList() {
                 : "还没有 UI 用例（你没有新建权限）"}
             primary={shownRecycled ? undefined : isFiltered ? (
               <Button size="small" data-testid="ui-case-empty-clear"
-                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null }); }}>
+                onClick={() => { setAdvFilter(emptyFilter()); patchFilters({ moduleId: null, unfiled: false, suiteId: null, suiteUnfiled: false }); }}>
                 清除筛选
               </Button>
             ) : canCreate ? (

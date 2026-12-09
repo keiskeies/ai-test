@@ -73,9 +73,11 @@ export type ElementListInput = Pick<ElementListQuery, "project_id"> & Partial<Om
 export type CaseListInput = Pick<CaseListQuery, "project_id"> & Partial<Omit<CaseListQuery, "project_id">>
   & { current?: number; /** D213：高级搜索条件（JSON 串；生成物尚未收录，同 current 手补） */ filter?: string;
       /** G04 编排：套件维度筛选（后端 UiCaseListIn.suite_id，等值过滤；生成物尚未收录，
-       *  同 current 手补。注意后端只有等值档，**没有**「未编组」谓词——传空即不过滤，
-       *  前端不许拿哨兵值冒充未编组，见 uiCases.tsx 套件筛选处的注释）。 */
-        suite_id?: string };
+       *  同 current 手补）。等值档之外，G04 ①-c 补了「未编组」档 suite_unfiled_only
+       *  （后端按契约新增，同族先例 unfiled_only → module_id.is_(None)）——哨兵值
+       *  "__unfiled__" 绝不允许出现在 suite_id 里冒充未编组，翻译发生在 uiCases.tsx
+       *  的 buildListQuery，见该处注释。 */
+        suite_id?: string; suite_unfiled_only?: boolean };
 
 /** 409 referenced_by_case 的 details（element_services._guard_delete）：
  * 无 ui:case:read 时数量照报、明细隐瞒（details_hidden=true 且 cases=[]）。 */

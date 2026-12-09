@@ -11,7 +11,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Modal, message } from "antd";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -338,5 +338,112 @@ describe("回收 / 恢复 / 彻底删除（口径③：容器动，用例不动�
     expect(screen.queryByTestId("ui-suite-restore")).toBeNull();
     expect(screen.queryByTestId("ui-suite-purge")).toBeNull();
     expect(document.body.textContent).toContain("回收站共 1 个");
+  });
+});
+
+// ── G04 ①-a：跳转取景器（/ui/cases?suite=<id>）─────────────────────────────────
+// 套件页不内嵌第二张用例小表（第二份真相，文件头④），跳用例页是唯一取景方式。
+// 钉三件容易说谎的事：
+// ① 入口真的能到：>0 的行，数字与菜单项都落在 /ui/cases?suite=<id>（死链的跳转入口
+//    比没有入口更坏——它许诺了一个不存在的取景器）；
+// ② case_count=0 是「内容空」不是「无权限」：入口禁用 + Tooltip 说清为什么点不动，
+//    点了不许偷偷跳（跳过去是空表 + 亮着的筛子 = 界面说谎）；
+// ③ 回收行不给入口：用例页只把正常摞套件当合法落点，跳过去就是界面上选不中的筛子。
+describe("G04 ①-a 跳转取景器", () => {
+  /** 落地记录仪：/ui/cases 路由不再挂真页面，只把 pathname + ?suite= 念出来。
+   *  跳转目标与查询参数就是这一腿的全部合同，真用例页的接手由 uiCases.test.tsx 钉。 */
+  function Landing() {
+    const loc = useLocation();
+    const [sp] = useSearchParams();
+    return <div data-testid="landed">{loc.pathname}|{sp.get("suite")}</div>;
+  }
+  function renderRouted() {
+    return render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route path="/" element={<UiSuitesPage />} />
+          <Route path="/ui/cases" element={<Landing />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  // 它在拦什么谎：跳转入口的 href 手滑写错（少 query、写死 id、去了别的页）——
+  // 用户点了「查看用例」落在不带筛选的全量列表上，还以为套件里就这些。
+  it("case_count>0：菜单「查看用例」跳 /ui/cases 且 ?suite= 带的是这一行的 id", async () => {
+    mockBackend({ normal: [suiteRow("s1"), suiteRow("s2")], recycled: [] });
+    renderRouted();
+    // 两行都带同名锚点：等行到货用 findAll（findByTestId 遇 multiple 直接红）。
+    await screen.findAllByTestId("ui-suite-row-name");
+    await openRowMenu(0, "ui-suite-row-cases-s1");
+    // 菜单序（规范 §3）：查看在危险之前——危险项永远压底，不许排到第一让人误点。
+    const casesLi = screen.getByTestId("ui-suite-row-cases-s1").closest("li") as HTMLElement;
+    const delLi = screen.getByTestId("ui-suite-delete").closest("li") as HTMLElement;
+    expect(casesLi.compareDocumentPosition(delLi) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByTestId("ui-suite-row-cases-s1"));
+    await screen.findByTestId("landed");
+    expect(screen.getByTestId("landed").textContent).toBe("/ui/cases|s1");
+  });
+
+  // 它在拦什么谎：数字渲染成链接却没接 onClick（或接错行）——点了跳的是别人的套件，
+  // 比死链更阴：落地页带着筛选、看着像真的，看的却是隔壁组的数据。
+  it("用例数本身就是取景器：点第 2 行的数字，?suite= 是第 2 行的 id", async () => {
+    mockBackend({ normal: [suiteRow("s1"), suiteRow("s2")], recycled: [] });
+    renderRouted();
+    await screen.findAllByTestId("ui-suite-row-name");
+    fireEvent.click(await screen.findByTestId("ui-suite-cases-s2"));
+    await screen.findByTestId("landed");
+    expect(screen.getByTestId("landed").textContent).toBe("/ui/cases|s2");
+  });
+
+  // 它在拦什么谎：0 用例的套件入口照跳——落地是「当前筛选下没有 UI 用例」配一个
+  // 亮着的套件筛子，界面把「没有」演成「筛错了」；反过来整项收掉又是不告而别。
+  // 诚实形态 = 禁用（点不动）+ Tooltip 说明为什么点不动。
+  it("case_count=0：菜单项禁用且点了不跳；Tooltip 说「这个套件里现在没有可见的用例」", async () => {
+    mockBackend({ normal: [suiteRow("s0", { case_count: 0 })], recycled: [] });
+    renderRouted();
+    await screen.findByTestId("ui-suite-row-name");
+    // 列格：数字还在（冻结锚点），但没接成链接。
+    expect(screen.queryByTestId("ui-suite-cases-s0")).toBeNull();
+    const cell = screen.getByTestId("ui-suite-case-count");
+    expect(cell.textContent).toBe("0");
+    fireEvent.mouseEnter(cell);
+    await screen.findByText("这个套件里现在没有可见的用例");
+    // 菜单项：在（不告而别就是说谎）、禁用（点了不跳）、同一句 Tooltip。
+    await openRowMenu(0, "ui-suite-row-cases-s0");
+    const li = screen.getByTestId("ui-suite-row-cases-s0").closest("li") as HTMLElement;
+    expect(li.className).toContain("ant-dropdown-menu-item-disabled");
+    fireEvent.click(screen.getByTestId("ui-suite-row-cases-s0"));
+    await new Promise((r) => setTimeout(r, 50)); // 留一拍：真跳了 landed 会挂出来
+    expect(screen.queryByTestId("landed")).toBeNull();
+  });
+
+  // 它在拦什么谎：回收行也画跳转（用例页只认正常摞套件当筛选落点）——
+  // 点过去带着一个 Select 里根本选不中的幽灵值，坦白都坦白不过来。
+  it("回收行不给跳转：菜单无「查看用例」，用例数也不是链接", async () => {
+    mockBackend({ normal: [suiteRow("s1")],
+      recycled: [suiteRow("s9", { status: "recycled", case_count: 3 })] });
+    renderRouted();
+    await screen.findByTestId("ui-suite-row-name");
+    fireEvent.click(screen.getByTestId("ui-suite-recycled"));
+    await waitFor(() => expect(screen.getByText("登录冒烟s9")).toBeTruthy());
+    expect(screen.queryByTestId("ui-suite-cases-s9")).toBeNull();
+    await openRowMenu(0, "ui-suite-purge");
+    expect(screen.queryByText("查看用例")).toBeNull();
+    expect(screen.queryByTestId("landed")).toBeNull();
+  });
+
+  // 它在拦什么谎：把跳转整个藏进 (canUpdate||canDelete) 门里——只读成员连看用例的
+  // 门都被顺带上锁（ui:case:read 是读轴，跳转本身只是读）。权限轴隐藏的是写动作，
+  // 不是取景器；反过来 READONLY 冒出 ⋯ 也是越权。两个方向各钉一条。
+  it("READONLY：数字仍是取景器（读轴放行），行操作依旧整体不在（写门不因跳转开缝）", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ normal: [suiteRow("s1")], recycled: [] });
+    renderRouted();
+    await screen.findByTestId("ui-suite-row-name");
+    expect(screen.queryByTestId("ui-suite-row-actions")).toBeNull();
+    fireEvent.click(await screen.findByTestId("ui-suite-cases-s1"));
+    await screen.findByTestId("landed");
+    expect(screen.getByTestId("landed").textContent).toBe("/ui/cases|s1");
   });
 });
