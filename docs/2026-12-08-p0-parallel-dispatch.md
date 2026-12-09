@@ -954,3 +954,101 @@ agent 改到一半的源码——**红了不是缺陷，绿了也不是通过**�
 还欠的（要业主点头才能做）：8000 上跑的仍是 455 路径、零 suite 路由的旧 worker，
 所以「行内执行后的 run 状态」「幽灵套件 Alert」「真 `suite_unfiled_only` 切片」三处
 目前只有桩级/HTTP 级证据，没有真浏览器证据。
+
+### L33 全量 e2e 落地：唯一的红是条死了 76 个提交的标尺；顺手抓到「取消」让回填静默失效
+
+全量 Playwright 第一次在这一轮跑完：**1 failed / 2 skipped / 137 passed（4.9m）**，
+`e2e_rc=1`。唯一的红是 `e2e/uiCase.spec.mjs:102` 的 ⑤ 腿——它期望下拉里「上传」是
+`ant-select-item-option-disabled`，实发 `ant-select-item-option-active`。
+
+**先判"红的是页面还是我的谓词"，结论是后者，而且死因有案可查**：
+`git log -S"1C+ 批次才开放" -- web/src` 指到 `05e5fc2`（G05，76 个提交之前）——那一刀把
+`upload/download/switch_frame/switch_window/dialog_accept` 全部开放、执行核给了真实现，
+两端 `BLOCKED_1C` 都成**空表**，而"空"本身是被测试钉住的事实
+（`web/src/ui/commands.test.ts:88 blocked_1c_is_empty` +
+`backend/tests/test_ui_commands.py:102`）。同一轮 `web/e2e/` 只被碰过一次且与此无关。
+所以 ⑤ 断言的是一个已经不存在的世界：它绿过、它过期了，但产品没退化。
+
+重写后的 ⑤ 量的是开放之后的两句真话：选项**不** disabled（反向钉——哪天有人把
+`upload` 塞回 `BLOCKED_1C`，这条立刻红）、类型真进载荷；以及防线换了 code 但没撤——
+缺定位器仍被服务端 422 `missing_element_ref` 拒，并显式断言响应里**不再**出现
+`command_not_available`。
+
+`uiSuites.spec.mjs` 补三条跨页腿（①–⑤ 见 §L32，5 条 + 两条阳性对照已提交 `146de2a`）：
+
+- **⑥ 徽标就是取景器**：点套件页的用数徽标 → URL 变 `#/ui/cases?suite=<id>` → 用例页
+  真按这个套件切片（组内的在、组外的不在）→ 清掉筛选后地址跟着瘦。两侧各自有 jsdom 腿，
+  但**没有任何一条腿真跳过**这一跳——跨页深链是典型的"两边都对、接缝没测"。
+- **⑦ 未编组的口径不泄漏**：UI 内部的哨兵 `__unfiled__` 一个字都不许上线，上线的是
+  `suite_unfiled_only=true`（`buildListQuery` 是唯一翻译点），且服务端真切片。
+- **⑧ 鬼魂套件坦白**：深链指向查无此套件时，警报带 id 前 8 位上屏而不是静默清空；
+  点掉之后**新发出的请求**不再携带该 id。
+
+两条自己造的尺子错，都在写这两组腿的当场抓到：⑥/⑦/⑧ 里"清掉后请求瘦了"的第一版写成
+`gets.filter(u => u.includes(ghost)).length >= 2 ? "stale" : "clean"` 恒判 clean——
+boot 阶段的请求早就落定，谓词读的是过去。改成要求**清除动作之后**必须出现新请求、
+且这批新请求不含鬼魂 id（`gets.length > before && !gets.slice(before).some(...)`）。
+最终两文件 **18/18 绿（40.4s）**，提交 `a19d14d`。
+
+**真正的缺陷不在这两条腿里，在上一轮全量跑的日志里躺着**（`web/.tmp/p0_full_pytest`/
+`p0_full_e2e.log:3259,3269`）：取消一条盖了计划的 run，回填会炸——
+
+```
+自动更新功能用例状态失败：run=8eafcfb2-… status=cancelled
+String should match pattern '^(passed|failed|error|fake_error)$'
+    [type=string_pattern_mismatch, input_value='cancelled', input_type=str]
+```
+
+链路：`scenario/engine/runner.py:881` 的终态门收 `cancelled`，:895 把它交给
+`core/automation_sync.py:41` 的 `AutomationStatusSyncIn.model_validate`，而
+`functional/schemas.py:546-553` 的 pattern 里没有 `cancelled` ⇒ pydantic
+`ValidationError` 落进 :63 那个 `except Exception`，只剩一行 warning。**结果是 run 绿、
+计划开关开着、功能用例一动不动，且没人看得见**。
+
+这与 D371（身份三件套丢件 ⇒ 非成员管理员触发的 run 在 `ensure_project_access` 被当外人
+403、整段回填静默）是**同一族病**：桥把两类完全不同的失败塞进同一个 `except`——
+「契约不匹配」（永久失效，每个 cancelled 必炸，是我的代码错）和「下游临时故障」
+（该吞、该重试、该只记 warning）。吞掉前者 = 把结构性 bug 伪装成一次性噪声。
+
+**裁定 D458（自主决断）**：终态分三类事实，`passed` 证明跑通、`failed/error/fake_error`
+证明跑挂、`cancelled` **什么都没证明**——它既不指向 `completed` 也不指向 `underway`。
+所以**不扩** handler 的映射（把 cancelled 映射成任何一个状态都是替用户编造结论），
+而是在 `automation_sync` 桥内前置 skip：非"有结论"的终态根本不去敲下游的门。
+schema 的 pattern 继续当**事实契约守卫**（它这次真的抓到了东西，不该被放宽来迁就调用方），
+同时把「契约不匹配」与「临时故障」分开记日志级别。D458 号全仓零占用（含退役的
+`d455`–`d457` 那批），配一条真跑 `cancelled` 的回归腿。
+
+延迟动手的理由是硬的，不是拖延：`tests/test_d322_object_axis.py:256`、
+`test_d364_subject_vocab_parity.py:147,191`、`test_d361_adb_error_actor.py:47,80`、
+`test_d371_bridge_actor_flags.py:57` 都是**执行时**从盘上读
+`core/automation_sync.py` 与 `functional/services.py` 的字节，全量 pytest 正在 27% 爬——
+改这两个文件会污染在飞的门禁。
+
+**§L32 末段那句债要就地勘掉**：它把「8000 上还跑着 455 路径旧 worker」写成三件事没有真
+浏览器证据，其中两件这轮已由 ⑥/⑦/⑧ 补齐（e2e 车道 8321 + inline 真 chromium 给的），
+第三件我一开始顺口写成了「run 行状态已补齐」——**这是错的**：去查 `uiCase.spec.mjs` /
+`uiSuites.spec.mjs`，`last_run_*` 与「未运行」全仓零命中。真正没证据的是
+`uiCases.tsx:861-866` 的**「最近结果」列**：它读 `ui_case.last_run_status`，写点在
+`debug_services.py:483-487` 的终态回写，而这条"执行域写列 → 用例域读出来"的接缝
+**一条浏览器腿都没有**（jsdom 侧 fetch 是桩）。补腿 `18b6191`，形状是先钉起跑前
+「未运行」再钉跑完「通过」——只断后态，"这列永远显示通过"的 bug 也能绿。
+变异自证：删掉 `c2.last_run_status = status` 一行 ⇒ 只有 ⑨ 红、①–⑧ 全绿。
+所以这轮之后，§L32 那笔债剩下的**不是行为证据，是可见性**：业主自己的 5173/8000
+那份服务没有 suite 路由，重启与否要业主点头（杀的不是我起的进程）。
+
+后端全量 pytest 进度 31%（已见 4 个 F）。判定只认 exit 文件 + short summary，不认进度条。
+计划 §9.3 布局门禁（1680/1440/1280 三档、首屏可见列 ≤8、可见列宽合计 ≤
+`.ant-table-content` clientWidth、无文字竖排）对这一轮新增页面尚无证据，本轮起补。
+尺子纪律照前文：播种**具名项目**并断言每页 `rows>0`（否则分母是空的），以及先注入已知
+`+300px` 并要求探针读出 ≥250 的位移，才允许输出任何 `over=0` 结论。
+盘点还量出一个前提性事实：**全仓 `tableLayout="fixed"` 只有两处**——基线页
+`api.tsx:1345` 与 `adbDiscover.tsx:253`（`api.columns.contract.test.ts:100` 把基线那一处
+钉成契约），**这一轮新建的表一张都没写**，`uiSuites` / `defects` / `apiCases` /
+`caseReviews` / `plans` 全是 auto。按 D416 的教训（auto 布局的列宽只在空态被尊重，
+喂进一行「备注」就能把 1280 视口撑出 1668），量它们**必须连数据一起量**，
+否则三档全绿只是"表还没喂过"。溢出这条尺子也得说准：全仓 e2e **有**文档级溢出断言
+（`overlays.spec.mjs:34` 的 `documentElement.scrollWidth ≤ clientWidth`，量的是顶栏与
+浮层不撑出整页滚动条），但**没有一条读表格自己的滚动容器**
+（`.ant-table-content` 的 `scrollWidth - clientWidth`）——而 D416 量过：插 2000px 进 `<td>`
+时跳变的是那个容器（0→1446），`td` 自己永远 0。所以 §9.3 是净新增的门禁，
+不是将 `layoutOptimization` / `overlays` 的既有读数当证据。
