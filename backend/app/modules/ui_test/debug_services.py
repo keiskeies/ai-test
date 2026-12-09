@@ -656,6 +656,71 @@ def _clean_actor(actor: Mapping | None) -> dict | None:
     return out
 
 
+async def _enqueue_case_run(db, ctx, case: UiCase, env_id_override: str | None = None) -> str:
+    """一条 UI 用例的完整入列，返回 run_id。G04 补口③抽出的共用体：`ui_case_run`
+    与 `suite_services.ui_suite_run` 共吃这一份——四条判定（可见性 / 回收站 / D308
+    停用 / broker 探针）与 R42 的「投不出去删行 503、绝不留 queued 孤儿」只住一处，
+    复制粘贴必然漂移（两条路径各自圆自己的谎是这套系统最贵的 bug 形态）。
+
+    抛出的 `ApiError` 原样向上冒泡：单跑口整个请求因它而败，套件批量口把它转译成
+    `failed[{case_id, code, message}]` 里的一行——同一颗雷，两种播报半径，词表只有一个。
+    投递失败（503）时已就地删行并 commit：批量口继续跑下一条时，事务里绝不残留
+    上一条没清理干净的 queued 行。
+
+    `env_id_override` 只做统一覆盖，None = 用例各用自己保存的 env_id——口径与
+    `UiSuiteRunIn.env_id` 的字段注释同一句话。调用方负责权限（本函数不 require：
+    单跑口 require 的是 ui_case_run 自己的门位，批量口同理，门位归门位、入列归入列）。
+    """
+    assert_row_visible(case, ctx, what="UI 用例不存在")
+    if case.status == STATUS_RECYCLED:
+        raise ApiError("not_found", "UI 用例不存在（在回收站）", 404, {"case_id": case.id})
+    # D308：停用 = 拒绝执行（业主定调「停用按拒绝入列」的执行侧延伸）。
+    # 这里拦的是**正式执行**（进 run 记录、进报告、进计划）；调试（ui_case_debug）不拦——
+    # 调试的定义就是「不产生正式结论的试跑」，停用要拦的恰恰是产生结论的那条路。
+    # 409 而非 404：与 plan_link_create 的 subject_disabled 同码同义（数据在、能看、不许跑），
+    # 把可修复的状态说成不存在会让用户去找一条明明还在的用例。
+    if not case.enabled:
+        raise ApiError("subject_disabled", "UI 用例已停用，不能执行（先启用再跑）", 409,
+                       {"case_id": case.id, "name": case.name})
+    mode = get_settings().exec_mode
+    if mode == "celery" and not await _broker_alive():
+        raise ApiError("executor_unavailable",
+                       "执行器不可用：worker 未启动或 broker 不可达。启动命令："
+                       "celery -A app.worker:celery_app worker --pool=solo（R42：不静默降级）",
+                       503)
+    env_id = env_id_override or case.env_id
+    env = await _env_via_registry(ctx, case.project_id, env_id)
+    rec = await new_run(db, project_id=case.project_id, subject_type="ui_case",
+                        subject_id=case.id, subject_name=case.name, env_id=env_id,
+                        env_name=env["env_name"],
+                        trigger=trigger_from_entry(ctx.entry),
+                        created_by=ctx.user_id,
+                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
+                        plan_id=ctx.plan_id)
+    rid = rec.id  # 先取标量（commit 过期实例坑）
+    await db.commit()
+    actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
+             "is_system_admin": bool(ctx.is_system_admin), "perms": set(ctx.perms or set()),
+             "entry": ctx.entry}
+    if mode == "celery":
+        try:
+            _celery_client().send_task(UI_RUN_TASK_NAME, args=[rid, _clean_actor(actor)],
+                                       queue=get_settings().task_queue)
+        except Exception as e:
+            row = await db.get(RunRecord, rid)
+            if row is not None:
+                await db.delete(row)  # 行是这次调用建的，删它不伤任何人
+            await db.commit()
+            raise ApiError("executor_unavailable",
+                           "任务投递失败（broker 不可达）：worker 未启动？" + str(e)[:120],
+                           503) from e
+    else:
+        task = asyncio.create_task(amain_ui_run(rid, actor=actor))
+        _PENDING.add(task)
+        task.add_done_callback(_PENDING.discard)
+    return rid
+
+
 @service(
     perm="ui:case:run", effect="write", name="ui_case_run",
     description="执行 UI 用例：投 worker（trigger=manual，R42 按名字投递）；"
@@ -667,52 +732,7 @@ async def ui_case_run(payload: UiCaseRunIn, ctx) -> UiRunEnqueueOut:
     ctx.require("ui:case:run")
     assert ctx.db is not None
     c = await _case(ctx.db, payload.project_id, payload.case_id)
-    assert_row_visible(c, ctx, what="UI 用例不存在")
-    if c.status == STATUS_RECYCLED:
-        raise ApiError("not_found", "UI 用例不存在（在回收站）", 404, {"case_id": c.id})
-    # D308：停用 = 拒绝执行（业主定调「停用按拒绝入列」的执行侧延伸）。
-    # 这里拦的是**正式执行**（进 run 记录、进报告、进计划）；调试（ui_case_debug）不拦——
-    # 调试的定义就是「不产生正式结论的试跑」，停用要拦的恰恰是产生结论的那条路。
-    # 409 而非 404：与 plan_link_create 的 subject_disabled 同码同义（数据在、能看、不许跑），
-    # 把可修复的状态说成不存在会让用户去找一条明明还在的用例。
-    if not c.enabled:
-        raise ApiError("subject_disabled", "UI 用例已停用，不能执行（先启用再跑）", 409,
-                       {"case_id": c.id, "name": c.name})
-    mode = get_settings().exec_mode
-    if mode == "celery" and not await _broker_alive():
-        raise ApiError("executor_unavailable",
-                       "执行器不可用：worker 未启动或 broker 不可达。启动命令："
-                       "celery -A app.worker:celery_app worker --pool=solo（R42：不静默降级）",
-                       503)
-    env = await _env_via_registry(ctx, payload.project_id, c.env_id)
-    rec = await new_run(ctx.db, project_id=payload.project_id, subject_type="ui_case",
-                        subject_id=c.id, subject_name=c.name, env_id=c.env_id,
-                        env_name=env["env_name"],
-                        trigger=trigger_from_entry(ctx.entry),
-                        created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
-                        plan_id=ctx.plan_id)
-    rid = rec.id
-    await ctx.db.commit()
-    actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
-             "is_system_admin": bool(ctx.is_system_admin), "perms": set(ctx.perms or set()),
-             "entry": ctx.entry}
-    if mode == "celery":
-        try:
-            _celery_client().send_task(UI_RUN_TASK_NAME, args=[rid, _clean_actor(actor)],
-                                       queue=get_settings().task_queue)
-        except Exception as e:
-            row = await ctx.db.get(RunRecord, rid)
-            if row is not None:
-                await ctx.db.delete(row)  # 行是这次调用建的，删它不伤任何人
-            await ctx.db.commit()
-            raise ApiError("executor_unavailable",
-                           "任务投递失败（broker 不可达）：worker 未启动？" + str(e)[:120],
-                           503) from e
-    else:
-        task = asyncio.create_task(amain_ui_run(rid, actor=actor))
-        _PENDING.add(task)
-        task.add_done_callback(_PENDING.discard)
+    rid = await _enqueue_case_run(ctx.db, ctx, c)
     return UiRunEnqueueOut(run_id=rid, status="queued")
 
 

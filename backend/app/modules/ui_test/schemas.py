@@ -184,6 +184,42 @@ class UiSuitePurgeOut(BaseModel):
     detached_cases: int = 0
 
 
+# ── G04 补口③：套件级执行（POST /ui-suites/{suite_id}/run）────────────────────
+class UiSuiteRunIn(BaseModel):
+    """套件执行入参。名单**不由调用方给**：按下这一刻现查「套件内当前可见且正常」的
+    用例（见 suite_services.ui_suite_run 的 docstring——这就是为什么不收 case_ids：
+    收 id 清单等于让调用方替服务器记住名单，两边迟早说两句不同的话）。"""
+
+    project_id: str
+    suite_id: str
+    # 环境只做统一覆盖；缺省时每条用例各用自己保存的 env_id（措辞与意图逐字同
+    # scenario/schemas.py::ScenarioBatchRunIn.env_id——批量执行的环境语义只有一句话，
+    # 两处各写一遍迟早漂移出一句半的）。
+    env_id: str | None = None
+
+
+class UiSuiteRunFailed(BaseModel):
+    """投递阶段单条用例的失败回报（照 ScenarioBatchRunFailed）：code/message 就是
+    那条 ui_case_run 会抛的 ApiError 的 code/message，不另造一套错误词表。"""
+
+    case_id: str
+    code: str
+    message: str
+
+
+class UiSuiteRunOut(BaseModel):
+    """套件执行回执。enqueued == len(run_ids) 恒成立（R42：投不出去的那条会删行并
+    以 failed 回报，绝不留 queued 孤儿，所以两个数不是两句可以各自圆的话）。
+    空名单 → enqueued=0 的诚实回执（不是 404：套件在、能跑、只是没东西可跑）。"""
+
+    ok: bool = True
+    enqueued: int = 0
+    run_ids: list[str] = Field(default_factory=list)
+    failed: list[UiSuiteRunFailed] = Field(default_factory=list)
+    suite_id: str
+    suite_name: str
+
+
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════
 class UiElementCreateIn(BaseModel):
     project_id: str
@@ -393,6 +429,13 @@ class UiCaseListIn(BaseModel):
     # ── 0094 场景层（计划 3.1）────────────────────────────────────────────
     # 按套件筛（套件树是跨模块的执行编组，与模块树正交，两把筛子可叠加）。
     suite_id: str | None = None
+    # G04 补口②：套件轴的「未编组」哨兵，与模块轴 unfiled_only（同模型上方几行）成对——
+    # 左树里「未编组」这个节点要的谓词就是 suite_id IS NULL，口径同源、方向相反。
+    # 与 suite_id 语义互斥（一个说「在这组里」，一个说「不在任何组里」，不可能同真）；
+    # 两者同时到场时 handler 静默取一（if/elif 顺序 = 未编组优先），与模块轴
+    # unfiled_only vs module_id 的既有行为逐字同族——为什么不改成响亮的 400，
+    # 设计依据写在 case_services.ui_case_list 谓词段的注释里。
+    suite_unfiled_only: bool = False
     # 双视图（决策 D4）：command 不是新对象，是同一批 ui_case 的**步骤展开投影**。
     # 过滤条件（module/suite/recycled/filter/keyword）两视图吃同一份 WHERE，
     # 场景视图的「共 N 条」与指令视图的「共 M 步」由同一批用例算出（M = Σstep_count）。

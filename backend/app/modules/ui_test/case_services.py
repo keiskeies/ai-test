@@ -271,7 +271,9 @@ register(UI_CASE_LIST_FILTER)
 @service(
     perm="ui:case:read", effect="read", name="ui_case_list",
     description="列出项目下的 UI 用例（默认不含回收站；§11.5.4 六列的最近结果读冗余列，不 N+1 查 run_record；"
-                "view=command 时同一批用例按步骤摊平成指令视图，两视图吃同一条 WHERE）",
+                "view=command 时同一批用例按步骤摊平成指令视图，两视图吃同一条 WHERE；"
+                "module_id/unfiled_only 筛模块轴，suite_id/suite_unfiled_only 筛套件轴，"
+                "两轴正交可叠加，同轴内具体值与未编组哨兵互斥）",
     http={"method": "GET", "path": "/ui-cases", "tags": ["ui"]},
 )
 async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
@@ -297,7 +299,21 @@ async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
         stmt = stmt.where(UiCase.module_id.is_(None))
     elif payload.module_id:
         stmt = stmt.where(UiCase.module_id == payload.module_id)
-    if payload.suite_id:
+    # G04 补口②：套件轴两个开关语义互斥——suite_id 说「在这组里」、suite_unfiled_only
+    # 说「不在任何组里」，不可能同真。互斥时怎么办，本文件里有现成的反例可以抄：
+    # cursor 与 current 同时到场是**大声 400**（下面几行）。为什么不跟它，而是静默
+    # 取一（if/elif，未编组优先，与模块轴 unfiled_only vs module_id 逐字同族）：
+    # · cursor/current 要响，因为「我在第几页」被静默择一会把错位**藏进翻页**——调用方
+    #   永远不知道自己拿到的不是要的那一页；而这两把筛子择一的后果当场可见（筛出的行
+    #   要么带组要么不带，徽标计数与本查询同源，藏不住第二套真相），响亮化的收益只剩
+    #   帮调用方早点发现自己的 bug，代价是给整族树侧栏交互新增一条会红的错误路径。
+    # · 择一方向取「未编组赢」：哨兵与具体组同场时两个条件本就无行能同时满足，宽严之辩
+    #   是空话；真正立的规矩只有一句——同族两轴，同一件矛盾，同一句处理。
+    # · 新轴不替模块轴的旧裁定翻案。若业主日后裁定这一族改 400，两条轴在同一处一起改，
+    #   不会留下「模块轴闷声、套件轴报警」的分裂。
+    if payload.suite_unfiled_only:
+        stmt = stmt.where(UiCase.suite_id.is_(None))
+    elif payload.suite_id:
         # 套件轴与模块轴正交（套件是跨模块编组，models.UiSuite docstring），可叠加。
         stmt = stmt.where(UiCase.suite_id == payload.suite_id)
     stmt = stmt.order_by(UiCase.id)

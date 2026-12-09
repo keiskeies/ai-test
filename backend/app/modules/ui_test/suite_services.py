@@ -242,3 +242,94 @@ async def ui_suite_purge(payload: schemas.UiSuitePurgeIn, ctx) -> schemas.UiSuit
     await ctx.db.delete(s)
     await ctx.db.commit()
     return schemas.UiSuitePurgeOut(ok=True, purged_suites=1, detached_cases=len(cases))
+
+
+@service(
+    perm="ui:case:run", effect="write", name="ui_suite_run",
+    description="执行套件：按下这一刻现查「组内当前可见且正常」的用例，逐条独立入列（名单不由调用方给）；"
+                "套件级预检（存在/不在回收站/统一环境可解析）全有或全无，投递逐条进行并逐条回报失败"
+                "（停用用例进 failed 不炸整批）；空名单回 enqueued=0 的诚实回执，不是 404；"
+                "env_id 只做统一覆盖，缺省时每条用例各用自己保存的环境",
+    http={"method": "POST", "path": "/ui-suites/{suite_id}/run", "tags": ["ui"]},
+)
+async def ui_suite_run(payload: schemas.UiSuiteRunIn, ctx) -> schemas.UiSuiteRunOut:
+    """G04 补口③：套件级执行。口径承 `scenario_batch_run`（「预检全有或全无，投递逐条
+    进行并逐条回报失败」），判定本体一条都不重写——全部复用 `debug_services._enqueue_case_run`
+    （ui_case_run 的同一条共用体：可见性/回收站/D308 停用/broker 探针/R42 不留孤儿）。
+
+    **全有或全无知止于套件的门口；进了门就是逐条**。这条线画在这里：
+    · 套件不存在 → 404；套件在回收站 → 409 `not_recycled`（跑一个「暂时不看了」的容器
+      是把软删读成没删；与 purge 的 not_recycled 同码反义：那边拦「没删的别彻底删」，
+      这边拦「删了的别跑」）；统一环境解析不出来 → 404 在门口先炸——参数错了比
+      「没东西可跑」更根本，空名单也不许洗白一个坏 env_id（scenario_batch_run 同序）。
+    · 单条用例的任何毛病 → `failed[{case_id, code, message}]` 一行，批次继续。**停用用例
+      特意划进这一侧**：「套件里有一条停用的」与「这个套件不能跑」是两句不同的话，
+      前者只需要 failed 里一句诚实的 `subject_disabled`，把后者演成整批 409 等于让
+      一条停用用例否决另外 N-1 条的执行权。回收站与可见性在这一侧实际到不了
+      （名单查询已经先筛），共用体里的这两条检查在套件路径上是 belt-and-suspenders。
+
+    **名单按下那一刻现查**（project_id + visible_clause(UiCase, ctx) + status normal +
+    suite_id，order_by(UiCase.id)）：不收 case_ids 是刻意的——收 id 清单就是让调用方
+    替服务器记名单，页面上点开按钮到请求落地之间被人移出/移入/回收的用例会带着
+    过期名单开跑。名单谓词与 `case_count` 徽标（`_case_counts`）同源：同一张表、
+    同一条 visible_clause、同样排除回收（徽标用 != recycled、这里用 == normal，
+    两态表下等价，写 == normal 是执行名单宁严勿宽的取态）；order_by(id) 与
+    `ui_case_list` 逐字同一条，回执的 run_ids 对着列表核对不用先洗顺序。
+    执行侧的 lens 就是列表侧的 lens：MEMBER 点「跑这个套件」只跑自己看得见的，
+    看不见的私有用例不会被这次点击偷偷跑掉——这是可见性在**写路径**上的投影，
+    不是筛选项。
+
+    **为什么不设投递上限**：MAX_SELECT_ALL=500 那把尺量的是「人肉勾选的 id 清单」
+    （UiCaseBatchSuiteIn.case_ids 这类），上限防的是调用方塞超长 body。这里的名单是
+    服务器自己查出来的，body 里一个 id 都没有，500 拦不住任何它宣称拦住的东西；
+    反而会造出新谎——「套件有 600 条，前 500 条跑了，回执看起来像全跑了」。真要给
+    硬熔断，正确形态是响亮 409（「名单太大，请拆分」）而不是静默截断，那需要业主
+    先裁定阈值依据，这里不编数字。
+
+    **为什么不加 `UiSuiteOut.runnable_count` 徽标**（leader 要求留结论）：`case_count`
+    数的就是「未回收且可见」，与本名单谓词集在现行两态表下**可证相同**；再挂一个
+    runnable_count 只是同一句话的第二处落笔——第二处就是第二个能撒谎的地方。停用
+    （enabled=False）的用例今天照常计入 case_count、执行时以 failed 逐条现形，
+    「可跑数 = case_count − 停用数」这种推导留给读的人，服务端不复述。
+
+    **空名单 → enqueued=0**：套件在、能跑、此刻没东西可跑，这是一句完整的实话，
+    不是 404（数据明明在）也不是 500。回执里 enqueued == len(run_ids) 恒成立
+    （R42：投不出去的那条已删行并进了 failed，两个数不是两句可以各自圆的话）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:run")
+    assert ctx.db is not None
+    # 惰性 import：模块顶层会成环——suite_services ← case_services（_ui_suite 在此）
+    # ← debug_services（_case 在那边），故共用件按函数内 import（scenario_batch_run
+    # 对 orchestration.enqueue 同法先例）。
+    from app.modules.ui_test.debug_services import _enqueue_case_run, _env_via_registry
+
+    s = await _ui_suite(ctx.db, payload.project_id, payload.suite_id)
+    if s.status == STATUS_RECYCLED:
+        raise ApiError("not_recycled", "回收站里的套件不能跑：先恢复它", 409,
+                       {"suite_id": s.id})
+    if payload.env_id:
+        # 统一环境在门口解析一次（404 不拖到第一条用例头上才炸）；**故意丢弃返回值**：
+        # 这里只要「它现在解析得出来」这个事实，真正的 env/env_name 由共用体按
+        # 「override or 用例自己的」逐条解析，预检不许替那一步提前定答案。
+        await _env_via_registry(ctx, payload.project_id, payload.env_id)
+    suite_id, suite_name = s.id, s.name  # 先取标量：下面每条 enqueue 各自 commit
+    roster = (await ctx.db.execute(
+        select(UiCase).where(UiCase.project_id == payload.project_id,
+                             visible_clause(UiCase, ctx),
+                             UiCase.status == "normal",
+                             UiCase.suite_id == suite_id)
+        .order_by(UiCase.id))).scalars().all()
+    # roster 里是 ORM 实例、循环里逐条 commit——靠的是本仓 app/core/db.py 与测试
+    # conftest 一致的 expire_on_commit=False（既有事实，非本函数引入的假设）。
+    run_ids: list[str] = []
+    failed: list[schemas.UiSuiteRunFailed] = []
+    for c in roster:
+        try:
+            run_ids.append(await _enqueue_case_run(ctx.db, ctx, c,
+                                                   env_id_override=payload.env_id))
+        except ApiError as e:
+            failed.append(schemas.UiSuiteRunFailed(
+                case_id=c.id, code=e.code, message=e.message))
+    return schemas.UiSuiteRunOut(ok=True, enqueued=len(run_ids), run_ids=run_ids,
+                                 failed=failed, suite_id=suite_id, suite_name=suite_name)
