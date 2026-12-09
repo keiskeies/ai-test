@@ -15,28 +15,13 @@
 // 副本改一个变量不许顺手改掉源环境。这条在 jsdom 里永远测不出来，只有真库里能证。
 //
 // **本族第一条踩过的坑（第一跑就红，红在我自己写的测试而不是页面）**：`click()` 在请求发出后就
-// 返回，随后那条 asUser 直连回执 GET 会**跑到 UI 那次 POST 之前**——`.tmp/e2e-platops1.log` 里
-// POST /envs/{id}/copy 的 201 打在我的核对 GET 之后，于是"库里 0 条副本"看着像复制功能坏了，
-// 其实复制还没发生。所以这里每次 UI 写都 `waitForWrite` 等**它自己那次**响应落定，
-// 再用回执断"写进去的东西长什么样"。等待与断言是两件事：等响应只保证顺序，断言只认回执。
+// 返回，随后那条 asUser 直连回执 GET 会**跑到 UI 那次 POST 之前**——所以每次 UI 写都 waitForWrite
+// 等它自己那次响应落定（来历与纪律见 helpers.mjs 里该函数的注释）。
 import { expect, test } from "@playwright/test";
-import { asUser, pickOption, seedProject } from "./helpers.mjs";
+import { asUser, pathEnds, pathHas, pickOption, seedProject, waitForWrite } from "./helpers.mjs";
 import { APP } from "./frontLane.mjs";
 
 const uniq = (tag) => "登记链" + tag + "-" + Date.now().toString(36);
-
-/** 等页面自己发出的那次写请求返回（返回后服务端已提交），避免核对 GET 抢在写之前。 */
-async function waitForWrite(page, method, matchPath, action) {
-  const resp = page.waitForResponse((r) => {
-    const u = new URL(r.url());
-    return r.request().method() === method && matchPath(u.pathname);
-  });
-  await action();
-  return resp;
-}
-
-const ends = (tail) => (p) => p.endsWith(tail);
-const has = (mid) => (p) => p.includes(mid);
 
 test.describe("环境 + 平台登记面主链", () => {
   test("环境(UI 新建+改副本不脏源) → 平台管理入口 → 集成令牌只回末4位 → 资源池容量是登记值 → 插件恒未装载", async ({ page }) => {
@@ -59,7 +44,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await page.getByTestId("env-var-key-0").fill("base_url");
     await page.getByTestId("env-var-val-0").fill("http://127.0.0.1:9999");
     // 新建 = POST /api/v1/envs（PATCH 是 /envs/{id}，endsWith("/envs") 只会命中这一条）。
-    await waitForWrite(page, "POST", ends("/envs"), () => page.getByTestId("env-save").click());
+    await waitForWrite(page, "POST", pathEnds("/envs"), () => page.getByTestId("env-save").click());
 
     // 以回执为准：UI 新建走 POST /envs，库里必须恰好一条同名环境，且变量真落库
     // （不是只活在草稿 state 里）。config.vars 是 [k, v] 对的数组。
@@ -72,7 +57,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await expect(page.getByText(envName, { exact: true })).toBeVisible();
 
     // 复制：命名规则（源名_副本）与深拷贝都在后端一处，前端只点一枚钮、不自己算第二遍。
-    await waitForWrite(page, "POST", ends("/copy"),
+    await waitForWrite(page, "POST", pathEnds("/copy"),
       () => page.getByTestId("env-item").getByRole("button", { name: "复制环境-" + envName }).click());
     const envList1 = await asUser(token, "get", "envs", { params: { project_id: projectId, size: 200 } });
     const copies = envList1.body.items.filter((e) => e.name === envName + "_副本");
@@ -88,7 +73,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await expect(page.getByTestId("env-name")).toHaveValue(envB.name);
     await page.getByTestId("env-var-val-0").fill("http://changed-only-in-copy");
     // 改副本走 PATCH /envs/{id}（不是 POST /envs），等法按 id 精确到这一条环境。
-    await waitForWrite(page, "PATCH", has("/envs/" + envB.id), () => page.getByTestId("env-save").click());
+    await waitForWrite(page, "PATCH", pathHas("/envs/" + envB.id), () => page.getByTestId("env-save").click());
     const envList2 = await asUser(token, "get", "envs", { params: { project_id: projectId, size: 200 } });
     const srcAgain = envList2.body.items.find((e) => e.id === envA.id);
     const copyAgain = envList2.body.items.find((e) => e.id === envB.id);
@@ -120,7 +105,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await page.getByTestId("si-name").fill(siName);
     await page.getByTestId("si-url").fill("https://gitlab.example.com/api/v4");
     await page.getByTestId("si-token").fill("sekrit-token-9f2d");
-    await waitForWrite(page, "POST", ends("/service-integrations"), () => page.getByTestId("si-save").click());
+    await waitForWrite(page, "POST", pathEnds("/service-integrations"), () => page.getByTestId("si-save").click());
     await expect(page.getByTestId("platform-integrations")).toContainText(siName);
 
     const siList = await asUser(token, "get", "service-integrations", { params: { project_id: projectId } });
@@ -137,7 +122,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await expect(page.locator("body")).not.toContainText("sekrit-token-9f2d");
 
     // 启用开关是写路径不是本地 state：UI 拨一下，回执跟着翻。
-    await waitForWrite(page, "POST", ends("/status"), () => page.getByTestId("si-toggle-" + si.id).click());
+    await waitForWrite(page, "POST", pathEnds("/status"), () => page.getByTestId("si-toggle-" + si.id).click());
     const siList2 = await asUser(token, "get", "service-integrations", { params: { project_id: projectId } });
     expect(siList2.body.items.find((x) => x.id === si.id).enabled).toBe(false);
 
@@ -151,7 +136,7 @@ test.describe("环境 + 平台登记面主链", () => {
     await page.getByTestId("pool-kind").click();
     await pickOption(page, "UI");
     await page.getByTestId("pool-capacity").fill("8");
-    await waitForWrite(page, "POST", ends("/resource-pools"), () => page.getByTestId("pool-save").click());
+    await waitForWrite(page, "POST", pathEnds("/resource-pools"), () => page.getByTestId("pool-save").click());
     const poolList = await asUser(token, "get", "resource-pools", { params: { project_id: projectId } });
     const pool = poolList.body.items.find((x) => x.name === poolName);
     expect(pool.kind, "选项「UI」落的是词表值 ui").toBe("ui");
@@ -167,7 +152,7 @@ test.describe("环境 + 平台登记面主链", () => {
     const plName = uniq("插件");
     await page.getByTestId("plugin-new").click();
     await page.getByTestId("plugin-name").fill(plName);
-    await waitForWrite(page, "POST", ends("/plugins"), () => page.getByTestId("plugin-save").click());
+    await waitForWrite(page, "POST", pathEnds("/plugins"), () => page.getByTestId("plugin-save").click());
     const plList = await asUser(token, "get", "plugins", { params: { project_id: projectId } });
     const pl = plList.body.items.find((x) => x.name === plName);
     expect(pl.enabled, "默认启用").toBe(true);

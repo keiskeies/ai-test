@@ -38,6 +38,32 @@ export async function seedProject(page, label) {
 }
 
 /**
+ * 等**页面自己**发出的那次写请求返回，然后再做核对。
+ *
+ * 为什么需要：`click()` 在请求发出后就返回，不等它的话，紧随其后的 asUser 直连 GET 会
+ * 跑到 UI 那次 POST 之前——实测见过「UI 点了复制、回执里 0 条副本」，看着像功能坏了，
+ * 其实写还没发生（`.tmp/e2e-platops1.log` 里 POST /envs/{id}/copy 的 201 打在核对 GET 之后）。
+ * **等响应只保证顺序，断言仍只认 asUser 回执**：这里不返回 body 给测试当期望值，
+ * 否则就成了"拿页面自己的话证页面自己"。
+ *
+ * matchPath 收 pathname：用 `pathEnds("/envs")` 这类精确尾巴，别用 pathHas("/env")——
+ * 那会把 /envs/{id}/copy 也算进来，等到的是别的那次写。
+ */
+export async function waitForWrite(page, method, matchPath, action) {
+  const resp = page.waitForResponse((r) => {
+    const u = new URL(r.url());
+    return r.request().method() === method && matchPath(u.pathname);
+  });
+  await action();
+  return resp;
+}
+
+/** waitForWrite 的 pathname 匹配件：尾巴精确匹配（`pathEnds("/envs")` 不命中 /envs/{id}/copy）。 */
+export const pathEnds = (tail) => (p) => p.endsWith(tail);
+/** waitForWrite 的 pathname 匹配件：中间片段（`pathHas("/envs/" + id)` 精确到那一条资源）。 */
+export const pathHas = (mid) => (p) => p.includes(mid);
+
+/**
  * 打开 Pilot 悬浮窗（2026-12-04：`/bench` 路由已删，Pilot 是挂在 App 上的全局悬浮宿主）。
  *
  * 为什么必须先点一下：窗口未打开时是 `display:none`——DOM 一直在（关闭不销毁），
