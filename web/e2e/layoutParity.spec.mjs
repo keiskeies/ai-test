@@ -9,6 +9,8 @@
 //    · 溢出尺：把 table 撑到 clientWidth+300，要求读出 ≥250 的位移；
 //    · 竖排尺：把某格真文本塞进 10px 宽 break-all 的盒子（必竖排），要求判据抓到；
 //    · 列数尺：有行必有表头，`cols > 0`——否则 firstScreen=0 让"首屏 ≤8 列"白过。
+//    · 工具栏尺：往工具栏容器追加 40px 子块，要求高度跳 ≥35——否则 bar=0
+//      （那页没量到工具栏）与"工具栏只有一行"同形。这条只自证 + 记数，判红口径见文件末。
 // 3. **溢出读的是滚动容器**：`.ant-table-content` 的 scrollWidth-clientWidth（插 2000px 进
 //    <td> 时跳变的是它，td 自己恒 0）。文档级 scrollWidth 已有 overlays.spec.mjs:34 盯着，
 //    这一条是净新增。
@@ -119,6 +121,48 @@ async function measure(page) {
       box.remove();
       stackCtl = { chars: text.length, lines, detected: lines > text.length / 2 };
     }
+    // §9.3 第四条「页签/工具栏不换行堆叠」。选择器取**两条**：ListPanel 的 26 个列表页挂
+    // `.tp-panel-toolbar`（ListPanel.tsx:33），基线那几页走 ListToolbar 挂 `.tp-filterbar`
+    // （ListToolbar.tsx:554，data-testid=list-toolbar）。只认一条会让另一种页面 barMax=0，
+    // 而 0 与"这页没工具栏"同形——那种页要单独列出来，不能混进"合规"里。
+    //
+    // **为什么这里只记数不判红**（本仓自己的裁定压过计划里那句话的字面口径）：
+    // `.tp-filterbar` 是 `flex-wrap: wrap`（styles.css:961），而且那一条注释写明了为什么
+    // 必须允许换行——2026-11-26 实机：动作段 `0 0 auto` 配 nowrap 时按自然宽抢满一行，
+    // 左段被压到 150px，关键词/优先级/版本/标签各占一行。**换行是那个 bug 的修法**，
+    // 不是 bug。所以"工具栏永不换行"当红线会去禁止一个正确的设计。
+    // 真正被硬判的是既有那条腿（layoutOptimization.spec.mjs:54）：基线页 1440 档工具栏
+    // 高度 <56（一行）**且**打开高级搜索面板后工具栏与表格高度都不动——那才是
+    // "堆叠把表格挤没"这个真回归的哨兵。这里补的是它没覆盖的部分：逐页、三档的**读数**，
+    // 让"某页工具栏忽然涨到两行"在日志里看得见（当前 16 个读数恒 69 = 一行）。
+    const BAR_SEL = ".tp-panel-toolbar, .tp-filterbar";
+    const bars = Array.from(document.querySelectorAll(BAR_SEL)).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { h: Math.round(r.height), w: Math.round(r.width) };
+    });
+    let barMax = 0;
+    for (const b of bars) barMax = Math.max(barMax, b.h);
+    // 尺子自证（与前两条尺同纪律）：注入一个 `width:100%` + `height:40px` 的子项。
+    // 两种工具栏容器都会因此长高，但机制不同，都得说准：`.tp-filterbar` 是
+    // `flex-wrap: wrap`（styles.css:961），100% 宽的项目**必然另起一行**；
+    // `.tp-panel-toolbar` 是普通块（styles.css:1124，没开 flex），块级子项天然排在后面。
+    // 两种都算"堆出第二行"，所以这一发验的是"真堆叠时这把尺看得见"，
+    // 而不只是"尺子会读高度"。没有这一段，bar=69（一行）与 bar=0（那页根本没量到工具栏）
+    // 在日志里同形，而"只记数"的门禁一旦尺子瞎了就永久静默。
+    let barCtl = null;
+    const barEl = document.querySelector(BAR_SEL);
+    if (barEl) {
+      const before = barEl.getBoundingClientRect().height;
+      const filler = document.createElement("div");
+      filler.setAttribute("style", "width:100%;height:40px;");
+      barEl.appendChild(filler);
+      const after = barEl.getBoundingClientRect().height;
+      filler.remove();
+      barCtl = {
+        before: Math.round(before), after: Math.round(after),
+        detected: after - before >= 35,
+      };
+    }
     return {
       over: wrap.scrollWidth - wrap.clientWidth,
       clientWidth: wrap.clientWidth,
@@ -130,6 +174,9 @@ async function measure(page) {
       wrapped,
       wrappedLoose,
       stackCtl,
+      bars,
+      barMax,
+      barCtl,
     };
   });
 }
@@ -147,8 +194,10 @@ function dumpReadings(label) {
       + ` over=${n(r.over).padEnd(5)} rows=${n(r.rows).padEnd(3)}`
       + ` stacked=${n(r.stacked).padEnd(2)} wrapped=${n(r.wrapped).padEnd(2)}`
       + ` wrapLoose=${n(r.wrappedLoose)}`
+      + ` bar=${n(r.barMax)}`
       + (r.stackedSamples?.length ? ` 如[${r.stackedSamples.join("|")}]` : "")
       + (r.stackCtl ? ` 尺[塞${r.stackCtl.chars}字→${r.stackCtl.lines}行${r.stackCtl.detected ? "抓到" : "**瞎**"}]` : "")
+      + (r.barCtl ? ` 条尺[${r.barCtl.before}→${r.barCtl.after}px${r.barCtl.detected ? "" : " **瞎**"}]` : "")
       + (r.aborted ? ` <-${r.aborted}` : "")).join("\n"));
 }
 
@@ -188,6 +237,13 @@ async function sweep(page, pages, label) {
         // 列数尺自证：有行必有表头。cols=0 → firstScreen=0 → ≤8 白过，与"列数合规"同形。
         expect(m.cols, `${item.route} @${width} 一个表头都没量到，首屏列数尺失明`)
           .toBeGreaterThan(0);
+        // 工具栏尺自证：追加 40px 子块必须让容器高度跳起来。量不到工具栏 = 这条尺没处挂，
+        // 与"这页没有工具栏"要分开——所以 barMax=0 时这里直接停，而不是让它当"零行"绿过去。
+        expect(m.barCtl, `${item.route} @${width} 页面里没有工具栏容器，第四条尺没处自证`)
+          .not.toBeNull();
+        expect(m.barCtl.detected,
+          `${item.route} @${width} 塞 40px 只量出 ${m.barCtl.before}→${m.barCtl.after}px`
+          + `——工具栏尺失明，bar=${m.barMax} 不可信`).toBe(true);
         const tag = `${item.route} @${width} ${item.name}`;
         // 软断言：一次跑完把所有违规一起列出来（硬断言会停在第一页，后面几页读数拿不到）
         await expect.soft(m.over, `${tag} 横向溢出 ${m.over}px（client=${m.clientWidth}）`).toBe(0);
@@ -288,3 +344,12 @@ test("§9.3 本轮新建的列表页：三档视口零溢出、首屏 ≤8 列�
 // （视觉规范 §5.9：≤1439 收起 2 个最低优先级列），不是列丢了量不到——同一档 rows 仍是 3。
 // 跨项目页 /#/projects 有 1000 行数据仍 over=0、7 列。AGENTS.md §6 那条
 // 「首屏可见列 ≤8」在这里是**实测成立**，不需要为基线页开特例。
+//
+// 第四条尺（工具栏堆叠）：**读数 bar 在 16 个「页×档」组合上恒 69px（一行）**，尺子自证
+// 每次都从 69 跳到 109。它**不判红**，理由记在这儿免得日后有人来"补严"：
+// `.tp-filterbar` 是刻意 `flex-wrap: wrap`（styles.css:961，2026-11-26 的实机结论——
+// nowrap 时动作段按自然宽抢满一行、左段被压到 150px，筛选件反而各占一行），
+// `Toolbar.tsx:16` 的两段分区同理是修法。把"永不换行"写成红线会去禁止正确的设计。
+// 真哨兵是 layoutOptimization.spec.mjs:54（基线页 1440：一行 <56px + 展开面板后
+// 工具栏与表格高度都不动）；这条腿补的是**逐页三档的可见读数**，让"某页忽然涨到两行"
+// 在日志里看得见，而不是再多一条会误伤的硬阈值。
