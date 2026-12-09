@@ -38,7 +38,8 @@ from app.shared.visibility import visible_clause
 
 # 跨模块 run_record：表名反射（api_test services._RUN_RECORD 同款；env_name/created_at
 # 都在 execution/models.py 的 run_record 上，反射列名跟着真表走）。
-_RUN_RECORD = sa_table("run_record", sa_column("id"), sa_column("subject_type"),
+_RUN_RECORD = sa_table("run_record", sa_column("id"), sa_column("project_id"),
+                       sa_column("subject_type"),
                        sa_column("subject_id"), sa_column("status"),
                        sa_column("env_name"), sa_column("created_at"))
 
