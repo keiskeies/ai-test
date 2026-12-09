@@ -1052,3 +1052,70 @@ schema 的 pattern 继续当**事实契约守卫**（它这次真的抓到了东
 （`.ant-table-content` 的 `scrollWidth - clientWidth`）——而 D416 量过：插 2000px 进 `<td>`
 时跳变的是那个容器（0→1446），`td` 自己永远 0。所以 §9.3 是净新增的门禁，
 不是将 `layoutOptimization` / `overlays` 的既有读数当证据。
+
+### L34 §9.3 布局门禁落地：三条尺各自注入已知量才敢报零；顺带抓到两笔后端真缺陷（D458/D459）
+
+计划 §9.3 那一格补上了：`web/e2e/layoutParity.spec.mjs`，三档视口（1680/1440/1280）×
+五页 + 跨项目页 `/#/projects`，**1 passed（12.7s）**，提交 `5511bc5`。实测读数全绿：
+`over` 十六个「页×档」组合恒 0；`cols/first` 上限 8（`/#/api` 8/8、`/#/api-cases` 7、
+`/#/api-sync-sources` 5、`/#/ui/suites` 6、`/#/ui/reports` 8）；`/#/projects` 喂到
+**rows=1000** 仍 over=0、7 列。所以 AGENTS.md §6 那句「首屏可见列 ≤8」对业主已验收的基线页
+是**实测成立**，不需要开特例。1280 档 `/#/api` 掉到 6/6 不是列丢了量不到——
+是 `shared/useNarrowColumns.ts`（`(max-width: 1439px)`）收起两个最低优先级列，
+同一档 `rows` 仍是 3。（我第一版把这句写成「响应式列隐藏生效」，`grep responsive api.tsx`
+零命中才去找到底是哪个文件——机制假话别写进注释。）
+
+**两条尺子中过两次同一类假绿，值得单记**：竖排尺前两版分别按 `Range.getClientRects().length`
+与按 `top±2px` 去重，把基线 `/#/api` 在 1680 下报成 15 格、6 格竖排（实际全是单行）。
+根因是 `getClientRects()` **每个行内盒给一块矩形**——同格的相邻 `<span>`/`<Tag>`/图标
+即使同处一行也给多块，而图标垂直居中时 `top` 能差 3–4px。最终按**垂直中线 ±8px 聚类**
+（同盒中线相距 <8px，真换行至少差一个行高 ≈20px，这条线分得开）。判据用比值不用绝对高度：
+`每行平均不足 2 个字`才算竖排，不受字号与 padding 影响。
+但真正的纪律不是"改对了"，是**改完仍然自证**：`stackCtl` 把某格 ≥6 字的真文本塞进
+`width:10px;word-break:break-all` 的离屏盒子——那是"必竖排"的已知量，抓不到就硬停。
+否则 `stacked=0` 与"尺子失明"在日志里同形。溢出尺同款（撑 +300px 要求读出 ≥250），
+列数尺加 `cols>0`（否则 `firstScreen=0` 让"≤8"白过）。读数表挪进 `finally`、
+失败行在硬断言**之前**入表——第一版就是栽在这：api-cases 空表抛错，同档另外四页的读数一个字没留。
+
+**这条门禁的头条战果不是 CSS，是后端 500**：`/#/api-cases` 分母 `rows=0` 熬到 15s 超时，
+顺着挖到 `GET /api-case-view` 一直在 500——`case_view_services.py` 反射 `run_record` 时漏了
+`project_id`，而 :131 按它过滤，SQLAlchemy 在**构造查询时**就 `AttributeError`。
+它从 `4ed789e` 活到今天有三层掩护：前端 `apiCase.ts:42` 带 `silent: true` 把 500 咽成空表、
+全仓 `tests/` 里 `case_view` **零命中**（这端点一条测试都没有）、jsdom 侧 fetch 是桩。
+补 `tests/test_d459_api_case_view_run_projection.py`（2 腿，跑通），反射形状照
+`home_services.py:47` 的先例（`RunRecord` 是 `ProjectScopedMixin`，`execution/models.py:16`）。
+写这条腿时踩到自己编 API：回收是命令式 `POST /{id}/delete`，我用了 `DELETE` 吃 405，
+照 `test_api_def_recycle.py:42` 的既有形状改回并写明出处。
+
+**D458 落地**（裁定在 §L33，动手在这一轮）：`core/automation_sync.py` 前置 skip 分成三档日志——
+非结论终态（`queued/running/cancelled`）记 INFO 直接返回、词表漂移记 WARNING、
+下游临时故障仍走那个吞异常的 `except`。**skip 必须落在 `model_validate` 之前**：
+先前它在 try 里，pydantic 的 pattern 拒绝被同一个 except 吞成带 trace 的 warning，
+于是「用户取消一次执行」与「回填链路坏了」在日志里长得一模一样（实测那条 cancelled 就是这么
+把真故障淹掉的）。词表在 core 自己写一份不是复制粘贴——import-linter 契约
+「core 不得依赖 modules」（`pyproject.toml:179-183`）永远不许 core import execution 的
+`RUN_STATUS_PATTERN`，所以两份词表的一致性改由测试逐词对账。
+`tests/test_d458_cancelled_no_backfill.py` 4 腿：静态 AST 对账 + 真跑一条 adb run 到
+`running` 再经 cancel bus 取消（断 run 终态 `cancelled`、**零条**「回填失败」warning、
+恰好 1 条跳过 INFO、行为上 `case_status` 与 `updated_by` 哨兵纹丝不动）+ passed 对照腿 +
+未知状态腿。schema 的 pattern 继续当事实契约守卫，**不放宽来迁就调用方**。
+四发变异自证：删 skip 门 ⇒ 只有取消腿红；从 `_NON_CONCLUSIVE` 摘掉 `queued` ⇒ 只有对账腿红；
+让桥静默 `return` ⇒ ②③④ 三条一起红（证明 ③ 钉的是行为不是日志）。
+
+**全量 e2e 基线转绿**：**143 passed / 0 failed / 2 skipped，`rc=0`（5.0m）**。
+剩下的两条 skip 是 `mixedScene.spec.mjs:173,244` 的 `test.skip(!backendHasAdb(), …)`，
+本机后端确实没接 ADB，属诚实条件跳过，不是被 `annotate` 掉的债。
+
+**后端全量 pytest 换了跑法，并且当场又抓到一次假绿**。上一轮单发 `pytest tests`
+在 60 分钟任务上限处被杀于 47%，日志里 0 条 `FAILED`——进度条看过 5 个 F，却一个字都分诊不了。
+新驱动 `.tmp/p0_batch_pytest.sh` 按**每文件用例数**（不是字节数：字节/用例的散布是
+p50 1679 到 max 23031，12 倍差距，而固定夹具开销才是主要成本）贪心装箱成 8 批、
+每批约 423 条，各自一份 log + exit，可续跑；不写 `-x`（一红就停等于后面几百个文件
+一个字不剩），`--maxfail=50` 只是止损上限。
+**第一发八个批次全部 `rc=4` 秒退**，清单是 python 写的、忘了 `newline="\n"`，
+每行带一个 `\r`，pytest 报「file or directory not found: tests/xxx.py」且第一个文件就退。
+而当时的续跑判定只认"exit 文件里有没有 `pytest_rc=` 这一行"——八个"根本没跑"的批次
+会被当成已判决跳过。**"跳过"与"通过"同形，是一轮假全绿的完整配方**（与 memory
+`tooling-false-green` 同族）。现在只认 `rc=0/1` 为判决，读清单时 `tr -d '\r'` 当场削。
+串行不并行是硬约束：conftest 会话开头 `DROP DATABASE`，同 schema 并行等于互相删库；
+Redis 侧无冲突（测试用 fakeredis，全仓零 `flushdb/flushall`）。
