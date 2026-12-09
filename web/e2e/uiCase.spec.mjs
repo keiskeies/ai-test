@@ -300,14 +300,18 @@ test("③ 改了断言文本不点保存直接调试：结论按屏幕上的新�
   await page.getByTestId("cmdp-4-input").fill("屏幕上的新断言XYZ");
   await page.getByTestId("ui-case-debug").click();
 
+  // 真浏览器真跑（5~15s）：结论按新断言判 = 断言失败，且失败的是第 5 条命令。
+  // **顺序是有讲究的**：note 与终态徽标同属 `!running` 之后才渲染（CaseDebugPanel.tsx
+  // 的 note && !running / !running && result）。先等徽标 = 等这一轮真的跑完，note 必然在场。
+  // 反过来先断 note 会把默认 5s 当期限——机器慢一点、这一轮跑到 6s，就把「还没跑完」
+  // 报成「没说话」（.tmp/e2e-full-sharechain.log 里 ③ 的失败就是这个形状）。
+  const badge = page.getByTestId("ui-debug-badge");
+  await expect(badge).toHaveText("断言失败", { timeout: 60_000 });
+
   // 调试跑的是已保存序列：有未保存修改时先代存草稿，这个动作必须在界面上说出口
   const note = page.getByTestId("ui-debug-note");
   await expect(note).toContainText("已保存的命令序列");
   await expect(note).toContainText("已代为保存");
-
-  // 真浏览器真跑（5~15s）：结论按新断言判 = 断言失败，且失败的是第 5 条命令
-  const badge = page.getByTestId("ui-debug-badge");
-  await expect(badge).toHaveText("断言失败", { timeout: 60_000 });
   await expect(page.getByTestId("debug-cmd-row").nth(4)).toHaveAttribute("data-status", "fail");
   await expect(page.getByTestId("assertion-card").last()).toContainText("屏幕上的新断言XYZ");
   await expect(page.getByTestId("assertion-card").last()).toContainText("实际");
