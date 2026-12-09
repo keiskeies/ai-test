@@ -758,3 +758,48 @@ IndentationError**，证据等级低于断言红；改成语法正确但永不�
 `backend/scripts/dev_backend.py` 重启 8000——按 §四 这是"杀不是自己起的进程"，
 **留给业主点头**，不在我自便的范围里。前端对旧后端的容忍（`?? 默认值`、
 `|| "request"`）本轮已实测有效，所以演示不会因为后端陈旧而撒谎，只会诚实说"取不到"。
+
+### L27 记分板整表重判（G01-G17 逐行对源码）：五行的缺口列已死，P0 只剩 G04 一行还有真缺口
+
+派了一只只读 agent 把 §表（231-247 行）**每一行**按当前源码重判，领队再亲自抽查它最吃紧的
+几条结论（抽查项与结果写在下面）。结论一句话：**这张表不能再当待办清单用了**——§L19/§L23
+之后它第三次骗人，而且这次是成片的。
+
+**四处"缺口"已被后续提交做掉，缺口列该整格删**：
+
+- **G05**（「7 分类表零组件消费」）——消费者三处：`uiCaseDetail.tsx:175` →
+  `shared/StepListEditor.tsx:17,316` → `ui/CommandInsertMenu.tsx:39`，另有
+  `commandsParity.contract.test.ts:59-109` 钉两端对表 + 禁第二张映射。
+- **G15**（「前端无新建同步源入口」）——`apiSyncSources.tsx:177` `syncApi.create`、
+  `:387,414` 两处「新建同步源」按钮，路由 `app.tsx:149`、菜单 `navMenu.tsx:55`。
+- **G08**（「`on_sample_error` 只补了列、零消费」）——`0ef100a`/`956e0d3` 收口链在盘；
+  执行分支我逐行读过：`executor_map.py:134`（池字段）、`:243,252`（快照取值 + 词表门）、
+  `:361`（stoptestnow 全局停）、`:386`（策略取池）、`:452-455`（stoptest / stopthread 分流）。
+- **G07**（「`loops` 解析了但执行丢弃」）——§L23 已记修完，这行是修完之后**又**被旧账引用了一次。
+
+**G16 的「用例版本历史零实现」是真的，但它不是 P0 缺口**：全仓 grep 只命中两处"D26 不做"
+注释；而 §L13 早就裁定该项归计划 G31/P1。所以 G16 在 P0 口径下是**已交付**，
+谁再照那格去补版本历史，就是第三次掉进同一个坑。
+
+**G04 是重判后唯一还有真缺口的 P0 行**（旧缺口"前端零消费方"同样是假的——
+路由 `app.tsx:231`、菜单 `navMenu.tsx:69`、`uiSuites.tsx` 真调全套 CRUD，
+`uiCases.tsx:493,514` 消费批量编组）。真缺口三条，我逐条自己复验过：
+
+1. **套件页没有组内用例管理视图**——`grep -n "navigate|useNavigate" uiSuites.tsx` 零命中，
+   页上只有 CRUD + `case_count` 列；想知道"这组里到底是哪几条"只能切去 UI 用例页筛套件。
+2. **套件轴没有"未编组"谓词**——`case_services.py:296-302` 的 `unfiled_only` 只管
+   `module_id.is_(None)`，套件轴只有 `suite_id == payload.suite_id` 等值一条路；
+   "没编组的用例"在套件轴上筛不出来（模块轴有、套件轴没有，是正交两轴少了一格）。
+3. **套件没有执行入口**——`grep -rn "suite" ui_test/debug_services.py execution/` 零命中；
+   MS 里套件是执行编组单位（「跑这组」），我们只做到「把用例归到组里」。
+
+**领队抽查记录**（agent 的结论我不整表采信，抽了最吃紧的四条）：`executor_map.py` 四处分支
+逐行读过 ✅；`case_services.py:296-302` 只有模块轴 unfiled ✅；`uiSuites.tsx` 无
+navigate/组内视图 ✅；`plugins.tsx` 共 29 行、`grep -ci "upload|install"` = 0（G11 两格
+缺口属实）✅。**两处 agent 自报"未核实"，我也没核，照原样保留不背书**：
+G06 详情抽屉的逐项完整度、G13 八块卡与 MS 的逐张对应。
+
+**下一刀因此定了：G04 三缺口**（组内视图 / 套件轴未编组谓词 / 套件执行入口），
+执行入口复用 `ui_case_run`（`debug_services.py:660`）与 `scenario_batch_run`
+（`scenario/services.py:850`，「预检全有或全无、投递逐条回报」的现成口径），
+**不自造第二套执行引擎**。
