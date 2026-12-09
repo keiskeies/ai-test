@@ -1447,3 +1447,58 @@ P0 功能。本轮只给"版式/布局"这一类补了腿，功能语义的 e2e 
 resource-pools、plugins、user-groups、orgs、me、messages、performance(/-reports)、project-versions、
 version-view、projects/:id/home、public-cases、adb/platform、settings/system-parameters、share/:token、
 workbench/creation）+ §L39 记的 23 张列表页表格尺（每张要先喂出让 rows>0 的种子）。
+
+
+### L41 §L40 债②第二、三笔：性能域 + 工作台四页走穿；e2e 抓到一处**只在真库里才露馅的死代码空态**
+
+**两笔落盘**：`web/e2e/perfChain.spec.mjs`（`cd52e06`，在全量 152 collected / 150 passed / 2 skipped 里，
+`.tmp/e2e-full-perfchain.log`）与 `web/e2e/workbenchChain.spec.mjs`（`690b207`，scoped `1 passed / 9.0s`，
+`.tmp/e2e-wbchain3.log:97`；落地后全量 **153 collected / 151 passed / 2 skipped / 0 failed**，5.3m，
+`.tmp/e2e-full-wbchain.log:4749-4750`）。前端单测同批 `241 files / 3539 tests / 0 failed`
+（`.tmp/vitest-trackfix.log`）。+2 条 skip 仍是 `mixedScene` 的 `test.skip(!backendHasAdb())`，口径未动。
+
+**性能域那条 spec 里唯一值得单独说的是零采样那段的分工**：执行侧根本产不出 `total=0` 的性能 run，
+所以"零样本不许画成 0% 也不许画成空图"这条诚实**在 e2e 里是不可证的**——不由 UI 演，
+由后端 pytest `test_e2_perf_report_detail.py` 直插零样本行钉住。spec 头写了这个"测不到"，
+免得下一个人以为 e2e 覆盖了它。**测不到的分支要写明测不到**，这比补一条假 e2e 有用。
+
+**工作台四页的共同形状值得一次钉**：四页（workbench/focus、workbench/creation、track、analysis）
+**页面自己一个数都不算**——数字全吃后端回执，"计数与列表一致"由 `follow_queries` 那份共享 Select
+在结构上保证。所以 spec 的期望值一律取自 `asUser` 回执或字面量，页面上读回来的串永不作为另一页的期望值。
+四条腿各测一件事、不许互相顶：①关注页 UI 点星（写路径真点得动）+ **回收行还在表里**
+（"计数 5、列表 4"是这条口径唯一会漏的形状）；②我创建的全部数与近 7 天数**两把尺并排**；
+③跟踪面板逐项对数并把三条空态钉在"真没有分母"那一侧；④分析页换维度=发一次新查询且画新维度的桶（两向都断）。
+
+**最值钱的一条：e2e 抓到 `track.tsx` 的关联空态是死代码（`dac01b7`）**。
+`/track/relevance` 后端**恒出 4 张显示卡**（`TRACK_DISPLAY_TYPES`，count 可为 0），
+页面却按 `rel.buckets.length === 0` 判"没有关联"——真库里 `buckets` 永远非空，
+「本项目的计划里还没有关联任何用例」这个空态**在浏览器里一次也没画出来过**。
+而它的 jsdom 单测一直是绿的，因为**桩数据本身就把 rel 写成 `buckets: []`**：
+桩和页面照的是同一个对 schemas 的想当然，于是单测替页面圆了谎。
+⇒ 这是一类可复用的病：**桩写错契约时，jsdom 绿与页面正确是两件事**；判空类条件必须回去读
+`*_schemas.py` 里"这个数组是恒出还是可空"，不能照直觉写。修法是把判定改成契约事实
+（把卡上的数加起来 + `undisplayed` 也是数），并把空态桩换成真后端形状（4 张全 0），
+再补一条反向腿（卡全 0 但隐藏类有数 ⇒ 不许画空态）——只改正向等于只测了一半。
+
+**另外三条等待点/键的坑（都已写进 spec 文件头）**：
+- **antd `<Tabs>` 只挂当前页签那张表**（`{tab === "case" && <Table>}` 三张表三处条件渲染）：
+  跨页签的行先点页签再断。本轮第一跑就红在这里（`workbenchChain.spec.mjs:106`），
+  而 `/workbench-focus` 当时已经 200——**接口绿不等于 DOM 里有**，这是本轮唯一一次红，也是我自己的假设错。
+- **`StatBlock` 的 `data-testid` 落在整块上**（含标签与口径行），`toHaveText("1")` 比的是「关注计划1」。
+  一律 `locator(".tp-stat-value")` 取那一格。
+- **同类控件的锚点不齐**：`plan-detail-follow`/`fc-detail-follow` 有 `data-followed`，
+  `defect-detail-follow` 只有文案变（等 `toContainText("已关注（1）")`）。等的是回执驱动的现查值，不是动画。
+
+**同一个数字在两页是两把尺，必须分开钉**（不然一条断言替另一条作证就是假绿）：
+关注页 `case_total=2` 数的是**关注表行数**（含已回收那条），我创建页 `case_total=2` 数的是
+**status=normal**（回收那条不算）；`track/bug.this_week` 是项目全域、**不叠 created_by**。
+三个 2/1 各自对各自的分母，spec 里三处独立断言。
+
+**触达分母再收敛：45/22 → 53 触达 / 14 未触达**（`node web/scripts/audit-route-touch.mjs`，
+分母自证仍是 `69 path + 1 index == 70 element`、`routeCount 67`）。
+剩余 14 条：`adb/platform` `environments` `integrations` `me` `messages` `orgs` `plugins`
+`project-versions` `public-cases` `resource-pools` `settings/system-parameters` `share/:token`
+`user-groups` `version-view`。其中 5 条（环境 + 三张登记面 + 平台管理入口）本轮已在写第四笔。
+
+**还没还的债**（不变的部分）：14 − 本轮第四笔的未触达路由 + §L39 记的 23 张列表页表格尺
+（每张要先喂出让 rows>0 的种子）。
