@@ -292,7 +292,7 @@ function LibraryList() {
   }
 
   return (
-    <div className="tp-fill tp-fill-body">
+    <div data-testid="page-public-cases" className="tp-fill tp-fill-body">
       {/* 与接口管理页同一套容器：一张面板卡（工具栏 + 表 + 卡底页码）。此前工具栏浮在
           页面底色上、页码又掉在卡外，一页三种容器。 */}
       <ListPanel toolbar={(<>
