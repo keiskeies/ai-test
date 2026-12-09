@@ -109,6 +109,25 @@ OPEN_PAGE_ROUTES: tuple[str, ...] = (
     "/version-view",  # 版本视图（D296）
     "/analysis",  # 分析域（D343，审计 A2，§139.4；app.tsx 路由 /analysis）
     "/track",  # 测试管理首页（D388，MS TrackController 只读投影；app.tsx 路由 /track）
+    # 2026-12-09 第三次对账（双向门又抓红了）：MeterSphere 全量对齐那一轮（G01–G17）
+    # 新落的 13 条导航一条都没进来——用户说「打开接口用例」「打开 UI 套件」会被 422 拒掉，
+    # 而菜单里好端端有入口。这批和上面 2026-12-07 那段是同一个病的复发，说明
+    # 「加了独立页顺手补白名单」这件事不能靠记性，只有这道门拦得住。
+    "/api-home",  # 接口首页（G05，nav-api-home）
+    "/api-cases",  # 接口用例（G14，nav-api-cases：跨接口平铺的 CASE 列表）
+    "/api-sync-sources",  # 同步源（G15，nav-api-sync：OpenAPI 在线同步源）
+    "/performance",  # 性能首页（G07，nav-performance-home）
+    "/ui/suites",  # UI 套件（G04，nav-ui-suites）
+    "/ui/reports",  # UI 报告（G04，nav-ui-reports）
+    "/projects",  # 项目列表（G10，nav-projects：归档/软删的落点）
+    "/workspaces",  # 工作空间（G01，nav-workspaces：方案 B 兼容层）
+    "/user-groups",  # 用户组（G02，nav-user-groups：权限树复用 role-perm-tree）
+    "/system/dashboard",  # 系统仪表盘（G17，nav-system-dashboard，navMenu 里 hidden 但确实可达）
+    # 工作台三页（G18）：navMenu 里没有入口，入口是工作台的「看全部 / 我的关注 / 我创建的」
+    # 三个链接（pages/workbench.tsx:564,652,654）。与 /messages 同一种情形——能导航不等于在菜单里。
+    "/workbench/todo",  # 我的待办
+    "/workbench/focus",  # 我的关注
+    "/workbench/creation",  # 我创建的
 )
 
 # graph 引用类 kind → 资产模型（ref 必须解析到本项目内可见资产，id/名内联进 payload）
