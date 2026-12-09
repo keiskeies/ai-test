@@ -26,6 +26,19 @@ logger = logging.getLogger(__name__)
 
 SYNC_SERVICE = "functional_case_automation_status_sync"
 
+# D458：回填只在**能下结论的终态**上做。词表在这里自己写一份，不是复制粘贴——
+# `app.core` 按 import-linter 契约「core 不得依赖 modules」永远不许 import
+# execution 的 RUN_STATUS_PATTERN，所以两份词表的一致性只能由测试钉住
+# （tests/test_d458_cancelled_no_backfill.py 拿 RUN_STATUS_PATTERN 逐词对账）。
+#
+# 为什么 cancelled 必须跳过：计划开关「自动更新状态」的语义是"跑通了才叫 completed，
+# 已知问题不是跑通"（case_services.py:424 原话）。用户中途取消既不是跑通也不是跑挂，
+# 把它当 else 分支写 underway 是替用户编造一个他没得到的结论。analysis 域对同一件事
+# 早已裁过（D363：cancelled 既不计已执行也不计失败，自成一桶），这里跟着同一把尺。
+# queued/running 不是终态，走到桥跟调用方有关（不判红，只记）：回填是终态副作用。
+_CONCLUSIVE = ("passed", "failed", "error", "fake_error")
+_NON_CONCLUSIVE = ("queued", "running", "cancelled")
+
 
 async def sync_automation_case_status(
     db: AsyncSession, *, run: Any, status: str, actor: Mapping | None = None
@@ -35,6 +48,19 @@ async def sync_automation_case_status(
         return
     subject_type = str(run.subject_type)
     if subject_type not in ("api_case", "scenario", "ui_case", "adb_case"):
+        return
+    # 跳过必须在 model_validate **之前**：先前它落在 try 里，pydantic 的 pattern 拒绝
+    # 被下面那个"下游副作用不许拖垮执行结论"的 except 吞成一条带 trace 的 warning，
+    # 于是「取消一次计划执行」在日志里长得和「回填链路坏了」一模一样（实测 2026-12-08
+    # 的 cancelled run 就是这么把真正的故障淹掉的）。
+    if status in _NON_CONCLUSIVE:
+        logger.info("跳过功能用例状态回填：run=%s status=%s 不下结论", run.id, status)
+        return
+    if status not in _CONCLUSIVE:
+        # 到这里的是词表漂移（上游发明了 run 状态没同步这里），与"链路临时失败"必须
+        # 分档：前者是要改代码的事实冲突，后者是重试就好。
+        logger.warning("功能用例状态回填词表漂移：run=%s status=%s 不在 run 状态词表里",
+                       run.id, status)
         return
     try:
         a = dict(actor or {})
