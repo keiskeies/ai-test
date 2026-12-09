@@ -1195,3 +1195,49 @@ g25 的 `'u-gate'` 与 g10 生命周期档的 `user.id` 走 `WILDCARD_FOR_REAL_I
 **留下的债**：全量 Playwright 还没在这轮之后重跑（143/0/2 是 `9bb3e2c` 之前的基线，
 不能当现在的凭据）；`.tmp/prev1/` 与 `.tmp/` 本身要业主点头才能删；8000 要不要
 用 `dev_backend.py` 重启也还等业主；§9.3 布局扫描还差六页没有表级 testid（清单在 §L34 末）。
+
+### L36 全量 pytest 八批全绿（3929 passed / 0 failed / 12 skipped）；顺带勘掉我自己两条错话
+
+**判决**：`.tmp/p0_batch_pytest.sh` 第二轮，17:07:24 起跑、19:15:15 `all-batches-end`，
+八批 `pytest_rc=` 逐条为 `0`，`grep -c FAILED p0_b{0..7}.log` 八个 0。
+合计 **3929 passed / 0 failed / 12 skipped**（上一轮 3913 / 15 / 12）。
+
+**分母对齐才算判决，`rc=0` 本身不算。** 两遍 collected 分别是 3940 与 3941，
+差 1 —— 就是 §L35 新加的那条 DATETIME(0) 钉；`3913 + 15 = 3929`，
+15 条红逐条回到通过位、一条新钉进来、skip 数一位没动。三个数各自对上，
+"绿了"才不是"少跑了"的另一种写法。逐批复验同一条尺：b3 上一轮 `1 failed + 437 passed`、
+本轮 `439 passed`，与"该文件 +1 条测试"（`git diff 9eef910~1..HEAD` 只加了一个
+`async def test_`）严丝合缝；b4 479→479、b5 423→423 的 collected 一字不变，
+说明 d372/d367 那些**在册表**的改动没顺手造出或吃掉一条用例。
+
+**① 提交时间 ≠ 落盘时间，我上一条理由用错了却撞对了。** 我曾写"本轮起跑晚于全部修复"，
+凭的是提交时间——而 `9eef910`…`adeb812` 五发的提交时间是 17:10:11~17:10:34，
+**晚于** 17:07:24 的起跑。pytest 读的是磁盘不是 git，所以那条理由的证据根本不成立。
+真正成立的是 mtime：`git diff --name-only 9bb3e2c..f8abcc7` 里每个后端/前端文件
+最后写入都 ≤17:04:49（`daywindow.py` 17:02:12、`report_definition_services.py` 17:02:39、
+`test_f_report_definition.py` 17:04:49，其余在 16:4x~16:5x），起跑后唯一被写过的文件是
+本台账（17:11:15），而没有任何门禁按文本读它（§L35 已核）。
+⇒ 口径：**判断"某一轮测试跑的是哪份代码"，看 mtime 或内容哈希，别拿提交时间当证据**；
+提交时间只说明我什么时候想起来要按保存。
+
+**② §L35 末那句"清单在 §L34 末"是断头指针，而"缺表级 testid"是假前提。** `sed -n '1056,1122p'`
+里 §L34 一个字都没列过那六页，全 `docs/*.md` grep `uiSuites.tsx:281` 也是阴性——
+那份清单只存在于我当时的对话上下文里，写台账时当成了"已经记过"。
+更要紧的是前提错了：§9.3 的 `measure()` 取的是**文档级** `.ant-table-content`
+（`e2e/layoutParity.spec.mjs:61`），整套尺子（溢出 / 首屏列数 / 竖排 / 工具栏）
+没有一个 testid 作用域 ⇒ **补表级 testid 一页也扫不出来**。
+表级 testid 在别的门里确实有用，但那是另一件事：`pageLayout.contract.test.ts:128-136`
+要 `plans-table` / `schedules-table` 的包装层带 `tp-fill-body`，钉的是满高链不在包装层断掉。
+⇒ 已量到的实情：`/#/api-home`（`apiHome.tsx:157` ← `home_services.py:198-205` 的
+`recent.items`，谓词是**时间窗内的 `ApiDefinition`**）、`/#/workspaces`
+（`WorkspaceTab.tsx:227`）这两页补进扫描清单即可，播种两条 HTTP 就够
+（`POST /system/orgs` → `POST /system/workspaces`；`OrgIn.code` 是
+`^[a-z0-9][a-z0-9_-]*$` 且 `org.code` 有真唯一约束（`test_org_workspace_tables.py:49`），
+所以**必须小写且每轮唯一**，否则第二跑撞 409，会被读成扫描器的 bug）。
+`/#/system/dashboard` 不进这张尺：它既没有 `<Table>` 也没有工具条容器
+（`systemDashboard.tsx:26-31` 只挂一张卡），四条尺全无出处——sweep 硬断言
+`rows>0`/`cols>0`/≥6 字格子/工具条（`layoutParity.spec.mjs:229-246`），
+硬塞进去只会红在"这页不是列表页"上。它的诚实口径另有钉：
+`SystemDashboardTab.test.tsx:82-88` 已断 `null → 「未加载」` 而同屏他格仍是数字。
+workbench 待办两表（`workbenchTodo.tsx:103,126`）谓词是计划挂接的用例与待评审
+（`workbench/services.py:399-410`），`insertRunDirect` 喂不出行，要单独一步建计划+挂用例。
