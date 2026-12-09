@@ -98,8 +98,13 @@ async def test_1c_readonly_can_read_cannot_write(client, make_user) -> None:
     assert r.status_code == 200, r.text
     names = {t["name"] for t in r.json()["items"]}
     assert {"ui_case_list", "ui_element_list", "ui_module_tree"} <= names
-    assert not any(n.startswith("ui_") and not n.endswith(
-        ("_list", "_get", "_tree", "_references")) for n in names), names
+    # 尺子按 effect 判，不按名字后缀猜。旧断言（后缀白名单 _list/_get/_tree/_references）
+    # 把 G04 落的两条真只读批量投影（ui_case_run_summary_batch / ui_case_schedule_batch，
+    # perm=ui:case:read、effect=read、函数体零写入）误判成写工具——名字不是权威属性，
+    # effect 才是（registry.py 的 Effect 三态 + dispatcher 的 PLAN 门用它）。写工具若
+    # 泄漏进只读面，会以 effect != "read" 在这里红，不依赖它叫什么。
+    bad = [t for t in r.json()["items"] if t["name"].startswith("ui_") and t["effect"] != "read"]
+    assert not bad, f"READONLY 的工具面混进非 read 效用的 ui_* 工具：{bad}"
     # 工具面只是声明；执行面必须同样拦住
     rr = await client.post("/api/v1/ui-cases/nope/run", headers=ho,
                            json={"project_id": pid})

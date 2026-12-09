@@ -85,6 +85,10 @@ SYNTH_ADMIN_ALLOWED: dict[tuple[str, str], str] = {
     # 用合成系统管理员 't392-sys'（is_system_admin=True + perms={"*"}）驱动真 worst-of-N，
     # 库里根本没有这个人、是假人定义非对真人的断言（与 'd351-sys'/'d359-sys' 同档）。
     ("test_d392_tree_dataset.py", "'t392-sys'"): "CSV 场景级 N 趟执行单测的合成管理员假人，无 DB 行，只短路 ensure_project_access",
+    # G04（480acb4）：ui_case_resolve 是 http=None 的内部件，_resolve()（test_g04_scene_exec.py:193）
+    # 直调注册表时造的合成假人 'u'——库里没有这个人，测的是 resolve 出参契约（变量注入/场景化
+    # 增列），不是权限链；权限链另有 test_g04 的 HTTP 档与 d164 那组专判（与 'd351-sys' 同档）。
+    ("test_g04_scene_exec.py", "'u'"): "resolve 内部件直调的合成假人，无 DB 行，只短路成员校验测出参契约",
 }
 
 # ── 白名单：真人 id + `{"*"}` 但管理员标志缺席/False（= 自授位）──
@@ -102,10 +106,19 @@ WILDCARD_FOR_REAL_ID_ALLOWED: dict[tuple[str, str], str] = {
     ("test_env_service.py", "me['id']"): "环境 CRUD 档，同上",
     ("test_api_debug.py", "'u1'"): "id 是字符串常量：库里没有 'u1'，成员行不可能存在，本档只判 debug 链路",
     ("test_audit_query_1e.py", "'u-x'"): "审计查询档：is_system_admin 显式 False + 合成 id，只看审计行过滤",
+    # G25（配额门单测）：quota_gate 把 ctx 原样转给 workspace_quota_check → check_quota，
+    # 链路逐层核对（quota_gate.py 全文 + quota_services.py:185-231）零处读 ctx.perms——
+    # 本档判的是门的放行/炸裂边界，不是权限位（与 'u1' 档同理：合成 id，库里没人）。
+    ("test_g25_quota_gate.py", "'u-gate'"): "配额门边界档：quota_gate→check_quota 全链零处读 ctx.perms，测的是门不是位",
+    # G10（归档只读门单测）：ctx 在本文件只喂 ensure_project_writable（全部 6 处调用逐处
+    # 核对），而它只 select project.archived/deleted_at（project_gate.py 全文不出现 perms）——
+    # id 虽是真人，权限集在本档根本没有读者；成员权限链由 test_d164_* 那组专判。
+    ("test_g2_project_lifecycle.py", "user.id"): "归档门生命周期档：ensure_project_writable 只读生命周期两列，perms 无读者",
 }
 
 # ── ③ 在册分母表（首版 2026-11-29 量出 55/36/14；2026-12-06 由同一台扫描器重量为
-#    70 个快照 / 50 文件 / 形状 14 种——中途每张新卡都在往这里加格子，
+#    70 个快照 / 50 文件 / 形状 14 种；2026-12-09 重量为 75 / 54 / 14——G 系列五站点，
+#    逐格增量见 PIN_SHAPE_COUNTS 注释。中途每张新卡都在往这里加格子，
 #    写着的数字只是"上一次量到的"，真判据是上面三张表逐格相等）──
 # 改了形状、加了快照、或把某处的身份来源换掉，都要跟着改这张表——那一步正是本门要你
 # 显式承认的东西（上一版分母只 print 不判，覆盖面缩了没人知道）。
@@ -136,6 +149,8 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_d374_plan_id_at_birth.py": 2,
     "test_d392_tree_dataset.py": 1,
     "test_d399_protocols.py": 1,
+    # D458：取消位不回补档——身份全从库行解析（d371 纪律），干净快照照样进分母。
+    "test_d458_cancelled_no_backfill.py": 1,
     # D406：Dubbo 全链档的 ExecutionContext actor（真实 make_user 用户 + 显式权限集）
     "test_dubbo_step.py": 1,
     "test_dispatcher.py": 1,
@@ -146,6 +161,10 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_env_config_ext.py": 1,
     "test_env_secret_masking.py": 1,
     "test_env_service.py": 1,
+    # MeterSphere 全量对齐（G04 resolve 直调档 ×2 / G25 配额门档 / G10 归档门档）新增四文件。
+    "test_g04_scene_exec.py": 2,
+    "test_g25_quota_gate.py": 1,
+    "test_g2_project_lifecycle.py": 1,
     "test_mcp_server.py": 2,
     "test_mqtt_step.py": 1,
     "test_registry.py": 1,
@@ -163,22 +182,27 @@ PIN_FILE_COUNTS: dict[str, int] = {
     "test_ws_step.py": 1,
 }
 PIN_SHAPE_COUNTS: dict[str, int] = {
+    # 2026-12-09（MeterSphere 全量对齐收尾）：+5 站点全部由当天新落盘的 G 系列档带来——
+    # g04 的 resolve 直调假人 'u'（True 字面量，进白名单）与场景引擎的 owner.id/False 真 actor、
+    # g25 的 'u-gate'、g10 生命周期档的 user.id（后两处 `{"*"}` 进白名单，理由=被测门不读 perms）、
+    # d458 的纯库行解析快照（白名单都不需要，只是分母 +1）。总量 70→75。
     "flag=False-literal uid=expr wild=False": 1,
-    "flag=False-literal uid=real-row wild=False": 4,
+    "flag=False-literal uid=real-row wild=False": 5,
     "flag=False-literal uid=synthetic wild=False": 3,
     "flag=False-literal uid=synthetic wild=True": 1,
     "flag=True-literal uid=expr wild=False": 1,
-    "flag=True-literal uid=synthetic wild=True": 8,
+    "flag=True-literal uid=synthetic wild=True": 9,
     "flag=absent uid=expr wild=False": 1,
     "flag=absent uid=real-row wild=False": 6,
-    "flag=absent uid=real-row wild=True": 8,
+    "flag=absent uid=real-row wild=True": 9,
     "flag=absent uid=synthetic wild=False": 3,
-    "flag=absent uid=synthetic wild=True": 1,
+    "flag=absent uid=synthetic wild=True": 2,
     "flag=from-row/expr uid=expr wild=False": 2,
     # 2026-12-06：env 两档（test_env_advanced_config / test_env_secret_masking）的
     # `perms={"*"}` 改成 `resolve_project_perms` 解析 + `is_system_admin=me[...]` 照行读
     # ⇒ 各从上一行迁到本行（10→8、24→26）。总数 70 不变：这是形状迁移，不是新增站点。
-    "flag=from-row/expr uid=real-row wild=False": 26,
+    # 2026-12-09：d458 的纯库行解析快照落进本形状（26→27）。
+    "flag=from-row/expr uid=real-row wild=False": 27,
     "flag=from-row/expr uid=real-row wild=True": 5,
 }
 PIN_UNPACK = 0

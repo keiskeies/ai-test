@@ -71,6 +71,18 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     # 无 commit/flush/add/delete；权限位随 object_type 现场定（defect:defect:read / env:config:read），
     # 动态位 objectchange:change:read 只是「能看时间线」的读口。与上面 org_list 一族同形。
     "object_change_list": "对象变更时间线只读投影：select ObjectChange → Page，零写库零外呼；POST 仅承载筛选参数。",
+    # MeterSphere 全量对齐（G01/G04/G09）新增的 10 条同形口，逐条 AST 扫过函数体内全部 Call：
+    # 零 session.add/commit/flush/delete、零外呼（下面每条给的是 Call 扫描 + 人读函数体的行号）。
+    "workspace_get": "工作空间详情：单行 select（workspace_services.py:173-179），POST 仅承载 workspace_id。",
+    "workspace_list": "工作空间列表：select + 聚合投影（workspace_services.py:124-164），POST 仅承载筛选。",
+    "workspace_member_list": "工作空间成员列表：只读 join（workspace_services.py:260-272），零写库。",
+    "workspace_project_list": "工作空间下项目列表：只读 select（workspace_services.py:338-348），零写库。",
+    "workspace_quota_check": "配额核验：委托 check_quota（quota_services.py:185-231，AST 扫过零写入）后原样返回。",
+    "analysis_report_preview": "报表构建器试算：ensure_project_access + _compute_for 纯取数，无定义行不写快照（report_definition_services.py:290-311）。",
+    "analysis_report_export": "报表导出 CSV：读定义行 + 同一 _compute_for，返回文本，零写库（report_definition_services.py:323-357）。",
+    "analysis_report_snapshot_compare": "两快照差集对比：select 两条已落库快照后纯算 diff（report_definition_services.py:544-579），零写库。",
+    "ui_case_run_summary_batch": "UI 用例执行规模批量投影：只 select 用例与 run 两张表后聚合（case_services.py:926-975），零写入。",
+    "ui_case_schedule_batch": "UI 用例日程批量投影：只 select schedule_task 后按 cron 在 Python 里聚合（case_services.py:984-1029），零写入。",
     # —— 边界：有外部动作但不改平台状态。D109 已按同一把尺子量过，业主裁决前留在名单里 ——
     "adb_device_test": "连设备取型号 + screencap，不写库（docstring 自述）；无密钥回显。",
     # D109 的两条（notify_channel_test / model_cfg_probe）已于 D319 修掉：权限位改成写类、
