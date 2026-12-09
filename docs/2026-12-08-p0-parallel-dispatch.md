@@ -1502,3 +1502,169 @@ workbench/creation）+ §L39 记的 23 张列表页表格尺（每张要先喂�
 
 **还没还的债**（不变的部分）：14 − 本轮第四笔的未触达路由 + §L39 记的 23 张列表页表格尺
 （每张要先喂出让 rows>0 的种子）。
+
+---
+
+## §L42 · 第五笔：分享面 + 系统参数主链（`share/:token`、`settings/system-parameters`）
+
+**这笔记三件事**：一条新链怎么把"配置"与"消费"钉在同一页里；antd 两字按钮的空格坑第二次咬人；
+以及**平台级配置留在库里会毒化下一个用例**——这条是本仓 e2e 的第一次显式处理。
+
+### 一、这族的形状：全站唯一不登录渲染的页 + 它唯一的真配置源
+
+`web/e2e/shareSurfaceChain.spec.mjs` 覆盖 `settings/system-parameters` 与 `share/:token`。
+这两页放一条链不是凑数：`app.tsx:291` 明写分享页「必须在 RequireAuth 之外」，而系统参数四个键里
+唯一有真消费点的正是 `site_url`——它经 `siteOrigin()`（`api/systemParams.ts:74`）决定分享链接拼成什么。
+**拆开测就只剩"两页各自能存能读"**，那正是本仓最不该满足的绿。
+
+钉住的四条口径：
+1. `share.enable` 关 ⇒ `ShareButton` 整颗不画（`ui/ShareButton.tsx:52` `if (!enabled) return null`），
+   断的是 `toHaveCount(0)` 而不是 disabled；后端 `share_link_create` 同时拒 409
+   `application_disabled`（`share/services.py:113-126`）——藏起来与拒掉是两道独立防线。
+2. **已建好的链不受开关影响**（`project_settings/models.py:35` 的 description 与
+   `share/services.py:117` 注释是同一条**有意**口径）。正向（新建被拒）与反向（旧链照常看）
+   各钉一次——只钉一侧等于没钉：真正的风险是有人"顺手改安全"，于是昨天发出去的链今天集体打不开。
+3. `prometheus_url` / `selenium_grid_url` **没有消费点**，页面明写「填了不会改变任何一屏」
+   （`systemParameters.tsx` HINT 段 + `:22-27` 那段全仓 grep 证据）。这是为「不为演示造字段」立的哨。
+4. `site_url` 留空 ⇒ 回落 `window.location.origin`。回落分支和被它替代的那条一样真，两条都演。
+
+### 二、`site_url` 有没有真变成别人手里那条链：只有一个可观测点
+
+创建成功的 toast 是全站唯一一处**渲染出来**的 `shareUrl()` 结果
+（`ShareButton.tsx:44` `message.success("分享链接已创建并复制：" + url)`）。
+另一个调用点 `:75` 把同一个串塞进 copyable 的 `text`——那是只喂剪贴板、从不落进 DOM 的一份。
+弹窗表格里看得见的「链接」列是后端相对路径 `share_path`——**读它等于没读 site_url**。
+第一版我写去断 copyable 的 `href`，读代码才发现 `Typography.Text copyable` 的复制件是 `<button>`
+不是 `<a>`，压根没有 href 可断。所以这腿断的是 toast 前缀 `https://tp.example.com/#/share/`
+（token 是动态后缀，只断前缀）。这是本仓第一条**明知期望值不来自 asUser 回执**的断言，
+例外写在文件头：那条链本来就没有别的真相源，前端就是它的生成者。
+
+### 三、平台级配置会毒化下一个用例：用例自己声明起点
+
+系统参数**不挂项目**（`systemParameters.tsx:158-160` 明写不套 ProjectGate），所以 `seedProject`
+造的新项目继承的是上一轮留下的 `site_url`。实测：第一跑超时死在中途，把
+`site_url=https://tp.example.com/` 留在库里，第二跑第一句「未填写站点 URL」就红——
+**一条与本次改动毫无关系的红**。
+
+处置是 `clearSiteParams(token)`：开跑前先 GET 再 PUT 清空两个键、**原样保留另外两个键**
+（PUT 是整批接口，少一个键 422 `validation_error`）。收尾再清一次——那既是还库，
+也真演了回落分支。**用例自己声明起点，才谈得上可重放**；这条以后每个碰平台级配置的 spec 都要照做。
+
+### 四、antd 两字按钮：同一个坑第二次
+
+`getByRole("button", { name: "吊销" })` 匹配不到——antd 把两个汉字的按钮渲成「吊 销」（夹空格做字距）。
+同一个坑 `api.spec.mjs:92` 的 `"创 建"` 已经记过一次，这次换了页又踩。改成 `/吊\s*销/`。
+
+同一段还差点埋一条**永远绿的假断言**：`ShareButton` 在抽屉的 `extra`（标题栏），
+不在 `api-detail-drawer` 里面——第一版把范围缩进 body 去数 `share-open`，那会永远数到 0。
+缩错范围不红，只是悄悄换成另一件事。
+
+### 五、验证与分母
+
+- `platformOpsChain.spec.mjs` 的本地 `waitForWrite` 收进 `helpers.mjs`（连 `pathEnds`/`pathHas`
+  两个 pathname 匹配件一起），两条链共用；跑法与口径未变。
+- scoped：`2 passed (18.3s)`（`.tmp/e2e-sharechain4.log`）。
+- `npx tsc -b` exit 0；`grep -c $'\ufffd'` 两个改动文件均 0。
+- **触达分母 57/10 → 59 触达 / 8 未触达**（`node web/scripts/audit-route-touch.mjs`，
+  分母自证仍是 `69 path + 1 index == 70 element`、`routeCount 67`）。
+  剩余 8 条：`adb/platform` `me` `messages` `orgs` `project-versions` `public-cases`
+  `user-groups` `version-view`。其中 `adb/platform` 与 mixedScene 同条件（要真机），
+  `public-cases` 的坑是**页面根节点没有 testid**（组件返回 fragment），
+  `messages` 要有真事件且**操作者被排除在自己的收件箱外**——这三条不是"还没写"，是各有前置。
+
+**还没还的债**：59 分母剩下的 8 条里可写的 5 条 + §L39 记的 23 张列表页表格尺
+（每张要先喂出让 rows>0 的种子）。
+
+## §L43 · 第六笔：版本链（`project-versions` + `version-view`）—— e2e 打出一个后端真 bug
+
+**这笔记四件事**：一个"能存能读却是摆设"的开关怎么补成全站在意；一条 e2e 怎么把
+`_ensure_default` 的冷启动竞态打成 409 并被顶栏演成"下拉就是不出现"；三条 e2e 里
+**看起来会红其实永远绿**的形状；以及并发下 vitest 那 4→1 条漂移红的归因。
+
+### 一、启用版本管理：一个把承诺写在 tooltip 上却没人兑现的开关
+
+版本管理页那句 tooltip 明写「关闭后，资产表单不再显示版本下拉」，但这个标志原先**只有管理页
+自己读**（`projectVersions.tsx` 的 `version-enable` Switch）。关掉它：GET/POST 都 200、`enabled`
+读回来是 `false`，全站下拉一个都不消失——开关成了摆设，tooltip 是句谎话。
+
+修法没有在七个消费点各读一次标志，而是让**候选接口自己回空**：
+`version_options`（`versioning/services.py:289`）在 `_ensure_default` **之前**先查
+`ProjectVersionSetting`，`enabled=false` 就直接 `return []`。这一处改动的杠杆来自消费侧既有约定
+——**候选为空 = 不画这个控件**（`shell.tsx` 的 `opts.length===0` 与 `VersionSwitcher` 的
+`return null`，各页的 `versionOpts.length>0`）。只影响候选、不动数据：已有行的 `version_id`
+与出参 `version_name` 一律保留，视图页 `detail-version` 照旧显示版本名。
+
+前端那半边把散在各页的版本候选收进 `web/src/shared/versionOptions.ts` 一份（store +
+`refreshVersionOptions(projectId, force)`，带去重 inflight 与 latestSeq），管理页改完状态/
+切换开关后**主动推**一次（`projectVersions.tsx:287`、`afterMutate :217`）。
+**「哪个版本可用」这件事不能由七个组件各持一份缓存**——那是"我这页刷新了、你那页还旧"的成因。
+
+对应测试：`test_d296_version_guard.py` 里那条既断 GET/POST 往返，**也断
+`assert await _options(client, h, pid) == []`**（`test_d295_project_versions.py:230`）。
+只测往返还漏着那句真话——当年就是漏在这一句上，标志存得下来读得回来、却什么也不管。
+
+### 二、e2e ④ 打出冷启动竞态：`_ensure_default` 被两条读路径同时打
+
+`web/e2e/versionChain.spec.mjs` ④ 进新项目就等顶栏 `global-version`，60s 超时红。日志里那发
+`409 Conflict` 才是真相（`.tmp/e2e-versionchain2.log:244` 是
+`GET /project-version-options`，run1 `:283` 是 `GET /project-versions`）：进入一个**新项目**时
+顶栏的 options 与页面的 list 各打一次 `_ensure_default`，两条都先 SELECT 到空、各自 INSERT
+v1.0.0，第二条撞 `uq_project_version_name` → IntegrityError → 最外层 handler 翻成 409 →
+顶栏把这一发 catch 成"没候选" → `VersionSwitcher` return null。用户看到的就是"版本下拉就是不出现"，
+**而且只在新项目第一次进的时候出现**——单测永远碰不到这个窗口。
+
+修法（`services.py:48` `_ensure_default`）：捕获 `IntegrityError` → `rollback()` 掉自己那次
+INSERT → **新事务里**读到赢家那一条；`raced is None` 才 `raise`（不掩盖别的唯一键冲突）。
+赢家是谁不重要，两条走的是同一条读路径，答案必须是同一份。
+
+竞态没法用 HTTP 层证明：pytest conftest 每条测试共用**一个** session（`AsyncSession(bind=conn)`），
+`asyncio.gather` 两个请求在测试里是串行的。所以 `test_ensure_default_recovers_from_race`
+直接 monkey-patch `session.execute`，把**第一次** SELECT 硬替成返回 None，逼出真·
+IntegrityError 分支，第二次 SELECT 走真的读到赢家。变异证明：把 `try/except` 退化成裸
+`await db.commit()` → 该条红（1 failed），恢复 → `11 passed in 31.50s`
+（`.tmp/pytest-versioning-gate2.log`）。**这条红过才算测到了东西。**
+
+### 三、三条"永远绿"的形状（本仓 e2e 的假绿清单又长三截）
+
+1. **折叠筛选里的 testid 断 `toHaveCount(0)` 是永久绿的**。`api-version-filter`（`api.tsx:1178`）
+   与 `fc-filter-version`（`functionalCases.tsx:1131`）都在 ListToolbar 的 `filters` 槽里，
+   而 `lt-panel` 那个 Popover 带 `destroyOnHidden`（`ListToolbar.tsx:629`）——不点「高级搜索」
+   （`lt-search`），整个槽位根本不在 DOM 里。断"开关关掉后筛选消失"必须先 `openAdvanced()`
+   再断。**不红，只是悄悄换成另一件永远成立的事。**
+2. **`antd` Modal.confirm 的标题渲染两次**：`.ant-modal-title`（确认框模式下是空的隐藏 div）
+   与 `.ant-modal-confirm-title`（可见 span）。`getByText("删除版本「X」？")` 两中 → strict mode
+   违规；改 `.first()` 更糟——它恰好选中**隐藏**那个，报 "Received: hidden"。只能
+   `page.locator(".ant-modal-confirm-title")` + `toContainText`。
+3. **hash 路由下 `page.goto` 同一个 hash 是 no-op**。① 里把回收站的用例恢复后 `goto` 回原 URL，
+   组件不重挂、overview 不重取，视图页还停在「另在回收站 1 条」。得点 `vv-reload`。
+
+顺带记两条小的：Dropdown 的禁用项类名是 `ant-dropdown-menu-item-disabled`（不是 Menu 那套
+`ant-menu-item-disabled`），断 `aria-disabled="true"` 更稳；api 创建抽屉**没有取消钮**
+（footer 只有调试与 `api-save`），关它点 `.ant-drawer-open .ant-drawer-close`。
+
+### 四、并发下的 vitest：4 条红 → 1 条红 → 0 条红，都不是代码
+
+本轮 .tmp 里三次全量：00:47 `4 failed | 3421 passed (3425)`（`.tmp/vitest-full.log`，红在
+`emptyStateActions.contract` 棘轮 / `analysis` 回放零取数 / `planDetail` 503 错误条 /
+`SystemDashboardTab` 刷新钮）、01:07 `1 failed | 3424 passed (3425)`（`.tmp/vitest-full2.log`，
+只剩 `systemParameters` 保存那条，正是 §L42 第三节那族平台级配置串味）、
+01:11 `241 passed (241)` / `3539 passed (3539)`（`.tmp/vitest-versionopts2.log`，241 > 234 是
+本轮新增的 spec 进了同一批）。三次里红的那几条**文件都各不相同**、且最后一次一条不剩
+——这个"红集合一直换"的形状就是资源竞争的指纹，不是回归。归因写在日志比对里，
+**不靠"再跑一遍绿了"就当没事**：换红的集合 + 全部落在 timeout/时序敏感的断言上，才是证据。
+
+### 五、验证与分母
+
+- 版本族 pytest：`11 passed in 31.50s`（`.tmp/pytest-versioning-gate2.log`，d295 + d296 两份）。
+- `versionChain.spec.mjs`：`5 passed (14.2s)`（`.tmp/e2e-versionchain5.log`，无 flaky 行）。
+  口径是日志里的 verdict，不是退出码；文件 mtime 早于该日志，绿的正是仓库里这一份。
+- `npx tsc -b` exit 0；本轮改动文件 `grep -c $'\ufffd'` 均 0。
+- **触达分母 59/8 → 61 触达 / 6 未触达**（`node web/scripts/audit-route-touch.mjs`，
+  自证仍 `69 path + 1 index == 70 element`、`routeCount 67`）。剩余 6 条：
+  `adb/platform`（要真机）、`me` `orgs` `user-groups`（三页都是 settings 的薄封装，
+  根 testid 已就位 `page-me`/`page-orgs`/`page-user-groups`）、`messages`（页面是
+  `notifyInbox.tsx`，要有真事件且操作者被排除在自己收件箱外）、`public-cases`（页面根无 testid）。
+
+**还没还的债**：61 分母剩下的 6 条里可写的 4 条（`me` `orgs` `user-groups` `messages`）
++ §L39 记的 23 张列表页表格尺（每张要先喂出让 rows>0 的种子）+ 全套 e2e 跑一次并出 verdict
+（跑之前必须确认 8321 上没有孤儿后端：webServer 的 `reuseExistingServer: true` 会把旧代码端上来）。
