@@ -99,9 +99,17 @@ test("② 就地定位：存 inline_locator 且 element_id 为 null，后端往�
   expect(detail.body.steps[0].inline_locator).toEqual({ type: "xpath", value: "//div[@id='probe']" });
 });
 
-test("⑤ 未开放类型在下拉里 disabled 且写明原因，点它不会选中", async ({ page }) => {
+// ⑤ 的旧标题是「未开放类型在下拉里 disabled 且写明原因」——那个世界已经在 `05e5fc2`
+// （G05：upload/download/switch_frame/switch_window/dialog_accept 全部开放、执行核给真实现）
+// 之后死了：两端 BLOCKED_1C 都是**空表**，而且"空"本身就是被钉住的事实
+// （`ui/commands.ts:88 blocked_1c_is_empty` / 后端 `test_ui_commands.py:102`）。
+// 所以这一腿不再量"拦得住"，改量开放之后的两句真话：
+// ① 曾被拦的命令在真下拉里**选得中**（G05 的承诺落到可点的组件上，此前零 e2e 证据）；
+// ② 服务端防线没跟着撤——upload 缺定位器仍被 422 拒，只是 code 从
+//    `command_not_available`（随空表不可达）换成了 `missing_element_ref`。
+test("⑤ 曾被 R101 拦的命令现在选得中；缺定位器仍被服务端 422 拒（防线换了 code，没撤）", async ({ page }) => {
   test.setTimeout(120_000);
-  const { token, projectId } = await seedProject(page, "t16-blocked");
+  const { token, projectId } = await seedProject(page, "t16-opened");
   await page.goto(PROBE);
   await expect(page.getByTestId("cmdp-type")).toBeVisible();
 
@@ -111,21 +119,24 @@ test("⑤ 未开放类型在下拉里 disabled 且写明原因，点它不会选
   const dropdown = page.locator(".ant-select-dropdown:not(.ant-select-dropdown-hidden)").last();
   await expect(dropdown).toBeVisible();
   const opt = dropdown.locator(".ant-select-item-option").filter({ hasText: "上传" }).first();
-  await expect(opt).toHaveClass(/ant-select-item-option-disabled/);
-  // 原因就写在选项里，文案对齐 validateCommands 的「要到 1C+ 批次才开放」
-  await expect(opt).toContainText("要到 1C+ 批次才开放");
-  await opt.click(); // 点了也不会选中
-  await expect(page.getByTestId("cmdp-type")).toContainText("点击");
+  // 反着钉：这里断的是「不 disabled」。BLOCKED_1C 哪天被人塞回 upload（把已实现的
+  // 能力又锁回抽屉里），这一条立刻红。
+  await expect(opt).not.toHaveClass(/ant-select-item-option-disabled/);
+  await opt.click();
+  await expect(page.getByTestId("cmdp-type")).toContainText("上传");
   await page.keyboard.press("Escape");
-  expect((await cmdJson(page)).type).toBe("click");
+  expect((await cmdJson(page)).type).toBe("upload");
 
-  // 服务端防线仍在（UI 拦不住的老数据也一样被 422 拒）
+  // 服务端防线仍在（UI 拦不住的老数据也一样被 422 拒）：upload 既要定位器也要 input 值，
+  // 这里给 input、不给定位器 ⇒ 命中 LOCATOR_REQUIRED 那一门（commands.py:370）。
   const bad = await asUser(token, "post", "ui-cases", { data: {
-    project_id: projectId, name: "老数据模拟", priority: "P2",
+    project_id: projectId, name: "缺定位器", priority: "P2",
     steps: [{ id: "u1", type: "upload", input: "a.txt" }],
   } });
   expect(bad.status).toBe(422);
-  expect(JSON.stringify(bad.body)).toContain("command_not_available");
+  expect(JSON.stringify(bad.body)).toContain("missing_element_ref");
+  // 空表下这个 code 已经不可达，别再拿它当"防线还在"的证据（曾据此以为拦得住）
+  expect(JSON.stringify(bad.body)).not.toContain("command_not_available");
 });
 
 // ══════════════════════════ T17：真页面（列表 + 命令编辑器 + 调试面板）══════════════════════════

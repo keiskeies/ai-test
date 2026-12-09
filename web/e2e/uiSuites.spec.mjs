@@ -271,3 +271,93 @@ test("⑤ READONLY：行操作整块不渲染，API 直打 403 点名 ui:case:ru
   expect(r.status).toBe(403);
   expect(JSON.stringify(r.body)).toContain("ui:case:run");
 });
+
+test("⑥ 徽标就是取景器：点数字跳到用例页并真按这个套件切片（G04 ①-a/①-b 的跨页那一跳）", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "g04-deeplink");
+  const s = await mkSuite(token, projectId, "取景组");
+  await mkCase(token, projectId, "组内在", s.id);
+  await mkCase(token, projectId, "组外在", null);
+
+  await page.goto(APP + "/#/ui/suites");
+  await parkBallAway(page);
+  const row = page.getByRole("row").filter({ hasText: "取景组" });
+  await expect(row.getByTestId("ui-suite-case-count")).toHaveText("1");
+
+  // 这一跳两侧各自有 jsdom 腿（生产者 uiSuites.test.tsx / 消费者 uiCases.test.tsx
+  // 的 renderAt），**没有任何一条腿真跳过**：路由名写错、参数名写错、消费端读的不是
+  // 那个键，两侧的单测都照样绿，人一点却是死链。
+  await row.getByTestId("ui-suite-cases-" + s.id).click();
+  await expect(page).toHaveURL(new RegExp("#/ui/cases\\?suite=" + s.id));
+  await expect(page.getByTestId("page-ui-cases")).toBeVisible();
+
+  // 落到用例页后必须是「真按这个套件筛过」：表里只剩组内那条，组外那条不露面。
+  const kept = page.getByRole("row").filter({ hasText: "组内在" });
+  await expect(kept).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "组外在" })).toHaveCount(0);
+  // 筛选条也得亮着并说出这个套件——地址变了但筛选条还空着，就是「链接生效」的假话。
+  const select = page.getByTestId("ui-case-filter-suite");
+  await expect(select).toContainText("取景组");
+  // URL 是界面的投影而不是另一份真相：清掉筛选，地址里的 suite 必须跟着消失。
+  await select.hover(); // antd 的 ✕ 只在 hover 时现身
+  await select.locator(".ant-select-clear").click();
+  await expect(page).not.toHaveURL(/suite=/);
+});
+
+test("⑦ 「未编组」上线的是 suite_unfiled_only=true，哨兵 __unfiled__ 一个字都不许上线", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { token, projectId } = await seedProject(page, "g04-unfiled");
+  const s = await mkSuite(token, projectId, "有组组");
+  await mkCase(token, projectId, "编了组的", s.id);
+  const free = await mkCase(token, projectId, "没编组的", null);
+
+  const gets = [];
+  page.on("request", (rq) => {
+    if (rq.method() === "GET" && rq.url().includes("/ui-cases")) gets.push(rq.url());
+  });
+
+  await page.goto(APP + "/#/ui/cases?suite=__unfiled__");
+  await expect(page.getByTestId("page-ui-cases")).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "没编组的" })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "编了组的" })).toHaveCount(0);
+
+  // 界面上的保留字只是界面态：任何一条真上线的 GET 都不许带它（带了 = 后端把
+  // 它当字面 id 查，等值谓词查不到任何行，于是筛选条亮着、空表说「没有」）。
+  expect(gets.length).toBeGreaterThan(0);
+  expect(gets.some((u) => u.includes("__unfiled__"))).toBe(false);
+  expect(gets.some((u) => u.includes("suite_unfiled_only=true"))).toBe(true);
+  // 服务端真按这条谓词切片（不是前端筛的）：直连后端拿同一条用例id
+  const r = await asUser(token, "get",
+    `ui-cases?project_id=${projectId}&suite_unfiled_only=true&size=100`);
+  expect(r.status).toBe(200);
+  expect(r.body.items.map((x) => x.id)).toContain(free.id);
+});
+
+test("⑧ 深链指向查无此套件的 id：坦白而不是静默清空，清掉后地址与请求一起瘦", async ({ page }) => {
+  test.setTimeout(120_000);
+  await seedProject(page, "g04-ghost");
+  const ghost = "7f0c1a9e-2b3d-4e5f-8a1b-2c3d4e5f6a7b";
+
+  // 这一腿把 §L32 挂账的「ghost-Suite 只有桩级证据」变成真浏览器证据：
+  // 老链接/别人分享的 id 过期了，界面不许演「筛完了，一条没有」，要说出认不出这个套件。
+  const gets = [];
+  page.on("request", (rq) => {
+    if (rq.method() === "GET" && rq.url().includes("/ui-cases")) gets.push(rq.url());
+  });
+  await page.goto(APP + "/#/ui/cases?suite=" + ghost);
+  await expect(page.getByTestId("page-ui-cases")).toBeVisible();
+  const alert = page.getByTestId("ui-case-suite-missing");
+  await expect(alert).toBeVisible();
+  await expect(alert).toContainText(ghost.slice(0, 8));
+
+  // 一键清除之后：地址瘦回去、Alert 消失、**新发出去的请求**不再带这个 id。
+  // 为什么要"新发的"：只看"现在没有带 ghost 的请求"是恒真的（清除前那些带 ghost 的
+  // 请求本来就只在首屏那几条里，不重新数一遍，清除没重新取数也照样绿）。
+  const before = gets.length;
+  await page.getByTestId("ui-case-suite-missing-clear").click();
+  await expect(page).not.toHaveURL(/suite=/);
+  await expect(alert).toHaveCount(0);
+  await expect
+    .poll(() => gets.length > before && !gets.slice(before).some((u) => u.includes(ghost)))
+    .toBe(true);
+});
