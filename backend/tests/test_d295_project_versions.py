@@ -239,3 +239,46 @@ async def test_version_update_tristate_and_enable_switch(client, make_user) -> N
     r = await client.patch(_BASE + f"/project-versions/{v['id']}", headers=h, json={
         "project_id": pid, "version_id": v["id"], "status": "archived"})
     assert r.status_code == 422, r.text
+
+
+# ══════════ 补：冷启动竞态（e2e versionChain ④ 打成 409 才暴露）══════════
+async def test_ensure_default_recovers_from_race(session) -> None:
+    """顶栏的 options 与页面的 list 在同一次进入项目时会各打一次；两条都走 `_ensure_default`。
+
+    此前两条各自 SELECT→空→INSERT v1.0.0，第二条撞 `uq_project_version_name` 抛 IntegrityError，
+    被最外层 exception handler 翻成 409 Conflict；顶栏把这一发 catch 成"没候选"、`VersionSwitcher`
+    return null——用户看板变成"版本下拉就是不出现"（e2e versionChain ④ 就是这么红的）。
+    修法：捕获 IntegrityError → rollback 自己那次 INSERT → 新事务里读到赢家那一条。
+
+    这里用 monkey-patch 把第一次 SELECT 硬替成 None，逼出真·竞态（HTTP 层的 asyncio.gather 共用
+    session 反而证不了这条腿）。第二次 SELECT 走真的，读到 first——就是回滚后赢家查的读路径。
+    """
+    from app.modules.versioning import services
+
+    pid = "race-" + __import__("uuid").uuid4().hex[:8]
+    first = await services._ensure_default(session, pid)
+    assert first.name == "v1.0.0"
+    first_id = first.id  # 提前抓：rollback 会让 session 里所有 ORM 实例过期，避免下面访问 first.id 触发再读
+
+    orig_execute = session.execute
+    calls = {"n": 0}
+
+    async def fake_execute(stmt, *a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            class _Empty:
+                def scalar_one_or_none(self_inner):
+                    return None
+            return _Empty()
+        return await orig_execute(stmt, *a, **kw)
+
+    session.execute = fake_execute
+    try:
+        second = await services._ensure_default(session, pid)
+    finally:
+        session.execute = orig_execute
+    # 走 IntegrityError 分支：session.rollback() + 新事务 SELECT 读到赢家（就是 first）
+    assert second.id == first_id
+    # 快路径没被误动：第三次进入直接读到既有那一条，不再 INSERT 也不 rollback。
+    third = await services._ensure_default(session, pid)
+    assert third.id == first_id

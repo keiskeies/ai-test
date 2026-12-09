@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import column, func, select, table
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import ApiError, OkOut, Page, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
@@ -53,7 +54,20 @@ async def _ensure_default(db, project_id: str) -> ProjectVersion:
     v = ProjectVersion(project_id=project_id, name="v1.0.0", description="系统默认版本",
                        status="open", latest=True)
     db.add(v)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # 冷启动竞态：顶栏的 options 与页面的 list 会同时打到这里，两个事务都先 SELECT 到空、
+        # 各自 INSERT v1.0.0，第二个撞 uq_project_version_name。回滚自己那次 INSERT，
+        # 让另一条先到的一赢——两条走的是同一条读路径，赢家是谁不重要，答案得是同一份。
+        # rollback 结束当前事务，MySQL 下一次 SELECT 是**新快照**，能看到别人已提交的那一条。
+        await db.rollback()
+        raced = (await db.execute(select(ProjectVersion).where(
+            ProjectVersion.project_id == project_id).order_by(ProjectVersion.created_at).limit(1)
+        )).scalar_one_or_none()
+        if raced is None:
+            raise
+        return raced
     return v
 
 
