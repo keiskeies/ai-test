@@ -174,6 +174,10 @@ export const MENU: Group[] = [
       { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
       // 2026-12-10 业主：系统设置归"平台级治理"这一组，模型配置是平台级配置，放这里。
       // 它原来收在「平台管理」索引里（2026-11-26 独立成页时），现在回到系统设置一级。
+      // 模型配置：平台治理页的卡片之一。2026-12-10 曾把它从菜单里删掉换成 /platform，
+      // 结果 /models 不再是"菜单页"，页签条只能拿 URL 尾段当标题（显示成 models）。
+      // 保留为 hidden 叶子：不进侧栏/页签条，但让「这是一页菜单」的事实留在 PATH_TO_KEY 里。
+      { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined />, hidden: true },
       { key: "integrations", label: "服务集成", testid: "nav-integrations", to: "/integrations", icon: <NodeIndexOutlined />, hidden: true },
       { key: "resource-pools", label: "资源池", testid: "nav-resource-pools", to: "/resource-pools", icon: <HddOutlined />, hidden: true },
       { key: "plugins", label: "插件管理", testid: "nav-plugins", to: "/plugins", icon: <BoxesOutlined />, hidden: true },

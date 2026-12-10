@@ -36,10 +36,8 @@ import { antdThemeFor } from "../ui/antdTheme";
 // 因为「侧栏加了项、页签条没跟着加」正是这次改版要消灭的那类不一致。
 const TASK_TABS = ["任务中心", "运行记录", "测试计划", "报告中心", "分析", "定时任务"];
 const TRACK_TABS = ["功能用例", "公共用例库", "缺陷管理", "用例评审", "测试管理首页"];
-const API_TABS = ["接口首页", "接口管理", "接口用例", "同步源", "场景编排", "数据集", "API Mock"];
-/** 直调 store 时用的「固定段画得出来」谓词：这些用例站的都是常规菜单落点
- *  （隐藏叶子那种「落点但固定段画不出来」的情形，由下面的专项用例单独钉）。 */
-const DRAW = (p: string) => ["/defects", "/reports"].includes(p);
+// G16：接口报告是 API 模块的第 8 个落点（在这之前漏加，导致固定段条数与断言全部错位）。
+const API_TABS = ["接口首页", "接口管理", "接口用例", "同步源", "场景编排", "数据集", "API Mock", "接口报告"];
 
 function Harness() {
   const nav = useNavigate();
@@ -297,8 +295,8 @@ describe("边界与恢复", () => {
   });
 
   it("真·刷新水合：模块重新求值时从 sessionStorage 读回集合（菜单落点本就不该在里面）", async () => {
-    syncLocation("/defects", "", DRAW);  // 菜单落点且固定段画着它：不进历史
-    syncLocation("/scene/7", "", DRAW);  // 详情：进历史
+    syncLocation("/defects", "");  // 菜单落点且固定段画着它：不进历史
+    syncLocation("/scene/7", "");  // 详情：进历史
     // 模拟真刷新：内存清零（persist 只在写路径调用，这里 setState 不覆写存储），
     // 再重新求值模块 —— loadInitial 从 sessionStorage 水合。
     useShellTabsStore.setState({ tabs: [], activeKey: "", pendingClose: null });
@@ -351,47 +349,51 @@ describe("边界与恢复", () => {
 
 describe("shellTabs 状态层（直调）", () => {
   it("关当前页签先挂账：路由没到达目标（被拦/改道）就不删页签", () => {
-    syncLocation("/scene/7", "", DRAW);
+    syncLocation("/scene/7", "");
     const target = requestClose("/scene/7");
     expect(target).toBe("/scene"); // 历史清空 → 回落所属列表页
     expect(useShellTabsStore.getState().pendingClose?.key).toBe("/scene/7");
     // useBlocker 拦下跳转后用户改道去了别处（路由事件落在非目标地址）
-    syncLocation("/defects", "", DRAW);
+    syncLocation("/defects", "");
     const st = useShellTabsStore.getState();
     expect(st.pendingClose).toBeNull();
     expect(st.tabs.some((t) => t.key === "/scene/7")).toBe(true); // 页签还在——没骗人
   });
 
   it("菜单落点 requestClose 恒为 null（不在历史段里，天然关不掉）", () => {
-    syncLocation("/reports", "", DRAW);
+    syncLocation("/reports", "");
     expect(requestClose("/reports")).toBeNull();
     expect(useShellTabsStore.getState().pendingClose).toBeNull();
     expect(useShellTabsStore.getState().tabs).toEqual([]);
   });
 
-  it("隐藏叶子（落点但固定段画不出来）进历史段：两边都不画会让整条栏空掉", () => {
-    // /notify/channels 在 PATH_TO_KEY 里（是菜单落点），但它 hidden，固定段筛掉它。
-    // 若还按「落点不进历史」处理，条上就一条 tab 都没有（e2e nav.spec 抓到的真缺陷）。
-    const drawsNothing = () => false;
-    syncLocation("/notify/channels", "", drawsNothing);
-    expect(useShellTabsStore.getState().tabs.map((t) => t.key)).toEqual(["/notify/channels"]);
-    // 真菜单落点仍不进历史（正对照：别把上一条修成「全都进历史」）
-    syncLocation("/reports", "", DRAW);
-    expect(useShellTabsStore.getState().tabs.map((t) => t.key)).toEqual(["/notify/channels"]);
+  it("隐藏叶子也不进历史：它是模块里的页，不是打开的东西", () => {
+    // 业主 2026-12-10：「页面中的功能，点击之后又他妈加到头部的 tab 中去了」——
+    // 平台治理里的资源池/版本视图/模型配置这些 hidden 叶子，每点一张卡片就往顶栏长
+    // 一个可关 tab。它们和 /reports 一样是 PATH_TO_KEY 命中的菜单页，一律不进历史；
+    // 条上的"我在哪"由页签条补一条不可关的当前页项（ShellTabs 的 activeShown 兜底，
+    // 不在这一层测）。
+    syncLocation("/notify/channels", "");
+    expect(useShellTabsStore.getState().tabs).toEqual([]);
+    syncLocation("/reports", "");
+    expect(useShellTabsStore.getState().tabs).toEqual([]);
+    // 正对照：真详情页（/scene/7）仍进历史，别把这条修成「什么都不进」
+    syncLocation("/scene/7", "");
+    expect(useShellTabsStore.getState().tabs.map((t) => t.key)).toEqual(["/scene/7"]);
   });
 
   it("关当前那个历史页签跳右侧相邻，不会误回落列表页", () => {
-    syncLocation("/scene/7", "", DRAW);
-    syncLocation("/scene/8", "", DRAW);
-    syncLocation("/scene/9", "", DRAW);
-    syncLocation("/scene/8", "", DRAW); // 绕回中间那个，让它成为当前页签（顺序不变：7、8、9）
+    syncLocation("/scene/7", "");
+    syncLocation("/scene/8", "");
+    syncLocation("/scene/9", "");
+    syncLocation("/scene/8", ""); // 绕回中间那个，让它成为当前页签（顺序不变：7、8、9）
     // 当前是 /scene/8（中间那个），它右侧还有 /scene/9 → 跳右邻，而不是回列表页
     expect(requestClose("/scene/8")).toBe("/scene/9");
   });
 
   it("关非当前页签不产生跳转（返回 null，删除当场落账）", () => {
-    syncLocation("/scene/7", "", DRAW);
-    syncLocation("/scene/8", "", DRAW); // 当前在 8
+    syncLocation("/scene/7", "");
+    syncLocation("/scene/8", ""); // 当前在 8
     expect(requestClose("/scene/7")).toBeNull();
     const st = useShellTabsStore.getState();
     expect(st.tabs.map((t) => t.key)).toEqual(["/scene/8"]);
@@ -402,16 +404,16 @@ describe("shellTabs 状态层（直调）", () => {
     expect(isTabExcluded("/login")).toBe(true);
     expect(isTabExcluded("/share/abc")).toBe(true);
     expect(isTabExcluded("/shared")).toBe(false); // 前缀判断按段来，别误伤近亲路径
-    syncLocation("/scene/7", "", DRAW);
-    syncLocation("/share/abc", "", DRAW);
+    syncLocation("/scene/7", "");
+    syncLocation("/share/abc", "");
     const st = useShellTabsStore.getState();
     expect(st.tabs.map((t) => t.key)).toEqual(["/scene/7"]);
     expect(st.activeKey).toBe("/scene/7");
   });
 
   it("同路径重访不重复堆页签，只刷新地址（查询串更新、标题保持实体名）", () => {
-    syncLocation("/scene/7", "", DRAW);
-    syncLocation("/scene/7", "?x=1", DRAW);
+    syncLocation("/scene/7", "");
+    syncLocation("/scene/7", "?x=1");
     const st = useShellTabsStore.getState();
     expect(st.tabs.length).toBe(1);
     expect(st.tabs[0].path).toBe("/scene/7?x=1");

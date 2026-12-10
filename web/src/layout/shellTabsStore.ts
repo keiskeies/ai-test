@@ -96,8 +96,8 @@ function persist(): void {
  * 但「是菜单落点」不等于「固定段真画了它」：隐藏叶子（/notify/channels、/settings/mcp
  * 这些收进「平台管理」索引的页）在 PATH_TO_KEY 里，却会被可见性筛子挡在固定段外。
  * 2026-12-10 之前这种页既不进历史也没有固定项，页签条整条是空的（e2e 抓到的真缺陷）。
- * 所以落点判定交给 `drawsFixedItem`（与固定段同一份筛子）：固定段画得出来才算落点，
- * 画不出来就按详情处理，进历史段、标题由 PageHead 报上来。
+ * 所以判定很简单：**PATH_TO_KEY 命中就是菜单页，一律不进历史**（含 hidden 叶子）。
+ * 隐藏叶子在页签条上没有固定项，由页签条补一条不可关的当前页项兜底。
  *
  * 键是 pathname，path 是**含查询串**的完整 href：把查询串一并存下并用于跳转，
  * 「点页签找回带筛选的那次打开」这类 URL 态才真能回来。
@@ -112,8 +112,7 @@ function rememberPane(panes: ShellPane[], pathname: string, search: string,
   return next;
 }
 
-export function syncLocation(pathname: string, search: string,
-                             drawsFixedItem: (pathname: string) => boolean): void {
+export function syncLocation(pathname: string, search: string): void {
   const href = pathname + search;
   const st = useShellTabsStore.getState();
   // 先落「待关闭」的账：只有路由真的到达了关闭时指定的目标，删除才算数。
@@ -131,8 +130,12 @@ export function syncLocation(pathname: string, search: string,
   }
   if (isTabExcluded(pathname)) { persist(); return; }
   const panes = rememberPane(panesBase, pathname, search, "", null);
-  if (PATH_TO_KEY[pathname] !== undefined && drawsFixedItem(pathname)) {
-    // 菜单落点且固定段真画着它：那一项就是当前项，历史段原样留着。
+  if (PATH_TO_KEY[pathname] !== undefined) {
+    // **任何**菜单页都不进历史——包括固定段画不出来的（平台治理里的资源池/版本视图/模型
+    // 配置这些 hidden 叶子）。它们是"模块里的页"，不是"打开的东西"：每点一张卡片就往
+    // 顶栏长一个可关 tab，是业主 2026-12-10 点名的那条死路（"点击之后又他妈加到头部的
+    // tab 中去"）。固定段画着它时，那一项就是当前项；画不出来（hidden）时由页签条补一条
+    // 不可关的当前页项（见 ShellTabs.tsx 的 activeShown 兜底）。
     useShellTabsStore.setState({ tabs, activeKey: pathname, panes });
     persist();
     return;

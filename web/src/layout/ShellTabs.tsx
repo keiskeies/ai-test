@@ -78,13 +78,9 @@ export default function ShellTabs() {
   navRef = nav;
 
   // URL → 历史段（唯一方向的同步；声明在标题 effect 之前，保证同一帧先入栈再改名）。
-  // 落点判定与固定段读同一份筛子：固定段画得出来的落点才不进历史；
-  // 隐藏叶子（/notify/channels、/settings/mcp）画不出来，就按详情进历史——
-  // 否则那种页两边都没有，页签条整条是空的（e2e 抓到的真缺陷）。
-  useEffect(() => {
-    syncLocation(loc.pathname, loc.search,
-      (p) => moduleLeavesFor(p, isSysAdmin, appEnabled).some((l) => l.to === p));
-  }, [loc.pathname, loc.search, isSysAdmin, appEnabled]);
+  // 菜单页一律不进历史（含平台治理里的资源池/版本视图这些 hidden 叶子）——
+  // 它们是模块里的页，不是"打开的东西"；只有详情页（PATH_TO_KEY 未命中）才累积页签。
+  useEffect(() => { syncLocation(loc.pathname, loc.search); }, [loc.pathname, loc.search]);
 
   // 详情页标题升级：PageHead 声明的实体名与当前路径对得上（防串味口径同 HeaderCrumbs）
   // 且它确实在历史段里时，才把菜单叶子名换成实体名。
@@ -117,14 +113,16 @@ export default function ShellTabs() {
     .map((t) => ({ ...t, closable: true }));
   const items: BarItem[] = [...fixed, ...history];
 
-  // 当前页既不在这条栏的固定段里、也不在本模块历史里（平台管理那些工具页、/me）：
+  // 固定段一条都没有时（菜单外地址 /me、或当前模块的可见叶子全被开关关掉），
   // 补一条**不可关**的当前页项，否则条上一条都不亮，「我在哪」就断了。
   // 不可关是因为它没有可回的列表页——关掉它没有去处，那个叉就是废的。
-  // 用 key 比而不是 path：历史项的 path 带查询串（/scene/7?x=1），
-  // 拿它和 loc.pathname（无查询串）比永远不等，会平白补出第二条当前页。
+  //
+  // 只在**固定段为空**时补，不在"当前页不在固定段里"时补：平台治理里的资源池/版本视图
+  // 这类 hidden 叶子确实不在固定段上，但它们属于当前模块，固定段已经指出"你在系统设置"；
+  // 再追加一条"资源池"就是业主 2026-12-10 说的「点击之后又他妈加到头部的 tab 中去」——
+  // 点三张卡片，条上就多出三条。当前页的身份由侧栏高亮 + 页面自身标题说。
   const activeShown = items.some((t) => t.key === loc.pathname || t.path === loc.pathname);
-  // 登录/分享页在壳外（TabExcluded），壳万一被挂上也别给它们长出一条页签。
-  if (!activeShown && !isTabExcluded(loc.pathname)) {
+  if (!activeShown && fixed.length === 0 && !isTabExcluded(loc.pathname)) {
     const title = fallbackTitleFor(loc.pathname);
     items.push({ key: "current:" + loc.pathname, path: loc.pathname, title, closable: false });
   }
