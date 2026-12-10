@@ -130,6 +130,8 @@ export function syncLocation(pathname: string, search: string): void {
   }
   if (isTabExcluded(pathname)) { persist(); return; }
   const panes = rememberPane(panesBase, pathname, search, "", null);
+  // 菜单页不进历史。判据是「精确命中的落点」——菜单页是"模块里的页"，不是"打开的东西"。
+  // 不能用 currentKey：它对 /scene/7 也前缀回落到 scene，会把详情页也当成菜单页。
   if (PATH_TO_KEY[pathname] !== undefined) {
     // **任何**菜单页都不进历史——包括固定段画不出来的（平台治理里的资源池/版本视图/模型
     // 配置这些 hidden 叶子）。它们是"模块里的页"，不是"打开的东西"：每点一张卡片就往

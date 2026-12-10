@@ -80,15 +80,14 @@ test.describe("环境 + 平台登记面主链", () => {
     expect(JSON.stringify(srcAgain.config.vars), "改副本不许脏源环境").toContain("127.0.0.1:9999");
     expect(JSON.stringify(copyAgain.config.vars)).toContain("changed-only-in-copy");
 
-    // ── ② 平台管理二级导航：这三张登记表的入口在这里（侧栏那三条是 hidden） ─────
-    await page.goto(APP + "/#/settings");
-    await expect(page.getByTestId("settings-tabs")).toBeVisible();
-    await page.getByRole("tab", { name: "平台管理" }).click();
-    await expect(page.getByTestId("platform-hub")).toBeVisible();
-    // 入口不是死链：点「服务集成」那张卡真把人送到 /integrations（路由收敛进二级导航后，
-    // 「索引页的链接与路由表还对不对」只有真点一次才知道）。
-    await page.getByTestId("platform-link-/integrations").click();
+    // ── ② 平台治理：这三张登记表的入口在左侧 tab 里（侧栏那三条是 hidden） ─────
+    await page.goto(APP + "/#/platform");
+    await expect(page.getByTestId("page-platform-governance")).toBeVisible();
+    await expect(page.getByTestId("platform-tab-resource-pools")).toBeVisible();
+    // 切 tab 不动路由；点「服务集成」那个 tab，右侧内容换成它。
+    await page.getByTestId("platform-tab-integrations").click();
     await expect(page.getByTestId("page-integrations")).toBeVisible();
+    await expect(page).toHaveURL(/#\/platform$/);
 
     // ── ③ 服务集成：UI 建一条带令牌的，回执与页面都只回末 4 位 ─────────────────
     // 首屏空表那句是登记面自己的诚实空态（裸字符串 emptyText，无 testid）——按文本断，

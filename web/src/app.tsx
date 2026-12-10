@@ -288,7 +288,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "system/audit-logs", element: <AuditLogsPage /> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
       { path: "system/dashboard", element: <SystemDashboardPage /> },
-      // 2026-12-10：平台级配置与治理的独立入口（原来混在项目设置的 Tab 里）。
+      // 2026-12-10：平台治理是**页内 tab**（切 tab 不动路由），所以这里只有一条路由；
+      // 各分区原有的独立页（/models、/integrations …）保留，供外部深链直接进入。
       { path: "platform", element: <PlatformGovernancePage /> },
       // G1 / G3：工作空间与用户组不挂 /system/ 前缀——它们的读门是"空间角色 / 组织管理位"，
       // 空间管理员与组织管理员都要能进。前缀在这里就是门禁语义的一部分，

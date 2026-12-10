@@ -31,7 +31,7 @@ Object.defineProperty(window, "matchMedia", {
 import Shell from "./shell";
 import { resetShellTabs } from "./shellTabsStore";
 import { modulesFor } from "./navMenu";
-import PlatformHub from "../settings/PlatformHub";
+import PlatformGovernancePage from "../pages/platformGovernance";
 
 // ProLayout 用 matchMedia 判断断点；jsdom 没有 matchMedia，桌面断点查询会落到「移动端」,
 // 侧栏菜单整棵不渲染（实测：nav-mcp/nav-plans 找不到，而真浏览器 1440 一切正常）。
@@ -242,9 +242,10 @@ describe("二期模块入口已翻真", () => {
     expect(screen.queryByTestId("nav-mcp")).toBeNull();
     expect(screen.queryByTestId("nav-skills")).toBeNull();
     cleanup();
-    render(<MemoryRouter><PlatformHub /></MemoryRouter>);
-    expect(screen.getByTestId("platform-link-/settings/mcp")).not.toBeNull();
-    expect(screen.getByTestId("platform-link-/settings/skills")).not.toBeNull();
+    // 入口在平台治理的左侧 tab 里（2026-12-10 起是页内 tab，不占路由）。
+    render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
+    expect(screen.getByTestId("platform-tab-mcp")).not.toBeNull();
+    expect(screen.getByTestId("platform-tab-skills")).not.toBeNull();
   });
 });
 
@@ -294,6 +295,11 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
 // 旧断言钉的是「nav-notify 按身份显隐」。新 IA 下这些页对**所有身份**都不在导航里，
 // 身份门禁仍在（设置页的 Tab 只对系统管理员显示）。这里钉两件事：
 // ① 可见叶子集合不再含这些落点（不许悄悄回流）；② 平台管理索引页列出全部入口。
+/** 平台治理的 11 个分区 key（页内 tab 标识，不是 URL）。 */
+const PLATFORM_TAB_KEYS = [
+  "models", "integrations", "resource-pools", "plugins", "mcp", "skills",
+  "notify-channels", "system-parameters", "audit-logs", "system-dashboard", "version-view",
+];
 const PLATFORM_PATHS = [
   "/models", "/integrations", "/resource-pools", "/plugins", "/settings/mcp", "/settings/skills",
   "/notify/channels", "/settings/system-parameters", "/system/audit-logs", "/version-view",
@@ -306,9 +312,12 @@ describe("平台治理入口：导航不再平铺、平台管理索引页承接"
     for (const p of PLATFORM_PATHS) expect(paths.has(p)).toBe(false);
   });
 
-  it("平台管理索引页列出全部 11 个入口", () => {
-    render(<MemoryRouter><PlatformHub /></MemoryRouter>);
-    for (const p of PLATFORM_PATHS) expect(screen.getByTestId(`platform-link-${p}`)).not.toBeNull();
+  it("平台治理页列出全部 11 个分区（左侧 tab，切 tab 不动路由）", () => {
+    // 2026-12-10：索引卡片改成左侧垂直 tab；tab 是页内状态，不挂子路由。
+    render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
+    for (const k of PLATFORM_TAB_KEYS) {
+      expect(screen.getByTestId(`platform-tab-${k}`)).not.toBeNull();
+    }
   });
 });
 
