@@ -250,15 +250,10 @@ export default function Shell() {
         menu={{ locale: false }}
         breadcrumbRender={false}
         // 顶栏内容槽（业主 2026-12-10：「顶部不要面包屑，换成 tab」）：
-        // 项目选择器在最左（与 MeterSphere 同序），其后是页签条——固定段是当前模块的二级页面，
-        // 历史段是本窗口打开过的详情。位置仍是官方钩子 headerContentRender，
-        // 不自己写一层 div 去蹭 header 的 flex（那会与 actions 抢行宽）。
-        headerContentRender={() => (
-          <div className="tp-topbar-main">
-            {!inConfigModule && <ProjectSwitcher />}
-            <ShellTabs />
-          </div>
-        )}
+        // 只剩页签条——项目选择器同日移到右侧操作区（见 actionsRender），这一槽整条给 tab。
+        // 位置仍是官方钩子 headerContentRender，不自己写一层 div 去蹭 header 的 flex
+        // （那会与 actions 抢行宽）。
+        headerContentRender={() => <ShellTabs />}
         // 高亮口径：ProLayout 按 location.pathname 匹配 route.path。侧栏只画模块，
         // 所以给它「当前地址所属模块的落点」——在 /scene/7 上亮的是 API 测试那一项
         // （模块归属经 currentKey 的前缀回落），而不是什么都不选中。
@@ -274,18 +269,19 @@ export default function Shell() {
           </span>
         )}
         actionsRender={() => [
-          ...(inConfigModule ? [] : [<VersionSwitcher key="version" />]),
-          <Tooltip key="search" title="全局快捷查找（⌘/Ctrl+K）">
-            {/* 原生 button，不是只读 Input：它天生只做一件事——唤起命令面板。
-                此前用 readOnly 的 Input 伪装，光标、选区、满键盘可聚焦让它看着能打字，
-                点进去却只是弹面板，是"玩具感"来源之一。原生 button 自带 Enter/Space、
-                焦点环与 role=button，不需要额外补 tabIndex / onKeyDown。 */}
-            <button type="button" data-testid="shell-search" className="tp-shell-search"
+          // 项目选择器与版本选择器是一对「看哪个项目 / 看哪个版本」的筛选器（业主
+          // 2026-12-10：「顶部的项目选择框放到 tab 右边去，和版本号选择框挨一起」）。
+          // 挨着摆才读得出它们是同一件事；留在页签条左边会让人以为它筛的是页签。
+          ...(inConfigModule ? [] : [<ProjectSwitcher key="project" />, <VersionSwitcher key="version" />]),
+          // 搜索退成一枚图标钮（业主 2026-12-10：「搜索框改成一个按钮，点击后弹出搜索框」）：
+          // 它做的事和 ThemeToggle / 铃铛一样——一个动作，不需要一条 260px 的框占住顶栏。
+          // 点开的还是同一个命令面板，Ctrl/⌘+K 与 / 两条快捷键照旧。仍是原生 button：
+          // 曾用 readOnly Input 伪装，看着能打字、点开只是弹面板。
+          <Tooltip key="search" title="搜索（⌘/Ctrl+K）">
+            <button type="button" data-testid="shell-search" className="tp-iconbtn"
               aria-label="全局快捷查找，打开搜索面板"
               onClick={() => setPalette((p) => ({ open: true, nonce: p.nonce + 1 }))}>
-              <SearchOutlined className="tp-shell-search-icon" />
-              <span className="tp-shell-search-placeholder">搜索接口 / 场景 / 用例</span>
-              <kbd className="tp-shell-kbd">Ctrl K</kbd>
+              <SearchOutlined size={17} />
             </button>
           </Tooltip>,
           <ThemeToggle key="theme" />,

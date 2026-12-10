@@ -432,16 +432,10 @@ body {
   inset-inline-start: var(--tp-metric-sider-collapsed-w);
   width: calc(100% - var(--tp-metric-sider-collapsed-w));
 }
-/* 顶栏内容槽 = 项目选择器 + 页签条（业主 2026-12-10「顶部不要面包屑，换成 tab」）。
-   槽本身是 ProLayout 给的 flex:1 容器。这里是**可收缩**的那一半：项目选择器固定宽度，
-   页签条吃掉剩余宽度，放不下时在栏内横向滚动（不是把右侧操作区挤出视口）。
+/* 顶栏内容槽 = 页签条（业主 2026-12-10「顶部不要面包屑，换成 tab」）。
+   槽本身是 ProLayout 给的 flex:1 容器；项目选择器同日搬去右侧操作区，这一槽整条给 tab。
    overflow:hidden 是必需的一条——没有它，页签条的内部滚动容器会把 min-content
    宽度撑到外面，右侧用户菜单被裁出视口（2026-12-10 实测溢出 61px）。 */
-.tp-topbar-main {
-  display: flex; align-items: center; gap: 12px;
-  min-width: 0; height: 100%; overflow: hidden;
-}
-.tp-topbar-main .tp-project-switcher { flex: 0 0 auto; }
 /* 页签条能横向滚，但滚动条看不见（56px 高的行里挂一条 10px 的条太丑）。
    1440 宽下 7 个 14px 的中文页签比可用位置多 35px，1280 宽多 173px——
    这个缺口不是排版没调好，是内容的客观宽度，只能靠滚动消化。
@@ -456,7 +450,7 @@ body {
   scroll-behavior: smooth;
 }
 /* 内容槽本身（ProLayout 给的 `<div style={{flex:1}}>`）默认 `min-width: auto`——
-   flex 子项按内容最小宽度撑住、不肯缩，于是「项目选择器 + 页签条」整体压到右侧操作区上
+   flex 子项按内容最小宽度撑住、不肯缩，于是页签条整体压到右侧操作区上
    （2026-12-10 实测：关闭按钮被版本选择器盖住、点空）。这里放开收缩并裁切，
    收缩后由页签条的内部横向滚动接手（「更多」下拉已按同轮业主要求删除，
    兜底就是这条滚动本身——加了一档右侧渐隐，让「还能滑」看得见）。 */
@@ -487,111 +481,30 @@ body {
 .ant-pro-layout .ant-pro-global-header-header-actions-item .ant-input-affix-wrapper { height: 32px; }
 .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { height: 32px; }
 .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { height: 32px; }
-/* 顶栏搜索触发钮与项目切换的宽度只在这里声明（2026-12-02 从内联 style 挪出来）：
-   内联样式没有「媒体查询」这一档，窄屏只能靠 !important 去压；挪成类之后，
-   同一份宽度在 1150/900 断点上直接改值，无需和特异性搏斗。
-   搜索钮是原生 button（2026-12-02 二次修正）：此前是 readOnly Input 伪装成按钮，
-   看着能打字、点开却只是弹面板。样式全手写，不再继承 .ant-input-* 的任何东西。 */
-.tp-shell-search {
-  flex: 0 1 260px;
-  min-width: 160px;
-  /* 内容比宽度长时按「占位文案先省略」处理，快捷键标记不许被切掉半截 */
-  overflow: hidden;
-  height: var(--tp-metric-control-h);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 9px;
-  border: 1px solid var(--tp-border);
-  border-radius: var(--tp-radius-md);
-  background: var(--tp-bg-container);
-  color: var(--tp-text-3);
-  font-size: var(--tp-fs-sm);
-  font-family: inherit;
-  line-height: 1;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color .12s, color .12s;
+/* 项目切换器（2026-12-10 起住在右侧操作区，紧贴版本选择框）：宽度钉死，
+   项目名长度不该让顶栏跟着跳（实测曾到 316px，把右边的控件一路挤窄）。
+   原先住内容槽时它要和页签条抢宽度，所以留了 200~240 的弹性档；现在页签条
+   独占那一槽，这里给一个固定档就够了。 */
+.ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
+  width: 200px;
 }
-/* ───────────── 焦点环（有意保留，别全局砍） ─────────────
-   全站按钮/链接的 :focus-visible 走 antd 的 outline（3px + offset 1）。浮层关闭时
-   rc-trigger 把焦点送回触发按钮，于是「点完按钮上多一圈」——2026-12-03 查过，这不是
-   波纹残留（wave 已由 ConfigProvider 整体关掉），是键盘用户关掉弹层后唯一的「我在哪」
-   线索，点任意空白即消失，业主裁定保留。症状对照：鼠标点普通按钮/点 X 关抽屉都不出环，
-   Esc 关抽屉、点 Popconfirm「取消」会出环（Chromium 把程序化回送的焦点判成 visible）。
-   所以**不要**用 `outline: none` 一关了之——motion.contract.test.ts 有一条契约盯着。 */
-.tp-shell-search:hover { border-color: var(--tp-border-hover); color: var(--tp-text-2); }
-.tp-shell-search:focus-visible {
-  outline: 2px solid var(--tp-primary-300);
-  outline-offset: 1px;
-  border-color: var(--tp-primary-400);
-}
-.tp-shell-search-icon { flex: none; color: var(--tp-text-4); }
-.tp-shell-search:hover .tp-shell-search-icon { color: var(--tp-text-3); }
-.tp-shell-search-placeholder {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-/* 快捷键是「说明」不是「按钮」：灰底小方块、等宽，权重低于占位文案 */
-.tp-shell-kbd {
-  flex: none;
-  padding: 1px 5px;
-  border: 1px solid var(--tp-split);
-  border-radius: var(--tp-radius-sm);
-  background: var(--tp-bg-layout);
-  color: var(--tp-text-4);
-  font-family: var(--tp-mono);
-  font-size: var(--tp-fs-xs);
-  line-height: 14px;
-}
-/* 项目切换的宽度钉死：项目名长度直接决定这块多宽（实测 316px），
-   以前它越长、右侧搜索就被压得越窄（搜索钮曾被挤到 155，Ctrl K 标记切在边框上）。
-   顶栏是固定骨架，控件宽度不该随数据长度跳。
-   2026-12-10 起项目选择器住在顶栏内容槽（.tp-topbar-main）而不是操作区；
-   同日块内多了页签条，240px 的固定宽会把 tab 挤到只剩半截（实测滚动区 385/438），
-   所以改成 200~240 的弹性档：先让到 200，仍放不下才由页签条自己横向滚动。 */
-.tp-topbar-main .tp-project-switcher {
-  flex: 0 1 240px;
-  width: 240px;
-  min-width: 200px;
-  max-width: 240px;
-}
-/* 顶栏窄屏自适应：操作区合计约 646px，窄视口只剩用户项能收缩，
+/* 顶栏窄屏自适应：窄视口只剩用户项能收缩，
    实测 768px 时「系统管理员」被挤成 39×39 的两行竖排（业主截图同款）。
-   三档：①用户名永不折行（先把字钉住，最坏也只是溢出而非变两行）；
-   ②≤1150 搜索框退成图标钮（只读触发框，点开命令面板的功能不丢）；
-   ③≤900 版本切换让位（项目内仍可从页面内选版本）。
-   搜索框是 Input，data-testid 落在内层 input 上，这里用 wrapper 的 className。 */
+   两档：①用户名永不折行（先把字钉住，最坏也只是溢出而非变两行）；
+   ②≤900 版本切换让位（项目内仍可从页面内选版本）。 */
 .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography {
   white-space: nowrap;
 }
-@media (max-width: 1150px) {
-  /* 退成与控件同宽的正方形图标钮：占位文案与快捷键都藏掉，只留放大镜。
-     「点开命令面板」的能力一点没少，少的只是那行放不下的字。 */
-  .tp-shell-search {
-    flex: 0 0 var(--tp-metric-control-h);
-    width: var(--tp-metric-control-h);
-    min-width: var(--tp-metric-control-h);
-    padding: 0;
-    justify-content: center;
-  }
-  .tp-shell-search-placeholder,
-  .tp-shell-kbd { display: none; }
-}
 @media (max-width: 1200px) {
   /* 窄屏宁可只留头像，也不要把用户名裁成半截——菜单里仍能看到完整姓名/账号。
-     1200 是实测阈值：1076 视口（业主截图宽度）下 6 个操作项挤压，用户名先被裁。 */
+     1200 是实测阈值：1076 视口（业主截图宽度）下操作项挤压，用户名先被裁。 */
   .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography { display: none; }
   .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { padding: 0; }
+  /* 搜索退成图标钮之后，操作区比原来窄了一大截，项目框可以让得多一点。 */
+  .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { width: 160px; }
 }
 @media (max-width: 900px) {
   .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="global-version"] { display: none; }
-  .tp-topbar-main .tp-project-switcher {
-    width: 160px; min-width: 160px;
-  }
 }
 
 /* 品牌块（2026-12-10 起住在**侧栏顶部**：logo + 标题，整块点击 = 折叠/展开侧栏）。
