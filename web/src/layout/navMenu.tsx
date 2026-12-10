@@ -4,7 +4,6 @@
 // 字符串，菜单改名后就会出现「侧栏叫 X、面包屑叫 Y」。于是菜单数据与它的派生
 // （路由表、当前项、面包屑前缀）收在一处，shell.tsx 只负责画。
 import type { ReactNode } from "react";
-import { Tooltip } from "antd";
 import {
   AndroidOutlined, ApiOutlined, BellOutlined, BookmarkOutlined, BoxesOutlined, BugOutlined,
   ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
@@ -18,9 +17,10 @@ import type { AppFlagKey } from "../shared/projectApps";
 
 export type LeafAction = "pilot";
 export type Leaf = {
-  key: string; label: string; testid: string; to?: string; note?: string; icon: ReactNode; hidden?: boolean;
+  key: string; label: string; testid: string; to?: string; icon: ReactNode; hidden?: boolean;
   /** 没有落点路由、点下去只做一件事的叶子（2026-12-04：Pilot 已是全局悬浮窗，不再是一页）。
-   *  与 `to` 互斥；两者都没有的叶子是「未开放项」，走 disabled。 */
+   *  与 `to` 互斥。两者都没有的叶子不画——侧栏只画模块、页签条只画有落点或动作的项，
+   *  摆了却点不动就是假入口。 */
   action?: LeafAction;
 };
 export type Group = { key: string; label: string; icon: ReactNode; children: Leaf[] };
@@ -298,6 +298,56 @@ export function moduleLeavesFor(pathname: string, isSysAdmin: boolean,
   return found ? visibleLeaves(found.group, isSysAdmin, appEnabled) : [];
 }
 
+/**
+ * 全站一级模块与各自可见的二级项——侧栏（只画模块）与页签条固定段（只画当前模块的二级项）
+ * 共用的唯一数据源。
+ *
+ * 2026-12-10 业主裁定（附 MeterSphere 截图）：「左侧是一级菜单，右侧的 tab 是各个二级页面」。
+ * 于是侧栏不再画二级树（没有手风琴、没有悬停飞层），一级模块平铺 8 项；每个模块点下去去它
+ * 自己的第一个可见落点页（模块本身不是一页，层级标签不可点——面包屑那一层同样不可点）。
+ * 二级页面由页签条固定段承载（moduleLeavesFor），两处读同一个 visibleLeaves 筛子。
+ */
+export function modulesFor(isSysAdmin: boolean,
+                           appEnabled?: (key: AppFlagKey) => boolean): Array<{
+  key: string; label: string; icon: ReactNode; leaves: Leaf[]; landing: string | null;
+}> {
+  return MENU.map((g) => {
+    const leaves = visibleLeaves(g, isSysAdmin, appEnabled);
+    return {
+      key: g.key, label: g.label, icon: g.icon, leaves,
+      landing: leaves.find((l) => l.to)?.to ?? null,
+    };
+  }).filter((g) => g.leaves.length > 0);
+}
+
+/** 当前地址所属模块的落点——侧栏高亮用（ProLayout 按 location.pathname 匹配 route.path）。
+ *  菜单外地址（/me、/share/x）返回 null：侧栏一项都不选中，不回落工作台（同 currentKey 口径）。 */
+export function moduleLandingFor(pathname: string, isSysAdmin: boolean,
+                                 appEnabled?: (key: AppFlagKey) => boolean): string | null {
+  const key = currentKey(pathname);
+  if (!key) return null;
+  const groupKey = leafOf(key)?.group.key;
+  if (!groupKey) return null;
+  return modulesFor(isSysAdmin, appEnabled).find((m) => m.key === groupKey)?.landing ?? null;
+}
+
+/**
+ * 侧栏的 ProLayout 路由：一级模块平铺，**不带 children**。
+ *
+ * 没有落点的模块整项不画（口径同 menuRoutes 的空组：点了没地方去的入口是假导航）。
+ * 二级项的 `nav-*` 锚点跟着叶子搬到页签条固定段（ShellTabs），不再挂在侧栏。
+ */
+export function moduleRoutes(isSysAdmin: boolean,
+                             appEnabled?: (key: AppFlagKey) => boolean): RouteItem[] {
+  return modulesFor(isSysAdmin, appEnabled)
+    .filter((m) => m.landing !== null)
+    .map((m) => ({
+      path: m.landing as string,
+      icon: m.icon,
+      name: <span data-testid={"nav-module-" + m.key}>{m.label}</span>,
+    }));
+}
+
 /** 地址所属模块（分组）的标签，画在页签条左端。菜单外地址返回空串。 */
 export function moduleLabelFor(pathname: string): string {
   const key = currentKey(pathname);
@@ -314,31 +364,4 @@ export function fallbackLeafPath(pathname: string): string | null {
   const key = currentKey(pathname);
   if (!key) return null;
   return ROUTES[key] ?? null;
-}
-
-/** ProLayout 的菜单数据。未开放项给伪路径 `/_disabled/<key>`，由 menuItemRender 拦下。 */
-export function menuRoutes(isSysAdmin: boolean,
-                           appEnabled?: (key: AppFlagKey) => boolean): RouteItem[] {
-  return MENU.map((g): RouteItem | null => {
-    const children = visibleLeaves(g, isSysAdmin, appEnabled)
-      .map((l) => ({
-        // 三种落点：有路由 → 真路由；只有动作 → 伪路径 `/_action/<key>`（menuItemRender 拦下）；
-        // 两者都没有 → `/_disabled/<key>` 的未开放项。伪路径都不会命中真实路由。
-        path: l.to ?? (l.action ? "/_action/" + l.key : "/_disabled/" + l.key),
-        icon: l.icon,
-        // 未开放项走 antd 原生 disabled：整行（图标+文字）降到 disabled 态、光标 not-allowed，
-        // 不靠 hover 才知道它点不动（2026-11-22 审计：此前 text-2/opacity1 与可用项无差别）。
-        // 诚实口径不变：note 文案仍在 name 的 Tooltip 上，且 disabled 项 onClick 不进路由。
-        disabled: Boolean(l.note),
-        name: (
-          <span data-testid={l.testid}>
-            {l.note ? <Tooltip title={l.note}><span>{l.label}</span></Tooltip> : l.label}
-          </span>
-        ),
-      }));
-    // 空分组整组不画（D318）：菜单 type=group 下的空标题是一条没有下文的分隔线
-    // （实测关掉 API 测试 + API Mock 后「API 测试」组只剩一根标题）。这一组在这个
-    // 项目里确实没有落点，标题就是假导航。折叠态同理——飞层空着不如不挂。
-    return children.length === 0 ? null : { path: "/" + g.key, name: g.label, icon: g.icon, children };
-  }).filter((g): g is RouteItem => g !== null);
 }

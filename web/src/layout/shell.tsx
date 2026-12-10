@@ -5,8 +5,13 @@
 // 且头部/菜单/折叠/响应式/滚动这些本就是 admin 框架的内建能力。按业主裁定：
 // 能用框架组件的不许自己写。
 //
-// 本文件只保留**业务态**：菜单数据（含 testid 与诚实标注）、项目切换、全局搜索、
-// 主题开关、用户菜单、侧栏折叠状态。布局、滚动、菜单展开、折叠与响应式交给 ProLayout。
+// 2026-12-10 业主裁定（附 MeterSphere 截图）：「左侧是一级菜单，右侧的 tab 是各个二级页面」。
+// 所以侧栏只画**一级模块**（moduleRoutes 平铺，无 children），二级页面归页签条固定段
+// （ShellTabs）。手风琴展开集（openKeys / tp_menu_open）随之删除——没有子菜单就没有可展开的东西，
+// 留着那个 localStorage 键就是一笔没人读的账。
+//
+// 本文件只保留**业务态**：模块列表、项目切换、全局搜索、主题开关、用户菜单、侧栏折叠状态。
+// 布局、滚动、折叠与响应式交给 ProLayout。
 //
 // 未开放模块仍保留诚实提示（不做假页面骗点击）：MCP/Skills = 二期仍未开放。
 import { useCallback, useEffect, useState } from "react";
@@ -25,13 +30,10 @@ import ChangePasswordModal from "./ChangePasswordModal";
 // 开关而不是第二份实现。这里改成引用，行为与 testid 一字未动。
 import ProjectSwitcher from "./ProjectSwitcher";
 import ThemeToggle from "./ThemeToggle";
-// 侧栏「Pilot 试验台」叶子不再是路由，而是唤起全局悬浮窗的动作（2026-12-04）。
-// 这里只调它的开窗动作；会话状态与 SSE 都住在 agent/store.ts，与壳层无关。
-import { usePilot } from "../agent/store";
 import { useTheme } from "../ui/themeMode";
 import { metrics, tokensFor } from "../theme";
-// 菜单树与它的派生（路由表/当前项/面包屑前缀）在 navMenu：面包屑层级必须与侧栏同源。
-import { ROUTES, currentKey, leafOf, menuRoutes, trailFor } from "./navMenu";
+// 一级模块表与面包屑前缀都在 navMenu：侧栏层级与面包屑层级必须同源。
+import { moduleLandingFor, moduleRoutes, trailFor } from "./navMenu";
 import HeaderCrumbs from "./HeaderCrumbs";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
@@ -40,11 +42,10 @@ import HelpMenu from "./HelpMenu";
 import { initInboxPolling } from "../shared/inboxStore";
 // 系统参数（site_url / help_url）：登录壳挂载时拉一次，供分享/Mock 地址与顶栏帮助入口消费。
 import { bootstrapSiteUrl } from "../api/systemParams";
-// D318：项目应用开关（关掉即从侧栏/分享/脑图入口消失）——口径与消费点见 shared/projectApps.ts。
+// D318：项目应用开关（关掉即从导航/分享/脑图入口消失）——口径与消费点见 shared/projectApps.ts。
 import { bootstrapProjectApps, useAppEnabledFn } from "../shared/projectApps";
 
 const SIDER_KEY = "tp_sider_collapsed";
-const MENU_OPEN_KEY = "tp_menu_open";
 
 /** 全局版本切换（D296）：整棵列表的「当前版本」。
  *
@@ -82,18 +83,17 @@ export default function Shell() {
   // 这些值本来就在 theme.ts 里，按当前模式现取，不另抄一份 hex。
   const mode = useTheme((s) => s.mode);
   const t = tokensFor(mode);
-  const selectedKey = currentKey(loc.pathname);
   // 系统参数只拉一次（403 静默）：非管理员读不到就是空，地址回落浏览器 origin。
   useEffect(() => { void bootstrapSiteUrl(); }, []);
   // D329：未读数轮询挂在壳层而不是消息中心页——铃铛在各页顶栏都要有数，
   // 挂在页面里会出现「人在缺陷页、铃铛永远 0」。返回的 cleanup 必须接住：
   // 壳层随登录重建，不接就是每次重新登录多一条 30s 定时器。
   useEffect(() => initInboxPolling(), []);
-  // D318：项目应用开关按项目拉一次（侧栏/分享/脑图共读这份）。
+  // D318：项目应用开关按项目拉一次（导航/分享/脑图共读这份）。
   // 与 bootstrapSiteUrl 的区别是它必须跟着项目走——上一项目的开关答不了新项目的问题。
   const pid = project?.id ?? null;
   useEffect(() => { void bootstrapProjectApps(pid); }, [pid]);
-  // 开关读取交给 menuRoutes 做筛子；「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处。
+  // 开关读取交给 moduleRoutes 做筛子；「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处。
   const appEnabled = useAppEnabledFn(pid);
   // 侧栏折叠状态按浏览器记（设备偏好，不存服务端）。
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -105,26 +105,6 @@ export default function Shell() {
       return !c;
     });
   }, []);
-  // 侧栏手风琴（2026-12-03 UX 规范）：只展开当前组与用户手动展开的组（最多 2 组）。
-  // 为什么：38 个叶子平铺时内容高 1708px，900px 视口要滚两屏；收敛平台页后仍有 28 项。
-  // 展开集合按浏览器记忆；路由变化时自动把当前组推到展开集合里。
-  const [openKeys, setOpenKeys] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(MENU_OPEN_KEY);
-      const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
-    } catch { return []; }
-  });
-  useEffect(() => {
-    if (!selectedKey) return;
-    const found = leafOf(selectedKey);
-    if (!found) return;
-    const path = "/" + found.group.key;
-    setOpenKeys((keys) => (keys.includes(path) ? keys : [...keys.slice(-1), path]));
-  }, [selectedKey]);
-  useEffect(() => {
-    try { localStorage.setItem(MENU_OPEN_KEY, JSON.stringify(openKeys)); } catch { /* 只影响本次 */ }
-  }, [openKeys]);
   // 浮层开关只有这一个 state：open 是显隐，nonce 是「这一次唤起」的实例键（理由见旧版注释）。
   const [palette, setPalette] = useState({ open: false, nonce: 0 });
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -212,7 +192,7 @@ export default function Shell() {
           </span>
         }
         onMenuHeaderClick={toggleCollapsed}
-        // mix + splitMenus=false：全宽顶栏（logo/操作区）+ 左侧整棵菜单。
+        // mix + splitMenus=false：全宽顶栏（logo/操作区）+ 左侧一级模块。
         // `side` 会把 actionsRender 全部塞进侧栏底部（实测：项目切换/搜索/用户名挤在左下角），
         // `mix` 默认把一级菜单拆到顶栏，splitMenus=false 关掉拆分，菜单仍留在侧栏。
         layout="mix"
@@ -244,40 +224,29 @@ export default function Shell() {
         collapsedButtonRender={false}
         // 顶栏已有 logo/title，侧栏不再重复一份。
         menuHeaderRender={false}
-        // 菜单形态（2026-12-03）：展开与折叠都走 sub——展开态是手风琴（当前组 + 手动展开组），
-        // 折叠态由 antd 自动转成悬停飞层。group 模式无法折叠分组，是 1708px 两屏导航的根因。
-        // openKeys 是 ProLayout 的**顶层 prop**（BaseMenu 读 props.openKeys），不是 menu 里的字段；
-        // 受控后必须同时接 onOpenChange，否则点开分组会被下一帧的状态推回去。
-        openKeys={collapsed ? undefined : openKeys}
-        onOpenChange={(keys) => {
-          if (!collapsed && Array.isArray(keys)) setOpenKeys(keys);
-        }}
-        menu={{ type: "sub", autoClose: false, locale: false }}
+        // 一级模块平铺（2026-12-10 业主裁定）：没有 children 就没有可展开的子菜单，
+        // 所以 openKeys/onOpenChange 这套手风琴受控状态一起删掉（见文件头）。
+        menu={{ locale: false }}
         // 面包屑改由我们自己画（HeaderCrumbs）：ProLayout 自带的只认 route.name，
         // 而详情页的尾节点来自页面声明（PageHead），框架那条链路拿不到。
         // 位置仍是官方钩子 headerContentRender——插在品牌区与全局操作区之间，
         // 不自己写一层 div 去蹭 header 的 flex（那会与 logo/actions 抢行宽）。
         breadcrumbRender={false}
         headerContentRender={() => <HeaderCrumbs trail={trailFor(loc.pathname)} />}
-        location={{ pathname: ROUTES[selectedKey] ?? loc.pathname }}
-        route={{ path: "/", routes: menuRoutes(Boolean(user?.is_system_admin), appEnabled) }}
-        menuItemRender={(item, dom) => {
-          const disabled = Boolean(item.path?.startsWith("/_disabled"));
-          const actionKey = item.path?.startsWith("/_action/") ? item.path.slice("/_action/".length) : "";
-          const action = actionKey ? leafOf(actionKey)?.leaf.action : undefined;
-          const to = disabled || action ? undefined : item.path;
-          return (
-            <span style={{ display: "block", cursor: to || action ? "pointer" : "not-allowed" }}
-              onClick={() => {
-                // 动作叶子（2026-12-04：Pilot 悬浮窗）不换路由——它唤起的是全局宿主，
-                // 人留在当前页。这比「跳去一个页面」更符合它是个常驻 agent。
-                if (action === "pilot") { usePilot.getState().openWindow(); return; }
-                if (to) nav(to);
-              }}>
-              {dom}
-            </span>
-          );
-        }}
+        // 高亮口径：ProLayout 按 location.pathname 匹配 route.path。侧栏只画模块，
+        // 所以给它「当前地址所属模块的落点」——在 /scene/7 上亮的是 API 测试那一项
+        // （模块归属经 currentKey 的前缀回落），而不是什么都不选中。
+        // 菜单外地址（/me）落点为 null：侧栏一项都不选中，不回落工作台。
+        location={{ pathname: moduleLandingFor(loc.pathname, Boolean(user?.is_system_admin), appEnabled) ?? loc.pathname }}
+        route={{ path: "/", routes: moduleRoutes(Boolean(user?.is_system_admin), appEnabled) }}
+        // 模块项一律是真实落点（没有落点的模块整项不画，见 moduleRoutes），所以这里
+        // 不再有 disabled / 动作叶子两条分支——二级项的动作叶子（Pilot 试验台）在页签条上。
+        menuItemRender={(item, dom) => (
+          <span style={{ display: "block", cursor: "pointer" }}
+            onClick={() => { if (item.path) nav(item.path); }}>
+            {dom}
+          </span>
+        )}
         actionsRender={() => [
           <ProjectSwitcher key="project" />,
           <VersionSwitcher key="version" />,

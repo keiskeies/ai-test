@@ -3,32 +3,25 @@ import { seedProject } from "./helpers.mjs";
 
 const uniq = Date.now().toString(36);
 
-// 手风琴侧栏（2026-12-03，shell.tsx openKeys）：组默认折叠，最多展开 2 组。
-// 点叶子前先把它的组展开；组已展开（aria-expanded=true）就跳过——点已展开的组会把它收起。
-// 组标题是 div.ant-menu-submenu-title（antd v5：role=menuitem 挂在 div 上，不是 li），
-// 叶子是 li.ant-menu-item；"任务中心"既是组名也是叶子名，用 submenu-title 定位就只
-// 选中组标题那一行。
-async function openGroup(page, label) {
-  const title = page.locator(".ant-menu-submenu-title", { hasText: label });
-  await expect(title).toBeVisible();
-  if ((await title.getAttribute("aria-expanded")) !== "true") await title.click();
-}
-
-// 叶子 testid → 所在组名。叶子落点不同组时（手风琴会让旧组让位），每次点击前都重展开目标组。
-const NAV_GROUP = {
-  "nav-home": "工作台",
-  "nav-api": "API 测试", "nav-datasets": "API 测试", "nav-mock": "API 测试", "nav-scene": "API 测试",
-  "nav-ui-elements": "UI 测试", "nav-ui-cases": "UI 测试",
-  "nav-adb-devices": "ADB 测试", "nav-adb-cases": "ADB 测试",
-  "nav-defects": "测试跟踪", "nav-cases": "测试跟踪", "nav-reviews": "测试跟踪",
-  "nav-files": "系统设置", "nav-settings": "系统设置", "nav-notify": "系统设置",
-  "nav-runs": "任务中心", "nav-plans": "任务中心", "nav-task-center": "任务中心",
-  "nav-reports": "任务中心", "nav-cron": "任务中心",
+// 导航形状（2026-12-10 业主裁定「左侧是一级菜单，右侧 tab 是各个二级页面」）：
+// 侧栏只画一级模块（testid = nav-module-<组 key>），二级页面在页签条固定段上
+// （叶子自己的 nav-* 锚点跟着搬过去了）。所以点某个二级页面前，先点它所属的模块
+// ——页签条固定段画的是**当前模块**的二级项，站在别的模块里它不在 DOM 上。
+const NAV_MODULE = {
+  "nav-home": "g-work",
+  "nav-api": "g-api", "nav-datasets": "g-api", "nav-mock": "g-api", "nav-scene": "g-api",
+  "nav-ui-elements": "g-ui", "nav-ui-cases": "g-ui",
+  "nav-adb-devices": "g-adb", "nav-adb-cases": "g-adb",
+  "nav-defects": "g-tracking", "nav-cases": "g-tracking", "nav-reviews": "g-tracking",
+  "nav-files": "g-sys", "nav-settings": "g-sys",
+  "nav-runs": "g-task", "nav-plans": "g-task", "nav-task-center": "g-task",
+  "nav-reports": "g-task", "nav-cron": "g-task",
 };
 
+/** 先点模块进它那一组，再点页签条上的二级项。 */
 async function navLeaf(page, testid) {
-  const group = NAV_GROUP[testid];
-  if (group) await openGroup(page, group);
+  const mod = NAV_MODULE[testid];
+  if (mod) await page.getByTestId("nav-module-" + mod).click();
   await page.getByTestId(testid).click();
 }
 
@@ -91,10 +84,12 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await expect(page.locator(".tp-crumb-current")).toHaveText("任务中心");
   // D318：API Mock 的菜单叶子归项目应用开关 mock.enable 管（默认关）。
   // 此前它恒显示，而设置页那句「项目菜单显示 Mock 服务」从 D199 挂到 D318 没人兑现——
-  // 假控件。翻过来的形状钉全链（关着不画 → 在设置页翻开 → 侧栏当场长出 → 点了真跳）：
+  // 假控件。翻过来的形状钉全链（关着不画 → 在设置页翻开 → 导航当场长出 → 点了真跳）：
   // 单元层各段分别钉过（layout/shell.test.tsx、settings/ProjectSettingsTab.test.tsx、
   // layout/navMenu.test.ts），这里要的是「一个人真点一遍走得通」，
   // 所以翻开关走 UI 而不是 API 后门——后门会把「管理员其实改不动」这种洞演过去。
+  // 先站进 API 测试模块：二级项在页签条固定段上，只画当前模块的那一排。
+  await page.getByTestId("nav-module-g-api").click();
   await expect(page.getByTestId("nav-mock")).toHaveCount(0);
   await navLeaf(page, "nav-settings");
   await expect(page).toHaveURL(/#\/settings/);
@@ -106,10 +101,10 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   // 在途时还是 false）。拿它当屏障，别拿「菜单长出来了」当屏障——
   // 后者会把「PATCH 失败但缓存被写脏」这一格演过去。
   await expect(page.getByTestId("app-mock.enable")).toBeChecked();
-  // 不刷新页面：侧栏跟着缓存变（少了这一步就得让人刷一次才见效）。
-  // mock 叶子归「API 测试」组，而点 nav-settings 后侧栏的 openKeys 已收口到当前组，
-  // 该组默认折叠 → 先展开再断言（navLeaf 只负责当前路由下的点击，这里路由停在 /settings）。
-  await openGroup(page, "API 测试");
+  // 不刷新页面：导航跟着缓存变（少了这一步就得让人刷一次才见效）。
+  // mock 叶子归「API 测试」模块，而点 nav-settings 后停在 /settings（系统设置模块），
+  // 所以先切模块，页签条固定段才换成 API 那一排。
+  await page.getByTestId("nav-module-g-api").click();
   await expect(page.getByTestId("nav-mock")).toBeVisible();
   await navLeaf(page, "nav-mock");
   await expect(page).toHaveURL(/#\/mock/);

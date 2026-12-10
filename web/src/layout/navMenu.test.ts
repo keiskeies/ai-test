@@ -1,33 +1,42 @@
-// D318：menuRoutes 的两条筛子（权限位 + 应用开关）与分组显隐（纯函数，无 DOM）。
+// D318：导航筛子（权限位 + 应用开关）与模块显隐（纯函数，无 DOM）。
 //
 // 这里是「文案承诺 → 兑现」的落点：项目设置里 api.test 的 description 写着
 // 「项目菜单显示接口定义/用例/场景」，兑现点就是 navMenu.tsx 的那一个 .filter。
-// 开关关掉而叶子还在 = 假控件。反过来，整组被关空之后还留一根组标题，
-// 就是一根没有下文的分隔线（2026-11-22 审计实测过的形状）。
+// 开关关掉而叶子还在 = 假控件。反过来，整组被关空之后模块还留在侧栏，
+// 就是一根没有下文的入口（2026-11-22 审计实测过的形状）。
+//
+// 2026-12-10 业主裁定「左侧是一级菜单，右侧 tab 是二级页面」：侧栏画 modulesFor 的模块，
+// 页签条画其中当前模块的 leaves——两处读的是同一个筛子，所以这里断的就是那份筛子。
 import { describe, expect, it } from "vitest";
-import { LEAF_APP, MENU, ROUTES, menuRoutes } from "./navMenu";
+import { LEAF_APP, MENU, ROUTES, modulesFor } from "./navMenu";
 import type { AppFlagKey } from "../shared/projectApps";
 
 /** 全开的谓词（与 useAppEnabledFn 的缺省一致）。 */
 const ALL_ON = (): boolean => true;
 
-function pathsOf(routes: ReturnType<typeof menuRoutes>): Set<string> {
-  return new Set(routes.flatMap((g) => g.children?.map((c) => c.path) ?? []));
+type Modules = ReturnType<typeof modulesFor>;
+
+function leafKeys(mods: Modules): Set<string> {
+  return new Set(mods.flatMap((m) => m.leaves.map((l) => l.key)));
 }
 
-function groupTitles(routes: ReturnType<typeof menuRoutes>): string[] {
-  return routes.map((g) => g.name as string);
+function leafPaths(mods: Modules): Set<string> {
+  return new Set(mods.flatMap((m) => m.leaves.map((l) => l.to).filter((p): p is string => Boolean(p))));
+}
+
+function moduleLabels(mods: Modules): string[] {
+  return mods.map((m) => m.label);
 }
 
 describe("开关筛子只动受它管的叶子", () => {
   it("全开时的叶子集合 == MENU 全集（正对照：谓词与筛子本身不会吃掉东西）", () => {
     const all = MENU.reduce((n, g) => n + g.children.filter((l) => !l.hidden).length, 0);
-    expect(pathsOf(menuRoutes(true, ALL_ON)).size).toBe(all);
+    expect(leafKeys(modulesFor(true, ALL_ON)).size).toBe(all);
   });
 
   it("关掉 api.test：接口管理 + 场景编排消失，数据集/Mock 不受它管", () => {
     const off = (k: AppFlagKey) => k !== "api.test";
-    const ps = pathsOf(menuRoutes(true, off));
+    const ps = leafPaths(modulesFor(true, off));
     expect(ps.has(ROUTES.api)).toBe(false);
     expect(ps.has(ROUTES.scene)).toBe(false);
     // G14：接口首页同挂这个开关——模块停了还展示它的存量计数就是假入口。
@@ -43,24 +52,25 @@ describe("开关筛子只动受它管的叶子", () => {
     expect(ps.has(ROUTES.cron)).toBe(true);
   });
 
-  it("关掉 testplan.enable：测试计划 + 报告中心消失，同组的任务中心/运行记录/定时任务留下", () => {
+  it("关掉 testplan.enable：测试计划 + 报告中心消失，同模块的任务中心/运行记录/定时任务留下", () => {
     const off = (k: AppFlagKey) => k !== "testplan.enable";
-    const ps = pathsOf(menuRoutes(true, off));
+    const mods = modulesFor(true, off);
+    const ps = leafPaths(mods);
     expect(ps.has(ROUTES.plans)).toBe(false);
     expect(ps.has(ROUTES.reports)).toBe(false);
     expect(ps.has(ROUTES["task-center"])).toBe(true);
     expect(ps.has(ROUTES.runs)).toBe(true);
-    expect(groupTitles(menuRoutes(true, off))).toContain("任务中心");
+    expect(moduleLabels(mods)).toContain("任务中心");
   });
 
-  it("谓词缺省（不传）= 一律显示：菜单在开关还没读到时该画全", () => {
+  it("谓词缺省（不传）= 一律显示：导航在开关还没读到时该画全", () => {
     const all = MENU.reduce((n, g) => n + g.children.filter((l) => !l.hidden).length, 0);
-    expect(pathsOf(menuRoutes(true)).size).toBe(all);
+    expect(leafKeys(modulesFor(true)).size).toBe(all);
   });
 
   it("谓词只对映射过的叶子被调用，且每个映射键都真被问到", () => {
     const asked: string[] = [];
-    menuRoutes(true, (k) => { asked.push(k); return false; });
+    modulesFor(true, (k) => { asked.push(k); return false; });
     const unmapped = MENU.flatMap((g) => g.children).filter((l) => !LEAF_APP[l.key]).map((l) => l.key);
     for (const key of ["datasets", "runs", "task-center", "cron", "adb-devices", "adb-cases"]) {
       expect(unmapped, key + " 何时挂上开关的？口径见 LEAF_APP 注释").toContain(key);
@@ -73,46 +83,46 @@ describe("开关筛子只动受它管的叶子", () => {
   });
 });
 
-describe("分组显隐", () => {
-  it("关掉 UI 测试（整组三项都挂同一个开关）→ 组标题整条不画，不是留一根分隔线", () => {
+describe("模块显隐", () => {
+  it("关掉 UI 测试（整组四项都挂同一个开关）→ 模块整条不画，不是留一个点不动的入口", () => {
     const off = (k: AppFlagKey) => k !== "ui.test";
-    const routes = menuRoutes(true, off);
-    const ps = pathsOf(routes);
+    const mods = modulesFor(true, off);
+    const ps = leafPaths(mods);
     expect(ps.has(ROUTES["ui-elements"])).toBe(false);
     expect(ps.has(ROUTES["ui-cases"])).toBe(false);
     expect(ps.has(ROUTES["ui-reports"])).toBe(false);      // G06
-    expect(groupTitles(routes)).not.toContain("UI 测试");
-    expect(groupTitles(routes)).toContain("API 测试");     // 正对照：不是整棵树没挂
-    expect(groupTitles(routes).length).toBe(MENU.length - 1);
+    expect(moduleLabels(mods)).not.toContain("UI 测试");
+    expect(moduleLabels(mods)).toContain("API 测试");     // 正对照：不是整棵树没挂
+    expect(moduleLabels(mods).length).toBe(MENU.length - 1);
   });
 
-  it("关掉 API 测试 + API Mock：API 组只剩数据集，标题必须在（未关的叶子撑着）", () => {
+  it("关掉 API 测试 + API Mock：API 模块只剩数据集，模块必须在（未关的叶子撑着）", () => {
     const off = (k: AppFlagKey) => k !== "api.test" && k !== "mock.enable";
-    const routes = menuRoutes(true, off);
-    const ps = pathsOf(routes);
+    const mods = modulesFor(true, off);
+    const ps = leafPaths(mods);
     expect(ps.has(ROUTES.api)).toBe(false);
     expect(ps.has(ROUTES.scene)).toBe(false);
     expect(ps.has(ROUTES.mock)).toBe(false);
-    expect(groupTitles(routes)).toContain("API 测试");
-    // 组里剩几项就说几项：只剩数据集一项
-    const gApi = routes.find((g) => g.name === "API 测试")!;
-    expect(gApi.children?.map((c) => c.path)).toEqual([ROUTES.datasets]);
+    expect(moduleLabels(mods)).toContain("API 测试");
+    // 模块里剩几项就说几项：只剩数据集一项
+    const gApi = mods.find((m) => m.label === "API 测试")!;
+    expect(gApi.leaves.map((l) => l.to)).toEqual([ROUTES.datasets]);
   });
 
-  it("全关（四个带菜单落点的开关一起关）：只有 UI 测试整组消失，API 组靠数据集撑着", () => {
+  it("全关（四个带菜单落点的开关一起关）：只有 UI 测试整组消失，API 模块靠数据集撑着", () => {
     const off = (k: AppFlagKey) => !["api.test", "mock.enable", "ui.test", "testplan.enable"].includes(k);
-    const titles = groupTitles(menuRoutes(true, off));
-    expect(titles).not.toContain("UI 测试");
-    expect(titles).toContain("API 测试");
-    expect(titles).toContain("任务中心");
-    expect(titles.length).toBe(MENU.length - 1);
+    const labels = moduleLabels(modulesFor(true, off));
+    expect(labels).not.toContain("UI 测试");
+    expect(labels).toContain("API 测试");
+    expect(labels).toContain("任务中心");
+    expect(labels.length).toBe(MENU.length - 1);
   });
 
   it("isSystemAdmin 那条筛子与开关筛子互不干扰（D165 的形状没被改坏）", () => {
-    const forAdmin = groupTitles(menuRoutes(true, ALL_ON));
-    const pmRoutes = menuRoutes(false, ALL_ON);
-    expect(groupTitles(pmRoutes)).toEqual(forAdmin);   // 少两项在「系统设置」组内，组不会因此消失
-    const ps = pathsOf(pmRoutes);
+    const forAdmin = moduleLabels(modulesFor(true, ALL_ON));
+    const pm = modulesFor(false, ALL_ON);
+    expect(moduleLabels(pm)).toEqual(forAdmin);   // 少两项在「系统设置」模块内，模块不会因此消失
+    const ps = leafPaths(pm);
     expect(ps.has(ROUTES.notify)).toBe(false);
     expect(ps.has(ROUTES.sysparams)).toBe(false);
     expect(ps.has(ROUTES.settings)).toBe(true);
@@ -121,11 +131,25 @@ describe("分组显隐", () => {
   // G1 / G3：工作空间与用户组的读门是「空间角色 / 组织管理位」，不是系统管理员位。
   // 它们因此必须是**非 hidden** 且不在 PLATFORM_ONLY 里——收进「平台管理」索引页就等于
   // 把空间管理员与组织管理员挡在门外（D270 组织页当年正是这么变成死路的）。
-  it("工作空间与用户组对非系统管理员也在侧栏（不是平台管理员专属索引里的卡片）", () => {
-    const ps = pathsOf(menuRoutes(false, ALL_ON));
+  it("工作空间与用户组对非系统管理员也在导航里（不是平台管理员专属索引里的卡片）", () => {
+    const ps = leafPaths(modulesFor(false, ALL_ON));
     expect(ps.has("/workspaces")).toBe(true);
     expect(ps.has("/user-groups")).toBe(true);
-    // 反面对照：真正仅系统管理员的系统仪表盘不在侧栏（它在平台管理索引里）。
+    // 反面对照：真正仅系统管理员的系统仪表盘不在导航里（它在平台管理索引里）。
     expect(ps.has("/system/dashboard")).toBe(false);
+  });
+});
+
+describe("模块落点（侧栏点模块名去的那一页）", () => {
+  it("每个模块的落点 = 它自己的第一个可见落点页", () => {
+    for (const m of modulesFor(true, ALL_ON)) {
+      const first = m.leaves.find((l) => l.to);
+      expect(m.landing, m.label + " 没有落点").toBe(first?.to ?? null);
+    }
+  });
+
+  it("模块落点两两不同（否则侧栏两项会点亮同一页）", () => {
+    const landings = modulesFor(true, ALL_ON).map((m) => m.landing);
+    expect(new Set(landings).size).toBe(landings.length);
   });
 });

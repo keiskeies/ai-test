@@ -5,41 +5,30 @@
 // 全是绿的也证不了什么（AGENTS.md §6）。所以这里量真实盒子。
 //
 // 口径：
-//  - 固定段 = 侧栏当前组可见叶子的**同一份**：期望值从侧栏 DOM 现读，不写死菜单名册。
-//    写死就成了第二套真相——菜单加项时这条会跟着改，那就没在验"同一份"了。
+//  - 固定段 = 当前模块的可见二级页（navMenu.moduleLeavesFor）。期望名册写在下面：
+//    2026-12-10 起侧栏只画一级模块，叶子不再有第二个渲染面可当 oracle，写死名册就是
+//    唯一诚实的对照（菜单加项时这里会红，逼一次确认——同 navMenu.test.ts 的计数门）。
 //  - 横向溢出 = 整页 scrollWidth 不得大于 clientWidth（栏自己内部滚动是设计内兜底，
 //    把内容区顶出横向滚动条才是事故）。
 import { test, expect } from "@playwright/test";
 import { asUser, seedProject } from "./helpers.mjs";
 
-/** 侧栏里指定组当前可见的叶子名（DOM 顺序），作为固定段的期望 oracle。 */
-async function sidebarLeaves(page, group) {
-  const title = page.locator(".ant-menu-submenu-title", { hasText: group });
-  await expect(title).toBeVisible();
-  if ((await title.getAttribute("aria-expanded")) !== "true") await title.click();
-  const open = page.locator(".ant-menu-submenu-open").filter({
-    has: page.locator(".ant-menu-submenu-title", { hasText: group }),
-  });
-  await expect(open).toHaveCount(1);
-  const names = [];
-  for (const n of await open.locator("ul.ant-menu-sub > li.ant-menu-item").all()) {
-    const t = (await n.textContent())?.trim();
-    if (t) names.push(t);
-  }
-  return names;
-}
+/** 模块 → 它在页签条固定段上应画的二级页（顺序敏感：栏的顺序读的就是菜单顺序）。 */
+const EXPECTED = {
+  测试跟踪: ["功能用例", "公共用例库", "缺陷管理", "用例评审", "测试管理首页"],
+  任务中心: ["任务中心", "运行记录", "测试计划", "报告中心", "分析", "定时任务"],
+};
 
 const barTabs = (page) => page.getByTestId("shell-tabs").locator('[role="tab"]');
 const barTitles = (page) => barTabs(page).evaluateAll((ns) => ns.map((n) => n.textContent.trim()));
 
-test("固定段就是侧栏当前组那份菜单，且一条栏不把内容区顶出横向滚动", async ({ page }) => {
+test("固定段就是当前模块那份二级页，且一条栏不把内容区顶出横向滚动", async ({ page }) => {
   await seedProject(page, "t页签栏");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/defects");
   await expect(page.getByTestId("page-defects")).toBeVisible();
 
-  const expected = await sidebarLeaves(page, "测试跟踪");
-  expect(expected.length, "侧栏这一组应有可见叶子").toBeGreaterThan(3);
+  const expected = EXPECTED["测试跟踪"];
 
   const bar = page.getByTestId("shell-tabs");
   await expect(bar).toBeVisible();
@@ -114,23 +103,23 @@ test("菜单落点绝不进历史段：连续切三个列表页，栏里始终�
   const titles = await barTitles(page);
   expect(new Set(titles).size, "同一模块名不该出现两次：" + titles.join("|")).toBe(titles.length);
   // 没累积出第二个模块的菜单，也没多出一条可关项
-  expect(titles).toEqual(await sidebarLeaves(page, "测试跟踪"));
+  expect(titles).toEqual(EXPECTED["测试跟踪"]);
   await expect(bar.locator('[data-testid^="shell-tab-close-"]')).toHaveCount(0);
 });
 
-test("项目开关关掉一项：侧栏与页签条同帧少同一项", async ({ page }) => {
+test("项目开关关掉一项：页签条同帧少同一项", async ({ page }) => {
   const { token, projectId } = await seedProject(page, "t页签开关");
   const off = await asUser(token, "patch", "project-applications/testplan.enable", {
     data: { project_id: projectId, enabled: false },
   });
   expect(off.ok, JSON.stringify(off.body)).toBeTruthy();
 
-  // 走 UI 导航而不是刷新：侧栏与栏读的是同一份开关缓存，同帧都该变过来
+  // 走 UI 导航而不是刷新：侧栏模块表与栏读的是同一份开关缓存，同帧都该变过来
   await page.goto("/#/task-center");
   const bar = page.getByTestId("shell-tabs");
   await expect(bar).toBeVisible();
   const titles = await barTitles(page);
-  expect(titles).toEqual(await sidebarLeaves(page, "任务中心"));
+  expect(titles).toEqual(EXPECTED["任务中心"].filter((t) => t !== "测试计划" && t !== "报告中心"));
   expect(titles, "关掉测试计划后不该还画着它").not.toContain("测试计划");
   expect(titles).not.toContain("报告中心");
 

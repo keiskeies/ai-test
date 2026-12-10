@@ -1,21 +1,22 @@
 // 模块页签条（G12 / D7）：一条栏解决两件常被混为一谈的事。
 //
 //   [API 测试] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]   ⌄ ⓘ
-//    └ 左端模块名      └ 固定段：这个模块的二级菜单（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
+//    └ 左端模块名      └ 固定段：这个模块的二级页面（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
 //
-// 业主裁定（2026-12-10）：「如果做 tab，就把二级菜单都放进来」。所以固定段画的是
-// **当前模块的全部可见二级菜单项**——数据从 navMenu 现算（moduleLeavesFor），与侧栏
-// 共用同一份筛子（hidden / 平台页 / 项目应用开关）。这条栏因此不再是"第二套菜单"：
-// 菜单改名、加项、被开关关掉，条上同帧跟着变，因为它读的就是菜单本身。
+// 业主裁定（2026-12-10，附 MeterSphere 截图）：「左侧是一级菜单，右侧的 tab 是各个二级页面」。
+// 所以侧栏只画一级模块（navMenu.moduleRoutes 平铺），**二级页面由这条栏的固定段承载**——
+// 数据从 navMenu 现算（moduleLeavesFor），与侧栏的模块表共用同一份筛子
+// （hidden / 平台页 / 项目应用开关）。这条栏因此不是"第二套菜单"：菜单改名、加项、
+// 被开关关掉，条上同帧跟着变，因为它读的就是菜单本身；叶子上的 `nav-*` 锚点也搬到了这里。
 //
 // 口径（诚实边界，D10 不许撒谎 UI）：
 //  - URL 仍是真相：活动项永远等于当前地址；点项 = nav 到它的地址。历史段项带查询串，
 //    「点回去找回当时那个带筛选的打开」能兑现；页内没写进地址的临时状态（输了没查的
 //    关键词、滚到的位置）不跨页签保留——这句话写在条尾的 ⓘ 上，不装作全都能恢复。
-//  - 固定段没有关闭按钮：菜单项不是"打开的东西"，关掉一个菜单项是不可理解的。
+//  - 固定段没有关闭按钮：二级页面不是"打开的东西"，关掉一个二级页面是不可理解的。
 //  - 详情页不新增固定项，只进历史段。高亮一律"地址精确等于这一项"，所以在 /scene/7 上
 //    亮的是历史段那条 /scene/7，固定段的「场景编排」不跟着亮（它指的是列表页，不是这一页；
-//    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个菜单项下」由侧栏高亮与左端模块名说。
+//    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个模块下」由侧栏高亮与左端模块名说。
 //  - 溢出策略 = 横向滚动 + 尾端「更多」下拉兜底。不猜"最多几个页签"这种没依据的数字。
 import { useEffect } from "react";
 import { Dropdown, Modal, Tooltip } from "antd";
@@ -55,8 +56,10 @@ function closeTab(key: string, path: string, title: string): void {
   doClose();
 }
 
-/** 固定段与历史段共用的项形状（固定段不可关，所以 closable 为假）。 */
-type BarItem = { key: string; path: string; title: string; closable: boolean };
+/** 固定段与历史段共用的项形状（固定段不可关，所以 closable 为假）。
+ *  testid 只固定段有：它是叶子 `nav-*` 锚点的新家（侧栏 2026-12-10 起只画一级模块，
+ *  二级项的锚点跟着叶子搬到这条栏上——锚点 id 一字未动，只是换了呈现层）。 */
+type BarItem = { key: string; path: string; title: string; closable: boolean; testid?: string };
 
 export default function ShellTabs() {
   const nav = useNavigate();
@@ -85,9 +88,10 @@ export default function ShellTabs() {
   const leaves = moduleLeavesFor(loc.pathname, isSysAdmin, appEnabled);
   const fixed: BarItem[] = leaves
     // 动作叶子（Pilot 试验台）没有落点路由，画成一个不开路由的项；其余要求有 to，
-    // 否则就是一个点了什么都不发生的假项（菜单里那种走侧栏 disabled，条上没有 disabled 位）。
+    // 否则就是一个点了什么都不发生的假项（条上没有 disabled 位）。
     .filter((l) => Boolean(l.to) || l.action === "pilot")
-    .map((l) => ({ key: l.to ?? "action:" + l.key, path: l.to ?? "", title: l.label, closable: false }));
+    .map((l) => ({ key: l.to ?? "action:" + l.key, path: l.to ?? "", title: l.label,
+      closable: false, testid: l.testid }));
   const history: BarItem[] = tabs.map((t) => ({ ...t, closable: true }));
   const items: BarItem[] = [...fixed, ...history];
 
@@ -157,7 +161,7 @@ export default function ShellTabs() {
                   cursor: active ? "default" : "pointer", padding: "3px 6px 4px",
                   color: active ? "var(--tp-text-1)" : "var(--tp-text-3)", fontSize: "var(--tp-fs-sm)",
                 }}>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
+                <span data-testid={t.testid} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
               </button>
               {t.closable && (
                 <button type="button" aria-label={"关闭页签 " + t.title} data-testid={"shell-tab-close-" + i}
@@ -181,7 +185,7 @@ export default function ShellTabs() {
         </button>
       </Dropdown>
       <Tooltip title={
-        "左边一排是当前模块的二级菜单（与左侧菜单同一份，项目开关关掉就不出现）；"
+        "左边一排是当前模块的二级菜单（项目开关关掉就不出现）；"
         + "竖线右边是本窗口打开过的页面，地址栏仍是唯一真相：点页签恢复它的地址（含筛选参数）；"
         + "页内没写进地址的临时状态（未提交的输入、滚动位置）不跨页签保留。"
       }>
