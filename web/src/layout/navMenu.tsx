@@ -56,6 +56,9 @@ export const MENU: Group[] = [
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
       { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
+      // G16：接口测试的执行结论面——报告中心混排所有对象类型，这一页只讲 API。
+      // 与 UI 报告（/ui/reports）同口径：模块自己的报告入口，不在任务中心里翻来翻去。
+      { key: "api-reports", label: "接口报告", testid: "nav-api-reports", to: "/api/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -81,6 +84,8 @@ export const MENU: Group[] = [
       // D401：执行机自检——排查「设备连不上」之前先看执行机自己的 adb 是什么状况。
       { key: "adb-platform", label: "ADB 环境自检", testid: "nav-adb-platform", to: "/adb/platform", icon: <SafetyOutlined /> },
       { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", to: "/adb/cases", icon: <TerminalOutlined /> },
+      // ADB 测试的执行结论面——与接口/UI 报告同口径：模块自己的报告入口。
+      { key: "adb-reports", label: "ADB 报告", testid: "nav-adb-reports", to: "/adb/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -128,25 +133,31 @@ export const MENU: Group[] = [
     ],
   },
   {
-    // 2026-12-10 业主两连：先问「系统设置下怎么这么多 tab」，再问「项目管理和系统设置
-    // 应该不需要这个吧？环境管理和版本管理可以将项目选项单独到配置内部选择」。
-    // 结论：配置类页面**不占顶栏 tab**。侧栏只留一个「系统设置」，二级项只有「配置」；
-    // 环境/版本/文件/项目列表/组织/工作空间/用户组/用户管理全收进配置页内的导航
-    // （settings/ConfigNav.tsx）——它们是配置里的分区，不是"这一层的页面"。
-    // 路由全部保留：直访、深链、书签照旧。
+    // 2026-12-10 业主：「项目管理和系统设置，应该不需要这个吧？环境管理和版本管理可以
+    // 将项目选项单独到配置内部选择」。即：这两个一级模块要留，但**环境管理与版本管理**
+    // 这类"选项"收进配置内部去选，不占顶栏 tab。
+    key: "g-project",
+    label: "项目管理",
+    icon: <FolderOutlined />,
+    children: [
+      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
+      // G10：项目本体。不挂项目应用开关：这一页正是"换项目/建项目"的地方，
+      // 顶栏项目选择器只管切当前项目，不管项目本体。
+      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined /> },
+      // ── 环境 / 版本是"配置项"，收进项目设置页内（ConfigNav），不占页签条。
+      // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
+      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined />, hidden: true },
+      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined />, hidden: true },
+    ],
+  },
+  {
     key: "g-sys",
     label: "系统设置",
     icon: <SettingOutlined />,
     children: [
+      // 所有配置都从这一页进：项目成员/角色/执行配置/环境/版本/组织/空间/用户组/用户
+      // 都在配置页的各个分区里（ConfigNav 是它们的索引），所以这里只有一项可见。
       { key: "settings", label: "配置", testid: "nav-settings", to: "/settings", icon: <SettingOutlined /> },
-      // ── 以下为配置分区：入口在配置页内（ConfigNav），侧栏与页签条都不画。
-      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined />, hidden: true },
-      // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
-      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined />, hidden: true },
-      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined />, hidden: true },
-      // G10：项目本体。不挂项目应用开关：这一页正是"换项目/建项目"的地方，
-      // 顶栏项目选择器只管切当前项目，不管项目本体。
-      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined />, hidden: true },
       // D270：组织是平台级分组层，不依赖当前项目——组织管理员（非系统管理员）也有入口。
       { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined />, hidden: true },
       // G1：工作空间（含配额）。读门是空间角色而非系统管理员位（不进 PLATFORM_ONLY）。
@@ -253,6 +264,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   "api-sync": "api.test",
   scene: "api.test",
   mock: "mock.enable",
+  // G16：接口报告与 api 模块同生共死——关掉 API 测试后还留着就是假入口。
+  "api-reports": "api.test",
   "ui-elements": "ui.test",
   // G04：套件是 UI 用例的容器，与用例同生共死——关掉 UI 测试还留着套件入口就是假入口。
   "ui-suites": "ui.test",

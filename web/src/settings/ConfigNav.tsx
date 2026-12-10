@@ -7,19 +7,17 @@
 // 为什么两栏：左边是**跟当前项目走**的东西（环境、版本、文件、项目本体），右边是
 // **平台级治理**（组织、空间、用户组、用户）。两组混在一列里读起来没有层次。
 import { Link } from "react-router-dom";
-import {
-  Bookmark, FileText, FolderTree, Globe2, Network, Server, UserCog, Users,
-} from "lucide-react";
+import { Bookmark, Globe2, Network, Server, UserCog, Users } from "lucide-react";
 import { useAuth } from "../auth/store";
 
 type Entry = { to: string; title: string; desc: string; icon: typeof Server };
 
-/** 与当前项目绑定：换项目就换一套。 */
+/** 与当前项目绑定：换项目就换一套。文件管理与项目列表在「项目管理」模块里常驻，
+ *  这里只列"选项类"的配置——业主 2026-12-10「环境管理和版本管理可以将项目选项
+ *  单独到配置内部选择」。 */
 const PROJECT_ENTRIES: Entry[] = [
   { to: "/environments", title: "环境管理", desc: "各环境的地址、鉴权与全局变量", icon: Globe2 },
   { to: "/project-versions", title: "版本管理", desc: "新建资产的默认版本与启用开关", icon: Bookmark },
-  { to: "/files", title: "文件管理", desc: "项目内的上传与附件", icon: FileText },
-  { to: "/projects", title: "项目列表", desc: "切换 / 新建 / 归档项目", icon: FolderTree },
 ];
 
 /** 平台级治理：不依赖当前项目。 */
