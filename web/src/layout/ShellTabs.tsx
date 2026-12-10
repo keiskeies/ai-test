@@ -29,10 +29,11 @@ import { CloseOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { useAppEnabledFn } from "../shared/projectApps";
 import { usePilot } from "../agent/store";
-import { moduleLeavesFor } from "./navMenu";
+import { currentKey, leafOf, moduleLeavesFor } from "./navMenu";
 import { usePageMeta } from "./pageMeta";
 import {
-  requestClose, setTabTitle, syncLocation, tabHasUnsaved, useShellTabs, useShellTabsStore,
+  fallbackTitleFor, isTabExcluded, requestClose, setTabTitle, syncLocation, tabHasUnsaved,
+  useShellTabs, useShellTabsStore,
 } from "./shellTabsStore";
 
 // closeTab 在组件外（confirm 回调里要用），nav 由组件每次渲染注入最新的一个。
@@ -101,8 +102,32 @@ export default function ShellTabs() {
     .filter((l) => Boolean(l.to) || l.action === "pilot")
     .map((l) => ({ key: l.to ?? "action:" + l.key, path: l.to ?? "", title: l.label,
       closable: false, testid: l.testid }));
-  const history: BarItem[] = tabs.map((t) => ({ ...t, closable: true }));
+  // 历史段只画**当前模块**的详情页（业主 2026-12-10：「为何 tab 上会多出一个不属于
+  // 当前模块的 tab」）。跨模块的旧页签不再列出来——它在别的模块里出现，既点不着
+  // 缘由、又是个「关掉还会自己回来」的废钮（它的回落目标就是它自己所在模块）。
+  // 归属判定与面包屑/侧栏高亮同一把尺子：currentKey 的前缀回落（/scene/7 → API 测试）。
+  const here = currentKey(loc.pathname);
+  const hereGroup = here ? leafOf(here)?.group.key ?? "" : "";
+  const ownModule = (p: string): boolean => {
+    const k = currentKey(p);
+    if (!k) return false;
+    return (leafOf(k)?.group.key ?? "") === hereGroup;
+  };
+  const history: BarItem[] = tabs.filter((t) => ownModule(t.key))
+    .map((t) => ({ ...t, closable: true }));
   const items: BarItem[] = [...fixed, ...history];
+
+  // 当前页既不在这条栏的固定段里、也不在本模块历史里（平台管理那些工具页、/me）：
+  // 补一条**不可关**的当前页项，否则条上一条都不亮，「我在哪」就断了。
+  // 不可关是因为它没有可回的列表页——关掉它没有去处，那个叉就是废的。
+  // 用 key 比而不是 path：历史项的 path 带查询串（/scene/7?x=1），
+  // 拿它和 loc.pathname（无查询串）比永远不等，会平白补出第二条当前页。
+  const activeShown = items.some((t) => t.key === loc.pathname || t.path === loc.pathname);
+  // 登录/分享页在壳外（TabExcluded），壳万一被挂上也别给它们长出一条页签。
+  if (!activeShown && !isTabExcluded(loc.pathname)) {
+    const title = fallbackTitleFor(loc.pathname);
+    items.push({ key: "current:" + loc.pathname, path: loc.pathname, title, closable: false });
+  }
 
   // 当前项不在可视区时滚进来（页签多、切回旧页签时尤其需要，否则选中项藏在右边看不见）。
   const scrollerRef = useRef<HTMLDivElement | null>(null);

@@ -151,14 +151,17 @@ describe("固定段：当前模块的二级菜单整排进栏", () => {
     expect(locText()).toBe("/");
   });
 
-  it("菜单外页（/me）没有固定段与模块名，退化成纯历史条", async () => {
+  it("菜单外页（/me）没有固定段，只留一条**不可关**的当前页项", async () => {
     // 不编第二套名字：/me 不在菜单里，就没有"它属于哪个模块"的答案（currentKey 返回空是
-    // 有意的，它不回落工作台）。这种页只剩历史段，标题取 URL 尾段（宁可朴素）。
+    // 有意的，它不回落工作台）。这种页补一条当前页项，否则条上一条都不亮 = 不知道在哪。
+    // 它**不可关**：没有可回的列表页，关掉它没有去处，那个叉就是废的（业主 2026-12-10
+    // 对「脱裤子放屁」的关闭钮原话）。标题取 URL 尾段，宁可朴素。
     renderAt("/me");
     await screen.findByTestId("shell-tabs");
     expect(screen.queryByTestId("shell-tabs-module")).toBeNull();
     expect(tabTitles()).toEqual(["me"]);
-    expect(screen.getByTestId("shell-tab-close-0")).toBeTruthy();
+    expect(screen.queryByTestId("shell-tab-close-0")).toBeNull();
+    expect(screen.getByTestId("shell-tab-0").getAttribute("aria-selected")).toBe("true");
   });
 });
 
