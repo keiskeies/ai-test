@@ -29,6 +29,9 @@ import UiCasesPage from "./pages/uiCases";
 // G04：UI 套件（场景层容器）管理页。只引 antd + ui 共用件，静态挂载同 ui-cases。
 import UiSuitesPage from "./pages/uiSuites";
 import UiReportsPage from "./pages/uiReports";
+// G16：接口报告 / ADB 报告——模块自己的报告入口，复用报告中心组件骨架（只锁 subject_type）。
+import ApiReportsPage from "./pages/apiReports";
+import AdbReportsPage from "./pages/adbReports";
 import AdbDevicesPage from "./pages/adbDevices";
 // D401：执行机 ADB 环境自检（GET /adb-platform/status）。
 import AdbPlatformPage from "./pages/adbPlatform";
@@ -69,6 +72,7 @@ import SystemParametersPage from "./pages/systemParameters";
 import WorkspacesPage from "./pages/workspaces";
 import UserGroupsPage from "./pages/userGroups";
 import SystemDashboardPage from "./pages/systemDashboard";
+import PlatformGovernancePage from "./pages/platformGovernance";
 // G10：项目本体独立成页（列表 + 按 :id 看的项目首页）。与 workspaces 同为跨项目页，
 // 不挂 /system/ 前缀、也不套 ProjectGate——理由见 pages/projects.tsx 头注。
 import ProjectsPage from "./pages/projects";
@@ -154,6 +158,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "api-sync-sources", element: <ApiSyncSourcesPage /> },
       { path: "datasets", element: <DatasetsPage /> },
       { path: "runs", element: <RunsPage /> },
+      // G16：接口测试的模块内报告入口——与 UI/性能报告同口径，各模块在自己的领地内有结论面。
+      { path: "api/reports", element: <ApiReportsPage /> },
       // D183 步 6a：测试计划列表（任务中心）。只引 antd，无重依赖，静态挂载（同 runs/reports）。
       { path: "plans", element: <PlansPage /> },
       // D191：缺陷管理（列表 + 详情）；详情懒载，形状同 plans/:id。
@@ -247,6 +253,8 @@ export const shellRoutes: RouteObject[] = [
       // D401：执行机自检（不读库，报本机 adb 的路径/来源/版本/能力/mDNS/凭据存在性）。
       { path: "adb/platform", element: <AdbPlatformPage /> },
       { path: "adb/cases", element: <AdbCasesPage /> },
+      // ADB 测试的模块内报告入口——与接口/UI 报告同口径。
+      { path: "adb/reports", element: <AdbReportsPage /> },
       { path: "adb/cases/:id", element: (
         <Suspense fallback={<Spin style={{ display: "block", margin: "20vh auto" }} />}>
           <AdbCaseDetailPage />
@@ -280,6 +288,8 @@ export const shellRoutes: RouteObject[] = [
       { path: "system/audit-logs", element: <AuditLogsPage /> },
       // G3：系统仪表盘（仅系统管理员，读位 system:info:read）跟着另外两枚系统页走同一段。
       { path: "system/dashboard", element: <SystemDashboardPage /> },
+      // 2026-12-10：平台级配置与治理的独立入口（原来混在项目设置的 Tab 里）。
+      { path: "platform", element: <PlatformGovernancePage /> },
       // G1 / G3：工作空间与用户组不挂 /system/ 前缀——它们的读门是"空间角色 / 组织管理位"，
       // 空间管理员与组织管理员都要能进。前缀在这里就是门禁语义的一部分，
       // 写成 /system/* 会让下一个人以为非系统管理员进不来（D270 组织页的旧病）。

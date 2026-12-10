@@ -56,6 +56,8 @@ export const MENU: Group[] = [
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
       { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
+      // G16：接口测试的执行结论面——模块自己的报告入口，不在任务中心里翻来翻去。
+      { key: "api-reports", label: "接口报告", testid: "nav-api-reports", to: "/api/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -81,6 +83,8 @@ export const MENU: Group[] = [
       // D401：执行机自检——排查「设备连不上」之前先看执行机自己的 adb 是什么状况。
       { key: "adb-platform", label: "ADB 环境自检", testid: "nav-adb-platform", to: "/adb/platform", icon: <SafetyOutlined /> },
       { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", to: "/adb/cases", icon: <TerminalOutlined /> },
+      // ADB 测试的执行结论面——模块自己的报告入口。
+      { key: "adb-reports", label: "ADB 报告", testid: "nav-adb-reports", to: "/adb/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -162,7 +166,9 @@ export const MENU: Group[] = [
       { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined /> },
       // 2026-12-02：平台用户 / 审计日志从「项目与成员」Tab 拆成独立页（MS 同为系统设置独立入口）。
       { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined /> },
-      { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined />, hidden: true },
+      // 2026-12-10 业主：「入口乱七八糟」——平台级配置与治理统一从这里进（独立一页），
+      // 不再挂在项目设置的 Tab 下，模型配置也不再于两处各出现一次。
+      { key: "platform", label: "平台治理", testid: "nav-platform", to: "/platform", icon: <SafetyOutlined /> },
       // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏（16 项把 900px 视口撑成两屏），
       // 统一从「项目设置 → 平台管理」二级导航进入。路由保留，直访与深链不变。
       { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
@@ -262,6 +268,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   "api-sync": "api.test",
   scene: "api.test",
   mock: "mock.enable",
+  // G16：接口报告与 api 模块同生共死——关掉 API 测试后还留着就是假入口。
+  "api-reports": "api.test",
   "ui-elements": "ui.test",
   // G04：套件是 UI 用例的容器，与用例同生共死——关掉 UI 测试还留着套件入口就是假入口。
   "ui-suites": "ui.test",

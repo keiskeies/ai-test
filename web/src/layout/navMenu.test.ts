@@ -82,10 +82,11 @@ describe("开关筛子只动受它管的叶子", () => {
     for (const key of ["datasets", "runs", "task-center", "cron", "adb-devices", "adb-cases"]) {
       expect(unmapped, key + " 何时挂上开关的？口径见 LEAF_APP 注释").toContain(key);
     }
-    // api-home + api + api-cases + api-sync + scene 同挂 api.test → 问五次（G14 先加接口首页、
-    // 再加接口用例；G15 加同步源。挂这个开关的理由写在 LEAF_APP 注释里：开关关掉还画存量列表就是假入口）。
+    // api-home + api + api-cases + api-sync + scene + api-reports 同挂 api.test → 问六次
+    //（G14 先加接口首页、再加接口用例；G15 加同步源；G16 加接口报告。挂这个开关的理由写在
+    // LEAF_APP 注释里：开关关掉还画存量列表就是假入口）。
     // 这条计数门是故意的：往某个开关下挂新叶子时必须当场在这里加一个数，逼一次确认。
-    expect(asked.filter((k) => k === "api.test")).toHaveLength(5);
+    expect(asked.filter((k) => k === "api.test")).toHaveLength(6);
     expect(new Set(asked).size).toBe(new Set(Object.values(LEAF_APP)).size);
   });
 });
@@ -136,10 +137,9 @@ describe("模块显隐", () => {
   });
 
   // G1 / G3：工作空间与用户组的读门是「空间角色 / 组织管理位」，不是系统管理员位。
-  // 2026-12-10 起它们不再占侧栏/页签条（收进配置页内的 ConfigNav），但**仍必须对
-  // 非系统管理员可达**——配置导航的「平台治理」栏对所有人画，只有「用户管理」按
-  // isSystemAdmin 隐藏（见 ConfigNav.tsx）。收进「仅平台管理员」等于把空间管理员与
-  // 组织管理员挡在门外（D270 组织页当年正是这么变成死路的）。
+  // 2026-12-10 起「平台治理」是系统设置下的独立一页（/platform），组织/工作空间/用户组
+  // 留在系统设置模块里、对所有角色可见（只按 PLATFORM_ONLY 挡掉恒 403 的几页）。
+  // 收进「仅平台管理员」等于把空间管理员与组织管理员挡在门外（D270 老病）。
   it("工作空间与用户组对非系统管理员仍可达（不在仅管理员的名单里）", () => {
     // 可达性的真相在这两处：① PLATFORM_ONLY 不含它们（否则非管理员连路由入口都没有）；
     // ② 它们只是 hidden（不进侧栏），不改变可达性。这里钉 ①。

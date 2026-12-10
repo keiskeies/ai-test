@@ -1,7 +1,11 @@
-// 平台管理二级导航（2026-12-03）：侧栏收敛后，平台治理页的唯一入口。
+// 平台治理索引（2026-12-03 建；2026-12-10 换宿主页）。
 //
-// 为什么不是继续平铺侧栏：16 个平台级叶子把 900px 视口撑成 1708px，导航要滚两屏才看得全。
-// 这里用一张两列索引页承接它们——路由不变、深链不变，只是入口从侧栏移到设置页内。
+// 为什么不是平铺侧栏：16 个平台级叶子把 900px 视口撑成 1708px，导航要滚两屏才看得全。
+// 这里用一张两列索引承接它们——路由不变、深链不变。
+//
+// 宿主页的变迁（业主 2026-12-10「这些东西还是好好分配一下吧，入口乱七八糟的」）：
+// 它原来挂在「项目设置」的 Tab 下，把平台级的东西摆在项目级页面里；现在挂在
+// 「系统设置 → 平台治理」这一页（/platform），项目级与平台级各归各的。
 import { Link } from "react-router-dom";
 import {
   Activity, Bell, Boxes, Cpu, FileClock, GitBranch, Plug, ScrollText, Server, SlidersHorizontal, Sparkles,
@@ -30,7 +34,7 @@ export default function PlatformHub() {
   return (
     <div className="tp-platform-hub" data-testid="platform-hub">
       <p className="tp-platform-hub-desc">
-        平台级配置与治理。这些入口不再占用侧栏，统一从这里进入。
+        平台级配置与治理。模型、集成、资源池、插件、MCP / Skills、通知、系统参数、审计与仪表盘都在这里。
       </p>
       <div className="tp-platform-hub-grid">
         {ENTRIES.map((e) => {
