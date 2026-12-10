@@ -1,21 +1,30 @@
-// 全局多页签栏（G12 / D7 / §6.7）：本浏览器标签页内导航历史的可视化条。
-// 状态与规则全部在 shellTabsStore.ts，这里只画与接线（挂载补丁见给 leader 的清单）。
-// （状态文件原名 shellTabs.ts，与 ShellTabs.tsx 在 Windows 不区分大小写的文件系统上
-//   解析成同一个模块——实测 vite import "./ShellTabs" 拿到的是状态层模块，故改名。）
+// 模块页签条（G12 / D7）：一条栏解决两件常被混为一谈的事。
+//
+//   [API 测试] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]   ⌄ ⓘ
+//    └ 左端模块名      └ 固定段：这个模块的二级菜单（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
+//
+// 业主裁定（2026-12-10）：「如果做 tab，就把二级菜单都放进来」。所以固定段画的是
+// **当前模块的全部可见二级菜单项**——数据从 navMenu 现算（moduleLeavesFor），与侧栏
+// 共用同一份筛子（hidden / 平台页 / 项目应用开关）。这条栏因此不再是"第二套菜单"：
+// 菜单改名、加项、被开关关掉，条上同帧跟着变，因为它读的就是菜单本身。
 //
 // 口径（诚实边界，D10 不许撒谎 UI）：
-//  - URL 仍是真相：活动页签永远等于当前地址；点页签 = nav 到它记录的地址（含查询串）。
-//  - 「打开 5 个页签不丢状态」能兑现的是**地址级**状态：筛选写进了 URL query 的页面
-//    （本仓深链口径 ?detail= / ?run=）切回来就在；页内没写进地址的临时状态（输了没查
-//    的关键词、滚到的位置）不会跨页签保留——这句话就写在条尾的 ⓘ 上，不装作全都能恢复。
-//  - 标题不建第二套路由名表：列表/详情回落 navMenu 的叶子名（trailFor），详情页激活时
-//    再吃 PageHead → usePageMeta 的现报标题（实体名升级路径，不改任何详情页）。
-//  - 溢出策略 = 横向滚动（原生滚动条，样式走全局 token）+ 尾端「更多页签」下拉兜底；
-//    不猜「最多几个页签」这种没依据的数字，条自适应内容宽度。
+//  - URL 仍是真相：活动项永远等于当前地址；点项 = nav 到它的地址。历史段项带查询串，
+//    「点回去找回当时那个带筛选的打开」能兑现；页内没写进地址的临时状态（输了没查的
+//    关键词、滚到的位置）不跨页签保留——这句话写在条尾的 ⓘ 上，不装作全都能恢复。
+//  - 固定段没有关闭按钮：菜单项不是"打开的东西"，关掉一个菜单项是不可理解的。
+//  - 详情页不新增固定项，只进历史段。高亮一律"地址精确等于这一项"，所以在 /scene/7 上
+//    亮的是历史段那条 /scene/7，固定段的「场景编排」不跟着亮（它指的是列表页，不是这一页；
+//    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个菜单项下」由侧栏高亮与左端模块名说。
+//  - 溢出策略 = 横向滚动 + 尾端「更多」下拉兜底。不猜"最多几个页签"这种没依据的数字。
 import { useEffect } from "react";
 import { Dropdown, Modal, Tooltip } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CloseOutlined, DownOutlined, InfoCircleOutlined } from "../ui/icons";
+import { useAuth } from "../auth/store";
+import { useAppEnabledFn } from "../shared/projectApps";
+import { usePilot } from "../agent/store";
+import { moduleLabelFor, moduleLeavesFor } from "./navMenu";
 import { usePageMeta } from "./pageMeta";
 import {
   requestClose, setTabTitle, syncLocation, tabHasUnsaved, useShellTabs, useShellTabsStore,
@@ -46,52 +55,84 @@ function closeTab(key: string, path: string, title: string): void {
   doClose();
 }
 
+/** 固定段与历史段共用的项形状（固定段不可关，所以 closable 为假）。 */
+type BarItem = { key: string; path: string; title: string; closable: boolean };
+
 export default function ShellTabs() {
   const nav = useNavigate();
   const loc = useLocation();
-  const { tabs, activeKey } = useShellTabs();
+  const { tabs } = useShellTabs(); // 活动项按 loc.pathname 现算，不读 store 里的 activeKey
   const meta = usePageMeta((s) => s.meta);
+  const pid = useAuth((s) => s.project?.id ?? null);
+  const isSysAdmin = useAuth((s) => Boolean(s.user?.is_system_admin));
+  // 「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处，这里只是第二个消费者。
+  const appEnabled = useAppEnabledFn(pid);
   navRef = nav;
 
-  // URL → 页签（唯一方向的同步；声明在标题 effect 之前，保证同一帧先入栈再改名）。
+  // URL → 历史段（唯一方向的同步；声明在标题 effect 之前，保证同一帧先入栈再改名）。
   useEffect(() => { syncLocation(loc.pathname, loc.search); }, [loc.pathname, loc.search]);
 
   // 详情页标题升级：PageHead 声明的实体名与当前路径对得上（防串味口径同 HeaderCrumbs）
-  // 且页签可关（= 详情/菜单外页）时，才把菜单叶子名换成实体名；列表固定页签恒用菜单名。
+  // 且它确实在历史段里时，才把菜单叶子名换成实体名。
   useEffect(() => {
     if (!meta || meta.path !== loc.pathname) return;
     const tab = useShellTabsStore.getState().tabs.find((t) => t.key === loc.pathname);
-    if (!tab || !tab.closable || tab.title === meta.title) return;
+    if (!tab || tab.title === meta.title) return;
     setTabTitle(tab.key, meta.title);
   }, [meta, loc.pathname]);
 
-  if (tabs.length === 0) return null;
+  const moduleLabel = moduleLabelFor(loc.pathname);
+  const leaves = moduleLeavesFor(loc.pathname, isSysAdmin, appEnabled);
+  const fixed: BarItem[] = leaves
+    // 动作叶子（Pilot 试验台）没有落点路由，画成一个不开路由的项；其余要求有 to，
+    // 否则就是一个点了什么都不发生的假项（菜单里那种走侧栏 disabled，条上没有 disabled 位）。
+    .filter((l) => Boolean(l.to) || l.action === "pilot")
+    .map((l) => ({ key: l.to ?? "action:" + l.key, path: l.to ?? "", title: l.label, closable: false }));
+  const history: BarItem[] = tabs.map((t) => ({ ...t, closable: true }));
+  const items: BarItem[] = [...fixed, ...history];
+
+  if (items.length === 0) return null;
 
   const moreItems = {
-    items: tabs.map((t, i) => ({
+    items: items.map((t, i) => ({
       key: String(i),
       label: <span style={{ display: "block", maxWidth: "16em", overflow: "hidden",
         textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>,
     })),
     onClick: ({ key }: { key: string }) => {
-      const t = tabs[Number(key)];
-      if (t && t.key !== activeKey) nav(t.path);
+      const t = items[Number(key)];
+      if (!t) return;
+      if (!t.path) { usePilot.getState().openWindow(); return; }
+      if (t.path !== loc.pathname) nav(t.path);
     },
   };
 
   return (
-    <div className="tp-shell-tabs" data-testid="shell-tabs" role="tablist" aria-label="已打开的页面"
+    <div className="tp-shell-tabs" data-testid="shell-tabs" role="tablist" aria-label="模块导航与已打开的页面"
       style={{
         display: "flex", alignItems: "center", flex: "0 0 auto", minWidth: 0,
         background: "var(--tp-bg-container)", borderBottom: "1px solid var(--tp-border)",
       }}>
-      {/* 页签区横向滚动；「更多 / ⓘ」钉在右端不跟着滚。页签不设固定最大宽度：
+      {/* 左端模块名：固定段那一排是"哪个模块的二级菜单"，不写模块名时七个裸标签
+          读起来像一堆并列的页，看不出它们同属一处（菜单组标签是 navMenu 唯一的模块名）。 */}
+      {moduleLabel && (
+        <span data-testid="shell-tabs-module" style={{
+          flex: "0 0 auto", padding: "0 8px", color: "var(--tp-text-3)", fontSize: "var(--tp-fs-sm)",
+          whiteSpace: "nowrap", borderRight: "1px solid var(--tp-border)", alignSelf: "stretch",
+          display: "inline-flex", alignItems: "center",
+        }}>{moduleLabel}</span>
+      )}
+      {/* 页签区横向滚动；「更多 / ⓘ」钉在右端不跟着滚。项不设固定最大宽度：
           没有设计依据的数字（"最多几个""最宽几 px"）不写死——宽度随标题自适应，
-          挤爆时靠滚动 + 下拉兜底（真浏览器量测在 Wave 3 收口，见交付报告「未实测」）。 */}
+          挤爆时靠滚动 + 下拉兜底（真浏览器量测见交付说明「未实测」）。 */}
       <div style={{ display: "flex", alignItems: "stretch", gap: 4, minWidth: 0,
         padding: "4px 4px 0", overflowX: "auto", overflowY: "hidden" }}>
-        {tabs.map((t, i) => {
-          const active = t.key === activeKey;
+        {items.map((t, i) => {
+          // 高亮 = 地址精确等于这一项。详情页上亮的是历史段那一项（它才是当前页）：
+          // 固定段的「场景编排」指的是列表页而不是这一页，跟着亮就成了一片栏里两个
+          // 选中项（tablist 只有一个选中），点它还会因"已经是当前项"变成死点击。
+          // 「我在哪个菜单项下」由侧栏的高亮与左端模块名说，这条栏不重复说。
+          const active = t.path === loc.pathname;
           return (
             <span key={t.key}
               style={{
@@ -99,9 +140,18 @@ export default function ShellTabs() {
                 background: active ? "var(--tp-bg-selected)" : "transparent",
                 borderRadius: "var(--tp-radius-sm) var(--tp-radius-sm) 0 0",
               }}>
+              {/* 固定段与历史段之间一道竖线：两段点下去的意义不同（切页面 vs 回到一次打开），
+                  不加界线就会被读成一排同类标签，"哪些能关哪些不能"只能靠有没有 × 猜。 */}
+              {i > 0 && !items[i - 1].closable && t.closable && (
+                <span aria-hidden style={{ width: 1, alignSelf: "stretch", margin: "4px 2px",
+                  background: "var(--tp-border)" }} />
+              )}
               <button type="button" role="tab" aria-selected={active} data-testid={"shell-tab-" + i}
-                title={t.path}
-                onClick={() => { if (!active) nav(t.path); }}
+                title={t.path || t.title}
+                onClick={() => {
+                  if (!t.path) { usePilot.getState().openWindow(); return; }
+                  if (!active) nav(t.path);
+                }}
                 style={{
                   display: "inline-flex", alignItems: "center", minWidth: 0, border: "none", background: "transparent",
                   cursor: active ? "default" : "pointer", padding: "3px 6px 4px",
@@ -131,10 +181,11 @@ export default function ShellTabs() {
         </button>
       </Dropdown>
       <Tooltip title={
-        "页签记录本窗口的打开历史，地址栏仍是唯一真相：点页签恢复它的地址（含筛选参数）；"
+        "左边一排是当前模块的二级菜单（与左侧菜单同一份，项目开关关掉就不出现）；"
+        + "竖线右边是本窗口打开过的页面，地址栏仍是唯一真相：点页签恢复它的地址（含筛选参数）；"
         + "页内没写进地址的临时状态（未提交的输入、滚动位置）不跨页签保留。"
       }>
-        <button type="button" className="tp-iconbtn" data-testid="shell-tabs-note" aria-label="页签恢复范围说明"
+        <button type="button" className="tp-iconbtn" data-testid="shell-tabs-note" aria-label="页签条说明"
           style={{ border: "none", background: "transparent", cursor: "help", color: "var(--tp-text-4)",
             display: "inline-flex", alignItems: "center", flex: "0 0 auto", marginRight: 6 }}>
           <InfoCircleOutlined size={13} />

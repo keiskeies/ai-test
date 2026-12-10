@@ -265,17 +265,62 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
  */
 const PLATFORM_ONLY = new Set(["notify", "sysparams", "platform-users", "audit-logs"]);
 
+/**
+ * 一个分组在当前登录态/项目开关下**真正画得出来**的叶子。
+ *
+ * 侧栏与页签条共用这一份筛子（menuRoutes 与 moduleLeavesFor 各调一次），因为两处的
+ * 「可见」必须是同一个答案：侧栏藏掉的项，页签条摆出来就是点了要 403 的假入口；
+ * 反过来页签条藏掉的项、侧栏还让人点进去，两处就各自演化出两套导航真相。
+ */
+function visibleLeaves(group: Group, isSysAdmin: boolean,
+                       appEnabled?: (key: AppFlagKey) => boolean): Leaf[] {
+  return group.children
+    // 2026-12-03：平台治理页移入「项目设置 → 平台管理」二级导航（hidden），不再平铺侧栏。
+    .filter((l) => !l.hidden)
+    // D165 §11.5.1「按钮级权限点隐藏(非禁用)」：通知渠道是平台级配置，非系统管理员留入口
+    // 只会引入恒 403 的页。路由本身不藏：直访仍进得去，页面给诚实空态。
+    .filter((l) => !PLATFORM_ONLY.has(l.key) || isSysAdmin)
+    .filter((l) => !appEnabled || !LEAF_APP[l.key] || appEnabled(LEAF_APP[l.key]));
+}
+
+/**
+ * 某个地址所属模块（菜单分组）的可见二级菜单项——页签条固定区的唯一数据源。
+ *
+ * 详情页也算：`/scene/7` 经 currentKey 的前缀回落属于 API 测试组，所以打开场景详情时
+ * 条上仍是那一排 API 菜单。什么都不命中（/me、/share/x）返回空数组，页签条就只画
+ * 导航历史——不给「个人中心」硬凑一个模块导航（不回落 home 的口径同 currentKey）。
+ */
+export function moduleLeavesFor(pathname: string, isSysAdmin: boolean,
+                                appEnabled?: (key: AppFlagKey) => boolean): Leaf[] {
+  const key = currentKey(pathname);
+  if (!key) return [];
+  const found = leafOf(key);
+  return found ? visibleLeaves(found.group, isSysAdmin, appEnabled) : [];
+}
+
+/** 地址所属模块（分组）的标签，画在页签条左端。菜单外地址返回空串。 */
+export function moduleLabelFor(pathname: string): string {
+  const key = currentKey(pathname);
+  if (!key) return "";
+  return leafOf(key)?.group.label ?? "";
+}
+
+/**
+ * 地址回落到的菜单落点：`/scene/7` → `/scene`，`/api` → `/api`。
+ * 菜单外（/me、/share/x）与动作叶子（Pilot 试验台没有落点）返回 null。
+ * 页签条用它做两件事：关掉最后一个详情页时回所属列表页；固定项按列表页比对当前地址。
+ */
+export function fallbackLeafPath(pathname: string): string | null {
+  const key = currentKey(pathname);
+  if (!key) return null;
+  return ROUTES[key] ?? null;
+}
+
 /** ProLayout 的菜单数据。未开放项给伪路径 `/_disabled/<key>`，由 menuItemRender 拦下。 */
 export function menuRoutes(isSysAdmin: boolean,
                            appEnabled?: (key: AppFlagKey) => boolean): RouteItem[] {
   return MENU.map((g): RouteItem | null => {
-    const children = g.children
-      // 2026-12-03：平台治理页移入「项目设置 → 平台管理」二级导航（hidden），不再平铺侧栏。
-      .filter((l) => !l.hidden)
-      // D165 §11.5.1「按钮级权限点隐藏(非禁用)」：通知渠道是平台级配置，非系统管理员留入口
-      // 只会引入恒 403 的页。路由本身不藏：直访仍进得去，页面给诚实空态。
-      .filter((l) => !PLATFORM_ONLY.has(l.key) || isSysAdmin)
-      .filter((l) => !appEnabled || !LEAF_APP[l.key] || appEnabled(LEAF_APP[l.key]))
+    const children = visibleLeaves(g, isSysAdmin, appEnabled)
       .map((l) => ({
         // 三种落点：有路由 → 真路由；只有动作 → 伪路径 `/_action/<key>`（menuItemRender 拦下）；
         // 两者都没有 → `/_disabled/<key>` 的未开放项。伪路径都不会命中真实路由。

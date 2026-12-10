@@ -1,26 +1,28 @@
-// 全局多页签（G12 / D7）状态层：页签列表只是「本浏览器标签页内导航历史」的可视化，
-// 不是第二套导航真相；URL 才是真相。UI 在 ShellTabs.tsx，本文件只管数据。
-// 文件名不叫 shellTabs.ts：与 ShellTabs.tsx 只差大小写，Windows 不区分大小写的文件系统
-// 上 vite 会把 "./ShellTabs" 解析到本模块（实测 import 拿到的是这里的导出），故分开拼写。
+// 页签条（G12 / D7）状态层。这条栏现在有两段，两段的真相来源不同：
+//
+//  - 固定段 = 当前模块（菜单分组）的二级菜单项。它不是"历史"，是导航：数据直接从
+//    navMenu 现算（moduleLeavesFor），**不落任何存储**。菜单是唯一真相，这里再存一份
+//    就是第二套导航名册——菜单改名/加项后条上会留着上一个版本的项目。
+//  - 历史段 = 本浏览器标签页里打开过的详情页（可关）。这一段才是"导航历史的可视化"，
+//    存在 sessionStorage，URL 仍是真相：活动项永远由当前 pathname 派生。
 //
 // 为什么用 sessionStorage 而不是 localStorage（D7 第 2 条硬项）：
-//   页签栈属于「这一个浏览器标签页」。localStorage 跨标签页、跨会话共享——两个标签页
-//   写同一份栈会互相覆写（A 开了详情、B 关了页签，A 的栈莫名变化），且重开窗口会复活
-//   上次会话的页签列表。sessionStorage 的语义恰好是「每个标签页一份、刷新存活、关标签页
-//   即焚」，与「页签 = 这个窗口的导航历史」对齐。
+//   历史段属于「这一个浏览器标签页」。localStorage 跨标签页、跨会话共享——两个标签页
+//   写同一份会互相覆写（A 开了详情、B 关了页签，A 的莫名变化），且重开窗口会复活
+//   上次会话的页签。sessionStorage 恰好是「每个标签页一份、刷新存活、关标签页即焚」。
 //
-// URL 仍是真相（D7 第 1 条）：活动页签永远由当前 pathname 派生（syncLocation 每次路由
-// 变化时定夺），不存在「先切页签再改地址」的反向同步。刷新后 sessionStorage 恢复的只是
-// 页签**集合**，活动页由地址栏说了算。
+// URL 仍是真相（D7 第 1 条）：不存在「先切页签再改地址」的反向同步。刷新后恢复的只是
+// 历史段的**集合**，活动项由地址栏说了算。
 //
 // 未保存内容确认（D7 第 3 条）：本仓没有全局 dirty 标记，唯一实现是 SceneEditor 自己的
 // useBlocker。因此这里只提供**显式注册** API——没注册的页面关闭时不拦（宁可不做成
 // 一个永远不拦的假确认）。SceneEditor 已有 useBlocker 拦截（页签关闭触发的 nav 同样被拦），
 // 无需注册；重复注册会让它被问两次。
 import { create } from "zustand";
-import { PATH_TO_KEY, trailFor } from "./navMenu";
+import { PATH_TO_KEY, fallbackLeafPath, trailFor } from "./navMenu";
 
-export type ShellTab = { key: string; path: string; title: string; closable: boolean };
+/** 历史段的一项：一个打开过的页面（键是 pathname，地址含查询串）。 */
+export type ShellTab = { key: string; path: string; title: string };
 
 const STORE_KEY = "tp_shell_tabs";
 
@@ -29,7 +31,7 @@ export function isTabExcluded(pathname: string): boolean {
   return pathname === "/login" || pathname === "/share" || pathname.startsWith("/share/");
 }
 
-/** 兜底标题：列表/详情页回落到菜单叶子名（菜单是唯一真相，不另立名字表）；
+/** 兜底标题：详情页回落到所属菜单项的叶子名（菜单是唯一真相，不另立名字表）；
  *  菜单外的页（/me、/messages）取 URL 尾段——宁可朴素，不编第二套路由名。 */
 export function fallbackTitleFor(pathname: string): string {
   const trail = trailFor(pathname);
@@ -39,6 +41,7 @@ export function fallbackTitleFor(pathname: string): string {
 }
 
 type ShellTabsState = {
+  /** 历史段（全是可关页签）。固定段不在这——它每次渲染从菜单现算。 */
   tabs: ShellTab[];
   activeKey: string;
   /** 已请求关闭、等路由真的到达目标才落账的页签（useBlocker 可能拦下跳转，拦下就不能删）。 */
@@ -48,8 +51,9 @@ type ShellTabsState = {
 function isTabShape(t: unknown): t is ShellTab {
   if (typeof t !== "object" || t === null) return false;
   const o = t as Record<string, unknown>;
-  return typeof o.key === "string" && typeof o.path === "string"
-    && typeof o.title === "string" && typeof o.closable === "boolean";
+  // 旧版本存过 closable 字段（当时固定页签也在栈里）。不再读它，但也不能因为
+  // 多一个字段就把整份历史判成坏数据——刷新一次就丢历史是白丢用户的导航记录。
+  return typeof o.key === "string" && typeof o.path === "string" && typeof o.title === "string";
 }
 
 function loadInitial(): { tabs: ShellTab[]; activeKey: string } {
@@ -68,17 +72,18 @@ function persist(): void {
   try {
     const { tabs, activeKey } = useShellTabsStore.getState();
     sessionStorage.setItem(STORE_KEY, JSON.stringify({ tabs, activeKey }));
-  } catch { /* 隐私模式/配额受限：只影响本次会话的页签栈恢复，不影响功能 */ }
+  } catch { /* 隐私模式/配额受限：只影响本次会话的历史恢复，不影响功能 */ }
 }
 
 /**
- * 路由同步：入栈的唯一入口，挂载时与每次 pathname 变化时调用（ShellTabs.tsx 的 effect）。
- * 列表页（命中菜单精确路径）固定占一个不可关页签，且**全站只有这一个固定页签**：
- * 列表 → 列表是原位替换（§2.3「列表页固定一个页签」），否则逛十个列表就攒十个关不掉的页签。
- * 详情/菜单外页面按 pathname 各开一个可关页签（同一路径复用既有页签，不重复堆叠）。
+ * 路由同步：历史段入栈的唯一入口，挂载时与每次 pathname 变化时调用（ShellTabs.tsx 的 effect）。
  *
- * 页签的 key 是 pathname（§6.7「按 pathname 入栈」），path 是**含查询串**的完整 href：
- * 把查询串一并存下并用于跳转，「点页签找回带筛选的列表」这类 URL 态才真能回来。
+ * 菜单落点（PATH_TO_KEY 精确命中）**不进历史**——固定段已经画着它，再进历史就是同一个
+ * 页面两个入口，而且那个多出来的还带关闭按钮（关掉一个菜单项是不可理解的）。
+ * 详情/菜单外页面按 pathname 各进一项（同一路径复用既有项，不重复堆叠）。
+ *
+ * 键是 pathname，path 是**含查询串**的完整 href：把查询串一并存下并用于跳转，
+ * 「点页签找回带筛选的那次打开」这类 URL 态才真能回来。
  */
 export function syncLocation(pathname: string, search = ""): void {
   const href = pathname + search;
@@ -94,28 +99,26 @@ export function syncLocation(pathname: string, search = ""): void {
   }
   if (isTabExcluded(pathname)) { persist(); return; }
   if (PATH_TO_KEY[pathname] !== undefined) {
-    const rest = tabs.filter((t) => t.closable);
-    const oldIdx = tabs.findIndex((t) => !t.closable);
-    const insertAt = oldIdx < 0 ? 0 : tabs.slice(0, oldIdx).filter((t) => t.closable).length;
-    const next = [...rest];
-    next.splice(insertAt, 0, { key: pathname, path: href, title: fallbackTitleFor(pathname), closable: false });
-    useShellTabsStore.setState({ tabs: next, activeKey: pathname });
+    // 菜单落点：固定段的那一项就是当前项，历史段原样留着。
+    useShellTabsStore.setState({ tabs, activeKey: pathname });
     persist();
     return;
   }
-  const exists = tabs.some((t) => t.key === pathname);
   // 已有同路径页签：只刷新 path（查询串可能变了）。title 保持现状——它可能存着上次访问时
   // PageHead 报上来的实体名（UI 层在该页激活时再用 usePageMeta 现值同步），重访不该退回菜单名。
+  const exists = tabs.some((t) => t.key === pathname);
   const next = exists
     ? tabs.map((t) => (t.key === pathname ? { ...t, path: href } : t))
-    : [...tabs, { key: pathname, path: href, title: fallbackTitleFor(pathname), closable: true }];
+    : [...tabs, { key: pathname, path: href, title: fallbackTitleFor(pathname) }];
   useShellTabsStore.setState({ tabs: next, activeKey: pathname });
   persist();
 }
 
 /**
- * 请求关闭页签。返回「该跳去的路径」（关的是当前页签时，关闭后跳相邻 §6.7：先右后左，
- * 一个都不剩回落根路径），其余情况返回 null 表示无需跳转。
+ * 请求关闭一个历史页签。返回「该跳去的路径」（关的是当前页签时，关闭后跳相邻 §6.7：
+ * 先右后左；历史段空了就回所属模块的列表页，菜单外页回落根路径）；
+ * 其余情况返回 null 表示无需跳转。固定段的菜单项不在 tabs 里，天然关不掉。
+ *
  * 这里**不立即删页签**：跳转可能被页面的 useBlocker 拦下（如场景编辑器有未保存内容），
  * URL 没挪页签就不能删——删账由下一次 syncLocation 落定。
  */
@@ -123,7 +126,6 @@ export function requestClose(key: string): string | null {
   const st = useShellTabsStore.getState();
   const idx = st.tabs.findIndex((t) => t.key === key);
   if (idx < 0) return null;
-  if (!st.tabs[idx].closable) return null; // 列表页固定页签不可关（§2.3）
   if (st.activeKey !== key) {
     useShellTabsStore.setState({ tabs: st.tabs.filter((t) => t.key !== key) });
     persist();
@@ -131,7 +133,9 @@ export function requestClose(key: string): string | null {
   }
   const rest = st.tabs.filter((t) => t.key !== key);
   const neighbor = rest[idx] ?? rest[idx - 1] ?? rest[0];
-  const target = neighbor ? neighbor.path : "/";
+  // 历史段清空后不是"没有地方可去"：详情页回落到它所属的列表页（/scene/7 → /scene），
+  // 这比甩到 "/" 更贴合人关掉一个详情的意图——他要看的是那个模块，不是工作台。
+  const target = neighbor ? neighbor.path : (fallbackLeafPath(st.activeKey) ?? "/");
   useShellTabsStore.setState({ pendingClose: { key, target } });
   return target;
 }
@@ -159,7 +163,8 @@ export function setTabTitle(key: string, title: string): void {
   persist();
 }
 
-/** 页面侧入口：订阅页签栈与当前页签。 */
+/** 页面侧入口：订阅历史段页签与当前页签（activeKey 是状态层自己的口径，
+ *  页签条的高亮不按它算——它按 loc.pathname 现算，见 ShellTabs.tsx）。 */
 export function useShellTabs(): { tabs: ShellTab[]; activeKey: string } {
   const tabs = useShellTabsStore((s) => s.tabs);
   const activeKey = useShellTabsStore((s) => s.activeKey);
