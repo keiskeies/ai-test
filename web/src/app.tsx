@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { ConfigProvider, App as AntApp, Spin } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { Navigate, RouterProvider, createHashRouter } from "react-router-dom";
+import type { RouteObject } from "react-router-dom";
 import "antd/dist/reset.css";
 import "./styles.css";
 import { useAntdTheme } from "./ui/antdTheme";
@@ -127,14 +128,18 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-// 路由表：createHashRouter（data router）——useBlocker 只在 data router 可用，
-// 场景编辑器的「未保存离开拦截」依赖它；URL 形态（#/xxx）与 HashRouter 完全一致。
-const router = createHashRouter([
-  { path: "/login", element: <LoginPage /> },
-  {
-    path: "/",
-    element: <RequireAuth><Shell /></RequireAuth>,
-    children: [
+/**
+ * 壳内的子路由表（Shell 的 Outlet 用它）。
+ *
+ * 单独拎出来是为了「切页签不销毁页面」：Shell 会给每个已打开的页面各渲染一份
+ * 冻结了 location 的 pane（见 layout/KeepAlivePanes.tsx），每份都要拿这张表去
+ * `useRoutes(routes, frozenLocation)`。表只有一份，pane 有多份——两处各写一张表
+ * 就会出现「点进去的页和渲染出来的页不是同一条路由」。
+ *
+ * 形态保持不变（`{ path, element }` 字面量），因为 navRoute / navTargets 两道源码
+ * 契约门按这个文本比菜单叶子与跳转目标，换个写法它们就静默失明。
+ */
+export const shellRoutes: RouteObject[] = [
       { index: true, element: <Workbench /> },
       // 7.1（G18）：工作台三张整页。路径挂在 workbench/ 下是刻意的——工作台是它们的唯一入口，
       // 挂在根级会让侧栏出现三个与工作台重复的叶子（侧栏收敛那轮的口径）。
@@ -286,7 +291,19 @@ const router = createHashRouter([
       { path: "projects/:id/home", element: <ProjectHomePage /> },
       // D296：版本视图（选版本 → 五类资产规模 → 直奔已筛好的列表）。
       { path: "version-view", element: <VersionViewPage /> },
-    ],
+];
+
+// 路由表：createHashRouter（data router）——useBlocker 只在 data router 可用，
+// 场景编辑器的「未保存离开拦截」依赖它；URL 形态（#/xxx）与 HashRouter 完全一致。
+// shellRoutes 作为子表挂在 "/" 下；Shell 不再用 <Outlet /> 直接渲染，而是给每个
+// 已打开的页签各开一个冻结 location 的 pane（layout/KeepAlivePanes.tsx），
+// pane 自己拿 shellRoutes 去 useRoutes——所以这里子表原样挂、不做改写。
+const router = createHashRouter([
+  { path: "/login", element: <LoginPage /> },
+  {
+    path: "/",
+    element: <RequireAuth><Shell /></RequireAuth>,
+    children: shellRoutes,
   },
   // D202：公开分享页。必须在 catch-all 之前、且在 RequireAuth 之外——
   // 链接是给没登录的人看的，任何鉴权壳都会把它弹回登录页。

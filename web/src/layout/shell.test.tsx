@@ -276,21 +276,18 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
     expect(tips).toBe("");
   });
 
-  it("点了真去 /plans：ROUTES 里挂的是 /plans，Outlet 被探针接住", async () => {
+  it("点了真去 /plans：地址挪到 /plans，页签条把这一项标成选中", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    render(
-      <MemoryRouter initialEntries={["/task-center"]}>
-        <Routes>
-          <Route path="/" element={<Shell />}>
-            <Route path="task-center" element={<div data-testid="task-center-probe">/task-center</div>} />
-            <Route path="plans" element={<div data-testid="plans-route-probe">/plans</div>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
-    );
+    // 正文不再是 <Outlet />（2026-12-10 改成常驻 pane，切页签不销毁），所以这里不再用
+    // 探针路由接 Outlet，直接钉导航事实：地址动没动、页签条认不认这一页。
+    renderShellAt("/task-center");
     // 任务中心的二级项在页签条上（侧栏只画一级模块），点它就是切页面。
     fireEvent.click(await screen.findByTestId("nav-plans", {}, { timeout: 2000 }));
-    expect(await screen.findByTestId("plans-route-probe", {}, { timeout: 2000 })).not.toBeNull();  });
+    await waitFor(() => {
+      expect(screen.getByTestId("shell-tabs").querySelector('[role="tab"][aria-selected="true"]')?.textContent)
+        .toBe("测试计划");
+    });
+  });
 });
 
 // ── 平台治理入口（2026-12-03）：导航收敛，10 页统一从设置页「平台管理」进入 ─────────

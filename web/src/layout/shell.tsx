@@ -28,7 +28,7 @@ import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 // 版本下拉候选与七个列表/表单共用一份（关掉「启用版本管理」时一起消失，见该文件头）
 import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { RobotOutlined, SearchOutlined, UserOutlined } from "../ui/icons";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/store";
 import CommandPalette from "../components/CommandPalette";
 import ChangePasswordModal from "./ChangePasswordModal";
@@ -40,6 +40,9 @@ import { useTheme } from "../ui/themeMode";
 import { metrics, tokensFor } from "../theme";
 // 一级模块表在 navMenu：侧栏层级与页签条的二级项必须同源。
 import { moduleLandingFor, moduleRoutes } from "./navMenu";
+import TabPanes from "./TabPanes";
+import { shellRoutes } from "../app";
+import { useShellTabs } from "./shellTabsStore";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
 import ShellTabs from "./ShellTabs";
@@ -84,6 +87,9 @@ export default function Shell() {
   const nav = useNavigate();
   const loc = useLocation();
   const { user, logout, project } = useAuth();
+  // 打开过的页面（含固定段落点页）。由 ShellTabs 的 syncLocation 在导航时登记、
+  // 关页签时移除；这里只负责把它们的 pane 挂在正文里。
+  const { panes } = useShellTabs();
   // 顶栏/侧栏/内容区的底色与高度交给 ProLayout 的 layout token（见下方 token={{}}）：
   // 这些值本来就在 theme.ts 里，按当前模式现取，不另抄一份 hex。
   const mode = useTheme((s) => s.mode);
@@ -281,8 +287,12 @@ export default function Shell() {
       >
         <div className="tp-content">
           {/* 页签条已搬进顶栏（业主 2026-12-10「顶部不要面包屑，换成 tab」），
-              页框里只剩正文：.tp-content 的高度仍是「视口 − 顶栏高」，不再减条高。 */}
-          <Outlet />
+              页框里只剩正文：.tp-content 的高度仍是「视口 − 顶栏高」，不再减条高。
+
+              正文不是 <Outlet />（路由一变就整棵卸载），而是 TabPanes：每个打开过的
+              页面各一个常驻 pane、叠在一起，切页签只渐隐渐显——业主 2026-12-10
+              「不要切换 tab 就 destroy」，列表筛选/滚动/半截表单都得留着。 */}
+          <TabPanes panes={panes} active={loc.pathname} routes={shellRoutes} />
         </div>
       </ProLayout>
       {/* nonce 只是「这一次唤起」的实例键（进入 effect 重置）；不拿它当 React key，

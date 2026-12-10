@@ -442,10 +442,24 @@ body {
   min-width: 0; height: 100%; overflow: hidden;
 }
 .tp-topbar-main .tp-project-switcher { flex: 0 0 auto; }
+/* 页签条能横向滚，但滚动条看不见（56px 高的行里挂一条 10px 的条太丑）。
+   1440 宽下 7 个 14px 的中文页签比可用位置多 35px，1280 宽多 173px——
+   这个缺口不是排版没调好，是内容的客观宽度，只能靠滚动消化。
+   所以：① 右侧渐隐告诉人「还有」；② 滚动区可聚焦（tabIndex 由组件给），
+   触控板/Shift+滚轮/键盘都能滑；③ 滚动条仍隐藏，不占这 56px 行的高度。 */
+[data-testid="shell-tabs"] > div {
+  /* 右侧留一档内边距：渐隐落在空白上，不是把半个字淡掉——半截字比没有提示更难看。
+     滚动到底时最后一项仍贴住右缘（padding 属于滚动内容，滚到头就看不见了）。 */
+  padding-right: var(--tp-gap-md);
+  mask-image: linear-gradient(to right, #000 calc(100% - var(--tp-gap-md)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--tp-gap-md)), transparent);
+  scroll-behavior: smooth;
+}
 /* 内容槽本身（ProLayout 给的 `<div style={{flex:1}}>`）默认 `min-width: auto`——
    flex 子项按内容最小宽度撑住、不肯缩，于是「项目选择器 + 页签条」整体压到右侧操作区上
    （2026-12-10 实测：关闭按钮被版本选择器盖住、点空）。这里放开收缩并裁切，
-   收缩后由页签条的内部横向滚动接手（它的溢出策略本来就是滚动 + 「更多」兜底）。 */
+   收缩后由页签条的内部横向滚动接手（「更多」下拉已按同轮业主要求删除，
+   兜底就是这条滚动本身——加了一档右侧渐隐，让「还能滑」看得见）。 */
 .ant-pro-layout .ant-pro-global-header > div[style*="flex: 1"] {
   min-width: 0;
   overflow: hidden;
@@ -536,8 +550,11 @@ body {
 /* 项目切换的宽度钉死：项目名长度直接决定这块多宽（实测 316px），
    以前它越长、右侧搜索就被压得越窄（搜索钮曾被挤到 155，Ctrl K 标记切在边框上）。
    顶栏是固定骨架，控件宽度不该随数据长度跳。
-   2026-12-10 起项目选择器住在顶栏内容槽（.tp-topbar-main）而不是操作区。 */
+   2026-12-10 起项目选择器住在顶栏内容槽（.tp-topbar-main）而不是操作区；
+   同日块内多了页签条，240px 的固定宽会把 tab 挤到只剩半截（实测滚动区 385/438），
+   所以改成 200~240 的弹性档：先让到 200，仍放不下才由页签条自己横向滚动。 */
 .tp-topbar-main .tp-project-switcher {
+  flex: 0 1 240px;
   width: 240px;
   min-width: 200px;
   max-width: 240px;

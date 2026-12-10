@@ -40,10 +40,17 @@ export function fallbackTitleFor(pathname: string): string {
   return seg ?? pathname;
 }
 
+/** 一个常驻页面的地址快照（渐隐渐显的 pane 用）：key = pathname，其余字段照抄地址。
+ *  与 tabs 不是一回事：tabs 只装**可关的**历史段页签，panes 还包含固定段落点页
+ *  （/api、/defects 这些菜单页），因为它们同样需要「切走不销毁」。 */
+export type ShellPane = { key: string; pathname: string; search: string; hash: string; state: unknown };
+
 type ShellTabsState = {
   /** 历史段（全是可关页签）。固定段不在这——它每次渲染从菜单现算。 */
   tabs: ShellTab[];
   activeKey: string;
+  /** 打开过的页面（含固定段落点页）：切页签只淡出、不卸载。关掉页签才移除。 */
+  panes: ShellPane[];
   /** 已请求关闭、等路由真的到达目标才落账的页签（useBlocker 可能拦下跳转，拦下就不能删）。 */
   pendingClose: { key: string; target: string } | null;
 };
@@ -66,7 +73,13 @@ function loadInitial(): { tabs: ShellTab[]; activeKey: string } {
   } catch { return { tabs: [], activeKey: "" }; }
 }
 
-export const useShellTabsStore = create<ShellTabsState>(() => ({ ...loadInitial(), pendingClose: null }));
+export const useShellTabsStore = create<ShellTabsState>(() => ({
+  ...loadInitial(),
+  // panes 不落存储：它只是「这一轮里哪些页面还挂载着」，刷新后组件树本来就是新的，
+  // 由当前地址重新长出一份即可（见 ShellTabs 的 effect）。
+  panes: [],
+  pendingClose: null,
+}));
 
 function persist(): void {
   try {
@@ -89,6 +102,16 @@ function persist(): void {
  * 键是 pathname，path 是**含查询串**的完整 href：把查询串一并存下并用于跳转，
  * 「点页签找回带筛选的那次打开」这类 URL 态才真能回来。
  */
+/** 登记一个页面快照（同一 pathname 复用同一 pane，只更新查询串）：切走再切回时状态还在。 */
+function rememberPane(panes: ShellPane[], pathname: string, search: string,
+                      hash: string, state: unknown): ShellPane[] {
+  const i = panes.findIndex((p) => p.key === pathname);
+  const next = i >= 0
+    ? panes.map((p, j) => (j === i ? { ...p, search, hash, state } : p))
+    : [...panes, { key: pathname, pathname, search, hash, state }];
+  return next;
+}
+
 export function syncLocation(pathname: string, search: string,
                              drawsFixedItem: (pathname: string) => boolean): void {
   const href = pathname + search;
@@ -97,15 +120,20 @@ export function syncLocation(pathname: string, search: string,
   // 被 useBlocker 拦下（URL 没动）或被用户改道去别处，都撤销这次关闭、页签留在原处——
   // 「你点了关闭、场景没保存、你留下了，页签却没了」是比不删更糟的谎。
   let tabs = st.tabs;
+  let panesBase = st.panes;
   if (st.pendingClose) {
     const pc = st.pendingClose;
-    if (href === pc.target) tabs = tabs.filter((t) => t.key !== pc.key);
+    if (href === pc.target) {
+      tabs = tabs.filter((t) => t.key !== pc.key);
+      panesBase = panesBase.filter((p) => p.key !== pc.key);
+    }
     useShellTabsStore.setState({ pendingClose: null });
   }
   if (isTabExcluded(pathname)) { persist(); return; }
+  const panes = rememberPane(panesBase, pathname, search, "", null);
   if (PATH_TO_KEY[pathname] !== undefined && drawsFixedItem(pathname)) {
     // 菜单落点且固定段真画着它：那一项就是当前项，历史段原样留着。
-    useShellTabsStore.setState({ tabs, activeKey: pathname });
+    useShellTabsStore.setState({ tabs, activeKey: pathname, panes });
     persist();
     return;
   }
@@ -115,7 +143,7 @@ export function syncLocation(pathname: string, search: string,
   const next = exists
     ? tabs.map((t) => (t.key === pathname ? { ...t, path: href } : t))
     : [...tabs, { key: pathname, path: href, title: fallbackTitleFor(pathname) }];
-  useShellTabsStore.setState({ tabs: next, activeKey: pathname });
+  useShellTabsStore.setState({ tabs: next, activeKey: pathname, panes });
   persist();
 }
 
@@ -132,7 +160,11 @@ export function requestClose(key: string): string | null {
   const idx = st.tabs.findIndex((t) => t.key === key);
   if (idx < 0) return null;
   if (st.activeKey !== key) {
-    useShellTabsStore.setState({ tabs: st.tabs.filter((t) => t.key !== key) });
+    useShellTabsStore.setState({
+      tabs: st.tabs.filter((t) => t.key !== key),
+      // 关掉非当前页签：它对应的 pane 一并卸载（这是用户要的「清掉它」）。
+      panes: st.panes.filter((p) => p.key !== key),
+    });
     persist();
     return null;
   }
@@ -170,15 +202,16 @@ export function setTabTitle(key: string, title: string): void {
 
 /** 页面侧入口：订阅历史段页签与当前页签（activeKey 是状态层自己的口径，
  *  页签条的高亮不按它算——它按 loc.pathname 现算，见 ShellTabs.tsx）。 */
-export function useShellTabs(): { tabs: ShellTab[]; activeKey: string } {
+export function useShellTabs(): { tabs: ShellTab[]; activeKey: string; panes: ShellPane[] } {
   const tabs = useShellTabsStore((s) => s.tabs);
   const activeKey = useShellTabsStore((s) => s.activeKey);
-  return { tabs, activeKey };
+  const panes = useShellTabsStore((s) => s.panes);
+  return { tabs, activeKey, panes };
 }
 
 /** 测试用：复位栈、守卫与持久化（zustand 单例跨用例不自动复位）。 */
 export function resetShellTabs(): void {
-  useShellTabsStore.setState({ tabs: [], activeKey: "", pendingClose: null });
+  useShellTabsStore.setState({ tabs: [], activeKey: "", panes: [], pendingClose: null });
   guards.clear();
   try { sessionStorage.removeItem(STORE_KEY); } catch { /* 同上 */ }
 }

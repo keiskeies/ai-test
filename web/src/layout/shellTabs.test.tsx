@@ -319,37 +319,29 @@ describe("边界与恢复", () => {
     expect(screen.getByTestId("shell-tab-" + API_TABS.indexOf("场景编排")).textContent).toBe("场景编排");
   });
 
-  it("ⓘ 上写着两段各是什么 + 诚实边界：恢复的是地址（含筛选参数）", async () => {
+  it("条尾不再有「查看全部 / 说明」两个钮（业主 2026-12-10：顶栏每一格都要有用）", async () => {
     renderAt("/reports");
-    const note = await screen.findByTestId("shell-tabs-note");
-    fireEvent.mouseOver(note);
-    fireEvent.mouseEnter(note);
-    await waitFor(() => {
-      const tip = document.querySelector(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner");
-      expect(tip?.textContent).toContain("当前模块的二级页面");
-      expect(tip?.textContent).toContain("地址栏仍是唯一真相");
-      expect(tip?.textContent).toContain("不跨页签保留");
-    }, { timeout: 4000 });
+    await screen.findByRole("tab", { name: "报告中心" });
+    expect(screen.queryByTestId("shell-tabs-more")).toBeNull();
+    expect(screen.queryByTestId("shell-tabs-note")).toBeNull();
   });
 
-  it("页签挤爆兜底：右端下拉列出当前栏全部项（固定 7 + 历史 2）并能跳转", async () => {
-    // 起点用任务中心，跳去 /scene/7 后固定段整排换成 API 测试那 7 项：下拉里因此
-    // 再没有"报告中心"——跨模块的落点归侧栏管，这条栏只画当前模块 + 打开过的页面。
+  it("跨模块打开详情：固定段换排，历史段留两条，都能直接点回", async () => {
+    // 跨模块的落点归侧栏管，这条栏只画当前模块 + 打开过的页面。
     renderAt("/reports");
     await screen.findByRole("tab", { name: "报告中心" });
     fireEvent.click(screen.getByTestId("go-scene-7"));
     await waitFor(() => expect(locText()).toBe("/scene/7"));
     fireEvent.click(screen.getByTestId("go-scene-8"));
     await waitFor(() => expect(locText()).toBe("/scene/8"));
-    expect(tabTitles().length).toBe(API_TABS.length + 2);
-    fireEvent.click(screen.getByTestId("shell-tabs-more"));
-    const dd = await waitFor(() => document.querySelector(".ant-dropdown:not(.ant-dropdown-hidden)"));
-    expect(dd).not.toBeNull();
-    expect(dd!.querySelectorAll(".ant-dropdown-menu-item").length).toBe(API_TABS.length + 2);
-    const list = Array.from(dd!.querySelectorAll(".ant-dropdown-menu-item")).find((n) => n.textContent === "数据集");
-    fireEvent.click(list!);
-    await waitFor(() => expect(locText()).toBe("/datasets"));
+    expect(tabTitles()).toEqual([...API_TABS, "场景编排", "场景编排"]);
+    // 历史段两条都能点回（原来靠「更多」下拉跳，现在直接点条上的项）
+    const hist = API_TABS.length;
+    fireEvent.click(screen.getByTestId("shell-tab-" + hist));
+    await waitFor(() => expect(locText()).toBe("/scene/7"));
     // 跳去同模块另一个菜单项：两个 scene 历史仍在栏上（它们属于这个模块，账也没被清）
+    fireEvent.click(screen.getByTestId("shell-tab-" + API_TABS.indexOf("数据集")));
+    await waitFor(() => expect(locText()).toBe("/datasets"));
     expect(tabTitles()).toEqual([...API_TABS, "场景编排", "场景编排"]);
   });
 });

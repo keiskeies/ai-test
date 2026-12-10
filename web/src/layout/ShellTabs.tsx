@@ -1,6 +1,6 @@
 // 模块页签条（G12 / D7）：一条栏解决两件常被混为一谈的事。
 //
-//   [项目: X ▾] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]   ⌄ ⓘ
+//   [项目: X ▾] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]
 //    └ 顶栏最左    └ 固定段：当前模块的二级页面（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
 //
 // 业主裁定（2026-12-10，附 MeterSphere 截图）：
@@ -15,16 +15,17 @@
 // 口径（诚实边界，D10 不许撒谎 UI）：
 //  - URL 仍是真相：活动项永远等于当前地址；点项 = nav 到它的地址。历史段项带查询串，
 //    「点回去找回当时那个带筛选的打开」能兑现；页内没写进地址的临时状态（输了没查的
-//    关键词、滚到的位置）不跨页签保留——这句话写在条尾的 ⓘ 上，不装作全都能恢复。
+//    关键词、滚到的位置）不跨页签保留——页内状态不跨页签恢复，不装作全都能恢复。
 //  - 固定段没有关闭按钮：二级页面不是"打开的东西"，关掉一个二级页面是不可理解的。
 //  - 详情页不新增固定项，只进历史段。高亮一律"地址精确等于这一项"，所以在 /scene/7 上
 //    亮的是历史段那条 /scene/7，固定段的「场景编排」不跟着亮（它指的是列表页，不是这一页；
 //    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个模块下」由侧栏高亮说，这条栏不重复说。
-//  - 溢出策略 = 横向滚动 + 尾端「更多」下拉兜底。不猜"最多几个页签"这种没依据的数字。
-import { useEffect } from "react";
-import { Dropdown, Modal, Tooltip } from "antd";
+//  - 溢出策略 = 横向滚动（条尾的「更多」下拉与 ⓘ 说明已按业主 2026-12-10 要求删除——
+//    顶栏里每一格都要有用，两个只解释自己的钮不值这个位置）。不猜"最多几个页签"这种没依据的数字。
+import { useEffect, useRef } from "react";
+import { Modal } from "antd";
 import { useLocation, useNavigate } from "react-router-dom";
-import { CloseOutlined, DownOutlined, InfoCircleOutlined } from "../ui/icons";
+import { CloseOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { useAppEnabledFn } from "../shared/projectApps";
 import { usePilot } from "../agent/store";
@@ -103,21 +104,21 @@ export default function ShellTabs() {
   const history: BarItem[] = tabs.map((t) => ({ ...t, closable: true }));
   const items: BarItem[] = [...fixed, ...history];
 
-  if (items.length === 0) return null;
+  // 当前项不在可视区时滚进来（页签多、切回旧页签时尤其需要，否则选中项藏在右边看不见）。
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const activeIndex = items.findIndex((t) => t.path === loc.pathname);
+  useEffect(() => {
+    const box = scrollerRef.current;
+    const el = box?.querySelector<HTMLElement>(`[data-testid="shell-tab-${activeIndex}"]`);
+    if (!box || !el || activeIndex < 0) return;
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left < b.left || r.right > b.right) {
+      box.scrollLeft += r.left - b.left - (box.clientWidth - r.width) / 2;
+    }
+  }, [activeIndex, items.length]);
 
-  const moreItems = {
-    items: items.map((t, i) => ({
-      key: String(i),
-      label: <span style={{ display: "block", maxWidth: "16em", overflow: "hidden",
-        textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>,
-    })),
-    onClick: ({ key }: { key: string }) => {
-      const t = items[Number(key)];
-      if (!t) return;
-      if (!t.path) { usePilot.getState().openWindow(); return; }
-      if (t.path !== loc.pathname) nav(t.path);
-    },
-  };
+  if (items.length === 0) return null;
 
   return (
     // 这条栏住在顶栏里（业主 2026-12-10「顶部不要面包屑，换成 tab」）：底色与下边线
@@ -129,11 +130,15 @@ export default function ShellTabs() {
     <div className="tp-shell-tabs" data-testid="shell-tabs" role="tablist" aria-label="模块导航与已打开的页面"
       style={{ display: "flex", alignItems: "stretch", flex: "1 1 auto", minWidth: 0,
         maxHeight: "var(--tp-metric-topbar-h)", boxSizing: "border-box", overflow: "hidden" }}>
-      {/* 页签区横向滚动；「更多 / ⓘ」钉在右端不跟着滚。项不设固定最大宽度：
+      {/* 页签区横向滚动。项不设固定最大宽度：
           没有设计依据的数字（"最多几个""最宽几 px"）不写死——宽度随标题自适应，
-          挤爆时靠滚动 + 下拉兜底。 */}
-      <div style={{ display: "flex", alignItems: "stretch", gap: 4, minWidth: 0, flex: "1 1 auto",
-        overflowX: "auto", overflowY: "hidden" }}>
+          挤爆时靠滚动。 */}
+      {/* 滚动区可聚焦：页签放不下时（1440 宽 7 个 14px 标签差 35px）键盘/滚轮也能滑；
+          「更多」下拉已删，滚动本身就是兜底。 */}
+      <div ref={scrollerRef} tabIndex={items.length > 0 ? 0 : -1}
+        aria-label="页签（内容多时可横向滚动）"
+        style={{ display: "flex", alignItems: "stretch", gap: 4, minWidth: 0, flex: "1 1 auto",
+          overflowX: "auto", overflowY: "hidden", outlineOffset: -2 }}>
         {items.map((t, i) => {
           // 高亮 = 地址精确等于这一项。详情页上亮的是历史段那一项（它才是当前页）：
           // 固定段的「场景编排」指的是列表页而不是这一页，跟着亮就成了一片栏里两个
@@ -158,8 +163,8 @@ export default function ShellTabs() {
                 style={{
                   display: "inline-flex", alignItems: "center", minWidth: 0, background: "transparent",
                   border: "none", borderBottom: active ? "2px solid var(--tp-primary-600)" : "2px solid transparent",
-                  cursor: active ? "default" : "pointer", padding: "0 8px", boxSizing: "border-box",
-                  color: active ? "var(--tp-text-1)" : "var(--tp-text-3)", fontSize: "var(--tp-fs-sm)",
+                  cursor: active ? "default" : "pointer", padding: "0 10px", boxSizing: "border-box",
+                  color: active ? "var(--tp-text-1)" : "var(--tp-text-3)", fontSize: "var(--tp-fs-base)",
                 }}>
                 <span data-testid={t.testid} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
               </button>
@@ -176,25 +181,6 @@ export default function ShellTabs() {
           );
         })}
       </div>
-      <Dropdown menu={moreItems} trigger={["click"]}>
-        <button type="button" className="tp-iconbtn" data-testid="shell-tabs-more" aria-label="查看全部页签"
-          title="查看全部页签（页签太多时从这里跳）"
-          style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--tp-text-3)",
-            display: "inline-flex", alignItems: "center", gap: 2, flex: "0 0 auto", margin: "0 2px" }}>
-          <DownOutlined size={12} />
-        </button>
-      </Dropdown>
-      <Tooltip title={
-        "这一排是当前模块的二级页面（项目开关关掉就不出现）；"
-        + "竖线右边是本窗口打开过的页面，地址栏仍是唯一真相：点页签恢复它的地址（含筛选参数）；"
-        + "页内没写进地址的临时状态（未提交的输入、滚动位置）不跨页签保留。"
-      }>
-        <button type="button" className="tp-iconbtn" data-testid="shell-tabs-note" aria-label="页签条说明"
-          style={{ border: "none", background: "transparent", cursor: "help", color: "var(--tp-text-4)",
-            display: "inline-flex", alignItems: "center", flex: "0 0 auto", marginRight: 6 }}>
-          <InfoCircleOutlined size={13} />
-        </button>
-      </Tooltip>
     </div>
   );
 }
