@@ -64,7 +64,9 @@ function bodyText(item) {
 async function openTab(page, label) {
   await page.goto("/#/settings");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await page.locator(".ant-tabs-tab").filter({ hasText: label }).click();
+  // 2026-12-10：分区从顶部 antd Tabs 换成左侧竖向页签（ui/SideTabs）。按无障碍名点，
+  // 页签名就是那两个字（说明小字在 aria-label 之外），不必再依赖 antd 的 class 结构。
+  await page.getByTestId("settings-tabs").getByRole("tab", { name: label, exact: true }).click();
 }
 
 /**

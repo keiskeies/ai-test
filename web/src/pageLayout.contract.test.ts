@@ -265,9 +265,11 @@ describe("无页码的两页（数据集 / 系统设置）：同样要填满视�
       .toContain('data-testid="settings-body" className="tp-fill tp-fill-body"');
   });
 
-  it("Tabs 的满高链三层都得到 flex，五个 Tab 根都挂 .tp-fill-tab", () => {
+  it("Tabs 与左侧页签的满高链都得到 flex，五个 Tab 根都挂 .tp-fill-tab", () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "styles.css"), "utf8");
     // content-holder 与 -active 面板缺任一层，链就断在 display:block 上（antd 默认）。
+    // 2026-12-10：设置页不再用 antd Tabs，但这三层规则另有 5 个页面在吃（收件箱 / 工作空间 /
+    // 工作台三页），所以规则留着，只是不再是设置页的依赖。
     for (const sel of [
       ".tp-fill-body .ant-tabs {",
       ".tp-fill-body .ant-tabs-content-holder {",
@@ -282,6 +284,11 @@ describe("无页码的两页（数据集 / 系统设置）：同样要填满视�
     for (const name of ["MembersTab", "UsersTab", "AuditTab", "ModelTab", "RolesTab"]) {
       const s = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "settings", name + ".tsx"), "utf8");
       expect(s, name + " 根缺 .tp-fill-tab：Tab 内容拿不到面板高度").toContain('className="tp-fill-tab"');
+    }
+    // 左侧竖向页签（ui/SideTabs，设置页与平台治理共用）的等价链条：卡→分栏→正文三层都得
+    // flex:1 + min-height:0，少一层就断在内容高——正是上面那串 antd 规则治的同一个病。
+    for (const sel of [".tp-side-card {", ".tp-side-split {", ".tp-side-body {"]) {
+      expect(css, "左侧页签满高链缺规则：" + sel).toContain(sel);
     }
   });
 });

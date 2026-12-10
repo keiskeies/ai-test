@@ -94,7 +94,7 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await navLeaf(page, "nav-settings");
   await expect(page).toHaveURL(/#\/settings/);
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await page.getByTestId("settings-tabs").locator(".ant-tabs-tab").filter({ hasText: "执行配置" }).click();
+  await page.getByTestId("settings-tabs").getByRole("tab", { name: "执行配置" }).click();
   await expect(page.getByTestId("app-mock.enable")).toBeVisible();
   await page.getByTestId("app-mock.enable").click();
   // 控件自己翻过去 = PATCH 已落、setApps 已生效（checked 是受控的，

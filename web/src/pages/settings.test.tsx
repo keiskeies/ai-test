@@ -139,24 +139,28 @@ describe("设置页 Tab 角色门控（判据第 3 条 UI 面 / §11.4.26 审计
 // ── settings-body / settings-tabs（settings.tsx:59/64）补账 ──────────────────
 // settings-body 的钉法（2026-12-01 改）：抬头那行「当前项目「X」·我的角色 Y」整体删除——
 // 项目名顶栏切换器就是它，同屏画两遍不增信息（业主指认多余）。口径与 api.tsx:1684、
-// bench.tsx:105 的「项目名不在页面里复制第二份」一致。故 body.children[0] 就是 Tabs 根
+// bench.tsx:105 的「项目名不在页面里复制第二份」一致。故 body.children[0] 就是页签壳
 // （抬头复活即红），且「当前项目」「我的角色」两个字样都不许再出现在 body 里。
-// settings-tabs 的钉法：① testid 落在 Tabs 根（同时罩住 tab 栏与面板，挪走就红）；
-// ② destroyInactiveTabPane 是真销毁——切走的 pane 从 DOM 消失（不是
-// -tabpane-hidden 挂着），再切回是重新挂载并重新拉数（请求计数 +1，藏起来的 pane 不会）；
-// ③ Tab 集合由权限推导，但**顺序来自 settings.tsx 的静态表**：项目级一段（成员/角色/执行配置/
-// 模板与字段/缺陷状态/消息设置）在前，平台级一段（平台用户/审计日志）在后。
-// 权限只剔除、不重排——这条正是 2026-11-26 重组要钉住的不变量：同一功能在不同角色下位置相同。
+// settings-tabs 的钉法（2026-12-10 换成左侧竖向页签 ui/SideTabs）：
+// ① testid 落在壳根（同时罩住左侧栏与右内容，挪走就红）；
+// ② 未点开的分区不在 DOM、切走的分区从 DOM 摘掉，再切回是重新挂载并重新拉数
+//    （请求计数 +1，藏起来的 pane 不会）——SideTabs 只渲染 active 那一块；
+// ③ 分区集合由权限推导，但**顺序来自 settings.tsx 的静态表**：项目级一段（成员/角色/执行配置/
+//    模板与字段/缺陷状态/消息设置）在前。权限只剔除、不重排——这条正是 2026-11-26 重组
+//    要钉住的不变量：同一功能在不同角色下位置相同。
 // D192：「模板与字段」按 project:template:read 渲染（四枚内置角色的 glob 都盖得住）。
-// D203：「集成与资源」按三块登记面的读位渲染——2026-12-02 拆成 /integrations 等三页，本页不再有。
+// D267：「缺陷状态」按 defect:flow:manage；D320：「消息设置」按 notify:subscription:read。
 
-/** 当前 Tab 栏的标签序列（按 DOM 顺序——items 数组顺序就是它，增删/换序都会红）。 */
+/** 当前页签栏的标签序列（按 DOM 顺序——静态表顺序就是它，增删/换序都会红）。
+ *  取 aria-label 而不是 textContent：2026-12-10 起每枚页签在标题下面还有一行说明小字，
+ *  textContent 会把说明拼进来。读屏念出来的、以及 getByRole({name}) 命中的都是 aria-label
+ *  那个干净标题（下面「非平台管理员」用例用 getByRole 命中「执行配置」就是这条的活证据）。 */
 function tabLabels(): string[] {
-  return screen.getAllByRole("tab").map((t) => t.textContent ?? "");
+  return screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label") ?? "");
 }
 
-describe("settings-body：抬头已删，Tabs 是第一个子节点（settings.tsx:59-65）", () => {
-  it("settings-body：「当前项目/我的角色」抬头不再渲染（两种角色都不许出现），body 第一子节点就是 Tabs", async () => {
+describe("settings-body：抬头已删，页签壳是第一个子节点（settings.tsx:59-65）", () => {
+  it("settings-body：「当前项目/我的角色」抬头不再渲染（两种角色都不许出现），body 第一子节点就是页签壳", async () => {
     // 非平台管理员腿
     setUser(false);
     renderPage();
@@ -164,8 +168,8 @@ describe("settings-body：抬头已删，Tabs 是第一个子节点（settings.t
     expect(screen.queryByText(/我的角色/)).toBeNull();
     expect(body.textContent).not.toContain("当前项目");
     expect(body.textContent).not.toContain("我的角色");
-    // 抬头删掉后 Tabs 顶上来：第一直接子节点即 tab 根（把抬头加回去即红）
-    expect(body.children[0].className).toContain("ant-tabs");
+    // 抬头删掉后页签壳顶上来：第一直接子节点即壳根（把抬头加回去即红）
+    expect(body.children[0].className).toContain("tp-side-card");
     cleanup();
     // 平台管理员腿：同样不该因为「是管理员」就把抬头带回来
     setUser(true);
@@ -174,21 +178,21 @@ describe("settings-body：抬头已删，Tabs 是第一个子节点（settings.t
     expect(body2.textContent).not.toContain("当前项目");
     expect(body2.textContent).not.toContain("我的角色");
     expect(body2.textContent).not.toContain("平台管理员");
-    expect(body2.children[0].className).toContain("ant-tabs");
+    expect(body2.children[0].className).toContain("tp-side-card");
   });
 });
 
-describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集合按权限（settings.tsx:34-64）", () => {
-  it("settings-tabs：testid 就在 Tabs 根上（tab 栏与面板都在它罩内）", async () => {
+describe("settings-tabs：根挂点 / 切走真销毁 / 分区集合按权限（settings.tsx:34-64）", () => {
+  it("settings-tabs：testid 就在壳根上（左侧页签与右内容都在它罩内）", async () => {
     renderPage();
     await screen.findByTestId("tab-members");
     const root = screen.getByTestId("settings-tabs");
-    expect(root.className).toContain("ant-tabs"); // 挪到抬头段/外层 div 上即红
-    expect(within(root).getAllByRole("tab").length).toBeGreaterThan(0); // 罩住 tab 栏
-    expect(within(root).getByTestId("tab-members")).not.toBeNull(); // 罩住面板
+    expect(root.className).toContain("tp-side-card"); // 挪到抬头段/外层 div 上即红
+    expect(within(root).getAllByRole("tab").length).toBeGreaterThan(0); // 罩住页签栏
+    expect(within(root).getByTestId("tab-members")).not.toBeNull(); // 罩住内容
   });
 
-  it("settings-tabs（destroyInactiveTabPane）：未点开的 Tab 内容不在 DOM；切走的 pane 从 DOM 消失；切回是重挂载并重新拉数（不是隐藏复用）", async () => {
+  it("settings-tabs：未点开的分区不在 DOM；切走的分区从 DOM 消失；切回是重挂载并重新拉数（不是隐藏复用）", async () => {
     const calls = mockBackend();
     renderPage();
     await screen.findByTestId("tab-members");
@@ -198,8 +202,8 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
 
     fireEvent.click(screen.getByRole("tab", { name: "角色" }));
     await screen.findByTestId("tab-roles");
-    // 切走的一刻：上一块 pane 整个从 DOM 摘掉——摘掉 destroyInactiveTabPane 后
-    // 它会以 .ant-tabs-tabpane-hidden 留在原地，本行 waitFor 超时红。
+    // 切走的一刻：上一块分区整个从 DOM 摘掉——SideTabs 只渲染 active 那一块；
+    // 若改成「都挂上、用 display:none 藏」，本行 waitFor 超时红。
     await waitFor(() => expect(screen.queryByTestId("tab-members")).toBeNull());
     // 重挂载的行为证据（DOM 缺席之外再加一手）：RolesTab 每次激活都重新拉权限树。
     // 隐藏式 pane 只会在首挂时拉一次，计数停在 1。
@@ -228,7 +232,7 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
     expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
   });
 
-  it("settings-tabs：项目级 6 枚 + 管理员独占「平台管理」索引页", async () => {
+  it("settings-tabs：系统管理员在这页也不多出 Tab——仍是项目级那 6 枚", async () => {
     setUser(true); // patternsForProject 短路 ["*"]
     renderPage();
     await screen.findByTestId("tab-members");
