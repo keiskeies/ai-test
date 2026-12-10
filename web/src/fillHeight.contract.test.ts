@@ -131,7 +131,10 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     // 收起：若同样补 padding，36px submenu-title 内部 title 把图标居中到 y=78.9。
     // 正解是整行上移：容器 padding=0 + 菜单根 margin-top=-3px → 图标 y=67.9。
     // 严禁只给图标加 transform——那会让图标脱离点击框中心，视觉上很歪。
-    assertRule(".ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div",
+    // 2026-12-10：品牌区搬进侧栏、成了 children 的第一个 div，这条留白必须排除它，
+    // 否则 logo 区白白多出 12px 高（业主实拍点名的那处）。
+    assertRule(
+      ".ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div:not(.ant-pro-sider-logo)",
       /padding-top:\s*var\(--tp-gap-sm\)/, "展开态首组没留顶部呼吸位");
     assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div",
       /padding-top:\s*0/, "收起态滚动容器不该再加 padding，图标会被推低");
@@ -141,27 +144,26 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     expect(badIconHack, "禁止用 transform 挪单个图标，图标必须留在点击框中心").toBe(false);
   });
 
-  it("一级菜单不弱于二级：两态 14px/600 + 18px 图标，二级 14px/500 + 16px", () => {
-    // 2026-11-26 业主问「为何一级比二级小」：2026-11-22 的设计把一级当「不可点击的
-    // 分组标签」，刻意压到 12px/text-3；折叠态改成「只留一级 + hover 飞层」后，
-    // 一级成了唯一可见的导航入口，旧假设失效，层级读起来是倒的。
-    // 浏览器实测（非推测）：旧值一级 12px/图标 12px，二级 14px/16px。
-    // 另外两条选择器陷阱也要钉住：
-    // ① 一级标题规则必须带 .ant-menu，否则被 ProLayout 的 4 类选择器压回 12px；
-    // ② Lucide 图标没有 .anticon 容器，svg 挂在 ProLayout 的 item-icon 上且 width=1em，
-    //    不显式定 px 就会跟着 14px 字号缩成 14px（折叠态实测 12px）。
+  it("菜单图标两态同尺寸：展开与折叠都 16px（2026-12-10 实拍「展开收起的图标大小不一致」）", () => {
+    // 2026-11-26 业主问「为何一级比二级小」：旧设计把一级当「不可点击的分组标签」，
+    // 刻意压到 12px/text-3；当时把一级图标抬到 18px 与二级拉开层级。
+    // 2026-12-10 侧栏只剩**一级**（二级搬进页签条），层级差异不存在了，两态却差了一档：
+    // 展开走 inline-icon（16px），折叠走 vertical-icon（1em=14px），业主实拍一眼看出
+    // 「展开收起的图标大小不一致」。现在两态统一 16×16，容器与 svg 一起定尺寸。
     const L1_EXPANDED = ".ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title";
     const L1_COLLAPSED = ".ant-pro-layout .ant-pro-sider .ant-menu-submenu-title";
     assertRule(L1_EXPANDED, /font-size:\s*var\(--tp-fs-base\)/, "展开态一级标题退回 12px");
     assertRule(L1_COLLAPSED, /font-size:\s*var\(--tp-fs-base\)/, "折叠态一级标题退回 12px");
     assertRule(L1_EXPANDED, /color:\s*var\(--tp-text-2\)/, "一级标题退回 text-3 弱化");
     assertRule(L1_COLLAPSED, /color:\s*var\(--tp-text-2\)/, "折叠一级标题退回 text-3 弱化");
+    // 两种图标的 svg 必须同尺寸（Lucide 的 width=1em 会跟着字号缩，不显式定 px 就缩成 1em）
     assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg",
-      /width:\s*16px/, "二级图标不是 16px");
-    assertRule(L1_EXPANDED + " .ant-pro-base-menu-inline-item-icon svg",
-      /width:\s*18px/, "展开态一级图标不是 18px");
-    assertRule(".ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon svg",
-      /width:\s*18px/, "折叠态一级图标退回 1em=14px");
+      /width:\s*16px/, "展开态图标不是 16px");
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon svg",
+      /width:\s*16px/, "折叠态图标退回 1em（14px）——两态尺寸不一致");
+    // 容器也要定尺寸：vertical 容器默认 16px、svg 若更大就会被挤变形
+    assertRule(".ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon",
+      /width:\s*16px/, "折叠态图标容器尺寸没定");
   });
 
   it("页框定高：内容区自己截断，页根一律吃掉页框", () => {

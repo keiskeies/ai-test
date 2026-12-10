@@ -267,8 +267,11 @@ body {
      若只补 padding 到 8px，图标会被推到 y=78.9（比展开低 11px）。
      正解是挪整行（不是挪图标本身——那会让图标脱离点击框中心，很难看）：
      容器 padding-top=0，菜单根 margin-top=-3px 补偿内部 title 的额外居中量，
-     整行上移后图标 y=67.9，且图标相对行框/点击框的居中关系完全没变。 */
-.ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div {
+     整行上移后图标 y=67.9，且图标相对行框/点击框的居中关系完全没变。
+   2026-12-10：品牌区搬进侧栏后，children 的第一个 div 就是它——这条留白必须把它排除，
+   否则 logo 区白顶 12px（实拍 85px 高、图标下沉，业主点名的那处）。 */
+.ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed)
+  .ant-layout-sider-children > div:not(.ant-pro-sider-logo) {
   padding-top: var(--tp-gap-sm);
 }
 .ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div {
@@ -308,16 +311,17 @@ body {
 }
 /* Lucide 图标没有 .anticon 容器，svg 直接挂在 ProLayout 的 item-icon 上
    （展开 .ant-pro-base-menu-inline-item-icon / 折叠 .ant-pro-base-menu-vertical-item-icon），
-   svg 的 width=1em 会跟着字号缩，必须显式定 px。一级 18px（入口，比二级大一眼），
-   二级 16px（外部基准 16-20px）。一级规则多带 .ant-menu 提优先级。 */
-.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg { width: 16px; height: 16px; }
-.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-item-group-title .ant-pro-base-menu-inline-item-icon svg,
-.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon svg {
-  width: 18px; height: 18px; flex: none;
+   svg 的 width=1em 会跟着字号缩，必须显式定 px。**展开与折叠两态一律 16×16**：
+   折叠态走的是 vertical-item-icon，容器又是 16px 的图标槽，若 svg 不定 px 会按 1em
+   （14px）缩——2026-12-10 实拍到的「展开收起的图标大小不一致」就是这么来的。
+   规则一次覆盖两种容器的 svg 与容器自身，两态不再各写一份。 */
+.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon svg,
+.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon svg {
+  width: 16px; height: 16px; flex: none;
 }
-/* 折叠态图标容器默认 16px，会把 18px 的 svg 挤成 16×18 变形；同步撑到 18px */
-.ant-pro-layout .ant-pro-sider .ant-menu .ant-menu-submenu-title .ant-pro-base-menu-vertical-item-icon {
-  width: 18px; height: 18px;
+.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-inline-item-icon,
+.ant-pro-layout .ant-pro-sider .ant-pro-base-menu-vertical-item-icon {
+  width: 16px; height: 16px;
 }
 .ant-pro-layout .ant-pro-sider .ant-menu-item { color: var(--tp-text-2); font-weight: 500; }
 /* 折叠窄轨（56px）：叶子图标 17 枚 + 6 条 divider 已足以导航。分组标题行在折叠态
@@ -577,6 +581,30 @@ body {
    顶栏不再有 logo 槽（headerTitleRender=false），那条空 div 直接收掉，
    免得在项目选择器左边白占 110px。 */
 .ant-pro-layout .ant-pro-global-header-logo:empty { display: none; }
+/* 侧栏品牌区压成与顶栏同一行高（56），不要 ProLayout 那段上下留白——
+   2026-12-10 业主：「logo 区我也不知道你怎么给边距的，非要撑那么大干啥」。
+   实测它原本 85px 高（展开）/69px（折叠），比旁边 36px 的一级菜单行高出一大截。
+   留白其实来自两层：`.ant-layout-sider-children` 的 paddingInline/paddingBlock（8/12，
+   让 logo 框从 x=8 起、比菜单窄一条），以及 `.ant-pro-sider-logo` 自己的 16/12。
+   两层都归零，品牌区才和菜单左缘对齐、与顶栏同高。 */
+.ant-pro-layout .ant-pro-sider .ant-layout-sider-children {
+  padding-inline: 0;
+  padding-block: 0;
+}
+.ant-pro-layout .ant-pro-sider .ant-pro-sider-logo {
+  margin: 0;
+  padding: 0;
+  height: var(--tp-metric-topbar-h);
+  min-height: var(--tp-metric-topbar-h);
+  border-block-end: none;
+}
+.tp-sider-brand {
+  display: flex; align-items: center; gap: 12px;
+  width: 100%; height: 100%;
+  padding: 0 20px; border: none; background: transparent;
+  color: var(--tp-text-1); font-size: var(--tp-fs-md); font-weight: 600;
+  cursor: pointer; text-align: left;
+}
 .tp-logo-mark {
   width: 26px; height: 26px;
   border-radius: var(--tp-radius-lg);
@@ -585,16 +613,13 @@ body {
   color: #fff;
   flex: 0 0 auto;
 }
-.tp-sider-brand {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; height: var(--tp-metric-topbar-h);
-  padding: 0 16px; border: none; background: transparent;
-  color: var(--tp-text-1); font-size: var(--tp-fs-md); font-weight: 600;
-  cursor: pointer; text-align: left;
-}
 .tp-sider-brand:hover { background: var(--tp-bg-hover); }
 .tp-sider-brand:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: -2px; }
 .tp-sider-brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 折叠态只有图标：居中于 56px 窄轨，不吃左右 padding（不然 26px 图标会被推歪） */
+.ant-pro-layout .ant-pro-sider-logo-collapsed .tp-sider-brand {
+  justify-content: center; padding: 0;
+}
 
 /* 顶栏图标钮（主题开关）：无文字按钮，hover 才显底 */
 .tp-iconbtn {
