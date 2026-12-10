@@ -128,42 +128,35 @@ export const MENU: Group[] = [
     ],
   },
   {
-    // 2026-12-10 业主：「系统设置下怎么这么多 tab，要不要再抽一个模块出来」。
-    // 原来 9 项挤一条栏够呛，且两类东西混在一起：**跟当前项目走**的（项目设置/环境/
-    // 版本/文件/项目列表）与**平台级治理**的（组织/工作空间/用户组/用户）。
-    // 现在拆成两个一级模块：项目管理 = 前者，系统设置 = 后者。语义与 MS 也对得上。
-    key: "g-project",
-    label: "项目管理",
-    icon: <FolderOutlined />,
-    children: [
-      { key: "settings", label: "项目设置", testid: "nav-settings", to: "/settings", icon: <UsergroupOutlined /> },
-      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined /> },
-      // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
-      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined /> },
-      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
-      // G10：项目本体。与组织/工作空间同为"分组与管理层"，顺序按层级从上到下（组织 → 空间 → 项目）。
-      // 不挂项目应用开关：这一页正是"换项目/建项目"的地方，任何项目级开关都不该把它藏起来
-      // （藏起来等于把人锁在当前项目里，与本页存在的理由相反）。
-      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined /> },
-    ],
-  },
-  {
+    // 2026-12-10 业主两连：先问「系统设置下怎么这么多 tab」，再问「项目管理和系统设置
+    // 应该不需要这个吧？环境管理和版本管理可以将项目选项单独到配置内部选择」。
+    // 结论：配置类页面**不占顶栏 tab**。侧栏只留一个「系统设置」，二级项只有「配置」；
+    // 环境/版本/文件/项目列表/组织/工作空间/用户组/用户管理全收进配置页内的导航
+    // （settings/ConfigNav.tsx）——它们是配置里的分区，不是"这一层的页面"。
+    // 路由全部保留：直访、深链、书签照旧。
     key: "g-sys",
     label: "系统设置",
     icon: <SettingOutlined />,
     children: [
-      // D270：组织是平台级分组层，不依赖当前项目——独立成页，组织管理员（非系统管理员）
-      // 也有入口；此前只挂在设置页的系统管理员 Tab 下，组织管理员界面是死路。
-      { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined /> },
-      // G1：工作空间（含配额）。与组织同为"分组与管理层"，读门是空间角色而非系统管理员位，
-      // 所以它是可见叶子、不进 PLATFORM_ONLY——收进平台管理索引等于把空间管理员挡在门外。
-      { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined /> },
-      // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进），同上一条口径。
-      { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined /> },
+      { key: "settings", label: "配置", testid: "nav-settings", to: "/settings", icon: <SettingOutlined /> },
+      // ── 以下为配置分区：入口在配置页内（ConfigNav），侧栏与页签条都不画。
+      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined />, hidden: true },
+      // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
+      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined />, hidden: true },
+      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined />, hidden: true },
+      // G10：项目本体。不挂项目应用开关：这一页正是"换项目/建项目"的地方，
+      // 顶栏项目选择器只管切当前项目，不管项目本体。
+      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined />, hidden: true },
+      // D270：组织是平台级分组层，不依赖当前项目——组织管理员（非系统管理员）也有入口。
+      { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined />, hidden: true },
+      // G1：工作空间（含配额）。读门是空间角色而非系统管理员位（不进 PLATFORM_ONLY）。
+      { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined />, hidden: true },
+      // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进）。
+      { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined />, hidden: true },
       // 2026-12-02：平台用户 / 审计日志从「项目与成员」Tab 拆成独立页（MS 同为系统设置独立入口）。
-      { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined /> },
-      // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏（16 项把 900px 视口撑成两屏），
-      // 统一从「项目设置 → 平台管理」二级导航进入。路由保留，直访与深链不变。
+      { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined />, hidden: true },
+      // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏，统一从「配置 → 平台管理」进入。
+      // 路由保留，直访与深链不变。
       { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
       { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined />, hidden: true },
       { key: "integrations", label: "服务集成", testid: "nav-integrations", to: "/integrations", icon: <NodeIndexOutlined />, hidden: true },

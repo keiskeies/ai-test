@@ -2368,6 +2368,14 @@ body {
 .tp-platform-hub-title { font-size: var(--tp-fs-base); line-height: 22px; font-weight: 500; color: var(--tp-text-1); }
 .tp-platform-hub-sub { font-size: var(--tp-fs-sm); line-height: 18px; color: var(--tp-text-3); }
 @media (max-width: 1100px) { .tp-platform-hub-grid { grid-template-columns: minmax(0, 1fr); } }
+/* 配置导航（2026-12-10）：配置分区索引。两组之间留一档，组标题比卡片标题轻一档，
+   读起来是"分组标题 + 卡片"而不是一排等高块。 */
+.tp-config-nav { padding: 8px 4px 12px; }
+.tp-config-nav-group + .tp-config-nav-group { margin-top: var(--tp-gap-lg); }
+.tp-config-nav-title {
+  margin: 0 0 var(--tp-gap-sm); font-size: var(--tp-fs-sm); font-weight: 600;
+  line-height: 20px; color: var(--tp-text-3);
+}
 
 /* 优先级：文字 + 字重 + 语义色，不用描边 Tag（分类才用 Tag，程度用文字）。 */
 .tp-prio { font-weight: 600; font-variant-numeric: tabular-nums; }

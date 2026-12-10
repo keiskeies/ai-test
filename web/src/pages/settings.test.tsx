@@ -223,7 +223,10 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
     // 2026-12-02：服务集成/资源池/插件登记拆成独立页（/integrations 等），本页不再有「集成与资源」。
     // D267：「缺陷状态」是项目级配置（defect:flow:manage），不跟 isSysAdmin 走——["*"] 角色必须有。
     // D320：「消息设置」是项目级订阅（notify:subscription:read），同理不跟 isSysAdmin 走。
-    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置"]);
+    // 2026-12-10：新增「配置导航」——环境/版本/文件/项目列表这些不再占侧栏与页签条，
+    // 收进配置页内的分区索引。它对所有角色都显示（项目配置那半栏是人人可进的页），
+    // 平台治理那半栏内部再按 isSystemAdmin 隐藏。
+    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置", "配置导航"]);
   });
 
   it("settings-tabs：项目级 6 枚 + 管理员独占「平台管理」索引页", async () => {
@@ -234,6 +237,8 @@ describe("settings-tabs：根挂点 / destroyInactiveTabPane 真销毁 / Tab 集
     // D265/D266：MCP / Skills 收成独立页；2026-11-26：模型配置独立成 /models；
     // 2026-12-02：集成与资源拆成三页，平台用户 / 审计日志也各自成页——本页只剩项目级配置。
     // 2026-12-03：平台治理页收进「平台管理」索引（仅系统管理员）。
-    expect(tabLabels()).toEqual(["项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置", "平台管理"]);
+    expect(tabLabels()).toEqual([
+      "项目成员", "角色", "执行配置", "模板与字段", "缺陷状态", "消息设置", "配置导航", "平台管理",
+    ]);
   });
 });

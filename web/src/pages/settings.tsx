@@ -28,6 +28,7 @@ import DefectFlowTab from "../settings/DefectFlowTab";
 import NotifySubscriptionTab from "../settings/NotifySubscriptionTab";
 import ProjectSettingsTab from "../settings/ProjectSettingsTab";
 import PlatformHub from "../settings/PlatformHub";
+import ConfigNav from "../settings/ConfigNav";
 import StateView from "../ui/StateView";
 
 /** 一枚 Tab：key 是深链锚点，scope 决定它归哪一段（也是排序的唯一依据）。 */
@@ -104,6 +105,10 @@ function SettingsWorkbench() {
         canCreate={canCreateSubscriptions} canUpdate={canUpdateSubscriptions}
         canDelete={canDeleteSubscriptions} />
     ) },
+    // 配置分区导航（2026-12-10 业主）：环境/版本/文件/项目列表/组织/空间/用户组/用户
+    // 不再是侧栏模块、也不占顶栏页签，统一从这里进。排在"项目成员"之后：成员是这座
+    // 配置台最常用的入口（默认激活它），导航是"其余分区的索引"。
+    { scope: "project", key: "config-nav", label: "配置导航", show: true, node: <ConfigNav /> },
     // 2026-12-03：平台治理页（模型/集成/资源池/插件/MCP/Skills/通知/参数/审计/版本视图）
     // 从侧栏收进这张二级导航；仅系统管理员可见。
     { scope: "platform", key: "platform-hub", label: "平台管理", show: Boolean(user?.is_system_admin), node: (

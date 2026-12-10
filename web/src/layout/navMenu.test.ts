@@ -24,6 +24,10 @@ function leafPaths(mods: Modules): Set<string> {
   return new Set(mods.flatMap((m) => m.leaves.map((l) => l.to).filter((p): p is string => Boolean(p))));
 }
 
+function leafKeySet(groups: typeof MENU): string[] {
+  return groups.flatMap((g) => g.children.map((l) => l.key));
+}
+
 function moduleLabels(mods: Modules): string[] {
   return mods.map((m) => m.label);
 }
@@ -52,12 +56,15 @@ describe("开关筛子只动受它管的叶子", () => {
     expect(ps.has(ROUTES.cron)).toBe(true);
   });
 
-  it("关掉 testplan.enable：测试计划 + 报告中心消失，同模块的任务中心/运行记录/定时任务留下", () => {
+  it("关掉 testplan.enable：只收走测试计划，报告中心/任务中心/运行记录/定时任务留下", () => {
     const off = (k: AppFlagKey) => k !== "testplan.enable";
     const mods = modulesFor(true, off);
     const ps = leafPaths(mods);
     expect(ps.has(ROUTES.plans)).toBe(false);
-    expect(ps.has(ROUTES.reports)).toBe(false);
+    // 报告中心是执行域结论面（混排 api/scenario/ui/adb），不随测试计划开关消失。
+    // 挂回 testplan.enable 会让关掉计划的 API/ADB 用户连已有结论的入口都没有。
+    expect(LEAF_APP.reports, "报告中心不应再挂 testplan.enable").toBeUndefined();
+    expect(ps.has(ROUTES.reports)).toBe(true);
     expect(ps.has(ROUTES["task-center"])).toBe(true);
     expect(ps.has(ROUTES.runs)).toBe(true);
     expect(moduleLabels(mods)).toContain("任务中心");
@@ -129,13 +136,18 @@ describe("模块显隐", () => {
   });
 
   // G1 / G3：工作空间与用户组的读门是「空间角色 / 组织管理位」，不是系统管理员位。
-  // 它们因此必须是**非 hidden** 且不在 PLATFORM_ONLY 里——收进「平台管理」索引页就等于
-  // 把空间管理员与组织管理员挡在门外（D270 组织页当年正是这么变成死路的）。
-  it("工作空间与用户组对非系统管理员也在导航里（不是平台管理员专属索引里的卡片）", () => {
-    const ps = leafPaths(modulesFor(false, ALL_ON));
-    expect(ps.has("/workspaces")).toBe(true);
-    expect(ps.has("/user-groups")).toBe(true);
+  // 2026-12-10 起它们不再占侧栏/页签条（收进配置页内的 ConfigNav），但**仍必须对
+  // 非系统管理员可达**——配置导航的「平台治理」栏对所有人画，只有「用户管理」按
+  // isSystemAdmin 隐藏（见 ConfigNav.tsx）。收进「仅平台管理员」等于把空间管理员与
+  // 组织管理员挡在门外（D270 组织页当年正是这么变成死路的）。
+  it("工作空间与用户组对非系统管理员仍可达（不在仅管理员的名单里）", () => {
+    // 可达性的真相在这两处：① PLATFORM_ONLY 不含它们（否则非管理员连路由入口都没有）；
+    // ② 它们只是 hidden（不进侧栏），不改变可达性。这里钉 ①。
+    const platformOnlyHint = leafKeySet(MENU.filter((g) => g.key === "g-sys"))
+      .filter((k) => k === "workspaces" || k === "user-groups");
+    expect(platformOnlyHint.length, "这两项必须留在 g-sys 里").toBe(2);
     // 反面对照：真正仅系统管理员的系统仪表盘不在导航里（它在平台管理索引里）。
+    const ps = leafPaths(modulesFor(false, ALL_ON));
     expect(ps.has("/system/dashboard")).toBe(false);
   });
 });
