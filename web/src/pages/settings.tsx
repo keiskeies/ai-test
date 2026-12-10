@@ -1,6 +1,6 @@
 // 系统设置（§11.4.27）。
 //
-// 2026-11-26 重组：Tab 不再按提交顺序追加，改成**静态表驱动**，两张表对应两个作用域：
+// 2026-11-26 重组：分区不再按提交顺序追加，改成**静态表驱动**，两张表对应两个作用域：
 //   ① 项目级（当前项目自己的配置）：项目成员 / 角色 / 执行配置 / 模板与字段 / 缺陷状态 / 消息设置；
 //   ② 平台级（跨项目、仅平台管理员）：平台用户 / 审计日志。
 //      模型配置已独立成 /models 一页（2026-11-26），不在本页出现第二次。
@@ -8,15 +8,21 @@
 // 三条硬规则（这次改动的全部意义）：
 //   - 顺序来自常量数组，权限只决定「显不显示」，**不重排**——否则同一个功能在不同角色
 //     的界面上位置不同，昨天的肌肉记忆今天就是错的；
-//   - 一个功能只有一个入口：MCP / Skills 原来是「侧栏叶子 + 本页 Tab」双入口，现在收成
+//   - 一个功能只有一个入口：MCP / Skills 原来是「侧栏叶子 + 本页分区」双入口，现在收成
 //     独立页（/settings/mcp、/settings/skills），本页不再重复；
 //   - 名字跟内容对齐：原「项目设置」实际是应用开关 + 误报库 + 环境分组 + 脚本 → 执行配置。
 // 门禁永远在后端，前端只负责「看不见的入口不给」。
+//
+// 2026-12-10 版式：分区从顶部横排 antd Tabs 换成左侧竖向页签（业主：「项目管理-项目设置
+// 也做成这样」，指系统设置 → 平台治理那套）。换的只是壳：静态表、权限位、顺序、诚实口径
+// 文案与 data-testid 全部照旧。切分区同样不动路由——它们本来就是一页之内的几块内容。
 import type { ReactNode } from "react";
 import { useCallback, useState } from "react";
-import { Tabs } from "antd";
 import { useLocation } from "react-router-dom";
+import { Bell, Bug, LayoutTemplate, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import SideTabs, { type SideTabEntry } from "../ui/SideTabs";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import MembersTab from "../settings/MembersTab";
@@ -29,8 +35,11 @@ import NotifySubscriptionTab from "../settings/NotifySubscriptionTab";
 import ProjectSettingsTab from "../settings/ProjectSettingsTab";
 import StateView from "../ui/StateView";
 
-/** 一枚 Tab：key 是深链锚点，scope 决定它归哪一段（也是排序的唯一依据）。 */
-type TabDef = { key: string; label: string; node: ReactNode; show: boolean; scope: "project" | "platform" };
+/** 一枚分区：key 是稳定标识（也是 testid 后缀），scope 是排序的唯一依据。 */
+type TabDef = {
+  key: string; label: string; desc: string; icon: LucideIcon;
+  node: ReactNode; show: boolean; scope: "project" | "platform";
+};
 
 function SettingsWorkbench() {
   const { project, user, refreshProject } = useAuth();
@@ -64,9 +73,9 @@ function SettingsWorkbench() {
     void refreshProject();
   }, [refreshProject]);
 
-  // ── 静态表：顺序就是界面上从左到右的顺序，改这里才改顺序 ────────────────────
+  // ── 静态表：顺序就是左侧页签从上到下的顺序，改这里才改顺序 ──────────────────
   const projectTabs: TabDef[] = [
-    { scope: "project", key: "members", label: "项目成员", show: true, node: (
+    { scope: "project", key: "members", label: "项目成员", desc: "成员与邀请", icon: Users, show: true, node: (
       <MembersTab key={"m" + reload} projectId={pid} canManage={canManageMembers}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")}
@@ -74,18 +83,18 @@ function SettingsWorkbench() {
     ) },
     // D37 §11.4.21：角色是项目级的（自定义角色挂在项目下、成员表里指派），紧挨成员排；
     // 原表把它放在最后 = 排在 5 个平台 Tab 之后，读起来像平台配置。
-    { scope: "project", key: "roles", label: "角色", show: true, node: (
+    { scope: "project", key: "roles", label: "角色", desc: "项目角色与权限位", icon: ShieldCheck, show: true, node: (
       <RolesTab key={"r" + reload} projectId={pid}
         canCreate={can(perms, "iam:role:create")} canUpdate={can(perms, "iam:role:update")}
         canDelete={can(perms, "iam:role:delete")} />
     ) },
-    { scope: "project", key: "project-settings", label: "执行配置", show: canReadProjectSettings, node: (
+    { scope: "project", key: "project-settings", label: "执行配置", desc: "应用开关、误报库与脚本", icon: SlidersHorizontal, show: canReadProjectSettings, node: (
       <ProjectSettingsTab key={"ps" + reload} projectId={pid}
         canUpdate={canUpdateProjectSettings}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")} />
     ) },
-    { scope: "project", key: "meta", label: "模板与字段", show: canReadMeta, node: (
+    { scope: "project", key: "meta", label: "模板与字段", desc: "用例模板与自定义字段", icon: LayoutTemplate, show: canReadMeta, node: (
       <ProjectMetaTab key={"pm" + reload} projectId={pid}
         canCreate={canCreateMeta} canUpdate={canUpdateMeta} canDelete={canDeleteMeta}
         canSaveView={can(perms, "search:view:create")}
@@ -93,12 +102,12 @@ function SettingsWorkbench() {
     ) },
     // D267：缺陷状态流转是项目级配置（写位 defect:flow:manage；内置角色里只有项目管理员
     // 的 `*` 盖得住，MEMBER 的 `*:manage` 被排除——与 MS 的「状态流转设置」同一条线）。
-    { scope: "project", key: "defect-flow", label: "缺陷状态", show: can(perms, "defect:flow:manage"), node: (
+    { scope: "project", key: "defect-flow", label: "缺陷状态", desc: "状态流转与流转规则", icon: Bug, show: can(perms, "defect:flow:manage"), node: (
       <DefectFlowTab key={"df" + reload} projectId={pid} />
     ) },
     // D320：消息设置（项目级通知订阅）。放在缺陷状态之后是有意顺序——两条都是「缺陷这件事
     // 配在哪」，且都不改缺陷行本身；新增订阅要先有渠道，渠道是平台级资产（见页内如实提示）。
-    { scope: "project", key: "notify-subscription", label: "消息设置", show: canReadSubscriptions, node: (
+    { scope: "project", key: "notify-subscription", label: "消息设置", desc: "事件与通知订阅", icon: Bell, show: canReadSubscriptions, node: (
       <NotifySubscriptionTab key={"ns" + reload} projectId={pid}
         canCreate={canCreateSubscriptions} canUpdate={canUpdateSubscriptions}
         canDelete={canDeleteSubscriptions} />
@@ -110,10 +119,8 @@ function SettingsWorkbench() {
   ];
 
   const visible = projectTabs.filter((t) => t.show);
-  const items = visible.map((t) => ({
-    key: t.key,
-    label: t.label,
-    children: t.node,
+  const entries: SideTabEntry[] = visible.map((t) => ({
+    key: t.key, title: t.label, desc: t.desc, icon: t.icon, node: t.node,
   }));
 
   return (
@@ -121,12 +128,11 @@ function SettingsWorkbench() {
     // 只写 .tp-fill-body 会被同特异性的后代选择器覆盖回 flex:0 0 auto，整块卡在内容高。
     <div data-testid="settings-body" className="tp-fill tp-fill-body">
       {/* 抬头那行「当前项目「X」·我的角色 Y」已删（2026-12-01 业主指认多余）：项目名顶栏
-          切换器就是它，角色工作台也有，同屏画两遍不增信息。Tabs 因此是 body 第一个子节点。 */}
-      {/* 视觉层次：line 型 Tabs + 整块内容区落进一张 tp-card——否则 tab 栏与内容悬在同一片
-          底色上，分不出「壳」与「页」。className 直接挂在 Tabs 根上（而不是再包一层 div）：
-          Tabs 根自带 testid 与 ant-tabs 类，settings.test.tsx 钉着「body.children[0] 就是 tab 根」。 */}
-      <Tabs type="line" className="tp-card" style={{ padding: "var(--tp-gap-xs) var(--tp-gap-md) var(--tp-gap-md)" }}
-        defaultActiveKey={items[0]?.key} items={items} data-testid="settings-tabs" destroyOnHidden />
+          切换器就是它，角色工作台也有，同屏画两遍不增信息。故 body 第一子节点就是页签壳。 */}
+      {/* 外壳是一张 tp-card：页签栏与内容落进同一块卡片，才分得出「壳」与「页」。
+          testid 仍在壳根上（同时罩住左侧栏与右内容），与旧的 settings-tabs 口径一致。 */}
+      <SideTabs entries={entries} testId="settings-tabs" ariaLabel="项目设置分区"
+        tabTestId="settings-tab" bodyTestId="settings-panel" />
     </div>
   );
 }
