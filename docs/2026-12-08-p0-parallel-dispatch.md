@@ -1897,3 +1897,79 @@ MOCK 抽屉这条腿的归属是我裁的（不是业主的事）：uiPerf 卷�
 **还没还的债**：§L39 那张债单本身清空了。往后新页按头注口径进卷即可，不再记"欠账"；
 剩下的都是机会型工作（G11/G16 的 P1 差口、DeviceSelect/CellRender 卸载 flake），
 不属于"欠了没还"。
+
+## §L46 · 模块页签条重做：固定段装的是"当前模块的二级菜单"，不是第二套菜单
+
+### 一、业主裁定与它真正要求的东西
+
+业主看着 dark UI 上那条「接口管理 ⌄ ⓘ」问：**「每个页面的小tab是干嘛的? 如果做tab, 就将二级菜单都放进来」**。
+后半句是命令，前半句是它成立的前提——原来的页签条只画"打开过的详情页"，在绝大多数时刻
+（人刚进模块、还没点过详情）那条栏**只有一个模块名加两个按钮**：一条占了高度的栏什么都不说。
+
+"把二级菜单都放进来"如果理解成"我再抄一份菜单数组进组件"，这个项目就多了第二套导航真相：
+菜单改名、加项、被项目开关关掉，条上不会跟着变。**所以固定段不是配置，是导航本身的投影**：
+
+- `navMenu.tsx` 新增 `moduleLeavesFor(pathname, isSysAdmin, appEnabled)` / `moduleLabelFor(pathname)`
+  / `fallbackLeafPath(pathname)`，三者都走同一个 `visibleLeaves()`（hidden / 平台页 / 项目应用开关
+  三道筛子）；`menuRoutes` 现在也从 `visibleLeaves` 出发——**侧栏和条子读的是同一份筛后名单**。
+- 「取不到 = 全开」这条规则只在 `useAppEnabledFn` 里写着一处，页签条是它的第二个消费者，不是第二份实现。
+- `shellTabsStore` 的语义收窄：**只存可关的历史段**，固定段每次渲染现算、永不持久化
+  （sessionStorage 里存菜单项是撒谎——菜单不是"这个窗口打开的东西"）。
+
+### 二、这一笔里唯一的产品缺陷是我自己写出来的
+
+第一版高亮写成 `active = t.path === ownerPath`（详情页上让所属菜单项一起亮）。真去写单测时就撞出两件事：
+
+1. 详情页里同时有**两个** `aria-selected="true"`——`tablist` 只有一个选中项，这不是审美问题是语义错；
+2. 那个跟着亮的固定项变成**死点击**：`onClick` 里 `if (!active) nav(...)` 因为它 active 而跳过，
+   看着能点、点了不动。
+
+改成两段同一口径：**`active = t.path === loc.pathname`（地址精确等于这一项）**。
+于是 `/scene/7` 上亮的是历史段那条 `/scene/7`，固定段「场景编排」不跟着亮——它指的是列表页不是这一页。
+"我在哪个菜单项下"这句话由侧栏高亮 + 左端模块名 chip 说，这条栏不重复说第二遍。
+
+### 三、定了的口径（写进代码注释，不再重新讨论）
+
+| 口径 | 为什么 |
+|---|---|
+| 菜单落点**不进**历史段 | `PATH_TO_KEY[pathname] !== undefined` 就返回。否则同一页出现两条：一条不可关一条带关闭叉，用户无法理解"这个页面能关又不能关" |
+| 固定段没有关闭按钮 | 菜单项不是"打开的东西"，关掉一个菜单项是不可理解的动作 |
+| 两段之间一道 1px 竖线 | 点下去的意义不同（切页面 vs 回到一次带筛选的打开）。不画界线就只能靠有没有叉猜 |
+| 关最后一个详情回落**所属列表页** | `/scene/7` 关掉落到 `/scene`，不是 `/`。`fallbackLeafPath` 就是为这个存在的 |
+| 溢出 = 横向滚动 + 尾端「更多」下拉 | 不写死"最多几个页签"这种没依据的数字（本轮零魔法数字自查通过） |
+| 历史段**不**按当前模块过滤 | 唯一代价是切模块后还能看见别模块的页签；这正是"回不去时唯一的回去办法"。说明文案本来就写「本窗口打开过的页面」，改文案换一点整洁不值 |
+| 动作叶子（Pilot 试验台）画成不开路由的项 | 菜单里它走侧栏 disabled，条上没有 disabled 位；没有落点又不是动作的叶子直接滤掉——**假项比缺项糟** |
+
+### 四、验证
+
+- `npx tsc -b` exit 0；`npx vitest run` = **241 files / 3548 passed**（`.tmp/full-unit.log`）；
+  重写后的 `shellTabs.test.tsx`（27 条）+ `shell.test.tsx` 复跑 = `.tmp/tabs-unit.log` 56 passed。
+- `pnpm build:e2e` 成功（`.tmp/build-e2e.log` built in 1m9s）；新 e2e `web/e2e/shellTabsBar.spec.mjs`
+  = **4 passed (10.8s)**（`.tmp/e2e-tabs.log`）。改动文件 `grep -c $'\ufffd'` 均 0。
+- **真浏览器量测（AGENTS.md §6 的硬要求）走的是"拿侧栏当 oracle"**：`layoutParity` 那套写死名单的
+  老办法在这里是错的——写死名单就是第三套真相。所以新 spec 断言的是
+  `barTitles === sidebarLeaves("测试跟踪")`（读 `.ant-menu-submenu-open li.ant-menu-item` 文本），
+  外加 `documentElement.scrollWidth <= clientWidth`（横向溢出必须 0）、恰有一个 `aria-selected`、
+  固定段零关闭按钮、把 `testplan.enable` 关掉后条子与侧栏同步缺「测试计划」「报告中心」。
+- 清掉两处死码：`shellTabsStore.owningListPath`（全仓零引用）与 `ShellTabs.tsx` 尾部
+  `void ROUTES;` 残留（留着就是 `tsc` 报错的引信）。
+
+### 五、过程里值得记的三次踩空
+
+1. **`textContent()` 放进非 async 的 map** 里拿到的是 Promise，`.trim` 直接炸；批量取文本用
+   `evaluateAll((ns) => ns.map((n) => n.textContent.trim()))`。
+2. **`page.goto("/defects")` 少一个 `#`**：hash 路由下这等于回 home，页签条于是画出工作台的名单——
+   测试红得莫名其妙，其实是**去错了页**。这类"看着在测 A 其实在测 B"只能靠
+   `toHaveURL(/#\/functional\/cases$/)` 钉住。
+3. **拍截图也要等锚定条件**（`.tmp/e2e-shot.log` 三轮）：第一版整页 1440 宽截图里那条栏只有几像素高，
+   什么都判不出来；第二版改成对 `getByTestId("shell-tabs")` 做元素截图；第三版必须
+   `await expect(getByTestId("shell-tabs-module")).toHaveText("测试跟踪")` 才拍到真东西——
+   前两版里有一版拍到的是 hash 导航**尚未落定**时的上一模块名单「项目与工作台」。
+   **页签条这种"随路由换脸"的组件，截图或断言前不等到自己的锚定条件，拍到的就是上一帧的世界。**
+
+### 六、账
+
+追加前全文 md5 `10cd877e8dfee85590c6df2acaedcd38`（167783 字节），本节纯追加，此前缀逐字节未动。
+
+**还没还的债**：没有新增。B3 抽屉拆分与 §L45 尾部那串机会型工作（G11/G16 的 P1 差口、
+DeviceSelect/CellRender 卸载 flake）照旧留后。
