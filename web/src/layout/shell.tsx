@@ -164,9 +164,11 @@ export default function Shell() {
 
   const closePalette = useCallback(() => setPalette((p) => ({ ...p, open: false })), []);
 
+  // 用户区住在侧栏底部（见下方 menuFooterRender），弹层因此朝上开——向下开会伸出视口。
   const userMenu = (
     <Dropdown
       trigger={["click"]}
+      placement="topLeft"
       menu={{
         items: [
           { key: "who", label: (user?.name ?? "") + "（" + (user?.account ?? "") + "）", disabled: true },
@@ -183,10 +185,12 @@ export default function Shell() {
         },
       }}
     >
-      <button type="button" data-testid="user-menu" className="tp-user-menu"
+      <button type="button" data-testid="user-menu"
+        className={"tp-user-menu" + (collapsed ? " tp-user-menu-collapsed" : "")}
+        title={collapsed ? (user?.name ?? "未登录") : undefined}
         aria-label={"用户菜单：" + (user?.name ?? "未登录")}>
         <span className="tp-avatar" aria-hidden><UserOutlined size={14} /></span>
-        <Typography.Text className="tp-text-md" strong>{user?.name}</Typography.Text>
+        {!collapsed && <Typography.Text className="tp-text-md" strong>{user?.name}</Typography.Text>}
       </button>
     </Dropdown>
   );
@@ -248,6 +252,11 @@ export default function Shell() {
         // 一级模块平铺（2026-12-10 业主裁定）：没有 children 就没有可展开的子菜单，
         // 所以 openKeys/onOpenChange 这套手风琴受控状态一起删掉（见文件头）。
         menu={{ locale: false }}
+        // 用户区在侧栏底部（业主 2026-12-10：「右上角的用户信息挪到左下角去，固定在菜单栏底部」）。
+        // 走官方 menuFooterRender：它渲染在菜单滚动区**之外**（SiderMenu.js:214/254），
+        // 菜单项再多滚起来也不会把它推走；自己往 .ant-layout-sider-children 里塞节点
+        // 就得接管那层的 flex，ProLayout 升级一改就散。
+        menuFooterRender={() => userMenu}
         breadcrumbRender={false}
         // 顶栏内容槽（业主 2026-12-10：「顶部不要面包屑，换成 tab」）：
         // 只剩页签条——项目选择器同日移到右侧操作区（见 actionsRender），这一槽整条给 tab。
@@ -287,7 +296,6 @@ export default function Shell() {
           <ThemeToggle key="theme" />,
           <InboxBell key="inbox" />,
           <HelpMenu key="help" />,
-          <span key="user">{userMenu}</span>,
         ]}
         contentStyle={{ padding: 0 }}
       >

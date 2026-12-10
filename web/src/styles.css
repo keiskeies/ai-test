@@ -269,9 +269,11 @@ body {
      容器 padding-top=0，菜单根 margin-top=-3px 补偿内部 title 的额外居中量，
      整行上移后图标 y=67.9，且图标相对行框/点击框的居中关系完全没变。
    2026-12-10：品牌区搬进侧栏后，children 的第一个 div 就是它——这条留白必须把它排除，
-   否则 logo 区白顶 12px（实拍 85px 高、图标下沉，业主点名的那处）。 */
+   否则 logo 区白顶 12px（实拍 85px 高、图标下沉，业主点名的那处）。
+   底部用户区同理要排除：它是 children 的最后一个 div，靠分隔线定位就够，
+   再顶 12px 会让线和下面的人名挤成一坨。 */
 .ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed)
-  .ant-layout-sider-children > div:not(.ant-pro-sider-logo) {
+  .ant-layout-sider-children > div:not(.ant-pro-sider-logo):not(.ant-pro-sider-footer) {
   padding-top: var(--tp-gap-sm);
 }
 .ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div {
@@ -475,12 +477,10 @@ body {
 .ant-pro-layout .ant-pro-global-header-header-actions-item > * { padding: 0; }
 /* 同一条顶栏里的控件必须共一行中线（2026-11-22 实测：5 个操作项 32/44/36/32/38 五种高，
    看起来是一排没对齐的方块）。全部钉到 controlH=32 并垂直居中：
-   项目切换 Select 与搜索框是 antd 默认 32，但外层包 div 会随行盒漂到 44/36；
-   用户区（26 头像 + 20 行文字 = 46 高）与侧栏钮 32 各让一步到同一中线。 */
+   项目切换 Select 与搜索框是 antd 默认 32，但外层包 div 会随行盒漂到 44/36。 */
 .ant-pro-layout .ant-pro-global-header-header-actions-item .ant-select,
 .ant-pro-layout .ant-pro-global-header-header-actions-item .ant-input-affix-wrapper { height: 32px; }
 .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { height: 32px; }
-.ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { height: 32px; }
 /* 项目切换器（2026-12-10 起住在右侧操作区，紧贴版本选择框）：宽度钉死，
    项目名长度不该让顶栏跟着跳（实测曾到 316px，把右边的控件一路挤窄）。
    原先住内容槽时它要和页签条抢宽度，所以留了 200~240 的弹性档；现在页签条
@@ -488,23 +488,12 @@ body {
 .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
   width: 200px;
 }
-/* 顶栏窄屏自适应：窄视口只剩用户项能收缩，
-   实测 768px 时「系统管理员」被挤成 39×39 的两行竖排（业主截图同款）。
-   两档：①用户名永不折行（先把字钉住，最坏也只是溢出而非变两行）；
-   ②≤900 版本切换让位（项目内仍可从页面内选版本）。 */
-.ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography {
-  white-space: nowrap;
-}
-@media (max-width: 1200px) {
-  /* 窄屏宁可只留头像，也不要把用户名裁成半截——菜单里仍能看到完整姓名/账号。
-     1200 是实测阈值：1076 视口（业主截图宽度）下操作项挤压，用户名先被裁。 */
-  .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] .ant-typography { display: none; }
-  .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="user-menu"] { padding: 0; }
-  /* 搜索退成图标钮之后，操作区比原来窄了一大截，项目框可以让得多一点。 */
-  .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { width: 160px; }
-}
+/* ≤900 版本切换让位（项目内仍可从页面内选版本）。
+   曾经这里还有两档管用户名（nowrap / ≤1200 藏字）——用户区已搬去侧栏底部，
+   侧栏宽度不随视口变，那两条是死代码，删。 */
 @media (max-width: 900px) {
   .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="global-version"] { display: none; }
+  .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher { width: 160px; }
 }
 
 /* 品牌块（2026-12-10 起住在**侧栏顶部**：logo + 标题，整块点击 = 折叠/展开侧栏）。
@@ -550,8 +539,21 @@ body {
 .ant-pro-layout .ant-pro-sider-logo-collapsed .tp-sider-brand {
   justify-content: center; padding: 0;
 }
+/* 侧栏底部的用户区（业主 2026-12-10：「右上角的用户信息挪到左下角去，固定在菜单栏底部」）。
+   挂在 ProLayout 的 menuFooterRender 上，它渲染在菜单滚动区之外——菜单项再多也不会把它顶走。
+   一道分隔线把「导航」和「我是谁」分开，否则它会被读成最后一枚菜单项。
+   ProLayout 自带 padding-block-end:16，左右自己给（折叠态收掉，理由同品牌区）。 */
+.ant-pro-layout .ant-pro-sider-footer {
+  border-block-start: 1px solid var(--tp-split);
+  padding: var(--tp-gap-xs) var(--tp-gap-sm) var(--tp-gap-sm);
+}
+.ant-pro-layout .ant-pro-sider-footer-collapsed {
+  padding: var(--tp-gap-xs) 0 var(--tp-gap-sm);
+}
+/* 折叠态只留头像：居中正对 56px 窄轨（名字已由 title 提示，aria-label 一直带着全名）。 */
+.tp-user-menu-collapsed { justify-content: center; width: 100%; padding: 2px 0; }
 
-/* 顶栏图标钮（主题开关）：无文字按钮，hover 才显底 */
+/* 顶栏图标钮（主题开关、搜索）：无文字按钮，hover 才显底 */
 .tp-iconbtn {
   display: inline-flex; align-items: center; justify-content: center;
   width: 30px; height: 30px;
@@ -563,11 +565,17 @@ body {
 .tp-iconbtn:hover { background: var(--tp-bg-hover); color: var(--tp-text-1); }
 .tp-iconbtn:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 1px; }
 
-/* 顶栏用户菜单：从 div 改成原生 button 后可键盘触发，去掉浏览器默认按钮外观 */
+/* 用户区（2026-12-10 起住在侧栏底部）：从 div 改成原生 button 后可键盘触发，
+   去掉浏览器默认按钮外观。展开占满一行、名字跟在头像后；折叠只剩居中的头像。 */
 .tp-user-menu {
   display: inline-flex; align-items: center; gap: 8px;
+  min-width: 0; max-width: 100%;
   border: 0; background: transparent; color: inherit; padding: 2px 4px;
   border-radius: var(--tp-radius-md); cursor: pointer; font: inherit;
+}
+/* 侧栏只有 208 宽，长名字要省略而不是把头像挤出栏外 */
+.tp-user-menu .ant-typography {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .tp-user-menu:hover { background: var(--tp-bg-hover); }
 .tp-user-menu:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: 1px; }
