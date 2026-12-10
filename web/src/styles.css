@@ -227,6 +227,15 @@ body {
   background: var(--tp-bg-container);
   border-right: 1px solid var(--tp-split);
 }
+/* 侧栏通高（2026-12-10 业主裁定「logo 和一级菜单都在左侧」）。
+   mix 形态下 ProLayout 把固定侧栏写成 `top: 56px; height: calc(100% - 56px)`，
+   于是左上角那 56px 属于顶栏、侧栏只能从它下面开始——品牌区就没法待在侧栏顶部。
+   这里把侧栏拉回 y=0、通高，品牌区占住左上角那一行（与 MeterSphere 同构）；
+   顶栏同时左移让开（见下方「顶栏让开侧栏」），两者拼成完整的一行。 */
+.ant-pro-layout .ant-pro-sider.ant-pro-sider-fixed.ant-pro-sider-fixed-mix {
+  inset-block-start: 0;
+  height: 100%;
+}
 .ant-pro-layout .ant-pro-sider .ant-menu { background: transparent; }
 /* ProLayout 的 .ant-pro-layout-bg-list 默认画一条垂直渐变（侧栏色 #161c21 →
    内容色 #0f1418，28% 处到位）。展开态整条被 208px 侧栏盖住看不见；收起后侧栏
@@ -404,6 +413,45 @@ body {
   border-block-end: 0;
   backdrop-filter: none;
 }
+/* 顶栏让开侧栏（2026-12-10 业主裁定「logo 和一级菜单都在左侧」）。
+   mix 形态下 ProLayout 把顶栏写成 `position: fixed; inset-inline-end: 0; width: 100%`，
+   横跨全宽、盖住侧栏顶部 56px——品牌区搬进侧栏后就被它整个挡掉。
+   这里按侧栏宽度把它左移并收窄；折叠态（shell.tsx 给根节点加 .tp-sider-collapsed）
+   换 56。两个宽度都取 metrics 的 CSS 影子，不另抄数字。
+   选择器多带一个 -fixed-header 类，是为了稳过 ProLayout 那条同特异性的运行时规则。 */
+.ant-pro-layout .ant-layout-header.ant-pro-layout-header.ant-pro-layout-header-fixed-header {
+  inset-inline-start: var(--tp-metric-sider-w);
+  width: calc(100% - var(--tp-metric-sider-w));
+  transition: inset-inline-start .2s, width .2s;
+}
+.ant-pro-layout.tp-sider-collapsed .ant-layout-header.ant-pro-layout-header.ant-pro-layout-header-fixed-header {
+  inset-inline-start: var(--tp-metric-sider-collapsed-w);
+  width: calc(100% - var(--tp-metric-sider-collapsed-w));
+}
+/* 顶栏内容槽 = 项目选择器 + 页签条（业主 2026-12-10「顶部不要面包屑，换成 tab」）。
+   槽本身是 ProLayout 给的 flex:1 容器。这里是**可收缩**的那一半：项目选择器固定宽度，
+   页签条吃掉剩余宽度，放不下时在栏内横向滚动（不是把右侧操作区挤出视口）。
+   overflow:hidden 是必需的一条——没有它，页签条的内部滚动容器会把 min-content
+   宽度撑到外面，右侧用户菜单被裁出视口（2026-12-10 实测溢出 61px）。 */
+.tp-topbar-main {
+  display: flex; align-items: center; gap: 12px;
+  min-width: 0; height: 100%; overflow: hidden;
+}
+.tp-topbar-main .tp-project-switcher { flex: 0 0 auto; }
+/* 内容槽本身（ProLayout 给的 `<div style={{flex:1}}>`）默认 `min-width: auto`——
+   flex 子项按内容最小宽度撑住、不肯缩，于是「项目选择器 + 页签条」整体压到右侧操作区上
+   （2026-12-10 实测：关闭按钮被版本选择器盖住、点空）。这里放开收缩并裁切，
+   收缩后由页签条的内部横向滚动接手（它的溢出策略本来就是滚动 + 「更多」兜底）。 */
+.ant-pro-layout .ant-pro-global-header > div[style*="flex: 1"] {
+  min-width: 0;
+  overflow: hidden;
+}
+/* ProLayout 的右侧操作区把 ResizeObserver 量到的自身宽度写成内联 `min-width`
+   （ActionsContent.js: `style={{ minWidth: rightSize }}`），于是它**永不收缩**，
+   塞进页签条后把用户菜单挤出视口（2026-12-10 实测 x=1368+107 > 1440）。
+   这里是行内样式，只能 !important；范围的注释写在这条规则上方，别处不要再抄。
+   收缩顺序仍由内容自身决定：用户名/版本切换的窄屏断点在下面几档里继续生效。 */
+.ant-pro-layout .ant-pro-global-header-right-content { min-width: 0 !important; }
 /* line-height:56 是 antd 给「纯文字标题」用的居中手段，但它会继承进操作区：
    实测一个 32 高的 Select 因此撑成 68 行盒，用户菜单只好用 paddingTop:2 手工找平。
    操作项一律 normal——高度由 align-items:center 管，不由行盒管。 */
@@ -483,9 +531,9 @@ body {
 }
 /* 项目切换的宽度钉死：项目名长度直接决定这块多宽（实测 316px），
    以前它越长、右侧搜索就被压得越窄（搜索钮曾被挤到 155，Ctrl K 标记切在边框上）。
-   顶栏是固定骨架，控件宽度不该随数据长度跳。 */
-.ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
-  flex: 0 0 auto;
+   顶栏是固定骨架，控件宽度不该随数据长度跳。
+   2026-12-10 起项目选择器住在顶栏内容槽（.tp-topbar-main）而不是操作区。 */
+.tp-topbar-main .tp-project-switcher {
   width: 240px;
   min-width: 200px;
   max-width: 240px;
@@ -520,12 +568,15 @@ body {
 }
 @media (max-width: 900px) {
   .ant-pro-layout .ant-pro-global-header-header-actions-item [data-testid="global-version"] { display: none; }
-  .ant-pro-layout .ant-pro-global-header-header-actions-item .tp-project-switcher {
+  .tp-topbar-main .tp-project-switcher {
     width: 160px; min-width: 160px;
   }
 }
 
-/* 品牌块（ProLayout 的 logo/title 槽，整块点击 = 折叠侧栏） */
+/* 品牌块（2026-12-10 起住在**侧栏顶部**：logo + 标题，整块点击 = 折叠/展开侧栏）。
+   顶栏不再有 logo 槽（headerTitleRender=false），那条空 div 直接收掉，
+   免得在项目选择器左边白占 110px。 */
+.ant-pro-layout .ant-pro-global-header-logo:empty { display: none; }
 .tp-logo-mark {
   width: 26px; height: 26px;
   border-radius: var(--tp-radius-lg);
@@ -533,12 +584,17 @@ body {
   background: linear-gradient(135deg, var(--tp-primary-500), var(--tp-primary-700));
   color: #fff;
   flex: 0 0 auto;
-  cursor: pointer;
 }
-.tp-logo-mark[role="button"]:focus-visible {
-  outline: 2px solid var(--tp-primary-500);
-  outline-offset: 2px;
+.tp-sider-brand {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; height: var(--tp-metric-topbar-h);
+  padding: 0 16px; border: none; background: transparent;
+  color: var(--tp-text-1); font-size: var(--tp-fs-md); font-weight: 600;
+  cursor: pointer; text-align: left;
 }
+.tp-sider-brand:hover { background: var(--tp-bg-hover); }
+.tp-sider-brand:focus-visible { outline: 2px solid var(--tp-primary-500); outline-offset: -2px; }
+.tp-sider-brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 顶栏图标钮（主题开关）：无文字按钮，hover 才显底 */
 .tp-iconbtn {
@@ -595,15 +651,8 @@ body {
   flex-direction: column;
 }
 /* 页根：不论它自己写了 height: calc(100vh − …) 还是完全没写，一律吃满页框。
-   grow 不是 shrink：页框是硬的，页面只能往里收，不能把页框顶大。
-
-   :not(.tp-shell-tabs) 是壳层例外（2026-12-08 接多页签栏）：那条栏是 chrome 不是页面，
-   跟着 grow 就和正文抢高度，常驻滚动槽与负 margin 对它也没有意义（它不竖滚）。
-   用「除…外的直接子项」而不是"后来再覆盖一条"，是因为结构性排除不会漏：
-   以后往 .tp-content 里加属性时，栏不会静默继承到一条本该只属于页根的规则。
-   代价是这个选择器读起来像"少了一项"，所以 fillHeight.contract.test.ts 同时钉住
-   排除项本身 + .tp-shell-tabs 自己不 grow，两头都有门。 */
-.tp-content > *:not(.tp-shell-tabs) {
+   grow 不是 shrink：页框是硬的，页面只能往里收，不能把页框顶大。 */
+.tp-content > * {
   flex: 1 1 auto;
   min-height: 0;
   height: auto;
@@ -622,14 +671,8 @@ body {
    留着 calc 会在窄窗/缩放时和页框差 1~2px，多出一条假滚动条。 */
 .tp-content > .tp-fill,
 .tp-content > .tp-fill-stack { height: auto; min-height: 0; }
-/* 多页签栏（G12）铺满页框的四条边：条是壳层的边，不是正文里的卡片——
-   跟着页边距缩进去会比下面的正文窄一截，读起来像"浮在页面上方的一个控件"。
-   四条边全用 page-pad 这个既有 token（上/左/右反吃 padding，下重新留一个页边距，
-   于是接了条之后正文顶部的留空和接条之前一模一样），不新增任何像素数。
-   条自己不 grow、也不竖滚，所以页根那条（滚动槽 + 负 margin）不适用，见上面 :not()。 */
-.tp-content > .tp-shell-tabs {
-  margin: calc(-1 * var(--tp-metric-page-pad)) calc(-1 * var(--tp-metric-page-pad)) var(--tp-metric-page-pad);
-}
+/* 多页签栏（G12）2026-12-10 起搬进顶栏（业主「顶部不要面包屑，换成 tab」），
+   页框里不再有这条栏——它原来那两条规则（页根 :not() 例外 + 四边反吃 padding）随之删除。 */
 
 /* 浮层不许把视口撑宽（右缘按钮的 tooltip/popover 越界时会出现横向滚动条） */
 .ant-tooltip, .ant-popover, .ant-dropdown, .ant-select-dropdown { max-width: calc(100vw - 16px); }

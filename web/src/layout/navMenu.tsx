@@ -348,13 +348,6 @@ export function moduleRoutes(isSysAdmin: boolean,
     }));
 }
 
-/** 地址所属模块（分组）的标签，画在页签条左端。菜单外地址返回空串。 */
-export function moduleLabelFor(pathname: string): string {
-  const key = currentKey(pathname);
-  if (!key) return "";
-  return leafOf(key)?.group.label ?? "";
-}
-
 /**
  * 地址回落到的菜单落点：`/scene/7` → `/scene`，`/api` → `/api`。
  * 菜单外（/me、/share/x）与动作叶子（Pilot 试验台没有落点）返回 null。

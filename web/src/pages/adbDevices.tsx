@@ -1,6 +1,6 @@
 // ADB 设备管理（§11.4.14 卡片墙，1D T9）。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-adb-devices` + PageHead「设备管理」+ ProjectGate，
-// 标题只登记给顶栏面包屑（.tp-crumb-current），页面正文里不再画标题块。
+// 标题只登记给页签条（当前选中项的标题），页面正文里不再画标题块。
 // D47-b 步5e（后端半边 = 26f4dde）：三档筛选（state=空闲/占用/离线）与页码分页（current/size +
 // 服务端 total）全部下推，本页不再「拉 200 条再本地过滤」；占用读数随行返回（一次 mget 批量读锁），
 // 逐台 GET /occupation 的 N+1 退场（refreshOne 的「改动一台刷新这一台」保留，那不是 N+1）。

@@ -1,13 +1,16 @@
 // 模块页签条（G12 / D7）：一条栏解决两件常被混为一谈的事。
 //
-//   [API 测试] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]   ⌄ ⓘ
-//    └ 左端模块名      └ 固定段：这个模块的二级页面（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
+//   [项目: X ▾] [接口首页][接口管理][接口用例][同步源][场景编排][数据集][API Mock] │ [场景详情 ×][报告 ×]   ⌄ ⓘ
+//    └ 顶栏最左    └ 固定段：当前模块的二级页面（点它=切页面，关不掉）        └ 历史段：打开过的详情（可关）
 //
-// 业主裁定（2026-12-10，附 MeterSphere 截图）：「左侧是一级菜单，右侧的 tab 是各个二级页面」。
-// 所以侧栏只画一级模块（navMenu.moduleRoutes 平铺），**二级页面由这条栏的固定段承载**——
+// 业主裁定（2026-12-10，附 MeterSphere 截图）：
+//  ① 「左侧是一级菜单，右侧的 tab 是各个二级页面」——侧栏只画一级模块（navMenu.moduleRoutes），
+//     **二级页面由这条栏的固定段承载**；
+//  ② 「顶部不要面包屑，换成 tab」——这条栏住在顶栏里（shell.tsx 的 headerContentRender），
+//     顶栏内容槽 = 项目选择器 + 这条栏；面包屑（HeaderCrumbs）随之删除。
 // 数据从 navMenu 现算（moduleLeavesFor），与侧栏的模块表共用同一份筛子
-// （hidden / 平台页 / 项目应用开关）。这条栏因此不是"第二套菜单"：菜单改名、加项、
-// 被开关关掉，条上同帧跟着变，因为它读的就是菜单本身；叶子上的 `nav-*` 锚点也搬到了这里。
+// （hidden / 平台页 / 项目应用开关）。菜单改名、加项、被开关关掉，条上同帧跟着变，
+// 因为它读的就是菜单本身；叶子上的 `nav-*` 锚点也住在这里。
 //
 // 口径（诚实边界，D10 不许撒谎 UI）：
 //  - URL 仍是真相：活动项永远等于当前地址；点项 = nav 到它的地址。历史段项带查询串，
@@ -16,7 +19,7 @@
 //  - 固定段没有关闭按钮：二级页面不是"打开的东西"，关掉一个二级页面是不可理解的。
 //  - 详情页不新增固定项，只进历史段。高亮一律"地址精确等于这一项"，所以在 /scene/7 上
 //    亮的是历史段那条 /scene/7，固定段的「场景编排」不跟着亮（它指的是列表页，不是这一页；
-//    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个模块下」由侧栏高亮与左端模块名说。
+//    跟着亮就是两个选中项 + 一个死点击）。「当前在哪个模块下」由侧栏高亮说，这条栏不重复说。
 //  - 溢出策略 = 横向滚动 + 尾端「更多」下拉兜底。不猜"最多几个页签"这种没依据的数字。
 import { useEffect } from "react";
 import { Dropdown, Modal, Tooltip } from "antd";
@@ -25,7 +28,7 @@ import { CloseOutlined, DownOutlined, InfoCircleOutlined } from "../ui/icons";
 import { useAuth } from "../auth/store";
 import { useAppEnabledFn } from "../shared/projectApps";
 import { usePilot } from "../agent/store";
-import { moduleLabelFor, moduleLeavesFor } from "./navMenu";
+import { moduleLeavesFor } from "./navMenu";
 import { usePageMeta } from "./pageMeta";
 import {
   requestClose, setTabTitle, syncLocation, tabHasUnsaved, useShellTabs, useShellTabsStore,
@@ -73,7 +76,13 @@ export default function ShellTabs() {
   navRef = nav;
 
   // URL → 历史段（唯一方向的同步；声明在标题 effect 之前，保证同一帧先入栈再改名）。
-  useEffect(() => { syncLocation(loc.pathname, loc.search); }, [loc.pathname, loc.search]);
+  // 落点判定与固定段读同一份筛子：固定段画得出来的落点才不进历史；
+  // 隐藏叶子（/notify/channels、/settings/mcp）画不出来，就按详情进历史——
+  // 否则那种页两边都没有，页签条整条是空的（e2e 抓到的真缺陷）。
+  useEffect(() => {
+    syncLocation(loc.pathname, loc.search,
+      (p) => moduleLeavesFor(p, isSysAdmin, appEnabled).some((l) => l.to === p));
+  }, [loc.pathname, loc.search, isSysAdmin, appEnabled]);
 
   // 详情页标题升级：PageHead 声明的实体名与当前路径对得上（防串味口径同 HeaderCrumbs）
   // 且它确实在历史段里时，才把菜单叶子名换成实体名。
@@ -84,7 +93,6 @@ export default function ShellTabs() {
     setTabTitle(tab.key, meta.title);
   }, [meta, loc.pathname]);
 
-  const moduleLabel = moduleLabelFor(loc.pathname);
   const leaves = moduleLeavesFor(loc.pathname, isSysAdmin, appEnabled);
   const fixed: BarItem[] = leaves
     // 动作叶子（Pilot 试验台）没有落点路由，画成一个不开路由的项；其余要求有 to，
@@ -112,42 +120,33 @@ export default function ShellTabs() {
   };
 
   return (
+    // 这条栏住在顶栏里（业主 2026-12-10「顶部不要面包屑，换成 tab」）：底色与下边线
+    // 归顶栏，栏自己只管「占满剩余宽度 + 内部横向滚动」。选中态用底边 2px 竖线
+    //（与 MeterSphere 同款），不是整块填色。
+    // 高度继承顶栏、不外溢：顶栏内层是 56px 的 flex 行，栏里任何一处比它高都会把
+    // 整条栏顶到 y=-1（实测关闭按钮因此跑到顶栏上方、点空）。所以这里不写 height:100%，
+    // 让 flex 的行高决定；内部用 align-items: stretch 但页签按钮自己不留额外高度。
     <div className="tp-shell-tabs" data-testid="shell-tabs" role="tablist" aria-label="模块导航与已打开的页面"
-      style={{
-        display: "flex", alignItems: "center", flex: "0 0 auto", minWidth: 0,
-        background: "var(--tp-bg-container)", borderBottom: "1px solid var(--tp-border)",
-      }}>
-      {/* 左端模块名：固定段那一排是"哪个模块的二级菜单"，不写模块名时七个裸标签
-          读起来像一堆并列的页，看不出它们同属一处（菜单组标签是 navMenu 唯一的模块名）。 */}
-      {moduleLabel && (
-        <span data-testid="shell-tabs-module" style={{
-          flex: "0 0 auto", padding: "0 8px", color: "var(--tp-text-3)", fontSize: "var(--tp-fs-sm)",
-          whiteSpace: "nowrap", borderRight: "1px solid var(--tp-border)", alignSelf: "stretch",
-          display: "inline-flex", alignItems: "center",
-        }}>{moduleLabel}</span>
-      )}
+      style={{ display: "flex", alignItems: "stretch", flex: "1 1 auto", minWidth: 0,
+        maxHeight: "var(--tp-metric-topbar-h)", boxSizing: "border-box", overflow: "hidden" }}>
       {/* 页签区横向滚动；「更多 / ⓘ」钉在右端不跟着滚。项不设固定最大宽度：
           没有设计依据的数字（"最多几个""最宽几 px"）不写死——宽度随标题自适应，
-          挤爆时靠滚动 + 下拉兜底（真浏览器量测见交付说明「未实测」）。 */}
-      <div style={{ display: "flex", alignItems: "stretch", gap: 4, minWidth: 0,
-        padding: "4px 4px 0", overflowX: "auto", overflowY: "hidden" }}>
+          挤爆时靠滚动 + 下拉兜底。 */}
+      <div style={{ display: "flex", alignItems: "stretch", gap: 4, minWidth: 0, flex: "1 1 auto",
+        overflowX: "auto", overflowY: "hidden" }}>
         {items.map((t, i) => {
           // 高亮 = 地址精确等于这一项。详情页上亮的是历史段那一项（它才是当前页）：
           // 固定段的「场景编排」指的是列表页而不是这一页，跟着亮就成了一片栏里两个
           // 选中项（tablist 只有一个选中），点它还会因"已经是当前项"变成死点击。
-          // 「我在哪个菜单项下」由侧栏的高亮与左端模块名说，这条栏不重复说。
+          // 「我在哪个模块下」由侧栏高亮说，这条栏不重复说。
           const active = t.path === loc.pathname;
           return (
             <span key={t.key}
-              style={{
-                display: "inline-flex", alignItems: "center", flex: "0 0 auto",
-                background: active ? "var(--tp-bg-selected)" : "transparent",
-                borderRadius: "var(--tp-radius-sm) var(--tp-radius-sm) 0 0",
-              }}>
+              style={{ display: "inline-flex", alignItems: "stretch", flex: "0 0 auto" }}>
               {/* 固定段与历史段之间一道竖线：两段点下去的意义不同（切页面 vs 回到一次打开），
                   不加界线就会被读成一排同类标签，"哪些能关哪些不能"只能靠有没有 × 猜。 */}
               {i > 0 && !items[i - 1].closable && t.closable && (
-                <span aria-hidden style={{ width: 1, alignSelf: "stretch", margin: "4px 2px",
+                <span aria-hidden style={{ width: 1, alignSelf: "center", height: 16, margin: "0 2px",
                   background: "var(--tp-border)" }} />
               )}
               <button type="button" role="tab" aria-selected={active} data-testid={"shell-tab-" + i}
@@ -157,8 +156,9 @@ export default function ShellTabs() {
                   if (!active) nav(t.path);
                 }}
                 style={{
-                  display: "inline-flex", alignItems: "center", minWidth: 0, border: "none", background: "transparent",
-                  cursor: active ? "default" : "pointer", padding: "3px 6px 4px",
+                  display: "inline-flex", alignItems: "center", minWidth: 0, background: "transparent",
+                  border: "none", borderBottom: active ? "2px solid var(--tp-primary-600)" : "2px solid transparent",
+                  cursor: active ? "default" : "pointer", padding: "0 8px", boxSizing: "border-box",
                   color: active ? "var(--tp-text-1)" : "var(--tp-text-3)", fontSize: "var(--tp-fs-sm)",
                 }}>
                 <span data-testid={t.testid} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
@@ -185,7 +185,7 @@ export default function ShellTabs() {
         </button>
       </Dropdown>
       <Tooltip title={
-        "左边一排是当前模块的二级菜单（项目开关关掉就不出现）；"
+        "这一排是当前模块的二级页面（项目开关关掉就不出现）；"
         + "竖线右边是本窗口打开过的页面，地址栏仍是唯一真相：点页签恢复它的地址（含筛选参数）；"
         + "页内没写进地址的临时状态（未提交的输入、滚动位置）不跨页签保留。"
       }>

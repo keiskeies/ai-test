@@ -78,14 +78,19 @@ function persist(): void {
 /**
  * 路由同步：历史段入栈的唯一入口，挂载时与每次 pathname 变化时调用（ShellTabs.tsx 的 effect）。
  *
- * 菜单落点（PATH_TO_KEY 精确命中）**不进历史**——固定段已经画着它，再进历史就是同一个
- * 页面两个入口，而且那个多出来的还带关闭按钮（关掉一个菜单项是不可理解的）。
- * 详情/菜单外页面按 pathname 各进一项（同一路径复用既有项，不重复堆叠）。
+ * 菜单落点**不进历史**——固定段已经画着它，再进历史就是同一个页面两个入口，
+ * 而且那个多出来的还带关闭按钮（关掉一个菜单项是不可理解的）。
+ * 但「是菜单落点」不等于「固定段真画了它」：隐藏叶子（/notify/channels、/settings/mcp
+ * 这些收进「平台管理」索引的页）在 PATH_TO_KEY 里，却会被可见性筛子挡在固定段外。
+ * 2026-12-10 之前这种页既不进历史也没有固定项，页签条整条是空的（e2e 抓到的真缺陷）。
+ * 所以落点判定交给 `drawsFixedItem`（与固定段同一份筛子）：固定段画得出来才算落点，
+ * 画不出来就按详情处理，进历史段、标题由 PageHead 报上来。
  *
  * 键是 pathname，path 是**含查询串**的完整 href：把查询串一并存下并用于跳转，
  * 「点页签找回带筛选的那次打开」这类 URL 态才真能回来。
  */
-export function syncLocation(pathname: string, search = ""): void {
+export function syncLocation(pathname: string, search: string,
+                             drawsFixedItem: (pathname: string) => boolean): void {
   const href = pathname + search;
   const st = useShellTabsStore.getState();
   // 先落「待关闭」的账：只有路由真的到达了关闭时指定的目标，删除才算数。
@@ -98,8 +103,8 @@ export function syncLocation(pathname: string, search = ""): void {
     useShellTabsStore.setState({ pendingClose: null });
   }
   if (isTabExcluded(pathname)) { persist(); return; }
-  if (PATH_TO_KEY[pathname] !== undefined) {
-    // 菜单落点：固定段的那一项就是当前项，历史段原样留着。
+  if (PATH_TO_KEY[pathname] !== undefined && drawsFixedItem(pathname)) {
+    // 菜单落点且固定段真画着它：那一项就是当前项，历史段原样留着。
     useShellTabsStore.setState({ tabs, activeKey: pathname });
     persist();
     return;

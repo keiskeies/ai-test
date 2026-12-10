@@ -1,13 +1,14 @@
-// 模块页签条（业主裁定 2026-12-10「如果做 tab，就将二级菜单都放进来」）的真浏览器量测。
+// 模块页签条（业主裁定 2026-12-10）的真浏览器量测。
 //
 // 为什么单开一个 spec 而不是只靠 vitest：这条栏是**版式**——固定段一屏要画 5~7 个标签，
-// 挤不挤、有没有把内容区顶出横向滚动、模块名与两段界线在不在，jsdom 里没有排版引擎，
+// 挤不挤、有没有把内容区顶出横向滚动、两段界线在不在，jsdom 里没有排版引擎，
 // 全是绿的也证不了什么（AGENTS.md §6）。所以这里量真实盒子。
 //
 // 口径：
+//  - 栏住在**顶栏**（业主「顶部不要面包屑，换成 tab」），模块名由侧栏高亮说，条上没有模块名 chip。
 //  - 固定段 = 当前模块的可见二级页（navMenu.moduleLeavesFor）。期望名册写在下面：
-//    2026-12-10 起侧栏只画一级模块，叶子不再有第二个渲染面可当 oracle，写死名册就是
-//    唯一诚实的对照（菜单加项时这里会红，逼一次确认——同 navMenu.test.ts 的计数门）。
+//    侧栏只画一级模块，叶子没有第二个渲染面可当 oracle，写死名册就是唯一诚实的对照
+//    （菜单加项时这里会红，逼一次确认——同 navMenu.test.ts 的计数门）。
 //  - 横向溢出 = 整页 scrollWidth 不得大于 clientWidth（栏自己内部滚动是设计内兜底，
 //    把内容区顶出横向滚动条才是事故）。
 import { test, expect } from "@playwright/test";
@@ -32,30 +33,33 @@ test("固定段就是当前模块那份二级页，且一条栏不把内容区�
 
   const bar = page.getByTestId("shell-tabs");
   await expect(bar).toBeVisible();
-  await expect(bar.getByTestId("shell-tabs-module")).toHaveText("测试跟踪");
+  // 栏在顶栏里、项目选择器右边（不是页框里的一条独立横条）。
+  await expect(page.locator(".ant-pro-global-header").getByTestId("shell-tabs")).toBeVisible();
+  await expect(page.locator(".ant-pro-global-header").getByTestId("project-switcher")).toBeVisible();
   // 顺序敏感：栏的顺序读的就是菜单顺序，两处顺序不一致同样是"两套真相"的症状。
   expect(await barTitles(page)).toEqual(expected);
 
-  // 固定段一个关闭按钮都不该有（菜单项不是"打开的东西"）
+  // 固定段一个关闭按钮都不该有（二级页不是"打开的东西"）
   await expect(bar.locator('[data-testid^="shell-tab-close-"]')).toHaveCount(0);
   // 选中项恰好一个，且是当前地址那一项
   await expect(bar.locator('[role="tab"][aria-selected="true"]')).toHaveCount(1);
   await expect(bar.locator('[role="tab"][aria-selected="true"]')).toHaveText("缺陷管理");
 
-  // 版式主断言：整页无横向溢出
+  // 版式主断言：整页无横向溢出 + 顶栏让开了侧栏（logo 在侧栏顶部，顶栏从侧栏右缘起）
   const m = await page.evaluate(() => {
     const inner = document.querySelector('[data-testid="shell-tabs"] > div');
+    const header = document.querySelector(".ant-layout-header.ant-pro-layout-header");
+    const sider = document.querySelector(".ant-pro-sider");
     return {
       docW: document.documentElement.clientWidth,
       docScrollW: document.documentElement.scrollWidth,
-      barW: document.querySelector('[data-testid="shell-tabs"]')?.getBoundingClientRect().width ?? 0,
-      contentW: document.querySelector(".tp-content")?.getBoundingClientRect().width ?? 0,
+      headerX: header?.getBoundingClientRect().x ?? -1,
+      siderW: sider?.getBoundingClientRect().width ?? -1,
       innerOverflow: inner ? inner.scrollWidth - inner.clientWidth : -1,
     };
   });
   expect(m.docScrollW, "整页横向溢出 = " + (m.docScrollW - m.docW) + "px").toBeLessThanOrEqual(m.docW);
-  // 栏是壳层的边：靠 styles.css 的负 margin 铺满内容区，不该比内容区窄
-  expect(m.barW).toBeGreaterThanOrEqual(m.contentW - 1);
+  expect(m.headerX, "顶栏没让开侧栏，会盖住侧栏顶部的品牌区").toBe(m.siderW);
   // 内部横向滚动是设计内兜底：允许 >0，但那时整页仍不许溢出（上面已断）
   expect(m.innerOverflow).toBeGreaterThanOrEqual(0);
 });

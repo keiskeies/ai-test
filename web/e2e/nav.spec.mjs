@@ -59,29 +59,29 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await navLeaf(page, "nav-plans");
   await expect(page).toHaveURL(/#\/plans/);
   await expect(page.getByTestId("page-plans")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("测试计划");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("测试计划");
   // D191：缺陷管理真页面（测试跟踪一级）。入口、路由、标题三件同批钉。
   await navLeaf(page, "nav-defects");
   await expect(page).toHaveURL(/#\/defects/);
   await expect(page.getByTestId("page-defects")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("缺陷管理");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("缺陷管理");
   // D193：功能用例本体解禁；D194 用例评审入口同批钉。
   await navLeaf(page, "nav-cases");
   await expect(page).toHaveURL(/#\/functional\/cases/);
   await expect(page.getByTestId("page-functional-cases")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("功能用例");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("功能用例");
   await navLeaf(page, "nav-reviews");
   await expect(page).toHaveURL(/#\/reviews/);
   await expect(page.getByTestId("page-case-reviews")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("用例评审");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("用例评审");
   await navLeaf(page, "nav-files");
   await expect(page).toHaveURL(/#\/files/);
   await expect(page.getByTestId("page-files")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("文件管理");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("文件管理");
   await navLeaf(page, "nav-task-center");
   await expect(page).toHaveURL(/#\/task-center/);
   await expect(page.getByTestId("page-task-center")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("任务中心");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("任务中心");
   // D318：API Mock 的菜单叶子归项目应用开关 mock.enable 管（默认关）。
   // 此前它恒显示，而设置页那句「项目菜单显示 Mock 服务」从 D199 挂到 D318 没人兑现——
   // 假控件。翻过来的形状钉全链（关着不画 → 在设置页翻开 → 导航当场长出 → 点了真跳）：
@@ -103,49 +103,50 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await expect(page.getByTestId("app-mock.enable")).toBeChecked();
   // 不刷新页面：导航跟着缓存变（少了这一步就得让人刷一次才见效）。
   // mock 叶子归「API 测试」模块，而点 nav-settings 后停在 /settings（系统设置模块），
-  // 所以先切模块，页签条固定段才换成 API 那一排。
+  // 所以先切模块（模块项点下去会落到该模块的落点页），页签条固定段才换成 API 那一排。
   await page.getByTestId("nav-module-g-api").click();
-  await expect(page.getByTestId("nav-mock")).toBeVisible();
+  await expect(page).toHaveURL(/#\/api-home/);
+  await expect(page.getByTestId("shell-tabs").getByTestId("nav-mock")).toBeVisible();
   await navLeaf(page, "nav-mock");
   await expect(page).toHaveURL(/#\/mock/);
   await expect(page.getByTestId("page-mock")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("API Mock");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("API Mock");
 
   // 1B 解锁：场景编排 / 报告中心（页面主体由 T17/T22 交付，占位页也钉同样的
-  // testid + 标题，替换时断言不放宽；2026-11-26 起标题只出现在顶栏面包屑
-  // （.tp-crumb-current），页面正文里不再有标题块）
+  // testid + 标题，替换时断言不放宽；2026-12-10 上面包屑已删，页面名改由顶栏页签条的
+  // 当前选中项说，页面正文里不再有标题块）
   await navLeaf(page, "nav-scene");
   await expect(page).toHaveURL(/#\/scene/);
   await expect(page.getByTestId("page-scene")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("场景编排");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("场景编排");
   await navLeaf(page, "nav-reports");
   await expect(page).toHaveURL(/#\/reports/);
   await expect(page.getByTestId("page-reports")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("报告中心");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("报告中心");
 
   // 1C 解锁（T13）：元素库 / UI 用例导航解禁，页面主体由 T14/T17 填充，
   // 骨架页也钉同样的 testid + 标题，替换时断言不放宽（与 1B 占位页同一手法）
   await navLeaf(page, "nav-ui-elements");
   await expect(page).toHaveURL(/#\/ui\/elements/);
   await expect(page.getByTestId("page-ui-elements")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("元素库");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("元素库");
   await navLeaf(page, "nav-ui-cases");
   await expect(page).toHaveURL(/#\/ui\/cases/);
   await expect(page.getByTestId("page-ui-cases")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("UI 用例");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("UI 用例");
 
   // 1D 解锁（T9）：设备管理 / ADB 用例都开真页面。骨架期也钉同样的 testid + 标题，
   // 与 1B/1C 占位页同一手法。
   await navLeaf(page, "nav-adb-devices");
   await expect(page).toHaveURL(/#\/adb\/devices/);
   await expect(page.getByTestId("page-adb-devices")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("设备管理");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("设备管理");
 
   // T9：ADB 用例页解禁（T7 端点已交付），点了要真跳。
   await navLeaf(page, "nav-adb-cases");
   await expect(page).toHaveURL(/#\/adb\/cases/);
   await expect(page.getByTestId("page-adb-cases")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("ADB 用例");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("ADB 用例");
 
   // 1E 补记：通知渠道页解禁（后端 1efaf08 落地），同法钉 testid + 标题。
   // 2026-12-03 平台治理页收进「项目设置 → 平台管理」二级导航：通知渠道叶子 hidden，
@@ -154,13 +155,13 @@ test("1A 导航：路由切换 + 诚实禁用项 + 无项目空态", async ({ pa
   await expect(page).toHaveURL(/#\/settings/);
   await page.goto("#/notify/channels");
   await expect(page.getByTestId("page-notify-channels")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("通知渠道");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("通知渠道");
 
   // 1E 补记：定时任务页解禁（§11.4.17，schedule 服务面落地），点了要真跳，同法钉。
   await navLeaf(page, "nav-cron");
   await expect(page).toHaveURL(/#\/schedules/);
   await expect(page.getByTestId("page-schedules")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("定时任务");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("定时任务");
 });
 
 // 批次标注对回蓝图 §14（ledger R69）。这批文案是**只有 Tooltip 才看得见**的一句话，
@@ -191,11 +192,11 @@ test("诚实标注：禁用项的批次文案与蓝图一致", async ({ page }) 
   // 面包屑 meta，不画标题块——正文首行就是工具面板本体，「入口是真路由」由 testid 钉住）。
   await page.goto("#/settings/mcp");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("MCP 服务");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("MCP 服务");
   await expect(page.getByTestId("mcp-filter")).toBeVisible();
   await page.goto("#/settings/skills");
   await expect(page.getByTestId("page-settings")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("Skills");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("Skills");
   await expect(page.getByTestId("skill-filter")).toBeVisible();
   // D193：功能用例已解禁，灰项断言随入口同批摘除（真页面存在性由 test 1 钉住）。
   // T9 起设备管理 / ADB 用例都已解禁（真路由 /adb/devices、/adb/cases），

@@ -421,9 +421,14 @@ describe("侧栏形态：一级模块平铺（2026-12-10 业主裁定「左侧�
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
-    // 折叠入口已从操作区图标钮挪进顶栏 logo 区（不再是一个 button）。
-    expect(container.querySelector('button[data-testid="sider-toggle"]')).toBeNull();
-    expect(screen.getByTestId("sider-toggle").closest(".ant-pro-global-header-logo")).not.toBeNull();
+    // 品牌区在**侧栏顶部**（业主 2026-12-10「logo 和一级菜单都在左侧」）。
+    // 顶栏的 logo 槽 ProLayout 仍会渲染成一个空 div（headerTitleRender=false），由 CSS
+    // 的 :empty 收掉——这里钉的是「槽里一个孩子都没有」，不是「节点不存在」。
+    const toggle = screen.getByTestId("sider-toggle");
+    expect(toggle.tagName).toBe("BUTTON");
+    expect(toggle.closest(".ant-pro-sider")).not.toBeNull();
+    expect(container.querySelector(".ant-pro-global-header-logo")?.childElementCount ?? 0).toBe(0);
+    expect(toggle.querySelector(".tp-logo-mark")).not.toBeNull();
     const sider = container.querySelector(".ant-pro-sider")!;
     expect(sider.querySelectorAll(".ant-menu-submenu").length).toBe(0);
     // 侧栏项数 == 可见模块数（模块表是唯一真相，不各写一份 8）。
@@ -433,11 +438,11 @@ describe("侧栏形态：一级模块平铺（2026-12-10 业主裁定「左侧�
     expect(sider.querySelector('[data-testid="nav-home"]')).toBeNull();
   });
 
-  it("点顶栏 logo 区折叠：仍是这些模块项，只剩图标", async () => {
+  it("点侧栏品牌区折叠：仍是这些模块项，只剩图标", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
     await waitFor(() => expect(screen.getByTestId("sider-toggle")).not.toBeNull());
-    fireEvent.click(screen.getByTestId("sider-toggle").closest(".ant-pro-global-header-logo")!);
+    fireEvent.click(screen.getByTestId("sider-toggle"));
     await waitFor(() => {
       expect(container.querySelector(".ant-pro-sider.ant-layout-sider-collapsed")).not.toBeNull();
     });
@@ -445,30 +450,35 @@ describe("侧栏形态：一级模块平铺（2026-12-10 业主裁定「左侧�
     const items = sider.querySelectorAll(".ant-menu-item");
     expect(items.length).toBe(modulesFor(false, () => true).length);
     items.forEach((s) => expect(s.querySelector("svg")).not.toBeNull());
+    // 折叠态不画标题（只剩 logo），根节点带类供 CSS 把顶栏让到 56px。
+    expect(screen.queryByText("TestPilot")).toBeNull();
+    expect(container.querySelector(".ant-pro-layout.tp-sider-collapsed")).not.toBeNull();
   });
 });
 
-// ── 顶栏面包屑（2026-11-26：每页的标题块撤掉，位置感交给顶栏） ──────────────
-describe("顶栏面包屑", () => {
-  it("当前路由是菜单叶子：画「分组 / 页面」，尾节点不是链接（就是这一页）", async () => {
-    useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
-    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
-    renderShell();
-    const bar = await screen.findByTestId("header-crumbs");
-    // MemoryRouter 初始路由 = "/" → 工作台 / 项目与工作台
-    expect(bar.textContent).toBe("工作台项目与工作台");
-    expect(bar.querySelector("a")).toBeNull();
-    expect(screen.getByTestId("crumb-current").textContent).toBe("项目与工作台");
-  });
-
-  it("面包屑在顶栏里，且不挤走右侧的项目切换/搜索（同一行）", async () => {
+// ── 顶栏内容（2026-12-10 业主裁定「顶部不要面包屑，换成 tab」） ──────────────
+describe("顶栏内容：项目选择器 + 页签条，没有面包屑", () => {
+  it("页签条与项目选择器都在顶栏同一行里，面包屑不再渲染", async () => {
     useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
     global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
     const { container } = renderShell();
-    const bar = await screen.findByTestId("header-crumbs");
-    expect(container.querySelector(".ant-pro-global-header")!.contains(bar)).toBe(true);
-    // 右侧全局操作区仍在顶栏内（面包屑是自己画的，不能把 actions 挤出去）
-    expect(container.querySelector(".ant-pro-global-header")!.contains(screen.getByTestId("shell-search"))).toBe(true);
+    const bar = await screen.findByTestId("shell-tabs");
+    const header = container.querySelector(".ant-pro-global-header")!;
+    expect(header.contains(bar)).toBe(true);
+    expect(header.contains(screen.getByTestId("project-switcher"))).toBe(true);
+    // 面包屑整个组件已删（HeaderCrumbs.tsx 不在仓里），锚点也不许再出现。
+    expect(screen.queryByTestId("header-crumbs")).toBeNull();
+    // 右侧全局操作区仍在顶栏内（内容槽不能把 actions 挤出去）
+    expect(header.contains(screen.getByTestId("shell-search"))).toBe(true);
+  });
+
+  it("页签条固定段画的是当前模块的二级页（/ 属于工作台）", async () => {
+    useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    renderShell();
+    const bar = await screen.findByTestId("shell-tabs");
+    expect(bar.getAttribute("role")).toBe("tablist");
+    expect(screen.getByTestId("nav-home")).not.toBeNull();
   });
 });
 

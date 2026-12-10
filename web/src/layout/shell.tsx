@@ -5,10 +5,16 @@
 // 且头部/菜单/折叠/响应式/滚动这些本就是 admin 框架的内建能力。按业主裁定：
 // 能用框架组件的不许自己写。
 //
-// 2026-12-10 业主裁定（附 MeterSphere 截图）：「左侧是一级菜单，右侧的 tab 是各个二级页面」。
-// 所以侧栏只画**一级模块**（moduleRoutes 平铺，无 children），二级页面归页签条固定段
-// （ShellTabs）。手风琴展开集（openKeys / tp_menu_open）随之删除——没有子菜单就没有可展开的东西，
-// 留着那个 localStorage 键就是一笔没人读的账。
+// 2026-12-10 业主裁定（附 MeterSphere 截图）：
+//  ① 「左侧是一级菜单，右侧的 tab 是各个二级页面」——侧栏只画一级模块（moduleRoutes 平铺），
+//     二级页面归页签条固定段（ShellTabs）；
+//  ② 「logo 和一级菜单都在左侧，可收缩展开」——品牌区搬进侧栏顶部（menuHeaderRender），
+//     顶栏不再有 logo 槽；折叠入口就是这块品牌区（点它 / Ctrl+B）；
+//  ③ 「顶部不要面包屑，换成 tab」——顶栏内容槽改放「项目选择器 + 页签条」，HeaderCrumbs 删除。
+//
+// 顶栏为什么还要让开侧栏：mix 形态下 ProLayout 把顶栏写成 `position: fixed; width: 100%`，
+// 会横跨全宽盖住侧栏顶部 56px（品牌区就看不见了）。styles.css 里按侧栏宽度把它左移并收窄，
+// 折叠态跟着收窄——见那边「顶栏让开侧栏」那段注释。
 //
 // 本文件只保留**业务态**：模块列表、项目切换、全局搜索、主题开关、用户菜单、侧栏折叠状态。
 // 布局、滚动、折叠与响应式交给 ProLayout。
@@ -32,9 +38,8 @@ import ProjectSwitcher from "./ProjectSwitcher";
 import ThemeToggle from "./ThemeToggle";
 import { useTheme } from "../ui/themeMode";
 import { metrics, tokensFor } from "../theme";
-// 一级模块表与面包屑前缀都在 navMenu：侧栏层级与面包屑层级必须同源。
-import { moduleLandingFor, moduleRoutes, trailFor } from "./navMenu";
-import HeaderCrumbs from "./HeaderCrumbs";
+// 一级模块表在 navMenu：侧栏层级与页签条的二级项必须同源。
+import { moduleLandingFor, moduleRoutes } from "./navMenu";
 // D329 / 审计 A1：顶栏未读入口。数字与消息中心页共用 shared/inboxStore 一份真相。
 import InboxBell from "./InboxBell";
 import ShellTabs from "./ShellTabs";
@@ -174,27 +179,29 @@ export default function Shell() {
     <>
       <ProLayout
         title="TestPilot"
-        // 侧栏折叠入口收进顶栏左侧 logo 区（业主 2026-11-26 裁定）：
-        // 用 ProLayout 的 onMenuHeaderClick 官方钩子，整块 logo/title 都可点；
-        // 操作区不再单列一个折叠图标钮。
-        logo={
-          <span className="tp-logo-mark" data-testid="sider-toggle" role="button" tabIndex={0}
+        // 折叠态的 class：顶栏要让开侧栏（见文件头），宽度跟着侧栏的展开/折叠换，
+        // CSS 侧按这个类切 208 / 56 两个值——用 ProLayout 的 className 而不是 :has()，
+        // 老浏览器与 e2e 都解析得动。
+        className={collapsed ? "tp-sider-collapsed" : undefined}
+        // 品牌区搬进侧栏顶部（业主 2026-12-10 裁定「logo 和一级菜单都在左侧，可收缩展开」）。
+        // mix 形态下 ProLayout 不会自动画侧栏品牌区（renderLogoAndTitle 里 `layout === 'mix'`
+        // 直接 return false），也不会把 onMenuHeaderClick 接到它上面（showSiderExtraDom 为假），
+        // 所以这里自己渲染并自己接点击：整块品牌区 = 折叠/展开开关。
+        menuHeaderRender={() => (
+          <button type="button" className="tp-sider-brand" data-testid="sider-toggle"
             title={collapsed ? "展开侧栏" : "收起侧栏"}
             aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
             aria-expanded={!collapsed}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                toggleCollapsed();
-              }
-            }}>
-            <RobotOutlined size={15} />
-          </span>
-        }
-        onMenuHeaderClick={toggleCollapsed}
-        // mix + splitMenus=false：全宽顶栏（logo/操作区）+ 左侧一级模块。
+            onClick={toggleCollapsed}>
+            <span className="tp-logo-mark"><RobotOutlined size={15} /></span>
+            {!collapsed && <span className="tp-sider-brand-title">TestPilot</span>}
+          </button>
+        )}
+        // 顶栏不再有品牌区（logo 在侧栏），所以这个槽整块关掉——留着会是一条占位的空 div。
+        headerTitleRender={false}
+        // mix + splitMenus=false：顶栏（内容槽 + 操作区）+ 左侧一级模块。
         // `side` 会把 actionsRender 全部塞进侧栏底部（实测：项目切换/搜索/用户名挤在左下角），
-        // `mix` 默认把一级菜单拆到顶栏，splitMenus=false 关掉拆分，菜单仍留在侧栏。
+        // 而且它在桌面端根本不画顶栏（DefaultHeader 第一行就 return null）。
         layout="mix"
         splitMenus={false}
         navTheme="light"
@@ -220,19 +227,22 @@ export default function Shell() {
         fixedHeader
         collapsed={collapsed}
         onCollapse={setCollapsed}
-        // 官方折叠钮默认在侧栏底部（业主明确否掉）；关掉，折叠统一走 logo 区。
+        // 官方折叠钮默认在侧栏底部（业主明确否掉）；关掉，折叠统一走侧栏顶部的品牌区。
         collapsedButtonRender={false}
-        // 顶栏已有 logo/title，侧栏不再重复一份。
-        menuHeaderRender={false}
         // 一级模块平铺（2026-12-10 业主裁定）：没有 children 就没有可展开的子菜单，
         // 所以 openKeys/onOpenChange 这套手风琴受控状态一起删掉（见文件头）。
         menu={{ locale: false }}
-        // 面包屑改由我们自己画（HeaderCrumbs）：ProLayout 自带的只认 route.name，
-        // 而详情页的尾节点来自页面声明（PageHead），框架那条链路拿不到。
-        // 位置仍是官方钩子 headerContentRender——插在品牌区与全局操作区之间，
-        // 不自己写一层 div 去蹭 header 的 flex（那会与 logo/actions 抢行宽）。
         breadcrumbRender={false}
-        headerContentRender={() => <HeaderCrumbs trail={trailFor(loc.pathname)} />}
+        // 顶栏内容槽（业主 2026-12-10：「顶部不要面包屑，换成 tab」）：
+        // 项目选择器在最左（与 MeterSphere 同序），其后是页签条——固定段是当前模块的二级页面，
+        // 历史段是本窗口打开过的详情。位置仍是官方钩子 headerContentRender，
+        // 不自己写一层 div 去蹭 header 的 flex（那会与 actions 抢行宽）。
+        headerContentRender={() => (
+          <div className="tp-topbar-main">
+            <ProjectSwitcher />
+            <ShellTabs />
+          </div>
+        )}
         // 高亮口径：ProLayout 按 location.pathname 匹配 route.path。侧栏只画模块，
         // 所以给它「当前地址所属模块的落点」——在 /scene/7 上亮的是 API 测试那一项
         // （模块归属经 currentKey 的前缀回落），而不是什么都不选中。
@@ -248,7 +258,6 @@ export default function Shell() {
           </span>
         )}
         actionsRender={() => [
-          <ProjectSwitcher key="project" />,
           <VersionSwitcher key="version" />,
           <Tooltip key="search" title="全局快捷查找（⌘/Ctrl+K）">
             {/* 原生 button，不是只读 Input：它天生只做一件事——唤起命令面板。
@@ -271,10 +280,8 @@ export default function Shell() {
         contentStyle={{ padding: 0 }}
       >
         <div className="tp-content">
-          {/* 全局多页签栏（G12）：URL 仍是真相，这条只是本窗口导航历史的可视化。
-              放在 .tp-content 之内而不是之外——页框高度是从视口反解的（见 styles.css
-              .tp-content），移到外面就要再减一个条高，等于把同一笔高度算两遍。 */}
-          <ShellTabs />
+          {/* 页签条已搬进顶栏（业主 2026-12-10「顶部不要面包屑，换成 tab」），
+              页框里只剩正文：.tp-content 的高度仍是「视口 − 顶栏高」，不再减条高。 */}
           <Outlet />
         </div>
       </ProLayout>

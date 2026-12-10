@@ -172,9 +172,10 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     assertRule(".tp-content", /height:\s*calc\(100dvh/, "内容区没从视口反解高度");
     assertRule(".tp-content", /overflow:\s*hidden/, "内容区没截断，页面又能把文档撑高");
     assertRule(".tp-content", /display:\s*flex/, "内容区不是 flex 列，页根没有可解的确定高度");
-    // 页根规则排除 .tp-shell-tabs（多页签栏是壳层的边，不是页面）：这条选择器一旦有人
-    // 改回裸 `.tp-content > *`，下面三条立刻红——排除口径是有意的，不是漏写。
-    const PAGE_ROOT = ".tp-content > *:not(.tp-shell-tabs)";
+    // 页根一律吃满页框。2026-12-10 起多页签栏搬进顶栏（业主「顶部不要面包屑，换成 tab」），
+    // 页框里不再有壳层 chrome，所以这里回到裸 `.tp-content > *`——原来的 :not() 例外
+    // 与「栏铺满页框四边」那条断言随之删除（它们守的是已经不存在的形状）。
+    const PAGE_ROOT = ".tp-content > *";
     assertRule(PAGE_ROOT, /flex:\s*1 1 auto/, "页根没吃满页框");
     assertRule(PAGE_ROOT, /min-height:\s*0/, "页根不放开最小高度就收不到页框里");
     assertRule(PAGE_ROOT, /scrollbar-gutter:\s*stable/, "滚动条槽不常驻，换页时宽度会跳 10px");
@@ -182,10 +183,6 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     // 否则无滚动条的页右侧白吃 10px，左右 padding 变 24/34（业主截图实测）。
     assertRule(PAGE_ROOT, /margin-right:\s*calc\(-1 \* var\(--tp-metric-scrollbar-w\)\)/,
       "滚动槽露在正文右缘，左右页边距不对称");
-    // 壳层例外的另一半：栏不铺满页框四边时，它比下面的正文窄一截，
-    // 看着像浮在页面上方的一个控件（负 margin 全用既有 page-pad token，无新像素数）。
-    assertRule(".tp-content > .tp-shell-tabs", /margin:\s*calc\(-1 \* var\(--tp-metric-page-pad\)\)/,
-      "多页签栏没铺满页框四边，会比正文窄一截");
     // 满高页自己的 calc 必须交回 flex：两套高度算法在缩放/窄窗下会差 1~2px，
     // 表现是「明明没内容却有一根假滚动条」。
     assertRule(".tp-content > .tp-fill-stack", /height:\s*auto/, "满高页还在自己算高度");

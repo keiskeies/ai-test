@@ -44,7 +44,7 @@ test("报告中心：执行进列表（调试默认不进）→ 通过率/触发
   // 列表：默认不含调试 → 只有执行那一条
   await page.goto(`${APP}/#/reports`);
   await expect(page.getByTestId("page-reports")).toBeVisible();
-  await expect(page.locator(".tp-crumb-current")).toHaveText("报告中心");
+  await expect(page.getByTestId("shell-tabs").locator('[role="tab"][aria-selected="true"]')).toHaveText("报告中心");
   const rows = page.getByTestId("reports-row");
   await expect(rows).toHaveCount(1);
   const row = rows.first();
