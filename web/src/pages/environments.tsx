@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
+import ProjectScopePicker from "../components/ProjectScopePicker";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get } from "../api/client";
@@ -55,6 +56,10 @@ export default function EnvironmentsPage() {
   return (
     <div data-testid="page-environments" className="tp-fill-stack">
       <PageHead title="环境管理" desc="集中管理项目运行环境与全局配置；环境可复制、导入、导出，并参与真实执行。" />
+      {/* 项目选择框（业主 2026-12-10）：环境是按项目存的，先在这里选清楚在看哪个项目，
+          再进环境列表——不依赖先去顶栏切一次。放在内容顶上而不是页级动作槽：
+          那里是右对齐的独立一行，选择框会孤零零挂在右边、离它管的数据很远。 */}
+      <div className="tp-scope-bar"><ProjectScopePicker /></div>
       <ProjectGate><EnvironmentsWorkbench /></ProjectGate>
     </div>
   );

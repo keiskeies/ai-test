@@ -17,6 +17,7 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { useAuth } from "../auth/store";
+import ProjectScopePicker from "../components/ProjectScopePicker";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { versionApi, type ProjectVersion, type VersionStatus, type VersionUsage } from "../api/version";
@@ -409,6 +410,9 @@ export default function ProjectVersionsPage() {
     <div data-testid="page-project-versions" className="tp-fill-stack">
       <PageHead title="版本管理"
         desc="项目版本容器：新建资产默认落到「最新版本」；最新版与仍被引用的版本不可删除。" />
+      {/* 项目选择框（业主 2026-12-10）：版本是按项目存的，这一页自己带选择框，
+          不必先去顶栏切项目。位置与「环境管理」一致：内容顶上、右对齐一行。 */}
+      <div className="tp-scope-bar"><ProjectScopePicker /></div>
       <ProjectGate>{project ? <VersionsWorkbench /> : null}</ProjectGate>
     </div>
   );

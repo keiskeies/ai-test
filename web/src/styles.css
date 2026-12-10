@@ -2377,6 +2377,13 @@ body {
   line-height: 20px; color: var(--tp-text-3);
 }
 
+/* 页内项目选择框（2026-12-10）：环境管理 / 版本管理页头的那一颗。
+   与顶栏那颗同源（读写同一份 useAuth），这里只是加一个「项目」前缀让人知道在看哪个项目。 */
+/* 页内项目选择框那一行：右对齐、与下面的内容卡同宽，不占页级动作槽（那是独立的一行）。 */
+.tp-scope-bar { display: flex; justify-content: flex-end; padding-bottom: var(--tp-gap-sm); min-width: 0; }
+.tp-scope-picker { display: inline-flex; align-items: center; gap: var(--tp-gap-xs); }
+.tp-scope-picker-label { font-size: var(--tp-fs-sm); color: var(--tp-text-3); white-space: nowrap; }
+
 /* 优先级：文字 + 字重 + 语义色，不用描边 Tag（分类才用 Tag，程度用文字）。 */
 .tp-prio { font-weight: 600; font-variant-numeric: tabular-nums; }
 .tp-prio--p0 { color: var(--tp-func-error); }

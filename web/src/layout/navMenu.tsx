@@ -56,9 +56,6 @@ export const MENU: Group[] = [
       { key: "scene", label: "场景编排", testid: "nav-scene", to: "/scene", icon: <NodeIndexOutlined /> },
       { key: "datasets", label: "数据集", testid: "nav-datasets", to: "/datasets", icon: <DatabaseOutlined /> },
       { key: "mock", label: "API Mock", testid: "nav-mock", to: "/mock", icon: <ApiOutlined /> },
-      // G16：接口测试的执行结论面——报告中心混排所有对象类型，这一页只讲 API。
-      // 与 UI 报告（/ui/reports）同口径：模块自己的报告入口，不在任务中心里翻来翻去。
-      { key: "api-reports", label: "接口报告", testid: "nav-api-reports", to: "/api/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -84,8 +81,6 @@ export const MENU: Group[] = [
       // D401：执行机自检——排查「设备连不上」之前先看执行机自己的 adb 是什么状况。
       { key: "adb-platform", label: "ADB 环境自检", testid: "nav-adb-platform", to: "/adb/platform", icon: <SafetyOutlined /> },
       { key: "adb-cases", label: "ADB 用例", testid: "nav-adb-cases", to: "/adb/cases", icon: <TerminalOutlined /> },
-      // ADB 测试的执行结论面——与接口/UI 报告同口径：模块自己的报告入口。
-      { key: "adb-reports", label: "ADB 报告", testid: "nav-adb-reports", to: "/adb/reports", icon: <FileTextOutlined /> },
     ],
   },
   {
@@ -133,21 +128,23 @@ export const MENU: Group[] = [
     ],
   },
   {
-    // 2026-12-10 业主：「项目管理和系统设置，应该不需要这个吧？环境管理和版本管理可以
-    // 将项目选项单独到配置内部选择」。即：这两个一级模块要留，但**环境管理与版本管理**
-    // 这类"选项"收进配置内部去选，不占顶栏 tab。
+    // 2026-12-10 业主：「系统设置下怎么这么多 tab，要不要再抽一个模块出来」。
+    // 原来 9 项挤一条栏够呛，且两类东西混在一起：**跟当前项目走**的（项目设置/环境/
+    // 版本/文件/项目列表）与**平台级治理**的（组织/工作空间/用户组/用户）。
+    // 现在拆成两个一级模块：项目管理 = 前者，系统设置 = 后者。语义与 MS 也对得上。
     key: "g-project",
     label: "项目管理",
     icon: <FolderOutlined />,
     children: [
-      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
-      // G10：项目本体。不挂项目应用开关：这一页正是"换项目/建项目"的地方，
-      // 顶栏项目选择器只管切当前项目，不管项目本体。
-      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined /> },
-      // ── 环境 / 版本是"配置项"，收进项目设置页内（ConfigNav），不占页签条。
+      { key: "settings", label: "项目设置", testid: "nav-settings", to: "/settings", icon: <UsergroupOutlined /> },
+      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined /> },
       // D295：项目版本管理（最新版是新建资产的默认版本；最新版/被引用版本不可删）。
-      { key: "environments", label: "环境管理", testid: "nav-environments", to: "/environments", icon: <ApiOutlined />, hidden: true },
-      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined />, hidden: true },
+      { key: "versions", label: "版本管理", testid: "nav-versions", to: "/project-versions", icon: <BookmarkOutlined /> },
+      { key: "files", label: "文件管理", testid: "nav-files", to: "/files", icon: <FileTextOutlined /> },
+      // G10：项目本体。与组织/工作空间同为"分组与管理层"，顺序按层级从上到下（组织 → 空间 → 项目）。
+      // 不挂项目应用开关：这一页正是"换项目/建项目"的地方，任何项目级开关都不该把它藏起来
+      // （藏起来等于把人锁在当前项目里，与本页存在的理由相反）。
+      { key: "projects", label: "项目列表", testid: "nav-projects", to: "/projects", icon: <ProjectOutlined /> },
     ],
   },
   {
@@ -155,21 +152,22 @@ export const MENU: Group[] = [
     label: "系统设置",
     icon: <SettingOutlined />,
     children: [
-      // 所有配置都从这一页进：项目成员/角色/执行配置/环境/版本/组织/空间/用户组/用户
-      // 都在配置页的各个分区里（ConfigNav 是它们的索引），所以这里只有一项可见。
-      { key: "settings", label: "配置", testid: "nav-settings", to: "/settings", icon: <SettingOutlined /> },
-      // D270：组织是平台级分组层，不依赖当前项目——组织管理员（非系统管理员）也有入口。
-      { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined />, hidden: true },
-      // G1：工作空间（含配额）。读门是空间角色而非系统管理员位（不进 PLATFORM_ONLY）。
-      { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined />, hidden: true },
-      // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进）。
-      { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined />, hidden: true },
+      // D270：组织是平台级分组层，不依赖当前项目——独立成页，组织管理员（非系统管理员）
+      // 也有入口；此前只挂在设置页的系统管理员 Tab 下，组织管理员界面是死路。
+      { key: "orgs", label: "组织", testid: "nav-orgs", to: "/orgs", icon: <TeamOutlined /> },
+      // G1：工作空间（含配额）。与组织同为"分组与管理层"，读门是空间角色而非系统管理员位，
+      // 所以它是可见叶子、不进 PLATFORM_ONLY——收进平台管理索引等于把空间管理员挡在门外。
+      { key: "workspaces", label: "工作空间", testid: "nav-workspaces", to: "/workspaces", icon: <LayersOutlined /> },
+      // G3：用户组（挂在组织下，按组织的管理位授权，组织管理员可进），同上一条口径。
+      { key: "user-groups", label: "用户组", testid: "nav-user-groups", to: "/user-groups", icon: <UsergroupOutlined /> },
       // 2026-12-02：平台用户 / 审计日志从「项目与成员」Tab 拆成独立页（MS 同为系统设置独立入口）。
-      { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined />, hidden: true },
-      // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏，统一从「配置 → 平台管理」进入。
-      // 路由保留，直访与深链不变。
-      { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
+      { key: "platform-users", label: "用户管理", testid: "nav-platform-users", to: "/system/users", icon: <UsergroupOutlined /> },
       { key: "model", label: "模型配置", testid: "nav-model", to: "/models", icon: <ExperimentOutlined />, hidden: true },
+      // ── 以下为平台治理页：2026-12-03 起不再平铺在侧栏（16 项把 900px 视口撑成两屏），
+      // 统一从「项目设置 → 平台管理」二级导航进入。路由保留，直访与深链不变。
+      { key: "version-view", label: "版本视图", testid: "nav-version-view", to: "/version-view", icon: <DashboardOutlined />, hidden: true },
+      // 2026-12-10 业主：系统设置归"平台级治理"这一组，模型配置是平台级配置，放这里。
+      // 它原来收在「平台管理」索引里（2026-11-26 独立成页时），现在回到系统设置一级。
       { key: "integrations", label: "服务集成", testid: "nav-integrations", to: "/integrations", icon: <NodeIndexOutlined />, hidden: true },
       { key: "resource-pools", label: "资源池", testid: "nav-resource-pools", to: "/resource-pools", icon: <HddOutlined />, hidden: true },
       { key: "plugins", label: "插件管理", testid: "nav-plugins", to: "/plugins", icon: <BoxesOutlined />, hidden: true },
@@ -264,8 +262,6 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   "api-sync": "api.test",
   scene: "api.test",
   mock: "mock.enable",
-  // G16：接口报告与 api 模块同生共死——关掉 API 测试后还留着就是假入口。
-  "api-reports": "api.test",
   "ui-elements": "ui.test",
   // G04：套件是 UI 用例的容器，与用例同生共死——关掉 UI 测试还留着套件入口就是假入口。
   "ui-suites": "ui.test",
