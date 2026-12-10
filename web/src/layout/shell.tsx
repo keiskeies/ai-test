@@ -39,7 +39,7 @@ import ThemeToggle from "./ThemeToggle";
 import { useTheme } from "../ui/themeMode";
 import { metrics, tokensFor } from "../theme";
 // 一级模块表在 navMenu：侧栏层级与页签条的二级项必须同源。
-import { moduleLandingFor, moduleRoutes } from "./navMenu";
+import { currentKey, leafOf, moduleLandingFor, moduleRoutes } from "./navMenu";
 import TabPanes from "./TabPanes";
 import { shellRoutes } from "../app";
 import { useShellTabs } from "./shellTabsStore";
@@ -104,6 +104,16 @@ export default function Shell() {
   // 与 bootstrapSiteUrl 的区别是它必须跟着项目走——上一项目的开关答不了新项目的问题。
   const pid = project?.id ?? null;
   useEffect(() => { void bootstrapProjectApps(pid); }, [pid]);
+  // 配置类模块（项目管理 / 系统设置）里，顶栏的「项目选择器 + 版本选择器」要收起来
+  //（业主 2026-12-10：「为何项目管理和系统设置模块展示的时候，还是没有隐藏掉」）。
+  // 它们是**业务列表的筛选器**——选中哪个项目/版本是为了筛接口、场景这些数据；
+  // 配置页本身就是在管项目与版本，再摆一个"当前项目"的筛选框只会让人以为它筛的是配置。
+  // 项目管理的子页自己带项目选择框（环境管理/版本管理），从哪儿选都清楚。
+  const inConfigModule = (() => {
+    const k = currentKey(loc.pathname);
+    const g = k ? leafOf(k)?.group.key : "";
+    return g === "g-project" || g === "g-sys";
+  })();
   // 开关读取交给 moduleRoutes 做筛子；「取不到 = 全开」的规则只在 useAppEnabledFn 里写一处。
   const appEnabled = useAppEnabledFn(pid);
   // 侧栏折叠状态按浏览器记（设备偏好，不存服务端）。
@@ -245,7 +255,7 @@ export default function Shell() {
         // 不自己写一层 div 去蹭 header 的 flex（那会与 actions 抢行宽）。
         headerContentRender={() => (
           <div className="tp-topbar-main">
-            <ProjectSwitcher />
+            {!inConfigModule && <ProjectSwitcher />}
             <ShellTabs />
           </div>
         )}
@@ -264,7 +274,7 @@ export default function Shell() {
           </span>
         )}
         actionsRender={() => [
-          <VersionSwitcher key="version" />,
+          ...(inConfigModule ? [] : [<VersionSwitcher key="version" />]),
           <Tooltip key="search" title="全局快捷查找（⌘/Ctrl+K）">
             {/* 原生 button，不是只读 Input：它天生只做一件事——唤起命令面板。
                 此前用 readOnly 的 Input 伪装，光标、选区、满键盘可聚焦让它看着能打字，

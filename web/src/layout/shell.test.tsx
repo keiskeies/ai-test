@@ -347,14 +347,15 @@ describe("D318 应用开关关掉后导航不留灰条", () => {
     expect(screen.getByTestId("nav-module-g-api")).not.toBeNull();   // 正对照：筛子照常工作
   });
 
-  it("关掉 testplan.enable：测试计划与报告中心都不在，同模块任务中心/运行记录留下", async () => {
+  it("关掉 testplan.enable：只收走测试计划；报告中心与运行记录留下", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     setFlag("testplan.enable", false);
     renderShellAt("/task-center");
     await waitFor(() => expect(screen.getByTestId("nav-task-center")).not.toBeNull());
     expect(screen.getByTestId("nav-runs")).not.toBeNull();
     expect(screen.queryByTestId("nav-plans")).toBeNull();
-    expect(screen.queryByTestId("nav-reports")).toBeNull();
+    // 报告中心混排所有执行对象类型的结论，不随测试计划开关消失（那是执行域，不是计划域）。
+    expect(screen.getByTestId("nav-reports")).not.toBeNull();
   });
 
   it("正对照：缓存里没有 false 时 nav-mock / nav-ui-elements 都在", async () => {
@@ -467,6 +468,23 @@ describe("顶栏内容：项目选择器 + 页签条，没有面包屑", () => {
     expect(screen.queryByTestId("header-crumbs")).toBeNull();
     // 右侧全局操作区仍在顶栏内（内容槽不能把 actions 挤出去）
     expect(header.contains(screen.getByTestId("shell-search"))).toBe(true);
+  });
+
+  it("配置类模块（项目管理/系统设置）里顶栏不画项目选择器与版本选择器", async () => {
+    // 业主 2026-12-10：「为何项目管理和系统设置模块展示的时候，还是没有隐藏掉」。
+    // 这两颗是**业务列表的筛选器**；配置页本身就在管项目与版本，再摆一个筛选框会误导。
+    // 项目管理的子页（环境/版本）自己带页内项目选择框，从哪儿选都清楚。
+    global.fetch = vi.fn(async () => res(200, { items: [READONLY_PROJECT] })) as unknown as typeof fetch;
+    useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
+    const { unmount } = renderShellAt("/settings");
+    await screen.findByTestId("shell-tabs");
+    expect(screen.queryByTestId("project-switcher")).toBeNull();
+    expect(screen.queryByTestId("global-version")).toBeNull();
+    unmount(); cleanup();
+    // 正对照：业务模块里两颗都在（别把"隐藏"写成"永远不画"）
+    renderShellAt("/api");
+    await screen.findByTestId("shell-tabs");
+    expect(screen.getByTestId("project-switcher")).not.toBeNull();
   });
 
   it("页签条固定段画的是当前模块的二级页（/ 属于工作台）", async () => {
