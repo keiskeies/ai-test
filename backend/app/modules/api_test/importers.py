@@ -14,6 +14,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.shared.pairs import pair_wide
+
 _METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
 _METHOD_SET = set(_METHODS)
 
@@ -151,8 +153,26 @@ def _request_obj(method: str, url: str, *, params: list[list[str]], headers: lis
     return req
 
 
+def _pair_meta(p: dict[str, Any]) -> dict[str, Any]:
+    """参数/头条目里的元信息 → `pair_wide` 的关键字入参（D492）。
+
+    三个键都按"没有就是缺省"读，所以没标元信息的外部文档仍产两元（与 D492 之前的形状逐字节
+    相同，Postman / HAR 那两条通道的既有断言因此不动）：
+    - `required` 只认真 `true`（OpenAPI 的 query/header 参数缺省即 false；写成字符串 "true"
+      不是规范形状，不猜）；
+    - `description` 只收字符串（OpenAPI 允许在这里放 Reference，结构体不是描述文案）；
+    - `x-tp-disabled` 是本平台导出扩展（见 export_services._param_entry），OpenAPI 自己
+      没有"这行先不发"的概念位；Postman 的同一概念位叫 `disabled`，两处都认。
+      **不读它们，导出→导入就把关掉的行变成开着的行。**
+    """
+    desc = p.get("description")
+    return {"required": p.get("required") is True,
+            "description": desc if isinstance(desc, str) else "",
+            "enabled": p.get("x-tp-disabled") is not True and p.get("disabled") is not True}
+
+
 def _pair_list(items: Any, key: str, where: str, errors: list[str]) -> list[list[str]]:
-    """parameters/headers 的 [{name,in,value|example}] → [[k,v]]；坏条目报人话。"""
+    """parameters/headers 的 [{name,in,value|example}] → §7.1 键值对；坏条目报人话。"""
     out: list[list[str]] = []
     if items is None:
         return out
@@ -165,7 +185,10 @@ def _pair_list(items: Any, key: str, where: str, errors: list[str]) -> list[list
             v = p.get("value", p.get("example"))
             if v is None and isinstance(p.get("schema"), dict):
                 v = _sample_from_schema(p["schema"])
-            out.append([str(p.get("name") or p.get("key")), "" if v is None else str(v)])
+            # Postman 的 `disabled` 与 OpenAPI 的 `required`/`description` 在这里落地（D492）。
+            # 以前只取名与值 ⇒ Postman 里关掉的头导入后自己开了，填的描述也没了。
+            out.append(pair_wide(str(p.get("name") or p.get("key")),
+                                 "" if v is None else str(v), **_pair_meta(p)))
         else:
             errors.append(f"{where}：{key} 里有条目缺 name，已忽略")
     return out
@@ -269,14 +292,14 @@ def _openapi_op(out: ParseOutcome, root: dict[str, Any], base: str, path: str, m
                 v = _sample_from_schema(p.get("schema") or p.get("items"))
             if v is None:
                 v = p.get("default")  # Swagger2 把默认值直接挂在参数上
-            params.append([nm, "" if v is None else str(v)])
+            params.append(pair_wide(nm, "" if v is None else str(v), **_pair_meta(p)))
         elif loc == "header" and isinstance(nm, str):
             v = p.get("value", p.get("example"))
             if v is None:
                 v = _sample_from_schema(p.get("schema"))
             if v is None:
                 v = p.get("default")
-            headers.append([nm, "" if v is None else str(v)])
+            headers.append(pair_wide(nm, "" if v is None else str(v), **_pair_meta(p)))
         elif loc == "body":  # Swagger2 的 body 参数
             ex = _sample_from_schema(_expand(p.get("schema"), root, out.errors, where))
             body = {"type": "json", "content": json.dumps(ex, ensure_ascii=False) if ex is not None else None}

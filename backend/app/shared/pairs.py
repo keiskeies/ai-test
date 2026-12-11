@@ -16,7 +16,8 @@
   于是同一份语义只有一种存储形状，`变更记录` 的 diff 不会因为改版式而噪声一片。
 
 执行层只读前两位（`pair_kv`）并按第五位决定这一行发不发（`pair_rows`），多出来的槽位都是
-**给界面的元信息**，不是要发出去的东西。
+**给界面的元信息**，不是要发出去的东西。写侧的对应物是 `pair_wide`：外部来源（导入器读到
+`required` / `description` / 我们自己的 `x-tp-disabled`）要落成键值对时只许走它（D492）。
 
 宽度按**字段**声明（`allow_meta`，无默认值），不按模块盖章：
 - `headers` 窄（只认 2 元）：场景的 `graph.validate` 与 perf 的 `check_pairs` 都声明 `allow_meta=False`。
@@ -135,3 +136,30 @@ def pair_rows(items: Any) -> list[tuple[str, str]]:
     与原来 `req.get("headers") or []` 的口径一致。
     """
     return [pair_kv(p) for p in (items or []) if pair_enabled(p)]
+
+
+def pair_wide(key: str, value: str, *, required: bool = False,
+              description: str = "", enabled: bool = True) -> list[str]:
+    """外部来源（导入 / 导出回读）→ 宽端键值对的唯一写法（D492）。
+
+    与 `pair_problems` 的窄/宽口径同源：**能收外部元信息的入口必须产宽端形状**，且
+    只在真的需要时才长宽——规则与前端 `web/src/api/req.ts` 的 `writePair` 逐条对应：
+    - 两个元信息都没填 → 两元（`["k","v"]`）。导入"什么都没标"的 OpenAPI 文档若一律写四元，
+      每个导入进来的接口都凭空多两位，`变更记录` 的 diff 全是噪声。
+    - 只填了必填或描述 → 四元。
+    - 只关掉了启用开关 → 五元（先补齐 3/4 位再挂第五位，词表只认 2/4/5）。
+    - 既填元信息又关掉开关 → 五元。
+
+    为什么收在权威里而不是 importers 里自己拼一份：这正是 D490 把读法收进 `pair_kv` 的
+    同一件事——写侧各拼一份就有第二份词表，而 D492 之前**根本没有写侧**（导入器一律硬写两元，
+    所以 `required`/`description` 读进来就被丢掉、关掉的行被导入成开着的）。
+    """
+    out: list[str] = [str(key), str(value)]
+    desc = str(description)
+    if required or desc.strip():
+        out.extend(["1" if required else "0", desc])
+    if not enabled:
+        while len(out) < META_PAIR_LEN:
+            out.extend(["0", ""])
+        out.append("0")
+    return out

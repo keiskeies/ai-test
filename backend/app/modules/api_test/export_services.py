@@ -163,6 +163,31 @@ def _content_entry(body: dict[str, Any], skey: str, notes: list[str], where: str
     return "none", None
 
 
+def _param_entry(pair: Any, loc: str) -> dict[str, Any]:
+    """§7.1 键值对 → OpenAPI 参数对象（D492，与 importers._openapi_op 互逆）。
+
+    三位都各有落点，缺一位就是"编辑页填了、导出文件里没有"：
+    - 值 → `example`（一直是这条，importers 逐字读回）；
+    - 必填位 → `required`：**只在真必填时才写**。OpenAPI 里 query/header 参数的
+      `required` 缺省即 false，每条都挂 `false` 只会把文档撑大、让 diff 噪声一片；
+    - 描述位 → `description`（参数对象的规范位，Swagger UI / 代码生成器都读它）；
+    - 启用开关 → `x-tp-disabled`：OpenAPI **没有**"这一行我先不发"的概念位（关掉的参数
+      只能整条不写，那样名、值、描述就一起丢了）。所以走扩展，与 timeout_ms/assertions
+      同一套路。不写这一位 = 导出→导入把关掉的行变成开着的行（D491 那条洞在导出侧的复现）。
+    """
+    cells = [x if isinstance(x, str) else str(x) for x in (pair if isinstance(pair, (list, tuple)) else [])]
+    entry: dict[str, Any] = {"name": cells[0] if cells else "", "in": loc,
+                             "example": cells[1] if len(cells) > 1 else ""}
+    if len(cells) >= 4:
+        if cells[2] == "1":
+            entry["required"] = True
+        if cells[3].strip():
+            entry["description"] = cells[3]
+    if len(cells) >= 5 and cells[4] == "0":
+        entry["x-tp-disabled"] = True
+    return entry
+
+
 def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: str,
                schema_out: dict[str, Any], notes: list[str], where: str) -> dict[str, Any] | None:
     """一个 §7.1 request → 一个 OpenAPI operation；None = 该条未导出（notes 已报）。"""
@@ -170,10 +195,8 @@ def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: st
         {"name": pn, "in": "path", "required": True, "schema": {"type": "string"}}
         for pn in _PATH_PARAM_RE.findall(epath)
     ]
-    for pair in req.get("params") or []:
-        params.append({"name": str(pair[0]), "in": "query", "example": str(pair[1])})
-    for pair in req.get("headers") or []:
-        params.append({"name": str(pair[0]), "in": "header", "example": str(pair[1])})
+    for loc, key in (("query", "params"), ("header", "headers")):
+        params.extend(_param_entry(pair, loc) for pair in (req.get(key) or []))
     raw_body = req.get("body")
     body: dict[str, Any] = raw_body if isinstance(raw_body, dict) else {}
     # 三态：("none", None)=无体不挂 requestBody；(mime, schema)=有体；("skip", None)=未导出
