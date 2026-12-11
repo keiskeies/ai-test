@@ -25,6 +25,7 @@ import re
 from collections import Counter
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.errors import ApiError
@@ -188,6 +189,72 @@ def _param_entry(pair: Any, loc: str) -> dict[str, Any]:
     return entry
 
 
+def _carry_path_params(params: list[dict[str, Any]], rows: Any,
+                       notes: list[str], where: str) -> list[str]:
+    """§7.1 path_params 装饰到对应的 `in: path` 条目上，返回我们这边的行序（D494）。
+
+    行序为什么要单独走一份 `x-tp-path-params` 名单，而不是靠 parameters 数组的位置：
+    OpenAPI 没说 parameters 有序，而界面上那张贴表的**行序是用户排的**、§7.1 深比对又是列表
+    比对。名单同时还是"这份文档是我们导的"的凭据——名单缺席的外来文档一条 path_params 都不产
+    （URL 里本来就有 `{名称}`，值本来就是空，凭空加键等于给每一版快照添一项噪声）。
+
+    表里写了 URL 里没有的名字：OpenAPI 放不下（规范：`in: path` 的参数名必须对应 path 模板
+    表达式），但必须报出来。执行核 `execution/core._expand_path` 对这种行是空转（替换不到就
+    留字面量），所以它不是"能跑但导出丢"的功能，而是本来就导不出去的形状——报出来别静默少一行。
+    """
+    by_name = {p["name"]: p for p in params}
+    carried: list[str] = []
+    for row in (rows if isinstance(rows, list) else []):
+        cells = [x if isinstance(x, str) else str(x) for x in (row if isinstance(row, (list, tuple)) else [])]
+        nm = cells[0] if cells else ""
+        entry = by_name.get(nm)
+        if entry is None:
+            notes.append(f"{where}：REST 参数表里的「{nm or '(空名)'}」不是路径里的 {{名称}} 占位，"
+                         "OpenAPI 放不下这一行（未导出，导入端也不会凭空多出它）")
+            continue
+        if "example" in entry:
+            notes.append(f"{where}：REST 参数表里「{nm}」出现多行，导出只保留第一行"
+                         "（OpenAPI 的 parameters 按 name 唯一，同名多行放不下）")
+            continue
+        entry["example"] = cells[1] if len(cells) > 1 else ""
+        if len(cells) >= 4:
+            if cells[2] == "1":
+                # 界面上的「必填」勾选框，与规范位 required 不是一回事（读侧那句有解释）。
+                entry["x-tp-required"] = True
+            if cells[3].strip():
+                entry["description"] = cells[3]
+        if len(cells) >= 5 and cells[4] == "0":
+            entry["x-tp-disabled"] = True
+        carried.append(nm)
+    return carried
+
+
+def _carry_d400_extras(op: dict[str, Any], req: dict[str, Any],
+                       notes: list[str], where: str) -> None:
+    """D400 的三项平台独有语义 → `x-tp-*`（OpenAPI 没有对应概念位，一律只在真填了时才写）。
+
+    校验走 `schemas` 里那三份模型——它们就是存入门，导出与存储各判一次就是第二份形状口径。
+    过不了就报人话而不是硬写：导出文件里躺着连我们自己的导入端都不认的内容，那才是假装无损。
+    """
+    raw_timeouts = req.get("timeouts")
+    if raw_timeouts is not None:
+        try:
+            op["x-tp-timeouts"] = schemas.Timeouts.model_validate(raw_timeouts).model_dump()
+        except ValidationError:
+            notes.append(f"{where}：分档超时不是合法形状（连接与响应两个都要是 1..120000 的整数），未导出")
+    # 三态里只有 True 有语义（后端 `_follow_redirects` 只认 `is True`），与前端 cleanRequest 同口径。
+    if req.get("follow_redirects") is True:
+        op["x-tp-follow-redirects"] = True
+    raw_response = req.get("response")
+    if isinstance(raw_response, dict) and (raw_response.get("headers") or raw_response.get("examples")):
+        try:
+            contract = schemas.ResponseContract.model_validate(raw_response)
+        except ValidationError as exc:
+            notes.append(f"{where}：响应契约不是合法形状（{str(exc).splitlines()[-1][:120]}），未导出")
+        else:
+            op["x-tp-response"] = contract.model_dump(exclude_none=True)
+
+
 def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: str,
                schema_out: dict[str, Any], notes: list[str], where: str) -> dict[str, Any] | None:
     """一个 §7.1 request → 一个 OpenAPI operation；None = 该条未导出（notes 已报）。"""
@@ -195,6 +262,7 @@ def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: st
         {"name": pn, "in": "path", "required": True, "schema": {"type": "string"}}
         for pn in _PATH_PARAM_RE.findall(epath)
     ]
+    path_names = _carry_path_params(params, req.get("path_params"), notes, where)
     for loc, key in (("query", "params"), ("header", "headers")):
         params.extend(_param_entry(pair, loc) for pair in (req.get(key) or []))
     raw_body = req.get("body")
@@ -217,6 +285,9 @@ def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: st
     op["x-tp-timeout-ms"] = tmo if isinstance(tmo, int) and not isinstance(tmo, bool) else 10000
     if isinstance(req.get("assertions"), list) and req["assertions"]:
         op["x-tp-assertions"] = req["assertions"]
+    if path_names:
+        op["x-tp-path-params"] = path_names
+    _carry_d400_extras(op, req, notes, where)
     return op
 
 

@@ -14,6 +14,9 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic import ValidationError
+
+from app.modules.api_test import schemas
 from app.shared.pairs import pair_wide
 
 _METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
@@ -142,14 +145,20 @@ def _example_of_media(media: Any, root: dict[str, Any], errors: list[str], where
 
 
 def _request_obj(method: str, url: str, *, params: list[list[str]], headers: list[list[str]],
-                 body: dict[str, Any] | None) -> dict[str, Any]:
-    """§7.1 S0 子集的统一出口——三源都汇到这里，形状只有一份。"""
+                 body: dict[str, Any] | None, **extras: Any) -> dict[str, Any]:
+    """§7.1 S0 子集的统一出口——三源都汇到这里，形状只有一份。
+
+    `extras` 只挂"填了才有"的那几档（D494 的 path_params / timeouts / follow_redirects /
+    response）：None 与空列表都不落键，与前端 `req.ts` 的 `cleanRequest` 同口径——凭空写
+    `[]` 会让每一版请求快照都撑大一点，也让 diff 出现噪声。
+    """
     req: dict[str, Any] = {
         "method": method.upper(), "url": url,
         "params": params, "headers": headers,
         "body": body or {"type": "none"},
         "timeout_ms": 10000, "assertions": [],
     }
+    req.update({k: v for k, v in extras.items() if v is not None and v != [] and v != {}})
     return req
 
 
@@ -191,6 +200,45 @@ def _pair_list(items: Any, key: str, where: str, errors: list[str]) -> list[list
                                  "" if v is None else str(v), **_pair_meta(p)))
         else:
             errors.append(f"{where}：{key} 里有条目缺 name，已忽略")
+    return out
+
+
+def _path_param_meta(p: dict[str, Any]) -> dict[str, Any]:
+    """`in: path` 条目的元信息 → `pair_wide` 关键字入参（D494）。
+
+    与 `_pair_meta` 只差一个键，而那一处差别是规范逼出来的：OpenAPI 对 path 参数**强制**
+    `required: true`（规范原文：`in: path` 时该属性 REQUIRED 且 MUST be true），它说的是
+    "URL 模板必须填这一段"，跟界面上那个「必填」勾选框毫无关系。拿它当必填，导出→导入就把
+    每一行没勾必填的 REST 参数读成勾上——`test_d494` 的 unchecked_required 腿钉的就是这一条。
+    所以规范位照写（外部工具要的是规范形状），界面位另走 `x-tp-required`。
+    """
+    desc = p.get("description")
+    return {"required": p.get("x-tp-required") is True,
+            "description": desc if isinstance(desc, str) else "",
+            "enabled": p.get("x-tp-disabled") is not True}
+
+
+def _extension_overrides(op: dict[str, Any]) -> dict[str, Any]:
+    """`x-tp-*` 里 D400 那三项 → §7.1 键；坏值一律丢掉而不是判整份文档死刑。
+
+    校验复用 `schemas` 里那三份模型（它们就是存入门），免得导出与导入各写一份形状判断。
+    与 x-tp-assertions 同一口径：外来文档里的扩展不是我们能控制的输入，认不下就当没写。
+    """
+    out: dict[str, Any] = {}
+    raw = op.get("x-tp-timeouts")
+    if raw is not None:
+        try:
+            out["timeouts"] = schemas.Timeouts.model_validate(raw).model_dump()
+        except ValidationError:
+            pass
+    if op.get("x-tp-follow-redirects") is True:
+        out["follow_redirects"] = True
+    raw = op.get("x-tp-response")
+    if isinstance(raw, dict):
+        try:
+            out["response"] = schemas.ResponseContract.model_validate(raw).model_dump(exclude_none=True)
+        except ValidationError:
+            pass
     return out
 
 
@@ -280,13 +328,24 @@ def _openapi_op(out: ParseOutcome, root: dict[str, Any], base: str, path: str, m
     where = f"{method} {path}"
     params: list[list[str]] = []
     headers: list[list[str]] = []
+    # REST 参数表：只有导出名单（x-tp-path-params）里的名字才建行，名单给行序（D494）。
+    carried = op.get("x-tp-path-params")
+    path_rows: dict[str, list[str]] = {}
+    wanted = [n for n in carried if isinstance(n, str)] if isinstance(carried, list) else []
     # 路径级 + 操作级 parameters 合并（Swagger2 的 body/formData 走单独通道）
     body: dict[str, Any] | None = None
     for p in [x for x in shared_params if isinstance(x, dict)] + \
              [x for x in (op.get("parameters") or []) if isinstance(x, dict)]:
         p = _expand(p, root, out.errors, where)
         loc, nm = p.get("in"), p.get("name")
-        if loc == "query" and isinstance(nm, str):
+        if loc == "path" and isinstance(nm, str):
+            # 名单里没有 = 外来文档的路径参数，URL 里本来就有 `{名称}`、值本来为空 ⇒ 不凭空长键。
+            if nm in wanted:
+                v = p.get("value", p.get("example"))
+                if v is None and isinstance(p.get("schema"), dict):
+                    v = _sample_from_schema(p["schema"])
+                path_rows[nm] = pair_wide(nm, "" if v is None else str(v), **_path_param_meta(p))
+        elif loc == "query" and isinstance(nm, str):
             v = p.get("value", p.get("example"))  # Swagger2: value；OpenAPI3: 顶层 example
             if v is None:
                 v = _sample_from_schema(p.get("schema") or p.get("items"))
@@ -314,7 +373,10 @@ def _openapi_op(out: ParseOutcome, root: dict[str, Any], base: str, path: str, m
         rb = _expand(op["requestBody"], root, out.errors, where)
         body = _content_body(rb.get("content"), root, out.errors, where)
     name = str(op.get("summary") or op.get("operationId") or f"{method} {path}")
-    req = _request_obj(method, base + path, params=params, headers=headers, body=body)
+    # 表里的行序按导出名单排（深比对是列表比对，parameters 数组顺序无语义）。
+    path_params = [path_rows[n] for n in wanted if n in path_rows]
+    req = _request_obj(method, base + path, params=params, headers=headers, body=body,
+                       path_params=path_params, **_extension_overrides(op))
     # T5 导出往返：timeout_ms/assertions 在 OpenAPI 没有概念位，导出端用 x-tp-* 扩展携带，
     # 这里逐字读回——删掉这两行镜像，导出→导入的 §7.1 深比对必红（test_api_export 钉住）。
     tmo = op.get("x-tp-timeout-ms")
