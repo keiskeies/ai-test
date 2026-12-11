@@ -15,7 +15,6 @@ from app.modules.performance.jmx_schemas import OnSampleError
 from app.shared.pairs import pair_problems
 
 ASSERTION_TYPES = {"status_code", "body_contains", "json_path_equals", "response_time_lt", "header_exists"}
-BODY_TYPES = {"none", "json", "text", "form"}
 Pair = list[str]
 
 

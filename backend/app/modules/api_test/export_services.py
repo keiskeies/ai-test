@@ -71,6 +71,33 @@ def _form_pairs(content: str) -> list[tuple[str, str]] | None:
     return pairs
 
 
+def _field_table_pairs(content: str) -> list[tuple[str, str]] | None:
+    """form-data 正文（字段表）→ pairs；形状不认或键重复 → None 如实报。
+
+    认三种写法，与执行核 `_multipart_fields` 同一套：pairs 列表 / JSON 对象 / k=v&k=v 串。
+    这里不 import 执行核那个函数——它返回的是 httpx 的 `files` 形状（带 `(None, 值)` 包装），
+    导出要的是裸 pairs，硬凑反而绕。
+    """
+    try:
+        obj = json.loads(content)
+    except json.JSONDecodeError:
+        obj = None
+    if isinstance(obj, dict):
+        items: Any = list(obj.items())
+    elif isinstance(obj, list):
+        items = obj
+    else:
+        return _form_pairs(content)
+    pairs: list[tuple[str, str]] = []
+    for it in items:
+        if not isinstance(it, (list, tuple)) or not it or not str(it[0]):
+            return None
+        pairs.append((str(it[0]), "" if len(it) < 2 else str(it[1])))
+    if len({k for k, _ in pairs}) != len(pairs):
+        return None
+    return pairs
+
+
 def _schema_key(method: str, path: str, used: set[str]) -> str:
     raw = re.sub(r"[^A-Za-z0-9.\-_]", "_", method + importers.normalize_path(path).replace("/", "_"))
     key, i = raw, 2
@@ -112,6 +139,21 @@ def _content_entry(body: dict[str, Any], skey: str, notes: list[str], where: str
                          "该接口未导出（如实报，不硬编）")
             return "skip", None
         return "application/x-www-form-urlencoded", {"title": skey, "example": dict(pairs)}
+    if btype == "form-data":
+        # multipart 的文本字段档（D489）。字段表与 form 档同源，但导出侧认的是 JSON 字段表
+        # （见 importers._content_body 的 multipart 分支），所以不受限制④的「值含 & 拆不回去」
+        # 影响——只有正文不是字段表、或键重复（example 是对象，合并即有损）才真导不出。
+        if raw is None:
+            return "multipart/form-data", {"title": skey, "type": "object"}
+        pairs = _field_table_pairs(raw)
+        if pairs is None:
+            notes.append(f"{where}：form-data 正文不是字段表（或键重复），该接口未导出（如实报，不硬编）")
+            return "skip", None
+        as_list = [list(p) for p in pairs]
+        if importers.form_data_table_json(as_list) != raw:
+            # 与 json 体同一把尺：语义不变，空白/键序可能整理。不报这一句就是假装无损。
+            notes.append(f"{where}：form-data 字段表按规范序列化导出（语义不变，空白/键序可能整理）")
+        return "multipart/form-data", {"title": skey, "example": dict(as_list)}
     if btype == "text":
         if raw is None:
             return "text/plain", {"title": skey, "type": "string"}

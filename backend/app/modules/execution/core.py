@@ -59,6 +59,52 @@ def _is_pairs(x: Any) -> bool:
     return isinstance(x, list) and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in x)
 
 
+def _multipart_fields(content: Any) -> list[tuple[str, tuple[None, str]]]:
+    """form-data 的文本字段 → httpx `files=[(名, (None, 值))]`。
+
+    为什么是 `files` 而不是 `data`：`data` 单独给永远编码成 x-www-form-urlencoded——
+    httpx 只在存在 file 字段时才走 MultipartStream。而二元组 `(None, 值)` 让 filename 为空，
+    `_multipart.FileField.render_headers` 的 `if self.filename` 不成立 ⇒ 不写 filename；
+    `_guess_content_type(None)` 返回 None ⇒ 也不写那段的 Content-Type。发出去就是
+    `Content-Disposition: form-data; name="x"` + 裸值，即一个普通文本表单段。
+
+    字段形状与 form（urlencoded）同源：pairs 列表 / JSON 对象 / `k=v&k=v` 串都认，所以同一张
+    字段表在两档之间切换不会读出另一副样子。第三位（必填）与第四位（描述）照 params 的口径
+    忽略——它们是给界面的元信息，不是要发出去的东西。
+
+    本函数只解析、不判空：空字段表返回 []，「一个字段都没有要不要发」由 `_build_kwargs` 定。
+    """
+    raw = content
+    if isinstance(raw, str):
+        text = raw.strip()
+        raw = None
+        if text:
+            try:
+                raw = json.loads(text)
+            except (ValueError, TypeError):
+                raw = None
+            if raw is None:
+                raw = parse_qsl(text, keep_blank_values=True)
+    if raw is None:
+        return []
+    if isinstance(raw, Mapping):
+        items: list[Any] = list(raw.items())
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        raise ValueError("form-data 正文必须是字段表（pairs 列表 / JSON 对象 / k=v&k=v），实际是 "
+                         + type(raw).__name__)
+    out: list[tuple[str, tuple[None, str]]] = []
+    for it in items:
+        if not isinstance(it, (list, tuple)) or not it:
+            raise ValueError('form-data 字段必须是 ["名","值"]，实际是 ' + repr(it)[:60])
+        name = str(it[0]).strip()
+        if not name:
+            continue  # 没名字的字段发不出去（Content-Disposition 连 name 都没有），丢掉不装绿
+        out.append((name, (None, "" if len(it) < 2 else str(it[1]))))
+    return out
+
+
 def _expand_path(url: str, path_params: Any) -> str:
     """把 URL 里的 `{名称}` 换成 REST 参数表里填的值（D400）。
 
@@ -120,7 +166,7 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     elif bt == "form":
         # content=JSON 串的对象或 pairs 列表；也认导入器真实产出的 k=v&k=v 串（D172）：
         # JSON 失败或解析结果不是 Mapping/pairs → parse_qsl 退回；退回后仍无 pair 且非空白
-        # → 抛人话（D157 纪律：宁抛不装绿），绝不静默 {} 把请求体清空。multipart 1A 不做。
+        # → 抛人话（D157 纪律：宁抛不装绿），绝不静默 {} 把请求体清空。
         data: Any
         if isinstance(content, str):
             data = None
@@ -141,6 +187,15 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
             kw["data"] = dict(data)
         else:
             kw["data"] = dict((k, v) for k, v in data)
+    elif bt == "form-data":
+        # multipart 的文本字段档（D489，对齐 MS 的 form-data）。Content-Type 一律不自己写：
+        # httpx 只在 files 非空时才走 MultipartStream 并自己带上 boundary，手写会丢掉它。
+        fields = _multipart_fields(content)
+        if not fields:
+            # 空字段表发出去是「有 Content-Type: multipart 却没有一段」——服务端读到的是坏请求。
+            # 与 form 档同一口径宁抛不装绿（D157）：字段没填就是没填，别发。
+            raise ValueError("form-data 正文一个字段都没有（要么填字段表，要么把 body 类型换成 none）")
+        kw["files"] = fields
     auth_value = req.get("auth") if "auth" in req else env_auth
     kw.update(build_auth_kwargs(auth_value))  # 认证口径唯一归一处；非法值抛 RequestAuthError 不静默丢
     timeouts = req.get("timeouts")

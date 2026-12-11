@@ -22,6 +22,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 import httpx
+from pydantic import ValidationError
 from sqlalchemy import or_, select
 
 from app.core.db import new_id
@@ -630,7 +631,19 @@ def _perf_from_request(req: dict) -> tuple[dict, list[schemas.ConvertDiscard]]:
         discarded.append(schemas.ConvertDiscard(
             field="assertions", reason="按口径不搬断言（压测看吞吐/时延，不看逐条断言）"))
     body = req.get("body") or {"type": "none", "content": None}
-    body_dict = {"type": body.get("type", "none"), "content": body.get("content")}
+    # perf 的词表比 api 窄（perf `RequestBody.type` 没有 D489 的 form-data，压测也没有字段表的
+    # 概念位）。这里必须**显式**拦：本函数产出的字典是直接塞进 `PerfCase(body=...)` 的，
+    # 绕过了 pydantic——不拦就存进一个压测执行层读不出的档（`_build_request_kwargs` 把它当裸
+    # content 发出去，没有 boundary，服务端读到坏请求），存得进来、跑得起来、结果照绿。
+    # 词表只问 pydantic 自己拿，不再手抄一份 set（抄一份 = 迟早和 Literal 对不上）。
+    try:
+        body_dict = schemas.RequestBody.model_validate(
+            {"type": body.get("type", "none"), "content": body.get("content")}).model_dump()
+    except ValidationError:
+        discarded.append(schemas.ConvertDiscard(
+            field="body", reason=f"压测用例不支持 body 类型 {body.get('type')}，"
+                                 "按无体转换（源接口不受影响）"))
+        body_dict = {"type": "none", "content": None}
     fields = {
         "method": method, "url": url, "headers": headers, "body": body_dict,
         "timeout_ms": int(req.get("timeout_ms") or 10000),

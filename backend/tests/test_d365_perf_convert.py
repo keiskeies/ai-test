@@ -24,8 +24,9 @@ async def _proj(client, h, name: str) -> str:
     return r.json()["id"]
 
 
-async def _api_case(client, h, pid: str, *, with_dataset: bool = False) -> dict:
-    body = {"type": "json", "content": '{"u":"demo"}'}
+async def _api_case(client, h, pid: str, *, with_dataset: bool = False,
+                    body: dict | None = None) -> dict:
+    body = body or {"type": "json", "content": '{"u":"demo"}'}
     req = {"method": "POST", "url": "/login", "headers": [["X-Src", "def"]],
            "params": [["t", "1"]], "body": body,
            "auth": {"type": "basic", "config": {"user": "u", "pass": "p"}},
@@ -80,6 +81,26 @@ async def test_convert_api_case_moves_request_not_assertions(client, session, ma
     assert b["source"] == {"kind": "api_case", "id": k["cid"], "name": "正常登录"}
     # 断言真的没搬进去（perf 断言词表与 api 不同，搬进去本身就是假）
     assert pc["assertions"] == []
+
+
+async def test_convert_drops_body_type_perf_cannot_send(client, session, make_user) -> None:
+    """D489：api 收了 form-data，perf 的词表没有它——转压测必须显式丢掉并说出来。
+
+    这里钉的是「存得进来但读不出」那条假绿：`_perf_from_request` 的字典是直接塞进
+    `PerfCase(body=...)` 的，绕过 pydantic，不拦就存进一个压测执行层发不出的档
+    （`_build_request_kwargs` 当裸 content 发，没有 boundary）。
+    """
+    boss, h = await make_user("d365fd", admin=True)
+    pid = await _proj(client, h, "D365表单")
+    k = await _api_case(client, h, pid, body={
+        "type": "form-data", "content": '[["note","a&b"]]'})
+    r = await client.post(_BASE + "/performance-cases/convert", headers=h,
+                          json={"project_id": pid, "source_type": "api_case", "source_id": k["cid"]})
+    assert r.status_code == 201, r.text
+    b = r.json()
+    assert b["perf_case"]["body"] == {"type": "none", "content": None}
+    hit = [d for d in b["discarded"] if d["field"] == "body"]
+    assert len(hit) == 1 and "form-data" in hit[0]["reason"], b["discarded"]
 
 
 async def test_convert_scenario_takes_first_request_and_reports_rest(client, session, make_user) -> None:

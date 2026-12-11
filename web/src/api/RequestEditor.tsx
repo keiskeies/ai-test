@@ -1,9 +1,9 @@
 // 请求编辑器（§11.4.4 子集）：参数/请求头/REST 参数/Body/认证/其他设置/断言/响应内容。
 // 键值表本体在 api/PairTable（环境、协议、场景面板共用），这里只组织页签与草稿口径。
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
-import { BODY_TYPES, METHODS } from "./req";
+import { BODY_TYPES, METHODS, formDataContent, formDataRows } from "./req";
 import type {
   Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
 } from "./req";
@@ -233,8 +233,11 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             {value.body.type === "none" ? (
               <div className="tp-body-editor__empty" data-testid={testIdPrefix + "-body-empty"}>
                 <div className="tp-body-editor__empty-title">当前不发送请求体</div>
-                <div>把类型切到 json / text / xml / form 后，在这里编辑正文</div>
+                <div>把类型切到 json / 表单 multipart / 表单 urlencoded / 纯文本 / XML 后，在这里编辑正文</div>
               </div>
+            ) : value.body.type === "form-data" ? (
+              <FormDataBody prefix={testIdPrefix} value={value.body.content ?? ""} ro={!!readOnly}
+                onChange={(content) => patch({ body: { type: "form-data", content } })} />
             ) : (
               <div data-testid={testIdPrefix + "-body-content"} style={fill ? { flex: "1 1 auto", minHeight: 160 } : undefined}>
                 <Suspense fallback={editorFallback}>
@@ -355,6 +358,7 @@ function bodyHint(t: BodyType): string {
   if (t === "json") return "JSON 正文，随 Content-Type: application/json 发出，支持 ${var}";
   if (t === "xml") return "XML 正文，随 Content-Type: application/xml 发出，支持 ${var}";
   if (t === "form") return "表单项按 application/x-www-form-urlencoded 发出，支持 ${var}";
+  if (t === "form-data") return "表单项按 multipart/form-data 逐段发出，支持 ${var}；暂不支持文件段";
   return "正文原样发出，不带 Content-Type，支持 ${var}";
 }
 
@@ -362,6 +366,48 @@ function bodyLang(t: BodyType): string {
   if (t === "json") return "json";
   if (t === "xml") return "xml";
   return "plaintext";
+}
+
+/**
+ * form-data 的字段表面板（D489，对齐 MS 的请求体表单档）。
+ *
+ * **为什么编辑态是自己持有的 rows，而不是每次从 content 反解析**：`formDataContent` 按口径
+ * 丢掉「名还没填」的行（后端 `_multipart_fields` 同样丢），如果表格直接画这个结果，用户点
+ * 「添加一行」→ 那行还没起名就立刻消失 = 根本没法填。所以这里是受控于外部 content、
+ * 但内部自由编辑的那一类：外部 content 变了才重解析，自己写出去的那一份不再回读。
+ * 同名多值也靠这一点才留得住（对象形状一合并就没了两行）。
+ *
+ * 代价说清楚：粘贴/撤销等外部整体替换 content 时，只有在它与本面板上次写出的结果不同时
+ * 才会刷进表里——这正是想要的方向（自己写的别覆盖自己，别人改的要跟上）。
+ */
+function FormDataBody({ prefix, value, ro, onChange }: {
+  prefix: string; value: string; ro: boolean; onChange: (content: string) => void;
+}) {
+  const [rows, setRows] = useState<Pair[]>(() => formDataRows(value));
+  const lastEmitted = useRef<string | null>(null);
+  useEffect(() => {
+    if (value === lastEmitted.current) return;
+    lastEmitted.current = null;
+    setRows(formDataRows(value));
+  }, [value]);
+  const emit = (next: Pair[]): void => {
+    setRows(next);
+    const content = formDataContent(next);
+    lastEmitted.current = content;
+    onChange(content);
+  };
+  return (
+    <div data-testid={prefix + "-body-formdata"}>
+      <PairTable idPrefix={prefix + "-body-fd"} kPh="参数名" vPh="参数值"
+        kHint="如 file_id" vHint="如 1001" allowBatch
+        emptyText={<PairEmpty title="还没有表单字段"
+          hint={'每个字段发成一段 multipart（Content-Disposition: form-data; name="字段名"）。文件段还不支持。'} />}
+        rows={rows} ro={ro} onChange={emit} />
+      <Typography.Text type="secondary" className="tp-text-sm">
+        字段值里可以写 <code>{"${var}"}</code>；没填名的行不会发出去。
+      </Typography.Text>
+    </div>
+  );
 }
 
 export { PairTable, PairEmpty } from "./PairTable";

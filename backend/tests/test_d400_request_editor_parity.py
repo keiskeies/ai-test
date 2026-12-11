@@ -152,6 +152,19 @@ def test_xml_is_a_declared_body_type():
     assert '"application/xml"' in src, "schemas 收了 xml 但执行核没发那条 Content-Type"
 
 
+def test_form_data_is_a_declared_body_type():
+    """D489：form-data 进 Literal 的那一半腿——另一半（真发得出 multipart）在执行核测试里。"""
+    ok = RequestObject.model_validate(_req(body={"type": "form-data", "content": '[["a","1"]]'})
+                                      ).body
+    assert ok.type == "form-data" and ok.content == '[["a","1"]]'
+    src = pathlib.Path(core.__file__).read_text(encoding="utf-8")
+    assert 'kw["files"]' in src, "Literal 收了 form-data 但执行核没走 httpx files=（data= 永远是 urlencoded）"
+    # 反向：perf 的词表**不该**跟着收（jmx 只表达得出 json/text/form，收了就是存得下、发不出的假档）
+    import app.modules.performance.schemas as perf_schemas
+
+    assert "form-data" not in str(perf_schemas.RequestBody.model_fields["type"].annotation)
+
+
 # ── 5. 走真 HTTP 的存→读往返（normalize 对表 ≠ 存得回来）──────────────────────
 # 上面那格只证明 `normalize_request` 不丢 response。库里那条、以及读回来给前端的那条，
 # 中间还隔着出参模型与 service 的投影——「normalize 收了但出参不给」是另一条独立的丢法。

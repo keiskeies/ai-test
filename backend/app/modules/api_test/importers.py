@@ -120,6 +120,16 @@ def _sample_from_schema(schema: Any) -> Any:
     return None
 
 
+def form_data_table_json(pairs: list[Any]) -> str:
+    """form-data 字段表 → §7.1 `body.content` 的那串紧凑 JSON（D489 的唯一序列化口径）。
+
+    导入与导出两侧都必须走这里：往返自证钉的是逐字段 `==`，序列化参数差一个空格就红。
+    紧凑（`separators`）而不是 `{"a": 1}` 那种带空格的默认形——前端 `JSON.stringify` 就是这个形状。
+    """
+    return json.dumps([[str(k), "" if v is None else str(v)] for k, v in pairs],
+                      ensure_ascii=False, separators=(",", ":"))
+
+
 def _example_of_media(media: Any, root: dict[str, Any], errors: list[str], where: str) -> Any:
     """media 对象（{example?, schema?}）→ 示例值：优先 example，其次 schema.example/properties。"""
     if not isinstance(media, dict):
@@ -184,6 +194,16 @@ def _content_body(content: Any, root: dict[str, Any], errors: list[str], where: 
         if isinstance(ex, dict):
             return {"type": "form", "content": "&".join(f"{k}={v}" for k, v in ex.items())}
         return {"type": "form", "content": None}
+    if "multipart/form-data" in content:
+        # D489 与 export_services._content_entry 互逆：字段表在 §7.1 里存紧凑 JSON 的 pairs 列表
+        # （`[["k","v"]]`，即浏览器 `JSON.stringify` 的原样输出），OpenAPI 侧只能表达成对象 example，
+        # 所以这里把对象摊回 pairs，序列化交给 `form_data_table_json`（与导出侧同一把尺——
+        # 往返自证钉的是逐字段 `==`，差一个空格就是红的）。
+        ex = _example_of_media(content["multipart/form-data"], root, errors, where)
+        if isinstance(ex, dict):
+            return {"type": "form-data",
+                    "content": form_data_table_json([[k, v] for k, v in ex.items()])}
+        return {"type": "form-data", "content": None}
     for mime, media in content.items():
         if isinstance(media, dict) and (mime.startswith("text/") or mime == "application/xml"):
             ex = _example_of_media(media, root, errors, where)

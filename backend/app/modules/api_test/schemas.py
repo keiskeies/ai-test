@@ -84,7 +84,9 @@ def iso(dt: datetime | None) -> str | None:
 
 
 ASSERTION_TYPES = {"status_code", "json_path_equals", "body_contains", "header_exists", "response_time_lt", "script", "regex", "xpath"}
-BODY_TYPES = {"none", "json", "text", "form"}
+# body 类型**没有**这里的集合常量：真的闸是下面 `RequestBody.type` 的 Literal。
+# 原先这里抄过一份 `{"none","json","text","form"}`，无人 import、且已经和 Literal 对不上
+# （缺 xml）——两份手抄迟早漂移，D400 的契约门因此只认 Literal（见 web 的 bodyTypes.contract.test.ts）。
 
 
 class Assertion(BaseModel):
@@ -153,9 +155,9 @@ class RequestBody(BaseModel):
     # xml 自 D400：执行层早就认 text/raw 两条（execution/core.py 的 bt in ("text","raw")），
     # 但 xml 要的是 Content-Type: application/xml——text 不发 Content-Type，服务端按 JSON
     # 猜就废了。xml 与 text 的差别只有这一条头，所以是两个类型而不是一个「加个头」开关。
-    # form-data（multipart）刻意仍缺席：执行核 _build_kwargs 明写「multipart 1A 不做」，
-    # 且它要文件选择控件，那是另一张卡（见台账）。加了就是 UI 上多一个存进去跑不了的档。
-    type: Literal["none", "json", "text", "xml", "form"] = "none"
+    # form-data 自 D489：执行核 `_multipart_fields` 已能发**文本字段**的 multipart。
+    # 文件段仍未开（要文件上传控件 + 存储，另一张卡），所以 UI 这一档只有字段表、没有选文件。
+    type: Literal["none", "json", "text", "xml", "form", "form-data"] = "none"
     content: str | None = None
 
     @field_validator("content")

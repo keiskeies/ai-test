@@ -9,16 +9,17 @@ export interface PairRow { k: string; v: string; required: boolean; description:
 /**
  * 请求体档位。与后端 schemas.RequestBody 的 Literal 逐项同值（多一个少一个都是假门）：
  * - `xml` 与 `text` 的差别只有一条 Content-Type，后端执行核分开处理；
- * - `form-data`（multipart）刻意没有——执行核明写「multipart 1A 不做」，加了就是
- *   UI 上多一个存进去跑不了的档。
+ * - `form-data`（multipart）自 D489 收进：执行核 `_multipart_fields` 真发得出**文本字段**。
+ *   文件段仍未开（要上传控件 + 存储，另一张卡），所以这一档只有字段表、没有选文件。
  */
-export type BodyType = "none" | "json" | "text" | "xml" | "form";
+export type BodyType = "none" | "json" | "text" | "xml" | "form" | "form-data";
 export const BODY_TYPES: { value: BodyType; label: string }[] = [
   { value: "none", label: "无 body" },
   { value: "json", label: "JSON" },
+  { value: "form-data", label: "表单 multipart" },
+  { value: "form", label: "表单 urlencoded" },
   { value: "text", label: "纯文本" },
   { value: "xml", label: "XML" },
-  { value: "form", label: "表单 urlencoded" },
 ];
 
 export interface ReqBody { type: BodyType; content?: string | null }
@@ -192,6 +193,39 @@ export function cleanResponse(r?: Partial<ResponseContract> | null): ResponseCon
     }));
   if (headers.length === 0 && examples.length === 0) return null;
   return { headers, examples };
+}
+
+/**
+ * form-data 字段表 ↔ `body.content` 的那串紧凑 JSON（`[["k","v"],…]`）。
+ *
+ * 口径权威在后端 `importers.form_data_table_json`：导出↔导入的往返自证吃的就是这一串，
+ * 前端写回的必须逐字节相同，所以这里也只产紧凑形（`JSON.stringify` 的默认输出正是它）。
+ * 用 pairs 而不是对象：表单本来就要允许同名多值，对象一合并就有损。
+ */
+export function formDataRows(content?: string | null): Pair[] {
+  const raw = String(content ?? "").trim();
+  if (!raw) return [];
+  try {
+    const obj = JSON.parse(raw) as unknown;
+    if (Array.isArray(obj)) {
+      return obj
+        .filter((it): it is unknown[] => Array.isArray(it) && it.length > 0)
+        .map((it) => [String(it[0] ?? ""), it.length > 1 ? String(it[1] ?? "") : ""] as Pair);
+    }
+    if (obj && typeof obj === "object") {
+      return Object.entries(obj as Record<string, unknown>)
+        .map(([k, v]) => [k, v == null ? "" : String(v)] as Pair);
+    }
+  } catch {
+    // 解析不了就按空表画：正文还在 content 里没动，切走再切回来仍然读得到（不静默清用户内容）
+  }
+  return [];
+}
+
+/** 空表写空串而不是 `"[]"`：没填过的接口不该在快照里凭空多一串。 */
+export function formDataContent(rows: Pair[]): string {
+  const filled = rows.filter((r) => (r[0] ?? "").trim() !== "");
+  return filled.length === 0 ? "" : JSON.stringify(filled.map((r) => [r[0], r[1] ?? ""]));
 }
 
 /**

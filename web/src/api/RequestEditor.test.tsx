@@ -363,6 +363,85 @@ describe("正则断言 + 启用开关 + 排序（D78）", () => {
   });
 });
 
+// ── D489 form-data（表单 multipart）字段表面板 ────────────────────────────────
+// 这一档的存法不是文本正文而是字段表（body.content = 紧凑 JSON 的 pairs 列表），
+// 要钉的都是「字段表面」独有的病：表画错 = 用户以为填了、存的是另一套东西。
+function pickBodyType(label: string): void {
+  const sel = screen.getByTestId("req-body-type").closest(".ant-select")!
+    .querySelector(".ant-select-selector")!;
+  fireEvent.mouseDown(sel);
+  fireEvent.click(screen.getByText(label, { selector: ".ant-select-item-option-content" }));
+}
+
+describe("D489 Body 页签的 form-data 字段表", () => {
+  beforeEach(() => cleanup());
+
+  it("切到「表单 multipart」：出现字段表，正文编辑器不再画", () => {
+    render(<Harness initial={{ method: "POST", url: "/x", body: { type: "form-data", content: "" } }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    pickBodyType("表单 multipart");
+    expect(screen.getByTestId("req-body-formdata")).not.toBeNull();
+    // 字段表和 CodeEditor 互斥：同时画会有两个"正文"，用户不知道哪一份会被发出去
+    expect(screen.queryByTestId("req-body-content")).toBeNull();
+  });
+
+  it("紧凑 JSON 字段表回显成行；值里的 & 原样在（form 档栽在这里，这一档不受影响）", () => {
+    render(<Harness initial={{ method: "POST", url: "/x",
+      body: { type: "form-data", content: '[["note","a&b"],["kind","invoice"]]' } }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).value).toBe("note");
+    expect((screen.getByTestId("req-body-fd-val-0") as HTMLInputElement).value).toBe("a&b");
+    expect((screen.getByTestId("req-body-fd-key-1") as HTMLInputElement).value).toBe("kind");
+  });
+
+  it("填一个字段就写紧凑 JSON pairs；空名行不落盘（与后端 _multipart_fields 同一口径）", () => {
+    const seen: unknown[] = [];
+    render(<Harness initial={{ method: "POST", url: "/x", body: { type: "form-data", content: "" } }}
+      onChange={(v) => seen.push(v)} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByTestId("req-body-fd-add"));
+    // 「添加一行」之后那行必须还在：内容按口径丢掉未命名的行，若表格直接画内容的清洗结果，
+    // 用户点完添加立刻看到空表 = 根本没法填。
+    expect(screen.getByTestId("req-body-fd-key-0")).not.toBeNull();
+    expect((seen.at(-1) as { body: { content: string } }).body.content).toBe("");
+    fireEvent.change(screen.getByTestId("req-body-fd-key-0"), { target: { value: "note" } });
+    fireEvent.change(screen.getByTestId("req-body-fd-val-0"), { target: { value: "a&b" } });
+    expect((seen.at(-1) as { body: { content: string } }).body)
+      .toEqual({ type: "form-data", content: '[["note","a&b"]]' });
+  });
+
+  it("同名多值留得住两行；导入的 JSON 对象形状也认", () => {
+    const pairs = render(<Harness initial={{ method: "POST", url: "/x",
+      body: { type: "form-data", content: '[["tag","a"],["tag","b"]]' } }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    expect(pairs.container.querySelectorAll("[data-testid^='req-body-fd-key-']")).toHaveLength(2);
+    cleanup();
+    render(<Harness initial={{ method: "POST", url: "/x",
+      body: { type: "form-data", content: '{"tag":"a"}' } }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).value).toBe("tag");
+  });
+
+  it("正文解析不了：按空表画且不炸；切走再切回来原文还在（不静默清用户内容）", () => {
+    const r: RequestObject = { method: "POST", url: "/x",
+      body: { type: "form-data", content: "not-json-at-all" } };
+    render(<Harness initial={r} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    expect(screen.getByTestId("req-body-formdata")).not.toBeNull();
+    expect(screen.queryByTestId("req-body-fd-key-0")).toBeNull();
+    // 口径的另一半：content 本身没被清洗掉，切回 text 仍读得到那串原话
+    expect(fromDraft(toDraft(r)).body).toEqual({ type: "form-data", content: "not-json-at-all" });
+  });
+
+  it("readOnly：字段表只读渲染，没有添加/删行入口", () => {
+    render(<RequestEditor readOnly value={toDraft({ method: "POST", url: "/x",
+      body: { type: "form-data", content: '[["note","x"]]' } })} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    expect((screen.getByTestId("req-body-fd-key-0") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.queryByTestId("req-body-fd-add")).toBeNull();
+  });
+});
+
 // ── D288：接口参数的「必填 / 描述」（四元键值对）──
 // 后端 Pair 允许 ["名","值","1|0","描述"]；执行层只读前两位。前端必须做到：
 // ① 四元载入后两列有值；② 改任何一位都不丢另外两位；③ 没填过元信息的行仍写两元，

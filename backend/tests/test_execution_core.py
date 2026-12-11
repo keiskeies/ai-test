@@ -130,3 +130,83 @@ async def test_form_empty_whitespace_none_and_non_str_unchanged():
     for content in ({"a": "1"}, [["a", "1"]]):
         r = await run_api(_form_req(content), transport=TR)
         assert r.ok and json.loads(r.body_text)["form"] == {"a": "1"}
+
+
+# —— D489：form-data（multipart）的文本字段档，钉的是**线上字节形状** ——
+
+
+@app.post("/multipart")
+async def multipart_echo(request: Request):
+    # 不用 request.form()：那要 python-multipart（venv 未装）。而且本来就该直接看原始字节——
+    # 「是不是一个不带 filename 的普通文本段」只有从字节才判得出来。
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    return JSONResponse({"raw": raw, "ct": request.headers.get("content-type")})
+
+
+def _fd_req(content):
+    return {"method": "POST", "url": "http://t/multipart", "body": {"type": "form-data", "content": content}}
+
+
+async def _fd_raw(content):
+    r = await run_api(_fd_req(content), transport=TR)
+    assert r.ok, r.error
+    got = json.loads(r.body_text)
+    return got["ct"], got["raw"]
+
+
+async def test_form_data_sends_plain_text_parts():
+    """字段发成 `Content-Disposition: form-data; name="x"` + 裸值：无 filename、无分段 Content-Type。
+
+    这两条是「文本字段」与「文件段」的唯一分界——多了任何一条，服务端就把它当上传文件收。
+    """
+    ct, raw = await _fd_raw('[["a", "1"], ["b", "2"]]')
+    assert ct.startswith("multipart/form-data; boundary=")
+    assert 'Content-Disposition: form-data; name="a"' in raw
+    assert 'Content-Disposition: form-data; name="b"' in raw
+    assert "\r\n1\r\n" in raw and "\r\n2\r\n" in raw
+    assert "filename" not in raw
+    assert "Content-Type" not in raw.split("\r\n\r\n", 1)[1]  # 分段里不许有类型头（头部区的没有）
+
+
+async def test_form_data_accepts_same_shapes_as_form():
+    """pairs 列表 / JSON 对象串 / JSON 对象 / k=v&k=v 串读成同一张字段表（与 form 档同源）。"""
+    expect = 'name="a"'
+    for content in ('[["a", "1"]]', '{"a": "1"}', {"a": "1"}, [["a", "1"]], "a=1"):
+        ct, raw = await _fd_raw(content)
+        assert ct.startswith("multipart/form-data"), content
+        assert expect in raw and "\r\n1\r\n" in raw, content
+
+
+async def test_form_data_meta_columns_ignored():
+    """第三位（必填）与第四位（描述）照 params 口径忽略——界面元信息不进线上。"""
+    _, raw = await _fd_raw('[["a", "1", "1", "租户编号"]]')
+    assert "租户编号" not in raw
+    assert "\r\n1\r\n" in raw
+
+
+async def test_form_data_renders_vars():
+    """字段值走 ${var} 渲染（与整棵请求树同一口径），否则变量档在这张表里是假的。"""
+    r = await run_api(_fd_req('[["t", "${tenants}"]]'), variables={"tenants": "acme"}, transport=TR)
+    assert r.ok and "\r\nacme\r\n" in json.loads(r.body_text)["raw"]
+
+
+async def test_form_data_empty_field_table_raises():
+    """一个字段都没有 → 宁抛不装绿（D157）：发出去是「有 multipart 头却一段都没有」的坏请求。"""
+    import pytest
+
+    for content in ("", "   ", None, "[]", {}):
+        with pytest.raises(ValueError) as ei:
+            await run_api(_fd_req(content), transport=TR)
+        assert "form-data" in str(ei.value)
+
+
+async def test_form_data_garbage_raises_human_message():
+    """正文不是字段表（裸标量、垃圾串、字段形状不对）一律抛人话，不静默发半截。"""
+    import pytest
+
+    with pytest.raises(ValueError) as ei:
+        await run_api(_fd_req('"just a string"'), transport=TR)   # JSON 出个 str
+    assert "字段表" in str(ei.value)
+    with pytest.raises(ValueError) as ei2:
+        await run_api(_fd_req('[{"a": 1}]'), transport=TR)         # 列表里塞对象
+    assert '["名","值"]' in str(ei2.value)

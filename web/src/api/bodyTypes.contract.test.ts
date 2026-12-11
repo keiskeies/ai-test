@@ -7,8 +7,8 @@
 // - 后端多一档（比如再加 raw）而前端不列 = 导入/别处建的数据在界面上显示成一个空档。
 //
 // 后端这份不是集合常量而是 pydantic 的 `Literal[...]`——**那才是真的闸**：
-// `schemas.BODY_TYPES = {...}` 那份在本仓无人 import（只被 performance 的同名常量陪跑），
-// 拿它对表等于对着一份没在生效的表判绿。所以抠 Literal。
+// 原先 schemas.py 里还抄过一份 `BODY_TYPES = {...}`，无人 import 且已经和 Literal 对不上，
+// D489 已删。拿一份没在生效的表对表等于判绿，所以这里只抠 Literal。
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -56,10 +56,14 @@ describe("Body 类型档位前后端同源（D400 哨兵）", () => {
     for (const t of BODY_TYPES) expect(t.label.trim().length, t.value + " 缺标签").toBeGreaterThan(0);
   });
 
-  it("`form-data` 是有意缺席的：两侧同时不许有", () => {
-    // 执行核 _build_kwargs 明写「multipart 1A 不做」。UI 多这一档 = 存进去跑不了的假门。
-    expect(backendValues).not.toContain("form-data");
-    expect(frontendValues).not.toContain("form-data");
+  it("`form-data` 两侧同时有，且执行核真发得出 multipart", () => {
+    // D489 前这一条钉的是「两侧同时不许有」（执行核明写 multipart 1A 不做）。
+    // 执行核补上 `_multipart_fields` 后把它反过来钉：词表收了却没有落点，就是
+    // 「存进去跑不了」的假门——那正是原先这条门要拦的东西，方向没变，事实变了。
+    expect(backendValues).toContain("form-data");
+    expect(frontendValues).toContain("form-data");
+    // 落点必须是 httpx 的 `files=`：`data=` 永远编成 urlencoded，multipart 压根不会发生。
+    expect(execSrc).toMatch(/kw\["files"\]\s*=/);
   });
 
   it("每一档在执行核里都有落点：存得下也必须跑得起", () => {

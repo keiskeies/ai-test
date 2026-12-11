@@ -39,6 +39,12 @@ DEFS: list[dict[str, Any]] = [
         "PATCH", BASE + "/order", body={"type": "form", "content": "status=paid&note=ok"})},
     {"name": "文本回传", "method": "PUT", "path": "/order/{id}/text", "request": _req(
         "PUT", BASE + "/order/{id}/text", body={"type": "text", "content": "hello & world"})},
+    # D489 form-data：字段表是紧凑 JSON 的 pairs 列表（与前端 JSON.stringify 同形）。
+    # 值里带 & 也导得出——form 档栽在限制④上，这一档不受它影响，正是它存在的理由之一。
+    {"name": "改单附件说明", "method": "POST", "path": "/order/attachment", "request": _req(
+        "POST", BASE + "/order/attachment",
+        body={"type": "form-data",
+              "content": '[["note","a&b"],["kind","invoice"]]'})},
 ]
 
 
