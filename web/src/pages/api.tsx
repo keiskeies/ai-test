@@ -62,6 +62,8 @@ import ModalShell from "../ui/ModalShell";
  *  表头不动」的假把手——api.test.tsx 的「勾掉方法 → 表头真消失」钉这一环）。
  *  操作列不列：它带着恢复/彻底删除的入口，被关掉等于把回收站的出口藏起来。 */
 const API_COL_CHOICES: ColumnChoice[] = [
+  // MS 列表首列是接口 ID；我方 id 是 UUID，画前 8 位（完整值进 Tooltip）才能当交叉引用用。
+  { key: "id", label: "ID" },
   { key: "name", label: "接口" },
   { key: "method", label: "方法" },
   { key: "mod", label: "模块" },
@@ -86,7 +88,7 @@ const API_COL_CHOICES: ColumnChoice[] = [
  *  被藏的 742px 恰好是这张表横滚的长度——「操作」因此从屏外回到屏内。
  *  ⚠ 这里藏的列**必须都在 API_COL_CHOICES 里**（藏死就再也勾不回来），
  *  api.columns.contract.test.ts 钉着这一条。 */
-const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "created", "upd"];
+const API_DEFAULT_HIDDEN = ["mod", "tags", "desc", "cases", "result", "cancelled", "created", "upd", "id"];
 /** 选择列实测宽：rowSelection 生成，不在 columns 里，但占表宽（32 = 16 内边距 ×2）。 */
 const API_SELECT_WIDTH = 32;
 /** 「接口」列是表里唯一可伸缩的列：它不吃声明宽、只吃掉其余固定列之外的全部，
@@ -1059,6 +1061,13 @@ function ApiWorkbench() {
   // 泛型必须显式给：applyColumnPrefs 的约束只有 {key?}，推断会把整组列压成那个形状，
   // title/dataIndex/render 全部报「不存在于 { key?: Key }」（实测 20 条 TS2353）。
   const apiColumns = applyColumnPrefs<NonNullable<AdminTableProps<ApiDef>["columns"]>[number]>([
+        // MS 列表首列「ID」。我方 id 是 UUID，整条画会把这一列撑到 200+；画前 8 位 +
+        // Tooltip 完整值——够当交叉引用（运行记录/日志里看到的短 id 能对上），又不吃预算。
+        { key: "id", title: "ID", width: 96, render: (_: unknown, r: ApiDef) => (
+          <Tooltip title={r.id}>
+            <Typography.Text className="tp-text-sm" style={{ fontFamily: "monospace" }}
+              data-testid={"api-id-" + r.id}>{r.id.slice(0, 8)}</Typography.Text>
+          </Tooltip>) },
         // 「接口」是表里唯一可伸缩的列：table-layout: fixed 下不给 width 就是「吃掉其余
         // 固定列之外的全部」，它的下限 220 由 API_NAME_FLOOR 记账（表宽 = 可见固定列 + 32 + 220）。
         // 这里一旦写死 width，盈余就只会去摊别的列（见上面 tableLayout 注释）。

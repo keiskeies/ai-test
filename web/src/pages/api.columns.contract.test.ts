@@ -90,10 +90,10 @@ const choiceKeys = quotedKeys(
 );
 
 describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可见列现算", () => {
-  it("分母站得住：15 列都抠到了（抠法脱钩时不许变假绿）", () => {
+  it("分母站得住：16 列都抠到了（抠法脱钩时不许变假绿）", () => {
     expect(Object.keys(widths).sort(), "列声明行的抠法失效了").toEqual(
-      ["badge", "cases", "cancelled", "created", "desc", "method", "mod", "name", "ops", "owner",
-        "passrate", "result", "status", "tags", "upd"].sort());
+      ["badge", "cases", "cancelled", "created", "desc", "id", "method", "mod", "name", "ops",
+        "owner", "passrate", "result", "status", "tags", "upd"].sort());
   });
 
   it("tableLayout 必须是 fixed，且 scroll.x 由 columnsScrollX 现算（不许再写死数字）", () => {
@@ -112,6 +112,8 @@ describe("api 表列宽：盈余必须落在「接口」列，表宽必须按可
   it("固定列宽 = 回收站/最长内容实测下限，逐个钉住", () => {
     // 每一格的出处都写在该列上方的注释里（折行会把「运行记录没取到」说成半句话）。
     expect(widths).toMatchObject({
+      // MS 列表首列 ID（UUID 前 8 位 + Tooltip 完整值）
+      id: 96,
       method: 80, mod: 100, status: 88, owner: 96, upd: 120, badge: 104, ops: 96,
       // D276 批量用例规模四列
       cases: 76, result: 96, passrate: 104, created: 120,

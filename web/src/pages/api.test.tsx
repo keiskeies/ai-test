@@ -2557,13 +2557,13 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
-    // 面板列的是 API_COL_CHOICES 那十四个可藏列（2026-12-02 补上 D370 的「取消」——
-    // 它此前画在表里却勾不到，藏了就是藏死）；操作列不进来——它带着恢复/彻底删除的
+    // 面板列的是 API_COL_CHOICES 那十五个可藏列（2026-12-11 补上 MS 的「ID」——
+    // UUID 前 8 位，默认藏）；操作列不进来——它带着恢复/彻底删除的
     // 入口，被勾掉等于把回收站的出口藏起来。
-    expect(boxes).toHaveLength(14);
+    expect(boxes).toHaveLength(15);
     expect(within(panel).queryByText("操作")).toBeNull();
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["接口", "方法", "模块", "状态", "负责人", "标签", "描述", "用例数",
+    expect(labels).toEqual(["ID", "接口", "方法", "模块", "状态", "负责人", "标签", "描述", "用例数",
       "用例结果", "取消", "用例通过率", "创建时间", "更新时间", "最近结果"]);
     const byLabel = (t: string) => boxes[labels.indexOf(t)];
     // 勾选态 = 屏上真画的那几列：藏起来的 6 个框必须是未勾
@@ -2584,6 +2584,24 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     expect(saved.hidden).toContain("method");
     // 刚勾回来的那列不再算隐藏（order 里当然还有它，那是列序不是显隐）。
     expect(saved.hidden).not.toContain("desc");
+  });
+
+  it("MS 对齐：ID 列默认藏，列设置勾出来后画前 8 位、Tooltip 带完整值", async () => {
+    localStorage.removeItem("tp.listCols.api");
+    mockPage([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    expect(thead()).not.toContain("ID");
+    expect(screen.queryByTestId("api-id-d1")).toBeNull();
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
+    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
+    const idBox = boxes[labels.indexOf("ID")];
+    expect(idBox.checked, "ID 默认应是未勾（藏）").toBe(false);
+    fireEvent.click(idBox);
+    await waitFor(() => expect(thead()).toContain("ID"));
+    expect((await screen.findByTestId("api-id-d1")).textContent).toBe("d1".slice(0, 8));
   });
 
   it("D276 用例规模批量：一次请求带回三列；失败画「—」不画 0", async () => {
