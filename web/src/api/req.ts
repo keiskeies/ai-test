@@ -130,6 +130,10 @@ export interface RequestObject {
   timeouts?: ReqTimeouts | null;
   /** 三态：不写 = 跟随环境；true = 本请求跟随重定向。false 存了也不生效（见后端注释）。 */
   follow_redirects?: boolean | null;
+  /** D499：连接失败补发次数。只重试「没到对面」的失败，后端封顶 5；不填 = 一次不补。 */
+  connect_retries?: number | null;
+  /** D499：重定向跳数上限，超了报失败而非停在半路。不填 = 后端默认（httpx 20 跳）。 */
+  max_redirects?: number | null;
   assertions?: Assertion[];
   /** D496：请求级前置/后置脚本（Python 正文，执行核在渲染前/响应后各跑一次）。 */
   scripts?: RequestScripts;
@@ -318,6 +322,15 @@ export function cleanTimeouts(t?: Partial<ReqTimeouts> | null): ReqTimeouts | nu
   return { connect_ms: connect, response_ms: response };
 }
 
+/**
+ * D499 两档计数（重试次数 / 跳数上限）的清洗：只认正整数。字符串、布尔、小数、负数
+ * 这些从客户端 JSON 直接进来的脏值一律当作没填——猜成 0 是把「跟随后端默认」说成
+ * 「我配过」，猜成别的数是替用户编配置。
+ */
+export function cleanCount(v: unknown): number | null {
+  return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null;
+}
+
 export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   const body = r.body ?? { type: "none" as const };
   const out: RequestObject = {
@@ -342,6 +355,11 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   if (timeouts) out.timeouts = timeouts;
   // 三态里只有 true 有语义（后端 `_follow_redirects` 只认 `is True`），false 不落键。
   if (r.follow_redirects === true) out.follow_redirects = true;
+  // D499：两档计数同样「没填就不落键」，后端的缺省是 0 次补发 / 20 跳。
+  const connectRetries = cleanCount(r.connect_retries);
+  if (connectRetries !== null) out.connect_retries = connectRetries;
+  const maxRedirects = cleanCount(r.max_redirects);
+  if (maxRedirects !== null) out.max_redirects = maxRedirects;
   const scripts = cleanScripts(r.scripts);
   if (scripts) out.scripts = scripts;
   const response = cleanResponse(r.response);

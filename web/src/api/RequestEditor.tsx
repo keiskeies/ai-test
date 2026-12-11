@@ -3,7 +3,7 @@
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
-import { BODY_TYPES, METHODS, formDataContent, formDataRows, pairEnabled } from "./req";
+import { BODY_TYPES, METHODS, cleanCount, formDataContent, formDataRows, pairEnabled } from "./req";
 import type {
   Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
 } from "./req";
@@ -45,6 +45,10 @@ export interface DraftOther {
   connect_ms: number | null;
   response_ms: number | null;
   follow_redirects: boolean;
+  /** D499：连接失败补发次数，null = 一次不补。 */
+  connect_retries: number | null;
+  /** D499：重定向跳数上限，null = 跟随后端默认。 */
+  max_redirects: number | null;
 }
 
 export interface Draft extends DraftOther {
@@ -71,6 +75,8 @@ function readOther(r?: Partial<RequestObject> | null): DraftOther {
     connect_ms: r?.timeouts?.connect_ms ?? null,
     response_ms: r?.timeouts?.response_ms ?? null,
     follow_redirects: r?.follow_redirects === true,
+    connect_retries: cleanCount(r?.connect_retries),
+    max_redirects: cleanCount(r?.max_redirects),
   };
 }
 
@@ -160,6 +166,8 @@ export function fromDraft(d: Draft): RequestObject {
     timeout_ms: d.timeout_ms,
     timeouts: draftTimeouts(d),
     follow_redirects: d.follow_redirects,
+    connect_retries: d.connect_retries,
+    max_redirects: d.max_redirects,
     assertions: d.assertions.filter((a) => a.type),
     // 草稿里两枝恒在，是否落键交给 `cleanScripts`（没正文的一段不落，见 req.ts）。
     scripts: d.scripts,
@@ -381,6 +389,30 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
               </div>
               <Switch data-testid={testIdPrefix + "-follow-redirects"} checked={value.follow_redirects}
                 disabled={readOnly} onChange={(v) => patchOther({ follow_redirects: v })} />
+            </div>
+            <div>
+              <div className="tp-field-label">连接失败重试</div>
+              <div className="tp-field-hint">
+                只重试连接阶段的失败（连不上、连接超时）；读超时与协议错误不重发——请求可能已被对面
+                处理，重发就是复制副作用。留空 = 不重试，最多 5 次。
+              </div>
+              <Tooltip title="目标系统宕着时，无上限重试等于把调试钮变成打靶脚本，所以封顶 5 次">
+                <InputNumber data-testid={testIdPrefix + "-connect-retries"} style={{ width: 220, marginTop: 6 }}
+                  min={1} max={5} precision={0} addonBefore="重试次数" addonAfter="次"
+                  placeholder="不重试" disabled={readOnly} value={value.connect_retries}
+                  onChange={(v) => patchOther({ connect_retries: v == null ? null : cleanCount(Number(v)) })} />
+              </Tooltip>
+            </div>
+            <div>
+              <div className="tp-field-label">重定向次数上限</div>
+              <div className="tp-field-hint">
+                开启上方「跟随重定向」后最多跟几跳；留空 = 后端默认（20 跳）。超过上限按失败报告，
+                不会停在中间那一跳把 3xx 当成成功。
+              </div>
+              <InputNumber data-testid={testIdPrefix + "-max-redirects"} style={{ width: 220, marginTop: 6 }}
+                min={1} max={50} precision={0} addonBefore="最多跟随" addonAfter="跳"
+                placeholder="默认 20" disabled={readOnly} value={value.max_redirects}
+                onChange={(v) => patchOther({ max_redirects: v == null ? null : cleanCount(Number(v)) })} />
             </div>
           </div>
         ) },

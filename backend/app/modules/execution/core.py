@@ -154,6 +154,30 @@ def _follow_redirects(req: dict, opts: dict) -> bool:
     return bool(opts.get("follow_redirects", False))
 
 
+# D499 封顶：填 99 也只补 5 次。目标系统宕着的时候，无上限重试是把调试钮变成打靶脚本。
+MAX_CONNECT_RETRIES = 5
+
+
+def _connect_retries(req: dict) -> int:
+    """连接重试次数（D499，对齐 MS「重试周期」）：非负整数，封顶 5，缺省 0=现状。
+
+    脏值（字符串/浮点/负数）一律回落 0，不猜测：这是执行语义，宁可不重试，
+    也不能把 "3次" 之类的输入脑补成某个数字去多发请求。
+    """
+    v = req.get("connect_retries")
+    return min(v, MAX_CONNECT_RETRIES) if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def _max_redirects(req: dict) -> int | None:
+    """重定向次数上限（D499，对齐 MS「重定向次数」）：正整数才生效，否则 httpx 默认 20。
+
+    超限由 httpx 抛 TooManyRedirects → run_api 统一吸收成 ok=False——停在半路把「没到
+    最终页」报成 200 是假绿，所以这里给的是**上限**而不是跳数。
+    """
+    v = req.get("max_redirects")
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
+
 def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     """渲染后的 request dict → httpx 请求参数（§7.1 body 类型子集）。
 
@@ -317,6 +341,14 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
         client_kwargs["http2"] = True
     if cookies is not None:
         client_kwargs["cookies"] = cookies
+    # D499 重定向次数上限：超限 httpx 抛 TooManyRedirects，落进下面的统一吸收报失败。
+    mr = _max_redirects(req)
+    if mr is not None:
+        client_kwargs["max_redirects"] = mr
+    # D499 连接重试（对齐 MS「重试周期」）：只补「没到对面」的失败（ConnectError/
+    # ConnectTimeout）。读超时/协议错误**不重发**——请求可能已被对面处理，重试一次
+    # 就是复制一次副作用（下单/支付类接口）。默认 0 = 本功能上线前的行为。
+    retries = _connect_retries(req)
     try:
         # 构造参数逐字写全（不用 **dict 拼）：tests/test_r143_trust_env_scan.py 的静态扫描
         # 只认 `trust_env=False` 字面量，拼进 kwargs 会让「宿主 no_proxy=[::1] 劫持出网」
@@ -328,9 +360,16 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
             trust_env=False,
             **client_kwargs,
         ) as client:
-            t0 = time.perf_counter()
-            resp = await client.request(req.get("method") or "GET", req.get("url") or "", **kw)
-            elapsed = int((time.perf_counter() - t0) * 1000)
+            for attempt in range(retries + 1):
+                try:
+                    t0 = time.perf_counter()
+                    resp = await client.request(req.get("method") or "GET", req.get("url") or "", **kw)
+                    elapsed = int((time.perf_counter() - t0) * 1000)
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    if attempt >= retries:
+                        raise
+                    continue
+                break
             if cookies is not None:
                 cookies.update(client.cookies)
     except Exception as e:  # noqa: BLE001 执行核必须吸收一切网络异常
