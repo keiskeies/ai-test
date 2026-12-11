@@ -1,0 +1,108 @@
+/**
+ * D505 接口依赖关系（前端侧）：详情「依赖关系」页签的两个清单。
+ *
+ * 后端语义与方向已由 test_d505_definition_relations.py 钉死。这一份钉前端：
+ * 1. PRE/POST 两个清单各画各的（同一接口在两边看到的是不同集合）。
+ * 2. 页面上明说「只是标注、不会自动执行」——这是与 MS 一致但最容易被人误解的一条，
+ *    画成假门（暗示会自动带跑）比不做更糟。
+ * 3. 可编辑时能添加/取消；只读时不摆添加钮（假把手）。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: (q: string) => ({
+    matches: false, media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  }),
+});
+
+import ApiRelationsTab from "./ApiRelationsTab";
+import type { ApiDef } from "./api";
+
+const DEF: ApiDef = {
+  id: "d1", project_id: "p1", module_id: null, name: "查询订单", method: "GET",
+  path: "/order", request: null, status: "complete", version: 1,
+  owner_id: null, project_public: true,
+};
+
+const PRE = [{ id: "b1", name: "用户登录", method: "POST", path: "/login" }];
+const POST = [{ id: "c1", name: "下单", method: "POST", path: "/order" }];
+
+function mock(over: { pre?: unknown; post?: unknown } = {}) {
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, method: (init?.method ?? "GET").toUpperCase(), body: init?.body as string | undefined });
+    if (url.includes("direction=PRE")) {
+      return { ok: true, status: 200, json: async () => ({ items: over.pre ?? PRE }) } as unknown as Response;
+    }
+    if (url.includes("direction=POST")) {
+      return { ok: true, status: 200, json: async () => ({ items: over.post ?? POST }) } as unknown as Response;
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
+  }) as unknown as typeof fetch;
+  return calls;
+}
+
+function renderTab(canEdit = true) {
+  render(<ConfigProvider theme={{ token: { motion: false } }}>
+    <ApiRelationsTab def={DEF} canEdit={canEdit} />
+  </ConfigProvider>);
+}
+
+beforeEach(() => { cleanup(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe("D505 依赖关系页签", () => {
+  it("PRE/POST 两个清单各画各的", async () => {
+    mock();
+    renderTab();
+    expect((await screen.findByTestId("api-relation-pre-row")).textContent).toContain("用户登录");
+    expect((await screen.findByTestId("api-relation-post-row")).textContent).toContain("下单");
+  });
+
+  it("明说「只是标注、不会自动执行」——不画假门", async () => {
+    mock();
+    renderTab();
+    const hint = await screen.findByTestId("api-relation-hint");
+    expect(hint.textContent).toContain("不会在调试/运行时自动先跑");
+    expect(hint.textContent).toContain("场景编排");
+  });
+
+  it("可编辑：添加前置 → POST 到 /api-definitions/relations，body 带 source/target", async () => {
+    const calls = mock({ pre: [] });
+    renderTab(true);
+    fireEvent.click(await screen.findByTestId("api-relation-add"));
+    const box = (await screen.findByTestId("api-relation-add-form")).querySelector("input")!;
+    fireEvent.change(box, { target: { value: "b1" } });
+    fireEvent.click(screen.getByTestId("api-relation-add-ok"));
+    await waitFor(() => {
+      const add = calls.find((c) => c.method === "POST" && c.url.includes("/api-definitions/relations"));
+      expect(add).toBeTruthy();
+      expect(JSON.parse(add!.body!)).toEqual({ project_id: "p1", source_id: "d1", target_id: "b1" });
+    });
+  });
+
+  it("可编辑：取消依赖走 DELETE，路径带 target id", async () => {
+    const calls = mock();
+    renderTab(true);
+    fireEvent.click(await screen.findByTestId("api-relation-remove-b1"));
+    await waitFor(() => {
+      const rm = calls.find((c) => c.method === "DELETE");
+      expect(rm).toBeTruthy();
+      expect(rm!.url).toContain("/api-definitions/d1/relations/b1");
+    });
+  });
+
+  it("只读：不摆添加钮，也不摆取消栏（假把手）", async () => {
+    mock();
+    renderTab(false);
+    await screen.findByTestId("api-relation-pre-row");
+    expect(screen.queryByTestId("api-relation-add")).toBeNull();
+    expect(screen.queryByTestId("api-relation-remove-b1")).toBeNull();
+  });
+});

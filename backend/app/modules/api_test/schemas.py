@@ -522,6 +522,50 @@ class ApiDefBatchRestoreIn(BaseModel):
     definition_ids: list[str] = Field(min_length=1, max_length=500)
 
 
+class DefinitionRelationIn(BaseModel):
+    """建一条接口依赖边（D505）：source 是「我」，target 是「我的前置接口」。"""
+
+    project_id: str
+    source_id: str = Field(min_length=1, max_length=36)
+    target_id: str = Field(min_length=1, max_length=36)
+
+
+class DefinitionRelationListIn(BaseModel):
+    """查依赖列表：direction=PRE（我的前置）/ POST（把我当前置的）。"""
+
+    project_id: str
+    definition_id: str
+    direction: Literal["PRE", "POST"] = "PRE"
+
+
+class DefinitionRelationCountIn(BaseModel):
+    project_id: str
+    definition_id: str
+
+
+class DefinitionRelationDeleteIn(BaseModel):
+    project_id: str
+    definition_id: str
+    target_id: str
+
+
+class RelationOut(BaseModel):
+    """依赖列表里那一行：对方的 id / 名字 / 方法 / 路径（够画一行，不必二次拉详情）。"""
+
+    id: str
+    name: str
+    method: str = ""
+    path: str = ""
+
+
+class RelationListOut(BaseModel):
+    items: list[RelationOut] = []
+
+
+class RelationCountOut(BaseModel):
+    count: int = 0
+
+
 class ApiDefPurgeIn(BaseModel):
     """彻底删除（§11.4.18）：confirm_name 必须与接口名逐字相等。
 

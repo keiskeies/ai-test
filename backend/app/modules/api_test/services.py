@@ -953,6 +953,10 @@ async def api_definition_delete(payload: schemas.ApiDefDeleteIn, ctx) -> BaseMod
     if ref and (not payload.force or ref["hidden"]):
         raise _blocked_definition(ref, definition_id=e.id)
     e.status = "recycled"
+    # D505：回收时清掉它的出入依赖边——关系指向一个已回收的接口就是悬空引用，
+    # 恢复回来也不会自动回填（依赖本该在回收前被看见，留残影比清干净更会骗人）。
+    from app.modules.api_test.relation_services import clear_relations_for
+    await clear_relations_for(ctx.db, [e.id])
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
 
@@ -1017,6 +1021,9 @@ async def api_definition_batch_delete(payload: schemas.ApiDefBatchDeleteIn, ctx)
             409, details)
     for r in rows:
         r.status = "recycled"
+    # D505：与单删同口径，整批的出入依赖边一起清掉。
+    from app.modules.api_test.relation_services import clear_relations_for
+    await clear_relations_for(ctx.db, [r.id for r in rows])
     await ctx.db.commit()
     return schemas.OkOut(ok=True)
 
@@ -1060,6 +1067,9 @@ async def api_definition_purge(payload: schemas.ApiDefPurgeIn, ctx) -> BaseModel
             ApiCaseFollower.case_id.in_([c.id for c in cases])))
     await ctx.db.execute(delete(ApiDefinitionFollower).where(
         ApiDefinitionFollower.definition_id == e.id))
+    # D505：彻底删除同样清边（回收时已清过一次；恢复再删的路径靠这里兜底，不留悬空行）。
+    from app.modules.api_test.relation_services import clear_relations_for
+    await clear_relations_for(ctx.db, [e.id])
     for c in cases:
         await ctx.db.delete(c)
     await ctx.db.delete(e)

@@ -49,6 +49,8 @@ _SERVICE_MODULES = (
     # 漏登记的表现是前端 404 而不是启动报错，所以和它的两个消费页同批发。
     "app.modules.api_test.home_services",
     "app.modules.api_test.case_view_services",
+    # D505：接口依赖关系（前置/后置接口关联，纯导航不参与执行编排）
+    "app.modules.api_test.relation_services",
     "app.modules.api_test.services",
     "app.modules.audit.services",
     "app.modules.env.services",

@@ -46,6 +46,7 @@ import ImportWizard, { downloadBlob } from "../api/ImportWizard";
 import CaseList, { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import ApiMockTab from "./api/ApiMockTab";
+import ApiRelationsTab from "../api/ApiRelationsTab";
 import EnvSelect from "../api/EnvPanel";
 import { cleanRequest, varRefs, METHODS } from "../api/req";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -1814,7 +1815,7 @@ function ApiWorkbench() {
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
 function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
-  initialTab?: "def" | "case" | "refs" | "mock" | "changes"; onChanged: () => void;
+  initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "relations"; onChanged: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
@@ -1933,6 +1934,10 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
           data-testid="detail-tab-mock" onClick={() => setTab("mock")}>MOCK</Button>
         <Button size="small" type={tab === "changes" ? "primary" : "default"}
           data-testid="detail-tab-changes" onClick={() => setTab("changes")}>变更记录</Button>
+        {/* D505：MS 把「依赖关系」放在编辑页「其他信息」里；我方放详情页签——它读的
+            是关系表，与定义编辑无关，放这里不需要为了看一眼依赖先打开编辑抽屉。 */}
+        <Button size="small" type={tab === "relations" ? "primary" : "default"}
+          data-testid="detail-tab-relations" onClick={() => setTab("relations")}>依赖关系</Button>
       </Space>
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
@@ -2061,6 +2066,9 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       )}
       {/* 变更记录（对齐 MS 编辑页右侧的「变更记录」）：object_change 字段级流水。 */}
       {tab === "changes" && <ChangeLogBlock def={def} />}
+      {tab === "relations" && (
+        <ApiRelationsTab def={def} canEdit={can(perms, "api:def:update")} />
+      )}
     </div>
   );
 }

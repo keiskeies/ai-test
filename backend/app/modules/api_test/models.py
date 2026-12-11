@@ -100,6 +100,26 @@ class ApiCase(ProjectScopedMixin, TimestampMixin, Base):
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
 
+class ApiDefinitionRelation(ProjectScopedMixin, Base):
+    """接口依赖边（D505，对齐 MS `relationship_edge` 的接口子集）。
+
+    语义只做**关联/导航**：MS 的执行路径（`ApiDefinitionService` / `ApiScenarioService`）
+    不读这些边，我方也不读——不假装「配了前置接口就会自动带跑」，那是「填了看着生效、
+    执行时没人读」的反向洞。方向由查询侧决定：以我为 source = 我的前置；以我为 target
+    = 把我当前置的那些接口（与 `RelationshipEdgeService.getRelationshipEdgeByType` 同尺）。
+
+    `(source_id, target_id)` 唯一：同一条边不重复存；自环在写入口拒。
+    两端同属一个项目——关系不泄露别项目里有没有这个 id。
+    """
+
+    __tablename__ = "api_definition_relation"
+    __table_args__ = (UniqueConstraint("source_id", "target_id", name="uq_api_relation_pair"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    source_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    target_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+
+
 class DataSet(ProjectScopedMixin, TimestampMixin, Base):
     """数据集：结构化表格（columns + rows），行即变量层。"""
 
