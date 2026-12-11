@@ -126,17 +126,30 @@ function BatchAdd({ idPrefix, withMeta, onAppend }: {
  * 列宽保底：走 antd 自己的 `scroll.x`（等价于 AdminTable 的 `--tp-table-min`，只是这张表
  * 不是 AdminTable）。容器比它窄时表格横向滚，而不是让定宽列被挤瘪。
  *
- * **只给没有元信息列的表设保底**：withMeta 那张（参数 / REST 参数）里「描述」是唯一没写
- * width 的比例列，塌陷时它自己吸收压缩，定宽列（启用 48 / 必填 64 / 删除 44）压不动也压不坏，
- * 给它加保底反而会在 1280 视口的接口编辑器里凭空造出 58px 横向滚动。不带元信息的表
- * （请求头 / form-data 字段）名与值都是比例列，窄容器下两列一起瘪到没法输入，才需要保底。
+ * 【两档都是实测出来的，不是拍的】抽屉里的键值表只有 372px 可用（1124 视口下：70% 抽屉
+ * 785 − 档案栏 340 − 内边距），所以"不滚"与"够用"在这里不能同时要：
+ * - `MIN_W_META = 520`（参数 / 请求头 / REST 参数，六列）：同一个 372 容器里不封顶时描述列
+ *   的输入框实测 **16px**（名 65 / 值 80）——打不进一个词，等于画了一列没用的。封顶后按
+ *   520 摊成 101 / 122 / 66，代价是容器里出现 148px 横向滚动。视口再宽就不一样：1282 时容器
+ *   482，不封顶的描述也只有 47px（封顶后 66，滚动 38）；1442 时容器 596 > 520，一档都不变、
+ *   溢出为 0（`scroll.x` 只是 min-width，宽容器下表格照铺满）。
+ * - `MIN_W_PLAIN = 420`（form-data 字段 / 环境变量 / 协议头，三～四列）：名与值都是比例列，
+ *   窄容器下两列一起瘪到没法输入，才需要保底。
+ *
+ * 为什么这里允许横向溢出而列表页不许（AGENTS §6 的「横向溢出必须为 0」）：列表页那把尺管的是
+ * 「首屏可见列 ≤ 8」的浏览型表格，藏列能解决；这里的表是**输入型**的，把输入框压到十几像素
+ * 才是缺陷，滚一下不是。两档都写死成常量而不是按容器算，是因为 jsdom 不排版、算不出来
+ * （AGENTS §6），常量能在浏览器里一眼对账。
  */
 const MIN_W_PLAIN = 420;
+const MIN_W_META = 520;
 
-export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false }: {
+export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, descHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false }: {
   rows: Pair[]; onChange: (v: Pair[]) => void; ro?: boolean; kPh: string; vPh: string;
   /** 输入框内的示例（列头仍用 kPh/vPh；不给示例就沿用列头） */
   kHint?: string; vHint?: string;
+  /** 描述列的示例：请求头与查询参数的「该写什么」不一样，各调用点自己给一句 */
+  descHint?: string;
   /** 空表提示：参数/请求头/环境变量的「空」含义不同，由调用点给一句话 */
   emptyText?: ReactNode;
   /** 参数类字段专有：多出「必填 / 描述」两列，写回四元 ["k","v","1|0","描述"]（D288） */
@@ -162,7 +175,7 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyTex
   const setMeta = (i: number, patch: { required?: boolean; description?: string }) => patchRow(i, patch);
   return (
     <Table className="tp-pair-table" size="small" pagination={false} rowKey="i" dataSource={data}
-      scroll={withMeta ? undefined : { x: MIN_W_PLAIN }}
+      scroll={{ x: withMeta ? MIN_W_META : MIN_W_PLAIN }}
       locale={{ emptyText: emptyText ?? "暂无" }}
       footer={ro ? undefined : () => (
         // 表脚而不是整条虚线块：1500 宽的编辑器里一条横贯全宽的「添加一行」像占位条
@@ -204,7 +217,7 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyTex
           ) },
           { title: "描述", render: (_: unknown, r: { i: number; description: string }) => (
             <Input data-testid={idPrefix + "-desc-" + r.i} size="small" value={r.description} disabled={ro}
-              maxLength={500} placeholder="如：页码，从 1 开始"
+              maxLength={500} placeholder={descHint ?? "如：页码，从 1 开始"}
               onChange={(e) => setMeta(r.i, { description: e.target.value })} />
           ) },
         ] : []),

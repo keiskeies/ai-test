@@ -522,10 +522,28 @@ describe("D491 参数/请求头/字段表的启用开关", () => {
       .toEqual([["X-A", "1", "0", "", "0"]]);
   });
 
-  it("请求头没有描述列，但已有的必填/描述不许被抹（D378 那条「填了、被丢掉」）", () => {
+  it("请求头已有的必填/描述不许被抹（D378 那条「填了、被丢掉」）", () => {
     expect(cleanRequest({ method: "GET", url: "/x",
       headers: [["X-A", "1", "1", "只对分页生效"]] as Pair[] }).headers)
       .toEqual([["X-A", "1", "1", "只对分页生效"]]);
+  });
+
+  it("请求头画了元信息列：新增行四元、清空描述收回两元（与参数表同一条 writePair 口径）", () => {
+    let last: { headers: string[][] };
+    render(<Harness initial={{ method: "GET", url: "/x",
+      headers: [["X-A", "1", "1", "租户号"], ["X-B", "2"]] as Pair[] }}
+      onChange={(v) => { last = v as { headers: string[][] }; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^请求头\(/ }));
+    // 四元行回显：必填勾上、描述有值
+    expect((screen.getByTestId("req-header-required-0") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByTestId("req-header-desc-0") as HTMLInputElement).value).toBe("租户号");
+    // 新增行直接是四元（表上画着这两列）
+    fireEvent.click(screen.getByTestId("req-header-add"));
+    expect(last!.headers[2]).toEqual(["", "", "0", ""]);
+    // 清空描述后取消必填 ⇒ 收回两元（画了列就是能改，改没了就是没了）
+    fireEvent.change(screen.getByTestId("req-header-desc-0"), { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("req-header-required-0"));
+    expect(last!.headers[0]).toEqual(["X-A", "1"]);
   });
 
   it("页签计数只算将发出的行：停用一条报「参数(1 · 停用 1)」，不谎称 2 条", () => {

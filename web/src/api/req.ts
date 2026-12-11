@@ -286,7 +286,7 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
     method: r.method ?? "GET",
     url: r.url ?? "",
     params: rowsToPairs(pairsToRows(r.params), true),
-    headers: rowsToPairs(pairsToRows(r.headers)),
+    headers: rowsToPairs(pairsToRows(r.headers), true),
     auth: r.auth ?? { type: "none" },
     body: body.type === "none" ? { type: "none" } : { type: body.type, content: body.content ?? "" },
     timeout_ms: r.timeout_ms ?? 10000,

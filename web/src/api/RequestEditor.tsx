@@ -208,7 +208,8 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         ) },
         { key: "headers", label: `请求头(${usedLabel(value.headers)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值"
-            kHint="如 Authorization" vHint="如 Bearer ${token}" withEnable allowBatch
+            kHint="如 Authorization" vHint="如 Bearer ${token}" descHint="如：租户标识，灰度环境必带"
+            withMeta withEnable allowBatch
             emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；Auth 页签的凭据不写进这张表" />}
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
         ) },
