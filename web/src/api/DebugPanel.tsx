@@ -5,6 +5,8 @@ import { Alert, Button, Card, Collapse, Tag, Tooltip, Typography } from "antd";
 import { CheckCircleFilled, CloseCircleFilled } from "../ui/icons";
 import { usePilot } from "../agent/store";
 import { statusColor } from "./req";
+import type { Assertion } from "./req";
+import { MAX_DEPTH, MAX_SUGGEST, suggestAssertions } from "./suggestAssertions";
 import { askPilotAboutDebug, debugFailedForPilot } from "./debugPilot";
 
 
@@ -59,7 +61,8 @@ function AskPilotButton({ subject, result, requestLine }: {
   );
 }
 
-export default function DebugPanel({ result, subject, requestLine, assertionsKnown = true }: {
+export default function DebugPanel({ result, subject, requestLine, assertionsKnown = true,
+  draftAssertions, onApplyAssertions }: {
   result: DebugResult | null;
   /**
    * 传了才在失败态给「让 Pilot 分析」出口（蓝图 :1426）。判定只在生产端做一次：
@@ -76,6 +79,14 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
    * 不再输出「本次没有执行任何断言」这句它没资格下的结论。默认 true = 调试页现状。
    */
   assertionsKnown?: boolean;
+  /**
+   * D497「生成断言」的两个可选入口。**不传 onApplyAssertions 就一个钮都不画**：用例覆盖层
+   * 与运行记录抽屉没有一张可当场写回的请求断言表，画个点了没处存的钮是假门（与
+   * showResponse / showScripts 同一条纪律）。草稿由调用方给——面板不改值，只把
+   * 「现有草稿 + 本次该补的」整体交回去，落接口定义还是落用例由外面决定。
+   */
+  draftAssertions?: Assertion[];
+  onApplyAssertions?: (next: Assertion[]) => void;
 }) {
   if (!result) {
     // 空态收成一行（旧版是居中大 Empty：在满屏编辑器里占出一块没有信息的白板）。
@@ -122,6 +133,11 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
           </Tooltip>
         )
         : <Tag data-testid="debug-assert-fail" color="orange">有断言失败</Tag>;
+  // D497：这次响应能补几条断言。请求没发出去（status=null）时是 0 条——异常正文不是契约。
+  const suggestNext = onApplyAssertions
+    ? suggestAssertions(result.ok ? result.body_text : null, result.status, draftAssertions ?? [])
+    : null;
+  const suggestAdded = suggestNext === null ? 0 : suggestNext.length - (draftAssertions?.length ?? 0);
   return (
     <Card data-testid="debug-panel" size="small" style={{ marginTop: 16 }}
       title={
@@ -130,9 +146,23 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
           <Typography.Text type="secondary">{result.elapsed_ms} ms</Typography.Text>
           {result.env_name && <Tag>{result.env_name}</Tag>}
           {assertTag}
-          {subject && debugFailedForPilot(result) && (
-            <span style={{ marginLeft: "auto" }}>
-              <AskPilotButton subject={subject} result={result} requestLine={requestLine} />
+          {(onApplyAssertions || (subject && debugFailedForPilot(result))) && (
+            <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
+              {onApplyAssertions && suggestNext && (
+                <Tooltip title={suggestAdded > 0
+                  ? `按本次响应补 ${suggestAdded} 条：状态码取 ${result.status}，正文取 JSON 里真出现的标量值（下钻 ${MAX_DEPTH} 层、最多 ${MAX_SUGGEST} 条）。已有的条目原样留着。`
+                  : result.ok
+                    ? "该补的都已存在：状态码与正文里这些值都已经有断言了。"
+                    : "请求没发出去：异常正文钉成期望值等于把故障现场写成契约，所以一条都不补。"}>
+                  <Button size="small" data-testid="debug-suggest" disabled={suggestAdded <= 0}
+                    onClick={() => onApplyAssertions(suggestNext)}>
+                    生成断言{suggestAdded > 0 ? "（" + suggestAdded + "）" : ""}
+                  </Button>
+                </Tooltip>
+              )}
+              {subject && debugFailedForPilot(result) && (
+                <AskPilotButton subject={subject} result={result} requestLine={requestLine} />
+              )}
             </span>
           )}
         </span>

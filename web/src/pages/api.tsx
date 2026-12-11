@@ -1593,7 +1593,12 @@ function ApiWorkbench() {
                 ? (draft.url.trim() === "" ? null : draft.method + " " + draft.url.trim())
                 : (protocolIdentity(editorProtocol, rawReq)
                   ? editorProtocol.toUpperCase() + " " + protocolIdentity(editorProtocol, rawReq)
-                  : null)} />
+                  : null)}
+              // D497：调试通了顺手把这次响应钉成断言（MS 的「推荐JSONPath断言」）。写回的是
+              // 草稿，不是库——保存才落盘，所以点错了不心疼，改完还能逐条调。
+              draftAssertions={editorIsHttp ? draft.assertions : undefined}
+              onApplyAssertions={editorIsHttp
+                ? (rows) => setDraft((d) => ({ ...d, assertions: rows })) : undefined} />
           </main>
         </div>
       </DrawerShell>
