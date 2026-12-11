@@ -300,6 +300,13 @@ class RequestObject(BaseModel):
     # 请求写 false 既等于默认值、又会在「环境开了跟随」时静默反转环境配置——那是个看不见的
     # 反向开关。三态（不写=跟随环境）才是诚实形状。
     follow_redirects: bool | None = None
+    # D499：连接失败补发次数。**必须在模型上声明**——执行核读 req["connect_retries"]，
+    # 但请求过这里才落库；pydantic 丢未声明键 = 界面填了、调试也发了、保存后跑就没（D397
+    # Timeouts 同款病）。ge=1：0 不是「不重试」的写法，不写才是不重试；le 与执行核
+    # MAX_CONNECT_RETRIES 同值——写入侧就拒 99，比存进去再悄悄夹到 5 诚实（回显会变）。
+    connect_retries: int | None = Field(default=None, ge=1, le=5)
+    # D499：重定向跳数上限。le 与前端输入框同值；超限不静默夹——回显变了就是配置悄悄变了。
+    max_redirects: int | None = Field(default=None, ge=1, le=50)
     assertions: list[Assertion] = []
     # D496：请求级前置/后置脚本。执行层真消费（`execution/core.run_api` 在渲染前跑 setup、
     # 拿到响应后跑 teardown），三条语义与环境脚本同尺（同一沙箱、同一把护栏）。

@@ -17,9 +17,13 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 from fastapi import FastAPI, Response
 from httpx import ASGITransport
+from pydantic import ValidationError
 
+from app.modules.api_test.protocol_schemas import normalize_request
+from app.modules.api_test.schemas import RequestObject
 from app.modules.execution.core import run_api
 
 app = FastAPI()
@@ -93,3 +97,58 @@ async def test_max_redirects_within_cap_still_follows():
                        "max_redirects": 5}, transport=tr)
     assert r.ok is True
     assert r.status == 200
+
+
+# ── 存侧腿：schema 不声明 = 填了存不下（D397 Timeouts 的同款病）────────────────
+# 执行核读 req["connect_retries"]，但请求要过 schemas.RequestObject / normalize_request
+# 才落到库里；pydantic 静默丢未声明键 ⇒ 界面上填了、请求体里也发了、存完再跑就没了。
+# 调试请求腿走的是同一个 normalize_request，所以这一格同时钉住「调试试得出、保存后跑不出来」
+# 这种最难查的形状。
+
+
+def test_definition_request_stores_both_counts():
+    out = normalize_request("http", {"method": "GET", "url": "http://x",
+                                     "connect_retries": 2, "max_redirects": 3})
+    assert out["connect_retries"] == 2
+    assert out["max_redirects"] == 3
+
+
+def test_absent_counts_stay_absent():
+    """没填不落键：exclude_none 口径，别给每版请求快照凭空多两个 null。"""
+    out = normalize_request("http", {"method": "GET", "url": "http://x"})
+    assert "connect_retries" not in out
+    assert "max_redirects" not in out
+
+
+def test_zero_and_out_of_range_counts_rejected():
+    """0 不是「不重试」的写法（不写才是不重试），越界值当场 422，不静默夹到边界。
+
+    夹到边界 = 用户填 99 存成 5、界面回显 5，配置悄悄变了；拒绝才看得见。
+    执行核那层保留 min(,5) 封顶，是因为调试请求体不经 schema 的旧数据也得有上限。
+    """
+    for bad in (0, -1, 6, 1000):
+        with pytest.raises(ValidationError):
+            RequestObject.model_validate({"method": "GET", "url": "http://x",
+                                          "connect_retries": bad})
+    with pytest.raises(ValidationError):
+        RequestObject.model_validate({"method": "GET", "url": "http://x", "max_redirects": 0})
+
+
+def test_non_integral_count_is_rejected():
+    """非整数一律拒（1.5 / "3.5" 都不是"几次"）；但纯数字串照 timeout_ms 的口径转换。
+
+    本 schema 所有 int 字段（timeout_ms:297 等）都是 pydantic lax：表单式客户端发
+    "3" 就按 3 收，这不是"猜"——猜是给不出来的值编一个（空串、"abc" 一律 422）。
+    单独把这两档设成 StrictInt 会让它们和邻居字段口径不一致，界面上看不出差别，
+    只会让表单式调用方在这两档上莫名 422。
+    """
+    for bad in (1.5, "3.5"):
+        with pytest.raises(ValidationError):
+            RequestObject.model_validate({"method": "GET", "url": "http://x",
+                                          "connect_retries": bad})
+    assert RequestObject.model_validate({"method": "GET", "url": "http://x",
+                                         "connect_retries": "3"}).connect_retries == 3
+    for junk in ("", "abc"):
+        with pytest.raises(ValidationError):
+            RequestObject.model_validate({"method": "GET", "url": "http://x",
+                                          "connect_retries": junk})
