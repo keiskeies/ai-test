@@ -134,6 +134,9 @@ export interface RequestObject {
   connect_retries?: number | null;
   /** D499：重定向跳数上限，超了报失败而非停在半路。不填 = 后端默认（httpx 20 跳）。 */
   max_redirects?: number | null;
+  /** D502：请求级等待毫秒（对齐 MS「等待控制器」）。0 有语义（等于不等），不填 = 不等。 */
+  pre_delay_ms?: number | null;
+  post_delay_ms?: number | null;
   assertions?: Assertion[];
   /** D496：请求级前置/后置脚本（Python 正文，执行核在渲染前/响应后各跑一次）。 */
   scripts?: RequestScripts;
@@ -331,6 +334,11 @@ export function cleanCount(v: unknown): number | null {
   return typeof v === "number" && Number.isInteger(v) && v > 0 ? v : null;
 }
 
+/** D502：等待毫秒允许 0（= 不等），所以与 cleanCount 分开：非负整数才收。 */
+export function cleanNonNeg(v: unknown): number | null {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null;
+}
+
 export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   const body = r.body ?? { type: "none" as const };
   const out: RequestObject = {
@@ -360,6 +368,12 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   if (connectRetries !== null) out.connect_retries = connectRetries;
   const maxRedirects = cleanCount(r.max_redirects);
   if (maxRedirects !== null) out.max_redirects = maxRedirects;
+  // D502：等待同样「没填就不落键」。注意 0 是「等于不等」，落键与不落键在执行上等价，
+  // 所以把 0 也当没填洗掉——快照上少一个 diff 噪声，行为不变。
+  const preWait = cleanNonNeg(r.pre_delay_ms);
+  if (preWait) out.pre_delay_ms = preWait;
+  const postWait = cleanNonNeg(r.post_delay_ms);
+  if (postWait) out.post_delay_ms = postWait;
   const scripts = cleanScripts(r.scripts);
   if (scripts) out.scripts = scripts;
   const response = cleanResponse(r.response);

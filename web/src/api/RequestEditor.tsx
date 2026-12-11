@@ -3,7 +3,7 @@
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
-import { BODY_TYPES, METHODS, cleanCount, formDataContent, formDataRows, pairEnabled } from "./req";
+import { BODY_TYPES, METHODS, cleanCount, cleanNonNeg, formDataContent, formDataRows, pairEnabled } from "./req";
 import type {
   Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
 } from "./req";
@@ -49,6 +49,9 @@ export interface DraftOther {
   connect_retries: number | null;
   /** D499：重定向跳数上限，null = 跟随后端默认。 */
   max_redirects: number | null;
+  /** D502：前置/后置等待毫秒（对齐 MS「等待控制器」），null = 不等。 */
+  pre_delay_ms: number | null;
+  post_delay_ms: number | null;
 }
 
 export interface Draft extends DraftOther {
@@ -77,6 +80,9 @@ function readOther(r?: Partial<RequestObject> | null): DraftOther {
     follow_redirects: r?.follow_redirects === true,
     connect_retries: cleanCount(r?.connect_retries),
     max_redirects: cleanCount(r?.max_redirects),
+    // D502：等待允许 0（= 不等），所以用「非负整数」清洗，不是 cleanCount（>0）。
+    pre_delay_ms: cleanNonNeg(r?.pre_delay_ms),
+    post_delay_ms: cleanNonNeg(r?.post_delay_ms),
   };
 }
 
@@ -168,6 +174,8 @@ export function fromDraft(d: Draft): RequestObject {
     follow_redirects: d.follow_redirects,
     connect_retries: d.connect_retries,
     max_redirects: d.max_redirects,
+    pre_delay_ms: d.pre_delay_ms,
+    post_delay_ms: d.post_delay_ms,
     assertions: d.assertions.filter((a) => a.type),
     // 草稿里两枝恒在，是否落键交给 `cleanScripts`（没正文的一段不落，见 req.ts）。
     scripts: d.scripts,
@@ -413,6 +421,26 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 min={1} max={50} precision={0} addonBefore="最多跟随" addonAfter="跳"
                 placeholder="默认 20" disabled={readOnly} value={value.max_redirects}
                 onChange={(v) => patchOther({ max_redirects: v == null ? null : cleanCount(Number(v)) })} />
+            </div>
+            <div>
+              <div className="tp-field-label">前置等待</div>
+              <div className="tp-field-hint">
+                发请求前先等一会儿（毫秒），用于「等外部异步任务落库再取变量」。留空 = 不等；最多 30 秒。
+              </div>
+              <InputNumber data-testid={testIdPrefix + "-pre-wait"} style={{ width: 220, marginTop: 6 }}
+                min={0} max={30000} precision={0} addonBefore="等待" addonAfter="ms"
+                placeholder="不等" disabled={readOnly} value={value.pre_delay_ms}
+                onChange={(v) => patchOther({ pre_delay_ms: v == null ? null : cleanNonNeg(Number(v)) })} />
+            </div>
+            <div>
+              <div className="tp-field-label">后置等待</div>
+              <div className="tp-field-hint">
+                收到响应后先等一会儿（毫秒），用于「等对面把这次请求的影响沉淀下来」再跑后置脚本。留空 = 不等；最多 30 秒。
+              </div>
+              <InputNumber data-testid={testIdPrefix + "-post-wait"} style={{ width: 220, marginTop: 6 }}
+                min={0} max={30000} precision={0} addonBefore="等待" addonAfter="ms"
+                placeholder="不等" disabled={readOnly} value={value.post_delay_ms}
+                onChange={(v) => patchOther({ post_delay_ms: v == null ? null : cleanNonNeg(Number(v)) })} />
             </div>
           </div>
         ) },

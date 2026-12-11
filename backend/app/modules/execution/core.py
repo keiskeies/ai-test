@@ -1,6 +1,7 @@
 """API 执行核（§8.1 api_case handler 的 1A 前身）：纯引擎无 DB，网络异常归一不抛。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import ssl
 import time
@@ -178,6 +179,29 @@ def _max_redirects(req: dict) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
 
 
+# D502 请求级等待封顶：填 999999 也只等 30s。单条请求把 worker 挂住是定时队列的天敌——
+# 等待控制器是「等异步任务落库」用的，不是让人写一个一小时的空转。
+MAX_WAIT_MS = 30_000
+
+
+def _wait_ms(req: dict, key: str) -> int:
+    """前置/后置等待毫秒（D502，对齐 MS「等待控制器」）：非负整数，封顶 30s，缺省 0。
+
+    脏值回落 0、负数回落 0：等待不是必须发生的副作用，宁可不等也不能把 "-1" 猜成某个值。
+    """
+    v = req.get(key)
+    return min(v, MAX_WAIT_MS) if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+async def _sleep_cancellable(ms: int) -> None:
+    """按 200ms 切片睡眠：长等待期间仍能让出事件循环（与场景 sleep 同一手法）。"""
+    left = int(ms)
+    while left > 0:
+        chunk = min(left, 200)
+        await asyncio.sleep(chunk / 1000.0)
+        left -= chunk
+
+
 def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     """渲染后的 request dict → httpx 请求参数（§7.1 body 类型子集）。
 
@@ -329,6 +353,11 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
                              sent_request=None)
         render_vars = new_vars
         rows.append(_script_row("setup", True, _script_actual("执行成功", logs)))
+    # D502：前置等待（对齐 MS 前置操作里的「等待控制器」）。放在前置脚本之后、渲染之前：
+    # 等的是「外部世界准备好了」这件事，等完再取变量、再发请求。
+    pre_wait = _wait_ms(request, "pre_delay_ms")
+    if pre_wait:
+        await _sleep_cancellable(pre_wait)
     req = render_deep(payload, render_vars)
     # D400：REST 路径参数在 `${var}` 之后展开，并写回 req['url']——sent_request 是报告的
     # 证据面（D368），它必须显示真正发出去的那条 URL，而不是展开前的模板。
@@ -388,6 +417,11 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     rows += evaluate(req.get("assertions") or [], view, variables=render_vars)
     res = RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed,
                     None, rows, sent_request=req)
+    # D502：后置等待（对齐 MS 后置操作里的「等待控制器」）。放在收到响应之后、后置脚本之前：
+    # 等的是「对面把这次请求的影响沉淀下来」，沉淀完再让后置脚本去读。
+    post_wait = _wait_ms(request, "post_delay_ms")
+    if post_wait:
+        await _sleep_cancellable(post_wait)
     # 后置脚本（D496）：只在真的收到响应之后跑——没有「响应之后」可言就没什么可读。
     # 变量表用的是本次执行真正生效的那一份（含前置脚本刚写的），脚本读到的与请求读到的一致。
     if phase_runs(sc["teardown"]):

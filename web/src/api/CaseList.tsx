@@ -29,8 +29,10 @@ import ModalShell from "../ui/ModalShell";
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 // D501：「其他设置」四档也进覆盖层（与后端 protocol_specs.OVERLAY_KEYS["http"] 同字符串）。
+// D502：再加请求级前置/后置等待两档。
 const OVERLAY_KEYS = ["method", "url", "params", "headers", "auth", "body", "timeout_ms",
-  "timeouts", "follow_redirects", "connect_retries", "max_redirects"] as const;
+  "timeouts", "follow_redirects", "connect_retries", "max_redirects",
+  "pre_delay_ms", "post_delay_ms"] as const;
 type OverlayKey = (typeof OVERLAY_KEYS)[number];
 
 /**
@@ -51,6 +53,8 @@ const OVERLAY_DRAFT_FIELDS: Record<OverlayKey, (d: Draft) => unknown> = {
   follow_redirects: (d) => (d.follow_redirects === true ? true : null),
   connect_retries: (d) => d.connect_retries,
   max_redirects: (d) => d.max_redirects,
+  pre_delay_ms: (d) => d.pre_delay_ms,
+  post_delay_ms: (d) => d.post_delay_ms,
 };
 
 const KEY_LABEL: Record<string, string> = {
@@ -59,6 +63,8 @@ const KEY_LABEL: Record<string, string> = {
   // D501：其他设置四档
   timeouts: "分档超时", follow_redirects: "跟随重定向", connect_retries: "重试次数",
   max_redirects: "重定向上限",
+  // D502：请求级等待两档
+  pre_delay_ms: "前置等待", post_delay_ms: "后置等待",
   // D399：TCP/SQL 覆盖键（与后端 protocol_specs.OVERLAY_KEYS 同字符串）
   host: "主机", port: "端口", payload: "发送内容", encoding: "编码", read_mode: "读取方式",
   read_bytes: "读取字节数", max_bytes: "最大字节数", connect_timeout_ms: "连接超时",
@@ -450,7 +456,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     if (k === "timeouts") {
       setDraft((d) => ({ ...d,
         connect_ms: base.connect_ms, response_ms: base.response_ms }) as Draft);
-    } else if (k === "follow_redirects" || k === "connect_retries" || k === "max_redirects") {
+    } else if (k === "follow_redirects" || k === "connect_retries" || k === "max_redirects"
+      || k === "pre_delay_ms" || k === "post_delay_ms") {
       const v = OVERLAY_DRAFT_FIELDS[k](base);
       setDraft((d) => ({ ...d, [k]: v }) as Draft);
     } else {

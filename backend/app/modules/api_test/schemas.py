@@ -307,6 +307,10 @@ class RequestObject(BaseModel):
     connect_retries: int | None = Field(default=None, ge=1, le=5)
     # D499：重定向跳数上限。le 与前端输入框同值；超限不静默夹——回显变了就是配置悄悄变了。
     max_redirects: int | None = Field(default=None, ge=1, le=50)
+    # D502：请求级等待（对齐 MS 前置/后置操作的「等待控制器」）。le 与执行核 MAX_WAIT_MS
+    # 同值——单条请求把 worker 挂住是定时队列的天敌；0 有语义（等于不等），故 ge=0。
+    pre_delay_ms: int | None = Field(default=None, ge=0, le=30000)
+    post_delay_ms: int | None = Field(default=None, ge=0, le=30000)
     assertions: list[Assertion] = []
     # D496：请求级前置/后置脚本。执行层真消费（`execution/core.run_api` 在渲染前跑 setup、
     # 拿到响应后跑 teardown），三条语义与环境脚本同尺（同一沙箱、同一把护栏）。
@@ -917,7 +921,8 @@ PRIORITIES = {"P0", "P1", "P2", "P3"}
 # 弹窗早就画了这几页签，但白名单只有 7 键 ⇒ 填了保存时静默丢掉。执行腿（run_api 直接读
 # req 里的这些键）已通，这里补齐「存得下」那半条链。
 OVERLAY_KEYS = ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
-                "timeouts", "follow_redirects", "connect_retries", "max_redirects")
+                "timeouts", "follow_redirects", "connect_retries", "max_redirects",
+                "pre_delay_ms", "post_delay_ms")
 
 class CaseOverlay(BaseModel):
 
@@ -935,6 +940,9 @@ class CaseOverlay(BaseModel):
     follow_redirects: bool | None = None
     connect_retries: int | None = Field(default=None, ge=1, le=5)
     max_redirects: int | None = Field(default=None, ge=1, le=50)
+    # D502：请求级等待（前置/后置）。口径与 RequestObject 同名段逐字一致。
+    pre_delay_ms: int | None = Field(default=None, ge=0, le=30000)
+    post_delay_ms: int | None = Field(default=None, ge=0, le=30000)
 
     @field_validator("params", "headers", mode="after")
     @classmethod
