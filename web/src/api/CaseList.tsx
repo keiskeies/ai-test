@@ -188,6 +188,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   // 单存 result 再让面板猜名字，猜出来的就是撒谎（§13 纪律 1）。
   const [resultSubject, setResultSubject] = useState<string | null>(null);
   const [debugging, setDebugging] = useState<string | null>(null);
+  // D498：弹窗内「调试草稿」的进行中旗标（与行操作的 debugging 分开：同时只可能按下一个，
+  // 但两把钮的 loading 语义各自独立，混用会让点行上的调试把弹窗里的钮也转起来）。
+  const [modalDebugging, setModalDebugging] = useState(false);
   // D228「运行」：独立执行接口用例（落 api_case run，trigger=manual），与「调试」
   // 共用后端执行链；这里只回一句结论并刷新列表，不抢调试面板的位置。
   const [running, setRunning] = useState<string | null>(null);
@@ -640,6 +643,38 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     } catch { /* toast；保持弹窗打开，改名重试或取消 */ } finally { setPurging(false); }
   }
 
+  /**
+   * 调试的前置失败（请求根本没发出去）是 422：toast 三秒就没了，用户回头不知道发生了什么，
+   * 所以把它摆进结果面板，并给出下一步（缺变量→绑数据集/定义变量；不可执行→补 URL）。
+   * 「这类」在后端是两条码：validation_error（缺变量，services.py:432）、
+   * validation_failed（不可执行，services.py:397）——少认一条，那条就落回裸 toast。
+   * 行调试与弹窗内草稿调试共用：同一颗后端判定，两条路分开写话术迟早分叉。
+   */
+  function setPrecheckFail(e: unknown, fromDraftDebug = false): void {
+    if (e instanceof ApiErr
+      && (e.code === "validation_error" || e.code === "validation_failed")) {
+      const dv = (e.details as { var?: string } | null)?.var;
+      // 刻意不给 resultSubject：这条是**前置**失败（请求根本没发出去），面板里的 error
+      // 原话已经给了下一步（绑数据集/定义变量）。若挂上「让 Pilot 分析」，草稿会写
+      // 「请求本身失败（没拿到响应）」——那是把「没发出去」说成「发了没回」，一句假话。
+      setResultSubject(null);
+      setResult({
+        run_id: "", ok: false, passed: false, status: null, headers: {}, body_text: null,
+        truncated: false, body_size: 0, elapsed_ms: 0, assertions: [], env_name: null,
+        error: e.message + (dv
+          // 草稿腿走的是 /api-debug 的 request 分支，后端在那里**从不取数据集行**
+          // （services.py 的 dataset_row 恒空）——对它说「绑一个数据集」是指错方向。
+          ? (fromDraftDebug
+            ? "：弹窗里的调试发的是未保存的草稿，不读数据集行——在环境/全局配置里定义 "
+              + dv + "，或保存后用行上的「调试」跑（那条路取绑定数据集的首行）"
+            : "：绑一个数据集（执行时取首行供给变量）或在环境/全局配置里定义 " + dv)
+          : e.code === "validation_failed"
+            ? "：编辑用例补上 URL（或给接口定义补上请求对象）"
+            : ""),
+      });
+    }
+  }
+
   async function debugOne(c: CaseRow): Promise<void> {
     setDebugging(c.id);
     try {
@@ -648,28 +683,35 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
       setResult(r); setResultSubject(c.name);
       onChanged?.();
     } catch (e) {
-      // 缺变量/不可执行这类前置失败是 422：toast 三秒就没了，用户回头不知道发生了什么，
-      // 所以把它摆进结果面板，并给出下一步（缺变量→绑数据集/定义变量；不可执行→补 URL）。
-      // 「这类」在后端是两条码：validation_error（缺变量，services.py:432）、
-      // validation_failed（不可执行，services.py:397）——少认一条，那条就落回裸 toast。
-      if (e instanceof ApiErr
-        && (e.code === "validation_error" || e.code === "validation_failed")) {
-        const dv = (e.details as { var?: string } | null)?.var;
-        // 刻意不给 resultSubject：这条是**前置**失败（请求根本没发出去），面板里的 error
-        // 原话已经给了下一步（绑数据集/定义变量）。若挂上「让 Pilot 分析」，草稿会写
-        // 「请求本身失败（没拿到响应）」——那是把「没发出去」说成「发了没回」，一句假话。
-        setResultSubject(null);
-        setResult({
-          run_id: "", ok: false, passed: false, status: null, headers: {}, body_text: null,
-          truncated: false, body_size: 0, elapsed_ms: 0, assertions: [], env_name: null,
-          error: e.message + (dv
-            ? "：绑一个数据集（执行时取首行供给变量）或在环境/全局配置里定义 " + dv
-            : e.code === "validation_failed"
-              ? "：编辑用例补上 URL（或给接口定义补上请求对象）"
-              : ""),
-        });
-      }
+      setPrecheckFail(e); // 其余错误 client 已 toast
     } finally { setDebugging(null); }
+  }
+
+  /**
+   * D498：编辑弹窗里对**未保存草稿**发起调试（照抄 D497 编辑抽屉的 debugDraft）。
+   *
+   * 为什么入口必须在弹窗里：真实浏览器实测（2026-12-11）antd Modal 的 .ant-modal-wrap
+   * 全屏 pointer-events:auto——编辑弹窗开着时行操作在遮罩后面点不到，「行上调试 →
+   * 面板在列表下方补断言」这条 jsdom 全绿的路在真界面是死的。发 request 腿而不是 case_id：
+   * 跑的是眼前的草稿（含没保存的覆盖层与追加断言），改了立刻能验证；编辑既有用例时带
+   * subject_definition_id，运行记录仍挂在接口名下（与 api.tsx 草稿调试同一口径）。
+   */
+  async function debugDraft(): Promise<void> {
+    if (!draft.url.trim()) {
+      message.warning("URL 为空：先把请求补完整再调试");
+      return;
+    }
+    setModalDebugging(true);
+    try {
+      const r = await post<DebugResult>("/api-debug", {
+        project_id: def.project_id, protocol,
+        request: cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>,
+        env_id: envId,
+        ...(editing && editing !== "new" ? { subject_definition_id: def.id } : {}),
+      });
+      setResult(r); setResultSubject(name.trim() !== "" ? name.trim() : def.name);
+      onChanged?.();
+    } catch (e) { setPrecheckFail(e, true); /* 其余错误 client 已 toast */ } finally { setModalDebugging(false); }
   }
 
   async function runOne(c: CaseRow): Promise<void> {
@@ -898,8 +940,12 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           } },
         ]}
       />
-      {result && (
+      {result && editing === null && (
         <div data-testid="case-debug-panel">
+          {/* 行操作的「调试」跑的是**库里已保存**的用例（case_id 腿），结果只报告：
+              面板在列表下方，没有一张可当场写回的草稿断言表，在这里画「生成断言」是
+              点了没处存的假门。补断言的入口在编辑弹窗里（见下方 case-modal-debug），
+              那才是与草稿同屏、点一下当场能存下的位置。 */}
           <DebugPanel result={result} subject={resultSubject} />
         </div>
       )}
@@ -940,6 +986,32 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
                   恢复 {KEY_LABEL[k] ?? k}
                 </Button>
               ))}
+            </Space>
+          )}
+          {/* D498：草稿调试 + 「生成断言」必须长在弹窗里——遮罩把行操作挡死（实测），
+              弹窗外没有任何位置能既看到响应、又当场写回这张断言表。非 HTTP 不画：
+              TCP/SQL 的响应不是 JSON 契约，生成器给不出合法路径（与定义侧 D497 同口径）。 */}
+          {isHttp && (
+            <Space direction="vertical" style={{ width: "100%" }} size={0}>
+              <Space>
+                <Button size="small" data-testid="case-modal-debug" loading={modalDebugging}
+                  onClick={() => void debugDraft()}>调试</Button>
+                <Typography.Text type="secondary">
+                  按上面未保存的草稿发真实请求；结果与「生成断言」就显示在下面。
+                </Typography.Text>
+              </Space>
+              {result && (
+                <div data-testid="case-modal-debug-panel">
+                  <DebugPanel result={result} subject={resultSubject}
+                    requestLine={draft.url.trim() === "" ? null
+                      : draft.method + " " + draft.url.trim()}
+                    draftAssertions={(draft.assertions ?? []) as unknown as Assertion[]}
+                    onApplyAssertions={(rows) => {
+                      setDraft((d) => ({ ...d, assertions: rows as unknown as Assertion[] }));
+                      message.success("已补进追加断言，保存后生效");
+                    }} />
+                </div>
+              )}
             </Space>
           )}
           {isHttp ? (
