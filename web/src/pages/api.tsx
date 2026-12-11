@@ -1356,7 +1356,7 @@ function ApiWorkbench() {
 
       {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
       <DrawerShell
-        open={editing !== null} onClose={() => setEditing(null)} size="full" destroyOnHidden
+        open={editing !== null} onClose={() => setEditing(null)} destroyOnHidden
         styles={{ body: { padding: 0, overflow: "hidden" } }}
         title={editing === "new" ? "新建接口" : editing ? "编辑接口 · v" + editing.version : "编辑接口"}
         extra={(
@@ -1508,7 +1508,7 @@ function ApiWorkbench() {
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
       <DrawerShell open={detail !== null} onClose={() => { setDetail(null); setDeepCase(false); }}
-        size="xl" destroyOnHidden
+ destroyOnHidden
         title={detail ? detail.name : ""}
         extra={detail && (
           <Space>
@@ -1554,7 +1554,6 @@ function ApiWorkbench() {
           各住各的），失败摊开说（docError + 重试），空数据才画「没有可浏览的接口文档」。 */}
       <DrawerShell
         title="接口文档"
-        size="lg"
         open={docOpen}
         onClose={() => setDocOpen(false)}
         destroyOnHidden

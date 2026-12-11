@@ -192,7 +192,7 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
   }
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="full" destroyOnHidden
+    <DrawerShell open={open} onClose={onClose} destroyOnHidden
       className="tp-record-drawer"
       title={editing ? "编辑缺陷：" + editing.title : "新建缺陷"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}

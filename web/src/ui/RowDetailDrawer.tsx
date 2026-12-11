@@ -34,7 +34,6 @@ export default function RowDetailDrawer({
     <DrawerShell
       open={open}
       onClose={onClose}
-      size="md"
       title={title}
       desc={meta}
       footer={(

@@ -127,7 +127,6 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
       title={detail ? detail.name : "公共用例库详情"}
       open
       onClose={onClose}
-      size="lg"
       destroyOnHidden
       data-testid="pc-drawer"
     >

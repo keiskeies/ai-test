@@ -182,7 +182,7 @@ function SourceDrawer(props: {
   }
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="sm"
+    <DrawerShell open={open} onClose={onClose}
       title={editing ? "编辑同步源" : "新建同步源"}
       desc={editing ? "URL 就是这条源的身份（后端没有名称列）。" : undefined}
       extra={(

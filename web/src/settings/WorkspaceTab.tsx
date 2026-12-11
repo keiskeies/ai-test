@@ -296,7 +296,7 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </Form>
       </Modal>
 
-      <DrawerShell title={memberWs ? `空间成员 · ${memberWs.name}` : "空间成员"} size="md"
+      <DrawerShell title={memberWs ? `空间成员 · ${memberWs.name}` : "空间成员"}
         open={Boolean(memberWs)} onClose={() => setMemberWs(null)} destroyOnHidden>
         <div data-testid="ws-member-drawer">
           {memberWs && canManage(memberWs) && (
@@ -338,7 +338,7 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </div>
       </DrawerShell>
 
-      <DrawerShell title={projectWs ? `空间项目 · ${projectWs.name}` : "空间项目"} size="md"
+      <DrawerShell title={projectWs ? `空间项目 · ${projectWs.name}` : "空间项目"}
         open={Boolean(projectWs)} onClose={() => setProjectWs(null)} destroyOnHidden>
         <div data-testid="ws-project-drawer">
           {projectWs && canManage(projectWs) && (

@@ -548,7 +548,7 @@ function TaskDrawer({ open, editing, projectId, canWrite, scenarios, plans, perf
     : scenarios;
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="sm"
+    <DrawerShell open={open} onClose={onClose}
       title={editing ? `定时任务：${editing.name}` : "新建定时任务"}
       extra={(
         canWrite && (

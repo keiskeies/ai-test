@@ -6,7 +6,7 @@
 //
 // 三条硬门 + 两条预算棘轮：
 //   ① src/ui/** 不许出现数字 fontSize / borderRadius / vh（组件层是唯一该干净的地方）；
-//   ② 页面里不许再新增 <Drawer width={数字}>（宽度只能走 DrawerShell 的档位）；
+//   ② 页面里不许再新增 <Drawer width={数字}>（右侧抽屉宽度只走 DrawerShell 的 70%）；
 //   ③ 不许出现 100vh（移动端地址栏，必须 dvh 或吃父容器）；
 //   ④⑤ 页面层的内联 fontSize / borderRadius 只能变少：预算写死在常量里，
 //       每迁一批就手动下调——只降不升，和 theme.tokens.test.ts 的棘轮同一套思路。

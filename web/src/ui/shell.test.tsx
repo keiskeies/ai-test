@@ -1,4 +1,4 @@
-// 两个浮层壳的契约：宽度只走档位、desc 进标题区、footer 走同一条停靠带。
+// 两个浮层壳的契约：抽屉宽度全站一个口径、desc 进标题区、footer 走同一条停靠带。
 // 这三条一旦松动，87 个浮层会各自长回字面量宽度与各自的按钮排布。
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,15 +22,9 @@ const q = <T extends Element = HTMLElement>(sel: string): T | null =>
   document.body.querySelector<T>(sel);
 
 describe("DrawerShell", () => {
-  it("四档宽度按 480/640/800/1000 映射，full 为 100%", () => {
-    for (const [size, w] of [["sm", 480], ["md", 640], ["lg", 800], ["xl", 1000]] as const) {
-      render(<DrawerShell open size={size} title="t">x</DrawerShell>);
-      const wrap = q<HTMLElement>(".ant-drawer-content-wrapper");
-      expect(wrap?.style.width, size).toBe(`${w}px`);
-      cleanup();
-    }
-    render(<DrawerShell open size="full" title="t">x</DrawerShell>);
-    expect(q<HTMLElement>(".ant-drawer-content-wrapper")?.style.width).toBe("100%");
+  it("抽屉宽度一律 70% 页宽（2026-12-11 业主裁定，不再分档）", () => {
+    render(<DrawerShell open title="t">x</DrawerShell>);
+    expect(q<HTMLElement>(".ant-drawer-content-wrapper")?.style.width).toBe("70%");
   });
 
   it("desc 渲染在标题下方，footer 进停靠带", () => {

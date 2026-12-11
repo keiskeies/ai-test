@@ -186,7 +186,7 @@ export default function MindWorkbench({ projectId, moduleId, onCaseSaved }: Mind
         </>
       )}
 
-      <DrawerShell size="md" open={editingId !== null} title={`编步骤${editing ? "：" + editing.name : ""}`}
+      <DrawerShell open={editingId !== null} title={`编步骤${editing ? "：" + editing.name : ""}`}
         onClose={() => setEditingId(null)}
         footer={
           <Button type="primary" data-testid="step-save" loading={saving} onClick={() => void saveSteps()}>

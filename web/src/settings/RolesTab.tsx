@@ -211,7 +211,7 @@ export default function RolesTab({ projectId, canCreate, canUpdate, canDelete }:
           ) : undefined} />
       )}
       {drawer && (
-        <DrawerShell open size="lg" data-testid="role-drawer"
+        <DrawerShell open data-testid="role-drawer"
           title={drawer.mode === "create" ? "新建自定义角色（从模板复制）" : "编辑自定义角色"}
           onClose={() => setDrawer(null)}
           extra={(

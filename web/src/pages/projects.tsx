@@ -323,7 +323,7 @@ export default function ProjectsPage() {
         consequence="物理删除，不可恢复：项目行与成员关系直接消失，其他域遗留的资产行不级联清理（0098 口径）。执行前确认这个名字没有被回收期间新建的项目占用。"
         onCancel={() => setPurgeTarget(null)} onConfirm={(n) => void purge(n)} />
 
-      <DrawerShell size="md" open={recycleOpen} title="项目回收站" data-testid="recycle-drawer"
+      <DrawerShell open={recycleOpen} title="项目回收站" data-testid="recycle-drawer"
         desc="软删的项目按删除时间倒序；恢复需要 project:update，彻底删除需要 project:delete 且逐字确认。"
         onClose={() => setRecycleOpen(false)}>
         <AdminTable<RecycleProjectRow>

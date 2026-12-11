@@ -272,7 +272,7 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
     <Spin spinning={loading}>
       {/* 卡片设置抽屉：只留抽屉，按钮已上移到页级动作条（与「让 Pilot 生成」同一排）。
           抽屉仍住这里——它管的只有下面这几张统计卡。 */}
-      <DrawerShell title="卡片设置" open={cardsOpen} onClose={onCardsClose} size="sm"
+      <DrawerShell title="卡片设置" open={cardsOpen} onClose={onCardsClose}
         data-testid="wb-card-drawer">
         <Typography.Paragraph type="secondary" className="tp-text-sm">
           勾选要显示的卡片，用上下箭头调整顺序；设置只保存在本机浏览器，不影响他人。

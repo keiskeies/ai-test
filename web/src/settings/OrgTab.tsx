@@ -315,7 +315,7 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </Form>
       </Modal>
 
-      <DrawerShell title={memberOrg ? `组织成员 · ${memberOrg.name}` : "组织成员"} size="md"
+      <DrawerShell title={memberOrg ? `组织成员 · ${memberOrg.name}` : "组织成员"}
         open={Boolean(memberOrg)} onClose={() => setMemberOrg(null)} destroyOnHidden>
         <div data-testid="org-member-drawer">
           <Space style={{ marginBottom: 12 }} wrap>
@@ -354,7 +354,7 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </div>
       </DrawerShell>
 
-      <DrawerShell title={projectOrg ? `组织项目 · ${projectOrg.name}` : "组织项目"} size="md"
+      <DrawerShell title={projectOrg ? `组织项目 · ${projectOrg.name}` : "组织项目"}
         open={Boolean(projectOrg)} onClose={() => setProjectOrg(null)} destroyOnHidden>
         <div data-testid="org-project-drawer">
           {projectOrg && hasCap(projectOrg, ORG_CAP.project) && (
@@ -396,7 +396,7 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       <OrgGroupDrawer org={groupOrg} onClose={() => setGroupOrg(null)}
         onChanged={() => void load()} />
 
-      <DrawerShell title={flowOrg ? `缺陷状态流模板 · ${flowOrg.name}` : "缺陷状态流模板"} size="xl"
+      <DrawerShell title={flowOrg ? `缺陷状态流模板 · ${flowOrg.name}` : "缺陷状态流模板"}
         open={Boolean(flowOrg)} onClose={() => setFlowOrg(null)} destroyOnHidden>
         {flowOrg && <DefectFlowTab orgId={flowOrg.id} />}
       </DrawerShell>

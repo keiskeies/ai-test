@@ -288,7 +288,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
   ];
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="full" destroyOnHidden
+    <DrawerShell open={open} onClose={onClose} destroyOnHidden
       className="tp-record-drawer"
       title={editing ? "编辑用例：" + editing.name : "新建功能用例"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}

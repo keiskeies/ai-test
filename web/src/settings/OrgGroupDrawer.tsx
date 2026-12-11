@@ -151,7 +151,7 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
   };
 
   return (
-    <DrawerShell title={org ? `用户组 · ${org.name}` : "用户组"} size="lg"
+    <DrawerShell title={org ? `用户组 · ${org.name}` : "用户组"}
       open={Boolean(org)} onClose={onClose} destroyOnHidden>
       <div data-testid="org-group-drawer">
         <Space style={{ marginBottom: 8 }} wrap>
@@ -216,7 +216,7 @@ export default function OrgGroupDrawer({ org, onClose, onChanged }: {
         </Form>
       </Modal>
 
-      <DrawerShell title={memberGroup ? `组员 · ${memberGroup.name}` : "组员"} size="sm"
+      <DrawerShell title={memberGroup ? `组员 · ${memberGroup.name}` : "组员"}
         open={Boolean(memberGroup)} onClose={() => setMemberGroup(null)} destroyOnHidden>
         <div data-testid="org-group-member-drawer">
           <Space style={{ marginBottom: 12 }} wrap>

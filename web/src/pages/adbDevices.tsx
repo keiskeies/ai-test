@@ -741,7 +741,7 @@ function TroubleshootDrawer({ pid, row, onClose }: {
   const ago = agoLabel(data?.last_check_at, openedAt);
 
   return (
-    <DrawerShell open destroyOnHidden size="md"
+    <DrawerShell open destroyOnHidden
       title={`排错 · ${row.name}`} data-testid="adb-ts-drawer" onClose={onClose}
       footer={(
         <>
@@ -1548,7 +1548,7 @@ function DevicesWall() {
       {/* D169 占用详情抽屉（蓝图 :1391）：实时「当前步骤」需要不存在的 REST 回放——
           如实写「已完成 N 步 · 末步」，绝不拿末行冒充当前步；run 取数失败明说取不到，
           强制释放照给（逃生门不依赖读数）。 */}
-      <DrawerShell open={occDetail !== null} destroyOnHidden size="sm"
+      <DrawerShell open={occDetail !== null} destroyOnHidden
         title={occDetail ? `占用详情 · ${occDetail.row.name}` : "占用详情"}
         data-testid="adb-occ-drawer" onClose={() => setOccDetail(null)}>
         {occDetail && (

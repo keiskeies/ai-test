@@ -533,7 +533,7 @@ function RunsWorkbench() {
         ))}
       />
       </ListPanel>
-      <DrawerShell open={detail !== null} size="lg" onClose={() => setDetail(null)}
+      <DrawerShell open={detail !== null} onClose={() => setDetail(null)}
         title={detail ? "运行详情 · " + detail.subject_name : "运行详情"}
         data-testid="run-drawer">
         {detail && (

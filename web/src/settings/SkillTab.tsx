@@ -216,7 +216,7 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
       )}
       </ListPanel>
 
-      <DrawerShell open={detail !== null} size="lg" title={"Skill · " + (detail?.name ?? "")}
+      <DrawerShell open={detail !== null} title={"Skill · " + (detail?.name ?? "")}
         data-testid="skill-drawer" onClose={() => setDetail(null)} destroyOnHidden>
         {detail ? (
           <Space direction="vertical" size={12} style={{ width: "100%" }}>

@@ -234,7 +234,7 @@ function ChannelDrawer({ open, editing, onClose, onSaved }: {
   }
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="sm"
+    <DrawerShell open={open} onClose={onClose}
       title={editing ? `编辑渠道：${editing.name}` : "新建渠道"}
       extra={(
         <Button type="primary" loading={busy} data-testid="notify-channel-save" onClick={() => void submit()}>

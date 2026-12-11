@@ -70,7 +70,7 @@ export function QuotaEditDrawer({ workspace, onClose, onSaved }: {
   };
 
   return (
-    <DrawerShell title={workspace ? `配额 · ${workspace.name}` : "配额"} size="md"
+    <DrawerShell title={workspace ? `配额 · ${workspace.name}` : "配额"}
       open={Boolean(workspace)} onClose={onClose} destroyOnHidden>
       {workspace && (
         <div data-testid="quota-drawer">

@@ -253,7 +253,7 @@ export default function ReportDrawer({
   }
 
   return (
-    <DrawerShell open={open} onClose={onClose} size="full"
+    <DrawerShell open={open} onClose={onClose}
       title={editing ? "编辑报表" : "新建报表"}
       desc="数据集与指标口径全部来自后端目录；目录没有的选项这里就没有（不做说谎 UI）。"
       footer={(

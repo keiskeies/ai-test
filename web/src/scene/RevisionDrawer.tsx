@@ -75,7 +75,7 @@ export default function RevisionDrawer({ open, onClose, projectId, scenarioId }:
   }, [open, load]);
 
   return (
-    <DrawerShell data-testid="scene-revisions-drawer" title="变更历史" size="sm"
+    <DrawerShell data-testid="scene-revisions-drawer" title="变更历史"
       open={open} onClose={onClose} destroyOnHidden>
       {error ? (
         <Alert type="error" showIcon data-testid="scene-revisions-failed"

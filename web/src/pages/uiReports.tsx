@@ -132,7 +132,7 @@ function ReportDrawer({ pid, runId, onClose }: { pid: string; runId: string; onC
   ];
 
   return (
-    <DrawerShell open destroyOnHidden size="lg" title={detail?.subject_name ?? "报告详情"}
+    <DrawerShell open destroyOnHidden title={detail?.subject_name ?? "报告详情"}
       onClose={onClose} data-testid="ui-report-drawer">
       {failed && (
         <Alert type="error" showIcon message="报告详情没取到" description="可能是权限或网络问题"
