@@ -430,6 +430,11 @@ describe("回收站批量恢复（D252）", () => {
     fireEvent.click(await screen.findByTestId("api-batch-restore"));
 
     const dlg = await screen.findByRole("dialog");
+    // 恢复后的状态口径必须和列表徽标是同一套词（STATUS_TAG 的「完整」/「草稿」）。
+    // 后端逐行按「有没有 request」定 complete/draft（services.py 的 restore/batch-restore
+    // 两处），写成「已完成」就是拿一个页面上根本不存在的档位承诺结果。
+    expect(dlg.textContent).toContain("回到「完整」");
+    expect(dlg.textContent).not.toContain("已完成");
     fireEvent.click(within(dlg).getByRole("button", { name: /恢\s*复/ }));
     await waitFor(() => expect(restoreBodies().length).toBe(1));
     expect(restoreBodies()[0].project_id).toBe("p1");

@@ -900,7 +900,7 @@ function ApiWorkbench() {
       centered: true,
       title: "恢复选中的 " + selected.length + " 个接口？",
       content: "全有或全无：只要有一个不在回收站，整批都不会恢复。"
-        + "恢复后有请求内容的回到「已完成」，没请求内容的回到「草稿」。",
+        + "恢复后有请求内容的回到「完整」，没请求内容的回到「草稿」。",
       okText: "恢复",
       onOk: doBatchRestore,
     });
