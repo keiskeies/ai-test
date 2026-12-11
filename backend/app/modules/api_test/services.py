@@ -103,6 +103,25 @@ async def _user_names(db, user_ids: set[str]) -> dict[str, str]:
     }
 
 
+_PROJECT_MEMBER = table("project_member", column("id"), column("project_id"), column("user_id"))
+
+
+async def _assignee(db, project_id: str, wanted: str | None, fallback: str | None) -> str | None:
+    """D400：责任人要落到**本项目成员**上，否则「负责人」这一列会画出一个搜不到的人。
+
+    `functional._check_member` 同码（422 `invalid_owner`）。创建时不传就是创建人自己
+    （fallback）——那是既有行为，老客户端一个键都不发也照旧。
+    """
+    if wanted is None:
+        return fallback
+    hit = (await db.execute(select(_PROJECT_MEMBER.c.id).where(
+        _PROJECT_MEMBER.c.project_id == project_id,
+        _PROJECT_MEMBER.c.user_id == wanted).limit(1))).first()
+    if hit is None:
+        raise ApiError("invalid_owner", "责任人不是本项目成员", 422, {"owner_id": wanted})
+    return wanted
+
+
 def _produced(e: ApiDefinition) -> list[schemas.ProducedRef]:
     # ProducedRef 而不是同形 dict：ApiDefOut.produced 声明的就是 list[ProducedRef]。
     # dict 也能被 pydantic 校验过，但类型检查器只能报「dict 不是 ProducedRef」，
@@ -185,6 +204,21 @@ def _identity(protocol: str, request: dict[str, Any] | None) -> tuple[str, str]:
         raise ApiError("validation_failed", str(exc), 422, {"protocol": protocol}) from exc
 
 
+def _created_status(wanted: str | None, req: dict[str, Any] | None) -> str:
+    """D400：创建的 status——不指定就按「有没有请求配置」推导（既有行为，老客户端零变化）。
+
+    指定 `complete` 但没请求配置 → 422：这条判据与 update 侧同一条，两边都拦的是同一件事
+    （绿色状态点在骗人）。指定 `draft` 则有请求也照收：MS 的「完整」是人的结论，不是
+    「附件齐了」的推论——请求配好了但这版还没写完，是真意图。
+    """
+    if wanted is None:
+        return "complete" if req else "draft"
+    if wanted == "complete" and not req:
+        raise ApiError("validation_failed", "没有请求配置的接口不能标记为完整", 422,
+                       {"status": wanted})
+    return wanted
+
+
 @service(
     perm="api:def:create",
     effect="write",
@@ -226,8 +260,9 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
         method, path = _identity(protocol, req)
     e = ApiDefinition(project_id=payload.project_id, module_id=payload.module_id, name=payload.name,
                       protocol=protocol, method=method, path=path, request=req,
-                      status="complete" if req else "draft",
-                      owner_id=ctx.user_id, project_public=payload.project_public,
+                      status=_created_status(payload.status, req),
+                      owner_id=await _assignee(ctx.db, payload.project_id, payload.owner_id,
+                                               ctx.user_id), project_public=payload.project_public,
                       version_id=await resolve_version_id(ctx.db, payload.project_id, payload.version_id),
                       description=payload.description, tags=join_tags(payload.tags))
     ctx.db.add(e)
@@ -572,10 +607,21 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
         else:
             e.method, e.path = _identity(e.protocol, req)
         e.status = "complete"
+    # D400：状态显式覆盖放在 request 之后——「完整」的含义是**有请求配置**，所以
+    # 没请求的接口写 complete 直接 422，而不是让它带着空 request 亮起绿色状态点。
+    # 反过来（有 request 但标 draft）是合法意图：这版还没写完。
+    if payload.status is not None:
+        if payload.status == "complete" and not e.request:
+            raise ApiError("validation_failed", "没有请求配置的接口不能标记为完整", 422,
+                           {"status": payload.status})
+        e.status = payload.status
     if payload.module_id is not None:
         e.module_id = payload.module_id
     if payload.project_public is not None:
         e.project_public = payload.project_public
+    # D400：责任人三态（与 functional D281 同款），非空才校验成员资格——null 是「取消指派」。
+    if payload.owner_set:
+        e.owner_id = await _assignee(ctx.db, e.project_id, payload.owner_id, None)
     # D282：说明三态 + 标签 None=不改 / []=清空
     if payload.description_set:
         e.description = payload.description

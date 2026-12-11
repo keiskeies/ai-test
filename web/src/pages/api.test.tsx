@@ -3008,3 +3008,187 @@ describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
     expect(screen.queryByTestId("api-doc-view")).toBeNull();
   });
 });
+// ── D400 基础信息：状态 + 责任人可写（api.tsx 的前端半边）───────────────────────
+// 后端那侧钉的是「能不能写」（成员资格、三态、complete 要有请求）。这里钉的是**发不发**：
+// ① 没改的字段整键不发——恒发 status 会和后端「按请求推导状态」抢同一列，恒发
+//    owner_set 会在原负责人是已删账号时让「一个字没改的保存」当场 422；
+// ② 新建留空请求 URL 时整个 request 不发 null——后端 RequestObject.url 是 min_length=1，
+//    把清洗后的空 URL 递过去，用户先撞「url：String should have at least 1 character」，
+//    连草稿都建不出来（MS 新建页就是「先占个名」这个形状）；
+// ③ 责任人候选只来自成员表，但当前负责人哪怕不在成员表也要画得出名字，不能露裸 UUID。
+describe("D400 编辑器的状态与责任人", () => {
+  function member(id: string, name: string) {
+    return { id: "pm-" + id, project_id: "p1", user_id: id, role_code: "MEMBER", account: id, name };
+  }
+  /** members 不传 = 成员接口回 500，用来验「取不到时画空下拉而不是崩」。 */
+  function mockAll(items: ApiDef[], members?: Array<ReturnType<typeof member>>) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/projects/") && url.includes("/members")) {
+        if (members === undefined) {
+          return { ok: false, status: 500, json: async () => ({ code: "boom" }) } as unknown as Response;
+        }
+        return { ok: true, status: 200,
+          json: async () => ({ items: members, next_cursor: null }) } as unknown as Response;
+      }
+      const json = url.includes("/api-modules")
+        ? { tree: [], recycled: [] }
+        : url.includes("/api-definitions")
+          ? { items, next_cursor: null }
+          : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} };
+      return { ok: true, status: 200, json: async () => json } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  /** 按方法抓 body：POST 与 PATCH 分开抓，别让「发错方法」蒙过断言。 */
+  function bodiesBy(method: string): Record<string, unknown>[] {
+    return (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String(c[1]?.method ?? "").toUpperCase() === method
+        && String(c[0]).includes("/api-definitions"))
+      .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
+  }
+  function openSelect(testId: string): void {
+    const sel = document.querySelector('[data-testid="' + testId + '"]') as HTMLElement;
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+  }
+  function optionTexts(): (string | null)[] {
+    const dds = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    return Array.from(dds[dds.length - 1].querySelectorAll(".ant-select-item-option-content"))
+      .map((n) => n.textContent);
+  }
+  function pick(label: string): void {
+    const el = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content"))
+      .find((n) => n.textContent === label) as HTMLElement;
+    fireEvent.click(el);
+  }
+  const chosen = (testId: string) => document
+    .querySelector('[data-testid="' + testId + '"] .ant-select-selection-item')?.textContent;
+
+  it("新建：状态起步「草稿」、责任人「未指派」；候选只来自成员接口", async () => {
+    mockAll([], [member("u2", "李四"), member("u3", "王五")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-new"));
+    await screen.findByTestId("def-name");
+    expect(chosen("def-status")).toBe("草稿");
+    expect(document.querySelector('[data-testid="def-owner"] .ant-select-selection-item')).toBeNull();
+    expect(document.querySelector('[data-testid="def-owner"] .ant-select-selection-placeholder')?.textContent)
+      .toBe("未指派");
+    openSelect("def-owner");
+    await waitFor(() => expect(optionTexts()).toEqual(["李四", "王五"]));
+  });
+
+  it("新建留空请求 URL → POST 的 request 是 null（键在），一个键都不多发", async () => {
+    mockAll([]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-new"));
+    fireEvent.change(await screen.findByTestId("def-name"), { target: { value: "先占个名" } });
+    fireEvent.change(screen.getByTestId("def-path"), { target: { value: "/todo" } });
+    fireEvent.click(screen.getByTestId("api-save"));
+    await waitFor(() => expect(bodiesBy("POST").length).toBe(1));
+    const body = bodiesBy("POST")[0];
+    // 键必须在、值是 null：省略键等于「没提交这个字段」，后端照旧按有无请求推导状态
+    expect("request" in body).toBe(true);
+    expect(body.request).toBeNull();
+    // 状态没动过 = 不发，由后端那一判据给 draft；责任人同理
+    expect("status" in body).toBe(false);
+    expect("owner_id" in body).toBe(false);
+  });
+
+  it("新建填了 URL 并点「完整」→ POST 带 status=complete 与真 request；选人带 owner_id", async () => {
+    mockAll([], [member("u2", "李四")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-new"));
+    fireEvent.change(await screen.findByTestId("def-name"), { target: { value: "查订单" } });
+    fireEvent.change(screen.getByTestId("def-path"), { target: { value: "/order" } });
+    fireEvent.change(screen.getByTestId("req-url"), { target: { value: "http://svc/order" } });
+    openSelect("def-status");
+    pick("完整");
+    await waitFor(() => expect(chosen("def-status")).toBe("完整"));
+    openSelect("def-owner");
+    pick("李四");
+    await waitFor(() => expect(chosen("def-owner")).toBe("李四"));
+    fireEvent.click(screen.getByTestId("api-save"));
+    await waitFor(() => expect(bodiesBy("POST").length).toBe(1));
+    const body = bodiesBy("POST")[0];
+    expect(body.status).toBe("complete");
+    expect(body.owner_id).toBe("u2");
+    expect((body.request as Record<string, unknown>).url).toBe("http://svc/order");
+  });
+
+  it("编辑一个字没改：PATCH 里 status / owner_id / owner_set 三键都不在", async () => {
+    mockAll([def({ id: "d1", status: "complete", owner_id: "u9", owner_name: "赵六" })],
+      [member("u2", "李四")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(await screen.findByTestId("detail-edit"));
+    // 同帧对照：受控值真回填了（不是「下拉压根没这两枚」造成的键缺失）
+    await waitFor(() => expect(chosen("def-status")).toBe("完整"));
+    expect(chosen("def-owner")).toBe("赵六");
+    fireEvent.change(await screen.findByTestId("def-name"), { target: { value: "只改个名" } });
+    fireEvent.click(screen.getByTestId("api-save"));
+    await waitFor(() => expect(bodiesBy("PATCH").length).toBe(1));
+    const body = bodiesBy("PATCH")[0];
+    expect(body.name).toBe("只改个名");
+    expect("status" in body).toBe(false);
+    expect("owner_id" in body).toBe(false);
+    expect("owner_set" in body).toBe(false);
+  });
+
+  it("编辑改状态与责任人 → PATCH 带 status 与 owner_id + owner_set:true", async () => {
+    mockAll([def({ id: "d1", status: "complete", owner_id: "u9", owner_name: "赵六" })],
+      [member("u2", "李四")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(await screen.findByTestId("detail-edit"));
+    await waitFor(() => expect(chosen("def-status")).toBe("完整"));
+    openSelect("def-status");
+    pick("草稿");
+    await waitFor(() => expect(chosen("def-status")).toBe("草稿"));
+    openSelect("def-owner");
+    pick("李四");
+    await waitFor(() => expect(chosen("def-owner")).toBe("李四"));
+    fireEvent.click(screen.getByTestId("api-save"));
+    await waitFor(() => expect(bodiesBy("PATCH").length).toBe(1));
+    expect(bodiesBy("PATCH")[0]).toMatchObject({ status: "draft", owner_id: "u2", owner_set: true });
+  });
+
+  it("当前责任人不在成员表（管理员建的接口）→ 画名字，不画裸 UUID", async () => {
+    // 成员表里只有李四，但这条接口的 owner 是 u9（管理员建的，或那人已不在项目里）
+    mockAll([def({ id: "d1", status: "complete", owner_id: "u9", owner_name: "赵六" })],
+      [member("u2", "李四")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(await screen.findByTestId("detail-edit"));
+    await waitFor(() => expect(chosen("def-owner")).toBe("赵六"));
+    // 打开下拉：成员 + 当前负责人都在，用户能换人，也不会以为这格是空的
+    openSelect("def-owner");
+    await waitFor(() => expect(optionTexts()).toEqual(["李四", "赵六"]));
+  });
+
+  it("owner_name 为空（账号已删）→ 说「已删除 <id 前 8 位>」，不画空名字也不画全 UUID", async () => {
+    mockAll([def({ id: "d1", status: "draft", owner_id: "3f2a1c90-7788-4b00-9aaa-bbbbbbbbbbbb",
+      owner_name: null })], [member("u2", "李四")]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(await screen.findByTestId("detail-edit"));
+    await waitFor(() => expect(chosen("def-owner")).toBe("已删除 3f2a1c90"));
+  });
+
+  it("成员接口 500 → 空下拉 + 那句「成员没取到」，新建流程不受影响", async () => {
+    mockAll([], undefined);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-new"));
+    const hint = await screen.findByText("成员没取到：这枚下拉是空的，不是本项目没人");
+    expect(hint).not.toBeNull();
+    fireEvent.change(await screen.findByTestId("def-name"), { target: { value: "照样能建" } });
+    fireEvent.change(screen.getByTestId("def-path"), { target: { value: "/ok" } });
+    fireEvent.click(screen.getByTestId("api-save"));
+    await waitFor(() => expect(bodiesBy("POST").length).toBe(1));
+    expect(bodiesBy("POST")[0].name).toBe("照样能建");
+  });
+});

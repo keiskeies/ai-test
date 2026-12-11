@@ -293,6 +293,13 @@ class ApiDefCreateIn(BaseModel):
     # D282：接口说明与标签（标签存逗号串，去重保序；空列表 = 无标签）
     description: str | None = None
     tags: list[str] = Field(default_factory=list)
+    # D400：创建时可指派责任人（MS 的基础信息里责任人默认创建人，但允许换人）。
+    # status 也可指定，但**只收 draft/complete**，且 complete 仍要真的有请求配置
+    # （见 services.api_definition_create 的守卫）：写 complete 而不给 request 就是凭空
+    # 造一个「完整但没有请求」的接口——那是假状态，比少个字段更糟。
+    # 反过来「填了请求但标 draft」是真需求（这版还没写完），不放开就会亮一颗骗人的绿点。
+    status: Literal["draft", "complete"] | None = None
+    owner_id: str | None = None
 
     version_id: str | None = None
 
@@ -446,6 +453,13 @@ class ApiDefUpdateIn(BaseModel):
     description: str | None = None
     description_set: bool = False
     tags: list[str] | None = None
+    # D400：状态与责任人照 MS 的基础信息可写。
+    # status 用 Literal 而不是 str：`recycled` 也落在这同一列，放开成 str 就等于
+    # 给编辑接口开了一条「不走走回收服务就进回收站」的旁路（那条要级联用例、要出账）。
+    status: Literal["draft", "complete"] | None = None
+    # owner 三态与 functional D281 同款：不带 = 不改、带 null = 清空、带值 = 改且必须是成员。
+    owner_id: str | None = None
+    owner_set: bool = False
 
     version_id: str | None = None
 

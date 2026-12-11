@@ -55,7 +55,7 @@ import type { ColumnChoice, ColumnPref, FilterDoc } from "../shared/listFilters"
 import { useServerList } from "../shared/useServerList";
 import MasterDetail from "../ui/MasterDetail";
 import ListFooter from "../ui/ListFooter";
-import type { ApiDef, ApiDefCaseSummary, Page, RunRow } from "../api/api";
+import type { ApiDef, ApiDefCaseSummary, MemberRow, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
 /** 列设置面板要露的列（key 必须与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
@@ -244,7 +244,34 @@ function ApiWorkbench() {
   const editorProtocol = editing && editing !== "new" ? (editing.protocol ?? "http") : newProtocol;
   const editorIsHttp = editorProtocol === "http";
   const [form, setForm] = useState({ name: "", path: "", module_id: null as string | null, project_public: true,
-    description: "", tags: [] as string[], version_id: null as string | null });
+    description: "", tags: [] as string[], version_id: null as string | null,
+    // D400：状态与责任人可写（对齐 MS 基础信息）。发送条件见 save()：状态与库里不同才发、
+    // 责任人与库里不同才发——没改就不发，避免「改个名字顺手把状态/负责人重写一遍」。
+    status: "draft", owner_id: null as string | null });
+  // D400：责任人候选只能来自项目成员表（口径同 functionalCaseDetail）。取不到就画空下拉
+  // 并留 placeholder——拿用户列表填这枚下拉会选出非成员，后端一律 422。
+  const [members, setMembers] = useState<MemberRow[]>([]);
+  useEffect(() => {
+    let dead = false;
+    get<{ items: MemberRow[] }>("/projects/" + encodeURIComponent(pid) + "/members", { silent: true })
+      .then((r) => { if (!dead) setMembers(r.items ?? []); })
+      .catch(() => { if (!dead) setMembers([]); });
+    return () => { dead = true; };
+  }, [pid]);
+  // D400：选择框里必须画得出**当前**责任人，哪怕他不在成员表里。这不是装饰：管理员在
+  // 别人项目里建的接口，owner 默认就是那位管理员（创建人 fallback，后端不查成员资格），
+  // 而 /members 要 ensure_member，拿不到他。缺了这一项，antd 会把裸 UUID 画进选择框——
+  // 用户看到「责任人 = 3f2a1c90」，既不知道这格已经有值，也认不出那是谁。
+  // 名字用后端 join 回来的 owner_name；它为 null 就是账号真查不到，照实说，不画空名字。
+  const ownerOptions = useMemo(() => {
+    const opts = members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }));
+    const cur = form.owner_id;
+    if (cur && !opts.some((o) => o.value === cur)) {
+      const named = editing && editing !== "new" ? editing.owner_name : null;
+      opts.push({ value: cur, label: named ?? "已删除 " + cur.slice(0, 8) });
+    }
+    return opts;
+  }, [members, form.owner_id, editing]);
   // D295：版本下拉候选（一份共用，见 shared/versionOptions；取不到 = 下拉不出现，不影响建接口）
   const versionOpts = useVersionOptionsFetch(pid);
   const [saving, setSaving] = useState(false);
@@ -625,7 +652,7 @@ function ApiWorkbench() {
       setNewProtocol(preferred);
       setRawReq({});
       setForm({ name: "", path: "", module_id: moduleId, project_public: true,
-        description: "", tags: [], version_id: null });
+        description: "", tags: [], version_id: null, status: "draft", owner_id: null });
     } else {
       setDraft(toDraft(target.request));
       setNewProtocol(target.protocol ?? "http");
@@ -635,6 +662,10 @@ function ApiWorkbench() {
         project_public: target.project_public,
         description: target.description ?? "", tags: target.tags ?? [],
         version_id: target.version_id ?? null,
+        // recycled 不进选择框（那是回收站服务的写位），画成「草稿」档，避免一开抽屉就把
+        // 「回收站」摆成一个可选项；回收与否走行菜单的回收/恢复，不走这枚下拉。
+        status: target.status === "recycled" ? "draft" : target.status,
+        owner_id: target.owner_id ?? null,
       });
     }
   }
@@ -644,9 +675,8 @@ function ApiWorkbench() {
     const pathv = form.path.trim();
     if (!name) { message.warning("接口名必填"); return; }
     if (editorIsHttp && !pathv) { message.warning("路径必填"); return; }
-    const request = editorIsHttp
-      ? cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>
-      : rawReq;
+    // 非 HTTP 协议的「身份」字段（主机/端口、地址、连接…）缺了就没法运行，先拦在这里：
+    // 后端只会说「配置不合法」，说不出缺的是哪一格。
     if (!editorIsHttp && !protocolIdentity(editorProtocol, rawReq)) {
       message.warning(editorProtocol === "tcp" ? "主机与端口必填"
         : editorProtocol === "websocket" ? "地址必填（ws:// 或 wss://）"
@@ -659,28 +689,55 @@ function ApiWorkbench() {
     setSaving(true);
     try {
       const description = form.description.trim() ? form.description : null;
+      // D400：HTTP 的「草稿」= 连请求 URL 都还没填。此时**整个 request 不发**：后端
+      // RequestObject.url 是 min_length=1，把清洗后的空 URL 递过去只会换来一句
+      // 「url：String should have at least 1 character」——用户先撞后端必填，才轮得到
+      // 「路径必填」。空 URL 走无请求分支，库里才真存得出 request=null 的草稿（MS 新建页
+      // 就是这个形状：先占个名，回头再补请求）。
+      // 已有请求配置的接口不这么放过：把 URL 清空是坏输入，照旧交给后端拒。静默省略键
+      // 会让用户看到「已保存」而旧请求原样躺着——那是更难看的一种骗人。
+      const hasReqUrl = Boolean(String(draft.url ?? "").trim());
+      const blankDraft = editorIsHttp && !hasReqUrl
+        && !(editing !== "new" && editing?.request);
+      const request = !editorIsHttp
+        ? rawReq
+        : blankDraft ? null : cleanRequest(fromDraft(draft)) as unknown as Record<string, unknown>;
       if (editing === "new") {
         await post<ApiDef>("/api-definitions", {
           project_id: pid, name, protocol: editorProtocol,
-          method: editorIsHttp ? String(request.method ?? "GET") : "",
+          method: editorIsHttp ? String(request?.method ?? "GET") : "",
           path: editorIsHttp ? pathv : "",
           request,
           module_id: form.module_id, project_public: form.project_public,
           description, tags: form.tags,
           // D295：不选 = 交给后端取项目最新版本（不是"显式绑定 null"）
           ...(form.version_id ? { version_id: form.version_id } : {}),
+          // D400：status 只在用户真的动过这枚下拉时才发（新建的起点恒是 draft，所以
+          // 「与 draft 不同」就是「动过」）。不动 = 不发，由后端按「有没有请求配置」推导——
+          // 前端替它写死 complete 会造出「完整但没请求」的假状态，写死 draft 又会让填好
+          // 请求的新接口一进列表就亮黄点。两头都错，所以交给后端那一判据。
+          ...(form.status !== "draft" ? { status: form.status } : {}),
+          ...(form.owner_id ? { owner_id: form.owner_id } : {}),
         });
         message.success("接口已创建");
       } else if (editing) {
         const out = await patch<ApiDef>("/api-definitions/" + editing.id, {
           project_id: pid, name, protocol: editorProtocol,
           ...(editorIsHttp ? { path: pathv } : {}),
-          request,
+          ...(request !== null ? { request } : {}),
           module_id: form.module_id, version: editing.version,
           // D282：说明三态（本抽屉保存 = 用户眼前所见即所存），标签 [] 即清空
           description, description_set: true, tags: form.tags,
           // D295：版本三态——抽屉里的值就是用户看到的值（清空 = 解绑）
           version_id: form.version_id, version_set: true,
+          // D400：状态与责任人**只在真的变了才发**。这不是省字节：
+          // ① status 恒发会让「改个名字」把后端刚按请求推导出的状态再覆盖一遍（两边抢同一列）；
+          // ② owner 恒发（owner_set=true）在原负责人是已删账号时会 422「不是本项目成员」——
+          //    用户一个字没改却保存失败。没改就不发，后端那一列原样不动，两头的假象都没有。
+          ...(form.status !== (editing.status === "recycled" ? "draft" : editing.status)
+            ? { status: form.status } : {}),
+          ...(form.owner_id !== (editing.owner_id ?? null)
+            ? { owner_id: form.owner_id, owner_set: true } : {}),
         });
         message.success("已保存 v" + out.version);
       } else {
@@ -1440,6 +1497,23 @@ function ApiWorkbench() {
                     onChange={(v) => setForm({ ...form, version_id: v ?? null })} />
                 </EditorField>
               )}
+              {/* D400：责任人 + 状态（MS 基础信息的两项，此前只有读侧）。放版本之后、可见性
+                  开关之前：上面是「这条接口是什么」的身份段，下面是「归谁、到什么程度」。 */}
+              <EditorField label="责任人" hint={ownerOptions.length === 0
+                ? "成员没取到：这枚下拉是空的，不是本项目没人"
+                : "可留空：还没定人时不伪造默认指派"}>
+                <Select allowClear showSearch optionFilterProp="label" data-testid="def-owner"
+                  style={{ width: "100%" }} value={form.owner_id ?? undefined} placeholder="未指派"
+                  options={ownerOptions}
+                  onChange={(v) => setForm({ ...form, owner_id: v ?? null })} />
+              </EditorField>
+              <EditorField label="状态" hint={form.status === "draft"
+                ? "草稿 = 请求还没配好；填了请求 URL 保存后自动算完整"
+                : "「完整」要求真的有请求配置，否则保存会被拒"}>
+                <Select data-testid="def-status" style={{ width: "100%" }} value={form.status}
+                  options={[{ value: "draft", label: "草稿" }, { value: "complete", label: "完整" }]}
+                  onChange={(v) => setForm({ ...form, status: v })} />
+              </EditorField>
               {/* 可见性紧跟在「身份」字段之后：它决定这条接口对谁出现，比描述/标签更该在首屏 */}
               {editing === "new" && (
                 <div className="tp-record-editor__switch">
