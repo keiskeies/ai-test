@@ -36,6 +36,18 @@ export interface ReqBody { type: BodyType; content?: string | null }
 /** D400：连接/响应双超时，字段名与后端 schemas.Timeouts 逐项一致。 */
 export interface ReqTimeouts { connect_ms: number; response_ms: number }
 
+/** D503：请求级 SQL 操作，字段与后端 schemas.SqlOp 逐项一致。 */
+export interface ReqSqlOp {
+  data_source: string;
+  sql: string;
+  params?: Record<string, unknown>;
+  commit?: boolean;
+  max_rows?: number;
+  timeout_ms?: number;
+  result_variable?: string | null;
+  variable_names?: string[];
+}
+
 // §7.1 auth 子集：一期只有 none/basic/bearer（apikey 执行层点名拒绝，UI 不给入口）
 export type AuthType = "none" | "basic" | "bearer";
 export interface ReqAuth {
@@ -137,6 +149,9 @@ export interface RequestObject {
   /** D502：请求级等待毫秒（对齐 MS「等待控制器」）。0 有语义（等于不等），不填 = 不等。 */
   pre_delay_ms?: number | null;
   post_delay_ms?: number | null;
+  /** D503：请求级前置/后置 SQL（对齐 MS 的 JDBC 处理器）。data_source 指向环境 databases 的 id。 */
+  pre_sql?: ReqSqlOp | null;
+  post_sql?: ReqSqlOp | null;
   assertions?: Assertion[];
   /** D496：请求级前置/后置脚本（Python 正文，执行核在渲染前/响应后各跑一次）。 */
   scripts?: RequestScripts;
@@ -326,6 +341,33 @@ export function cleanTimeouts(t?: Partial<ReqTimeouts> | null): ReqTimeouts | nu
 }
 
 /**
+ * D503：请求级 SQL 操作的清洗。数据源与 SQL 都非空才落键——半条操作存进去，
+ * 执行时只会得到一句「缺少数据源」，不如保存时就不收（界面另有「两个都填才生效」提示）。
+ * 数值档给后端同款边界（max_rows 1..100000、timeout 1..600000）。
+ */
+export function cleanSqlOp(op?: Partial<ReqSqlOp> | null): ReqSqlOp | null {
+  const dataSource = String(op?.data_source ?? "").trim();
+  const sql = String(op?.sql ?? "").trim();
+  if (!dataSource || !sql) return null;
+  const maxRows = Number(op?.max_rows ?? 1000);
+  const timeout = Number(op?.timeout_ms ?? 10000);
+  const rv = String(op?.result_variable ?? "").trim();
+  const names = (op?.variable_names ?? []).map((n) => String(n).trim()).filter(Boolean);
+  const params = op?.params && typeof op.params === "object" && !Array.isArray(op.params)
+    ? op.params : {};
+  return {
+    data_source: dataSource,
+    sql,
+    params: params as Record<string, unknown>,
+    commit: op?.commit !== false,
+    max_rows: Number.isFinite(maxRows) ? Math.min(100000, Math.max(1, Math.trunc(maxRows))) : 1000,
+    timeout_ms: Number.isFinite(timeout) ? Math.min(600000, Math.max(1, Math.trunc(timeout))) : 10000,
+    ...(rv ? { result_variable: rv } : {}),
+    variable_names: names,
+  };
+}
+
+/**
  * D499 两档计数（重试次数 / 跳数上限）的清洗：只认正整数。字符串、布尔、小数、负数
  * 这些从客户端 JSON 直接进来的脏值一律当作没填——猜成 0 是把「跟随后端默认」说成
  * 「我配过」，猜成别的数是替用户编配置。
@@ -374,6 +416,11 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   if (preWait) out.pre_delay_ms = preWait;
   const postWait = cleanNonNeg(r.post_delay_ms);
   if (postWait) out.post_delay_ms = postWait;
+  // D503：前置/后置 SQL。两个必填档都填了才落键（半条操作 = 保存时就拒，不留到执行时）。
+  const preSql = cleanSqlOp(r.pre_sql);
+  if (preSql) out.pre_sql = preSql;
+  const postSql = cleanSqlOp(r.post_sql);
+  if (postSql) out.post_sql = postSql;
   const scripts = cleanScripts(r.scripts);
   if (scripts) out.scripts = scripts;
   const response = cleanResponse(r.response);

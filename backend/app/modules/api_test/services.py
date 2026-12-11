@@ -1461,7 +1461,9 @@ async def _run_env_request(req: dict, *, env: dict, variables: dict[str, str],
             tls=ssl_ctx)
     result = await run_api(req, variables=variables, transport=effective_transport,
                            http_options=http_opts, env_auth=env.get("auth") or None,
-                           ssl_context=ssl_ctx)
+                           ssl_context=ssl_ctx,
+                           # D503：请求级前置/后置 SQL 的数据源来自**环境** databases。
+                           databases=env.get("databases") or [])
     # 提取器（D356 + D397 环境级）：网络失败时不作用——没有响应就没有「从响应里取」，而
     # ok=False 已经把这次执行判负了，再补一条「提取失败」只会把「靶场没起」说成「提取器写错」。
     #

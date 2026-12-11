@@ -329,7 +329,9 @@ async def _send(ctx: ExecutionContext, key: str, req: dict, *, subject: str | No
         # 不存在「渲染后的请求」这个东西 ⇒ detail 存模板（如实）。这是全文件唯一存模板的腿。
         result = await run_api(req, variables=step_vars, transport=ctx.transport,
                                http_options=ctx.http_options, cookies=ctx.cookies,
-                               env_auth=ctx.env_auth or None, ssl_context=ctx.ssl_context)
+                               env_auth=ctx.env_auth or None, ssl_context=ctx.ssl_context,
+                               # D503：场景里直连的 HTTP 同样要能跑请求级前后置 SQL。
+                               databases=ctx.databases)
     except MissingVar as e:  # 不发半个模板：拿半渲染的请求打目标系统，坏了也算在它头上
         msg = "缺少变量：${" + e.name + "}"
         return StepOutcome("error", msg, _detail(ctx, key=key, request=req, error=msg),

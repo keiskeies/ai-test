@@ -16,7 +16,7 @@ from app.shared.assertions import ResponseView, evaluate
 from app.shared.env_scripts import phase_runs, run_phase, scripts_config
 from app.shared.pairs import pair_enabled, pair_rows
 from app.shared.request_auth import build_auth_kwargs
-from app.shared.vars import render_deep
+from app.shared.vars import MissingVar, render_deep
 
 MAX_BODY_CHARS = 1_000_000  # Review Focus 2：超量截断 + truncated 标记
 _TEXT_HINTS = ("json", "text", "xml", "html", "urlencoded", "javascript")
@@ -202,6 +202,52 @@ async def _sleep_cancellable(ms: int) -> None:
         left -= chunk
 
 
+def _sql_op(req: dict, key: str) -> dict | None:
+    v = req.get(key)
+    return v if isinstance(v, dict) and v.get("data_source") and v.get("sql") else None
+
+
+async def _run_sql_op(op: dict, *, databases: list | None, sql_executor: Any,
+                      render: dict[str, str]) -> tuple[dict[str, str], str | None]:
+    """跑一条请求级 SQL（D503）：返回 (要写回的变量, 错误)。任何失败都转成人话，不抛。
+
+    数据源按 id 从**环境** databases 里取——请求只存 id，凭据永远只在环境里。
+    """
+    ds = str(op.get("data_source"))
+    db = next((d for d in (databases or []) if str(d.get("id")) == ds), None)
+    if db is None:
+        return {}, ("数据源「" + ds + "」不在当前环境配置里：请先在环境面板添加，"
+                    "或在操作里选其它数据源")
+    try:
+        sql = render_deep(op.get("sql") or "", render)
+        params = render_deep(op.get("params") or {}, render)
+    except MissingVar as e:
+        return {}, "缺少变量：${" + e.name + "}"
+    fn = sql_executor or _default_sql_executor
+    try:
+        out = await fn(db, sql, params, max_rows=int(op.get("max_rows") or 1000),
+                       timeout_ms=int(op.get("timeout_ms") or 10000),
+                       commit=bool(op.get("commit", True)))
+    except Exception as e:  # noqa: BLE001 SQL 侧任何失败都要变成结论，不是 500
+        return {}, type(e).__name__ + ": " + str(e)[:180]
+    written: dict[str, str] = {}
+    rv = op.get("result_variable")
+    if isinstance(rv, str) and rv.strip():
+        written[rv.strip()] = out.body_text()
+    names = op.get("variable_names") or []
+    if names and out.rows:
+        first = out.rows[0]
+        for n in names:
+            if isinstance(n, str) and n in first:
+                written[n] = str(first[n])
+    return written, None
+
+
+async def _default_sql_executor(db, sql, params, **kw):
+    from app.shared.sql_exec import execute_sql
+    return await execute_sql(db, sql, params, **kw)
+
+
 def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     """渲染后的 request dict → httpx 请求参数（§7.1 body 类型子集）。
 
@@ -297,6 +343,13 @@ def _script_actual(head: str, logs: list[str]) -> str:
     return head + ("；日志：" + " / ".join(logs[-5:]) if logs else "")
 
 
+def _request_sql_row(phase: str, passed: bool, actual: str) -> dict:
+    """请求级 SQL 的执行行（D503）：与 request_script 同为请求作用域的处置动作。"""
+    return {"type": "request_sql", "path": phase, "passed": passed,
+            "expected": ("前置 SQL 执行成功" if phase == "pre" else "后置 SQL 执行成功"),
+            "actual": actual, "error": None, "scope": "request"}
+
+
 def _response_snapshot(result: RunResult) -> dict:
     """本次响应的只读快照，形状与 assert/extract/handlers._response_view 逐字相同。
 
@@ -313,7 +366,9 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
                   http_options: dict | None = None,
                   cookies: httpx.Cookies | None = None,
                   env_auth: dict | None = None,
-                  ssl_context: ssl.SSLContext | None = None) -> RunResult:
+                  ssl_context: ssl.SSLContext | None = None,
+                  databases: list | None = None,
+                  sql_executor: Any = None) -> RunResult:
     """渲染 ${var}（未定义向上抛 MissingVar，由入口转 422）→ 发送 → 断言。网络异常 → ok=False 不抛。
 
     http_options 来自环境的 HTTP 配置（env_resolve）：跟随重定向 / 证书校验 / HTTP2。
@@ -358,6 +413,19 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     pre_wait = _wait_ms(request, "pre_delay_ms")
     if pre_wait:
         await _sleep_cancellable(pre_wait)
+    # D503：前置 SQL（对齐 MS 的 JDBCPreProcessor）。放在渲染之前：它写回的变量参与本次
+    # 请求渲染；失败则一个请求都不发——拿半个环境去请求，坏了算谁的。
+    pre_sql = _sql_op(request, "pre_sql")
+    if pre_sql is not None:
+        sql_vars, sql_err = await _run_sql_op(pre_sql, databases=databases,
+                                              sql_executor=sql_executor, render=render_vars)
+        if sql_err:
+            return RunResult(False, None, {}, None, False, 0, 0,
+                             "前置 SQL 失败：" + sql_err,
+                             [_request_sql_row("pre", False, sql_err)],
+                             sent_request=None)
+        render_vars.update(sql_vars)
+        rows.append(_request_sql_row("pre", True, "执行成功"))
     req = render_deep(payload, render_vars)
     # D400：REST 路径参数在 `${var}` 之后展开，并写回 req['url']——sent_request 是报告的
     # 证据面（D368），它必须显示真正发出去的那条 URL，而不是展开前的模板。
@@ -422,6 +490,22 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     post_wait = _wait_ms(request, "post_delay_ms")
     if post_wait:
         await _sleep_cancellable(post_wait)
+    # D503：后置 SQL（对齐 MS 的 JDBCPostProcessor）。失败 = 本次不成立，但响应证据保留
+    # （与后置脚本同一处置：证据与结论分家）。
+    post_sql = _sql_op(request, "post_sql")
+    if post_sql is not None:
+        sql_vars, sql_err = await _run_sql_op(post_sql, databases=databases,
+                                              sql_executor=sql_executor, render=render_vars)
+        if sql_err:
+            res.ok = False
+            res.error = "后置 SQL 失败：" + sql_err
+            res.assertions = rows + [_request_sql_row("post", False, sql_err)]
+            return res
+        render_vars.update(sql_vars)
+        rows = rows + [_request_sql_row("post", True, "执行成功")]
+        res.assertions = rows
+        # 与 script_vars 同族：SQL 写回的变量也要让调用方带走（后续步骤可读）。
+        res.script_vars = {**(res.script_vars or {}), **sql_vars}
     # 后置脚本（D496）：只在真的收到响应之后跑——没有「响应之后」可言就没什么可读。
     # 变量表用的是本次执行真正生效的那一份（含前置脚本刚写的），脚本读到的与请求读到的一致。
     if phase_runs(sc["teardown"]):
@@ -437,5 +521,6 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
             res.assertions = rows + [_script_row("teardown", False, _script_actual(td_err, td_logs))]
             return res
         res.assertions = rows + [_script_row("teardown", True, _script_actual("执行成功", td_logs))]
-        res.script_vars = td_vars
+        # D503：后置 SQL 的变量已经在 res.script_vars 里，脚本变量叠上去而不是覆盖。
+        res.script_vars = {**(res.script_vars or {}), **td_vars}
     return res

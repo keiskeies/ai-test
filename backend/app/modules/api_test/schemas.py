@@ -240,6 +240,25 @@ class ResponseContract(BaseModel):
         return check_pairs(v)
 
 
+class SqlOp(BaseModel):
+    """请求级前置/后置 SQL 操作（D503，对齐 MS 前置/后置操作的 JDBC 处理器）。
+
+    数据源是**环境的**数据源（env.databases 的 id），不是请求自带连接串——凭据仍然只存
+    在环境里，请求只引用 id；执行核本身不碰 DB 配置，由调用方把环境 databases 递进来。
+    `variable_names` / `result_variable` 与 MS 同形状：前者取首行按列名逐个写回变量，
+    后者把行集整体以 JSON 文本落到一个变量。
+    """
+
+    data_source: str = Field(min_length=1, max_length=128)
+    sql: str = Field(min_length=1, max_length=200_000)
+    params: dict[str, Any] = {}
+    commit: bool = True
+    max_rows: int = Field(default=1000, ge=1, le=100000)
+    timeout_ms: int = Field(default=10000, ge=1, le=600000)
+    result_variable: str | None = Field(default=None, max_length=128)
+    variable_names: list[str] = []
+
+
 class RequestScriptOne(BaseModel):
     """请求级单段脚本（D496）：**只收内联正文**，形状与环境脚本同词表。
 
@@ -311,6 +330,9 @@ class RequestObject(BaseModel):
     # 同值——单条请求把 worker 挂住是定时队列的天敌；0 有语义（等于不等），故 ge=0。
     pre_delay_ms: int | None = Field(default=None, ge=0, le=30000)
     post_delay_ms: int | None = Field(default=None, ge=0, le=30000)
+    # D503：请求级前置/后置 SQL（对齐 MS 的 JDBC 处理器）。数据源指向环境 databases。
+    pre_sql: SqlOp | None = None
+    post_sql: SqlOp | None = None
     assertions: list[Assertion] = []
     # D496：请求级前置/后置脚本。执行层真消费（`execution/core.run_api` 在渲染前跑 setup、
     # 拿到响应后跑 teardown），三条语义与环境脚本同尺（同一沙箱、同一把护栏）。
@@ -922,7 +944,7 @@ PRIORITIES = {"P0", "P1", "P2", "P3"}
 # req 里的这些键）已通，这里补齐「存得下」那半条链。
 OVERLAY_KEYS = ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
                 "timeouts", "follow_redirects", "connect_retries", "max_redirects",
-                "pre_delay_ms", "post_delay_ms")
+                "pre_delay_ms", "post_delay_ms", "pre_sql", "post_sql")
 
 class CaseOverlay(BaseModel):
 
@@ -943,6 +965,9 @@ class CaseOverlay(BaseModel):
     # D502：请求级等待（前置/后置）。口径与 RequestObject 同名段逐字一致。
     pre_delay_ms: int | None = Field(default=None, ge=0, le=30000)
     post_delay_ms: int | None = Field(default=None, ge=0, le=30000)
+    # D503：请求级前置/后置 SQL。形状与 RequestObject 同名段同一个 SqlOp。
+    pre_sql: SqlOp | None = None
+    post_sql: SqlOp | None = None
 
     @field_validator("params", "headers", mode="after")
     @classmethod

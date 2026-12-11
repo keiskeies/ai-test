@@ -32,7 +32,7 @@ OVERLAY_KEYS: dict[str, tuple[str, ...]] = {
     # D501：「其他设置」四档入 HTTP 覆盖层——与 api_test/schemas.py 的 OVERLAY_KEYS 同字符串。
     "http": ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
              "timeouts", "follow_redirects", "connect_retries", "max_redirects",
-             "pre_delay_ms", "post_delay_ms"),
+             "pre_delay_ms", "post_delay_ms", "pre_sql", "post_sql"),
     "tcp": ("host", "port", "payload", "encoding", "read_mode", "read_bytes",
             "max_bytes", "connect_timeout_ms", "read_timeout_ms"),
     "sql": ("data_source", "sql", "params", "max_rows", "timeout_ms", "commit"),

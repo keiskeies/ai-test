@@ -5,7 +5,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
 import { BODY_TYPES, METHODS, cleanCount, cleanNonNeg, formDataContent, formDataRows, pairEnabled } from "./req";
 import type {
-  Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
+  Assertion, AuthType, BodyType, ExtractorRow, Pair, ReqSqlOp, RequestObject, ResponseDraft,
 } from "./req";
 import { PairEmpty, PairTable, copyPair } from "./PairTable";
 import ResponseEditor from "./ResponseEditor";
@@ -52,6 +52,9 @@ export interface DraftOther {
   /** D502：前置/后置等待毫秒（对齐 MS「等待控制器」），null = 不等。 */
   pre_delay_ms: number | null;
   post_delay_ms: number | null;
+  /** D503：请求级前置/后置 SQL（对齐 MS 的 JDBC 处理器），null = 不配。 */
+  pre_sql: ReqSqlOp | null;
+  post_sql: ReqSqlOp | null;
 }
 
 export interface Draft extends DraftOther {
@@ -72,6 +75,25 @@ export interface Draft extends DraftOther {
   response: ResponseDraft;
 }
 
+/** D503：读一条请求级 SQL。老数据/脏形状一律回落成「有数据源+SQL 的合法对象」或 null。 */
+function readSqlOp(op?: Partial<ReqSqlOp> | null): ReqSqlOp | null {
+  if (!op || typeof op !== "object") return null;
+  const dataSource = String(op.data_source ?? "");
+  const sql = String(op.sql ?? "");
+  if (!dataSource.trim() && !sql.trim()) return null;
+  return {
+    data_source: dataSource,
+    sql,
+    params: (op.params && typeof op.params === "object" && !Array.isArray(op.params)
+      ? op.params : {}) as Record<string, unknown>,
+    commit: op.commit !== false,
+    max_rows: Number(op.max_rows) > 0 ? Number(op.max_rows) : 1000,
+    timeout_ms: Number(op.timeout_ms) > 0 ? Number(op.timeout_ms) : 10000,
+    result_variable: op.result_variable ?? "",
+    variable_names: Array.isArray(op.variable_names) ? op.variable_names.map(String) : [],
+  };
+}
+
 /** 其他设置的读取：老数据只有 timeout_ms，双超时留空即回退它。 */
 function readOther(r?: Partial<RequestObject> | null): DraftOther {
   return {
@@ -83,6 +105,9 @@ function readOther(r?: Partial<RequestObject> | null): DraftOther {
     // D502：等待允许 0（= 不等），所以用「非负整数」清洗，不是 cleanCount（>0）。
     pre_delay_ms: cleanNonNeg(r?.pre_delay_ms),
     post_delay_ms: cleanNonNeg(r?.post_delay_ms),
+    // D503：SQL 两档在草稿里保持原始对象（编辑时逐字段改），落键前的清洗交给 cleanRequest。
+    pre_sql: readSqlOp(r?.pre_sql),
+    post_sql: readSqlOp(r?.post_sql),
   };
 }
 
@@ -176,6 +201,8 @@ export function fromDraft(d: Draft): RequestObject {
     max_redirects: d.max_redirects,
     pre_delay_ms: d.pre_delay_ms,
     post_delay_ms: d.post_delay_ms,
+    pre_sql: d.pre_sql,
+    post_sql: d.post_sql,
     assertions: d.assertions.filter((a) => a.type),
     // 草稿里两枝恒在，是否落键交给 `cleanScripts`（没正文的一段不落，见 req.ts）。
     scripts: d.scripts,
@@ -228,6 +255,36 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
   // 双超时半填：执行层要求两项都有才生效，所以这里当场说出来，不让用户以为填了
   const halfTimeout = ((value.connect_ms === null) !== (value.response_ms === null));
   const patchOther = (p: Partial<DraftOther>) => patch(p);
+  /** D503：一条请求级 SQL 的编辑块。字段与后端 SqlOp 同名；params 用 JSON 文本编辑。 */
+  const sqlBlock = (key: "pre_sql" | "post_sql", label: string, hint: string) => {
+    const op = value[key];
+    const setOp = (p: Partial<ReqSqlOp>) =>
+      patchOther({ [key]: { ...(op ?? { data_source: "", sql: "" }), ...p } } as Partial<DraftOther>);
+    return (
+      <div key={key}>
+        <div className="tp-field-label">{label}</div>
+        <div className="tp-field-hint">{hint}；数据源填环境「数据库配置」里的数据源 ID。两项都填才生效。</div>
+        <Space direction="vertical" style={{ width: "100%", marginTop: 6 }} size={6}>
+          <Input data-testid={testIdPrefix + "-" + key + "-ds"} style={{ width: 320 }}
+            placeholder="数据源 ID（环境 → 数据库配置）" disabled={readOnly}
+            value={op?.data_source ?? ""} onChange={(e) => setOp({ data_source: e.target.value })} />
+          <Input.TextArea data-testid={testIdPrefix + "-" + key + "-sql"} rows={3} disabled={readOnly}
+            placeholder="select id, name from orders where id = :id（命名参数，支持 ${变量}）"
+            value={op?.sql ?? ""} onChange={(e) => setOp({ sql: e.target.value })} />
+          <Space wrap size={12}>
+            <Input style={{ width: 220 }} addonBefore="结果变量" placeholder="可选：行集落到该变量"
+              disabled={readOnly} value={op?.result_variable ?? ""}
+              onChange={(e) => setOp({ result_variable: e.target.value })} />
+            <Input style={{ width: 220 }} addonBefore="取首行列" placeholder="可选，逗号分隔"
+              disabled={readOnly} value={(op?.variable_names ?? []).join(",")}
+              onChange={(e) => setOp({ variable_names: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} />
+            <Switch checked={op?.commit !== false} disabled={readOnly}
+              checkedChildren="提交事务" unCheckedChildren="只读" onChange={(v) => setOp({ commit: v })} />
+          </Space>
+        </Space>
+      </div>
+    );
+  };
   // 计数只算真会跑的那几段：勾了启用却没正文，执行核当没填（env_scripts.phase_runs），
   // 把「勾了没写」报成 1 就是在给一份没跑过脚本的报告虚报。
   const scriptCount = (["setup", "teardown"] as const)
@@ -442,6 +499,11 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 placeholder="不等" disabled={readOnly} value={value.post_delay_ms}
                 onChange={(v) => patchOther({ post_delay_ms: v == null ? null : cleanNonNeg(Number(v)) })} />
             </div>
+            {/* D503：请求级 SQL（对齐 MS 前置/后置操作里的 SQL，数据源指向环境「数据库配置」的 id）。
+                手工填 id 而不是下拉：请求编辑器不持有环境详情（那是 api.tsx 的 EnvSelect 状态），
+                为了一个下拉再造一条环境配置加载链路，会把「切换环境后候选不同步」引进来。 */}
+            {sqlBlock("pre_sql", "前置 SQL", "请求发出前执行；写回的变量参与本次请求渲染，失败则不发请求")}
+            {sqlBlock("post_sql", "后置 SQL", "收到响应后执行；结果变量写到 script_vars 供后续步骤使用")}
           </div>
         ) },
         // 前后置脚本只在接口定义里画（见 showScripts 注释：用例覆盖层存不下它）。
