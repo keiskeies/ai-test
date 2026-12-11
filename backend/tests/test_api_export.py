@@ -126,6 +126,7 @@ async def test_roundtrip_same_project_all_skip(client, make_user) -> None:
         await _mkdef(client, h, pid, d)
     exported = await _export(client, h, pid)
     assert exported["exported"] == len(DEFS) and exported["notes"] == []
+    before = await _defs(client, h, pid)
     text = json.dumps(exported["openapi"], ensure_ascii=False)
     prev = await _preview(client, h, pid, text)
     assert prev["errors"] == []
@@ -140,7 +141,10 @@ async def test_roundtrip_same_project_all_skip(client, make_user) -> None:
     after = await _defs(client, h, pid)
     assert set(after) == {d["name"] for d in DEFS}
     for d in DEFS:  # 全跳过后一行没动（version 仍是 1）
-        assert after[d["name"]]["version"] == 1 and after[d["name"]]["request"] == d["request"]
+        # 比的是「导入前的库」而不是测试里那份字面量：request 过一遍 normalize 会补上
+        # `path_params` / `response` 两个中性缺省键（d400 起有意如此），字面量里没有它们。
+        # 这条断言说的是「一行没动」，那基准就得是同一条记录导入前的样子。
+        assert after[d["name"]]["version"] == 1 and after[d["name"]]["request"] == before[d["name"]]["request"]
 
 
 # —————————————————————— 往返②：换 project 导入 = 条数一致 + request 逐字段等值 ——————————————————————
