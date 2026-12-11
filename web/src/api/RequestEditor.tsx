@@ -25,6 +25,21 @@ export interface DraftAuth {
   token: string;
 }
 
+/**
+ * D496 请求级前后置脚本的编辑态。只有 `enabled` 与 `code` 两个字段是前端可写的：
+ * `language` 是后端缺省（沙箱就是 CPython），`script_id` 被写入口点名拒绝
+ * （`run_api` 不碰 DB，引用解析不了就是「勾了却不跑」），都不进草稿。
+ */
+export interface DraftScriptOne {
+  enabled: boolean;
+  code: string;
+}
+
+export interface DraftScripts {
+  setup: DraftScriptOne;
+  teardown: DraftScriptOne;
+}
+
 /** 其他设置（D400）：双超时 + 跟随重定向。都是「不填 = 交给环境」的三态档。 */
 export interface DraftOther {
   connect_ms: number | null;
@@ -44,6 +59,8 @@ export interface Draft extends DraftOther {
   body: { type: BodyType; content?: string };
   timeout_ms: number;
   assertions: Assertion[];
+  /** D496 请求级前置/后置脚本。只在接口定义编辑器里画（见 `showScripts`）。 */
+  scripts: DraftScripts;
   /** D400 响应契约（文档面）。只在接口定义编辑器里画，用例覆盖层没这个键。 */
   response: ResponseDraft;
 }
@@ -67,6 +84,14 @@ export function draftTimeouts(d: DraftOther): RequestObject["timeouts"] {
     : null;
 }
 
+/**
+ * 脚本一段的读取：两枝必须都在草稿里（输入框直接绑定，不许判空）。
+ * 历史数据里的 `language`/`script_id` 读进来即丢——它们不是前端可写形状（见 `DraftScriptOne`）。
+ */
+function readScript(one?: { enabled?: boolean; code?: string } | null): DraftScriptOne {
+  return { enabled: one?.enabled === true, code: one?.code ?? "" };
+}
+
 export function toDraft(r?: Partial<RequestObject> | null): Draft {
   return {
     method: r?.method ?? "GET",
@@ -84,6 +109,7 @@ export function toDraft(r?: Partial<RequestObject> | null): Draft {
     timeout_ms: r?.timeout_ms ?? 10000,
     ...readOther(r),
     assertions: (r?.assertions ?? []).map((a) => ({ ...a })),
+    scripts: { setup: readScript(r?.scripts?.setup), teardown: readScript(r?.scripts?.teardown) },
     response: {
       headers: (r?.response?.headers ?? []).map(copyPair),
       examples: (r?.response?.examples ?? []).map((e) => ({
@@ -135,11 +161,13 @@ export function fromDraft(d: Draft): RequestObject {
     timeouts: draftTimeouts(d),
     follow_redirects: d.follow_redirects,
     assertions: d.assertions.filter((a) => a.type),
+    // 草稿里两枝恒在，是否落键交给 `cleanScripts`（没正文的一段不落，见 req.ts）。
+    scripts: d.scripts,
     response: d.response,
   };
 }
 
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false, showScripts = false }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
@@ -167,6 +195,12 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
    * 就是一个填了存不进去的假页签。与 extractors 的「传了才画」是同一条纪律。
    */
   showResponse?: boolean;
+  /**
+   * D496：画不画「前后置脚本」。**只有接口定义编辑器传 true**——脚本挂在 request.scripts 上，
+   * 用例覆盖层（后端 `CaseOverlay` 七个键）没这一位，在用例里画就是填了存不进去的假页签。
+   * 与 `showResponse`、`extractors` 是同一条「存得下才画」的纪律。
+   */
+  showScripts?: boolean;
 }) {
   const patch = (p: Partial<Draft>) => onChange?.({ ...value, ...p });
   // 页签计数只算将执行的行：enabled===false 的行后端不执行也不产结果行
@@ -178,6 +212,32 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
   // 双超时半填：执行层要求两项都有才生效，所以这里当场说出来，不让用户以为填了
   const halfTimeout = ((value.connect_ms === null) !== (value.response_ms === null));
   const patchOther = (p: Partial<DraftOther>) => patch(p);
+  // 计数只算真会跑的那几段：勾了启用却没正文，执行核当没填（env_scripts.phase_runs），
+  // 把「勾了没写」报成 1 就是在给一份没跑过脚本的报告虚报。
+  const scriptCount = (["setup", "teardown"] as const)
+    .filter((p) => value.scripts[p].code.trim() !== "").length;
+  const patchScript = (phase: "setup" | "teardown", p: Partial<DraftScriptOne>) =>
+    patch({ scripts: { ...value.scripts, [phase]: { ...value.scripts[phase], ...p } } });
+  const scriptPane = (phase: "setup" | "teardown", label: string, tip: string) => {
+    const s = value.scripts[phase];
+    return (
+      <div data-testid={testIdPrefix + "-script-" + phase}>
+        <Space style={{ marginBottom: 6 }} wrap>
+          <Switch data-testid={testIdPrefix + "-script-enabled-" + phase} checked={s.enabled}
+            disabled={readOnly} onChange={(v) => patchScript(phase, { enabled: v })} />
+          <Typography.Text strong>{label}</Typography.Text>
+          <Typography.Text type="secondary" className="tp-text-sm">{tip}</Typography.Text>
+        </Space>
+        {/* 裸 TextArea 而不是 CodeEditor：monaco 不转发 data-testid，只读态也要让测试与
+            e2e 直接量到正文本身（与环境面板同一形态）。 */}
+        <Input.TextArea data-testid={testIdPrefix + "-script-code-" + phase} value={s.code} rows={5}
+          spellCheck={false} disabled={readOnly || !s.enabled}
+          style={{ fontFamily: "var(--tp-font-mono, monospace)", fontSize: 12 }}
+          placeholder={"ctx.vars['token'] = '...'\n# 后置脚本可读 ctx.last_response"}
+          onChange={(e) => patchScript(phase, { code: e.target.value })} />
+      </div>
+    );
+  };
   return (
     <div className={"tp-request-editor" + (fill ? " tp-request-editor--fill" : "")}>
       {/* 不用 Space：Space 的 .ant-space-item 包层让 Input 的 flex 失效，改为手写弹性行。
@@ -324,6 +384,23 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             </div>
           </div>
         ) },
+        // 前后置脚本只在接口定义里画（见 showScripts 注释：用例覆盖层存不下它）。
+        // 放在断言之前、按 MS 的子签顺序：前置 → 请求 → 后置 → 断言，读屏顺序即执行顺序。
+        ...(!showScripts ? [] : [{
+          key: "scripts",
+          label: `前后置脚本(${scriptCount})`,
+          children: (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              {scriptPane("setup", "前置脚本", "本请求发出前执行；改的变量参与本次请求渲染，失败则不发请求")}
+              {scriptPane("teardown", "后置脚本", "收到本请求响应后执行；可读 ctx.last_response，写的变量供后续步骤使用")}
+              <Typography.Text type="secondary" className="tp-text-sm">
+                只对本请求生效，不影响同环境的其它接口。与场景脚本同一个沙箱：`ctx.vars` 读写变量，
+                可用 json/re/math 等白名单模块，单段超时 5 秒；出网默认关闭。语言仅 Python。
+                要引用公共脚本请放到环境级或场景里——请求级执行核不查库，选了也不会跑。
+              </Typography.Text>
+            </div>
+          ) },
+        ]),
         { key: "assert", label: `${assertLabel ?? "断言"}(${enabledCount}${disabledCount > 0 ? " · 停用 " + disabledCount : ""})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {assertHint && <Typography.Text type="secondary">{assertHint}</Typography.Text>}

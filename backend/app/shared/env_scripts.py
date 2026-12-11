@@ -79,6 +79,16 @@ def check_scripts(config: dict | None) -> str | None:
     return None
 
 
+def phase_runs(one: dict[str, Any]) -> bool:
+    """这一段到底会不会执行：启用 + 有正文。
+
+    判定权在这里，不在调用方：调用方（如执行核的请求级脚本）要按同一把尺决定「留不留一行
+    执行痕迹」，自己再写一遍 `enabled and code.strip()` 就是第二份口径——改了这里不改那里，
+    就会出现「run_phase 认为没跑、报告里却写跑成功了」。
+    """
+    return bool(one["enabled"]) and bool(one["code"].strip())
+
+
 def run_phase(config: dict | None, phase: str, *, variables: dict[str, str],
               last_response: dict | None = None,
               timeout_s: float | None = None) -> tuple[dict[str, str], list[str], str | None]:
@@ -103,4 +113,4 @@ def run_phase(config: dict | None, phase: str, *, variables: dict[str, str],
     return {str(k): str(v) for k, v in (res.vars or {}).items()}, logs, None
 
 
-__all__ = ["MAX_CODE_CHARS", "PHASES", "check_scripts", "run_phase", "scripts_config"]
+__all__ = ["MAX_CODE_CHARS", "PHASES", "check_scripts", "phase_runs", "run_phase", "scripts_config"]

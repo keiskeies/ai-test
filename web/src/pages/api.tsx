@@ -1577,7 +1577,7 @@ function ApiWorkbench() {
               </header>
               <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
                 {editorIsHttp ? (
-                  <RequestEditor value={draft} onChange={setDraft} fill showResponse
+                  <RequestEditor value={draft} onChange={setDraft} fill showResponse showScripts
                     assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
                 ) : (
                   <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}
@@ -1950,7 +1950,7 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
             </Typography.Text>
           </Space>
           {(def.protocol ?? "http") === "http" ? (
-            <RequestEditor value={toDraft(def.request)} readOnly showResponse />
+            <RequestEditor value={toDraft(def.request)} readOnly showResponse showScripts />
           ) : (
             <ProtocolRequestEditor protocol={def.protocol ?? "http"}
               value={(def.request ?? {}) as Record<string, unknown>}

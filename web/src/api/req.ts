@@ -81,6 +81,42 @@ export interface Extractor {
  */
 export type ExtractorRow = Partial<Extractor>;
 
+/**
+ * D496 请求级前置/后置脚本。**只收内联正文**：后端 `schemas.RequestScriptOne` 直接
+ * 422 掉 `script_id`（执行核 `run_api` 不碰 DB，引用解析不了就是「勾了却不跑」，D378 那一族），
+ * 前端因此连引用位都不声明——声明了就是画一个存不进去的下拉。`language` 同理是后端缺省
+ * （沙箱就是 CPython），前端不替它写键。
+ *
+ * 与环境级 `config.scripts`（EnvPanel 的 ScriptsTab）同词表 `{setup, teardown}`，同一沙箱、
+ * 同一把护栏；差别只在作用域：这一档只对**本请求**生效，不必整环境地配、不牵连别的接口。
+ */
+export interface RequestScript {
+  enabled: boolean;
+  code: string;
+}
+
+export interface RequestScripts {
+  setup?: RequestScript;
+  teardown?: RequestScript;
+}
+
+/**
+ * 保存口径：**有正文才留这一段**，两枝都空 ⇒ 整个 `scripts` 不落键（每版请求快照凭白多一个
+ * 空对象是 diff 噪声，与 D400 的 `path_params`/`timeouts` 同一条）。
+ * 只勾启用却没正文是后端写入口的 422（「启用时需正文」），前端按没填处理——把
+ * `{enabled:true, code:""}` 发出去只是让用户点保存吃一句红字。勾掉开关但留着正文**照存**：
+ * 用户点的是「先别跑」，不是「删掉我写的几十行」。
+ */
+export function cleanScripts(s?: RequestScripts | null): RequestScripts | undefined {
+  if (!s) return undefined;
+  const out: RequestScripts = {};
+  for (const phase of ["setup", "teardown"] as const) {
+    const code = s[phase]?.code ?? "";
+    if (code.trim() !== "") out[phase] = { enabled: !!s[phase]?.enabled, code };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export interface RequestObject {
   method: string;
   url: string;
@@ -95,6 +131,8 @@ export interface RequestObject {
   /** 三态：不写 = 跟随环境；true = 本请求跟随重定向。false 存了也不生效（见后端注释）。 */
   follow_redirects?: boolean | null;
   assertions?: Assertion[];
+  /** D496：请求级前置/后置脚本（Python 正文，执行核在渲染前/响应后各跑一次）。 */
+  scripts?: RequestScripts;
   /** D400 响应契约（文档面，执行层不读）。后端 RequestObject.response 同名字段。 */
   response?: ResponseContract | null;
 }
@@ -304,6 +342,8 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   if (timeouts) out.timeouts = timeouts;
   // 三态里只有 true 有语义（后端 `_follow_redirects` 只认 `is True`），false 不落键。
   if (r.follow_redirects === true) out.follow_redirects = true;
+  const scripts = cleanScripts(r.scripts);
+  if (scripts) out.scripts = scripts;
   const response = cleanResponse(r.response);
   if (response) out.response = response;
   return out;

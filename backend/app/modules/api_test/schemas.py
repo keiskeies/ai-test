@@ -7,6 +7,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# 脚本正文长度上限与环境脚本同源（D496）：两处各写一个数，迟早一边改另一边没改。
+from app.shared.env_scripts import MAX_CODE_CHARS
+
 # 提取来源词表的唯一真值在这里（D356 从 scenario/engine/handlers.py 搬过来：api_test 与
 # scenario 都在 import-linter 的 independence 清单里，横向 import 会把那条契约判破）。
 from app.shared.extract import EXTRACT_SOURCES
@@ -50,7 +53,7 @@ def check_pairs(v: list[Pair]) -> list[Pair]:
     return v
 
 
-def check_placeholders_deep(node: Any, *, where: str, exclude: str | None = None) -> None:
+def check_placeholders_deep(node: Any, *, where: str, exclude: tuple[str, ...] = ()) -> None:
     """把执行期 `render_deep` 走得到的子树里每个字符串都过一遍写侧门（§206.4 第 1/4 项）。
 
     范围按「渲染器走得到」算，不按手挑的字段表算：`execution/core.py:115` 对整棵 request
@@ -59,15 +62,17 @@ def check_placeholders_deep(node: Any, *, where: str, exclude: str | None = None
 
     字典的**键**不进门：`render_deep` 只替换值，键里的 `${…}` 是字面量而不是变量引用。
 
-    `exclude` 摘掉一整枝（D400 用它在 http 上摘 `response`）。摘的理由与执行核里那句一样：
-    响应契约是文档面、渲染器现在绕开它，示例正文里粘一段带 `${id}` 的样例 JSON 不该 422——
-    门与渲染器的范围必须同步收窄，否则门会拦下渲染器压根不碰的东西，那是假失败。
+    `exclude` 摘掉一整枝（D400 用它在 http 上摘 `response`，D496 摘 `scripts`）。摘的理由与
+    执行核里那句一样：响应契约是文档面、脚本正文是 Python，两者执行核都在渲染前摘掉，
+    而渲染器压根不碰它们——示例正文里粘一段带 `${id}` 的样例 JSON、脚本里写一段
+    `"abc"[1:4]`，都不该 422。门与渲染器的范围必须同步收窄，否则门会拦下渲染器
+    压根不碰的东西，那是假失败。
     """
     if isinstance(node, str):
         check_placeholders(node, where=where)
     elif isinstance(node, dict):
         for k, v in node.items():
-            if k == exclude:
+            if k in exclude:
                 continue
             check_placeholders_deep(v, where=f"{where}.{k}")
     elif isinstance(node, list):
@@ -235,6 +240,46 @@ class ResponseContract(BaseModel):
         return check_pairs(v)
 
 
+class RequestScriptOne(BaseModel):
+    """请求级单段脚本（D496）：**只收内联正文**，形状与环境脚本同词表。
+
+    `script_id` 是为「点名拒绝」才声明的：不声明的话 pydantic 静默丢掉这个键，用户勾了
+    一条公共脚本、执行核（纯引擎无 DB）解析不了，于是**一个字都不跑**——正是 D378 登记的
+    「填了、被丢掉、结果照报成功」。存的时候 422 比跑的时候静默诚实。
+    """
+
+    enabled: bool = False
+    code: str = ""
+    language: str = "python"
+    script_id: str | None = None
+
+    @model_validator(mode="after")
+    def _inline_python_only(self) -> RequestScriptOne:
+        if self.language != "python":
+            raise ValueError("请求级脚本语言只支持 python（沙箱就是 CPython）")
+        if isinstance(self.script_id, str) and self.script_id.strip():
+            raise ValueError("请求级脚本不支持公共脚本引用（script_id）：执行核不碰 DB，"
+                             "引用解析不了就是「勾了却不跑」，请把正文直接写进脚本框")
+        if self.enabled and not self.code.strip():
+            raise ValueError("请求级脚本启用时需正文：脚本框里一个字都没有")
+        if len(self.code) > MAX_CODE_CHARS:
+            raise ValueError("脚本正文超过 " + str(MAX_CODE_CHARS) + " 字符上限（当前 "
+                             + str(len(self.code)) + "）")
+        return self
+
+
+class RequestScripts(BaseModel):
+    """请求级前置/后置操作里「脚本」这一档（D496，对齐 MS 的 pane-preOperate/postOperate）。
+
+    词表与环境脚本同一个 `{setup, teardown}`：同一语义只存一种形状，归一化与护栏
+    （`app/shared/env_scripts`）才能共用一份。环境侧多出来的引用位这里刻意不开，见
+    `RequestScriptOne`。
+    """
+
+    setup: RequestScriptOne = RequestScriptOne()
+    teardown: RequestScriptOne = RequestScriptOne()
+
+
 class RequestObject(BaseModel):
     """§7.1 请求对象（S0：执行在 1A，存储与校验在 S0）。"""
 
@@ -256,6 +301,9 @@ class RequestObject(BaseModel):
     # 反向开关。三态（不写=跟随环境）才是诚实形状。
     follow_redirects: bool | None = None
     assertions: list[Assertion] = []
+    # D496：请求级前置/后置脚本。执行层真消费（`execution/core.run_api` 在渲染前跑 setup、
+    # 拿到响应后跑 teardown），三条语义与环境脚本同尺（同一沙箱、同一把护栏）。
+    scripts: RequestScripts | None = None
     # D400：响应契约（文档面）。声明在模型上才存得下，执行层不读它。
     response: ResponseContract = ResponseContract()
 
@@ -268,8 +316,9 @@ class RequestObject(BaseModel):
     def _placeholders_renderable(self) -> RequestObject:
         # D367：存进来的每个 `${…}` 必须是渲染器替换得了的形状（宽窄两尺同命中才放行）
         # D400：`response` 那一枝不进这道门——执行核在渲染前就把它摘了（见 execution/core.run_api）。
+        # D496：`scripts` 同理摘掉——脚本正文是 Python 不是模板，渲染器也不碰它。
         check_placeholders_deep(self.model_dump(mode="json", exclude_none=True),
-                                where="request", exclude="response")
+                                where="request", exclude=("response", "scripts"))
         return self
 
 

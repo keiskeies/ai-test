@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from app.shared.assertions import ResponseView, evaluate
+from app.shared.env_scripts import phase_runs, run_phase, scripts_config
 from app.shared.pairs import pair_enabled, pair_rows
 from app.shared.request_auth import build_auth_kwargs
 from app.shared.vars import render_deep
@@ -40,6 +41,10 @@ class RunResult:
     # 提取器挂在用例行上，只有 api_test 那层知道该不该跑。放这里而不是只放返回值，
     # 是为了让调试/运行两条出口从同一个对象里取到同一份值（两侧各读各的迟早对不上）。
     extracted: dict[str, str] | None = None
+    # 请求级后置脚本（D496）回传的变量表：与 `extracted` 同族，都是「调用方要带走、
+    # 执行核自己不留」的结论。回传的是**整张表**而不是增量——调用方（场景 dispatch、
+    # 用例运行）直接拿去喂下一步，不必自己合并。脚本没跑（没填 / 没启用）= None。
+    script_vars: dict[str, str] | None = None
     # D368 A 腿：执行核真正发出去的那一份渲染结果（`render_deep` 的返回值，不是入参模板）。
     # 报告侧因此不必自己再渲染一遍 —— D352 计数器 / D353 `${__*}` 让 render 带上状态之后，
     # 「同一函数 + 同一输入必然同读数」就不成立了。网络失败时它 = 「本来要发出去的那一份」，
@@ -227,6 +232,34 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     return kw
 
 
+def _script_row(phase: str, passed: bool, actual: str) -> dict:
+    """请求级脚本的执行痕迹（D496）。
+
+    成功也留一行：调试面板要能回答「脚本到底跑没跑」，而不是靠「没报错」反推。
+    `type` 用 `request_script` 而不是环境那套 `env_script`——两种 scope 的处置动作不同
+    （去接口编辑页改 vs 去环境配置改），混成一个类型，报告里就得反查该去哪改。
+    """
+    return {"type": "request_script", "path": phase, "passed": passed,
+            "expected": ("前置脚本执行成功" if phase == "setup" else "后置脚本执行成功"),
+            "actual": actual, "error": None, "scope": "request"}
+
+
+def _script_actual(head: str, logs: list[str]) -> str:
+    """脚本行的实际读数：结论 + 末尾几行日志（与环境后置脚本行同一口径，日志只留尾巴）。"""
+    return head + ("；日志：" + " / ".join(logs[-5:]) if logs else "")
+
+
+def _response_snapshot(result: RunResult) -> dict:
+    """本次响应的只读快照，形状与 assert/extract/handlers._response_view 逐字相同。
+
+    执行核自己构造而不 import scenario 那份：两侧都在 import-linter 的 independence 清单里，
+    横向 import 会把那条契约判破（代价是形状有两份，改动时要记得同步）。
+    """
+    return {"status": result.status, "headers": result.headers,
+            "elapsed_ms": result.elapsed_ms, "body_size": result.body_size,
+            "truncated": bool(result.truncated), "body": result.body_text}
+
+
 async def run_api(request: dict, *, variables: dict[str, str] | None = None,
                   transport: httpx.AsyncBaseTransport | None = None,
                   http_options: dict | None = None,
@@ -243,14 +276,36 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     env_auth 来自环境「全局认证配置」（D397）；请求自身 auth 优先。
     ssl_context 来自环境「证书配置」（mTLS / 自定义 CA）；给了它就以它做 verify，忽略
     verify_ssl 布尔（证书材料由调用方经 shared.tls_material 构建）。
+
+    `request["scripts"]`（D496）是请求级前置/后置脚本，三条语义与 `shared.env_scripts` 逐字
+    一致（同一个沙箱、同一把护栏）：前置改的变量参与本次渲染、前置失败**不发请求**、
+    后置读响应只读快照且失败判这次执行不成立。环境脚本由调用方跑，本函数不重复跑它。
     """
+    sc = scripts_config({"scripts": request.get("scripts")})
     # D400 响应契约是文档面：执行核不读它，也**不许渲染它**。render_deep 走整棵子树的每一个
     # 字符串，示例正文里粘一段带 `${order_id}` 的样例 JSON 就会 MissingVar——一次请求都没发出去
     # 的执行，因为「响应说明里写了个像变量的东西」判 error，正是最难查的假失败。所以摘在渲染
     # **之前**（摘晚了等于没摘）。它同时也不进 sent_request：报告要回答「实际发出去的是什么」，
     # 而响应契约不是发出去的东西（与 protocols._snapshot 摘 assertions 同一口径）。
-    payload = {k: v for k, v in request.items() if k != "response"}
-    req = render_deep(payload, variables or {})
+    # D496 同理摘 `scripts`：脚本正文是 Python 不是模板，`t = '${a-b}'` 渲染一遍就是把
+    # 变量值硬塞进源码——而且渲染器压根不该碰它（写侧门同步收窄，见 schemas 的 exclude）。
+    payload = {k: v for k, v in request.items() if k not in ("response", "scripts")}
+    render_vars = dict(variables or {})
+    rows: list[dict] = []
+    if phase_runs(sc["setup"]):
+        new_vars, logs, err = run_phase({"scripts": request.get("scripts")}, "setup",
+                                        variables=render_vars)
+        if err:
+            # 前置失败一个请求都不发：拿半个模板去打目标系统，坏了也算在目标系统头上。
+            # `sent_request` 显式给 None（D368 那道静态门要每个构造点都写这个键）：这一腿
+            # 连渲染都没发生，「本来要发出去的那一份」不存在，编一份出来比留空更会骗人。
+            return RunResult(False, None, {}, None, False, 0, 0,
+                             "前置脚本失败：" + err,
+                             [_script_row("setup", False, _script_actual(err, logs))],
+                             sent_request=None)
+        render_vars = new_vars
+        rows.append(_script_row("setup", True, _script_actual("执行成功", logs)))
+    req = render_deep(payload, render_vars)
     # D400：REST 路径参数在 `${var}` 之后展开，并写回 req['url']——sent_request 是报告的
     # 证据面（D368），它必须显示真正发出去的那条 URL，而不是展开前的模板。
     if isinstance(req, dict):
@@ -291,6 +346,23 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     else:
         text, truncated = None, False
     view = ResponseView(status=resp.status_code, headers=headers, body_text=text, elapsed_ms=elapsed)
-    results = evaluate(req.get("assertions") or [], view, variables=variables or {})
-    return RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed,
-                     None, results, sent_request=req)
+    rows += evaluate(req.get("assertions") or [], view, variables=render_vars)
+    res = RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed,
+                    None, rows, sent_request=req)
+    # 后置脚本（D496）：只在真的收到响应之后跑——没有「响应之后」可言就没什么可读。
+    # 变量表用的是本次执行真正生效的那一份（含前置脚本刚写的），脚本读到的与请求读到的一致。
+    if phase_runs(sc["teardown"]):
+        td_vars, td_logs, td_err = run_phase({"scripts": {"teardown": sc["teardown"]}},
+                                             "teardown", variables=render_vars,
+                                             last_response=_response_snapshot(res))
+        if td_err:
+            # 证据与结论分家：响应、断言、脚本行全留着，另给 ok=False 与人话 error。
+            # 误报免罪的门在调用方是 `if result.ok`，所以脚本坏了不会被环境里一条响应
+            # 正则免成「已知问题」——那是配置坏了，不是目标系统的已知毛病。
+            res.ok = False
+            res.error = "后置脚本失败：" + td_err
+            res.assertions = rows + [_script_row("teardown", False, _script_actual(td_err, td_logs))]
+            return res
+        res.assertions = rows + [_script_row("teardown", True, _script_actual("执行成功", td_logs))]
+        res.script_vars = td_vars
+    return res
