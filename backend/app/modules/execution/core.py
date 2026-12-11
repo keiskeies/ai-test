@@ -59,6 +59,37 @@ def _is_pairs(x: Any) -> bool:
     return isinstance(x, list) and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in x)
 
 
+def _expand_path(url: str, path_params: Any) -> str:
+    """把 URL 里的 `{名称}` 换成 REST 参数表里填的值（D400）。
+
+    为什么执行层必须真读 `path_params`：接口定义多存一个字段而没人消费，就是本仓反复登记
+    过的那类洞——「填了、被丢掉、结果照报成功」。REST 参数在 MS 里参与 URL 构造，所以这里
+    也参与；替换发生在 `${var}` 渲染**之后**，参数值里写 `${base}` 才与 URL 本身同口径。
+    表里没列的名字原样留着（`/x/{id}` 不填就发字面量），不做静默删除。
+    """
+    if not isinstance(path_params, (list, tuple)) or not path_params:
+        return url
+    out = url
+    for p in path_params:
+        if not isinstance(p, (list, tuple)) or not p or not str(p[0]).strip():
+            continue
+        name = "{" + str(p[0]).strip() + "}"
+        out = out.replace(name, str(p[1] if len(p) > 1 else ""))
+    return out
+
+
+def _follow_redirects(req: dict, opts: dict) -> bool:
+    """跟随重定向：请求显式开了就开，否则听环境（默认关）。
+
+    只认请求侧的 `True`（D400）：环境的 `follow_redirects` 默认 False，请求写 false 既等于
+    默认值，又会在「环境开了跟随」时静默反转环境配置——一个看不见的反向开关。所以存进去的
+    三态里，null/false 一律不覆盖环境，UI 也只提供「跟随环境 / 跟随重定向」两档。
+    """
+    if req.get("follow_redirects") is True:
+        return True
+    return bool(opts.get("follow_redirects", False))
+
+
 def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     """渲染后的 request dict → httpx 请求参数（§7.1 body 类型子集）。
 
@@ -79,6 +110,11 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     if bt == "json":
         kw["content"] = (content if isinstance(content, str) else json.dumps(content)).encode("utf-8")
         kw.setdefault("headers", []).append(("Content-Type", "application/json"))
+    elif bt == "xml":
+        # D400：与 text 的唯一差别就是这一条 Content-Type——没有它，服务端按 JSON 猜正文，
+        # XML 接口等于发了个没人认的请求。
+        kw["content"] = str(content or "").encode("utf-8")
+        kw.setdefault("headers", []).append(("Content-Type", "application/xml"))
     elif bt in ("text", "raw"):
         kw["content"] = str(content or "").encode("utf-8")
     elif bt == "form":
@@ -135,7 +171,17 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     ssl_context 来自环境「证书配置」（mTLS / 自定义 CA）；给了它就以它做 verify，忽略
     verify_ssl 布尔（证书材料由调用方经 shared.tls_material 构建）。
     """
-    req = render_deep(request, variables or {})
+    # D400 响应契约是文档面：执行核不读它，也**不许渲染它**。render_deep 走整棵子树的每一个
+    # 字符串，示例正文里粘一段带 `${order_id}` 的样例 JSON 就会 MissingVar——一次请求都没发出去
+    # 的执行，因为「响应说明里写了个像变量的东西」判 error，正是最难查的假失败。所以摘在渲染
+    # **之前**（摘晚了等于没摘）。它同时也不进 sent_request：报告要回答「实际发出去的是什么」，
+    # 而响应契约不是发出去的东西（与 protocols._snapshot 摘 assertions 同一口径）。
+    payload = {k: v for k, v in request.items() if k != "response"}
+    req = render_deep(payload, variables or {})
+    # D400：REST 路径参数在 `${var}` 之后展开，并写回 req['url']——sent_request 是报告的
+    # 证据面（D368），它必须显示真正发出去的那条 URL，而不是展开前的模板。
+    if isinstance(req, dict):
+        req["url"] = _expand_path(req.get("url") or "", req.get("path_params"))
     kw = _build_kwargs(req, env_auth=env_auth)
     opts = http_options or {}
     client_kwargs: dict[str, Any] = {}
@@ -149,7 +195,7 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
         # 那道门失明——安全默认值不允许藏在变量后面。
         async with httpx.AsyncClient(
             transport=transport,
-            follow_redirects=bool(opts.get("follow_redirects", False)),
+            follow_redirects=_follow_redirects(req, opts),
             verify=ssl_context if ssl_context is not None else bool(opts.get("verify_ssl", True)),
             trust_env=False,
             **client_kwargs,

@@ -47,7 +47,7 @@ def check_pairs(v: list[Pair]) -> list[Pair]:
     return v
 
 
-def check_placeholders_deep(node: Any, *, where: str) -> None:
+def check_placeholders_deep(node: Any, *, where: str, exclude: str | None = None) -> None:
     """把执行期 `render_deep` 走得到的子树里每个字符串都过一遍写侧门（§206.4 第 1/4 项）。
 
     范围按「渲染器走得到」算，不按手挑的字段表算：`execution/core.py:115` 对整棵 request
@@ -55,11 +55,17 @@ def check_placeholders_deep(node: Any, *, where: str) -> None:
     照旧原样发出——那条「静默通过」就没被消灭，只是换了个字段活着。
 
     字典的**键**不进门：`render_deep` 只替换值，键里的 `${…}` 是字面量而不是变量引用。
+
+    `exclude` 摘掉一整枝（D400 用它在 http 上摘 `response`）。摘的理由与执行核里那句一样：
+    响应契约是文档面、渲染器现在绕开它，示例正文里粘一段带 `${id}` 的样例 JSON 不该 422——
+    门与渲染器的范围必须同步收窄，否则门会拦下渲染器压根不碰的东西，那是假失败。
     """
     if isinstance(node, str):
         check_placeholders(node, where=where)
     elif isinstance(node, dict):
         for k, v in node.items():
+            if k == exclude:
+                continue
             check_placeholders_deep(v, where=f"{where}.{k}")
     elif isinstance(node, list):
         for i, v in enumerate(node):
@@ -144,7 +150,12 @@ class Extractor(BaseModel):
 
 
 class RequestBody(BaseModel):
-    type: Literal["none", "json", "text", "form"] = "none"
+    # xml 自 D400：执行层早就认 text/raw 两条（execution/core.py 的 bt in ("text","raw")），
+    # 但 xml 要的是 Content-Type: application/xml——text 不发 Content-Type，服务端按 JSON
+    # 猜就废了。xml 与 text 的差别只有这一条头，所以是两个类型而不是一个「加个头」开关。
+    # form-data（multipart）刻意仍缺席：执行核 _build_kwargs 明写「multipart 1A 不做」，
+    # 且它要文件选择控件，那是另一张卡（见台账）。加了就是 UI 上多一个存进去跑不了的档。
+    type: Literal["none", "json", "text", "xml", "form"] = "none"
     content: str | None = None
 
     @field_validator("content")
@@ -171,6 +182,54 @@ class RequestAuth(BaseModel):
     config: dict[str, Any] = {}
 
 
+class Timeouts(BaseModel):
+    """D397 环境级拆分的请求侧对偶：连接超时与响应超时分开。
+
+    这一档之前**只存在于执行层**——`execution/core.py:_build_kwargs` 读 `req["timeouts"]`，
+    但本模型没这个字段，于是 pydantic 把客户端发来的 `timeouts` 当额外键静默丢掉：
+    「字段能发、能跑、存不下」。补在模型上才让那条已存在的执行路径真正可用。
+    两个值必须同时给（执行层的判定就是 `and`），半个超时不如没有。
+    """
+
+    connect_ms: int = Field(ge=1, le=120000)
+    response_ms: int = Field(ge=1, le=120000)
+
+
+class ResponseExample(BaseModel):
+    """某个状态码下的响应示例（D400 的「响应内容」）。
+
+    与 Mock 期望（mock_expectation）不是一回事，别混：那份是「按条件返回什么」的可执行
+    配置，会被 mock 服务真读；这一份是**契约文档**——写清楚这个状态码意味着什么、正文长
+    什么样，供文档视图与写断言时参考。两者存两张表、各有各的读侧。
+    """
+
+    status: int = Field(ge=100, le=599)
+    headers: list[Pair] = []
+    body: str | None = None
+    description: str | None = Field(default=None, max_length=500)
+
+    @field_validator("headers", mode="after")
+    @classmethod
+    def _headers(cls, v: list[Pair]) -> list[Pair]:
+        return check_pairs(v)
+
+
+class ResponseContract(BaseModel):
+    """接口声明的响应契约（D400）。挂在 request.response 下。
+
+    后端不消费它（响应由服务端决定），但**必须在模型上声明**：pydantic 默认丢未声明键，
+    只在前端加这个编辑器 = 用户填完点保存、内容静默消失。
+    """
+
+    headers: list[Pair] = []
+    examples: list[ResponseExample] = []
+
+    @field_validator("headers", mode="after")
+    @classmethod
+    def _headers(cls, v: list[Pair]) -> list[Pair]:
+        return check_pairs(v)
+
+
 class RequestObject(BaseModel):
     """§7.1 请求对象（S0：执行在 1A，存储与校验在 S0）。"""
 
@@ -178,12 +237,24 @@ class RequestObject(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     params: list[Pair] = []
     headers: list[Pair] = []
+    # D400：REST 路径参数（`/order/{id}` 里的 id）。词表与 params 同宽（必填/描述有文档价值）。
+    # 执行层真消费：`execution/core._expand_path` 在 `${var}` 渲染之后把 URL 里的 `{名称}`
+    # 换成这里填的值。存一个没人读的字段是本仓反复登记过的洞（「填了、被丢掉、结果照报成功」），
+    # 所以这一档要么接执行器、要么不进编辑器——这里选择接。
+    path_params: list[Pair] = []
     auth: RequestAuth | None = None
     body: RequestBody = RequestBody()
     timeout_ms: int = Field(default=10000, ge=1, le=120000)
+    timeouts: Timeouts | None = None
+    # D400：请求级跟随重定向。**只有 True 才覆盖**环境档：环境的 http_options 默认 False，
+    # 请求写 false 既等于默认值、又会在「环境开了跟随」时静默反转环境配置——那是个看不见的
+    # 反向开关。三态（不写=跟随环境）才是诚实形状。
+    follow_redirects: bool | None = None
     assertions: list[Assertion] = []
+    # D400：响应契约（文档面）。声明在模型上才存得下，执行层不读它。
+    response: ResponseContract = ResponseContract()
 
-    @field_validator("params", "headers", mode="after")
+    @field_validator("params", "headers", "path_params", mode="after")
     @classmethod
     def _pairs(cls, v: list[Pair]) -> list[Pair]:
         return check_pairs(v)
@@ -191,7 +262,9 @@ class RequestObject(BaseModel):
     @model_validator(mode="after")
     def _placeholders_renderable(self) -> RequestObject:
         # D367：存进来的每个 `${…}` 必须是渲染器替换得了的形状（宽窄两尺同命中才放行）
-        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True), where="request")
+        # D400：`response` 那一枝不进这道门——执行核在渲染前就把它摘了（见 execution/core.run_api）。
+        check_placeholders_deep(self.model_dump(mode="json", exclude_none=True),
+                                where="request", exclude="response")
         return self
 
 

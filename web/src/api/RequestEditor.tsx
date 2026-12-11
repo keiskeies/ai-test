@@ -1,10 +1,14 @@
-// 请求编辑器（§11.4.4 子集）：参数/请求头/Body/断言/超时 五 Tab；pairs 表格可增删。
+// 请求编辑器（§11.4.4 子集）：参数/请求头/REST 参数/Body/认证/其他设置/断言/响应内容。
+// 键值表本体在 api/PairTable（环境、协议、场景面板共用），这里只组织页签与草稿口径。
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
-import { lazy, Suspense, type ReactNode } from "react";
-import { Button, Checkbox, Input, InputNumber, Select, Space, Spin, Table, Tabs, Tag, Tooltip, Typography } from "antd";
-import { DeleteOutlined, PlusOutlined } from "../ui/icons";
-import { METHODS } from "./req";
-import type { Assertion, AuthType, ExtractorRow, Pair, RequestObject } from "./req";
+import { lazy, Suspense } from "react";
+import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
+import { BODY_TYPES, METHODS } from "./req";
+import type {
+  Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
+} from "./req";
+import { PairEmpty, PairTable, copyPair } from "./PairTable";
+import ResponseEditor from "./ResponseEditor";
 import AssertionEditor from "./AssertionEditor";
 import ExtractorListEditor from "./ExtractorListEditor";
 
@@ -21,22 +25,47 @@ export interface DraftAuth {
   token: string;
 }
 
-export interface Draft {
+/** 其他设置（D400）：双超时 + 跟随重定向。都是「不填 = 交给环境」的三态档。 */
+export interface DraftOther {
+  connect_ms: number | null;
+  response_ms: number | null;
+  follow_redirects: boolean;
+}
+
+export interface Draft extends DraftOther {
   method: string;
   url: string;
   params: Pair[];
   headers: Pair[];
+  /** D400：REST 路径参数。执行层在 `${var}` 之后把 URL 里的 `{名称}` 换成这里填的值。 */
+  path_params: Pair[];
   // 摊平成三个字符串字段：输入框直接绑定，切类型不丢已填值（存盘时按类型挑着装）
   auth: DraftAuth;
-  body: { type: "none" | "json" | "text" | "form"; content?: string };
+  body: { type: BodyType; content?: string };
   timeout_ms: number;
   assertions: Assertion[];
+  /** D400 响应契约（文档面）。只在接口定义编辑器里画，用例覆盖层没这个键。 */
+  response: ResponseDraft;
 }
 
-/** 载入时保留四元参数的必填/描述（D288）；两元/四元都归一成四元给编辑器。 */
-const copyPair = (p: Pair): Pair => (p.length >= 4
-  ? [p[0] ?? "", p[1] ?? "", p[2] ?? "0", p[3] ?? ""]
-  : [p[0] ?? "", p[1] ?? ""]);
+/** 其他设置的读取：老数据只有 timeout_ms，双超时留空即回退它。 */
+function readOther(r?: Partial<RequestObject> | null): DraftOther {
+  return {
+    connect_ms: r?.timeouts?.connect_ms ?? null,
+    response_ms: r?.timeouts?.response_ms ?? null,
+    follow_redirects: r?.follow_redirects === true,
+  };
+}
+
+/**
+ * 双超时的合成（D400）：与后端 `Timeouts` 一样要求成对——只填一半就整个不落键，
+ * 界面上另有半填告警。半填静默存成 `{connect_ms: 3000}` 是「填了不生效」。
+ */
+export function draftTimeouts(d: DraftOther): RequestObject["timeouts"] {
+  return d.connect_ms && d.response_ms
+    ? { connect_ms: d.connect_ms, response_ms: d.response_ms }
+    : null;
+}
 
 export function toDraft(r?: Partial<RequestObject> | null): Draft {
   return {
@@ -44,6 +73,7 @@ export function toDraft(r?: Partial<RequestObject> | null): Draft {
     url: r?.url ?? "",
     params: r?.params ? r.params.map(copyPair) : [],
     headers: r?.headers ? r.headers.map(copyPair) : [],
+    path_params: r?.path_params ? r.path_params.map(copyPair) : [],
     auth: {
       type: r?.auth?.type ?? "none",
       username: r?.auth?.config?.username ?? "",
@@ -52,11 +82,31 @@ export function toDraft(r?: Partial<RequestObject> | null): Draft {
     },
     body: { type: r?.body?.type ?? "none", content: r?.body?.content ?? "" },
     timeout_ms: r?.timeout_ms ?? 10000,
+    ...readOther(r),
     assertions: (r?.assertions ?? []).map((a) => ({ ...a })),
+    response: {
+      headers: (r?.response?.headers ?? []).map(copyPair),
+      examples: (r?.response?.examples ?? []).map((e) => ({
+        status: Number(e.status) || 200,
+        headers: (e.headers ?? []).map(copyPair),
+        body: e.body ?? "",
+        description: e.description ?? "",
+      })),
+    },
   };
 }
 
 const used = (ps: Pair[]): number => ps.filter((p) => p[0].trim() !== "").length;
+
+/** REST 参数页签只在 URL 里真的有 `{名称}` 时才有意义——但表本身一直画：URL 是同一屏可编辑的。 */
+function urlPlaceholders(url: string): string[] {
+  const out: string[] = [];
+  for (const m of url.matchAll(/\{([^{}]+)\}/g)) {
+    const name = m[1].trim();
+    if (name && !name.startsWith("$") && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
 
 export function fromDraft(d: Draft): RequestObject {
   const auth = d.auth.type === "none"
@@ -69,100 +119,19 @@ export function fromDraft(d: Draft): RequestObject {
     url: d.url,
     params: d.params.filter((p) => p[0].trim() !== ""),
     headers: d.headers.filter((p) => p[0].trim() !== ""),
+    path_params: d.path_params.filter((p) => p[0].trim() !== ""),
     // 后端 RequestAuth.type 必填：none 也显式落键，Round-trip 才逐字一致
     auth: auth ?? { type: "none" },
     body: d.body.type === "none" ? { type: "none" } : { type: d.body.type, content: d.body.content ?? "" },
     timeout_ms: d.timeout_ms,
+    timeouts: draftTimeouts(d),
+    follow_redirects: d.follow_redirects,
     assertions: d.assertions.filter((a) => a.type),
+    response: d.response,
   };
 }
 
-/** 键值表空态：只说这一张表是什么、下一步点哪里（默认的「暂无」在满宽表格里像加载失败）。 */
-function PairEmpty({ title, hint }: { title: string; hint: string }) {
-  return (
-    <div className="tp-pair-empty">
-      <div className="tp-pair-empty__title">{title}</div>
-      <div className="tp-pair-empty__hint">{hint}</div>
-    </div>
-  );
-}
-
-export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyText, withMeta = false, idPrefix = "pair" }: {
-  rows: Pair[]; onChange: (v: Pair[]) => void; ro?: boolean; kPh: string; vPh: string;
-  /** 输入框内的示例（列头仍用 kPh/vPh；不给示例就沿用列头） */
-  kHint?: string; vHint?: string;
-  /** 空表提示：参数/请求头/环境变量的「空」含义不同，由调用点给一句话 */
-  emptyText?: ReactNode;
-  /** 接口参数专有：多出「必填 / 描述」两列，写回四元 ["k","v","1|0","描述"]（D288） */
-  withMeta?: boolean;
-  /** 同一页面可能并存多个 pair 表（参数/请求头/环境变量…），用前缀区分避免定位歧义 */
-  idPrefix?: string;
-}) {
-  const data = rows.map((p, i) => ({
-    i, k: p[0] ?? "", v: p[1] ?? "",
-    required: p[2] === "1", description: p[3] ?? "",
-  }));
-  const set = (i: number, side: "k" | "v", val: string) => {
-    onChange(rows.map((p, j) => {
-      if (j !== i) return p;
-      if (withMeta) {
-        const row: Pair = [p[0] ?? "", p[1] ?? "", p[2] ?? "0", p[3] ?? ""];
-        row[side === "k" ? 0 : 1] = val;
-        return row;
-      }
-      return (side === "k" ? [val, p[1] ?? ""] : [p[0] ?? "", val]) as Pair;
-    }));
-  };
-  const setMeta = (i: number, patch: { required?: boolean; description?: string }) => {
-    onChange(rows.map((p, j) => (j === i
-      ? [p[0] ?? "", p[1] ?? "",
-        (patch.required ?? p[2] === "1") ? "1" : "0",
-        patch.description ?? p[3] ?? ""] as Pair
-      : p)));
-  };
-  return (
-    <Table className="tp-pair-table" size="small" pagination={false} rowKey="i" dataSource={data}
-      locale={{ emptyText: emptyText ?? "暂无" }}
-      footer={ro ? undefined : () => (
-        // 表脚而不是整条虚线块：1500 宽的编辑器里一条横贯全宽的「添加一行」像占位条
-        <Button size="small" type="text" icon={<PlusOutlined />} style={{ paddingInline: 4 }}
-          data-testid={idPrefix + "-add"}
-          onClick={() => onChange([...rows, withMeta ? ["", "", "0", ""] : ["", ""]])}>
-          添加一行
-        </Button>
-      )}
-      columns={[
-        { title: kPh, width: withMeta ? "24%" : "42%", render: (_, r) => (
-          <Input data-testid={idPrefix + "-key-" + r.i} size="small" value={r.k} disabled={ro}
-            placeholder={kHint ?? kPh} onChange={(e) => set(r.i, "k", e.target.value)} />
-        ) },
-        { title: vPh, width: withMeta ? "28%" : undefined, render: (_, r) => (
-          <Input data-testid={idPrefix + "-val-" + r.i} size="small" value={r.v} disabled={ro}
-            placeholder={vHint ?? vPh}
-            onChange={(e) => set(r.i, "v", e.target.value)} />
-        ) },
-        ...(withMeta ? [
-          { title: "必填", width: 64, render: (_: unknown, r: { i: number; required: boolean }) => (
-            <Checkbox data-testid={idPrefix + "-required-" + r.i} checked={r.required} disabled={ro}
-              aria-label={"参数必填" + r.i}
-              onChange={(e) => setMeta(r.i, { required: e.target.checked })} />
-          ) },
-          { title: "描述", render: (_: unknown, r: { i: number; description: string }) => (
-            <Input data-testid={idPrefix + "-desc-" + r.i} size="small" value={r.description} disabled={ro}
-              maxLength={500} placeholder="如：页码，从 1 开始"
-              onChange={(e) => setMeta(r.i, { description: e.target.value })} />
-          ) },
-        ] : []),
-        ...(ro ? [] : [{ title: "", width: 44, render: (_: unknown, r: { i: number }) => (
-          <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={"删行" + r.i}
-            onClick={() => onChange(rows.filter((_, j) => j !== r.i))} />
-        ) }]),
-      ]}
-    />
-  );
-}
-
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
@@ -184,14 +153,25 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
    * 默认 false，保持弹窗/详情里「按内容高」的原样。
    */
   fill?: boolean;
+  /**
+   * D400：画不画「响应内容」。**只有接口定义编辑器传 true**——响应契约挂在
+   * request.response 上，用例覆盖层（后端 CaseOverlay）没这个键，在用例里画出来
+   * 就是一个填了存不进去的假页签。与 extractors 的「传了才画」是同一条纪律。
+   */
+  showResponse?: boolean;
 }) {
   const patch = (p: Partial<Draft>) => onChange?.({ ...value, ...p });
   // 页签计数只算将执行的行：enabled===false 的行后端不执行也不产结果行
   // （shared/assertions.py evaluate），写总数会把「断言(3)」报给一份只有 1 行结果的报告。
   const enabledCount = value.assertions.filter((a) => a.enabled !== false).length;
   const disabledCount = value.assertions.length - enabledCount;
+  const restNames = urlPlaceholders(value.url);
+  const missingRest = restNames.filter((n) => !value.path_params.some((p) => p[0].trim() === n));
+  // 双超时半填：执行层要求两项都有才生效，所以这里当场说出来，不让用户以为填了
+  const halfTimeout = ((value.connect_ms === null) !== (value.response_ms === null));
+  const patchOther = (p: Partial<DraftOther>) => patch(p);
   return (
-    <div>
+    <div className={"tp-request-editor" + (fill ? " tp-request-editor--fill" : "")}>
       {/* 不用 Space：Space 的 .ant-space-item 包层让 Input 的 flex 失效，改为手写弹性行。
           URL 格 260 起、随容器长、560 封顶（960 档浮层内容宽 912 − 方法 110 − 超时 120 − 2×gap8 = 666，
           封顶仍留 100 余量）；minWidth 0 保证窄容器收缩而非溢出。 */}
@@ -203,9 +183,9 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         <Input data-testid={testIdPrefix + "-url"}
           style={{ flex: fill ? "1 1 200px" : "1 1 260px", maxWidth: fill ? undefined : 560, minWidth: 0 }}
           value={value.url} disabled={readOnly}
-          placeholder="URL，支持 ${var}，如 ${base_url}/order/1"
+          placeholder="URL，支持 ${var} 与 REST 占位，如 ${base_url}/order/{id}"
           onChange={(e) => patch({ url: e.target.value })} />
-        <Tooltip title="毫秒">
+        <Tooltip title="毫秒。填了它就完全听这一条，环境的超时不再生效">
           <InputNumber data-testid={testIdPrefix + "-timeout"} min={1} max={120000} style={{ width: 120 }}
             value={value.timeout_ms} disabled={readOnly}
             addonAfter="ms" onChange={(v) => patch({ timeout_ms: Number(v ?? 10000) })} />
@@ -214,37 +194,51 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
       <Tabs size={fill ? "middle" : "small"} items={[
         { key: "params", label: `参数(${used(value.params)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
-            kHint="如 page" vHint="如 1" withMeta
+            kHint="如 page" vHint="如 1" withMeta allowBatch
             emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
             rows={value.params} ro={readOnly} onChange={(v) => patch({ params: v })} />
         ) },
         { key: "headers", label: `请求头(${used(value.headers)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值"
-            kHint="如 Authorization" vHint="如 Bearer ${token}"
+            kHint="如 Authorization" vHint="如 Bearer ${token}" allowBatch
             emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；Auth 页签的凭据不写进这张表" />}
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
+        ) },
+        // REST 参数排在 QUERY 参数与请求头之后、Body 之前：它参与的是 URL，越靠近 URL 越先看到。
+        { key: "rest", label: `REST 参数(${used(value.path_params)})`, children: (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <Typography.Text type="secondary" className="tp-text-sm">
+              URL 里的 <code>{"{名称}"}</code> 会换成这里填的值；表里没列的名字原样发出去。
+              替换发生在 <code>{"${var}"}</code> 渲染之后，所以值里也能写变量。
+            </Typography.Text>
+            {missingRest.length > 0 && (
+              <Alert type="warning" showIcon data-testid={testIdPrefix + "-rest-missing"}
+                message={"URL 里有没赋值的占位：" + missingRest.map((n) => "{" + n + "}").join("、")}
+                description="不填就按字面量发出去——多半不是想要的。" />
+            )}
+            <PairTable idPrefix={testIdPrefix + "-rest"} kPh="参数名" vPh="参数值"
+              kHint="如 id" vHint="如 1001" withMeta allowBatch
+              emptyText={<PairEmpty title="还没有 REST 参数" hint="URL 写成 /order/{id} 之后，在这里给 id 填值" />}
+              rows={value.path_params} ro={readOnly} onChange={(v) => patch({ path_params: v })} />
+          </div>
         ) },
         { key: "body", label: "Body", children: (
           <div className={"tp-body-editor" + (fill ? " tp-body-editor--fill" : "")}>
             <div className="tp-body-editor__bar">
               <Select data-testid={testIdPrefix + "-body-type"} style={{ width: 140 }} value={value.body.type} disabled={readOnly}
-                options={["none", "json", "text", "form"].map((t) => ({ value: t, label: t }))}
+                options={BODY_TYPES.map((t) => ({ value: t.value, label: t.label }))}
                 onChange={(t) => patch({ body: { ...value.body, type: t } })} />
-              <span className="tp-body-editor__hint">
-                {value.body.type === "none"
-                  ? "不发送请求体"
-                  : value.body.type === "json" ? "JSON 正文，支持 ${var}" : "正文原样发出，支持 ${var}"}
-              </span>
+              <span className="tp-body-editor__hint">{bodyHint(value.body.type)}</span>
             </div>
             {value.body.type === "none" ? (
               <div className="tp-body-editor__empty" data-testid={testIdPrefix + "-body-empty"}>
                 <div className="tp-body-editor__empty-title">当前不发送请求体</div>
-                <div>把类型切到 json / text / form 后，在这里编辑正文</div>
+                <div>把类型切到 json / text / xml / form 后，在这里编辑正文</div>
               </div>
             ) : (
               <div data-testid={testIdPrefix + "-body-content"} style={fill ? { flex: "1 1 auto", minHeight: 160 } : undefined}>
                 <Suspense fallback={editorFallback}>
-                  <CodeEditor height={fill ? "100%" : 152} language={value.body.type === "json" ? "json" : "plaintext"}
+                  <CodeEditor height={fill ? "100%" : 152} language={bodyLang(value.body.type)}
                     readOnly={!!readOnly} value={value.body.content ?? ""}
                     onChange={(v) => patch({ body: { ...value.body, content: v } })} />
                 </Suspense>
@@ -279,6 +273,45 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             )}
           </Space>
         ) },
+        { key: "other", label: "其他设置", children: (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 560 }}>
+            <div>
+              <div className="tp-field-label">分档超时</div>
+              <div className="tp-field-hint">连接与响应分开计时；两项都填才生效，否则只吃上方那个总超时。</div>
+              <Space size={8} wrap style={{ marginTop: 6 }}>
+                <Tooltip title="建立 TCP/TLS 连接的等待上限">
+                  <InputNumber data-testid={testIdPrefix + "-connect-timeout"} style={{ width: 200 }}
+                    min={1} max={120000} addonBefore="连接超时" addonAfter="ms"
+                    placeholder="用总超时" disabled={readOnly} value={value.connect_ms}
+                    onChange={(v) => patchOther({ connect_ms: v == null ? null : Number(v) })} />
+                </Tooltip>
+                <Tooltip title="等响应正文的等待上限">
+                  <InputNumber data-testid={testIdPrefix + "-response-timeout"} style={{ width: 200 }}
+                    min={1} max={120000} addonBefore="响应超时" addonAfter="ms"
+                    placeholder="用总超时" disabled={readOnly} value={value.response_ms}
+                    onChange={(v) => patchOther({ response_ms: v == null ? null : Number(v) })} />
+                </Tooltip>
+              </Space>
+              {halfTimeout && (
+                <Alert type="warning" showIcon style={{ marginTop: 8 }}
+                  data-testid={testIdPrefix + "-timeout-half"}
+                  message="只填了一半"
+                  description="分档超时要求连接与响应两项都给；现在这条请求仍按上方总超时计时。" />
+              )}
+            </div>
+            <div className="tp-record-editor__switch" style={{ maxWidth: "none" }}>
+              <div>
+                <div className="tp-field-label">跟随重定向</div>
+                <div className="tp-field-hint">
+                  关闭（默认）时跟随环境的「跟随重定向」配置；开启则本请求强制跟随。
+                  环境默认不跟随，3xx 会原样返回，需要在断言里自己判 302/307。
+                </div>
+              </div>
+              <Switch data-testid={testIdPrefix + "-follow-redirects"} checked={value.follow_redirects}
+                disabled={readOnly} onChange={(v) => patchOther({ follow_redirects: v })} />
+            </div>
+          </div>
+        ) },
         { key: "assert", label: `${assertLabel ?? "断言"}(${enabledCount}${disabledCount > 0 ? " · 停用 " + disabledCount : ""})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {assertHint && <Typography.Text type="secondary">{assertHint}</Typography.Text>}
@@ -299,6 +332,15 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
             </div>
           ) },
         ]),
+        // 响应内容只在接口定义里画（见 showResponse 注释：用例覆盖层存不下它）。
+        ...(!showResponse ? [] : [{
+          key: "response",
+          label: `响应内容(${value.response.examples.length})`,
+          children: (
+            <ResponseEditor prefix={testIdPrefix + "-resp"} value={value.response}
+              readOnly={!!readOnly} onChange={(v) => patch({ response: v })} />
+          ) },
+        ]),
       ]} />
       {readOnly && value.assertions.length === 0 && (
         <Typography.Text type="secondary"><Tag>无断言</Tag>调试只发请求不校验，建议至少加一条状态码断言</Typography.Text>
@@ -306,3 +348,20 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
     </div>
   );
 }
+
+/** 每种 body 类型说清「发出去长什么样」：只写类型名等于让人猜 Content-Type。 */
+function bodyHint(t: BodyType): string {
+  if (t === "none") return "不发送请求体";
+  if (t === "json") return "JSON 正文，随 Content-Type: application/json 发出，支持 ${var}";
+  if (t === "xml") return "XML 正文，随 Content-Type: application/xml 发出，支持 ${var}";
+  if (t === "form") return "表单项按 application/x-www-form-urlencoded 发出，支持 ${var}";
+  return "正文原样发出，不带 Content-Type，支持 ${var}";
+}
+
+function bodyLang(t: BodyType): string {
+  if (t === "json") return "json";
+  if (t === "xml") return "xml";
+  return "plaintext";
+}
+
+export { PairTable, PairEmpty } from "./PairTable";

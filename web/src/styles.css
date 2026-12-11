@@ -1457,6 +1457,30 @@ body {
 .tp-pair-empty { padding: 20px 0; text-align: center; color: var(--tp-text-3); }
 .tp-pair-empty__title { font-size: var(--tp-fs-md); line-height: 20px; color: var(--tp-text-2); }
 .tp-pair-empty__hint { margin-top: 2px; font-size: var(--tp-fs-sm); line-height: 18px; }
+/* 表脚一行：「添加一行」+（参数类表才有的）「批量添加」。左对齐成一条工具条，
+   两个钮挨在一起才看得出它们管同一张表。 */
+.tp-pair-foot { display: flex; align-items: center; gap: 4px; }
+/* 批量添加弹窗里的实时解析回执：识别出几条 / 哪几行有问题。用正文色而不是红色——
+   「有 3 行没认出来」是提示不是错误，用户往往本来就想粘一段注释进去。 */
+.tp-batch-parse {
+  margin-top: 8px;
+  padding: 6px 8px;
+  font-size: var(--tp-fs-sm);
+  line-height: 18px;
+  color: var(--tp-text-2);
+  background: var(--tp-bg-table-head);
+  border-radius: var(--tp-radius-md);
+}
+/* 响应示例（D400「响应内容」）一条一块：状态码那一行是这条示例的身份，得和外框一起被看见。 */
+.tp-resp-example {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--tp-border);
+  border-radius: var(--tp-radius-lg);
+}
+.tp-resp-example__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* Body 页签：类型选完之后的正文区吃满页签高；type=none 时给一块有边框的空态 */
 .tp-body-editor { display: flex; flex-direction: column; gap: 8px; min-height: 0; }

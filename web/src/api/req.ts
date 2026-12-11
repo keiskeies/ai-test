@@ -6,7 +6,25 @@ export type Pair = [string, string, string?, string?];
 /** 键值表的编辑行：把可选的两元/四元统一摊成四个字段。 */
 export interface PairRow { k: string; v: string; required: boolean; description: string }
 
-export interface ReqBody { type: "none" | "json" | "text" | "form"; content?: string | null }
+/**
+ * 请求体档位。与后端 schemas.RequestBody 的 Literal 逐项同值（多一个少一个都是假门）：
+ * - `xml` 与 `text` 的差别只有一条 Content-Type，后端执行核分开处理；
+ * - `form-data`（multipart）刻意没有——执行核明写「multipart 1A 不做」，加了就是
+ *   UI 上多一个存进去跑不了的档。
+ */
+export type BodyType = "none" | "json" | "text" | "xml" | "form";
+export const BODY_TYPES: { value: BodyType; label: string }[] = [
+  { value: "none", label: "无 body" },
+  { value: "json", label: "JSON" },
+  { value: "text", label: "纯文本" },
+  { value: "xml", label: "XML" },
+  { value: "form", label: "表单 urlencoded" },
+];
+
+export interface ReqBody { type: BodyType; content?: string | null }
+
+/** D400：连接/响应双超时，字段名与后端 schemas.Timeouts 逐项一致。 */
+export interface ReqTimeouts { connect_ms: number; response_ms: number }
 
 // §7.1 auth 子集：一期只有 none/basic/bearer（apikey 执行层点名拒绝，UI 不给入口）
 export type AuthType = "none" | "basic" | "bearer";
@@ -58,11 +76,40 @@ export interface RequestObject {
   url: string;
   params?: Pair[];
   headers?: Pair[];
+  /** D400：REST 路径参数。执行层会把 URL 里的 `{名称}` 换成这里填的值。 */
+  path_params?: Pair[];
   auth?: ReqAuth | null;
   body?: ReqBody;
   timeout_ms?: number;
+  timeouts?: ReqTimeouts | null;
+  /** 三态：不写 = 跟随环境；true = 本请求跟随重定向。false 存了也不生效（见后端注释）。 */
+  follow_redirects?: boolean | null;
   assertions?: Assertion[];
+  /** D400 响应契约（文档面，执行层不读）。后端 RequestObject.response 同名字段。 */
+  response?: ResponseContract | null;
 }
+
+/**
+ * D400 响应契约：MS「响应内容」那一块。字段名与后端 schemas.ResponseContract /
+ * ResponseExample 逐项同值——后端**必须**声明它，因为 pydantic 丢未声明键，
+ * 只在前端加编辑器 = 用户填完点保存、内容静默消失。
+ *
+ * 与 Mock 期望（mock_expectation）不是一回事：那份是「按条件返回什么」的可执行配置，
+ * 会被 mock 服务真读；这一份是契约文档，供文档视图与写断言时参考。
+ */
+export interface ResponseContract {
+  headers?: Pair[];
+  examples?: ApiResponseExample[];
+}
+
+export interface ApiResponseExample {
+  status: number;
+  headers?: Pair[];
+  body?: string;
+  description?: string;
+}
+
+export const HTTP_STATUS_PRESETS = [200, 201, 204, 400, 401, 403, 404, 422, 500];
 
 export const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 
@@ -113,9 +160,55 @@ export function rowsToPairs(rows: PairRow[], withMeta = false): Pair[] {
   });
 }
 
+/**
+ * 响应契约的编辑行（D400）：把可选字段摊平成输入框直接绑定的形状。
+ * 与 `PairRow` 同一个套路——草稿态允许「还没填」，存盘前按有效性过滤。
+ */
+export interface ResponseExampleRow {
+  status: number;
+  headers: Pair[];
+  body: string;
+  description: string;
+}
+
+/** 响应契约的草稿态：两段都是表，空表 = 没写契约。 */
+export interface ResponseDraft {
+  headers: Pair[];
+  examples: ResponseExampleRow[];
+}
+
+export const EMPTY_RESPONSE_DRAFT: ResponseDraft = { headers: [], examples: [] };
+
+/** 只有真填了内容才落键：没填过的接口不该因为改版式而凭空多出 `response: {}`。 */
+export function cleanResponse(r?: Partial<ResponseContract> | null): ResponseContract | null {
+  const headers = (r?.headers ?? []).filter((p) => p[0].trim() !== "");
+  const examples = (r?.examples ?? [])
+    .filter((e) => Number(e.status) >= 100)
+    .map((e) => ({
+      status: Number(e.status),
+      headers: (e.headers ?? []).filter((p) => p[0].trim() !== ""),
+      ...(String(e.body ?? "").trim() !== "" ? { body: e.body } : {}),
+      ...(String(e.description ?? "").trim() !== "" ? { description: e.description } : {}),
+    }));
+  if (headers.length === 0 && examples.length === 0) return null;
+  return { headers, examples };
+}
+
+/**
+ * D397 双超时的请求侧口径：**两个都填才算数**。执行层的判定是
+ * `timeouts.connect_ms and timeouts.response_ms`（execution/core.py:147），只填一半
+ * 会静默回退到单超时——那正好是「填了、被丢掉、结果照报成功」的形状，所以写侧直接不落键。
+ */
+export function cleanTimeouts(t?: Partial<ReqTimeouts> | null): ReqTimeouts | null {
+  const connect = Number(t?.connect_ms ?? 0);
+  const response = Number(t?.response_ms ?? 0);
+  if (!(connect > 0) || !(response > 0)) return null;
+  return { connect_ms: connect, response_ms: response };
+}
+
 export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   const body = r.body ?? { type: "none" as const };
-  return {
+  const out: RequestObject = {
     method: r.method ?? "GET",
     url: r.url ?? "",
     params: rowsToPairs(pairsToRows(r.params), true),
@@ -129,6 +222,17 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
     // RequestIn/CaseOverlay 没这字段，pydantic 直接把整条 422）与调试请求体。
     // 提取器只从用例的顶层字段走（CaseList.save 的 payload），一份口径一个落点。
   };
+  // 下面四档都是「没填就不落键」：后端对它们有缺省，凭空写 `{}`/`[]` 会把每一版
+  // 请求快照都撑大一点，也让「这版改了哪些键」的 diff 出现噪声。
+  const pathParams = rowsToPairs(pairsToRows(r.path_params), true);
+  if (pathParams.length > 0) out.path_params = pathParams;
+  const timeouts = cleanTimeouts(r.timeouts);
+  if (timeouts) out.timeouts = timeouts;
+  // 三态里只有 true 有语义（后端 `_follow_redirects` 只认 `is True`），false 不落键。
+  if (r.follow_redirects === true) out.follow_redirects = true;
+  const response = cleanResponse(r.response);
+  if (response) out.response = response;
+  return out;
 }
 
 export function statusColor(status: number | null | undefined): string {

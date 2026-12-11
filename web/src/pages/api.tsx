@@ -708,6 +708,24 @@ function ApiWorkbench() {
     } catch { /* toast */ } finally { setDebugging(false); }
   }
 
+  // Ctrl/⌘+S 保存草稿（MS 的编辑器就是这个键）。刻意**不**抄 SceneEditor 的 isTypingTarget
+  // 否决：那边是画布 + Monaco，劫持输入框里的按键会打架；这边是表单抽屉，用户正是在名字/URL
+  // 里敲完就按 S，拦掉它等于快捷键只对「鼠标点到空白处」生效——那是没人会做的动作。
+  // 监听只挂在抽屉打开期间：列表页上按 Ctrl+S 不该被这一页的表单抢走。
+  const saveRef = useRef(save); saveRef.current = save;
+  const canSubmit = canCreate || canUpdate;
+  useEffect(() => {
+    if (editing === null || !canSubmit) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key.toLowerCase() !== "s") return;
+      e.preventDefault(); // 否则浏览器弹「保存网页」对话框
+      void saveRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editing, canSubmit]);
+
   // D333：抽屉里的关注态一律用**到手的那份**（行对象带来的 followed，或深链按 id 取回那份
   // 详情自带的 followed/follower_count）。刻意不再补一发 GET：D47-b 把「深链按 id 恰好一次
   // GET」钉成契约（api.test.tsx 的 latch 三条），为了一句「几个人在看」多发一发就是把人家
@@ -1485,7 +1503,7 @@ function ApiWorkbench() {
               </header>
               <div className="tp-fill-body tp-record-editor__fill" data-testid="api-editor-req">
                 {editorIsHttp ? (
-                  <RequestEditor value={draft} onChange={setDraft} fill
+                  <RequestEditor value={draft} onChange={setDraft} fill showResponse
                     assertHint="断言为空时调试只发请求、不做校验；建议至少加一条状态码断言。" />
                 ) : (
                   <ProtocolRequestEditor protocol={editorProtocol} value={rawReq}
@@ -1856,7 +1874,7 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
             </Typography.Text>
           </Space>
           {(def.protocol ?? "http") === "http" ? (
-            <RequestEditor value={toDraft(def.request)} readOnly />
+            <RequestEditor value={toDraft(def.request)} readOnly showResponse />
           ) : (
             <ProtocolRequestEditor protocol={def.protocol ?? "http"}
               value={(def.request ?? {}) as Record<string, unknown>}

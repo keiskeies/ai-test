@@ -22,8 +22,9 @@ vi.mock("../components/CodeEditor", () => ({
   ),
 }));
 
-import RequestEditor, { fromDraft, toDraft } from "./RequestEditor";
-import { cleanRequest } from "./req";
+import RequestEditor, { draftTimeouts, fromDraft, toDraft } from "./RequestEditor";
+import { clampStatus } from "./ResponseEditor";
+import { cleanRequest, cleanTimeouts } from "./req";
 import type { Pair, RequestObject } from "./req";
 import { useState } from "react";
 
@@ -226,14 +227,16 @@ describe("脚本断言（执行核 1B 起真求值，UI 不许再挂假门）", 
 describe("Body 页签（R49/D174：正文输入 = CodeEditor）", () => {
   beforeEach(() => cleanup());
 
-  it("type=none 不给出正文编辑器；切 json 后出现 CodeEditor 且初值原样渲染", async () => {
+  it("type=none 不给出正文编辑器；切 JSON 后出现 CodeEditor 且初值原样渲染", async () => {
     render(<Harness initial={null} />);
     fireEvent.click(screen.getByRole("tab", { name: "Body" }));
     expect(screen.queryByTestId("req-body-content")).toBeNull();
     const sel = screen.getByTestId("req-body-type").closest(".ant-select")!
       .querySelector(".ant-select-selector")!;
     fireEvent.mouseDown(sel);
-    fireEvent.click(screen.getByText("json", { selector: ".ant-select-item-option-content" }));
+    // 下拉写的是档位名（JSON / XML / 纯文本…）而不是内部值：bodyTypes.contract.test.ts
+    // 钉的是「值集同源」，标签由这条腿钉「界面说人话」。
+    fireEvent.click(screen.getByText("JSON", { selector: ".ant-select-item-option-content" }));
     expect(screen.getByTestId("req-body-content")).not.toBeNull();
     const ed = await editorIn("req-body-content") as HTMLTextAreaElement;
     expect(ed.value).toBe("");
@@ -397,3 +400,128 @@ describe("D288 参数必填/描述", () => {
       params: [["size", "20"]] as Pair[] }).params).toEqual([["size", "20"]]);
   });
 });
+
+// ── D400 三档：REST 参数 / 其他设置 / 响应内容 ────────────────────────────────
+// 这三档全是「不填就不该落键」的形状。要钉的都是同一类病：静默落半个键 = 用户以为填了、
+// 执行层按缺省跑、结果照报成功（本仓反复登记的那一条）。
+describe("D400 REST 参数页签", () => {
+  beforeEach(() => cleanup());
+
+  it("URL 里的 {名称} 没在表里赋值 → 当场点名；填上就消失", () => {
+    render(<Harness initial={{ method: "DELETE", url: "/api/scene/{scene}" }} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^REST 参数/ }));
+    expect(screen.getByTestId("req-rest-missing").textContent).toContain("{scene}");
+    fireEvent.click(screen.getByTestId("req-rest-add"));
+    fireEvent.change(screen.getByTestId("req-rest-key-0"), { target: { value: "scene" } });
+    expect(screen.queryByTestId("req-rest-missing")).toBeNull();
+  });
+
+  it("path_params 往返：四元原样回来，空行被滤掉，不凭空造键", () => {
+    const r: RequestObject = { method: "GET", url: "/order/{id}",
+      path_params: [["id", "1001", "1", "订单号"], ["", ""]] };
+    const d = toDraft(r);
+    expect(d.path_params).toEqual([["id", "1001", "1", "订单号"], ["", ""]]);
+    const back = cleanRequest(fromDraft(d));
+    expect(back.path_params).toEqual([["id", "1001", "1", "订单号"]]);
+    // 没填 REST 参数的历史请求：键都不该出现（每版请求快照凭白多一个 [] 是 diff 噪声）
+    expect("path_params" in cleanRequest(fromDraft(toDraft({ method: "GET", url: "/x" })))).toBe(false);
+  });
+});
+
+describe("D400 其他设置：双超时半填 + 跟随重定向三态", () => {
+  beforeEach(() => cleanup());
+
+  it("只填一半 → 整个 timeouts 不落键，且界面当场说「只填了一半」", () => {
+    let last: unknown;
+    render(<Harness initial={{ method: "GET", url: "/x", timeouts: { connect_ms: 3000, response_ms: 5000 } }}
+      onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "其他设置" }));
+    expect(screen.queryByTestId("req-timeout-half")).toBeNull();
+    // 清掉响应超时 ⇒ 半填
+    fireEvent.change(screen.getByTestId("req-response-timeout"), { target: { value: "" } });
+    expect(screen.getByTestId("req-timeout-half")).toBeTruthy();
+    const d = last as Parameters<typeof fromDraft>[0];
+    expect(draftTimeouts(d)).toBeNull();
+    const out = cleanRequest(fromDraft(d));
+    expect("timeouts" in out).toBe(false);
+    expect(out.timeout_ms).toBe(10000);
+  });
+
+  it("半填的 timeouts 从别处来也照样不落键（调试请求体不经编辑器，直接吃客户端 JSON）", () => {
+    // 变异探针：cleanTimeouts 里那个 `||` 改成 `&&`，只有上面那条 UI 腿会漏过去——
+    // 因为 fromDraft 自己已经拒绝造半对了。这一条打的是写侧门本身，与 UI 无关。
+    expect(cleanRequest({ method: "GET", url: "/x", timeouts: { connect_ms: 3000 } as never }).timeouts)
+      .toBeUndefined();
+    expect(cleanRequest({ method: "GET", url: "/x", timeouts: { response_ms: 5000 } as never }).timeouts)
+      .toBeUndefined();
+    expect(cleanTimeouts({ connect_ms: 3000, response_ms: 5000 }))
+      .toEqual({ connect_ms: 3000, response_ms: 5000 });
+  });
+
+  it("两项都填才落键；往返逐字一致", () => {
+    const r: RequestObject = { method: "GET", url: "/x",
+      timeouts: { connect_ms: 3000, response_ms: 5000 } };
+    const out = cleanRequest(fromDraft(toDraft(r)));
+    expect(out.timeouts).toEqual({ connect_ms: 3000, response_ms: 5000 });
+    expect("timeouts" in cleanRequest(fromDraft(toDraft({ method: "GET", url: "/x" })))).toBe(false);
+  });
+
+  it("跟随重定向：只有开启才落 true；关闭不落键（后端只认 is True，false 是反向开关）", () => {
+    const on = cleanRequest(fromDraft(toDraft({ method: "GET", url: "/x", follow_redirects: true })));
+    expect(on.follow_redirects).toBe(true);
+    const off = cleanRequest(fromDraft(toDraft({ method: "GET", url: "/x", follow_redirects: false })));
+    expect("follow_redirects" in off).toBe(false);
+  });
+});
+
+describe("D400 响应内容页签：只在接口定义里画 + 存得下", () => {
+  beforeEach(() => cleanup());
+
+  it("默认不画；showResponse 才出现（用例覆盖层没这个键 = 假页签）", () => {
+    render(<Harness initial={null} />);
+    expect(screen.queryByRole("tab", { name: /^响应内容/ })).toBeNull();
+    cleanup();
+    render(<RequestEditor value={toDraft(null)} showResponse />);
+    expect(screen.getByRole("tab", { name: /^响应内容/ })).toBeTruthy();
+  });
+
+  it("示例往返：状态码/描述/正文/原样回来；空表不落键", () => {
+    const r: RequestObject = { method: "GET", url: "/x", response: {
+      headers: [["Content-Type", "application/json"]],
+      examples: [{ status: 404, headers: [["X-E", "1"]], body: '{"msg":"无"}', description: "订单不存在" }] } };
+    const out = cleanRequest(fromDraft(toDraft(r)));
+    expect(out.response).toEqual({
+      headers: [["Content-Type", "application/json"]],
+      examples: [{ status: 404, headers: [["X-E", "1"]], body: '{"msg":"无"}', description: "订单不存在" }] });
+    expect("response" in cleanRequest(fromDraft(toDraft({ method: "GET", url: "/x" })))).toBe(false);
+  });
+
+  it("只读态没有「添加示例」钮；可写态点添加出一条 200 的空白示例", () => {
+    render(<RequestEditor readOnly value={toDraft(null)} showResponse />);
+    fireEvent.click(screen.getByRole("tab", { name: /^响应内容/ }));
+    expect(screen.queryByTestId("req-resp-add")).toBeNull();
+    cleanup();
+    let last: unknown;
+    render(<HarnessWithResponse initial={null} onChange={(v) => { last = v; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^响应内容/ }));
+    fireEvent.click(screen.getByTestId("req-resp-add"));
+    const d = (last as { response: { examples: Record<string, unknown>[] } }).response;
+    expect(d.examples).toEqual([{ status: 200, headers: [], body: "", description: "" }]);
+  });
+
+  it("状态码夹回 100..599：非法值不进草稿（后端 ResponseExample.status 同区间，越界是 422）", () => {
+    expect(clampStatus(999)).toBe(599);
+    expect(clampStatus(7)).toBe(100);
+    expect(clampStatus("201")).toBe(201);
+    expect(clampStatus(null)).toBe(200); // 清空输入框 = 回到 200，而不是存 NaN 进状态码
+  });
+});
+
+/** 带「响应内容」页签的受控包装（上面那个 Harness 不传 showResponse，是默认形状）。 */
+function HarnessWithResponse({ initial, onChange }: {
+  initial: RequestObject | null; onChange?: (v: unknown) => void;
+}) {
+  const [d, setD] = useState(toDraft(initial));
+  return <RequestEditor value={d} showResponse
+    onChange={(nd) => { setD(nd); onChange?.(nd); }} />;
+}
