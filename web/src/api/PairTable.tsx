@@ -4,18 +4,30 @@
 // 请求编辑器现在要嵌一个「响应内容」页签，而响应页签也要用这张表——表留在宿主里就是
 // RequestEditor ⇄ ResponseEditor 的循环依赖。
 //
-// 宽度口径（两元 / 四元）的权威在后端 app/shared/pairs.py：`withMeta` 打开的是**参数类**
-// 字段（params / path_params / 响应头示例的文档信息），请求头这张表刻意不开——后端
-// scenario/engine/handlers.py 按两位解包，四元当场 ValueError。窄不是待修的窄。
+// 宽度口径（两元 / 四元 / 五元）的权威在后端 app/shared/pairs.py，读写两向都镜像在
+// req.ts 的 `pairCells` / `writePair`（这一张表不许自己判宽度）。四元的「必填/描述」开在
+// `withMeta`，五元的启用开关开在 `withEnable`——两者都是**按字段**放行，不是按模块：
+// 只有执行层真消费的字段才配有一列（后端把没消费方的宽度挡在写入门外，D378 那条路线）。
 import { useState, type ReactNode } from "react";
-import { Button, Checkbox, Input, Modal, Table } from "antd";
+import { Button, Checkbox, Input, Table } from "antd";
 import { DeleteOutlined, PlusOutlined } from "../ui/icons";
-import type { Pair } from "./req";
+import ModalShell from "../ui/ModalShell";
+import { pairCells, writePair, type Pair, type PairRow } from "./req";
 
-/** 载入时保留四元参数的必填/描述（D288）；两元/四元都归一成四元给编辑器。 */
-export const copyPair = (p: Pair): Pair => (p.length >= 4
-  ? [p[0] ?? "", p[1] ?? "", p[2] ?? "0", p[3] ?? ""]
-  : [p[0] ?? "", p[1] ?? ""]);
+/**
+ * 载入时保留已有的元信息与启用开关（D288 / D491）。
+ *
+ * **不许把两元行升级成四元**：`toDraft` 的结果会直接进草稿并参与往返比对（D400 那条
+ * `path_params` 腿就钉着历史行的形状）。这里只做"逐位规范化"，不做加宽。
+ */
+export const copyPair = (p: Pair): Pair => {
+  const out: string[] = [p[0] ?? "", p[1] ?? ""];
+  if (p.length >= 4) {
+    out.push(p[2] ?? "0", p[3] ?? "");
+    if (p.length >= 5) out.push(p[4] ?? "1");
+  }
+  return out as Pair;
+};
 
 /** 键值表空态：只说这一张表是什么、下一步点哪里（默认的「暂无」在满宽表格里像加载失败）。 */
 export function PairEmpty({ title, hint }: { title: string; hint: string }) {
@@ -83,7 +95,7 @@ function BatchAdd({ idPrefix, withMeta, onAppend }: {
         onClick={() => setOpen(true)}>
         批量添加
       </Button>
-      <Modal open={open} width={520} title="批量添加" okText="添加" cancelText="取消"
+      <ModalShell open={open} size="sm" title="批量添加" okText="添加" cancelText="取消"
         okButtonProps={{ disabled: parsed.pairs.length === 0 }}
         onOk={submit} onCancel={() => { setOpen(false); setText(""); }}>
         {/* rc-dialog 不透传未知 props（CaseList.tsx 同口径），定位符只能落在正文包裹层上 */}
@@ -105,12 +117,23 @@ function BatchAdd({ idPrefix, withMeta, onAppend }: {
             </div>
           )}
         </div>
-      </Modal>
+      </ModalShell>
     </>
   );
 }
 
-export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyText, withMeta = false, idPrefix = "pair", allowBatch = false }: {
+/**
+ * 列宽保底：走 antd 自己的 `scroll.x`（等价于 AdminTable 的 `--tp-table-min`，只是这张表
+ * 不是 AdminTable）。容器比它窄时表格横向滚，而不是让定宽列被挤瘪。
+ *
+ * **只给没有元信息列的表设保底**：withMeta 那张（参数 / REST 参数）里「描述」是唯一没写
+ * width 的比例列，塌陷时它自己吸收压缩，定宽列（启用 48 / 必填 64 / 删除 44）压不动也压不坏，
+ * 给它加保底反而会在 1280 视口的接口编辑器里凭空造出 58px 横向滚动。不带元信息的表
+ * （请求头 / form-data 字段）名与值都是比例列，窄容器下两列一起瘪到没法输入，才需要保底。
+ */
+const MIN_W_PLAIN = 420;
+
+export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyText, withMeta = false, withEnable = false, idPrefix = "pair", allowBatch = false }: {
   rows: Pair[]; onChange: (v: Pair[]) => void; ro?: boolean; kPh: string; vPh: string;
   /** 输入框内的示例（列头仍用 kPh/vPh；不给示例就沿用列头） */
   kHint?: string; vHint?: string;
@@ -118,35 +141,28 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyTex
   emptyText?: ReactNode;
   /** 参数类字段专有：多出「必填 / 描述」两列，写回四元 ["k","v","1|0","描述"]（D288） */
   withMeta?: boolean;
+  /**
+   * 执行层真按第五位决定"这一行发不发"的字段才开这一列（D491）。
+   * 与环境/协议那几张表的区别不是模块，是**有没有消费方**：开关在那儿点了没东西读，
+   * 就是 D378 登记的「填了、被丢掉」，所以宁可不画。
+   */
+  withEnable?: boolean;
   /** 同一页面可能并存多个 pair 表（参数/请求头/环境变量…），用前缀区分避免定位歧义 */
   idPrefix?: string;
   /** 表脚多出「批量添加」：粘贴成段内容比点 N 次添加一行快，只在参数类表上开 */
   allowBatch?: boolean;
 }) {
-  const data = rows.map((p, i) => ({
-    i, k: p[0] ?? "", v: p[1] ?? "",
-    required: p[2] === "1", description: p[3] ?? "",
-  }));
-  const set = (i: number, side: "k" | "v", val: string) => {
-    onChange(rows.map((p, j) => {
-      if (j !== i) return p;
-      if (withMeta) {
-        const row: Pair = [p[0] ?? "", p[1] ?? "", p[2] ?? "0", p[3] ?? ""];
-        row[side === "k" ? 0 : 1] = val;
-        return row;
-      }
-      return (side === "k" ? [val, p[1] ?? ""] : [p[0] ?? "", val]) as Pair;
-    }));
+  const data: (PairRow & { i: number })[] = rows.map((p, i) => ({ i, ...pairCells(p) }));
+  // 每一次改写都过同一个 `writePair`：宽度的加与删只有一处口径，别在这里判 `p.length`。
+  // 只有被点那一行重算，其余行原样交回——否则改一个名会把整表的历史形状全洗一遍。
+  const patchRow = (i: number, patch: Partial<PairRow>) => {
+    onChange(rows.map((p, j) => (j === i ? writePair({ ...pairCells(p), ...patch }, withMeta) : p)));
   };
-  const setMeta = (i: number, patch: { required?: boolean; description?: string }) => {
-    onChange(rows.map((p, j) => (j === i
-      ? [p[0] ?? "", p[1] ?? "",
-        (patch.required ?? p[2] === "1") ? "1" : "0",
-        patch.description ?? p[3] ?? ""] as Pair
-      : p)));
-  };
+  const set = (i: number, side: "k" | "v", val: string) => patchRow(i, side === "k" ? { k: val } : { v: val });
+  const setMeta = (i: number, patch: { required?: boolean; description?: string }) => patchRow(i, patch);
   return (
     <Table className="tp-pair-table" size="small" pagination={false} rowKey="i" dataSource={data}
+      scroll={withMeta ? undefined : { x: MIN_W_PLAIN }}
       locale={{ emptyText: emptyText ?? "暂无" }}
       footer={ro ? undefined : () => (
         // 表脚而不是整条虚线块：1500 宽的编辑器里一条横贯全宽的「添加一行」像占位条
@@ -162,6 +178,15 @@ export function PairTable({ rows, onChange, ro, kPh, vPh, kHint, vHint, emptyTex
         </div>
       )}
       columns={[
+        // 启用开关排在最左（MS 的参数表就是这个位置）：它管的是"这一整行发不发"，
+        // 比名与值更先决定这行的存在，放最后会让人以为它只管值。
+        ...(withEnable ? [
+          { title: "启用", width: 48, render: (_: unknown, r: { i: number; enabled: boolean }) => (
+            <Checkbox data-testid={idPrefix + "-enabled-" + r.i} checked={r.enabled} disabled={ro}
+              aria-label={"启用第 " + (r.i + 1) + " 行"}
+              onChange={(e) => patchRow(r.i, { enabled: e.target.checked })} />
+          ) },
+        ] : []),
         { title: kPh, width: withMeta ? "24%" : "42%", render: (_, r) => (
           <Input data-testid={idPrefix + "-key-" + r.i} size="small" value={r.k} disabled={ro}
             placeholder={kHint ?? kPh} onChange={(e) => set(r.i, "k", e.target.value)} />

@@ -1,10 +1,19 @@
 // §7.1 请求对象的前端镜像 + 断言常量（与后端 schemas.py 逐字段对齐）。
 // 历史数据/导入/环境变量是两元 ["名","值"]；接口参数可带第三、四位
-// ["名","值","1|0","描述"]（D288），执行层只读前两位。
-export type Pair = [string, string, string?, string?];
+// ["名","值","1|0","描述"]（D288）与第五位 ["…","1|0"] 启用开关（D491）。
+// 宽度口径的权威在后端 app/shared/pairs.py，这里只是它的 TS 镜像。
+export type Pair = [string, string, string?, string?, string?];
 
-/** 键值表的编辑行：把可选的两元/四元统一摊成四个字段。 */
-export interface PairRow { k: string; v: string; required: boolean; description: string }
+/** 键值表的编辑行：把可选的两/四/五元统一摊成五个字段。 */
+export interface PairRow {
+  k: string;
+  v: string;
+  required: boolean;
+  description: string;
+  enabled: boolean;
+  /** 这一行**本来**有没有第三、四位（表上没画元信息列时也要原样带回去，见 `writePair`）。 */
+  hadMeta: boolean;
+}
 
 /**
  * 请求体档位。与后端 schemas.RequestBody 的 Literal 逐项同值（多一个少一个都是假门）：
@@ -142,23 +151,50 @@ export const EXTRACT_SOURCES: { value: string; label: string }[] = [
 ];
 
 export function pairsToRows(pairs?: Pair[] | null): PairRow[] {
-  return (pairs ?? []).map((p) => ({
+  return (pairs ?? []).map((p) => pairCells(p));
+}
+
+/** 存储态 → 编辑态的一个单元格（第五位缺省即启用，与后端 `pairs.pair_enabled` 同一条读法）。 */
+export function pairCells(p: Pair): PairRow {
+  return {
     k: p[0] ?? "", v: p[1] ?? "",
     required: p[2] === "1", description: p[3] ?? "",
-  }));
+    enabled: (p.length ?? 0) < 5 || p[4] !== "0",
+    hadMeta: (p.length ?? 0) >= 4,
+  };
 }
+
+/**
+ * 编辑态 → 存储态的唯一写口径（D491）。宽度只在真的需要时才长，为的是后端的裁定
+ * （app/shared/pairs.py）：**同一语义只存一种形状**，变更记录的 diff 才不会改版式就噪声一片。
+ * - 元信息（3/4 位）：`withMeta` 的表画着这两列，用户清空了就是清空 ⇒ 收回两元；
+ *   `withMeta=false` 的表看不见也改不了这两列，那就**照带**——直连接口与导入都写得进第四位，
+ *   在这儿抹掉就是「改了个名，描述没了」，正是 D378 登记的「填了、被丢掉」。
+ * - 启用开关（第 5 位）：只在**关掉**时写；词表只认 2/4/5 元，所以先补齐 3/4 位再挂第五位。
+ */
+export function writePair(c: PairRow, withMeta: boolean): Pair {
+  const desc = c.description.trim();
+  const out: string[] = [c.k, c.v];
+  if (c.required || desc !== "" || (c.hadMeta && !withMeta)) {
+    out.push(c.required ? "1" : "0", c.description);
+  }
+  if (!c.enabled) {
+    while (out.length < 4) out.push("0", "");
+    out.push("0");
+  }
+  return out as Pair;
+}
+
+/** 这一行启不启用（只有第五位是 "0" 才算关，权威在后端 pairs.py）。 */
+export const pairEnabled = (p?: Pair | null): boolean => (p?.length ?? 0) < 5 || (p?.[4] ?? "") !== "0";
 
 /**
  * withMeta=true 用于接口参数：只有真的填了「必填/描述」才升级成四元，
  * 没填过的行仍写两元（旧数据、用例覆盖层、OpenAPI 导出的形状不变）。
+ * 关掉的行不论 withMeta 都长到五元（D491）——不升级就是"关掉没生效"，那和 D378 是同族。
  */
 export function rowsToPairs(rows: PairRow[], withMeta = false): Pair[] {
-  return rows.filter((r) => r.k.trim() !== "").map((r) => {
-    if (withMeta && (r.required || r.description.trim() !== "")) {
-      return [r.k, r.v, r.required ? "1" : "0", r.description] as Pair;
-    }
-    return [r.k, r.v] as Pair;
-  });
+  return rows.filter((r) => r.k.trim() !== "").map((r) => writePair(r, withMeta));
 }
 
 /**
@@ -210,7 +246,7 @@ export function formDataRows(content?: string | null): Pair[] {
     if (Array.isArray(obj)) {
       return obj
         .filter((it): it is unknown[] => Array.isArray(it) && it.length > 0)
-        .map((it) => [String(it[0] ?? ""), it.length > 1 ? String(it[1] ?? "") : ""] as Pair);
+        .map((it) => it.map((x) => String(x ?? "")) as Pair);
     }
     if (obj && typeof obj === "object") {
       return Object.entries(obj as Record<string, unknown>)
@@ -222,10 +258,14 @@ export function formDataRows(content?: string | null): Pair[] {
   return [];
 }
 
-/** 空表写空串而不是 `"[]"`：没填过的接口不该在快照里凭空多一串。 */
+/**
+ * 空表写空串而不是 `"[]"`：没填过的接口不该在快照里凭空多一串。
+ * 行的形状走 `writePair` 那一份口径（D491）：普通行两元，关掉的行五元 —— 后端
+ * `_multipart_fields` 真按第五位决定这一段发不发，这里不升级就是"关掉没生效"。
+ */
 export function formDataContent(rows: Pair[]): string {
   const filled = rows.filter((r) => (r[0] ?? "").trim() !== "");
-  return filled.length === 0 ? "" : JSON.stringify(filled.map((r) => [r[0], r[1] ?? ""]));
+  return filled.length === 0 ? "" : JSON.stringify(filled.map((r) => writePair(pairCells(r), false)));
 }
 
 /**

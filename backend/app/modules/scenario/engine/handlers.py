@@ -63,7 +63,7 @@ from app.shared.fake_error import (
     decide,
     response_view,
 )
-from app.shared.pairs import pair_kv
+from app.shared.pairs import pair_enabled, pair_kv
 from app.shared.sandbox import evaluate_condition, run_script
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.tcp_exec import (
@@ -261,9 +261,17 @@ def _apply_headers(req: dict, ctx: ExecutionContext) -> dict:
 
     两边都是 [[k, v]] 对表（1A 口径）。必须先去重：httpx 会把重名头拼成逗号串，
     于是 Authorization 变成 "tk-a, tk-b" —— 一个谁也没写过、却像正常头的值。
+
+    整行原样保留（`list(p)`），**不许**在这里裁成两位：第四位描述与第五位启用开关（D491）
+    在这一层之后才由执行核消费，这里截断就等于「带环境的运行会把关着的头复活」。
+
+    去重表 `seen` 只数**启用**的行（D491）：关掉一行 = 这一行在这次请求里不存在，
+    于是环境同名头照常打底。另一种读法（关掉的行仍压住环境头）会让同一个开关有两副面孔——
+    在 `core._build_kwargs` 那层它意味着"不发"，在这一层却意味着"替环境做了决定"。
+    要"整条都不要"就删行，这是行开关管不到的那一步。
     """
     own = [list(p) for p in (req.get("headers") or []) if isinstance(p, (list, tuple))]
-    seen = {pair_kv(p)[0].lower() for p in own}
+    seen = {pair_kv(p)[0].lower() for p in own if pair_enabled(p)}
     merged = list(own)
     for k, v in (ctx.headers or {}).items():
         if str(k).lower() not in seen:

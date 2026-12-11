@@ -201,13 +201,19 @@ def test_readers_do_not_branch_on_row_width() -> None:
     为什么行为测试不够：库里今天恰好没有宽端行，`if len(h) == 2` 在**当前数据**下与
     正确实现读数一致 ⇒ 行为腿全绿，洞要等某个用户填了描述列才复现得出来。文本/AST 门
     是当场红的；它的代价是只禁写法不禁意图，所以 ①③④ 那几条行为腿留着，两边互相指认。
+
+    【D491 更新权威读法名】加了第五位启用开关之后，权威读法多了一个名字：`pair_rows`
+    = `pair_kv` + 开关过滤，定义就在 `pairs.py` 里。各发送口改用哪个名字**不算放宽**——
+    只要宽度与开关的判断都留在权威里。所以判据从"必须写 pair_kv"换成
+    "必须写这两个权威名之一"，而它仍然抓得住真正要防的那两种写法（裸解包 / `len==2`），
+    那两条由下面的 `_len_two_comparisons` 与行为腿继续钉。
     """
     for fn, name in ((core._build_kwargs, "execution.core._build_kwargs"),
                      (perf_services._build_request_kwargs, "performance.services._build_request_kwargs"),
                      (executor_map._request_kwargs, "performance.executor_map._request_kwargs"),
                      (_apply_headers, "scenario.handlers._apply_headers")):
         src = inspect.getsource(fn)
-        assert "pair_kv" in src, name + " 不走权威读法"
+        assert "pair_kv" in src or "pair_rows" in src, name + " 不走权威读法"
         assert _len_two_comparisons(fn) == 0, name + " 里按 len==2 判宽度 ⇒ 宽端行又会静默消失"
 
 

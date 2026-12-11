@@ -480,6 +480,78 @@ describe("D288 参数必填/描述", () => {
   });
 });
 
+// ── D491 键值行的启用开关（第五位）────────────────────────────────────────────
+// 后端 app/shared/pairs.py：只有第五位是 "0" 才算关，关掉的那行执行层直接跳过，
+// 与删掉这一行等价（含请求头去重）。前端的口径只有 writePair 一处，所以这里钉的是：
+// ① 载入认得第五位；② 关掉落 "0"、两元行先补齐三/四位再挂第五位（词表只认 2/4/5 元）；
+// ③ 没画元信息列的表（请求头）不许把已有的描述抹掉；④ 页签计数不虚报。
+describe("D491 参数/请求头/字段表的启用开关", () => {
+  beforeEach(() => cleanup());
+
+  it("参数表：五元停用行回显为未勾选；关掉写第五位，开回来收回两元", () => {
+    let last: { params: string[][] };
+    render(<Harness initial={{ method: "GET", url: "/x",
+      params: [["a", "1", "0", "", "0"], ["b", "2"]] as Pair[] }}
+      onChange={(v) => { last = v as { params: string[][] }; }} />);
+    expect((screen.getByTestId("req-param-enabled-0") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByTestId("req-param-enabled-1") as HTMLInputElement).checked).toBe(true);
+
+    fireEvent.click(screen.getByTestId("req-param-enabled-1"));
+    expect(last!.params[1]).toEqual(["b", "2", "0", "", "0"]);
+    fireEvent.click(screen.getByTestId("req-param-enabled-1"));
+    expect(last!.params[1]).toEqual(["b", "2"]);
+  });
+
+  it("四元行只关启用：元信息两位留着，第五位挂上去", () => {
+    let last: { params: string[][] };
+    render(<Harness initial={{ method: "GET", url: "/x",
+      params: [["page", "1", "1", "页码"]] as Pair[] }}
+      onChange={(v) => { last = v as { params: string[][] }; }} />);
+    fireEvent.click(screen.getByTestId("req-param-enabled-0"));
+    expect(last!.params[0]).toEqual(["page", "1", "1", "页码", "0"]);
+  });
+
+  it("请求头表：开关在第 0 行可点；关掉的头 cleanRequest 仍带第五位（执行层据此不发）", () => {
+    let last: { headers: string[][] };
+    render(<Harness initial={{ method: "GET", url: "/x", headers: [["X-A", "1"]] as Pair[] }}
+      onChange={(v) => { last = v as { headers: string[][] }; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^请求头\(/ }));
+    fireEvent.click(screen.getByTestId("req-header-enabled-0"));
+    expect(last!.headers[0]).toEqual(["X-A", "1", "0", "", "0"]);
+    expect(cleanRequest({ method: "GET", url: "/x", headers: last!.headers as Pair[] }).headers)
+      .toEqual([["X-A", "1", "0", "", "0"]]);
+  });
+
+  it("请求头没有描述列，但已有的必填/描述不许被抹（D378 那条「填了、被丢掉」）", () => {
+    expect(cleanRequest({ method: "GET", url: "/x",
+      headers: [["X-A", "1", "1", "只对分页生效"]] as Pair[] }).headers)
+      .toEqual([["X-A", "1", "1", "只对分页生效"]]);
+  });
+
+  it("页签计数只算将发出的行：停用一条报「参数(1 · 停用 1)」，不谎称 2 条", () => {
+    render(<Harness initial={{ method: "GET", url: "/x",
+      params: [["a", "1"], ["b", "2", "0", "", "0"]] as Pair[] }} />);
+    const tab = screen.getByRole("tab", { name: "参数(1 · 停用 1)" });
+    expect(tab.textContent).not.toContain("参数(2)");
+  });
+
+  it("form-data 字段关掉：紧凑 JSON 里那一行长到五元（执行核按第五位决定发不发）", () => {
+    let last: { body: { content: string } };
+    render(<Harness initial={{ method: "POST", url: "/x",
+      body: { type: "form-data", content: '[["note","a"]]' } }}
+      onChange={(v) => { last = v as { body: { content: string } }; }} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Body" }));
+    fireEvent.click(screen.getByTestId("req-body-fd-enabled-0"));
+    expect(JSON.parse(last!.body.content)).toEqual([["note", "a", "0", "", "0"]]);
+  });
+
+  it("readOnly：开关画出来但点不动", () => {
+    render(<RequestEditor readOnly value={toDraft({ method: "GET", url: "/x",
+      params: [["a", "1"]] as Pair[] })} />);
+    expect((screen.getByTestId("req-param-enabled-0") as HTMLInputElement).disabled).toBe(true);
+  });
+});
+
 // ── D400 三档：REST 参数 / 其他设置 / 响应内容 ────────────────────────────────
 // 这三档全是「不填就不该落键」的形状。要钉的都是同一类病：静默落半个键 = 用户以为填了、
 // 执行层按缺省跑、结果照报成功（本仓反复登记的那一条）。

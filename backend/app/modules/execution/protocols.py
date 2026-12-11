@@ -23,6 +23,7 @@ from app.shared.assertions import ResponseView, evaluate
 from app.shared.broker_common import BrokerExecError
 from app.shared.dubbo_exec import DubboExecError, DubboOutcome, dubbo_invoke, one_line, parse_address
 from app.shared.mqtt_exec import MqttOutcome, mqtt_run
+from app.shared.pairs import pair_enabled
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.ssh_exec import SshExecError, ssh_run
 from app.shared.tcp_exec import TcpExecError, decode_payload, encode_payload, tcp_roundtrip
@@ -192,6 +193,8 @@ async def _run_ws(req: dict, *, variables: dict[str, str],
                          "headers 必须是 [[name, value], …] 数组", sent_request=_snapshot(req))
     headers: list[list[str]] = []
     for item in headers_raw:
+        if not pair_enabled(item):
+            continue   # 关掉的行不发（D491），与 HTTP 侧 pair_rows 同一开关口径
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             return RunResult(False, None, {}, None, False, 0, 0,
                              "headers 里有一项不是 [name, value]：" + repr(item)[:80],

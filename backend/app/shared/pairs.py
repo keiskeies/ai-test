@@ -6,13 +6,21 @@
 没有任何一条测试同时读它们。本模块是 D378 建起来的权威，D379 已把前两份并成薄包装
 （只剩宽度参数不同），执行侧的读法则由 D490 收进 `pair_kv`。
 
-口径本身：两元 `["key","value"]`，宽端还可以四元 `["key","value","1|0","描述"]`；
-逐项必须是 str，四元的第三位只能是 "1"/"0"、第四位最长 500 字。执行层只读前两位
-（统一走下面的 `pair_kv`），多出来的两位是**给界面的元信息**，不是要发出去的头。
+口径本身（宽度只能是 2、4 或 5，逐项必须是 str）：
+- 2 元 `["key","value"]`：窄端的形状，也是宽端「一个元信息都没填」时的形状。
+- 4 元 `["key","value","1|0","描述"]`：第三位 = 必填，第四位最长 500 字 —— D288 的界面元信息。
+- 5 元 `[…,"描述","1|0"]`：第五位 = 这一行的**启用开关**，`"0"` = 用户关掉了它（D491，对齐 MS
+  参数表每行的开关）。缺省（只有 2/4 位）就是启用，与断言的 `enabled: bool = True` 同一约定；
+  写侧**只在关掉时才长第五位**，所以「启用」在库里有两种写法（4 元与第五位为 "1" 的 5 元），
+  而读的口径只有一个：**只有 `"0"` 算关**（`pair_enabled`）。尾随默认值一律省略，
+  于是同一份语义只有一种存储形状，`变更记录` 的 diff 不会因为改版式而噪声一片。
+
+执行层只读前两位（`pair_kv`）并按第五位决定这一行发不发（`pair_rows`），多出来的槽位都是
+**给界面的元信息**，不是要发出去的东西。
 
 宽度按**字段**声明（`allow_meta`，无默认值），不按模块盖章：
-- `headers` 窄（2 元）：场景的 `graph.validate` 与 perf 的 `check_pairs` 都声明 `allow_meta=False`。
-- `params` 宽（2 或 4 元）：`api_test`（`schemas.py` 对 params+headers 用同一个宽校验，
+- `headers` 窄（只认 2 元）：场景的 `graph.validate` 与 perf 的 `check_pairs` 都声明 `allow_meta=False`。
+- `params` 宽（2 / 4 / 5 元）：`api_test`（`schemas.py` 对 params+headers+path_params 用同一条宽校验，
   「必填/描述」两列由 D288 落在这里，前端确实在填）与场景的 `http_direct.config.params`
   共用同一条执行路径。⇒ 宽窄的分界不是「哪个模块」，而是「哪个字段被谁消费」。
   同模块内 headers/params 一宽一窄是本口径的形状，不是不一致。
@@ -40,11 +48,14 @@ from __future__ import annotations
 
 from typing import Any
 
-MAX_PAIR_LEN = 4
+MAX_PAIR_LEN = 5         # 宽端最长：名 + 值 + 必填 + 描述 + 启用
+META_PAIR_LEN = 4        # 「有必填/描述、没写启用开关」的形状（D288 交付的就是这一档）
 DESC_LIMIT = 500
 
 _SHAPE_NARROW = '["key","value"]'
-_SHAPE_WIDE = '["key","value"] 或 ["key","value","1|0","描述"]'
+_SHAPE_WIDE = ('["key","value"] 或 ["key","value","1|0","描述"] '
+               '或 ["key","value","1|0","描述","1|0"]')
+_WIDTHS_WIDE = (2, META_PAIR_LEN, MAX_PAIR_LEN)
 
 
 def pair_kv(item: Any) -> tuple[str, str]:
@@ -73,7 +84,7 @@ def pair_problems(item: Any, *, allow_meta: bool) -> list[str]:
     「新调用点忘了表态」静默落到某一种宽度上——默认宽 = 复刻 D378（写了不执行的字段被放行），
     默认窄 = 把 D288 的接口参数元信息当场判死。让它 `TypeError` 才是要的失败方式。
     """
-    widths = (2, MAX_PAIR_LEN) if allow_meta else (2,)
+    widths = _WIDTHS_WIDE if allow_meta else (2,)
     shape = _SHAPE_WIDE if allow_meta else _SHAPE_NARROW
     if not isinstance(item, (list, tuple)):
         return ["必须是 " + shape + "，实际是 " + type(item).__name__]
@@ -82,10 +93,45 @@ def pair_problems(item: Any, *, allow_meta: bool) -> list[str]:
     if not all(isinstance(x, str) for x in item):
         return ["每一项必须是字符串，实际含 " + "/".join(
             sorted({type(x).__name__ for x in item if not isinstance(x, str)}))]
-    if len(item) == MAX_PAIR_LEN:
+    if len(item) >= META_PAIR_LEN:
         if item[2] not in ("0", "1"):
             return ['键值对第三位（必填）必须是 "1" 或 "0"，实际是 ' + repr(item[2])]
         if len(item[3]) > DESC_LIMIT:
             return ["参数描述最长 " + str(DESC_LIMIT) + " 字，实际 "
                     + str(len(item[3])) + " 字"]
+    if len(item) == MAX_PAIR_LEN and item[4] not in ("0", "1"):
+        return ['键值对第五位（启用开关）必须是 "1" 或 "0"，实际是 ' + repr(item[4])]
     return []
+
+
+def pair_enabled(item: Any) -> bool:
+    """这一行启不启用：**只有第五位是 `"0"` 才算关**。
+
+    为什么不写 `item[4] == "1"`：那样「有没有第五位」就变成两种互斥的存储形状，而库里
+    D491 之前根本不存在第五位——所有旧行（2 元与 4 元）都会被读成"关掉"，等于一次改版式
+    把全仓的键值对全关发不出去。缺省即启用，与断言的 `enabled: bool = True` 同一约定。
+
+    窄端（2 元）与整项不是列表都返回 True：本函数不是校验器，宽度归 `pair_problems` 管；
+    在这里抛会把「读一个开关」和「判形状」两件事绑死，而发送口需要在畸形行已被写入门
+    拦住的前提下**只问开关**。
+
+    推论（别在此基础上编保证）：**关掉的行必然有 5 位**，所以它不可能"短得读不出名和值"。
+    因此下面 `pair_rows` 里"先过滤再取位"这个顺序**不是**"关掉的坏行因此不会抛"的护身符——
+    那种形状压根存不出来。它的用处只有一条：将来词表若允许更短的带开关行，语义不用重定。
+    """
+    if not isinstance(item, (list, tuple)) or len(item) < MAX_PAIR_LEN:
+        return True
+    return item[4] != "0"
+
+
+def pair_rows(items: Any) -> list[tuple[str, str]]:
+    """执行侧唯一取表读法：跳过关掉的行，剩下的按 `pair_kv` 取前两位。
+
+    为什么不各发送口自己写 `[pair_kv(p) for p in rows]`：那样第五位只是"存得进来"，
+    用户关掉一行、请求照发——这正是 D378 登记的反面（填了被丢）的对偶：**关掉了却没停**。
+    它与 D490 的读法门是同一族，只是方向相反，所以收在权威里一处，别处只许调用。
+
+    启用却不成对的行照旧抛（`pair_kv` 的宁抛不装绿），本函数不吞它：`items` 为 None/空 → []，
+    与原来 `req.get("headers") or []` 的口径一致。
+    """
+    return [pair_kv(p) for p in (items or []) if pair_enabled(p)]

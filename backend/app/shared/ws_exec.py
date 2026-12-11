@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.shared.pairs import pair_kv
+from app.shared.pairs import pair_rows
 from app.shared.tcp_exec import decode_payload
 
 RECEIVE_MODES = ("first", "count", "until_close")
@@ -101,7 +101,7 @@ async def ws_roundtrip(
     except ImportError as exc:  # pragma: no cover - 依赖缺失时的人话
         raise WsExecError("未安装 websockets 依赖，无法执行 WebSocket 请求") from exc
 
-    pair_headers = [pair_kv(p) for p in (headers or [])]
+    pair_headers = pair_rows(headers)
     # websockets 的 Subprotocol 是 str 的 NewType，静态类型不接受 list[str]；
     # 这里按 Any 传（运行时就是字符串），不为一个 NewType 在模块顶层 import websockets。
     subs: list[Any] | None = list(subprotocols) if subprotocols else None

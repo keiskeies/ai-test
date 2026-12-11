@@ -106,9 +106,13 @@ from app.modules.api_test.schemas import check_pairs as api_check  # noqa: E402
 from app.modules.execution.core import _build_kwargs as api_exec  # noqa: E402
 from app.modules.performance.schemas import check_pairs as perf_check  # noqa: E402
 from app.modules.performance.services import _build_request_kwargs as perf_exec  # noqa: E402
+from app.shared.pairs import pair_enabled  # noqa: E402
 
 # 形状表：每条 = (形状, api_test 端今天的判定, performance 端今天的判定)。
 # 判定写 "accept" / "reject"，W4 直接按它断言 ⇒ 表本身就是棘轮，注释里的理由不参与判定。
+# 【D491 重基线】词表加了第五位「启用开关」⇒ 尾部新增 5 格（关 / 开 / 第五位非 1·0 / 五项含
+# int / 六元）。这不是"顺手加覆盖"，而是**口径变了就必须重抄棘轮**：留着旧表，W4 会在
+# 新形状上零覆盖，而"新增一档宽度"正是最容易只改权威、忘了改某一端的那一类改动。
 SHAPES: list[tuple[list, str, str]] = [
     (["X-A", "1"], "accept", "accept"),
     (["X-A", "1", "1", "分页时带上"], "accept", "reject"),      # D288 的四元：api 宽、perf 窄
@@ -119,6 +123,11 @@ SHAPES: list[tuple[list, str, str]] = [
     (["X-A", "1", "1"], "reject", "reject"),                    # 三元不存在于词表
     (["X-A", 5], "reject", "reject"),                           # 非 str
     (["", "1"], "accept", "accept"),                            # 空头名：两端都不管（口径见注释）
+    (["X-A", "1", "1", "描述", "0"], "accept", "reject"),       # D491 第五位 = 关掉
+    (["X-A", "1", "1", "描述", "1"], "accept", "reject"),       # 第五位 = 显式启用（与四元同义）
+    (["X-A", "1", "1", "描述", "x"], "reject", "reject"),       # 第五位不是 1/0
+    (["X-A", 5, "1", "描述", "0"], "reject", "reject"),         # 五元里的非 str
+    (["X-A", "1", "1", "描述", "0", "多余"], "reject", "reject"),  # 六元：词表没有第六位
 ]
 
 
@@ -226,10 +235,18 @@ def test_w3_api_test_write_width_matches_its_executor() -> None:
         kw = api_exec({"headers": [shape], "params": []})
         assert kw.get("headers") == [(shape[0], shape[1])], (
             "四元 " + repr(shape) + " 被执行层读成 " + repr(kw.get("headers")))
+    # 【D491】写侧放行 ≠ 一定发得出：第五位关掉的行**就该**没输出（关掉 = 这次请求里不存在）。
+    # 所以这里按开关分两问，而不是简单 `continue` 跳过——跳过会让"关掉的行照发"这个洞变绿，
+    # 而它和 D378 的"填了被丢"是同一族里的另一半。开关的判定用权威 `pair_enabled` 现算，
+    # 不从我这张表里捞（W3 第一版的错就是把自己的表当分母）。
     for shape, _a, _p in SHAPES:
-        if _accepted(api_check, shape):
-            assert api_exec({"headers": [shape]}).get("headers"), (
-                "写入层放行但执行层无输出：" + repr(shape))
+        if not _accepted(api_check, shape):
+            continue
+        out = api_exec({"headers": [shape]}).get("headers")
+        if pair_enabled(shape):
+            assert out, "写入层放行且启用，但执行层无输出：" + repr(shape)
+        else:
+            assert not out, "关掉的行仍然发出：" + repr(shape) + " -> " + repr(out)
 
 
 # ── W4 ───────────────────────────────────────────────────────────────────────
@@ -250,16 +267,29 @@ def test_w4_accept_reject_is_pinned(shape: list, api: str, perf: str) -> None:
 # 静默漏掉那一个形状。是 W7 的分母门在 15:16:19 把它抓红的（不是我看出来的）。
 # `SHAPES` 本来就是按位置带三列（形状 / api 判定 / perf 判定），再加一列同构，
 # 且长度门（W7）让「加了形状忘了加文案」当场红，而不是悄悄少测一个。
-_WIDE = '键值对必须是 ["key","value"] 或 ["key","value","1|0","描述"] 形式'
+_WIDE = ('键值对必须是 ["key","value"] 或 ["key","value","1|0","描述"] '
+         '或 ["key","value","1|0","描述","1|0"] 形式')
 _NARROW = '键值对必须是 ["key","value"] 形式'
+_STR_INT = "每一项必须是字符串，实际含 int"
+# D491 第五位（启用开关）非 1/0 的拒因，与权威 `pair_problems` 现拼的那句逐字相同。
+_ENABLE_BAD = '键值对第五位（启用开关）必须是 "1" 或 "0"，实际是 \'x\''
 
 # 盘上今天（15:14:26 现量：api_test/schemas.py:27/:29/:31 与 performance/schemas.py:28）
+# 【D491 重基线】SHAPES 尾部加了 5 格（第五位关 / 第五位开 / 第五位非1·0 / 五元里的非str / 六元），
+# 两张文案表必须同步加 5 格，否则 W6/W7 的长度门当场红。这 5 格在 NOW 与 AFTER 里**逐字相同**：
+# 它们既不存在于 D379 并词表**之前**（那时没有第五位），也不是并词表改掉的那 4 条文案之一；
+# 两端都已落地薄包装 ⇒ 盘上现产的就是下面这几句。所以新格 NOW=AFTER，把 W7 的 `changed==4`
+# 守住（并词表改掉的仍是旧 9 格里的那 4 条，D491 一格都没动）。api 端 index12 报 _STR_INT 不报
+# 启用句：权威先查「每项须 str」再查第五位，五元里混 int 时宽度合法但 str 先红。
 WHY_NOW: dict[str, list[str | None]] = {
     # 顺序严格对应 SHAPES：2元 / 4元合法 / 4元空描述 / 第三位非1·0 / 描述超500 / 1元 / 3元 / 非str / 空头名
+    # ／ 第五位关 / 第五位开 / 第五位非1·0 / 五元非str / 六元
     "api_test": [None, None, None, '键值对第三位（必填）必须是 "1" 或 "0"',
-                 "参数描述最长 500 字", _WIDE, _WIDE, _WIDE, None],
+                 "参数描述最长 500 字", _WIDE, _WIDE, _WIDE, None,
+                 None, None, _ENABLE_BAD, _STR_INT, _WIDE],
     "performance": [None, _NARROW, _NARROW, _NARROW, _NARROW,
-                    _NARROW, _NARROW, _NARROW, None],
+                    _NARROW, _NARROW, _NARROW, None,
+                    _NARROW, _NARROW, _NARROW, _NARROW, _NARROW],
 }
 
 # D379 并词表**之后**（预期）。变的是 4 条，两端各占：
@@ -273,12 +303,14 @@ WHY_NOW: dict[str, list[str | None]] = {
 # ⇒ 宽度句本身**两端一字不改**：共享权威按 `allow_meta` 现拼该端允许的宽度清单，
 #   所以窄端不会看到「4 元也可以」这种误导性文案（这正是「不许把消息写死在权威里」的原因）。
 # 数一数变几条不是洁癖：W7 用 `len(changed) == 4` 钉住它，改词表时动了第 5 条就当场红。
-_STR_INT = "每一项必须是字符串，实际含 int"
+# 【D491 重基线】尾部 5 格同 WHY_NOW（见上）：新增形状不并词表，AFTER 照抄盘上现产文案。
 WHY_AFTER: dict[str, list[str | None]] = {
     "api_test": [None, None, None, '键值对第三位（必填）必须是 "1" 或 "0"，实际是 \'9\'',
-                 "参数描述最长 500 字，实际 501 字", _WIDE, _WIDE, _STR_INT, None],
+                 "参数描述最长 500 字，实际 501 字", _WIDE, _WIDE, _STR_INT, None,
+                 None, None, _ENABLE_BAD, _STR_INT, _WIDE],
     "performance": [None, _NARROW, _NARROW, _NARROW, _NARROW,
-                    _NARROW, _NARROW, _STR_INT, None],
+                    _NARROW, _NARROW, _STR_INT, None,
+                    _NARROW, _NARROW, _NARROW, _NARROW, _NARROW],
 }
 
 # 切换判据 = **这一端的 `check_pairs` 是否已改成薄包装**，按端各读各的盘。

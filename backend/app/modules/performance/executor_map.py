@@ -45,7 +45,7 @@ from app.modules.performance.jmx_schemas import (
     ON_SAMPLE_ERRORS,
     OnSampleError,
 )
-from app.shared.pairs import pair_kv
+from app.shared.pairs import pair_rows
 
 # ── 断言词表（唯一出处；run_load 从这里 import，"复用断言器"落实为同一份代码） ──
 
@@ -289,7 +289,7 @@ def _validate_plan(plan: RunPlan) -> None:
 
 def _request_kwargs(s: PlanSampler, values: dict[str, str]) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
-    hdrs = {render(pair_kv(h)[0], values): render(pair_kv(h)[1], values) for h in s.headers}
+    hdrs = {render(k, values): render(v, values) for k, v in pair_rows(s.headers)}
     if hdrs:
         kwargs["headers"] = hdrs
     body = dict(s.body or {})

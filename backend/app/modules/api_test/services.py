@@ -41,6 +41,7 @@ from app.shared.fake_error import (
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
 from app.shared.object_change import ObjectChange, record_change
+from app.shared.pairs import pair_enabled, pair_kv
 from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import ProtocolSpecError, derive_identity, normalize_protocol, require_enabled
 from app.shared.quota_gate import quota_gate
@@ -1560,9 +1561,11 @@ async def _execute_case(ctx, project_id: str, case_id: str, env_id: str | None,
     env = await _resolve_via_registry(ctx, project_id, env_id)
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, extra_vars or {})
     if protocol == "http":
-        # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
-        own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
-        own_keys = {k.lower() for k, _v in own}
+        # headers 可能是 2/4/5 元（D288 的必填/描述 + D491 的启用开关）。这里**只补 str、不裁
+        # 宽度**：裁成两位就是把用户填的描述丢掉、把关掉的头复活（变更记录还会多一条假 diff）。
+        own_keys = {pair_kv(p)[0].lower()
+                    for p in (req.get("headers") or []) if pair_enabled(p)}
+        own = [[str(x) for x in p] for p in (req.get("headers") or [])]
         req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
         _apply_env_timeouts(req, env, explicit_timeout)
         transport = _transport_factory() if _transport_factory else None
@@ -1666,9 +1669,11 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
     variables = merge_vars(dict((k, v) for k, v in env["vars"]), dataset_row, payload.variables)
     if protocol == "http":
         # 请求头：环境层为底，请求自身同名（大小写不敏感）覆盖
-        # headers 可能带两元/四元（D288 的必填/描述只在参数上用，这里统一只取前两位）
-        own = [[str(p[0]), str(p[1])] for p in (req.get("headers") or [])]
-        own_keys = {k.lower() for k, _v in own}
+        # headers 可能是 2/4/5 元（D288 的必填/描述 + D491 的启用开关）。这里**只补 str、不裁
+        # 宽度**：裁成两位就是把用户填的描述丢掉、把关掉的头复活（变更记录还会多一条假 diff）。
+        own_keys = {pair_kv(p)[0].lower()
+                    for p in (req.get("headers") or []) if pair_enabled(p)}
+        own = [[str(x) for x in p] for p in (req.get("headers") or [])]
         req["headers"] = [h for h in env["headers"] if h[0].lower() not in own_keys] + own
         _apply_env_timeouts(req, env, explicit_timeout)
         transport = _transport_factory() if _transport_factory else None

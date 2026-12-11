@@ -3,7 +3,7 @@
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
-import { BODY_TYPES, METHODS, formDataContent, formDataRows } from "./req";
+import { BODY_TYPES, METHODS, formDataContent, formDataRows, pairEnabled } from "./req";
 import type {
   Assertion, AuthType, BodyType, ExtractorRow, Pair, RequestObject, ResponseDraft,
 } from "./req";
@@ -96,7 +96,15 @@ export function toDraft(r?: Partial<RequestObject> | null): Draft {
   };
 }
 
-const used = (ps: Pair[]): number => ps.filter((p) => p[0].trim() !== "").length;
+// 计数口径与断言页签同一条（D78 立的规矩）：括号里只算真会发出去的，停用行单列。
+// D491 之后参数/请求头/REST/字段表都有了启用开关，后端按第五位决定发不发
+// （app/shared/pairs.py 的 pair_rows）——只算填了名的行就是虚报。
+const usedLabel = (ps: Pair[]): string => {
+  const filled = ps.filter((p) => p[0].trim() !== "");
+  const disabled = filled.filter((p) => !pairEnabled(p)).length;
+  const on = filled.length - disabled;
+  return on + (disabled > 0 ? " · 停用 " + disabled : "");
+};
 
 /** REST 参数页签只在 URL 里真的有 `{名称}` 时才有意义——但表本身一直画：URL 是同一屏可编辑的。 */
 function urlPlaceholders(url: string): string[] {
@@ -192,20 +200,20 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
         </Tooltip>
       </div>
       <Tabs size={fill ? "middle" : "small"} items={[
-        { key: "params", label: `参数(${used(value.params)})`, children: (
+        { key: "params", label: `参数(${usedLabel(value.params)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-param"} kPh="参数名" vPh="参数值"
-            kHint="如 page" vHint="如 1" withMeta allowBatch
+            kHint="如 page" vHint="如 1" withMeta withEnable allowBatch
             emptyText={<PairEmpty title="还没有参数" hint="点下方「添加一行」添加查询参数；可标必填、写描述，值支持 ${var}" />}
             rows={value.params} ro={readOnly} onChange={(v) => patch({ params: v })} />
         ) },
-        { key: "headers", label: `请求头(${used(value.headers)})`, children: (
+        { key: "headers", label: `请求头(${usedLabel(value.headers)})`, children: (
           <PairTable idPrefix={testIdPrefix + "-header"} kPh="头名" vPh="头值"
-            kHint="如 Authorization" vHint="如 Bearer ${token}" allowBatch
+            kHint="如 Authorization" vHint="如 Bearer ${token}" withEnable allowBatch
             emptyText={<PairEmpty title="还没有自定义请求头" hint="这里的头会原样随请求发出；Auth 页签的凭据不写进这张表" />}
             rows={value.headers} ro={readOnly} onChange={(v) => patch({ headers: v })} />
         ) },
         // REST 参数排在 QUERY 参数与请求头之后、Body 之前：它参与的是 URL，越靠近 URL 越先看到。
-        { key: "rest", label: `REST 参数(${used(value.path_params)})`, children: (
+        { key: "rest", label: `REST 参数(${usedLabel(value.path_params)})`, children: (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             <Typography.Text type="secondary" className="tp-text-sm">
               URL 里的 <code>{"{名称}"}</code> 会换成这里填的值；表里没列的名字原样发出去。
@@ -217,7 +225,7 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 description="不填就按字面量发出去——多半不是想要的。" />
             )}
             <PairTable idPrefix={testIdPrefix + "-rest"} kPh="参数名" vPh="参数值"
-              kHint="如 id" vHint="如 1001" withMeta allowBatch
+              kHint="如 id" vHint="如 1001" withMeta withEnable allowBatch
               emptyText={<PairEmpty title="还没有 REST 参数" hint="URL 写成 /order/{id} 之后，在这里给 id 填值" />}
               rows={value.path_params} ro={readOnly} onChange={(v) => patch({ path_params: v })} />
           </div>
@@ -399,7 +407,7 @@ function FormDataBody({ prefix, value, ro, onChange }: {
   return (
     <div data-testid={prefix + "-body-formdata"}>
       <PairTable idPrefix={prefix + "-body-fd"} kPh="参数名" vPh="参数值"
-        kHint="如 file_id" vHint="如 1001" allowBatch
+        kHint="如 file_id" vHint="如 1001" withEnable allowBatch
         emptyText={<PairEmpty title="还没有表单字段"
           hint={'每个字段发成一段 multipart（Content-Disposition: form-data; name="字段名"）。文件段还不支持。'} />}
         rows={rows} ro={ro} onChange={emit} />

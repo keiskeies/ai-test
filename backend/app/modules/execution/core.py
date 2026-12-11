@@ -12,7 +12,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from app.shared.assertions import ResponseView, evaluate
-from app.shared.pairs import pair_kv
+from app.shared.pairs import pair_enabled, pair_rows
 from app.shared.request_auth import build_auth_kwargs
 from app.shared.vars import render_deep
 
@@ -76,7 +76,8 @@ def _multipart_fields(content: Any) -> list[tuple[str, tuple[None, str]]]:
 
     字段形状与 form（urlencoded）同源：pairs 列表 / JSON 对象 / `k=v&k=v` 串都认，所以同一张
     字段表在两档之间切换不会读出另一副样子。第三位（必填）与第四位（描述）照 params 的口径
-    忽略——它们是给界面的元信息，不是要发出去的东西。
+    忽略——它们是给界面的元信息，不是要发出去的东西；第五位（启用开关，D491）则**要**消费：
+    关掉的字段不发（`pairs.pair_enabled`，与 headers/params 同一个开关口径）。
 
     本函数只解析、不判空：空字段表返回 []，「一个字段都没有要不要发」由 `_build_kwargs` 定。
     """
@@ -102,6 +103,8 @@ def _multipart_fields(content: Any) -> list[tuple[str, tuple[None, str]]]:
                          + type(raw).__name__)
     out: list[tuple[str, tuple[None, str]]] = []
     for it in items:
+        if not pair_enabled(it):
+            continue  # 关掉的字段不发（D491）：与 headers/params 同一个开关，判据在权威里
         if not isinstance(it, (list, tuple)) or not it:
             raise ValueError('form-data 字段必须是 ["名","值"]，实际是 ' + repr(it)[:60])
         name = str(it[0]).strip()
@@ -117,12 +120,16 @@ def _expand_path(url: str, path_params: Any) -> str:
     为什么执行层必须真读 `path_params`：接口定义多存一个字段而没人消费，就是本仓反复登记
     过的那类洞——「填了、被丢掉、结果照报成功」。REST 参数在 MS 里参与 URL 构造，所以这里
     也参与；替换发生在 `${var}` 渲染**之后**，参数值里写 `${base}` 才与 URL 本身同口径。
-    表里没列的名字原样留着（`/x/{id}` 不填就发字面量），不做静默删除。
+    表里没列的名字原样留着（`/x/{id}` 不填就发字面量），不做静默删除。关掉的行（第五位 `"0"`，
+    D491）与「没列」同一处理——留着字面量，而不是拿空串把 `{id}` 抹平：URL 少一段路径是 404，
+    留着 `{id}` 至少让人一眼看出这一行被关了。
     """
     if not isinstance(path_params, (list, tuple)) or not path_params:
         return url
     out = url
     for p in path_params:
+        if not pair_enabled(p):
+            continue
         if not isinstance(p, (list, tuple)) or not p or not str(p[0]).strip():
             continue
         name = "{" + str(p[0]).strip() + "}"
@@ -149,15 +156,16 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     超时：D397 拆成 {connect_ms, response_ms}；缺省回退旧的单个 timeout_ms。
     """
     kw: dict[str, Any] = {}
-    # 参数支持宽端 ["名","值","1|0","描述"]（D288）：执行只取前两位，后两位是文档信息。
-    # 读法统一走 pair_kv，别在这里写 (p[0], p[1])——headers 与 params 同一条校验，
-    # 宽端的头也在这一行过，越界的读法要么 500 要么静默丢（见 pairs.pair_kv 的 docstring）。
+    # 参数支持宽端 ["名","值","1|0","描述"]（D288）与第五位启用开关（D491）：执行只取前两位，
+    # 关掉的行不发。读法统一走 pair_rows（= pair_kv + 开关过滤），别在这里写 (p[0], p[1])——
+    # headers 与 params 同一条校验，宽端的头也在这一行过，越界的读法要么 500 要么静默丢
+    # （见 pairs.pair_kv 的 docstring），自己加开关判断则会有第二份"什么算关"（pairs.pair_rows）。
     pairs = req.get("params") or []
     if pairs:
-        kw["params"] = [pair_kv(p) for p in pairs]
+        kw["params"] = pair_rows(pairs)
     hdrs = req.get("headers") or []
     if hdrs:
-        kw["headers"] = [pair_kv(p) for p in hdrs]
+        kw["headers"] = pair_rows(hdrs)
     body = req.get("body") or {"type": "none"}
     bt = body.get("type") or "none"
     content = body.get("content")
@@ -194,12 +202,9 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
         if isinstance(data, Mapping):
             kw["data"] = dict(data)
         else:
-            # pair_kv 对不成对的项直接抛（原来的 `dict((k,v) for ...)` 也会抛），不静默丢
-            out: dict[str, str] = {}
-            for p in data:
-                k, v = pair_kv(p)
-                out[k] = v
-            kw["data"] = out
+            # pair_kv 对不成对的项直接抛（原来的 `dict((k,v) for ...)` 也会抛），不静默丢；
+            # pair_rows 顺带跳过关掉的行（D491 的字段表开关）
+            kw["data"] = dict(pair_rows(data))
     elif bt == "form-data":
         # multipart 的文本字段档（D489，对齐 MS 的 form-data）。Content-Type 一律不自己写：
         # httpx 只在 files 非空时才走 MultipartStream 并自己带上 boundary，手写会丢掉它。

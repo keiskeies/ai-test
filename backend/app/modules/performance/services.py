@@ -38,7 +38,7 @@ from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.filters import _like
-from app.shared.pairs import pair_kv
+from app.shared.pairs import pair_enabled, pair_kv, pair_rows
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
@@ -130,10 +130,10 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
 def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if c.headers:
-        # 读法走 pair_kv：`if len(h) == 2` 看着像防御，实际是 D378 那个洞——宽端的头存得进来
-        # （`perf_case_convert` 把 api 的 headers 原样塞进 PerfCase，绕过 perf 的窄校验），
-        # 到这个推导里就静默消失，压测照跑照报成功，只是少发一个头。
-        kwargs["headers"] = {pair_kv(h)[0]: pair_kv(h)[1] for h in c.headers}
+        # 读法走 pair_rows（= pair_kv 取前两位 + 第五位开关过滤）：`if len(h) == 2` 看着像防御，
+        # 实际是 D378 那个洞——宽端的头存得进来（`perf_case_convert` 把 api 的 headers 原样塞进
+        # PerfCase，绕过 perf 的窄校验），到这个推导里就静默消失，压测照跑照报成功，只是少发一个头。
+        kwargs["headers"] = dict(pair_rows(c.headers))
     body = dict(c.body or {})
     typ, content = body.get("type", "none"), body.get("content")
     if typ == "json" and content:
@@ -625,13 +625,24 @@ def _perf_from_request(req: dict) -> tuple[dict, list[schemas.ConvertDiscard]]:
     discarded: list[schemas.ConvertDiscard] = []
     method = (req.get("method") or "GET").upper()
     url = req.get("url") or ""
-    headers = [list(pair_kv(h)) for h in (req.get("headers") or []) if h]
-    if any(len(h) > 2 for h in (req.get("headers") or [])):
+    # 关掉的行整行不参与转换，所以「宽度没搬全」也只量**搬得过来的那些行**：一个用户
+    # 关掉了带描述的头，说他"有元信息没搬"是白挨一条噪音。量 `kept_src` 而不是量
+    # `headers`（那是 pair_kv 之后的两位表，永远不会有 >2 的行）。
+    kept_src = [h for h in (req.get("headers") or []) if h and pair_enabled(h)]
+    headers = [list(pair_kv(h)) for h in kept_src]
+    if any(len(h) > 2 for h in kept_src):
         # perf 的 headers 词表按口径只认二元（`performance/schemas.check_pairs` 的刻意窄）。
         # 转换这一头绕过 pydantic 直接构造 PerfCase，不整理就会存进 perf 自己写入口拒绝的档
         # （下次在页面上改这个用例 ⇒ 422）。多出来的槽位是必填/描述，本来就不参与发请求。
         discarded.append(schemas.ConvertDiscard(
             field="headers", reason="压测用例的请求头只存名与值，源接头的必填/描述两列不搬"))
+    if any(not pair_enabled(h) for h in (req.get("headers") or []) if h):
+        # 关掉的行不搬（D491）。不写这一句就是"源接口关着的头，转成压测之后自己开了"——
+        # 压测看的是吞吐，多一个本不该发的头会改变被测系统的行为，比"少发一个"更坏。
+        # 这条与上面那条是**两个洞**：上面那条是"宽度不搬"（元信息本来不发），
+        # 这一条是"关掉的行被搬成开着的行"（语义反了）。所以两份清单分开、各自点名。
+        discarded.append(schemas.ConvertDiscard(
+            field="headers", reason="压测用例无启用开关，源接口关掉的请求头整行不搬"))
     if req.get("params"):
         discarded.append(schemas.ConvertDiscard(
             field="params", reason="性能用例无查询参数槽位（只压 method+url+headers+body）"))

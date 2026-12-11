@@ -23,8 +23,9 @@ from app.shared.protocol_specs import OVERLAY_KEYS as PROTOCOL_OVERLAY_KEYS
 from app.shared.vars import check_placeholders, check_var_name
 
 # 请求键值对宽度按**来源**分区（D382 订正：旧句「一律两元」三处并不同宽）：
-# - 接口参数（请求 / 历史快照）可宽到四元 ["k","v","1|0","描述"]（D288），执行层只取前
-#   两位（统一走 app/shared/pairs.py 的 pair_kv，后两位是文档信息）；本文件 check_pairs 的
+# - 接口参数（请求 / 历史快照）可宽到五元 ["k","v","1|0","描述","1|0"]：第四位描述是 D288，
+#   第五位启用开关是 D491（只在关掉时才写）。执行层只取前两位、按第五位决定发不发
+#   （统一走 app/shared/pairs.py 的 pair_rows；只读名值的口用 pair_kv）。本文件 check_pairs 的
 #   allow_meta=True 即这份宽口径。注意 params 与 headers 共用这一条宽校验 ⇒ 带描述的请求头
 #   **存得进来**，所以每个发送口都必须走 pair_kv（D490）。
 # - 导入只产两元：importers.py 固定 append [str(k), str(v)]（:158/:252/:259），从不造第四位。
@@ -36,8 +37,9 @@ Pair = list[str]
 def check_pairs(v: list[Pair]) -> list[Pair]:
     """键值对词表的薄包装：口径在 `app/shared/pairs.py`，这里只做 pydantic 的 raise 转换。
 
-    宽度是 `allow_meta=True`（2 元或 4 元）：接口参数的「必填/描述」两位是 D288 的契约，
-    执行层 `app/shared/pairs.py` 的 `pair_kv` 取前两位 ⇒ 四元用得着。**函数体不许出现 `len(`**——
+    宽度是 `allow_meta=True`（2 / 4 / 5 元）：接口参数的「必填/描述」两位是 D288 的契约，
+    第五位是 D491 的启用开关（只在关掉时才写），执行层 `app/shared/pairs.py` 的 `pair_kv`
+    取前两位、`pair_rows` 按第五位决定这一行发不发 ⇒ 宽端都用得着。**函数体不许出现 `len(`**——
     自己判宽度就是第二份词表，那份手抄正是本卡登记的洞（`.tmp/d379_pre/test_d379_pairs_vocab.py`
     的 W1 腿用 AST 钉这一点）。
     """
