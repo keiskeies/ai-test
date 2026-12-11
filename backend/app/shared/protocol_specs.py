@@ -29,7 +29,9 @@ PROTOCOL_LABELS: dict[str, str] = {p["value"]: p["label"] for p in PROTOCOLS}
 # 用例覆盖层允许出现的键：HTTP 是既有口径（与 api_test/schemas.py 的 OVERLAY_KEYS 同字符串），
 # 其余协议按请求配置字段整键覆盖；嵌套对象整对象替换，不做深合并。
 OVERLAY_KEYS: dict[str, tuple[str, ...]] = {
-    "http": ("method", "url", "params", "headers", "auth", "body", "timeout_ms"),
+    # D501：「其他设置」四档入 HTTP 覆盖层——与 api_test/schemas.py 的 OVERLAY_KEYS 同字符串。
+    "http": ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
+             "timeouts", "follow_redirects", "connect_retries", "max_redirects"),
     "tcp": ("host", "port", "payload", "encoding", "read_mode", "read_bytes",
             "max_bytes", "connect_timeout_ms", "read_timeout_ms"),
     "sql": ("data_source", "sql", "params", "max_rows", "timeout_ms", "commit"),

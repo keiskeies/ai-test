@@ -14,7 +14,7 @@ import type { ApiDef, CaseRow, DatasetRow } from "./api";
 import type { Assertion, ExtractorRow } from "./req";
 import DebugPanel from "./DebugPanel";
 import type { DebugResult } from "./DebugPanel";
-import RequestEditor, { fromDraft, toDraft } from "./RequestEditor";
+import RequestEditor, { fromDraft, toDraft, draftTimeouts } from "./RequestEditor";
 import type { Draft } from "./RequestEditor";
 import ProtocolRequestEditor from "./ProtocolRequestEditor";
 import { protocolIdentity } from "./protocols";
@@ -28,11 +28,37 @@ import ModalShell from "../ui/ModalShell";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
-const OVERLAY_KEYS = ["method", "url", "params", "headers", "auth", "body", "timeout_ms"] as const;
+// D501：「其他设置」四档也进覆盖层（与后端 protocol_specs.OVERLAY_KEYS["http"] 同字符串）。
+const OVERLAY_KEYS = ["method", "url", "params", "headers", "auth", "body", "timeout_ms",
+  "timeouts", "follow_redirects", "connect_retries", "max_redirects"] as const;
 type OverlayKey = (typeof OVERLAY_KEYS)[number];
+
+/**
+ * D501：覆盖键 → 草稿里承载它的那几格。timeouts 在草稿里是摊开的 connect_ms/response_ms
+ * 两格（输入框直接绑定），比较「改没改」时得按合成后的对象比，不能比 draft.timeouts
+ * （Draft 里根本没有这个键）。其余七键同名直取。
+ */
+const OVERLAY_DRAFT_FIELDS: Record<OverlayKey, (d: Draft) => unknown> = {
+  method: (d) => d.method,
+  url: (d) => d.url,
+  params: (d) => d.params,
+  headers: (d) => d.headers,
+  auth: (d) => d.auth,
+  body: (d) => d.body,
+  timeout_ms: (d) => d.timeout_ms,
+  timeouts: (d) => draftTimeouts(d),
+  // 跟随重定向是开关：false 就是「继承环境」（后端只认 true），比较的是三态投影。
+  follow_redirects: (d) => (d.follow_redirects === true ? true : null),
+  connect_retries: (d) => d.connect_retries,
+  max_redirects: (d) => d.max_redirects,
+};
+
 const KEY_LABEL: Record<string, string> = {
   method: "方法", url: "URL", params: "参数", headers: "请求头", auth: "认证", body: "Body",
   timeout_ms: "超时",
+  // D501：其他设置四档
+  timeouts: "分档超时", follow_redirects: "跟随重定向", connect_retries: "重试次数",
+  max_redirects: "重定向上限",
   // D399：TCP/SQL 覆盖键（与后端 protocol_specs.OVERLAY_KEYS 同字符串）
   host: "主机", port: "端口", payload: "发送内容", encoding: "编码", read_mode: "读取方式",
   read_bytes: "读取字节数", max_bytes: "最大字节数", connect_timeout_ms: "连接超时",
@@ -406,9 +432,12 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     setUnset([]); setResult(null); setResultSubject(null);
   }
 
-  /** 编辑器每次改动：与上一版比，哪些覆盖键变了就标成「已覆盖」。 */
+  /** 编辑器每次改动：与上一版比，哪些覆盖键变了就标成「已覆盖」。
+   *  D501：比较走 OVERLAY_DRAFT_FIELDS 投影（timeouts 在草稿里摊成两格，
+   *  开关 false = 继承，得按三态比）。 */
   function editDraft(next: Draft): void {
-    const changed = OVERLAY_KEYS.filter((k) => JSON.stringify(draft[k]) !== JSON.stringify(next[k]));
+    const changed = OVERLAY_KEYS.filter(
+      (k) => JSON.stringify(OVERLAY_DRAFT_FIELDS[k](draft)) !== JSON.stringify(OVERLAY_DRAFT_FIELDS[k](next)));
     if (changed.length) {
       setTouched((t) => [...new Set([...t, ...changed])]);
       setUnset((u) => u.filter((k) => !changed.includes(k)));
@@ -417,7 +446,16 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   }
 
   function reinherit(k: OverlayKey): void {
-    setDraft((d) => ({ ...d, [k]: base[k] }) as Draft);
+    // D501：timeouts 要还原到基线里那对值；开关回落 false（= 继承环境），两档计数回 null。
+    if (k === "timeouts") {
+      setDraft((d) => ({ ...d,
+        connect_ms: base.connect_ms, response_ms: base.response_ms }) as Draft);
+    } else if (k === "follow_redirects" || k === "connect_retries" || k === "max_redirects") {
+      const v = OVERLAY_DRAFT_FIELDS[k](base);
+      setDraft((d) => ({ ...d, [k]: v }) as Draft);
+    } else {
+      setDraft((d) => ({ ...d, [k]: base[k] }) as Draft);
+    }
     setTouched((t) => t.filter((x) => x !== k));
     // 编辑既有覆盖时要点「恢复继承」才算删键：只把显示值改回基线，库里覆盖还在
     setUnset((u) => (u.includes(k) ? u : [...u, k]));

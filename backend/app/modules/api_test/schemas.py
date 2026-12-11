@@ -913,7 +913,11 @@ PRIORITIES = {"P0", "P1", "P2", "P3"}
 
 
 # 用例可对定义做的覆盖键（合并、校验、取消覆盖三处共用同一份口径）
-OVERLAY_KEYS = ("method", "url", "params", "headers", "auth", "body", "timeout_ms")
+# D501：「其他设置」四档（分档超时/跟随重定向/连接重试/重定向上限）也进覆盖层——用例编辑
+# 弹窗早就画了这几页签，但白名单只有 7 键 ⇒ 填了保存时静默丢掉。执行腿（run_api 直接读
+# req 里的这些键）已通，这里补齐「存得下」那半条链。
+OVERLAY_KEYS = ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
+                "timeouts", "follow_redirects", "connect_retries", "max_redirects")
 
 class CaseOverlay(BaseModel):
 
@@ -926,6 +930,11 @@ class CaseOverlay(BaseModel):
     auth: RequestAuth | None = None
     body: RequestBody | None = None
     timeout_ms: int | None = Field(default=None, ge=1, le=120000)
+    # D501：其他设置四档。取值口径与 RequestObject 同名段逐字一致（同 API、同错误文案）。
+    timeouts: Timeouts | None = None
+    follow_redirects: bool | None = None
+    connect_retries: int | None = Field(default=None, ge=1, le=5)
+    max_redirects: int | None = Field(default=None, ge=1, le=50)
 
     @field_validator("params", "headers", mode="after")
     @classmethod
