@@ -229,6 +229,42 @@ def _carry_path_params(params: list[dict[str, Any]], rows: Any,
     return carried
 
 
+_AUTH_SCHEMES = {"basic": ("tp-basic", "basic"), "bearer": ("tp-bearer", "bearer")}
+
+
+def _carry_auth(op: dict[str, Any], req: dict[str, Any], scheme_out: dict[str, Any],
+                notes: list[str], where: str) -> None:
+    """§7.1 auth → 规范原生 `security` + `components.securitySchemes`（D495）。
+
+    只带**档位**，凭据一个字都不写。导出物是拿去分享的（给对端、进 git、贴群里），
+    把 password/token 烘进文件等于把口令复制进一个没有口令管理的地方——AGENTS §5
+    「代码里不许出现真口令」对导出物同样成立。OpenAPI 的 Security Scheme 本来也不承载
+    具体口令，外部工具读到"这接口要 Basic"、读不到口令，与我们的口径天然一致。
+
+    少了的那半在这里逐条说出来：不写就等于"重导入静默变 No Auth"，而执行层丢认证不会报错，
+    它照发一个不带认证的请求——一轮全绿报告里每个接口都在拿 401，那才是假装无损。
+    """
+    raw = req.get("auth")
+    if raw is None or raw == {} or raw == "":
+        return
+    if not isinstance(raw, dict):
+        notes.append(f"{where}：认证配置不是对象（收到 {type(raw).__name__}），未导出")
+        return
+    auth_type = raw.get("type")
+    if auth_type in (None, "none"):
+        return  # 没认证 = 不写 security，规范里这就是缺省；写 `security: []` 是多余形状
+    pair = _AUTH_SCHEMES.get(auth_type if isinstance(auth_type, str) else "")
+    if pair is None:
+        # 请求级 schema 的 Literal 只有 none/basic/bearer，正常存不进来；直连通道里的脏值如实报
+        notes.append(f"{where}：认证档位「{auth_type}」OpenAPI 导出没有对应位（仅支持 basic/bearer），未导出")
+        return
+    name, scheme = pair
+    scheme_out[name] = {"type": "http", "scheme": scheme}
+    op["security"] = [{name: []}]
+    notes.append(f"{where}：认证档位 {auth_type} 已导出，但用户名/口令/令牌不写入文件"
+                 "（导出物可分享，凭据不进文档）；重导入后请到该接口的认证配置里重新填写")
+
+
 def _carry_d400_extras(op: dict[str, Any], req: dict[str, Any],
                        notes: list[str], where: str) -> None:
     """D400 的三项平台独有语义 → `x-tp-*`（OpenAPI 没有对应概念位，一律只在真填了时才写）。
@@ -256,7 +292,8 @@ def _carry_d400_extras(op: dict[str, Any], req: dict[str, Any],
 
 
 def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: str,
-               schema_out: dict[str, Any], notes: list[str], where: str) -> dict[str, Any] | None:
+               schema_out: dict[str, Any], security_out: dict[str, Any],
+               notes: list[str], where: str) -> dict[str, Any] | None:
     """一个 §7.1 request → 一个 OpenAPI operation；None = 该条未导出（notes 已报）。"""
     params: list[dict[str, Any]] = [
         {"name": pn, "in": "path", "required": True, "schema": {"type": "string"}}
@@ -287,6 +324,7 @@ def _operation(name: str, method: str, epath: str, req: dict[str, Any], skey: st
         op["x-tp-assertions"] = req["assertions"]
     if path_names:
         op["x-tp-path-params"] = path_names
+    _carry_auth(op, req, security_out, notes, where)
     _carry_d400_extras(op, req, notes, where)
     return op
 
@@ -300,6 +338,7 @@ def build_openapi_doc(entries: list[tuple[str, str, str, dict[str, Any]]]) -> tu
     base = sorted(Counter(cands).items(), key=lambda kv: (-kv[1], kv[0]))[0][0] if cands else "${base_url}"
     paths: dict[str, dict[str, Any]] = {}
     schemas_map: dict[str, Any] = {}
+    security_map: dict[str, Any] = {}
     used: set[str] = set()
     seen: set[tuple[str, str]] = set()
     for name, method, path, req in entries:
@@ -321,19 +360,22 @@ def build_openapi_doc(entries: list[tuple[str, str, str, dict[str, Any]]]) -> tu
             continue
         seen.add(key)
         skey = _schema_key(m, epath, used)
-        op = _operation(name, m, epath, req, skey, schemas_map, notes, where)
+        op = _operation(name, m, epath, req, skey, schemas_map, security_map, notes, where)
         if op is None:
             continue
         paths.setdefault(epath, {})[m.lower()] = op
     if not paths:
         notes.append("paths 为空：没有任何接口进入文档（全为草稿、全部撞键或全部如实报未导出）")
+    components: dict[str, Any] = {"schemas": schemas_map}
+    if security_map:  # 没填过认证的文档保持 D495 之前的形状：components 里不凭空长键
+        components["securitySchemes"] = security_map
     doc = {
         "openapi": "3.0.1",
         "info": {"title": "TestPilot 接口导出", "version": "1.0",
                  "description": "1E T5 导出备份：可被平台「导入」（OpenAPI3 源）原样吃回（往返自证）"},
         "servers": [{"url": base}],
         "paths": paths,
-        "components": {"schemas": schemas_map},
+        "components": components,
     }
     return doc, notes
 

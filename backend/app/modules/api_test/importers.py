@@ -242,6 +242,41 @@ def _extension_overrides(op: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _security_auth(op: dict[str, Any], root: dict[str, Any]) -> dict[str, Any] | None:
+    """规范原生 `security` + `components.securitySchemes` → §7.1 auth 档位（D495）。
+
+    只认档位，不认凭据：导出端刻意不把用户名/口令/令牌写进文件（导出物可分享），所以这里
+    回来的是 `{"type": ..., "config": {}}`。空 config 不是"没填"也不是缺陷——执行层
+    `request_auth._require_str` 会点名抛「缺 username/token」，那是诚实失败；
+    把它折成 none 才是 D378 那族「填了、被丢掉、结果照报成功」。
+
+    `apiKey` / `oauth2` / `mutualTLS` **不凭空造 auth**：请求级 schema 的 Literal 只有
+    none/basic/bearer（`schemas.RequestAuth`），硬塞收不下的类型会把整条导入打成 422。
+    导出端与读回端用同一对方案名（`export_services._AUTH_SCHEMES`），不写两份表。
+    """
+    reqs = op.get("security")
+    if not isinstance(reqs, list):
+        return None
+    schemes = root.get("components")
+    schemes = schemes.get("securitySchemes") if isinstance(schemes, dict) else None
+    if not isinstance(schemes, dict):
+        return None
+    for req in reqs:
+        if not isinstance(req, dict):
+            continue
+        for name, scopes in req.items():
+            if not isinstance(scopes, list):
+                continue  # 规范：Scope Object 的值是数组（http/apiKey 必须为空数组），不是就当没写
+            scheme = schemes.get(name)
+            if not isinstance(scheme, dict) or scheme.get("type") != "http":
+                continue
+            scheme_name = scheme.get("scheme")
+            lowered = scheme_name.lower() if isinstance(scheme_name, str) else ""
+            if lowered in ("basic", "bearer"):
+                return {"type": lowered, "config": {}}
+    return None
+
+
 # —————————————————————— OpenAPI 3 ——————————————————————
 
 def _openapi_base(doc: dict[str, Any]) -> str:
@@ -376,7 +411,8 @@ def _openapi_op(out: ParseOutcome, root: dict[str, Any], base: str, path: str, m
     # 表里的行序按导出名单排（深比对是列表比对，parameters 数组顺序无语义）。
     path_params = [path_rows[n] for n in wanted if n in path_rows]
     req = _request_obj(method, base + path, params=params, headers=headers, body=body,
-                       path_params=path_params, **_extension_overrides(op))
+                       path_params=path_params, auth=_security_auth(op, root),
+                       **_extension_overrides(op))
     # T5 导出往返：timeout_ms/assertions 在 OpenAPI 没有概念位，导出端用 x-tp-* 扩展携带，
     # 这里逐字读回——删掉这两行镜像，导出→导入的 §7.1 深比对必红（test_api_export 钉住）。
     tmo = op.get("x-tp-timeout-ms")
