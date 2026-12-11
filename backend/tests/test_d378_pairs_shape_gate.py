@@ -1,6 +1,6 @@
 """D378 写入门：场景步骤的 headers/params 只认「键值对表」，形状不对保存期就得红（台账 §210.11.4、§210.12）。
 
-洞的两个面（都是实测，不是推理）：
+洞的两个面（都是实测，不是推理；读数是本卡开工前的基线，② 在 D490 已修，见契约 4）：
 ① `scenario/engine/handlers.py:238 _apply_headers` 只保留 `isinstance(p, (list, tuple))` 的条目
    ⇒ dict 形状（`{"X-V": "R"}`）迭代出来的是键（str），整表被丢掉，**步骤还判 pass**；
 ② `execution/core.py:63-65` 是 `[(p[0], p[1]) for p in hdrs]` ⇒ 同一个 dict 绕过 ① 直达执行核时
@@ -9,7 +9,8 @@
 
 修在写入门（`graph.validate` 里对 `http_direct` 挂一条独立的结构校验，词表来自
 `app/shared/pairs.py`），不在读侧：让 `_apply_headers` 兼容 dict 是把词汇表加宽成四种形状
-（两份权威），与 D367 的宽窄尺裁定同向，不做。
+（两份权威），与 D367 的宽窄尺裁定同向，不做。【D490 的读侧重写不推翻这条裁定】那一刀改的是
+「键值对怎么取前两位」（统一成 `pairs.pair_kv`），不是「认不认 dict」——四种形状仍然只认一种。
 也不塞进 `_required_config`：那张表在 `graph.py:214` 一律渲染成「缺少必填配置 …」，而这里
 的字段是**填了但形状不对**——走那条路文案会撒谎。⇒ 结构问题用 `bad_node`（见 `_BAD_CODES`）。
 
@@ -34,7 +35,8 @@
 加强成「不抛 **且** 落到 `bad_node`」，后半句今天必然不成立（今天根本没有形状校验）。
 加强的理由见 M6 彩排（§210.14）：只判「不抛」时，「整段 try/except 吞掉一切」这种实现也能
 把这条做绿——那等于没有门。绿 = 契约 2（护栏）、契约 3b（挂载条件今天就成立，因为今天根本
-没有这条校验）、契约 4（现场照片，`x: -` 读数至今成立）、契约 5+6（反扩展腿，两份手抄今天
+没有这条校验）、契约 4（当时是现场照片；D490 修掉执行核的读法后，`x: -` 那次读数不再成立，
+本条改成断言新行为，见契约 4 自己的 docstring）、契约 5+6（反扩展腿，两份手抄今天
 13/13 相等）。
 判绿判据 = **20 条全绿**（收盘七三起从 19 变 20：口径改成「按字段」后补了契约 1 的
 `headers-4-pairs`，与契约 2 的 `params-4-pairs` 成对）。成对的理由是**方向覆盖**，各自只挡一半：
@@ -99,6 +101,8 @@ BAD_SHAPES = [
     # 同一模块内 headers 窄 / params 宽。15:45 探针（`.tmp/probe_d378_executor_width.py`）
     # 直接调真实执行层量到的：4 元 headers 在 `handlers.py:238` 的 `for k, _ in own` 当场
     # `ValueError`，4 元 params 在 `core.py:62` 的 `(p[0], p[1])` 正常发出（D288 的后两位是文档信息）。
+    # 【D490 更新】那两个读数都已过期——读侧统一走 `pairs.pair_kv`，对宽度失明，4 元 headers
+    # 不再抛。这一格**照旧要求拒绝**，但依据换成「场景端没有 headers 的元信息列 ⇒ 没有消费方」。
     # 只留「params 4 元合法」⇒ 把两端同宽的写法判绿；只留这条 ⇒ 把两端同窄的写法判绿。
     pytest.param({"url": "http://s", "headers": [["X-V", "R", "1", "追踪头"]]}, id="headers-4-pairs"),
     pytest.param({"url": "http://s", "params": {"a": "1"}}, id="params-dict"),
@@ -180,13 +184,19 @@ def test_shape_check_only_mounts_on_http_direct() -> None:
         assert not bad, kind + " 被形状校验误伤：" + str(bad)
 
 
-# ── 契约 4：现状留证（执行核今天会把 dict 拆成垃圾头）────────────────────────
-async def test_execution_core_still_mangles_dict_headers() -> None:
-    """直接喂执行核（绕过场景引擎）时，dict headers 仍会变成 `x: -`。
+# ── 契约 4：执行核不再被喂垃圾（D490 起从「现场照片」升级成「修复证明」）──────
+async def test_execution_core_rejects_dict_headers() -> None:
+    """直接喂执行核（绕过场景引擎）时，dict headers 抛人话，不再拆成 `x: -`。
 
-    这条**断言的是洞**，落地后照旧绿——它是现场照片，不是修复证明。为什么要留：
-    裁定是「执行核不改」，将来若有人给 `core._build_kwargs` 加宽容，本条不会红，
-    但读到这里的人会看见自己正在把现场擦掉。真要改执行核，先删这条并写明理由。
+    本条原本是**现状留证**：它断言的是洞（`core.py` 的 `p[0]/p[1]` 把 `"X-V"` 这个字符串
+    按下标拆成 `x`=`-`），落地后照旧绿。D490 把执行核的读法换成 `pairs.pair_kv`（键值对
+    权威的唯一读法，宽端取前两位、不足两位抛），洞没了 ⇒ 按本卡原话「真要改执行核，
+    先删这条并写明理由」，改成断言新行为而不是删掉：现场照片可以擦，但擦掉之后得有人
+    说「这里现在立着的是什么」，否则下一次重构又把 `pair_kv` 换回 `(p[0], p[1])` 时，
+    没有任何东西会红。
+
+    抛 `ValueError` 是终点口径：调用方（`api_test/services` 的两处 except ValueError）
+    把它折成 422 人话，不落裸 500；宁抛不装的 D157 纪律同 form 垃圾 body 那一路。
     """
     import httpx
 
@@ -197,14 +207,11 @@ async def test_execution_core_still_mangles_dict_headers() -> None:
         return httpx.Response(200, content=b"{}",
                               headers={"content-type": "application/json"})
 
-    res = await core.run_api(
-        {"method": "POST", "url": "http://svc/t", "headers": {"X-V": "R"},
-         "body": {"type": "none"}}, variables={}, transport=httpx.MockTransport(handler))
-    assert res.ok is True, res.error
-    assert len(seen) == 1
-    got = dict(seen[0].headers)
-    assert got.get("x") == "-", ("读数变了：" + str(got) + " ⇒ core.py:63-65 的 p[0]/p[1] 不再"
-                                 "把 dict 拆成单字符，本条的现状描述过期，改写或删除它")
+    with pytest.raises(ValueError, match="至少要有名和值两位"):
+        await core.run_api(
+            {"method": "POST", "url": "http://svc/t", "headers": {"X-V": "R"},
+             "body": {"type": "none"}}, variables={}, transport=httpx.MockTransport(handler))
+    assert not seen, "抛之前已经把请求发出去了 ⇒ 洞换了形状（先发出再报错更坏）"
 
 
 # ── 契约 5+6：跨端必填词表相等（反扩展腿）+ 分母门 ───────────────────────────

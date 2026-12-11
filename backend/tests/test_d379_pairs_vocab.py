@@ -1,9 +1,13 @@
 """D379 判据刀：键值对词表只有一份，宽度按端显式声明，且「写入层放行 ⇔ 执行层用得上」。
 
 裁定依据 = 台账 §210.15.1（收盘七十），它覆盖了 §210.13.3 里「宽窄未定」的说法：
-**performance 不许放宽到 4 元**。它的执行层 `performance/services.py:163` 写死 `if len(h) == 2`，
-写入层一旦放行四元，四元头会静默消失而压测照跑 —— 那正是 D378 登记的洞的形状（填了、被丢掉、
-结果照报成功）。所以「窄」与它的执行层一致，窄不是 bug；真正的洞是**两份手抄 + 没有任何东西钉过**。
+**performance 不许放宽到 4 元**。写本卡时的理由是它的执行层 `performance/services.py:163`
+写死 `if len(h) == 2`——写入层一旦放行四元，四元头会静默消失而压测照跑，那正是 D378 登记的
+洞的形状（填了、被丢掉、结果照报成功）。所以「窄」与它的执行层一致，窄不是 bug；真正的洞是
+**两份手抄 + 没有任何东西钉过**。
+（D490 更新：那条执行层的 `len(h) == 2` 已经没了——四个发送口统一改走 `pairs.pair_kv` 取前两位。
+本卡的裁定不变，但理由从「读侧会用不上」变成「perf 的词表只承诺名与值」。W2 的判据是
+**行为**（写入层放行 ⇒ 执行层真产出），所以它不依赖那条已经不存在的写法，照旧成立。）
 
 【钉的八条】
 W1 **词表只有一份**（静态，基线红 = 当下缺陷）：两份 `check_pairs` 的函数体必须是薄包装，
@@ -186,8 +190,9 @@ def test_w1_pairs_vocabulary_is_not_hand_copied(path: pathlib.Path) -> None:
 def test_w2_performance_write_width_matches_its_executor() -> None:
     """performance：写入层放行的每个形状，执行层必须真的产出头（不许「放行但丢掉」）。
 
-    这条腿的形状是 D378 那个洞的形状：`handlers._apply_headers` / `core._build_kwargs`
-    对不认识的形状**静默跳过**，写入层若跟着放宽，用户填了就等于没填而结果照报成功。
+    这条腿的形状是 D378 那个洞的形状：写入层若比执行层实际消费的宽度宽，用户填了就等于没填
+    而结果照报成功。判据是**行为**而不是「源码里有没有 len==2」——D490 把四个发送口的读法
+    统一成 `pairs.pair_kv`（宽端取前两位）之后，那条写法不存在了，但这条腿照旧量同一件事。
     """
     widened: list[list] = []
     for shape, _api, _perf in SHAPES:
@@ -195,7 +200,7 @@ def test_w2_performance_write_width_matches_its_executor() -> None:
             got = perf_exec(_Case([shape])).get("headers")
             assert got and shape[0] in got, (
                 "写入层放行但执行层丢弃 " + repr(shape) + " -> " + repr(got)
-                + " ⇒ 写入层比 `services.py:163` 的 len==2 宽，复刻 D378")
+                + " ⇒ 写入层比 perf 执行层实际消费的宽度宽，复刻 D378")
         else:
             widened.append(shape)
     assert widened, "performance 一个形状都不拒 ⇒ 写入层已放宽成无校验，W2 失去意义"

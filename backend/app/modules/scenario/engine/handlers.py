@@ -63,6 +63,7 @@ from app.shared.fake_error import (
     decide,
     response_view,
 )
+from app.shared.pairs import pair_kv
 from app.shared.sandbox import evaluate_condition, run_script
 from app.shared.sql_exec import SqlExecError, execute_sql
 from app.shared.tcp_exec import (
@@ -262,7 +263,7 @@ def _apply_headers(req: dict, ctx: ExecutionContext) -> dict:
     于是 Authorization 变成 "tk-a, tk-b" —— 一个谁也没写过、却像正常头的值。
     """
     own = [list(p) for p in (req.get("headers") or []) if isinstance(p, (list, tuple))]
-    seen = {str(k).lower() for k, _ in own}
+    seen = {pair_kv(p)[0].lower() for p in own}
     merged = list(own)
     for k, v in (ctx.headers or {}).items():
         if str(k).lower() not in seen:

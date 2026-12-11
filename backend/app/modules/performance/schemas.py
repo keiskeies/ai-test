@@ -27,13 +27,16 @@ def iso(dt: datetime | None) -> str | None:
 def check_pairs(v: list[Pair]) -> list[Pair]:
     """键值对词表的薄包装，宽度 `allow_meta=False`：**只认 2 元，这是刻意的窄**。
 
-    执行层 `performance/services.py:163` 是 `if len(h) == 2` 的字典推导 ⇒ 四元即使存得进来
-    也会被丢掉，而压测照跑照报成功——那正是 D378 在场景侧登记的洞的形状。所以这里不跟着
-    `api_test` 放宽（裁定见台账 §210.15.1）。词表本身与 api_test 共用同一份 `app/shared/pairs.py`，
-    变的只是宽度参数 ⇒ 「两份手抄」收回成「一份词表 + 两处声明」。
+    窄的理由（台账 §210.15.1）：perf 的词表只承诺「名与值」，jmx 与执行层都只消费这两位。
+    D490 之前这里还挂着第二条理由——`services.py` 的 `if len(h) == 2` 会把四元**静默丢掉**
+    而压测照报成功（D378 那个洞的形状）。那条现在不成立了：执行层统一走 `pairs.pair_kv`
+    取前两位，读侧对宽度失明。窄仍然是窄，但守住它的是这一行声明，外加转压测那一头
+    把宽端**整理成两元并说出来**（`_perf_from_request` 的 `ConvertDiscard`），而不是靠读侧丢。
+    词表本身与 api_test 共用同一份 `app/shared/pairs.py`，变的只是宽度参数
+    ⇒ 「两份手抄」收回成「一份词表 + 两处声明」。
 
-    与 D378 的场景侧同一条口径：`graph.validate` 也是 `allow_meta=False`，因为
-    `handlers.py:237` 把整对丢给 httpx，4 元在场景里同样不会变成头。
+    与 D378 的场景侧同一条口径：`graph.validate` 也是 `allow_meta=False`，理由是场景端
+    没有 headers 的元信息列（没有消费方的宽度不放行）。
     """
     for it in v:
         problems = pair_problems(it, allow_meta=False)

@@ -38,6 +38,7 @@ from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.filters import _like
+from app.shared.pairs import pair_kv
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
@@ -129,7 +130,10 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
 def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if c.headers:
-        kwargs["headers"] = {str(h[0]): str(h[1]) for h in c.headers if len(h) == 2}
+        # 读法走 pair_kv：`if len(h) == 2` 看着像防御，实际是 D378 那个洞——宽端的头存得进来
+        # （`perf_case_convert` 把 api 的 headers 原样塞进 PerfCase，绕过 perf 的窄校验），
+        # 到这个推导里就静默消失，压测照跑照报成功，只是少发一个头。
+        kwargs["headers"] = {pair_kv(h)[0]: pair_kv(h)[1] for h in c.headers}
     body = dict(c.body or {})
     typ, content = body.get("type", "none"), body.get("content")
     if typ == "json" and content:
@@ -621,7 +625,13 @@ def _perf_from_request(req: dict) -> tuple[dict, list[schemas.ConvertDiscard]]:
     discarded: list[schemas.ConvertDiscard] = []
     method = (req.get("method") or "GET").upper()
     url = req.get("url") or ""
-    headers = [list(h) for h in (req.get("headers") or []) if h]
+    headers = [list(pair_kv(h)) for h in (req.get("headers") or []) if h]
+    if any(len(h) > 2 for h in (req.get("headers") or [])):
+        # perf 的 headers 词表按口径只认二元（`performance/schemas.check_pairs` 的刻意窄）。
+        # 转换这一头绕过 pydantic 直接构造 PerfCase，不整理就会存进 perf 自己写入口拒绝的档
+        # （下次在页面上改这个用例 ⇒ 422）。多出来的槽位是必填/描述，本来就不参与发请求。
+        discarded.append(schemas.ConvertDiscard(
+            field="headers", reason="压测用例的请求头只存名与值，源接头的必填/描述两列不搬"))
     if req.get("params"):
         discarded.append(schemas.ConvertDiscard(
             field="params", reason="性能用例无查询参数槽位（只压 method+url+headers+body）"))

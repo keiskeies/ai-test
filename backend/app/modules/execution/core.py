@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from app.shared.assertions import ResponseView, evaluate
+from app.shared.pairs import pair_kv
 from app.shared.request_auth import build_auth_kwargs
 from app.shared.vars import render_deep
 
@@ -55,8 +56,13 @@ def _is_text(content_type: str) -> bool:
 
 
 def _is_pairs(x: Any) -> bool:
-    """form body 的 pairs 列表形状：[[k, v], ...]（空列表也算，dict([]) = {}）。"""
-    return isinstance(x, list) and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in x)
+    """form body 的 pairs 列表形状：[[k, v], ...]（空列表也算，dict([]) = {}）。
+
+    第二位之后允许还有槽位（字段表的「必填/描述」），与 `_multipart_fields` 同一读法——
+    按 `len(p) == 2` 判会让宽一点的字段表掉进 `parse_qsl` 退回，把整张表当成 k=v&k=v 串重解。
+    """
+    return isinstance(x, list) and all(
+        isinstance(p, (list, tuple)) and len(p) >= 2 for p in x)
 
 
 def _multipart_fields(content: Any) -> list[tuple[str, tuple[None, str]]]:
@@ -143,13 +149,15 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
     超时：D397 拆成 {connect_ms, response_ms}；缺省回退旧的单个 timeout_ms。
     """
     kw: dict[str, Any] = {}
-    # 参数支持四元 ["名","值","1|0","描述"]（D288）：执行只取前两位，后两位是文档信息。
+    # 参数支持宽端 ["名","值","1|0","描述"]（D288）：执行只取前两位，后两位是文档信息。
+    # 读法统一走 pair_kv，别在这里写 (p[0], p[1])——headers 与 params 同一条校验，
+    # 宽端的头也在这一行过，越界的读法要么 500 要么静默丢（见 pairs.pair_kv 的 docstring）。
     pairs = req.get("params") or []
     if pairs:
-        kw["params"] = [(p[0], p[1]) for p in pairs]
+        kw["params"] = [pair_kv(p) for p in pairs]
     hdrs = req.get("headers") or []
     if hdrs:
-        kw["headers"] = [(p[0], p[1]) for p in hdrs]
+        kw["headers"] = [pair_kv(p) for p in hdrs]
     body = req.get("body") or {"type": "none"}
     bt = body.get("type") or "none"
     content = body.get("content")
@@ -186,7 +194,12 @@ def _build_kwargs(req: dict, *, env_auth: dict | None = None) -> dict:
         if isinstance(data, Mapping):
             kw["data"] = dict(data)
         else:
-            kw["data"] = dict((k, v) for k, v in data)
+            # pair_kv 对不成对的项直接抛（原来的 `dict((k,v) for ...)` 也会抛），不静默丢
+            out: dict[str, str] = {}
+            for p in data:
+                k, v = pair_kv(p)
+                out[k] = v
+            kw["data"] = out
     elif bt == "form-data":
         # multipart 的文本字段档（D489，对齐 MS 的 form-data）。Content-Type 一律不自己写：
         # httpx 只在 files 非空时才走 MultipartStream 并自己带上 boundary，手写会丢掉它。
