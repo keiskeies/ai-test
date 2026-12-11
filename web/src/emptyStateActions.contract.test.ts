@@ -259,8 +259,13 @@ const POINTER_ALLOW = new Set(["pages/publicCases.tsx", "agent/PilotPanel.tsx"])
  *  `pages/caseReviewDetail.tsx` 评审人分布；还掉 `pages/notifyInbox.tsx` 一处。
  *  九站逐条属于上面那几类正当无把手（只读摘要卡 / 抽屉子表 / 只读历史 / 相邻页签常驻入口），
  *  **每站的理由写在各站源码的 D417 注释里**，其中 `WorkspaceTab` 那两站的理由与 OrgTab 同名
- *  站点**不同**（那边钮无条件渲染、这边 canManage 门控），抄不得。 */
-const NO_PRIMARY_BASELINE = 54;
+ *  站点**不同**（那边钮无条件渲染、这边 canManage 门控），抄不得。
+ *
+ *  54 → 55（2026-12-11，D489 接口定义变更记录）：`pages/api.tsx` 详情抽屉「变更记录」页签
+ *  的空态。这一站和上面 46→54 里的 `functionalCaseDetail.tsx` 变更历史是**同一类**——只读历史：
+ *  流水行由字段级写入被动产生，本页没有任何「补一条历史」的动作，给个按钮就是假门。
+ *  理由同步写在 `pages/api.tsx` 该站源码的 D417 注释里。 */
+const NO_PRIMARY_BASELINE = 55;
 
 // ── 尺子自己的阳性对照 ────────────────────────────────────────────────
 // 「扫到 0 处违规」在植入正对照打红之前只是对尺子的信仰（台账 §113~§123 反复栽的地方）。

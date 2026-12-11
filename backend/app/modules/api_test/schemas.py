@@ -373,6 +373,35 @@ class ApiDefGetIn(BaseModel):
     definition_id: str
 
 
+class ApiDefChangeListIn(BaseModel):
+    project_id: str
+    definition_id: str
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=20, ge=1, le=100)
+
+
+class ApiDefChangeOut(BaseModel):
+    """一行变更流水（`object_change` 表，append-only），口径与缺陷/环境/用例时间线同源。
+
+    `changes` 是 [{field, from, to}] 字段级前后值。`actor_name` 现查（流水表只存
+    actor_id，名字不是不可变事实）。
+    """
+
+    id: str
+    seq: int
+    action: str
+    entry: str
+    actor_id: str | None = None
+    actor_name: str | None = None
+    ts: str | None = None
+    changes: list[dict[str, Any]] | None = None
+
+
+class ApiDefChangeListOut(BaseModel):
+    items: list[ApiDefChangeOut] = Field(default_factory=list)
+    total: int = 0
+
+
 class ApiDefDeleteIn(BaseModel):
     """回收接口定义。force 与 CaseDeleteIn 同款语义，是「已经看见引用清单、确认要连带
     断掉那些场景步骤」的第二段：第一段不带 force 只会 409 并列出引用者，误触不了。"""

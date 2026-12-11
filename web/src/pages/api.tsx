@@ -55,7 +55,7 @@ import type { ColumnChoice, ColumnPref, FilterDoc } from "../shared/listFilters"
 import { useServerList } from "../shared/useServerList";
 import MasterDetail from "../ui/MasterDetail";
 import ListFooter from "../ui/ListFooter";
-import type { ApiDef, ApiDefCaseSummary, MemberRow, Page, RunRow } from "../api/api";
+import type { ApiDef, ApiDefCaseSummary, ApiDefChangeRow, MemberRow, Page, RunRow } from "../api/api";
 import { METHOD_TAG } from "../theme";
 import ModalShell from "../ui/ModalShell";
 /** 列设置面板要露的列（key 必须与下方 columns 的 key 逐字对上，对不上就是「面板能勾、
@@ -1800,7 +1800,7 @@ function ApiWorkbench() {
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
 function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
-  initialTab?: "def" | "case" | "refs" | "mock"; onChanged: () => void;
+  initialTab?: "def" | "case" | "refs" | "mock" | "changes"; onChanged: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
@@ -1917,6 +1917,8 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
             mock:mock:read 渲染 locked 态（它内部 :255），藏起把手反而让人以为本仓没有这功能。 */}
         <Button size="small" type={tab === "mock" ? "primary" : "default"}
           data-testid="detail-tab-mock" onClick={() => setTab("mock")}>MOCK</Button>
+        <Button size="small" type={tab === "changes" ? "primary" : "default"}
+          data-testid="detail-tab-changes" onClick={() => setTab("changes")}>变更记录</Button>
       </Space>
       {/* D282：描述与标签（与列表两列同源）。空画「—」，不藏行——详情是这条接口的完整档案。 */}
       <Descriptions size="small" column={1} style={{ marginBottom: 12 }}
@@ -2042,6 +2044,119 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
         <div data-testid="detail-mock">
           <ApiMockTab def={def} perms={perms} />
         </div>
+      )}
+      {/* 变更记录（对齐 MS 编辑页右侧的「变更记录」）：object_change 字段级流水。 */}
+      {tab === "changes" && <ChangeLogBlock def={def} />}
+    </div>
+  );
+}
+
+/** 流水里字段名的人话。表里没有的原样画——多写一个没发生的字段名，比少写一个更难查。 */
+const CHANGE_FIELD_LABEL: Record<string, string> = {
+  name: "接口名", status: "状态", module_id: "所属模块", project_public: "可见性",
+  owner_id: "责任人", description: "描述", tags: "标签", version_id: "版本",
+  request: "请求配置",
+};
+
+/** 状态与可见性在库里是原始列值，画 draft/true 是把数据库直接摊给人看。
+ *  状态一律走 STATUS_TAG——和列表徽标同一份词表，两处各写一份迟早会漂。 */
+function changeValue(field: string, raw: unknown): string {
+  if (raw === null || raw === undefined || raw === "") return "∅";
+  if (field === "status") {
+    return (STATUS_TAG[String(raw)] ?? { label: String(raw) }).label;
+  }
+  if (field === "project_public") return raw ? "项目公开" : "私有";
+  if (typeof raw === "object") return "";
+  return String(raw);
+}
+
+/** 接口定义的变更历史（`object_change` 流水，seq 最新在前）。
+ *
+ *  渲染口径与 functionalCaseDetail 的 ChangeHistoryCard 同源，两处不同是有原因的：
+ *  ① 负责人/模块/版本的人名**后端已经换好**（缺陷/环境流水没有 id 型字段，所以那边不需要）；
+ *  ② request 是整个 JSON 结构体，摊成一行 `from → to` 没人读得动，所以它单独走折叠面板，
+ *     前后两份并排看——「改了哪个头」得能逐字比，只说「请求配置改过」等于没说。 */
+function ChangeLogBlock({ def }: { def: ApiDef }) {
+  const [rows, setRows] = useState<ApiDefChangeRow[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try {
+      const r = await get<{ items: ApiDefChangeRow[]; total: number }>(
+        "/api-definitions/" + encodeURIComponent(def.id) + "/changes"
+        + "?project_id=" + encodeURIComponent(def.project_id) + "&current=1&size=100");
+      setRows(r.items);
+    } catch (e) {
+      setRows(null);
+      setErr(e instanceof ApiErr ? e.message : "变更记录没取到");
+    }
+  }, [def.id, def.project_id]);
+  // 只在切到该 Tab 且没结果时拉一次；失败后不自动重拉（err 已可见），重试走按钮。
+  // 抽屉 destroyOnHidden ⇒ 每次重新打开都重挂重拉，所以不需要外部 reloadKey。
+  useEffect(() => {
+    if (rows === null && err === null) void load();
+    // rows/err 只参与「首次进入且无结果」的判断，刻意不进依赖：拉过一次就不自动重拉
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
+
+  return (
+    <div data-testid="detail-changes">
+      {err != null ? (
+        // 查不到 ≠ 没改过（§13 纪律 1）：错误原话 + 重试，绝不退化成「暂无变更记录」。
+        <EmptyState variant="error" compact testId="detail-changes-error"
+          title={`变更记录没取到：${err}`}
+          primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
+      ) : rows === null ? (
+        <Typography.Text className="tp-text-sm" type="secondary">加载中…</Typography.Text>
+      ) : rows.length === 0 ? (
+        // D417 账上正当无把手：只读历史子表——变更行由字段级写入被动产生，本页没有
+        // 「补一条历史」的动作；desc 只解释追溯口径，不指路去别处点具名控件。
+        <EmptyState compact testId="detail-changes-empty" title="暂无变更记录"
+          desc="字段级流水从变更记录功能上线后开始积累，更早的改动不会追溯出现。" />
+      ) : (
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          {rows.map((h) => (
+            <div key={h.id} data-testid="detail-change-row">
+              <Space size={8} wrap>
+                <Typography.Text strong data-testid="detail-change-action">
+                  改动 {h.changes?.length ?? 0} 项
+                </Typography.Text>
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  {(h.actor_name ?? h.actor_id?.slice(0, 8)) || "系统"} · {fmtTime(h.ts) ?? "—"}
+                </Typography.Text>
+              </Space>
+              {(h.changes ?? []).filter((c) => c.field !== "request").map((c, i) => (
+                <div key={i} className="tp-text-sm" data-testid="detail-change-item">
+                  <Typography.Text type="secondary">
+                    {CHANGE_FIELD_LABEL[c.field] ?? c.field}：
+                  </Typography.Text>
+                  <Typography.Text>{changeValue(c.field, c.from)}</Typography.Text>
+                  <Typography.Text type="secondary"> → </Typography.Text>
+                  <Typography.Text>{changeValue(c.field, c.to)}</Typography.Text>
+                </div>
+              ))}
+              {(h.changes ?? []).filter((c) => c.field === "request").map((c, i) => (
+                <Collapse key={i} size="small" data-testid="detail-change-request"
+                  items={[{
+                    key: "req",
+                    label: <Typography.Text className="tp-text-sm">请求配置改了哪些</Typography.Text>,
+                    children: (
+                      <div className="tp-text-sm">
+                        <pre className="tp-mono" data-testid="detail-change-request-from">{
+                          JSON.stringify(c.from ?? null, null, 2)}</pre>
+                        <pre className="tp-mono" data-testid="detail-change-request-to">{
+                          JSON.stringify(c.to ?? null, null, 2)}</pre>
+                        <Typography.Text type="secondary" className="tp-text-sm">
+                          口令与 token 在流水里就是占位「已设置」——存的时候已经脱敏，不是这里藏起来的。
+                        </Typography.Text>
+                      </div>
+                    ),
+                  }]} />
+              ))}
+            </div>
+          ))}
+        </Space>
       )}
     </div>
   );

@@ -786,6 +786,147 @@ describe("接口详情「MOCK」Tab 挂载（G14）", () => {
   });
 });
 
+// ── D489 详情抽屉「变更记录」Tab（对齐 MS 编辑页右侧的变更记录）─────────────────
+// 后端把 owner/module/version 的 id 换成人名，request 整体记并脱敏（test_d489 钉的是后端）。
+// 这里只钉前端那三件会独自坏掉的事：
+// ① 惰性取数（开抽屉不顺手打 changes）；
+// ② **原样画后端换好的名字**——前端若自己再拿 id 去查成员表，画出来就是空（权限上也不许查）；
+//    状态走 STATUS_TAG 词表（画 draft 是把数据库摊给人看），request 不进逐项、单独走折叠面板；
+// ③ 取失败 ≠ 没改过：错误态与空态必须可区分，错误态给重试且不降级成「暂无变更记录」。
+describe("接口详情「变更记录」Tab（D489）", () => {
+  const ROWS = {
+    total: 2,
+    items: [
+      {
+        id: "c2", seq: 2, action: "api_definition_update", entry: "http",
+        actor_id: "u9", actor_name: "张三", ts: "2026-12-11T02:00:00+00:00",
+        changes: [
+          { field: "name", from: "查询订单", to: "查询订单 v2" },
+          { field: "status", from: "draft", to: "complete" },
+          { field: "owner_id", from: "李四", to: "张三" },
+          { field: "project_public", from: true, to: false },
+          { field: "request", from: { method: "GET", url: "http://svc/x" },
+            to: { method: "POST", url: "http://svc/login",
+                  auth: { type: "basic", config: { password: "已设置" } } } },
+        ],
+      },
+      {
+        id: "c1", seq: 1, action: "api_definition_update", entry: "http",
+        actor_id: null, actor_name: null, ts: null,
+        changes: [{ field: "description", from: null, to: "补了说明" }],
+      },
+    ],
+  };
+
+  // 只有 changes 这一条路会 500：列表照旧 200，否则行都没有，错误态根本没机会画。
+  function mockWith(changes: unknown, changesStatus = 200) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const isChanges = url.includes("/changes");
+      const status = isChanges ? changesStatus : 200;
+      const json = isChanges
+        ? (status >= 400 ? { code: "db_down", message: "库挂了" } : changes)
+        : url.includes("/api-definitions")
+          ? { items: [def()], next_cursor: null }
+          : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} };
+      return { ok: status < 400, status, json: async () => json } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+
+  function changesCalls(): string[] {
+    return (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0])).filter((u) => u.includes("/changes"));
+  }
+
+  async function openChanges() {
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    fireEvent.click(screen.getByTestId("detail-tab-changes"));
+    return screen.findByTestId("detail-changes");
+  }
+
+  it("把手在且惰性；切过去才按 id 取一次", async () => {
+    mockWith(ROWS);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-row"));
+    await screen.findByTestId("api-detail-drawer");
+    expect(screen.getByTestId("detail-tab-changes").textContent).toBe("变更记录");
+    expect(screen.queryByTestId("detail-changes")).toBeNull();
+    expect(changesCalls()).toEqual([]);
+    await openChanges();
+    await waitFor(() => expect(changesCalls().length).toBe(1));
+    expect(changesCalls()[0]).toContain("/api-definitions/d1/changes");
+    expect(changesCalls()[0]).toContain("project_id=p1");
+  });
+
+  it("逐项画「字段：旧 → 新」，名字用后端换好的，状态走词表", async () => {
+    mockWith(ROWS);
+    const panel = await openChanges();
+    const items = await screen.findAllByTestId("detail-change-item");
+    const text = (t: string) => items.map((n) => n.textContent).join("|").includes(t);
+    expect(text("接口名：查询订单 → 查询订单 v2")).toBeTruthy();
+    // draft/complete 换成列表同一份词表（草稿 / 完整），不是数据库原值
+    expect(text("状态：草稿 → 完整")).toBeTruthy();
+    // 责任人：后端把 id 换成了人名，前端原样画——这里若自己拿 id 去查成员表，画出来就是空
+    // （GET /members 要 ensure_member，非管理员成员根本查不动）。
+    expect(text("责任人：李四 → 张三")).toBeTruthy();
+    expect(text("可见性：项目公开 → 私有")).toBeTruthy();
+    // ∅ 是「从来没设过」的口径，不是空字符串
+    expect(text("描述：∅ → 补了说明")).toBeTruthy();
+    // 操作人也是后端给的人名；缺失时回落成「系统」而不是空白
+    expect(within(panel).getAllByTestId("detail-change-action").length).toBe(2);
+    expect(panel.textContent).toContain("张三");
+    expect(panel.textContent).toContain("系统");
+  });
+
+  it("request 不进逐项；折叠面板展开后并排前后两份", async () => {
+    mockWith(ROWS);
+    const panel = await openChanges();
+    await screen.findAllByTestId("detail-change-item");
+    // 逐项里出现「请求配置：{...}」这种行是没摊开的信号
+    const items = screen.getAllByTestId("detail-change-item").map((n) => n.textContent).join("|");
+    expect(items).not.toContain("请求配置");
+    const box = within(panel).getByTestId("detail-change-request");
+    // 折叠面板默认收起——不展开就断言内容在，测的是 antd 不是我们
+    expect(box.textContent).not.toContain("http://svc/login");
+    fireEvent.click(within(box).getByText("请求配置改了哪些"));
+    await waitFor(() =>
+      expect(within(box).getByTestId("detail-change-request-to").textContent)
+        .toContain("http://svc/login"));
+    const before = within(box).getByTestId("detail-change-request-from").textContent;
+    const after = within(box).getByTestId("detail-change-request-to").textContent;
+    expect(before).toContain("http://svc/x");
+    // 脱敏后的占位照原样画出来：用户看得懂「配过 basic 口令」而读不到口令本身
+    expect(after).toContain("已设置");
+    // 口径写明白：脱敏发生在存的时候，不是这一层藏起来的
+    expect(box.textContent).toContain("存的时候已经脱敏");
+  });
+
+  it("空态说清追溯口径；取失败画错误+重试，绝不退化成「暂无变更记录」", async () => {
+    mockWith({ items: [], total: 0 });
+    let panel = await openChanges();
+    const empty = await within(panel).findByTestId("detail-changes-empty");
+    expect(empty.textContent).toContain("暂无变更记录");
+    expect(empty.textContent).toContain("不会追溯出现");
+    expect(within(panel).queryByTestId("detail-changes-error")).toBeNull();
+
+    // 同一个 Tab 换成 500：必须是错误态，且与空态可区分（§13 纪律 1）
+    useAuth.setState({ project: { ...PROJECT } });
+    mockWith(null, 500);
+    cleanup();
+    panel = await openChanges();
+    const errBox = await within(panel).findByTestId("detail-changes-error");
+    expect(errBox.textContent).toContain("库挂了");
+    expect(within(panel).queryByTestId("detail-changes-empty")).toBeNull();
+    // 重试按钮在，且点下去会再打一次。antd 给两字按钮插了个空格（画成「重 试」），
+    // 所以用正则而不是字面量——这是 antd 的画法，不是我们的文案变了。
+    expect(changesCalls().length).toBe(1);
+    fireEvent.click(within(panel).getByText(/^重\s*试$/));
+    await waitFor(() => expect(changesCalls().length).toBe(2));
+  });
+});
+
 // ── §11.5.1 违例修复二：只读角色顶部横幅（挂在 ProjectGate，所有项目页共用这一份）──
 describe("只读横幅（§11.5.1，经 ApiPage→ProjectGate 渲染）", () => {
   function mockRows(items: ApiDef[]) {

@@ -1,6 +1,7 @@
 """api_definition @service 四件套（金线全形：HTTP+工具+权限+审计）。"""
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +40,7 @@ from app.shared.fake_error import (
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.object_change import ObjectChange, record_change
 from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import ProtocolSpecError, derive_identity, normalize_protocol, require_enabled
 from app.shared.quota_gate import quota_gate
@@ -120,6 +122,143 @@ async def _assignee(db, project_id: str, wanted: str | None, fallback: str | Non
     if hit is None:
         raise ApiError("invalid_owner", "责任人不是本项目成员", 422, {"owner_id": wanted})
     return wanted
+
+
+# 接口定义变更流水：request 里可能躺着**明文凭据**——basic/digest 的 `auth.config.password`、
+# bearer 的 `auth.config.token`（shared/request_auth.py:67-73 就是按这两个键取的），以及
+# 手写的 `Authorization` / `Cookie` 头。object_change 是项目成员都能读的表（读面只要
+# api:def:read），照抄进流水等于把「只有能编辑这条接口的人知道」的口令，降级成
+# 「本项目任何能看列表的人都能读到」。所以进流水前先脱敏（env/advanced_config.py
+# sanitize_config 同一思路：留结构、去秘密）。
+# 口径是**改名不改用**：键名照留、值换成「已设置」——「有没有配过 token」是时间线上
+# 有价值的信息，token 本身没有。
+_SECRET_AUTH_KEYS = frozenset({"password", "token", "secret", "access_key", "secret_key"})
+_SECRET_HEADER_KEYS = frozenset({"authorization", "proxy-authorization", "cookie", "set-cookie",
+                                 "x-api-key", "api-key", "apikey", "x-auth-token"})
+
+
+def _redact_pairs(pairs: Any) -> Any:
+    """键值对列表里把凭据头的值换成占位；其余原样。非列表原样返回（防御，不抛）。"""
+    if not isinstance(pairs, list):
+        return pairs
+    out = []
+    for it in pairs:
+        if isinstance(it, list) and len(it) >= 2 and str(it[0]).strip().lower() in _SECRET_HEADER_KEYS:
+            row = list(it)
+            row[1] = "已设置" if it[1] else ""
+            out.append(row)
+        else:
+            out.append(it)
+    return out
+
+
+def _request_view(req: Any) -> Any:
+    """变更流水用的 request 投影：结构与库内一致，凭据换成占位。
+
+    只改两类位置：`auth.config` 里的口令/token 键、凭据类请求头的值。断言的期望值
+    原样留——那是文档内容，不是凭据投递点。
+    """
+    if not isinstance(req, dict):
+        return req
+    out = copy.deepcopy(req)
+    auth = out.get("auth")
+    if isinstance(auth, dict):
+        cfg = auth.get("config")
+        if isinstance(cfg, dict):
+            for k in list(cfg):
+                if k.lower() in _SECRET_AUTH_KEYS and cfg[k]:
+                    cfg[k] = "已设置"
+    for key in ("headers", "params", "path_params"):
+        if key in out:
+            out[key] = _redact_pairs(out[key])
+    resp = out.get("response")
+    if isinstance(resp, dict):
+        resp["headers"] = _redact_pairs(resp.get("headers"))
+        exs = resp.get("examples")
+        if isinstance(exs, list):
+            for ex in exs:
+                if isinstance(ex, dict) and "headers" in ex:
+                    ex["headers"] = _redact_pairs(ex["headers"])
+    return out
+
+
+_MODULE_NAME = table("api_module", column("id"), column("name"))
+
+# object_change 表的 object_type 值：D344 家族一律小写域码（defect / env / functional_case），
+# 读面按 (object_type, object_id) 过滤，写读两侧必须一字不差。
+CHANGE_OBJECT_TYPE = "api_definition"
+
+# 进流水的标量列。**request 不在里面**——它是 JSON 结构体，单独按整体记（见 update 里那句
+# 注释）。version 也不在：那是乐观锁计数器，每次保存必 +1，记进时间线等于每行都刷一条
+# 「version: 3→4」的噪声，把真改动埋掉。method/path 同样不在：HTTP 侧它们是 request 的投影
+# （request 变了自然记 request），非 HTTP 侧是后端派生，用户改不动。
+_CHANGE_FIELDS = ("name", "status", "module_id", "project_public", "owner_id",
+                  "description", "tags", "version_id")
+
+
+async def _module_names(db, module_ids: set[str]) -> dict[str, str]:
+    """模块 id→名（一次 IN 查，同 `_APP_USER` 的 table() 手法——契约 1 不许 import 别家 ORM）。
+
+    查不到的（模块已删）留在 dict 外，由 `_label` 回落成「已删除 xxxxxxxx」：模块查不到
+    名字和「没分到模块」是两件事，都画「—」就是把前者伪装成后者。
+    """
+    wanted = sorted({str(i) for i in module_ids if i})
+    if not wanted:
+        return {}
+    return {
+        str(r[0]): str(r[1]) for r in (await db.execute(
+            select(_MODULE_NAME.c.id, _MODULE_NAME.c.name).where(_MODULE_NAME.c.id.in_(wanted))
+        )).all()
+    }
+
+
+# changes 里存 id 的三个字段 → 用哪本名字表换。存 id 不存名（名字会变，三个先例读面
+# 全是现查），但**裸 id 在时间线上没人读得懂**，所以读出时统一换名。
+_ID_FIELD_KIND = {"owner_id": "user", "module_id": "module", "version_id": "version"}
+
+
+def _label(names: dict[str, str], raw: Any) -> Any:
+    if not raw:
+        return None
+    return names.get(str(raw)) or f"已删除 {str(raw)[:8]}"
+
+
+def _change_row(row: ObjectChange, names: dict[str, dict[str, str]]) -> schemas.ApiDefChangeOut:
+    """流水行 → 出参：把 changes 里的 id 换成人读名，键名与其余字段一个不动。
+
+    `names` 是 {"user": …, "module": …, "version": …} 三本现查的表（读面一次批量查齐，
+    不逐行问）。脱敏写在写入侧（`_request_view`），换名写在读出侧——后者跟着改名走，
+    前者是不可变事实的一部分，不能今天读一个值明天读另一个。
+    """
+    changes = None
+    if row.changes:
+        changes = []
+        for c in row.changes:
+            kind = _ID_FIELD_KIND.get(str(c.get("field")))
+            if kind is None:
+                changes.append(c)
+                continue
+            changes.append({**c, "from": _label(names[kind], c.get("from")),
+                            "to": _label(names[kind], c.get("to"))})
+    return schemas.ApiDefChangeOut(
+        id=row.id, seq=row.seq, action=row.action, entry=row.entry,
+        actor_id=row.actor_id, actor_name=names["user"].get(row.actor_id or ""),
+        ts=schemas.iso(row.ts), changes=changes,
+    )
+
+
+def _ids_by_kind(changes: list[dict]) -> dict[str, set[str]]:
+    """一批 changes 里需要换名的 id，按名字表分桶（读面据此一次批量查齐三本表）。"""
+    out: dict[str, set[str]] = {"user": set(), "module": set(), "version": set()}
+    for c in changes:
+        kind = _ID_FIELD_KIND.get(str(c.get("field")))
+        if kind is None:
+            continue
+        for key in ("from", "to"):
+            v = c.get(key)
+            if v:
+                out[kind].add(str(v))
+    return out
 
 
 def _produced(e: ApiDefinition) -> list[schemas.ProducedRef]:
@@ -587,6 +726,11 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
     if e.version != payload.version:
         raise ApiError("conflict", "版本冲突：他人已修改，请刷新后重试", 409,
                        {"current_version": e.version, "your_version": payload.version})
+    # 变更流水的旧值快照：必须在动手**之前**取（口径逐字同 env_update / functional_case_update）。
+    # 下面不逐条 append，而是全部改完后按列比「现在和刚才一样吗」——只收真变了的，
+    # 一次什么都没改的保存不往时间线上塞空流水（record_change 对空 changes 返回 0、不落行）。
+    old = {f: getattr(e, f) for f in _CHANGE_FIELDS}
+    old_request_view = _request_view(e.request)
     if payload.name is not None:
         e.name = payload.name
     # D399：协议创建后不可改（改协议 = 换一种资产，请新建）；显式传同值不算冲突。
@@ -634,11 +778,82 @@ async def api_definition_update(payload: schemas.ApiDefUpdateIn, ctx) -> schemas
             await assert_version(ctx.db, e.project_id, payload.version_id)
         e.version_id = payload.version_id
     e.version += 1
+    # 变更流水与定义本体**同事务**落库（下面这一次 commit 一并提交）。逐字段只收真变了的：
+    # payload 原样送回当前值太常见（表单没动就点保存），按「请求带了就记」写会让一次
+    # 只改标题的保存顺带记上「状态没变、负责人没变」——那是噪声，不是历史。
+    changes: list[dict[str, Any]] = [
+        {"field": f, "from": old[f], "to": getattr(e, f)}
+        for f in _CHANGE_FIELDS if old[f] != getattr(e, f)
+    ]
+    to_request_view = _request_view(e.request)
+    if to_request_view != old_request_view:
+        # 请求配置是 JSON 结构体：整体记 from/to（摊平成字段级没有稳定 key——参数行可增删
+        # 可重排，整体才是事实），与 functional 记 steps 同口径。两侧都过 `_request_view`
+        # 脱敏，口令/token 不进这张人人都能读的表。
+        changes.append({"field": "request", "from": old_request_view, "to": to_request_view})
+    await record_change(
+        ctx.db, project_id=e.project_id, object_type=CHANGE_OBJECT_TYPE, object_id=e.id,
+        action="api_definition_update", changes=changes or None, actor_id=ctx.user_id,
+    )
     await ctx.db.commit()
     names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
     vnames = await version_names(ctx.db, e.project_id, {e.version_id})
     return _out(e, produced=True, owner_name=names.get(e.owner_id or ""),
                 version_name=vnames.get(e.version_id or ""))
+
+
+@service(
+    perm="api:def:read",
+    effect="read",
+    name="api_definition_change_list",
+    description="接口定义变更历史（object_change 流水，seq 最新在前；含回收站里的定义）",
+    http={"method": "GET", "path": "/api-definitions/{definition_id}/changes",
+          "tags": ["api_test"], "status": 200},
+)
+async def api_definition_change_list(payload: schemas.ApiDefChangeListIn,
+                                     ctx) -> schemas.ApiDefChangeListOut:
+    """接口定义的变更时间线读面（MeterSphere 的「变更记录」页签）。
+
+    为什么不复用 `POST /object-changes`：那张读面的 `_TYPE_READ_PERM` 只认 defect / env，
+    未知类型 400，而 objectchange 模块在只读名单里不许我动——功能用例的
+    `functional_case_change_list` 就是为同一条理由开的本地读面。查询形状逐字同源：
+    同一张表、同样按 (object_type, object_id) 过滤 + seq 降序 + paginate_page 翻页，
+    只是权限位换成接口域的读位。
+
+    与那两个读面多出的一层：changes 里的 owner/module/version 存的是 id，这里一次批量
+    查齐三本名字表再换成人读名（缺陷/环境流水没有 id 型字段，所以没这层）。
+
+    诚实边界：流水自 api_definition_update 接入 record_change 那天起才有，此前改过多少轮
+    没有可考记录——空列表就渲染空态，不编历史。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:read")
+    assert ctx.db is not None
+    # 先确认这条定义在本项目存在（含回收站——回收站里的接口也要能看它自己的历史）。
+    # 可见性同单条读：私有定义的时间线不是给项目里随便谁的后门。
+    e = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(e, ctx, what="接口定义不存在")
+    stmt = (
+        select(ObjectChange)
+        .where(
+            ObjectChange.project_id == payload.project_id,
+            ObjectChange.object_type == CHANGE_OBJECT_TYPE,
+            ObjectChange.object_id == payload.definition_id,
+        )
+        .order_by(ObjectChange.seq.desc())
+    )
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    buckets = _ids_by_kind([c for r in page.items for c in (r.changes or [])])
+    for r in page.items:
+        if r.actor_id:
+            buckets["user"].add(r.actor_id)
+    names = {
+        "user": await _user_names(ctx.db, buckets["user"]),
+        "module": await _module_names(ctx.db, buckets["module"]),
+        "version": await version_names(ctx.db, payload.project_id, buckets["version"]),
+    }
+    return schemas.ApiDefChangeListOut(
+        items=[_change_row(r, names) for r in page.items], total=page.total)
 
 
 async def _fetch(db, project_id: str, definition_id: str) -> ApiDefinition:

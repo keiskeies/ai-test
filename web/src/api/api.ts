@@ -43,6 +43,25 @@ export interface FollowOut {
   follower_count: number;
 }
 
+/**
+ * 接口定义的变更记录（`GET /api-definitions/{id}/changes`，对齐 MS 的「变更记录」页签）。
+ * 与功能用例的 CaseChangeRow 同表同源（`object_change`，append-only，seq 最新在前）。
+ *
+ * `changes` 里的 from/to 是**任意标量或 JSON**（request 记整个请求对象），所以是 unknown
+ * 而不是 string。负责人/模块/版本三项后端已把 id 换成人读名（查不到的名字回落成
+ * 「已删除 xxxxxxxx」），前端不再二次解析——这里画空就是把「名字查不到」演成「没设过」。
+ */
+export interface ApiDefChangeRow {
+  id: string;
+  seq: number;
+  action: string;
+  entry: string;
+  actor_id: string | null;
+  actor_name: string | null;
+  ts: string | null;
+  changes: { field: string; from: unknown; to: unknown }[] | null;
+}
+
 /** D276：接口列表的用例规模批量投影（后端 ApiDefCaseSummaryOut 手写镜像）。
  *  result 是聚合态：none/running/failed/partial/passed/fake_error（D325）/
  *  cancelled（D370：活动全是取消、无任何终态结论；与「从没跑过」none 可分），判据见后端服务注释。
