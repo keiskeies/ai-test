@@ -4,7 +4,7 @@
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
 // 这是继承语义最容易被做错的地方。「恢复继承」走 request_unset 把键真删掉。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Input, Select, Space, Table, Tag, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
 import { DeleteOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
@@ -18,6 +18,7 @@ import RequestEditor, { fromDraft, toDraft, draftTimeouts } from "./RequestEdito
 import type { Draft } from "./RequestEditor";
 import ProtocolRequestEditor from "./ProtocolRequestEditor";
 import { protocolIdentity } from "./protocols";
+import { fmtTime } from "../shared/timefmt";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
@@ -943,6 +944,22 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
               r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
             ) },
+          // D504：MS 用例列表的创建人 / 创建时间 / 更新时间三列。时间只画 MM-DD HH:mm
+          //（完整值进 Tooltip）：整条 ISO 有 25 个字符，三列全写会把行操作挤出屏。
+          { title: "创建人", key: "owner", width: 96, render: (_: unknown, r: CaseRow) => (
+              !r.owner_id ? <Typography.Text type="secondary">—</Typography.Text>
+                : <span data-testid={"case-owner-" + r.id}>{r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>
+            ) },
+          { title: "创建时间", key: "created", width: 118, render: (_: unknown, r: CaseRow) => (
+              <Tooltip title={r.created_at ?? ""}>
+                <Typography.Text className="tp-text-sm" data-testid={"case-created-" + r.id}>
+                  {fmtTime(r.created_at, { seconds: false }) ?? "—"}</Typography.Text>
+              </Tooltip>) },
+          { title: "更新时间", key: "upd", width: 118, render: (_: unknown, r: CaseRow) => (
+              <Tooltip title={r.updated_at ?? ""}>
+                <Typography.Text className="tp-text-sm" data-testid={"case-updated-" + r.id}>
+                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
+              </Tooltip>) },
           // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
           // 数组顺序即优先级：运行 > 调试 > 转压测 > 编辑，危险项（回收/彻底删除）落最后，
           // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作

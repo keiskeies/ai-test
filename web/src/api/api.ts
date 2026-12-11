@@ -100,6 +100,11 @@ export interface CaseRow {
   /** D333：同 ApiDef.followed —— 只在读路径出现，写回执没有这一键。 */
   followed?: boolean;
   follower_count?: number;
+  /** D504：MS 用例列表三列。owner_name 由后端 join app_user 回填（账号已删 = null）。 */
+  owner_id?: string | null;
+  owner_name?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface DatasetRow {

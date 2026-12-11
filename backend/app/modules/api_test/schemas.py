@@ -1001,6 +1001,11 @@ class CaseOut(BaseModel):
     version_id: str | None = None
 
     version_name: str | None = None
+    # D504：MS 用例列表的「创建人 / 创建时间 / 更新时间」三列。owner_name 由后端 join
+    # app_user 回填（与定义侧同手法）：查不到人 = None，前端照实说，不画空名字。
+    owner_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
     effective_request: dict | None = None  # 定义←覆盖 合并结果（可执行形态）
     produced: list[ProducedRef] = []
 

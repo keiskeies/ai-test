@@ -192,18 +192,25 @@ async def _case_follower_count(db, case_id: str) -> int:
 
 
 async def _case_out(db, c: ApiCase, produced: bool = False,
-                    vnames: dict[str, str] | None = None) -> schemas.CaseOut:
+                    vnames: dict[str, str] | None = None,
+                    onames: dict[str, str] | None = None) -> schemas.CaseOut:
     defn = await db.get(ApiDefinition, c.definition_id)
     eff = merge_request(defn, c) if defn is not None else None
     # D295：版本名。批量调用方（列表）传已查好的 map，单行调用方（创建/详情/恢复）
     # 传 None 由这里补一次查询——不给「忘了查就静默 None」留口子。
     if vnames is None:
         vnames = await api_version_names(db, c.project_id, {c.version_id})
+    # D504：创建人名字。列表传一页一次的批量 map；单行调用方补一次。
+    if onames is None:
+        from app.modules.api_test.services import _user_names
+        onames = await _user_names(db, {c.owner_id} if c.owner_id else set())
     return schemas.CaseOut(
         id=c.id, project_id=c.project_id, definition_id=c.definition_id, name=c.name,
         priority=c.priority, request=c.request, assertions=list(c.assertions or []),
         extractors=list(c.extractors or []),
         dataset_id=c.dataset_id, sort=c.sort, owner_id=c.owner_id,
+        owner_name=onames.get(c.owner_id or ""),
+        created_at=schemas.iso(c.created_at), updated_at=schemas.iso(c.updated_at),
         project_public=c.project_public, status=c.status, effective_request=eff,
         version_id=c.version_id, version_name=vnames.get(c.version_id or ""),
         produced=([schemas.ProducedRef(kind="api_case", id=c.id, name=c.name,
@@ -292,9 +299,12 @@ async def api_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResult:
     vnames = await api_version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
     # D333：「我关注了没」一页一次 IN 查完，再按行贴到出参上。
     followed = await _followed_case_ids(ctx.db, [c.id for c in page.items], ctx.user_id)
+    # D504：创建人名字一页一次 IN 查（逐行问 = N+1）。
+    from app.modules.api_test.services import _user_names
+    onames = await _user_names(ctx.db, {c.owner_id for c in page.items if c.owner_id})
 
     items = [schemas.CaseListRowOut(
-        **(await _case_out(ctx.db, c, vnames=vnames)).model_dump(),
+        **(await _case_out(ctx.db, c, vnames=vnames, onames=onames)).model_dump(),
         followed=c.id in followed) for c in page.items]
     return Page(items=items, next_cursor=page.next_cursor)
 
