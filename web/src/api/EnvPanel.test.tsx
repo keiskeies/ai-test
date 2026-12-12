@@ -58,7 +58,7 @@ import { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ConfigProvider, Modal, message } from "antd";
-import EnvSelect, { GlobalConfig } from "./EnvPanel";
+import EnvSelect, { GlobalConfig, validatePairRows, ENV_SAVE_ERR } from "./EnvPanel";
 import type { EnvRow } from "./api";
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
@@ -1184,5 +1184,160 @@ describe("⑮ D406：Dubbo 直连连接段", () => {
     // 端口留默认也显式写回（同 tcp/ws 段规矩：不写键 = 后端继承旧值）
     expect("token_enc" in rows[0]).toBe(false);
     expect(String(rows[0].id)).toMatch(/^dubbo_/);
+  });
+});
+
+// ── C-4：保存前三条行级校验（空名 / 同作用域重名 / base_url 协议头）──────────────────
+// 设计口径（与 EnvPanel.tsx 词表处注释同一份理由）：
+// · 时机 = 点保存，不是逐键；命中 = **一个请求都不发**（与 ⑥ 环境名必填同族门禁）。
+// · 作用域分开：变量名区分大小写（${token} 与 ${Token} 是两条引用），
+//   请求头名不区分大小写（RFC 7230 field-line case-insensitive）——两条折叠规则不同，
+//   各自单独钉，防止有人「顺手统一」成一种。
+// · 空键空值行沿用 ③ 的旧契约（静默可丢，不报错）；空键**有值**才是需要指路的错误。
+describe("⑯ C-4 纯函数层：validatePairRows 三条规则各自单独可测", () => {
+  it("规则1 空名：空键有值报错（行号 1 起）；空键空值不报（③ 的静默丢弃契约不许破）", () => {
+    const xs = validatePairRows([["", "孤儿值"], ["", ""], ["k", "v"]], "var");
+    expect(xs).toHaveLength(1);
+    expect(xs[0].row).toBe(1);
+    expect(xs[0].msg).toBe(ENV_SAVE_ERR.emptyName(1));
+    // 文案必须讲「下一步做什么」：补名或删行，两个出路都点名
+    expect(xs[0].msg).toContain("补上名称");
+    expect(xs[0].msg).toContain("删掉");
+    // header 作用域同样跑规则 1
+    expect(validatePairRows([["  ", "v"]], "header").map((i) => i.msg)).toEqual([ENV_SAVE_ERR.emptyName(1)]);
+  });
+
+  it("规则2 重名：var 区分大小写（token/Token 是两条引用，不算重）；header 不区分（Content-Type 折叠）", () => {
+    // 变量：大小写不同 = 两个名字（后端按字面键解析）
+    expect(validatePairRows([["token", "a"], ["Token", "b"]], "var")).toHaveLength(0);
+    // 变量：完全同名才算重，只标后出现那行（行号 2 起算），前一份保持干净
+    const dup = validatePairRows([["token", "a"], ["x", "1"], ["token", "b"]], "var");
+    expect(dup).toHaveLength(1);
+    expect(dup[0].row).toBe(3);
+    expect(dup[0].msg).toBe(ENV_SAVE_ERR.dupVar(3, "token"));
+    // 三连同名只报一次指向（对同一行刷屏没有指路价值）
+    expect(validatePairRows([["t", "1"], ["t", "2"], ["t", "3"]], "var")).toHaveLength(2);
+    // 请求头：HTTP 层 Content-Type 与 content-type 是同一个头 → 折叠后算重，文案要讲明理由
+    const hd = validatePairRows([["Content-Type", "a"], ["content-TYPE", "b"]], "header");
+    expect(hd).toHaveLength(1);
+    expect(hd[0].row).toBe(2);
+    expect(hd[0].msg).toContain("不区分大小写");
+    expect(hd[0].msg).toBe(ENV_SAVE_ERR.dupHeader(2, "content-TYPE"));
+    // 键比较用 trim 后的形状；与空键不互撞（空键走规则 1，不参与重名）
+    expect(validatePairRows([[" k ", "a"], ["k", "b"]], "var")).toHaveLength(1);
+    expect(validatePairRows([["", "a"], ["", "b"]], "var").filter((i) => i.msg.includes("重复"))).toHaveLength(0);
+  });
+
+  it("规则3 base_url：只在 var 生效；http/https 放行，缺协议头/空值拦截；键 trim 后判定", () => {
+    expect(validatePairRows([["base_url", "http://127.0.0.1:9999"]], "var")).toHaveLength(0);
+    expect(validatePairRows([["base_url", "HTTPS://a"]], "var")).toHaveLength(0); // 协议大小写不敏感
+    const bad = validatePairRows([["a", "1"], [" base_url ", "127.0.0.1:9999"]], "var");
+    expect(bad).toHaveLength(1);
+    expect(bad[0].row).toBe(2);
+    // 空值也拦：toPairs 会把 ["base_url",""] 原样发出，展开正是这次要防的半截地址
+    expect(validatePairRows([["base_url", ""]], "var").map((i) => i.msg)).toEqual([ENV_SAVE_ERR.badBaseUrl(1)]);
+    // 文案自带正确格式示例（改的人不用猜）
+    expect(bad[0].msg).toContain("http://127.0.0.1:9999");
+    // 别的键不管协议：只有 base_url 会被当 URL 拼（已核对各协议页签无 base_url 字段）
+    expect(validatePairRows([["api_root", "127.0.0.1"], ["baseurl", "x"], ["Base_Url", "y"]], "var")).toHaveLength(0);
+    // header 作用域不跑这条（那里没有「会被展开的 base_url」）
+    expect(validatePairRows([["base_url", "no-scheme"]], "header")).toHaveLength(0);
+  });
+});
+
+describe("⑯b C-4 环境保存接线：命中不发请求 + 行内红字 + 修好即放行", () => {
+  it("base_url 缺协议头 → [保存环境] POST/PATCH 一条不发，env-var-issues 指到行并给示例；改成 http:// 后照常 PATCH", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.change(screen.getByTestId("env-var-key-0"), { target: { value: "base_url" } });
+    fireEvent.change(screen.getByTestId("env-var-val-0"), { target: { value: "127.0.0.1:9999" } });
+    fireEvent.click(screen.getByTestId("env-save"));
+
+    await screen.findByTestId("env-var-issues");
+    expect(screen.getByTestId("env-var-issues").textContent).toContain("第 1 行");
+    expect(screen.getByTestId("env-var-issues").textContent).toContain("http://127.0.0.1:9999");
+    expect(envPosts(calls)).toHaveLength(0);
+    expect(envPatches(calls)).toHaveLength(0);
+    await waitFor(() => expect(toastText()).toContain("保存已拦下"));
+
+    // 修好即放行（拦截不粘滞）：错误清单在每次保存时重算
+    fireEvent.change(screen.getByTestId("env-var-val-0"), { target: { value: "http://127.0.0.1:9999" } });
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    expect((JSON.parse(envPatches(calls)[0].body!).config.vars)).toEqual([["base_url", "http://127.0.0.1:9999"]]);
+  });
+
+  it("请求头两行只差大小写 → 拦下发并标 env-header-issues（说「不区分大小写」）；变量表无红字（作用域隔离）", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByTestId("env-header-add"));
+    fireEvent.click(screen.getByTestId("env-header-add"));
+    fireEvent.change(screen.getByTestId("env-header-key-0"), { target: { value: "X-A" } });
+    fireEvent.change(screen.getByTestId("env-header-key-1"), { target: { value: "x-a" } });
+    fireEvent.click(screen.getByTestId("env-save"));
+
+    await screen.findByTestId("env-header-issues");
+    expect(screen.getByTestId("env-header-issues").textContent).toContain("第 2 行");
+    expect(screen.getByTestId("env-header-issues").textContent).toContain("不区分大小写");
+    expect(screen.queryByTestId("env-var-issues")).toBeNull(); // e1 的 k1/v1 合法，不该被连坐
+    expect(envPatches(calls)).toHaveLength(0);
+  });
+
+  it("空键有值的行 → 空名错并拦下；按提示删掉该行 → 保存成功且发出去的 vars 不含它", async () => {
+    const calls = mockBackend();
+    render(<Harness initial="e1" />);
+    await openManagerLoaded();
+    fireEvent.click(screen.getByTestId("env-var-add")); // 第 2 行：只填值不填名
+    fireEvent.change(screen.getByTestId("env-var-val-1"), { target: { value: "孤儿值" } });
+    fireEvent.click(screen.getByTestId("env-save"));
+
+    await screen.findByTestId("env-var-issues");
+    expect(screen.getByTestId("env-var-issues").textContent).toContain("第 2 行");
+    expect(envPatches(calls)).toHaveLength(0);
+
+    // 「或删掉这一行」这条出路必须真的走得通（指路不是空话）
+    fireEvent.click(screen.getByLabelText("删行1"));
+    fireEvent.click(screen.getByTestId("env-save"));
+    await waitFor(() => expect(envPatches(calls).length).toBe(1));
+    expect(JSON.parse(envPatches(calls)[0].body!).config.vars).toEqual([["k1", "v1"]]);
+  });
+});
+
+describe("⑯c C-4 全局配置保存：同三条规则（覆盖式保存更要先拦）", () => {
+  it("全局变量 base_url 缺协议头 → global-save-var 不发 POST + gvar-issues 行内红字；修好 → items 逐字发出", async () => {
+    const calls = mockBackend({ globalScopes: { VAR: [["base_url", "10.0.0.1"]], HEADER: [], ASSERT: [], EXTRACT: [] } });
+    render(<GlobalConfig projectId="p1" canManage />);
+    // 钮在现状 GET 落地前 disabled（覆盖式保存门禁），等解禁才谈得上「校验拦下」
+    await waitFor(() => expect((screen.getByTestId("global-save-var") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("global-save-var"));
+
+    await screen.findByTestId("gvar-issues");
+    expect(screen.getByTestId("gvar-issues").textContent).toContain("第 1 行");
+    expect(gPosts(calls)).toHaveLength(0); // 校验跑在 setSaving/POST 之前
+    await waitFor(() => expect(toastText()).toContain("保存已拦下"));
+
+    fireEvent.change(screen.getByTestId("gvar-val-0"), { target: { value: "http://10.0.0.1" } });
+    fireEvent.click(screen.getByTestId("global-save-var"));
+    await waitFor(() => expect(gPosts(calls).length).toBe(1));
+    expect(JSON.parse(gPosts(calls)[0].body!)).toEqual({
+      project_id: "p1", scope_type: "VAR", items: [["base_url", "http://10.0.0.1"]],
+    });
+  });
+
+  it("全局请求头两行只差大小写 → ghdr-issues 重名拦下，POST 不发", async () => {
+    const calls = mockBackend({ globalScopes: { VAR: [], HEADER: [["X-A", "1"]], ASSERT: [], EXTRACT: [] } });
+    render(<GlobalConfig projectId="p1" canManage />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^全局请求头/ }));
+    fireEvent.click(await screen.findByTestId("ghdr-add"));
+    fireEvent.change(screen.getByTestId("ghdr-key-1"), { target: { value: "x-a" } });
+    await waitFor(() => expect((screen.getByTestId("global-save-header") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("global-save-header"));
+
+    await screen.findByTestId("ghdr-issues");
+    expect(screen.getByTestId("ghdr-issues").textContent).toContain("第 2 行");
+    expect(screen.getByTestId("ghdr-issues").textContent).toContain("不区分大小写");
+    expect(gPosts(calls)).toHaveLength(0);
   });
 });

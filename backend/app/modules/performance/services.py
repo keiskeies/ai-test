@@ -26,7 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy import column, or_, select, table
 
 from app.core.db import new_id
-from app.core.errors import ApiError, Page, paginate
+from app.core.errors import ApiError, Page, paginate, paginate_page
 from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
@@ -539,12 +539,22 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
             PerfCase.url.like(f"%{_like(kw)}%", escape="\\"),
             PerfCase.tags.like(f"%{_like(kw)}%", escape="\\"),
         ).self_group())
-    page = await paginate(ctx.db, stmt, cursor_col=PerfCase.id, row_key=lambda r: r.id,
-                          cursor=payload.cursor, size=payload.size)
+    # D47-b 步 5a 口径（逐字对齐 adb_test/case_services.py:157-168 的先例）：
+    # cursor 与 current 二选一。「我在哪」的两套真相一起到场是调用方的 bug，
+    # 静默择一会把错位藏进翻页里，所以大声 400。
+    if payload.current is not None and payload.cursor is not None:
+        raise ApiError("bad_request", "cursor 与 current 只能给一个", 400,
+                       {"cursor": payload.cursor, "current": payload.current})
+    # 本页没有手工排序轴（不像 adb 的 sort_key），两种模式的 ORDER BY 同一条 id，
+    # total 与 items 吃同一份 WHERE（筛选在前、数数在后）。
+    page = (await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+            if payload.current is not None else
+            await paginate(ctx.db, stmt, cursor_col=PerfCase.id, row_key=lambda r: r.id,
+                           cursor=payload.cursor, size=payload.size))
     vnames = await version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
     env_names = await _env_names(ctx.db, {c.env_id for c in page.items if c.env_id})
     return Page(items=[await _case_out(ctx.db, c, vnames, env_names) for c in page.items],
-                next_cursor=page.next_cursor)
+                next_cursor=page.next_cursor, total=page.total)
 
 
 @service(

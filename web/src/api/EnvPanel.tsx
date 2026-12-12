@@ -29,6 +29,78 @@ import ModalShell from "../ui/ModalShell";
 type Rows = Pair[];
 const toRows = (ps: unknown): Rows => (Array.isArray(ps) ? (ps as Pair[]).map((p) => [p[0] ?? "", p[1] ?? ""]) : []);
 const toPairs = (rs: Rows): Pair[] => rs.filter((p) => p[0].trim() !== "").map((p) => [p[0].trim(), p[1]]);
+
+// ── C-4：保存时的三条行级校验（空名 / 同作用域重名 / base_url 协议头）────────────────
+// 设计口径（业主拍板的问题都在注释里留了理由）：
+// · 校验时机 = 点保存，不是逐键：PairTable 没有逐行错误槽位，逐键标红要改共享组件
+//   （RequestEditor 不归本页管），且编辑中途「半个名字」被标红纯属噪音。保存前跑一次，
+//   命中就**不发请求**（错误就地画在对应表下方 + toast 兜底，Tab 切走也能看见）。
+// · 校验对象 = toPairs 之前的原始行：与「实际会发出去什么」严格一致——空键空值行沿用
+//   旧契约静默可丢（EnvPanel.test.tsx ③ 钉着），空键有值行才是需要指路的错误。
+// · 错误文案只从 ENV_SAVE_ERR 这一处词表取：格式统一为「第 N 行 + 问题 + 下一步」，
+//   base_url 那条带正确格式示例，改的人不用猜。
+// · 重名判定按作用域分开：变量名**区分大小写**（${token} 与 ${Token} 是两条引用，
+//   后端变量解析按字面键查），请求头名**不区分大小写**（RFC 7230 §3.2 field-line
+//   case-insensitive，Content-Type 与 content-type 在 HTTP 层就是同一个头，
+//   两行同时发出去行为未定义）。所以 header 用 toLowerCase 折叠后查重。
+// · base_url 规则只落在「真的会被当 URL 用」的地方：变量表里名为 base_url 的键
+//   （各协议页签都没有叫 base_url 的输入字段，它只以变量名存在——已核对 TCP/WS/SSH/
+//   MQTT/AMQP/Dubbo 各段字段），以及全局配置的 VAR 作用域。空值同样拦：toPairs 会
+//   把 ["base_url",""] 原样发出，展开后拼出的正是这次要防的半截地址。
+export const ENV_SAVE_ERR = {
+  emptyName: (row: number) => `第 ${row} 行名为空但填了值——请补上名称，或删掉这一行（名为空的行不会被保存）。`,
+  dupVar: (row: number, key: string) => `第 ${row} 行变量名「${key}」与前面的行重复（变量名区分大小写）——请改成不同的名字，或删掉多余的一行。`,
+  dupHeader: (row: number, key: string) => `第 ${row} 行请求头名「${key}」与前面的行重复（请求头名不区分大小写，Content-Type 与 content-type 是同一个头）——请改成不同的名字，或删掉多余的一行。`,
+  badBaseUrl: (row: number) => `第 ${row} 行 base_url 的值要以 http:// 或 https:// 开头（如 http://127.0.0.1:9999）——请改成完整地址。`,
+} as const;
+
+export type PairIssue = { scope: "var" | "header"; row: number; msg: string };
+
+/** 对一组原始键值行跑三条规则；返回按行序排列的问题清单（重名只标后出现的那行，
+ *  指认「要动的是这一行」，前一份保持干净）。scope 决定查重折叠与 base_url 规则是否生效。 */
+export function validatePairRows(rows: Rows, scope: "var" | "header"): PairIssue[] {
+  const issues: PairIssue[] = [];
+  const fold = (k: string) => (scope === "header" ? k.toLowerCase() : k);
+  rows.forEach(([k, v], i) => {
+    const key = k.trim();
+    const row = i + 1; // 报错用 1 起的行号：表格里第几行就报第几行
+    if (!key) {
+      // 空键空值 = 旧契约的静默空行；空键有值 = 会被 toPairs 丢掉的数据，必须指路。
+      if (v.trim() !== "") issues.push({ scope, row, msg: ENV_SAVE_ERR.emptyName(row) });
+      return;
+    }
+    for (let j = 0; j < i; j++) {
+      const pk = rows[j][0].trim();
+      if (pk && fold(pk) === fold(key)) {
+        issues.push({ scope, row, msg: scope === "header" ? ENV_SAVE_ERR.dupHeader(row, key) : ENV_SAVE_ERR.dupVar(row, key) });
+        break; // 只报一次：对着同一行报「和 2、5 都重」是刷屏
+      }
+    }
+    if (scope === "var" && key === "base_url") {
+      const val = v.trim();
+      if (!/^https?:\/\//i.test(val)) issues.push({ scope, row, msg: ENV_SAVE_ERR.badBaseUrl(row) });
+    }
+  });
+  return issues;
+}
+
+/** toast 兜底文案：屏上报全（行内），toast 只端前两条 + 「另有 N 处」。 */
+const issuesToast = (xs: PairIssue[]) =>
+  "保存已拦下：" + xs.slice(0, 2).map((i) => i.msg).join("；") + (xs.length > 2 ? `；另有 ${xs.length - 2} 处` : "");
+
+/** 行内错误渲染：画在对应 PairTable 正下方（同一 tp-formgroup 里，视线不用跳）。 */
+function PairIssues({ testId, issues }: { testId: string; issues: PairIssue[] }) {
+  if (!issues.length) return null;
+  return (
+    <div data-testid={testId}>
+      {issues.map((i) => (
+        <Typography.Text key={i.row + i.msg} type="danger" className="tp-text-sm" style={{ display: "block" }}>
+          {i.msg}
+        </Typography.Text>
+      ))}
+    </div>
+  );
+}
 const sortEnvs = (xs: EnvRow[]) => [...xs].sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
 
 interface ModNodeLite { id: string; name: string; children?: ModNodeLite[] }
@@ -608,6 +680,9 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   const [draft, setDraft] = useState<DraftEnv | null>(null);
   const [saving, setSaving] = useState(false);
+  // C-4：上次点保存被拦下的问题清单（按作用域分组，画在对应 PairTable 下方）。
+  // 只在保存时重算——不做逐键校验的理由见文件头 validatePairRows 注释。
+  const [saveIssues, setSaveIssues] = useState<PairIssue[]>([]);
   // 域名设置要按模块选；模块树与接口页同一个端点。取失败不是「没有模块」：此时只保留
   // 默认域名可编辑，已有模块行照旧显示 id，绝不清空用户的配置。
   const [mods, setMods] = useState<{ value: string; label: string }[] | null>(null);
@@ -635,6 +710,7 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
 
   useEffect(() => {
     if (!open) { setDraft(null); return; }
+    setSaveIssues([]); // 重开窗不带上一轮的红字（draft 都换了，旧问题清单也已失效）
     const cur = envs.find((e) => e.id === selected) ?? envs[0];
     setDraft(cur ? draftFrom(cur) : envs.length ? null : blankEnv(0));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -644,6 +720,14 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
     if (!draft) return;
     const name = draft.name.trim();
     if (!name) { message.warning("环境名必填"); return; }
+    // C-4：三条保存前校验（空名/重名/base_url 协议头），vars 与 headers 是两个独立作用域。
+    // 必须跑在 setSaving 之前——命中就一个请求都不发（与 ⑥ 环境名必填同一族门禁）。
+    const issues = [...validatePairRows(draft.vars, "var"), ...validatePairRows(draft.headers, "header")];
+    setSaveIssues(issues);
+    if (issues.length) {
+      message.warning(issuesToast(issues));
+      return;
+    }
     setSaving(true);
     try {
       // 三段的空值也要写回：用户把「跟随重定向」从开改回关，不发这个键就会被后端默认值
@@ -864,11 +948,13 @@ export function EnvManager({ open, onClose, projectId, envs, failed, onReload, c
                           <div className="tp-formgroup-head">环境变量</div>
                           <PairTable idPrefix="env-var" rows={draft.vars} onChange={(v) => setDraft({ ...draft, vars: v })}
                             ro={false} kPh="变量名，如 base_url" vPh="值，如 http://127.0.0.1:9999" />
+                          <PairIssues testId="env-var-issues" issues={saveIssues.filter((i) => i.scope === "var")} />
                         </div>
                         <div className="tp-formgroup">
                           <div className="tp-formgroup-head">公共请求头</div>
                           <PairTable idPrefix="env-header" rows={draft.headers} onChange={(v) => setDraft({ ...draft, headers: v })}
                             ro={false} kPh="Header 名，如 Authorization" vPh="值，可写 Bearer ${token}" />
+                          <PairIssues testId="env-header-issues" issues={saveIssues.filter((i) => i.scope === "header")} />
                         </div>
                         <div className="tp-formgroup">
                           <div className="tp-formgroup-head">Hosts 绑定</div>
@@ -1755,6 +1841,8 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
   // 而保存后的重拉会无条件 setVars/setHeaders——那会把人在等待里敲的半行吃掉。和「拿故障演
   // 空数据」是同一族的方向反例：那次是屏上说的比手上少，这次是屏上盖掉的比收到的多。
   const editGen = useRef(0);
+  // C-4：全局配置两张表共用一份问题清单（同一时刻只保存一个作用域；切作用域会重算覆盖）。
+  const [saveIssues, setSaveIssues] = useState<PairIssue[]>([]);
 
   const load = useCallback(async () => {
     // 只在「手上还没有现状」时才降级：保存成功后会再 load() 一次，那次不该把已经显示的
@@ -1786,6 +1874,14 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
   }
 
   async function saveScope(scope: "VAR" | "HEADER", rows: Rows) {
+    // C-4：与 EnvManager.save 同三条规则；VAR 作用域走 base_url 规则（页头那条提示
+    // 就叫用户把 base_url 放这里，不校验等于放行半截地址去展开）。命中不发请求。
+    const issues = validatePairRows(rows, scope === "VAR" ? "var" : "header");
+    setSaveIssues(issues);
+    if (issues.length) {
+      message.warning(issuesToast(issues));
+      return;
+    }
     setSaving(scope);
     try {
       await post("/envs/global-config", { project_id: projectId, scope_type: scope, items: toPairs(rows) });
@@ -1817,6 +1913,7 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
         { key: "VAR", label: `全局变量${cnt(toPairs(vars).length)}`, children: (
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
             <PairTable idPrefix="gvar" rows={vars} onChange={(v) => { editGen.current += 1; setVars(v); }} ro={!canManage} kPh="变量名，如 base_url" vPh="值" />
+            <PairIssues testId="gvar-issues" issues={saveIssues.filter((i) => i.scope === "var")} />
             {canManage && (
               <Button type="primary" data-testid="global-save-var" loading={saving === "VAR"} disabled={scopesState !== "ok"}
                 onClick={() => void saveScope("VAR", vars)}>保存全局变量</Button>
@@ -1826,6 +1923,7 @@ export function GlobalConfig({ projectId, canManage }: { projectId: string; canM
         { key: "HEADER", label: `全局请求头${cnt(toPairs(headers).length)}`, children: (
           <Space direction="vertical" style={{ width: "100%" }} size={8}>
             <PairTable idPrefix="ghdr" rows={headers} onChange={(v) => { editGen.current += 1; setHeaders(v); }} ro={!canManage} kPh="Header 名" vPh="值" />
+            <PairIssues testId="ghdr-issues" issues={saveIssues.filter((i) => i.scope === "header")} />
             {canManage && (
               <Button type="primary" data-testid="global-save-header" loading={saving === "HEADER"} disabled={scopesState !== "ok"}
                 onClick={() => void saveScope("HEADER", headers)}>保存全局请求头</Button>

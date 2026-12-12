@@ -189,6 +189,12 @@ class PerfCaseListIn(BaseModel):
     project_id: str
     recycled: bool = False
     cursor: str | None = None
+    # current（对齐 D47-b 步 5a，adb_test/schemas.py AdbCaseListIn 同口径）：页码分页入口，
+    # MS 页脚的 {current, pageSize, total} 口径。None = 键集/游标路径（形状逐字节不变）；
+    # 与 cursor 互斥，两者同时到场在 handler 里 400。前提天然满足：本页的筛选
+    # （project/可见性/recycled/version/keyword）本来就全在 SQL WHERE 里，
+    # total 与 items 吃同一份条件。
+    current: int | None = None
     size: int = Field(default=50, ge=1, le=200)
     version_id: str | None = None  # D295：按版本筛（None = 全部版本）
     # 快捷搜索：名称 / 请求地址 / 标签三列 OR 包含（与接口页同一口径：人找用例时敲的是
