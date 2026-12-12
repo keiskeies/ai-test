@@ -168,3 +168,56 @@ S-10 的前提我已开源码验过，计划写得一字不差：`run_record.env
 「出生时请求的环境」快照、scenario 执行以场景行当前绑定为准、覆写驱动执行属未裁的
 D326（`backend/app/modules/execution/models.py:23-33`）。**这一条留在业主桌上，不自行裁定**——
 它改的是执行语义而非界面口径，超出「从产品设计角度自行判断」的授权范围。
+
+## §附 D 任务对账表（计划索引 51 个 ID ↔ 通道，逐个点名）
+
+派完 9 个通道后按索引逐个对过一遍。**没进这张表的 ID 就是没排期**，不靠"应该有人做了"。
+
+| ID | 通道 | 备注 |
+|---|---|---|
+| P0-1 P0-2 | 1-ia | |
+| P0-3 | 1-form | |
+| P0-4 | 2-api | |
+| P0-5 | **w1-orphans** | 详情页 + `api/ui.ts` 归它；**列表行 `uiCases.tsx:898-916` 拆给 leader 补**（该文件归 1-form） |
+| P0-6 | 0-shared 定义 → 2-api / 1-form / w1-orphans 接调用点 | `dirty` 由通道 0 交付，调用点三家各自接 |
+| P0-7 | **w1-orphans** | `publicCases.tsx` |
+| D-1 | 2-api（前端态）+ 2-backend（批量口径核对） | |
+| D-2 | 1-track | |
+| D-3 | **w1-orphans** | `me.tsx` |
+| D-4 | 2-api | (a) api.tsx 403 分流 (b) `datasets.tsx` 只读 |
+| D-5 | 1-ia | |
+| D-6 | 1-perm | |
+| C-1 | 1-form（performanceHome/apiHome 文案）+ 1-track（缺陷文案） | 扫描门写成可扩全仓的形状 |
+| C-2 | 1-close | |
+| C-3 | 1-form | |
+| C-4 | 1-form | |
+| C-5 | 1-ia（workbench）+ **w1-orphans**（projectHome 标题） | |
+| L-1 | 1-close（报告/删除清单）+ 1-ia（`uiSuites` 套件回执） | 依赖 `shared/subjectRoute.ts` |
+| L-2 | 0-shared 定义 → **w1-orphans**（track 两处）+ 1-ia（workbench） | `StatBlock.to` 由通道 0 交付 |
+| L-3 | 1-close | |
+| L-4 | 2-api（`ApiCaseView`）+ 1-ia（`performanceReport`） | |
+| S-1 S-2 | 波次 3 | 迁移 0104 / 0105 |
+| S-6 | **不在本批** | Stage D 之外但需 IA 定稿；见下 |
+| S-7 S-9 | 2-backend | 迁移 0102（S-7） |
+| S-8 S-10 | **不在本批** | §附 C |
+| S-3 S-4 S-5 | **不在本批** | Stage D，业主未授权 |
+| R-1 | 波次 3 | 迁移 0103 |
+| R-2 R-3 R-4 R-6 | **不在本批** | 不在 Stage A/B/C 列表内；R-2/R-6 依赖 R-1 |
+| R-5 | 波次 2 | |
+| I-1 I-3 | 1-ia | |
+| I-2 | **不在本批** | 不在 Stage A/B/C 列表内，且依赖 R-1 |
+| F-1 F-2 F-9 | 1-track | |
+| F-4 | **待派**（波次 2） | 端点我实测已在：`GET/POST/DELETE /functional-cases/{id}/automation-links`（`functional/services.py:1755,1792,1828`）；落点 `functionalCaseDetail.tsx` 归 1-track 手，等它落盘 |
+| F-6 F-11 | 波次 2 | |
+| F-7 F-14 | 0-shared | |
+| F-10 | 波次 2，**blocked** | 等波次 0 + 裁定 1 改造 |
+| F-13 | 2-api（两列）+ 2-backend（口径核对） | |
+| T1~T8 | 波次 3（R-1 分解） | |
+
+### S-6 为什么没排
+
+计划把它写在 §4.2 但**没列进 Stage A/B/C 任何一段**，而它改的是 `/reports` 的 IA 骨架
+（六入口收敛成六页签 + 四条旧路由重定向）。这跟 I-1「reports 改名全部报告、留在执行中心」
+是同一个决策的两半，**分开做必然返工**。取定：S-6 与 I-1 合到波次 3 一起做，
+先让 1-ia 把 I-1 落地看形状，S-6 等 R-1（报告对象）出来再动——否则页签里要放的
+"报告"到底是什么对象还没定。**这条留给业主过目时一并确认。**
