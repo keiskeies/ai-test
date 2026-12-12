@@ -62,7 +62,9 @@ export interface WorkbenchStats {
   assets: { api_definition: number; api_case: number; scenario: number; ui_case: number; adb_case: number };
   runs_7d: number;
   pass_rate: number | null;
-  top_fail: { subject_id: string; subject_name: string; fail_count: number } | null;
+  // subject_type 目前是**可选**的：后端 TopFailScenario 只发 id/name/fail_count
+  // （workbench/services.py:72-75）。读法与 projectHome.tsx:143 同形——缺字段就闭嘴，不代替它猜。
+  top_fail: { subject_id: string; subject_name: string; fail_count: number; subject_type?: string } | null;
   daily: TrendPoint[];
   recent_runs: Array<{
     id: string; subject_name: string; subject_type: string; trigger: string; status: string;
@@ -357,10 +359,22 @@ function StatsSection({ project, cardsOpen, onCardsClose }: {
               : <>有效分母天数 {NO_DATA}</>} />
         </Card>
         <Card size="small" data-testid="wb-card-topfail">
-          <StatBlock label="失败 TOP1 场景" size="sm"
+          {/* C-5 标题统一：这一侧此前叫「失败 TOP1 场景」，projectHome 同一份数据叫「失败 TOP1」。
+              统一到不带类型的「失败 TOP1」，对象类型进副行——且只认载荷里真有的 subject_type
+              （经共用词表 SUBJECT_TYPES 翻译，未知码原样生码）。今天后端只聚合
+              stype=="scenario" 的行（workbench/services.py:341）而**不发这个字段**，所以副行
+              今天画不出类型：不许把「场景」写死回去，那是把后端一条 if 的巧合说成数据事实，
+              聚合口径一改这行字就开始撒谎（projectHome.test.tsx:87 钉的就是这种写法）。
+              空态那句也跟着统一：两侧读同一个 top_fail，就不该一个说「没有场景失败」
+              一个说「没有失败记录」——前者的「场景」同样是载荷里没有的事实。 */}
+          <StatBlock label="失败 TOP1" size="sm"
             value={st ? (st.top_fail ? st.top_fail.subject_name : "无") : NO_DATA}
             hintTone={st?.top_fail ? "danger" : "default"}
-            hint={st ? (st.top_fail ? `失败 ${st.top_fail.fail_count} 次` : "窗口内没有场景失败")
+            hint={st
+              ? (st.top_fail
+                ? [st.top_fail.subject_type ? vocabMeta(SUBJECT_TYPES, st.top_fail.subject_type).label : null,
+                   `失败 ${st.top_fail.fail_count} 次`].filter(Boolean).join(" · ")
+                : "窗口内没有失败记录")
               : <>失败次数 {NO_DATA}</>} />
         </Card>
       </div>

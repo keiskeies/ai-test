@@ -325,6 +325,54 @@ describe("工作台统计区", () => {
   });
 });
 
+describe("C-5 失败 TOP1（workbench 这半：标题统一 + 副行对象类型只认载荷）", () => {
+  // projectHome.tsx 那半早就按这条口径做了（同目录 projectHome.test.tsx:76 起，并在文件头
+  // 点名本文件的「失败 TOP1 场景」是要被统一掉的对象）。这三条钉的是同一件事的三侧：
+  // 标题不带类型、字段缺席时副行闭嘴、字段在场时经**共用词表**翻译而不是本地第二张映射。
+  async function topFailCard(): Promise<HTMLElement> {
+    mockFetch(FULL_STATS);
+    renderPage();
+    return await waitFor(() => {
+      const n = screen.getByTestId("wb-card-topfail");
+      expect(n.textContent).toContain("失败 TOP1");
+      return n;
+    });
+  }
+
+  it("标题逐字「失败 TOP1」（不带「场景」后缀）；载荷没有 subject_type → 副行只报次数", async () => {
+    // 今天的后端载荷就是这样（TopFailScenario 三字段，workbench/services.py:72-75）。
+    // 把「场景」写死进 hint 的改法在这条红：那是把后端 :341 那条 if 的巧合说成数据事实。
+    const card = await topFailCard();
+    expect(card.querySelector(".tp-stat-label")!.textContent).toBe("失败 TOP1");
+    expect(card.textContent).toContain("支付场景");
+    expect(card.textContent).toContain("失败 3 次");
+    // 「支付场景」是对象自己的名字（fixture 里就叫这个），所以只查标题节点，不查整卡。
+    expect(card.querySelector(".tp-stat-label")!.textContent).not.toContain("场景");
+  });
+
+  it("载荷带 subject_type=ui_case → 副行经共用词表画出「UI 用例」", async () => {
+    mockFetch({ ...FULL_STATS, top_fail: { ...FULL_STATS.top_fail!, subject_type: "ui_case" } });
+    renderPage();
+    const card = await screen.findByTestId("wb-card-topfail");
+    expect(card.textContent).toContain("UI 用例 · 失败 3 次");
+  });
+
+  it("未知类型码原样生码（宁可生码，不可瞎翻译/不可藏掉）", async () => {
+    mockFetch({ ...FULL_STATS, top_fail: { ...FULL_STATS.top_fail!, subject_type: "k6_perf" } });
+    renderPage();
+    const card = await screen.findByTestId("wb-card-topfail");
+    expect(card.textContent).toContain("k6_perf · 失败 3 次");
+  });
+
+  it("没有失败记录 → 副行说「窗口内没有失败记录」（与 projectHome 同一句，不再单说「场景」）", async () => {
+    mockFetch({ ...FULL_STATS, top_fail: null });
+    renderPage();
+    const card = await screen.findByTestId("wb-card-topfail");
+    expect(card.textContent).toContain("窗口内没有失败记录");
+    expect(card.textContent).not.toContain("没有场景失败");
+  });
+});
+
 describe("快捷入口（§13 纪律 1：未开放批次不给假按钮）", () => {
   it("导入 1E T4 兑现：可点且开真向导；ADB 用例 T9 解禁可点；Pilot/接口可点", async () => {
     mockFetch(EMPTY_STATS);
@@ -396,7 +444,9 @@ describe("零引用 testid 补账：wb-stats / wb-trend / wb-stats-section", () 
     expect(statValue("wb-card-assets")).toBe("0");
     expect(statValue("wb-card-runs")).toBe("0");
     expect(statValue("wb-card-rate")).toBe("-"); // null 分母画「-」不画 0%
-    // 「失败 N 次」明细行整条缺席（卡标题本身就叫「失败 TOP1 场景」，按整行文案找）
+    // 这一侧 top_fail=null ⇒ 副行画「窗口内没有失败记录」，那句「失败 N 次」整条不该在场。
+    // （C-5 之后 top_fail 有值时副行就是裸的「失败 N 次」，所以这条正则**只在本例的 null 态**
+    //  才该是 null —— 别把它当成「这页永远不出现失败次数」的断言。）
     expect(screen.queryByText(/^失败 \d+ 次$/)).toBeNull();
   });
 
