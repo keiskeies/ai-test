@@ -78,7 +78,7 @@ export default function WorkbenchCreationPage() {
   return (
     <div className="tp-fill-stack" data-testid="page-wb-creation">
       <PageHead title="我创建的"
-        desc="当前项目里我创建的功能用例与缺陷（只有这两张表有创建者列）。数字与工作台「我的关注与创建」卡同源。" />
+        desc="当前项目里我创建的功能用例与缺陷（只有这两类真的记创建人：其余对象那列要么没建、要么建了没人写值，算不出来就不拿资产总数冒充）。数字与工作台「我的关注与创建」卡同源。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="creation-error"

@@ -418,7 +418,7 @@ export default function TrackPage() {
   return (
     <div data-testid="page-track" className="tp-fill-stack">
       <PageHead title="测试管理首页"
-        desc="缺陷概览、用例关联/等级/覆盖率/责任人、评审率与待我评审、计划通过率、失败态与失败执行 TOP、启用中定时任务（只读投影，非 MS 全量复刻项）。" />
+        desc="缺陷概览、用例关联/等级/覆盖率/责任人、评审率与待我评审、计划通过率、失败态与失败执行 TOP、启用中定时任务（这一页只汇总不改动任何东西，各块数字与对应列表页同口径）。" />
       <ProjectGate>
         <TrackBody />
       </ProjectGate>

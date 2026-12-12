@@ -22,7 +22,7 @@ export default function ResourcePoolsPage() {
   return (
     <div data-testid="page-resource-pools" className="tp-fill-stack">
       <PageHead title="资源池"
-        desc="登记接口 / UI / ADB 执行资源池与容量；容量为登记值，实际执行仍由后台 worker 消费。" />
+        desc="登记接口 / UI / ADB 执行资源池与容量；容量目前只是登记值，执行时不按它排队，所以填大它不会让任务跑得更快。" />
       <ProjectGate><PoolsWorkbench /></ProjectGate>
     </div>
   );

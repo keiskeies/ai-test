@@ -159,7 +159,7 @@ export default function ProjectHomePage() {
         <PageHead title="项目首页" />
         <Card size="small" data-testid="ph-forbidden-card">
           <EmptyState variant="locked" testId="ph-forbidden" title="你不是这个项目的成员，首页不可见"
-            desc="后端按成员关系收权（ensure_member），这里不展示任何数字。" />
+            desc="首页只对项目成员开放：后端逐请求核对你的成员身份，不是「权限没给到」，这里也不展示任何数字。" />
           <div style={{ marginTop: "var(--tp-gap-sm)" }}>
             <Button data-testid="ph-back-to-projects" onClick={() => nav("/projects")}>回项目列表</Button>
           </div>

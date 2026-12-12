@@ -188,7 +188,7 @@ export default function PerformanceHomePage() {
   return (
     <div data-testid="page-performance-home" className="tp-fill-stack">
       <PageHead title="性能首页"
-        desc="用例/报告计数、近 28 天执行日历、运行中任务与性能定时任务（只读投影，计数与列表谓词同源；缺数据画说明不画 0）。" />
+        desc="用例/报告计数、近 28 天执行日历、运行中任务与性能定时任务（这一页只汇总不改动任何东西，计数口径与对应列表页一致；缺数据画说明不画 0）。" />
       <ProjectGate>
         <HomeBody />
       </ProjectGate>

@@ -1692,7 +1692,7 @@ export default function FunctionalCasesPage() {
   return (
     <div data-testid="page-functional-cases" className="tp-fill-stack">
       <PageHead title="功能用例"
-        desc="用例本体：模块树、模板动态字段、项目内编号与回收站；列表/脑图双视图，评审与标签已接线。" />
+        desc="用例本体：模块树、模板动态字段、项目内编号与回收站；列表/脑图双视图，评审与标签都在这一页里做。" />
       <ProjectGate>{project ? <CasesList /> : null}</ProjectGate>
     </div>
   );

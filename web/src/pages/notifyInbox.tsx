@@ -223,7 +223,7 @@ export default function NotifyInboxPage() {
           desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么；回复你的评论不看订阅，也会到这里。" />
         <EmptyState variant="locked" testId="inbox-denied-body"
           title="登录状态不被接受，消息中心不可见"
-          desc={"收件箱按登录人归属（后端 auth:self + receiver 逐行过滤），没有项目权限位可缺；"
+          desc={"收件箱只装发给你的那几封：后端按登录人逐行过滤，不存在「项目权限没给到」这一说；"
             + "被拒多半是会话已失效或账号被停用，重新登录前刷新不会改变结论。"} />
       </div>
     );

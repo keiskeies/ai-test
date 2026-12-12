@@ -616,7 +616,7 @@ export default function TaskCenterPage() {
   return (
     <div data-testid="page-task-center" className="tp-fill-stack">
       <PageHead title="任务中心"
-        desc="排队位次、运行中任务、停止与重跑；数据来自 run_record 与 Celery 实际队列。" />
+        desc="看谁在排队、谁在跑，可以停止和重跑；排队位次只在「运行中」这一档取，右上角刷新拿最新一次结果。" />
       <ProjectGate>{project ? <Center /> : null}</ProjectGate>
     </div>
   );

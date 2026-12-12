@@ -118,7 +118,7 @@ export default function MePage() {
 
   return (
     <div data-testid="page-me" className="tp-fill-stack">
-      <PageHead title="个人中心" desc="自己的资料、API Key、密码与界面主题；个人面不按项目角色门控。" />
+      <PageHead title="个人中心" desc="自己的资料、API Key、密码与界面主题；这几项只认你本人，跟在哪个项目里是什么角色无关。" />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
 
       <Tabs data-testid="me-tabs"

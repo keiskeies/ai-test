@@ -343,7 +343,7 @@ export default function ProjectsPage() {
   return (
     <div data-testid="page-projects" className="tp-fill-stack">
       <PageHead title="项目列表"
-        desc="跨项目管理：归档 = 只读开关，回收站 = 软删可恢复；列表按创建时间倒序（keyset 取数，没有全库计数）。" />
+        desc="跨项目管理：归档 = 只读开关，回收站 = 软删可恢复；列表按创建时间倒序，一次取一页，所以页脚写「已取到 N 条」而不是「共 N 条」。" />
       <div className="tp-fill tp-fill-body">
         <ListPanel
           toolbar={(

@@ -22,7 +22,7 @@ export default function PluginsPage() {
   return (
     <div data-testid="page-plugins" className="tp-fill-stack">
       <PageHead title="插件管理"
-        desc="登记协议 / 断言插件及其配置；当前版本没有动态装载点，「已启用」不代表「已装载」。" />
+        desc="登记协议 / 断言插件及其配置；这里的开关只是登记，执行时仍走内置实现，所以「已启用」不等于「已装载」。" />
       <ProjectGate><PluginsWorkbench /></ProjectGate>
     </div>
   );
