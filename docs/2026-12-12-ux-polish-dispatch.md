@@ -1,0 +1,170 @@
+# 2026-12-12 UX 计划 · 派发台账
+
+计划文件：`docs/2026-12-12-ux-polish-plan.md`。本文件只记**执行状态与文件分区**，不复述规格。
+
+## 基线
+
+- 开工快照：`dfa4f2b`（业主裁定先把在飞的 173 文件落成基线）
+- `npx tsc -b` 通过（exit 0）
+- `npx vitest run`：3685 passed / 4 failed / 3 files（`.tmp/vitest-baseline.txt`）
+  开工前既有红，不记在本批账上；收口全量时以「不新增红」为判据。
+
+## 决策（业主 2026-12-12）
+
+1. 工作区既有 173 改动 → 先提交成快照，再开工。
+2. 本轮范围 → A→B→C 全要，含 R-1（T1~T8）。
+3. 开发期不做 e2e；每步只做代码 review + 界面查看 + 单测；全量测试留到全部做完。
+
+## §10.1 三件待裁（计划自述的建议默认，业主选「全要」即按默认走）
+
+| 项 | 取定 | 依据 |
+|---|---|---|
+| `envMap` 多环境 | 不做，`run_info.env_map` 预留恒 `null` | 计划 §10.1 建议「不做」；本仓环境是单值 |
+| 资源池 | 不做，`run_info.resource_pool_id` 预留恒 `null` | 同上；`resource-pools` 执行路径不读 |
+| 报告配置 UI | 不做，`components` 写死默认六段 JSON 列 | 同上；等真有人调再开面板 |
+
+## 文件分区（一个文件只有一个主人）
+
+撞车面最大的几处，单独处理：
+
+| 热点文件 | 主人 | 原因 |
+|---|---|---|
+| `pages/api.tsx` (2224) | api 通道 | D-1/D-4/P0-4/P0-6/L-4/F-13 全落它 |
+| `pages/functionalCases.tsx` (1683) | track 通道 | D-2/F-1/F-2/C-1 全落它 |
+| `layout/navMenu.tsx` (386) | IA 通道 | D-5/I-1/I-3 都是它 |
+| `pages/uiCases.tsx` (1015) | ui 通道 | P0-5/C-3 |
+| `pages/performanceCases.tsx` (614) | perf 通道 | P0-3/C-3 |
+| `api/EnvPanel.tsx` (1841) | env 通道 | C-4 |
+| `api/CaseList.tsx` (1309) | api 通道 | P0-4/P0-6 |
+| `ui/RowActions.tsx` | 通道 0 | F-10 加「查看引用」入口 |
+| `ui/StatBlock.tsx` | 通道 0 | L-2 加 `to` |
+| `ui/DrawerShell.tsx` / `ui/ModalShell.tsx` | 通道 0 | P0-6 加 `dirty` |
+
+## 通道表
+
+状态：`todo` / `doing` / `review` / `done`
+
+### 波次 0（串行先行，公共层）
+
+| 通道 | 任务 | 文件 | 状态 |
+|---|---|---|---|
+| 0-shared | P0-6 外壳 dirty · L-2 StatBlock to · F-14 assetColumns · F-7 reportColumns · F-10 ReferencesDrawer | `ui/DrawerShell.tsx` `ui/ModalShell.tsx` `ui/StatBlock.tsx` `ui/assetColumns.tsx` `ui/reportColumns.tsx` `ui/ReferencesDrawer.tsx` | **doing** |
+
+**⚠ 波次 0 收口后必须补一刀（裁定 1 晚于派发）**：0-shared 的 brief 里冻结的是聚合
+`GET /references` 形状，该端点**不存在且已裁定不建**。它照原形状写完的 `api/references.ts`
+要在它落盘后改造成「并发编排四个既有端点」（`POST /plan-case-refs` + 三个
+`*-case-references` + `defect_case_link` 反查），编排理由按 §附 A 裁定 1 写进注释。
+在它改完之前，**F-10 的接入（2-f10）不许开工**。
+
+### 波次 1（纯前端，只依赖通道 0）
+
+| 通道 | 任务 | 文件 | 状态 |
+|---|---|---|---|
+| 1-track | F-1 F-2 F-9 D-2 | `pages/functionalCases.tsx` `pages/defects.tsx` `api/defect.ts` `api/functional.ts` | **doing** |
+| 1-perm | D-6 | `pages/{apiCases,apiReports,adbReports,userGroups,versionView,notifyInbox}.tsx` | **doing** |
+| 1-close | C-2 L-1（报告/删除清单侧） L-3 | `api/DebugPanel.tsx` `ui/CaseDebugPanel.tsx` `pages/{uiReports,reports,adbDevices,adbDiscover}.tsx` `shared/{runVocab,failureVocab}.ts` | **doing** |
+| 1-form | C-4 C-3 + C-1 文案 | `api/EnvPanel.tsx` `pages/{uiCases,adbCases,performanceCases,performanceHome,apiHome}.tsx` | **doing** |
+| 1-ia | I-1 I-3 D-5 P0-1 P0-2 C-5 + L-1 套件回执 + L-4 性能返回 | `layout/navMenu.tsx` `auth/store.ts` `layout/ProjectGate.tsx` `pages/{workbench,projects,platformGovernance,uiSuites,performanceReport}.tsx` | **doing** |
+
+派发时对原分区做了两处归并（避免同文件双主人）：
+- 原 1-vocab（C-2）并进 1-close——C-2 的五个落点里 `api/DebugPanel.tsx`、`uiReports.tsx` 本就在 1-close。
+- 原 1-close 的 `uiSuites.tsx` / `performanceReport.tsx` / L-4 挪进 1-ia；`pages/api/ApiCaseView.tsx` 的 L-4 挪到波次 2（`api.tsx` 主人手）。
+- C-5 从「1-vocab」挪进 1-ia（`workbench.tsx` 主人）。`projectHome.tsx` 不在任何通道 → 1-ia 出 `NEEDS SHARED`。
+
+### 波次 2（后端 / 更大改动）
+
+| 通道 | 任务 | 状态 |
+|---|---|---|
+| 2-backend | S-9 开 `POST /plan-case-refs` · S-7 通知覆盖非定时（迁移 `0103_plan_notify`）· D-1/F-13 批量摘要口径核对 | **doing** |
+| 2-api | D-1 前端态 D-4 P0-4 P0-6(api.tsx/CaseList/ImportWizard) L-4 深链 + `pages/api/ApiCaseView.tsx` | todo |
+| 2-f10 | F-10 五类资产接入 RowActions | **blocked：等波次 0 + 裁定 1 改造** |
+| 2-f11 | F-11 PlanPickerModal + 四处批量入口 | todo |
+| 2-f6 | F-6 评审工作台 + context 端点 | todo |
+| 2-r5 | R-5 工作台四页签（含后端 todo_queries） | todo |
+
+### 波次 3（数据边，串行）
+
+| 通道 | 任务 | 迁移 | 状态 |
+|---|---|---|---|
+| 3-r1 | R-1 T1~T8 执行报告对象 | 0102 | todo |
+| 3-s1 | S-1 缺陷带执行现场 | 0103 | todo |
+| 3-s2 | S-2 计划报告 run 指针 | 0104 | todo |
+
+### 波次 4（收口）
+
+全量 `tsc -b` + `vitest run` + `pytest -q` → 布局真浏览器量宽 → e2e（业主授权后）。
+
+## 铁律（每条 brief 都抄一遍）
+
+- 禁 git 写命令（add/commit/push/reset/checkout/stash 全禁），提交由 leader 做。
+- 不跑全量 vitest / 全量 pytest；只跑自己新增或改动的那一个测试文件。
+- 不跑 Playwright，不占用 5173/8000/8321/5321/9999，不起第二个 dev/preview。
+- 不手敲 uvicorn；不 alembic upgrade；不碰 `testpilot` 之外的库。
+- 不改生成的 `web/src/api/schema.d.ts`，不跑 `gen:api`。
+- 单次编辑 ≤120 行；诚实口径句子与 `data-testid` 一字不动。
+- 中文文件写完 `grep -c $'\ufffd'` 必须为 0。
+- 报告数字必须实测得出，拿不到写「未实测」，不许推测。
+
+## §附 A leader 实测的既有面（别让各通道重复推导）
+
+写 brief 时逐个开过源码，结论如下。**已存在的就别再造第二份**：
+
+| 计划里说「要做」 | 实测：已存在 | 出处 |
+|---|---|---|
+| F-9 缺陷「用例数」列要读 `defect_case_link` 计数 | `DefectRow.link_count` 已下发，后端就是 `defect_case_link` 的 `group by` | `web/src/api/defect.ts:41`；`backend/app/modules/defect/services.py:214-224`、投影 `:318` |
+| F-2 添加到公共用例库要「复用现有授权接口」（接口未指明） | `publicCaseApi` 整个前端镜像已在 | `web/src/api/publiccase.ts:70` |
+| L-3 运行记录页要支持 `?run=<id>` 定位高亮 | 已实现，含「翻到别的页码后行真出现时横幅必须翻成已标出」的口径 | `web/src/pages/runs.tsx:204`（`runTarget`） |
+| L-1 用例详情路由 | `/ui/cases/:id` `/adb/cases/:id` `/scene/:id` `/functional/cases/:id` 全在 | `web/src/app.tsx:174,209,246,258` |
+| F-13 接口列表「用例数 / 通过率」需要新端点 | **已有批量摘要端点**，字段比计划要的更全 | `POST /api-def-case-summary-batch`（`api_test/services.py:579-585`）；`ApiDefCaseSummaryOut` 含 `case_count/executed/passed/failed/case_pass_rate/result`（`api_test/schemas.py:723-743`） |
+| C-2 要补 `failure_kind` 中文映射 | `FAILURE_KIND_LABELS` / `failureKindLabel()` 已在 | `web/src/shared/failureVocab.ts:43,96` |
+| S-9 计划轴反查要开 HTTP | `plan_case_refs` 服务层已具备 count 照报 / 明细按权限隐瞒的口径，只差 `http=None` | `testplan/services.py:1703-1719` |
+
+### 裁定 1（业主指令「遇设计问题自行判断」）：S-9 / F-10 不建聚合 `GET /references`
+
+计划 §4.6.1 与 §4.4 S-9 写的是 `GET /references?object_type=&object_id=` → `{groups:[…]}`。
+**这个端点不存在，且不该按原样建。** 实测的反证：
+
+1. 三类资产已有各自的**单条**反查端点，且各自 docstring 明确解释了「为什么 HTTP 面是单条而不是批量」——路由是注册表投影，`core/service.py:262-270` 把 GET 的 payload 摊成 query，FastAPI 把 required list 当 body，写出来是「路由存在但永远 422」（`ui_test/case_services.py:1062-1070` 原文）。同一个坑不必再踩一次。
+   - `/ui-case-references`（`ui_test/case_services.py:1058`）
+   - `/adb-case-references`（`adb_test/case_services.py:539`）
+   - `/scenario-references`（`scenario/services.py:1065`）
+2. **计划轴的权限口径已经定死了，不能在新端点上重谈一遍**：`plan_case_refs` 用 `testplan:plan:read`，「count 永远照报，明细按权限决定给不给」。聚合端点若自带一套 `readable` 判定，就有两份真相。
+3. 计划 §4.6.1 的页签含「自动化用例」。但 `functional_case_automation_link`（`functional/models.py:176-188`）只连「功能用例 ↔ 自动化」。**UI/ADB 用例的自动化侧引用关系就是场景**（由 `/ui-case-references` 回答）。聚合器若把它当独立一类，接口/场景用例那一栏会是恒空页签。
+
+**取定**：`ui/ReferencesDrawer.tsx` 由**前端并发编排既有端点**，各源自带权限语义，不可读的源只报数量。
+- 计划组 ← `POST /plan-case-refs`（S-9 这轮把它从 `http=None` 开出来）
+- 场景组 ← 三个 `*-case-references` 按资产类型取用
+- 缺陷组 ← `defect_case_link` 反查（`/defects` 的 `link_count` 只给数，不给明细）
+- **后端不新建 `/references`**；`api/references.ts` 是那层编排的落点，形状对上游只暴露 `groups`。
+- 好处：删掉一个需要五域联调的新面；坏处：抽屉打开是 N 条请求而非 1 条。**N ≤ 4 且全部并发**，可接受；这条理由必须写进 `api/references.ts` 的注释，别留给下一个人重新猜。
+
+## §附 B 迁移号位分配表（leader 钉死，谁也不许自己抢号）
+
+当前 head = `0101_api_definition_relation.py`。计划 §10 原文把 `0102` 留给 R-1，
+但波次 2 的 S-7 也要加列，**两边会撞号**。按开工先后定死：
+
+| 号 | 文件名 | 归属 | down_revision | 波次 |
+|---|---|---|---|---|
+| 0102 | `0102_plan_notify.py` | S-7 计划「执行完通知」开关 | `0101` | 2-backend |
+| 0103 | `0103_execution_report.py` | R-1 执行报告对象（计划 §10 原文叫 `0102_execution_report.py`，**改号**） | `0102` | 3-r1 |
+| 0104 | `0104_defect_run_ptr.py` | S-1 缺陷带执行现场 | `0103` | 3-s1 |
+| 0105 | `0105_plan_report_run_ptr.py` | S-2 计划报告 run 指针 | `0104` | 3-s2 |
+
+规则：**号位只增不减、不复用**。若某波次的迁移最终没做，那个号空着，后面不许回填——
+回填会让已部署环境的 `alembic_version` 指向另一回事，那是比占号严重得多的事故。
+
+**已知待对账**：2-backend 的 brief 早于本表，里面写的是 `0103_plan_notify.py` +
+`down_revision=0101`。**以本表 `0102` 为准**，它落盘后由 leader 改名并把 R-1 让到 0103；
+不回头改已派发的 brief（agent 已在跑，改 brief 只会造成两份说法）。
+
+**波次 3 开工前先 `ls backend/migrations/versions/` 对表**，以磁盘为准，不以本表为准。
+
+## §附 C 本批不做（Stage D/E，业主未授权）
+
+S-8（评审扩四类用例）、**S-10（报告环境口径，需裁）**、F-5 脑图、F-15 指令库、
+F-17 权限树、F-22 报表卡片化、F-25 授权页。
+
+S-10 的前提我已开源码验过，计划写得一字不差：`run_record.env_id/env_name` 是
+「出生时请求的环境」快照、scenario 执行以场景行当前绑定为准、覆写驱动执行属未裁的
+D326（`backend/app/modules/execution/models.py:23-33`）。**这一条留在业主桌上，不自行裁定**——
+它改的是执行语义而非界面口径，超出「从产品设计角度自行判断」的授权范围。
