@@ -221,3 +221,38 @@ D326（`backend/app/modules/execution/models.py:23-33`）。**这一条留在业
 是同一个决策的两半，**分开做必然返工**。取定：S-6 与 I-1 合到波次 3 一起做，
 先让 1-ia 把 I-1 落地看形状，S-6 等 R-1（报告对象）出来再动——否则页签里要放的
 "报告"到底是什么对象还没定。**这条留给业主过目时一并确认。**
+
+## §附 E leader 收口台账（落一个记一个）
+
+### 已落
+
+- **w1-orphans → `0ce4859`**（D-3 P0-5 P0-7 C-5 四件 + 三家测试）。独立复跑其 6 个测试面：
+  85 passed / 1 failed，唯一红是既有 ratchet `emptyStateActions 56 > 55`（before=after=56，
+   offender 名单无本通道文件）。U+FFFD 逐文件 0。
+- **w1-ia（a5c5a77c）死在无产出**：61 次工具调用全读零写，报告断在 "Now implementing Task 1"。
+  复派 w1-ia2（事实表预先钉好 + 要求逐文件 `git diff --stat`）。其报告里
+  `visible_project_ids` 是编的——真实机制是 `project_services.py:183-188` join ProjectMember；
+  顺带定死 P0-1 自动选中 = **最新项目**（list 按 `created_at desc`，无"最近使用"真相源，
+  文案不许写"最近使用"）。
+
+### 分区偏离（已接受，留痕）
+
+- **`backend/app/modules/performance/{schemas,services}.py` 是 1-form 写的**，不是 2-backend。
+  原因：1-form 的 brief 让它"确认 `PerfCaseListIn` 是否已支持 current/total"，它确认完
+  发现不支持，就直接照 `adb_test/case_services.py:157-168` 先例实现了（+24 行，纯增量：
+  `current` 与 `cursor` 互斥、同时到场 400、游标路径形状逐字节不变、total 与 items 同 WHERE）。
+  与 2-backend 的 `testplan/` 无文件交集，不构成双主人。接受，但**下个通道 brief 里
+  "确认后端"必须写清"只确认不实现，缺就报 NEEDS SHARED"**。
+
+### 裁定 2（L-2 缺陷侧下钻）：不建新端点、不加参数，走既有高级筛选 DSL
+
+w1-orphans 报我 brief 里的 `?status=unresolved` 是编的——核实为真：`status` 参数单键
+（`defect.ts:187`），`unresolved` 不在 `DEFECT_STATUSES` 词表里。**我这条是错的，认。**
+复裁：「未结」= `status NOT_IN ["closed","rejected"]`（`DEFECT_END_STATUSES`，
+`defect/models.py:44-50`；与 track 的 `unclosed` 统计、`analysis/datasets.py:125` 的
+`notin_` 同一真相源）。filter DSL 的 enum 型原生支持 `NOT_IN`
+（`shared/filters.py:57` `_KIND_OPS`，且 `status` 列 `nullable=False` 不触发 NULL 补洞），
+`defects.tsx:393` 已把 FilterDoc JSON 随请求下发——**所以后端零改动**。
+落地只剩前端一步：`defects.tsx` 从 URL 种入初始值（今天只读 `?detail`，:440），
+track 卡 `to` 指向 `/defects?filter=<URL 编码的 NOT_IN 条件组>`。
+等 1-track 落完 `defects.tsx` 后由 leader 补（该文件主人是它）。
