@@ -340,6 +340,20 @@ function LibraryList() {
     } catch (e) { setError(errText(e)); }
   }
 
+  /** P0-7：单行删除此前点了就走，批量删除却有确认——同一个不可恢复的危险动作不许
+   *  两套口径（点一下 ⋯→删除 就能毁掉一库，比勾选后删除更容易失手）。
+   *  弹窗与 batchDelete 同用 Modal.confirm，后果句（content）与批量一字不差，
+   *  okText/危险色也同源；只有主语不同：批量报条数，单行报库名。 */
+  function confirmDelete(row: LibraryRow): void {
+    Modal.confirm({
+      centered: true,
+      title: `删除公共用例库「${row.name}」？`,
+      content: "库内快照条目与授权名单一并删除，不可恢复；已复制到各项目的用例不受影响。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => deleteLibrary(row),
+    });
+  }
+
   // 删除位是**按行**判的（can_write = 库所属项目成员）：选中行里只要有一条删不了，
   // 批量动作就退化成「导出所选」——不做把没权限的行静默跳过的假批量。
   const selectedRows = sel.selected
@@ -395,7 +409,7 @@ function LibraryList() {
           primary={{ label: "详情", testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id) }}
           items={(r.can_write && canDelete ? [{
             key: "del", label: "删除", danger: true, separatorBefore: true,
-            testId: "pc-delete-" + r.id, onClick: () => void deleteLibrary(r),
+            testId: "pc-delete-" + r.id, onClick: () => confirmDelete(r),
           }] : [])} />
       ) },
   ], colPref);

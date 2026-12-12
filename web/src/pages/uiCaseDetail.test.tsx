@@ -5,7 +5,8 @@
 // PROJECT_ADMIN 下都在；换显式 my_perms（update 有 debug 无）只让保存回来——跟位走不跟 role 走。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { message } from "antd";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -43,12 +44,15 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
   suites?: Array<{ id: string; name: string; recycled?: boolean }>;
   refs?: { items: Array<{ scenario_id: string; scenario_name: string; step_keys: string[] }>;
            details_hidden: boolean };
-  refsFail?: boolean } = {}) {
+  refsFail?: boolean; runStatus?: number } = {}) {
   const envs = opts.envs ?? [{ id: "e1", project_id: "p1", name: "测试环境", position: 0,
     config: null }];
   // G04：套件候选（面板自拉 GET /ui-suites）。默认两枚正常套件；recycled:true 进回收摞。
   const suites = opts.suites ?? [{ id: "s1", name: "冒烟集" }, { id: "s2", name: "回归集" }];
-  const state = { patched: [] as Record<string, unknown>[] };
+  const state = { patched: [] as Record<string, unknown>[],
+    // P0-5：执行入队的 POST 记账（body 与次数都要能断言）；seq 记 PATCH/POST-run 的全局
+    // 先后——「先保存再入队」必须是这个顺序，只断言两者都存在证明不了顺序。
+    runs: [] as Record<string, unknown>[], seq: [] as string[] };
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -69,7 +73,15 @@ function mockBackend(opts: { envs?: Array<Record<string, unknown>>; caseStatus?:
         details_hidden: false };
       return resp(r);
     }
+    // P0-5：执行入队端点（POST /ui-cases/c1/run）——回执形状与后端 UiRunEnqueueOut 一致。
+    if (url === "/api/v1/ui-cases/c1/run" && method === "POST") {
+      state.seq.push("run");
+      state.runs.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (opts.runStatus) return resp({ code: "unavailable", message: "执行队列不可达" }, opts.runStatus);
+      return resp({ run_id: "r9", status: "queued" });
+    }
     if (url === "/api/v1/ui-cases/c1" && method === "PATCH") {
+      state.seq.push("patch");
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       state.patched.push(body);
       const over = opts.caseOver ?? {};
@@ -126,14 +138,24 @@ function renderPage(entry = "/ui/cases/c1") {
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/ui/cases/:id" element={<UiCaseDetailPage />} />
+        {/* P0-5：执行入队跳 /runs?run=<id>（runs.tsx 的 runTarget 深链靠它认行）——
+            落点把 search 原样摊出来，钉「run_id 真带在查询串上」，与 adbCaseDetail 同法。 */}
+        <Route path="/runs" element={<RunsLand />} />
       </Routes>
     </MemoryRouter>,
   );
 }
 
+function RunsLand() {
+  const loc = useLocation();
+  return <div data-testid="landed-runs" data-search={loc.search} />;
+}
+
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // antd message 是树外 portal，cleanup 收不到；残留 toast 会污染「屏上不许出现 X」的负断言。
+  message.destroy();
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
@@ -141,23 +163,26 @@ beforeEach(() => {
 });
 
 describe("uiCaseDetail 权限门（update/debug 隐藏不是禁用）", () => {
-  it("READONLY：保存/调试/添加命令都不在 DOM，名称框 disabled，环境成只读文案", async () => {
+  it("READONLY：保存/调试/执行/添加命令都不在 DOM，名称框 disabled，环境成只读文案", async () => {
     useAuth.setState({ project: READONLY_PROJECT });
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("case-name")).not.toBeNull());
     expect(screen.queryByTestId("ui-case-save")).toBeNull();
     expect(screen.queryByTestId("ui-case-debug")).toBeNull();
+    // P0-5：执行位（ui:case:run）不在 `*:read` 后缀通配的射程里——无权限不渲染，不是禁用。
+    expect(screen.queryByTestId("ui-case-run")).toBeNull();
     expect(screen.queryByTestId("cmd-add")).toBeNull();
     expect((screen.getByTestId("case-name") as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText("环境只读")).not.toBeNull();
   });
 
-  it("PROJECT_ADMIN：保存/调试/添加命令都在，名称框可用", async () => {
+  it("PROJECT_ADMIN：保存/调试/执行/添加命令都在，名称框可用", async () => {
     mockBackend();
     renderPage();
     await waitFor(() => expect(screen.getByTestId("ui-case-save")).not.toBeNull());
     expect(screen.getByTestId("ui-case-debug")).not.toBeNull();
+    expect(screen.getByTestId("ui-case-run")).not.toBeNull();
     expect(screen.getByTestId("cmd-add")).not.toBeNull();
     expect((screen.getByTestId("case-name") as HTMLInputElement).disabled).toBe(false);
   });
@@ -169,8 +194,21 @@ describe("uiCaseDetail 权限门（update/debug 隐藏不是禁用）", () => {
     renderPage();
     await waitFor(() => expect(screen.getByTestId("ui-case-save")).not.toBeNull());
     expect(screen.queryByTestId("ui-case-debug")).toBeNull();
+    // P0-5 的跟位腿：这组 perms 有 update 没 run —— 执行钮必须仍不在；
+    // 补上 ui:case:run 后它回来（下一条）。
+    expect(screen.queryByTestId("ui-case-run")).toBeNull();
     fireEvent.change(screen.getByTestId("case-name"), { target: { value: "登录用例改" } });
     expect((screen.getByTestId("case-name") as HTMLInputElement).value).toBe("登录用例改");
+  });
+
+  it("P0-5 跟位补腿：只补 ui:case:run（无 update/debug）→ 执行在、保存与调试仍不在", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY",
+      my_perms: ["ui:case:read", "ui:case:run", "-system:*"] } });
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    expect(screen.queryByTestId("ui-case-save")).toBeNull();
+    expect(screen.queryByTestId("ui-case-debug")).toBeNull();
   });
 
   it("详情失败分三类：403 走权限空页、404 说「已被回收或从未存在」、500 只说没取到", async () => {
@@ -748,5 +786,100 @@ describe("G04 执行场景面板（null vs {} / 声明位 / 词表）", () => {
     expect((screen.getByTestId("scene-var-key-0") as HTMLInputElement).disabled).toBe(true);
     expect(panel.querySelector('[data-testid="scene-var-remove-0"]')).toBeNull();
     expect((screen.getByTestId("scene-performance") as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+// ── P0-5：执行入口（POST /ui-cases/{id}/run 投 worker 队列）──────────────────
+// 执行与调试是两条真不同的路：调试在进程内当场跑、不落报告；执行投 worker 排队，
+// 回执只有 run_id，结果去运行记录看。这组钉四件事：
+// ① 干净草稿点执行 = 只发一条 run POST（不带代存 PATCH）、跳 /runs?run=<id>；
+// ② 有未保存修改 = 先 PATCH 再 run（顺序用请求账本钉，两个都在证明不了先后）；
+// ③ 库里停用 → 前端先拦，一条 run 都不发（后端同 409，别让人白点）；
+// ④ 入队失败（503）→ 不跳运行记录（没投成功就没有 run 可看）。
+describe("P0-5 执行入队", () => {
+  const toasts = () => Array.from(document.querySelectorAll(".ant-message-notice-content"))
+    .map((n) => n.textContent ?? "");
+
+  it("干净草稿：执行只发 POST run（零 PATCH），toast「已入队」，跳 /runs?run=r9", async () => {
+    // envs 给空表：库里 env_id=null，而 EnvSelect 拉到环境会自动选第一位（EnvPanel.tsx:559），
+    // 那一下就把草稿弄脏了——这条要钉的是"真干净"的路径，环境候选清空才干净得干净。
+    const state = mockBackend({ envs: [] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    await waitFor(() => expect(screen.getByTestId("landed-runs")).not.toBeNull());
+    expect(state.runs).toEqual([{ project_id: "p1" }]);
+    // 草稿与库一致时不许多发一条 PATCH（代存只属于"真脏了"的路径）
+    expect(state.patched).toHaveLength(0);
+    // run_id 真带在查询串上（runs.tsx:204 的 runTarget 靠它认行，裸跳等于丢参数）
+    expect(screen.getByTestId("landed-runs").getAttribute("data-search")).toBe("?run=r9");
+    expect(toasts().some((t) => t.includes("已入队，结果在运行记录"))).toBe(true);
+  });
+
+  it("有未保存修改：先 PATCH 再 run（账本顺序），且 toast 说出「已代为保存」", async () => {
+    const state = mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "登录用例改" } });
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    await waitFor(() => expect(screen.getByTestId("landed-runs")).not.toBeNull());
+    // 顺序即口径：worker 跑库里那份，脏草稿必须先落库——run 排在 patch 前面就是撒谎。
+    expect(state.seq).toEqual(["patch", "run"]);
+    expect(state.patched[0]).toMatchObject({ name: "登录用例改", steps_set: true });
+    expect(toasts().some((t) => t.includes("本次发起前已代为保存屏幕上的修改"))).toBe(true);
+  });
+
+  it("保存失败就不入队：PATCH 挂了 → 零 run、不跳转", async () => {
+    // 复用主保存门：PATCH 无 mock 匹配时 stub 抛错（throw 版最接近 5xx 的失败形态）。
+    const state = mockBackend();
+    // 让 PATCH 真失败：在 render 前把 PATCH 路由改成 500（复用 runStatus 之外最省事的方式——
+    // 直接包一层 fetch，命中 PATCH 先吞掉）。
+    const inner = global.fetch as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/v1/ui-cases/c1" && (init?.method ?? "").toUpperCase() === "PATCH") {
+        return { ok: false, status: 500, json: async () => ({ code: "boom", message: "库炸了" }) } as unknown as Response;
+      }
+      return inner(input, init);
+    }) as unknown as typeof fetch;
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.change(screen.getByTestId("case-name"), { target: { value: "登录用例改" } });
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    // 等 PATCH 的 500 toast 落屏再验账本——那一刻 persist 已定案，链要么已入队要么已停住。
+    await waitFor(() => expect(toasts().some((t) => t.includes("库炸了"))).toBe(true));
+    expect(state.runs).toHaveLength(0);
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
+  });
+
+  it("库里停用：点执行先拦下（一条 run 都不发），话术给出路（启用并保存）", async () => {
+    const state = mockBackend({ caseOver: { enabled: false } });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    // 让所有在飞请求落定后再验零请求（有副作用的点击后不用 waitFor 等 DOM，这里等的是账本）。
+    await waitFor(() => expect(toasts().some((t) => t.includes("用例已停用"))).toBe(true));
+    expect(state.runs).toHaveLength(0);
+    expect(state.patched).toHaveLength(0);
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
+    expect(toasts().some((t) => t.includes("先启用并保存"))).toBe(true);
+  });
+
+  it("入队失败（503 broker 不可达）：不跳运行记录（没投成功就没有 run 可看）", async () => {
+    mockBackend({ runStatus: 503 });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    await waitFor(() => expect(toasts().some((t) => t.includes("执行队列不可达"))).toBe(true));
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
+  });
+
+  it("新建态：执行先拦住说「需先保存入库」，不发任何 run 请求", async () => {
+    const state = mockBackend();
+    renderPage("/ui/cases/new");
+    await waitFor(() => expect(screen.getByTestId("ui-case-run")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ui-case-run"));
+    await waitFor(() => expect(toasts().some((t) => t.includes("用例需先保存入库才能执行"))).toBe(true));
+    expect(state.runs).toHaveLength(0);
+    expect(screen.queryByTestId("landed-runs")).toBeNull();
   });
 });

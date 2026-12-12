@@ -90,6 +90,9 @@ function mockBackend(): void {
     if (method === "POST" && /^\/public-cases\/[^/?]+\/copy$/.test(url)) {
       return resp(201, { ok: true, case_id: "c9", num: 100001, name: "登录成功" });
     }
+    if (method === "DELETE" && /^\/public-libraries\/[^/?]+(\?|$)/.test(url)) {
+      return resp(200, { ok: true });
+    }
     if (method === "GET" && url.startsWith("/functional-cases")) {
       return resp(200, { items: [{ id: "c1", num: 100001, name: "登录成功", priority: "P0" }], total: 1 });
     }
@@ -169,6 +172,46 @@ describe("公共用例库列表", () => {
     await waitFor(() => expect(screen.getByText("回归公共库")).toBeTruthy());
     expect(screen.queryByTestId("pc-new")).toBeNull();
     expect(screen.queryByTestId("pc-delete-lib1")).toBeNull();
+  });
+
+  // ── P0-7：单行删除必须有确认，且与批量同一句话 ────────────────────────────
+  const DEL_CONTENT = "库内快照条目与授权名单一并删除，不可恢复；已复制到各项目的用例不受影响。";
+  const delCalls = () => calls.filter((c) => c.method === "DELETE" && c.url.startsWith("/public-libraries/lib1"));
+
+  it("P0-7 点删除先弹确认：未确认前一条 DELETE 都不许发；取消后依然零请求", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("pc-delete-lib1"));
+    await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
+    // 口径钉子：确认窗已出现，但请求一条都没发（弹窗在≠没删除，只有 fetch 计数作数）。
+    expect(delCalls()).toHaveLength(0);
+    // 后果句与批量一字不差（同一个危险动作不许两处两种说法）。
+    expect(document.querySelector(".ant-modal-confirm-content")!.textContent).toBe(DEL_CONTENT);
+    expect(document.querySelector(".ant-modal-confirm-title")!.textContent).toContain("回归公共库");
+    // 取消：判定标准还是"零 DELETE"，不是"弹窗消失了"。
+    // 两 CJK 字被 antd 空格化成「取 消」，按正则认（与 datasets.test.tsx 同款）。
+    const cancel = Array.from(document.querySelectorAll<HTMLButtonElement>(".ant-modal-confirm-btns button"))
+      .find((b) => /^取\s*消$/.test((b.textContent ?? "").trim()))!;
+    fireEvent.click(cancel);
+    // 不在这里等弹窗离开（jsdom 的 antd 离开动画不保证走完，datasets.test.tsx 同注）；
+    // fireEvent 走 act，取消回调同步冲刷，此时 DELETE 仍是 0 就是"取消没有触发删除"。
+    expect(delCalls()).toHaveLength(0);
+  });
+
+  it("P0-7 确认删除：确认键是红色危险钮，点它才发 DELETE /public-libraries/lib1", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-detail-lib2")).toBeTruthy());
+    await openRowMenu();
+    fireEvent.click(screen.getByTestId("pc-delete-lib1"));
+    await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
+    const ok = Array.from(document.querySelectorAll<HTMLButtonElement>(".ant-modal-confirm-btns button"))
+      .find((b) => /^删\s*除$/.test((b.textContent ?? "").trim()))!;
+    // 危险钮（红色由 danger 类给出）：不可逆动作的确认键不许长得像普通主按钮。
+    expect(ok.className).toContain("ant-btn-dangerous");
+    fireEvent.click(ok);
+    await waitFor(() => expect(delCalls().length).toBe(1));
+    expect(delCalls()[0].body).toEqual({ project_id: "p1" });
   });
 
   it("列设置勾掉「可见范围」只藏那一列", async () => {

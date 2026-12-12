@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -19,6 +19,7 @@ Object.defineProperty(window, "matchMedia", {
 window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import MePage from "./me";
+import { ASSET_LABELS } from "../api/personal";
 import { useAuth } from "../auth/store";
 import { useTheme } from "../ui/themeMode";
 
@@ -37,9 +38,14 @@ function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
 
+// D-3 的对照用例要按用例切换 /personal/my-assets 的返回（500 / 真全 0 / 正常），
+// 用可变钩子而不是每条用例重搭整个 fetch stub——其余四条腿的 mock 保持共用。
+let assetsResp: () => Response = () => resp(200, { counts: { defects: 2, functional_cases: 3 } });
+
 beforeEach(() => {
   calls.length = 0;
   localStorage.clear();
+  assetsResp = () => resp(200, { counts: { defects: 2, functional_cases: 3 } });
   // 主题状态源是模块级 zustand 单例，且它在 import 时就定型（早于本文件 mock matchMedia）。
   // 每条用例从「没选过 + DOM 干净」起步，生效模式统一记为 light，免得跨用例串味。
   useTheme.setState({ pref: "system", mode: "light" });
@@ -52,7 +58,7 @@ beforeEach(() => {
     calls.push({ url, method, body });
     if (url.endsWith("/personal/profile") && method === "GET") return resp(200, PROFILE);
     if (url.endsWith("/personal/profile") && method === "PATCH") return resp(200, { ...PROFILE, ...body });
-    if (url.endsWith("/personal/my-assets")) return resp(200, { counts: { defects: 2, functional_cases: 3 } });
+    if (url.endsWith("/personal/my-assets")) return assetsResp();
     if (url.endsWith("/personal/recent-projects")) {
       return resp(200, { items: [{ id: "p1", name: "履约", role_code: "PROJECT_ADMIN", updated_at: null }] });
     }
@@ -109,6 +115,42 @@ describe("个人中心", () => {
     expect(screen.getByText("履约")).toBeTruthy();
     await openTab("API Keys");
     await waitFor(() => expect(screen.getByText("CI")).toBeTruthy());
+  });
+
+  // ── D-3：资产条的「没取到」与「真的全是 0」是两句话 ──────────────────────────
+  // 这两条用例互相对照：把失败态从「整块换 + 重试」改成「每张卡片画 0」会红①；
+  // 把失败判定写宽（如 loadFailed 连坐）或干脆逢失败也画 0，同样红①；
+  // 反过来把成功路径也换成占位符，红②。任何一路"顺手统一成 0"的改动都过不了这对门。
+  it("D-3 ①：my-assets 置 500 → 资产块不出现任何 0，换成 error 空态与重试入口", async () => {
+    assetsResp = () => resp(500, { code: "boom", message: "资产服务炸了" });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("me-assets-error")).toBeTruthy());
+    // 六/七张卡整块撤下：me-assets 这条指标条不存在，自然一处 0 都没有。
+    expect(screen.queryByTestId("me-assets")).toBeNull();
+    const box = screen.getByTestId("me-assets-error");
+    // 「没取到」的说法不许改成「没有资产」（那是对数据的陈述，不是对请求的陈述）。
+    expect(box.textContent).toContain("没取到");
+    expect(box.textContent).not.toContain("0");
+    // 重试只重拉资产这一条腿——点下去不能把资料/Key 那三条也再轰一遍。
+    const before = calls.length;
+    fireEvent.click(within(box).getByTestId("me-assets-retry"));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/personal/my-assets"))).toBe(true);
+    });
+    const assetCalls = calls.slice(before).filter((c) => c.url.endsWith("/personal/my-assets"));
+    expect(assetCalls.length).toBe(1);
+    expect(calls.slice(before).some((c) => c.url.endsWith("/personal/api-keys"))).toBe(false);
+  });
+
+  it("D-3 ②：my-assets 真返回全 0 → 照旧画 0（『真的没有』不许被失败态口径吞掉）", async () => {
+    const zeros = Object.fromEntries(Object.keys(ASSET_LABELS).map((k) => [k, 0]));
+    assetsResp = () => resp(200, { counts: zeros });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("me-assets")).toBeTruthy());
+    expect(screen.queryByTestId("me-assets-error")).toBeNull();
+    const strip = screen.getByTestId("me-assets");
+    // 每张卡都真的渲染了数字 0，而不是「—」或占位符。
+    expect(within(strip).getAllByText("0").length).toBe(Object.keys(ASSET_LABELS).length);
   });
 
   it("保存资料：PATCH 带 name/email，不再带没有任何消费者的 prefs", async () => {

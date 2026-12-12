@@ -45,6 +45,8 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "ui:case:update");
   const canDebug = can(perms, "ui:case:debug");
+  // P0-5：正式执行（投 worker 队列）与调试是两条权：ui:case:run。无权限不渲染（不是禁用）。
+  const canRun = can(perms, "ui:case:run");
 
   const isNew = caseId === "new";
   // D305：从列表左树点「新建」时带的 ?module=<id>——点着某个模块新建，新用例就该落在那，
@@ -76,6 +78,8 @@ function Editor({ caseId }: { caseId: string | "new" }) {
   const [dbgError, setDbgError] = useState<string | null>(null);
   const [dbgNote, setDbgNote] = useState<string | null>(null);
   const [debugBusy, setDebugBusy] = useState(false);
+  // P0-5：执行入队是"发单"动作（秒回 run_id），但前面可能挂一次代存，按钮要有等待态。
+  const [running, setRunning] = useState(false);
   // D302：可见性（project_public）与只读档案。可见性不是装饰——shared/visibility.py
   // 真按它拦行（非管理员只看 project_public 或自己 owner 的行），此前前端把新建写死 true、
   // 之后再无入口，等于「后端能设私有、界面设不了」。
@@ -261,6 +265,31 @@ function Editor({ caseId }: { caseId: string | "new" }) {
     }
   }, [isNew, name, persist, pid, caseId]);
 
+  /** 执行（P0-5）：POST /ui-cases/{id}/run 投 worker 队列，回执只有 run_id + queued，
+   *  结果去运行记录看（/runs?run=<id> 深链已实现）。worker 跑的是**库里已保存**的序列
+   *  （与调试同一条约束，见文件头），所以有未保存修改先代存并在 toast 里说出口——
+   *  不静默代存，也不演「跑了没存的东西」。停用的用例后端 run 直接 409（D308），
+   *  这里按库里的 meta.enabled 提前拦，别让人白点一次。 */
+  const run = useCallback(async () => {
+    if (isNew) { message.warning("用例需先保存入库才能执行"); return; }
+    if (meta !== null && !meta.enabled) {
+      message.warning("用例已停用：先启用并保存，才能正式执行（调试可以跑，但不产生结论）");
+      return;
+    }
+    setRunning(true);
+    try {
+      if (dirtyRef.current) {
+        const ok = await persist();
+        if (!ok) return; // 保存失败就没必要入队（persist 已把 422 issues 摊开）
+        message.info("本次发起前已代为保存屏幕上的修改");
+      }
+      const r = await uiApi.runCase(pid, caseId);
+      message.success("已入队，结果在运行记录（run " + r.run_id.slice(0, 8) + "）");
+      nav("/runs?run=" + r.run_id);
+    } catch { /* 503 broker 不可达 / 409 停用等：client 已 toast 后端原话 */ }
+    finally { setRunning(false); }
+  }, [isNew, meta, persist, pid, caseId, nav]);
+
   if (loading) return <SkeletonDetail rows={5} />;
   if (forbidden) {
     // D38：403 = 权限空页（含直接敲 URL 与列表点进来两条路）
@@ -331,6 +360,12 @@ function Editor({ caseId }: { caseId: string | "new" }) {
         {canDebug && (
           <Tooltip title={isNew ? "新建用例需先保存入库，再点调试" : "用真浏览器跑一遍（调试跑默认不在报告中心——那边右上角开「含调试」就能看到）"}>
             <Button data-testid="ui-case-debug" loading={debugBusy} onClick={() => void debug()}>调试</Button>
+          </Tooltip>
+        )}
+        {/* P0-5：执行与调试并排但语义不同——执行投 worker、进报告中心；无 ui:case:run 不渲染。 */}
+        {canRun && (
+          <Tooltip title={isNew ? "新建用例需先保存入库，再点执行" : "投执行队列（跑库里已保存的序列；有未保存修改会先代存并说明），结果在运行记录"}>
+            <Button data-testid="ui-case-run" loading={running} onClick={() => void run()}>执行</Button>
           </Tooltip>
         )}
       </Space>

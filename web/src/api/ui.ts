@@ -22,7 +22,10 @@ type UiCaseCreateIn = components["schemas"]["UiCaseCreateIn"];
 type UiElementUpdateBody = components["schemas"]["ui_element_update_body"];
 type UiElementPurgeBody = components["schemas"]["ui_element_purge_body"];
 type UiCaseUpdateBody = components["schemas"]["ui_case_update_body"];
+type UiCaseRunBody = components["schemas"]["ui_case_run_body"];
 type OkOut = components["schemas"]["OkOut"];
+/** P0-5 执行入队的回执（后端 UiRunEnqueueOut：run_id + status，正常即 queued）。 */
+type UiRunEnqueueOut = components["schemas"]["UiRunEnqueueOut"];
 /** UI 用例详情「场景引用」块的数据源（后端 ui_case_references，GET /ui-case-references）。 */
 export type UiCaseReferencesOut = components["schemas"]["UiCaseReferencesOut"];
 
@@ -176,6 +179,15 @@ export const uiApi = {
    */
   debugCase: (projectId: string, caseId: string) =>
     post<UiDebugResult>("/ui-cases/" + enc(caseId) + "/debug", { project_id: projectId }),
+
+  /**
+   * 执行（P0-5，trigger=manual 投 worker 队列）：与 debugCase 是两条真不同的路——
+   * 调试是进程内当场跑、不落报告；执行是投 worker 排队，回执只有 {run_id, status}，
+   * 结果去运行记录看（/runs?run=<id> 深链）。broker 不可达时后端 503，client 已 toast。
+   */
+  runCase: (projectId: string, caseId: string) =>
+    post<UiRunEnqueueOut>("/ui-cases/" + enc(caseId) + "/run",
+      { project_id: projectId } satisfies UiCaseRunBody),
 
   /** UI 模块树（R45 同族：独立模块树；count 元素+用例合计，element_count/case_count 分开给）。 */
   moduleTree: (projectId: string, includeRecycled = false) =>

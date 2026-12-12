@@ -133,6 +133,14 @@ export default function ProjectHomePage() {
     () => (stats ? stats.daily.filter((d) => d.pass_rate !== null).length : 0),
     [stats]);
   const density = trendDensity(validRateDays);
+  // C-5「失败 TOP1」副行的对象类型：只认载荷里真有的 subject_type，经共用词表
+  // shared/runVocab 的 SUBJECT_TYPES 翻译（未知码原样生码，宁可生码不可撒谎）。
+  // **当前后端载荷没有这个字段**（TopFailScenario 只有 id/name/fail_count，
+  // workbench/services.py:72-75），且聚合只数 stype=="scenario" 的行（:341）——
+  // 所以今天副行画不出类型。不许写死「场景」二字代替：那是把后端一条 if 的巧合
+  // 说成数据事实，聚合口径一改（或换真带类型的载荷）这行字就开始撒谎。
+  // 后端的 subject_type 字段与 workbench.tsx 那半的标题统一都是 NEEDS SHARED（见上报）。
+  const topFailType = (stats?.top_fail as { subject_type?: string } | null | undefined)?.subject_type;
   const totalAssets = stats
     ? ASSET_TYPE_ORDER.reduce((acc, t) => acc + stats.assets[t as keyof WorkbenchStats["assets"]], 0)
     : null;
@@ -208,7 +216,10 @@ export default function ProjectHomePage() {
               <StatBlock size="md" label="失败 TOP1"
                 value={stats.top_fail ? stats.top_fail.subject_name : "无"}
                 hintTone={stats.top_fail ? "danger" : "default"}
-                hint={stats.top_fail ? `失败 ${stats.top_fail.fail_count} 次` : "窗口内没有失败记录"}
+                hint={stats.top_fail
+                  ? [topFailType ? vocabMeta(SUBJECT_TYPES, topFailType).label : null,
+                     `失败 ${stats.top_fail.fail_count} 次`].filter(Boolean).join(" · ")
+                  : "窗口内没有失败记录"}
                 testId="ph-top-fail" />
               <StatBlock size="sm" label="环境组"
                 value={canEnv ? envCount : NO_DATA}

@@ -44,6 +44,10 @@ export default function MePage() {
   // 取数失败与「保存资料失败」共用 err 这一条横幅，但空态不能跟着一起改口：
   // Key 表说「没取到」必须只在真的没取到时说（规范 §6.5 归因要读对来源）。
   const [loadFailed, setLoadFailed] = useState(false);
+  // D-3：资产条的失败单独归因。原来四请求捆在一条 Promise.all 里，my-assets 挂了
+  // 会把 Key 表也带成「没取到」（其实 Key 是好的），而资产六张卡集体显示 0 ——
+  // 0 是陈述"你真的一个都没有"，没取到时说它就是撒谎。
+  const [assetsFailed, setAssetsFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pwdOpen, setPwdOpen] = useState(false);
 
@@ -53,20 +57,33 @@ export default function MePage() {
   const [createdKey, setCreatedKey] = useState<string | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  // D-3：my-assets 单独一条腿。它失败只归因到资产块，不再连坐资料/项目/Key
+  // （Promise.all 是最紧的一荣俱荣一损俱损，四个互不依赖的读接口不该捆在一起）。
+  const loadAssets = useCallback(async () => {
     try {
-      const [p, a, r, k] = await Promise.all([
-        personalApi.profile(), personalApi.myAssets(),
+      const a = await personalApi.myAssets();
+      setAssets(a.counts);
+      setAssetsFailed(false);
+    } catch {
+      setAssetsFailed(true);
+    }
+  }, []);
+
+  const load = useCallback(async () => {
+    void loadAssets();
+    try {
+      const [p, r, k] = await Promise.all([
+        personalApi.profile(),
         personalApi.recentProjects(), personalApi.keys(),
       ]);
       setProfile(p); setName(p.name); setEmail(p.email ?? "");
-      setAssets(a.counts); setProjects(r.items); setKeys(k.items);
+      setProjects(r.items); setKeys(k.items);
       setErr(null); setLoadFailed(false);
     } catch (e) {
       setErr(e instanceof ApiErr ? e.message : "个人中心加载失败");
       setLoadFailed(true);
     }
-  }, []);
+  }, [loadAssets]);
   useEffect(() => { void load(); }, [load]);
 
   async function saveProfile(): Promise<void> {
@@ -127,13 +144,25 @@ export default function MePage() {
               </SectionCard>
 
               {/* 资产是一排同权重的数：走指标条（竖线分隔），不再是一串等距 Statistic——
-                  后者 28px 间距在窄屏折行后与上一行左缘对不齐。 */}
+                  后者 28px 间距在窄屏折行后与上一行左缘对不齐。
+                  D-3 取数失败时整块换成 error 空态 + 重试，而不是七张卡各画一个 0：
+                  0 是"你真的没有"的陈述，没取到时说它就是撒谎；而七排「—」也只是
+                  把页面变成墓碑——整块换成一句"没取到"+重试按钮，用户才有下一步。
+                  （真实的全 0 仍照旧画 0，"没取到"与"真的没有"是两句话。） */}
               <SectionCard title="我的资产" className="mt-16">
-                <div className="tp-statstrip" data-testid="me-assets">
-                  {Object.entries(ASSET_LABELS).map(([k, label]) => (
-                    <StatBlock key={k} size="md" label={label} value={assets[k] ?? 0} />
-                  ))}
-                </div>
+                {assetsFailed ? (
+                  <EmptyState variant="error" compact testId="me-assets-error"
+                    title="我的资产没取到"
+                    desc="资料、最近项目与 API Key 不受影响；重试只拉这一份数。"
+                    primary={<Button size="small" data-testid="me-assets-retry"
+                      onClick={() => void loadAssets()}>重试</Button>} />
+                ) : (
+                  <div className="tp-statstrip" data-testid="me-assets">
+                    {Object.entries(ASSET_LABELS).map(([k, label]) => (
+                      <StatBlock key={k} size="md" label={label} value={assets[k] ?? 0} />
+                    ))}
+                  </div>
+                )}
               </SectionCard>
 
               <SectionCard title="最近项目" className="mt-16">
