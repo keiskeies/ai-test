@@ -76,6 +76,50 @@ describe("messageText", () => {
     const ev: InboxEvent = "REPLY";
     expect(messageText(msg({ event: ev }))).toContain("回复了你的评论");
   });
+
+  // ———— S-7：计划执行落终态的站内信（第二个只进盒子的事件） ————
+  it("RUN_FINISHED 用自己的展示词，不回落成枚举字面", () => {
+    // 与 REPLY 同一条腿：漏了这一处，用户在消息中心看到「张三 · RUN_FINISHED · 结算回归」，
+    // 而这不算报错（eventLabel 的 `?? ev` 支路把它兜成生码）。
+    const t = messageText(msg({
+      object_type: "TEST_PLAN", event: "RUN_FINISHED",
+      objects: [{ id: "pl1", name: "结算回归" }],
+    }));
+    expect(t).toBe("张三 · 执行完成 · 结算回归");
+    expect(t).not.toContain("RUN_FINISHED");
+  });
+
+  it("RUN_FINISHED 在三类对象上同一个词（它不属于任何一类的订阅选项）", () => {
+    // 词表按对象分叉是给订阅面用的（「新建缺陷」描述不了一次用例）；盒子专有事件没有这个
+    // 包袱，也不该有——它由 hooks 直接发射，object_type 目前只有 TEST_PLAN 一个发射方。
+    expect(inboxEventLabel("TEST_PLAN", "RUN_FINISHED")).toBe("执行完成");
+    expect(inboxEventLabel("DEFECT", "RUN_FINISHED")).toBe("执行完成");
+    expect(inboxEventLabel("FUNCTIONAL_CASE", "RUN_FINISHED")).toBe("执行完成");
+  });
+
+  it("RUN_FINISHED 的词不下结论：既不叫「成功」也不叫「失败」", () => {
+    // 同一条事件要盖住计划的两档配置（on_failure 只在失败时发、always 每次都发），
+    // 所以文案必须两档都说得出口。钉的是**词义**而不是拼写：哪天有人改成「执行成功」，
+    // 失败那次的站内信就在说谎，而消息中心不会报错。
+    const w = inboxEventLabel("TEST_PLAN", "RUN_FINISHED");
+    expect(w).not.toMatch(/成功|失败|通过|未通过/);
+    expect(w).toContain("完成");
+  });
+
+  it("深链落计划详情页（RUN_FINISHED 的对象是计划）", () => {
+    expect(deepLinkFor(msg({
+      object_type: "TEST_PLAN", event: "RUN_FINISHED",
+      objects: [{ id: "pl1", name: "结算回归" }],
+    }))).toBe("/plans/pl1");
+  });
+
+  it("盒子类型收得下 RUN_FINISHED", () => {
+    // 与上面 REPLY 那条同尺：自有部分的成员数由 backend/tests/test_d331_reply_inbox.py 钉，
+    // 这里只保证「前端类型写得下、正文拼得出中文」。
+    const ev: InboxEvent = "RUN_FINISHED";
+    expect(messageText(msg({ object_type: "TEST_PLAN", event: ev,
+      objects: [{ id: "pl1", name: "P" }] }))).toContain("执行完成");
+  });
 });
 
 describe("deepLinkFor", () => {

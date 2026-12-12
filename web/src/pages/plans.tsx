@@ -16,7 +16,7 @@
 // 契约（nav.spec 钉）：根节点 data-testid="page-plans" + PageHead 标题「测试计划」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Progress, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message, Modal } from "antd";
+import { Alert, Button, Card, Input, Progress, Radio, Select, Space, Switch, Tag, Tooltip, Tree, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
 import type { TagProps } from "antd";
@@ -36,7 +36,7 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { planApi } from "../api/plan";
-import type { PlanModuleNode, PlanModuleTree, PlanRow, PlanStatusSummary } from "../api/plan";
+import type { PlanModuleNode, PlanModuleTree, PlanNotifyEvent, PlanRow, PlanStatusSummary } from "../api/plan";
 import type { MemberRow } from "../api/api";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -137,6 +137,9 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
   // D292：MS 计划表单两个开关
   const [autoStatus, setAutoStatus] = useState(false);
   const [repeatCase, setRepeatCase] = useState(false);
+  // S-7：执行完通知（三值，默认「不通知」= 后端列默认 = 存量行为）。
+  // 初值写 "none" 而不是从 editing 兜：editing 为 null（新建）时它就是答案本身。
+  const [notifyEvent, setNotifyEvent] = useState<PlanNotifyEvent>("none");
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [membersError, setMembersError] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -156,6 +159,9 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
     setTags(editing?.tags ?? []);
     setAutoStatus(editing?.automatic_status_update ?? false);
     setRepeatCase(editing?.repeat_case ?? false);
+    // S-7：回填后端已存的档位；缺键（旧响应/旧桩）按后端的默认档 none 显示，
+    // 不回落成 on_failure —— 那会把一个没配过的计划显示成「只发失败」，是替用户做决定。
+    setNotifyEvent(editing?.notify_event ?? "none");
     setSaveErr(null);
   }, [open, editing]);
 
@@ -213,6 +219,11 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
           tags,
           automatic_status_update: autoStatus,
           repeat_case: repeatCase,
+          // S-7：整单提交，**不带就不发这一键**。这里刻意每条 PATCH 都发（不像 stage 那批
+          // 要 `*_set` 哨兵）：三值档没有「清空」，`notify_event: "none"` 就是「关掉」这个
+          // 动作本身；若只在用户动过才发，「从『每次执行后』调回『不通知』」会发不出去
+          // （后端的 None = 本次不改），那个开关就成了只能开不能关的假门。
+          notify_event: notifyEvent,
         });
       } else {
         // D211：module_id 只在新建时带（编辑路径不动模块归属——PlanUpdateIn 要 module_set
@@ -220,6 +231,9 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
         await planApi.create({ project_id: projectId, name: name.trim(), description,
           ...schedule, tags,
           automatic_status_update: autoStatus, repeat_case: repeatCase,
+          // S-7：与 PATCH 同一条理由——表单是全量语义，新建也如实带上这一档
+          // （不带就走后端默认 none，用户选了「每次执行后」却建出一个不通知的计划）。
+          notify_event: notifyEvent,
           ...(moduleId ? { module_id: moduleId } : {}) });
       }
       message.success(editing ? "已保存" : "测试计划已创建");
@@ -275,6 +289,29 @@ function PlanFormModal({ open, editing, projectId, moduleId, onClose, onSaved }:
                 <Typography.Text type="secondary">?</Typography.Text>
               </Tooltip>
             </Space>
+          </div>
+        </div>
+        {/* S-7：执行完通知。三选一而不是开关 —— 后端的列就是三值
+            （backend/app/modules/testplan/models.py 的 PLAN_NOTIFY_EVENTS：none/on_failure/always），
+            做成布尔只能表达其中两档，而「通过也要知道」与「只想知道失败」是两批不同的人。
+            接收人**不在这里配**：口径固定是「计划关注人 + 这次的执行人」（hooks.py
+            _notify_plan_watchers 口径 ③），把它做成一个选择器会让人以为能指定别人，
+            而那个能力并不存在——假门比少一个开关更坏。 */}
+        <div>
+          <Space size={8}>
+            <Typography.Text strong>执行完通知</Typography.Text>
+            <Tooltip title="执行结束后给计划关注人和执行人各发一条站内消息。">
+              <Typography.Text type="secondary">?</Typography.Text>
+            </Tooltip>
+          </Space>
+          <div>
+            <Radio.Group data-testid="plan-field-notify-event" value={notifyEvent}
+              onChange={(e) => setNotifyEvent(e.target.value as PlanNotifyEvent)}
+              options={[
+                { value: "none", label: "不通知" },
+                { value: "on_failure", label: "仅执行失败时" },
+                { value: "always", label: "每次执行后" },
+              ]} />
           </div>
         </div>
         {/* D279：阶段 + 责任人并排；四个时刻两列网格（窄屏自动折行由 Modal 宽度兜底）。 */}

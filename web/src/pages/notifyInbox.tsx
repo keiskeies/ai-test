@@ -32,9 +32,11 @@ import { useInbox } from "../shared/inboxStore";
 
 type Row = InboxMessage;
 
-/** 事件筛选选项（7.3）：词表 = 后端 INBOX_EVENTS（五个可订阅事件 + 只进盒子的 REPLY，
- *  backend/models.py:159）。REPLY 必须出现在这里——它不进订阅配置面，但盒子里真有它的行
- *  （缺陷/用例评论的回复，D331），筛选词漏了它就永远筛不出回复通知。
+/** 事件筛选选项（7.3）：词表 = 后端 INBOX_EVENTS（五个可订阅事件 + 只进盒子的 REPLY 与
+ *  RUN_FINISHED，backend/models.py:159）。REPLY 必须出现在这里——它不进订阅配置面，但盒子里
+ *  真有它的行（缺陷/用例评论的回复，D331），筛选词漏了它就永远筛不出回复通知。
+ *  RUN_FINISHED 同一条理由（S-7）：计划执行的那条站内信也是「只进盒子」的，筛不出就等于
+ *  这功能上线后没人能从消息中心按它筛（后端 _check_event 认它、这里不摆选项 = 一半落地）。
  *  用中性词而不是 eventLabel(obj, ev)：本筛选只按事件码过滤、不分公司对象，
  *  「新建缺陷」这种按对象给的词在这里对别的对象就是假话；消息正文里的对象化文案
  *  仍由 messageText() 现拼，两处不共享是因为**语义不同**（一列 vs 一把全局尺）。 */
@@ -45,6 +47,7 @@ const EVENT_FILTER_OPTIONS = [
   { value: "COMMENT", label: "新增评论" },
   { value: "ASSIGN", label: "指派 / 分配" },
   { value: "REPLY", label: "回复了你的评论" },
+  { value: "RUN_FINISHED", label: "执行完成" },
 ];
 
 export default function NotifyInboxPage() {

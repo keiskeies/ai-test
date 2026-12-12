@@ -137,12 +137,22 @@ export type PlanSwitchFields = {
   repeat_case?: boolean;
 };
 
+/** S-7：「执行完通知」三值档（后端 `testplan/models.PLAN_NOTIFY_EVENTS` 的镜像）。
+ *  为什么不并进上面的 PlanSwitchFields：那一份的名字与形状都是**布尔开关**，
+ *  这一档不是布尔（三值），混进去会让「开关」这个词骗下一个人——他按布尔写 `?? false`
+ *  就得到一个静默的 none。词表在这里是手抄（gen:api 禁跑，生成物里还没有这一键），
+ *  枚外值后端 422 拒（services._check_notify_event，details.allowed 带全部合法值）。
+ *  缺省语义：不发这一键 = 后端按默认 `none` 建 / 更新路径按「本次不改」处理，两者都不是
+ *  「关掉」——真要「不通知」得显式发 `"none"`。 */
+export type PlanNotifyEvent = "none" | "on_failure" | "always";
+export type PlanNotifyField = { notify_event?: PlanNotifyEvent };
+
 /** D211：新建计划可带 module_id（生成物本刀没有这一键，手写交集补齐，字段与后端
  *  schemas.PlanCreateIn 一致；省略/null = 未分组）。 */
 export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField & PlanSwitchFields
-  & { module_id?: string | null };
+  & PlanNotifyField & { module_id?: string | null };
 type PlanUpdateBody = components["schemas"]["plan_update_body"]
-  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields;
+  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields & PlanNotifyField;
 type PlanArchiveBody = components["schemas"]["plan_archive_body"];
 // D208：复制入参**手写**——gen:api 本刀禁跑（会自起后端抢业主 :8321 的服务），生成物里
 // 还没有 plan_copy_body；字段与后端 schemas.PlanCopyIn 逐字一致（project_id 必填，
@@ -176,7 +186,8 @@ type OkOut = components["schemas"]["OkOut"];
 // 手写交集与后端 schemas.PlanListRowOut / PlanDetailOut / PlanFollowOut 逐字段一致。
 // 列表行只带 followed（不带总数：列表不做每页 GROUP BY，总数只在详情回答）；
 // 关注态是**现查**plan_follower 的结果，不存前端第二份真相。
-export type PlanRow = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields & {
+export type PlanRow = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields
+  & PlanNotifyField & {
   /** D279：责任人姓名（后端一次批量解析；没有可解析的名字时缺省，前端画「—」） */
   owner_name?: string | null;
   followed?: boolean;
@@ -210,7 +221,8 @@ export type PlanStatusSummary = {
     perf_case: number;
   };
 };
-export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields & {
+export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields
+  & PlanNotifyField & {
   owner_name?: string | null;
   followed?: boolean;
   follower_count?: number;

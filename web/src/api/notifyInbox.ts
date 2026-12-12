@@ -5,7 +5,8 @@
 // **EVENT_LABEL 只在 notifySubscription.ts 存一份**，这里 import eventLabel/objectLabel，
 // 不手抄第五份（第 11 道差集：同一枚举两端手写；已有几份对表由
 // backend/tests/test_d322_object_axis.py 钉着，再加一份副本就多一处会漂移的地方）。
-// D331 起这里**多了一小份** INBOX_ONLY_EVENT_LABEL（只进盒子的事件，目前只有 REPLY）：
+// D331 起这里**多了一小份** INBOX_ONLY_EVENT_LABEL（只进盒子的事件：D331 的 REPLY、
+// S-7 的 RUN_FINISHED）：
 // 那份不能并进 notifySubscription.ts 的 EVENTS，因为 EVENTS 是订阅页的选项列表；
 // 手抄既然多了这一处，就得有一道门看着它——由 backend/tests/test_d331_reply_inbox.py 比对。
 //
@@ -18,19 +19,23 @@ import { eventLabel, objectLabel } from "./notifySubscription";
 
 export type InboxStatus = "UNREAD" | "READ";
 
-/** 盒子里会出现的事件 = 可订阅的五个 + 只进盒子的那些（D331 的 REPLY）。
+/** 盒子里会出现的事件 = 可订阅的五个 + 只进盒子的那些（D331 的 REPLY、S-7 的 RUN_FINISHED）。
  *  为什么不并进 notifySubscription.ts 的 NotifyEvent：那份是「订阅页能建什么」的类型真值，
  *  backend/tests/test_d320_defect_events.py 第 8 组按成员数与集合相等钉它（少一个红、
  *  多一个也红）。把 REPLY 塞进去要么让那道门跟着改松，要么让订阅页多出一个建不出来的选项
  *  ——两边都不是我要的。所以这里另起一份**超集**，订阅面的类型照旧只读那五个。 */
-export type InboxEvent = NotifyEvent | "REPLY";
+export type InboxEvent = NotifyEvent | "REPLY" | "RUN_FINISHED";
 
 /** 只进盒子的事件的展示词，与 backend/app/modules/notify/template.py 的
  *  INBOX_ONLY_EVENT_LABEL 逐字一致（backend/tests/test_d331_reply_inbox.py 做相等断言）。
  *  单开一份而不并进 EVENTS：EVENTS 同时是订阅页的**选项列表**，往里加一项就多一个订不出来的
- *  选项；展示词与可选项在这里必须分开，否则下一次「补个好看的词」会顺手放开一条永不触发的订阅。 */
+ *  选项；展示词与可选项在这里必须分开，否则下一次「补个好看的词」会顺手放开一条永不触发的订阅。
+ *  RUN_FINISHED 的词刻意叫「执行完成」而不是「执行失败/成功」：同一条站内信要盖住计划的
+ *  `on_failure` 与 `always` 两种配置（notify/hooks.py 的非定时那支），写死任一结论都在另一半
+ *  场合说谎——「完成」两边都真，结果本身由深链进详情页看。 */
 const INBOX_ONLY_EVENT_LABEL: Record<string, string> = {
   REPLY: "回复了你的评论",
+  RUN_FINISHED: "执行完成",
 };
 
 /** 盒子侧的事件展示词：先查订阅面那份（同一个函数、同一个词），查不到再查盒子专有的。

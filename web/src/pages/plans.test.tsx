@@ -70,6 +70,9 @@ type PlanRow = PlanOut & {
   owner_name?: string | null;
   /** D285：标签（后端 split 成数组；空 = 无标签） */
   tags?: string[];
+  /** S-7：执行完通知三值档（后端 plan_record.notify_event；生成物里没有这一键——gen:api 禁跑）。
+   *  桩里缺省 = 后端默认档 none，所以既有那几条 body 全等断言照旧写 "none"。 */
+  notify_event?: string | null;
 };
 
 function plan(id: string, over: Partial<PlanRow> = {}): PlanRow {
@@ -459,7 +462,8 @@ describe("D211 计划模块树", () => {
     expect(c.body).toEqual({ project_id: "p1", name: "模块内新计划", description: "",
       stage: null, planned_start: null, planned_end: null,
       actual_start: null, actual_end: null, owner_id: null, tags: [],
-      automatic_status_update: false, repeat_case: false, module_id: "m1" });
+      automatic_status_update: false, repeat_case: false, notify_event: "none",
+      module_id: "m1" });
   });
 
   it("新建模块：POST /plan-modules body 恰 {project_id,parent_id,name}，成功重取树；未选中模块时不摆改名/删除把手", async () => {
@@ -634,7 +638,10 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
     expect(c.body).toEqual({ project_id: "p1", name: "结算回归 v2", description: "跨期",
       stage: null, planned_start: null, planned_end: null,
       actual_start: null, actual_end: null, owner_id: null, tags: [],
-      automatic_status_update: false, repeat_case: false });
+      automatic_status_update: false, repeat_case: false,
+      // S-7：三值档整单提交（缺省 = 后端的 none）。这一键必须在：只在用户动过才发的话，
+      // 「从每次执行后调回不通知」就发不出去（后端的 None = 本次不改）。
+      notify_event: "none" });
     await waitFor(() => expect(listReqs().length).toBeGreaterThan(before)); // 重拉，不本地插行
   });
 
@@ -656,6 +663,10 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
       stage: null, planned_start: null, planned_end: null,
       actual_start: null, actual_end: null, owner_id: null, tags: [],
       automatic_status_update: false, repeat_case: false,
+      // S-7：行数据没带 notify_event（桩里的 plan() 没这一键）⇒ 回填按后端默认档 none 显示，
+      // PATCH 把它原样发回去 = 「这一档没动」。发的是 "none" 而不是不发这一键，
+      // 因为「关掉」这个动作本身就长得像「显式发 none」。
+      notify_event: "none",
       stage_set: true, planned_start_set: true, planned_end_set: true,
       actual_start_set: true, actual_end_set: true, owner_set: true });
   });
@@ -694,6 +705,50 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
     expect(body.owner_set).toBe(true);
     expect(new Date(body.planned_start as string).getTime())
       .toBe(new Date("2026-11-20T10:30:00+08:00").getTime()); // 计划开始按 ISO 回传
+  });
+
+  it("S-7 执行完通知：默认选中「不通知」，选到「每次执行后」后 body 带 notify_event=always", async () => {
+    // 这条钉三件互相独立的事：① 默认档 = 后端的 none（存量行为，写错就等于替所有老计划开功能）；
+    // ② 选档位真的进了 body（漏发的话后端永远按 none 建，界面是个假门）；
+    // ③ 三档的 value 与后端词表一致（写成 on_fail 之类会被后端 422 拒，而报错的是保存那一刻）。
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plans-create")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("plans-create"));
+    await screen.findByTestId("plan-field-name");
+    const group = screen.getByTestId("plan-field-notify-event");
+    const radios = Array.from(group.querySelectorAll("input[type=radio]")) as HTMLInputElement[];
+    expect(radios).toHaveLength(3); // 三档，不是布尔开关
+    expect(radios.find((r) => r.checked)?.value).toBe("none"); // 默认不通知
+    fireEvent.change(screen.getByTestId("plan-field-name"), { target: { value: "每晚回归" } });
+    const always = radios.find((r) => r.value === "always");
+    expect(always).toBeTruthy();
+    fireEvent.click(always as HTMLInputElement);
+    fireEvent.click(screen.getByTestId("plan-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/plans"))).toBe(true));
+    const body = calls.find((x) => x.method === "POST" && x.url.endsWith("/plans"))!
+      .body as Record<string, unknown>;
+    expect(body.notify_event).toBe("always");
+  });
+
+  it("S-7 执行完通知：编辑预填已存的档，调回「不通知」要发得出 none", async () => {
+    // 关掉必须发得出去：后端把 notify_event=null 读成「本次不改」，所以「只在用户动过才发」
+    // 这种写法会让这个开关只能开不能关（那才是这条用例真正防的东西）。
+    mockBackend({
+      fixedItems: [plan("p1", { name: "结算回归", notify_event: "always" })],
+      fixedTotal: 1,
+    });
+    renderPage();
+    await openRowMenu(0, "plans-edit-p1");
+    fireEvent.click(screen.getByTestId("plans-edit-p1"));
+    const group = await screen.findByTestId("plan-field-notify-event");
+    const radios = Array.from(group.querySelectorAll("input[type=radio]")) as HTMLInputElement[];
+    expect(radios.find((r) => r.checked)?.value).toBe("always"); // 回填自行数据
+    fireEvent.click(radios.find((r) => r.value === "none") as HTMLInputElement);
+    fireEvent.click(screen.getByTestId("plan-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    const body = calls.find((x) => x.method === "PATCH")!.body as Record<string, unknown>;
+    expect(body.notify_event).toBe("none");
   });
 
   it("后端 409 的 message 逐字节进 Alert（原话回显不翻译），弹窗留着可改可重试", async () => {
