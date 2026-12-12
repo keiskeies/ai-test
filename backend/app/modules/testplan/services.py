@@ -118,6 +118,7 @@ from app.core.service import ServiceResult, ensure_project_access, object_event,
 from app.modules.testplan import schemas
 from app.modules.testplan.models import (
     PLAN_FUNCTIONAL_RESULTS,
+    PLAN_NOTIFY_EVENTS,
     PlanCaseLink,
     PlanFollower,
     PlanFunctionalExec,
@@ -377,6 +378,8 @@ def _out(p: PlanRecord, owner_name: str | None = None) -> schemas.PlanOut:
         tags=split_tags(p.tags),
         automatic_status_update=bool(p.automatic_status_update),
         repeat_case=bool(p.repeat_case),
+        # S-7：执行完通知回显（库里就是三值串，原样透出；词表由 PLAN_NOTIFY_EVENTS 钉）
+        notify_event=p.notify_event,
         created_by=p.created_by,
         updated_by=p.updated_by,
         created_at=schemas.iso(p.created_at),
@@ -415,6 +418,21 @@ def _check_span(start: datetime | None, end: datetime | None, label: str) -> Non
         raise ApiError(
             "invalid_time_range", label + "结束时间早于开始时间", 422,
             {"start": schemas.iso(start), "end": schemas.iso(end)},
+        )
+
+
+def _check_notify_event(value: str | None) -> None:
+    """`notify_event` 词表外 → 422，`details.allowed` 列全部合法值（S-7）。
+
+    形状照 `notify/inbox_services._check_event`（:78-86）：枚外值**显式拒绝**而不是静默改成
+    `none`。静默改值的代价是「我明明选了每次执行后，怎么还是收不到」——那句话里没有一处
+    指向拼错的那个词，而 422 + allowed 一句话就把它说完了。
+    `None` 放行是更新路径的「本次不带这一栏」（PlanUpdateIn 的 `str | None`），不是「改成空」。
+    """
+    if value is not None and value not in PLAN_NOTIFY_EVENTS:
+        raise ApiError(
+            "invalid_notify_event", "notify_event 不在词表内", 422,
+            {"notify_event": value, "allowed": list(PLAN_NOTIFY_EVENTS)},
         )
 
 
@@ -757,6 +775,7 @@ async def plan_create(payload: schemas.PlanCreateIn, ctx) -> schemas.PlanOut:
         await _check_owner(ctx.db, payload.project_id, payload.owner_id)
     _check_span(payload.planned_start, payload.planned_end, "计划")
     _check_span(payload.actual_start, payload.actual_end, "实际")
+    _check_notify_event(payload.notify_event)
     p = PlanRecord(
         project_id=payload.project_id,
         name=payload.name,
@@ -774,6 +793,8 @@ async def plan_create(payload: schemas.PlanCreateIn, ctx) -> schemas.PlanOut:
         tags=join_tags(payload.tags),
         automatic_status_update=payload.automatic_status_update,
         repeat_case=payload.repeat_case,
+        # S-7：不通知/仅失败/每次都通知（词表已在上面 _check_notify_event 验过）
+        notify_event=payload.notify_event,
         created_by=ctx.user_id,
         updated_by=ctx.user_id,
     )
@@ -1006,6 +1027,11 @@ async def plan_update(payload: schemas.PlanUpdateIn, ctx) -> schemas.PlanOut:
         p.automatic_status_update = payload.automatic_status_update
     if payload.repeat_case is not None:
         p.repeat_case = payload.repeat_case
+    # S-7：三值开关与两个布尔同款——表单整单提交，带了就改，None = 本次不动（不带哨兵的理由
+    # 见 PlanUpdateIn.notify_event 的注释：这一列没有「清空」这个动作）。
+    _check_notify_event(payload.notify_event)
+    if payload.notify_event is not None:
+        p.notify_event = payload.notify_event
     # 先后校验用**合并后的现值**：只改一端时也要和另一端比（改完才校验才不会漏）。
     _check_span(p.planned_start, p.planned_end, "计划")
     _check_span(p.actual_start, p.actual_end, "实际")
@@ -1207,6 +1233,11 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
         # D292：两个开关是计划安排的一部分，复制件继承。
         automatic_status_update=src.automatic_status_update,
         repeat_case=src.repeat_case,
+        # S-7：执行完通知与那两个开关同族（都是计划表单上的自有配置），复制件一并继承。
+        # 复制计划的场景就是「同一批用例再来一轮」，把「这轮执行完要不要告诉我」洗回不通知
+        # 等于替用户改决定，而且新计划通常正是他接下来要点执行的那一个。
+        # 存量源恒为 none ⇒ 复制件也是 none ⇒ 这一行对既有行为零影响。
+        notify_event=src.notify_event,
         created_by=ctx.user_id,
         updated_by=ctx.user_id,
     )

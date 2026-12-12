@@ -44,6 +44,18 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
 
+# S-7：计划「执行完通知」这一列的词表（`PlanRecord.notify_event` 的唯一合法值）。
+# 为什么是三值而不是计划正文里那个「开关（默认关）」：正文另有一处（`docs/2026-12-12-ux-polish-plan.md:2224`）
+# 要的是「认 run 终态 + 事件类型」，两者取交集后**诚实的只有一条轴** —— run 是不是通过了。
+# 拿布尔表达就只能二选一：要么「开 = 每次都发」（通过也发，是噪音），要么「开 = 只发失败」
+# （想每次都知道的人没有开关）。三值各自有独立用户，所以是三值。
+# 为什么不纳 defect_assigned / review_invited / report_shared 这类：那些事件在
+# `notify/models.SUBSCRIPTION_EVENTS`（notify/models.py:56）与 `SUBSCRIPTION_EVENTS_BY_OBJECT`
+# （:86）上早就是校验真值、各有发射点。计划行上再抄一份枚举 = 同一个事实两份真相，
+# 而且这一列会慢慢长成第二个订阅配置面（没人校验、没人发射的那一份）。
+# 词表外值由服务层 422 拒（同 notify/inbox_services._check_event 形状），库里不静默改值。
+PLAN_NOTIFY_EVENTS: tuple[str, ...] = ("none", "on_failure", "always")
+
 
 class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     __tablename__ = "plan_record"
@@ -87,6 +99,19 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     # false 时服务层把 seq 钉在 0，保持旧的「重复挂 409」语义。
     repeat_case: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0")
+    # S-7：「执行完通知」——这个计划的**执行结果**要不要告诉人。三值而不是布尔，理由在
+    # `PLAN_NOTIFY_EVENTS` 上方（计划正文写的是「开关」，但同文件另有一处要「终态 + 事件类型」，
+    # 取交集之后诚实的形状只有三值）。
+    # **这一列只管执行结果，与项目级订阅面正交**：`notify/models.SUBSCRIPTION_EVENTS`
+    # （notify/models.py:56）那五件事（CREATE/STATUS_CHANGED/DELETED/COMMENT/ASSIGN）早就各有
+    # 发射点与 `notify_subscription` 订阅面；在这里再立一份 defect_assigned / review_invited 之类
+    # 的枚举 = 同一个事实两份真相（台账反复罚的形状）。
+    # 默认 `none` + server_default 让**存量行逐字保持旧行为**（手动 run 零通知）：
+    # 存量计划不是「没配置」，是「从未有过这个开关」，把 default 写成 on_failure 等于替所有人开功能。
+    # 列宽 16：最长值 `always` 6 字符，16 是同族短枚举在用的同款宽度
+    # （`run_record.trigger` execution/models.py:30、`run_record.status` :34 都是 String(16)）。
+    notify_event: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="none", server_default="none")
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

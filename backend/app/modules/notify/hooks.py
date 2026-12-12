@@ -4,9 +4,24 @@
 core 只调钩子不认识 notify（set_audit_writer 同款形状，契约 1 由 lint-imports 守着，
 本模块对 schedule 也只走**表名 SQL**，R28 先例）。
 
-五条口径：
+两条互不相干的投递路，共用这一个入口（S-7 之前只有一条）：
+
+- **`trigger == "schedule"` → `_handle`**（1E T3 原样，一行没改）：读 run 出生快照里的
+  `schedule_task_id` 回 `schedule_task` 表，按任务绑的渠道真发 + 维护 `consecutive_failures`
+  + 落 `last_run`。账在**任务**上。
+- **其余 trigger → `_notify_plan_watchers`**（S-7）：这条 run 若属于某个计划
+  （`run_record.plan_id`，D374 出生时盖的权威列），按计划自己的 `notify_event` 三值档
+  给「计划关注人 + 这次执行人」各落一行站内信。账只在**盒子行**上，一条渠道都不碰。
+
+两条不许合并成一个函数：定时的账落在 `schedule_task.last_run`、外呼走渠道，非定时的账只有
+盒子行、读的是计划列——两套形状混写必然互相污染（下面 `_handle` 那段五条口径注释就是为此而写）。
+
+定时那一条的五条口径：
 - **只认 trigger="schedule" 的终态 run**（计划 T3 原文「手动 run 终态不通知」）；
   一期只有定时挂渠道，没有「所有执行都通知」的全局开关——不造。
+  ⚠ S-7 把这句的适用范围限定在**渠道外呼**：非定时 run 现在会进盒子，但**仍然一条渠道都不发**。
+  「手工 run 零通知」这句旧话从此只对外呼成立（`test_schedule_notify_hook` 的 ② 钉的是
+  `rx.received == []`，量的就是外呼，所以它仍然绿——不是它没看见这条腿）。
 - **一条都不假发**：没绑渠道 / 渠道行已删 → 如实不发，`last_run` 里「没发」
   （reason=未绑定通知渠道 / 渠道不存在）与「发了失败」（channels[].ok=False + error）
   是两种不同形状；发送结果逐渠道落 notify_channel.last_send（D28，测试发送同形）。
@@ -18,21 +33,70 @@ core 只调钩子不认识 notify（set_audit_writer 同款形状，契约 1 由
   不重复告警。
 - 异常语义：本模块**不吞**异常（吞在 core.run_finalized 那唯一一处，保证「摘掉
   try/except 变异必红」）；只在自己的 commit 失败时 rollback 洗清会话再上抛，
-  不把脏事务留给 run 收尾的后续 publish。
+  不把脏事务留给 run 收尾的后续 publish。**两条腿共用这一条纪律**（同一个 try 包住
+  分发 = 同一份语义，非定时那条不因是新写的就私自吞）。
 """
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 
-from app.modules.notify import senders, template
-from app.modules.notify.models import NotifyChannel
+from app.modules.notify import inbox_services, senders, template
+from app.modules.notify.models import (
+    INBOX_ONLY_EVENTS,
+    SUBSCRIPTION_OBJECT_TYPES,
+    NotifyChannel,
+    NotifyInbox,
+)
 from app.shared.utcnow import utc_now_iso
 
 # §11.4.17「连续失败[3]次后通知」：阈值列未落库（待业主裁），按计划补记按常量实现。
 ALERT_THRESHOLD = 3
+
+# S-7：非定时那条腿上的两个词，就地写死而**不 import 别的模块的常量**（契约 1：
+# notify 不许认识 testplan）。
+# - 事件名必须是 notify/models.INBOX_ONLY_EVENTS 里的值（:156 那份元组）：盒子侧的展示词、
+#   筛选词表与前端的类型别名都按它对齐。这里重复一份字面量换来的是「notify 不认识 testplan」，
+#   而「重复一份」的代价由下面那道导入期断言兜住（assert 是本仓既有的跨常量对齐手法，
+#   先例 defect/services.py:74、schedule/service.py:91、testplan/services.py:325）。
+_PLAN_RUN_EVENT = "RUN_FINISHED"
+# - 对象类型 = notify/models.py:78 SUBSCRIPTION_OBJECT_TYPES 的第三类；template.OBJECT_LABEL
+#   里有「测试计划」、template.DETAIL_PATH 里有 /plans/，所以盒子能渲染也能深链。
+_PLAN_OBJECT_TYPE = "TEST_PLAN"
+
+# 导入期对齐（拼错一个字母的代价必须可见）：
+# - 事件名不在 INBOX_ONLY_EVENTS ⇒ 它既不在盒子的筛选词表（inbox_services.INBOX_EVENTS）
+#   也没有展示词 ⇒ 消息中心念出「张三 · RUN_FINISHED · 结算回归」，而**这不算报错**。
+# - 对象类型不在订阅对象轴 / template 的两张表里 ⇒ 盒子标题缺一段、深链拼不出来
+#   （template.render_object_event 的「表里没有的对象不拼链接」那条口径就是为它写的）。
+assert _PLAN_RUN_EVENT in INBOX_ONLY_EVENTS, \
+    "RUN_FINISHED 不在 INBOX_ONLY_EVENTS：盒子侧没有它的筛选词与展示词，用户会看到枚举生码"
+assert _PLAN_OBJECT_TYPE in SUBSCRIPTION_OBJECT_TYPES, \
+    "对象类型不在 SUBSCRIPTION_OBJECT_TYPES：" + _PLAN_OBJECT_TYPE
+assert template.OBJECT_LABEL.get(_PLAN_OBJECT_TYPE) and template.DETAIL_PATH.get(_PLAN_OBJECT_TYPE), \
+    "对象类型缺展示词或深链前缀：" + _PLAN_OBJECT_TYPE
+assert template.INBOX_ONLY_EVENT_LABEL.get(_PLAN_RUN_EVENT), \
+    "事件缺展示词：" + _PLAN_RUN_EVENT
+
+# 成员位判据：与 inbox_hooks._SQL_MEMBERS（notify/inbox_hooks.py:43-46）**同一条查询形状**。
+# 两份 SQL 各写一遍是这仓的既有做法（那旁边的注释解释过为什么不复用）：把「谁能收到」
+# 寄在另一个钩子的私有常量上，等于让改那条路的人顺手改了这条。
+_SQL_MEMBERS = text(
+    "SELECT user_id FROM project_member "
+    "WHERE project_id = :pid AND user_id IN :uids").bindparams(
+    bindparam("uids", expanding=True))
+# run → 计划：认 run_record.plan_id（execution/models.py:33），**不读 request_snapshot**——
+# 那个键只承载定时任务身份（schedule/service.py:854 是唯一写入方），非定时 run 里它本来就没值。
+_SQL_RUN_PLAN = text("SELECT plan_id FROM run_record WHERE id=:r")
+# 带 project_id 是防线而不是冗余：run 行与计划行同项目是写入方的不变式（plan_execute 按
+# ctx.plan_id 出生盖章），但一条能跨项目发通知的漏网写入不该被这条钩子放行。
+_SQL_PLAN_NOTIFY = text(
+    "SELECT name, notify_event FROM plan_record WHERE id=:p AND project_id=:pid LIMIT 1")
+# 关注人：只按 plan_id 取（plan_follower 的复合主键就是这两列，testplan/models.py:116-117）。
+# 不 join 项目：成员位由下面的 _SQL_MEMBERS 统一判，两处各判一遍会给出两种「不是本项目人」。
+_SQL_PLAN_FOLLOWERS = text("SELECT user_id FROM plan_follower WHERE plan_id=:p")
 
 
 def _merged_receipt(prior: Any, final: dict[str, Any]) -> str:
@@ -59,15 +123,23 @@ async def _send_one(db, chan: NotifyChannel, markdown: str,
 
 async def on_run_finalized(db, *, run_id: str, project_id: str, trigger: str,
                            ok: bool, summary: dict[str, Any]) -> None:
-    """core 钩子实现：只处理 trigger=schedule；其余一秒返回（手工 run 零通知）。
+    """core 钩子实现：定时走 `_handle`（原样），其余走 `_notify_plan_watchers`（S-7）。
 
     定位「这个 run 属于哪个定时任务」：读 run 出生快照 request_snapshot.schedule_task_id
     （fire 建 run 时随写）——last_run.$.run_id 会被下一次 fire 覆盖，重叠时拿它回表丢通知（D162）。
+    非定时那条**不问定时任务**，问的是 run 行的 plan_id（见 `_notify_plan_watchers`）。
+
+    分发写成 `if/else` 而不是「先判非定时再 return」：定时那条必须在**第一行**就被认出来，
+    将来有人加第三种 trigger（webhook/debug/agent…）时，它会自动落到非定时那条去按计划列
+    判定——那条的每个出口都是「不满足就不发」，多一个入口不会多发一条通知。反过来写
+    （非定时在前）就会让新 trigger 静默绕过渠道那条腿。
     """
-    if trigger != "schedule":
-        return
     try:
-        await _handle(db, run_id, project_id, ok, summary)
+        if trigger == "schedule":
+            await _handle(db, run_id, project_id, ok, summary)
+        else:
+            await _notify_plan_watchers(db, run_id=run_id, project_id=project_id,
+                                        ok=ok, summary=summary)
     except Exception:
         # 只洗会话，不吞语义——上抛给 core.run_finalized（唯一吞异常点），
         # 换 run 收尾的后续 publish 还能用这个 session。
@@ -76,6 +148,81 @@ async def on_run_finalized(db, *, run_id: str, project_id: str, trigger: str,
         except Exception:  # pragma: no cover  会话彻底坏了也没别的办法，异常照上抛
             pass
         raise
+
+
+async def _notify_plan_watchers(db, *, run_id: str, project_id: str,
+                                ok: bool, summary: dict[str, Any]) -> None:
+    """非定时 run 落终态 → 按 `plan_record.notify_event` 给关注人与执行人各一条站内信。
+
+    四条口径（逐条都是「不满足就零行」，所以这条路对非计划 run、没开开关的计划是**零影响**）：
+
+    ① **属于计划才发**：`run_record.plan_id` 为空 = 这条 run 不来自任何计划 ⇒ 不发不记账
+       不造假（`_handle` 对没有 schedule_task_id 的 run 就是这么处置的，同一取向）。
+    ② **计划自己决定发不发**：`notify_event` 三值（testplan/models.PLAN_NOTIFY_EVENTS）——
+       `none` 零行、`on_failure` 只在未通过时发、`always` 每次发。列默认 `none`，
+       所以**存量计划逐字保持旧行为**（这是验收「关闭时零通知」与「定时行为不变」的落点）。
+    ③ **收件人 = 关注人 ∪ 这次执行人，且必须仍是本项目成员**。
+       为什么并执行人、而**不并** `plan_record.owner_id`：owner 是 D279 的「排期责任人」，
+       不是订阅人——把没订过的人静默拉进通知面是产品事故（他会以为是自己手滑订的）。
+       而执行人**正是最需要事后知道的人**：他点「执行计划」投了 30 条场景就走开了，
+       第 17 条五分钟后失败，那是后台长任务的事后结果，不是即时自我提醒。
+       成员判据与 inbox_hooks 口径 ① / subscription_hooks 口径 ② 同一把尺：移出项目后
+       继续收该项目的消息是漏，不是「历史消息」。
+    ④ **只写盒子，一条渠道都不碰**：不 import senders、不读 notify_channel。
+       验收原文要的就是「站内消息」；非定时 run 也没有 `schedule_task.notify_channel_ids`
+       可依据（那条 run 根本不来自定时任务），要发外呼得先发明「计划绑渠道」——计划正文没要，不造。
+    """
+    plan_id = (await db.execute(_SQL_RUN_PLAN, {"r": run_id})).scalar()
+    if not plan_id:
+        return  # ① 不属于任何计划：没有「该告诉谁」这个问题可答
+    plan_id = str(plan_id)
+    row = (await db.execute(_SQL_PLAN_NOTIFY,
+                            {"p": plan_id, "pid": project_id})).first()
+    if row is None:
+        return  # 计划已删/跨项目：不发不记账不造假（与 _handle 的 `row is None` 同处置）
+    plan_name, mode = str(row[0]), str(row[1] or "none")
+    if mode == "none" or (mode == "on_failure" and ok):
+        return  # ② 这一档没说要发。词表外的值也落在这里（等同 none）：读侧不猜、不报错，
+                # 因为写侧已 422 拦过，能进库的只可能是直接写库的历史值（同 models.py:46 的纪律）
+    # ③ 收件人：关注人 + 执行人。执行人直接取 summary["created_by"]——钩子签名里没带它，
+    # 但 _handle 早就在用同一个键（`_executor_name(db, summary.get("created_by"))`），
+    # 所以不必为它回表。dict.fromkeys 保序去重：执行人往往也是关注人，一人一行。
+    follower_ids = [str(r[0]) for r in
+                    (await db.execute(_SQL_PLAN_FOLLOWERS, {"p": plan_id})).all()]
+    actor_id = str(summary.get("created_by") or "") or None
+    candidates = [u for u in dict.fromkeys(follower_ids + ([actor_id] if actor_id else [])) if u]
+    if not candidates:
+        return
+    kept = [u for u in candidates if u in {
+        str(r[0]) for r in (await db.execute(
+            _SQL_MEMBERS, {"pid": project_id, "uids": candidates})).all()}]
+    if not kept:
+        return  # 关注人全被移出项目、执行人也不是成员：一条都不写（inbox_hooks 口径 ① 同尺）
+
+    # 操作人 = 这次执行人。查不到名字给 None：盒子行不显名字，不拿裸 id 塞进去
+    # （与 `_executor_name` / inbox_hooks 的 `operator_name` 同口径）。
+    operator_name = await _executor_name(db, actor_id)
+    # 正文复用 snapshot_of（`[{id, name}]` 薄快照的唯一拼装口），不另写一份：
+    # 盒子的文案在读的时候由 object_type + event + name 现拼（inbox_services.snapshot_of 的
+    # docstring 整段在讲「为什么不存整段 Markdown」），这里只负责给出那两列。
+    snapshot = inbox_services.snapshot_of(
+        [{"id": plan_id, "name": plan_name or ""}])
+    if not snapshot:
+        return  # 计划行没 id 就深链都给不了，念个空名字不如不念（snapshot_of 同判据）
+    # **刻意不继承 emit_inbox 的口径 ⑥（剔掉操作人）** —— 这是一处有意的口径分歧，不是漏。
+    # 那一条的理由是「我回复了我自己的评论 = 噪音」：动作与反馈几乎同时发生，自己刚做的事
+    # 不必在铃铛上再点自己一下。本处恰好相反：触发人点的是一次**异步的批量投递**，反馈在
+    # 几分钟之后、且他多半已经离开那个页面（口径 ③ 的那 30 条场景）。把口径 ⑥ 搬过来，
+    # 结果就是「唯一确实跑了这批人里最该知道结果的那位」收不到——所以这里直接 add 行。
+    # 也正因为不能复用 emit_inbox（它会 `rows = [... if r != op]`），本函数不 import 那个
+    # 函数的写库半段，只复用它的纯函数 snapshot_of。
+    for rid in kept:
+        db.add(NotifyInbox(
+            project_id=project_id, object_type=_PLAN_OBJECT_TYPE, event=_PLAN_RUN_EVENT,
+            receiver_id=rid, operator_id=actor_id, operator_name=operator_name,
+            objects=snapshot))
+    await db.commit()  # 独立落账：与非定时那条无关的后续旁路失败不该把这批行一起回滚
+
 
 
 async def _handle(db, run_id: str, project_id: str, ok: bool, summary: dict[str, Any]) -> None:

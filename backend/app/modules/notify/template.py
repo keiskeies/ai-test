@@ -144,7 +144,13 @@ EVENT_LABEL: dict[str, dict[str, str]] = {
 # 「订阅页 / 正文 / 词表三处同一个词」，并进 EVENT_LABEL 会让 REPLY 把那道门判红——而那道门
 # 是对的，REPLY 本来就不该出现在订阅页。盒子侧的词由 inbox_services.message_text() 读，
 # 渠道正文永远走不到这里（inbox_hooks 不调 render_object_event）。
-INBOX_ONLY_EVENT_LABEL = {"REPLY": "回复了你的评论"}
+#
+# S-7 的 RUN_FINISHED：一句「执行完成」而不是「执行结果」——这条站内信只在开关允许发时才发
+# （on_failure 时压根不发通过的那次），所以看到它的人需要知道的是「这件事结束了、去报告看」，
+# 而不是在这里被断言「成功了」。**动词不写失败**：同一份词要盖住 on_failure 与 always 两种配置，
+# 写「执行失败」会在 always 计划的通过那次上说谎，写「执行成功」在失败时说谎，
+# 「执行完成」两边都真。详情归正文与深链（/plans/<id>）。
+INBOX_ONLY_EVENT_LABEL = {"REPLY": "回复了你的评论", "RUN_FINISHED": "执行完成"}
 
 # 对象在正文标题里的名字（`TestPilot 缺陷通知 · 新建缺陷` 中间那一段）。
 OBJECT_LABEL = {"DEFECT": "缺陷", "FUNCTIONAL_CASE": "功能用例", "TEST_PLAN": "测试计划"}

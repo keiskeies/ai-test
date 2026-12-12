@@ -153,7 +153,19 @@ INBOX_STATUS = ("UNREAD", "READ")
 #
 # 所以 REPLY 不是「照 MS 复刻」，是本仓有 reply_user_id 这张父子表 + D329 有盒子之后的自有功能；
 # 「不进订阅词表」这一半结论仍然成立，但理由换成了上面那段（订不出来的选项），不再是 MS 权威。
-INBOX_ONLY_EVENTS = ("REPLY",)
+#
+# S-7 加第二个值 RUN_FINISHED（计划执行落终态 → 给关注人与执行人一条站内信）。它同 REPLY 的
+# 道理：**不该是项目级订阅项**。计划的「执行完通知」是**逐计划**配的
+# （`plan_record.notify_event`，testplan/models.py），而 `notify_subscription` 的唯一键是
+# `(project_id, object_type, event)`（上面 :124）——项目级一条行装不下「A 计划发、B 计划不发」。
+# 把它做成订阅项的后果：订了的人在**每个**计划执行完都被打扰，没订的人在**自己刚点的那次**
+# 执行失败后一声不响。所以发射点自己解收件人（关注人 + 触发人），走 `inbox_hooks` 那条
+# 「一行订阅都不读」的路；`SUBSCRIPTION_EVENTS_BY_OBJECT["TEST_PLAN"]` 因此**不加**这个值。
+#
+# 加值时必须同时改的四处（漏任一处 = 消息中心念出 RUN_FINISHED 生码而没人报错）：
+# template.INBOX_ONLY_EVENT_LABEL / web/src/api/notifyInbox.ts 的同名手抄 + `InboxEvent` 别名 /
+# 两份展示词测试。前三处由 backend/tests/test_d331_reply_inbox.py 第 8 组比对，第四处各自自钉。
+INBOX_ONLY_EVENTS = ("REPLY", "RUN_FINISHED")
 
 # 盒子侧读得到的全部事件（展示词表与前端类型别名的对表真值；订阅校验**不读**这一条）。
 INBOX_EVENTS = SUBSCRIPTION_EVENTS + INBOX_ONLY_EVENTS

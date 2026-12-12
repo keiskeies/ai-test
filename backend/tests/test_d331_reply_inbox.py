@@ -427,8 +427,15 @@ def test_reply_never_enters_the_subscription_vocabulary() -> None:
     - 每类对象的事件表（`_check_enum` 实际读的那份）
     - 订阅页展示词表 EVENT_LABEL（test_d320 第 8 组拿 `set(EVENT_LABEL[obj]) == 订阅事件`
       钉它，REPLY 混进去会让那道门红——而那道门是对的，盒子词表才归盒子）
+
+    ⚠ 第一行的期望值 S-7 起从 `("REPLY",)` 变成两值：那一行钉的从来不是「盒子侧只有一个事件」
+    这条业务规则（那种规则没人立，也不该由一道 D331 的门来立），而是**盒子侧的值必须在这里
+    逐个报备**。等号左边仍是全等而不是包含，所以哪天有人再塞第三个值（比如把 REVIEW_INVITED
+    也做成盒子专有）而没同步这里，本例照红——门的强度没变，变的只是它认的当前真相。
+    真正防漂移的是后面那四条（订阅面零交集、按对象事件表零交集、词表/事件集相等），
+    它们一行没动、本次照样绿。
     """
-    assert INBOX_ONLY_EVENTS == ("REPLY",)
+    assert INBOX_ONLY_EVENTS == ("REPLY", "RUN_FINISHED")
     assert DEFECT_EVENT_REPLY == CASE_EVENT_REPLY == "REPLY"
     assert set(INBOX_ONLY_EVENTS) & set(SUBSCRIPTION_EVENTS) == set(), \
         "REPLY 混进了可订阅事件：订阅页会多一个建不出来的选项"
@@ -441,11 +448,16 @@ def test_reply_never_enters_the_subscription_vocabulary() -> None:
 
 
 def test_inbox_label_matches_the_frontend_copy() -> None:
-    """后端 INBOX_ONLY_EVENT_LABEL ↔ 前端同名手抄逐字相等，且类型别名是「订阅事件 + REPLY」。
+    """后端 INBOX_ONLY_EVENT_LABEL ↔ 前端同名手抄逐字相等，且类型别名是「订阅事件 + 盒子专有的那些」。
 
     这是 D331 新加的**第四处**手抄（后端订阅词表 / 前端订阅选项 / 后端盒子词表 / 前端盒子
     词表）。前三处已有门，新加的这处没人比对就是「迟早分叉」的那一处——分叉的表现是消息中心
     念出「REPLY」而没人报错。
+
+    别名那一条 S-7 起改成与后端的 `INBOX_ONLY_EVENTS` **对表**（原来是硬写 `== {"REPLY"}`）：
+    硬写那一份是「今天只有一个值」的快照，加第二个盒子专有事件时它必然红一次，而红的原因
+    不是分叉。换成对表之后它反而更严——前端漏一个、多一个、拼错一个都红，且不必再跟着
+    业务改动改期望值。订阅页那一侧（`NotifyEvent` 恒 5 个、选项表里没有 REPLY）一字未动。
     """
     fe = _FE_INBOX.read_text(encoding="utf-8")
     seg = fe.split("const INBOX_ONLY_EVENT_LABEL", 1)[1].split("};", 1)[0]
@@ -464,8 +476,8 @@ def test_inbox_label_matches_the_frontend_copy() -> None:
     alias = fe.split("export type InboxEvent =", 1)[1].split(";", 1)[0]
     assert "NotifyEvent" in alias, \
         "盒子类型必须建立在订阅事件别名之上，否则订阅面改名时这边静默滞旧"
-    assert set(re.findall(r'"([A-Z_]+)"', alias)) == {DEFECT_EVENT_REPLY}, \
-        "盒子类型的自有部分不再恰好是 REPLY：" + alias
+    assert set(re.findall(r'"([A-Z_]+)"', alias)) == set(INBOX_ONLY_EVENTS), \
+        "盒子类型的自有部分与后端 INBOX_ONLY_EVENTS 分叉：" + alias
 
     events_seg = sub.split("export const EVENTS", 1)[1] \
         .split("\nconst PLACEHOLDERS_BY_OBJECT", 1)[0]

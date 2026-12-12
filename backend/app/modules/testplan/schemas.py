@@ -40,6 +40,11 @@ class PlanCreateIn(BaseModel):
     # D292：MS 计划表单两个开关。默认 false = 老行为（不自动回填、不许重复关联）。
     automatic_status_update: bool = False
     repeat_case: bool = False
+    # S-7：「执行完通知」三值。默认 none = 老行为（手动 run 零通知），与列的 server_default 同值
+    # ——两处默认必须同一个词，否则「前端没发这一键」与「库里存量行」会落成两种配置。
+    # 词表校验在服务层（_check_notify_event）：pydantic 的 Literal 会把枚外值报成
+    # 「字段校验失败」而不是「这个词不行、可选这三个」，而 422 的 details.allowed 是契约字段。
+    notify_event: str = "none"
 
 
 class PlanListIn(BaseModel):
@@ -112,6 +117,13 @@ class PlanUpdateIn(BaseModel):
     # D292：两个布尔开关（非三态：表单总是整单提交，传了就改）。
     automatic_status_update: bool | None = None
     repeat_case: bool | None = None
+    # S-7：「执行完通知」用 `str | None = None`（None = 本次不改），**不发明 `notify_event_set`**。
+    # 上面那批 `*_set` 哨兵解决的是「可清空位」的问题：`stage=null` 想说「清空」而
+    # 不带 stage 想说「不动」，两者在 pydantic 里都是 None，分不开（类 docstring 整段在讲这件事）。
+    # 这一列**没有「清空」这个动作** —— 它的最低档就是 `"none"` 这个真值，
+    # 「不通知」是发 `"notify_event": "none"` 得到的，而 None 从此只代表「这次没带这一栏」。
+    # 再加一枚哨兵就是给同一个事实立第二把尺（而且它永远只有一个可能的值 true）。
+    notify_event: str | None = None
 
     @field_validator("archived")
     @classmethod
@@ -223,6 +235,9 @@ class PlanOut(BaseModel):
     # D292：MS 表单两个开关（写回显，不能只写不读）。
     automatic_status_update: bool = False
     repeat_case: bool = False
+    # S-7：执行完通知（写回显同上一条；缺这一位的话表单重开永远显示「不通知」，
+    # 用户以为没保存上——那是把后端已经存对的值说成没存）。
+    notify_event: str = "none"
     created_by: str | None = None
     updated_by: str | None = None
     created_at: str | None = None
