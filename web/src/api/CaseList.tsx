@@ -19,6 +19,7 @@ import type { Draft } from "./RequestEditor";
 import ProtocolRequestEditor from "./ProtocolRequestEditor";
 import { protocolIdentity } from "./protocols";
 import { fmtTime } from "../shared/timefmt";
+import { STATUSES, vocabMeta } from "../shared/runVocab";
 import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
@@ -44,6 +45,8 @@ const CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "as", label: "追加断言", defaultHidden: true },
   { key: "ex2", label: "提取器", defaultHidden: true },
   { key: "ex", label: "可执行" },
+  { key: "exec", label: "执行结果" },
+  { key: "pass", label: "通过率" },
   { key: "ver", label: "版本", defaultHidden: true },
   { key: "owner", label: "创建人", defaultHidden: true },
   { key: "created", label: "创建时间", defaultHidden: true },
@@ -763,7 +766,11 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
       const r = await post<DebugResult>("/api-debug", {
         project_id: def.project_id, case_id: c.id, env_id: envId });
       setResult(r); setResultSubject(c.name);
-      onChanged?.();
+      // D509：行调试走的是 case_id，后端 api_debug 照样 save_run（trigger=debug），
+      // 所以「执行结果 / 通过率」两格也会变——与 runOne 同一句重拉。
+      // 编辑弹窗里的 debugDraft 不在此列：它跑的是没保存的草稿（不带 case_id），
+      // 那条 run 挂在接口名下，不改任何一行的这两格。
+      await load(); onChanged?.();
     } catch (e) {
       setPrecheckFail(e); // 其余错误 client 已 toast
     } finally { setDebugging(null); }
@@ -813,7 +820,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
         message.warning("执行完成：提取器有取不到的项，一条变量都没写回（原因看该次运行记录的提取行）");
       } else if (r.passed) message.success("执行通过（" + code + "）");
       else message.warning("执行完成：断言未通过（" + code + "）");
-      onChanged?.();
+      // D509：跑完必须重拉——「执行结果 / 通过率」两格是后端算的，不重拉就是执行完了
+      // 还指着旧值（没跑过的行会永远画「—」）。批量执行一直是 await load()，单条同步。
+      await load(); onChanged?.();
     } catch { /* toast；失败原因由 client 统一弹出 */ } finally { setRunning(null); }
   }
 
@@ -893,6 +902,38 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
       { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
           r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
         ) },
+      // D509：MS 用例列表的「执行结果 / 通过率」两列。口径两句话——执行结果是**最近一次**，
+      // 通过率是**历史全量**；把最新一次的结果画进通过率（跑绿就是 100%）就丢掉了
+      // 「这条用例历史上挂过几次」这句真话。
+      // 没跑过画「—」，跑过零通过画 0%：「没数据」和「全挂」是两句不同的话（后端
+      // last_run_status=null 与 pass_rate=0 可分，前端也就不许合并）。
+      { title: "执行结果", key: "exec", width: 96, render: (_: unknown, r: CaseRow) => {
+          if (!r.last_run_status) {
+            return <Typography.Text type="secondary" data-testid={"case-exec-" + r.id}>—</Typography.Text>;
+          }
+          const m = vocabMeta(STATUSES, r.last_run_status);
+          const tag = <Tag color={m.color} data-testid={"case-exec-" + r.id}>{m.label}</Tag>;
+          // 点开最近一份报告（MS 同行为）。没有 last_run_id 就不画链接——指向空报告的链接是假门。
+          const at = fmtTime(r.last_run_at, { seconds: false });
+          const tip = "最近一次执行" + (at ? "：" + at : "") + "（历史通过率看右侧「通过率」列）";
+          return r.last_run_id
+            ? <Tooltip title={tip}><Typography.Link href={"#/reports/" + r.last_run_id}
+                data-testid={"case-exec-link-" + r.id}>{tag}</Typography.Link></Tooltip>
+            : <Tooltip title={tip}>{tag}</Tooltip>;
+        } },
+      { title: "通过率", key: "pass", width: 104, render: (_: unknown, r: CaseRow) => {
+          if (!r.pass_total) {
+            return <Typography.Text type="secondary" data-testid={"case-pass-" + r.id}>—</Typography.Text>;
+          }
+          return <Tooltip title={"历史 " + r.pass_total + " 次执行中 " + r.pass_passed + " 次通过"}>
+            <span data-testid={"case-pass-" + r.id}>
+              {Math.round((r.pass_rate ?? 0) * 100)}%
+              <Typography.Text type="secondary" className="tp-text-sm">
+                （{r.pass_passed}/{r.pass_total}）
+              </Typography.Text>
+            </span>
+          </Tooltip>;
+        } },
       // D507：MS 用例列表有版本列（ApiCaseSimpleList 的 versionId）。后端 D295 起就
       // 一页一次解析好 version_name，此前只断在「界面没画」。空 = 未绑版本、
       // 版本已删，都画「—」——拿 version_id 的 UUID 冒充版本是假话（功能用例 D295 同口径）。

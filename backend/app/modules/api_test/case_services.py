@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, column, delete, func, select, table
 
 from app.core.automation_sync import sync_automation_case_status
 from app.core.errors import ApiError, Page, paginate
@@ -191,6 +191,83 @@ async def _case_follower_count(db, case_id: str) -> int:
         ApiCaseFollower.case_id == case_id))).scalar_one())
 
 
+# run_record 的窄表引用（同 api_test/services._RUN_RECORD）：只点名用到的列，
+# 不把 execution 的 ORM 拉进 api_test 的依赖图。
+_RUN_STATS_TABLE = table("run_record", column("id"), column("project_id"),
+                         column("subject_type"), column("subject_id"), column("status"),
+                         column("created_at"))
+
+# 「通过」只认 passed（D325 口径，与 services._TERMINAL/_FAILING 同一套词表）：
+# fake_error 是「跑到终态但没一条通过」，它进分母不进分子；queued/running 还没结论，
+# 同样留在分母（MS 的 COUNT(*) 也数进行中的行）。
+_PASSED_STATUS = "passed"
+
+
+async def _run_exec_stats(db, project_id: str, case_ids: list[str]) -> dict[str, dict]:
+    """D509：一页用例的执行统计，两条批量 SQL，不逐行问。
+
+    - 通过率：按 subject_id 一次 GROUP BY（passed 数 ÷ 全部 run 数）——MS 的
+      findPassRateByIds 同款历史口径（SUM(success)/COUNT(*)；我方按 case 单主体分组，
+      数据集展开的逐行明细在 run_step_result，不参与本列）。
+    - 最近一次结果：每用例的 MAX(created_at) 再回表取 status。两条 SQL 都是**按页**
+      批量（300 一块，同 services 摘要的参数上限纪律），次数与 N 无关。
+
+      **同秒并列分不出先后**：`created_at` 是 DATETIME（无 fsp，秒级），id 是 uuid4（无时序），
+      所以同一秒的两次执行在我方存储里没有可依据的先后——MS 靠 `create_time bigint(13)`
+      毫秒戳能分到毫秒，我方分不到，这是精度差不是实现漏洞。并列时取 id 大者，只为
+      **同一份数据每次都画出同一个结果**，它不代表那条更晚；真要在同一秒里区分先后，
+      得先给 run_record 一个可比大小的时刻（改 TimestampMixin 是全仓表的事，未裁）。
+    """
+    stats: dict[str, dict] = {}
+    if not case_ids:
+        return stats
+    T = _RUN_STATS_TABLE
+    base = (T.c.project_id == project_id) & (T.c.subject_type == "api_case")
+    for i in range(0, len(case_ids), 300):
+        chunk = case_ids[i:i + 300]
+        rate_rows = (await db.execute(
+            select(T.c.subject_id,
+                   func.count(),
+                   func.sum(case((T.c.status == _PASSED_STATUS, 1), else_=0)))
+            .where(base, T.c.subject_id.in_(chunk))
+            .group_by(T.c.subject_id)
+        )).all()
+        for sid, total, passed in rate_rows:
+            # pass_passed 是分子，前端「50%（1/2）」直接用它——从 pass_rate 反推分子会在
+            # 浮点乘回去时抖（0.1×3 != 0.3），而 SQL 早就算好了这个数。
+            stats[str(sid)] = {"pass_total": int(total), "pass_passed": int(passed or 0),
+                               "pass_rate": (int(passed or 0) / int(total)) if total else None}
+        latest_rows = (await db.execute(
+            select(T.c.subject_id, func.max(T.c.created_at))
+            .where(base, T.c.subject_id.in_(chunk))
+            .group_by(T.c.subject_id)
+        )).all()
+        if not latest_rows:
+            continue
+        latest_at = {str(sid): mx for sid, mx in latest_rows}
+        detail = (await db.execute(
+            select(T.c.subject_id, T.c.id, T.c.status, T.c.created_at)
+            .where(base, T.c.subject_id.in_(sorted(latest_at)),
+                   T.c.created_at.in_(list(latest_at.values())))
+            .order_by(T.c.id)
+        )).all()
+        best: dict[str, tuple] = {}  # sid → (id, status, created_at)，同秒并列取 id 大者（只为可复现）
+        for sid, rid, st, at in detail:
+            sid = str(sid)
+            if at != latest_at.get(sid):
+                continue  # created_at 值撞进 IN，但不是这条用例的「最新」
+            prev = best.get(sid)
+            if prev is None or str(rid) > str(prev[0]):
+                best[sid] = (rid, str(st), at)
+        for sid, (rid, st, at) in best.items():
+            cur = stats.setdefault(sid, {})
+            cur["last_run_status"] = st
+            cur["last_run_id"] = str(rid)
+            # 出参统一走 schemas.iso（与 created_at/updated_at 同一时刻格式化口径）
+            cur["last_run_at"] = schemas.iso(at)
+    return stats
+
+
 async def _case_out(db, c: ApiCase, produced: bool = False,
                     vnames: dict[str, str] | None = None,
                     onames: dict[str, str] | None = None) -> schemas.CaseOut:
@@ -302,10 +379,12 @@ async def api_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResult:
     # D504：创建人名字一页一次 IN 查（逐行问 = N+1）。
     from app.modules.api_test.services import _user_names
     onames = await _user_names(ctx.db, {c.owner_id for c in page.items if c.owner_id})
+    # D509：执行结果/通过率两条批量 SQL（同 D333/D504 的「一页一查」纪律）。
+    run_stats = await _run_exec_stats(ctx.db, payload.project_id, [c.id for c in page.items])
 
     items = [schemas.CaseListRowOut(
         **(await _case_out(ctx.db, c, vnames=vnames, onames=onames)).model_dump(),
-        followed=c.id in followed) for c in page.items]
+        followed=c.id in followed, **run_stats.get(c.id, {})) for c in page.items]
     return Page(items=items, next_cursor=page.next_cursor)
 
 

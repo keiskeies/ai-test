@@ -3,9 +3,12 @@
  *
  * 这张表此前从未接列设置：11 个数据列 + 勾选列 + 操作列 = 13 根 th 全画，抽屉 974px
  * 视口下等比压缩，「用例」名列实测只有 66px（文字竖排折行）。同 api.tsx / ApiCaseView
- * 的口径收口：默认可见 = 用例/优先级/覆盖/可执行 + 操作（含勾选共 6 根），其余 7 列
- * 默认收起但仍能在列设置里勾回来（藏 ≠ 删）；tableLayout=fixed + scroll.x 现算，
- * 名列吃盈余而不是被摊薄。
+ * 的口径收口：默认可见收在规范上限内，其余列默认收起但仍能在列设置里勾回来（藏 ≠ 删）；
+ * tableLayout=fixed + scroll.x 现算，名列吃盈余而不是被摊薄。
+ *
+ * D509 加了「执行结果 / 通过率」两列并把它们设为默认可见（MS 用例列表就摆这两列），
+ * 于是把「数据集」挤出默认可见：勾 + 用例/优先级/覆盖/可执行/执行结果/通过率 + 操作
+ * = 8 根，正好顶在规范上限。下面的期望值按 D509 后的形状写。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -42,6 +45,10 @@ function caseRow(over: Partial<CaseRow> = {}): CaseRow {
     version_id: "v9", version_name: "v2.1",
     owner_id: "u1", owner_name: "系统管理员",
     created_at: "2026-12-01T03:24:00+00:00", updated_at: "2026-12-02T03:24:00+00:00",
+    // D509 两列默认可见，同样给真值：1 过 1 挂 → 结果看最新、比率看历史
+    last_run_status: "passed", last_run_id: "run-1",
+    last_run_at: "2026-12-02T03:24:00+00:00",
+    pass_total: 2, pass_passed: 1, pass_rate: 0.5,
     ...over,
   };
 }
@@ -68,13 +75,13 @@ const thead = () => [...document.querySelectorAll(".ant-table-thead th")]
 beforeEach(() => { cleanup(); localStorage.clear(); });
 
 describe("D508 用例列表默认可见列 ≤ 8", () => {
-  it("默认视图：勾选+用例+优先级+覆盖+可执行+操作共 6 根 th，收起的列不画但数据还在行里", async () => {
+  it("默认视图：勾选 + 6 个数据列 + 操作共 8 根 th（规范上限），收起的列不画但数据还在行里", async () => {
     localStorage.removeItem(KEY);   // 演「从没设过」
     mockBackend([caseRow()]);
     renderList();
     await screen.findByTestId("case-row");
     // 操作列 title 是空串（表头不写字），末根按位置认；首根空串是勾选列。
-    expect(thead()).toEqual(["", "用例", "优先级", "覆盖", "可执行", ""]);
+    expect(thead()).toEqual(["", "用例", "优先级", "覆盖", "可执行", "执行结果", "通过率", ""]);
     expect(screen.getByTestId("case-row")).toBeTruthy();   // 用例名照画
     for (const gone of ["数据集", "追加断言", "提取器", "版本", "创建人", "创建时间", "更新时间"]) {
       expect(thead(), `默认视图不该有「${gone}」：13 根 th 把名列挤到 66px`).not.toContain(gone);
@@ -85,7 +92,7 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     expect(document.querySelector('[data-testid="case-version-c1"]')).toBeNull();
   });
 
-  it("列设置入口：8 个可藏列全在面板里，点一下「提取器」立刻回到表头并落盘", async () => {
+  it("列设置入口：13 个可藏列全在面板里，点一下「提取器」立刻回到表头并落盘", async () => {
     localStorage.removeItem(KEY);
     mockBackend([caseRow()]);
     renderList();
@@ -96,13 +103,13 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
       .map((b) => (b.closest("label")?.textContent ?? "").trim());
     // 面板 = 全部可藏列（操作列不进来：它带着回收/彻底删除的出口）
     expect(labels).toEqual(["用例", "优先级", "覆盖", "数据集", "追加断言", "提取器",
-      "可执行", "版本", "创建人", "创建时间", "更新时间"]);
+      "可执行", "执行结果", "通过率", "版本", "创建人", "创建时间", "更新时间"]);
     const byLabel = (t: string) => {
       const boxes = within(panel).getAllByRole("checkbox");
       return boxes[labels.indexOf(t)] as HTMLInputElement;
     };
     expect(labels.filter((_, i) => (within(panel).getAllByRole("checkbox")[i] as HTMLInputElement).checked))
-      .toEqual(["用例", "优先级", "覆盖", "可执行"]);
+      .toEqual(["用例", "优先级", "覆盖", "可执行", "执行结果", "通过率"]);
     fireEvent.click(byLabel("提取器"));
     await screen.findByTestId("case-extractor-tag");
     expect(thead()).toContain("提取器");
@@ -120,13 +127,13 @@ describe("D508 用例列表默认可见列 ≤ 8", () => {
     expect(document.querySelector(".ant-table-cell-fix-right")).toBeTruthy();
   });
 
-  it("用户把列全勾回来：11 列 + 勾选 + 操作 = 13 根 th（列设置不裁列，横滚兜住）", async () => {
+  it("用户把列全勾回来：13 列 + 勾选 + 操作 = 15 根 th（列设置不裁列，横滚兜住）", async () => {
     // 显式 pref 全显：hidden 里一个键都没有
     localStorage.setItem(KEY, JSON.stringify({ hidden: [] }));
     mockBackend([caseRow()]);
     renderList();
     await screen.findByTestId("case-row");
-    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(13);
+    expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(15);
     // 默认收起列的显式 pref 腿：勾回来就得真画（applyColumnPrefs 按 pref，不再看 defaultHidden）
     expect(screen.getByTestId("case-version-c1").textContent).toBe("v2.1");
     expect(screen.getByTestId("case-owner-c1").textContent).toBe("系统管理员");

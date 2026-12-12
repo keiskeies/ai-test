@@ -1135,9 +1135,25 @@ class CaseListIn(BaseModel):
 
 
 class CaseListRowOut(CaseOut):
-    """D333：列表行带「我关注了没」。创建/更新/恢复回执仍是 CaseOut（没查关注表就不许说）。"""
+    """D333：列表行带「我关注了没」。创建/更新/恢复回执仍是 CaseOut（没查关注表就不许说）。
+
+    D509 追加「执行结果 / 通过率」字段（对齐 MS 用例列表 execResult / passRate）：
+    - last_run_status/last_run_id/last_run_at 是**最近一次** run_record 的结果、run id
+      与时刻，没跑过 = None（前端画「—」；None ≠ 失败）。last_run_id 让结果徽标能像
+      MS 那样点开最近一份报告。
+    - pass_total/pass_passed/pass_rate 是**历史全量**口径：pass_rate = passed 次数 ÷ 全部 run
+      次数，没跑过 = None（0.0 是「跑过且一次没过」，两个都得画得出来）。分子单独给一格：
+      「50%（1/2）」里的那个 1 用 rate×total 反推会抖，而 SQL 本来就数出来了。
+    其余写回执（CaseOut）不查 run_record，也就一个都不许说。
+    """
 
     followed: bool = False
+    last_run_status: str | None = None
+    last_run_id: str | None = None
+    last_run_at: str | None = None
+    pass_total: int = 0
+    pass_passed: int = 0
+    pass_rate: float | None = None
 
 
 class CaseDetailOut(CaseOut):

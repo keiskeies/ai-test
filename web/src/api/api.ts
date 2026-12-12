@@ -112,6 +112,21 @@ export interface CaseRow {
    */
   version_id?: string | null;
   version_name?: string | null;
+  /**
+   * D509：用例列表「执行结果 / 通过率」两列（对齐 MS execResult / passRate）。
+   * 口径两句话说清：last_run_* 是**最近一次**，pass_rate 是**历史全量**。
+   * 没跑过 = last_run_status/last_run_at 为 null 且 pass_total 为 0 ⇒ 画「—」；
+   * 跑过但一次没过 = pass_rate 0 而非 null，这是两句不同的话，不许合并成「0%」。
+   * last_run_id 是结果徽标的落点（点开最近一份报告 #/reports/{id}，MS 同行为）；
+   * 后端与 last_run_status 同写同缺，缺了就不画链接——指向空报告的链接是假门。
+   */
+  last_run_status?: string | null;
+  last_run_id?: string | null;
+  last_run_at?: string | null;
+  pass_total?: number;
+  /** 分子（历史 passed 次数）：后端 SQL 数出来的，前端不许用 rate×total 反推。 */
+  pass_passed?: number;
+  pass_rate?: number | null;
 }
 
 export interface DatasetRow {
