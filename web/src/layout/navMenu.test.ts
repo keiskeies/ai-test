@@ -150,6 +150,23 @@ describe("模块显隐", () => {
     const ps = leafPaths(modulesFor(false, ALL_ON));
     expect(ps.has("/system/dashboard")).toBe(false);
   });
+
+  // D-5（2026-12-13 计划）原文写的是「把 platform 加进 PLATFORM_ONLY，MEMBER 侧栏就看不到平台治理」。
+  // 照做会造出新 bug：服务集成 / 资源池 / 插件管理 / 版本视图这四枚的读门不带 system: 前缀，
+  // 普通成员在后端真读得到（后端只恒补 `-system:*`，iam/project_services.py:37），而它们的侧栏
+  // 叶子全是 hidden —— /platform 里那几枚 tab 是它们**唯一的菜单入口**。整条入口按身份藏掉，
+  // 等于把这四项对普通成员物理隐藏（把能力藏没，是假门的反方向）。
+  // 所以裁定是：筛子不动，收敛发生在页内（pages/platformGovernance.tsx 按条目读门过滤）。
+  // 这条钉的就是「筛子不许按身份动」—— 谁把 platform 塞进 PLATFORM_ONLY，这里先红。
+  it("平台治理入口对所有角色留在导航里（D-5 的收敛在页内，不在这条筛子上）", () => {
+    expect(leafKeySet(MENU.filter((g) => g.key === "g-sys"))).toContain("platform");
+    // 非系统管理员：入口在。点进去看到的是按读门筛过的几枚（钉在 shell.test.tsx 的 D-5 那组），
+    // 一项都读不到时是一句人话，不是 403、也不是空的 11 格 —— 与 navMenu.tsx 里 PLATFORM_ONLY
+    // 上方那句既有口径一致：「路由本身不藏：直访仍进得去，页面给诚实空态」。
+    expect(leafPaths(modulesFor(false, ALL_ON))).toContain(ROUTES.platform);
+    // 正对照：系统管理员同一条也在（这条筛子对他不筛）。
+    expect(leafPaths(modulesFor(true, ALL_ON))).toContain(ROUTES.platform);
+  });
 });
 
 describe("分组归属（I-1：测试计划回归测试跟踪）", () => {

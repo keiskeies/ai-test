@@ -32,6 +32,11 @@ import Shell from "./shell";
 import { resetShellTabs } from "./shellTabsStore";
 import { modulesFor } from "./navMenu";
 import PlatformGovernancePage from "../pages/platformGovernance";
+// D-5「谓词同源」那几条要拿独立页当对照：入口画不画，得和那一页自己的门比出来。
+import ResourcePoolsPage from "../pages/resourcePools";
+import AuditLogsPage from "../pages/auditLogs";
+import SystemDashboardPage from "../pages/systemDashboard";
+import ModelConfigPage from "../pages/modelConfig";
 
 // ProLayout 用 matchMedia 判断断点；jsdom 没有 matchMedia，桌面断点查询会落到「移动端」,
 // 侧栏菜单整棵不渲染（实测：nav-mcp/nav-plans 找不到，而真浏览器 1440 一切正常）。
@@ -229,7 +234,9 @@ describe("ChangePasswordModal 校验与提交", () => {
 
 describe("二期模块入口已翻真", () => {
   it("MCP / Skills 不再出现在导航里，改从「项目设置 → 平台管理」进入；直访路由仍可达", async () => {
-    global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
+    // 末尾会摆平台管理员态渲染平台治理，而它首屏那一块（模型配置）挂载就取数：
+    // 桩必须按真接口形状给（见下面 stubPlatformFetch 的注）。
+    stubPlatformFetch();
     const { unmount } = render(
       <MemoryRouter initialEntries={["/settings/mcp"]}>
         <Routes>
@@ -248,6 +255,10 @@ describe("二期模块入口已翻真", () => {
     expect(screen.queryByTestId("nav-skills")).toBeNull();
     cleanup();
     // 入口在平台治理的左侧 tab 里（2026-12-10 起是页内 tab，不占路由）。
+    // 2026-12-13 D-5：那 11 枚 tab 现在按条目读门过滤，MCP / Skills 的门带 isSysAdmin
+    // （pages/settings.tsx:146-147），所以要摆平台管理员态才谈得上「入口在不在」——
+    // 用 setState 而不是自造 signIn 助手，口径同 ProjectGate.test.tsx:218。
+    useAuth.setState({ user: { ...USER, is_system_admin: true }, project: READONLY_PROJECT, ready: true });
     render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
     expect(screen.getByTestId("platform-tab-mcp")).not.toBeNull();
     expect(screen.getByTestId("platform-tab-skills")).not.toBeNull();
@@ -300,10 +311,19 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
 // 旧断言钉的是「nav-notify 按身份显隐」。新 IA 下这些页对**所有身份**都不在导航里，
 // 身份门禁仍在（设置页的 Tab 只对系统管理员显示）。这里钉两件事：
 // ① 可见叶子集合不再含这些落点（不许悄悄回流）；② 平台管理索引页列出全部入口。
-/** 平台治理的 11 个分区 key（页内 tab 标识，不是 URL）。 */
+/** 平台治理的 11 个分区 key（页内 tab 标识，不是 URL）。
+ *  数组顺序 = 常量数组顺序 = 左侧页签顺序：权限只决定画不画，**不重排**
+ *  （口径同 settings.tsx:9-10），所以下面每条断言都比全等而不是比集合。 */
 const PLATFORM_TAB_KEYS = [
   "models", "integrations", "resource-pools", "plugins", "mcp", "skills",
   "notify-channels", "system-parameters", "audit-logs", "system-dashboard", "version-view",
+];
+/** I-3 的四段标题与段内成员（依据是 settings/platformEntries.tsx 头部那份既有顺序理由）。 */
+const PLATFORM_GROUPS: Array<[string, string[]]> = [
+  ["模型与能力", ["models", "integrations", "resource-pools", "plugins"]],
+  ["扩展", ["mcp", "skills"]],
+  ["平台基础", ["notify-channels", "system-parameters"]],
+  ["回看", ["audit-logs", "system-dashboard", "version-view"]],
 ];
 const PLATFORM_PATHS = [
   "/models", "/integrations", "/resource-pools", "/plugins", "/settings/mcp", "/settings/skills",
@@ -311,20 +331,152 @@ const PLATFORM_PATHS = [
   "/system/dashboard",
 ];
 
+/** 平台治理那几页挂载时会真取数：给一个「按接口给形状」的桩。
+ *  形状必须对上生产接口，否则渲染期就抛 TypeError（`providers.filter is not a function`）——
+ *  那是桩不像真接口造成的噪音，不是被测代码的错：
+ *  · `/model-providers` 返回**数组本体**（api/modelProvider.ts:61 `get<Provider[]>`）；
+ *  · 其余列表接口返回 `{ items: [] }`（api/platformOps.ts 的 pools / integrations）。
+ *  SideTabs 只渲染当前那一块（ui/SideTabs.tsx 头注），所以每次只有一页在取数。 */
+function stubPlatformFetch(): void {
+  global.fetch = vi.fn(async (input: RequestInfo | URL) => res(200,
+    String(input).includes("/model-providers") ? [] : { items: [], kinds: [], total: 0 },
+  )) as unknown as typeof fetch;
+}
+
+/** 渲染平台治理，并给出「DOM 里现在画了什么」的两个读数（都按 DOM 顺序，含顺序）。 */
+function renderPlatform() {
+  render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
+  /** tab 序列：前缀只命中页签按钮，platform-panel 不在其内。 */
+  const tabKeys = (): string[] => Array.from(
+    document.querySelectorAll('[data-testid^="platform-tab-"]'),
+  ).map((n) => (n as HTMLElement).dataset.testid!.replace("platform-tab-", ""));
+  const groupLabels = (): string[] => Array.from(
+    document.querySelectorAll('[data-testid="tp-side-tab-group"]'),
+  ).map((n) => n.textContent ?? "");
+  return { tabKeys, groupLabels };
+}
+
 describe("平台治理入口：导航不再平铺、平台管理索引页承接", () => {
   it("可见叶子不含任何平台治理路径（系统管理员也一样）", () => {
     const paths = new Set(modulesFor(true, () => true).flatMap((m) => m.leaves.map((l) => l.to)));
     for (const p of PLATFORM_PATHS) expect(paths.has(p)).toBe(false);
   });
 
+  // D-5 系统管理员态：行为不变（11 枚全在），只是多了分段标题（I-3）。
   it("平台治理页列出全部 11 个分区（左侧 tab，切 tab 不动路由）", () => {
     // 2026-12-10：索引卡片改成左侧垂直 tab；tab 是页内状态，不挂子路由。
-    render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
-    for (const k of PLATFORM_TAB_KEYS) {
-      expect(screen.getByTestId(`platform-tab-${k}`)).not.toBeNull();
+    // 2026-12-13 D-5：这条测的是「索引页不漏项」，而漏项的判据必须在**全都可读**的身份下量——
+    // 挂在默认的 READONLY 态上，「被权限过滤掉」和「常量数组里就没有」在断言里长一个样。
+    useAuth.setState({ user: { ...USER, is_system_admin: true }, project: READONLY_PROJECT, ready: true });
+    // 首屏那一块是模型配置，它挂载就取 /model-providers（pages/modelConfig.tsx:521）。
+    stubPlatformFetch();
+    const { tabKeys, groupLabels } = renderPlatform();
+    // 全等（含顺序）而不是逐条 includes：少一枚、或顺手重排，都该红。
+    expect(tabKeys()).toEqual(PLATFORM_TAB_KEYS);
+    // 无障碍名只取标题（ui/SideTabs.tsx 头注 :10-11）：分段标题不许成为任何 tab 的名字。
+    for (const tab of screen.getAllByRole("tab")) {
+      const name = tab.getAttribute("aria-label") ?? "";
+      expect(PLATFORM_GROUPS.some(([label]) => label === name),
+        "分段标题不该是某枚 tab 的名字：" + name).toBe(false);
     }
+    // I-3：四段标题按四类出现，且顺序未变（分组只给既有顺序加标题，不重排）。
+    expect(groupLabels()).toEqual(PLATFORM_GROUPS.map(([label]) => label));
+    // 「标题 + tab」的完整序列逐位比对：段标题与它的成员错位 = 分组是假的。
+    const seq = Array.from(
+      document.querySelectorAll('[data-testid="tp-side-tab-group"], [data-testid^="platform-tab-"]'),
+    ).map((n) => (n.getAttribute("data-testid") === "tp-side-tab-group"
+      ? "§" + (n.textContent ?? "")
+      : (n as HTMLElement).dataset.testid!.replace("platform-tab-", "")));
+    expect(seq).toEqual(PLATFORM_GROUPS.flatMap(([label, keys]) => ["§" + label, ...keys]));
+  });
+
+  // D-5 普通成员态：只画读得到的那几枚，其余**整个不在 DOM**（不是 disabled 灰条——
+  // 灰条点了没动静就是假门，口径同 D165 的 nav-notify）。
+  it("普通成员只看到读得到的 4 枚，其余 7 枚不在 DOM", () => {
+    // 与后端真实下发一致的那份 perms：READONLY 是 ["*:read", "-system:*"]
+    // （backend/app/modules/iam/roles.py:14，后端再恒补 PLATFORM_DENY，project_services.py:57）。
+    // 本文件顶部那份 READONLY_PROJECT 的 my_perms **漏了** `-system:*`，所以这里另造一份而不用它：
+    // 拿漏了拒绝位的 fixture 量可见性，会多测出一枚真实成员根本看不见的入口（报告里记账）。
+    useAuth.setState({
+      user: USER,
+      project: { ...READONLY_PROJECT, my_perms: ["*:read", "-system:*"] },
+      ready: true,
+    });
+    stubPlatformFetch();
+    const { tabKeys, groupLabels } = renderPlatform();
+    expect(tabKeys()).toEqual(["integrations", "resource-pools", "plugins", "version-view"]);
+    // 段标题跟着成员走：整段被筛空时那行标题也不画（「扩展」两项都不可读 → 标题不许悬空，
+    // 悬空的标题就是在预告一组根本不存在的内容）。
+    expect(groupLabels()).toEqual(["模型与能力", "回看"]);
+    for (const k of ["models", "mcp", "skills", "notify-channels", "system-parameters",
+      "audit-logs", "system-dashboard"]) {
+      expect(screen.queryByTestId(`platform-tab-${k}`), k + " 该整枚不在 DOM").toBeNull();
+    }
+
+    // 同一份 perms 下，不可读的那两枚在自己的独立页上仍是 locked ——
+    // 说明上面不画不是「顺手多藏」，而是它们本来就把人挡在门外。
+    render(<MemoryRouter><AuditLogsPage /></MemoryRouter>);
+    expect(screen.getByText("没有审计日志权限")).not.toBeNull();
+    render(<MemoryRouter><SystemDashboardPage /></MemoryRouter>);
+    expect(screen.getByText("没有系统仪表盘权限")).not.toBeNull();
+  });
+
+  // D-5 裁定 1 的不变量：「/platform 里画不画这枚 tab」与「这一页自己放不放人」必须同真同假。
+  // 两个方向都是 bug：画了点进去 403（假门）；不画而那页其实可读（把能力藏没了）。
+  // 挑资源池这一枚（门是裸 can，pages/resourcePools.tsx:11）在两份 perms 下各量一次 ——
+  // 只量「可读」那一半的话，把 read 写成 () => true 也不会红。
+  it("谓词同源：入口画不画与那一页自己的门同真同假（资源池）", () => {
+    stubPlatformFetch();
+    // ① 可读：入口画它，且那一页不画「没权限」那句。
+    useAuth.setState({
+      user: USER, project: { ...READONLY_PROJECT, my_perms: ["resource:pool:read"] }, ready: true,
+    });
+    render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
+    expect(screen.queryByTestId("platform-tab-resource-pools")).not.toBeNull();
+    cleanup();
+    render(<MemoryRouter><ResourcePoolsPage /></MemoryRouter>);
+    expect(screen.getByTestId("resource-pools-page")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("没有资源池读取权限");
+    cleanup();
+    // ② 不可读：入口不画它，且那一页自己说没权限（两边一起关，不是只关一边）。
+    useAuth.setState({
+      user: USER, project: { ...READONLY_PROJECT, my_perms: ["api:def:read"] }, ready: true,
+    });
+    render(<MemoryRouter><PlatformGovernancePage /></MemoryRouter>);
+    expect(screen.queryByTestId("platform-tab-resource-pools")).toBeNull();
+    cleanup();
+    render(<MemoryRouter><ResourcePoolsPage /></MemoryRouter>);
+    expect(document.body.textContent).toContain("没有资源池读取权限");
+  });
+
+  // D-5 零可读态：一项都不画时整页一句人话（既不是 11 格 locked 卡，也不是空白页）。
+  it("一项都读不到时整页一句人话，且不画任何页签", () => {
+    // my_role: "" 才是「真空」：patternsForProject 回落到 ROLE_PATTERNS[""] ?? []（auth/perms.ts:49），
+    // 而 can() 对空数组直接 false（auth/perms.ts:33）。project: null 反而未必空 ——
+    // 它会命中内置表兜底，所以这里不能只把 project 置 null。
+    useAuth.setState({ user: USER, project: { ...READONLY_PROJECT, my_role: "", my_perms: [] }, ready: true });
+    stubPlatformFetch();
+    const { tabKeys, groupLabels } = renderPlatform();
+    expect(tabKeys()).toEqual([]);
+    expect(groupLabels()).toEqual([]);
+    expect(screen.queryByTestId("platform-panel")).toBeNull();
+    const locked = screen.getByTestId("platform-governance-locked");
+    expect(locked.textContent).toContain("平台治理只对平台管理员开放");
+    expect(locked.textContent).toContain("需要开通请联系平台管理员");
+    // 「没权限」与「加载失败」是两句不同的话（agent-rules §4）：这句不许带上重试的口吻。
+    expect(locked.textContent).not.toMatch("重试");
+    // 整页那句不许和「列全部类目」的抬头说明同时出现（一句说看不到、一句列出全部 = 自相矛盾）。
+    expect(document.body.textContent).not.toContain("平台级配置与治理：模型、集成、资源池");
+
+    // 同真同假的另一半：这一页自己在同样 perms 下也是 locked，不是「入口藏了、页面其实放行」。
+    // 只挑**自己就带 isSysAdmin** 的门做代表（pages/modelConfig.tsx:673）；完整的两向核对钉在
+    // 上面那条「谓词同源」里。裸 can 那几族不能在这里钉：顶部 fixture 漏了 `-system:*`，
+    // 拿它量会测出假阴性。
+    render(<MemoryRouter><ModelConfigPage /></MemoryRouter>);
+    expect(screen.getByText("没有模型治理权限")).not.toBeNull();
   });
 });
+
 
 // ── D318 项目应用开关 → 导航叶子（后端 description 那句「项目菜单显示…」的兑现点）──────
 // 形状钉三件：① 关掉的那一项整条不在 DOM（不是 disabled 灰条——灰条点了没动静就是假门，

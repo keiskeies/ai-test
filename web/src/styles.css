@@ -2412,6 +2412,20 @@ tr.tp-row-drop-target > td { background: var(--tp-bg-selected); }
   font-size: var(--tp-fs-xs); color: var(--tp-text-3); line-height: 16px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* 左侧页签的分段标题（2026-12-13 I-3：平台治理 11 项按用途分四段，见 ui/SideTabs.tsx）。
+   必须新起一个类而不能只拼 tp-text-sm / tp-secondary：这两件事没有现成类能表达 ——
+   ① 左边线与 .tp-side-tab 的文字列对齐（.tp-side-tab 的 padding-left 就是 14px，见同文件
+      .tp-side-tab 那一段；标题压着页签文字的左边线才像「一组的名字」，而不是轨道边的一条孤立灰字）。
+   ② 上留白让标题离**自己这一组**更近、离上一组更远（不拉开就会被读成上一组最后一项的脚注，
+      分了组反而更糊）。上留白取 --tp-gap-xs、下留白取 .tp-side-nav 的 gap（2px），
+      两侧都不是新数字。
+   它是 .tp-side-nav（flex column）的普通子节点，不参与卡→分栏→正文的满高链，
+   所以 pageLayout.contract.test.ts 钉的 .tp-side-card / -split / -body 三条规则不受它影响。 */
+.tp-side-tab-group {
+  padding: var(--tp-gap-xs) var(--tp-gap-sm) 2px 14px;
+  font-size: var(--tp-fs-sm); line-height: 18px; font-weight: 600;
+  color: var(--tp-text-3);
+}
 /* 与 .tp-fill-body 并用（由调用方传）：满高链与 .tp-tablecard 的表体自滚都认那个类。
    这里只补卡内的左右留白与"内容自己滚"。 */
 .tp-side-body {
