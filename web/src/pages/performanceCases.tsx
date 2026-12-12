@@ -5,7 +5,7 @@
 // G07 起本页只有两个写口：**新建**走 PerfCreateTabs 四来源页签（手动 / 从接口用例转换 /
 // 从场景创建 / 导入 JMX），**编辑**走本页原来的弹窗。原弹窗的"新建"那一档已删——同一件事
 // 留两条路径，用户无法判断哪条是正门，两个表单也会各自漂移。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 // D296：版本筛选（版本视图页跳进来的入口与手工切换同一个控件）
 import { useVersionOptionsFetch } from "../shared/versionOptions";
@@ -29,6 +29,8 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { perfApi } from "../api/performance";
 import type { PerfCase, PerfCaseUpdateBody, PerfAssertion, OnSampleError } from "../api/performance";
+import { useServerList } from "../shared/useServerList";
+import { ListPager } from "../shared/listPagination";
 import { fmtTime } from "../shared/timefmt";
 import EnvSelect from "../api/EnvPanel";
 import ModalShell from "../ui/ModalShell";
@@ -38,6 +40,10 @@ import PerfCreateTabs from "./performance/PerfCreateTabs";
 import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint, onSampleErrorLabel } from "./performance/onSampleError";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+/** 取数失败的整页口径（P0-3 起由 useServerList 的 errorText 完全接管，见 Workbench 内注释）。
+ *  两个消费点共用这一句：卡头 Alert 与空态的 error 变体 —— 同一件事在一张卡里说两遍时，
+ *  措辞必须一字不差，否则用户会以为是两个不同的故障。 */
+const FAILURE_TEXT = "性能用例列表没取到（网络不通或权限变了）";
 const RESULT_META: Record<string, { color: string; label: string }> = {
   passed: { color: "success", label: "通过" },
   failed: { color: "error", label: "失败" },
@@ -130,25 +136,40 @@ function Workbench() {
   const canDelete = can(perms, "performance:case:delete");
   const canRun = can(perms, "performance:case:run");
 
-  const [items, setItems] = useState<PerfCase[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // P0-3：页码分页。此前本页**没有页码**（请求不带 current/size → 后端按 size=50 出第一页、
+  // total 白拿），第 51 条起在界面上物理不存在，而「新建用例」的空态照样只在零行时出现 ——
+  // 用户看到的是「我这有 200 条压测用例，界面里只有 50 条」，没有任何一句话说得出这件事。
+  // 默认档位 20 = ListPager 档位表（20/50/100，shared/listPagination.tsx:22）里的真值，
+  // 口径同 adbCases.tsx:101 孪生页。
+  const [current, setCurrent] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
   const [editing, setEditing] = useState<PerfCase | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
-  const [recycled, setRecycled] = useState(false);
+  // 「改了筛选轴必回第 1 页」钉在写入口（adbCases.patchFilters 同款）：停在第 3 页换轴，
+  // 落的是新条件下无关的切片、甚至越过末页的空页（listPagination.tsx 注释③ 的 hazard）。
+  const [recycled, setRecycledRaw] = useState(false);
+  const setRecycled = (v: boolean): void => { setRecycledRaw(v); setCurrent(1); };
   const [copying, setCopying] = useState<PerfCase | null>(null);
   const [copyName, setCopyName] = useState("");
   // 快捷搜索（服务端 keyword：名称/请求地址/标签三列 OR）。打字只动 kwDraft，
-  // 提交才进 load 依赖——否则「下单压测」四个字会打出四条请求。
+  // 提交才进 query 依赖——否则「下单压测」四个字会打出四条请求。
   const [kwDraft, setKwDraft] = useState("");
-  const [kw, setKw] = useState("");
+  const [kw, setKwRaw] = useState("");
+  // 提交搜索同样回第 1 页：在第 3 页搜一个只命中 2 条的词，页码留着就是一张空表配
+  // 「共 2 条」，而那句「当前筛选下没有性能用例」会是假话（筛选明明有命中）。
+  const setKw = (v: string): void => { setKwRaw(v); setCurrent(1); };
   // D296：版本筛选的真相在全局（顶栏与页面控件同一个 store）；URL 只做进场口径。
   const [sp] = useSearchParams();
   const gvVersion = useCurrentVersion(pid);
-  const setGvVersion = useGlobalVersion((s) => s.setVersion);
+  const setGvVersionRaw = useGlobalVersion((s) => s.setVersion);
+  // 版本轴同理回第 1 页。顶栏那枚控件写的也是同一个 store，所以本页不能替它记页码 ——
+  // 这里包一层只动 current，不动版本真相（真相仍在全局 store）。
+  const setGvVersion = useCallback((v: string | null): void => {
+    setGvVersionRaw(v); setCurrent(1);
+  }, [setGvVersionRaw]);
   // 认领：本页挂载即声明「我现在在 pid 这个项目」——项目变了要清掉上一个项目的版本，
   // 否则会拿旧项目的版本 id 去筛，界面上看就是「这个项目的用例全没了」。
   const bindGv = useGlobalVersion((s) => s.bind);
@@ -158,18 +179,56 @@ function Workbench() {
   // 失败样本策略的副标题要随选择变（getFieldValue 不触发重渲染，useWatch 才会）。
   const oseValue = Form.useWatch("on_sample_error", form);
 
-  const load = useCallback(async (): Promise<void> => {
-    setLoading(true); setFailed(false);
-    try {
-      const page = await perfApi.list(pid, {
-        version_id: versionFilter, recycled, keyword: kw.trim() || undefined,
+  // 取数交 shared/useServerList（P0-3）。为什么不是继续自己写 load()：分页一旦存在，
+  // 「连点第 2 页、第 3 页」就是可达路径，而旧 load() 谁先回来谁上屏 ——
+  // 结果是页脚写着第 3 页、表里是第 2 页的内容。useServerList 的请求代次（②）与
+  // 「失败清行清 total」（③）正是为这两件事写的（shared/useServerList.ts 文件头）。
+  const query = useMemo(() => ({
+    pid, recycled, kw: kw.trim(), versionFilter, current, pageSize,
+  }), [pid, recycled, kw, versionFilter, current, pageSize]);
+  const { rows: items, total, loading, error, reload } = useServerList<PerfCase, typeof query>({
+    query,
+    enabled: canRead,
+    load: async (q) => {
+      const page = await perfApi.list(q.pid, {
+        version_id: q.versionFilter, recycled: q.recycled, keyword: q.kw || undefined,
+        // 只带 current、**永不带 cursor**：两者同时到场后端 400
+        // （performance/services.py:543-547，「我在哪」的两套真相一起到场）。
+        current: q.current, size: q.pageSize,
       });
-      setItems(page.items);
-    } catch {
-      setItems([]); setFailed(true);
-    } finally { setLoading(false); }
-  }, [pid, versionFilter, recycled, kw]);
-  useEffect(() => { if (canRead) void load(); }, [canRead, load]);
+      // total 只从响应来，永不由 rows.length 现攒（adbCases.tsx:189 同口径）；
+      // 缺键 → null → ListPager 整块不渲染（假「共 0 条」禁令，listPagination.tsx:43）。
+      return { items: page.items, total: page.total ?? null };
+    },
+    // 本页的失败口径是**整页一句话**（卡头 Alert 与空态共用，见下方 failed 的两处用法），
+    // 不是逐错的诊断文本 ⇒ errorText 传函数＝完全接管，后端原文不进界面。
+    // 这是本页既有行为（原 `catch {}` 本就丢弃后端 message），本次只是搬进 hook。
+    errorText: () => FAILURE_TEXT,
+  });
+  // 「没取到」在本页有两个形状（卡头 Alert + 空态 error 变体），必须同一拍 ⇒ 同一个 error。
+  const failed = error !== null;
+
+  // 越过末页自己收回来：停在第 3 页把这一页最后几条回收掉，后端回 items 空 + total 照实
+  // （`core/errors.py:218` 明文「current 越过末页不是错误」），于是屏上是一张空表配一句
+  // 「共 40 条」，而空态会按「零行 = 真没建过」说「还没有性能用例」并劝人新建 —— 三张嘴
+  // 互相打脸。页码归属是页面的事（listPagination.tsx:66），所以由页面把它夹回末页。
+  // 收敛性：目标页 = ceil(total/size)，夹过一次 current === 目标页，之后每条前置条件都
+  // 不成立 ⇒ 单步收敛，不会来回翻页；`!loading` 保证不与在途请求抢着改 query。
+  useEffect(() => {
+    if (loading || failed || total === null || items.length > 0) return;
+    // 目标末页由 total/pageSize 现算，不是常量：写死「回到第 1 页」会把用户从第 3 页
+    // 踹到第 1 页 —— 他要看的行不在那儿，那样只是换一种谎。
+    const lastPage = Math.max(1, Math.ceil(total / pageSize));
+    if (current > lastPage) setCurrent(lastPage);
+  }, [loading, failed, total, items.length, current, pageSize]);
+
+  /** 「服务端说有、这一页没取回」：上面那一夹能治的都已经治了，剩下的这种（同页里最后一批
+   *  被别人删掉、total 与页切片的瞬时不一致）界面上仍会出现零行 + 非零 total。
+   *  这一格必须自己有一句话，因为 `first` 那两句「还没有性能用例」会被页脚「共 N 条」
+   *  当场反驳；而 `error` 也不对 —— 请求是成功的，我们不知道出了什么错。
+   *  变体取 `filtered` 是三者里唯一不说谎的：它说的是「这套条件下没拿到行」，
+   *  既不承诺"库是空的"，也不承诺"取数坏了"。 */
+  const beyondEnd = !failed && total !== null && total > 0 && items.length === 0;
   // D296：URL 只做进场口径（版本视图页跳过来时写进全局一次）
   useEffect(() => {
     const v = sp.get("version_id");
@@ -179,10 +238,13 @@ function Workbench() {
   const versionOpts = useVersionOptionsFetch(pid);
 
   // 勾选列全站统一（2026-12-11）：版本 / 回收站视图 / 关键词都是「看到什么」的筛选轴，
-  // 变一个就清空勾选；本页没有页码（单页取全量），所以不存在「切页清勾选」的问题。
+  // 变一个就清空勾选。P0-3 起**页码也算这一类轴**：批量动作只按当前可见行算目标
+  // （下面的 batchRemove 就是 `items.filter(...)`），第 2 页留下的勾选翻到第 3 页再按下去，
+  // 操作的是屏幕上根本看不见的行 —— adbCases.tsx:118 把 current/pageSize 一并纳入 resetKey，同口径。
   const sel = useRowSelect<PerfCase>({
     rows: items, getId: (r) => r.id, testIdPrefix: "perf-case",
-    resetKey: (versionFilter ?? "") + "|" + String(recycled) + "|" + kw,
+    resetKey: (versionFilter ?? "") + "|" + String(recycled) + "|" + kw + "|"
+      + String(current) + "|" + String(pageSize),
   });
   const [batchBusy, setBatchBusy] = useState(false);
 
@@ -232,7 +294,7 @@ function Workbench() {
         message.success("已保存");
       }
       setEditing(null);
-      void load();
+      void reload();
     } catch { /* client 已 toast */ } finally { setSaving(false); }
   }
 
@@ -242,7 +304,7 @@ function Workbench() {
       const out = await perfApi.run(c.id, { project_id: pid, case_id: c.id });
       message.success("压测完成：" + out.total_requests + " 次请求");
       nav("/performance-reports/" + out.run_id);
-      void load();
+      void reload();
     } catch { /* client 已 toast */ } finally { setRunningId(null); }
   }
 
@@ -255,7 +317,7 @@ function Workbench() {
         try {
           await perfApi.remove(c.id, { project_id: pid, case_id: c.id });
           message.success("已回收");
-          void load();
+          void reload();
         } catch { /* client 已 toast */ }
       },
     });
@@ -270,7 +332,7 @@ function Workbench() {
       message.success("性能用例已复制");
       setCopying(null);
       setCopyName("");
-      void load();
+      void reload();
     } catch { /* client 已 toast */ } finally { setSaving(false); }
   }
 
@@ -278,7 +340,7 @@ function Workbench() {
     try {
       await perfApi.restore(c.id, { project_id: pid, case_id: c.id });
       message.success("已恢复性能用例");
-      void load();
+      void reload();
     } catch { /* client 已 toast */ }
   }
 
@@ -300,7 +362,7 @@ function Workbench() {
             (c) => c.id, (c) => c.name);
           announceBatch(res, "已回收");
           sel.clear();
-          await load();
+          await reload();
         } finally { setBatchBusy(false); }
       },
     });
@@ -317,7 +379,7 @@ function Workbench() {
         (c) => c.id, (c) => c.name);
       announceBatch(res, "已恢复");
       sel.clear();
-      await load();
+      await reload();
     } finally { setBatchBusy(false); }
   }
 
@@ -406,7 +468,7 @@ function Workbench() {
     <div className="tp-fill tp-fill-body" data-testid="perf-workbench">
       <ListPanel toolbar={(<>
       {failed && <Alert type="error" showIcon style={{ marginBottom: 12 }}
-        message="性能用例列表没取到（网络不通或权限变了）" />}
+        message={error ?? FAILURE_TEXT} />}
       {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量回收]
           （performance:case:delete），回收站 [批量恢复]（performance:case:update）；
           两位都没有的人只看到「导出所选」——勾选列照常出现，但不摆一颗点了就 403 的假按钮。 */}
@@ -415,7 +477,7 @@ function Workbench() {
       <FilterBar actions={(
         <>
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
-            data-testid="perf-reload" onClick={() => void load()} /></Tooltip>
+            data-testid="perf-reload" onClick={() => void reload()} /></Tooltip>
           <Tooltip title="性能报告"><Button icon={<ChartOutlined />} aria-label="性能报告"
             data-testid="perf-open-reports" onClick={() => nav("/performance-reports")} /></Tooltip>
           {!recycled && canCreate && <Button type="primary" icon={<PlusOutlined />} data-testid="perf-new"
@@ -458,21 +520,27 @@ function Workbench() {
         onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
         locale={{ emptyText: (
           <div data-testid="perf-empty">
-            {/* 四种空态里这一页有三种要说：取数失败 / 筛选空手 / 真的还没建过。
-                拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条。
+            {/* 四种空态里这一页有四种要说：取数失败 / 库里明明有条数但这一页没取回 /
+                筛选空手 / 真的还没建过。
+                拿「还没有性能用例」盖住搜索结果为空，等于让用户再建一条；
+                盖住「第 3 页越过了末尾」同理 —— 页脚那句「共 40 条」会当场反驳它。
                 D417（规范 §8）：空态自带主行动——被筛空给「清除筛选」，真没建过给
                 「新建用例」（复用工具栏那枚的同一个 setCreateOpen(true)，不另造第二条创建路径）。
                 「清除筛选」不看新建权限：把自己筛空的人未必有建权，摘条件是读动作。 */}
             <EmptyState compact
-              variant={failed ? "error" : recycled || kw.trim() ? "filtered" : "first"}
+              variant={failed ? "error" : beyondEnd ? "filtered"
+                : recycled || kw.trim() ? "filtered" : "first"}
               title={failed ? "列表没取到"
+                : beyondEnd ? `共 ${total} 条，但这一页没有取回任何一行`
                 : recycled ? "回收站是空的"
                 : kw.trim() ? "当前筛选下没有性能用例"
                 : canCreate ? "还没有性能用例"
                 : "还没有性能用例"}
               desc={failed ? "以上方的失败提示为准。" : undefined}
-              primary={failed ? <Button size="small" onClick={() => void load()}>重试</Button>
-                : recycled ? undefined
+              primary={failed ? <Button size="small" onClick={() => void reload()}>重试</Button>
+                : beyondEnd ? <Button size="small" data-testid="perf-empty-reload"
+                    onClick={() => void reload()}>刷新</Button>
+                  : recycled ? undefined
                   : kw.trim() ? (
                     <Button size="small" data-testid="perf-empty-clear"
                       onClick={() => { setKwDraft(""); setKw(""); }}>清除筛选</Button>
@@ -482,6 +550,19 @@ function Workbench() {
                   ) : undefined} />
           </div>
         ) }}
+        // P0-3：页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上），
+        // 形状照抄 reports.tsx:518-528 —— 本页脚注无小字，所以是单子的居中版而不是三列 grid。
+        // `total === null` 时连壳一起撤：ListPager 自己不渲染（假「共 0 条」禁令），
+        // 留着 div 就只剩一条没有内容的卡底分隔线。
+        cardFooter={total === null ? undefined : (
+          <div className="tp-cardfoot--center">
+            <ListPager current={current} pageSize={pageSize} total={total}
+              onPage={setCurrent}
+              // 换档位必回第 1 页由**页面**负责（listPagination.tsx 注释③ + :66「第几页才算数
+              // 是页面的业务，不是控件的算术」）；口径同 caseReviews.tsx:630。
+              onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
+          </div>
+        )}
       />
       </ListPanel>
 
@@ -576,7 +657,7 @@ function Workbench() {
         permsCan={(p) => can(perms, p)}
         onCreated={(source) => {
           if (source === "manual" || source === "jmx") setCreateOpen(false);
-          void load();
+          void reload();
         }} />
 
       {/* 复制弹窗：深拷贝请求头/体/断言/负载参数/环境/标签/版本/公开性，不复制历史报告。 */}

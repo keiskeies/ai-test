@@ -309,9 +309,13 @@ export const JMX_LIMITS = {
 } as const;
 
 export const perfApi = {
+  // P0-3：`current` 是页码分页入口（后端 PerfCaseListIn.current，`performance/schemas.py:188-198`）。
+  // **cursor 与 current 互斥**：两者同时到场后端 400（`performance/services.py:543-547`，
+  // 「我在哪」的两套真相一起到场是调用方的 bug），所以本层的调用方只许带其中一个。
+  // 不带 current 时后端走游标老路径、`next_cursor` 有意义；带 current 时读 `total`（页脚「共 N 条」）。
   list: (projectId: string,
-         opts: { recycled?: boolean; cursor?: string; size?: number; version_id?: string;
-                 keyword?: string } = {}) =>
+         opts: { recycled?: boolean; cursor?: string; current?: number; size?: number;
+                 version_id?: string; keyword?: string } = {}) =>
     get<Page<PerfCase>>("/performance-cases?" + qs({ project_id: projectId, ...opts }), { silent: true }),
 
   get: (caseId: string, projectId: string) =>

@@ -51,7 +51,9 @@ function mockBackend() {
     const resp = (json: unknown, status = 200) =>
       ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
     if (url.includes("/performance-cases?") && method === "GET") {
-      return resp({ items: [CASE], next_cursor: null });
+      // P0-3：后端页码模式**必带 total**（core/errors.py:217 「total 在这里必给」），
+      // 夹具不给 total 就等于在测一条后端不会回的形状。
+      return resp({ items: [CASE], next_cursor: null, total: 1 });
     }
     if (url.endsWith("/performance-cases") && method === "POST") {
       return resp({ ...CASE, ...(body ?? {}), id: "c2" });
@@ -249,7 +251,7 @@ describe("performanceCases 复制 / 回收站 / 版本与环境（对齐 MS 性�
         ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
       if (url.includes("/performance-cases?") && method === "GET") {
         const recycled = url.includes("recycled=true");
-        return resp({ items: [recycled ? RECYCLED : listCase], next_cursor: null });
+        return resp({ items: [recycled ? RECYCLED : listCase], next_cursor: null, total: 1 });
       }
       if (url.endsWith("/performance-cases/c1/copy") && method === "POST") {
         return resp({ ...listCase, ...(body ?? {}), id: "c2" });
@@ -460,5 +462,185 @@ describe("performanceCases 快捷搜索", () => {
     fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
     await waitFor(() => expect(new URL(calls.filter((c) => c.url.includes("/performance-cases?"))
       .at(-1)!.url, "http://x").searchParams.has("keyword")).toBe(false));
+  });
+});
+
+// ── P0-3：总数与页码 ────────────────────────────────────────────────────────────
+// 这一组钉的不是「有没有分页器」，而是**分页一旦存在就新增的那几张嘴会不会互相打脸**：
+// ① 页脚「共 N 条」只认服务端 total（此前本页连 total 都不读，第 51 条起界面里不存在）；
+// ② 请求永不带 cursor（current+cursor 同传后端 400，performance/services.py:543-547）；
+// ③ 换档位 / 换筛选轴必回第 1 页；
+// ④ 越过末页（整页被删空）时页码自己收回末页，屏上不许同时出现「共 60 条」与
+//    「还没有性能用例」这两句互相反驳的话。
+function pageResp(items: PerfCase[], total: number | null): Response {
+  const body = { items, next_cursor: null, ...(total === null ? {} : { total }) };
+  return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(body)) } as unknown as Response;
+}
+
+/** 按 current/size 路由的列表桩。越界这一腿**故意**照后端真实行为回空 items + 真 total
+ *  （core/errors.py:218「current 越过末页不是错误」），不像 schedules.test.tsx:110 那样
+ *  在夹具里替前端夹回最后一页 —— 这里要测的正是前端怎么处置那一页空。 */
+function mockPaged(get: (current: number, size: number) => { items: PerfCase[]; total: number | null }): void {
+  calls = [];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+    calls.push({ url, method });
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    if (url.includes("/performance-cases?") && method === "GET") {
+      const q = new URL(url, "http://x").searchParams;
+      const r = get(Number(q.get("current") ?? "1"), Number(q.get("size") ?? "20"));
+      return pageResp(r.items, r.total);
+    }
+    if (url.includes("/envs?") && method === "GET") {
+      return resp({ items: [{ id: "env-1", project_id: "p1", name: "测试环境", position: 0, config: {} }], next_cursor: null });
+    }
+    return resp({ items: [], next_cursor: null });
+  }) as unknown as typeof fetch;
+}
+
+/** 第 current 页的 20 行：名称里带全局序号，断言「屏上是第几页的行」时不用数。 */
+function rowsOf(current: number, size: number, count: number): PerfCase[] {
+  const from = (current - 1) * size;
+  return Array.from({ length: Math.max(0, Math.min(size, count - from)) },
+    (_, i) => ({ ...CASE, id: "c" + (from + i + 1), name: "压测" + (from + i + 1) }));
+}
+
+const listGets = (): Call[] => calls.filter((c) => c.method === "GET" && c.url.includes("/performance-cases?"));
+const lastQ = (): URLSearchParams => new URL(listGets().at(-1)!.url, "http://x").searchParams;
+/** 页码一律走 .ant-pagination-item-N 类选择器（adbDevices.test.tsx:261 同款：AntD 往两汉字
+ *  按钮里插空格，文本断言不可用）。 */
+function clickPage(n: number): void {
+  fireEvent.click(screen.getByTestId("list-pager")
+    .querySelector(`.ant-pagination-item-${n} a`) as Element);
+}
+
+describe("performanceCases P0-3 总数与页码", () => {
+  it("请求带 current/size 且永不带 cursor；页脚「共 N 条」只认服务端 total", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
+    renderPage();
+    await screen.findByText("压测1");
+    const q = lastQ();
+    expect(q.get("current")).toBe("1");
+    expect(q.get("size")).toBe("20");   // 默认档位 20 = ListPager 档位表里的真值
+    expect(q.has("cursor"), "current 与 cursor 同传后端直接 400").toBe(false);
+    // 屏上只有 20 行而 total 是 137 → 页脚必须报 137，不是行数 20（现攒计数是旧谎）
+    await waitFor(() => expect(screen.getByTestId("list-pager").textContent).toContain("共 137 条"));
+    expect(screen.getAllByTestId("perf-row").length).toBe(20);
+  });
+
+  it("响应没有 total 键 → 页码整块不渲染，不报假「共 0 条」", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 1), total: null }));
+    renderPage();
+    await screen.findByText("压测1");
+    expect(screen.queryByTestId("list-pager")).toBeNull();
+    expect(document.body.textContent).not.toContain("共 0 条");
+  });
+
+  it("点第 3 页 → 恰好一条 current=3 的请求，屏上换成第 41–60 行", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
+    renderPage();
+    await screen.findByText("压测1");
+    const before = listGets().length;
+    clickPage(3);
+    await waitFor(() => expect(screen.getByText("压测41")).not.toBeNull());
+    expect(listGets().length).toBe(before + 1);
+    expect(lastQ().get("current")).toBe("3");
+    expect(screen.queryByText("压测1")).toBeNull();
+  });
+
+  it("停在第 3 页换档位到 50 → 恰好一条 size=50&current=1（换档位必回第 1 页）", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
+    renderPage();
+    await screen.findByText("压测1");
+    clickPage(3);
+    await waitFor(() => expect(lastQ().get("current")).toBe("3"));
+    const before = listGets().length;
+    // 档位文案由 AntD locale 拼装（测试环境「50 / page」），只认数字前缀。
+    const changer = screen.getByTestId("list-pager")
+      .querySelector(".ant-pagination-options-size-changer .ant-select-selector") as HTMLElement;
+    fireEvent.mouseDown(changer);
+    const contents = ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content";
+    await waitFor(() => expect(Array.from(document.querySelectorAll(contents))
+      .some((n) => (n.textContent ?? "").startsWith("50"))).toBe(true));
+    fireEvent.click(Array.from(document.querySelectorAll(contents))
+      .find((n) => (n.textContent ?? "").startsWith("50")) as Element);
+    await waitFor(() => expect(listGets().length).toBe(before + 1));
+    expect(lastQ().get("size")).toBe("50");
+    expect(lastQ().get("current"), "20 条/页停在第 3 页换成 50 条/页还停在第 3 页 = 落在无关切片").toBe("1");
+  });
+
+  it("停在第 3 页切回收站视图 / 提交搜索 → 都回第 1 页", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
+    renderPage();
+    await screen.findByText("压测1");
+    clickPage(3);
+    await waitFor(() => expect(lastQ().get("current")).toBe("3"));
+    fireEvent.click(screen.getByTestId("perf-recycled-switch"));
+    await waitFor(() => expect(lastQ().get("recycled")).toBe("true"));
+    expect(lastQ().get("current")).toBe("1");
+
+    clickPage(3);
+    await waitFor(() => expect(lastQ().get("current")).toBe("3"));
+    const box = screen.getByTestId("perf-search");
+    fireEvent.change(box, { target: { value: "下单" } });
+    fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    await waitFor(() => expect(lastQ().get("keyword")).toBe("下单"));
+    expect(lastQ().get("current")).toBe("1");
+  });
+
+  it("翻页清空勾选：批量动作的目标只算当前页看得见的行", async () => {
+    mockPaged((current, size) => ({ items: rowsOf(current, size, 137), total: 137 }));
+    renderPage();
+    await screen.findByText("压测1");
+    const box = () => document.querySelector<HTMLInputElement>(".ant-table-tbody input[type=checkbox]")!;
+    fireEvent.click(box());
+    await waitFor(() => expect(box().checked).toBe(true));
+    clickPage(2);
+    await waitFor(() => expect(screen.getByText("压测21")).not.toBeNull());
+    // 第 2 页的表头框未勾：上一页的名单留着，按下去操作的是屏幕上看不见的行
+    expect(document.querySelector<HTMLInputElement>(".ant-table-tbody input[type=checkbox]")!.checked).toBe(false);
+  });
+
+  it("第 4 页整页被删空 → 页码自己收回末页，屏上不出现「还没有性能用例」", async () => {
+    // total 由闭包持有：中途掉 20 条 = 「本页刚回收了整页」或「另一个会话删掉了」，
+    // 前端钩子看不出区别，所以这一腿只管处置。
+    let total = 80;
+    mockPaged((current, size) => {
+      const last = Math.max(1, Math.ceil(total / size));
+      // 越过末页时后端如实回空 items + 真 total（core/errors.py:218）
+      return current > last ? { items: [], total } : { items: rowsOf(current, size, total), total };
+    });
+    renderPage();
+    await screen.findByText("压测1");
+    clickPage(4);
+    await waitFor(() => expect(screen.getByText("压测61")).not.toBeNull());
+    total = 60;                                   // 末页从此不存在
+    fireEvent.click(screen.getByTestId("perf-reload"));
+    await waitFor(() => expect(lastQ().get("current")).toBe("3"));
+    await waitFor(() => expect(screen.getByText("压测41")).not.toBeNull());
+    // 三张嘴此刻必须一致：页码在第 3 页、页脚 60 条、表里有行
+    expect(screen.getByTestId("list-pager").textContent).toContain("共 60 条");
+    expect(screen.getAllByTestId("perf-row").length).toBe(20);
+    expect(screen.queryByText("还没有性能用例"),
+      "第 4 页空掉不等于库里没有用例，这句会被页脚「共 60 条」当场反驳").toBeNull();
+  });
+
+  it("已在末页而这一页没取回行（total>0）→ 空态如实说「共 N 条，但这一页没有取回任何一行」", async () => {
+    // total=41、档位 20 → 末页就是第 3 页，所以自动夹回收效不了（current 已经是末页），
+    // 剩下的是瞬时不一致（同页最后一批刚被别人删掉）。这一格必须自己有一句话。
+    mockPaged((current, size) => ({
+      items: current === 3 ? [] : rowsOf(current, size, 41), total: 41,
+    }));
+    renderPage();
+    await screen.findByText("压测1");
+    clickPage(3);
+    await waitFor(() => expect(screen.getByTestId("perf-empty")).not.toBeNull());
+    expect(screen.getByText("共 41 条，但这一页没有取回任何一行")).not.toBeNull();
+    expect(screen.getByTestId("perf-empty-reload")).not.toBeNull();
+    expect(screen.queryByText("还没有性能用例")).toBeNull();
+    // 不演成失败态：请求是成功的，我们不知道出了什么错
+    expect(screen.queryByText(/性能用例列表没取到/)).toBeNull();
   });
 });
