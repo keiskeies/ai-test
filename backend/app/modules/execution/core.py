@@ -350,6 +350,35 @@ def _request_sql_row(phase: str, passed: bool, actual: str) -> dict:
             "actual": actual, "error": None, "scope": "request"}
 
 
+def _auto_redirects(req: dict) -> bool:
+    """自动重定向（D506，对齐 MS「其他设置」的第二档）：跟随 + 每一跳留一份证据。
+
+    与 `follow_redirects` 的差别只在**留不留痕**，所以它自身就意味着「跟随」——单开这一档
+    不配 `follow_redirects`、环境也没开跟随时照样跟到最终页。两档同时为真按本档走（超集，
+    没有哪一档被丢掉），这也是后端不设互斥校验的理由：用例覆盖层能合出「定义开跟随 +
+    用例开自动」，只管单条请求体的互斥门拦不住它，一个意图两种结果比不设更糟。
+    """
+    return req.get("auto_redirects") is True
+
+
+def _redirect_rows(history: list) -> list[dict]:
+    """跳转链证据行（D506）：每一跳一行，按跳转顺序，`path` 是第几跳。
+
+    `expected` 恒为「跟随重定向到最终响应」——这不是一条待校验的断言，而是一行执行痕迹，
+    与 `request_script` / `request_sql` 同族（成功也留一行，让报告能回答「到底跳没跳」）。
+    Location 是响应头原值：相对跳转就照原样写相对值，不替它拼绝对 URL——拼出来的那串
+    是人脑补的，不是对面给的。
+    """
+    rows: list[dict] = []
+    for i, hop in enumerate(history, start=1):
+        loc = hop.headers.get("location")
+        rows.append({"type": "redirect", "path": str(i), "passed": True,
+                     "expected": "跟随重定向到最终响应",
+                     "actual": str(hop.status_code) + "→ " + (loc if loc else "（无 Location）"),
+                     "error": None, "scope": "request"})
+    return rows
+
+
 def _response_snapshot(result: RunResult) -> dict:
     """本次响应的只读快照，形状与 assert/extract/handlers._response_view 逐字相同。
 
@@ -452,7 +481,7 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
         # 那道门失明——安全默认值不允许藏在变量后面。
         async with httpx.AsyncClient(
             transport=transport,
-            follow_redirects=_follow_redirects(req, opts),
+            follow_redirects=_follow_redirects(req, opts) or _auto_redirects(req),
             verify=ssl_context if ssl_context is not None else bool(opts.get("verify_ssl", True)),
             trust_env=False,
             **client_kwargs,
@@ -482,6 +511,10 @@ async def run_api(request: dict, *, variables: dict[str, str] | None = None,
     else:
         text, truncated = None, False
     view = ResponseView(status=resp.status_code, headers=headers, body_text=text, elapsed_ms=elapsed)
+    # D506：跳转链证据排在断言行**之前**——它描述的是「这次请求怎么走到这个响应的」，
+    # 属于请求过程，不是对响应的判定；顺序颠倒在报告里读起来就成了先判定再解释来源。
+    if _auto_redirects(req):
+        rows += _redirect_rows(list(resp.history))
     rows += evaluate(req.get("assertions") or [], view, variables=render_vars)
     res = RunResult(True, resp.status_code, headers, text, truncated, len(raw), elapsed,
                     None, rows, sent_request=req)

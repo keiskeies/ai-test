@@ -142,6 +142,12 @@ export interface RequestObject {
   timeouts?: ReqTimeouts | null;
   /** 三态：不写 = 跟随环境；true = 本请求跟随重定向。false 存了也不生效（见后端注释）。 */
   follow_redirects?: boolean | null;
+  /**
+   * D506：自动重定向（对齐 MS「其他设置」的第二档）。同样跟到最终页，区别是执行时
+   * 每一跳留一条痕迹（后端 assertions 里 type=redirect 的行）。三态同 `follow_redirects`：
+   * 只有 true 有语义，false 与不写都不落键。
+   */
+  auto_redirects?: boolean | null;
   /** D499：连接失败补发次数。只重试「没到对面」的失败，后端封顶 5；不填 = 一次不补。 */
   connect_retries?: number | null;
   /** D499：重定向跳数上限，超了报失败而非停在半路。不填 = 后端默认（httpx 20 跳）。 */
@@ -405,6 +411,8 @@ export function cleanRequest(r: Partial<RequestObject>): RequestObject {
   if (timeouts) out.timeouts = timeouts;
   // 三态里只有 true 有语义（后端 `_follow_redirects` 只认 `is True`），false 不落键。
   if (r.follow_redirects === true) out.follow_redirects = true;
+  // D506：自动重定向同一口径——非 true 一律不落键（调试请求体不经编辑器，脏值也得挡住）。
+  if (r.auto_redirects === true) out.auto_redirects = true;
   // D499：两档计数同样「没填就不落键」，后端的缺省是 0 次补发 / 20 跳。
   const connectRetries = cleanCount(r.connect_retries);
   if (connectRetries !== null) out.connect_retries = connectRetries;

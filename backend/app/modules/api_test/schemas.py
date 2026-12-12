@@ -319,6 +319,12 @@ class RequestObject(BaseModel):
     # 请求写 false 既等于默认值、又会在「环境开了跟随」时静默反转环境配置——那是个看不见的
     # 反向开关。三态（不写=跟随环境）才是诚实形状。
     follow_redirects: bool | None = None
+    # D506：请求级「自动重定向」（对齐 MS「其他设置」里与「跟随重定向」并列的第二档）。
+    # MS 那两档喂 JMeter 的两个不同开关（`setFollowRedirects` / `setAutoRedirects`）：跟随
+    # 只给最终响应，自动额外把每一跳画成子结果。我方取这个差别作为语义——auto = 跟随 +
+    # 每一跳留一条 `type=redirect` 证据行（排障问「它是怎么跳到登录页的」，只看最终 200
+    # 答不出来）。两档同时为真按 auto 走：auto 是 follow 的超集，没有哪一档被丢掉。
+    auto_redirects: bool | None = None
     # D499：连接失败补发次数。**必须在模型上声明**——执行核读 req["connect_retries"]，
     # 但请求过这里才落库；pydantic 丢未声明键 = 界面填了、调试也发了、保存后跑就没（D397
     # Timeouts 同款病）。ge=1：0 不是「不重试」的写法，不写才是不重试；le 与执行核
@@ -987,8 +993,8 @@ PRIORITIES = {"P0", "P1", "P2", "P3"}
 # 弹窗早就画了这几页签，但白名单只有 7 键 ⇒ 填了保存时静默丢掉。执行腿（run_api 直接读
 # req 里的这些键）已通，这里补齐「存得下」那半条链。
 OVERLAY_KEYS = ("method", "url", "params", "headers", "auth", "body", "timeout_ms",
-                "timeouts", "follow_redirects", "connect_retries", "max_redirects",
-                "pre_delay_ms", "post_delay_ms", "pre_sql", "post_sql")
+                "timeouts", "follow_redirects", "auto_redirects", "connect_retries",
+                "max_redirects", "pre_delay_ms", "post_delay_ms", "pre_sql", "post_sql")
 
 class CaseOverlay(BaseModel):
 
@@ -1004,6 +1010,8 @@ class CaseOverlay(BaseModel):
     # D501：其他设置四档。取值口径与 RequestObject 同名段逐字一致（同 API、同错误文案）。
     timeouts: Timeouts | None = None
     follow_redirects: bool | None = None
+    # D506：自动重定向同样可覆盖——用例编辑弹窗的「其他设置」与定义是同一张面板。
+    auto_redirects: bool | None = None
     connect_retries: int | None = Field(default=None, ge=1, le=5)
     max_redirects: int | None = Field(default=None, ge=1, le=50)
     # D502：请求级等待（前置/后置）。口径与 RequestObject 同名段逐字一致。

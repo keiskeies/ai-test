@@ -31,8 +31,9 @@ const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 // D501：「其他设置」四档也进覆盖层（与后端 protocol_specs.OVERLAY_KEYS["http"] 同字符串）。
 // D502：再加请求级前置/后置等待两档。
+// D506：自动重定向（跟随 + 每跳留痕）与跟随重定向并列同口径。
 const OVERLAY_KEYS = ["method", "url", "params", "headers", "auth", "body", "timeout_ms",
-  "timeouts", "follow_redirects", "connect_retries", "max_redirects",
+  "timeouts", "follow_redirects", "auto_redirects", "connect_retries", "max_redirects",
   "pre_delay_ms", "post_delay_ms", "pre_sql", "post_sql"] as const;
 type OverlayKey = (typeof OVERLAY_KEYS)[number];
 
@@ -52,6 +53,8 @@ const OVERLAY_DRAFT_FIELDS: Record<OverlayKey, (d: Draft) => unknown> = {
   timeouts: (d) => draftTimeouts(d),
   // 跟随重定向是开关：false 就是「继承环境」（后端只认 true），比较的是三态投影。
   follow_redirects: (d) => (d.follow_redirects === true ? true : null),
+  // D506：自动重定向同口径——只有 true 才是覆盖，false/缺省都等于继承。
+  auto_redirects: (d) => (d.auto_redirects === true ? true : null),
   connect_retries: (d) => d.connect_retries,
   max_redirects: (d) => d.max_redirects,
   pre_delay_ms: (d) => d.pre_delay_ms,
@@ -66,6 +69,8 @@ const KEY_LABEL: Record<string, string> = {
   // D501：其他设置四档
   timeouts: "分档超时", follow_redirects: "跟随重定向", connect_retries: "重试次数",
   max_redirects: "重定向上限",
+  // D506：自动重定向（跟随 + 每跳留痕）
+  auto_redirects: "自动重定向",
   // D502：请求级等待两档
   pre_delay_ms: "前置等待", post_delay_ms: "后置等待",
   // D503：请求级 SQL 两档
@@ -461,7 +466,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
     if (k === "timeouts") {
       setDraft((d) => ({ ...d,
         connect_ms: base.connect_ms, response_ms: base.response_ms }) as Draft);
-    } else if (k === "follow_redirects" || k === "connect_retries" || k === "max_redirects"
+    } else if (k === "follow_redirects" || k === "auto_redirects"
+      || k === "connect_retries" || k === "max_redirects"
       || k === "pre_delay_ms" || k === "post_delay_ms" || k === "pre_sql" || k === "post_sql") {
       const v = OVERLAY_DRAFT_FIELDS[k](base);
       setDraft((d) => ({ ...d, [k]: v }) as Draft);

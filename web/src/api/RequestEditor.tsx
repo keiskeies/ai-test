@@ -45,6 +45,11 @@ export interface DraftOther {
   connect_ms: number | null;
   response_ms: number | null;
   follow_redirects: boolean;
+  /**
+   * D506：自动重定向（对齐 MS「其他设置」里与「跟随重定向」并列的第二档）。
+   * 与上一档的差别不在跟不跟——两档都跟到最终页；这一档额外把每一跳留成执行痕迹。
+   */
+  auto_redirects: boolean;
   /** D499：连接失败补发次数，null = 一次不补。 */
   connect_retries: number | null;
   /** D499：重定向跳数上限，null = 跟随后端默认。 */
@@ -100,6 +105,7 @@ function readOther(r?: Partial<RequestObject> | null): DraftOther {
     connect_ms: r?.timeouts?.connect_ms ?? null,
     response_ms: r?.timeouts?.response_ms ?? null,
     follow_redirects: r?.follow_redirects === true,
+    auto_redirects: r?.auto_redirects === true,
     connect_retries: cleanCount(r?.connect_retries),
     max_redirects: cleanCount(r?.max_redirects),
     // D502：等待允许 0（= 不等），所以用「非负整数」清洗，不是 cleanCount（>0）。
@@ -197,6 +203,7 @@ export function fromDraft(d: Draft): RequestObject {
     timeout_ms: d.timeout_ms,
     timeouts: draftTimeouts(d),
     follow_redirects: d.follow_redirects,
+    auto_redirects: d.auto_redirects,
     connect_retries: d.connect_retries,
     max_redirects: d.max_redirects,
     pre_delay_ms: d.pre_delay_ms,
@@ -450,10 +457,23 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 <div className="tp-field-hint">
                   关闭（默认）时跟随环境的「跟随重定向」配置；开启则本请求强制跟随。
                   环境默认不跟随，3xx 会原样返回，需要在断言里自己判 302/307。
+                  {value.auto_redirects && " 下方「自动重定向」已开启：本请求按那一档执行（同样跟随，且留每一跳痕迹）。"}
                 </div>
               </div>
               <Switch data-testid={testIdPrefix + "-follow-redirects"} checked={value.follow_redirects}
                 disabled={readOnly} onChange={(v) => patchOther({ follow_redirects: v })} />
+            </div>
+            <div className="tp-record-editor__switch" style={{ maxWidth: "none" }}>
+              <div>
+                <div className="tp-field-label">自动重定向</div>
+                <div className="tp-field-hint">
+                  与「跟随重定向」一样跟到最终页，区别是把每一跳（状态码与 Location）
+                  逐条记进执行结果——排障时能回答「它是怎么跳到登录页的」，而不是只看到一个最终
+                  200。开启即自带跟随，不必再开上面那档。
+                </div>
+              </div>
+              <Switch data-testid={testIdPrefix + "-auto-redirects"} checked={value.auto_redirects}
+                disabled={readOnly} onChange={(v) => patchOther({ auto_redirects: v })} />
             </div>
             <div>
               <div className="tp-field-label">连接失败重试</div>
