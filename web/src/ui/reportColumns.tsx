@@ -16,13 +16,16 @@
 //     负责按各站口径收。模板自己藏列会和列设置面板打架（`shared/listFilters.ts:290-292`
 //     「只过滤、不改列对象」的警示注释说的正是这件事）。
 //
-// 与后端的唯一关系：本模板只接受调用方喂进来的**已经算好的值**（`shared/numfmt.ts:31-33` 的口径：
-// 「看到的数」必须就是「后端算出的那一个」）。模板不做 `end − start` 的算术、不做百分数换算。
+// 与后端的唯一关系：本模板只接受调用方喂进来的**后端原值**，不做 `end − start` 的算术、
+// 不拿计数现攒一个率（`shared/numfmt.ts:31-33` 的口径：「看到的数」必须就是「后端算出的那一个」）。
+// 唯一的例外是通过率那一格的「0..1 分数 → 整数百分」：那是**展示换算**不是重算，
+// 走全仓唯一那份 `shared/passRate.ts`，理由见下面 `passRate` 字段的注释。
 import { Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import type { ReactNode } from "react";
 import StatusDot, { toneOfTagColor } from "./StatusDot";
-import { fmtDuration, fmtPercent, NO_DATA } from "../shared/numfmt";
+import { fmtDuration, NO_DATA } from "../shared/numfmt";
+import { ratePct } from "../shared/passRate";
 import { TRIGGERS } from "../shared/runVocab";
 import { reportTypeShort } from "../shared/reportVocab";
 import { fmtTime } from "../shared/timefmt";
@@ -41,8 +44,8 @@ export type ReportColumnKind = "center" | "ui" | "performance" | "plan";
  * 测试判据 6 都要求模板画「场景 3」那一格，缺这两槽那条判据无处可钉。以判据为准，
  * 两槽都是**可选**，不改变必填形状（记在 task-F-7-report.md 的「brief 写错的地方」）。
  *
- * 全部槽都是「调用方算完再喂」：`elapsedMs` 是毫秒标量（性能站把 `actual_seconds` ×1000 传进来），
- * `passRate` 是百分点位（0..100 轴）。
+ * 全部槽都是「调用方取到后原样喂」：`elapsedMs` 是毫秒标量（性能站把 `actual_seconds` ×1000 传进来），
+ * `passRate` 是后端**原值**（0..1 的裸分数，见该字段的口径注释）。
  */
 export interface ReportColumnRow {
   id: string;
@@ -55,19 +58,28 @@ export interface ReportColumnRow {
    *  performance / plan 喂 `created_at`。列头随之不同（见 `TIME_TITLE`）——
    *  标题必须说的是这一格真装着的数。 */
   createdAt: string | null;
-  /** 百分点位（0..100 轴）—— **注意：后端两个读面发的都不是这一根轴**，换算归调用方：
-   *  · 报告中心 / UI 报告：`_pass_rate` 返回 `pass / (total − skip)`，是 **0..1 的裸分数**，
-   *    分母 ≤0 给 None（`execution/report_services.py:198-209`，字段 `:112`；
-   *    UI 同口径同形状，`ui_test/report_schemas.py:53`）；
-   *  · 计划报告：`_rates` 返回 `passed / total`，**同样是 0..1 的分数**，但空计划给 0.0
-   *    而不是 null（`testplan/services.py:2430-2437`，字段 `testplan/schemas.py:959`）。
-   *  ⇒ 接线车道必须 `ratePctNum(row.pass_rate)`（`shared/passRate.ts:19-21`，全仓唯一那份
-   *    「分数→整数百分」的算式）再喂进来 —— 直接把后端原值塞进这一格，100% 会显示成「1%」。
-   *    既有形状就是这么接的：`pages/reports.tsx:181` 的占比是 `fmtPercent(ratePctNum(count/total))`。
-   *  模板自己不换轴、不重算：`shared/numfmt.ts:26-29` 写明 `fmtPercent` 只吃百分点位，
-   *  「0..1 分数 → 百分」是另一根轴、住 `shared/passRate.ts`，两头不许混用。
-   *  口径分歧（分母扣不扣 skip、空集是 null 还是 0.0）也不归模板解释：列头不写「通过率」
-   *  以外的任何口径句 —— 只有页面知道自己的分母是什么。 */
+  /** **后端原值**：0..1 的裸分数，不是百分点位。这一根轴由后端事实定的，不由设计偏好定：
+   *  · 报告中心 / UI 报告：`_pass_rate` 返回 `pass / (total − skip)`，分母 ≤0 给 None
+   *    （`execution/report_services.py:198-209`，字段 `:112`；UI 同口径同形状，
+   *    `ui_test/report_schemas.py:53`）；
+   *  · 计划报告：`_rates` 返回 `passed / total`，同为 0..1 的分数，但**空计划给 0.0 而不是 null**
+   *    （`testplan/services.py:2430-2437`，字段 `testplan/schemas.py:959`）。
+   *  ⇒ 所以模板自己过 `shared/passRate.ts` 的 `ratePct`（全仓唯一那份「分数→整数百分」的算式，
+   *    业主裁定的口径：四舍五入、null 不进），换算不在四个调用方各写一遍。反过来说，
+   *    **调用方直接把后端字段塞进来就是对的**，不必先 `ratePctNum` —— 原 F-7 简报把这一槽
+   *    定成 0..100 轴并要求调用方先换算，是简报写错了轴：那样做会把 100% 显示成「1%」，
+   *    而且模板对此完全无声（0.625 会安静地画成「0.625%」）。轴错了就该在类型上改，
+   *    不该在注释里提醒。
+   *  · 精度：整数百分（`63%`），与同页既有的 `PassRing`（`pages/reports.tsx:45`）同一把尺 ——
+   *    那里也是 `ratePctNum(rate)`，两处同源才不会「外壳算一份、环里算一份」（6b V1 变异实测，
+   *    见 `shared/passRate.ts:3-8`）。这里**不保留一位小数**：同一个数在同一次筛选下
+   *    既是 62.5% 又是 63% 才是问题，统一取环那把尺。
+   *  · 口径分歧**不解释**：四站的分母不同（扣不扣 skip）、空集不同（None vs 0.0），
+   *    列头只写「通过率」三个字，口径句归页面 —— 只有页面知道自己的分母是什么。
+   *  · 已知遗留（接线车道要处置，模板不代它决定）：计划站后端对空计划给 0.0，
+   *    于是这一格画「0%」而诚实口径要求「-」。那是后端把「没结论」发成了结论
+   *    （`shared/passRate.ts:13-15` 明说 null 才是没结论），既有 `reportsTab.tsx:137` 的环同样画 0%。
+   *    改它要么后端把空计划的 0.0 改成 None，要么页面显式判空 —— 都不是列模板的事。 */
   passRate: number | null;
   /** 后端 `report_type()` 发的**全名**（如「场景测试报告」，`report_services.py:66-68`）。 */
   reportType?: string | null;
@@ -287,10 +299,11 @@ export function reportColumns<K>(
           key: "pass",
           width: 92,
           align: "right",
-          // 只 fmtPercent，不重算、不解释分母（裁定 5）。列头的口径句留给接线车道的页面自己写。
+          // 只换算不重算、不解释分母（裁定 5）：ratePct 是全仓唯一那份「分数→整数百分」，
+          // 与同页 PassRing 同源。列头的口径句留给接线车道的页面自己写。
           render: (_v: unknown, row) => (
             <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("pass")}>
-              {fmtPercent(row.passRate)}
+              {row.passRate === null ? NO_DATA : ratePct(row.passRate)}
             </Typography.Text>
           ),
         });

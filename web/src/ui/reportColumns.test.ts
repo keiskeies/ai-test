@@ -54,7 +54,7 @@ const ROW: ReportColumnRow = {
   trigger: "manual",
   elapsedMs: 1500,
   createdAt: null,
-  passRate: 62.5,
+  passRate: 0.625,
   reportType: "场景测试报告",
   caseCount: 3,
 };
@@ -199,22 +199,32 @@ describe("耗时三态（判据 3）：没取到 / 真 0 / 正数，三态不混
   });
 });
 
-describe("通过率（判据 4）：模板不重算、不做第二次四舍五入", () => {
+describe("通过率（判据 4）：吃后端 0..1 原值，换算只走 shared/passRate 那一份", () => {
   const cell = (passRate: number | null) => cellText(rendered(colsOf("center"), "pass", { ...ROW, passRate }));
 
   it("passRate: null → NO_DATA（没结论 ≠ 0%）", () => {
     expect(cell(null)).toBe(NO_DATA);
   });
 
-  it("passRate: 62.5 → \"62.5%\"，不是 62.50%（显示等于回执）", () => {
-    expect(cell(62.5)).toBe("62.5%");
-    expect(cell(62.5)).not.toBe("62.50%");
+  it("passRate: 0.625（后端原值）→ \"63%\"，不是 0.625%", () => {
+    // 后端两个读面发的都是 0..1 的裸分数（execution/report_services.py:205-209、
+    // testplan/services.py:2437），所以这一格的入参就是原值。旧判据钉的是「62.5 → 62.5%」，
+    // 那要求调用方先换算 —— 而两个调用面都没换算，直接塞原值会画「0.625%」且模板无声。
+    expect(cell(0.625)).toBe("63%");
   });
 
-  it("模板不吃 0..1 分数：0.625 就是 0.625%，把两根轴混进来的调用方在这里露出来", () => {
-    // 口径见 shared/numfmt.ts:26-29（百分点位）与 shared/passRate.ts:11-16（分数轴）：
-    // 两头不许混用，模板只接前者。这条钉的是「模板不做换算」这个契约本身。
-    expect(cell(0.625)).toBe("0.625%");
+  it("四舍五入而非截断：0.666 → 67%（口径钉在 shared/passRate.ts:16，这里只验模板接的是它）", () => {
+    expect(cell(0.666)).toBe("67%");
+  });
+
+  it("整端点：1 → 100%、0 → 0%（0% 是结论，与「-」不是一回事）", () => {
+    expect(cell(1)).toBe("100%");
+    expect(cell(0)).toBe("0%");
+  });
+
+  it("模板自己不做第二份乘法：换算必须是 ratePct（两份算式=6b V1 变异的形状）", () => {
+    expect(CODE_SRC).toMatch(/ratePct\(row\.passRate\)/);
+    expect(CODE_SRC).not.toMatch(/passRate\s*\*\s*100/);
   });
 
   it("列头只有「通过率」三个字，不含任何分母口径句（口径由页面写，模板不许统一）", () => {
