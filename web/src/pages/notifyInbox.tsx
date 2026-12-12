@@ -57,6 +57,12 @@ export default function NotifyInboxPage() {
   const [size, setSize] = useState(20);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // D-6（2026-12-12 计划 §13.0）：403 与「没取到」是两句话。收件箱没有项目级权限位可门
+  // （后端 inbox_services 是 perm="auth:self" + dynamic_perm，归属人只按 receiver 行过滤），
+  // 所以缺位不是本页的常态；403 可达的成因是登录态失效/被停用这类会话级拒绝。
+  // 届时画 locked（并诚实说是会话级），不再给「重试」这种点了不变的假把手；
+  // 网络/5xx 仍走 err + 重试，两条句子不许互演。
+  const [denied, setDenied] = useState(false);
   // 快捷搜索：对象名 / 操作人。打字只动 kwDraft，提交才进 load 依赖（同接口页口径），
   // 否则「登录缺陷」四个字会打出四条请求。
   const [kwDraft, setKwDraft] = useState("");
@@ -83,9 +89,16 @@ export default function NotifyInboxPage() {
       setRows(r.items);
       setTotal(r.total);
       setErr(null);
+      setDenied(false);
     } catch (e) {
       // 失败要说出来：列表空了不说，用户以为「没有消息」，而真原因是请求没成。
-      setErr(e instanceof ApiErr ? e.message : "消息读取失败");
+      if (e instanceof ApiErr && e.status === 403) {
+        // 会话级拒绝单独一条道：重试不改结论，句子也不许冒充「加载失败」。
+        setDenied(true);
+        setErr(null);
+      } else {
+        setErr(e instanceof ApiErr ? e.message : "消息读取失败");
+      }
       setRows([]);
       setTotal(0);
     } finally {
@@ -198,6 +211,20 @@ export default function NotifyInboxPage() {
       : []),
     { key: "delete", label: "批量删除", danger: true, testId: "inbox-batch-delete", onClick: batchRemove },
   ], "inbox-batch-bar", batchBusy);
+
+  if (denied) {
+    // 整页 locked：不再摆表格，也不给重试假把手（apiHome / CaseList 403 同族口径）。
+    return (
+      <div className="tp-fill-stack" data-testid="inbox-denied">
+        <PageHead title="消息中心"
+          desc="站内信只发给解得出的人：项目消息设置里订了什么事件，这里就有什么；回复你的评论不看订阅，也会到这里。" />
+        <EmptyState variant="locked" testId="inbox-denied-body"
+          title="登录状态不被接受，消息中心不可见"
+          desc={"收件箱按登录人归属（后端 auth:self + receiver 逐行过滤），没有项目权限位可缺；"
+            + "被拒多半是会话已失效或账号被停用，重新登录前刷新不会改变结论。"} />
+      </div>
+    );
+  }
 
   return (
     <div className="tp-fill-stack" data-testid="page-inbox">

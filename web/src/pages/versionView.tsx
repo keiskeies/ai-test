@@ -18,6 +18,7 @@ import EmptyState from "../ui/EmptyState";
 import { useNavigate } from "react-router-dom";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { versionApi, type ProjectVersion, type VersionOverview } from "../api/version";
 import { fmtTime } from "../shared/timefmt";
@@ -40,6 +41,10 @@ function VersionViewWorkbench() {
   const [overview, setOverview] = useState<VersionOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // D-6（2026-12-12 计划 §13.0）：403 与「没取到」是两句话，不许互演。整页门挡住常态缺位后，
+  // 这里只剩一种可达情形：进场后角色被改（前端快照过期）。此时画 locked 句，
+  // 而不是拿服务端 403 原文冒充「加载失败」，也不给「重试」这种点了不变的假把手。
+  const [denied, setDenied] = useState(false);
 
   // 版本清单：管理页之外也要能看历史版本，所以用 list（含 closed），不是 options。
   const loadVersions = useCallback(async (): Promise<ProjectVersion[]> => {
@@ -55,7 +60,8 @@ function VersionViewWorkbench() {
       setOverview(await versionApi.overview(versionId, pid));
     } catch (e) {
       setOverview(null);
-      setErr(e instanceof ApiErr ? e.message : "版本视图没取到");
+      if (e instanceof ApiErr && e.status === 403) setDenied(true);
+      else setErr(e instanceof ApiErr ? e.message : "版本视图没取到");
     } finally {
       setLoading(false);
     }
@@ -70,15 +76,39 @@ function VersionViewWorkbench() {
         const first = items.find((v) => v.latest) ?? items[0];
         if (first) { setSelected(first.id); await loadOverview(first.id); }
       } catch (e) {
-        setErr(e instanceof ApiErr ? e.message : "版本清单没取到");
+        if (e instanceof ApiErr && e.status === 403) setDenied(true);
+        else setErr(e instanceof ApiErr ? e.message : "版本清单没取到");
       }
     })();
   }, [loadVersions, loadOverview]);
+
+  const reloadAll = useCallback(async (): Promise<void> => {
+    // vv-reload 与 vv-error 的「重试」共用这条路径：此前工具栏按钮里是裸 await，
+    // 清单 500 时异常直接逃逸成 unhandled rejection。这里补齐与首屏同一套
+    // 403→locked / 其他→error 的拆句（§13.0），重试才有真语义。
+    try {
+      await loadVersions();
+      if (selected) await loadOverview(selected);
+    } catch (e) {
+      if (e instanceof ApiErr && e.status === 403) setDenied(true);
+      else setErr(e instanceof ApiErr ? e.message : "版本清单没取到");
+    }
+  }, [loadVersions, loadOverview, selected]);
 
   function pick(id: string | undefined): void {
     setSelected(id);
     if (id) void loadOverview(id);
     else setOverview(null);
+  }
+
+  if (denied) {
+    return (
+      <div data-testid="vv-denied" className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }}>
+        <EmptyState variant="locked" testId="vv-denied-body"
+          title="缺少 project:version:read 权限，版本视图不可见"
+          desc="多半是角色刚被改动——前端快照过期时也会走到这里，刷新不会改变结论。" />
+      </div>
+    );
   }
 
   return (
@@ -91,10 +121,7 @@ function VersionViewWorkbench() {
         <FilterBar actions={(
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             data-testid="vv-reload"
-            onClick={() => { void (async () => {
-              await loadVersions();
-              if (selected) await loadOverview(selected);
-            })(); }} /></Tooltip>
+            onClick={() => { void reloadAll(); }} /></Tooltip>
         )}>
           <Select data-testid="vv-select" style={{ width: 240 }} placeholder="选一个版本"
             value={selected} onChange={pick}
@@ -107,7 +134,11 @@ function VersionViewWorkbench() {
           )}
         </FilterBar>
       )}>
-      {err && <Alert type="error" showIcon data-testid="vv-error" className="tp-panel-alert" message={err} />}
+      {err && (
+        <Alert type="error" showIcon data-testid="vv-error" className="tp-panel-alert" message={err}
+          action={<Button size="small" data-testid="vv-error-retry"
+            onClick={() => { void reloadAll(); }}>重试</Button>} />
+      )}
       {loading && (
         <div className="tp-empty-fill"><Spin data-testid="vv-loading" /></div>
       )}
@@ -187,6 +218,25 @@ function VersionViewWorkbench() {
   );
 }
 
+function GatedVersionView() {
+  // D-6 整页权限门（计划 2026-12-12）：version_list / version_overview 都是
+  // perm="project:version:read" + ctx.require 同一枚位（versioning/services.py:128/:157），
+  // 缺位时工作台一挂载就打的两条请求必然 403——整页先说不，一请求不发（apiHome 同法）。
+  // 判定走 patternsForProject（服务端 my_perms 优先，系统管理员 "*" 直过），不读 my_role。
+  const { project, user } = useAuth();
+  const perms = patternsForProject(project, user?.is_system_admin);
+  if (!can(perms, "project:version:read")) {
+    return (
+      <div className="tp-fill" style={{ padding: "var(--tp-gap-lg)" }} data-testid="vv-no-gate">
+        <EmptyState variant="locked" testId="vv-no-gate-body"
+          title="缺少 project:version:read 权限，版本视图不可见"
+          desc="版本清单与该版本下的资产计数都读这一枚位，没有旁路；刷新不会改变结论。" />
+      </div>
+    );
+  }
+  return <VersionViewWorkbench />;
+}
+
 export default function VersionViewPage() {
   const { project } = useAuth();
   return (
@@ -196,7 +246,7 @@ export default function VersionViewPage() {
       {/* 项目选择框：版本视图挂在「平台治理」下，顶栏那颗被隐藏（配置页惯例），
           这里自己带一颗，口径与版本管理 / 环境管理一致。 */}
       <div className="tp-scope-bar"><ProjectScopePicker /></div>
-      <ProjectGate>{project ? <VersionViewWorkbench /> : null}</ProjectGate>
+      <ProjectGate>{project ? <GatedVersionView /> : null}</ProjectGate>
     </div>
   );
 }

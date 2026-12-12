@@ -39,6 +39,9 @@ const OLD: ProjectVersion = {
 
 type Call = { url: string; method: string };
 let calls: Call[] = [];
+// D-6 三腿用注入开关：listStatus/overviewStatus 非 200 时对应端点回该状态码。
+let listStatus = 200;
+let overviewStatus = 200;
 
 function overviewFor(id: string) {
   const version = id === LATEST.id ? LATEST : OLD;
@@ -68,10 +71,16 @@ function mockBackend() {
     const resp = (json: unknown, status = 200) =>
       ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
     if (url.includes("/project-versions?") && method === "GET") {
+      // resp 的签名是 (json, status)——参数顺序写反时状态码会被当 body、信封没了，
+      // 403/500 全降级成「请求失败」，两条腿都分辨不出（这次就是它）。
+      if (listStatus !== 200) return resp({ code: "boom", message: "版本服务未就绪" }, listStatus);
       return resp({ items: [LATEST, OLD], next_cursor: null, total: 2 });
     }
     const m = /\/project-versions\/([^/?]+)\/overview/.exec(url);
-    if (m && method === "GET") return resp(overviewFor(decodeURIComponent(m[1])));
+    if (m && method === "GET") {
+      if (overviewStatus !== 200) return resp({ code: "boom", message: "概览服务未就绪" }, overviewStatus);
+      return resp(overviewFor(decodeURIComponent(m[1])));
+    }
     return resp({ items: [], next_cursor: null });
   }) as unknown as typeof fetch;
 }
@@ -101,6 +110,8 @@ function renderPage() {
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  listStatus = 200;
+  overviewStatus = 200;
   useAuth.setState({
     user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
     project: PROJECT, ready: true,
@@ -165,5 +176,50 @@ describe("版本视图（D296）", () => {
     expect(screen.getByTestId("vv-status").textContent).toBe("已关闭");
     // overview 请求确实带了新版本 id
     expect(calls.some((c) => c.url.includes("/project-versions/v1/overview"))).toBe(true);
+  });
+});
+
+// ── D-6 权限门三腿（2026-12-12 计划）──────────────────────────────────────────
+describe("版本视图 · D-6 权限门三腿", () => {
+  it("缺 project:version:read：整页 locked，版本端点一条都不打", async () => {
+    // my_perms 非空即压过 PROJECT_ADMIN 的角色兜底（patternsForProject 的优先级）——
+    // 这正是「自定义角色只给了一部分位」的真实形状。
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+      project: { ...PROJECT, my_perms: ["project:read"] }, ready: true,
+    });
+    renderPage();
+    const gate = await screen.findByTestId("vv-no-gate");
+    expect(gate.textContent).toContain("缺少 project:version:read 权限");
+    expect(screen.getByTestId("vv-no-gate-body").textContent).toContain("刷新不会改变结论");
+    // 不演「加载失败」，也不摆那具读必然 403 的工作台。
+    expect(gate.textContent).not.toContain("加载失败");
+    expect(screen.queryByTestId("vv-workbench")).toBeNull();
+    expect(calls.filter((c) => c.url.includes("/project-versions"))).toHaveLength(0);
+  });
+
+  it("进场后角色被改：清单 403 画 vv-denied（locked 句），不画 vv-error", async () => {
+    listStatus = 403;
+    renderPage();
+    const denied = await screen.findByTestId("vv-denied");
+    expect(denied.textContent).toContain("缺少 project:version:read 权限");
+    expect(screen.getByTestId("vv-denied-body").textContent).toContain("刷新不会改变结论");
+    // 两条句子互斥：error 那条道（含重试把手）整条不许出现。
+    expect(screen.queryByTestId("vv-error")).toBeNull();
+    expect(screen.queryByTestId("vv-error-retry")).toBeNull();
+  });
+
+  it("清单 500：vv-error + 重试把手，不许冒充 locked；点重试真再拉一次", async () => {
+    listStatus = 500;
+    renderPage();
+    const err = await screen.findByTestId("vv-error");
+    expect(err.textContent).toContain("版本服务未就绪");
+    expect(screen.queryByTestId("vv-denied")).toBeNull();
+    expect(screen.queryByTestId("vv-no-gate")).toBeNull();
+    const before = calls.filter((c) => c.url.includes("/project-versions?")).length;
+    fireEvent.click(screen.getByTestId("vv-error-retry"));
+    await waitFor(() => expect(
+      calls.filter((c) => c.url.includes("/project-versions?")).length,
+    ).toBeGreaterThan(before));
   });
 });

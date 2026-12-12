@@ -30,6 +30,8 @@ const MSG = {
 
 const calls: { url: string; method: string }[] = [];
 let listFails = false;
+// D-6 三腿之一：403（会话级拒绝）与 500（服务没就绪）各走各的句子，不许互演。
+let listDenied = false;
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
@@ -43,6 +45,7 @@ function listCalls(): string[] {
 beforeEach(() => {
   calls.length = 0;
   listFails = false;
+  listDenied = false;
   localStorage.clear();
   // store 是模块级 zustand 单例：不清就跨用例串味（未读数会带着上一条的数进来）。
   useInbox.setState({ unread: 0 });
@@ -52,6 +55,7 @@ beforeEach(() => {
     calls.push({ url, method });
     if (/\/notify-inbox\/unread-count/.test(url)) return resp(200, { unread: 3 });
     if (/\/notify-inbox\?/.test(url) && method === "GET") {
+      if (listDenied) return resp(403, { code: "forbidden", message: "无权访问" });
       if (listFails) return resp(500, { code: "boom", message: "服务未就绪" });
       return resp(200, { items: [MSG], total: 1, page: 1, size: 20 });
     }
@@ -159,6 +163,23 @@ describe("消息中心", () => {
     const before = listCalls().length;
     fireEvent.click(screen.getByTestId("inbox-retry"));
     await waitFor(() => expect(listCalls().length).toBeGreaterThan(before));
+    // §13.0 互斥半边：5xx 是「没取到」，不许画成权限句（locked 那一支不存在）。
+    expect(screen.queryByTestId("inbox-denied")).toBeNull();
+  });
+
+  it("403 画 locked（会话级拒绝），不画「加载失败 + 重试」的假把手", async () => {
+    listDenied = true;
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("inbox-denied")).toBeTruthy());
+    const body = screen.getByTestId("inbox-denied-body");
+    // 诚实口径：收件箱没有项目权限位可缺（auth:self + receiver），句子要说清成因是会话级；
+    // 「刷新不会改变结论」是 locked 族的冻结句尾（apiHome/CaseList 同族）。
+    expect(body.textContent).toContain("刷新不会改变结论");
+    // 两条句子互演不得：error Alert 与重试把手都不许出现在 locked 屏上。
+    expect(screen.queryByTestId("inbox-error")).toBeNull();
+    expect(screen.queryByTestId("inbox-retry")).toBeNull();
+    // 表格整体下架：页签/表格锚点都不在。
+    expect(screen.queryByTestId("inbox-table")).toBeNull();
   });
 });
 
