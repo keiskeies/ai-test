@@ -1,0 +1,362 @@
+// 四个报告列表共用的列模板（F-7）。
+//
+// 为什么要它：同一含义的列目前在四处各抄一份 —— 「耗时」在 `pages/reports.tsx:400-402` 是手拼
+// `v + " ms"`、在 `pages/uiReports.tsx:296-298` 是 `fmtDuration(v)`；空值哨兵在 `reports.tsx:398`
+// 是全角破折号 U+2014、在 `uiReports.tsx:300` 是 numfmt 那个半角连字符；触发徽标抄两份，
+// 状态徽标一份 StatusDot 一份 Tag。
+// 同一个「这条报告跑了多久」在四页长四种样子，用户每进一页要重新学一遍。
+//
+// 本模块**只做列定义**：
+//   · 不做取数 / 筛选 / 分页 / 空态 / 表宽 —— 那些是页面与 `ui/ListPanel.tsx`、`ui/AdminTable.tsx`、
+//     `shared/listPagination.tsx` 的事。尤其空态：`emptyStateActions.contract.test.ts:268` 的
+//     「无把手空态」棘轮是**双向**的（`≤55` 且 `≥55`），模板里渲染一个空态就是往那条红账上再加一条；
+//   · 不猜字段名 —— 四站的字段本就不同名（`elapsed_ms` / `actual_seconds` / `created_at`），
+//     模板「从原始行里猜」等于把四种数据形状的差异藏进一个函数。槽由调用方填（见 `ReportColumnRow`）；
+//   · 不决定默认收起哪一列 —— 返回**全列**，`applyColumnPrefs`（`shared/listFilters.ts:293-322`）
+//     负责按各站口径收。模板自己藏列会和列设置面板打架（`shared/listFilters.ts:290-292`
+//     「只过滤、不改列对象」的警示注释说的正是这件事）。
+//
+// 与后端的唯一关系：本模板只接受调用方喂进来的**已经算好的值**（`shared/numfmt.ts:31-33` 的口径：
+// 「看到的数」必须就是「后端算出的那一个」）。模板不做 `end − start` 的算术、不做百分数换算。
+import { Tag, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
+import type { ReactNode } from "react";
+import StatusDot, { toneOfTagColor } from "./StatusDot";
+import { fmtDuration, fmtPercent, NO_DATA } from "../shared/numfmt";
+import { TRIGGERS } from "../shared/runVocab";
+import { reportTypeShort } from "../shared/reportVocab";
+import { fmtTime } from "../shared/timefmt";
+
+/**
+ * 四站的数据形状。`kind` 只决定两件事：**哪些轴整列不存在**（`AXES`）与**时间列的标题**
+ * （`TIME_TITLE`）。耗时读哪个字段**不由 kind 决定**，由调用方喂 `elapsedMs` ——
+ * 模板不认识 `elapsed_ms` / `actual_seconds` 这些名字。
+ */
+export type ReportColumnKind = "center" | "ui" | "performance" | "plan";
+
+/**
+ * 行必须满足的最小形状：模板只认这八个槽，页面各自的其余字段自带列。
+ *
+ * ⚠ 比任务简报的六槽多出 `reportType` / `caseCount`：简报「后端只有一处需要动」一节与
+ * 测试判据 6 都要求模板画「场景 3」那一格，缺这两槽那条判据无处可钉。以判据为准，
+ * 两槽都是**可选**，不改变必填形状（记在 task-F-7-report.md 的「brief 写错的地方」）。
+ *
+ * 全部槽都是「调用方算完再喂」：`elapsedMs` 是毫秒标量（性能站把 `actual_seconds` ×1000 传进来），
+ * `passRate` 是百分点位（0..100 轴）。
+ */
+export interface ReportColumnRow {
+  id: string;
+  name: string;
+  status: string;
+  /** 只有 center / ui 两站后端返回这一轴，performance / plan 压根没有 → 整列不出现（见 `AXES`）。 */
+  trigger?: string | null;
+  elapsedMs: number | null;
+  /** center / ui 喂的是列表响应里的 `started_at`（那两站的列表**没有** created_at），
+   *  performance / plan 喂 `created_at`。列头随之不同（见 `TIME_TITLE`）——
+   *  标题必须说的是这一格真装着的数。 */
+  createdAt: string | null;
+  /** 百分点位（0..100 轴）—— **注意：后端两个读面发的都不是这一根轴**，换算归调用方：
+   *  · 报告中心 / UI 报告：`_pass_rate` 返回 `pass / (total − skip)`，是 **0..1 的裸分数**，
+   *    分母 ≤0 给 None（`execution/report_services.py:198-209`，字段 `:112`；
+   *    UI 同口径同形状，`ui_test/report_schemas.py:53`）；
+   *  · 计划报告：`_rates` 返回 `passed / total`，**同样是 0..1 的分数**，但空计划给 0.0
+   *    而不是 null（`testplan/services.py:2430-2437`，字段 `testplan/schemas.py:959`）。
+   *  ⇒ 接线车道必须 `ratePctNum(row.pass_rate)`（`shared/passRate.ts:19-21`，全仓唯一那份
+   *    「分数→整数百分」的算式）再喂进来 —— 直接把后端原值塞进这一格，100% 会显示成「1%」。
+   *    既有形状就是这么接的：`pages/reports.tsx:181` 的占比是 `fmtPercent(ratePctNum(count/total))`。
+   *  模板自己不换轴、不重算：`shared/numfmt.ts:26-29` 写明 `fmtPercent` 只吃百分点位，
+   *  「0..1 分数 → 百分」是另一根轴、住 `shared/passRate.ts`，两头不许混用。
+   *  口径分歧（分母扣不扣 skip、空集是 null 还是 0.0）也不归模板解释：列头不写「通过率」
+   *  以外的任何口径句 —— 只有页面知道自己的分母是什么。 */
+  passRate: number | null;
+  /** 后端 `report_type()` 发的**全名**（如「场景测试报告」，`report_services.py:66-68`）。 */
+  reportType?: string | null;
+  /** 条数。null 时那一格只画短词，不画「场景 —」（见下面的裁定注释）。 */
+  caseCount?: number | null;
+}
+
+/** 各站的 status 词表条目。 */
+export interface ReportColumnStatusMeta {
+  label: string;
+  color: string;
+}
+
+export interface ReportColumnOptions<K> {
+  /** 必传：四站不是一套词表 —— 报告中心七态（`shared/runVocab.ts:59-67` 的 `STATUSES`）、
+   *  性能三值私有词表（`api/performance.ts:80` 附近）、计划报告四态快照（`PLAN_DISPLAY`）。
+   *  模板内**不许**硬编码任何 status→中文，也不许 import 某一站的私有词表
+   *  （那会让四种形状里的一种变成模板的隐式前提）。 */
+  statusMeta: Record<string, ReportColumnStatusMeta>;
+  /** 行操作：页面自己给 render。模板不 import `ui/RowActions.tsx` —— 各站的行操作集合本就不同
+   *  （报告中心只有「打开」，性能站带删除，计划报告有重命名），模板替它们决定就是假按钮。 */
+  renderActions?: (row: K) => ReactNode;
+  /** 行内锚点**前缀**。不许在模板里写死任何一站的具体前缀（写了就是四种形状共用一张身份证；
+   *  计划报告页的既有锚点还是逐行 id 拼接的 `plan-report-row-{id}`，见清单 §5）。 */
+  testId?: string;
+}
+
+/** 列 key（同时是 testid 后缀与列设置面板的 key）。 */
+export type ReportColumnKey = "name" | "reportType" | "trigger" | "status" | "pass" | "elapsed" | "time" | "ops";
+
+/**
+ * 哪些站有哪个轴。**唯一判据是「后端这一站的列表响应给不给得出这一项」**，
+ * 实测账目见 `inventory-report-columns.md` §3.5 的七字段总账（逐字核过出参模型）：
+ *
+ *  · trigger —— `performance/schemas.py` 的 `PerfRunOut`、`testplan/schemas.py` 的
+ *    `PlanReportListRowOut` 都没有 trigger 字段；只有 `report_services.py:107`（报告中心）
+ *    与 `ui_test/report_schemas.py:48`（UI 报告）有。
+ *  · reportType —— 只有 `report_services.py:106` 的 `report_type`；UI 报告页隐含全是 ui_case、
+ *    性能与计划后端不发。
+ *  · pass —— 报告中心 `report_services.py:112`、UI `report_schemas.py:53`、计划
+ *    `testplan/schemas.py:959` 都有；**性能报告没有这个概念**（只有 `error_rate` 与四个计数，
+ *    `performance/schemas.py:292-305`），那一页的「错误率」列是它自己的口径，不叫通过率。
+ *  · elapsed —— 报告中心 `elapsed_ms`（`report_services.py:113`）、UI `elapsed_ms`
+ *    （`report_schemas.py:54`）、性能 `actual_seconds`（`performance/schemas.py:307`）都有；
+ *    **计划报告后端压根没有这一项**（清单 §3.5，现状 `reportsTab.tsx:120-148` 也确实没有耗时列）。
+ *
+ * 裁的是**列**、不是把一列全画成 `-`：「这一站没这个概念」与「这一站每一条都没取到」
+ * 是两句不同的话，全哨兵列是把前者演成后者。
+ */
+const AXES: Record<ReportColumnKind, { trigger: boolean; reportType: boolean; pass: boolean; elapsed: boolean }> = {
+  center: { trigger: true, reportType: true, pass: true, elapsed: true },
+  ui: { trigger: true, reportType: false, pass: true, elapsed: true },
+  performance: { trigger: false, reportType: false, pass: false, elapsed: true },
+  plan: { trigger: false, reportType: false, pass: true, elapsed: false },
+};
+
+/**
+ * 时间列的标题随站而变。为什么不能四站同一个标题：这一格装的东西本就不同 ——
+ * 报告中心与 UI 报告的列表响应里**只有** `started_at`（`report_services.py:114`、
+ * `ui_test/report_schemas.py:55`，两站的列表都不发 created_at），列头写「创建时间」
+ * 就是给开始时间贴错标签；性能与计划喂的是 `created_at`（`TimestampMixin`），
+ * 计划那一列的语义还是**报告生成时刻**（清单 §3.4）。
+ * 标题与数据不匹配属于「主动说错」，不是「没说」——所以这里按站分开，不是风格选择。
+ */
+const TIME_TITLE: Record<ReportColumnKind, string> = {
+  center: "开始时间",
+  ui: "开始时间",
+  performance: "创建时间",
+  plan: "创建时间",
+};
+
+/** 列序：名称 / 报告类型 / 触发方式 / 结果 / 通过率 / 耗时 / 创建时间 / 操作。
+ *  全轴恰好 8 列 = 首屏可见列的上限（交互规范 §7，`pages/reports.tsx:206-208`、
+ *  `pages/uiReports.tsx:44-45` 各站就是按这条自写 defaultHidden 的；`product.contract.test.ts:13-33`
+ *  那条默认收起门只扫六个核心列表、不含报告页，所以这条口径在模板这边只能靠列序本身守住）。
+ *  「四站相对次序一致」不等于「长一样」——不存在的轴整列不出现（见 `AXES`）。 */
+const ORDER: ReportColumnKey[] = ["name", "reportType", "trigger", "status", "pass", "elapsed", "time", "ops"];
+
+/**
+ * `opts.testId` 缺省时的锚点前缀（产出 `report-col-name` 这种形状）。
+ * 做成缺省而不是必传，是为了让「调用方忘了写 testId」不会产出一堆没有锚点的单元格
+ * ——验收与 e2e 都靠它们定位。任何一站要自己的前缀（`report-` / `ui-report-` / `plan-report-`）
+ * 就在调用点传，模板不替任何一站写死它自己的那一张身份证。
+ */
+const DEFAULT_TEST_ID_PREFIX = "report-col";
+
+/** 触发徽标文案：`icon + " " + label`（图标与文字之间一个半角空格）。
+ *  拼法照 `pages/reports.tsx:386`、`pages/uiReports.tsx:292` 的既有形状——那两处被
+ *  `pages/reports.test.tsx:135` 与 `pages/runs.test.tsx:195` 逐字钉成
+ *  `["✎ 调试","▶ 手动","◷ 定时","✦ Pilot"]`，改拼法就是改已钉文案。 */
+function triggerBadgeText(v: string): string {
+  // 查 TRIGGERS **全表**：徽标报的是「这条已经发生了什么」，库里存了 webhook 就得照实画。
+  // 查 SELECTABLE_TRIGGERS（剔掉 reserved 的「可承诺」子集）会把库里真存着的值静默吞掉——
+  // 那套裁剪只属于筛选项，`shared/runVocab.ts:15-21`（TriggerMeta.reserved）与 `:38-46`
+  // 的注释明令把徽标和筛选项分开。降级带 `icon: "?"` 沿用 `reports.tsx:385`：陌生触发要看得出陌生。
+  const m = TRIGGERS[v] ?? { icon: "?", label: v };
+  return m.icon + " " + m.label;
+}
+
+/** 触发徽标的 Tag 色；词表外的值用 "default"（同 `reports.tsx:385` 的 `color: "default"` 兜底）。 */
+function triggerBadgeColor(v: string): string {
+  return TRIGGERS[v]?.color ?? "default";
+}
+
+/**
+ * 造一站的报告列。
+ *
+ * 返回**全列**（不含勾选列）：调用方拿去喂 `applyColumnPrefs` 做默认收起，
+ * 再把过完偏好的那套交给 `columnsScrollX` 算表宽（`shared/listFilters.ts:332-338`）。
+ * 本模块**不导出**任何 `scroll.x` 值，也不导出宽度合计——表宽必须由过完筛选的列现算，
+ * 写死的表宽在藏列后不会缩（`scrollX.contract.test.ts:1-17` 那条门的原话）。
+ */
+export function reportColumns<K>(
+  kind: ReportColumnKind,
+  opts: ReportColumnOptions<K>,
+): ColumnsType<ReportColumnRow & K> {
+  const axes = AXES[kind];
+  const prefix = opts.testId ?? DEFAULT_TEST_ID_PREFIX;
+  /** 单元格锚点 = 前缀 + 列 key。 */
+  const cellId = (key: ReportColumnKey): string => `${prefix}-${key}`;
+
+  const out: ColumnsType<ReportColumnRow & K> = [];
+  for (const key of ORDER) {
+    switch (key) {
+      case "name":
+        // 名称列不写 width：它是整表唯一的柔性列，宽度下限由调用方在 columnsScrollX 里给
+        //（`reports.tsx:375`、`uiReports.tsx:282-283` 两处既有形状都不写）。
+        out.push({
+          title: "名称",
+          key: "name",
+          render: (_v: unknown, row) => <a data-testid={cellId("name")}>{row.name}</a>,
+        });
+        break;
+
+      case "reportType":
+        if (!axes.reportType) break;
+        // 96 = 与触发方式列同宽（`reports.tsx:381`、`uiReports.tsx:290` 都是 96）：同为
+        // 单枚徽标量、同为「短词（+一个数）」的密度，同一类内容用同一把尺，不另定一个数。
+        out.push({
+          title: "报告类型",
+          key: "reportType",
+          width: 96,
+          align: "right",
+          render: (_v: unknown, row) => {
+            // 锚点恒定在这一格外层（与 trigger/pass/elapsed/time 同一形状）：
+            // 每格都带锚点，逐列数格子才是可做的判据。
+            // 用 `!` 而不是 `== null`：后端 `report_type: str = ""`（report_services.py:106）
+            // 的默认值就是空串，空串同样画不出来 —— 一格空白既不是读数也不是哨兵，
+            // 而哨兵说的才是实情（「这一格没有值」）。
+            if (!row.reportType) {
+              return <span data-testid={cellId("reportType")}>{NO_DATA}</span>;
+            }
+            const short = reportTypeShort(row.reportType);
+            // 条数缺失时**整格只画短词**：拼出「场景 —」是把两个字段拼成一个假读数——
+            // 「—」紧贴短词会被读成「场景 0 条」，而实情是条数没取到
+            //（`report_services.py:111` 的 `stats` 是 `dict | None`，`stats.total` 可缺）。
+            return (
+              <span data-testid={cellId("reportType")}>
+                {short}
+                {row.caseCount == null ? "" : <span className="tp-num"> {row.caseCount}</span>}
+              </span>
+            );
+          },
+        });
+        break;
+
+      case "trigger":
+        if (!axes.trigger) break;
+        // 96：`reports.tsx:381` 与 `uiReports.tsx:290` 两处既有宽度一致，沿用不另定。
+        out.push({
+          title: "触发方式",
+          key: "trigger",
+          width: 96,
+          render: (_v: unknown, row) =>
+            // 判空用 `!`：空串走到下面会渲染出一枚「? 」（问号 + 空格 + 空标签）的徽标 ——
+            // 那不是「没取到」，那是一枚读不出来的假徽标。哨兵才是实情。
+            !row.trigger ? (
+              <span data-testid={cellId("trigger")}>{NO_DATA}</span>
+            ) : (
+              <Tag data-testid={cellId("trigger")} color={triggerBadgeColor(row.trigger)}>
+                {triggerBadgeText(row.trigger)}
+              </Tag>
+            ),
+        });
+        break;
+
+      case "status":
+        // 104：`reports.tsx:388` / `uiReports.tsx:286` 两处既有宽度一致。
+        // 形状取 StatusDot（`ui/StatusDot.tsx:1-5` 的理由：状态是「程度」不是「分类」，
+        // 一列描边小方块要先认颜色再看字，比 6px 圆点慢）。色由调用方给的 Tag 色名翻译
+        //（`toneOfTagColor` 是那张翻译表的唯一一份，`ui/StatusDot.tsx:12`）。
+        out.push({
+          title: "结果",
+          key: "status",
+          width: 104,
+          render: (_v: unknown, row) => {
+            const known = opts.statusMeta[row.status];
+            // 查不到就渲染原码：宁可生码，不可撒谎（口径同 `shared/runVocab.ts:148-171`）。
+            return (
+              <StatusDot
+                testId={cellId("status")}
+                tone={toneOfTagColor(known ? known.color : "default")}
+              >
+                {known?.label ?? row.status}
+              </StatusDot>
+            );
+          },
+        });
+        break;
+
+      case "pass":
+        if (!axes.pass) break;
+        // 92 + 右对齐：`reports.tsx:393` / `uiReports.tsx:294` 既有形状。数字列右对齐是为了
+        // 小数点不逐行漂移（`reports.tsx:392` 的注释说的正是这件事）。
+        out.push({
+          title: "通过率",
+          key: "pass",
+          width: 92,
+          align: "right",
+          // 只 fmtPercent，不重算、不解释分母（裁定 5）。列头的口径句留给接线车道的页面自己写。
+          render: (_v: unknown, row) => (
+            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("pass")}>
+              {fmtPercent(row.passRate)}
+            </Typography.Text>
+          ),
+        });
+        break;
+
+      case "elapsed":
+        if (!axes.elapsed) break;
+        // 92 + 右对齐：`reports.tsx:400` / `uiReports.tsx:296` 既有形状。
+        // null → `-`，真 0 → "0 ms"：三态不混（`shared/numfmt.ts:42-46`）是这份模板存在的理由之一。
+        out.push({
+          title: "耗时",
+          key: "elapsed",
+          width: 92,
+          align: "right",
+          render: (_v: unknown, row) => (
+            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("elapsed")}>
+              {fmtDuration(row.elapsedMs)}
+            </Typography.Text>
+          ),
+        });
+        break;
+
+      case "time":
+        // 168：`reports.tsx:405` / `uiReports.tsx:303` 两处既有宽度一致——这一列装的是
+        // `fmtTime` 默认形状的 `2026-11-15 11:24:05`（`shared/timefmt.ts:44-47`）。
+        // 收不收秒（`{seconds:false}` 出 16 字串）由调用方决定，模板不动：那是各站列宽预算的事。
+        out.push({
+          title: TIME_TITLE[kind],
+          key: "time",
+          width: 168,
+          render: (_v: unknown, row) => (
+            <Typography.Text className="tp-text-sm" data-testid={cellId("time")}>
+              {fmtTime(row.createdAt) ?? NO_DATA}
+            </Typography.Text>
+          ),
+        });
+        break;
+
+      case "ops":
+        // 没有行操作就不出这一列：空操作列是一条 96px 的白柱，占首屏一个列位而零信息。
+        if (!opts.renderActions) break;
+        // 宽度 96（门是 `product.contract.test.ts:158-172` 的「key:"ops" ≤120」；96 不是拍的：
+        // 四站现状全是 96 —— `reports.tsx:410`、`uiReports.tsx:307`、
+        // `performanceReports.tsx:237`、`planDetail/reportsTab.tsx:155`）。
+        // 动作内容整个交回调用方：那条门的反模式是「动作列的 <Space> 里 ≥2 个 <Button>」
+        //（`product.contract.test.ts:178-198`），模板自己往里塞就是第一处违规。
+        out.push({
+          title: "",
+          key: "ops",
+          width: 96,
+          fixed: "right",
+          render: (_v: unknown, row) => <span data-testid={cellId("ops")}>{opts.renderActions?.(row)}</span>,
+        });
+        break;
+    }
+  }
+  return out;
+}
+
+/**
+ * 这一站的列 key 全集（不含 `ops`）——给调用方建 `ColumnChoice[]` 用，免得每站手抄一份
+ * key 清单再和这里的列定义对不上（对不上就是「列设置面板能勾、表头不动」的假把手，
+ * `pages/reports.tsx:204-205` 的注释记录的正是那次事故）。
+ */
+export function reportColumnKeys(kind: ReportColumnKind): ReportColumnKey[] {
+  return reportColumns<ReportColumnRow>(kind, { statusMeta: {} }).map(
+    (c) => String(c.key) as ReportColumnKey,
+  );
+}
