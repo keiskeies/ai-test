@@ -1704,9 +1704,22 @@ async def plan_link_batch_delete(
     perm="testplan:plan:read",
     effect="read",
     name="plan_case_refs",
-    description="对象反查：批量查「这些对象被哪些未归档计划挂着」（供六域删除保护经 REGISTRY 调用，"
-                "不暴露 HTTP；无 testplan:plan:read 时数量照报、明细隐瞒）",
-    http=None, tool=False, resident=False,
+    description="对象反查：批量查「这些对象被哪些未归档计划挂着」（S-9 开 HTTP：删除确认弹窗与"
+                "「被引用于」卡先列清单，不必等 409；六域删除保护仍经 REGISTRY 直调）。"
+                "无 testplan:plan:read 时数量照报、明细隐瞒",
+    # S-9（计划 §4.4）：http=None → POST。路由形状选 POST + 整体 body 是有前提的——
+    # GET 把 list 字段投影成 query 会掉进 ui_test/case_services.py 头部记录的「必 422」坑
+    # （FastAPI 把 GET 上的 required 数组按 body 处理，路由活着但永远调不通）。
+    # dynamic_perm=True（D164，先例 defect_org_flow_get）：静态 perm 只作 OpenAPI 投影占位，
+    # 路由层不再 ctx.require——契约是「任何项目成员 count 照报、只有 plan:read 看得到明细」，
+    # 静态门会把没有 plan:read 的成员整请求 403 掉，count 都报不出来，删除保护也会因
+    # 「查询失败」而非「无明细」变形。鉴权唯一体内：ensure_project_access（成员位）
+    # + match_perm（明细位），一行没改。
+    # tool/resident 保持 False：这两面只管常驻 agent 工具面（registry.ToolSpec 口径），
+    # 与 HTTP 路由和 REGISTRY.get 内部直调都无关；internal 调用方（shared/plan_refs.py 桥）
+    # 走 spec.handler，语义与权限判定零变化——本次只加 HTTP 门面，不动内部口径。
+    http={"method": "POST", "path": "/plan-case-refs", "tags": ["testplan"], "status": 200},
+    tool=False, resident=False, dynamic_perm=True,
 )
 async def plan_case_refs(payload: schemas.PlanCaseRefsIn, ctx) -> schemas.PlanCaseRefsOut:
     """D335① 计划轴反查：与 `scenario_case_refs` 的删除保护引用查询同形，但轴反过来。
