@@ -105,6 +105,13 @@ export interface CaseRow {
   owner_name?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
+  /**
+   * D507：用例列表「版本」列。后端 D295 起就在 CaseOut 里一页一次解析 version_name，
+   * 此前只是前端没接（同 D504 的「库里有 ≠ 接口给了 ≠ 界面画得出」，断在最后一环）。
+   * 空 = 未绑版本；有 id 但 name 为 null = 版本已删，两种都画「—」，不拿 UUID 冒充。
+   */
+  version_id?: string | null;
+  version_name?: string | null;
 }
 
 export interface DatasetRow {

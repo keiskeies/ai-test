@@ -950,6 +950,13 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
               r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
             ) },
+          // D507：MS 用例列表有版本列（ApiCaseSimpleList 的 versionId）。后端 D295 起就
+          // 一页一次解析好 version_name，此前只断在「界面没画」。空 = 未绑版本、
+          // 版本已删，都画「—」——拿 version_id 的 UUID 冒充版本是假话（功能用例 D295 同口径）。
+          { title: "版本", key: "ver", width: 96, render: (_: unknown, r: CaseRow) => (
+              r.version_name
+                ? <Tag data-testid={"case-version-" + r.id}>{r.version_name}</Tag>
+                : <Typography.Text type="secondary" data-testid={"case-version-" + r.id}>—</Typography.Text>) },
           // D504：MS 用例列表的创建人 / 创建时间 / 更新时间三列。时间只画 MM-DD HH:mm
           //（完整值进 Tooltip）：整条 ISO 有 25 个字符，三列全写会把行操作挤出屏。
           { title: "创建人", key: "owner", width: 96, render: (_: unknown, r: CaseRow) => (
