@@ -251,6 +251,9 @@ export const defectApi = {
   create: (body: DefectCreateBody) => post<DefectRow>("/defects", body),
   update: (id: string, body: DefectUpdateBody) =>
     patch<DefectRow>("/defects/" + encodeURIComponent(id), body),
+  /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sort: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/defects/sort", body),
   get: (projectId: string, id: string) =>
     get<DefectRow>("/defects/" + encodeURIComponent(id) + qs({ project_id: projectId })),
   remove: (projectId: string, id: string) =>

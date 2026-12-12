@@ -1,4 +1,4 @@
-// 接口管理（§11.4）：左模块树 + 右列表 + 全屏编辑器 + 详情抽屉 + 实时调试。
+﻿// 接口管理（§11.4）：左模块树 + 右列表 + 全屏编辑器 + 详情抽屉 + 实时调试。
 // 行「最近结果」来自 GET /runs?subject_id=&size=1（后端保证最新在前）；页码分页、关键词、
 // 模块子树在 D47-b 步4b 全部下推到后端 SQL——本页不再「拉一页 200 条再本地过滤」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -12,13 +12,15 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
+
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import StatusDot from "../ui/StatusDot";
 import ScrollArea from "../ui/ScrollArea";
 import AdminTable from "../ui/AdminTable";
 import type { AdminTableProps } from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
@@ -494,6 +496,20 @@ function ApiWorkbench() {
       setFirstLoaded(true);
     },
   });
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = defs.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await post<{ updated: number }>("/api-definitions/sort", { project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
 
   useEffect(() => {
     if (deepRef.current.consumed) return;
@@ -1209,6 +1225,40 @@ function ApiWorkbench() {
 
   const apiScrollX = columnsScrollX(apiColumns, API_SELECT_WIDTH, API_NAME_FLOOR);
 
+  // 批量入口（2026-12-11）：原来是一条插在表上方的横条，现在收进行首竖排 ⋮ 的小弹窗——
+  // 勾了行之后第一行的 ⋯ 里就是「批量处理（选中 N 项）」。回收站视图只给「批量恢复」：
+  // 彻底删除仍要求逐字确认名称，不做批量（D252）。
+  const apiBatchMenu: BatchMenuSpec | null = selected.length === 0
+    || !(inRecycled ? canUpdate : canRead) ? null : {
+      count: selected.length,
+      totalCount: total,
+      scope: selAll ? "all" : "page",
+      onSelectAll: selAll || selAllBusy ? undefined : () => void selectAllData(),
+      onClear: clearSel,
+      testId: "api-batch-bar",
+      busy: exporting || batchRemoving || batchRestoring,
+      actions: inRecycled ? [
+        { key: "restore", label: "批量恢复", onClick: batchRestore, testId: "api-batch-restore" },
+      ] : [
+        { key: "export", label: "导出选中", testId: "api-export-selected",
+          onClick: () => void exportDefs(selected) },
+        ...(canUpdate ? [
+          { key: "move", label: "批量移动", testId: "api-batch-move",
+            onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
+          { key: "edit", label: "批量编辑", testId: "api-batch-edit",
+            onClick: () => {
+              setEditPublic(KEEP); setEditVersion(KEEP);
+              setEditTagsAdd(""); setEditTagsRemove("");
+              setEditOpen(true);
+            } },
+        ] : []),
+        ...(canDelete ? [{
+          key: "recycle", label: "批量回收", danger: true, testId: "api-batch-delete",
+          onClick: batchRemove,
+        }] : []),
+      ],
+    };
+
   /* 满高页：主从两栏统一走 ui/MasterDetail（2026-12-08 收拢，口径见组件头注释）。
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
   return (
@@ -1310,47 +1360,9 @@ function ApiWorkbench() {
           )}
           </>)}
         />
-        {/* 批量条（1E T5 补完）：选中才出现，[导出选中] 把 ids 原样带进 /api-export；
-            全量导出走顶栏独立按钮，两者不共用一个按钮位，杜绝「以为选了其实全量」。
-            D252：回收站里同一条子变成 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。 */}
-        {canRead && !inRecycled && selected.length > 0 && (
-          <BulkBar testId="api-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {selected.length} 项</>}
-            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-            onClear={clearSel}
-            actions={(<>
-              <Button size="small" type="primary" ghost icon={<ExportOutlined />} data-testid="api-export-selected"
-                loading={exporting} onClick={() => void exportDefs(selected)}>导出选中</Button>
-              {canUpdate && (
-                <Button size="small" data-testid="api-batch-move"
-                  onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
-              )}
-              {canUpdate && (
-                <Button size="small" data-testid="api-batch-edit"
-                  onClick={() => {
-                    setEditPublic(KEEP); setEditVersion(KEEP);
-                    setEditTagsAdd(""); setEditTagsRemove("");
-                    setEditOpen(true);
-                  }}>批量编辑</Button>
-              )}
-              {canDelete && (
-                <Button size="small" danger icon={<DeleteOutlined />} data-testid="api-batch-delete"
-                  loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-              )}
-              <Button size="small" data-testid="api-clear-selection" onClick={clearSel}>取消选择</Button>
-            </>)} />
-        )}
-        {canUpdate && inRecycled && selected.length > 0 && (
-          <BulkBar testId="api-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {selected.length} 项</>}
-            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-            onClear={clearSel}
-            actions={(<>
-              <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="api-batch-restore"
-                loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-              <Button size="small" data-testid="api-clear-selection" onClick={clearSel}>取消选择</Button>
-            </>)} />
-        )}
+        {/* 批量条（1E T5 补完）已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 apiBatchMenu。
+            选中才出现，[导出选中] 把 ids 原样带进 /api-export；全量导出走顶栏独立按钮，
+            两者不共用一个按钮位，杜绝「以为选了其实全量」。 */}
         {/* 刻意不给 ×：与 scenes/uiCases 同口径——关掉这条会把「接口没取到」擦成
             「还没有接口，点右上角新建」，还能把上一批旧行说成「共 N 条」。 */}
         {loadError && (
@@ -1359,6 +1371,9 @@ function ApiWorkbench() {
         )}
         </>)}>
         <AdminTable<ApiDef> rowKey="id" loading={loading} dataSource={defs}
+          dragSort={canUpdate && !inRecycled && defs.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "api-def" } : undefined}
+          batchMenu={apiBatchMenu}
           // 列设置在工具条（allColumns/columnPref 三个 props），不走 ProTable 的
           // options.setting：那会让 ProTable 在卡片顶边多造一条只放一个齿轮的空工具栏。
           options={false}
@@ -1367,7 +1382,7 @@ function ApiWorkbench() {
             // D398：手动勾/取消 = 退出「所有数据」模式
             onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
             preserveSelectedRowKeys: false,
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="api"
                 allSelected={selAll}
@@ -1446,6 +1461,16 @@ function ApiWorkbench() {
         title={editing === "new" ? "新建接口" : editing ? "编辑接口 · v" + editing.version : "编辑接口"}
         extra={(
           <Space>
+            {/* 环境选择必须在这里可见可改：调试按钮用的就是这一份 envId（debugDraft 的
+                env_id），此前只有列表工具栏有下拉、被全屏编辑抽屉盖住，等于让人盲调。
+                与列表那枚共用同一个 state，切了立即影响下一次「调试」。 */}
+            <Space size={4}>
+              <Typography.Text className="tp-text-sm" type="secondary">环境</Typography.Text>
+              <EnvSelect projectId={pid} value={envId} onChange={setEnvId} width={170}
+                canManage={can(perms, "env:config:update")}
+                canCreate={can(perms, "env:config:create")}
+                testId="api-editor-env-select" manageTestId="api-editor-env-manage" />
+            </Space>
             {canDebug && (
               <Button data-testid="api-debug" loading={debugging} onClick={() => void debugDraft()}>调试</Button>
             )}
@@ -1615,7 +1640,7 @@ function ApiWorkbench() {
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
       <DrawerShell open={detail !== null} onClose={() => { setDetail(null); setDeepCase(false); }}
- destroyOnHidden
+        destroyOnHidden
         title={detail ? detail.name : ""}
         extra={detail && (
           <Space>

@@ -16,8 +16,9 @@
 //    关在组件里，勾掉一列只写了 localStorage、列纹丝不动，就是「能设但不生效」的假功能。
 import { Button, Checkbox, Divider, Dropdown, Input, InputNumber, Modal, Popover, Select,
   Space, Tooltip, Typography, message } from "antd";
-import { ArrowDownOutlined, ArrowUpOutlined, BookmarkOutlined, FilterOutlined,
-  SaveOutlined, SettingOutlined, StarOutlined, TriangleAlertOutlined } from "../../ui/icons";
+import { ArrowDownOutlined, ArrowUpOutlined, BookmarkOutlined, DeleteOutlined,
+  FilterOutlined, PlusOutlined, SaveOutlined, SettingOutlined, StarOutlined,
+  TriangleAlertOutlined } from "../../ui/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pin } from "lucide-react";
 import { ApiErr, del, get, post } from "../../api/client";
@@ -478,18 +479,18 @@ export function ListToolbar(props: ListToolbarProps) {
         </div>
       )}
       {supported && (<div>
-      <Space size={8} style={{ marginBottom: 8 }}>
+      <div className="tp-adv-mode">
         <Typography.Text>条件之间</Typography.Text>
         <Select<SearchMode> size="small" style={{ width: 148 }} data-testid="lt-mode"
           value={draft.search_mode}
           options={[{ value: "AND", label: "且（同时满足）" }, { value: "OR", label: "或（任一满足）" }]}
           onChange={(search_mode) => setDraft((d) => ({ ...d, search_mode }))} />
-      </Space>
+      </div>
       {draft.conditions.map((c, i) => {
         const fm = fields.find((f) => f.field === c.field);
         const ops = fm ? fm.ops : opsFor(meta, c.field);
         return (
-          <Space key={i} size={6} wrap style={{ marginBottom: 6 }} data-testid="lt-cond-row">
+          <div className="tp-adv-row" key={i} data-testid="lt-cond-row">
             <Select size="small" style={{ width: 132 }} value={c.field} placeholder="字段"
               data-testid="lt-cond-field"
               options={fields.map((f) => ({ value: f.field, label: f.label }))}
@@ -504,18 +505,24 @@ export function ListToolbar(props: ListToolbarProps) {
               // 这种后端必 400 的条件，而界面上看着什么都没改
               onChange={(operator) => setDraft((d) =>
                 withCond(d, i, { ...c, operator, value: resetValueFor(operator) }))} />
-            {fm && (
-              <ValueControl field={fm} operator={c.operator} value={c.value} options={valueOptions}
-                onChange={(value) => setDraft((d) => withCond(d, i, { ...c, value }))} />
-            )}
-            <Button size="small" type="text" data-testid="lt-cond-del" onClick={() => setDraft((d) => ({
-              ...d, conditions: d.conditions.filter((_, j) => j !== i),
-            }))}>删除</Button>
-          </Space>
+            {/* 值格恒在（字段不在 meta 里时为空）：少一格，删除钮就会顶到第三列、列全错位 */}
+            <div className="tp-adv-val">
+              {fm && (
+                <ValueControl field={fm} operator={c.operator} value={c.value} options={valueOptions}
+                  onChange={(value) => setDraft((d) => withCond(d, i, { ...c, value }))} />
+              )}
+            </div>
+            <Tooltip title="删除这条条件">
+              <Button size="small" type="text" icon={<DeleteOutlined />} aria-label="删除这条条件"
+                data-testid="lt-cond-del" onClick={() => setDraft((d) => ({
+                  ...d, conditions: d.conditions.filter((_, j) => j !== i),
+                }))} />
+            </Tooltip>
+          </div>
         );
       })}
-      <Space wrap>
-        <Button size="small" icon={<FilterOutlined />} data-testid="lt-add-cond"
+      <div className="tp-adv-foot">
+        <Button size="small" icon={<PlusOutlined />} data-testid="lt-add-cond"
           disabled={fields.length === 0}
           onClick={() => {
             const f = fields[0];
@@ -524,6 +531,7 @@ export function ListToolbar(props: ListToolbarProps) {
             setDraft((d) => ({ ...d,
               conditions: [...d.conditions, { field: f.field, operator: op, value: resetValueFor(op) }] }));
           }}>加条件</Button>
+        <span style={{ flex: 1 }} />
         <Button size="small" data-testid="lt-clear" onClick={() => {
           onFilterChange(emptyFilter()); setDraft(emptyFilter()); setSearchOpen(false);
         }}>清空条件</Button>
@@ -539,8 +547,8 @@ export function ListToolbar(props: ListToolbarProps) {
           onFilterChange({ ...draft, conditions: conds });
           setSearchOpen(false);
         }}>应用</Button>
-      </Space>
-      <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block", marginTop: 6 }}>
+      </div>
+      <Typography.Text type="secondary" className="tp-text-sm" style={{ display: "block", marginTop: 10 }}>
         字段与操作符由后端给出；未列候选的列按原值精确匹配，填错不会报错、只是查不到。
         {meta && Object.keys(meta.unavailable ?? {}).length > 0 && (
           <>暂不支持：{Object.keys(meta.unavailable).join("、")}。</>

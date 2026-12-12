@@ -38,6 +38,9 @@ class ApiDefinition(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # D295：所属项目版本（可空；新建取默认版本）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后；
+    # 写入方 = api_definition_sort，读方 = 接口列表的 ORDER BY）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class ApiModule(ProjectScopedMixin, TimestampMixin, Base):
@@ -108,8 +111,8 @@ class ApiDefinitionRelation(ProjectScopedMixin, Base):
     执行时没人读」的反向洞。方向由查询侧决定：以我为 source = 我的前置；以我为 target
     = 把我当前置的那些接口（与 `RelationshipEdgeService.getRelationshipEdgeByType` 同尺）。
 
-    `(source_id, target_id)` 唯一：同一条边不重复存；自环在写入口拒。
-    两端同属一个项目——关系不泄露别项目里有没有这个 id。
+    `(project_id, source_id, target_id)` 唯一：同一条边不重复存；自环在写入口拒。
+    项目内成对存在而不是跨项目——关系不泄露别项目里有没有这个 id。
     """
 
     __tablename__ = "api_definition_relation"

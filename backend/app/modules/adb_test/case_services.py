@@ -29,6 +29,7 @@ from app.modules.adb_test.models import STATUS_NORMAL, STATUS_RECYCLED, AdbCase
 from app.modules.adb_test.module_services import _adb_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.visibility import assert_row_visible, visible_clause
 
 # 契约 1：adb_test 不 import iam → 人名解析走表名 join（audit/services._APP_USER 同形状）。
@@ -150,7 +151,9 @@ async def adb_case_list(payload: schemas.AdbCaseListIn, ctx) -> ServiceResult:
         stmt = stmt.where(AdbCase.module_id.is_(None))
     elif payload.module_id:
         stmt = stmt.where(AdbCase.module_id == payload.module_id)
-    stmt = stmt.order_by(AdbCase.id)
+    # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id（游标谓词要求）。
+    stmt = stmt.order_by(*((*sort_key(AdbCase), AdbCase.id)
+                           if payload.current is not None else (AdbCase.id,)))
     # D47-b 步 5a：cursor 与 current 二选一（同 api_definition_list / report_list）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
     if payload.current is not None and payload.cursor is not None:
@@ -208,6 +211,24 @@ async def adb_case_get(payload: schemas.AdbCaseGetIn, ctx) -> schemas.AdbCaseOut
     if c.status == STATUS_RECYCLED:
         raise ApiError("not_found", "ADB 用例不存在（在回收站）", 404, {"case_id": c.id})
     return _case_out(c)
+
+
+@service(
+    perm="adb:case:update", effect="write", name="adb_case_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/adb-cases/sort", "tags": ["adb"], "status": 200},
+)
+async def adb_case_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("adb:case:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, AdbCase,
+        (AdbCase.project_id == payload.project_id,
+         visible_clause(AdbCase, ctx),
+         AdbCase.status == STATUS_NORMAL),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

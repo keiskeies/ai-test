@@ -1,4 +1,4 @@
-// UI 用例列表页（D73 回收站补洞）的组件测试。形状照抄 uiElements.test.tsx（角色门控 +
+﻿// UI 用例列表页（D73 回收站补洞）的组件测试。形状照抄 uiElements.test.tsx（角色门控 +
 // 回收站两列守卫）与 adbCases.test.tsx（回收站视图 + 彻底删除输名），手法同款：
 // fetch 全 mock 到 client 的 fetch 层、useAuth.setState 注项目/权限。
 // 钉四件最容易坏的事：
@@ -186,6 +186,13 @@ async function openRowMenu(index = 0, expectId = "ui-case-del"): Promise<void> {
   });
 }
 
+/** 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。 */
+async function openUiCaseBatchMenu(): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getAllByTestId("batch-menu-trigger").length).toBeGreaterThan(0));
+  fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0]);
+  return screen.findByTestId("ui-case-batch-bar");
+}
+
 /**
  * 回收站视图入口（2026-12-05 去重后）：有模块管理权时左树那行是唯一入口，
  * 无管理权时左树不画它、右工具栏那枚兜底。测试跟着真实入口走，不写死某一处。
@@ -261,6 +268,15 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
 // §11.4.18 回收站两列：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
 // （ui_case_update 也写它们），只有回收站里最后那次写才恰好是回收本身——两列**必须**
 // 被 inRecycled 守卫圈住，正常视图里出现这两列就是说谎（拆守卫后第二条用例变红）。
+describe("环境列（执行真正读取的那一份）", () => {
+  it("列表显示绑定环境名；未绑定说「未配环境」", async () => {
+    mockBackend({ normal: [uiCase("1", { env_name: "本地" }), uiCase("2")], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ui-case-env-1").textContent).toContain("本地"));
+    expect(screen.getByTestId("ui-case-env-2").textContent).toContain("未配环境");
+  });
+});
+
 describe("回收站两列（§11.4.18）", () => {
   const recycledRow = uiCase("c9", {
     status: "recycled", updated_by: "u9", updated_by_name: "王小明",
@@ -918,6 +934,11 @@ describe("uiCases 批量回收/恢复（D273）", () => {
   function boxes(): HTMLElement[] {
     return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
   }
+  /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("ui-case-batch-bar");
+  }
 
   it("勾 2 行 → 批量回收：POST batch-delete 带 case_ids；MEMBER 无删除位不渲染批量条", async () => {
     mockBackend({ normal: [uiCase("c1"), uiCase("c2"), uiCase("c3")], recycled: [] });
@@ -926,14 +947,16 @@ describe("uiCases 批量回收/恢复（D273）", () => {
     expect(screen.queryByTestId("ui-case-batch-bar")).toBeNull();
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    expect((await screen.findByTestId("ui-case-batch-bar")).textContent).toContain("已选 2 项");
+    expect((await openBatch()).textContent).toContain("批量处理（选中 2 项）");
     fireEvent.click(screen.getByTestId("ui-case-batch-delete"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
     await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-delete"))).toBe(true));
     const call = posts.find((p) => p.url.includes("/ui-cases/batch-delete"))!;
     expect(call.body.project_id).toBe("p1");
     expect([...(call.body.case_ids as string[])].sort()).toEqual(["c1", "c2"]);
-    await waitFor(() => expect(screen.queryByTestId("ui-case-batch-bar")).toBeNull());
+    // 选择清空后：行首竖排 ⋮ 与批量菜单一起消失（没有勾选就没有批量入口）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("ui-case-batch-bar")).toBeNull();
   });
 
   it("MEMBER（-*:delete）：正常视图无勾选列、无批量回收条（隐藏不是禁用）", async () => {
@@ -952,7 +975,8 @@ describe("uiCases 批量回收/恢复（D273）", () => {
     clickRecycled();
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
     fireEvent.click(boxes()[0]);
-    expect(await screen.findByTestId("ui-case-batch-restore")).not.toBeNull();
+    await openBatch();
+    expect(screen.getByTestId("ui-case-batch-restore")).not.toBeNull();
     fireEvent.click(screen.getByTestId("ui-case-batch-restore"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
@@ -1087,6 +1111,11 @@ describe("D307 批量移动到模块", () => {
     return Array.from(document.querySelectorAll(
       '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
   }
+  /** 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("ui-case-batch-bar");
+  }
 
   it("勾 2 行 → 选模块 → POST batch-move 带 case_ids + module_id", async () => {
     mockBackend({ normal: [uiCase("c1"), uiCase("c2")], recycled: [], modules: TREE });
@@ -1094,7 +1123,8 @@ describe("D307 批量移动到模块", () => {
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("ui-case-batch-move"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("ui-case-batch-move"));
 
     // 按 testid 找唯一落点（document.querySelector(".ant-modal-content") 会撞上前一用例
     // 残留的静态确认框——它们挂在 body 的独立 root 上）
@@ -1120,7 +1150,8 @@ describe("D307 批量移动到模块", () => {
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     fireEvent.click(boxes()[0]);
-    fireEvent.click(await screen.findByTestId("ui-case-batch-move"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("ui-case-batch-move"));
     await screen.findByTestId("ui-case-move-target");
     fireEvent.click(screen.getByTestId("ui-case-move-ok"));
     await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-move"))).toBe(true));
@@ -1175,6 +1206,11 @@ describe("D396 表头全选范围", () => {
       </ConfigProvider>,
     );
   }
+  /** 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("ui-case-batch-bar");
+  }
 
   it("选择所有数据：按 200/页翻页拉全量，批量回收带全部 205 个 id", async () => {
     mockBackend({ normal: many(205), recycled: [], total: 205 });
@@ -1184,8 +1220,12 @@ describe("D396 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatch()).textContent).toContain("批量处理（选中 205 项）");
     expect(size200Calls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("ui-case-batch-delete"));
@@ -1208,7 +1248,11 @@ describe("D396 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent).toContain("已选 20 项"));
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatch()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200Calls()).toBe(before);
   });
 });
@@ -1337,7 +1381,8 @@ describe("G04 套件列/筛选/批量编组", () => {
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("ui-case-batch-suite"));
+    await openUiCaseBatchMenu();
+    fireEvent.click(screen.getByTestId("ui-case-batch-suite"));
     await pickOption("ui-case-suite-target", "冒烟集");
     fireEvent.click(screen.getByTestId("ui-case-suite-ok"));
     await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-suite"))).toBe(true));
@@ -1357,7 +1402,8 @@ describe("G04 套件列/筛选/批量编组", () => {
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     fireEvent.click(boxes()[0]);
-    fireEvent.click(await screen.findByTestId("ui-case-batch-unassign"));
+    await openUiCaseBatchMenu();
+    fireEvent.click(screen.getByTestId("ui-case-batch-unassign"));
     const titles = await screen.findAllByText("把选中的 1 条用例移出套件？");
     const modal = titles.at(-1)!.closest(".ant-modal") as HTMLElement;
     fireEvent.click(within(modal).getByRole("button", { name: "移出套件" }));
@@ -1380,7 +1426,8 @@ describe("G04 套件列/筛选/批量编组", () => {
     document.querySelectorAll(".ant-message-notice").forEach((n) => n.remove());
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("ui-case-batch-suite"));
+    await openUiCaseBatchMenu();
+    fireEvent.click(screen.getByTestId("ui-case-batch-suite"));
     await pickOption("ui-case-suite-target", "回归集");
     fireEvent.click(screen.getByTestId("ui-case-suite-ok"));
     await waitFor(() => expect(posts.some((p) => p.url.includes("/ui-cases/batch-suite"))).toBe(true));
@@ -1496,8 +1543,12 @@ describe("G04 ①-b/①-c ?suite= 接手与未编组翻译", () => {
     fireEvent.click(screen.getByTestId("ui-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("ui-case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("ui-case-sel-menu")).getByText("选择所有数据（共 25 条）"));
-    await waitFor(() => expect(screen.getByTestId("ui-case-batch-bar").textContent)
-      .toContain("已全选当前筛选下 25 项"));
+    // 全选要先按 200/页把 25 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openUiCaseBatchMenu()).textContent).toContain("批量处理（选中 25 项）");
     // 全选翻页（size=200）也走 buildListQuery——翻译点只有一处，翻页拉 id 也不能漏轴。
     const size200 = listUrls.filter((u) => qsOf(u).get("size") === "200");
     expect(size200.length).toBeGreaterThan(0);

@@ -43,6 +43,15 @@ const DOC = {
   components: { schemas: {} },
 };
 
+/**
+ * 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。
+ * 勾选后必须先展开这枚竖排 ⋮，批量项才在 DOM 里（这也是「不再插一层 DOM」的判据）。
+ */
+async function openBatchMenu(): Promise<HTMLElement> {
+  fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0]);
+  return screen.findByTestId("api-batch-bar");
+}
+
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
 
@@ -232,7 +241,7 @@ describe("接口列表行勾选导出（1E T5 补完）", () => {
     expect(boxes.length).toBe(3);
     fireEvent.click(boxes[0]);
     fireEvent.click(boxes[2]);
-    expect((await screen.findByTestId("api-batch-bar")).textContent).toContain("已选 2 项");
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 2 项）");
     fireEvent.click(screen.getByTestId("api-export-selected"));
     await waitFor(() => expect(clickSpy).toHaveBeenCalledTimes(1));
     const bodies = exportBodies();
@@ -311,14 +320,16 @@ describe("接口定义批量回收（D251）", () => {
     expect((await screen.findAllByTestId("api-row")).length).toBe(3);
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("api-batch-delete"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-delete"));
 
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
     await waitFor(() => expect(batchBodies().length).toBe(1));
     expect(batchBodies()[0].project_id).toBe("p1");
     expect([...(batchBodies()[0].definition_ids as string[])].sort()).toEqual(["d1", "d2"]);
-    // 成功后：批量条消失（选择清空）且列表重拉
-    await waitFor(() => expect(screen.queryByTestId("api-batch-bar")).toBeNull());
+    // 成功后：勾选清空 ⇒ 行首竖排 ⋮ 与批量菜单一起消失，且列表重拉。
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("api-batch-bar")).toBeNull();
     await waitFor(() => expect(listGets().length).toBeGreaterThan(1));
   });
 
@@ -349,8 +360,10 @@ describe("接口定义批量回收（D251）", () => {
     await waitFor(() => expect(screen.getAllByTestId("api-sel-menu").length).toBeGreaterThan(0));
     fireEvent.click(within(screen.getAllByTestId("api-sel-menu")[0])
       .getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("api-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单，
+    // 否则会点早一步、菜单里还没有批量段。
+    await waitFor(() => expect(rowBoxes().every((b) => (b as HTMLInputElement).checked)).toBe(true));
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     const size200 = listGets().filter((u) => new URL(u, "http://x").searchParams.get("size") === "200");
     expect(size200.length).toBe(2); // 200 + 5 两页
 
@@ -376,14 +389,15 @@ describe("接口定义批量回收（D251）", () => {
     expect((await screen.findAllByTestId("api-row")).length).toBe(2);
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("api-batch-delete"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-delete"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
 
     await waitFor(() => expect(document.body.textContent)
       .toContain("整批未删除：有接口被场景引用"));
     expect(document.body.textContent).toContain("查询订单（2 个场景）");
     // 整批不动：选择没被清掉，列表也没重拉
-    expect(screen.getByTestId("api-batch-bar").textContent).toContain("已选 2 项");
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 2 项）");
     expect(listGets().length).toBe(1);
   });
 });
@@ -427,7 +441,8 @@ describe("回收站批量恢复（D252）", () => {
     expect((await screen.findAllByTestId("api-row")).length).toBe(2);
     fireEvent.click(trashBoxes()[0]);
     fireEvent.click(trashBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("api-batch-restore"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-restore"));
 
     const dlg = await screen.findByRole("dialog");
     // 恢复后的状态口径必须和列表徽标是同一套词（STATUS_TAG 的「完整」/「草稿」）。
@@ -454,13 +469,14 @@ describe("回收站批量恢复（D252）", () => {
     expect((await screen.findAllByTestId("api-row")).length).toBe(2);
     fireEvent.click(trashBoxes()[0]);
     fireEvent.click(trashBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("api-batch-restore"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("api-batch-restore"));
     const dlg = await screen.findByRole("dialog");
     fireEvent.click(within(dlg).getByRole("button", { name: /恢\s*复/ }));
 
     await waitFor(() => expect(restoreBodies().length).toBe(1));
     // 选择保留：还能照着错误改名单重试
-    expect(screen.getByTestId("api-batch-bar").textContent).toContain("已选 2 项");
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 2 项）");
   });
 });
 
@@ -650,6 +666,51 @@ describe("新建接口页版式（D287）", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Body" }));
     expect(await screen.findByTestId("req-body-empty")).not.toBeNull();
     expect(screen.getByText("当前不发送请求体")).not.toBeNull();
+  });
+});
+
+// ── 编辑器里的环境选择：调试用的 envId 必须在编辑界面可见可改 ──────────────
+// 旧口径只有列表工具栏有环境下拉，全屏编辑抽屉盖住它，「调试」用的 envId 是一个
+// 用户看不见也改不了的盲盒。这里钉两件事：① 抽屉里有独立的选择器；② 调试点的是
+// 它当前选中的环境，不是列表页某个陈旧值。
+describe("接口编辑器环境选择（与调试 env_id 同源）", () => {
+  function mockEnv() {
+    const debugBodies: Array<Record<string, unknown>> = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("/envs?")) {
+        return { ok: true, status: 200, json: async () => ({ items: [
+          { id: "e1", project_id: "p1", name: "本地靶场", position: 0, config: {} },
+          { id: "e2", project_id: "p1", name: "测试环境", position: 1, config: {} },
+        ], next_cursor: null }) } as unknown as Response;
+      }
+      if (url.includes("/api-debug") && method === "POST") {
+        debugBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 200, json: async () => ({
+          run_id: "r1", ok: true, passed: false, status: 200, headers: {},
+          body_text: "{}", truncated: false, body_size: 2, elapsed_ms: 3,
+          error: null, assertions: [], env_name: "测试环境" }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => (
+        { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return debugBodies;
+  }
+
+  it("抽屉里能看到并切换环境；调试请求带的就是这里选中的 env_id", async () => {
+    const bodies = mockEnv();
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("api-new"));
+    const select = await screen.findByTestId("api-editor-env-select");
+    // 第一个环境自动选中（EnvSelect 既有口径），不是空着让人猜
+    await waitFor(() => expect(select.textContent).toContain("本地靶场"));
+    fireEvent.mouseDown(select.querySelector(".ant-select-selector")!);
+    const option = await screen.findByText("测试环境");
+    fireEvent.click(option);
+    fireEvent.click(screen.getByTestId("api-debug"));
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0].env_id).toBe("e2");
   });
 });
 
@@ -1672,25 +1733,25 @@ describe("把手行为补测（api-search / api-project / api-clear-selection / 
     expect(screen.queryByTestId("api-project")).toBeNull();
   });
 
-  it("api-clear-selection：点「取消选择」批量条整体消失、行复选框归零；再勾还能回来（不是点坏页面）", async () => {
+  it("bulk-clear：点「取消选择」批量分组整体消失、行复选框归零；再勾还能回来（不是点坏页面）", async () => {
     mockFull({ items: [def({ id: "d1" }), def({ id: "d2", name: "创建订单" }), def({ id: "d3", name: "取消订单" })] });
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[2]);
-    expect((await screen.findByTestId("api-batch-bar")).textContent).toContain("已选 2 项");
-    const clear = screen.getByTestId("api-clear-selection");
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 2 项）");
+    const clear = screen.getByTestId("bulk-clear");
     expect(clear.textContent).toBe("取消选择");
     fireEvent.click(clear);
-    // 整条批量条消失（不是「已选 0 项」空转）：计数、[导出选中]、本钮一起没
+    // 整组批量项消失（不是「已选 0 项」空转）：标题、[导出选中]、本项一起没
     await waitFor(() => expect(screen.queryByTestId("api-batch-bar")).toBeNull());
-    expect(screen.queryByTestId("api-clear-selection")).toBeNull();
+    expect(screen.queryByTestId("bulk-clear")).toBeNull();
     expect(screen.queryByTestId("api-export-selected")).toBeNull();
-    // selected 状态真的清空（rowSelection 受控回填），不是只把条藏了
+    // selected 状态真的清空（rowSelection 受控回填），不是只把菜单藏了
     expect(rowBoxes().map((b) => (b as HTMLInputElement).checked)).toEqual([false, false, false]);
-    // 正对照：清空不是把勾选功能点坏——再勾 1 条，批量条与 [导出选中] 复原
+    // 正对照：清空不是把勾选功能点坏——再勾 1 条，批量分组与 [导出选中] 复原
     fireEvent.click(rowBoxes()[1]);
-    await screen.findByTestId("api-batch-bar");
+    await openBatchMenu();
     expect(screen.getByTestId("api-export-selected")).not.toBeNull();
   });
 
@@ -2591,17 +2652,21 @@ describe("D47-a api 页接线：条件真打进请求，列设置真改表头", 
     mockPage([def()]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findAllByTestId("api-row");
+    // 默认视图不画 ID（默认列集已经压到 1124 的上限，多一列就把「操作」挤出屏）
     expect(thead()).not.toContain("ID");
     expect(screen.queryByTestId("api-id-d1")).toBeNull();
+
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
-    const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    const idBox = boxes[labels.indexOf("ID")];
+    const labels = (within(panel).getAllByRole("checkbox") as HTMLInputElement[])
+      .map((b) => (b.closest("label")?.textContent ?? "").trim());
+    const idBox = (within(panel).getAllByRole("checkbox") as HTMLInputElement[])[labels.indexOf("ID")];
     expect(idBox.checked, "ID 默认应是未勾（藏）").toBe(false);
     fireEvent.click(idBox);
+    // 勾出来后：表头出现 ID，单元格画前 8 位而非整条 UUID
     await waitFor(() => expect(thead()).toContain("ID"));
-    expect((await screen.findByTestId("api-id-d1")).textContent).toBe("d1".slice(0, 8));
+    const cell = await screen.findByTestId("api-id-d1");
+    expect(cell.textContent).toBe("d1".slice(0, 8));
   });
 
   it("D276 用例规模批量：一次请求带回三列；失败画「—」不画 0", async () => {
@@ -3172,6 +3237,7 @@ describe("D341 站内接口文档视图（A18，§137.2 裁定）", () => {
     expect(screen.queryByTestId("api-doc-view")).toBeNull();
   });
 });
+
 // ── D400 基础信息：状态 + 责任人可写（api.tsx 的前端半边）───────────────────────
 // 后端那侧钉的是「能不能写」（成员资格、三态、complete 要有请求）。这里钉的是**发不发**：
 // ① 没改的字段整键不发——恒发 status 会和后端「按请求推导状态」抢同一列，恒发

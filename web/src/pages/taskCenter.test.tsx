@@ -160,6 +160,13 @@ async function openRowMenu(index: number, want: string): Promise<void> {
   await waitFor(() => expect(screen.getByTestId(want)).toBeTruthy());
 }
 
+/** 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。 */
+async function openBatchMenu(): Promise<HTMLElement> {
+  const trig = await screen.findAllByTestId("batch-menu-trigger");
+  fireEvent.click(trig[0]);
+  return screen.findByTestId("task-batch-bar");
+}
+
 describe("任务中心", () => {
   it("渲染概览与任务行", async () => {
     renderPage();
@@ -247,7 +254,7 @@ describe("任务中心", () => {
     expect((boxes[1] as HTMLInputElement).disabled).toBe(true); // r2 已结束，不可勾
     fireEvent.click(boxes[0]);
 
-    const bar = await screen.findByTestId("task-batch-bar");
+    const bar = await openBatchMenu();
     expect(bar.textContent).toContain("1");
     expect(screen.getByTestId("task-batch-stop")).toBeTruthy();
 
@@ -262,8 +269,9 @@ describe("任务中心", () => {
       expect(c).toBeTruthy();
       expect(c!.body).toEqual({ project_id: "p1", run_ids: ["r1"] });
     });
-    // 成功之后重拉列表（selection 清空，批量条整条收起）
-    await waitFor(() => expect(screen.queryByTestId("task-batch-bar")).toBeNull());
+    // 成功之后重拉列表（selection 清空 ⇒ 行首竖排 ⋮ 与批量菜单一起收起）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("task-batch-bar")).toBeNull();
   });
 
   // ── D398：表头「选择所有数据」——205 条 = 两页（200+5），批量停止带全部 run id
@@ -301,8 +309,12 @@ describe("任务中心", () => {
     await waitFor(() => expect(screen.getAllByTestId("task-sel-menu").length).toBeGreaterThan(0));
     fireEvent.click(within(screen.getAllByTestId("task-sel-menu")[0])
       .getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("task-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked || b.disabled)).toBe(true);
+    });
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     const size200 = calls.filter((x) => x.method === "GET" && /\/task-center\/tasks\?/.test(x.url)
       && new URL(x.url, "http://x").searchParams.get("size") === "200");
     expect(size200.length).toBe(2); // 200 + 5 两页

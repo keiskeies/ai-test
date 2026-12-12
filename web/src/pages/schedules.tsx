@@ -1,4 +1,4 @@
-// 定时任务管理（§11.4.17，1E 前端补记；后端 schedule/service.py + schemas.py 为准）。
+﻿// 定时任务管理（§11.4.17，1E 前端补记；后端 schedule/service.py + schemas.py 为准）。
 //
 // 本页四条命门口径（写错就是假门，逐条对后端）：
 // ① cron 合法性的唯一裁判是后端（5 段式否则 422、crontab 原话进 message）——前端**零校验**、
@@ -40,6 +40,9 @@ import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -901,6 +904,14 @@ function TasksPanel() {
   // 落点那条的名字（横幅用）；行不在已加载集里时 hitId 就是 null，这里自然空。
   const hitRow = useMemo(() => rows.find((r) => r.id === hitId) ?? null, [rows, hitId]);
 
+  // 勾选列全站统一（2026-12-11）：resetKey 只收筛选（启停 + 高级条件），不收页码——
+  // 翻页不该把勾选清掉。
+  const sel = useRowSelect<TaskRow>({
+    rows, getId: (r) => r.id, testIdPrefix: "schedule",
+    resetKey: projectId + "|" + (enabledFilter ?? "") + "|" + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
   /** 启停 = PATCH enabled（1/0 整数，TaskUpdateIn.ge=0/le=1 的口径）。 */
   async function toggle(row: TaskRow, next: boolean): Promise<void> {
     setTogglingId(row.id);
@@ -922,6 +933,31 @@ function TasksPanel() {
           message.success("已删除");
           setRows((prev) => prev.filter((r) => r.id !== row.id));
         } catch { /* toast 已在 client 弹 */ }
+      },
+    });
+  }
+
+  /** 批量删除：后端只有单行 POST /schedule-tasks/{id}/delete，逐条串行发并逐条记账。 */
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个定时任务？",
+      content: "调度真相在读表侧：删行即停排，错过的触发不补（D22）。不可恢复——失败条数与原因会如实播报。",
+      okText: "删除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "schedule-batch-delete-ok" },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => post("/schedule-tasks/" + enc(r.id) + "/delete", { project_id: projectId })
+              .then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await reload();
+        } finally { setBatchBusy(false); }
       },
     });
   }
@@ -1038,6 +1074,7 @@ function TasksPanel() {
         <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="schedule-load-error"
           message="定时任务列表加载失败" description={<EchoBlock text={loadError} />} />
       )}
+      {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 batchMenu。 */}
       {hitRow && (
         <Alert type="info" showIcon closable data-testid="schedule-hit" style={{ marginBottom: 12 }}
           message={"快捷搜索定位到「" + hitRow.name + "」——已在下表标出这一行。"}
@@ -1047,6 +1084,15 @@ function TasksPanel() {
       </>)}>
       <div data-testid="schedules-table" className="tp-fill-body">
         <AdminTable rowKey="id" loading={loading} dataSource={rows} columns={columns}
+          batchMenu={rowSelBatch(sel.bulk, canDelete
+            ? [{ key: "delete", label: "批量删除", danger: true, testId: "schedule-batch-delete", onClick: batchRemove }]
+            // 无 schedule:task:delete 的人也有勾选列：给一个真能用的动作（导出所选），
+            // 而不是点了就 403 的假删除。
+            : [{
+              key: "export", label: "导出所选", testId: "schedule-batch-export",
+              onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), columns, "定时任务"),
+            }], "schedule-batch-bar", batchBusy)}
+          rowSelection={sel.rowSelection}
           rowClassName={(r: TaskRow) => (r.id === hitId ? "tp-row-hit" : "")}
           // 空态分三档（2026-12-03 规范 §6.5）：失败 ≠ 筛空 ≠ 真的没有。以前这里没写
           // locale，antd 一律画「暂无数据」——失败时上方已有错误条、表里却说「没有」，两句话打架。

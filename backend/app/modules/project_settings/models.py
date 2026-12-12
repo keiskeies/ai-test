@@ -29,7 +29,7 @@ APPLICATIONS: tuple[dict, ...] = (
     {"key": "ui.test", "group": "UI 测试", "label": "UI 测试",
      "default": True, "description": "项目菜单显示元素库/UI 用例"},
     {"key": "testplan.enable", "group": "测试跟踪", "label": "测试计划",
-     "default": True, "description": "项目菜单显示测试计划/报告"},
+     "default": True, "description": "项目菜单显示测试计划"},
     {"key": "mock.enable", "group": "接口测试", "label": "API Mock",
      "default": False, "description": "项目菜单显示 Mock 服务"},
     {"key": "share.enable", "group": "协作", "label": "分享链接",

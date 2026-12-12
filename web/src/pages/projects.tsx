@@ -1,4 +1,4 @@
-// 项目列表页（G10）：跨项目页，不套 ProjectGate（形状照 workspaces.tsx——本页本身就是
+﻿// 项目列表页（G10）：跨项目页，不套 ProjectGate（形状照 workspaces.tsx——本页本身就是
 // 「换项目/管项目」的地方，套一个要求先有当前项目的壳是循环依赖）。
 //
 // 取数口径（诚实三件事，全部写死在源码里）：
@@ -13,8 +13,8 @@
 // 生命周期两轴（0098，L5 不开新动词）：归档 = project:update 位上的只读开关；
 // 移入回收站 / 彻底删除 = project:delete 位（MEMBER 被 -*:delete 拒掉），逐字确认名称，
 // 与后端 confirm_name 全等校验同形——门禁在后端，前端的禁用只是把 409 提前。
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Button, Checkbox, Input, Tag, Typography, message } from "antd";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button, Checkbox, Input, Modal, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
 import { PageHead } from "../layout/ProjectGate";
@@ -22,6 +22,9 @@ import ListPanel from "../ui/ListPanel";
 import AdminTable from "../ui/AdminTable";
 import { FilterBar } from "../ui/Toolbar";
 import RowActions from "../ui/RowActions";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
 import DrawerShell from "../ui/DrawerShell";
@@ -100,6 +103,17 @@ export default function ProjectsPage() {
   const [recycleSize, setRecycleSize] = useState(20);
   const [recycleFailed, setRecycleFailed] = useState(false);
   const [purgeTarget, setPurgeTarget] = useState<RecycleProjectRow | null>(null);
+  // 回收站表自己一份勾选（与活项目表互不干扰）：抽屉开关算视图切换，关掉再开就重来；
+  // 页码不是筛选轴，切页不清勾选。
+  const selRecycle = useRowSelect<RecycleProjectRow>({
+    rows: recycleRows, getId: (r) => r.id, testIdPrefix: "project-recycle",
+    resetKey: String(recycleOpen),
+  });
+  const [recycleBatchBusy, setRecycleBatchBusy] = useState(false);
+  // 回收站是页码分页：勾选跨页保留，但 recycleRows 只有当前页；把见过的行按 id 记下来，
+  // 「导出所选 / 批量恢复」才不会漏掉前几页勾上的行。
+  const recycleSeen = useRef(new Map<string, RecycleProjectRow>());
+  useEffect(() => { for (const r of recycleRows) recycleSeen.current.set(r.id, r); }, [recycleRows]);
 
   const load = useCallback(async () => {
     setLoading(true); setFailed(false);
@@ -121,6 +135,13 @@ export default function ProjectsPage() {
       return r.name.toLowerCase().includes(kw) || (r.description ?? "").toLowerCase().includes(kw);
     });
   }, [rows, keyword, onlyArchived]);
+  // 勾选列全站统一（2026-12-11）：关键词与「只看已归档」是筛选轴，变一个就清空勾选。
+  // 本表没有页码（全量取完本地筛），所以没有「切页清勾选」这条账。
+  const sel = useRowSelect<ProjectRow>({
+    rows: shown, getId: (r) => r.id, testIdPrefix: "project",
+    resetKey: keyword.trim() + "|" + String(onlyArchived),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const loadRecycle = useCallback(async (current: number, size: number) => {
     setRecycleFailed(false);
@@ -186,6 +207,48 @@ export default function ProjectsPage() {
     } catch { /* client 已 toast */ } finally { setBusy(false); }
   };
 
+  // 归档 / 恢复的权限位是**按行**判的（my_perms / my_role 随项目走）：只要选中行里有一条
+  // 没有这位，批量动作就退化成「导出所选」——不做把没权限的行静默跳过的假批量。
+  const archivableRows = shown.filter((r) => sel.selected.includes(r.id)
+    && can(patternsForProject(r, isSysAdmin), "project:update"));
+  const archivableAll = sel.selected.length > 0 && archivableRows.length === sel.selected.length;
+  const recycleSelectedRows = selRecycle.selected
+    .map((id) => recycleSeen.current.get(id))
+    .filter((r): r is RecycleProjectRow => r != null);
+  const restorableRows = recycleSelectedRows
+    .filter((r) => can(patternsForProject({ my_role: r.my_role }, isSysAdmin), "project:update"));
+  const restorableAll = selRecycle.selected.length > 0
+    && restorableRows.length === selRecycle.selected.length;
+
+  /** 批量归档：复用行级 PATCH {archived:true}（后端只有单行入口），逐条串行并逐条记账。 */
+  async function batchArchive(): Promise<void> {
+    if (!archivableRows.length) return;
+    setBatchBusy(true);
+    try {
+      const res = await runEach(archivableRows,
+        (r) => projectsApi.update(r.id, { archived: true }).then(() => undefined),
+        (r) => r.id, (r) => r.name);
+      announceBatch(res, "已归档");
+      sel.clear();
+      await load();
+    } finally { setBatchBusy(false); }
+  }
+
+  /** 批量恢复（回收站）：复用行级 POST /restore；恢复不是破坏动作，不再二次确认。 */
+  async function batchRestoreRecycle(): Promise<void> {
+    if (!restorableRows.length) return;
+    setRecycleBatchBusy(true);
+    try {
+      const res = await runEach(restorableRows,
+        (r) => projectsApi.restore(r.id).then(() => undefined),
+        (r) => r.id, (r) => r.name);
+      announceBatch(res, "已恢复");
+      selRecycle.clear();
+      await loadRecycle(recycleCurrent, recycleSize);
+      await load();
+    } finally { setRecycleBatchBusy(false); }
+  }
+
   const columns: ColumnsType<ProjectRow> = [
     { title: "名称", dataIndex: "name", render: (v: string, r) => (
       <Typography.Link data-testid={`proj-open-${r.id}`} onClick={() => nav(`/projects/${r.id}/home`)}>{v}</Typography.Link>
@@ -243,6 +306,24 @@ export default function ProjectsPage() {
         onClick={() => setCreateOpen(true)}>新建项目</Button>} />
   );
 
+  // 回收站表的列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
+  const recycleColumns: ColumnsType<RecycleProjectRow> = [
+    { title: "名称", dataIndex: "name", ellipsis: true },
+    { title: "删除时间", dataIndex: "deleted_at", width: 150,
+      render: (v: string | null) => fmtTime(v, { seconds: false }) ?? NO_DATA },
+    { title: "删除人", dataIndex: "deleted_by_name", width: 100, render: (v: string | null) => v ?? NO_DATA },
+    { title: "操作", key: "ops", width: 110, render: (_v, r) => {
+      const pats = patternsForProject({ my_role: r.my_role }, isSysAdmin);
+      return (
+        <RowActions testId={`recycle-ops-${r.id}`}
+          primary={can(pats, "project:update")
+            ? { label: "恢复", testId: `recycle-restore-${r.id}`, onClick: () => void restore(r) } : undefined}
+          items={can(pats, "project:delete")
+            ? [{ key: "purge", label: "彻底删除", danger: true, testId: `recycle-purge-${r.id}`, onClick: () => setPurgeTarget(r) }] : []} />
+      );
+    } },
+  ];
+
   return (
     <div data-testid="page-projects" className="tp-fill-stack">
       <PageHead title="项目列表"
@@ -250,6 +331,7 @@ export default function ProjectsPage() {
       <div className="tp-fill tp-fill-body">
         <ListPanel
           toolbar={(
+            <>
             <FilterBar
               actions={(
                 <div style={{ display: "flex", gap: "var(--tp-gap-sm)" }}>
@@ -263,10 +345,21 @@ export default function ProjectsPage() {
               <Checkbox data-testid="projects-only-archived" checked={onlyArchived}
                 onChange={(e) => setOnlyArchived(e.target.checked)}>只看已归档</Checkbox>
             </FilterBar>
+            {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：归档是行级 PATCH 的真动作，
+                做成批量归档；「移入回收站」要逐字输入项目名确认，不能批量，所以不在这里出现。
+                选中行里有一条没归档位时整体退化成「导出所选」——不摆一颗会跳过某些行的假按钮。 */}
+            </>
           )}>
           <AdminTable<ProjectRow>
             testId="projects-table" rowKey="id" loading={loading} columns={columns}
             dataSource={shown}
+            batchMenu={rowSelBatch(sel.bulk, archivableAll
+              ? [{ key: "archive", label: "批量归档", testId: "project-batch-archive", onClick: () => void batchArchive() }]
+              : [{
+                key: "export", label: "导出所选", testId: "project-batch-export",
+                onClick: () => exportRowsCsv(shown.filter((r) => sel.selected.includes(r.id)), columns, "项目"),
+              }], "project-batch-bar", batchBusy)}
+            rowSelection={sel.rowSelection}
             locale={{ emptyText: emptyNode }}
             cardFooter={(
               <div className="tp-list-footer" data-testid="projects-footer">
@@ -326,25 +419,19 @@ export default function ProjectsPage() {
       <DrawerShell open={recycleOpen} title="项目回收站" data-testid="recycle-drawer"
         desc="软删的项目按删除时间倒序；恢复需要 project:update，彻底删除需要 project:delete 且逐字确认。"
         onClose={() => setRecycleOpen(false)}>
+        {/* 回收站表的批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：只做行级真有的「恢复」；
+            彻底删除要求逐字输入项目名，不能批量。选中行里有恢复不了的，整体换成「导出所选」。 */}
         <AdminTable<RecycleProjectRow>
           testId="recycle-table" rowKey="id" dataSource={recycleRows} size="small"
           pagination={false}
-          columns={[
-            { title: "名称", dataIndex: "name", ellipsis: true },
-            { title: "删除时间", dataIndex: "deleted_at", width: 150,
-              render: (v: string | null) => fmtTime(v, { seconds: false }) ?? NO_DATA },
-            { title: "删除人", dataIndex: "deleted_by_name", width: 100, render: (v: string | null) => v ?? NO_DATA },
-            { title: "操作", key: "ops", width: 110, render: (_v, r) => {
-              const pats = patternsForProject({ my_role: r.my_role }, isSysAdmin);
-              return (
-                <RowActions testId={`recycle-ops-${r.id}`}
-                  primary={can(pats, "project:update")
-                    ? { label: "恢复", testId: `recycle-restore-${r.id}`, onClick: () => void restore(r) } : undefined}
-                  items={can(pats, "project:delete")
-                    ? [{ key: "purge", label: "彻底删除", danger: true, testId: `recycle-purge-${r.id}`, onClick: () => setPurgeTarget(r) }] : []} />
-              );
-            } },
-          ]}
+          batchMenu={rowSelBatch(selRecycle.bulk, restorableAll
+            ? [{ key: "restore", label: "批量恢复", testId: "project-recycle-batch-restore", onClick: () => void batchRestoreRecycle() }]
+            : [{
+              key: "export", label: "导出所选", testId: "project-recycle-batch-export",
+              onClick: () => exportRowsCsv(recycleSelectedRows, recycleColumns, "回收站项目"),
+            }], "project-recycle-batch-bar", recycleBatchBusy)}
+          rowSelection={selRecycle.rowSelection}
+          columns={recycleColumns}
           locale={{ emptyText: recycleFailed ? (
             <EmptyState variant="error" testId="recycle-empty-error" title="回收站没取到，不是它是空的"
               desc="刷新或重试本请求。"

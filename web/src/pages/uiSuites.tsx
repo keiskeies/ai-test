@@ -1,4 +1,4 @@
-// UI 测试套件页（G04 任务一①）：套件列表 + 新建/编辑 + 回收站（恢复/彻底删除），
+﻿// UI 测试套件页（G04 任务一①）：套件列表 + 新建/编辑 + 回收站（恢复/彻底删除），
 // 消费 api/uiSuite.ts 的 uiSuiteApi（后端 suite_services.py，0094 表）。
 // 路由/菜单挂在 leader 属地（app.tsx / navMenu.tsx），本页只交根锚点
 // data-testid="page-ui-suites"，挂载补丁写在交付报告里。
@@ -45,6 +45,10 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import { uiSuiteApi, type UiSuiteRow } from "../api/uiSuite";
 import { fmtTime } from "../shared/timefmt";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+import type { ColumnsType } from "antd/es/table";
 
 type Row = UiSuiteRow;
 
@@ -113,6 +117,21 @@ function SuitesWorkbench() {
     return src.filter((r) => r.name.toLowerCase().includes(q)
       || (r.description ?? "").toLowerCase().includes(q));
   }, [shownRecycled, items, recycled, kw]);
+  // 勾选列全站统一（ui/useRowSelect.tsx）。套件只有「放入回收站 / 恢复」两个真动作，
+  // 回收站视图与正常视图各给自己的那个；无权限位的人退化为导出所选。
+  const sel = useRowSelect<Row>({
+    rows, getId: (r) => r.id, testIdPrefix: "ui-suite",
+    resetKey: pid + "|" + shownRecycled + "|" + kw,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+  // 只读用户导出用的列（与表同源的字段；表格自己的列是内联的，不为此搬动整段 JSX）。
+  const exportCols: ColumnsType<Row> = [
+    { title: "名称", dataIndex: "name" },
+    { title: "描述", dataIndex: "description" },
+    { title: "用例数", dataIndex: "case_count" },
+    { title: "排序", dataIndex: "sort" },
+    { title: "更新时间", dataIndex: "updated_at" },
+  ];
 
   // —— 新建 / 编辑（一个弹窗两种用途；PATCH 只带改过的字段）——
   const [form, setForm] = useState<FormOpen>(null);
@@ -180,6 +199,47 @@ function SuitesWorkbench() {
       message.success("已恢复");
       await load();
     } catch { /* 同名被占 409：不静默改名，toast 说人话 */ }
+  }
+
+  /** 批量回收 / 恢复：后端只有单行接口，逐条串行并逐条记账（shared/batchRun.ts）。 */
+  function batchRecycle(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id) && r.status !== "recycled");
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true, title: "把选中的 " + targets.length + " 个套件放入回收站？",
+      content: "软删，可恢复；组内用例一条都不动（仍各自保留）。", okText: "放入回收站",
+      cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets, (r) => uiSuiteApi.remove(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已放入回收站");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  function batchRestore(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true, title: "恢复选中的 " + targets.length + " 个套件？",
+      content: "恢复后它们回到正常列表；同名被占的那几个会逐条报错，不会静默改名。",
+      okText: "恢复", cancelText: "取消",
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets, (r) => uiSuiteApi.restore(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已恢复");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
   }
 
   // —— 执行这组（G04 ③，裁定 ledger §L31）——
@@ -251,6 +311,20 @@ function SuitesWorkbench() {
     finally { setPurging(false); }
   }
 
+  // —— 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传当前可见的行）——
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await uiSuiteApi.sort({ project_id: pid, ids });
+      await load(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
+
   return (
     <>
       <ListPanel toolbar={(
@@ -278,7 +352,24 @@ function SuitesWorkbench() {
           <Alert type="error" showIcon style={{ margin: "0 12px 8px" }} data-testid="ui-suite-load-error"
             message="套件列表加载失败" description={loadError} />
         )}
+        {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          dragSort={canUpdate && !shownRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-suite" } : undefined}
+          batchMenu={rowSelBatch(sel.bulk, shownRecycled
+            ? (canUpdate
+              ? [{ key: "restore", label: "批量恢复", testId: "ui-suite-batch-restore", onClick: batchRestore }]
+              : [{
+                key: "export", label: "导出所选", testId: "ui-suite-batch-export",
+                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 套件"),
+              }])
+            : (canDelete
+              ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "ui-suite-batch-recycle", onClick: batchRecycle }]
+              : [{
+                key: "export", label: "导出所选", testId: "ui-suite-batch-export",
+                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), exportCols, "UI 套件"),
+              }]), "ui-suite-batch-bar", batchBusy)}
+          rowSelection={sel.rowSelection}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="套件列表没取到，以上方的加载失败提示为准"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
@@ -440,7 +531,7 @@ function SuitesWorkbench() {
             <Typography.Text type="secondary" className="tp-text-sm">排序</Typography.Text>
             <InputNumber data-testid="ui-suite-form-sort" min={0} value={fSort}
               onChange={(v) => setFSort(typeof v === "number" ? v : 0)} />
-            <Typography.Text type="secondary" className="tp-text-sm">数字小的排前面</Typography.Text>
+            <Typography.Text type="secondary" className="tp-text-sm">数字小的排前面；0 = 不指定，排在拖拽排过的行之后</Typography.Text>
           </Space>
         </Space>
       </ModalShell>

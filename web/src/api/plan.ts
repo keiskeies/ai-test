@@ -543,6 +543,10 @@ export const planApi = {
   update: (planId: string, body: PlanUpdateBody) =>
     patch<PlanOut>("/plans/" + enc(planId), body),
 
+  /** 计划列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sort: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/plans/sort", body),
+
   /** 归档（perm 是 testplan:plan:manage，不是 :update；归档是**终态**——对已归档再归档
    *  后端 409 already_archived，无反归档路径，UI 不许把它演成可撤销开关）。 */
   archive: (planId: string, body: PlanArchiveBody) =>

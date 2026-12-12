@@ -128,6 +128,7 @@ from app.modules.testplan.models import (
     PlanReportItem,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.tags import join_tags, split_tags
 
 # D323 对象轴（测试计划侧发射点）。值必须与 notify/models.py 的 SUBSCRIPTION_OBJECT_TYPES /
@@ -809,7 +810,8 @@ async def plan_list(payload: schemas.PlanListIn, ctx) -> ServiceResult:
         select(PlanRecord)
         .where(PlanRecord.project_id == payload.project_id,
                PLAN_LIST_FILTER.parse(payload.filter))
-        .order_by(PlanRecord.id)  # 绝对期望序 = id 升序（D47-b 判据 5 同尺，单键）
+        # 2026-12-11：手工顺序（sort=0 排最后），未排过时 id 升序原样。
+        .order_by(*sort_key(PlanRecord), PlanRecord.id)
     )
     if payload.unassigned:
         stmt = stmt.where(PlanRecord.module_id.is_(None))
@@ -935,6 +937,24 @@ async def plan_unfollow(payload: schemas.PlanFollowIn, ctx) -> schemas.PlanFollo
     return schemas.PlanFollowOut(
         following=False, follower_count=await _follower_count(ctx.db, payload.plan_id)
     )
+
+
+@service(
+    perm="testplan:plan:update",
+    effect="write",
+    name="plan_sort",
+    description="计划列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/plans/sort", "tags": ["testplan"], "status": 200},
+)
+async def plan_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:plan:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, PlanRecord,
+        (PlanRecord.project_id == payload.project_id,),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

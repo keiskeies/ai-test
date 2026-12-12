@@ -1,4 +1,4 @@
-// 消息中心（D329，审计 A1）：我的站内信。顶栏铃铛点进来就是这里。
+﻿// 消息中心（D329，审计 A1）：我的站内信。顶栏铃铛点进来就是这里。
 //
 // 与 notifyChannels（渠道管理）/ notifySubscriptions（消息设置）的分工：那两页配「怎么出门」，
 // 本页是「落到我这里的」。三页共用同一份事件词表（api/notifySubscription.ts），不各自手抄。
@@ -17,11 +17,14 @@
 //    点进去由详情页第 404 说「不存在」，比在列表里点不动更诚实。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Input, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from "antd";
 import { BellOutlined, ReloadOutlined } from "../ui/icons";
 import PageHead from "../ui/PageHead";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { BatchMenuProvider, rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, runEach } from "../shared/batchRun";
 import { fmtTime } from "../shared/timefmt";
 import { ApiErr, get } from "../api/client";
 import { deepLinkFor, messageText, notifyInboxApi, type InboxMessage, type InboxStatus } from "../api/notifyInbox";
@@ -145,6 +148,57 @@ export default function NotifyInboxPage() {
     }
   }, [load, setUnread]);
 
+  // 勾选列全站统一（ui/useRowSelect.tsx）。本页没有额外的权限位：看得见的行就是能操作的行，
+  // 两个批量动作都走真接口，不给假按钮。resetKey 只用筛选状态，不含页码——翻页不该把选择清掉。
+  const sel = useRowSelect<Row>({
+    rows, getId: (r) => r.id, total, testIdPrefix: "inbox",
+    resetKey: tab + "|" + (event ?? "") + "|" + kw,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  // 批量动作：后端只有单行入口，逐条串行并逐条记账（shared/batchRun.ts）。未读数取最后一条
+  // 成功的真数、整批只重拉一次列表——逐条调 afterWrite 会把 N 次列表请求叠在同一张表上。
+  async function runBatch(targets: Row[], run: (row: Row) => Promise<number>, doneVerb: string): Promise<void> {
+    setBatchBusy(true);
+    const counts: number[] = [];
+    try {
+      const res = await runEach(targets, async (r) => { counts.push(await run(r)); },
+        (r) => r.id, (r) => messageText(r));
+      announceBatch(res, doneVerb);
+      sel.clear();
+      const last = counts[counts.length - 1];
+      if (last === undefined) void load();
+      else afterWrite(last);
+    } finally { setBatchBusy(false); }
+  }
+
+  function batchRead(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id) && r.status === "UNREAD");
+    if (!targets.length) return;
+    void runBatch(targets, (r) => notifyInboxApi.read(r.id).then((x) => x.count), "已标为已读");
+  }
+
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 条消息？",
+      content: "删除后不可恢复；「未读」页签下这些行会正常消失。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: () => runBatch(targets, (r) => notifyInboxApi.remove(r.id).then((x) => x.count), "已删除"),
+    });
+  }
+
+  // 批量入口（2026-12-11）：收进行首竖排 ⋮ 的菜单，不再在卡里插一条横条。
+  // 只选到已读行时不出「批量标记已读」：点了什么都不会变的按钮就是假按钮。
+  const inboxBatchMenu = rowSelBatch(sel.bulk, [
+    ...(rows.some((r) => sel.selected.includes(r.id) && r.status === "UNREAD")
+      ? [{ key: "read", label: "批量标记已读", testId: "inbox-batch-read", onClick: batchRead }]
+      : []),
+    { key: "delete", label: "批量删除", danger: true, testId: "inbox-batch-delete", onClick: batchRemove },
+  ], "inbox-batch-bar", batchBusy);
+
   return (
     <div className="tp-fill-stack" data-testid="page-inbox">
       {/* desc 的诚实口径（2026-12-10 勘）：原先写「订了什么事件，这里就有什么」，把盒子说成
@@ -191,9 +245,11 @@ export default function NotifyInboxPage() {
               aria-label="刷新" onClick={() => void load()} /></Tooltip>
           </Space>
         </div>
+      <BatchMenuProvider value={inboxBatchMenu}>
       <Table<Row>
         className="tp-tablecard"
         data-testid="inbox-table" rowKey="id" loading={loading} dataSource={rows}
+        rowSelection={sel.rowSelection}
         locale={{ emptyText: (
           // 被条件筛空时不许说「这里还没有消息」（notifyChannels D417 同尺）：有消息但被条件
           // 挡着 ≠ 一条没有。原先这一支只看 event，打了关键词筛空照样念「这里还没有消息」——
@@ -254,6 +310,7 @@ export default function NotifyInboxPage() {
             ),
           },
         ]} />
+      </BatchMenuProvider>
       </Card>
       </div>
     </div>

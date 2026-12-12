@@ -1,4 +1,4 @@
-// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
+﻿// 性能用例列表（D293，MS 风格列：名称/状态/并发/持续时间/创建人/更新时间/最近结果/操作）。
 // 行内「运行」真发 POST /performance-cases/{id}/run，成功后跳报告详情——指标来自后端真压测
 // 落库，页面不编造任何数。
 //
@@ -19,6 +19,9 @@ import RowActions from "../ui/RowActions";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -175,6 +178,14 @@ function Workbench() {
   // D296：版本下拉候选（一份共用，见 shared/versionOptions；关掉/无权限 → 空 → 控件不出现）
   const versionOpts = useVersionOptionsFetch(pid);
 
+  // 勾选列全站统一（2026-12-11）：版本 / 回收站视图 / 关键词都是「看到什么」的筛选轴，
+  // 变一个就清空勾选；本页没有页码（单页取全量），所以不存在「切页清勾选」的问题。
+  const sel = useRowSelect<PerfCase>({
+    rows: items, getId: (r) => r.id, testIdPrefix: "perf-case",
+    resetKey: (versionFilter ?? "") + "|" + String(recycled) + "|" + kw,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
   useEffect(() => {
     if (!editing) return;
     form.setFieldsValue(toDraft(editing));
@@ -271,13 +282,57 @@ function Workbench() {
     } catch { /* client 已 toast */ }
   }
 
+  /** 批量回收：后端只有单行 POST /performance-cases/{id}/delete，逐条串行发并逐条记账
+   *  （见 shared/batchRun.ts）；一条失败不停下整批，但结果里必须说清是哪几条。 */
+  function batchRemove(): void {
+    const targets = items.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: `回收选中的 ${targets.length} 条性能用例？`,
+      content: "软删后可恢复；已产生的执行报告仍可按 run_id 查看。",
+      okText: "回收", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (c) => perfApi.remove(c.id, { project_id: pid, case_id: c.id }).then(() => undefined),
+            (c) => c.id, (c) => c.name);
+          announceBatch(res, "已回收");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 批量恢复（回收站视图）：走行级同一条 POST /restore；恢复不是破坏动作，不再二次确认。 */
+  async function batchRestore(): Promise<void> {
+    const targets = items.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    setBatchBusy(true);
+    try {
+      const res = await runEach(targets,
+        (c) => perfApi.restore(c.id, { project_id: pid, case_id: c.id }).then(() => undefined),
+        (c) => c.id, (c) => c.name);
+      announceBatch(res, "已恢复");
+      sel.clear();
+      await load();
+    } finally { setBatchBusy(false); }
+  }
+
   const columns: ColumnsType<PerfCase> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, r: PerfCase) => (
-        <Space size={4}>
+        <Space size={4} wrap>
           <Typography.Text strong>{v}</Typography.Text>
           <Typography.Text type="secondary" className="tp-text-sm">{r.method} {r.url}</Typography.Text>
+          {/* 环境必须在这里可见：行内「运行」用的就是这条用例自己保存的 env_id，
+              列表不显示它等于让用户盲跑（执行链已真正消费该环境，见 services._resolve_perf_env）。 */}
+          <Tag color={r.env_name ? "blue" : "default"} data-testid={"perf-env-" + r.id}>
+            {r.env_name ?? "未配环境"}
+          </Tag>
         </Space>
       ),
     },
@@ -352,6 +407,9 @@ function Workbench() {
       <ListPanel toolbar={(<>
       {failed && <Alert type="error" showIcon style={{ marginBottom: 12 }}
         message="性能用例列表没取到（网络不通或权限变了）" />}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量回收]
+          （performance:case:delete），回收站 [批量恢复]（performance:case:update）；
+          两位都没有的人只看到「导出所选」——勾选列照常出现，但不摆一颗点了就 403 的假按钮。 */}
       {/* 一条线口径（同接口页 / ListToolbar 内部）：左 = 影响「看到什么」（版本 + 回收站
           视图轴），右 = 动作且只有一个 primary 恒最右；次要动作只留图标 + Tooltip + aria-label。 */}
       <FilterBar actions={(
@@ -388,6 +446,15 @@ function Workbench() {
       </>)}>
       <AdminTable<PerfCase> rowKey="id" loading={loading} dataSource={items}
         columns={columns}
+        batchMenu={rowSelBatch(sel.bulk, (recycled ? canUpdate : canDelete)
+          ? (recycled
+            ? [{ key: "restore", label: "批量恢复", testId: "perf-case-batch-restore", onClick: () => void batchRestore() }]
+            : [{ key: "remove", label: "批量回收", danger: true, testId: "perf-case-batch-remove", onClick: batchRemove }])
+          : [{
+            key: "export", label: "导出所选", testId: "perf-case-batch-export",
+            onClick: () => exportRowsCsv(items.filter((r) => sel.selected.includes(r.id)), columns, "性能用例"),
+          }], "perf-case-batch-bar", batchBusy)}
+        rowSelection={sel.rowSelection}
         onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}
         locale={{ emptyText: (
           <div data-testid="perf-empty">

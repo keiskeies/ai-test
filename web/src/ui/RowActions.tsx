@@ -7,6 +7,10 @@
 //   · 主操作用文字（详情/打开），不用图标；
 //   · ⋯ 菜单纯文字、无图标；按「查看 → 修改 → 危险」排序，危险项置底并红色；
 //   · 菜单项支持 separatorBefore 分组；不可用项直接不传，不在行内摆禁用按钮。
+//
+// 2026-12-11 追加：这里**只管这一行自己的动作**。整批的批量动作不在这枚横向 ⋯ 里——
+// 它住在行首勾选列右侧的竖排 ⋮（见 batchMenu.tsx 的 BatchMenuTrigger）：
+// 「前面的竖排三点开批量菜单，后面的横向三点是本行操作」（业主口径）。
 import type { ReactNode } from "react";
 import { Button, Dropdown } from "antd";
 import type { MenuProps } from "antd";
@@ -42,12 +46,10 @@ export default function RowActions({ primary, items = [], testId, compact = true
       label: it.testId ? <span data-testid={it.testId}>{it.label}</span> : it.label,
       danger: it.danger,
       disabled: it.disabled,
-      // 危险项靠文字颜色与位置（置底）表达，不加图标。
     });
   });
   const onClick: MenuProps["onClick"] = ({ key }) => {
-    const hit = items.find((i) => i.key === key);
-    hit?.onClick();
+    items.find((i) => i.key === key)?.onClick();
   };
   return (
     <span className={"tp-rowactions" + (compact ? " tp-rowactions--compact" : "")} data-testid={testId}>

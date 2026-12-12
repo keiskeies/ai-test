@@ -101,6 +101,9 @@ export const fileApi = {
   update: (id: string, body: { project_id: string; name?: string; description?: string | null;
                                tags?: string[]; folder_id?: string | null; folder_set?: boolean }) =>
     patch<FileEntry>("/files/" + enc(id), body),
+  /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sort: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/files/sort", body),
   remove: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/files/" + enc(id) + "/delete", { project_id: projectId, file_id: id }),
   restore: (projectId: string, id: string) =>

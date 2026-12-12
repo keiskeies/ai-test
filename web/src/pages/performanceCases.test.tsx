@@ -33,7 +33,7 @@ const CASE: PerfCase = {
   // source=request：这一条走 run_load，读的是用例列（services.py:323），所以编辑弹窗
   // 该给出「取样器错误后的动作」这一栏。jmx/scenario 的对偶用例见下面 JMX_CASE。
   source: "request", thread_groups: [],
-  env_id: "env-1", tags: ["冒烟"], description: "desc",
+  env_id: "env-1", env_name: "本地", tags: ["冒烟"], description: "desc",
   status: "normal", project_public: true, created_by_name: "张三",
   updated_at: "2026-11-24T10:00:00+00:00", last_run_id: "r0", last_run_status: "passed",
 };
@@ -150,6 +150,11 @@ describe("performanceCases 列表/弹窗/运行", () => {
     expect(screen.getByText("张三")).not.toBeNull();
     expect(screen.getByText("通过")).not.toBeNull();
     expect(screen.getByTestId("perf-run-c1")).not.toBeNull();
+  });
+
+  it("名称列显示绑定环境（行内运行真正读取的那一份）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("perf-env-c1").textContent).toContain("本地"));
   });
 
   it("新建弹窗覆盖请求形态、负载参数、环境、标签、描述全部字段", async () => {

@@ -1,4 +1,4 @@
-// MCP 服务（§11.4.24 / §11.5.8）：列表 + 编辑抽屉形的弹窗 + 连接测试 + 工具预览。
+﻿// MCP 服务（§11.4.24 / §11.5.8）：列表 + 编辑抽屉形的弹窗 + 连接测试 + 工具预览。
 // 治理（§9.8）：只有系统管理员能进本 Tab；env/headers 只回键名，值永远不回显。
 // 状态点的三种取值各有含义：在线（最近探测/常驻会话）/ 离线（最近探测失败）/ 停用。
 import { useCallback, useEffect, useState } from "react";
@@ -7,12 +7,16 @@ import {
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import { ApiErr, del, get, patch, post } from "../api/client";
 import ListPanel from "../ui/ListPanel";
 import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
+import type { ColumnsType } from "antd/es/table";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 
 export type Transport = "stdio" | "sse" | "http";
 
@@ -282,7 +286,7 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
     });
   }
 
-  const columns = [
+  const columns: ColumnsType<McpServer> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (_: unknown, s: McpServer) => (
@@ -354,6 +358,34 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
     ? items.filter((x) => (x.name + " " + x.command + " " + x.url).toLowerCase().includes(needle))
     : items;
 
+  // 勾选列全站统一（2026-12-11）：关键词一变就清空勾选——被过滤掉的行不该留在批量条里。
+  const sel = useRowSelect<McpServer>({
+    rows: shown, getId: (s) => s.id, testIdPrefix: "mcp", resetKey: kw,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  /** 批量删除：后端只有单行 DELETE /mcp-servers/{id}，逐条串行发并逐条记账。 */
+  function batchRemove(): void {
+    const targets = shown.filter((s) => sel.selected.includes(s.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个 MCP 服务？删除后不可恢复。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (s) => del("/mcp-servers/" + s.id).then(() => undefined),
+            (s) => s.id, (s) => s.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
   return (
     <>
       {/* 版式与「接口管理」同一套：一张面板卡 = 工具栏（左筛选 / 右动作）+ 表 + 卡底脚注。
@@ -372,6 +404,8 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
           </div>
         </div>
       }>
+        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没管理位时勾选列照常出现，
+            动作退化为真能用的「导出所选」——摆一枚点了必然 403 的删除钮是假门。 */}
         {failed ? (
           <div style={{ padding: 12 }}>
             <Alert type="error" showIcon data-testid="mcp-load-failed"
@@ -379,7 +413,13 @@ export default function McpTab({ canManage }: { canManage: boolean }) {
           </div>
         ) : (
           <AdminTable<McpServer> rowKey="id" loading={loading} testId="mcp-table"
-            tableMinWidth={980} columns={columns} dataSource={shown}
+            tableMinWidth={980} rowSelection={sel.rowSelection} columns={columns} dataSource={shown}
+            batchMenu={rowSelBatch(sel.bulk, canManage
+              ? [{ key: "remove", label: "批量删除", danger: true, testId: "mcp-batch-remove", onClick: batchRemove }]
+              : [{
+                key: "export", label: "导出所选", testId: "mcp-batch-export",
+                onClick: () => exportRowsCsv(shown.filter((s) => sel.selected.includes(s.id)), columns, "MCP 服务"),
+              }], "mcp-batch-bar", batchBusy)}
             cardFooter={(
               <div className="tp-cardfoot">
                 <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">

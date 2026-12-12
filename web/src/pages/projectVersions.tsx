@@ -1,4 +1,4 @@
-// 项目版本管理（D295，对齐 MS「项目设置 → 版本管理」/ project_version）。
+﻿// 项目版本管理（D295，对齐 MS「项目设置 → 版本管理」/ project_version）。
 //
 // 语义取自 MS 源码（取证见 docs 台账 D295 条）：
 // - 版本三列：名称 / 状态（open 出现在下拉、closed 只留历史）/ 是否最新（每项目唯一）；
@@ -16,6 +16,10 @@ import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { BatchMenuProvider, rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+import type { ColumnsType } from "antd/es/table";
 import { useAuth } from "../auth/store";
 import ProjectScopePicker from "../components/ProjectScopePicker";
 import { can, patternsForProject } from "../auth/perms";
@@ -50,6 +54,16 @@ function usageText(u: VersionUsage): string {
     .map(([label, n]) => `${label} ${n}`);
   return parts.length ? parts.join("、") : "没有被任何资产引用";
 }
+
+/** 只读用户导出用的列（表格自己的列是内联 JSX，不为此搬动整段）。 */
+const EXPORT_COLS: ColumnsType<ProjectVersion> = [
+  { title: "版本名称", dataIndex: "name" },
+  { title: "状态", dataIndex: "status" },
+  { title: "说明", dataIndex: "description" },
+  { title: "引用资产", dataIndex: "usage_count" },
+  { title: "创建人", dataIndex: "create_user_name" },
+  { title: "创建时间", dataIndex: "created_at" },
+];
 
 function VersionModal({ open, projectId, editing, onClose, onSaved }: {
   open: boolean;
@@ -193,6 +207,13 @@ function VersionsWorkbench() {
   const [modal, setModal] = useState<{ editing: ProjectVersion | null } | null>(null);
   const [usageFor, setUsageFor] = useState<{ row: ProjectVersion; usage: VersionUsage } | null>(null);
 
+  // 勾选列全站统一（ui/useRowSelect.tsx）。resetKey 只读筛选状态、不含页码：翻页不清选择。
+  const sel = useRowSelect<ProjectVersion>({
+    rows, getId: (r) => r.id, total, testIdPrefix: "version",
+    resetKey: pid + "|" + keyword + "|" + includeClosed,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
     try {
@@ -253,6 +274,39 @@ function VersionsWorkbench() {
     });
   }
 
+  // 批量删除：后端只有单行入口，逐条串行并逐条记账。最新版/被引用的会被后端拒，
+  // runEach 把失败的条数与第一条原因如实播报，不把「部分成功」说成「已删除全部」。
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个版本？",
+      content: "不可回退；最新版与仍被资产引用的会被逐条拒绝，结果里会说清是哪几条、为什么。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => versionApi.remove(r.id, { project_id: pid, version_id: r.id }).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await afterMutate();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  // 批量入口（2026-12-11）：收进行首竖排 ⋮ 的菜单，不再在表上方插一条横条。
+  const versionBatchMenu = rowSelBatch(sel.bulk, canDelete
+    ? [{ key: "delete", label: "批量删除", danger: true, testId: "version-batch-delete", onClick: batchRemove }]
+    // 没有删除位的人退化为导出所选（同 uiSuites）：不给他一个按了会被 403 拒的假按钮。
+    : [{
+      key: "export", label: "导出所选", testId: "version-batch-export",
+      onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), EXPORT_COLS, "项目版本"),
+    }], "version-batch-bar", batchBusy);
+
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：工具栏 + 表 + 卡底页码住进一张面板卡。
        此前搜索框/开关/新建按钮浮在页面底色上、表裸铺、页码掉在卡外成一行。 */
@@ -299,8 +353,10 @@ function VersionsWorkbench() {
         <Alert type="warning" showIcon className="tp-panel-alert"
           message="版本管理已关闭：资产表单不再要求版本，已有版本数据保留。" />
       )}
+      {/* 批量入口在勾选列右侧的竖排 ⋮（2026-12-11）：见 versionBatchMenu。 */}
+      <BatchMenuProvider value={versionBatchMenu}>
       <Table<ProjectVersion> rowKey="id" size="small" loading={loading} dataSource={rows}
-        className="tp-tablecard"
+        className="tp-tablecard" rowSelection={sel.rowSelection}
         pagination={false} locale={{ emptyText: err ? (
           <EmptyState variant="error" title="版本列表没取到" desc="以上方的失败提示为准。"
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
@@ -368,6 +424,7 @@ function VersionsWorkbench() {
                 }] : []),
               ]} />) },
         ]} />
+      </BatchMenuProvider>
       {/* 页码进卡底（与接口管理 / 运行记录同一处）：此前它掉在卡外，成了页面底色上的一行 */}
       <div className="tp-panel-foot">
         <div className="tp-cardfoot--center">

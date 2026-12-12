@@ -121,6 +121,8 @@ async def test_plan_record_shape_is_exactly_the_migration(conn) -> None:
                                 "actual_start", "actual_end", "owner_id", "tags",
                                 # D292：MS 计划表单的两个开关（自动更新状态 / 允许关联重复用例）
                                 "automatic_status_update", "repeat_case",
+                                # 0100：列表拖拽排序位（写方 = plan_sort，读方 = 列表 ORDER BY）
+                                "sort",
                                 "created_by", "updated_by", "created_at",
                                 "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))

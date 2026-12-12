@@ -1,4 +1,4 @@
-// 通知渠道管理（§11.4.26，1E T2 前端补记）。后端已落地（commit 1efaf08）：
+﻿// 通知渠道管理（§11.4.26，1E T2 前端补记）。后端已落地（commit 1efaf08）：
 // /api/v1/notify-channels 五端点（list/get/create/patch + POST delete/test），
 // 权限 notify:channel:{read,create,update,delete}——「测试发送」真发一条出站消息并回写
 // last_send，D319 起后端 perm 是 notify:channel:update（此前挂在 :read 上 = 只读角色也能对外发消息），
@@ -23,6 +23,9 @@ import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
 import EmptyState from "../ui/EmptyState";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { useAuth } from "../auth/store";
 import { can, matchPerm, patternsForProject } from "../auth/perms";
 import { get, patch, post, ApiErr } from "../api/client";
@@ -375,6 +378,13 @@ function ChannelsPanel() {
   // 落点那条的名字（横幅用）；行不在已加载集里时 hitId 就是 null，这里自然空。
   const hitRow = useMemo(() => rows.find((r) => r.id === hitId) ?? null, [rows, hitId]);
 
+  // 勾选列全站统一（2026-12-11）：resetKey 只收筛选（类型 + 高级条件），不收页码。
+  const sel = useRowSelect<Row>({
+    rows, getId: (r) => r.id, testIdPrefix: "notify-channel",
+    resetKey: (typeFilter ?? "") + "|" + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
   // WHY 截断必须说出口：count 是全量、tasks 被 REF_DETAIL_CAP 截过（service.py:35/:73），
   // 只列前几条不注明，用户会以为找齐了，「先解绑再删」就无从执行。details_truncated 是
   // 后端在补的字段：缺席时按 count > tasks.length 自推，前后都真；条数取自 payload，
@@ -411,6 +421,32 @@ function ChannelsPanel() {
             setInUse({ row, details: e.details as InUseDetails }); // 拦截不是失败：弹窗点名引用方
           } // 其余错误 toast 已弹
         }
+      },
+    });
+  }
+
+  /** 批量删除：后端只有单行 POST /notify-channels/{id}/delete，逐条串行发并逐条记账。
+   *  被定时任务引用的那条会 409 in_use——runEach 把失败条数与后端原话如实播报，
+   *  不假装整批成功（逐条弹引用明细会让批量变得没法用，原因由 announceBatch 说清）。 */
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个渠道？",
+      content: "硬删除，不可恢复。被定时任务引用时后端会拦下（409）——失败条数与原因会如实播报，先解绑再删。",
+      okText: "删除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "notify-channel-batch-delete-ok" },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => post("/notify-channels/" + encodeURIComponent(r.id) + "/delete", {}).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await reload();
+        } finally { setBatchBusy(false); }
       },
     });
   }
@@ -499,6 +535,7 @@ function ChannelsPanel() {
           )}
         </>
         )} />
+      {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 batchMenu。 */}
       {loadError && (
         // 不 closable：同 schedules.tsx:758 —— 失败时表里零行，这条是「这一屏没取到」的唯一
         // 证据，× 关掉后只剩一张空表，读起来就是「还没有渠道」。它消失只该靠刷新成功。
@@ -516,6 +553,15 @@ function ChannelsPanel() {
           「暂无数据」小插图——全站其它 30 个列表页都是 EmptyState（标题 + 一句能照做的说明）。
           同一套壳里唯一一处默认空态，切页时一眼能看出「这页没做完」。 */}
       <AdminTable rowKey="id" loading={loading} dataSource={rows}
+          batchMenu={rowSelBatch(sel.bulk, canDelete
+            ? [{ key: "delete", label: "批量删除", danger: true, testId: "notify-channel-batch-delete", onClick: batchRemove }]
+            // 无 notify:channel:delete 的人也有勾选列：给一个真能用的动作（导出所选），
+            // 而不是点了就 403 的假删除。
+            : [{
+              key: "export", label: "导出所选", testId: "notify-channel-batch-export",
+              onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), columns, "通知渠道"),
+            }], "notify-channel-batch-bar", batchBusy)}
+          rowSelection={sel.rowSelection}
           locale={{ emptyText: (
             // D417（规范 §8）：空态自带主行动。说明句里那句「点右上「新建渠道」」换成了
             // 空态里真的能按的那枚钮——把手在 canCreate 之后（:494），无 notify:channel:create

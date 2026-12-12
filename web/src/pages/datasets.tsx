@@ -1,4 +1,4 @@
-// 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
+﻿// 数据集页（§11.4.5）：左列表右编辑。粘贴优先——数据本来躺在 Excel 里，
 // 让用户一格一格敲等于逼他放弃数据驱动。解析在前端（csv.ts），后端只认结构。
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -7,6 +7,9 @@ import {
 import { CopyOutlined, DeleteOutlined, LockOutlined, PlusOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import type { ColumnsType } from "antd/es/table";
 import AdminTable from "../ui/AdminTable";
@@ -54,6 +57,13 @@ function DatasetsWorkbench() {
   // 条件是列表的 WHERE，与右侧编辑器无关：改条件只重拉左列，不碰正在编辑的内容。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("dataset", DATASET_COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：resetKey 只收筛选，不收页码（本页无页码，留作口径统一）。
+  // 变量名不叫 sel：sel 在本页是「右栏正在编辑的数据集」，两个选择不能共用一处真值。
+  const rowSel = useRowSelect<DatasetRow>({
+    rows: items, getId: (r) => r.id, testIdPrefix: "ds",
+    resetKey: pid + "|" + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   // 边粘边解析：预览与告警必须在点「导入」之前就看到，导入后才发现行宽不齐只能重来
   const parsed = useMemo(() => (pasteOpen ? parseTabular(pasteText) : null), [pasteOpen, pasteText]);
@@ -116,6 +126,33 @@ function DatasetsWorkbench() {
       if (sel === d.id) setSel(null);
       await load();
     } catch { /* 409 文案已写明被几条用例引用 */ }
+  }
+
+  /** 批量删除：后端只有单行 /datasets/{id}/delete，逐条串行发并逐条记账；
+   *  被用例引用的那条会 409，runEach 把失败条数与原因如实播报，不假装整批成功。 */
+  function batchRemove(): void {
+    const targets = items.filter((r) => rowSel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个数据集？",
+      content: "硬删除，不可恢复。被用例绑着的数据集会被后端拦下（409）——失败条数与原因会如实播报。",
+      okText: "删除", cancelText: "取消",
+      okButtonProps: { danger: true, "data-testid": "ds-batch-delete-ok" },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (d) => post("/datasets/" + d.id + "/delete", { project_id: pid }).then(() => undefined),
+            (d) => d.id, (d) => d.name);
+          announceBatch(res, "已删除");
+          // 右栏开着的正是被删掉的那条时，编辑器不能继续对着一个已不存在的对象
+          if (sel !== null && targets.some((d) => d.id === sel)) setSel(null);
+          rowSel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
   }
 
   const addColumn = (): void => {
@@ -205,7 +242,7 @@ function DatasetsWorkbench() {
             + 新建 72 + 6 个 8px 间距 ≈ 410——一行放得下，不会把列设置单独挤到第二行
             （420 宽实测就差十几像素，齿轮掉下去成了孤零零一行）。
             左栏 360 → 440：名称列（唯一不定宽）终于有呼吸。 */}
-        <ListPanel toolbar={(
+        <ListPanel toolbar={(<>
           <ListToolbar
             projectId={pid} viewType="dataset"
             filter={advFilter} onFilterChange={setAdvFilter}
@@ -218,13 +255,28 @@ function DatasetsWorkbench() {
                 onClick={() => open("new")}>新建</Button>
             ) : undefined}
           />
-        )}>
+          {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 batchMenu。 */}
+        </>)}>
         <AdminTable<DatasetRow> rowKey="id" loading={loading} dataSource={items}
+          batchMenu={rowSelBatch(rowSel.bulk, canDelete
+            ? [{ key: "delete", label: "批量删除", danger: true, testId: "ds-batch-delete", onClick: batchRemove }]
+            // 无 api:dataset:delete 的人也有勾选列：给一个真能用的动作（导出所选），
+            // 而不是点了就 403 的假删除。
+            : [{
+              key: "export", label: "导出所选", testId: "ds-batch-export",
+              onClick: () => exportRowsCsv(items.filter((r) => rowSel.selected.includes(r.id)), cols, "数据集"),
+            }], "ds-batch-bar", batchBusy)}
+          rowSelection={rowSel.rowSelection}
           // 选中行高亮：左右两栏是主从关系，右卡开着哪一条要在左卡上看得出来
           rowClassName={(r) => r.id === sel ? "ant-table-row-selected" : ""}
-          // 整行可点开编辑：数据集一般十几条，再来一列「查看」纯属浪费
+          // 整行可点开编辑：数据集一般十几条，再来一列「查看」纯属浪费。
+          // 勾选列的点击会冒泡到行上——那不是「打开这条」，先把它摘出去，否则勾一下就换编辑器。
           onRow={(r) => ({
-            onClick: () => open(r), style: { cursor: "pointer" },
+            onClick: (e: React.MouseEvent<HTMLElement>) => {
+              if ((e.target as HTMLElement).closest(".ant-table-selection-column")) return;
+              open(r);
+            },
+            style: { cursor: "pointer" },
             "data-testid": "ds-row",
           } as React.HTMLAttributes<HTMLTableRowElement>)}
           locale={{ emptyText: (

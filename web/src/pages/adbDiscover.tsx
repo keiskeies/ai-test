@@ -1,4 +1,4 @@
-// 执行机「发现设备清单」（D416，docs/2026-12-06-adb-device-access-plan.md §7/§8 最后一块前端面）。
+﻿// 执行机「发现设备清单」（D416，docs/2026-12-06-adb-device-access-plan.md §7/§8 最后一块前端面）。
 //
 // 挂在自检页（/adb/platform）下方：自检回答「这台执行机的 adb 本身怎么样」，
 // 这一屏回答「它现在看得见哪些设备、哪些还没登记」。D403 把 GET /adb-devices/discover
@@ -20,7 +20,7 @@
 // 排错入口不是仪表盘，进页就烧 8 秒不划算——点「发现设备」才发。mDNS 开关给组播
 // 不可达的部署省一次必失败的子进程（include_mdns=false）。
 //
-// 版式：AdminTable + BulkBar + RowActions 三件套；可见列 8 列（含勾选与操作）。
+// 版式：AdminTable + RowActions（批量入口在行首竖排 ⋮ 菜单）；可见列 8 列（含勾选与操作）。
 // 列宽全给数字，合计 = tableMinWidth 的 990（照 /settings/mcp 的「定宽 + tableMinWidth
 // 保底」口径）。全自适应在这里会塌：1280 视口下内容区只有 1022，「地址」被挤到 53px、
 // 一串 host:port 逐字竖排（真浏览器实测）。备注与长 serial 用单行 ellipsis + tooltip
@@ -33,7 +33,9 @@ import { useCallback, useState } from "react";
 import { Alert, Button, Space, Switch, Tag, Typography } from "antd";
 import { useNavigate } from "react-router-dom";
 import AdminTable from "../ui/AdminTable";
-import BulkBar from "../ui/BulkBar";
+import { SELECT_COL_WIDTH } from "../ui/useRowSelect";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import RowActions from "../ui/RowActions";
 import StateView, { LoadingBlock } from "../ui/StateView";
 import { SearchOutlined } from "../ui/icons";
@@ -184,6 +186,21 @@ export default function DiscoverPanel({ projectId, canCreate }: { projectId: str
       action={rediscover} testId="adb-discover-empty" />;
   };
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 超上限时条目置灰（后端 max_length=20 会整批 422，门在前端先讲清楚），
+  // 同时在表上方保留一句警示——「为什么点不了」不能只靠一个灰条猜。
+  const discoverBatchMenu: BatchMenuSpec | null = !canCreate || selected.length === 0 ? null : {
+    count: selected.length,
+    scope: "page",
+    onClear: () => setSelected([]),
+    testId: "adb-discover-batch-bar",
+    busy: importing,
+    actions: [
+      { key: "import", label: "一键入库", testId: "adb-discover-import",
+        disabled: overMax, onClick: () => void runImport(selectedRows) },
+    ],
+  };
+
   return (
     <div style={{ marginTop: 20 }} data-testid="page-adb-discover">
       <Space style={{ width: "100%", justifyContent: "space-between", marginBottom: 8 }} wrap>
@@ -232,17 +249,13 @@ export default function DiscoverPanel({ projectId, canCreate }: { projectId: str
             <Alert key={h.code} type={h.level === "warn" ? "warning" : h.level} showIcon
               style={{ marginBottom: 8 }} data-testid={"adb-discover-hint-" + h.code} message={h.text} />
           ))}
-          {canCreate && selected.length > 0 && (
-            <BulkBar testId="adb-discover-batch-bar" count={selected.length} pageCount={items.length}
-              busy={importing} onClear={() => setSelected([])}
-              actions={(<>
-                {overMax && <Text type="warning" style={{ marginRight: 8 }}>一次最多入库 {IMPORT_MAX} 台，先减到 {IMPORT_MAX} 台以内。</Text>}
-                <Button size="small" type="primary" data-testid="adb-discover-import"
-                  disabled={overMax} loading={importing} onClick={() => void runImport(selectedRows)}>一键入库</Button>
-              </>)} />
+          {canCreate && selected.length > 0 && overMax && (
+            <Alert type="warning" showIcon style={{ marginBottom: 8 }} data-testid="adb-discover-overmax"
+              message={`一次最多入库 ${IMPORT_MAX} 台，先减到 ${IMPORT_MAX} 台以内。`} />
           )}
           <AdminTable<AdbDiscoveredItem>
             testId="adb-discover-table"
+            batchMenu={discoverBatchMenu}
             rowKey={rowKeyOf}
             dataSource={items}
             locale={{ emptyText: emptyView() }}
@@ -256,7 +269,18 @@ export default function DiscoverPanel({ projectId, canCreate }: { projectId: str
               // 已登记与不可连的行复选框直接禁用：勾上它们只会得到一次必然 409/422 的往返，
               // 而「为什么不能勾」在认领列与备注列里各有一句话。
               getCheckboxProps: (r: AdbDiscoveredItem) => ({ disabled: !importable(r) }),
-              columnWidth: 64,
+              columnWidth: SELECT_COL_WIDTH,
+              // 表头：全选框 + 批量 ⋮（单页列表没有跨页范围箭头，scope=false）。
+              columnTitle: (
+                <SelectScopeTitle testIdPrefix="adb-discover" scope={false}
+                  allSelected={false}
+                  pageAll={items.length > 0 && items.every((i) => selected.includes(rowKeyOf(i)))}
+                  pageSome={items.some((i) => selected.includes(rowKeyOf(i)))}
+                  visibleCount={items.length} totalCount={items.length}
+                  onToggle={(on) => setSelected(on ? items.filter(importable).map(rowKeyOf) : [])}
+                  onPickVisible={() => { /* 单页列表，无范围选择 */ }}
+                  onSelectAll={() => { /* 同上 */ }} />
+              ),
               onChange: (keys) => setSelected(keys.map(String)),
             } : undefined}
             columns={[

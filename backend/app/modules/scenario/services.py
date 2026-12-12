@@ -37,6 +37,7 @@ from app.shared.assertions import prune_rows
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.tags import join_tags, split_tags
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -357,7 +358,9 @@ async def scenario_list(payload: schemas.ScenarioListIn, ctx) -> ServiceResult:
             select(ScenarioFollower.scenario_id).where(
                 ScenarioFollower.user_id == ctx.user_id,
                 ScenarioFollower.project_id == payload.project_id)))
-    stmt = stmt.order_by(Scenario.id)
+    # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id（游标谓词要求）。
+    stmt = stmt.order_by(*((*sort_key(Scenario), Scenario.id)
+                           if payload.current is not None else (Scenario.id,)))
     # D47-b 步 5b：cursor 与 current 二选一（同 /api-definitions 步 4b）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
     if payload.current is not None and payload.cursor is not None:
@@ -513,6 +516,24 @@ async def scenario_unfollow(payload: schemas.ScenarioFollowIn,
     await ctx.db.commit()
     return schemas.ScenarioFollowOut(
         following=False, follower_count=await _follower_count(ctx.db, s.id))
+
+
+@service(
+    perm="scenario:update", effect="write", name="scenario_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/scenarios/sort", "tags": ["scenario"], "status": 200},
+)
+async def scenario_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("scenario:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, Scenario,
+        (Scenario.project_id == payload.project_id,
+         visible_clause(Scenario, ctx),
+         Scenario.status == "normal"),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

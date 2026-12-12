@@ -1,4 +1,4 @@
-// ADB 用例列表页（§11.5.5，1D T9）。uiCases.tsx 的近亲孪生：同一套六列、同一套
+﻿// ADB 用例列表页（§11.5.5，1D T9）。uiCases.tsx 的近亲孪生：同一套六列、同一套
 // 权限隐藏（不是禁用）、同一套「最近结果只记正式执行」的口径。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-adb-cases` + PageHead「ADB 用例」+ ProjectGate，
 // 标题只登记给页签条（当前选中项的标题），页面正文里不再画标题块。
@@ -15,8 +15,9 @@ import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import MasterDetail from "../ui/MasterDetail";
@@ -202,6 +203,20 @@ function CasesList() {
       setShownRecycled(q.inRecycled);
     },
   });
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await adbCaseApi.sortCases({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
 
   // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -390,6 +405,37 @@ function CasesList() {
     finally { setPurging(false); }
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // D307：批量项按能力出现——「移动到模块」挂 adb:case:update，没有删除位也该看得见。
+  const adbCaseBatchMenu: BatchMenuSpec | null = selected.length === 0 ? null : inRecycled
+    ? (!canUpdate ? null : {
+      count: selected.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      testId: "adb-case-batch-bar",
+      busy: batchRestoring,
+      actions: [
+        { key: "restore", label: "批量恢复", testId: "adb-case-batch-restore", onClick: batchRestore },
+      ],
+    })
+    : (!(canDelete || canUpdate) ? null : {
+      count: selected.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      testId: "adb-case-batch-bar",
+      busy: batchRemoving,
+      actions: [
+        ...(canUpdate ? [{
+          key: "move", label: "移动到模块", testId: "adb-case-batch-move",
+          onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); },
+        }] : []),
+        ...(canDelete ? [{
+          key: "del", label: "批量回收", danger: true as const, testId: "adb-case-batch-delete",
+          onClick: batchRemove,
+        }] : []),
+      ],
+    });
+
   return (
     <>
     {/* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */}
@@ -444,38 +490,6 @@ function CasesList() {
         )}
       </Space>
         )} />
-      {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
-          回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
-          2026-12-03 接共享 BulkBar：计数/清空/排序位归组件，页面只给动作与逐字文案口径。 */}
-      {/* D307：批量条按能力显示——「移动到模块」挂 adb:case:update，没有删除位也该看得见 */}
-      {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
-        <BulkBar testId="adb-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<>已选 {selected.length} 项</>}
-          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-          onClear={clearSel}
-          actions={(<>
-            {canUpdate && (
-              <Button size="small" data-testid="adb-case-batch-move"
-                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
-            )}
-            {canDelete && (
-              <Button size="small" danger data-testid="adb-case-batch-delete"
-                loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-            )}
-            <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
-      {canUpdate && inRecycled && selected.length > 0 && (
-        <BulkBar testId="adb-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<>已选 {selected.length} 项</>}
-          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-          onClear={clearSel}
-          actions={(<>
-            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="adb-case-batch-restore"
-              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-            <Button size="small" data-testid="adb-case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
       {/* 刻意不给 ×：脚注与空态都读 loadError（:140/:212），关掉这条就把「列表加载失败」
           擦成「还没有 ADB 用例」+「共 0 条」——能关掉的故障陈述，等于给了个消证据的按钮。
           要它消失只有刷新成功一条路（同 reportDetail.tsx:346「报告没取到」不 closable）。 */}
@@ -486,13 +500,16 @@ function CasesList() {
       </>)}>
       <AdminTable<Row>
         size="middle" rowKey="id" loading={loading} dataSource={rows}
+        dragSort={canUpdate && !inRecycled && rows.length > 1
+          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "adb-case" } : undefined}
+        batchMenu={adbCaseBatchMenu}
         pagination={false}
         rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
           // D396：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
-          columnWidth: 64,
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           columnTitle: (
             <SelectScopeTitle testIdPrefix="adb-case"
               allSelected={selAll}

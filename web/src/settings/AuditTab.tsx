@@ -1,10 +1,11 @@
-// 审计日志（§11.4.27 Tab4 子集）：时间区间 + 入口 + 动作 + 成败筛选，游标「加载更多」。
+﻿// 审计日志（§11.4.27 Tab4 子集）：时间区间 + 入口 + 动作 + 成败筛选，游标「加载更多」。
 // 读的是 GET /audit；只有 write 以上入口才落审计（GET 不审计是设计决定），所以这里看到
 // 的永远是「动过东西」的记录——空列表不是 bug，得在空态里说清楚。
 // 1E T7：区间端点发 YYYY-MM-DD，后端按 Shanghai 日历日解释（与工作台窗口同尺，§3.4-6）；
 // 行 [diff] 开双栏 JSON 对照模态（§11.4.27 画的是双栏并排，不是行内 diff）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import { Alert, Button, Card, DatePicker, Input, Select, Tag, Tooltip, Typography } from "antd";
 import { ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
@@ -14,6 +15,8 @@ import { fmtTime } from "../shared/timefmt";
 import AuditDiffModal, { hasComparison } from "./AuditDiffModal";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import StateView from "../ui/StateView";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
+import { exportRowsCsv } from "../shared/batchRun";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
   applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty,
@@ -132,6 +135,14 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
   // 注意 action 读的是已生效的 state（onSearch/onClear 才改，草稿 actionDraft 不算），与 load 的口径一致。
   const anyFilter = Boolean(entry || action.trim() || ok || uid || range || !isFilterEmpty(advFilter));
 
+  // 审计只读：勾选只服务于「导出所选」，所以筛选一变就清空（批量条上的条数必须与本表对得上）。
+  // 不传 fetchAllIds：本页是游标分页，一次只加载一段，跨页全选没有可信的总数。
+  const sel = useRowSelect<AuditRow>({
+    rows: items, getId: (r) => r.id, testIdPrefix: "audit",
+    resetKey: [projectId, entry ?? "", action, ok ?? "", uid ?? "", range ? range.join("~") : "",
+      JSON.stringify(advFilter)].join("|"),
+  });
+
   // D246：key 与 AUDIT_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉。
   const cols: ColumnsType<AuditRow> = applyColumnPrefs([
@@ -218,10 +229,17 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
             ? "审计只有系统管理员能读；若你刚被改动角色，请重新登录"
             : "可能是网络不通或后端没起，点「刷新」重试"} />
       )}
-      <AdminTable<AuditRow> rowKey="id" loading={loading} columns={cols} dataSource={items}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：
+          审计没有删除语义，批量动作只有「导出所选」（导出的就是行级同一份数据，不写库）。 */}
+      <AdminTable<AuditRow> rowKey="id" loading={loading} rowSelection={sel.rowSelection}
+          batchMenu={rowSelBatch(sel.bulk, [{
+            key: "export", label: "导出所选", testId: "audit-batch-export",
+            onClick: () => exportRowsCsv(items.filter((r) => sel.selected.includes(r.id)), cols, "审计日志"),
+          }], "audit-batch-bar")}
+          columns={cols} dataSource={items}
           // 表宽现算（交互规范 §7，同 reports.tsx:317）：写死的 860 藏列后不缩，多出的
           // 那一截全灌进唯一没有宽的「动作」列——藏掉「操作人」110px 它反而更宽，横滚还在，
-          // 藏列等于白藏。0 = 本页没有勾选列（expandable 用 showExpandColumn:false 也不占列）。
+          // 藏列等于白藏。SELECT_COL_WIDTH = 勾选列宽（本页已接勾选列，不能再按 0 算）；
           // 220 是「动作」列的下限，推导：审计动作 = 注册服务的 name（core/service.py 的
           // _http_audit(action=spec.name)），540 条注册名的 p90 是 24~26 字符；取盘上真值
           // `api_def_case_summary_batch`（26 字符）在浏览器里量 tp-mono @13px（表格正文档
@@ -229,7 +247,7 @@ export default function AuditTab({ projectId, canSaveView, canDeleteView }: {
           // SM/MD 同值）= 210，取整 220。**不是按「字符宽 × 字符数」乘出来的**——那是第二套
           // 口径，换字体就假。超过 p90 的长尾（最长 38 字符）宁可横向滚动也不夸大下限：
           // 按 38 字符定宽会让 90% 的行右边拖一条空白。
-          scroll={{ x: columnsScrollX(cols, 0, 220) }}
+          scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 220) }}
           onRow={(r: AuditRow) => ({ "data-testid": "audit-row", "data-audit-id": r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
           expandable={{ expandedRowRender: (r: AuditRow) => (
             <pre className="tp-mono" style={{ margin: 0, maxHeight: 240, overflow: "auto" }}

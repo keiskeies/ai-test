@@ -1,4 +1,4 @@
-// 元素库页（T14，§11.4.11 / §11.5.4）：左 ui_module 树 + 右列表 + 新建弹窗 + 回收站三件套。
+﻿// 元素库页（T14，§11.4.11 / §11.5.4）：左 ui_module 树 + 右列表 + 新建弹窗 + 回收站三件套。
 // 契约（nav.spec.mjs 钉死）：根节点 data-testid="page-ui-elements" + PageHead 标题「元素库」
 // 标题只登记给顶栏面包屑，正文里不再画标题块。
 // D47-b 步5d（照场景页 25862f3 / 用例页 992c3a5 同法，后端半边 = 222f843）：页码分页、
@@ -22,8 +22,12 @@ import {
   Typography, message,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import type { ColumnsType } from "antd/es/table";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -113,7 +117,8 @@ function ElementsWorkbench() {
   const [colPref, setColPref] = useColumnPrefs("ui_element",
     UI_ELEMENT_COL_CHOICES.map((c) => c.key));
   // 窄档（<1440）收列（同 defects/plans 两处门）：1280 档表体可视宽 734px
-  // （版式量测轨在/files 同布局实测：声明 836 − over 102），正常视图六列声明 884px。
+  // （版式量测轨在/files 同布局实测：声明 836 − over 102），宽档六列声明 808px
+  // （2026-12-11 勾选列进表后从 884 让到 808，见 colsBase 名称列的注释）。
   // 正常视图收「关联用例数」（计数，详情页可读）与「更新时间」（审计信息）；
   // 回收站视图收同为审计信息的「删除人」「删除时间」。
   const narrowCols = useNarrowColumns();
@@ -235,6 +240,35 @@ function ElementsWorkbench() {
       setShownRecycled(q.inRecycled);
     },
   });
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await uiApi.sortElements({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
+
+  // 勾选列全站统一（2026-12-11）：rows 是服务端当前页——勾选本身跨页保留（resetKey 不含
+  // 页码），但筛选/搜索/模块/回收站开关一变就清空：跨筛选的残留勾选会让批量条上的条数
+  // 与眼前这张表对不上。
+  const sel = useRowSelect<Row>({
+    rows, getId: (r) => r.id, testIdPrefix: "ui-element",
+    resetKey: pid + "|" + kw.trim() + "|" + (moduleId ?? "") + "|" + String(inRecycled)
+      + "|" + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+  // 本页被勾中的行：服务端分页，别的页的行不在手上——批量动作只可能作用到这批。
+  // 勾选本身跨页保留（切页不清），但批量条的计数与动作都按本页这批算，
+  // 免得出现「条上说已选 5、实际只删了 2」。
+  const pickedRows = useMemo(
+    () => rows.filter((r) => sel.selected.includes(r.id)), [rows, sel.selected]);
 
   // D47-b 步5d：旧「模块 + 关键词都在本地过滤」的 visible useMemo 已整块删除——
   // keyword= 与 module_ids 都下推到后端（keyword 大小写不敏感是后端契约，浏览器不再
@@ -383,6 +417,175 @@ function ElementsWorkbench() {
     } finally { setPurging(false); }
   }
 
+  /** 批量放入回收站：后端只有单行 removeElement，逐条串行；被未回收用例引用的会以
+   *  409 记成单条失败（原因原话进播报），不假装整批成功。 */
+  function batchRemove(): void {
+    if (!pickedRows.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "把选中的 " + pickedRows.length + " 条元素放入回收站？",
+      content: "放入回收站后可以随时恢复；被未回收用例引用的元素会被拒绝，失败的会单独报出来。",
+      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(pickedRows,
+            (r) => uiApi.removeElement(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已放入回收站");
+          sel.clear();
+          await reload();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 批量彻底删除（回收站出口）：purgeElement 要逐行 confirm_name，批量时用一次总确认
+   *  写明不可恢复，逐条把元素名送进同一接口——禁止静默硬删。 */
+  function batchPurge(): void {
+    if (!pickedRows.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "彻底删除选中的 " + pickedRows.length + " 条元素？",
+      content: "物理删除后无法恢复；被未回收用例引用的元素会被拒绝，失败的会单独报出来。",
+      okText: "彻底删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(pickedRows,
+            (r) => uiApi.purgeElement(pid, r.id, r.name).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已彻底删除");
+          sel.clear();
+          await reload();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  // 列定义抽成变量：「没有删除位 → 导出所选」要复用同一份列（exportRowsCsv 读 dataIndex），
+  // 回收站视图/窄档的收列结果也跟表格同源，不另算一份。
+  const colsBase: ColumnsType<Row> = [
+    { title: "名称", key: "name", dataIndex: "name", width: 180, render: (v: string) => (
+      // 2026-12-11：勾选列（SELECT_COL_WIDTH）进表后，左树占 288 的这一页容器只有 884px，
+      // 原 200 让整表 972 溢出 88。名称 200→180、表达式 280→224，合计回到 808，
+      // 加勾选列 72 = 880 ≤ 884（真浏览器量过，见 .tmp/overflow-audit.mjs）。
+      <span data-testid="ui-element-row-name">{v}</span>) },
+    // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
+    // 单元格再按 r.status 逐行兜底。
+    // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
+    // （update 也写它们），标成「删除人」就是说谎；只有回收站里每行都是回收过的，
+    // 最后那次写操作才恰好是回收本身（回收落 updated_by 见 element_services.ui_element_delete），
+    // 「删除人」才名副其实。
+    ...(shownRecycled && !narrowCols ? [
+      { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
+        // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，不拿 user id 冒充人名
+        r.status === "recycled"
+          ? <span data-testid="ui-element-recycled-by">{r.updated_by_name ?? "—"}</span>
+          : <span>—</span>) },
+      { title: "删除时间", key: "delat", width: 132, render: (_: unknown, r: Row) => (
+        // 换算走 shared/timefmt（§3.4-6，R68 教训），非回收行不画（同删除人列）。
+        // D423 宽度推导（同「更新时间」列，见下）：值「2026-11-15 11:24」16 字符
+        // tabular-nums（body --tp-fs-md 13px）≈ 16×7 ≈ 112 + middle 内边距 16 ≈ 128 → 取 132；
+        // 表头「删除时间」4 字 × 12（thead --tp-fs-sm）= 48 + 16 = 64 ≤ 132，整词不折。
+        r.status === "recycled" ? (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-element-recycled-at">
+            {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+          </Typography.Text>) : <span>—</span>) },
+    ] : []),
+    { title: "定位方式", key: "locator_type", dataIndex: "locator_type", width: 80, render: (v: string) => (
+      // D423 宽度推导：这是枚举列，实际要装的只有 5 个词表标签
+      // （LOCATOR_COLOR：id/css/xpath/text/name，最长「xpath」5 拉丁字符）。
+      // Tag 用 --tp-fs-sm 12px，拉丁字符 ≈7px → 内容 ≈35 + antd Tag padding-inline
+      // 7×2 = 49；表头「定位方式」4 中文字 ×12 = 48；两者取大约 49 + middle
+      // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
+      // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
+      <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
+    { title: "表达式", key: "locator", dataIndex: "locator", width: 224, ellipsis: true, render: (v: string) => (
+      // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
+      // antd auto layout 连同定宽列一起压成「i...」——给它显式宽度是对的，
+      // 但 D423 那份推导算错了可内容宽：它只减了左树 288，漏掉全局导航那一层。
+      // 2026-12-10 表尺实测（layoutSweepUiPerf）：1440 档 .ant-table-content 的
+      // clientWidth = 894（over=70 与列宽合计 964 相减得到，不是估的），
+      // 所以"1285px 下约 973px"这个前提不成立。
+      // 2026-12-11 再算一次：勾选列 72 进表后可用宽只剩 894−72=822，
+      // 取值 224 = 822 − 其余五列 598（180+80+96+132+96）− 4 余量，
+      // 仍是全表最宽的内容列（缺陷就是被枚举列压死，这条判断不随总数变）。
+      // 值不进「只在 tooltip」：整条值直接渲染（超长才就地省略 + hover 复制）——
+      // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
+      <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
+        ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
+    ...(narrowCols ? [] : [{ title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
+      // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
+      // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
+      <span data-testid="ui-element-used-by">{v}</span>) }]),
+    // 回收站里撤掉「更新时间」：它与上面那格「删除时间」是**同一条 updated_at、
+    // 同一个 fmtTime**，并排两格永远一模一样——不会让人多知道一件事，只会让人
+    // 怀疑其中一格算错了。套件页 uiSuites.tsx:268 早已同口径（L17 记的那处
+    // "明知与兄弟页不一致"就是这一处，本轮收口）。
+    ...(shownRecycled || narrowCols ? [] : [
+    { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
+      // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
+      // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132
+      // （场景页 upd 列同值先例 scenes.tsx:1262）；表头「更新时间」4×12=48+16=64 ≤ 132。
+      // 原 150 是宽裕估计，收窄 18px 让表达式列多出实际可读宽度。
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
+    ]),
+    // 行操作（规范 §3.1）：两个动作以上的行合并成「主操作 + ⋯」，危险项进菜单置底；
+    // 只有一个动作的行不套 ⋯（§3.1：单动作列保持原样），所以这里逐行按权限数动作。
+    // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
+    // 绝不落到正常行上；回收行也不给正常视图的回收入口。权限位不动。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+      r.status === "recycled"
+        ? (canUpdate && canDelete ? (
+          <RowActions testId="ui-element-row-actions"
+            primary={{ label: "恢复", testId: "ui-element-restore",
+              onClick: () => void restoreOne(r) }}
+            items={[{ key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
+              testId: "ui-element-purge",
+              onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); } }]} />
+        ) : (
+          <Space size={4}>
+            {canUpdate && (
+              <Button size="small" icon={<UndoOutlined />} data-testid="ui-element-restore"
+                onClick={() => void restoreOne(r)}>恢复</Button>
+            )}
+            {canDelete && (
+              <Button size="small" danger data-testid="ui-element-purge"
+                onClick={() => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); }}>
+                彻底删除
+              </Button>
+            )}
+          </Space>
+        ))
+        : (canUpdate && canDelete ? (
+          <RowActions testId="ui-element-row-actions"
+            primary={{ label: "编辑", testId: "ui-element-edit", onClick: () => openEdit(r) }}
+            items={[{ key: "del", label: "回收", danger: true, separatorBefore: true,
+              testId: "ui-element-delete", onClick: () => removeOne(r) }]} />
+        ) : (
+          <Space size={4}>
+            {/* D120：编辑入口按 canUpdate 隐藏不是禁用；回收行不给（后端对回收行
+                PATCH 直接 404）。回收钮仍只在 canDelete 时出现——两个把手各自跟位。 */}
+            {canUpdate && (
+              <Button size="small" data-testid="ui-element-edit" aria-label={"编辑-" + r.name}
+                onClick={() => openEdit(r)}>编辑</Button>
+            )}
+            {canDelete && (
+              <Tooltip title="放入回收站">
+                <Button size="small" danger type="text" icon={<DeleteOutlined />}
+                  data-testid="ui-element-delete" aria-label={"回收-" + r.name}
+                  onClick={() => removeOne(r)} />
+              </Tooltip>
+            )}
+          </Space>
+        ))
+    ) },
+  ];
+  const cols = applyColumnPrefs(colsBase, colPref);
+
   return (
     <>
     <MasterDetail
@@ -486,7 +689,23 @@ function ElementsWorkbench() {
             onClose={() => setHitId(null)} />
         )}
         </>)}>
+        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：正常视图 [批量放入回收站]，
+            回收站 [批量彻底删除]；两种都把没有删除位的人退化为「导出所选」——勾选列照常出现，
+            不摆点了就 403 的假钮。彻底删除是唯一的不可逆动作：一次总确认写明「无法恢复」，
+            逐条把元素名交给同一个 purge 接口（后端仍按 confirm_name 硬校验），不静默硬删。 */}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          dragSort={canUpdate && !shownRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-element" } : undefined}
+          batchMenu={rowSelBatch({ ...sel.bulk, count: pickedRows.length }, shownRecycled
+            ? (canDelete
+              ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "ui-element-batch-purge", onClick: batchPurge }]
+              : [{ key: "export", label: "导出所选", testId: "ui-element-batch-export",
+                onClick: () => exportRowsCsv(pickedRows, cols, "元素") }])
+            : (canDelete
+              ? [{ key: "delete", label: "批量放入回收站", danger: true, testId: "ui-element-batch-delete", onClick: batchRemove }]
+              : [{ key: "export", label: "导出所选", testId: "ui-element-batch-export",
+                onClick: () => exportRowsCsv(pickedRows, cols, "元素") }]), "ui-element-batch-bar", batchBusy)}
+          rowSelection={sel.rowSelection}
           rowClassName={(r) => (r.id === hitId ? "tp-row-hit" : "")}
           locale={{ emptyText: loadError ? (
             // 失败不许画成空（§11.7.5）：error 变体 + 真重试把手，文案逐字保留。
@@ -522,120 +741,7 @@ function ElementsWorkbench() {
                   </Button>
                 ) : undefined} />
           ) }}
-          columns={applyColumnPrefs([
-            { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string) => (
-              <span data-testid="ui-element-row-name">{v}</span>) },
-            // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
-            // 单元格再按 r.status 逐行兜底。
-            // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
-            // （update 也写它们），标成「删除人」就是说谎；只有回收站里每行都是回收过的，
-            // 最后那次写操作才恰好是回收本身（回收落 updated_by 见 element_services.ui_element_delete），
-            // 「删除人」才名副其实。
-            ...(shownRecycled && !narrowCols ? [
-              { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
-                // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，不拿 user id 冒充人名
-                r.status === "recycled"
-                  ? <span data-testid="ui-element-recycled-by">{r.updated_by_name ?? "—"}</span>
-                  : <span>—</span>) },
-              { title: "删除时间", key: "delat", width: 132, render: (_: unknown, r: Row) => (
-                // 换算走 shared/timefmt（§3.4-6，R68 教训），非回收行不画（同删除人列）。
-                // D423 宽度推导（同「更新时间」列，见下）：值「2026-11-15 11:24」16 字符
-                // tabular-nums（body --tp-fs-md 13px）≈ 16×7 ≈ 112 + middle 内边距 16 ≈ 128 → 取 132；
-                // 表头「删除时间」4 字 × 12（thead --tp-fs-sm）= 48 + 16 = 64 ≤ 132，整词不折。
-                r.status === "recycled" ? (
-                  <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-element-recycled-at">
-                    {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-                  </Typography.Text>) : <span>—</span>) },
-            ] : []),
-            { title: "定位方式", key: "locator_type", dataIndex: "locator_type", width: 80, render: (v: string) => (
-              // D423 宽度推导：这是枚举列，实际要装的只有 5 个词表标签
-              // （LOCATOR_COLOR：id/css/xpath/text/name，最长「xpath」5 拉丁字符）。
-              // Tag 用 --tp-fs-sm 12px，拉丁字符 ≈7px → 内容 ≈35 + antd Tag padding-inline
-              // 7×2 = 49；表头「定位方式」4 中文字 ×12 = 48；两者取大约 49 + middle
-              // 内边距 16 ≈ 65 → 取 80，枚举 Tag 与表头都完整不折。原 110 是拍脑袋宽，
-              // 挤掉了 P0 内容列（表达式）——枚举列不该比标识内容还贵。
-              <Tag data-testid={"ui-element-tag-" + v} color={LOCATOR_COLOR[v] ?? "default"}>{v}</Tag>) },
-            { title: "表达式", key: "locator", dataIndex: "locator", width: 280, ellipsis: true, render: (v: string) => (
-              // D423：定位表达式是元素库的 P0 标识内容，原列没写 width（自适应），被
-              // antd auto layout 连同定宽列一起压成「i...」——给它显式宽度是对的，
-              // 但 D423 那份推导算错了可内容宽：它只减了左树 288，漏掉全局导航那一层。
-              // 2026-12-10 表尺实测（layoutSweepUiPerf）：1440 档 .ant-table-content 的
-              // clientWidth = 894（over=70 与列宽合计 964 相减得到，不是估的），
-              // 所以"1285px 下约 973px"这个前提不成立。取 280 = 894 − 其余四列 604 − 10（留余量防舍入），
-              // 让六列在 1440 档整表不滚；窄档另有收列（见 narrowCols）。
-              // 值不进「只在 tooltip」：整条值直接渲染（超长才就地省略 + hover 复制）——
-              // 复制入口与 ellipsis tooltip 原样保留（e2e uiElements.spec ① 依赖 copy 图标与 tooltip）。
-              <Typography.Text style={{ maxWidth: "100%" }} copyable={{ text: v }}
-                ellipsis={{ tooltip: v }}>{v}</Typography.Text>) },
-            ...(narrowCols ? [] : [{ title: "关联用例数", key: "used_by", dataIndex: "used_by", width: 96, render: (v: number) => (
-              // D423：表头「关联用例数」5 中文字 ×12 = 60 + 内边距 16 = 76；值是短整数，
-              // 96 够表头整词不折（原 110 略宽，让 14px 给标识内容无意义，取 96）。
-              <span data-testid="ui-element-used-by">{v}</span>) }]),
-            // 回收站里撤掉「更新时间」：它与上面那格「删除时间」是**同一条 updated_at、
-            // 同一个 fmtTime**，并排两格永远一模一样——不会让人多知道一件事，只会让人
-            // 怀疑其中一格算错了。套件页 uiSuites.tsx:268 早已同口径（L17 记的那处
-            // "明知与兄弟页不一致"就是这一处，本轮收口）。
-            ...(shownRecycled || narrowCols ? [] : [
-            { title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
-              // D423 宽度推导：值「2026-11-15 11:24」（fmtTime seconds:false，16 字符），
-              // tabular-nums 数字等宽 ≈7px/字符 → ≈112 + middle 内边距 16 ≈ 128 → 取 132
-              // （场景页 upd 列同值先例 scenes.tsx:1262）；表头「更新时间」4×12=48+16=64 ≤ 132。
-              // 原 150 是宽裕估计，收窄 18px 让表达式列多出实际可读宽度。
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            ]),
-            // 行操作（规范 §3.1）：两个动作以上的行合并成「主操作 + ⋯」，危险项进菜单置底；
-            // 只有一个动作的行不套 ⋯（§3.1：单动作列保持原样），所以这里逐行按权限数动作。
-            // 行身份按 r.status 判（D180）：在途/失败时视图标记会与行脱节，恢复/彻底删除
-            // 绝不落到正常行上；回收行也不给正常视图的回收入口。权限位不动。
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-              r.status === "recycled"
-                ? (canUpdate && canDelete ? (
-                  <RowActions testId="ui-element-row-actions"
-                    primary={{ label: "恢复", testId: "ui-element-restore",
-                      onClick: () => void restoreOne(r) }}
-                    items={[{ key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
-                      testId: "ui-element-purge",
-                      onClick: () => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); } }]} />
-                ) : (
-                  <Space size={4}>
-                    {canUpdate && (
-                      <Button size="small" icon={<UndoOutlined />} data-testid="ui-element-restore"
-                        onClick={() => void restoreOne(r)}>恢复</Button>
-                    )}
-                    {canDelete && (
-                      <Button size="small" danger data-testid="ui-element-purge"
-                        onClick={() => { setPurge({ id: r.id, name: r.name }); setPurgeName(""); }}>
-                        彻底删除
-                      </Button>
-                    )}
-                  </Space>
-                ))
-                : (canUpdate && canDelete ? (
-                  <RowActions testId="ui-element-row-actions"
-                    primary={{ label: "编辑", testId: "ui-element-edit", onClick: () => openEdit(r) }}
-                    items={[{ key: "del", label: "回收", danger: true, separatorBefore: true,
-                      testId: "ui-element-delete", onClick: () => removeOne(r) }]} />
-                ) : (
-                  <Space size={4}>
-                    {/* D120：编辑入口按 canUpdate 隐藏不是禁用；回收行不给（后端对回收行
-                        PATCH 直接 404）。回收钮仍只在 canDelete 时出现——两个把手各自跟位。 */}
-                    {canUpdate && (
-                      <Button size="small" data-testid="ui-element-edit" aria-label={"编辑-" + r.name}
-                        onClick={() => openEdit(r)}>编辑</Button>
-                    )}
-                    {canDelete && (
-                      <Tooltip title="放入回收站">
-                        <Button size="small" danger type="text" icon={<DeleteOutlined />}
-                          data-testid="ui-element-delete" aria-label={"回收-" + r.name}
-                          onClick={() => removeOne(r)} />
-                      </Tooltip>
-                    )}
-                  </Space>
-                ))
-            ) },
-          ], colPref)}
+          columns={cols}
         />
         {/* D47-b 步5d：共享页码分页器。total 缺键（响应没带 total）时 ListPager 整块不渲染；
             「共 N 条」从此只有服务端这一张嘴——旧脚注拿本地 visible.length / rows.length

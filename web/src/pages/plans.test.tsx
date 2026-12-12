@@ -1,4 +1,4 @@
-// 测试计划列表页（D183 步 6a）组件测试。fetch 全 mock，同 schedules.test.tsx 手法。
+﻿// 测试计划列表页（D183 步 6a）组件测试。fetch 全 mock，同 schedules.test.tsx 手法。
 // 这份文件防的谎，逐条编号：
 // ① 无 testplan:plan:read → 表格压根不渲染、列表请求压根不发（不演假空表）；
 // ② 写动作缺位一律不渲染（不是禁用）：无 :create 没有[新建]；无 :update/:delete/:manage 时
@@ -44,6 +44,17 @@ import PlansPage, { planDisplayMeta } from "./plans";
 import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
 import type { components } from "../api/schema";
+
+/**
+ * 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。
+ * 勾选后必须先展开某一行的菜单，批量项才在 DOM 里（这也是「不再插一层 DOM」的判据）。
+ */
+async function openBatchMenu(): Promise<HTMLElement> {
+  const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+  if (!more) throw new Error("这一行没有 ⋯ 菜单");
+  fireEvent.click(more);
+  return screen.findByTestId("plans-batch-bar");
+}
 
 type PlanOut = components["schemas"]["PlanOut"];
 /** D231：列表行多一位 followed（后端 PlanListRowOut；现查 plan_follower，不存列表第二份）。
@@ -372,15 +383,14 @@ describe("D208 复制计划", () => {
 });
 
 describe("D209 批量删除计划", () => {
-  it("勾选行后出现批量条；确认发 POST /plans/batch-delete（body 只带 project_id + plan_ids），成功后清勾选并重取列表", async () => {
+  it("勾选行后出现批量菜单项；确认发 POST /plans/batch-delete（body 只带 project_id + plan_ids），成功后清勾选并重取列表", async () => {
     mockBackend();
     await renderSettled();
-    // 没勾选 = 批量条不画（工具栏右段宽度不随勾选抖动，与接口页同口径）
+    // 没勾选 = 菜单里没有批量段（表上方也不再插一条横条，工具栏宽度不随勾选抖动）
     expect(screen.queryByTestId("plans-batch-bar")).toBeNull();
     fireEvent.click(document.querySelector(".ant-table-thead input[type='checkbox']") as Element);
-    await waitFor(() => expect(screen.getByTestId("plans-batch-delete")).not.toBeNull());
-    // 计数住在批量条的「已选 N 项」里，不在按钮文案里
-    expect(screen.getByTestId("plans-batch-bar").textContent).toContain("已选 2 项");
+    // 计数住在菜单分组标题里，不在按钮文案里
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 2 项）");
     fireEvent.click(screen.getByTestId("plans-batch-delete"));
     fireEvent.click(await screen.findByTestId("plans-batch-delete-ok"));
     await waitFor(() => expect(
@@ -388,9 +398,10 @@ describe("D209 批量删除计划", () => {
     const req = calls.find((c) => c.method === "POST" && c.url.endsWith("/plans/batch-delete"))!;
     // 只带 id 列表：行对象里的 name/archived 等不许混进请求（后端 schema 也会拒未知字段之外的噪音）
     expect(req.body).toEqual({ project_id: "p1", plan_ids: ["p1", "p2"] });
-    // 本地不先删行：等后端成功后再取列表；且勾选集清空 → 批量条整条消失
+    // 本地不先删行：等后端成功后再取列表；且勾选集清空 → 行首竖排 ⋮ 与批量菜单一起消失
     await waitFor(() => expect(listReqs()).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByTestId("plans-batch-bar")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("plans-batch-bar")).toBeNull();
   });
 
   it("READONLY：没有勾选列、也没有批量删除钮（不摆用不了的把手）", async () => {
@@ -1027,8 +1038,13 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("plan-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("plan-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("plan-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("plans-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单，
+    // 否则会点早一步、菜单里还没有批量段。
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll(".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     expect(size200PlanCalls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("plans-batch-delete"));
@@ -1053,7 +1069,11 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("plan-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("plan-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("plan-sel-menu")).getByText("选择可见数据（共 50 条）"));
-    await waitFor(() => expect(screen.getByTestId("plans-batch-bar").textContent).toContain("已选 50 项"));
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll(".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatchMenu()).textContent).toContain("批量处理（选中 50 项）");
     expect(size200PlanCalls()).toBe(before);
   });
 });

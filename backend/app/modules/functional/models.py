@@ -81,6 +81,8 @@ class FunctionalCase(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # D295：所属项目版本（可空 = 旧数据/项目没启用版本）；新建时取默认版本。
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # D330（审计 A9）：需求单号。**只一列**，它同时是标识与显示文本——MS 的 `demand_name`
     # 只在手打单号那一路有值（`TestCaseService.batchRelateDemand:3530-3531` 非 other 时清空它），
     # 而我们没有需求平台选择器，第二列会是「画得出来、解不出人」的死选项（台账 §121.2）。

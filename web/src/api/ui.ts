@@ -35,7 +35,12 @@ type CaseListQuery = operations["get_ui_case_list_api_v1_ui_cases_get"]["paramet
 // 手写层加，字段名与后端 schemas.UiElementOut/UiCaseOut 逐字一致，下次 gen 合流不漂移）。
 // 单行出口（get/create/…）不带这个名字，所以是可选。
 export type UiElementListRow = UiElementOut & { updated_by_name?: string | null };
-export type UiCaseListRow = UiCaseOut & UiCaseSceneFields & { updated_by_name?: string | null };
+// env_name：后端列表已回填（case_services._name_backfill），生成物 schema.d.ts 尚未合流，
+// 按本文件头约定在手写层补形状（字段名与 schemas.UiCaseOut.env_name 逐字一致）。
+export type UiCaseListRow = UiCaseOut & UiCaseSceneFields & {
+  updated_by_name?: string | null;
+  env_name?: string | null;
+};
 
 // G04 场景字段（browser / performance_mode / variables / suite_id + 回填的 suite_name）：
 // 后端 schemas.UiCaseOut 早已带这些字段（case 详情与列表回填都给），但 schema.d.ts 是
@@ -117,6 +122,10 @@ export const uiApi = {
   updateElement: (elementId: string, body: UiElementUpdateBody) =>
     patch<UiElementOut>("/ui-elements/" + enc(elementId), body),
 
+  /** 元素列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sortElements: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/ui-elements/sort", body),
+
   /** 元素放入回收站（被未回收 UI 用例引用 → 409 referenced_by_case + details.cases，R106）。 */
   removeElement: (projectId: string, elementId: string) =>
     post<OkOut>("/ui-elements/" + enc(elementId) + "/delete", { project_id: projectId }),
@@ -154,6 +163,10 @@ export const uiApi = {
   /** 改用例（PATCH 语义：steps 不传=不改，清空靠 steps_set=true 声明位，同 scenario）。 */
   updateCase: (caseId: string, body: UiCaseUpdateBody) =>
     patch<UiCaseOut>("/ui-cases/" + enc(caseId), body),
+
+  /** UI 用例列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sortCases: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/ui-cases/sort", body),
 
   /**
    * 调试（trigger=debug，不落报告中心、不回写「最近结果」）。

@@ -295,13 +295,16 @@ function Editor({ caseId }: { caseId: string | "new" }) {
           disabled={!canUpdate} placeholder="未分类"
           value={moduleId ?? undefined} options={moduleOpts}
           onChange={(v) => setModuleId((v as string | undefined) ?? null)} />
-        {canUpdate ? (
-          <EnvSelect projectId={pid} value={envId} onChange={setEnvId}
-            canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")}
-            headersApply={false} />
-        ) : (
-          <Typography.Text type="secondary" className="tp-text-sm">环境只读</Typography.Text>
-        )}
+        <Space size={4}>
+          <Typography.Text type="secondary" className="tp-text-sm">环境</Typography.Text>
+          {canUpdate ? (
+            <EnvSelect projectId={pid} value={envId} onChange={setEnvId}
+              canManage={can(perms, "env:config:update")} canCreate={can(perms, "env:config:create")}
+              headersApply={false} />
+          ) : (
+            <Typography.Text type="secondary" className="tp-text-sm">环境只读</Typography.Text>
+          )}
+        </Space>
         {/* D302：可见性。后端真按它拦行（shared/visibility.py），此前前端写死「项目公开」
             且无入口——「能设私有、界面设不了」与 D296 的版本下拉同病。 */}
         <Select data-testid="ui-case-visibility" style={{ width: 132 }}

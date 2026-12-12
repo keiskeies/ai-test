@@ -442,7 +442,7 @@ const draftFrom = (e: EnvRow): DraftEnv => {
 // WHY 按宿主分裂这句承诺：UI 环境桥只保留 vars/env_name（ui_test/debug_services.py:139-140），
 // EnvResolveOut.headers 在中转处即被丢弃（env/schemas.py:58-60），ui_core.py 全文零 header
 // 概念——「公共请求头来自这里」在 UI 用例页（uiCaseDetail.tsx:207）是零效果的假话。
-export default function EnvSelect({ projectId, value = null, onChange = () => {}, canManage, canCreate, headersApply = true, width = 236, testId = "env-select" }: {
+export default function EnvSelect({ projectId, value = null, onChange = () => {}, canManage, canCreate, headersApply = true, width = 236, testId = "env-select", manageTestId = "env-manage" }: {
   projectId: string;
   /** 受控值；可直接传，也可放进 antd Form.Item 由其注入（性能用例表单即后者）。 */
   value?: string | null;
@@ -453,6 +453,8 @@ export default function EnvSelect({ projectId, value = null, onChange = () => {}
   /** 组合控件总宽（select + 管理钮）。列表页工具栏空间紧时传小一点。 */
   width?: number;
   testId?: string;
+  /** 同一屏有两枚 EnvSelect 时（列表工具栏 + 编辑器）必须分开，否则定位器撞双节点。 */
+  manageTestId?: string;
 }) {
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [open, setOpen] = useState(false);
@@ -502,12 +504,12 @@ export default function EnvSelect({ projectId, value = null, onChange = () => {}
             onChange={(v) => onChange(v)}
           />
           <Tooltip title="管理环境与变量">
-            <Button data-testid="env-manage" icon={<SettingOutlined />} onClick={() => setOpen(true)} />
+            <Button data-testid={manageTestId} icon={<SettingOutlined />} onClick={() => setOpen(true)} />
           </Tooltip>
         </Space.Compact>
       </Tooltip>
       {envsFailed && (
-        <Typography.Text type="danger" data-testid="env-select-failed">
+        <Typography.Text type="danger" data-testid={testId + "-failed"}>
           环境列表没取到，这句「没有环境」不作数——切项目重进，或在管理窗里新建/保存都会重新拉。
         </Typography.Text>
       )}

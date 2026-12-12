@@ -1,4 +1,4 @@
-// 用例评审列表（D194）：评审模块树 + 评审列表 + 新建评审（选用例/评审人）。
+﻿// 用例评审列表（D194）：评审模块树 + 评审列表 + 新建评审（选用例/评审人）。
 // 评审状态与通过率由后端读时聚合，前端不重算。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -9,10 +9,11 @@ import { PlusOutlined, ReloadOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import RowActions from "../ui/RowActions";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
@@ -425,6 +426,20 @@ function ReviewsList() {
     } catch { /* toast */ } finally { setDeleting(false); }
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 评审没有回收站，所以只有「批量移动」一个动作（不照抄接口页那几条）。
+  const reviewBatchMenu: BatchMenuSpec | null = !canUpdate || checked.length === 0 ? null : {
+    count: checked.length,
+    scope: selAll ? "all" : "page",
+    busy: moving,
+    onClear: clearSel,
+    testId: "review-batch-bar",
+    actions: [
+      { key: "move", label: "批量移动", testId: "review-batch-move",
+        onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
+    ],
+  };
+
   return (
     <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
       {/* 左树与接口管理页同款：288 宽的面板卡，与右卡等高（此前是 240 裸 div）。 */}
@@ -504,27 +519,17 @@ function ReviewsList() {
               子只有「批量移动」一个动作，不照抄接口页那四条。
               2026-12-03 §4.2：裸 Space 换成 BulkBar——计数文案原样留在 pageLabel/allLabel，
               关闭钮与「取消选择」同义，选择状态至少有一处标准落点。 */}
-          {canUpdate && checked.length > 0 && (
-            <BulkBar testId="review-batch-bar" count={checked.length} scope={selAll ? "all" : "page"}
-              pageLabel={<>已选 {checked.length} 项</>}
-              allLabel={<>已全选当前筛选下 {checked.length} 项</>}
-              busy={moving} onClear={clearSel}
-              actions={(<>
-                <Button size="small" data-testid="review-batch-move"
-                  onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>批量移动</Button>
-                <Button size="small" data-testid="review-clear-selection" onClick={clearSel}>取消选择</Button>
-              </>)} />
-          )}
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="review-load-error"
             message="评审列表加载失败" description={loadError} />}
         </>)}>
         <AdminTable<ReviewRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+          batchMenu={reviewBatchMenu}
           rowSelection={canUpdate ? {
             selectedRowKeys: checked,
             // D395：手动勾/取消 = 退出「所有数据」模式
             onChange: (keys) => { selAllRef.current = false; setSelAll(false); setChecked(keys.map(String)); },
             preserveSelectedRowKeys: false,
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="review"
                 allSelected={selAll}

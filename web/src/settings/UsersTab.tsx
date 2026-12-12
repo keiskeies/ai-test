@@ -1,15 +1,18 @@
-// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
+﻿// 平台用户（§11.4.27 Tab2，仅系统管理员可见）。
 // 重置密码是「管理员设新密码」而不是「看回旧密码」：后端只存哈希，所以这里必须写清楚
 // 明文不会留在平台上，靠线下转交——不写这句话，管理员会以为系统里有地方能查。
 // D171：编辑弹窗带 name/email/password 三项（user_update 本就收 UserUpdateIn 三字段）；
 // created_at 出参后端已吐，列渲染走 shared/timefmt 的 UTC→展示时区口径。
 import { useCallback, useEffect, useState } from "react";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import { Alert, Button, Form, Input, Modal, Switch, Tag, Tooltip, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined, UploadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import RowActions from "../ui/RowActions";
 import { get, patch, post } from "../api/client";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { Page, UserRow } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import UserImportWizard from "./UserImportWizard";
@@ -60,6 +63,12 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
   // D244：高级搜索条件组 + 列设置偏好（视图按当前项目存；用户表本身是平台级）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("user", USER_COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：筛选一变就清空勾选；游标翻页不算筛选，切页不清。
+  const sel = useRowSelect<UserRowOut>({
+    rows: items, getId: (u) => u.id, testIdPrefix: "user",
+    resetKey: projectId + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async (reset: boolean): Promise<void> => {
     setLoading(true);
@@ -155,6 +164,40 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     });
   }
 
+  /** 批量启停：逐条走与行内同一个 /system/users/{id}/status，串行发并逐条记账。
+   *  自己的账号跳过（后端必 400「不能禁用自己的账号」）；只挑状态需要变的那几行，
+   *  否则「已停用 3 条」里会混进本来就是停用的。 */
+  function batchStatus(status: "active" | "disabled"): void {
+    const targets = items.filter((u) => sel.selected.includes(u.id) && u.id !== selfId
+      && (status === "active" ? u.status !== "active" : u.status === "active"));
+    if (!targets.length) {
+      message.warning("所选里没有需要" + (status === "active" ? "启用" : "停用") + "的账号");
+      return;
+    }
+    const doRun = async (): Promise<void> => {
+      setBatchBusy(true);
+      try {
+        const res = await runEach(targets,
+          (u) => post("/system/users/" + u.id + "/status", { user_id: u.id, status }).then(() => undefined),
+          (u) => u.id, (u) => u.account);
+        announceBatch(res, status === "active" ? "已启用" : "已停用");
+        sel.clear();
+        await load(true);
+      } finally { setBatchBusy(false); }
+    };
+    if (status === "disabled") {
+      Modal.confirm({
+        centered: true,
+        title: "停用选中的 " + targets.length + " 个账号？",
+        content: "停用后这些账号无法登录；若其中包含最后一个可用的平台管理员，后端会拦下。",
+        okText: "停用", cancelText: "取消", okButtonProps: { danger: true },
+        onOk: doRun,
+      });
+      return;
+    }
+    void doRun();
+  }
+
   // D244：key 与 USER_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   const cols: ColumnsType<UserRowOut> = [
@@ -221,9 +264,21 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}
           message="用户列表没取到" description="可能是网络不通，点「刷新」重试" />
       )}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没有启停权的人勾选列照常出现，
+          动作退化为真能用的「导出所选」。 */}
       {/* 外壳只有 AdminTable 自己那一层 tp-tablecard（与 MembersTab/AuditTab 同口径，
           此前多包一层 tp-card 是双白卡双描边 + 4px 手抄 padding）。 */}
       <AdminTable<UserRowOut> rowKey="id" loading={loading}
+        rowSelection={sel.rowSelection}
+        batchMenu={rowSelBatch(sel.bulk, canDisable
+          ? [
+            { key: "enable", label: "批量启用", testId: "user-batch-enable", onClick: () => batchStatus("active") },
+            { key: "disable", label: "批量停用", danger: true, testId: "user-batch-disable", onClick: () => batchStatus("disabled") },
+          ]
+          : [{
+            key: "export", label: "导出所选", testId: "user-batch-export",
+            onClick: () => exportRowsCsv(items.filter((u) => sel.selected.includes(u.id)), cols, "平台用户"),
+          }], "user-batch-bar", batchBusy)}
         columns={applyColumnPrefs(cols, colPref)} dataSource={items}
         locale={{ emptyText: failed
           // 第 9 处「取失败摊成空列表」（datasets/reports/runs/scenes/api/adbCases/CaseList…）：

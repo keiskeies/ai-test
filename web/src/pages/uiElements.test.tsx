@@ -1498,36 +1498,43 @@ describe("uiElements D220 高级搜索与列设置", () => {
 // 「1285px 视口下表达式不再渲染成 i...」必须由真浏览器验收（报告里单列）。
 // 阳性对照：旧实现（表达式列没写 width、定位方式 110、更新时间 150、合计 916 且
 // 表达式不在 colgroup 里）在下面每条都红：
-// ① 表达式列 col 宽度 0（自适应没有 col）≠ 280；② --tp-table-min 不存在 ≠ 884px；
+// ① 表达式列 col 宽度 0（自适应没有 col）≠ 224；② --tp-table-min 不存在 ≠ 808px；
 // ③ 枚举列宽于表达式列（110 > 无宽度）的倒挂正是缺陷本身。
 // 2026-12-10 值勘正（360→280、964→884）：D423 原来的推导漏算全局导航，1440 档表体
 // 实测可视宽 894（版式量测轨 over=70 与合计 964 相减）——964 的表在 1440 就横滚。
+// 2026-12-11 勾选列（72）进表：业务列从 884 让到 808，加勾选列 880 ≤ 894，仍零横滚。
 describe("uiElements D423 列宽：表达式列拿到最大显式宽度", () => {
-  it("colgroup 钉死：表达式 280 是全列最大；定位方式收窄到 80；保底变量 884px", async () => {
+  it("colgroup 钉死：表达式 224 是全列最大；定位方式收窄到 80；保底变量 808px", async () => {
     elementServer([element("e1", { locator: "css=#login-form > button.submit" })]);
     renderPage();
     await waitForRows(1);
-    // 正常视图六列（name/locator_type/locator/used_by/upd/ops）的 colgroup 顺序
+    // 2026-12-11：全站列表统一勾选列（宽 72 = 复选框 + 24px 批量 ⋮ 槽，见
+    // ui/useRowSelect.tsx 的 SELECT_COL_WIDTH），colgroup 第 0 列由 rc-table 插入。
+    // 勾选列进表后本页业务列让宽：名称 200→180、表达式 280→224（左树占 288，
+    // 容器只有 884，不让宽就整表横滚 88px——真浏览器量过，见 .tmp/overflow-audit.mjs）。
+    // 勾选 72 | 名称 180 | 定位方式 80 | 表达式 224 | 关联用例数 96 | 更新时间 132 | 操作 96
     const cols = Array.from(document.querySelectorAll(".ant-table colgroup col"))
       .map((c) => c.getAttribute("style") ?? "");
-    // rc-table 给写死 width 的列渲染 width 内联样式；顺序与列定义一致
-    expect(cols.length).toBeGreaterThanOrEqual(6);
+    expect(cols.length).toBeGreaterThanOrEqual(7);
     const px = (i: number) => Number((cols[i].match(/width: (\d+)/) ?? [])[1] ?? NaN);
-    // 名称 200 | 定位方式 80 | 表达式 280 | 关联用例数 96 | 更新时间 132 | 操作 96
-    expect(px(0)).toBe(200);
-    expect(px(1)).toBe(80);
-    expect(px(2)).toBe(280);
-    expect(px(3)).toBe(96);
-    expect(px(4)).toBe(132);
-    expect(px(5)).toBe(96);
+    expect(px(0)).toBe(72);
+    expect(px(1)).toBe(180);
+    expect(px(2)).toBe(80);
+    expect(px(3)).toBe(224);
+    expect(px(4)).toBe(96);
+    expect(px(5)).toBe(132);
+    expect(px(6)).toBe(96);
     // P0 内容列必须是全场最宽（缺陷就是它被枚举列压死）；操作列 ≤120 由
     // product.contract.test.ts 全站门兜，这里钉「最宽 = 表达式」这一条本页独有的。
+    // 勾选列 72 不参与这条判断：它是结构列，不是内容列。
     const widths = cols.map((_, i) => px(i)).filter((n) => Number.isFinite(n));
-    expect(Math.max(...widths)).toBe(280);
+    expect(Math.max(...widths)).toBe(224);
     // 合计 ≥800 → AdminTable 写 --tp-table-min（styles.css 靠它让 colgroup 真生效）
+    // 变量仍只按业务列合计（808）；勾选列由 antd 追加，容器够宽时按 auto layout 均摊。
+    // 808 + 72 = 880 ≤ 容器 884 ⇒ 1440 档零横向溢出。
     const styles = [...document.querySelectorAll<HTMLElement>("[style]")]
       .map((n) => n.getAttribute("style") ?? "").join(" | ");
-    expect(styles).toContain("--tp-table-min: 884px");
+    expect(styles).toContain("--tp-table-min: 808px");
   });
 
   it("表达式的整条值渲染在单元格里（不只活在 tooltip），复制钮保留（e2e 依赖）", async () => {

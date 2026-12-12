@@ -1,4 +1,4 @@
-// 单接口 MOCK Tab（Phase 2.3 / 差距 G14：MS「接口定义 → Mock 关联」的诚实投影）。
+﻿// 单接口 MOCK Tab（Phase 2.3 / 差距 G14：MS「接口定义 → Mock 关联」的诚实投影）。
 //
 // 后端 app/modules/mock/api_binding_services.py 为准：归属轴 = mock_rule.api_definition_id
 // （绑身份，不按 method+path 猜关联）。消费绑定面全部 6 个端点：
@@ -18,13 +18,17 @@
 // regex/prefix 规则下它是「示例入口」，页面把它说成示例而不是唯一地址。
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
 import { PlusOutlined, ReloadOutlined } from "../../ui/icons";
 import AdminTable from "../../ui/AdminTable";
+import { rowSelBatch } from "../../ui/batchMenu";
 import EmptyState from "../../ui/EmptyState";
 import ListPanel from "../../ui/ListPanel";
 import ModalShell from "../../ui/ModalShell";
 import RowActions from "../../ui/RowActions";
+import { useRowSelect } from "../../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../../shared/batchRun";
 import { FilterBar } from "../../ui/Toolbar";
 import { useAuth } from "../../auth/store";
 import { can } from "../../auth/perms";
@@ -203,6 +207,12 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [modal, setModal] = useState<{ editing: BoundRule | null } | null>(null);
+  // 勾选列全站统一（2026-12-11）：本 Tab 一屏只有一个接口的规则，没有筛选/分页，
+  // 换接口（def.id 变）就是换整张表，勾选随之作废。
+  const sel = useRowSelect<BoundRule>({
+    rows, getId: (r) => r.id, testIdPrefix: "apimock", resetKey: pid + "|" + def.id,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!canRead) return;   // 没有进门位就不打请求（track/apiHome 同形：请求也会被后端 403，前端先说不更诚实）
@@ -252,6 +262,99 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
     });
   }
 
+  /** 批量删除：后端只给单行 /mock-rules-for-definition/{id}/delete（与行级删除同一接口），
+   *  逐条串行、逐条记账——一条 409 不许被裹成「已删除 N 条」。 */
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 条 Mock 规则？",
+      content: "删除后这些规则不再命中已有 Mock 请求，此操作不可恢复。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => mockBindingApi.deleteForDefinition(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  // 列抽成变量：「没有删除权限 → 导出所选」要复用同一份列（exportRowsCsv 读 dataIndex）。
+  // 列宽按抽屉容器反推（2026-12-10 版式尺实测）：抽屉 70% 页宽（2026-12-11 起 DrawerShell 不再
+  // 分档，1440 视口 = 1008）− body padding 20×2 = 内容宽 968。八列定宽合计 882 +
+  // 勾选列 72（ui/useRowSelect 的 SELECT_COL_WIDTH）= 954，留 14px 余量防舍入；更窄的视口
+  // 由 AdminTable 的保底宽度 + 容器横滚兜住（列不会被压成竖排）。
+  // 原来七列定宽 952 + 「名称」不定宽，antd auto 布局把只剩的 8px 全给名称列：格宽 8px，
+  // 8 字名竖成 8 行、表头「名称」竖排——sweep 抓到 stacked=1/wrapped=1。加勾选列的宽度
+  // 从各列均摊扣下来（名称/匹配/响应/服务/Mock 地址各让一点），长文本仍 word-break:break-all
+  // （路径/Mock 地址，adbPlatform.tsx:161 同款先例）：定宽格里的长 URL 只有可断行才不撑破。
+  const cols: ColumnsType<BoundRule> = [
+    { title: "名称", dataIndex: "name", key: "name", width: 130, render: (v: string) => (
+      <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{v}</Typography.Text>
+    ) },
+    { title: "匹配", key: "m", width: 150, render: (_: unknown, r) => (
+      <span>
+        <Tag>{r.method}</Tag>
+        <Tag>{MATCH_LABEL[r.match_type] ?? r.match_type}</Tag>
+        <Typography.Text className="tp-text-sm tp-mono" style={{ wordBreak: "break-all" }}>{r.path}</Typography.Text>
+      </span>
+    ) },
+    { title: "响应", key: "resp", width: 86, render: (_: unknown, r) => (
+      <Typography.Text className="tp-text-sm">
+        {r.status_code}{r.delay_ms > 0 ? " · 延迟 " + r.delay_ms + "ms" : ""}
+      </Typography.Text>
+    ) },
+    { title: "顺序", dataIndex: "priority", key: "prio", width: 60 },
+    { title: "启用", dataIndex: "enabled", key: "enabled", width: 64,
+      render: (v: boolean) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
+    { title: "服务", key: "svc", width: 110, render: (_: unknown, r) => (
+      <div>
+        <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{r.service_name}</Typography.Text>
+        {!r.service_enabled && (
+          <div><Typography.Text type="danger" className="tp-text-sm">
+            {r.service_name === "（服务已删除）" ? "服务已删除，规则不会命中" : "服务已停用，规则不会命中"}
+          </Typography.Text></div>
+        )}
+      </div>
+    ) },
+    { title: "Mock 地址", key: "url", width: 186, render: (_: unknown, r) => (
+      <Space size={6} wrap>
+        <Typography.Text code className="tp-text-sm" style={{ wordBreak: "break-all" }}>{siteOrigin() + r.mock_url}</Typography.Text>
+        <Button size="small" data-testid={"apimock-copy-" + r.id} onClick={() => {
+          void navigator.clipboard?.writeText(siteOrigin() + r.mock_url);
+          message.success("已复制");
+        }}>复制</Button>
+        {r.match_type !== "exact" && (
+          <Typography.Text type="secondary" className="tp-text-sm">示例入口</Typography.Text>
+        )}
+      </Space>
+    ) },
+    { title: "操作", key: "ops", width: 96, render: (_: unknown, r) => {
+      const items = [
+        ...(canDisable ? [{ key: "toggle", testId: "apimock-row-toggle",
+          label: r.enabled ? "停用" : "启用", onClick: () => void toggle(r) }] : []),
+        ...(canDelete ? [{ key: "del", testId: "apimock-row-del", label: "删除",
+          danger: true, separatorBefore: true, onClick: () => remove(r) }] : []),
+      ];
+      if (!canUpdate && items.length === 0) {
+        return <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>;
+      }
+      return (
+        <RowActions testId={"apimock-row-" + r.id}
+          primary={canUpdate ? { label: "编辑", testId: "apimock-row-edit",
+            onClick: () => void openEdit(r) } : undefined}
+          items={items} />
+      );
+    } },
+  ];
+
   if (!canRead) {
     return (
       <div data-testid="apimock-tab">
@@ -296,73 +399,20 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
           // 后端在接口不可见时回「空集 + note」（不 403）——note 原样上屏，不翻译成猜测。
           <Alert type="warning" showIcon data-testid="apimock-note" message={note} />
         ) : (
-          // 列宽按抽屉容器反推（2026-12-10 版式尺实测）：xl 抽屉 1000（DrawerShell.tsx:21）
-          // − body padding 20×2（DrawerShell.tsx:42）= 内容宽 960。原来七列定宽 952 +
-          // 「名称」不定宽，antd auto 布局把只剩的 8px 全给名称列：格宽 8px，8 字名竖成
-          // 8 行、表头「名称」竖排——sweep 抓到 stacked=1/wrapped=1。改八列全定宽合计 950
-          // （留 10px 余量防舍入），长文本 word-break:break-all（路径/Mock 地址，
-          // adbPlatform.tsx:161 同款先例）：定宽格里的长 URL 只有可断行才不撑破 min-width。
+          <>
+          {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：见 AdminTable 的 batchMenu。 */}
+          {/* 列宽账目见上方 cols 的注释（八列 882 + 勾选 72 = 954，容器 960）。 */}
           <AdminTable<BoundRule> testId="apimock-table" rowKey="id" size="small" loading={loading}
             dataSource={rows}
-            columns={[
-              { title: "名称", dataIndex: "name", key: "name", width: 140, render: (v: string) => (
-                <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{v}</Typography.Text>
-              ) },
-              { title: "匹配", key: "m", width: 160, render: (_: unknown, r) => (
-                <span>
-                  <Tag>{r.method}</Tag>
-                  <Tag>{MATCH_LABEL[r.match_type] ?? r.match_type}</Tag>
-                  <Typography.Text className="tp-text-sm tp-mono" style={{ wordBreak: "break-all" }}>{r.path}</Typography.Text>
-                </span>
-              ) },
-              { title: "响应", key: "resp", width: 90, render: (_: unknown, r) => (
-                <Typography.Text className="tp-text-sm">
-                  {r.status_code}{r.delay_ms > 0 ? " · 延迟 " + r.delay_ms + "ms" : ""}
-                </Typography.Text>
-              ) },
-              { title: "顺序", dataIndex: "priority", key: "prio", width: 60 },
-              { title: "启用", dataIndex: "enabled", key: "enabled", width: 64,
-                render: (v: boolean) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-              { title: "服务", key: "svc", width: 120, render: (_: unknown, r) => (
-                <div>
-                  <Typography.Text className="tp-text-sm" style={{ wordBreak: "break-all" }}>{r.service_name}</Typography.Text>
-                  {!r.service_enabled && (
-                    <div><Typography.Text type="danger" className="tp-text-sm">
-                      {r.service_name === "（服务已删除）" ? "服务已删除，规则不会命中" : "服务已停用，规则不会命中"}
-                    </Typography.Text></div>
-                  )}
-                </div>
-              ) },
-              { title: "Mock 地址", key: "url", width: 220, render: (_: unknown, r) => (
-                <Space size={6} wrap>
-                  <Typography.Text code className="tp-text-sm" style={{ wordBreak: "break-all" }}>{siteOrigin() + r.mock_url}</Typography.Text>
-                  <Button size="small" data-testid={"apimock-copy-" + r.id} onClick={() => {
-                    void navigator.clipboard?.writeText(siteOrigin() + r.mock_url);
-                    message.success("已复制");
-                  }}>复制</Button>
-                  {r.match_type !== "exact" && (
-                    <Typography.Text type="secondary" className="tp-text-sm">示例入口</Typography.Text>
-                  )}
-                </Space>
-              ) },
-              { title: "操作", key: "ops", width: 96, render: (_: unknown, r) => {
-                const items = [
-                  ...(canDisable ? [{ key: "toggle", testId: "apimock-row-toggle",
-                    label: r.enabled ? "停用" : "启用", onClick: () => void toggle(r) }] : []),
-                  ...(canDelete ? [{ key: "del", testId: "apimock-row-del", label: "删除",
-                    danger: true, separatorBefore: true, onClick: () => remove(r) }] : []),
-                ];
-                if (!canUpdate && items.length === 0) {
-                  return <Typography.Text type="secondary" className="tp-text-sm">—</Typography.Text>;
-                }
-                return (
-                  <RowActions testId={"apimock-row-" + r.id}
-                    primary={canUpdate ? { label: "编辑", testId: "apimock-row-edit",
-                      onClick: () => void openEdit(r) } : undefined}
-                    items={items} />
-                );
-              } },
-            ]}
+            batchMenu={rowSelBatch(sel.bulk, canDelete
+              ? [{ key: "delete", label: "批量删除", danger: true, testId: "apimock-batch-delete", onClick: batchRemove }]
+              // 只读位也有勾选列：给真能用的「导出所选」，不摆点了就 403 的假删除。
+              : [{
+                key: "export", label: "导出所选", testId: "apimock-batch-export",
+                onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "Mock 规则"),
+              }], "apimock-batch-bar", batchBusy)}
+            rowSelection={sel.rowSelection}
+            columns={cols}
             locale={{ emptyText: (
               failed ? (
                 // 取失败不画「还没有规则」——那是把请求失败说成查无数据。
@@ -381,6 +431,7 @@ export default function ApiMockTab({ def, perms }: { def: ApiDef; perms: string[
                   desc="新建绑定到本接口的规则需要 mock:mock:create 权限。" />
               )
             ) } } />
+          </>
         )}
       </ListPanel>
 

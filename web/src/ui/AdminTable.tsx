@@ -1,4 +1,4 @@
-// 列表统一用官方 **ProTable**（@ant-design/pro-components），不再手搓表格壳。
+﻿// 列表统一用官方 **ProTable**（@ant-design/pro-components），不再手搓表格壳。
 //
 // 本适配层只做三件「项目约定」的事，其余全部走 ProTable：
 //   ① 默认关掉搜索表单与内置工具栏（筛选由页面的后端驱动工具栏负责；要列设置/密度时
@@ -6,10 +6,27 @@
 //   ② 默认无分页（页面用 ListPager，服务端页码语义已在既有测试里钉死）；
 //   ③ 统一白卡外壳（.tp-tablecard）与 size="middle" 密度。
 // 业务列、dataSource、rowKey、onRow、locale 原样透传——ProTable 与 antd Table 的列协议一致。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ProTable } from "@ant-design/pro-components";
 import type { ColumnsType } from "antd/es/table";
 import type { ParamsType, ProTableProps } from "@ant-design/pro-components";
+import { GripVertical } from "lucide-react";
+import { BatchMenuProvider } from "./batchMenu";
+import type { BatchMenuSpec } from "./batchMenu";
+
+/** 列表拖拽排序（2026-12-11，铺到各列表页）。
+ *
+ * 组件自己管理「正被拖的是哪一行」，把六点把手画成**第一列**（勾选列之后），
+ * 行上的 drop 也只认这个状态——dataTransfer 在 jsdom 里不存在，靠它判断会让
+ * 单测里的拖拽永远不发生。`onReorder(from, to)` 由页面按自己的接口整批提交。 */
+export type DragSortSpec<T> = {
+  /** 行 id（拖拽与回执都用它；不用 rowKey 是因为 ProTable 允许函数式 rowKey）。 */
+  rowId: (row: T) => string;
+  /** 把 fromId 挪到 toId 的位置；页面负责调后端并重取列表。 */
+  onReorder: (fromId: string, toId: string) => void;
+  /** 把手 testid 前缀：`<prefix>-drag-<id>`。 */
+  testIdPrefix: string;
+};
 
 /**
  * ProTable 的 render 签名是 (dom, entity, index)，antd 是 (value, record, index)。
@@ -68,14 +85,65 @@ export type AdminTableProps<T extends object, U extends ParamsType = ParamsType>
     /** 表锚点：落在本适配层的**外层 div**（display:contents）上，不依赖 ProTable 是否
      *  把未知属性透到 DOM——测试与 e2e 的 find/getByTestId 都指向这里。 */
     testId?: string;
+    /** 批量动作（2026-12-11）：勾选后进每一行的 ⋯ 菜单，页面不再插一条批量横条。
+     *  传 null/不传 = 这张表没有批量能力（菜单里也就没有「批量处理」那段）。 */
+    batchMenu?: BatchMenuSpec | null;
+    /** 拖拽排序（2026-12-11）：传了才画六点把手列，并把行变成可放下的目标。
+     *  页面只在「现在这一摞行真的能重排」时传（有写权限、非回收站视图等）。 */
+    dragSort?: DragSortSpec<T>;
   };
 
 export default function AdminTable<T extends object, U extends ParamsType = ParamsType>(
   props: AdminTableProps<T, U>,
 ) {
   const { className, options, search, pagination, columns, cardFooter, style, size,
-    tableMinWidth: minWidthProp, testId, ...rest } = props;
-  const minWidth = minWidthProp ?? tableMinWidth(columns);
+    tableMinWidth: minWidthProp, testId, batchMenu, dragSort, ...rest } = props;
+  /** 正在拖的行 id（六点把手与行 drop 共用的唯一状态；拖完清空）。 */
+  const [dragId, setDragId] = useState<string | null>(null);
+  /** 鼠标当前悬停在哪一行上方（画插入位置的高亮；null = 不在任何行上）。 */
+  const [overId, setOverId] = useState<string | null>(null);
+  /** 六点把手的渲染（勾选列里与独立列共用同一份，样式与 testid 不分叉）。 */
+  const renderDrag = (record: T) => {
+    if (!dragSort) return null;
+    const id = dragSort.rowId(record);
+    return (
+      <span className={"tp-draghandle" + (dragId === id ? " tp-draghandle--active" : "")}
+        draggable title="拖动调整顺序" data-testid={dragSort.testIdPrefix + "-drag-" + id}
+        onDragStart={(e) => {
+          setDragId(id);
+          // MS 的手感：浮起来的是**整行**，不是那枚小图标。原生拖拽把 <tr> 当拖影，
+          // 偏移按鼠标在行内的落点算，所以抓手在哪一按，行就从哪一按的位置飘起来。
+          const tr = (e.currentTarget as HTMLElement).closest("tr");
+          if (tr && e.dataTransfer) {
+            const r = tr.getBoundingClientRect();
+            e.dataTransfer.setDragImage(tr, e.clientX - r.left, e.clientY - r.top);
+            e.dataTransfer.effectAllowed = "move";
+          }
+        }}
+        onDragEnd={() => { setDragId(null); setOverId(null); }}>
+        <GripVertical size={14} strokeWidth={2} />
+      </span>
+    );
+  };
+  const rowSel = (rest as { rowSelection?: ProTableProps<T, U>["rowSelection"] }).rowSelection;
+  // 有勾选列时，把手放进**勾选列**（MS 的设计：两枚 icon 同列、列宽早已预留）；
+  // 没有勾选列才退到一枚 32px 的独立列——这样常走路径的列宽合计一个像素都不加。
+  const dragCols: Array<ColumnsType<T>[number] & { defaultHidden?: boolean }> =
+    dragSort && !rowSel ? [{
+      title: "", key: "__drag", width: 32,
+      render: (_: unknown, record: T) => renderDrag(record),
+    }] : [];
+  const allColumns = dragCols.length ? [...dragCols, ...(columns ?? [])] : columns;
+  const mergedRowSelection = dragSort && rowSel ? {
+    ...rowSel,
+    renderCell: (checked: boolean, record: T, index: number, node: React.ReactElement) => (
+      <span className="tp-drag-sel-cell">
+        {(rowSel.renderCell ? rowSel.renderCell(checked, record, index, node) : node) as React.ReactNode}
+        {renderDrag(record)}
+      </span>
+    ),
+  } : rowSel;
+  const minWidth = minWidthProp ?? tableMinWidth(allColumns);
   // 网格键盘（交互规范 §9）：行可聚焦；↑↓/Home/End 移动，Space 勾选，Enter 打开。
   // 只接管这五个键，输入框/菜单里的按键原样透传（行内没有输入框时也安全）。
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -154,10 +222,41 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
   const gridOnRow = (record: T, index?: number): React.HTMLAttributes<HTMLElement> => {
     const orig = origOnRow?.(record, index) ?? {};
     const prevKey = orig.onKeyDown;
-    return {
+    const merged: React.HTMLAttributes<HTMLElement> = {
       ...orig,
       tabIndex: orig.tabIndex ?? 0,
-      onKeyDown: (e) => {
+    };
+    if (dragSort) {
+      // 行是放下目标：拖到哪一行，就把 from 插到那一行的位置（页面整批提交）。
+      const id = dragSort.rowId(record);
+      // 拖起来之后：被拖的行压暗（整行拖影由 setDragImage 负责），悬停目标画一条插入位。
+      const cls = [merged.className, dragId === id ? "tp-row-dragging" : "",
+        dragId && dragId !== id && overId === id ? "tp-row-drop-target" : ""]
+        .filter(Boolean).join(" ");
+      if (cls) merged.className = cls;
+      merged.onDragOver = (e) => {
+        orig.onDragOver?.(e);
+        if (!dragId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        if (overId !== id) setOverId(id);
+      };
+      merged.onDragLeave = (e) => {
+        orig.onDragLeave?.(e);
+        // 只在真正离开这一行（不是从行内子元素之间穿行）时清掉悬停态。
+        if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
+        if (overId === id) setOverId(null);
+      };
+      merged.onDrop = (e) => {
+        orig.onDrop?.(e);
+        e.preventDefault();
+        const from = dragId;
+        setDragId(null);
+        setOverId(null);
+        if (from && from !== id) dragSort.onReorder(from, id);
+      };
+    }
+    merged.onKeyDown = (e) => {
         prevKey?.(e);
         if (e.defaultPrevented) return;
         const tr = e.currentTarget as HTMLElement;
@@ -176,29 +275,36 @@ export default function AdminTable<T extends object, U extends ParamsType = Para
           const target = tr.querySelector<HTMLElement>("a, [data-testid$='-row-open'], button");
           if (target) { e.preventDefault(); target.click(); }
         }
-      },
-    };
+      };
+    return merged;
   };
   return (
     <div ref={wrapRef} style={{ display: "contents" }} data-testid={testId}>
+    <BatchMenuProvider value={batchMenu ?? null}>
     <ProTable<T, U>
       search={search ?? false}
       options={options ?? false}
       pagination={pagination ?? false}
+      // ProTable 自带的「已选择 N 项 / 取消选择」灰条与我们的批量入口是同一件事的第二个说法
+      // （业主截图里两层同时出现）。批量入口统一收进行首竖排 ⋮ 的菜单，这里把自带的那条关掉。
+      tableAlertRender={false}
+      tableAlertOptionRender={false}
       // 列表密度是**设计决定**，不是用户偏好：2026-12-03 产品化改版把默认从 small 提到
       // middle——单行 40（13/20 + 10×2），双行单元格由 CSS 收到 48。需要日志密度时页面显式传 small。
       // 曾经做过「舒适/紧凑」分段开关并塞在工具栏右侧，业主 2026-12-02 直接否掉——
       // 后台列表的密度该由版式定死，让用户自己调只会让同一个系统的截图互相对不上。
       size={size ?? "middle"}
       style={minWidth ? { ...style, ["--tp-table-min" as string]: minWidth + "px" } : style}
-      columns={adaptColumns(columns) as ProTableProps<T, U>["columns"]}
+      columns={adaptColumns(allColumns) as ProTableProps<T, U>["columns"]}
       className={"tp-tablecard" + (className ? " " + className : "")}
       cardProps={false}
       bordered={false}
       {...rest}
+      rowSelection={mergedRowSelection as ProTableProps<T, U>["rowSelection"]}
       onRow={gridOnRow as never}
       {...(cardFooter ? { footer: () => cardFooter } : {})}
     />
+    </BatchMenuProvider>
     </div>
   );
 }

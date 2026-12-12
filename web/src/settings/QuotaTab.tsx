@@ -1,4 +1,4 @@
-// 配额管理（计划 6.2 / G1，决策 D9「先软后硬」）。
+﻿// 配额管理（计划 6.2 / G1，决策 D9「先软后硬」）。
 // 一页两层：
 //   概览列表 = 每个空间的硬拦截开关、成员/项目用量与偏离值（系统管理员全见，空间管理员只见自己）；
 //   编辑抽屉（QuotaEditDrawer，WorkspaceTab 的行菜单也进同一个抽屉）= 五格限额 +
@@ -9,10 +9,14 @@ import {
   Alert, Button, Input, InputNumber, Modal, Space, Switch, Tag,
   Typography, message,
 } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
+import { useRowSelect } from "../ui/useRowSelect";
+import { exportRowsCsv } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import {
   MODULE_LABELS, QUOTA_KEYS, QUOTA_LABELS, QUOTA_MODULES, quotaApi,
@@ -150,8 +154,51 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
 
   useEffect(() => { void load(); }, [load]);
 
+  // 勾选列全站统一（2026-12-11）：搜索一变就清空勾选，批量条条数必须与眼前这张表对得上。
+  // 配额没有删除语义：批量动作只有「导出所选」。
+  const sel = useRowSelect<QuotaRow>({
+    rows, getId: (r) => r.workspace_id, testIdPrefix: "quota", resetKey: q,
+  });
+
   const editingTarget: QuotaTarget | null = editing
     ? { id: editing.workspace_id, name: editing.workspace_name } : null;
+
+  const cols: ColumnsType<QuotaRow> = [
+    {
+      title: "工作空间", dataIndex: "workspace_name", key: "name",
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: "所属组织", dataIndex: "org_name", key: "org", width: 150,
+      render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
+    },
+    { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
+    { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
+    {
+      title: "自定义限额", key: "limits", width: 220,
+      render: (_: unknown, r: QuotaRow) => {
+        const ks = Object.keys(r.limits ?? {});
+        if (!ks.length) return <Typography.Text type="secondary" className="tp-text-sm">全部跟随平台默认</Typography.Text>;
+        return <span className="tp-text-sm">{ks.map((k) => `${QUOTA_LABELS[k] ?? k}=${r.limits[k] ?? "不限"}`).join("，")}</span>;
+      },
+    },
+    {
+      title: "硬拦截", dataIndex: "hard_enforce", key: "hard", width: 100,
+      render: (v: boolean) => (v
+        ? <Tag color="red" data-testid="quota-hard-on">开</Tag>
+        : <Tag data-testid="quota-hard-off">关（只告警）</Tag>),
+    },
+    {
+      title: "", key: "ops", width: 96, fixed: "right",
+      render: (_: unknown, r: QuotaRow) => (
+        // 门按逐行 my_role（后端投影）：普通成员没有管理口，给钮 = 假门，直接不画。
+        canEditRow(r) ? (
+          <Button size="small" data-testid={"quota-edit-" + r.workspace_id}
+            onClick={() => setEditing(r)}>编辑配额</Button>
+        ) : <span className="tp-text-sm">—</span>
+      ),
+    },
+  ];
 
   return (
     <div data-testid="tab-quota" className="tp-fill-body">
@@ -164,44 +211,15 @@ export default function QuotaTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="quota-error">{loadErr}</Typography.Text> : null}
       </>)}>
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：配额没有删除语义，只有「导出所选」。 */}
       <AdminTable<QuotaRow> rowKey="workspace_id" dataSource={rows}
+        batchMenu={rowSelBatch(sel.bulk, [{
+          key: "export", label: "导出所选", testId: "quota-batch-export",
+          onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.workspace_id)), cols, "配额"),
+        }], "quota-batch-bar")}
         onRow={(r) => ({ "data-testid": "quota-row-" + r.workspace_id } as React.HTMLAttributes<HTMLTableRowElement>)}
-        columns={[
-          {
-            title: "工作空间", dataIndex: "workspace_name", key: "name",
-            render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
-          },
-          {
-            title: "所属组织", dataIndex: "org_name", key: "org", width: 150,
-            render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
-          },
-          { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
-          { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
-          {
-            title: "自定义限额", key: "limits", width: 220,
-            render: (_: unknown, r: QuotaRow) => {
-              const ks = Object.keys(r.limits ?? {});
-              if (!ks.length) return <Typography.Text type="secondary" className="tp-text-sm">全部跟随平台默认</Typography.Text>;
-              return <span className="tp-text-sm">{ks.map((k) => `${QUOTA_LABELS[k] ?? k}=${r.limits[k] ?? "不限"}`).join("，")}</span>;
-            },
-          },
-          {
-            title: "硬拦截", dataIndex: "hard_enforce", key: "hard", width: 100,
-            render: (v: boolean) => (v
-              ? <Tag color="red" data-testid="quota-hard-on">开</Tag>
-              : <Tag data-testid="quota-hard-off">关（只告警）</Tag>),
-          },
-          {
-            title: "", key: "ops", width: 96, fixed: "right",
-            render: (_: unknown, r: QuotaRow) => (
-              // 门按逐行 my_role（后端投影）：普通成员没有管理口，给钮 = 假门，直接不画。
-              canEditRow(r) ? (
-                <Button size="small" data-testid={"quota-edit-" + r.workspace_id}
-                  onClick={() => setEditing(r)}>编辑配额</Button>
-              ) : <span className="tp-text-sm">—</span>
-            ),
-          },
-        ]}
+        rowSelection={sel.rowSelection}
+        columns={cols}
         locale={{ emptyText: loadErr
           ? <EmptyState compact variant="error" title="配额列表没取到，以上方的加载失败提示为准" />
           : q

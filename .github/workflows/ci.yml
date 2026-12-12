@@ -102,9 +102,9 @@ jobs:
       # 数量级，且不需要 MySQL/Redis/浏览器，挂在 e2e 之前先挡住便宜的问题。
       - run: pnpm test
         working-directory: web
-      # build:e2e 而不是 build：editor.spec 的夹具页 probe.html 只在 e2e 模式下进构建入口，
-      # 生产构建（pnpm build）不带它——见 web/vite.config.ts 与 web/e2e/globalSetup.mjs
-      - run: pnpm build:e2e
+      # 普通构建即可：editor.spec（probe.html 夹具页的唯一消费者）2026-12-10 已删，
+      # 剩余 e2e 不再依赖 e2e 模式的额外构建入口。
+      - run: pnpm build
         working-directory: web
       - run: pnpm exec playwright install --with-deps chromium
         working-directory: web

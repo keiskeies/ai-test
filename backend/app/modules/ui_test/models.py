@@ -63,6 +63,8 @@ class UiElement(ProjectScopedMixin, TimestampMixin, Base):
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class UiSuite(ProjectScopedMixin, TimestampMixin, Base):
@@ -100,6 +102,8 @@ class UiCase(ProjectScopedMixin, TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     module_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     priority: Mapped[str] = mapped_column(String(4), nullable=False, default="P2")
     # §11.5.4 列表有「启用」列：停用的用例在场景里跳过执行（与 1B 的 disable 同语义）
     enabled: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)

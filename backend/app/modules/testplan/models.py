@@ -87,6 +87,8 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     # false 时服务层把 seq 钉在 0，保持旧的「重复挂 409」语义。
     repeat_case: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="0")
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

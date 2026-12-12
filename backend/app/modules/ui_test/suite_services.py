@@ -32,6 +32,7 @@ from app.core.service import ensure_project_access, service
 from app.modules.ui_test import schemas
 from app.modules.ui_test.element_services import _user_names
 from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiSuite
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.visibility import visible_clause
 
 
@@ -99,7 +100,7 @@ async def ui_suite_list(payload: schemas.UiSuiteListIn, ctx) -> BaseModel:
     ctx.require("ui:suite:read")
     assert ctx.db is not None
     suites = (await ctx.db.execute(select(UiSuite).where(
-        UiSuite.project_id == payload.project_id).order_by(UiSuite.sort, UiSuite.name))).scalars().all()
+        UiSuite.project_id == payload.project_id).order_by(*sort_key(UiSuite), UiSuite.name))).scalars().all()
     counts = await _case_counts(ctx.db, payload.project_id, ctx)
     # 回收站没有「删除人」独立列的设计？有——与 ui_module/ui_case 同口径读 updated_by，
     # 一次 IN 小查询补人名（查不到 → None，前端画「—」，不许拿 id 冒充人名）。
@@ -157,6 +158,22 @@ async def ui_suite_update(payload: schemas.UiSuiteUpdateIn, ctx) -> schemas.UiSu
     await ctx.db.commit()
     counts = await _case_counts(ctx.db, payload.project_id, ctx)
     return _suite_out(s, case_count=counts.get(s.id, 0))
+
+
+@service(
+    perm="ui:suite:update", effect="write", name="ui_suite_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/ui-suites/sort", "tags": ["ui"], "status": 200},
+)
+async def ui_suite_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:suite:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, UiSuite,
+        (UiSuite.project_id == payload.project_id, UiSuite.status != STATUS_RECYCLED),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

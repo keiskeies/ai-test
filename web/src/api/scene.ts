@@ -243,6 +243,10 @@ export const sceneApi = {
   update: (scenarioId: string, body: ScenarioUpdateBody) =>
     patch<ScenarioOut>("/scenarios/" + enc(scenarioId), body),
 
+  /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sort: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/scenarios/sort", body),
+
   /** D262：场景变更历史（最新在前；cursor 翻页）。回收站中的场景 404（与详情同尺）。 */
   revisions: (projectId: string, scenarioId: string,
     params?: { cursor?: string; size?: number }) =>

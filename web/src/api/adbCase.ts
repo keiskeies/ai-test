@@ -161,6 +161,10 @@ export const adbCaseApi = {
   updateCase: (caseId: string, body: AdbCaseUpdateBody) =>
     patch<AdbCaseOut>("/adb-cases/" + enc(caseId), body),
 
+  /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sortCases: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/adb-cases/sort", body),
+
   /** 放入回收站（软删；当前后端对场景引用不硬拦——保护通道归 T8 后端半边）。 */
   removeCase: (projectId: string, caseId: string) =>
     post<{ ok: boolean }>("/adb-cases/" + enc(caseId) + "/delete", { project_id: projectId }),

@@ -1,4 +1,4 @@
-// 跨定义平铺 CASE 视图（Phase 2.2 / 差距 G14：MS「接口测试→用例」列表页的诚实投影）。
+﻿// 跨定义平铺 CASE 视图（Phase 2.2 / 差距 G14：MS「接口测试→用例」列表页的诚实投影）。
 //
 // 后端 app/modules/api_test/case_view_services.py 为准：GET /api-case-view（perm api:case:read），
 // 行集 = 非回收用例 ∩ 存活接口 ∩ 可见性——与接口管理页同一把尺，页面脚注把口径说在明处。
@@ -21,7 +21,9 @@ import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
 import { ReloadOutlined } from "../../ui/icons";
 import AdminTable from "../../ui/AdminTable";
-import BulkBar from "../../ui/BulkBar";
+import { SELECT_COL_WIDTH } from "../../ui/useRowSelect";
+import SelectScopeTitle from "../../ui/SelectScopeTitle";
+import type { BatchMenuSpec } from "../../ui/batchMenu";
 import EmptyState from "../../ui/EmptyState";
 import ListFooter from "../../ui/ListFooter";
 import ListPanel from "../../ui/ListPanel";
@@ -188,6 +190,16 @@ export default function ApiCaseView() {
     );
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  const apicaseBatchMenu: BatchMenuSpec | null = !canRun || selected.length === 0 ? null : {
+    count: selected.length,
+    scope: "page",
+    onClear: () => setSelected([]),
+    busy: batchBusy,
+    testId: "apicase-batch-bar",
+    actions: [{ key: "run", label: "批量执行", testId: "apicase-batch-run", onClick: batchRun }],
+  };
+
   return (
     <div className="tp-fill tp-fill-body" data-testid="apicaseview-body">
       <ListPanel toolbar={(
@@ -212,23 +224,25 @@ export default function ApiCaseView() {
               value={priority} options={PRIORITY_OPTIONS}
               onChange={(v) => { setPriority(v); setCurrent(1); }} />
           </FilterBar>
-          {selected.length > 0 && (
-            <BulkBar testId="apicase-batch-bar" count={selected.length}
-              pageLabel={<>已选 {selected.length} 项</>}
-              onClear={() => setSelected([])} busy={batchBusy}
-              actions={(
-                canRun && (
-                  <Button size="small" type="primary" ghost data-testid="apicase-batch-run"
-                    loading={batchBusy} onClick={batchRun}>批量执行</Button>
-                )
-              )} />
-          )}
         </>
       )}>
         <AdminTable<CaseViewRow> testId="apicase-table" rowKey="id" loading={loading}
+          batchMenu={apicaseBatchMenu}
           dataSource={rows} columns={shownCols}
           scroll={{ x: columnsScrollX(shownCols, SELECT_WIDTH, NAME_FLOOR) }}
           rowSelection={{ selectedRowKeys: selected,
+            columnWidth: SELECT_COL_WIDTH,
+            // 表头：全选框 + 批量 ⋮（单页列表没有跨页范围箭头，scope=false）。
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="apicase" scope={false}
+                allSelected={false}
+                pageAll={rows.length > 0 && rows.every((r) => selected.includes(r.id))}
+                pageSome={rows.some((r) => selected.includes(r.id))}
+                visibleCount={rows.length} totalCount={total}
+                onToggle={(on) => setSelected(on ? rows.map((r) => r.id) : [])}
+                onPickVisible={() => { /* 单页列表，无范围选择 */ }}
+                onSelectAll={() => { /* 同上 */ }} />
+            ),
             onChange: (keys) => setSelected(keys.map(String)) } }
           cardFooter={(
             <ListFooter

@@ -28,6 +28,7 @@ from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.visibility import assert_row_visible, visible_clause
 
 # 表名 join（不 import iam.models，也不跨模块 import workbench——契约 1 领域模块零横向）。
@@ -224,7 +225,9 @@ async def ui_element_list(payload: schemas.UiElementListIn, ctx) -> ServiceResul
     # D220：高级搜索条件组进同一个 WHERE（OR 组自带括号，吃不掉 project/visible/recycled
     # 那几个谓词）。谓词写在 paginate_page 之前——total 与 items 吃同一份条件。
     stmt = stmt.where(UI_ELEMENT_LIST_FILTER.parse(payload.filter))
-    stmt = stmt.order_by(UiElement.id)
+    # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id（游标谓词要求）。
+    stmt = stmt.order_by(*((*sort_key(UiElement), UiElement.id)
+                           if payload.current is not None else (UiElement.id,)))
     # D47-b 步 5c：cursor 与 current 二选一（逐字照姊妹刀 ui_case_list 步 5a）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
     if payload.current is not None and payload.cursor is not None:
@@ -332,6 +335,24 @@ async def ui_element_update(payload: schemas.UiElementUpdateIn, ctx) -> schemas.
     e.updated_by = ctx.user_id
     await ctx.db.commit()
     return _el_out(e)
+
+
+@service(
+    perm="ui:element:update", effect="write", name="ui_element_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/ui-elements/sort", "tags": ["ui"], "status": 200},
+)
+async def ui_element_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, UiElement,
+        (UiElement.project_id == payload.project_id,
+         visible_clause(UiElement, ctx),
+         UiElement.status == "normal"),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

@@ -1,11 +1,15 @@
-// API Mock 管理（D201）：Mock 服务 + 规则 + 公开地址 + 规则试匹配。
+﻿// API Mock 管理（D201）：Mock 服务 + 规则 + 公开地址 + 规则试匹配。
 import { useCallback, useEffect, useState } from "react";
 import {
-  Alert, Button, Input, Select, Space, Switch, Tag, Tooltip, Typography, message,
+  Alert, Button, Input, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message,
 } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -208,6 +212,18 @@ function MockWorkbench() {
   // D241：规则表的高级搜索条件组 + 列设置（三件套铺到 Mock 规则列表）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("mock_rule", MOCK_RULE_COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：本页两张表各持一份选择状态——共用一份时「删服务」的
+  // 勾选会把规则表一起点亮，两处行集根本不是一回事。规则表的选择跟着服务与筛选走
+  // （换服务 = 换整张规则表），切页不涉及（两张表都不分页）。
+  const svcSel = useRowSelect<MockService>({
+    rows: services, getId: (r) => r.id, testIdPrefix: "mock-service", resetKey: pid,
+  });
+  const ruleSel = useRowSelect<MockRule>({
+    rows: rules, getId: (r) => r.id, testIdPrefix: "mock-rule",
+    resetKey: pid + "|" + (selected ?? "") + "|" + JSON.stringify(advFilter),
+  });
+  const [svcBatchBusy, setSvcBatchBusy] = useState(false);
+  const [ruleBatchBusy, setRuleBatchBusy] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
@@ -229,6 +245,137 @@ function MockWorkbench() {
 
   const current = services.find((s) => s.id === selected) ?? null;
   const mockUrl = current ? siteOrigin() + current.mock_base : "";
+
+  /** 批量删除服务：后端只有单行 /mock-services/{id}/delete，按勾选顺序串行发并逐条记账。 */
+  function batchRemoveServices(): void {
+    const targets = services.filter((s) => svcSel.selected.includes(s.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个 Mock 服务？",
+      content: "服务连带它下面的规则一起删除，公开入口立即失效，此操作不可恢复。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setSvcBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (s) => mockApi.deleteService(pid, s.id).then(() => undefined),
+            (s) => s.id, (s) => s.name);
+          announceBatch(res, "已删除");
+          svcSel.clear();
+          await load();
+        } finally { setSvcBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 批量删除规则：同批逐条走单行 /mock-rules/{id}/delete，失败逐条记账不假装整批成功。 */
+  function batchRemoveRules(): void {
+    const targets = rules.filter((r) => ruleSel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 条规则？",
+      content: "删除后这些规则不再命中已有 Mock 请求，此操作不可恢复。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setRuleBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => mockApi.deleteRule(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name + " " + r.method + " " + r.path);
+          announceBatch(res, "已删除");
+          ruleSel.clear();
+          await load();
+        } finally { setRuleBatchBusy(false); }
+      },
+    });
+  }
+
+  // 两张表的列抽成变量：「没有删除权限 → 导出所选」要复用同一份列（exportRowsCsv 读 dataIndex）。
+  const svcCols: ColumnsType<MockService> = [
+    { title: "名称", dataIndex: "name" },
+    { title: "规则数", dataIndex: "rule_count", width: 80 },
+    { title: "启停", dataIndex: "enabled", width: 80, render: (v: boolean) => v
+      ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
+    { title: "公开地址", key: "url", render: (_, r) => (
+      <Space size={6}>
+        <Typography.Text code className="tp-text-sm">{r.mock_base}</Typography.Text>
+        <Button size="small" onClick={(e) => {
+          e.stopPropagation();
+          void navigator.clipboard?.writeText(siteOrigin() + r.mock_base);
+          message.success("已复制");
+        }}>复制</Button>
+      </Space>) },
+    // 行操作两目标（2026-12-03 规范 §3.1）：编辑留主位，启停与删除进 ⋯。
+    // 删除不可逆（服务连带它的规则一起没），置底 + 分隔线，不再与编辑并排；
+    // 启停原本是行内一枚 Switch，按行状态改文案（停用 ⇄ 启用），走的是同一条 update。
+    { title: "", key: "ops", width: 96, fixed: "right",
+      // 整行的 onClick 是「选中这个服务」，操作列里的点击不许顺它冒泡（会误切服务）。
+      onCell: () => ({ onClick: (e: React.MouseEvent) => e.stopPropagation() }),
+      render: (_, r) => {
+        if (!canEdit && !canDelete) return null;
+        const toggle = async (): Promise<void> => {
+          await mockApi.updateService(r.id, { project_id: pid, enabled: !r.enabled });
+          await load();
+        };
+        const del = async (): Promise<void> => {
+          await mockApi.deleteService(pid, r.id);
+          message.success("已删除");
+          await load();
+        };
+        return (
+          <RowActions testId="mock-svc-row-actions"
+            primary={canEdit
+              ? { label: "编辑", testId: "mock-svc-edit", onClick: () => setSvcModal({ editing: r }) }
+              : undefined}
+            items={[
+              ...(canEdit ? [{
+                key: "toggle", label: r.enabled ? "停用" : "启用", testId: "mock-svc-toggle",
+                onClick: () => void toggle(),
+              }] : []),
+              ...(canDelete ? [{
+                key: "del", label: "删除服务", danger: true, separatorBefore: true,
+                testId: "mock-svc-del", onClick: () => void del(),
+              }] : []),
+            ]} />
+        );
+      } },
+  ];
+
+  const ruleBase: ColumnsType<MockRule> = [
+    { title: "顺序", key: "prio", width: 70,
+      render: (_: unknown, r: MockRule) => r.priority },
+    { title: "名称", dataIndex: "name" },
+    { title: "匹配", key: "m", render: (_: unknown, r: MockRule) => (
+      <Space size={6}><Tag>{r.method}</Tag><Tag>{MATCH_LABEL[r.match_type]}</Tag>
+        <Typography.Text code>{r.path}</Typography.Text></Space>) },
+    { title: "响应", key: "resp", width: 160, render: (_: unknown, r: MockRule) => (
+      <Space size={6}><Tag>{r.status_code}</Tag>{r.delay_ms > 0 && <Tag>{r.delay_ms}ms</Tag>}</Space>) },
+    { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
+      ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
+    // 行操作两目标（§3.1）：编辑是主操作，删除进 ⋯ 并置底 + 分隔线。
+    // 无编辑位时整格留空（原来也是「canEdit 才画钮」，不摆禁用按钮）。
+    { title: "", key: "ops", width: 96, fixed: "right",
+      render: (_: unknown, r: MockRule) => {
+        if (!canEdit) return null;
+        const del = async (): Promise<void> => {
+          await mockApi.deleteRule(pid, r.id);
+          message.success("已删除");
+          await load();
+        };
+        return (
+          <RowActions testId="mock-rule-row-actions"
+            primary={{ label: "编辑", testId: "mock-rule-edit",
+              onClick: () => setRuleModal({ editing: r }) }}
+            items={canDelete ? [{
+              key: "del", label: "删除规则", danger: true, separatorBefore: true,
+              testId: "mock-rule-del", onClick: () => void del(),
+            }] : []} />
+        );
+      } },
+  ];
+  const ruleCols = applyColumnPrefs(ruleBase, colPref);
 
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：**两张面板卡**，各自「工具栏在卡内 / 内容 /
@@ -253,9 +400,19 @@ function MockWorkbench() {
           </Space>
         </FilterBar>
       )}>
+        {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
         <div className="tp-panel-scroll">
         {err && <Alert type="error" showIcon message={err} style={{ margin: "0 12px 12px" }} />}
         <AdminTable<MockService> rowKey="id" size="small" pagination={false} dataSource={services}
+          batchMenu={rowSelBatch(svcSel.bulk, canDelete
+            ? [{ key: "delete", label: "批量删除服务", danger: true, testId: "mock-service-batch-delete", onClick: batchRemoveServices }]
+            // 没有删除位的人也有勾选列：给一个真能用的动作（导出所选），
+            // 而不是一枚点了就 403 的假「删除」。
+            : [{
+              key: "export", label: "导出所选", testId: "mock-service-batch-export",
+              onClick: () => exportRowsCsv(services.filter((s) => svcSel.selected.includes(s.id)), svcCols, "Mock 服务"),
+            }], "mock-service-batch-bar", svcBatchBusy)}
+          rowSelection={svcSel.rowSelection}
           // 空态走 EmptyState（以前是一句裸字符串，antd 拿默认「暂无数据」的 Empty 画它——
           // 首屏没数据与「你还没建服务」在语气上是一回事，但样式要和其余列表同套）。
           // D417（规范 §8）：空态自带主行动。服务表恒是 `first`——advFilter 只作用于规则
@@ -268,57 +425,13 @@ function MockWorkbench() {
                   onClick={() => setSvcModal({ editing: null })}>新建服务</Button>
               ) : undefined} />
           ) }}
-          onRow={(r) => ({ onClick: () => setSelected(r.id) })}
+          onRow={(r) => ({ onClick: (e: React.MouseEvent<HTMLElement>) => {
+            // 勾选框也在行内：点勾选只改勾选，不许顺带把「当前服务」切走（会连规则表一起换）。
+            if ((e.target as HTMLElement).closest(".ant-table-selection-column")) return;
+            setSelected(r.id);
+          } })}
           rowClassName={(r) => r.id === selected ? "ant-table-row-selected" : ""}
-          columns={[
-            { title: "名称", dataIndex: "name" },
-            { title: "规则数", dataIndex: "rule_count", width: 80 },
-            { title: "启停", dataIndex: "enabled", width: 80, render: (v: boolean) => v
-              ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-            { title: "公开地址", key: "url", render: (_, r) => (
-              <Space size={6}>
-                <Typography.Text code className="tp-text-sm">{r.mock_base}</Typography.Text>
-                <Button size="small" onClick={(e) => {
-                  e.stopPropagation();
-                  void navigator.clipboard?.writeText(siteOrigin() + r.mock_base);
-                  message.success("已复制");
-                }}>复制</Button>
-              </Space>) },
-            // 行操作两目标（2026-12-03 规范 §3.1）：编辑留主位，启停与删除进 ⋯。
-            // 删除不可逆（服务连带它的规则一起没），置底 + 分隔线，不再与编辑并排；
-            // 启停原本是行内一枚 Switch，按行状态改文案（停用 ⇄ 启用），走的是同一条 update。
-            { title: "", key: "ops", width: 96, fixed: "right",
-              // 整行的 onClick 是「选中这个服务」，操作列里的点击不许顺它冒泡（会误切服务）。
-              onCell: () => ({ onClick: (e: React.MouseEvent) => e.stopPropagation() }),
-              render: (_, r) => {
-                if (!canEdit && !canDelete) return null;
-                const toggle = async (): Promise<void> => {
-                  await mockApi.updateService(r.id, { project_id: pid, enabled: !r.enabled });
-                  await load();
-                };
-                const del = async (): Promise<void> => {
-                  await mockApi.deleteService(pid, r.id);
-                  message.success("已删除");
-                  await load();
-                };
-                return (
-                  <RowActions testId="mock-svc-row-actions"
-                    primary={canEdit
-                      ? { label: "编辑", testId: "mock-svc-edit", onClick: () => setSvcModal({ editing: r }) }
-                      : undefined}
-                    items={[
-                      ...(canEdit ? [{
-                        key: "toggle", label: r.enabled ? "停用" : "启用", testId: "mock-svc-toggle",
-                        onClick: () => void toggle(),
-                      }] : []),
-                      ...(canDelete ? [{
-                        key: "del", label: "删除服务", danger: true, separatorBefore: true,
-                        testId: "mock-svc-del", onClick: () => void del(),
-                      }] : []),
-                    ]} />
-                );
-              } },
-          ]} />
+          columns={svcCols} />
         </div>
       </ListPanel>
 
@@ -363,6 +476,13 @@ function MockWorkbench() {
             ) : undefined} />
         </>)}>
           <AdminTable<MockRule> rowKey="id" size="small" pagination={false} dataSource={rules}
+            batchMenu={rowSelBatch(ruleSel.bulk, canDelete
+              ? [{ key: "delete", label: "批量删除规则", danger: true, testId: "mock-rule-batch-delete", onClick: batchRemoveRules }]
+              : [{
+                key: "export", label: "导出所选", testId: "mock-rule-batch-export",
+                onClick: () => exportRowsCsv(rules.filter((r) => ruleSel.selected.includes(r.id)), ruleCols, "Mock 规则"),
+              }], "mock-rule-batch-bar", ruleBatchBusy)}
+            rowSelection={ruleSel.rowSelection}
             // 空态两档（§6.5）：真的没有规则 ⇄ 被高级搜索筛空——此前是两条裸文案，画出来
             // 都是 antd 默认的同一个 Empty，读的人分不清该建规则还是该清条件。
             locale={{ emptyText: (
@@ -382,38 +502,7 @@ function MockWorkbench() {
                       onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>
                   )} />
             ) }}
-            columns={applyColumnPrefs([
-              { title: "顺序", key: "prio", width: 70,
-                render: (_: unknown, r: MockRule) => r.priority },
-              { title: "名称", dataIndex: "name" },
-              { title: "匹配", key: "m", render: (_: unknown, r: MockRule) => (
-                <Space size={6}><Tag>{r.method}</Tag><Tag>{MATCH_LABEL[r.match_type]}</Tag>
-                  <Typography.Text code>{r.path}</Typography.Text></Space>) },
-              { title: "响应", key: "resp", width: 160, render: (_: unknown, r: MockRule) => (
-                <Space size={6}><Tag>{r.status_code}</Tag>{r.delay_ms > 0 && <Tag>{r.delay_ms}ms</Tag>}</Space>) },
-              { title: "启用", dataIndex: "enabled", width: 80, render: (v: boolean) => v
-                ? <Tag color="green">启用</Tag> : <Tag>停用</Tag> },
-              // 行操作两目标（§3.1）：编辑是主操作，删除进 ⋯ 并置底 + 分隔线。
-              // 无编辑位时整格留空（原来也是「canEdit 才画钮」，不摆禁用按钮）。
-              { title: "", key: "ops", width: 96, fixed: "right",
-                render: (_: unknown, r: MockRule) => {
-                  if (!canEdit) return null;
-                  const del = async (): Promise<void> => {
-                    await mockApi.deleteRule(pid, r.id);
-                    message.success("已删除");
-                    await load();
-                  };
-                  return (
-                    <RowActions testId="mock-rule-row-actions"
-                      primary={{ label: "编辑", testId: "mock-rule-edit",
-                        onClick: () => setRuleModal({ editing: r }) }}
-                      items={canDelete ? [{
-                        key: "del", label: "删除规则", danger: true, separatorBefore: true,
-                        testId: "mock-rule-del", onClick: () => void del(),
-                      }] : []} />
-                  );
-                } },
-            ], colPref)} />
+            columns={ruleCols} />
           {/* 卡底：试匹配（左）+ 公开地址（下）——它是「验一下这条规则能不能命中」的工具，
               不是第二条工具栏，所以不进卡头。 */}
           <div className="tp-panel-foot">

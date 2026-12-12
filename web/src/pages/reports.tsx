@@ -1,9 +1,10 @@
-// 报告中心（T22，§11.4.15）：时间（默认近 7 天）/场景/触发/执行人/环境/结果筛选 +
+﻿// 报告中心（T22，§11.4.15）：时间（默认近 7 天）/场景/触发/执行人/环境/结果筛选 +
 // 通过率环形进度 + 「含调试」开关（默认关——Review Focus 11：报告是结论，调试去运行记录页）。
 // 诚实条款：没有批量删除——后端没有报告删除端点（执行记录是审计事实，§14），
-// 计划里的「批量[删除]」随现实修正为不做，不做假按钮。
+// 所以勾选后的批量动作只有「导出所选」（exportRowsCsv）；计划里的「批量[删除]」随现实
+// 修正为不做，不做点了就 404/403 的假按钮。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Card, Progress, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
@@ -12,6 +13,9 @@ import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import { rowSelBatch } from "../ui/batchMenu";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
+import { exportRowsCsv } from "../shared/batchRun";
 import StatBlock from "../ui/StatBlock";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { useAuth } from "../auth/store";
@@ -34,7 +38,7 @@ import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } fro
 import { pctAttr, ratePctNum } from "../shared/passRate";
 import { tokensFor } from "../theme";
 import { useTheme } from "../ui/themeMode";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import type { EnvRow, Page } from "../api/api";
 
 /** 通过率环：null（分母≤0，全跳步/空集）画「-」，不画 0%——0% 是结论，「-」是没结论。 */
@@ -226,11 +230,21 @@ interface Filters {
   includeDebug: boolean;
 }
 
-function ReportsWorkbench() {
+/** prop: 模块内报告入口（API 报告 / ADB 报告 / UI 报告薄壳页）锁定了 subject_type，
+ *  不用 URL query 再筛一次。不传 prop 时回落到 /reports?subject_type=xxx 深链（作为备用）。
+ *  prop 优先：同一个 /reports pane 里 query 变了不会覆盖 prop 锁定的类型。 */
+export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?: string } = {}) {
   const { project, user } = useAuth();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const nav = useNavigate();
+  const [searchParams] = useSearchParams();
+  // prop 传了就信它（薄壳页硬锁 subject_type）；没传才从 URL 读深链参数。
+  const presetSubject = propPreset && SUBJECT_TYPES[propPreset] ? propPreset
+    : (() => {
+      const q = searchParams.get("subject_type") ?? "";
+      return SUBJECT_TYPES[q] ? q : "";
+    })();
   // D47-b：页码分页（current/size/total）替换「加载更多」游标追加。一页只许有一个
   // 「我在第几页」的真相——按钮和页码并存就是两把尺子，后端拿 400 禁的正是这个。
   const [current, setCurrent] = useState(1);
@@ -238,7 +252,10 @@ function ReportsWorkbench() {
   const [envs, setEnvs] = useState<EnvRow[]>([]);
   const [sceneOpts, setSceneOpts] = useState<Array<{ value: string; label: string }>>([]);
   const [members, setMembers] = useState<Array<{ user_id: string; name: string | null; account: string | null }>>([]);
-  const [f, setF] = useState<Filters>({ days: 7, subject: "", includeDebug: false });
+  const [f, setF] = useState<Filters>(() => ({
+    days: 7, subject: "", includeDebug: false,
+    ...(presetSubject ? { subjectType: presetSubject } : {}),
+  }));
   // D215：高级搜索条件（D47-a 三件套）+ 列偏好（列设置的落盘在 useColumnPrefs）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("report", REPORT_COL_CHOICES.map((c) => c.key));
@@ -255,6 +272,13 @@ function ReportsWorkbench() {
     !!f.status, !!f.envId, !!f.createdBy, f.includeDebug,
   ].filter(Boolean).length;
   const resetQuick = (): void => { setF({ days: 7, subject: "", includeDebug: false }); setCurrent(1); };
+  // 同一挂载实例上再点另一个模块的报告入口时查询串会变（/reports 的 pane 复用），
+  // 预置类型要跟上并回第 1 页；深链只在带值时生效，用户手动清掉筛选不会被它拉回去。
+  useEffect(() => {
+    if (!presetSubject) return;
+    setF((old) => (old.subjectType === presetSubject ? old : { ...old, subjectType: presetSubject }));
+    setCurrent(1);
+  }, [presetSubject]);
   // D417 裁定 A：空态要说的「被筛了」与「清除筛选」必须读同一批轴——就是上面 load()
   // 真拿去编 WHERE 的那几把尺子（七个快捷 + 高级搜索）。此前 variant 只看 quickActive，
   // 高级搜索筛出的空表会被标成 first 并解释「调试运行默认不显示」：那一次查询根本没带
@@ -313,6 +337,19 @@ function ReportsWorkbench() {
     errorText: "测试报告加载失败",
   });
   const failed = loadError !== null;
+  // 勾选列全站统一（2026-12-11）：筛选（快捷 + 高级搜索）一变就清空勾选；页码不是筛选轴，
+  // 所以 resetKey 只认这两份条件——切页不清勾选。
+  const sel = useRowSelect<ReportRow>({
+    rows: items, getId: (r) => r.id, testIdPrefix: "report",
+    resetKey: JSON.stringify(f) + JSON.stringify(advFilter),
+  });
+  // 勾选跨页保留（resetKey 不含页码），但 items 只有当前页；把见过的行按 id 记下来，
+  // 「导出所选」按 id 找回才不会漏掉前几页勾上的行——导出条数的口径必须与批量条一致。
+  const seenRows = useRef(new Map<string, ReportRow>());
+  useEffect(() => { for (const r of items) seenRows.current.set(r.id, r); }, [items]);
+  const selectedRows = sel.selected
+    .map((id) => seenRows.current.get(id))
+    .filter((r): r is ReportRow => r != null);
 
   // 场景/执行人筛选项走各自的权威列表：从已加载结果里现攒是假筛选
   // （没进过当前结果页的场景/人永远筛不到）。执行人选项=项目成员（value=user_id，
@@ -434,12 +471,21 @@ function ReportsWorkbench() {
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} data-testid="reports-failed"
           message="报告没取到" description="可能是角色刚被改动或网络不通，点「刷新」重试" />
       )}
+      {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 batchMenu。
+          后端没有报告删除端点（见文件头诚实条款），所以这里只给真能用的「导出所选」
+          ——导出列取表格自己的 cols，表头文案与被导出的内容同源。 */}
       </>)}>
       <AdminTable<ReportRow>
           rowKey="id" loading={loading} columns={cols} dataSource={items}
+          batchMenu={rowSelBatch(sel.bulk, [{
+            key: "export", label: "导出所选", testId: "report-batch-export",
+            onClick: () => exportRowsCsv(selectedRows, cols, "测试报告"),
+          }], "report-batch-bar")}
+          rowSelection={sel.rowSelection}
           // 表宽现算（交互规范 §7）：默认收了两列后写死的 1080 会把多出的那一截灌进
-          // 唯一没有宽的「对象」列，藏列等于白藏；0 = 本页没有勾选列，200 是对象列的下限。
-          pagination={false} scroll={{ x: columnsScrollX(cols, 0, 200) }}
+          // 唯一没有宽的「对象」列，藏列等于白藏；200 是对象列的下限，选择列宽走全站唯一的
+          // SELECT_COL_WIDTH——勾选列也是真占位的列，不算进去就等于给它 0 宽。
+          pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 200) }}
           onRow={(r) => ({
             "data-testid": "reports-row", "data-trigger": r.trigger,
             style: { cursor: "pointer" },
@@ -494,7 +540,7 @@ export default function ReportsPage() {
       <PageHead title="报告中心"
         // 2026-12-05 起「含调试」住进高级搜索浮层，不再在右上角——旧句子的指路已失效。
         // 这条是页面说明（不是空态），保留口径本体「调试运行默认不入榜」，只把指路改准。
-        desc="场景与 UI 执行的报告归档；调试运行默认不入榜，在「高级搜索」里可打开「含调试」。" />
+        desc="接口、场景、UI、ADB 执行的报告归档；调试运行默认不入榜，在「高级搜索」里可打开「含调试」。" />
       <ProjectGate>
         <ReportsWorkbench />
       </ProjectGate>

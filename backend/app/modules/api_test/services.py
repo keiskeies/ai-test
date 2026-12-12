@@ -45,6 +45,7 @@ from app.shared.pairs import pair_enabled, pair_kv
 from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import ProtocolSpecError, derive_identity, normalize_protocol, require_enabled
 from app.shared.quota_gate import quota_gate
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.tags import join_tags, split_tags
 from app.shared.tls_material import TlsMaterialError, build_client_ssl_context
 from app.shared.vars import MissingVar, merge_vars
@@ -482,7 +483,10 @@ async def api_definition_list(payload: schemas.ApiDefListIn, ctx) -> ServiceResu
     stmt = (
         select(ApiDefinition)
         .where(*clauses)
-        .order_by(ApiDefinition.id)
+        # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id——
+        # 游标谓词是 `id > cursor`，ORDER BY 不是 id 会跳行（前端列表用页码模式）。
+        .order_by(*((*sort_key(ApiDefinition), ApiDefinition.id)
+                    if payload.current is not None else (ApiDefinition.id,)))
     )
     # D47-b 步 4b：cursor 与 current 二选一（同 report_list/run_record_list）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
@@ -707,6 +711,26 @@ async def api_definition_get(payload: schemas.ApiDefGetIn,
         **_out(e, owner_name=names.get(e.owner_id or ""),
                version_name=vnames.get(e.version_id or "")).model_dump(),
         followed=e.id in followed, follower_count=await _def_follower_count(ctx.db, e.id))
+
+
+@service(
+    perm="api:def:update",
+    effect="write",
+    name="api_definition_sort",
+    description="接口列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/api-definitions/sort", "tags": ["api_test"], "status": 200},
+)
+async def api_definition_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, ApiDefinition,
+        (ApiDefinition.project_id == payload.project_id,
+         visible_clause(ApiDefinition, ctx),
+         ApiDefinition.status != "recycled"),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(
@@ -1718,3 +1742,4 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
                              error=result.error, assertions=result.assertions,
                              env_name=env["env_name"], run_status=rec.status,
                              fake_error=result.fake_error, extracted=result.extracted)
+

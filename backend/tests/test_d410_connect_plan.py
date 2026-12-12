@@ -923,15 +923,16 @@ def test_migration_chain_head_is_0099_and_derived_from_disk() -> None:
     """
     revs, parents = _chain()
     assert parents["0092"] == "0091", f"0092 的父是 {parents['0092']}，应是 0091"
-    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 失败策略）：同款先例。
-    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099"):
+    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 失败策略）
+    # + 0100（列表拖拽排序位）：同款先例。
+    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099", "0100"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0099"}, f"链头应为唯一 0099，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0100"}, f"链头应为唯一 0100，实际 {sorted(heads)}（多头 = 各升各的）"
 
     # 从链头反向走：每一跳的父都必须存在（孤立迁移 = alembic 静默漏跑）
-    seen, cur = set(), "0099"
+    seen, cur = set(), "0100"
     while cur is not None:
         assert cur in revs, f"链上出现未注册的父 {cur}"
         assert cur not in seen, "迁移链出现环"
@@ -942,12 +943,12 @@ def test_migration_chain_head_is_0099_and_derived_from_disk() -> None:
 
 
 def test_check_migration_down_knows_the_new_head() -> None:
-    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0099），否则那个脚本对新迁移是瞎的。"""
+    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0100），否则那个脚本对新迁移是瞎的。"""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
            "check_migration_down.py").read_text(encoding="utf-8")
-    assert '"0099"' in src, "链尾 0099 没进 EXPECT：那个脚本对它睁眼瞎"
+    assert '"0100"' in src, "链尾 0100 没进 EXPECT：那个脚本对它睁眼瞎"
     # 这批一起登记（不止链尾）：漏一条，那条的父子与清单就没人交叉核对过。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098"):
         assert f'"{_rev}"' in src, f"{_rev} 没进 EXPECT"

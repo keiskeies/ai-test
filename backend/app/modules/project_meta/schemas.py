@@ -79,6 +79,11 @@ class TemplateListIn(BaseModel):
     filter: str | None = None
 
 
+class TemplateEnableConfigIn(BaseModel):
+    """模板作用域开关查询：只需要 project_id（返回所有 scenes 的配置）。"""
+    project_id: str
+
+
 class TemplateGetIn(BaseModel):
     project_id: str
     template_id: str

@@ -1,4 +1,4 @@
-// 评审详情 1.6 流程化（D-B1）：这一页此前没有任何测试。本文件钉的是本刀真正动过的东西：
+﻿// 评审详情 1.6 流程化（D-B1）：这一页此前没有任何测试。本文件钉的是本刀真正动过的东西：
 //   - 详情走 review_distribution 一枪：合计 + 关注态 + 评审人结果分布同源同帧，页面零聚合；
 //   - 「开始评审」只在「未开始」且有写位时出现，点击后按回执刷新（不乐观翻转）；
 //   - 关注星回执覆盖 followed/follower_count；
@@ -129,6 +129,12 @@ async function selectFirstRow(): Promise<void> {
   fireEvent.click(box);
 }
 
+/** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+async function openBatchMenu(): Promise<void> {
+  fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+  await screen.findByTestId("review-detail-batch-bar");
+}
+
 beforeEach(() => { mockBackend(); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -210,11 +216,12 @@ describe("1.6 关注", () => {
 });
 
 describe("1.6 批量通过 / 批量不通过", () => {
-  it("批量通过：勾选 → BulkBar 出现 → 一键直提 batch-review(pass)，无意见弹窗", async () => {
+  it("批量通过：勾选 → 行首竖排 ⋮ 菜单出现批量段 → 一键直提 batch-review(pass)，无意见弹窗", async () => {
     renderPage();
     await settle();
     await selectFirstRow();
-    fireEvent.click(await screen.findByTestId("review-batch-pass"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("review-batch-pass"));
     await waitFor(() => {
       const hit = calls.find((c) => c.method === "POST" && /\/batch-review$/.test(c.url));
       expect(hit).toBeTruthy();
@@ -227,7 +234,8 @@ describe("1.6 批量通过 / 批量不通过", () => {
     renderPage();
     await settle();
     await selectFirstRow();
-    fireEvent.click(await screen.findByTestId("review-batch-fail"));
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("review-batch-fail"));
     const ok = await screen.findByTestId("review-batch-fail-ok");
     expect((ok as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByTestId("review-batch-fail-comment"), { target: { value: "步骤缺预期" } });

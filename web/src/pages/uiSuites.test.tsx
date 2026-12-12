@@ -609,3 +609,34 @@ describe("G04 ③ 执行这组", () => {
     spy.mockRestore();
   });
 });
+
+// 2026-12-11：列表拖拽排序（六点把手）。JSON 端口的形状与「拖完重取」一起钉。
+describe("拖拽排序（2026-12-11）", () => {
+  it("把第三行拖到第一行上 → POST /ui-suites/sort，ids = 拖后的顺序，随后重取列表", async () => {
+    mockBackend({ normal: [
+      suiteRow("s1", { name: "A" }), suiteRow("s2", { name: "B" }), suiteRow("s3", { name: "C" }),
+    ], recycled: [] });
+    renderPage();
+    await screen.findByTestId("ui-suite-drag-s3");
+    const before = listUrls.length;
+    const rows = document.querySelectorAll("tr.ant-table-row");
+    expect(rows.length).toBe(3);
+    fireEvent.dragStart(screen.getByTestId("ui-suite-drag-s3"));
+    fireEvent.dragOver(rows[0] as HTMLElement);
+    fireEvent.drop(rows[0] as HTMLElement);
+    await waitFor(() => expect(posts.some((p) => p.url.endsWith("/sort"))).toBe(true));
+    const sortPost = posts.find((p) => p.url.endsWith("/sort"))!;
+    expect(sortPost.body).toEqual({ project_id: "p1", ids: ["s3", "s1", "s2"] });
+    // 重取列表：手里的旧序不许留在屏上冒充新序
+    await waitFor(() => expect(listUrls.length).toBeGreaterThan(before));
+  });
+
+  it("READONLY（无 ui:suite:update）不画把手——不是画一个点了 403 的死把手", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM",
+      my_perms: ["ui:case:read", "ui:suite:create", "ui:suite:delete"] } });
+    mockBackend({ normal: [suiteRow("s1"), suiteRow("s2")], recycled: [] });
+    renderPage();
+    await screen.findAllByTestId("ui-suite-row-name");
+    expect(screen.queryByTestId("ui-suite-drag-s1")).toBeNull();
+  });
+});

@@ -1,4 +1,4 @@
-// 跨定义平铺 CASE 视图（Phase 2.2 / G14：GET /api-case-view 的消费链 DOM 腿）。
+﻿// 跨定义平铺 CASE 视图（Phase 2.2 / G14：GET /api-case-view 的消费链 DOM 腿）。
 // 钉的是列表契约那一段——URL 带 project_id/current/size 与 keyword/priority（打字零请求、
 // 提交才发、切筛选回第 1 页）、「共 N 条」来自服务端 total、默认视图藏 env/upd（首屏 ≤8 列）、
 // 从没跑过 ≠「—」、取失败画错误态不画空表、批量执行走既有 POST /api-cases/batch-run 且
@@ -225,7 +225,10 @@ describe("跨定义 CASE 视图消费链", () => {
     await waitFor(() => expect(rowBoxes().length).toBe(2));
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);
-    await waitFor(() => expect(screen.getByTestId("apicase-batch-bar").textContent).toContain("已选 2 项"));
+    // 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：展开后才在 DOM 里（标题带计数）
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    await waitFor(() => expect(screen.getByTestId("apicase-batch-bar").textContent)
+      .toContain("批量处理（选中 2 项）"));
     fireEvent.click(screen.getByTestId("apicase-batch-run"));
     // Modal.confirm 的 okText 是「开始执行」——按钮名即确认锚点（api.test.tsx D251 同款）。
     fireEvent.click(await screen.findByRole("button", { name: "开始执行" }));
@@ -257,7 +260,12 @@ describe("跨定义 CASE 视图消费链", () => {
     await waitFor(() => expect(rowBoxes().length).toBe(101));
     // 全选框一次勾上 101 行
     fireEvent.click(document.querySelector('.ant-table-thead input[type="checkbox"]') as HTMLElement);
-    await waitFor(() => expect(screen.getByTestId("apicase-batch-bar").textContent).toContain("已选 101 项"));
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    expect(screen.getByTestId("apicase-batch-bar").textContent).toContain("批量处理（选中 101 项）");
     fireEvent.click(screen.getByTestId("apicase-batch-run"));
     await waitFor(() => expect(document.body.textContent).toContain("单次最多批量执行 100 条"));
     expect(batchBodies().length).toBe(0);

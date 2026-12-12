@@ -1,4 +1,4 @@
-// 工作空间（计划 6.1 / G1，方案 B）：管理与分组层——管空间、空间成员、项目归属与配额。
+﻿// 工作空间（计划 6.1 / G1，方案 B）：管理与分组层——管空间、空间成员、项目归属与配额。
 // 边界（口径与后端 workspace_services 一字不差）：「可见 / 可切换 / 可配额」，
 // 不做行级隔离：本 Tab 不授予任何项目数据权限，项目可见性仍按成员制。
 //
@@ -9,11 +9,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
 } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import { get } from "../api/client";
 import { orgApi, type OrgItem } from "../api/org";
@@ -54,6 +58,12 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [picked, setPicked] = useState<string | undefined>(undefined);
 
   const [quotaWs, setQuotaWs] = useState<WorkspaceItem | null>(null);
+
+  // 勾选列全站统一（2026-12-11）：搜索一变就清空勾选，批量条条数必须与眼前这张表对得上。
+  const sel = useRowSelect<WorkspaceItem>({
+    rows, getId: (r) => r.id, testIdPrefix: "workspace", resetKey: q,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -212,6 +222,69 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     [allProjects],
   );
 
+  /** 批量删除：后端只有单行 /system/workspaces/delete，逐条串行发并逐条记账。 */
+  const batchRemove = (): void => {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个工作空间？空间下的项目需先移出。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (ws) => workspaceApi.remove(ws.id).then(() => undefined),
+            (ws) => ws.id, (ws) => ws.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  };
+
+  const cols: ColumnsType<WorkspaceItem> = [
+    {
+      title: "工作空间", dataIndex: "name", key: "name",
+      render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
+    },
+    {
+      title: "所属组织", dataIndex: "org_name", key: "org", width: 160,
+      render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
+    },
+    { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
+    { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
+    {
+      title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120,
+      render: (v: string | null) => (v
+        ? <Tag>{WS_ROLE_LABEL[v] ?? v}</Tag>
+        : <span className="tp-text-sm">—</span>),
+    },
+    {
+      // 收成一个主操作 + ⋯（与 OrgTab 同口径）：成员最常开当主操作；
+      // 项目/配额/编辑按查看→修改排进菜单，删除置底 + 分隔线（仅系统管理员）。
+      title: "", key: "ops", width: 96, fixed: "right",
+      render: (_: unknown, r: WorkspaceItem) => (
+        <RowActions testId="ws-row-actions"
+          primary={canManage(r) ? {
+            label: "成员", testId: "ws-members-" + r.id, onClick: () => void openMembers(r),
+          } : undefined}
+          items={[
+            { key: "projects", label: "项目", testId: "ws-projects-" + r.id,
+              onClick: () => void openProjects(r) },
+            ...(canManage(r) ? [{ key: "quota", label: "配额",
+              testId: "ws-quota-" + r.id, onClick: () => setQuotaWs(r) }] : []),
+            ...(canManage(r) ? [{ key: "edit", label: "编辑",
+              testId: "ws-edit-" + r.id, onClick: () => openEdit(r) }] : []),
+            ...(isSysAdmin ? [{ key: "del", label: "删除", testId: "ws-delete-" + r.id,
+              danger: true, separatorBefore: true,
+              onClick: () => confirmRemove(r) }] : []),
+          ]} />
+      ),
+    },
+  ];
+
   return (
     <div data-testid="tab-workspaces" className="tp-fill-body">
       {/* 与 OrgTab 同一套容器与左右分区：一张面板卡，左 = 搜索，右 = 新建空间。 */}
@@ -224,48 +297,18 @@ export default function WorkspaceTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="ws-error">{loadErr}</Typography.Text> : null}
       </>)}>
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没删除权的人勾选列照常出现，
+          动作退化为真能用的「导出所选」——摆一枚点了必然 403 的删除钮是假门。 */}
       <AdminTable<WorkspaceItem> rowKey="id" dataSource={rows}
+        batchMenu={rowSelBatch(sel.bulk, isSysAdmin
+          ? [{ key: "remove", label: "批量删除", danger: true, testId: "workspace-batch-remove", onClick: batchRemove }]
+          : [{
+            key: "export", label: "导出所选", testId: "workspace-batch-export",
+            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "工作空间"),
+          }], "workspace-batch-bar", batchBusy)}
         onRow={(r) => ({ "data-testid": "workspace-row-" + r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
-        columns={[
-          {
-            title: "工作空间", dataIndex: "name", key: "name",
-            render: (v: string) => <Typography.Text strong>{v}</Typography.Text>,
-          },
-          {
-            title: "所属组织", dataIndex: "org_name", key: "org", width: 160,
-            render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
-          },
-          { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
-          { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
-          {
-            title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120,
-            render: (v: string | null) => (v
-              ? <Tag>{WS_ROLE_LABEL[v] ?? v}</Tag>
-              : <span className="tp-text-sm">—</span>),
-          },
-          {
-            // 收成一个主操作 + ⋯（与 OrgTab 同口径）：成员最常开当主操作；
-            // 项目/配额/编辑按查看→修改排进菜单，删除置底 + 分隔线（仅系统管理员）。
-            title: "", key: "ops", width: 96, fixed: "right",
-            render: (_: unknown, r: WorkspaceItem) => (
-              <RowActions testId="ws-row-actions"
-                primary={canManage(r) ? {
-                  label: "成员", testId: "ws-members-" + r.id, onClick: () => void openMembers(r),
-                } : undefined}
-                items={[
-                  { key: "projects", label: "项目", testId: "ws-projects-" + r.id,
-                    onClick: () => void openProjects(r) },
-                  ...(canManage(r) ? [{ key: "quota", label: "配额",
-                    testId: "ws-quota-" + r.id, onClick: () => setQuotaWs(r) }] : []),
-                  ...(canManage(r) ? [{ key: "edit", label: "编辑",
-                    testId: "ws-edit-" + r.id, onClick: () => openEdit(r) }] : []),
-                  ...(isSysAdmin ? [{ key: "del", label: "删除", testId: "ws-delete-" + r.id,
-                    danger: true, separatorBefore: true,
-                    onClick: () => confirmRemove(r) }] : []),
-                ]} />
-            ),
-          },
-        ]}
+        rowSelection={sel.rowSelection}
+        columns={cols}
         // 搜索是服务端条件（load 依赖 q）：被它筛空要说「筛选」而不是「还没有」。
         locale={{ emptyText: loadErr
           ? <EmptyState compact variant="error" title="工作空间没取到，以上方的加载失败提示为准" />

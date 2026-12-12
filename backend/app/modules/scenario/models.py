@@ -58,6 +58,8 @@ class Scenario(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # D295：所属项目版本（可空；新建取默认版本）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 乐观锁（Review Focus 5）
     step_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 冗余计数，列表不 N+1

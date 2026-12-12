@@ -43,6 +43,8 @@ export type PerfCase = {
   /** source != request 时的负载真相（组级 threads/loops/on_sample_error 都在这里面）。 */
   thread_groups: Record<string, unknown>[];
   env_id: string | null;
+  /** 绑定环境名（后端列表 IN 回填，查不到/未绑定为 null）。列表用它显示"这条会跑在哪个环境"。 */
+  env_name?: string | null;
   tags: string[];
   description: string | null;
   status: string;                    // normal | recycled

@@ -304,6 +304,9 @@ export const functionalApi = {
       { project_id: projectId, case_id: id }),
   updateCase: (id: string, body: CaseUpdateBody) =>
     patch<CaseRow>("/functional-cases/" + enc(id), body),
+  /** 列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sortCases: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/functional-cases/sort", body),
   deleteCase: (projectId: string, id: string) =>
     post<{ ok: boolean; affected: number }>("/functional-cases/" + enc(id) + "/delete",
       { project_id: projectId, case_id: id }),

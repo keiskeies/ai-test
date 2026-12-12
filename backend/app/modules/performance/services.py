@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import column, or_, select, table
 
 from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate
@@ -37,8 +37,10 @@ from app.modules.performance.executor_map import execute_plan as _execute_plan
 from app.modules.performance.executor_map import percentile as _percentile
 from app.modules.performance.jmx_schemas import ON_SAMPLE_ERRORS
 from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
+from app.shared.env_domains import DomainMissing, apply_domain, default_domain
 from app.shared.filters import _like
 from app.shared.pairs import pair_enabled, pair_kv, pair_rows
+from app.shared.vars import MissingVar, render
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
@@ -93,11 +95,27 @@ async def _last_run(db, case_id: str) -> PerfRun | None:
         .order_by(PerfRun.created_at.desc(), PerfRun.id.desc()).limit(1))).scalar_one_or_none()
 
 
-async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> schemas.PerfCaseOut:
+_ENVIRONMENT = table("environment", column("id"), column("name"))
+
+
+async def _env_names(db, env_ids: set[str]) -> dict[str, str]:
+    """环境名回填（跨域零横向 import：与 ui_test/case_services 同一条表名反射纪律）。"""
+    if not env_ids:
+        return {}
+    rows = (await db.execute(
+        select(_ENVIRONMENT.c.id, _ENVIRONMENT.c.name)
+        .where(_ENVIRONMENT.c.id.in_(sorted(env_ids))))).all()
+    return {e: n for e, n in rows}
+
+
+async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None,
+                    env_names: dict[str, str] | None = None) -> schemas.PerfCaseOut:
     last = await _last_run(db, c.id)
     # D295：版本名。列表传已查好的 map（一页一次 IN），单行调用由此处补查一次。
     if vnames is None:
         vnames = await version_names(db, c.project_id, {c.version_id})
+    if env_names is None:
+        env_names = await _env_names(db, {c.env_id} if c.env_id else set())
     return schemas.PerfCaseOut(
         id=c.id, project_id=c.project_id, name=c.name, method=c.method, url=c.url,
         headers=[list(h) for h in (c.headers or [])], body=dict(c.body or {}),
@@ -105,7 +123,8 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
         concurrency=c.concurrency, duration_seconds=c.duration_seconds,
         ramp_up_seconds=c.ramp_up_seconds, think_time_seconds=c.think_time_seconds,
         timeout_ms=c.timeout_ms, on_sample_error=c.on_sample_error or "continue",
-        env_id=c.env_id, tags=_tags_load(c.tags),
+        env_id=c.env_id, env_name=env_names.get(c.env_id or ""),
+        tags=_tags_load(c.tags),
         description=c.description, status=c.status, project_public=c.project_public,
         created_by=c.created_by, created_by_name=c.created_by_name,
         version_id=c.version_id, version_name=vnames.get(c.version_id or ""),
@@ -127,15 +146,49 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None) -> sc
 # 零改动。
 
 
-def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
+def _merged_headers(env_headers: list | None, own_headers: list | None) -> list:
+    """环境公共头打底、用例自己的头覆盖同名（大小写不敏感，同 API 执行链）。"""
+    own = [p for p in (own_headers or []) if pair_enabled(p)]
+    own_keys = {pair_kv(p)[0].lower() for p in own}
+    base = [p for p in (env_headers or [])
+            if pair_enabled(p) and pair_kv(p)[0].lower() not in own_keys]
+    return base + own
+
+
+async def _resolve_perf_env(c: PerfCase, ctx) -> dict[str, Any]:
+    """性能执行的环境层（全局 ⊕ 环境）。ctx=None 只出现在直接调执行器的单测里，
+    保持旧行为（不解析变量/域名）；HTTP 与 worker 两条路都带 ctx，走 env_resolve。"""
+    if ctx is None:
+        return {"vars": {}, "headers": [], "domains": [], "env_name": None}
+    spec = REGISTRY.get("env_resolve")
+    if spec is None:
+        raise ApiError("internal_error", "env_resolve 未注册（服务尚未初始化完成）", 500)
+    out = await spec.handler(spec.model.model_validate(
+        {"project_id": c.project_id, "env_id": c.env_id}), ctx)
+    data = out.model_dump()
+    return {
+        "vars": {str(k): str(v) for k, v in (data.get("vars") or [])},
+        "headers": list(data.get("headers") or []),
+        "domains": list(data.get("domains") or []),
+        "env_name": data.get("env_name") or None,
+    }
+
+
+def _build_request_kwargs(c: PerfCase, variables: dict[str, str] | None = None,
+                          env_headers: list | None = None) -> dict[str, Any]:
+    variables = variables or {}
     kwargs: dict[str, Any] = {}
-    if c.headers:
+    headers = _merged_headers(env_headers, c.headers)
+    if headers:
         # 读法走 pair_rows（= pair_kv 取前两位 + 第五位开关过滤）：`if len(h) == 2` 看着像防御，
         # 实际是 D378 那个洞——宽端的头存得进来（`perf_case_convert` 把 api 的 headers 原样塞进
         # PerfCase，绕过 perf 的窄校验），到这个推导里就静默消失，压测照跑照报成功，只是少发一个头。
-        kwargs["headers"] = dict(pair_rows(c.headers))
+        kwargs["headers"] = {render(str(k), variables): render(str(v), variables)
+                             for k, v in pair_rows(headers)}
     body = dict(c.body or {})
     typ, content = body.get("type", "none"), body.get("content")
+    if content:
+        content = render(str(content), variables)
     if typ == "json" and content:
         try:
             kwargs["json"] = json.loads(content)
@@ -153,7 +206,10 @@ def _build_request_kwargs(c: PerfCase) -> dict[str, Any]:
 
 async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = None,
                    _client: httpx.AsyncClient | None = None,
-                   on_sample_error: str = "continue") -> dict[str, Any]:
+                   on_sample_error: str = "continue",
+                   variables: dict[str, str] | None = None,
+                   env_headers: list | None = None,
+                   domains: list | None = None) -> dict[str, Any]:
     """真发请求直到 duration 截止，返回汇总指标 + 每秒样本（不落库，落库由调用方做）。
 
     concurrency 个 worker 同时在跑；ramp_up 把它们的**启动时刻**错峰摊到 [0, ramp_up]；
@@ -181,7 +237,17 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
     think = max(0.0, float(c.think_time_seconds))
     timeout = c.timeout_ms / 1000.0
     assertions = [dict(a) for a in (c.assertions or [])]
-    kwargs = _build_request_kwargs(c)
+    variables = variables or {}
+    try:
+        # 环境语义与 API 执行链同一套：先渲染 ${var}，相对路径再按默认域名补齐；
+        # 绝对地址原样发（imported 的 localhost URL 不会被环境域名偷偷改写）。
+        url = apply_domain(render(c.url, variables), domains or [], [])
+        kwargs = _build_request_kwargs(c, variables, env_headers)
+    except MissingVar as e:
+        raise ApiError("validation_error", "缺少变量：${" + e.name + "}", 422,
+                       {"var": e.name}) from e
+    except DomainMissing as e:
+        raise ApiError("validation_error", str(e), 422) from e
     policy = on_sample_error if on_sample_error in ON_SAMPLE_ERRORS else "continue"
     # record = (second_bucket, elapsed_ms, kind)  kind ∈ success/failed/error
     records: list[tuple[int, float, str]] = []
@@ -220,7 +286,7 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
                 kind = "error"
                 elapsed = (time.monotonic() - t0) * 1000
                 try:
-                    resp = await client.request(c.method.upper(), c.url, **kwargs)
+                    resp = await client.request(c.method.upper(), url, **kwargs)
                     elapsed = (time.monotonic() - t0) * 1000
                     text = resp.text
                     ok = _assert_ok(assertions, resp.status_code, resp.headers, text, elapsed)
@@ -324,18 +390,25 @@ async def run_load(c: PerfCase, *, transport: httpx.AsyncBaseTransport | None = 
 
 async def _metrics_for_case(c: PerfCase, ctx=None) -> dict[str, Any]:
     source = (c.source or "request").lower()
-    if source == "request":
-        return await run_load(c, on_sample_error=c.on_sample_error or "continue")
-    if source not in ("jmx", "scenario"):
+    if source not in ("request", "jmx", "scenario"):
         raise ApiError("conflict", f"暂不支持的执行来源：{source}", 409, {"source": source})
+    env = await _resolve_perf_env(c, ctx)
+    if source == "request":
+        return await run_load(c, on_sample_error=c.on_sample_error or "continue",
+                              variables=env["vars"], env_headers=env["headers"],
+                              domains=env["domains"])
     if not (c.thread_groups or []):
         raise ApiError("conflict", "用例没有落库的线程组快照，无法执行（请重新导入 JMX）", 409,
                        {"case_id": c.id})
     csv_bytes: dict[str, bytes] = {}
     if ctx is not None:
         csv_bytes = await _load_csv_blobs(ctx, c)
-    plan = _build_run_plan(list(c.thread_groups or []), list(c.csv_files or []), csv_bytes)
-    return await _execute_plan(plan, timeout_ms=c.timeout_ms)
+    base = default_domain(env["domains"])
+    plan = _build_run_plan(list(c.thread_groups or []), list(c.csv_files or []), csv_bytes,
+                           default_domain=base, env_vars=env["vars"])
+    return await _execute_plan(plan, timeout_ms=c.timeout_ms,
+                               env_vars=env["vars"], env_headers=env["headers"],
+                               default_domain=base)
 
 
 async def _load_csv_blobs(ctx, c: PerfCase) -> dict[str, bytes]:
@@ -469,7 +542,8 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
     page = await paginate(ctx.db, stmt, cursor_col=PerfCase.id, row_key=lambda r: r.id,
                           cursor=payload.cursor, size=payload.size)
     vnames = await version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
-    return Page(items=[await _case_out(ctx.db, c, vnames) for c in page.items],
+    env_names = await _env_names(ctx.db, {c.env_id for c in page.items if c.env_id})
+    return Page(items=[await _case_out(ctx.db, c, vnames, env_names) for c in page.items],
                 next_cursor=page.next_cursor)
 
 

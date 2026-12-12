@@ -48,6 +48,7 @@ from app.shared.custom_fields import (
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.object_change import ObjectChange, record_change
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.tags import join_tags, split_tags
 
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
@@ -541,7 +542,8 @@ async def functional_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResul
             FunctionalCaseFollower.user_id == ctx.user_id,
             FunctionalCaseFollower.project_id == payload.project_id)))
     stmt = stmt.where(FUNCTIONAL_CASE_LIST_FILTER.parse(payload.filter))
-    stmt = stmt.order_by(FunctionalCase.created_at.desc(), FunctionalCase.id.desc())
+    stmt = stmt.order_by(*sort_key(FunctionalCase), FunctionalCase.created_at.desc(),
+                         FunctionalCase.id.desc())
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     ids = [c.id for c in page.items]
     names = await _user_names(ctx.db, {c.created_by for c in page.items}
@@ -554,6 +556,23 @@ async def functional_case_list(payload: schemas.CaseListIn, ctx) -> ServiceResul
         **_case_out(c, names, custom.get(c.id, {}), versions.get(c.version_id or "")).model_dump(),
         followed=c.id in followed) for c in page.items],
         next_cursor=None, total=page.total)
+
+
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/functional-cases/sort", "tags": ["functional"], "status": 200},
+)
+async def functional_case_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, FunctionalCase,
+        (FunctionalCase.project_id == payload.project_id,
+         FunctionalCase.status == STATUS_NORMAL),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

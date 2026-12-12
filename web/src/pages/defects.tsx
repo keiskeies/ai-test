@@ -1,4 +1,4 @@
-// 缺陷管理列表（D191，补 MeterSphere 测试跟踪主链路里我们一直缺的那一格）。
+﻿// 缺陷管理列表（D191，补 MeterSphere 测试跟踪主链路里我们一直缺的那一格）。
 //
 // 后端契约：app/modules/defect/services.py（24 个 @service）+ D190 对账文档。
 // 口径三条，写错就是假门：
@@ -24,12 +24,13 @@ import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -412,6 +413,20 @@ function DefectsList() {
     },
   });
 
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await defectApi.sort({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
+
   // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
   useEffect(() => {
     if (selAllRef.current && selAllSigRef.current !== filterSig) {
@@ -664,6 +679,44 @@ function DefectsList() {
     return members.find((m) => m.user_id === id)?.name ?? "—";
   };
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 回收站没有批量动作（与原来「批量条只在正常视图出现」同口径），这里返回 null。
+  const defectBatchMenu: BatchMenuSpec | null = selected.length === 0 || inRecycled ? null : {
+    count: selected.length,
+    scope: selAll ? "all" : "page",
+    onClear: clearSel,
+    testId: "defect-batchbar",
+    actions: [
+      {
+        key: "tags", label: "批量编辑标签", testId: "defect-batch-tags",
+        onClick: () => { setBatchTags([]); setBatchAction("add_tags"); setBatchOpen(true); },
+      },
+      ...(canDelete ? [{
+        key: "del", label: "批量删除", danger: true as const, testId: "defect-batch-delete",
+        onClick: () => {
+          Modal.confirm({
+            centered: true, title: "把选中的 " + selected.length + " 个缺陷放入回收站？",
+            content: "软删，可随时恢复。", okText: "放入回收站", cancelText: "取消",
+            okButtonProps: { danger: true },
+            onOk: async () => {
+              const ids = selected.slice();
+              await defectApi.batchDelete(pid, ids);
+              message.open({
+                type: "success", duration: 8,
+                content: (<span>已放入回收站
+                  <Button type="link" size="small" data-testid="defect-undo-delete"
+                    onClick={() => void undoBatchDelete(ids)}>撤销</Button>
+                </span>),
+              });
+              clearSel();
+              await reload();
+            },
+          });
+        },
+      }] : []),
+    ],
+  };
+
   return (
     <div className="tp-fill tp-fill-body">
       <ListPanel toolbar={(<>
@@ -744,50 +797,16 @@ function DefectsList() {
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="defect-load-error"
             message="缺陷列表加载失败" description={loadError} />
         )}
-        {selected.length > 0 && !inRecycled && (
-          <BulkBar testId="defect-batchbar" count={selected.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {selected.length} 项</>}
-            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-            onClear={clearSel}
-            actions={(<>
-              <Button size="small" data-testid="defect-batch-tags"
-                onClick={() => { setBatchTags([]); setBatchAction("add_tags"); setBatchOpen(true); }}>
-                批量编辑标签
-              </Button>
-              {canDelete && (
-                <Button size="small" danger data-testid="defect-batch-delete"
-                  onClick={() => {
-                    Modal.confirm({
-                      centered: true, title: "把选中的 " + selected.length + " 个缺陷放入回收站？",
-                      content: "软删，可随时恢复。", okText: "放入回收站", cancelText: "取消",
-                      okButtonProps: { danger: true },
-                      onOk: async () => {
-                        const ids = selected.slice();
-                        await defectApi.batchDelete(pid, ids);
-                        message.open({
-                          type: "success", duration: 8,
-                          content: (<span>已放入回收站
-                            <Button type="link" size="small" data-testid="defect-undo-delete"
-                              onClick={() => void undoBatchDelete(ids)}>撤销</Button>
-                          </span>),
-                        });
-                        clearSel();
-                        await reload();
-                      },
-                    });
-                  }}>
-                  批量删除
-                </Button>
-              )}
-            </>)} />
-        )}
       </>)}>
       <AdminTable<DefectRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+        dragSort={canUpdate && !inRecycled && rows.length > 1
+          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "defect" } : undefined}
+        batchMenu={defectBatchMenu}
         rowSelection={{
           selectedRowKeys: selected,
           // D395：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
-          columnWidth: 64,
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           // 回收站没有批量动作（批量条只在正常视图出现），表头不提供「选择所有数据」，
           // 避免选中却无路可走；正常视图才是全选范围控件的用武之地。
           columnTitle: !inRecycled ? (

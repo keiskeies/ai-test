@@ -1,4 +1,4 @@
-// Skills（§11.4.25）：目录同步 + 列表 + 启停 + 查看全文（Markdown）。
+﻿// Skills（§11.4.25）：目录同步 + 列表 + 启停 + 查看全文（Markdown）。
 // 治理位 skill:manage 仅系统管理员。文件是真相源，页面上的「同步」才把差异搬进库；
 // 解析失败逐文件报告，且绝不动库里同名行（报错≠删除）。
 import { useCallback, useEffect, useState } from "react";
@@ -6,6 +6,7 @@ import {
   Alert, Badge, Button, Input, Modal, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import DrawerShell from "../ui/DrawerShell";
 import RowActions from "../ui/RowActions";
 import ReactMarkdown from "react-markdown";
@@ -13,6 +14,9 @@ import { ImportOutlined, ReloadOutlined } from "../ui/icons";
 import { get, post } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import ListPanel from "../ui/ListPanel";
+import type { ColumnsType } from "antd/es/table";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 
 interface Skill {
   id: string;
@@ -101,7 +105,7 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
     }
   }
 
-  const columns = [
+  const columns: ColumnsType<Skill> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, s: Skill) => (
@@ -158,6 +162,45 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
     ? items.filter((x) => (x.name + " " + x.description).toLowerCase().includes(needle))
     : items;
 
+  // 勾选列全站统一（2026-12-11）：关键词一变就清空勾选——被过滤掉的行不该留在批量条里。
+  const sel = useRowSelect<Skill>({
+    rows: shown, getId: (s) => s.id, testIdPrefix: "skill", resetKey: kw,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  /** 批量启停：逐条走与行内同一个 /skills/{id}/toggle。
+   *  没有「删除」这个批量口——Skill 行由目录同步产生，删文件后靠「同步」移除；
+   *  也没有批量接口，所以串行发并逐条记账（同 shared/batchRun 的口径）。 */
+  function batchToggle(enabled: boolean): void {
+    const targets = shown.filter((s) => sel.selected.includes(s.id) && s.enabled !== enabled);
+    if (!targets.length) {
+      message.warning("所选里没有需要" + (enabled ? "启用" : "停用") + "的 Skill");
+      return;
+    }
+    const doRun = async (): Promise<void> => {
+      setBatchBusy(true);
+      try {
+        const res = await runEach(targets,
+          (s) => post("/skills/" + s.id + "/toggle", { enabled }).then(() => undefined),
+          (s) => s.id, (s) => s.name);
+        announceBatch(res, enabled ? "已启用" : "已停用");
+        sel.clear();
+        await load();
+      } finally { setBatchBusy(false); }
+    };
+    if (!enabled) {
+      Modal.confirm({
+        centered: true,
+        title: "停用选中的 " + targets.length + " 个 Skill？",
+        content: "停用后不再进入系统提示，Agent 也读不到。",
+        okText: "停用", cancelText: "取消", okButtonProps: { danger: true },
+        onOk: doRun,
+      });
+      return;
+    }
+    void doRun();
+  }
+
   return (
     <>
       {/* 与「接口管理」同一套版式：工具栏（左筛选 / 右动作）+ 表 + 卡底脚注。 */}
@@ -195,6 +238,8 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
             </div>
           )} />
       ) : null}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没管理位时勾选列照常出现，动作退化为
+          真能用的「导出所选」（行内启停对无管理位也是置灰，所以这里不摆一个点了就 403 的钮）。 */}
       {failed ? (
         <div style={{ padding: 12 }}>
           <Alert type="error" showIcon data-testid="skill-load-failed"
@@ -202,7 +247,16 @@ export default function SkillTab({ canManage }: { canManage: boolean }) {
         </div>
       ) : (
         <AdminTable<Skill> rowKey="id" loading={loading} testId="skill-table"
-          tableMinWidth={900} columns={columns} dataSource={shown}
+          tableMinWidth={900} rowSelection={sel.rowSelection} columns={columns} dataSource={shown}
+          batchMenu={rowSelBatch(sel.bulk, canManage
+            ? [
+              { key: "enable", label: "批量启用", testId: "skill-batch-enable", onClick: () => batchToggle(true) },
+              { key: "disable", label: "批量停用", danger: true, testId: "skill-batch-disable", onClick: () => batchToggle(false) },
+            ]
+            : [{
+              key: "export", label: "导出所选", testId: "skill-batch-export",
+              onClick: () => exportRowsCsv(shown.filter((s) => sel.selected.includes(s.id)), columns, "Skills"),
+            }], "skill-batch-bar", batchBusy)}
           cardFooter={(
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">

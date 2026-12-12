@@ -37,6 +37,7 @@ from app.modules.ui_test.module_services import _ui_module
 from app.modules.ui_test.suite_services import _ui_suite
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.vars import check_placeholders, check_var_name
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -316,7 +317,11 @@ async def ui_case_list(payload: schemas.UiCaseListIn, ctx) -> ServiceResult:
     elif payload.suite_id:
         # 套件轴与模块轴正交（套件是跨模块编组，models.UiSuite docstring），可叠加。
         stmt = stmt.where(UiCase.suite_id == payload.suite_id)
-    stmt = stmt.order_by(UiCase.id)
+    # 2026-12-11：页码模式按手工顺序（sort=0 排最后）；键集模式仍按 id——
+    # 游标分页的谓词是 `id > cursor`，ORDER BY 不是 id 会跳行，两种模式在排序上
+    # 只能各守各的契约（前端列表用页码模式）。
+    stmt = stmt.order_by(*((*sort_key(UiCase), UiCase.id)
+                           if payload.current is not None else (UiCase.id,)))
     # D47-b 步 5a：cursor 与 current 二选一（同 api_definition_list / report_list）。
     # 「我在哪」的两套真相一起到场是调用方的 bug，静默择一会把错位藏进翻页里，所以大声 400。
     if payload.current is not None and payload.cursor is not None:
@@ -606,6 +611,24 @@ def _blocked(ref: dict, *, action: str, case_id: str) -> ApiError:
     tail = ("；先在场景里改引用，或确认要连带断掉这些步骤后带 force=true 重试" if action == "回收"
             else "；彻底删除不可回退，请先在场景里改引用（回收站里的用例也一样：回收 ≠ 解绑）")
     return ApiError("referenced_by_scenario", head + tail, 409, details)
+
+
+@service(
+    perm="ui:case:update", effect="write", name="ui_case_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/ui-cases/sort", "tags": ["ui"], "status": 200},
+)
+async def ui_case_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:case:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, UiCase,
+        (UiCase.project_id == payload.project_id,
+         visible_clause(UiCase, ctx),
+         UiCase.status == "normal"),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

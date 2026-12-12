@@ -23,6 +23,8 @@ const HIDDEN: React.CSSProperties = {
 };
 
 function Pane({ pane, active, routes }: { pane: Location; active: boolean; routes: RouteObject[] }) {
+  // 注意：pane 是「当前分组里最新一次地址」。切到同组的另一条子路由时，调用方给的是
+  // 新对象、key 不变，所以这里会重渲染——布局里的 aria-current 才能跟上。
   const element = useRoutes(routes, pane);
   // navigationType 只用于「这一次是 push/replace/pop」这类读数；pane 里的页面不依赖它。
   // 给 POP 表示「这是已经打开着的一页」。

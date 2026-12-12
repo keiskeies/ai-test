@@ -1,4 +1,4 @@
-// 项目成员（§11.4.27 Tab1）。
+﻿// 项目成员（§11.4.27 Tab1）。
 // 弹窗里的候选查找按账号/姓名而不是让人粘 UUID：UUID 的唯一来源 /system/users 是平台权限，
 // 项目管理员拿不到——所以后端开了 GET /project-member-candidates 这条项目范围内的查找。
 // 「加入项目」本身不是搜索而是授权：PUT 落库角色下拉当前值（默认 MEMBER），对已存在行整体覆盖。
@@ -11,6 +11,9 @@ import { del, get, put, ApiErr } from "../api/client";
 import type { CandidateRow, MemberRow, Page, RoleRow } from "../api/api";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import EmptyState from "../ui/EmptyState";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import {
   applyColumnPrefs, emptyFilter, isFilterEmpty,
@@ -50,6 +53,12 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
   // D245：高级搜索条件组 + 列设置偏好（视图按项目存；成员表本身在项目作用域内）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("member", MEMBER_COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：筛选一变就清空勾选，避免批量条上的条数与本表对不上。
+  const sel = useRowSelect<MemberRow>({
+    rows, getId: (r) => r.id, testIdPrefix: "member",
+    resetKey: projectId + JSON.stringify(advFilter),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -156,6 +165,30 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
     } catch { await load(); }
   }
 
+  /** 批量移出：后端只有单行 DELETE，逐条串行发并逐条记账（见 shared/batchRun.ts）。 */
+  function batchRemove(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "把选中的 " + targets.length + " 人移出本项目？",
+      content: "移出后他们立即失去本项目的访问权限；已分配的角色一并解除。",
+      okText: "移出", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => del("/projects/" + projectId + "/members/" + r.user_id).then(() => undefined),
+            (r) => r.id, (r) => r.account ?? r.user_id.slice(0, 8));
+          announceBatch(res, "已移出");
+          sel.clear();
+          await load();
+          onChanged?.();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
   return (
     <div data-testid="tab-members" className="tp-fill-tab">
       {/* D245：高级搜索三件套。条件是 WHERE（后端 MEMBER_LIST_FILTER），且始终在
@@ -189,9 +222,18 @@ export default function MembersTab({ projectId, canManage, canSaveView, canDelet
           description={denied ? "你已不是本项目成员或没有读取权限，刷新不会改变结论"
             : "可能是网络不通，点「刷新」重试"} />
       )}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没有管理权的人也有勾选列，
+          给他们一个真能用的动作（导出所选），而不是一个点了就 403 的假「移出」。 */}
       {/* 外壳只有 AdminTable 自己那一层 tp-tablecard：此前外面又包了一层 tp-card tp-tablecard，
           双白卡双描边 + 4px 手抄 padding（2026-11-22 审计定罪）。 */}
       <AdminTable<MemberRow> rowKey="id" loading={loading}
+        batchMenu={rowSelBatch(sel.bulk, canManage
+          ? [{ key: "remove", label: "批量移出", danger: true, testId: "member-batch-remove", onClick: batchRemove }]
+          : [{
+            key: "export", label: "导出所选", testId: "member-batch-export",
+            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "项目成员"),
+          }], "member-batch-bar", batchBusy)}
+        rowSelection={sel.rowSelection}
         columns={applyColumnPrefs(cols, colPref)} dataSource={rows}
         locale={{ emptyText: failed
           // catch 里 rows 不清（与 UsersTab 不同），但首拉就失败时 rows 本就是空——

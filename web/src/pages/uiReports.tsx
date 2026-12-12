@@ -1,15 +1,18 @@
-// UI 测试报告列表/详情（G06 / 计划 §6.3）：ui_case 执行结果的读面。
+﻿// UI 测试报告列表/详情（G06 / 计划 §6.3）：ui_case 执行结果的读面。
 // 骨架对齐 reports.tsx（报告中心）：页码分页（D47-b）、默认不含调试运行（Review Focus 11）、
 // 空态三归因（§6.5）、单主操作行钮（§3.1）。与报告中心的分工：那一页混排所有对象类型，
 // 这一页只讲 UI——详情不住独立路由（UI 报告没有独立的编辑上下文），行点开 Drawer。
-// 诚实条款：没有批量操作与删除——后端没有 UI 报告删除端点（执行记录是审计事实，§14），
-// 不做假按钮。
+// 诚实条款：没有删除——后端没有 UI 报告删除端点（执行记录是审计事实，§14），
+// 不做假按钮；勾选列照常存在，批量动作只有「导出所选」（2026-12-11 全站列表统一勾选）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Descriptions, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
+import { exportRowsCsv } from "../shared/batchRun";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
@@ -269,6 +272,11 @@ function UiReportsWorkbench() {
     errorText: "UI 报告加载失败",
   });
   const failed = error !== null;
+  // 勾选列全站统一（ui/useRowSelect.tsx）：报告没有删除端点，批量动作只有导出所选。
+  const sel = useRowSelect<UiReportItem>({
+    rows, total, getId: (r) => r.id, testIdPrefix: "ui-report",
+    resetKey: JSON.stringify(f),
+  });
 
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
     // 名称列不定宽：整表唯一的柔性列（scroll.x 地板见 NAME_FLOOR）。
@@ -345,9 +353,15 @@ function UiReportsWorkbench() {
           </FilterBar>
         </>
       )}>
+        {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 AdminTable 的 batchMenu。 */}
         <AdminTable<UiReportItem>
           rowKey="id" loading={loading} columns={cols} dataSource={rows}
-          pagination={false} scroll={{ x: columnsScrollX(cols, 0, NAME_FLOOR) }}
+          batchMenu={rowSelBatch(sel.bulk, [{
+            key: "export", label: "导出所选", testId: "ui-report-batch-export",
+            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "UI 报告"),
+          }], "ui-report-batch-bar")}
+          rowSelection={sel.rowSelection}
+          pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, NAME_FLOOR) }}
           onRow={(r) => ({
             "data-testid": "ui-reports-row",
             style: { cursor: "pointer" },

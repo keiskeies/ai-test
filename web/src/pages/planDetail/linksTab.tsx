@@ -1,4 +1,4 @@
-// 计划详情·关联用例页签（C1c：从 planDetail.tsx 抽出，自带取数）。
+﻿// 计划详情·关联用例页签（C1c：从 planDetail.tsx 抽出，自带取数）。
 //
 // 为什么整页签一起搬、而不是「页体保留 state + 传 props」：这一节的状态有 18 个
 // （列表 / 分页 / 类型过滤 / 勾选 / 全选态 / 忙态 / 环境清单 / 成员名单 / 精确结论），
@@ -14,9 +14,11 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowDownOutlined, ArrowUpOutlined, PlusOutlined } from "../../ui/icons";
+import { GripVertical } from "lucide-react";
 import SelectScopeTitle from "../../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../../ui/useRowSelect";
 import RowActions from "../../ui/RowActions";
-import BulkBar from "../../ui/BulkBar";
+import { BatchMenuProvider, type BatchMenuSpec } from "../../ui/batchMenu";
 import EmptyState from "../../ui/EmptyState";
 import { MAX_SELECT_ALL, fetchAllIds } from "../../shared/selectAll";
 import { can } from "../../auth/perms";
@@ -65,6 +67,8 @@ export default function LinksTab({
   const [linkType, setLinkType] = useState<string | null>(null);
   const [linksError, setLinksError] = useState<string | null>(null);
   const [busyLinkId, setBusyLinkId] = useState<string | null>(null);
+  /** 正在拖的行 id（拖拽排序用；dataTransfer 在 jsdom 里不存在，判断只认这个）。 */
+  const [dragId, setDragId] = useState<string | null>(null);
   // D206：勾选行（批量摘除）+ 项目成员名单（执行人下拉；拉不到就画短 id，不编名字）。
   const [picked, setPicked] = useState<string[]>([]);
   // D398：表头「选择所有数据 / 选择可见数据」（只在关联用例表；与场景页 D291 同口径）。
@@ -286,6 +290,22 @@ export default function LinksTab({
     } catch { /* toast 已在 client 弹 */ } finally { setBusyLinkId(null); }
   }
 
+  /** 拖拽排序（2026-12-11，照 MS 的六点把手）：把 fromId 挪到 toId 的位置，整批提交同一端点。
+   *  与上移/下移共用 canSortLinks 门（后端要求 link_ids 覆盖全部关联，子集会撞 sort_order）。 */
+  async function moveLinkTo(fromId: string, toId: string): Promise<void> {
+    const ids = links.map((l) => l.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    setBusyLinkId(fromId);
+    try {
+      await planApi.sortLinks(planId, { project_id: projectId, link_ids: ids });
+      await loadLinks();
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ } finally { setBusyLinkId(null); }
+  }
+
   /** D206：批量摘除（勾选行；只删关联行与该行人工结论，用例本体不动）。 */
   function removePicked(): void {
     if (picked.length === 0) return;
@@ -337,13 +357,23 @@ export default function LinksTab({
         );
       } },
     // D206 排序把手：只在 canSortLinks（本页覆盖全部关联）时出现——后端要求全覆盖。
-    { title: "顺序", key: "sort", width: 96,
+    // 2026-12-11 加六点拖拽把手（MS 同款）：拖到目标行即整批提交，与上移/下移同一端点。
+    { title: "顺序", key: "sort", width: 120,
       render: (_: unknown, r: PlanLinkRow) => {
         if (!canSortLinks) return null;
         const idx = links.findIndex((l) => l.id === r.id);
         const busy = busyLinkId === r.id;
         return (
           <Space size={2}>
+            <span className={"tp-draghandle" + (dragId === r.id ? " tp-draghandle--active" : "")}
+              draggable data-testid={"plan-link-drag-" + r.id} title="拖动调整顺序"
+              onDragStart={(e) => {
+                setDragId(r.id);
+                if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+              }}
+              onDragEnd={() => setDragId(null)}>
+              <GripVertical size={14} strokeWidth={2} />
+            </span>
             <Tooltip title={idx <= 0 ? "已在最前" : "上移一格"}>
               <Button size="small" type="text" icon={<ArrowUpOutlined />}
                 data-testid={"plan-link-up-" + r.id} disabled={busy || idx <= 0}
@@ -442,24 +472,25 @@ export default function LinksTab({
     );
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  const linkBatchMenu: BatchMenuSpec | null = !canLinkDelete || picked.length === 0 ? null : {
+    count: picked.length,
+    scope: linkSelAll ? "all" : "page",
+    onClear: clearPicked,
+    testId: "plan-link-batch-bar",
+    actions: [
+      { key: "remove", label: `批量摘除（${picked.length}）`, danger: true,
+        testId: "plan-link-batch-remove", onClick: removePicked },
+    ],
+  };
+
   return (
     <SectionCard title="关联用例" testId="plan-detail-links"
       actions={canLinkCreate && (
         <Button type="primary" size="small" icon={<PlusOutlined />}
           data-testid="plan-link-create" onClick={() => setPickerOpen(true)}>加关联</Button>
       )}>
-      {/* D206：勾选了才出现批量把手（不摆一个永远无效的按钮）。批量动作从卡头搬进批量条
-          （规范 §4.2）：卡头那条线宽度会随勾选抖动，且「已选 N 项」与动作被拆在两处。 */}
-      {canLinkDelete && picked.length > 0 && (
-        <BulkBar testId="plan-link-batch-bar" count={picked.length} scope={linkSelAll ? "all" : "page"}
-          pageLabel={<span data-testid="plan-link-batch-count">已选 {picked.length} 项</span>}
-          allLabel={<span data-testid="plan-link-batch-count">已全选当前筛选下 {picked.length} 项</span>}
-          onClear={clearPicked}
-          actions={(
-            <Button danger size="small" data-testid="plan-link-batch-remove"
-              onClick={removePicked}>批量摘除（{picked.length}）</Button>
-          )} />
-      )}
+      {/* 批量入口收进行首竖排 ⋮ 菜单（2026-12-11）：勾选了才在菜单里出现，卡头不摆永远多余的按钮。 */}
       {linksError && (
         <Alert type="error" showIcon style={{ marginBottom: 8 }} data-testid="plan-detail-links-error"
           message="关联列表加载失败" description={<EchoBlock text={linksError} />} />
@@ -488,8 +519,18 @@ export default function LinksTab({
             })),
           ]} />
       </div>
+      <BatchMenuProvider value={linkBatchMenu}>
       <Table<PlanLinkRow> size="small" rowKey="id" dataSource={links} columns={linkColumns}
         pagination={false}
+        onRow={(r) => (canSortLinks ? {
+          // 拖拽排序（2026-12-11）：把手是行内六点；落在哪一行就插到哪一行之前/之后。
+          onDragOver: (e) => { if (dragId) e.preventDefault(); },
+          onDrop: (e) => {
+            e.preventDefault();
+            if (dragId && dragId !== r.id) void moveLinkTo(dragId, r.id);
+            setDragId(null);
+          },
+        } : {})}
         rowSelection={canLinkDelete ? {
           selectedRowKeys: picked,
           // D398：手动勾/取消 = 退出「所有数据」模式
@@ -497,7 +538,8 @@ export default function LinksTab({
             linkSelAllRef.current = false; setLinkSelAll(false); setPicked(keys.map(String));
           },
           getCheckboxProps: (r: PlanLinkRow) => ({ disabled: busyLinkId === r.id }),
-          columnWidth: 64,
+          // 表头有「选择范围」箭头，用带箭头的那一档宽度（72 会让 ⋮ 越出勾选列）。
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           columnTitle: (
             <SelectScopeTitle testIdPrefix="plan-link"
               allSelected={linkSelAll}
@@ -523,6 +565,7 @@ export default function LinksTab({
             <Button type="primary" icon={<PlusOutlined />}
               data-testid="plan-link-create-empty" onClick={() => setPickerOpen(true)}>加关联</Button>
           ) : undefined} /> }} />
+      </BatchMenuProvider>
       {/* 页码与脚注并成一排（卡内脚注格 .tp-cardfoot，口径同列表页）：省下卡体里整整一行。 */}
       <div className="tp-cardfoot">
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">

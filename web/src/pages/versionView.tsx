@@ -23,6 +23,7 @@ import { versionApi, type ProjectVersion, type VersionOverview } from "../api/ve
 import { fmtTime } from "../shared/timefmt";
 import ListPanel from "../ui/ListPanel";
 import { FilterBar } from "../ui/Toolbar";
+import ProjectScopePicker from "../components/ProjectScopePicker";
 
 function fmtRange(start: string | null, end: string | null): string {
   if (!start && !end) return "未设置";
@@ -192,6 +193,9 @@ export default function VersionViewPage() {
     <div data-testid="page-version-view" className="tp-fill-stack">
       <PageHead title="版本视图"
         desc="选一个版本，看它下面五类资产的规模；卡片可直接跳到对应列表（落地即按该版本筛好）。" />
+      {/* 项目选择框：版本视图挂在「平台治理」下，顶栏那颗被隐藏（配置页惯例），
+          这里自己带一颗，口径与版本管理 / 环境管理一致。 */}
+      <div className="tp-scope-bar"><ProjectScopePicker /></div>
       <ProjectGate>{project ? <VersionViewWorkbench /> : null}</ProjectGate>
     </div>
   );

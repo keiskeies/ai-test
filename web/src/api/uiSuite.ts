@@ -201,6 +201,10 @@ export const uiSuiteApi = {
   update: (suiteId: string, body: UiSuiteUpdateBody) =>
     patch<UiSuiteRow>("/ui-suites/" + enc(suiteId), body),
 
+  /** 套件列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
+  sort: (body: { project_id: string; ids: string[] }) =>
+    post<{ updated: number }>("/ui-suites/sort", body),
+
   /** 放入回收站（容器专属：组内用例一条都不动——容器回收 ≠ 用例回收）。 */
   remove: (projectId: string, suiteId: string) =>
     post<{ ok: boolean }>("/ui-suites/" + enc(suiteId) + "/delete", { project_id: projectId }),

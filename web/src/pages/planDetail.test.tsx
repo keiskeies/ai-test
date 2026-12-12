@@ -1,4 +1,4 @@
-// 测试计划详情页（D183 步 6b）组件测试。fetch 全 mock，同 plans.test.tsx 手法（最新同族）。
+﻿// 测试计划详情页（D183 步 6b）组件测试。fetch 全 mock，同 plans.test.tsx 手法（最新同族）。
 // 这份文件防的谎，逐条编号：
 // ① 无 testplan:plan:read → 闸门一句人话，**任何请求一条都不发**（含 /status、/case-links、
 //    /reports、/envs——门在 effect 上，不在渲染里）；
@@ -1158,6 +1158,23 @@ describe("D206 执行人 / 排序 / 批量摘除", () => {
     });
   });
 
+  it("拖拽排序：拖动六点把手落到第 3 行 → POST sort 带重排后的全部 id", async () => {
+    mockBackend({ linksOnOnePage: true });
+    await renderSettled();
+    const handle = await screen.findByTestId("plan-link-drag-lk1");
+    const sec = screen.getByTestId("plan-detail-links");
+    const rows = sec.querySelectorAll(".ant-table-tbody tr.ant-table-row");
+    expect(rows.length).toBe(3);
+    fireEvent.dragStart(handle);
+    fireEvent.dragOver(rows[2]);
+    fireEvent.drop(rows[2]);
+    await waitFor(() => {
+      const c = calls.find((c) => c.method === "POST" && c.url.endsWith("/case-links/sort"));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", link_ids: ["lk2", "lk9", "lk1"] });
+    });
+  });
+
   it("批量摘除：勾选前不摆按钮；勾选后确认 → POST batch-delete 只带选中 id", async () => {
     mockBackend({ linksOnOnePage: true });
     await renderSettled();
@@ -1165,6 +1182,9 @@ describe("D206 执行人 / 排序 / 批量摘除", () => {
 
     const headerBox = document.querySelector("thead .ant-checkbox-input") as HTMLInputElement;
     fireEvent.click(headerBox);
+    // 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：展开后才在 DOM 里（按卡片圈定，页里不止一张表）
+    fireEvent.click(screen.getByTestId("plan-detail-links")
+      .querySelector('[data-testid="batch-menu-trigger"]') as HTMLElement);
     await waitFor(() => expect(screen.getByTestId("plan-link-batch-remove")).not.toBeNull());
     fireEvent.click(screen.getByTestId("plan-link-batch-remove"));
     // 只能认「批量摘除」这一个 confirm：Modal.confirm portal 在 cleanup 外，
@@ -1194,8 +1214,14 @@ describe("D206 执行人 / 排序 / 批量摘除", () => {
     await waitFor(() => expect(screen.getAllByTestId("plan-link-sel-menu").length).toBeGreaterThan(0));
     fireEvent.click(within(screen.getAllByTestId("plan-link-sel-menu")[0])
       .getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("plan-link-batch-count").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(screen.getByTestId("plan-detail-links")
+      .querySelector('[data-testid="batch-menu-trigger"]') as HTMLElement);
+    expect(screen.getByTestId("plan-link-batch-bar").textContent).toContain("批量处理（选中 205 项）");
     const size200 = calls.filter((c) => c.method === "GET" && c.url.includes("/case-links?")
       && new URL(c.url, "http://x").searchParams.get("size") === "200");
     expect(size200.length).toBe(2); // 200 + 5 两页

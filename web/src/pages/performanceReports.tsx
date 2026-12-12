@@ -1,4 +1,4 @@
-// 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
+﻿// 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Input, Select, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
@@ -6,10 +6,12 @@ import type { ColumnsType } from "antd/es/table";
 import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import ListPanel from "../ui/ListPanel";
 import AdminTable from "../ui/AdminTable";
+import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH } from "../ui/useRowSelect";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -64,15 +66,15 @@ const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
 ];
 const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
 
-/** 勾选列宽 32：沿用 api.tsx 的 API_SELECT_WIDTH 实测口径（16 内边距 ×2，
- *  16 复选框本体装得下，无数字推导就是拍脑袋）。 */
-const PERF_SELECT_WIDTH = 32;
+/** 勾选列宽走全站唯一值（2026-12-11 统一）：列里含 24px 的批量 ⋮ 槽，
+ *  勾选后数据列不会被往右推。scroll.x 的推导同步改用这个值。 */
+const PERF_SELECT_WIDTH = SELECT_COL_WIDTH;
 /** 柔性列（用例名）地板 220：沿用 api.tsx 对同类"名称/链接"单元格已实测过的
  *  API_NAME_FLOOR = 220（正文 13px 下常见用例名 + 16 内边距，两处同型内容同一把尺）。
- *  scroll.x = 定宽合计 + 32 + 220：默认可见定宽列 90+90+90+90+160+96 = 616，
- *  616 + 32 + 220 = 868 ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）
+ *  scroll.x = 定宽合计 + 勾选列 + 220：默认可见定宽列 90+90+90+90+160+96 = 616，
+ *  616 + 88 + 220 = 924 ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）
  *  ⇒ 横向溢出 0；窄屏（<1440）再收错误率与执行时间两列，定宽合计 366，
- *  366 + 32 + 220 = 618，同样不溢出。用例列吃掉 1182−648=534（1285 视口 379），
+ *  366 + 88 + 220 = 674，同样不溢出。用例列吃掉 1182−704=478（1285 视口 323），
  *  均高于地板，不会被挤出竖排。 */
 const PERF_NAME_FLOOR = 220;
 
@@ -278,29 +280,46 @@ function ReportsWorkbench() {
             <Select allowClear placeholder="结果" value={status} style={{ width: 120 }}
               onChange={(v) => setStatus(v)} options={Object.entries(STATUS).map(([value, m]) => ({ value, label: m.label }))} />
           </FilterBar>
-          {selected.length > 0 && (
-            <BulkBar testId="perf-reports-batch-bar" count={selected.length}
-              // 计数口径逐字不动（老页面是「已选 N 项」，BulkBar 默认那句是「条」）
-              pageLabel={<>已选 {selected.length} 项</>}
-              onClear={() => setSelected([])}
-              actions={(<>
-                {/* 「选 2 份」这条门槛写在 Tooltip 里：不够两份就点不动，原因悬停可见 */}
-                <Tooltip title={selected.length === 2 ? "对比选中的 2 份报告" : "对比需要恰好选中 2 份报告"}>
-                  <Button size="small" type="primary" ghost
-                    disabled={selected.length !== 2} data-testid="perf-compare"
-                    onClick={() => setCompareIds(selected)}>对比</Button>
-                </Tooltip>
-                <Button size="small" data-testid="perf-reports-clear-selection"
-                  onClick={() => setSelected([])}>取消选择</Button>
-              </>)} />
-          )}
+          {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：对比需要恰好 2 份，
+              不够两份就置灰，原因写在项名里（原来挂在 Tooltip 上，菜单里没有悬停语义）。 */}
         </>
       )}>
         <AdminTable<PerfRun> rowKey="id" loading={loading} dataSource={filtered} columns={shownCols}
+          batchMenu={selected.length === 0 ? null : {
+            count: selected.length,
+            onClear: () => setSelected([]),
+            testId: "perf-reports-batch-bar",
+            actions: [{
+              key: "compare", label: "对比选中的 2 份报告",
+              disabled: selected.length !== 2,
+              testId: "perf-compare",
+              onClick: () => setCompareIds(selected),
+            }],
+          }}
           // 定宽列合计 + 勾选列 32 + 柔性列地板 220：推导逐字写在 PERF_NAME_FLOOR 注释里。
           scroll={{ x: columnsScrollX(shownCols, PERF_SELECT_WIDTH, PERF_NAME_FLOOR) }}
           rowSelection={{ selectedRowKeys: selected,
             onChange: (keys) => setSelected(keys.map(String)),
+            columnWidth: SELECT_COL_WIDTH,
+            // 表头恒用 SelectScopeTitle（全站统一）：单页列表不画范围箭头，
+            // 但 ⋮ 那格恒占位，勾选后数据列不位移。
+            columnTitle: (
+              <SelectScopeTitle testIdPrefix="perf-report"
+                allSelected={false}
+                pageAll={filtered.length > 0 && filtered.every((r) => selected.includes(r.id))}
+                pageSome={filtered.some((r) => selected.includes(r.id))}
+                visibleCount={filtered.length} totalCount={filtered.length}
+                scope={false}
+                onToggle={(on) => {
+                  // 对比只接受 2 份：全选在这里没有语义，勾上就取前两条并说明原因，
+                  // 不假装「全选成功」。
+                  if (!on) { setSelected([]); return; }
+                  setSelected(filtered.slice(0, 2).map((r) => r.id));
+                  if (filtered.length > 2) message.info("对比最多 2 份，已选前 2 条");
+                }}
+                onPickVisible={() => {}}
+                onSelectAll={() => {}} />
+            ),
             getCheckboxProps: (r) => ({ disabled: selected.length >= 2 && !selected.includes(r.id) }),
           }}
           locale={{ emptyText: <EmptyState

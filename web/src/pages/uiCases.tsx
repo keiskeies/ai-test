@@ -1,4 +1,4 @@
-// UI 用例列表页（§11.5.4，T17 交付完整版；D73 补回收站）。
+﻿// UI 用例列表页（§11.5.4，T17 交付完整版；D73 补回收站）。
 // 契约（nav.spec.mjs 钉死）：根 testid `page-ui-cases` + PageHead「UI 用例」+ ProjectGate，
 // 标题只登记给顶栏面包屑（正文里不再画标题块）。正常视图六列 = 名称 | 优先级 | 启用 | 最近结果 | 负责人 | 更新时间。
 // 名称点击进详情编辑器（最近结果列读后端冗余列，debug 不回写——列表不会把过程演成结论）。
@@ -26,8 +26,9 @@ import { useServerList } from "../shared/useServerList";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
@@ -288,6 +289,20 @@ function CasesList() {
       setShownRecycled(q.inRecycled);
     },
   });
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await uiApi.sortCases({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
 
   // ── D396：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
   /** 只选当前页（MS 的「选择可见数据」） */
@@ -704,49 +719,10 @@ function CasesList() {
           回收站里的用例可恢复；彻底删除要逐字输名
         </Typography.Text>
       )}
-      {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；正常视图 [批量回收]，
+      {/* D273 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单，不再插一条横条）：正常视图 [批量回收]，
           回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
-          2026-12-03 换成共享 BulkBar：计数/清空/排序位由组件给，页面只管动作与文案口径
-          （「已选 N 项」「已全选当前筛选下 N 项」逐字保留，D396 的全选语义在这两句里）。 */}
-      {/* D307：批量条按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
-          所以没有删除位的成员也配看见这条（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
-      {(canDelete || canUpdate) && !inRecycled && selected.length > 0 && (
-        <BulkBar testId="ui-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<>已选 {selected.length} 项</>}
-          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-          onClear={clearSel}
-          actions={(<>
-            {canUpdate && (
-              <Button size="small" data-testid="ui-case-batch-move"
-                onClick={() => { setMoveTarget("__unfiled__"); setMoveOpen(true); }}>移动到模块</Button>
-            )}
-            {/* G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
-                排序按 BulkBar 纪律「安全→中性→不可逆」：改编组在回收之前、取消选择压轴。 */}
-            {canUpdate && (
-              <Button size="small" data-testid="ui-case-batch-suite"
-                onClick={() => { setSuiteTarget(undefined); setSuiteModal(true); }}>移入套件</Button>
-            )}
-            {canUpdate && (
-              <Button size="small" data-testid="ui-case-batch-unassign" onClick={batchUnassignSuite}>移出套件</Button>
-            )}
-            {canDelete && (
-              <Button size="small" danger data-testid="ui-case-batch-delete"
-                loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-            )}
-            <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
-      {canUpdate && inRecycled && selected.length > 0 && (
-        <BulkBar testId="ui-case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<>已选 {selected.length} 项</>}
-          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-          onClear={clearSel}
-          actions={(<>
-            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="ui-case-batch-restore"
-              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-            <Button size="small" data-testid="ui-case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
+          D307：批量项按能力显示——「移动到模块」挂 ui:case:update（不是 delete），
+          所以没有删除位的成员也配看见（旧条件 canDelete 会把他能做的事一并藏掉）。 */}
       {/* 刻意不给 ×：脚注（:251）与空态都读 loadError，关掉这条会把「用例没取到」
           擦成「还没有 UI 用例」——一条能消证的错误提示，比没有提示更会骗人。 */}
       {loadError && (
@@ -774,13 +750,39 @@ function CasesList() {
       )}
       </>)}>
       <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+        dragSort={canUpdate && !inRecycled && rows.length > 1
+          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-case" } : undefined}
         pagination={false}
+        batchMenu={selected.length === 0 ? null : {
+          count: selected.length,
+          totalCount: total,
+          scope: selAll ? "all" : "page",
+          onSelectAll: selAll ? undefined : () => void selectAllData(),
+          onClear: clearSel,
+          testId: "ui-case-batch-bar",
+          busy: batchRemoving || batchRestoring,
+          actions: inRecycled
+            ? (canUpdate ? [{ key: "restore", label: "批量恢复", testId: "ui-case-batch-restore", onClick: batchRestore }] : [])
+            : [
+              ...(canUpdate ? [
+                { key: "move", label: "移动到模块", testId: "ui-case-batch-move",
+                  onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
+                // G04：套件编组两个动作同挂 ui:case:update（batch_suite 的 ctx.require 就是它）。
+                { key: "suite", label: "移入套件", testId: "ui-case-batch-suite",
+                  onClick: () => { setSuiteTarget(undefined); setSuiteModal(true); } },
+                { key: "unassign", label: "移出套件", testId: "ui-case-batch-unassign", onClick: batchUnassignSuite },
+              ] : []),
+              ...(canDelete ? [{
+                key: "delete", label: "批量回收", danger: true, testId: "ui-case-batch-delete", onClick: batchRemove,
+              }] : []),
+            ],
+        }}
         rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
           // D396：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
-          columnWidth: 64,
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           columnTitle: (
             <SelectScopeTitle testIdPrefix="ui-case"
               allSelected={selAll}
@@ -858,6 +860,13 @@ function CasesList() {
             ) : (
               <StatusDot tone={v ? "ok" : "muted"}>{v ? "启用" : "停用"}</StatusDot>
             )) },
+          // 环境列：后端列表已按 env_id 批量回填 env_name（case_services._name_backfill），
+          // 之前前端没画 = 执行/调试用的环境在列表里完全不可见。执行链确实消费它
+          // （debug_services 的 c.env_id），所以这一列是事实，不是装饰。
+          { title: "环境", key: "env", width: 110, render: (_, r) => (
+            <span data-testid={"ui-case-env-" + r.id}>
+              {r.env_name ?? <Typography.Text type="secondary">未配环境</Typography.Text>}
+            </span>) },
           { title: "最近结果", key: "last", width: 110, render: (_, r) => {
             if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
             const m = STATUSES[r.last_run_status] ?? null;

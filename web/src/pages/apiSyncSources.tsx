@@ -1,4 +1,4 @@
-// G15 · OpenAPI/Swagger 同步源管理（后端 sync_services.py 五端点自 2026-11 起就在，
+﻿// G15 · OpenAPI/Swagger 同步源管理（后端 sync_services.py 五端点自 2026-11 起就在，
 // 前端此前只有 schedules.tsx 下拉里一次裸 fetch——能选不能建，用户根本没法登记源）。
 //
 // 权限门（与后端派发逐字对齐，不是抄装饰器注释）：core/service.py 的 HTTP 派发
@@ -19,11 +19,14 @@ import { Alert, Button, Input, Select, Space, Tag, Tooltip, Typography, message,
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
 import EmptyState from "../ui/EmptyState";
 import DrawerShell from "../ui/DrawerShell";
 import ModalShell from "../ui/ModalShell";
+import { useRowSelect, SELECT_COL_WIDTH } from "../ui/useRowSelect";
+import { announceBatch, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -290,6 +293,38 @@ function SourcesPanel() {
     (!keyword.trim() || r.url.toLowerCase().includes(keyword.trim().toLowerCase()))
     && (!sourceFilter || r.source === sourceFilter)), [rows, keyword, sourceFilter]);
 
+  // 勾选列全站统一（2026-12-11）：勾的就是表里画着的那批行（filtered），关键词/类型一变
+  // 就清空——跨筛选的残留勾选会让批量条上的条数对不上眼前这张表。本表不分页，不涉及切页。
+  const sel = useRowSelect<SyncSourceRow>({
+    rows: filtered, getId: (r) => r.id, testIdPrefix: "sync-src",
+    resetKey: projectId + "|" + keyword.trim() + "|" + (sourceFilter ?? ""),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  /** 批量移除：后端只有单行 POST /api-sync-sources/{id}/delete（体内要 project_id/source_id），
+   *  逐条串行并逐条记账；只删配置行，已同步进来的接口不动（与行级删除同一口径）。 */
+  function batchRemove(): void {
+    const targets = filtered.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "移除选中的 " + targets.length + " 条同步源？",
+      content: "只删同步配置，已同步进来的接口不会被动；URL 是这条源唯一的身份。",
+      okText: "移除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => syncApi.remove(r.id, { project_id: projectId, source_id: r.id }).then(() => undefined),
+            (r) => r.id, (r) => r.url);
+          announceBatch(res, "已移除");
+          sel.clear();
+          await reload();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
   const upsert = (row: SyncSourceRow) => setRows((prev) => {
     const i = prev.findIndex((r) => r.id === row.id);
     if (i < 0) return [...prev, row];
@@ -395,8 +430,17 @@ function SourcesPanel() {
             options={Object.entries(SOURCE_META).map(([value, m]) => ({ value, label: `${m.label}（${value}）` }))} />
         </FilterBar>
       </>)}>
+        {/* 权限门在页体：本面板只对 can("api:def:create") 渲染（后端六条 @service 同一把尺，
+            能看列表就能建/改/删/跑），所以批量移除恒是真动作；没有这位的人看到的是 PermEmpty
+            而不是一张带假删除钮的表——这里不需要「退化成导出」的分支。
+            批量入口 2026-12-11 收进行首竖排 ⋮ 的菜单（见 batchMenu），不再在表上方插一条横条。 */}
         <AdminTable<SyncSourceRow> rowKey="id" loading={loading} dataSource={filtered} columns={shownCols}
-          scroll={{ x: columnsScrollX(shownCols, 0, 240) }}
+          batchMenu={rowSelBatch(sel.bulk, [{
+            key: "remove", label: "批量移除", danger: true, testId: "sync-src-batch-remove", onClick: batchRemove,
+          }], "sync-src-batch-bar", batchBusy)}
+          // 勾选列宽（SELECT_COL_WIDTH = 72）计入横向溢出的那笔账（columnsScrollX 的 selectWidth 就是它）。
+          rowSelection={sel.rowSelection}
+          scroll={{ x: columnsScrollX(shownCols, SELECT_COL_WIDTH, 240) }}
           locale={{ emptyText: (
             <EmptyState testId="sync-src-empty"
               variant={loadError ? "error" : isFiltered ? "filtered" : "first"}

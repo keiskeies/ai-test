@@ -163,6 +163,7 @@ class PerfCaseOut(BaseModel):
     timeout_ms: int = 10000
     on_sample_error: str = "continue"
     env_id: str | None = None
+    env_name: str | None = None
     tags: list[str] = []
     description: str | None = None
     status: str = "normal"

@@ -1,4 +1,4 @@
-// 产品化改版契约（2026-12-03）：把「列治理 + 行操作合并 + 品牌细节」钉成会红的门。
+﻿// 产品化改版契约（2026-12-03）：把「列治理 + 行操作合并 + 品牌细节」钉成会红的门。
 //
 // jsdom 不排表，所以这里从源码断言（同 api.columns.contract.test.ts 的路子）：
 // 读不到文件就抛错，不 skip。
@@ -124,9 +124,14 @@ describe("空态与批量条统一（第二轮）", () => {
     expect(bad.map((f) => f.replace(/\\/g, "/"))).toEqual([]);
   });
 
-  it("批量条走共享 BulkBar（功能用例 / 缺陷）", () => {
-    for (const f of ["pages/functionalCases.tsx", "pages/defects.tsx"]) {
-      expect(read(f), f + " 没接 BulkBar").toContain("BulkBar");
+  it("批量入口统一走行首竖排 ⋮ 菜单（batchMenu），不再往表上方插一条横条", () => {
+    // 2026-12-11 业主裁定：批量动作收进行首竖排 ⋮ 的小弹窗，列表页不许再出现 BulkBar 那种
+    // 插进 DOM 的第二层横条（勾选一变整张表被顶下去）。
+    for (const f of ["pages/functionalCases.tsx", "pages/defects.tsx", "pages/scenes.tsx",
+      "pages/api.tsx", "pages/plans.tsx", "pages/adbCases.tsx", "pages/uiCases.tsx"]) {
+      const src = read(f);
+      expect(src, f + " 没接 batchMenu").toContain("batchMenu");
+      expect(src, f + " 还在用 BulkBar").not.toContain("BulkBar");
     }
   });
 

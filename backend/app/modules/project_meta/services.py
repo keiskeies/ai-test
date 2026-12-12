@@ -538,7 +538,7 @@ async def project_template_copy(payload: schemas.TemplateCopyIn, ctx) -> schemas
     description="模板作用域开关（当前只有项目级；组织级随三级组织模型）",
     http={"method": "GET", "path": "/template-enable-config", "tags": ["project_meta"]},
 )
-async def project_template_enable_config(payload: schemas.TemplateListIn,
+async def project_template_enable_config(payload: schemas.TemplateEnableConfigIn,
                                          ctx) -> schemas.TemplateEnableConfigOut:
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("project:template:read")

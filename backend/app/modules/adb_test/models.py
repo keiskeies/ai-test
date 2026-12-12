@@ -113,3 +113,5 @@ class AdbCase(ProjectScopedMixin, TimestampMixin, Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_run_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

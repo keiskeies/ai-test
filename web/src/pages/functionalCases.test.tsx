@@ -564,13 +564,21 @@ async function pick(testid: string, label: string): Promise<void> {
 const rowBoxes = (): HTMLInputElement[] =>
   Array.from(document.querySelectorAll(".ant-table-tbody input[type='checkbox']")) as HTMLInputElement[];
 
+/** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。
+ *  只点**表格行里**那一枚（左树的「更多操作」也叫这个名字，按 aria-label 取会先撞上它）。 */
+async function openFcBatchMenu(testId = "fc-batch-bar"): Promise<HTMLElement> {
+  const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+  if (!more) throw new Error("这一行没有 ⋯ 菜单");
+  fireEvent.click(more);
+  return screen.findByTestId(testId);
+}
+
 async function selectFirstTwoRows(): Promise<void> {
   await waitFor(() => expect(rowBoxes().length).toBe(2));
   fireEvent.click(rowBoxes()[0]);
   fireEvent.click(rowBoxes()[1]);
-  // 计数在批量条的「已选 N 项」那一格（接口页口径），不在按钮文案里——
-  // 按钮文案带计数会让工具栏/批量条宽度随勾选抖动。
-  await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent).toContain("已选 2 项"));
+  // 计数在菜单分组标题里（接口页口径），不在按钮文案里——按钮文案带计数会让菜单随勾选抖动。
+  await openFcBatchMenu();
 }
 
 // ── D395：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）────────────────
@@ -606,8 +614,9 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("fc-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => expect(rowBoxes().length > 0 && rowBoxes().every((b) => b.checked)).toBe(true));
+    expect((await openFcBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     expect(size200Calls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("fc-copy"));
@@ -630,7 +639,8 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("fc-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("fc-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("fc-sel-menu")).getByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(screen.getByTestId("fc-batch-bar").textContent).toContain("已选 20 项"));
+    await waitFor(() => expect(rowBoxes().length > 0 && rowBoxes().every((b) => b.checked)).toBe(true));
+    expect((await openFcBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200Calls()).toBe(before);
   });
 });
@@ -1112,7 +1122,8 @@ describe("D253 回收站批量恢复", () => {
     await waitFor(() => expect(rowBoxes().length).toBe(2));
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("fc-batch-restore"));
+    await openFcBatchMenu();
+    fireEvent.click(screen.getByTestId("fc-batch-restore"));
     await screen.findAllByText(/恢复所选 2 条用例/);
     // 静态 confirm 的按钮取「最后一组 confirm 的主按钮」——同套件里若残留别的弹窗，
     // 按 role=dialog 摸到的可能是它，按文案找按钮又会撞 antd 的两字插空格。
@@ -1188,7 +1199,8 @@ describe("D254 回收站批量彻底删除", () => {
     await waitFor(() => expect(rowBoxes().length).toBe(2));
     fireEvent.click(rowBoxes()[0]);
     fireEvent.click(rowBoxes()[1]);
-    fireEvent.click(await screen.findByTestId("fc-batch-purge"));
+    await openFcBatchMenu();
+    fireEvent.click(screen.getByTestId("fc-batch-purge"));
 
     const summary = await screen.findByTestId("fc-batch-purge-summary");
     expect(summary.textContent).toContain("登录成功");

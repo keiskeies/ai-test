@@ -1,4 +1,4 @@
-// 功能用例列表（D193）：第 5 份模块树 + 用例本体 + 回收站 + 动态字段。
+﻿// 功能用例列表（D193）：第 5 份模块树 + 用例本体 + 回收站 + 动态字段。
 // 模块树复用 ModuleTree（apiBase=/functional-modules），但本域模块回收是**非空拒绝**
 // （deleteHint 写明），不承诺「资产转未分类」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,12 +17,13 @@ import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ListPanel from "../ui/ListPanel";
 import EditorField from "../ui/EditorField";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
@@ -609,6 +610,7 @@ function CasesList() {
     ...(axes.followedOnly ? { followed_by_me: true } : {}),
     ...(isFilterEmpty(axes.filter) ? {} : { filter: JSON.stringify(axes.filter) }),
   }), []);
+
   /** 筛选指纹：全选模式只对「按下全选时的那套条件」负责；任何筛选变化都退出。 */
   const filterSig = JSON.stringify([pid, selected, priority, keyword, tagFilter, versionFilter,
     inRecycled, followedOnly, isFilterEmpty(advFilter) ? null : advFilter]);
@@ -641,6 +643,20 @@ function CasesList() {
       if (!selAllRef.current) setSelectedIds([]);
     },
   });
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await functionalApi.sortCases({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
 
   // D395：换筛选 = 换集合，退出全选模式并清空；同筛选下翻页保留跨页全量。
   useEffect(() => {
@@ -1028,6 +1044,39 @@ function CasesList() {
     void loadStats(statsGroup);
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 选择「全部」仍走表头范围箭头（SelectScopeTitle），菜单里不重复。
+  const fcBatchMenu: BatchMenuSpec | null = selectedIds.length === 0 ? null : inRecycled ? {
+    count: selectedIds.length,
+    scope: selAll ? "all" : "page",
+    onClear: clearSel,
+    testId: "fc-batch-bar",
+    busy: restoring,
+    actions: [
+      ...(canUpdate ? [{
+        key: "restore", label: "批量恢复", testId: "fc-batch-restore",
+        onClick: () => batchRestore(),
+      }] : []),
+      ...(canDelete ? [{
+        key: "purge", label: "批量彻底删除", danger: true as const, testId: "fc-batch-purge",
+        onClick: () => { setBatchPurgeWord(""); setBatchPurgeOpen(true); },
+      }] : []),
+    ],
+  } : {
+    count: selectedIds.length,
+    scope: selAll ? "all" : "page",
+    onClear: clearSel,
+    testId: "fc-batch-bar",
+    actions: [
+      ...(canCreate ? [{
+        key: "export", label: "导出所选", testId: "fc-export-selected",
+        onClick: () => void exportSelected(),
+      }] : []),
+      ...(canUpdate ? [{ key: "edit", label: "批量编辑", testId: "fc-batch-edit", onClick: openBatch }] : []),
+      ...(canCreate ? [{ key: "copy", label: "批量复制", testId: "fc-copy", onClick: openCopy }] : []),
+    ],
+  };
+
   return (
     <div className="tp-fill tp-fill-body" style={{ flexDirection: "row", alignItems: "stretch" }}>
       {!(showMind && mindFull) && (
@@ -1199,54 +1248,15 @@ function CasesList() {
                 </Button>
               )}
             </>)} />
-          {/* 批量条（接口页口径）：选中才出现，另起一行，不挤工具栏。以前 5 枚带计数的
-              批量按钮常驻右段，工具栏宽度随勾选抖动，未选中时也占着一整行位置。 */}
-          {inRecycled && selectedIds.length > 0 && (
-            <BulkBar testId="fc-batch-bar" count={selectedIds.length} scope={selAll ? "all" : "page"}
-              pageLabel={<>已选 {selectedIds.length} 项</>}
-              allLabel={<>已全选当前筛选下 {selectedIds.length} 项</>}
-              onClear={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}
-              actions={(<>
-                {canUpdate && (
-                  <Button size="small" type="primary" ghost data-testid="fc-batch-restore"
-                    loading={restoring} onClick={batchRestore}>批量恢复</Button>
-                )}
-                {canDelete && (
-                  <Button size="small" danger data-testid="fc-batch-purge"
-                    onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>批量彻底删除</Button>
-                )}
-                <Button size="small" data-testid="fc-clear-selection"
-                  onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
-                  取消选择</Button>
-              </>)} />
-          )}
-          {!inRecycled && selectedIds.length > 0 && (
-            <BulkBar testId="fc-batch-bar" count={selectedIds.length} scope={selAll ? "all" : "page"}
-              pageLabel={<>已选 {selectedIds.length} 项</>}
-              allLabel={<>已全选当前筛选下 {selectedIds.length} 项</>}
-              onClear={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}
-              actions={(<>
-                {canCreate && (
-                  <Button size="small" type="primary" ghost icon={<ExportOutlined />}
-                    data-testid="fc-export-selected" onClick={() => void exportSelected()}>导出所选</Button>
-                )}
-                {canUpdate && (
-                  <Button size="small" data-testid="fc-batch-edit" onClick={openBatch}>批量编辑</Button>
-                )}
-                {canCreate && (
-                  <Button size="small" data-testid="fc-copy" onClick={openCopy}>批量复制</Button>
-                )}
-                <Button size="small" data-testid="fc-clear-selection"
-                  onClick={() => { selAllRef.current = false; setSelAll(false); setSelectedIds([]); }}>
-                  取消选择</Button>
-              </>)} />
-          )}
           {loadError && (
             <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="fc-load-error"
               message="用例列表加载失败" description={loadError} />
           )}
         </>)}>
         <AdminTable<CaseRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+        dragSort={canUpdate && !inRecycled && rows.length > 1
+          ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "functional-case" } : undefined}
+          batchMenu={fcBatchMenu}
           rowSelection={canUpdate ? {
             selectedRowKeys: selectedIds,
             // D395：手动勾/取消 = 退出「所有数据」模式（从这一刻起选择是可见集合的子集）
@@ -1255,7 +1265,7 @@ function CasesList() {
               setSelAll(false);
               setSelectedIds(keys.map(String));
             },
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             fixed: true,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="fc"

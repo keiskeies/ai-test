@@ -1,4 +1,4 @@
-// 用户组接进信息架构（G3 / 计划 6.4）：平台设置页里直接进「组织 → 用户组」。
+﻿// 用户组接进信息架构（G3 / 计划 6.4）：平台设置页里直接进「组织 → 用户组」。
 //
 // 此前用户组只藏在「组织」列表某一行的 ⋯ 菜单里（OrgTab），没有自己的入口——
 // 找它的人要先知道"用户组住在组织下面"。这一页把这条路径摆平：选组织 → 看组列表
@@ -14,11 +14,15 @@
 // 选择器里，但读组列表必然 403——所以选中它时如实说读不到，而不是演成「还没有用户组」。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Button, Select, Space, Tag, Typography } from "antd";
+import { Button, Modal, Select, Space, Tag, Typography } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import { ReloadOutlined } from "../ui/icons";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import { ORG_CAP, ORG_CAP_OPTIONS, hasCap, orgApi, type OrgGroupRow, type OrgItem } from "../api/org";
 import OrgGroupDrawer from "./OrgGroupDrawer";
@@ -77,6 +81,60 @@ export default function UserGroupsTab() {
   // 抽屉里每个请求都会 403，开一扇必 403 的门比不给按钮坏。
   const canManage = org !== null && hasCap(org, ORG_CAP.group);
 
+  // 勾选列全站统一（2026-12-11）：换组织就清空勾选——组列表整体换了一批行。
+  const sel = useRowSelect<OrgGroupRow>({
+    rows: groups, getId: (g) => g.id, testIdPrefix: "usergroup", resetKey: orgId ?? "",
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  /** 批量删除：后端只有单行 /system/orgs/groups/delete，逐条串行发并逐条记账。 */
+  const batchRemove = (): void => {
+    const targets = groups.filter((g) => sel.selected.includes(g.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个用户组？组员关系一并清掉。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (g) => orgApi.removeGroup(g.id).then(() => undefined),
+            (g) => g.id, (g) => g.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await loadGroups();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  };
+
+  const cols: ColumnsType<OrgGroupRow> = [
+    { title: "名称", dataIndex: "name", key: "name", render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
+    {
+      title: "说明", dataIndex: "description", key: "desc",
+      render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
+    },
+    { title: "组员", dataIndex: "member_count", key: "mc", width: 80 },
+    {
+      title: "管理位", dataIndex: "perms", key: "perms",
+      render: (v: string[]) => (v.length
+        ? <Space size={4} wrap>{v.map((p) => <Tag key={p}>{CAP_LABEL[p] ?? p}</Tag>)}</Space>
+        : <span className="tp-text-sm">只读</span>),
+    },
+    {
+      // 唯一动作是「管理」——整套编辑/组员都住在复用的 OrgGroupDrawer 里，
+      // 行内不再摊第二套动作（单个动作按规范 §3 不包菜单）。钮开的是本组织的
+      // 组管理抽屉（抽屉管整组集合），testId 按行给只是让测试锚点唯一。
+      title: "", key: "ops", width: 96, render: (_: unknown, r: OrgGroupRow) => (
+        canManage
+          ? <Button size="small" data-testid={"user-groups-manage-" + r.id}
+              onClick={() => setDrawerOpen(true)}>管理</Button>
+          : <span className="tp-text-sm">—</span>
+      ),
+    },
+  ];
+
   return (
     <div data-testid="user-groups-tab" className="tp-fill-body">
       <ListPanel toolbar={(<>
@@ -96,33 +154,18 @@ export default function UserGroupsTab() {
           <Typography.Text type="danger" data-testid="user-groups-error">{groupErr}</Typography.Text>
         )}
       </>)}>
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没管理位时勾选照样出现，
+          但动作退化为真能用的「导出所选」，不摆一枚点了必然 403 的「批量删除」。 */}
       <AdminTable<OrgGroupRow> rowKey="id" dataSource={groups}
+        batchMenu={rowSelBatch(sel.bulk, canManage
+          ? [{ key: "remove", label: "批量删除", danger: true, testId: "usergroup-batch-remove", onClick: batchRemove }]
+          : [{
+            key: "export", label: "导出所选", testId: "usergroup-batch-export",
+            onClick: () => exportRowsCsv(groups.filter((g) => sel.selected.includes(g.id)), cols, "用户组"),
+          }], "usergroup-batch-bar", batchBusy)}
         onRow={(r) => ({ "data-testid": "user-groups-row-" + r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
-        columns={[
-          { title: "名称", dataIndex: "name", key: "name", render: (v: string) => <Typography.Text strong>{v}</Typography.Text> },
-          {
-            title: "说明", dataIndex: "description", key: "desc",
-            render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
-          },
-          { title: "组员", dataIndex: "member_count", key: "mc", width: 80 },
-          {
-            title: "管理位", dataIndex: "perms", key: "perms",
-            render: (v: string[]) => (v.length
-              ? <Space size={4} wrap>{v.map((p) => <Tag key={p}>{CAP_LABEL[p] ?? p}</Tag>)}</Space>
-              : <span className="tp-text-sm">只读</span>),
-          },
-          {
-            // 唯一动作是「管理」——整套编辑/组员都住在复用的 OrgGroupDrawer 里，
-            // 行内不再摊第二套动作（单个动作按规范 §3 不包菜单）。钮开的是本组织的
-            // 组管理抽屉（抽屉管整组集合），testId 按行给只是让测试锚点唯一。
-            title: "", key: "ops", width: 96, render: (_: unknown, r: OrgGroupRow) => (
-              canManage
-                ? <Button size="small" data-testid={"user-groups-manage-" + r.id}
-                    onClick={() => setDrawerOpen(true)}>管理</Button>
-                : <span className="tp-text-sm">—</span>
-            ),
-          },
-        ]}
+        rowSelection={sel.rowSelection}
+        columns={cols}
         locale={{ emptyText: groupErr
           ? <EmptyState compact variant="error" title="用户组没取到，以上方的加载失败提示为准" />
           // orgErr 必须先判：组织没取到时 orgId 同样是 null，直接落进下面那一支就会把

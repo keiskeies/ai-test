@@ -1,4 +1,4 @@
-// ADB 用例列表页（§11.5.5）的组件测试（1D T9）。手法与 adbDevices.test.tsx 同款：
+﻿// ADB 用例列表页（§11.5.5）的组件测试（1D T9）。手法与 adbDevices.test.tsx 同款：
 // fetch 全 mock 到 client 的 fetch 层、useAuth.setState 注项目/权限。
 // 钉四件最容易坏的事：
 // ① 「默认设备」列的两态（serial 原文 / 「任一空闲」）——执行策略不显示 = 用户不知道会打到哪台机器；
@@ -622,6 +622,13 @@ describe("adbCases 批量回收/恢复（D273）", () => {
   function boxes(): HTMLElement[] {
     return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
   }
+  /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+    if (!more) throw new Error("这一行没有 ⋯ 菜单");
+    fireEvent.click(more);
+    return screen.findByTestId("adb-case-batch-bar");
+  }
 
   it("勾 2 行 → 批量回收：POST batch-delete 带 case_ids；成功后清选择", async () => {
     mockBatch([adbCase({ id: "c1" }), adbCase({ id: "c2" }), adbCase({ id: "c3" })], []);
@@ -630,14 +637,16 @@ describe("adbCases 批量回收/恢复（D273）", () => {
     expect(screen.queryByTestId("adb-case-batch-bar")).toBeNull();
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    expect((await screen.findByTestId("adb-case-batch-bar")).textContent).toContain("已选 2 项");
+    expect((await openBatch()).textContent).toContain("批量处理（选中 2 项）");
     fireEvent.click(screen.getByTestId("adb-case-batch-delete"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
     await waitFor(() => expect(posts.some((p) => p.url.includes("batch-delete"))).toBe(true));
     const call = posts.find((p) => p.url.includes("batch-delete"))!;
     expect(call.body.project_id).toBe("p1");
     expect([...(call.body.case_ids as string[])].sort()).toEqual(["c1", "c2"]);
-    await waitFor(() => expect(screen.queryByTestId("adb-case-batch-bar")).toBeNull());
+    // 选择清空后：行首竖排 ⋮ 与批量菜单一起消失（没有勾选就没有批量入口）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("adb-case-batch-bar")).toBeNull();
   });
 
   it("回收站视图勾行 → 批量恢复：POST batch-restore 带 case_ids", async () => {
@@ -647,7 +656,7 @@ describe("adbCases 批量回收/恢复（D273）", () => {
     clickRecycled();
     await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name")).toHaveLength(2));
     fireEvent.click(boxes()[0]);
-    expect(await screen.findByTestId("adb-case-batch-restore")).not.toBeNull();
+    await openBatch();
     fireEvent.click(screen.getByTestId("adb-case-batch-restore"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
@@ -756,6 +765,7 @@ describe("D307 批量移动到模块", () => {
     render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
     await screen.findByTestId("adb-case-row-name");
     fireEvent.click(boxes()[0]);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
     fireEvent.click(await screen.findByTestId("adb-case-batch-move"));
 
     // 不用 document.querySelector(".ant-modal-content")：前一用例残留的确认框也在 body 里
@@ -840,6 +850,11 @@ describe("D396 表头全选范围", () => {
     }) as unknown as typeof fetch;
   }
   const size200Calls = (): number => urls.filter((u) => qsOf(u).get("size") === "200").length;
+  /** 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("adb-case-batch-bar");
+  }
 
   it("选择所有数据：按 200/页翻页拉全量，批量回收带全部 205 个 id", async () => {
     mockMany(205);
@@ -849,8 +864,12 @@ describe("D396 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("adb-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("adb-case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatch()).textContent).toContain("批量处理（选中 205 项）");
     expect(size200Calls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("adb-case-batch-delete"));
@@ -873,7 +892,11 @@ describe("D396 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("adb-case-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("adb-case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("adb-case-sel-menu")).getByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(screen.getByTestId("adb-case-batch-bar").textContent).toContain("已选 20 项"));
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openBatch()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200Calls()).toBe(before);
   });
 });

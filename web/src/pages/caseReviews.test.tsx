@@ -326,6 +326,12 @@ describe("D334 评审关注与批量移动", () => {
       '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
   }
 
+  /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("review-batch-bar");
+  }
+
   // followed 由「库里这一行在不在」现算：关注表是唯一真相，桩里也用 Set 存，
   // 免得测试自己先假设了一个 followed 布尔列（那正是后端刻意不建的东西）。
   function followMock(init: string[] = []) {
@@ -424,10 +430,11 @@ describe("D334 评审关注与批量移动", () => {
     followMock();
     renderList();
     await screen.findByTestId("review-follow-r1");
-    expect(screen.queryByTestId("review-batch-bar")).toBeNull(); // 没选就没有批量条
+    expect(screen.queryByTestId("review-batch-bar")).toBeNull(); // 没选就没有批量菜单段
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("review-batch-move"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("review-batch-move"));
     const target = await screen.findByTestId("review-move-target");
     fireEvent.mouseDown(target.querySelector(".ant-select-selector") as Element);
     const opt = await waitFor(() => {
@@ -446,8 +453,9 @@ describe("D334 评审关注与批量移动", () => {
         project_id: "p1", review_ids: ["r1", "r2"], module_id: "m1",
       });
     });
-    // 移动完清空选择：批量条该收回（否则「已选 2 项」挂在一条已移走的批次上）
-    await waitFor(() => expect(screen.queryByTestId("review-batch-bar")).toBeNull());
+    // 移动完清空选择：行首竖排 ⋮ 与批量菜单一起收起（否则「已选 2 项」挂在一条已移走的批次上）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("review-batch-bar")).toBeNull();
   });
 
   it("落点保持默认「未分类」→ body 的 module_id 是 null（不是字符串 __unfiled__）", async () => {
@@ -455,7 +463,8 @@ describe("D334 评审关注与批量移动", () => {
     renderList();
     await screen.findByTestId("review-follow-r1");
     fireEvent.click(boxes()[0]);
-    fireEvent.click(await screen.findByTestId("review-batch-move"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("review-batch-move"));
     await screen.findByTestId("review-move-target"); // 打开即默认选中「未分类」，不碰下拉
     fireEvent.click(screen.getByTestId("review-move-ok"));
     await waitFor(() => {
@@ -618,8 +627,13 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("review-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("review-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("review-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    expect(screen.getByTestId("review-batch-bar").textContent).toContain("批量处理（选中 205 项）");
     expect(size200ReviewCalls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("review-batch-move"));
@@ -640,7 +654,12 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("review-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("review-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("review-sel-menu")).getByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(screen.getByTestId("review-batch-bar").textContent).toContain("已选 20 项"));
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    expect(screen.getByTestId("review-batch-bar").textContent).toContain("批量处理（选中 20 项）");
     expect(size200ReviewCalls()).toBe(before);
   });
 });

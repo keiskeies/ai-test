@@ -48,6 +48,8 @@ afterAll(() => { vi.unstubAllGlobals(); });
 import { useAuth } from "../auth/store";
 import { setToken } from "../api/client";
 import { primeProjectApp, resetProjectApps, useProjectApps } from "../shared/projectApps";
+import { resetGlobalVersion, useGlobalVersion } from "../shared/globalVersion";
+import { resetVersionOptions } from "../shared/versionOptions";
 // D329：铃铛接线要读写盒子 store（模块级单例，跨用例必须清），轮询间隔从 API 常量取，
 // 不在测试里重抄 30000——把数字抄第二遍的话，改常量的人不会知道这里要跟着改。
 import { useInbox } from "../shared/inboxStore";
@@ -116,6 +118,9 @@ beforeEach(() => {
   // D318：侧栏按项目应用开关筛叶子，而那份缓存是模块级的。跨用例不清就会让每条用例
   // 继承上一条关掉的开关（上面的 nav-mock / nav-plans 用例会红得找不到原因）。
   resetProjectApps();
+  // 全局版本与版本候选都是模块级 store：跨用例不清会让「默认最新版」那条用例继承上一条的答案。
+  resetGlobalVersion();
+  resetVersionOptions();
   useAuth.setState({ user: USER, project: READONLY_PROJECT, ready: true });
 });
 
@@ -503,6 +508,36 @@ describe("顶栏内容：项目选择器 + 页签条，没有面包屑", () => {
     const bar = await screen.findByTestId("shell-tabs");
     expect(bar.getAttribute("role")).toBe("tablist");
     expect(screen.getByTestId("nav-home")).not.toBeNull();
+  });
+
+  it("顶栏版本选择默认落在项目最新版，而不是「全部版本」（业主 2026-12-11）", async () => {
+    // 版本候选到货晚于首帧：默认值必须等候选来了再落，且落在 latest 那条上。
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/project-version-options")) {
+        return res(200, [
+          { id: "v1", name: "1.0", latest: false },
+          { id: "v2", name: "2.0", latest: true },
+        ]);
+      }
+      return res(200, { items: [] });
+    }) as unknown as typeof fetch;
+    renderShellAt("/api");
+    const box = await screen.findByTestId("global-version");
+    await waitFor(() => {
+      expect(box.querySelector(".ant-select-selection-item")?.textContent ?? "").toContain("2.0");
+    });
+    expect(useGlobalVersion.getState().versionId).toBe("v2");
+  });
+
+  it("用户清空成「全部版本」后，默认最新版不再把它顶回来", () => {
+    // 默认只落一次：清空是显式选择，晚到的默认值不能覆盖它（否则下拉会自己跳回去）。
+    useGlobalVersion.getState().bind(READONLY_PROJECT.id);
+    useGlobalVersion.getState().applyDefault(READONLY_PROJECT.id, "v2");
+    expect(useGlobalVersion.getState().versionId).toBe("v2");
+    useGlobalVersion.getState().setVersion(null);
+    useGlobalVersion.getState().applyDefault(READONLY_PROJECT.id, "v2");
+    expect(useGlobalVersion.getState().versionId).toBeNull();
   });
 });
 

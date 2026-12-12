@@ -1,4 +1,4 @@
-// 执行机「发现设备清单」（D416，计划 §7/§8 最后一块前端面）。
+﻿// 执行机「发现设备清单」（D416，计划 §7/§8 最后一块前端面）。
 // 手法同 adbPlatform.test.tsx：fetch 全 mock、按 URL 路由（这页现在有两个端点：
 // /adb-platform/status 与 /adb-devices/discover），组件测试直接渲染 DiscoverPanel。
 //
@@ -264,13 +264,15 @@ describe("发现清单", () => {
   });
 
   describe("一键入库（把 importDevices 这个孤儿能力接上消费端）", () => {
-    it("勾选 → 批量条 → POST import 带 serial/name/transport，回执逐项留在页面并复查清单", async () => {
+    it("勾选 → 行首竖排 ⋮ 菜单 → POST import 带 serial/name/transport，回执逐项留在页面并复查清单", async () => {
       mockDefault(out({ items: [item(), item({ serial: "emulator-5554" })] }));
       await open();
       // 勾第一行（表格第 1 个非表头复选框）
       const boxes = Array.from(document.querySelectorAll(".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
       expect(boxes.length).toBe(2);
       fireEvent.click(boxes[0]);
+      // 批量入口 2026-12-11 收进行首竖排 ⋮ 菜单：展开后才在 DOM 里
+      fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
       await waitFor(() => expect(screen.getByTestId("adb-discover-batch-bar")).toBeTruthy());
       fireEvent.click(screen.getByTestId("adb-discover-import"));
       await waitFor(() => expect(urls.some((u) => u.includes("/adb-devices/import"))).toBe(true));
@@ -302,7 +304,8 @@ describe("发现清单", () => {
       const boxes = Array.from(document.querySelectorAll(".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
       fireEvent.click(boxes[0]);
       fireEvent.click(boxes[1]);
-      fireEvent.click(screen.getByTestId("adb-discover-import"));
+      fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+      fireEvent.click(await screen.findByTestId("adb-discover-import"));
       const res = await waitFor(() => screen.getByTestId("adb-discover-import-result"));
       expect(res.textContent).toContain("成功 1");
       expect(res.textContent).toContain("失败 1");
@@ -316,9 +319,13 @@ describe("发现清单", () => {
       await open();
       const head = document.querySelector(".ant-table-thead input[type=checkbox]") as HTMLInputElement;
       fireEvent.click(head);   // 全选本页
+      fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
       await waitFor(() => expect(screen.getByTestId("adb-discover-batch-bar")).toBeTruthy());
-      expect(screen.getByTestId("adb-discover-import").hasAttribute("disabled")).toBe(true);
-      expect((document.body.textContent ?? "")).toContain("20");
+      // 菜单项不再是 <button>：禁用态读菜单项自己的 disabled 标记，
+      // 超上限的「为什么点不了」写在表上方警示条里
+      expect(screen.getByTestId("adb-discover-import").closest("li")?.className ?? "")
+        .toContain("disabled");
+      expect(screen.getByTestId("adb-discover-overmax").textContent).toContain("20");
     });
 
     it("已登记/不可连的行复选框是禁用的：勾不出必然 409 的组合", async () => {

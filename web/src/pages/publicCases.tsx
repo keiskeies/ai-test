@@ -1,15 +1,19 @@
-// 跨项目公共用例库（D294）：库列表 + 详情抽屉（快照条目 / 加入 / 授权 / 复制）。
+﻿// 跨项目公共用例库（D294）：库列表 + 详情抽屉（快照条目 / 加入 / 授权 / 复制）。
 // 只读不是「按钮灰掉」，而是压根不画写入口；后端仍以 perm + 归属项目双重把关。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Input, Modal, Popover, Select, Space,
   Tag, Tooltip, Typography, message,
 } from "antd";
 import { CopyOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
+import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
@@ -122,6 +126,58 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   }
 
+  // 抽屉里这张表也带勾选列（与列表页同一个 hook）。勾选范围是「库内快照」，
+  // 换库（libraryId 变）就清空——跨库残留的勾选会让批量条上的条数对不上眼前这张表。
+  const selItems = useRowSelect<ItemRow>({
+    rows: items, getId: (r) => r.id, testIdPrefix: "public-case-item", resetKey: libraryId,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  /** 批量复制：行级动作只有「复制到当前项目」这一条真接口，逐条串行调用并逐条记账。
+   *  这里直接调 api 而不复用 copyItem（它自己弹 success、自己翻 busy），否则 N 条就是
+   *  N 条 toast。 */
+  async function batchCopy(): Promise<void> {
+    const targets = items.filter((r) => selItems.selected.includes(r.id));
+    if (!targets.length) return;
+    setBatchBusy(true);
+    try {
+      const res = await runEach(targets,
+        (r) => publicCaseApi.copyItem(r.id, { project_id: projectId, item_id: r.id }).then(() => undefined),
+        (r) => r.id, (r) => r.case_name);
+      announceBatch(res, "已复制到当前项目");
+      selItems.clear();
+      onChanged();
+    } finally { setBatchBusy(false); }
+  }
+
+  // 列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
+  const itemCols: ColumnsType<ItemRow> = [
+    { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200 },
+    { title: "优先级", dataIndex: "priority", key: "priority", width: 80,
+      render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
+    { title: "来源项目", dataIndex: "source_project_id", key: "source", width: 180,
+      render: (v: string, r) => (
+        <Typography.Text type="secondary" data-testid={"pc-source-" + r.id}>
+          {v} / {r.source_case_id.slice(0, 8)}
+        </Typography.Text>) },
+    { title: "加入人", dataIndex: "added_by_name", key: "added_by", width: 100,
+      render: (v: string | null) => v ?? "—" },
+    { title: "加入时间", dataIndex: "created_at", key: "created_at", width: 160,
+      render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
+    {
+      title: "操作", key: "op", width: 140,
+      render: (_, r) => canCopy ? (
+        <Button
+          size="small"
+          icon={<CopyOutlined />}
+          data-testid={"pc-copy-" + r.id}
+          loading={busy}
+          onClick={() => void copyItem(r)}
+        >复制到当前项目</Button>
+      ) : <Typography.Text type="secondary">—</Typography.Text>,
+    },
+  ];
+
   return (
     <DrawerShell
       title={detail ? detail.name : "公共用例库详情"}
@@ -186,42 +242,26 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
               </Space>
             </Card>
           )}
+          {/* 抽屉内表的批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：行级动作只有「复制到当前项目」
+              （publiccase:item:copy），没有删除条目接口；没复制位的人只看到「导出所选」。 */}
           <AdminTable<ItemRow>
             rowKey="id"
             loading={busy}
             dataSource={items}
             pagination={false}
+            batchMenu={rowSelBatch(selItems.bulk, canCopy
+              ? [{ key: "copy", label: "复制到当前项目", testId: "public-case-item-batch-copy", onClick: () => void batchCopy() }]
+              : [{
+                key: "export", label: "导出所选", testId: "public-case-item-batch-export",
+                onClick: () => exportRowsCsv(items.filter((r) => selItems.selected.includes(r.id)), itemCols, "公共库条目"),
+              }], "public-case-item-batch-bar", batchBusy)}
+            rowSelection={selItems.rowSelection}
             locale={{ emptyText: (
               <EmptyState title={detail?.can_write && canAdd
                 ? "库里还没有条目，用上方「加入库」挑一条当前项目的功能用例"
                 : "库里还没有条目"} />
             ) }}
-            columns={[
-              { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200 },
-              { title: "优先级", dataIndex: "priority", key: "priority", width: 80,
-                render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
-              { title: "来源项目", dataIndex: "source_project_id", key: "source", width: 180,
-                render: (v: string, r) => (
-                  <Typography.Text type="secondary" data-testid={"pc-source-" + r.id}>
-                    {v} / {r.source_case_id.slice(0, 8)}
-                  </Typography.Text>) },
-              { title: "加入人", dataIndex: "added_by_name", key: "added_by", width: 100,
-                render: (v: string | null) => v ?? "—" },
-              { title: "加入时间", dataIndex: "created_at", key: "created_at", width: 160,
-                render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
-              {
-                title: "操作", key: "op", width: 140,
-                render: (_, r) => canCopy ? (
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    data-testid={"pc-copy-" + r.id}
-                    loading={busy}
-                    onClick={() => void copyItem(r)}
-                  >复制到当前项目</Button>
-                ) : <Typography.Text type="secondary">—</Typography.Text>,
-              },
-            ]}
+            columns={itemCols}
           />
         </>
       )}
@@ -253,6 +293,16 @@ function LibraryList() {
   const [createErr, setCreateErr] = useState<string | null>(null);
   const [colPref, setColPref] = useColumnPrefs("public_case_library",
     COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：关键词是唯一筛选轴（变一个就清空勾选）；页码不是筛选，
+  // 所以 resetKey 不含 current——切页不清勾选。
+  const sel = useRowSelect<LibraryRow>({
+    rows, getId: (r) => r.id, testIdPrefix: "public-case", resetKey: keyword,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
+  // 库列表是页码分页：勾选跨页保留，但 rows 只有当前页；把见过的行按 id 记下来，
+  // 批量删除的条数与「导出所选」的内容才不会漏掉前几页勾上的行。
+  const libSeen = useRef(new Map<string, LibraryRow>());
+  useEffect(() => { for (const r of rows) libSeen.current.set(r.id, r); }, [rows]);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -289,6 +339,66 @@ function LibraryList() {
       await load();
     } catch (e) { setError(errText(e)); }
   }
+
+  // 删除位是**按行**判的（can_write = 库所属项目成员）：选中行里只要有一条删不了，
+  // 批量动作就退化成「导出所选」——不做把没权限的行静默跳过的假批量。
+  const selectedRows = sel.selected
+    .map((id) => libSeen.current.get(id))
+    .filter((r): r is LibraryRow => r != null);
+  const deletableAll = selectedRows.length > 0 && selectedRows.every((r) => r.can_write && canDelete);
+
+  /** 批量删除：后端只有单行 DELETE /public-libraries/{id}，逐条串行并逐条记账；
+   *  后端同事务清掉条目与授权（publiccase/services.py:251-253），所以这里说清后果。 */
+  function batchDelete(): void {
+    if (!selectedRows.length) return;
+    Modal.confirm({
+      centered: true,
+      title: `删除选中的 ${selectedRows.length} 个公共用例库？`,
+      content: "库内快照条目与授权名单一并删除，不可恢复；已复制到各项目的用例不受影响。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(selectedRows,
+            (r) => publicCaseApi.deleteLibrary(r.id, pid).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  // 列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
+  const cols: ColumnsType<LibraryRow> = applyColumnPrefs([
+    { title: "库名称", dataIndex: "name", key: "name", width: 220,
+      render: (v: string, r) => (
+        <Typography.Link data-testid={"pc-open-" + r.id} onClick={() => setDetailId(r.id)}>
+          {v}
+        </Typography.Link>) },
+    { title: "可见范围", dataIndex: "visibility", key: "visibility", width: 140,
+      render: (v: string, r) => (
+        <Tag color={VIS_COLOR[v] ?? "default"} data-testid={"pc-vis-" + r.id}>
+          {VISIBILITY_LABELS[v] ?? v}
+        </Tag>) },
+    { title: "条目数", dataIndex: "item_count", key: "item_count", width: 90,
+      render: (v: number, r) => <span data-testid={"pc-count-" + r.id}>{v}</span> },
+    { title: "创建人", dataIndex: "created_by_name", key: "created_by", width: 120,
+      render: (v: string | null) => v ?? "—" },
+    { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 170,
+      render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
+    // §3.1 两目标：详情直出，删除（只有本库归属方才给）收进 ⋯，危险项不再常驻行内。
+    { title: "", key: "ops", width: 96, fixed: "right",
+      render: (_, r) => (
+        <RowActions testId="publicCases-row-actions"
+          primary={{ label: "详情", testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id) }}
+          items={(r.can_write && canDelete ? [{
+            key: "del", label: "删除", danger: true, separatorBefore: true,
+            testId: "pc-delete-" + r.id, onClick: () => void deleteLibrary(r),
+          }] : [])} />
+      ) },
+  ], colPref);
 
   return (
     <div data-testid="page-public-cases" className="tp-fill tp-fill-body">
@@ -340,12 +450,22 @@ function LibraryList() {
         <Alert type="error" showIcon data-testid="pc-load-error" style={{ marginBottom: 12 }}
           message="公共用例库加载失败" description={error} />
       )}
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：行级动作是「删除库」
+          （publiccase:library:delete 且得是库归属项目成员），所以批量版就是批量删除；
+          没有删除位的人只看到「导出所选」。 */}
       </>)}>
       <AdminTable<LibraryRow>
         rowKey="id"
         loading={loading}
         dataSource={rows}
         pagination={false}
+        batchMenu={rowSelBatch(sel.bulk, deletableAll
+          ? [{ key: "delete", label: "批量删除", danger: true, testId: "public-case-batch-delete", onClick: batchDelete }]
+          : [{
+            key: "export", label: "导出所选", testId: "public-case-batch-export",
+            onClick: () => exportRowsCsv(selectedRows, cols, "公共用例库"),
+          }], "public-case-batch-bar", batchBusy)}
+        rowSelection={sel.rowSelection}
         locale={{ emptyText: error ? (
           <EmptyState variant="error" title="公共用例库没取到" desc="以上方的失败提示为准。"
             primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
@@ -367,34 +487,7 @@ function LibraryList() {
                 onClick={() => { setCreateErr(null); setCreateOpen(true); }}>新建公共库</Button>
             ) : undefined} />
         ) }}
-        columns={applyColumnPrefs([
-          { title: "库名称", dataIndex: "name", key: "name", width: 220,
-            render: (v: string, r) => (
-              <Typography.Link data-testid={"pc-open-" + r.id} onClick={() => setDetailId(r.id)}>
-                {v}
-              </Typography.Link>) },
-          { title: "可见范围", dataIndex: "visibility", key: "visibility", width: 140,
-            render: (v: string, r) => (
-              <Tag color={VIS_COLOR[v] ?? "default"} data-testid={"pc-vis-" + r.id}>
-                {VISIBILITY_LABELS[v] ?? v}
-              </Tag>) },
-          { title: "条目数", dataIndex: "item_count", key: "item_count", width: 90,
-            render: (v: number, r) => <span data-testid={"pc-count-" + r.id}>{v}</span> },
-          { title: "创建人", dataIndex: "created_by_name", key: "created_by", width: 120,
-            render: (v: string | null) => v ?? "—" },
-          { title: "更新时间", dataIndex: "updated_at", key: "updated_at", width: 170,
-            render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
-          // §3.1 两目标：详情直出，删除（只有本库归属方才给）收进 ⋯，危险项不再常驻行内。
-          { title: "", key: "ops", width: 96, fixed: "right",
-            render: (_, r) => (
-              <RowActions testId="publicCases-row-actions"
-                primary={{ label: "详情", testId: "pc-detail-" + r.id, onClick: () => setDetailId(r.id) }}
-                items={(r.can_write && canDelete ? [{
-                  key: "del", label: "删除", danger: true, separatorBefore: true,
-                  testId: "pc-delete-" + r.id, onClick: () => void deleteLibrary(r),
-                }] : [])} />
-            ) },
-        ], colPref)}
+        columns={cols}
         cardFooter={(
           <div className="tp-cardfoot--center">
             <ListPager current={current} pageSize={size} total={total}

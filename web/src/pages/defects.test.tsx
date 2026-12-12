@@ -231,6 +231,12 @@ async function openDefectMenu(index = 0, expectId = "defect-edit"): Promise<void
   await waitFor(() => expect(screen.getByTestId(expectId)).toBeTruthy());
 }
 
+/** 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。 */
+async function openDefectBatchMenu(): Promise<HTMLElement> {
+  fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0]);
+  return screen.findByTestId("defect-batchbar");
+}
+
 describe("缺陷列表", () => {
   it("渲染行、状态中文与总条数；写钮按权限出现", async () => {
     renderList();
@@ -551,8 +557,12 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("defect-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("defect-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择所有数据（共 205 条）"));
-    await waitFor(() => expect(screen.getByTestId("defect-batchbar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要先按 200/页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openDefectBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     expect(size200DefectCalls()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("defect-batch-delete"));
@@ -574,7 +584,11 @@ describe("D395 表头全选范围", () => {
     fireEvent.click(screen.getByTestId("defect-sel-scope"));
     await waitFor(() => expect(screen.getByTestId("defect-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("defect-sel-menu")).getByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(screen.getByTestId("defect-batchbar").textContent).toContain("已选 20 项"));
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openDefectBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200DefectCalls()).toBe(before);
   });
 });

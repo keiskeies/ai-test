@@ -57,7 +57,8 @@ const SIDER_KEY = "tp_sider_collapsed";
 
 /** 全局版本切换（D296）：整棵列表的「当前版本」。
  *
- *  - 默认「全部版本」（不参与筛选）——一进项目就筛成某个版本，会让人以为项目没数据；
+ *  - 默认落在项目的**最新版**（业主 2026-12-11）；清空 = 「全部版本」仍可选，且清空后
+ *    本次会话（同一项目）内不再被默认值顶回来——默认只在候选第一次到货时落一次；
  *  - 只在有候选时出现（版本管理关掉/无权限 → 不画一个空壳）；
  *  - 与页面内的版本控件读写同一个 store（shared/globalVersion），不并存两套真相。
  */
@@ -67,10 +68,17 @@ function VersionSwitcher() {
   const versionId = useCurrentVersion(pid);
   const setVersion = useGlobalVersion((s) => s.setVersion);
   const bind = useGlobalVersion((s) => s.bind);
+  const applyDefault = useGlobalVersion((s) => s.applyDefault);
   const opts = useVersionOptionsFetch(pid);
 
   // 进项目时重置（项目换了，上一个项目的版本 id 只会筛出空列表）
   useEffect(() => { if (pid) bind(pid); }, [pid, bind]);
+  // 候选到货后落默认值：最新版。applyDefault 自己保证「一个项目只落一次」，
+  // 因此这里不做条件判断也不会覆盖用户后来选的版本/清空。
+  useEffect(() => {
+    const latest = opts.find((v) => v.latest);
+    if (pid && latest) applyDefault(pid, latest.id);
+  }, [pid, opts, applyDefault]);
 
   if (!pid || opts.length === 0) return null;
   return (

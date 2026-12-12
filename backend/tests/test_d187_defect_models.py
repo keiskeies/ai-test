@@ -140,7 +140,8 @@ def test_model_columns_match_the_migration_source() -> None:
     src28 = (versions / "0028_defect_services.py").read_text(encoding="utf-8")
     src29 = (versions / "0029_project_meta.py").read_text(encoding="utf-8")
     src54 = (versions / "0054_defect_source_severity.py").read_text(encoding="utf-8")
-    assert src and src28 and src29 and src54, "读不到 0027/0028/0029/0054 迁移文件"
+    src100 = (versions / "0100_list_sort.py").read_text(encoding="utf-8")
+    assert src and src28 and src29 and src54 and src100, "读不到 0027/0028/0029/0054/0100 迁移文件"
 
     for table, model in (("defect", Defect), ("defect_case_link", DefectCaseLink)):
         # 抠 `op.create_table("table", ...)` 那一段里的 sa.Column("x"
@@ -156,6 +157,11 @@ def test_model_columns_match_the_migration_source() -> None:
             # D280：0054 只给 defect 加列
             in_migration |= set(re.findall(
                 r'op\.add_column\(\s*"defect",\s*sa\.Column\(\s*"([a-z_]+)"', src54))
+            # 0100：十张列表表统一加 sort（迁移里是循环 _TABLES，这里读那份表名清单）
+            tables100 = set(re.findall(
+                r'"([a-z_]+)"', re.search(r"_TABLES = \((.*?)\n\)", src100, re.S).group(1)))
+            if table in tables100:
+                in_migration.add("sort")
         in_model = {c.key for c in model.__table__.columns}
         assert in_model - in_migration == set(), f"{table}: 模型有、迁移没有 → insert 报 Unknown column：{sorted(in_model - in_migration)}"
         assert in_migration - in_model == set(), f"{table}: 迁移有、模型没有 → 模型读不到这一列：{sorted(in_migration - in_model)}"
@@ -244,10 +250,11 @@ async def test_migration_0027_is_on_the_head_of_the_chain() -> None:
     assert parents["0089"] == "0088"
     # 0092（D422 run_record.failure_kind 纯加列）接棒 0091：同款先例，改期望值不改判定逻辑。
     assert parents["0092"] == "0091"
-    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 压测失败策略）接棒 0092：同款先例。
-    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099"):
+    # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 压测失败策略）
+    # + 0100（列表拖拽排序位）接棒 0092：同款先例。
+    for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099", "0100"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0099"}, f"链头应为唯一 0099，实际 {sorted(heads)}"
+    assert heads == {"0100"}, f"链头应为唯一 0100，实际 {sorted(heads)}"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

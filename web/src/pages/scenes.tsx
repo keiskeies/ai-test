@@ -1,4 +1,4 @@
-// 场景列表页（§11.4.8 / §11.5.6，T17）：左 scenario_module 树 + 右列表 + 批量条。
+﻿// 场景列表页（§11.4.8 / §11.5.6，T17）：左 scenario_module 树 + 右列表 + 批量条。
 // 契约（nav.spec.mjs 钉死，替换本文件时必须保留）：
 //   ① 根节点 data-testid="page-scene"；② PageHead 标题「场景编排」。
 // D47-b 步5b（照接口页 8670d4c 同法）：页码分页、关键词、模块筛选全部下推到后端
@@ -23,6 +23,7 @@ import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Drawer, Input, Menu, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from "antd";
 import AnchorMenu from "../ui/AnchorMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds, fetchAllIdsByCursor } from "../shared/selectAll";
 import { CloseOutlined, DownOutlined, ExportOutlined, ImportOutlined, PlusOutlined, ReloadOutlined, RobotOutlined, StarOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -30,7 +31,7 @@ import AdminTable from "../ui/AdminTable";
 import EmptyState from "../ui/EmptyState";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
 import { get, ApiErr } from "../api/client";
@@ -372,6 +373,20 @@ function ScenesWorkbench() {
     },
   });
   reloadRef.current = reload;
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await sceneApi.sort({ project_id: pid, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
   useEffect(() => {
     const id = sp.get("detail");
     if (!id) return;
@@ -927,6 +942,103 @@ function ScenesWorkbench() {
   // D291：当前页的全选/半选状态（表头自绘复选框用；全选模式下恒为勾选）
   const pageAllChecked = rows.length > 0 && rows.every((r) => sel.includes(r.id));
   const pageSomeChecked = !pageAllChecked && rows.some((r) => sel.includes(r.id));
+  const clearSel = () => { selAllRef.current = false; setSelAll(false); setSel([]); };
+
+  // 批量入口（2026-12-11 业主口径）：不再往表上方插一条横条，而是收进每一行行尾的 ⋯ 菜单。
+  // 勾选后菜单顶部多一段「批量处理（选中 N 项）」，批量项在前、本行项在后；
+  // 回收站视图只给恢复/彻底删除，彻底删除仍要求逐字确认名称（不做批量，D252）。
+  // 选择「全部」仍走表头的范围箭头（SelectScopeTitle），菜单里不再重复一个入口。
+  const sceneBatchMenu: BatchMenuSpec | null = sel.length === 0 ? null : inRecycled
+    ? (!canUpdate ? null : {
+      count: sel.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      testId: "scene-batch-bar-recycled",
+      busy: restoring,
+      actions: [
+        {
+          key: "restore", label: "批量恢复", testId: "scene-batch-restore",
+          onClick: () => {
+            Modal.confirm({
+              centered: true,
+              title: "恢复选中的 " + sel.length + " 个场景？",
+              content: "全有或全无：只要有一个不在回收站，整批都不会恢复。",
+              okText: "恢复",
+              onOk: async () => {
+                setRestoring(true);
+                try {
+                  await sceneApi.batchRestore({ project_id: pid, scenario_ids: sel });
+                  message.success("已恢复 " + sel.length + " 个场景");
+                  await reload();
+                } catch { /* client 已 toast；选择保留让用户改名单 */ }
+                finally { setRestoring(false); }
+              },
+            });
+          },
+        },
+        ...(canDelete ? [{
+          key: "purge", label: "批量彻底删除", danger: true as const, testId: "scene-batch-purge",
+          onClick: () => { setBatchPurgeWord(""); setBatchPurgeOpen(true); },
+        }] : []),
+      ],
+    })
+    : {
+      count: sel.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      testId: "scene-batch-bar",
+      busy: busy || exporting,
+      actions: [
+        ...(canRun ? [{
+          key: "run", label: "执行", testId: "scene-batch-run",
+          onClick: () => void openRunModal(),
+        }] : []),
+        ...(canUpdate ? [
+          {
+            key: "move", label: "移动", testId: "scene-batch-move",
+            onClick: () => { setMove(true); setMoveTarget(null); },
+          },
+          {
+            key: "copy", label: "复制", testId: "scene-batch-copy",
+            onClick: () => void batchDuplicate(),
+          },
+          {
+            key: "copy-to", label: "复制到项目", testId: "scene-batch-copy-to",
+            onClick: () => void openCopyTo(),
+          },
+        ] : []),
+        ...(canRead ? [{
+          key: "export", label: "导出", testId: "scene-batch-export",
+          onClick: () => void exportSelected(),
+        }] : []),
+        ...(canDelete ? [{
+          key: "del", label: "回收站", danger: true as const, separatorBefore: true, testId: "scene-batch-del",
+          onClick: () => {
+            Modal.confirm({
+              centered: true,
+              title: "把选中的 " + sel.length + " 个场景放入回收站？",
+              content: "进入回收站后可恢复；报告与运行记录不受影响。"
+                + "全有或全无：只要有一个已在回收站，整批都不会删。",
+              okText: "放入回收站", okButtonProps: { danger: true, "data-testid": "scene-del-ok" }, cancelText: "取消",
+              onOk: async () => {
+                const ids = sel.slice();
+                try {
+                  await sceneApi.batchDelete({ project_id: pid, scenario_ids: ids });
+                  message.open({
+                    type: "success", duration: 8,
+                    content: (<span>已放入回收站
+                      <Button type="link" size="small" data-testid="scene-undo-delete"
+                        onClick={() => void undoBatchDelete(ids)}>撤销</Button>
+                    </span>),
+                  });
+                  await reload();
+                } catch { /* toast */ }
+              },
+            });
+          },
+        }] : []),
+      ],
+    };
 
   // W4：桌面/窄屏共用同一棵树配置；窄屏时选中即关抽屉。
   const treeNode = (
@@ -1064,53 +1176,6 @@ function ScenesWorkbench() {
             )}
           </>)}
         />
-        {sel.length > 0 && !inRecycled && (
-          <BulkBar testId="scene-batch-bar" count={sel.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {sel.length} 项</>}
-            allLabel={<>已全选当前筛选下 {sel.length} 项</>}
-            onClear={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}
-            actions={(<>
-              {canRun && (
-                <Button size="small" data-testid="scene-batch-run" loading={busy}
-                  onClick={() => void openRunModal()}>执行</Button>
-              )}
-              {canUpdate && <Button size="small" data-testid="scene-batch-move" onClick={() => { setMove(true); setMoveTarget(null); }}>移动</Button>}
-              {canUpdate && <Button size="small" data-testid="scene-batch-copy" loading={busy} onClick={() => void batchDuplicate()}>复制</Button>}
-              {canUpdate && (
-                <Button size="small" data-testid="scene-batch-copy-to" loading={busy}
-                  onClick={() => void openCopyTo()}>复制到项目</Button>
-              )}
-              {canRead && (
-                <Button size="small" icon={<ExportOutlined />} data-testid="scene-batch-export" loading={exporting}
-                  onClick={() => void exportSelected()}>导出</Button>
-              )}
-              {canDelete && (
-                <Button size="small" danger data-testid="scene-batch-del" onClick={() => {
-                  Modal.confirm({
-                    centered: true,
-                    title: "把选中的 " + sel.length + " 个场景放入回收站？",
-                    content: "进入回收站后可恢复；报告与运行记录不受影响。"
-                      + "全有或全无：只要有一个已在回收站，整批都不会删。",
-                    okText: "放入回收站", okButtonProps: { danger: true, "data-testid": "scene-del-ok" }, cancelText: "取消",
-                    onOk: async () => {
-                      const ids = sel.slice();
-                      try {
-                        await sceneApi.batchDelete({ project_id: pid, scenario_ids: ids });
-                        message.open({
-                          type: "success", duration: 8,
-                          content: (<span>已放入回收站
-                            <Button type="link" size="small" data-testid="scene-undo-delete"
-                              onClick={() => void undoBatchDelete(ids)}>撤销</Button>
-                          </span>),
-                        });
-                        await reload();
-                      } catch { /* toast */ }
-                    },
-                  });
-                }}>回收站</Button>
-              )}
-            </>)} />
-        )}
         {/* 刻意不给 ×：与 api.tsx 同口径——关掉这条会把「场景没取到」擦成「还没有场景」
             （D417 后 first 空态自带新建钮，但那句口径照旧不许拿故障演实测零），
             还能让脚注失去「这一屏是失败态」的唯一记号。 */}
@@ -1128,49 +1193,16 @@ function ScenesWorkbench() {
             message="场景列表加载失败" description={loadError} />
         )}
         </div>
-        {sel.length > 0 && inRecycled && canUpdate && (
-          <BulkBar testId="scene-batch-bar-recycled" count={sel.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {sel.length} 项</>}
-            allLabel={<>已全选当前筛选下 {sel.length} 项</>}
-            onClear={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}
-            actions={(<>
-              <Button size="small" type="primary" data-testid="scene-batch-restore"
-                loading={restoring} onClick={() => {
-                  Modal.confirm({
-                    centered: true,
-                    title: "恢复选中的 " + sel.length + " 个场景？",
-                    content: "全有或全无：只要有一个不在回收站，整批都不会恢复。",
-                    okText: "恢复",
-                    onOk: async () => {
-                      setRestoring(true);
-                      try {
-                        await sceneApi.batchRestore({ project_id: pid, scenario_ids: sel });
-                        message.success("已恢复 " + sel.length + " 个场景");
-                        await reload();
-                      } catch { /* client 已 toast；选择保留让用户改名单 */ }
-                      finally { setRestoring(false); }
-                    },
-                  });
-                }}>批量恢复</Button>
-              <Button size="small" data-testid="scene-batch-clear"
-                onClick={() => { selAllRef.current = false; setSelAll(false); setSel([]); }}>
-                取消选择
-              </Button>
-              {canDelete && (
-                <Button size="small" danger data-testid="scene-batch-purge"
-                  onClick={() => { setBatchPurgeWord(""); setBatchPurgeOpen(true); }}>
-                  批量彻底删除
-                </Button>
-              )}
-            </>)} />
-        )}
         <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+          dragSort={canUpdate && !inRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "scene" } : undefined}
+          batchMenu={sceneBatchMenu}
           className="tp-inpanel"
           rowSelection={(!inRecycled || canUpdate) ? {
             selectedRowKeys: sel,
             // 手动勾/取消 = 退出「所有数据」模式：从这一刻起 sel 又是可见集合的子集
             onChange: (ks) => { selAllRef.current = false; setSelAll(false); setSel(ks as string[]); },
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             // D291/D395：表头 = 复选框 + 范围箭头（复刻 MS：选择可见数据 / 选择所有数据）
             columnTitle: (
               <SelectScopeTitle testIdPrefix="scene"
@@ -1401,7 +1433,9 @@ function ScenesWorkbench() {
               onChange: (ks) => {
                 genSelAllRef.current = false; setGenSelAll(false); setCaseSel(ks as string[]);
               },
-              columnWidth: 36,
+              // 选择列宽走全站常量（ui/useRowSelect.tsx）：表头有范围箭头 → 用带箭头那档
+              // SELECT_COL_WIDTH_SCOPE。此前这里写死 36，装了箭头后勾选框会和隔壁表头挤在一起。
+              columnWidth: SELECT_COL_WIDTH_SCOPE,
               columnTitle: (
                 <SelectScopeTitle testIdPrefix="scene-gen"
                   allSelected={genSelAll}

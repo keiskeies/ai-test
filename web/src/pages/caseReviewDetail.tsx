@@ -1,4 +1,4 @@
-// 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
+﻿// 评审详情（D194）：通过率/状态 + 用例表 + 单条/批量结论 + 评审人 + 历史 + 重审。
 // 状态/通过率只从后端读（读时聚合），页面不重算。
 // 1.6 流程化：开始评审 / 关注 / 评审人结果分布——分布与合计都出自 review_distribution
 // 一个端点（与列表同一份 _summary），页面自己不加总任何一个数。
@@ -23,8 +23,9 @@ import CaseMindmap from "../api/CaseMindmap";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import { BatchMenuProvider, type BatchMenuSpec } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ModalShell from "../ui/ModalShell";
@@ -319,6 +320,47 @@ function Detail({ id }: { id: string }) {
   }
   const sm = REVIEW_STATUS_META[review.status] ?? { label: review.status, color: "default" };
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 脑图视图没有行菜单，所以只在列表视图挂（与原来「批量条只在 !showMind 出现」同口径）。
+  const reviewDetailBatchMenu: BatchMenuSpec | null =
+    showMind || selected.length === 0 || !(canSubmit || canUpdate) ? null : {
+      count: selected.length,
+      scope: selAll ? "all" : "page",
+      busy,
+      onClear: clearSel,
+      testId: "review-detail-batch-bar",
+      actions: [
+        ...(canSubmit ? [
+          {
+            key: "submit", label: `批量评审（${selected.length}）`, testId: "review-batch-submit",
+            onClick: () => setBatchOpen(true),
+          },
+          // 1.6 快捷批量结论：通过不欠意见所以一键直提；不通过永远欠一条意见，
+          // 所以只弹意见框（后端对 fail 无意见 422，前端先把门立起来）。
+          { key: "pass", label: "批量通过", testId: "review-batch-pass",
+            onClick: () => void submitBatch("pass", "") },
+          { key: "fail", label: "批量不通过", danger: true as const, testId: "review-batch-fail",
+            onClick: () => { setBatchFailComment(""); setBatchFailOpen(true); } },
+        ] : []),
+        ...(canUpdate ? [
+          {
+            key: "reviewers", label: "批量改评审人", testId: "review-batch-reviewers",
+            onClick: () => { setReviewerIds([]); setReviewerMode("replace"); setReviewerOpen(true); },
+          },
+          {
+            key: "rereview", label: "批量重审", testId: "review-batch-rereview",
+            onClick: async () => {
+              try {
+                await reviewApi.batchReReview(pid, id, selected);
+                message.success("已重新提审");
+                clearSel(); await load();
+              } catch { /* toast */ }
+            },
+          },
+        ] : []),
+      ],
+    };
+
   return (
     <DetailPage testId="page-case-review-detail" title="评审详情" actions={<>
       {/* 1.6 关注：写位 review:review:update（与 review_follow 后端同源，不借读位）；
@@ -415,54 +457,13 @@ function Detail({ id }: { id: string }) {
             options={[{ value: "todo", label: "我的待办" }]}
             onChange={(v) => { setTodoOnly(v === "todo"); setCurrent(1); }} />
         </Space>
-        {/* 批量条（接口页口径）：勾选才出现，另起一行，不挤工具栏——原先三枚批量钮与计数
-            常驻工具栏，勾选一变整条线左右抖动（规范 §4.2）。 */}
-        {!showMind && selected.length > 0 && (canSubmit || canUpdate) && (
-          <BulkBar testId="review-detail-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-            pageLabel={<span data-testid="review-detail-batch-count">已选 {selected.length} 项</span>}
-            allLabel={<span data-testid="review-detail-batch-count">已全选当前筛选下 {selected.length} 项</span>}
-            onClear={clearSel}
-            actions={(<>
-              {canSubmit && (
-                <Button size="small" type="primary" data-testid="review-batch-submit"
-                  onClick={() => setBatchOpen(true)}>批量评审（{selected.length}）</Button>
-              )}
-              {/* 1.6 快捷批量结论：通过不欠意见所以一键直提；不通过永远欠一条意见，
-                  所以只弹意见框（后端对 fail 无意见 422，前端先把门立起来）。 */}
-              {canSubmit && (
-                <Button size="small" data-testid="review-batch-pass" loading={busy}
-                  onClick={() => void submitBatch("pass", "")}>批量通过</Button>
-              )}
-              {canSubmit && (
-                <Button size="small" danger data-testid="review-batch-fail"
-                  onClick={() => { setBatchFailComment(""); setBatchFailOpen(true); }}>批量不通过</Button>
-              )}
-              {canUpdate && (
-                <Button size="small" data-testid="review-batch-reviewers"
-                  onClick={() => { setReviewerIds([]); setReviewerMode("replace"); setReviewerOpen(true); }}>
-                  批量改评审人
-                </Button>
-              )}
-              {canUpdate && (
-                <Button size="small" data-testid="review-batch-rereview"
-                  onClick={async () => {
-                    try {
-                      await reviewApi.batchReReview(pid, id, selected);
-                      message.success("已重新提审");
-                      clearSel(); await load();
-                    } catch { /* toast */ }
-                  }}>
-                  批量重审
-                </Button>
-              )}
-            </>)} />
-        )}
-        {!showMind && <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
+        {!showMind && <BatchMenuProvider value={reviewDetailBatchMenu}>
+        <Table<ReviewCaseRow> rowKey="case_id" loading={loading} dataSource={rows} pagination={false}
           rowSelection={{
             selectedRowKeys: selected,
             // D398：手动勾/取消 = 退出「所有数据」模式
             onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="review-detail"
                 allSelected={selAll}
@@ -533,7 +534,8 @@ function Detail({ id }: { id: string }) {
                 onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
             </div>
           )}
-        />}
+        />
+        </BatchMenuProvider>}
         {showMind && (
           <div data-testid="review-minder">
             {minderError && (

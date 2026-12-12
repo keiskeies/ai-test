@@ -204,6 +204,9 @@ EXPECT: dict[str, list[str]] = {
     # 0099 G08 的 on_sample_error：perf_case 纯加一列（NOT NULL + server_default 'continue'，
     # 零回填——默认值就是存量行为）。没有新表，列由整库快照差集查。
     "0099": [],
+    # 0100 列表拖拽排序：十张表各加一列 sort（NOT NULL + server_default '0'，零回填）。
+    # 没有新表，列由整库快照差集查。
+    "0100": [],
 }
 
 

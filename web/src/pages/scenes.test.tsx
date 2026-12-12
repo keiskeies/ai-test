@@ -180,6 +180,17 @@ async function openSceneRowMenu(scope: ParentNode = document): Promise<void> {
   )).toBeTruthy());
 }
 
+/**
+ * 批量入口 2026-12-11：行首勾选列右侧的竖排 ⋮（行尾横向 ⋯ 只管本行）。
+ * 勾选后必须先展开这枚竖排 ⋮，批量项才在 DOM 里（这也是「不再插一层 DOM」的判据）。
+ */
+async function openSceneBatchMenu(testId = "scene-batch-bar"): Promise<HTMLElement> {
+  const trig = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+  if (!trig) throw new Error("没有行首竖排 ⋮（没勾选或这批没有批量动作）");
+  fireEvent.click(trig);
+  return screen.findByTestId(testId);
+}
+
 describe("场景页角色门控（判据第 3 条 UI 面）", () => {
   it("PROJECT_ADMIN：新建/行内删除/勾选后批量回收站全在", async () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
@@ -198,7 +209,7 @@ describe("场景页角色门控（判据第 3 条 UI 面）", () => {
     const box = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
     expect(box).not.toBeNull();
     fireEvent.click(box!);
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-del")).not.toBeNull();
   });
 
@@ -211,7 +222,7 @@ describe("场景页角色门控（判据第 3 条 UI 面）", () => {
     expect(screen.queryByTestId("scene-delete")).toBeNull();
     const box = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
     fireEvent.click(box!);
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-move")).not.toBeNull(); // scenario:update 不被 -*:delete 拒
     expect(screen.queryByTestId("scene-batch-del")).toBeNull();
   });
@@ -224,7 +235,7 @@ describe("场景页角色门控（判据第 3 条 UI 面）", () => {
     expect(screen.queryByTestId("scene-delete")).toBeNull();
     const box = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
     fireEvent.click(box!);
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.queryByTestId("scene-batch-move")).toBeNull();
     expect(screen.queryByTestId("scene-batch-del")).toBeNull();
   });
@@ -270,7 +281,8 @@ describe("回收站批量（D255）", () => {
     await screen.findAllByTestId("scene-row-name");
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("scene-batch-del"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-del"));
     fireEvent.click(await screen.findByTestId("scene-del-ok"));
 
     await waitFor(() => expect(batchCall(calls, "/scenario-batch-delete")).toBeTruthy());
@@ -287,7 +299,8 @@ describe("回收站批量（D255）", () => {
     await screen.findAllByTestId("scene-row-name");
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    fireEvent.click(await screen.findByTestId("scene-batch-copy"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-copy"));
 
     await waitFor(() => expect(batchCall(calls, "/scenario-batch-copy")).toBeTruthy());
     expect(batchCall(calls, "/scenario-batch-copy")!.body).toEqual(
@@ -305,7 +318,8 @@ describe("回收站批量（D255）", () => {
     fireEvent.click(screen.getByTestId("module-recycled-toggle"));
     await waitFor(() => expect(boxes().length).toBe(2));
     fireEvent.click(boxes()[0]);
-    fireEvent.click(await screen.findByTestId("scene-batch-restore"));
+    await openSceneBatchMenu("scene-batch-bar-recycled");
+    fireEvent.click(screen.getByTestId("scene-batch-restore"));
     const dlg = await screen.findByRole("dialog");
     fireEvent.click(within(dlg).getByRole("button", { name: /恢\s*复/ }));
 
@@ -341,7 +355,8 @@ describe("回收站批量彻底删除（D256）", () => {
     const boxes = Array.from(document.querySelectorAll(
       '.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
     fireEvent.click(boxes[0]);
-    fireEvent.click(await screen.findByTestId("scene-batch-purge"));
+    await openSceneBatchMenu("scene-batch-bar-recycled");
+    fireEvent.click(screen.getByTestId("scene-batch-purge"));
 
     const summary = await screen.findByTestId("scene-batch-purge-summary");
     expect(summary.textContent).toContain("无法恢复");
@@ -424,7 +439,7 @@ describe("批量导出（D74）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name");
     checkRows(0, 1);
-    await screen.findByTestId("scene-batch-bar");
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-export"));
     await waitFor(() => expect(exp).toHaveBeenCalledTimes(1));
     // 入参逐字钉：project + 选中 id 列表原样（顺序随勾选，集合必须恰好相等）
@@ -450,7 +465,7 @@ describe("批量导出（D74）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkRows(0);
-    await screen.findByTestId("scene-batch-bar");
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-export"));
     await waitFor(() => expect(warnSpy).toHaveBeenCalled());
     expect(String(warnSpy.mock.calls[0][0])).toContain("校验问题");
@@ -462,7 +477,7 @@ describe("批量导出（D74）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkRows(0);
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-move")).not.toBeNull(); // update 位在 → 移动在，对照组
     expect(screen.queryByTestId("scene-batch-export")).toBeNull();
   });
@@ -490,9 +505,10 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name"); // 两行 → 两个名字，findBy* 遇多重命中会抛
     checkFirstRow();
-    await screen.findByTestId("scene-batch-run"); // 存在且**没断言 disabled**——那是旧假门的回归保护
-    const btn = screen.getByTestId("scene-batch-run") as HTMLButtonElement;
-    expect(btn.disabled).toBe(false);
+    await openSceneBatchMenu();
+    const btn = screen.getByTestId("scene-batch-run");
+    // 菜单项不再是 <button>：禁用态读菜单项的 disabled 标记（旧假门回归保护不变）
+    expect(btn.closest("li")?.className ?? "").not.toContain("disabled");
     fireEvent.click(btn);
     await screen.findByTestId("scene-run-modal");
     // antd Select 展开靠 .ant-select-selector 的 mousedown（照 notifyChannels.test 的手法）
@@ -515,6 +531,7 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkFirstRow();
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-run"));
     await screen.findByTestId("scene-run-modal");
     const ok = screen.getByTestId("scene-run-ok") as HTMLButtonElement;
@@ -531,6 +548,7 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkFirstRow();
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-run"));
     await screen.findByTestId("scene-run-modal");
     const ok = screen.getByTestId("scene-run-ok") as HTMLButtonElement;
@@ -551,7 +569,8 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name");
     checkFirstRow();
-    fireEvent.click(await screen.findByTestId("scene-batch-run"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-run"));
     await screen.findByTestId("scene-run-modal");
     fireEvent.click(screen.getByTestId("scene-run-ok"));
     expect(await screen.findByText(/已入队 1 个，1 个没投递成功/)).not.toBeNull();
@@ -572,7 +591,7 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkFirstRow();
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-move")).not.toBeNull(); // update 位在 → 移动在，对照组
     expect(screen.queryByTestId("scene-batch-run")).toBeNull(); // run 位缺 → 执行钮整个不出现
   });
@@ -584,7 +603,8 @@ describe("批量执行（D70 反向假门解禁）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findByTestId("scene-row-name");
     checkFirstRow();
-    fireEvent.click(await screen.findByTestId("scene-batch-copy-to"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-copy-to"));
     await screen.findByTestId("scene-copy-to-modal");
 
     // 候选里不能出现当前项目（p1 履约）——复制给自己是「复制」钮的事
@@ -956,7 +976,7 @@ describe("批量复制（scene-batch-copy）", () => {
     const boxes = rowBoxes();
     fireEvent.click(boxes[0]);
     fireEvent.click(boxes[2]);
-    await screen.findByTestId("scene-batch-bar");
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-copy"));
     await waitFor(() => expect(copy).toHaveBeenCalledTimes(1));
     expect(copy.mock.calls[0][0]).toEqual({ project_id: "p1", scenario_ids: ["s1", "s3"] });
@@ -989,13 +1009,14 @@ describe("批量复制（scene-batch-copy）", () => {
     // success toast 会污染全页 textQuery，所以这里数「新增的 success toast」而非查文本。
     const okToasts = () => document.querySelectorAll(".ant-message-notice-success").length;
     const before = okToasts();
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-copy"));
     await waitFor(() => expect(copy).toHaveBeenCalledTimes(1));
     await new Promise((r) => setTimeout(r, 0));
     expect(okSpy).not.toHaveBeenCalled();
     expect(okToasts()).toBe(before);
     // 选择保留，用户改名单后可重试
-    expect(screen.getByTestId("scene-batch-bar")).not.toBeNull();
+    await openSceneBatchMenu();
   });
 
   it("无 scenario:update → 复制钮不渲染（隐藏而非禁用），移动钮同位缺席由上轮已钉", async () => {
@@ -1004,7 +1025,7 @@ describe("批量复制（scene-batch-copy）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(3);
     checkAll();
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-run")).not.toBeNull(); // run 位在 → 执行在，对照组
     expect(screen.queryByTestId("scene-batch-copy")).toBeNull();
   });
@@ -1091,6 +1112,7 @@ describe("批量移动（scene-move-modal）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name");
     checkAll(); // 表头全选
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-move"));
     await screen.findByTestId("scene-move-modal");
     await pickOption(screen.getByTestId("scene-move-target").closest(".ant-select")!, "支付域");
@@ -1110,6 +1132,7 @@ describe("批量移动（scene-move-modal）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await screen.findAllByTestId("scene-row-name");
     checkAll();
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-move"));
     await screen.findByTestId("scene-move-modal");
     expect(screen.getByTestId("scene-move-target").textContent).toContain("未分类（根）");
@@ -1125,7 +1148,7 @@ describe("批量移动（scene-move-modal）", () => {
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(3);
     checkAll();
-    await waitFor(() => expect(screen.getByTestId("scene-batch-bar")).not.toBeNull());
+    await openSceneBatchMenu();
     expect(screen.getByTestId("scene-batch-run")).not.toBeNull();
     expect(screen.queryByTestId("scene-batch-move")).toBeNull();
   });
@@ -1157,8 +1180,11 @@ describe("D291 表头全选范围（选择所有数据 / 选择可见数据）",
       expect(h.listUrls.some((u) => u.includes("size=200") && u.includes("current=1"))).toBe(true);
       expect(h.listUrls.some((u) => u.includes("size=200") && u.includes("current=2"))).toBe(true);
     });
-    await waitFor(() => expect(
-      screen.getByTestId("scene-batch-bar").textContent).toContain("已全选当前筛选下 205 项"));
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openSceneBatchMenu()).textContent).toContain("批量处理（选中 205 项）");
     fireEvent.click(screen.getByTestId("scene-batch-copy"));
     await waitFor(() => expect(cp).toHaveBeenCalledTimes(1));
     const ids = cp.mock.calls[0][0].scenario_ids ?? [];
@@ -1173,8 +1199,11 @@ describe("D291 表头全选范围（选择所有数据 / 选择可见数据）",
     await screen.findAllByTestId("scene-row-name");
     await openScopeMenu();
     fireEvent.click(menuItemByText("选择可见数据（共 20 条）"));
-    await waitFor(() => expect(
-      screen.getByTestId("scene-batch-bar").textContent).toContain("已选 20 项"));
+    await waitFor(() => {
+      const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
+      expect(boxes.length > 0 && boxes.every((b) => b.checked)).toBe(true);
+    });
+    expect((await openSceneBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
     expect(h.listUrls.some((u) => u.includes("size=200"))).toBe(false);
   });
 });
@@ -1504,7 +1533,7 @@ describe("D47-b 步5b 页码模式：current 上线 / 筛选回第 1 页 / modul
     render(<MemoryRouter><ScenesPage /></MemoryRouter>);
     await waitForRows(20);
     fireEvent.click(rowBoxes()[0]); // s1：env_id 缺省
-    await screen.findByTestId("scene-batch-bar");
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-run"));
     await screen.findByTestId("scene-run-modal");
     const ok = screen.getByTestId("scene-run-ok") as HTMLButtonElement;
@@ -1550,15 +1579,16 @@ describe("第二十三轮：批量执行窗的环境取失败", () => {
 
   async function openModal(): Promise<void> {
     await waitFor(() => expect(screen.getAllByTestId("scene-row-name")).toHaveLength(2));
-    // 顶部表头全选（批量条只认勾选）——本 describe 自带的局部版本，
+    // 顶部表头全选（批量入口只认勾选）——本 describe 自带的局部版本，
     // 文件里那个 checkRows 在另一个 describe 作用域内，拿不到。
-    // 已勾过时不再点：勾选是组件 state，第二次点表头会把两行**取消**掉，批量条消失。
-    if (!screen.queryByTestId("scene-batch-bar")) {
+    // 已勾过时不再点：勾选是组件 state，第二次点表头会把两行**取消**掉，菜单里的批量段消失。
+    if (!(document.querySelector(".ant-table-tbody input[type=checkbox]") as HTMLInputElement | null)?.checked) {
       const all = document.querySelector<HTMLInputElement>(".ant-table-thead input[type=checkbox]");
       expect(all).not.toBeNull();
       fireEvent.click(all!);
     }
-    fireEvent.click(await screen.findByTestId("scene-batch-run"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-run"));
     await screen.findByTestId("scene-run-modal");
   }
 
@@ -2008,7 +2038,7 @@ describe("D133 导出 toast：成功是 success，问题才 warning", () => {
     await screen.findByTestId("scene-row-name");
     const boxes = Array.from(document.querySelectorAll<HTMLInputElement>('.ant-table-tbody input[type="checkbox"]'));
     fireEvent.click(boxes[0]);
-    await screen.findByTestId("scene-batch-bar");
+    await openSceneBatchMenu();
     fireEvent.click(screen.getByTestId("scene-batch-export"));
   }
 
@@ -2500,7 +2530,8 @@ describe("批量回收 8 秒撤销（B7）", () => {
     await screen.findByTestId("scene-row-name");
     const box = document.querySelector<HTMLInputElement>(".ant-table-tbody input[type=checkbox]");
     fireEvent.click(box!);
-    fireEvent.click(await screen.findByTestId("scene-batch-del"));
+    await openSceneBatchMenu();
+    fireEvent.click(screen.getByTestId("scene-batch-del"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
     await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
     // 上一条用例的 8 秒 toast 可能还在（message 是 body 级挂载）：点最新那一个。

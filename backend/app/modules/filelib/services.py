@@ -32,6 +32,7 @@ from app.modules.filelib.storage import (
     sha256_of,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
 BUG = table("defect", column("id"), column("project_id"))
@@ -411,7 +412,7 @@ async def file_list(payload: schemas.FileListIn, ctx) -> ServiceResult:
     # D222：高级搜索条件组进同一个 WHERE（OR 组自带括号，吃不掉项目/目录/回收站谓词）。
     # 谓词写在 order_by 与 paginate_page 之前——total 与 items 吃同一份条件。
     stmt = stmt.where(FILE_LIST_FILTER.parse(payload.filter))
-    stmt = stmt.order_by(FileEntry.created_at.desc(), FileEntry.id.desc())
+    stmt = stmt.order_by(*sort_key(FileEntry), FileEntry.created_at.desc(), FileEntry.id.desc())
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     rows = page.items
     names = await _user_names(ctx.db, {e.created_by for e, _ in rows})
@@ -432,6 +433,22 @@ async def file_get(payload: schemas.FileGetIn, ctx) -> schemas.FileEntryOut:
     b = await _blob(ctx.db, payload.project_id, e.blob_id)
     names = await _user_names(ctx.db, {e.created_by})
     return _entry_out(e, b, names)
+
+
+@service(
+    perm="file:file:update", effect="write", name="file_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/files/sort", "tags": ["file"], "status": 200},
+)
+async def file_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, FileEntry,
+        (FileEntry.project_id == payload.project_id, FileEntry.status == STATUS_NORMAL),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

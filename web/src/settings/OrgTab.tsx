@@ -1,4 +1,4 @@
-// 组织（D269/D270）：平台级分组层——管组织、组织成员、项目归属与用户组；
+﻿// 组织（D269/D270）：平台级分组层——管组织、组织成员、项目归属与用户组；
 // 组织只做分组，不给项目数据权限（项目可见性仍按成员制）。
 //
 // D270：本组件同时服务「组织管理员/组织成员的独立组织页」。按钮按后端逐行投影的
@@ -9,11 +9,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Button, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Typography, message,
 } from "antd";
+import type { ColumnsType } from "antd/es/table";
 import DrawerShell from "../ui/DrawerShell";
 import AdminTable from "../ui/AdminTable";
+import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import ListPanel from "../ui/ListPanel";
 import RowActions from "../ui/RowActions";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import { get } from "../api/client";
 import {
@@ -51,6 +55,12 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
   const [picked, setPicked] = useState<string | undefined>(undefined);
   const [groupOrg, setGroupOrg] = useState<OrgItem | null>(null);
   const [flowOrg, setFlowOrg] = useState<OrgItem | null>(null);
+
+  // 勾选列全站统一（2026-12-11）：搜索一变就清空勾选，批量条上的条数必须与眼前这张表对得上。
+  const sel = useRowSelect<OrgItem>({
+    rows, getId: (r) => r.id, testIdPrefix: "org", resetKey: q,
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -114,6 +124,28 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
       centered: true, title: "删除组织？组织下的项目需先移出。",
       okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
       onOk: () => void remove(org),
+    });
+  };
+
+  /** 批量删除：后端只有单行 /system/orgs/delete，逐条串行发并逐条记账（shared/batchRun.ts）。 */
+  const batchRemove = (): void => {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "删除选中的 " + targets.length + " 个组织？组织下的项目需先移出。",
+      okText: "删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => orgApi.remove(r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已删除");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
     });
   };
 
@@ -207,6 +239,64 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
     [allProjects],
   );
 
+  // 无删除权的人也有勾选列：批量动作退化为「导出所选」，导出取这里的 title / dataIndex。
+  const cols: ColumnsType<OrgItem> = [
+    {
+      title: "组织", dataIndex: "name", key: "name",
+      render: (v: string, r: OrgItem) => (
+        <div>
+          <Typography.Text strong>{v}</Typography.Text>
+          <div className="tp-text-sm" style={{ color: "var(--tp-color-text-secondary, #8c8c8c)" }}>
+            {r.code}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: "说明", dataIndex: "description", key: "desc",
+      render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
+    },
+    { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
+    { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
+    {
+      title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120,
+      render: (v: string | null) => (v
+        ? <Tag>{ROLE_LABEL[v] ?? v}</Tag>
+        : <span className="tp-text-sm">—</span>),
+    },
+    {
+      title: "状态", dataIndex: "status", key: "status", width: 90,
+      render: (v: string) => <Tag color={v === "normal" ? "green" : "default"}>
+        {v === "normal" ? "正常" : "停用"}
+      </Tag>,
+    },
+    {
+      // 2026-12-03 §3：六枚钮收成「成员 + ⋯」。成员最常开、且与各管理位同族，当主操作；
+      // 项目/用户组/状态流/编辑按查看→修改排进菜单，删除置底 + 分隔线。
+      // 门仍逐行按 my_perms 判（藏钮而不是置灰，口径不变）。
+      title: "", key: "ops", width: 96, fixed: "right",
+      render: (_: unknown, r: OrgItem) => (
+        <RowActions testId="org-row-actions"
+          primary={hasCap(r, ORG_CAP.member) ? {
+            label: "成员", testId: "org-members-" + r.id, onClick: () => void openMembers(r),
+          } : undefined}
+          items={[
+            { key: "projects", label: "项目", testId: "org-projects-" + r.id,
+              onClick: () => void openProjects(r) },
+            ...(hasCap(r, ORG_CAP.group) ? [{ key: "group", label: "用户组",
+              testId: "org-groups-" + r.id, onClick: () => setGroupOrg(r) }] : []),
+            ...(hasCap(r, ORG_CAP.defect) ? [{ key: "flow", label: "状态流",
+              testId: "org-flow-" + r.id, onClick: () => setFlowOrg(r) }] : []),
+            ...(hasCap(r, ORG_CAP.update) ? [{ key: "edit", label: "编辑",
+              testId: "org-edit-" + r.id, onClick: () => openEdit(r) }] : []),
+            ...(isSysAdmin ? [{ key: "del", label: "删除", testId: "org-delete-" + r.id,
+              danger: true, separatorBefore: true,
+              onClick: () => confirmRemove(r) }] : []),
+          ]} />
+      ),
+    },
+  ];
+
   return (
     <div data-testid="tab-orgs" className="tp-fill-body">
       {/* 与接口管理页同一套容器与左右分区（2026-11-26 统一）：一张面板卡，
@@ -221,64 +311,18 @@ export default function OrgTab({ isSysAdmin }: { isSysAdmin: boolean }) {
         </FilterBar>
         {loadErr ? <Typography.Text type="danger" data-testid="org-error">{loadErr}</Typography.Text> : null}
       </>)}>
+      {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：没有删除权的人勾选照样出现，
+          但动作是真能用的「导出所选」——摆一枚点了就 403 的「批量删除」等于骗人。 */}
       <AdminTable<OrgItem> rowKey="id" dataSource={rows}
+        batchMenu={rowSelBatch(sel.bulk, isSysAdmin
+          ? [{ key: "remove", label: "批量删除", danger: true, testId: "org-batch-remove", onClick: batchRemove }]
+          : [{
+            key: "export", label: "导出所选", testId: "org-batch-export",
+            onClick: () => exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols, "组织"),
+          }], "org-batch-bar", batchBusy)}
         onRow={(r) => ({ "data-testid": "org-row-" + r.id } as React.HTMLAttributes<HTMLTableRowElement>)}
-        columns={[
-          {
-            title: "组织", dataIndex: "name", key: "name",
-            render: (v: string, r: OrgItem) => (
-              <div>
-                <Typography.Text strong>{v}</Typography.Text>
-                <div className="tp-text-sm" style={{ color: "var(--tp-color-text-secondary, #8c8c8c)" }}>
-                  {r.code}
-                </div>
-              </div>
-            ),
-          },
-          {
-            title: "说明", dataIndex: "description", key: "desc",
-            render: (v: string | null) => <span className="tp-text-sm">{v || "—"}</span>,
-          },
-          { title: "成员", dataIndex: "member_count", key: "mc", width: 80 },
-          { title: "项目", dataIndex: "project_count", key: "pc", width: 80 },
-          {
-            title: "我的角色", dataIndex: "my_role", key: "my_role", width: 120,
-            render: (v: string | null) => (v
-              ? <Tag>{ROLE_LABEL[v] ?? v}</Tag>
-              : <span className="tp-text-sm">—</span>),
-          },
-          {
-            title: "状态", dataIndex: "status", key: "status", width: 90,
-            render: (v: string) => <Tag color={v === "normal" ? "green" : "default"}>
-              {v === "normal" ? "正常" : "停用"}
-            </Tag>,
-          },
-          {
-            // 2026-12-03 §3：六枚钮收成「成员 + ⋯」。成员最常开、且与各管理位同族，当主操作；
-            // 项目/用户组/状态流/编辑按查看→修改排进菜单，删除置底 + 分隔线。
-            // 门仍逐行按 my_perms 判（藏钮而不是置灰，口径不变）。
-            title: "", key: "ops", width: 96, fixed: "right",
-            render: (_: unknown, r: OrgItem) => (
-              <RowActions testId="org-row-actions"
-                primary={hasCap(r, ORG_CAP.member) ? {
-                  label: "成员", testId: "org-members-" + r.id, onClick: () => void openMembers(r),
-                } : undefined}
-                items={[
-                  { key: "projects", label: "项目", testId: "org-projects-" + r.id,
-                    onClick: () => void openProjects(r) },
-                  ...(hasCap(r, ORG_CAP.group) ? [{ key: "group", label: "用户组",
-                    testId: "org-groups-" + r.id, onClick: () => setGroupOrg(r) }] : []),
-                  ...(hasCap(r, ORG_CAP.defect) ? [{ key: "flow", label: "状态流",
-                    testId: "org-flow-" + r.id, onClick: () => setFlowOrg(r) }] : []),
-                  ...(hasCap(r, ORG_CAP.update) ? [{ key: "edit", label: "编辑",
-                    testId: "org-edit-" + r.id, onClick: () => openEdit(r) }] : []),
-                  ...(isSysAdmin ? [{ key: "del", label: "删除", testId: "org-delete-" + r.id,
-                    danger: true, separatorBefore: true,
-                    onClick: () => confirmRemove(r) }] : []),
-                ]} />
-            ),
-          },
-        ]}
+        rowSelection={sel.rowSelection}
+        columns={cols}
         // D417：搜索框是服务端条件（load 依赖 q），所以被它筛空要说「筛选」而不是「还没有」。
         // 抽屉里的「还没有成员」「本组织还没有项目」不补把手：各自的入口（组织成员页签的
         // 邀请、项目抽屉上方的选择器 + 「归档到本组织」）就在同一视图里，同一条件下已渲染。

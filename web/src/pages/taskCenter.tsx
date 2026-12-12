@@ -1,4 +1,4 @@
-// 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
+﻿// 任务中心（D196）：运行概览 + 排队位次 + 停止/重跑 + 详情。
 // 数据只来自后端读时聚合（run_record + Celery 队列），页面不编造后台任务。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Statistic, Tag, Tooltip, Typography, message, Modal } from "antd";
@@ -6,10 +6,11 @@ import { ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import { useServerList } from "../shared/useServerList";
 import ListPanel from "../ui/ListPanel";
-import BulkBar from "../ui/BulkBar";
+
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
 import SectionCard from "../ui/SectionCard";
@@ -477,31 +478,27 @@ function Center() {
               data-testid="task-reload" onClick={() => void reload()} /></Tooltip>
           </>
           )} />
-        {/* 批量条（接口页口径）：选中才出现，另起一行——此前「批量停止（N）」常驻右段，
-            工具栏宽度随勾选抖动，未选中时也占着一格位置。计数文案原样交给 BulkBar 的两条
-            label（「已选 N 项」/「已全选当前筛选下 N 项」），不换成组件默认的「N 条」。 */}
-        {canStop && selected.length > 0 && (
-          <BulkBar testId="task-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-            pageLabel={<>已选 {selected.length} 项</>}
-            allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-            onClear={clearSel}
-            actions={(<>
-              <Button size="small" danger data-testid="task-batch-stop"
-                onClick={() => void batchStop()}>批量停止</Button>
-              <Button size="small" data-testid="task-clear-selection"
-                onClick={clearSel}>取消选择</Button>
-            </>)} />
-        )}
+        {/* 批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：选中才出现——此前「批量停止（N）」
+            常驻右段，工具栏宽度随勾选抖动，未选中时也占着一格位置。 */}
         {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }}
           message="任务列表加载失败" description={loadError} />}
       </>)}>
       <AdminTable<TaskRow> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+        batchMenu={canStop ? {
+          count: selected.length,
+          totalCount: total,
+          scope: selAll ? "all" : "page",
+          onSelectAll: selAll ? undefined : () => void selectAllData(),
+          onClear: clearSel,
+          testId: "task-batch-bar",
+          actions: [{ key: "stop", label: "批量停止", danger: true, testId: "task-batch-stop", onClick: () => void batchStop() }],
+        } : null}
         rowSelection={canStop ? {
           selectedRowKeys: selected,
           // D398：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           getCheckboxProps: (r) => ({ disabled: !r.can_stop }),
-          columnWidth: 64,
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           columnTitle: (
             <SelectScopeTitle testIdPrefix="task"
               allSelected={selAll}

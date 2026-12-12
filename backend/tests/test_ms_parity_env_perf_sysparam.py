@@ -148,12 +148,16 @@ async def test_env_import_validates_before_writing(client, make_user) -> None:
 async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user) -> None:
     _, h = await make_user("msperfcopy", admin=True)
     pid = await _project(client, h, "MS性能复制")
+    # 环境必须是真行：执行链现在会按 env_id 解析环境（env_resolve），
+    # 拿一个虚构 id 跑用例会 404，测的就不再是"复制"这件事。
+    env = (await client.post(_BASE + "/envs", headers=h, json={
+        "project_id": pid, "name": "复制环境", "config": {}})).json()
     src = await _case(
         client, h, pid, "压测首页", method="POST", url="http://perf.test/api",
         headers=[["Authorization", "Bearer t"]], body={"type": "json", "content": '{"a":1}'},
         assertions=[{"type": "status_code", "expected": 200}],
         concurrency=7, duration_seconds=2, ramp_up_seconds=1, think_time_seconds=0.2,
-        timeout_ms=4000, env_id="env-1", tags=["冒烟"], description="原描述",
+        timeout_ms=4000, env_id=env["id"], tags=["冒烟"], description="原描述",
         project_public=False,
     )
     # 原用例跑一次，确认副本不带入历史报告

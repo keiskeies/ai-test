@@ -73,6 +73,8 @@ class FileEntry(ProjectScopedMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=STATUS_NORMAL, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class FileLink(Base):

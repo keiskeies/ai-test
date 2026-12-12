@@ -275,6 +275,19 @@ describe("状态 / 环境 / 执行人：值必须原样落到线上参数", () =
   });
 });
 
+describe("深链：模块内报告入口预置对象类型", () => {
+  it("?subject_type=adb_case 进页：首屏请求就带该类型，且预置不额外发第二条请求", async () => {
+    render(<MemoryRouter initialEntries={["/reports?subject_type=adb_case"]}>
+      <ReportsPage />
+    </MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(2));
+    expect(new URLSearchParams(reportQueries[0]).get("subject_type")).toBe("adb_case");
+    // 预置走 useState 初值；同步 effect 只回第 1 页（已是 1），不许把初值当成"变化"再取一次。
+    await new Promise((r) => setTimeout(r, 300));
+    expect(reportQueries).toHaveLength(1);
+  });
+});
+
 describe("取数失败：reports-failed 的两半", () => {
   it("/reports 挂掉时，警告 Alert 与「暂时取不到报告」的空表文案同时成立", async () => {
     cfg = { failReports: true };

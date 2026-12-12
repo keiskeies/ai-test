@@ -45,6 +45,7 @@ from app.modules.performance.jmx_schemas import (
     ON_SAMPLE_ERRORS,
     OnSampleError,
 )
+from app.shared.env_domains import apply_domain
 from app.shared.pairs import pair_rows
 
 # ── 断言词表（唯一出处；run_load 从这里 import，"复用断言器"落实为同一份代码） ──
@@ -190,11 +191,15 @@ def render(template: str, values: dict[str, str]) -> str:
 
 
 def build_run_plan(thread_groups: list[dict], csv_entries: list[dict],
-                   csv_bytes: dict[str, bytes] | None = None) -> RunPlan:
+                   csv_bytes: dict[str, bytes] | None = None,
+                   *, default_domain: str | None = None,
+                   env_vars: dict[str, str] | None = None) -> RunPlan:
     """thread_groups/csv_files（DB 快照 JSON）+ CSV 字节 → RunPlan。
 
     csv_bytes：{file_id → 原始字节}，由调用方（services）经 filelib 读好传入；
     本函数纯翻译：解析 CSV 行、钉列、校验每个 ${var} 有数据集列接得住。
+    default_domain / env_vars 来自绑定环境（可选）：前者给 JMX 里只写了路径的
+    sampler 补主机，后者让 ${base_url} 这类环境变量通过列校验、并在执行期参与渲染。
     """
     csv_bytes = csv_bytes or {}
     datasets: list[PlanDataset] = []
@@ -260,13 +265,23 @@ def build_run_plan(thread_groups: list[dict], csv_entries: list[dict],
                 "variables": [str(v) for v in (s.get("variables") or [])],
             }) for s in (g.get("samplers") or [])]))
     plan = RunPlan(pools=pools, datasets=datasets)
-    _validate_plan(plan)
+    # 环境域名只补「JMX 里只写了路径」的 sampler；绝对地址/模板原样（与 API 同一条尺子）。
+    if default_domain:
+        for p in plan.pools:
+            for s in p.samplers:
+                if s.url and not s.url.startswith(("http://", "https://")) and "${" not in s.url:
+                    s.url = apply_domain(s.url, [["", default_domain]], [])
+    _validate_plan(plan, extra_cols=set((env_vars or {}).keys()))
     return plan
 
 
-def _validate_plan(plan: RunPlan) -> None:
-    """执行前最后一道闸：域名齐不齐、${var} 有没有数据集列接得住。"""
-    cols = plan.columns()
+def _validate_plan(plan: RunPlan, *, extra_cols: set[str] | None = None) -> None:
+    """执行前最后一道闸：域名齐不齐、${var} 有没有数据集列接得住。
+
+    extra_cols = 环境变量键：JMX 里引用 ${base_url} 这类环境变量时，不该再被
+    「没有数据集列接得住」拦下——它的来源是环境层，不是 CSV。
+    """
+    cols = set(plan.columns()) | set(extra_cols or ())
     missing: dict[str, list[str]] = {}
     for p in plan.pools:
         if not p.samplers:
@@ -287,9 +302,14 @@ def _validate_plan(plan: RunPlan) -> None:
 
 # ── 执行层：RunPlan → 与 run_load 同形状的指标 dict ─────────────────────────
 
-def _request_kwargs(s: PlanSampler, values: dict[str, str]) -> dict[str, Any]:
+def _request_kwargs(s: PlanSampler, values: dict[str, str],
+                    env_headers: list | None = None) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
-    hdrs = {render(k, values): render(v, values) for k, v in pair_rows(s.headers)}
+    own = list(pair_rows(s.headers))
+    own_keys = {str(k).lower() for k, _ in own}
+    hdrs = {render(str(k), values): render(str(v), values)
+            for k, v in (env_headers or []) if str(k).lower() not in own_keys}
+    hdrs.update({render(k, values): render(v, values) for k, v in own})
     if hdrs:
         kwargs["headers"] = hdrs
     body = dict(s.body or {})
@@ -313,7 +333,10 @@ def _request_kwargs(s: PlanSampler, values: dict[str, str]) -> dict[str, Any]:
 
 async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | None = None,
                        _client: httpx.AsyncClient | None = None,
-                       timeout_ms: int = 10000) -> dict[str, Any]:
+                       timeout_ms: int = 10000,
+                       env_vars: dict[str, str] | None = None,
+                       env_headers: list | None = None,
+                       default_domain: str | None = None) -> dict[str, Any]:
     """多池并发执行；返回 run_load 同形状指标 + failure_details（模块头口径）。
 
     池间并发（JMeter 默认行为：线程组并行跑），池内 threads 个 worker 错峰启动、
@@ -364,7 +387,8 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
         stop_all.set()
 
     def values_for(worker: int, iteration: int) -> dict[str, str]:
-        vals: dict[str, str] = {}
+        # 环境变量打底、数据集行覆盖（MS 的优先级：全局→环境→用例→数据集）。
+        vals: dict[str, str] = dict(env_vars or {})
         for view, cols in views:
             row = view.row_for(worker, iteration)
             if row is None:
@@ -423,7 +447,11 @@ async def execute_plan(plan: RunPlan, *, transport: httpx.AsyncBaseTransport | N
                         if time.monotonic() >= stop:
                             break
                         url = render(s.url, values)
-                        kwargs = _request_kwargs(s, values)
+                        if default_domain and url and not url.startswith(("http://", "https://")):
+                            # 模板渲染后才暴露出的相对路径（如 ${base_url} 没配）也要补域名，
+                            # 否则请求会以相对 URL 发出去，httpx 直接报错。
+                            url = apply_domain(url, [["", default_domain]], [])
+                        kwargs = _request_kwargs(s, values, env_headers)
                         t0 = time.monotonic()
                         kind, reason = "error", None
                         elapsed = 0.0

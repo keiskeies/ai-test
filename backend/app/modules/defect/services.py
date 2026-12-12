@@ -58,6 +58,7 @@ from app.shared.custom_fields import (
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.object_change import record_change
+from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 
 # 反射表只带本文件用到的列（抄多列 = 对不存在的列写 SQL；抄错 = 运行期才炸）。
 # 断言保证词表与反射表不分叉（testplan/services.py 同款 import 期大声失败）。
@@ -360,12 +361,12 @@ async def defect_list(payload: schemas.DefectListIn, ctx) -> ServiceResult:
         stmt = stmt.where(Defect.id.in_(
             select(DefectFollower.defect_id).where(DefectFollower.user_id == ctx.user_id)
         ))
-    # 回收站照 MS 的 `/bug/trash/page` 按删除时间倒序（D190 §1.2）；正常列表用创建时间
-    # 倒序（我们没有 MS 的 `pos` 拖拽位，D190 §5 第 3 条）。两条都用 id 兜底同秒并列。
+    # 2026-12-11：正常列表按手工顺序（sort=0 排最后），未排过时创建时间倒序原样；
+    # 回收站仍按删除时间倒序（手工顺序对墓碑没有意义，也不摆拖拽把手）。
     if payload.recycled:
         stmt = stmt.order_by(Defect.delete_time.desc(), Defect.id.desc())
     else:
-        stmt = stmt.order_by(Defect.created_at.desc(), Defect.id.desc())
+        stmt = stmt.order_by(*sort_key(Defect), Defect.created_at.desc(), Defect.id.desc())
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     rows = page.items
     ids = [r.id for r in rows]
@@ -414,6 +415,22 @@ async def defect_create(payload: schemas.DefectCreateIn, ctx) -> schemas.DefectO
                        event=DEFECT_EVENT_CREATE, operator_id=ctx.user_id,
                        objects=[_event_row(row, status_name=flow.name_of(row.status))])
     return await _out_one(ctx.db, row, ctx.user_id)
+
+
+@service(
+    perm="defect:defect:update", effect="write", name="defect_sort",
+    description="列表拖拽排序（ids 的先后即这些行在列表里的新顺序；只含本次可见的行）",
+    http={"method": "POST", "path": "/defects/sort", "tags": ["defect"], "status": 200},
+)
+async def defect_sort(payload: ReorderIn, ctx) -> ReorderOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:update")
+    assert ctx.db is not None
+    updated = await reorder_subset(
+        ctx.db, Defect,
+        (Defect.project_id == payload.project_id, Defect.recycled.is_(False)),
+        payload.ids)
+    return ReorderOut(updated=updated)
 
 
 @service(

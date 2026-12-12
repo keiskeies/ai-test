@@ -171,6 +171,8 @@ class Defect(ProjectScopedMixin, TimestampMixin, Base):
     # 标签：逗号分隔存储（MS 同形，String(1000)），服务层负责切分/去重/长度上限，
     # 对外一律 list[str]。空串与 NULL 都表示「无标签」；写入方 = create/update/batch-update。
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
+    sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # 回收站展示位（D191 与它的读取方同刀）：回收时写入，恢复时清空。
     delete_user: Mapped[str | None] = mapped_column(String(36), nullable=True)
     delete_time: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)

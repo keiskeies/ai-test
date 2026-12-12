@@ -1,14 +1,19 @@
-// 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
+﻿// 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, Row, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+import type { RowActionItem } from "../ui/RowActions";
+import { rowSelBatch } from "../ui/batchMenu";
+import { useRowSelect } from "../ui/useRowSelect";
+import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
@@ -160,6 +165,13 @@ function FilesList() {
    *  读**已提交**值（kwDraft 是草稿）。目录不在里面：它是位置，标题本来就说「这个目录」。 */
   const isFiltered = Boolean(keyword) || !isFilterEmpty(advFilter);
   const [colPref, setColPref] = useColumnPrefs("file", FILE_COL_CHOICES.map((c) => c.key));
+  // 勾选列全站统一（2026-12-11）：resetKey 只收筛选与视图，**不收页码**——翻页不该丢勾选。
+  const sel = useRowSelect<FileEntry>({
+    rows, getId: (r) => r.id, testIdPrefix: "file",
+    resetKey: [pid, selected ?? "", keyword, inRecycled ? "recycled" : "normal",
+      JSON.stringify(advFilter)].join("|"),
+  });
+  const [batchBusy, setBatchBusy] = useState(false);
   const [edit, setEdit] = useState<FileEntry | null>(null);
   const [purge, setPurge] = useState<FileEntry | null>(null);
   const [purgeName, setPurgeName] = useState("");
@@ -195,6 +207,20 @@ function FilesList() {
     } finally { setLoading(false); }
   }, [pid, selected, keyword, inRecycled, current, pageSize, advFilter]);
   useEffect(() => { void load(); }, [load]);
+
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await fileApi.sort({ project_id: pid, ids });
+      await load(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
 
   async function onPick(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
     const file = e.target.files?.[0];
@@ -239,6 +265,121 @@ function FilesList() {
   }
 
   const folderNames = folderNameMap(tree);
+
+  /** 批量放入回收站：后端只有单行 /files/{id}/delete，逐条串行发并逐条记账（shared/batchRun.ts）。 */
+  function batchRecycle(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id) && !r.recycled);
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "把选中的 " + targets.length + " 个文件放入回收站？",
+      content: "进入回收站后可恢复，字节不会被物理删除。失败条数与原因会如实播报。",
+      okText: "放入回收站", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => fileApi.remove(pid, r.id).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已放入回收站");
+          sel.clear();
+          await load();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 回收站里批量彻底删除：单行 purge 的口径是「把文件名打一遍」，批量不可能逐条打，
+   *  所以用**一次总确认**（点名前几个文件 + 明说不可恢复）替代，逐条仍把各自的名字
+   *  作为 confirm_name 交给后端复核——不静默硬删。 */
+  function batchPurge(): void {
+    const targets = rows.filter((r) => sel.selected.includes(r.id));
+    if (!targets.length) return;
+    const names = targets.slice(0, 3).map((r) => "「" + r.name + "」").join("");
+    Modal.confirm({
+      centered: true,
+      title: "彻底删除选中的 " + targets.length + " 个文件？",
+      content: names + (targets.length > 3 ? " 等 " + targets.length + " 个文件" : "")
+        + "将从仓库物理删除（若没有其他附件引用，盘上字节也会删除）。"
+        + "这一步不可恢复——没有回收站，只能重新上传。",
+      okText: "我已确认，彻底删除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => fileApi.purge(pid, r.id, r.name).then(() => undefined),
+            (r) => r.id, (r) => r.name);
+          announceBatch(res, "已彻底删除");
+          sel.clear();
+          await load(); await loadTree();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
+  /** 无 file:file:delete 的人只有读面：批量动作退化为导出所选（真能点、真出文件），
+   *  而不是摆一枚点了就 403 的假删除。 */
+  function exportSelected(): void {
+    exportRowsCsv(rows.filter((r) => sel.selected.includes(r.id)), cols,
+      shownRecycled ? "回收站文件" : "文件");
+  }
+
+  // 「导出所选」是回收站里唯一不给删除权的人也能用的批量动作（不是点了就 403 的假删除）。
+  const batchExportItem: RowActionItem = {
+    key: "export", label: "导出所选", testId: "file-batch-export", onClick: exportSelected,
+  };
+  /** 批量入口（2026-12-11）：收进行首竖排 ⋮ 的菜单，不再在表上方插一条横条。
+   *  回收站视图里勾选只能走到「彻底删除」，所以两套动作按当前视图分开给。 */
+  const batchMenu = rowSelBatch(sel.bulk, shownRecycled
+    ? (canDelete
+      ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "file-batch-purge", onClick: batchPurge }]
+      : [batchExportItem])
+    : (canDelete
+      ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "file-batch-recycle", onClick: batchRecycle }]
+      : [batchExportItem]),
+    "file-batch-bar", batchBusy);
+
+  // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成一列单字
+  // （2026-11-26 截图实测）。2026-12-11 加勾选列后合计要把 SELECT_COL_WIDTH（72）算进来：
+  // 200+80+96+118+100+130+96 + 72 = 892 ≤ 容器 894，宽档首屏仍不横向滚（标签列默认收起）；
+  // 「大小」「类型」各收 8px 抵掉勾选列——这两列内容最短，收窄不动可读性。
+  const cols: NonNullable<AdminTableProps<FileEntry>["columns"]> = [
+    { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
+      <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
+    { title: "大小", key: "size", width: 80, render: (_, r) => fmtSize(r.blob.size) },
+    ...(narrowCols ? [] : [{ title: "类型", key: "mime", width: 96, render: (_: unknown, r: FileEntry) => (
+      <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) }]),
+    { title: "目录", key: "folder", width: 118, render: (_, r) => (
+      r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类") },
+    { title: "标签", key: "tags", dataIndex: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
+      v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
+    ...(narrowCols ? [] : [{ title: "上传人", key: "by", width: 100, render: (_: unknown, r: FileEntry) => r.created_by_name ?? "—" }]),
+    { title: "更新时间", key: "upd", width: 130, render: (_, r) => (
+      <Typography.Text type="secondary" className="tp-text-sm">
+        {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+      </Typography.Text>) },
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+      r.recycled ? (
+        <RowActions testId="files-row-actions"
+          primary={canUpdate
+            ? { label: "恢复", testId: "files-restore", onClick: () => void restoreOne(r) }
+            : undefined}
+          items={(canDelete ? [{
+            key: "purge", label: "彻底删除", danger: true, testId: "files-purge",
+            onClick: () => { setPurge(r); setPurgeName(""); },
+          }] : [])} />
+      ) : (
+        <RowActions testId="files-row-actions"
+          primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
+          items={[
+            ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
+            ...(canDelete ? [{
+              key: "del", label: "删除", danger: true, separatorBefore: true, testId: "files-delete",
+              onClick: () => void removeOne(r),
+            }] : []),
+          ]} />
+      )) },
+  ];
 
   return (
     /* 版式与接口管理页同一套（2026-11-26 统一）：左 = 目录树卡（288，与右卡等高），
@@ -299,10 +440,17 @@ function FilesList() {
               <input ref={inputRef} type="file" data-testid="file-input" style={{ display: "none" }} onChange={(e) => void onPick(e)} />
             </>)}
           />
+          {/* 批量条（接口页口径）：选中才出现，另起一行，不挤工具栏。回收站视图里勾选
+              只能走到「彻底删除」，所以两套动作按当前视图分开给。 */}
+          {/* 批量入口已收进行首竖排 ⋮ 的菜单（2026-12-11）：见 batchMenu。 */}
           {loadError && <Alert type="error" showIcon style={{ marginBottom: 12 }} message="文件列表加载失败"
             description={loadError} />}
         </>)}>
         <AdminTable<FileEntry> rowKey="id" loading={loading} dataSource={rows} pagination={false}
+          dragSort={canUpdate && !inRecycled && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "file" } : undefined}
+          batchMenu={batchMenu}
+          rowSelection={sel.rowSelection}
           locale={{ emptyText: loadError ? (
             <EmptyState variant="error" title="文件列表没取到" desc="以上方的失败提示为准。"
               primary={<Button size="small" onClick={() => void load()}>重试</Button>} />
@@ -326,46 +474,7 @@ function FilesList() {
                     onClick={() => inputRef.current?.click()}>上传文件</Button>
                 ) : undefined} />
           ) }}
-          columns={applyColumnPrefs([
-            // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成
-            // 一列单字（2026-11-26 截图实测）。2026-12-03 把可见列合计压到 844（容器 894），
-            // 首屏不再横向滚：标签列默认收起，其余各列按内容收窄。
-            { title: "名称", key: "name", dataIndex: "name", width: 200, render: (v: string, r) => (
-              <Typography.Link onClick={() => void download(r)}>{v}</Typography.Link>) },
-            { title: "大小", key: "size", width: 88, render: (_, r) => fmtSize(r.blob.size) },
-            ...(narrowCols ? [] : [{ title: "类型", key: "mime", width: 104, render: (_: unknown, r: FileEntry) => (
-              <Tag>{r.blob.mime.split("/").pop() || "file"}</Tag>) }]),
-            { title: "目录", key: "folder", width: 118, render: (_, r) => (
-              r.folder_id ? (folderNames[r.folder_id] ?? "—") : "未分类") },
-            { title: "标签", key: "tags", dataIndex: "tags", width: 160, defaultHidden: true, render: (v: string[]) => (
-              v.length ? v.map((t) => <Tag key={t}>{t}</Tag>) : "—") },
-            ...(narrowCols ? [] : [{ title: "上传人", key: "by", width: 100, render: (_: unknown, r: FileEntry) => r.created_by_name ?? "—" }]),
-            { title: "更新时间", key: "upd", width: 130, render: (_, r) => (
-              <Typography.Text type="secondary" className="tp-text-sm">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) },
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-              r.recycled ? (
-                <RowActions testId="files-row-actions"
-                  primary={canUpdate
-                    ? { label: "恢复", testId: "files-restore", onClick: () => void restoreOne(r) }
-                    : undefined}
-                  items={(canDelete ? [{
-                    key: "purge", label: "彻底删除", danger: true, testId: "files-purge",
-                    onClick: () => { setPurge(r); setPurgeName(""); },
-                  }] : [])} />
-              ) : (
-                <RowActions testId="files-row-actions"
-                  primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
-                  items={[
-                    ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
-                    ...(canDelete ? [{
-                      key: "del", label: "删除", danger: true, separatorBefore: true, testId: "files-delete",
-                      onClick: () => void removeOne(r),
-                    }] : []),
-                  ]} />
-              )) },
-          ], colPref)}
+          columns={applyColumnPrefs(cols, colPref)}
           cardFooter={(
             <div className="tp-cardfoot">
               <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">

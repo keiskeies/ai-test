@@ -1,4 +1,4 @@
-// 测试计划列表（D183 步 6a，§11.1 任务中心「测试计划」；后端 app/modules/testplan/ 为准）。
+﻿// 测试计划列表（D183 步 6a，§11.1 任务中心「测试计划」；后端 app/modules/testplan/ 为准）。
 //
 // 本页四条命门口径（写错就是假门/谎数，逐条对后端）：
 // ① 列表行 = PlanOut 九字段；「这个计划跑到哪了」由 **D275 批量摘要**回答
@@ -24,9 +24,10 @@ import { PlusOutlined, QuestionCircleOutlined, ReloadOutlined, StarOutlined } fr
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import type { BatchMenuSpec } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import ScrollArea from "../ui/ScrollArea";
 import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
@@ -471,6 +472,20 @@ function PlansPanel() {
     errorText: "测试计划列表加载失败",
   });
 
+  // ── 拖拽排序（2026-12-11）：把 fromId 挪到 toId 的位置，整批提交（只传本次可见的行）──
+  async function moveTo(fromId: string, toId: string): Promise<void> {
+    const ids = rows.map((r) => r.id);
+    const from = ids.indexOf(fromId);
+    const to = ids.indexOf(toId);
+    if (from < 0 || to < 0 || from === to) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    try {
+      await planApi.sort({ project_id: projectId, ids });
+      await reload(); // 以服务端返回的权威序重画
+      message.success("顺序已保存");
+    } catch { /* toast 已在 client 弹 */ }
+  }
+
   // D275：状态/进度/通过率/用例数一次批量取（依赖 rows 身份：列表任何刷新都会重算，
   // 归档返回的新行也会让摘要跟着更新）。空页不发请求；失败只清摘要 + 亮提示条。
   useEffect(() => {
@@ -888,6 +903,17 @@ function PlansPanel() {
     );
   }
 
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  const plansBatchMenu: BatchMenuSpec | null = !canDelete || selected.length === 0 ? null : {
+    count: selected.length,
+    scope: selAll ? "all" : "page",
+    onClear: clearSel,
+    testId: "plans-batch-bar",
+    actions: [
+      { key: "del", label: "批量删除", danger: true, testId: "plans-batch-delete", onClick: batchRemove },
+    ],
+  };
+
   return (
     // flexDirection 必须显式写 row：.tp-fill 自带 flex-direction:column，
     // 只写 display:flex 会被它按列排（2026-11-24 真机截图：左树整块压在工具栏上方，
@@ -983,19 +1009,8 @@ function PlansPanel() {
               onClick={() => setModal({ editing: null })}>新建计划</Button>
           )}
         </>)} />
-      {/* 批量条统一走 BulkBar（2026-12-03 §4.2）：计数与范围住左、动作组住右、✕ 清空，
-          选中才出现——工具栏宽度不随勾选抖动（与接口/用例/场景/缺陷四表同一口径）。
-          文案沿用本页原话（「已选 N 项」/「已全选当前筛选下 N 项」）：口径改动留给产品统一裁。 */}
-      {canDelete && selected.length > 0 && (
-        <BulkBar testId="plans-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<>已选 {selected.length} 项</>}
-          allLabel={<>已全选当前筛选下 {selected.length} 项</>}
-          onClear={clearSel}
-          actions={(<>
-            <Button size="small" danger data-testid="plans-batch-delete" onClick={batchRemove}>批量删除</Button>
-            <Button size="small" data-testid="plans-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
+      {/* 批量入口收进行首竖排 ⋮ 菜单（2026-12-11）：勾选后菜单顶部是「批量处理（选中 N 项）」，
+          表上方不再多一条横条——工具栏与表格的位置都不随勾选抖动。 */}
       {loadError && (
         // 不 closable：失败后这张表是空的（catch 里 setRows([])），这条 Alert 是「这一屏
         // 没取到」的唯一证据——给 × 等于发消证按钮，关掉后空表读起来和「没有计划」一模一样。
@@ -1011,6 +1026,9 @@ function PlansPanel() {
       </>)}>
       <div data-testid="plans-table" className="tp-fill-body">
         <AdminTable<PlanRow> rowKey="id" loading={loading} dataSource={rows}
+          dragSort={canUpdate && rows.length > 1
+            ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "plan" } : undefined}
+          batchMenu={plansBatchMenu}
           columns={applyColumnPrefs(columns, colPref)}
           pagination={false}
           // D209：勾选列只在有删权限时出现（READONLY/MEMBER 看不到一个用不了的勾选框）。
@@ -1018,7 +1036,7 @@ function PlansPanel() {
             selectedRowKeys: selected,
             // D395：手动勾/取消 = 退出「所有数据」模式
             onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys as string[]); },
-            columnWidth: 64,
+            columnWidth: SELECT_COL_WIDTH_SCOPE,
             columnTitle: (
               <SelectScopeTitle testIdPrefix="plan"
                 allSelected={selAll}
