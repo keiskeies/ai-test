@@ -5,8 +5,9 @@
 // ④ 移入回收站要逐字输入项目名才可提交（后端 confirm_name 全等，前端把 409 提前）；
 // ⑤ 回收站抽屉是页码分页（有真实 total），恢复走 POST restore、彻底删除再走逐字确认。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { ConfigProvider } from "antd";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -219,5 +220,59 @@ describe("项目列表页", () => {
     const empty = await screen.findByTestId("recycle-empty-error");
     expect(empty.textContent).toContain("回收站没取到，不是它是空的");
     expect(screen.getByTestId("recycle-retry")).not.toBeNull();
+  });
+});
+
+/** antd Modal 不 destroyOnClose：关后节点仍在 DOM，只有 .ant-modal-wrap 被置
+ *  display:none（SceneEditor.test.tsx:59 / adbDevices.purge.test.tsx:351 记过的同一个坑）。
+ *  注意本仓 ModalShell 的 data-testid 落在 .ant-modal-root 上，wrap 是它的**子级**
+ *  （实测 probe：closest 找不到 wrap），所以这里用 querySelector。 */
+function createModalVisible(): boolean {
+  const root = screen.queryByTestId("create-project-modal");
+  const wrap = root?.querySelector(".ant-modal-wrap") as HTMLElement | null;
+  return wrap != null && wrap.style.display !== "none";
+}
+
+// P0-1（2026-12-12）：ProjectGate「你还没有项目」→ /projects?create=1 直达新建弹窗，
+// 且 query 消费一次即清（刷新不重弹、地址栏可分享）。
+describe("?create=1 直达新建弹窗", () => {
+  it("带 create=1 进站 → 新建弹窗直接打开", async () => {
+    mockBackend();
+    render(<MemoryRouter initialEntries={["/projects?create=1"]}><ProjectsPage /></MemoryRouter>);
+    expect(await screen.findByTestId("create-project-modal")).not.toBeNull();
+  });
+
+  it("消费后从 URL 清掉（replace）：router 的 search 不再含 create；关窗后不再自动弹", async () => {
+    mockBackend();
+    let lastSearch = "?create=1";
+    function Probe() {
+      lastSearch = new URLSearchParams(useLocation().search).toString();
+      return null;
+    }
+    // ConfigProvider motion:false：antd 的退场动画没跑完前 Modal DOM 还在，
+    // 「关窗后查不到」要等动画，显式关掉 motion 免掉这层时序噪声。
+    render(
+      <ConfigProvider theme={{ token: { motion: false } }}>
+        <MemoryRouter initialEntries={["/projects?create=1"]}>
+          <Probe />
+          <ProjectsPage />
+        </MemoryRouter>
+      </ConfigProvider>,
+    );
+    const modal = await screen.findByTestId("create-project-modal");
+    // P0-1 的核心纪律：query 消费一次即清，否则刷新/分享链接会反复弹窗。
+    await waitFor(() => expect(lastSearch).not.toContain("create"));
+    fireEvent.click(within(modal).getByTestId("create-project-cancel"));
+    await waitFor(() => expect(createModalVisible()).toBe(false));
+    // 再等一轮宏任务：若 effect 没消费 query，任何重渲染都不该再把它弹回来
+    await new Promise((r) => setTimeout(r, 0));
+    expect(createModalVisible()).toBe(false);
+  });
+
+  it("不带 create → 弹窗不开（反证）", async () => {
+    mockBackend();
+    render(<MemoryRouter initialEntries={["/projects"]}><ProjectsPage /></MemoryRouter>);
+    await screen.findByTestId("proj-home-p1");
+    expect(screen.queryByTestId("create-project-modal")).toBeNull();
   });
 });

@@ -58,9 +58,10 @@ function project(over: Partial<ProjectOut> & { my_perms?: string[] | null } = {}
     my_role: "READONLY", ...over } as ProjectOut;
 }
 
-/** 认证态一律驱动真 store（shell.test.tsx:75 同款），不 mock ../auth/store。 */
-function signIn(user: UserOut | null, proj: ProjectOut | null): void {
-  useAuth.setState({ user, project: proj, ready: true });
+/** 认证态一律驱动真 store（shell.test.tsx:75 同款），不 mock ../auth/store。
+ *  P0-1 后 projectProbe 必须显式灌：默认值会带着上一个用例的残值进来。 */
+function signIn(user: UserOut | null, proj: ProjectOut | null, probe: "idle" | "empty" | "some" | "failed" = "idle"): void {
+  useAuth.setState({ user, project: proj, ready: true, projectProbe: probe });
 }
 
 function renderGate() {
@@ -101,6 +102,30 @@ describe("① 未选项目：诚实引导，不演页面", () => {
     renderGate();
     screen.getByTestId("no-project-goto").click();
     expect(navSpy).toHaveBeenCalledTimes(1);
+    expect(navSpy).toHaveBeenCalledWith("/");
+  });
+
+  // P0-1（2026-12-12）：确定零项目与「没探成」是两句话，各画各的空态。
+  it("probe=empty（/projects 确认 items 为空）→ 「你还没有项目」+「新建项目」跳 /projects?create=1", () => {
+    signIn(USER, null, "empty");
+    renderGate();
+    const box = screen.getByTestId("no-project");
+    expect(box.textContent).toContain("你还没有项目");
+    expect(box.textContent).not.toContain("先在工作台选项目");
+    const btn = screen.getByTestId("no-project-goto");
+    expect(btn.textContent).toContain("新建项目");
+    btn.click();
+    expect(navSpy).toHaveBeenCalledWith("/projects?create=1");
+  });
+
+  it("反证：probe=failed（探测 5xx/网络断）→ 仍是旧引导，绝不出现「你还没有项目」", () => {
+    signIn(USER, null, "failed");
+    renderGate();
+    const box = screen.getByTestId("no-project");
+    expect(box.textContent).toContain("先在工作台选项目");
+    expect(box.textContent).not.toContain("你还没有项目");
+    expect(box.textContent).not.toContain("新建项目");
+    screen.getByTestId("no-project-goto").click();
     expect(navSpy).toHaveBeenCalledWith("/");
   });
 });

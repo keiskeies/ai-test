@@ -686,3 +686,80 @@ describe("D272 卡片设置（本机视图偏好：显隐 + 顺序）", () => {
     expect(screen.getByTestId("wb-card-settings")).toBeTruthy();
   });
 });
+
+// P0-2（2026-12-12）：「项目列表没取到」与「真的是零项目」必须画两副面孔。
+// 两条互为反证：500 那一条**断言页面上没有「新建项目」**——旧代码正是拿新建按钮
+// 把取数故障粉饰成了引导（EmptyState variant=error + 重试才是唯一动作）。
+describe("P0-2 项目列表取数三态", () => {
+  function mockProjects(status: number | "network", stats: WorkbenchStats | null = EMPTY_STATS) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/workbench-stats")) {
+        return stats === null
+          ? { ok: false, status: 403, json: async () => ({ code: "forbidden", message: "无此项目权限" }) }
+          : { ok: true, status: 200, json: async () => stats };
+      }
+      if (url.includes("/projects")) {
+        if (status === "network") throw new TypeError("fetch failed");
+        return { ok: false, status, json: async () => ({ code: "server_error", message: "炸了" }) };
+      }
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("500 → error 空态 + 「重试」，且整页不出现「新建项目」、不画项目墙", async () => {
+    mockProjects(500);
+    useAuth.setState({ project: null });
+    renderPage();
+    await screen.findByTestId("project-list-error");
+    expect(document.body.textContent).toContain("项目列表加载失败");
+    expect(screen.getByTestId("project-list-retry")).not.toBeNull();
+    // 核心反证：没取到 ≠ 没有项目。「还没有项目」与「新建项目」一个都不许出现
+    expect(document.body.textContent).not.toContain("还没有项目");
+    expect(document.body.textContent).not.toContain("新建项目");
+    expect(screen.queryByTestId("project-list")).toBeNull();
+    expect(screen.queryByTestId("project-create")).toBeNull();
+  });
+
+  it("网络断同 500：一次抖动不许冒充业务事实", async () => {
+    mockProjects("network");
+    useAuth.setState({ project: null });
+    renderPage();
+    await screen.findByTestId("project-list-error");
+    expect(document.body.textContent).not.toContain("还没有项目");
+  });
+
+  it("成功空数组 → 才画「还没有项目」（对照上一条 error 态）", async () => {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/workbench-stats")) return { ok: true, status: 200, json: async () => EMPTY_STATS };
+      if (url.includes("/projects")) return { ok: true, status: 200, json: async () => ({ items: [], next_cursor: null }) };
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+    useAuth.setState({ project: null });
+    renderPage();
+    await waitFor(() => expect(document.body.textContent).toContain("还没有项目"));
+    expect(screen.queryByTestId("project-list-error")).toBeNull();
+    expect(document.body.textContent).toContain("新建项目");
+  });
+
+  it("失败后点「重试」成功 → error 空态消失、项目墙回来", async () => {
+    let broken = true;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/workbench-stats")) return { ok: true, status: 200, json: async () => EMPTY_STATS };
+      if (url.includes("/projects")) {
+        if (broken) return { ok: false, status: 500, json: async () => ({ code: "server_error", message: "炸了" }) };
+        return { ok: true, status: 200, json: async () => ({ items: [PROJECT], next_cursor: null }) };
+      }
+      throw new Error("未 mock 的请求: " + url);
+    }) as unknown as typeof fetch;
+    useAuth.setState({ project: null });
+    renderPage();
+    await screen.findByTestId("project-list-error");
+    broken = false;
+    fireEvent.click(screen.getByTestId("project-list-retry"));
+    await screen.findByTestId("project-list");
+    expect(screen.queryByTestId("project-list-error")).toBeNull();
+  });
+});

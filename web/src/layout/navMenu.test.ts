@@ -56,18 +56,18 @@ describe("开关筛子只动受它管的叶子", () => {
     expect(ps.has(ROUTES.cron)).toBe(true);
   });
 
-  it("关掉 testplan.enable：只收走测试计划，报告中心/任务中心/运行记录/定时任务留下", () => {
+  it("关掉 testplan.enable：只收走测试计划，全部报告/任务中心/运行记录/定时任务留下", () => {
     const off = (k: AppFlagKey) => k !== "testplan.enable";
     const mods = modulesFor(true, off);
     const ps = leafPaths(mods);
     expect(ps.has(ROUTES.plans)).toBe(false);
-    // 报告中心是执行域结论面（混排 api/scenario/ui/adb），不随测试计划开关消失。
+    // 全部报告是执行域结论面（混排 api/scenario/ui/adb），不随测试计划开关消失。
     // 挂回 testplan.enable 会让关掉计划的 API/ADB 用户连已有结论的入口都没有。
-    expect(LEAF_APP.reports, "报告中心不应再挂 testplan.enable").toBeUndefined();
+    expect(LEAF_APP.reports, "全部报告不应再挂 testplan.enable").toBeUndefined();
     expect(ps.has(ROUTES.reports)).toBe(true);
     expect(ps.has(ROUTES["task-center"])).toBe(true);
     expect(ps.has(ROUTES.runs)).toBe(true);
-    expect(moduleLabels(mods)).toContain("任务中心");
+    expect(moduleLabels(mods)).toContain("执行中心");
   });
 
   it("谓词缺省（不传）= 一律显示：导航在开关还没读到时该画全", () => {
@@ -122,7 +122,7 @@ describe("模块显隐", () => {
     const labels = moduleLabels(modulesFor(true, off));
     expect(labels).not.toContain("UI 测试");
     expect(labels).toContain("API 测试");
-    expect(labels).toContain("任务中心");
+    expect(labels).toContain("执行中心");
     expect(labels.length).toBe(MENU.length - 1);
   });
 
@@ -149,6 +149,26 @@ describe("模块显隐", () => {
     // 反面对照：真正仅系统管理员的系统仪表盘不在导航里（它在平台管理索引里）。
     const ps = leafPaths(modulesFor(false, ALL_ON));
     expect(ps.has("/system/dashboard")).toBe(false);
+  });
+});
+
+describe("分组归属（I-1：测试计划回归测试跟踪）", () => {
+  it("plans 属于 g-tracking，不属于执行中心，且全表只出现一次", () => {
+    const tracking = MENU.find((g) => g.key === "g-tracking")!;
+    const exec = MENU.find((g) => g.key === "g-task")!;
+    expect(tracking.children.map((l) => l.key)).toContain("plans");
+    expect(exec.children.map((l) => l.key)).not.toContain("plans");
+    // 叶子 key 全表唯一：挪组不是复制组，两边都留一份就是同一页两根入口。
+    const keys = leafKeySet(MENU);
+    expect(keys.filter((k) => k === "plans")).toHaveLength(1);
+    // I-1 的位置口径：用例评审之后、缺陷管理之前（跟踪主线：写→评→计划→记缺陷→看板）。
+    const order = tracking.children.map((l) => l.key);
+    expect(order.indexOf("reviews")).toBeLessThan(order.indexOf("plans"));
+    expect(order.indexOf("plans")).toBeLessThan(order.indexOf("defects"));
+    // 组名换血：g-task 叫「执行中心」，报告叶子叫「全部报告」（不再叫报告中心）。
+    expect(exec.label).toBe("执行中心");
+    expect(exec.children.find((l) => l.key === "reports")?.label).toBe("全部报告");
+    expect(MENU.flatMap((g) => g.children).some((l) => l.label === "报告中心")).toBe(false);
   });
 });
 

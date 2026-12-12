@@ -19,18 +19,37 @@ export function PageHead(props: PageHeadProps) {
 }
 
 export default function ProjectGate({ children }: { children: ReactNode }) {
-  const { project, user } = useAuth();
+  const { project, user, projectProbe } = useAuth();
   const nav = useNavigate();
   if (!project) {
+    // P0-1 空态分叉（2026-12-12 计划 §1 P0-1）：两种「没在项目上」说两句不同的话。
+    //   · probe=empty：bootstrap 探过 /projects?size=1 且 items 为空数组——**确定**零项目，
+    //     给创建入口。响应没有 total（routes.py:107-110），所以「零」只来自 items.length，
+    //     文案不许写「共 0 个」这类拿不到总数的句子。
+    //   · probe=idle/failed/some：没探过或没探成（网络/5xx）——状态未知，保留原引导，
+    //     绝不画「你还没有项目」（agent-rules §4：没取到不许冒充真的是零）。
+    // testid no-project / no-project-goto 是冻结锚点，两个分支都只在主动作上复用 goto。
+    const zeroProject = projectProbe === "empty";
     return (
       <div data-testid="no-project" className="tp-card" style={{ marginTop: 8 }}>
-        <StateView kind="empty" title="先在工作台选项目"
-          desc="本页的数据都挂在项目下——没选项目时不展示任何别人的数字。"
-          action={(
-            <Button type="primary" data-testid="no-project-goto" onClick={() => nav("/")}>
-              去工作台选项目
-            </Button>
-          )} />
+        {zeroProject ? (
+          <StateView kind="empty" title="你还没有项目"
+            desc="平台的数据都挂在项目下——建一个项目就能开始。"
+            action={(
+              <Button type="primary" data-testid="no-project-goto"
+                onClick={() => nav("/projects?create=1")}>
+                新建项目
+              </Button>
+            )} />
+        ) : (
+          <StateView kind="empty" title="先在工作台选项目"
+            desc="本页的数据都挂在项目下——没选项目时不展示任何别人的数字。"
+            action={(
+              <Button type="primary" data-testid="no-project-goto" onClick={() => nav("/")}>
+                去工作台选项目
+              </Button>
+            )} />
+        )}
       </div>
     );
   }

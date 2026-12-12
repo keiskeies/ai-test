@@ -264,8 +264,8 @@ describe("二期模块入口已翻真", () => {
 describe("D183 步 6a nav-plans 已翻成正常入口", () => {
   it("叶子 enabled、hover 零 Tooltip（旧「未开放」与新自夸都不许有）", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
-    // 任务中心的二级项现在在页签条上（侧栏只画一级模块），所以先站进这个模块。
-    renderShellAt("/task-center");
+    // 二级项在页签条上（侧栏只画一级模块）。I-1 后测试计划归「测试跟踪」，先站进该模块。
+    renderShellAt("/functional/cases");
     const node = await screen.findByTestId("nav-plans");
     // 正对照：它确实在导航里且可点（翻过去 ≠ 摘掉整个入口）。页签条没有 disabled 位，
     // 所以这条现在钉的是「按钮可点」而不是「没有灰条类名」。
@@ -286,8 +286,8 @@ describe("D183 步 6a nav-plans 已翻成正常入口", () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     // 正文不再是 <Outlet />（2026-12-10 改成常驻 pane，切页签不销毁），所以这里不再用
     // 探针路由接 Outlet，直接钉导航事实：地址动没动、页签条认不认这一页。
-    renderShellAt("/task-center");
-    // 任务中心的二级项在页签条上（侧栏只画一级模块），点它就是切页面。
+    renderShellAt("/functional/cases");
+    // 二级项在页签条上（侧栏只画一级模块），点它就是切页面。I-1 后 plans 在测试跟踪排里。
     fireEvent.click(await screen.findByTestId("nav-plans", {}, { timeout: 2000 }));
     await waitFor(() => {
       expect(screen.getByTestId("shell-tabs").querySelector('[role="tab"][aria-selected="true"]')?.textContent)
@@ -361,14 +361,14 @@ describe("D318 应用开关关掉后导航不留灰条", () => {
     expect(screen.getByTestId("nav-module-g-api")).not.toBeNull();   // 正对照：筛子照常工作
   });
 
-  it("关掉 testplan.enable：只收走测试计划；报告中心与运行记录留下", async () => {
+  it("关掉 testplan.enable：只收走测试计划；全部报告与运行记录留下", async () => {
     global.fetch = vi.fn(async () => res(200, { items: [] })) as unknown as typeof fetch;
     setFlag("testplan.enable", false);
     renderShellAt("/task-center");
     await waitFor(() => expect(screen.getByTestId("nav-task-center")).not.toBeNull());
     expect(screen.getByTestId("nav-runs")).not.toBeNull();
     expect(screen.queryByTestId("nav-plans")).toBeNull();
-    // 报告中心混排所有执行对象类型的结论，不随测试计划开关消失（那是执行域，不是计划域）。
+    // 全部报告混排所有执行对象类型的结论，不随测试计划开关消失（那是执行域，不是计划域）。
     expect(screen.getByTestId("nav-reports")).not.toBeNull();
   });
 

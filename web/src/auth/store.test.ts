@@ -112,14 +112,75 @@ describe("bootstrap：项目快照必须和库对得上", () => {
     expect(JSON.parse(localStorage.getItem(KEY)!).my_perms).toEqual(["*:read"]);
   });
 
-  it("没有快照就不发那一次回拉（空手进站，省一次 403）", async () => {
+  it("没有快照就不发 /projects/{id} 回拉（空手进站，省一次 403）；P0-1 后改发列表探测", async () => {
     api.get.mockImplementation(async (path: string) => {
       if (path === "/auth/me") return USER;
+      if (path === "/projects?size=1") return { items: [] };
       throw new Error("不该请求 " + path);
     });
     await useAuth.getState().bootstrap();
     await flush();
     expect(useAuth.getState().project).toBeNull();
-    expect(api.get.mock.calls.map((c) => c[0])).toEqual(["/auth/me"]);
+    // P0-1 之前这里断言只有 ["/auth/me"]；现在空手进站多一次 size=1 的列表探测，
+    // 但「不定向回拉 /projects/{id}」这条老口径不变。
+    expect(api.get.mock.calls.map((c) => c[0])).toEqual(["/auth/me", "/projects?size=1"]);
+  });
+});
+
+describe("bootstrap：P0-1 登录后自动选项目", () => {
+  const P1: ProjectOut = {
+    id: "p-1", name: "最新项目", description: null,
+    status: "normal", my_role: "PROJECT_ADMIN",
+  };
+
+  it("无快照 + /projects 有一条 → 自动选中第一条并落 tp_project", async () => {
+    api.get.mockImplementation(async (path: string) => {
+      if (path === "/auth/me") return USER;
+      if (path === "/projects?size=1") return { items: [P1], next_cursor: null };
+      throw new Error("unexpected " + path);
+    });
+    await useAuth.getState().bootstrap();
+    await flush();
+    // 注意这是「最新创建」（后端 created_at DESC 排序），不是「最近使用」——
+    // 本仓没有最近使用表，测试名与产品注释都不许用后者措辞。
+    expect(useAuth.getState().project?.id).toBe("p-1");
+    expect(JSON.parse(localStorage.getItem(KEY)!).id).toBe("p-1");
+  });
+
+  it("无快照 + /projects 空数组 → 保持未选（响应无 total，只认 items.length===0）", async () => {
+    api.get.mockImplementation(async (path: string) => {
+      if (path === "/auth/me") return USER;
+      if (path === "/projects?size=1") return { items: [], next_cursor: null };
+      throw new Error("unexpected " + path);
+    });
+    await useAuth.getState().bootstrap();
+    await flush();
+    expect(useAuth.getState().project).toBeNull();
+    expect(localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("反证：/projects 失败（网络/5xx）→ 静默保持未选，不许冒充「你没有项目」", async () => {
+    api.get.mockImplementation(async (path: string) => {
+      if (path === "/auth/me") return USER;
+      throw bad(500);
+    });
+    await useAuth.getState().bootstrap();
+    await flush();
+    expect(useAuth.getState().project).toBeNull();
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(useAuth.getState().ready).toBe(true); // 失败也不能卡住首屏
+  });
+
+  it("有快照时不发列表探测（自动选只在 project 为空时补一次）", async () => {
+    localStorage.setItem(KEY, JSON.stringify(SNAPSHOT));
+    api.get.mockImplementation(async (path: string) => {
+      if (path === "/auth/me") return USER;
+      if (path === "/projects/" + SNAPSHOT.id) return SNAPSHOT;
+      throw new Error("不该请求 " + path);
+    });
+    await useAuth.getState().bootstrap();
+    await flush();
+    expect(useAuth.getState().project?.id).toBe(SNAPSHOT.id);
+    expect(api.get.mock.calls.map((c) => c[0])).not.toContain("/projects?size=1");
   });
 });

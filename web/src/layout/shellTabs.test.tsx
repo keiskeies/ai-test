@@ -31,11 +31,12 @@ import {
 import { usePilot } from "../agent/store";
 import { antdThemeFor } from "../ui/antdTheme";
 
-// 任务中心 6 项、测试跟踪 5 项、API 测试 7 项（navMenu 的 g-task / g-tracking / g-api）。
+// 执行中心 5 项、测试跟踪 6 项、API 测试 7 项（navMenu 的 g-task / g-tracking / g-api）。
+// I-1（2026-12-12）：g-task 改名「执行中心」，plans 移入 g-tracking，reports 改名「全部报告」。
 // 这里把整排菜单写死成期望值：栏读的就是那份名册，名册被改动时这条会红——那是**故意的**，
 // 因为「侧栏加了项、页签条没跟着加」正是这次改版要消灭的那类不一致。
-const TASK_TABS = ["任务中心", "运行记录", "测试计划", "报告中心", "分析", "定时任务"];
-const TRACK_TABS = ["功能用例", "公共用例库", "缺陷管理", "用例评审", "测试管理首页"];
+const TASK_TABS = ["任务中心", "运行记录", "全部报告", "分析", "定时任务"];
+const TRACK_TABS = ["功能用例", "公共用例库", "用例评审", "测试计划", "缺陷管理", "测试管理首页"];
 // G16：接口报告是 API 模块的第 8 个落点（在这之前漏加，导致固定段条数与断言全部错位）。
 const API_TABS = ["接口首页", "接口管理", "接口用例", "同步源", "场景编排", "数据集", "API Mock", "接口报告"];
 
@@ -90,7 +91,7 @@ afterEach(resetAll);
 describe("固定段：当前模块的二级菜单整排进栏", () => {
   it("列表页画出所属模块的全部菜单项（模块名由侧栏高亮说，条上不再重复）", async () => {
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
+    await screen.findByRole("tab", { name: "全部报告" });
     expect(tabTitles()).toEqual(TASK_TABS);
     // 2026-12-10 起条上没有模块名 chip：侧栏已经高亮当前模块，两处各说一次就是两套真相。
     expect(screen.queryByTestId("shell-tabs-module")).toBeNull();
@@ -98,8 +99,8 @@ describe("固定段：当前模块的二级菜单整排进栏", () => {
 
   it("当前地址对应的那一项高亮，且固定段一个关闭按钮都没有", async () => {
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
-    expect(selectedTitles()).toEqual(["报告中心"]);
+    await screen.findByRole("tab", { name: "全部报告" });
+    expect(selectedTitles()).toEqual(["全部报告"]);
     expect(document.querySelectorAll('[data-testid^="shell-tab-close-"]').length).toBe(0);
   });
 
@@ -116,7 +117,7 @@ describe("固定段：当前模块的二级菜单整排进栏", () => {
 
   it("切模块 = 整排换掉：不残留上一个模块的项，也不累积成两排", async () => {
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
+    await screen.findByRole("tab", { name: "全部报告" });
     fireEvent.click(screen.getByTestId("go-defects"));
     await waitFor(() => expect(tabTitles()).toEqual(TRACK_TABS));
     expect(screen.queryByTestId("shell-tabs-module")).toBeNull();
@@ -127,14 +128,14 @@ describe("固定段：当前模块的二级菜单整排进栏", () => {
     await screen.findByRole("tab", { name: "运行记录" });
     fireEvent.click(screen.getByRole("tab", { name: "运行记录" }));
     await waitFor(() => expect(locText()).toBe("/runs"));
-    // /runs 仍是任务中心的菜单落点：固定段没变样，历史段仍是空
+    // /runs 仍是执行中心的菜单落点：固定段没变样，历史段仍是空
     expect(tabTitles()).toEqual(TASK_TABS);
     expect(useShellTabsStore.getState().tabs).toEqual([]);
   });
 
   it("菜单落点绝不进历史段（同一页面不会有两个入口，其中一个还能关）", async () => {
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
+    await screen.findByRole("tab", { name: "全部报告" });
     fireEvent.click(screen.getByTestId("go-defects"));
     await waitFor(() => expect(locText()).toBe("/defects"));
     expect(useShellTabsStore.getState().tabs).toEqual([]);
@@ -322,7 +323,7 @@ describe("边界与恢复", () => {
 
   it("条尾不再有「查看全部 / 说明」两个钮（业主 2026-12-10：顶栏每一格都要有用）", async () => {
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
+    await screen.findByRole("tab", { name: "全部报告" });
     expect(screen.queryByTestId("shell-tabs-more")).toBeNull();
     expect(screen.queryByTestId("shell-tabs-note")).toBeNull();
   });
@@ -330,7 +331,7 @@ describe("边界与恢复", () => {
   it("跨模块打开详情：固定段换排，历史段留两条，都能直接点回", async () => {
     // 跨模块的落点归侧栏管，这条栏只画当前模块 + 打开过的页面。
     renderAt("/reports");
-    await screen.findByRole("tab", { name: "报告中心" });
+    await screen.findByRole("tab", { name: "全部报告" });
     fireEvent.click(screen.getByTestId("go-scene-7"));
     await waitFor(() => expect(locText()).toBe("/scene/7"));
     fireEvent.click(screen.getByTestId("go-scene-8"));

@@ -26,6 +26,13 @@ interface AuthState {
   user: UserOut | null;
   project: ProjectOut | null;
   ready: boolean;
+  /**
+   * P0-1 自动选项目那次 `/projects?size=1` 探测的结论，供 ProjectGate 空态分叉：
+   * idle=没探过/探不了（有快照、未登录），empty=确定零项目（items 为空数组），
+   * some=有项目，failed=探测失败（网络/5xx）。**failed 与 empty 是两句话**：
+   * 没取到不许冒充「你没有项目」（agent-rules §4 三态不混用）。
+   */
+  projectProbe: "idle" | "empty" | "some" | "failed";
   login: (account: string, password: string) => Promise<void>;
   logout: () => void;
   bootstrap: () => Promise<void>;
@@ -39,6 +46,7 @@ export const useAuth = create<AuthState>((set, getState) => ({
   user: null,
   project: null,
   ready: false,
+  projectProbe: "idle",
   login: async (account, password) => {
     const out = await post<{ token: string; user: UserOut }>("/auth/login", { account, password });
     setToken(out.token);
@@ -53,7 +61,7 @@ export const useAuth = create<AuthState>((set, getState) => ({
     // 远端偏好缓存按用户隔离：不清掉，下一个账号会继承上一个账号的布局
     // （hydrate 有「同用户只跑一次」的短路，换人时必须让标记失效）。
     resetUiPrefsSync();
-    set({ user: null, project: null });
+    set({ user: null, project: null, projectProbe: "idle" });
     onUnauthorized();
   },
   bootstrap: async () => {
@@ -72,7 +80,39 @@ export const useAuth = create<AuthState>((set, getState) => ({
           proj = null;
         }
       }
-      set({ user: u, project: proj, ready: true });
+      set({ user: u, project: proj, ready: true, projectProbe: "idle" });
+      // P0-1（2026-12-12 计划 §1 P0-1）：登录进来手上没有项目 → 自动挑一个，
+      // 别让人对着「先在工作台选项目」的空态发呆。
+      //
+      // 口径三条（leader 裁定，逐条落到代码上）：
+      //  1) 选中的是「最新创建的项目」，不是「用户上次用的那个」。后端 /projects 的排序
+      //     是 created_at DESC, id DESC（project_services.py:189-193），本仓**没有**
+      //     「最近使用」这张表；为这个默认值新造一张表不成比例。所以文案与注释都不许
+      //     暗示「已为你恢复上次的选择」。可见性无需担心：非系统管理员走
+      //     join ProjectMember 过滤（project_services.py:183-188），items[0] 必然可见。
+      //  2) size=1 就够（只要「有没有 + 第一个」），但响应体没有 total
+      //     （routes.py:107-110 只回 {items, next_cursor}）。「零项目」只能由
+      //     items.length === 0 判定，任何地方都不许写「共 0 个项目」这种拿不到总数的句子。
+      //  3) 这一步只在 project 为空时补一次，不放宽下面那条 localStorage 信任链：
+      //     用户手把 tp_project 改成别人的项目 id，仍由下面那次 /projects/{id} 回拉挡住
+      //     （403 → 清快照）。这里的请求失败一律静默保持未选态，绝不冒充「你没有项目」。
+      if (!proj) {
+        void get<{ items: ProjectOut[] }>("/projects?size=1", { silent: true })
+          .then((list) => {
+            const first = list.items?.[0];
+            set({ projectProbe: first ? "some" : "empty" });
+            // 回来的路上用户可能已经自己选了（或登出了）——只在仍为空时补位，不抢用户的手。
+            if (first && !getState().project) {
+              localStorage.setItem(PROJ_KEY, JSON.stringify(first));
+              set({ project: first });
+            }
+          })
+          .catch(() => {
+            // 网络/5xx：状态未知 → failed（ProjectGate 保持现有「先选项目」文案，
+            // 绝不画「你还没有项目」）。
+            set({ projectProbe: "failed" });
+          });
+      }
       // 项目快照必须和库对得上（2026-11-25 业主实机）：localStorage 里的 tp_project 是
       // 整体信任的，项目被删/库被重置/换了身份之后，顶栏就一直显示那串旧 uuid，
       // 全站项目页对着一具尸体发请求（实测 ab8974c1… 已不存在 → /projects/{id} 403、
@@ -95,7 +135,7 @@ export const useAuth = create<AuthState>((set, getState) => ({
           });
       }
     } catch {
-      set({ user: null, project: null, ready: true });
+      set({ user: null, project: null, ready: true, projectProbe: "idle" });
     }
   },
   setProject: (p) => {

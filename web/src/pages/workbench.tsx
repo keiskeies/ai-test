@@ -741,11 +741,20 @@ export default function Workbench() {
   const [cardsOpen, setCardsOpen] = useState(false);
   const [form] = Form.useForm();
 
+  // P0-2（2026-12-12 计划 §1 P0-2）：/projects 拉失败时 items 保持 [] —— 旧代码把
+  // 「没取到」直接画成「还没有项目 + 新建项目」，等于用一次网络抖动冒充业务事实。
+  // 三态分开（agent-rules §4）：取到且为空＝引导创建；没取到＝error + 重试。
+  const [failed, setFailed] = useState(false);
+
   async function load() {
     setLoading(true);
     try {
       const r = await get<{ items: ProjectOut[] }>("/projects?size=200");
       setItems(r.items);
+      setFailed(false);
+    } catch {
+      // 只记「这次没取到」，不动 items：重试成功后照常填墙。
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -770,7 +779,11 @@ export default function Workbench() {
   return (
     <div data-testid="workbench">
       <PageHead title="工作台"
-        desc="当前项目的资产规模、近 7 天执行与通过率、最近编辑；项目卡决定全站范围。"
+        desc={project
+          ? "当前项目的资产规模、近 7 天执行与通过率、最近编辑；项目卡决定全站范围。"
+          // P0-1：未选项目时说明行改成动作句——空态页讲「这里有什么数据」没有意义，
+          // 该讲的是下一步做什么（选一个，或者建一个）。
+          : "在下方选一个项目开始；没有项目就新建一个。"}
         extra={(<Space>
           {/* 视图开关与页面动作同一排：齿轮在最前（它调的是「这一页怎么摆」，
               不改任何数据），两个动作钮在后。图标 + tooltip，与列表页「列设置」同语义。
@@ -787,9 +800,13 @@ export default function Workbench() {
               §13 :1604 create_scenario），这里给的是出候选卡的入口，口径不变。 */}
           <Button icon={<RobotOutlined />} data-testid="wb-pilot-generate"
             onClick={() => usePilot.getState().openWindow()}>让 Pilot 生成</Button>
-          <Button type="primary" icon={<PlusOutlined />} data-testid="project-create" onClick={() => setOpen(true)}>
-            新建项目
-          </Button>
+          {/* P0-2 反证口径：列表没取到时页头也不许出现「新建项目」——「没取到」时
+              页面唯一该给的动作是「重试」，不是拿新建来掩盖取数失败。 */}
+          {!failed && (
+            <Button type="primary" icon={<PlusOutlined />} data-testid="project-create" onClick={() => setOpen(true)}>
+              新建项目
+            </Button>
+          )}
         </Space>)} />
 
       {/* §11.5.2 统计区：跟着当前项目走；没选项目时不猜一个项目画数（那是假数据） */}
@@ -805,7 +822,16 @@ export default function Workbench() {
 
       <Typography.Title level={5} style={{ margin: "24px 0 8px" }}>项目</Typography.Title>
       <Spin spinning={loading}>
-        {items.length === 0 && !loading ? (
+        {failed ? (
+          // P0-2：取数失败 ≠ 零项目。error 态 + 重试，不画项目墙，也不给「新建项目」
+          // （新建解决不了「看不见列表」的问题，画它只会把故障粉饰成引导）。
+          // 变体是 error，不进 D417 棘轮扫描面（那门只扫 first/filtered）。
+          <Card style={{ marginTop: 8 }}>
+            <EmptyState variant="error" testId="project-list-error" title="项目列表加载失败"
+              desc="网络或服务端没答上来——这不是你没有项目，重试一下。"
+              primary={<Button type="primary" data-testid="project-list-retry" onClick={() => void load()}>重试</Button>} />
+          </Card>
+        ) : items.length === 0 && !loading ? (
           <Card style={{ marginTop: 8 }}>
             <EmptyState variant="first" title="还没有项目">
               <Button type="primary" onClick={() => setOpen(true)}>新建项目</Button>

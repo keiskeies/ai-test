@@ -16,7 +16,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Checkbox, Input, Modal, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { PageHead } from "../layout/ProjectGate";
 import ListPanel from "../ui/ListPanel";
 import AdminTable from "../ui/AdminTable";
@@ -88,7 +88,23 @@ export default function ProjectsPage() {
   const [onlyArchived, setOnlyArchived] = useState(false);
 
   // ── 弹窗/抽屉状态 ──
-  const [createOpen, setCreateOpen] = useState(false);
+  // P0-1（2026-12-12）：ProjectGate「你还没有项目」主按钮跳 /projects?create=1，
+  // 进站直接弹新建窗，省一次点击。**消费一次后立刻从 URL 清掉**（replace，不进历史）：
+  // 否则刷新/复制链接会把同一个弹窗反复弹出来，且 URL 不再是可分享的稳定状态。
+  // 初始 state 从 query 读，保证首帧就是开着的（不等 effect 补一跳，避免闪烁）。
+  const [sp, setSp] = useSearchParams();
+  const [createOpen, setCreateOpen] = useState(() => sp.get("create") === "1");
+  useEffect(() => {
+    if (sp.get("create") !== "1") return;
+    // 只在挂载时清一次：sp 故意不进依赖，否则清完再触发本 effect 是空转，
+    // 而且用户之后手动开弹窗时不该再被 query 逻辑牵连。
+    setSp((prev) => {
+      const n = new URLSearchParams(prev);
+      n.delete("create");
+      return n;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [busy, setBusy] = useState(false);

@@ -96,8 +96,13 @@ export const MENU: Group[] = [
       { key: "cases", label: "功能用例", testid: "nav-cases", to: "/functional/cases", icon: <OrderedListOutlined /> },
       // D294：跨项目公共用例库（workspace 级用例池，只读/授权由后端 perm + 归属项目把关）。
       { key: "public-cases", label: "公共用例库", testid: "nav-public-cases", to: "/public-cases", icon: <BoxesOutlined /> },
-      { key: "defects", label: "缺陷管理", testid: "nav-defects", to: "/defects", icon: <BugOutlined /> },
       { key: "reviews", label: "用例评审", testid: "nav-reviews", to: "/reviews", icon: <ProfileOutlined /> },
+      // I-1（2026-12-12 计划 §4.5）：测试计划从「任务中心」回归「测试跟踪」——
+      // MS 的跟踪主线（用例→评审→计划→缺陷）在同一模块内闭环，计划夹在评审与缺陷之间
+      // 正是它的流程位（评审完的用例进计划，计划跑出的问题进缺陷）。
+      // 路由 /plans 不动、testid 不动：换的是分组，不是页面（MENU 是唯一真相，面包屑自动跟随）。
+      { key: "plans", label: "测试计划", testid: "nav-plans", to: "/plans", icon: <TableOutlined /> },
+      { key: "defects", label: "缺陷管理", testid: "nav-defects", to: "/defects", icon: <BugOutlined /> },
       // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice，MS TrackController 投影面）。
       { key: "track", label: "测试管理首页", testid: "nav-track", to: "/track", icon: <DashboardOutlined /> },
     ],
@@ -117,14 +122,18 @@ export const MENU: Group[] = [
     ],
   },
   {
+    // I-1（2026-12-12 计划 §4.5）：「任务中心」改名「执行中心」——这一组本来就全是
+    // 执行域的落点（运行/报告/分析/定时），旧组名和 /task-center 这一页撞名，
+    // 让人以为组是那一页的下级。plans 已移入 g-tracking（跟踪主线），
+    // reports 改名「全部报告」留在这里：它混排 api/scenario/ui/adb 的执行结论，
+    // 属执行域而不属计划域（LEAF_APP 注释里同款口径）。
     key: "g-task",
-    label: "任务中心",
+    label: "执行中心",
     icon: <ProfileOutlined />,
     children: [
       { key: "task-center", label: "任务中心", testid: "nav-task-center", to: "/task-center", icon: <ClockCircleOutlined /> },
       { key: "runs", label: "运行记录", testid: "nav-runs", to: "/runs", icon: <ClockCircleOutlined /> },
-      { key: "plans", label: "测试计划", testid: "nav-plans", to: "/plans", icon: <TableOutlined /> },
-      { key: "reports", label: "报告中心", testid: "nav-reports", to: "/reports", icon: <FileTextOutlined /> },
+      { key: "reports", label: "全部报告", testid: "nav-reports", to: "/reports", icon: <FileTextOutlined /> },
       // D343（审计 A2）：分析域（用例趋势 / 交叉分析 / 计划通过率 / 报表存档）。
       // 只读聚合 + 存查询配置，非 MS 复刻项（plan-trend 是我方扩展），不挂项目应用开关。
       { key: "analysis", label: "分析", testid: "nav-analysis", to: "/analysis", icon: <ExperimentOutlined /> },
