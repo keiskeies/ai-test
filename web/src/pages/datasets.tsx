@@ -161,6 +161,11 @@ function DatasetsWorkbench() {
   };
   const addRow = (): void => setRows([...rows, columns.map(() => "")]);
   const delRow = (i: number): void => setRows(rows.filter((_, k) => k !== i));
+  // D-4(b)：网格能不能改按「当前编辑对象的写位」判——新建空稿走 POST（create 位），
+  // 已有数据集走 PATCH（update 位）。此前只有删行列有门，单元格/保存对只读角色全开：
+  // 敲得进去、点得下去，最后吃一发 403，等于「能编辑」的假门。缺位时单元格画文本、
+  // 保存/粘贴/加列/加行整枚不渲染（隐藏不是禁用，同本页新建钮口径）。
+  const gridWritable = sel !== null && (sel === "new" ? canCreate : canUpdate);
   const cols: ColumnsType<DatasetRow> = [
     { title: "名称", key: "name", dataIndex: "name", render: (v: string, r: DatasetRow) => (
       <span>{v} <Tag data-testid="ds-rows-tag">{r.row_count} 行</Tag></span>
@@ -211,19 +216,30 @@ function DatasetsWorkbench() {
     ) });
   // 网格：列头本身就是输入框（改列名不用开第二个弹窗），单元格直接改值。
   // 行宽齐平由粘贴解析负责，这里只管显示与编辑。
+  // D-4(b)：无写位时同一批 data-testid（ds-col-*/ds-cell-*）换画文本节点——
+  // 测试锚点与诚实口径不搬家，只是「能敲的框」变成「能看的字」。
   type Cell = { i: number; r: string[] };
   const gridCols: ColumnsType<Cell> = columns.map((c, ci) => ({
-    title: (
+    title: gridWritable ? (
       <Input size="small" variant="borderless" data-testid={"ds-col-" + ci} value={c} maxLength={100}
         onChange={(e) => { const nx = [...columns]; nx[ci] = e.target.value; setColumns(nx); }} />
+    ) : (
+      <Typography.Text data-testid={"ds-col-" + ci}>{c}</Typography.Text>
     ),
-    render: (_: unknown, rec: Cell) => (
+    render: (_: unknown, rec: Cell) => (gridWritable ? (
       <Input size="small" variant="borderless" data-testid={"ds-cell-" + rec.i + "-" + ci}
         aria-label={"第" + (rec.i + 1) + "行" + (c || "列" + (ci + 1))}
         value={rec.r[ci] ?? ""} onChange={(e) => setCell(rec.i, ci, e.target.value)} />
-    ),
+    ) : (
+      <Typography.Text data-testid={"ds-cell-" + rec.i + "-" + ci}
+        aria-label={"第" + (rec.i + 1) + "行" + (c || "列" + (ci + 1))}>
+        {rec.r[ci] ?? ""}
+      </Typography.Text>
+    )),
   }));
-  if (canUpdate || canCreate) {
+  // D-4(b)：删行列与单元格同进同退（原来按 canUpdate||canCreate 判——只有 create 位的人
+  // 打开**已有**数据集时，格是只读的、删行钮却在，删了又没保存钮，是半扇假门）。
+  if (gridWritable) {
     gridCols.push({ title: "", key: "ops", width: 44, render: (_: unknown, rec: Cell) => (
       <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={"删第" + (rec.i + 1) + "行"}
         onClick={() => delRow(rec.i)} />
@@ -333,21 +349,35 @@ function DatasetsWorkbench() {
             /* 名称是这张卡的对象名（左），其余全是动作（右）；保存恒为右组最末的主按钮。 */
             <FilterBar actions={(
               <>
-                <Button icon={<CopyOutlined />} data-testid="ds-paste"
-                  onClick={() => { setPasteText(""); setPasteOpen(true); }}>粘贴表格</Button>
-                <Button size="small" onClick={addColumn}>加列</Button>
-                {columns.length > 0 && <Button size="small" onClick={addRow}>加行</Button>}
-                <Button type="primary" data-testid="ds-save" loading={saving} onClick={() => void save()}>保存</Button>
+                {/* D-4(b)：粘贴/加列/加行/保存都是有写位才给的动作——只读角色点了
+                    不是禁用而是吃 403，不如整枚不渲染（隐藏不是禁用，同 ds-new 口径）。
+                    「关闭」是纯退出动作，无权限也要能退出编辑器。 */}
+                {gridWritable && (<>
+                  <Button icon={<CopyOutlined />} data-testid="ds-paste"
+                    onClick={() => { setPasteText(""); setPasteOpen(true); }}>粘贴表格</Button>
+                  <Button size="small" onClick={addColumn}>加列</Button>
+                  {columns.length > 0 && <Button size="small" onClick={addRow}>加行</Button>}
+                  <Button type="primary" data-testid="ds-save" loading={saving} onClick={() => void save()}>保存</Button>
+                </>)}
                 <Button type="text" onClick={() => setSel(null)}>关闭</Button>
               </>
             )}>
+              {/* ds-name 无写位时 readOnly：仍是一只 Input（testid/尺寸/占位不动），
+                  只是敲不进字——只读也要看得见对象名。 */}
               <Input data-testid="ds-name" style={{ width: 240 }} maxLength={200} value={name}
+                readOnly={!gridWritable}
                 placeholder="数据集名，如「订单参数」" onChange={(e) => setName(e.target.value)} />
             </FilterBar>
           )}>
             <div className="tp-ds-grid">
             {columns.length === 0 ? (
-              <Alert type="info" showIcon message="还没有列：点「粘贴表格」从 Excel/CSV 贴进来（首行=列名），或者手动加列" />
+              /* D-4(b)：这句是指路句，指向「粘贴表格/加列」两枚钮——无写位的人面前
+                 没有这两枚钮，指过去就是假门。可写侧原文一字不动（测试 :261/:290 逐字钉着）。 */
+              gridWritable ? (
+                <Alert type="info" showIcon message="还没有列：点「粘贴表格」从 Excel/CSV 贴进来（首行=列名），或者手动加列" />
+              ) : (
+                <Alert type="info" showIcon message="还没有列：这个数据集还没有内容，你当前没有编辑权限" />
+              )
             ) : (
               <Table size="small" rowKey="i" pagination={{ pageSize: 20, hideOnSinglePage: true }}
                 dataSource={rows.map((r, i) => ({ i, r }))}

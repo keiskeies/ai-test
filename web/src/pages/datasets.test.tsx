@@ -509,3 +509,66 @@ describe("重复列名的后果是「存不回去」，不是「后者覆盖前�
     expect(since()).not.toContain("后者覆盖前者");
   });
 });
+
+// D-4(b)：只读角色的右栏。此前网格对只读全开——单元格敲得进、保存点得下，最后吃 403，
+// 是「能编辑」的假门（规划 §D-4 验收：只读账号数据集能看不能改、无「保存」）。
+// 钉三侧：①READONLY 打开既有集——ds-col-*/ds-cell-* 同一批锚点换成文本（testid 不搬家，
+// 值仍可查），ds-save/ds-paste/加列/加行整枚消失，ds-name 是 readOnly 输入框，「关闭」保留；
+// ②只有 create 位的人打开**既有**数据集同样只读（写已有对象要 update 位，create 位不够），
+// 且删行钮一并消失（原来按 create||update 判，create-only 会有「钮在、保存没」的半扇门）；
+// ③只读 + 0 列的既有集：指路句换成权限口径，不再指向不存在的「粘贴表格」。
+describe("D-4(b)：只读角色的网格与工具条（能看不能改、无保存）", () => {
+  it("READONLY 打开既有数据集：ds-cell-0-0/ds-col-0 是文本不是输入框且值仍可见；无 ds-save/ds-paste/加列/加行；ds-name 为 readOnly；「关闭」仍在", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ds-row"));
+    await waitFor(() => expect(screen.getByTestId("ds-cell-0-0")).not.toBeNull());
+    const cell = screen.getByTestId("ds-cell-0-0");
+    expect(cell.tagName).not.toBe("INPUT"); // 锚点还在，但已不是能敲的框
+    expect(cell.textContent).toBe("1");     // 值照旧可见——只读 ≠ 藏数据
+    const col = screen.getByTestId("ds-col-0");
+    expect(col.tagName).not.toBe("INPUT");
+    expect(col.textContent).toBe("order_id");
+    expect(screen.queryByTestId("ds-save")).toBeNull();
+    expect(screen.queryByTestId("ds-paste")).toBeNull();
+    // 两字钮被 antd 插气口（「加 列」），去空白再比（同 :267 口径）
+    const btns = Array.from(document.querySelectorAll("button")).map((b) => norm(b.textContent));
+    expect(btns).not.toContain("加列");
+    expect(btns).not.toContain("加行");
+    expect(btns).toContain("关闭"); // 退出编辑器不需要写位
+    const name = screen.getByTestId("ds-name") as HTMLInputElement;
+    expect(name.tagName).toBe("INPUT");
+    expect(name.readOnly).toBe(true);
+    expect(name.value).toBe("订单参数");
+    expect(screen.queryByLabelText("删第1行")).toBeNull();
+  });
+
+  it("只有 create 位（无 update）打开既有数据集：同样只读且无删行钮——写已有对象要 update 位，create 位不开这扇门", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "READONLY",
+      my_perms: ["api:dataset:read", "api:dataset:create", "-system:*"] } });
+    mockBackend();
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-new")).not.toBeNull()); // create 位的新建仍在
+    fireEvent.click(screen.getByTestId("ds-row"));
+    await waitFor(() => expect(screen.getByTestId("ds-cell-0-0")).not.toBeNull());
+    expect(screen.getByTestId("ds-cell-0-0").tagName).not.toBe("INPUT");
+    expect(screen.queryByTestId("ds-save")).toBeNull();
+    expect(screen.queryByLabelText("删第1行")).toBeNull();
+    // 新建空稿走 POST，create 位就够：工具条四件套回来
+    fireEvent.click(screen.getByTestId("ds-new"));
+    await waitFor(() => expect(screen.getByTestId("ds-save")).not.toBeNull());
+  });
+
+  it("READONLY 打开 0 列的既有数据集：提示说「没有编辑权限」，不指路到不存在的「粘贴表格」", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend([{ ...ITEMS[0], columns: [], rows: [], row_count: 0 }]);
+    render(<MemoryRouter><DatasetsPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("ds-rows-tag")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("ds-row"));
+    await waitFor(() => expect(screen.getByTestId("ds-editor")).not.toBeNull());
+    expect(screen.getByText("还没有列：这个数据集还没有内容，你当前没有编辑权限")).not.toBeNull();
+    expect(screen.queryByText("还没有列：点「粘贴表格」从 Excel/CSV 贴进来（首行=列名），或者手动加列")).toBeNull();
+  });
+});

@@ -123,10 +123,27 @@ interface Badge { status: string; code: number | null; elapsed: number | null; t
   /** hover 补的两项（蓝图 :1376「hover 时间+环境」，D80）：同一行 run 的 created_at / env_name。 */
   at: string | null; env: string | null }
 
+// D-1：徽标懒加载的分片宽度（每片同时发 RUN_BADGE_CHUNK 个 GET /runs，片间串行）。
+// 依据写在使用处 effect 的注释里：页内档位 ≤100 行 ⇒ 最坏 10 波；同域并发留余量给
+// 用户交互请求；仓内 200/300/500 是「单请求装很多」的批量口径，不适用于这里
+// 「每请求轻、请求数多」的形态，取更小的 10。
+const RUN_BADGE_CHUNK = 10;
+
 // flatten / subtreeIds 取自 shared/moduleTree.ts（R99 抽公共；步4b 起本页筛选用
 // subtreeIds 的「节点+全部子孙」集合，ownModuleIds 只有场景页与 UI 元素页还在用）。
 
-function BadgeCell({ b }: { b: Badge | undefined }) {
+function BadgeCell({ b, pending }: { b: Badge | undefined; pending: boolean }) {
+  // 三态互斥（D-1）：pending（请求还在路上）→ unknown（取回了但没取到值/失败）→ 真值。
+  // pending 只在批量取数在途且这一行还没有结果时画——问都没问完，不许抢先说「未运行」。
+  if (!b && pending) {
+    return (
+      <Tooltip title="正在取最近结果">
+        <Typography.Text className="tp-text-sm" type="secondary" data-testid="run-badge-pending">
+          —
+        </Typography.Text>
+      </Tooltip>
+    );
+  }
   if (!b || b.status === "none") {
     return <Typography.Text className="tp-text-sm" type="secondary">未运行</Typography.Text>;
   }
@@ -196,6 +213,9 @@ function ApiWorkbench() {
   // 新建/导出/勾选闸），模板要等取数成功那一刻跟行一起翻；失败不翻。在途/失败窗口里屏上留着
   // 的还是正常行，按点击位挂回收模板就是说谎（同 adbDevices.tsx:449-453 口径）。
   const [shownRecycled, setShownRecycled] = useState(false);
+  // D-4：取数失败是「缺权限」还是「真失败」分两句话（Alert 标题由此切换）。
+  // 只在 errorText（每次失败路径都会走）里写，成功路径不需要清——下一次失败会重写。
+  const [loadDenied, setLoadDenied] = useState(false);
   const [moduleId, setModuleId] = useState<string | null>(null);
   // W4：≤1200px 左树收成抽屉，避免列表被固定 288px 挤窄
   const narrow = useNarrowLayout();
@@ -232,6 +252,13 @@ function ApiWorkbench() {
   // 故障只剩一句「还没有接口」把挂掉的请求演成实测零条）。
   const [envId, setEnvId] = useState<string | null>(null);
   const [badges, setBadges] = useState<Record<string, Badge>>({});
+  // D-1：徽标取数的「已覆盖批次」——最近一轮**完整跑完**（含单行失败落 unknown）的
+  // visibleIds。pending 由此在渲染期派生（见下方 badgesPending）：当前 ids 还没被任何
+  // 完成的批次覆盖、且这一行还没有徽标值 → 画「正在取最近结果」。派生而不是在 effect
+  // 里置旗标，是因为 useEffect 跑在绘制之后——若用 state 置位，行落地到 effect 之间
+  // 会有一帧把「还没问到」画成肯定的「未运行」（翻页回来同样闪），弱网第一帧的
+  // 验收口径（「正在取最近结果」）要的就是这一帧不说谎。
+  const [badgeDoneIds, setBadgeDoneIds] = useState<string | null>(null);
   // D276：当前页接口下的用例规模/聚合结果（一次 /api-def-case-summary-batch）。
   // 失败时保持空对象 → 三列画「—」+ tooltip 说「没取到」，绝不画成 0/未执行。
   const [caseSummary, setCaseSummary] = useState<Record<string, ApiDefCaseSummary>>({});
@@ -482,6 +509,17 @@ function ApiWorkbench() {
     // 失败也置 firstLoaded：旧 load 的 finally 两条路径都置它，深链 effect 靠这枚闩等到首帧落地。
     errorText: (e) => {
       setFirstLoaded(true);
+      // D-4：403 与真失败是两句话，不许互换（CaseList.tsx:1045-1051 同型分法）。
+      // 每条失败路径都重写 loadDenied：500 之后再来 403（换项目/掉成员资格）或反过来，
+      // Alert 标题都必须跟着**最近一次**失败走，不能停在上一句结论上。
+      const denied = e instanceof ApiErr && e.status === 403;
+      setLoadDenied(denied);
+      if (denied) {
+        // 403 的两条来路（非成员 / 缺 api:def:read）前端分不出细节，按两者并列说
+        // （CaseList.tsx:235-237 同判）。刻意不吃 e.message：后端那句「没有权限」
+        // 不含「刷新不会改变结论」这半句，而它才是「别再按 F5」的信息量所在。
+        return "你已不是本项目成员或没有读取接口列表的权限，刷新不会改变结论";
+      }
       return e instanceof ApiErr ? e.message : "接口列表加载失败";
     },
     onLoaded: (q, payload) => {
@@ -598,33 +636,59 @@ function ApiWorkbench() {
   // 表里画的就是服务端筛后的当前页；1A 时代「数百级本地过滤、服务端检索留给 1B」的前提
   // 随页码分页一并作废（后端已支持，没有 1B 要留了）。
 
-  // 行徽标：逐行懒加载最近一次运行（每批 pageSize 行可接受，1B 换批量接口）
+  // 行徽标：逐行懒加载最近一次运行。D-1 把「一行一等」的串行 for 改成片内并发：
+  // 一页 100 行串行时，弱网下每行 200ms 也要 20 秒才见齐；片内 Promise.all 后是 10 波。
   const visibleIds = useMemo(() => defs.map((d) => d.id).join(","), [defs]);
+  // pending 在渲染期派生：当前这批行还没有任何「完整跑完」的批次覆盖时，徽标格画
+  // 「正在取最近结果」而不是「未运行」。派生（而不是在 effect 里 setState）是关键：
+  // effect 在绘制之后才跑，state 版会让行落地的第一帧闪一遍「未运行」再改口。
+  const badgesPending = badgeDoneIds !== visibleIds;
   useEffect(() => {
     const ids = visibleIds ? visibleIds.split(",") : [];
+    // 空行直接回：badgeDoneIds 保持原样（多半还是 null），行回来时 pending 依旧成立。
     if (!ids.length) return;
     let cancelled = false;
+    // badges 不清——旧值在新一轮落库前继续显示（陈旧好过空白），pending 只画给
+    // 还没有值的行（BadgeCell 的 !b && pending）。
     void (async () => {
-      for (const id of ids) {
+      // RUN_BADGE_CHUNK=10 的依据（前端此前没有取数分片惯例可抄，容量锚点如下）：
+      // · 本页 size 档位 20/50/100（ListPager），最坏 100 行 = 10 波，弱网总时长可控；
+      // · 浏览器对同域并发连接有限（HTTP/1.1 约 6，HTTP/2 复用但网关侧仍有流控），
+      //   一次摊 100 个 GET 会把这些轻量请求和用户的其它交互请求挤在同一队列里；
+      // · 仓内相邻锚点：批量摘要端点单次 ≤200 id、后端 SQL IN 每片 300、全选硬闸 500
+      //   ——都是「单请求装很多」的口径，这里相反（每请求很轻、请求数多），取更小的 10
+      //   换「波次延迟 × 行数」与「瞬时并发」的平衡点，也留足余量不被代理层限流。
+      for (let i = 0; i < ids.length; i += RUN_BADGE_CHUNK) {
         if (cancelled) return;
-        try {
-          const r = await get<Page<RunRow>>("/runs?project_id=" + encodeURIComponent(pid)
-            + "&subject_id=" + encodeURIComponent(id) + "&size=1", { silent: true });
-          if (cancelled) return;
-          const last = r.items[0];
-          // env_name/created_at 必须带进 Badge：hover 的「时间+环境」（蓝图 :1376，D80）
-          // 就靠这两个字段，此前拉回来了却在这里被扔掉。
-          setBadges((prev) => ({ ...prev, [id]: last
-            ? { status: last.status, code: last.status_code, elapsed: last.elapsed_ms, trigger: last.trigger,
-                at: last.created_at ?? null, env: last.env_name ?? null }
-            : { status: "none", code: null, elapsed: null, trigger: "", at: null, env: null } }));
-        } catch {
-          // 拉取失败必须落成可渲染的 unknown 态：silent:true 下这里没有 toast，
-          // 留空（badges[id] 缺席）会让 BadgeCell 把「没取到」画成肯定的「未运行」。
-          setBadges((prev) => ({ ...prev, [id]: { status: "unknown", code: null,
-            elapsed: null, trigger: "", at: null, env: null } }));
-        }
+        const chunk = ids.slice(i, i + RUN_BADGE_CHUNK);
+        // 片内并发、片间串行：任一行的失败只落那一行的 unknown（Promise.all 换
+        // allSettled 语义的手写等价——单个 catch 就地吃掉，不带崩同片兄弟行）。
+        await Promise.all(chunk.map(async (id) => {
+          try {
+            const r = await get<Page<RunRow>>("/runs?project_id=" + encodeURIComponent(pid)
+              + "&subject_id=" + encodeURIComponent(id) + "&size=1", { silent: true });
+            if (cancelled) return;
+            const last = r.items[0];
+            // env_name/created_at 必须带进 Badge：hover 的「时间+环境」（蓝图 :1376，D80）
+            // 就靠这两个字段，此前拉回来了却在这里被扔掉。
+            setBadges((prev) => ({ ...prev, [id]: last
+              ? { status: last.status, code: last.status_code, elapsed: last.elapsed_ms, trigger: last.trigger,
+                  at: last.created_at ?? null, env: last.env_name ?? null }
+              : { status: "none", code: null, elapsed: null, trigger: "", at: null, env: null } }));
+          } catch {
+            if (cancelled) return;
+            // 拉取失败必须落成可渲染的 unknown 态：silent:true 下这里没有 toast，
+            // 留空（badges[id] 缺席）会让 BadgeCell 把「没取到」画成肯定的「未运行」。
+            // unknown 是「收尾仍无值」的终态：请求已经失败、不会再有值回来，才许从
+            // pending 换成它（三态互斥：pending → unknown/真值，不许 pending 与 unknown 同帧）。
+            setBadges((prev) => ({ ...prev, [id]: { status: "unknown", code: null,
+              elapsed: null, trigger: "", at: null, env: null } }));
+          }
+        }));
       }
+      // 整批收尾（单行失败已在各自 catch 里落 unknown，不算中断）：标记这串 ids 已覆盖，
+      // pending 随之熄灭——「收尾仍无值才落 unknown」与 pending 互斥收口。
+      if (!cancelled) setBadgeDoneIds(visibleIds);
     })();
     return () => { cancelled = true; };
   }, [visibleIds, pid, seq]);
@@ -1191,7 +1255,7 @@ function ApiWorkbench() {
         // 104 的下限来自 run-badge-unknown 那句「运行记录没取到」（实测 84px + 16）：
         // 它是诚实口径的一部分，折行会把「没取到」说成半句话。
         ...(narrowCols ? [] : [{ title: "最近结果", key: "badge", width: 104,
-          render: (_: unknown, r: ApiDef) => (<BadgeCell b={badges[r.id]} />),
+          render: (_: unknown, r: ApiDef) => (<BadgeCell b={badges[r.id]} pending={badgesPending} />),
         }]),
         // 158 = 回收站视图实测下限（恢复 66 + 彻底删除 72 + 4 间距 + 16 内边距 = 158）。
         // 原计划砍到 118 把盈余给「接口」列，实测否掉了：118 会让两个按钮折成两行，
@@ -1258,6 +1322,22 @@ function ApiWorkbench() {
         }] : []),
       ],
     };
+
+  // D-4：既读不到也建不了 → 整页锁屏（apiHome.tsx:72-79 / api/ApiCaseView.tsx:183-190 同款），
+  // 不再渲染列表把服务端 403 演成「接口列表加载失败」。后端列表位就是 api:def:read
+  // （services.py:419/429 ctx.require），缺位时这里画什么都取不到。
+  // 门是「读与建都缺」而不是计划字面的 !canRead：只有 create 位的人仍能进工作台新建
+  // （POST 只要求 api:def:create，整页锁会没收这扇合法的门），他的列表 403 由上方
+  // Alert 的权限句如实解释（api.test.tsx 602/629 两组的既有口径也钉着这一点）。
+  if (!canRead && !canCreate) {
+    return (
+      <Card size="small" data-testid="apidef-no-gate">
+        <EmptyState variant="locked" testId="apidef-no-gate-body"
+          title="缺少 api:def:read 权限，接口列表不可见"
+          desc="这一页读的是接口定义的列表权限面，没有旁路；找项目管理员开通后重新进入即可。" />
+      </Card>
+    );
+  }
 
   /* 满高页：主从两栏统一走 ui/MasterDetail（2026-12-08 收拢，口径见组件头注释）。
      side 窄屏收成 120 的抽屉入口按钮，桌面仍是 288 的模块树列。 */
@@ -1365,9 +1445,12 @@ function ApiWorkbench() {
             两者不共用一个按钮位，杜绝「以为选了其实全量」。 */}
         {/* 刻意不给 ×：与 scenes/uiCases 同口径——关掉这条会把「接口没取到」擦成
             「还没有接口，点右上角新建」，还能把上一批旧行说成「共 N 条」。 */}
+        {/* D-4：403 与真失败分两条标题（CaseList.tsx:1048-1051 同型：标题说事实类别，
+            描述给可执行的结论）。403 时标题再说「加载失败」就是把缺权限演成等一会儿
+            就好——那正是本条要修的病。 */}
         {loadError && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="api-def-load-error"
-            message="接口列表加载失败" description={loadError} />
+            message={loadDenied ? "没有接口列表的读取权限" : "接口列表加载失败"} description={loadError} />
         )}
         </>)}>
         <AdminTable<ApiDef> rowKey="id" loading={loading} dataSource={defs}

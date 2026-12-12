@@ -3422,3 +3422,165 @@ describe("D400 编辑器的状态与责任人", () => {
     expect(bodiesBy("POST")[0].name).toBe("照样能建");
   });
 });
+
+// ── D-1：「最近结果」三态（pending / unknown / 真值互斥）+ 分片并发 ─────────────
+// 变异即红：① 删 BadgeCell 的 pending 分支 → 「在途」站红；② 把分片 Promise.all 退回
+// 串行 for → 「并发」站 peak 从 10 掉回 1 红；③ 把 RUN_BADGE_CHUNK 改 20 → 「并发」站
+// 20 行一锅端，peak 变 20，「同帧在途最多 10」红。
+describe("最近结果 pending 态与分片并发（D-1）", () => {
+  /** defs 先行；/runs 全部挂起在外部闸门里，由测试决定何时放行。 */
+  function heldRuns(n: number) {
+    const waiters: Array<() => void> = [];
+    let active = 0;
+    let peak = 0;
+    const rows = Array.from({ length: n }, (_, i) => def({ id: "d" + (i + 1), name: "接口" + (i + 1) }));
+    const resp = (json: unknown, status = 200) =>
+      ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/runs?")) {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((res) => { waiters.push(res); });
+        active -= 1;
+        return resp({ items: [], next_cursor: null });
+      }
+      if (/\/api-definitions\?/.test(url)) return resp({ items: rows, next_cursor: null, total: rows.length });
+      return resp({ items: [], next_cursor: null, tree: [], recycled: [], scopes: {} });
+    }) as unknown as typeof fetch;
+    return {
+      /** 当前挂在闸门里的 /runs 请求数 */
+      waiting: () => waiters.length,
+      peak: () => peak,
+      releaseAll: () => { const ws = waiters.splice(0); for (const w of ws) w(); },
+    };
+  }
+
+  it("/runs 在途 → 徽标格画「—」+ run-badge-pending，绝不是「未运行」；结算后熄灭", async () => {
+    const gate = heldRuns(1);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    // 请求确实已上线（不是「压根没发」骗过下面的断言）
+    await waitFor(() => expect(gate.waiting()).toBeGreaterThanOrEqual(1));
+    const pending = await screen.findByTestId("run-badge-pending");
+    expect(pending.textContent).toBe("—");
+    const cell = pending.closest("td") as HTMLElement;
+    // 「还没问到」不许演成实测结论：在途格里既无「未运行」也无「没取到」
+    expect(cell.textContent).not.toContain("未运行");
+    expect(cell.textContent).not.toContain("运行记录没取到");
+    // 三态互斥：pending 帧里 unknown 与真徽标一条都不许在同屏
+    expect(screen.queryByTestId("run-badge-unknown")).toBeNull();
+    expect(screen.queryByTestId("run-badge")).toBeNull();
+    // Tooltip 口径整串钉死
+    fireEvent.mouseEnter(pending);
+    await screen.findByText("正在取最近结果");
+    // 放行：真空行落回肯定的「未运行」，pending 整屏消失（收尾无值 → none/unknown，不再 pending）
+    gate.releaseAll();
+    await waitFor(() => expect(screen.queryByTestId("run-badge-pending")).toBeNull());
+    expect((await screen.findAllByText("未运行")).length).toBe(1);
+  });
+
+  it("20 行同屏：/runs 同时在途的并发峰值 = 片宽 10（串行退回必掉回 1），两波取齐", async () => {
+    const gate = heldRuns(20);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findAllByTestId("api-row");
+    // 第一片：10 条同时挂在闸门里（串行写法永远攒不出 >1）
+    await waitFor(() => expect(gate.waiting()).toBe(10));
+    // 第二片只有第一片结算后才发——此刻峰值必须恰好是片宽 10，不许 20 条一锅端
+    expect(gate.peak()).toBe(10);
+    expect(await screen.findAllByTestId("run-badge-pending")).toHaveLength(20);
+    gate.releaseAll();
+    // 第二波
+    await waitFor(() => expect(gate.waiting()).toBe(10));
+    gate.releaseAll();
+    await waitFor(() => expect(screen.queryByTestId("run-badge-pending")).toBeNull());
+    expect(gate.peak()).toBe(10);
+  });
+});
+
+// ── D-4：403 与「加载失败」分流（api.tsx）────────────────────────────────────
+// 病根：无读权限的人以前看到「接口列表加载失败」——缺权限被演成等一会儿就好。
+// 现在三条腿：① 服务端 403 → 权限句（含「刷新不会改变结论」）；② 5xx → 后端原文 +
+// 「接口列表加载失败」；③ 两者互斥且随最近一次失败切换，不许互换。
+// 外加整页锁：既无 api:def:read 也无 api:def:create → 不渲染列表（apiHome 同款锁屏）。
+describe("接口列表 403 与加载失败分流 + 整页锁（D-4）", () => {
+  const DENIED_MSG = "你已不是本项目成员或没有读取接口列表的权限，刷新不会改变结论";
+  function statusMock(status: number, message: string) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api-definitions?")) {
+        return { ok: false, status,
+          json: async () => ({ code: "denied", message, details: null }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items: [], next_cursor: null, total: 0 }
+        : { items: [], next_cursor: null, tree: [], recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+
+  it("首屏 403：Alert 说权限句，绝不是「加载失败」句式", async () => {
+    statusMock(403, "没有权限");
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const alert = await screen.findByTestId("api-def-load-error");
+    expect(alert.textContent).toContain("没有接口列表的读取权限");
+    expect(alert.textContent).toContain(DENIED_MSG);
+    // 不许互换：403 屏上不得出现失败兜底句（「接口列表加载失败」是 5xx/网络的专属标题）
+    expect(alert.textContent).not.toContain("接口列表加载失败");
+    // 也不许把后端那句没信息量的「没有权限」顶替掉「刷新不会改变结论」
+    expect(alert.querySelector(".ant-alert-close-icon")).toBeNull();
+  });
+
+  it("500 → 403 → 500：标题与描述跟着最近一次失败走，两句不互换", async () => {
+    statusMock(500, "接口库挂了");
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    let alert = await screen.findByTestId("api-def-load-error");
+    expect(alert.textContent).toContain("接口列表加载失败");
+    expect(alert.textContent).toContain("接口库挂了");
+    expect(alert.textContent).not.toContain(DENIED_MSG);
+    // 换权限失败：翻成 403，点刷新重取
+    statusMock(403, "没有权限");
+    fireEvent.click(screen.getByTestId("api-reload"));
+    await waitFor(() =>
+      expect(screen.getByTestId("api-def-load-error").textContent).toContain("没有接口列表的读取权限"));
+    expect(screen.getByTestId("api-def-load-error").textContent).not.toContain("接口列表加载失败");
+    // 再翻回 500：权限句必须让位（不能停在上一句结论上）
+    statusMock(500, "接口库挂了");
+    fireEvent.click(screen.getByTestId("api-reload"));
+    await waitFor(() =>
+      expect(screen.getByTestId("api-def-load-error").textContent).toContain("接口列表加载失败"));
+    alert = screen.getByTestId("api-def-load-error");
+    expect(alert.textContent).not.toContain(DENIED_MSG);
+  });
+
+  it("读位建位都缺：整页锁屏，列表/新建/Alert 一概不渲染（隐藏不是禁用）", async () => {
+    // 给一位 update 而不给 read/create：空数组会被 patternsForProject 兜底回角色表
+    // （perms.ts:48 走 READONLY 的 *:read），演不出「服务端明说你没有读位」。
+    useAuth.setState({
+      project: { ...PROJECT, my_role: "READONLY", my_perms: ["api:def:update"] },
+    });
+    serverMock([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    const gate = await screen.findByTestId("apidef-no-gate");
+    expect(within(gate).getByTestId("apidef-no-gate-body")).not.toBeNull();
+    expect(gate.textContent).toContain("缺少 api:def:read 权限，接口列表不可见");
+    expect(within(gate).getByText("缺少 api:def:read 权限，接口列表不可见")).not.toBeNull();
+    // 锁屏 = 没有列表、没有新建、也没有那条误诊的失败 Alert
+    expect(screen.queryAllByTestId("api-row")).toHaveLength(0);
+    expect(screen.queryByTestId("api-new")).toBeNull();
+    expect(screen.queryByTestId("api-def-load-error")).toBeNull();
+    // 页壳还在（page-api 挂在 ApiPage 包装层，锁的是工作台不是路由）
+    expect(screen.getByTestId("page-api")).not.toBeNull();
+  });
+
+  it("只有建位：不被锁屏没收（api-new 可达），列表 403 由权限句解释", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_role: "READONLY", my_perms: ["api:def:create"] },
+    });
+    statusMock(403, "没有权限");
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    expect(await screen.findByTestId("api-new")).not.toBeNull();
+    expect(screen.queryByTestId("apidef-no-gate")).toBeNull();
+    const alert = await screen.findByTestId("api-def-load-error");
+    expect(alert.textContent).toContain(DENIED_MSG);
+  });
+});
