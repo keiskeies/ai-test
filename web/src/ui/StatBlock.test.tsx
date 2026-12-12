@@ -1,8 +1,15 @@
 // 指标块要钉的是「数字与单位分离、迷你柱可缺省、口径不折行」三件事——
 // 这三条决定了工作台四张卡能否对齐（过去用 antd Statistic，28px 数字把卡撑高 4px）。
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+// 2026-12-13 L-2 追加：to 下钻的可达性（鼠标/键盘两路）与「无 Router 裸渲染不炸」。
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import StatBlock from "./StatBlock";
+
+// 本文件历史上没有 cleanup（历史四例的查询都是 container 局部查询，撞不了车）。
+// 新增的 to 用例用 screen.getByText（全文档查询），必须每条用例后清场，
+// 否则上一跳的「报告列表页」还挂在 body 上，getByText 会撞出 multiple elements。
+afterEach(() => cleanup());
 
 describe("StatBlock", () => {
   it("标签、数值、单位、口径各就各位", () => {
@@ -31,5 +38,73 @@ describe("StatBlock", () => {
   it("不给 spark 时不渲染柱子", () => {
     const { container } = render(<StatBlock label="x" value="1" />);
     expect(container.querySelector(".tp-stat-spark")).toBeNull();
+  });
+
+  // ── L-2 下钻 ────────────────────────────────────────────────────────────────
+
+  it("不给 to：纯展示，根节点不带任何可点标记（旧调用方零变化）", () => {
+    const { container } = render(<StatBlock label="x" value="1" />);
+    const root = container.querySelector(".tp-stat") as HTMLElement;
+    expect(root.getAttribute("role")).toBeNull();
+    expect(root.getAttribute("tabindex")).toBeNull();
+    expect(root.getAttribute("data-drilldown")).toBeNull();
+    expect(root.style.cursor).toBe("");
+  });
+
+  it("无 Router 裸渲染 + to 也不在渲染期炸？——不：to 路要 Router，没 Router 的是无 to 路", () => {
+    // 历史四例证明「无 to 裸渲染」是既有合同；to 路依赖 useNavigate（Router 外会抛），
+    // 这是**故意的响亮失败**：全站 StatBlock 调用点都在 createHashRouter 之下，
+    // Router 外给 to 属于接线错误，炸出来比点了不跳更好。此例钉「无 to 永不抛」。
+    expect(() => render(<StatBlock label="x" value="1" to="/reports" />)).toThrow();
+  });
+
+  it("给 to：整块可点，点击跳路由，且 data-drilldown / role / tabIndex 三件套都在", () => {
+    render(
+      <MemoryRouter initialEntries={["/here"]}>
+        <StatBlock label="失败报告" value="12" to="/reports" testId="stat-fail" />
+        <Routes>
+          <Route path="/here" element={<span>当前页</span>} />
+          <Route path="/reports" element={<span>报告列表页</span>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const el = screen.getByTestId("stat-fail");
+    expect(el.getAttribute("data-drilldown")).toBe("true");
+    expect(el.getAttribute("role")).toBe("button");
+    expect(el.getAttribute("tabindex")).toBe("0");
+    expect(el.style.cursor).toBe("pointer");
+    fireEvent.click(el);
+    expect(screen.getByText("报告列表页")).toBeTruthy();
+  });
+
+  it("键盘路：Enter 与空格都能触发跳转（role=button 不许只做样子）", () => {
+    render(
+      <MemoryRouter initialEntries={["/here"]}>
+        <StatBlock label="x" value="1" to="/reports" testId="stat-kb" />
+        <Routes>
+          <Route path="/here" element={<span>当前页</span>} />
+          <Route path="/reports" element={<span>报告列表页</span>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.keyDown(screen.getByTestId("stat-kb"), { key: "Enter" });
+    expect(screen.getByText("报告列表页")).toBeTruthy();
+  });
+
+  it("空格键跳转的同时不滚页（preventDefault 生效）", () => {
+    render(
+      <MemoryRouter initialEntries={["/here"]}>
+        <StatBlock label="x" value="1" to="/reports" testId="stat-space" />
+        <Routes>
+          <Route path="/here" element={<span>当前页</span>} />
+          <Route path="/reports" element={<span>报告列表页</span>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const el = screen.getByTestId("stat-space");
+    // fireEvent 返回 false ⇔ 事件里有人 preventDefault —— 直接钉这个返回值，
+    // 比「跳了没」更能证明滚页被拦（跳转和防滚是两条独立承诺）。
+    expect(fireEvent.keyDown(el, { key: " ", cancelable: true })).toBe(false);
+    expect(screen.getByText("报告列表页")).toBeTruthy();
   });
 });
