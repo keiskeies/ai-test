@@ -1621,10 +1621,24 @@ body {
 .tp-anchor-menu .ant-menu { border: 0; background: transparent; box-shadow: none; }
 .tp-anchor-menu .ant-menu-item { height: 32px; line-height: 32px; margin: 2px 0; padding-inline: 10px; }
 
-/* D291：表头「全选复选框 + 选择范围箭头」（MS 的选择所有数据/可见数据入口） */
-.tp-sel-head { display: inline-flex; align-items: center; gap: 2px; }
-.tp-sel-head-caret { min-width: 18px; width: 18px; height: 22px; padding: 0; color: var(--tp-text-3); }
+/* D291：表头「全选复选框 + 选择范围箭头 + 批量 ⋮」（ui/SelectScopeTitle.tsx）。
+   2026-12-11 业主照 MS 定版：勾选列里靠左依次是 勾选框 → 范围箭头 → 批量竖排 ⋮，
+   三者同一条横线；行里的勾选框也靠左，与表头勾选框同一条竖线（此前居中时，
+   箭头参与居中会把表头勾选框推离行勾选框，业主截图里的「没对齐」就是那一条）。
+   批量 ⋮ 那一格**恒定占 24px**（没勾选时是空的）：勾上第一行时数据列不会被往右推。
+   列宽见 ui/useRowSelect.tsx 的 SELECT_COL_WIDTH。 */
+.ant-table-thead .ant-table-selection-column,
+.ant-table-tbody .ant-table-selection-column { text-align: left !important; }
+.tp-sel-head { display: inline-flex; align-items: center; vertical-align: middle; }
+.tp-sel-head-caret {
+  min-width: 18px; width: 18px; height: 22px; padding: 0; margin-left: 2px;
+  color: var(--tp-text-3);
+}
 .tp-sel-head-caret:hover { color: var(--tp-text-1); }
+.tp-sel-head-batch {
+  width: 24px; height: 24px; margin-left: 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
 /* ── 模型配置：供应商卡片 + 模型目录（2026-11-26）──────────────────────────
    版式对齐主流客户端的供应商页：一张卡 = 一家厂商（密钥/地址/协议/重试），
    展开后是它的模型目录；卡片之间 12、卡片内 16，与全站 --tp-gap-* 同一套。 */
@@ -2139,6 +2153,20 @@ body {
 .tp-bulkbar-sub { color: var(--tp-text-3); margin-left: 4px; }
 .tp-bulkbar-spacer { flex: 1 1 auto; }
 .tp-bulkbar-actions { display: flex; align-items: center; gap: 4px; }
+
+/* 行首竖排 ⋮（2026-12-11 业主口径）：批量菜单的唯一入口，只出现在**表头**的勾选列里
+   （SelectScopeTitle 的 .tp-sel-head-batch 槽）。行尾横向 ⋯ 只管本行自己的操作。
+   图标 16 比行尾那枚（18）小一号：它是「批」的入口，不是每行最高频的决策点。 */
+.tp-batch-trigger { display: inline-flex; align-items: center; justify-content: center; }
+.tp-batch-trigger .ant-btn { width: 24px; min-width: 24px; height: 24px; padding: 0; color: var(--tp-text-3); }
+.tp-batch-trigger .ant-btn:hover { color: var(--tp-text-1); }
+
+/* 批量菜单里的「批量处理（选中 N 项）」分组标题（2026-12-11）：它是一句说明而不是按钮，
+   所以不上色、不加粗，只把字号压到说明级——和下面的可点项拉开层级，避免有人拿它当「全选」点。 */
+.tp-batch-title {
+  font-size: var(--tp-fs-xs); line-height: 16px; color: var(--tp-text-3);
+  letter-spacing: 0.02em; display: block; padding: 2px 0;
+}
 
 /* ── 列表页骨架（范围 → 工具栏 → chips → 批量 → 表 → 页脚）：2026-12-08 删除 ──
    这套类只服务 ui/ListPageFrame，而该组件自 2026-12-03 写好后 0 个页面采用；

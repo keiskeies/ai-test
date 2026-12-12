@@ -90,6 +90,12 @@ afterEach(() => {
 });
 
 describe("接口用例批量执行（D332）", () => {
+  /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("case-batch-bar");
+  }
+
   it("勾 3 行 → 确认 → POST batch-run 带这 3 个 id 与当前 env_id", async () => {
     const rows = [caseRow(), caseRow({ id: "c2", name: "第二用例" }),
       caseRow({ id: "c3", name: "第三用例" })];
@@ -97,7 +103,7 @@ describe("接口用例批量执行（D332）", () => {
     renderList(rows, ["*"]);
     await screen.findAllByTestId("case-row");
     for (const b of boxes()) fireEvent.click(b);
-    expect(await screen.findByTestId("case-batch-run")).not.toBeNull();
+    expect((await openBatch()).textContent).toContain("批量处理（选中 3 项）");
     fireEvent.click(screen.getByTestId("case-batch-run"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
@@ -117,7 +123,8 @@ describe("接口用例批量执行（D332）", () => {
     renderList(rows, ["*"]);
     await screen.findAllByTestId("case-row");
     for (const b of boxes()) fireEvent.click(b);
-    fireEvent.click(await screen.findByTestId("case-batch-run"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("case-batch-run"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
       if (!el) throw new Error("确认框未出现");
@@ -146,7 +153,8 @@ describe("接口用例批量执行（D332）", () => {
     renderList(rows, ["*"]);
     await screen.findAllByTestId("case-row");
     fireEvent.click(boxes()[0]);
-    fireEvent.click(await screen.findByTestId("case-batch-run"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("case-batch-run"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
       if (!el) throw new Error("确认框未出现");
@@ -154,7 +162,9 @@ describe("接口用例批量执行（D332）", () => {
     });
     fireEvent.click(within(m).getByRole("button", { name: /^开始执行$/ }));
     await screen.findByTestId("case-batch-run-summary");
-    await waitFor(() => expect(screen.queryByTestId("case-batch-bar")).toBeNull());
+    // 选择清空后：行首竖排 ⋮ 与批量菜单一起消失（没有勾选就没有批量入口）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("case-batch-bar")).toBeNull();
     const listGets = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
       .map((c) => String(c[0])).filter((u) => u.includes("/api-cases?"));
     expect(listGets.length).toBeGreaterThanOrEqual(2);
@@ -168,7 +178,8 @@ describe("接口用例批量执行（D332）", () => {
     renderList(rows, ["api:case:read", "api:case:delete"]);
     await screen.findAllByTestId("case-row");
     fireEvent.click(boxes()[0]);
-    await screen.findByTestId("case-batch-delete");
+    await openBatch();
+    expect(screen.getByTestId("case-batch-delete")).not.toBeNull();
     expect(screen.queryByTestId("case-batch-run")).toBeNull();
   });
 
@@ -178,7 +189,8 @@ describe("接口用例批量执行（D332）", () => {
     renderList(rows, ["*"]);
     await screen.findAllByTestId("case-row");
     for (const b of boxes()) fireEvent.click(b);
-    fireEvent.click(await screen.findByTestId("case-batch-run"));
+    await openBatch();
+    fireEvent.click(screen.getByTestId("case-batch-run"));
     const m = await waitFor(() => {
       const el = document.querySelector(".ant-modal-confirm") as HTMLElement | null;
       if (!el) throw new Error("确认框未出现");
@@ -187,7 +199,7 @@ describe("接口用例批量执行（D332）", () => {
     fireEvent.click(within(m).getByRole("button", { name: /^开始执行$/ }));
     await waitFor(() => expect(runBodies().length).toBe(1));
     expect(screen.queryByTestId("case-batch-run-summary")).toBeNull();
-    // 失败时选择保留（让用户照名单改勾选），批量条还在
-    expect(screen.getByTestId("case-batch-bar")).not.toBeNull();
+    // 失败时选择保留（让用户照名单改勾选），再展开菜单批量段还在
+    await openBatch();
   });
 });

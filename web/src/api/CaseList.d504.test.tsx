@@ -51,6 +51,8 @@ function mock(rows: CaseRow[]) {
 
 function renderList(rows: CaseRow[]) {
   mock(rows);
+  // D508 后创建人/创建时间/更新时间默认收起，而本文件钉的就是这三列 → 显式全显。
+  localStorage.setItem("tp.listCols.api_case", JSON.stringify({ hidden: [] }));
   render(<ConfigProvider theme={{ token: { motion: false } }}>
     <CaseList def={DEF} envId={null} perms={["*"]} />
   </ConfigProvider>);

@@ -42,6 +42,9 @@ async function openList(rows: CaseRow[]): Promise<void> {
     ok: true, status: 200,
     json: async () => ({ items: rows, next_cursor: null }),
   })) as unknown as typeof fetch;
+  // D508 后「版本」列默认收起，而本文件钉的就是这一列 → 显式全显
+  //（默认显隐归 CaseList.d508.test.tsx）。
+  localStorage.setItem("tp.listCols.api_case", JSON.stringify({ hidden: [] }));
   render(<ConfigProvider theme={{ token: { motion: false } }}>
     <CaseList def={DEF} envId={null} perms={["*"]} />
   </ConfigProvider>);

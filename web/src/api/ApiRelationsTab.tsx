@@ -6,10 +6,11 @@
  * 页面上的提示句因此写「只是标注依赖，不会自动执行」。
  */
 import { useCallback, useEffect, useState } from "react";
-import { Alert, AutoComplete, Button, Empty, Space, Tag, Typography, message } from "antd";
+import { Alert, AutoComplete, Button, Space, Tag, Typography, message } from "antd";
 import { ApiErr, del, get, post } from "./client";
 import type { ApiDef } from "./api";
 import { METHOD_TAG } from "../theme";
+import EmptyState from "../ui/EmptyState";
 
 interface RelationRow { id: string; name: string; method: string; path: string }
 
@@ -71,7 +72,7 @@ export default function ApiRelationsTab({ def, canEdit }: { def: ApiDef; canEdit
 
   const list = (rows: RelationRow[] | null, empty: string, testId: string) => (
     rows == null ? <Typography.Text type="secondary">加载中…</Typography.Text>
-      : rows.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={empty} />
+      : rows.length === 0 ? <EmptyState compact title={empty} />
         : <div data-testid={testId} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {rows.map((r) => (
             <Space key={r.id} size={8} data-testid={testId + "-row"}>

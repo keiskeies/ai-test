@@ -1,4 +1,4 @@
-// 接口详情里的用例列表（§11.4.5）：继承 + 按键覆盖 + 数据集绑定 + 单用例调试。
+﻿// 接口详情里的用例列表（§11.4.5）：继承 + 按键覆盖 + 数据集绑定 + 单用例调试。
 //
 // 覆盖层只在「用户真动过」时才提交：打开新建即完全继承（overlay=null），
 // 改一项就只有那一项进覆盖层——把接口的 URL 抄一遍存进用例，接口改了用例不会跟，
@@ -8,7 +8,7 @@ import { Alert, Button, Input, Select, Space, Table, Tag, Tooltip, Typography, m
 import { DeleteOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, RestOutlined, StarOutlined, UndoOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
-import BulkBar from "../ui/BulkBar";
+import { BatchMenuProvider, type BatchMenuSpec } from "../ui/batchMenu";
 import { ApiErr, get, patch, post } from "../api/client";
 import type { ApiDef, CaseRow, DatasetRow } from "./api";
 import type { Assertion, ExtractorRow } from "./req";
@@ -24,11 +24,35 @@ import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
 import { perfApi, type PerfCaseConvertOut } from "./performance";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
+import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
 import ModalShell from "../ui/ModalShell";
+import type { ColumnsType } from "antd/es/table";
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+
+// D508：用例列表列设置面板的列描述（顺序即面板顺序）。操作列不进面板——它带着回收/
+// 彻底删除的出口，收起来会把出口弄丢。defaultHidden 与 caseColumns 的列定义逐项同值。
+const CASE_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "用例" },
+  { key: "priority", label: "优先级" },
+  { key: "over", label: "覆盖" },
+  { key: "ds", label: "数据集", defaultHidden: true },
+  { key: "as", label: "追加断言", defaultHidden: true },
+  { key: "ex2", label: "提取器", defaultHidden: true },
+  { key: "ex", label: "可执行" },
+  { key: "ver", label: "版本", defaultHidden: true },
+  { key: "owner", label: "创建人", defaultHidden: true },
+  { key: "created", label: "创建时间", defaultHidden: true },
+  { key: "upd", label: "更新时间", defaultHidden: true },
+];
+const CASE_COL_KEYS = CASE_COL_CHOICES.map((c) => c.key);
+// 用例名列是唯一可伸缩列：吃容器盈余而不是被等比摊薄（ApiCaseView 同口径 NAME_FLOOR）。
+const CASE_NAME_FLOOR = 220;
+
 // D501：「其他设置」四档也进覆盖层（与后端 protocol_specs.OVERLAY_KEYS["http"] 同字符串）。
 // D502：再加请求级前置/后置等待两档。
 // D506：自动重定向（跟随 + 每跳留痕）与跟随重定向并列同口径。
@@ -194,6 +218,8 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const canRun = can(perms, "api:case:run");
   // D365：转压测的写位是性能域，不是接口域——用户有 api:case 全权不代表能建性能用例。
   const canPerfCreate = can(perms, "performance:case:create");
+  // D508：列显隐偏好。viewType="api_case" 独占一份 localStorage 键，这一页藏列不串到别处。
+  const [colPref, setColPref] = useColumnPrefs("api_case", CASE_COL_KEYS);
   // 列表取失败 ≠ 查到了 0 条（第 7 处同款：datasets/reports/runs/scenes/api/adbCases 都改过，
   // 这里漏了）。failed 同时管三件事：表格空态说人话、Tab 计数改口、上方亮一条不可关的横幅。
   const [rows, setRows] = useState<CaseRow[]>([]);
@@ -792,6 +818,152 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   }
 
   const inherited = (def.request?.assertions ?? []) as { type: string; path?: string }[];
+  // 批量入口（2026-12-11 业主口径）：不再插一条横条，收进行首竖排 ⋮ 的小弹窗。
+  // 正常视图 [批量执行/批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
+  const caseBatchMenu: BatchMenuSpec | null = selected.length === 0 ? null : inRecycled
+    ? (!canUpdate ? null : {
+      count: selected.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      busy: batchRestoring,
+      testId: "case-batch-bar",
+      actions: [
+        { key: "restore", label: "批量恢复", testId: "case-batch-restore", onClick: batchRestore },
+      ],
+    })
+    : (!canDelete ? null : {
+      count: selected.length,
+      scope: selAll ? "all" : "page",
+      onClear: clearSel,
+      busy: batchRemoving || batchRunning,
+      testId: "case-batch-bar",
+      actions: [
+        ...(canRun ? [{
+          key: "run", label: "批量执行", testId: "case-batch-run", onClick: batchRun,
+        }] : []),
+        { key: "del", label: "批量回收", danger: true as const, testId: "case-batch-delete",
+          onClick: batchRemove },
+      ],
+    });
+  // D508：列设置 + 表宽账（规范「首屏可见列（含勾选列与操作列）≤ 8」）。
+  // defaultHidden 必须同时写在 CASE_COL_CHOICES 与下面的列定义上：面板按 choices 算勾选，
+  // applyColumnPrefs 按列上的 defaultHidden 过滤，漏一处就是「面板说隐藏、表格里还在」。
+  // 显式 key 是 applyColumnPrefs 的过滤键（用例名/优先级原本只有 dataIndex，已各补一个）。
+  const caseColsInput: Array<ColumnsType<CaseRow>[number] & { defaultHidden?: boolean }> = [
+      { title: "用例", key: "name", dataIndex: "name", render: (v: string, r: CaseRow) => (
+        <Space size={4}>
+          <Typography.Text data-testid="case-row">{v}</Typography.Text>
+          {/* D333：行内关注星。回收站视图也画（功能用例 D234 同口径）：回收站列表行同样
+              带 followed，后端 api_case_follow/unfollow 也不判回收站——不画就等于把星冻住。
+              「我关注的」开关仍只在正常视图出现（那是视图轴，不是每行的事）。 */}
+          {canUpdate && (
+            <Button type="text" size="small" data-testid={"case-follow-" + r.id}
+              data-followed={r.followed ? "1" : "0"}
+              aria-label={r.followed ? "取消关注" : "关注"}
+              onClick={() => void toggleFollow(r)}
+              icon={<StarOutlined
+                style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
+          )}
+        </Space>
+      ) },
+      { title: "优先级", key: "priority", dataIndex: "priority", width: 80, render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
+      { title: "覆盖", key: "over", width: 140, render: (_: unknown, r: CaseRow) => {
+          const keys = OVERLAY_KEYS.filter((k) => k in (r.request ?? {}));
+          return keys.length
+            ? <Tag data-testid="case-overlay">{keys.map((k) => KEY_LABEL[k]).join("/")}</Tag>
+            : <Tag color="blue" data-testid="case-inherit">全继承</Tag>;
+        } },
+      { title: "数据集", key: "ds", width: 120, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          r.dataset_id
+            ? <Tag color="purple" data-testid="case-dataset-tag">{
+                dsDenied ? "无数据集读取权限"
+                  : dsFailed ? "数据集没取到"
+                  : dsName[r.dataset_id] ?? "已删除"
+              }</Tag>
+            : <Typography.Text type="secondary">—</Typography.Text>
+        ) },
+      { title: "追加断言", key: "as", width: 88, defaultHidden: true, render: (_: unknown, r: CaseRow) => `${(r.assertions ?? []).length} 条` },
+      // D356：提取器数量单独一列，不并进「追加断言」那一格。两件事的失败方式不同
+      //（断言没过 = 结论不对；提取没取到 = 后面每一步拿空值），挤在一格里就说不清是哪一类。
+      { title: "提取器", key: "ex2", width: 80, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          (r.extractors ?? []).length > 0
+            ? <Tag color="cyan" data-testid="case-extractor-tag">{(r.extractors ?? []).length} 条</Tag>
+            : <Typography.Text type="secondary" data-testid="case-extractor-none">—</Typography.Text>
+        ) },
+      { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
+          r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
+        ) },
+      // D507：MS 用例列表有版本列（ApiCaseSimpleList 的 versionId）。后端 D295 起就
+      // 一页一次解析好 version_name，此前只断在「界面没画」。空 = 未绑版本、
+      // 版本已删，都画「—」——拿 version_id 的 UUID 冒充版本是假话（功能用例 D295 同口径）。
+      { title: "版本", key: "ver", width: 96, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          r.version_name
+            ? <Tag data-testid={"case-version-" + r.id}>{r.version_name}</Tag>
+            : <Typography.Text type="secondary" data-testid={"case-version-" + r.id}>—</Typography.Text>) },
+      // D504：MS 用例列表的创建人 / 创建时间 / 更新时间三列。时间只画 MM-DD HH:mm
+      //（完整值进 Tooltip）：整条 ISO 有 25 个字符，三列全写会把行操作挤出屏。
+      { title: "创建人", key: "owner", width: 96, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          !r.owner_id ? <Typography.Text type="secondary">—</Typography.Text>
+            : <span data-testid={"case-owner-" + r.id}>{r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>
+        ) },
+      { title: "创建时间", key: "created", width: 118, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          <Tooltip title={r.created_at ?? ""}>
+            <Typography.Text className="tp-text-sm" data-testid={"case-created-" + r.id}>
+              {fmtTime(r.created_at, { seconds: false }) ?? "—"}</Typography.Text>
+          </Tooltip>) },
+      { title: "更新时间", key: "upd", width: 118, defaultHidden: true, render: (_: unknown, r: CaseRow) => (
+          <Tooltip title={r.updated_at ?? ""}>
+            <Typography.Text className="tp-text-sm" data-testid={"case-updated-" + r.id}>
+              {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
+          </Tooltip>) },
+      // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
+      // 数组顺序即优先级：运行 > 调试 > 转压测 > 编辑，危险项（回收/彻底删除）落最后，
+      // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
+      // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
+      // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
+      { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: CaseRow) => {
+        type Act = { key: string; label: string; testId: string; onClick: () => void;
+          disabled?: boolean; danger?: boolean };
+        const acts: Act[] = inRecycled ? [
+          ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
+            onClick: () => void restoreCase(r) }] : []),
+          ...(canDelete ? [{ key: "purge", label: "彻底删除", testId: "case-purge", danger: true,
+            onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
+        ] : [
+          ...(canRun ? [{ key: "run", label: running === r.id ? "运行中…" : "运行",
+            testId: "case-run", disabled: running === r.id,
+            onClick: () => void runOne(r) }] : []),
+          ...(canDebug ? [{ key: "debug", label: "调试", testId: "case-debug",
+            disabled: debugging === r.id, onClick: () => void debugOne(r) }] : []),
+          // D365：转压测——搬请求面、如实回显丢弃清单（性能域无
+          // params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。
+          ...(canPerfCreate && r.effective_request
+            ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
+                onClick: () => void openConvert(r) }] : []),
+          ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
+            onClick: () => openEdit(r) }] : []),
+          ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
+            onClick: () => confirmRemove(r) }] : []),
+        ];
+        if (acts.length === 0) return null;
+        if (acts.length === 1) {
+          const one = acts[0];
+          return <Button size="small" danger={one.danger} disabled={one.disabled}
+            data-testid={one.testId} aria-label={one.label + r.name}
+            onClick={one.onClick}>{one.label}</Button>;
+        }
+        const [main, ...rest] = acts;
+        return (
+          <RowActions testId="case-row-actions"
+            primary={{ label: main.label, testId: main.testId, disabled: main.disabled,
+              onClick: main.onClick }}
+            items={rest.map((a) => ({ ...a, separatorBefore: a.danger }))} />
+        );
+      } },
+  ];
+  const caseColumns = applyColumnPrefs(caseColsInput, colPref);
+  const caseScrollX = columnsScrollX(caseColumns, SELECT_COL_WIDTH_SCOPE, CASE_NAME_FLOOR);
+
   return (
     <div data-testid="case-panel">
       <Space style={{ justifyContent: "space-between", width: "100%", marginBottom: 8 }}>
@@ -823,6 +995,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
                 {followedOnly ? "看全部用例" : "我关注的"}
               </Button>
             )}
+            {/* D508：列设置入口放工具栏右组尾部——回收站/我关注是互斥的视图轴，
+                列设置是纯前端偏好，不与之抢位，也不受写权限门（藏列不改数据）。 */}
+            <ColumnSettingsPopover allColumns={CASE_COL_CHOICES} pref={colPref} onChange={setColPref} />
           </Space>
         ) : null}
       </Space>
@@ -834,36 +1009,10 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           description={denied ? "你已不是本项目成员或没有读取这个接口用例的权限，刷新不会改变结论"
             : "可能是网络不通或后端没起，恢复后重新进入本接口即可"} />
       )}
-      {/* D273 批量条（api.tsx 的 D251/D252 同口径）：选中才出现；
-          正常视图 [批量回收]，回收站 [批量恢复]——彻底删除仍要求逐字确认名称，不做批量。
-          2026-12-03 规范 §4.2：计数与动作搬进 BulkBar（原先那行 Space 宽度随勾选抖动）。 */}
-      {canDelete && !inRecycled && selected.length > 0 && (
-        <BulkBar testId="case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<span data-testid="case-batch-count">已选 {selected.length} 项</span>}
-          allLabel={<span data-testid="case-batch-count">已全选当前筛选下 {selected.length} 项</span>}
-          onClear={clearSel}
-          actions={(<>
-            {canRun && (
-              <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />}
-                data-testid="case-batch-run" loading={batchRunning} onClick={batchRun}>批量执行</Button>
-            )}
-            <Button size="small" danger icon={<DeleteOutlined />} data-testid="case-batch-delete"
-              loading={batchRemoving} onClick={batchRemove}>批量回收</Button>
-            <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
-      {canUpdate && inRecycled && selected.length > 0 && (
-        <BulkBar testId="case-batch-bar" count={selected.length} scope={selAll ? "all" : "page"}
-          pageLabel={<span data-testid="case-batch-count">已选 {selected.length} 项</span>}
-          allLabel={<span data-testid="case-batch-count">已全选当前筛选下 {selected.length} 项</span>}
-          onClear={clearSel}
-          actions={(<>
-            <Button size="small" type="primary" icon={<ReloadOutlined />} data-testid="case-batch-restore"
-              loading={batchRestoring} onClick={batchRestore}>批量恢复</Button>
-            <Button size="small" data-testid="case-clear-selection" onClick={clearSel}>取消选择</Button>
-          </>)} />
-      )}
+      {/* 批量入口是行首竖排 ⋮（batchMenuColumn），行尾横向 ⋯ 只管本行。 */}
+      <BatchMenuProvider value={caseBatchMenu}>
       <Table size="small" rowKey="id" loading={loading} dataSource={rows}
+          tableLayout="fixed" scroll={{ x: caseScrollX }}
         pagination={{
           // D396：受控分页，让「可见数据」与表头计数共用同一个当前页真相
           current: safeTablePage, pageSize: TABLE_PAGE_SIZE, showSizeChanger: false,
@@ -874,7 +1023,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           // D396：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
           preserveSelectedRowKeys: false,
-          columnWidth: 64,
+          columnWidth: SELECT_COL_WIDTH_SCOPE,
           columnTitle: (
             <SelectScopeTitle testIdPrefix="case"
               allSelected={selAll}
@@ -906,119 +1055,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
             <Button size="small" type="primary" icon={<PlusOutlined />}
               data-testid="case-new-empty" onClick={openCreate}>新建用例</Button>
           ) : undefined} /> }}
-        columns={[
-          { title: "用例", dataIndex: "name", render: (v: string, r: CaseRow) => (
-            <Space size={4}>
-              <Typography.Text data-testid="case-row">{v}</Typography.Text>
-              {/* D333：行内关注星。回收站视图也画（功能用例 D234 同口径）：回收站列表行同样
-                  带 followed，后端 api_case_follow/unfollow 也不判回收站——不画就等于把星冻住。
-                  「我关注的」开关仍只在正常视图出现（那是视图轴，不是每行的事）。 */}
-              {canUpdate && (
-                <Button type="text" size="small" data-testid={"case-follow-" + r.id}
-                  data-followed={r.followed ? "1" : "0"}
-                  aria-label={r.followed ? "取消关注" : "关注"}
-                  onClick={() => void toggleFollow(r)}
-                  icon={<StarOutlined
-                    style={r.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />} />
-              )}
-            </Space>
-          ) },
-          { title: "优先级", dataIndex: "priority", width: 80, render: (v: string) => <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag> },
-          { title: "覆盖", key: "over", width: 140, render: (_: unknown, r: CaseRow) => {
-              const keys = OVERLAY_KEYS.filter((k) => k in (r.request ?? {}));
-              return keys.length
-                ? <Tag data-testid="case-overlay">{keys.map((k) => KEY_LABEL[k]).join("/")}</Tag>
-                : <Tag color="blue" data-testid="case-inherit">全继承</Tag>;
-            } },
-          { title: "数据集", key: "ds", width: 120, render: (_: unknown, r: CaseRow) => (
-              r.dataset_id
-                ? <Tag color="purple" data-testid="case-dataset-tag">{
-                    dsDenied ? "无数据集读取权限"
-                      : dsFailed ? "数据集没取到"
-                      : dsName[r.dataset_id] ?? "已删除"
-                  }</Tag>
-                : <Typography.Text type="secondary">—</Typography.Text>
-            ) },
-          { title: "追加断言", key: "as", width: 88, render: (_: unknown, r: CaseRow) => `${(r.assertions ?? []).length} 条` },
-          // D356：提取器数量单独一列，不并进「追加断言」那一格。两件事的失败方式不同
-          //（断言没过 = 结论不对；提取没取到 = 后面每一步拿空值），挤在一格里就说不清是哪一类。
-          { title: "提取器", key: "ex2", width: 80, render: (_: unknown, r: CaseRow) => (
-              (r.extractors ?? []).length > 0
-                ? <Tag color="cyan" data-testid="case-extractor-tag">{(r.extractors ?? []).length} 条</Tag>
-                : <Typography.Text type="secondary" data-testid="case-extractor-none">—</Typography.Text>
-            ) },
-          { title: "可执行", key: "ex", width: 88, render: (_: unknown, r: CaseRow) => (
-              r.effective_request ? <Tag color="green">可执行</Tag> : <Tag color="orange">缺 URL</Tag>
-            ) },
-          // D507：MS 用例列表有版本列（ApiCaseSimpleList 的 versionId）。后端 D295 起就
-          // 一页一次解析好 version_name，此前只断在「界面没画」。空 = 未绑版本、
-          // 版本已删，都画「—」——拿 version_id 的 UUID 冒充版本是假话（功能用例 D295 同口径）。
-          { title: "版本", key: "ver", width: 96, render: (_: unknown, r: CaseRow) => (
-              r.version_name
-                ? <Tag data-testid={"case-version-" + r.id}>{r.version_name}</Tag>
-                : <Typography.Text type="secondary" data-testid={"case-version-" + r.id}>—</Typography.Text>) },
-          // D504：MS 用例列表的创建人 / 创建时间 / 更新时间三列。时间只画 MM-DD HH:mm
-          //（完整值进 Tooltip）：整条 ISO 有 25 个字符，三列全写会把行操作挤出屏。
-          { title: "创建人", key: "owner", width: 96, render: (_: unknown, r: CaseRow) => (
-              !r.owner_id ? <Typography.Text type="secondary">—</Typography.Text>
-                : <span data-testid={"case-owner-" + r.id}>{r.owner_name ?? ("已删除 " + r.owner_id.slice(0, 8))}</span>
-            ) },
-          { title: "创建时间", key: "created", width: 118, render: (_: unknown, r: CaseRow) => (
-              <Tooltip title={r.created_at ?? ""}>
-                <Typography.Text className="tp-text-sm" data-testid={"case-created-" + r.id}>
-                  {fmtTime(r.created_at, { seconds: false }) ?? "—"}</Typography.Text>
-              </Tooltip>) },
-          { title: "更新时间", key: "upd", width: 118, render: (_: unknown, r: CaseRow) => (
-              <Tooltip title={r.updated_at ?? ""}>
-                <Typography.Text className="tp-text-sm" data-testid={"case-updated-" + r.id}>
-                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
-              </Tooltip>) },
-          // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
-          // 数组顺序即优先级：运行 > 调试 > 转压测 > 编辑，危险项（回收/彻底删除）落最后，
-          // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
-          // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
-          // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: CaseRow) => {
-            type Act = { key: string; label: string; testId: string; onClick: () => void;
-              disabled?: boolean; danger?: boolean };
-            const acts: Act[] = inRecycled ? [
-              ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
-                onClick: () => void restoreCase(r) }] : []),
-              ...(canDelete ? [{ key: "purge", label: "彻底删除", testId: "case-purge", danger: true,
-                onClick: () => { setPurge(r); setPurgeName(""); } }] : []),
-            ] : [
-              ...(canRun ? [{ key: "run", label: running === r.id ? "运行中…" : "运行",
-                testId: "case-run", disabled: running === r.id,
-                onClick: () => void runOne(r) }] : []),
-              ...(canDebug ? [{ key: "debug", label: "调试", testId: "case-debug",
-                disabled: debugging === r.id, onClick: () => void debugOne(r) }] : []),
-              // D365：转压测——搬请求面、如实回显丢弃清单（性能域无
-              // params/auth/assertions/提取器/数据集槽位）。门在 performance:case:create。
-              ...(canPerfCreate && r.effective_request
-                ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
-                    onClick: () => void openConvert(r) }] : []),
-              ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
-                onClick: () => openEdit(r) }] : []),
-              ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
-                onClick: () => confirmRemove(r) }] : []),
-            ];
-            if (acts.length === 0) return null;
-            if (acts.length === 1) {
-              const one = acts[0];
-              return <Button size="small" danger={one.danger} disabled={one.disabled}
-                data-testid={one.testId} aria-label={one.label + r.name}
-                onClick={one.onClick}>{one.label}</Button>;
-            }
-            const [main, ...rest] = acts;
-            return (
-              <RowActions testId="case-row-actions"
-                primary={{ label: main.label, testId: main.testId, disabled: main.disabled,
-                  onClick: main.onClick }}
-                items={rest.map((a) => ({ ...a, separatorBefore: a.danger }))} />
-            );
-          } },
-        ]}
+        columns={caseColumns}
       />
+      </BatchMenuProvider>
       {result && editing === null && (
         <div data-testid="case-debug-panel">
           {/* 行操作的「调试」跑的是**库里已保存**的用例（case_id 腿），结果只报告：

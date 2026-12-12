@@ -65,6 +65,9 @@ function mockBackend(rows: CaseRow[], runResult?: unknown) {
 
 /** 渲染：行数据由 mockBackend 那条 GET 返回，这里不再重复交一遍（重复交的那份没人读）。 */
 function renderList() {
+  // D508 后「提取器」列默认收起，而本文件钉的就是这一列的单元格 → 显式全显，
+  // 测的是列内容口径，不是默认显隐（默认显隐归 CaseList.d508.test.tsx）。
+  localStorage.setItem("tp.listCols.api_case", JSON.stringify({ hidden: [] }));
   render(
     <ConfigProvider theme={{ token: { motion: false } }}>
       <CaseList def={DEF} envId={"env-1"} perms={["*"]} />

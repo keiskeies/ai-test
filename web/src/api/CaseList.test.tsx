@@ -1,4 +1,4 @@
-// CaseList 回收 409「被场景引用」（D86）——用例侧。接口侧同形状的用例在
+﻿// CaseList 回收 409「被场景引用」（D86）——用例侧。接口侧同形状的用例在
 // pages/api.test.tsx（共用 ScenarioRefsBlockModal，两处都要各自钉住接线）。
 // 手法照抄 uiElements/notifyChannels：global.fetch 全 mock。
 // 三条最要紧的钉：
@@ -446,6 +446,9 @@ describe("第二十三轮：用例列表取失败要说「没取到」", () => {
 // 这是对数据的假陈述（不是降级）。dsDenied 单列：缺 api:dataset:read 重拉也不会有，
 // 说「网络不通」会把权限问题误导成等一会儿就好。
 function mockDs(dsStatus: number | "fail_then_ok") {
+  // D508 后「数据集」列默认收起，而本组钉的就是这一列的口径句 → 显式全显
+  //（默认显隐归 CaseList.d508.test.tsx）。beforeEach 已 clear，写在 render 前即可。
+  localStorage.setItem("tp.listCols.api_case", JSON.stringify({ hidden: [] }));
   let dsTries = 0;
   const DS_OK = { items: [
     { id: "ds1", project_id: "p1", name: "订单参数", columns: ["id"], rows: [["1"]], row_count: 1 },
@@ -548,6 +551,11 @@ describe("CaseList 批量回收/恢复（D273）", () => {
       .filter((c) => String(c[0]).includes(urlPart))
       .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
   }
+  /** 批量入口 2026-12-11 从表上方横条改成行首竖排 ⋮ 菜单：勾选后先展开菜单，批量项才在 DOM 里。 */
+  async function openBatch(): Promise<HTMLElement> {
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    return screen.findByTestId("case-batch-bar");
+  }
 
   it("勾 2 行 → 批量回收：POST batch-delete 带这 2 个 case_ids；成功后清选择并重拉", async () => {
     const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
@@ -556,14 +564,16 @@ describe("CaseList 批量回收/恢复（D273）", () => {
     expect(screen.queryByTestId("case-batch-bar")).toBeNull();
     fireEvent.click(boxes()[0]);
     fireEvent.click(boxes()[1]);
-    expect((await screen.findByTestId("case-batch-bar")).textContent).toContain("已选 2 项");
+    expect((await openBatch()).textContent).toContain("批量处理（选中 2 项）");
     fireEvent.click(screen.getByTestId("case-batch-delete"));
     fireEvent.click(await screen.findByRole("button", { name: "放入回收站" }));
     await waitFor(() => expect(bodies("/api-cases/batch-delete").length).toBe(1));
     expect(bodies("/api-cases/batch-delete")[0].project_id).toBe("p1");
     expect([...(bodies("/api-cases/batch-delete")[0].case_ids as string[])].sort()).toEqual(["c1", "c2"]);
     expect(spy.mock.calls.some((c) => String(c[0]).includes("2 条用例"))).toBe(true);
-    await waitFor(() => expect(screen.queryByTestId("case-batch-bar")).toBeNull());
+    // 选择清空后：行首竖排 ⋮ 与批量菜单一起消失（没有勾选就没有批量入口）
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+    expect(screen.queryByTestId("case-batch-bar")).toBeNull();
     spy.mockRestore();
   });
 
@@ -571,9 +581,10 @@ describe("CaseList 批量回收/恢复（D273）", () => {
     renderList([caseRow({ status: "recycled" }), caseRow({ id: "c2", name: "第二用例", status: "recycled" })], "ok");
     await screen.findAllByTestId("case-row");
     fireEvent.click(screen.getByTestId("case-recycled-toggle"));
-    // 回收站视图的 mockBackend 仍返回同样行（桩不按 recycled 切片），批量条按 inRecycled 切到恢复
+    // 回收站视图的 mockBackend 仍返回同样行（桩不按 recycled 切片），菜单按 inRecycled 切到恢复
     fireEvent.click(boxes()[0]);
-    expect(await screen.findByTestId("case-batch-restore")).not.toBeNull();
+    await openBatch();
+    expect(screen.getByTestId("case-batch-restore")).not.toBeNull();
     expect(screen.queryByTestId("case-batch-delete")).toBeNull();
     fireEvent.click(screen.getByTestId("case-batch-restore"));
     const m = await waitFor(() => {
@@ -705,11 +716,18 @@ describe("D396 表头全选范围", () => {
     );
     await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(10));
 
-    fireEvent.click(screen.getByTestId("case-sel-scope"));
+    // rc-table 在 tableLayout=fixed（D508）下会渲染一行 measure-row 复刻选择列表头，
+    // 同一个 testid 两份——点表头那一份（第一份），同 api.test.tsx 的既有口径。
+    fireEvent.click(screen.getAllByTestId("case-sel-scope")[0]);
     await waitFor(() => expect(screen.getByTestId("case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("case-sel-menu")).getByText("选择所有数据（总数未知）"));
-    await waitFor(() => expect(screen.getByTestId("case-batch-bar").textContent)
-      .toContain("已全选当前筛选下 205 项"));
+    // 全选要按游标翻页把 205 条拉回来（异步）：等行复选框落成勾上再展开菜单。
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    expect(screen.getByTestId("case-batch-bar").textContent).toContain("批量处理（选中 205 项）");
     expect(size200Gets()).toBe(2); // 200 + 5 两页
 
     fireEvent.click(screen.getByTestId("case-batch-delete"));
@@ -733,10 +751,17 @@ describe("D396 表头全选范围", () => {
     await waitFor(() => expect(screen.getAllByTestId("case-row")).toHaveLength(10));
     const before = size200Gets();
 
-    fireEvent.click(screen.getByTestId("case-sel-scope"));
+    // rc-table 在 tableLayout=fixed（D508）下会渲染一行 measure-row 复刻选择列表头，
+    // 同一个 testid 两份——点表头那一份（第一份），同 api.test.tsx 的既有口径。
+    fireEvent.click(screen.getAllByTestId("case-sel-scope")[0]);
     await waitFor(() => expect(screen.getByTestId("case-sel-menu")).toBeTruthy());
     fireEvent.click(within(screen.getByTestId("case-sel-menu")).getByText("选择可见数据（共 10 条）"));
-    await waitFor(() => expect(screen.getByTestId("case-batch-bar").textContent).toContain("已选 10 项"));
+    await waitFor(() => {
+      const bx = Array.from(document.querySelectorAll<HTMLInputElement>(".ant-table-tbody input[type=checkbox]"));
+      expect(bx.length > 0 && bx.every((b) => b.checked)).toBe(true);
+    });
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    expect(screen.getByTestId("case-batch-bar").textContent).toContain("批量处理（选中 10 项）");
     expect(size200Gets()).toBe(before);
   });
 });
