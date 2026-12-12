@@ -69,7 +69,7 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "tags", label: "标签" },
   { key: "custom", label: "自定义字段" },
   { key: "handle", label: "处理人" },
-  { key: "links", label: "关联用例" },
+  { key: "links", label: "用例数" },
   { key: "comments", label: "评论" },
   { key: "follow", label: "关注" },
   { key: "updby", label: "更新人" },
@@ -881,7 +881,12 @@ function DefectsList() {
             </Typography.Text>) },
           ...(narrowCols ? [] : [{ title: "处理人", key: "handle", width: 96, render: (_: unknown, r: DefectRow) => (
             <span>{r.handle_user_name ?? memberName(r.handle_user_id)}</span>) }]),
-          { title: "关联用例", dataIndex: "link_count", key: "links", width: 90, align: "center", defaultHidden: true },
+          // F-9：「用例数」= defect_case_link 的实时计数（后端 _counts() 的 group by，
+          // services.py:214-224），0 就是真 0，画 0 不画 —。宽 80 取窄数字档实测：
+          // 与 ID 列同档（列头 3 个汉字 ≈ 42px + 排序/内边距，数字两位内足够），
+          // 90 那档留给带图标的列，这里没有图标。key 沿用 links（列偏好按 key 存，
+          // 换 key 会让老用户的列设置对不上号）。
+          { title: "用例数", dataIndex: "link_count", key: "links", width: 80, align: "center", defaultHidden: true },
           { title: "评论", dataIndex: "comment_count", key: "comments", width: 70, align: "center", defaultHidden: true },
           { title: "关注", key: "follow", width: 90, defaultHidden: true, render: (_, r) => (
             canUpdate ? (
@@ -937,14 +942,15 @@ function DefectsList() {
               ])} />
           ) },
         ], colPref)}
-        // 列宽合计 1672（回收站视图 1682）：显式宽让表在卡内横向滚动。
+        // 列宽合计 1662（回收站视图 1672，F-9 后「用例数」80 替了旧「关联用例」90）：
+        // 显式宽让表在卡内横向滚动。
         // 不给宽时 table-layout:fixed 会把「标题」压成一列竖排单字（2026-11-24 真机）。
         cardFooter={(
           <div className="tp-cardfoot">
             <Typography.Text type="secondary" className="tp-cardfoot-note tp-text-sm">
               {loadError ? "本次列表加载失败，本行计数不作数" : ""}
               {shownRecycled ? " · 回收站视图" : ""}
-              「关联用例」「评论」是实时计数
+              「用例数」「评论」是实时计数
             </Typography.Text>
             <ListPager current={current} pageSize={pageSize} total={total}
               onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />

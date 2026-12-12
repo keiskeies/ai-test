@@ -6,6 +6,7 @@ import type { ChangeEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { registerCommandActions } from "../shared/commandActions";
 import { Alert, Button, Card, Checkbox, Dropdown, Input, Progress, Segmented, Select, Space, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
+import type { InputRef } from "antd";
 import {
   ExportOutlined, MoreOutlined, PlusOutlined, ReloadOutlined, StarOutlined,
 } from "../ui/icons";
@@ -1601,27 +1602,45 @@ function CasesList() {
                 {inRecycled ? "统计范围：回收站" : "统计范围：正常用例"}
               </Typography.Text>
             </Space>
+            {/* D-2（口径纪律）：fetch 失败时 stats 被置回 null——那是「没取到」，
+                不是「真的 0 条」。未取到的数字一律画 —（不是 0、不是 0%、不是空串），
+                并且不再画分组体，改为错误空态 + 「重试」；真为 0 时照旧画「共 0 条」。 */}
             <Typography.Text data-testid="fc-stats-total">
-              共 {stats?.total ?? 0} 条 · 回收站 {stats?.recycled_total ?? 0} 条
+              {stats === null
+                ? "共 — 条 · 回收站 — 条"
+                : `共 ${stats.total} 条 · 回收站 ${stats.recycled_total} 条`}
             </Typography.Text>
-            <div data-testid="fc-stats-body" style={{ opacity: statsBusy ? 0.5 : 1 }}>
-              {(stats?.groups ?? []).map((g) => {
-                const total = stats?.total ?? 0;
-                const pct = total ? Math.round((g.count * 100) / total) : 0;
-                return (
-                  <div key={g.key || "__none__"} data-testid="fc-stats-row" style={{ marginBottom: 8 }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                      <Typography.Text>{g.label}</Typography.Text>
-                      <Typography.Text type="secondary">{g.count} · {pct}%</Typography.Text>
+            {stats === null && !statsBusy ? (
+              <EmptyState
+                compact
+                variant="error"
+                title="统计没取到"
+                testId="fc-stats-error"
+                primary={(
+                  <Button type="primary" data-testid="fc-stats-retry"
+                    onClick={() => void loadStats(statsGroup)}>重试</Button>
+                )}
+              />
+            ) : (
+              <div data-testid="fc-stats-body" style={{ opacity: statsBusy ? 0.5 : 1 }}>
+                {(stats?.groups ?? []).map((g) => {
+                  const total = stats?.total ?? 0;
+                  const pct = total ? Math.round((g.count * 100) / total) : 0;
+                  return (
+                    <div key={g.key || "__none__"} data-testid="fc-stats-row" style={{ marginBottom: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <Typography.Text>{g.label}</Typography.Text>
+                        <Typography.Text type="secondary">{g.count} · {pct}%</Typography.Text>
+                      </div>
+                      <Progress percent={pct} showInfo={false} size="small" />
                     </div>
-                    <Progress percent={pct} showInfo={false} size="small" />
-                  </div>
-                );
-              })}
-              {stats && stats.groups.length === 0 && (
-                <Typography.Text type="secondary">这个视图下还没有用例</Typography.Text>
-              )}
-            </div>
+                  );
+                })}
+                {stats && stats.groups.length === 0 && (
+                  <Typography.Text type="secondary">这个视图下还没有用例</Typography.Text>
+                )}
+              </div>
+            )}
           </Space>
         </ModalShell>
 

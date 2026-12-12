@@ -58,6 +58,9 @@ const calls: { url: string; method: string; body: unknown; form?: FormData }[] =
 /** 列表这一路的盘面：有数据 / 数据集真为空 / 请求挂了。逐条空态腿自己拧，default 在
  *  `mockBackend()` 里复位（那是唯一装配点，漏复位就会污染下一条腿，同 appFlag 的注释）。 */
 let listMode: "rows" | "empty" | "fail" = "rows";
+/** D-2：统计这一路的盘面：正常 / 请求挂了 / 真零。与 listMode 同理——「没取到」与
+ *  「真的 0」必须能在桩里分开拧，否则两条互斥断言腿会互相假装通过。 */
+let statsMode: "ok" | "fail" | "zero" = "ok";
 /** G16：工作视图读面的调用序列（懒挂与回收站那两腿全靠它数）。 */
 let wbReqs: string[] = [];
 
@@ -98,6 +101,7 @@ function resp(status: number, json: unknown): Response {
 function mockBackend(): void {
   calls.length = 0;
   listMode = "rows";
+  statsMode = "ok";
   wbReqs = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -194,6 +198,15 @@ function mockBackend(): void {
       return resp(200, { items, next_cursor: null, total: items.length });
     }
     if (/\/functional-cases\/stats$/.test(url) && method === "POST") {
+      // D-2：挂腿回 500（前端把 stats 置 null），零腿回全 0——两腿的画法必须不同，
+      // 若桩把两者混成一坨，「null 不许画 0」这条断言就永远没有机会红。
+      if (statsMode === "fail") {
+        return resp(500, { code: "db_error", message: "统计挂了", details: null });
+      }
+      if (statsMode === "zero") {
+        const gb = (body as { group_by?: string }).group_by ?? "priority";
+        return resp(200, { total: 0, recycled_total: 0, group_by: gb, groups: [] });
+      }
       // D236：分组轴由请求 body 决定，mock 跟着变——这样测试能证明「切换轴会重取」。
       const groupBy = (body as { group_by?: string }).group_by ?? "priority";
       const groups = groupBy === "module"
@@ -1099,6 +1112,47 @@ describe("D236 统计", () => {
     await waitFor(() => expect(statCalls().length).toBe(1));
     expect(statCalls()[0].body).toMatchObject({ recycled: true });
     expect(screen.getByText(/统计范围：回收站/)).toBeTruthy();
+  });
+
+  // D-2：「没取到」与「真的 0」是两件事。这两条腿互斥——把前端分支删掉任何一边，
+  // 必红一条：null 时画 0 → ①红；真零时画 — → ②红。
+  it("D-2：统计请求挂了 → 总数行画 —（不是 0），错误空态带「重试」，点重试取回后恢复真数", async () => {
+    statsMode = "fail";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
+    fireEvent.click(screen.getByTestId("fc-stats"));
+    await waitFor(() => expect(statCalls().length).toBe(1));
+    // 错误空态 + 重试到手（statsBusy 落回 false 才画）
+    await waitFor(() => expect(screen.queryByTestId("fc-stats-retry")).toBeTruthy());
+    expect(screen.getByTestId("fc-stats-total").textContent).toBe("共 — 条 · 回收站 — 条");
+    // 「共 0 条」一个字都不许出现——那是在把「没取到」谎报成「真的没有」。
+    expect(screen.getByTestId("fc-stats-total").textContent).not.toContain("0");
+    // 分组体也不画（画了就是拿上一份或空数组冒充这次的结果）。
+    expect(screen.queryByTestId("fc-stats-body")).toBeNull();
+    // 重试真的重发请求并恢复：桩修好后走正常腿。
+    statsMode = "ok";
+    fireEvent.click(screen.getByTestId("fc-stats-retry"));
+    await waitFor(() => expect(statCalls().length).toBe(2));
+    await waitFor(() => expect(
+      screen.getByTestId("fc-stats-total").textContent).toContain("共 2 条"));
+    expect(screen.queryByTestId("fc-stats-retry")).toBeNull();
+  });
+
+  it("D-2：统计真为 0 → 照旧画「共 0 条」，不画错误空态也不画重试", async () => {
+    statsMode = "zero";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openMore();
+    fireEvent.click(screen.getByTestId("fc-stats"));
+    await waitFor(() => expect(statCalls().length).toBe(1));
+    await waitFor(() => expect(
+      screen.getByTestId("fc-stats-total").textContent).toContain("共 0 条"));
+    expect(screen.getByTestId("fc-stats-total").textContent).not.toContain("—");
+    expect(screen.queryByTestId("fc-stats-retry")).toBeNull();
+    // 真零的分组区仍是「这个视图下还没有用例」的说法，而不是错误话术。
+    expect(screen.getByTestId("fc-stats-body")).toBeTruthy();
+    expect(screen.getByText("这个视图下还没有用例")).toBeTruthy();
   });
 });
 

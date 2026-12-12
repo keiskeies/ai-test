@@ -119,6 +119,23 @@ export function severityMeta(v: string): DefectSeverityMeta {
 /** 表单/筛选下拉的候选（中文标签）。 */
 export const SEVERITY_OPTIONS = DEFECT_SEVERITIES.map((v) => ({ value: v, label: severityMeta(v).label }));
 
+// F-9：「复制」建单时的标题后缀规则。
+// 口径：先剥掉**一层**「（副本）」再追加——对已经是「X（副本）」的标题再复制，
+// 得到「X（副本）」而不是「X（副本）（副本）」（连点两次复制不叠后缀）。
+// 只剥一层是有意为之：有人手打的真标题「演练（副本）」复制后仍叫「演练（副本）」，
+// 后缀数量不增不减；已带双后缀的历史脏数据复制一次也维持原样，只保证"不再更糟"，
+// 不做递归清洗（递归会把人自己起的名字吞掉）。
+// 长度上限 255 与后端 Field(max_length=255) 和输入框 maxLength 同口径：
+// 超限时先截正文再补后缀，保证结果恰好 ≤255 且一定带后缀（可分辨"这是副本"）。
+export const DEFECT_COPY_SUFFIX = "（副本）";
+export function nextCopyTitle(title: string): string {
+  const base = title.endsWith(DEFECT_COPY_SUFFIX)
+    ? title.slice(0, -DEFECT_COPY_SUFFIX.length)
+    : title;
+  const room = 255 - DEFECT_COPY_SUFFIX.length;
+  return (base.length > room ? base.slice(0, room) : base) + DEFECT_COPY_SUFFIX;
+}
+
 // ══════════ 状态流转配置（D267，后端 /defect-statuses）══════════
 // 每个项目可整份覆盖默认图；后端空表 = 默认图，所以这里拿到的一定是生效图。
 export type DefectFlowStatus = { key: string; name: string; is_start: boolean; is_end: boolean };
