@@ -728,7 +728,15 @@ async def perf_case_copy(payload: schemas.PerfCaseCopyIn, ctx) -> schemas.PerfCa
         think_time_seconds=src.think_time_seconds, timeout_ms=src.timeout_ms,
         on_sample_error=src.on_sample_error,
         env_id=src.env_id, tags=src.tags, description=src.description,
-        project_public=src.project_public, version_id=src.version_id,
+        project_public=src.project_public,
+        # 「版本完整复制」照旧，但只在源**有**版本时成立：源是 NULL（老数据、或版本开关
+        # 关着时建的）时不跟着造一个新 NULL，而是走 `resolve_version_id` 的默认口径 ——
+        # 复制是个新资产，就该和另外四条创建路径（本文件里那四处 resolve_version_id）
+        # 同一个落法。复制是全模块唯一绕过那个出口的创建路径，绕过的后果就是「明明项目
+        # 有默认版本，副本却筛不出来」。代价要认：用户刻意把源解绑（NULL）后复制，
+        # 副本会落到默认版本而不是跟着解绑 —— 宁要「新资产落默认」这条统一口径，
+        # 也不要一个只有复制路径才有的例外。
+        version_id=src.version_id or await resolve_version_id(ctx.db, src.project_id, None),
         created_by=ctx.user_id, created_by_name=ctx.user_name or ctx.user_id,
     )
     ctx.db.add(c)

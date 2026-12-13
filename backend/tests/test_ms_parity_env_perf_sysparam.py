@@ -184,6 +184,39 @@ async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user)
     assert again["headers"] == [["Authorization", "Bearer t"]]
 
 
+async def test_perf_case_copy_of_unbound_source_lands_on_default(client, make_user) -> None:
+    """源用例没版本时，副本落项目默认版本 —— 与「新建」同一个落法。
+
+    复制是全模块唯一绕过 `resolve_version_id` 的创建路径（本文件外那四条创建路径都走它）。
+    绕过之后的形状是：项目明明有默认版本，副本却带 NULL 落库 → 顶栏按默认版本筛时
+    它不出现，用户看到的是「复制出来的用例凭空不见了」。这条断言的就是「复制 = 新资产」，
+    而「版本完整复制」（端点说明里那句话）只在源**有**版本时成立。
+
+    断言写法：拿一条**同期新建**的普通用例的版本当基准比，不去问版本管理那几个端点 ——
+    要守的口径是「两条路落同一个版本」，读别人的出口会把别人的口径混进来。
+    """
+    _, h = await make_user("msperfcopy3", admin=True)
+    pid = await _project(client, h, "MS性能复制3")
+    src = await _case(client, h, pid, "老压测")
+    # 把源解绑（版本三态：version_set=true + version_id 缺省 = 清空），造出「源是 NULL」
+    r = await client.patch(_BASE + f"/performance-cases/{src['id']}", headers=h,
+                           json={"project_id": pid, "case_id": src["id"], "version_set": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["version_id"] is None, r.json()
+
+    cp = (await client.post(_BASE + f"/performance-cases/{src['id']}/copy",
+                            json={"project_id": pid, "case_id": src["id"], "name": "副本"},
+                            headers=h)).json()
+    fresh = await _case(client, h, pid, "同期新建的压测")
+    # 基准自身得有版本，否则「两个都是 NULL」也能把下面这条骗绿
+    assert fresh["version_id"] is not None, "项目没有默认版本，这条断言不成立"
+    assert cp["version_id"] == fresh["version_id"], (cp["version_id"], fresh["version_id"])
+    # 源保持解绑：修的是副本的落点，不许顺手把源也挂回去
+    again = (await client.get(_BASE + f"/performance-cases/{src['id']}",
+                              params={"project_id": pid}, headers=h)).json()
+    assert again["version_id"] is None, again
+
+
 async def test_perf_case_copy_name_conflicts_only_against_live_cases(client, make_user) -> None:
     _, h = await make_user("msperfcopy2", admin=True)
     pid = await _project(client, h, "MS性能复制2")
