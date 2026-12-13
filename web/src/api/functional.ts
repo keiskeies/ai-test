@@ -264,6 +264,26 @@ export type AutomationLink = {
 };
 
 export const functionalApi = {
+  /** F-4：功能用例详情「关联测试用例」卡的「打开」用得到的**只读**一发。
+   *
+   *  为什么要有这一发（不是「顺手多打一个请求」）：关联表的出参只有七个字段
+   *  （`backend/app/modules/functional/schemas.py:520-527` 的 `AutomationLinkOut`），
+   *  给得出 `subject_id` 却给不出 `definition_id`，而接口页的用例页签必须靠
+   *  `?def=<definition_id>` 才落得下去（L-4 的深链认行在 `api/CaseList.tsx` 的
+   *  `locateCaseId`）。另一条路是跳 `/api-cases` 列表页，但 `src/pages/apiCases.tsx`
+   *  只是 `ApiCaseView` 的壳、一个 query 参数都不读（实测该文件里搜不到 searchParams），
+   *  跳过去等于把人丢进一整页用例里让他自己找 —— 那是把我们取数的缺口转嫁给用户。
+   *  一发只为拿一个 id 的成本，比跳错地方低。
+   *
+   *  后端契约：`GET /api-cases/{case_id}`，perm `api:case:read`
+   *  （`api_test/case_services.py:390-394`），回执是整份 `CaseDetailOut`
+   *  （`api_test/schemas.py:1159` 继承 `CaseOut`，`definition_id` 是它的第三个字段）——
+   *  这里只声明用得到的那一格，不假装我们读完了整份详情。
+   *  `silent: true`：403/404 由调用方说成「这条用例已经删了，或者你没读它的权限」，
+   *  不让 client 的通用 toast 抢先把一次权限事实演成「请求失败」。 */
+  apiCaseDefinition: (projectId: string, caseId: string) =>
+    get<{ definition_id: string }>("/api-cases/" + enc(caseId) + qs({ project_id: projectId }),
+      { silent: true }),
   automationLinks: (projectId: string, caseId: string) =>
     get<{ items: AutomationLink[]; total: number }>(
       "/functional-cases/" + enc(caseId) + "/automation-links" + qs({ project_id: projectId })),
