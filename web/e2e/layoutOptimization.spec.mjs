@@ -1,5 +1,20 @@
-// W0/W4 布局回归：窄屏主从页降级为抽屉、宽屏保持 288px 左树；
-// 密度偏好跨刷新保留。这里只验布局事实，不碰业务数据。
+// W0/W4 布局回归：窄屏主从页降级为抽屉、宽屏保持左树内联；工具栏恒一行；空态轻量；主按钮中性。
+// 这里只验布局事实，不碰业务数据。
+//
+// **2026-12-13 e2e 精简（业主指令「e2e 要做精简和组合」）**：这个文件原来是 **5 条 test**，
+// 每条各自 `seedProject` + `goto /#/api` + 量盒子。其中四条量的是**同一个页面的同一份状态**
+// （都是 1440 档、都是刚播种的空项目），只有第一条是 1024 档 —— 那一档才真要独立跑。
+// 所以合成 2 条，省掉 3 次「起浏览器 + 登录 + 建项目 + 首屏渲染」。
+//
+// 合并的代价写清楚，别当成白拿：**一条 test 里先撞上的断言红了，后面的断言就不跑了**。
+// 原来 5 条时一次能看见两个症状，现在只看见第一个。换回来的是每条断言仍精确到具体那一行，
+// 而布局类症状本来就是同一份渲染的产物 —— 修一处再跑，比并排跑五次更快看清全貌。
+//
+// **顺序是刻意的**：所有「面板关着才能作数」的测量（空态那一格的高度、表格档位、按钮配色）
+// 排在打开「高级搜索」浮层**之前**；浮层那一段放最后。原来各条独立成 test 时天然是关着的，
+// 合并后如果反过来排，就等于拿一个开着的面板去量空态高度 —— 红了说不清是谁干的。
+// 这里不用 Escape 去收尾再量：浮层到底怎么关是另一件事，本文件没这个断言，
+// 不给自己新造一个没验过的假设。
 import { test, expect } from "@playwright/test";
 import { seedProject } from "./helpers.mjs";
 
@@ -20,32 +35,48 @@ test("≤1200 主从页左树收抽屉，列表不被固定 288px 挤窄", async
   expect(widths.card).toBeGreaterThan(widths.body - 400);
 });
 
-test("1440 左树内联；列表恒为紧凑档（没有密度开关）", async ({ page }) => {
+// ── 1440 档四件合一（原 4 条 test）────────────────────────────────────────────
+// 其中「筛选条 3 行吃 100px」「空态占满整屏」「主按钮是最饱和的亮绿」是
+// 2026-12-02 业主点名的三个「不像商业软件」症状，第四条是「密度不该是用户偏好」。
+// 都是"看起来"的问题，所以断言用真实的盒子与计算样式，不用源码文本。
+test("1440：左树内联 + 空态轻量 + 主按钮中性深墨 + 工具栏恒一行", async ({ page }) => {
   await seedProject(page, "t布局宽屏");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/#/api");
   await expect(page.getByTestId("page-api")).toBeVisible();
+
+  // ① 左树内联、没有抽屉把手
   await expect(page.getByTestId("module-tree")).toBeVisible();
   await expect(page.getByTestId("api-tree-drawer-open")).toHaveCount(0);
-  // 密度是版式决定，不是用户偏好：界面上不该出现切换器，表恒 middle
+
+  // ② 密度是版式决定，不是用户偏好：界面上不该出现切换器，表恒 middle
   //（2026-12-03 产品化改版：默认 small→middle，AdminTable.tsx:188-192，单行 40）
   await expect(page.getByTestId("table-density")).toHaveCount(0);
   await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
-  await page.reload();
-  await expect(page.getByTestId("page-api")).toBeVisible();
-  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
-});
 
-// ── 2026-12-02「不像商业软件」三件（业主点名的具体症状）──────────────────────────
-// ① 筛选条 3 行吃 100px；② 空态占满整屏；③ 主按钮是最饱和的亮绿。
-// 三条都是"看起来"的问题，所以断言也用真实的盒子与计算样式，不用源码文本。
+  // ③ 空表空态是一段轻量提示，不再撑满整屏（此刻浮层没开过，量的是关着的状态）
+  const cell = page.locator(".ant-table-placeholder > td").first();
+  await expect(cell).toBeVisible();
+  const h = (await cell.boundingBox()).height;
+  // 240 是本次定的高度；允许 200–300 的抖动（字号/缩放），但绝不允许再是"半屏"
+  expect(h).toBeGreaterThan(200);
+  expect(h).toBeLessThan(300);
 
-test("1440 工具栏恒一行：筛选件收进「高级搜索」浮层，打开不挤压表格", async ({ page }) => {
-  await seedProject(page, "t布局筛选");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/api");
-  await expect(page.getByTestId("page-api")).toBeVisible();
+  // ④ 主按钮是中性深墨（品牌绿只留在链接与选中态）
+  const btn = page.getByTestId("api-new");
+  await expect(btn).toBeVisible();
+  const rgb = await btn.evaluate((el) => {
+    const m = getComputedStyle(el).backgroundColor.match(/\d+/g);
+    return m ? m.slice(0, 3).map(Number) : [];
+  });
+  // 中性深墨 #1D7257（antdTheme.ts:333-339 组件级 colorPrimary = t.action.primaryBg）：
+  // G 通道 114 在 100–130 之间（不是亮绿 #2BA47D 的 164，也不是黑），且 G > R（留绿相）。
+  expect(rgb.length).toBe(3);
+  expect(rgb[0]).toBeGreaterThan(10); // 非纯黑
+  for (const c of rgb) expect(c).toBeLessThan(160);
+  expect(rgb[1]).toBeGreaterThan(rgb[0]); // G > R：仍是绿相，不是灰黑
 
+  // ⑤ 工具栏恒一行：筛选件收进「高级搜索」浮层，打开不挤压表格
   const bar = page.getByTestId("list-toolbar");
   const table = page.locator(".tp-tablecard").first();
   const collapsed = (await bar.boundingBox()).height;
@@ -65,35 +96,11 @@ test("1440 工具栏恒一行：筛选件收进「高级搜索」浮层，打开
   const tableAfter = (await table.boundingBox()).height;
   expect(Math.abs(tableAfter - tableBefore)).toBeLessThan(2);
   await expect(page.getByTestId("lt-panel")).toBeVisible();
-});
 
-test("空表空态是一段 240px 的轻量提示，不再撑满整屏", async ({ page }) => {
-  await seedProject(page, "t布局空态");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/api");
+  // ⑥ reload 之后仍是 middle（原「密度偏好跨刷新保留」那一半：现在没有偏好可留，
+  //    所以这条量的是「刷新不会把它变成别的档」）。浮层开没开都跟这一断言无关，
+  //    原用例也是在 reload 后只看档位。
+  await page.reload();
   await expect(page.getByTestId("page-api")).toBeVisible();
-  const cell = page.locator(".ant-table-placeholder > td").first();
-  await expect(cell).toBeVisible();
-  const h = (await cell.boundingBox()).height;
-  // 240 是本次定的高度；允许 200–300 的抖动（字号/缩放），但绝不允许再是"半屏"
-  expect(h).toBeGreaterThan(200);
-  expect(h).toBeLessThan(300);
-});
-
-test("主按钮是中性深墨（品牌绿只留在链接与选中态）", async ({ page }) => {
-  await seedProject(page, "t布局按钮");
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/#/api");
-  const btn = page.getByTestId("api-new");
-  await expect(btn).toBeVisible();
-  const rgb = await btn.evaluate((el) => {
-    const m = getComputedStyle(el).backgroundColor.match(/\d+/g);
-    return m ? m.slice(0, 3).map(Number) : [];
-  });
-  // 中性深墨 #1D7257（antdTheme.ts:333-339 组件级 colorPrimary = t.action.primaryBg）：
-  // G 通道 114 在 100–130 之间（不是亮绿 #2BA47D 的 164，也不是黑），且 G > R（留绿相）。
-  expect(rgb.length).toBe(3);
-  expect(rgb[0]).toBeGreaterThan(10); // 非纯黑
-  for (const c of rgb) expect(c).toBeLessThan(160);
-  expect(rgb[1]).toBeGreaterThan(rgb[0]); // G > R：仍是绿相，不是灰黑
+  await expect(page.locator(".ant-table").first()).toHaveClass(/ant-table-middle/);
 });
