@@ -37,6 +37,8 @@ import ModalShell from "../ui/ModalShell";
 import EditorField from "../ui/EditorField";
 import { fmtTime } from "../shared/timefmt";
 import { flattenModules } from "./functionalCases";
+// F-2：选库框与列表页新建抽屉共用一份（同一个动作不该有两份文案与两套错误分支）。
+import PublicLibraryPicker from "./functionalCases/PublicLibraryPicker";
 import ScrollArea from "../ui/ScrollArea";
 import { SkeletonDetail } from "../ui/Skeleton";
 
@@ -338,6 +340,8 @@ function Detail({ id }: { id: string }) {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "functional:case:update");
   const canComment = can(perms, "functional:case:comment");
+  // F-2：加入公共库写的是公共用例库那个域（publiccase:item:add），不是 functional:*。
+  const canAddPublicCase = can(perms, "publiccase:item:add");
 
   const [row, setRow] = useState<CaseDetail | null>(null);
   const [tpl, setTpl] = useState<TemplateDetail | null>(null);
@@ -362,6 +366,9 @@ function Detail({ id }: { id: string }) {
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState<string | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  // F-2：页头那枚「添加到公共用例库」的开合。这里不需要像列表页那样存「哪一条」——
+  // 详情页永远只有当前这一条用例（row.id），而列表页要存是因为它在一张表前挑行。
+  const [pickLibraryOpen, setPickLibraryOpen] = useState(false);
   // 1.4：保存成功后 bump 一下，变更历史卡据此重拉服务端流水（不在前端拼假行）。
   const [historyKey, setHistoryKey] = useState(0);
 
@@ -492,6 +499,15 @@ function Detail({ id }: { id: string }) {
     <DetailPage testId="page-functional-case-detail" title="用例详情" actions={<>
         <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/functional/cases")}>返回列表</Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
+        {/* F-2：把这一条加进公共用例库。缺 publiccase:item:add 时整枚不进 DOM
+            （本仓口径：无权限的入口点不进 DOM，不是画一枚按不动的钮）。
+            放页头而不是新造页签：这页的从属数据卡（AutomationLinks 等）都在正文里，
+            而「加入公共库」是对**这一条用例**的动作，不是它的一份从属数据。 */}
+        {canAddPublicCase && (
+          <Button data-testid="fc-detail-add-to-library" onClick={() => setPickLibraryOpen(true)}>
+            添加到公共用例库
+          </Button>
+        )}
         {canUpdate && (
           <Button data-testid="fc-detail-follow" data-followed={row.followed ? "1" : "0"}
             loading={followBusy} onClick={() => void toggleFollow()}
@@ -711,6 +727,9 @@ function Detail({ id }: { id: string }) {
           </Button>
         </div>
       )}
+
+      <PublicLibraryPicker open={pickLibraryOpen} projectId={pid} caseId={row.id}
+        caseName={row.name} onClose={() => setPickLibraryOpen(false)} />
     </DetailPage>
   );
 }

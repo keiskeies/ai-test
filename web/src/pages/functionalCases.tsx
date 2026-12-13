@@ -30,6 +30,8 @@ import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import CaseMindmap from "../api/CaseMindmap";
 // G16：脑图的第二种看法（只读骨架 + 就地编步骤），组件自持取数与权限判定。
 import MindWorkbench from "./functional/MindWorkbench";
+// F-2：「添加到公共用例库」的选库框。与详情页共用同一份（两处动作完全相同）。
+import PublicLibraryPicker from "./functionalCases/PublicLibraryPicker";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get, post } from "../api/client";
@@ -131,12 +133,21 @@ type StepRow = CaseStep & { key: number };
 let stepKeySeq = 0;
 const nextStepKey = (): number => { stepKeySeq += 1; return stepKeySeq; };
 
-function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, onSaved }: {
+function CaseFormDrawer({ open, editing, projectId, modules, members, canAddToPublicLibrary,
+  batchSaved, onContinueSaved, onCreatedForLibrary, onClose, onSaved }: {
   open: boolean;
   editing: CaseRow | null;
   projectId: string;
   modules: FunctionalModuleNode[];
   members: MemberRow[];
+  /** F-2：`publiccase:item:add` 在本项目成不成立。缺位时按钮**不渲染**（本仓口径：
+   *  无权限的入口点不进 DOM，不是画一枚按不动的钮）。 */
+  canAddToPublicLibrary: boolean;
+  /** F-1：本次「新建会话」里已经连录成功几条。真相在父组件——见 batchSaved 那条注释。 */
+  batchSaved: number;
+  onContinueSaved: () => void;
+  /** F-2：新建成功且用户选的是「保存并添加到公共用例库」→ 把新用例交给父级去开选库框。 */
+  onCreatedForLibrary: (created: CaseRow) => void;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -165,6 +176,10 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // F-1：「保存并继续添加」之后焦点要回名称框——那是连录时手唯一该在的地方。
+  // 用 ref 而不是重新挂 autoFocus：autoFocus 只在挂载那一次生效，而抽屉**不重挂**
+  // （继续添加的含义就是这一份表单还在原地）。
+  const nameRef = useRef<InputRef>(null);
 
   const loadTemplate = useCallback(async (id: string, base: Record<string, unknown>): Promise<void> => {
     if (!id) { setTpl(null); return; }
@@ -212,7 +227,15 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
     })();
   }, [open, editing, projectId, loadTemplate]);
 
-  async function submit(): Promise<void> {
+  /**
+   * 三条脚部按钮共用的那一条提交路径（F-1 / F-2）。
+   *
+   * mode 而不是 `again: boolean`：脚部有**三个**出口（保存 / 继续录 / 存完去加公共库），
+   * 布尔只装得下两态，第三个出口要么塞进第二个布尔（`again && toLibrary` 这种没人读得懂的
+   * 组合），要么为它复制一份 submit —— 后者正是本仓反复踩的「两份提交逻辑各自漂移」。
+   * 三种 mode 走的请求完全相同，差别只在成功后怎么处理这份表单。
+   */
+  async function submit(mode: "once" | "again" | "library"): Promise<void> {
     if (!name.trim()) { message.warning("用例名称必填"); return; }
     if (!templateId) { message.warning("还没有可用模板"); return; }
     if (!caseStatus) { message.warning("用例状态必填"); return; }
@@ -225,6 +248,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
     setBusy(true);
     setErr(null);
     try {
+      let created: CaseRow | null = null;
       if (editing) {
         await functionalApi.updateCase(editing.id, {
           project_id: projectId, name: name.trim(), priority, description, description_set: true,
@@ -238,7 +262,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
           module_id: moduleId, module_set: true, template_id: templateId, custom_fields: custom,
         });
       } else {
-        await functionalApi.createCase({
+        created = await functionalApi.createCase({
           project_id: projectId, name: name.trim(), priority, description,
           precondition: preconditionText, steps: cleanSteps, remark: remarkText,
           case_status: caseStatus,
@@ -248,8 +272,23 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
           module_id: moduleId, template_id: templateId, custom_fields: custom,
         });
       }
+      // 列表照旧刷新：继续录那一路也得刷，否则人对着没动的列表以为刚才没存上。
+      onSaved();
+      if (!editing && mode === "again") {
+        // 「这批共用」的留着：模块 / 责任人 / 等级 / 状态 / 标签，连 versionId·templateId·custom
+        // 一起留——它们是同一类「这批用例共用」的字段，清了等于让人每录一条重设一遍模板。
+        // 清掉的只有「这一条是什么」：名称 / 前置条件 / 步骤 / 备注 / 描述。
+        setName(""); setPrecondition(""); setSteps([]); setRemark(""); setDescription("");
+        onContinueSaved();
+        // N = 本会话**已落库**条数 + 这一条。计数器在父组件：抽屉带 destroyOnHidden
+        // （见下面 DrawerShell），计数器挂这里一关抽屉就归零，第二次录入会接着报「第 1 条」。
+        message.success(`已保存，继续录第 ${batchSaved + 1} 条`);
+        nameRef.current?.focus();
+        return;
+      }
       message.success(editing ? "已保存" : "用例已创建");
-      onSaved(); onClose();
+      if (!editing && mode === "library" && created) onCreatedForLibrary(created);
+      onClose();
     } catch (e) {
       if (e instanceof ApiErr) setErr(e.message);
     } finally { setBusy(false); }
@@ -296,8 +335,24 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
       styles={{ body: { padding: 0, overflow: "hidden" } }}
       footer={
         <div className="tp-record-editor__footer">
-          <Button onClick={onClose}>取消</Button>
-          <Button type="primary" loading={busy} data-testid="fc-save" onClick={() => void submit()}>
+          <Button data-testid="fc-cancel" onClick={onClose}>取消</Button>
+          {/* F-2：仅新建态出现——编辑一条已有用例时「再加一条」不是这里能表达的动作。
+              缺 publiccase:item:add 时整枚不进 DOM（本仓口径：无权限的入口不渲染，不置灰）。 */}
+          {!editing && canAddToPublicLibrary && (
+            <Button data-testid="fc-save-to-library" loading={busy}
+              onClick={() => void submit("library")}>
+              保存并添加到公共用例库
+            </Button>
+          )}
+          {/* F-1：仅新建态。「继续添加」对编辑没有意义——编辑完停在原处才是那一步的动作，
+              画出来是一扇按不动的门。 */}
+          {!editing && (
+            <Button data-testid="fc-save-and-continue" loading={busy}
+              onClick={() => void submit("again")}>
+              保存并继续添加
+            </Button>
+          )}
+          <Button type="primary" loading={busy} data-testid="fc-save" onClick={() => void submit("once")}>
             保存
           </Button>
         </div>
@@ -311,7 +366,7 @@ function CaseFormDrawer({ open, editing, projectId, modules, members, onClose, o
             </header>
             <div className="tp-case-form">
               <EditorField label="用例名称" required>
-                <Input data-testid="fc-field-name" maxLength={255} value={name} autoFocus
+                <Input ref={nameRef} data-testid="fc-field-name" maxLength={255} value={name} autoFocus
                   placeholder="一句话说清要验证什么"
                   onChange={(e) => setName(e.target.value)} />
               </EditorField>
@@ -421,6 +476,8 @@ function CasesList() {
   const canDelete = can(perms, "functional:case:delete");
   const canModuleCreate = can(perms, "functional:module:create");
   const canModuleDelete = can(perms, "functional:module:delete");
+  // F-2：加入公共库写的是**公共用例库**那个域，位名不是 functional:*。
+  const canAddPublicCase = can(perms, "publiccase:item:add");
   // D318：项目应用开关 minder.enable 管脑图入口（默认关）。取不到按开，见 shared/projectApps.ts。
   const minderOn = useAppEnabled(pid, "minder.enable");
 
@@ -503,13 +560,27 @@ function CasesList() {
   const [colPref, setColPref] = useColumnPrefs("functional_case",
     FUNCTIONAL_COL_CHOICES.map((c) => c.key));
   useEffect(() => registerCommandActions([
-    ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "新建用例", run: () => { setEditing(null); setFormOpen(true); } }] : []),
+    ...(canCreate && !inRecycled ? [{ id: "fc-new", label: "新建用例", run: openNewForm }] : []),
     { id: "fc-refresh", label: "刷新用例列表", run: () => { void reload(); void loadTree(); } },
     ...(!inRecycled ? [{ id: "fc-export", label: "导出当前结果", run: () => void exportCases() }] : []),
+    // openNewForm 不进依赖：它只调 setState（三个 setter 都恒定），所以每次渲染的那一份
+    // 行为完全相同——把它加进去等于让命令面板每次渲染重注册一遍（原有写法就是这个形状）。
   ]), [canCreate, inRecycled]);
   const patchAdv = (next: FilterDoc): void => { setAdvFilter(next); setCurrent(1); };
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<CaseRow | null>(null);
+  // F-1：本次「新建会话」已经落库几条，用来把 toast 说成「继续录第 N 条」。
+  // 计数器的真相必须在**父组件**：CaseFormDrawer 的 DrawerShell 带 destroyOnHidden
+  // （functionalCases.tsx:330），计数器挂抽屉内部就是一关抽屉归零，
+  // 第二批的第一条仍报「第 1 条」——那是假话。归零由 openNewForm 负责。
+  const [batchSaved, setBatchSaved] = useState(0);
+  /** 「新建用例」的唯一开法。两个入口（命令面板与页头按钮，本文件各一处）都走这里：
+   *  把「计数归零」和「开抽屉」绑成一个动作，就不存在「一个入口归零了另一个忘了」。
+   *  行首「编辑」不走它（setEditing(r) 那条），也不该归零——编辑不产出新用例。 */
+  const openNewForm = (): void => { setEditing(null); setBatchSaved(0); setFormOpen(true); };
+  // F-2：抽屉脚部那条「保存并添加到公共用例库」——用例建好后抽屉就关了（destroyOnHidden），
+  // 所以要把新用例的 id 接到抽屉之外，否则选库框不知道该往库里放什么。
+  const [libraryPickFor, setLibraryPickFor] = useState<CaseRow | null>(null);
   /** 行详情抽屉（2026-12-03）：列表里先看，完整编辑再跳页。 */
   const [preview, setPreview] = useState<CaseRow | null>(null);
   const narrowCols = useNarrowColumns();
@@ -1244,7 +1315,7 @@ function CasesList() {
               )}
               {canCreate && !inRecycled && (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new"
-                  onClick={() => { setEditing(null); setFormOpen(true); }}>
+                  onClick={openNewForm}>
                   新建用例
                 </Button>
               )}
@@ -1301,7 +1372,7 @@ function CasesList() {
                   </Button>
                 ) : canCreate ? (
                   <Button type="primary" icon={<PlusOutlined />} data-testid="fc-new-empty"
-                    onClick={() => { setEditing(null); setFormOpen(true); }}>新建用例</Button>
+                    onClick={openNewForm}>新建用例</Button>
                 ) : undefined} />
           ) }}
           columns={applyColumnPrefs([
@@ -1481,8 +1552,17 @@ function CasesList() {
         />
 
         <CaseFormDrawer open={formOpen} editing={editing} projectId={pid} modules={tree}
-          members={members}
+          members={members} canAddToPublicLibrary={canAddPublicCase}
+          batchSaved={batchSaved} onContinueSaved={() => setBatchSaved((n) => n + 1)}
+          onCreatedForLibrary={(c) => setLibraryPickFor(c)}
           onClose={() => setFormOpen(false)} onSaved={() => { void reload(); void loadTree(); }} />
+
+        {/* F-2 抽屉那条腿：建用例与选库是**两个**动作，中间必须等 POST 回 id 才谈得上「加哪条」。
+            建失败时 submit 走 catch，这里根本不会挂上（caseId 为 null），也就不会出现
+            「用例没建成却弹了个库」这种半件事。 */}
+        <PublicLibraryPicker open={libraryPickFor !== null} projectId={pid}
+          caseId={libraryPickFor?.id ?? ""} caseName={libraryPickFor?.name}
+          onClose={() => setLibraryPickFor(null)} />
 
         <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}
           size="sm" title="彻底删除用例？" okText="我已确认，彻底删除" cancelText="取消"

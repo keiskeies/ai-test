@@ -135,6 +135,23 @@ function mockBackend(over: {
     if (/\/functional-cases\/c1$/.test(url) && method === "PATCH") {
       return resp(200, { ...CASE, ...(body as object) });
     }
+    // F-2：候选公共库（只在选库框打开时拉）。mixed 里故意混一条 can_write:false，
+    // 用来证明页面确实按 can_write 过滤过，而不是「拿到几条画几条」。
+    if (url.includes("/public-libraries?") && method === "GET") {
+      const lib = (id: string, over: Record<string, unknown>) => ({
+        id, project_id: "p1", name: "库" + id, description: null, visibility: "public",
+        item_count: 3, created_by: "u1", created_by_name: "张三", created_at: null,
+        updated_at: null, can_write: true, can_grant: true, ...over,
+      });
+      return resp(200, { items: [lib("l1", { name: "回归公共库" }),
+        lib("l2", { name: "别人的库", can_write: false })], total: 2 });
+    }
+    if (/\/public-libraries\/l1\/items$/.test(url) && method === "POST") {
+      return resp(201, { id: "i1", library_id: "l1", case_name: CASE.name, priority: CASE.priority,
+        description: null, precondition: null, steps: [], remark: null, case_status: "prepare",
+        tags: [], source_project_id: "p1", source_case_id: "c1", added_by: "u1",
+        added_by_name: "张三", created_at: null });
+    }
     // 其余从属块（附件 / 自动化关联）各自兜住错误态，这里统一 404 让它们走自己的降级分支
     return resp(404, { code: "not_found", message: "not mocked" });
   });
@@ -368,6 +385,46 @@ describe("1.4 前后置依赖：计数与诚实空态", () => {
     expect(screen.getByTestId("fcd-relations-empty").textContent).toContain("当前没有前后置关系");
     expect(screen.queryByTestId("fcd-relations-empty-add")).toBeNull();
     expect(screen.queryByTestId("fcd-relation-add")).toBeNull();
+  });
+});
+
+// ── F-2：页头「添加到公共用例库」────────────────────────────────────────────
+// 这一页只需要钉两件事：入口的权限门（缺位不进 DOM）与「点了真的把选库框打开」。
+// 选库框自己的三态与两种失败在 functionalCases/PublicLibraryPicker.test.tsx 里钉，
+// 这里再钉一遍就是同一份逻辑两处维护。
+describe("F-2 详情页加公共库", () => {
+  it("有 publiccase:item:add：页头按钮在；点它选库框打开并拉候选", async () => {
+    renderPage();
+    await settle();
+    const btn = screen.getByTestId("fc-detail-add-to-library");
+    fireEvent.click(btn);
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/public-libraries?"))).toBe(true));
+    await waitFor(() => expect(screen.getByTestId("plp-list")).toBeTruthy());
+    expect(screen.getByTestId("plp-lib-l1").textContent).toContain("回归公共库");
+    // can_write:false 的那条只该以「另有 1 个」出现，名字不进候选（后端对 public 库也拒写）
+    expect(screen.queryByTestId("plp-lib-l2")).toBeNull();
+    expect(screen.getByTestId("plp-blocked-hint").textContent).toContain("另有 1 个库");
+
+    fireEvent.click(screen.getByTestId("plp-lib-l1").querySelector("input") as HTMLElement);
+    fireEvent.click(screen.getByTestId("plp-ok"));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST"
+      && /\/public-libraries\/l1\/items$/.test(c.url))).toBe(true));
+    const body = calls.find((c) => c.method === "POST" && c.url.endsWith("/items"))!
+      .body as { project_id: string; library_id: string; case_id: string };
+    expect(body).toEqual({ project_id: "p1", library_id: "l1", case_id: "c1" });
+  });
+
+  it("没有 publiccase:item:add：页头按钮不在 DOM（不是置灰）", async () => {
+    // 只摘公共用例库那一位、其余照旧可写：整页只读会把「保存」「关注」一起带走，
+    // 那条红就分不清是这一枚的门写错还是整页的权限判定坏了。
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["functional:*", "file:*", "review:*"] }, ready: true,
+    });
+    renderPage();
+    await settle();
+    expect(screen.queryByTestId("fc-detail-add-to-library")).toBeNull();
+    // 正对照：同一次渲染里别的写位照常工作
+    expect(screen.getByTestId("fc-detail-save")).toBeTruthy();
   });
 });
 

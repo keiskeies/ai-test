@@ -63,6 +63,17 @@ let listMode: "rows" | "empty" | "fail" = "rows";
 let statsMode: "ok" | "fail" | "zero" = "ok";
 /** G16：工作视图读面的调用序列（懒挂与回收站那两腿全靠它数）。 */
 let wbReqs: string[] = [];
+/** F-2：候选公共库这一路的盘面。与 listMode / statsMode 同理——「没取到」「取到但都是别人的」
+ *  「一个都没有」是三个不同的结论，桩里拧不到一起，对应断言腿就会互相假装通过。 */
+let libMode: "mixed" | "blockedOnly" | "none" | "fail" = "mixed";
+/** F-2：加入这一路的盘面（ok / 后端重复项护栏 409 / 库被移交 403）。 */
+let libAddMode: "ok" | "conflict" | "forbidden" = "ok";
+
+function libRow(id: string, over: Record<string, unknown> = {}) {
+  return { id, project_id: "p1", name: "库" + id, description: null, visibility: "public",
+    item_count: 3, created_by: "u1", created_by_name: "张三", created_at: null, updated_at: null,
+    can_write: true, can_grant: true, ...over };
+}
 
 // D219：功能用例页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 functional_case，否则工具栏按「本页不支持」画——
@@ -103,6 +114,8 @@ function mockBackend(): void {
   listMode = "rows";
   statsMode = "ok";
   wbReqs = [];
+  libMode = "mixed";
+  libAddMode = "ok";
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -235,6 +248,11 @@ function mockBackend(): void {
       });
     }
     if (url.endsWith("/functional-cases") && method === "POST") {
+      // F-2：只按**这个专属名字**回失败，别把整条 POST 拧挂——createMode 全局置 fail 会把
+      // 「保存并继续添加」那两条腿的 toast 一起干掉，失败形状就变成「别的用例也坏了」。
+      if ((body as { name?: string })?.name === "建不成的用例") {
+        return resp(422, { code: "name_duplicated", message: "同名用例已存在", details: null });
+      }
       return resp(201, { ...row("c9"), ...body });
     }
     // D289：编辑用例（PATCH 带 *_set 哨兵）；回执按请求覆盖，前端只看成功/失败
@@ -263,6 +281,31 @@ function mockBackend(): void {
     }
     if (/\/functional-cases\/c1\/restore$/.test(url) && method === "POST") {
       return resp(200, { ...row("c1"), recycled: false });
+    }
+    // ── F-2：候选公共库 / 加入库 ─────────────────────────────────────────────
+    // mixed 那一条**故意混一条 can_write:false**：页面必须既不画它的名字、又要报出「另有 K 个」。
+    // 三种盘面各回各的形状（同 listMode 的理由）——「没取到」与「取到但一个都不能写」
+    // 在界上是两句话，桩里回同一个东西，那两条腿就分不出来谁红。
+    if (url.includes("/public-libraries?") && method === "GET") {
+      if (libMode === "fail") return resp(500, { code: "db_error", message: "公共库列表挂了" });
+      if (libMode === "none") return resp(200, { items: [], total: 0 });
+      if (libMode === "blockedOnly") {
+        return resp(200, { items: [libRow("l1", { can_write: false }), libRow("l2", { can_write: false })], total: 2 });
+      }
+      return resp(200, { items: [libRow("l1", { name: "回归公共库" }),
+        libRow("l2", { name: "别人的库", can_write: false })], total: 2 });
+    }
+    if (/\/public-libraries\/l1\/items$/.test(url) && method === "POST") {
+      if (libAddMode === "conflict") {
+        return resp(409, { code: "conflict", message: "该用例已在此库中", details: null });
+      }
+      if (libAddMode === "forbidden") {
+        return resp(403, { code: "forbidden", message: "只有库所属项目成员可写/授权", details: null });
+      }
+      return resp(201, { id: "i1", library_id: "l1", case_name: "新用例", priority: "P2",
+        description: null, precondition: null, steps: [], remark: null, case_status: "prepare",
+        tags: [], source_project_id: "p1", source_case_id: "c9", added_by: "u1",
+        added_by_name: "张三", created_at: null });
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
@@ -1568,5 +1611,224 @@ describe("D417 空态说清「真没有 / 被筛空 / 没取到」", () => {
     await submitKeyword("登录");
     await waitFor(() => expect(within(emptyBox()).getByTestId("fc-empty-clear")).toBeTruthy());
     expect(within(emptyBox()).queryByTestId("fc-new-empty")).toBeNull();
+  });
+});
+
+// F-1 保存并继续添加 + F-2 添加到公共用例库（列表页这一侧的接线）。
+//
+// 为什么测在页面级而选库框另有单测（PublicLibraryPicker.test.tsx）：选库框的三态与两种失败
+// 与本页无关，那个文件测它自己；本文件测的是**这条抽屉脚部到那个弹层的接线**——
+// 建失败不许弹、建成功弹的时候带的是刚建的那一条、继续添加后哪些字段活下来。
+// 那三件事在选库框单测里结构性地测不到（那里根本没有抽屉）。
+describe("F-1 保存并继续添加", () => {
+  /** 标签框要打字 + 回车（Select mode="tags"）：pick() 那套点选项的不适用于自由输入。
+   *  与 D283 那段的 addTag 同写法，不抽到文件顶层是因为那一段已把它当私有夹具，改它会影响别人。 */
+  async function addTag(value: string): Promise<void> {
+    const input = screen.getByTestId("fc-field-tags").querySelector("input")!;
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    fireEvent.keyUp(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("fc-field-tags").textContent).toContain(value));
+  }
+
+  /** 等抽屉就绪（模板回显完才谈得上提交，缺这一步点保存会被「还没有可用模板」拦住）。 */
+  async function openNew(): Promise<void> {
+    fireEvent.click(screen.getByTestId("fc-new"));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/templates/tpl1"))).toBe(true));
+  }
+
+  const creates = (): typeof calls =>
+    calls.filter((c) => c.method === "POST" && c.url.endsWith("/functional-cases"));
+
+  it("继续添加：建一条 → 名称清空并重新拿到焦点，模块/等级/状态/标签原值不动", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openNew();
+
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "第一条" } });
+    fireEvent.change(screen.getByTestId("fc-field-precondition"), { target: { value: "已登录" } });
+    await pick("fc-field-module", "登录模块");
+    await pick("fc-field-priority", "P0");
+    await pick("fc-field-status", "已完成");
+    await addTag("回归");
+
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect((creates()[0].body as { name: string }).name).toBe("第一条");
+
+    // 名称清空 + 焦点回来：连录时手只该在名称框。
+    // 为什么不用 waitFor 重试点击（本仓实测）：antd 门户会把进程冻死，这里只轮询读状态。
+    const nameEl = screen.getByTestId("fc-field-name");
+    await waitFor(() => expect((nameEl as HTMLInputElement).value).toBe(""));
+    await waitFor(() => expect(document.activeElement).toBe(nameEl));
+    // 「这批共用」的四项一个字都不回默认值——回默认值等于让人每录一条重设一遍
+    expect((screen.getByTestId("fc-field-module") as HTMLElement).textContent).toContain("登录模块");
+    expect((screen.getByTestId("fc-field-priority") as HTMLElement).textContent).toContain("P0");
+    expect((screen.getByTestId("fc-field-status") as HTMLElement).textContent).toContain("已完成");
+    expect(screen.getByTestId("fc-field-tags").textContent).toContain("回归");
+    // 「这一条是什么」的必须清掉：残留前置条件会让第二条悄悄带上第一条的前置条件。
+    expect((screen.getByTestId("fc-field-precondition") as HTMLTextAreaElement).value).toBe("");
+    // 列表照旧刷新（否则人对着没动的列表以为没存上）
+    expect(calls.filter((c) => c.method === "GET" && /\/functional-cases\?/.test(c.url)).length)
+      .toBeGreaterThan(1);
+  });
+
+  it("连点两次：createCase 两次，第二条的话术是「继续录第 2 条」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openNew();
+
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "第一条" } });
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText("已保存，继续录第 1 条")).toBeTruthy());
+
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "第二条" } });
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(2));
+    await waitFor(() => expect(screen.getByText("已保存，继续录第 2 条")).toBeTruthy());
+    expect((creates()[1].body as { name: string }).name).toBe("第二条");
+  });
+
+  // 计数器住父组件、且在「新建用例」入口归零（functionalCases.tsx 的 openNewForm）。
+  // 少归这一次，第二批第一条会报「继续录第 3 条」——抽屉带 destroyOnHidden，
+  // 计数挂抽屉里则是另一头假话（第二批报第 1 条但其实前一批的账没人记得），两条腿都要钉。
+  it("关掉再点「新建用例」→ 计数归零，第一条仍报「第 1 条」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openNew();
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "第一条" } });
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "第二条" } });
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(2));
+
+    fireEvent.click(screen.getByTestId("fc-cancel"));
+    await openNew();
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "新的一批" } });
+    fireEvent.click(screen.getByTestId("fc-save-and-continue"));
+    await waitFor(() => expect(creates()).toHaveLength(3));
+    // 两条「第 1 条」= 每批各一条。不归零的写法在这里只会有一条「第 1 条」+ 一条「第 3 条」，
+    // 两条断言各咬住一个形状。为什么能数得准：jsdom 不跑 notice 的 leave 动画，
+    // toast 节点在本用例内一直留在树里（见本文件 :275 那段注释），不会 3 秒后自己消失。
+    expect(screen.getAllByText("已保存，继续录第 1 条")).toHaveLength(2);
+    expect(screen.queryByText("已保存，继续录第 3 条")).toBeNull();
+  });
+
+  it("点「取消」不发请求；点「保存」则建一条并关掉抽屉", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openNew();
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "只填不存" } });
+    fireEvent.click(screen.getByTestId("fc-cancel"));
+    // 「取消不发请求」——不给取消加任何确认以外的副作用
+    expect(creates()).toHaveLength(0);
+
+    await openNew();
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: "存这条" } });
+    fireEvent.click(screen.getByTestId("fc-save"));
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByText("用例已创建")).toBeTruthy());
+  });
+
+  it("编辑态：不画「继续添加」，也不画「保存并添加到公共用例库」", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openRowMenu(0);
+    fireEvent.click(screen.getAllByTestId("fc-edit")[0]);
+    await waitFor(() => expect(screen.getByTestId("fc-form-side")).toBeTruthy());
+    expect(screen.queryByTestId("fc-save-and-continue")).toBeNull();
+    expect(screen.queryByTestId("fc-save-to-library")).toBeNull();
+    expect(screen.getByTestId("fc-save")).toBeTruthy();
+  });
+
+  it("无 publiccase:item:add：脚部第三枚不在 DOM 里，「继续添加」不受影响", async () => {
+    // 只摘公共用例库那一位，其余全留：写成整页只读会把「继续添加」一起带走，
+    // 那条红就说不清是没权限门还是门写错了。
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["functional:*", "file:*", "review:*"] }, ready: true,
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openNew();
+    expect(screen.queryByTestId("fc-save-to-library")).toBeNull();
+    expect(screen.getByTestId("fc-save-and-continue")).toBeTruthy();
+  });
+});
+
+describe("F-2 新建后添加到公共用例库", () => {
+  const posts = (): typeof calls =>
+    calls.filter((c) => c.method === "POST" && /\/public-libraries\/.+\/items$/.test(c.url));
+  const creates = (): typeof calls =>
+    calls.filter((c) => c.method === "POST" && c.url.endsWith("/functional-cases"));
+
+  /** 选库框由「建用例成功」触发，所以要先等建成功那一次请求落地。 */
+  async function clickSaveToLibrary(name: string): Promise<void> {
+    fireEvent.click(screen.getByTestId("fc-new"));
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/templates/tpl1"))).toBe(true));
+    fireEvent.change(screen.getByTestId("fc-field-name"), { target: { value: name } });
+    fireEvent.click(screen.getByTestId("fc-save-to-library"));
+  }
+
+  it("建成功才弹选库框，确认后 POST 带刚建出来的那条 id", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await clickSaveToLibrary("要进库的用例");
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("plp-list")).toBeTruthy());
+    expect(posts()).toHaveLength(0);
+    // 候选里只画能写的那条（另一条 can_write:false 的名字不许出现）
+    expect(screen.getByTestId("plp-lib-l1").textContent).toContain("回归公共库");
+    expect(document.body.textContent).not.toContain("别人的库");
+
+    fireEvent.click(screen.getByTestId("plp-lib-l1").querySelector("input") as HTMLElement);
+    fireEvent.click(screen.getByTestId("plp-ok"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    // case_id 必须是刚建出来的那条（mock 的 POST 回执 id=c9），不是列表里现成的 c1
+    expect(posts()[0].body).toEqual({ project_id: "p1", library_id: "l1", case_id: "c9" });
+    // 取 toast 独有的那半句：正文介绍段也写了「当时的内容快照」，用共同的前半截断言
+    // 会在「弹层画了说明但 toast 没发」时照样绿。
+    await waitFor(() => expect(document.body.textContent ?? "").toContain("之后改用例不会同步过去"));
+  });
+
+  it("建失败：不弹选库框，错误原话进抽屉", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    // 「建不成的用例」这个专属名字在 mock 里回 422，其余名字照旧成功
+    await clickSaveToLibrary("建不成的用例");
+    await waitFor(() => expect(screen.getByTestId("fc-save-error")).toBeTruthy());
+    expect(screen.getByTestId("fc-save-error").textContent).toContain("同名用例已存在");
+    // 半件事不许发生：用例没落库就弹一个「选哪个库」
+    // 选库框整块没渲染过：ModalShell 不带 forceRender，没开过的 Modal 连 footer 都不进 DOM。
+    // （不用文字断言判「没弹」——抽屉脚部那枚按钮的文案里就含「添加到公共用例库」。）
+    expect(screen.queryByTestId("plp-ok")).toBeNull();
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("选库框三态接得上：取失败画 error + 重试；无可写库画建库指引", async () => {
+    libMode = "fail";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await clickSaveToLibrary("三态用例");
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    const err = await screen.findByTestId("plp-load-error");
+    expect(err.textContent).toContain("公共用例库列表没取到");
+    // error 态的出口是重试，不是「去建库」——两态混用是本仓明令禁止的
+    expect(err.contains(screen.getByTestId("plp-retry"))).toBe(true);
+    expect(screen.queryByTestId("plp-goto-libraries")).toBeNull();
+
+    // 换盘面重开一遍。calls 不能清空：mockBackend 只在 beforeEach 跑，这里的断言全部
+    // 按「本次新增了几条」算（清空会让上半段数出来的 1 变成 0，那条腿就白跑）。
+    cleanup();
+    const createsBefore = creates().length;
+    libMode = "blockedOnly";
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await clickSaveToLibrary("三态用例");
+    await waitFor(() => expect(creates()).toHaveLength(createsBefore + 1));
+    const empty = await screen.findByTestId("plp-empty");
+    expect(empty.textContent).toContain("没有你能加入的公共用例库");
+    expect(screen.getByTestId("plp-goto-libraries")).toBeTruthy();
   });
 });
