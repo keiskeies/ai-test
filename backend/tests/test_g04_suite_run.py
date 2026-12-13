@@ -557,3 +557,168 @@ async def test_member_run_skips_others_private_cases(client: AsyncClient, make_u
     assert r2.json()["enqueued"] == 2, "PROJECT_ADMIN 同一套件该两条都跑"
     rows2 = await _run_rows(conn, pid)
     assert {p1["id"], p2["id"]} == _subjects(rows2), "管理员透镜反而漏了私有条"
+
+
+# ═══════════════ L-1：执行回执里的「这批结果」时间窗（enqueued_from）═══════════════
+# 本节自带两个小工具，不挪到文件顶部：只有这三条腿用（其余 16 条不读时间、不查报告列表），
+# 放在一起才看得出「水印 → since → 列表」这条链是怎么被一次调用钉住的。
+
+
+async def _born_rows(conn, pid) -> dict[str, tuple[str, Any]]:
+    """run_id → (subject_id, created_at **补成 aware UTC**)。
+
+    不扩用顶部的 `_run_rows`：它只取 env_id，而本节三条腿吃的正是 created_at；
+    把时间列塞进那个被 16 条腿共用的形状里，等于让所有人为一条新腿的形状买单。
+
+    为什么手动补时区：裸 SQL 取列绕过 `UtcDateTime.process_result_value`
+    （app/core/db.py:33 那个 TypeDecorator 只在 ORM 读路径上生效），拿回来是 naive ——
+    和水印（带 `+00:00`）直接比就是 aware vs naive，Python 抛 TypeError。
+    """
+    from datetime import UTC
+
+    from sqlalchemy import text
+
+    r = await conn.execute(
+        text("SELECT id, subject_id, created_at FROM run_record WHERE project_id = :p"), {"p": pid})
+    return {str(a): (str(b), c.replace(tzinfo=UTC) if c.tzinfo is None else c) for a, b, c in r.all()}
+
+
+async def _reports(client: AsyncClient, h, pid, **params):
+    """UI 报告列表（L-1 的落点页）。`since` 由调用方给，不预设档位。"""
+    return await client.get("/api/v1/ui-reports", params={"project_id": pid, **params}, headers=h)
+
+
+@pytest.fixture()
+def slow_send(spy_run, monkeypatch):
+    """在 `spy_run` 的基础上，让每次投递多花 1.2 秒。
+
+    为什么需要它：`_batch_watermark` 取的是本批 `MIN(created_at)`，而写错成「接口
+    返回那一刻的 now()」在快机上看不出来——MySQL DATETIME 没带 fsp（app/core/db.py:27
+    的 `impl = DateTime`）→ 列只有秒精度，一批 2 条用例在同一个秒里出生时，MIN 和
+    now() 截到秒完全相同，这条测试会变成纸老虎。把投递拖慢到秒级以上，本批的
+    「最早出生」「最晚出生」「返回时刻」就落在三个不同的秒里，取错轴必红。
+
+    1.2 秒的依据：跨开秒边界需要 > 1s（列精度 1s），留 0.2s 给调度抖动。
+    这里是本机 `time.sleep`，不是在等任何外部东西 —— 事件循环上只有本请求，
+    没有并发，所以它是确定性的放大，不是竞态。
+    """
+    real = spy_run.send_task
+
+    def _slow(*a: Any, **kw: Any):
+        time.sleep(1.2)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(spy_run, "send_task", _slow)
+    return spy_run
+
+
+async def test_L1_enqueued_from_is_this_batches_min_created_at(client, make_user, conn,
+                                                               slow_send) -> None:
+    """L-1 主腿：`enqueued_from` == 本批 `run_ids` 里最早那条的 `created_at`，
+    拿它当 `since` 回查报告列表，捞回的是**这一批**、不是整个项目。
+
+    三个设计点各自对应一个会红的具体形状：
+
+    1. **轴是 created_at，值取 MIN**：先跑一批（A，正常速度），再跑一批（B，慢速）。
+       于是项目里同时存在「A 的两条」和「B 的两条」，且 B 内部跨秒（见 slow_send）。
+       取 now() → 比 B 最晚那条还晚，B 第一条掉出去；取 MAX → 同上；
+       取全项目 MIN → 落到 A 头上。三种写法都红在这条上。
+    2. **时刻自描述时区**（`+00:00`）：`RunRecord.created_at` 走 TimestampMixin →
+       UtcDateTime（app/core/db.py:57），读回带 UTC tzinfo，`iso_dt` 只是 isoformat，
+       所以出参带偏移。少了它，前端 `parseUtc`（web/src/shared/timefmt.ts:36）虽然
+       也按 UTC 兜底，但同一个响应里 `started_at` 是裸串、这个是带偏移串，两种形状
+       并存就是 timefmt.ts 文件头记过的那笔债——别再添一处。
+    3. **since 是批内尺，不是项目尺**：`since=水印` 只回 B 的两条，A 的两条必须在窗口外
+       （这正是「查看这批结果」的全部意义）。反方向（把起点推过本批最晚一条）整批掉出，
+       钉的是「筛的确实是同一根时间轴」，不是「查了就返回全部」。
+
+    这条腿**不**证明的事，写在这里免得后人误读：水印早于接口返回一刻，所以「按下到
+    打开列表」之间别人投的执行也会落进窗口。run_record 上没有批次列（G04 裁定 §L31），
+    收窄不到「只有我这一批」是既定代价，界面因此说「之后开始或排队的执行」。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    _, h, pid = await _setup(client, make_user, "L1A")
+    s = await _mk(client, h, pid, "甲组")
+    c1 = await _case(client, h, pid, "甲一", suite_id=s["id"])
+    c2 = await _case(client, h, pid, "甲二", suite_id=s["id"])
+
+    a = (await _run(client, h, s["id"], pid)).json()
+    assert a["enqueued"] == 2 and a["enqueued_from"], r"首批就该有水印"
+
+    b = (await _run(client, h, s["id"], pid)).json()
+    assert b["enqueued"] == 2
+    wm = b["enqueued_from"]
+    assert wm, "入队 2 条却没有水印——前端拿不到就不跳列表，L-1 整条链断在这里"
+    assert wm.endswith("+00:00"), f"水印要带时区（口径见 docstring 2）：{wm}"
+
+    born_rows = await _born_rows(conn, pid)
+    assert {born_rows[i][0] for i in b["run_ids"]} == {c1["id"], c2["id"]}, \
+        "回执 run_ids 和落库的 subject 对不上：水印算的不是这两条用例的账"
+    born = sorted(born_rows[i][1] for i in b["run_ids"])
+    assert born[1] - born[0] >= timedelta(seconds=1), \
+        f"前提不成立：本批没跨秒，区分不出 MIN 与 now()（slow_send 失效？）：{born}"
+    assert datetime.fromisoformat(wm) == born[0], \
+        f"水印不是本批最早那条的出生时刻：{wm} vs {born[0].isoformat()}"
+    assert datetime.now(UTC) > born[1], "旁证：返回时刻晚于最晚那条（now() 写法在这里会红）"
+
+    lr = await _reports(client, h, pid, since=wm)
+    assert lr.status_code == 200, lr.text
+    got = {x["id"] for x in lr.json()["items"]}
+    assert set(b["run_ids"]) <= got, f"水印筛不回这批，「查看这批结果」是死链：{got}"
+    assert not (got & set(a["run_ids"])), "上一批还在窗口里：since 用的是项目尺，不是批内尺"
+
+    # 反向对照：起点推过本批最晚一条 → 整批掉出。+1 秒是能越过一行的最小步长，
+    # 依据同 slow_send（列精度 1 秒，更小的小数会被截成同一秒，等于没推）。
+    over = (born[1] + timedelta(seconds=1)).isoformat()
+    lr2 = await _reports(client, h, pid, since=over)
+    assert not (set(b["run_ids"]) & {x["id"] for x in lr2.json()["items"]}), \
+        "推晚了一秒这批还在：列表筛的时间列和水印不是同一根轴"
+
+
+async def test_L1_enqueued_from_none_when_nothing_enqueued(client, make_user, spy_run) -> None:
+    """L-1 空批腿：一条都没投出去 → 水印是 `None`，不是「现在」。
+
+    前端按「有水印才跳列表」判断，所以这里给个假水印的代价不是显示难看，而是**失败
+    之后把用户带进一张必然为空的列表**——比不跳更糟。全禁用是这个口径最踩得到的入口
+    （⑪ 已钉「停用一条不进 run 表」，所以空批必然零行，MIN 无从取起）。
+    """
+    _, h, pid = await _setup(client, make_user, "L1B")
+    s = await _mk(client, h, pid, "甲组")
+    c1 = await _case(client, h, pid, "禁一", suite_id=s["id"])
+    c2 = await _case(client, h, pid, "禁二", suite_id=s["id"])
+    await _disable(client, h, pid, c1["id"])
+    await _disable(client, h, pid, c2["id"])
+
+    r = await _run(client, h, s["id"], pid)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["enqueued"] == 0 and len(body["failed"]) == 2, body
+    assert body["enqueued_from"] is None, f"没入队却给了水印：{body['enqueued_from']}"
+
+
+async def test_L1_enqueued_from_survives_partial_failure(client, make_user, conn,
+                                                         spy_run) -> None:
+    """L-1 半批腿：3 条里 1 条停用 → 水印照样有，且等于**入队成功那批**的最早出生时刻。
+
+    拦的谎：水印在 failed 分支被整段跳过（半批时前端就跳不了列表，用户只能自己去报告页
+    按时间找——正是 L-1 要消掉的那一步）；或水印把 failed 那条也算进「这批」。
+    """
+    _, h, pid = await _setup(client, make_user, "L1C")
+    s = await _mk(client, h, pid, "甲组")
+    c1 = await _case(client, h, pid, "健在1", suite_id=s["id"])
+    c2 = await _case(client, h, pid, "停用的", suite_id=s["id"])
+    c3 = await _case(client, h, pid, "健在2", suite_id=s["id"])
+    await _disable(client, h, pid, c2["id"])
+
+    body = (await _run(client, h, s["id"], pid)).json()
+    assert body["enqueued"] == 2 and len(body["failed"]) == 1, body
+    wm = body["enqueued_from"]
+    assert wm, "半批没有水印——「已入队的 2 条照常执行」却没有任何入口去看它们"
+    born_rows = await _born_rows(conn, pid)
+    assert {v[0] for v in born_rows.values()} == {c1["id"], c3["id"]}, \
+        "停用的那条留下了 run 行（⑪ 的口径在这儿也要成立）"
+    from datetime import datetime
+
+    assert datetime.fromisoformat(wm) == min(born_rows[i][1] for i in body["run_ids"]), \
+        f"水印不吃入队成功那批的账：{wm}"

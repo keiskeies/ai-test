@@ -218,6 +218,14 @@ class UiSuiteRunOut(BaseModel):
     failed: list[UiSuiteRunFailed] = Field(default_factory=list)
     suite_id: str
     suite_name: str
+    # L-1「去看这批结果」的水位线：这批 run 里最早那条的出生时刻（naive UTC ISO，
+    # 与 UI 报告列表 since 参数逐字同一口径；ui_test/report_services.py:135 把 since
+    # 与排序键一起绑在 COALESCE(started_at, created_at) 上，刚投递的行 started_at 还是
+    # NULL、只能靠 created_at 命中）。为什么由后端算而不让界面自己取当下时间：时钟只有
+    # 一台，客户端取就要赌「浏览器时钟 ≈ 服务器时钟」，偏个几分钟，用户点「去看这批结果」
+    # 就会看到一张**不含自己刚跑那批**的列表 —— 那正是本条要修掉的症状。
+    # enqueued=0 时为 None：没有一批，也就没有「从何时起」。
+    enqueued_from: str | None = None
 
 
 # ══════════════════════════════════ 元素库 ══════════════════════════════════════

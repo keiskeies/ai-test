@@ -261,6 +261,33 @@ async def ui_suite_purge(payload: schemas.UiSuitePurgeIn, ctx) -> schemas.UiSuit
     return schemas.UiSuitePurgeOut(ok=True, purged_suites=1, detached_cases=len(cases))
 
 
+async def _batch_watermark(db, run_ids: list[str]) -> str | None:
+    """这批 run 的「最早出生时刻」，给 UI 报告页的 since 参数用（L-1）。
+
+    为什么取 MIN(created_at) 而不是「现在」：created_at 是各行自己的出生列
+    （app/core/db.py:57，UTC naive），也是 ui_test/report_services.py:135 那条
+    COALESCE(started_at, created_at) 在 queued 阶段实际用来判窗口的列。取当下时间
+    等于假设「投递耗时 = 0」，第一条与最后一条之间隔了几百毫秒到几秒时，最早那条
+    会掉到窗口外——恰好是用户最关心的那一条。取库里的最小值就没有这个假设。
+
+    不额外加减秒：MySQL DATETIME 默认秒精度（app/core/db.py:27 的 impl=DateTime 没带
+    fsp），ISO 串截到秒后 `>=` 是闭区间，同一秒出生的行照样命中，不需要余量。同一秒里
+    若还出生了别的批次的行，会被一起带进窗口——那是**多看见几条同期结果**，方向上不撒谎
+    （界面按时间倒序，这一批就在最前），比少一条好；且 run_record 没有 batch 列
+    （G04 已裁过），本来也收窄不到「只有我这一批」。
+
+    空名单 → None：一条都没投出去就没有「这批」，前端也就不该拼出 since。
+    """
+    if not run_ids:
+        return None
+    from app.modules.execution.models import RunRecord  # 惰性 import 见 ui_suite_run 内注释
+    from app.modules.execution.timefmt import iso_dt
+    born = (await db.execute(
+        select(func.min(RunRecord.created_at)).where(RunRecord.id.in_(run_ids))
+    )).scalar_one_or_none()
+    return iso_dt(born)
+
+
 @service(
     perm="ui:case:run", effect="write", name="ui_suite_run",
     description="执行套件：按下这一刻现查「组内当前可见且正常」的用例，逐条独立入列（名单不由调用方给）；"
@@ -349,4 +376,5 @@ async def ui_suite_run(payload: schemas.UiSuiteRunIn, ctx) -> schemas.UiSuiteRun
             failed.append(schemas.UiSuiteRunFailed(
                 case_id=c.id, code=e.code, message=e.message))
     return schemas.UiSuiteRunOut(ok=True, enqueued=len(run_ids), run_ids=run_ids,
-                                 failed=failed, suite_id=suite_id, suite_name=suite_name)
+                                 failed=failed, suite_id=suite_id, suite_name=suite_name,
+                                 enqueued_from=await _batch_watermark(ctx.db, run_ids))

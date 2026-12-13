@@ -136,6 +136,16 @@ class ReportGetOut(BaseModel):
     id: str
     subject_name: str
     subject_type: str
+    # L-1：报告详情要把「执行对象」这一格链回用例/场景详情，而 href 只能由 id 拼出
+    # （web/src/shared/subjectRoute.ts）。此前详情只发 name，前端唯一的退路是拿名字去
+    # 列表里搜 —— 名字不唯一，那是「大概能找到」冒充「就是这一条」。列表端点**没有**
+    # 跟着加这一格：报告中心行首链接的去处是报告本身（pages/reports.tsx:376 的
+    # reports-row-link，pages/reports.filters.test.tsx:560 逐字钉住，且这一去处与
+    # MeterSphere 报告中心一致），在同一个单元格里再塞一条去用例的链接只会让两枚链接
+    # 抢一个词。列表不动，响应逐字节不变。
+    # RunRecord.subject_id 是 NOT NULL + index（execution/models.py:21），r 本来就在手上。
+    # 必填、不给默认值：这列不可能为空，给个 "" 就是把「忘了接线」预先批准成合法状态。
+    subject_id: str
     report_type: str = ""
     trigger: str
     env_id: str | None = None
@@ -382,6 +392,7 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
     )).scalars().all()
     out = ReportGetOut(
         id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
+        subject_id=r.subject_id,
         report_type=report_type(r.subject_type),
         trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
         status=r.status, error=r.error, failure_kind=r.failure_kind,
