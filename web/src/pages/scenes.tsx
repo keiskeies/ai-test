@@ -50,6 +50,7 @@ import { downloadBlob } from "../api/ImportWizard";
 import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { sceneApi, type ScenarioImportEntry, type ScenarioListQuery, type ScenarioListRow } from "../api/scene";
 import { perfApi, type PerfCaseConvertOut } from "../api/performance";
+import { announceBatch, runEach } from "../shared/batchRun";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 // D296：版本筛选（版本视图页点卡片跳过来时带 ?version_id=）
 import { useVersionOptionsFetch } from "../shared/versionOptions";
@@ -323,6 +324,10 @@ function ScenesWorkbench() {
   const [convertSrc, setConvertSrc] = useState<{ id: string; name: string } | null>(null);
   const [convertOut, setConvertOut] = useState<PerfCaseConvertOut | null>(null);
   const [convertBusy, setConvertBusy] = useState(false);
+  // F-12：批量「创建压测用例」的提交中标志。不并入 busy：busy 同时喂着六枚弹窗的
+  // confirmLoading（blank/gen/move/run/copy-to），批量跑在 Modal.confirm 的 onOk 里，
+  // 混用会让那五枚窗在批量在途时凭空转圈。
+  const [perfBatchBusy, setPerfBatchBusy] = useState(false);
   // 三态：加载中/拉挂了下不了结论，别把真成员判成「非项目成员」（shared/ownerName.ts）
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
   // 取数失败与「项目里真的没有场景」是两句话：把失败画成实测零，是把故障演成空数据
@@ -970,6 +975,71 @@ function ScenesWorkbench() {
   const pageSomeChecked = !pageAllChecked && rows.some((r) => sel.includes(r.id));
   const clearSel = () => { selAllRef.current = false; setSelAll(false); setSel([]); };
 
+  // F-12：批量「创建压测用例」。后端 POST /performance-cases/from-scenario 只有单条入口
+  // （app/modules/performance/services.py 的 perf_case_from_scenario），所以按勾选顺序
+  // 串行发并逐条记账（shared/batchRun.ts：成功几条、失败几条、第一条为什么）。
+  function batchPerfCase(): void {
+    // 名单在点击这一刻定格（同 files.tsx 的 moveList）：确认文案里的条数与实际发出去的
+    // 请求必须同源。弹窗开着时列表可以刷一次 reload，onLoaded 会把 sel 清空（跨页全选
+    // 之外都清），那时再读 sel 就是「弹窗写 2 条、实际发 0 条」。
+    const targets = sel.map((id) => ({ id, name: rows.find((r) => r.id === id)?.name }));
+    if (!targets.length) return;
+    Modal.confirm({
+      centered: true,
+      title: "用选中的 " + targets.length + " 个场景创建压测用例？",
+      // 名字与撞名两件事都由后端定，这两半句照后端的真话写（performance/services.py 的
+      // perf_case_from_scenario：name = payload.name or 场景名 + 「（压测）」；撞上未回收的
+      // 同名用例时追加「 - 副本」。不抄行号——那条车道此刻还在动这个文件，行号是流沙）。
+      // 前端不自己加后缀去重（那是第二套命名真相），也不写「重名则跳过」——库层
+      // perf_case.name 无唯一约束（models.py:33），那句话挡不住任何事，写了就是说谎。
+      content: "每个场景各建一条压测用例，名称取「场景名（压测）」；与未回收的同名用例撞上时，"
+        + "新名字后面会带「 - 副本」。并发、时长这类压力参数全部取默认值，建完到性能用例页再改。",
+      okText: "创建", cancelText: "取消",
+      okButtonProps: { "data-testid": "scene-batch-perf-ok" },
+      onOk: async () => {
+        setPerfBatchBusy(true);
+        try {
+          // 带回丢弃项的成功条数（只数条数、不逐条复述：N 条明细塞 toast 没人读）。
+          let withDiscarded = 0;
+          const res = await runEach(
+            targets,
+            async (t) => {
+              // 一个档位参数都不填（threads / duration_seconds / ramp_seconds /
+              // think_time_seconds / timeout_ms / on_sample_error 全缺省）：让后端的
+              // Field(default=…) 与 model_validator 说话（形状见 api/performance.ts 的
+              // PerfFromScenarioIn）。理由同 performance/PerfCreateTabs.runScenario——
+              // 那一页已经填过一遍，第二处填就必然漂移。
+              const out = await perfApi.fromScenario({ project_id: pid, scenario_id: t.id });
+              if (out.discarded.length > 0) withDiscarded += 1;
+            },
+            (t) => t.id,
+            // 跨页全选时选中行不在当前页 rows 里，查不到名字就拿 id 顶位——announceBatch
+            // 会把这个名字念给用户，编一个名字比报一个 id 更坏。
+            (t) => t.name ?? t.id,
+          );
+          // 计数句由 announceBatch 原话说（它自带「成功 N 条，失败 M 条（第一条为什么）」），
+          // 这里不接管、更不许美化。
+          announceBatch(res, "已创建压测用例");
+          // 丢弃项要单独说：from-scenario 固定回 steps / extractors 两类（压测形态读不到
+          // 步骤间变量传递、非 HTTP 步骤与提取器，见 services.py 里 discarded 的构造）。
+          // 只说「有东西被丢掉 + 是哪几类」，明细不在本页留存——它是建那一条时的回执，
+          // 库里没存，指路到「性能用例页的某处」会让人找一个不存在的东西。
+          if (withDiscarded > 0) {
+            message.info("这 " + withDiscarded + " 条里有丢弃项：压测形态不读的内容"
+              + "（如非 HTTP 步骤、提取器）不会进用例，逐条明细不在本页留存。");
+          }
+          // 失败的那几条留在选择里让用户改名单重试；先 reload 再落选择——onLoaded 里
+          // 那句「非全选就清 sel」会跑在这次重取里，反过来写就是把保留的选择清掉了。
+          const failed = new Set(res.failed.map((f) => f.id));
+          const keep = sel.filter((id) => failed.has(id));
+          clearSel();
+          await reload();
+          if (keep.length) setSel(keep);
+        } finally { setPerfBatchBusy(false); }
+      },
+    });
+  }
+
   // 批量入口（2026-12-11 业主口径）：不再往表上方插一条横条，而是收进每一行行尾的 ⋯ 菜单。
   // 勾选后菜单顶部多一段「批量处理（选中 N 项）」，批量项在前、本行项在后；
   // 回收站视图只给恢复/彻底删除，彻底删除仍要求逐字确认名称（不做批量，D252）。
@@ -1013,7 +1083,7 @@ function ScenesWorkbench() {
       scope: selAll ? "all" : "page",
       onClear: clearSel,
       testId: "scene-batch-bar",
-      busy: busy || exporting || planPickBusy,
+      busy: busy || exporting || planPickBusy || perfBatchBusy,
       actions: [
         ...(canRun ? [{
           key: "run", label: "执行", testId: "scene-batch-run",
@@ -1039,6 +1109,14 @@ function ScenesWorkbench() {
         ...(canLinkAdd ? [{
           key: "plan", label: "添加到测试计划", testId: "scene-batch-plan",
           onClick: () => setPlanPickOpen(true),
+        }] : []),
+        // F-12「创建压测用例」：与上一条同属「把这批场景送去别处」，所以挨着放。
+        // 位名 performance:case:create 与后端 perf_case_from_scenario 的注册行同源
+        // （performanceCases.tsx 顶部的 canCreate 也是这一枚）。回收站分支不加——
+        // 回收站里的场景不该被拿去生成压测用例（与 key:"plan" 同一理由）。
+        ...(canPerfCreate ? [{
+          key: "perf", label: "创建压测用例", testId: "scene-batch-perf",
+          onClick: batchPerfCase,
         }] : []),
         ...(canRead ? [{
           key: "export", label: "导出", testId: "scene-batch-export",
