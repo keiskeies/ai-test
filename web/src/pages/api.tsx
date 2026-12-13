@@ -739,6 +739,79 @@ function ApiWorkbench() {
     return map;
   }, [tree, recycledTree]);
 
+  // P0-6「未保存离开」拦截。判据只有一条（业主在任务简报里的裁定）：
+  // **按下保存会发出去的东西，与打开抽屉那一刻那份是否不同**。
+  //
+  // 为什么比「要发出去的东西」而不是比「form 与初始 form」：save()（:859-935）本来就把
+  // 这三段现算成请求体（protocol / form 各字段 / 清洗后的请求）。dirty 复用**同一段计算**
+  // （都走下面的 editorFingerprint），于是「改没改」与「要发什么」物理上是同一份真相。
+  // 另起一套快照比对 = 两份判据，早晚漂一边；同一个理由写在 ui/DrawerShell.tsx:45-49
+  // （那里拒绝的是 dirty 之外的第二个开关，这里拒绝的是第二个判据）。
+  //
+  // 口径逐段：
+  //  · request —— HTTP 取 save() 那句 `cleanRequest(fromDraft(draft))`（:888-890）。基线绕
+  //    同样的圈（`cleanRequest(fromDraft(toDraft(库里的 request)))`），因为这一圈正是
+  //    openEditor（:815）决定「进来时画面显示什么」的那条链：基线绕开它，一个字段没动的
+  //    接口一进来就算脏。非 HTTP 比 rawReq 与 editing.request —— save() 对它们原样透传。
+  //  · blankDraft 那一条（:885-887）照搬进比较项：HTTP 且 URL 空时 save() 发的是
+  //    `request: null`，所以此时在请求编辑器里怎么改都不算脏（发出去的还是 null）。
+  //  · status / owner_id 两格**只在编辑既有接口时摘出指纹**。摘的依据不是「不重要」，而是
+  //    save() 对这两格发的是条件键（:923-926：与库里不同才发），且注释写明发出去后端可能
+  //    再推导（状态跟着请求配置走）或直接 422（owner 非成员）——「会不会发出不同的东西」
+  //    在这里答不准，就按不误拦的那一侧解释。新建路径两格都无条件参与（基线恒是 draft /
+  //    未指派 = 那两个键都不发，动它就是动 payload）。
+  //
+  // 故意不算脏的三样，理由都是「按下保存不会让它变成一个不同的东西」：
+  //  · 「调试」与它的结果 —— debugDraft（:937）只 post /api-debug，一个字节都不写库；
+  //  · 抽屉里换的环境 envId —— 不在保存 payload 里，且与列表工具栏共用同一份 state
+  //    （:1651 的注释写明它连调试按钮用的都是这一份），它是「下一次调试打到哪个环境」的
+  //    视图开关，为它拦人=让产品体验给误拦买单；
+  //  · 详情抽屉（:1829 那个 DrawerShell）不接 dirty —— 只读面，没有可丢的东西。
+  //
+  // 误拦一次的成本高于漏拦一次，所以口径宁松不紧：用户被没改过的抽屉拦一道，学会的是
+  // 「这个确认框不用看」，下次真丢东西时他同样点放弃。这也是下面把基线**在 openEditor 里
+  // 当场抓**而不是在渲染期重算的原因 —— 重算要把 newProtocol 的默认值规则（openEditor
+  // 内 :820-822，依赖 filterProtocol 与协议候选）抄第二份，抄漏一格就是每次新建都误拦。
+  // 抓快照天然与画面同刻就位：抽屉是 destroyOnHidden（:1645），而 openEditor 是所有编辑
+  // state 的唯一初始化入口（全文 grep setForm/setDraft/setRawReq/setNewProtocol 只出现在
+  // 这里与抽屉内各字段的 onChange，见 :1682 起）。
+  function editorFingerprint(
+    protocol: string, f: typeof form, requestPart: unknown, exemptOwnerStatus: boolean,
+  ): string {
+    // 共用一份字段表：摘除时整键不出现，两侧由本函数产出 ⇒ 键序天然一致
+    const profile = {
+      name: f.name, path: f.path, module_id: f.module_id,
+      project_public: f.project_public, description: f.description,
+      tags: f.tags, version_id: f.version_id,
+    };
+    return JSON.stringify(exemptOwnerStatus
+      ? { protocol, form: profile, request: requestPart }
+      : { protocol, form: { ...profile, status: f.status, owner_id: f.owner_id },
+          request: requestPart });
+  }
+
+  // 打开抽屉那一刻的指纹（P0-6）。用 ref 而不是 state：它不参与渲染决策以外的任何事，
+  // 而写它的那次调用（openEditor）本来就带着 setEditing —— 再来一个 state 只是多一次渲染，
+  // 还会造出「editing 已换、基线还是旧的」这一帧可观察的空窗。
+  const editorBaselineRef = useRef<string | null>(null);
+
+  // 当前指纹 vs 进场指纹。刻意不用 useMemo：ref 进不了依赖表（用它是「看起来正确、
+  // 实际靠 editing 恰好同批更新」的假正确），而这条计算与本页每次渲染**已经在做**的
+  // varRefs(fromDraft(draft))（:1209）同量级，且 editing === null（抽屉没开）时第一行就返回。
+  const editorDirty = (() => {
+    if (editing === null || editorBaselineRef.current === null) return false;
+    // 下面三行与 save()（:885-890）逐字同口径 —— 改那边记得改这里，两边算出来的必须是
+    // 同一个东西，否则「dirty 说不脏、点保存却发得出东西」。
+    const hasReqUrl = Boolean(String(draft.url ?? "").trim());
+    const blankDraft = editorIsHttp && !hasReqUrl
+      && !(editing !== "new" && editing?.request);
+    const request = !editorIsHttp
+      ? rawReq
+      : blankDraft ? null : cleanRequest(fromDraft(draft));
+    return editorFingerprint(editorProtocol, form, request, editing !== "new")
+      !== editorBaselineRef.current;
+  })();
+
   function openEditor(target: ApiDef | "new") {
     setEditing(target); setResult(null);
     if (target === "new") {
@@ -749,13 +822,19 @@ function ApiWorkbench() {
         ? filterProtocol : "http";
       setNewProtocol(preferred);
       setRawReq({});
-      setForm({ name: "", path: "", module_id: moduleId, project_public: true,
-        description: "", tags: [], version_id: null, status: "draft", owner_id: null });
+      const base = { name: "", path: "", module_id: moduleId, project_public: true,
+        description: "", tags: [] as string[], version_id: null as string | null,
+        status: "draft", owner_id: null as string | null };
+      setForm(base);
+      // 基线里的 request 段：HTTP 新建此刻 URL 空 ⇒ save() 的 blankDraft 成立 ⇒ 发的是
+      // null，所以指纹里也是 null；非 HTTP 的 save() 原样透传 rawReq ⇒ 就是刚灌的 {}。
+      editorBaselineRef.current = editorFingerprint(
+        preferred, base, preferred === "http" ? null : {}, false);
     } else {
       setDraft(toDraft(target.request));
       setNewProtocol(target.protocol ?? "http");
       setRawReq((target.request ?? {}) as Record<string, unknown>);
-      setForm({
+      const base = {
         name: target.name, path: target.path, module_id: target.module_id,
         project_public: target.project_public,
         description: target.description ?? "", tags: target.tags ?? [],
@@ -764,7 +843,16 @@ function ApiWorkbench() {
         // 「回收站」摆成一个可选项；回收与否走行菜单的回收/恢复，不走这枚下拉。
         status: target.status === "recycled" ? "draft" : target.status,
         owner_id: target.owner_id ?? null,
-      });
+      };
+      setForm(base);
+      const proto = target.protocol ?? "http";
+      // 基线的 request 段绕**与画面同一条**的 to/from/clean 圈（见上方口径注释）：
+      // 直接拿 target.request 比，会把「库里那串」与「画面显示的那份」之间任何规范化
+      // 差别（缺省 method/timeout、两元组升级成四元…）当场算成脏。
+      editorBaselineRef.current = editorFingerprint(
+        proto, base,
+        proto === "http" ? cleanRequest(fromDraft(toDraft(target.request))) : (target.request ?? {}),
+        true);
     }
   }
 
@@ -1555,6 +1643,7 @@ function ApiWorkbench() {
       {/* 全屏编辑器：左基本信息 360 + 右请求编辑器 + 下方调试面板（§11.4.2） */}
       <DrawerShell
         open={editing !== null} onClose={() => setEditing(null)} destroyOnHidden
+        dirty={editorDirty}
         styles={{ body: { padding: 0, overflow: "hidden" } }}
         title={editing === "new" ? "新建接口" : editing ? "编辑接口 · v" + editing.version : "编辑接口"}
         extra={(

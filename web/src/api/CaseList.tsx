@@ -473,35 +473,131 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
     })();
   }, [def.project_id]);
 
+  // P0-6「未保存离开」拦截。判据与接口抽屉那条一致（业主在任务简报里的裁定）：
+  // **按下保存会发出去的东西，与打开弹窗那一刻那份是否不同**。
+  //
+  // 这一段把 save()（:641-693）里「拼请求体」的那套规则原样搬进一个函数，两侧共用：
+  // 开弹窗时拿刚灌进去的 state 算一次存成基线，渲染期拿当前 state 再算一次比字符串。
+  // 为什么不另写一套「和初始 state 比」的快照：那会造出两份「改没改」的真相，早晚漂一边
+  // （同一个理由写在 ui/DrawerShell.tsx:45-49）。搬过来的规则一条都不许改 —— 它改了，
+  // dirty 与「实际会发出什么」当场分家。改动 save() 的拼装时记得同步这里。
+  //
+  // 三段未落盘状态都在指纹里，各自按 save() 的口径归一化：
+  //  · 覆盖层 → touched/unset（HTTP）与 rawTouched（非 HTTP）**不直接比数组**，比的是它们
+  //    换算出来的 overlay / unsetKeys。于是「点了恢复继承又改回原值」这类回到原点
+  //    的操作如实算不脏（overlay 为空、unset 被 touched 吃掉，与基线同串）。
+  //  · 提取器 → 过 cleanExtractors（save() :646 就洗这一道）。少洗这一步，
+  //    「点一下加一行空的、又删掉」会被算成脏 —— 简报点名的正是这个坑。
+  //  · name/priority/dataset_id 是 save() 无条件发的三键，直接进指纹。
+  // 断言走 draft.assertions（HTTP 经 cleanRequest 过滤掉无 type 的行，非 HTTP 原样），
+  // 所以「点调试」不改它就不脏；反之「生成断言」写回草稿（:1309 onApplyAssertions）会立刻
+  // 算脏 —— 那确实是一份没落盘、点保存会发出去的东西。
+  //
+  // 不算脏的：result / resultSubject（调试结果，debugDraft 一个字节都不写库）、
+  // 弹窗里那枚「调试」钮的开关、以及列表侧的一切（selected/tablePage/inRecycled…）——
+  // 那些压根不在保存 payload 里。
+  function caseFingerprint(s: {
+    name: string; prio: string; ds: string | null;
+    draftNow: Draft; rawDraftNow: Record<string, unknown>;
+    touchedNow: OverlayKey[]; unsetNow: OverlayKey[]; rawTouchedNow: string[];
+    extractorsNow: ExtractorRow[];
+  }): string {
+    const ex = cleanExtractors(s.extractorsNow);
+    const overlay: Record<string, unknown> = {};
+    let unsetKeys: string[];
+    let caseAssertions: unknown;
+    if (isHttp) {
+      const full = cleanRequest(fromDraft(s.draftNow));
+      for (const k of s.touchedNow) overlay[k] = full[k];
+      unsetKeys = s.unsetNow.filter((k) => !s.touchedNow.includes(k));
+      caseAssertions = full.assertions ?? [];
+    } else {
+      const baseReq = (def.request ?? {}) as Record<string, unknown>;
+      for (const k of protoKeys) {
+        const val = s.rawDraftNow[k];
+        if (val === undefined) continue;
+        if (JSON.stringify(val) !== JSON.stringify(baseReq[k])) overlay[k] = val;
+      }
+      unsetKeys = s.rawTouchedNow.filter((k) => !(k in overlay));
+      caseAssertions = s.draftNow.assertions ?? [];
+    }
+    return JSON.stringify({
+      name: s.name.trim(), priority: s.prio, dataset_id: s.ds,
+      overlay, unsetKeys, assertions: caseAssertions, extractors: ex,
+    });
+  }
+
+  // 基线用 ref 不用 state：写它的那次调用（openCreate/openEdit）本来就带着 setEditing，
+  // 多一个 state 只多一次渲染，还开出「editing 已换、基线仍旧」的可观察空窗。
+  const caseBaselineRef = useRef<string | null>(null);
+
+  // 当前指纹 vs 进场指纹。不用 useMemo：ref 进不了依赖表，挂 useMemo 是「看着正确、
+  // 实际靠 editing 恰好同批更新」的假正确；这条计算与本页每次渲染已在做的
+  // cleanRequest/fromDraft（列表列渲染）同量级，且弹窗没开时第一行就返回。
+  const caseDirty = (() => {
+    if (editing === null || caseBaselineRef.current === null) return false;
+    return caseFingerprint({
+      name, prio, ds: dsId, draftNow: draft, rawDraftNow: rawDraft,
+      touchedNow: touched, unsetNow: unset, rawTouchedNow: rawTouched, extractorsNow: extractors,
+    }) !== caseBaselineRef.current;
+  })();
+
   function openCreate(): void {
     setEditing("new"); setName(""); setPrio("P2"); setDsId(null);
     // 显示继承来的值（用户看得见将要执行什么），但不写进覆盖层
-    setDraft({ ...toDraft(def.request ?? null), assertions: [] });
+    const baseDraft: Draft = { ...toDraft(def.request ?? null), assertions: [] };
+    setDraft(baseDraft);
+    // 基线的 request 段必须与画面同一条链（toDraft 灌进草稿、再经 save() 的清洗），
+    // 所以这里把刚 set 的每个 state 原样交给 caseFingerprint，而不是去猜库里的形状。
+    const baseRaw = isHttp ? {} : ((def.request ?? {}) as Record<string, unknown>);
     if (!isHttp) {
-      setRawDraft((def.request ?? {}) as Record<string, unknown>);
+      setRawDraft(baseRaw);
       setRawTouched([]);
     }
     // 提取器没有「继承」这一说：定义上没有这一列，新建就是空表
     setExtractors([]);
     setTouched([]); setUnset([]); setResult(null); setResultSubject(null);
+    caseBaselineRef.current = caseFingerprint({
+      name: "", prio: "P2", ds: null, draftNow: baseDraft, rawDraftNow: baseRaw,
+      touchedNow: [], unsetNow: [], rawTouchedNow: [], extractorsNow: [],
+    });
   }
 
   function openEdit(c: CaseRow): void {
     setEditing(c); setName(c.name); setPrio(c.priority); setDsId(c.dataset_id);
     // effective_request 是定义←覆盖的合并结果：编辑时展示真正会发出去的东西
-    setDraft(toDraft(c.effective_request ?? def.request ?? null));
-    // 断言列表示例自加的追加断言（定义断言在提示里只读列出）
+    // 断言列表示例自加的追加断言（定义断言在提示里只读列出）——
+    // 这里是两次 setDraft（第二次是函数式更新），基线取的是**两次都跑完**的那一份，
+    // 所以照式子算出来，不能拿第一次的结果当基准。
+    const baseDraft: Draft = {
+      ...toDraft(c.effective_request ?? def.request ?? null),
+      assertions: (c.assertions ?? []).map((a) => ({ ...a })) as unknown as Assertion[],
+    };
+    setDraft(baseDraft);
     setDraft((d) => ({ ...d, assertions: (c.assertions ?? []).map((a) => ({ ...a })) as unknown as Assertion[] }));
+    const baseRaw = isHttp
+      ? {}
+      : ((c.effective_request ?? def.request ?? {}) as Record<string, unknown>);
+    const baseRawTouched = isHttp
+      ? []
+      : Object.keys(c.request ?? {}).filter((k) => protoKeys.includes(k));
     if (!isHttp) {
-      setRawDraft((c.effective_request ?? def.request ?? {}) as Record<string, unknown>);
-      setRawTouched(Object.keys(c.request ?? {}).filter((k) => protoKeys.includes(k)));
+      setRawDraft(baseRaw);
+      setRawTouched(baseRawTouched);
     }
     // 复制一份：编辑器写回时替换整个数组，不能把行对象自己的数组交出去
     //（否则「取消」编辑也会改掉列表里那一行的提取器显示值）。
-    setExtractors((c.extractors ?? []).map((e) => ({ ...e })));
+    const baseExtractors = (c.extractors ?? []).map((e) => ({ ...e }));
+    setExtractors(baseExtractors);
     const ov = Object.keys(c.request ?? {}) as OverlayKey[];
-    setTouched(OVERLAY_KEYS.filter((k) => ov.includes(k)));
+    const baseTouched = OVERLAY_KEYS.filter((k) => ov.includes(k));
+    setTouched(baseTouched);
     setUnset([]); setResult(null); setResultSubject(null);
+    caseBaselineRef.current = caseFingerprint({
+      name: c.name, prio: c.priority, ds: c.dataset_id, draftNow: baseDraft,
+      rawDraftNow: baseRaw, touchedNow: baseTouched, unsetNow: [],
+      rawTouchedNow: baseRawTouched, extractorsNow: baseExtractors,
+    });
   }
 
   /** 编辑器每次改动：与上一版比，哪些覆盖键变了就标成「已覆盖」。
@@ -1156,6 +1252,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         title={editing === "new" ? "新建用例 · 继承自「" + def.name + "」"
                : "编辑用例" + (editing ? " · " + editing.name : "")}
         okText={editing === "new" ? "创建" : "保存"} cancelText="取消" confirmLoading={saving}
+        dirty={caseDirty}
         onCancel={() => setEditing(null)} onOk={() => void save()}>
         {/* rc-dialog 不透传未知 props，testid 只能挂在 body 包裹层上 */}
         <div data-testid="case-modal">

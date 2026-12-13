@@ -188,6 +188,10 @@ describe("D356 新建/保存：extractors 走用例顶层字段", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^提取器\(1\)/ }));
     fireEvent.change(screen.getByTestId("case-extract-var-0"), { target: { value: "改了名" } });
     fireEvent.click(screen.getByRole("button", { name: /^取\s*消$/ }));
+    // P0-6 之后这一条必须多走一步：本例**确实改了**提取器，取消钮被离开确认拦一道
+    // （CaseList.tsx 的 caseDirty）。点「放弃修改」才放行 —— 顺手也证明了副本那条
+    // 结论不是在「弹窗根本没关」的状态下蒙对的。确认框在 document 门户里，用 getByTestId。
+    fireEvent.click(await screen.findByTestId("shell-leave-confirm-discard"));
     await waitFor(() => expect(screen.queryByTestId("case-modal")).toBeNull());
     // 列表那行的 extractors 必须还是 tid：把行内数组直接交出去时，这里会变成「改了名」
     expect(rows[0].extractors).toEqual([{ var: "tid", expr: "$.old" }]);

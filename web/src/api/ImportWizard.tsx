@@ -191,8 +191,33 @@ export default function ImportWizard({ projectId, open, onClose, onImported, ver
     return out;
   }, [preview, receipt]);
 
+  // P0-6「未保存离开」拦截。口径只有一条：**有没有一份已经做好、却还没落库的决定**。
+  //
+  // 脏 = step === 1（已解析出预览、还没点导入）。这一屏上摆着的是真决定：逐条冲突的
+  // 跳过/覆盖勾选（skipMap）与导入到哪个版本（versionId），点一次导入就写进库；没点就
+  // 关，这份名单整个没了，而 200 条冲突里手工勾出来的那十几条尤其贵，重做要重走一遍
+  // 「解析 → 逐条看 → 勾」。
+  //
+  // step === 2 不拦：那里 receipt 已经落库（:180 `setReceipt(r); setStep(2)`），
+  // 关它丢不了任何东西。拦一个「已经保存完了」的界面是骗人，比不拦更糟——
+  // 用户点了「放弃修改」会以为自己把刚导入的又撤回了。
+  //
+  // step === 0 也不算，包括「粘了一大段文本」那一种。三条理由：
+  // ① 成本不对称。step 0 的文本有两个来路：选文件（FileTextPicker，重选一次 = 一次点击）
+  //    与从别处粘（原文还在那儿，Ctrl+V 一次）。这一屏上没有任何 step 1 那种「只有点过
+  //    导入才存在」的判断，重做的代价是秒级。
+  // ② 离开确认的文案是**冻结**的公共件那一句：「关闭后这次编辑不会保存，重新打开会回到
+  //    上次保存的内容」（ui/ModalShell.tsx:74）。step 0 上它是假的——文本框本来就没有
+  //    「上次保存的内容」，只选了个协议源、填了个 URL 的人更是没做过任何他称之为「编辑」
+  //    的事。给一个说谎的确认框，成本是让这个确认框整体贬值：被没改过的界面拦过一次的人，
+  //    下次真丢东西时同样直接点「放弃修改」。
+  // ③ 于是判据落在「有没有结构化结果 + 未落库的决策」上，而不是「有没有敲过字」：
+  //    preview / skipMap / versionId 三者只在 step >= 1 同时成立，与 step === 1 等价。
+  const dirty = step === 1;
+
   return (
     <ModalShell title="导入" open={open} size="xl" centered onCancel={() => { reset(); onClose(); }}
+      dirty={dirty}
       data-testid="import-wizard"
       footer={step === 2 ? [
         <Button key="dl" data-testid="iw-download" disabled={reportLines.length === 0}

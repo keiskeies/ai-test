@@ -6,7 +6,9 @@
 // ③ 策略切换计数联动：勾/去勾某条冲突，覆盖/跳过计数当场 ±1（这是 D26 口径的活账）；
 // ④ 第③步回执「成功n·失败n」+ 失败逐条原因可见（iw-report）；
 // ⑤ D26 钉：「新版本」策略在向导的任何一步都不出现（一期只有 跳过/覆盖）。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { Modal } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
@@ -291,6 +293,149 @@ describe("导入向导状态机", () => {
     expect((screen.getByTestId("iw-text") as HTMLTextAreaElement).value).toContain("Petstore");
     fireEvent.click(screen.getByTestId("iw-parse"));
     await waitFor(() => expect(screen.getByTestId("iw-counts")).not.toBeNull());
+  });
+});
+
+// P0-6：三个编辑面里「导入向导」这一处的离开拦截接线。钉的不是公共件（那是
+// ModalShell.test.tsx 的活），钉的是**这一处把 dirty 算对了**：
+// ① step 0 不脏（含「粘了一大段还没解析」）—— 点 × 直接关，不弹确认；
+// ② step 1 脏（已解析出预览、还没导入）—— 拦；选「继续编辑」弹窗还开着且勾选还在；
+//    选「放弃修改」才真关；
+// ③ step 2 不脏 —— 东西已落库（ImportWizard.tsx:180 setReceipt/setStep(2)），
+//    关它不该拦人。这一条是「拦截为用户服务而不是摆设」的判据，故意单独立一条。
+// 手法：受控 open 放在 Harness 里（真开关），确认框走 document 门户 → 一律 getByTestId。
+describe("P0-6 导入向导的离开拦截（dirty=step===1）", () => {
+  afterEach(() => {
+    cleanup();
+    // 静态 Modal.confirm 挂 body 的独立 root，cleanup 拆不掉（ModalShell.test.tsx:11 同款账）。
+    // 不拆干净的话下一条用例点 × 会先撞上上一轮留下的确认框。
+    Modal.destroyAll();
+    document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+  });
+
+  /** 真受控的宿主。关没关不由弹窗自己说：Harness 把 open 落成一个标记节点 ——
+   *  「真的关了」= 调用方那份 open 变假。只看 onClose 被叫过一次是半条证据
+   *  （回调被叫而受控 open 没跟着变 = 界面照旧开着，那是同一类假绿）；
+   *  而本向导**没有** destroyOnHidden，关掉只是隐藏、节点留在 DOM 里，
+   *  所以既不能拿 queryByTestId 判关闭，也不能拿 wrap 的 style.display 判
+   *  （display:none 是 antd 在动画落定后才打的，jsdom 里那一拍不保证走到）。 */
+  function renderHarness(onClose = vi.fn()) {
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          {open ? <span data-testid="hw-open" /> : <span data-testid="hw-closed" />}
+          <ImportWizard projectId="p1" open={open}
+            onClose={() => { onClose(); setOpen(false); }} onImported={vi.fn()} />
+        </>
+      );
+    }
+    render(<Harness />);
+    return {
+      onClose,
+      // 受控 open 落定要一拍（onClose 里两次 setState），所以统一走 waitFor
+      expectOpen: async (want: boolean) => waitFor(() => expect(
+        !!screen.queryByTestId(want ? "hw-open" : "hw-closed")).toBe(true)),
+    };
+  }
+
+  /** 向导自己的 × —— 从 import-wizard 往上找它所属的 modal root，避免拿全局第一个
+   *  `.ant-modal-close`（确认框也有 ×，且上一轮的节点未必拆净）。 */
+  function wizardClose(): HTMLElement {
+    const root = (screen.getByTestId("import-wizard") as HTMLElement)
+      .closest(".ant-modal-root") as HTMLElement;
+    const btn = root.querySelector(".ant-modal-close") as HTMLElement | null;
+    if (!btn) throw new Error("找不到向导的 × 关闭钮");
+    return btn;
+  }
+
+  const confirmBox = () => document.querySelector(".ant-modal-confirm");
+  const clickConfirm = (testId: string) => {
+    const btn = document.querySelector(`.ant-modal-confirm [data-testid="${testId}"]`) as HTMLElement | null;
+    if (!btn) throw new Error("确认框里找不到 " + testId);
+    fireEvent.click(btn);
+  };
+
+  it("step 0 没解析过：点 × 不弹确认，直接关", async () => {
+    const h = renderHarness();
+    fireEvent.click(wizardClose());
+    expect(confirmBox()).toBeNull();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    await h.expectOpen(false);
+  });
+
+  it("step 0 粘了满满一框文本：照样不算脏（裁定见 ImportWizard.tsx:205-215 的注释）", async () => {
+    // 这一条是那条裁定的唯一可观察后果。摘掉 `dirty = step === 1` 改成「文本非空即脏」，
+    // 红的是这条 —— 而不是靠读注释相信口径。
+    const h = renderHarness();
+    fireEvent.change(screen.getByTestId("iw-text"), { target: { value: PETSTORE_SAMPLE } });
+    fireEvent.click(wizardClose());
+    expect(confirmBox()).toBeNull();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    await h.expectOpen(false);
+  });
+
+  it("step 1（已解析未导入）改过勾选后点 ×：弹确认，选「继续编辑」→ 还开着且勾选没丢", async () => {
+    const state: MockState = {};
+    mockBackend(state);
+    const h = renderHarness();
+    await toStep2(state);
+    // 勾一条冲突的「跳过」——这是这一屏上唯一「只有点导入才落库」的人工判断
+    fireEvent.click(screen.getByTestId("iw-skip-4"));
+    await waitFor(() =>
+      expect(screen.getByTestId("iw-counts").textContent).toBe("新增 3 · 覆盖 1 · 跳过 1"));
+    fireEvent.click(wizardClose());
+    await waitFor(() => expect(confirmBox()).not.toBeNull());
+    expect((confirmBox() as HTMLElement).textContent).toContain("放弃未保存的修改？");
+    expect(h.onClose).not.toHaveBeenCalled(); // 拦住了，一次都没放行
+    clickConfirm("shell-leave-confirm-keep");
+    // 不等待确认框从 DOM 消失：antd 的 confirm 落定后节点只是隐藏，不保证摘除
+    // （ModalShell.test.tsx 同款账），等它会假红。要看的是宿主——它一次都不该被通知。
+    await new Promise((r) => setTimeout(r, 50));
+    await h.expectOpen(true);
+    // 那份勾选一个字没回滚
+    expect(screen.getByTestId("iw-counts").textContent).toBe("新增 3 · 覆盖 1 · 跳过 1");
+    expect((screen.getByTestId("iw-skip-4") as HTMLInputElement).checked).toBe(true);
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+
+  it("step 1 点 × 后选「放弃修改」→ 真的关了", async () => {
+    const state: MockState = {};
+    mockBackend(state);
+    const h = renderHarness();
+    await toStep2(state);
+    fireEvent.click(screen.getByTestId("iw-skip-3"));
+    fireEvent.click(wizardClose());
+    await waitFor(() => expect(confirmBox()).not.toBeNull());
+    clickConfirm("shell-leave-confirm-discard");
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+    await h.expectOpen(false);
+  });
+
+  it("step 2 已导入完成：× 与「关闭」都不弹确认（拦已落库的界面是骗人）", async () => {
+    const state: MockState = {};
+    mockBackend(state);
+    const h = renderHarness();
+    await toStep2(state);
+    fireEvent.click(screen.getByTestId("iw-commit"));
+    await waitFor(() => expect(screen.getByTestId("iw-receipt")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("iw-close"));
+    expect(confirmBox()).toBeNull();
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+    await h.expectOpen(false);
+
+    // 同一状态再开一次，走 × 这条路径：两条关闭路径都不许拦
+    cleanup();
+    Modal.destroyAll();
+    document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+    const h2 = renderHarness();
+    await toStep2(state);
+    fireEvent.click(screen.getByTestId("iw-commit"));
+    await waitFor(() => expect(screen.getByTestId("iw-receipt")).not.toBeNull());
+    fireEvent.click(wizardClose());
+    expect(confirmBox()).toBeNull();
+    expect(h2.onClose).toHaveBeenCalledTimes(1);
+    await h2.expectOpen(false);
   });
 });
 
