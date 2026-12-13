@@ -42,6 +42,8 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
+// F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
+import PlanPickerModal from "../ui/PlanPickerModal";
 
 type Row = AdbCaseOut;
 
@@ -87,6 +89,9 @@ function CasesList() {
   const canCreate = can(perms, "adb:case:create");
   const canDelete = can(perms, "adb:case:delete");
   const canUpdate = can(perms, "adb:case:update");
+  // F-11：批量「添加到测试计划」的写门。位名与后端 plan_link_create 用的是同一枚
+  // （app/modules/testplan/services.py 的 plan_link_create 注册行），不是新位。
+  const canLinkAdd = can(perms, "testplan:link:create");
   // D304：模块树的管理位（同 UI 元素页两个位；改名/移动挂 adb:module:update，
   // 本页树不提供拖拽，故不单独门）。
   const canModCreate = can(perms, "adb:module:create");
@@ -110,6 +115,11 @@ function CasesList() {
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
+  // F-11：批量「添加到测试计划」弹窗。open 只认这一个布尔（不需要再存一份选中 id：
+  // 弹窗直接读 selected，关窗时也不动它，成功路径才由 onPlanPicked 清）。
+  const [planPickOpen, setPlanPickOpen] = useState(false);
+  // 提交中把整组批量菜单置灰（BatchMenuSpec.busy）——与 batchRemoving 同一条防连点。
+  const [planPickBusy, setPlanPickBusy] = useState(false);
   // D396：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   // 全选模式下翻页保留跨页全量；换筛选由下面的指纹 effect 退出并清空。
   const [selAll, setSelAll] = useState(false);
@@ -424,16 +434,24 @@ function CasesList() {
         { key: "restore", label: "批量恢复", testId: "adb-case-batch-restore", onClick: batchRestore },
       ],
     })
-    : (!(canDelete || canUpdate) ? null : {
+    : (!(canDelete || canUpdate || canLinkAdd) ? null : {
       count: selected.length,
       scope: selAll ? "all" : "page",
       onClear: clearSel,
       testId: "adb-case-batch-bar",
-      busy: batchRemoving,
+      // F-11：弹窗提交中也把整组置灰（口径同 batchRemoving：防连点二次提交）。
+      busy: batchRemoving || planPickBusy,
       actions: [
         ...(canUpdate ? [{
           key: "move", label: "移动到模块", testId: "adb-case-batch-move",
           onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); },
+        }] : []),
+        // F-11「添加到测试计划」：主线从对象这一侧发起（勾完直接选计划挂进去），
+        // 不必绕道计划详情。回收站分支**不加**这一项——回收站里的对象不能挂进计划。
+        // 无 testplan:link:create 时整项不渲染（全站口径：无权限的入口点不画，不是置灰）。
+        ...(canLinkAdd ? [{
+          key: "plan", label: "添加到测试计划", testId: "adb-case-batch-plan",
+          onClick: () => setPlanPickOpen(true),
         }] : []),
         ...(canDelete ? [{
           key: "del", label: "批量回收", danger: true as const, testId: "adb-case-batch-delete",
@@ -510,7 +528,11 @@ function CasesList() {
           ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "adb-case" } : undefined}
         batchMenu={adbCaseBatchMenu}
         pagination={false}
-        rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
+        // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
+        // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
+        // 口径与上面 adbCaseBatchMenu 的 `canDelete || canUpdate || canLinkAdd` 同一把尺子。
+        rowSelection={(!inRecycled && (canDelete || canLinkAdd))
+          || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
           // D396：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
@@ -691,6 +713,21 @@ function CasesList() {
       <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
         objectType="adb_case" objectId={refsRow?.id ?? ""} projectId={pid}
         objectName={refsRow?.name} />
+
+      {/* F-11 添加到测试计划：每页挂一次。挂上之后必须**清选择 + reload**：
+          不清选择的话用户下一次点批量会以为没挂上、再挂一遍，然后挨一句「已在计划中」。
+          reload 是必要的（列表本身不显示计划归属，但选择清空后批量入口会消失，
+          页面得回到「没有勾选」的样子）。 */}
+      <PlanPickerModal open={planPickOpen} projectId={pid} perms={perms}
+        subjectType="adb_case" subjectIds={selected} scope={selAll ? "all" : "page"}
+        testId="adb-case-plan-pick"
+        onSubmittingChange={setPlanPickBusy}
+        onClose={() => setPlanPickOpen(false)}
+        onDone={() => {
+          setPlanPickOpen(false);
+          clearSel();
+          void reload();
+        }} />
     </>
   );
 }

@@ -467,6 +467,42 @@ export type PlanLinkSortBody = { project_id: string; link_ids: string[] };
 export type PlanLinkBatchDeleteBody = { project_id: string; link_ids: string[] };
 type PlanLinkWriteOut = { updated: number };
 
+// ── F-11：批量挂入（对象那一侧发起；后端 plan_link_batch_create）───────────────
+// 入参形状照后端 schemas.PlanLinkBatchCreateIn 手写（gen:api 本刀禁跑，生成物里还没有
+// 这一族）。**subject_type 是单值**：批量入口本来就长在某一个域的列表里，
+// 一批同类型；混类型会让「哪几条被 subject_missing 挡了」说不清。
+// subject_ids 上下限 1..500 与前端 MAX_SELECT_ALL（shared/selectAll.ts）同尺，
+// 前端不许另拍一个上限。
+// env_id 的省略语义与 createLink 逐字相同：不带这个键 = 后端抄对象自己的默认环境，
+// 送 null 是另一回事（见 createLink 处的注释）。
+export type PlanLinkBatchAddBody = {
+  project_id: string;
+  plan_id: string;
+  subject_type: string;
+  subject_ids: string[];
+  env_id?: string | null;
+};
+/** 部分成功（与批量**删**的全有或全无刻意相反：删不可逆、加可以补）。
+ *  计划级前置错误（计划不存在 / 已归档 / 非项目成员）整批拒绝，不进 skipped；
+ *  行级问题逐条带 reason，不合并、不静默。reason 四值（后端
+ *  `schemas.PLAN_LINK_SKIP_REASONS`，本文件唯一权威）：
+ *  `already_linked` / `subject_missing` / `duplicate_in_request` / `subject_disabled`——
+ *  第四支为什么存在：后端对**停用**的 UI/ADB 用例有一句独立的话（单条版是 409
+ *  `subject_disabled` 且回名字），并进 `subject_missing` 就是把「还能启用」说成「数据没了」，
+ *  所以后端宁可多开一个码也不撒这个谎（依据逐字见 `PLAN_LINK_SKIP_REASONS` 的段首注释）。
+ *  **人话由前端词表翻**（PlanPickerModal 的 SKIP_REASONS），后端只给码；
+ *  查不到就原样输出原码（全站纪律，见 shared/runVocab.ts 的 vocabMeta 同条理由）。
+ *  这一族的 out 端点标注是 BaseModel，但 gen:api 禁跑 ⇒ 生成物里还没有它，手写镜像；
+ *  skipped 的元素形状内联（只有这一处消费它，另起一个导出类型就是多一份要对表的名字）。 */
+export type PlanLinkBatchAddOut = {
+  created: number;
+  // detail 的形状 = 后端 `PlanLinkSkip.detail: dict[str, object] | None`（schemas.py 同名字段）：
+  // 停用那条带 {"name": ...}、回收站那条带 {"recycled": true}，其余为 null。
+  // 这里曾写成 `detail: string` 且非空 —— 那是**类型在撒谎**：谁真去读 detail.name，
+  // tsc 会告诉他那是 string 而放行，运行时拿到的是对象。
+  skipped: Array<{ subject_id: string; reason: string; detail: Record<string, unknown> | null }>;
+};
+
 const enc = encodeURIComponent;
 
 function qs(o: Record<string, unknown>): string {
@@ -629,6 +665,17 @@ export const planApi = {
    *  用例本体不动；全有或全无。 */
   batchDeleteLinks: (planId: string, body: PlanLinkBatchDeleteBody) =>
     post<PlanLinkWriteOut>("/plans/" + enc(planId) + "/case-links/batch-delete", body),
+
+  /** F-11：批量挂入（POST /plans/{plan_id}/case-links/batch-create，perm
+   *  testplan:link:create —— 与单条 plan_link_create 同一位，实测
+   *  app/modules/testplan/services.py 的 plan_link_create 注册行）。
+   *  **部分成功**：created 是新建条数，skipped 逐条带 reason（见 PlanLinkBatchAddOut）。
+   *  归档计划 → 409 already_archived（details.plan_id），整批不动 —— 归档是终态、
+   *  无反归档路径，所以这不是「暂时不行」。
+   *  不带 silent：失败（409 / 404 / 403）由 client toast，弹窗原地再留一条错误条，
+   *  与 createLink 的「toast + 原地双报」同一条先例。 */
+  batchAddLinks: (planId: string, body: PlanLinkBatchAddBody) =>
+    post<PlanLinkBatchAddOut>("/plans/" + enc(planId) + "/case-links/batch-create", body),
 
   // ── D204：计划内功能用例（人工执行结论） ─────────────────────────────────
 

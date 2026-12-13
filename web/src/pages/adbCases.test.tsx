@@ -5,10 +5,10 @@
 // ② 权限隐藏不是禁用：无 adb:case:create/delete 时按钮不在 DOM；
 // ③ 回收站视图：恢复/彻底删除按权限出现，purge 必须逐字输名才放行；
 // ④ 拉取失败出 Alert（「加载失败」），不画「还没有用例」的空态骗人。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { Modal } from "antd";
+import { Modal, message } from "antd";
 
 // antd 的响应式观察器要用 matchMedia，jsdom 没有（每个测试文件自己补）
 Object.defineProperty(window, "matchMedia", {
@@ -898,5 +898,135 @@ describe("D396 表头全选范围", () => {
     });
     expect((await openBatch()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200Calls()).toBe(before);
+  });
+});
+// ── F-11「添加到测试计划」：批量项的门控 + 打开选计划弹窗 ──────────────────────
+// 挂在列表侧的门只钉列表侧的真相：入口按 testplan:link:create 出现/消失（无权限不画、
+// 不是置灰）、点它把弹窗开起来、回收站那一支没有这一项。弹窗本身的行为由
+// src/ui/PlanPickerModal.test.tsx 那 21 条钉，这里不重测一遍，只测「这一页把没把它接上」。
+describe("adbCases 批量添加到测试计划（F-11）", () => {
+  const PLANS = [{ id: "pl1", project_id: "p1", name: "双十一回归", description: null,
+    archived: false, created_by: null, updated_by: null, created_at: null, updated_at: null }];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    message.destroy();
+  });
+
+  /** 列表 + 弹窗的合并桩：POST batch-create 记录 body，/plans? 回一条计划。 */
+  function mockWithPlans(rows: AdbCaseOut[], perms: string[]) {
+    useAuth.setState({
+      user: { id: "u1", account: "a", name: "张三", email: null,
+        is_system_admin: false, status: "active" },
+      project: { ...PROJECT, my_role: "PROJECT_ADMIN", my_perms: perms },
+      ready: true,
+    });
+    const created: Array<{ url: string; body: Record<string, unknown> }> = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.includes("/case-links/batch-create")) {
+        created.push({ url, body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
+        return deepResp({ created: (created.at(-1)!.body.subject_ids as string[]).length, skipped: [] });
+      }
+      if (method === "POST" && url.includes("/adb-cases/batch-")) return deepResp({ ok: true });
+      if (url.includes("/plans?")) return deepResp({ items: PLANS, next_cursor: null, total: PLANS.length });
+      if (url.includes("/envs?")) return deepResp({ items: [], next_cursor: null });
+      if (url.includes("/filter-meta")) return deepResp(ADB_META);
+      if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
+      if (url.includes("/adb-cases?")) {
+        const q = qsOf(url);
+        const pool = q.get("recycled") === "true" ? [] : rows;
+        return deepResp({ items: pool, next_cursor: null });
+      }
+      return deepResp({ items: [] });
+    }) as unknown as typeof fetch;
+    return { created };
+  }
+
+  function rowBoxes(): HTMLElement[] {
+    return Array.from(document.querySelectorAll('.ant-table-tbody tr.ant-table-row input[type="checkbox"]'));
+  }
+
+  it("有 testplan:link:create：批量菜单里有「添加到测试计划」，点开选计划弹窗", async () => {
+    mockWithPlans([adbCase({ id: "c1" })], ["*"]);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name").length).toBeGreaterThan(0));
+    fireEvent.click(rowBoxes()[0]);
+    const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+    expect(more).not.toBeNull();
+    fireEvent.click(more!);
+    await screen.findByTestId("adb-case-batch-plan");
+    fireEvent.click(screen.getByTestId("adb-case-batch-plan"));
+    // 弹窗锚点按页面传的 testId 前缀寻（ui/PlanPickerModal 本身由自己的测试文件测行为）
+    await screen.findByTestId("adb-case-plan-pick-plan-name-pl1");
+    expect(document.body.textContent).toContain("双十一回归");
+  });
+
+  it("缺 testplan:link:create：菜单项整个不在（隐藏不是禁用），行首竖排 ⋮ 仍在", async () => {
+    // -testplan:* 只掐计划域的位；adb:case:* 原样留着，所以「批量项没了」只能是
+    // link:create 这一枚位的后果，不能是整个菜单被权限抽走。
+    mockWithPlans([adbCase({ id: "c1" })], ["*", "-testplan:*"]);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name").length).toBeGreaterThan(0));
+    fireEvent.click(rowBoxes()[0]);
+    const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+    expect(more).not.toBeNull();
+    fireEvent.click(more!);
+    await screen.findByTestId("adb-case-batch-bar");
+    expect(screen.queryByTestId("adb-case-batch-plan")).toBeNull();
+    // 正对照：回收项还在（说明菜单真的展开了，不是空的）
+    expect(screen.getByTestId("adb-case-batch-delete")).not.toBeNull();
+  });
+
+  it("回收站视图：这一支没有「添加到测试计划」（回收中的对象不能挂进计划）", async () => {
+    mockWithPlans([], ["*"]);
+    // 回收站那一支的行走 recycled=true 这条路（与上面 mockWithPlans 的 recycled 切片成对）
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const q = qsOf(url);
+      if (url.includes("/adb-cases?")) {
+        const pool = q.get("recycled") === "true" ? [adbCase({ id: "c9", status: "recycled" })] : [];
+        return deepResp({ items: pool, next_cursor: null });
+      }
+      if (url.includes("/filter-meta")) return deepResp(ADB_META);
+      if (url.includes("/saved-views")) return deepResp([]);
+      if (url.includes("/adb-modules?")) return deepResp({ tree: [], recycled: [] });
+      return deepResp({ items: [] });
+    }) as unknown as typeof fetch;
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    // 先等首载落地再点回收站：左树的回收站行 / 工具栏那枚都要等首载后才是活的，
+    // 首载在途时点下去是个空转（本文件「批量恢复」那条同法：先等「还没有 ADB 用例」）。
+    await waitFor(() => expect(document.body.textContent).toContain("还没有 ADB 用例"));
+    clickRecycled();
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name").length).toBeGreaterThan(0));
+    fireEvent.click(rowBoxes()[0]);
+    const more = document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]');
+    expect(more).not.toBeNull();
+    fireEvent.click(more!);
+    await screen.findByTestId("adb-case-batch-bar");
+    expect(screen.queryByTestId("adb-case-batch-plan")).toBeNull();
+    expect(screen.getByTestId("adb-case-batch-restore")).not.toBeNull(); // 正对照：菜单展开了
+  });
+
+  it("挂入成功：POST batch-create 带 adb_case + 选中 id，成功后选择清空（批量入口随之消失）", async () => {
+    const { created } = mockWithPlans([adbCase({ id: "c1" })], ["*"]);
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("adb-case-row-name").length).toBeGreaterThan(0));
+    fireEvent.click(rowBoxes()[0]);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    await screen.findByTestId("adb-case-batch-plan");
+    fireEvent.click(screen.getByTestId("adb-case-batch-plan"));
+    await screen.findByTestId("adb-case-plan-pick-plan-name-pl1");
+    // 弹窗是单选表：点行选中（点行这一动作本身由 PlanPickerModal.test.tsx 钉，这里只管接线）
+    fireEvent.click(document.querySelector(".ant-modal .ant-table-tbody tr.ant-table-row")!);
+    fireEvent.click(screen.getByTestId("adb-case-plan-pick-submit"));
+    await waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0].url).toContain("/plans/pl1/case-links/batch-create");
+    expect(created[0].body.subject_type).toBe("adb_case");
+    expect(created[0].body.subject_ids).toEqual(["c1"]);
+    // onDone 必须把选择清掉，否则下一次点批量会再挂一遍、挨一句「已在计划中」
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
   });
 });
