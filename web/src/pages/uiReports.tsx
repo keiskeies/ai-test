@@ -33,6 +33,8 @@ import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { bindReportColumns } from "../ui/reportColumns";
+import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
 import { SELECTABLE_TRIGGERS, STATUSES, STEP_STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import { subjectHref, type SubjectType } from "../shared/subjectRoute";
 import { PassRing } from "./reports";
@@ -52,10 +54,13 @@ function daysAgoIso(days: number): string {
 
 // 首屏可见列含操作列 ≤ 8（交互规范 §7）：默认 7 根数据列 + 操作列。
 // 「耗时」默认收起（§7 同源裁定：通过率环已把「这次跑得怎么样」说完，毫秒数是第二眼）。
+// F-7 接线：这七列的列名与顺序由 `ui/reportColumns.tsx` 给（名称/触发方式/结果/通过率/耗时/
+// 开始时间）—— 触发方式与结果的相对次序因此与今天对调（模板的 ORDER 才是四站统一的列序）。
+// 列设置面板的 label 跟着列头改：面板写「用例」而表头写「名称」就是同一张表两套叫法。
 const COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "用例" },
+  { key: "name", label: "名称" },
+  { key: "trigger", label: "触发方式" },
   { key: "status", label: "结果" },
-  { key: "trigger", label: "触发" },
   { key: "pass", label: "通过率" },
   { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境" },
@@ -64,8 +69,39 @@ const COL_CHOICES: ColumnChoice[] = [
 ];
 const COL_KEYS = COL_CHOICES.map((c) => c.key);
 
+/** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
+ *  时间格喂 started_at —— 这一站和报告中心一样，列表响应里没有 created_at
+ *  （`ui_test/report_schemas.py:55`），所以模板列头是「开始时间」。
+ *  `name` 取 subject_name：它是**执行时快照**（§14）——用例删了这个名字照样读得出，
+ *  所以既不标「已删除」也不留空（模板那格直接画 row.name，没有兜底分支，正合这个事实）。 */
+function reportSlot(r: UiReportItem): ReportColumnRow {
+  return {
+    id: r.id,
+    name: r.subject_name,
+    status: r.status,
+    trigger: r.trigger,
+    elapsedMs: r.elapsed_ms,
+    createdAt: r.started_at,
+    passRate: r.pass_rate,
+  };
+}
+
+/** 模板列 → 后端字段名，只为「导出所选」而存在：`shared/batchRun.ts:60-63` 只收有 dataIndex
+ *  的列（模板列没有 dataIndex，不补这一手 CSV 会静默少掉这六列，界面上一切正常）。
+ *  今天这七列各写各的 dataIndex，接线后由这张表代写 —— 对应关系与上面 reportSlot 同源。 */
+const EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
+  name: "subject_name",
+  trigger: "trigger",
+  status: "status",
+  pass: "pass_rate",
+  elapsed: "elapsed_ms",
+  time: "started_at",
+};
+
 /** 名称列柔性地板 220：沿用 perfReports 对同类「名称/链接」单元格的实测口径（PERF_NAME_FLOOR
- *  同源同型内容同一把尺）。定宽列合计 90+96+92+92+104+104+168+96 = 842，842 + 220 = 1062，
+ *  同源同型内容同一把尺）。**接线后的账**：默认可见定宽列 触发 96 + 结果 104 + 通过率 92
+ *  + 环境 104 + 执行人 104 + 开始时间 168 + 操作 96 = 764，+ 勾选列 72 + 地板 220 = 1056
+ *  （「耗时」92 默认收起，不计入；勾回时 columnsScrollX 自己加回去）。
  *  未在本视口实测——布局门由业主在真浏览器验收（jsdom 无排版引擎，见 AGENTS.md §6）。 */
 const NAME_FLOOR = 220;
 
@@ -364,35 +400,34 @@ function UiReportsWorkbench() {
   });
 
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
-    // 名称列不定宽：整表唯一的柔性列（scroll.x 地板见 NAME_FLOOR）。
-    { title: "用例", dataIndex: "subject_name", key: "name", render: (v: string, r) => (
-      // subject_name 是执行时快照（§14）：用例删了这个名字照样读得出，不标「已删除」。
-      <a data-testid="ui-report-row-link" onClick={() => setDetailId(r.id)}>{v}</a>) },
-    { title: "结果", dataIndex: "status", key: "status", width: 104, render: (v: string) => {
-        const m = vocabMeta(STATUSES, v);
-        return <Tag color={m.color}>{m.label}</Tag>;
-      } },
-    { title: "触发", dataIndex: "trigger", key: "trigger", width: 96, render: (v: string) => {
-        const m = TRIGGERS[v] ?? { icon: "?", label: v, color: "default" as const };
-        return <Tag color={m.color}>{m.icon + " " + m.label}</Tag>;
-      } },
-    { title: "通过率", dataIndex: "pass_rate", key: "pass", width: 92, align: "right",
-      render: (v: number | null) => <PassRing rate={v} /> },
-    { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed", width: 92, align: "right", defaultHidden: true,
-      render: (v: number | null) => (
-        <Typography.Text className="tp-text-sm tp-num">{fmtDuration(v)}</Typography.Text>) },
+    // F-7：模板出六列（名称 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），本页留环境 + 执行人。
+    // 这一站接线的两条实收益：**结果列从 <Tag> 换成模板的 StatusDot**（与中心站同控件，
+    // 消掉「同一个结果两种控件」的分裂），以及**触发列从此带锚点**（旧 Tag 没有 data-testid）。
+    // 列序随模板 ORDER：触发方式排在结果之前（旧页是结果在前）—— 四站相对次序一致才是这活的目的。
+    ...bindReportColumns<UiReportItem>("ui", {
+      statusMeta: STATUSES,
+      // 环留下：同中心站，纯文本会把已上线的通过率环换掉（uiReports 的详情抽屉同样用 PassRing）。
+      renderPass: (r) => <PassRing rate={r.pass_rate} />,
+      // 名称格第二入口：整行可点（见下方 onRow），旧 <a> 也自带 onClick，保住。
+      onNameClick: (r) => setDetailId(r.id),
+      // 名称锚点保旧名 ui-report-row-link（本页与 e2e 的既有定位）；其余列落 ui-report-col-*。
+      rowTestId: (key) => (key === "name" ? "ui-report-row-link" : "ui-report-col-" + key),
+      renderActions: (r) => (
+        <RowActions testId="ui-reports-row-actions"
+          primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }} />
+      ),
+    }, reportSlot).map((c) => ({
+      ...c,
+      ...(EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey]
+        ? { dataIndex: EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey] } : {}),
+      // 耗时默认收起：模板返回全列、不替页面藏列（`ui/reportColumns.tsx:15-17`），
+      // 收它在本页做；与 COL_CHOICES 的 defaultHidden 同一口径，两处必须一起改。
+      ...(c.key === "elapsed" ? { defaultHidden: true } : {}),
+    })),
     { title: "环境", dataIndex: "env_name", key: "env", width: 104,
       render: (v: string | null) => v ?? "-" },
     { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104,
       render: (v: string | null) => v ?? "-" },
-    { title: "开始时间", dataIndex: "started_at", key: "time", width: 168, render: (v: string | null) => (
-      <Typography.Text className="tp-text-sm">{fmtTime(v) ?? "-"}</Typography.Text>) },
-    // 行操作（§3.1）：本页唯一行动作是「详情」——单动作不套 ⋯。报告无删除端点（§14），
-    // 不做假按钮。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
-      <RowActions testId="ui-reports-row-actions"
-        primary={{ label: "详情", testId: "ui-report-open", onClick: () => setDetailId(r.id) }} />
-    ) },
   ], colPref);
 
   if (!canRead) {
