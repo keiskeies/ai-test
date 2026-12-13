@@ -133,8 +133,13 @@ describe("满高链：高度必须逐层传递，断一环就整页滚", () => {
     // 严禁只给图标加 transform——那会让图标脱离点击框中心，视觉上很歪。
     // 2026-12-10：品牌区搬进侧栏、成了 children 的第一个 div，这条留白必须排除它，
     // 否则 logo 区白白多出 12px 高（业主实拍点名的那处）。
+    // 同批的 `704b7b5` 又把**底部用户区**也排了出去（它在 children 末尾，靠分隔线定位就够，
+    // 再顶 12px 会让线和下面的人名挤成一坨 —— styles.css:269-274 自己写了这条理由）。
+    // 选择器是**逐字比对**的（bodiesFor 用 `s === selector`，见本文件 :36），那次只改了
+    // styles.css 而没改这里，于是这条门从那天起一直红着：两边任一边被「简化」掉一个
+    // `:not(...)`，另一边就假红/假绿。改动样式时两边一起改。
     assertRule(
-      ".ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div:not(.ant-pro-sider-logo)",
+      ".ant-pro-layout .ant-pro-sider:not(.ant-layout-sider-collapsed) .ant-layout-sider-children > div:not(.ant-pro-sider-logo):not(.ant-pro-sider-footer)",
       /padding-top:\s*var\(--tp-gap-sm\)/, "展开态首组没留顶部呼吸位");
     assertRule(".ant-pro-layout .ant-pro-sider.ant-layout-sider-collapsed .ant-layout-sider-children > div",
       /padding-top:\s*0/, "收起态滚动容器不该再加 padding，图标会被推低");
