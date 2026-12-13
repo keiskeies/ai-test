@@ -919,7 +919,10 @@ describe("D213 UI 用例列表高级搜索 / 列设置", () => {
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
     // G04 起了「所属套件」列，面板清单跟着变（这是列集变更，不是冻结文案变更——
     // 句子与 testid 逐字未动）。顺序 = UI_CASE_COL_CHOICES 声明序。
-    expect(labels).toEqual(["名称", "优先级", "启用", "最近结果", "所属套件", "负责人", "更新时间"]);
+    // F-14 补「环境」：它一直画在表上（本站 `:725` 的环境列）却不在清单里 ⇒ 用户既勾不掉
+    // 也看不到，是台账站 3.2 记的 bug，不是这次新加的能力。补进来排在「启用」之后，
+    // 与表上列序一致；负责人/更新时间仍 defaultHidden（清单里出现＝可勾，不代表默认可见）。
+    expect(labels).toEqual(["名称", "优先级", "启用", "环境", "最近结果", "所属套件", "负责人", "更新时间"]);
     fireEvent.click(boxes[labels.indexOf("优先级")]);
     await waitFor(() => expect(thead()).not.toContain("优先级"));
     expect(thead()).toContain("最近结果");

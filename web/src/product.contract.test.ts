@@ -17,6 +17,15 @@ const CORE_LISTS = [
   ["pages/defects.tsx", "DEFECT_COL_CHOICES"],
   ["pages/runs.tsx", "RUN_COL_CHOICES"],
   ["pages/plans.tsx", "PLAN_COL_CHOICES"],
+  // F-14 / 台账 D16：五站资产列表里 UI 用例 / 设备用例 / 性能用例**原先都不在这道门里**
+  // （D16 原话：「F-14 若只靠跑门来验收『五站首屏 ≤8』，三站根本不会被检查」）。
+  // 本次只把**性能用例**纳进来：它是唯一一个原先连 ColumnChoice 都没有、由 F-14 现场
+  // 把列设置建起来的站（C-3②），也是最需要这道门看着的一站。
+  // 另两站（uiCases / adbCases）本次**不加** —— 简报第 4 项只点名性能页。
+  // 加这一行不会让下面几段 describe 开始扫本页：它们各自维护自己的文件清单，
+  // 而真正全仓扫描的那三条（antd `<Empty>`、`key:"ops"` ≤120、动作列一排按钮）
+  // 本来就在扫所有 .tsx，本页早就在面里。
+  ["pages/performanceCases.tsx", "PERF_COL_CHOICES"],
 ] as const;
 
 describe("列表列治理：P2 字段默认收起（首屏 ≤8 列）", () => {
@@ -28,6 +37,65 @@ describe("列表列治理：P2 字段默认收起（首屏 ≤8 列）", () => {
       const hasDefaultHidden = /defaultHidden:\s*true/.test(src);
       const hasHiddenList = /DEFAULT_HIDDEN\s*=\s*\[/.test(src);
       expect(hasDefaultHidden || hasHiddenList, `${file} 没有任何默认收起机制`).toBe(true);
+    });
+  }
+
+  // F-14 / C-3② 的性能页专用一条。上面那条通用断言只问「整个文件里出现过 defaultHidden: true」，
+  // 而本站的真假红点在于**它写在哪儿**：`applyColumnPrefs(cols, null)`（用户从没设过列偏好时）
+  // 读的是**列对象上**的 defaultHidden（`shared/listFilters.ts:298-300`），清单里那一条只是给
+  // 列设置面板看的。只标清单 = 面板上显示「已收起」、表头照画，首屏仍是 9 列，而通用那条照样绿。
+  // 本次真踩过这个形状（只标了清单 ⇒ performanceCases.test.tsx 26 条全绿），所以两边**分别**钉。
+  it("性能用例页：C-3 点名的两列在清单与列对象上都是默认收起", () => {
+    const src = read("pages/performanceCases.tsx");
+    const cut = src.indexOf("const allCols");
+    if (cut < 0) throw new Error("performanceCases.tsx 找不到列数组（const allCols）——本例抠法需同步改");
+    const choicesRegion = src.slice(0, cut);
+    const colRegion = src.slice(cut);
+    // 逐边各一条：清单那边管「面板说的」，列对象那边管「首屏画的」。
+    for (const key of ["duration", "creator"]) {
+      const re = new RegExp(`key: "${key}"[^}]*defaultHidden: true`);
+      expect(choicesRegion, `清单里 ${key} 没标 defaultHidden ⇒ 列设置面板说它在显示`).toMatch(re);
+      expect(colRegion, `列对象 ${key} 没标 defaultHidden ⇒ 首屏仍按 9 列画（见本例注释）`).toMatch(re);
+    }
+  });
+
+  // F-14 第 3 项的口径门：「收哪几列要和 defaultHidden 口径一致，别出现『桌面靠列设置收起、
+  // 窄屏靠代码收起、两套各收各的』（简报原话）。
+  // 为什么这条必须是门而不是口头约定：两套清单分散在同一个文件的两个位置（清单常量在文件头、
+  // 窄屏 filter 在列数组之后），中间隔着上百行，改一边不会让另一边红。本次给三站各写了这样一对，
+  // 日后谁往 defaultHidden 里加一列而忘了窄屏（或反之），症状是「窄屏比桌面多收/少收一列」——
+  // 而 jsdom 的 matchMedia 桩恒 false（shared/useNarrowColumns.ts 在测试里永远返回宽屏），
+  // 任何渲染断言都看不见窄档。所以只剩静态对账这一条路，且逐站对（三站收的列本就不同）。
+  const NARROW_PAIRS: Array<[string, string]> = [
+    ["pages/uiCases.tsx", "UI_CASE_COL_CHOICES"],
+    ["pages/adbCases.tsx", "ADB_COL_CHOICES"],
+    ["pages/performanceCases.tsx", "PERF_COL_CHOICES"],
+  ];
+  /** 清单里带 `defaultHidden: true` 的 key = 桌面默认收起集（列设置面板不勾的那些）。 */
+  function choicesHidden(src: string, marker: string): string[] {
+    const at = src.indexOf(`const ${marker}`);
+    if (at < 0) throw new Error(`找不到 ${marker}——清单改名了，本例要同步`);
+    const body = src.slice(at, src.indexOf("];", at));
+    return [...body.matchAll(/\{\s*key:\s*"([\w-]+)"[^}]*defaultHidden:\s*true/g)].map((m) => m[1]);
+  }
+  /** 窄屏那个 filter 里 `c.key !== "…"` 排除掉的 key = 代码硬收的集合。 */
+  function narrowDropped(src: string): string[] {
+    // 三站的三元都换行写成 `const x = narrowCols\n  ? cols.filter(...)`，锚点必须吃空白。
+    const m = /\bnarrowCols\s*\?/.exec(src);
+    if (!m) throw new Error("找不到 narrowCols 的收列表达式——本页不收列了？那本例该一起删");
+    const keys = [...src.slice(m.index, m.index + 400).matchAll(/c\.key !== "([\w-]+)"/g)].map((x) => x[1]);
+    if (keys.length === 0) throw new Error("narrowCols 之后没抠到 c.key !== ——抠法脱钩，不许假绿");
+    return keys;
+  }
+  for (const [file, marker] of NARROW_PAIRS) {
+    it(`${file}：窄屏收的列 == 清单的 defaultHidden 集（两套不许各收各的）`, () => {
+      const src = read(file);
+      const desktop = choicesHidden(src, marker).slice().sort();
+      expect(desktop.length, `${marker} 抠出来是空的——正则失效`).toBeGreaterThan(0);
+      // 比的是**集合**，不是书写顺序：清单按表上顺序写、filter 按顺手顺序写，
+      // 顺序不同不是口径分裂（真·列顺序另有 ListToolbar 的 order 偏好管，不归这条）。
+      expect(narrowDropped(src).slice().sort(),
+        `${file} 窄屏收的列与桌面 defaultHidden 不一致（简报第 3 项点名禁止的形状）`).toEqual(desktop);
     });
   }
 });

@@ -14,6 +14,7 @@ import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 adb_case ⇒ api/references.ts 发计划轴
 // （POST /plan-case-refs）+ 场景轴（GET /adb-case-references?case_id=）两发。
@@ -33,11 +34,21 @@ import type { ModNode } from "../api/ModuleTree";
 import { flatten, toModNode } from "../shared/moduleTree";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
+// F-14：优先级配色（D10 的三份逐字副本之一）、「更新时间」列（D8）与操作列三个数
+// （D9：五站逐字相同的 title/width/fixed）收进 ui/assetColumns 一份。
+import {
+  ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
+  assetPriorityColumn, assetUpdatedColumn,
+} from "../ui/assetColumns";
+
+// 名称列地板（列宽算术见 adbMinWidth 旁，F-14）。
+const ADB_NAME_FLOOR = 180;
 import { ListPager } from "../shared/listPagination";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
@@ -59,7 +70,6 @@ type AdbCasesQuery = {
 };
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
-const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 
 // D217：列设置面板要露的列（key 与 columns 的 key 逐字一致）。回收站独有的
 // 「删除人/删除时间/操作」不进清单——它们跟着视图走，不跟着偏好走。
@@ -112,6 +122,8 @@ function CasesList() {
   // D217：高级搜索条件 + 列偏好（列设置落盘键 adb_case，与 filter-meta 的 view_type 同源）
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("adb_case", ADB_COL_CHOICES.map((c) => c.key));
+  // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
+  const narrowCols = useNarrowColumns();
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
@@ -460,6 +472,114 @@ function CasesList() {
       ],
     });
 
+  // F-14：列数组从 JSX 里提出来（同 uiCases.tsx / api.tsx:1247 的做法），**不是为了复用**，
+  // 是因为列宽保底必须按**已过列设置的可见列**现算。列对象本身一字未改。
+  const adbAllCols: NonNullable<AdminTableProps<Row>["columns"]> = [
+    { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (
+      <Typography.Link data-testid="adb-case-row-name" onClick={() => nav("/adb/cases/" + r.id)}>
+        {v}
+      </Typography.Link>) },
+    assetPriorityColumn<Row>({ key: "prio" }),
+    { title: "默认设备", key: "dev", width: 160, render: (_, r) => (
+      r.default_device
+        ? <Typography.Text className="tp-text-sm" data-testid="adb-case-row-device">{r.default_device}</Typography.Text>
+        : <Tag data-testid="adb-case-row-device" color="blue">任一空闲</Tag>) },
+    { title: "启用", dataIndex: "enabled", key: "enabled", width: 78, render: (v: boolean, r) => (
+      // D308：同 uiCases——有 update 位直切，没有就只读标签
+      canUpdate ? (
+        <Switch size="small" checked={v} data-testid={"adb-case-enabled-" + r.id}
+          onChange={(next) => void toggleEnabled(r.id, next)} />
+      ) : (
+        <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>
+      )) },
+    { title: "最近结果", key: "last", width: 110, render: (_, r) => {
+      if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
+      const m = STATUSES[r.last_run_status] ?? null;
+      return <Tag color={m?.color ?? "default"}>
+        {ADB_RUN_LABEL[r.last_run_status] ?? m?.label ?? r.last_run_status}
+      </Tag>;
+    } },
+    { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
+      <span>{ownerLabel(r.owner_id, members)}</span>) },
+    // defaultHidden 由模板默认给（= 本站原行为，与清单里那条对齐）。
+    assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 150 }),
+    ...(shownRecycled
+      ? [
+        // §11.4.18 回收站「删除人/删除时间」。语义（为什么只许在这里出现）：同一份
+        // updated_by/updated_at 在正常行上是「最后编辑人/最后编辑时间」，只有回收行上
+        // 那次写操作就是回收本身（case_services.py:228-229 写状态同写人）——把它标成
+        // 「删除人」。正常视图挂这两列就是说谎，所以整段按 shownRecycled 守卫（D180：
+        // 跟到货数据不跟点击），行内再按 r.status 逐行把关——混进来的活行也不配这两列。
+        // 人名只认后端解析的 updated_by_name（查不到 → 「—」，不许回填 id）；
+        // 时间换算走 fmtTime（§3.4-6 UTC 存 / Asia/Shanghai 展示）。
+        // hideInSetting：这两列跟着**视图**走、不跟着偏好走（台账站 4.2「唯一残留的
+        // 形状问题」，明写在抽模板同一次补）—— 列设置面板将来开 options 时，
+        // 条件列进面板就是「面板说藏、列还在」的假把手。key 保持本站的 `deleter`
+        // （场景/UI 两站是 `delby`）：测试按 adb-case-row-deleter 查，统一 key 会连带
+        // 改掉 testid 与已存列偏好的形状，那是 D13 记的既有分歧，不在本任务范围。
+        { title: "删除人", key: "deleter", width: 100, hideInSetting: true, render: (_: unknown, r: Row) => (
+          r.status === "recycled"
+            ? <span data-testid="adb-case-row-deleter">{r.updated_by_name ?? "—"}</span>
+            : null) },
+        { title: "删除时间", key: "delat", width: 150, hideInSetting: true, render: (_: unknown, r: Row) => (
+          r.status === "recycled" ? (
+            <Typography.Text className="tp-text-sm" type="secondary" data-testid="adb-case-row-delat">
+              {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+            </Typography.Text>
+          ) : null) },
+      ]
+      : []),
+    // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里；
+    // 列**常驻**（旧写法按 shownRecycled/canDelete 整列增删，切视图时表头跟着抖一列宽）。
+    // 行身份逐行认 r.status（D180）：恢复/彻底删除绝不长在活行上，活行也不给回收行动作。
+    // 回收行不给「打开」：adb_case_get 对已回收用例回 404（adb_test/case_services.py:202-210），
+    // 主操作位宁空不摆死链。权限位分工不动（:66-68）：恢复挂 update、删除挂 delete。
+    { title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED, render: (_, r) => (
+      <RowActions testId="adb-case-row-actions"
+        primary={r.status === "recycled" ? undefined : {
+          label: "打开", testId: "adb-case-row-open", onClick: () => nav("/adb/cases/" + r.id),
+        }}
+        items={r.status === "recycled" ? [
+          ...(canUpdate ? [{ key: "restore", label: "恢复",
+            testId: "adb-case-restore-" + r.id, onClick: () => void restoreOne(r) }] : []),
+          ...(canDelete ? [{
+            key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
+            testId: "adb-case-purge-" + r.id,
+            onClick: () => { setPurge(r); setPurgeName(""); },
+          }] : []),
+        ] : [
+          // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
+          // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+          // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+          // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+          // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+          { key: "refs", label: "查看引用", testId: "adb-case-row-refs", onClick: () => setRefsRow(r) },
+          // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
+          ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "adb-case-del",
+            onClick: () => removeOne(r) }] : []),
+        ]} />
+    ) },
+  ];
+  // 窄档收列（F-14 第 3 项）。收 owner + upd —— 与 ADB_COL_CHOICES 里那两个 defaultHidden
+  // 逐字同一套优先级（简报：别出现「桌面靠列设置收起、窄屏靠代码收起、两套各收各的」）。
+  // 「默认设备」明确**不收**：台账站 4.2 写明它是本页的执行策略本体（文件头①），
+  // 与清单把它排在第四位（仅次于名称/优先级）是同一个判断。
+  const adbShownCols = narrowCols
+    ? adbAllCols.filter((c) => c.key !== "owner" && c.key !== "upd")
+    : adbAllCols;
+  const adbColumns = applyColumnPrefs(adbShownCols, colPref);
+  // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
+  //   定宽列全开 = 优先级80 + 默认设备160 + 启用78 + 最近结果110 + 负责人110 + 更新时间150
+  //              + 操作96 = **784** —— 差 16px 凑不满 800 ⇒ 自动保底**从来没生效过**
+  //   （台账 D15 记本站「524」是默认视图那档：784 − 110 − 150 = 524，同样 < 800）。
+  //   ⇒ 症状与 UI 站同源：w1024 实测名称列被压到 36px、文字竖排、tableOverflow=0。
+  // 所以本站显式传保底：可见定宽列 + 勾选列 88（SELECT_COL_WIDTH_SCOPE）+ 名称地板 180。
+  // 180 的依据：w1024 档接口页收列后实测名称列 180 可读（web/.tmp/f14-geom.json），
+  // 与本站容器（实测 468）同一量级；取接口页的 220 会在默认视图凭空推出 200px+ 滚动。
+  // 取舍：选「出横向滚动条」而不是「名称压成一条缝」—— 竖排是信息不可读，滚动可恢复。
+  // 拖拽把手列的 32px 故意不记（少算只会给名称列多点呼吸空间；多算才会凭空造滚动条）。
+  const adbMinWidth = columnsScrollX(adbColumns, SELECT_COL_WIDTH_SCOPE, ADB_NAME_FLOOR);
+
   return (
     <>
     {/* D304：主从两栏（同 api.tsx / uiElements.tsx / uiCases.tsx）：左模块树、右列表。 */}
@@ -524,6 +644,10 @@ function CasesList() {
       </>)}>
       <AdminTable<Row>
         size="middle" rowKey="id" loading={loading} dataSource={rows}
+        // F-14：显式列宽保底（先例：McpTab.tsx:416 / adbDiscover.tsx:262）。
+        // 不传时本站定宽合计最多 784 < 800 ⇒ AdminTable 的自动保底从未生效，
+        // 这正是 w1024 实测名称列 36px 的直接原因（算术见 adbMinWidth 旁）。
+        tableMinWidth={adbMinWidth}
         dragSort={canUpdate && !inRecycled && rows.length > 1
           ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "adb-case" } : undefined}
         batchMenu={adbCaseBatchMenu}
@@ -570,90 +694,7 @@ function CasesList() {
                 </Button>
               ) : undefined} />
         ) }}
-        columns={applyColumnPrefs([
-          { title: "名称", dataIndex: "name", key: "name", render: (v: string, r) => (
-            <Typography.Link data-testid="adb-case-row-name" onClick={() => nav("/adb/cases/" + r.id)}>
-              {v}
-            </Typography.Link>) },
-          { title: "优先级", dataIndex: "priority", key: "prio", width: 80, render: (v: string) => (
-            <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
-          { title: "默认设备", key: "dev", width: 160, render: (_, r) => (
-            r.default_device
-              ? <Typography.Text className="tp-text-sm" data-testid="adb-case-row-device">{r.default_device}</Typography.Text>
-              : <Tag data-testid="adb-case-row-device" color="blue">任一空闲</Tag>) },
-          { title: "启用", dataIndex: "enabled", key: "enabled", width: 78, render: (v: boolean, r) => (
-            // D308：同 uiCases——有 update 位直切，没有就只读标签
-            canUpdate ? (
-              <Switch size="small" checked={v} data-testid={"adb-case-enabled-" + r.id}
-                onChange={(next) => void toggleEnabled(r.id, next)} />
-            ) : (
-              <Tag color={v ? "green" : "default"}>{v ? "启用" : "停用"}</Tag>
-            )) },
-          { title: "最近结果", key: "last", width: 110, render: (_, r) => {
-            if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
-            const m = STATUSES[r.last_run_status] ?? null;
-            return <Tag color={m?.color ?? "default"}>
-              {ADB_RUN_LABEL[r.last_run_status] ?? m?.label ?? r.last_run_status}
-            </Tag>;
-          } },
-          { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
-            <span>{ownerLabel(r.owner_id, members)}</span>) },
-          { title: "更新时间", key: "upd", width: 150, defaultHidden: true, render: (_, r) => (
-            <Typography.Text className="tp-text-sm" type="secondary">
-              {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-            </Typography.Text>) },
-          ...(shownRecycled
-            ? [
-              // §11.4.18 回收站「删除人/删除时间」。语义（为什么只许在这里出现）：同一份
-              // updated_by/updated_at 在正常行上是「最后编辑人/最后编辑时间」，只有回收行上
-              // 那次写操作就是回收本身（case_services.py:228-229 写状态同写人）——把它标成
-              // 「删除人」。正常视图挂这两列就是说谎，所以整段按 shownRecycled 守卫（D180：
-              // 跟到货数据不跟点击），行内再按 r.status 逐行把关——混进来的活行也不配这两列。
-              // 人名只认后端解析的 updated_by_name（查不到 → 「—」，不许回填 id）；
-              // 时间换算走 fmtTime（§3.4-6 UTC 存 / Asia/Shanghai 展示）。
-              { title: "删除人", key: "deleter", width: 100, render: (_: unknown, r: Row) => (
-                r.status === "recycled"
-                  ? <span data-testid="adb-case-row-deleter">{r.updated_by_name ?? "—"}</span>
-                  : null) },
-              { title: "删除时间", key: "delat", width: 150, render: (_: unknown, r: Row) => (
-                r.status === "recycled" ? (
-                  <Typography.Text className="tp-text-sm" type="secondary" data-testid="adb-case-row-delat">
-                    {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-                  </Typography.Text>
-                ) : null) },
-            ]
-            : []),
-          // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里；
-          // 列**常驻**（旧写法按 shownRecycled/canDelete 整列增删，切视图时表头跟着抖一列宽）。
-          // 行身份逐行认 r.status（D180）：恢复/彻底删除绝不长在活行上，活行也不给回收行动作。
-          // 回收行不给「打开」：adb_case_get 对已回收用例回 404（adb_test/case_services.py:202-210），
-          // 主操作位宁空不摆死链。权限位分工不动（:66-68）：恢复挂 update、删除挂 delete。
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-            <RowActions testId="adb-case-row-actions"
-              primary={r.status === "recycled" ? undefined : {
-                label: "打开", testId: "adb-case-row-open", onClick: () => nav("/adb/cases/" + r.id),
-              }}
-              items={r.status === "recycled" ? [
-                ...(canUpdate ? [{ key: "restore", label: "恢复",
-                  testId: "adb-case-restore-" + r.id, onClick: () => void restoreOne(r) }] : []),
-                ...(canDelete ? [{
-                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true,
-                  testId: "adb-case-purge-" + r.id,
-                  onClick: () => { setPurge(r); setPurgeName(""); },
-                }] : []),
-              ] : [
-                // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
-                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-                // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-                { key: "refs", label: "查看引用", testId: "adb-case-row-refs", onClick: () => setRefsRow(r) },
-                // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
-                ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "adb-case-del",
-                  onClick: () => removeOne(r) }] : []),
-              ]} />
-          ) },
-        ], colPref)}
+        columns={adbColumns}
         cardFooter={(
           // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
           <div className="tp-cardfoot">

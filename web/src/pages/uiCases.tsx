@@ -12,7 +12,7 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
 import EmptyState from "../ui/EmptyState";
@@ -20,11 +20,13 @@ import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
 import { flatten, toModNode } from "../shared/moduleTree";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
-import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
+import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { useServerList } from "../shared/useServerList";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
 // F-10 接线：行菜单「查看引用」。本页传 ui_case ⇒ api/references.ts 发计划轴
 // （POST /plan-case-refs）+ 场景轴（GET /ui-case-references?case_id=）两发。
@@ -44,6 +46,12 @@ import { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { fmtTime } from "../shared/timefmt";
+// F-14：优先级配色（D10 的三份逐字副本之一）与「更新时间」列（D8：key 全站是 upd、
+// 换算都是 fmtTime({seconds:false}) ?? "—"）收进 ui/assetColumns 一份。
+import {
+  ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
+  assetPriorityColumn, assetUpdatedColumn,
+} from "../ui/assetColumns";
 import { ListPager } from "../shared/listPagination";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
@@ -68,7 +76,6 @@ type UiCasesQuery = {
 };
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
-const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
 
 // D423：徽标读 case_count（本页资产 = 用例），字段由 shared/moduleTree.ts 的
 // toModNode 归一时带过来（该函数原本裁掉分项字段，本页曾因此自写一份递归——两份归一
@@ -81,10 +88,19 @@ const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue
 // 2026-12-03 交互规范 §7：首屏 ≤8 列（含勾选列与操作列）。「负责人/更新时间」是 P2 元信息
 // （回收站视图里还要再叠删除人/删除时间两列，那时是 10 列），默认收进「更多列」，
 // 列设置里勾得回来——收的是首屏密度，不是数据。
+//
+// F-14：首屏算式（C-3① 补 `env` 之后，逐项数）：
+//   勾选(1) + 名称 + 优先级 + 启用 + 环境 + 最近结果 + 所属套件 + 操作(1) = **8**，顶格。
+//   「负责人/更新时间」defaultHidden ⇒ 不计入；回收站视图另叠 2 列（那时 10 列，
+//   由 C-3 的「回收站叠列也收到 8 列内」单独管，本站窄屏另有 useNarrowColumns 收列）。
+// env 为什么必须在这里：`:891` 一直把它画在表上，但清单里没有它 ⇒ 用户既勾不掉也看不到
+// （台账站 3.2 记为 bug）。补进来是**默认可见**——它现在就是可见的，标 defaultHidden
+// 等于偷偷改变用户现在看到的东西，还会把首屏从 8 挪成 7。
 const UI_CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "name", label: "名称" },
   { key: "priority", label: "优先级" },
   { key: "enabled", label: "启用" },
+  { key: "env", label: "环境" },
   { key: "last", label: "最近结果" },
   // G04 编排：套件维度列。正常视图首屏 = 勾选(64) + 名称 + 优先级(80) + 启用(78)
   // + 最近结果(110) + 所属套件(130) + 操作(96) = 7 列，仍守 2026-12-03 §7 的 ≤8；
@@ -93,6 +109,29 @@ const UI_CASE_COL_CHOICES: ColumnChoice[] = [
   { key: "owner", label: "负责人", defaultHidden: true },
   { key: "upd", label: "更新时间", defaultHidden: true },
 ];
+
+// F-14 窄屏收列（口径同 api.tsx / scenes.tsx：那两个文件在 ≤1439 时各收 2 列，本站原先不收）。
+// 真浏览器实测（web/.tmp/f14-geom.json，w1024 档）：本站名称列被压到 **38px**、文字竖排，
+// 而 tableOverflow=0 —— 列宽被摊薄去将就容器，所以任何「测溢出」的门都抓不到它。
+// 收哪两列的判据是「和 defaultHidden 同一套优先级」：负责人、更新时间本来就是本站认定可收的
+// P2 元信息（上面清单里就是它两个 defaultHidden），窄屏收**同样这两列**，不出现
+// 「桌面靠列设置收起、窄屏靠代码收起、两套各收各的」（简报第 3 项点名的口径分裂）。
+//
+// 宽度算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给 CSS 保底）。
+// 定宽列合计按「全部列都开着」的最坏情况算，因为列设置真能全勾回来：
+//   优先级80 + 启用78 + 环境110 + 最近结果110 + 所属套件130 + 负责人110 + 更新时间150
+//   + 操作96 = **864** ≥ 800 ⇒ 宽档走 AdminTable 的自动保底（864），不需要显式传数。
+// 台账 D15 记的「UI 站 604」是**默认视图**（负责人/更新时间收起）那档的数，
+// 那一档 604 < 800 ⇒ 没有保底 ⇒ 浏览器把名称列压到 38px，正是实测到的症状。
+// 结论：**取「全开 864」当显式保底**（tableMinWidth），默认视图也吃这个数 ——
+// 藏了两列却还按 864 占位会多出 260px 横向滚动。所以保底要跟着可见列走，
+// 用现成的 `columnsScrollX`（api.tsx:1393 同一条尺子）按**已过 applyColumnPrefs 的可见列**
+// 现算，名称列的地板取 180：w1024 档实测接口页名称列 180 是可读的（那是它收列后的值），
+// 与本站容器 468 的量级相称（取 api 的 220 会把默认视图推出 300px+ 滚动）。
+// ⇒ 取舍写清：本站选「出横向滚动条」而不是「继续压名称列」。压到 38px 是文字竖排，
+//   属于「信息不可读」；横向滚动是可恢复的交互，且容器只有 468px（左树占 288，见报告）。
+const UI_CASE_NAME_FLOOR = 180;
+
 
 /** G04：套件名的降级口径（照 apiSyncSources.tsx 的 moduleLabel 先例）——
  *  未编组说「未编组」；有 id 但名字没回（后端 _name_backfill 只回填存量行的 suite_name，
@@ -148,6 +187,8 @@ function CasesList() {
   // D213：高级搜索条件 + 列偏好。条件与回收站/模块等顶层开关并行（后端同一个 WHERE）。
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs("ui_case", UI_CASE_COL_CHOICES.map((c) => c.key));
+  // F-14：窄档（≤1439）收列开关。jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是全列集。
+  const narrowCols = useNarrowColumns();
   // D303：模块树（/ui-modules 五端点早已落地，前端此前零使用——端点存在而界面没入口）。
   // 口径与元素页同一把尺子：列表后端 module_id 是**等值直属**过滤（case_services.py:189-190），
   // 树徽标也是直属数（module_services.py:100 的 count=直属元素+用例）——两边必须一起动，
@@ -640,6 +681,124 @@ function CasesList() {
     finally { setPurging(false); }
   }
 
+  // F-14：列数组从 JSX 里提出来。**不是为了复用**，是因为「列宽保底」必须按**已经过列设置
+  // 过滤的可见列**现算 —— 写在 JSX 内联的 columns 上拿不到那个中间值（口径同 api.tsx:1247：
+  // 那里也先把列算成变量，再用 columnsScrollX 现算表宽）。列对象本身一字未改。
+  const uiCaseAllCols: NonNullable<AdminTableProps<Row>["columns"]> = [
+    { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
+      // 回收站行名称不是链接：ui_case_get 对已回收用例回 404（case_services.py:211-212）。
+      // 按**行自己**的 status 判（D180）：在途/失败窗口里后面的行还是正常行，摘链接就是说谎。
+      r.status === "recycled"
+        ? <span data-testid="ui-case-row-name">{v}</span>
+        : (
+          <Typography.Link data-testid="ui-case-row-name" onClick={() => nav("/ui/cases/" + r.id)}>
+            {v}
+          </Typography.Link>)
+    ) },
+    // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
+    // 单元格再按 r.status 逐行兜底。
+    // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
+    // （ui_case_update 也写它们，:256），标成「删除人」就是说谎；只有回收站里每行都是
+    // 回收过的，最后那次写操作才恰好是回收本身（回收落 updated_by 见 case_services.py:285），
+    // 「删除人」才名副其实。口径逐字同 uiElements.tsx:232-247。
+    ...(shownRecycled ? [
+      // hideInSetting：这两列跟着**视图**走、不跟着偏好走。此刻 ProTable 自带齿轮被
+      // AdminTable 关着所以看不见，但 F-14 之后任何人开 options 就会冒出「面板说藏、
+      // 列还在」的假把手（台账站 3.2「不一致 2」点名的形状，明写要在抽模板同一次补）。
+      { title: "删除人", key: "delby", width: 96, hideInSetting: true, render: (_: unknown, r: Row) => (
+        // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，不拿 user id 冒充人名
+        r.status === "recycled"
+          ? <span data-testid="ui-case-recycled-by">{r.updated_by_name ?? "—"}</span>
+          : <span>—</span>) },
+      { title: "删除时间", key: "delat", width: 150, hideInSetting: true, render: (_: unknown, r: Row) => (
+        // 换算走 shared/timefmt（§3.4-6），同元素页；非回收行不画（同删除人列）
+        r.status === "recycled" ? (
+          <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-recycled-at">
+            {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
+          </Typography.Text>) : <span>—</span>) },
+    ] : []),
+    // key 保持本站的 "priority"（场景/设备两站是 "prio"）：统一 key 会把已存进
+    // localStorage 的列偏好（tp.listCols.ui_case）判成未知列，用户的收起设置静默失效。
+    assetPriorityColumn<Row>({ key: "priority" }),
+    { title: "启用", key: "enabled", dataIndex: "enabled", width: 78, render: (v: boolean, r) => (
+      // D308：有 update 位就直切（MS 同列手感）；没有就只读标签——不是禁用态开关
+      canUpdate ? (
+        <Switch size="small" checked={v} data-testid={"ui-case-enabled-" + r.id}
+          onChange={(next) => void toggleEnabled(r.id, next)} />
+      ) : (
+        <StatusDot tone={v ? "ok" : "muted"}>{v ? "启用" : "停用"}</StatusDot>
+      )) },
+    // 环境列：后端列表已按 env_id 批量回填 env_name（case_services._name_backfill），
+    // 之前前端没画 = 执行/调试用的环境在列表里完全不可见。执行链确实消费它
+    // （debug_services 的 c.env_id），所以这一列是事实，不是装饰。
+    { title: "环境", key: "env", width: 110, render: (_, r) => (
+      <span data-testid={"ui-case-env-" + r.id}>
+        {r.env_name ?? <Typography.Text type="secondary">未配环境</Typography.Text>}
+      </span>) },
+    { title: "最近结果", key: "last", width: 110, render: (_, r) => {
+      if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
+      const m = STATUSES[r.last_run_status] ?? null;
+      return <StatusDot tone={toneOfTagColor(m?.color)}>
+        {m?.label ?? r.last_run_status}</StatusDot>;
+    } },
+    // G04「所属套件」：名字优先读行内后端回填的 suite_name（列表 IN 查询，
+    // case_services.py:323-326），行内缺键才落套件列表兜底，再查不到截断 id——
+    // 三档都是真名或真 id，**永不现编名字**（apiSyncSources.tsx 的降级先例）。
+    // null → 「未编组」是数据口径句，不是样式占位。回收站视图照常渲染：
+    // 回收行也有套件归属，这句话对它同样成立（不像删除人列会串行说谎）。
+    { title: "所属套件", key: "suite", width: 130, render: (_, r) => (
+      <span data-testid={"ui-case-suite-" + r.id}>
+        {r.suite_id
+          ? <>{suiteLabel(r.suite_id, r.suite_name ?? suiteNameById.get(r.suite_id) ?? null)}</>
+          : <Typography.Text type="secondary">未编组</Typography.Text>}
+      </span>) },
+    { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
+      <span>{ownerLabel(r.owner_id, members)}</span>) },
+    // 宽度 150 是本站实测值（五站现存 120/132/150/150/160 四档，统一取一档会改到
+    // 别站的排版）；defaultHidden 由模板默认给（= 本站原行为，也与清单里那条对齐）。
+    assetUpdatedColumn<Row>({ get: (r) => r.updated_at, width: 150 }),
+    // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里。
+    // 回收行不给主操作：ui_case_get 对已回收用例回 404（case_services.py:211-212），
+    // 主操作位宁空不摆死链（与名称列在回收行降级成纯文本同一把尺子）。
+    // 权限位分工不动（:40-43）：恢复挂 update、删除/彻底删除挂 delete；
+    // 按钮逐行认 r.status（D180）——在途/失败时视图标记会与行脱节。
+    { title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED, render: (_, r) => (
+      <RowActions testId="ui-case-row-actions"
+        primary={r.status === "recycled" ? undefined : {
+          label: "打开", testId: "ui-case-row-open", onClick: () => nav("/ui/cases/" + r.id),
+        }}
+        items={r.status === "recycled" ? [
+          ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "ui-case-restore",
+            onClick: () => void restoreOne(r) }] : []),
+          ...(canDelete ? [{
+            key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "ui-case-purge",
+            onClick: () => { setPurge(r); setPurgeName(""); },
+          }] : []),
+        ] : [
+          // 软删进回收站，恢复/彻底删除在回收站视图里做——同 adbCases.tsx。
+          // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
+          // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+          // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+          // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+          // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+          { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
+          // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
+          ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "ui-case-del",
+            onClick: () => removeOne(r) }] : []),
+        ]} />
+    ) },
+  ];
+  // 窄档先收列、再套用户偏好（顺序反了会让窄屏收掉的列被偏好逻辑请回来）。
+  // 收的是 owner/upd —— 与 UI_CASE_COL_CHOICES 里那两个 defaultHidden 逐字同一套优先级。
+  const uiCaseShownCols = narrowCols
+    ? uiCaseAllCols.filter((c) => c.key !== "owner" && c.key !== "upd")
+    : uiCaseAllCols;
+  const uiCaseColumns = applyColumnPrefs(uiCaseShownCols, colPref);
+  // 表宽 = 可见定宽列 + 勾选列 88 + 名称地板 180（尺子是 shared/listFilters.columnsScrollX，
+  // 与 api.tsx:1393 同一把）。勾选出拖拽把手列时表实际还宽 32px，这里**故意不记**：
+  // 保底少算 32px 只会让名称列多 32px 呼吸空间，方向是安全的（多算才会凭空造滚动条）。
+  const uiCaseMinWidth = columnsScrollX(uiCaseColumns, SELECT_COL_WIDTH_SCOPE, UI_CASE_NAME_FLOOR);
+
   return (
     <>
     {/* D303：主从两栏（口径同 api.tsx / uiElements.tsx）——左模块树、右列表，
@@ -765,6 +924,10 @@ function CasesList() {
       )}
       </>)}>
       <AdminTable<Row> rowKey="id" loading={loading} dataSource={rows}
+        // F-14：显式列宽保底（口径同 McpTab.tsx:416 / adbDiscover.tsx:262 的既有先例）。
+        // 不传的话 AdminTable 的自动保底要定宽合计 ≥800 才生效，而本站默认视图只有 604
+        // （台账 D15），于是 w1024 实测名称列被压到 38px、文字竖排。
+        tableMinWidth={uiCaseMinWidth}
         dragSort={canUpdate && !inRecycled && rows.length > 1
           ? { rowId: (r) => r.id, onReorder: moveTo, testIdPrefix: "ui-case" } : undefined}
         pagination={false}
@@ -845,107 +1008,7 @@ function CasesList() {
               </Button>
             ) : undefined} />
         ) }}
-        columns={applyColumnPrefs([
-          { title: "名称", key: "name", dataIndex: "name", render: (v: string, r) => (
-            // 回收站行名称不是链接：ui_case_get 对已回收用例回 404（case_services.py:211-212）。
-            // 按**行自己**的 status 判（D180）：在途/失败窗口里后面的行还是正常行，摘链接就是说谎。
-            r.status === "recycled"
-              ? <span data-testid="ui-case-row-name">{v}</span>
-              : (
-                <Typography.Link data-testid="ui-case-row-name" onClick={() => nav("/ui/cases/" + r.id)}>
-                  {v}
-                </Typography.Link>)
-          ) },
-          // §11.4.18 回收站「删除人/删除时间」两列——模板整组读 shownRecycled（D180：跟数据走），
-          // 单元格再按 r.status 逐行兜底。
-          // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
-          // （ui_case_update 也写它们，:256），标成「删除人」就是说谎；只有回收站里每行都是
-          // 回收过的，最后那次写操作才恰好是回收本身（回收落 updated_by 见 case_services.py:285），
-          // 「删除人」才名副其实。口径逐字同 uiElements.tsx:232-247。
-          ...(shownRecycled ? [
-            { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
-              // 非回收行不画（混合/陈旧数据里画了就是说谎）；查不到人落「—」，不拿 user id 冒充人名
-              r.status === "recycled"
-                ? <span data-testid="ui-case-recycled-by">{r.updated_by_name ?? "—"}</span>
-                : <span>—</span>) },
-            { title: "删除时间", key: "delat", width: 150, render: (_: unknown, r: Row) => (
-              // 换算走 shared/timefmt（§3.4-6），同元素页；非回收行不画（同删除人列）
-              r.status === "recycled" ? (
-                <Typography.Text type="secondary" className="tp-text-sm" data-testid="ui-case-recycled-at">
-                  {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-                </Typography.Text>) : <span>—</span>) },
-          ] : []),
-          { title: "优先级", key: "priority", dataIndex: "priority", width: 80, render: (v: string) => (
-            <Tag color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
-          { title: "启用", key: "enabled", dataIndex: "enabled", width: 78, render: (v: boolean, r) => (
-            // D308：有 update 位就直切（MS 同列手感）；没有就只读标签——不是禁用态开关
-            canUpdate ? (
-              <Switch size="small" checked={v} data-testid={"ui-case-enabled-" + r.id}
-                onChange={(next) => void toggleEnabled(r.id, next)} />
-            ) : (
-              <StatusDot tone={v ? "ok" : "muted"}>{v ? "启用" : "停用"}</StatusDot>
-            )) },
-          // 环境列：后端列表已按 env_id 批量回填 env_name（case_services._name_backfill），
-          // 之前前端没画 = 执行/调试用的环境在列表里完全不可见。执行链确实消费它
-          // （debug_services 的 c.env_id），所以这一列是事实，不是装饰。
-          { title: "环境", key: "env", width: 110, render: (_, r) => (
-            <span data-testid={"ui-case-env-" + r.id}>
-              {r.env_name ?? <Typography.Text type="secondary">未配环境</Typography.Text>}
-            </span>) },
-          { title: "最近结果", key: "last", width: 110, render: (_, r) => {
-            if (!r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
-            const m = STATUSES[r.last_run_status] ?? null;
-            return <StatusDot tone={toneOfTagColor(m?.color)}>
-              {m?.label ?? r.last_run_status}</StatusDot>;
-          } },
-          // G04「所属套件」：名字优先读行内后端回填的 suite_name（列表 IN 查询，
-          // case_services.py:323-326），行内缺键才落套件列表兜底，再查不到截断 id——
-          // 三档都是真名或真 id，**永不现编名字**（apiSyncSources.tsx 的降级先例）。
-          // null → 「未编组」是数据口径句，不是样式占位。回收站视图照常渲染：
-          // 回收行也有套件归属，这句话对它同样成立（不像删除人列会串行说谎）。
-          { title: "所属套件", key: "suite", width: 130, render: (_, r) => (
-            <span data-testid={"ui-case-suite-" + r.id}>
-              {r.suite_id
-                ? <>{suiteLabel(r.suite_id, r.suite_name ?? suiteNameById.get(r.suite_id) ?? null)}</>
-                : <Typography.Text type="secondary">未编组</Typography.Text>}
-            </span>) },
-          { title: "负责人", key: "owner", width: 110, defaultHidden: true, render: (_, r) => (
-            <span>{ownerLabel(r.owner_id, members)}</span>) },
-          { title: "更新时间", key: "upd", width: 150, defaultHidden: true, render: (_, r) => (
-            <Typography.Text type="secondary" className="tp-text-sm">
-              {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-            </Typography.Text>) },
-          // 行操作合并（2026-12-03 交互规范 §3）：一个主操作 + ⋯，危险项只在菜单里。
-          // 回收行不给主操作：ui_case_get 对已回收用例回 404（case_services.py:211-212），
-          // 主操作位宁空不摆死链（与名称列在回收行降级成纯文本同一把尺子）。
-          // 权限位分工不动（:40-43）：恢复挂 update、删除/彻底删除挂 delete；
-          // 按钮逐行认 r.status（D180）——在途/失败时视图标记会与行脱节。
-          { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-            <RowActions testId="ui-case-row-actions"
-              primary={r.status === "recycled" ? undefined : {
-                label: "打开", testId: "ui-case-row-open", onClick: () => nav("/ui/cases/" + r.id),
-              }}
-              items={r.status === "recycled" ? [
-                ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "ui-case-restore",
-                  onClick: () => void restoreOne(r) }] : []),
-                ...(canDelete ? [{
-                  key: "purge", label: "彻底删除", danger: true, separatorBefore: true, testId: "ui-case-purge",
-                  onClick: () => { setPurge(r); setPurgeName(""); },
-                }] : []),
-              ] : [
-                // 软删进回收站，恢复/彻底删除在回收站视图里做——同 adbCases.tsx。
-                // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
-                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
-                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
-                // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
-                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
-                { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
-                // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
-                ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "ui-case-del",
-                  onClick: () => removeOne(r) }] : []),
-              ]} />
-          ) },
-        ], colPref)}
+        columns={uiCaseColumns}
         cardFooter={(
           // 脚注与页码住进卡底（业主点名：卡有边有角，小字却散在卡外的页面底色上）。
           <div className="tp-cardfoot">

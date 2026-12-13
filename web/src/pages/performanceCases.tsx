@@ -12,7 +12,6 @@ import { useVersionOptionsFetch } from "../shared/versionOptions";
 import { useCurrentVersion, useGlobalVersion } from "../shared/globalVersion";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Tag, Tooltip, Typography, message } from "antd";
-import type { ColumnsType } from "antd/es/table";
 import { ChartOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
@@ -22,9 +21,10 @@ import RowActions from "../ui/RowActions";
 import ReferencesDrawer from "../ui/ReferencesDrawer";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
+import type { AdminTableProps } from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
 import { rowSelBatch } from "../ui/batchMenu";
-import { useRowSelect } from "../ui/useRowSelect";
+import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
@@ -35,7 +35,22 @@ import { perfApi } from "../api/performance";
 import type { PerfCase, PerfCaseUpdateBody, PerfAssertion, OnSampleError } from "../api/performance";
 import { useServerList } from "../shared/useServerList";
 import { ListPager } from "../shared/listPagination";
-import { fmtTime } from "../shared/timefmt";
+// C-3② + F-14：本站原先**完全没有列设置**（台账 D15：`ColumnChoice|applyColumnPrefs|
+// useColumnPrefs|ListToolbar` 只 grep 到 1 处 import、`defaultHidden` 0 处），所以 C-3 要的
+// 「创建人 / 持续时间进 defaultHidden」光打标签落不了地 —— 先把这套基础设施接上，
+// 形状照 uiCases.tsx 那一份，不另起一套。
+// 列设置把手用 ListToolbar 里**抽出来的那个浮层**（ColumnSettingsPopover）而不是整条
+// ListToolbar：后者一挂载就打 `/filter-meta?view_type=perf_case`，而 perf_case **没有**登记进
+// 后端 `app/shared/filter_registry.py`（get_entry → BadFilter → 400），接上等于在工具栏摆一个
+// 恒显「筛选配置加载失败」的假把手。列设置本身是纯前端显示偏好、不吃 meta。
+//
+// fmtTime 不再由本页直接调：更新时间列改走 ui/assetColumns（D8 的换算收一份）。
+import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
+import { applyColumnPrefs, columnsScrollX } from "../shared/listFilters";
+import type { ColumnChoice } from "../shared/listFilters";
+import { useNarrowColumns } from "../shared/useNarrowColumns";
+// F-14：「更新时间」列（D8）与操作列三个数（D9）收进 ui/assetColumns 一份。
+import { ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH, assetUpdatedColumn } from "../ui/assetColumns";
 import EnvSelect from "../api/EnvPanel";
 import ModalShell from "../ui/ModalShell";
 // G07：新建的四来源页签（手动/转换/场景/JMX）。组件自带取数与权限判定，本页只管开关与刷新。
@@ -44,6 +59,37 @@ import PerfCreateTabs from "./performance/PerfCreateTabs";
 import { ON_SAMPLE_ERROR_OPTIONS, ON_SAMPLE_ERROR_DEFAULT, onSampleErrorHint, onSampleErrorLabel } from "./performance/onSampleError";
 
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+
+// C-3②：本站的列设置清单（原先没有）。`key` 必须与下面列对象的 key 逐字对上 ——
+// 对不上就是「面板能勾、表头不动」的假把手（api.tsx:92 那条注释说的同一件事）。
+// 「操作」不进清单：它带着运行/恢复的入口，被关掉等于把这张表的主要动作藏起来
+// （口径同 uiCases.tsx:86 的 ops）。
+//
+// 首屏列数算式（C-3② 的达标依据；「列」按台账 D15 的口径**含勾选列与操作列**）：
+//   清单 7 条里 defaultHidden 两条（持续时间、创建人）⇒ 默认可见 7 − 2 = 5
+//   首屏 = 勾选(1) + 名称 + 状态 + 并发 + 更新时间 + 最近结果 + 操作(1) = **7 ≤ 8** ✓
+//   改前：无清单、无 defaultHidden ⇒ 勾选(1) + 7 个列定义 + 操作(1) = **9，已超限**。
+//   用户自己在面板勾回两条时回到 9 —— 那是用户点名要的：本站「收的是首屏密度，不是
+//   数据」（口径逐字同 uiCases.tsx:90），所以达标按**默认视图**判，与另四站同一把尺子。
+// 为什么收这两列（不是别的）：C-3 点名的就是它两个。语义上也站得住 ——
+// 「持续时间」的换算（`${v} 秒`）与「创建人」的快照名都是 P2 元信息，而
+// 「状态 / 并发 / 更新时间 / 最近结果」才是「这条压测是什么、上次跑得怎样」的最小集。
+const PERF_COL_CHOICES: ColumnChoice[] = [
+  { key: "name", label: "名称" },
+  { key: "status", label: "状态" },
+  { key: "concurrency", label: "并发" },
+  { key: "duration", label: "持续时间", defaultHidden: true },
+  // 列名**不改**成「负责人」：D4 实测这列读的是 `created_by_name`，创建人 ≠ 负责人，
+  // 改名就是把两个概念说成一件（本站行上也没有 owner_id 可画）。
+  { key: "creator", label: "创建人", defaultHidden: true },
+  { key: "upd", label: "更新时间" },
+  { key: "result", label: "最近结果" },
+];
+
+// 名称列地板。依据（web/.tmp/f14-geom.json，真浏览器实测）：w1024 档接口页收列后名称列
+// 180px 可读，而本站那一档实测被压到 **36px**（名称与状态两列都没写 width，摊薄后同宽）。
+// 180 与本页改前 w1280 的实测 145 同一量级，只增不减。
+const PERF_NAME_FLOOR = 180;
 /** 取数失败的整页口径（P0-3 起由 useServerList 的 errorText 完全接管，见 Workbench 内注释）。
  *  两个消费点共用这一句：卡头 Alert 与空态的 error 变体 —— 同一件事在一张卡里说两遍时，
  *  措辞必须一字不差，否则用户会以为是两个不同的故障。 */
@@ -248,6 +294,11 @@ function Workbench() {
   // 变一个就清空勾选。P0-3 起**页码也算这一类轴**：批量动作只按当前可见行算目标
   // （下面的 batchRemove 就是 `items.filter(...)`），第 2 页留下的勾选翻到第 3 页再按下去，
   // 操作的是屏幕上根本看不见的行 —— adbCases.tsx:118 把 current/pageSize 一并纳入 resetKey，同口径。
+  // C-3②：列偏好（落盘键 perf_case）+ 窄档收列开关。这两个 Hook 必须在下面那个
+  // `if (!canRead) return …` 之前 —— 条件里调 Hook 会改 Hook 调用次序。
+  // jsdom 的 matchMedia 桩恒 false ⇒ 既有测试看到的仍是宽档列集。
+  const [colPref, setColPref] = useColumnPrefs("perf_case", PERF_COL_CHOICES.map((c) => c.key));
+  const narrowCols = useNarrowColumns();
   const sel = useRowSelect<PerfCase>({
     rows: items, getId: (r) => r.id, testIdPrefix: "perf-case",
     resetKey: (versionFilter ?? "") + "|" + String(recycled) + "|" + kw + "|"
@@ -390,7 +441,10 @@ function Workbench() {
     } finally { setBatchBusy(false); }
   }
 
-  const columns: ColumnsType<PerfCase> = [
+  // F-14：列数组按**可见列**现算（同 api.tsx / uiCases.tsx 的做法）：先套窄屏收列、
+  // 再套用户偏好，最后按可见列算列宽保底。列对象的 title/dataIndex 一字未改
+  // （⇒ 表头文案与 CSV 表头逐字不变，那是冻结口径）。
+  const allCols: NonNullable<AdminTableProps<PerfCase>["columns"]> = [
     {
       title: "名称", dataIndex: "name", key: "name",
       render: (v: string, r: PerfCase) => (
@@ -405,23 +459,30 @@ function Workbench() {
         </Space>
       ),
     },
-    {
-      title: "状态", dataIndex: "status", key: "status",
-      render: (v: string) => <Tag color={v === "normal" ? "success" : "default"}>{v === "normal" ? "正常" : "已回收"}</Tag>,
-    },
+    // width 96 是**这次新加的**（原先这列没写 width，于是和名称列争同一份盈余 ⇒ w1024
+    //   两列各 36px 竖排）。96 的依据：同域列表同一列取 88–96（api.tsx:1284 的 88、
+    //   defects.tsx:993 的 96、runs.tsx:333 的 88、plans.tsx:794 的 96），而本页只画
+    //   「正常 / 已回收」两个短词，取上界 96 不裁字。列设置里状态**不**给收起：它是
+    //   「这摞行在不在回收站」的轴，收掉用户就分不清自己在看哪一摞。首屏因此是 7 而不是 8。
+    { title: "状态", dataIndex: "status", key: "status", width: 96,
+      render: (v: string) => <Tag color={v === "normal" ? "success" : "default"}>{v === "normal" ? "正常" : "已回收"}</Tag> },
     { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 80 },
-    {
-      title: "持续时间", dataIndex: "duration_seconds", key: "duration", width: 100,
+    // defaultHidden 与清单里那条**逐字同一件事**：`applyColumnPrefs(cols, null)`（没设过
+    // 偏好时）读的是**列对象上**这个标记，不是清单（`shared/listFilters.ts:298-300`），
+    // 所以只在清单里标一下等于没标 —— uiCases.tsx:755 / adbCases.tsx:502 也是两边都写。
+    { title: "持续时间", dataIndex: "duration_seconds", key: "duration", width: 100, defaultHidden: true,
       render: (v: number) => `${v} 秒`,
     },
-    {
-      title: "创建人", dataIndex: "created_by_name", key: "creator", width: 110,
+    // 同上：默认收起，且**列名不改**成「负责人」（D4：读 created_by_name，创建人 ≠ 负责人）。
+    { title: "创建人", dataIndex: "created_by_name", key: "creator", width: 110, defaultHidden: true,
       render: (v: string | null) => v || "—",
     },
-    {
-      title: "更新时间", dataIndex: "updated_at", key: "upd", width: 160,
-      render: (v: string | null) => fmtTime(v) || "—",
-    },
+    // 模板默认 defaultHidden（计划 F-14 的统一策略），本站**显式豁免**：改前这列恒可见，
+    //   顺手收掉它就是动了 C-3 没点名的列。宽度 160 保留本站原值（D8 记的四档之一）。
+    //   精度跟着模板收成「到分钟」：原先这里写 fmtTime(v) 不带选项 ⇒ 画到秒，是 D8 记的
+    //   「精度两档」里唯一的异类（另四站都到分钟）。这是本次**唯一一处刻意的可见行为变化**，
+    //   方向与 F-14「同义列同换算」一致；160px 那一格连秒位一起挤也是实测的痛处。
+    assetUpdatedColumn<PerfCase>({ get: (r) => r.updated_at, width: 160, defaultHidden: false }),
     {
       title: "最近结果", key: "result", width: 120,
       render: (_: unknown, r: PerfCase) => {
@@ -434,7 +495,7 @@ function Workbench() {
     {
       // §3 两目标（本页原来是 5 枚链接钮并排，是全站最重的一处）：运行直出，
       // 编辑/复制/回收进 ⋯；回收站行只有「恢复」一个动作，就只留主操作不画 ⋯。
-      title: "", key: "ops", width: 96, fixed: "right",
+      title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED,
       render: (_: unknown, r: PerfCase) => (
         recycled
           ? <RowActions testId="perf-row-actions"
@@ -469,6 +530,26 @@ function Workbench() {
       ),
     },
   ];
+  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那两条**（持续时间、创建人）——
+  // 简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置收起、
+  // 窄屏靠代码收起、两套各收各的」。本站原先窄屏一列不收（9 列硬塞）。
+  const shownCols = narrowCols
+    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator")
+    : allCols;
+  const columns = applyColumnPrefs(shownCols, colPref);
+  // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
+  //   定宽列全开 = 状态96 + 并发80 + 持续时间100 + 创建人110 + 更新时间160 + 最近结果120
+  //             + 操作96 = **762**（台账 D15 记的 666 是状态列还没写 width 时的那版）< 800
+  //             ⇒ 自动保底从未生效。
+  //   默认视图再减去 持续时间100 + 创建人110 = 552，更够不着。
+  //   ⇒ 名称列没写 width，浏览器把容器（w1024 实测 772；本页无左树，故比 ui/adb 的 468 宽）
+  //     摊给它，且 tableOverflow=0 —— 列宽被摊薄去将就容器，永远不溢出，
+  //     所以任何「测横向溢出」的门都抓不到它（D15 记的正是这个假绿）。
+  // 保底取数：可见定宽列 + 勾选列 72（`useRowSelect`：本页没有跨页全选 fetchAllIds
+  //   ⇒ hook 自动取 SELECT_COL_WIDTH=72，不是带范围箭头的 88）+ 名称地板 180。
+  //   默认视图 = 状态96 + 并发80 + 更新时间160 + 最近结果120 + 操作96 + 72 + 180 = 804。
+  // 取舍：选「出横向滚动条」而不是「名称压成一条缝」—— 竖排是信息不可读，滚动可恢复。
+  const perfMinWidth = columnsScrollX(columns, SELECT_COL_WIDTH, PERF_NAME_FLOOR);
 
   if (!canRead) {
     const err = new ApiErr("insufficient_permission", "缺少权限：performance:case:read", 403,
@@ -491,6 +572,9 @@ function Workbench() {
           视图轴），右 = 动作且只有一个 primary 恒最右；次要动作只留图标 + Tooltip + aria-label。 */}
       <FilterBar actions={(
         <>
+          {/* C-3②：列设置把手（本站原先没有）。testid 沿用 ListToolbar 那一份
+              （lt-cols / lt-col-panel），因为它就是同一个组件，不是本站第二套把手。 */}
+          <ColumnSettingsPopover allColumns={PERF_COL_CHOICES} pref={colPref} onChange={setColPref} />
           <Tooltip title="刷新"><Button icon={<ReloadOutlined />} aria-label="刷新"
             data-testid="perf-reload" onClick={() => void reload()} /></Tooltip>
           <Tooltip title="性能报告"><Button icon={<ChartOutlined />} aria-label="性能报告"
@@ -523,13 +607,23 @@ function Workbench() {
       </>)}>
       <AdminTable<PerfCase> rowKey="id" loading={loading} dataSource={items}
         columns={columns}
+        // F-14：显式列宽保底（先例：McpTab.tsx:416 的 980 / adbDiscover.tsx:262 的 1001）。
+        // 不传时本站定宽合计最多 762 < 800 ⇒ AdminTable 的自动保底从未生效，这正是 w1024
+        // 实测名称列 36px 的直接原因（算术见 perfMinWidth 旁）。
+        tableMinWidth={perfMinWidth}
         batchMenu={rowSelBatch(sel.bulk, (recycled ? canUpdate : canDelete)
           ? (recycled
             ? [{ key: "restore", label: "批量恢复", testId: "perf-case-batch-restore", onClick: () => void batchRestore() }]
             : [{ key: "remove", label: "批量回收", danger: true, testId: "perf-case-batch-remove", onClick: batchRemove }])
           : [{
             key: "export", label: "导出所选", testId: "perf-case-batch-export",
-            onClick: () => exportRowsCsv(items.filter((r) => sel.selected.includes(r.id)), columns, "性能用例"),
+            // 导出一律按**全部列**（allCols），不按可见列：C-3② 之后「持续时间/创建人」
+            // 默认收起，若按可见列导，用户的导出文件会**悄悄少两列** —— 列设置管的是屏幕，
+            // 不该管数据。表头由 title/dataIndex 生成，两者逐字未动（冻结口径）。
+            // 类型：allCols 是 AdminTable 的列形状（antd 列 + 一个可选的 defaultHidden），
+            // 比 exportRowsCsv 要的 ColumnsType 只多那个键，断言是收窄、不是撒谎。
+            onClick: () => exportRowsCsv(items.filter((r) => sel.selected.includes(r.id)),
+              allCols as unknown as Parameters<typeof exportRowsCsv<PerfCase>>[1], "性能用例"),
           }], "perf-case-batch-bar", batchBusy)}
         rowSelection={sel.rowSelection}
         onRow={() => ({ "data-testid": "perf-row" } as React.HTMLAttributes<HTMLTableRowElement>)}

@@ -1,7 +1,7 @@
 // D293 性能用例页三钉：MS 风格列、新建弹窗覆盖全部字段、行内「运行」真发请求。
 // fetch 全 mock 到 client 层，useAuth 注项目/权限；不跑后端、不碰全量门禁。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ConfigProvider } from "antd";
 
@@ -138,20 +138,46 @@ beforeEach(() => {
 });
 
 describe("performanceCases 列表/弹窗/运行", () => {
-  it("列表列名对齐 MS：名称、状态、并发、持续时间、创建人、更新时间、最近结果", async () => {
+  it("列表列名对齐 MS：首屏画名称、状态、并发、更新时间、最近结果", async () => {
     renderPage();
     await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
     // 操作列按 §3 收成「运行 + ⋯」后不再有表头文字（functionalCases 同口径），
     // 列本身还在：认行锚点的数量，不拿标题当存在性证据。
-    for (const h of ["名称", "状态", "并发", "持续时间", "创建人", "更新时间", "最近结果"]) {
+    for (const h of ["名称", "状态", "并发", "更新时间", "最近结果"]) {
       expect(screen.getByRole("columnheader", { name: h }), "缺少列：" + h).not.toBeNull();
     }
+    // F-14 / C-3②：「持续时间」「创建人」改为默认收起，所以它们**不该**在首屏表头里。
+    // 这两句不是多余断言：收起机制坏在「清单标了、列对象没标」时，面板与表头会各说一套，
+    // 只钉上面五条看不见（product.contract.test.ts 那条门注释记的就是这个形状）。
+    expect(screen.queryByRole("columnheader", { name: "持续时间" })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "创建人" })).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "操作" })).toBeNull();
     expect(screen.getAllByTestId("perf-row-actions").length).toBe(1);
-    // 行数据直出：创建人快照 + 最近结果标签 + 行内运行钮
-    expect(screen.getByText("张三")).not.toBeNull();
+    // 行数据直出：最近结果标签 + 行内运行钮。
+    // 「创建人」的格子（张三）随列一起默认收起 ⇒ 挪到下面那条勾回场景里钉。
     expect(screen.getByText("通过")).not.toBeNull();
     expect(screen.getByTestId("perf-run-c1")).not.toBeNull();
+  });
+
+  it("列设置勾回「持续时间」「创建人」：表头与创建人格子一起回来", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("压测首页")).not.toBeNull());
+    expect(screen.queryByText("张三")).toBeNull();
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    // 逐条勾回：靠 label 文字定位，不写死 checkbox 下标 —— 下标绑的是清单声明序，
+    // 以后谁往清单里插一列就会把这条钉成假红（顺序另有 product 门管）。
+    for (const label of ["持续时间", "创建人"]) {
+      const box = within(panel)
+        .getAllByRole("checkbox")
+        .find((b) => (b.closest("label")?.textContent ?? "").trim() === label) as HTMLInputElement | undefined;
+      if (!box) throw new Error(`列设置面板里没有「${label}」这一项 —— 清单改了要同步本例`);
+      fireEvent.click(box);
+    }
+    await waitFor(() => expect(screen.getByRole("columnheader", { name: "持续时间" })).not.toBeNull());
+    expect(screen.getByRole("columnheader", { name: "创建人" })).not.toBeNull();
+    // 创建人快照名（mock 行 created_by_name="张三"）：列画出来才有的值，留在这里钉。
+    expect(screen.getByText("张三")).not.toBeNull();
   });
 
   it("名称列显示绑定环境（行内运行真正读取的那一份）", async () => {

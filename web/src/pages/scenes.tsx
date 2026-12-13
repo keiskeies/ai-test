@@ -60,6 +60,15 @@ import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import { ownerLabel, MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from "../shared/ownerName";
 import { STATUSES } from "../shared/runVocab";
 import { fmtTime } from "../shared/timefmt";
+// F-14：优先级列的配色表（D10：这张表原先在 scenes/uiCases/adbCases 逐字抄三遍）与
+// 更新时间列（D8）、操作列三个数（D9）收进 ui/assetColumns 一份。
+// 本页只换这三处，**列顺序 / 宽度 / defaultHidden / testid 全部逐字保持原样**：
+// scenes.test.tsx:2217 逐字钉着列设置面板的 15 条 label 顺序，动一条就要同步那条测试
+// （它不在本次文件清单里），所以这里只做「画法换出口」，不做任何形状变化。
+import {
+  ASSET_OPS_FIXED, ASSET_OPS_TITLE, ASSET_OPS_WIDTH,
+  PRIO_COLOR, assetPriorityColumn, assetUpdatedColumn,
+} from "../ui/assetColumns";
 import { ratePct } from "../shared/passRate";
 import { useServerList } from "../shared/useServerList";
 import ListFooter from "../ui/ListFooter";
@@ -88,7 +97,8 @@ type ScenesQuery = {
 // D261：`/projects` 里本页关心的最小形状（my_perms 缺失 = 服务端没下发，不禁用）。
 type OtherProject = { id: string; name: string; my_perms?: string[] };
 
-const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
+// PRIO_COLOR 原先在 :91 本地抄了一份，F-14 起改从 ui/assetColumns 引（D10：同一张表三处副本）。
+// 下面 :455 的「优先级筛选选项」也吃它 —— Object.keys 的顺序就是 P0/P1/P2/P3，与副本同序。
 // 这一列的取值域只有四态 + NULL：last_run_status 全站唯一的回写门是终态门
 // （orchestration.py:268 `status in TERMINAL` 且 trigger != "debug"、engine/runner.py:697 同款），
 // running/queued 到不了这一列。词表也吃 shared/runVocab.STATUSES（uiCases.tsx / schedules.tsx 同源）：
@@ -1296,12 +1306,12 @@ function ScenesWorkbench() {
             // 为什么必须守卫：同一份 updated_by/updated_at 在正常行上是「最后编辑人/时间」
             // （update 也写它），标成「删除人」就是说谎；只有回收行最后那次写才恰好是回收本身。
             ...(shownRecycled ? [
-              { title: "删除人", key: "delby", width: 96, render: (_: unknown, r: Row) => (
+              { title: "删除人", key: "delby", width: 96, hideInSetting: true, render: (_: unknown, r: Row) => (
                 // 非回收行不画（混合数据里画了就是说谎）；后端查不到人给 null，落「—」不拿 id 冒充人名
                 r.status === "recycled"
                   ? <span data-testid="scene-recycled-by">{r.updated_by_name ?? "—"}</span>
                   : <span>—</span>) },
-              { title: "删除时间", key: "delat", width: 150, render: (_: unknown, r: Row) => (
+              { title: "删除时间", key: "delat", width: 150, hideInSetting: true, render: (_: unknown, r: Row) => (
                 // 换算走 shared/timefmt（§3.4-6：UTC 存 / Asia/Shanghai 展示）；回收行的
                 // updated_at 就是回收那次的落库时刻。非回收行不画（同删除人列）
                 r.status === "recycled" ? (
@@ -1312,8 +1322,7 @@ function ScenesWorkbench() {
             { title: "模块", key: "mod", width: 120, defaultHidden: true, render: (_, r) => (
               r.module_id ? <Tag>{moduleName.get(r.module_id) ?? "已回收模块"}</Tag>
                 : <Typography.Text type="secondary">—</Typography.Text>) },
-            { title: "优先级", dataIndex: "priority", key: "prio", width: 80, defaultHidden: true, render: (v: string) => (
-              <Tag data-testid={"scene-prio-" + v} color={PRIO_COLOR[v] ?? "default"}>{v}</Tag>) },
+            assetPriorityColumn<Row>({ key: "prio", defaultHidden: true, testId: (r) => "scene-prio-" + r.priority }),
             // D284：标签列最多画两枚 + 「+N」（Tooltip 给全量）；空画「—」不画空 Tag。
             { title: "标签", key: "tags", width: 150, defaultHidden: true, render: (_, r) => {
               const ts = r.tags ?? [];
@@ -1345,18 +1354,18 @@ function ScenesWorkbench() {
               <Typography.Text type="secondary" data-testid="scene-cron">-</Typography.Text>) },
             ...(narrowCols ? [] : [{ title: "负责人", key: "owner", width: 96, render: (_: unknown, r: Row) => (
               <span>{ownerLabel(r.owner_id, members)}</span>) }]),
-            ...(narrowCols ? [] : [{ title: "更新时间", key: "upd", width: 132, render: (_: unknown, r: Row) => (
-              // 分钟级（列宽 150 装不下秒），换算走 shared/timefmt：
-              // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）。
-              <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-updated">
-                {fmtTime(r.updated_at, { seconds: false }) ?? "—"}
-              </Typography.Text>) }]),
+            // 画法换到 ui/assetColumns（D8）；宽度 132 与 testid 都按原样传进去。
+            // 上一版在这里 slice(0,16)，显示的是 UTC 钟点，比真实时间早 8 小时（R68）——
+            // 换算现在只在 assetTimeCell 一处，这类事故没有第二个副本可错。
+            ...(narrowCols ? [] : [assetUpdatedColumn<Row>({
+              get: (r) => r.updated_at, width: 132, defaultHidden: false, testId: "scene-updated",
+            })]),
             // D291：MS 场景列表的创建时间列；后端 ScenarioOut 已有 created_at，纯回显。
             { title: "创建时间", key: "created", width: 150, defaultHidden: true, render: (_, r) => (
               <Typography.Text className="tp-text-sm" type="secondary" data-testid="scene-created">
                 {fmtTime(r.created_at, { seconds: false }) ?? "—"}
               </Typography.Text>) },
-            { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
+            { title: ASSET_OPS_TITLE, key: "ops", width: ASSET_OPS_WIDTH, fixed: ASSET_OPS_FIXED, render: (_, r) => (
               <RowActions testId="scene-row-actions"
                 primary={{ label: "打开画布", testId: "scene-open-canvas", onClick: () => openScene(r) }}
                 items={r.status === "recycled" ? [
