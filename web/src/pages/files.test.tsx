@@ -1,6 +1,7 @@
-// 文件管理页（D195）：目录树/列表/上传/只读门。
+// 文件管理页（D195）：目录树/列表/上传/只读门；F-23(a) 批量移动到目录。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { message } from "antd";
 import { MemoryRouter } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -32,7 +33,23 @@ const FILE = {
   created_by: "u1", created_by_name: "张三", updated_at: "2026-11-23T10:00:00+08:00",
 };
 
+// F-23(a) 批量移动要两条勾得动的行，以及一个「移进去」的目标目录（f2）。
+// f2 是新加的第二根目录：移动的目标不该是文件当前所在的那根，否则「目录列变了」这件事
+// 在断言里无法与「没变」区分。加目录不影响既有断言（它们只认「设计」存在）。
+const FILE2 = { ...FILE, id: "e2", folder_id: "f1", name: "交互稿.png",
+  blob: { ...FILE.blob, id: "b2", original_name: "交互稿.png" } };
+const FOLDERS = [
+  { id: "f1", parent_id: null, name: "设计", sort: 0, status: "normal", file_count: 2, children: [] },
+  { id: "f2", parent_id: null, name: "归档", sort: 1, status: "normal", file_count: 0, children: [] },
+];
+
 const calls: { url: string; method: string; body: unknown }[] = [];
+
+/** 列表桩：正常视图与回收站各给一份行（`recycled=true` 在请求里，桩照抄后端这条轴）。 */
+let normalItems: unknown[] = [FILE];
+let recycledItems: unknown[] = [];
+/** PATCH 这些文件时回 409「同目录下文件重名」（后端 file_update 的重名分支原话）。 */
+let patchConflict: string[] = [];
 
 // D222：文件页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 file，否则工具栏按「本页不支持」画——
@@ -56,6 +73,7 @@ function resp(status: number, json: unknown): Response {
 
 beforeEach(() => {
   calls.length = 0;
+  normalItems = [FILE]; recycledItems = []; patchConflict = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -65,13 +83,25 @@ beforeEach(() => {
     if (url.includes("/filter-meta")) return resp(200, FILE_META);
     if (url.includes("/saved-views")) return resp(200, []);
     if (url.includes("/file-folders/tree")) {
-      return resp(200, { tree: [{ id: "f1", parent_id: null, name: "设计", sort: 0,
-        status: "normal", file_count: 1, children: [] }], recycled: [] });
+      return resp(200, { tree: FOLDERS, recycled: [] });
     }
     if (/\/files\?/.test(url) && method === "GET") {
-      return resp(200, { items: [FILE], next_cursor: null, total: 1 });
+      // 回收站轴照抄后端：`recycled=true` 才给回收态行
+      const recycled = new URL(url, "http://x").searchParams.get("recycled") === "true";
+      const items = recycled ? recycledItems : normalItems;
+      return resp(200, { items, next_cursor: null, total: items.length });
     }
     if (url.includes("/files/upload") && method === "POST") return resp(200, FILE);
+    // 单行 PATCH = 移动目录的唯一后端入口（F-23a 批量 = 串行发这几条）
+    const patchMatch = /\/files\/([^?]+)$/.exec(url);
+    if (patchMatch && method === "PATCH") {
+      const id = decodeURIComponent(patchMatch[1]);
+      if (patchConflict.includes(id)) {
+        return resp(409, { code: "conflict", message: "同目录下文件重名", details: { name: "同名" } });
+      }
+      const b = (body ?? {}) as { folder_id?: string | null };
+      return resp(200, { ...FILE, id, folder_id: b.folder_id ?? null });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
 });
@@ -94,6 +124,192 @@ async function openRowMenu(index = 0): Promise<void> {
   fireEvent.click(screen.getAllByTestId("files-row-actions-more")[index]);
   await waitFor(() => expect(screen.getByTestId("files-edit")).toBeTruthy());
 }
+
+// ── F-23(a) 批量「移动到目录」的夹具：勾选 → 竖排 ⋮ 批量菜单 → 弹窗 ──────────────
+/** 勾选表体第 1..n 行（antd 的 checkbox 在勾选列里，testid 不给它，按 DOM 顺序取）。 */
+async function checkRows(n: number): Promise<void> {
+  await waitFor(() => expect(document.querySelectorAll(".ant-table-tbody input[type=checkbox]").length)
+    .toBeGreaterThanOrEqual(n));
+  const boxes = Array.from(document.querySelectorAll(".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+  for (let i = 0; i < n; i++) fireEvent.click(boxes[i]);
+}
+
+/** 展开表头勾选列右侧那枚竖排 ⋮（批量入口），返回批量分组标题是否出现。 */
+async function openBatchMenu(): Promise<void> {
+  await waitFor(() => expect(document.querySelector('[data-testid="batch-menu-trigger"]')).not.toBeNull());
+  fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+  await waitFor(() => expect(screen.getByTestId("file-batch-bar")).toBeTruthy());
+}
+
+/** rc-select 的选项在 body 末尾浮层里；同页可能残留上一个已关的浮层，取最后一个。 */
+function clickFolderOption(label: string): void {
+  const dds = Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+  const dd = dds[dds.length - 1] as HTMLElement;
+  const el = Array.from(dd.querySelectorAll(".ant-select-item-option-content"))
+    .find((n) => n.textContent === label) as HTMLElement;
+  fireEvent.click(el);
+}
+
+async function pickFolder(label: string): Promise<void> {
+  const sel = await screen.findByTestId("file-batch-move-target");
+  fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+  await waitFor(() => {
+    const dds = Array.from(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden)"));
+    const dd = dds[dds.length - 1] as HTMLElement;
+    expect(dd?.querySelectorAll(".ant-select-item-option-content").length).toBeGreaterThan(0);
+  });
+  clickFolderOption(label);
+  await waitFor(() => expect((screen.getByTestId("file-batch-move-ok") as HTMLButtonElement).disabled).toBe(false));
+}
+
+/** 弹窗确定键：okButtonProps 的 testid 落在 antd 的 footer 主按钮上。 */
+function moveOk(): HTMLButtonElement {
+  return screen.getByTestId("file-batch-move-ok") as HTMLButtonElement;
+}
+
+const patchCalls = () => calls.filter((c) => c.method === "PATCH" && /\/files\//.test(c.url));
+
+describe("文件管理 F-23(a) 批量移动到目录", () => {
+  beforeEach(() => {
+    normalItems = [FILE, FILE2];
+  });
+
+  it("有 file:file:update → 批量菜单里有「移动到」；无该位 → 整项不渲染（不是置灰）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    await checkRows(1);
+    await openBatchMenu();
+    expect(screen.getByTestId("file-batch-move")).toBeTruthy();
+
+    // 反向格：READONLY 只有 *:read。口径是「无权限的入口不渲染」，所以判据是
+    // queryByTestId(...) === null —— 断言 disabled 会把「画出来点不动」当成合规。
+    cleanup();
+    calls.length = 0;
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    await checkRows(1);
+    await openBatchMenu();
+    expect(screen.queryByTestId("file-batch-move")).toBeNull();
+    // 这一格仍然给得出批量动作（导出所选），说明「移动到」不在是因为权限位、不是因为整组没了
+    expect(screen.getByTestId("file-batch-export")).toBeTruthy();
+  });
+
+  it("回收站视图里没有「移动到」：回收态的文件先恢复才谈得上位置", async () => {
+    recycledItems = [{ ...FILE, recycled: true }];
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    // PROJECT 有 file:folder:delete → 左树画回收站切换（无该位时才是工具栏的 file-recycled）
+    await waitFor(() => expect(screen.getByTestId("module-recycled-toggle")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("module-recycled-toggle"));
+    // 回收站视图成立：这一页发出了 recycled=true 的列表请求
+    await waitFor(() => expect(calls.some((c) => /\/files\?/.test(c.url) && c.url.includes("recycled=true")))
+      .toBe(true));
+    await checkRows(1);
+    await openBatchMenu();
+    // 这批动作只有「批量彻底删除」；「移动到」整项不在 DOM —— 回收态的文件先恢复才谈得上位置
+    expect(screen.getByTestId("file-batch-purge")).toBeTruthy();
+    expect(screen.queryByTestId("file-batch-move")).toBeNull();
+    expect(screen.queryByTestId("file-batch-recycle")).toBeNull();
+  });
+
+  it("勾两条 → 选目录 → 确认：两条 PATCH 带同一个 folder_id 与 folder_set，成功后清空勾选并重取", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    await checkRows(2);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("file-batch-move"));
+
+    // 确认文案要说清会动几条，且条数与实际发出去的一致
+    expect((await screen.findByTestId("file-batch-move-count")).textContent).toContain("将移动 2 个文件");
+    // 没选目录之前确认键不给按（「还没选」与「选到未分类」是两种状态，见 files.tsx 的 targetFolder）
+    expect(moveOk().disabled).toBe(true);
+    // 目录候选复用本页那份目录树（flattenFolders）+ 一条「未分类」
+    const selEl = await screen.findByTestId("file-batch-move-target");
+    fireEvent.mouseDown(selEl.querySelector(".ant-select-selector")!);
+    await waitFor(() => expect(document.querySelectorAll(
+      ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content").length).toBe(3));
+    clickFolderOption("归档");
+    await waitFor(() => expect(moveOk().disabled).toBe(false));
+    const listReqsBefore = calls.filter((c) => c.method === "GET" && /\/files\?/.test(c.url)).length;
+    fireEvent.click(moveOk());
+
+    await waitFor(() => expect(patchCalls().length).toBe(2));
+    expect(patchCalls().map((c) => (c.body as { folder_id?: string }).folder_id))
+      .toEqual([FOLDERS[1].id, FOLDERS[1].id]);
+    for (const c of patchCalls()) {
+      expect(c.body).toMatchObject({ project_id: "p1", folder_set: true });
+    }
+    // 成功后清空勾选 + 重取（列表与目录树都动了，两处都得重取）
+    await waitFor(() => expect(calls.filter((c) => c.method === "GET" && /\/files\?/.test(c.url)).length)
+      .toBeGreaterThan(listReqsBefore));
+    await waitFor(() => expect(calls.filter((c) => c.url.includes("/file-folders/tree")).length)
+      .toBeGreaterThanOrEqual(2));
+    await waitFor(() => expect(Array.from(
+      document.querySelectorAll(".ant-table-tbody input[type=checkbox]") as NodeListOf<HTMLInputElement>)
+      .every((b) => !b.checked)).toBe(true));
+    expect(document.querySelector('[data-testid="batch-menu-trigger"]')).toBeNull();
+  });
+
+  it("移到「未分类」发的是 folder_id: null + folder_set: true（后端据此把 folder_id 写成 NULL）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    await checkRows(1);
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("file-batch-move"));
+    await pickFolder("未分类");
+    fireEvent.click(moveOk());
+    await waitFor(() => expect(patchCalls().length).toBe(1));
+    const body = patchCalls()[0].body as Record<string, unknown>;
+    // 「键在、值为 null」是这条语义的全部：漏了键 = 后端不动目录，用户以为搬完了
+    expect(body).toMatchObject({ project_id: "p1", folder_set: true });
+    expect("folder_id" in body).toBe(true);
+    expect(body.folder_id).toBeNull();
+  });
+
+  it("部分成功：第一条 409 → 播「成功 1 条，失败 1 条」，不许播成「已移动 2 条」", async () => {
+    patchConflict = [FILE.id];
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    const okSpy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    try {
+      renderPage();
+      await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+      await checkRows(2);
+      await openBatchMenu();
+      fireEvent.click(screen.getByTestId("file-batch-move"));
+      await pickFolder("归档");
+      fireEvent.click(moveOk());
+      await waitFor(() => expect(warnSpy.mock.calls.length).toBeGreaterThan(0));
+      const said = warnSpy.mock.calls.map((c) => String(c[0])).join("|");
+      expect(said).toContain("成功 1 条，失败 1 条");
+      // 第一条失败为什么必须原话上桌（shared/batchRun.ts 的口径）
+      expect(said).toContain("同目录下文件重名");
+      // 不许把部分成功播成整批成功
+      expect(okSpy.mock.calls.map((c) => String(c[0])).join("|")).toBe("");
+    } finally {
+      warnSpy.mockRestore(); okSpy.mockRestore();
+    }
+  });
+
+  it("全部成功时播报带上目标目录名：文件不会在新目录之外凭空消失", async () => {
+    const okSpy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    try {
+      renderPage();
+      await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+      await checkRows(1);
+      await openBatchMenu();
+      fireEvent.click(screen.getByTestId("file-batch-move"));
+      await pickFolder("归档");
+      fireEvent.click(moveOk());
+      await waitFor(() => expect(okSpy.mock.calls.length).toBeGreaterThan(0));
+      const said = okSpy.mock.calls.map((c) => String(c[0])).join("|");
+      expect(said).toContain("已移动到「归档」");
+      expect(said).toContain("1 条");
+    } finally { okSpy.mockRestore(); }
+  });
+});
 
 describe("文件管理", () => {
   it("渲染目录树与文件行", async () => {

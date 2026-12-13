@@ -64,6 +64,12 @@ function folderNameMap(nodes: FolderNode[], acc: Record<string, string> = {}): R
   return acc;
 }
 
+/** 批量「移动到」里「未分类」这一条选项的**前端哨兵值**：Select 只能装 string，
+ *  而真正发给后端的是 null（`folder_id: null` + `folder_set: true`）。不直接把 null 当
+ *  option value 是因为 rc-select 对 null/undefined 的处理不作为契约（升级即坏），
+ *  而这个区分是数据安全相关的：混成「没选」就会一次误点搬走整批。 */
+const UNFILED_TARGET = "__unfiled__";
+
 function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
   open: boolean;
   projectId: string;
@@ -324,19 +330,73 @@ function FilesList() {
       shownRecycled ? "回收站文件" : "文件");
   }
 
+  // ── F-23(a) 批量「移动到目录」────────────────────────────────────────────────
+  // 后端只有单行 PATCH /files/{id}，批量靠 shared/batchRun.ts 那把尺子串行发、逐条记账。
+  // targetFolder 用 **undefined 表示「还没选」**，与 null 区分开：null 在这里是一个明确的
+  // 目标目录（未分类），不是「没填」。这个区分不是文字游戏——后端 file_update 在
+  // folder_set=true 时做的是 `folder_id = payload.folder_id`（filelib/services.py:466，
+  // 只校验非空的 id），null 会真的把 e.folder_id 写成 NULL，也就是**把文件落到未分类**。
+  // 所以「没选」绝不能混成 null 发出去，否则一次误点=整批文件被搬走。
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [targetFolder, setTargetFolder] = useState<string | null | undefined>(undefined);
+  const [moveBusy, setMoveBusy] = useState(false);
+  /** 要动的这几条在**打开弹窗那一刻**定格：确认文案里的「会动几条」与实际发出去的 PATCH
+   *  必须同源，否则弹窗写着 3 条、后台发 2 条（或 4 条）就是骗人。表格在弹窗开着时刷不出新行。 */
+  const [moveList, setMoveList] = useState<FileEntry[]>([]);
+
+  function openBatchMove(): void {
+    // 回收态再挡一道：这一项本来只在非回收站视图渲染，但视图切换与勾选之间可以有时间差。
+    const targets = rows.filter((r) => sel.selected.includes(r.id) && !r.recycled);
+    // 空选择不静默返回：这条入口只在勾了东西时才画，走到这里还空着说明勾选被别处清了，
+    // 什么都不说会让人以为「点了没反应」。
+    if (!targets.length) { message.warning("先勾选要移动的文件"); return; }
+    setTargetFolder(undefined); setMoveList(targets); setMoveOpen(true);
+  }
+
+  async function runBatchMove(): Promise<void> {
+    if (targetFolder === undefined) { message.warning("先选目标目录"); return; }
+    if (!moveList.length) { message.warning("先勾选要移动的文件"); return; }
+    const destName = targetFolder === null ? "未分类" : folderNames[targetFolder] ?? "所选目录";
+    setMoveBusy(true);
+    try {
+      const res = await runEach(moveList,
+        (r) => fileApi.update(r.id, { project_id: pid, folder_id: targetFolder, folder_set: true })
+          .then(() => undefined),
+        (r) => r.id, (r) => r.name);
+      // 播报带目标目录名：把 30 条移出他们正在看的目录后，列表刷完这些行就"消失"了，
+      // 只说「已移动 30 条」会让人以为文件被删了。部分成功由 announceBatch 原话说，
+      // 它自带「成功 N 条，失败 M 条（第一条为什么）」，这里不接管、更不许美化。
+      announceBatch(res, "已移动到「" + destName + "」");
+      setMoveOpen(false);
+      sel.clear();
+      await load(); await loadTree(); // 目录列与左树徽标都随目录变动，两处都要重取
+    } finally { setMoveBusy(false); }
+  }
+
+  /** 批量「移动到」只在非回收站给（F-23a）：回收站里的文件先恢复才谈得上位置，
+   *  给一个对回收态文件改目录的入口是假功能——用户点了会以为搬完了，实际它还在回收站。 */
+  const batchMoveItem: RowActionItem = {
+    key: "move", label: "移动到", testId: "file-batch-move", onClick: () => openBatchMove(),
+  };
+
   // 「导出所选」是回收站里唯一不给删除权的人也能用的批量动作（不是点了就 403 的假删除）。
   const batchExportItem: RowActionItem = {
     key: "export", label: "导出所选", testId: "file-batch-export", onClick: exportSelected,
   };
   /** 批量入口（2026-12-11）：收进行首竖排 ⋮ 的菜单，不再在表上方插一条横条。
-   *  回收站视图里勾选只能走到「彻底删除」，所以两套动作按当前视图分开给。 */
+   *  回收站视图里勾选只能走到「彻底删除」，所以两套动作按当前视图分开给。
+   *  F-23(a)：非回收站那套里「移动到」按 file:file:update 放，无该位整项不渲染
+   *  （全站口径：点不画的入口比置灰更诚实）。 */
   const batchMenu = rowSelBatch(sel.bulk, shownRecycled
     ? (canDelete
       ? [{ key: "purge", label: "批量彻底删除", danger: true, testId: "file-batch-purge", onClick: batchPurge }]
       : [batchExportItem])
-    : (canDelete
-      ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "file-batch-recycle", onClick: batchRecycle }]
-      : [batchExportItem]),
+    : [
+      ...(canUpdate ? [batchMoveItem] : []),
+      ...(canDelete
+        ? [{ key: "recycle", label: "批量放入回收站", danger: true, testId: "file-batch-recycle", onClick: batchRecycle }]
+        : [batchExportItem]),
+    ],
     "file-batch-bar", batchBusy);
 
   // 名称列给宽度：不给时列宽合计超过容器，antd 把它压到 0——表头「名称」竖排成一列单字
@@ -503,6 +563,37 @@ function FilesList() {
           </Typography.Paragraph>
           <Input value={purgeName} autoFocus placeholder={purge?.name}
             onChange={(e) => setPurgeName(e.target.value)} />
+        </ModalShell>
+
+        {/* F-23(a) 批量移动到目录：目录候选复用本页那一份 tree（与编辑抽屉同一个
+            flattenFolders），不另起第二棵目录树、也不新造第三个弹窗体系。 */}
+        <ModalShell centered open={moveOpen} size="sm" destroyOnHidden
+          onCancel={() => { if (!moveBusy) setMoveOpen(false); }}
+          title="移动到目录" okText="移动" cancelText="取消"
+          okButtonProps={{ disabled: targetFolder === undefined, loading: moveBusy,
+            "data-testid": "file-batch-move-ok" }}
+          onOk={() => void runBatchMove()}>
+          <Space direction="vertical" size={10} style={{ width: "100%" }}>
+            <Typography.Text data-testid="file-batch-move-count">
+              将移动 {moveList.length} 个文件。
+            </Typography.Text>
+            <Select data-testid="file-batch-move-target" allowClear style={{ width: "100%" }}
+              value={targetFolder === undefined ? undefined : (targetFolder ?? UNFILED_TARGET)}
+              placeholder="选择目标目录"
+              // 清空（allowClear）= 退回「还没选」，**不是**「移到未分类」：未分类是一个
+              // 要走后端把 folder_id 写成 NULL 的真实目标，一次误点就会把整批文件搬出当前目录，
+              // 所以它画成下面 options 里一条点得到的「未分类」，而不是藏在 ✕ 后面。
+              // 未选时确认键禁用（见 okButtonProps.disabled）。
+              onChange={(v?: string) => setTargetFolder(
+                v === undefined ? undefined : v === UNFILED_TARGET ? null : v)}
+              options={[
+                ...flattenFolders(tree),
+                { value: UNFILED_TARGET, label: "未分类" },
+              ]} />
+            <Typography.Text type="secondary" className="tp-text-sm">
+              移动不是删除，文件内容不变；只是它们不再出现在原目录里。
+            </Typography.Text>
+          </Space>
         </ModalShell>
     </div>
   );
