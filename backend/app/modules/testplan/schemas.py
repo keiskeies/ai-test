@@ -291,6 +291,16 @@ PLAN_LINK_SUBJECT_TYPES = ("api_case", "scenario", "ui_case", "adb_case", "funct
 
 
 class PlanLinkCreateIn(BaseModel):
+    """单条关联（`POST /plans/{plan_id}/case-links` 的入参）。
+
+    F-11 没把这一面并进批量版、也没改它的形状：`tests/test_d183_plan_links.py` 逐条钉着
+    它的 409 文案与 env 抄口径（`test_duplicate_409_same_plan_cross_plan_allowed:270`、
+    `test_four_subject_types_written_and_read:190`，实测 2026-12-13 该文件 13 passed）。
+    批量版走它**体内的规则**（`services._plan_link_plan`，2026-12-13 打开核对在 services.py:1416），
+    不走它的错误形状——「已在计划中」在单条是 409，在批量是 `skipped(already_linked)`，
+    见 `plan_link_batch_create` 的裁定 3。
+    """
+
     project_id: str
     plan_id: str
     subject_type: str
@@ -387,6 +397,77 @@ class PlanLinkBatchDeleteIn(BaseModel):
 
 class PlanLinkBatchDeleteOut(BaseModel):
     updated: int
+
+
+# ══════════ F-11：批量把可执行用例挂进计划（四站列表的「添加到测试计划」写面） ══════════
+
+# 批量创建跳过原因的稳定码。写在这里而不是散在 service 的 return 里：
+# 前端按它分叉文案、Agent 按它分叉后续动作，字符串本身是对外契约（同
+# PLAN_LINK_SUBJECT_TYPES 的「写入口与测试读同一份」纪律，本文件 :284 段首注释）。
+# 刻意**不是中文句子**——中文归 description/前端词表，改措辞不该改断言。
+# 前三个是 F-11 简报定的；第四个 subject_disabled 是**按盘补的**：单条版对停用用例说的是
+# 一句独立的话（services.py:1361 的 409 + details.name，测试 test_d183_plan_links.py:667 钉着），
+# 批量只有三值可塞就只能把它谎报成「这条没了」——那是把还能启用的东西说成数据丢了。
+# 顺序即优先级无意义，纯词表。
+PLAN_LINK_SKIP_REASONS = ("already_linked", "subject_missing", "duplicate_in_request", "subject_disabled")
+
+
+class PlanLinkBatchCreateIn(BaseModel):
+    """F-11：一次把同类型的多个对象挂进同一个计划。
+
+    词表用 `subject_type` + `subject_ids`（单条版 `PlanLinkCreateIn` 的复数），不采纳
+    计划原文的 `items: [{case_id, …}]`：同一张 `plan_case_link` 表上长出第二套字段名，
+    迟早漂一边（单条版入参/出参/表列三处都叫 `subject_*`，见 `PlanLinkCreateIn` 与
+    `models.PlanCaseLink`）。
+
+    `subject_type` 是**单值**：批量入口本来就在某一个域的列表里勾选，一次批量天然同类型；
+    一批混类型会让「哪几条因为哪一类失败」变成说不清的话。
+
+    `env_id` 一个批次一个环境（与单条版同口径）：需要「同一批用例两个环境」的场景，
+    在前端是两次批量，不该在请求体里造 per-row 环境的第二套形状。
+    """
+
+    project_id: str
+    plan_id: str
+    subject_type: str
+    # 上限 500 与 PlanLinkBatchDeleteIn.link_ids 同尺（本文件 :391 的 D398 注释
+    # 「上限 500 与前端『选择所有数据』同尺」）——加与删是同一个「全选」手势的两面，
+    # 两头各拍一个数就会出现「删得掉、加不回」。别另起一个数。
+    # **单个 id 刻意不加 max_length=36**（单条版 `PlanLinkCreateIn.subject_id` 有）：
+    # 一个写长的 id 是**行级**问题，按裁定 3 该进 skipped(subject_missing)，而不是把整批
+    # 500 条一起 422 掉。String(36) 的列本来就装不下它，查不到 = subject_missing，
+    # 答案是同一句真话，只是不再连坐。
+    subject_ids: list[str] = Field(min_length=1, max_length=500)
+    env_id: str | None = None
+
+
+class PlanLinkSkip(BaseModel):
+    """一条没建成的原因。逐条带原因、不合并、不静默（部分成功的可观察后果）。"""
+
+    subject_id: str
+    # 取值见 PLAN_LINK_SKIP_REASONS；稳定码，前端与 Agent 都按它分叉。
+    reason: str
+    detail: dict[str, object] | None = None
+
+
+class PlanLinkBatchCreateOut(BaseModel):
+    """回执口径：`created + len(skipped) == len(subject_ids)`（**按请求原文**计，不是去重后）。
+
+    等式由 `plan_link_batch_create` 的 docstring 负责成立、由测试逐条钉住。它是**对账**
+    而不是安全边界：勾 200 条里 2 条已在计划中，界面要能同时说出「加了 198、跳过 2」，
+    而不是只报一个数让人猜剩下的去哪了。
+
+    按**原文**而不是「去重后」计，是为了让这一句在任何 `repeat_case` 取值下都真：开着
+    允许重复时同一 id 写两遍会建出两行（seq 0/1），「去重后 = 1」与「created = 2」当场矛盾。
+
+    **刻意不回建成的行**：本模块任何列表口的单次上限是 200（`PlanLinkListIn.size` 的
+    `le=200`，本文件 :319），而这里一次能建 500 条 —— 回显它会造出一个比本模块读端点
+    允许返回的更大的列表。要建成的行就查 `plan_link_list`（它是关联行的真相来源，
+    `tests/test_f11_plan_batch_add.py` 的断言也走那里，不看回执自算的数）。
+    """
+
+    created: int
+    skipped: list[PlanLinkSkip] = Field(default_factory=list)
 
 
 # —— D335① 内部对象反查（计划轴删除保护，不暴露 HTTP；六域经 REGISTRY 调它）——

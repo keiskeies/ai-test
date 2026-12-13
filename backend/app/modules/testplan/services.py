@@ -104,9 +104,10 @@ commit，任何异常由路由层统一 rollback（core/service.py:361-367）—
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from html import escape
-from typing import Any
+from typing import Any, NamedTuple, NoReturn
 
 from sqlalchemy import Select, and_, case, column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
@@ -1307,53 +1308,172 @@ async def _env(db, project_id: str, env_id: str) -> None:
         raise ApiError("not_found", "环境不存在", 404, {"env_id": env_id})
 
 
+# ── F-11：subject 的「取数 + 判定」拆成三件可共用的东西 ─────────────────────
+# 为什么拆：批量版必须对同一种坏 subject 说与单条版**同一句话**，而它不可能一次调
+# `_subject` 500 次（入参上限 500，见 schemas.PlanLinkBatchCreateIn.subject_ids）。
+# 「一条」与「一批」各留一份规则 = 两份会各自漂移的真相（本仓的老病，§六 3 同款）。
+# 拆完 `_subject` 的可观察行为逐字未动：tests/test_d183_plan_links.py 钉着三种拒绝的
+# 码与文案（`:237` 词表 422 + details.subject_type、`:648` 回收站「场景不存在（在回收站）」、
+# `:667` 停用 409 subject_disabled 且 details.name 回名字 —— 三处 2026-12-13 亲自打开核对）。
+
+# env_id / enabled 各在哪几类反射里存在：**从 SUBJECT_TABLES 现算**，不手抄一份名单。
+# 手抄的名单在有人给某个域加/删列时不会跟着变，那条判定就静默失效——SUBJECT_TABLES
+# 头部（:202）记的正是这类病（「反射少抄一列不会报错，只会让 _subject 的停用拦截静默失效」）。
+# 这里是反向：反射里有列而名单说没有，拦截同样失效。现算让它不可能分叉。
+_SUBJECT_HAS_ENV = {t: "env_id" in tb.c for t, tb in SUBJECT_TABLES.items()}
+_SUBJECT_HAS_ENABLED = {t: "enabled" in tb.c for t, tb in SUBJECT_TABLES.items()}
+
+
+class _SubjectVerdict(NamedTuple):
+    """一个 subject_id 的判定结果。单条版据此抛 ApiError，批量版据此进 skipped。
+
+    `reason` 取 `schemas.PLAN_LINK_SKIP_REASONS` 里的行级两支，None = 可挂。
+    `recycled` 只为把「查无此 id」与「在回收站」分开说：单条版这两句共用同一个 404 码
+    （`_subject` docstring 的「不另造码」），所以这里也共用一个 reason，细节走 detail。
+    """
+
+    reason: str | None
+    name: str | None = None
+    env_id: str | None = None
+    recycled: bool = False
+
+
+def _reject_subject_type(subject_type: str) -> NoReturn:
+    """词表外 subject_type → 422。原样搬自 `_subject`（文案与 details 一字未改）。"""
+    raise ApiError(
+        "validation_failed",
+        "subject_type 只支持 "
+        + "/".join(schemas.PLAN_LINK_SUBJECT_TYPES)
+        + "（inline 的 subject_id 是常量、api_definition 不是用例层对象）",
+        422,
+        {"subject_type": subject_type},
+    )
+
+
+def _reject_subject(subject_type: str, subject_id: str, v: _SubjectVerdict) -> NoReturn:
+    """把行级拒绝还原成单条版那三句原话（F-11 抽取时逐字未动，测试按整串比对）。"""
+    if v.reason == "subject_disabled":
+        # D306（业主定调「停用就按拒绝入列」）：停用的 UI/ADB 用例不能挂进计划。
+        # 这是**状态冲突**不是「不存在」——用例还在、能看见、名字照显示，只是不许入列，
+        # 所以码用 409 subject_disabled 并回名字，让前端能说「「登录冒烟」已停用」而不是
+        # 编一句「用例不存在」（那是把可修复的状态说成数据没了）。
+        raise ApiError(
+            "subject_disabled",
+            SUBJECT_LABELS[subject_type] + "「" + str(v.name) + "」已停用，不能加入测试计划（先启用再关联）",
+            409,
+            {"subject_type": subject_type, "subject_id": subject_id, "name": str(v.name)},
+        )
+    if v.recycled:
+        raise ApiError(
+            "not_found", SUBJECT_LABELS[subject_type] + "不存在（在回收站）", 404, {"subject_id": subject_id}
+        )
+    raise ApiError("not_found", SUBJECT_LABELS[subject_type] + "不存在", 404, {"subject_id": subject_id})
+
+
+def _subject_query(subject_type: str, project_id: str, subject_ids: Sequence[str]) -> Select:
+    """按类型一次取多个 subject（F-11）。列序与抽取前的单条查询逐列相同。
+
+    调用方必须先过词表（`_reject_subject_type`）：SUBJECT_TABLES 的键集与词表由 :326 的
+    import 时 assert 钉成同一份，所以这里不重复查表，写错的类型在 assert 那一层就起不来。
+    """
+    t = SUBJECT_TABLES[subject_type]
+    cols = [t.c.id, t.c.name, t.c.status]
+    if _SUBJECT_HAS_ENV[subject_type]:
+        cols.append(t.c.env_id)
+    if _SUBJECT_HAS_ENABLED[subject_type]:
+        cols.append(t.c.enabled)
+    return select(*cols).where(t.c.project_id == project_id, t.c.id.in_(list(subject_ids)))
+
+
+def _classify_subject(subject_type: str, row: Any) -> _SubjectVerdict:
+    """一行查询结果 → 能不能挂。`row is None` = 查无此 id（含「在别的项目」）。"""
+    if row is None:
+        return _SubjectVerdict(reason="subject_missing")
+    m = row._mapping
+    name = str(m["name"])
+    env_id = str(m["env_id"]) if _SUBJECT_HAS_ENV[subject_type] and m["env_id"] is not None else None
+    if str(m["status"]) != "normal":
+        return _SubjectVerdict(reason="subject_missing", name=name, env_id=env_id, recycled=True)
+    if _SUBJECT_HAS_ENABLED[subject_type] and not m["enabled"]:
+        return _SubjectVerdict(reason="subject_disabled", name=name, env_id=env_id)
+    return _SubjectVerdict(reason=None, name=name, env_id=env_id)
+
+
+async def _subject_map(db, project_id: str, subject_type: str, subject_ids: Sequence[str]) -> dict[str, _SubjectVerdict]:
+    """一趟取全批 subject 的判定。缺键不会发生：查不到的 id 也有值（subject_missing）。
+
+    返回按**入参顺序**（dict 保序）——批量回执里 skipped 的顺序就是用户勾选的顺序，
+    这样界面能把原因逐条贴回对应的行，不必再猜。
+    """
+    ids = list(dict.fromkeys(subject_ids))
+    if not ids:
+        return {}
+    rows = (await db.execute(_subject_query(subject_type, project_id, ids))).all()
+    found = {str(r._mapping["id"]): _classify_subject(subject_type, r) for r in rows}
+    return {i: found.get(i, _SubjectVerdict(reason="subject_missing")) for i in ids}
+
+
+def _plan_link_plan(
+    *,
+    plan: PlanRecord,
+    project_id: str,
+    subject_type: str,
+    subject_id: str,
+    name: str,
+    env_id: str | None,
+    taken_seqs: Sequence[int],
+    actor_id: str | None,
+) -> PlanCaseLink | None:
+    """产出「要插入的这一行」，或者返回 None = 这一条挂不上。单条与批量共用（F-11）。
+
+    None 只有一种含义（已在此计划且未开 `repeat_case`），单条版翻成 409、批量版翻成 skipped。
+    刻意不返回原因字符串：那逼调用方用 `assert` 验码在不在词表里，而 `python -O` 会摘掉 assert。
+
+    `taken_seqs` = 该计划该对象**已占用**的 seq 集合（批量版会把本次请求刚建的 seq 也
+    并进来，所以同一批里第二次勾同一对象拿到的是 seq 2 而不是又算一遍 1）。
+    `repeat_case` 口径（D292，抽取前写在 `plan_link_create` 里）：未开启时同计划重复挂
+    是冲突；开启时重复挂**不是错误**，而是同一对象的另一次关联，seq = max+1。
+    """
+    if taken_seqs and not plan.repeat_case:
+        return None
+    seq = max(taken_seqs, default=-1) + 1 if plan.repeat_case else 0
+    return PlanCaseLink(
+        project_id=project_id,
+        plan_id=plan.id,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        # 快照名从 subject 抄一次（models.PlanCaseLink:207 的「对象被删后列表仍可读」）
+        subject_name=name,
+        env_id=env_id,
+        seq=seq,
+        created_by=actor_id,
+    )
+
+
 async def _subject(db, project_id: str, subject_type: str, subject_id: str) -> tuple[str, str | None]:
-    """按 (id, project_id) 取 subject，返回 (name, env_id)。词表内四域各查各的反射表。
+    """按 (id, project_id) 取 subject，返回 (name, env_id)。词表内各域各查各的反射表。
 
     三种拒绝都开口说话（判断 1 的反面：不许默默收下）：
-    - subject_type 不在四值词表 → 422 validation_failed（inline/api_definition 等）；
+    - subject_type 不在词表 → 422 validation_failed（inline/api_definition 等）；
     - id 不存在或在别的项目 → 404，跨项目与不存在同码同文案（_plan/_env 同款纪律）；
     - 在回收站（status != normal）→ 404「（在回收站）」：回收站的行不是可执行对象，
       挂进来就是一条 run_record 永远配不上的关联——与各域 debug/run 路径对回收站
       行说「不存在（在回收站，请先恢复）」的同手感，不另造码。
     读 env_id 只发生在 scenario/ui_case 两份反射上（api/adb 没有这列，见 SUBJECT_TABLES 注释）。
+
+    F-11 把取数与三种拒绝的**码文**抽到了 `_subject_query` / `_reject_subject_type` /
+    `_reject_subject`（批量版共用，见那一段的注释），本函数的判定与可观察行为逐字未动。
     """
     if subject_type not in schemas.PLAN_LINK_SUBJECT_TYPES:
-        raise ApiError(
-            "validation_failed",
-            "subject_type 只支持 "
-            + "/".join(schemas.PLAN_LINK_SUBJECT_TYPES)
-            + "（inline 的 subject_id 是常量、api_definition 不是用例层对象）",
-            422,
-            {"subject_type": subject_type},
-        )
-    t = SUBJECT_TABLES[subject_type]
-    has_env = "env_id" in t.c
-    has_enabled = "enabled" in t.c
-    cols = [t.c.id, t.c.name, t.c.status] + ([t.c.env_id] if has_env else [])
-    if has_enabled:
-        cols.append(t.c.enabled)
-    row = (
-        await db.execute(select(*cols).where(t.c.id == subject_id, t.c.project_id == project_id).limit(1))
-    ).first()
-    if row is None:
-        raise ApiError("not_found", SUBJECT_LABELS[subject_type] + "不存在", 404, {"subject_id": subject_id})
-    if row[2] != "normal":
-        raise ApiError(
-            "not_found", SUBJECT_LABELS[subject_type] + "不存在（在回收站）", 404, {"subject_id": subject_id}
-        )
-    # D306（业主定调「停用就按拒绝入列」）：停用的 UI/ADB 用例不能挂进计划。
-    # 这是**状态冲突**不是「不存在」——用例还在、能看见、名字照显示，只是不许入列，
-    # 所以码用 409 subject_disabled 并回名字，让前端能说「「登录冒烟」已停用」而不是
-    # 编一句「用例不存在」（那是把可修复的状态说成数据没了）。
-    if has_enabled and not row._mapping["enabled"]:
-        raise ApiError(
-            "subject_disabled",
-            SUBJECT_LABELS[subject_type] + "「" + str(row[1]) + "」已停用，不能加入测试计划（先启用再关联）",
-            409,
-            {"subject_type": subject_type, "subject_id": subject_id, "name": str(row[1])},
-        )
-    return str(row[1]), (str(row[3]) if has_env and row[3] is not None else None)
+        _reject_subject_type(subject_type)
+    # 单条走批量那条取数语句（ids = 单元素列表）：两条路读同一份列序、同一个判定函数，
+    # 于是「单条挂得上而批量说它不存在」这种分叉在结构上不可能出现，不靠注释维持。
+    row = (await db.execute(_subject_query(subject_type, project_id, [subject_id]))).first()
+    v = _classify_subject(subject_type, row)
+    if v.reason is not None:
+        _reject_subject(subject_type, subject_id, v)
+    assert v.name is not None  # reason 为 None 时 name 必在；给类型检查器收口，不是运行期兜底
+    return v.name, v.env_id
 
 
 async def _link(db, project_id: str, plan_id: str, link_id: str) -> PlanCaseLink:
@@ -1374,6 +1494,51 @@ async def _link(db, project_id: str, plan_id: str, link_id: str) -> PlanCaseLink
     if lk is None:
         raise ApiError("not_found", "关联不存在", 404, {"link_id": link_id})
     return lk
+
+
+async def _existing_seqs(db, plan_id: str, subject_type: str, subject_ids: Sequence[str]) -> dict[str, list[int]]:
+    """这些对象在该计划已占用的 seq（D292 的新 seq 起点）。一趟取全批，不随勾选条数长查询。
+
+    单条版也走它（ids = 单元素列表）——「一条」与「一批」的 seq 口径共用同一条查询，
+    不养两份长得像的实现。缺键 = 该对象还没挂过（调用方 `.get(sid, [])`）。
+
+    谓词**不带 project_id**：与抽取前那行查询逐字同尺，不顺手加严 —— plan_id 是 `_plan`
+    按 (id, project_id) 取出来的，跨项目早在 :482 那层就 404 了；uq 的唯一性本身也只按
+    (plan_id, subject_type, subject_id, seq) 四列（models.py:219 的 UniqueConstraint）。
+    """
+    ids = list(dict.fromkeys(subject_ids))
+    if not ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(PlanCaseLink.subject_id, PlanCaseLink.seq).where(
+                PlanCaseLink.plan_id == plan_id,
+                PlanCaseLink.subject_type == subject_type,
+                PlanCaseLink.subject_id.in_(ids),
+            )
+        )
+    ).all()
+    out: dict[str, list[int]] = {}
+    for sid, seq in rows:
+        out.setdefault(str(sid), []).append(int(seq))
+    return out
+
+
+def _already_linked_error(plan_id: str, subject_type: str, subject_id: str) -> ApiError:
+    """单条版的「已在计划中」409。文案与 details 从抽取前逐字搬来，一字未动。
+
+    放在函数里而不是让批量版复用这句话：批量版**不报错**，它把同一件事写进
+    `skipped(reason="already_linked")`（裁定 3：勾 200 条里 2 条已在计划中是日常不是异常，
+    整批 409 会让人重勾一遍）。这里存在的意义是「单条那条 409 的说法只有一份」。
+    tests/test_d183_plan_links.py:270 整串比对这句话 —— 摘掉预检改由 uq 的 IntegrityError
+    兜底会红在这里（那条兜底说的是「数据唯一性冲突」，说不清是哪条已挂）。
+    """
+    return ApiError(
+        "conflict",
+        "该对象已在此计划中（此计划未开启「允许关联重复用例」）",
+        409,
+        {"plan_id": plan_id, "subject_type": subject_type, "subject_id": subject_id},
+    )
 
 
 @service(
@@ -1397,43 +1562,139 @@ async def plan_link_create(payload: schemas.PlanLinkCreateIn, ctx) -> schemas.Pl
         # 能抄就抄（§二 3：执行读关联行这一份）：scenario/ui_case 的 env_id 有值则抄，
         # api_case/adb_case 与「没值」都留空——空 = 执行时沿用该 subject 自己的默认口径。
         env_id = subject_env
-    dup_ids = (
-        await ctx.db.execute(
-            select(PlanCaseLink.seq)
-            .where(
-                PlanCaseLink.plan_id == payload.plan_id,
-                PlanCaseLink.subject_type == payload.subject_type,
-                PlanCaseLink.subject_id == payload.subject_id,
-            )
-        )
-    ).scalars().all()
-    if dup_ids and not p.repeat_case:
-        # D292：repeat_case=false 保持旧的「同计划重复挂 409」；true 时 duplicate 不是错误，
-        # 而是同一对象的另一次关联（MS 同款语义：允许同用例多次跑不同环境）。
-        raise ApiError(
-            "conflict",
-            "该对象已在此计划中（此计划未开启「允许关联重复用例」）",
-            409,
-            {
-                "plan_id": payload.plan_id,
-                "subject_type": payload.subject_type,
-                "subject_id": payload.subject_id,
-            },
-        )
-    seq = max(dup_ids, default=-1) + 1 if p.repeat_case else 0
-    lk = PlanCaseLink(
+    built = _plan_link_plan(
+        plan=p,
         project_id=payload.project_id,
-        plan_id=payload.plan_id,
         subject_type=payload.subject_type,
         subject_id=payload.subject_id,
-        subject_name=name,
+        name=name,
         env_id=env_id,
-        seq=seq,
-        created_by=ctx.user_id,
+        taken_seqs=(await _existing_seqs(
+            ctx.db, payload.plan_id, payload.subject_type, [payload.subject_id]
+        )).get(payload.subject_id, []),
+        actor_id=ctx.user_id,
     )
-    ctx.db.add(lk)
+    if built is None:
+        # 单条只有一个对象，拒了就拒了 → 维持 D292 之前的 409；批量版把同一件事写进 skipped。
+        raise _already_linked_error(payload.plan_id, payload.subject_type, payload.subject_id)
+    ctx.db.add(built)
     await ctx.db.commit()
-    return _link_out(lk)
+    return _link_out(built)
+
+
+@service(
+    perm="testplan:link:create",
+    effect="write",
+    name="plan_link_batch_create",
+    description="批量把同一种可执行用例挂进计划（部分成功：建成的照建，其余逐条给 reason；"
+                "计划不存在 404、已归档 409、env 不属本项目 404、subject_type 词表外 422 才整批拒）",
+    http={"method": "POST", "path": "/plans/{plan_id}/case-links/batch-create",
+          "tags": ["testplan"], "status": 201},
+)
+async def plan_link_batch_create(
+    payload: schemas.PlanLinkBatchCreateIn, ctx
+) -> schemas.PlanLinkBatchCreateOut:
+    """F-11：一次把某域列表里勾选的多个对象挂进同一个计划。
+
+    **哪些错误整批拒、哪些逐条跳**（裁定 3 —— 加不是删，删错了不可逆所以全有或全无
+    `:1972`，加不是）：只有**计划级 / 请求级**的前置错误整批拒，行级问题一律进 skipped，
+    其余照常建 —— 勾 200 条里有 2 条已在计划中是日常，整批 409 会让人重勾一遍。
+    - 计划不存在或跨项目 → 404（`_plan`，逐字同单条版，不泄露存在性）；
+    - `subject_type` 词表外 → 422（`_reject_subject_type`，与单条版同一个函数、同一句话）；
+    - 计划已归档 → 409 `already_archived`（裁定 4，照抄 `:2382` 与 `:1169` 的既定说法：
+      归档是终态、不会再执行，往已关上的门里塞关联只会造一条永不执行的行）；
+    - `env_id` 传了但不属本项目 → `_env` 的既有 404「环境不存在」。
+    行级四支 reason（`schemas.PLAN_LINK_SKIP_REASONS`）：already_linked / subject_missing /
+    duplicate_in_request 是简报定的三值，**subject_disabled 是第四支**——盘上单条版对停用
+    用例说的是另一句话（`:1361` 的 409，测试 `test_d183_plan_links.py:667` 钉着），
+    把它塞进 `subject_missing` 就是把「这条还能启用」报成「这条没了」，那是谎。
+
+    **对账式**：`created + len(skipped) == len(payload.subject_ids)`（**按请求原文**计数，
+    不是去重后）。开 `repeat_case` 时同一 id 写两遍会建出两行（seq 0/1，uq 含 seq 所以不撞
+    键），此时「去重后」那一侧是 1 而回执是 2 —— 简报 §2 那句「（去重后）」与它自己的
+    §6 测试 3（建 1 + 跳 1 = 2 ≠ 去重后 1）本来就不能同时成立，按原文计才两边都真。
+
+    **一次事务一次 commit**（本仓惯例：`:1581` 与 `:1991` 都是末尾一次）：逐条 commit 会
+    留下「建了一半」的库，而部分成功的语义要求的是**同事务内**建成一部分、跳过的不在库里。
+    取数也是批量的：subject 名/环境一趟（`_subject_map`）、已占用 seq 一趟（`_existing_seqs`），
+    不随勾选条数长查询。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:link:create")
+    assert ctx.db is not None
+    p = await _plan(ctx.db, payload.project_id, payload.plan_id)  # 计划不存在/跨项目 → 404（与单条版同尺）
+    # 词表先于归档：422 说的是「这个请求体换任何计划都跑不通」，是最便宜也最确定的真相；
+    # 顺序对单条版无影响（单条没有归档门），对批量版两种排法都不建任何行。
+    if payload.subject_type not in schemas.PLAN_LINK_SUBJECT_TYPES:
+        _reject_subject_type(payload.subject_type)
+    if p.archived:
+        raise ApiError("already_archived", "计划已归档，不能再加入用例（归档是终态，无反归档路径）", 409,
+                       {"plan_id": p.id})
+    env_override: str | None = None
+    if payload.env_id is not None:
+        await _env(ctx.db, payload.project_id, payload.env_id)
+        env_override = payload.env_id
+
+    verdicts = await _subject_map(ctx.db, payload.project_id, payload.subject_type, payload.subject_ids)
+    taken = await _existing_seqs(ctx.db, payload.plan_id, payload.subject_type, payload.subject_ids)
+    skipped: list[schemas.PlanLinkSkip] = []
+    created = 0
+    # 同一事务里已插的 seq：并进去才能让「同一批里第二次勾同一对象」拿到 seq 2 而不是重算 1。
+    inserted: dict[str, list[int]] = {}
+    # 每个 id 的**第一次**出现拿它的真实判定（建成 / already_linked / subject_missing /
+    # subject_disabled），之后的每一次一律记 duplicate_in_request —— 与第一次的结果无关。
+    # 只有 repeat_case=false 时才判重复：开着允许重复时「同一 id 两次」是业主开着的能力本身
+    # （建 seq 0/1 两行），去重反而把它禁掉了。代价写在台账：坏 id 勾两遍得两条 subject_missing。
+    # 不去重不只是多算一次：repeat_case=false 时 seq 恒 0，同一事务里插两条相同唯一键会在
+    # flush 时撞 DDL 唯一键，报出来的就不是业务话了（理由逐字见 defect/services.py 的
+    # defect_link_add，2026-12-13 在 :947-948）。
+    # 「与第一次的结果无关」这句是刻意的：duplicate_in_request 从不暗示那一条建成了，
+    # 建成了几个只看 created，所以第二次记什么都不会谎报进度（见测试 14 的那条反例）。
+    consumed: set[str] = set()
+    for sid in payload.subject_ids:
+        if not p.repeat_case and sid in consumed:
+            # 不带 detail：界面勾的就是这一行本身，名字它已经有了。
+            skipped.append(schemas.PlanLinkSkip(subject_id=sid, reason="duplicate_in_request"))
+            continue
+        # 第一次出现**无论结果如何**都算用掉这个名额 —— 记在这里而不是各分支末尾，
+        # 是因为漏掉任何一个 continue（比如判定不通过那条）就会让同一个坏 id 被判定两遍、
+        # 回执里冒出两条同 reason 的记录，界面数出来的 skipped 就对不上勾了多少条。
+        consumed.add(sid)
+        v = verdicts[sid]
+        if v.reason is not None:
+            # detail 只带**单条版同一条拒绝本来就回**的字段（停用的 details.name、
+            # 回收站这个区分位）；不硬凑字段 —— 有写入方没读方的列是本仓判据 1 禁的东西。
+            detail: dict[str, object] | None
+            if v.reason == "subject_disabled":
+                detail = {"name": str(v.name)}
+            elif v.recycled:
+                detail = {"recycled": True}
+            else:
+                detail = None
+            skipped.append(schemas.PlanLinkSkip(subject_id=sid, reason=v.reason, detail=detail))
+            continue
+        assert v.name is not None  # reason 为 None 时 name 必在（_classify_subject 的唯一出口）
+        built = _plan_link_plan(
+            plan=p,
+            project_id=payload.project_id,
+            subject_type=payload.subject_type,
+            subject_id=sid,
+            name=v.name,
+            env_id=env_override if env_override is not None else v.env_id,
+            taken_seqs=[*taken.get(sid, []), *inserted.get(sid, [])],
+            actor_id=ctx.user_id,
+        )
+        if built is None:
+            # 只剩 already_linked 这一支（库里已有且未开 repeat_case）。不带 detail：reason 已说尽，
+            # 多塞字段就是多养一份没人读的真相。形状改 None 哨兵后这里不需要再验码 ——
+            # 原先那句 `assert built == "already_linked"` 在 `python -O` 下整条被摘掉。
+            skipped.append(schemas.PlanLinkSkip(subject_id=sid, reason="already_linked"))
+        else:
+            ctx.db.add(built)
+            created += 1
+            inserted.setdefault(sid, []).append(built.seq)
+    await ctx.db.commit()
+    return schemas.PlanLinkBatchCreateOut(created=created, skipped=skipped)
 
 
 @service(
