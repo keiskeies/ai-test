@@ -6,11 +6,21 @@
 
 自建一次性 schema、用完即删，不碰演示库。
 
-用法（cwd=backend；只能验链尾那一条——脚本走 head → downgrade -1，传非链尾会当场拒跑）：
+用法（cwd=backend；链上任意一条都能验）：
     .venv/Scripts/python.exe scripts/check_migration_down.py 0071
 
+三步是 `upgrade {rev} → downgrade -1 → upgrade {rev}`，第 1 步升到**这条 rev 自己那一级**
+而不是 head。这两点各管一件事：
+- 升到自己那一级：快照 A 里没有后世的表（后世迁移还没跑），于是 A−B 差集就是「只属于这条
+  rev 的东西」，不会被后世建的表污染。
+- 第 2 步的 `downgrade -1` 从当前版本（= rev）往下走一步，跑的正是**这条 rev 自己的 down**。
+  第 1 步原先写死 `upgrade head`，于是只有链尾那条能被验；传链中间的 rev 只能拒跑
+  （0101/0102 登记进 EXPECT 时踩到的就是它）。而链上除了最新那条以外，每一条的 down
+  都在这种跑法里从没被执行过 —— 「迁移必带 downgrade」（migrations/README）这条规矩
+  此前只对一条迁移有真判据，其余几十条的 down 是纸面的。
+
 判定用的是**整库快照差集**（down 前后库里真少了什么）对 alembic 渲染出的这条 up 的 DDL，
-所以新加一条迁移只要登记 EXPECT（交叉核对）+ 让它是链尾，就能验；纯加列的迁移也有真断言。
+所以新加一条迁移只要登记 EXPECT（交叉核对）就能验；纯加列的迁移也有真断言。
 """
 from __future__ import annotations
 
@@ -207,7 +217,16 @@ EXPECT: dict[str, list[str]] = {
     # 0100 列表拖拽排序：十张表各加一列 sort（NOT NULL + server_default '0'，零回填）。
     # 没有新表，列由整库快照差集查。
     "0100": [],
-    # 0103 默认版本回填：只有 downgrade 认行用的账本表一张，五张业务表是纯 UPDATE。
+    # 0101 接口依赖关系（D505）：新建 api_definition_relation 一张表。
+    # 0102 计划执行完通知（S-7）：plan_record 纯加列，零回填。两条都是 0100 之后落地的，
+    # 当时只动了链尾没登记它们 —— 与 27a6d33 修的「漏登记 0098」同一个形状，一并补齐。
+    # 登记本不等于验过：这两条是**链中间**的 rev，旧版脚本只验链尾，传它们会当场拒跑
+    # （实测退出码 2）。第 9 行那段改完（升到 rev 自己那一级）才第一次真跑到它们的 down，
+    # 结果写在下面的 RUN 记录里 —— 没跑成之前就写「验过」是本文件开头说的那类假绿。
+    "0101": ["api_definition_relation"],
+    "0102": [],
+    # 0103 默认版本回填（业主 2026-12-13 裁定推翻 0065 的「旧数据不回填」）：
+    # 只有 downgrade 认行用的账本表一张，五张业务表是纯 UPDATE。
     # 用 op.create_table 建它就是为了这条能真判：裸 SQL 建表 alembic 渲染不出来，
     # want_tables 会是空清单，「down 没删账本」也照样绿（本文件开头记过这个假绿形状）。
     "0103": ["alembic_0103_version_backfill"],
@@ -294,13 +313,8 @@ def main(rev: str) -> int:
         print(f"FAIL: EXPECT[\"{rev}\"]={sorted(expected)} 与迁移源码里的 create_table="
               f"{want_tables} 不一致（清单与源码漂移，先对齐再跑）")
         return 2
-    # 脚本走的是 upgrade head → downgrade -1 → upgrade head，能脱的只有链尾那一条。
-    # 不钉这一句就拿 0020 来跑会得到「down 没删干净」——那不是 0020 的 down 坏了，是跑法不
-    # 对（头是 0021，-1 脱的是 0021）。宁可当场拒跑，也不给一条说不清的红。
-    head = ScriptDirectory.from_config(cfg).get_current_head()
-    if rev != head:
-        print(f"FAIL: 本脚本只能验链尾（downgrade -1 脱的就是链尾）；当前 head={head}，传 {rev} 验不到它")
-        return 2
+    # 三步都围绕**这一条 rev**（第 1/3 步升到它自己那一级，不是 head）：从 rev 往下
+    # `downgrade -1` 走一步，跑的就是这条 rev 自己的 down。链尾那条等价于原来的跑法。
 
     def admin_conn() -> pymysql.connections.Connection:
         return pymysql.connect(host=host, port=int(port or 3306), user=user, password=pw, autocommit=True)
@@ -346,9 +360,9 @@ def main(rev: str) -> int:
     want_t, want_c = set(want_tables), set(want_cols)
     want_c_txt = sorted(f"{t}.{c}" for t, c in want_c)
     try:
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, rev)
         a_t, a_c = snap()
-        print(f"1) upgrade head  → 版本 {version()}，{len(a_t)} 张表 / {len(a_c)} 列")
+        print(f"1) upgrade {rev}  → 版本 {version()}，{len(a_t)} 张表 / {len(a_c)} 列")
         miss_t = sorted(want_t - a_t)
         miss_c = sorted(f"{t}.{c}" for t, c in want_c - a_c)
         if miss_t or miss_c:
@@ -373,9 +387,9 @@ def main(rev: str) -> int:
         if made_t or made_c:
             fail(f"down 造出了 up 里没有的东西：表 {made_t} 列 {made_c}")
 
-        command.upgrade(cfg, "head")
+        command.upgrade(cfg, rev)
         c_t, c_c = snap()
-        print(f"3) 再 upgrade    → 版本 {version()}，{len(c_t)} 张表 / {len(c_c)} 列")
+        print(f"3) 再 upgrade {rev} → 版本 {version()}，{len(c_t)} 张表 / {len(c_c)} 列")
         if (c_t, c_c) != (a_t, a_c):
             back_c = sorted(f"{t}.{c}" for t, c in c_c - a_c)
             lost_c = sorted(f"{t}.{c}" for t, c in a_c - c_c)
