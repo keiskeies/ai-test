@@ -444,3 +444,50 @@ class AutoReReviewIn(BaseModel):
 
 class AutoReReviewOut(BaseModel):
     affected: int = 0
+
+
+# ══════════ F-10 反查轴：功能用例 → 覆盖它的评审 ══════════
+# 口径逐字对齐计划轴 `testplan/schemas.py` 的 PlanCaseRefs*（count 永远照报、明细按读位
+# 给不给），只是那边按 subject_ids 批量、这边按单条对象。行字段名与本批的缺陷轴
+# `DefectCaseRefItem`（num/title）同形 —— 两行的语义都是「引用方的头 + 一条关系信息」，
+# 不必各起一套前缀。评审列表已有的 `CaseReviewLinkOut` 用 review_num/review_name 是它自己的
+# 历史形状（它还要带 status/case_count/pass_rate，是详情卡不是反查行），本面不抄它。
+class ReviewCaseReferencesIn(BaseModel):
+    """HTTP 面是**单条查询**（scalar `case_id`），刻意不是 `case_ids: list`。
+
+    GET 把必填 list 摊成 query 会得到一条「路由存在但永远读不到入参」的路由，坑的完整实测
+    记录在 `ui_test/schemas.py` 的 `UiCaseReferencesIn` 与本批的 `DefectCaseReferencesIn`，
+    此处不抄第三份。本轮没有批量消费方（「查看引用」抽屉一次只问一个对象），不预建。
+    """
+
+    project_id: str
+    case_id: str
+
+
+class ReviewCaseRefItem(BaseModel):
+    review_id: str
+    # 项目内人读编号（uq_case_review_project_num；`review/models.py:52` 是 `Mapped[int]`）。
+    # 画它、不画裸 uuid —— 与评审列表 ID 列同一个数。
+    # **类型裁定：保持 int，不许改成 str。** 本面承诺按 num 升序 + review_id 次键输出
+    # （判据④，`services.py::review_case_references` 用 tuple 自然序排），写成 str 会让排序
+    # 变成字典序 —— num 由 `project_num_next` 单调取号、位数会长，字典序下
+    # `"100002" < "99999"`，「越早开的评审越靠前」这条承诺当场翻掉。测试侧的比对同样是
+    # JSON 整数（`tests/test_f10_defect_review_refs.py` 的
+    # `test_review_axis_reader_gets_details_with_result`）。与缺陷轴 `DefectCaseRefItem.num`
+    # 同裁定、同理由。
+    num: int
+    name: str
+    # CASE_RESULTS 码值：这条用例在**该评审里**的当前结论（关联行上的 result，唯一写入口是
+    # 提交/重审）。这条轴比计划轴多一个真信息：计划只回答「挂着」，评审还回答「评审到哪一步」。
+    # 中文由前端词表翻，后端不编（`web/src/shared/*Vocab.ts` 同一纪律）。
+    result: str
+
+
+class ReviewCaseReferencesOut(BaseModel):
+    items: list[ReviewCaseRefItem] = Field(default_factory=list)
+    # **永远照报**：被隐瞒时 items 为空但 total 是真数。「有 2 个评审覆盖它」和「没有任何评审
+    # 覆盖它」是两个必须分得开的结论，把前者画成后者会放人删掉正在被评审的用例。
+    total: int = 0
+    # 有引用但说不出是谁（缺 `review:review:read`）→ True。「查不到是哪个评审」要说出口，
+    # 不能退化成「没评审覆盖」这种会让人误删的假安慰（`_plan_ref_groups` 原话）。
+    details_hidden: bool = False

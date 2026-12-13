@@ -16,6 +16,7 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
 
 from app.core.errors import ApiError, OkOut, Page, paginate_page
+from app.core.permissions import match_perm
 from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.modules.review import schemas
@@ -1347,3 +1348,108 @@ async def review_distribution(payload: schemas.ReviewGetIn,
     # 承担多的在前，同量按名字排；没分派过的人不出现（分布说的是「谁干了多少」）。
     rows.sort(key=lambda x: (-x.assigned, x.name or x.user_id))
     return schemas.ReviewDistributionOut(reviewer_results=rows, **detail.model_dump())
+
+
+# ══════════════════ F-10：反查轴「这条用例被哪些评审覆盖」 ══════════════════
+
+
+@service(
+    perm="review:review:read", effect="read", name="review_case_references",
+    description="对象反查：这条功能用例被哪些评审覆盖（含各自当前结论；供「查看引用」抽屉与删除确认）。"
+                "无 review:review:read 时数量照报、明细隐瞒",
+    # dynamic_perm=True：静态 perm 只作 OpenAPI 投影占位，路由层不再 ctx.require。契约是
+    # 「任何项目成员 count 照报、只有评审读位看得到明细」，静态门会把没有读位的成员整请求
+    # 403 掉，连「有 2 个评审覆盖它」都报不出来，删除保护从「有引用但说不出」变形为
+    # 「查询被拒」。鉴权唯一体内：ensure_project_access（成员位）+ match_perm（明细位）。
+    # 与计划轴 plan_case_refs 同一判断（`testplan/services.py` 的 plan_case_refs 装饰器旁
+    # 有同一段理由）；GET 分支过去漏了这一豁免，由本批的 core/service.py 改动补齐。
+    # tool/resident 保持 False：这条面只管删除保护与抽屉，不进常驻 agent 工具箱
+    # （plan_case_refs 同口径 —— 它答的是「删它会不会牵连」，不是「帮我找个评审」）。
+    http={"method": "GET", "path": "/review-case-references", "tags": ["review"], "status": 200},
+    tool=False, resident=False, dynamic_perm=True,
+)
+async def review_case_references(payload: schemas.ReviewCaseReferencesIn,
+                                 ctx) -> schemas.ReviewCaseReferencesOut:
+    """F-10 评审轴反查：单条功能用例 → 覆盖它的评审（`num` 升序 + `review_id` 次键）。
+
+    口径逐字照抄计划轴 `plan_case_refs`：count 永远照报、明细按读位给不给、有引用但看不见
+    名字时 `details_hidden=True`，三态互不相同（见下）。不新发明。
+
+    1. **明细位取 `review:review:read`，不是 `review:module:read`**。派发简报第 2 发按
+       `review/services.py:296` 提名了后者，但那一行是 `review_module_tree`，它守的是
+       **评审模块树**（`CaseReviewModule`，另一张表、另一种对象）。本面明细行是评审头
+       （num/name），仓内「说出一个评审的名字」的门是 `review:review:read` ——
+       `review_list` / `review_get` / `review_case_list` / `review_case_history` 四条读面
+       逐字都用它（本文件内 grep 可查），`review:module:read` 全仓只出现在模块树那一族。
+       内置四枚角色下两者对任何用户同真同假（READONLY 的 `*:read` 都命中），差别只在自定义
+       角色：按被否掉的那个写，会把「列表页看不到的评审名」从这条反查面漏出去 ——
+       那是拿一条更窄的门去放行一份更宽的数据。静态 perm 也必须是同一个位：
+       计划轴的静态位 == 明细位，这条口径不在这里破例。
+    2. **这里没有「排除回收站」那一步 —— 不是漏了**。评审没有回收站：`review_delete` 是硬删，
+       且同事务显式删净 `CaseReviewResult` / `CaseReviewReviewer` / `CaseReviewCase` /
+       `CaseReviewFollower`（本文件内可查，全仓无外键，级联全靠写出来）。于是 join 出来的
+       评审行**必然是活的**，写一个 `recycled` 谓词只能是对不存在的列写 SQL。
+       `CaseReview.status` 那种「未开始/评审中/已完成」也不在这行上 —— 它是读时聚合、
+       库里没有这一列（`review/models.py` 表头），而且「已完成的评审」不是终态到可以忽略：
+       它照样挂着这条用例，删了用例，历史评审里的结论行就指向空（与计划轴的「归档不执行所以
+       不拦」判据不同，那条判据的依据是**不再执行**，评审没有这个性质）。
+    3. 与 `review_case_reviews`（`GET /functional-cases/{case_id}/reviews`，本文件内早于本刀
+       存在的同轴反查面）的分工：那条回的是详情卡形状（聚合 status / case_count / pass_rate，
+       无 total、无 details_hidden），位是 `ctx.require` —— 缺位整请求 403，所以它当不了删除
+       保护与「查看引用」抽屉的腿（那里要的正是「数得清但说不出」）。本面只回引用行 +
+       三态，不算聚合。**两条并存是有意的**，别把前者当重复实现「收敛」掉：它多出的
+       pass_rate 是详情页要的，本面缺 total 会谎报「没评审覆盖」。
+    4. 排序 `num` 升序 + `review_id` 次键：人读编号即「越早开的评审越靠前」，与评审列表默认
+       序同向；次键让同 num（uq_case_review_project_num 让这不可能）也保持序确定。
+
+    三态互不相同是本刀的立身之本：查过且为零 = `items=[]`/`total=0`/`details_hidden=false`；
+    有引用但看不见名字 = `items=[]`/`total=真数`/`details_hidden=true`；
+    非项目成员 = 403「无此项目权限」，连 count 都没有。
+
+    那条 403 在**本路由上由 `build_ctx` 出**（`core/service.py:346-348`，进 handler 之前），
+    本函数第一行那次归属检查对这个调用方走不到：它是**不经 `build_ctx` 的入口**的第二道防线
+    （agent 面的 `get_agent_ctx` 直接构造 ctx、`ToolDispatcher.call` 直调 handler，那条腿只有
+    这一道门）。两处抛的是同一个 code 与同一句话，从响应上永远分不出「这一格是谁拦的」，
+    所以不要在 HTTP 响应上加「一定是体内拦的」那种断言（要钉得走 ToolDispatcher 直调腿，
+    仓内先例 `test_d164_run_cancel_domain_perm.py`）；本刀只靠 R157 的源码扫描钉它的**存在性**。
+    **这段说明里刻意不写「函数名 + 左括号」的调用形状**：R157 扫的是整个函数源码（含 docstring），
+    这里写出括号会让「docstring 提一嘴」被当成「带了门」——正是它自己要防的那种假绿。
+    """
+    await ensure_project_access(ctx, payload.project_id)  # 只查归属，不 require 明细权限
+    assert ctx.db is not None
+    # 一趟查完覆盖这条用例的关联行 + 评审头。project_id 谓词两侧都要有：关联行与评审头各自
+    # 都带 project_id，只筛一边时「A 项目的关联行 + B 项目的评审」这种跨项目脏行会进桶
+    # （库里没外键拦不住，见 review/models.py 表头）。
+    links = (await ctx.db.execute(
+        select(CaseReviewCase).where(
+            CaseReviewCase.project_id == payload.project_id,
+            CaseReviewCase.case_id == payload.case_id,
+        )
+    )).scalars().all()
+    if not links:
+        return schemas.ReviewCaseReferencesOut(items=[], total=0, details_hidden=False)
+    reviews = {r.id: r for r in (await ctx.db.execute(
+        select(CaseReview).where(
+            CaseReview.id.in_([lnk.review_id for lnk in links]),
+            CaseReview.project_id == payload.project_id,
+        )
+    )).scalars().all()}
+    # join 不到的评审 = 已被硬删而关联行没跟干净（`review_delete` 之外还有别的删除入口时
+    # 就会留下这种行）。它不构成「删这条用例会牵连到谁」：点开就 404 的评审不是牵连，
+    # 列出来才是噪音。与缺陷轴 `defect_case_references` 的第 2 条口径同一判断。
+    found: list[tuple[int, str, str, str]] = []
+    for lnk in links:
+        r = reviews.get(lnk.review_id)
+        if r is not None:
+            found.append((r.num, r.id, r.name, lnk.result))
+    rows = sorted(found)
+    total = len(rows)
+    may_see = match_perm(ctx.perms, "review:review:read")
+    # 隐瞒时 items 必须是空列表而不是 None：调用方按「有行就画表」渲染，None 与 [] 在
+    # JSON 里是两种形状，前端会把它读成「请求坏了」。
+    items = ([schemas.ReviewCaseRefItem(review_id=rid, num=num, name=name, result=result)
+              for num, rid, name, result in rows] if may_see else [])
+    return schemas.ReviewCaseReferencesOut(
+        items=items, total=total,
+        details_hidden=not may_see and total > 0,
+    )

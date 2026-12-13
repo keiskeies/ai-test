@@ -438,3 +438,51 @@ class OrgDefectFlowOut(BaseModel):
     start_key: str
     statuses: list[DefectFlowStatusOut] = []
     transitions: list[DefectFlowEdgeOut] = []
+
+
+# ══════════ F-10 反查轴：用例 → 挂着它的缺陷 ══════════
+# 口径逐字对齐计划轴 `testplan/schemas.py` 的 PlanCaseRefs*（count 永远照报、
+# 明细按读位给不给），只是那边按 subject_ids 批量、这边按单条对象（理由见 In 的注释）。
+class DefectCaseReferencesIn(BaseModel):
+    """HTTP 面是**单条查询**（scalar `case_id`），刻意不是 `case_ids: list`。
+
+    路由由注册表投影而来，`core/service.py:568-591` 把 GET 的 payload 字段摊成 query
+    参数，而 FastAPI 把「注解是序列 + 有默认值」的字段当**请求体**（GET 没有体 ⇒ 值静默
+    停在默认值），必填 list 则连 query 参数都登记不上。写出来会得到一条「路由存在但永远
+    读不到入参」的路由 —— 同一个坑在 `ui_test/schemas.py:630-641` 已实测记录过一次，
+    批量口径一律住 `http=None` 的内部件（`ui_case_refs` / `scenario_case_refs` 同构）。
+    本轮没有批量消费方（抽屉一次只问一个对象，见 `web/src/api/references.ts`），不预建。
+    """
+
+    project_id: str
+    # 词表外当场 422（pattern 由 DEFECT_CASE_TYPES 生成，不抄字面量）。刻意不静默回空桶：
+    # 空桶会被调用方读成「没有缺陷挂着它，放心删」，那是比 422 危险得多的静默漏拦
+    # （计划轴 plan_case_refs 同一判断，`testplan/services.py:1733-1741`）。
+    case_type: str = Field(pattern=_CASE_TYPE_PATTERN)
+    case_id: str
+
+
+class DefectCaseRefItem(BaseModel):
+    defect_id: str
+    # 项目内人读编号（100001 起，`models.py:120` 是 `Mapped[int]`）。前端列表 ID 列画它、
+    # 不画裸 uuid —— 与缺陷列表 `defect_list` 的 ID 列同一个数（D192 口径）。
+    # **类型裁定：保持 int，不许改成 str。** 本面承诺按 num 升序输出（判据④：越早提的越靠前，
+    # `services.py::_defect_ref_rows` 用 tuple 自然序排），写成 str 会让排序变成字典序 ——
+    # num 从 100001 起、理论上可长到 6 位以上（`project_num_next` 单调取号，项目内不复用），
+    # 字典序下 `"100002" < "99999"`，「越早的越靠前」这条承诺当场翻掉。测试侧的比对同样是
+    # JSON 整数（`tests/test_f10_defect_review_refs.py` 的 `test_defect_axis_reader_gets_details`）。
+    num: int
+    title: str
+    # 原样输出工作流码值（DEFECT_STATUSES 或项目自定义 key，D267 起）；中文由前端词表翻，
+    # 查不到就渲染原文，后端不编中文（`web/src/shared/*Vocab.ts` 同一纪律）。
+    status: str
+
+
+class DefectCaseReferencesOut(BaseModel):
+    items: list[DefectCaseRefItem] = Field(default_factory=list)
+    # **永远照报**：被隐瞒时 items 为空但 total 是真数。「有 3 个缺陷挂着它」和
+    # 「没缺陷挂着它」是两个必须分得开的结论，把前者画成后者会放人删掉被引用的用例。
+    total: int = 0
+    # 有引用但说不出是谁（缺 `defect:defect:read`）→ True。「查不到是哪个」要说出口，
+    # 不能退化成「没挂着」这种会让人误删的假安慰（`_plan_ref_groups` 原话）。
+    details_hidden: bool = False

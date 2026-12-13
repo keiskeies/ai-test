@@ -32,6 +32,7 @@ from sqlalchemy import column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, Page, paginate_page
+from app.core.permissions import match_perm
 from app.core.registry import REGISTRY
 from app.core.service import (
     ServiceResult,
@@ -1271,3 +1272,110 @@ async def defect_export(payload: schemas.DefectExportIn, ctx) -> schemas.DefectE
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     return schemas.DefectExportOut(filename="defects-" + stamp + ".csv",
                                    content="\ufeff" + buf.getvalue(), exported=len(rows), notes=notes)
+
+
+# ══════════════════ F-10：反查轴「这个用例被哪些缺陷挂着」 ══════════════════
+
+
+@service(
+    perm="defect:defect:read", effect="read", name="defect_case_references",
+    description="对象反查：这个用例被哪些缺陷挂着（供「查看引用」抽屉与删除确认）。"
+                "无 defect:defect:read 时数量照报、明细隐瞒",
+    # dynamic_perm=True（同 defect_org_flow_get，本文件内就有先例）：静态 perm 只作 OpenAPI
+    # 投影占位，路由层不再 ctx.require。契约是「任何项目成员 count 照报、只有缺陷读位看得到
+    # 明细」，静态门会把没有 defect:defect:read 的成员整请求 403 掉，连「有 3 个缺陷挂着它」
+    # 都报不出来，删除保护从「有引用但说不出」变形为「查询被拒」。鉴权唯一体内：
+    # ensure_project_access（成员位）+ match_perm（明细位），与计划轴 plan_case_refs 同一判断
+    # （`testplan/services.py` 的 plan_case_refs 装饰器旁有同一段理由）。GET 分支过去漏了
+    # 这一豁免，由本批的 core/service.py 改动补齐。
+    # tool/resident 保持 False：这条面只管删除保护与抽屉，不进常驻 agent 工具箱
+    # （plan_case_refs 同口径 —— 它答的是「删它会不会牵连」，不是「帮我找个缺陷」）。
+    http={"method": "GET", "path": "/defect-case-references", "tags": ["defect"], "status": 200},
+    tool=False, resident=False, dynamic_perm=True,
+)
+async def defect_case_references(payload: schemas.DefectCaseReferencesIn,
+                                 ctx) -> schemas.DefectCaseReferencesOut:
+    """F-10 缺陷轴反查：单条用例 → 挂着它的缺陷（`num` 升序 + `defect_id` 次键）。
+
+    口径逐字照抄计划轴 `plan_case_refs`：count 永远照报、明细按 `defect:defect:read` 给不给、
+    有引用但看不见名字时 `details_hidden=True`。不新发明。逐条判据：
+
+    1. `case_type` 词表外 ⇒ pydantic pattern 当场 422（`_CASE_TYPE_PATTERN` 由
+       `DEFECT_CASE_TYPES` 生成，不抄字面量）。刻意不静默回空桶：空桶会被调用方读成
+       「没有缺陷挂着它，放心删」，那是比 422 危险得多的静默漏拦（`plan_case_refs` 同一判断）。
+    2. **关联行指向的缺陷已被彻底删除 → 那一行 join 不到，自然不进桶**。与反方向的
+       `defect_link_list` 的「保留关联行并标 case_exists=false」**刻意不同**：那条面是
+       「这个缺陷关联了哪些用例」的管理视图，要点开每一行，所以必须把断链说出来；这一条面
+       回答的是「删它会不会牵连到谁」，一个点开就 404 的缺陷**不构成牵连**，列出来才是噪音。
+       （差异写在这里，否则下一个人会当成 bug「修」掉。）正常路径下 `_purge_one` 同事务删净
+       关联行、根本不留这种行；留得下来只有「别的删除入口没清干净」，那正是本条要兜住的形状。
+    3. **回收站里的缺陷不进桶**（`Defect.recycled == True` 排除）：回收站里的缺陷不是活跃
+       工作项，删掉用例不会有人在被回收的缺陷上被打扰。与计划轴「只数未归档计划」是同一判据
+       ——**终态对象不构成悬空引用**（`plan_case_refs` docstring 原话）。注意这与 `status`
+       无关：`recycled` 与 `status` 是两轴（`models.py` 那一大段注释），终态工作流状态
+       （closed/rejected）**不**排除 —— 已关闭的缺陷照样挂着这条关联行，用户会拿它追溯。
+    4. 排序 `num` 升序 + `defect_id` 次键：人读编号即「越早提的越靠前」，与缺陷列表同向；
+       次键让同 num（uq_defect_project_num 让这不可能）也保持序确定。
+    5. 隐瞒时 `items=[]`、`total=真数`、`details_hidden=True`。
+
+    三态互不相同是本刀的立身之本：查过且为零 = `items=[]`/`total=0`/`details_hidden=false`；
+    有引用但看不见名字 = `items=[]`/`total=真数`/`details_hidden=true`；
+    非项目成员 = 403「无此项目权限」，连 count 都没有。
+
+    那条 403 在**本路由上由 `build_ctx` 出**（`core/service.py:346-348`，进 handler 之前），
+    本函数第一行那次归属检查对这个调用方走不到：它是**不经 `build_ctx` 的入口**的第二道防线
+    （agent 面的 `get_agent_ctx` 直接构造 ctx、`ToolDispatcher.call` 直调 handler，那条腿只有
+    这一道门）。两处抛的是同一个 code 与同一句话，从响应上永远分不出「这一格是谁拦的」，
+    所以不要在 HTTP 响应上加「一定是体内拦的」那种断言（要钉得走 ToolDispatcher 直调腿，
+    仓内先例 `test_d164_run_cancel_domain_perm.py`）；本刀只靠 R157 的源码扫描钉它的**存在性**。
+    **这段说明里刻意不写「函数名 + 左括号」的调用形状**：R157 扫的是整个函数源码（含 docstring），
+    这里写出括号会让「docstring 提一嘴」被当成「带了门」——正是它自己要防的那种假绿。
+    """
+    await ensure_project_access(ctx, payload.project_id)  # 只查归属，不 require 明细权限
+    assert ctx.db is not None
+    rows = await _defect_ref_rows(ctx.db, payload.project_id, payload.case_type, payload.case_id)
+    total = len(rows)
+    may_see = match_perm(ctx.perms, "defect:defect:read")
+    # 隐瞒时 items 必须是空列表而不是 None：调用方按「有行就画表」渲染，None 与 [] 在
+    # JSON 里是两种形状，前端会把它读成「请求坏了」。
+    items = ([schemas.DefectCaseRefItem(defect_id=d, num=n, title=t, status=s)
+              for n, d, t, s in rows] if may_see else [])
+    return schemas.DefectCaseReferencesOut(
+        items=items, total=total,
+        details_hidden=not may_see and total > 0,
+    )
+
+
+async def _defect_ref_rows(db, project_id: str, case_type: str,
+                           case_id: str) -> list[tuple[int, str, str, str]]:
+    """挂着这条用例的**活跃**缺陷，回 [(num, defect_id, title, status)]，已按 num 升序。
+
+    `defect_link_list` 是「缺陷 → 它的用例」，那是方向反过来的一面；这一面必须新写 SQL
+    （`WHERE case_type=:t AND case_id=:i`）。关联表在 `(defect_id, case_id, case_type)` 上
+    有唯一键，`case_id` 侧的过滤走不了那个键的**前缀** —— 但 `case_id` 单列索引早就在
+    （`migrations/versions/0027_defect.py:65` 的 `index=True`，`models.py:218` 的列注释
+    写的就是「这个方向的索引服务反查」），所以这里**不需要**再加索引，别照本行早期版本
+    那句「不为此加索引」去补一枚重复的。真正让它便宜的是基数：单条用例的关联行个位数。
+
+    先查关联行再按 id 取缺陷头（而不是 join）：两张表都得各自带 `project_id` 谓词，
+    库里无外键，只筛一边时「A 项目的关联行 + B 项目的缺陷」这种跨项目脏行会进桶。
+    """
+    link_defect_ids = list(dict.fromkeys(
+        (await db.execute(
+            select(DefectCaseLink.defect_id).where(
+                DefectCaseLink.project_id == project_id,
+                DefectCaseLink.case_type == case_type,
+                DefectCaseLink.case_id == case_id,
+            )
+        )).scalars().all()))
+    if not link_defect_ids:
+        return []
+    defects = (await db.execute(
+        select(Defect).where(
+            Defect.id.in_(link_defect_ids),
+            Defect.project_id == project_id,
+            Defect.recycled.is_(False),  # 判据③：回收站里的缺陷不算牵连
+        )
+    )).scalars().all()
+    # 判据②：in_ 之后拿不到的行 = 缺陷已被删而关联行留了下来，不进桶。
+    return sorted((d.num, d.id, d.title, d.status) for d in defects)

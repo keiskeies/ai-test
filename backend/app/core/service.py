@@ -558,7 +558,47 @@ def _add_route(router: APIRouter, spec: ToolSpec, get_db_dep, get_user_dep, user
             db = kw.pop("db")
             user = kw.pop("user")
             ctx = await build_ctx(db, user, kw, entry="http")
-            ctx.require(spec.perm)
+            # D164 的豁免此前只落在 body 方法那一支（上面 `if not spec.dynamic_perm`），
+            # GET 这支漏了：装饰器 docstring 写的是「dynamic_perm → 路由/工具派发跳过静态门」，
+            # 不分方法。真正逼出这条的是后来这类「count 照报、明细按读位给不给」的 GET 反查面
+            # （defect_case_references / review_case_references）：静态位是**域读位**，
+            # 缺位的项目成员会在这一行整请求 403，连「有 3 个缺陷挂着它」都报不出来，
+            # 删除保护从「有引用但说不出」变形为「查询被拒」—— 与 plan_case_refs
+            # （testplan/services.py:1743-1752）定死的口径正好相反。
+            #
+            # 这条豁免会改掉两条既有路由的答案，被改到的是两条收件箱路由：
+            # GET + dynamic_perm 共 9 条（REGISTRY 实测），其中入参顶层带 project_id 的既有路由
+            # 只有 notify_inbox_list（GET /notify-inbox）与 notify_inbox_count
+            # （GET /notify-inbox/unread-count）。原因是 build_ctx 的 `perms = {"auth:*"}`
+            # 只在**payload 不带 project_id** 的 else 支（:349-352 的 R30）；带 project_id 时走
+            # :346 的 resolve_project_perms，拿到的是项目作用域集合 = 该成员角色的位集并上
+            # `-system:*`（iam/project_services.py:55-57 与 :398-411，非成员在那里已经是 None
+            # ⇒ :348 先 403，走不到这一行）。而角色位集命中 `auth:self` 的条件很窄：
+            # 只有含 `*` / `auth:*` 那类前缀通配才命中，`*:read` 按尾词匹配（core/permissions.py
+            # :20-21 要 perm 以 `:read` 结尾）而 auth:self 不以它结尾 ⇒ 内置 READONLY
+            # （iam/roles.py:15 = `["*:read"]`）不命中，自定义角色只要没写 `*` 或 `auth:*`
+            # 也一律不命中（`["*:read","-defect:*"]` 这种形状就不命中）。于是下面这两行让
+            # 「项目成员 + 角色位集不含 auth:* + 请求带 project_id」这一格
+            # **从 403 insufficient_permission 变成 200**。
+            #
+            # 这个变化是有意的放行，理由三条：① 两条 handler 体内只按 `receiver_id ==
+            # ctx.user_id` 收行（list 与 count 共用出处 _base_conds，
+            # modules/notify/inbox_services.py:97，list 在 :122、count 经 _unread 在 :106），
+            # 放行拿到的是自己的盒子，跨租户做不到；② 那个 403 本来就是错的答案 —— 收件箱的
+            # 归属人是 receiver 而不是项目（inbox_schemas 口径 ③），R157 白名单里这三条的
+            # 逐字理由就在 tests/test_r157_project_scope_coverage.py:89-105（理由注释 + 三条
+            # 条目），那里甚至论证了
+            # 「补项目门会把退群用户读自己的历史消息打成 403」；③ 其余 5 条（personal_* ×4 +
+            # project_recycle_list）入参没有 project_id，恒走 :349-352 的 else 支，
+            # perms 必含 auth:*（管理员是 `*`），所以这两行删不删，那 5 条一条请求的答案都不变。
+            # 新行为由 tests/test_f10_defect_review_refs.py 的
+            # test_inbox_self_scoped_routes_pass_for_project_role_without_auth_perm 钉住：
+            # 有人觉得这里该回 403，必须显式改那条测试。
+            #
+            # 安全性没有放宽：认证依赖（get_user_dep）与 build_ctx 的项目归属门
+            # （带 project_id 时非成员 403）都不在这一行里，摘掉的只是那条静态位比对。
+            if not spec.dynamic_perm:
+                ctx.require(spec.perm)
             return _dump(await spec.handler(spec.model.model_validate(kw), ctx))
 
         endpoint.__name__ = "get_" + spec.name

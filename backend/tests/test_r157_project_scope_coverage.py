@@ -88,8 +88,14 @@ _WHITELIST: dict[str, str] = {
                         "那时把已在跑的 run 打成 403 不是「更安全」，是让已授权执行没有终态。",
     # D329（站内信收件箱，审计 A1）：三条端点入参模型顶层都带 `project_id: str | None`，但
     # project_id 只是「我这条消息属于哪个项目」的可选筛选，**不是权限边界**（inbox_schemas
-    # doc 口径 ③）。真正的边界在 receiver——六端点全部以 `NotifyInbox.receiver_id == ctx.user_id`
-    # 起手（inbox_services 逐处可查），只读/写当前登录人自己的行。若在这里补
+    # doc 口径 ③）。真正的边界在 receiver：notify 模块里 `auth:self` 的收件箱端点是 **5** 条
+    # （遍历 REGISTRY 按 perm 列得：list / count / read / read_all / delete；notify_channel_*
+    # 与 notify_subscription_* 是另外两族，不是收件箱），五条都只读/写当前登录人自己的行，
+    # 谓词落点两处可 grep：① 共用出处 `_base_conds` 的第一条 cond 就是
+    # `NotifyInbox.receiver_id == user_id`（inbox_services.py:97），list 在 :122、count 经
+    # `_unread` 在 :106、read_all 在 :197 各自调它；② 在自己语句里直接写的三处 ——
+    # `_read` 的认领 SELECT :173 与 UPDATE 的 where :180、`_delete` 的 :214。
+    # 若在这里补
     # `ensure_project_access(ctx, payload.project_id)` 会引入真回归：用户退出项目 A 后仍应
     # 读得到自己 A 项目的历史消息，而带门会因「非成员」打成 403。project_id 为 None（跨项目
     # 全清/全部）时更无从校验。故豁免，与 fake_error_rules 的「运行期不再查门」同形：
