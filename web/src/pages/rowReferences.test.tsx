@@ -29,16 +29,25 @@ Object.defineProperty(window, "matchMedia", {
 });
 class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
 (globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = NoopResizeObserver;
+// functionalCases 页要用到的两份 jsdom 缺口（本站测试文件同款）：滚动与导出用的 Blob URL。
+// 桩在这里是文件级的，一次补齐，别在每个 describe 里各补一遍（漏一个就是一句红）。
+window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
+URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createObjectURL;
+URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
 
 import ScenesPage from "./scenes";
 import UiCasesPage from "./uiCases";
 import AdbCasesPage from "./adbCases";
 import PerformanceCasesPage from "./performanceCases";
+import FunctionalCasesPage from "./functionalCases";
+import CaseList from "../api/CaseList";
 import { useAuth } from "../auth/store";
 import type { ScenarioListRow } from "../api/scene";
 import type { UiCaseListRow } from "../api/ui";
 import type { AdbCaseOut } from "../api/adbCase";
 import type { PerfCase } from "../api/performance";
+import type { CaseRow as FunctionalCaseRow } from "../api/functional";
+import type { ApiDef, CaseRow as ApiCaseRow } from "../api/api";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -437,6 +446,196 @@ describe("performanceCases.tsx 行菜单「查看引用」", () => {
     // （另三站的回收腿先开过正常行的菜单，那边只能查 lastMenu()）。
     expect(screen.queryByTestId("perf-row-actions-more")).toBeNull();
     expect(document.querySelectorAll('[data-testid^="perf-row-refs"]').length).toBe(0);
+    expect(refReqs()).toHaveLength(0);
+  });
+});
+
+// ── CaseList.tsx（接口详情页的用例页签）：api_case ⇒ 两轴都发 ───────────────────
+// api_case **在** SCENARIO_AXIS_ENDPOINT 里（api/references.ts:191，idParam=case_id），
+// 所以这一站和 perf/functional 相反：**两轴都要发**，少一发就是少问了一遍「谁还引用它」。
+//
+// 这一站另有一条别的站没有的形状：`acts` 只剩一个把手时它画一颗裸钮（不画 ⋯），
+// 一个都没有时整格 return null。加了「查看引用」之后：
+//  · 主操作必须由「第一个**非引用**动作」决定，否则一个只有回收位的人的主操作会从
+//    「回收」变成「查看引用」——那是改了本站主操作，而不是加了个次要动作（下面第 2 条）；
+//  · 一个写位都没有的人以前在这一格**什么都没有**，现在会多出一颗「查看引用」裸钮，
+//    这是本车带来的可见变化，得有人钉住它（第 3 条）。
+// 本站不收 MemoryRouter：组件只用 shared/deepLink.ts 的 useRowDeepLink（纯 react，
+// 该模块第 15 行只 import react），渲染形状照 CaseList.test.tsx 直接挂。
+describe("CaseList.tsx 行菜单「查看引用」", () => {
+  const DEF: ApiDef = {
+    id: "d1", project_id: "p1", module_id: null, name: "查询订单", method: "GET",
+    path: "/order/{id}", request: null, status: "complete", version: 1,
+    owner_id: null, project_public: true,
+  };
+  function apiCase(id: string, over: Partial<ApiCaseRow> = {}): ApiCaseRow {
+    return { id, project_id: "p1", definition_id: "d1", name: "已支付订单" + id, priority: "P0",
+      request: null, assertions: [], dataset_id: null, sort: 1, status: "normal",
+      effective_request: { method: "GET", url: "https://x.test/order/1" } as never, ...over };
+  }
+  /** 回收腿按 URL 上的 `recycled=true` 分池（本站的组装点：CaseList.tsx 的 listPath）。 */
+  function mockApiCases(pages: { normal: ApiCaseRow[]; recycled: ApiCaseRow[] }): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (/\/api-cases\?/.test(url) && method === "GET") {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+        return resp({ items: pool, next_cursor: null, total: pool.length });
+      }
+      if (url.includes("/datasets?")) return resp({ items: [], next_cursor: null });
+      reqs.push({ url, method, body });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("点开 → 计划轴带 subject_type=api_case，场景轴走 /scenario-references?case_id=", async () => {
+    mockApiCases({ normal: [apiCase("c1")], recycled: [] });
+    render(<CaseList def={DEF} envId={null} perms={["*"]} />);
+    await screen.findByTestId("case-row-actions");
+    await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-row-refs");
+    fireEvent.click(menuItem("case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    const plan = refReqs().find((r) => r.url.includes("/plan-case-refs"))!;
+    expect(plan.method).toBe("POST");
+    expect(plan.body).toEqual({ project_id: "p1", subject_type: "api_case", subject_ids: ["c1"] });
+    expect(refReqs().find((r) => r.url.includes("/scenario-references"))!.url)
+      .toContain("/api/v1/scenario-references?project_id=p1&case_id=c1");
+    await screen.findByTestId("references-tabs");
+    // 本站没有 useAuth —— projectId 只能来自 def.project_id。标题那句说的是这一行，
+    // 且限定在 header 内（对象名同时是列表行名，摊到 body 上断言就是假绿）。
+    expect(drawerHeader().textContent).toContain("已支付订单c1");
+  });
+
+  it("只有 api:case:delete 位：主操作仍是「回收」，「查看引用」在 ⋯ 里", async () => {
+    mockApiCases({ normal: [apiCase("c1")], recycled: [] });
+    render(<CaseList def={DEF} envId={null} perms={["api:case:delete"]} />);
+    await screen.findByTestId("case-row-actions");
+    // 主操作就是那颗画在 primary 位的钮：文案必须是「回收」。它一旦被「查看引用」顶掉，
+    // 一个只有回收位的人打开这一格看到的第一个动作就不再是「我删得掉吗」了。
+    expect(screen.getByTestId("case-del").textContent).toContain("回收");
+    await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-row-refs");
+    expect(menuItem("case-row-refs"), "⋯ 里少了查看引用").toBeTruthy();
+    // 反证：这层菜单里**没有**「回收」——它在 primary 位。掉进 ⋯ 就说明主操作换了人。
+    expect(menuItem("case-del"), "回收掉进 ⋯ 里 = 查看引用成了主操作").toBeNull();
+    // 它确实只是读面动作：点开之后两发都是引用查询，一条写请求都没有。
+    fireEvent.click(menuItem("case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    expect(reqs.some((r) => r.url.split("?")[0].endsWith("/delete"))).toBe(false);
+  });
+
+  it("一个写位都没有：这一格画一颗「查看引用」裸钮，没有 ⋯（F-10 带来的可见变化）", async () => {
+    mockApiCases({ normal: [apiCase("c1")], recycled: [] });
+    render(<CaseList def={DEF} envId={null} perms={["api:case:read"]} />);
+    // 这一条从头到尾没展开过菜单，且只有一行 ⇒ 全站查 ⋯ 是安全的（perf 回收腿同款前提）。
+    const bare = await screen.findByTestId("case-row-refs");
+    expect(bare.textContent).toContain("查看引用");
+    expect(screen.queryByTestId("case-row-actions-more")).toBeNull();
+    fireEvent.click(bare);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+  });
+
+  it("回收行菜单里没有「查看引用」，一条引用请求都不发", async () => {
+    mockApiCases({ normal: [apiCase("c1")], recycled: [apiCase("c9", { name: "旧用例" })] });
+    render(<CaseList def={DEF} envId={null} perms={["*"]} />);
+    await screen.findByTestId("case-row-actions");
+    fireEvent.click(screen.getByTestId("case-recycled-toggle"));
+    await waitFor(() => expect(screen.getAllByTestId("case-row-actions").length).toBeGreaterThan(0));
+    // 回收行的菜单是 恢复 + 彻底删除：拿 case-purge 当「菜单真展开了」的同步点
+    await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-purge");
+    expect(lastMenu().textContent, "回收这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    expect(refReqs()).toHaveLength(0);
+  });
+});
+
+// ── functionalCases：functional_case ⇒ **只有计划轴**，不发场景轴 ────────────────
+// 与 perf 同一条依据：api/references.ts:190-195 的 SCENARIO_AXIS_ENDPOINT 只有
+// api_case / scenario / ui_case / adb_case 四个键，没有 functional_case —— 功能用例
+// 物理上没法被场景步骤引用，发出去恒回空 ⇒ 恒空页签是假话。
+// 注意本站回收判定是 `r.recycled`（布尔字段），不是别站的 `status === "recycled"`。
+describe("functionalCases.tsx 行菜单「查看引用」", () => {
+  function fcRow(id: string, over: Partial<FunctionalCaseRow> = {}): FunctionalCaseRow {
+    return { id, num: 100001, project_id: "p1", module_id: "m1", template_id: "tpl1",
+      name: "用例" + id, priority: "P2", description: null, precondition: null, steps: [],
+      remark: null, case_status: "prepare", recycled: false, custom_fields: {},
+      owner_id: null, owner_name: null, tags: [],
+      created_by: "u1", created_by_name: "张三", updated_by: "u1", updated_by_name: "张三",
+      created_at: null, updated_at: null, ...over };
+  }
+  // 工具条形状与 functionalCases.test.tsx 同源：supported_view_types 不含 functional_case
+  // 时整块按「本页不支持」画，会把「桩没 mock 到」演成「功能不存在」。
+  const FC_META = { view_type: "functional_case",
+    fields: [{ field: "name", label: "用例名称", kind: "text", ops: ["CONTAINS"] }],
+    supported_view_types: ["functional_case"], view_label: "功能用例",
+    operators: [], labels: {}, kinds: {}, unavailable: {} };
+  const TPL = { id: "tpl1", project_id: "p1", scene: "functional", name: "系统默认（功能用例）",
+    description: null, internal: true, is_default: true, sort: 0, field_count: 0,
+    created_at: null, updated_at: null };
+  function mockFc(pages: { normal: FunctionalCaseRow[]; recycled: FunctionalCaseRow[] }): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (/\/functional-cases\?/.test(url) && method === "GET") {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+        return resp({ items: pool, next_cursor: null, total: pool.length });
+      }
+      if (url.includes("/functional-cases/stats") && method === "POST") {
+        return resp({ total: 0, recycled_total: 0, group_by: "priority", groups: [] });
+      }
+      if (url.includes("/functional-case-summary-batch") && method === "POST") {
+        return resp({ items: [], total: 0 });
+      }
+      if (url.includes("/functional-modules/tree")) {
+        return resp({ tree: [{ id: "m1", parent_id: null, name: "登录模块", sort: 0,
+          status: "normal", case_count: 1, children: [] }], recycled: [] });
+      }
+      if (url.includes("/templates?")) return resp({ items: [TPL] });
+      if (/\/templates\/tpl1(\?|$)/.test(url)) return resp({ ...TPL, fields: [] });
+      if (url.includes("/filter-meta")) return resp(FC_META);
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/members")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      reqs.push({ url, method, body });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+    // P2 列默认收起（本站测试同款）：不写这份列偏好，收起列会在 jsdom 里少渲染几列，
+    // 与本文件其它站的 beforeEach 保持同一口径。
+    localStorage.setItem("tp.listCols.functional_case", JSON.stringify({ hidden: [] }));
+  }
+
+  it("点开 → 只发计划轴一发，页签条里只有「计划」", async () => {
+    mockFc({ normal: [fcRow("c1")], recycled: [] });
+    render(<MemoryRouter><FunctionalCasesPage /></MemoryRouter>);
+    await screen.findByTestId("fc-row-open");
+    await openMenu(() => screen.getAllByTestId("fc-row-actions-more"), "fc-row-refs");
+    fireEvent.click(menuItem("fc-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(1));
+    expect(refReqs()[0].url).toContain("/api/v1/plan-case-refs");
+    expect(refReqs()[0].body)
+      .toEqual({ project_id: "p1", subject_type: "functional_case", subject_ids: ["c1"] });
+    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）
+    expect(reqs.some((r) => r.url.includes("-references?"))).toBe(false);
+    const tabs = await screen.findByTestId("references-tabs");
+    expect(within(tabs).getByTestId("references-tab-plan")).toBeTruthy();
+    expect(within(tabs).queryByTestId("references-tab-scenario")).toBeNull();
+    expect(drawerHeader().textContent).toContain("用例c1");
+  });
+
+  it("回收行（r.recycled）菜单里没有「查看引用」，一条引用请求都不发", async () => {
+    mockFc({ normal: [fcRow("c1")], recycled: [fcRow("c9", { recycled: true })] });
+    render(<MemoryRouter><FunctionalCasesPage /></MemoryRouter>);
+    await screen.findByTestId("fc-row-open");
+    // 回收站入口：有模块管理权时左树那枚是唯一入口，否则工具栏那枚兜底（本站测试同款取法）
+    fireEvent.click(recycledToggle("fc-recycled"));
+    await openMenu(() => screen.getAllByTestId("fc-row-actions-more"), "fc-purge");
+    expect(lastMenu().textContent, "回收这一层菜单里冒出了查看引用").not.toContain("查看引用");
     expect(refReqs()).toHaveLength(0);
   });
 });

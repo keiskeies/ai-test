@@ -17,6 +17,10 @@ import AdminTable from "../ui/AdminTable";
 import CellMain from "../ui/CellMain";
 import RowActions from "../ui/RowActions";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
+// F-10 接线：行菜单「查看引用」。本页传 functional_case ⇒ 只有计划轴一发
+// （POST /plan-case-refs）——场景轴的反查表 SCENARIO_AXIS_ENDPOINT 里没有 functional_case
+// （web/src/api/references.ts:190-195：功能用例物理上没法被场景步骤引用），不画恒空页签。
+import ReferencesDrawer from "../ui/ReferencesDrawer";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
@@ -596,6 +600,9 @@ function CasesList() {
   const [purge, setPurge] = useState<CaseRow | null>(null);
   const [purgeName, setPurgeName] = useState("");
   const [purging, setPurging] = useState(false);
+  // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
+  // 要显示看的是谁，拿 id 回当前页的列表里查名字是第二次真相（翻过页后就查不到了）。
+  const [refsRow, setRefsRow] = useState<CaseRow | null>(null);
   // D232：批量编辑（优先级/模块）。勾选只在「有写位 + 非回收站」时出现；
   // 每次列表重取都清空勾选——不在看不见的行上暗改（D395 起「选择所有数据」是显式例外：
   // 用户主动选了跨页全量，切页保留；换筛选则退出并清空）。
@@ -1466,6 +1473,13 @@ function CasesList() {
                     onClick: () => { setPurge(r); setPurgeName(""); },
                   }] : []),
                 ] : [
+                  // F-10「查看引用」排在改写动作（编辑/回收）之前（RowActions 的「查看 → 修改 →
+                  // 危险」序；本站主操作是「详情」，它已在 primary 位，不占 items）。
+                  // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+                  // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+                  // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+                  // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                  { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
                   ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "fc-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
                   ...(canDelete ? [{
                     key: "del", label: "回收", danger: true, separatorBefore: true, testId: "fc-del",
@@ -1761,6 +1775,15 @@ function CasesList() {
             </ul>
           )}
         </ModalShell>
+
+        {/* F-10 查看引用：每页挂一次（不是每行一次）——请求由抽屉按当前行发，挂在行渲染里就是
+            N 份并发请求与 N 个抽屉实例。open 只认 refsRow 是否为空，所以关掉抽屉只需
+            setRefsRow(null)，不需要额外的布尔状态（两个状态会不同步）。挂的位置和上面那批
+            ModalShell 同级：列表/脑图两个分支之外（那两个分支各自被条件包住，切视图时抽屉会
+            跟着卸载，正打开的引用抽屉就没了）。 */}
+        <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+          objectType="functional_case" objectId={refsRow?.id ?? ""} projectId={pid}
+          objectName={refsRow?.name} />
 
       </div>
     </div>

@@ -32,6 +32,9 @@ import ModalShell from "../ui/ModalShell";
 import type { ColumnsType } from "antd/es/table";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+// F-10 接线：行菜单「查看引用」。本页传 api_case ⇒ api/references.ts 发计划轴
+// （POST /plan-case-refs）+ 场景轴（GET /scenario-references?case_id=）两发。
+import ReferencesDrawer from "../ui/ReferencesDrawer";
 
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -292,6 +295,9 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   const [tablePage, setTablePage] = useState(1);
   const [purge, setPurge] = useState<CaseRow | null>(null);
   const [purgeName, setPurgeName] = useState("");
+  // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
+  // 要显示看的是谁，拿 id 回当前页的 rows 里查名字是第二次真相（翻过页后就查不到了）。
+  const [refsRow, setRefsRow] = useState<CaseRow | null>(null);
   const [purging, setPurging] = useState(false);
   // 回收 409「被场景引用」的拦截态（D86）：非空即弹窗，force 成功后清空
   const [blocked, setBlocked] = useState<{ case: CaseRow; details: ScenarioBlockDetails } | null>(null);
@@ -1081,13 +1087,20 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
           </Tooltip>) },
       // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
-      // 数组顺序即优先级：运行 > 调试 > 转压测 > 编辑，危险项（回收/彻底删除）落最后，
+      // 数组顺序即优先级：运行 > 调试 > 转压测 > 查看引用 > 编辑，危险项（回收/彻底删除）落最后，
       // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
       // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
       // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
       { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: CaseRow) => {
         type Act = { key: string; label: string; testId: string; onClick: () => void;
           disabled?: boolean; danger?: boolean };
+        // F-10「查看引用」排在运行/调试/转压测这三个读面动作之后、编辑与回收这两个改写动作
+        // 之前（RowActions 的「查看 → 修改 → 危险」序）。**不包 can(...)**：plan_case_refs 是
+        // dynamic_perm=True（backend/app/modules/testplan/services.py:1734-1755），任何项目
+        // 成员 count 照报，缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句
+        // 「有 N 个对象引用它，你没有读权限」。页面侧再加一道门会把「我删得掉吗」整项藏掉。
+        const refsAct: Act = { key: "refs", label: "查看引用", testId: "case-row-refs",
+          onClick: () => setRefsRow(r) };
         const acts: Act[] = inRecycled ? [
           ...(canUpdate ? [{ key: "restore", label: "恢复", testId: "case-restore",
             onClick: () => void restoreCase(r) }] : []),
@@ -1104,19 +1117,31 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
           ...(canPerfCreate && r.effective_request
             ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
                 onClick: () => void openConvert(r) }] : []),
+          refsAct,
           ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
             onClick: () => openEdit(r) }] : []),
           ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
             onClick: () => confirmRemove(r) }] : []),
         ];
-        if (acts.length === 0) return null;
-        if (acts.length === 1) {
+        // 主操作取**第一个非引用动作**：上面那条退化分支按位置取 `acts[0]` 当主操作，而
+        // F-10 把「查看引用」插在中间，直接 `acts[0]` 会让一个只有回收位的人的主操作从
+        // 「回收」变成「查看引用」—— 那是改了本站的主操作，而不只是加了一项次要动作。
+        const mainIdx = acts.findIndex((a) => a.key !== "refs");
+        if (mainIdx < 0) {
+          // 一个写位都没有 ⇒ 这一行只剩「查看引用」，按 §3.1 原样画一颗钮（不进 ⋯）。
+          // 这是 F-10 带来的可见变化：以前这种人在这一格什么都没有（`acts` 空 ⇒ null），
+          // 现在多了一颗读面入口 —— 引用查询对任何项目成员都开，与写位无关。
           const one = acts[0];
-          return <Button size="small" danger={one.danger} disabled={one.disabled}
-            data-testid={one.testId} aria-label={one.label + r.name}
+          return <Button size="small" data-testid={one.testId} aria-label={one.label + r.name}
             onClick={one.onClick}>{one.label}</Button>;
         }
-        const [main, ...rest] = acts;
+        const main = acts[mainIdx];
+        const rest = acts.filter((_, i) => i !== mainIdx);
+        if (rest.length === 0) {
+          return <Button size="small" danger={main.danger} disabled={main.disabled}
+            data-testid={main.testId} aria-label={main.label + r.name}
+            onClick={main.onClick}>{main.label}</Button>;
+        }
         return (
           <RowActions testId="case-row-actions"
             primary={{ label: main.label, testId: main.testId, disabled: main.disabled,
@@ -1444,6 +1469,14 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
         onCancel={() => setBlocked(null)}
         onForce={() => void forceRemove()}
       />
+
+      {/* F-10 查看引用：每页挂一次（不是每行一次）——两轴请求由抽屉按当前行发，挂在行渲染里
+          就是 N 份并发请求与 N 个抽屉实例。挂在 CaseList 自己的 JSX 里而不是任何一个宿主
+          （pages/api.tsx / pages/apiCases.tsx 都复用本组件），否则换一个宿主这一项就点了没反应。
+          open 只认 refsRow 是否为空，所以关掉抽屉只需 setRefsRow(null)，不需要额外的布尔状态。 */}
+      <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+        objectType="api_case" objectId={refsRow?.id ?? ""} projectId={def.project_id}
+        objectName={refsRow?.name} />
     </div>
   );
 }
