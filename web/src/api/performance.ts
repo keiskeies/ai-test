@@ -55,6 +55,16 @@ export type PerfCase = {
   last_run_id?: string | null;
   last_run_status?: string | null;   // passed | failed | error
   last_run_at?: string | null;
+  /** F-16 列表「报告数」（后端 `PerfCaseOut.run_count`，schemas.py 同名字段的镜像）。
+   *  **三态，不是 number**：
+   *  · `> 0` 有报告，数字是 perf_run 真行数；
+   *  · `0`   查过，确实一份都没有（合法的零，画 `0`）；
+   *  · `null`/`undefined` 这一份读面没算它 —— ①缺 `performance:report:read`（列表门是
+   *    `performance:case:read`，两枚位可以一个有一个无）；②不是列表端点（详情/新建/编辑/
+   *    复制/转换都复用同一个出参模型，它们不填这一项）。
+   *  画 `NO_DATA` 的只有第三种；把 0 也画成 `NO_DATA` 就是「把确实没有说成没查」，
+   *  把 null 画成 `0` 是「把看不见说成没有」——两个方向都撒谎，共用 numfmt 的 NO_DATA 口径。 */
+  run_count?: number | null;
   version_id?: string | null;
   version_name?: string | null;
 };

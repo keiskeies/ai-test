@@ -26,6 +26,8 @@ import ListPanel from "../ui/ListPanel";
 import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
+// F-16「报告数」的三态真源（数字 ↔ 「没取到」哨兵的唯一收口，numfmt.ts 文件头，D420）。
+import { fmtCount } from "../shared/numfmt";
 import { FilterBar } from "../ui/Toolbar";
 import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
@@ -66,8 +68,9 @@ const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
 // （口径同 uiCases.tsx:86 的 ops）。
 //
 // 首屏列数算式（C-3② 的达标依据；「列」按台账 D15 的口径**含勾选列与操作列**）：
-//   清单 7 条里 defaultHidden 两条（持续时间、创建人）⇒ 默认可见 7 − 2 = 5
+//   清单 8 条里 defaultHidden 三条（持续时间、创建人、F-16 报告数）⇒ 默认可见 8 − 3 = 5
 //   首屏 = 勾选(1) + 名称 + 状态 + 并发 + 更新时间 + 最近结果 + 操作(1) = **7 ≤ 8** ✓
+//   （F-16 加了一列而首屏算式不变：它 defaultHidden，见下面那一条的取舍依据。）
 //   改前：无清单、无 defaultHidden ⇒ 勾选(1) + 7 个列定义 + 操作(1) = **9，已超限**。
 //   用户自己在面板勾回两条时回到 9 —— 那是用户点名要的：本站「收的是首屏密度，不是
 //   数据」（口径逐字同 uiCases.tsx:90），所以达标按**默认视图**判，与另四站同一把尺子。
@@ -83,6 +86,19 @@ const PERF_COL_CHOICES: ColumnChoice[] = [
   // 改名就是把两个概念说成一件（本站行上也没有 owner_id 可画）。
   { key: "creator", label: "创建人", defaultHidden: true },
   { key: "upd", label: "更新时间" },
+  // F-16「报告数」默认收起，位置挨着「最近结果」（两列同属「跑过没有 / 跑过几次」这一族）。
+  // 为什么不按计划做首屏可见 —— 依据是真浏览器实测（`web/.tmp/f14-geom-after.json` 的
+  // `key === "perf"` 那一条，用 `web/scripts/visual-snapshot.mjs` 量出来的）：
+  //   w1440 可见列宽合计 1188 = 容器 clientWidth 1188（tableOverflow **0，正好满**）
+  //   w1280 1028 = 1028（同样正好满）
+  //   w1024 可见 804 > 容器 772（tableOverflow **32，已经溢出**）
+  // 三档没有任何一档留得下一列的余量：w1440/w1280 加宽只会把整表推进横向滚动，
+  // w1024 是在既有 32px 溢出上再加 88。而「报告数」相对「最近结果」是**次级**判据 ——
+  // 后者已经回答了「跑过没有、结果如何」，前者只补「跑过几次」。所以收进列设置。
+  // ⚠️ 这一条与下面窄屏那一支的 `c.key !== "runs"` 是**一个动作的两半**：
+  // product.contract.test.ts 的 NARROW_PAIRS 静态对账「窄屏硬收的列 == 清单 defaultHidden 集」，
+  // 只改一边必红（它读源文件文本，不是组件行为；jsdom 的 matchMedia 桩恒 false 也永远看不到窄档）。
+  { key: "runs", label: "报告数", defaultHidden: true },
   { key: "result", label: "最近结果" },
 ];
 
@@ -315,7 +331,25 @@ function Workbench() {
     setEditing(c);
   }
 
-  async function save(): Promise<void> {
+  /** 两个脚部按钮（保存 / 保存并执行）共用的那一条提交路径（F-16 ②）。
+   *
+   * 参数化而不是复制一份「保存并执行」：先例是 functionalCases.tsx:242 的
+   * `submit(mode: "once" | "again" | "library")`（F-1/F-2），台账 F-12 判定 2 的原话是
+   * 「布尔只装得下两个，第三个必然要另开一条提交路径 —— 那正是这次要避免的重复」。
+   * 两种 exit 发的请求**逐字节相同**，差别只在成功后往哪儿走。
+   *
+   * 为什么绝不允许「保存并执行」直接 perfApi.run：那样未保存的编辑会被静默丢掉、
+   * 跑的是数据库里的旧配置 —— 而弹窗里那几个档位（并发/时长/思考时间）正是用户刚改过的，
+   * 这一条是这一功能最坏的实现形状（performanceCases.test.tsx 里那条**断请求先后顺序**的
+   * 用例钉的就是它：只断「发过 run」挡不住这个失效形状）。
+   *
+   * ⚠️ 成功后一定要 `setEditing(null)` 再跑：`runOne` 用的是**闭包里那份 editing**，
+   * 而它带的 id 正是这一条（不是列表里同名行）；执行成功它自己 nav 走，所以弹窗不留转圈。
+   */
+  async function save(exit: "close" | "run" = "close"): Promise<void> {
+    // 编辑弹窗只服务既有用例（新建走 PerfCreateTabs，见文件头），所以 editing 恒非空；
+    // 「跑哪一条」必须在 save 开头就抓下来：setEditing(null) 之后闭包里那个 state 已清。
+    const target = editing;
     let d: Draft;
     try {
       d = await form.validateFields() as Draft;
@@ -332,13 +366,17 @@ function Workbench() {
     const body = { type: d.bodyType, content: d.bodyContent || null };
     setSaving(true);
     try {
-      if (editing) {
+      if (target) {
         // source != request 时**不发**这一键：后端 update 白名单里有它（services.py:494），
         // 发过去就写进列，而执行侧根本不读那一列（:316-318）——存一个没人读的值就是
         // 把"我改过了"演成"生效了"。同口径处理见表单里这一栏只在 request 形态出现。
+        // 这一句读 `editing` 而不是开头那份 `target`：两者在这一行恒等（`if (target)` 之内、
+        // `setEditing(null)` 之后也还在同一次 render 的闭包里），但
+        // performanceCases.ose.contract.test.ts:32 是按**字面文本**钉它的（改一个变量名就红），
+        // 那个门不在本任务的改动封闭集里 ⇒ 照原样写，别为了统一变量名去动它。
         const editablePolicy = (editing.source || "request") === "request";
         const payload: PerfCaseUpdateBody = {
-          project_id: pid, case_id: editing.id, name: d.name, method: d.method, url: d.url,
+          project_id: pid, case_id: target.id, name: d.name, method: d.method, url: d.url,
           headers, body, assertions, concurrency: d.concurrency,
           duration_seconds: d.duration_seconds, ramp_up_seconds: d.ramp_up_seconds,
           think_time_seconds: d.think_time_seconds, timeout_ms: d.timeout_ms,
@@ -348,11 +386,13 @@ function Workbench() {
           description: d.description || null, description_set: true,
           project_public: d.project_public, version_id: d.version_id || null, version_set: true,
         };
-        await perfApi.update(editing.id, payload);
+        await perfApi.update(target.id, payload);
         message.success("已保存");
       }
       setEditing(null);
       void reload();
+      // 保存失败时上面那个 await 就抛了（client 已 toast），走不到这里 ⇒ 绝不跑旧配置。
+      if (exit === "run" && target) void runOne(target);
     } catch { /* client 已 toast */ } finally { setSaving(false); }
   }
 
@@ -484,6 +524,46 @@ function Workbench() {
     //   方向与 F-14「同义列同换算」一致；160px 那一格连秒位一起挤也是实测的痛处。
     assetUpdatedColumn<PerfCase>({ get: (r) => r.updated_at, width: 160, defaultHidden: false }),
     {
+      // F-16「报告数」。width 88 的依据（同族取数，不许凭空发明）：全站「一个计数」这一族列
+      //   的实测取值区间是 76–96 —— 接口页「用例数」76（api.tsx:1317）、缺陷页「用例数」80
+      //   （defects.tsx:1022）、Mock「规则数」80（mock.tsx:298）、项目「成员数」88
+      //   （projects.tsx:274）、公共库「条目数」90（publicCases.tsx:399）。88 是这一族里
+      //   **已经出现过**的那一档（成员数那一列同为三字表头 + 数字），照抄它，不另起一个数。
+      // 三态渲染（口径与后端 schemas.PerfCaseOut.run_count 的注释逐字对齐）：
+      //   null/undefined ⇒ NO_DATA（这一份读面没算它：缺 performance:report:read，
+      //     或调用方不是列表端点）；
+      //   0 ⇒ 画 0（查过且确实零份 —— 那是个真答案，不许画成「没取到」）；
+      //   >0 ⇒ 画数字。
+      //   走 numfmt.fmtCount 而不是就地 `?? NO_DATA`：它就是 D420 为「计数（条/个/N）」
+      //   这一族立的三态真源（null/NaN ⇒ NO_DATA、真 0 ⇒ "0"、正数 ⇒ 十进制字面量），
+      //   同族先例见 projects.tsx:275 的「成员数」。把「没取到」与「真 0」用同一个兜底是
+      //   numfmt.ts 文件头点名的旧谎。
+      //   符号一律走真源、不手敲字符 —— numfmt.ts:22 那个 NO_DATA 是**半角连字符**，
+      //   而本页「创建人」列的兜底是手敲的全角「—」（`render: (v) => v || "—"` 那一行，
+      //   存量一处，不在本次范围：简报的改动封闭集里没有它，且它是 C-3 冻结过的列）。
+      //   同一个「没取到」在一页里出现两种符号就是两套口径，所以新代码一律从 numfmt 导入，
+      //   不再各页自定（D420 立这条的原文）。
+      // 不给 align：本页另两列数字（并发 80 / 持续时间 100）都不对齐，右对齐会让这一列
+      //   成为全页唯一一根右靠齐的数字（projects.tsx 那一份右对齐是**它自己页**的口径，
+      //   defects.tsx:1022 同族列又是居中 —— 全站本来没有统一数，仿谁都不算依据）。
+      // 纯文本、**不做成链接**：报告列表页 performanceReports.tsx 今天不读任何 URL 查询参数
+      //   （整页无 useSearchParams，只有本地 state），要做成「点数字跳到该用例的报告列表」
+      //   得先给那一页接 `case_id` 入口（api 层 perfApi.runs 早就支持这个过滤位），
+      //   那是另一条车道的文件 + 要过 navTargets 门。已作为残留上报 leader。
+      // dataIndex 必须写：批量「导出所选」把 allCols 整份交给 `exportRowsCsv`（:712），
+      //   而它只认有 dataIndex 的列（shared/batchRun.ts:60 过滤掉纯 key 列）——不写的话
+      //   表上看得见这一列、导出文件里压根没有这一列（导出走的是列定义而不是勾选偏好，
+      //   所以这一列在导出里恒在，恒在的前提就是它有 dataIndex）。null 在 CSV 里是空格
+      //   （cellText 对 null 出 ""，:45）、0 是 "0"，与屏上的 NO_DATA / 0 同一句话两种载体。
+      title: "报告数", key: "runs", dataIndex: "run_count", width: 88, defaultHidden: true,
+      // 带行锚点 testid 而不是让测试去 body 里数裸数字：本页同时画并发数、持续时间、
+      // 创建人等一串数字，`getAllByText("3")` 抓到的可能是并发那一格（假绿），
+      // 口径同上面名称列的 perf-env-{id}、publicCases.tsx:400 的 pc-count-{id}。
+      render: (_: unknown, r: PerfCase) => (
+        <span data-testid={"perf-runs-" + r.id}>{fmtCount(r.run_count)}</span>
+      ),
+    },
+    {
       title: "最近结果", key: "result", width: 120,
       render: (_: unknown, r: PerfCase) => {
         if (!r.last_run_id || !r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
@@ -530,24 +610,31 @@ function Workbench() {
       ),
     },
   ];
-  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那两条**（持续时间、创建人）——
-  // 简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置收起、
-  // 窄屏靠代码收起、两套各收各的」。本站原先窄屏一列不收（9 列硬塞）。
+  // 窄档收列（F-14 第 3 项）。**收的就是清单里 defaultHidden 那三条**（持续时间、创建人、
+  // F-16 报告数）——简报第 3 项明令「收哪几列要和 defaultHidden 口径一致，别出现桌面靠列设置
+  // 收起、窄屏靠代码收起、两套各收各的」。本站原先窄屏一列不收（9 列硬塞）。
+  // `c.key !== "runs"` 是 F-16 那一半：product.contract.test.ts 的 NARROW_PAIRS 把这个 filter
+  // 与 PERF_COL_CHOICES 的 defaultHidden 集做**集合相等**断言（读源文件文本，不是组件行为；
+  // jsdom 的 matchMedia 桩恒 false ⇒ 窄档在任何渲染断言里都看不见），只改清单不改这里必红。
   const shownCols = narrowCols
-    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator")
+    ? allCols.filter((c) => c.key !== "duration" && c.key !== "creator" && c.key !== "runs")
     : allCols;
   const columns = applyColumnPrefs(shownCols, colPref);
   // 表宽算术（`ui/AdminTable.tsx:65-70`：≥3 列写数字 width 且合计 ≥800 才自动给保底）：
-  //   定宽列全开 = 状态96 + 并发80 + 持续时间100 + 创建人110 + 更新时间160 + 最近结果120
-  //             + 操作96 = **762**（台账 D15 记的 666 是状态列还没写 width 时的那版）< 800
-  //             ⇒ 自动保底从未生效。
-  //   默认视图再减去 持续时间100 + 创建人110 = 552，更够不着。
+  //   定宽列全开 = 状态96 + 并发80 + 持续时间100 + 创建人110 + 报告数88 + 更新时间160
+  //             + 最近结果120 + 操作96 = **850** ≥ 800 —— F-16 加进报告数那一列之后
+  //             自动保底**开始**生效（改前是 762 < 800，台账 D15 记的 666 是状态列还没写
+  //             width 时的那版）。本页在下面显式传 tableMinWidth，所以这一条只影响
+  //             「如果哪天有人摘掉显式传参」的判断，结论方向反了但取值不变。
+  //   默认视图减去 持续时间100 + 创建人110 + 报告数88 = 552，仍然够不着 800。
   //   ⇒ 名称列没写 width，浏览器把容器（w1024 实测 772；本页无左树，故比 ui/adb 的 468 宽）
   //     摊给它，且 tableOverflow=0 —— 列宽被摊薄去将就容器，永远不溢出，
   //     所以任何「测横向溢出」的门都抓不到它（D15 记的正是这个假绿）。
   // 保底取数：可见定宽列 + 勾选列 72（`useRowSelect`：本页没有跨页全选 fetchAllIds
   //   ⇒ hook 自动取 SELECT_COL_WIDTH=72，不是带范围箭头的 88）+ 名称地板 180。
-  //   默认视图 = 状态96 + 并发80 + 更新时间160 + 最近结果120 + 操作96 + 72 + 180 = 804。
+  //   默认视图 = 状态96 + 并发80 + 更新时间160 + 最近结果120 + 操作96 + 72 + 180 = 804
+  //   （F-16 的报告数默认收起 ⇒ 默认视图这一行**一个字都不变**，与
+  //   web/.tmp/f14-geom-after.json 的实测 804 / 溢出 32 继续对得上；用户自己勾回它才 +88）。
   // 取舍：选「出横向滚动条」而不是「名称压成一条缝」—— 竖排是信息不可读，滚动可恢复。
   const perfMinWidth = columnsScrollX(columns, SELECT_COL_WIDTH, PERF_NAME_FLOOR);
 
@@ -676,9 +763,32 @@ function Workbench() {
       </ListPanel>
 
       <ModalShell open={editing !== null} title="编辑性能用例"
-        okText="保存" cancelText="取消" size="lg" destroyOnHidden
-        confirmLoading={saving} okButtonProps={{ "data-testid": "perf-save" }}
-        onCancel={() => setEditing(null)} onOk={() => void save()}>
+        size="lg" destroyOnHidden
+        onCancel={() => setEditing(null)}
+        // F-16 ②「保存并执行」：改用自定义 footer（ModalShell 的 footer 给了就渲染进
+        // .tp-shell-footer，见 ui/ModalShell.tsx:102），代价是 okText / confirmLoading /
+        // okButtonProps 三件都不再生效 —— saving 与 runningId 两股 in-flight 全部手工接到
+        // 按钮上（下面 loading/disabled 两处），否则保存途中还能再点一次 = 两次 PATCH。
+        // 尺寸语言按 ModalShell 文件头 §3.4：footer 右对齐、**主按钮最右**，所以顺序是
+        // 取消 · 保存 · 保存并执行（最右那枚才是这一页的主操作 = 调一档、重测一次）。
+        // 三枚的 loading 都吃同一个 saving：照 functionalCases.tsx:340-361 那条先例
+        // （三条出口共用同一条提交路径，也共用同一个 busy），不区分「是按下哪一枚开始在转」
+        // ——那是多一个 state 换一点装饰，还会让两条路径的忙碌形状不一致。
+        footer={(<>
+          <Button data-testid="perf-cancel" onClick={() => setEditing(null)}>取消</Button>
+          <Button data-testid="perf-save" loading={saving} disabled={runningId !== null}
+            onClick={() => void save("close")}>保存</Button>
+          {/* 缺 performance:case:run 时整枚不进 DOM —— 本仓口径：无权限的入口不渲染，
+              不置灰（置灰是一扇按不动的门，用户只能猜为什么）。行首那个「运行」同一把尺
+              （见上面 allCols 的 ops 列 canRun ? ... : undefined）。 */}
+          {canRun && (
+            <Button type="primary" data-testid="perf-save-run" loading={saving}
+              disabled={runningId !== null} onClick={() => void save("run")}>
+              保存并执行
+            </Button>
+          )}
+        </>)}
+      >
         <Form form={form} layout="vertical" initialValues={toDraft(null)}>
           <Form.Item label="名称" name="name" rules={[{ required: true, message: "请输入名称" }]}>
             <Input data-testid="perf-form-name" maxLength={200} placeholder="如：首页压测" />

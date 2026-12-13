@@ -19,6 +19,7 @@ class RO { observe() {} unobserve() {} disconnect() {} }
 import PerformanceCasesPage from "./performanceCases";
 import PerformanceReportPage from "./performanceReport";
 import { useAuth } from "../auth/store";
+import { NO_DATA } from "../shared/numfmt";
 import type { PerfCase } from "../api/performance";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
@@ -488,6 +489,169 @@ describe("performanceCases 快捷搜索", () => {
     fireEvent.keyDown(box, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
     await waitFor(() => expect(new URL(calls.filter((c) => c.url.includes("/performance-cases?"))
       .at(-1)!.url, "http://x").searchParams.has("keyword")).toBe(false));
+  });
+});
+
+// ── F-16：列表「报告数」列 + 编辑弹窗「保存并执行」 ──────────────────────────────
+// 这一组钉的是四件容易各说一套的事：
+// ① 列设置面板说收起 ⇒ 表头真的没画（只钉面板不够：机制坏在「清单标了、列对象没标」时
+//    面板与表头各画一张嘴，product.contract.test.ts 的门注释记的就是这个形状）；
+// ② `run_count` 的三态在格子上的样子 —— 3 画 3、null 画 NO_DATA、0 画 0，
+//    三者不许长成同一句话（哨兵值从 shared/numfmt 导入，不在断言里手抄 "-"，文件头那句）；
+// ③ 「保存并执行」**先保存后执行**：只断「发过 run」挡不住"跑的是没保存的旧配置"，
+//    所以断的是两个请求的先后次序；
+// ④ 缺 performance:case:run ⇒ footer 里那枚整项不渲染（本仓口径：无权限不置灰，
+//    负向断言只许 toBeNull 系列）。
+// matchMedia 桩恒 matches:false ⇒ 窄屏那一支在这里永远走不到，**别在这儿量版式**
+// （窄屏收列与 defaultHidden 的一致性由 product.contract.test.ts 静态对账钉）。
+describe("performanceCases F-16 报告数列 / 保存并执行", () => {
+  /** 三条行把三态各摆一条：跑过 3 次 / 这一份读面没算它（null）/ 查过且确实一份都没有（真零）。 */
+  const ROWS3: PerfCase[] = [
+    { ...CASE, id: "c1", name: "跑过三次", run_count: 3 },
+    { ...CASE, id: "c2", name: "看不见报告数", run_count: null },
+    { ...CASE, id: "c3", name: "从没跑过", run_count: 0 },
+  ];
+
+  function mockRows(rows: PerfCase[]): void {
+    calls = [];
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      calls.push({ url, method, body });
+      const resp = (json: unknown, status = 200) =>
+        ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) }) as unknown as Response;
+      if (url.includes("/performance-cases?") && method === "GET") {
+        return resp({ items: rows, next_cursor: null, total: rows.length });
+      }
+      if (url.match(/\/performance-cases\/c1$/) && method === "PATCH") {
+        return resp({ ...rows[0], ...(body ?? {}) });
+      }
+      if (url.includes("/performance-cases/c1/run") && method === "POST") {
+        return resp({ run_id: "r9", status: "passed", passed: true, total_requests: 12,
+          success: 12, failed: 0, error: 0, rps: 12.3, error_rate: 0 });
+      }
+      if (url.includes("/envs?") && method === "GET") {
+        return resp({ items: [{ id: "env-1", project_id: "p1", name: "测试环境", position: 0, config: {} }],
+          next_cursor: null });
+      }
+      return resp({ items: [], next_cursor: null });
+    }) as unknown as typeof fetch;
+  }
+
+  /** 打开第一行的编辑弹窗（行菜单里的「编辑」）。
+   *  等的是行名而不是 `perf-run-c1`：缺 run 位那一腿行首没有「运行」钮（不渲染），
+   *  等它就把自己测死了。 */
+  async function openEdit(): Promise<void> {
+    await screen.findByText("压测首页");
+    await openRowMenu(0, "perf-edit-c1");
+    fireEvent.click(screen.getByTestId("perf-edit-c1"));
+    await waitFor(() => expect(screen.getByTestId("perf-form-name")).not.toBeNull());
+  }
+
+  /** 列设置面板里按 label 找那一枚 checkbox（不写下标：下标绑清单声明序，插一列就假红）。 */
+  function checkboxFor(panel: HTMLElement, label: string): HTMLInputElement {
+    const box = within(panel).getAllByRole("checkbox")
+      .find((b) => (b.closest("label")?.textContent ?? "").trim() === label) as HTMLInputElement | undefined;
+    if (!box) throw new Error(`列设置面板里没有「${label}」这一项 —— 清单改了要同步本例`);
+    return box;
+  }
+
+  it("列设置面板里有「报告数」，且表头默认没有它", async () => {
+    mockRows(ROWS3);
+    renderPage();
+    await screen.findByText("跑过三次");
+    // 表头那一句才是「首屏真的收起了」的证据：面板有 + 表头也有 = 假开关。
+    expect(screen.queryByRole("columnheader", { name: "报告数" })).toBeNull();
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    expect(checkboxFor(panel, "报告数").checked, "面板里这一项该是未勾（默认收起）").toBe(false);
+  });
+
+  it("勾回「报告数」：表头出现，3 画 3、null 画 NO_DATA、0 画 0", async () => {
+    mockRows(ROWS3);
+    renderPage();
+    await screen.findByText("跑过三次");
+    fireEvent.click(await screen.findByTestId("lt-cols"));
+    const panel = await screen.findByTestId("lt-col-panel");
+    fireEvent.click(checkboxFor(panel, "报告数"));
+    await waitFor(() => expect(screen.getByRole("columnheader", { name: "报告数" })).not.toBeNull());
+    // 三格分别钉：数字照直出、没算的画 NO_DATA、真零画 0。
+    // 认 testid 而不是在 body 里数裸数字 —— 本页同屏还画着并发数、时间戳里的各位数字，
+    // getAllByText("3") 抓到哪一格全看运气（假绿），且行序一变就假红。
+    expect(screen.getByTestId("perf-runs-c1").textContent).toBe("3");
+    expect(screen.getByTestId("perf-runs-c2").textContent).toBe(NO_DATA);
+    expect(screen.getByTestId("perf-runs-c3").textContent,
+      "跑过零份是个真答案，不许画成「没取到」").toBe("0");
+  });
+
+  it("有 run 位：footer 里有「保存并执行」，点它 ⇒ 先 PATCH 保存、后 POST run", async () => {
+    mockRows([{ ...CASE, id: "c1", name: "压测首页" }]);
+    renderPage();
+    await openEdit();
+    const runBtn = screen.getByTestId("perf-save-run");
+    // 尺寸语言：ModalShell 的 footer 主按钮最右（ui/ModalShell.tsx:10 §3.4 那句）。
+    // 拿 footer 容器里最后一个元素当「最右」的证据，不靠 CSS 断言（jsdom 不排版）；
+    // 三枚都在同一个 fragment 里平铺，所以 lastElementChild 就是最右那一枚。
+    const footer = runBtn.closest(".tp-shell-footer") as HTMLElement;
+    expect(footer.lastElementChild).toBe(runBtn);
+    // 改了并发再点「保存并执行」：跑起来的必须是**改过之后**的那一条配置。
+    // InputNumber 的 data-testid 落在外层 span（rc-input-number 不吃 input 上的透传），
+    // 所以往内层真 input 上派发 change —— 与 src/ui/CommandParams.test.tsx:196 同一写法。
+    const conc = screen.getByTestId("perf-form-concurrency");
+    fireEvent.change(conc.querySelector("input") ?? conc, { target: { value: "77" } });
+    fireEvent.click(runBtn);
+    await waitFor(() => expect(
+      calls.some((c) => c.method === "POST" && c.url.includes("/performance-cases/c1/run"))).toBe(true));
+    const patchAt = calls.findIndex((c) => c.method === "PATCH" && c.url.endsWith("/performance-cases/c1"));
+    const runAt = calls.findIndex((c) => c.method === "POST" && c.url.includes("/performance-cases/c1/run"));
+    expect(patchAt, "没先发保存请求").toBeGreaterThan(-1);
+    // 断的是**先后次序**：只断「发过 run」挡不住"绕过 save 直接 run ⇒ 跑的是旧配置"这一形状。
+    expect(patchAt, "run 跑在保存之前 = 刚才那次编辑被静默丢掉").toBeLessThan(runAt);
+    expect(calls[patchAt].body?.concurrency).toBe(77);
+    expect(calls[runAt].body).toEqual({ project_id: "p1", case_id: "c1" });
+  });
+
+  it("缺 performance:case:run：footer 里没有「保存并执行」，保存那一枚照在", async () => {
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["performance:case:read", "performance:case:update",
+        "performance:case:create", "env:config:*", "version:read"] },
+    });
+    mockRows([{ ...CASE, id: "c1", name: "压测首页" }]);
+    renderPage();
+    await openEdit();
+    expect(screen.queryByTestId("perf-save-run"),
+      "无 run 位要整项不渲染，不是画一枚按不动的灰钮").toBeNull();
+    // 保存那条路不受影响：这一枚在，且点了真发 PATCH。
+    expect(screen.getByTestId("perf-save")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("perf-save"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  });
+
+  it("保存失败时不发 run（后端没落库就不该跑）", async () => {
+    mockRows([{ ...CASE, id: "c1", name: "压测首页" }]);
+    // 让 PATCH 那一条翻脸：500 走 client 的 toast + throw。
+    // 写法与本文件 :51 的 resp() 同（表达式体箭头 + 末尾 as）—— 同样形状换成
+    // `return ({…}) as Response` 会被 esbuild 咬一口，别在这里重踩。
+    const fail = (): Response =>
+      ({ ok: false, status: 500, json: async () => ({ code: "internal", message: "挂了" }) }) as unknown as Response;
+    // 记录要自己补一笔 —— 这一支在交给内层 mock 之前就 return 了，内层那句 calls.push 到不了。
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.match(/\/performance-cases\/c1$/) && method === "PATCH") {
+        calls.push({ url, method });
+        return fail();
+      }
+      return base(input, init);
+    }) as unknown as typeof fetch;
+    renderPage();
+    await openEdit();
+    fireEvent.click(screen.getByTestId("perf-save-run"));
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(calls.some((c) => c.url.includes("/performance-cases/c1/run")),
+      "保存没成就跑，跑的是库里那份旧配置").toBe(false);
   });
 });
 
