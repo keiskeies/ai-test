@@ -327,6 +327,11 @@ export type PlanCasesByTypeQuery = {
   type: string;
   /** 打在关联行的 subject_name 快照列上（服务端 LIKE，不 join 用例本体） */
   keyword?: string;
+  /** F-5「只看指派给我的」：服务端按 executor_id == 当前用户筛。
+   *  身份**不在这里传**（入参里放 user_id 等于谁都能查别人的待办），服务端只认 ctx.user_id。
+   *  省略 = 全量：分页与总数都在服务端算，所以这一维不能由前端在已加载的一页里筛——
+   *  那样「共 N 条」说的是全量、表格画的是子集，两套真相同一屏。 */
+  mine_only?: boolean;
   current: number;
   size: number;
 };

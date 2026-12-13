@@ -17,7 +17,7 @@
 // 关键词是**服务端** LIKE（打在关联行的名称快照上）——搜索框说的是真话，与 D15 里
 // 「在本页已加载的 N 条里筛」那种客户端框相对，两种诚实各标各的。
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Button, Input, Modal, Space, Table, Typography, message } from "antd";
+import { Alert, Button, Checkbox, Input, Modal, Space, Table, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { can } from "../../auth/perms";
 import { ApiErr } from "../../api/client";
@@ -69,6 +69,12 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
   // 每敲一个字符发一条 LIKE 请求不是「搜索」，是刷屏。
   const [kwInput, setKwInput] = useState("");
   const [keyword, setKeyword] = useState("");
+  // F-5「只看指派给我的」：一个视图开关，初值恒 false——**不从 URL / localStorage 摸**。
+  // 它是这一页签的一次性视角（刷回全量是可预期行为），持久化是发明出来的需求。
+  // 谓词在服务端（后端 mine_only → executor_id == ctx.user_id）：这一页是页码分页，
+  // 前端在已加载的 50 条里筛会让「共 N 条」与表格各说一套，且指派给我的在第 2 页时
+  // 筛完是空表 —— 用户读成「我没被指派任何东西」。所以这里只发一个 flag。
+  const [mineOnly, setMineOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyLinkId, setBusyLinkId] = useState<string | null>(null);
@@ -83,6 +89,9 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
       const page = await planApi.casesByType(planId, {
         project_id: projectId, type: tab.type, current, size: pageSize,
         ...(keyword ? { keyword } : {}),
+        // 关掉时整个键都不发（不是 mine_only=false）：qs() 只丢 undefined/null/""，
+        // 手写 false 会照样上 wire，把默认视图的请求形状改成没人评审过的样子。
+        ...(mineOnly ? { mine_only: true } : {}),
       });
       setRows(page.items);
       setTotal(page.total ?? null);
@@ -91,7 +100,7 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
       setRows([]); setTotal(null);
       setError(e instanceof ApiErr ? e.message : "这一类用例没取到");
     } finally { setLoading(false); }
-  }, [canLinkRead, planId, projectId, tab.type, current, pageSize, keyword]);
+  }, [canLinkRead, planId, projectId, tab.type, current, pageSize, keyword, mineOnly]);
   useEffect(() => { void load(); }, [load, refreshToken]);
 
   /** 功能页签才有精确结论可取（size 取后端上限 200 ≥ 本页 50；失败空 Map → 画「—」）。 */
@@ -110,6 +119,14 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
     () => new Map((status?.links ?? []).map((l) => [l.link_id, l as PlanLinkStatusOut])),
     [status],
   );
+
+  // 两个筛选条件（关键词 / 只看指派给我的）任一活着，空表就是「筛空了」而不是「没有」。
+  const isFiltered = keyword !== "" || mineOnly;
+  /** 空态括号里那句「怎么回到全量」：只提**当前活着**的那几个条件。
+   *  写死一句「清空关键词」在开关开着、关键词为空时是假话（输入框本来就是空的）。 */
+  const filterClearWords = mineOnly
+    ? (keyword ? "关掉「只看指派给我的」并清空关键词" : "关掉「只看指派给我的」")
+    : "清空关键词";
 
   function removeLink(row: PlanLinkRow): void {
     Modal.confirm({
@@ -205,6 +222,15 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
           data-testid={"plan-case-kw-" + tab.type} loading={loading}
           value={kwInput} onChange={(e) => setKwInput(e.target.value)}
           onSearch={(v) => { setKeyword(v.trim()); setCurrent(1); }} />
+        {/* F-5：只看指派给我的。选 Checkbox 而不是 Segmented——同页工具条上的另一个筛选
+            （上面的名称搜索）就是一个条件、不是一个视图档位，而这一维同样是一个可与它叠加的
+            条件；Segmented 表达的是「在这几档里挑一个」，这里没有第二档可挑。全站同类口径
+            （defects.tsx 的「我关注的」）也是 Checkbox，两个复选筛选并排读起来是一回事。
+            切换必归第 1 页：筛选变了还停在第 4 页，用户看到的是空表 + 一个对的总数。 */}
+        <Checkbox data-testid={"plan-case-mine-" + tab.type} checked={mineOnly}
+          onChange={(e) => { setMineOnly(e.target.checked); setCurrent(1); }}>
+          只看指派给我的
+        </Checkbox>
       </Space>
       {error && (
         <Alert type="error" showIcon style={{ marginBottom: 8 }}
@@ -214,20 +240,28 @@ export default function CaseTypeTab({ tab, planId, projectId, perms, status, arc
       <Table<PlanLinkRow> size="small" rowKey="id" dataSource={rows} columns={cols}
         loading={loading} pagination={false}
         locale={{ emptyText: <EmptyState
-          variant={error ? "error" : keyword ? "filtered" : "first"}
+          variant={error ? "error" : isFiltered ? "filtered" : "first"}
           title={error
             ? "没取到这一类用例——原因见上方错误条"
-            : keyword
-              ? "当前筛选下没有这一类用例（清空关键词看全部）"
+            : isFiltered
+              // 空态那句必须承认**每一个**在生效的筛选：开关开着、关键词为空时还说
+              // 「清空关键词看全部」是指着空输入框撒谎；只有关键词活着时那句才是真话。
+              // 所以按「哪个筛选是活的」拼，两个都活就两个都提。
+              // 「当前筛选下没有」这个开头是冻结措辞（CLAUDE.md 口径纪律），逐字不动。
+              ? "当前筛选下没有这一类用例（" + filterClearWords + "看全部）"
               : "这一类在计划里还没有用例（去「关联用例」页签加关联）"}
           // D417：错误与筛选两支各递原地把手（同 projects.tsx 口径）——「点右上角刷新」
           // 那种指路句把同一件事推到页头，用户在空态前就能点的动作不该长在外面。
           primary={error ? (
             <Button size="small" type="primary" data-testid={"plan-case-retry-" + tab.type}
               onClick={() => void load()}>重试</Button>
-          ) : keyword ? (
+          ) : isFiltered ? (
+            // 一把把手清掉**全部**筛选：上面那句话列了几个条件，这里的 onClick 就得撤几个，
+            // 否则「清除筛选」只清一半 = 点完还是空表。没生效的那个置回 false/"" 是空操作。
             <Button size="small" data-testid={"plan-case-clear-" + tab.type}
-              onClick={() => { setKwInput(""); setKeyword(""); setCurrent(1); }}>清除筛选</Button>
+              onClick={() => {
+                setKwInput(""); setKeyword(""); setMineOnly(false); setCurrent(1);
+              }}>清除筛选</Button>
           ) : undefined} /> }} />
       <div className="tp-cardfoot">
         <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">

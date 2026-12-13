@@ -356,6 +356,14 @@ class PlanCasesByTypeIn(BaseModel):
     plan_id: str
     type: str
     keyword: str | None = Field(default=None, max_length=100)
+    # F-5「只看指派给我的」：为真时只回 executor_id == 当前用户的关联行。
+    # **身份不进入参**——这里只有一个 bool，当前用户由服务端从 ctx.user_id 取
+    # （core/service.py:44，认证层构造）。若改成让调用方自报 user_id，任何人都能
+    # 查别人的待办，那是把鉴权推给前端。
+    # 只看 executor_id 一个字段：关联行（plan_case_link）根本没有 owner_id 列，
+    # 「计划负责人」是另一张表的另一个概念——拿它参与 OR 会把「计划是某甲的」
+    # 说成「这条由某甲执行」。
+    mine_only: bool = False
     # 页码制（plan_list / plan_link_list 同款裁决：只做页码、不挂 cursor）。
     current: int = Field(default=1, ge=1)
     size: int = Field(default=50, ge=1, le=200)

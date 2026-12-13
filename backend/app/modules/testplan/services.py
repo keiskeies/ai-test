@@ -1784,6 +1784,12 @@ async def plan_cases_by_type(payload: schemas.PlanCasesByTypeIn, ctx) -> Service
         # LIKE 元字符转义与 plan_bug_list 逐字同款（% _ 反斜杠转义，MySQL/SQLite 皆成立）。
         kw = "%" + payload.keyword.replace("%", "\\%").replace("_", "\\_") + "%"
         stmt = stmt.where(PlanCaseLink.subject_name.like(kw))
+    if payload.mine_only:
+        # F-5「只看指派给我的」：谓词加在**同一条 stmt** 上，所以 paginate_page 里
+        # count_of(stmt) 与 LIMIT/OFFSET 读的是同一把尺子——items 缩了 total 不跟着缩，
+        # 分页脚就会按筛前的页数发下一跳（D300 在 subject_type 上钉过同一件事）。
+        # 身份只认 ctx.user_id（认证层构造的权威身份），入参里没有 user_id 可自报。
+        stmt = stmt.where(PlanCaseLink.executor_id == ctx.user_id)
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     return Page(items=[_link_out(lk) for lk in page.items], next_cursor=None, total=page.total)
 

@@ -71,9 +71,9 @@ import { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
 import { ENV_INHERIT } from "./planDetail/cells";
 import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
-import type { components } from "../api/schema";
-
-type PlanLinkOut = components["schemas"]["PlanLinkOut"];
+// PlanLinkRow 是**手写镜像**（api/plan.ts：生成物没有 executor_id/sort_order，gen:api 禁跑）
+// —— F-5 的桩要按 executor_id 筛「指派给我的」，所以夹具的字典用它，不引生成物那个别名。
+import type { PlanLinkRow } from "../api/plan";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -85,7 +85,9 @@ function plan(over: Record<string, unknown> = {}) {
     created_at: "2026-11-20T10:30:00+08:00", updated_at: null, ...over };
 }
 
-function link(id: string, over: Partial<PlanLinkOut> = {}): PlanLinkOut {
+/** 关联行夹具。返回类型取**手写镜像** PlanLinkRow（= PlanLinkOut + executor_id/sort_order）：
+ *  生成物里没有 executor_id 那列（gen:api 禁跑），而 F-5 的桩要按它筛「指派给我的」。 */
+function link(id: string, over: Partial<PlanLinkRow> = {}): PlanLinkRow {
   return { id, project_id: "p1", plan_id: "p1", subject_type: "api_case", subject_id: "c1",
     subject_name: "登录用例", env_id: null, created_by: null, created_at: null,
     updated_at: null, ...over };
@@ -204,6 +206,9 @@ interface Opts {
   functionalLinks?: boolean;
   /** D398：关联列表换成 N 条、按 current/size 真切片（全选翻页腿）。 */
   manyLinks?: number;
+  /** F-5：接口页签换成 N 条并真按 size/current 切片（默认只有 2 条 = 一页，
+   *  验不了「换筛选回第 1 页」这件事）。奇偶交替指派：约一半是指派给当前用户（u1）的。 */
+  manyCases?: number;
   /** G02：类型页签 /cases **首拉** 503（错误条 + 空态文案分岔 + 原地重试真重发腿）。 */
   casesFail?: boolean;
   /** G03：report-preview 首拉 503（错误条 + 「失败不留谎」清屏腿）。 */
@@ -419,16 +424,30 @@ function mockBackend(over: Opts = {}) {
     // G02（Phase 1.1）：类型页签数据面（plan_cases_by_type）。桩与真后端同一纪律：
     // type 决定查询分流（映射外的 type → 422，不是静默空表）；keyword 是 subject_name
     // 快照上的服务端 LIKE；total 是过滤后的真分母（不是 items.length）。
+    // F-5：mine_only 同一条尺子——谓词先落、再数、再切片，所以 total 与 items 一起缩。
+    // 身份按「当前用户 = u1」（beforeEach 里 useAuth 的那个人）：桩只认 mine_only 这个
+    // flag，不认 query 里的 user_id（真后端也没有那个入参，认了就等于能查别人的待办）。
     if (url.startsWith("/api/v1/plans/p1/cases?") && method === "GET") {
       if (over.casesFail && !casesFailed) {
         casesFailed = true;
         return resp(503, { code: "cases_unavailable", message: "类型服务暂不可用：分片超时", details: {} });
       }
-      const byType: Record<string, PlanLinkOut[]> = {
+      // executor_id 只在 PlanLinkRow（手写镜像）上有，生成物 PlanLinkOut 里没有那列 ——
+      // 所以夹具走 PlanLinkRow，不给 schema.d.ts 加东西（gen:api 禁跑）。
+      // manyCases：接口页签换成 N 条并按 current/size 真切片（默认 2 条只够一页，
+      // 那验不出「换了筛选必须回第 1 页」——停在第 2 页落在无关切片上是另一句谎）。
+      // 奇偶交替指派 ⇒ 一半是我的、一半不是，所以 mine_only 筛完仍跨多页。
+      const many: PlanLinkRow[] = Array.from({ length: over.manyCases ?? 0 }, (_, i) =>
+        link("lkM" + (i + 1), { subject_id: "cm" + (i + 1),
+          subject_name: "大批量接口用例" + (i + 1),
+          executor_id: i % 2 === 0 ? "u1" : "u2" }));
+      const byType: Record<string, PlanLinkRow[]> = {
         functional: [link("lkF", { subject_type: "functional_case", subject_id: "fc1",
           subject_name: "登录功能用例" })],
-        api: [link("lkA1", { subject_id: "c1", subject_name: "接口用例A" }),
-          link("lkA2", { subject_id: "c2", subject_name: "接口用例B", env_id: "e1" })],
+        api: over.manyCases ? many
+          : [link("lkA1", { subject_id: "c1", subject_name: "接口用例A", executor_id: "u1" }),
+            link("lkA2", { subject_id: "c2", subject_name: "接口用例B", env_id: "e1",
+              executor_id: "u2" })],
         api_scenario: [link("lkS1", { subject_type: "scenario", subject_id: "s1",
           subject_name: "结算主链路" })],
         ui: [], performance: [],
@@ -438,9 +457,12 @@ function mockBackend(over: Opts = {}) {
       if (!(t in byType)) {
         return resp(422, { code: "invalid_type", message: "type 不在页签词表内", details: {} });
       }
-      let items = byType[t];
+      let items: PlanLinkRow[] = byType[t];
       const kw = q.get("keyword");
       if (kw) items = items.filter((l) => l.subject_name.includes(kw));
+      // "true"/"True" 都算开（前端 qs() 发 String(true)="true"，Pydantic 两种拼法都认）。
+      const mine = (q.get("mine_only") ?? "").toLowerCase() === "true";
+      if (mine) items = items.filter((l) => l.executor_id === "u1");
       const cur = Number(q.get("current") ?? "1");
       const size = Number(q.get("size") ?? "50");
       const start = (cur - 1) * size;
@@ -1679,6 +1701,99 @@ describe("G02 类型页签：懒挂与请求形状 / 服务端关键词", () => 
     await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(4));
     expect(gets("/plans/p1/cases").at(-1)!.url).not.toContain("keyword");
     expect(screen.getByTestId("plan-case-row-lkA2")).not.toBeNull();
+  });
+});
+
+// ── ㉔ F-5：只看指派给我的（服务端谓词，前端只发一个 flag）─────────────────────
+// 这一节断的是**请求发出去了没有**，不是组件里那个 bool。开关的状态对了但没进 query 是本
+// 任务最可能的失效形状：表看起来筛过了（前端把别人的行留着），而「共 N 条」是服务端按
+// 全量报的——数字与表对不上，正是裁定要避免的那句谎，只有 URL 能证伪。
+describe("㉔ F-5 只看指派给我的：flag 上 wire / 筛后分母 / 空态两条件都认", () => {
+  it("勾上 → 请求带 mine_only=true 且只剩指派给我那条，「共 1 条」跟着缩；再点掉 → 整个键不发", async () => {
+    mockBackend();
+    renderPage();
+    await openCaseTab("api");
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkA1")).not.toBeNull());
+    // 默认关：缺省视图不发这个键（关掉时发 mine_only=false 会把默认请求形状改掉）。
+    expect(gets("/plans/p1/cases").at(-1)!.url).not.toContain("mine_only");
+    const box = screen.getByTestId("plan-case-mine-api");
+    // testid 落在 <input type=checkbox> 上（antd 把 rest props 透给 input），文案在 label 里。
+    expect(box.closest("label")?.textContent).toContain("只看指派给我的");
+    fireEvent.click(box);
+    await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(2));
+    const q = qsOf(gets("/plans/p1/cases").at(-1)!.url);
+    expect(q.get("mine_only")).toBe("true"); // qs() 把 true 变成 "true"，后端 Pydantic 认这个拼法
+    expect(q.get("current")).toBe("1"); // 换筛选回第 1 页（与关键词同口径）
+    expect(q.get("type")).toBe("api"); // 没顺手把别的谓词弄丢
+    await waitFor(() => expect(screen.getByTestId("plan-detail-cases-api").textContent).toContain("共 1 条"));
+    expect(screen.getByTestId("plan-case-row-lkA1")).not.toBeNull(); // executor_id=u1 = 当前用户
+    expect(screen.queryByTestId("plan-case-row-lkA2")).toBeNull(); // u2 那条不是我的
+    // 反向对照：把谓词恒真写死的实现过不了这一步（同案 Reviews 的「我关注的」同款对照）。
+    fireEvent.click(box);
+    await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(3));
+    const back = qsOf(gets("/plans/p1/cases").at(-1)!.url);
+    expect(back.has("mine_only")).toBe(false); // 不是 mine_only=false
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkA2")).not.toBeNull());
+    expect(screen.getByTestId("plan-detail-cases-api").textContent).toContain("共 2 条");
+  });
+
+  it("切换归第 1 页：停在第 2 页时勾上，发出去的是 current=1（否则落在无关切片）", async () => {
+    // 120 条 = 50/页三页；桩按 current/size 真切片，所以「停在第 2 页」是可测的事实。
+    mockBackend({ manyCases: 120 });
+    renderPage();
+    const card = await openCaseTab("api");
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkM1")).not.toBeNull());
+    const pager = within(card).getByTestId("list-pager");
+    fireEvent.click(pager.querySelector(".ant-pagination-item-2 a") as Element);
+    await waitFor(() => expect(qsOf(gets("/plans/p1/cases").at(-1)!.url).get("current")).toBe("2"));
+    fireEvent.click(within(card).getByTestId("plan-case-mine-api"));
+    // 3 = 首拉 + 翻到第 2 页 + 勾上开关（不是 2：翻页自己也发一条）。
+    await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(3));
+    const q = qsOf(gets("/plans/p1/cases").at(-1)!.url);
+    expect(q.get("mine_only")).toBe("true");
+    expect(q.get("current")).toBe("1"); // 换筛选必归第 1 页（与关键词同口径）
+    // 筛后 60 条（120 条里一半指派给我）：分母跟着缩，页脚说的是筛后的数。
+    await waitFor(() => expect(within(card).getByTestId("list-pager").textContent).toContain("共 60 条"));
+  });
+
+  it("开关开着且关键词为空：空态不提「清空关键词」，清除筛选一把关掉两个条件", async () => {
+    // api_scenario 那条 lkS1 没指派任何人 → 开着开关就是空表（「未指派」不等于「我的」）。
+    mockBackend();
+    renderPage();
+    const card = await openCaseTab("api_scenario");
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkS1")).not.toBeNull());
+    fireEvent.click(within(card).getByTestId("plan-case-mine-api_scenario"));
+    await waitFor(() => expect(within(card).queryByTestId("plan-case-row-lkS1")).toBeNull());
+    // 输入框本来是空的，那句「清空关键词看全部」会指着一个空控件让用户清它 —— 撒谎。
+    expect(screen.getByTestId("plan-case-kw-api_scenario").getAttribute("value")).toBe("");
+    const empty = await screen.findByText("当前筛选下没有这一类用例（关掉「只看指派给我的」看全部）");
+    expect(empty.textContent).not.toContain("清空关键词");
+    expect(within(card).getByText(/当前筛选下没有/)).toBeTruthy(); // 冻结开头逐字在场
+    // 把手说「清除筛选」就得清掉全部：点完两个条件都不在请求里了。
+    fireEvent.click(within(card).getByTestId("plan-case-clear-api_scenario"));
+    await waitFor(() => expect(gets("/plans/p1/cases").length).toBe(3));
+    const q = qsOf(gets("/plans/p1/cases").at(-1)!.url);
+    expect(q.has("mine_only")).toBe(false);
+    expect(q.has("keyword")).toBe(false);
+    expect(q.get("current")).toBe("1");
+    await waitFor(() => expect(within(card).getByTestId("plan-case-row-lkS1")).not.toBeNull());
+  });
+
+  it("两个条件都活着：空态把两个都提出来，一个都不藏", async () => {
+    mockBackend();
+    renderPage();
+    const card = await openCaseTab("api");
+    await waitFor(() => expect(screen.getByTestId("plan-case-row-lkA1")).not.toBeNull());
+    fireEvent.click(within(card).getByTestId("plan-case-mine-api"));
+    await waitFor(() => expect(gets("/plans/p1/cases")).toHaveLength(2));
+    const input = screen.getByTestId("plan-case-kw-api");
+    fireEvent.change(input, { target: { value: "不存在的名字" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+    fireEvent.keyUp(input, { key: "Enter", code: "Enter" });
+    const empty = await screen.findByText(
+      "当前筛选下没有这一类用例（关掉「只看指派给我的」并清空关键词看全部）");
+    expect(empty.textContent).toContain("只看指派给我的");
+    expect(empty.textContent).toContain("清空关键词");
   });
 });
 
