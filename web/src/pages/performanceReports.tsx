@@ -1,7 +1,7 @@
 ﻿// 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Input, Select, Table, Tag, Tooltip, Typography, message, Modal } from "antd";
+import { Alert, Button, Input, Select, Table, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { DownloadOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
@@ -23,6 +23,8 @@ import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
+import { bindReportColumns } from "../ui/reportColumns";
+import type { ReportColumnKey } from "../ui/reportColumns";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 
 const STATUS: Record<string, { color: string; label: string }> = {
@@ -34,12 +36,12 @@ const STATUS: Record<string, { color: string; label: string }> = {
 /**
  * D426 首屏可见列拆分（硬尺：首屏可见列含勾选列与操作列 ≤ 8）。
  *
- * 默认可见 6 列 = 用例 / 结果 / RPS / 错误率 / P95 / 执行时间，加勾选列与操作列正好 8。
+ * 默认可见 6 列 = 用例 / 结果 / RPS / 错误率 / P95 / 创建时间，加勾选列与操作列正好 8。
  * 依据是这一页的主用途——**triage 与两份报告对比**：
  * - 用例 + 结果：先定位"哪条用例、过没过"，任何列表的入口两列；
  * - RPS / 错误率 / P95：压测 triage 三件套——吞吐够不够、错没错、尾延迟胖不胖，
  *   三个数字就能判断要不要打开详情；
- * - 执行时间：同一条用例会反复压，"哪一轮"是对比场景的第一排序维度。
+ * - 创建时间：同一条用例会反复压，"哪一轮"是对比场景的第一排序维度。
  * 收起的 7 列（总请求/成功/失败/错误/平均耗时/并发/实际耗时）都是**同一信号的分解或
  * 派生**：成功+失败+错误 ≈ 总请求，错误率已浓缩失败/错误，平均耗时被 P95 覆盖，
  * 并发与实际耗时是执行参数而非结果判据——细节在详情页与 CSV（导出列一根没动）都在。
@@ -49,8 +51,17 @@ const STATUS: Record<string, { color: string; label: string }> = {
  * （backend/app/shared/filter_registry.py 全量注册表核对过），接三件套会拖出一颗点开
  * 没有字段的「高级搜索」= 假门。列设置不依赖后端 meta，单独可拆——见该组件注释头。
  */
+// F-7 接线：name / status / elapsed / time 四列改由 `ui/reportColumns.tsx`（kind="performance"）
+// 产出，**列 key 不变**（沿用 case_name / status / actual_seconds / created_at）。理由不是省事：
+// `useColumnPrefs("perf_report", …)`（本文件 :197）持久化的就是这套 key，换 key 等于把线上用户已存
+// 的列偏好整体作废（存过的 hidden 再也命中不到任何列）；`performanceReports.d426.test.tsx:152`
+// 也逐字钉着这份 key 清单。列头文字才是这次统一的东西（见下面的 label）。
 const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
-  { key: "case_name", label: "用例" },
+  // 列头文字归模板（裁定 3：「列头以模板为唯一真相」），所以这一站的名称格从「用例」变成
+  // 「名称」—— 模板没有「改列头」这一槽，四站里给某一站开后门就是 F-7 要消掉的那种分裂。
+  // 面板 label 必须跟着一起改：表头写「名称」、列设置里写「用例」是同一列两张身份证
+  // （`performanceReports.d426.test.tsx:101` 那根 th 全等比对钉的就是表头那一侧）。
+  { key: "case_name", label: "名称" },
   { key: "status", label: "结果" },
   { key: "total_requests", label: "总请求", defaultHidden: true },
   { key: "success", label: "成功", defaultHidden: true },
@@ -61,20 +72,48 @@ const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
   { key: "avg_ms", label: "平均耗时", defaultHidden: true },
   { key: "p95_ms", label: "P95" },
   { key: "concurrency", label: "并发", defaultHidden: true },
-  { key: "actual_seconds", label: "实际耗时", defaultHidden: true },
-  { key: "created_at", label: "执行时间" },
+  // label 从「实际耗时」改成模板的「耗时」：同一个 `fmtDuration` 读数在四站同一个名字。
+  // **key 仍留 `actual_seconds` 不改成 `elapsed`** —— 见上面那段：改 key 会作废用户偏好。
+  { key: "actual_seconds", label: "耗时", defaultHidden: true },
+  // 「执行时间」→「创建时间」（裁定 3）：这一格装的一直是 `created_at`（dataIndex 就写在那列上），
+  // 旧标题是给创建时间贴「执行」的标签。列头说的是假话比不说更糟。
+  { key: "created_at", label: "创建时间" },
 ];
 const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
+
+/** 模板列 key → 本页列 key。见 PERF_REPORT_COL_CHOICES 顶部：持久化偏好按 key 存，
+ *  所以接的是列的**内容**、换的是列的**身份证**，`useColumnPrefs("perf_report", …)` 的键不动。 */
+const PERF_KEY_RENAME: Partial<Record<ReportColumnKey, string>> = {
+  name: "case_name",
+  elapsed: "actual_seconds",
+  time: "created_at",
+};
+
+/** 换 key 之后要补的 dataIndex（模板列不带 dataIndex，见 cols 上方注释②）。 */
+const PERF_EXPORT_INDEX: Partial<Record<string, string>> = {
+  name: "case_name",
+  status: "status",
+  elapsed: "actual_seconds",
+  time: "created_at",
+};
+
+/** 模板那四列里本页默认收起的 —— 与 PERF_REPORT_COL_CHOICES 里 `actual_seconds` 的
+ *  defaultHidden 必须是同一个判断，两处各写一套就是「面板说隐藏、表格里还在」。 */
+const PERF_DEFAULT_HIDDEN = new Set<string>(
+  PERF_REPORT_COL_CHOICES.filter((c) => c.defaultHidden).map((c) => c.key),
+);
 
 /** 勾选列宽走全站唯一值（2026-12-11 统一）：列里含 24px 的批量 ⋮ 槽，
  *  勾选后数据列不会被往右推。scroll.x 的推导同步改用这个值。 */
 const PERF_SELECT_WIDTH = SELECT_COL_WIDTH;
 /** 柔性列（用例名）地板 220：沿用 api.tsx 对同类"名称/链接"单元格已实测过的
  *  API_NAME_FLOOR = 220（正文 13px 下常见用例名 + 16 内边距，两处同型内容同一把尺）。
- *  scroll.x = 定宽合计 + 勾选列 + 220：默认可见定宽列 90+90+90+90+160+96 = 616，
- *  616 + 88 + 220 = 924 ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）
- *  ⇒ 横向溢出 0；窄屏（<1440）再收错误率与执行时间两列，定宽合计 366，
- *  366 + 88 + 220 = 674，同样不溢出。用例列吃掉 1182−704=478（1285 视口 323），
+ *  scroll.x = 定宽合计 + 勾选列 + 220。**F-7 接线后重算的账**（结果列 90→104、时间列
+ *  160→168 是模板那两列的既有宽，见 `reportColumns.tsx` 里 status/time 两条注释的出处）：
+ *  默认可见定宽列 104+90+90+90+168+96 = 638，638 + 72 + 220 = 930
+ *  ≤ 实测容器 1182（1440 视口）且 ≤ 1027（1285 视口）⇒ 横向溢出 0；
+ *  窄屏（<1440）再收错误率与创建时间两列，定宽合计 104+90+90+96 = 380，
+ *  380 + 72 + 220 = 672，同样不溢出。用例列吃掉 1182−710=472（1285 视口 317），
  *  均高于地板，不会被挤出竖排。 */
 const PERF_NAME_FLOOR = 220;
 
@@ -191,6 +230,10 @@ function ReportsWorkbench() {
     a.href = url; a.download = "性能报告.csv"; a.click(); URL.revokeObjectURL(url);
   }
 
+  function openDetail(r: PerfRun): void {
+    nav("/performance-reports/" + r.id + "?from=performance-reports");
+  }
+
   async function remove(r: PerfRun): Promise<void> {
     Modal.confirm({
       title: `删除「${r.case_name}」的这份性能报告？`,
@@ -207,45 +250,90 @@ function ReportsWorkbench() {
   // defaultHidden 必须同时写在 COL_CHOICES 与列定义上（caseReviews.tsx:37 的教训）：
   // 面板按 choices 算勾选项，applyColumnPrefs 按列上的 defaultHidden 过滤，两处漏一处
   // 就是"面板说隐藏、表格里还在"。每列显式 key 是 applyColumnPrefs 的过滤键。
+  //
+  // 模板那四列（用例 / 结果 / 耗时 / 创建时间）从 `ui/reportColumns.tsx` 来，接进来时做三件事：
+  // ① `key` 换成本站旧 key（name→case_name、elapsed→actual_seconds、time→created_at），
+  //    理由见 PERF_REPORT_COL_CHOICES 顶部：**持久化偏好按 key 存，换 key = 作废线上偏好**。
+  // ② `dataIndex` 补回本站字段名 —— 模板列只有 `key`（它不认识后端字段）。本页渲染用不到它
+  //    （模板的 render 只读整行，AdminTable 那层也是先取 dataIndex 再喂 render，取到 undefined
+  //    也无妨），补上只为「这一列装哪个字段」在列定义里当场可读；本页 CSV 是手写的 exportCsv，
+  //    口径一个字节没动。报告中心那站才真的需要它 —— 那站走
+  //    `shared/batchRun.exportRowsCsv`，它按 dataIndex 自己攒表头和取值。
+  // ③ defaultHidden 由本站词表算（见下面那行），不在模板里藏列。
+  const templateCols = bindReportColumns<PerfRun>(
+    "performance",
+    {
+      statusMeta: STATUS,
+      onNameClick: openDetail,
+      // 锚点整格由前缀产出（`perf-report-col-<key>`）。旧代码这四列**根本没有** data-testid，
+      // 所以这一手是新增锚点而不是改名 —— 行操作的三个旧名（`perf-report-open` 被
+      // `performanceReports.d426.test.tsx:73` 用作「表渲染完了」的等待条件、
+      // `perf-report-row-actions` / `perf-report-del`）在 renderActions 里面，一个字节没动。
+      rowTestId: (key) => "perf-report-col-" + key,
+      renderActions: (r) => (
+        canDelete ? (
+          <RowActions testId="perf-report-row-actions"
+            primary={{ label: "详情", testId: "perf-report-open", onClick: () => openDetail(r) }}
+            items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
+              testId: "perf-report-del", onClick: () => void remove(r) }]} />
+        ) : (
+          <Button size="small" type="link" data-testid="perf-report-open"
+            onClick={() => openDetail(r)}>详情</Button>
+        )
+      ),
+    },
+    (r) => ({
+      id: r.id,
+      name: r.case_name,
+      status: r.status,
+      // 秒→毫秒是**单位归一**不是重算（裁定 2）：模板明说它不认识 `actual_seconds`
+      //（`reportColumns.tsx` 的 ReportColumnRow 注释头）。从此这一列走 `fmtDuration`，
+      // 不再手拼 `toFixed(1) + " s"`（60s 从此是 `1.0 min`，与另外三站同一把尺）。
+      elapsedMs: r.actual_seconds * 1000,
+      // `?? null`：PerfRun.created_at 的形状是 `string | null | undefined`（可选字段），
+      // 模板那一槽只承诺 `string | null`，模板侧的 `fmtTime(...) ?? NO_DATA` 两种缺失都画哨兵。
+      createdAt: r.created_at ?? null,
+      // 性能报告后端没有通过率这个概念（`AXES.performance.pass = false`），这一槽被行形状要求
+      // 但不会被画出来 —— 填 null 而不是编一个数，免得哪天 AXES 改了它就拿个假数上岗。
+      passRate: null,
+    }),
+  ).map((c) => {
+    const key = String(c.key) as ReportColumnKey;
+    const to = PERF_KEY_RENAME[key];
+    const dataIndex = PERF_EXPORT_INDEX[key];
+    return {
+      ...(to ? { ...c, key: to } : c),
+      ...(dataIndex ? { dataIndex } : {}),
+      // 默认收起仍由本站口径决定（模板返回全列、不藏列）。模板这四列里只有「耗时」在
+      // PERF_REPORT_COL_CHOICES 里是 defaultHidden —— 那一处和这里必须同一个判断，
+      // 分开写就是「面板说隐藏、表格里还在」。
+      ...(PERF_DEFAULT_HIDDEN.has(to ?? key) ? { defaultHidden: true } : {}),
+    } as ColumnsType<PerfRun>[number] & { defaultHidden?: boolean };
+  });
+
   const cols: Array<ColumnsType<PerfRun>[number] & { defaultHidden?: boolean }> = [
     // 用例列不定宽：整表唯一的柔性列，吃掉容器剩余宽度（scroll.x 的地板见 PERF_NAME_FLOOR）。
     // 写死 200 会让富余宽度无处可去、尾部留白条——同 runs/AuditTab 的"一根柔性列"口径。
-    { title: "用例", dataIndex: "case_name", key: "case_name",
-      render: (v: string, r) => <Button type="link" style={{ padding: 0 }}
-        onClick={() => nav("/performance-reports/" + r.id + "?from=performance-reports")}>{v}</Button> },
-    { title: "结果", dataIndex: "status", key: "status", width: 90,
-      render: (v: string) => <Tag color={STATUS[v]?.color ?? "default"}>{STATUS[v]?.label ?? v}</Tag> },
+    // ↓ 前四根来自模板（用例 / 结果 / 耗时 / 创建时间），中间的 11 根本页专属，位置一根没动。
+    ...templateCols.slice(0, 2),
     { title: "总请求", dataIndex: "total_requests", key: "total_requests", width: 90, defaultHidden: true },
     { title: "成功", dataIndex: "success", key: "success", width: 80, defaultHidden: true },
     { title: "失败", dataIndex: "failed", key: "failed", width: 80, defaultHidden: true },
     { title: "错误", dataIndex: "error", key: "error", width: 80, defaultHidden: true },
     { title: "RPS", dataIndex: "rps", key: "rps", width: 90, render: (v: number) => v.toFixed(1) },
     // 窄屏（<1440）在默认收起之外再让位两列：错误率（对失败/错误的派生浓缩，
-    // 详情必查）与执行时间（最宽的一根，160，让位收益最大）→ 首屏 6 列。
+    // 详情必查）与创建时间（最宽的一根，168，让位收益最大）→ 首屏 6 列。
     ...(narrowCols ? [] : [{ title: "错误率", dataIndex: "error_rate", key: "error_rate", width: 90,
       render: (v: number) => (v * 100).toFixed(2) + "%" }]),
     { title: "平均耗时", dataIndex: "avg_ms", key: "avg_ms", width: 100, defaultHidden: true,
       render: (v: number) => v.toFixed(1) + " ms" },
     { title: "P95", dataIndex: "p95_ms", key: "p95_ms", width: 90, render: (v: number) => v.toFixed(1) + " ms" },
     { title: "并发", dataIndex: "concurrency", key: "concurrency", width: 70, defaultHidden: true },
-    { title: "实际耗时", dataIndex: "actual_seconds", key: "actual_seconds", width: 90, defaultHidden: true,
-      render: (v: number) => v.toFixed(1) + " s" },
-    ...(narrowCols ? [] : [{ title: "执行时间", dataIndex: "created_at", key: "created_at", width: 160,
-      render: (v: string | null) => fmtTime(v) || "—" }]),
-    // 行操作（规范 §3.1）：详情 + ⋯ 两个点击目标；删除是不可逆项，收进菜单置底。
-    // 没有 delete 位时这一行只剩「详情」一个动作——单动作不套 ⋯（§3.1 只在 ≥2 动作时合并）。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r) => (
-      canDelete ? (
-        <RowActions testId="perf-report-row-actions"
-          primary={{ label: "详情", testId: "perf-report-open",
-            onClick: () => nav("/performance-reports/" + r.id + "?from=performance-reports") }}
-          items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
-            testId: "perf-report-del", onClick: () => void remove(r) }]} />
-      ) : (
-        <Button size="small" type="link" data-testid="perf-report-open"
-          onClick={() => nav("/performance-reports/" + r.id + "?from=performance-reports")}>详情</Button>
-      )
-    ) },
+    templateCols[2],
+    // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
+    // 条件保持原样（`performanceReports.d426.test.tsx` 的窄档例逐字钉这两根在窄档缺席）。
+    ...(narrowCols ? [] : [templateCols[3]]),
+    templateCols[4],
   ];
   const shownCols = applyColumnPrefs(cols, colPref);
 

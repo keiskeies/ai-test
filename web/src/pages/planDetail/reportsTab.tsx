@@ -4,19 +4,19 @@
 // 全在这一节内部；页体只需要把 planId 与权限传进来。三个动作的回执都需要重取本表，
 // 所以它们跟 loadReports 一起留在同一个文件里——跨文件传 loadReports 才是真耦合。
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Input, Modal, Space, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Input, Modal, Space, Table, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate } from "react-router-dom";
 import { ApiErr } from "../../api/client";
 import { planApi, type PlanReportListRow } from "../../api/plan";
 import { can } from "../../auth/perms";
 import { ratePct } from "../../shared/passRate";
-import { fmtTime } from "../../shared/timefmt";
+import { PLAN_DISPLAY } from "../../shared/runVocab";
 import { ListPager } from "../../shared/listPagination";
 import SectionCard from "../../ui/SectionCard";
 import RowActions from "../../ui/RowActions";
 import EmptyState from "../../ui/EmptyState";
-import { planDisplayMeta } from "../plans";
+import { bindReportColumns } from "../../ui/reportColumns";
 import { PassRing } from "../reports";
 import { EchoBlock } from "./cells";
 
@@ -118,42 +118,42 @@ export default function ReportsTab({
     });
   }
 
-  const reportColumns: ColumnsType<PlanReportListRow> = [
-    { title: "报告名", dataIndex: "name", key: "name",
-      render: (v: string, r) => (
-        // 6c 落地：/plan-reports/:id 路由已在 app.tsx（`{path:"plan-reports/:id"}`），
-        // 报告名列与 ⑨ 测试同批翻成真链接（plans.tsx 名称列同款形状）。
-        <a data-testid={"plan-report-row-" + r.id} onClick={() => nav("/plan-reports/" + r.id)}>{v}</a>
-      ) },
-    { title: "生成时状态", key: "status", width: 110,
-      render: (_: unknown, r) => {
-        const m = planDisplayMeta(r.status);
-        return <Tag color={m.color} data-testid={"plan-report-status-" + r.id}>{m.label}</Tag>;
-      } },
-    { title: "通过率", key: "pass", width: 150, align: "right",
-      render: (_: unknown, r) => (
+  // F-7 接线：名称 / 结果 / 通过率 / 创建时间 / 操作五列改由 `ui/reportColumns.tsx`
+  // （kind="plan"）产出 —— 这一站的收益是**结果列从 Tag 变成 StatusDot**（与报告中心同形状，
+  // 状态是「程度」不是「分类」，`ui/StatusDot.tsx:1-5`），以及三处列头改口（裁定 3）：
+  // 报告名→名称、生成时状态→结果、生成时间→创建时间。
+  //
+  // ⚠ 这一页的表是**裸 antd Table**（卡体内嵌，不接列偏好、没有勾选列），所以：
+  //  · 没有 applyColumnPrefs / columnsScrollX 要接 —— 模板返回全列就是这里要的；
+  //  · 锚点整格交给 rowTestId，产出的三个名字与今天**逐字相同**
+  //    （`plan-report-row-{id}` / `plan-report-status-{id}` / `plan-report-pass-{id}`，
+  //     `planDetail.test.tsx:522`/`:942`/`:945`/`:951` 钉着），时间格是新加的 `plan-report-time-{id}`；
+  //  · 「执行率」「过/败」两列是本页专属（模板没有这两个轴），插在通过率与时间之间，位置不变。
+  const planCols = bindReportColumns<PlanReportListRow>(
+    "plan",
+    {
+      // 直接吃词表本身（`shared/runVocab.ts` 的 PLAN_DISPLAY 四态）而不是 planDisplayMeta：
+      // 模板查不到 key 时自己就渲染原码 + default 色，和 vocabMeta 的兜底逐字同一条纪律
+      // （`runVocab.ts:148-171`），所以「词表外的值渲染原文」这条不因为换控件而丢。
+      statusMeta: PLAN_DISPLAY,
+      onNameClick: (r) => nav("/plan-reports/" + r.id),
+      rowTestId: (key, r) => (key === "name" ? "plan-report-row-" + r.id : "plan-report-" + key + "-" + r.id),
+      // 通过率那一格整格交回页面：环 + 文本两件套的形状与 `data-rate` / `data-execute-rate`
+      // 外壳被 `planDetail.test.tsx:946-950` 逐字钉着，模板只在「页面不给这一槽」时画纯文本。
+      // 环自己带 `report-pass-rate`（`reports.tsx:45` 那个 PassRing），模板不再套锚点壳。
+      renderPass: (r) => (
         <Space size={6} data-testid={"plan-report-pass-" + r.id}
           data-rate={String(r.pass_rate)} data-execute-rate={String(r.execute_rate)}>
           <PassRing rate={r.pass_rate} size={30} />
           <span>{ratePct(r.pass_rate)}</span>
         </Space>
-      ) },
-    { title: "执行率", key: "exec", width: 80, align: "right",
-      render: (_: unknown, r) => <span className="tp-num">{ratePct(r.execute_rate)}</span> },
-    { title: "过/败", key: "counts", width: 80, align: "right",
-      render: (_: unknown, r) => (
-        <Typography.Text className="tp-text-sm tp-num">{r.passed + " / " + r.failed}</Typography.Text>) },
-    { title: "生成时间", dataIndex: "created_at", key: "created_at", width: 150,
-      render: (v: string | null) => (
-        <Typography.Text className="tp-text-sm">{fmtTime(v) ?? "—"}</Typography.Text>) },
-  ];
-  // D210：操作列只在有 update/delete 其一时出现（两个都缺 = 整列不渲染，不摆空白列）。
-  // 出现时按规范 §3.1 合并成「详情 + ⋯」：详情 = 名称列那条链接的行内替身（同一条路由，
-  // 不新开接口），改名/删除都收进 ⋯，删除作为不可逆项置底加分隔线。
-  if (canReportUpdate || canReportDelete) {
-    reportColumns.push({
-      title: "", key: "ops", width: 96, fixed: "right",
-      render: (_: unknown, r: PlanReportListRow) => (
+      ),
+      // D210：操作列只在有 update/delete 其一时出现（两个都缺 = 整列不渲染，不摆空白列）。
+      // 模板正是按「renderActions 给了没给」决定出不出这一列（`reportColumns.tsx` 的 ops 分支：
+      // 空操作列是一条 96px 的白柱），所以这里不给 renderActions 就是整列消失，行为与今天一致。
+      // 出现时按规范 §3.1 合并成「详情 + ⋯」：详情 = 名称列那条链接的行内替身（同一条路由，
+      // 不新开接口），改名/删除都收进 ⋯，删除作为不可逆项置底加分隔线。
+      ...(canReportUpdate || canReportDelete ? { renderActions: (r: PlanReportListRow) => (
         <RowActions testId="plan-report-row-actions"
           primary={{ label: "详情", testId: "plan-report-open-" + r.id,
             onClick: () => nav("/plan-reports/" + r.id) }}
@@ -167,9 +167,39 @@ export default function ReportsTab({
               testId: "plan-report-remove-" + r.id, onClick: () => removeReport(r),
             }] : []),
           ]} />
-      ),
-    });
-  }
+      ) } : {}),
+    },
+    // 后端行 → 模板的槽：只搬字段、不做算术。这一站没有触发方式、也没有耗时轴
+    //（`AXES.plan`：两者整列不出现），所以两槽不填。
+    (r) => ({
+      id: r.id,
+      name: r.name,
+      status: r.status,
+      // 必填槽但这一站画不出来：`AXES.plan.elapsed === false`，耗时列整列不出现，
+      // 所以这里填 null 是「这一站后端压根没有这一项」的如实写法。槽之所以仍必填：
+      // 那三站真有的站要是漏填，编译期就得响（模板文件头「不猜字段名」那条纪律）。
+      elapsedMs: null,
+      // 这一格装的是 created_at，而它的语义是**报告生成时刻**（页脚那句话就在说这件事）：
+      // 模板给这一站的列头是「创建时间」，旧标题「生成时间」其实更准 —— 差别记在报告里，
+      // 两个都比「执行时间」诚实，裁定 3 要的是四站同一个词。
+      createdAt: r.created_at ?? null,
+      passRate: r.pass_rate,
+    }),
+  ).map((c) => (String(c.key) === "pass"
+    // 通过率列宽沿用本页的 150，不用模板的 92：这一格是**环 + 文本**两件套
+    //（PassRing size=30 + 一个百分数），92 是给中心站那种纯文本读数量出来的。
+    // 宽属版式、不属口径，裁定 3 统一的是列头与控件；真浏览器里的宽度归后面那波量版式。
+    ? { ...c, width: 150 } : c)) as ColumnsType<PlanReportListRow>;
+  const execCol: ColumnsType<PlanReportListRow>[number] = { title: "执行率", key: "exec", width: 80, align: "right",
+    render: (_: unknown, r) => <span className="tp-num">{ratePct(r.execute_rate)}</span> };
+  const countsCol: ColumnsType<PlanReportListRow>[number] = { title: "过/败", key: "counts", width: 80, align: "right",
+    render: (_: unknown, r) => (
+      <Typography.Text className="tp-text-sm tp-num">{r.passed + " / " + r.failed}</Typography.Text>) };
+  // 模板出的顺序是 名称 / 结果 / 通过率 / 创建时间 / 操作，本页那两根专属列插在通过率之后
+  //（保持今天的相对位置：执行率、过/败 一直在通过率与时间之间）。
+  const reportColumns: ColumnsType<PlanReportListRow> = [
+    ...planCols.slice(0, 3), execCol, countsCol, ...planCols.slice(3),
+  ];
 
   if (!canReportRead) {
     return (

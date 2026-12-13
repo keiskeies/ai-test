@@ -23,6 +23,7 @@ import ReportsPage from "./reports";
 import type { ReportRow } from "../api/report";
 import { useAuth } from "../auth/store";
 import { FAILURE_KIND_LABELS, FAILURE_KIND_ORDER, FAILURE_KIND_SUGGESTIONS, FAILURE_UNKNOWN_KEY, FAILURE_UNKNOWN_LABEL, FAILURE_UNKNOWN_SUGGESTION } from "../shared/failureVocab";
+import { NO_DATA } from "../shared/numfmt";
 
 function row(id: string, trigger: string): ReportRow {
   return {
@@ -172,10 +173,13 @@ describe("执行人筛选项 Tooltip（数据源口径）", () => {
 });
 
 describe("subject_name 列头（对象类型混排的诚实性）", () => {
-  it("列头画「对象」不画「场景」：ui_case 行不许被标题判成场景", async () => {
-    // report_list 默认返回全部 subject_type（report_services.py:176-187 只裁 debug），
-    // 本页自带「对象类型」筛选就是混排的自供状；runVocab.ts:76-79：贴错对象类型
-    // 是主动说错。行用 ui_case 渲染，让误标成为测试的靶心。
+  it("列头画「名称」不画「场景」：混排列表的标题不声称主体类型", async () => {
+    // report_list 默认返回全部 subject_type（report_services.py:255-257 只裁 debug），
+    // 本页自带「对象类型」筛选就是混排的自供状；runVocab.ts 的 SUBJECT_TYPES 头注：贴错对象类型
+    // 是主动说错。列头由模板给成「名称」（裁定 3：列头以模板为唯一真相），这个词根本
+    // 不声称主体类型，所以比旧标题「对象」更不可能给 ui_case 行贴错标签——
+    // 下面那句 not.toContain("场景") 因此更不可能假绿，但它依然要钉着。
+    // 行用 ui_case 渲染，让误标成为测试的靶心。
     const uiRow: ReportRow = {
       ...row("r-ui", "manual"), subject_type: "ui_case", subject_name: "登录页巡检",
     };
@@ -195,7 +199,7 @@ describe("subject_name 列头（对象类型混排的诚实性）", () => {
     await waitFor(() => expect(screen.getAllByTestId("reports-row").length).toBe(1));
     expect(screen.getByText("登录页巡检")).toBeTruthy(); // 正对照：ui_case 行真渲染了
     const headers = screen.getAllByRole("columnheader").map((n) => n.textContent);
-    expect(headers).toContain("对象");
+    expect(headers).toContain("名称");
     expect(headers).not.toContain("场景");
   });
 });
@@ -242,12 +246,12 @@ describe("通过率列的环：只许有一个算式（6b V1 变异的形状）"
   });
 });
 
-describe("环境列 render（v ?? 「—」）的两个分支", () => {
-  it("后端真填 env_name 的行画「测试环境」，null 的行画「—」——写死任何一侧都会红", async () => {
-    // reports.tsx:146 `{ title: "环境", dataIndex: "env_name", render: (v) => v ?? "—" }`；
-    // report_services.py:219 env_name=r.env_name 真填（RunRecord 有 env_name 列，
-    // 跑在某个环境上的运行必有值）。而本文件 :29 与 reports.filters.test.tsx:41 的
-    // fixture 一律 null，truthy 侧在门禁⑥里从没执行过。行数据只在本 it() 里覆盖，
+describe("环境列 render（v ?? NO_DATA）的两个分支", () => {
+  it("后端真填 env_name 的行画「测试环境」，null 的行画「没取到」哨兵——写死任何一侧都会红", async () => {
+    // reports.tsx:468 `{ title: "环境", dataIndex: "env_name", key: "env", render: (v) => v ?? NO_DATA }`；
+    // report_services.py:312 env_name=r.env_name 真填（RunRecord 有 env_name 列，
+    // 跑在某个环境上的运行必有值）。而本文件顶部 row() 与 reports.filters.test.tsx 的
+    // 同名 fixture 工厂一律 null，truthy 侧在门禁⑥里从没执行过。行数据只在本 it() 里覆盖，
     // 不动顶部共用常量（ROWS）——既有测试的 env_name 口径不变。
     const withEnv: ReportRow = { ...row("r-env", "manual"), env_name: "测试环境" };
     const noEnv: ReportRow = { ...row("r-null", "manual"), env_name: null };
@@ -270,10 +274,12 @@ describe("环境列 render（v ?? 「—」）的两个分支", () => {
     expect(envIdx).toBeGreaterThan(-1); // 守卫：列没了 indexOf=-1、下面 cells 全 undefined，两句都成恒真
     const cells = screen.getAllByTestId("reports-row")
       .map((r) => r.querySelectorAll("td")[envIdx].textContent);
-    // truthy 侧照实画环境名（render 写死 "—" 则第一行红），null 侧画「—」
-    //（摘掉 ?? 直出则第二行是空单元格，也红）；执行人列同为 v ?? "—"、值是「张三」，
-    // 错位取列同样红。
-    expect(cells).toEqual(["测试环境", "—"]);
+    // truthy 侧照实画环境名（render 写死 NO_DATA 则第一行红），null 侧画「没取到」哨兵
+    //（摘掉 ?? 直出则第二行是空单元格，也红）；执行人列同为 v ?? NO_DATA、值是「张三」，
+    // 错位取列同样红。哨兵从 shared/numfmt 现取而不是在这手抄 "-"：手抄一份＝第二套口径，
+    // 口径改了它照样绿（reports.filters.test.tsx 的 emptyDist 头注把这条理由写死过，本文件顶上的
+    // shared/failureVocab 同为现取的先例）。
+    expect(cells).toEqual(["测试环境", NO_DATA]);
     // 环境名只在环境列出现这一次：筛选下拉未展开、/envs? 的选项不在 DOM 里。
     expect(screen.getAllByText("测试环境")).toHaveLength(1);
   });
@@ -433,7 +439,7 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["对象", "触发", "结果", "通过率", "步骤", "耗时", "环境", "执行人", "开始时间"]);
+    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间"]);
     fireEvent.click(boxes[labels.indexOf("环境")]);
     await waitFor(() => expect(thead()).not.toContain("环境"));
     expect(thead()).toContain("通过率");
@@ -441,7 +447,9 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
 
   // 2026-12-03 交互规范 §7：默认收起「步骤 / 耗时」——面板仍列这两项（勾回是用户的权利），
   // 但首屏表头不画它们。少了「面板列得出、表头不动」的假把手：两处必须同时成立。
-  it("默认收起步骤/耗时两列，列设置面板里仍能勾回", async () => {
+  // F-7 接线后模板多给的「报告类型」也在同一批 defaultHidden 里（reports.tsx:221），
+  // 所以下面这根全等尺量到的是三根收起列 —— 列设置面板列的、与表头不画的，必须是同一批。
+  it("默认收起报告类型/步骤/耗时三列，列设置面板里仍能勾回", async () => {
     localStorage.clear();
     mockD215();
     render(<MemoryRouter><ReportsPage /></MemoryRouter>);
@@ -454,9 +462,9 @@ describe("D215 报告列表高级搜索 / 列设置", () => {
     const panel = await screen.findByTestId("lt-col-panel");
     const boxes = within(panel).getAllByRole("checkbox") as HTMLInputElement[];
     const labels = boxes.map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(labels).toEqual(["对象", "触发", "结果", "通过率", "步骤", "耗时", "环境", "执行人", "开始时间"]);
+    expect(labels).toEqual(["名称", "触发方式", "结果", "通过率", "报告类型", "步骤", "耗时", "环境", "执行人", "开始时间"]);
     const unchecked = boxes.filter((b) => !b.checked).map((b) => (b.closest("label")?.textContent ?? "").trim());
-    expect(unchecked).toEqual(["步骤", "耗时"]);
+    expect(unchecked).toEqual(["报告类型", "步骤", "耗时"]);
     fireEvent.click(boxes[labels.indexOf("步骤")]);
     await waitFor(() => expect(thead()).toContain("步骤"));
     expect(thead()).toContain("通过率"); // 只放开被点的那一列

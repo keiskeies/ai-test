@@ -5,7 +5,7 @@
 // 修正为不做，不做点了就 404/403 的假按钮。
 // 契约（nav.spec 钉）：根节点 data-testid="page-reports" + PageHead 标题「报告中心」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Card, Progress, Select, Space, Switch, Tag, Tooltip, Typography } from "antd";
+import { Alert, Button, Card, Progress, Select, Space, Switch, Tooltip, Typography } from "antd";
 import { InfoCircleOutlined, ReloadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
@@ -17,14 +17,12 @@ import { rowSelBatch } from "../ui/batchMenu";
 import { SELECT_COL_WIDTH, useRowSelect } from "../ui/useRowSelect";
 import { exportRowsCsv } from "../shared/batchRun";
 import StatBlock from "../ui/StatBlock";
-import StatusDot, { toneOfTagColor } from "../ui/StatusDot";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportRow } from "../api/report";
 import { sceneApi } from "../api/scene";
 import { get } from "../api/client";
 import { failureApi, type FailureDistributionOut, type FailureDistributionQuery } from "../api/failure";
-import { fmtTime } from "../shared/timefmt";
 import { useWallWidth, wallColumns, WALL_MIN_CONTENT } from "../shared/statsWall";
 import { fmtCount, fmtPercent, NO_DATA } from "../shared/numfmt";
 import { FAILURE_UNKNOWN_KEY } from "../shared/failureVocab";
@@ -34,7 +32,10 @@ import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
-import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
+import { bindReportColumns } from "../ui/reportColumns";
+import type { ReportColumnKey, ReportColumnRow } from "../ui/reportColumns";
+
+import { SELECTABLE_TRIGGERS, STATUSES, SUBJECT_TYPES } from "../shared/runVocab";
 import { pctAttr, ratePctNum } from "../shared/passRate";
 import { tokensFor } from "../theme";
 import { useTheme } from "../ui/themeMode";
@@ -206,17 +207,68 @@ function daysAgoIso(days: number): string {
 // 2026-12-03 交互规范 §7：首屏含操作列 ≤8 → 「步骤 / 耗时」默认收起（通过率环已经
 // 把「这次跑得怎么样」说完了，规模与毫秒数是钻细节时才要看的第二眼）。两处都要写
 // defaultHidden，只写列不写这里 = 列设置勾不到，只写这里不写列 = 面板与表头各说一套。
+//
+// F-7 接线：模板多给一根「报告类型」列（这一站是唯一发得出 report_type 的站，
+// `execution/report_services.py:106`）。它必须**同时**出现在这张表和下面列定义的 defaultHidden
+// 上并排在前四列之后 —— 不藏它就是 8 根数据列 + 勾选 + 操作 = 10 根，破 §7 的 ≤8；
+// 藏而不列它就是「表头不动、面板也勾不到」的死列（`performanceReports.tsx:207-209` 那条注释
+// 记的正是漏一处的事故）。列名照模板的措辞（裁定 3：列头以模板为唯一真相）。
 const REPORT_COL_CHOICES: ColumnChoice[] = [
-  { key: "name", label: "对象" },
-  { key: "trigger", label: "触发" },
+  { key: "name", label: "名称" },
+  { key: "trigger", label: "触发方式" },
   { key: "status", label: "结果" },
   { key: "pass", label: "通过率" },
+  { key: "reportType", label: "报告类型", defaultHidden: true },
   { key: "steps", label: "步骤", defaultHidden: true },
   { key: "elapsed", label: "耗时", defaultHidden: true },
   { key: "env", label: "环境" },
   { key: "creator", label: "执行人" },
   { key: "time", label: "开始时间" },
 ];
+
+/** 模板返回的那几列里本页默认收起的（与上面 REPORT_COL_CHOICES 的 defaultHidden 同一批）。
+ *  写成一份名单而不是逐列 if：模板**返回全列**（`ui/reportColumns.tsx:15-17`：它自己藏列会和
+ *  列设置面板打架），所以收谁是本页的事，一处写清比散在三个三元里好核对。 */
+const TEMPLATE_HIDDEN: ReportColumnKey[] = ["reportType", "elapsed"];
+
+/** 模板列 → 本页旧锚点。这四个名字被既有测试逐字钉死（用例见下面 `rowTestId` 的注释），
+ *  不在表里的列（reportType / elapsed / ops）落模板缺省的 `report-col-<key>`。 */
+const REPORT_ROW_TEST_ID: Partial<Record<ReportColumnKey, string>> = {
+  name: "reports-row-link",
+  trigger: "report-trigger",
+  status: "report-status",
+  time: "report-time",
+};
+
+/** 后端行 → 模板的八个槽。只搬字段、不做算术（`ui/reportColumns.tsx:19-20`）。
+ *  这一站的列表**没有** created_at / finished_at，时间格装的是 started_at，
+ *  列头因此是「开始时间」（模板的 `TIME_TITLE.center`，就是这个道理）。 */
+function reportSlot(r: ReportRow): ReportColumnRow {
+  return {
+    id: r.id,
+    name: r.subject_name,
+    status: r.status,
+    trigger: r.trigger,
+    elapsedMs: r.elapsed_ms,
+    createdAt: r.started_at,
+    passRate: r.pass_rate,
+    reportType: r.report_type,
+    caseCount: typeof r.stats?.total === "number" ? r.stats.total : null,
+  };
+}
+
+/** 模板列 → 后端字段名，**只为「导出所选」而存在**：`shared/batchRun.ts:60-72` 的 exportRowsCsv
+ *  不看列的 render，它自己按 `dataIndex` 从行上取值（模板列没有 dataIndex，于是那六列会从
+ *  CSV 里整列消失——表头和值都没了，这是接线会静默引入的回归，界面上看不出来）。
+ *  画面上模板读的是 `reportSlot` 那份槽，导出读的是这张表，两份的对应关系就写在这一处旁边。 */
+const REPORT_EXPORT_DATA_INDEX: Partial<Record<ReportColumnKey, string>> = {
+  name: "subject_name",
+  trigger: "trigger",
+  status: "status",
+  pass: "pass_rate",
+  elapsed: "elapsed_ms",
+  time: "started_at",
+};
 
 interface Filters {
   days: number; // 7 / 30 / 0=不限
@@ -372,45 +424,49 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
   }), [envs, creatorOpts]);
 
   const cols: Array<ColumnsType<ReportRow>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
-    { title: "对象", dataIndex: "subject_name", key: "name", render: (v: string, r) => (
-      // D141：ReportListItemOut.subject_name 是 str（report_services.py `class ReportListItemOut` = 52），
-      // 旧兜底「…已删除」类型上进不来、语义也是假的，删。
-      <a data-testid="reports-row-link" onClick={() => nav("/reports/" + r.id)}>
-        {v}
-      </a>) },
-    { title: "触发", dataIndex: "trigger", key: "trigger", width: 96, render: (v: string) => {
-        // 徽标查 TRIGGERS 全表：它报的是「这条 run 当时是怎么起来的」，库里既然存了
-        // webhook 就得照实画出来（查 SELECTABLE_TRIGGERS 会把它降级成 "? webhook"，
-        // 那是把已发生的事演成不认识——筛选才需要裁承诺面，见下面 :168 与 runVocab.ts）。
-        const m = TRIGGERS[v] ?? { icon: "?", label: v, color: "default" as const };
-        return <Tag data-testid="report-trigger" color={m.color}>{m.icon + " " + m.label}</Tag>;
-      } },
-    { title: "结果", dataIndex: "status", key: "status", width: 104, render: (v: string) => {
-        const m = vocabMeta(STATUSES, v);
-        return <StatusDot testId="report-status" tone={toneOfTagColor(m.color)}>{m.label}</StatusDot>;
-      } },
-    // 数字列右对齐 + 等宽：92/100/7 三种位数混排时，左对齐会让小数点逐行漂移。
-    { title: "通过率", dataIndex: "pass_rate", key: "pass", width: 92, align: "right",
-      render: (v: number | null) => <PassRing rate={v} /> },
+    // F-7：模板出七列（名称 / 报告类型 / 触发方式 / 结果 / 通过率 / 耗时 / 开始时间），
+    // 本页只留三样本机事实：「步骤」（`stats.total`，报告中心独有的规模读数）、
+    // 「环境」与「执行人」（后端这两列只有这一站发得出，`execution/report_services.py:109-110`）。
+    // 模板那七列的相对次序原样保留，本站列插在通过率与耗时之间 / 耗时之后
+    //（裁定 4：列序判据只管模板那几列的相对次序，本站专属列插中间是允许的）。
+    ...bindReportColumns<ReportRow>("center", {
+      // 词表：模板不许自己认识任何一站的 status 词表（`ui/reportColumns.tsx:97-101`），
+      // 中心站这一份就是本页筛选下拉用的同一张 STATUSES（同源，不抄第二份）。
+      statusMeta: STATUSES,
+      // 通过率那一格留环：它报的是「这次跑得怎么样」的程度，换成模板的纯文本读数是视觉回退，
+      // 而且环的 data-percent 被 reports.test.tsx:236 逐字钉成后端原值的整数百分。
+      // renderPass 在场时模板不再给这一格套锚点壳 —— 锚点由 PassRing 自带的 report-pass-rate 占住。
+      renderPass: (r) => <PassRing rate={r.pass_rate} />,
+      // 名称格第二入口：整行可点（见下方 onRow），旧实现这枚 <a> 也自带 onClick，保住。
+      onNameClick: (r) => nav("/reports/" + r.id),
+      // 锚点保旧身份证：reports-row-link（reports.filters.test.tsx:436,563）、
+      // report-trigger（reports.test.tsx:143）、report-status（reports.test.tsx:310,371）、
+      // report-time（reports.filters.test.tsx:578）—— 这四个名字被既有测试逐字钉着，
+      // 接线波不改锚点。报告类型 / 耗时两格旧实现压根没有锚点，落模板缺省的 report-col-*；
+      // ops 同理（行操作自己的 testId 在 RowActions 身上，不靠列壳）。
+      rowTestId: (key) => REPORT_ROW_TEST_ID[key] ?? "report-col-" + key,
+      renderActions: (r) => (
+        <RowActions testId="reports-row-actions"
+          primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }} />
+      ),
+    }, reportSlot).map((c) => ({
+      ...c,
+      // 导出列的取值口子（见 REPORT_EXPORT_DATA_INDEX 旁注释）：不补这一手，
+      // 「导出所选」会静默少掉模板那六列。
+      ...(REPORT_EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey]
+        ? { dataIndex: REPORT_EXPORT_DATA_INDEX[String(c.key) as ReportColumnKey] } : {}),
+      // 默认收起：耗时（2026-12-03 §7 的既有裁定，改造前就写在本页列定义上）+ 新接进来的
+      // 报告类型（模板返回**全列**、不替页面藏列，`ui/reportColumns.tsx:15-17`）。藏哪几根必须
+      // 与 REPORT_COL_CHOICES 的 defaultHidden 一一对上，两处漏一处就是假把手。
+      ...(TEMPLATE_HIDDEN.includes(String(c.key) as ReportColumnKey) ? { defaultHidden: true } : {}),
+    })),
     { title: "步骤", key: "steps", width: 72, align: "right", defaultHidden: true, render: (_, r) => (
       // stats.total = 顶层步骤数（§11.4.15 的「步骤」列口径：看规模，不是叶子计数）
       <Typography.Text data-testid="report-steps" className="tp-mono">
-        {typeof r.stats?.total === "number" ? r.stats.total : "—"}
+        {typeof r.stats?.total === "number" ? r.stats.total : NO_DATA}
       </Typography.Text>) },
-    { title: "耗时", dataIndex: "elapsed_ms", key: "elapsed", width: 92, align: "right",
-      defaultHidden: true, render: (v: number | null) => (
-      <Typography.Text className="tp-text-sm tp-num">{v == null ? "—" : v + " ms"}</Typography.Text>) },
-    { title: "环境", dataIndex: "env_name", key: "env", width: 104, render: (v: string | null) => v ?? "—" },
-    { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? "—" },
-    { title: "开始时间", dataIndex: "started_at", key: "time", width: 168, render: (v: string | null) => (
-      <Typography.Text className="tp-text-sm" data-testid="report-time">{fmtTime(v) ?? "—"}</Typography.Text>) },
-    // 行操作（2026-12-03 交互规范 §3）：报告没有行内写操作（后端无删除端点，见文件头
-    // 诚实条款），所以只有一个主操作「打开」、不画 ⋯。行本身仍可点/双击进详情，
-    // 这枚钮是给「用键盘/鼠标明确点一下」的人的第二个入口。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_, r) => (
-      <RowActions testId="reports-row-actions"
-        primary={{ label: "打开", testId: "reports-row-open", onClick: () => nav("/reports/" + r.id) }} />
-    ) },
+    { title: "环境", dataIndex: "env_name", key: "env", width: 104, render: (v: string | null) => v ?? NO_DATA },
+    { title: "执行人", dataIndex: "created_by_name", key: "creator", width: 104, render: (v: string | null) => v ?? NO_DATA },
   ], colPref);
 
   return (
@@ -482,9 +538,12 @@ export function ReportsWorkbench({ presetSubject: propPreset }: { presetSubject?
             onClick: () => exportRowsCsv(selectedRows, cols, "测试报告"),
           }], "report-batch-bar")}
           rowSelection={sel.rowSelection}
-          // 表宽现算（交互规范 §7）：默认收了两列后写死的 1080 会把多出的那一截灌进
-          // 唯一没有宽的「对象」列，藏列等于白藏；200 是对象列的下限，选择列宽走全站唯一的
+          // 表宽现算（交互规范 §7）：默认收了列之后写死的数会把多出的那一截灌进
+          // 唯一没有宽的「名称」列，藏列等于白藏；200 是名称列的下限，选择列宽走全站唯一的
           // SELECT_COL_WIDTH——勾选列也是真占位的列，不算进去就等于给它 0 宽。
+          // 接线后的账（默认可见的定宽列）：触发 96 + 结果 104 + 通过率 92 + 环境 104
+          // + 执行人 104 + 开始时间 168 + 操作 96 = 764，+ 勾选 72 + 地板 200 = 1036。
+          // 收起的三根（报告类型 96 / 步骤 72 / 耗时 92）不计入，勾回时由这个函数自己加回去。
           pagination={false} scroll={{ x: columnsScrollX(cols, SELECT_COL_WIDTH, 200) }}
           onRow={(r) => ({
             "data-testid": "reports-row", "data-trigger": r.trigger,

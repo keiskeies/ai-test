@@ -87,10 +87,13 @@ export interface ReportColumnRow {
   caseCount?: number | null;
 }
 
-/** 各站的 status 词表条目。 */
+/** 各站的 status 词表条目。`color` 的宽度和调用方那几张词表一致：`runVocab.vocabMeta` 的返回
+ *  类型是 `TagProps["color"]`，而那是个可选属性 ⇒ 类型上含 `undefined`
+ *  （`shared/runVocab.ts:148-171`、`api/performance.ts` 的 STATUS 同形状）。
+ *  模板这边不写死：`toneOfTagColor(color?: string)` 本来就把 undefined 翻成 muted。 */
 export interface ReportColumnStatusMeta {
   label: string;
-  color: string;
+  color: string | undefined;
 }
 
 export interface ReportColumnOptions<K> {
@@ -102,9 +105,29 @@ export interface ReportColumnOptions<K> {
   /** 行操作：页面自己给 render。模板不 import `ui/RowActions.tsx` —— 各站的行操作集合本就不同
    *  （报告中心只有「打开」，性能站带删除，计划报告有重命名），模板替它们决定就是假按钮。 */
   renderActions?: (row: K) => ReactNode;
+  /** 通过率那一格交回页面渲染。**为什么留这个口子而不是让四站都用模板的纯文本**：这一格在三站
+   *  长得本就不同 —— 中心站与 UI 站是 `PassRing`（`pages/reports.tsx:45` 那个环，`data-percent`
+   *  被 `reports.test.tsx:236` 逐字钉成后端原值的整数百分），计划站是环 + 文本两件套
+   *  （`planDetail/reportsTab.tsx` 的 `data-rate`/`data-execute-rate` 外壳被 `planDetail.test.tsx:946`
+   *  钉着）。默认分支只是模板自带的纯文本读数，接线方一律用环覆盖；删默认分支等于删掉
+   *  `reportColumns.test.ts` 那组「吃 0..1 原值、只走 `ratePct`」的回归对象。 */
+  renderPass?: (row: K) => ReactNode;
   /** 行内锚点**前缀**。不许在模板里写死任何一站的具体前缀（写了就是四种形状共用一张身份证；
-   *  计划报告页的既有锚点还是逐行 id 拼接的 `plan-report-row-{id}`，见清单 §5）。 */
+   *  计划报告页的既有锚点还是逐行 id 拼接的 `plan-report-row-{id}`，见清单 §5）。
+   *  与 `rowTestId` 二选一：给了 `rowTestId` 时本前缀不参与产出。 */
   testId?: string;
+  /** **逐行锚点**（`rowTestId` 优先于 `testId`）。为什么不能只做「前缀可变」：计划站三个既有
+   *  锚点里，名称是 `plan-report-row-{id}`、状态是 `plan-report-status-{id}`、通过是
+   *  `plan-report-pass-{id}`（`planDetail.test.tsx:522`/`:942` 用前者定位、`:945`/`:951` 用后两者）
+   *  —— 前缀与后缀都随列而变，光换前缀产不出 `plan-report-row-r1` 这个形状，那一站就接不进来。
+   *  判据反过来也成立：这个函数要对每一列都产出锚点，漏一列就是那一列的格子再也定位不到。 */
+  rowTestId?: (key: ReportColumnKey, row: K) => string;
+  /** 名称格点击。模板只管**形状**（一个 `<a>` 加锚点），不管去哪儿 —— 四站的去处本就不同：
+   *  中心站与 UI 站整行可点（`reports.tsx` / `uiReports.tsx` 的 `onRow`），名称那枚 `<a>` 的
+   *  onClick 是第二个入口；计划站与性能站的表**没有** `onRow`，名称格是唯一的文字入口
+   *  （`planDetail.test.tsx:952` 就是点这个格子断言跳 `/plan-reports/r1`）。
+   *  所以这一槽不是可选项的糖：不给它，那两站的名称格会变成一段点不动的灰字。 */
+  onNameClick?: (row: K) => void;
 }
 
 /** 列 key（同时是 testid 后缀与列设置面板的 key）。 */
@@ -198,8 +221,11 @@ export function reportColumns<K>(
 ): ColumnsType<ReportColumnRow & K> {
   const axes = AXES[kind];
   const prefix = opts.testId ?? DEFAULT_TEST_ID_PREFIX;
-  /** 单元格锚点 = 前缀 + 列 key。 */
-  const cellId = (key: ReportColumnKey): string => `${prefix}-${key}`;
+  /** 单元格锚点。给了 `rowTestId` 就整格交给它（计划站的锚点是逐行 id 拼的，前缀换不出来），
+   *  否则 = 前缀 + 列 key。**必须带 row 参数**：锚点在 `render` 里才拿得到行，
+   *  在列定义层算锚点等于宣布「这一列每行同一个 id」——那是重复的 DOM id，不是锚点。 */
+  const cellId = (key: ReportColumnKey, row: K): string =>
+    opts.rowTestId ? opts.rowTestId(key, row) : `${prefix}-${key}`;
 
   const out: ColumnsType<ReportColumnRow & K> = [];
   for (const key of ORDER) {
@@ -210,7 +236,9 @@ export function reportColumns<K>(
         out.push({
           title: "名称",
           key: "name",
-          render: (_v: unknown, row) => <a data-testid={cellId("name")}>{row.name}</a>,
+          render: (_v: unknown, row) => (
+            <a data-testid={cellId("name", row)} onClick={() => opts.onNameClick?.(row)}>{row.name}</a>
+          ),
         });
         break;
 
@@ -230,14 +258,14 @@ export function reportColumns<K>(
             // 的默认值就是空串，空串同样画不出来 —— 一格空白既不是读数也不是哨兵，
             // 而哨兵说的才是实情（「这一格没有值」）。
             if (!row.reportType) {
-              return <span data-testid={cellId("reportType")}>{NO_DATA}</span>;
+              return <span data-testid={cellId("reportType", row)}>{NO_DATA}</span>;
             }
             const short = reportTypeShort(row.reportType);
             // 条数缺失时**整格只画短词**：拼出「场景 —」是把两个字段拼成一个假读数——
             // 「—」紧贴短词会被读成「场景 0 条」，而实情是条数没取到
             //（`report_services.py:111` 的 `stats` 是 `dict | None`，`stats.total` 可缺）。
             return (
-              <span data-testid={cellId("reportType")}>
+              <span data-testid={cellId("reportType", row)}>
                 {short}
                 {row.caseCount == null ? "" : <span className="tp-num"> {row.caseCount}</span>}
               </span>
@@ -257,9 +285,9 @@ export function reportColumns<K>(
             // 判空用 `!`：空串走到下面会渲染出一枚「? 」（问号 + 空格 + 空标签）的徽标 ——
             // 那不是「没取到」，那是一枚读不出来的假徽标。哨兵才是实情。
             !row.trigger ? (
-              <span data-testid={cellId("trigger")}>{NO_DATA}</span>
+              <span data-testid={cellId("trigger", row)}>{NO_DATA}</span>
             ) : (
-              <Tag data-testid={cellId("trigger")} color={triggerBadgeColor(row.trigger)}>
+              <Tag data-testid={cellId("trigger", row)} color={triggerBadgeColor(row.trigger)}>
                 {triggerBadgeText(row.trigger)}
               </Tag>
             ),
@@ -280,7 +308,7 @@ export function reportColumns<K>(
             // 查不到就渲染原码：宁可生码，不可撒谎（口径同 `shared/runVocab.ts:148-171`）。
             return (
               <StatusDot
-                testId={cellId("status")}
+                testId={cellId("status", row)}
                 tone={toneOfTagColor(known ? known.color : "default")}
               >
                 {known?.label ?? row.status}
@@ -294,18 +322,24 @@ export function reportColumns<K>(
         if (!axes.pass) break;
         // 92 + 右对齐：`reports.tsx:393` / `uiReports.tsx:294` 既有形状。数字列右对齐是为了
         // 小数点不逐行漂移（`reports.tsx:392` 的注释说的正是这件事）。
+        // 只换算不重算、不解释分母（裁定 5）：ratePct 是全仓唯一那份「分数→整数百分」，
+        // 与同页 PassRing 同源。列头的口径句留给接线车道的页面自己写。
+        //
+        // `renderPass` 在场时**模板不再套锚点壳**：这一格的读数交给页面渲染，锚点也归它带
+        // （中心/UI 站的 PassRing 自带 `report-pass-rate`、计划站那件套自带 `plan-report-pass-{id}`）。
+        // 模板在这里再包一层 `data-testid` 就是同一格两个锚点，RTL 的 getByTestId 遇到
+        // 重复 id 直接抛错 —— 那不是判据变严，那是把测试写坏。title/width/align 仍由模板给：
+        // 那三样才是「四站统一」的部分，环与文本是各站的读数外壳。
         out.push({
           title: "通过率",
           key: "pass",
           width: 92,
           align: "right",
-          // 只换算不重算、不解释分母（裁定 5）：ratePct 是全仓唯一那份「分数→整数百分」，
-          // 与同页 PassRing 同源。列头的口径句留给接线车道的页面自己写。
-          render: (_v: unknown, row) => (
-            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("pass")}>
+          render: (_v: unknown, row) => (opts.renderPass ? opts.renderPass(row) : (
+            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("pass", row)}>
               {row.passRate === null ? NO_DATA : ratePct(row.passRate)}
             </Typography.Text>
-          ),
+          )),
         });
         break;
 
@@ -319,7 +353,7 @@ export function reportColumns<K>(
           width: 92,
           align: "right",
           render: (_v: unknown, row) => (
-            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("elapsed")}>
+            <Typography.Text className="tp-text-sm tp-num" data-testid={cellId("elapsed", row)}>
               {fmtDuration(row.elapsedMs)}
             </Typography.Text>
           ),
@@ -335,7 +369,7 @@ export function reportColumns<K>(
           key: "time",
           width: 168,
           render: (_v: unknown, row) => (
-            <Typography.Text className="tp-text-sm" data-testid={cellId("time")}>
+            <Typography.Text className="tp-text-sm" data-testid={cellId("time", row)}>
               {fmtTime(row.createdAt) ?? NO_DATA}
             </Typography.Text>
           ),
@@ -355,7 +389,7 @@ export function reportColumns<K>(
           key: "ops",
           width: 96,
           fixed: "right",
-          render: (_v: unknown, row) => <span data-testid={cellId("ops")}>{opts.renderActions?.(row)}</span>,
+          render: (_v: unknown, row) => <span data-testid={cellId("ops", row)}>{opts.renderActions?.(row)}</span>,
         });
         break;
     }
@@ -372,4 +406,37 @@ export function reportColumnKeys(kind: ReportColumnKind): ReportColumnKey[] {
   return reportColumns<ReportColumnRow>(kind, { statusMeta: {} }).map(
     (c) => String(c.key) as ReportColumnKey,
   );
+}
+
+/**
+ * 把模板列接到**本站的后端行**上（接线波用的那根管子）。
+ *
+ * 为什么不直接 `reportColumns<PageRow>`：模板只认 `ReportColumnRow` 那八个槽，而四站行上
+ * 这些字段各有名字（`subject_name` / `case_name` / `name`，`elapsed_ms` / `actual_seconds` /
+ * 压根没有）。让模板去认这些名字就是把四种数据形状的差异藏进一个函数（文件头 `:13-17`），
+ * 而让页面把整表 `map` 成一份新行数组又要为每行多造一个对象（渲染期分配，且 `rowKey` 与
+ * 引用相等都会漂）。所以这里只包一层 `render`：**行还是页面那一份对象**，槽在渲染时现算。
+ *
+ * `slot` 必须是纯的取值映射（读字段、不做算术）：`elapsedMs` 单位归一（秒→毫秒）可以，
+ * `end − start` 那种减法不可以（`:19-20` 的口径：看到的数就是后端算出的那一个）。
+ *
+ * 返回的列 `render` 收到的第一参仍是 antd/ProTable 传的 `dataIndex` 值 —— 模板不读它，
+ * 所以这里不特殊处理。
+ */
+export function bindReportColumns<Page extends { id: string }>(
+  kind: ReportColumnKind,
+  opts: ReportColumnOptions<ReportColumnRow & Page>,
+  slot: (row: Page) => ReportColumnRow,
+): ColumnsType<Page> {
+  const cols = reportColumns<ReportColumnRow & Page>(kind, opts);
+  return cols.map((c) => {
+    const render = c.render as unknown as
+      ((v: unknown, row: ReportColumnRow & Page, i: number) => ReactNode) | undefined;
+    if (typeof render !== "function") return c as unknown as ColumnsType<Page>[number];
+    return {
+      ...c,
+      render: (v: unknown, row: Page, i: number): ReactNode =>
+        render(v, { ...row, ...slot(row) } as ReportColumnRow & Page, i),
+    } as unknown as ColumnsType<Page>[number];
+  });
 }

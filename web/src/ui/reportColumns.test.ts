@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { createElement } from "react";
 import { Tag, Typography } from "antd";
 import type { ColumnType } from "antd/es/table";
 import { describe, expect, it } from "vitest";
@@ -19,7 +20,7 @@ import StatusDot from "./StatusDot";
 import { NO_DATA } from "../shared/numfmt";
 import { TRIGGERS } from "../shared/runVocab";
 import { reportColumns, reportColumnKeys } from "./reportColumns";
-import type { ReportColumnKind, ReportColumnRow } from "./reportColumns";
+import type { ReportColumnKey, ReportColumnKind, ReportColumnRow } from "./reportColumns";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MODULE_PATH = join(HERE, "reportColumns.tsx");
@@ -441,3 +442,128 @@ describe("时间列", () => {
     expect(timeCell("2026-11-15T03:24:05+00:00")).toBe("2026-11-15 11:24:05");
   });
 });
+
+// ── 接线波补的两个可选槽（`renderPass` / `rowTestId`）───────────────────────────
+// 这两个槽都是「不补就接不进来」：`rowTestId` 缺位时计划站那三个逐行 id 的锚点
+// （`plan-report-row-{id}` / `plan-report-status-{id}` / `plan-report-pass-{id}`，
+// `planDetail.test.tsx:522`/`:951`/`:945` 逐字钉着）只能靠模板写死那一站的身份证来实现，
+// 而上面那条「模板源码里不含任何一站的既有前缀」明令禁止；`renderPass` 缺位时接线会把
+// 已上线的通过率环（`pages/reports.tsx` 的 `PassRing`）换成纯文本 —— 那是视觉回退。
+// 于是这一组判据的职责就是把「可选」两字钉实：**给了才生效，没给必须与改造前逐字一致**。
+describe("renderPass：通过率那一格可以整格交回页面", () => {
+  /** 页面产物的替身：一个自带锚点的元素，形状照 PassRing 那个外层 span（它自带 report-pass-rate）。 */
+  const pageNode = createElement("span", { "data-testid": "page-pass" }, "60%");
+  const withPass = () =>
+    reportColumns<ReportColumnRow>("center", {
+      statusMeta: STATUS_META,
+      renderPass: (r) => createElement("span", { "data-testid": "page-pass-" + r.id }, "63%"),
+    }) as Col[];
+
+  it("给了 renderPass → 那一格就是页面产物本身（模板不包壳，否则同一格两个 data-testid）", () => {
+    const cols = reportColumns<ReportColumnRow>("center", {
+      statusMeta: STATUS_META,
+      renderPass: () => pageNode,
+    }) as Col[];
+    // 断言**引用相等**而不是 cellText 相同：模板只要在外面再套一层 <span>（哪怕照抄锚点），
+    // 这一格在 DOM 里就有两个同名 testid，RTL 的 getByTestId 当场抛错 —— 尺子在源码层就拦住。
+    expect(rendered(cols, "pass")).toBe(pageNode);
+  });
+
+  it("给了 renderPass → 列的 title/width/align 仍由模板给（统一的是这三样，不是读数外壳）", () => {
+    const pass = colBy(withPass(), "pass");
+    expect(pass.title).toBe("通过率");
+    expect(pass.width).toBe(92);
+    expect(pass.align).toBe("right");
+  });
+
+  it("给了 renderPass → 整行喂给页面，页面能按行出锚点（计划站 plan-report-pass-{id} 的形状）", () => {
+    expect(testIdOf(rendered(withPass(), "pass"))).toBe("page-pass-r1");
+  });
+
+  it("没给 renderPass → 仍是 ratePct 文本 + 模板锚点（默认分支不许被接线需求顺手删掉）", () => {
+    // 上面「通过率（判据 4）」那组钉的是不传任何新槽时的形状；这条钉的是**接线之后**默认分支
+    // 还在：变异 = 把 `opts.renderPass ?? 默认` 写成只有 renderPass、或把默认分支换成 `—`。
+    const cols = colsOf("center");
+    expect(cellText(rendered(cols, "pass"))).toBe("63%");
+    expect(testIdOf(rendered(cols, "pass"))).toBe("report-col-pass");
+  });
+
+  it("renderPass 只管通过率列：其余各列不受它存在与否的影响", () => {
+    const a = colsOf("center", { renderActions: () => null });
+    const b = reportColumns<ReportColumnRow>("center", {
+      statusMeta: STATUS_META,
+      renderPass: () => pageNode,
+      renderActions: () => null,
+    }) as Col[];
+    for (const key of ["name", "reportType", "trigger", "status", "elapsed", "time", "ops"]) {
+      expect(testIdOf(rendered(b, key)), key + " 的锚点被 renderPass 带走了").toBe(testIdOf(rendered(a, key)));
+    }
+  });
+});
+
+describe("rowTestId：逐行锚点（计划站的身份证只能由调用方产出）", () => {
+  /** 计划站现状的锚点函数（逐字照 `planDetail/reportsTab.tsx` 改造前的三个 testid 拼法）。 */
+  const byRow = (key: ReportColumnKey, row: ReportColumnRow): string =>
+    key === "name" ? "x-row-" + row.id : "x-" + key + "-" + row.id;
+
+  const withRowId = () => reportColumns<ReportColumnRow>("center", {
+    statusMeta: STATUS_META,
+    rowTestId: byRow,
+    renderActions: () => null,
+    // 通过率那格交回页面：真实接线就是这个形状（环自带锚点），
+    // 于是这一圈「每列都有锚点」覆盖了 renderPass 分支。
+    renderPass: (r) => createElement("span", { "data-testid": byRow("pass", r) }, "63%"),
+  }) as Col[];
+
+  it("给了 rowTestId → 每一格（含 ops）都有锚点，且全部由它产出", () => {
+    const cols = withRowId();
+    for (const key of ["name", "reportType", "trigger", "status", "pass", "elapsed", "time", "ops"]) {
+      const id = testIdOf(rendered(cols, key)) as string | undefined;
+      expect(id, key + " 这一格没有锚点").toBeTruthy();
+      expect(id, key + " 的锚点没走 rowTestId").toBe(byRow(key as ReportColumnKey, ROW));
+    }
+  });
+
+  it("给了 rowTestId → 模板缺省前缀一个都不剩（漏一列就是那一列再也定位不到）", () => {
+    const cols = withRowId();
+    for (const key of ["name", "reportType", "trigger", "status", "pass", "elapsed", "time", "ops"]) {
+      expect(testIdOf(rendered(cols, key))).not.toBe("report-col-" + key);
+    }
+  });
+
+  it("rowTestId 收到整行：不同行的锚点不同（做成「只有前缀可变」时这一条红）", () => {
+    const cols = withRowId();
+    expect(testIdOf(rendered(cols, "name", { ...ROW, id: "r2" }))).toBe("x-row-r2");
+    expect(testIdOf(rendered(cols, "status", { ...ROW, id: "r2" }))).toBe("x-status-r2");
+  });
+
+  it("rowTestId 优先于 testId（两个都给时不能一半走前缀一半走函数）", () => {
+    const cols = reportColumns<ReportColumnRow>("plan", {
+      statusMeta: STATUS_META,
+      testId: "prefix",
+      rowTestId: byRow,
+    }) as Col[];
+    for (const key of ["name", "status", "pass", "time"]) {
+      expect(testIdOf(rendered(cols, key))).toBe(byRow(key as ReportColumnKey, ROW));
+    }
+  });
+
+  it("没给 rowTestId → 仍是前缀 + 列 key（回归保护：这条与上面「缺省前缀」那圈互为对照）", () => {
+    const cols = reportColumns<ReportColumnRow>("center", {
+      statusMeta: STATUS_META,
+      renderPass: () => createElement("span", { "data-testid": "page-pass" }, "63%"),
+      renderActions: () => null,
+    }) as Col[];
+    expect(testIdOf(rendered(cols, "name"))).toBe("report-col-name");
+    expect(testIdOf(rendered(cols, "ops"))).toBe("report-col-ops");
+  });
+
+  it("rowTestId 是模板唯一的逐行锚点入口：源码里没有第二处硬编码 testid", () => {
+    // 变异：在某个 render 里直接写 data-testid="report-col-x" 绕过 cellId —— 那样
+    // 计划站那一列会静默退回全站共用一个 id（重复 DOM id），而渲染结果看着仍有锚点。
+    const uses = (MODULE_SRC.match(/data-testid=\{cellId\(|testId=\{cellId\(/g) ?? []).length;
+    const pushes = (CODE_SRC.match(/data-testid=|testId=/g) ?? []).length;
+    expect(uses).toBe(pushes);
+  });
+});
+

@@ -37,6 +37,7 @@ import ReportsPage from "./reports";
 import type { ReportRow } from "../api/report";
 import { useAuth } from "../auth/store";
 import { FAILURE_KIND_LABELS, FAILURE_KIND_ORDER, FAILURE_KIND_SUGGESTIONS, FAILURE_UNKNOWN_KEY, FAILURE_UNKNOWN_LABEL, FAILURE_UNKNOWN_SUGGESTION } from "../shared/failureVocab";
+import { NO_DATA } from "../shared/numfmt";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -569,14 +570,16 @@ describe("行链接与时间列", () => {
     expect(new Set(navSpy.mock.calls.map((c) => c[0]))).toEqual(new Set(["/reports/r1"]));
   });
 
-  it("report-time 画换算后的东八区时刻；started_at 为 null 的行画「—」而不是假时刻", async () => {
+  it("report-time 画换算后的东八区时刻；started_at 为 null 的行画「没取到」哨兵而不是假时刻", async () => {
     cfg = { first: { items: [
       row("r1", { started_at: "2026-11-16T10:00:00" }), // naive → 按 UTC 解释 → +8h
       row("r2", { started_at: null }),
     ], next_cursor: null } };
     await renderAndSettle();
+    // 哨兵从 shared/numfmt 现取：手抄一份字面量＝第二套口径，口径改了它照样绿
+    //（本文件 emptyDist 的头注把这条理由写死过，同一把尺子）。
     expect(screen.getAllByTestId("report-time").map((n) => n.textContent))
-      .toEqual(["2026-11-16 18:00:00", "—"]);
+      .toEqual(["2026-11-16 18:00:00", NO_DATA]);
   });
 });
 
