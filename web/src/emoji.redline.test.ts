@@ -42,9 +42,20 @@ const ALLOWED: Record<string, string> = {
 const cpOf = (ch: string) => ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
 
 /** 注释里的符号不算「界面上有」：台账 :956 那句假话本身就写在自述里。
- *  行尾 // 只在行首或前面是空白时才算注释，`https://` 前面没空格不会被误剥。 */
+ *  行尾 // 只在行首或前面是空白时才算注释，`https://` 前面没空格不会被误剥。
+ *
+ *  `\r` 必须先归一掉，否则**整条行注释规则在 CRLF 文件上是空转的**（实测 2026-12-13，
+ *  本机 `core.autocrlf=true`，`src` 下 347 个生产 ts/tsx 里 74 个检出为 CRLF）：
+ *  `.` 按定义不匹配行终止符，而 `\r` 就是行终止符（`/./.test("\r")` → false），
+ *  于是 `//.*` 只能吃到行尾的 `\r` 之前；紧接着要的 `$` 在没有 `m` 时只认**整个串的末尾**，
+ *  `\r` 不算。两条一叠加，CRLF 文件里除最后一行以外没有任何 `//` 注释能被剥掉。
+ *  实测：`"// ⚠ x\r"` 原样返回，去掉 `\r` 的同一条剥成空串。
+ *  方向要说清：这个 bug 只会**多报**（把注释里的符号当界面上的），不会放走真违规 ——
+ *  它冤枉的是**写注释的人**（`pages/planDetail/reportsTab.tsx:126` 就是被撞的那一个），
+ *  而这是红线门，红线假红的下场是逼人改掉正当注释或者把门改松。两个方向都不许留。 */
 function stripComments(text: string): string {
-  return text.replace(/\/\*[\s\S]*?\*\//g, "")
+  return text.replace(/\r\n?/g, "\n")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
     .split("\n").map((l) => l.replace(/(^|\s)\/\/.*$/, "")).join("\n");
 }
 
@@ -114,5 +125,17 @@ describe("§11.6.6 禁止 emoji 混入 UI", () => {
 
   it("正对照④：白名单符号后面跟 U+FE0F 也报——那个开关正是把符号推成彩色的", () => {
     expect(scan([{ path: "e.tsx", text: `const a = "♻️";` }])).toEqual(["e.tsx U+FE0F"]);
+  });
+
+  // 正对照⑤：CRLF 行尾。这条是**尺子自己的回归**，不是被测代码的：`core.autocrlf=true`
+  // 这台机器上 src 里 74 个生产文件检出为 CRLF，而行注释规则在 CRLF 上整条空转
+  // （见 stripComments 上方注释），于是注释里的 ⚠ 被判成界面上的 emoji —— 红线假红。
+  // LF 版由正对照③覆盖，那条一直是绿的，所以「③绿」根本证明不了 CRLF 也绿。
+  it("正对照⑤：CRLF 文件里的注释照样不算（行注释规则曾在 CRLF 上空转 → 假红）", () => {
+    // 与③同一条内容，只把行尾换成 \r\n：修复前这里报出 U+26A0，修复后为空。
+    expect(scan([{ path: "f.tsx", text: `// ⚠ 说明\r\n/* ⚠ */\r\n` }])).toEqual([]);
+    // 反向半边：CRLF 下真违规照样得报，否则这条豁免就成了「CRLF 文件免检」。
+    expect(scan([{ path: "g.tsx", text: `const a = "⚠"; // ⚠ 注释里也有\r\nconst b = 1;\r\n` }]))
+      .toEqual(["g.tsx U+26A0"]);
   });
 });
