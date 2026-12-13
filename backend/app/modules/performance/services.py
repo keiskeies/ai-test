@@ -40,10 +40,10 @@ from app.modules.performance.models import PerfCase, PerfRun, PerfRunSample
 from app.shared.env_domains import DomainMissing, apply_domain, default_domain
 from app.shared.filters import _like
 from app.shared.pairs import pair_enabled, pair_kv, pair_rows
-from app.shared.vars import MissingVar, render
 from app.shared.plan_refs import plan_blocked, plan_refs
 from app.shared.project_gate import ensure_project_writable
 from app.shared.quota_gate import quota_gate
+from app.shared.vars import MissingVar, render
 from app.shared.visibility import assert_row_visible, visible_clause
 
 if TYPE_CHECKING:  # 运行期不把 AsyncSession 拉进依赖图
