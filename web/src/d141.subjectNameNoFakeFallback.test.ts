@@ -33,6 +33,27 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const FORBIDDEN = ["（对象已删除）", "（场景已删除）"] as const;
 
+/** 豁免表：**逐条**豁免「这个文件里的这句原话」，不是整文件放行。
+ *
+ * 加一条的门槛（别绕过去）：必须能指出那一格的字段在后端确实是 `str | None`，
+ * 而且 null 真的等于「那个对象没了」。本哨兵当年裁掉的那句之所以是假话，是因为
+ * `run_record.subject_name` 是 NOT NULL 快照列（execution/models.py:22 注释逐字
+ * 「对象删除后仍可读」）—— null 根本不可达，那句是在给死码编一句解说。
+ * **快照列上的 null 是死码，回填列上的 null 是事实**，两者不是一回事。
+ *
+ * 为什么宁可开豁免也不改文案：把这句换成「关联对象已不存在」之类的同义句，
+ * grep 就再也扫不到这一族句子了 —— 而本哨兵的全部价值就是「这句还能被搜到」。
+ * 同义句换得了一次，换不掉下一次有人把同一句假话写回快照列那一侧。 */
+const EXEMPT: Array<{ file: string; phrase: (typeof FORBIDDEN)[number]; why: string }> = [
+  {
+    file: "src/ui/AutomationLinks.tsx",
+    phrase: "（对象已删除）",
+    why: "subject_name 是 functional/services.py:1819 `names.get((r.subject_type, r.subject_id))`"
+      + " 现查对象表回填，契约在 functional/schemas.py:525 `subject_name: str | None = None`。"
+      + "查不到就是被关联的接口/场景/UI/ADB 用例真删了 —— 这一格说的是可达状态，与快照列无关。",
+  },
+];
+
 /** 递归收 src/ 下的非测试源文件。 */
 function sources(dir: string): string[] {
   const out: string[] = [];
@@ -48,17 +69,27 @@ function sources(dir: string): string[] {
 describe("D141 哨兵：「（对象已删除）」/「（场景已删除）」不许出现在非测试源码", () => {
   it("src 下所有 .ts/.tsx（测试除外）零命中", () => {
     const hits: string[] = [];
+    const usedExempt = new Set<string>();
     for (const f of sources(SRC)) {
+      const rel = relative(SRC, f).replace(/\\/g, "/");
       const lines = readFileSync(f, "utf-8").split(/\r?\n/);
       lines.forEach((line, i) => {
         for (const phrase of FORBIDDEN) {
-          if (line.includes(phrase)) hits.push(`${relative(SRC, f)}:${i + 1}: ${line.trim()}`);
+          if (!line.includes(phrase)) continue;
+          const ex = EXEMPT.find((e) => e.file === rel && e.phrase === phrase);
+          if (ex) { usedExempt.add(ex.file + "|" + ex.phrase); continue; }
+          hits.push(`${rel}:${i + 1}: ${line.trim()}`);
         }
       });
     }
     // 命中即说明有人重新给不可达的分支续命：先回去读 execution/models.py:22 那句注释，
     // 再判「这真的是可达的查不到」还是「又一次把快照列当可空列」。
     expect(hits).toEqual([]);
+    // 豁免不许变成僵尸条目：文件后来删了这句、或整文件没了，豁免就得跟着删掉，
+    // 否则它会在「有人把这句假话写回快照列那一侧」之前先把它洗白。
+    const stale = EXEMPT.filter((e) => !usedExempt.has(e.file + "|" + e.phrase))
+      .map((e) => `${e.file} · ${e.phrase}`);
+    expect(stale, "豁免表里有已经不再命中的条目，删掉它").toEqual([]);
   });
 
   it("快照列的语义反证钉死：后端 RunOut.subject_name 是必填 str", async () => {

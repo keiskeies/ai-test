@@ -1712,7 +1712,16 @@ describe("F-1 保存并继续添加", () => {
     // 两条「第 1 条」= 每批各一条。不归零的写法在这里只会有一条「第 1 条」+ 一条「第 3 条」，
     // 两条断言各咬住一个形状。为什么能数得准：jsdom 不跑 notice 的 leave 动画，
     // toast 节点在本用例内一直留在树里（见本文件 :275 那段注释），不会 3 秒后自己消失。
-    expect(screen.getAllByText("已保存，继续录第 1 条")).toHaveLength(2);
+    //
+    // 为什么要 waitFor 而不是直接数：`creates()` 数的是**请求落地**，而 message.success
+    // 把 notice 挂进门户发生在它之后的又一次 flush。红的那次现场是
+    // `expected [ <span> ] to have a length of 2 but got 1` —— 第三句 toast 的 POST 已经
+    // 落地（上面那句 waitFor 就是等它），节点却还没进 DOM，于是只数到第一批那一句。
+    // 单跑本文件两者凑在同一次 flush，跑整个文件就错开，症状是「全量红、单跑绿」，
+    // 与计数逻辑无关（单跑时探针打出的三句是「第 1 条 / 第 2 条 / 第 1 条」—— 归零本身是对的）。
+    // 等的只是 DOM：点击早在上面发完了，这里不重试任何副作用，所以不犯 CLAUDE.md 记的
+    // 「waitFor 重试有副作用的点击」那条。
+    await waitFor(() => expect(screen.getAllByText("已保存，继续录第 1 条")).toHaveLength(2));
     expect(screen.queryByText("已保存，继续录第 3 条")).toBeNull();
   });
 

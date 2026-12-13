@@ -353,9 +353,21 @@ describe("L-4 返回按来源", () => {
       }
     }
     // 阳性对照（同 navTargets.contract.test.ts:112 的手法）：入口一旦被整片搬走，
-    // 上面那个循环会「全绿」而名单其实已无人 honour。5 = 报告列表 3（:215/:241/:246）
-    // + 用例列表 2（:306/:424），少一条就是有人改跳法时把来源声明一起删了。
-    expect(found.length, "全站跳向性能报告详情的入口数（每个都必须带 ?from=）").toBeGreaterThanOrEqual(5);
+    // 上面那个循环会「全绿」而名单其实已无人 honour。
+    //
+    // 3 = 报告列表 1（`openDetail`，performanceReports.tsx:234）+ 用例列表 2
+    // （performanceCases.tsx:404 执行完直接进报告、:572 点「最近结果」标签进报告）。
+    //
+    // **这个数字在 F-7 之前是 5**，不是有人删了入口：F-7 把报告列表那三处各自手抄的
+    // `nav("/performance-reports/" + …)` 收成一个 `openDetail()`（:234 定义，
+    // :267 名称列 onNameClick、:276 行菜单主项、:281 无删除权限时的裸「详情」钮三处调用）。
+    // 用户能点的门还是三扇，源码里的 nav 字面量从三条变成一条 —— 所以这条门数的从来是
+    // **字面量条数**，不是「用户有几条路进详情页」，F-7 之前那个 5 只是恰好和入口数相等。
+    // 由此带来的盲区写清楚，别把它当成入口清单：报告列表内部再合并/再拆调用点，这条门
+    // 不跟着动；它只管「任何一条跳向详情的 nav 必须自己声明来源」。
+    // 少一条仍然是有人改跳法时把 ?from= 一起删了（那种删法也会被上面
+    // `expect(from).not.toBeNull()` 当场点名，两条断言各咬一头）。
+    expect(found.length, "全站跳向性能报告详情的 nav 字面量条数（每条都必须带 ?from=）").toBeGreaterThanOrEqual(3);
     expect(found.sort(), "入口应当落在性能那两个文件里").toEqual(
       expect.arrayContaining(["pages/performanceReports.tsx", "pages/performanceCases.tsx"]));
   });
