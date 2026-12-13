@@ -48,9 +48,13 @@ const EXEMPT: Array<{ file: string; phrase: (typeof FORBIDDEN)[number]; why: str
   {
     file: "src/ui/AutomationLinks.tsx",
     phrase: "（对象已删除）",
-    why: "subject_name 是 functional/services.py:1819 `names.get((r.subject_type, r.subject_id))`"
-      + " 现查对象表回填，契约在 functional/schemas.py:525 `subject_name: str | None = None`。"
-      + "查不到就是被关联的接口/场景/UI/ADB 用例真删了 —— 这一格说的是可达状态，与快照列无关。",
+    why: "subject_name 是 functional/services.py `functional_case_automation_link_list` 里"
+      + " `subject_name=names.get((r.subject_type, r.subject_id))` 现查对象表回填（行号不抄 —— "
+      + "本仓记过「并行车道追加代码 ⇒ 行号是流沙」，认函数名 + 那句代码，别认数字），"
+      + "契约在 functional/schemas.py 的 `subject_name: str | None = None`。"
+      + "查不到就是被关联的接口/场景/UI/ADB 用例真删了 —— 这一格说的是可达状态，与快照列无关。"
+      + "关联表只按 **case_id** 随用例彻底删除时清（同文件 `sa_delete(FunctionalCaseAutomationLink)`"
+      + " 那一处，且只此一处），**从不按 subject_id 清** ⇒ 被关联对象删了行还在。",
   },
 ];
 
