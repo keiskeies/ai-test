@@ -48,6 +48,8 @@ import { ListPager } from "../shared/listPagination";
 import { STATUSES } from "../shared/runVocab";
 import type { Page } from "../api/api";
 import ModalShell from "../ui/ModalShell";
+// F-11：批量「添加到测试计划」的选计划弹窗（三张列表共用同一份，见该文件头部的理由）。
+import PlanPickerModal from "../ui/PlanPickerModal";
 
 type Row = UiCaseListRow;
 
@@ -125,6 +127,9 @@ function CasesList() {
   // restore 挂 ui:case:update（:291）——恢复不是删除，别拿 delete 位门它。
   const canUpdate = can(perms, "ui:case:update");
   const canDelete = can(perms, "ui:case:delete");
+  // F-11：批量「添加到测试计划」的写门。位名与后端 plan_link_create 用的是同一枚
+  // （app/modules/testplan/services.py 的 plan_link_create 注册行），不是新位。
+  const canLinkAdd = can(perms, "testplan:link:create");
   // D303：模块树的管理位（与元素页同两个位：建/删。改名与移动挂 ui:module:update，
   // 在树上只有「重命名」与拖拽入口时才是必需——本页树不提供拖拽，故不单独门）。
   const canModCreate = can(perms, "ui:module:create");
@@ -186,6 +191,11 @@ function CasesList() {
   // D273：批量选择（正常视图=批量回收，回收站=批量恢复）。换视图/翻页清空——批量钮只对
   // 当前可见行有意义，留着的名单按下去操作的是屏幕上看不见的行。
   const [selected, setSelected] = useState<string[]>([]);
+  // F-11：批量「添加到测试计划」弹窗。open 只认这一个布尔（选中 id 直接读 selected，
+  // 关窗不动它，成功路径才由 onDone 清）。
+  const [planPickOpen, setPlanPickOpen] = useState(false);
+  // 提交中把整组批量菜单置灰（与 batchRemoving 同一条防连点口径）。
+  const [planPickBusy, setPlanPickBusy] = useState(false);
   // D396：表头「选择所有数据 / 选择可见数据」（与场景页 D291 同口径）。
   // 全选模式下翻页保留跨页全量；换筛选由下面的指纹 effect 退出并清空。
   const [selAll, setSelAll] = useState(false);
@@ -765,7 +775,7 @@ function CasesList() {
           onSelectAll: selAll ? undefined : () => void selectAllData(),
           onClear: clearSel,
           testId: "ui-case-batch-bar",
-          busy: batchRemoving || batchRestoring,
+          busy: batchRemoving || batchRestoring || planPickBusy,
           actions: inRecycled
             ? (canUpdate ? [{ key: "restore", label: "批量恢复", testId: "ui-case-batch-restore", onClick: batchRestore }] : [])
             : [
@@ -777,12 +787,22 @@ function CasesList() {
                   onClick: () => { setSuiteTarget(undefined); setSuiteModal(true); } },
                 { key: "unassign", label: "移出套件", testId: "ui-case-batch-unassign", onClick: batchUnassignSuite },
               ] : []),
+              // F-11「添加到测试计划」：主线从对象这一侧发起（勾完直接选计划挂进去），
+              // 不必绕道计划详情。回收站分支**不加**这一项——回收站里的对象不能挂进计划。
+              // 无 testplan:link:create 时整项不渲染（全站口径：无权限的入口点不画，不是置灰）。
+              ...(canLinkAdd ? [{
+                key: "plan", label: "添加到测试计划", testId: "ui-case-batch-plan",
+                onClick: () => setPlanPickOpen(true),
+              }] : []),
               ...(canDelete ? [{
                 key: "delete", label: "批量回收", danger: true, testId: "ui-case-batch-delete", onClick: batchRemove,
               }] : []),
             ],
         }}
-        rowSelection={(!inRecycled && canDelete) || (inRecycled && canUpdate) ? {
+        // F-11：勾选列不再只跟删除位走 —— 只有 testplan:link:create 的人也得能勾行，
+        // 否则「添加到测试计划」这一项对他永远点不到（菜单要 selected 非空才出现）。
+        rowSelection={(!inRecycled && (canDelete || canLinkAdd))
+          || (inRecycled && canUpdate) ? {
           selectedRowKeys: selected,
           // D396：手动勾/取消 = 退出「所有数据」模式
           onChange: (keys) => { selAllRef.current = false; setSelAll(false); setSelected(keys.map(String)); },
@@ -1017,6 +1037,19 @@ function CasesList() {
       <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
         objectType="ui_case" objectId={refsRow?.id ?? ""} projectId={pid}
         objectName={refsRow?.name} />
+
+      {/* F-11 添加到测试计划：每页挂一次。挂上之后必须**清选择 + reload**——
+          不清选择的话用户下一次点批量会以为没挂上、再挂一遍，然后挨一句「已在计划中」。 */}
+      <PlanPickerModal open={planPickOpen} projectId={pid} perms={perms}
+        subjectType="ui_case" subjectIds={selected} scope={selAll ? "all" : "page"}
+        testId="ui-case-plan-pick"
+        onSubmittingChange={setPlanPickBusy}
+        onClose={() => setPlanPickOpen(false)}
+        onDone={() => {
+          setPlanPickOpen(false);
+          clearSel();
+          void reload();
+        }} />
     </>
   );
 }

@@ -961,13 +961,26 @@ describe("uiCases 批量回收/恢复（D273）", () => {
     expect(screen.queryByTestId("ui-case-batch-bar")).toBeNull();
   });
 
-  it("MEMBER（-*:delete）：正常视图无勾选列、无批量回收条（隐藏不是禁用）", async () => {
+  // F-11 之后这位成员的批量能力不再是「零」：-*:delete 摘掉删除位，但 * 仍命中
+  // testplan:link:create（uiCases.tsx:132），勾选列因此跟着画（:804 的 canDelete || canLinkAdd）。
+  // 不画勾选列，「添加到测试计划」对他永远点不到——行首竖排 ⋮ 要 selected 非空才出现。
+  // 这条钉的还是「隐藏不是禁用」，只是被隐藏的那一项只剩批量回收。
+  it("MEMBER（-*:delete）：无批量回收项；勾选列因 testplan:link:create 仍在，批量项给「添加到测试计划」", async () => {
     useAuth.setState({ project: MEMBER_PROJECT });
     mockBackend({ normal: [uiCase("c1")], recycled: [] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findAllByTestId("ui-case-row-name");
     expect(screen.queryByTestId("ui-case-batch-delete")).toBeNull();
-    expect(boxes()).toHaveLength(0);
+    // 勾选列存在：一位成员一行一个勾。断言「画了」而不是「画了但置灰」——
+    // 无权限的入口不渲染，有权限的入口必须点得动，两句话都在这条里。
+    expect(boxes()).toHaveLength(1);
+    fireEvent.click(boxes()[0]);
+    await openBatch();
+    // 菜单展开之后再断一次：未勾选时整个批量菜单不在 DOM，上面那句恒真、门不住任何东西，
+    // 只有「菜单开着而没有回收项」才真的钉住「不渲染，不是 disabled」。
+    expect(screen.queryByTestId("ui-case-batch-delete")).toBeNull();
+    // 且这一位看到的批量项是「添加到测试计划」而不是回收（testid 与文案同源，两侧都对上）
+    expect((await screen.findByTestId("ui-case-batch-plan")).textContent).toBe("添加到测试计划");
   });
 
   it("回收站视图勾行 → 批量恢复：POST batch-restore 带 case_ids", async () => {
