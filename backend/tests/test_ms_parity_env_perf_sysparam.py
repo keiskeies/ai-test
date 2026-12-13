@@ -152,14 +152,20 @@ async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user)
     # 拿一个虚构 id 跑用例会 404，测的就不再是"复制"这件事。
     env = (await client.post(_BASE + "/envs", headers=h, json={
         "project_id": pid, "name": "复制环境", "config": {}})).json()
+    # 版本要**非默认**才测得出「继承」这件事：`version_create` 的 latest 默认 False，
+    # 所以 v9.9.9 不是 open+latest 那一行。源挂它，副本若走「落默认版本」就会拿到另一个 id
+    # —— 这条断言正是 `perf_case_copy` 那个 `or` 的对面：源有版本时「版本完整复制」照旧。
+    ver = (await client.post(_BASE + "/project-versions", headers=h,
+                             json={"project_id": pid, "name": "v9.9.9"})).json()
     src = await _case(
         client, h, pid, "压测首页", method="POST", url="http://perf.test/api",
         headers=[["Authorization", "Bearer t"]], body={"type": "json", "content": '{"a":1}'},
         assertions=[{"type": "status_code", "expected": 200}],
         concurrency=7, duration_seconds=2, ramp_up_seconds=1, think_time_seconds=0.2,
         timeout_ms=4000, env_id=env["id"], tags=["冒烟"], description="原描述",
-        project_public=False,
+        project_public=False, version_id=ver["id"],
     )
+    assert src["version_id"] == ver["id"], src  # 基准自身得成立，否则下面那条是空断言
     # 原用例跑一次，确认副本不带入历史报告
     run = (await client.post(_BASE + f"/performance-cases/{src['id']}/run",
                              json={"project_id": pid, "case_id": src["id"]}, headers=h)).json()
@@ -172,7 +178,7 @@ async def test_perf_case_copy_deep_copies_everything_but_runs(client, make_user)
     assert cp["id"] != src["id"] and cp["name"] == "压测首页 - 副本" and cp["status"] == "normal"
     for k in ("method", "url", "headers", "body", "assertions", "concurrency", "duration_seconds",
               "ramp_up_seconds", "think_time_seconds", "timeout_ms", "env_id", "tags",
-              "description", "project_public"):
+              "description", "project_public", "version_id"):
         assert cp[k] == src[k], k
     assert cp["last_run_id"] is None and cp["last_run_status"] is None
     # 深拷贝：改副本的请求头不影响原用例

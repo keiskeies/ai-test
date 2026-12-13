@@ -406,6 +406,82 @@ async def test_version_update_tristate_and_enable_switch(client, make_user) -> N
     assert r.status_code == 422, r.text
 
 
+# ══════════ 补：撞唯一键之外的 IntegrityError 不许被咽掉 ══════════
+async def test_non_dup_integrity_error_is_not_swallowed(session) -> None:
+    """撞唯一键之外的完整性错误必须原样抛出，不许走「问赢家」那条恢复路。
+
+    `_ensure_default_row` 的 `except IntegrityError` 是有意的：冷启动竞态里输的一方就该
+    咽下 1062 去读赢家。但「咽下 IntegrityError」这个动作本身会把**别的**完整性错误
+    （NOT NULL、外键、CHECK…）一起咽掉，而恢复路的结尾是「读到赢家就返回赢家 id」——
+    于是真故障被翻成一次成功的返回，资产安静地挂到一个跟本次写入毫无关系的版本上。
+
+    要造出这个形状，光「随便一个非 1062 错」不够：恢复路只认 `name = v1.0.0` 那一行，
+    所以必须让**赢家对恢复路可见**、而这次 INSERT 因为别的原因失败，两条路才会真的分岔：
+    - 修好后：1048 原样抛出（下面断言的错误码就是它）；
+    - 去掉错误码判断：恢复路读到那个 v1.0.0，**返回它的 id**，测试红。
+    所以把 INSERT 的 `created_at` 打成 None（NOT NULL ⇒ MySQL 1048，不是 1062）：
+    名字仍是 v1.0.0，恢复路照旧看得见预置那一行。`created_at` 为 None 也不是凭空编的坏值
+    —— 时间列正是这个函数唯一自己算的东西（模型侧的默认值在反射表上不生效，见函数说明），
+    它坏掉是这条路上真实可能坏的一环。
+
+    竞态本身用 monkey-patch 伪造，手法与 `test_core_default_ensure_is_atomic_under_savepoint`
+    同款：把非当前读的 SELECT 弄瞎（`_find_default` / 开关 / `has_any` 三条都走普通 SELECT，
+    于是「明明有版本」也一路走到建行分支），当前读（恢复路问赢家是谁）放真的。
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import Select
+    from sqlalchemy.exc import IntegrityError
+
+    from app.core import versioning as core_versioning
+    from app.modules.versioning import services
+
+    pid = "notdup-" + uuid4().hex[:8]
+    winner = await services._ensure_default(session, pid)  # 预置一行真 v1.0.0，供恢复路读到
+    assert winner.name == "v1.0.0"
+
+    class _BrokenNow:
+        def replace(self, **_kw):
+            return None  # ⇒ INSERT 的 created_at = NULL ⇒ 1048
+
+    class _BrokenDatetime:
+        @staticmethod
+        def now(_tz):
+            return _BrokenNow()
+
+    orig_execute, orig_dt = session.execute, core_versioning.datetime
+
+    async def blind(stmt, *a, **kw):
+        if not isinstance(stmt, Select) or getattr(stmt, "_for_update_arg", None) is not None:
+            return await orig_execute(stmt, *a, **kw)
+
+        class _Empty:
+            @staticmethod
+            def first():
+                return None
+
+        return _Empty()
+
+    session.execute = blind
+    core_versioning.datetime = _BrokenDatetime  # type: ignore[misc]
+    try:
+        raised: BaseException | None = None
+        try:
+            got = await core_versioning.default_version_id(session, pid)
+        except IntegrityError as exc:
+            raised = exc
+            got = None
+    finally:
+        session.execute = orig_execute
+        core_versioning.datetime = orig_dt
+
+    assert raised is not None, (
+        f"非 1062 的完整性错误被咽掉了，返回了 {got!r} —— 真故障被伪装成一次成功，"
+        "资产会挂到跟本次写入无关的版本上")
+    assert getattr(raised.orig, "args", (None,))[0] == 1048, \
+        f"抛出的不是预期的 1048（列不能为 NULL）：{getattr(raised.orig, 'args', None)}"
+
+
 # ══════════ 补：冷启动竞态（e2e versionChain ④ 打成 409 才暴露）══════════
 async def test_ensure_default_recovers_from_race(session) -> None:
     """顶栏的 options 与页面的 list 在同一次进入项目时会各打一次；两条都走 `_ensure_default`。
