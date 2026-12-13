@@ -1,0 +1,442 @@
+// F-10 接线（第一车）：四站行菜单里的「查看引用」点开之后，抽屉真的**按本站那一轴**发问。
+//
+// 这个文件测的不是抽屉本身（`ui/ReferencesDrawer.test.tsx` 已经把它那侧钉完了），
+// 而是**调用方**最容易接错、且接错了没人知道的四件事：
+//  ① 菜单项在（读面动作、不带权限位），点开送的是**本站的 objectType**。objectType 写错不崩、
+//     不报错，只会把「谁引用了 UI 用例」拿去问另一类对象的桶 —— 界面照样出数，那是**错的数**。
+//  ② 送出去的 project_id 与对象 id 是当前行与当前项目，不是空串、不是 undefined 字面量。
+//     编排层把 projectId 设成必填正是因为这六条端点全按项目查（`api/references.ts:276`）：
+//     传空 = 问了一个不存在的项目，后端回空桶，界面就会对着有引用的对象说「没有被任何对象引用」。
+//  ③ 回收分支的菜单里**没有**这一项（简报 §2 回收站裁定：回收行已被引用它的计划挡在恢复之外）。
+//  ④ 点 A → 关 → 点 B，第二次的两发都带 B 的 id。抽屉内部的 seq 作废只防「A 的回包晚到」，
+//     防不了**调用方把行对象换错了** —— 那是另一个 bug，只能在调用方这一侧钉。
+//
+// 桩纪律：每站的 fetch 桩照抄本站那个测试文件的写法（列表/元数据/成员都照常回包），
+// 认不出的请求一律 `throw` —— 冒出新请求会红，不会被静默喂一个空回包。
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { Modal } from "antd";
+
+// antd 的响应式观察器与 Drawer/Table 的 ResizeObserver：jsdom 都没有，每个测试文件自己补。
+Object.defineProperty(window, "matchMedia", {
+  writable: true,
+  value: (q: string) => ({
+    matches: false, media: q, onchange: null,
+    addListener: () => {}, removeListener: () => {},
+    addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+  }),
+});
+class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
+(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = NoopResizeObserver;
+
+import ScenesPage from "./scenes";
+import UiCasesPage from "./uiCases";
+import AdbCasesPage from "./adbCases";
+import PerformanceCasesPage from "./performanceCases";
+import { useAuth } from "../auth/store";
+import type { ScenarioListRow } from "../api/scene";
+import type { UiCaseListRow } from "../api/ui";
+import type { AdbCaseOut } from "../api/adbCase";
+import type { PerfCase } from "../api/performance";
+
+const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
+  my_role: "PROJECT_ADMIN", my_perms: ["*"] };
+
+type Req = { url: string; method: string; body?: Record<string, unknown> };
+let reqs: Req[] = [];
+
+const resp = (json: unknown, status = 200) =>
+  ({ ok: status < 400, status,
+    json: async () => JSON.parse(JSON.stringify(json)) as unknown }) as unknown as Response;
+
+/** 两轴都答「取到了、可读、**有**一条引用」。刻意不答零：两轴全零时抽屉整块走
+ *  `references-empty`（连页签条都不画，理由见 ReferencesDrawer.tsx:209-219 那段注释），
+ *  那时「有没有场景页签」这件事在界面上根本没有承载物，③④ 两档就测不到了。
+ *  计划轴的组必须带**被查对象的 id** 才认得到（编排层按 subject_id 找组）。 */
+function refsFor(objectId: string): Response {
+  return resp({ groups: [{ subject_id: objectId, count: 1,
+    plans: [{ plan_id: "pl1", plan_name: "回归计划一号" }] }], details_hidden: false });
+}
+const SCENARIO_REFS = { items: [{ scenario_id: "sc1", scenario_name: "下单主链路", step_keys: ["k1"] }],
+  details_hidden: false };
+
+/** 抽屉两轴的桩。放在每站桩的**最前**：两轴 URL（`POST /plan-case-refs` 与三条
+ *  `GET /{scenario|ui-case|adb-case}-references`）和那些站的列表 URL 并不重叠，但放末尾
+ *  会被前面的兜底分支或那句 throw 吃掉，红成「页面坏了」。命中就记账进 reqs。 */
+function refsBranch(url: string, method: string, body: Record<string, unknown> | undefined): Response | null {
+  if (url.includes("/plan-case-refs") && method === "POST") {
+    reqs.push({ url, method, body });
+    const ids = Array.isArray(body?.subject_ids) ? body?.subject_ids : [];
+    return refsFor(String(ids[0] ?? ""));
+  }
+  if (/\/(scenario|ui-case|adb-case)-references\?/.test(url) && method === "GET") {
+    reqs.push({ url, method });
+    return resp(SCENARIO_REFS);
+  }
+  return null;
+}
+
+/** 引用轴那几发（列表/成员/元数据混进来会稀释断言）。三端点都以 `-references?` 收尾，
+ *  计划轴是 plan-case-refs —— 写这个匹配时注意 `scenario-references` 里 case 是可选的，
+ *  少写一条横线就静默漏掉场景轴（本文件第一版就这么漏过，症状是「只发了一发」）。 */
+function refReqs(): Req[] {
+  return reqs.filter((r) => r.url.includes("plan-case-refs") || r.url.includes("-references?"));
+}
+
+/** **当前展开的那层行菜单**。antd Dropdown 的浮层是挂在 body 末尾的 portal，且默认
+ *  不销毁（jsdom 里 rc-motion 的离场动画永不结束，`destroyOnHidden` 也留不住节点），
+ *  所以「查全站的 testid」在这页必然假阳/假阴：
+ *   · 正向：同名的 `查看引用` 会同时挂在上一行开过的旧浮层上，getByTestId 撞 multiple；
+ *   · 负向：旧浮层里那个还在，`queryByTestId(...)).toBeNull()` 会红得像「回收行也长出了
+ *     这一项」——而回收站切换正是本仓**前后两批行同框**的场景。
+ *  portal 按挂载序追加 ⇒ 最后一个就是刚点开的这一行的菜单（rc-trigger 的容器只在首次
+ *  展开时创建，之后原地更新）。正负两侧都必须读**同一个节点**，否则一侧读新的一侧读旧的。
+ *  不许改成「把浮层 remove 掉」：那些节点归 React portal 管，测试中途摘它会
+ *  `NotFoundError: The node to be removed is not a child of this node`（实测过）。 */
+function lastMenu(): HTMLElement {
+  const menus = document.querySelectorAll<HTMLElement>(".ant-dropdown");
+  expect(menus.length, "还没有展开过任何行菜单").toBeGreaterThan(0);
+  return menus[menus.length - 1] as HTMLElement;
+}
+
+/** 当前那层菜单里的某一项；拿不到就是**这一项不在这层菜单里**（负向断言的正身）。 */
+function menuItem(testId: string): HTMLElement | null {
+  return lastMenu().querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+/** 点某一行的 ⋯ 并等到它展开出 expectId（拿 expectId 当同步点，不猜动画时长）。
+ *  按钮用**取值函数**而不是取好的数组：切回收站那一格屏上还是换视图前的旧行，
+ *  拿着旧数组点会点开旧行的菜单（各站测试 openRowMenu 的同一条实测教训）。 */
+async function openMenu(getMore: () => HTMLElement[], expectId: string, index = 0): Promise<void> {
+  await waitFor(() => {
+    const more = getMore();
+    expect(more.length, "这一屏没有第 " + (index + 1) + " 行的 ⋯ 菜单").toBeGreaterThan(index);
+    fireEvent.click(more[index] as HTMLElement);
+    expect(menuItem(expectId), "当前菜单里没展开出 " + expectId).toBeTruthy();
+  });
+}
+
+/** 抽屉的关闭 = antd Drawer 的 × （调用方给的 onClose 只有这一个把手）。
+ *  要**等到真的关掉**再点下一行：关闭有动画，两行各挂一个在飞的抽屉时，
+ *  「第二次点开的请求带谁的 id」这件事就同时成立两次，断言失去意义。 */
+async function closeDrawer(): Promise<void> {
+  const btn = document.querySelector(".ant-drawer-close") as HTMLElement;
+  expect(btn, "抽屉没画出关闭钮，关不掉就没法测「换行」").toBeTruthy();
+  fireEvent.click(btn);
+  await waitFor(() => expect(document.querySelector(".ant-drawer-open")).toBeNull());
+}
+
+/** 抽屉的标题区（desc 那句「对象「X」正被谁引用」住在 header 里）。
+ *  断言必须**限定在抽屉内**：对象名同时是列表那一行的名字，拿 document.body 断言
+ *  「甲用例」在页面上，行没换也照样成立 —— 那是假绿。 */
+function drawerHeader(): HTMLElement {
+  const el = document.querySelector(".ant-drawer-header");
+  expect(el, "抽屉 header 不在").toBeTruthy();
+  return el as HTMLElement;
+}
+
+/** 回收站入口：有模块管理权时左树那行是唯一入口，否则右工具栏那枚兜底（各站测试同款）。 */
+function recycledToggle(fallbackTestId: string): HTMLElement {
+  return screen.queryByTestId("module-recycled-toggle") ?? screen.getByTestId(fallbackTestId);
+}
+
+function scene(over: Partial<ScenarioListRow> = {}): ScenarioListRow {
+  return {
+    id: "s1", project_id: "p1", name: "履约回归", status: "normal", priority: "P2",
+    variables: {}, fail_fast: true, project_public: true, version: 1, step_count: 2,
+    issues: [], produced: [], ...over,
+  };
+}
+function uiCase(id: string, over: Partial<UiCaseListRow> = {}): UiCaseListRow {
+  return { id, project_id: "p1", module_id: null, name: "登录冒烟" + id, priority: "P1",
+    enabled: true, owner_id: null, project_public: true, status: "normal", step_count: 0,
+    last_run_at: null, last_run_status: null, updated_by: null,
+    created_at: null, updated_at: null, issues: [], ...over };
+}
+function adbCase(id: string, over: Partial<AdbCaseOut> = {}): AdbCaseOut {
+  return { id, project_id: "p1", module_id: null, name: "安装巡检" + id, priority: "P1",
+    enabled: true, steps: [], default_device: null, owner_id: null, project_public: true,
+    status: "normal", step_count: 0, last_run_at: null, last_run_status: null,
+    updated_by: null, created_at: null, updated_at: null, issues: [], ...over };
+}
+function perfCase(id: string, over: Partial<PerfCase> = {}): PerfCase {
+  return { id, project_id: "p1", name: "压测首页" + id, method: "GET", url: "http://perf.test/ping",
+    headers: [], body: { type: "none", content: null }, assertions: [],
+    concurrency: 8, duration_seconds: 3, ramp_up_seconds: 1, think_time_seconds: 0.1,
+    timeout_ms: 5000, on_sample_error: "continue", source: "request", thread_groups: [],
+    env_id: null, env_name: null, tags: [], description: "", status: "normal",
+    project_public: true, created_by_name: "张三", updated_at: null,
+    last_run_id: null, last_run_status: null, ...over };
+}
+
+beforeEach(() => {
+  cleanup();
+  reqs = [];
+  // antd 的 Modal/Drawer/Dropdown 浮层挂在 body 的独立 root 上，cleanup 管不到，且默认
+  // 不销毁展开过的浮层 —— 上一站的菜单会带着同名 testid 串进下一站。此刻组件树已卸载，
+  // 摘这些孤儿节点是安全的（**只在卸载之后摘**，理由见 menuItem 的注释）。
+  Modal.destroyAll();
+  document.querySelectorAll(".ant-modal-root, .ant-dropdown, .ant-drawer").forEach((n) => {
+    if (n.parentNode) n.parentNode.removeChild(n);
+  });
+  localStorage.clear();
+  // 各站 P2 列默认收起。本文件不读那些列，但键值与本站测试同值，防跨文件串味。
+  localStorage.setItem("tp.listCols.scenario", JSON.stringify({ hidden: [] }));
+  localStorage.setItem("tp.listCols.ui_case", JSON.stringify({ hidden: [] }));
+  localStorage.setItem("tp.listCols.adb_case", JSON.stringify({ hidden: [] }));
+  useAuth.setState({
+    user: { id: "u1", account: "a", name: "张三", email: null, is_system_admin: false, status: "active" },
+    project: PROJECT, ready: true,
+  });
+});
+
+// ── scenes：objectType=scenario ⇒ 计划轴 + /scenario-references?sub_scenario_id= ──
+// 场景轴走 sub_scenario_id 而不是 case_id 的实测依据在 api/references.ts:181-189：
+// `_ref_hit` 按 kind 分桶，scenario 类型的 ref 只在 hit_sub_ids 桶里比。拿 case_id 去查
+// 一个场景必然恒不命中 —— 那是个会让人放心删掉的假空态，所以这条断言钉的就是参数名。
+describe("scenes.tsx 行菜单「查看引用」", () => {
+  function mockScenes(rows: ScenarioListRow[]) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (url.includes("/scenario-modules")) return resp({ tree: [], recycled: [] });
+      if (url.includes("/members") || url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+      if (/\/scenarios\?/.test(url)) {
+        const q = new URLSearchParams(url.split("?")[1]);
+        const hit = rows.filter((r) => (r.status === "recycled") === (q.get("recycled") === "true"));
+        return resp({ items: hit, next_cursor: null, total: hit.length });
+      }
+      // 工具条的公共 chrome：ListToolbar 的 useFilterMeta 要求 fields/supported_view_types
+      // 两个键都在（形状不对它整块走 failed 分支），个人视图与版本条各给一份空的。
+      if (url.includes("/filter-meta")) {
+        return resp({ view_type: "scenario", fields: [], supported_view_types: ["scenario"], unavailable: {} });
+      }
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("非回收行：点开 → 计划轴带 subject_type=scenario，场景轴走 sub_scenario_id，id/project 都是真的", async () => {
+    mockScenes([scene({ id: "s1" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    await openMenu(() => screen.getAllByTestId("scene-row-actions-more"), "scene-row-refs");
+    fireEvent.click(menuItem("scene-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    const plan = refReqs().find((r) => r.url.includes("/plan-case-refs"))!;
+    expect(plan.method).toBe("POST");
+    // 计划轴的对象 id 住在 **body**（subject_ids 是批量口径，抽屉一次只问一个 ⇒ 单元素数组）
+    expect(plan.body).toEqual({ project_id: "p1", subject_type: "scenario", subject_ids: ["s1"] });
+    expect(refReqs().find((r) => r.url.includes("/scenario-references"))!.url)
+      .toContain("/api/v1/scenario-references?project_id=p1&sub_scenario_id=s1");
+    // 抽屉挂上了，标题那句说的是**这一行**（objectName 是用户判断「我看的是谁」的唯一依据），
+    // 明细里是计划轴回的名字。两句都限定在抽屉内：对象名同时是列表行名，摊到 body 上断言
+    // 就是假绿（行没换也照样在页面上）。
+    await screen.findByTestId("references-tabs");
+    expect(drawerHeader().textContent).toContain("履约回归");
+    expect(document.querySelector(".ant-drawer-body")!.textContent).toContain("回归计划一号");
+  });
+
+  it("回收行：菜单里没有「查看引用」，一条引用请求都不发", async () => {
+    // 正常视图也要有一行：回收站入口要点到才有回收行，而断言要在**菜单展开后**做
+    mockScenes([scene({ id: "s1" }), scene({ id: "s9", name: "旧回归", status: "recycled",
+      updated_by: "u9", updated_by_name: "王小明" })]);
+    render(<MemoryRouter><ScenesPage /></MemoryRouter>);
+    await screen.findByTestId("scene-row-name");
+    // 场景页的回收站入口只有左树那一枚（ModuleTree 的 module-recycled-toggle，
+    // 由 scenario:module:delete 位决定画不画）—— 本页没有工具栏兜底，所以直接取它。
+    fireEvent.click(screen.getByTestId("module-recycled-toggle"));
+    // 回收行的菜单只有 恢复/彻底删除：拿 scene-restore 当「菜单真展开了」的同步点
+    await openMenu(() => screen.getAllByTestId("scene-row-actions-more"), "scene-restore");
+    expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    // 展开过菜单也没发出引用请求 —— 负向断言要有请求侧的证据，不只是 DOM 里没那个节点
+    expect(refReqs()).toHaveLength(0);
+  });
+});
+
+// ── uiCases：ui_case ⇒ 计划轴 + /ui-case-references?case_id= ────────────────────
+describe("uiCases.tsx 行菜单「查看引用」", () => {
+  function mockUiCases(pages: { normal: UiCaseListRow[]; recycled: UiCaseListRow[] }) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (url.includes("/ui-modules?")) return resp({ tree: [], recycled: [] });
+      if (url.includes("/ui-suites?")) return resp({ items: [], recycled: [] });
+      if (url.includes("/projects/") && url.includes("/members")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/ui-cases?") && method === "GET") {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+        return resp({ items: pool, next_cursor: null, total: pool.length });
+      }
+      if (url.includes("/filter-meta")) {
+        return resp({ view_type: "ui_case", fields: [], supported_view_types: ["ui_case"], unavailable: {} });
+      }
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("非回收行两轴齐发；回收行菜单里没有这一项", async () => {
+    mockUiCases({ normal: [uiCase("c1")], recycled: [uiCase("c9", { status: "recycled" })] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await screen.findByTestId("ui-case-row-name");
+    await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs");
+    fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
+      .toEqual({ project_id: "p1", subject_type: "ui_case", subject_ids: ["c1"] });
+    expect(refReqs().find((r) => r.url.includes("/ui-case-references"))!.url)
+      .toContain("/api/v1/ui-case-references?project_id=p1&case_id=c1");
+
+    await closeDrawer();
+    // 换到回收站视图后重新展开菜单：只剩 恢复/彻底删除
+    fireEvent.click(recycledToggle("ui-case-recycled"));
+    await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-restore");
+    expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
+  });
+
+  it("点 A → 关 → 点 B：第二次的两发都带 B 的 id（调用方换对象的防串钉）", async () => {
+    mockUiCases({ normal: [uiCase("cA", { name: "甲用例" }), uiCase("cB", { name: "乙用例" })], recycled: [] });
+    render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
+    await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs", 0);
+    fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await screen.findByTestId("references-tabs");
+    expect(drawerHeader().textContent).toContain("甲用例");
+    await closeDrawer();
+    reqs = [];
+    await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs", 1);
+    fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
+      .toEqual({ project_id: "p1", subject_type: "ui_case", subject_ids: ["cB"] });
+    const scen = refReqs().find((r) => r.url.includes("/ui-case-references"))!.url;
+    expect(scen).toContain("case_id=cB");
+    expect(scen).not.toContain("case_id=cA");
+    // 标题那句也换成 B —— 数字对了、名字还指着 A，同样是把用户带错地方
+    await waitFor(() => expect(drawerHeader().textContent).toContain("乙用例"));
+  });
+});
+
+// ── adbCases：adb_case ⇒ 计划轴 + /adb-case-references?case_id= ─────────────────
+describe("adbCases.tsx 行菜单「查看引用」", () => {
+  function mockAdb(pages: { normal: AdbCaseOut[]; recycled: AdbCaseOut[] }) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (url.includes("/filter-meta")) {
+        return resp({ view_type: "adb_case", fields: [], supported_view_types: ["adb_case"],
+          view_label: "ADB 用例", operators: [], labels: {}, kinds: {}, unavailable: {} });
+      }
+      if (url.includes("/saved-views")) return resp([]);
+      if (url.includes("/adb-modules?")) return resp({ tree: [], recycled: [] });
+      if (url.includes("/projects/") && url.includes("/members")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/adb-cases?")) {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const pool = q.get("recycled") === "true" ? pages.recycled : pages.normal;
+        return resp({ items: pool, next_cursor: null, total: pool.length });
+      }
+      if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("点开 → subject_type=adb_case 的计划轴 + GET /adb-case-references?case_id=", async () => {
+    mockAdb({ normal: [adbCase("c1")], recycled: [] });
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-case-row-name");
+    await openMenu(() => screen.getAllByTestId("adb-case-row-actions-more"), "adb-case-row-refs");
+    fireEvent.click(menuItem("adb-case-row-refs") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
+      .toEqual({ project_id: "p1", subject_type: "adb_case", subject_ids: ["c1"] });
+    expect(refReqs().find((r) => r.url.includes("/adb-case-references"))!.url)
+      .toContain("/api/v1/adb-case-references?project_id=p1&case_id=c1");
+    // 抽屉每页只挂一次（挂进 render 里就会是每行一份 → 每行都会自己发两发）
+    await screen.findByTestId("references-tabs");
+    expect(document.querySelectorAll(".ant-drawer")).toHaveLength(1);
+  });
+
+  it("回收行菜单里没有「查看引用」", async () => {
+    mockAdb({ normal: [adbCase("c1")], recycled: [adbCase("c9", { status: "recycled" })] });
+    render(<MemoryRouter><AdbCasesPage /></MemoryRouter>);
+    await screen.findByTestId("adb-case-row-name");
+    fireEvent.click(recycledToggle("adb-case-recycled"));
+    // 本站回收行的菜单项 testId 带行 id（adb-case-restore-<id>）；它是**菜单项** ⇒
+    // 必须先展开 ⋯，不展开就断言「引用项不在」等于什么都没测。
+    await openMenu(() => screen.getAllByTestId("adb-case-row-actions-more"), "adb-case-restore-c9");
+    expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
+    expect(refReqs()).toHaveLength(0);
+  });
+});
+
+// ── performanceCases：perf_case ⇒ **只有计划轴**，不发场景轴 ────────────────────
+// 只发一发的依据是 api/references.ts:190-195 的 SCENARIO_AXIS_ENDPOINT 只有四个键：
+// 压测用例物理上没法被场景步骤引用（graph.py 的 REF_KINDS 不含 perf_case），发出去恒回空
+// ⇒ 恒空页签就是假话，所以那一轴根本不挂。这条断言防的是「将来有人顺手给 perf_case
+// 也补一发」——那会让抽屉多出一个永远说「没有场景引用它」的页签。
+describe("performanceCases.tsx 行菜单「查看引用」", () => {
+  function mockPerf(rows: PerfCase[]) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+      const refs = refsBranch(url, method, body);
+      if (refs) return refs;
+      if (url.includes("/performance-cases?") && method === "GET") {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const hit = rows.filter((r) => (r.status === "recycled") === (q.get("recycled") === "true"));
+        return resp({ items: hit, next_cursor: null, total: hit.length });
+      }
+      if (url.includes("/envs?")) return resp({ items: [], next_cursor: null });
+      if (url.includes("/project-versions")) return resp({ items: [], next_cursor: null });
+      reqs.push({ url, method, body });
+      throw new Error("未 mock 的请求: " + method + " " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  it("点开 → 只发计划轴一发，页签条里只有「计划」", async () => {
+    mockPerf([perfCase("c1")]);
+    render(<MemoryRouter><PerformanceCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    // 本页菜单项 testid 带行 id（本站那批 perf-*-<id> 同款式）
+    await openMenu(() => screen.getAllByTestId("perf-row-actions-more"), "perf-row-refs-c1");
+    fireEvent.click(menuItem("perf-row-refs-c1") as HTMLElement);
+    await waitFor(() => expect(refReqs()).toHaveLength(1));
+    expect(refReqs()[0].url).toContain("/api/v1/plan-case-refs");
+    expect(refReqs()[0].body)
+      .toEqual({ project_id: "p1", subject_type: "perf_case", subject_ids: ["c1"] });
+    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）
+    expect(reqs.some((r) => r.url.includes("-references?"))).toBe(false);
+    const tabs = await screen.findByTestId("references-tabs");
+    expect(within(tabs).getByTestId("references-tab-plan")).toBeTruthy();
+    expect(within(tabs).queryByTestId("references-tab-scenario")).toBeNull();
+  });
+
+  it("回收站行只有主操作「恢复」，没有 ⋯、没有「查看引用」", async () => {
+    mockPerf([perfCase("c1"), perfCase("c9", { status: "recycled" })]);
+    render(<MemoryRouter><PerformanceCasesPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId("perf-run-c1")).not.toBeNull());
+    fireEvent.click(screen.getByTestId("perf-recycled-switch"));
+    await waitFor(() => expect(screen.getByTestId("perf-restore-c9")).not.toBeNull());
+    // 回收分支的 RowActions 连 items 都不传（只有一个「恢复」主操作）⇒ 连 ⋯ 都不该摆，
+    // 摆了就是枚点了没东西的假钮。本站这一条从头到尾没展开过菜单，所以全站查是安全的
+    // （另三站的回收腿先开过正常行的菜单，那边只能查 lastMenu()）。
+    expect(screen.queryByTestId("perf-row-actions-more")).toBeNull();
+    expect(document.querySelectorAll('[data-testid^="perf-row-refs"]').length).toBe(0);
+    expect(refReqs()).toHaveLength(0);
+  });
+});

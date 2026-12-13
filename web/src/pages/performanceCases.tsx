@@ -16,6 +16,10 @@ import type { ColumnsType } from "antd/es/table";
 import { ChartOutlined, PlusOutlined, ReloadOutlined } from "../ui/icons";
 import EmptyState from "../ui/EmptyState";
 import RowActions from "../ui/RowActions";
+// F-10 接线：行菜单「查看引用」。本页传 perf_case ⇒ 只有计划轴一发
+// （POST /plan-case-refs）——场景轴的反查表 SCENARIO_AXIS_ENDPOINT 里没有 perf_case
+// （web/src/api/references.ts:190-195：压测用例物理上没法被场景步骤引用），不画恒空页签。
+import ReferencesDrawer from "../ui/ReferencesDrawer";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import ListPanel from "../ui/ListPanel";
@@ -145,6 +149,9 @@ function Workbench() {
   const [pageSize, setPageSize] = useState(20);
   // 编辑弹窗只服务"改一条既有用例"；新建另走 PerfCreateTabs（见文件头）。
   const [editing, setEditing] = useState<PerfCase | null>(null);
+  // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
+  // 要显示看的是谁，拿 id 回列表里查名字是第二次真相（翻过页后就查不到了）。
+  const [refsRow, setRefsRow] = useState<PerfCase | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -441,6 +448,14 @@ function Workbench() {
                 testId: "perf-run-" + r.id, onClick: () => void runOne(r),
               } : undefined}
               items={[
+                // F-10「查看引用」是读面动作，按 RowActions 的「查看 → 修改 → 危险」序排在
+                // 编辑/复制之前（主操作位现在是「运行」，不是打开/详情）。回收站那一分支不挂
+                // ⋯（只有一个「恢复」主操作），也就不加这一项——简报 §2 回收站裁定。
+                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+                // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                { key: "refs", label: "查看引用", testId: "perf-row-refs-" + r.id, onClick: () => setRefsRow(r) },
                 ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "perf-edit-" + r.id, onClick: () => open(r) }] : []),
                 ...(canCreate ? [{
                   key: "copy", label: "复制", testId: "perf-copy-" + r.id,
@@ -680,6 +695,13 @@ function Workbench() {
           </Typography.Text>
         </Form>
       </Modal>
+
+      {/* F-10 查看引用：每页挂一次（不是每行一次）——请求由抽屉按当前行发，挂在行渲染里
+          就是 N 份并发请求与 N 个抽屉实例。open 只认 refsRow 是否为空，所以关掉抽屉只需
+          setRefsRow(null)，不需要额外的布尔状态（两个状态会不同步）。 */}
+      <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+        objectType="perf_case" objectId={refsRow?.id ?? ""} projectId={pid}
+        objectName={refsRow?.name} />
     </div>
   );
 }

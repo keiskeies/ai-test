@@ -34,6 +34,9 @@ import RowActions from "../ui/RowActions";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import RowDetailDrawer from "../ui/RowDetailDrawer";
+// F-10 接线：行菜单「查看引用」。抽屉只认 objectType/objectId/projectId 三个入参，
+// 两轴请求由 api/references.ts 编排（本页传 scenario ⇒ 计划轴 + /scenario-references?sub_scenario_id=）。
+import ReferencesDrawer from "../ui/ReferencesDrawer";
 import { get, ApiErr } from "../api/client";
 import { tpv } from "../theme";
 import SceneEditorPage from "../scene/SceneEditor";
@@ -176,6 +179,9 @@ function ScenesWorkbench() {
   const [recycledTree, setRecycledTree] = useState<ModNode[]>([]);
   const [inRecycled, setInRecycled] = useState(false);
   const [preview, setPreview] = useState<Row | null>(null);
+  // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
+  // 要显示看的是谁，拿 id 回列表里查名字是第二次真相（列表翻过页后就查不到了）。
+  const [refsRow, setRefsRow] = useState<Row | null>(null);
   const narrowCols = useNarrowColumns();
   /** 批量执行部分投递失败：只记失败 id 与当次环境，给「重试失败项」。 */
   const [runRetry, setRunRetry] = useState<{ ids: string[]; envId: string | null } | null>(null);
@@ -1344,6 +1350,14 @@ function ScenesWorkbench() {
                   }] : []),
                 ] : [
                   { key: "detail", label: "详情", testId: "scene-row-open", onClick: () => openPreview(r) },
+                  // F-10「删了它，谁会被牵连」：紧跟「详情」（读面动作聚在一起），排在转压测/
+                  // 标签这些改写动作与「回收」之前。回收分支不加——回收行已被引用它的计划挡在
+                  // 恢复之外，这一项只会变长不变清（简报 §2 回收站裁定）。
+                  // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+                  // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+                  // 缺 testplan:plan:read 只是看不到明细——抽屉自己会画那句「有 N 个对象引用它，
+                  // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                  { key: "refs", label: "查看引用", testId: "scene-row-refs", onClick: () => setRefsRow(r) },
                   ...(canPerfCreate ? [{
                     key: "perf", label: "转压测", testId: "scene-convert-perf-" + r.id,
                     onClick: () => void openConvert(r),
@@ -1394,6 +1408,13 @@ function ScenesWorkbench() {
           { label: "更新时间", value: fmtTime(preview.updated_at, { seconds: false }) ?? "—" },
         ] : []}
       />
+
+      {/* F-10 查看引用：每页挂一次（不是每行一次）——两轴请求由抽屉按当前行发，
+          挂在行渲染里就是 N 份并发请求与 N 个抽屉实例。open 只认 refsRow 是否为空，
+          所以关掉抽屉只需 setRefsRow(null)，不需要额外的布尔状态（两个状态会不同步）。 */}
+      <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+        objectType="scenario" objectId={refsRow?.id ?? ""} projectId={pid}
+        objectName={refsRow?.name} />
 
       <Modal centered open={blank} title="新建空白场景" okText="创建" cancelText="取消"
         confirmLoading={busy} data-testid="scene-blank-modal"

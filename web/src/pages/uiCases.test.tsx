@@ -238,10 +238,10 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     mockBackend({ normal: [uiCase("c1")], recycled: [uiCase("c9", { status: "recycled" })] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
+    // F-10 之后正常行的 ⋯ 恒有内容（「查看引用」不带权限位），所以「⋯ 不在 DOM」
+    // 不再是「[删除] 没藏在菜单里」的证据 —— 改成**把菜单真点开**再负向断言。
+    await openRowMenu(0, "ui-case-row-refs");
     expect(screen.queryByTestId("ui-case-del")).toBeNull();
-    // 「不在 DOM」要连菜单入口一起钉：只有 [删除] 这一项时，删掉它就没有 ⋯ 可摆
-    // （否则「藏在没展开的菜单里」会被读成「按权限藏起来了」）。
-    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
     clickRecycled();
     // 菜单展开后再负向断言：这一行的 ⋯ 里真的只有恢复，没有彻底删除
     await openRowMenu(0, "ui-case-restore");
@@ -254,9 +254,11 @@ describe("uiCases 角色门控（隐藏不是禁用；位名照 case_services.py
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     expect(screen.queryByTestId("ui-case-new")).toBeNull();
+    // 正常行的 ⋯ 里现在只有「查看引用」（F-10，不带权限位）⇒ ⋯ 存在但菜单里没有删除项，
+    // 所以负向断言要真展开菜单；回收站那一分支不挂「查看引用」（简报 §2），READONLY
+    // 在那个视图里一个次要动作都没有 ⇒ 下面那句「连 ⋯ 都不该摆」在回收腿依然成立。
+    await openRowMenu(0, "ui-case-row-refs");
     expect(screen.queryByTestId("ui-case-del")).toBeNull();
-    // 一个次要动作都没有 ⇒ 连 ⋯ 都不该摆（摆了就是一枚点了没东西的假钮）
-    expect(screen.queryByTestId("ui-case-row-actions-more")).toBeNull();
     clickRecycled();
     await waitFor(() => expect(screen.getByTestId("ui-case-row-name").textContent).toContain("c9"));
     expect(screen.queryByTestId("ui-case-restore")).toBeNull();

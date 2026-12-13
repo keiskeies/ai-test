@@ -15,6 +15,9 @@ import EmptyState from "../ui/EmptyState";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
 import RowActions from "../ui/RowActions";
+// F-10 接线：行菜单「查看引用」。本页传 adb_case ⇒ api/references.ts 发计划轴
+// （POST /plan-case-refs）+ 场景轴（GET /adb-case-references?case_id=）两发。
+import ReferencesDrawer from "../ui/ReferencesDrawer";
 import type { BatchMenuSpec } from "../ui/batchMenu";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
@@ -362,6 +365,9 @@ function CasesList() {
     });
   }
 
+  // F-10「查看引用」的当前行。存**行对象**而不是 id：抽屉标题那句「对象「X」正被谁引用」
+  // 要显示看的是谁，拿 id 回列表里查名字是第二次真相（翻过页后就查不到了）。
+  const [refsRow, setRefsRow] = useState<Row | null>(null);
   // 彻底删除：逐字输名（后端 name_mismatch 同样硬校验）
   const [purge, setPurge] = useState<Row | null>(null);
   const [purgeName, setPurgeName] = useState("");
@@ -614,8 +620,14 @@ function CasesList() {
                   onClick: () => { setPurge(r); setPurgeName(""); },
                 }] : []),
               ] : [
-                // 单项目录不带分隔线（菜单顶部一条空线，api.tsx 同款处理）。
-                ...(canDelete ? [{ key: "del", label: "删除", danger: true, testId: "adb-case-del",
+                // F-10「查看引用」排在「删除」之前（RowActions 的「查看 → 修改 → 危险」序）。
+                // **不包 can(...)**：plan_case_refs 是 dynamic_perm=True
+                // （backend/app/modules/testplan/services.py:1734-1755），任何项目成员 count 照报，
+                // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
+                // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
+                { key: "refs", label: "查看引用", testId: "adb-case-row-refs", onClick: () => setRefsRow(r) },
+                // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
+                ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "adb-case-del",
                   onClick: () => removeOne(r) }] : []),
               ]} />
           ) },
@@ -672,6 +684,13 @@ function CasesList() {
         <Input data-testid="adb-case-purge-confirm" value={purgeName} autoFocus
           placeholder={purge?.name} onChange={(e) => setPurgeName(e.target.value)} />
       </ModalShell>
+
+      {/* F-10 查看引用：每页挂一次（不是每行一次）——两轴请求由抽屉按当前行发，
+          挂在行渲染里就是 N 份并发请求与 N 个抽屉实例。open 只认 refsRow 是否为空，
+          所以关掉抽屉只需 setRefsRow(null)，不需要额外的布尔状态（两个状态会不同步）。 */}
+      <ReferencesDrawer open={refsRow !== null} onClose={() => setRefsRow(null)}
+        objectType="adb_case" objectId={refsRow?.id ?? ""} projectId={pid}
+        objectName={refsRow?.name} />
     </>
   );
 }
