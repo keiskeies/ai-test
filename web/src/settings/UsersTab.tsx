@@ -10,12 +10,19 @@ import { Alert, Button, Form, Input, Modal, Switch, Tag, Tooltip, Typography, me
 import { PlusOutlined, ReloadOutlined, UploadOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import RowActions from "../ui/RowActions";
-import { get, patch, post } from "../api/client";
+import { get, patch, post, put } from "../api/client";
+import { useAuth } from "../auth/store";
+import { can, patternsForProject } from "../auth/perms";
+import { orgApi } from "../api/org";
+import { workspaceApi, type WorkspaceRole } from "../api/workspaces";
 import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import type { Page, UserRow } from "../api/api";
 import { fmtTime } from "../shared/timefmt";
 import UserImportWizard from "./UserImportWizard";
+import UserBatchAddModal, {
+  ADD_TARGET_KIND_LABEL, type AddTarget, type AddTargetKind,
+} from "./UserBatchAddModal";
 import StateView from "../ui/StateView";
 import { ListToolbar, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import type { Option } from "../shared/listToolbar/ListToolbar";
@@ -69,6 +76,23 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     resetKey: projectId + JSON.stringify(advFilter),
   });
   const [batchBusy, setBatchBusy] = useState(false);
+  // F-24：批量「加入项目 / 组织 / 工作空间」。三枚门各自独立（不挂 canDisable —— 那是
+  // system:user:disable，与成员管理毫无关系；拿它当门等于给没有成员权的人画假入口，
+  // 或给有成员权的人少画一个真入口）。位名同源：
+  //   project:member:manage    ← settings.tsx:50 的 canManageMembers（MembersTab 用的那一枚）
+  //   system:org:member:manage ← api/org.ts:8 ORG_CAP.member（后端 org_member_set 的 perm）
+  //   system:workspace:member:manage ← 后端 workspace_member_set 的 perm
+  // 身份从 useAuth 现取而不是加 prop：本页宿主只有一个（pages/platformUsers.tsx），且
+  // 文件封闭集不许改宿主；取法与宿主逐字同形（patternsForProject + can）。
+  const { project, user } = useAuth();
+  const authPatterns = patternsForProject(project, user?.is_system_admin);
+  const isSystemAdmin = Boolean(user?.is_system_admin);
+  const canAddProject = can(authPatterns, "project:member:manage");
+  const canAddOrg = can(authPatterns, "system:org:member:manage");
+  const canAddWorkspace = can(authPatterns, "system:workspace:member:manage");
+  const [addKind, setAddKind] = useState<AddTargetKind | null>(null);
+  /** 点开某一项时快照下来的那批人（见 openAdd 里「快照而非活引用」那句）。 */
+  const [addRows, setAddRows] = useState<UserRowOut[]>([]);
 
   const load = useCallback(async (reset: boolean): Promise<void> => {
     setLoading(true);
@@ -198,6 +222,67 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
     void doRun();
   }
 
+  /** 批量「加入」的三条动作共用这一个跑法：目标与角色由 UserBatchAddModal 选好，
+   *  这里只负责「按勾选顺序逐条发 + 逐条记账」（形状照上面的 batchStatus）。
+   *  三条各是一次独立的 runEach —— 键不同（项目用 user_id 在 URL 上、组织/空间用 account 在
+   *  body 里）、位不同、目标对象也不同，合成一条就得到一份「哪个键喂哪个端点」的隐藏分支表。 */
+  function openAdd(kind: AddTargetKind): void {
+    if (!sel.selected.length) {
+      // 空选择给一句人话（batchStatus 里那句「所选里没有…」是范本），不静默返回。
+      message.warning("先勾选要加入的账号");
+      return;
+    }
+    // 快照而非活引用：弹窗标题承诺「N 人」，那这一批就必须是 N 个人 —— 提交时
+    // sel.clear()/load() 会把勾选清掉，若弹窗读的是实时勾选，收尾那一帧会变成「0 人」。
+    setAddRows(items.filter((u) => sel.selected.includes(u.id)));
+    setAddKind(kind);
+  }
+
+  async function submitAdd(kind: AddTargetKind, target: AddTarget,
+    roleCode: string, rows: UserRowOut[]): Promise<void> {
+    // rows 已是勾选顺序 = items 顺序（openAdd 里按表序过滤）：播报里的「第几条失败」
+    // 要对着眼前这张表数得出来，不能按点击顺序。
+    if (!rows.length) {
+      message.warning("先勾选要加入的账号");
+      return;
+    }
+    // **不许预先过滤掉「在任项目管理员」**：后端 project_services.set_member 在无别的管理员时
+    // 拒这次降级（`_require_another_admin`，409 last_project_admin）。前端看不出「是不是最后
+    // 一个」，所以既不许替后端挑掉这些行、也不许把它们说成成功 —— 让它们逐条发出去、
+    // 逐条失败、原话进失败清单，正是 runEach + announceBatch 存在的理由。
+    const run = kind === "project"
+      // 项目按 user_id（PUT .../members/{user_id}，upsert：无行则建、有行则整体覆盖 role_code）
+      ? (u: UserRowOut): Promise<void> => put("/projects/" + target.id + "/members/" + u.id,
+        { role_code: roleCode }).then(() => undefined)
+      : kind === "org"
+        // 组织/空间按 account 定位（后端 OrgMemberSetIn 注释：平台级操作回显 id 对界面没意义）
+        ? (u: UserRowOut): Promise<void> => orgApi.setMember(target.id, u.account, roleCode).then(() => undefined)
+        : (u: UserRowOut): Promise<void> => workspaceApi
+          .setMember(target.id, u.account, roleCode as WorkspaceRole).then(() => undefined);
+    const res = await runEach(rows, run, (u) => u.id, (u) => u.account);
+    // 播报的动词：全成时 announceBatch 拼成「已加入项目「X」 N 条」。已在目标里的那些其实是
+    // **改角色**（upsert），但用户表没有目标维度、这一侧看不出哪几条原本就在，所以只能说中性
+    // 的「已加入」而不能编一句「已新增 N 人」—— 破坏性那半句在提交前的弹窗里已逐字说过。
+    announceBatch(res, "已加入" + ADD_TARGET_KIND_LABEL[kind] + "「" + target.name + "」");
+    sel.clear();
+    await load(true);
+  }
+
+  // 三项「加入」的菜单项：无权限的那一项整条不进数组（= 不在 DOM，不是 disabled 假门）。
+  // 每一项的 testId 走本页既有命名风格（user-batch-*）。
+  const addableBatchActions = [
+    ...(canAddProject ? [{
+      key: "add-project", label: "加入项目", testId: "user-batch-project", onClick: () => openAdd("project"),
+    }] : []),
+    ...(canAddOrg ? [{
+      key: "add-org", label: "加入组织", testId: "user-batch-org", onClick: () => openAdd("org"),
+    }] : []),
+    ...(canAddWorkspace ? [{
+      key: "add-workspace", label: "加入工作空间", testId: "user-batch-workspace",
+      onClick: () => openAdd("workspace"),
+    }] : []),
+  ];
+
   // D244：key 与 USER_COL_CHOICES 逐字一致——applyColumnPrefs 只按 key 过滤，
   // 只写 dataIndex 的列永远藏不掉（列设置会变成「勾了没反应」的假开关）。
   const cols: ColumnsType<UserRowOut> = [
@@ -270,15 +355,19 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
           此前多包一层 tp-card 是双白卡双描边 + 4px 手抄 padding）。 */}
       <AdminTable<UserRowOut> rowKey="id" loading={loading}
         rowSelection={sel.rowSelection}
-        batchMenu={rowSelBatch(sel.bulk, canDisable
-          ? [
-            { key: "enable", label: "批量启用", testId: "user-batch-enable", onClick: () => batchStatus("active") },
-            { key: "disable", label: "批量停用", danger: true, testId: "user-batch-disable", onClick: () => batchStatus("disabled") },
-          ]
-          : [{
-            key: "export", label: "导出所选", testId: "user-batch-export",
-            onClick: () => exportRowsCsv(items.filter((u) => sel.selected.includes(u.id)), cols, "平台用户"),
-          }], "user-batch-bar", batchBusy)}
+        batchMenu={rowSelBatch(sel.bulk,
+          // 顺序按「只读 → 中性（加入）→ 改状态 → 危险」：三项「加入」排在启停之前，
+          // 无权限的那一项整条不进数组 = **不在 DOM**（不是 disabled 假门，全站口径）。
+          // canDisable 为假时仍留「导出所选」这一条真能用的只读动作，与三项加入并列。
+          [...addableBatchActions, ...(canDisable
+            ? [
+              { key: "enable", label: "批量启用", testId: "user-batch-enable", onClick: () => batchStatus("active") },
+              { key: "disable", label: "批量停用", danger: true, testId: "user-batch-disable", onClick: () => batchStatus("disabled") },
+            ]
+            : [{
+              key: "export", label: "导出所选", testId: "user-batch-export",
+              onClick: () => exportRowsCsv(items.filter((u) => sel.selected.includes(u.id)), cols, "平台用户"),
+            }])], "user-batch-bar", batchBusy)}
         columns={applyColumnPrefs(cols, colPref)} dataSource={items}
         locale={{ emptyText: failed
           // 第 9 处「取失败摊成空列表」（datasets/reports/runs/scenes/api/adbCases/CaseList…）：
@@ -346,6 +435,17 @@ export default function UsersTab({ projectId, canCreate, canUpdate, canDisable, 
           description="重置密码请留线下渠道转给本人，并提醒尽快自助修改；只改资料则密码留空。" />
       </Modal>
       <UserImportWizard open={importOpen} onClose={() => setImportOpen(false)} onImported={refresh} />
+      {/* F-24：三条「加入」共用一个弹窗件（kind 三选一），提交在这里各自跑一次 runEach。 */}
+      <UserBatchAddModal open={addKind !== null} kind={addKind ?? "project"}
+        selected={addRows.map((u) => ({ id: u.id, account: u.account }))}
+        isSystemAdmin={isSystemAdmin}
+        onClose={() => setAddKind(null)}
+        onSubmittingChange={setBatchBusy}
+        onSubmit={({ target, roleCode }) => {
+          if (!addKind) return Promise.resolve();
+          return submitAdd(addKind, target, roleCode, addRows).then(() => { setAddKind(null); });
+        }}
+        testId="user-add-modal" />
     </div>
   );
 }

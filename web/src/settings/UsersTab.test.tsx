@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider, Modal, message } from "antd";
 import UsersTab from "./UsersTab";
+import { useAuth, type ProjectOut, type UserOut } from "../auth/store";
 import type { UserRow } from "../api/api";
 import type { UserImportCommitOut, UserImportPreviewOut } from "../api/userImport";
 
@@ -79,10 +80,16 @@ type Resp = { status: number; body: unknown };
 
 /** createResp/pwResp/toggleResp/listResp 是「该端点第 1/2/… 次请求的回执」序列：
  * 数组耗尽后回 2xx——「失败不关窗 → 就地重试能成」这条契约要求桩能按次序变脸。
- * listResp 是后补的：列表 GET 此前恒 2xx，UsersTab 的 catch→failed 分支在测试里根本不可达。 */
+ * listResp 是后补的：列表 GET 此前恒 2xx，UsersTab 的 catch→failed 分支在测试里根本不可达。
+ * F-24 新增 projectPutResp / orgSetResp / wsSetResp 三条同族序列：批量加入的「部分成功」
+ * 与「后端原话进失败清单」都要求第 1 条与第 2 条能长得不一样。 */
 function mockBackend(rows: UserRow[], over: {
   firstCursor?: string | null; moreRows?: UserRow[];
   createResp?: Resp[]; pwResp?: Resp[]; toggleResp?: Resp[]; listResp?: Resp[];
+  projectPutResp?: Resp[]; orgSetResp?: Resp[]; wsSetResp?: Resp[];
+  /** 第一次 GET /projects 回 500、之后回 200：钉「目标清单没取到」≠「没有可加入的项目」，
+   *  以及点重试要真能取到（不是「刷新页面才行」那种死路）。 */
+  failFirstProjectList?: boolean;
 } = {}): Call[] {
   const calls: Call[] = [];
   const take = (seq: Resp[] | undefined, i: number, okBody: Resp): Resp =>
@@ -91,6 +98,10 @@ function mockBackend(rows: UserRow[], over: {
   let nPw = 0;
   let nToggle = 0;
   let nList = 0;
+  let nProjectPut = 0;
+  let nOrgSet = 0;
+  let nWsSet = 0;
+  let nProjectList = 0;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -117,6 +128,34 @@ function mockBackend(rows: UserRow[], over: {
       const r = take(over.toggleResp, nToggle++, { status: 200, body: rows[0] });
       return res(r.status, r.body);
     }
+    // ── F-24 批量「加入」：三条宿主端点（逐条回执可变脸）+ 四条候选清单 ──────────
+    if (method === "PUT" && /^\/api\/v1\/projects\/[^/]+\/members\/[^/]+$/.test(url)) {
+      const r = take(over.projectPutResp, nProjectPut++, { status: 200, body: { id: "m1" } });
+      return res(r.status, r.body);
+    }
+    if (method === "POST" && url === "/api/v1/system/orgs/members/set") {
+      const r = take(over.orgSetResp, nOrgSet++, { status: 200, body: { id: "om1" } });
+      return res(r.status, r.body);
+    }
+    if (method === "POST" && url === "/api/v1/system/workspaces/members/set") {
+      const r = take(over.wsSetResp, nWsSet++, { status: 200, body: { id: "wm1" } });
+      return res(r.status, r.body);
+    }
+    if (method === "GET" && url.startsWith("/api/v1/projects")) {
+      if (over.failFirstProjectList && nProjectList++ === 0) {
+        return res(500, { code: "http_500", message: "项目清单服务开小差了" });
+      }
+      return res(200, { items: [PROJECT_ROW], next_cursor: null });
+    }
+    if (method === "GET" && url.startsWith("/api/v1/roles")) {
+      return res(200, { items: PROJECT_ROLES });
+    }
+    if (method === "POST" && url === "/api/v1/system/orgs/query") {
+      return res(200, { items: [ORG_ROW] });
+    }
+    if (method === "POST" && url === "/api/v1/system/workspaces/query") {
+      return res(200, { items: [WS_ROW] });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   return calls;
@@ -126,6 +165,44 @@ const createPosts = (c: Call[]) => c.filter((x) => x.method === "POST" && x.url 
 const statusPosts = (c: Call[]) => c.filter((x) => x.method === "POST" && x.url.endsWith("/status"));
 const pwPatches = (c: Call[]) => c.filter((x) => x.method === "PATCH" && x.url.startsWith("/api/v1/system/users/"));
 const listGets = (c: Call[]) => c.filter((x) => x.method === "GET" && x.url.startsWith("/api/v1/system/users?"));
+const projectPuts = (c: Call[]) => c.filter((x) => x.method === "PUT"
+  && /^\/api\/v1\/projects\/[^/]+\/members\/[^/]+$/.test(x.url));
+const orgSets = (c: Call[]) => c.filter((x) => x.method === "POST" && x.url === "/api/v1/system/orgs/members/set");
+const wsSets = (c: Call[]) => c.filter((x) => x.method === "POST" && x.url === "/api/v1/system/workspaces/members/set");
+
+// ── F-24 夹具：三种目标的候选行。字段逐字照各 api 层的出参镜像（api/projects.ts 的
+// ProjectRow / api/org.ts 的 OrgItem / api/workspaces.ts 的 WorkspaceItem），不由测试现编。
+const PROJECT_ROW = {
+  id: "pA", name: "履约项目", description: null, status: "normal",
+  my_role: "PROJECT_ADMIN", my_perms: ["*"], archived: false,
+  member_count: 3, created_by: null, created_by_name: null, deleted_at: null,
+};
+const PROJECT_ROLES = [
+  { code: "PROJECT_ADMIN", name: "项目管理员", perms: ["*"] },
+  { code: "MEMBER", name: "测试工程师", perms: ["*"] },
+  { code: "READONLY", name: "只读", perms: ["*:read"] },
+];
+const ORG_ROW = {
+  id: "oA", name: "研发中心", code: "rd", description: null, status: "active",
+  member_count: 4, project_count: 1, my_role: "ORG_ADMIN",
+  my_perms: ["system:org:member:manage"], created_at: null,
+};
+const WS_ROW = {
+  id: "wA", org_id: "oA", org_name: "研发中心", name: "默认空间",
+  member_count: 4, project_count: 1, my_role: "WORKSPACE_ADMIN", created_at: null,
+};
+
+/** F-24：三枚「加入」门是**当前项目生效模式串**的函数（UsersTab 现取 useAuth），
+ *  所以测试按用例喂快照。auth/store 是模块级 zustand 单例，不重置就会把上一条用例的
+ *  位集漏进下一条（同 agent/pilot.test.tsx:152 的 setState 口径）。 */
+function seedAuth(over: { perms?: string[]; role?: string; isSystemAdmin?: boolean } = {}) {
+  useAuth.setState({
+    user: { id: "self-1", account: "self", name: "本人", email: null,
+      is_system_admin: over.isSystemAdmin ?? false, status: "active" } as UserOut,
+    project: { id: "p1", name: "当前项目", description: null, status: "normal",
+      my_role: over.role ?? "", my_perms: over.perms ?? [] } as unknown as ProjectOut,
+  });
+}
 
 /** motion:false 同 shell.test.tsx:40-45：rc-motion 的 leave 动画在 jsdom 里不完成，
  * destroyOnClose 的弹窗关掉后节点永远留在 DOM，「成功/失败后窗关不关」就断言不了。 */
@@ -192,6 +269,8 @@ async function expectNoUnhandledRejection(fn: () => Promise<void> | void): Promi
 beforeEach(() => {
   cleanup();
   message.destroy();
+  // F-24：三枚「加入」门读 useAuth（模块级 zustand 单例）——不重置会把上一条的位集漏进来。
+  useAuth.setState({ user: null, project: null });
   // 启停确认走 Modal.confirm（静态方法挂在 body 的独立 root 上，cleanup 拆不掉，
   // 同 notifyChannels.test.tsx 的账）：不清就会把上一条用例残留的确认框撞进本条的
   // findByText / body.textContent 断言里。
@@ -704,5 +783,244 @@ describe("D244 高级搜索 + 列设置（三件套铺到平台用户）", () =>
     fireEvent.click(boxes[labels.indexOf("邮箱")]);
     await waitFor(() => expect(thead()).not.toContain("邮箱"));
     expect(thead()).toContain("创建时间");
+  });
+});
+
+// ── F-24：批量「加入项目 / 组织 / 工作空间」──────────────────────────────────
+// 钉四件事，不铺量：
+// ① 三项 testid 的显隐各自跟自己的位（缺位 = **不在 DOM**，不是 disabled 假门）；
+// ② 加入项目 = 勾几条发几条 PUT，带 role_code，成功后清勾选 + 重取；
+// ③ 部分成功说成「成功 N 条，失败 M 条」，不许出现「已加入 N 条」那种把失败算进成功的话；
+// ④ set/upsert 的破坏性那半句（「会被改角色」）必须在提交前的弹窗里，且已在目标里的行照发。
+// 跑法口径照同页 batchStatus（runEach → announceBatch → sel.clear() → load(true)）；
+// 「部分成功不是失败」的写法参照 pages/adbDiscover.test.tsx:322。
+describe("F-24 批量加入项目 / 组织 / 工作空间", () => {
+  /** 行首竖排 ⋮ 只在勾了之后出现（batchMenu 的形状，见 ui/batchMenu.tsx）。 */
+  async function openBatchMenu(): Promise<void> {
+    const boxes = () => Array.from(document.querySelectorAll(
+      ".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+    await waitFor(() => expect(boxes().length).toBeGreaterThan(0));
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(boxes()[1]);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    await waitFor(() => expect(screen.getByTestId("user-batch-bar")).toBeTruthy());
+  }
+
+  /** antd Select 靠 mousedown 展开（MembersTab.test.tsx:186 同款）。 */
+  function openDropdown(testid: string): void {
+    fireEvent.mouseDown(screen.getByTestId(testid).querySelector(".ant-select-selector")!);
+  }
+  const visibleOptions = () => Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")) as HTMLElement[];
+  async function clickOption(label: string): Promise<void> {
+    await waitFor(() => expect(
+      visibleOptions().some((o) => (o.textContent ?? "").includes(label)),
+    ).toBe(true));
+    fireEvent.click(visibleOptions().find((o) => (o.textContent ?? "").includes(label))!);
+  }
+
+  it("三枚位各管一项：全给时三项都在，逐枚抽掉时那一项**不在 DOM**（不是 disabled）", async () => {
+    // 一枚位钉一项：drop 谁就该只有那一项从 DOM 消失，另外两项照在。
+    // 拿 canDisable（或任何一个别的位）当门的话，这里「抽掉一枚三项全没」会红。
+    const ITEMS: Array<{ perm: string; testid: "user-batch-project" | "user-batch-org" | "user-batch-workspace" }> = [
+      { perm: "project:member:manage", testid: "user-batch-project" },
+      { perm: "system:org:member:manage", testid: "user-batch-org" },
+      { perm: "system:workspace:member:manage", testid: "user-batch-workspace" },
+    ];
+    const ALL = ITEMS.map((x) => x.perm);
+    const openWith = async (perms: string[]) => {
+      cleanup();
+      message.destroy();
+      document.querySelectorAll(".ant-modal-root").forEach((n) => n.remove());
+      seedAuth({ perms });
+      mockBackend([LI, ZHANG]);
+      renderTab();
+      await screen.findAllByTestId("user-account");
+      await openBatchMenu();
+    };
+    await openWith(ALL);
+    for (const it of ITEMS) expect(screen.queryByTestId(it.testid)).not.toBeNull();
+    for (const drop of ITEMS) {
+      await openWith(ALL.filter((p) => p !== drop.perm));
+      expect(screen.queryByTestId(drop.testid)).toBeNull();
+      for (const keep of ITEMS.filter((x) => x.testid !== drop.testid)) {
+        expect(screen.queryByTestId(keep.testid)).not.toBeNull();
+      }
+    }
+  });
+
+  it("位集只影响这三项：canDisable 为假时三项照在，且菜单里同时留着「导出所选」", async () => {
+    seedAuth({ perms: ["project:member:manage", "system:org:member:manage",
+      "system:workspace:member:manage"] });
+    mockBackend([LI, ZHANG]);
+    renderTab({ canDisable: false });
+    await screen.findAllByTestId("user-account");
+    await openBatchMenu();
+    expect(screen.queryByTestId("user-batch-project")).not.toBeNull();
+    expect(screen.queryByTestId("user-batch-org")).not.toBeNull();
+    expect(screen.queryByTestId("user-batch-workspace")).not.toBeNull();
+    expect(screen.queryByTestId("user-batch-export")).not.toBeNull();
+    expect(screen.queryByTestId("user-batch-disable")).toBeNull();
+  });
+
+  it("加入项目：勾两条 → 选目标 + 角色 → 两条 PUT 带 role_code → 清勾选并重取列表", async () => {
+    seedAuth({ perms: ["project:member:manage"] });
+    const calls = mockBackend([LI, ZHANG]);
+    renderTab();
+    await screen.findAllByTestId("user-account");
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("user-batch-project"));
+    // 弹窗内取项目候选与角色候选（都不许在前端抄一份清单）
+    await waitFor(() => expect(
+      calls.some((c) => c.method === "GET" && c.url.startsWith("/api/v1/projects"))).toBe(true));
+    await waitFor(() => expect(
+      calls.some((c) => c.method === "GET" && c.url.startsWith("/api/v1/roles"))).toBe(true));
+    // 破坏性那半句必须在提交之前：已在项目里 = 改角色，不是报错也不是新增
+    expect((await screen.findByTestId("user-add-modal-note")).textContent).toContain("会被改角色");
+    openDropdown("user-add-modal-target");
+    await clickOption("履约项目");
+    openDropdown("user-add-modal-role");
+    await clickOption("只读");
+    const getsBefore = listGets(calls).length;
+    fireEvent.click(await screen.findByTestId("user-add-modal-submit"));
+    await waitFor(() => expect(projectPuts(calls).length).toBe(2));
+    // 逐条各发一次，键在 URL 上（user_id）、角色在 body 里
+    expect(projectPuts(calls).map((x) => x.url)).toEqual([
+      "/api/v1/projects/pA/members/u2", "/api/v1/projects/pA/members/u3",
+    ]);
+    expect(JSON.parse(projectPuts(calls)[0].body!)).toEqual({ role_code: "READONLY" });
+    expect(JSON.parse(projectPuts(calls)[1].body!)).toEqual({ role_code: "READONLY" });
+    await waitFor(() => expect(toastText()).toContain("已加入项目「履约项目」 2 条"));
+    // 收尾照 batchStatus：清勾选（竖排 ⋮ 随之消失）+ 重取列表
+    await waitFor(() => expect(listGets(calls).length).toBe(getsBefore + 1));
+    await waitFor(() => expect(screen.queryByTestId("batch-menu-trigger")).toBeNull());
+  });
+
+  it("部分成功不是全成：第一条 403、第二条成功 → 播「成功 1 条，失败 1 条」，且**不**说「2 条」", async () => {
+    seedAuth({ perms: ["project:member:manage"] });
+    const calls = mockBackend([LI, ZHANG], { projectPutResp: [
+      { status: 403, body: { code: "insufficient_permission", message: "缺少权限：project:member:manage", details: {} } },
+    ] });
+    // 播报走 spy，不查 `.ant-message` DOM：antd 的浮层容器在 message.destroy() 之后
+    // 节点还在（test.setup.ts 只在会话末尾清），本页前面那些用例的 toast 文字会漏进
+    // 本条的负向断言里 —— 表现为「not.toContain('2 条') 红在一句与本条无关的旧 toast 上」。
+    // 同口径先例：pages/files.test.tsx F-23(a) 部分成功那条。
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    const okSpy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    try {
+      renderTab();
+      await screen.findAllByTestId("user-account");
+      await openBatchMenu();
+      fireEvent.click(screen.getByTestId("user-batch-project"));
+      openDropdown("user-add-modal-target");
+      await clickOption("履约项目");
+      fireEvent.click(await screen.findByTestId("user-add-modal-submit"));
+      // 第一条被拒之后**必须继续跑完剩下的**（runEach 的语义），所以第二条 PUT 也要发出去
+      await waitFor(() => expect(projectPuts(calls).length).toBe(2));
+      await waitFor(() => expect(warnSpy.mock.calls.length).toBeGreaterThan(0));
+      const said = warnSpy.mock.calls.map((c) => String(c[0])).join("|");
+      expect(said).toContain("成功 1 条，失败 1 条");
+      expect(said).toContain("缺少权限：project:member:manage"); // 后端原话带上
+      // 部分成功一条都不许走 success 通道（shared/batchRun.ts：全成才 success）
+      expect(okSpy.mock.calls.map((c) => String(c[0])).join("|")).toBe("");
+    } finally {
+      warnSpy.mockRestore(); okSpy.mockRestore();
+    }
+  });
+
+  it("在任项目管理员被降级会被后端拒（last_project_admin）：逐条失败原话上屏，不预过滤、不报成成功", async () => {
+    seedAuth({ perms: ["project:member:manage"] });
+    const calls = mockBackend([LI, ZHANG], { projectPutResp: [
+      { status: 409, body: { code: "last_project_admin",
+        message: "项目至少需要保留一名项目管理员：先把另一位成员提为项目管理员，再改这一步", details: {} } },
+    ] });
+    // 播报口径同上一条：走 spy，不查 `.ant-message`（旧用例的 toast 会漏进负向断言）。
+    const warnSpy = vi.spyOn(message, "warning").mockImplementation(() => ({}) as never);
+    const okSpy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    try {
+      renderTab();
+      await screen.findAllByTestId("user-account");
+      await openBatchMenu();
+      fireEvent.click(screen.getByTestId("user-batch-project"));
+      openDropdown("user-add-modal-target");
+      await clickOption("履约项目");
+      openDropdown("user-add-modal-role");
+      await clickOption("只读");
+      fireEvent.click(await screen.findByTestId("user-add-modal-submit"));
+      // 这一条钉的是：批量动作**不预先挑掉**在任管理员（前端看不出是不是最后一个），
+      // 也不假装降职成功 —— 两条都要发出去，第一条的 409 原话要上屏。
+      await waitFor(() => expect(projectPuts(calls).length).toBe(2));
+      await waitFor(() => expect(warnSpy.mock.calls.length).toBeGreaterThan(0));
+      const said = warnSpy.mock.calls.map((c) => String(c[0])).join("|");
+      expect(said).toContain("成功 1 条，失败 1 条");
+      expect(said).toContain("项目至少需要保留一名项目管理员");
+      // 全成那句话一次都不许出现（success 通道整条为空 = 它不可能被播出去）
+      expect(okSpy.mock.calls.map((c) => String(c[0])).join("|")).toBe("");
+    } finally {
+      warnSpy.mockRestore(); okSpy.mockRestore();
+    }
+  });
+
+  it("已在目标里不是错误：组织那一路按 account 逐条发 set，body 带 org_id/account/role_code", async () => {
+    seedAuth({ perms: ["system:org:member:manage"] });
+    const calls = mockBackend([LI, ZHANG]);
+    renderTab();
+    await screen.findAllByTestId("user-account");
+    await openBatchMenu();
+    fireEvent.click(screen.getByTestId("user-batch-org"));
+    expect((await screen.findByTestId("user-add-modal-note")).textContent).toContain("会被改角色");
+    openDropdown("user-add-modal-target");
+    await clickOption("研发中心");
+    fireEvent.click(await screen.findByTestId("user-add-modal-submit"));
+    await waitFor(() => expect(orgSets(calls).length).toBe(2));
+    // 组织/空间按账号定位（后端 OrgMemberSetIn：平台级操作回显 id 对界面没意义），默认落成员档
+    expect(JSON.parse(orgSets(calls)[0].body!)).toEqual({ org_id: "oA", account: "lisi", role_code: "ORG_MEMBER" });
+    expect(JSON.parse(orgSets(calls)[1].body!)).toEqual({ org_id: "oA", account: "wangwu", role_code: "ORG_MEMBER" });
+    await waitFor(() => expect(toastText()).toContain("已加入组织「研发中心」 2 条"));
+  });
+
+  it("工作空间那一路走 workspaceApi.setMember，角色用 api/workspaces 那份词表（不在本页抄一份）", async () => {
+    seedAuth({ perms: ["system:workspace:member:manage"] });
+    const calls = mockBackend([LI]);
+    renderTab();
+    await screen.findAllByTestId("user-account");
+    const boxes = () => Array.from(document.querySelectorAll(
+      ".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+    await waitFor(() => expect(boxes().length).toBe(1));
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    fireEvent.click(screen.getByTestId("user-batch-workspace"));
+    openDropdown("user-add-modal-target");
+    await clickOption("默认空间");
+    openDropdown("user-add-modal-role");
+    await clickOption("空间管理员");
+    fireEvent.click(await screen.findByTestId("user-add-modal-submit"));
+    await waitFor(() => expect(wsSets(calls).length).toBe(1));
+    expect(JSON.parse(wsSets(calls)[0].body!))
+      .toEqual({ workspace_id: "wA", account: "lisi", role_code: "WORKSPACE_ADMIN" });
+  });
+
+  it("目标清单没取到 ≠ 没有目标：错误态说「没取到」并给重试，重试成功换掉那句假话", async () => {
+    seedAuth({ perms: ["project:member:manage"] });
+    // 只有 1 个账号：本条不点勾选列（走下面的单行开法），免得依赖两条数据。
+    const calls = mockBackend([LI], { failFirstProjectList: true });
+    renderTab();
+    await screen.findAllByTestId("user-account");
+    // 一条数据就够：勾一行 → 开 ⋮ → 点「加入项目」，不共用 openBatchMenu（那条固定勾两行）。
+    const boxes = () => Array.from(document.querySelectorAll(
+      ".ant-table-tbody input[type=checkbox]")) as HTMLInputElement[];
+    await waitFor(() => expect(boxes().length).toBe(1));
+    fireEvent.click(boxes()[0]);
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="batch-menu-trigger"]')!);
+    fireEvent.click(screen.getByTestId("user-batch-project"));
+    expect((await screen.findByTestId("user-add-modal-list-error")).textContent).toContain("目标清单没取到");
+    // 「没有可加入的项目」这一句在失败态是假话：不许画出来
+    expect(screen.queryByTestId("user-add-modal-none")).toBeNull();
+    fireEvent.click(screen.getByTestId("user-add-modal-list-retry"));
+    await waitFor(() => expect(screen.queryByTestId("user-add-modal-list-error")).toBeNull());
+    // 重试走的是同一次取数（不是「刷新页面才行」那种死路）：项目清单要真的取到过两次
+    await waitFor(() => expect(
+      calls.filter((c) => c.method === "GET" && c.url.startsWith("/api/v1/projects")).length)
+      .toBeGreaterThanOrEqual(2));
   });
 });
