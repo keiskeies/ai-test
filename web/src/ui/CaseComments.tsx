@@ -1,8 +1,9 @@
 import EmptyState from "./EmptyState";
 // 功能用例评论卡（D197）：两层嵌套；仅创建人可编辑/删除。
 import { useCallback, useEffect, useState } from "react";
-import { Button, Empty, Input, Space, Typography, message, Modal } from "antd";
+import { Button, Input, Space, Typography, message, Modal } from "antd";
 import { functionalApi, type CaseComment } from "../api/functional";
+import { ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 
 function Node({ c, projectId, meId, canWrite, onReply, onChanged }: {
@@ -90,15 +91,24 @@ export default function CaseComments({ projectId, caseId, meId, canWrite }: {
 }) {
   const [items, setItems] = useState<CaseComment[]>([]);
   const [total, setTotal] = useState(0);
+  // err 只装「列表请求失败」这一件事，存的是服务端原话：压成「加载失败，请重试」这种套话
+  // 会把后端那句真原因丢掉（同页 fcd-defects-error 的 err 也是直接进 title 的）。
+  // 每次 load 开头清一次，否则重试成功后那句旧错误会一直挂着。
+  const [err, setErr] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [replyTo, setReplyTo] = useState<CaseComment | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
+    setErr(null);
     try {
       const r = await functionalApi.comments(projectId, caseId);
       setItems(r.items); setTotal(r.total);
-    } catch { setItems([]); setTotal(0); }
+    } catch (e) {
+      // 失败不再写成 items=[] + total=0：那等于把「没取到」伪造成「取到但为空」，
+      // 于是这一卡同时谎报了标题数字并教用户去写第一条评论。
+      setErr(e instanceof ApiErr ? e.message : String(e));
+    }
   }, [projectId, caseId]);
   useEffect(() => { void load(); }, [load]);
 
@@ -114,14 +124,22 @@ export default function CaseComments({ projectId, caseId, meId, canWrite }: {
 
   return (
     <div data-testid="case-comments">
-      <Typography.Title level={5} style={{ marginTop: 0 }}>评论（{total}）</Typography.Title>
+      {/* 拿不到总数不画数字：失败时 total 是上一次的值或初始 0，画「评论（0）」就是
+          报出一个没取到的数（口径纪律：缺失画 —，与「一条都没有」区分开）。 */}
+      <Typography.Title level={5} style={{ marginTop: 0 }}>
+        {err ? "评论（—）" : `评论（${total}）`}
+      </Typography.Title>
       {replyTo && (
         <Typography.Text type="secondary" className="tp-text-sm">
           正在回复 @{replyTo.created_by_name ?? replyTo.created_by}
           <Button size="small" type="link" onClick={() => setReplyTo(null)}>取消</Button>
         </Typography.Text>
       )}
-      {items.length === 0 ? <EmptyState compact title="还没有评论" /> : (
+      {err ? (
+        <EmptyState variant="error" compact testId="case-comments-error" title={err}
+          primary={<Button size="small" data-testid="case-comments-retry"
+            onClick={() => void load()}>重试本卡片</Button>} />
+      ) : items.length === 0 ? <EmptyState compact title="还没有评论" /> : (
         <div>{items.map((c) => (
           <Node key={c.id} c={c} projectId={projectId} meId={meId} canWrite={canWrite}
             onReply={setReplyTo} onChanged={() => void load()} />
