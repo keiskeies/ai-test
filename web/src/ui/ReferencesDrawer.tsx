@@ -208,6 +208,14 @@ export default function ReferencesDrawer({ open, onClose, objectType, objectId, 
           description="引用关系要由被引用的那一侧回答。这类对象目前没有可查询的反查面，我们没有替它下结论。" />
       ) : allZero ? (
         // 诚实口径整句冻结：它说的是数据口径（真的零引用），不是引导话术。
+        //
+        // 这一站**不带把手，是明知故犯**，理由要写在这里（门的账：`emptyStateActions`
+        // 基线，基线只准由人改）：EmptyState 的规范是「空态自带主行动」，而这一格给不出
+        // 任何动作 —— 「没有被任何对象引用」是反查的**结论**，世界上不存在「补一条引用」
+        // 这个按钮。与本文件 :196 的 `cannotAsk` 不同：那一格连请求都没发过，说的是**我们
+        // 能不能查**，所以它走 Alert（不是空视图）；这一格是查完之后的答案，EmptyState 的
+        // `empty`（真的没有数据）才是语义正确的壳。**把它改成 Alert 去过棘轮是化妆改动**
+        // ——债还在盘上，只是扫描器看不见了，正是门自己的注释点名要防的那件事。
         <EmptyState variant="first" testId="references-empty" title="没有被任何对象引用" />
       ) : (
         <div data-testid="references-tabs">

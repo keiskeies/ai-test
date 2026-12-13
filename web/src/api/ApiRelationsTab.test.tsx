@@ -105,4 +105,36 @@ describe("D505 依赖关系页签", () => {
     expect(screen.queryByTestId("api-relation-add")).toBeNull();
     expect(screen.queryByTestId("api-relation-remove-b1")).toBeNull();
   });
+
+  // D417 空态自带主行动：前置侧的空态自己就是入口（此前只有一句灰字，钮在标题行最右边，
+  // 用户读完要自己抬头找）。后置侧**刻意没有**钮 —— 那一侧唯一的动作住在别的接口身上，
+  // 在这里画一枚就是假门，所以它也一起被断言（缺的那一枚同样要有人钉住，否则哪天有人
+  // 「顺手补齐」也无人拦）。
+  it("前置空态自带「添加前置接口」，点它展开的就是页签上方那张表单", async () => {
+    const calls = mock({ pre: [] });
+    renderTab(true);
+    const btn = await screen.findByTestId("api-relation-empty-add");
+    expect(btn.textContent).toBe("添加前置接口");
+    // 空态里的说明句要说清「依赖不会自动执行」——这半句是本页最容易误解的事实，
+    // 整句钉住（改文案要连着改这里，不许顺手改成「自动生效」那种假话）。
+    expect(btn.closest(".tp-empty")?.textContent)
+      .toContain("执行时不会自动带跑");
+    fireEvent.click(btn);
+    expect(screen.getByTestId("api-relation-add-form")).not.toBeNull();
+    // 表单开着的这一刻，空态里那枚钮必须消失：同一屏两枚入口做同一件事，
+    // 而表单上挂着「取消」，两枚并存会让人不确定哪一枚才算数。
+    expect(screen.queryByTestId("api-relation-empty-add")).toBeNull();
+    // 点它本身不发任何请求（只是展开表单，不是替用户填）
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("只读时前置空态不带钮；后置空态任何情况下都不带钮（那一侧没有可给的行动）", async () => {
+    mock({ pre: [], post: [] });
+    renderTab(false);
+    await screen.findByText("还没有接口把我当前置");
+    expect(screen.queryByTestId("api-relation-empty-add")).toBeNull();
+    // 两个空态都在，且都没有把手（无权限的入口不渲染，不是置灰）
+    expect(screen.getByText("还没有前置接口")).not.toBeNull();
+    expect(document.querySelectorAll(".tp-empty-actions")).toHaveLength(0);
+  });
 });
