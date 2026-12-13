@@ -48,7 +48,9 @@ class PerfCase(ProjectScopedMixin, TimestampMixin, Base):
     project_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     created_by_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    # D295：所属项目版本（可空；新建取项目默认版本，旧数据不回填假版本）
+    # D295：所属项目版本（可空；新建取项目默认版本。存量 NULL 由迁移 0103 回填到本项目
+    # 默认版本 —— 0065 那句「旧数据不回填」已被业主 2026-12-13 裁定推翻；这里的 NULL 因此
+    # 只剩两种来路：版本管理开关关着时建的，或用户自己解绑的。）
     version_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     # ── 0095 场景化增列（计划 D5 / 6.4，G07/G08）─────────────────────────
     # 来源三态，决定「谁定义了这个用例的负载形状」：

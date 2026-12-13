@@ -14,6 +14,15 @@ options 建出来并应用为筛选条件，精确等值匹配不到 NULL 行 �
 查不到时也不是无条件建行：项目已有版本、但用户自己把它们关掉/取消了最新，那
 「没有默认版本」就是事实，照旧返回 None（调用方保留 `version_id = None`，
 界面画「—」），不伪造一个用户看不见的版本 id。
+
+这条「不替用户挑默认」的边界**只作用于新建的资产**，业主 2026-12-13 定了口径：
+它和迁移 `0103`（把历史 NULL 资产回填到本项目 open+latest）不矛盾 —— 回填是对
+`0065` 当年「旧数据一律留 NULL」这笔债的收账，是对**过去**没人表过态的行做主；
+这里挡的是**当下**用户明确关掉版本管理之后的新决定。代价要认：用户把唯一的
+open+latest 版本关掉（一次 `PATCH /project-versions/{id}` 就够）之后，顶栏没有
+默认可选，存量资产的版本号也筛不出来，得自己把版本重新启用才能看到 —— 那是用户
+按下的开关，不是这里的缺陷。真要做得更软，是在顶栏给一条「本项目的版本都停用了」
+的引导，不是在这里替他改成 open。
 """
 
 from __future__ import annotations
@@ -91,20 +100,25 @@ async def _ensure_default_row(db: AsyncSession, project_id: str) -> str:
                 id=vid, project_id=project_id,
                 name=DEFAULT_VERSION_NAME, description=DEFAULT_VERSION_DESCRIPTION,
                 status="open", latest=True, created_at=now, updated_at=now))
-    except IntegrityError:
+    except IntegrityError as exc:
+        # 先认错误码再决定咽不咽：1062 = MySQL ER_DUP_ENTRY，就是撞了上面那把
+        # uq_project_version_name，才轮到「问赢家」这条恢复路。别的完整性错误（外键、
+        # 非空…）走到这里就是真故障，咽下去会把它伪装成「资产静默落 NULL」——
+        # 正是本次要修的缺陷形状，所以直接 raise。（原先只靠「读不到赢家」间接判断：
+        # 那条路只在赢家恰好读得到时才等价于错误码判断，不是同一件事。）
+        if getattr(exc.orig, "args", (None,))[0] != 1062:
+            raise
         # 冷启动竞态：两个并发创建都先 SELECT 到空，各自 INSERT v1.0.0，第二个撞
         # uq_project_version_name。这里必须用**当前读**（FOR UPDATE）问赢家是谁：
         # 同一事务的普通 SELECT 还站在 INSERT 之前的快照上（REPEATABLE READ），
         # 看不见对方刚提交的那一行 —— 少了 FOR UPDATE，竞态里就会返回一个没落库的 id。
         # 读法按**撞掉的那把键**来问（project_id + name），不按 created_at 取第一条：
         # 同时可能有别的版本行在飞（用户那侧也在建版本），「最早的一条」未必是赢家，
-        # 返回它就等于把资产挂到别人的版本上。读不到 = 这次 IntegrityError 不是这条
-        # 唯一键（外键、非空…），那就是真错误，不许咽成 None（咽掉 = 资产静默落 NULL，
-        # 正是这次要修的缺陷形状），所以下面直接 raise。
+        # 返回它就等于把资产挂到别人的版本上。
         # 有意接受的上限：恰好两个输家同时走到这里，各持一份 dup-key 的 S 锁、又都要
-        # 这把 X 锁 → InnoDB 死锁，其中一个以异常收场（一次响亮的 5xx，不是一条悄悄
-        # 挂错版本的资产）。读路径那版没这个窗口：它靠 commit 划界。
-        # 真要收掉就换 GET_LOCK 或 INSERT IGNORE + 一次当前读；今天这个量级不值。
+        # 这把 X 锁 → 其中一个要等（innodb_lock_wait_timeout）或撞死锁，总之以异常收场
+        # （一次响亮的 5xx，不是一条悄悄挂错版本的资产）。读路径那版没这个窗口：它靠
+        # commit 划界。真要收掉就换 GET_LOCK 或 INSERT IGNORE + 一次当前读；今天不值。
         won = (await db.execute(
             select(PROJECT_VERSION.c.id)
             .where(PROJECT_VERSION.c.project_id == project_id,
