@@ -192,6 +192,168 @@ async def test_assets_default_to_latest_and_filter_by_version(client, make_user)
     assert len(defs) == 1 and defs[0]["version_name"] == "v9.9.9", defs
 
 
+# ══════════ 4b. 冷启动：一个字节都没读过版本的新项目 ══════════
+async def test_cold_project_asset_gets_default_version(client, make_user) -> None:
+    """新项目的**第一个**资产必须落到 open+latest，不许落 NULL。
+
+    真实缺陷（e2e layoutParity §9.3 于 2026-12-13 量到，非测试 bug）：v1.0.0 那行
+    原先只由**读路径**惰性建（`version_options` → `_ensure_default`），而
+    `core/versioning.default_version_id` 只 SELECT 不建行 —— 于是「建完项目直接建资产、
+    中间没人打开过任何列表页」这条路上 `resolve_version_id` 返回 None，资产带
+    `version_id = NULL` 落库。下一步用户打开接口列表，顶栏的默认版本这时才由 options
+    建出来并被应用为筛选条件，精确等值匹配不到 NULL 行 → 界面「共 0 条」：
+    **东西建出来了，用户看不见**。Pilot（Agent 工具）就是这条路的常客 —— 它不会先开页面。
+
+    上面那条 `test_assets_default_to_latest_and_filter_by_version` 抓不到它，因为它
+    第一件事就是 GET /project-versions（那一下把 v1.0.0 建好了）。所以这里刻意：
+    建完项目**只**建资产，一次版本读都不做。
+    """
+    _, h = await make_user("d295cold", admin=True)
+    pid = await _proj(client, h, "D295冷启动")
+
+    r = await client.post(_BASE + "/api-definitions", json={
+        "project_id": pid, "name": "冷启动接口", "method": "GET", "path": "/cold",
+        "request": {"method": "GET", "url": "/cold"},
+    }, headers=h)
+    assert r.status_code == 201, r.text
+    defn = r.json()
+    assert defn["version_id"] is not None, "新建接口定义落到了 NULL 版本 → 默认视图下不可见"
+    assert defn["version_name"] == "v1.0.0", defn
+
+    r = await client.post(_BASE + "/functional-cases",
+                          json={"project_id": pid, "name": "冷启动用例"}, headers=h)
+    assert r.status_code == 201, r.text
+    assert r.json()["version_id"] == defn["version_id"], "两类资产落到不同默认版本"
+
+    # 症状本体：默认版本筛选下必须数得出来（e2e 就是在这里读到 rows=0 的）
+    r = await client.get(_BASE + f"/api-definitions?project_id={pid}"
+                         f"&version_id={defn['version_id']}", headers=h)
+    assert r.status_code == 200, r.text
+    assert [i["name"] for i in r.json()["items"]] == ["冷启动接口"], r.json()
+
+    # 默认版本只此一条，且就是那行 open+latest（不是给每个资产各建一个 v1.0.0）
+    rows = (await client.get(_BASE + f"/project-versions?project_id={pid}", headers=h)).json()["items"]
+    assert len(rows) == 1 and rows[0]["name"] == "v1.0.0", rows
+
+
+async def test_disabled_version_switch_still_not_backfilled(client, make_user) -> None:
+    """关掉「启用版本管理」的项目：资产**不许**被偷偷塞进默认版本。
+
+    这条是上一条的边界，防的是「为了 rows>0 把默认版本做成无条件建行」。开关的承诺是
+    关闭后表单不显示版本下拉（`version_options` 回空），资产就该带 NULL、界面画「—」，
+    与「旧数据不回填假版本」同一条口径。
+    """
+    _, h = await make_user("d295off", admin=True)
+    pid = await _proj(client, h, "D295关版本")
+    r = await client.post(_BASE + "/project-version-enable",
+                          json={"project_id": pid, "enabled": False}, headers=h)
+    assert r.status_code == 200, r.text
+
+    r = await client.post(_BASE + "/functional-cases",
+                          json={"project_id": pid, "name": "无版本用例"}, headers=h)
+    assert r.status_code == 201, r.text
+    assert r.json()["version_id"] is None and r.json()["version_name"] is None, r.json()
+    # 开关那句承诺本体：关了以后候选就是空（表单因此不画版本下拉）。
+    # 这里刻意不问 GET /project-versions —— 那条读路径本来就会无条件 _ensure_default
+    # （services.py:135，管理页要能列出系统默认版本），拿它断言「库里没有版本行」测的是
+    # 别人的既有口径，不是这条守卫。
+    assert await _options(client, h, pid) == []
+
+
+async def test_core_helper_does_not_fabricate_when_only_closed(session) -> None:
+    """有版本、但没有 open+latest → 回 None，不新建也不擅自挑一个。
+
+    这条守的是上一条的对面：为了让 `rows > 0` 而把「查不到默认」一律做成「那就建一个」，
+    会盖掉用户自己的决定（把唯一的版本关掉，或取消了最新）。那时「没有默认版本」是事实，
+    资产就该带 NULL、界面画「—」。
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import func, select
+
+    from app.core.versioning import default_version_id
+    from app.modules.versioning.models import ProjectVersion
+
+    pid = "closed-" + uuid4().hex[:8]
+    session.add(ProjectVersion(project_id=pid, name="v2.0.0", status="closed", latest=False))
+    await session.commit()
+
+    assert await default_version_id(session, pid) is None
+    # 且没有偷偷多建一行
+    n = (await session.execute(
+        select(func.count()).select_from(ProjectVersion).where(ProjectVersion.project_id == pid)
+    )).scalar_one()
+    assert n == 1
+
+
+async def test_core_default_ensure_is_atomic_under_savepoint(session) -> None:
+    """并发建默认版本：输的一方返回赢家那一行，且不牵连调用方同一事务里的半成品。
+
+    读路径那版 `_ensure_default` 用 commit + rollback 兜这个竞态；创建路径**不能** commit
+    （那会把别人半成品的活儿一起提交掉），所以这里用 SAVEPOINT。要钉的是保存点的两条语义：
+
+    ① 撞唯一键后返回值必须是赢家那一行 —— 返回自己那个没落库的 id，等于把资产挂到
+       一个不存在的版本上（`version_names` 查不到 → 界面画「—」，又是一种看不见）。
+    ② 回滚只退到保存点。这里刻意放**两种**半成品，因为 SQLAlchemy 在 begin_nested 里
+       会先 flush 一次（`SessionTransaction._take_snapshot` 把保存点当事务边界），
+       两种行落点不同：已 flush 的在保存点之前、pending 的正是那次 flush 才写进去的。
+       实测语句序（SQL echo）：`INSERT peer → SAVEPOINT → INSERT dup → ROLLBACK TO SAVEPOINT`
+       —— flush 在 SAVEPOINT **之前**，所以两种都活得下来。只测已 flush 的那种会漏掉真实形状：
+       `api_test/services.py:407` 是先算版本、再 `db.add(资产)`，此刻资产还 pending。
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import Select, select
+
+    from app.core.versioning import default_version_id
+    from app.modules.versioning.models import ProjectVersion
+
+    pid = "atomic-" + uuid4().hex[:8]
+    winner = await default_version_id(session, pid)
+    assert winner is not None
+
+    flushed_peer = ProjectVersion(project_id=pid, name="已 flush 的半成品",
+                                  status="open", latest=False)
+    session.add(flushed_peer)
+    await session.flush()
+    session.add(ProjectVersion(project_id=pid, name="pending 的半成品",
+                               status="open", latest=False))
+
+    # 伪造竞态：只把「快照读」的 SELECT 弄瞎（三次探查全看不见），INSERT 放真的 —— 它撞的
+    # 就是上面赢家那一条的 uq_project_version_name。手法与下面
+    # `test_ensure_default_recovers_from_race` 同款：HTTP 层证不了这条腿。
+    orig = session.execute
+
+    async def blind(stmt, *a, **kw):
+        # 放行的两类都得放行，否则测的不是真竞态：① INSERT（它得真去撞唯一键）；
+        # ② 守卫问「赢家是谁」用的 FOR UPDATE 当前读 —— 弄瞎它就只剩「读不到赢家」这一条路。
+        # 判据用私有属性 `_for_update_arg`（SQLAlchemy 没有公开判据）。哪天它改名，
+        # `getattr` 回 None → 当前读也被弄瞎 → 下面「没读到赢家」那句响亮地红，不假绿。
+        if not isinstance(stmt, Select) or getattr(stmt, "_for_update_arg", None) is not None:
+            return await orig(stmt, *a, **kw)
+
+        class _Empty:
+            @staticmethod
+            def first():
+                return None
+
+        return _Empty()
+
+    session.execute = blind
+    try:
+        again = await default_version_id(session, pid)
+    finally:
+        session.execute = orig
+
+    assert again == winner, "撞键后没读到赢家那一行 → 资产会挂到一个不存在的版本 id"
+    got = (await session.execute(
+        select(ProjectVersion.name).where(ProjectVersion.project_id == pid)
+        .order_by(ProjectVersion.name))).scalars().all()
+    assert "已 flush 的半成品" in got, "回滚越过了保存点：已 flush 的半成品被一起退掉了"
+    assert "pending 的半成品" in got, "回滚越过了保存点：保存点入口那次 flush 写进去的行被退掉了"
+    assert got.count("v1.0.0") == 1, got
+
+
 # ══════════ 5. 版本三态更新 + 启用开关 ══════════
 async def test_version_update_tristate_and_enable_switch(client, make_user) -> None:
     _, h = await make_user("d295upd", admin=True)

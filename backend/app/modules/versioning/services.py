@@ -9,6 +9,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import ApiError, OkOut, Page, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
+
+# 默认版本那一行的字面量住在 core（创建路径也要用它，而 core 不许认识本模块 —— 契约 2）。
+# 这里反向读同一份：两条创建路径（读时惰性建 / 创建资产时发现没有）必须造出**同一个**东西，
+# 否则 `tests/test_d295_project_versions.py` 钉的 `description == "系统默认版本"` 会按入口分叉。
+from app.core.versioning import DEFAULT_VERSION_DESCRIPTION, DEFAULT_VERSION_NAME
 from app.modules.versioning import schemas
 from app.modules.versioning.models import ProjectVersion, ProjectVersionSetting
 
@@ -51,7 +56,8 @@ async def _ensure_default(db, project_id: str) -> ProjectVersion:
     )).scalar_one_or_none()
     if existing is not None:
         return existing
-    v = ProjectVersion(project_id=project_id, name="v1.0.0", description="系统默认版本",
+    v = ProjectVersion(project_id=project_id, name=DEFAULT_VERSION_NAME,
+                       description=DEFAULT_VERSION_DESCRIPTION,
                        status="open", latest=True)
     db.add(v)
     try:
