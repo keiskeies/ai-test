@@ -27,7 +27,7 @@ URL.createObjectURL = vi.fn(() => "blob:fake") as unknown as typeof URL.createOb
 import DefectsPage from "./defects";
 import DefectDetailPage from "./defectDetail";
 import { useAuth } from "../auth/store";
-import type { DefectComment, DefectRow } from "../api/defect";
+import type { DefectComment, DefectLink, DefectRow } from "../api/defect";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -68,7 +68,16 @@ const DEFECT_META = {
 const calls: { url: string; method: string; body: unknown; form?: FormData }[] = [];
 
 // D327：导入用例要 422 分支，用开关切而不是再抄一份 mockBackend（两份 mock 迟早分叉）。
+// F-9 复制的三组桩也走这条路：只有「桩的行为」变的场景（无关联 / 分组 / 后端报错）才需要
+// 开开关；「用户权限」变的那类不开——直接换 my_perms（见 COPY_NO_LINK_PERMS），
+// 因为「按钮消失」「文案换成没权限」正是权限表本身的后果，用开关会把它测成死代码。
 let importFails = false;
+/** 源缺陷「没有关联用例」这一支：置 true 后 case-links 回空表。 */
+let linkListEmpty = false;
+/** 覆盖 case-links 的返回（分组用例要给 2×api_case + 1×scenario 这种形状）。 */
+let linkListItems: DefectLink[] | null = null;
+/** 覆盖 POST /defect-links 的返回（部分跳过 / 后端报错两支）。 */
+let linkAddResult: { created: number; skipped: number } | "throw" | null = null;
 
 function resp(status: number, json: unknown): Response {
   return {
@@ -98,6 +107,9 @@ const DEFAULT_FLOW = {
 function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = DEFAULT_FLOW) {
   calls.length = 0;
   importFails = false;
+  linkListEmpty = false;
+  linkListItems = null;
+  linkAddResult = null;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -148,6 +160,10 @@ function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = D
     }
     if (url.includes("/defect-links") && method === "POST") {
       const ids = ((body ?? {}) as { case_ids?: string[] }).case_ids ?? [];
+      if (linkAddResult === "throw") {
+        return resp(500, { code: "link_failed", message: "关联服务没响应", details: {} });
+      }
+      if (linkAddResult) return resp(201, linkAddResult);
       return resp(201, { created: ids.length, skipped: 0 });
     }
     // 详情/评论/关联要先于列表判断
@@ -158,6 +174,9 @@ function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = D
       return resp(200, { items: [c], total: 1 });
     }
     if (/\/defects\/d1\/case-links(\?|$)/.test(url) && method === "GET") {
+      // 默认那一条「结算场景」不能动：缺陷详情那组用例正在断言它被画出来。
+      if (linkListEmpty) return resp(200, { items: [], total: 0 });
+      if (linkListItems) return resp(200, { items: linkListItems, total: linkListItems.length });
       return resp(200, { items: [{ id: "l1", defect_id: "d1", case_type: "scenario", case_id: "s1",
         case_name: "结算场景", case_exists: true, created_by: "u1", created_at: null }], total: 1 });
     }
@@ -214,6 +233,11 @@ beforeEach(() => {
 
 function listReqs(): typeof calls {
   return calls.filter((c) => c.method === "GET" && /\/defects\?/.test(c.url));
+}
+
+/** F-9：关联写入的次数与分组全靠这个（POST /defect-links）。 */
+function linkAddPosts(): typeof calls {
+  return calls.filter((c) => c.method === "POST" && c.url.includes("/defect-links"));
 }
 
 function renderList(): void {
@@ -590,5 +614,304 @@ describe("D395 表头全选范围", () => {
     });
     expect((await openDefectBatchMenu()).textContent).toContain("批量处理（选中 20 项）");
     expect(size200DefectCalls()).toBe(before);
+  });
+});
+// ── F-9：行「复制」── 建新单 + 把源单已关联的用例带过来 ─────────────────────────
+// 钉的四类事实（按「说谎成本」从高到低排）：
+// ① **原缺陷一个字都不动**：断言 PATCH /defects/{id} 一次都没发（不是断言界面写了什么）。
+//    这一条是整个功能唯一不可逆的错法——把源缺陷当 editing 传进抽屉就变成改掉原单。
+// ② POST body 逐字段来自源值（描述/优先级/严重程度/来源/标签/模板/自定义字段），
+//    而 handle_user_id 为空、status 是状态图起始态（不是源的状态）。
+// ③ 关联按 case_type 分组逐组提交：POST /defect-links 一次只吃一类（schemas.py:230 的单值白名单），
+//    混着传是 422。所以钉「调了几次、每次带哪几个 id」。
+// ④ toast 的每一句话都对得上后端事实：没权限不问后端、有没带过来的就报出条数、
+//    已删用例（后端对它是整组 422）摘出来计入没带过来说、addLinks 失败时缺陷
+//    **已经建出来了**所以文案里不许出现「失败」。
+describe("F-9 行复制", () => {
+  const FULL = row("d1", {
+    title: "登录失败", description: "## 复现步骤\n1. 打开登录页", status: "in_process",
+    priority: "P1", severity: "major", source: "客户反馈", tags: ["回归", "线上"],
+    handle_user_id: "u2", handle_user_name: "李四",
+    custom_fields: { f_env: "prod" },
+  });
+
+  /** antd 的 message 挂在 body 的共享 holder 上，`message.destroy()`（test.setup 的 afterEach）
+   *  只是发起关闭，jsdom 里没有 motionend，节点会留下。本文件前面的用例弹过「已保存」
+   *  「导入成功」，不清掉的话 toasts() 读到的是别人的 toast——断言会绿得毫无意义。
+   *  摘 wrapper 而不摘 holder：holder 是 antd 缓存的，删了后续 toast 一条都不再渲染
+   *  （CaseList.d332.test.tsx 的 afterEach 同一条坑）。 */
+  beforeEach(() => {
+    document.querySelectorAll(".ant-message-notice-wrapper").forEach((n) => n.remove());
+  });
+
+  /** 等异步链走完再断言 toast：轮询有次数上限，不用 waitFor 重试有副作用的点击。 */
+  function toastList(): string[] {
+    return Array.from(document.querySelectorAll(".ant-message-notice-content"))
+      .map((n) => n.textContent ?? "");
+  }
+
+  /** 返回**第一条命中**的 toast 原文。取单条而不是拼全文：写失败时 client 会另弹一条
+   *  message.error，那句是后端的词，不归本页口径管——拼一起断言会把别人的话算到我头上。 */
+  async function waitForToast(rx: RegExp): Promise<string> {
+    for (let i = 0; i < 100; i += 1) {
+      const hit = toastList().find((t) => rx.test(t));
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    throw new Error("等不到含 " + rx + " 的 toast，实际是：" + JSON.stringify(toastList()));
+  }
+
+  /** 关联桩走参数而不是模块开关：openCopyDrawer 里的 mockBackend() 会重置模块开关，
+   *  在调用它之前置位的值会被无声抹掉（第一版就是这么测出「假绿」的）。 */
+  type CopyStub = {
+    /** 源缺陷的关联返回；"empty" = 一条都没有。 */
+    links?: DefectLink[] | "empty";
+    /** POST /defect-links 的返回；"throw" = 后端报错。 */
+    add?: { created: number; skipped: number } | "throw";
+    perms?: string[];
+  };
+
+  async function openCopyDrawer(src: DefectRow, stub: CopyStub = {}): Promise<void> {
+    if (stub.perms) {
+      useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER", my_perms: stub.perms } });
+    }
+    mockBackend([src, row("d2")]);
+    if (stub.links === "empty") linkListEmpty = true;
+    else if (stub.links) linkListItems = stub.links;
+    if (stub.add) linkAddResult = stub.add;
+    renderList();
+    await waitFor(() => expect(screen.getByText(src.title)).toBeTruthy());
+    await openDefectMenu(0, "defect-copy");
+    fireEvent.click(screen.getByTestId("defect-copy"));
+    await waitFor(() => expect(screen.getByTestId("defect-form-side")).toBeTruthy());
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/templates/tpl1"))).toBe(true));
+  }
+
+  function posts(): typeof calls {
+    return calls.filter((c) => c.method === "POST" && /\/defects$/.test(c.url));
+  }
+
+  it("行 ⋮ 里有「复制」，位置在「编辑」之后、「回收」之前", async () => {
+    mockBackend();
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMenu(0);
+    // 按 testid 的文档顺序读，不猜 antd 的 label 类名：菜单项文案就包在带 testid 的 span 里。
+    // 轮询有上限（不用 waitFor 重试无副作用的读，但这里是纯读，用 findBy 语义的循环更稳）。
+    let items: string[] = [];
+    for (let i = 0; i < 40 && items.length === 0; i += 1) {
+      items = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-testid='defect-edit'],[data-testid='defect-copy'],[data-testid='defect-del']"),
+      ).map((n) => n.textContent ?? "");
+      if (items.length === 0) await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(items).toEqual(["编辑", "复制", "回收"]);
+  });
+
+  it("抽屉是新建态：标题带（副本）、状态回起始态、处理人为空", async () => {
+    await openCopyDrawer(FULL);
+    expect((screen.getByTestId("defect-field-title") as HTMLInputElement).value)
+      .toBe("登录失败（副本）");
+    // 抽屉标题说「复制缺陷：<源标题>」——让人知道在建新的，不是在原单上改
+    expect(document.querySelector(".tp-shell-title")?.textContent).toBe("复制缺陷：登录失败");
+    // 状态：源是 in_process，复制必须回状态图起始态 new
+    expect(within(screen.getByTestId("defect-form-side")).getByText("新建")).toBeTruthy();
+    // 处理人留空（placeholder 在 DOM 上；有值时它被选中的 label 替掉）
+    const handle = screen.getByTestId("defect-field-handle");
+    expect(handle.querySelector(".ant-select-selection-placeholder")?.textContent).toBe("未指派");
+    expect(handle.querySelector(".ant-select-selection-item")).toBeNull();
+  });
+
+  it("确认走 POST /defects，且一次 PATCH 都没有（原缺陷不变）", async () => {
+    await openCopyDrawer(FULL);
+    const listBefore = listReqs().length;
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => expect(posts().length).toBe(1));
+    // 唯一不可逆的错法：把源单当 editing 就会发 PATCH /defects/d1。断言请求没发出。
+    expect(calls.filter((c) => c.method === "PATCH")).toEqual([]);
+    expect(calls.some((c) => /\/defects\/d1\/delete/.test(c.url))).toBe(false);
+    expect((posts()[0].body as { title: string }).title).toBe("登录失败（副本）");
+    // 新单要能在列表里看见 = 刷新发过
+    expect(listReqs().length).toBeGreaterThan(listBefore);
+  });
+
+  it("描述/优先级/严重程度/来源/标签/模板/自定义字段按源值发出；处理人为空、状态是起始态", async () => {
+    await openCopyDrawer(FULL);
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(posts()[0].body).toMatchObject({
+      project_id: "p1",
+      title: "登录失败（副本）",
+      description: "## 复现步骤\n1. 打开登录页",
+      priority: "P1",
+      severity: "major",
+      source: "客户反馈",
+      tags: ["回归", "线上"],
+      template_id: "tpl1",
+      custom_fields: { f_env: "prod" },
+      // 留空与重置（计划口径：复制出来是要有人接着办的）
+      handle_user_id: null,
+      status: "new",
+    });
+  });
+
+  it("源缺陷没有关联 → 一条关联请求都不发，toast 只有「缺陷已复制」", async () => {
+    await openCopyDrawer(FULL, { links: "empty" });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    expect(await waitForToast(/缺陷已复制/)).toBe("缺陷已复制");
+    expect(calls.some((c) => c.url.includes("/defect-links"))).toBe(false);
+  });
+
+  it("关联按 case_type 分组：2 条 api_case + 1 条 scenario → POST /defect-links 恰好两次", async () => {
+    // 一次调用只吃一个 case_type（后端 DefectLinkAddIn.case_type 是单值白名单），
+    // 所以混合类型必须拆开投。写成一次混传会被后端 422，这条钉的就是「拆了」。
+    await openCopyDrawer(FULL, { links: [
+      { id: "l1", defect_id: "d1", case_type: "api_case", case_id: "a1", case_name: "下单成功",
+        case_exists: true, created_by: "u1", created_at: null },
+      { id: "l2", defect_id: "d1", case_type: "api_case", case_id: "a2", case_name: "下单超时",
+        case_exists: true, created_by: "u1", created_at: null },
+      { id: "l3", defect_id: "d1", case_type: "scenario", case_id: "s1", case_name: "结算场景",
+        case_exists: true, created_by: "u1", created_at: null },
+    ] });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    const createdId = "d9"; // mockBackend 的 POST /defects 固定回 id=d9
+    await waitFor(() => expect(linkAddPosts().length).toBe(2));
+    const byType = new Map(linkAddPosts().map((c) => [
+      (c.body as { case_type: string }).case_type,
+      (c.body as { case_ids: string[] }).case_ids,
+    ]));
+    expect(byType.get("api_case")).toEqual(["a1", "a2"]);
+    expect(byType.get("scenario")).toEqual(["s1"]);
+    // 挂到新建出来的那条上，不是源单
+    for (const c of linkAddPosts()) {
+      expect((c.body as { defect_id: string }).defect_id).toBe(createdId);
+      expect((c.body as { project_id: string }).project_id).toBe("p1");
+    }
+    expect(await waitForToast(/缺陷已复制/)).toBe("缺陷已复制，3 条关联用例一并带过来");
+  });
+
+  it("已删用例（case_exists=false）摘出去单独计数，不发给后端（否则整组 422）", async () => {
+    // 后端对「有 id 不存在」是整组 422（services.py:942），发过去会连活用例一起带崩。
+    // 摘掉的这条不是静默丢掉：并进「没能带过来」一起说。这条同时钉两件事——
+    // 活用例 a1 单独发出（没被 a9 拖崩），且 a9 计入没带过来的 1 条。
+    await openCopyDrawer(FULL, {
+      links: [
+        { id: "l1", defect_id: "d1", case_type: "api_case", case_id: "a1", case_name: "下单成功",
+          case_exists: true, created_by: "u1", created_at: null },
+        { id: "l9", defect_id: "d1", case_type: "api_case", case_id: "a9", case_name: null,
+          case_exists: false, created_by: "u1", created_at: null },
+      ],
+    });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => expect(linkAddPosts().length).toBe(1));
+    // 只发活的那条，已删的 a9 不在请求里
+    expect((linkAddPosts()[0].body as { case_ids: string[] }).case_ids).toEqual(["a1"]);
+    expect(await waitForToast(/没能带过来/))
+      .toBe("缺陷已复制，1 条关联用例一并带过来，1 条没能带过来");
+  });
+
+  it("全部是已删用例：一条 addLinks 都不发，如实报 0 带过来 2 没带过来", async () => {
+    // 全摘空 → byType 为空 → 不发任何关联请求，也不能报成功。
+    await openCopyDrawer(FULL, {
+      links: [
+        { id: "l1", defect_id: "d1", case_type: "api_case", case_id: "a1", case_name: null,
+          case_exists: false, created_by: "u1", created_at: null },
+        { id: "l2", defect_id: "d1", case_type: "scenario", case_id: "s1", case_name: null,
+          case_exists: false, created_by: "u1", created_at: null },
+      ],
+    });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    expect(linkAddPosts()).toHaveLength(0);
+    expect(await waitForToast(/没能带过来/))
+      .toBe("缺陷已复制，0 条关联用例一并带过来，2 条没能带过来");
+  });
+
+  it("后端 skipped（已关联/请求内重复）计入没带过来，不许报成全部成功", async () => {
+    // 三条都活着（case_exists=true），后端 addLinks 回 {created:1, skipped:2}——
+    // 这正是后端 skipped 的真实语义（已存在的关联跳过），不是已删用例。
+    await openCopyDrawer(FULL, {
+      links: [
+        { id: "l1", defect_id: "d1", case_type: "api_case", case_id: "a1", case_name: "下单成功",
+          case_exists: true, created_by: "u1", created_at: null },
+        { id: "l2", defect_id: "d1", case_type: "api_case", case_id: "a2", case_name: "下单失败",
+          case_exists: true, created_by: "u1", created_at: null },
+        { id: "l3", defect_id: "d1", case_type: "api_case", case_id: "a3", case_name: "下单超时",
+          case_exists: true, created_by: "u1", created_at: null },
+      ],
+      add: { created: 1, skipped: 2 },
+    });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    const t = await waitForToast(/2 条没能带过来/);
+    expect(t).toBe("缺陷已复制，1 条关联用例一并带过来，2 条没能带过来");
+    expect(t).not.toMatch(/3 条关联用例一并带过来/);
+  });
+
+  it("无 defect:link:update：一条关联请求都不发，文案说清是权限问题", async () => {
+    // 能建单不等于能关联：defect_link_add 认的是 defect:link:update（services.py:930），
+    // create 位不蕴含它。所以这里给一个「能建、不能关联」的权限表。
+    await openCopyDrawer(FULL, {
+      perms: ["defect:defect:*", "defect:comment:*", "search:view:read"],
+    });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    expect(await waitForToast(/没有关联用例的权限/))
+      .toBe("缺陷已复制，但关联用例没带过来（你没有关联用例的权限）");
+    expect(linkAddPosts()).toHaveLength(0);
+  });
+
+  it("addLinks 报错：缺陷已经建出来了，文案不许出现「失败」", async () => {
+    await openCopyDrawer(FULL, {
+      links: [{ id: "l1", defect_id: "d1", case_type: "api_case", case_id: "a1", case_name: "下单成功",
+        case_exists: true, created_by: "u1", created_at: null }],
+      add: "throw",
+    });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    const t = await waitForToast(/关联用例没带过来/);
+    expect(t).toBe("缺陷已复制，但关联用例没带过来");
+    expect(t).not.toMatch(/失败/);
+    // 单确实建了
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("links() 取失败不阻断复制：缺陷照建，文案指路去手动关联", async () => {
+    await openCopyDrawer(FULL);
+    // 关联读取这一条改挂在 500 上：在 openCopyDrawer 装好默认桩之后再包一层，
+    // 所以只影响「点保存之后」那次读取，抽屉打开时的其它请求照走原桩。
+    const base = global.fetch;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (/\/defects\/d1\/case-links/.test(u)) {
+        calls.push({ url: u, method: (init?.method ?? "GET").toUpperCase(), body: undefined });
+        return resp(500, { code: "boom", message: "关联读不到", details: {} });
+      }
+      return base(input as RequestInfo | URL, init);
+    }) as unknown as typeof fetch;
+    fireEvent.click(screen.getByTestId("defect-save"));
+    expect(await waitForToast(/去新缺陷里手动关联/))
+      .toBe("缺陷已复制，但关联用例没读到，去新缺陷里手动关联");
+    expect(posts()).toHaveLength(1);
+    expect(linkAddPosts()).toHaveLength(0);
+  });
+
+  it("无 defect:defect:create：行菜单里没有「复制」", async () => {
+    // 只给 update：编辑在、复制不在。这才是「复制要 create 位」这条门禁的阳性对照
+    // （用 READONLY 会连 ⋯ 都不渲染，测不出是哪一枚位拦下来的）。
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["defect:defect:update", "search:view:read"] } });
+    mockBackend();
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openDefectMenu(0, "defect-edit");
+    expect(screen.getByTestId("defect-edit")).toBeTruthy();
+    expect(screen.queryByTestId("defect-copy")).toBeNull();
+  });
+
+  it("回收站视图没有「复制」（已回收的单不是复制源）", async () => {
+    mockBackend();
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("defect-recycled"));
+    await waitFor(() => expect(listReqs().some((c) => c.url.includes("recycled=true"))).toBe(true));
+    await openDefectMenu(0, "defect-restore");
+    expect(screen.queryByTestId("defect-copy")).toBeNull();
   });
 });

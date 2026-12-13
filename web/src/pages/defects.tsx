@@ -37,9 +37,9 @@ import { can, patternsForProject } from "../auth/perms";
 import { ApiErr, get } from "../api/client";
 import { downloadBlob } from "../api/ImportWizard";
 import { toneOfTagColor, default as StatusDot } from "../ui/StatusDot";
-import { defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, severityMeta, statusMeta,
+import { defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, nextCopyTitle, severityMeta, statusMeta,
   DEFECT_STATUSES, SEVERITY_OPTIONS,
-  type DefectFlow, type DefectRow } from "../api/defect";
+  type DefectFlow, type DefectLink, type DefectRow } from "../api/defect";
 import { projectMetaApi, type TemplateDetail, type TemplateField, type TemplateItem } from "../api/projectMeta";
 import CustomFieldForm from "../ui/CustomFields";
 import { fmtTime } from "../shared/timefmt";
@@ -76,15 +76,19 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "updat", label: "更新时间" },
 ];
 
-function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptions, onClose, onSaved }: {
+function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, statusOptions, onClose, onSaved, onCopied }: {
   open: boolean;
   editing: DefectRow | null;
+  /** F-9「复制」：按这条缺陷的字段建**新**缺陷。与 editing 互斥，见 copyTitle。 */
+  copyFrom: DefectRow | null;
   projectId: string;
   members: MemberRow[];
   flow: DefectFlow | null;
   statusOptions: { value: string; label: string }[];
   onClose: () => void;
   onSaved: () => void;
+  /** 复制态保存成功：把新建出来的行交回列表去带关联（普通新建不走这里）。 */
+  onCopied: (created: DefectRow) => void;
 }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -105,6 +109,19 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
   const [err, setErr] = useState<string | null>(null);
 
   const flowStart = flow?.start_key ?? "new";
+  // F-9 三态的唯一判据。`editing` 这个 prop 同时承担「是哪一条」与「是不是编辑」，
+  // 所以复制态**绝不**把源缺陷塞进 editing —— 那会让 submit() 走 update 分支，
+  // 把原缺陷就地改掉（这条任务唯一不可逆的错法）。mode 是显式的第三个值，
+  // 不给「editing 有值 + 另加 flag」那种隐式组合留活口。
+  const mode: "create" | "edit" | "copy" = editing ? "edit" : copyFrom ? "copy" : "create";
+  // 回填的唯一数据源：编辑取本体，复制取源，新建没有。写成三元而不是两个分支，
+  // 是为了让下面的 effect 依赖数组能诚实列 `prefill`（漏一个字段就是漏抄一项）。
+  // 变量名不叫 source：它会被下面那个「缺陷来源」的 source state 撞掉。
+  const prefill = mode === "edit" ? editing : copyFrom;
+  // 复制态的标题：后缀与截断规则住在 api/defect.ts 的 nextCopyTitle（那里有它的口径注释）。
+  // 库里 `Defect.title = String(255)`（backend/app/modules/defect/models.py:128）、
+  // 入参 `Field(min_length=1, max_length=255)`（schemas.py:83）、输入框 maxLength=255 同口径。
+  const copyTitle = copyFrom ? nextCopyTitle(copyFrom.title) : "";
 
   const loadTemplate = useCallback(async (id: string, base: Record<string, unknown>): Promise<void> => {
     if (!id) { setTpl(null); return; }
@@ -126,14 +143,19 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
 
   useEffect(() => {
     if (!open) return;
-    setTitle(editing?.title ?? "");
-    setDescription(editing?.description ?? "");
-    setPriority(editing?.priority ?? "P2");
-    setSource(editing?.source ?? "");
-    setSeverity(editing?.severity ?? null);
-    setStatus(editing?.status ?? flowStart);
-    setHandle(editing?.handle_user_id ?? null);
-    setTags(editing?.tags ?? []);
+    // F-9：复制态与新建态走同一支「非编辑」逻辑，只有初值不同 —— 抄哪儿、哪儿留空。
+    // 抄：标题（加后缀）、描述、优先级、严重程度、来源、标签、模板与自定义字段。
+    // 留空：处理人（复制出来是要有人接着办的，不是把锅原样搬一份）；
+    // 重置：状态回状态图起始态（同上——一份新的待办，不是一条已办完的历史）。
+    // 评论 / 附件 / 流转记录 / 关注人在库里本来就没有可复制的入口，这里也不去凑。
+    setTitle(mode === "copy" ? copyTitle : prefill?.title ?? "");
+    setDescription(prefill?.description ?? "");
+    setPriority(prefill?.priority ?? "P2");
+    setSource(prefill?.source ?? "");
+    setSeverity(prefill?.severity ?? null);
+    setStatus(mode === "copy" ? flowStart : prefill?.status ?? flowStart);
+    setHandle(mode === "copy" ? null : prefill?.handle_user_id ?? null);
+    setTags(prefill?.tags ?? []);
     setErr(null);
     setTemplates([]);
     setTpl(null);
@@ -142,20 +164,22 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
       try {
         const r = await projectMetaApi.templates(projectId, "bug");
         setTemplates(r.items);
-        const chosen = editing?.template_id
+        const chosen = prefill?.template_id
           ?? r.items.find((t) => t.is_default)?.id
           ?? r.items[0]?.id
           ?? "";
         setTemplateId(chosen);
-        await loadTemplate(chosen, editing?.custom_fields ?? {});
+        await loadTemplate(chosen, prefill?.custom_fields ?? {});
       } catch (e) {
         setErr(e instanceof ApiErr ? e.message : "模板加载失败");
       }
     })();
-  }, [open, editing, projectId, loadTemplate, flowStart]);
+    // mode/copyTitle 随 copyFrom 变，显式列出来：漏了会让第二次复制沿用上一次打开的标题。
+  }, [open, prefill, mode, copyTitle, projectId, loadTemplate, flowStart]);
 
   // 编辑时只列「当前态 + 允许的去向」：状态图的非法边不给点，免得选完吃 409。
-  const allowedKeys = editing ? flowAllowed(flow, editing.status) : null;
+  // 复制态**不看源缺陷的状态边**——它落的是起始态，那是新建而不是流转。
+  const allowedKeys = mode === "edit" ? flowAllowed(flow, editing!.status) : null;
   const statusChoices = allowedKeys
     ? statusOptions.filter((o) => allowedKeys.includes(o.value))
     : statusOptions;
@@ -167,8 +191,8 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
     setBusy(true);
     setErr(null);
     try {
-      if (editing) {
-        await defectApi.update(editing.id, {
+      if (mode === "edit") {
+        await defectApi.update(editing!.id, {
           project_id: projectId, title: title.trim(), description,
           description_set: true, priority, status,
           handle_user_id: handle, handle_user_set: true, tags,
@@ -177,15 +201,25 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
           severity, severity_set: true,
           template_id: templateId, custom_fields: custom,
         });
+        message.success("已保存");
+        onSaved();
       } else {
-        await defectApi.create({
+        // 新建与复制共用这一支：走的都是 POST /defects，差别只在初值从哪儿来。
+        // 复制态**不许**走上面的 update —— 那等于把原缺陷改掉。
+        const created = await defectApi.create({
           project_id: projectId, title: title.trim(), description, priority, status,
           source: source.trim() || null, severity,
           handle_user_id: handle, tags, template_id: templateId, custom_fields: custom,
         });
+        if (mode === "copy") {
+          // 文案交给 onCopied（列表那边）统一写：它才知道关联带没带过来，
+          // 这里先弹一句「缺陷已创建」只会变成两条 toast，其中一条还说漏了事实。
+          onCopied(created);
+        } else {
+          message.success("缺陷已创建");
+          onSaved();
+        }
       }
-      message.success(editing ? "已保存" : "缺陷已创建");
-      onSaved();
       onClose();
     } catch (e) {
       if (e instanceof ApiErr) setErr(e.message);
@@ -195,7 +229,10 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
   return (
     <DrawerShell open={open} onClose={onClose} destroyOnHidden
       className="tp-record-drawer"
-      title={editing ? "编辑缺陷：" + editing.title : "新建缺陷"}
+      // 复制态要说「复制缺陷：<源标题>」而不是「新建缺陷」：人得知道自己在建新的、
+      // 以及内容是从哪一条抄来的。说成「编辑缺陷：…」会让人以为改的是原单。
+      title={mode === "edit" ? "编辑缺陷：" + editing!.title
+        : mode === "copy" ? "复制缺陷：" + copyFrom!.title : "新建缺陷"}
       styles={{ body: { padding: 0, overflow: "hidden" } }}
       footer={
         <div className="tp-record-editor__footer">
@@ -238,7 +275,7 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
           <div className="tp-record-editor__side-body">
             <EditorField label="模板" hint="编辑时不可换模板（字段定义会变）">
               <Select data-testid="defect-field-template" style={{ width: "100%" }} value={templateId || undefined}
-                loading={tplLoading} disabled={Boolean(editing)}
+                loading={tplLoading} disabled={mode === "edit"}
                 placeholder="选择模板"
                 onChange={(v) => { setTemplateId(String(v)); void loadTemplate(String(v), {}); }}
                 options={templates.map((t) => ({ value: t.id, label: t.name + (t.is_default ? "（默认）" : "") }))} />
@@ -253,7 +290,8 @@ function DefectFormDrawer({ open, editing, projectId, members, flow, statusOptio
                 value={handle ?? undefined} placeholder="未指派" onChange={(v) => setHandle(v ?? null)}
                 options={members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id }))} />
             </EditorField>
-            <EditorField label="状态" required hint={editing ? "只列当前状态与状态图允许的去向" : "默认落项目状态图的起始态"}>
+            <EditorField label="状态" required hint={mode === "edit"
+              ? "只列当前状态与状态图允许的去向" : "默认落项目状态图的起始态"}>
               <Select data-testid="defect-field-status" style={{ width: "100%" }}
                 value={status || undefined} onChange={setStatus} options={statusChoices} />
             </EditorField>
@@ -299,6 +337,10 @@ function DefectsList() {
   const canCreate = can(perms, "defect:defect:create");
   const canUpdate = can(perms, "defect:defect:update");
   const canDelete = can(perms, "defect:defect:delete");
+  // F-9：「复制」这件事要两枚位才做得完整——建单要 create，带关联要 link:update
+  // （`backend/app/modules/defect/services.py:930` 的 defect_link_add 认的是后者）。
+  // create **不蕴含** link:update，所以这是独立一枚，缺它时复制照常、只是不带关联。
+  const canLink = can(perms, "defect:link:update");
 
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
@@ -313,7 +355,7 @@ function DefectsList() {
   }
 
   useEffect(() => registerCommandActions([
-    ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "新建缺陷", run: () => { setEditing(null); setFormOpen(true); } }] : []),
+    ...(canCreate && !inRecycled ? [{ id: "defect-new", label: "新建缺陷", run: () => openCreate() }] : []),
     { id: "defect-refresh", label: "刷新缺陷列表", run: () => void reload() },
     { id: "defect-export", label: "导出 CSV", run: () => void exportCsv() },
   ]), [canCreate, inRecycled]);
@@ -349,6 +391,9 @@ function DefectsList() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<DefectRow | null>(null);
+  // F-9「复制」的源。与 editing 互斥——三处打开抽屉的入口各自把对方置空，
+  // 抽屉里再由 mode 判一次；两个都非空时抽屉按编辑走（不会误发 UPDATE）。
+  const [copyFrom, setCopyFrom] = useState<DefectRow | null>(null);
   const [preview, setPreview] = useState<DefectRow | null>(null);
   const narrowCols = useNarrowColumns();
   const [sp, setSp] = useSearchParams();
@@ -535,6 +580,94 @@ function DefectsList() {
     handle_user_id: members.map((m) => ({ value: m.user_id, label: m.name ?? m.account ?? m.user_id })),
     template_id: templateOpts,
   };
+
+  // ── F-9「复制」：建新单 + 把源单已关联的用例带过来 ─────────────────────────
+  /** 三个开抽屉的入口都成对清另一个源。mode 是由 editing/copyFrom 推出来的，
+   *  少清一个就会「点新建却弹出上一次的复制」——所以做成函数而不是在各处手写两行。 */
+  function openCreate(): void {
+    setEditing(null); setCopyFrom(null); setFormOpen(true);
+  }
+  function openEdit(r: DefectRow): void {
+    setEditing(r); setCopyFrom(null); setFormOpen(true);
+  }
+  /** 打开复制抽屉。置空 editing 是这条唯一的不可逆防线：抽屉一旦把源缺陷当 editing，
+   *  保存就变成 PATCH /defects/{源 id}，即**改掉原缺陷**。 */
+  function openCopy(r: DefectRow): void {
+    setEditing(null); setCopyFrom(r); setFormOpen(true);
+  }
+
+  /** 复制成功后搬关联。口径全在 toast 里，逐条对着后端行为写（后端是 services.py 的
+   *  defect_link_add，:930 起）：
+   *  ① 源单没关联 → 一条请求都不发（不拿空数组去问后端）；
+   *  ② 没有 defect:link:update → 也不问后端，直接说没权限（`canCreate` 不蕴含它）；
+   *  ③ 按 case_type 分组逐组提交 —— `POST /defect-links` 的 `case_type` 是单值白名单
+   *    （`backend/app/modules/defect/schemas.py:230` 的 `DefectLinkAddIn`），
+   *    一次调用只吃一类，混着传是 422；
+   *  ④ `case_exists === false` 的行（源用例已被删）**不发给后端**，但**也不是静默丢掉**：
+   *    单独计数并进「没能带过来」那句一起说。为什么不发：后端对「有 id 不存在」是
+   *    **整组 422**（services.py:942 `missing` 非空即 `raise`），发过去会把同组里那些
+   *    **还活着的**用例一起带崩，一条已删的用例毁掉一整组能带过来的关联。
+   *    为什么不算「第二份真相」：`case_exists` 是后端自己在 `defect_link_list`
+   *    （services.py:923）随关联行发给我们的答案，读它 = 认第一份真相，
+   *    不是前端另判一次「这条不重要」。（简报 §4 设想「后端会 skipped 掉已删用例」
+   *    —— 实测不成立：skipped 只覆盖「已关联/请求内重复」，已删一律 422。）
+   *  ⑤ 缺陷此时**已经建出来了**，所以关联这一段的任何失败都只说「没带过来」，
+   *    绝不出现「复制失败」——那是让人以为要重来一遍的谎。 */
+  async function copyLinksAcross(sourceDefect: DefectRow, created: DefectRow): Promise<void> {
+    let links: DefectLink[];
+    try {
+      const r = await defectApi.links(pid, sourceDefect.id);
+      links = r.items;
+    } catch {
+      message.warning("缺陷已复制，但关联用例没读到，去新缺陷里手动关联");
+      return;
+    }
+    if (links.length === 0) { message.success("缺陷已复制"); return; }
+    if (!canLink) {
+      message.warning("缺陷已复制，但关联用例没带过来（你没有关联用例的权限）");
+      return;
+    }
+    // 已删用例（case_exists=false）在这一刀摘出来：它们注定让所在组 422（见注释④），
+    // 摘掉才能把同组的活用例救下来；摘掉的条数并进下面的「没能带过来」。
+    let droppedMissing = 0;
+    const byType = new Map<string, string[]>();
+    for (const l of links) {
+      if (!l.case_exists) { droppedMissing += 1; continue; }
+      const ids = byType.get(l.case_type) ?? [];
+      ids.push(l.case_id);
+      byType.set(l.case_type, ids);
+    }
+    let carried = 0;
+    let skipped = droppedMissing;
+    let anyFailed = false;
+    for (const [caseType, caseIds] of byType) {
+      try {
+        const r = await defectApi.addLinks(pid, created.id, caseType, caseIds);
+        carried += r.created;
+        // skipped 用后端给的整数，不在前端自己数 created 的反面（两套口径早晚分叉）。
+        skipped += r.skipped;
+      } catch {
+        anyFailed = true;
+      }
+    }
+    // 整组 422（后端说「有 N 个用例不存在」）时后端一个都没建，这一组的量无法逐条核对，
+    // 只能说「没带过来」这句确定的话——不去猜具体几条，那是把不确定的事说成确定。
+    if (anyFailed) { message.warning("缺陷已复制，但关联用例没带过来"); return; }
+    if (skipped > 0) {
+      message.success("缺陷已复制，" + carried + " 条关联用例一并带过来，"
+        + skipped + " 条没能带过来");
+      return;
+    }
+    message.success("缺陷已复制，" + carried + " 条关联用例一并带过来");
+  }
+
+  /** 抽屉里复制态点「保存」之后：刷新列表，再搬关联。刷新先发——新单要立刻看得见。 */
+  function handleCopied(created: DefectRow): void {
+    const src = copyFrom;
+    setCopyFrom(null);
+    void reload();
+    if (src) void copyLinksAcross(src, created);
+  }
 
   async function toggleFollow(r: DefectRow): Promise<void> {
     try {
@@ -788,7 +921,7 @@ function DefectsList() {
             </Button>
             {!inRecycled && canCreate && (
               <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new"
-                onClick={() => { setEditing(null); setFormOpen(true); }}>
+                onClick={openCreate}>
                 新建缺陷
               </Button>
             )}
@@ -838,7 +971,7 @@ function DefectsList() {
                   onClick={clearAllFilters}>清除筛选</Button>
               ) : canCreate ? (
                 <Button type="primary" icon={<PlusOutlined />} data-testid="defect-new-empty"
-                  onClick={() => { setEditing(null); setFormOpen(true); }}>新建缺陷</Button>
+                  onClick={openCreate}>新建缺陷</Button>
               ) : undefined} />
         ) }}
         columns={applyColumnPrefs([
@@ -927,7 +1060,11 @@ function DefectsList() {
                   onClick: () => { setPurge(r); setPurgeTitle(""); },
                 }] : []),
               ] : [
-                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "defect-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
+                ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "defect-edit", onClick: () => openEdit(r) }] : []),
+                // F-9：复制 = 用这一条的字段建一条**新**缺陷，所以它要的是 create 位而不是 update 位
+                // （只持 create 没有 update 的人，看不见「编辑」但应该能复制）。回收站那半边没有这一项：
+                // 已回收的单不是复制源，`defect_get` 对它回 404，详情抽屉都进不去。
+                ...(canCreate ? [{ key: "copy", label: "复制", testId: "defect-copy", onClick: () => openCopy(r) }] : []),
                 ...(canDelete ? [{
                   key: "del", label: "回收", danger: true, separatorBefore: true, testId: "defect-del",
                   onClick: () => {
@@ -977,9 +1114,10 @@ function DefectsList() {
         onOpenFull={preview ? () => nav("/defects/" + preview.id) : undefined}
       />
 
-      <DefectFormDrawer open={formOpen} editing={editing} projectId={pid} members={members}
+      <DefectFormDrawer open={formOpen} editing={editing} copyFrom={copyFrom}
+        projectId={pid} members={members}
         flow={flow} statusOptions={statusOptions}
-        onClose={() => setFormOpen(false)} onSaved={() => void reload()} />
+        onClose={() => setFormOpen(false)} onSaved={() => void reload()} onCopied={handleCopied} />
 
       <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeTitle(""); }}
         size="sm" title="彻底删除缺陷？" okText="我已确认，彻底删除" cancelText="取消"
