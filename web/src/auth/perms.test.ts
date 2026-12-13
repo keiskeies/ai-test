@@ -1,9 +1,21 @@
-// isReadOnlyPatterns 单测（§11.5.1 只读横幅的唯一信号）。
-// 这个谓词只决定一条提示横幅的显隐，判错的代价是「多/少一句提示」，
-// 但判歪的形态必须逐个钉死：把缺某一位写权限的 MEMBER 说成只读、或把真只读说成可写，
-// 都是对用户撒谎（§13 纪律 1）。
+// 权限模式串单测。两件东西合在本文件（原来第二半是 `e2e/perms.spec.ts`）：
+//  · `isReadOnlyPatterns`（§11.5.1 只读横幅的唯一信号）；
+//  · `can` / `matchPerm` / `patternsFor*`（与后端 match_perm 同语义：拒绝优先 / 三段通配 / 角色模板）。
+//
+// 为什么从 e2e 搬进来：那四条一条都不用 `page`（浏览器 fixture 用量为 0），
+// 却住在 `web/e2e/` 里 —— 于是「改了 perms.ts 的一句话」要等一整条 e2e 链路
+// （`pnpm build` 出 dist + 起 8321 后端 + alembic upgrade head + e2e 库）才拿得到答案，
+// 而它在开发期根本不会被跑到（业主口径：全部做完才统一跑 e2e）。
+// 纯函数的断言属单测车道：这里跑一次是秒级，且每次改 `perms.ts` 都真的会跑。
+// 判「算不算 e2e」的准绳因此写死成一句：**要不要真浏览器才量得出来**。
+//
+// isReadOnlyPatterns 判歪的形态必须逐个钉死：把缺某一位写权限的 MEMBER 说成只读、
+// 或把真只读说成可写，都是对用户撒谎（§13 纪律 1）——它只决定一条横幅的显隐，
+// 但撒谎就是撒谎。
 import { describe, expect, it } from "vitest";
-import { ROLE_PATTERNS, isReadOnlyPatterns } from "./perms";
+import {
+  ROLE_PATTERNS, can, isReadOnlyPatterns, matchPerm, patternsForProject, patternsForRole,
+} from "./perms";
 
 describe("isReadOnlyPatterns（只读横幅信号）", () => {
   it("READONLY 内置模式 [\"*:read\",\"-system:*\"] → 只读", () => {
@@ -48,5 +60,61 @@ describe("isReadOnlyPatterns（只读横幅信号）", () => {
   it("空数组 / undefined → 非只读：patternsForProject 对未知角色的空兜底是「无情报」不是「查过确实读」", () => {
     expect(isReadOnlyPatterns([])).toBe(false);
     expect(isReadOnlyPatterns(undefined)).toBe(false);
+  });
+});
+
+// ── 以下四条自 `e2e/perms.spec.ts` 原样搬入（断言一字未改，只换车道）──────────────
+
+describe("can / matchPerm：与后端 match_perm 同语义", () => {
+  it("拒绝优先：MEMBER 有 * 但无删除/管理", () => {
+    const m = ROLE_PATTERNS.MEMBER;
+    expect(can(m, "api:def:create")).toBe(true);
+    expect(can(m, "api:def:read")).toBe(true);
+    expect(can(m, "api:def:delete")).toBe(false);
+    expect(can(m, "api:module:delete")).toBe(false);
+    expect(can(m, "system:user:create")).toBe(false);
+    expect(can(m, "api:def:manage")).toBe(false);
+  });
+
+  it("只读只见读；项目管理员可管不可碰系统", () => {
+    expect(can(ROLE_PATTERNS.READONLY, "api:def:read")).toBe(true);
+    expect(can(ROLE_PATTERNS.READONLY, "api:def:create")).toBe(false);
+    expect(can(ROLE_PATTERNS.PROJECT_ADMIN, "api:def:delete")).toBe(true);
+    expect(can(ROLE_PATTERNS.PROJECT_ADMIN, "system:user:create")).toBe(false);
+    expect(can(ROLE_PATTERNS.SYSTEM_ADMIN, "system:user:create")).toBe(true);
+  });
+
+  it("matchPerm 边界：空集合全拒；前缀/后缀通配；无权限位默认拒", () => {
+    expect(matchPerm([], "*")).toBe(false);
+    expect(can(undefined, "api:def:read")).toBe(false);
+    expect(matchPerm(["api:*"], "api:def:read")).toBe(true);
+    expect(matchPerm(["api:*"], "api_test:def:read")).toBe(false);
+    expect(matchPerm(["*:read"], "auth:password:self")).toBe(false);
+    // READONLY 必须自带 -system:*：单看 "*:read" 这条后缀通配会顺手盖住
+    // system:user:read / system:audit:read（R30 泄漏），拒绝项才是止血的地方。
+    expect(can(ROLE_PATTERNS.READONLY, "system:user:read")).toBe(false);
+    expect(can(ROLE_PATTERNS.READONLY, "system:audit:read")).toBe(false);
+    expect(patternsForRole("READONLY", false)).toContain("-system:*");
+    expect(patternsForRole("READONLY", true)).toEqual(["*"]);
+    // 未知角色（自定义模板）在前端没有兜底表 → 空集合，只渲染只读外壳
+    expect(patternsForRole("QA_JUNIOR", false)).toEqual([]);
+  });
+});
+
+describe("patternsForProject：服务端下发的 my_perms 优先", () => {
+  it("生效权限以服务端下发的 my_perms 为准（前端不许猜自定义角色）", () => {
+    // 与后端真实词表同形（三段：域:资源:动作），自定义模板只会给出更窄的读位
+    const proj = { my_role: "QA_JUNIOR", my_perms: ["api:def:read", "api:run:read", "-system:*"] };
+    const p = patternsForProject(proj, false);
+    expect(p).toEqual(proj.my_perms);
+    expect(can(p, "api:def:read")).toBe(true);
+    expect(can(p, "env:config:read")).toBe(false);   // 模板没给就是没有，不继承任何默认读
+    expect(can(p, "system:audit:read")).toBe(false);  // 平台口一律拒绝
+    // 系统管理员无视项目角色
+    expect(patternsForProject(proj, true)).toEqual(["*"]);
+    // 旧快照没有 my_perms → 退回内置表，不至于把所有按钮藏光
+    expect(patternsForProject({ my_role: "PROJECT_ADMIN" }, false)).toContain("-system:*");
+    expect(can(patternsForProject({ my_role: "PROJECT_ADMIN" }, false), "api:def:delete")).toBe(true);
+    expect(patternsForProject(null, false)).toEqual([]);
   });
 });
