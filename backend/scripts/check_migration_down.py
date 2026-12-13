@@ -207,6 +207,10 @@ EXPECT: dict[str, list[str]] = {
     # 0100 列表拖拽排序：十张表各加一列 sort（NOT NULL + server_default '0'，零回填）。
     # 没有新表，列由整库快照差集查。
     "0100": [],
+    # 0103 默认版本回填：只有 downgrade 认行用的账本表一张，五张业务表是纯 UPDATE。
+    # 用 op.create_table 建它就是为了这条能真判：裸 SQL 建表 alembic 渲染不出来，
+    # want_tables 会是空清单，「down 没删账本」也照样绿（本文件开头记过这个假绿形状）。
+    "0103": ["alembic_0103_version_backfill"],
 }
 
 
