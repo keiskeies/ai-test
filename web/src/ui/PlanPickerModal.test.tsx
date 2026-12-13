@@ -111,6 +111,20 @@ describe("打开时的取数与门", () => {
     expect(document.body.textContent).toContain("日常巡检");
   });
 
+  it('「共 N 条」全屏只出现一次（句子归 ListPager 画，本组件不重复印）', async () => {
+    // 为什么钉这条：真浏览器实测（.tmp/p41-f11.mjs）640 与 1024 两档都印了**两遍**
+    // 「共 2 条」—— ListPager 自己经 antd `showTotal` 印一份（shared/listPagination.tsx），
+    // 本组件底部又手写了一份。别的门都抓不到：它不是版式（jsdom 无量）、不是词表
+    // （句子本身是对的）、testid 全站零引用（删了也不会有人红）。
+    // 数的是整棵 DOM 里这句的出现次数，不是「有没有某个 testid」—— 那样只会钉住实现，
+    // 换个组件再写一遍照样绿。
+    stubFetch({ plans: [plan({ id: "pl1" }), plan({ id: "pl2", name: "日常巡检" })] });
+    render(<PlanPickerModal {...openProps()} />);
+    await screen.findByTestId("pick-plan-name-pl1");
+    const hits = (document.body.textContent || "").match(/共 2 条/g) ?? [];
+    expect(hits, '「共 2 条」重复出现 = 本组件又自己印了一遍').toHaveLength(1);
+  });
+
   it("缺 testplan:plan:read：一条 /plans? 都不发（不画假下拉，也不请求）", async () => {
     const { gets } = stubFetch({});
     render(<PlanPickerModal {...openProps({ perms: ["*:read", "-testplan:*"] })} />);

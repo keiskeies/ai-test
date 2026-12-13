@@ -282,8 +282,19 @@ export default function PlanPickerModal({
         这个项目还没有测试计划。计划要先建好才有得选——建完回到这里就能把这一批挂进去。
       </Typography.Text>;
 
+  // size 的账写在旁边（本仓规矩：数字要有依据）。这张表自己声明的最小表宽 =
+  // 勾选列 32 + 名称底线 160 + 状态 96 + 责任人 110 + 计划起止 220 = **618**
+  // （columnsScrollX 现算；真浏览器实测渲染成 658，因为名称列拿到的是 200 而非底线 160）。
+  // md=640 扣掉弹窗内边距后放不下 ⇒ 「计划起止」这一列在任何视口都得横向滚动才看得见，
+  // 而它是用户挑计划的判据之一，藏在滚动后面不成立 ⇒ 与全站其余带表弹窗同用 lg
+  // （caseReviews / mock / modelConfig / performanceReports… 都是 size="lg"）。
+  // 实测（.tmp/p41-f11.mjs，改动前后各跑一次，两档视口）：
+  //   改前 md：1024 档 tableOver=116、可放 542 < 需 658；640 档 over=132 ⇒ 计划起止那列被藏住
+  //   改后 lg：1024 档 over=0、可放 742 ≥ 658 ✅；640 档仍 over=132 —— 但 640 **在本仓支持范围外**
+  //   （全站最窄支持档是 1024：styles.css `@media (min-width: 1024px)`、门禁 TIERS=[1680,1440,1280]），
+  //   antd Modal 的 max-width 会把弹窗夹回屏内（两档 modalInViewport 都 true），不会撑破页面。
   return (
-    <ModalShell open={open} onCancel={onClose} size="md" centered destroyOnHidden
+    <ModalShell open={open} onCancel={onClose} size="lg" centered destroyOnHidden
       title={subjectIds.length + " 条" + subjectLabel
         + (scope === "all" ? "（当前筛选下的全部）" : "") + "挂到哪个计划"}
       desc="单选一个计划。"
@@ -344,17 +355,16 @@ export default function PlanPickerModal({
             </Typography.Text>
           )}
         </div>
+        {/* 「共 N 条」只在 N 来自服务端 total 时出现；缺 total 连这句带 pager 都不画 ——
+            这条判据本来就由 ListPager 自己实现（`shared/listPagination.tsx`：total 为 null 整块不
+            渲染，有值时经 antd `showTotal` 印「共 N 条」）。这里原先**又自己写了一遍同一句**，
+            于是同一行出现两次「共 2 条」（真浏览器实测 640 与 1024 两档都双写：
+            `.tmp/p41-f11.mjs`）。手写那份的 `data-testid` 全站零引用（grep 过 src/ e2e/ scripts/），
+            一并去掉；句子一个字没改，只是不再由本组件负责画 —— 与本仓「一句话只有一个出处」
+            同向（`shared/listPagination.tsx` 头部就是为这件事写的）。 */}
         {total != null && (
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              {/* 「共 N 条」只在 N 来自服务端 total 时出现；缺 total 连这句带 pager 都不画。 */}
-              <Typography.Text type="secondary" className="tp-text-sm" data-testid={testId + "-total"}>
-                共 {total} 条
-              </Typography.Text>
-            </div>
-            <ListPager current={current} pageSize={pageSize} total={total}
-              onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
-          </div>
+          <ListPager current={current} pageSize={pageSize} total={total}
+            onPage={setCurrent} onPageSize={(s) => { setPageSize(s); setCurrent(1); }} />
         )}
         {submitError && (
           <Alert type="error" showIcon data-testid={testId + "-submit-error"}
