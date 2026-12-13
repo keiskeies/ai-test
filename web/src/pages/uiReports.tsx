@@ -22,17 +22,26 @@ import PermEmpty from "../components/PermEmpty";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { uiReportApi, type UiReportDetail, type UiReportItem } from "../api/uiReport";
-import { fmtTime } from "../shared/timefmt";
+import { fmtTime, parseUtc } from "../shared/timefmt";
 import { fmtDuration } from "../shared/numfmt";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
+import { FailureKindCell } from "../shared/failureKindCell";
+import { cmdLabel } from "../ui/debugRows";
 import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, columnsScrollX, type ColumnChoice } from "../shared/listFilters";
 import { SELECTABLE_TRIGGERS, STATUSES, STEP_STATUSES, TRIGGERS, vocabMeta } from "../shared/runVocab";
+import { subjectHref, type SubjectType } from "../shared/subjectRoute";
 import { PassRing } from "./reports";
+
+/** 本页报告的对象类型是**测出来的常量**，不是推断：UI 报告的列表与详情两端点都硬过
+ *  `RunRecord.subject_type == "ui_case"`（backend/app/modules/ui_test/report_services.py:119
+ *  与 :184），所以出参里没有 subject_type 可读——它永远是这一个值。写在这里而不是
+ *  就地写字面量，是为了让 L-1 的两条链接（抽屉里的对象名、下面的用例列）共用一个词。 */
+const UI_CASE: SubjectType = "ui_case";
 
 /** 近 N 天的 since（UTC ISO，后端 _parse_iso 认 naive=UTC 口径，R62）——与 reports.tsx:195
  *  同一把尺的逐字同款；抽出共享件是另一刀的事，本页先不私改别人。 */
@@ -99,8 +108,12 @@ function ArtifactShot({ runId, pid, name }: { runId: string; pid: string; name: 
 }
 
 /** 详情抽屉：概要 + 命令步明细（R102 一命令一行，序由后端按快照回放）+ 制品引用。
- *  数据只在打开时取一次（destroyOnHidden 每次都是新状态），失败可重试。 */
-function ReportDrawer({ pid, runId, onClose }: { pid: string; runId: string; onClose: () => void }) {
+ *  数据只在打开时取一次（destroyOnHidden 每次都是新状态），失败可重试。
+ *  `perms` 由调用方传进来而不是在这里现取：只有「对象名要不要画成链接」用得到它
+ *  （L-1），单测要换权限位时直接递一份数组即可，不必再包一层 store。 */
+function ReportDrawer({ pid, runId, perms, onClose }: {
+  pid: string; runId: string; perms: string[]; onClose: () => void;
+}) {
   const [detail, setDetail] = useState<UiReportDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [nonce, setNonce] = useState(0);
@@ -116,7 +129,12 @@ function ReportDrawer({ pid, runId, onClose }: { pid: string; runId: string; onC
   const stepCols: ColumnsType<UiReportDetail["steps"][number]> = [
     { title: "#", key: "idx", width: 44, render: (_, __, i) => i + 1 },
     { title: "命令", dataIndex: "kind", key: "kind", width: 120, render: (v: string) => (
-      <Typography.Text className="tp-mono tp-text-sm">{v}</Typography.Text>) },
+      // C-2：这一列是**命令**词表（不是 ASSERT_TYPES，那八值和这两张命令表零交集），
+      // 域由本页硬锁 ui_case —— 后端列表/详情两端点都过 subject_type == "ui_case"。
+      // Tooltip 留原码：翻译是给人读的，排查时要能对着日志认出 `assert_text`。
+      <Tooltip title={v}>
+        <Typography.Text className="tp-text-sm">{cmdLabel(UI_CASE, v)}</Typography.Text>
+      </Tooltip>) },
     { title: "状态", dataIndex: "status", key: "status", width: 96, render: (v: string) => {
         const m = vocabMeta(STEP_STATUSES, v);
         return <Tag color={m.color}>{m.label}</Tag>;
@@ -169,8 +187,26 @@ function ReportDrawer({ pid, runId, onClose }: { pid: string; runId: string; onC
             { key: "creator", label: "执行人", children: detail.created_by_name ?? "-" },
             { key: "start", label: "开始时间", children: fmtTime(detail.started_at) ?? "-" },
             { key: "end", label: "结束时间", children: fmtTime(detail.finished_at) ?? "-" },
-            // D422：failure_kind null = 未判定（含存量行）——如实说「未分类」，不猜原因。
-            { key: "failure", label: "失败类型", children: detail.failure_kind ?? "未分类" },
+            // L-1：这一行是「这次跑的是哪条用例」的去处。放在详情里而不是列表行首，是因为
+            // 行首那一格已经名花有主（用例列 = 打开本报告，与报告中心 reports.tsx:376 的
+            // reports-row-link 同形、同口径），一格两链只会让人猜点了会去哪。
+            // 无 ui:case:read 时**整条链不渲染**、退成纯文本（不是置灰：口径是无权限的入口
+            // 不渲染）——用例详情页读的是 ui_case_get（perm=ui:case:read，
+            // ui_test/case_services.py:522），这一位就是那条请求的门票。
+            { key: "case", label: "用例", children: (() => {
+              const href = subjectHref(UI_CASE, detail.subject_id);
+              return href && can(perms, "ui:case:read")
+                // "#" 前缀不是可选项：路由是 createHashRouter（app.tsx:4），少了 # 就是让浏览器
+                // 去请求一个服务端根本没有的绝对路径（整页重载 + 404），站内跳转惯例
+                // 全站写成 href={"#/…"}（ApiRelationsTab.tsx:80、uiCaseDetail.tsx:424 同形）。
+                ? <Typography.Link data-testid="ui-report-case-link" href={"#" + href}>{detail.subject_name}</Typography.Link>
+                : <Typography.Text>{detail.subject_name}</Typography.Text>;
+            })() },
+            // D422：failure_kind null = 未判定（含存量行）——口径收在 shared/failureVocab
+            // 里（null → 「未分类」话术、词表外键 → 原码），此前这里 `?? "未分类"` 是手抄的
+            // 第二份话术：后端加了新一档归因，这一格会照样画原码而别处画中文。
+            // runs.tsx 早就用同一个 FailureKindCell（runs.tsx:386），本页补齐同一把尺。
+            { key: "failure", label: "失败类型", children: <FailureKindCell value={detail.failure_kind} /> },
           ]} />
         {detail.error && (
           <Alert type="error" showIcon style={{ marginBottom: "var(--tp-gap-sm)" }}
@@ -221,8 +257,18 @@ interface Filters {
   trigger?: string;
   includeDebug: boolean;
   days: number; // 7 / 30 / 0=不限（与报告中心同档位）
+  // L-1 的水位线**不在这里**：时间窗住 URL（?since=），档位住 state，一根轴一个主人。
+  // 理由与两处 pane 冻结实测见 UiReportsWorkbench 里 `batchSince` 上方的注释。
 }
 const DEFAULT_FILTERS: Filters = { keyword: "", includeDebug: false, days: 7 };
+
+/** 时间档位里代表「刚执行的那批」的保留值：它**只是界面档**，不进 state、永不上线
+ *  （取数时由 URL 上的水位线取代它，见 fetchPage 的 q.batchSince 分支）。
+ *  为什么要占一个档而不是让下拉照常显示 days：这一列控件唯一宣称的东西就是时间轴，
+ *  它显示「近 7 天」而列表按 3 分钟前的水位线过滤，就是控件在替筛选说谎
+ *  （同 uiCases.tsx:108 SUITE_UNFILED 的「保留字只做界面档、绝不当字面值上线」）。
+ *  取 -1 而不是 0：0 已经是「不限时间」那一档的真实值，撞号就是两档同一个值。 */
+const BATCH_DAYS = -1;
 
 function UiReportsWorkbench() {
   const { project, user } = useAuth();
@@ -238,24 +284,61 @@ function UiReportsWorkbench() {
   const [detailId, setDetailId] = useState<string | null>(null);
   // hooks 不能挂在 !canRead 提前 return 之后，所以列偏好无条件挂。
   const [colPref, setColPref] = useColumnPrefs("ui_report", COL_KEYS);
+  // —— L-1：/ui/reports?since=<水位线> 的时间轴（套件回执「去看这批结果」递过来的）——
+  // 分工是刻意的，一根轴只许有一个主人：**水位线住 URL、档位住 state**。
+  // 为什么水位线不进 state：壳层每个页签渲染一份冻结在自己那份地址上的 pane
+  // （layout/TabPanes.tsx:26 的 UNSAFE_LocationContext），pane 的 key 是 pathname 不含查询串
+  // （shellTabsStore.ts:108 rememberPane），所以同一页换查询串**不会重挂载**、也不会新建页签。
+  // 于是「首屏读一次进 state」在这里不成立：切走再切回来，界面按 state 说话、
+  // 页签与地址按那份旧查询串说话，两处各说一套（这正是 G04 ①-b 在 /ui/cases 上
+  // 用双向镜像 effect 治过的病，见 uiCases.tsx:174）。让 URL 当唯一出处，双向漂移就
+  // 没有存身之处：改档位的那一刻就把参数摘掉，地址、控件、列表三处同一瞬间同步。
+  const [sp, setSp] = useSearchParams();
+  // 解析不出来的 since 当没有这个参数：URL 是谁都手得改的，拿它去撞后端的
+  // 「时间筛选格式应为 ISO 8601」400 是把脏输入当合法请求；不筛也就不挂解释条
+  // （没有任何筛选生效，就没有需要解释的东西）。
+  const rawSince = sp.get("since");
+  // 真正生效的时间尺。水位线在时它**取代**档位：档位控件因此显示「这批结果」那一档，
+  // 否则下拉写着「近 7 天」而列表按 3 分钟前查 = 控件替筛选说谎。
+  const batchSince = rawSince && parseUtc(rawSince) ? rawSince : null;
+  /** 摘掉时间窗（换档位 / 点口径条的「清除」都走这一个出口）。 */
+  function dropBatchWindow(): void {
+    setSp((prev) => {
+      if (!prev.has("since")) return prev; // 键不在就不导航：空 replace 会白刷一次 pane
+      const next = new URLSearchParams(prev);
+      next.delete("since");
+      return next;
+    }, { replace: true });
+  }
   // 任一筛选变化必回第 1 页（listPagination 注释③的同一 hazard），写入口只有 patch 一个。
-  const patch = (p: Partial<Filters>): void => { setF((old) => ({ ...old, ...p })); setCurrent(1); };
+  // 换档位同时摘掉水位线：两把时间尺不许同时在手上，留着 since 就是「下拉写着你选的档位、
+  // 实际按水位线查」，而那正是这条把手要治的病。
+  const patch = (p: Partial<Filters>): void => {
+    if (p.days !== undefined && p.days !== BATCH_DAYS) dropBatchWindow();
+    setF((old) => ({ ...old, ...p })); setCurrent(1);
+  };
   // 空态归因读的 must 是 load() 真拿去编 WHERE 的那几把尺（reports.tsx D417 裁定 A 同尺：
-  // days=7 是默认口径、不算「被筛了」）。
-  const isFiltered = !!f.keyword.trim() || !!f.status || !!f.trigger || f.includeDebug || f.days !== 7;
+  // days=7 是默认口径、不算「被筛了」；水位线不是默认口径，算）。
+  const isFiltered = !!f.keyword.trim() || !!f.status || !!f.trigger || f.includeDebug
+    || batchSince !== null || f.days !== 7;
   function clearAllFilters(): void {
-    setF(DEFAULT_FILTERS); setKwInput(""); setCurrent(1);
+    setF(DEFAULT_FILTERS); setKwInput(""); setCurrent(1); dropBatchWindow();
   }
 
-  type Query = { pid: string; f: Filters; current: number; pageSize: number };
-  const query = useMemo<Query>(() => ({ pid, f, current, pageSize }), [pid, f, current, pageSize]);
+  type Query = { pid: string; f: Filters; batchSince: string | null; current: number; pageSize: number };
+  const query = useMemo<Query>(
+    () => ({ pid, f, batchSince, current, pageSize }),
+    [pid, f, batchSince, current, pageSize]);
 
   const fetchPage = useCallback(async (q: Query) => {
     const r = await uiReportApi.list({
       project_id: q.pid,
       size: q.pageSize,
       current: q.current,
-      ...(q.f.days > 0 ? { since: daysAgoIso(q.f.days) } : {}),
+      // 时间轴只许有一把尺：水位线优先，其次档位（两者在界面上互斥，这里仍写全序，
+      // 免得哪天又能同时到手）。档位这条尺在**取数时**换算：daysAgoIso 吃 Date.now()，
+      // 拿到 render 里去算会让 query 每次渲染换个新值，useServerList 就无限重取。
+      ...(q.batchSince ? { since: q.batchSince } : q.f.days > 0 ? { since: daysAgoIso(q.f.days) } : {}),
       ...(q.f.keyword.trim() ? { keyword: q.f.keyword.trim() } : {}),
       ...(q.f.status ? { status: q.f.status } : {}),
       ...(q.f.trigger ? { trigger: q.f.trigger } : {}),
@@ -273,9 +356,11 @@ function UiReportsWorkbench() {
   });
   const failed = error !== null;
   // 勾选列全站统一（ui/useRowSelect.tsx）：报告没有删除端点，批量动作只有导出所选。
+  // 指纹要带上水位线：它换了就是换了一批行，留着勾选等于「导出所选」导出屏幕上
+  // 根本没有的行（days 那把尺走 f，所以它已经在指纹里）。
   const sel = useRowSelect<UiReportItem>({
     rows, total, getId: (r) => r.id, testIdPrefix: "ui-report",
-    resetKey: JSON.stringify(f),
+    resetKey: JSON.stringify([f, batchSince]),
   });
 
   const cols: Array<ColumnsType<UiReportItem>[number] & { defaultHidden?: boolean }> = applyColumnPrefs([
@@ -324,6 +409,22 @@ function UiReportsWorkbench() {
               data-testid="ui-reports-failed" message="UI 报告没取到"
               description="可能是角色刚被改动或网络不通，点「刷新」重试" />
           )}
+          {/* L-1 口径条：时间轴被换掉了，就必须在时间轴控件旁边交代是谁换的、换成什么尺，
+              否则用户以为自己看的是「全部」——计划原文写「落到只含这批结果的列表」，
+              **这句是过度承诺**：后端 since 绑的是 COALESCE(started_at, created_at) >= 水位线
+              （ui_test/report_services.py:135），它圈住的是「这批 + 此后发生的任何执行」，
+              物理上不可能是「只含这批」（run_record 没有 batch 列，G04 裁定 ledger §L31），
+              所以这条按实测口径写，不照抄计划措辞。 */}
+          {batchSince !== null && (
+            <Alert type="info" showIcon style={{ marginBottom: "var(--tp-gap-sm)" }}
+              data-testid="ui-reports-batch-window"
+              message={"只列 " + (fmtTime(batchSince) ?? "—") + " 之后开始或排队的执行"}
+              description="这个时间是从刚才那次套件执行接过来的（这批最早那条的入队时刻），此后别人的执行也会一起显示。点清除回到默认的「近 7 天」。"
+              action={(
+                <Button size="small" data-testid="ui-reports-batch-window-clear"
+                  onClick={() => patch({ days: 7 })}>清除</Button>
+              )} />
+          )}
           <FilterBar actions={(
             <>
               <ColumnSettingsPopover allColumns={COL_CHOICES} pref={colPref} onChange={setColPref} />
@@ -342,9 +443,17 @@ function UiReportsWorkbench() {
               value={f.trigger} onChange={(v) => patch({ trigger: v })}
               // reserved（webhook）不进筛选：点了必是空表 = 假门（runVocab 裁定，reports.tsx 同尺）
               options={Object.entries(SELECTABLE_TRIGGERS).map(([k, v]) => ({ value: k, label: v.icon + " " + v.label }))} />
-            <Select data-testid="ui-reports-filter-days" style={{ width: 128 }} value={f.days}
+            <Select data-testid="ui-reports-filter-days" style={{ width: 128 }}
+              // 有水位线时控件显示「这批结果」这一档：时间轴归它管，days 那三档说的话
+              // 此刻不作数（显示「近 7 天」而实际按水位线查 = 控件替筛选说谎）。
+              value={batchSince !== null ? BATCH_DAYS : f.days}
               onChange={(v) => patch({ days: v })}
-              options={[{ value: 7, label: "近 7 天" }, { value: 30, label: "近 30 天" }, { value: 0, label: "不限时间" }]} />
+              // 「这批结果」那一档**只在有水位线时存在**：水位线一旦被换掉就取不回来了
+              // （没有别的地方还存着它），留着这一档就是让人能选出一个没有尺对应的档名。
+              options={[
+                ...(batchSince !== null ? [{ value: BATCH_DAYS, label: "这批结果" }] : []),
+                { value: 7, label: "近 7 天" }, { value: 30, label: "近 30 天" }, { value: 0, label: "不限时间" },
+              ]} />
             <Space size={6}>
               <Switch data-testid="ui-reports-include-debug" size="small" checked={f.includeDebug}
                 onChange={(v) => patch({ includeDebug: v })} />
@@ -392,7 +501,8 @@ function UiReportsWorkbench() {
           ))}
         />
       </ListPanel>
-      {detailId && <ReportDrawer pid={pid} runId={detailId} onClose={() => setDetailId(null)} />}
+      {detailId && <ReportDrawer pid={pid} runId={detailId} perms={perms}
+        onClose={() => setDetailId(null)} />}
     </div>
   );
 }

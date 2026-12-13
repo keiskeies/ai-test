@@ -248,15 +248,35 @@ function SuitesWorkbench() {
   // 这里不做环境覆盖：缺省 env_id = 每条用例各用自己保存的环境（套件是编组单位、
   // 不是配置单位）；scenes.tsx 的批量执行要环境弹窗是因为场景有跨环境执行需求，
   // 这一处照抄就是给不需要选择的人摆一个必须点的下一步。
-  // 也不跳转：N 条 run 各有各的 run_id，跳到任何一条都在谎称"这就是你刚跑的那次"，
-  // 所以口径句直接把去处说出来（报告页按时间自己找），比一个假定位置诚实。
+  // 「不跳到某一条 run」这条没变：N 条 run 各有各的 run_id，跳到任何一条都在谎称
+  // "这就是你刚跑的那次"。L-1 改的是后半句：原话让用户「自己按时间去报告页找」，
+  // 把找的工作推回给人 —— 而这批记录的出生时刻后端知道（enqueued_from = 这批
+  // created_at 的最小值，不是客户端当下：客户端取要赌两端时钟同步，偏几分钟就落到
+  // 一张不含自己刚跑那批的列表）。所以给的是**这批的水位线** + 时间筛选，
+  // 落点仍是列表（不假装位置），但"按时间自己找"变成"已经到了那个时间窗"。
+  // 拿不到水位线（enqueued=0，或后端没回这一格）就退回原话，不编一个当下时刻冒充。
+  // `!= null` 而不是 `!== null`：api 层是 `json() as UiSuiteRunOut` 的裸转型，键缺失时
+  // 运行时是 undefined，用严格不等就把 undefined 当成"有水位线"，跳到 ?since=undefined。
+  const seeBatch = (out: { enqueued: number; enqueued_from: string | null }): boolean =>
+    out.enqueued_from != null && out.enqueued > 0 && canCaseRead;
+
+  // 计划 §L-1：把「逐条结果到 UI 报告页按时间看」这句自述去处，换成真的带时间窗过去。
+  function goBatchReports(since: string): void {
+    // 跳转只带 ?since=：与 goSuiteCases 的 ?suite= 同形（数据仍是 UI 报告那一份，
+    // 本页不留副本），encodeURIComponent 必需 —— 水位线可能带 `+00:00`（created_at 是
+    // UtcDateTime 列，iso_dt 的出形跟着列走，见 shared/timefmt.ts 文件头），
+    // 不编码的话 `+` 在 query 里按字面加号解析，落地就是「时间筛选格式应为 ISO 8601」。
+    nav("/ui/reports?since=" + encodeURIComponent(since));
+  }
+
   async function runSuite(r: Row): Promise<void> {
     try {
       const out = await uiSuiteApi.run(r.id, { project_id: pid, suite_id: r.id });
       if (out.failed.length === 0) {
         message.success(out.enqueued === 0
           ? `「${out.suite_name}」里没有可跑的用例，这次一条都没入队`
-          : `已入队 ${out.enqueued} 条独立执行，逐条结果到 UI 报告页按时间看`);
+          : `已入队 ${out.enqueued} 条独立执行${seeBatch(out) ? "，正在打开这批的结果" : "，逐条结果到 UI 报告页按时间看"}`);
+        if (seeBatch(out)) goBatchReports(out.enqueued_from as string);
         return;
       }
       // 有没投递成功的：一条都不概括成"成功"，逐条列后端原话（scenes.tsx 同口径）。
@@ -267,12 +287,23 @@ function SuitesWorkbench() {
             {out.failed.map((f) => (
               <div key={f.case_id} className="tp-text-sm">· {f.message}</div>
             ))}
+            {/* 「其余几条自己去看」和「其余几条我替你去」是同一个口径的两种力度：
+                有水位线又看得到报告页，就直接给把手（"照常执行"仍在句子里，没被按钮替掉）。 */}
             <Typography.Text type="secondary" className="tp-text-sm">
-              已入队的 {out.enqueued} 条照常执行，逐条结果到 UI 报告页按时间看。
+              {seeBatch(out)
+                ? <>已入队的 {out.enqueued} 条照常执行，
+                    <Typography.Link data-testid="ui-suite-run-goto" className="tp-text-sm"
+                      onClick={() => goBatchReports(out.enqueued_from as string)}>
+                      去看这批结果
+                    </Typography.Link>
+                  </>
+                : `已入队的 ${out.enqueued} 条照常执行，逐条结果到 UI 报告页按时间看。`}
             </Typography.Text>
           </div>
         ),
-        okText: "知道了",
+        // 「知道了」改「关闭」：这条对话框多了一个真把手，按钮还写"知道了"就在说
+        // "这里只有信息、没有下一步"。两个都不承诺下一步，所以都不算谎。
+        okText: seeBatch(out) ? "关闭" : "知道了",
       });
     } catch { /* 整批没跑成（套件被回收 409 / 执行器不可用 503 等），client 已 toast */ }
   }

@@ -176,6 +176,10 @@ export interface UiSuiteRunOut {
   failed: UiSuiteRunFailed[];
   suite_id: string;
   suite_name: string;
+  /** L-1「去看这批结果」的水位线：这批 run 里最早那条的出生时刻（naive UTC ISO），
+   *  直接当 UI 报告列表的 since 用。由后端算不是客户端取当下：客户端取就要赌两端时钟
+   *  同步，偏几分钟就会「落到一张不含自己刚跑那批的列表」。enqueued=0 → null。 */
+  enqueued_from: string | null;
 }
 
 const enc = encodeURIComponent;

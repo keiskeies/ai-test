@@ -610,6 +610,119 @@ describe("G04 ③ 执行这组", () => {
   });
 });
 
+// ── L-1：回执把「按时间自己去找」换成「已经到了那个时间窗」──────────────────────
+// 钉三件容易说谎的事：
+// ① 只有「有水位线 + 真入队了 + 有 ui:case:read」三者齐了才跳，且跳的是
+//    /ui/reports?since=<原值>。编码往返也算在内：水位线带 `+00:00`，不编码就会被
+//    按字面加号解析，落地那页报「时间筛选格式应为 ISO 8601」。
+// ② 拿不到水位线就退回原话、不跳。客户端不许自己取当下时刻冒充 —— 两端时钟一偏，
+//    落地那张列表里根本没有刚跑的这批（比不跳更坏）。键**缺失**（运行时 undefined）
+//    也算拿不到：这一条钉的是 `!== null` 写错成 `!= null` 的那类疏忽。
+// ③ 失败对话框里那个把手是同一条腿的另一半：句子仍在（「照常执行」没被按钮替掉），
+//    点了跳同一个时间窗。
+describe("L-1 执行回执 → 这批结果的时间窗", () => {
+  const RUN_WM = { ok: true, enqueued: 2, run_ids: ["r1", "r2"], failed: [],
+    suite_id: "s1", suite_name: "登录冒烟s1", enqueued_from: "2026-12-13T01:58:00+00:00" };
+
+  function LandedReports() {
+    const loc = useLocation();
+    const [sp] = useSearchParams();
+    return <div data-testid="landed-reports">{`${loc.pathname}|${sp.get("since")}`}</div>;
+  }
+  function renderToReports() {
+    return render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route path="/" element={<UiSuitesPage />} />
+          <Route path="/ui/reports" element={<LandedReports />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  /** 点行菜单里的「执行这组」并停在确认框。
+   *  G04 ③ 那个 describe 里有一份同名的（就地定义、跨 describe 读不到），
+   *  这里再写一份而不是上提：上提要动那七条已冻结用例的上下文，收益只有去重。 */
+  async function openRunConfirm(id = "s1"): Promise<void> {
+    await openRowMenu(0, "ui-suite-row-run-" + id);
+    fireEvent.click(screen.getByTestId("ui-suite-row-run-" + id));
+    await screen.findByTestId("ui-suite-run-confirm");
+  }
+
+  it("带水位线的回执：toast 说「正在打开这批的结果」，并跳 /ui/reports?since=<原值>", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: RUN_WM });
+    const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    renderToReports();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    await screen.findByTestId("landed-reports");
+    // sp.get 念的是解出来的值：== 后端原值即证明编码往返无损
+    expect(screen.getByTestId("landed-reports").textContent)
+      .toBe("/ui/reports|2026-12-13T01:58:00+00:00");
+    const said = spy.mock.calls.map((c) => String(c[0])).join("|");
+    expect(said).toContain("已入队 2 条独立执行");
+    expect(said).toContain("正在打开这批的结果");
+    spy.mockRestore();
+  });
+
+  // 它在拦什么谎：后端没回这一格（旧服务端、或键根本没写），前端拿 Date.now() 补一个
+  // 「看着像」的水位线 —— 时钟偏几分钟，用户落在一张不含自己刚跑那批的列表上，
+  // 而界面还写着「只列 … 之后开始或排队的执行」。
+  it("回执没有 enqueued_from：不跳，退回「逐条结果到 UI 报告页按时间看」", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [],
+      runResp: { ok: true, enqueued: 2, run_ids: ["r1", "r2"], failed: [],
+        suite_id: "s1", suite_name: "登录冒烟s1" } });
+    const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    renderToReports();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50)); // 留一拍：真跳了 landed-reports 会挂出来
+    expect(screen.queryByTestId("landed-reports")).toBeNull();
+    const said = spy.mock.calls.map((c) => String(c[0])).join("|");
+    expect(said).toContain("逐条结果到 UI 报告页按时间看");
+    spy.mockRestore();
+  });
+
+  // 它在拦什么谎：把跳转当读轴的免检通行证 —— 没有 ui:case:read 的人点了把手，
+  // 落在报告页只有一句「缺少权限」。无权限的入口不渲染/不给，是全站口径。
+  it("没有 ui:case:read：有水位线也不跳，话术退回原样", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM",
+      my_perms: ["ui:case:run", "ui:suite:read"] } });
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: RUN_WM });
+    const spy = vi.spyOn(message, "success").mockImplementation(() => ({}) as never);
+    renderToReports();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    await waitFor(() => expect(spy.mock.calls.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByTestId("landed-reports")).toBeNull();
+    expect(spy.mock.calls.map((c) => String(c[0])).join("|"))
+      .toContain("逐条结果到 UI 报告页按时间看");
+    spy.mockRestore();
+  });
+
+  it("部分没投进去也带把手：点「去看这批结果」跳同一个时间窗，且「照常执行」还在句子里", async () => {
+    mockBackend({ normal: [suiteRow("s1")], recycled: [], runResp: {
+      ...RUN_WM, enqueued: 1, run_ids: ["r1"],
+      failed: [{ case_id: "c9", code: "subject_disabled", message: "UI 用例已停用，不能执行（先启用再跑）" }],
+    } });
+    renderToReports();
+    await screen.findByTestId("ui-suite-row-name");
+    await openRunConfirm();
+    fireEvent.click(screen.getByText("入队执行"));
+    const box = await screen.findByTestId("ui-suite-run-failed");
+    expect(box.textContent).toContain("已入队的 1 条照常执行");
+    fireEvent.click(screen.getByTestId("ui-suite-run-goto"));
+    await screen.findByTestId("landed-reports");
+    expect(screen.getByTestId("landed-reports").textContent)
+      .toBe("/ui/reports|2026-12-13T01:58:00+00:00");
+  });
+});
+
 // 2026-12-11：列表拖拽排序（六点把手）。JSON 端口的形状与「拖完重取」一起钉。
 describe("拖拽排序（2026-12-11）", () => {
   it("把第三行拖到第一行上 → POST /ui-suites/sort，ids = 拖后的顺序，随后重取列表", async () => {

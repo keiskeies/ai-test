@@ -22,6 +22,7 @@ import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
 import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary } from "../api/report";
+import { subjectHref, subjectReadPerm } from "../shared/subjectRoute";
 import { ApiErr } from "../api/client";
 import { sceneApi } from "../api/scene";
 // D422 读面（flaky 推断）+ D425 ②（run 上下文 → Pilot 草稿的唯一算术处）。
@@ -441,6 +442,15 @@ function Detail() {
   const st = vocabMeta(STATUSES, report.status);
   const trig = TRIGGERS[report.trigger] ?? { icon: "?", label: report.trigger, color: "default" as const };
   const subjType = SUBJECT_TYPES[report.subject_type]; // 未知类型渲染原文，绝不回落成「接口」（R112）
+  // L-1：概览卡标题里的对象名 = 回用例/场景详情的去处。路由与前缀的唯一真相源是
+  // shared/subjectRoute.ts（`api_case` / `perf_case` 没有详情路由 → 它返回 null → 画纯文本；
+  // 编一个 href 让人吃了 404 再返回首页，比少一个链接坏得多）。
+  // 权限按**对象类型**取读位（subjectReadPerm 与路由表同表同批登记，加一类不会漏一位）：
+  // 报告详情本身的门票是 api:run:read，一个人完全可能读得动报告却读不动那条用例 ——
+  // 那种情况下链接画出来就是必吃 403 的假门，而口径是无权限的入口不渲染（不是置灰）。
+  const subjHref = subjectHref(report.subject_type, report.subject_id);
+  const subjPerm = subjectReadPerm(report.subject_type);
+  const subjLink = subjHref !== null && subjPerm !== null && can(perms, subjPerm) ? "#" + subjHref : null;
   const activeStep0 = report.steps.find((s) => s.step_key === active && s.row_no === 0);
   // R103：命令行不可单步重跑——单独重放第 3 个 click（前面没导航）必然红，那是假红。
   // 命令行 = 汇总节点（kind=ui_case/adb_case）的子女行；重跑只认汇总节点（vars_snapshot 现成）。
@@ -643,7 +653,12 @@ function Detail() {
           <Space wrap size={6}>
             {/* D141：ReportGetOut.subject_name 是 str（report_services.py:81），类型上就进不了
                 旧兜底那个分支——「…已删除」是不可达的死码，且语义为假，删。 */}
-            <Typography.Text strong>{report.subject_name}</Typography.Text>
+            {subjLink
+              ? <Typography.Link strong data-testid="report-subject-link" href={subjLink}
+                  title={"打开" + (subjType?.label ?? report.subject_type) + "详情"}>
+                  {report.subject_name}
+                </Typography.Link>
+              : <Typography.Text strong>{report.subject_name}</Typography.Text>}
             <Tag color={subjType?.color ?? "default"} data-testid="report-subject-type">
               {subjType?.label ?? report.subject_type}
             </Tag>

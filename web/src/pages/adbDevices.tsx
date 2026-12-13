@@ -41,6 +41,7 @@ import { adbApi, type AdbDeviceOut, type AdbDevicePurgeDetails, type AdbDeviceRi
   type AdbTroubleshootPlanOut, type DeviceListInput } from "../api/adb";
 import { reportApi } from "../api/report";
 import { fmtTime } from "../shared/timefmt";
+import { subjectHref, subjectReadPerm } from "../shared/subjectRoute";
 import { ListPager } from "../shared/listPagination";
 import { useServerList } from "../shared/useServerList";
 import { ListToolbar } from "../shared/listToolbar/ListToolbar";
@@ -1648,9 +1649,26 @@ function DevicesWall() {
             {purgeBlock?.details.referring_cases.length}</Typography.Text> 条 ADB 用例设为 default_device：
           </Typography.Paragraph>
           <ul style={{ margin: 0, paddingLeft: 20 }}>
-            {(purgeBlock?.details.referring_cases ?? []).map((c) => (
-              <li key={c.id} data-testid="adb-purge-block-case">{c.name}</li>
-            ))}
+            {(purgeBlock?.details.referring_cases ?? []).map((c) => {
+              // L-1：这条拦截的价值是「带你去把引用改掉」，只点名不指路等于让人回列表自己搜。
+              // 前缀走 shared/subjectRoute.ts（不在这里手抄 /adb/cases/ —— 拼错过一次前缀
+              // 就是一次静默 404，那张表就是为了收口这个而存在的）。
+              // 无 adb:case:read 时退成纯文本：读得动设备、读不动用例的人，画一条必吃 403 的
+              // 链是假门（口径：无权限的入口不渲染，不是置灰）。
+              // testid 仍留在 <li> 上：adbDevices.purge.test.tsx:341 数的是「点名了几条」，
+              // 换壳不换锚点，textContent 依旧是用例名。
+              const href = subjectHref("adb_case", c.id);
+              // 读位也从 subjectRoute 那张表要，不在这里手抄 "adb:case:read"：手抄就是
+              // 第二位真相，改一位漏一位。表里认不出类型会给 null ⇒ 判不了就当没权限。
+              const perm = subjectReadPerm("adb_case");
+              return (
+                <li key={c.id} data-testid="adb-purge-block-case">
+                  {href !== null && perm !== null && can(perms, perm)
+                    ? <Typography.Link href={"#" + href}>{c.name}</Typography.Link>
+                    : c.name}
+                </li>
+              );
+            })}
           </ul>
           <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>
             先改那些用例的默认设备，或回到「彻底删除」勾选「释放引用」后重试（删除时自动解绑）。

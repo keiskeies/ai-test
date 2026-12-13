@@ -6,7 +6,8 @@
 //    body（project_id/confirm_name/detach_referencing，adb.ts:111-113）只在放行后出现。
 // ② 释放引用勾选（:577 → submitPurge :391）：勾选与否决定 body.detach_referencing 的 true/false。
 // ③ 409 in_use 点名引用（:588/:595）：details.referring_cases 给 3 条 → 恰好 3 个
-//    adb-purge-block-case，名字逐个对上，一条不藏。
+//    adb-purge-block-case，名字逐个对上，一条不藏；L-1 追加：每一条带一条去用例详情的
+//    哈希链接（前缀来自 shared/subjectRoute.ts），无 adb:case:read 时退成纯文本但名字不丢。
 // ④ adb 原话直出（:146 EchoBlock）：重连失败的 message（含「adb: device offline」行）
 //    按字节进 <pre>，不翻译不改写。
 // ⑤ 测试连接回执（:157/:169）：ok=false 无图；ok=true 带 screenshot_b64 → 恰一张 data: URI 图；
@@ -359,6 +360,56 @@ describe("purge 被引用硬拦（409 in_use → :588/:595 点名每一条）", 
     await screen.findByTestId("adb-device-purge-confirm");
     expect((screen.getByTestId("adb-device-purge-confirm") as HTMLInputElement).value).toBe("");
     expect((screen.getByTestId("adb-device-purge-detach") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("L-1：点名的每一条各自带一条去用例详情的链接；无 adb:case:read 时退成纯文本", async () => {
+    // 这条拦截的全部价值是「带你去把引用改掉」。只点名不指路，用户得回用例列表按名字搜
+    // ——名字不唯一，那是「大概能找到」冒充「就是这一条」。
+    // 链接走 shared/subjectRoute.ts 的前缀（手抄 `/adb/cases/` 拼错一次就是一次静默 404），
+    // 哈希路由要求 href 带 `#` 前缀（app.tsx createHashRouter）：写 `href="/adb/cases/c1"`
+    // 在页内点击会走整页跳转，jsdom 里不报错、真浏览器里丢状态——所以两向都钉。
+    // 无读位时**不渲染链接**（不是置灰、也不是画一条必吃 403 的假门），但名字必须还在：
+    // 这条拦截说的 facts 与有没有用例读位无关。
+    const cases = [
+      { id: "c1", name: "登录成功链路" },
+      { id: "c2", name: "下单-退款" },
+    ];
+    const block409 = { status: 409, body: {
+      code: "in_use", message: "仍被 2 条用例设为默认设备",
+      details: { device_id: "d9", referring_cases: cases },
+    } };
+
+    // ① 有用例读位 → 两条都是链接，且是哈希链接
+    mockBackend({ items: [device()], recycled: [dead()], purgeResp: [block409] });
+    renderPage();
+    await screen.findByTestId("adb-device-card-d1");
+    await openPurgeModal();
+    fireEvent.change(screen.getByTestId("adb-device-purge-confirm"), { target: { value: "Pixel6" } });
+    await waitFor(() => expect((screen.getByTestId("adb-device-purge-ok") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("adb-device-purge-ok"));
+    await screen.findByTestId("adb-purge-block");
+    const links = screen.getAllByTestId("adb-purge-block-case")
+      .map((li) => li.querySelector("a")) as HTMLAnchorElement[];
+    expect(links.map((a) => a?.getAttribute("href")))
+      .toEqual(["#/adb/cases/c1", "#/adb/cases/c2"]);
+    expect(links[0]?.textContent).toBe("登录成功链路"); // 链接文字是用例名，不是 id
+
+    // ② 没有 adb:case:read（保留设备删除位，所以拦截照样弹）→ 零链接、名字一条不藏
+    cleanup();
+    useAuth.setState({
+      project: { ...PROJECT, my_perms: ["adb:device:read", "adb:device:delete"] },
+    });
+    mockBackend({ items: [device()], recycled: [dead()], purgeResp: [block409] });
+    renderPage();
+    await screen.findByTestId("adb-device-card-d1");
+    await openPurgeModal();
+    fireEvent.change(screen.getByTestId("adb-device-purge-confirm"), { target: { value: "Pixel6" } });
+    await waitFor(() => expect((screen.getByTestId("adb-device-purge-ok") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("adb-device-purge-ok"));
+    await screen.findByTestId("adb-purge-block");
+    const items = screen.getAllByTestId("adb-purge-block-case");
+    expect(items.map((li) => li.querySelector("a"))).toEqual([null, null]);
+    expect(items.map((li) => li.textContent)).toEqual(["登录成功链路", "下单-退款"]);
   });
 });
 

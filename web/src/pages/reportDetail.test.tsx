@@ -1850,3 +1850,54 @@ describe("概览状态徽标的词表外 status（R112：不回落友好标签�
     expect(rowOf("post").getByText("断言失败")).not.toBeNull(); // fail → 断言失败
   });
 });
+
+// ── L-1：概览卡标题里的对象名 = 回对象详情的去处 ────────────────────────────────
+// 钉三件容易说谎的事：
+// ① 画链接的前提是「有真详情路由」+「这一类有读位」+「人真有这一位」三者齐；少任何一条
+//    都退成纯文本，**不是置灰**（无权限的入口不渲染是全站口径）。
+// ② href 必须带 `#`：路由是 createHashRouter（app.tsx:4），少了它浏览器会去请求一个
+//    服务端根本没有的绝对路径 = 整页重载 + 404。
+// ③ 权限按**对象类型**取位（shared/subjectRoute.ts 的 subjectReadPerm 与路由表同表登记），
+//    不是拿报告自己的读位蒙 —— 一个人完全可能读得动报告却读不动那条用例。
+describe("L-1 概览卡对象名链接", () => {
+  const WITH_ID = { ...REPORT, subject_id: "s9" } as unknown as ReportDetail;
+
+  it("scenario + scenario:read：画链接，href 是 #/scene/<id>", async () => {
+    mockBackend(WITH_ID);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    const link = screen.getByTestId("report-subject-link");
+    expect(link.getAttribute("href")).toBe("#/scene/s9");
+    expect(link.getAttribute("href")).not.toBe("/scene/s9");
+    expect(link.textContent).toBe("下单链路");
+  });
+
+  // 它在拦什么谎：拿「报告能读」当「对象能读」——点了必吃 403 的链接是假门。
+  it("读得动报告、读不动场景：整条链不渲染，对象名仍是纯文本", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM", my_perms: ["api:run:read"] } });
+    mockBackend(WITH_ID);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-subject-link")).toBeNull();
+    // 名字本身还在 —— 不渲染入口不等于藏掉数据。
+    expect(screen.getByTestId("report-overview").textContent).toContain("下单链路");
+  });
+
+  // 它在拦什么谎：给没有详情路由的类型编一个 href（api_case 的深链参数不存在，
+  // 依据写在 shared/subjectRoute.ts 的 ROUTE_BY_SUBJECT 上方）——白点一下再吃 404。
+  it("api_case 没有详情路由：即使权限齐也不画链接", async () => {
+    mockBackend({ ...WITH_ID, subject_type: "api_case" } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-subject-link")).toBeNull();
+  });
+
+  // 它在拦什么谎：老报告没有 subject_id（这一格是 L-1 才进 ReportGetOut 的），
+  // 前端拿空串拼出一个 `/scene/` —— 落点是列表页却写着对象的形状。
+  it("老载荷没有 subject_id：不编一个 id 出来链", async () => {
+    mockBackend(REPORT); // fixture 本就不带 subject_id
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-subject-link")).toBeNull();
+  });
+});

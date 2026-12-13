@@ -53,6 +53,10 @@ export interface ReportDetail {
   id: string;
   subject_name: string;
   subject_type: string;
+  /** L-1：执行对象的 id，报告页据此把对象名链回用例/场景详情（shared/subjectRoute.ts）。
+   *  列表行（ReportRow）**没有**这一格，也刻意不加——理由写在后端 `ReportGetOut` 的注释里：
+   *  报告中心行首链接的去处是报告本身，那一格已经名花有主。 */
+  subject_id: string;
   report_type: string;
   trigger: string;
   env_id: string | null;
