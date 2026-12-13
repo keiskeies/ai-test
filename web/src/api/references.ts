@@ -11,16 +11,23 @@
 //   ③ 计划 §4.6.1 那五个页签里「自动化用例」这一类对接口/场景用例是恒空的——
 //      UI/ADB 用例的「自动化侧引用者」就是场景，由 `*-case-references` 回答。
 //
-// 代价与理由（裁定要求写在这里，别留给下一个人重新猜）：抽屉打开是 **N 条请求而不是 1 条**。
-// N 的上界就是 2 —— 计划轴 + 场景轴各一发，编排表里每个 objectType 恰好两条
-// （`AXIS_CALLS` 的注释解释为什么每个 objectType 恰好两条）。全部并发，不串行。
+// 代价与理由（裁定要求写在这里，别留给下一个人重新猜）：抽屉打开是 **N 条请求而不是 1 条**，
+// 而且 N 按 objectType 变（不是恒定值 —— 挂不上一根轴就不发那一发，恒空页签就是假话）。
+// **实测请求数表**（`references.test.ts` 的「每类对象开一次抽屉发几发」逐字钉这张表，
+// 每格的依据是 `AXES` 里那条轴的 `appliesTo`）：
+//   api_case / scenario / ui_case / adb_case → 3 发（计划 + 场景 + 缺陷）
+//   functional_case → 3 发（计划 + 缺陷 + 评审）
+//   perf_case → 1 发（只有计划：场景步骤引用不到它，缺陷也挂不上它）
+// ⇒ N 的上界从 2 抬到 3。全部并发，不串行。
 //
-// 四轴之外的东西**这里没有**，也不许拿别的凑（裁定 2 节）：
-//   · 缺陷轴：只有「缺陷 → 它关联的用例」`GET /defects/{id}/case-links`，
-//     反方向（谁被缺陷挂着）全仓零 HTTP 端点 ⇒ 这一轮不画「缺陷」页签。
-//   · 评审轴：`review/services.py` 没有任何 `*_references` 服务 ⇒ 同样不画。
-//   · 接口**定义**：`PLAN_LINK_SUBJECT_TYPES` 里没有 `api_def`，计划轴答不出。
-// ⇒ 计划 F-10 写的五类页签，今天只有「计划」与「场景」两类能用真实数据回答。
+// 轴表之外的东西**这里没有**，也不许拿别的凑（裁定 2 节，2026-12-13 复核过一遍）：
+//   · 接口**定义**：`PLAN_LINK_SUBJECT_TYPES` 里没有 `api_def`，计划轴答不出；缺陷关联表的
+//     case_type 词表里也没有它（`defect/models.py:70 DEFECT_CASE_TYPES`）⇒ 这类对象四条轴
+//     一条都挂不上，`fetchReferences` 一条请求都不发，抽屉说「暂不支持」。
+//   · 压测用例为什么没有缺陷轴、为什么只有功能用例有评审轴：逐条依据写在 `AXES` 的注释里。
+// ⇒ 计划 F-10 写的五类页签，今天有**四类**能用真实数据回答（计划 / 场景 / 缺陷 / 评审）：
+//   缺陷轴与评审轴的后端反查端点已落地（`GET /defect-case-references`、
+//   `GET /review-case-references`），本文件从「只挂两轴」变成挂四根轴、按对象发 1–3 发。
 //   拿不到就不画页签；但**这一轴请求失败了必须说得出来**（见 `ReferenceGroup.failed`），
 //   不许静默成「没有被任何对象引用」。
 //
@@ -29,10 +36,10 @@
 // 字段逐字核过后端源码，核不到的字段一个都不写（见下方每个类型的出处注释）。
 import { get, post } from "./client";
 
-/** 抽屉页签的轴。**只有这两条有 HTTP 反查面**（文件头裁定 2 节）：
- *  后端将来真开出缺陷/评审反查时，在这里加一条并在 `AXIS_CALLS` 挂上调用。
+/** 抽屉页签的轴。**四条都有 HTTP 反查面**（各自端点在 `AXES` 与下方各自的 fetch 上）：
+ *  挂不挂某一轴由 `AXES[i].appliesTo` 按 objectType 决定，不是由这里决定。
  *  抽屉侧的页签中文名与排序住在 `ui/ReferencesDrawer.tsx` 的 `KIND_TABS`。 */
-export type ReferenceKind = "plan" | "scenario";
+export type ReferenceKind = "plan" | "scenario" | "defect" | "review";
 
 /** 编排支持的 `objectType` 词表 = 后端 `PLAN_LINK_SUBJECT_TYPES` 六值逐字
  *  （`backend/app/modules/testplan/schemas.py:275`；与 `shared/subjectVocab.contract.test.ts`
@@ -50,17 +57,34 @@ export function isReferenceObjectType(v: string): v is ReferenceObjectType {
   return (REFERENCE_OBJECT_TYPES as readonly string[]).includes(v);
 }
 
-/** 一条引用者。字段 = 三条场景轴响应（`ScenarioRefItem` / `UiCaseReferencesOut.items` /
- *  `AdbScenarioRefItem`）与计划轴 `PlanRefItem` 的**交集再逐轴取真**：
- *  · `name` ← 场景轴的 `scenario_name` / 计划轴的 `plan_name`；
- *  · `step_keys` 只有场景轴有（命中步骤 key，计划轴给不了）⇒ 计划组里是空数组。
- *  计划 F-10 写的 `status` / `project_name` / `last_run` **三个端点都不返回**
- *  （`scenario/schemas.py:343-347`、`ui_test/schemas.py:644-648`、`testplan/schemas.py:390-392`
- *  逐字核对）⇒ 一个都不编，抽屉的列因此也跟着改（见 ReferencesDrawer 的 COLUMNS 注释）。 */
+/** 一条引用者。前三个字段 = 四条轴响应的**交集再逐轴取真**：
+ *  · `name` ← 场景轴的 `scenario_name` / 计划轴的 `plan_name` / 缺陷轴的 `title` / 评审轴的 `name`；
+ *  · `step_keys` **只有场景轴的响应体里有**（命中步骤 key）—— 见下面字段自己的注释。
+ *  计划 F-10 写的 `status` / `project_name` / `last_run` 里 **`project_name` 与 `last_run` 四条端点
+ *  都不返回**（`scenario/schemas.py:343-347`、`ui_test/schemas.py:644-648`、`testplan/schemas.py:390-392`
+ *  逐字核对）⇒ 一个都不编；`status` 今天有了，但**只有缺陷轴给**，所以它住在下面的 `extra` 里，
+ *  不在这里当公共字段（当公共字段就是让另外三轴冒充它有值）。抽屉的列因此也跟着改。 */
 export interface ReferenceItem {
   id: string;
   name: string;
-  step_keys: string[];
+  /** 「命中步骤」这一列**有没有**，取决于这一轴的响应体里有没有 `step_keys` 这一项：
+   *  · 场景轴有（`ScenarioRefItem.step_keys`，`scenario/schemas.py:343-347`）⇒ 有值，空数组是
+   *    「命中了但没记到节点」，仍属于「有这一列」；
+   *  · 缺陷/评审轴**没有**（`DefectCaseRefItem` / `ReviewCaseRefItem` 逐字核对，见 `extra` 的出处）
+   *    ⇒ 这里**也不写这个键**。补一个 `[]` 会把「没有这一列」冒充成「有这一列、每行零步」，
+   *    抽屉于是每行画一个 `NO_DATA`（`-`）—— 那正是本刀要治的假信息，所以抽屉按「这一轴有没有项带这个键」
+   *    决定画不画（判据在 `ui/ReferencesDrawer.tsx` 的 `columnsFor`），而不是按 kind 硬编码；
+   *  · 计划轴同样没有这一项，但它**今天就画着 `NO_DATA`**，那句已被既有测试与 `planReportRow`
+   *    一类的口径钉住 ⇒ 归一时照旧补 `[]` 让列留在原处（改它属另一刀，本刀不动）。 */
+  step_keys?: string[];
+  /** **这一轴响应里比公共三字段多出来的那些字段**，按后端原名摊进来（不二次加工、不改名、
+   *  不填假值）。有值且抽屉知道怎么画的只有两处：缺陷轴的 `status`（`DefectCaseRefItem`，
+   *  `defect/schemas.py:465-478`）与评审轴的 `result`（`ReviewCaseRefItem`，
+   *  `review/schemas.py:467-483`）—— 两轴的 `num` 也在这里，但**不画**：「打开」指向的详情页
+   *  头部已经印着同一个数，抽屉再占一列是重复而不是信息。
+   *  写成 `unknown` 而不是 `string`：这一层不解释它的含义（缺陷轴那个是工作流码值、
+   *  评审轴那个是结论码值，两张不同的词表），翻译住在抽屉、各查各的现成词表。 */
+  extra?: Record<string, unknown>;
 }
 
 /** 一条轴的结果。四条句子互斥（没取到 / 取到但明细隐瞒 / 取到且可读），
@@ -231,23 +255,131 @@ async function fetchScenarioAxis(objectType: ReferenceObjectType, objectId: stri
   };
 }
 
+/** 缺陷轴适用的 objectType = 后端 `DEFECT_CASE_TYPES` 五值逐字
+ *  （`backend/app/modules/defect/models.py:70`；同一行也是入参 pattern 的唯一来源，
+ *  `defect/schemas.py:31` 由它拼 `_CASE_TYPE_PATTERN`）。
+ *  **不含 `perf_case`** —— 压测用例挂不进缺陷，而词表外的 `case_type` 是当场 422
+ *  （`defect/schemas.py:461`），发出去只会拿回一句参数报错。
+ *  为什么读源码而不是抄一份常量：抄的那份在后端加第六类可关联对象时会悄悄落后，
+ *  落后的表现是「这类对象开抽屉没有缺陷页签」——静默少功能，最难发现的那类
+ *  （同上面 `REFERENCE_OBJECT_TYPES` 对 `PLAN_LINK_SUBJECT_TYPES` 的做法，
+ *  由 `references.test.ts` 读后端源码钉相等）。 */
+const DEFECT_CASE_OBJECT_TYPES: readonly ReferenceObjectType[] = REFERENCE_OBJECT_TYPES.filter(
+  // 由 REFERENCE_OBJECT_TYPES 过滤而不是新写一份列表：新写的那份是第三份真相，
+  // 而这里要的恰恰是「后端那五值 ∩ 本层支持的六值」。相等性由测试逐字钉，不靠这行注释。
+  (t) => t !== "perf_case",
+);
+
+/** 评审轴适用的 objectType：**只有 `functional_case`**。依据是关联表本身 ——
+ *  `case_review_case(review_id, case_id)`（`review/models.py:67-83`）的 `case_id` 只指向
+ *  功能用例：入注族全部按 `functional_case` 表校验（`review/services.py:119-135` 的
+ *  `_case_names` / `_validate_cases` 走 `FUNCTIONAL_CASE`，那张表在 `services.py:37`）。
+ *  别类对象物理上进不了这张表 ⇒ 发出去恒回空 = 一条会骗人的恒空页签。 */
+const REVIEW_CASE_OBJECT_TYPES: readonly ReferenceObjectType[] = ["functional_case"];
+
+/** 后端两条新反查轴的响应公共形状（`DefectCaseReferencesOut` `defect/schemas.py:481-488`
+ *  与 `ReviewCaseReferencesOut` `review/schemas.py:486-493`）：外层三个字段逐字相同，
+ *  只有 items 的元素不同 ⇒ 外层共用、items 逐轴按自己的字段取。 */
+interface RefsWithTotalLike {
+  total?: number | null;
+  details_hidden?: boolean | null;
+}
+
+/** 缺陷轴的 items 元素（`DefectCaseRefItem`，`defect/schemas.py:465-478`）。
+ *  `num` 按后端实际类型标成 **number**：后端 schemas 那里写着裁定「保持 int，不许改成 str」
+ *  （改成 str 会让「按 num 升序 = 越早提的越靠前」变成字典序而当场翻掉）。
+ *  这一份是**手写镜像、没有编译期护栏**，所以真正钉住它的是 `references.test.ts` 的桩回包
+ *  与后端 `tests/test_f10_defect_review_refs.py`，不是这里的类型标注 —— 别把这两处当同一重保护。 */
+interface DefectCaseRefItemLike { defect_id: string; num: number; title: string; status: string }
+interface DefectCaseRefsLike extends RefsWithTotalLike { items?: DefectCaseRefItemLike[] | null }
+
+/** 评审轴的 items 元素（`ReviewCaseRefItem`，`review/schemas.py:467-483`）。 */
+interface ReviewCaseRefItemLike { review_id: string; num: number; name: string; result: string }
+interface ReviewCaseRefsLike extends RefsWithTotalLike { items?: ReviewCaseRefItemLike[] | null }
+
+/** 缺陷轴 / 评审轴共用的归一（**两条轴的三态口径逐字照抄计划轴 `plan_case_refs`**，
+ *  后端 docstring 自己写的「不新发明」，前端也不另发明一份）：
+ *  · `total` **永远照报** —— 被隐瞒时也是真数（两条 Out 的 `total` 都不受 `details_hidden`
+ *    影响，`defect/services.py:1343-1345` / `review/services.py:1452-1454`）⇒ `total_known: true`；
+ *    缺字段时取 0 的依据是后端 schema 的默认值（`total: int = 0`，`defect/schemas.py:485`、
+ *    `review/schemas.py:490`），不是「没查到就当零」。
+ *  · `details_hidden === true` ⇒ `readable: false` **且归一后的 `items` 是 `undefined`**：
+ *    后端隐瞒时 items 是**空数组**（`defect/services.py:1339-1340` 明写「必须是空列表而不是
+ *    None」，前端会把它读成「请求坏了」），所以「看不见」与「没有」的区别只能由这一层做 ——
+ *    照抄成 `[]` 就是替用户下一个「没人引用它」的结论（抽屉靠 `items` 缺席走 locked 分支）。
+ *  · 非项目成员 = 403，`get` 抛出 ⇒ 由 `fetchReferences` 的既有包装成 `fetched=false`，这里不管。 */
+function refsGroup<T extends RefsWithTotalLike>(
+  kind: ReferenceKind, out: T, readableItems: ReferenceItem[],
+): ReferenceGroup {
+  const hidden = out?.details_hidden === true;
+  return {
+    kind, fetched: true, readable: !hidden, total_known: true, total: out?.total ?? 0,
+    items: hidden ? undefined : readableItems,
+  };
+}
+
+/** 缺陷轴：`GET /defect-case-references?project_id=&case_type=&case_id=`
+ *  （`defect/services.py:1280-1346`）。单条 GET，批量口径没有（`defect/schemas.py:447-455`
+ *  写明「本轮没有批量消费方」，且 GET 摊 list 的坑同 `ui_test/schemas.py`）。
+ *  `case_type` **原样传 objectType 字符串**：两边词表在这五个值上逐字相同
+ *  （上面 DEFECT_CASE_OBJECT_TYPES 的依据），写一张转换表就是第二份真相。
+ *  后端侧的三条口径与本层无关但值得知道（别拿去「修正」这里的形状）：回收站里的缺陷不进桶、
+ *  关联行指向的缺陷已被硬删则不进桶、按 `num` 升序 —— 都是「删它牵连谁」的判据
+ *  （`defect/services.py:1298-1333` docstring 逐条写了理由）。 */
+async function fetchDefectAxis(objectType: ReferenceObjectType, objectId: string, projectId: string): Promise<ReferenceGroup> {
+  const q = new URLSearchParams({ project_id: projectId, case_type: objectType, case_id: objectId });
+  const out = await get<DefectCaseRefsLike>("/defect-case-references?" + q.toString(), { silent: true });
+  const items = (out?.items ?? []).map((d) => ({
+    id: d.defect_id, name: d.title,
+    // 刻意**不写** `step_keys: []`：缺陷响应体里没有这一项（`DefectCaseRefItem`），补一个空数组
+    // 等于冒充「有『命中步骤』这一列、只是每行零步」。列的有无由抽屉按
+    // 「这一轴的项里有没有这个键」判，判据与理由在 `ui/ReferencesDrawer.tsx` 的 columnsFor。
+    extra: { num: d.num, status: d.status },
+  }));
+  return refsGroup("defect", out, items);
+}
+
+/** 评审轴：`GET /review-case-references?project_id=&case_id=`（`review/services.py:1356-1455`）。
+ *  入参没有 `case_type`（`review/schemas.py:455-464`）—— 这张关联表只有一种对象，
+ *  传了也是多余参数，所以这一轴**不**带类型。
+ *  与站内另一条同轴反查面 `GET /functional-cases/{case_id}/reviews` 的分工写在后端
+ *  docstring 第 3 条：那条是详情卡形状（无 total、无 details_hidden，缺位整请求 403），
+ *  当不了「数得清但说不出」这条腿，两条并存是有意的。 */
+async function fetchReviewAxis(objectType: ReferenceObjectType, objectId: string, projectId: string): Promise<ReferenceGroup> {
+  const q = new URLSearchParams({ project_id: projectId, case_id: objectId });
+  const out = await get<ReviewCaseRefsLike>("/review-case-references?" + q.toString(), { silent: true });
+  const items = (out?.items ?? []).map((r) => ({
+    id: r.review_id, name: r.name,
+    // 同缺陷轴：刻意不写 `step_keys: []`，理由写在 fetchDefectAxis 同处注释里（不重复第二遍）。
+    extra: { num: r.num, result: r.result },
+  }));
+  return refsGroup("review", out, items);
+}
+
 /** **轴表**：一条 = 抽屉里的一页 = 一次请求。加一条轴 = 往这里加一项，
  *  `fetchReferences` 与抽屉都不用改（抽屉的页签序在 `KIND_TABS`）。
  *  `appliesTo` 为空数组 = 这类对象完全没有这一轴 ⇒ 不发请求、不画页签。
  *
- *  **故意不在表里的两条轴**（不是忘了，是后端没有 HTTP 反查面；缺了端点就在表里加一行）：
- *  · `defect`（缺陷）——「用例 → 哪些缺陷挂着它」全仓零端点，只有反方向的
- *    `GET /defects/{id}/case-links`（`defect/services.py:905`）与缺陷列表行上的
- *    `link_count`（只给数不给明细）。业主已另派后端车道补
- *    `GET /defect-case-references?project_id=&case_type=&case_id=`，落盘后按
- *    `plan_case_refs` 的同一口径（count 照报 + `details_hidden`）在这里挂上。
- *  · `review`（评审）——`case_review_case(review_id, case_id)` 表在（`review/models.py:70`），
- *    但 `review/services.py` 没有任何 `*_references` 服务。同样已在派发的后端端点：
- *    `GET /review-case-references?project_id=&case_id=`。
- *  在那两条端点存在之前**不 stub、不占位、不渲染空页签**：缺席就说不出口，画出来才是撒谎。 */
+ *  **今天四条轴都在表里**（2026-12-13：缺陷轴与评审轴的后端反查端点已落地并挂上，
+ *  这两行不再是「故意不在表里的待办」）：
+ *  · `defect`（缺陷）——`GET /defect-case-references?project_id=&case_type=&case_id=`
+ *    （`defect/services.py:1280-1346` 的 `defect_case_references`）。适用于
+ *    `DEFECT_CASE_TYPES` 那五类（`defect/models.py:70`）：**不含 `perf_case`** ——
+ *    压测用例根本挂不进缺陷，而这条端点对词表外的 `case_type` 是 pydantic pattern
+ *    当场 422（`defect/schemas.py:31` 由那五值生成的 `_CASE_TYPE_PATTERN`，
+ *    `:461` 挂在入参上），发出去恒 422 ⇒ 挂上就是一条恒失败的页签。
+ *    后端刻意不回空桶（空桶会被读成「没缺陷挂着它，放心删」），所以这一格只能由前端不发。
+ *  · `review`（评审）——`GET /review-case-references?project_id=&case_id=`
+ *    （`review/services.py:1356-1455` 的 `review_case_references`）。**只有 `functional_case`**：
+ *    关联表 `case_review_case` 的 `case_id` 只指向功能用例（`review/models.py:67-83`，
+ *    入注族里 `_validate_cases` / `_case_names` 一律按 `functional_case` 表校验，
+ *    `review/services.py:119-135`），别类对象物理上进不了这张表 ⇒ 发出去恒回空 = 假页签。
+ *    入参也没有 `case_type`（`review/schemas.py:455-464`），所以这一轴不需要传类型。
+ *  真出现「某类对象四轴都挂不上」时不发请求，走抽屉的 unsupported 分支说「暂不支持」，
+ *  **不 stub、不占位、不渲染空页签**：缺席就说不出口，画出来才是撒谎。 */
 const AXES: Array<{
   kind: ReferenceKind;
-  /** 哪些 objectType 有这一轴（空 = 一个都没有 ⇒ 整个抽屉没有页签）。 */
+  /** 哪些 objectType 有这一轴（空 = 一个都没有 ⇒ 不发请求、不画这一页）。 */
   appliesTo: readonly ReferenceObjectType[];
   fetch: (objectType: ReferenceObjectType, objectId: string, projectId: string) => Promise<ReferenceGroup>;
 }> = [
@@ -259,6 +391,15 @@ const AXES: Array<{
     // 只有 SCENARIO_AXIS_ENDPOINT 里那四类有场景轴。
     kind: "scenario", appliesTo: Object.keys(SCENARIO_AXIS_ENDPOINT) as ReferenceObjectType[],
     fetch: fetchScenarioAxis,
+  },
+  {
+    // 词表由后端 models 那一行给（不是前端挑的）：读源码而不是抄一份常量，抄的那份会在
+    // 后端加第六类可关联对象时悄悄落后 —— 落后的表现是「这类对象开抽屉没有缺陷页签」，
+    // 静默少功能。`references.test.ts` 读 `defect/models.py` 的 DEFECT_CASE_TYPES 钉相等。
+    kind: "defect", appliesTo: DEFECT_CASE_OBJECT_TYPES, fetch: fetchDefectAxis,
+  },
+  {
+    kind: "review", appliesTo: REVIEW_CASE_OBJECT_TYPES, fetch: fetchReviewAxis,
   },
 ];
 

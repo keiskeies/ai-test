@@ -8,7 +8,7 @@
 //     编排层把 projectId 设成必填正是因为这六条端点全按项目查（`api/references.ts:276`）：
 //     传空 = 问了一个不存在的项目，后端回空桶，界面就会对着有引用的对象说「没有被任何对象引用」。
 //  ③ 回收分支的菜单里**没有**这一项（简报 §2 回收站裁定：回收行已被引用它的计划挡在恢复之外）。
-//  ④ 点 A → 关 → 点 B，第二次的两发都带 B 的 id。抽屉内部的 seq 作废只防「A 的回包晚到」，
+//  ④ 点 A → 关 → 点 B，第二次每一发都带 B 的 id。抽屉内部的 seq 作废只防「A 的回包晚到」，
 //     防不了**调用方把行对象换错了** —— 那是另一个 bug，只能在调用方这一侧钉。
 //
 // 桩纪律：每站的 fetch 桩照抄本站那个测试文件的写法（列表/元数据/成员都照常回包），
@@ -59,9 +59,9 @@ const resp = (json: unknown, status = 200) =>
   ({ ok: status < 400, status,
     json: async () => JSON.parse(JSON.stringify(json)) as unknown }) as unknown as Response;
 
-/** 两轴都答「取到了、可读、**有**一条引用」。刻意不答零：两轴全零时抽屉整块走
+/** 各轴都答「取到了、可读、**有**一条引用」。刻意不答零：全轴为零时抽屉整块走
  *  `references-empty`（连页签条都不画，理由见 ReferencesDrawer.tsx:209-219 那段注释），
- *  那时「有没有场景页签」这件事在界面上根本没有承载物，③④ 两档就测不到了。
+ *  那时「有没有某一页签」这件事在界面上根本没有承载物，③④ 两档就测不到了。
  *  计划轴的组必须带**被查对象的 id** 才认得到（编排层按 subject_id 找组）。 */
 function refsFor(objectId: string): Response {
   return resp({ groups: [{ subject_id: objectId, count: 1,
@@ -69,10 +69,24 @@ function refsFor(objectId: string): Response {
 }
 const SCENARIO_REFS = { items: [{ scenario_id: "sc1", scenario_name: "下单主链路", step_keys: ["k1"] }],
   details_hidden: false };
+// F-10 两条新轴的桩。字段名逐字照后端 Out（`defect/schemas.py:465-478` /
+// `review/schemas.py:467-483`），**不给 step_keys**：那两轴的响应体里就没有这一项，
+// 补一个空数组等于冒充「有『命中步骤』这一列」，抽屉正是靠这个键的有无决定画不画那列
+// （判据在 ui/ReferencesDrawer.tsx 的 hasStepKeys）。status / result 用词表内的真码，
+// 中文由 api/defect.ts 的 STATUS_META 与 api/review.ts 的 RESULT_META 翻，本文件不写第二份。
+const DEFECT_REFS = { total: 1, details_hidden: false,
+  items: [{ defect_id: "d7", num: 12, title: "下单金额算错", status: "in_process" }] };
+const REVIEW_REFS = { total: 1, details_hidden: false,
+  items: [{ review_id: "r4", num: 3, name: "v1.2 冒烟评审", result: "pass" }] };
 
-/** 抽屉两轴的桩。放在每站桩的**最前**：两轴 URL（`POST /plan-case-refs` 与三条
- *  `GET /{scenario|ui-case|adb-case}-references`）和那些站的列表 URL 并不重叠，但放末尾
- *  会被前面的兜底分支或那句 throw 吃掉，红成「页面坏了」。命中就记账进 reqs。 */
+/** 抽屉四条轴的桩。放在每站桩的**最前**：四条轴 URL 和各站的列表 URL 并不重叠，但放末尾
+ *  会被前面的兜底分支或那句 throw 吃掉，红成「页面坏了」。命中就记账进 reqs。
+ *
+ *  **这一支必须认全四条轴**，否则是假绿而不是假红：三站（scenes / uiCases / adbCases）的
+ *  桩在没命中时直接 `throw` 且**不记账**（另两站的兜底是先 `reqs.push` 再 throw），
+ *  于是「新轴发了但桩不认」在这里的表现是 `refReqs()` 少一发而 `toHaveLength` 恰好等于
+ *  旧值 —— 数着绿，实际页面发了一条没人应门、当场抛错的请求。缺陷轴那条走 `silent: true`
+ *  连弹示都没有。所以本文件改轴数的正确顺序是**先补这一支，再改数字**。 */
 function refsBranch(url: string, method: string, body: Record<string, unknown> | undefined): Response | null {
   if (url.includes("/plan-case-refs") && method === "POST") {
     reqs.push({ url, method, body });
@@ -83,14 +97,30 @@ function refsBranch(url: string, method: string, body: Record<string, unknown> |
     reqs.push({ url, method });
     return resp(SCENARIO_REFS);
   }
+  if (url.includes("/defect-case-references?") && method === "GET") {
+    reqs.push({ url, method });
+    return resp(DEFECT_REFS);
+  }
+  if (url.includes("/review-case-references?") && method === "GET") {
+    reqs.push({ url, method });
+    return resp(REVIEW_REFS);
+  }
   return null;
 }
 
-/** 引用轴那几发（列表/成员/元数据混进来会稀释断言）。三端点都以 `-references?` 收尾，
+/** 引用轴那几发（列表/成员/元数据混进来会稀释断言）。四端点都以 `-references?` 收尾，
  *  计划轴是 plan-case-refs —— 写这个匹配时注意 `scenario-references` 里 case 是可选的，
  *  少写一条横线就静默漏掉场景轴（本文件第一版就这么漏过，症状是「只发了一发」）。 */
 function refReqs(): Req[] {
   return reqs.filter((r) => r.url.includes("plan-case-refs") || r.url.includes("-references?"));
+}
+
+/** **只有场景轴**那几发。F-10 之后「不该发的那一发」不再等于「任何 `-references?`」——
+ *  缺陷轴与评审轴的 URL 也以 `-references?` 收尾，功能用例站现在就正当地发着两条。
+ *  所以凡是要钉「这类对象没有场景轴」的负向断言，必须用这一支而不是宽的那个，
+ *  否则要么红成假红（功能用例），要么把「三轴齐发」误杀。 */
+function scenarioAxisReqs(): Req[] {
+  return reqs.filter((r) => /\/(scenario|ui-case|adb-case)-references\?/.test(r.url));
 }
 
 /** **当前展开的那层行菜单**。antd Dropdown 的浮层是挂在 body 末尾的 portal，且默认
@@ -236,7 +266,9 @@ describe("scenes.tsx 行菜单「查看引用」", () => {
     await screen.findByTestId("scene-row-name");
     await openMenu(() => screen.getAllByTestId("scene-row-actions-more"), "scene-row-refs");
     fireEvent.click(menuItem("scene-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    // F-10 起这一站三轴齐发：计划 + 场景 + **缺陷**（`defect/models.py` 的 DEFECT_CASE_TYPES
+    // 五值含 scenario）。少一发就是少问了一遍「谁还引用它」。
+    await waitFor(() => expect(refReqs()).toHaveLength(3));
     const plan = refReqs().find((r) => r.url.includes("/plan-case-refs"))!;
     expect(plan.method).toBe("POST");
     // 计划轴的对象 id 住在 **body**（subject_ids 是批量口径，抽屉一次只问一个 ⇒ 单元素数组）
@@ -294,13 +326,15 @@ describe("uiCases.tsx 行菜单「查看引用」", () => {
     }) as unknown as typeof fetch;
   }
 
-  it("非回收行两轴齐发；回收行菜单里没有这一项", async () => {
+  it("非回收行三轴齐发；回收行菜单里没有这一项", async () => {
     mockUiCases({ normal: [uiCase("c1")], recycled: [uiCase("c9", { status: "recycled" })] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await screen.findByTestId("ui-case-row-name");
     await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs");
     fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    // F-10：本站三轴（计划 + ui-case 场景轴 + 缺陷）。轴数由 api/references.ts 的 AXES 决定，
+    // 这里是它在**调用方**那一侧的对账点：编排层加了轴而这里没跟上，就是抽屉少一个页签。
+    await waitFor(() => expect(refReqs()).toHaveLength(3));
     expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
       .toEqual({ project_id: "p1", subject_type: "ui_case", subject_ids: ["c1"] });
     expect(refReqs().find((r) => r.url.includes("/ui-case-references"))!.url)
@@ -313,20 +347,20 @@ describe("uiCases.tsx 行菜单「查看引用」", () => {
     expect(lastMenu().textContent, "这一层菜单里冒出了查看引用").not.toContain("查看引用");
   });
 
-  it("点 A → 关 → 点 B：第二次的两发都带 B 的 id（调用方换对象的防串钉）", async () => {
+  it("点 A → 关 → 点 B：第二次每一发都带 B 的 id（调用方换对象的防串钉）", async () => {
     mockUiCases({ normal: [uiCase("cA", { name: "甲用例" }), uiCase("cB", { name: "乙用例" })], recycled: [] });
     render(<MemoryRouter><UiCasesPage /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByTestId("ui-case-row-name")).toHaveLength(2));
     await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs", 0);
     fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3));
     await screen.findByTestId("references-tabs");
     expect(drawerHeader().textContent).toContain("甲用例");
     await closeDrawer();
     reqs = [];
     await openMenu(() => screen.getAllByTestId("ui-case-row-actions-more"), "ui-case-row-refs", 1);
     fireEvent.click(menuItem("ui-case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3));
     expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
       .toEqual({ project_id: "p1", subject_type: "ui_case", subject_ids: ["cB"] });
     const scen = refReqs().find((r) => r.url.includes("/ui-case-references"))!.url;
@@ -369,12 +403,12 @@ describe("adbCases.tsx 行菜单「查看引用」", () => {
     await screen.findByTestId("adb-case-row-name");
     await openMenu(() => screen.getAllByTestId("adb-case-row-actions-more"), "adb-case-row-refs");
     fireEvent.click(menuItem("adb-case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3)); // F-10：+ 缺陷轴
     expect(refReqs().find((r) => r.url.includes("/plan-case-refs"))!.body)
       .toEqual({ project_id: "p1", subject_type: "adb_case", subject_ids: ["c1"] });
     expect(refReqs().find((r) => r.url.includes("/adb-case-references"))!.url)
       .toContain("/api/v1/adb-case-references?project_id=p1&case_id=c1");
-    // 抽屉每页只挂一次（挂进 render 里就会是每行一份 → 每行都会自己发两发）
+    // 抽屉每页只挂一次（挂进 render 里就会是每行一份 → 每行都会自己发整套轴）
     await screen.findByTestId("references-tabs");
     expect(document.querySelectorAll(".ant-drawer")).toHaveLength(1);
   });
@@ -428,11 +462,19 @@ describe("performanceCases.tsx 行菜单「查看引用」", () => {
     expect(refReqs()[0].url).toContain("/api/v1/plan-case-refs");
     expect(refReqs()[0].body)
       .toEqual({ project_id: "p1", subject_type: "perf_case", subject_ids: ["c1"] });
-    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）
+    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）。
+    // F-10 之后这一句**故意仍用宽的 `-references?`** 而不是 scenarioAxisReqs()：本站两类
+    // 附加轴都不该发（场景轴：SCENARIO_AXIS_ENDPOINT 没有 perf_case 这一键；缺陷轴：
+    // DEFECT_CASE_TYPES 五值不含 perf_case，发出去是恒 422 而不是恒空 —— 见
+    // api/references.ts 的 DEFECT_CASE_OBJECT_TYPES 依据）。宽匹配在这里覆盖面更大、
+    // 且不会误杀，与功能用例站**必须**换成窄匹配正好相反（那边缺陷轴是真要发的）。
     expect(reqs.some((r) => r.url.includes("-references?"))).toBe(false);
     const tabs = await screen.findByTestId("references-tabs");
     expect(within(tabs).getByTestId("references-tab-plan")).toBeTruthy();
     expect(within(tabs).queryByTestId("references-tab-scenario")).toBeNull();
+    // F-10 新增的一页也不许出现在这一站：perf_case 不在 DEFECT_CASE_TYPES 里，
+    // 画一个查不了的页签 = 谎称「查过了、没人引用」（与上面那句请求侧断言配对）。
+    expect(within(tabs).queryByTestId("references-tab-defect")).toBeNull();
   });
 
   it("回收站行只有主操作「恢复」，没有 ⋯、没有「查看引用」", async () => {
@@ -450,9 +492,10 @@ describe("performanceCases.tsx 行菜单「查看引用」", () => {
   });
 });
 
-// ── CaseList.tsx（接口详情页的用例页签）：api_case ⇒ 两轴都发 ───────────────────
+// ── CaseList.tsx（接口详情页的用例页签）：api_case ⇒ 三轴都发 ─────────────────
 // api_case **在** SCENARIO_AXIS_ENDPOINT 里（api/references.ts:191，idParam=case_id），
-// 所以这一站和 perf/functional 相反：**两轴都要发**，少一发就是少问了一遍「谁还引用它」。
+// 所以这一站和 perf 相反：**该发的轴都要发**，少一发就是少问了一遍「谁还引用它」。
+// （functional 不是「少发」那一类：它没有场景轴，但 F-10 起有缺陷轴与评审轴，见下面那一节。）
 //
 // 这一站另有一条别的站没有的形状：`acts` 只剩一个把手时它画一颗裸钮（不画 ⋯），
 // 一个都没有时整格 return null。加了「查看引用」之后：
@@ -498,7 +541,7 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
     await screen.findByTestId("case-row-actions");
     await openMenu(() => screen.getAllByTestId("case-row-actions-more"), "case-row-refs");
     fireEvent.click(menuItem("case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3)); // F-10：+ 缺陷轴
     const plan = refReqs().find((r) => r.url.includes("/plan-case-refs"))!;
     expect(plan.method).toBe("POST");
     expect(plan.body).toEqual({ project_id: "p1", subject_type: "api_case", subject_ids: ["c1"] });
@@ -521,9 +564,9 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
     expect(menuItem("case-row-refs"), "⋯ 里少了查看引用").toBeTruthy();
     // 反证：这层菜单里**没有**「回收」——它在 primary 位。掉进 ⋯ 就说明主操作换了人。
     expect(menuItem("case-del"), "回收掉进 ⋯ 里 = 查看引用成了主操作").toBeNull();
-    // 它确实只是读面动作：点开之后两发都是引用查询，一条写请求都没有。
+    // 它确实只是读面动作：点开之后每一发都是引用查询，一条写请求都没有。
     fireEvent.click(menuItem("case-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3)); // F-10：两发 → 三发，仍然全是读面
     expect(reqs.some((r) => r.url.split("?")[0].endsWith("/delete"))).toBe(false);
   });
 
@@ -535,7 +578,7 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
     expect(bare.textContent).toContain("查看引用");
     expect(screen.queryByTestId("case-row-actions-more")).toBeNull();
     fireEvent.click(bare);
-    await waitFor(() => expect(refReqs()).toHaveLength(2));
+    await waitFor(() => expect(refReqs()).toHaveLength(3)); // F-10：+ 缺陷轴
   });
 
   it("回收行菜单里没有「查看引用」，一条引用请求都不发", async () => {
@@ -551,7 +594,9 @@ describe("CaseList.tsx 行菜单「查看引用」", () => {
   });
 });
 
-// ── functionalCases：functional_case ⇒ **只有计划轴**，不发场景轴 ────────────────
+// ── functionalCases：functional_case ⇒ 计划 + 缺陷 + 评审，**不发场景轴** ─────────
+// F-10 之前这一站是全站唯一「只有一发」的站（只有计划轴）。现在它是全站唯一**有评审轴**的
+// 站：`review/models.py:67-83` 的 case_review_case 只把 case_id 指向功能用例。
 // 与 perf 同一条依据：api/references.ts:190-195 的 SCENARIO_AXIS_ENDPOINT 只有
 // api_case / scenario / ui_case / adb_case 四个键，没有 functional_case —— 功能用例
 // 物理上没法被场景步骤引用，发出去恒回空 ⇒ 恒空页签是假话。
@@ -610,20 +655,35 @@ describe("functionalCases.tsx 行菜单「查看引用」", () => {
     localStorage.setItem("tp.listCols.functional_case", JSON.stringify({ hidden: [] }));
   }
 
-  it("点开 → 只发计划轴一发，页签条里只有「计划」", async () => {
+  it("点开 → 发计划 / 缺陷 / 评审三发，页签条里没有「场景」", async () => {
     mockFc({ normal: [fcRow("c1")], recycled: [] });
     render(<MemoryRouter><FunctionalCasesPage /></MemoryRouter>);
     await screen.findByTestId("fc-row-open");
     await openMenu(() => screen.getAllByTestId("fc-row-actions-more"), "fc-row-refs");
     fireEvent.click(menuItem("fc-row-refs") as HTMLElement);
-    await waitFor(() => expect(refReqs()).toHaveLength(1));
-    expect(refReqs()[0].url).toContain("/api/v1/plan-case-refs");
-    expect(refReqs()[0].body)
+    // 这条的**结论**在 F-10 变了，不是数字漂移：改前功能用例只有计划轴一发包，
+    // 现在多了缺陷轴与评审轴（`review/models.py` 的 case_review_case 只指向功能用例 ⇒
+    // 这一类是全站唯一有评审轴的；缺陷词表五值也含 functional_case）。
+    await waitFor(() => expect(refReqs()).toHaveLength(3));
+    const plan = refReqs().find((r) => r.url.includes("/plan-case-refs"))!;
+    expect(plan.body)
       .toEqual({ project_id: "p1", subject_type: "functional_case", subject_ids: ["c1"] });
-    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）
-    expect(reqs.some((r) => r.url.includes("-references?"))).toBe(false);
+    // 缺陷轴带 case_type（后端入参有这一项），评审轴**不带**（那张关联表只有一种对象，
+    // 传了是多余参数）—— 两条的 URL 形状不同是有意的，各自钉住。
+    const defect = refReqs().find((r) => r.url.includes("/defect-case-references"))!;
+    expect(defect.url).toContain("case_type=functional_case");
+    expect(defect.url).toContain("case_id=c1");
+    const review = refReqs().find((r) => r.url.includes("/review-case-references"))!;
+    expect(review.url).toContain("case_id=c1");
+    expect(review.url).not.toContain("case_type");
+    // 场景轴一发都不许有（恒空页签 = 谎称「查过了、没人引用」）。
+    // **必须用窄匹配** scenarioAxisReqs()：本站正当发着两条 `-references?`，
+    // 拿宽的那个匹配会红成「发了不该发的」，而真相是发了该发的。
+    expect(scenarioAxisReqs()).toHaveLength(0);
     const tabs = await screen.findByTestId("references-tabs");
     expect(within(tabs).getByTestId("references-tab-plan")).toBeTruthy();
+    expect(within(tabs).getByTestId("references-tab-defect")).toBeTruthy();
+    expect(within(tabs).getByTestId("references-tab-review")).toBeTruthy();
     expect(within(tabs).queryByTestId("references-tab-scenario")).toBeNull();
     expect(drawerHeader().textContent).toContain("用例c1");
   });
