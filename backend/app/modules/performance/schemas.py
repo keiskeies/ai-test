@@ -176,6 +176,17 @@ class PerfCaseOut(BaseModel):
     last_run_id: str | None = None
     last_run_status: str | None = None
     last_run_at: str | None = None
+    # F-16 列表「报告数」列。**三态，不是 int**：
+    #   > 0 —— 有报告，数字是 perf_run 的真行数；
+    #   0   —— 查过，确实一份都没有（合法的零，不是缺数据；画 `0`）；
+    #   None —— 这一份读面没算过它，含两种情形：
+    #           ① 调用方缺 `performance:report:read`（列表门是 `performance:case:read`，
+    #              两枚位可以一个有一个无，见 services.perf_case_list 的 match_perm 分支）；
+    #           ② 调用方不是列表端点 —— perf_case_get / create / update / copy / convert
+    #              等复用 `_case_out` 的读面都不填这一项。
+    # 缺权限**不许**塌成 0：那是把「看不见」说成「没有」，正是三态口径禁止的混淆
+    # （CLAUDE.md「拿不到总数不画数字」）；前端按 null 画 NO_DATA、按 0 画 0。
+    run_count: int | None = None
     # 0095 场景化一族（G07/G08）：source 决定负载形状由谁定义；source != request 时
     # 上面的 method/url/headers/body 是占位快照，前端不许当"请求内容"展示（models.py 同口径）。
     source: str = "request"

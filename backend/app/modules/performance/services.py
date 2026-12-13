@@ -23,10 +23,11 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from pydantic import ValidationError
-from sqlalchemy import column, or_, select, table
+from sqlalchemy import column, func, or_, select, table
 
 from app.core.db import new_id
 from app.core.errors import ApiError, Page, paginate, paginate_page
+from app.core.permissions import match_perm
 from app.core.registry import REGISTRY
 from app.core.service import ServiceResult, ensure_project_access, service
 from app.core.versioning import assert_version, resolve_version_id, version_names
@@ -108,8 +109,46 @@ async def _env_names(db, env_ids: set[str]) -> dict[str, str]:
     return {e: n for e, n in rows}
 
 
+async def _run_counts(db, case_ids: set[str]) -> dict[str, int]:
+    """F-16 列表「报告数」：一页一次 `GROUP BY`，**不许逐行查**。
+
+    形状逐字照 `_env_names`（同族先例，「一页一次 IN」）：空集合直接返回 `{}`——把空 IN
+    发给 MySQL 是 `IN (NULL)` 那种「语法过了但永远查不到」的假查；`sorted()` 让 SQL 文本
+    可复现（同 `_env_names:106`），否则同一条请求两次生成两种 SQL 文本，缓存与日志对不上。
+
+    为什么这一列不能像「最近结果」那样逐行查：`perf_case_list` 已经在
+    `items=[await _case_out(...) for c in page.items]` 里每行发一条 `_last_run`
+    （那是改前就有的账，本任务不修，理由见 `_last_run` docstring），报告数是**第二笔**
+    ——同一页上叠两个 N+1 等于把「列表变慢」从一条 SQL/行变成两条，而它没有任何
+    「必须逐行才能算」的理由（COUNT 天生可聚合）。
+
+    零份的用例在 GROUP BY 结果里根本没有那一行，所以「跑过几次」的三态只能由**这一层的参数
+    本身**表达：调用方传 dict = 「这一页查过了」⇒ 缺席的 case_id 是真 0；调用方传 None
+    （或缺省不传）= 「这一份读面没算它」⇒ 出参 `run_count=None`。把缺席一律读成 None 会
+    把「确实零份」说成「没查」，一律读成 0 会把「无权限」说成「没有」——两种都是撒谎，
+    三态口径见 schemas.PerfCaseOut.run_count 的注释。
+    """
+    if not case_ids:
+        return {}
+    rows = (await db.execute(
+        select(PerfRun.case_id, func.count())
+        .where(PerfRun.case_id.in_(sorted(case_ids)))
+        .group_by(PerfRun.case_id))).all()
+    return {cid: n for cid, n in rows}
+
+
 async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None,
-                    env_names: dict[str, str] | None = None) -> schemas.PerfCaseOut:
+                    env_names: dict[str, str] | None = None,
+                    run_counts: dict[str, int] | None = None) -> schemas.PerfCaseOut:
+    """一条 PerfCase → 出参。三个可选参数都是「列表端点在循环外先批量查好、逐行只查表」
+    的回填集（D295 版本名 / 环境名 / F-16 报告数），单行调用方一律不传 = 各列不填或现查。
+
+    `run_counts` 与其他两个的**区别**要说清（不然会被照抄成第三种）：vnames/env_names 缺席
+    时这里会自己补查一次（查不到就是 None，一个真实的「没绑定环境」），而 run_counts 缺席时
+    **不补查** —— 那一列的门是 `performance:report:read`，与这里的 db 无关；单行读面
+    （get/create/update/copy/convert）本来就不该给这个数，缺位补查等于绕开那枚位白拿一个数。
+    见 `perf_case_list` 里 match_perm 那一支。
+    """
     last = await _last_run(db, c.id)
     # D295：版本名。列表传已查好的 map（一页一次 IN），单行调用由此处补查一次。
     if vnames is None:
@@ -132,6 +171,9 @@ async def _case_out(db, c: PerfCase, vnames: dict[str, str] | None = None,
         last_run_id=last.id if last else None,
         last_run_status=last.status if last else None,
         last_run_at=schemas.iso(last.created_at) if last else None,
+        # F-16 三态在这里收口：dict 传了 → 缺席就是真 0（GROUP BY 里没有那一行 = 一份都没有）；
+        # dict 没传 → None（这一份读面没算它）。两种「拿不到」的措辞不同，出参也必须不同。
+        run_count=None if run_counts is None else run_counts.get(c.id, 0),
         source=c.source or "request", jmx_file_id=c.jmx_file_id,
         thread_groups=[dict(g) for g in (c.thread_groups or [])],
         csv_files=[dict(f) for f in (c.csv_files or [])],
@@ -553,7 +595,18 @@ async def perf_case_list(payload: schemas.PerfCaseListIn, ctx) -> ServiceResult:
                            cursor=payload.cursor, size=payload.size))
     vnames = await version_names(ctx.db, payload.project_id, {c.version_id for c in page.items})
     env_names = await _env_names(ctx.db, {c.env_id for c in page.items if c.env_id})
-    return Page(items=[await _case_out(ctx.db, c, vnames, env_names) for c in page.items],
+    # F-16「报告数」跨两枚权限位：本页的门是 performance:case:read（上面 ctx.require），
+    # 而报告列表的门是 performance:report:read（perf_run_list）。两枚可以一个有一个无，
+    # 所以这里**必须**用 match_perm 而不是 ctx.require —— 后者缺位抛 403，会把整页打死，
+    # 而缺位只该让这一列为空（三态里的 None），列表照常 200。
+    # 判位的写法与本仓同族先例一致：adb_test/device_services.py:908 `may_see =
+    # match_perm(ctx.perms, ...)`（「明细按读位给不给、整请求不放行」的同一把尺）。
+    # 没有报告读位的人看到「报告数 7」却点不进任何报告，是把权限裂缝画成 UI bug。
+    may_read_runs = match_perm(ctx.perms, "performance:report:read")
+    run_counts = (await _run_counts(ctx.db, {c.id for c in page.items})
+                  if may_read_runs else None)
+    return Page(items=[await _case_out(ctx.db, c, vnames, env_names, run_counts)
+                       for c in page.items],
                 next_cursor=page.next_cursor, total=page.total)
 
 
