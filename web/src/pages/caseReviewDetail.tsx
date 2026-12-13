@@ -30,6 +30,9 @@ import EmptyState from "../ui/EmptyState";
 import { MAX_SELECT_ALL, fetchAllIds } from "../shared/selectAll";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
+// F-6：单条结论改走评审工作台（左看用例、右下结论、可连续评）。小弹窗留给出
+// 批量结论（批量没有「这一条的用例内容」可看，队列也不成立），所以两个都在。
+import ReviewWorkbench from "./caseReview/ReviewWorkbench";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 type Action = "suggestion" | "pass" | "fail";
@@ -104,6 +107,10 @@ function Detail({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
 
   const [submitTarget, setSubmitTarget] = useState<ReviewCaseRow | null>(null);
+  // F-6 评审工作台。start 必须在**打开那一刻**算定并冻结（存在 state 里而不是每次渲染
+  // 现算）：弹窗开着时 rows 会因回执更新，届时「第一条 pending」可能变成 0，
+  // 现算就把评审人从第 7 条拽回第 1 条。
+  const [workbench, setWorkbench] = useState<{ start: number } | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
   // 1.6 批量不通过：专用意见弹窗（fail 无意见后端 422，弹窗先立门）
   const [batchFailOpen, setBatchFailOpen] = useState(false);
@@ -186,6 +193,22 @@ function Detail({ id }: { id: string }) {
       } catch { setMembers([]); }
     })();
   }, [pid]);
+
+  /** F-6：这一行的「评审」点不点得动 = 有没有结论写位 **且** 分派给我/我是管理员/还没分派。
+   *  行入口与页头「逐条评审」共用这一个谓词（两份判断 = 两个真相，页头会摆出行里点不动的钮）。
+   *  逐字沿用原列内联写法，只是把它从 render 里提出来。 */
+  function canReviewRow(r: ReviewCaseRow): boolean {
+    return canSubmit && (r.reviewers.length === 0 || user?.is_system_admin
+      || r.reviewers.some((x) => x.user_id === user?.id));
+  }
+
+  /** F-6 打开工作台：start 在这里算定。传 row = 停在这一条（行入口）；不传 = 第一条 pending
+   *  且没有 pending 时停在第一条（页头「逐条评审」——全评完再点也要看得见结论，不是没反应）。 */
+  function openWorkbench(row?: ReviewCaseRow): void {
+    const at = row ? rows.findIndex((x) => x.case_id === row.case_id) : -1;
+    const firstPending = rows.findIndex((x) => x.result === "pending");
+    setWorkbench({ start: at >= 0 ? at : Math.max(0, firstPending) });
+  }
 
   async function submitOne(target: ReviewCaseRow, action: Action, comment: string): Promise<void> {
     setBusy(true);
@@ -380,6 +403,13 @@ function Detail({ id }: { id: string }) {
         <Button type="primary" data-testid="review-detail-start" loading={busy}
           onClick={() => void startReview()}>开始评审</Button>
       )}
+      {/* F-6 逐条评审：从第一条待评审进工作台。三个前提缺一不可——
+          · 有结论写位（缺位不渲染，本仓口径不是置灰）；
+          · 这一页取到了行（rows 为空 = 队列不成立，按钮点了没反应就是假门）。
+          刻意不看 review.status：not_started 也能先批几条，「开始评审」只是状态位。 */}
+      {canSubmit && rows.length > 0 && (
+        <Button data-testid="review-detail-workbench" onClick={() => openWorkbench()}>逐条评审</Button>
+      )}
       <Button icon={<ArrowLeftOutlined />} onClick={() => nav("/reviews")}>返回列表</Button>
       <Button icon={<ReloadOutlined />} onClick={() => void load()}>刷新</Button>
     </>}>
@@ -507,12 +537,13 @@ function Detail({ id }: { id: string }) {
               // 行操作合并（规范 §3.1）：评审是这一行的主动作，但只有「分派给我 / 我是管理员 /
               // 还没分派」才点得动——点不动的入口不摆假门（§11 权限），退回把「历史」这条
               // 人人都能看的查看动作提为主操作，其余进 ⋯。菜单序：查看 → 修改 → 危险。
-              const canReview = canSubmit && (r.reviewers.length === 0 || user?.is_system_admin
-                || r.reviewers.some((x) => x.user_id === user?.id));
+              const canReview = canReviewRow(r);
               return (
                 <RowActions testId="review-row-actions"
                   primary={canReview
-                    ? { label: "评审", testId: "review-case-submit", onClick: () => setSubmitTarget(r) }
+                    // F-6：主操作改开评审工作台（停在这一条）。只换 onClick——testId、
+                    // label、列宽 96 与 ⋯ 里那几项一个字没动（product 门认这套形状）。
+                    ? { label: "评审", testId: "review-case-submit", onClick: () => openWorkbench(r) }
                     : { label: "历史", testId: "review-case-history", onClick: () => void openHistory(r) }}
                   items={[
                     ...(canReview ? [{ key: "history", label: "历史",
@@ -555,6 +586,18 @@ function Detail({ id }: { id: string }) {
         title={"评审：" + (submitTarget?.case_name ?? "")}
         busy={busy} onClose={() => setSubmitTarget(null)}
         onSubmit={(action, comment) => submitOne(submitTarget!, action, comment)} />
+
+      {/* F-6 评审工作台：队列就是这一页的 rows（顺序原样交给它，见该文件表头裁定）。
+          onResult 只就地改 result —— 不整页重拉：重拉会把 rows 换成服务端序，
+          而工作台正拿着这份顺序数「第 i / n 条」，中途换队列就是两套真相。
+          通过率与「已出结论」是服务端读时聚合（本文件表头口径），页面自己算不出来，
+          所以 onClosed（任何关闭路径都会响）补一次 load()。 */}
+      <ReviewWorkbench open={workbench !== null} projectId={pid} reviewId={id}
+        queue={rows} startIndex={workbench?.start ?? 0}
+        onResult={(r) => setRows((xs) => xs.map((x) => (x.case_id === r.case_id ? r : x)))}
+        onOpenCase={(cid) => nav("/functional/cases/" + cid)}
+        onClose={() => setWorkbench(null)}
+        onClosed={() => void load()} />
       <SubmitModal open={batchOpen} title={"批量评审 " + selected.length + " 条用例"}
         busy={busy} onClose={() => setBatchOpen(false)}
         onSubmit={(action, comment) => submitBatch(action, comment)} />

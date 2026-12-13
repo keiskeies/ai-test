@@ -38,6 +38,23 @@ const RCASE: ReviewCaseRow = {
 
 const calls: { url: string; method: string; body: unknown }[] = [];
 
+// ── F-6 评审工作台的三条从属读面 ──────────────────────────────────────────────
+// 行首「评审」现在开的是 ReviewWorkbench，它进场就并发问用例体 / 关联缺陷 / 依赖 / 附件
+// （见 `pages/caseReview/ReviewWorkbench.tsx` 表头的「前端编排，不新建聚合端点」）。
+// 本文件的桩对未 mock 的 URL 是**直接抛**的，漏一条 = 那一块画成错误态。这里给的是
+// 最小形状：下面那条用例只断 POST 的 url 与 body，但**用例体必须带 steps** ——
+// 内容没到手时结论钮是 disabled（看不见不许下结论），少这一条就点不动，
+// 红起来像「行首提交坏了」，其实坏的是桩（同本文件 distribution 那条桩的教训）。
+const WB_CASE = { id: "c1", num: 100001, project_id: "p1", module_id: null, template_id: "tpl1",
+  name: "登录成功", priority: "P2", description: null, precondition: null,
+  steps: [{ desc: "输入正确账号密码", expected: "跳到工作台" }], remark: null,
+  case_status: "prepare", recycled: false, custom_fields: {}, owner_id: null, owner_name: null,
+  tags: [], created_by: null, created_by_name: null, updated_by: null, updated_by_name: null,
+  created_at: null, updated_at: null };
+/** 词表内的缺陷状态码（`api/defect.ts` STATUS_META 的 new = 新建）。 */
+const WB_DEFECTS = { items: [{ link_id: "l1", defect_id: "d1", num: 9001, title: "下单金额算错",
+  status: "new", priority: "P1", severity: null, recycled: false, handle_user_id: null }], total: 1 };
+
 // D221：评审页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 case_review，否则工具栏按「本页不支持」画——
 // 那会把「桩没 mock 到」演成「功能不存在」。
@@ -80,6 +97,18 @@ function mockBackend(): void {
         custom_fields: {}, created_by: null, created_by_name: null, updated_by: null,
         updated_by_name: null, created_at: null, updated_at: null }], total: 1 });
     }
+    // ── F-6 评审工作台的四发读面（见上面 WB_CASE 的注释）。三条都排在
+    // `/functional-cases/c1/reviews` 那条**之前**，但认得比它更紧：详情那条路径后面紧跟 `?`，
+    // 反查那条是 `/reviews` 结尾，互不吃掉。
+    if (/\/functional-modules\/tree\?/.test(url) && method === "GET") {
+      return resp(200, { tree: [], recycled: [] });
+    }
+    if (/\/functional-cases\/[^/?]+\?/.test(url) && method === "GET") return resp(200, WB_CASE);
+    if (url.includes("/defect-links") && method === "GET") return resp(200, WB_DEFECTS);
+    if (url.includes("/relations") && method === "GET") {
+      return resp(200, { predecessors: [], successors: [] });
+    }
+    if (url.includes("/attachments?") && method === "GET") return resp(200, { items: [] });
     if (url.endsWith("/case-reviews/batch-move") && method === "POST") {
       return resp(200, { moved: (body as { review_ids: string[] }).review_ids.length });
     }
@@ -198,8 +227,15 @@ describe("评审详情", () => {
     renderDetail();
     await waitFor(() => expect(screen.getByTestId("review-detail-title").textContent).toBe("登录评审"));
     expect(screen.getByText("登录成功")).toBeTruthy();
+    // F-6 之后行首「评审」开的是评审工作台，不再是那枚小 Modal（同文件 D342 那条走脑图
+    // 路径的仍用 review-submit-ok，那条照常绿就是它还在服务的证据）。这条测试的意图一个字
+    // 没变 —— 从行首提交 → 断 POST 的 url 与 body —— 只是提交动作换了地方：抽屉里点 rw-submit。
     fireEvent.click(screen.getByTestId("review-case-submit"));
-    const ok = await screen.findByTestId("review-submit-ok");
+    await screen.findByTestId("review-workbench");
+    // 工作台要先把这一条用例的内容读到手才允许下结论（rw-submit 在 blocked 时是 disabled），
+    // 所以这里必须接住那四发读面，否则「点了按钮却没发请求」会红在无关处。
+    const ok = await screen.findByTestId("rw-submit");
+    await waitFor(() => expect((ok as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(ok);
     await waitFor(() => {
       const c = calls.find((x) => x.method === "POST" && /\/case-reviews\/r1\/cases\/c1\/results$/.test(x.url));
