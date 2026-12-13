@@ -404,8 +404,10 @@ function ApiWorkbench() {
     } catch { /* toast 在 client */ } finally { setExporting(false); }
   }
 
-  // Ctrl+K 直达（T22）：#/api?def=<id>[&tab=case] 打开对应详情抽屉；
-  // 只认一次（deepRef latch），之后用户手动关抽屉不会被查询串「复活」。
+  // Ctrl+K 直达（T22）：#/api?def=<id>[&tab=case][&case=<用例>] 打开对应详情抽屉。
+  // 一次深链的意图收进**一枚** deepIntent（defId + tab + case）：抽屉开哪、落哪个页签、
+  // 用例列表定位哪条，三件事必须来自同一次进入，不能各自读活着的 sp（用户开着抽屉时
+  // 地址栏没动，但 sp 会被后来的导航换掉，读到旧意图=把用户后来的操作算成深链的指示）。
   // D47-b 步4b：列表改成页码模式后「第一页没有 ≠ 没有这条」——旧代码只认已加载行、
   // 翻页前 miss 只能装没看见；现在 miss 走**恰好一次** GET /api-definitions/{id}
   // （按 id 取回的形状与列表行同为 ApiDefOut），取到就开抽屉；取不到不编行，
@@ -417,9 +419,10 @@ function ApiWorkbench() {
     const v = sp.get("version_id");
     if (v) setGvVersion(v);
   }, [sp, setGvVersion]);
-  const deepRef = useRef({ consumed: false });
+  const deepRef = useRef<{ consumed: boolean; target: string | null }>({ consumed: false, target: null });
   const [firstLoaded, setFirstLoaded] = useState(false);
-  const [deepCase, setDeepCase] = useState(false);
+  const [deepIntent, setDeepIntent] = useState<{ defId: string; tab: string | null; caseId: string | null }>(
+    { defId: "", tab: null, caseId: null });
 
   // 模块子树集合要从**已到手**的树里算（subtreeIds 是纯内存 DFS）。load 自己也写 tree，
   // 把 tree 放进 load 依赖就是 D127 记过的回路（响应→新 tree→load 换身份→effect 重跑）；
@@ -550,14 +553,26 @@ function ApiWorkbench() {
   }
 
   useEffect(() => {
-    if (deepRef.current.consumed) return;
     const target = sp.get("def");
+    // 【锁按 target 记，不按「消费过一次」记】多页签壳按 pathname 复用 pane
+    // （`layout/shellTabsStore.ts` 的 rememberPane），所以 `/api` 这一页在整轮会话里
+    // 一直挂载：旧的无条件 latch 让**第二条** `?def=` 深链彻底没反应 —— 用户已经开着
+    // 接口管理，再从「接口用例」点「打开用例」，抽屉根本不开。L-4 的「落地即定位」
+    // 在这条最常见的路上会静默失效，所以把锁改成认 target：换目标就重新消费一次，
+    // 同一个 target 仍只认一次（手动关掉抽屉不会被查询串复活，原意不变）。
+    if (deepRef.current.consumed && deepRef.current.target === target) return;
     if (!target || !firstLoaded) return;
-    deepRef.current.consumed = true;
+    deepRef.current = { consumed: true, target };
+    // 进场意图在消费这一刻**一次**抓齐（tab 与 case 都只认带来那次的值）：
+    // sp 是活的，抽屉开着时再读它就会把用户后来的操作算成深链的指示。
+    const settle = (): void => {
+      const tab = sp.get("tab");
+      setDeepIntent({ defId: target, tab, caseId: tab === "case" ? sp.get("case") : null });
+    };
     const hit = defs.find((d) => d.id === target);
     if (hit) {
       setDetail(hit);
-      if (sp.get("tab") === "case") setDeepCase(true);
+      settle();
       return;
     }
     void (async () => {
@@ -565,10 +580,10 @@ function ApiWorkbench() {
         const d = await get<ApiDef>("/api-definitions/" + encodeURIComponent(target)
           + "?project_id=" + encodeURIComponent(pid));
         setDetail(d);
-        if (sp.get("tab") === "case") setDeepCase(true);
+        settle();
       } catch { /* client 已把后端原话 toast 出去；没有行就是没有行，绝不塞一条编的进抽屉 */ }
     })();
-    // defs 进依赖只为让命中判断看到已落地行；consumed latch 后本 effect 直接 return
+    // defs 进依赖只为让命中判断看到已落地行；锁记 target，同一条深链此后直接 return
   }, [sp, firstLoaded, defs, pid]);
 
   // ── D398：表头全选范围（复刻 MS「选择所有数据 / 选择可见数据」）───────────────
@@ -1722,7 +1737,12 @@ function ApiWorkbench() {
       </DrawerShell>
 
       {/* 详情抽屉：定义（只读 + 就地调试）/ 用例(N) / 场景引用(N)（D69，§11.4.3） */}
-      <DrawerShell open={detail !== null} onClose={() => { setDetail(null); setDeepCase(false); }}
+      <DrawerShell open={detail !== null} onClose={() => {
+        setDetail(null);
+        // 进场意图随抽屉一起作废：留着它，下次**点列表行**打开同一个接口还会被
+        // 深链拉回「用例」页签（旧代码的 setDeepCase(false) 就是管这件事的）。
+        setDeepIntent({ defId: "", tab: null, caseId: null });
+      }}
         destroyOnHidden
         title={detail ? detail.name : ""}
         extra={detail && (
@@ -1758,7 +1778,14 @@ function ApiWorkbench() {
       >
         {detail && (
           <DetailBody def={detail} envId={envId} canDebug={canDebug} perms={perms}
-            initialTab={deepCase ? "case" : "def"} onChanged={() => void reload()} />
+            initialTab={deepIntent.defId === detail.id && deepIntent.tab === "case" ? "case" : "def"}
+            onChanged={() => void reload()}
+            // L-4：同一串深链带来的用例 id。抽屉的用例 Tab 落地后由 CaseList 认这一行
+            // （标出来 + 滚过去）。此前 `?tab=case` 只把人丢在用例列表开头，跨页丢了
+            // 「我要看哪一条」——那条信息在 ApiCaseView 的行里本来就有。
+            // 判 `deepIntent.defId === detail.id`：定位意图属于带来它的那次进入，
+            // 抽屉后来开到别的接口上时，那条 id 已经不是这个接口的用例了。
+            locateCaseId={deepIntent.defId === detail.id ? deepIntent.caseId : null} />
         )}
       </DrawerShell>
 
@@ -1921,9 +1948,11 @@ function ApiWorkbench() {
 }
 
 /** 详情抽屉内容：定义只读渲染 + 就地调试；用例 Tab 复用 CaseList 并把数量回填到 Tab 文案。 */
-function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged }: {
+function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged, locateCaseId = null }: {
   def: ApiDef; envId: string | null; canDebug: boolean; perms: string[];
   initialTab?: "def" | "case" | "refs" | "mock" | "changes" | "relations"; onChanged: () => void;
+  /** L-4：`?case=` 带进来的用例 id，交给用例 Tab 定位（不透传就是跨页丢上下文）。 */
+  locateCaseId?: string | null;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [rows, setRows] = useState<number | null>(null);
@@ -2132,7 +2161,11 @@ function DetailBody({ def, envId, canDebug, perms, initialTab = "def", onChanged
       )}
       {tab === "case" && (
         <div data-testid="detail-cases">
-          <CaseList def={def} envId={envId} perms={perms} onCount={setRows} onChanged={onChanged} />
+          {/* L-4：这一跳是定位链的最后一环。`?case=` 一路从 ApiCaseView 传到 DeepIntent
+              再传到 DetailBody，若不交给 CaseList，参数就是个死串——比不带更糟，
+              它让人以为自己已经落在那条用例上（同类教训见 shared/deepLink.ts 表头）。 */}
+          <CaseList def={def} envId={envId} perms={perms} onCount={setRows} onChanged={onChanged}
+            locateCaseId={locateCaseId} />
         </div>
       )}
       {/* 场景引用（D69，§11.4.3）：只读事实，渲染形状照 adbCaseDetail 的引用区。

@@ -5,8 +5,9 @@
 // 回包逐条摆（跑了的与没跑的各说各话）、缺 api:case:read 一条请求不打。
 // 形状照 track.test.tsx；Select/Enter 把手照 api.test.tsx（rc-* 组件的交互坑两处都踩过）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useEffect } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { Modal } from "antd";
 
 Object.defineProperty(window, "matchMedia", {
@@ -112,6 +113,21 @@ function renderView(): void {
   render(<MemoryRouter><ApiCaseView /></MemoryRouter>);
 }
 
+/**
+ * 落地探针：把「到了哪个路径 + 地址上带了什么原文」报给测试。
+ *
+ * 用 `useLocation()` 而不是只记 pathname —— L-4 要钉的正是 query 那半句，
+ * 而只记路径的探针会对「丢了 case=」完全无感（那正是这条腿此前的盲区）。
+ * 记原文、不解析：编码形态（`encodeURIComponent` 有没有真被用上）也一并钉住。
+ */
+function LandedApi({ landed }: { landed: string[] }) {
+  const loc = useLocation();
+  useEffect(() => {
+    landed.push(loc.pathname + loc.search);
+  }, [loc, landed]);
+  return <div data-testid="landed-api" />;
+}
+
 describe("跨定义 CASE 视图消费链", () => {
   it("首屏一条 /api-case-view：project_id + current=1 + size=20；「共 37 条」来自服务端 total", async () => {
     stubFetch();
@@ -197,15 +213,28 @@ describe("跨定义 CASE 视图消费链", () => {
     expect(screen.getByTestId("apicase-empty-clear")).toBeTruthy();
   });
 
-  it("行主操作「打开用例」深链既有入口 /api?def=<id>&tab=case", async () => {
+  it("行主操作「打开用例」把两个 id 都带上：/api?def=<id>&tab=case&case=<id>（L-4）", async () => {
     stubFetch();
-    renderView();
+    const landed: string[] = [];
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Routes>
+          <Route path="/" element={<ApiCaseView />} />
+          {/* 落地探针：只报「到了 /api，地址上带了什么」。真接口页不属于这条腿。 */}
+          <Route path="/api" element={<LandedApi landed={landed} />} />
+        </Routes>
+      </MemoryRouter>,
+    );
     await waitFor(() => expect(document.querySelector(".ant-table-tbody")?.textContent).toContain("下单成功"));
     // RowActions 的主操作挂在每行；点第一行。
     const opens = screen.getAllByTestId("apicase-row-open");
     expect(opens.length).toBe(2);
-    // 不真导航（MemoryRouter 无路由），点了不炸即为 DOM 腿；href 语义由组件源码与 L6 挂载约定保证。
     fireEvent.click(opens[0]);
+    // L-4 之前这里只钉「点了不炸」，所以「丢掉用例 id」这件事没人能发现 ——
+    // 抽屉确实开了（tab=case 那半句一直是通的），丢的是「我要看哪一条」。
+    // 取末条：探针挂载时先记过一条 `/api?def=<id>&tab=case&case=<id>` 之外的初址。
+    await waitFor(() => expect(landed[landed.length - 1])
+      .toBe("/api?def=d1&tab=case&case=c1"));
   });
 
   it("勾 2 行 → 批量执行 → 确认 → POST /api-cases/batch-run 恰好带这 2 个 id（env_id 不给）", async () => {

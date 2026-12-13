@@ -27,6 +27,7 @@ import { perfApi, type PerfCaseConvertOut } from "./performance";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
+import { useRowDeepLink } from "../shared/deepLink";
 import ModalShell from "../ui/ModalShell";
 import type { ColumnsType } from "antd/es/table";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -210,9 +211,16 @@ export function ScenarioRefsBlockModal({ subject, details, blurb, testid, busy, 
   );
 }
 
-export default function CaseList({ def, envId, perms, onChanged, onCount }: {
+export default function CaseList({ def, envId, perms, onChanged, onCount, locateCaseId }: {
   def: ApiDef; envId: string | null; perms: string[];
   onChanged?: () => void; onCount?: (n: number | null) => void;
+  /**
+   * L-4「落地即定位」：跨页带来的用例 id，列表落地后把那一行认出来、标出来、滚过去。
+   * 出口只有 `pages/api.tsx` 的深链（`?def=<接口>&tab=case&case=<用例>`，来源是
+   * `pages/api/ApiCaseView.tsx:178` 的「打开用例」与 Ctrl+K）。可选、缺省 null：
+   * 所有既有渲染点不传它就等于「没带定位意图」，行为一字不变。
+   */
+  locateCaseId?: string | null;
 }) {
   const canCreate = can(perms, "api:case:create");
   const canUpdate = can(perms, "api:case:update");
@@ -385,6 +393,25 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
   const lastTablePage = Math.max(1, Math.ceil(rows.length / TABLE_PAGE_SIZE));
   const safeTablePage = Math.min(tablePage, lastTablePage);
   const pageRows = rows.slice((safeTablePage - 1) * TABLE_PAGE_SIZE, safeTablePage * TABLE_PAGE_SIZE);
+
+  // ── L-4 落地即定位 ────────────────────────────────────────────────────────────
+  // 这一页是**客户端翻页**：已加载的 50 行在前端切成 10 行/页（D396），所以「带来的
+  // 用例在第几页」在这里算得出来，onHit 把页码切过去，DOM 里才有那一行可滚。
+  // loading 必须传：换接口/换版本时旧行还挂在屏上（load 的依赖见 :374），
+  // 不挡住就会拿上一屏的行认这一屏的定位。
+  // 只在已加载的 50 行里认：游标分页（listPath :341）没有按 id 反查页码的能力，
+  // 那条用例没在这一批里就老实说「没在这一批里」（下方横幅），绝不静默、也不假装高亮。
+  // 空列表不结算 miss（hook 内的 rows.length 闸）：那时空态自己会说「还没有用例」，
+  // 比「这条不在列表里」准，两句同时出现反而像是两套口径。
+  const deepLink = useRowDeepLink({
+    target: locateCaseId ?? null,
+    rows,
+    loading,
+    onHit: (id) => {
+      const page = Math.floor(rows.findIndex((r) => r.id === id) / TABLE_PAGE_SIZE) + 1;
+      setTablePage(Math.min(Math.max(page, 1), lastTablePage));
+    },
+  });
   /** 只选当前表格页（MS 的「选择可见数据」） */
   function pickVisible(on: boolean): void {
     selAllRef.current = false;
@@ -1050,10 +1077,26 @@ export default function CaseList({ def, envId, perms, onChanged, onCount }: {
           description={denied ? "你已不是本项目成员或没有读取这个接口用例的权限，刷新不会改变结论"
             : "可能是网络不通或后端没起，恢复后重新进入本接口即可"} />
       )}
+      {/* L-4 深链定位横幅：只在带了 case= 且行已落地时说话（没带就一块空 div 都不画）。
+          只有「没找到」这一态：命中时那一行已高亮并滚到眼前，再压一条「已标出」是
+          重复信息；而「正在找」在这里也不需要——本面板的列表是一次取满 50 行再前端翻页，
+          行没落地时整个表格都在 loading，没有「等一会儿就有了」这中间态。
+          miss 为什么不静默：带来的那条用例可能排在 50 行之外（游标分页无法按 id 反查），
+          也可能已被回收——两种情况都得说一句话并给出真把手（来源页「接口用例」有关键词框）。 */}
+      {deepLink.missed && (
+        <Alert type="warning" showIcon style={{ marginBottom: 8 }} data-testid="case-deeplink-miss"
+          message="跳转带来的那条用例不在这一批列表里"
+          description="这里只列已加载的用例，它可能在更后面，也可能已被回收。回「接口用例」页按名字搜它。" />
+      )}
       {/* 批量入口是行首竖排 ⋮（batchMenuColumn），行尾横向 ⋯ 只管本行。 */}
       <BatchMenuProvider value={caseBatchMenu}>
       <Table size="small" rowKey="id" loading={loading} dataSource={rows}
           tableLayout="fixed" scroll={{ x: caseScrollX }}
+        // L-4：认出来的那行用全站同一个深链高亮类（tp-row-hit，styles.css:1615）。
+        // data-row-id 是 useRowDeepLink 找节点滚动的锚，不是第二枚 testid。
+        rowClassName={(r) => (r.id === deepLink.hitId ? "tp-row-hit" : "")}
+        // antd 的 onRow 返回类型只认 HTMLAttributes，不吃 data-*；runs.tsx:489 同型断言。
+        onRow={(r) => ({ "data-row-id": r.id } as React.HTMLAttributes<HTMLTableRowElement> & { "data-row-id": string })}
         pagination={{
           // D396：受控分页，让「可见数据」与表头计数共用同一个当前页真相
           current: safeTablePage, pageSize: TABLE_PAGE_SIZE, showSizeChanger: false,

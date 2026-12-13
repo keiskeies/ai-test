@@ -5,7 +5,7 @@
 // 两边算得一样，靠根本不重算。空样本场次分位是 0.0 占位（引擎 _percentile 空→0.0），
 // 页面按 samples_enough 画「样本不足」，不画 0（计划 D10）；错误分布空列表同理不画假柱。
 import { useCallback, useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Space, Spin, Statistic, Table, Tag, Typography } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
@@ -19,6 +19,19 @@ import { ApiErr } from "../api/client";
 import { perfReportApi } from "../api/perfReport";
 import type { PerfReportDetail, PerfReportPoint } from "../api/perfReport";
 import { fmtTime } from "../shared/timefmt";
+import { backTarget } from "../shared/deepLink";
+
+/**
+ * 本页承认真正存在的来源（L-4）。名单放在**honour 它的那个页面**，不放 shared：
+ * `shared/deepLink` 对业务域一无所知，收下域名单就会长成第二个路由表（真源是 app.tsx）。
+ * 两条逐条对表在册路由（`app.tsx:268` performance-cases / `app.tsx:273` performance-reports）。
+ *
+ * 名单与入口那头的字面量（`?from=performance-reports`）是一对，会漂。所以
+ * `performanceReport.test.tsx` 里有一条扫源码的腿：任何跳向
+ * `/performance-reports/<id>` 的 nav 都必须带一个在本名单里的 `?from=`——
+ * 新加入口忘了声明，红的是那条测试，而不是用户点错地方。
+ */
+export const PERF_REPORT_ORIGINS = ["/performance-reports", "/performance-cases"] as const;
 
 const STATUS_META: Record<string, { color: string; label: string }> = {
   passed: { color: "success", label: "通过" },
@@ -129,6 +142,15 @@ function Detail() {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canRead = can(perms, "performance:report:read");
   const canShare = can(perms, "share:link:create");
+  // L-4 返回按来源。本页有 5 个入口（`performanceCases.tsx:306/:424` 与
+  // `performanceReports.tsx:215/:241/:246`），而返回此前写死 `/performance-cases`：
+  // 从**性能报告列表**进来的人（3/5 的入口）被送去另一张表。
+  // 来源由入口用 `?from=` 明说，不靠 history 猜（见 shared/deepLink 的 backTarget）。
+  // 「回去之后筛选还在」不由这里负责：那两页的筛选在 useState 里，而多页签壳按 pathname
+  // 常驻 pane（`layout/TabPanes.tsx`），切走再回来状态本来就没丢 —— 这个按钮只管去对页。
+  // sp 只在挂载时代表「这次是怎么进来的」，读一次即可。
+  const [sp] = useSearchParams();
+  const back = backTarget(sp.get("from"), PERF_REPORT_ORIGINS, "/performance-cases");
 
   const [report, setReport] = useState<PerfReportDetail | null>(null);
   const [denied, setDenied] = useState<ApiErr | null>(null);
@@ -175,8 +197,14 @@ function Detail() {
     <div className="tp-fill-stack" data-testid="perf-report-detail">
       <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0" }}>
         <Space>
+          {/* L-4：按钮文案跟着去处走。写「返回列表」而去处其实是「性能用例」，
+              等于让人以为它会带回自己来时那一页 —— 它不会（详见 backTarget）。
+              两个词各抄自那一项的菜单叶子（navMenu.tsx:120「性能用例」/:121「性能报告」），
+              别在这里另起一套叫法。 */}
           <Button icon={<ArrowLeftOutlined />} data-testid="perf-report-back"
-            onClick={() => nav("/performance-cases")}>返回用例列表</Button>
+            onClick={() => nav(back)}>
+            {back === "/performance-reports" ? "返回性能报告" : "返回性能用例"}
+          </Button>
           <Typography.Text strong>{report ? report.case_name + " · 执行报告" : "性能执行报告"}</Typography.Text>
           {report && (() => {
             const m = STATUS_META[report.status] ?? { color: "default", label: report.status };
@@ -188,6 +216,26 @@ function Detail() {
           )}
         </Space>
         <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
+      </div>
+      {/* L-4 第二条腿的后半句：「该报告不在报告中心」。计划点名要写这句，是因为
+          从性能用例的「最近结果」徽标进来的人，下一站自然会去「全部报告」找它 ——
+          那里永远找不到（报告中心读执行记录表，压测结果落在性能自己的结果表里，
+          两边没有一行重叠）。这句话只在**这一页**说才有意义：人正处在「我要去找下一份
+          同类报告」的时刻。口径与后端对得上：`execution/report_services.py:62` 的报告
+          类型表虽留着「性能测试报告」一项，但压测从不往执行记录里写行（性能模块对
+          `run_record` 零引用），那条值从来没被发出去过。措辞避开表名
+          （pageCopyVocab 的口径：实现名只泄漏、不交流）。
+          「去性能报告列表」这一跳只在来源不是那一页时给：刚从列表点进来的人还站在那儿，
+          再递一张回程票是噪音（也是同一屏里第二个指向同处的控件）。 */}
+      <div style={{ padding: "0 0 8px" }} data-testid="perf-report-where">
+        <Typography.Text type="secondary">
+          这条结果只在性能报告里，报告中心不收压测（那边是接口 / 场景 / UI / ADB 的执行结论）。
+          {back !== "/performance-reports" && (
+            <Button type="link" size="small" style={{ padding: "0 0 0 4px" }}
+              data-testid="perf-report-goto-list"
+              onClick={() => nav("/performance-reports")}>看全部性能报告</Button>
+          )}
+        </Typography.Text>
       </div>
       {loadError && <Alert type="error" showIcon message={loadError} />}
       {loading && !report ? <Spin data-testid="perf-report-loading" /> : report ? (

@@ -175,7 +175,11 @@ export default function ApiCaseView() {
       <RowActions testId={"apicase-row-" + r.id}
         primary={{ label: "打开用例", testId: "apicase-row-open",
           // 深链既有：#/api?def=<id>&tab=case（api.tsx L347 的 Ctrl+K 直达同款入口）。
-          onClick: () => nav("/api?def=" + encodeURIComponent(r.definition_id) + "&tab=case") } } />
+          // L-4 补 `&case=`：这一页是跨接口平铺，人点的就是**这一条**用例，只带 def+tab
+          // 等于把「哪一条」这段已知信息在路上扔掉，落地还得自己找。落点由
+          // api/CaseList.tsx 的 useRowDeepLink 认行、标行、滚过去。
+          onClick: () => nav("/api?def=" + encodeURIComponent(r.definition_id)
+            + "&tab=case&case=" + encodeURIComponent(r.id)) } } />
     ) },
   ];
   const shownCols = applyColumnPrefs(cols, colPref);

@@ -10,8 +10,14 @@
 //    零请求 → 说「没有分母的 0% 是假测量」——三种真话不共用一句含糊话；
 // ⑤ 环境三态（bound/none/missing）与资源池「未采集」如实上屏；
 // ⑥ 404 说「不存在」（不蹭权限话术）、403 走 PermEmpty。
+// ⑦ L-4：返回按来源 —— 入口声明的 ?from= 决定回哪页，且全站每个入口都必须声明
+//    （名单在 performanceReport.tsx，入口散在别的文件，靠一条源码扫描对账）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
@@ -23,7 +29,7 @@ Object.defineProperty(window, "matchMedia", {
   }),
 });
 
-import PerformanceReportPage from "./performanceReport";
+import PerformanceReportPage, { PERF_REPORT_ORIGINS } from "./performanceReport";
 import { useAuth } from "../auth/store";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
@@ -201,5 +207,156 @@ describe("性能报告详情：数字直读、不编造", () => {
     renderPage();
     await waitFor(() => expect(document.body.textContent).toContain("缺少访问该项的权限"));
     expect(screen.queryByTestId("perf-report-notfound")).toBeNull();
+  });
+});
+
+/**
+ * L-4 第二条腿：返回按来源。
+ *
+ * 这一页有 5 个入口（性能报告列表 3 个 + 性能用例列表 2 个），此前返回写死
+ * `/performance-cases` —— 从报告列表进来的人（3/5 的入口）被送去另一张表。
+ * 这里钉四件事：① 声明过来源就回来源；② 没声明就回默认那页；③ **按钮文案跟着
+ * 去处变** —— 写「返回列表」而去处其实是「性能用例」，等于让人以为它带回自己来时
+ * 那一页，而它不会；④ 全站每个入口都真的声明了来源（源码扫描，见最后一条）。
+ */
+
+/** 落地探针：这条腿要看的只有「去了哪」，页签壳与真列表都不属于它。 */
+function Landed({ at, seen }: { at: string; seen: string[] }) {
+  useEffect(() => { seen.push(at); }, [at, seen]);
+  return <div data-testid={"landed-" + at} />;
+}
+
+describe("L-4 返回按来源", () => {
+  function renderWithSearch(search: string) {
+    const seen: string[] = [];
+    render(
+      <MemoryRouter initialEntries={["/performance/reports/r1" + search]}>
+        <Routes>
+          <Route path="/performance/reports/:runId" element={<PerformanceReportPage />} />
+          <Route path="/performance-reports" element={<Landed at="/performance-reports" seen={seen} />} />
+          <Route path="/performance-cases" element={<Landed at="/performance-cases" seen={seen} />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    return seen;
+  }
+
+  it("入口声明「我从性能报告列表来」→ 按钮说「返回性能报告」，点了落回性能报告", async () => {
+    mockReport();
+    const seen = renderWithSearch("?from=performance-reports");
+    const btn = await screen.findByTestId("perf-report-back");
+    expect(btn.textContent).toBe("返回性能报告");
+    fireEvent.click(btn);
+    await waitFor(() => expect(seen).toEqual(["/performance-reports"]));
+  });
+
+  it("入口声明「我从性能用例列表来」→ 文案与去处都是性能用例（两者不许打架）", async () => {
+    mockReport();
+    const seen = renderWithSearch("?from=performance-cases");
+    const btn = await screen.findByTestId("perf-report-back");
+    expect(btn.textContent).toBe("返回性能用例");
+    fireEvent.click(btn);
+    await waitFor(() => expect(seen).toEqual(["/performance-cases"]));
+  });
+
+  it("没带来源 / 带了个名单外的串 → 都回默认那页并说清是哪儿（不拿地址里的串拼跳转）", async () => {
+    mockReport();
+    const seen = renderWithSearch("");
+    const btn = await screen.findByTestId("perf-report-back");
+    expect(btn.textContent).toBe("返回性能用例");
+    fireEvent.click(btn);
+    await waitFor(() => expect(seen).toEqual(["/performance-cases"]));
+
+    // 地址栏的 query 是用户可改的输入。名单外的串若被当真，跳转会落到一个不存在
+    // 的页签（或别人的页面），而文案已经先一步承诺了那里有他的列表。
+    cleanup();
+    mockReport();
+    const seen2 = renderWithSearch("?from=" + encodeURIComponent("/settings"));
+    const btn2 = await screen.findByTestId("perf-report-back");
+    expect(btn2.textContent, "名单外的来源必须当没带")
+      .toBe("返回性能用例");
+    fireEvent.click(btn2);
+    await waitFor(() => expect(seen2).toEqual(["/performance-cases"]));
+  });
+
+  it("页头说明「这条不在报告中心」；来源已是性能报告列表时不再递回程票", async () => {
+    // 计划 L-4 点名的后半句。为什么必须在这页说：从性能用例的「最近结果」徽标进来的
+    // 人，下一站会去「全部报告」找同类结果，而那里物理上没有压测（报告中心读执行记录，
+    // 压测结果不落那张表）。不说，他就白跑一趟；说了，还得给他一条真能走的路。
+    mockReport();
+    const seen = renderWithSearch("?from=performance-cases");
+    const note = await screen.findByTestId("perf-report-where");
+    expect(note.textContent).toContain("报告中心不收压测");
+    // 人从「性能用例」来，性能报告列表他还没去过 → 给一条真跳过去的入口
+    const link = screen.getByTestId("perf-report-goto-list");
+    fireEvent.click(link);
+    await waitFor(() => expect(seen).toEqual(["/performance-reports"]));
+
+    // 反过来：刚从性能报告列表点进来的人已经站在那一页了，同一屏再放一个「看全部性能报告」
+    // 就是第二个指向同处的控件（product 契约对动作列的克制是同一口径）。
+    cleanup();
+    mockReport();
+    renderWithSearch("?from=performance-reports");
+    await screen.findByTestId("perf-report-where");
+    expect(screen.queryByTestId("perf-report-goto-list")).toBeNull();
+  });
+
+  it("入口源码对账：每个跳向报告详情的 nav 都带名单内的 ?from=", () => {
+    // 名单住在详情页（PERF_REPORT_ORIGINS），入口字面量散在别的文件，编译器看不见
+    // 这层耦合；这条门是它们之间的对账。判据形状照 src/navTargets.contract.test.ts：
+    // 在源码文本层比 —— 「哪个页面跳过来」本身就是跨文件的字符串约定，渲染测试只会
+    // 钉住当场被渲染的那一个入口，扫不出「第四个人忘了声明」。
+    // 扫整个 src/（不是只扫 pages/）：入口以后可能长在 layout/ 或 api/ 里，只扫自己
+    // 那本目录 = 新增入口默认逃过对账。尺子照 src/navTargets.contract.test.ts:74-78
+    // ——同一条「排除测试文件」的规则，两处不同尺会导致同一句跳转让一道门红、另一道绿。
+    const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
+    function tsFiles(dir: string, out: string[] = []): string[] {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) { tsFiles(p, out); continue; }
+        if (!/\.(tsx|ts)$/.test(e.name) || e.name.includes(".test.")) continue;
+        out.push(p);
+      }
+      return out;
+    }
+    // 「这个字面量是跳详情，不是打列表接口」的判据：字符串后面紧跟一次字符串拼接
+    // （`nav("/performance-reports/" + …`），所以 api/*.ts 里的
+    // `"/performance-reports/" + enc(runId) + "/delete"` 这类同前缀取数不会混进来
+    // （它们不在 nav(...) 里）。取整条调用用括号配对走完，不用正则截断——
+    // `?from=` 在拼接的尾巴上，只匹配前缀的写法会永远读不到它（假绿）。
+    const MARK = 'nav("/performance-reports/" +';
+    /** 从 `at`（指向 `nav(`）起走到配对的 `)`，返回整条调用原文（跳过字符串里的括号）。 */
+    function callAt(text: string, at: number): string | null {
+      let depth = 0;
+      let quote: string | null = null;
+      for (let j = at + 3; j < text.length; j += 1) {
+        const c = text[j];
+        if (quote) { if (c === quote) quote = null; continue; }
+        if (c === '"' || c === "'" || c === "`") quote = c;
+        else if (c === "(") depth += 1;
+        else if (c === ")") { depth -= 1; if (depth === 0) return text.slice(at, j + 1); }
+      }
+      return null;
+    }
+    const allowed = new Set<string>(PERF_REPORT_ORIGINS.map((r) => r.replace(/^\//, "")));
+    const found: string[] = [];
+    for (const file of tsFiles(SRC).sort()) {
+      const text = readFileSync(file, "utf8");
+      for (let at = text.indexOf(MARK); at >= 0; at = text.indexOf(MARK, at + MARK.length)) {
+        const rel = file.slice(SRC.length + 1).replace(/\\/g, "/");
+        const stmt = (callAt(text, at) ?? "").replace(/\s+/g, " ");
+        found.push(rel);
+        const from = /\?from=([\w-]+)/.exec(stmt)?.[1];
+        expect(from, `${rel} 有一个入口没声明来源，返回只能猜：${stmt}`).not.toBeNull();
+        expect(allowed.has(from!), `${rel} 声明的来源不在详情页名单里：${from}`)
+          .toBe(true);
+      }
+    }
+    // 阳性对照（同 navTargets.contract.test.ts:112 的手法）：入口一旦被整片搬走，
+    // 上面那个循环会「全绿」而名单其实已无人 honour。5 = 报告列表 3（:215/:241/:246）
+    // + 用例列表 2（:306/:424），少一条就是有人改跳法时把来源声明一起删了。
+    expect(found.length, "全站跳向性能报告详情的入口数（每个都必须带 ?from=）").toBeGreaterThanOrEqual(5);
+    expect(found.sort(), "入口应当落在性能那两个文件里").toEqual(
+      expect.arrayContaining(["pages/performanceReports.tsx", "pages/performanceCases.tsx"]));
   });
 });

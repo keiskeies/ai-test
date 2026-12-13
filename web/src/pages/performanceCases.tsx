@@ -303,7 +303,7 @@ function Workbench() {
     try {
       const out = await perfApi.run(c.id, { project_id: pid, case_id: c.id });
       message.success("压测完成：" + out.total_requests + " 次请求");
-      nav("/performance-reports/" + out.run_id);
+      nav("/performance-reports/" + out.run_id + "?from=performance-cases");
       void reload();
     } catch { /* client 已 toast */ } finally { setRunningId(null); }
   }
@@ -421,7 +421,7 @@ function Workbench() {
         if (!r.last_run_id || !r.last_run_status) return <Typography.Text type="secondary">未运行</Typography.Text>;
         const m = RESULT_META[r.last_run_status] ?? { color: "default", label: r.last_run_status };
         return <Tag color={m.color} style={{ cursor: "pointer" }}
-          onClick={() => nav("/performance-reports/" + r.last_run_id)}>{m.label}</Tag>;
+          onClick={() => nav("/performance-reports/" + r.last_run_id + "?from=performance-cases")}>{m.label}</Tag>;
       },
     },
     {

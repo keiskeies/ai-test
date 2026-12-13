@@ -212,7 +212,7 @@ function ReportsWorkbench() {
     // 写死 200 会让富余宽度无处可去、尾部留白条——同 runs/AuditTab 的"一根柔性列"口径。
     { title: "用例", dataIndex: "case_name", key: "case_name",
       render: (v: string, r) => <Button type="link" style={{ padding: 0 }}
-        onClick={() => nav("/performance-reports/" + r.id)}>{v}</Button> },
+        onClick={() => nav("/performance-reports/" + r.id + "?from=performance-reports")}>{v}</Button> },
     { title: "结果", dataIndex: "status", key: "status", width: 90,
       render: (v: string) => <Tag color={STATUS[v]?.color ?? "default"}>{STATUS[v]?.label ?? v}</Tag> },
     { title: "总请求", dataIndex: "total_requests", key: "total_requests", width: 90, defaultHidden: true },
@@ -238,12 +238,12 @@ function ReportsWorkbench() {
       canDelete ? (
         <RowActions testId="perf-report-row-actions"
           primary={{ label: "详情", testId: "perf-report-open",
-            onClick: () => nav("/performance-reports/" + r.id) }}
+            onClick: () => nav("/performance-reports/" + r.id + "?from=performance-reports") }}
           items={[{ key: "del", label: "删除", danger: true, separatorBefore: true,
             testId: "perf-report-del", onClick: () => void remove(r) }]} />
       ) : (
         <Button size="small" type="link" data-testid="perf-report-open"
-          onClick={() => nav("/performance-reports/" + r.id)}>详情</Button>
+          onClick={() => nav("/performance-reports/" + r.id + "?from=performance-reports")}>详情</Button>
       )
     ) },
   ];
