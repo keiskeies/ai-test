@@ -1377,7 +1377,11 @@ describe("ADB 报告的右栏分流（D154：回执上屏、空编辑器消失�
     const panel = screen.getByTestId("report-step-detail");
     const cards = within(panel).getAllByTestId("assertion-card");
     expect(cards).toHaveLength(1);
-    expect(cards[0].textContent).toContain("assert_text");
+    // C-2：断言卡的 type 出本域中文（本页按 stepData.kind 交命令词表）。assert_text 是
+    // 两张命令表**逐字相同**的三个键之一，所以 adb 域这里也叫「断言文本」；
+    // 真正会分叉的是 assert_element（见 AdbDebugPanel.test.tsx 那条腿）。
+    expect(cards[0].textContent).toContain("断言文本");
+    expect(cards[0].textContent).not.toContain("assert_text");
     expect(cards[0].textContent).toContain("首页"); // 该断言自己的「期望」，不是别行的
   });
 

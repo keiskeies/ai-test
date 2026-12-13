@@ -24,6 +24,7 @@ const CONFIG: CaseDebugPanelConfig = {
   varsEmptyNote: "（没有存过变量；执行核不采集浏览器 console，命令回执与断言卡就是现场）",
   sticky: true,
   assertEnvName: undefined,
+  cmdKind: "ui_case",
   storageKey: "debug-panel.ui",
 };
 

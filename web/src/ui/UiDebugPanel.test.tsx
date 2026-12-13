@@ -120,16 +120,29 @@ describe("成功回执的整板渲染", () => {
     expect(rows.map((r) => r.getAttribute("data-id"))).toEqual(["c1", "c2"]);
     expect(rows.map((r) => r.getAttribute("data-status"))).toEqual(["pass", "pass"]);
     expect(screen.getByTestId("debug-cmd-message-c1").textContent).toBe("打开 https://t.cn");
-    expect(rows[0].textContent).toContain("open");
+    // C-2：类型列出中文（open → 「打开」，表在 ui/commands.ts:105），**原码从这一格消失**
+    // ——  negatives 是必需的：本行 message 列本身也叫「打开 …」，只断正向会恒真。
+    expect(rows[0].textContent).toContain("打开");
+    expect(rows[0].textContent).not.toContain("open");
     expect(rows[0].textContent).toContain("900ms");
+    // 步骤状态出中文（C-2）：原先这里直出 `pass` 且自带一份 color 三元，现在走 STEP_STATUSES
+    // + vocabMeta（runVocab.ts:77-85 / :166-171）。data-status 仍是原码，归一只发生在文字上。
+    expect(rows[0].textContent).toContain("通过");
     expect(rows[1].textContent).toContain("文案「余额」已出现");
     const vars = screen.getByTestId("debug-vars");
     expect(vars.textContent).toContain("变量快照（1）");
     expect(screen.getByText("${tok}").tagName).toBe("CODE");
     expect(vars.textContent).toContain("= abc");
     expect(screen.getByTestId("debug-panel")).toBeTruthy(); // 断言卡复用件在场
+    // L-3 的**反向**腿：壳头部已有「查看报告」（上面 :117），嵌进来的 DebugPanel 再画一枚
+    // 「查看运行记录」就是同一条运行两个入口并排 —— 简报 §4 明令不重复加（runLink={false}）。
+    expect(screen.queryByTestId("debug-run-link")).toBeNull();
     expect(screen.getByTestId("debug-assert-pass").textContent).toBe("断言全过");
-    expect(screen.getByTestId("assertion-card").textContent).toContain("assert_text");
+    // 断言卡的 type 也出中文（C-2）：这一行的 type 是**命令词表**的值（ui_core.py:1074 发
+    // assert_text），壳按 c.cmdKind 把 UI 那张表交给复用件，所以这里不再是裸码。
+    // 原码只活在 Tooltip 的 title 里（未悬停不进 textContent），故反向腿成立。
+    expect(screen.getByTestId("assertion-card").textContent).toContain("断言文本");
+    expect(screen.getByTestId("assertion-card").textContent).not.toContain("assert_text");
   });
 
   it("未知 status 回落生码；vars={} 画「没有存过变量」并说明 console 未采集", () => {

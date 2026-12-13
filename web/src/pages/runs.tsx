@@ -40,6 +40,7 @@ import { FAILURE_KIND_LABELS, WRITTEN_STATUSES } from "../shared/failureVocab";
 import { askPilotAboutRun } from "../agent/runPilotContext";
 import { usePilot } from "../agent/store";
 import ScrollArea from "../ui/ScrollArea";
+import { cmdTableFor } from "../ui/debugRows";
 
 // D242：列设置面板要露的列（key 与下方 columns 的 key 逐字一致；ops 是操作钮，不可隐藏）。
 const RUN_COL_CHOICES: ColumnChoice[] = [
@@ -569,9 +570,15 @@ function RunsWorkbench() {
               不给 requestLine：快照形状是 {method,url,...} 的混合体，拼出来的行不能保证
               真是当时发出去的那一行——宁缺不编。 */}
           {/* 现场与档案同一套渲染，但「行从哪来」两边不同：非接口调试对象的运行
-              记录不携带断言行，面板就只说「没带」，不说「没执行」（见上 const 注释）。 */}
+              记录不携带断言行，面板就只说「没带」，不说「没执行」（见上 const 注释）。
+              assertionTypeLabels 只在 UI/ADB 两域交命令词表：这两域的断言行 type 是命令值
+              （ui_core.py:1074 等），拿接口的 ASSERT_TYPES 查会全数落回裸码。
+              **其余域（含 scenario）必须不传** —— 交一张空表等于把这些运行将来可能带的
+              接口断言类型也降级成裸码，那是倒退。 */}
           <DebugPanel result={toResult(detail)}
             assertionsKnown={API_DEBUG_SUBJECTS.has(detail.subject_type)}
+            assertionTypeLabels={detail.subject_type === "ui_case" || detail.subject_type === "adb_case"
+              ? cmdTableFor(detail.subject_type) : undefined}
             subject={detail.subject_name} />
           </>
         )}

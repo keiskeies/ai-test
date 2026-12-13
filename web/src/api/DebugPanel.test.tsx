@@ -2,7 +2,7 @@
 // D78 给了逐条启用开关后，「一条都没校验」和「全过了」在 result.passed 这个布尔上
 // 长得一模一样（后端 all([]) === true），所以这里刻意用 passed:true + assertions:[]
 // 的形状来钉——这是停用全部断言时后端真实回的形状，不是臆造。
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import DebugPanel from "./DebugPanel";
@@ -76,7 +76,11 @@ describe("DebugPanel 断言徽标（D78 后不能把「没校验」演成「全�
       }],
     })} />);
     const card = screen.getByTestId("assertion-card");
-    expect(card.textContent).toContain("json_path_equals");
+    // C-2：类型列出中文（表在 api/req.ts 的 ASSERT_TYPES，中文由它派生，不抄第二份）。
+    expect(card.textContent).toContain("JSON 路径相等");
+    // 原码不许丢，但它住在 Tooltip 的 title 里 —— 未悬停时 Tooltip 不挂 DOM，
+    // 所以「中文位上没有生码」与「原码取的回」是两条各自成立的断言（下一条 it 钉后者）。
+    expect(card.textContent).not.toContain("json_path_equals");
     expect(card.textContent).toContain("路径不存在: $.data.token"); // :147 error 分支
     const code = card.querySelector("code");
     expect(code).not.toBeNull(); // :140 的 path 走的是 <Typography.Text code>
@@ -142,5 +146,77 @@ describe("DebugPanel 断言徽标（D78 后不能把「没校验」演成「全�
     expect(card.textContent).not.toContain("实际"); // 没测出来就不谎称测出来了
     expect(card.textContent).toContain("响应不是合法 JSON，无法按 jsonpath 断言");
     expect(card.querySelector("code")?.textContent).toBe("$.a");
+  });
+});
+
+// C-2 断言类型中文 + L-3「查看运行记录」。两条都是新增行为，钉在既有文件里（不另起文件）。
+describe("C-2 断言类型出中文，原码退到 Tooltip", () => {
+  it("表内的类型：中文上屏；hover 取得回原码（报障要能抄走）", async () => {
+    render(<DebugPanel result={res({
+      passed: true,
+      assertions: [{ type: "body_contains", expected: "tk", passed: true }],
+    })} />);
+    const card = screen.getByTestId("assertion-card");
+    expect(card.textContent).toContain("响应包含");
+    expect(card.textContent).not.toContain("body_contains");
+    // Tooltip 要 hover 才挂 DOM（手法同本文件 :39 与 api.test.tsx:677）
+    fireEvent.mouseEnter(card.querySelector(".ant-typography") as Element);
+    const tip = await screen.findByText("body_contains");
+    expect(tip.textContent).toBe("body_contains");
+  });
+
+  // 这张卡被四处复用，其中 UI/ADB 的断言行用的是**命令**词表（assert_text / assert_element /
+  // extract…，见 ui/debugRows.ts:74 assertionRows 与 adb_core.py 的 _row），它们不在
+  // ASSERT_TYPES 里。查不到必须原样出原码：给它编一个中文名就是主动说错
+  //（runVocab.ts:166-171 vocabMeta 那条「宁可生码，不可撒谎」）。
+  it("表外的类型（UI/ADB 复用这张卡时的命令名）→ 原码原样上屏，不编中文", () => {
+    render(<DebugPanel result={res({
+      passed: false,
+      assertions: [{ type: "assert_text", passed: false, expected: "余额", actual: "首页" }],
+    })} />);
+    const card = screen.getByTestId("assertion-card");
+    expect(card.textContent).toContain("assert_text");
+  });
+
+  it("空串类型也不炸：原样出一个空位而不是编一个词", () => {
+    render(<DebugPanel result={res({
+      passed: true, assertions: [{ type: "", passed: true, expected: 1 }],
+    })} />);
+    expect(screen.getByTestId("assertion-card")).not.toBeNull();
+  });
+});
+
+describe("L-3 调试结果给「查看运行记录」的出口", () => {
+  it("有 run_id → 链接在，href 是哈希路由 #/runs?run=<id>（不带 # 会被 catch-all 弹回首页）", () => {
+    render(<DebugPanel result={res({})} />);
+    const link = screen.getByTestId("debug-run-link");
+    expect(link.getAttribute("href")).toBe("#/runs?run=r1");
+    expect(link.textContent).toBe("查看运行记录");
+  });
+
+  // DebugResult.run_id 的类型是 string（不是 string | null），所以空串运行时可能到达这里。
+  // 判空是硬要求：画一个点开是 `#/runs?run=` 的死链比不画更坏（同「不传 subject 就不画
+  // Pilot 钮」那扇闸，DebugPanel.tsx:71）。
+  it("run_id 为空串 / 全空白 → 一个链接都不画（不给死链）", () => {
+    const { unmount } = render(<DebugPanel result={res({ run_id: "" })} />);
+    expect(screen.queryByTestId("debug-run-link")).toBeNull();
+    unmount();
+    render(<DebugPanel result={res({ run_id: "   " })} />);
+    expect(screen.queryByTestId("debug-run-link")).toBeNull();
+  });
+
+  it("run_id 带首尾空白 → href 用裁过的值，且不把空白编进查询串", () => {
+    render(<DebugPanel result={res({ run_id: " r-9 " })} />);
+    expect(screen.getByTestId("debug-run-link").getAttribute("href")).toBe("#/runs?run=r-9");
+  });
+
+  // 面板被 reportDetail 当作**只读断言卡**复用，那里喂的 run_id 是报告路由参数（同一个 run
+  // 的 id），链接仍然成立；但「生成断言 / 让 Pilot 分析」的排版不能因为多一枚链接就丢，
+  // 所以这一条钉的是「三者共存于标题行右侧且不互相吃掉」。
+  it("与「生成断言」同屏时两个入口都在（右侧那枚 span 的门要一起认 runHref）", () => {
+    const onApply = vi.fn();
+    render(<DebugPanel result={res({ body_text: '{"code":0}' })} onApplyAssertions={onApply} />);
+    expect(screen.getByTestId("debug-run-link")).not.toBeNull();
+    expect(screen.getByTestId("debug-suggest")).not.toBeNull();
   });
 });

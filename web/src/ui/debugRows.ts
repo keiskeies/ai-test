@@ -184,12 +184,39 @@ export function orderKeysByHints(keys: string[], hints: Record<string, StepTreeH
  * 只在它为空时退到图上的节点名，最后才退到 step_key（画布同名步有名字却不显示是白瞎）。
  * kind 查不到中文名（老数据/新命令）就退回 step_key，绝不显示空串。
  */
+/**
+ * 命令类型 → 中文：按**域**取那一张已有的表（UI `commands.ts:105` / ADB `commands.ts:39`，
+ * 各自与后端 `_LABELS` 同源）。这是全仓唯一一处「哪个域用哪张表」的判据，
+ * `stepTreeLabel`、调试壳的时间线行、报告详情的命令时间线、以及嵌进 DebugPanel 的
+ * UI/ADB 断言卡都走它 —— 同一个 type 在报告左树里叫「断言控件」、在明细里叫「断言元素」
+ * 这类分叉，就是这么长出来的。
+ *
+ * 为什么必须按域：两张表有四个同名 type，其中 `assert_element` 在 UI 叫「断言元素」、
+ * 在 ADB 叫「断言控件」（实测另三个 sleep/assert_text/screenshot 两边逐字相同）。
+ * 任选一张都会给另一半的步骤贴错名字 = **主动说错**。
+ *
+ * 域认不出来（老数据、新 kinds）返回**空表**，于是调用方一律退回原码：
+ * 宁可生码，不可撒谎（同 `shared/runVocab.ts:166-171`）。空表是冻结的共享常量，
+ * 每次新建一个 `{}` 会让「按 kind 记忆」的调用点白白失效。
+ */
+const NO_CMD_LABELS: Record<string, string> = {};
+
+export function cmdTableFor(kind: string | null | undefined): Record<string, string> {
+  if (kind === "adb_case") return ADB_CMD_LABELS;
+  if (kind === "ui_case") return CMD_LABELS;
+  return NO_CMD_LABELS;
+}
+
+/** 域内查不到（后端加命令、历史 type）就原样出原码，不编中文名。 */
+export function cmdLabel(kind: string | null | undefined, type: string): string {
+  return cmdTableFor(kind)[type] ?? type;
+}
+
 export function stepTreeLabel(step: {
   step_key: string; kind: string; subject_name: string | null; parent_step_key: string | null;
 }, parentKind: string | null, graphName?: string | null): string {
   if (parentKind === "ui_case" || parentKind === "adb_case") {
-    const table = parentKind === "adb_case" ? ADB_CMD_LABELS : CMD_LABELS;
-    const label = table[step.kind];
+    const label = cmdTableFor(parentKind)[step.kind];
     // 命令 id 是用户自己起的（u7 / d1 / login），带上它才能和右栏命令明细对上
     return step.kind ? step.step_key + " · " + (label ?? step.kind) : step.step_key;
   }

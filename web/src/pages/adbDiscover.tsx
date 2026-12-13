@@ -41,7 +41,7 @@ import StateView, { LoadingBlock } from "../ui/StateView";
 import { SearchOutlined } from "../ui/icons";
 import { adbApi, type AdbDiscoveredItem, type AdbDiscoverOut, type AdbImportItem, type AdbImportOut } from "../api/adb";
 import { ApiErr } from "../api/client";
-import { AUTH_TAG_COLOR, authStateOf } from "../adb/authState";
+import { AUTH_TAG_COLOR, authLabel, authStateOf } from "../adb/authState";
 
 const { Text } = Typography;
 
@@ -296,8 +296,12 @@ export default function DiscoverPanel({ projectId, canCreate }: { projectId: str
                 </div>) },
               { title: "授权态", key: "auth", width: 125, render: (_v, r) => (
                 <span>
+                  {/* 文字出中文（C-2），色已经对（走 AUTH_TAG_COLOR[authStateOf(...)]，不动）。
+                      查 adb/authState.ts 的 AUTH_LABELS，**归一交给 authLabel 里的 authStateOf**：
+                      后端将来加一档时这里翻成「授权态未知」而不是空白或假中文。下面那行
+                      raw_state 是 adb 原词，保持原样——它就是「原码留在界面上」的那一份。 */}
                   <Tag data-testid={"adb-discover-auth-" + rowKeyOf(r)} color={AUTH_TAG_COLOR[authStateOf({ auth_state: r.auth_state })]}>
-                    {r.auth_state}
+                    {authLabel(r.auth_state)}
                   </Tag>
                   {r.raw_state && (
                     <Text type="secondary" style={{ fontSize: 12, display: "block" }} ellipsis={{ tooltip: r.raw_state }}>

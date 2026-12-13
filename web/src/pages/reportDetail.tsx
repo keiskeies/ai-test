@@ -33,7 +33,7 @@ import { fmtTime } from "../shared/timefmt";
 import { STEP_STATUSES, STATUSES, SUBJECT_TYPES, TRIGGERS, vocabMeta } from "../shared/runVocab";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
 import { pctAttr, ratePct } from "../shared/passRate";
-import { assertionRows, cmdRows, orderKeysByHints, shotsByCommand, stepTreeHints, stepTreeLabel, DEBUG_ROW,
+import { assertionRows, cmdLabel, cmdRows, cmdTableFor, orderKeysByHints, shotsByCommand, stepTreeHints, stepTreeLabel, DEBUG_ROW,
   type StepTreeHint, type UiArtifactRef } from "../ui/debugRows";
 import { PassRing } from "./reports";
 import ShareButton from "../ui/ShareButton";
@@ -910,7 +910,14 @@ function Detail() {
                         style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap",
                           padding: "3px 4px", borderBottom: "1px dashed var(--tp-split)" }}>
                         <Typography.Text className="tp-text-sm tp-mono" style={{ width: DEBUG_ROW.idW }}>{r.id}</Typography.Text>
-                        <Typography.Text className="tp-text-sm" style={{ width: DEBUG_ROW.typeW }}>{r.type}</Typography.Text>
+                        {/* 命令类型出中文（C-2）：与左树 stepTreeLabel、调试面板时间线同一张
+                            按域选的表（stepData.kind 就是 ui_case / adb_case，见 :599 的 isCaseSummary）。
+                            原码留在 Tooltip：报障时要能抄得走。 */}
+                        <Tooltip title={r.type}>
+                          <Typography.Text className="tp-text-sm" style={{ width: DEBUG_ROW.typeW }}>
+                            {cmdLabel(stepData?.kind, r.type)}
+                          </Typography.Text>
+                        </Tooltip>
                         <Tag style={{ marginInlineEnd: 0 }}
                           color={vocabMeta(STEP_STATUSES, r.status).color}>
                           {vocabMeta(STEP_STATUSES, r.status).label}</Tag>
@@ -932,7 +939,10 @@ function Detail() {
                   </div>
                 )}
                 {/* UI/ADB 运行的断言卡：DebugPanel 原样渲染 R108 行（和调试面板同一支笔）。
-                    汇总节点从 commands 收行；命令行自己的 detail.assertions 走下面的表。 */}
+                    汇总节点从 commands 收行；命令行自己的 detail.assertions 走下面的表。
+                    assertionTypeLabels：这些断言行的 type 是命令词表的值（ui_core.py:1047,1063,1074
+                    发 assert_title / assert_element / assert_text），不在接口的 ASSERT_TYPES 里 ——
+                    不交表就是本页直出 `assert_text` 裸码，正是计划 C-2 验收句点名的那一个。 */}
                 {isCaseSummary && uiAssertRows.length > 0 && (
                   <DebugPanel result={{
                     run_id: id ?? "", ok: true,
@@ -940,7 +950,7 @@ function Detail() {
                     status: null, headers: {}, body_text: null, truncated: false, body_size: 0,
                     elapsed_ms: stepData?.elapsed_ms ?? 0, error: detail?.error ?? null,
                     assertions: uiAssertRows, env_name: report.env_name,
-                  }} />
+                  }} assertionTypeLabels={cmdTableFor(stepData?.kind)} />
                 )}
                 {isCaseSummary && (
                   <div data-testid="report-ui-vars">

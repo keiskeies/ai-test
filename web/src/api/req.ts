@@ -207,6 +207,22 @@ export const ASSERT_TYPES: { value: string; label: string }[] = [
   { value: "script", label: "脚本断言" },
 ];
 
+/**
+ * 断言类型 → 中文的**查表视图**：由上面的 ASSERT_TYPES 派生，不是手抄的第二份中文
+ * （同一张表派生第二个视图的写法照 `ui/commands.ts:121` 的 INSERTABLE_UI；下拉要数组、
+ * 展示位要按 key 查，两种视图共用一份词表）。表外值原样返回原码：兜底形状与
+ * `shared/runVocab.ts:166-171` 的 vocabMeta 同一条纪律「宁可生码，不可撒谎」——
+ * 后端执行器（shared/assertions.py `_eval_one`）给的结果行里出现这张表没列的类型时，
+ * 画一个猜出来的中文名就是主动说错。
+ */
+export const ASSERT_TYPE_LABELS: Record<string, string> = Object.fromEntries(
+  ASSERT_TYPES.map((t) => [t.value, t.label]),
+);
+
+export function assertTypeLabel(type: string): string {
+  return ASSERT_TYPE_LABELS[type] ?? type;
+}
+
 // 提取来源三选一 = 后端 scenario/engine/handlers.py 的 EXTRACT_SOURCES（D348/B11）。
 // `cookie`/`url` 有意缺席：响应对象上没有它们，硬接要先定「请求 cookie 还是 Set-Cookie」，
 // 那是语义分叉不是补分支（台账 §143.3）。UI 只列后端真支持的，别造点了就跑错的选项。

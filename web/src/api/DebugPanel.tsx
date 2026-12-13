@@ -4,7 +4,7 @@
 import { Alert, Button, Card, Collapse, Tag, Tooltip, Typography } from "antd";
 import { CheckCircleFilled, CloseCircleFilled } from "../ui/icons";
 import { usePilot } from "../agent/store";
-import { statusColor } from "./req";
+import { assertTypeLabel, statusColor } from "./req";
 import type { Assertion } from "./req";
 import { MAX_DEPTH, MAX_SUGGEST, suggestAssertions } from "./suggestAssertions";
 import { askPilotAboutDebug, debugFailedForPilot } from "./debugPilot";
@@ -62,7 +62,7 @@ function AskPilotButton({ subject, result, requestLine }: {
 }
 
 export default function DebugPanel({ result, subject, requestLine, assertionsKnown = true,
-  draftAssertions, onApplyAssertions }: {
+  draftAssertions, onApplyAssertions, runLink = true, assertionTypeLabels }: {
   result: DebugResult | null;
   /**
    * 传了才在失败态给「让 Pilot 分析」出口（蓝图 :1426）。判定只在生产端做一次：
@@ -87,6 +87,30 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
    */
   draftAssertions?: Assertion[];
   onApplyAssertions?: (next: Assertion[]) => void;
+  /**
+   * L-3「查看运行记录」那一枚链接的闸。**默认 true**（调试页与运行记录抽屉都要它）。
+   * 唯一传 false 的调用点是 `ui/CaseDebugPanel.tsx:147` 那层壳：它自己在头部已经画了
+   * 「查看报告」（`#/reports/<run_id>`），本面板再画一枚「查看运行记录」就是**同一条运行
+   * 的两个入口并排**，读者要自己猜哪个才是他要的。简报 §4 也明令「CaseDebugPanel 已有
+   * 查看报告，不要重复加」。用 prop 关掉而不是在面板里判「我是不是被嵌着的」——
+   * 后者要靠调用栈猜身份，那是不可靠的判据。
+   */
+  runLink?: boolean;
+  /**
+   * 断言卡「类型」那一格查哪张中文表。**不传 = 接口域**（查 `api/req.ts` 的
+   * `ASSERT_TYPES` 派生表，本面板的家）。UI / ADB 的调用方必须传自己那张
+   * （`ui/debugRows.ts` 的 `cmdTableFor(kind)`）：这两域的断言行带的 type 是**命令词表**
+   * 的值（`execution/ui_core.py:1047,1063,1074` 与 `adb_core.py:463,474` 发的就是
+   * `assert_text` / `assert_element` / `assert_title`），不在 `ASSERT_TYPES` 里，
+   * 拿接口表去查会全部查不到而原样出裸码 —— 计划 C-2 的验收句点名的正是
+   * 「页面不出现 `assert_text` 裸码」。
+   *
+   * 传了就只能用这一张：查不到退**裸码**，不再回落接口表。两张表今天没有同名键
+   * （实测 ASSERT_TYPES 八个值与两张命令表零交集），但将来一旦撞名，回落就会
+   * 安静地贴错名字 —— 与本文件 `subject` 那扇「给不出真对象名就一个钮都不画」同一条纪律：
+   * 宁可生码，不可撒谎。
+   */
+  assertionTypeLabels?: Record<string, string>;
 }) {
   if (!result) {
     // 空态收成一行（旧版是居中大 Empty：在满屏编辑器里占出一块没有信息的白板）。
@@ -138,6 +162,16 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
     ? suggestAssertions(result.ok ? result.body_text : null, result.status, draftAssertions ?? [])
     : null;
   const suggestAdded = suggestNext === null ? 0 : suggestNext.length - (draftAssertions?.length ?? 0);
+  // L-3：调试完能直接回到「这次运行」。run_id 此前被整个扔掉——调试是一次真执行、
+  // 后端 DebugOut.run_id（api_test/schemas.py:768）落了一条 run_record，但界面上没有任何
+  // 入口，用户想看请求快照/执行明细只能自己去运行列表翻。落点 #/runs?run=<id> 的落地页
+  // 已就绪（pages/runs.tsx:204 读 sp.get("run")，:454-470 是「就在下表/正在找/不在这一页」三态）。
+  // **空串不画**：DebugResult.run_id 声明是 string（不是 string | null），运行时仍可能是
+  // 空串——画一个点开是 `#/runs?run=` 的死链比不画更坏（同 subject 那扇「给不出真对象名
+  // 就一个钮都不画」的闸，:71 注释）。编码是因为它进的是查询串而不是路径段。
+  // runLink=false 时整条不画（见 prop 注释：CaseDebugPanel 壳已有「查看报告」）。
+  const runHref = runLink && result.run_id && result.run_id.trim()
+    ? "#/runs?run=" + encodeURIComponent(result.run_id.trim()) : null;
   return (
     <Card data-testid="debug-panel" size="small" style={{ marginTop: 16 }}
       title={
@@ -146,8 +180,11 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
           <Typography.Text type="secondary">{result.elapsed_ms} ms</Typography.Text>
           {result.env_name && <Tag>{result.env_name}</Tag>}
           {assertTag}
-          {(onApplyAssertions || (subject && debugFailedForPilot(result))) && (
+          {(runHref || onApplyAssertions || (subject && debugFailedForPilot(result))) && (
             <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
+              {runHref && (
+                <Typography.Link data-testid="debug-run-link" href={runHref}>查看运行记录</Typography.Link>
+              )}
               {onApplyAssertions && suggestNext && (
                 <Tooltip title={suggestAdded > 0
                   ? `按本次响应补 ${suggestAdded} 条：状态码取 ${result.status}，正文取 JSON 里真出现的标量值（下钻 ${MAX_DEPTH} 层、最多 ${MAX_SUGGEST} 条）。已有的条目原样留着。`
@@ -178,7 +215,19 @@ export default function DebugPanel({ result, subject, requestLine, assertionsKno
                 {a.passed
                   ? <CheckCircleFilled style={{ color: "var(--tp-func-success)" }} />
                   : <CloseCircleFilled style={{ color: "var(--tp-func-error)" }} />}
-                <Typography.Text strong>{a.type}</Typography.Text>
+                {/* 断言类型出中文（C-2）。这张卡是全仓复用的（接口编辑器 / 用例覆盖层 /
+                    运行记录抽屉 / 报告详情 + UI·ADB 的 R108 行），以前直出 `json_path_equals`
+                    这类原码。查哪张表由 assertionTypeLabels 说（见该 prop 注释）：接口域不传
+                    → 查 api/req.ts 的 ASSERT_TYPES 派生表；UI/ADB 传自己那张命令表。
+                    查不到一律原样出原码 + 原码留在 Tooltip —— vocabMeta 那条
+                    「宁可生码，不可撒谎」，报障时原码要能抄得走。 */}
+                <Tooltip title={a.type}>
+                  <Typography.Text strong>
+                    {assertionTypeLabels
+                      ? assertionTypeLabels[a.type] ?? a.type
+                      : assertTypeLabel(a.type)}
+                  </Typography.Text>
+                </Tooltip>
                 {a.path && <Typography.Text code>{a.path}</Typography.Text>}
                 <Typography.Text type="secondary">期望 {JSON.stringify(a.expected ?? null)}</Typography.Text>
                 {"actual" in a && (

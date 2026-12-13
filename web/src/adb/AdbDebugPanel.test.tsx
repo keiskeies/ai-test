@@ -180,7 +180,11 @@ describe("④/⑤/⑥ 成功回执的整板渲染", () => {
     expect(screen.getByTestId("adb-debug-step-message-s1").textContent)
       .toBe("点击 (320,540)");
     expect(screen.getByTestId("adb-debug-step-message-s2").textContent).toBe("");
-    expect(rows[0].textContent).toContain("click_xy"); // 类型列原样（cmdRows 不翻中文名）
+    // C-2：类型列出中文。click_xy 是 ADB 独有的 type（ui/commands.ts 没有这个键），
+    // 所以它拿 adb/commands.ts:39 的「坐标点击」——两域同名而说法不同的 type
+    // （assert_element）才会退回原码，见 ui/CaseDebugPanel.tsx 的 cmdTypeLabel。
+    expect(rows[0].textContent).toContain("坐标点击");
+    expect(rows[0].textContent).not.toContain("click_xy");
     expect(rows[0].textContent).toContain("800ms");
     expect(screen.getByText("步骤时间线")).not.toBeNull();
 
@@ -193,7 +197,11 @@ describe("④/⑤/⑥ 成功回执的整板渲染", () => {
     // ⑦ 断言卡直复 DebugPanel：一行通过的 assert_element（adb_core.py:452 的真实形状）
     expect(screen.getByTestId("debug-assert-pass").textContent).toBe("断言全过");
     const card = screen.getByTestId("assertion-card");
-    expect(card.textContent).toContain("assert_element");
+    // C-2：断言卡的 type 出**本域**中文 —— assert_element 在 ADB 叫「断言控件」
+    //（UI 面板同一行会叫「断言元素」，两边都各自正确；判据见 ui/CaseDebugPanel.test.ts）。
+    expect(card.textContent).toContain("断言控件");
+    expect(card.textContent).not.toContain("assert_element");
+    expect(card.textContent).not.toContain("断言元素"); // 不许串到 UI 那张表
     expect(card.textContent).toContain("resource_id:btn_login");
     expect(card.textContent).toContain('期望 "btn_login"');
     expect(card.textContent).toContain('实际 "存在"');
@@ -235,7 +243,10 @@ describe("⑤/⑦ 失败与执行错误回执", () => {
     expect(badge().className).toContain("ant-tag-orange");
     const row = screen.getByTestId("adb-debug-step-row");
     expect(row.getAttribute("data-status")).toBe("fail");
-    expect(row.textContent).toContain("fail");
+    // C-2：状态列出中文（fail → 「断言失败」，STEP_STATUSES）；原码位不再出现生码。
+    // 上面那条 data-status 断言钉的是「归一只发生在文字上、属性仍是原码」。
+    expect(row.textContent).toContain("断言失败");
+    expect(row.textContent).not.toContain("fail");
     const card = screen.getByTestId("assertion-card");
     expect(card.textContent).toContain('期望 "余额"');
     expect(card.textContent).toContain('实际 "首页"');

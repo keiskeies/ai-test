@@ -35,6 +35,7 @@ const CONFIG: CaseDebugPanelConfig = {
   rowPadding: "3px 4px",
   spaceSize: 6,
   assertEnvName: null,
+  cmdKind: "adb_case",
   storageKey: "debug-panel.adb",
 };
 

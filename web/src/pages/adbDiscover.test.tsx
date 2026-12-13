@@ -219,6 +219,35 @@ describe("发现清单", () => {
     expect(screen.getByTestId("adb-discover-import-one-192.168.1.20:38751").textContent).toContain("入库");
   });
 
+  // C-2：「授权态」这一列出中文。此前直出 `ready`，用户看着像「已就绪」却不知道就绪的是什么，
+  // 而后端加一档时**不能**在这里补映射（同「建议通路」那列的理由，见下面那条通路腿与
+  // adbTroubleshoot.contract.test.ts:219-226）—— 解法是 authLabel 走 authStateOf 归一：
+  // 加档时这一列翻成「授权态未知」，既不是空白也不是假中文。
+  it("授权态列出中文，表外的值降「授权态未知」而不是空白；建议通路仍直出原值", async () => {
+    mockDefault(out({ items: [
+      item(), // auth_state: "ready"
+      item({ serial: "other-1", auth_state: "unauthorized" }),
+      item({ serial: "other-2", auth_state: "brand_new_state" }), // 后端将来加的那一档
+    ] }));
+    await open();
+    expect(screen.getByTestId("adb-discover-auth-192.168.1.20:38751").textContent).toBe("已授权");
+    expect(screen.getByTestId("adb-discover-auth-other-1").textContent).toBe("未授权");
+    const unknown = screen.getByTestId("adb-discover-auth-other-2");
+    expect(unknown.textContent).toBe("授权态未知");
+    expect((unknown.textContent ?? "").trim().length, "空白等于什么都没画").toBeGreaterThan(0);
+    // 色仍走 AUTH_TAG_COLOR（C-2 只动文字，不动色）：ready 绿、unauthorized 红
+    expect(screen.getByTestId("adb-discover-auth-192.168.1.20:38751").className)
+      .toContain("ant-tag-green");
+    expect(screen.getByTestId("adb-discover-auth-other-1").className).toContain("ant-tag-red");
+    // raw_state 是 adb 原词，必须保持原样 —— 它就是留在界面上的那一份原码
+    expect(screen.getByTestId("adb-discover-auth-192.168.1.20:38751").parentElement?.textContent)
+      .toContain("device");
+    // 反向腿：授权态那一格不再有英文原码
+    expect(unknown.textContent).not.toContain("brand_new_state");
+    // 建议通路那列**照旧直出**（这条门在 adbTroubleshoot.contract.test.ts，这里钉行为）
+    expect(document.body.textContent ?? "").toContain("wireless_mdns");
+  });
+
   it("不可连的行显示后端那句 note，且不给入库动作", async () => {
     mockDefault(out({ items: [item({ connectable: false, note: "在设备屏幕上点「允许 USB 调试」。" })] }));
     await open();

@@ -54,6 +54,41 @@ export const AUTH_TAG_COLOR: Record<AuthState, string> = {
 };
 
 /**
+ * 授权态的中文（C-2 新增，本仓唯一一份）。**与 `AUTH_TAG_COLOR` 同样是全档覆盖的
+ * `Record<AuthState, string>`** —— 编译期就挡漏档，运行时漏档由 `authLabel` 兜原码。
+ *
+ * 三条口径：
+ * - 这是**授权维**的话，不是设备**占用维**的话。上面 `AUTH_TAG_COLOR` 的注释里那句冻结口径
+ *   「空闲/占用/离线/占用未知」说的是 occupation（idle/occupied/offline/unknown，
+ *   adbDevices.tsx:72），一个讲「这台能不能派活」、一个讲「主机认不认这台」，
+ *   两维在 adbDevices 的卡片上是并排各说各的（:1174-1178），抄过来就是把两件事说成一件。
+ * - `unknown` 不许假装认识。本文件的纪律是「未知就不解释」（`AUTH_GUIDE_SOURCES.unknown`），
+ *   标签也一样：「授权态未知」承认的是**我们没读到状态词**这件事实，而不是编一个具体态。
+ * - 词要短到能进 125px 的表格列（adbDiscover.tsx 的「授权态」列宽），所以是「已授权」
+ *   而不是「已授权，可执行测试」——后者归 `AUTH_HINTS` / `authRowText` 那句话。
+ */
+export const AUTH_LABELS: Record<AuthState, string> = {
+  ready: "已授权",
+  authorizing: "授权中",
+  unauthorized: "未授权",
+  connecting: "连接中",
+  offline: "离线",
+  error: "读数异常",
+  unknown: "授权态未知",
+};
+
+/**
+ * 查授权态中文。入参收 `AuthState`（已归一的档）也收原始 `auth_state` 串：
+ * 后者先过 `authStateOf` 归一，所以表外的词（后端将来加档）落到 `unknown` 的中文，
+ * 而不是画一个空白 —— 加档时页面翻成「授权态未知」是**诚实**的，画空白才是要治的病
+ * （`adbTroubleshoot.contract.test.ts:219-226` 那条门挡的正是后一种；本表只覆盖授权维，
+ * 「建议通路」那一列按同一份理由继续直出原值）。
+ */
+export function authLabel(state: AuthState | string | null | undefined): string {
+  return AUTH_LABELS[authStateOf(typeof state === "string" ? { auth_state: state } : state)];
+}
+
+/**
  * 卡片上那句「能照着做的话」。**优先用后端 `auth_hint`**（adb_state.AUTH_HINTS，四档有），
  * 前端不另抄一份同样的话；后端没给的三档（ready/error/unknown）这里补的是**不同源**的
  * 信息（error 补 adb 原词），补不出的就返回 null —— 空着比编一句强（§13 纪律 1）。

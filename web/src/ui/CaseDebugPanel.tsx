@@ -3,13 +3,13 @@
 // testid 前缀、文案、header 徽标、停靠方式、行距。行为门（!running / !error 等）
 // 与原文逐条保留，避免回归测试语义漂移。
 import { useMemo, type ReactNode } from "react";
-import { Alert, Button, Empty, Space, Tag, Typography } from "antd";
+import { Alert, Button, Empty, Space, Tag, Tooltip, Typography } from "antd";
 import DebugPanel, { type DebugResult } from "../api/DebugPanel";
 import { CloseOutlined } from "./icons";
 import EmptyState from "./EmptyState";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
-import { STATUSES } from "../shared/runVocab";
-import { assertionRows, cmdRows, shotsByStep, DEBUG_ROW } from "./debugRows";
+import { STATUSES, STEP_STATUSES, vocabMeta } from "../shared/runVocab";
+import { assertionRows, cmdLabel, cmdRows, cmdTableFor, shotsByStep, DEBUG_ROW } from "./debugRows";
 import { useResizableDrawer } from "./useResizableDrawer";
 import { useEffect, useState } from "react";
 import ScrollArea from "./ScrollArea";
@@ -55,6 +55,14 @@ export interface CaseDebugPanelConfig {
   sticky?: boolean;
   /** 断言卡 env_name 字段：UI 有值，ADB 照实缺失传 null。 */
   assertEnvName?: string | null;
+  /**
+   * 本壳服务的域：`"ui_case"` / `"adb_case"`。命令行「类型」列与嵌入的断言卡都按它选中文表
+   * （`cmdTableFor`，`debugRows.ts`）—— UI 与 ADB 的命令词表有四个同名 type，
+   * 其中 `assert_element` 一个叫「断言元素」一个叫「断言控件」，不告诉壳是哪个域，
+   * 壳就只能两边都不翻（早先的交集口径）或赌一张（给一半步骤贴错名字）。
+   * 域是调用方与生俱来的身份，这里说一次，报告左树/命令时间线/断言卡就同一把尺。
+   */
+  cmdKind: "ui_case" | "adb_case";
   /** 偏好键后缀，按面板区分（projectId 由 usePersistedUiState 前缀隔离）。 */
   storageKey: string;
 }
@@ -181,10 +189,23 @@ export default function CaseDebugPanel({
                 style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap",
                   padding: c.rowPadding ?? "8px 8px", borderBottom: "1px dashed var(--tp-split)" }}>
                 <Typography.Text className="tp-text-sm" style={{ width: DEBUG_ROW.idW }}>{r.id}</Typography.Text>
-                <Typography.Text className="tp-text-sm" style={{ width: DEBUG_ROW.typeW }}>{r.type}</Typography.Text>
+                {/* 命令名出中文（C-2）：按 c.cmdKind 选表（cmdTableFor，判据唯一一份在
+                    debugRows.ts），本壳不抄第三份中文。原码留在 Tooltip：报障时要能抄得走。 */}
+                <Tooltip title={r.type}>
+                  <Typography.Text className="tp-text-sm" style={{ width: DEBUG_ROW.typeW }}>
+                    {cmdLabel(c.cmdKind, r.type)}
+                  </Typography.Text>
+                </Tooltip>
+                {/* 步骤状态走 STEP_STATUSES（C-2）：原来这里自带一份 color 三元（只有
+                    pass/fail/error 三档有色，skip 与表外值一起掉进 default），词表里每条
+                    本来就带 color —— 删掉私有兜底，全仓只留 vocabMeta 一份兜底实现。
+                    **注意用的是 STEP_STATUSES 不是 STATUSES**：命令行的 status 是步骤词表
+                    （pass/fail/skip/error，见 debugRows.ts:97 与后端 ui_test/debug_services.py:440
+                    的 counts 键），而本文件头部那枚徽标读的是运行词表（passed/failed，:117），
+                    两套词表各走各的表，runVocab.ts:70-76 专门警告过这件事。 */}
                 <Tag style={{ marginInlineEnd: 0 }}
-                  color={r.status === "pass" ? "green" : r.status === "fail" ? "orange"
-                    : r.status === "error" ? "red" : "default"}>{r.status}</Tag>
+                  color={vocabMeta(STEP_STATUSES, r.status).color}>
+                  {vocabMeta(STEP_STATUSES, r.status).label}</Tag>
                 <Typography.Text className="tp-text-sm" type="secondary"
                   style={{ width: DEBUG_ROW.elapsedW }}>{r.elapsed_ms}ms</Typography.Text>
                 <span className="tp-text-sm" data-testid={c.messageTestIdPrefix + r.id}
@@ -212,7 +233,15 @@ export default function CaseDebugPanel({
                 ))
               )}
             </div>
-            {assertResult && <DebugPanel result={assertResult} />}
+            {/* runLink=false：本壳头部已有「查看报告」（:147 那枚，同一 run），
+                复用件再画「查看运行记录」= 一条运行两个入口并排，简报 §4 明令不重复加。
+                assertionTypeLabels：断言卡的 type 也是命令词表的值（不是 ASSERT_TYPES），
+                按同一个 cmdKind 交同一张表 —— 时间线那行叫「断言文本」、两行下面的断言卡
+                却显示 assert_text，是同一格里两套话（见 DebugPanel 该 prop 的注释）。 */}
+            {assertResult && (
+              <DebugPanel result={assertResult} runLink={false}
+                assertionTypeLabels={cmdTableFor(c.cmdKind)} />
+            )}
           </div>
         )}
       </ScrollArea>

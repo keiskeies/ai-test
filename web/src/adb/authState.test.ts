@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  AUTH_DOT_COLOR, AUTH_GUIDE_SOURCES, AUTH_GUIDE_STEPS, AUTH_STATES, AUTH_TAG_COLOR,
-  authActionable, authGuideOpen, authRowText, authStateOf,
+  AUTH_DOT_COLOR, AUTH_GUIDE_SOURCES, AUTH_GUIDE_STEPS, AUTH_LABELS, AUTH_STATES, AUTH_TAG_COLOR,
+  authActionable, authGuideOpen, authLabel, authRowText, authStateOf,
 } from "./authState";
 
 // 层级数别再手数：src/adb →（1）src →（2）web →（3）仓库根，三级 dirname 才落到 backend/。
@@ -55,6 +55,60 @@ describe("词表与后端同集合（漂移门）", () => {
       expect(AUTH_GUIDE_STEPS[s].length, s).toBeGreaterThanOrEqual(2);
       for (const line of AUTH_GUIDE_STEPS[s]) expect(line.trim().length, `${s}/${line}`).toBeGreaterThan(4);
       expect(AUTH_GUIDE_SOURCES[s].trim().length, s).toBeGreaterThan(4);
+    }
+  });
+
+  // C-2 新增的第五张表：授权态中文。键集合必须与 AUTH_STATES 相等 —— 后端加一档而这里没跟上时，
+  // `Record<AuthState, string>` 只在**编译期**挡（表外取键要有人显式写），运行时从后端帧读到的
+  // 新档走 authStateOf 降 unknown，所以这条腿钉的是「前端这张表自己全不全」。
+  it("AUTH_LABELS 的键集合 === AUTH_STATES，且每档中文非空、互不相同", () => {
+    const keys = Object.keys(AUTH_LABELS).sort();
+    expect(keys).toEqual([...AUTH_STATES].sort());
+    const seen = new Map<string, string>();
+    for (const s of AUTH_STATES) {
+      const label = AUTH_LABELS[s];
+      expect(label.trim().length, s).toBeGreaterThan(0);
+      // 两档共用一个词 = 那一列分不清是哪一档（画对了颜色也说错话）
+      expect(seen.has(label), `${s} 与 ${seen.get(label)} 共用「${label}」`).toBe(false);
+      seen.set(label, s);
+    }
+  });
+});
+
+// 授权态中文的**口径**腿（C-2）。色早就有表（AUTH_TAG_COLOR），中文此前没有，所以
+// adbDiscover 那列一直直出 `unauthorized`。这三条钉的是新词表不许犯的三种错。
+describe("authLabel：授权态出中文，未知档不许假装认识", () => {
+  it("七档各出一个非空中文；页面传来的原始 auth_state 串走同一条路", () => {
+    // authLabel 的入参联合里有 string，AuthState 是它的子集 —— 两路是同一份实现，
+    // 这里钉的是「页面直接喂 r.auth_state（string，未归一）也得到同一个词」，
+    // 不重复钉两遍同一个调用（AuthState 与 string 之间没有可分的运行时分支）。
+    for (const s of AUTH_STATES) expect(authLabel(s), s).toBe(AUTH_LABELS[s]);
+    // 表外的词（后端将来加档）→ 走 unknown 那句，而不是空白 / 崩溃 / 假中文
+    expect(authLabel("device")).toBe(AUTH_LABELS.unknown);
+    expect(authLabel(null)).toBe(AUTH_LABELS.unknown);
+    expect(authLabel(undefined)).toBe(AUTH_LABELS.unknown);
+    expect(authLabel("  ")).toBe(AUTH_LABELS.unknown);
+  });
+
+  // 本文件的纪律是「未知就不解释」（AUTH_GUIDE_SOURCES.unknown:124）。标签一样：
+  // unknown 那句必须承认「我们没读到状态词」，而不是挑一个具体态顶上。
+  it("unknown 的中文承认未知，且不等于任何一档已知态的说法", () => {
+    expect(AUTH_LABELS.unknown).toContain("未知");
+    for (const s of AUTH_STATES.filter((x) => x !== "unknown")) {
+      expect(AUTH_LABELS.unknown, "unknown 不许冒充 " + s).not.toBe(AUTH_LABELS[s]);
+    }
+  });
+
+  // 授权维 ≠ 占用维（authState.ts:47-49 那句冻结口径「空闲/占用/离线/占用未知」说的是
+  // occupation，adbDevices.tsx:72）。这两维在设备卡片上并排各说各的（:1174-1178），
+  // 授权态标签里出现「空闲/占用」就是把「能不能派活」说成「主机认不认这台」。
+  // 只钉这四个词里的三个：`离线` 两域确实同字（adb 的 state 列原文就叫 offline），
+  // 那一列的列头「授权态」负责消歧，不是从占用词表抄的。
+  it("授权态的词不借用占用态的说法（两维各说各的）", () => {
+    const OCCUPATION_ONLY = ["空闲", "占用", "占用未知"];
+    const values = Object.values(AUTH_LABELS);
+    for (const w of OCCUPATION_ONLY) {
+      expect(values, "授权态标签里出现了占用维的词「" + w + "」").not.toContain(w);
     }
   });
 });
