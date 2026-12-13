@@ -15,6 +15,15 @@ const PY = process.env.TP_PYTHON ?? path.join(ROOT, "backend", ".venv", "Scripts
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
+  // workers 为什么是 1（不是「先这样写着」）：判定规则原文抄在这里，供以后每条新用例自查 ——
+  // **一条用例可以并发，当且仅当它读写的行全部落在自己 seed 出来的项目内，并且它的任何断言
+  // 都不是全局计数**（同口径见 docs/2026-12-13-e2e-consolidation.md §3）。今天有三样共享的
+  // 可变状态挡住它：① e2e 库不 wipe（globalSetup 只做 alembic upgrade head）；② 一个后端进程
+  // （TP_EXEC_MODE=inline，同进程跑引擎）；③ 全局表 —— model_config 没有 project_id，
+  // 那两条漏卡的 spec 已删，机制还在（globalSetup.mjs:15-17 记着）。
+  // 放开的方式**不是**把这里改成 N（那会让所有既有用例突然并发，而没人核过它们的隔离性），
+  // 而是给满足上面判据的用例单独挂 test.describe.configure({ mode: "parallel" })，
+  // 再用 `-j 3` 实跑一次证明互不污染 —— 没跑过就没有依据，所以这里保持 1。
   workers: 1,
   reporter: [["list"]],
   // dist/ 必须是带夹具页的构建（e2e/globalSetup.mjs 说人话报错，而不是让 editor.spec 超时）
@@ -22,6 +31,14 @@ export default defineConfig({
   use: {
     baseURL: FRONT,
     viewport: { width: 1440, height: 900 },
+    // 红了要有现场。这两项此前没开，于是失败时只剩 list reporter 那几行文本 —— 而 e2e 的红
+    // 恰恰最难靠文本复现（时序、视口、真 HTTP 往返）。只在失败时留，成功用例不产文件；
+    // 产物落 test-results/（web/.gitignore:4 已忽略），不会进提交。
+    // 位置有讲究：必须待在**这个** use 里。同一个对象字面量里写两个 use 键，JS 静默取后者，
+    // 写在前一份里等于没写（本仓踩过）。兜得住它的是类型检查而不是人眼：npx tsc -b 报
+    // TS1117 "An object literal cannot have multiple properties with the same name"（实测输出）。
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   webServer: [
     {
