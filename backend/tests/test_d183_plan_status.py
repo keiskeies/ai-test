@@ -527,9 +527,15 @@ async def test_status_reads_write_nothing(client, session, conn, make_user) -> N
     # 是计划自身的属性；automatic_status_update / repeat_case（D292）是 MS 表单的两个开关
     # ——它们是**配置**，不是「这次跑到哪了」的展示态。除这些之外仍只有 archived 一个持久状态：
     # 任何 status/progress/pass_rate 之类的列出现都算把展示态落库（本钉的本体）。
+    # sort（0100 拖拽排序位）与 notify_event（0102 / S-7 通知档位）同为配置：
+    # 前者写方 = plan_sort、读方 = 列表 ORDER BY，后者写方 = 建/改计划、
+    # 读方 = notify/hooks.py 按计划取档位发信，两边都不是执行结果的回写。
+    # 本钉与 test_d183_plan_crud.py 里那条对同一张表的列钉**曾经漂移**：0100 落的时候
+    # 只补了那边、没补这边，于是这条从那天起一直红着 —— 同一张表被钉两次，就要一次改两处。
     assert cols == {"id", "project_id", "name", "description", "archived", "module_id",
                     "stage", "planned_start", "planned_end", "actual_start", "actual_end",
                     "owner_id", "tags", "automatic_status_update", "repeat_case",
+                    "sort", "notify_event",
                     "created_by", "updated_by", "created_at", "updated_at"}, \
         "plan_record 长列了——展示态不许有持久列：" + str(sorted(cols))
     # 反假绿：上面那串是白名单，真正的禁令单列一条——状态类词根一个都不许落地。

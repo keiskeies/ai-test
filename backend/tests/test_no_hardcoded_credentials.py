@@ -64,11 +64,11 @@ _ALLOWED: tuple[tuple[str, str, str], ...] = (
         "`app/core/` 是护栏目录（`git status --short -- backend/app/core/` 必须为空），"
         "改它属另一刀，已登记待业主裁。",
     ),
-    (
-        "web/e2e/palette.spec.mjs",
-        "user:pw@host",
-        "注释里在讲「串长什么样」，user/pw/host 三个词本身就是占位符。",
-    ),
+    # 曾有一条豁免 `web/e2e/palette.spec.mjs` 里的 `user:pw@host`（注释里讲「串长什么样」）。
+    # 该 spec 随 49 个 e2e 一起在 dfa4f2b 的开工基线里删掉了，条目烂在白名单里 ——
+    # 是下面 test_allowlist_entries_still_exist 把它揪出来的（它专门钉「豁免不许烂在里面」）。
+    # 没有换到别的文件上：全仓现在只剩本文件 158 行那一处 `user:pw@host`，而口令位 `pw`
+    # 本来就在 _PLACEHOLDER_PW 的合法占位符表里，不需要豁免。
 )
 
 # 占位符口令位：文档/示例里合法的写法。`<…>` 是尖括号占位，`${…}` 是 shell 变量占位

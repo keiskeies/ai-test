@@ -43,6 +43,14 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     "schedule_task_next_5": "纯算 cron，入参是**未落库草稿**，无副作用。",
     # D191/D201：POST 只为承载筛选/试探参数，函数体只读不写、不发外部请求。
     "defect_export": "只读导出 CSV（筛选条件走 POST body）；函数体不写库、不发外呼。",
+    # S-9（`145056a` 把 http=None 换成 POST /plan-case-refs 时被本门拦下）：
+    # 形状与 api_export 同类 —— POST 唯一理由是「GET 把 list 字段投影成 query 必 422」
+    # （该端点注释里记着这条坑）。函数体逐段读过：ensure_project_access 是一次 select +
+    # 越权 403（app/core/service.py:394-401），_plan_refs_scan 两条 select，
+    # _plan_ref_groups 纯折叠；全程无 insert/update/delete/commit/外呼。
+    # 另外它是 dynamic_perm=True：路由层不做静态 require，鉴权在体内，
+    # 所以「READONLY 触发副作用」这个担心在这里没有可触发的对象。
+    "plan_case_refs": "计划轴对象反查，只 select 未归档计划的关联行；三段落点逐一读过，零写入零外呼。",
     "mock_rule_test": "只用方法与路径在本项目规则表里试匹配顺序；返回命中规则，不落库、不记命中。",
     # D236：POST 只承载 recycled 开关；函数体两次 count/group by，不写库不发外呼。
     "functional_case_stats": "功能用例分组计数（只为承载项目+视图参数用 POST）；只读聚合。",
