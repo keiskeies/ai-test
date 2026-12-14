@@ -437,10 +437,15 @@ def _own_source(handler) -> str:
             "解析串到了邻居函数，本例的「带门」判定此刻不可信。"
             "先确认没有测试在跑期间改过该文件（行号错位是唯一已知成因），"
             "若是真包装器（handler 不是 def 本体）则本例口径需要改，别放开这条断言。")
-    try:
-        fn = ast.parse(textwrap.dedent(src)).body[0]
-    except (SyntaxError, IndexError):  # pragma: no cover - def 行刚验过，走到这里说明形状超出本例认知
-        return src
+    # 解析不了就**当场红**，不吞。走到这里的源码刚验过「有它自己的 def 行」，
+    # 真报 SyntaxError 只有两种可能：被测 handler 里确有语法问题，或文件正被人改 ——
+    # 两种都值得响亮报错，都不是「按整段照抄」的理由。
+    # 这里曾是 `except (SyntaxError, IndexError): return src`，被
+    # `tests/test_d369_encoding_hygiene.py::test_no_gate_swallows_a_syntax_error_from_ast_parse`
+    # 扫成「静态门把 SyntaxError 吞成没扫到」。那条门说得对，而且伤的不只是它自己：
+    # 退回 `return src` 等于连 docstring 都摘不掉，于是上面 ② 专门防的那个假绿复活
+    # （docstring 里写「函数名 + 左括号」会被「扫整个函数源码认调用形状」读成「带了门」）。
+    fn = ast.parse(textwrap.dedent(src)).body[0]
     if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.body:
         return src
     doc = fn.body[0]
