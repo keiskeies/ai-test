@@ -406,6 +406,119 @@ async def test_version_update_tristate_and_enable_switch(client, make_user) -> N
     assert r.status_code == 422, r.text
 
 
+# ══════════ 补：迁移 0103 的回填口径（四种 NULL 形状各得其所）══════════
+async def test_migration_0103_backfill_predicate_is_narrow(session) -> None:
+    """0103 的回填 SQL 只挂该挂的四种形状里的第一种，且 downgrade 精确退回。
+
+    为什么这条要在测试里、而不是只靠 `scripts/check_migration_down.py`：那个工具的判定是
+    **整库表/列快照差集**，看不见 `UPDATE … JOIN` 改了几行。它跑的一次性库是空库升上来的，
+    五张业务表零行 ⇒ 那条 UPDATE 命中的行数**恒为 0**，0103 靠账本逐行退回的 downgrade
+    此前只被**空跑**过（空账本上 `UPDATE … JOIN ledger` 删 0 行也报 OK）。本仓对纯 DML
+    迁移早有成例（check_migration_down.py 里 0073 的注释：「真判据在 tests/test_d329_inbox.py，
+    这里登记 [] 只是看过一眼的回执」），这条就是 0103 的那份真判据。
+    与那个工具**互补不重复**：`op.create_table`/`drop_table` 两条腿仍归它管，
+    这条只管 DML 改值对不对 —— 两边都跑才算完整。
+
+    测的是**迁移自己的**两段 SQL：`_JOIN` / `_WHERE` / `LEDGER` 用 importlib 从迁移文件里
+    取，不在测试里抄第二份谓词（抄一份就等于测试和迁移可以各说各话）。
+
+    五种形状（前四种是迁移文档串里的四条口径，E 是秒级边界那条裁定）：
+      A 早于本项目最早版本行      → 该挂（回填的目标）
+      B 晚于最早版本行            → 不动（用户解绑的形状）
+      C 项目有两条 open+latest    → 整组跳过（默认版本有歧义，不替用户猜）
+      D 项目一条版本行都没有      → 不动（INNER JOIN 天然跳过，没版本可挂）
+      E 与最早版本行**同一秒**     → 不动（严格 `<`；两侧都是 DATETIME(0) 秒精度）
+    A 之外四种都必须留在 NULL，否则「宁窄勿宽」这句话就没有判据。
+    """
+    import importlib.util
+    from datetime import datetime, timedelta
+    from pathlib import Path
+
+    from sqlalchemy import text
+
+    mig_path = (Path(__file__).resolve().parents[1]
+                / "migrations" / "versions" / "0103_version_null_backfill.py")
+    spec = importlib.util.spec_from_file_location("m0103_under_test", mig_path)
+    assert spec is not None and spec.loader is not None
+    m0103 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m0103)
+    join, where, ledger = m0103._JOIN, m0103._WHERE, m0103.LEDGER  # noqa: SLF001
+    assert m0103.TABLES[:1] == ("api_definition",), "本测试只灌 api_definition，表序变了要同步"
+
+    T0 = datetime(2026, 1, 10, 12, 0, 0)
+    shapes = {  # 形状 → (项目, created_at)
+        "A": ("p-A", T0 - timedelta(days=1)),
+        "B": ("p-B", T0 + timedelta(days=1)),
+        "E": ("p-E", T0),
+        "C": ("p-C", T0 - timedelta(days=1)),
+        "D": ("p-D", T0 - timedelta(days=1)),
+    }
+
+    async def ins_ver(vid: str, pid: str, name: str, at: datetime) -> None:
+        await session.execute(text(
+            "INSERT INTO project_version (id, project_id, name, status, latest, created_at, updated_at)"
+            " VALUES (:id, :pid, :nm, 'open', 1, :at, :at)"),
+            {"id": vid, "pid": pid, "nm": name, "at": at})
+
+    # A 只有一个 latest；E 同；C 故意两条 open+latest（服务层漏置 false 就能出现）；D 没有版本行。
+    await ins_ver("v-a", "p-A", "v1.0.0", T0)
+    await ins_ver("v-b", "p-B", "v1.0.0", T0)
+    await ins_ver("v-e", "p-E", "v1.0.0", T0)
+    await ins_ver("v-c1", "p-C", "v1.0.0", T0)
+    await ins_ver("v-c2", "p-C", "v2.0.0", T0)
+    for shape, (pid, at) in shapes.items():
+        await session.execute(text(
+            "INSERT INTO api_definition (id, project_id, name, method, path,"
+            " version_id, created_at, updated_at)"
+            " VALUES (:id, :pid, :nm, 'GET', :pth, NULL, :at, :at)"),
+            {"id": f"case-{shape}", "pid": pid, "nm": f"n-{shape}", "pth": f"/{shape}", "at": at})
+    await session.flush()
+
+    async def apply_upgrade() -> None:
+        # 与迁移 upgrade 体同序：先记账、再改值（谓词含 `version_id IS NULL`，改完认不出这批行）
+        await session.execute(text(
+            f"INSERT INTO {ledger} (table_name, row_id, project_id)"
+            f" SELECT 'api_definition', api_definition.id, api_definition.project_id"
+            f" FROM api_definition" + join.format(t="api_definition")
+            + where.format(t="api_definition")))
+        await session.execute(text(
+            "UPDATE api_definition" + join.format(t="api_definition")
+            + " SET api_definition.version_id = f.version_id" + where.format(t="api_definition")))
+        await session.flush()
+
+    async def read() -> dict[str, str | None]:
+        rows = (await session.execute(text(
+            "SELECT id, version_id FROM api_definition ORDER BY id"))).all()
+        return {str(r[0]): (str(r[1]) if r[1] is not None else None) for r in rows}
+
+    await apply_upgrade()
+    after = await read()
+    assert after["case-A"] == "v-a", f"A 该挂上本项目 open+latest，实际 {after['case-A']}"
+    assert after["case-B"] is None, f"B 晚于最早版本行 = 用户解绑的形状，不许动：{after['case-B']}"
+    assert after["case-E"] is None, f"E 与版本行同一秒，严格 < 该挡住：{after['case-E']}"
+    assert after["case-C"] is None, f"C 默认版本有歧义，该整组跳过：{after['case-C']}"
+    assert after["case-D"] is None, f"D 项目没有版本行，没版本可挂：{after['case-D']}"
+    led = {str(r[0]) for r in (await session.execute(
+        text(f"SELECT row_id FROM {ledger} WHERE table_name = 'api_definition'"))).all()}
+    assert led == {"case-A"}, f"账本只该记被改的那一行（downgrade 全靠它认行），实际 {led}"
+
+    # downgrade 体（`drop_table` 那条腿归 check_migration_down.py，这里用 DELETE 代替它，
+    # 目的是让「同一份账本再跑一次 upgrade」这条幂等路可测）
+    await session.execute(text(
+        f"UPDATE api_definition JOIN {ledger} l"
+        " ON l.table_name = 'api_definition' AND l.row_id = api_definition.id"
+        " SET api_definition.version_id = NULL"))
+    undone = await read()
+    assert undone["case-A"] is None, f"downgrade 没把 A 退回 NULL：{undone['case-A']}"
+    assert {k: v for k, v in undone.items() if k != "case-A"} == \
+           {k: v for k, v in after.items() if k != "case-A"}, "downgrade 顺手动到了别的形状"
+
+    await session.execute(text(f"DELETE FROM {ledger} WHERE table_name = 'api_definition'"))
+    await apply_upgrade()
+    again = await read()
+    assert again == after, f"账本清空后重放 upgrade 应当回到同一状态：{again} != {after}"
+
+
 # ══════════ 补：撞唯一键之外的 IntegrityError 不许被咽掉 ══════════
 async def test_non_dup_integrity_error_is_not_swallowed(session) -> None:
     """撞唯一键之外的完整性错误必须原样抛出，不许走「问赢家」那条恢复路。

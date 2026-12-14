@@ -229,6 +229,11 @@ EXPECT: dict[str, list[str]] = {
     # 只有 downgrade 认行用的账本表一张，五张业务表是纯 UPDATE。
     # 用 op.create_table 建它就是为了这条能真判：裸 SQL 建表 alembic 渲染不出来，
     # want_tables 会是空清单，「down 没删账本」也照样绿（本文件开头记过这个假绿形状）。
+    # ⚠ 本脚本只验 DDL 那条腿（账本表建了/脱了）。它的一次性库是空库升上来的，五张业务表
+    # 零行 ⇒ 0103 那条 UPDATE … JOIN 命中的行数**恒为 0**，靠账本逐行退回的 downgrade 在这里
+    # 只是空跑。DML 的真判据在 tests/test_d295_project_versions.py
+    # ::test_migration_0103_backfill_predicate_is_narrow（四种 NULL 形状 + 账本内容 + 幂等重放），
+    # 与 0073 同一套路。两边都跑才算验过 0103。
     "0103": ["alembic_0103_version_backfill"],
 }
 
