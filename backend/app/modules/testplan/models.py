@@ -39,7 +39,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, UtcDateTime, new_id
@@ -112,6 +112,16 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     # （`run_record.trigger` execution/models.py:30、`run_record.status` :34 都是 String(16)）。
     notify_event: Mapped[str] = mapped_column(
         String(16), nullable=False, default="none", server_default="none")
+    # R-1 T1（0104）：**当前**报告的指针（plan_report.id，无外键）。写方 = T2 的投递点
+    # （投递前建报告后盖这一格）；读方 = T4 进度端点与计划详情的「当前报告」。可空的读法与
+    # `run_record.plan_id` 同口径（execution/models.py:33）：NULL = 这计划从没被报告投过，
+    # 不是「投过但丢了」。只存当前一份：历史由 plan_report 本表按 plan_id 列着，
+    # 这里再存一份 id 列表就是第二份会腐烂的真相。
+    current_report_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # R-1 T1（0104）：投递过几次（**每次投递 +1**，不是「跑过几条用例」）。写方 = T2，
+    # 读方 = 计划详情「已执行 N 次」。存量行 = 0 是真值：这一格当时根本不存在，
+    # 不许按历史 run 数回填（迁移 docstring「零回填」段）。
+    execution_times: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
@@ -182,6 +192,10 @@ class PlanCaseLink(ProjectScopedMixin, TimestampMixin, Base):
     形状）：计划的执行数据源就是 run_record，关联表**不复制**任何执行结论（§三 2——MS 的
     「最近结果/最近时间/最近报告 id」三件套全仓无写入方，纯接口计划的现算状态永远停在
     未开始，就是这三列没人维护出来的；存结论 = 存一条会随重跑腐烂的谎）。
+    ⚠ R-1 T1（0104）在这条线上开了一个**有写入方的例外**：`last_report_id` / `last_status` /
+    `issues_count` 三格（逐列理由写在列旁）。那句话挡的是「有 schema 没写入方」，不是
+    「关联表永远不许有执行信息」——别拿它当删这三格的依据，反过来，给这三格找新写入方时
+    要先回答 MS 那三件套为什么烂掉这个问题。
 
     - **subject_type 只收四种可执行用例**：api_case / scenario / ui_case / adb_case，
       写入口 422 拒收其它值（词表 PLAN_LINK_SUBJECT_TYPES）。run_record 实际有六个取值，
@@ -232,6 +246,26 @@ class PlanCaseLink(ProjectScopedMixin, TimestampMixin, Base):
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # D292：重复关联序号（同计划同对象的第 N 次关联，从 0 起）。
     seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # R-1 T1（0104）：关联行上的「最近一次执行事实」三格。**这与类 docstring 里那条
+    # 「不复制执行结论」不矛盾，别照那句删它们**：那句挡的是 MS 那种**没有写入方**的
+    # 三件套（`TestPlanTestCase` 的 lastResult/lastExecTime/lastExecReportId 全仓无 update，
+    # 于是永远停在未开始 —— 取证 §三 2）。这三格每一格都有点名到的写入方：
+    # `last_status` / `last_report_id` 由 T3 在 run 进终态时回写，`issues_count` 由 T4
+    # **读时**从 `defect_case_link` 按 (case_type, case_id) 聚合（计划 §R-1 第 4 步：不在写时
+    # 维护，免得缺陷增删把计划表拖成写放大面 —— 所以这一列存的是「上一次读到的数」，
+    # 不是「当前缺陷数」，读方要按这个口径说话）。
+    # last_status 用 String(24)：与 subject_type / plan_report.status 同一档（同族短码不新造宽度）。
+    # 轴要说清：这三格只服务**有 run_record 的那一族**（写方 T3 的回写源就是 run 进终态）。
+    # 词表 `PLAN_LINK_SUBJECT_TYPES` 现在是**六值**（api_case/scenario/ui_case/adb_case/
+    # functional_case/perf_case，schemas.py:290），而功能用例与压测**都没有 run_record**
+    # （功能用例在计划里是人工执行，压测走 perf_run）⇒ 那两族挂进来时这三格恒为 NULL/0，
+    # 不是「跑失败」。两族各有自己的真相处：功能用例的人工结论归 plan_functional_exec
+    # （那张表的 docstring 明确「不往 plan_case_link 上塞列」，两条轴各留一处真相）；
+    # perf_case 的「还在跑」归 perf_run —— 它在四枚 is_*_executing 里也没有对应位
+    # （那四枚对齐的是 run_record.subject_type 的四域，压测不在其中）。
+    last_report_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    last_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    issues_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
@@ -314,7 +348,9 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
        词表（not_started/in_progress/completed/archived，_plan_display 现算后**抄成快照**）
        ——它是「生成那一刻计划处于什么态」的定格，不是会腐烂的第五态。
 
-    逐列口径（判据 1 的正面清单；写入方全部 = plan_report_create 一个函数，读取方逐列点名）：
+    逐列口径（判据 1 的正面清单；**生成时刻**那九格的写入方全部 = plan_report_create 一个函数，
+    读取方逐列点名。R-1 T1 起这张表多了四格**非快照**列 —— run_info / components / 四路
+    is_*_executing —— 它们的写入方是 T2/T3，逐列点名写在列旁注释里）：
     - `plan_id`：指向 plan_record.id，生成时抄（无外键纪律同 plan_case_link）。读方 =
       详情/列表的归属谓词 + **plan_delete 的级联**（与删计划同事务按 plan_id 删净，
       同 §四 那笔债在步 2 的还法——不补这条就是「计划没了、报告还在」的孤儿报告）。
@@ -377,6 +413,36 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
     # NULL = 还没人写过（≠ 空串「写过但清空了」）。写入方 = plan_report_update（Phase 1.2），
     # 读方 = 详情 / 报告预览 / 导出与分享正文。
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # R-1 T1（0104）：报告不再只是事后快照，而是**执行容器**（计划 §R-1「报告即执行容器」）。
+    # 下面三族都是新加列，全部不进上面那族「生成时刻聚合结果副本」的冻结判定 ——
+    # 冻结的是 status + 七个计数 + 明细行，理由是那九格有源可抄、重算会漂；这几格
+    # 在生成时刻根本没有源：
+    # - `run_info`：投递那一刻的**运行配置快照** `{mode, resource_pool_id, retry_enable,
+    #   retry_num, on_sample_error, env_map, report_type}`。写方 = T2（投递前建报告时写一次，
+    #   此后不动，它是历史事实）；读方 = T4 报告详情 / T6 执行弹窗。计划级「上次运行配置」
+    #   与它是两回事（前者是下次弹窗的默认值、会随人改，后者是当时用了什么），分开放。
+    #   resource_pool_id / env_map 本期恒为 null（计划 §10.1 第 1、2 条裁定「不做」），列先留形。
+    # - `components`：报告区块开关树。本期**没有配置 UI**（§10.1 第 3 条），写方 = T3 建报告时
+    #   写死默认六段（overview/summary/functional/api/ui/perf）；读方 = 报告页按它隐藏区块。
+    #   必须可空：`plan_report` 已有数据时加 NOT NULL 会让生成路径当场 500（§10.2 T1 风险条），
+    #   读不到时前端回落默认六段。
+    # - `is_*_executing`：四路执行中标记（api / 场景 / UI / 设备，对齐 run_record.subject_type
+    #   的四域）。写方 = T3（投递时置 True，该路无 queued/running 时置回 False；T8 兜底收敛），
+    #   读方 = 报告页轮询与「还在跑」的措辞。存量行 = False 是真值：那一刻确实四路都没在跑。
+    #   **对 updated_at 的副作用要点名**：这些标记走 UPDATE，会把 updated_at 顶起来。上面
+    #   那条「未改名/未写总结的行 updated_at ≡ created_at」的快照断言（test_d183_plan_reports.py）
+    #   从 T3 起必须把「执行中被翻过标记」的行排除在外 —— T3 落地时要一并重定那条断言的口径，
+    #   别让它以「随机红」的形式回来。
+    run_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    components: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    is_api_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default="0")
+    is_scene_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                     server_default="0")
+    is_ui_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                  server_default="0")
+    is_adb_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
+                                                   server_default="0")
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
@@ -425,3 +491,79 @@ class PlanReportItem(ProjectScopedMixin, TimestampMixin, Base):
     # LINK_RESULTS 四值词表（none/passed/failed/fake_error，D325 加第四值），生成路径写入——本表的存在意义就是
     # 这一列有写入方（§三 3）。默认值 False/none 只是库级兜底，生成路径永远显式写值。
     result: Mapped[str] = mapped_column(String(16), nullable=False, default="none", server_default="none")
+
+
+# R-1 T1（0104）：排队状态的词表。**只有这三值**，T3 是唯一的消费方，T8 的超时收敛把残留行
+# 标 abandoned 之前先把这三格归零（计划 §10.2 T8）——所以 abandoned 不在这里，它归 T8 自己定义，
+# 本刀不预留一个当下无人写入的值（那正是本文件开头列的「有 schema 没写入方」）。
+PLAN_QUEUE_STATUSES: tuple[str, ...] = ("queued", "running", "done")
+
+
+class PlanExecutionQueue(Base):
+    """排队事实 `plan_execution_queue`（R-1 T1 / 0104）：一次投递 × 每个待执行行一条。
+
+    这张表回答的是今天无处可查的那一问：「我点下去的那批，还有几条没开始」。
+    `run_record` 答不了 —— 队列里的行在 worker 领走之前**根本没有 run 行**（run 是执行侧
+    出生的），所以「已投递但未开始」这件事在 run_record 上没有任何一行可以数。
+    MS 的同位是 `TestPlanExecutionQueue`（报告创建即入队）。
+
+    逐列口径（列先行：T1 零写入方，写入方 = T2 投递点建行 + T3 翻 status；
+    读方 = T4 进度端点数 queued/running + T8 扫残留）：
+
+    - `id`：uuid 主键。不学 `plan_follower` 那种复合 PK —— 那张表的身份天然是二元组，
+      而这里一次投递会出 N 行、N 不固定，代理主键更诚实。
+    - `plan_id` / `report_id`：两个指针都是 NOT NULL —— 一行的身份就是「某计划的某份报告里的
+      这个坑」，缺任何一方这行就说不清自己在等谁。列名用 `plan_id` 不用 `test_plan_id`
+      （`plan_id` 作为列声明全仓 **7 处**、`test_plan_id` **0 处** —— 这个数复现的命令是
+      `grep -rcE "^    plan_id: Mapped" app/`（行首四个空格 = 类体里的列声明；少了行首锚定，
+      本段这句自述会被自己数进去 ⇒ 8，别照抄那个数）；`plan_case_link.plan_id` 是先例；
+      计划 §10.2 那行写 `test_plan_id` 是笔误，leader 裁决 §五 2 已裁）。
+      **`report_id` 带索引**（`ix_plan_execution_queue_report_id`）：读者永远先按报告圈定这组行 ——
+      T4 的进度端点按 report_id 数 queued/running（计划 §R-1 第 5 步返回
+      `items[{link_id,…,last_report_id,issues_count}]`），T3 的收尾判定是「**同报告**还有没有
+      queued/running」（§R-1 第 3 步），两者都是按 report_id 的范围扫。同族先例就是本文件下方
+      `PlanReportItem.report_id`（`index=True`，0026 建、`test_d183_plan_reports.py` 钉着索引名）。
+    - `resource_id`：资源池，本期恒 NULL（计划 §10.1 第 2 条裁定「不做资源池」）。
+      列留着是因为 MS 的取号按资源（同资源内串行互斥），日后开池不必再动表形状。
+    - `run_mode`：`serial` / `parallel`。默认 serial 是存量与新建共同的诚实默认值——
+      没有资源池时并行也没有意义。
+    - `num`：同资源内的取号，**没有库级默认**（与迁移逐字对齐）：拿号是 T3 的职责，
+      漏填时静默给 0 会让整批取号全等 ⇒ 串行退化成「谁先被扫到谁先跑」。
+      先例是 `plan_functional_exec_history.seq`（Integer NOT NULL 无库级默认）。
+    - `execute_user`：点执行的人（app_user.id，无外键）。审计 + 「谁投的」在报告页要说得出话。
+    - `status`：`queued/running/done`（词表 `PLAN_QUEUE_STATUSES`）。**只有这一格不建索引**，
+      尺子与上一条 report_id 不同：status 是**三值低基数**列，且读者永远先按 report_id 圈定
+      （T4 数一组的 queued/running、T3 查同报告是否还有未完成的），在一个已经只有「一次投递 ×
+      用例数」行的范围内按低基数列再筛，索引选不出什么、只多付一次写代价；T8 的超时扫是全表扫，
+      也用不上。真出现「跨报告按 status 的列表读」（目前没有，也不在 T2~T8 的清单里）再补。
+    - **不带 `project_id`**（全文件另外 8 张表都挂 `ProjectScopedMixin`，只有这张不挂）：
+      这行的可达路径只有 `report_id`（→ plan_report 有 project_id）与 `plan_id`（→ plan_record
+      有），项目隔离在 T4 的读路径上游就已经兑现（进度端点先验报告属于本项目）；在这张表上再存
+      一份 project_id 就是**第二份需要同步的真相** —— 报告被搬项目（本仓没有这个动作）或
+      plan/report 的 project_id 不一致时，这一格会独立说谎。日后真要做「项目级队列列表」，
+      补列与补索引是同一条迁移，跟 status 那条一起判。
+    - `created_at`：入队时刻。模型侧走 `UtcDateTime`（与 `TimestampMixin` 同型 ⇒ 出参带
+      `+00:00`，与同族的 `plan_report` / `plan_record` 一致）。
+      **不建 `updated_at`**：这张表的「什么时候开始跑的」由 `status` + run 行自己的
+      `started_at` 回答，`updated_at` 只是一格没人读的时间戳（`plan_follower` 不建 updated_at
+      是同一条判断）。
+    - 无外键（全库纪律）、**不随报告删除级联删**：残留行是 T8 的输入，也是「这批为什么没收尾」
+      的唯一账本。真正清行的时机归 T3/T8 定（另刀）。
+    """
+
+    __tablename__ = "plan_execution_queue"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    plan_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    # index=True → ix_plan_execution_queue_report_id：读者（T3 收尾判定 / T4 进度）永远先按
+    # report_id 圈定这组行，与下方 PlanReportItem.report_id（0026 建索引）同一条口径。
+    report_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    resource_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="serial",
+                                          server_default="serial")
+    num: Mapped[int] = mapped_column(Integer, nullable=False)
+    execute_user: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued",
+                                        server_default="queued")
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False,
+                                                 default=lambda: datetime.now(UTC))

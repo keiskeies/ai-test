@@ -127,6 +127,10 @@ async def test_plan_record_shape_is_exactly_the_migration(conn) -> None:
                                 # （写方 = testplan/services.py:383 建/改计划，
                                 #   读方 = notify/hooks.py:96 run 落终态时按计划取档位发信）
                                 "notify_event",
+                                # 0104（R-1 T1）：**当前**报告指针 + 投递次数。两格都不是展示态
+                                # （不回答「跑到哪了」，回答「为哪份报告投的 / 投过几次」），
+                                # 写方 = T2 投递点、读方 = T4 进度端点与计划详情。
+                                "current_report_id", "execution_times",
                                 "created_by", "updated_by", "created_at",
                                 "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))

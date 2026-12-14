@@ -31,6 +31,15 @@ class RunRecord(ProjectScopedMixin, TimestampMixin, Base):
     # D374：这次 run 属于哪条计划（plan_execute 投递时盖进 run 行出生那一刻）；非计划入口＝NULL。
     # 不建索引：全仓按 plan 维过滤 run_record 的读查询 0 条（§204.4），索引只付写代价无读收益。
     plan_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # R-1 T1（0104）：这次 run 属于哪份**报告**（plan_report.id，无外键——与 0101「边的两端
+    # 不建 FK、删侧主动清」同一判断）。可空 + **不回填**：历史 run 不知道自己是哪一份报告的
+    # 成员，NULL = 「未纳入执行容器」，猜一个就是把历史折进今天的账（0092 同款纪律）。
+    # 与上面 plan_id 的分工：plan_id 答「为谁跑的」，report_id 答「属于哪一次投递」。
+    # 一次计划投递一份报告，所以同一批 run 这两格会同时有值且 report_id 全等；报告被删时
+    # 由计划侧置回 NULL（T3 的活，本刀零写入方）。
+    # 带索引：T4 的「runs 按报告筛选」与报告详情按 report_id 取成员是这条列唯一的读路径，
+    # 且 run_record 是全仓最大的一张表 —— 同 0092（failure_kind）的判法。
+    report_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)  # passed/failed/error
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

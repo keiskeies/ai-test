@@ -181,9 +181,17 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
     # summary（0098）是这一族里唯一的**可编辑元数据**列（同 name）：人写的报告结论，
     # 生成时刻没有源可抄，所以它不进「快照冻结的内容列」那一族（status + 七个计数）。
     # 写入方 = plan_report_update（Phase 1.2），读方 = 详情 / 报告预览 / 导出与分享正文。
+    # 0104（R-1 T1）再加四格，同上不进冻结族（生成时刻根本没有这些源）：
+    # - run_info / components：写方 = T2 投递前建报告 / T3 写默认六段，读方 = T4 详情 + T6 弹窗；
+    # - is_*_executing 四格：写方 = T3 翻转（T8 兜底收敛），读方 = 报告页轮询。
+    #   这四格是**执行态**而不是快照内容，与上面那条「内容列不可变」不同轴 —— 但它们会顶
+    #   updated_at，所以本文件那条 updated_at ≡ created_at 的证人断言的适用面由 T3 重定。
     assert got["head"] == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
                            "failed", "fake_error", "cancelled", "executed", "executing",
-                           "summary", "created_by", "created_at", "updated_at"}, \
+                           "summary", "run_info", "components",
+                           "is_api_executing", "is_scene_executing",
+                           "is_ui_executing", "is_adb_executing",
+                           "created_by", "created_at", "updated_at"}, \
         "报告头列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["head"]))
     assert got["item"] == {"id", "project_id", "report_id", "link_id", "subject_type", "subject_id",
                            "subject_name", "env_id", "executed", "executing", "result",

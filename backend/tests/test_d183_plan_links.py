@@ -141,8 +141,18 @@ async def test_plan_case_link_shape_is_exactly_the_migration(conn) -> None:
     assert "plan_case_link" in got["tables"], "迁移没建表（alembic 没跑到 0025）"
     assert set(got["cols"]) == {"id", "project_id", "plan_id", "subject_type", "subject_id",
                                 "subject_name", "env_id", "executor_id", "sort_order",
+                                # 0104（R-1 T1）：关联行上的最近执行事实三格。写方 = T3（run 进
+                                # 终态时回写 last_*）/ T4（issues_count 读时从 defect_case_link
+                                # 聚合），逐列理由见 models.PlanCaseLink。
+                                "last_report_id", "last_status", "issues_count",
                                 "seq", "created_by", "created_at", "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))
+    # 反面清单要连同 0104 一起读：0104 之前这一族**一格写入方都没有**（MS 的
+    # lastResult/lastExecTime/lastExecReportId 全仓无 update，取证 §三 2），所以那时连名字
+    # 都不许出现。现在 last_report_id / last_status 有写方了（T3），这一条钉的就不再是
+    # 「不许有最近执行列」，而是「不许有**没写入方**的那几个名字」——
+    # last_result（MS 原名的直译，我们叫 last_status）与裸 report_id（会被读成「这条关联
+    # 只属于一份报告」，而关联是可以被 N 次投递复用的）仍然一个都不许落地。
     assert not ({"last_result", "latest_run_id", "last_run_at", "report_id", "pass_count",
                  "status", "owner_id", "project_public"} & set(got["cols"])), \
         "执行结论摘要/软删/行级私有列冒出来了（§三 2 / §四）"

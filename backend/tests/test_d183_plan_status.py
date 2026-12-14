@@ -532,10 +532,12 @@ async def test_status_reads_write_nothing(client, session, conn, make_user) -> N
     # 读方 = notify/hooks.py 按计划取档位发信，两边都不是执行结果的回写。
     # 本钉与 test_d183_plan_crud.py 里那条对同一张表的列钉**曾经漂移**：0100 落的时候
     # 只补了那边、没补这边，于是这条从那天起一直红着 —— 同一张表被钉两次，就要一次改两处。
+    # current_report_id / execution_times（0104 / R-1 T1）同为配置轴：写方 = T2 投递点、
+    # 读方 = T4 进度端点与计划详情，两者都不是「这次跑到哪了」的展示态回写。
     assert cols == {"id", "project_id", "name", "description", "archived", "module_id",
                     "stage", "planned_start", "planned_end", "actual_start", "actual_end",
                     "owner_id", "tags", "automatic_status_update", "repeat_case",
-                    "sort", "notify_event",
+                    "sort", "notify_event", "current_report_id", "execution_times",
                     "created_by", "updated_by", "created_at", "updated_at"}, \
         "plan_record 长列了——展示态不许有持久列：" + str(sorted(cols))
     # 反假绿：上面那串是白名单，真正的禁令单列一条——状态类词根一个都不许落地。

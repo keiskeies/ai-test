@@ -252,11 +252,11 @@ async def test_migration_0027_is_on_the_head_of_the_chain() -> None:
     assert parents["0092"] == "0091"
     # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 压测失败策略）
     # + 0100（列表拖拽排序位）+ 0101（接口依赖关系）+ 0102（计划执行完通知）接棒 0092；
-    # + 0103（默认版本回填）—— 同款先例：改期望值，不改判定逻辑。
+    # + 0103（默认版本回填）+ 0104（R-1 执行报告对象表结构）—— 同款先例：改期望值，不改判定逻辑。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103"):
+                 "0100", "0101", "0102", "0103", "0104"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0103"}, f"链头应为唯一 0103，实际 {sorted(heads)}"
+    assert heads == {"0104"}, f"链头应为唯一 0104，实际 {sorted(heads)}"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

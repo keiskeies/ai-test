@@ -235,6 +235,19 @@ EXPECT: dict[str, list[str]] = {
     # ::test_migration_0103_backfill_predicate_is_narrow（四种 NULL 形状 + 账本内容 + 幂等重放），
     # 与 0073 同一套路。两边都跑才算验过 0103。
     "0103": ["alembic_0103_version_backfill"],
+    # 0104 R-1 T1 执行报告对象的表结构（docs/2026-12-12-ux-polish-plan.md §R-1 / §10.2 T1）：
+    # 四组加列（plan_record 2 / plan_report 6 / plan_case_link 3 / run_record 1）
+    # + 一张 plan_execution_queue，另有两只索引（ix_run_record_report_id /
+    # ix_plan_execution_queue_report_id）。纯 DDL 零 DML ⇒ 本脚本两腿都真判：表要真消失、
+    # 12 列要逐列真脱掉（列清单由 alembic 渲染这条 up 的 DDL 现算，见 `_effects`）。
+    # ⚠ 索引不在本脚本的判定面里：它的快照差集只数「表 + (表,列)」，索引漏脱在这里不可见
+    # （MySQL drop_table/drop_column 会连带删索引，所以快照照样对得上）。索引的真判据在
+    # tests/test_r1_execution_report_schema.py（真库反射 + down 里的顺序）。
+    # ⚠ 与 0098 的分工：`plan_report.summary` 归 0098，本条**不加**它 —— 计划正文 §R-1 的补列
+    # 清单要它，但那列 0098 已建且 plan_report_update 在写，重复 ADD 会撞 Duplicate column。
+    # 存量语义（NULL/0/false = 真值）与「模型 ↔ 迁移逐列互对」的真判据在
+    # tests/test_r1_execution_report_schema.py（本脚本只看 DDL 脱得干净不干净）。
+    "0104": ["plan_execution_queue"],
 }
 
 
