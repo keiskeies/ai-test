@@ -699,7 +699,10 @@ async def adb_case_debug(payload: AdbCaseDebugIn, ctx) -> AdbDebugOut:
                         subject_id=c.id, subject_name=c.name, env_id=None, env_name=None,
                         trigger="agent" if ctx.entry == "agent" else "debug",
                         created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().adb_default_max_runtime_ms)
+                        max_runtime_ms=get_settings().adb_default_max_runtime_ms,
+                        # R-1 T2：调试入口的 ctx.report_id 恒 None（计划投递走 adb_case_run，
+                        # 不走这里），照 ctx 透传是把管道铺满、不是给这格编值。
+                        report_id=ctx.report_id)
     rid = rec.id  # 先取标量（commit 过期实例坑）
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
@@ -803,7 +806,7 @@ async def adb_case_run(payload: AdbCaseRunIn, ctx) -> AdbRunEnqueueOut:
                         trigger=trigger_from_entry(ctx.entry),
                         created_by=ctx.user_id,
                         max_runtime_ms=get_settings().adb_default_max_runtime_ms,
-                        plan_id=ctx.plan_id)
+                        plan_id=ctx.plan_id, report_id=ctx.report_id)
     rid = rec.id
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
@@ -980,7 +983,11 @@ async def adb_case_engine_run(payload: AdbCaseEngineRunIn, ctx) -> AdbCaseEngine
     rec = await new_run(ctx.db, project_id=payload.project_id, subject_type="adb_case",
                         subject_id=c.id, subject_name=c.name, env_id=None, env_name=None,
                         trigger="manual", created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().adb_default_max_runtime_ms)
+                        max_runtime_ms=get_settings().adb_default_max_runtime_ms,
+                        # R-1 T2：本口的 ctx 由引擎从 actor 快照重建（ctx_from_actor 不设
+                        # report_id），所以这里今天恒 None；透传而不是省略是为了让管道在这一格
+                        # 也是满的——将来引擎把投递身份接进 actor 时不必再来补这一行。
+                        report_id=ctx.report_id)
     rid = rec.id
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,

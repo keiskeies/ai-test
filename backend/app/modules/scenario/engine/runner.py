@@ -734,7 +734,8 @@ async def run_graph(db: Any, *, project_id: str, run_id: str, graph: Any,
 async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_key: str,
                           row_no: int | None = None, env_id: str | None = None,
                           transport: Any = None, bus: Any = None, actor: Mapping | None = None,
-                          trigger: str = "manual", created_by: str | None = None) -> str:
+                          trigger: str = "manual", created_by: str | None = None,
+                          report_id: str | None = None) -> str:
     """单步重跑（§8.3 完整版）：从源 run 的落库快照重建上下文，只跑那一步（或其子树）。
 
     重建三件套（计划 T13 裁定 ①-⑥，此处不重复理由）：
@@ -832,7 +833,12 @@ async def run_single_step(db: Any, *, project_id: str, source_run_id: str, step_
                         subject_name=(src.subject_name + "（单步重跑 " + step_key + "）")[:200],
                         env_id=eff_env, env_name=src.env_name, trigger=trigger,
                         created_by=created_by, max_runtime_ms=src.max_runtime_ms,
-                        plan_id=src.plan_id)
+                        plan_id=src.plan_id,
+                        # R-1 T2：与上一行刻意**不同**——plan_id 从源 run 继承（计划是活对象，
+                        # 重跑当然还属于那条计划），report_id 只透传调用方给的值（今天恒 None）。
+                        # 理由：plan_report 是「对过去的定格」，把一次后来的重跑塞回旧报告的
+                        # 成员里 = 改写一份已定稿的账，那是 T3/T4 的口径裁定，不由 T2 的管道顺手定。
+                        report_id=report_id)
     run_id = new.id  # 先取标量：后续 commit 会过期实例（MissingGreenlet 的坑）
     await db.commit()
 

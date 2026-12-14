@@ -3752,6 +3752,10 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
         if lk.subject_type == "scenario" and lk.env_id:
             body["env_id"] = lk.env_id
         ctx.plan_id = p.id
+        # R-1 T2 只铺到这里为止：run 行的 report_id 由各域 handler 从 ctx.report_id 透传，
+        # 而本函数**不**给它赋值 —— 「一次投递一份 plan_report」是 T3 的活（投递前建报告行、
+        # 逐条盖 ctx.report_id、finally 清）。这里提前造报告会把 T3 的提交边界搅浑，
+        # 所以本刀这一格恒 None（run 行的 report_id 为 NULL 是语义本身，不是漏写）。
         try:
             out = await spec.handler(spec.model.model_validate(body), ctx)
         except ApiError as e:

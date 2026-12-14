@@ -501,7 +501,9 @@ async def _run_case_once(ctx, project_id: str, case_id: str, env_id: str | None)
         # 事实口径：UI 手动 = manual、定时计划 = schedule、Agent = agent；调试另有其入口。
         trigger=trigger_from_entry(ctx.entry),
         result=result, request_snapshot=req, request_snapshot_grade="half",
-        created_by=ctx.user_id, plan_id=ctx.plan_id)
+        created_by=ctx.user_id, plan_id=ctx.plan_id,
+        # R-1 T2：与 plan_id 同一格管道（ctx.report_id 由 T3 在投递前建报告时填）。
+        report_id=ctx.report_id)
     await ctx.db.commit()
 
     # D292：接口用例是同步执行的（没有 worker），回填也必须在这里做。

@@ -249,7 +249,8 @@ async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
                   max_runtime_ms: int | None = None,
                   request_snapshot: dict | None = None,
                   request_snapshot_grade: str | None = None,
-                  plan_id: str | None = None) -> RunRecord:
+                  plan_id: str | None = None,
+                  report_id: str | None = None) -> RunRecord:
     """场景执行 run 的出生：status=queued（flush 不 commit，提交时机归调用方）。
 
     与 save_run 的分工是口径而非历史包袱：save_run 从 RunResult 判终态（1A 单请求调试，
@@ -271,13 +272,18 @@ async def new_run(db, *, project_id: str, subject_type: str, subject_id: str,
     plan_id（D374）：这次 run 属于哪条计划，由调用方如实传（plan_execute 投递时＝计划 id，
     非计划入口＝None）。这里**不做**「从旧的 run→计划关联表反查」兜底——漏传就是 NULL
     （D368 同款纪律，不替调用方编值；那张关联表 D376 已退役）。
+
+    report_id（R-1 T2）：这次 run 属于哪一份**报告**（plan_report.id），口径与 plan_id 逐字
+    相同——由调用方当场如实传，非计划入口＝None，这里不反查也不兜默认值。两者的分工见
+    models.py 本列注释：plan_id 答「为谁跑的」，report_id 答「属于哪一次投递」。本刀只铺
+    管道：真实值由 T3 在投递前建报告时填进 ctx，漏传就是 NULL 而不是错认。
     """
     rec = RunRecord(project_id=project_id, subject_type=subject_type, subject_id=subject_id,
                     subject_name=subject_name, env_id=env_id, env_name=env_name,
                     trigger=trigger, status="queued", created_by=created_by,
                     max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot,
                     request_snapshot_grade=request_snapshot_grade,
-                    plan_id=plan_id)
+                    plan_id=plan_id, report_id=report_id)
     db.add(rec)
     await db.flush()
     return rec
@@ -290,7 +296,8 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                    started_at: datetime | None = None, finished_at: datetime | None = None,
                    stats: dict | None = None, summary_graph: dict | None = None,
                    max_runtime_ms: int | None = None,
-                   plan_id: str | None = None) -> RunRecord:
+                   plan_id: str | None = None,
+                   report_id: str | None = None) -> RunRecord:
     """运行历史的构造点之一（commit 由调用方负责）。result = execution.core.RunResult。
 
     1A 的调用方不传终态字段（单接口调试没有步骤树），1B 场景执行传全：
@@ -302,6 +309,10 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
 
     request_snapshot_grade 与 request_snapshot 同形必填：本函数的快照列从来没有「不传」
     这条路，所以等级也没有「省一下」这条路（D368：有值 ⇔ 有内容，两者同进同出）。
+
+    plan_id / report_id（R-1 T2 补 plan_id 之外的第二格）：与 new_run 同一口径——调用方如实
+    传，非计划/非报告入口＝None，不反查、不兜默认值。api_debug 用 case_id 那条腿就是走这里
+    落行的，所以两构造函数都得有这一格，否则「管道铺了、调试那条漏了」。
     """
     status = terminal_status(ok=result.ok, passed=result.passed(),
                              marked=bool(result.fake_error))
@@ -325,7 +336,7 @@ async def save_run(db, *, project_id: str, subject_type: str, subject_id: str,
                     created_by=created_by,
                     started_at=started_at, finished_at=finished_at, stats=stats,
                     summary_graph=summary_graph, max_runtime_ms=max_runtime_ms,
-                    plan_id=plan_id)
+                    plan_id=plan_id, report_id=report_id)
     db.add(rec)
     await db.flush()
     return rec

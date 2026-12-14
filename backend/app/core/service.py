@@ -36,8 +36,10 @@ ServiceResult = BaseModel | Page[Any]
 class ServiceCtx:
     """service 执行上下文：入口、当前用户、会话、项目权限集合。"""
 
-    # db 排在带默认值的字段之前 = 必填：全仓 14 处构造点（含 tests）一律带 db，
-    # 而把它标成 AsyncSession | None 让**每一个**读 ctx.db 的 service 都要先
+    # db 排在带默认值的字段之前 = 必填：构造点散在 app/ scripts/ tests/ 三处、数量会变
+    # （不写死数字：上一版写「14 处（含 tests）」，实测 tests/ 自己就 36 处，那条注释
+    # 从写下那天起就是错的），但**没有一处构造点不带 db**。把它标成
+    # AsyncSession | None 会让**每一个**读 ctx.db 的 service 都要先
     # `assert ctx.db is not None`（agent/routes.py 因此 17 处报 union-attr）。
     # 没有一处依赖 db=None 这个状态，它就是被「可能没有库」的想象写出来的。
     entry: Entry
@@ -49,6 +51,11 @@ class ServiceCtx:
     # D374：仅 plan_execute 投递期间设（逐条设、跑完清），把「属于哪条计划」盖进 run 行；
     # build_ctx / ctx_from_actor 都不设 ⇒ HTTP 与 worker 重建的 ctx 恒 None，注入面为零。
     plan_id: str | None = None
+    # R-1 T2：与 plan_id 同一条管道，答的是「属于哪一次投递」（plan_report.id）。赋值时机在
+    # T3（投递前先建报告再盖 id）——本刀只铺管道，所以除各域把 ctx.report_id 透传进 run 行
+    # 之外没有任何写入方。同样**不**由 build_ctx / ctx_from_actor 设：它不许从 HTTP 入参或
+    # worker 的 actor 快照里进来（plan_id 那条注入面论证逐字适用），恒 None 才是安全侧。
+    report_id: str | None = None
     session_id: str | None = None  # agent 入口时的会话 id（审计关联）
 
     def require(self, perm: str) -> None:

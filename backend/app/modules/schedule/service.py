@@ -852,7 +852,14 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                                 env_id=row.env_id, env_name=env_name,
                                 trigger="schedule", created_by=row.created_by,
                                 request_snapshot={"schedule_task_id": task_id},
-                                request_snapshot_grade="metadata")
+                                request_snapshot_grade="metadata",
+                                # R-1 T2 明确的**显式 None**：场景定时直跑不是计划投递，这条路
+                                # 上根本没有 ServiceCtx（只有 _creator_actor 的身份快照，且它
+                                # 不进 run 行的这一格），也没有报告可挂——报告是 plan_report，
+                                # 属于计划维度。写 None 而不是留空，是为了让「16 处出生点里
+                                # 这一处是想过才空的」在读代码时可见：这一格的 NULL 是裁定
+                                # （§二.3），不是漏改。
+                                report_id=None)
             rid = rec.id  # 先取标量（commit/rollback 过期实例，同 scenario_run 的坑账）
             await db.commit()
             try:

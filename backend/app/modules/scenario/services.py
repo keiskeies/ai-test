@@ -903,7 +903,10 @@ async def scenario_batch_run(payload: schemas.ScenarioBatchRunIn, ctx) -> BaseMo
                                 subject_name=sname, trigger=trigger, created_by=ctx.user_id,
                                 env_id=env_id, env_name=env_name,
                                 max_runtime_ms=s_max, actor=_actor_from(ctx),
-                                transport=transport)
+                                transport=transport,
+                                # R-1 T2：批量执行的 ctx 就是那个 HTTP ctx（plan_execute 只逐条
+                                # 投单跑口，不投批量口），所以今天恒 None；与单跑口透传同一个值。
+                                report_id=ctx.report_id)
             run_ids.append(rec.id)
         except ApiError as e:
             failed.append(schemas.ScenarioBatchRunFailed(
@@ -1390,7 +1393,7 @@ async def scenario_run(payload: schemas.ScenarioRunIn, ctx) -> schemas.RunEnqueu
                         env_id=env_id, env_name=env_name,
                         max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
                         transport=_transport_factory() if _transport_factory else None,
-                        plan_id=ctx.plan_id)
+                        plan_id=ctx.plan_id, report_id=ctx.report_id)
     rid = rec.id  # 先取标量（commit 过期实例的坑，同 T9）
     return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
 
@@ -1444,7 +1447,10 @@ async def scenario_debug(payload: schemas.ScenarioDebugIn, ctx) -> schemas.RunEn
                         max_runtime_ms=s.max_runtime_ms, actor=_actor_from(ctx),
                         transport=_transport_factory() if _transport_factory else None,
                         request_snapshot=snapshot,
-                        request_snapshot_grade="blueprint")
+                        request_snapshot_grade="blueprint",
+                        # R-1 T2：调试不传 plan_id（D374 的裁定：试跑不是计划成员），这里也不
+                        # 该漏掉 report_id 这一格——ctx 里有就如实传，HTTP 的 ctx 恒 None。
+                        report_id=ctx.report_id)
     rid = rec.id
     return schemas.RunEnqueueOut(run_id=rid, status=rec.status)
 
@@ -1512,7 +1518,10 @@ async def run_rerun_step(payload: schemas.RerunStepIn, ctx) -> schemas.RerunStep
         ctx.db, project_id=payload.project_id, source_run_id=payload.run_id,
         step_key=payload.step_key, row_no=payload.row_no, env_id=payload.env_id,
         transport=_transport_factory() if _transport_factory else None,
-        actor=_actor_from(ctx), trigger="manual", created_by=ctx.user_id)
+        actor=_actor_from(ctx), trigger="manual", created_by=ctx.user_id,
+        # R-1 T2：重跑出的是一条**新 run**，它属于哪份报告由调用现场决定，所以走 ctx 透传
+        # 而不是继承源 run（源 run 的 report_id 是那份已定稿的账）。HTTP ctx 恒 None。
+        report_id=ctx.report_id)
     # 先取标量：run_single_step 内部多次 commit 会过期实例
     new = await ctx.db.get(RunRecord, new_id)
     return schemas.RerunStepOut(run_id=new_id, status=new.status,
@@ -1643,7 +1652,10 @@ async def run_rerun_failed(payload: schemas.RerunFailedIn, ctx) -> schemas.Rerun
             new_id = await run_single_step(
                 ctx.db, project_id=payload.project_id, source_run_id=src.id,
                 step_key=key, env_id=None, transport=transport, actor=actor,
-                trigger="manual", created_by=ctx.user_id)
+                trigger="manual", created_by=ctx.user_id,
+                # R-1 T2：与 run_rerun_step 同一格、同一个理由（每条子 run 都问当场 ctx，
+                # 不抄源 run 的 report_id）。
+                report_id=ctx.report_id)
         except ApiError as e:
             # 重建失败的那步没有 run：run_single_step 在建 run **之前**就挡住（T9 不留孤儿
             # run）。这里必须给它留一条，否则「重跑 3 步、1 步没出生」在响应里只剩 2 条。

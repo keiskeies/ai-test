@@ -1668,7 +1668,10 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
             env_id=payload.env_id, env_name=env_name,
             trigger="agent" if ctx.entry == "agent" else "debug",
             result=result, request_snapshot=req, request_snapshot_grade="half",
-            created_by=ctx.user_id)
+            created_by=ctx.user_id,
+            # R-1 T2：调试腿今天恒拿到 None（ctx.report_id 只由 T3 在计划投递前填），
+            # 但这一格与 api_case_run 共用同一个 save_run 构造点，管道要两处都铺满。
+            report_id=ctx.report_id)
         await ctx.db.commit()
         return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                                 status=result.status, headers=result.headers,
@@ -1733,7 +1736,10 @@ async def api_debug(payload: schemas.ApiDebugIn, ctx) -> schemas.DebugOut:
                          env_id=payload.env_id, env_name=env["env_name"],
                          trigger="agent" if ctx.entry == "agent" else "debug",
                          result=result, request_snapshot=req, request_snapshot_grade="half",
-            created_by=ctx.user_id)
+            created_by=ctx.user_id,
+            # R-1 T2：这条腿的 subject_type 是 api_definition / inline（连定义草稿调试都算），
+            # 永远不是计划成员，但构造点共用就共用同一格管道：拿 ctx 的值，不在这儿写死 None。
+            report_id=ctx.report_id)
     await ctx.db.commit()
     return schemas.DebugOut(run_id=rec.id, ok=result.ok, passed=result.passed(),
                              status=result.status, headers=result.headers,

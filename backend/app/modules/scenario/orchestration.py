@@ -135,12 +135,17 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                   actor: Mapping | None = None, transport: Any = None,
                   bus: Any = None, request_snapshot: dict | None = None,
                   request_snapshot_grade: str | None = None,
-                  plan_id: str | None = None) -> Any:
+                  plan_id: str | None = None,
+                  report_id: str | None = None) -> Any:
     """建 queued run 行并投递。返回 RunRecord（status=queued：投递不等于执行完成）。
 
     顺序刻意是「先探 broker → 再落行 → 再 send」：投不出去就不该留下永远 queued 的孤儿
     run 行（用户会在列表里看见一个谁也不会去跑的 run，比当场 503 坏得多）。
     send 万一还是失败（探完活后 broker 恰死）：删行后 503，同样不留孤儿。
+
+    plan_id / report_id：出生盖章的两格，都由调用方如实传（R-1 T2 加了后一格），
+    这里只转发给 new_run，不自己决定值——本函数同时服务单跑、批量与计划投递三条路，
+    在中间替调用方编值会让非计划入口错认成计划成员。
     """
     mode = get_settings().exec_mode
     if mode == "celery" and not await _broker_alive():
@@ -153,7 +158,7 @@ async def enqueue(db: Any, *, project_id: str, subject_id: str, subject_name: st
                         env_name=env_name, trigger=trigger, created_by=created_by,
                         max_runtime_ms=max_runtime_ms, request_snapshot=request_snapshot,
                         request_snapshot_grade=request_snapshot_grade,
-                        plan_id=plan_id)
+                        plan_id=plan_id, report_id=report_id)
     await db.commit()
     if mode == "celery":
         try:

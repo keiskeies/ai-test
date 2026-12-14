@@ -583,7 +583,10 @@ async def ui_case_debug(payload: UiCaseDebugIn, ctx) -> UiDebugOut:
                         env_name=env["env_name"],
                         trigger="agent" if ctx.entry == "agent" else "debug",
                         created_by=ctx.user_id,
-                        max_runtime_ms=get_settings().ui_default_max_runtime_ms)
+                        max_runtime_ms=get_settings().ui_default_max_runtime_ms,
+                        # R-1 T2：调试入口的 ctx.report_id 恒 None（计划投递走 ui_case_run），
+                        # 与同文件 adb/ui 的 run 腿一样如实透传。
+                        report_id=ctx.report_id)
     rid = rec.id  # 先取标量（commit 过期实例坑）
     await ctx.db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
@@ -696,7 +699,7 @@ async def _enqueue_case_run(db, ctx, case: UiCase, env_id_override: str | None =
                         trigger=trigger_from_entry(ctx.entry),
                         created_by=ctx.user_id,
                         max_runtime_ms=get_settings().ui_default_max_runtime_ms,
-                        plan_id=ctx.plan_id)
+                        plan_id=ctx.plan_id, report_id=ctx.report_id)
     rid = rec.id  # 先取标量（commit 过期实例坑）
     await db.commit()
     actor = {"user_id": ctx.user_id, "user_name": ctx.user_name,
