@@ -56,7 +56,7 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 |---|---|---|---|---|
 | D670 | 接口定义复制 | `PROJECT_API_DEFINITION:COPY_API`（4 端点） | `api_test/case_services.py` 新增 `api_definition_copy` | P1 |
 | D671 | 接口用例复制 | `COPY_CASE` | `api_test` 新增 `api_case_copy` | P1 |
-| D672 | 执行报告删除 | `PROJECT_API_REPORT:DELETE`（4 端点） | `execution/services.py` 新增 `report_delete` | P1 |
+| D672 | 执行报告删除 | `PROJECT_API_REPORT:DELETE`（4 端点） | **落点已缩小**：计划报告那份已有 `plan_report_delete`（`testplan/services.py:3430`，R-1 T3 `98b9076`），剩下的只是**单份执行记录**（`run_record`）的删除 → `execution` 新增 `run_record_delete` | P1 |
 | D673 | 自定义脚本复制 | `PROJECT_CUSTOM_CODE:COPY` | `project_settings` 新增 `public_script_copy` | P2 |
 | ~~D674~~ | ~~报表定义复制~~ | `PROJECT_ENTERPRISE_REPORT:COPY`（4 端点） | **裁定不做**，见下方剔除清单 | — |
 | D675 | 评审用例评论 | `PROJECT_TRACK_REVIEW:COMMENT` | `review` 新增 `review_case_comment_*`（需建表 + 迁移 0105） | P1 |
@@ -66,6 +66,27 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 | D679 | UI 用例导入/导出 | `EXPORT_SCENARIO`/`IMPORT_SCENARIO`（3 端点） | `ui_test/case_services.py` 新增 `ui_case_export` / `ui_case_import_*` | P1 |
 | ~~D680~~ | ~~插件包上传~~ | `SYSTEM_PLUGIN:UPLOAD`（jar） | **裁定不做**，见下方剔除清单 | — |
 | D681 | 文件库批量操作 | `PROJECT_FILE:BATCH`（5 端点） | `filelib` 新增 `file_batch_*` | P2 |
+
+**批次 0 当前状态（2026-12-15，逐条对过 `git log`，不是计划）**：
+
+| 状态 | D 号 | 提交 |
+|---|---|---|
+| 已完（前后端） | D670 | `c748254` 后端 · `67ca8e9` 界面 · `2fd9b9e` 落点三态修正 |
+| 已完（后端） | D673 · D675 · D676 · D681 | `1c89993` · `ef271d2` · `2e23f5e` · `1c89993` |
+| 在跑 | D671 · D677 · D678 · D679 | — |
+| 未开 | D672 | 落点已缩小，见上表 |
+| 裁定不做 | D674 · D680 | 见下方剔除清单 |
+
+三条要说清的事实，免得这张表被读成「批次 0 快完了」：
+
+1. **已完的都是后端一刀，界面把手基本没接**。D673 / D675 / D676 / D681 四刀的界面入口都属批次 1，
+   现在前端调不到它们 —— 「后端已完、界面零把手」是当前最大的纯浪费面（B 台账 §3 按此定级）。
+   唯一前后端齐的是 D670。
+2. **D675 带的迁移 0105 只验到「能升能降」**：`scripts/check_migration_down.py 0105` 实跑
+   up/down/up 通过（表真消失、真回来，并已登记进该脚本的 EXPECT）。**dev 库还没升到 0105** ——
+   跑 `scripts/migrate_dev.py` 属破坏性动作，等业主点头；在那之前 dev 环境里评审评论区起不来。
+3. **D672 不是「还差一个 report_delete」**。计划报告那份已由 R-1 T3 交付
+   （`plan_report_delete`，`98b9076`），本刀只剩单份执行记录的删除，范围比原表更小。
 
 **已剔除的假缺口（判据必须留档）**：
 
