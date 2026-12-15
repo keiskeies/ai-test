@@ -67,25 +67,46 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 | ~~D680~~ | ~~插件包上传~~ | `SYSTEM_PLUGIN:UPLOAD`（jar） | **裁定不做**，见下方剔除清单 | — |
 | D681 | 文件库批量操作 | `PROJECT_FILE:BATCH`（5 端点） | `filelib` 新增 `file_batch_*` | P2 |
 
-**批次 0 当前状态（2026-12-15，逐条对过 `git log`，不是计划）**：
+**批次 0 当前状态（2026-12-15 二次核对，逐条读的是前端源码而不是 `git log`）**：
 
 | 状态 | D 号 | 提交 |
 |---|---|---|
 | 已完（前后端） | D670 | `c748254` 后端 · `67ca8e9` 界面 · `2fd9b9e` 落点三态修正 |
-| 已完（后端） | D673 · D675 · D676 · D681 | `1c89993` · `ef271d2` · `2e23f5e` · `1c89993` |
+| 已完（后端） | D675 | `ef271d2` — **界面真零把手** |
+| 已完（后端）+ 界面走的是别的路 | D673 · D676 · D681 | `1c89993` · `2e23f5e` · `1c89993` |
 | 在跑 | D671 · D677 · D678 · D679 | — |
 | 未开 | D672 | 落点已缩小，见上表 |
 | 裁定不做 | D674 · D680 | 见下方剔除清单 |
 
-三条要说清的事实，免得这张表被读成「批次 0 快完了」：
+> **本表上一版把这四刀全写成「界面零把手」，是错的**：只查了 `git log` 里有没有对应的
+> 前端提交，没查页面上是不是已经有能干同一件事的入口。重读源码后的事实逐条如下。
 
-1. **已完的都是后端一刀，界面把手基本没接**。D673 / D675 / D676 / D681 四刀的界面入口都属批次 1，
-   现在前端调不到它们 —— 「后端已完、界面零把手」是当前最大的纯浪费面（B 台账 §3 按此定级）。
-   唯一前后端齐的是 D670。
-2. **D675 带的迁移 0105 只验到「能升能降」**：`scripts/check_migration_down.py 0105` 实跑
+1. **真零把手只有 D675**（评论）：`review_case_comment_list/add/update/delete` 四个端点在
+   `review/services.py:1524/1553/1612/1637`，而 `api/review.ts` 里 `comment` 只有**提交评审结论时
+   附带的那句意见**（`submit`/`batchSubmit` 的入参），既没有 per-case 评论列表也没有增删改客户端；
+   `pages/caseReviewDetail.tsx` 的 13 处 `comment` 全部属于那个结论弹窗与「意见」列。
+   要接还缺一个可复用的评论组件 —— `web/src/components/` 只有 CodeEditor / CommandPalette /
+   PermEmpty / ProjectScopePicker，`ui/` `shared/` 里也扫不到 `CommentList` 之类，得新建。
+2. **D673 公共脚本：面板早就在，只缺一行菜单项**。`settings/ScriptsPanel.tsx` 有完整的
+   列表 + 新建/编辑/删除 + ListToolbar 三件套，`script-row-actions` 的行菜单当前是
+   「编辑 + 删除」两项（`api/projectAssets.ts` 没有 `copyScript`）。所以这一刀剩的是
+   **加一条 `复制` 菜单项 + 一个 `public_script_copy` 客户端**，不是从零建页。
+3. **D676 功能用例批量移动：用户能做的事已经有入口，缺的是端点收敛**。
+   `pages/functionalCases.tsx:982` 已经在调 `batchUpdate`，而 `functional_case_batch_update`
+   本身就带 `module_id / module_set` 哨兵（`functional/services.py:998`，`module_set=true +
+   module_id=null` = 移到未分组）—— 「批量改模块」这件事用户现在就能做。新增的
+   `functional_case_batch_move`（`:1109`）是按 api/ui/adb/review 四家同一形状补的**专用移动口**
+   （全有或全无 + 重复 id 422），价值在语义更准与前端可共用一个组件，**不在补功能**。
+   批次 1 要做的是让「移动到」改走它，`api/functional.ts` 补 `batchMove` 客户端。
+4. **D681 文件库批量：把手有了，但发的是 N 次单行请求**。`pages/files.tsx:287/315/362`
+   用 `shared/batchRun.ts` 的 `runEach` 逐条串行调单行 `/files/{id}/delete`、`purge`、
+   `PATCH folder_id`，`api/filelib.ts` 里 `batch` 零命中。新加的 `file_batch_move/delete/purge`
+   与 `file_folder_batch_delete`（`filelib/services.py:604/659/690/737`）是**一次请求 +
+   全有或全无**，换过去省往返、且半批失败的口径从「逐条记账」变成「整批不动」。
+5. **D675 带的迁移 0105 只验到「能升能降」**：`scripts/check_migration_down.py 0105` 实跑
    up/down/up 通过（表真消失、真回来，并已登记进该脚本的 EXPECT）。**dev 库还没升到 0105** ——
    跑 `scripts/migrate_dev.py` 属破坏性动作，等业主点头；在那之前 dev 环境里评审评论区起不来。
-3. **D672 不是「还差一个 report_delete」**。计划报告那份已由 R-1 T3 交付
+6. **D672 不是「还差一个 report_delete」**。计划报告那份已由 R-1 T3 交付
    （`plan_report_delete`，`98b9076`），本刀只剩单份执行记录的删除，范围比原表更小。
 
 **已剔除的假缺口（判据必须留档）**：
