@@ -128,6 +128,22 @@ function mockBackend(report: ReportDetail = REPORT, stepOverrides: Record<string
     if (url.endsWith("/runs/r1/rerun-step") && method === "POST") {
       return resp({ run_id: "r2", status: "passed", rerun_of: "r1" });
     }
+    // D682 ⑤「标记为已知问题」两条写腿。撤销那条是**带体的 DELETE**：后端 project_id 就从
+    // 这个体里读，所以桩连着 body 一起认（只认 URL 的桩会把「忘带体」这种写法照样放行，
+    // 而它在真后端恒 422 —— 同 :124 那条 endsWith 的理由：桩太宽松等于替实现撒谎）。
+    if (url.includes("/runs/r1/steps/") && url.endsWith("/known-issue")) {
+      const marked = method === "POST";
+      if (!marked && method !== "DELETE") throw new Error("已知问题端点不该有别的动词: " + method);
+      if ((body as { project_id?: string } | undefined)?.project_id !== "p1") {
+        throw new Error("已知问题写请求没把 project_id 带进 body: " + JSON.stringify(body));
+      }
+      return resp(marked
+        ? { ok: true, step_key: "post", row_no: 0, marked: true,
+            note: (body as { note?: string } | undefined)?.note ?? null,
+            marked_by: "u1", marked_by_name: "张三", marked_at: "2026-12-15T04:00:00" }
+        : { ok: true, step_key: "post", row_no: 0, marked: false, note: null,
+            marked_by: null, marked_by_name: null, marked_at: null });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
 }
@@ -2081,5 +2097,120 @@ describe("reportDetail 失败步骤「提缺陷」（D682 ③）", () => {
     expect(screen.queryByTestId("report-rerun")).toBeNull();
     const btn = await screen.findByTestId("report-step-file-defect");
     await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+  });
+});
+
+// ── D682 ⑤「标记为已知问题」：走**真** api 层的接线 ──────────────────────────
+// 为什么这一组要待在 reportDetail.test.tsx，而不是全交给 StepKnownIssue.test.tsx：
+// 那边整模块 `vi.mock("../api/report")`，于是它钉的是「组件把什么交给 api 层」，
+// 而 **URL 怎么拼、project_id 进体还是进路径、DELETE 带不带体、出参怎么并进宿主**
+// 这四件事在它眼里全都不存在（桩把这一段整个吃掉了）。这一组不打桩 api 层，
+// 请求从组件一路走到这里的 fetch 桩，中间是真 `api/report.ts` + 真 `api/client.ts`。
+// 顺带钉住「标完不重拉报告」这条副作用判断（重拉会换掉 summary_graph 的引用 ⇒
+// reportDetail.tsx 那条灌画布的守卫必然放行 ⇒ 选中步被清空 = 人刚标完右栏就换了）。
+describe("D682 ⑤ 标记为已知问题：真 api 层的接线与宿主换态", () => {
+  const knownCalls = () => calls.filter((c) => c.url.includes("/known-issue"));
+  const reportGets = () => calls.filter((c) => c.url.startsWith("/api/v1/reports/r1?"));
+  /** 坐标一致性：URL 里那一段与体里那个 `step_key` 必须是同一步。
+   *  后端 `service.py:526` 是「路径参数覆盖 body（path 为准）」，所以两处不一致时**界面会
+   *  静默地把标记打到另一步上** —— 不报错、看不出来。这个不变量比钉一个字面量值钱：
+   *  谁把 URL 或体里的任一处换成别的变量，这条就红。 */
+  const coordAgrees = (c: { url: string; body: unknown }) => {
+    const inUrl = decodeURIComponent(/\/steps\/([^/]+)\/known-issue$/.exec(c.url)?.[1] ?? "");
+    return inUrl !== "" && (c.body as { step_key?: string }).step_key === inUrl;
+  };
+
+  it("标上：POST 的 URL 带 step_key、体带 project_id / row_no / note，之后说明块出现", async () => {
+    mockBackend();
+    renderPage();
+    // post 是 fail 且 row_no=0 ⇒ 页面自动选中它（:52 的既有前提），钮直接可点
+    await screen.findByTestId("report-step-known-issue-open");
+    fireEvent.click(screen.getByTestId("report-step-known-issue-open"));
+    fireEvent.change(screen.getByTestId("report-step-known-issue-note-input"),
+      { target: { value: "第三方网关偶发 500" } });
+    fireEvent.click(screen.getByTestId("report-step-known-issue-ok"));
+    await waitFor(() => expect(knownCalls()).toHaveLength(1));
+    expect(knownCalls()[0].url).toBe("/api/v1/runs/r1/steps/post/known-issue");
+    expect(knownCalls()[0].method).toBe("POST");
+    // run_id 只进路径（体里那份被 api 层剥掉，见 report.ts 的 `const { run_id, ...body }`）；
+    // step_key 两处都带 —— 体里那份是后端入参模型的字段，路径那份为准，故上一条断言两者一致。
+    expect(knownCalls()[0].body).toEqual({
+      project_id: "p1", step_key: "post", row_no: 0, note: "第三方网关偶发 500",
+    });
+    expect(coordAgrees(knownCalls()[0])).toBe(true);
+    // 交回的出参并进宿主：右栏说明 + 左树徽标同一份事实，两处一起换态
+    await waitFor(() => expect(screen.getByTestId("report-step-known-issue-text").textContent)
+      .toContain("第三方网关偶发 500"));
+    expect(screen.getByTestId("report-step-known-issue-by").textContent).toContain("张三");
+    expect(screen.getByTestId("report-step-known-badge")).not.toBeNull();
+  });
+
+  it("标完不重拉报告：报告只 GET 过一次，选中步也还在（重拉 = 人刚标完右栏就换了）", async () => {
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-step-known-issue-open");
+    expect(reportGets()).toHaveLength(1);
+    fireEvent.click(screen.getByTestId("report-step-known-issue-open"));
+    fireEvent.click(screen.getByTestId("report-step-known-issue-ok"));
+    await waitFor(() => expect(screen.getByTestId("report-step-known-badge")).not.toBeNull());
+    expect(reportGets()).toHaveLength(1); // 那一次是首屏，写之后一次都不许多
+    // 选中步没被换掉：详情区还在，且说明块就挂在它里面
+    expect(screen.getByTestId("report-step-detail")).not.toBeNull();
+  });
+
+  it("撤销：打的是带体的 DELETE（后端 project_id 从体里读，不带体恒 422）", async () => {
+    mockBackend({ ...REPORT, known_issues: [{ step_key: "post", row_no: 0, note: "已认过",
+      marked_by: "u1", marked_by_name: "张三", marked_at: "2026-12-15T03:00:07" }] } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-step-known-issue-clear");
+    fireEvent.click(screen.getByTestId("report-step-known-issue-clear"));
+    await waitFor(() => expect(knownCalls()).toHaveLength(1));
+    expect(knownCalls()[0].method).toBe("DELETE");
+    expect(knownCalls()[0].url).toBe("/api/v1/runs/r1/steps/post/known-issue");
+    expect(knownCalls()[0].body).toEqual({ project_id: "p1", step_key: "post", row_no: 0 });
+    expect(coordAgrees(knownCalls()[0])).toBe(true);
+    // 撤掉之后两处一起消失（说明块与树里那枚徽标读的是同一份 marks）
+    await waitFor(() => expect(screen.queryByTestId("report-step-known-issue-note")).toBeNull());
+    expect(screen.queryByTestId("report-step-known-badge")).toBeNull();
+  });
+
+  it("载荷带来的标记：首屏就在树里画徽标、右栏画说明（不必先点任何钮）", async () => {
+    mockBackend({ ...REPORT, known_issues: [{ step_key: "post", row_no: 0, note: "网关抖动",
+      marked_by: "u9", marked_by_name: "李四", marked_at: "2026-12-15T03:00:07" }] } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-step-known-badge");
+    expect(screen.getByTestId("report-step-known-issue-text").textContent).toContain("网关抖动");
+    expect(screen.getByTestId("report-step-known-issue-by").textContent).toContain("李四");
+    // 标记挂在被选中的那一步上才画右栏说明；另一棵树行不该有第二枚
+    expect(screen.getAllByTestId("report-step-known-badge")).toHaveLength(1);
+  });
+
+  it("known_issues 为空数组：说明与徽标都不画，也不许报错（后端恒带这个键）", async () => {
+    mockBackend({ ...REPORT, known_issues: [] } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-step-known-issue-open");
+    expect(screen.queryByTestId("report-step-known-badge")).toBeNull();
+    expect(screen.queryByTestId("report-step-known-issue-note")).toBeNull();
+  });
+
+  it("READONLY（*:read）：钮不在 DOM，但载荷里那条说明照旧读得到、写入口一个不留", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend({ ...REPORT, known_issues: [{ step_key: "post", row_no: 0, note: "别人认过的",
+      marked_by: "u9", marked_by_name: "李四", marked_at: "2026-12-15T03:00:07" }] } as unknown as ReportDetail);
+    renderPage();
+    await screen.findByTestId("report-step-known-issue-note");
+    expect(screen.getByTestId("report-step-known-issue-text").textContent).toContain("别人认过的");
+    expect(screen.queryByTestId("report-step-known-issue-open")).toBeNull();
+    expect(screen.queryByTestId("report-step-known-issue-edit")).toBeNull();
+    expect(screen.queryByTestId("report-step-known-issue-clear")).toBeNull();
+  });
+
+  it("跟着权限位走，不跟 role 串走：MEMBER + 显式 api:run:update ⇒ 钮回来", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["api:run:read", "api:run:update"] } });
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-step-known-issue-open");
+    expect(screen.getByTestId("report-step-known-issue-open").textContent).toContain("标记为已知问题");
   });
 });
