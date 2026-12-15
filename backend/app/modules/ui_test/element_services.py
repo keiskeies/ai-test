@@ -28,6 +28,8 @@ from app.modules.ui_test.models import STATUS_RECYCLED, UiCase, UiElement
 from app.modules.ui_test.module_services import _ui_module
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.filters import _like
+from app.shared.project_gate import ensure_project_writable
+from app.shared.quota_gate import quota_gate
 from app.shared.reorder import ReorderIn, ReorderOut, reorder_subset, sort_key
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -335,6 +337,74 @@ async def ui_element_update(payload: schemas.UiElementUpdateIn, ctx) -> schemas.
     e.updated_by = ctx.user_id
     await ctx.db.commit()
     return _el_out(e)
+
+
+@service(
+    perm="ui:element:create", effect="write", name="ui_element_copy",
+    description="D677：复制元素（副本进本项目；可指定新名称与目标模块；定位器/备注/可见性随抄，"
+                "used_by 不随抄——引用说的是源那一行）",
+    http={"method": "POST", "path": "/ui-elements/{element_id}/copy", "tags": ["ui"], "status": 201},
+    tool=False,
+)
+async def ui_element_copy(payload: schemas.UiElementCopyIn, ctx) -> schemas.UiElementOut:
+    """D677：元素复制。创建侧三道门的顺序与判据逐字照 `api_definition_copy`（D670）。
+
+    为什么本模块第一次接 ensure_project_writable / quota_gate：这两道门都只拦
+    「在这个项目里长一行新资产」，而本模块此前的 create 路径没接（那是历史缺口，
+    补它属于配额/归档那两期的活，不在本刀范围内）；但**复制**是新增一条创建路径，
+    新路径漏门是可避免的错。漏 quota_gate 的后果很具体：把 UI 模块在本空间停掉之后，
+    列表页的「复制」照样能长出元素，而它比新建还少填三个框。
+    kind 传 "ui" 而不是 api/performance 那两个真档位：QUOTA_KEYS 今天只有五格
+    （member/project/api/performance/resource_pool，iam/quota_services:41），没有 ui——
+    check_quota 对词表外的 kind 明确放行（同文件 :216「防止将来加词表时旧调用点全线报错」），
+    所以这一行今天不改任何行为。为什么还写：业主补上 ui 这一格的那天，这一处自动开始
+    生效；写 None 就是把那条线剪断。反过来硬编一个真去计数的 kind（借 "api" 的计数）
+    才是自造口径，绝对不行。module 传 "ui" 是**真档位**
+    （QUOTA_MODULES 含 ui），所以模块开关在硬拦截模式下真的拦得住复制——这条是本行的实际作用。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("ui:element:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    await quota_gate(ctx, payload.project_id, kind="ui", module="ui")
+    e = await _element(ctx.db, payload.project_id, payload.element_id)
+    assert_row_visible(e, ctx, what="元素不存在")
+    # 回收站里的元素复制不出来。为什么不在「status != normal」处放行：回收站是
+    # 「已经决定不要了」的暂存区，从那里复制一份出来等于用复制绕过恢复，
+    # 而恢复那条路有重名检查（本文件 ui_element_restore）；绕过它就是把墓碑又立一遍。
+    if e.status != "normal":
+        raise ApiError("not_found", "元素不存在（在回收站）", 404, {"element_id": e.id})
+    name = (payload.name or e.name + " - 副本").strip()
+    if not name:
+        # 「源名 - 副本」被用户改成纯空白 = 他确实改过名，只是改成了一串看不见东西的字。
+        # 让它落库会得到一列画不出名字的资产；也不能静默退回默认名（那是替用户改口）。
+        raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
+    # 目标模块**先验存在再验名字**：判据照 resource_pool_create 的顺序口径（两道都该撞时
+    # 先答「这个地方能不能长」，别让 409 把用户支去改一个改了也没用的名字）。
+    # 三态（见 schemas.UiElementCopyIn）：module_set=False 跟随源；True + 给了 id 落到该模块
+    # （要验存在）；True + null 落未分类（不需要验，None 就是它的落点）。
+    if payload.module_set:
+        module_id = payload.module_id
+        if module_id is not None:
+            await _ui_module(ctx.db, payload.project_id, module_id)
+    else:
+        module_id = e.module_id
+    await _name_dup(ctx.db, payload.project_id, name)
+    cp = UiElement(
+        project_id=payload.project_id, module_id=module_id, name=name,
+        locator_type=e.locator_type, locator=e.locator, comment=e.comment,
+        # 谁复制谁负责，与新建的默认责任人同口径（不抄源的 owner_id：源可能属于一个
+        # 已经把这条元素交给别人维护的人，副本是这次动作产出的新资产）。
+        owner_id=ctx.user_id, updated_by=ctx.user_id,
+        # 可见性随源而不是默认 True：私有元素复制出一份公开的 = 顺手摊给全项目。
+        project_public=e.project_public,
+        status="normal",
+        # 0 = 从未排过序：列表 ORDER BY（sort_key）把副本排到最后，不插进用户手工排好的序列
+        sort=0,
+    )
+    ctx.db.add(cp)
+    await ctx.db.commit()
+    return _el_out(cp, used_by=0)
 
 
 @service(

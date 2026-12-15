@@ -43,6 +43,13 @@ ADJUDICATED_READ_PERM_WRITES: dict[str, str] = {
     "schedule_task_next_5": "纯算 cron，入参是**未落库草稿**，无副作用。",
     # D191/D201：POST 只为承载筛选/试探参数，函数体只读不写、不发外部请求。
     "defect_export": "只读导出 CSV（筛选条件走 POST body）；函数体不写库、不发外呼。",
+    # D679：UI 用例导出，形状逐字照 scenario_export / api_export。
+    # 函数体逐行读过：只一次 select（围栏 = project_id + visible_clause + 非回收，
+    # 别人私有的进不了 rows），之后全是纯折叠与判定；零 add/flush/commit、零 delete、零外呼。
+    # 用 POST 的理由和 plan_case_refs 同一条：GET 会把 list 字段投影成 query 而永远 422。
+    # 权限位是 ui:case:read 而不是编一个 ui:case:export —— 导出确实不改任何状态，
+    # 编一个写位反而让 READONLY 连「看一眼这批用例长什么样」都做不到。
+    "ui_case_export": "只读导出 UI 用例快照（勾选 id 走 POST body）；函数体一次 select 后纯折叠，零写入零外呼。",
     # S-9（`145056a` 把 http=None 换成 POST /plan-case-refs 时被本门拦下）：
     # 形状与 api_export 同类 —— POST 唯一理由是「GET 把 list 字段投影成 query 必 422」
     # （该端点注释里记着这条坑）。函数体逐段读过：ensure_project_access 是一次 select +

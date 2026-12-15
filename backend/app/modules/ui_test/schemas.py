@@ -676,3 +676,201 @@ class UiCaseRefGroup(BaseModel):
 class UiCaseRefsOut(BaseModel):
     groups: list[UiCaseRefGroup] = Field(default_factory=list)
     details_hidden: bool = False
+
+
+# ══════════════════════════════════ D677：元素复制 ══════════════════════════════════════
+class UiElementCopyIn(BaseModel):
+    """D677 元素复制（形状对标 `api_test.schemas.ApiDefCopyIn`）。
+
+    复制带走的是**定位本身**（locator_type / locator / comment / 可见性）：元素的全部
+    价值就这几列，不带这些的复制等于新建一个空元素。不带的是 `used_by`——引用说的是
+    「哪些用例指着这一行」，副本刚生出来谁也没指它；把源的引用数抄给副本，
+    列表徽标当场说谎，而且删除拦截与徽标同源那条口径（模块 docstring 第 1 条）会分叉。
+
+    `project_public` 随源而不是默认 True：私有元素复制出一份公开的，等于把「我藏着的
+    定位器」顺手摊给全项目 —— 那是复制这个动作没被授权过的可见性变更。
+    """
+
+    project_id: str
+    element_id: str
+    # 留空（缺省或纯空白）= 「源名 - 副本」，与 api_definition_copy / perf_case_copy 同口径。
+    # min_length=1：空串走默认，纯空白必须在服务层 strip 后判空白 422（那里给 details）。
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # 目标模块：与 D670 `ApiDefCopyIn` 同一条裁定——**复制比「移动」多一个状态**，
+    # 所以必须带 `module_set` 声明位，共三态：跟随源所在模块 / 落到指定模块 / 落到未分类。
+    # 光靠 `module_id: str | None` 只能表达两种：null 已被「跟随源」占了，于是界面上的
+    # 「未分类」物理上发不出去（发 null = 跟随源，副本留在原模块）。第三态在本页是真实动作：
+    # 元素页左树就挂着「未分类」节点（`UiElementListIn.unfiled_only`），复制弹窗的模块选择器
+    # 选到它就必须发得出去。别把四套 batch-move「不需要声明位」的结论抄到复制上——那是移动，
+    # null 本来就是未分类。口径与本仓既有的 dataset_set / version_set / owner_set 同一条线。
+    module_id: str | None = None
+    module_set: bool = False  # 显式指定落点（module_id=null 即「未分类」）；False = 跟随源
+
+
+# ══════════════════════════════════ D678：UI 用例复制 ══════════════════════════════════════
+class UiCaseCopyIn(BaseModel):
+    """D678 单条 UI 用例复制。
+
+    **命令序列整条带走**，这与 D670「接口定义复制不带用例」是相反的结论，不是没抄到位：
+    D670 那条的理由是「用例是对定义的覆盖层，按源定义当时的字段值写，平搬到一份会被
+    改动的副本上就是对着已不存在的旧值打补丁」。UI 用例没有这层关系——steps 就是它自己的
+    全部内容，不带 steps 的复制产出的是一个空用例，而空用例过不了协议门（`empty_steps` 422：
+    空用例跑起来零步全绿是假绿，见本模块 docstring），也就是说那种「复制」连存都存不进来。
+    """
+
+    project_id: str
+    case_id: str
+    # 留空 = 「源名 - 副本」
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # 三态落点 + `module_set` 声明位，理由逐字同 `UiElementCopyIn` 那段（同一页左树同样挂着
+    # 「未分类」节点：`UiCaseListIn.unfiled_only`）。批量口 UiCaseBatchCopyIn 早已带这一位，
+    # 单条不带就是同一页两套形状。
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiCaseBatchCopyIn(BaseModel):
+    """D678 批量复制 UI 用例。
+
+    `module_set` 哨兵（同 functional_case_batch_copy）：缺省 = 各副本留在源用例自己的模块；
+    `module_set=true` 时全部落到 `module_id`（null = 未分类）。为什么不复用「module_id
+    缺省就是跟随源」这一种表达：那条路永远说不出口「整批都搬到未分类」这个真实动作。
+
+    `name` 只在勾了一条时有效：批量共用一个名字必然撞 uq_ui_case_project_name，
+    与其落库时撞唯一键、报一个不点名的 500/IntegrityError，不如在门口说清楚。
+    上限 500 与「选择所有数据」同尺（D396，同 UiCaseBatchDeleteIn）。
+    """
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    module_id: str | None = None
+    module_set: bool = False
+
+
+class UiCaseBatchCopyOut(BaseModel):
+    """批量复制回执：`case_ids` 是**副本**的 id，按请求里的顺序（去重保序后）。"""
+
+    copied: int
+    case_ids: list[str] = Field(default_factory=list)
+
+
+# ══════════════════════════════ D679：UI 用例导出 / 导入 ══════════════════════════════════════
+# 两段式（预览 + 提交）是本仓导入的既定定式，唯一先例是 api_test/import_services.py：
+# 预览只读地把「会变成什么」摊开给人看，提交才落库。为什么不是一步导入——导入是往项目里
+# 灌一批看不见的新资产，一步做完等于用户在没看到清单的情况下改了数据；预览/提交拆开后
+# 冲突、被清空的归属、不合法的命令序列都在点「导入」之前就能读到。
+class UiCaseExportIn(BaseModel):
+    """勾选（case_ids）或全量（缺省 = 项目内全部非回收**且对调用者可见**的用例）。
+
+    围栏与 api_export / scenario_export 逐字同一条：project_id + visible_clause + 非回收。
+    max_length=500 与批量口同尺（D396）。
+    """
+
+    project_id: str
+    case_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class UiCaseExportOut(BaseModel):
+    """cases = 每条一份只读快照（steps 逐字 + 保存期同口径的 issues 判定 + 元素 id 清单）；
+    notes = 未覆盖/限制的人话如实报。
+
+    D679 起可回灌（/ui-case-import-preview → /ui-case-import-commit）：导入生成新 id、
+    重新校验、模块/套件/环境在目标项目不存在则清空——是「复制成新资产」，不是恢复旧 id。
+    """
+
+    cases: list[dict[str, Any]] = Field(default_factory=list)
+    exported: int = 0
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiCaseImportEntry(BaseModel):
+    """一条待导入用例。字段与 `UiCaseExportOut.cases` 里**可写的子集**逐字对齐。
+
+    导出文件里的 `case_id` / `validation` / `element_ids` 本模型不声明（pydantic 默认忽略
+    未知键，所以旧文件照样能吃）：id 一律重新生成（跨项目/重复导入沿用旧 id 会撞主键）；
+    validation 一律**重新现算**，不信任文件里那份结论（文件可能被手改过）；element_ids
+    是从 steps 现算的派生值，重新算而不是吃文件里那份。
+    """
+
+    name: str = Field(min_length=1, max_length=200)
+    priority: str = Field(default="P2", pattern=_PRIORITY_PATTERN)
+    enabled: bool = True
+    # 与 UiCaseCreateIn 同口径：默认 None 而不是 []，「忘了传 steps」与「真存了空序列」
+    # 是两句话，后者由协议门报 empty_steps（空用例跑起来全绿是假绿）。
+    steps: list[dict[str, Any]] | None = None
+    module_id: str | None = None
+    suite_id: str | None = None
+    env_id: str | None = None
+    project_public: bool = True
+    browser: str | None = Field(default=None, pattern=_BROWSER_PATTERN)
+    performance_mode: bool = False
+    variables: dict[str, str] | None = None
+
+
+class UiCaseImportIn(BaseModel):
+    """预览与提交共用同一份入参形状——**同一个请求发两次**（先 /preview 再 commit），
+    这样预览里读到的清单与提交真正落库的内容不可能分叉（两套入参模型迟早漂移）。
+
+    上限 200 与 scenario_import 同尺：一次导入的规模上限由「预览清单在界面上还读得动」
+    定，不是随手取整。
+    """
+
+    project_id: str
+    cases: list[UiCaseImportEntry] = Field(min_length=1, max_length=200)
+    # 整批落点（可选）：给了就把每条的 module_id / suite_id 换成它（不存在则清空并点名）。
+    module_id: str | None = None
+    suite_id: str | None = None
+
+
+class UiCaseImportPreviewItem(BaseModel):
+    """一条待导入用例的**逐条判定**（全在提交之前读得到，这是两段式存在的全部理由）。"""
+
+    index: int
+    name: str
+    # 撞名将自动改名时给最终名；不撞名 = 与 name 相同
+    target_name: str
+    exists: bool = False  # True = 与项目内现有用例（含回收站占位）同名，提交时会自动改名
+    # exists 的那一条是在回收站里占位还是在正常列表里。两个都占位（唯一约束不认 status），
+    # 但用户该知道是哪一种：撞墓碑意味着「那条只是被回收了」，处理动作完全不同。
+    exists_recycled: bool = False
+    # True = **文件自身**不合法（命令序列 / 场景变量过不了新建用例那道门）→ 提交整批拒绝。
+    # 元素引用对不到**不算在这里**：那是项目本地资产，不是文件的错（见 unknown_element_ids）。
+    invalid: bool = False
+    issues: list[dict[str, Any]] = Field(default_factory=list)
+    # 元素引用对不到本项目的软告警（不阻断导入，但会带着悬空引用落库、执行期跑不起来）。
+    # 与 issues 分开成两个字段是必须的：一份清单里混着「文件坏了，整批拒」和
+    # 「本项目缺元素，导进来先补」两种处理动作，用户读不出该动哪一个。
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
+    # 归属指针会不会被清空（模块/套件/环境是项目私有 id，换项目后指向不存在）
+    module_cleared: bool = False
+    suite_cleared: bool = False
+    env_cleared: bool = False
+    # 命令序列里指不到本项目元素的 element_id（导入只报告、不改写 steps）
+    unknown_element_ids: list[str] = Field(default_factory=list)
+
+
+class UiCaseImportPreviewOut(BaseModel):
+    new_count: int = 0
+    conflict_count: int = 0
+    invalid_count: int = 0
+    items: list[UiCaseImportPreviewItem] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class UiCaseImportCommitOut(BaseModel):
+    """提交回执逐项如实报：renamed / cleared_* 都是**被改写的输入**，不是错误。
+
+    没有 `ok` 这个键：整批落库就是落库，`imported` 就是条数；有任一条不合法时本端点
+    直接 422 且一条不写（不会回一个 200 里塞 ok=False 让人自己读细节）。
+    摆一个恒为 True 的 `ok` 上去，前端就会写 `if not resp.ok` 这条永远走不到的分支。
+    """
+
+    imported: int = 0
+    case_ids: list[str] = Field(default_factory=list)
+    names: list[str] = Field(default_factory=list)
+    renamed: list[dict[str, str]] = Field(default_factory=list)
+    cleared_modules: list[str] = Field(default_factory=list)
+    cleared_suites: list[str] = Field(default_factory=list)
+    cleared_envs: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
