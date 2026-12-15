@@ -24,6 +24,7 @@ import ExtractorListEditor, { cleanExtractors } from "./ExtractorListEditor";
 import { can } from "../auth/perms";
 import { cleanRequest } from "./req";
 import { perfApi, type PerfCaseConvertOut } from "./performance";
+import { apiCaseApi } from "./apiCase";
 import SelectScopeTitle from "../ui/SelectScopeTitle";
 import { SELECT_COL_WIDTH_SCOPE } from "../ui/useRowSelect";
 import { MAX_SELECT_ALL, fetchAllIdsByCursor } from "../shared/selectAll";
@@ -307,6 +308,35 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
   const [convertOut, setConvertOut] = useState<PerfCaseConvertOut | null>(null);
   const [convertSrc, setConvertSrc] = useState<string | null>(null);
   const [convertBusy, setConvertBusy] = useState(false);
+  // D671 行内复制（后端 api_case_copy 早就提交了，界面上一直没有入口 = 零把手）。
+  // 存**行对象**而不是 id：弹窗标题与 placeholder 都要念源用例名，拿 id 回 rows 里查是
+  // 第二次真相（refsRow 同一条理由）。copyName 空串就是「留空」，不当哨兵用。
+  const [copySrc, setCopySrc] = useState<CaseRow | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copying, setCopying] = useState(false);
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    setCopying(true);
+    try {
+      const body: { project_id: string; case_id: string; name?: string } = {
+        project_id: def.project_id, case_id: copySrc.id,
+      };
+      const nm = copyName.trim();
+      // 名字留空 = **不发 name 键**（不是发 ""、也不是发 null）：后端 `name` 是
+      // min_length=1，空串当场 422；「- 副本」这个后缀由后端一处定（case_services 里
+      // f"{src.name} - 副本"），前端再拼一份就是两个名字，而重名 409 的判定只在后端那一处。
+      if (nm) body.name = nm;
+      // definition_id 同样刻意不发：这一屏本来就钉在 def.id 这一个接口下，「复制到别的接口」
+      // 不是这个把手的意图（后端省略 = 留在源定义下）。
+      const out = await apiCaseApi.copy(copySrc.id, body);
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null); setCopyName("");
+      // 必须重拉：副本是新的一行，列表是后端算的（新建/回收那几条同款），本地拼一行会把
+      // 后端的 sort / 责任人 / 可执行判定都说成猜的。onChanged 让外层 Tab 的计数跟着改口。
+      await load(); onChanged?.();
+    } catch { /* 红字已由 client 弹（默认名撞车 409 / 归档项目 403 原话）；弹窗留着可改名重试 */ }
+    finally { setCopying(false); }
+  }
 
   async function openConvert(c: CaseRow): Promise<void> {
     if (!c.effective_request) return; // 缺 URL 的用例源请求都定不了，后端也会 409，前端先拦一句
@@ -1087,7 +1117,7 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               {fmtTime(r.updated_at, { seconds: false }) ?? "—"}</Typography.Text>
           </Tooltip>) },
       // 行操作（规范 §3.1）：一行最多两个点击目标——主操作（文字）+ ⋯。
-      // 数组顺序即优先级：运行 > 调试 > 转压测 > 查看引用 > 编辑，危险项（回收/彻底删除）落最后，
+      // 数组顺序即优先级：运行 > 调试 > 转压测 > 查看引用 > 复制 > 编辑，危险项（回收/彻底删除）落最后，
       // 由 separatorBefore 画分隔线并标红。只剩一个把手时按原样画一颗钮（§3.1 不把单动作
       // 套进 ⋯）；原先那两颗纯图标钮（编辑/回收）在这种组合下改用文字，读得懂比省 20px 重要。
       // 列宽含格子 padding 8×2：主操作（运行 4 字 ≈ 66）+ ⋯ 钮 28 + 4 间距 + 16 ≈ 114 → 给 96 固定列。
@@ -1118,6 +1148,15 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
             ? [{ key: "perf", label: "转压测", testId: "case-convert-perf-" + r.id,
                 onClick: () => void openConvert(r) }] : []),
           refsAct,
+          // D671 复制挂 canCreate 而不是 canUpdate：复制造的是新资产，后端 api_case_copy
+          // 守的位就是 api:case:create。挂在 update 上会同时造出两种错位——「有更新位的人
+          // 看得见按钮、点了 403」与「有创建位的人看不见按钮」（pages/api.tsx 的 D670 同裁定）。
+          // 位置在「查看」之后、「编辑」之前：RowActions 的序是 查看 → 造/改 → 危险。
+          // 只有创建位（无 run/debug/update/delete）的人因此把「复制」当主操作——那是他在这
+          // 一行唯一做得动的动作，与下面 mainIdx 的既有理由一致。
+          // 回收站那一支不给复制：后端对回收态源直接 404，摆个必失败的按钮是骗人。
+          ...(canCreate ? [{ key: "copy", label: "复制", testId: "case-copy",
+            onClick: () => { setCopyName(""); setCopySrc(r); } }] : []),
           ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "case-edit",
             onClick: () => openEdit(r) }] : []),
           ...(canDelete ? [{ key: "del", label: "回收", testId: "case-del", danger: true,
@@ -1438,6 +1477,32 @@ export default function CaseList({ def, envId, perms, onChanged, onCount, locate
               转出未成功（见上方提示），可关闭后重试。
             </Typography.Text>
           )}
+        </div>
+      </ModalShell>
+
+      {/* D671 行内复制：只有一个名字框，刻意没有「落到哪个模块」——用例在库里没有模块列，
+          它的模块归属就是它所属接口的位置，要挪模块得去接口那边搬。副本能换的落点只有
+          「换到另一个同协议接口下」，而这一屏本来就钉在当前接口里，不是这个把手的意图。
+          第二句必须让用户在点确定前看见：副本没跑过，「执行结果 / 通过率」两格是「—」，
+          不是从源带过来的值。 */}
+      <ModalShell centered open={copySrc !== null} destroyOnHidden size="sm"
+        title={"复制用例「" + (copySrc?.name ?? "") + "」"}
+        okText="复制" cancelText="取消" confirmLoading={copying}
+        okButtonProps={{ "data-testid": "case-copy-ok" }}
+        onOk={() => void submitCopy()}
+        onCancel={() => { setCopySrc(null); setCopyName(""); }}>
+        <div data-testid="case-copy-modal">
+          <Typography.Paragraph type="secondary" className="tp-text-sm">
+            副本是一条新用例：请求覆盖、追加断言与提取器照抄源，没覆盖的部分继续跟着接口走；
+            责任人是复制的你，副本没跑过，执行结果与通过率都是「—」。
+          </Typography.Paragraph>
+          <div className="tp-field">
+            <div className="tp-field-label">新名称</div>
+            <Input data-testid="case-copy-name" autoFocus allowClear maxLength={200}
+              placeholder={"留空则为「" + (copySrc?.name ?? "") + " - 副本」"}
+              value={copyName} onChange={(e) => setCopyName(e.target.value)}
+              onPressEnter={() => void submitCopy()} />
+          </div>
         </div>
       </ModalShell>
 

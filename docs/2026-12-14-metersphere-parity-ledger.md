@@ -62,14 +62,16 @@ MS 的端点里有大量同一功能的 CRUD 拆分与 xpack 桥接，我们的 
    ② **ui-test 模块不是反编译产物** —— `ui-test/` 有 597 个真 `.java`、零反编译水印
    （`Decompiled by`/`CFR` 全仓零命中）；带编译字节码的是 `ui-test-app/`（721 个 `.class`、
    零 java），那是发行包不是源码缺失。
-2. **两个缺口不能靠糊代码摘掉**：G20（缺陷平台外部同步）被
-   `web/src/layout/applicationFlags.contract.test.ts:41` 钉成空实现 —— 造假页面会绊红；
+2. **两个缺口不能靠糊代码摘掉**：G20（缺陷平台外部同步）里那个 `bug.sync` 开关被
+   `web/src/layout/applicationFlags.contract.test.ts:42` 钉成「不许回来」（注释原话
+   「没有 Jira/禅道 同步器，开关打开也没人读」）—— 注意它**只钉这一个键**，
+   不是「把整个 G20 钉成空实现」（本行旧版那么写，经 2026-12-15 重量为夸大，见 §6.5 修正③）；
    G27（插件上传/安装）的模型注释自己写着「登记≠装载」。这两条的"完成"必须是真的接进去。
 3. **两个缺口需要先建基础设施**：G25（配额）与 G38（性能与首屏）都要求**测量**——
    G38 至今没有一条虚拟化/懒加载的现网数据，计划 §8.3 的性能目标从未被量过；
    没有测量就没有"达标"可言，先建量具再谈补齐。
 
-## 3. G18–G38 判定（2026-12-14，逐条带判据的明细在 `.tmp/sdd/p1p2-parity-G*.md`）
+## 3. G18–G39 判定（2026-12-14，逐条带判据的明细在 `.tmp/sdd/p1p2-parity-G*.md`）
 
 明细文件在 gitignored 的 `backend/.tmp/sdd/` 下，**故意**不放仓库（它们是取证过程，
 含大量行号快照，会腐烂）；本表是结论。明细丢了可以按 §0 的尺子重量。
@@ -78,17 +80,17 @@ MS 的端点里有大量同一功能的 CRUD 拆分与 xpack 桥接，我们的 
 |---|---|---|---|
 | G18 | 工作台「我的关注/我创建的」独立页 | DONE | 服务+页面+api+测试四腿齐 |
 | G19 | 通知中心/消息设置细化 | PARTIAL | 缺事件轴与工作空间级模板 |
-| G20 | 缺陷平台外部同步（Jira/禅道/TAPD） | MISSING | 企业版；且被前端 flag 契约钉成空实现 |
+| G20 | 缺陷平台外部同步（Jira/禅道/TAPD） | PARTIAL | **拆开判**（§6.5 修正③）：社区侧真有 TAPD 实现，Jira/禅道/AzureDevops 无 ⇒ 那三个才是企业版 |
 | G21 | 计划报告分享/总结/目录/有效期 | PARTIAL | 有分享与改名，缺总结编辑与有效期管理 |
 | G22 | 接口引用关系图/批量运营 | PARTIAL | 有引用列表，缺关系图 |
 | G23 | 评审「开始评审」流程与结果分布 | DONE | 四腿齐 |
-| G24 | 系统参数：邮件/LDAP/模块/显示/认证 | PARTIAL | 有 LDAP 登录腿，缺其余页签 |
+| G24 | 系统参数：邮件/LDAP/模块/显示/认证 | PARTIAL | **一个凭据类页签都没有**（原写「有 LDAP 登录腿」经 2026-12-15 重量为假，见 §6.5 修正①） |
 | G25 | 配额管理 | PARTIAL | 需先建计量设施（见 §2.3） |
 | G26 | 用户组「应用范围/成员」治理 | PARTIAL | 有角色权限，缺应用范围 |
-| G27 | 插件上传/安装/授权版本 | MISSING | 模型注释自陈「登记≠装载」，无装载路径 |
+| G27 | 插件上传/安装/授权版本 | PARTIAL | **原判「社区无装载路径」是假的**（§6.5 修正⑤）：社区源码有真装载（`PluginManagerUtil.loadPlugin` → `PluginManager.loadJar`）+ 开机监听器；缺的是我们这侧的装载 |
 | G28 | UI 阻塞命令 + 流程控制 + 弹窗 | PARTIAL | 24 命令中 5 个显式 BLOCKED |
 | G29 | 性能报告详情（分位/TPS/趋势） | PARTIAL | 有基础指标，缺分位与趋势 |
-| G30 | 报表定时邮件/企业报表 | MISSING | 企业版；无调度腿 |
+| G30 | 报表定时邮件/企业报表 | PARTIAL | **判错了方向**（§6.5 修正④）：`report-stat` 在社区源码里、且被 docker-compose 装了；我们这边调度腿也已有（`app/beat.py` + `modules/schedule`）⇒ 缺的是「报表模板 + 收件人 + 发送」这条业务腿 |
 | G31 | 用例版本历史（同 ref 多版本） | MISSING | 且 `version_id` 命名与 D295 已占的同名概念冲突 |
 | G32 | 模板跨项目复制 | DONE | 四腿齐 |
 | G33 | 密度/主题/语言 i18n 全站一致 | PARTIAL | **i18n 为零**：`package.json` 无该依赖，`app.tsx:345` 硬 `locale={zhCN}`；另有 51 处裸 `<Table>` 绕过密度 |
@@ -97,6 +99,7 @@ MS 的端点里有大量同一功能的 CRUD 拆分与 xpack 桥接，我们的 
 | G36 | 列设置/保存视图全列表统一 | PARTIAL | 75 个表格文件中 44 个没有列设置 |
 | G37 | 无障碍与键盘操作 | PARTIAL | 无系统性键盘导航 |
 | G38 | 大列表虚拟化/报告懒加载 | PARTIAL | **零虚拟化**；`report_get` 无界 `.all()`；perfReports 约 10 页后静默截断 |
+| G39 | 删除保护：不许删掉**正在执行**的执行容器 | MISSING | 2026-12-15 新发现（并行会话核源码时提出、我复验）：`testplan/services.py:3435-3443` 的 `plan_report_delete` **零执行中判据**，直接级联删明细再删头。判据可借 `plan_run_terminal` 那侧现成的 `left` + `INFLIGHT_STATUSES`（:4035 / :2524）⇒ 执行中返 409。现状后果实测是「静默无害」（收尾全 `SET = 现算值` 的 UPDATE，命中 0 行不抛），所以这条是**把静默钉成契约**而不是修 bug：除 409 门外还要一条腿钉「容器已删而收尾迟到不炸」，否则日后有人把 UPDATE 改成 read-modify-write 就变成 MissingGreenlet |
 
 > **G38 不是「没人做」，是有一处真实张力**：全仓 `virtual` 只出现在 5 个地方，
 > 且**全是 `virtual={false}`**（`pages/schedules.tsx:622/625/635/638` 的 Select、
@@ -186,16 +189,109 @@ R-1 T3–T8（报告闭环，正在做，别开新战线）→ R-3（纯前端�
 G36 列设置补齐（44 个文件，机械但可量化）→ G33 的密度与裸 `<Table>`（不含 i18n）。
 
 **第二档 · 需要迁移或需要量具的，一批一批来**
-S-1（0105，缺陷带现场）→ S-2（0106，报告落到 run）→ R-6（吃 T1 预留的三列）→
+S-1（**0106**，缺陷带现场）→ S-2（**0107**，报告落到 run）→ R-6（吃 T1 预留的三列，
+其中 `resource_id` 现在写的是 subject_id，见 §6.5 修正②）→
 G38 先建性能量具再上虚拟化 → G29 性能报告详情。
 
-**第三档 · 企业版语义（G25 除外），要按产品决策自研，先问要不要做**
-G01 工作空间治理、G20 外部平台同步、G27 插件装载、G30 企业报表、
-G31 用例版本历史 —— 这一档要改的是判定口径：MS 社区版没有实现、只有桥接接口。
-**G25（配额）不属于这一档**（见 §2.1 修正①）：配额语义在社区版源码里就有
-（`BaseQuotaService` + `@RequiresPermissions` 门），做不做是**要不要引入配额这个产品概念**，
-不是拿不拿得到实现。这一档的每一条都不是"复刻"而是"决定我们的版本长什么样"，
-开工前要有产品判断，不是排期问题。
+**第三档 · 企业版语义 —— 已于 2026-12-15 裁定，见 §6.5，不要再排期**
+只剩 **G31 用例版本历史**（v2.10 整个没有）与 **G01 工作空间治理**（计划 D2 已裁撤）
+→ **裁定不做**，从「还差多少」的统计里摘掉。
+**裁定要做**（社区版源码里就有实现，属可对齐语义）：G25 配额、G26 用户组应用范围、
+G24 系统参数页签**含 LDAP 登录**（LDAP 过去被记成「已有」是错的，见修正①）、
+G20 的 TAPD 半边（见修正③）、G30 报表定时邮件（见修正④）、G27 插件装载（见修正⑤）。
+
+## 6.5 企业版范围的裁定（2026-12-15 业主口径，别再重新讨论）
+
+业主口径原话：**「做社区版能对齐的，其余明确裁定不做。」**
+落到台账上就是下面两张清单。**标了「裁定不做」的 G 不再是缺口** —— 它们是我们主动
+不做的产品决策，出现在任何「还差多少」的统计里都是错的口径。要翻案得由业主改这条。
+
+### 裁定不做（社区版确实没有的东西）
+
+**这张表 2026-12-15 被推翻过三行**（原写五行，其中 G20 / G27 / G30 的依据都是错的），
+现在只剩两行成立。教训与逐条取证见下面的修正③④⑤ —— 别再照抄任何一行的依据而不自己
+`find` 一遍 MS 源码。
+
+| 编号 | 内容 | 判「不做」的依据 |
+| --- | --- | --- |
+| G31 | 用例版本历史（同 ref 多版本） | 社区侧 `版本历史` / `version_history` / `CaseVersionDTO` 在 `.java` 与 `.properties` 里**零命中**（中文包里连这句话都没有）⇒ 不是企业版有而社区没有，是 v2.10 整个没有；且 `version_id` 已被 D295 的「资产版本」占用同名，硬做要先改一套已有语义 |
+| G01 | 工作空间**治理**（多租户配额隔离 / 跨空间审计） | 按计划 D2 行级租户隔离已主动裁撤；剩下那半截是企业版治理面 |
+
+**从这张表里移出去的三行**（按业主口径「社区版能对齐的」就做，它们社区版都有实现）：
+G20 的 **TAPD** 同步、G30 的 **报表定时邮件**、G27 的 **插件装载** ——
+见修正③④⑤，三行都改判 PARTIAL 并回到 §3 主表排队。
+G20 的 Jira / 禅道 / AzureDevops 三个平台**仍算企业版**（社区无实现），所以 G20 是
+「拆半做」而不是「全做」。
+
+### 裁定要做（社区版源码里就有，属「可读源码、可对齐语义」）
+
+| 编号 | 内容 | 依据 |
+| --- | --- | --- |
+| G25 | 配额管理 | 三个类全在社区侧：`framework/sdk-parent/sdk/…/quota/controller/QuotaController.java` + `quota/service/BaseQuotaService.java` + `quota/service/QuotaManagementService.java`；门是 `QuotaController` 上的 `@RequiresPermissions(PermissionConstants.SYSTEM_QUOTA_*)`（:33/:44/:62 等）而非 license 门 —— 即「可读源码、可对齐语义」，不是「企业版覆盖不到」。旧版这行写「`BaseQuotaService` 14 个 public 方法」，2026-12-15 重量为 13 且**那个数没有可复现的量法**（换一把 grep 就变），已删：要证据就给路径，别给数不过来的计数 |
+| G26 | 用户组的应用范围 | 社区侧 `UserGroupService` 有完整实现 |
+| G24 | 系统参数**中社区有的那些页签** | 见下面的 LDAP 修正 |
+| G20（半边） | **TAPD** 缺陷同步（Jira/禅道/AzureDevops 仍不做） | 修正③：`TapdPlatform.java` 334 行真实现 + `IssueFactory:18` 接线 |
+| G30 | **报表定时邮件** | 修正④：`report-stat` 在社区侧且无许可门；我们已有 `app/beat.py` + `modules/schedule` |
+| G27 | **插件装载** | 修正⑤：`PluginManagerUtil.loadPlugin` → `PluginManager.loadJar` + 开机监听器 |
+| **新增** | **LDAP 登录（G24 的一项子能力）** | 见下面的 LDAP 修正 —— 它过去被记成「有一条登录腿」，那是错的 |
+
+### 本次重量出的五处事实修正（2026-12-15）
+
+**先记一条方法教训**：①③④⑤ 四条全是同一件事 —— 依据抄自本台账上一轮 prose 或我的印象，
+没有自己 `find` / `grep` 过 MS 源码。四条里三条方向反了（把「社区有」写成「社区没有」，
+于是把该做的活判成了不做）。以后这张表里任何一行的依据，只认**当场跑出来的命令 + 命中文件名**；
+「企业版」不是一个可以引用的属性，是要 `find` 出来的模块归属。
+
+① **G24「有 LDAP 登录腿」这句是假的。** `grep -ril ldap backend/app/` **零命中**；
+`web/src/` 只有 2 处命中，且都是**注释在解释为什么不画这个页签**
+（`api/systemParams.ts:4`、`pages/systemParameters.tsx:3/149`）。
+前端那段注释说得对（「不造后端没有的表单」），坏的是台账把「MS 有 LDAP」记成了「我们有 LDAP 腿」。
+对照 MS 侧：`framework/gateway/…/LdapController.java` + `LdapService.java` +
+`UserLoginService.java` —— **在 gateway 模块，属社区版而不是 xpack**，
+所以按上面的口径它落进「要做」清单（`ldap.enable` / `ldap.url` / 绑定 / 映射那一套是
+可对齐语义，不是企业版能力）。G24 的判级由 PARTIAL 保持 PARTIAL，
+但缺的那一半要说清是「邮件 / LDAP / 显示 / 认证四个页签全缺」，不是「缺其余页签」。
+
+② **R-1 T3 已落地（98b9076 / 89e352f / 05bc6a3 / 6d72bdd），§5 的两条旧结论过期**：
+- §5 第 1 条说的「T3 只写 `resource_id=NULL`」不成立 —— 实际写的是
+  `resource_id=lk.subject_id`（`testplan/services.py:4199`）。R-6 接手时按这个读，
+  别以为这一列是预留空位。
+- §5 第 2 条的号位已经走了一位：链头是 **0105**（`0105_review_case_comment.py`，
+  D675 评审评论区，别的会话用的），不是那里写的「0104 已用、0105 预留 S-1」。
+  **S-1 请用 0106，S-2 用 0107**。查号位的唯一尺子是
+  `ls backend/migrations/versions/ | sed 's/_.*//' | sort -n | tail`，别照抄本文档。
+
+③ **G20「社区只有接口、无实现」是假的，而且我连类名都写错了。** 我写的
+`PlatformService` 在 `D:\item\metersphere` 里 `find` 不到（真名是接口
+`xpack/track/issue/IssuesPlatform` + 社区侧两个 `PlatformPluginService`）。
+重量结果：**社区版有 TAPD 的完整实现** —— `test-track/…/issue/platform/TapdPlatform.java`
+334 行，`syncIssues` 在 :190 起是真逻辑（不是空壳），并由 `IssueFactory:18` 接线；
+`AbstractIssuePlatform` 是抽象基类，`LocalAbstractPlatform` 那批才是空实现。
+平台词表 `IssuesManagePlatform` = `{Tapd, Jira, Local, Zentao, AzureDevops}` 五个，
+其中 **Jira / 禅道 / AzureDevops 无子类** ⇒ 这三个才是企业版（`jira` 关键字命中的
+17 个文件是 DTO 与枚举，不是同步器）。所以 G20 判 **PARTIAL · 拆半做**：
+TAPD 可对齐，那三个裁定不做。§2 第 2 条那句「被 flag 契约钉成空实现」同时收窄：
+契约（`applicationFlags.contract.test.ts:42`）只钉 `bug.sync` **一个键**不许回来。
+
+④ **G30「社区 `x-pack/services/*` 一个都不在」是假的，「我们无调度腿」也是假的。**
+`report-stat` 是根 `pom.xml` 聚合的十个模块之一，`docker-compose.yml:79` 还给它单独起了
+`ms-report-stat` 容器 —— 定时邮件在社区源码里就是能跑的：
+`reportstatistics/job/SendReportJob.java`（Quartz `Job` → `sendEmail(resourceId, true)`）
++ `EnterpriseTestReportService` 555 行 + `ScheduleUtil`，且 `report-stat` 下
+`xpack|license` 关键字**零命中**（没有许可闸门）。
+我们这侧也不是从零：`app/beat.py` + `app/modules/schedule/`（cron/models/service）已在。
+⇒ G30 判 **PARTIAL · 裁定要做**，真正缺的只有「报表模板 + 收件人 + 发送」这条业务腿。
+
+⑤ **G27「社区侧无装载路径」是假的。** `system-setting/…/utils/PluginManagerUtil.java`
+有 `uploadPlugin`（存 minio）与 `loadPlugin`（→ `PluginManager.loadJar`，真装载），
+调用链是通的：`ApiPluginService:87` 装载，`PlatformPluginListener`（system-setting 与
+test-track 各一份）在开机时 `loadPlugin(pluginId)`。我先前只读到 `project-management`
+下那个只做字节转发的 `remote/service/PlatformPluginService` 就下了结论 ——
+`system-setting` 下还有一个同名的真实现，**同名类要按包名逐个读完**。
+我们这侧的「登记 ≠ 装载」注释（`platform_ops/models.py:66`、`schemas.py:202`）本身是真的、
+别改，它只是说明**我们的**边界，不是社区的边界。⇒ G27 判 **PARTIAL · 裁定要做**。
+（`*SystemPlugin*` 这个类名模式确实零命中 —— 别拿它当「没有这个功能」的证据，
+社区这套叫 `PlatformPlugin*` / `ApiPlugin*`。）
 
 ## 7. 本次没做的事（如实记）
 
