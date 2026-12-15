@@ -131,6 +131,9 @@ def test_model_columns_match_the_migration_source() -> None:
     D191 起 0028 用 `alter_column` + `add_column` 扩了 `defect`，所以列集必须把
     迁移链上所有对该表的增列一起算——只读 0027 会把 tags/delete_user/delete_time
     误判成「模型有、迁移没有」。D280 的 source/severity 在 0054，同样并进来。
+    S-1/D682 的三列执行现场指针在 0106，同款并进来（这条比对是**手列文件**的，
+    所以给 defect 加列的迁移必须在这里登记一次 —— 不登记就是本条红，
+    那正是它存在的意义：漏一条 = 模型与迁移分叉没人看见）。
     """
     import pathlib
     import re
@@ -141,7 +144,9 @@ def test_model_columns_match_the_migration_source() -> None:
     src29 = (versions / "0029_project_meta.py").read_text(encoding="utf-8")
     src54 = (versions / "0054_defect_source_severity.py").read_text(encoding="utf-8")
     src100 = (versions / "0100_list_sort.py").read_text(encoding="utf-8")
-    assert src and src28 and src29 and src54 and src100, "读不到 0027/0028/0029/0054/0100 迁移文件"
+    src106 = (versions / "0106_defect_run_scene.py").read_text(encoding="utf-8")
+    assert (src and src28 and src29 and src54 and src100 and src106), \
+        "读不到 0027/0028/0029/0054/0100/0106 迁移文件"
 
     for table, model in (("defect", Defect), ("defect_case_link", DefectCaseLink)):
         # 抠 `op.create_table("table", ...)` 那一段里的 sa.Column("x"
@@ -162,6 +167,9 @@ def test_model_columns_match_the_migration_source() -> None:
                 r'"([a-z_]+)"', re.search(r"_TABLES = \((.*?)\n\)", src100, re.S).group(1)))
             if table in tables100:
                 in_migration.add("sort")
+            # 0106（S-1/D682）：defect 的三列执行现场指针
+            in_migration |= set(re.findall(
+                r'op\.add_column\(\s*"defect",\s*sa\.Column\(\s*"([a-z_]+)"', src106))
         in_model = {c.key for c in model.__table__.columns}
         assert in_model - in_migration == set(), f"{table}: 模型有、迁移没有 → insert 报 Unknown column：{sorted(in_model - in_migration)}"
         assert in_migration - in_model == set(), f"{table}: 迁移有、模型没有 → 模型读不到这一列：{sorted(in_migration - in_model)}"
@@ -252,11 +260,13 @@ async def test_migration_0027_is_on_the_head_of_the_chain() -> None:
     assert parents["0092"] == "0091"
     # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 压测失败策略）
     # + 0100（列表拖拽排序位）+ 0101（接口依赖关系）+ 0102（计划执行完通知）接棒 0092；
-    # + 0103（默认版本回填）+ 0104（R-1 执行报告对象表结构）—— 同款先例：改期望值，不改判定逻辑。
+    # + 0103（默认版本回填）+ 0104（R-1 执行报告对象表结构）
+    # + 0105（D675 评审内用例评论区）+ 0106（S-1/D682 缺陷执行现场指针）
+    #   —— 同款先例：改期望值，不改判定逻辑。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
-    assert heads == {"0104"}, f"链头应为唯一 0104，实际 {sorted(heads)}"
+    assert heads == {"0106"}, f"链头应为唯一 0106，实际 {sorted(heads)}"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

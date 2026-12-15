@@ -96,6 +96,14 @@ class DefectCreateIn(BaseModel):
     template_id: str | None = Field(default=None, min_length=1)
     # {field_id: 值}；值按字段类型校验（shared.custom_fields）。
     custom_fields: dict[str, Any] = Field(default_factory=dict)
+    # S-1 / D682：执行现场指针（三列一组，见 models.Defect 列注释）。创建时可选：
+    # 从报告页失败步「提缺陷」带来，手工建的缺陷不填。run 必须属于本项目且可读，
+    # 否则 **404**（不是 422 —— 尺子见 services._check_scene_pointer）。
+    source_run_id: str | None = Field(default=None, min_length=1, max_length=36)
+    # 填了 run 才可以填步骤；该 step_key 必须是那次 run 真有的步（同样 404）。
+    source_step_key: str | None = Field(default=None, min_length=1, max_length=64)
+    # ge=0：0 是「非数据集行」的合法值（沿用 run_step_result.row_no 的约定），负数没有意义。
+    source_row_no: int | None = Field(default=None, ge=0)
 
     @field_validator("tags")
     @classmethod
@@ -130,6 +138,18 @@ class DefectUpdateIn(BaseModel):
     template_id: str | None = Field(default=None, min_length=1)
     # None = 不改自定义值；{} = 清空（会按新模板的必填规则校验）。
     custom_fields: dict[str, Any] | None = None
+    # S-1 / D682：执行现场指针的三态。哨兵名沿用 `handle_user_id` → `handle_user_set`
+    # 的既有手法（去掉类型后缀），不是另起一套：`source_run_id` → `source_run_set`、
+    # `source_step_key` → `source_step_set`、`source_row_no` → `source_row_no_set`（无后缀可去）。
+    # 为什么必须带哨兵而不是「传 null 就清」：前端编辑弹窗会把整个表单回传，其中
+    # source_run_id 常常是 null（这缺陷本来没现场）—— 那种 null 是「没改」，
+    # 看成「清空」会让任何一次改标题顺手抹掉别人的现场（D679 的假门形状）。
+    source_run_id: str | None = Field(default=None, min_length=1, max_length=36)
+    source_run_set: bool = False
+    source_step_key: str | None = Field(default=None, min_length=1, max_length=64)
+    source_step_set: bool = False
+    source_row_no: int | None = Field(default=None, ge=0)
+    source_row_no_set: bool = False
 
     @field_validator("tags")
     @classmethod
@@ -207,6 +227,86 @@ class DefectOut(BaseModel):
     comment_count: int = 0
     follower_count: int = 0
     followed: bool = False
+    # S-1 / D682：执行现场指针（列表与详情同形 —— 列表要能渲染「来自某次执行」并可点）。
+    source_run_id: str | None = None
+    source_step_key: str | None = None
+    source_row_no: int | None = None
+
+
+# ══════════════════════════ S-1 / D682 执行现场卡 ══════════════════════════
+# 状态词表提成命名别名，理由是**只抄一份**：services.py 里那五个分支常量
+# （SCENE_NONE / SCENE_OK / …）必须与这里的 Literal 逐字相等，否则「服务发了个词表外的状态、
+# pydantic 在校验时才炸」会变成运行时 500。别名让这条约束变成 mypy 能查的赋值检查
+# （`SCENE_NONE: SceneStatus = "none"` 写错字面量是类型错误，不是线上事故）；
+# 而 services 侧再写一遍 `Literal[...]` 就是第二份手抄，早晚一端偷偷扩容。
+SceneStatus = Literal["none", "ok", "archived", "missing", "no_perm"]
+
+
+class DefectSceneIn(BaseModel):
+    project_id: str
+    defect_id: str
+
+
+class DefectSceneRun(BaseModel):
+    """现场那一次执行的概要 —— 只取缺陷页要显示的，不复制 report_get 的整份投影。
+
+    名字走 run_record.subject_name 的**快照列**：那条边存在的意义就是「对象删了还认得」，
+    这里若回头去 join scenario 表，就把它最该扛住的场景让掉了。
+    """
+
+    id: str
+    subject_type: str
+    subject_name: str
+    status: str
+    trigger: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    elapsed_ms: int | None = None
+
+
+class DefectSceneStep(BaseModel):
+    step_key: str
+    row_no: int
+    kind: str
+    status: str
+    subject_name: str | None = None
+    elapsed_ms: int | None = None
+    # 该步的 request/response/断言/logs。归档步这里是 None（body 随保留期 shed），
+    # 与「这步没有 detail」不可区分吗？—— 不：外层 scene_status 已经说了是哪一种。
+    detail: dict[str, Any] | None = None
+
+
+class DefectSceneArtifact(BaseModel):
+    step_key: str | None = None
+    kind: str
+    ref: str
+    bytes: int | None = None
+
+
+class DefectSceneOut(BaseModel):
+    """缺陷详情的「执行现场」卡。**永远 200**，五个状态靠 scene_status 分话。
+
+    为什么不用 404/403 表达那几种：这张卡挂在缺陷详情页上，而这一页的主内容是这个人
+    有权看的。用 HTTP 码区分就得让前端去猜「这个 404 是缺陷没有、还是现场没有、还是
+    run 被删了」——那正是三态混用（口径纪律：没取到 / 取到为空 / 没权限 是三句话）。
+
+    scene_status 词表（封闭集，前端对每一类各有一句文案，缺一类就有一类画成假空）：
+    - `none`     这个缺陷没有执行现场（指针为空）—— 手工建的缺陷就是这个，正常状态；
+    - `ok`       现场在，run/step/artifacts 都有值；
+    - `archived` 现场已过保留期：run 已转冷表，步骤引用面还在、body 已清
+                 （判法与 execution/report_services.py 的冷表回落同一条）；
+    - `missing`  指针还在但 run 已被删（零 FK 的必然：删 run 不回头清指针，见 0106）；
+    - `no_perm`  指针在、run 也在，但这个人没有 api:run:read —— **前端不渲染这张卡**，
+                 不是置灰、不是空态（无权限的内容不渲染是全站口径）。
+    """
+
+    scene_status: Literal["none", "ok", "archived", "missing", "no_perm"]
+    source_run_id: str | None = None
+    source_step_key: str | None = None
+    source_row_no: int | None = None
+    run: DefectSceneRun | None = None
+    step: DefectSceneStep | None = None
+    artifacts: list[DefectSceneArtifact] = []
 
 
 class DefectExistsOut(BaseModel):

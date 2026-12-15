@@ -249,6 +249,11 @@ EXPECT: dict[str, list[str]] = {
     # tests/test_r1_execution_report_schema.py（本脚本只看 DDL 脱得干净不干净）。
     "0104": ["plan_execution_queue"],
     "0105": ["case_review_comment"],
+    # 0106 S-1（D682）：defect 加三列执行现场指针。纯加列、零新表、零 DML ⇒ 空清单，
+    # 与 0092/0098 同款：列那条腿由 alembic 渲染 up 的 DDL 现算（`_effects`），不靠这里手抄。
+    # ⚠ 索引不在本脚本判定面（上面 0104 那段理由逐字适用）；0106 **不建索引**，
+    # 判据在 tests/test_d682_defect_run_scene.py（真库反射断言这三列无索引）。
+    "0106": [],
 }
 
 

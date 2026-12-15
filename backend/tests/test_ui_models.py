@@ -213,14 +213,17 @@ async def test_migration_0018_is_on_the_head_of_the_chain() -> None:
     assert parents["0098"] == "0097"
     # 0099（G08 perf_case.on_sample_error 纯加列）接棒 0098；0100（列表拖拽排序位）接棒 0099；
     # 0101（接口依赖关系）/ 0102（计划执行完通知）/ 0103（默认版本回填）
-    # / 0104（R-1 执行报告对象表结构）逐格接棒。
+    # / 0104（R-1 执行报告对象表结构）/ 0105（D675 评审内用例评论区）
+    # / 0106（S-1/D682 缺陷执行现场指针）逐格接棒。
     assert parents["0099"] == "0098"
     assert parents["0100"] == "0099"
     assert parents["0101"] == "0100"
     assert parents["0102"] == "0101"
     assert parents["0103"] == "0102"
     assert parents["0104"] == "0103"
-    assert heads == {"0104"}, f"链头应为唯一 0104，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert parents["0105"] == "0104"
+    assert parents["0106"] == "0105"
+    assert heads == {"0106"}, f"链头应为唯一 0106，实际 {sorted(heads)}（多头 = 各升各的）"
 
 
 async def test_tables_actually_exist_in_the_migrated_db(conn) -> None:

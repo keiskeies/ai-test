@@ -28,7 +28,7 @@ import io
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import column, func, or_, select, table
+from sqlalchemy import JSON, DateTime, column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
 
 from app.core.errors import ApiError, Page, paginate_page
@@ -83,6 +83,49 @@ CASE_LABELS = {
     "functional_case": "功能用例",
 }
 APP_USER = table("app_user", column("id"), column("name"), column("account"))
+
+# S-1 / D682：执行现场那三张表走**表名反射**，不 import execution（契约 1：领域模块之间
+# 零横向 import；本文件开头「跨域取数一律表名反射」那条纪律的又一个实例）。
+# 为什么不走 REGISTRY 调 execution 的 report_get / report_step_detail：那两个端点的入参形状
+# 是「读一份完整报告」（要 summary_graph、要把数据集行折叠成节点、要算通过率），而这里要的
+# 是「按精确键取一步的 detail」。借它的返回值 = 让缺陷详情依赖一份为别的页面定的投影形状，
+# 那份形状哪天为报告页改一次，缺陷页就跟着变（同类判断见 execution 的 run_rerun_failed：
+# 它宁可自己 fold 一遍步骤状态，也不借 report_get 的投影）。
+#
+# 只列本文件用到的列，且**给 JSON / 时间列带上类型**：`table()/column()` 是手工反射，
+# 不带类型就是 NullType，没有结果处理器 —— MySQL 的 JSON 列会以 str 回来（同仓先例：
+# `execution/failure_services.py:49` 与 `taskcenter/services.py:55` 反射 kv_setting 时
+# 就写了 `column("value", JSON)`；`share/services.py` 反射**同一张 run_record** 时没带类型，
+# 于是必须自带一个 `_json_val` 在读取处补 json.loads）。带上类型 = 解码只发生在一处。
+_RUN_RECORD = table(
+    "run_record", column("id"), column("project_id"), column("subject_type"),
+    column("subject_name"), column("status"), column("trigger"),
+    column("started_at", DateTime), column("finished_at", DateTime), column("elapsed_ms"),
+)
+_RUN_STEP = table(
+    "run_step_result", column("run_id"), column("step_key"), column("row_no"),
+    column("kind"), column("status"), column("subject_name"), column("elapsed_ms"),
+    column("detail", JSON),
+)
+# 冷表（迁移 0087）：过保留期的步骤只剩引用面，detail 随 body 一起 shed。
+# 读现场必须回落查它，否则「现场已过保留期」会被画成「没有现场」——两种假空里更坏的一种，
+# 因为它把一个真实存在过的证据说成不存在。判法与 execution/report_services.py 的回落同一条。
+_RUN_ARCHIVE = table(
+    "run_archive", column("run_id"), column("step_key"), column("row_no"),
+    column("kind"), column("status"), column("subject_name"), column("elapsed_ms"),
+)
+_RUN_ARTIFACT = table(
+    "run_artifact", column("run_id"), column("step_key"), column("kind"),
+    column("ref"), column("bytes"), column("created_at"),
+)
+# 现场卡的状态词表：值与 `schemas.SceneStatus` 的 Literal **逐字**一致（那边是唯一的定义处，
+# 这里的类型标注就是那个别名 —— 抄错字面量在 mypy 阶段就红，而不是等 pydantic 在校验时
+# 抛错变成线上 500）。别处不许再抄字面量，前端那份由契约测试对账。
+SCENE_NONE: schemas.SceneStatus = "none"
+SCENE_OK: schemas.SceneStatus = "ok"
+SCENE_ARCHIVED: schemas.SceneStatus = "archived"
+SCENE_MISSING: schemas.SceneStatus = "missing"
+SCENE_NO_PERM: schemas.SceneStatus = "no_perm"
 
 # D320 事件词表（发射点侧）。值必须与 notify/models.py 的 SUBSCRIPTION_EVENTS 逐字一致，
 # 但**不能 import**：契约 1 让 defect 与 notify 互不认识（两边各自登记在 independence 清单里）。
@@ -318,6 +361,8 @@ def _out(row: Defect, names: dict[str, str], counts: tuple[int, int, int], follo
         delete_user=row.delete_user, delete_user_name=names.get(row.delete_user or ""),
         delete_time=schemas.iso(row.delete_time), link_count=link, comment_count=comment,
         follower_count=follower, followed=followed,
+        source_run_id=row.source_run_id, source_step_key=row.source_step_key,
+        source_row_no=row.source_row_no,
     )
 
 
@@ -330,6 +375,61 @@ async def _out_one(db, row: Defect, ctx_user: str) -> schemas.DefectOut:
 
 
 # ══════════════════════════════ 核心 CRUD ══════════════════════════════
+async def _check_scene_pointer(db, project_id: str, *, run_id: str | None,
+                               step_key: str | None, row_no: int | None) -> None:
+    """校验「执行现场」指针（S-1 / D682）。**只回答收不收，不改任何值。**
+
+    两类错误码分得很开，因为它们是两件不同的事：
+    - **422 `invalid_pointer`** = 这个形状本身不成话（有步骤却没说哪次执行；有行号却没说
+      哪一步）。请求方写错了，与库里有什么无关。
+    - **404 `not_found`** = 形状对，但指不到东西（run 不在本项目 / 已被删 / step_key 不是
+      那次执行的一步）。为什么不是 422：尺子来自 `report_step_detail`
+      （execution/report_services.py:421「跨项目 run_id 一律 404：不泄露存在性」）。
+      回 422「run 不属于本项目」就把「那条 run 存在、且在别的项目」告诉了一个连它都
+      看不见的调用方 —— 缺陷域不该比执行域更漏。
+
+    校验放在**写入时**而不是读取时：写进去的指针会在缺陷列表里渲染成「来自某次执行」并可点，
+    点了 404 的入口就是假入口（AGENTS.md 的假入口铁律）。代价是一条 SELECT，
+    收益是**所有**读取方都不必再防半截指针。
+
+    `row_no` 与 `step_key` 必须同时有或同时没有：只给 step_key 时这一条边说不清指到哪一行
+    （数据集展开的步骤同名多行），而把缺失的 row_no 当成 0 来存 = 声称「这不是数据集展开的
+    那一行」，那是调用方没做过的断言（0106：0 的含义是「非数据集行」，不是「没说」）。
+    只给 run 是合法的：意思是「知道是这次执行挂的，没细到某一步」。
+    """
+    if run_id is None and (step_key is not None or row_no is not None):
+        raise ApiError("invalid_pointer", "填了执行步骤就必须填是哪一次执行", 422,
+                       {"source_run_id": run_id, "source_step_key": step_key})
+    if (step_key is None) != (row_no is None):
+        raise ApiError("invalid_pointer", "步骤与数据行必须一起填或一起不填", 422,
+                       {"source_step_key": step_key, "source_row_no": row_no})
+    if run_id is None:
+        return
+    hit = (await db.execute(
+        select(_RUN_RECORD.c.id).where(_RUN_RECORD.c.id == run_id,
+                                       _RUN_RECORD.c.project_id == project_id)
+    )).first()
+    if hit is None:
+        raise ApiError("not_found", "执行现场指向的运行记录不存在或不在本项目", 404,
+                       {"source_run_id": run_id})
+    if step_key is None:
+        return
+    step = (await db.execute(
+        select(_RUN_STEP.c.step_key).where(
+            _RUN_STEP.c.run_id == run_id, _RUN_STEP.c.step_key == step_key,
+            _RUN_STEP.c.row_no == row_no)
+    )).first()
+    if step is None:
+        # 归档步也算指得到：冷表里引用面还在（与读腿的回落同一条判法），
+        # 否则一份过了保留期的报告就提不了缺陷 —— 那是最容易在归档后才被发现的缺陷。
+        archived = (await db.execute(
+            select(_RUN_ARCHIVE.c.step_key).where(
+                _RUN_ARCHIVE.c.run_id == run_id, _RUN_ARCHIVE.c.step_key == step_key,
+                _RUN_ARCHIVE.c.row_no == row_no)
+        )).first()
+        if archived is None:
+            raise ApiError("not_found", "执行现场指向的那一步不存在", 404,
+                           {"source_run_id": run_id, "step_key": step_key, "row_no": row_no})
 @service(
     perm="defect:defect:read", effect="read", name="defect_list",
     description="列出项目缺陷（页码分页；recycled=true 看回收站；支持状态/优先级/处理人/标签/关键词/我关注的）",
@@ -394,6 +494,9 @@ async def defect_create(payload: schemas.DefectCreateIn, ctx) -> schemas.DefectO
         raise ApiError("unknown_user", "处理人不存在", 422, {"handle_user_id": payload.handle_user_id})
     resolved = await _resolve_template(ctx, payload.project_id, payload.template_id)
     values = _validate_custom(resolved.fields, payload.custom_fields, require_all=True)
+    # S-1 / D682：现场指针先校验再落库（口径与越权尺子见 _check_scene_pointer）。
+    await _check_scene_pointer(ctx.db, payload.project_id, run_id=payload.source_run_id,
+                               step_key=payload.source_step_key, row_no=payload.source_row_no)
     num = await _next_num(ctx, payload.project_id)
     flow = await defect_flow.load_flow(ctx.db, payload.project_id)
     # D289：表单可带状态；不指定就落起始态，指定了必须是这张图里真有的 key。
@@ -405,6 +508,8 @@ async def defect_create(payload: schemas.DefectCreateIn, ctx) -> schemas.DefectO
                  status=status, priority=payload.priority,
                  source=payload.source, severity=payload.severity,
                  handle_user_id=payload.handle_user_id, tags=_join_tags(payload.tags),
+                 source_run_id=payload.source_run_id, source_step_key=payload.source_step_key,
+                 source_row_no=payload.source_row_no,
                  recycled=False, created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(row)
     await ctx.db.flush()
@@ -460,6 +565,18 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
     from_title, from_description, from_priority = row.title, row.description, row.priority
     from_source, from_severity = row.source, row.severity
     from_tags, from_template_id = row.tags, row.template_id
+    # S-1 / D682：现场指针的旧值（三列一组，理由与本段其它 from_* 同句）。
+    from_scene = (row.source_run_id, row.source_step_key, row.source_row_no)
+    # 三态合成：先把「这次请求落地之后那根完整指针」算出来，再校验它。
+    # 为什么必须合成了再校验、不能逐列各校各的：只换 run 时步骤列保持不变，
+    # 于是「新 run + 旧 step_key」才是真正要写进库的那根指针。逐列各校各的会放过
+    # 「run 换了、旧步骤在新 run 里不存在」这种半截指针，而它在列表里照样渲染成可点的入口。
+    eff_run = payload.source_run_id if payload.source_run_set else from_scene[0]
+    eff_step = payload.source_step_key if payload.source_step_set else from_scene[1]
+    eff_row = payload.source_row_no if payload.source_row_no_set else from_scene[2]
+    if (eff_run, eff_step, eff_row) != from_scene:
+        await _check_scene_pointer(ctx.db, payload.project_id,
+                                   run_id=eff_run, step_key=eff_step, row_no=eff_row)
     changes: list[dict] = []
     if payload.title is not None and payload.title != from_title:
         changes.append({"field": "title", "from": from_title, "to": payload.title})
@@ -479,6 +596,16 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
         new_tags = _join_tags(payload.tags)
         if new_tags != from_tags:
             changes.append({"field": "tags", "from": from_tags, "to": new_tags})
+    # S-1 / D682：现场指针按**整根**记一条变更，不拆成三条。
+    # 为什么不拆：这三列是一个原子的引用，「run 从 A 换成 B」是一件事，拆成
+    # 「source_run_id 变了」「source_step_key 变了」两条会让时间线读起来像动了两次手，
+    # 而中间那个状态（新 run + 旧步骤）从来没有真实存在过。字段名用 `source_scene`
+    # 而不是任何一列的名字，就是为了不让人以为它只是 run_id。
+    # 值是 (run_id, step_key, row_no) 三元组：渲染端（defectDetail.tsx:530）本来就
+    # 原样 JSON.stringify，而 uuid 出现在时间线里是既有形态（handle_user_id 同列同形）。
+    if (eff_run, eff_step, eff_row) != from_scene:
+        changes.append({"field": "source_scene", "from": list(from_scene),
+                        "to": [eff_run, eff_step, eff_row]})
     if payload.title is not None:
         row.title = payload.title
     if payload.description_set:
@@ -502,6 +629,17 @@ async def defect_update(payload: schemas.DefectUpdateIn, ctx) -> schemas.DefectO
         to_status_name = flow.name_of(payload.status)
     if payload.tags is not None:
         row.tags = _join_tags(payload.tags)
+    # S-1 / D682：现场指针三列（已在上面按整根校验过，这里只落值）。
+    # ⚠ 别把 `source` / `source_set`（缺陷**来源**，自由文本，D280）与
+    # `source_run_id` / `source_run_set`（**执行现场**指针，本刀）看混：两组三态长得很像、
+    # 说的是完全不同的事。列名是规格定的（`source_run_id` 与 run_step_result 同族指针命名
+    # 一致），不改名 —— 改名会让 0106 与规格分叉，而那比读一次注释贵。
+    if payload.source_run_set:
+        row.source_run_id = payload.source_run_id
+    if payload.source_step_set:
+        row.source_step_key = payload.source_step_key
+    if payload.source_row_no_set:
+        row.source_row_no = payload.source_row_no
     if payload.template_id is not None or payload.custom_fields is not None:
         current = (await _load_custom_values(ctx.db, [row.id])).get(row.id, {})
         target_tid = payload.template_id or row.template_id
@@ -1379,3 +1517,115 @@ async def _defect_ref_rows(db, project_id: str, case_type: str,
     )).scalars().all()
     # 判据②：in_ 之后拿不到的行 = 缺陷已被删而关联行留了下来，不进桶。
     return sorted((d.num, d.id, d.title, d.status) for d in defects)
+
+
+# ══════════════════════════ S-1 / D682 执行现场卡 ══════════════════════════
+@service(
+    perm="defect:defect:read", effect="read", name="defect_scene",
+    description="缺陷的执行现场：按缺陷上的指针取那一次执行的那一步（请求/响应/断言/截图）；"
+                "无现场/已过保留期/run 已删/无执行读位四种各有各的 scene_status，一律 200",
+    http={"method": "GET", "path": "/defects/{defect_id}/scene", "tags": ["defect"]},
+)
+async def defect_scene(payload: schemas.DefectSceneIn, ctx) -> schemas.DefectSceneOut:
+    """缺陷详情那张「执行现场」卡的数据源。
+
+    **为什么恒 200、状态在 body 里**（五种状态的文案差异见 `schemas.DefectSceneOut` 的 docstring）：
+    这一页的主内容（缺陷本身）由 `defect:defect:read` 守，已经过了门；一张附属卡片缺读位
+    或缺数据都不该把整页变成 403/404。让 HTTP 码去表达这五种，前端就得反推「这个 404 是
+    缺陷没有、还是现场没有、还是 run 被删了」—— 那正是口径纪律禁止的三态混用。
+
+    **为什么读位判 `api:run:read` 而不是新造一个权限位**：现场的内容就是执行报告的内容，
+    执行域已经用这一位守了 `report_get` / `report_step_detail`（execution/report_services.py
+    逐条都是它）。再造一位 = 同一份数据两把钥匙，早晚一把更松；而「能看报告的人就能从缺陷
+    跳回报告」是同一个判断，不该给出不同答案。
+
+    **为什么不横向 import execution**：契约 1（领域模块之间零横向 import），所以三张表走
+    表名反射（`_RUN_RECORD` / `_RUN_STEP` / `_RUN_ARCHIVE` / `_RUN_ARTIFACT`）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("defect:defect:read")
+    assert ctx.db is not None
+    row = await _defect(ctx.db, payload.project_id, payload.defect_id, include_recycled=True)
+    # include_recycled=True：回收站里的缺陷照样要能看现场。回收站是「先收起来」不是「不存在」，
+    # 而人翻回收站恰恰是为了追溯 —— 在这一页报「缺陷不存在」就是把追溯的路断了。
+    # （defect_get 用默认的 False 是对的：那里 404 是在告诉调用方「先去恢复」。）
+    # 五个分支都要回显这三列（界面得能说「它曾经指向 run xxxx」），所以收进一个局部工厂：
+    # 手抄五次是三处漏一处的位置，而漏掉那次的表现是界面上「有现场但说不出指向谁」。
+    # 原来写的是 `base: dict` + `**base` —— mypy 反对得对：一个 dict 摊进六个字段，
+    # 类型检查对每个字段的形状全部失效（连"少传一个"都查不出来）。
+    def _scene_out(status: schemas.SceneStatus, **extra: Any) -> schemas.DefectSceneOut:
+        return schemas.DefectSceneOut(
+            scene_status=status,
+            source_run_id=row.source_run_id, source_step_key=row.source_step_key,
+            source_row_no=row.source_row_no, **extra,
+        )
+
+    if row.source_run_id is None:
+        return _scene_out(SCENE_NONE)
+    if not match_perm(ctx.perms, "api:run:read"):
+        # 指针在、内容也在，但这个人看不见执行报告 ⇒ 这张卡不渲染（前端的事，见词表注释）。
+        # 这里**不**报 run 的概要：subject_name 也是报告的内容，先给一半再说没权限是自相矛盾。
+        return _scene_out(SCENE_NO_PERM)
+
+    run = (await ctx.db.execute(
+        select(_RUN_RECORD).where(_RUN_RECORD.c.id == row.source_run_id,
+                                  _RUN_RECORD.c.project_id == payload.project_id)
+    )).first()
+    if run is None:
+        # 指针残留：删 run 不回头清这三列（0106 的级联判断），所以这是允许出现的状态。
+        return _scene_out(SCENE_MISSING)
+
+    step = None
+    archived = False
+    if row.source_step_key is not None:
+        # row_no 与 step_key 成对（写入侧的 422 保证），所以这里可以直接用 row_no：
+        # 指针指向某一步却行号未知是**写入时就被拒**的形状，读侧不必防。
+        step = (await ctx.db.execute(
+            select(_RUN_STEP).where(
+                _RUN_STEP.c.run_id == row.source_run_id,
+                _RUN_STEP.c.step_key == row.source_step_key,
+                _RUN_STEP.c.row_no == (row.source_row_no or 0))
+        )).first()
+        if step is None:
+            arch = (await ctx.db.execute(
+                select(_RUN_ARCHIVE).where(
+                    _RUN_ARCHIVE.c.run_id == row.source_run_id,
+                    _RUN_ARCHIVE.c.step_key == row.source_step_key,
+                    _RUN_ARCHIVE.c.row_no == (row.source_row_no or 0))
+            )).first()
+            if arch is None:
+                # 热表冷表都没有这一步，而 run 在：这只可能是「run 还在、这一步被单独清掉」
+                # 或指针写坏（写入侧校验过，所以更要如实说）。不能画成 archived ——
+                # 「已过保留期」是一个关于清理策略的断言，拿不准的时候说它就是编。
+                return _scene_out(SCENE_MISSING)
+            step, archived = arch, True
+
+    arts = (await ctx.db.execute(
+        select(_RUN_ARTIFACT).where(_RUN_ARTIFACT.c.run_id == row.source_run_id)
+        .order_by(_RUN_ARTIFACT.c.created_at)
+    )).all()
+    # 用 .all() 而不是 .scalars()：`select(<Table>)` 是 Core 投影，`.scalars()` 只取**第一列**
+    # （= run_id，一串字符串），下面 `a.step_key` 当场 AttributeError。Core 的 Row 本身就按
+    # 列名属性访问，.all() 拿到的正是要的形状。
+    # 制品按「这一步 + run 级（step_key 为 NULL）」筛：同 run 另一步的截图混进来，
+    # 用户就得在几张图里猜哪张是这一步 —— 省下的功夫挪到了人身上。
+    picked = [a for a in arts if a.step_key is None or a.step_key == row.source_step_key]
+    run_out = schemas.DefectSceneRun(
+        id=run.id, subject_type=run.subject_type, subject_name=run.subject_name,
+        status=run.status, trigger=run.trigger,
+        started_at=schemas.iso(run.started_at), finished_at=schemas.iso(run.finished_at),
+        elapsed_ms=run.elapsed_ms,
+    )
+    step_out = None
+    if step is not None:
+        # 归档行的 detail 恒不存在（冷表就没有这一列），所以 archived 的 detail 传 None。
+        step_out = schemas.DefectSceneStep(
+            step_key=step.step_key, row_no=step.row_no, kind=step.kind, status=step.status,
+            subject_name=step.subject_name, elapsed_ms=step.elapsed_ms,
+            detail=(None if archived else step.detail),
+        )
+    return _scene_out(SCENE_ARCHIVED if archived else SCENE_OK,
+                      run=run_out, step=step_out,
+                      artifacts=[schemas.DefectSceneArtifact(
+                          step_key=a.step_key, kind=a.kind, ref=a.ref, bytes=a.bytes
+                      ) for a in picked])

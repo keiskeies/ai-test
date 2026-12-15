@@ -173,6 +173,18 @@ class Defect(ProjectScopedMixin, TimestampMixin, Base):
     tags: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # ---- S-1 / D682（迁移 0106）：执行现场指针，三列一起答「哪一次执行的哪一步」----
+    # 为什么是一根指针拆三列、而不是存一个 JSON：这三列是一个原子的引用（run + step + row），
+    # 拆开写才能让写入侧逐列校验（见 services._check_scene_pointer），也让「按缺陷取现场」
+    # 是一条 (run_id, step_key, row_no) 的精确命中，而不是把 JSON 拉回来在 Python 里找。
+    # 全部可空 + 零回填：手工建的缺陷本来就没有现场，NULL 是真实状态不是缺数据（0092 纪律）。
+    # **不建索引**：唯一读路径是取到本行后顺指针读现场，全仓零条反查（判法同 run_record.plan_id）。
+    source_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 宽度必须与 run_step_result.step_key（execution/models.py:87）同宽，理由写在 0106 docstring。
+    source_step_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # 0 = 非数据集展开的那一行（沿用 run_step_result.row_no 的同一约定，不用 NULL 表达 0）。
+    # 「没指到具体步骤」由 source_step_key IS NULL 表达，不由本列表达。
+    source_row_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 回收站展示位（D191 与它的读取方同刀）：回收时写入，恢复时清空。
     delete_user: Mapped[str | None] = mapped_column(String(36), nullable=True)
     delete_time: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
