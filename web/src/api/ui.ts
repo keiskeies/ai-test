@@ -95,6 +95,90 @@ export interface ElementRefDetails {
   details_hidden: boolean;
 }
 
+// ── D679 导出/导入的出入参形状 ──────────────────────────────────────────────────
+// 这四个模型在后端有（schemas.UiCaseExportOut / UiCaseImportEntry /
+// UiCaseImportPreviewOut / UiCaseImportCommitOut），但 @service 的返回标注是 BaseModel
+// → **不进 OpenAPI**，gen:api 的生成物里没有它们（本文件头那条约定：生成物不知道的
+// 在 api 层手写补上，字段名与后端 schemas 逐字一致）。只声明**界面真读得到**的字段：
+// issues / warnings 里那些逐码形状后端自己也是 dict[str, Any]，抄一份没人读的完整
+// 模型只会变成第二处要人肉同步的清单。
+/** 导出回执（UiCaseExportOut）：cases 是逐条只读快照（steps 逐字 + 保存期同口径判定）。 */
+export interface UiCaseExportOut {
+  cases: Record<string, unknown>[];
+  exported: number;
+  notes: string[];
+}
+/** 一条待导入用例（UiCaseImportEntry）= 导出快照里**可写的子集**，逐字对齐。
+ *  除 name 外全可选：整份形状与后端「缺省走模型默认」一致，页面不替后端补默认值
+ *  （补一份就是两处默认值，改天一侧变了就是导进来的东西和预览说的不是一回事）。 */
+export interface UiCaseImportEntry {
+  name: string;
+  priority?: string;
+  enabled?: boolean;
+  steps?: Record<string, unknown>[] | null;
+  module_id?: string | null;
+  suite_id?: string | null;
+  env_id?: string | null;
+  project_public?: boolean;
+  browser?: string | null;
+  performance_mode?: boolean;
+  variables?: Record<string, string> | null;
+}
+/** 导入入参（UiCaseImportIn）：预览与提交**同一份形状发两次**，所以两段不可能分叉。
+ *
+ *  整批落点是**三态**的，而 `module_id` 单独表达不了三态：`null` 在后端**已经**是默认档
+ *  「不发这个键 = 按文件里写的落」，所以「落到未分类 / 未编组」必须靠配套的声明位
+ *  （`module_set` / `suite_set`，后端 schemas.py:822-831）。少了声明位，界面上那一档就是个
+ *  发不出去的假门 —— 后端今天仍认「裸 id」那一档给直连 API 的老调用方，但界面一律带声明位，
+ *  让「这是用户明确选的」成为请求里读得到的事实。 */
+export interface UiCaseImportBody {
+  project_id: string;
+  cases: UiCaseImportEntry[];
+  module_id?: string | null;
+  module_set?: boolean;
+  suite_id?: string | null;
+  suite_set?: boolean;
+}
+/** 预览的逐条判定（UiCaseImportPreviewItem）。「文件不合法」(invalid) 与「本项目缺元素」
+ *  (unknown_element_ids) 是后端刻意分开的两个字段，界面也不许并成一句话：前者整批拒，
+ *  后者照样入库（元素是项目本地资产，不是文件的错）。 */
+export interface UiCaseImportPreviewItem {
+  index: number;
+  name: string;
+  /** 撞名将自动改名时的最终名；不撞名 = 与 name 相同。 */
+  target_name: string;
+  exists: boolean;
+  /** 占名的那一条在回收站里（≠ 正常列表里）——处理动作完全不同，后端分开给。 */
+  exists_recycled: boolean;
+  invalid: boolean;
+  issues: Record<string, unknown>[];
+  warnings: Record<string, unknown>[];
+  module_cleared: boolean;
+  suite_cleared: boolean;
+  env_cleared: boolean;
+  unknown_element_ids: string[];
+}
+export interface UiCaseImportPreviewOut {
+  new_count: number;
+  conflict_count: number;
+  invalid_count: number;
+  items: UiCaseImportPreviewItem[];
+  notes: string[];
+}
+/** 提交回执（UiCaseImportCommitOut）。**没有 ok 这个键**：整批落库就是落库，任一条
+ *  不合法时后端直接 422 且一条不写（schemas 注释原话）——摆个恒真的 ok 只会换来一条
+ *  永远走不到的 `if (!out.ok)` 分支。 */
+export interface UiCaseImportCommitOut {
+  imported: number;
+  case_ids: string[];
+  names: string[];
+  renamed: Record<string, string>[];
+  cleared_modules: string[];
+  cleared_suites: string[];
+  cleared_envs: string[];
+  notes: string[];
+}
+
 export const uiApi = {
   /** 元素列表（recycled=true 只看回收站；used_by=未回收 UI 用例引用数，与删除拦截同源；
    *  页码模式带 current+size，与 cursor 互斥；
@@ -142,6 +226,19 @@ export const uiApi = {
     post<OkOut>("/ui-elements/" + enc(elementId) + "/purge",
       { project_id: projectId, confirm_name: confirmName } satisfies UiElementPurgeBody),
 
+  /**
+   * D677 复制元素（副本带走定位器/备注/可见性，**不带** used_by——引用说的是源那一行）。
+   *
+   * body 由调用方拼（同 api.tsx 的 D670 复制先例：可选键要么带真值要么整键不发）。
+   * 三态落点靠 `module_set` 声明位表达，理由见调用点 submitCopy 的注释：JSON 里 null
+   * 只有一枚，「跟随源」已经占了 null，缺这一位时界面上的「未分类」物理上发不出去。
+   * 权限位是 `ui:element:create`（后端 element_services.ui_element_copy 的 ctx.require），
+   * 不是 update——复制造的是新资产，挂在 update 上会同时造出「看得见按钮点了 403」和
+   * 「有创建位的人看不见按钮」两种错位。
+   */
+  copyElement: (elementId: string, body: Record<string, unknown>) =>
+    post<UiElementOut>("/ui-elements/" + enc(elementId) + "/copy", body),
+
   /** UI 用例列表（最近结果读冗余列，不 N+1 查 run_record；updated_by_name 同元素列表）。 */
   listCases: (q: CaseListInput) =>
     get<Page<UiCaseListRow>>("/ui-cases?" + qs(q), { silent: true }),
@@ -170,6 +267,52 @@ export const uiApi = {
   /** UI 用例列表拖拽排序（2026-12-11）：ids 的先后即这些行的新顺序（只传本次可见的行）。 */
   sortCases: (body: { project_id: string; ids: string[] }) =>
     post<{ updated: number }>("/ui-cases/sort", body),
+
+  /**
+   * D678 复制单条 UI 用例（命令序列整条带走——UI 用例的 steps 就是它的全部内容，
+   * 不带 steps 的「复制」连存都存不进来：空序列过不了协议门 empty_steps）。
+   * body 由调用方拼，可选键的取舍同 copyElement（三态落点必须带 module_set）。
+   * 权限位 `ui:case:create`（case_services.ui_case_copy 的 ctx.require）。
+   */
+  copyCase: (caseId: string, body: Record<string, unknown>) =>
+    post<UiCaseOut>("/ui-cases/" + enc(caseId) + "/copy", body),
+
+  /**
+   * D678 批量复制 UI 用例（POST /ui-cases/batch-copy，全有或全无：任一条不存在/已回收
+   * → 404 整批不动，与 batch-move 逐字同纪律）。
+   * `name` **只在对恰好一条发起复制时才有意义**：勾多条还指定名字，副本之间会撞
+   * uq_ui_case_project_name → 422，所以调用方在多选时整键不发（界面把输入框禁掉、
+   * 这里再兜一道）。落点三态同 copyCase（module_set 声明位）。
+   * 回执 `copied` 是真复制条数、`case_ids` 是**副本**的 id（不是源的）。
+   * 权限位 `ui:case:create`。
+   */
+  batchCopyCases: (body: Record<string, unknown>) =>
+    post<{ copied: number; case_ids: string[] }>("/ui-cases/batch-copy", body),
+
+  /**
+   * D679 导出 UI 用例为快照 JSON（读类动作，后端函数体零写库）。
+   * `caseIds` 省略 = 项目内全部非回收**且对调用者可见**的用例（后端 UiCaseExportIn 的
+   * case_ids 缺省语义），所以这一腿**整键不发**而不是发空数组——空数组会被读成
+   * 「勾了 0 条」，那句话与「没勾 = 全量」是不同的两件事。
+   * 条数只认回执里的 exported（服务端数出来的），界面不许拿本地行数冒充。
+   */
+  exportCases: (projectId: string, caseIds?: string[]) =>
+    post<UiCaseExportOut>("/ui-case-export",
+      { project_id: projectId, ...(caseIds ? { case_ids: caseIds } : {}) }),
+
+  /**
+   * D679 导入第一步（只读预览）：把文件摊开逐条判定，**不合法也照样 200 摊开**
+   * （预览存在的全部理由就是让人在点「导入」之前读到后果；同一份事实在提交那步才变 422）。
+   * 权限位是 `ui:case:create` 而不是 `:read`（后端口径：吃一个导入文件本身就是打算建东西），
+   * 所以这一刀与 commit 同位 —— 否则会出现「能预览但不能导入」。
+   */
+  importCasesPreview: (body: UiCaseImportBody) =>
+    post<UiCaseImportPreviewOut>("/ui-case-import-preview", body),
+
+  /** D679 导入第二步（唯一写点，整批一事务）：任一条不合法 → 422 且一条不写，
+   *  details.items 是逐条明细（后端截前 50 条）。 */
+  importCasesCommit: (body: UiCaseImportBody) =>
+    post<UiCaseImportCommitOut>("/ui-case-import-commit", body),
 
   /**
    * 调试（trigger=debug，不落报告中心、不回写「最近结果」）。

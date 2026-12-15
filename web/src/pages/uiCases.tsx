@@ -12,9 +12,10 @@
 // client.post——路径/请求体逐字对齐 schema.d.ts 的 ui_case_delete/restore/purge_body。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, Button, Card, Input, Modal, Select, Space, Switch, Typography, message } from "antd";
-import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import { Alert, Button, Card, Dropdown, Input, Modal, Select, Space, Switch, Table, Tooltip, Typography, message } from "antd";
+import { PlusOutlined, ReloadOutlined, MoreOutlined } from "../ui/icons";
 import StateView from "../ui/StateView";
+import EditorField from "../ui/EditorField";
 import EmptyState from "../ui/EmptyState";
 import ModuleTree from "../api/ModuleTree";
 import type { ModNode } from "../api/ModuleTree";
@@ -40,7 +41,18 @@ import MasterDetail from "../ui/MasterDetail";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { get, post, ApiErr } from "../api/client";
-import { uiApi, type UiCaseListRow } from "../api/ui";
+import {
+  uiApi,
+  type UiCaseImportBody,
+  type UiCaseImportEntry,
+  type UiCaseImportPreviewItem,
+  type UiCaseImportPreviewOut,
+  type UiCaseListRow,
+} from "../api/ui";
+// D679：导出落盘与选文件入口复用 api/ImportWizard 的两件**通用**手法（不复制第二份，
+// 见 api.tsx:390 / scenes.tsx:743 / analysis.tsx:171 同一先例）。向导本体不复用，
+// 理由写在下面 importOpen 那段。
+import { downloadBlob, FileTextPicker } from "../api/ImportWizard";
 import { uiSuiteApi, type UiSuiteRow } from "../api/uiSuite";
 import { ScenarioRefsBlockModal, scenarioBlockOf } from "../api/CaseList";
 import type { ScenarioBlockDetails } from "../api/CaseList";
@@ -151,6 +163,16 @@ function suiteLabel(id: string | null | undefined, name: string | null | undefin
  *  那种「诚实」由后端交付解决，前端不许退回发哨兵的老谎。 */
 const SUITE_UNFILED = "__unfiled__";
 
+/** D679：导入弹窗里「整批落点」的**保留字**（不进选项表以外的任何地方）。
+ *  它与 SUITE_UNFILED 是两回事：那枚说的是「这一列筛 IS NULL」，这枚说的是
+ *  「整键不发 = 按文件里写的落」。两枚都是纯界面态，绝不上线（翻译只在
+ *  buildImportBody 一处，见该函数注释）。 */
+const IMPORT_KEEP = "__keep__";
+
+/** D679：一次导入的条数上限 = 后端 UiCaseImportIn.cases 的 max_length（schemas.py）。
+ *  不是自造的魔数：后端注释写明这一档由「预览清单在界面上还读得动」定。 */
+const UI_CASE_IMPORT_MAX = 200;
+
 function CasesList() {
   const { project, user } = useAuth();
   const nav = useNavigate();
@@ -166,6 +188,11 @@ function CasesList() {
   // restore 挂 ui:case:update（:291）——恢复不是删除，别拿 delete 位门它。
   const canUpdate = can(perms, "ui:case:update");
   const canDelete = can(perms, "ui:case:delete");
+  // D679：导出的门。后端 ui_case_export 的 ctx.require 是 **ui:case:read**（零写库的读动作，
+  // 与 ui_case_list 同位），所以这一位不是「恒真所以不用门」——它是只读成员唯一做得动的
+  // 动作：他能列出用例，就应该能把它们搬去别的项目（业主裁定 3：自有格式的价值就在
+  // 跨项目/跨环境搬迁与备份）。反过来，无读取位时整项不渲染（无权限的入口不画）。
+  const canRead = can(perms, "ui:case:read");
   // F-11：批量「添加到测试计划」的写门。位名与后端 plan_link_create 用的是同一枚
   // （app/modules/testplan/services.py 的 plan_link_create 注册行），不是新位。
   const canLinkAdd = can(perms, "testplan:link:create");
@@ -605,8 +632,241 @@ function CasesList() {
     finally { setMoving(false); }
   }
 
+  // —— D678 单条用例复制（形状照 api.tsx 的 D670 接口定义复制）——
+  //
+  // 权限位走 canCreate：后端 case_services.ui_case_copy 的 ctx.require 守的就是
+  // ui:case:create。按「复制像改东西」挂在 update 上会同时造出两种错位：有更新位的人
+  // 看得见按钮、点了 403；有创建位的人看不见按钮。
+  // 复制**整条带走命令序列**（与 D670「接口定义复制不带用例」是相反的结论，判据在后端
+  // schemas.UiCaseCopyIn 的 docstring：UI 用例的 steps 就是它自己的全部内容，不带 steps
+  // 的复制产出一个空用例，而空用例过不了协议门 empty_steps——那种「复制」连存都存不进来）。
+  // 副本不带走源的执行结果与责任人（后端把 owner 定成点复制的人）。
+  //
+  // 落点默认「跟随源所在模块」，与上面批量移动的默认值（未分类）刻意不同：复制的常见
+  // 意图是「照着这条再来一个」，人在同一个模块里改；默认成未分类等于每次都要多挑一次，
+  // 而漏选的下场是副本掉出当前模块视图，看着像没复制出来。
+  const COPY_FOLLOW = "__follow__";
+  const [copySrc, setCopySrc] = useState<Row | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copyModule, setCopyModule] = useState<string>(COPY_FOLLOW);
+  const [copying, setCopying] = useState(false);
+  // 复制弹窗的落点候选 = 批量移动那份（正常树 + 未分类）。回收站里的模块不是合法落点
+  // （后端按 id 查不到 → 404），所以只读 tree 不读 recycledTree。
+  const copyModuleOptions = [
+    { value: COPY_FOLLOW, label: "跟随源所在模块" },
+    ...moveOptions,
+  ];
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    setCopying(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_id: copySrc.id };
+      const nm = copyName.trim();
+      // 留空 = **整个不带 name 键**（不是发 ""、不是发 null）：后端 name 是 min_length=1，
+      // 空串当场 422；「源名 - 副本」这个名字的裁量权在后端一处（前端再拼一份就是两个
+      // 名字，改天一侧变了没人知道哪个是真的，而重名判定也只在后端一处）。
+      if (nm) body.name = nm;
+      // 落点三态，而 JSON 里 null 只有一枚，所以必须靠 module_set 声明位表达：
+      //   跟随源 → 两个键都不发；未分类 → module_set=true + module_id=null；指定模块 → 两者都发真值。
+      // 少了 module_set，界面上的「未分类」物理上发不出去——发 null 会被后端读成「跟随源」
+      // （module_id 的 None 默认值就是跟随源那一档），副本留在原模块，而人明明选的是未分类。
+      // 这一页左树就挂着「未分类」节点（UiCaseListIn.unfiled_only），选到它必须发得出去；
+      // 批量口 UiCaseBatchCopyIn 早就带这一位，单条不带就是同一页两套形状。
+      if (copyModule !== COPY_FOLLOW) {
+        body.module_set = true;
+        // 哨兵绝不上线（同 SUITE_UNFILED 那条教训）：把 "__unfiled__" 当模块 id 发过去，
+        // 后端按 id 查不到 → 404，报的是「模块不存在」而不是「你选了未分类」。
+        body.module_id = copyModule === "__unfiled__" ? null : copyModule;
+      }
+      const out = await uiApi.copyCase(copySrc.id, body);
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW);
+      await reload();
+    } catch { /* 红字已由 client 弹（重名 409 / 目标模块 404 原话）；弹窗留在原地改名重试 */ }
+    finally { setCopying(false); }
+  }
+
+  // —— D679 导出：ids 传了 → 只导这几条（批量菜单 [导出选中]）；不传 → 后端全量口径
+  // （顶栏 [全量导出]）。两个入口各自如实命名，绝不让「勾了 3 条点导出」悄悄变全量
+  // （api.tsx:388 同一条纪律）。blob 落盘复用 downloadBlob，不复制第二份。
+  // 条数只认回执 out.exported（服务端数出来的），不许拿 selected.length 冒充结论——
+  // 可见性围栏在后端，勾了 10 条而其中 2 条对调用者不可见时，真话是 8。
+  const [exporting, setExporting] = useState(false);
+  async function exportCasesByIds(ids: string[] | null): Promise<void> {
+    setExporting(true);
+    try {
+      const out = await uiApi.exportCases(pid, ids ?? undefined);
+      downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }),
+        "testpilot-ui-case-export.json");
+      if (out.notes.length > 0) {
+        message.warning("导出 " + out.exported + " 条，另有 " + out.notes.length + " 条说明：\n"
+          + out.notes.join("\n"));
+      } else {
+        message.success("已导出 " + out.exported + " 条（可在本页「导入」回灌成新用例）");
+      }
+    } catch { /* 红字已由 client 弹 */ } finally { setExporting(false); }
+  }
+
+  // —— D678 批量复制（POST /ui-cases/batch-copy，ui_case_batch_copy）——
+  // 走**行首竖排 ⋮ 的批量菜单**，不新增横条：product.contract 红线明令列表页不许再出现
+  // 表上方那条横置批量条（AGENTS.md §6 的旧口径已过期，以契约测试为准），本页批量入口
+  // 早就收在 batchMenu 里，复制只是往里多加一项，不是第二套批量 UI。
+  const [batchCopyOpen, setBatchCopyOpen] = useState(false);
+  async function submitBatchCopy(): Promise<void> {
+    if (selected.length === 0 || overSuiteCap()) return;
+    setCopying(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, case_ids: selected };
+      const nm = copyName.trim();
+      // 只在**勾了一条**时才发 name：后端 UiCaseBatchCopyIn 的裁定是「name 只在对恰好
+      // 一条发起复制时才生效，勾多条还指定名字 = 副本之间撞名（uq_ui_case_project_name）」，
+      // 会把整批 422。界面因此把名字输入框在多选时禁用，这里再兜一道：多选就不发这一键。
+      if (nm && selected.length === 1) body.name = nm;
+      // 落点三态与单条复制逐字同一套（见 submitCopy 的 module_set 那段）
+      if (copyModule !== COPY_FOLLOW) {
+        body.module_set = true;
+        body.module_id = copyModule === "__unfiled__" ? null : copyModule;
+      }
+      const out = await uiApi.batchCopyCases(body);
+      message.success("已复制 " + out.copied + " 条用例");
+      setBatchCopyOpen(false); setCopyName(""); setCopyModule(COPY_FOLLOW);
+      clearSel();
+      await reload();
+    } catch { /* 红字已由 client 弹（整批 404 / 撞名 422 原话）；弹窗留着改名重试 */ }
+    finally { setCopying(false); }
+  }
+
+  // —— D679 导入（两段式：预览只读摊开 → 提交才落库）——
+  //
+  // 为什么自己搭这一小段而不复用 api/ImportWizard.tsx：那组件的 step 0 是「六个协议源
+  // 单选 + URL 后端代拉 + 导入到版本」，三件事在本域**后端都没有对应物**（UI 导入只吃
+  // 本平台导出的 JSON、没有 URL 源、UI 域没有版本轴），而它的预览/提交两步焊死在
+  // /api-import-preview 上。要真复用就得先把它参数化——那是跨页共享组件的改造，本刀
+  // 文件所有权之外。这里因此只做「选文件 → 预览表 → 提交」这条最短真路，每一步都走得通，
+  // 不做半截向导（半途而废的向导比没有向导更容易骗人）。
+  const [importOpen, setImportOpen] = useState(false);
+  const [importCases, setImportCases] = useState<UiCaseImportEntry[] | null>(null);
+  const [importFileName, setImportFileName] = useState("");
+  const [importPreview, setImportPreview] = useState<UiCaseImportPreviewOut | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  // 整批落点（后端 UiCaseImportIn.module_id / suite_id 是可选覆盖）：默认「按文件里写的落」，
+  // 也就是两键都不发。选了就把整批的归属换成它（目标项目里不存在则后端清空并点名）。
+  const [importModule, setImportModule] = useState<string>(IMPORT_KEEP);
+  const [importSuite, setImportSuite] = useState<string>(IMPORT_KEEP);
+  // 候选第一档都是「按文件里写的落」（IMPORT_KEEP）而不是空：默认值必须说的是一句人话，
+  // 空占位符会被读成「没选 = 不落任何模块」，而后端那一腿其实是「保留文件里的归属」。
+  // 「未分类 / 未编组」复用本页既有的 "__unfiled__" 保留字，发出去前翻译成
+  // 「声明位 + null」（见 buildImportBody）。
+  const importModuleOptions = [
+    { value: IMPORT_KEEP, label: "按文件里写的落" },
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+  // 套件落点同样有「未编组」那一档。它一度被摘掉，理由是「后端 suite_id 没有配套声明位，
+  // 发 null 与不发键分不开」—— 那个判断当时是对的（`_import_plan` 判的是
+  // `payload.suite_id is not None`），但结论应该是补后端而不是砍选项：
+  // UiCaseImportIn 现已带 module_set / suite_set（后端 schemas.py:822-831），
+  // 模块与套件两轴因此对称，各发各的声明位。
+  const importSuiteOptions = [
+    { value: IMPORT_KEEP, label: "按文件里写的落" },
+    { value: "__unfiled__", label: "未编组" },
+    ...suiteOptions,
+  ];
+  // 关掉向导必须把结论一起丢掉：留着上一份文件的名字清单再开一次，下一次「导入」
+  // 落的就是上一份的案子（弹窗留着旧结论是这类界面最贵的错）。
+  function closeImport(): void {
+    setImportOpen(false); setImportCases(null); setImportFileName(""); setImportPreview(null);
+    setImportModule(IMPORT_KEEP); setImportSuite(IMPORT_KEEP);
+  }
+  /** 向导第 1 步：读文件 + 本地形状判定 + 打预览。不合法不 422 而是摊开给人看，
+   *  这是后端预览口存在的全部理由，所以本地只拦「根本不是这个平台的文件」这一种。 */
+  async function onImportFile(text: string, filename: string): Promise<void> {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch {
+      message.error("文件不是合法 JSON");
+      return;
+    }
+    const list = (parsed as { cases?: unknown }).cases;
+    if (!Array.isArray(list) || list.length === 0) {
+      message.error("这不是本平台导出的 UI 用例文件：缺少非空 cases 数组");
+      return;
+    }
+    // 上限 200 = 后端 UiCaseImportIn.cases 的 max_length（schemas 注释：一次导入的规模
+    // 上限由「预览清单在界面上还读得动」定）。先本地拦是省一趟必然 422 的往返，
+    // 不是拿它当校验器。
+    if (list.length > UI_CASE_IMPORT_MAX) {
+      message.error("一次最多导入 " + UI_CASE_IMPORT_MAX + " 条（后端上限），当前文件有 "
+        + list.length + " 条，请先用导出时的勾选缩小范围");
+      return;
+    }
+    setImportFileName(filename);
+    setImportPreview(null);
+    setImportCases(list as UiCaseImportEntry[]);
+    await runPreview(list as UiCaseImportEntry[], importModule, importSuite);
+  }
+  /** 打一次预览。落点是**入参**而不是读活 state：换落点后要用「刚选的那个值」重算，
+   *  而 setState 是异步的，读活 state 会拿旧值再算一遍（预览说的就不是将要落的那个落点了）。 */
+  async function runPreview(list: UiCaseImportEntry[], mod: string, suite: string): Promise<void> {
+    setImportBusy(true);
+    try {
+      setImportPreview(await uiApi.importCasesPreview(buildImportBody(list, mod, suite)));
+    } catch { /* 红字已由 client 弹；留在原地换文件或改落点重试 */ }
+    finally { setImportBusy(false); }
+  }
+  /** 预览与提交**共用同一份入参**（后端 UiCaseImportIn 的裁定：同一个请求发两次，
+   *  这样预览读到的清单与提交真正落库的内容不可能分叉）。 */
+  function buildImportBody(list: UiCaseImportEntry[], mod: string, suite: string): UiCaseImportBody {
+    const body: UiCaseImportBody = { project_id: pid, cases: list };
+    // 三态同复制落点：IMPORT_KEEP = 整键不发（按文件里写的落）；选「未分类 / 未编组」=
+    // 声明位 + null。这里没有「跟随源」这一档，因为文件里那一份就是源的值，不发就是它。
+    //
+    // 为什么真 id 也要带声明位（虽然只发 module_id 后端今天也认）：那条老含义是给直连 API 的
+    // 老调用方留的兼容档，界面无必要依赖它。声明位写出来，「这一档是用户明确选的」才是请求里
+    // 读得到的事实，而不是靠 null/非 null 反推 —— 本条要修的正是这种反推。
+    if (mod !== IMPORT_KEEP) {
+      body.module_set = true;
+      body.module_id = mod === "__unfiled__" ? null : mod;
+    }
+    if (suite !== IMPORT_KEEP) {
+      body.suite_set = true;
+      body.suite_id = suite === "__unfiled__" ? null : suite;
+    }
+    return body;
+  }
+  /** 向导第 2 步：唯一写点。任一条不合法 → 后端 422 且一条不写，details.items 摊开点名。 */
+  async function submitImport(): Promise<void> {
+    if (!importCases || importCases.length === 0) return;
+    setImportBusy(true);
+    try {
+      const out = await uiApi.importCasesCommit(buildImportBody(importCases, importModule, importSuite));
+      // 改名 / 清空归属是**被改写的输入**，不是错误，但用户必须知道自己导入的东西变了样子。
+      // 判据取回执的**结构化字段**（renamed / cleared_*）而不是 notes.length —— 后端的
+      // notes 末尾恒有一句「导入生成了新的用例 id」（给跳过预览直连 API 的调用方 also 报），
+      // 拿 notes 非空当「有代价」的信号会把一次干净的导入也染成黄色警告，那句恒在的话
+      // 就成了每次都在喊的狼。
+      const rewrote = out.renamed.length + out.cleared_modules.length
+        + out.cleared_suites.length + out.cleared_envs.length;
+      closeImport();
+      if (rewrote > 0) {
+        message.warning("已导入 " + out.imported + " 条，其中 " + rewrote
+          + " 条被改写（重名改名 " + out.renamed.length + " · 清模块 " + out.cleared_modules.length
+          + " · 清套件 " + out.cleared_suites.length + " · 清环境 " + out.cleared_envs.length + "）");
+      } else {
+        message.success("已导入 " + out.imported + " 条 UI 用例");
+      }
+      await reload();
+    } catch (e) {
+      // 422 的逐条明细要展开（后端整批不写，用户需要知道是哪几条挡住的）；
+      // 其余红字已由 client 弹，这里不再弹一遍。向导留着改文件重试。
+      if (e instanceof ApiErr && e.code === "validation_failed") {
+        const items = (e.details as { items?: { name?: string }[] } | null)?.items;
+        message.error("导入取消（未写入任何一条）："
+          + (items?.length ? "\n" + items.map((i) => i.name ?? "").filter(Boolean).join("、") : ""));
+      }
+    } finally { setImportBusy(false); }
+  }
+
   // G04：套件维度的批量编组（POST /ui-cases/batch-suite，case_services.py:864-903）。
-  // 与 batch-move 逐字同纪律：全有或全无（任一 id 不存在/已回收 → 404 整批不动），
   // 回执 {moved} 是真实移动条数——提示读 moved，不拿 selected.length 冒充结论。
   // 上限：后端 UiCaseBatchSuiteIn.case_ids 是 max_length=500（schemas.py），与
   // shared/selectAll.ts 的 MAX_SELECT_ALL 同一把尺；UI 路径其实到不了 >500
@@ -782,6 +1042,13 @@ function CasesList() {
           // 缺 testplan:plan:read 只是看不到明细 —— 抽屉自己会画那句「有 N 个对象引用它，
           // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
           { key: "refs", label: "查看引用", testId: "ui-case-row-refs", onClick: () => setRefsRow(r) },
+          // D678：复制走**创建位**（后端 ui_case_copy 的 ctx.require 就是 ui:case:create），
+          // 且只在正常视图出现——回收行点复制后端回 404「UI 用例不存在（在回收站）」
+          // （case_services.py 里 copy 与 get 同一道 status != "normal" 门），摆个按下去
+          // 必然报「不存在」的把手就是假门。序按 RowActions 的「查看 → 修改 → 危险」，
+          // 复制是「再生一份」，排在删除之前。
+          ...(canCreate ? [{ key: "copy", label: "复制", testId: "ui-case-copy",
+            onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); } }] : []),
           // 危险项前一条分隔线：菜单里现在有两组动作，不再是「单项不带分隔线」那一档。
           ...(canDelete ? [{ key: "del", label: "删除", danger: true, separatorBefore: true, testId: "ui-case-del",
             onClick: () => removeOne(r) }] : []),
@@ -869,6 +1136,34 @@ function CasesList() {
         )}
         extra={(
           <>
+            {/* D679 导入 / 全量导出（手法照 api.tsx:1562 的同一枚 Dropdown）：两个都是
+                「不在某一行上」的动作，所以不放批量菜单（那里勾了行才有意义），也不各占
+                一枚顶栏按钮（顶栏已经很挤，且新建是这里唯一的主按钮）。
+                权限分开门：导入是写（后端预览/提交两位都是 ui:case:create），导出是读
+                （ui:case:read）——只读成员只看得见「全量导出」，这正是他唯一做得动的事。
+                回收站视图整组不渲染：导出口只认非回收行（UiCaseExportIn 的围栏），
+                导入更是只往正常视图落，对着回收站列表摆这两个把手是两扇假门。 */}
+            {(canCreate || canRead) && !inRecycled && (
+              <Dropdown trigger={["click"]} menu={{
+                items: [
+                  ...(canCreate
+                    ? [{ key: "import", label: <span data-testid="ui-case-import">导入</span> }] : []),
+                  ...(canRead
+                    ? [{ key: "export",
+                        label: <span data-testid="ui-case-export">全量导出（不受筛选影响）</span> }] : []),
+                ],
+                onClick: ({ key }) => {
+                  if (key === "import") setImportOpen(true);
+                  // 后端 UiCaseExportIn 只认 project_id + case_ids，**不读**本页的模块/套件/
+                  // 高级筛选，所以这一枚的名字必须说「不受筛选影响」而不是「当前结果」——
+                  // 用户筛到 3 条再点它，拿回来的仍是全项目，那句话别说成 3。
+                  if (key === "export") void exportCasesByIds(null);
+                },
+              }}>
+                <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
+                  data-testid="ui-case-more" loading={exporting} /></Tooltip>
+              </Dropdown>
+            )}
             {/* 有模块管理权时左树「回收站」行已是唯一视图开关（两者都走 toggleRecycled）；
                 无管理权时左树不画那行，这里保留唯一入口，只读成员仍能切回收站视图。 */}
             {!canModDelete && (
@@ -938,10 +1233,27 @@ function CasesList() {
           onSelectAll: selAll ? undefined : () => void selectAllData(),
           onClear: clearSel,
           testId: "ui-case-batch-bar",
-          busy: batchRemoving || batchRestoring || planPickBusy,
+          busy: batchRemoving || batchRestoring || planPickBusy || copying,
           actions: inRecycled
             ? (canUpdate ? [{ key: "restore", label: "批量恢复", testId: "ui-case-batch-restore", onClick: batchRestore }] : [])
             : [
+              // D678：批量复制排在批量动作最前 —— 它是**非破坏**动作（产出新行，源一条不动），
+              // 与下面三项「改源」的批量动作分两类。挂 ui:case:create（后端
+              // ui_case_batch_copy 的 ctx.require 就是它），不是 update。
+              ...(canCreate ? [{
+                key: "copy", label: "批量复制", testId: "ui-case-batch-copy",
+                onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(null); setBatchCopyOpen(true); },
+              }] : []),
+              // D679 导出：勾几条导几条（恒带 case_ids）。顶栏另有「全量导出（不受筛选影响）」，
+              // 两者不共用一个按钮位，杜绝「以为选了其实全量」（api.tsx 同一裁定）。
+              // 挂**读取位**而不是创建位：导出在后端是零写库的读动作（ui_case_export 的
+              // ctx.require 是 ui:case:read），只读成员也导得动 —— 而他能走到这里的唯一
+              // 路径就是顶栏那一枚（无 delete/link 位时本页根本不画勾选列，见下面
+              // rowSelection 的条件），所以两处都得挂着，缺一处就对只读成员少一半。
+              ...(canRead ? [{
+                key: "export", label: "导出选中", testId: "ui-case-batch-export",
+                onClick: () => void exportCasesByIds(selected),
+              }] : []),
               ...(canUpdate ? [
                 { key: "move", label: "移动到模块", testId: "ui-case-batch-move",
                   onClick: () => { setMoveTarget("__unfiled__"); setMoveOpen(true); } },
@@ -1064,6 +1376,164 @@ function CasesList() {
           value={suiteTarget} options={suiteOptions} onChange={setSuiteTarget}
           notFoundContent={suites.length === 0 ? "还没有套件——先到「套件」页建一个再回来编组" : undefined} />
       </Modal>
+
+      {/* D678：复制弹窗（单条与批量共用这一扇）。两件事共用是刻意的：可选名字 +
+          模块三态落点这两栏在两条路上逐字相同，分两扇就是两份要人肉同步的文案与两个
+          会不同步的 state。区别只在标题说清「复制 1 条」还是「复制 N 条」，以及
+          多选时名字输入框禁用（理由见 submitBatchCopy：勾多条还指定名字后端整批 422）。 */}
+      <Modal centered open={copySrc !== null || batchCopyOpen}
+        title={copySrc !== null ? "复制用例「" + copySrc.name + "」"
+          : "复制 " + selected.length + " 条用例"}
+        okText="复制" cancelText="取消" confirmLoading={copying}
+        destroyOnHidden
+        data-testid="ui-case-copy-modal"
+        okButtonProps={{ "data-testid": "ui-case-copy-ok" }}
+        onOk={() => void (copySrc !== null ? submitCopy() : submitBatchCopy())}
+        onCancel={() => { setCopySrc(null); setBatchCopyOpen(false); }}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          副本是一条全新用例：命令序列整条带走，执行结果与责任人不带（负责人是点复制的人）。
+          {copySrc === null && "全有或全无：只要有一条已被回收或不存在，整批都不会复制。"}
+        </Typography.Paragraph>
+        <EditorField label="新名称"
+          hint={selected.length > 1 && copySrc === null
+            ? "勾了多条时不能指定名字：副本会各按「源名 - 副本」命名，同名会整批被拒。"
+            : "留空则由后端按「源名 - 副本」命名（这一句名字的裁量权在后端一处）。"}>
+          <Input data-testid="ui-case-copy-name" allowClear maxLength={200}
+            disabled={copySrc === null && selected.length > 1}
+            placeholder={copySrc !== null ? copySrc.name + " - 副本" : "留空 = 各按源名 + 副本"}
+            value={copyName} onChange={(e) => setCopyName(e.target.value)} />
+        </EditorField>
+        <EditorField label="落到哪个模块"
+          hint="默认为源所在模块；选「未分类」副本会掉出当前模块视图，需切到左树「未分类」才看得到。">
+          <Select data-testid="ui-case-copy-module" style={{ width: "100%" }} showSearch
+            optionFilterProp="label" value={copyModule} options={copyModuleOptions}
+            onChange={setCopyModule} />
+        </EditorField>
+      </Modal>
+
+      {/* D679：导入（两步：预览只读摊开 → 提交才落库）。为什么不是三步 Steps、
+          为什么不复用 api/ImportWizard：见上面 importOpen 那段注释。
+          footer 自己给而不用 okText：第一步没有「确定」这件事（选完文件自动就打预览了），
+          拿主按钮位摆一个「上一步」会让人以为按它才继续 —— 第一步只给「关闭」。 */}
+      <ModalShell centered open={importOpen} size="lg"
+        title="导入 UI 用例"
+        desc="只吃本页「导出」产出的 JSON；导入生成新用例（新 id、重新校验），不改现有用例。"
+        cancelText="关闭"
+        onCancel={closeImport}
+        footer={importPreview === null ? (
+          <Button data-testid="ui-case-import-close" onClick={closeImport}>关闭</Button>
+        ) : (
+          <>
+            {/* 上一步只清预览、不清已读入的清单：回到选文件这一步是为了换一份文件或改落点，
+                把清单也清了等于让人重新选一次文件。 */}
+            <Button data-testid="ui-case-import-back"
+              onClick={() => setImportPreview(null)}>上一步</Button>
+            <Button type="primary" data-testid="ui-case-import-ok" loading={importBusy}
+              // 有非法条目就不许提交：后端整批拒绝、一条都不写，按下去只会换一句 422。
+              // 这不是「禁用式骗人」——旁边那条红色 Alert 说的是同一件事与该怎么修。
+              disabled={importPreview.invalid_count > 0}
+              onClick={() => void submitImport()}>
+              导入 {importPreview.new_count + importPreview.conflict_count} 条
+            </Button>
+          </>
+        )}>
+        {!importPreview ? (
+          <Space direction="vertical" style={{ width: "100%" }} size={12}>
+            <FileTextPicker testId="ui-case-import-file" accept=".json"
+              onText={(t, n) => void onImportFile(t, n)} />
+            {importFileName && (
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="ui-case-import-file-name">
+                已读入「{importFileName}」{importBusy ? "，正在摊开预览…" : ""}
+              </Typography.Text>
+            )}
+            <Typography.Text type="secondary" className="tp-text-sm">
+              一次最多 {UI_CASE_IMPORT_MAX} 条（与后端一致）。导出的文件里若带着别的项目的
+              模块/套件/环境，那些归属在导入时会被清空并逐条点名 —— 用例本身照样进来。
+            </Typography.Text>
+          </Space>
+        ) : (
+          <>
+            <Typography.Text data-testid="ui-case-import-counts" className="tp-text-sm">
+              共 {importPreview.items.length} 条：新增 {importPreview.new_count} ·
+              同名将自动改名 {importPreview.conflict_count} ·
+              文件不合法 {importPreview.invalid_count}
+            </Typography.Text>
+            {/* 整批落点只在预览这一步还改得动（提交与预览共用同一份入参，见 buildImportBody），
+                所以它必须画在第二步而不是第一步。换落点要**重打一次预览**：目标模块改了，
+                「会不会被清空」的判定跟着变，留着旧预览就是拿旧结论给人看。 */}
+            <Space size={12} wrap style={{ display: "flex", margin: "12px 0" }}>
+              {/* EditorField 只有 label/required/hint 三个口，没有横排开关（别加：它是共享组件）；
+                  横排靠外层 Space 的 wrap，两个字段各占自己的 .tp-field 块。 */}
+              <EditorField label="整批落到模块">
+                <Select data-testid="ui-case-import-module" style={{ width: 220 }}
+                  showSearch optionFilterProp="label"
+                  value={importModule} options={importModuleOptions}
+                  onChange={(v: string) => {
+                    setImportModule(v);
+                    if (importCases && importPreview) void runPreview(importCases, v, importSuite);
+                  }} />
+              </EditorField>
+              <EditorField label="整批落到套件">
+                <Select data-testid="ui-case-import-suite" style={{ width: 220 }}
+                  showSearch optionFilterProp="label"
+                  placeholder={suites.length === 0 ? "本项目还没有套件" : "按文件里写的落"}
+                  value={importSuite} options={importSuiteOptions}
+                  onChange={(v: string) => {
+                    setImportSuite(v);
+                    if (importCases && importPreview) void runPreview(importCases, importModule, v);
+                  }} />
+              </EditorField>
+            </Space>
+            {importPreview.invalid_count > 0 && (
+              <Alert type="error" showIcon style={{ marginBottom: 8 }}
+                data-testid="ui-case-import-invalid"
+                message={"有 " + importPreview.invalid_count + " 条命令序列过不了新建用例那道门，整批不会写入"}
+                description="这是文件自身的问题（不是本项目缺元素）。先在上一步换一份文件，或把这几条修好再导。" />
+            )}
+            {importPreview.notes.length > 0 && (
+              <Alert type="warning" showIcon style={{ marginBottom: 8 }}
+                data-testid="ui-case-import-notes"
+                message={importPreview.notes.length + " 条说明"}
+                description={<ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {importPreview.notes.map((n, i) => <li key={i}>{n}</li>)}
+                </ul>} />
+            )}
+            <Table<UiCaseImportPreviewItem> size="small" rowKey={(r) => String(r.index)}
+              dataSource={importPreview.items} pagination={false} scroll={{ y: 280 }}
+              columns={[
+                { title: "文件里的名字", dataIndex: "name", ellipsis: true },
+                // 最终名单独一列：自动改名是**结果**，混在第一列里人读不出「进去之后叫什么」
+                { title: "导入后叫什么", dataIndex: "target_name", ellipsis: true, width: 200,
+                  render: (v: string, r) => (v === r.name ? <Typography.Text type="secondary">同名不变</Typography.Text>
+                    : <Typography.Text data-testid={"ui-case-import-renamed-" + r.index}>{v}</Typography.Text>) },
+                { title: "判定", key: "verdict", width: 210, render: (_v, r) => (
+                  <span data-testid={"ui-case-import-verdict-" + r.index}>
+                    {r.invalid
+                      ? <Typography.Text type="danger">文件不合法</Typography.Text>
+                      : r.exists
+                        ? <Typography.Text type="warning">
+                          {r.exists_recycled ? "与回收站里的同名 → 自动改名" : "与现有用例同名 → 自动改名"}
+                        </Typography.Text>
+                        : <Typography.Text type="secondary">新增</Typography.Text>}
+                    {(r.module_cleared || r.suite_cleared || r.env_cleared) && (
+                      <Typography.Text type="warning" className="tp-text-sm">
+                        {"　归属会被清空（" + [r.module_cleared ? "模块" : null,
+                          r.suite_cleared ? "套件" : null, r.env_cleared ? "环境" : null]
+                          .filter(Boolean).join("、") + "）"}
+                      </Typography.Text>
+                    )}
+                    {r.unknown_element_ids.length > 0 && (
+                      <Typography.Text type="warning" className="tp-text-sm">
+                        {"　缺 " + r.unknown_element_ids.length + " 个元素，导入后需在元素库补上"}
+                      </Typography.Text>
+                    )}
+                  </span>
+                ) },
+              ]} />
+          </>
+        )}
+      </ModalShell>
 
       {/* 彻底删除：不可逆，逐字输名才放行 ok（与元素/场景/ADB 页同手感；服务端 :338 同样硬校验） */}
       <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeName(""); }}

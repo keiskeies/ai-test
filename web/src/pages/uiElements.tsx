@@ -21,7 +21,7 @@ import {
   Alert, Button, Card, Input, Modal, Select, Space, Switch, Tag, Tooltip,
   Typography, message,
 } from "antd";
-import { DeleteOutlined, PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
+import { PlusOutlined, ReloadOutlined, UndoOutlined } from "../ui/icons";
 import type { ColumnsType } from "antd/es/table";
 import { rowSelBatch } from "../ui/batchMenu";
 import EmptyState from "../ui/EmptyState";
@@ -42,7 +42,7 @@ import type { ModNode } from "../api/ModuleTree";
 // D303：节点归一（生成物里 parent_id 是可选的）提到 shared——元素页/UI 用例页/ADB 用例页
 // 三处共用一份，别再各自复制第三份。
 import { toModNode as toMod } from "../shared/moduleTree";
-import { ownModuleIds } from "../shared/moduleTree";
+import { flatten, ownModuleIds } from "../shared/moduleTree";
 import { uiApi, type ElementRefDetails, type ElementListInput, type UiElementListRow } from "../api/ui";
 import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
@@ -52,6 +52,7 @@ import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilt
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import type { components } from "../api/schema";
 import ModalShell from "../ui/ModalShell";
+import EditorField from "../ui/EditorField";
 
 type Row = UiElementListRow;
 
@@ -307,6 +308,56 @@ function ElementsWorkbench() {
     } catch { /* toast；重名 409 等留在弹窗里改 */ } finally { setBusy(false); }
   }
 
+  // —— D677 元素复制（形状照 api.tsx 的 D670 接口定义复制，别自创一套）——
+  //
+  // 权限位走 canCreate（ui:element:create）而不是 canUpdate：后端 element_services
+  // .ui_element_copy 的 ctx.require 守的就是创建位。挂错位的形状是「有更新位的人看得见
+  // 按钮、点了 403」+「有创建位的人看不见按钮」，两种错位同时发生。
+  // 回收站里的行不给复制（后端对回收态源直接 404：从回收站复制等于绕开恢复那条路的
+  // 重名检查，把墓碑再立一遍），见下面 ops 列的 r.status 分支。
+  //
+  // 落点默认「跟随源所在模块」而不是「未分类」：复制的常见意图是「照着这个再来一个」，
+  // 人在同一个模块里改；默认值设成未分类等于每次都要多挑一次，而漏选的下场是副本
+  // 掉出当前模块视图，看着像没复制出来。
+  const COPY_FOLLOW = "__follow__";
+  const [copySrc, setCopySrc] = useState<Row | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copyModule, setCopyModule] = useState<string>(COPY_FOLLOW);
+  const [copying, setCopying] = useState(false);
+  // 复制弹窗的模块候选：正常树摊平 + 「未分类」。回收站里的模块**不是合法落点**
+  // （后端 _ui_module 对回收模块查不到 → 404），所以只读 tree 不读 recycledTree。
+  const copyModuleOptions = [
+    { value: "__unfiled__", label: "未分类" },
+    ...flatten(tree),
+  ];
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    setCopying(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, element_id: copySrc.id };
+      const nm = copyName.trim();
+      // 留空 = **整个不带 name 键**（不是发 ""、不是发 null）：后端 name 是 min_length=1，
+      // 空串当场 422；而「源名 - 副本」这个名字的裁量权在后端一处（前端再拼一份就是
+      // 两个名字，改天一侧变了谁也不知道哪个是真的）。
+      if (nm) body.name = nm;
+      // 落点三态，而 JSON 里 null 只有一枚，所以必须带 module_set 声明位：
+      //   跟随源 → 两个键都不发；未分类 → module_set=true + module_id=null；指定模块 → 两者都发真值。
+      // 少了 module_set，「未分类」这条腿物理上发不出去——发 null 会被后端读成「跟随源」
+      // （module_id 的 None 默认值就是「跟随源」那一档），副本留在原模块，而界面上明明
+      // 选的是未分类。左树本来就挂着「未分类」节点（unfiled_only），选到它必须发得出去。
+      if (copyModule !== COPY_FOLLOW) {
+        body.module_set = true;
+        // 哨兵绝不上线：把 "__unfiled__" 当模块 id 发过去，后端按 id 查不到 → 404。
+        body.module_id = copyModule === "__unfiled__" ? null : copyModule;
+      }
+      const out = await uiApi.copyElement(copySrc.id, body);
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW);
+      await reload();
+    } catch { /* 红字已由 client 弹（重名 409 / 目标模块 404 原话）；弹窗留在原地改名重试 */ }
+    finally { setCopying(false); }
+  }
+
   // —— 编辑（D120）：改名/定位器/备注/可见性；PATCH 语义 None=不改，body 只装改动项 ——
   // module_id 不在弹窗里：本页没有跨模块移动入口，模块树只做列表筛选，跨模块搬迁超出本修法。
   // project_public 开关是 D120 点名的「可见性」项——新建流把它写死成 true（:136 注释），
@@ -463,6 +514,51 @@ function ElementsWorkbench() {
     });
   }
 
+  // 正常行的把手装配（规范 §3.1 + D677）：**先把「这位有没有」摊成一张清单，再决定画成
+  // 一个按钮还是「主操作 + ⋯」**。为什么不逐权限组合写分支（旧写法只有 update×delete
+  // 四格）：复制进来后是三位八格，逐格写必漏，而漏的那一格的表现是「有权限却看不见按钮」
+  // 或「两个按钮挤在行里」——正是 §3.1 与 product.contract 那条「动作列不铺一排按钮」
+  // 各自管住的东西。清单法让两条口径同时成立：≥2 个必合并，恰 1 个不套空菜单。
+  // 顺序按 §3.1 的「查看 → 修改 → 危险」：编辑（改）→ 复制（造）→ 回收（危险，置底）。
+  function normalRowOps(r: Row) {
+    type Item = { key: "edit" | "copy" | "del"; label: string; testId: string;
+      danger?: boolean; onClick: () => void };
+    const items: Item[] = [
+      ...(canUpdate ? [{ key: "edit" as const, label: "编辑", testId: "ui-element-edit",
+        onClick: () => openEdit(r) }] : []),
+      // 复制走 canCreate（后端 ui_element_copy 的 ctx.require 就是这枚位）。挂 update 上
+      // 会同时造出两种错位：有更新位的人看得见按钮、点了 403；有创建位的人看不见按钮。
+      ...(canCreate ? [{ key: "copy" as const, label: "复制", testId: "ui-element-copy",
+        onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); } }] : []),
+      ...(canDelete ? [{ key: "del" as const, label: "回收", testId: "ui-element-delete",
+        danger: true, onClick: () => removeOne(r) }] : []),
+    ];
+    if (items.length === 0) return null;
+    if (items.length === 1) {
+      // 单动作列不套 ⋯（§3.1），也就不进 <Space>：动作列里一个 Space 装 ≥2 个按钮是本仓
+      // 明令的反模式，这里只可能有一个，包一层只会让以后加第二个时悄悄变成反模式。
+      const it = items[0];
+      return (
+        <Button size="small" danger={it.danger} data-testid={it.testId}
+          aria-label={it.label + "-" + r.name} onClick={it.onClick}>
+          {it.label}
+        </Button>
+      );
+    }
+    const [head, ...rest] = items;
+    return (
+      <RowActions testId="ui-element-row-actions"
+        primary={{ label: head.label, testId: head.testId, onClick: head.onClick }}
+        items={rest.map((it, i) => ({
+          key: it.key, label: it.label, danger: it.danger, testId: it.testId,
+          onClick: it.onClick,
+          // 危险项前一条分隔线（菜单里从此有两组动作）。首项之外才画：菜单第一项
+          // 上面没有东西可分。
+          separatorBefore: it.danger || i > 0,
+        }))} />
+    );
+  }
+
   // 列定义抽成变量：「没有删除位 → 导出所选」要复用同一份列（exportRowsCsv 读 dataIndex），
   // 回收站视图/窄档的收列结果也跟表格同源，不另算一份。
   const colsBase: ColumnsType<Row> = [
@@ -560,28 +656,10 @@ function ElementsWorkbench() {
             )}
           </Space>
         ))
-        : (canUpdate && canDelete ? (
-          <RowActions testId="ui-element-row-actions"
-            primary={{ label: "编辑", testId: "ui-element-edit", onClick: () => openEdit(r) }}
-            items={[{ key: "del", label: "回收", danger: true, separatorBefore: true,
-              testId: "ui-element-delete", onClick: () => removeOne(r) }]} />
-        ) : (
-          <Space size={4}>
-            {/* D120：编辑入口按 canUpdate 隐藏不是禁用；回收行不给（后端对回收行
-                PATCH 直接 404）。回收钮仍只在 canDelete 时出现——两个把手各自跟位。 */}
-            {canUpdate && (
-              <Button size="small" data-testid="ui-element-edit" aria-label={"编辑-" + r.name}
-                onClick={() => openEdit(r)}>编辑</Button>
-            )}
-            {canDelete && (
-              <Tooltip title="放入回收站">
-                <Button size="small" danger type="text" icon={<DeleteOutlined />}
-                  data-testid="ui-element-delete" aria-label={"回收-" + r.name}
-                  onClick={() => removeOne(r)} />
-              </Tooltip>
-            )}
-          </Space>
-        ))
+        // D677：正常行最多三个把手（编辑 / 复制 / 回收），逐行走 normalRowOps（见该函数）。
+        // 回收行不进这一支（上面那支按 r.status 判）：后端对回收态源直接 404——回收站是
+        // 「已经决定不要」的暂存区，从那里复制等于绕开恢复那条路的重名检查，摆个必失败的按钮是骗人。
+        : normalRowOps(r)
     ) },
   ];
   const cols = applyColumnPrefs(colsBase, colPref);
@@ -822,6 +900,36 @@ function ElementsWorkbench() {
               定位方式与表达式一改就会被拒绝，并列出是哪几条用例挡着。
             </Typography.Text>
           )}
+        </Space>
+      </Modal>
+
+      {/* D677 复制元素（弹窗形状照 api.tsx 的 D670 复制接口）：只有两件事可问 ——
+          新名字、落到哪。定位方式 / 表达式 / 备注 / 可见性**随源照抄**，不给控件：
+          元素的全部价值就那几列，能改它们就不是「复制」而是「新建」了（后端同样只收
+          name / module，见 schemas.UiElementCopyIn）。可见性也不放开：私有元素复制出
+          一份公开的等于把藏着的定位器摊给全项目，那是复制没被授权过的可见性变更。
+          名字留空由后端定「源名 - 副本」——前端不自己拼「- 副本」，两处各拼一份，
+          改天一侧变了就是两个名字，而重名判定只在后端一处。 */}
+      <Modal centered open={copySrc !== null}
+        title={"复制元素「" + (copySrc?.name ?? "") + "」"}
+        okText="复制" cancelText="取消" confirmLoading={copying} destroyOnHidden
+        data-testid="ui-element-copy-modal"
+        okButtonProps={{ "data-testid": "ui-element-copy-ok" }}
+        onOk={() => void submitCopy()}
+        onCancel={() => { setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW); }}>
+        <Space direction="vertical" style={{ width: "100%" }}>
+          <EditorField label="新名称">
+            <Input data-testid="ui-element-copy-name" allowClear maxLength={200}
+              placeholder={"留空则为「" + (copySrc?.name ?? "") + " - 副本」"}
+              value={copyName} onChange={(e) => setCopyName(e.target.value)}
+              onPressEnter={() => void submitCopy()} />
+          </EditorField>
+          <EditorField label="落到哪个模块"
+            hint="定位方式、表达式、备注与可见性按源照抄，副本的引用数为 0（引用说的是源那一行）。">
+            <Select data-testid="ui-element-copy-module" style={{ width: "100%" }}
+              value={copyModule} onChange={setCopyModule}
+              options={[{ value: COPY_FOLLOW, label: "跟随源所在模块" }, ...copyModuleOptions]} />
+          </EditorField>
         </Space>
       </Modal>
 
