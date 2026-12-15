@@ -74,7 +74,7 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 | 已完（前后端） | D670 · D673 | `c748254` + `67ca8e9` + `2fd9b9e` · `1c89993` + 把手（本提交） |
 | 已完（后端） | D675 | `ef271d2` — **界面真零把手** |
 | 已完（后端）+ 界面走的是别的路 | D676 · D681 | `2e23f5e` · `1c89993` |
-| 在跑 | D671 · D677 · D678 · D679 | — |
+| 已完（后端）· 界面把手待接 | D671 · D677 · D678 · D679 | `bfb7022` · `de27b3a` |
 | 未开 | D672 | 落点已缩小，见上表 |
 | 裁定不做 | D674 · D680 | 见下方剔除清单 |
 
@@ -111,6 +111,23 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
    跑 `scripts/migrate_dev.py` 属破坏性动作，等业主点头；在那之前 dev 环境里评审评论区起不来。
 6. **D672 不是「还差一个 report_delete」**。计划报告那份已由 R-1 T3 交付
    （`plan_report_delete`，`98b9076`），本刀只剩单份执行记录的删除，范围比原表更小。
+7. **复制类端点的配额门：只有「已建副本那格有真档位」的才接，别当分叉修掉**。
+   UI 侧四个建入口（create / copy / batch-copy / import-commit）都带
+   `quota_gate(kind="ui", module="ui")`；接口用例的 `api_case_copy` 一处都不带。两边都对，
+   区别在**档位存不存在**，不在谁勤快：
+   - `module="ui"` 是真档位（`QUOTA_MODULES` 含 ui），硬拦截模式下停用 UI 模块的空间里
+     复制会 409 `module_disabled`；`kind="ui"` 不在 `QUOTA_KEYS` 里，`check_quota` 对词表外
+     的 kind 明确放行（同文件 `if kind not in QUOTA_KEYS` 那一支），所以**数量那一格今天不改行为**。
+     这四行是给业主补 `ui` 那一格时接好的线，不是装饰。
+   - 接口用例没有对应档位，而唯一沾边的 `kind="api"` 数的是**接口定义**条数
+     （`_count_in_workspace` 那一格 join 的正是 `api_definition`）。传它会造出一条**错的因果**：
+     多一条用例却被告知「接口数已达上限」，且那句话指向的动作解不开眼前的请求。
+     用例这条路今天整条不受配额约束（`api_case_create` / 批量 / 回收恢复都无配额门），
+     只给复制加一道 = 「新建建得出来、复制被拦住」。
+   `quota_gate` 本身只在 `project_id` 为空时短路，kind 是**原样透传**给 `check_quota` 的
+   （`shared/quota_gate.py`），所以「传了等于没传」这件事由 `check_quota` 的词表判定决定，
+   不是 `quota_gate` 放行。补「接口用例数」/「UI 用例数」那格时，接的是**该链全部建入口**
+   （create + copy + 批量 + 用例侧导入），一次接齐，不许只接复制。
 
 **已剔除的假缺口（判据必须留档）**：
 
