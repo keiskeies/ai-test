@@ -1,6 +1,7 @@
 """接口用例 + 数据集 @service（T10）：继承/覆盖语义 + 首行变量 + 引用保护。"""
 from __future__ import annotations
 
+import copy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -18,6 +19,7 @@ from app.modules.api_test.models import ApiCase, ApiCaseFollower, ApiDefinition,
 from app.modules.execution.services import save_run
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.plan_refs import plan_blocked, plan_refs
+from app.shared.project_gate import ensure_project_writable
 from app.shared.protocol_specs import OVERLAY_KEYS as PROTOCOL_OVERLAY_KEYS
 from app.shared.visibility import assert_row_visible, visible_clause
 
@@ -111,6 +113,23 @@ async def _visible_case(db, ctx, project_id: str, case_id: str) -> ApiCase:
     assert_row_visible(c, ctx, what="用例不存在")
     await assert_def_alive(db, ctx, project_id, c.definition_id)
     return c
+
+
+async def _definition(db, project_id: str, definition_id: str) -> ApiDefinition:
+    """按 id 取本项目内的定义，取不到 404。
+
+    为什么单开一个而不是用 `db.get` 或复用 services._fetch：本模块的用例路径要的是
+    「先拿到行、再由调用方决定可见性/回收怎么报」——`assert_def_alive` 把可见性与回收
+    合并成同一个 404 文案（不泄露存在性），而复制需要对**源定义**和**目标定义**分别
+    判这三件事，所以拿裸行自己判。services._fetch 住在定义侧模块，跨文件私有函数
+    （带下划线）不该被第二家 import。
+    """
+    d = (await db.execute(select(ApiDefinition).where(
+        ApiDefinition.id == definition_id,
+        ApiDefinition.project_id == project_id))).scalar_one_or_none()
+    if d is None:
+        raise ApiError("not_found", "接口定义不存在", 404, {"definition_id": definition_id})
+    return d
 
 
 async def assert_def_alive(db, ctx, project_id: str, definition_id: str) -> None:
@@ -717,6 +736,241 @@ async def api_case_update(payload: schemas.CaseUpdateIn, ctx) -> schemas.CaseOut
         c.version_id = payload.version_id
     await ctx.db.commit()
     return await _case_out(ctx.db, c, produced=True)
+
+
+def _recheck_rows(model: type[BaseModel], rows: list, *, what: str) -> None:
+    """老数据再过一遍写入层的形状门（复制路径专用）。
+
+    `rows` 是 JSON 列里读出来的原始 list[dict]；逐条 `model_validate` 用**创建接口同一个
+    pydantic 模型**（Assertion / Extractor）判，判据零复制。报 422 时点名第几条、第几条
+    的哪一处不合法——「第 3 条断言」比 pydantic 默认的 `2.type` 对人有用；下标另放
+    details.index，给用户数出来的序号是 1 起的，两者差 1，各归各的位置就不指错行。
+    """
+    if not isinstance(rows, list):
+        raise ApiError("validation_failed", what + "不是数组，无法复制", 422)
+    for i, row in enumerate(rows):
+        try:
+            model.model_validate(row)
+        except ValueError as exc:
+            raise ApiError("validation_failed",
+                           f"源用例的第 {i + 1} 条{what}不合法：" + _overlay_error_text(exc)
+                           + "；请先修好源用例再复制", 422,
+                           {"index": i}) from exc
+
+
+def _recheck_assertions(rows: list) -> None:
+    _recheck_rows(schemas.Assertion, rows, what="断言")
+
+
+def _recheck_extractors(rows: list) -> None:
+    # 提取器落库键是 `from`（by_alias），而 Extractor 的字段名是 from_ + alias="from"，
+    # 且 model_config 开了 populate_by_name —— 老行两种写法都能过校验，不在这里误伤。
+    _recheck_rows(schemas.Extractor, rows, what="提取器")
+
+
+@service(
+    perm="api:case:create", effect="write", name="api_case_copy",
+    description="D671：复制单条接口用例（覆盖层逐键带走、未覆盖的键继续跟随定义；"
+                "可指定新名称与目标定义；默认名「源名 - 副本」；副本不带走责任人与排序位）",
+    http={"method": "POST", "path": "/api-cases/{case_id}/copy", "tags": ["api_test"], "status": 201},
+    tool=False,
+)
+async def api_case_copy(payload: schemas.CaseCopyIn, ctx) -> schemas.CaseOut:
+    """D671 单条复制。门序与判据逐字照 `api_definition_copy`（D670），
+    副本重过 `api_case_create` 的全部校验门——复制不是绕门的侧门。
+
+    门序（每道都在落新行之前，反了就答错问题）：
+      ① `ensure_project_access`（能不能看这个项目）→ ② `ctx.require("api:case:create")`
+      （有没有造用例的位）→ ③ `ensure_project_writable`（这个项目还在收资产吗）
+      → 再答「这一条行不行」：源用例不可见/已回收 404 → 源定义不可达 404 →
+      目标定义不可达 404 → 目标协议不符 409 → 副本名空白 422 → 默认名撞车 409 →
+      覆盖层/断言/提取器形状 422 → 绑定的数据集已消失 404 → 合并后跑不动 422。
+    「能不能在这个项目长新资产」抢在「这一条行不行」之前，是先答能被解开的那一问：
+    归档项目里如果先查重名，用户会先被告知「同名副本已存在，请改名」，改完再撞 403，
+    而那趟白跑会让他以为 403 是改名改出来的（`api_definition_create` 同段口径）。
+    「这一条行不行」内部按**改动面从小到大**排：先看身份（源/目标存在与可见性），
+    再看能不能落（协议、名字），最后才碰内容——内容是这条路上唯一需要 deepcopy 的部分，
+    把它放在最后，被前面任何一问挡下来时都没做过无用功。
+
+    **刻意不调用 `quota_gate`**（这不是漏了，别当分叉修掉；判据两条，缺一不可）：
+    1. 照本模块创建侧的既有口径：**用例**这条路今天整条不受配额约束——`api_case_create`、
+      用例批量、用例回收/恢复都没有配额门。别把 `import_services.py:220` 当成反例：那条
+      导入腿建的是 **ApiDefinition**（`ApiDefinition(...)` 就在它下面几行），所以它按
+      `kind="api"` 计数是对的、门也是真的；而这里建的是 ApiCase。复制凭空比它的兄弟
+      `api_case_create` 多一道门，表现就是「新建用例建得出来、复制用例被配额拦住」，
+      而两者产出的是同一种东西。
+    2. `QUOTA_KEYS` 五格（`iam/quota_services.py:41`）里没有「接口用例数」。唯一沾边的
+      `kind="api"` 数的是**接口定义的条数**（`_count_in_workspace` 那一格 join 的正是
+      `api_definition`），所以传它会造出一条**错的**因果：接口数超限的项目里，
+      「复制一条用例」会收到「接口数已达上限」——那句话指向的动作（减接口 / 调配额）
+      跟用户此刻做的事（多一条用例）没有关系，而且解不开它也不该去解。
+      D673 的 `public_script_copy` 对同一个问题给的是同一个答案（那里写「传了等于没传，
+      还留下一条『看起来有配额门』的假线索」；这里比那里更糟一档：传 `"script"` 真的
+      不拦任何东西，传 `"api"` 会拦住错的东西）。
+    业主哪天补上「接口用例数」那一格，要接的是**用例这条链的所有建入口**
+    （`api_case_create` + 本处 + 批量 + 用例侧导入），而不是只有复制——所以这条线现在
+    谁都不接，接的时候一起接。
+
+    `ensure_project_writable` 则是**真门**，本刀必须带：归档项目点复制会 403
+    `project_archived`。本模块此前只有定义侧接了它，用例侧的 `api_case_create` 是漏的
+    （历史缺口，补它属归档那期的活，不在本刀范围）；但**复制**是新长出来的一条创建路径，
+    新路径漏门是可避免的错。漏它的后果很具体：归档「只读」这个承诺，被列表页里比新建
+    少填三个框的那条按钮当场作废。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+
+    src = await _case(ctx.db, payload.project_id, payload.case_id)
+    assert_row_visible(src, ctx, what="用例不存在")
+    # 回收站里的用例复制不出来（同 D670）：从回收站复制 = 用复制绕过恢复，而
+    # api_case_restore 那条路有「绑定的数据集已不存在」检查，绕过它就是放一条
+    # 已知跑不动的用例回列表。
+    if src.status != "normal":
+        raise ApiError("not_found", "用例不存在（在回收站）", 404, {"case_id": src.id})
+    # 源自己的定义必须可达——`_visible_case` 那句 assert_def_alive 是本仓既有的口径
+    # （回收站里的定义下面不谈用例），复制照抄它；不能只因为「源行是现成的」就跳过。
+    src_def = await _definition(ctx.db, payload.project_id, src.definition_id)
+    if src_def.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在（在回收站）", 404,
+                       {"definition_id": src_def.id})
+
+    # —— 落点：默认留在源定义下，给了 definition_id 才换定义 ——
+    # 换定义不是「换个外键」那么轻：覆盖层能覆盖哪些键、断言与提取器的形状门，全都按
+    # **目标定义**的协议判。所以目标定义要走与源定义逐字相同的三道（存在 / 可见 / 未回收），
+    # 还要多走一道协议门（见下）。
+    target_def = src_def
+    if payload.definition_id is not None and payload.definition_id != src.definition_id:
+        target_def = await _definition(ctx.db, payload.project_id, payload.definition_id)
+        assert_row_visible(target_def, ctx, what="接口定义不存在")
+        if target_def.status == "recycled":
+            raise ApiError("not_found", "接口定义不存在（在回收站）", 404,
+                           {"definition_id": target_def.id})
+        # 协议不符要拦，而且要在这条路的**任何写之前**拦。跨协议挂用例在这个模块里
+        # 本来是有意的能力：api_definition_create 明确允许「有请求配置的 TCP/SQL 定义」
+        # 当场带用例（services.py 的非 HTTP 分支），所以不能靠「定义必须是 http」挡掉。
+        # 但**跨协议搬一条已有用例**是另一件事：HTTP 的 url/body 覆盖层挂到 SQL 定义上
+        # 会被下面的 _overlay_dump 422 掉，而 TCP↔SQL 这类同族错配会安静地留下一个
+        # 永不生效的覆盖层——用例跑得通、界面上什么也没覆盖，那才是查不出来的洞。
+        # 报错选 409 conflict 而不是 422：`api_definition_update` 对「协议创建后不可改」
+        # 用的就是 409（services.py:840），同一种「这两个东西不是一类，请换目标」的
+        # 事实不该因为撞上的入口不同而有两个码。
+        if target_def.protocol != src_def.protocol:
+            raise ApiError("conflict",
+                           f"目标接口是 {target_def.protocol} 协议，源用例属于 "
+                           f"{src_def.protocol} 协议接口的覆盖层，不能挂过去（请选同协议的目标接口）",
+                           409, {"source_protocol": src_def.protocol,
+                                 "target_protocol": target_def.protocol})
+
+    # —— 名字：默认名撞车 409，显式名字不拦 ——
+    # 判据不是照搬 D670 的项目级重名，因为**本表没有项目级名字唯一性**：`api_case` 没有
+    # 任何名字唯一约束（迁移 0013 建表至今，见该文件 DDL），`api_case_create` 也从不查
+    # 重名——「不同接口下两条同名用例」是库里今天合法、界面上天天见的状态。在这里造一条
+    # 项目级 409 就是凭新写规则：复制「下单成功 - 副本」会因为**别的接口下**有同名而失败，
+    # 那条同名用例和这次复制毫无关系，用户既解不开也不该解。
+    # 但**默认名**必须拦，且拦在**同一接口下**这个范围：默认名的唯一目的就是让「连点两次
+    # 行内复制」不产出两行一模一样的东西（那是误触，不是意图），而同一个接口的用例列表里
+    # 两行同名是真正分不出来的两行。范围取 definition_id 而不是项目：跨接口的同名是常态
+    # （每个接口都有一条「正常下单」），把它们算成冲突就是把上面的项目级误伤缩小一号而已。
+    # 只查正常态：回收站里的兄弟在正常列表里本来就看不见，而 `api_case_restore` 恢复时
+    # **不查名字**（上面读过：它只核数据集），所以「和墓碑同名」不制造任何待解决的冲突，
+    # 也不该套用 D670 的「回收站占位换文案」——那条文案承诺的出口（先恢复或改名）在这里
+    # 根本不是必经动作，写了就是给用户一句用不上的指令。
+    # 显式给了名字就照收：那正是既有口径允许的东西，新建一条同名用例今天也允许。
+    name = (payload.name or f"{src.name} - 副本").strip()
+    if not name:
+        raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
+    if payload.name is None:
+        twin = (await ctx.db.execute(select(ApiCase.id).where(
+            ApiCase.project_id == payload.project_id,
+            ApiCase.definition_id == target_def.id,
+            ApiCase.name == name, ApiCase.status == "normal").limit(1))).first()
+        if twin is not None:
+            raise ApiError("conflict", "同名副本已存在：请显式指定副本名称，或先删除上一份副本",
+                           409, {"name": name})
+
+    # —— 内容门：副本必须过 `api_case_create` 过的同一批门，一条不少 ——
+    # 为什么要重跑：老数据里可能存在今天存不进来的形状（占位符门 D 期才收紧、断言词表
+    # 变过、绑过的数据集被彻底删除）。复制是**创建路径**，放行就是给「存不进来的东西」
+    # 开一条存得进来的侧门，脏形状借复制繁殖成第二行。
+    protocol = getattr(target_def, "protocol", "http") or "http"
+    # 覆盖层逐键深拷贝后重新过一遍按协议的写侧门（_overlay_dump 内部是
+    # protocol_schemas.normalize_overlay，与 api_case_create 同一份实现）。
+    # deepcopy 在两处的分量不同，分开说（别把一条写成三条的理由）：
+    # - request：`normalize_overlay` 走的是 pydantic 的 model_validate + model_dump，
+    #   返回的本来就是全新 dict，所以今天这层 deepcopy 并不改变结果。留着的理由是它的
+    #   判据不在这里而在归一化：哪天覆盖层改成「原样透传」（shared/ 里确有这种函数），
+    #   副本就会与源**共享同一个 JSON 对象**，改其一会通过 ORM 脏检查改动另一行
+    #   ——D670 的 request 列吃的就是同一个亏，这里不赌。
+    # - assertions / extractors：这两列**不过 model_dump**（原样搬运，见下面两个 _recheck_*
+    #   只校验不改写），所以这里的 deepcopy 是唯一拦住共享的东西。
+    overlay = src.request if src.request is None else copy.deepcopy(src.request)
+    overlay = _overlay_dump(protocol, overlay)
+    # 断言与提取器过**写入层的那两个 pydantic 模型**（Assertion / Extractor，就是
+    # CaseCreateIn 声明的那两个类），逐条 model_validate 而不是整列 validate：
+    # 整列套 `list[Assertion]` 会把整个数组当一次校验、报出 `0.type` 这种带下标的定位，
+    # 用户对着自己第 3 条断言看到的是个数字；拆开单条校验才能回一句「第 3 条断言的
+    # 类型不对」。判据（词表、script 必填 code、变量名词法、from 词表）由那两个模型
+    # 自己给，这里零复制——复制一份词表就是造第二套口径（shared/assertions.py 的
+    # ASSERTION_TYPES 与 schemas 的那个 set 已经是两份，不能再加第三份）。
+    # **只校验、不改写**：落库的仍是源的原样 list（所以上面的 deepcopy 才是拦住共享的
+    # 那一道），不像 api_case_create 那样走 `model_dump(exclude_none=True)`——
+    # 复制的目的是把这条用例搬成一模一样，不是把它重新保存一遍。
+    # 为什么不能免检：`enabled` 开关（D78）、script 必填正文（D 期收紧）、提取器变量名
+    # 词法（D356）都是**写入层**的门，老数据里存在它们上线前存进来的形状；免检等于
+    # 承认「复制」能把今天存不进来的东西存进来，那这些门就白设了。
+    assertions = src.assertions if src.assertions is None else copy.deepcopy(src.assertions)
+    extractors = src.extractors if src.extractors is None else copy.deepcopy(src.extractors)
+    if assertions is not None:
+        _recheck_assertions(assertions)
+    if extractors is not None:
+        _recheck_extractors(extractors)
+    # 数据集：绑定关系随抄，但**必须当场核它还在**。回收期数据集可以被彻底删除
+    # （api_case_restore 为此专门 409，见那里的 R82 裁定），所以源行上完全可能挂着一枚
+    # 已经不存在的 dataset_id。放过去就是让副本出生即「绑着一个不存在的数据集」——
+    # 界面上画不出绑的是谁、执行期 api_case_resolve 才 404。这里宁可让用户先解绑源。
+    if src.dataset_id:
+        await _dataset(ctx.db, payload.project_id, src.dataset_id)
+
+    cp = ApiCase(project_id=payload.project_id, definition_id=target_def.id, name=name,
+                 # 优先级随抄：它是这条用例的内容属性（同功能用例 D233 的「内容全抄」侧）。
+                 priority=src.priority,
+                 request=overlay, assertions=assertions, extractors=extractors,
+                 dataset_id=src.dataset_id,
+                 # sort=0 的依据是「与新建同一条落法」：`CaseCreateIn.sort` 的缺省就是 0，
+                 # 副本因此和一条新建用例落在同一个位置带上——复制是创建路径，位置也该按
+                 # 创建那条口径走，而不是去占源在人工序列里的格子（那等于宣称副本是源，
+                 # 两行挤同一序号，谁在前由 id 决定，用户拖过一次就说不清了）。
+                 # **别把「0 = 排到末尾」写进来当依据**：那是接了 `shared/reorder.sort_key`
+                 # 的页面（api_definition / defect / adb_case）才有的行为，而接口用例列表
+                 # 今天排的是裸 `ORDER BY sort, id`（本文件 api_case_list 那句），0 是升序
+                 # 里最小的值、落在**最前**。这是 api_case_list 自己的既有缺口（它也没有
+                 # 对应用例的 reorder 端点，只有 api_definition_sort），不归本刀修。
+                 sort=0,
+                 # 谁复制谁负责，与 api_case_create 的默认责任人同口径。
+                 # 不随抄源的 owner_id：责任人是一个**认领**字段（「该谁管这条」），
+                 # 不是内容。复制的人没资格替别人认领新资产，被抄的那个人也不会知道
+                 # 名下多了一条他没见过第二次的用例。
+                 owner_id=ctx.user_id,
+                 # 可见性随抄：一条私有用例复制成公开，等于复制的人单方面替内容作者
+                 # 把内容公开了——那是越权方向上的改变，不是复制。
+                 project_public=src.project_public,
+                 # status 恒 normal：回收站里的源在上面已经 404 了，这里没有第二条路。
+                 status="normal",
+                 # 版本随抄，源是 NULL（老数据 / 版本开关关着时建的）才落项目默认版本
+                 # ——与 api_definition_copy / perf_case_copy 同判据。
+                 version_id=src.version_id or await resolve_version_id(ctx.db,
+                                                                      payload.project_id, None))
+    # 可执行性门（与 api_case_create 末尾那句逐字同一判据）：定义是草稿且用例没覆盖 url
+    # 时这条用例跑不动。源的这一层覆盖在那份定义上本来是够的，但换定义以后就不一定了
+    # ——所以必须在**目标定义**上重算一次，而不是因为「源已经存在」而免检。
+    if merge_request(target_def, cp) is None:
+        raise ApiError("validation_failed",
+                       "定义未填请求对象且用例未覆盖 url，无法执行；请先补全定义或用例覆盖 url", 422)
+    ctx.db.add(cp)
+    await ctx.db.commit()
+    return await _case_out(ctx.db, cp, produced=True)
 
 
 @service(

@@ -1284,6 +1284,46 @@ class CaseUpdateIn(BaseModel):
         return v
 
 
+class CaseCopyIn(BaseModel):
+    """D671 接口用例复制。name 留空=「源名 - 副本」（与 api_definition_copy / perf_case_copy 同口径）。
+
+    **副本是「源用例那一层覆盖」的副本，不是「合并后的请求」的副本**——这是本刀唯一一条
+    会影响执行结果的裁定，其余都是搬运细节。接口用例在库里只存覆盖层（§7.5：
+    `request=null` 完全继承定义，否则整键浅覆盖，见 case_services.merge_request），
+    所以逐键随抄已覆盖的键、未覆盖的键继续不写，副本与源在**今天这份定义**上跑出同一个
+    有效请求。把 `effective_request`（合并结果）拍平成副本自己的全量覆盖层是另一种做法，
+    但那样定义一改，源会跟着变、副本纹丝不动：两条看起来一样的用例从此分叉，
+    而分叉的原因在界面上完全看不出来。「看着一样、跑起来不一样」正是覆盖层这层抽象
+    唯一不能出的错，所以复制必须复制这一层本身。
+
+    **刻意没有 `module_set` / 目标模块**（这不是漏了第三态，别当分叉修掉）：
+    `api_case` 根本没有 `module_id` 列（列集见 models.py::ApiCase，迁移 0013 建表至今
+    没加过），用例的模块归属是它所属**定义**的属性，列表页的模块筛选也是 join 定义算的。
+    「复制到哪个模块」因此等价于「把源定义搬到别的模块」——那动的是别人的资产，
+    归 `api_definition_update` / 批量移动管，不归复制。
+    D670 的 `ApiDefCopyIn.module_set` 三态只属于有 module 列的对象（定义 / UI 用例 /
+    功能用例），这里没有那一列，就没有那三态。
+    副本能换的落点只有一个：**换定义**（definition_id），用途是「同一条用例搬到
+    形状相同的另一个接口下」；不给就是留在源定义下（界面行内复制发不出去的第二态）。
+
+    不随抄的三样（`ApiCase` 上真实存在、刻意不搬的只有这三列，逐条理由写在服务里）：
+    责任人（`owner_id` = 操作者）、`sort`（与新建同一条落法，取 `CaseCreateIn` 的缺省 0，
+    不去占源在人工序列里的那一格）、`status`（回收站里的源直接 404，副本恒 normal）。
+    执行历史与通过率**本来就不在 `api_case` 上**（`last_run_*` / `pass_*` 是
+    `api_case_run_record` 聚合出来的，见 CaseListRowOut 的注释），所以这里没有「不复制
+    历史」的代码要写，也就没有那条豁免要开——副本没跑过，那些字段自然是 `—`。
+    """
+
+    project_id: str
+    case_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # 目标定义：省略 = 留在源定义下；给了 = 副本挂到那个定义上（重过定义侧的可见性 +
+    # 回收 + 协议门，见服务里的注释）。刻意**没有** module_set 那种声明位：JSON 里
+    # null 只有一枚，但这里只有两态（不给 = 跟随源定义 / 给了 = 去那个定义），
+    # 因为「未分类的定义」不是一个用例落点（用例必须有定义，`definition_id` NOT NULL）。
+    definition_id: str | None = None
+
+
 class DatasetIn(BaseModel):
     project_id: str
     dataset_id: str
