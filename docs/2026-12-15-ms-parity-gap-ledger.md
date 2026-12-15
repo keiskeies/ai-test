@@ -71,9 +71,9 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 
 | 状态 | D 号 | 提交 |
 |---|---|---|
-| 已完（前后端） | D670 | `c748254` 后端 · `67ca8e9` 界面 · `2fd9b9e` 落点三态修正 |
+| 已完（前后端） | D670 · D673 | `c748254` + `67ca8e9` + `2fd9b9e` · `1c89993` + 把手（本提交） |
 | 已完（后端） | D675 | `ef271d2` — **界面真零把手** |
-| 已完（后端）+ 界面走的是别的路 | D673 · D676 · D681 | `1c89993` · `2e23f5e` · `1c89993` |
+| 已完（后端）+ 界面走的是别的路 | D676 · D681 | `2e23f5e` · `1c89993` |
 | 在跑 | D671 · D677 · D678 · D679 | — |
 | 未开 | D672 | 落点已缩小，见上表 |
 | 裁定不做 | D674 · D680 | 见下方剔除清单 |
@@ -87,10 +87,13 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
    `pages/caseReviewDetail.tsx` 的 13 处 `comment` 全部属于那个结论弹窗与「意见」列。
    要接还缺一个可复用的评论组件 —— `web/src/components/` 只有 CodeEditor / CommandPalette /
    PermEmpty / ProjectScopePicker，`ui/` `shared/` 里也扫不到 `CommentList` 之类，得新建。
-2. **D673 公共脚本：面板早就在，只缺一行菜单项**。`settings/ScriptsPanel.tsx` 有完整的
-   列表 + 新建/编辑/删除 + ListToolbar 三件套，`script-row-actions` 的行菜单当前是
-   「编辑 + 删除」两项（`api/projectAssets.ts` 没有 `copyScript`）。所以这一刀剩的是
-   **加一条 `复制` 菜单项 + 一个 `public_script_copy` 客户端**，不是从零建页。
+2. **D673 公共脚本：把手已接**（`settings/ScriptsPanel.tsx` 行菜单加「复制」+ `copyScript` 客户端，
+   本提交）。接的时候顺带修掉一处**假门**：这个面板与环境组面板原先都收同一枚
+   `canEdit={project:application:update ∧ project:fake_error:create}`，而它们实际打的端点守的是
+   `project:script:*` 与 `env:group:*` —— 一组都不沾。内置 MEMBER（`["*", "-*:delete", …]`，
+   `iam/roles.py:14`）没有 `project:script:delete`，却因这枚合成位为真而看见「删除」钮，点了必 403。
+   现已改为页面层传 `perms`、`ProjectSettingsTab` 一处按后端真实位逐枚判（同 `api/CaseList.tsx` 的手法），
+   四类资产（应用开关 / 误报库 / 环境组 / 公共脚本）各自的 create/update/delete 各管各的按钮。
 3. **D676 功能用例批量移动：用户能做的事已经有入口，缺的是端点收敛**。
    `pages/functionalCases.tsx:982` 已经在调 `batchUpdate`，而 `functional_case_batch_update`
    本身就带 `module_id / module_set` 哨兵（`functional/services.py:998`，`module_set=true +

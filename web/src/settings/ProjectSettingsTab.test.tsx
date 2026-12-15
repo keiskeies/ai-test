@@ -51,14 +51,28 @@ const RULE: FakeErrorRule = {
   created_by: null, created_at: null, updated_at: null,
 };
 
-function renderTab(canUpdate = true): void {
+/**
+ * 组件收的是**权限模式表**（perms），不再收一串 can* 布尔——四类资产的写位各不相同，
+ * 合成一枚传下去就是假门的成因（详见 ProjectSettingsTab.tsx 里 perms 那段注释）。
+ * 这里仍留一个布尔简写：`true` = 「这一页四位全给」（老用例只关心全开/全关），
+ * `false` = 只读；要证「有 create/update、没有 delete」这类真实角色形状时
+ * 直接传模式数组，别用布尔硬凑——那种组合正是本文件存在的理由。
+ */
+const WRITE_ALL = ["project:application:update", "project:fake_error:create",
+  "project:fake_error:update", "project:fake_error:delete",
+  "env:group:create", "env:group:update", "env:group:delete",
+  "project:script:create", "project:script:update", "project:script:delete"];
+const READ_ONLY = ["*:read"];
+
+function renderTab(perms: string[] | boolean = true): void {
   // 壳的活替它做一遍：bootstrapProjectApps 进项目时 bind(当前项目)。
   // 本页传的 projectId 与壳 bind 的是同一个 useAuth().project.id（settings.tsx 同一处取的），
   // 缓存只存「当前项目」的开关，没绑定就写不进去——那正是「别的项目的答案不许串台」。
   useProjectApps.getState().bind("p1");
+  const list = typeof perms === "boolean" ? (perms ? WRITE_ALL : READ_ONLY) : perms;
   render(
     <ConfigProvider theme={antdThemeFor("light")}>
-      <ProjectSettingsTab projectId="p1" canUpdate={canUpdate} canSaveView={false} canDeleteView={false} />
+      <ProjectSettingsTab projectId="p1" perms={list} canSaveView={false} canDeleteView={false} />
     </ConfigProvider>,
   );
 }
@@ -159,12 +173,28 @@ describe("误报库行操作", () => {
       calls.some((c) => c.method === "POST" && c.url.includes("/fake-errors/r1/delete"))).toBe(true));
   });
 
-  it("canUpdate=false：整列不渲染，连 ⋯ 都不给（点开是空菜单＝骗人这里有个动作）", async () => {
+  it("只读角色：整列不渲染，连 ⋯ 都不给（点开是空菜单＝骗人这里有个动作）", async () => {
     mock(true, [RULE]);
     renderTab(false);
     await screen.findByText("超时即误报");
     expect(screen.queryByTestId("fe-row-actions")).toBeNull();
     expect(screen.queryByTestId("fe-row-actions-more")).toBeNull();
     expect(screen.queryByText("编辑")).toBeNull();
+  });
+
+  // 这一条是本次改动真正的判据：内置 MEMBER 的模式是 ["*", "-*:delete", …]，
+  // 也就是**有 create/update、没有 delete**。改动之前这里传的是合成布尔
+  // （project:application:update ∧ project:fake_error:create），对 MEMBER 恰好为真，
+  // 于是「删除」钮画出来、点下去必 403 —— 用户看到的是「明明有按钮却不让我删」。
+  it("MEMBER 形状（有新建/编辑、无删除）→ 有编辑钮、菜单里没有删除", async () => {
+    mock(true, [RULE]);
+    renderTab(["project:application:update", "project:fake_error:create",
+      "project:fake_error:update"]);
+    await screen.findByText("超时即误报");
+    expect(screen.getByTestId("fe-new")).toBeTruthy();
+    expect(screen.getByTestId("fe-edit")).toBeTruthy();
+    // 菜单里唯一一项就是删除，无位 → items 为空 → RowActions 不画 ⋯。
+    expect(screen.queryByTestId("fe-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("fe-del")).toBeNull();
   });
 });

@@ -53,6 +53,12 @@ function mockFetch(opts: { views?: unknown[] } = {}): Call[] {
     }
     // 删除走 POST .../delete（行操作收进 ⋯ 之后照样得发出去）
     if (url.endsWith("/delete") && method === "POST") return resp(200, { ok: true });
+    // D673 复制走 POST .../copy，回包带**最终名**（名称留空时那条名字是后端拼的）。
+    if (url.endsWith("/copy") && method === "POST") {
+      const body = JSON.parse(String(init?.body)) as { name?: string };
+      return resp(201, { ...SCRIPT, id: "s8",
+        name: body.name ?? SCRIPT.name + " - 副本" });
+    }
     throw new Error("未 mock 的请求: " + method + " " + url);
   }) as unknown as typeof fetch;
   return calls;
@@ -61,15 +67,25 @@ function mockFetch(opts: { views?: unknown[] } = {}): Call[] {
 beforeEach(() => { localStorage.clear(); });
 afterEach(cleanup);
 
+/**
+ * 三枚写位分开传（组件 props 对齐后端 project:script:create/update/delete + D673 复制挂 create）。
+ * 老用例只关心「全开 / 全关」，这里收一枚 canEdit 替它们铺开三位；
+ * 位与位不一致的组合由下面的专用用例钉。
+ */
 function renderPanel(canEdit = true, canView = true): void {
-  render(<ScriptsPanel projectId="p1" canEdit={canEdit}
+  render(<ScriptsPanel projectId="p1" canCreate={canEdit} canUpdate={canEdit} canDelete={canEdit}
     canSaveView={canView} canDeleteView={canView} />);
 }
 
-/** 行操作合并成「编辑 + ⋯」（2026-12-03 §3）：菜单项不展开就不在 DOM 里，先点 ⋯。 */
-async function openRowMenu(): Promise<void> {
+/**
+ * 行操作合并成「编辑 + ⋯」（2026-12-03 §3）：菜单项不展开就不在 DOM 里，先点 ⋯。
+ * 参数是要等的那一项的 testid —— D673 起菜单里可能有「复制」「删除」两项，
+ * 而各用例的权限组合下未必两项都在，写死等 script-del 会让「无删除位」那条永远卡住。
+ * （参数名绝不能用 waitFor：那会遮蔽 RTL 从 import 里带进来的同名 waitFor。）
+ */
+async function openRowMenu(waitTestId: string = "script-del"): Promise<void> {
   fireEvent.click(screen.getByTestId("script-row-actions-more"));
-  await waitFor(() => expect(screen.getByTestId("script-del")).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId(waitTestId)).toBeTruthy());
 }
 
 describe("ScriptsPanel", () => {
@@ -197,5 +213,80 @@ describe("ScriptsPanel", () => {
     await screen.findByText("登录函数");
     expect(screen.queryByTestId("script-row-actions")).toBeNull();
     expect(screen.queryByTestId("script-row-actions-more")).toBeNull();
+  });
+
+  // ── D673 复制 ──────────────────────────────────────────────────────────────
+  it("D673 名称留空 → body 里根本没有 name 键（默认名由后端拼）", async () => {
+    const c = mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    await openRowMenu("script-copy");
+    fireEvent.click(screen.getByTestId("script-copy"));
+    expect(await screen.findByTestId("script-copy-name")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("script-copy-ok"));
+    await waitFor(() => {
+      const post = c.find((x) => x.url.endsWith("/copy"));
+      expect(post).toBeTruthy();
+    });
+    const post = c.find((x) => x.url.endsWith("/copy"))!;
+    expect(post.url).toContain("/public-scripts/s1/copy");
+    const body = JSON.parse(post.body!) as Record<string, unknown>;
+    // 「留空 = 让后端定名」必须是**不发这个键**，而不是发 ""：
+    // 后端对 "" 报 422「副本名称不能为空白」，那是一句针对用户输入的指责，而用户什么都没输。
+    expect(body).not.toHaveProperty("name");
+    expect(body.project_id).toBe("p1");
+    expect(body.script_id).toBe("s1");
+  });
+
+  it("D673 填了名称 → 发 trim 后的真名，成功后重拉列表", async () => {
+    const c = mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    await openRowMenu("script-copy");
+    fireEvent.click(screen.getByTestId("script-copy"));
+    const input = await screen.findByTestId("script-copy-name");
+    fireEvent.change(input, { target: { value: "  登录函数V2  " } });
+
+    fireEvent.click(screen.getByTestId("script-copy-ok"));
+    await waitFor(() => expect(c.some((x) => x.url.endsWith("/copy"))).toBe(true));
+    const body = JSON.parse(c.find((x) => x.url.endsWith("/copy"))!.body!) as Record<string, unknown>;
+    expect(body.name).toBe("登录函数V2");
+    // 副本进了列表 → 必须重拉，否则屏上少一行而用户不知道复制成功了
+    await waitFor(() => expect(c.filter((x) => x.url.includes("/public-scripts?")).length).toBeGreaterThan(1));
+  });
+
+  it("D673 纯空白名等同留空 → 仍不发 name 键（不发一句指责用户的 422）", async () => {
+    const c = mockFetch();
+    renderPanel();
+    await screen.findByText("登录函数");
+    await openRowMenu("script-copy");
+    fireEvent.click(screen.getByTestId("script-copy"));
+    fireEvent.change(await screen.findByTestId("script-copy-name"), { target: { value: "   " } });
+
+    fireEvent.click(screen.getByTestId("script-copy-ok"));
+    await waitFor(() => expect(c.some((x) => x.url.endsWith("/copy"))).toBe(true));
+    expect(c.find((x) => x.url.endsWith("/copy"))!.body).not.toContain('"name"');
+  });
+
+  it("D673 复制挂创建位：无 create 就没有菜单项，有 create 无 delete 时也没有删除", async () => {
+    mockFetch();
+    render(<ScriptsPanel projectId="p1" canCreate={false} canUpdate canDelete
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("登录函数");
+    await openRowMenu("script-del");
+    expect(screen.queryByTestId("script-copy")).toBeNull();
+    expect(screen.getByTestId("script-del")).toBeTruthy();
+    cleanup();
+
+    // 内置 MEMBER 的真实形状：["*", "-*:delete", …] → 有创建位、无删除位。
+    // 这一组合是本次改动要修的那个假门：以前合成位为真，删除钮照画、点了必 403。
+    mockFetch();
+    render(<ScriptsPanel projectId="p1" canCreate canUpdate canDelete={false}
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("登录函数");
+    await openRowMenu("script-copy");
+    expect(screen.getByTestId("script-copy")).toBeTruthy();
+    expect(screen.queryByTestId("script-del")).toBeNull();
   });
 });

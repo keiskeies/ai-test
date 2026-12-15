@@ -56,8 +56,14 @@ function mockFetch(opts: { views?: unknown[] } = {}): Call[] {
 beforeEach(() => { localStorage.clear(); });
 afterEach(cleanup);
 
+/**
+ * 三枚写位分开传（组件的 props 就是三位，对齐后端 env:group:create/update/delete）。
+ * 这里仍收一个 canEdit 是给既有老用例省事：它们只关心「全开 / 全关」两态，
+ * 拆开写三处实参只会把注意力从各用例真正要证的事上挪走。
+ * 三态各异的组合另有用例单独钉（见「只有删除位」那条）。
+ */
 function renderPanel(canEdit = true, canView = true): void {
-  render(<EnvGroupsPanel projectId="p1" canEdit={canEdit}
+  render(<EnvGroupsPanel projectId="p1" canCreate={canEdit} canUpdate={canEdit} canDelete={canEdit}
     canSaveView={canView} canDeleteView={canView} />);
 }
 
@@ -150,5 +156,40 @@ describe("EnvGroupsPanel", () => {
 
     await waitFor(() => expect(header()).not.toContain("说明"));
     expect(header()).toContain("环境"); // 别的列不受牵连
+  });
+
+  // 权限位分开的全部意义在这三条上：合成一枚 canEdit 时，下面第一种组合
+  // （内置 MEMBER 的真实形状：["*", "-*:delete", …]）会让删除钮照常画出来，
+  // 而点下去必 403。全站口径是「无权限的钮不渲染」，不是置灰。
+  it("有新建/编辑位但没有删除位 → 菜单里没有「删除」，⋯ 整个不画", async () => {
+    mockFetch();
+    render(<EnvGroupsPanel projectId="p1" canCreate canUpdate={false} canDelete={false}
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("预发全套");
+    expect(screen.getByTestId("env-group-new")).toBeTruthy();
+    // 整列的门禁是「编辑位 ∨ 删除位」：两位都没有时这里什么都不画，
+    // 而不是画一个点开只有空白页的 ⋯。
+    expect(screen.queryByTestId("env-group-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("env-group-del")).toBeNull();
+  });
+
+  it("只有编辑位 → 有编辑钮、无 ⋯、无新建", async () => {
+    mockFetch();
+    render(<EnvGroupsPanel projectId="p1" canCreate={false} canUpdate canDelete={false}
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("预发全套");
+    expect(screen.getByTestId("env-group-edit")).toBeTruthy();
+    expect(screen.queryByTestId("env-group-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("env-group-new")).toBeNull();
+  });
+
+  it("只有删除位 → 没有编辑钮但 ⋯ 仍可点开，里面是删除", async () => {
+    mockFetch();
+    render(<EnvGroupsPanel projectId="p1" canCreate={false} canUpdate={false} canDelete
+      canSaveView={false} canDeleteView={false} />);
+    await screen.findByText("预发全套");
+    expect(screen.queryByTestId("env-group-edit")).toBeNull();
+    fireEvent.click(screen.getByTestId("env-group-row-actions-more"));
+    expect(await screen.findByTestId("env-group-del")).toBeTruthy();
   });
 });

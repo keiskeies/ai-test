@@ -25,9 +25,18 @@ const ENV_GROUP_COL_CHOICES: ColumnChoice[] = [
   { key: "description", label: "说明" },
 ];
 
-export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDeleteView }: {
+export default function EnvGroupsPanel({ projectId, canCreate, canUpdate, canDelete,
+  canSaveView, canDeleteView }: {
   projectId: string;
-  canEdit: boolean;
+  /**
+   * 三枚位分开接，是因为后端就是三个位（`env:group:create/update/delete`，
+   * `env/group_services.py:114/136/171`）。合成一枚 `canEdit` 的代价是假门：
+   * 内置 MEMBER 的模式表是 `["*", "-*:delete", …]`，它有 create/update 却没有 delete，
+   * 合成位为真时删除钮照样画出来，点下去必 403。口径与全站一致——**无权限的钮不渲染**。
+   */
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
   /** D249：视图写入位（search:view:create/delete）。 */
   canSaveView: boolean;
   canDeleteView: boolean;
@@ -100,13 +109,18 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
       : <Typography.Text type="secondary">—</Typography.Text> },
     { title: "说明", key: "description", dataIndex: "description", ellipsis: true },
     // 2026-12-03 §3：编辑 + 删除收成「编辑 + ⋯」——删除是危险项，进菜单置底并加分隔线。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, g: EnvGroup) => canEdit && (
+    // 整列的门禁是「两位里至少有一位」：只有 update 的人不该看见 ⋯（里面只有删除），
+    // 只有 delete 的人也不该因为编辑钮缺席而连 ⋯ 都没有。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, g: EnvGroup) => (canUpdate || canDelete) && (
       <RowActions testId="env-group-row-actions"
-        primary={{ label: "编辑", testId: "env-group-edit", onClick: () => open(g) }}
-        items={[{
-          key: "del", label: "删除", danger: true, separatorBefore: true, testId: "env-group-del",
+        primary={canUpdate ? { label: "编辑", testId: "env-group-edit", onClick: () => open(g) } : undefined}
+        items={canDelete ? [{
+          key: "del", label: "删除", danger: true, testId: "env-group-del",
+          // 分隔线画在「编辑」与「删除」之间；只有删除位、没有编辑位时上面没有主操作，
+          // 这条线就变成孤立菜单顶上的一道空线，所以跟着 canUpdate 走。
+          separatorBefore: canUpdate,
           onClick: () => void remove(g),
-        }]} />
+        }] : []} />
     ) },
   ], colPref);
 
@@ -114,7 +128,7 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
     <div data-testid="env-groups-panel">
       <Space style={{ marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>环境组</Typography.Title>
-        {canEdit && (
+        {canCreate && (
           <Button size="small" icon={<PlusOutlined />} data-testid="env-group-new"
             onClick={() => open(null)}>新建环境组</Button>
         )}
@@ -128,7 +142,7 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
       <Table rowKey="id" size="small" loading={loading} pagination={false} dataSource={groups}
         // 三种空法说三种话：取失败/被筛空/真没有——挤在同一句「还没有」里就是拿空态骗人。
         // D417：三种空态各带把手——被筛空的人递「清除筛选」，真没有的人递「新建环境组」
-        // （复用工具栏旁边那枚的同一个 open(null)）。「清除筛选」是读动作，不看 canEdit。
+        // （复用工具栏旁边那枚的同一个 open(null)）。「清除筛选」是读动作，不看任何写位。
         locale={{ emptyText: err
           ? <EmptyState compact variant="error" title="环境组没取到，以上方的加载失败提示为准" />
           : !isFilterEmpty(advFilter)
@@ -136,7 +150,7 @@ export default function EnvGroupsPanel({ projectId, canEdit, canSaveView, canDel
                 primary={<Button size="small" data-testid="env-group-empty-clear"
                   onClick={() => setAdvFilter(emptyFilter())}>清除筛选</Button>} />
             : <EmptyState compact variant="first" title="还没有环境组"
-                primary={canEdit && (
+                primary={canCreate && (
                   <Button size="small" type="primary" icon={<PlusOutlined />}
                     data-testid="env-group-new-empty" onClick={() => open(null)}>新建环境组</Button>
                 )} /> }} columns={cols} />

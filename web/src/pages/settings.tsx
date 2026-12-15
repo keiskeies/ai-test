@@ -51,8 +51,13 @@ function SettingsWorkbench() {
   // D270：组织从本页移出，独立成 /orgs 页（组织管理员非系统管理员也要能进）。
   const canReadMeta = can(perms, "project:template:read");
   const canReadProjectSettings = can(perms, "project:application:read");
-  const canUpdateProjectSettings = can(perms, "project:application:update")
-    && can(perms, "project:fake_error:create");
+  // 执行配置页里四类资产（应用开关 / 误报库 / 环境组 / 公共脚本）的写位各不相同，
+  // 不在这里逐枚算好传下去 —— 传 `perms` 让那个组件自己按后端的真实位判一次。
+  // 以前这里传的是 `project:application:update && project:fake_error:create` 一枚合成布尔，
+  // 两个资产面板都拿它当自己的门禁：内置 MEMBER（`["*", "-*:delete", …]`）没有
+  // `project:script:delete`，却因这枚合成位为真而看见「删除」钮，点了必 403（假门）；
+  // 反过来只给某个资产 update 位的自定义角色看不见编辑钮（假闭）。
+  // 位与按钮的对应关系现在集中在 settings/ProjectSettingsTab.tsx 一处。
   const canCreateMeta = can(perms, "project:template:create");
   const canUpdateMeta = can(perms, "project:template:update");
   const canDeleteMeta = can(perms, "project:template:delete");
@@ -89,8 +94,7 @@ function SettingsWorkbench() {
         canDelete={can(perms, "iam:role:delete")} />
     ) },
     { scope: "project", key: "project-settings", label: "执行配置", desc: "应用开关、误报库与脚本", icon: SlidersHorizontal, show: canReadProjectSettings, node: (
-      <ProjectSettingsTab key={"ps" + reload} projectId={pid}
-        canUpdate={canUpdateProjectSettings}
+      <ProjectSettingsTab key={"ps" + reload} projectId={pid} perms={perms}
         canSaveView={can(perms, "search:view:create")}
         canDeleteView={can(perms, "search:view:delete")} />
     ) },

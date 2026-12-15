@@ -35,9 +35,20 @@ const ENABLED_OPTIONS: Option[] = [
   { value: true, label: "启用" }, { value: false, label: "停用" },
 ];
 
-export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDeleteView }: {
+export default function ScriptsPanel({ projectId, canCreate, canUpdate, canDelete,
+  canSaveView, canDeleteView }: {
   projectId: string;
-  canEdit: boolean;
+  /**
+   * D673：三枚位分开接，因为后端就是三个位（`project:script:create/update/delete`，
+   * `project_settings/services.py:360/445/473`），而**复制挂 create**（`:380`）——
+   * 复制就是造一条新资产，能新建的人一定能复制，反过来不成立。
+   * 合成一枚 canEdit 会造出假门：内置 MEMBER 是 `["*", "-*:delete", …]`，
+   * 有 create/update 却没 delete，合成位为真时「删除」照画，点下去必 403。
+   * 全站口径是无权限的钮**不渲染**。
+   */
+  canCreate: boolean;
+  canUpdate: boolean;
+  canDelete: boolean;
   /** D250：视图写入位（search:view:create/delete）。 */
   canSaveView: boolean;
   canDeleteView: boolean;
@@ -52,6 +63,11 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
   const [content, setContent] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [busy, setBusy] = useState(false);
+  // D673 复制：copySrc 非空 = 复制弹窗开着。名称单独一份 state，不复用上方的 name
+  // （那是编辑/新建表单的字段，混用会让「关弹窗后编辑另一条」带出上一次复制的残值）。
+  const [copySrc, setCopySrc] = useState<ScriptRow | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copying, setCopying] = useState(false);
   const [advFilter, setAdvFilter] = useState<FilterDoc>(emptyFilter());
   const [colPref, setColPref] = useColumnPrefs(
     "public_script", SCRIPT_COL_CHOICES.map((c) => c.key));
@@ -100,6 +116,30 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
     await load();
   }
 
+  /**
+   * D673 复制。名称留空就**不传 name**，由后端定「源名 - 副本」：
+   * 前端自己拼一遍、后端再拼一遍，改天一侧改了就是两个名字，而重名判定（409）只在后端一处。
+   * 409（重名）与 422（纯空白名）由 api/client.ts 统一弹红字，这里只负责不再关弹窗 ——
+   * 弹窗留着用户才改得动名字，关掉等于把他的输入连同错误提示一起吞了。
+   */
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    const trimmed = copyName.trim();
+    setCopying(true);
+    try {
+      const out = await projectAssetsApi.copyScript(copySrc.id, {
+        project_id: projectId,
+        ...(trimmed ? { name: trimmed } : {}),
+      });
+      // 回包里的名字要念给用户：名称留空时那条名字是后端拼的，界面上不显示的话
+      // 用户只知道「多了两行很像的」，不知道哪一行是自己刚造的。同 D670 复制接口。
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null); setCopyName("");
+      await load();
+    } catch { /* 红字已由 client 弹；弹窗留着让用户改名重试 */ }
+    finally { setCopying(false); }
+  }
+
   const cols: ColumnsType<ScriptRow> = applyColumnPrefs([
     { title: "名称", key: "name", dataIndex: "name" },
     { title: "语言", key: "language", dataIndex: "language", width: 110,
@@ -108,7 +148,7 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
       render: (v: number) => "v" + v },
     { title: "启用", key: "enabled", dataIndex: "enabled", width: 80,
       render: (v: boolean, r: ScriptRow) => (
-        <Switch size="small" checked={v} disabled={!canEdit}
+        <Switch size="small" checked={v} disabled={!canUpdate}
           onChange={async (checked) => {
             try {
               await projectAssetsApi.updateScript(r.id, {
@@ -123,21 +163,33 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
           }} />) },
     { title: "说明", key: "description", dataIndex: "description", ellipsis: true },
     // 2026-12-03 §3：行内两枚钮收成「编辑 + ⋯」，删除进菜单置底（红字 + 上面一条分隔线）。
-    // 整列仍由 canEdit 门禁：只读角色这里什么都不画，不会露一个按不动的 ⋯。
-    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: ScriptRow) => canEdit && (
+    // D673 起整列门禁改成「三位里至少有一位」：只读角色这里仍然什么都不画，
+    // 但只有 delete 位的人不该因为「没有编辑位」而连 ⋯ 都点不开。
+    { title: "", key: "ops", width: 96, fixed: "right", render: (_: unknown, r: ScriptRow) => (canUpdate || canCreate || canDelete) && (
       <RowActions testId="script-row-actions"
-        primary={{ label: "编辑", testId: "script-edit", onClick: () => open(r) }}
-        items={[{
-          key: "del", label: "删除", testId: "script-del", danger: true, separatorBefore: true,
-          onClick: () => void remove(r),
-        }]} />) },
+        primary={canUpdate ? { label: "编辑", testId: "script-edit", onClick: () => open(r) } : undefined}
+        items={[
+          // 复制挂 canCreate 而不是 canUpdate：复制造的是新资产，后端守的就是
+          // project:script:create（services.py:380）。挂错位会同时造出两种错位——
+          // 有更新位的人看得见、点了 403；有创建位的人压根看不见。与 D670 复制接口同尺。
+          ...(canCreate ? [{
+            key: "copy", label: "复制", testId: "script-copy",
+            onClick: () => { setCopyName(""); setCopySrc(r); },
+          }] : []),
+          ...(canDelete ? [{
+            key: "del", label: "删除", testId: "script-del", danger: true,
+            // 分隔线画在「修改 → 危险」之间；上面一项都没有时它是孤线，所以跟着有没有上文走。
+            separatorBefore: canUpdate || canCreate,
+            onClick: () => void remove(r),
+          }] : []),
+        ]} />) },
   ], colPref);
 
   return (
     <div data-testid="scripts-panel">
       <Space style={{ marginBottom: 8 }}>
         <Typography.Title level={5} style={{ margin: 0 }}>公共脚本</Typography.Title>
-        {canEdit && (
+        {canCreate && (
           <Button size="small" icon={<PlusOutlined />} data-testid="script-new"
             onClick={() => open(null)}>新建脚本</Button>
         )}
@@ -164,6 +216,30 @@ export default function ScriptsPanel({ projectId, canEdit, canSaveView, canDelet
           <Input placeholder="说明" value={description} onChange={(e) => setDescription(e.target.value)} />
           <Input.TextArea rows={14} value={content} style={{ fontFamily: "monospace" }}
             placeholder="脚本内容" onChange={(e) => setContent(e.target.value)} />
+        </Space>
+      </ModalShell>
+
+      {/* D673 复制脚本。只给一枚名称，不给语言/正文/启用位：
+          · 语言不开放 —— 它决定正文按哪种语法被沙箱 exec，而沙箱只有 CPython，
+            给一份 python 正文挂上 javascript 的结果是「存进去、跑的时候报语言不支持」，
+            用户解不开这句报错，只能回来改字段（要换语言是新建的活）；
+          · 正文与启用位跟着源走 —— 复制的用途就是「拿这份现成的改一改」，
+            副本内容缺了或变了就是个空壳，改无可改。
+          所以这里唯一要问的就是名字，而名字留空后端会定「源名 - 副本」。 */}
+      <ModalShell centered open={copySrc !== null} size="sm"
+        title={"复制脚本「" + (copySrc?.name ?? "") + "」"}
+        okText="复制" cancelText="取消"
+        okButtonProps={{ loading: copying, "data-testid": "script-copy-ok" }}
+        onOk={() => void submitCopy()}
+        onCancel={() => { setCopySrc(null); setCopyName(""); }}>
+        <Space direction="vertical" size={10} style={{ width: "100%" }}>
+          <Typography.Paragraph type="secondary" className="tp-text-sm" style={{ margin: 0 }}>
+            正文、语言与启用状态都跟随源脚本；副本是独立的一条，之后改动互不影响。
+          </Typography.Paragraph>
+          <Input data-testid="script-copy-name" allowClear maxLength={200}
+            placeholder={"留空则为「" + (copySrc?.name ?? "") + " - 副本」"}
+            value={copyName} onChange={(e) => setCopyName(e.target.value)}
+            onPressEnter={() => void submitCopy()} />
         </Space>
       </ModalShell>
     </div>

@@ -64,4 +64,10 @@ export const projectAssetsApi = {
   deleteScript: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/public-scripts/" + enc(id) + "/delete",
       { project_id: projectId, script_id: id }),
+  // D673 复制：`name` 留空由后端定「源名 - 副本」。前端**不**自己拼这个后缀 ——
+  // 两处各拼一份，改天一侧改了就是两个名字，而重名判定（409）只在后端一处。
+  // 语言不在入参里：正文按语言被沙箱 exec，换语言得新建（详见 ScriptCopyIn 的注释）。
+  copyScript: (id: string, body: { project_id: string; name?: string | null }) =>
+    post<ScriptRow>("/public-scripts/" + enc(id) + "/copy",
+      { ...body, script_id: id }),
 };
