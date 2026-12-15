@@ -112,15 +112,21 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     # （`run_record.trigger` execution/models.py:30、`run_record.status` :34 都是 String(16)）。
     notify_event: Mapped[str] = mapped_column(
         String(16), nullable=False, default="none", server_default="none")
-    # R-1 T1（0104）：**当前**报告的指针（plan_report.id，无外键）。写方 = T2 的投递点
-    # （投递前建报告后盖这一格）；读方 = T4 进度端点与计划详情的「当前报告」。可空的读法与
+    # R-1 T1（0104）：**当前**报告的指针（plan_report.id，无外键）。写方 = T3 的投递点
+    # （`plan_execute` 投递前建报告后与 execution_times 同一条 UPDATE 盖这一格；写方从 T1
+    # 规划的「T2」改成 T3 的依据见下方 PlanReport.run_info 那段 —— T2 落地时明确不建报告行）；
+    # 读方 = T4 进度端点与计划详情的「当前报告」。可空的读法与
     # `run_record.plan_id` 同口径（execution/models.py:33）：NULL = 这计划从没被报告投过，
     # 不是「投过但丢了」。只存当前一份：历史由 plan_report 本表按 plan_id 列着，
     # 这里再存一份 id 列表就是第二份会腐烂的真相。
     current_report_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    # R-1 T1（0104）：投递过几次（**每次投递 +1**，不是「跑过几条用例」）。写方 = T2，
+    # R-1 T1（0104）：投递过几次（**每次投递 +1**，不是「跑过几条用例」）。写方 = T3
+    # （`plan_execute` 段 1，与 current_report_id 同一条 UPDATE，且必须写成 SQL 自增
+    # `execution_times = execution_times + 1` —— 读改写会让两个并发投递各读到同一旧值、只加一次），
     # 读方 = 计划详情「已执行 N 次」。存量行 = 0 是真值：这一格当时根本不存在，
     # 不许按历史 run 数回填（迁移 docstring「零回填」段）。
+    # 零关联计划不投递也不建报告（裁决 12）⇒ 那一趟这两格都不动：一次什么都没投的点击
+    # 不该让「已执行 N 次」+1。
     execution_times: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -359,9 +365,17 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
       `plan_report_rename`（PATCH /plan-reports/{id}，perm testplan:report:update）改名——
       这是 MS `/reName` 的同位，**只写 name 一列**。快照冻结的是内容（status/七个计数/明细），
       标题是元数据；改标题不是重算，也不动任何证据。读方 = 列表/详情。
-    - `status`：生成时刻 _plan_display 的快照值。写入方 = plan_report_create（就是唯一
-      写入方，没有第二条路改它）；读方 = 详情/列表。**读取路径现算它是被禁的**：
-      快照用例（判据 2）+ 变异 M-读路径现算 一起守这一点。
+    - `status`：_plan_display 的定格值（四态展示态词表，唯一产出口 `services._plan_display`）。
+      **两类行两种口径，由「谁建的这行」决定，不由列值判断**（R-1 T3 重定的口径，裁决 11③）：
+      - 由 `plan_report_create` 建的**事后快照**行：生成时抄一次，此后**没有任何路径改它**。
+        这是判据 2 的靶心 —— 读取路径现算它是被禁的（快照逐字节用例 + 变异 M-读路径现算）。
+      - 由 `plan_execute` 建的**执行容器**行：每轮收尾（`services._finalize_report`）按现有
+        事实现算刷一次，所以它会从 `not_started` 走到 `in_progress` / `completed`。这类行的
+        存在意义就是「这批跑到哪了」，不刷它就是个永远停在投递那一刻的假数。
+      两类行共用一列而不拆成两列：值域相同（都是那四态）、语义也相同（「按这些事实处于什么
+      态」），只是**事实集合会不会继续增长**不同；拆列会让读取方必须先看是谁建的 ——
+      而 `plan_report` 上没有那一格（刻意不加：区分靠的是 `run_info` 有没有值，见下方 T1 块）。
+      读方 = 详情/列表。
     - `total/passed/failed/fake_error/cancelled/executed/executing`：生成时刻 plan_status 同款聚合的
       **副本**（同一份 _link_results/_link_result 算出来的，口径与步 3 逐字相同 = 判据 3）。
       整数组由生成路径一次写入；读方 = 详情/列表的汇总区。**不存 pass_rate/execute_rate/
@@ -414,25 +428,44 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
     # 读方 = 详情 / 报告预览 / 导出与分享正文。
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     # R-1 T1（0104）：报告不再只是事后快照，而是**执行容器**（计划 §R-1「报告即执行容器」）。
-    # 下面三族都是新加列，全部不进上面那族「生成时刻聚合结果副本」的冻结判定 ——
-    # 冻结的是 status + 七个计数 + 明细行，理由是那九格有源可抄、重算会漂；这几格
-    # 在生成时刻根本没有源：
+    # 下面三族都是新加列，全部不进「事后快照」那类行的冻结判定 —— 那九格（status + 七个计数
+    # + 明细行）有源可抄、重算会漂；这几格在生成时刻根本没有源。
+    #
+    # **两类行怎么分（T3 落地后必须写清的口径）**：本表现在有两种行 —— `plan_report_create`
+    # 建的**事后快照**，与 `plan_execute` 建的**执行容器**。区分靠 `run_info` 有没有值：
+    # 只有投递路径会写 `run_info`（它是「这一次投递用了什么配置」），事后快照没有配置可抄
+    # ⇒ 恒 NULL。这不是一列新加的 flag，也就不需要加列 —— 判定用的那格本身就是这行存在意义
+    # 的一部分（有配置快照 ⇔ 由某次投递而生）。读侧要区分两类行时按 `run_info IS NOT NULL`，
+    # 别按 name 后缀或 status 值猜。
+    #
     # - `run_info`：投递那一刻的**运行配置快照** `{mode, resource_pool_id, retry_enable,
-    #   retry_num, on_sample_error, env_map, report_type}`。写方 = T2（投递前建报告时写一次，
-    #   此后不动，它是历史事实）；读方 = T4 报告详情 / T6 执行弹窗。计划级「上次运行配置」
+    #   retry_num, on_sample_error, env_map, report_type}`。**写方 = T3**（`plan_execute` 段 1
+    #   建容器时写一次，此后收尾不碰它 —— 它是历史事实）。
+    #   T1 这里原来写「写方 = T2」：那是 T1 当时的规划，而 T2 落地时明确**不建报告行**
+    #   （它的提交在 plan_execute 里留了一段「本刀这一格恒 None」的注释，T3 接手时删掉了），
+    #   所以按原句读代码会找一个不存在的写入方（裁决 6 点名要改的就是这两处）。
+    #   每一格的取值依据写在 `services._run_info_snapshot` 旁边。计划级「上次运行配置」
     #   与它是两回事（前者是下次弹窗的默认值、会随人改，后者是当时用了什么），分开放。
     #   resource_pool_id / env_map 本期恒为 null（计划 §10.1 第 1、2 条裁定「不做」），列先留形。
     # - `components`：报告区块开关树。本期**没有配置 UI**（§10.1 第 3 条），写方 = T3 建报告时
-    #   写死默认六段（overview/summary/functional/api/ui/perf）；读方 = 报告页按它隐藏区块。
+    #   写死默认六段（overview/summary/functional/api/ui/perf，见 `services.PLAN_REPORT_COMPONENTS`）；
+    #   读方 = 报告页按它隐藏区块。事后快照行不写这一格 ⇒ 恒 NULL，读侧回落同样六段。
     #   必须可空：`plan_report` 已有数据时加 NOT NULL 会让生成路径当场 500（§10.2 T1 风险条），
     #   读不到时前端回落默认六段。
     # - `is_*_executing`：四路执行中标记（api / 场景 / UI / 设备，对齐 run_record.subject_type
-    #   的四域）。写方 = T3（投递时置 True，该路无 queued/running 时置回 False；T8 兜底收敛），
-    #   读方 = 报告页轮询与「还在跑」的措辞。存量行 = False 是真值：那一刻确实四路都没在跑。
-    #   **对 updated_at 的副作用要点名**：这些标记走 UPDATE，会把 updated_at 顶起来。上面
-    #   那条「未改名/未写总结的行 updated_at ≡ created_at」的快照断言（test_d183_plan_reports.py）
-    #   从 T3 起必须把「执行中被翻过标记」的行排除在外 —— T3 落地时要一并重定那条断言的口径，
-    #   别让它以「随机红」的形式回来。
+    #   的四域；**只有四路**，裁决 5 的依据：`_PLAN_RUN_SERVICES` 就四家，功能用例人工执行、
+    #   压测不随计划投）。写方 = T3：投递时按类型置 True，每轮收尾按
+    #   「本报告的 run 行里这一路还有没有 queued/running」**现算覆盖**（不是「记得清回去」），
+    #   T8 兜底收敛。读方 = 报告页轮询与「还在跑」的措辞。存量行 = False 是真值：那一刻确实
+    #   四路都没在跑。事后快照行永远 False —— 它是在执行结束之后生成的，没有「还在跑」。
+    #   **对 updated_at 的影响与那条快照断言的口径**：这四格走 UPDATE，会把 updated_at 顶起来。
+    #   T1 在这里留的预告是「test_d183_plan_reports 那条 updated_at ≡ created_at 从 T3 起必须
+    #   排除被执行翻过标记的行」。**T3 实测不需要改那条断言**：它按**自己生成的那份报告 id**
+    #   过滤（`WHERE id=:rid` / `report_id=:rid`，:716-718），而生成的快照行不是执行容器、
+    #   收尾函数只按 report_id 刷投递建的那类行 ⇒ 它筛选到的行里根本不会出现被翻过标记的行。
+    #   这不是绕过那条断言：断言的口径本来就是「生成路径产出的行不可变」，而 T3 的写侧
+    #   从不碰生成路径产出的行（`_finalize_report` 只被 plan_execute 与终态通知带着自己建的
+    #   report_id 调用）。将来若有人让收尾也去刷快照行，那条断言会红，那时才需要重定口径。
     run_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     components: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     is_api_executing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False,
@@ -502,12 +535,28 @@ PLAN_QUEUE_STATUSES: tuple[str, ...] = ("queued", "running", "done")
 class PlanExecutionQueue(Base):
     """排队事实 `plan_execution_queue`（R-1 T1 / 0104）：一次投递 × 每个待执行行一条。
 
-    这张表回答的是今天无处可查的那一问：「我点下去的那批，还有几条没开始」。
-    `run_record` 答不了 —— 队列里的行在 worker 领走之前**根本没有 run 行**（run 是执行侧
-    出生的），所以「已投递但未开始」这件事在 run_record 上没有任何一行可以数。
-    MS 的同位是 `TestPlanExecutionQueue`（报告创建即入队）。
+    这张表回答的是「我点下去的那批，还有几条没开始、分别是哪几条」，而 T1 写在这里的理由是**假的**
+    （T3 修正，逐字理由见下）：那句「队列里的行在 worker 领走之前根本没有 run 行」不成立 ——
+    `orchestration.enqueue`（scenario/orchestration.py）的顺序是 探 broker → `new_run` 建行
+    （`new_run` 的 docstring 明写 status=queued）→ commit → `send_task`，也就是说**投递那一刻
+    run 行就有了**、状态是 queued，worker 只是后来把它领走。所以「还有几条 queued」这件事
+    `run_record` 其实答得了（`report_id=? AND status='queued'`）。
+    这张表**仍然**该存在，但真实的理由是另外两条（T3 按这两条写实现）：
 
-    逐列口径（列先行：T1 零写入方，写入方 = T2 投递点建行 + T3 翻 status；
+    ① **承载 run 行没有的投递级事实**：`run_mode` / `resource_id` / `num` / `execute_user`
+       四格都是「这一次投递怎么排的」的属性，不属于任何一条 run（同一次投递的四条 run 共用
+       一个 run_mode 与一个执行人，`num` 更是只在投递内有意义）。
+    ② **记录根本没变成 run 的那些条目**：功能用例（人工执行）、压测（不随计划投）、
+       handler 抛 ApiError 的那几条（无权限 / 回收站 / broker 不可达），它们在 `run_record`
+       上**永远不会有行**。这才是「投了 8 条、只有 6 条有 run」这种真相的唯一藏身处 ——
+       也是 T4 数进度时**不能**把「队列行数」与「run 行数」当两件事各数一遍的原因
+       （同一批投递交代两次 = 进度条能超过 100%）。
+
+    MS 的同位是 `TestPlanExecutionQueue`（报告创建即入队），粒度也是「一次投递 × 每个待执行行」
+    而不是「每个用例一行」（裁决 2 的实测依据：那张表没有任何用例级外键）。
+
+    逐列口径（列先行：T1 零写入方；**T3 落地后的实际分工** = `plan_execute` 段 1 建行
+    （status=queued）+ 投递循环翻 running + `services._finalize_report` 收尾翻 done；
     读方 = T4 进度端点数 queued/running + T8 扫残留）：
 
     - `id`：uuid 主键。不学 `plan_follower` 那种复合 PK —— 那张表的身份天然是二元组，
@@ -523,8 +572,14 @@ class PlanExecutionQueue(Base):
       `items[{link_id,…,last_report_id,issues_count}]`），T3 的收尾判定是「**同报告**还有没有
       queued/running」（§R-1 第 3 步），两者都是按 report_id 的范围扫。同族先例就是本文件下方
       `PlanReportItem.report_id`（`index=True`，0026 建、`test_d183_plan_reports.py` 钉着索引名）。
-    - `resource_id`：资源池，本期恒 NULL（计划 §10.1 第 2 条裁定「不做资源池」）。
-      列留着是因为 MS 的取号按资源（同资源内串行互斥），日后开池不必再动表形状。
+    - `resource_id`：**T3 起写关联行的 subject_id**（被排队的那个对象）。列名的本义按 MS 的
+      同位表就是这个：`TestPlanExecutionQueue.resourceId` 装被调度的对象 id，`runMode=SERAIL`
+      的「同资源串行」正是按它互斥 —— 「资源」= 被调度的对象，不是「资源池」。
+      T1 写这里的「资源池，本期恒 NULL（§10.1 第 2 条）」是**没有写入方时**的理解；
+      留 NULL 确实落得了库（列可空），但那样这张表就答不出上面第 ② 条真理由里的
+      「分别是**哪几条**」——进度端点得回 plan_case_link 绕一圈才说出是哪条。
+      日后真开资源池时「在哪个池排队」是执行侧的另一个槽，不与本列冲突（届时补列，
+      与 status 那条索引一起判）。
     - `run_mode`：`serial` / `parallel`。默认 serial 是存量与新建共同的诚实默认值——
       没有资源池时并行也没有意义。
     - `num`：同资源内的取号，**没有库级默认**（与迁移逐字对齐）：拿号是 T3 的职责，

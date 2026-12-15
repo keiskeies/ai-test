@@ -1154,3 +1154,39 @@ class PlanExecuteOut(BaseModel):
     submitted: int
     skipped: int
     items: list[PlanExecuteItemOut]
+    # R-1 T3（裁决 3.1）：这一次投递建出的**执行容器**（plan_report.id）。零关联计划不建
+    # 报告（裁决 12）⇒ 那一趟这一格是 None，不是空串：「没有这一次投递」与「有一份报告但
+    # 里面没东西」是两件事，后者该是一个查得到的 id。前端拿它直接跳报告统计页签，
+    # 不必再靠「刷新列表找最新一份」猜自己刚投的那一份。
+    report_id: str | None = None
+
+
+class PlanRunTerminalIn(BaseModel):
+    """R-1 T3（裁决 8）：run 落终态后问一句「要不要收尾我这批所属的那份报告」。
+
+    **只有 run_id 一个字段**，裁决 4 原本列的七格（project_id/subject_type/subject_id/
+    status/report_id/plan_id）全部从 run 行现读。让调用方抄一份事实进 payload 就是造第二份
+    会漂的真相，尤其 status —— 调用方抄一个、run 行另有一个时，读侧没有仲裁办法。
+    不带 project_id 也不是漏：归属判定由 run 行自己给（行上有 project_id），
+    加进来只是把「谁在调」伪装成「谁有权」。
+    """
+
+    run_id: str
+
+
+class PlanRunTerminalOut(BaseModel):
+    """收尾结果：三个布尔把「什么都没做」的三种真相分开，它们不是一回事。
+
+    - `handled=False`：这一条 run 与计划报告无关（report_id 为 NULL 的非计划入口，或 run
+      行根本不存在）。这是绝大多数 run 的正常形状，不是失败。
+    - `handled=True` 且 `finished=False`：报告还挂着 queued/running 的 run，**这次不收尾**
+      （四路标记此刻仍为真才是诚实的）。
+    - `handled=True` 且 `finished=True`：这批全落终态，队列残留已归 done。
+
+    通知方（`app/shared/plan_terminal.py`）不看返回值也不看异常 —— 裁决 4 把「吞」定在桥里，
+    这一格形状是给 T4 的调试入口与将来的 T8 收敛用的。
+    """
+
+    handled: bool
+    finished: bool
+    report_id: str | None = None

@@ -111,6 +111,7 @@ from typing import Any, NamedTuple, NoReturn
 
 from sqlalchemy import Select, and_, case, column, func, or_, select, table
 from sqlalchemy import delete as sa_delete
+from sqlalchemy import update as sa_update
 
 from app.core.db import new_id
 from app.core.errors import ApiError, OkOut, Page, paginate_page
@@ -121,6 +122,7 @@ from app.modules.testplan.models import (
     PLAN_FUNCTIONAL_RESULTS,
     PLAN_NOTIFY_EVENTS,
     PlanCaseLink,
+    PlanExecutionQueue,
     PlanFollower,
     PlanFunctionalExec,
     PlanFunctionalExecHistory,
@@ -265,6 +267,10 @@ ENVIRONMENT = table("environment", column("id"), column("project_id"))
 # 刻意**不带** started_at/finished_at/created_at——本刀的状态口径与顺序无关（步 3 判断 1
 # 走 (b) 路），带时间列就会诱惑后人加 ORDER BY 假装有秩序。cancelled/skip 属
 # run_step_result.status，不在这张表上（判断 3），词表也不认它们。
+# R-1 T3 再加 report_id（execution/models.py:42，indexed，T2 起由四域从 ctx.report_id 盖）：
+# 收尾要按「同报告还有没有 queued/running 的 run」判定（裁决 11④⑤），那是这份反射唯一
+# 答不了的问。带的是**这一列**而不是那张表的 report_id 反查 run：与上面五列同一判断 ——
+# 只要谓词与计数用得着的列，不要任何排序/时间列。
 RUN_RECORD = table(
     "run_record",
     column("id"),
@@ -273,6 +279,7 @@ RUN_RECORD = table(
     column("subject_id"),
     column("status"),
     column("trigger"),
+    column("report_id"),
 )
 # D340：性能用例挂进计划后，结论**不**在 run_record 上——压测只写自己的 perf_run 表
 # （全仓 `grep -rn "RunRecord\|run_record" app/modules/performance/` → 0 命中）。若 perf_case
@@ -3675,6 +3682,368 @@ _PLAN_RUN_SERVICES = {
     "api_case": "api_case_run",
 }
 
+# R-1 T3（裁决 5）：四域 subject_type → 报告行上的那枚「这一路还在跑」标记。
+# **只有四路**，不加 perf/functional 两路：`_PLAN_RUN_SERVICES` 就是四家（功能用例人工执行、
+# 压测不随计划投），而 `run_record.subject_type` 里也没有第五个会进这四路的值。
+# 计划 983 行的「默认六段」说的是 `components`（下面那份区块开关树），别把两个「六/四」混起来。
+_PLAN_EXECUTING_FLAGS = {
+    "api_case": PlanReport.is_api_executing,
+    "scenario": PlanReport.is_scene_executing,
+    "ui_case": PlanReport.is_ui_executing,
+    "adb_case": PlanReport.is_adb_executing,
+}
+
+# 裁决 6：报告区块开关树的默认六段（计划 983 行逐字给的六个键）。本期**没有配置 UI**
+# （计划 §10.1 第 3 条裁定不做），所以这一份是常量而不是用户输入；JSON 列可空是 T1 定的
+# （已有数据时加 NOT NULL 会让生成路径当场 500），读侧取不到时回落同样这六段。
+# 键的顺序 = 报告页从上到下的区块顺序，不是字母序（overview/summary 在最前是给读者的结论位）。
+PLAN_REPORT_COMPONENTS: tuple[str, ...] = ("overview", "summary", "functional", "api", "ui", "perf")
+
+# 裁决 §3.1 末：同一份报告里同一对象有多条终态 run 时（重跑腿会带来，见裁决 7），
+# `plan_case_link.last_status` 取哪一个原值。下标越小越优先，键集与 TERMINAL_STATUSES 一
+# 一对应（少了哪个值就是漏归属，下面收尾处按 TERMINAL_STATUSES 过滤，词表外的值进不来）。
+# 方向与 `_link_result` 的 failed > fake_error > passed 一致（「宁可显坏」），只是那一层把
+# error/failed 并成一格（它只答「有没有失败」），本列要报 run 的**原值**，所以必须给这两格
+# 排出先后：error（执行中断/进程坏了）压过 failed（用例真挂）—— 一次投递里既有中断又有
+# 失败时，「这批里最坏的那件事」是中断，它才是该被用户先看到的那句。
+LAST_STATUS_PRIORITY: dict[str, int] = {"error": 0, "failed": 1, "fake_error": 2, "passed": 3}
+assert set(LAST_STATUS_PRIORITY) == set(TERMINAL_STATUSES), (
+    "last_status 的优先级表与终态词表不等值 ⇒ 有个新终态没定先后"
+    "（先回上面加桶名，再回这里加一格）")
+
+
+def _report_components() -> dict[str, bool]:
+    """六段全开：没有配置 UI 就没有「关掉某段」这件事，全开是唯一的真值。
+
+    存 `{键: true}` 而不是裸 list：T6 之后这一格会被**用户的开关树**覆盖，那时形状得是
+    「每段一个开关」；现在写成 list 就得在换写入方时改列的 JSON 形状（旧行还要迁移）。
+    """
+    return {k: True for k in PLAN_REPORT_COMPONENTS}
+
+
+def _run_info_snapshot() -> dict:
+    """投递那一刻的运行配置快照（裁决 6 点名的七格）。每一格的依据写在旁边。"""
+    return {
+        # mode：本次投递的执行方式。只有 serial —— plan_execute 逐条同步投 worker，
+        # 计划级并行开关不存在（与 plan_execution_queue.run_mode 的默认值同一个依据）。
+        "mode": "serial",
+        # resource_pool_id：本期恒 null（计划 §10.1 第 2 条裁定「不做资源池」）。
+        # 写 null 而不是省掉这个键：读侧（T4 详情）要按固定键取，缺键与「没有池」分不清。
+        "resource_pool_id": None,
+        # retry_enable / retry_num：全仓没有任何重试机制（`grep -rn "retry_num\|retry_enable"
+        # app/` 只命中 models.py 里本刀要写的这两行注释 ⇒ 零配置入口、零消费方）。
+        # False/0 是「一次都不重试」的诚实事实，不是占位的假数据 —— 真做重试时这一格
+        # 的写入方要换成计划级配置，读侧已经按布尔/整数读，不用再改形状。
+        "retry_enable": False,
+        "retry_num": 0,
+        # on_sample_error：词表与默认值都取 performance 域的权威定义点
+        # （jmx_schemas.ON_SAMPLE_ERRORS 五值，默认 "continue"）。计划级没有这个配置位，
+        # 所以存的是词表默认值；它是「这次投递用了什么」的定格，不是某个压测用例的配置。
+        "on_sample_error": "continue",
+        # env_map：本期恒 null（计划 §10.1 第 1 条裁定「不做批量环境映射」）。环境覆盖
+        # 现在只有关联行自己那一格 `plan_case_link.env_id`，那是逐条事实、不是投递级配置。
+        "env_map": None,
+        # report_type：报告展示方式。execution 域那份 `report_type(subject_type)` 是**逐执行
+        # 对象**派生的中文名（「接口用例报告」/「场景测试报告」…），而一份计划容器里混着
+        # 四类对象，没有任何一个 subject_type 能代表整份 ⇒ 不硬造一个。存 None = 「这份
+        # 报告不属于任何一种单对象报告类型」，读侧（T4）按 subject_type 逐行报类型。
+        "report_type": None,
+    }
+
+
+def _executing_flag_update(report_id: str, subject_type: str, value: bool):
+    """把某一路的 is_*_executing 写成 value。只认 `_PLAN_EXECUTING_FLAGS` 的四域。
+
+    走 UPDATE 而不是改 ORM 对象：这四格会被**并发**的投递与终态通知同时改，读改写会互相
+    覆盖（A 读到 True→B 写 False→A 把 True 写回去）；一条 `SET 单列 = 值` 只碰自己那一列。
+
+    词表外的 subject_type 直接 KeyError 而不是静默返回 None：调用方只有两处（投递循环按
+    `_PLAN_RUN_SERVICES` 的四键、收尾按本表四键），真出现第五域时「静默不点亮标记」正是
+    本仓禁的那种「跑起来了但没人说它在跑」；当场炸在加第五域的那天会指出该改哪张表。
+    """
+    col = _PLAN_EXECUTING_FLAGS[subject_type]
+    return sa_update(PlanReport).where(PlanReport.id == report_id).values({col: value})
+
+
+async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) -> None:
+    """执行容器的收尾（R-1 T3 / 裁决 11 的六件事）。普通 async 函数，测试可直接调。
+
+    **幂等**：被调两次结果一致。它有三个触发点 —— 最后一条 run 落终态时的通知、
+    `plan_execute` 的同步腿（含「全部跳过」那趟）、以后 T8 的超时收敛 —— 三者都可能
+    先后落到同一份报告上，不幂等就是「谁最后跑谁说了算」。幂等的实现方式 = 六件事全部
+    是**重算后覆盖**（`SET = 现算值`），没有任何一处是 `+=` 或「只写一次」。
+
+    三条刻意不做的事：
+
+    1. **不 commit、不 rollback。** 调用方拥有事务，而两条来路的调用方**不是同一层**：
+       `plan_execute` 末尾自己 commit（它要按投递逐条提交，见该函数末尾的逐条提交段）；
+       `plan_run_terminal` 这条路经 `app/shared/plan_terminal.py`，**那座桥在 handler 返回
+       之后 commit、抛错时 rollback**（本函数只 flush 的语义不变）。这里 commit 会把调用方
+       还没投影完的别的写入一起提交掉；rollback 更糟 —— 会把人家待提交的写吞掉。
+    2. **不碰 `name` / `created_by` / `run_info` / `components`。** 前三格是历史事实
+       （谁在什么时候用什么配置投的），`components` 是区块树。收尾只许改「按事实现算」
+       的那些格。
+    3. **不做权限判定。** 权限在入口（`plan_report_*` 各自的 `ctx.require`）；收尾被
+       worker/桥调用时没有「人」，在这里鉴权会把系统触发的收敛全挡掉。
+
+    口径全部复用现算那一份：`_aggregate_links`（与 plan_status / plan_report_create 逐字
+    同源）+ `_plan_display`（四态展示态唯一产出口），于是「报告统计」与「计划实时状态」
+    对不上时红的是这份共用代码，不是两份长得像的实现。
+    """
+    rep = await db.get(PlanReport, report_id)
+    if rep is None or rep.plan_id != plan_id or rep.project_id != project_id:
+        # 报告行没了（被 plan_report_delete 删了）、或指针/归属与来路不符：无事可做。
+        # 三种不符都是终态通知的正常分支，不是错误 —— 删报告与跑完最后一条 run 之间没有
+        # 先后保证；project_id 不符只可能是数据脏（run 行与报告行不同项目），这里静默不刷
+        # 比拿一个错项目的聚合去覆盖那份报告的计数诚实。
+        # **必须先于 _plan**：计划被删时 plan_delete 按 plan_id 级联删掉了报告，所以
+        # 「计划没了」这件事在这一步就以 `rep is None` 返回了；把 _plan 放在后面，
+        # 那种情况下它会抛 404，被桥吞成一条 exception 级日志 —— 一个正常竞态
+        # 伪装成一次故障，正是「warning 日志淹掉真问题」那条要避免的事。
+        return
+    p = await _plan(db, project_id, plan_id)
+    agg = await _aggregate_links(db, project_id, plan_id)
+
+    # ── ① + ③：七个计数 + status 现算覆盖
+    passed = failed = fake = cancelled = executed = executing = 0
+    for _lk, (ex, ing, result, cancel) in agg:
+        if result == "passed":
+            passed += 1
+        elif result == "failed":
+            failed += 1
+        elif result == "fake_error":
+            fake += 1
+        executed += int(ex)
+        cancelled += int(cancel)
+        executing += int(ing)
+    total = len(agg)
+    await db.execute(
+        sa_update(PlanReport)
+        .where(PlanReport.id == report_id)
+        .values(
+            total=total, passed=passed, failed=failed, cancelled=cancelled,
+            fake_error=fake, executed=executed, executing=executing,
+            # 裁决 11③：status 跟着一起刷，并且**只能**由 _plan_display 产出。
+            # 这条 UPDATE 因此是 plan_report.status 的第二个写入方 —— 与 plan_report_create
+            # 那份「生成后逐字节冻结」的口径怎么共存，写在 models.PlanReport 的 status 列旁：
+            # 冻结的是「事后快照」那类行，本函数只刷「执行容器」那类行（谁建的行决定，
+            # 不由列值判断），而那类行的这一格本来就是活的。
+            status=_plan_display(p.archived, total, executed, passed),
+        )
+    )
+
+    # ── ②：明细按 uq(report_id, link_id) upsert
+    existing = {it.link_id: it for it in await _report_items(db, report_id, project_id)}
+    new_items: list[PlanReportItem] = []
+    for lk, (ex, ing, result, _cancel) in agg:
+        it = existing.get(lk.id)
+        if it is None:
+            it = PlanReportItem(
+                id=new_id(),
+                project_id=project_id,
+                report_id=report_id,
+                link_id=lk.id,
+                # subject_* / env_id 从关联行抄（与 plan_report_create 同一份源）：这几格是
+                # 「当时那条关联长什么样」的定格，之后改名/改绑环境都不动这里。
+                subject_type=lk.subject_type,
+                subject_id=lk.subject_id,
+                subject_name=lk.subject_name,
+                env_id=lk.env_id,
+                executed=ex,
+                executing=ing,
+                result=result,
+            )
+            new_items.append(it)
+        else:
+            # 存量行只刷结论三格。subject_name/env_id 这里**跟着关联行走**：容器行不是
+            # 「生成那一刻」的快照（那是事后快照行的口径），它答的是「这批投的现在什么结论」，
+            # 而关联行改了名却还挂着同一条 link，明细里挂着旧名就是两个名字指同一个对象。
+            it.executed = ex
+            it.executing = ing
+            it.result = result
+            it.subject_name = lk.subject_name
+            it.env_id = lk.env_id
+    db.add_all(new_items)
+
+    # ── ④：四路 is_*_executing 由 run 行现算（不靠投递时的赋值「记得清回去」）
+    inflight = {(str(st)): 0 for st in _PLAN_EXECUTING_FLAGS}
+    stmt = (
+        select(RUN_RECORD.c.subject_type, func.count())
+        .where(
+            # project_id 谓词必须带：report_id 是 uuid，跨项目撞上是运气；本仓每处跨域聚合
+            # 都带这一条（_link_results 同口径），不是多余。
+            RUN_RECORD.c.project_id == project_id,
+            RUN_RECORD.c.report_id == report_id,
+            RUN_RECORD.c.status.in_(INFLIGHT_STATUSES),
+        )
+        .group_by(RUN_RECORD.c.subject_type)
+    )
+    for st, n in (await db.execute(stmt)).all():
+        if st in inflight:
+            inflight[str(st)] = int(n)
+    for st, col in _PLAN_EXECUTING_FLAGS.items():
+        await db.execute(
+            sa_update(PlanReport).where(PlanReport.id == report_id).values({col: inflight[st] > 0})
+        )
+
+    # ── ⑤：本份报告下再没有 queued/running 的 run ⇒ 队列残留行归 done
+    # 用「还有没有未完成的 run」当判据，而不是「我这次收尾了」：投递了 3 条时，前两条先跑完
+    # 的那两次收尾都不许把整批标 done（第三条还在跑）。全部跳过的趟没有 run 行 ⇒ 这里读到 0
+    # ⇒ 队列里那些 queued/running 一起落 done，正好接住裁决 3.1 那句「跳过的条目不能留在
+    # running，要在本轮收尾里落掉」。
+    still_running = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(RUN_RECORD)
+                .where(
+                    RUN_RECORD.c.project_id == project_id,
+                    RUN_RECORD.c.report_id == report_id,
+                    RUN_RECORD.c.status.in_(INFLIGHT_STATUSES),
+                )
+            )
+        ).scalar_one()
+    )
+    if still_running == 0:
+        await db.execute(
+            sa_update(PlanExecutionQueue)
+            .where(PlanExecutionQueue.report_id == report_id,
+                   PlanExecutionQueue.status != "done")
+            .values(status="done")
+        )
+
+    # ── ⑥：回写关联行的 last_report_id / last_status
+    # 词表（裁决 §3.1 末）：**存 run_record.status 的终态原值**（passed/failed/error/
+    # fake_error），不折进 LINK_RESULTS 四值。折了就把「执行中断 error」说成「跑失败 failed」，
+    # 而这两件事在计划列表上是不同的话（一个是环境/进程坏了，一个是用例真挂了）。
+    # 只覆盖**本次这份报告里有终态 run** 的关联：没有 run 的关联，它的 last_* 属于更早的
+    # 某一次投递，把它刷成 None 是抹掉事实。
+    # 一条关联在同一份报告里有多条终态 run 时（重跑腿会带来，见裁决 7）取哪个原值：按
+    # 「宁可显坏」的保守方向定优先级 error > failed > fake_error > passed —— 与
+    # `_link_result` 的 failed > fake_error > passed 同方向，只是那一层把 error/failed 并成
+    # 一格（它只需答「有没有失败」），本列要报原值，所以必须给这两格排出先后。
+    terminal_rows = (
+        await db.execute(
+            select(RUN_RECORD.c.subject_type, RUN_RECORD.c.subject_id, RUN_RECORD.c.status)
+            .where(
+                RUN_RECORD.c.project_id == project_id,
+                RUN_RECORD.c.report_id == report_id,
+                RUN_RECORD.c.status.in_(TERMINAL_STATUSES),
+            )
+        )
+    ).all()
+    # 同一对象在同一份报告里有多条终态 run 时取哪个原值：先后定在模块常量
+    # LAST_STATUS_PRIORITY（理由写在那张表旁边）。
+    by_subject: dict[tuple[str, str], str] = {}
+    for st, sid, stt in terminal_rows:
+        key = (str(st), str(sid))
+        cur = by_subject.get(key)
+        if cur is None or LAST_STATUS_PRIORITY[str(stt)] < LAST_STATUS_PRIORITY[cur]:
+            by_subject[key] = str(stt)
+    # 按状态分桶后**每个状态一条 UPDATE**（≤4 条语句），而不是逐关联一条：一个挂 500 条
+    # 关联的计划，逐行 UPDATE 会让每次收尾（三个触发点 × 每条 run）都跑 500 条语句。
+    by_status: dict[str, list[str]] = {}
+    for lk, _tuple in agg:
+        st = by_subject.get((lk.subject_type, lk.subject_id))
+        if st is not None:
+            by_status.setdefault(st, []).append(lk.id)
+    for st, link_ids in by_status.items():
+        # 走 UPDATE 而非改 ORM 对象：agg 里的 lk 可能同时被另一条并发收尾持有，
+        # 且这里只碰两列，按 id 列表的 UPDATE 写面最小（issues_count 不在本刀，T4 的读侧）。
+        await db.execute(
+            sa_update(PlanCaseLink)
+            .where(PlanCaseLink.id.in_(link_ids))
+            .values(last_report_id=report_id, last_status=st)
+        )
+
+    # 明细的新行/改行都停在会话里，必须 flush 出去（`autoflush=False`，见 core/db.py 的
+    # sessionmaker）—— 否则上面那几条 sa_update 与本函数的读都会看到一份没有明细的报表。
+    # **只 flush 不 commit**：事务归调用方（本函数 docstring 的第 1 条刻意不做的事）——
+    # 具体是 `plan_execute` 末尾那句，或 `app/shared/plan_terminal.py` 那座桥在 handler
+    # 返回之后那句。少了后者，这条来路的收尾写会随 GET 请求结束一起丢掉。
+    await db.flush()
+
+
+@service(
+    perm="testplan:plan:update",
+    effect="write",
+    name="plan_run_terminal",
+    description="run 落终态后回收它所属的执行容器（重算七个计数/明细/四路执行标记/队列残留/"
+                "关联行 last_*；非计划 run 与未完成批次如实返回 handled/finished=False，"
+                "不落路由、不进 Agent 工具箱）",
+    http=None,
+    tool=False,
+)
+async def plan_run_terminal(payload: schemas.PlanRunTerminalIn, ctx) -> schemas.PlanRunTerminalOut:
+    """终态通知的接收端（R-1 T3 / 裁决 4·8·9）。`http=None` → 不开路由，`tool=False` → 不进
+    Agent 工具箱，形状照 `api_test/case_services.py` 的 `api_case_resolve`：它只是内部调用点。
+
+    **不做 `ensure_project_access` / `ctx.require`**（裁决 8）。调它的是执行侧的旁路
+    （ui/adb/scenario 的 `_publish` 漏斗、api 的 `_run_case_once`、execution 的死进程收敛），
+    那些上下文里**没有人**：`ctx_from_actor` 重建的 ctx 带的是投递那一刻的身份快照，
+    拿它鉴权会让「谁投的就只有谁能收尾」，而 worker 身份快照里没有计划更新位时，
+    报告就永远停在执行中 —— 一个权限问题伪装成进度 bug，比反过来难查得多。
+    入参也只有 `run_id`（裁决 8）：project_id 从 run 行现读，加进 payload 只是把
+    「谁在调」伪装成「谁有权」。
+
+    `perm` 填 `testplan:plan:update` 是**形状要求的占位**，不是权限判定：`@service` 在导入期
+    硬校验 perm 必须含冒号（`core/service.py`），而本服务 `http=None` + `tool=False` ⇒
+    这个值永远不会被 `ctx.require` 读到。为什么复用既有位而不新造一个（例如
+    `testplan:plan:report`）：新增权限位要同时进权限字典、角色矩阵与前端词表，三处漏一处
+    就是「有个谁都没有的位」（判据 1 那一类病），而本刀没有任何入口需要它。
+
+    「什么都没做」有三种真相，返回值把它们分开（`PlanRunTerminalOut` 的 docstring）：
+    与报告无关 / 批次还没跑完 / 收尾完成。不返回 bool 一个格子是因为那三件事在诊断时
+    必须分得开（「报告怎么不动了」的第一问就是问是哪一种）。
+    """
+    assert ctx.db is not None
+    row = (
+        await ctx.db.execute(
+            select(RUN_RECORD.c.project_id, RUN_RECORD.c.report_id, RUN_RECORD.c.status)
+            .where(RUN_RECORD.c.id == payload.run_id)
+        )
+    ).first()
+    if row is None:
+        # run 行不存在：执行侧调错了 id，或 run 被删了。这不是「失败」——run 都不在了，
+        # 没有任何报告需要收尾，返回 handled=False 让调用方的 warning（若有）说真话。
+        return schemas.PlanRunTerminalOut(handled=False, finished=False, report_id=None)
+    project_id, report_id, status = (None if v is None else str(v) for v in row)
+    if not project_id or not report_id:
+        # 非计划入口（直跑/调试/单步重跑）的 run：report_id NULL 是列语义本身。
+        # 这一条是**绝大多数** run 的形状，所以它必须在做任何写之前返回 —— 否则每次直跑
+        # 都会去刷一遍某个计划的聚合。
+        # project_id 为空走同一条返回：列是 NOT NULL，理论上进不来，但拿空串去查计划会
+        # 得到一句「计划不存在」的 404 —— 那不是这条分支该说的话。
+        return schemas.PlanRunTerminalOut(handled=False, finished=False, report_id=None)
+    if status not in TERMINAL_STATUSES:
+        # 没落终态就被通知（调用点写错位置）。如实返回「没收尾」，不在这里替调用方圆场。
+        return schemas.PlanRunTerminalOut(handled=True, finished=False, report_id=report_id)
+
+    plan_id = (
+        await ctx.db.execute(
+            select(PlanReport.plan_id).where(PlanReport.id == report_id)
+        )
+    ).scalar_one_or_none()
+    if plan_id is None:
+        # 报告被删了（plan_report_delete 与跑完最后一条 run 之间没有先后保证）。
+        return schemas.PlanRunTerminalOut(handled=False, finished=False, report_id=report_id)
+    await _finalize_report(ctx.db, project_id, plan_id, report_id)
+    # 还剩没跑完的？（收尾已经做完，这一格只回答「这份容器是否已收口」）
+    left = int(
+        (
+            await ctx.db.execute(
+                select(func.count())
+                .select_from(RUN_RECORD)
+                .where(
+                    RUN_RECORD.c.project_id == project_id,
+                    RUN_RECORD.c.report_id == report_id,
+                    RUN_RECORD.c.status.in_(INFLIGHT_STATUSES),
+                )
+            )
+        ).scalar_one()
+    )
+    return schemas.PlanRunTerminalOut(handled=True, finished=left == 0, report_id=report_id)
+
 
 @service(
     perm="testplan:plan:execute",
@@ -3708,6 +4077,29 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
 
     **4. 归档计划 409，不执行。** 归档是终态（§六 4），封的就是「继续执行它」；
     报告生成例外（对过去的定格），执行不例外。
+
+    **5.（R-1 T3）一次投递 = 一份执行容器，容器在投递之前落库。** 计划 §R-1 把报告定义成
+    「执行容器」：用户点下去的那一刻就要有一个 id 可以跳过去看进度，而不是等 worker 跑完
+    再补一张凭证。所以本函数分成三段——
+
+    - **投递前**：建 `plan_report` 头 + 刷 `plan_record` 的两列 + 给每条可运行关联落一行
+      `plan_execution_queue`（状态 `queued`），**一次 commit**。这一提交是 `ctx.report_id`
+      能被下游 handler 写进 run 行的前提：四家执行服务都在**自己的事务**里 commit（下面
+      那条 `await ctx.db.commit()` 早就只是形式），report 行不先提交，run 行的 `report_id`
+      就指向一个还没存在的 id。这张队列行**不是**「run 出生前的临时占位」——run 在投递那一刻
+      就有行了（`orchestration.enqueue` 是 new_run→commit→send_task，状态 queued），队列行装的是
+      run 行没有的投递级事实与**根本没变成 run** 的那几条（功能/压测跳过、handler 抛错），
+      真理由逐字写在 `models.PlanExecutionQueue` 的类 docstring（裁决 §3.3）。
+    - **逐条**：投一条、把队列行翻成 `running`、把容器对应的 `is_*_executing` 点亮。翻转
+      用的是 `WHERE id=... AND status='queued'` 的 UPDATE，**rowcount==1 才算这条真投出去
+      了** —— 用返回值而不是用「我打算投它」当证据，全部跳过时才会留下一堆 `running` 的谎。
+    - **收尾**：无条件调一次 `_finalize_report`（幂等）。全部跳过时它就是那条把队列行归
+      `done`、把标记清零的路；真投出去时它多半只是把 `executing` 那一格重算了一遍，
+      代价是一次聚合查询，换来的是「派发侧没有任何遗留态」这条不变式。
+
+    零关联的计划**不建报告**（裁决 12）：没有一条待执行行的容器是一份永远为空的账，
+    而 `plan_report` 列表里凭空多一行「报告」是给用户看的谎。只有功能/性能关联的计划
+    照样建 —— 那些关联是真结论（人工执行 / perf_run），容器有内容可装。
     """
     from app.core.registry import REGISTRY
 
@@ -3720,57 +4112,217 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                        {"plan_id": p.id})
 
     links = await _plan_links(ctx.db, p.project_id, p.id)
-    items: list[schemas.PlanExecuteItemOut] = []
-    for lk in links:
-        item = schemas.PlanExecuteItemOut(
-            link_id=lk.id, subject_type=lk.subject_type,
-            subject_id=lk.subject_id, subject_name=lk.subject_name,
+    # 「这一条投不投得出去」在这份代码里只由 `_PLAN_RUN_SERVICES` 一次判定（下面的派发循环
+    # 查这张表，查不到就走跳过分支）。这里**不**预先滤出一份 targets：队列行的范围要覆盖
+    # 全部关联（见下面 queue_row_ids 那段），而「投了几条」是从 items 里有没有 run_id 数出来
+    # 的 —— 两处各滤一遍就会分叉（滤的条件明明同一份，读的人却要比较两份谓词才敢信）。
+
+    # ── 段 1：投递前把容器与排队事实落库（裁决 3.1：报告 + 计划两列 + N 行队列 = 一次 commit）
+    report_id: str | None = None
+    # 两份内存索引，都只在本次请求内活一次，都不落库（落库就是第二份需要同步的真相）：
+    # - `queue_row_ids`：关联行 id → 那一行队列行的主键。`num` **刻意不是**全局唯一（每次
+    #   投递都从 1 起，见 models.PlanExecutionQueue.num 的列旁依据），所以派发循环不能拿号
+    #   找行 —— 拿一个不唯一的值当查找键，会把上一次投递留在 `queued` 的行一起翻掉。
+    # - **每条关联一行、号从 1 连续**（按 links = `_plan_links()` 的 ORDER BY PlanCaseLink.id
+    #   取号）。给投不出去的那几条建行不是浪费，而是这张表存在的**第二条真
+    #   理由**（models.PlanExecutionQueue 的 ②）：功能用例（人工执行）与压测（不随计划投）
+    #   在 `run_record` 上永远没有行，「投了 8 条、只有 6 条有 run」这件事**只有这里答得了**；
+    #   只给四域建行就等于把「哪两条被跳过了」这条事实整块丢掉，验收 3 要的「N 条 → N 行、
+    #   num 从 1 连续」也不成立。它们的落点是 `run_mode="serial"` + 停在 `queued`，再由
+    #   `_finalize_report` 的 ⑤ 一并归 `done`（判据是「本份报告下再无 queued/running 的 run」，
+    #   与有没有 run 无关）—— 所以「跳过/失败的条目不留在 running」这条验收由那一步兑现，
+    #   不是靠这里少建行。真正**不该**建行的是零关联计划：那次投递根本没有容器（裁决 12）。
+    # 两张表都由同一次遍历生成（同源同序 ⇒ 不会各数各的）。
+    queue_row_ids: dict[str, str] = {lk.id: new_id() for lk in links}
+    queue_num: dict[str, int] = {lk.id: n for n, lk in enumerate(links, start=1)}
+    if links:
+        # 七个计数按**投递前**的真实聚合填（§3.1「不要填 0 假装没历史」）：同一个折叠
+        # _aggregate_links —— 与 plan_status / plan_report_create 逐字同源的那一份。
+        # 一个跑过三次的计划，新容器出生时就该带着「已执行 3 条」，那是那一刻的事实。
+        agg = await _aggregate_links(ctx.db, p.project_id, p.id)
+        passed = failed = fake = cancelled = executed = executing = 0
+        for _lk, (ex, ing, result, cancel) in agg:
+            if result == "passed":
+                passed += 1
+            elif result == "failed":
+                failed += 1
+            elif result == "fake_error":
+                fake += 1
+            executed += int(ex)
+            cancelled += int(cancel)
+            executing += int(ing)
+        report_id = new_id()
+        ctx.db.add(
+            PlanReport(
+                id=report_id,
+                project_id=p.project_id,
+                plan_id=p.id,
+                # 容器行的 name 与计划同名（不带「 报告」后缀：那是 plan_report_create 给
+                # 「事后快照」起的名字，两类行在同一个列表里必须一眼分得开）。
+                name=p.name,
+                # 裁决 1：这一格只会是四态展示态词表里的值，产出口仍只有 _plan_display。
+                # 从没跑过的计划在这一刻 executed=0 ⇒ not_started 是**对的**，不是漏算 ——
+                # 「正在跑」由四路 is_*_executing + 队列行数说（那两列存在的理由）。
+                status=_plan_display(p.archived, len(agg), executed, passed),
+                total=len(agg),
+                passed=passed,
+                failed=failed,
+                cancelled=cancelled,
+                fake_error=fake,
+                executed=executed,
+                executing=executing,
+                created_by=ctx.user_id,
+                run_info=_run_info_snapshot(),
+                components=_report_components(),
+            )
         )
-        svc_name = _PLAN_RUN_SERVICES.get(lk.subject_type)
-        if svc_name is None:
-            if lk.subject_type == "functional_case":
-                item.reason = "功能用例是人工执行，请在关联行点「记录结论」"
-            elif lk.subject_type == "perf_case":
-                # D340：压测不投 worker（perf_case_run 同步跑到 duration 上限 60s，塞进
-                # plan_execute = 一个 HTTP 请求同步串 N×60s）。如实回报让用户去关联行/
-                # 性能域单独执行，不静默吞、也不谎报「已投递」。
-                item.reason = "压测用例请在关联行单独执行（不随计划批量投递）"
-            else:
-                item.reason = "未知关联类型：" + lk.subject_type
+        ctx.db.add_all(
+            [
+                PlanExecutionQueue(
+                    # 主键由 new_id() 现给（同 plan_report.id 的写法：需要**先**知道 id 才能在
+                    # 派发时按 id 找回这一行，而列默认值要 flush 时才生成）。
+                    id=queue_row_ids[lk.id],
+                    plan_id=p.id,
+                    report_id=report_id,
+                    # 这一格装的是「这条队列行要跑哪个对象」。列名叫 resource_id，T1 写的
+                    # 注释是「资源池，本期恒 NULL（计划 §10.1 第 2 条）」——那是**还没有任何
+                    # 写入方**时的理解。这里填 subject_id 是第一个真实写入方的判断，依据有两层：
+                    # ① MS 的同位表 `TestPlanExecutionQueue.resourceId` 装的正是被排队的用例 id
+                    # （`runMode=SERAIL` 的「同资源串行」就是按它互斥的），列名的本义是「资源
+                    # = 被调度的对象」，不是「资源池」；② 没有资源池时这一格留 NULL 也落得了库，
+                    # 但那张表就答不出唯一有用的那问之外的第二问 ——「**哪几条**没开始」。
+                    # 进度端点（T4）与报告页都得再回 plan_case_link 绕一圈才能说出是哪条。
+                    # 日后真开池时「在哪个池排队」与「跑哪个对象」不冲突（池是执行侧的另一个槽）。
+                    resource_id=lk.subject_id,
+                    # run_mode 只有 serial 一个来源：本函数逐条同步投，计划级并行开关不存在
+                    # （列的默认值同 serial，见 models.PlanExecutionQueue.run_mode 的列旁依据）。
+                    run_mode="serial",
+                    # num = 本次投递内的序号，从 1 起且连续（裁决 2 + 验收 3）：与 _plan_links
+                    # 的 ORDER BY PlanCaseLink.id 同序，所以第 N 行就是页面上第 N 条关联
+                    # —— 含那几条投不出去的（它们占号，见上面建行范围那段）。
+                    # 号从 queue_num 取 —— 与派发循环找行用的是**同一张表**，不是两处各数一遍。
+                    num=queue_num[lk.id],
+                    # 点按钮的那个人。ServiceCtx 没有 user_name（core/service.py 的字段单），
+                    # 而 user_id 恒有值（build_ctx / ctx_from_actor 两条路都填）——不编一个名字。
+                    execute_user=ctx.user_id,
+                    status="queued",
+                )
+                # 遍历 links（不是 targets）：范围理由写在上面 queue_row_ids 旁边。
+                for lk in links
+            ]
+        )
+        # 自增必须写在 SQL 里（`+ 1` 编译成 `execution_times = execution_times + 1`）：读改写
+        # 会让两个并发投递各读到同一个旧值、只加一次。
+        await ctx.db.execute(
+            sa_update(PlanRecord)
+            .where(PlanRecord.id == p.id)
+            .values(current_report_id=report_id, execution_times=PlanRecord.execution_times + 1)
+        )
+        await ctx.db.commit()
+        # commit 把 ORM 对象全过期（expire_on_commit=False 只管已加载属性，关系与列仍会在下次
+        # 取值时重取），重取一次让后面的循环拿到与库一致的行。
+        p = await _plan(ctx.db, payload.project_id, payload.plan_id)
+
+    items: list[schemas.PlanExecuteItemOut] = []
+    # 报告这一格与 `ctx.plan_id` 同处赋值、同处清（裁决 7）。这里**只**给 report_id 赋值、
+    # 不提前动 plan_id：腿 ① of test_d374_plan_id_at_birth 钉的是「plan_execute 体内
+    # ctx.plan_id 恰赋值 2 处（设 + finally 清）」，多写一句防御性的 `= None` 会把那条
+    # 形状断言变成 3 处 —— 而它本来就是 None（build_ctx / ctx_from_actor 都不设这一格），
+    # 提前清一次不增加任何保证，只会让那条断言失去「设而不清」的判别力。
+    ctx.report_id = report_id
+    try:
+        for lk in links:
+            item = schemas.PlanExecuteItemOut(
+                link_id=lk.id, subject_type=lk.subject_type,
+                subject_id=lk.subject_id, subject_name=lk.subject_name,
+            )
+            svc_name = _PLAN_RUN_SERVICES.get(lk.subject_type)
+            if svc_name is None:
+                if lk.subject_type == "functional_case":
+                    item.reason = "功能用例是人工执行，请在关联行点「记录结论」"
+                elif lk.subject_type == "perf_case":
+                    # D340：压测不投 worker（perf_case_run 同步跑到 duration 上限 60s，塞进
+                    # plan_execute = 一个 HTTP 请求同步串 N×60s）。如实回报让用户去关联行/
+                    # 性能域单独执行，不静默吞、也不谎报「已投递」。
+                    item.reason = "压测用例请在关联行单独执行（不随计划批量投递）"
+                else:
+                    item.reason = "未知关联类型：" + lk.subject_type
+                items.append(item)
+                continue
+            spec = REGISTRY.get(svc_name)
+            if spec is None:
+                item.reason = f"{svc_name} 未注册（服务尚未初始化完成）"
+                items.append(item)
+                continue
+            body: dict[str, str] = {"project_id": p.project_id,
+                                    "scenario_id" if lk.subject_type == "scenario" else "case_id":
+                                        lk.subject_id}
+            # 环境覆盖只喂给认环境的那一家：ui/adb 两个执行入参没有 env_id（§四 末段），
+            # 硬塞进去会在模型校验时 422，把「能跑」变成「全跳」。
+            if lk.subject_type == "scenario" and lk.env_id:
+                body["env_id"] = lk.env_id
+            ctx.plan_id = p.id
+            # R-1 T3：report_id 在循环外一次赋值（不逐条赋值）。原因是 `ctx.report_id` 的
+            # 正确值对本次投递的每条关联都相同 —— 逐条赋同一个值 4 次只会让
+            # test_d374_plan_id_at_birth 腿① 钉的「ctx.plan_id 恰赋值 2 处」这类形状断言
+            # 失去意义（把同一个值写 N 次不是更强的断言，只是更响）。裁决 3.1 要的「与
+            # ctx.plan_id 同处赋值、finally 同处清」由下面那个 finally 一次满足。
+            try:
+                out = await spec.handler(spec.model.model_validate(body), ctx)
+            except ApiError as e:
+                item.reason = e.message
+                items.append(item)
+                continue
+            finally:
+                ctx.plan_id = None
+            item.run_id = str(out.run_id)
+            # D374/D376：run 属于哪个计划由 run 行出生时盖的 plan_id 权威承载（run_record.plan_id），
+            # 旧关联表 D376 已退役，不再插关联行。跳过/失败没有 run，也自然没有回填。
             items.append(item)
-            continue
-        spec = REGISTRY.get(svc_name)
-        if spec is None:
-            item.reason = f"{svc_name} 未注册（服务尚未初始化完成）"
-            items.append(item)
-            continue
-        body: dict[str, str] = {"project_id": p.project_id,
-                                "scenario_id" if lk.subject_type == "scenario" else "case_id":
-                                    lk.subject_id}
-        # 环境覆盖只喂给认环境的那一家：ui/adb 两个执行入参没有 env_id（§四 末段），
-        # 硬塞进去会在模型校验时 422，把「能跑」变成「全跳」。
-        if lk.subject_type == "scenario" and lk.env_id:
-            body["env_id"] = lk.env_id
-        ctx.plan_id = p.id
-        # R-1 T2 只铺到这里为止：run 行的 report_id 由各域 handler 从 ctx.report_id 透传，
-        # 而本函数**不**给它赋值 —— 「一次投递一份 plan_report」是 T3 的活（投递前建报告行、
-        # 逐条盖 ctx.report_id、finally 清）。这里提前造报告会把 T3 的提交边界搅浑，
-        # 所以本刀这一格恒 None（run 行的 report_id 为 NULL 是语义本身，不是漏写）。
-        try:
-            out = await spec.handler(spec.model.model_validate(body), ctx)
-        except ApiError as e:
-            item.reason = e.message
-            items.append(item)
-            continue
-        finally:
-            ctx.plan_id = None
-        item.run_id = str(out.run_id)
-        # D374/D376：run 属于哪个计划由 run 行出生时盖的 plan_id 权威承载（run_record.plan_id），
-        # 旧关联表 D376 已退役，不再插关联行。跳过/失败没有 run，也自然没有回填。
-        items.append(item)
+            queue_id = queue_row_ids.get(lk.id)
+            if queue_id is not None:
+                # 队列行与容器是**同一趟**出生的（`queue_row_ids` 只由 links 填满，而 `if links:`
+                # 那一趟同时给 report_id 赋了值）⇒ 拿得到队列行必然有容器。这一格对 mypy 是
+                # `str | None`，依据写在上面那层而不在本地可见，所以在此点名。
+                # 用 assert 而不是 `if queue_id is not None and report_id is not None:`：
+                # 后者在不变式被将来重构打破时会**静默跳过点亮标记**，那正是 `_executing_flag_update`
+                # 的 docstring 拒绝的「跑起来了但没人说它在跑」；assert 当场炸在破坏不变式的那次改动上。
+                # 写法同本函数上方既有 `assert ctx.db is not None`。
+                assert report_id is not None
+                # rowcount==1 才是「这条真归我这个容器」的证据；==0 说明这行不在
+                # （零关联计划没有队列行，或别人已经翻过），不动标记也不报错。
+                turned = await ctx.db.execute(
+                    sa_update(PlanExecutionQueue)
+                    .where(PlanExecutionQueue.id == queue_id,
+                           PlanExecutionQueue.status == "queued")
+                    .values(status="running")
+                )
+                if turned.rowcount == 1:
+                    await ctx.db.execute(_executing_flag_update(report_id, lk.subject_type, True))
+                # 每条投递之后各 commit 一次：把「队列翻 running + 标记点亮」与这家执行服务
+                # 自己那次 commit 钉在同一侧。不 commit 的话这两条 UPDATE 会停在事务里，等
+                # handler 内部下一次 commit 才落 —— 于是 handler 一旦 500，行就停在 queued，
+                # 而 run 已经投出去了（跑完的终态通知找不到 running 行也无妨，但队列会一直
+                # 显示「还没开始」，直到 worker 早就跑完）。
+                await ctx.db.commit()
+    finally:
+        # 这里**只**清 report_id，不清 plan_id —— 两格的存活范围不是一回事，别为了对称多写一行：
+        # - `report_id` 在循环外赋一次（一份容器对本次投递每条关联都相同），所以清除也只有这一处，
+        #   它是这一格唯一的清点，删掉就等于让 ctx 带着报告 id 继续活（同一个 ctx 还要写审计、
+        #   发 object_event，带着走就是给下一个对象盖上上一份报告）。
+        # - `plan_id` 是**逐条**设、逐条清（设在本体 4260 附近、清在派发 try 的 finally），
+        #   中间没有任何能抛穿的语句 ⇒ 每条关联走完必然已清。在这里再清一次是纯冗余，
+        #   而冗余有代价：`test_d374_plan_id_at_birth` 腿① 钉的是「体内 ctx.plan_id 恰赋值 2 处
+        #   （逐条设 + 逐条清）」，多一处外层清除就把计数顶成 3 —— 于是**删掉里面那条 finally**
+        #   （真正防「第 2 条跳过、第 3 条错认领第 1 条的计划」的那行）反而把计数改回 2、
+        #   让这条形状门变绿。保留 2 才守得住它想防的那个 bug。
+        ctx.report_id = None
 
     submitted = sum(1 for i in items if i.run_id)
-    if submitted:
-        await ctx.db.commit()
+    if report_id is not None:
+        # 无条件收尾（幂等，见 _finalize_report 的三条理由）。全跳时它是唯一会把队列行归
+        # done、把四路标记清掉的路径 —— 留着不叫「等 worker」，叫留下一堆没人清的 running。
+        await _finalize_report(ctx.db, p.project_id, p.id, report_id)
     return schemas.PlanExecuteOut(plan_id=p.id, submitted=submitted,
-                                  skipped=len(items) - submitted, items=items)
+                                  skipped=len(items) - submitted, items=items,
+                                  report_id=report_id)
