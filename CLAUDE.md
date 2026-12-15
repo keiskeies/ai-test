@@ -97,7 +97,9 @@ cd /d/item/ai-test/backend && .venv/Scripts/python.exe -m celery -A app.worker:c
 
 - `product.contract.test.ts` — 核心列表必须有默认收起列；六个列表保留 `*-row-actions` testid；**列表页禁止 `BulkBar`**（批量动作收进行首竖排 ⋮，见 `ui/batchMenu.tsx` —— **AGENTS.md §6 那句「批量条统一 BulkBar」已过期，以契约测试为准**）；全站禁用 antd 默认 `<Empty>`，一律 `ui/EmptyState.tsx`；`key:"ops"` 列宽 ≤120；动作列不许 `<Space>` 里塞 ≥2 个 `<Button>`。
 - `commitClosure.contract.test.ts` — 它 `git grep` / `git ls-tree` 读的是 **HEAD 提交**，不是工作区。所以「提交了引用者、没提交被引用的文件」这种状态只有在**提交后**才红（未提交的改动它一概看不见）。
-- `emptyStateActions.contract.test.ts` — 无把手空态数量的棘轮是**双向**的：`≤ 55` 且 `≥ 55`。你改善了却没同步改 `NO_PRIMARY_BASELINE`，一样红。
+- `emptyStateActions.contract.test.ts` — 无把手空态数量的棘轮是**双向**的：`≤ N` 且 `≥ N`，
+  `N` 就是该文件里的 `NO_PRIMARY_BASELINE`（2026-12-15 读为 **57**，`emptyStateActions.contract.test.ts:279`；
+  这里抄的是当时那次的读数，以文件里的常量为准）。你改善了却没同步改 `NO_PRIMARY_BASELINE`，一样红。
 - `pageCopyVocab.contract.test.ts` — 页头/空态的 `desc` 里不许出现后端实现名（表名列名、队列名、内部黑话）。但它**刻意不管** `同源` / `回写` / `权限位` / `管理位` / `不鉴权` / `（GET /xxx）`：前两个被 `pageLayout` 逐字冻结，其余是产品词表或必须让用户看见的安全事实。别把这些词加回词表 —— 加了就去撞别的门（理由写在该文件表头）。
 - `emoji.redline.test.ts` — 白名单是**封闭集**，且每个白名单码位必须仍能扫到：删掉一个豁免对象会让这条红（纸面豁免也算债）。
 - `theme.drift.test.ts` / `theme.tokens.test.ts` — 前者要求 `theme.ts` 的变量与 `styles.css` 逐项同值，且两侧豁免清单互查（有豁免名但对方清单里没有 → 红）；后者是**手抄色值的棘轮**：已有同值 Token 却绕过 Token 的字面量只减不增（野色不计入，别读成「全仓裸 hex 计数」）。
