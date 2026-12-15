@@ -50,6 +50,9 @@ import type { Option } from "../shared/listToolbar/ListToolbar";
 import { applyColumnPrefs, emptyFilter, isFilterEmpty } from "../shared/listFilters";
 import type { ColumnChoice, FilterDoc } from "../shared/listFilters";
 import ModalShell from "../ui/ModalShell";
+// D682 ③：报告页「提缺陷」带过来的现场草稿（键与读取三态住在 shared/defectDraft.ts）。
+import { clearDefectDraft, readDefectDraft, reportHashUrl,
+  type DefectDraft, type DefectDraftRead } from "../shared/defectDraft";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 const PRIO_COLOR: Record<string, string> = { P0: "red", P1: "volcano", P2: "blue", P3: "default" };
@@ -76,11 +79,16 @@ const DEFECT_COL_CHOICES: ColumnChoice[] = [
   { key: "updat", label: "更新时间" },
 ];
 
-function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, statusOptions, onClose, onSaved, onCopied }: {
+function DefectFormDrawer({ open, editing, copyFrom, draftRead, projectId, members, flow,
+  statusOptions, onClose, onSaved, onCopied, onDraftUsed }: {
   open: boolean;
   editing: DefectRow | null;
   /** F-9「复制」：按这条缺陷的字段建**新**缺陷。与 editing 互斥，见 copyTitle。 */
   copyFrom: DefectRow | null;
+  /** D682 ③：报告页「提缺陷」带过来的现场草稿（三态照 shared/defectDraft.ts 的读取结果原样
+   *  传下来 —— 「没带草稿」与「带坏了」要说的话不同，压成一个 null 就把第二种情况咽掉了）。
+   *  **只在 mode === "create" 生效**：编辑/复制态拿它回填等于改掉原单或抄错内容。 */
+  draftRead: DefectDraftRead;
   projectId: string;
   members: MemberRow[];
   flow: DefectFlow | null;
@@ -89,6 +97,11 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
   onSaved: () => void;
   /** 复制态保存成功：把新建出来的行交回列表去带关联（普通新建不走这里）。 */
   onCopied: (created: DefectRow) => void;
+  /** D682 ③：**建单成功且这次带了现场**才调（清 sessionStorage 里那份草稿 + 列表的 state）。
+   *  为什么不在抽屉 unmount 时清、也不在关闭时清：保存失败（重名、指针 404、必填没填）时
+   *  那份现场是人唯一的副本，清了就等于「按了一下保存，现场没了」；
+   *  而取消时不清是留给「关掉再点新建接着写」的人 —— 键跟标签页同生共死，不赖着不走。 */
+  onDraftUsed: () => void;
 }) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -118,6 +131,12 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
   // 是为了让下面的 effect 依赖数组能诚实列 `prefill`（漏一个字段就是漏抄一项）。
   // 变量名不叫 source：它会被下面那个「缺陷来源」的 source state 撞掉。
   const prefill = mode === "edit" ? editing : copyFrom;
+  // D682 ③：现场草稿只在「新建」这一支生效（见 prop 注释）。取出来放一处，
+  // 让回填 effect、正文提示与 submit 三处读的是同一个值 —— 三处各判一次 kind
+  // 就是三次漏一处的机会，而漏的那次表现是「提示说来自执行现场，POST 里却没有指针」。
+  const draft: DefectDraft | null = mode === "create" && draftRead.kind === "ok"
+    ? draftRead.draft : null;
+
   // 复制态的标题：后缀与截断规则住在 api/defect.ts 的 nextCopyTitle（那里有它的口径注释）。
   // 库里 `Defect.title = String(255)`（backend/app/modules/defect/models.py:128）、
   // 入参 `Field(min_length=1, max_length=255)`（schemas.py:83）、输入框 maxLength=255 同口径。
@@ -148,8 +167,8 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
     // 留空：处理人（复制出来是要有人接着办的，不是把锅原样搬一份）；
     // 重置：状态回状态图起始态（同上——一份新的待办，不是一条已办完的历史）。
     // 评论 / 附件 / 流转记录 / 关注人在库里本来就没有可复制的入口，这里也不去凑。
-    setTitle(mode === "copy" ? copyTitle : prefill?.title ?? "");
-    setDescription(prefill?.description ?? "");
+    setTitle(mode === "copy" ? copyTitle : (draft?.title ?? prefill?.title ?? ""));
+    setDescription(draft?.description ?? prefill?.description ?? "");
     setPriority(prefill?.priority ?? "P2");
     setSource(prefill?.source ?? "");
     setSeverity(prefill?.severity ?? null);
@@ -175,7 +194,9 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
       }
     })();
     // mode/copyTitle 随 copyFrom 变，显式列出来：漏了会让第二次复制沿用上一次打开的标题。
-  }, [open, prefill, mode, copyTitle, projectId, loadTemplate, flowStart]);
+    // draft 同理：它是「这一次打开抽屉带的是哪份现场」的判据，漏了会沿用上一次带来的草稿
+    // （从两份不同报告各点一次提缺陷，第二次弹出第一份的正文 —— 那比没带草稿更糟）。
+  }, [open, prefill, mode, copyTitle, draft, projectId, loadTemplate, flowStart]);
 
   // 编辑时只列「当前态 + 允许的去向」：状态图的非法边不给点，免得选完吃 409。
   // 复制态**不看源缺陷的状态边**——它落的是起始态，那是新建而不是流转。
@@ -210,6 +231,14 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
           project_id: projectId, title: title.trim(), description, priority, status,
           source: source.trim() || null, severity,
           handle_user_id: handle, tags, template_id: templateId, custom_fields: custom,
+          // D682 ③：现场指针。三列**一起给或一起不给**（后端 services.py:395-405 把
+          // step_key 与 row_no 当一个原子引用校验：只给 step_key 是 422 invalid_pointer，
+          // 给了 step_key 却没 run 也是 422），所以这里读的是同一个 `draft` 而不是散着判。
+          ...(draft ? {
+            source_run_id: draft.source_run_id,
+            source_step_key: draft.source_step_key,
+            source_row_no: draft.source_row_no,
+          } : {}),
         });
         if (mode === "copy") {
           // 文案交给 onCopied（列表那边）统一写：它才知道关联带没带过来，
@@ -217,6 +246,9 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
           onCopied(created);
         } else {
           message.success("缺陷已创建");
+          // 单子建成了、指针也写进去了（后端写入时校验过，能返回就是落地了）——
+          // 这一刻才是「草稿用完了」，见 onDraftUsed 的注释。
+          if (draft) onDraftUsed();
           onSaved();
         }
       }
@@ -254,6 +286,30 @@ function DefectFormDrawer({ open, editing, copyFrom, projectId, members, flow, s
                 <Input data-testid="defect-field-title" maxLength={255} value={title} autoFocus
                   placeholder="如「登录后偶发 500」" onChange={(e) => setTitle(e.target.value)} />
               </EditorField>
+              {draft && (
+                // D682 ③：说清「这两栏不是你写的」。预填不解释，人要么以为表单自己动了、
+                // 要么整段删掉重敲（现场就白带了）；这句是给预填内容签的名。
+                // 放在标题与正文之间而不是抽屉标题里：抽屉标题已有「新建缺陷」这个
+                // 更重要的事实，别把两件事挤成一句。
+                // href={"#/…"} 是全站站内链写法（CaseList.tsx:1079 同形）：不 import 路由器
+                // 之外的东西也能跳，且 navTargets 契约量得到 /reports/:id。
+                <Alert type="info" showIcon data-testid="defect-draft-note"
+                  message={
+                    <span>现场草稿已填入
+                      <Typography.Link style={{ marginLeft: 8 }}
+                        href={"#" + reportHashUrl(draft.source_run_id)}>打开现场报告</Typography.Link>
+                    </span>
+                  }
+                  description={"标题与内容按那一步（" + draft.source_step_key
+                    + "）的失败现场预填，可以照常改；保存后这条缺陷会记住它来自这次执行。"} />
+              )}
+              {mode === "create" && draftRead.kind === "corrupt" && (
+                // 「没带草稿」与「带坏了」是两句不同的话（口径同三态空态：三态不混用）。
+                // 只说「表单是空的」会让人以为是自己的按钮点错了，而真实原因是暂存内容坏了。
+                <Alert type="warning" showIcon data-testid="defect-draft-corrupt"
+                  message="带来的执行现场草稿读不出来"
+                  description="表单已按空白新建打开；要再试一次请回到执行报告页重新点「提缺陷」。" />
+              )}
               <div className="tp-field tp-field--grow">
                 <div className="tp-field-label">
                   <span>缺陷内容（Markdown）</span>
@@ -394,6 +450,16 @@ function DefectsList() {
   // F-9「复制」的源。与 editing 互斥——三处打开抽屉的入口各自把对方置空，
   // 抽屉里再由 mode 判一次；两个都非空时抽屉按编辑走（不会误发 UPDATE）。
   const [copyFrom, setCopyFrom] = useState<DefectRow | null>(null);
+  // D682 ③：从报告页「提缺陷」带来的现场。URL 上的 ?draft=<run_id> 只用来**认一次门**
+  // （认完就从地址栏摘掉，见下面那条 effect），认下来之后状态住在这里：
+  // 草稿正文按这把键从 sessionStorage 取（理由见 shared/defectDraft.ts 文件头）。
+  // 为什么要有一份 state 而不是每次去读 URL：后退 / 切页签回到本页时那份意图已经消费过了，
+  // 再弹一次抽屉等于替人做了他没要求的动作；而保存失败时它必须还在（现场只有这一份副本）。
+  const [draftRunId, setDraftRunId] = useState<string | null>(null);
+  // 读它本身不判权限（readDefectDraft 只管「存的东西能不能用」）；带坏了也照样往下传，
+  // 由抽屉自己说「带坏了」那句（见 DefectFormDrawer 里 corrupt 分支）。
+  const draftRead: DefectDraftRead = useMemo(() => readDefectDraft(draftRunId), [draftRunId]);
+
   const [preview, setPreview] = useState<DefectRow | null>(null);
   const narrowCols = useNarrowColumns();
   const [sp, setSp] = useSearchParams();
@@ -487,6 +553,22 @@ function DefectsList() {
     const hit = rows.find((r) => r.id === id);
     if (hit) setPreview(hit);
   }, [rows, sp]);
+
+  // D682 ③：报告页「提缺陷」跳过来的 ?draft=<run_id>。认一次就把这个参数从地址栏摘掉：
+  // 它是**一次性导航意图**（现场内容在 sessionStorage 里按同一把键取，见 defectDraftKey），
+  // 留在 URL 上会让每次后退 / 刷新都重放一遍「弹抽屉」，而那时人并没有要求建新单。
+  // 无 defect:defect:create 就不弹（同新建钮的口径：无权限的写入口不渲染、也不递一个
+  // 必然保存失败的表单）；参数照样摘掉 —— 留着只会让下一次进门再撞一次。
+  useEffect(() => {
+    const runId = sp.get("draft");
+    if (!runId) return;
+    setSp((prev) => { const n = new URLSearchParams(prev); n.delete("draft"); return n; }, { replace: true });
+    if (!canCreate) return;
+    // 与另两个入口一样成对清掉对方（见 openCreate 的注释）：带现场进来的是**新建**。
+    setEditing(null); setCopyFrom(null);
+    setDraftRunId(runId);
+    setFormOpen(true);
+  }, [sp, setSp, canCreate]);
 
   // D267：状态图只随项目变；拉失败静默回落默认词表（列表/表单照常可用）。
   useEffect(() => {
@@ -583,9 +665,13 @@ function DefectsList() {
 
   // ── F-9「复制」：建新单 + 把源单已关联的用例带过来 ─────────────────────────
   /** 三个开抽屉的入口都成对清另一个源。mode 是由 editing/copyFrom 推出来的，
-   *  少清一个就会「点新建却弹出上一次的复制」——所以做成函数而不是在各处手写两行。 */
+   *  少清一个就会「点新建却弹出上一次的复制」——所以做成函数而不是在各处手写两行。
+   *  D682 ③：新建这一支还要清 draftRunId ——「新建缺陷」是一颗普通的新建钮，
+   *  不许在背后偷偷预填上一次从报告页带来的现场（那种"表单自己动了"最难查）。
+   *  但**不删** sessionStorage 里那份：误点一下不该销毁人家带来的现场，
+   *  键本来就跟标签页同生共死；真要重来回报告页再点一次提缺陷，草稿是同一份。 */
   function openCreate(): void {
-    setEditing(null); setCopyFrom(null); setFormOpen(true);
+    setEditing(null); setCopyFrom(null); setDraftRunId(null); setFormOpen(true);
   }
   function openEdit(r: DefectRow): void {
     setEditing(r); setCopyFrom(null); setFormOpen(true);
@@ -1115,9 +1201,13 @@ function DefectsList() {
       />
 
       <DefectFormDrawer open={formOpen} editing={editing} copyFrom={copyFrom}
+        draftRead={draftRead}
         projectId={pid} members={members}
         flow={flow} statusOptions={statusOptions}
-        onClose={() => setFormOpen(false)} onSaved={() => void reload()} onCopied={handleCopied} />
+        onClose={() => setFormOpen(false)} onSaved={() => void reload()} onCopied={handleCopied}
+        // 建单成功 = 这份现场已经进了库（草稿正文也在缺陷正文里了），暂存的那一份可以销掉。
+        // 只销键 + state，不动 ?draft（那一刻地址栏里早已没有它，见上面认参数的 effect）。
+        onDraftUsed={() => { clearDefectDraft(draftRunId); setDraftRunId(null); }} />
 
       <ModalShell centered open={purge !== null} onCancel={() => { setPurge(null); setPurgeTitle(""); }}
         size="sm" title="彻底删除缺陷？" okText="我已确认，彻底删除" cancelText="取消"

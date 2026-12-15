@@ -28,6 +28,7 @@ import {
 import { fmtTime } from "../shared/timefmt";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
+import DefectSceneCard from "./defectSceneCard";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
@@ -435,6 +436,11 @@ function Detail({ id }: { id: string }) {
           </Typography.Text>
         )}
       </div>
+
+      {/* S-1 / D682：执行现场。放在附件之前、自定义字段之后 —— 它是「这条缺陷说的那次失败
+          长什么样」，读的顺序应在正文之后、附属档案之前。五种状态（无现场 / 在 / 已过保留期 /
+          run 已删 / 无执行读位）的判法与文案都在组件里；无读位时它自己返回 null 不占位。 */}
+      <DefectSceneCard projectId={pid} defectId={row.id} />
 
       <div className="tp-card" style={{ padding: 16, marginBottom: 12 }}>
         <Attachments projectId={pid} targetType="bug" targetId={row.id}

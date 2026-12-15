@@ -8,8 +8,9 @@
 // ⑥ 详情页保存 PATCH 带上 description_set/handle_user_set 两个声明位；
 // ⑦ 评论提交走 POST comments，回复带 parent_id。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useEffect } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -42,7 +43,9 @@ function row(id: string, over: Partial<DefectRow> = {}): DefectRow {
     created_by: "u1", created_by_name: "张三", updated_by: "u1", updated_by_name: "张三",
     created_at: "2026-11-22T10:30:00+08:00", updated_at: "2026-11-22T10:30:00+08:00",
     delete_user: null, delete_user_name: null, delete_time: null,
-    link_count: 0, comment_count: 0, follower_count: 0, followed: false, ...over,
+    link_count: 0, comment_count: 0, follower_count: 0, followed: false,
+    // D682：没有执行现场的缺陷（手工建的那种）—— 三列都是 null，不是空串/0
+    source_run_id: null, source_step_key: null, source_row_no: null, ...over,
   };
 }
 
@@ -222,6 +225,9 @@ afterEach(cleanup);
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // D682 ③：草稿走 sessionStorage（键 tp-defect-draft:<run_id>），不清的话上一条用例
+  // 存的草稿会被下一条用例读到 —— 「不该预填」的用例读到前一条的现场，假绿。
+  sessionStorage.clear();
   // 2026-12-03：P2 列默认收起。本文件验的就是这些列/选择器，显式打开全部列。
   localStorage.setItem("tp.listCols.defect", JSON.stringify({ hidden: [] }));
   mockBackend();
@@ -913,5 +919,152 @@ describe("F-9 行复制", () => {
     await waitFor(() => expect(listReqs().some((c) => c.url.includes("recycled=true"))).toBe(true));
     await openDefectMenu(0, "defect-restore");
     expect(screen.queryByTestId("defect-copy")).toBeNull();
+  });
+});
+
+// ────────────────── D682 ③：报告页「提缺陷」带来的现场草稿 ──────────────────
+//
+// 这一组钉的是**消费端**的四件事（造草稿与拼文案在 shared/defectDraft.test.ts 逐字钉，
+// 报告页怎么点按钮在 reportDetail.test.tsx 钉 —— 那一段 sessionStorage 在这两侧之间
+// 就是唯一的耦合面，所以它必须两头各钉一次）：
+// ① ?draft=<run_id> 认一次就自动开抽屉并把标题/正文预填进去，指针三列跟着进 POST body；
+// ② 地址栏里那个参数不留着（留着 = 刷一次页面又是一份草稿，看着像 bug）；
+// ③ 草稿读不出来时说「带坏了」，并且**不带指针**（残缺的指针比没有指针更坏：
+//    后端会按它去校验，越权/对不上就是 404/422，人在最前面看到的是保存失败）；
+// ④ 「新建缺陷」是一颗普通的新建钮：带着草稿进来过一次，再点它不许还预填上一次的现场。
+describe("D682 ③：消费报告页带来的执行现场草稿", () => {
+  const DRAFT = {
+    title: "【下单 断言失败】expected 200",
+    description: "从执行报告里提的缺陷，现场如下。\n\n断言结果（共 2 条，其中 1 条未通过）：\n1. [败] equals a · 期望 200 · 实际 500",
+    source_run_id: "r1",
+    source_step_key: "post",
+    source_row_no: 0,
+  };
+
+  /** useLocation().search 出现过的取值（相邻重复只记一次）。
+   *  用探针组件而不是 window.location：MemoryRouter 从不写真实地址栏，
+   *  拿 window.location.search 断言等于恒真（假绿）。记「出现过哪些值」而不是「最后一次」，
+   *  这样「带来了」与「摘掉了」各自钉得住 —— 只看最后一次分不清是没摘还是压根没带。 */
+  const locSeen: string[] = [];
+  function LocationProbe(): null {
+    const { search } = useLocation();
+    // 写进 effect 而不是 render 里：render 阶段的副作用在 StrictMode 双跑下会重复记账
+    useEffect(() => { if (locSeen[locSeen.length - 1] !== search) locSeen.push(search); }, [search]);
+    return null;
+  }
+
+  function renderWithDraft(query: string): void {
+    locSeen.length = 0;
+    render(
+      <MemoryRouter initialEntries={["/defects" + query]}>
+        <LocationProbe />
+        <Routes><Route path="/defects" element={<DefectsPage />} /></Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  /** 等抽屉里的模板/状态图都回来 —— 预填发生在打开抽屉的那个 effect 里，
+   *  但「保存」这条路径要等 flow 拉完（同文件「新建：POST body 逐字段」的等法）。 */
+  async function drawerReady(): Promise<void> {
+    await waitFor(() => expect(screen.getByTestId("defect-form-side")).toBeTruthy());
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/templates/tpl1"))).toBe(true));
+  }
+
+  it("?draft=r1：不开抽屉的空白列表不出现，直接开抽屉并预填标题与正文", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", JSON.stringify(DRAFT));
+    renderWithDraft("?draft=r1");
+    await drawerReady();
+    expect((screen.getByTestId("defect-field-title") as HTMLInputElement).value).toBe(DRAFT.title);
+    expect((screen.getByTestId("defect-field-description") as HTMLTextAreaElement).value)
+      .toBe(DRAFT.description);
+    // 明说这份内容是哪来的、指向哪一步 —— 预填不标注，人以为是自己昨天写漏的
+    const note = screen.getByTestId("defect-draft-note");
+    expect(within(note).getByText("打开现场报告").getAttribute("href")).toBe("#/reports/r1");
+    expect(note.textContent).toContain("post");
+  });
+
+  it("保存时指针三列一起进 POST body；成功后销掉草稿键", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", JSON.stringify(DRAFT));
+    renderWithDraft("?draft=r1");
+    await drawerReady();
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/defects"));
+      expect(c).toBeTruthy();
+      // 三列要么一起有、要么一起没有（后端 _check_scene_pointer 缺一半就是 422）
+      expect(c!.body).toMatchObject({ title: DRAFT.title, source_run_id: "r1",
+        source_step_key: "post", source_row_no: 0 });
+    });
+    await waitFor(() => expect(sessionStorage.getItem("tp-defect-draft:r1")).toBeNull());
+  });
+
+  it("认完一次就把 ?draft 从地址栏摘掉（刷页面不许再弹同一份草稿）", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", JSON.stringify(DRAFT));
+    renderWithDraft("?draft=r1");
+    await drawerReady();
+    await waitFor(() => expect(locSeen).toContain("?draft=r1"));
+    await waitFor(() => expect(locSeen[locSeen.length - 1]).toBe(""));
+  });
+
+  it("存的内容坏了：说「带坏了」，并且 POST 不带指针", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", "{不是 JSON");
+    renderWithDraft("?draft=r1");
+    await drawerReady();
+    expect(screen.getByTestId("defect-draft-corrupt")).toBeTruthy();
+    expect(screen.queryByTestId("defect-draft-note")).toBeNull();
+    // 坏了就不预填 —— 表单是空的，不是半张草稿
+    expect((screen.getByTestId("defect-field-title") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByTestId("defect-field-title"), { target: { value: "手工补的缺陷" } });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && x.url.endsWith("/defects"));
+      expect(c).toBeTruthy();
+      const body = c!.body as Record<string, unknown>;
+      expect(body.title).toBe("手工补的缺陷");
+      expect("source_run_id" in body).toBe(false);
+      expect("source_step_key" in body).toBe(false);
+      expect("source_row_no" in body).toBe(false);
+    });
+  });
+
+  it("?draft 指向的键压根不存在：按普通新建走，不报错也不预填", async () => {
+    renderWithDraft("?draft=r404");
+    await drawerReady();
+    expect(screen.queryByTestId("defect-draft-note")).toBeNull();
+    expect(screen.queryByTestId("defect-draft-corrupt")).toBeNull();
+    expect((screen.getByTestId("defect-field-title") as HTMLInputElement).value).toBe("");
+  });
+
+  it("草稿只能被用一次：保存成功后再点「新建缺陷」是空白表单", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", JSON.stringify(DRAFT));
+    renderWithDraft("?draft=r1");
+    await drawerReady();
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => expect(sessionStorage.getItem("tp-defect-draft:r1")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("defect-form-side")).toBeNull());
+    fireEvent.click(screen.getByTestId("defect-new"));
+    await drawerReady();
+    expect((screen.getByTestId("defect-field-title") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByTestId("defect-draft-note")).toBeNull();
+    // 空白标题会被「标题必填」挡下（那正是「没预填」的证据），所以这里补一个标题再保存，
+    // 验的是 POST body 里不许偷偷带上一次的现场。
+    fireEvent.change(screen.getByTestId("defect-field-title"), { target: { value: "手工新建" } });
+    fireEvent.click(screen.getByTestId("defect-save"));
+    await waitFor(() => {
+      const cs = calls.filter((x) => x.method === "POST" && x.url.endsWith("/defects"));
+      expect(cs.length).toBe(2);
+      // 第二份不许偷偷带上一次的现场（带到别的 run 上就是伪造现场）
+      expect("source_run_id" in (cs[1]!.body as Record<string, unknown>)).toBe(false);
+    });
+  });
+
+  it("没有 defect:defect:create 权限时 ?draft 不开抽屉（按钮不画，深链同样不画）", async () => {
+    sessionStorage.setItem("tp-defect-draft:r1", JSON.stringify(DRAFT));
+    useAuth.setState({ project: READONLY });
+    renderWithDraft("?draft=r1");
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    expect(screen.queryByTestId("defect-form-side")).toBeNull();
+    // 也没顺手把别人的草稿吃掉
+    expect(sessionStorage.getItem("tp-defect-draft:r1")).not.toBeNull();
   });
 });

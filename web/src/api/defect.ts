@@ -39,6 +39,13 @@ export type DefectRow = {
   comment_count: number;
   follower_count: number;
   followed: boolean;
+  // S-1 / D682「执行现场」三列指针（后端 schemas.py `DefectOut`，迁移 0106）。
+  // 可空 = 「这个缺陷没有执行现场」，手工建的缺陷就是这个形状，不是缺数据。
+  // 三列是一套：后端写入侧保证「有 run 才可能有 step_key，有 step_key 必带 row_no」，
+  // 所以这里不做「只读到一半就当下划线」的兜底 —— 那种兜底会把后端的形状校验顶掉。
+  source_run_id: string | null;
+  source_step_key: string | null;
+  source_row_no: number | null;
 };
 
 export type DefectPage = { items: DefectRow[]; total: number | null };
@@ -201,6 +208,51 @@ export const CASE_TYPE_LABELS: Record<string, string> = {
   functional_case: "功能用例",
 };
 
+// ══════════════ S-1 / D682 执行现场卡（GET /defects/{id}/scene）══════════════
+// 后端 `defect_scene`（services.py）**恒 200**，五种情况全靠 scene_status 分话 ——
+// 所以这里没有「catch 404 当没有现场」那种写法：404 在这一页只可能是缺陷本身不存在，
+// 拿它当「没有现场」就是把三态混成一句（口径纪律：没取到 / 取到为空 / 没权限 是三句话）。
+// 词表与后端 schemas.py 的 `SceneStatus` 逐字一致；后端多一个值而这里没接，
+// 表现是那张卡走到兜底分支 —— 所以兜底分支必须是「原样报出这个码」，不许翻成中文。
+export type DefectSceneStatus = "none" | "ok" | "archived" | "missing" | "no_perm";
+
+export type DefectSceneRun = {
+  id: string;
+  subject_type: string;
+  // 非空：`run_record.subject_name` 是 `nullable=False` 的快照列（execution/models.py:22，
+  // 「对象删除后仍可读」就是它存在的理由），后端 `DefectSceneRun.subject_name: str` 同口径。
+  // 这里若写成可空，渲染处就得给一个永远不会出现的兜底分支 —— 那是假防御。
+  subject_name: string;
+  status: string;
+  trigger: string;
+  started_at: string | null;
+  finished_at: string | null;
+  elapsed_ms: number | null;
+};
+
+export type DefectSceneStep = {
+  step_key: string;
+  row_no: number;
+  kind: string;
+  status: string;
+  subject_name: string | null;
+  elapsed_ms: number | null;
+  /** 该步的请求/响应/断言。archived 时后端给 null（body 随保留期清了，引用面还在）。 */
+  detail: Record<string, unknown> | null;
+};
+
+export type DefectSceneArtifact = { step_key: string | null; kind: string; ref: string; bytes: number | null };
+
+export type DefectScene = {
+  scene_status: DefectSceneStatus;
+  source_run_id: string | null;
+  source_step_key: string | null;
+  source_row_no: number | null;
+  run: DefectSceneRun | null;
+  step: DefectSceneStep | null;
+  artifacts: DefectSceneArtifact[];
+};
+
 export type DefectListQuery = {
   project_id: string;
   current: number;
@@ -231,6 +283,11 @@ export type DefectCreateBody = {
   tags?: string[];
   template_id?: string | null;
   custom_fields?: Record<string, unknown>;
+  /** S-1 / D682：执行现场指针。三列要成套给（后端 422 `invalid_pointer` 管形状、
+   *  404 `not_found` 管指不到东西），所以调用方**不许**只发 step_key。 */
+  source_run_id?: string | null;
+  source_step_key?: string | null;
+  source_row_no?: number | null;
 };
 
 export type DefectUpdateBody = {
@@ -250,6 +307,16 @@ export type DefectUpdateBody = {
   handle_user_set?: boolean;
   status?: string;
   tags?: string[];
+  // S-1 / D682：现场指针三态。哨兵名**不是** `source_run_id_set`，是后端 schemas.py:148-152
+  // 那三个（去掉类型后缀的既有手法）：`source_run_set` / `source_step_set` /
+  // `source_row_no_set`。名字写错不会报错、只会静默变成「什么都没改」的 200 —— 那是假门。
+  // 清空现场要三列一起清：后端把这三列当一个原子引用（时间线也只记一条 source_scene）。
+  source_run_id?: string | null;
+  source_run_set?: boolean;
+  source_step_key?: string | null;
+  source_step_set?: boolean;
+  source_row_no?: number | null;
+  source_row_no_set?: boolean;
 };
 
 function qs(q: Record<string, unknown>): string {
@@ -273,6 +340,12 @@ export const defectApi = {
     post<{ updated: number }>("/defects/sort", body),
   get: (projectId: string, id: string) =>
     get<DefectRow>("/defects/" + encodeURIComponent(id) + qs({ project_id: projectId })),
+  /** S-1 / D682：执行现场卡的数据源。**恒 200**（五种情况在 body 的 scene_status 里），
+   *  所以调用方只在「网络/权限外的真错」上报错，不许把 404 当成「没有现场」——
+   *  这一页的 404 只可能是缺陷本身不存在（后端 defect_scene 的 docstring 同口径）。 */
+  scene: (projectId: string, defectId: string) =>
+    get<DefectScene>("/defects/" + encodeURIComponent(defectId) + "/scene"
+      + qs({ project_id: projectId })),
   remove: (projectId: string, id: string) =>
     post<{ ok: boolean; affected: number }>("/defects/" + encodeURIComponent(id) + "/delete",
       { project_id: projectId, defect_id: id }),

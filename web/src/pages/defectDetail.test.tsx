@@ -32,16 +32,47 @@ const DEFECT: DefectRow = {
   created_at: "2026-11-20T10:00:00+08:00", updated_at: "2026-11-24T18:00:00+08:00",
   delete_user: null, delete_user_name: null, delete_time: null,
   link_count: 0, comment_count: 0, follower_count: 0, followed: false,
+  // D682：这条夹具缺陷**带**执行现场 —— 本页要测的就是那张卡，指针不给就没得渲染。
+  // 具体形状（run/step/detail）由下面 mockBackend 的 /scene 桩决定。
+  source_run_id: "r1", source_step_key: "step-a", source_row_no: 0,
 };
 
 function resp(status: number, json: unknown): Response {
   return { ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(json)) } as unknown as Response;
 }
 
-function mockBackend(over: { defect?: Partial<DefectRow>; fail?: string; history?: unknown[] } = {}): void {
+function mockBackend(over: {
+  defect?: Partial<DefectRow>; fail?: string; history?: unknown[];
+  scene?: "ok" | "none" | "fail";
+} = {}): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
+    // D682 执行现场卡的那条腿。五种状态各自的画法在 defectSceneCard.test.tsx 逐条钉，
+    // 这里只需要「详情页真把这张卡挂上了、参数传对了」，所以给 ok / none 两种就够。
+    // artifacts 故意给空数组：截图那条腿要走 blob + objectURL，与本页要验的事无关。
+    if (/\/defects\/d1\/scene/.test(url)) {
+      if (over.scene === "fail") return resp(500, { code: "boom", message: "服务内部错误" });
+      if (over.scene === "none") {
+        return resp(200, { scene_status: "none", source_run_id: null, source_step_key: null,
+          source_row_no: null, run: null, step: null, artifacts: [] });
+      }
+      return resp(200, { scene_status: "ok", source_run_id: "r1", source_step_key: "step-a",
+        source_row_no: 0,
+        run: { id: "r1", subject_type: "scenario", subject_name: "下单场景", status: "failed",
+          trigger: "manual", started_at: "2026-12-15T11:00:00+08:00",
+          finished_at: "2026-12-15T11:00:07+08:00", elapsed_ms: 7000 },
+        step: { step_key: "step-a", row_no: 0, kind: "h_api_case", status: "fail",
+          subject_name: "创建订单", elapsed_ms: 1234,
+          // detail 的键名照后端发射器抄（assertions.py:92 `_row` 与 handlers.py `_response_view`），
+          // 逐字形状的断言在 defectSceneCard.test.tsx，这里只求形状合法。
+          detail: { request: { method: "POST", url: "http://t/orders" },
+            response: { status: 500, headers: {}, elapsed_ms: 1200, body_size: 42,
+              truncated: false, body: null },
+            assertions: [{ type: "json_path_equals", path: "$.code", passed: false,
+              expected: "0", actual: "500", error: null }] } },
+        artifacts: [] });
+    }
     // D344：变更历史读面（POST /object-changes）。给就画，不给回空 items（页面按「暂无」渲染）。
     if (/\/object-changes/.test(url)) {
       return resp(200, { items: over.history ?? [], total: (over.history ?? []).length });
@@ -171,5 +202,59 @@ describe("D344 缺陷详情：变更历史", () => {
     await waitFor(() => expect(screen.getByTestId("defect-history-empty")).toBeTruthy());
     expect(screen.getByTestId("defect-history-empty").textContent).toContain("暂无变更记录");
     expect(screen.queryByTestId("defect-history-row")).toBeNull();
+  });
+});
+
+// D682 执行现场卡挂在本页上。五种状态本身在 defectSceneCard.test.tsx 逐条钉，
+// 这里只钉**装配**这一层 —— 那五种状态测得再齐，卡没挂上 / 参数传错 / 位置排错都照样全绿。
+describe("D682 缺陷详情：执行现场卡的装配", () => {
+  it("卡挂上了，且请求带的是本页这个缺陷与当前项目", async () => {
+    mockBackend();
+    renderPage();
+    await settle();
+    await waitFor(() => expect(screen.getByTestId("defect-scene-card")).toBeTruthy());
+    const urls = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0]));
+    const scene = urls.find((u) => /\/defects\/d1\/scene/.test(u));
+    expect(scene).toBeDefined();
+    // 项目参数漏传 = 后端按默认项目鉴权，表现是「有权限的人说取不到」，最难查的那类错。
+    expect(scene).toContain("project_id=p1");
+    expect(screen.getByTestId("defect-scene-run").textContent).toContain("下单场景");
+  });
+
+  it("排在附件之前：现场属于正文，附件是附属档案", async () => {
+    mockBackend();
+    renderPage();
+    await settle();
+    await waitFor(() => expect(screen.getByTestId("defect-scene-card")).toBeTruthy());
+    const card = screen.getByTestId("defect-scene-card");
+    const attach = screen.getByTestId("attachments");
+    // 只断言先后、不断言父子：卡片是详情页的直系子节点，附件包在 .tp-card 里，
+    // 比父子会把一次正常的样式调整变成红。按文档顺序取 testid 序列，比位运算好读。
+    const order = [...document.querySelectorAll("[data-testid]")]
+      .map((e) => e.getAttribute("data-testid"));
+    expect(order.indexOf("defect-scene-card")).toBeLessThan(order.indexOf("attachments"));
+    expect(card).toBeTruthy();
+  });
+
+  it("手工缺陷（none）：卡还在、说「没有执行现场」，其余部分照常可编辑", async () => {
+    mockBackend({ scene: "none" });
+    renderPage();
+    await settle();
+    await waitFor(() => expect(screen.getByTestId("defect-scene-none")).toBeTruthy());
+    // 这一条护的是「没有现场不许拖垮整页」：详情页其余部分必须完好。
+    expect(screen.getByTestId("defect-detail-save")).toBeTruthy();
+    // 也没有头部（run/step 那一行）—— 没有现场就没有「哪一次」可指。
+    expect(screen.queryByTestId("defect-scene-run")).toBeNull();
+  });
+
+  it("现场那条请求 500：卡内报「取不到」+ 重试，详情页本身不跟着变错误页", async () => {
+    mockBackend({ scene: "fail" });
+    renderPage();
+    await settle();
+    await waitFor(() => expect(screen.getByTestId("defect-scene-error")).toBeTruthy());
+    expect(screen.getByTestId("defect-scene-retry")).toBeTruthy();
+    expect(screen.queryByTestId("defect-detail-load-error")).toBeNull();
+    expect(screen.getByTestId("defect-detail-num").textContent).toContain("100007");
   });
 });

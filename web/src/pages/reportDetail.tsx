@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, Button, Card, Descriptions, Space, Spin, Table, Tag, Tooltip, Typography, message } from "antd";
-import { CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
+import { BugOutlined, CloseOutlined, RedoOutlined, RobotOutlined } from "../ui/icons";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
 import { modeBadge } from "../adb/AdbDebugPanel";
@@ -36,13 +36,16 @@ import { fetchArtifactBlob } from "../shared/artifactSrc";
 import { pctAttr, ratePct } from "../shared/passRate";
 import { assertionRows, cmdLabel, cmdRows, cmdTableFor, orderKeysByHints, shotsByCommand, stepTreeHints, stepTreeLabel, DEBUG_ROW,
   type StepTreeHint, type UiArtifactRef } from "../ui/debugRows";
+// D682 ③：失败步 → 缺陷草稿（拼装与 sessionStorage 中转都住在 shared/defectDraft.ts，
+// 那里是无 React 依赖的纯模块，草稿文案的每条截断口径在文件头逐条注源）。
+import { buildStepDefectDraft, writeDefectDraft, type DefectDraft } from "../shared/defectDraft";
 import { PassRing } from "./reports";
 import ShareButton from "../ui/ShareButton";
 import { tpv } from "../theme";
 import Canvas from "../scene/Canvas";
 import { useSceneApi, useSceneStore } from "../scene/store";
 import { labelOf } from "../scene/stepTypes";
-import { decideCanvasMode, rerunStepAvailability } from "./reportDetailState";
+import { decideCanvasMode, defectEntryAvailability, rerunStepAvailability } from "./reportDetailState";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
 
@@ -475,6 +478,18 @@ function Detail() {
     hasFailStep: failedTopKeys.length > 0,
   });
   const rerunnable = !rerunAvail.disabled;
+  // D682 ③：失败步「提缺陷」。权限位与「为什么不可点」分两层，各管各的：
+  // 无 defect:defect:create → 整钮**不渲染**（写入口隐藏不是禁用，同 canRerun / canShare）；
+  // 有权限但当前选中的步还不可提 → disabled + Tooltip 说原因（禁而不说就是假门）。
+  const canCreateDefect = can(perms, "defect:defect:create");
+  // 传给草稿的步 = 选中步的 row_no=0 汇总行。这不是「挑了一行」而是后端口径：
+  // `report_get` 把数据集步**折叠成一个节点**、row_no>0 只贡献 pass_rows/total_rows
+  // （backend/app/modules/execution/report_services.py:357-383），所以「这一步没过」
+  // 这件事的权威行号就是 0；缺陷指针 (run_id, step_key, row_no) 因此永远指得到。
+  const defectAvail = defectEntryAvailability({
+    selected: activeStep0 ? { status: activeStep0.status } : null,
+    detailKind: step.kind,
+  });
   const stepArtifacts = (report.artifacts ?? []).filter((a) => !active || a.step_key === active);
   const rerunOf = (report.stats as { rerun_of?: string; rerun_step?: string } | null)?.rerun_of;
   // D336（审计 A7′）「只重跑失败」的批处理腿。判据与后端 `_rerun_failed_targets` 同源：
@@ -630,6 +645,39 @@ function Detail() {
     (detail?.artifacts ?? []).filter((a) => typeof a.ref === "string" && a.ref !== "") as UiArtifactRef[]);
   const uiCmdList = cmdRows(detail?.commands ?? []);
   const uiAssertRows = assertionRows(detail?.commands ?? []);
+
+  // D682 ③：失败步 → 建缺陷抽屉（S-1 的第③项）。**本页不建单**，只把现场打包成草稿：
+  // 建单的字段面（模板 / 处理人 / 状态图 / 自定义字段）全部住在 pages/defects.tsx 的抽屉里，
+  // 在这里再写一套就是第二个建单表单 —— 那是「两处字段不一致」这类事故的标准出生方式。
+  // 传法走 sessionStorage（理由与全部截断口径在 shared/defectDraft.ts 文件头）：
+  // URL 装不下响应体，而且会把报文抄进浏览器历史与人复制的链接里。
+  const fileDefect = () => {
+    if (!id || !activeStep0 || defectAvail.disabled) return;
+    // UI/ADB 用例汇总节点的断言住在 detail.commands 各条里（`asserts` 在那种步上恒空，
+    // 见上面 isCaseSummary 的分流），所以草稿要的是**屏幕上那张断言表**的同一批行：
+    // assertionRows 就是右栏那张表用的同一个函数，断言取哪一批的判据必须与渲染同源，
+    // 否则草稿会说屏幕没说过的话（HTTP 步则原样用 detail.assertions）。
+    const draft: DefectDraft = buildStepDefectDraft(
+      { id: report.id, subject_name: report.subject_name, status: report.status, env_name: report.env_name },
+      {
+        step_key: activeStep0.step_key, row_no: activeStep0.row_no,
+        status: activeStep0.status,
+        // 步骤名与**左树那一行**同源：stepTreeLabel 是它的唯一算法（subject_name 为空时
+        // 回落到 summary_graph 快照里的节点名，独立 UI 运行时回落到命令中文名）。
+        // 直接传 activeStep0.subject_name 会让屏幕写「下单」而草稿写「某一步」——
+        // 同一页两处对同一步叫两个名字，正是上面那条「草稿不许说屏幕没说过的话」的反面。
+        subject_name: stepTreeLabel(activeStep0, parentKind ?? null, treeHints[activeStep0.step_key]?.name),
+      },
+      isCaseSummary ? { ...detail, assertions: uiAssertRows } : detail ?? {},
+    );
+    if (!writeDefectDraft(id, draft)) {
+      // 存不住（隐私模式 / 配额）就别跳：跳过去只会让人对着一张空白表单发愣，
+      // 而他刚点的那份现场已经没了 —— 当场说清楚比让人自己猜便宜得多。
+      message.error("这份草稿没能暂存下来（浏览器存储不可用），请在本页手动复制现场信息");
+      return;
+    }
+    nav("/defects?draft=" + encodeURIComponent(id));
+  };
 
   // D421 缺陷 2：中段画布 or 摘要条，判据与推导在 decideCanvasMode（阈值 = 1，理由写在源文件）。
   // 每渲染现算即可：fromGraphV1 是白名单过滤，节点数是个位数到几十。
@@ -853,7 +901,28 @@ function Detail() {
           </div>
         )}
         {active && (
-        <Card size="small" title="步骤详情" style={{ width: 420, flex: "0 0 420px" }}
+        <Card size="small" style={{ width: 420, flex: "0 0 420px" }}
+          // D682 ③：卡头 = 「步骤详情」+（有建单权限时）提缺陷。两样都塞进 title 这一个槽，
+          // 是因为 antd 的 Card 在这一列没给出第二处放动作的位置；title 因此按权限取形状：
+          // 有 create 位 → 标题与钮并排（JSX），无位 → 退回原来那句纯文本「步骤详情」，
+          // 渲染结果与加这颗钮之前逐字相同（写入口隐藏不是禁用）。
+          title={canCreateDefect ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+              <span>步骤详情</span>
+              <Tooltip title={defectAvail.disabled
+                ? defectAvail.reason
+                : "把这一步的现场（断言差异 / 请求 / 状态码 / 报错）带进新建缺陷表单，并记下它来自这次执行"}>
+                {/* 外层 span 不是排版：antd 5.29.3 的 disabled <button> 不吃 mouseEnter，
+                    裸 disabled 会让「为什么不可点」永远看不见（同页头重跑钮那条注释）。 */}
+                <span style={{ display: "inline-block" }}>
+                  <Button size="small" icon={<BugOutlined />} data-testid="report-step-file-defect"
+                    disabled={defectAvail.disabled} onClick={fileDefect}>
+                    提缺陷
+                  </Button>
+                </span>
+              </Tooltip>
+            </div>
+          ) : "步骤详情"}
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤详情">
           <div data-testid="report-step-detail" style={{ padding: 12 }}>

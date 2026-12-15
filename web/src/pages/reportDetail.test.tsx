@@ -7,7 +7,7 @@
 // 本页要钉的是权限门与重跑接线，画布真实渲染归 e2e。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -31,6 +31,7 @@ vi.mock("../components/CodeEditor", () => ({
 }));
 
 import ReportDetailPage from "./reportDetail";
+import { defectDraftKey } from "../shared/defectDraft";
 import type { ReportDetail } from "../api/report";
 import {
   FAILURE_KIND_LABELS, FAILURE_UNKNOWN_LABEL, failureKindSuggestion,
@@ -192,7 +193,18 @@ async function renderWithShot() {
 // 钉的是路由真把 pilotDraft 送到了目的地。/bench 路由已随改版删除，同一行为改钉可观察的落点：
 // usePilot 的 draft（草稿到没到 Pilot 面前）+ open（窗开没开）+ 零 POST（预填没偷发）。
 // 观测点换了，钉的东西没换：草稿内容一字不少，另外多了「人没被扔去另一个页面」这条。
+//
+// D682 ③ 又把这个手法请回来一次：「提缺陷」是真的把人送到缺陷页去填表单（那页要成员表、
+// 状态图、字段模板，在本页再攒一份就是攒第二份会漂的表单），所以它的落点必须用桩页钉死，
+// 而不是只验 sessionStorage 写了 —— 前者才证明「跳得过去」这半件事。
+let defectsLandSearch: string | null = null;
+function DefectsLand(): null {
+  defectsLandSearch = useLocation().search;
+  return null;
+}
+
 function renderPage() {
+  defectsLandSearch = null;
   return render(
     <MemoryRouter initialEntries={["/reports/r1"]}>
       <Routes>
@@ -201,6 +213,9 @@ function renderPage() {
         {/* rerun_of 来源链接（r1 由 r0 重跑而来）的落点：同样静态段优先 */}
         <Route path="/reports/r0" element={<div data-testid="landed-origin-report" />} />
         <Route path="/reports/:id" element={<ReportDetailPage />} />
+        {/* D682 ③：提缺陷的落点。桩页顺带记下地址栏的查询串（?draft=<run_id> 是两页之间的
+            唯一约定），所以「跳到了」与「带对了参数」在同一条用例里各自钉得住。 */}
+        <Route path="/defects" element={<DefectsLand />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -261,6 +276,17 @@ describe("通过率环的两份 data-percent 必须同源（e2e 契约副本不�
 beforeEach(() => {
   cleanup();
   localStorage.clear();
+  // D682 ③：「提缺陷」把草稿写进 sessionStorage（键由 shared/defectDraft.ts 的
+  // defectDraftKey 决定）。不每例清掉，上一条写的草稿会留在下一次 render 的读侧 ——
+  // 「点了没跳」这种红就会被上一存的键顶成绿。
+  sessionStorage.clear();
+  // 场景 store 是模块级单例，而本页把「画布选中」当第二份选中态来源（reportDetail.tsx:404
+  // 的 useEffect：selectedKey 一有值就覆盖自动装选）。上一条用例点过 step-row 就会把
+  // selectedKey 留在 login 上，下一条 render 时它压过「自动选第一个失败步」，
+  // 于是新用例拿到的选中步是上一例留下的那一行 —— D682 那组按状态分叉的断言最先撞上。
+  // 只清选中态，不动 graph/run 那些更大的段（那些由各用例自己 load）。
+  // select(key) 就是写这两个字段（scene/store.ts:832），所以 setState 与它等价。
+  useSceneStore.setState({ selectedKey: null, selectedKeys: [] });
   // Pilot 是全局悬浮窗宿主：不每例清回初值，上一条的草稿会串进这一条的「draft 非空」断言。
   resetPilot();
   useAuth.setState({
@@ -1899,5 +1925,161 @@ describe("L-1 概览卡对象名链接", () => {
     renderPage();
     await screen.findByTestId("report-overview");
     expect(screen.queryByTestId("report-subject-link")).toBeNull();
+  });
+});
+
+// ══════════════ D682 ③：失败步骤的「提缺陷」入口 ══════════════
+//
+// 这一组钉的是**造草稿并交出去**的那一半（草稿怎么拼、截断额度、三态读法在
+// shared/defectDraft.test.ts 逐字钉；缺陷页怎么消费、指针怎么进 POST body 在
+// defects.test.tsx 钉）。这里只管四件事：
+// ① 权限位缺位时那颗钮**不在 DOM**（不是禁用）——口径同本页的重跑钮；
+// ② 点了以后真跳去缺陷页，并带上 ?draft=<run_id>（只验 sessionStorage 写了等于没验跳转）；
+// ③ 草稿里的指针与步骤名与**屏幕上那一行**同源（row_no 逐字带、名字取左树那个名字）；
+// ④ 「明细取不到」不挡提缺陷，但草稿要自己声明这一块是空的（不许画假空）。
+// 可达性判据本身（哪些状态可点、为什么要等明细）在 reportDetailState.test.ts 钉成表。
+describe("reportDetail 失败步骤「提缺陷」（D682 ③）", () => {
+  /** 让 steps 端点回错误而报告本体照常 200（同 D142 那组的桩形）。flaky 那一发也答掉：
+   *  本文件顶部的 fetch 桩对未登记路径直接 throw，页面上多一条未处理的 rejection 会脏腿。 */
+  function mockStepErr(status: number, code: string, details: unknown): void {
+    calls.length = 0;
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/reports/r1/steps?")) {
+        return { ok: false, status, json: async () => ({ code, message: "后端原话", details }) } as unknown as Response;
+      }
+      if (url.startsWith("/api/v1/reports/r1?")) {
+        return { ok: true, status: 200, json: async () => REPORT } as unknown as Response;
+      }
+      if (url.startsWith("/api/v1/runs/r1/flaky?")) {
+        return { ok: false, status: 404,
+          json: async () => ({ code: "not_found", message: "运行不存在" }) } as unknown as Response;
+      }
+      throw new Error("未 mock 的请求: GET " + url);
+    }) as unknown as typeof fetch;
+  }
+
+  /** 自动选中失败步 post 后，点「提缺陷」并返回落进 sessionStorage 的那份草稿。 */
+  async function clickAndReadDraft(): Promise<Record<string, unknown>> {
+    const btn = await screen.findByTestId("report-step-file-defect");
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(btn);
+    const raw = sessionStorage.getItem(defectDraftKey("r1"));
+    expect(raw).not.toBeNull();
+    return JSON.parse(raw as string) as Record<string, unknown>;
+  }
+
+  it("缺 defect:defect:create（READONLY 的 *:read）：钮压根不在 DOM，卡头只剩标题", async () => {
+    useAuth.setState({ project: READONLY_PROJECT });
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-step-file-defect")).toBeNull();
+    // 「步骤详情」这块本身不动：少的是写入口，不是把读的面板也收走
+    expect(screen.getByText("步骤详情")).not.toBeNull();
+    expect(screen.queryByText("提缺陷")).toBeNull();
+  });
+
+  it("给一条不含缺陷位的显式 my_perms：照样不在 DOM（跟位走，不跟 role 字符串走）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["*", "-defect:*"] } });
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-step-file-defect")).toBeNull();
+  });
+
+  it("PROJECT_ADMIN（*）：选中失败步 → 钮可点 → 跳缺陷页并带 ?draft=r1", async () => {
+    mockBackend();
+    renderPage();
+    await clickAndReadDraft();
+    await waitFor(() => expect(defectsLandSearch).toBe("?draft=r1"));
+  });
+
+  it("草稿带的是指针三列 + 与左树同源的步骤名 + 屏幕上的那句报错", async () => {
+    mockBackend();
+    renderPage();
+    const d = await clickAndReadDraft();
+    // row_no 逐字取自选中的那一行。报告页拿到的永远是 0（后端 report_services.py:357-383
+    // 把数据集步折成一个节点、合成的汇总行 row_no 恒 0），所以这里不是「未知」而是 0。
+    expect(d).toMatchObject({ source_run_id: "r1", source_step_key: "post", source_row_no: 0 });
+    // 步骤名 = 左树那一行显示的名字：steps 里 subject_name 是 null，树靠 summary_graph 的
+    // 节点 name 显示「下单」。拿 subject_name 直接拼会得到「【某一步 …】」，
+    // 屏幕写「下单」而草稿写「某一步」= 同一页两个名字。
+    expect(d.title).toBe("【下单 断言失败】 断言失败：期望 200，实际 500");
+    expect(d.title).toContain("下单");
+    expect(d.title).not.toContain("某一步");
+    // 断言差异按屏幕那张表的同一条话术进正文（STEP_DETAIL.detail.error 逐字上屏）
+    expect(d.description).toContain("断言失败：期望 200，实际 500");
+    expect(d.description).toContain("#/reports/r1");
+    // 存进去的是这份草稿本身，不是套了壳的东西（消费端按 DefectDraft 逐字段读）
+    expect(Object.keys(d).sort()).toEqual(
+      ["description", "source_row_no", "source_run_id", "source_step_key", "title"]);
+  });
+
+  it("选中的是通过步：钮禁用，且悬停说清「为什么现在按不动」", async () => {
+    mockBackend();
+    renderPage();
+    const btn = await screen.findByTestId("report-step-file-defect");
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getAllByTestId("report-step-row")
+      .find((r) => r.getAttribute("data-key") === "login")!);
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(true));
+    expect(screen.queryByText("提缺陷")).not.toBeNull(); // 不画假门：钮在，只是按不动
+    hoverTip(btn.parentElement as Element);
+    await waitFor(() => expect(visibleTips()).toContain("选中失败/错误步骤后可提缺陷"));
+    // 没有草稿留下：按不动就是什么都没发生，不许先写键再置灰
+    expect(sessionStorage.getItem(defectDraftKey("r1"))).toBeNull();
+  });
+
+  it("明细 404（这一步本来就没有明细行）：照样可提，草稿自己声明这一格是空的", async () => {
+    mockStepErr(404, "not_found", { run_id: "r1", step_key: "post", row_no: 0 });
+    renderPage();
+    const btn = await screen.findByTestId("report-step-file-defect");
+    // 「提缺陷」没有 run 终态门也没有明细门：它记录的是「这一步已经挂在这个 run 上」这个
+    // 已经落地的事实，明细只是让草稿更厚（判据与理由写在 reportDetailState.ts）。
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(btn);
+    await waitFor(() => expect(defectsLandSearch).toBe("?draft=r1"));
+    const d = JSON.parse(sessionStorage.getItem(defectDraftKey("r1")) as string) as { description: string };
+    // 指针带得出、现场取不到 → 草稿必须自报家门，否则读缺陷的人以为这一步没配断言
+    expect(d.description).toContain("步骤明细已过保留期或未取到");
+  });
+
+  it("明细 200 但 detail=null（归档步，body 已被保留期抖掉）：同样自报家门", async () => {
+    mockBackend(REPORT, {
+      post: { ...STEP_DETAIL, detail: null, vars_snapshot: null },
+    });
+    renderPage();
+    const d = await clickAndReadDraft();
+    expect(d.description).toContain("步骤明细已过保留期或未取到");
+    expect(d.description).toContain("#/reports/r1"); // 出路还在：全文去报告页看
+  });
+
+  it("sessionStorage 存不住（隐私模式 setItem 抛）：当场报错，不跳过去撞空白表单", async () => {
+    mockBackend();
+    renderPage();
+    const btn = await screen.findByTestId("report-step-file-defect");
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
+    const orig = Storage.prototype.setItem;
+    try {
+      Storage.prototype.setItem = () => { throw new Error("QuotaExceeded"); };
+      fireEvent.click(btn);
+      await waitFor(() => expect(document.body.textContent).toContain("没能暂存下来"));
+    } finally {
+      Storage.prototype.setItem = orig;
+    }
+    expect(defectsLandSearch).toBeNull(); // 没跳：跳过去人就只看见一张空白新建表单
+  });
+
+  it("重跑与提缺陷各走各的门：给缺陷位不给 scenario:run，重跑钮消失而提缺陷钮可点", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_role: "CUSTOM",
+      my_perms: ["*:read", "defect:defect:create"] } });
+    mockBackend();
+    renderPage();
+    await screen.findByTestId("report-overview");
+    expect(screen.queryByTestId("report-rerun")).toBeNull();
+    const btn = await screen.findByTestId("report-step-file-defect");
+    await waitFor(() => expect((btn as HTMLButtonElement).disabled).toBe(false));
   });
 });

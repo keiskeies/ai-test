@@ -97,8 +97,54 @@ export function rerunStepAvailability(input: RerunStepInput): RerunAvailability 
   return { disabled: true, reason: "选中失败/错误步骤后可重跑" };
 }
 
-export type CanvasMode = "compact" | "flow";
+/**
+ * D682 第③项：失败步「提缺陷」这颗钮的可达性。与上面 rerunStepAvailability 平级、
+ * **同形不同判**（两件不同的事，不合并成一个函数）：
+ * - 重跑是「再执行一次」，要运行终态门（跑都还没跑完，重跑什么）；
+ * - 提缺陷是「把已经发生的事实记一张单子」，运行是不是终态**无关**——
+ *   一条 running 报告里已经跑完并红了的步骤，事实已经落地，当场就值得记下来
+ *   （口径同批处理重跑腿 canRerunFailed 有意不加运行终态门，reportDetail.tsx L481）。
+ *
+ * 三条不可点，每条都是「点了会不会拿到残缺的东西」：
+ * a) 没选中步骤 → 「选中失败/错误步骤后可提缺陷」；
+ * b) 选中步状态不在 fail/error → 同一句（通过 / 跳过 / 取消 / 误报的步骤没有缺陷可提；
+ *    `fake_error` 已被人判定为「不是缺陷」，再提一张就是自己打自己）；
+ * c) 明细正在取 → 「步骤明细加载中…」。这一支只是**等一下**：草稿的断言差异与请求行
+ *    都来自单步 detail，取到之前点会让草稿缺一整块（缺了还写在正文里，那是自认残缺，
+ *    但明明 200ms 后就能带全 —— 明知能更全却交残缺的那一份不是诚实，是省事）。
+ *    **取失败（step.kind="error"）不在此列，照样可点**：明细取不到时草稿会明说
+ *    「步骤明细已过保留期或未取到」（shared/defectDraft.ts 的 NO_DETAIL_LINE），
+ *    而指针与报告链接照样带得走 —— 右栏一次网络失败不该把人挡在建单外面。
+ *
+ * 步骤状态桶**复用** RERUN_STEP_STATUSES（不另造第二套）：它镜像后端
+ * scenario/services.py:1518 的 _RERUN_RERUNNABLE = ("fail","error")，那就是「这一步没过」
+ * 这个桶在后端的唯一出处。名字里的 RERUN 是它的出身，不是它的语义 ——
+ * 另抄一份 {"fail","error"} 才是下一次「一边改了另一边没改」的现场。
+ */
+export interface DefectEntryInput {
+  /** 当前选中的步骤（row_no=0 摘要行）；未选中 = null。 */
+  selected: { status: string } | null;
+  /** 单步明细的加载态（reportDetail.tsx 的 StepLoad.kind）：loading 时先等一下。 */
+  detailKind: "none" | "loading" | "ok" | "error";
+}
 
+export interface DefectEntryAvailability {
+  disabled: boolean;
+  /** 不可点时给人看的理由（原文进 Tooltip）；可点时 undefined，由调用方给功能说明句。 */
+  reason?: string;
+}
+
+export function defectEntryAvailability(input: DefectEntryInput): DefectEntryAvailability {
+  if (!input.selected || !RERUN_STEP_STATUSES.has(input.selected.status)) {
+    return { disabled: true, reason: "选中失败/错误步骤后可提缺陷" };
+  }
+  if (input.detailKind === "loading") {
+    return { disabled: true, reason: "步骤明细加载中，取到后即可提缺陷（草稿要带这一步的断言差异）" };
+  }
+  return { disabled: false };
+}
+
+export type CanvasMode = "compact" | "flow";
 export interface CanvasModeDecision {
   mode: CanvasMode;
   /** 画布会真正呈现的步骤数（含容器嵌套，口径同 store.loadReport → fromGraphV1 + walk）。 */

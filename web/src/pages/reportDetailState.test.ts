@@ -10,6 +10,7 @@ import {
   RERUN_RUN_STATUSES,
   RERUN_STEP_STATUSES,
   decideCanvasMode,
+  defectEntryAvailability,
   rerunStepAvailability,
 } from "./reportDetailState";
 
@@ -122,8 +123,53 @@ describe("rerunStepAvailability：可达性矩阵 a/b/c/d", () => {
   });
 });
 
-describe("decideCanvasMode：阈值 = 1（≤1 步 compact 摘要条，≥2 步画布）", () => {
-  const node = (key: string, kind = "http_direct") => ({ key, kind, name: key, config: {}, children: [] });
+describe("defectEntryAvailability：失败步「提缺陷」的可达性（D682 ③）", () => {
+  it("fail / error 步 → 可点，且不带 reason（可点时 Tooltip 说功能，不找借口）", () => {
+    for (const status of ["fail", "error"]) {
+      expect(defectEntryAvailability({ selected: { status }, detailKind: "ok" }))
+        .toEqual({ disabled: false });
+    }
+  });
+
+  it("运行不是终态也照样可点：提缺陷记的是已落地的事实，与「能不能重跑」无关", () => {
+    // 这条是 defectEntryAvailability 与 rerunStepAvailability 的**唯一分叉点**：
+    // 同一份输入（running 运行 + fail 步），重跑那颗 disabled、提缺陷这颗可点。
+    expect(rerunStepAvailability({
+      runStatus: "running", reportError: null, selected: { status: "fail" }, hasFailStep: true,
+    }).disabled).toBe(true);
+    expect(defectEntryAvailability({ selected: { status: "fail" }, detailKind: "ok" }).disabled)
+      .toBe(false);
+  });
+
+  it("非失败步（pass / skip / cancelled / fake_error）与未选中 → 泛化句", () => {
+    for (const status of ["pass", "skip", "cancelled", "fake_error", "running", "断言失败"]) {
+      expect(defectEntryAvailability({ selected: { status }, detailKind: "ok" }))
+        .toEqual({ disabled: true, reason: "选中失败/错误步骤后可提缺陷" });
+    }
+    expect(defectEntryAvailability({ selected: null, detailKind: "ok" }))
+      .toEqual({ disabled: true, reason: "选中失败/错误步骤后可提缺陷" });
+  });
+
+  it("明细在取 → 等一下；明细取失败 → 仍可点（草稿会自己说缺了明细）", () => {
+    expect(defectEntryAvailability({ selected: { status: "fail" }, detailKind: "loading" }))
+      .toEqual({ disabled: true, reason: "步骤明细加载中，取到后即可提缺陷（草稿要带这一步的断言差异）" });
+    expect(defectEntryAvailability({ selected: { status: "fail" }, detailKind: "error" }))
+      .toEqual({ disabled: false });
+    expect(defectEntryAvailability({ selected: { status: "fail" }, detailKind: "none" }))
+      .toEqual({ disabled: false });
+  });
+
+  it("步骤状态桶就是 rerun 那颗用的同一个桶（不是另抄一份 fail/error）", () => {
+    // 判据：把桶里的成员当唯一真相 —— 桶里有什么，提缺陷这颗就认什么。
+    for (const s of ["fail", "error"]) {
+      expect(RERUN_STEP_STATUSES.has(s)).toBe(true);
+      expect(defectEntryAvailability({ selected: { status: s }, detailKind: "ok" }).disabled).toBe(false);
+    }
+    expect(defectEntryAvailability({ selected: { status: "passed" }, detailKind: "ok" }).disabled).toBe(true);
+  });
+});
+
+describe("decideCanvasMode：阈值 = 1（≤1 步 compact 摘要条，≥2 步画布）", () => {  const node = (key: string, kind = "http_direct") => ({ key, kind, name: key, config: {}, children: [] });
 
   it("null / 整图畸形 / 空图 → 0 步 → compact（画布反正也是空的）", () => {
     for (const g of [null, undefined, 42, "x", { nodes: "not-an-array" }, { version: 1, nodes: [] }]) {

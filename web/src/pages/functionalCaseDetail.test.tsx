@@ -50,6 +50,9 @@ const DEFECT: DefectRow = {
   created_by: "u1", created_by_name: "张三", updated_by: null, updated_by_name: null,
   created_at: null, updated_at: null, delete_user: null, delete_user_name: null, delete_time: null,
   link_count: 1, comment_count: 0, follower_count: 0, followed: false,
+  // D682：这页只显示候选缺陷的标题/状态，现场指针在本页零使用 —— 给 null 就够
+  // （但**必须给**：DefectRow 上那三列是必填可空，缺键在类型上是红的）。
+  source_run_id: null, source_step_key: null, source_row_no: null,
 };
 const LINK: CaseDefectLink = {
   link_id: "l1", defect_id: "d1", num: 900001, title: "登录页白屏",
