@@ -45,7 +45,14 @@ M1 `ServiceCtx` 摘掉 `report_id` ⇒ 5 红：①③④⑤ + ② 的注入面�
    这是它的覆盖面边界（声明那一半由 ② 的注入面腿管，那条是红的）。
 M2 某一家 handler 不透传（漏一行）⇒ 2 红：① 少一类 + ② 点名那一处；
 M3 非计划入口硬造一个值（如 `report_id=plan_id`）⇒ 2 红：① + ③；
-M4 T2 里提前给 ctx 赋值 ⇒ 1 红：**只有** ④（④ 与主判据互不越界，T3 落地时能分清哪件事坏了）；
+M4 plan_execute 不盖 ctx.report_id（T3 漏了那一行赋值）⇒ 预期 1 红：只有 ④。
+   ⚠ 本条与 M4b 在 R-1 T3 翻转 ④ 的极性时**未重跑**（翻转理由写在 ④ 的 docstring）：
+   上面 M1–M6 是 T2 那次的实跑，这两条是翻转后的预期，别照抄成已验证的事实
+   —— 本文件表头 M6 那行记的就是「把没验的当已验」这种病，别在这里犯第二次。
+   重跑方法（leader，单车道空闲时）：把 services.py `plan_execute` 里
+   `ctx.report_id = report_id` 改成 `ctx.report_id = None` ⇒ 应只见 ④ 红；
+   再改成 `ctx.report_id = new_id()` ⇒ 应仍只见 ④ 红（验的是与响应体的**同一性**，
+   不是「有没有值」，所以这一变体能分出一类 M4 分不出的回归）。
 M5 `run_single_step` 改成继承 `src.report_id` ⇒ 1 红：**只有** ⑤ 的运行期腿
    （⑤ 的静态腿按形状查「传的是 ctx.report_id」，改成传 src 的字段名它就绿，这是设计如此）；
 M6 构造函数 `RunRecord(report_id=None)`（参数收了就丢）⇒ 3 红：①×2 + ② 的 ctor 腿。
@@ -497,25 +504,33 @@ async def test_direct_execution_leaves_report_id_null(client, session, make_user
             "非计划入口的 NULL 是列语义本身，不许拿 plan_id / 别的 id 冒充一个报告")
 
 
-# ————————————————————————— ④ T2 的边界：plan_execute 这一格仍是 NULL
+# ————————————————————————— ④ T3 的边界：plan_execute 现在必须盖 report_id
 
 
-async def test_plan_execute_does_not_yet_fill_report_id(client, session, make_user,
+async def test_plan_execute_fills_report_id_at_dispatch(client, session, make_user,
                                                         monkeypatch) -> None:
-    """④ 计划投递：plan_id 照旧盖（D374 不许被我改动），report_id 这一刀**刻意**是 NULL。
+    """④ 计划投递：plan_id 照旧盖（D374 不许被动），report_id 这一格**必须**是当场那份容器。
 
-    handler 用桩（照 `test_d374` 腿③的做法）：这条要钉的是「plan_execute 有没有提前替 T3
-    建报告 / 盖 ctx」，与四家怎么落行无关（落行由 ① 负责），而桩能直接读到派发那一刻的 ctx。
-    T3 落地时这条的期望必须翻转 —— 那时它才是接上的证据，现在它是「别越界」的证据。
+    这一条是 T2 留的「别越界」判据的**翻转版**，翻转本身写在案：T2 那版叫
+    `test_plan_execute_does_not_yet_fill_report_id`，期望 `ctx.report_id is None` 且
+    `plan_report` 行数不变，docstring 末句明写「T3 落地时这条的期望必须翻转 ——
+    那时它才是接上的证据，现在它是『别越界』的证据」。R-1 T3 已在工作区落地，所以
+    这里改钉两件真事：
+
+    1. 派发那一刻 `ctx.report_id` == 响应体里的 `report_id`（管道接上了，不是各编一个 id）；
+    2. `plan_report` 恰好多出**一份**（一次投递 = 一份容器，不是每条关联一份、也不是零份）。
+
+    与 T2 那版一样用桩 handler（照 `test_d374` 腿③）：这条钉的是「plan_execute 有没有在建
+    容器之后把它盖进 ctx」，与四家怎么落行无关（落行由 ① 负责），而桩能直接读到派发那一刻的 ctx。
     """
     from types import SimpleNamespace
 
     from app.core.registry import REGISTRY
 
-    boss, h = await make_user("t2edge", admin=True)
+    boss, h = await make_user("t3edge", admin=True)
     pid = await _project(client, h, "edge")
     await _seed_four(session, pid, boss.id)
-    r = await client.post(_BASE + "/plans", json={"project_id": pid, "name": "t2edge",
+    r = await client.post(_BASE + "/plans", json={"project_id": pid, "name": "t3edge",
                                                   "automatic_status_update": False}, headers=h)
     assert r.status_code == 201, r.text
     plan_id = r.json()["id"]
@@ -534,7 +549,7 @@ async def test_plan_execute_does_not_yet_fill_report_id(client, session, make_us
         async def handler(payload, ctx):
             seen[svc_name] = (getattr(ctx, "plan_id", "MISSING"),
                               getattr(ctx, "report_id", "MISSING"))
-            return SimpleNamespace(run_id="run-t2-" + svc_name)
+            return SimpleNamespace(run_id="run-t3-" + svc_name)
         return handler
 
     from app.modules.testplan.services import _PLAN_RUN_SERVICES
@@ -550,16 +565,21 @@ async def test_plan_execute_does_not_yet_fill_report_id(client, session, make_us
     assert r.json()["submitted"] == 4, f"四条应全投，实测 {r.json()}"
     assert len(seen) == 4, f"四条派发都应到桩，实测 {sorted(seen)}"
 
+    body_report = r.json()["report_id"]
+    assert body_report, f"响应体没带 report_id（实测 {r.json()!r}）：前端要靠它跳进度页"
+
     for svc, (got_plan, got_report) in seen.items():
         assert got_plan == plan_id, (
-            f"{svc} 派发时 ctx.plan_id={got_plan!r}：T2 动了 plan_execute 的既有行为（D374 的活）")
-        assert got_report is None, (
-            f"{svc} 派发时 ctx.report_id={got_report!r}：T2 提前给这一格编了值 —— "
-            "报告是 T3 在投递前建的（§二.2），本刀只铺管道，NULL 才是这一刀的正确答案")
+            f"{svc} 派发时 ctx.plan_id={got_plan!r}：D374 的既有行为不许被 T3 改动")
+        assert got_report == body_report, (
+            f"{svc} 派发时 ctx.report_id={got_report!r}，而响应的 report_id={body_report!r}："
+            "run 行的 report_id 由各域 handler 从 ctx.report_id 透传（T2 铺的管道），"
+            "两处不同值 ⇒ run 会挂到一份响应里查不到的报告上（进度页与 run 行各说一套）")
 
     after = (await session.execute(text("SELECT COUNT(*) FROM plan_report"))).scalar_one()
-    assert after == before, (
-        f"一次 plan_execute 之后 plan_report 从 {before} 涨到 {after}：T2 不许建报告行")
+    assert after == before + 1, (
+        f"一次 plan_execute 之后 plan_report 从 {before} 涨到 {after}（应 +1）："
+        "零份 = 「点下去没有 id 可跳」，四份 = 「一次投递四份账」（裁决 3.1 的粒度）")
 
 
 # —————————————————————————— ⑤ 单步重跑：取当场 ctx，不抄源 run

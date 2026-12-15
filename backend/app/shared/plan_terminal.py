@@ -28,6 +28,15 @@ log = logging.getLogger("testpilot")
 async def notify_plan_run_terminal(db, run_id: str) -> None:
     """把「这条 run 落终态了」告诉计划域。绝不抛、绝不返回有意义的值。
 
+    `db` 刻意不标类型（duck-typed），不是漏写：本文件的 import 清单被
+    `test_r1_t3_plan_report_container.py` 腿 D1 钉成「只有 logging + app.core」
+    （契约 4 的传递闭包要求桥薄到底），加一句 `from sqlalchemy.ext.asyncio import
+    AsyncSession` 或 `from __future__ import annotations` 都会把那条门弄红。
+    代价要说清：mypy 因此看不见这里对 session 调的三件事（`begin_nested` /
+    `commit` / `rollback`），类型检查帮不上忙 —— 顶上它们的是腿 C7b（savepoint
+    回滚只吞自己的写）与腿 C8（savepoint 之外炸掉时 root rollback 救回 session）。
+    改这三处调用时那两条腿就是类型检查的替身。
+
     入参只要 `run_id`（裁决 8）：project_id / report_id / status 都在 run 行上，由接收端
     现读。让调用方抄一份事实进 payload 就是造第二份会漂的真相 —— 尤其 `status`，调用方
     抄一个、run 行另有一个时，读侧没有仲裁办法（执行侧的终态写点有十几处，漂几乎是必然）。
@@ -61,7 +70,7 @@ async def notify_plan_run_terminal(db, run_id: str) -> None:
         #    系统自己收敛的旁路。词表外的值（比如随手写 "system"）会被 normalize_entry
         #    悄悄吸回 "http"，那才是查不出来的假身份。
         ctx = ServiceCtx(entry="schedule", user_id="", db=db)
-        # 收尾写的事务归**这座桥**，不归调用方，也不归路由投影层。三句都不是洁癖，是实测：
+        # 收尾写的事务归**这座桥**，不归调用方，也不归路由投影层。两句都不是洁癖，是实测：
         # ① 投影层在这条路上物理不存在。`plan_run_terminal` 是 `http=None`，桥里调的是
         #    `spec.handler` 本体（不是 FastAPI 那层包装），所以 `core/service.py` 里 body
         #    分支那句 `await db.commit()`（:544）一次也不会执行。
@@ -71,27 +80,46 @@ async def notify_plan_run_terminal(db, run_id: str) -> None:
         #    分支到 return 为止没有 commit）。不在此处提交的后果不是「报告晚一点刷新」：
         #    run 行已经 commit 成终态了，而报告那七个计数的 UPDATE 随 session 一起被丢弃、
         #    连一句 warning 都没有 —— 一份永远停在旧数字还标着「已跑完」的报告。
-        # ③ 用 savepoint 而不是「裸 handler + 出错时 rollback 调用方的 session」：
-        #    `db` 是**调用方的**，而 rollback 会连带过期它手上已加载的 ORM 对象
-        #    （本机实测：rollback 之后读一个普通属性抛 MissingGreenlet）。这个害处在本仓
-        #    是**当下可达**的，不是理论：`run_get` 调完 `settle_dead_run` 立刻读
-        #    `r.request_snapshot` / `r.assertions`（execution/services.py 的末尾两行），
-        #    `scenario/engine/events.py` 的 publish 在通知之后还要 `_envelope(row)`
-        #    读 row.seq/payload/ts —— 在那两个位置 rollback 等于把「报告数字旧」换成
-        #    「详情页 500」。同仓 `events.py` 的 `replay_events` 早为同一族事立过口径
-        #    （D11：「在这里 rollback 等于替别人丢掉工作」）。savepoint 的边界正好是这次
-        #    收尾：出错时它只回滚自己那半截写，调用方的待提交写与已加载对象都不动
-        #    （本机实测：调用方 pending 一条 + savepoint 内抛 ⇒ 外层 commit 后
-        #    调用方那行在、坏那行不在，session 继续可用）。C7b 钉这一条。
-        #    `begin_nested()` 在没有外层事务时自己起一个（五个调用点都排在
-        #    `await db.commit()` 之后，正是这个状态，本机实测），所以下面那句 commit
-        #    提交的就是这次收尾，不多不少。
-        async with db.begin_nested():
+        #
+        # 为什么用 savepoint 包住收尾，而不是「裸 handler + 出错时 rollback 调用方的」：
+        # `db` 是**调用方的**，而 root rollback 会把它的状态一起清掉。害处当下可达 ——
+        # `run_get` 调完 `settle_dead_run` 立刻读 `r.request_snapshot` / `r.assertions`
+        # （execution/services.py:256-258），`scenario/engine/events.py` 的 publish 在通知
+        # 之后还要 `_envelope(row)` 读 row.seq/payload/ts（:73）；在那两个位置 rollback
+        # 等于把「报告数字旧」换成「详情页 500」。同仓 `events.py` 的 `replay_events`
+        # 早为同一族事立过口径（D11：「在这里 rollback 等于替别人丢掉工作」）。
+        # 本机实测（SQLAlchemy 2.1.8 / MySQL 8.4）：handler 抛 ⇒ savepoint 只回滚这次写，
+        # 调用方那份没提交的写还在（脏对象没被过期），它已加载的**干净**对象也没被过期
+        # （`_restore_snapshot` 只清被这次写碰过的行），下面那句 RELEASE + commit 照常。
+        # 一条要说清的限度：`begin_nested()` 入口会先 flush 一次，而那次 flush 落在
+        # SAVEPOINT **之前**（同仓 `core/versioning.py:92-97` 量的正是这件事）⇒ 调用方此刻
+        # 若真有 pending，会被下面那句 commit 一起提交掉。五个调用点都排在
+        # `await db.commit()` 之后（裁决 10），所以今天是空 flush —— 但这是现状，
+        # 不是「永不捎带别人」的保证。别把这里当成可以随便提前 commit 的地方。
+        # 显式拿句柄（不用 `async with`）是为了分清「炸在 savepoint 里面还是外面」，
+        # 那决定了 root rollback 是该做（外面）还是绝不能做（里面）。
+        sp = await db.begin_nested()
+        try:
             await spec.handler(spec.model.model_validate({"run_id": run_id}), ctx)
+        except Exception:
+            # 炸在里面：只回滚这次收尾写，调用方的写与对象一律不动，然后交给下面那个
+            # 唯一的吞点（本文件只吞一处，形状门 D2 钉着）。
+            await sp.rollback()
+            raise
+        await sp.commit()  # RELEASE SAVEPOINT
         await db.commit()
     except Exception:  # noqa: BLE001  裁决 4：旁路吞一切。真相（run 行）已在库里
-        # 到这里不需要再收拾 session：`async with db.begin_nested()` 退出时已经把这次
-        # 收尾写回滚干净（异常正是从它的 `__aexit__` 里重新抛出来的），
-        # 调用方那条 session 因此始终可用 —— 这是选 savepoint 的主要理由，
-        # 不是顺手省一句 rollback。C7b 钉的就是「抛完之后调用方还能 commit 自己的写」。
         log.exception("计划报告收尾异常（已吞，run 终态已落库）：run=%s", run_id)
+        # savepoint 只护得住 handler。剩下三句在它**外面**：`begin_nested()` 入口那次
+        # flush、`sp.commit()`、`db.commit()`。它们任一炸完，session 就是「不 rollback
+        # 再也没人能用」—— 本机实测（把这条连接的 MySQL 线程 KILL 掉，让 COMMIT 真炸）：
+        # 调用方之后每次查询抛 InvalidRequestError、每次 commit 抛 PendingRollbackError，
+        # 只有 root rollback 救得回来。COMMIT 恰好是 MySQL 会给 1205/1213/gone-away 的地方，
+        # 而 `_finalize_report` 正是那种会在同一份报告上并发写多条 UPDATE 的收尾。
+        # 这与上面「handler 抛时绝不 rollback」不矛盾：走到这里已经没有值得保的东西 ——
+        # 调用方那份 pending（若有）本来就不可能再被提交了，留着只会让它变成一条
+        # 离这里很远、看起来像另一个 bug 的 PendingRollbackError。
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001  收拾失败不许把旁路变成抛穿（吞点仍只有这一处）
+            pass

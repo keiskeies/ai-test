@@ -105,8 +105,21 @@ def test_service_ctx_has_plan_id_and_no_in_model_does() -> None:
         "不许从 HTTP 入参进来（注入面）")
 
 
-def test_plan_execute_assigns_ctx_plan_id_twice_and_reads_zero() -> None:
-    """① plan_execute 体内 ctx.plan_id 恰赋值 2 处（设 + finally 清）、读取 0 处。"""
+def test_plan_execute_assigns_ctx_plan_id_per_link_and_reads_zero() -> None:
+    """① plan_execute 体内 ctx.plan_id 恰赋值 2 处（**逐条设 + 逐条清**）、读取 0 处。
+
+    「恰 2 处」这个数字的依据是**生命周期**，不是数数：`ctx.plan_id` 是**逐条关联**有效的
+    （第 N 条投出去时 handler 要能认出这是哪个计划，投完立刻清，否则下一条会错认领上一条的
+    计划 —— §204.4），所以形状必然是「循环内设一次 + 循环内 finally 清一次」= 2。
+    与之对照，`ctx.report_id` 是**整次投递**有效的（一份容器对本次投递每条关联都相同），
+    所以它是「循环外设一次 + 外层 finally 清一次」，也恰是 2，但那 2 处的位置不能互换。
+
+    R-1 T3 落地时这里红过一次：T3 在外层 finally 里顺手又清了一次 plan_id（把计数顶成 3）。
+    **修法是把外层那一句删掉，不是把这个数放宽成 3**（已按此修，见 services.py 外层 finally
+    的注释）。理由不是洁癖：外层多一句清除会让这条门**失去判别力** —— 真把里面那条
+    `finally: ctx.plan_id = None` 删掉（那正是本条要防的 bug），计数会从 3 回到 2，
+    门反而变绿。守住 2 才守得住它想防的那个错认领。
+    """
     tree = ast.parse(_src("modules/testplan/services.py"))
     func = next(n for n in ast.walk(tree)
                 if isinstance(n, ast.AsyncFunctionDef) and n.name == "plan_execute")
@@ -123,8 +136,11 @@ def test_plan_execute_assigns_ctx_plan_id_twice_and_reads_zero() -> None:
         else:
             reads += 1
     assert assigns == 2, (
-        f"plan_execute 里 ctx.plan_id 赋值 {assigns} 处（应为 2：设 + finally 清）；"
-        "设而不清会让『第 2 条跳过、第 3 条错认领第 1 条的计划』（§204.4 逐条设、跑完清）")
+        f"plan_execute 里 ctx.plan_id 赋值 {assigns} 处（应为 2：**逐条设 + 逐条清**，"
+        "两处都在循环体内）；设而不清会让『第 2 条跳过、第 3 条错认领第 1 条的计划』"
+        "（§204.4 逐条设、跑完清）。若你是在外层 finally 加了一句防御性的清除才红："
+        "**删掉那一句**，别把这个数放宽成 3 —— 外层多清一次会让本条失去判别力，"
+        "理由逐字见本函数 docstring 末段。")
     assert reads == 0, "plan_execute 不该读 ctx.plan_id，只负责设/清；读它的应是各域 handler"
 
 

@@ -3777,9 +3777,12 @@ async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) ->
 
     1. **不 commit、不 rollback。** 调用方拥有事务，而两条来路的调用方**不是同一层**：
        `plan_execute` 末尾自己 commit（它要按投递逐条提交，见该函数末尾的逐条提交段）；
-       `plan_run_terminal` 这条路经 `app/shared/plan_terminal.py`，**那座桥在 handler 返回
-       之后 commit、抛错时 rollback**（本函数只 flush 的语义不变）。这里 commit 会把调用方
-       还没投影完的别的写入一起提交掉；rollback 更糟 —— 会把人家待提交的写吞掉。
+       `plan_run_terminal` 这条路经 `app/shared/plan_terminal.py`，**那座桥用 savepoint 包住
+       本函数的写、RELEASE 之后再 commit**（本函数只 flush 的语义不变）。这里 commit 会把
+       调用方还没投影完的别的写入一起提交掉；rollback 更糟 —— 会把人家待提交的写吞掉。
+       **尤其不要「顺手在本函数里 commit 一下」**：桥的 savepoint 只能回滚到它自己那次
+       RELEASE 之前，本函数内部一旦 commit 过，半份聚合就成了 savepoint 也撤不回的事实，
+       而那次异常仍会被桥吞成一行日志 —— 一份算错却标着「已跑完」的报告。
     2. **不碰 `name` / `created_by` / `run_info` / `components`。** 前三格是历史事实
        （谁在什么时候用什么配置投的），`components` 是区块树。收尾只许改「按事实现算」
        的那些格。
