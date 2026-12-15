@@ -21,7 +21,7 @@ import { modeBadge } from "../adb/AdbDebugPanel";
 import { useAuth } from "../auth/store";
 import { usePilot } from "../agent/store";
 import { can, patternsForProject } from "../auth/perms";
-import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary } from "../api/report";
+import { reportApi, type ReportDetail as ReportDetailData, type ReportStepSummary, type StepKnownIssue } from "../api/report";
 import { subjectHref, subjectReadPerm } from "../shared/subjectRoute";
 import { ApiErr } from "../api/client";
 import { sceneApi } from "../api/scene";
@@ -50,6 +50,10 @@ import { decideCanvasMode, defectEntryAvailability, rerunStepAvailability } from
 // 放这里而不是页头：对照是「这一步」的属性，页头那两颗钮（重跑这一条 / 重跑本次全部失败）
 // 管的是整场执行，把单步的入口摆到那里会读成"重跑完再对照"的一条流水线。
 import StepCompareModal from "./StepCompareModal";
+// D682 ⑤：失败步「标记为已知问题」——右栏那颗钮 + 说明 + 左树徽标（判断住在 ./knownIssueState）。
+// 不放卡头而放正文顶部：已标的那条说明要第一眼可见，而卡头那一格已经被两颗钮占满。
+import StepKnownIssueToggle, { StepKnownIssueBadge } from "./StepKnownIssue";
+import { markAt } from "./knownIssueState";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
 
@@ -163,6 +167,8 @@ function childKeys(steps: ReportStepSummary[]): Map<string, ReportStepSummary[]>
 function StepTree(props: {
   steps: ReportStepSummary[]; active: string | null; onPick: (k: string) => void;
   hints: Record<string, StepTreeHint>;
+  /** D682 ⑤：这一场执行的所有「已知问题」标记（用来给失败的行挂「已知」徽标）。 */
+  marks: StepKnownIssue[];
 }) {
   const byParent = useMemo(() => childKeys(props.steps), [props.steps]);
   const rows: Array<{ s: ReportStepSummary; depth: number; parentKind: string | null }> = [];
@@ -210,6 +216,8 @@ function StepTree(props: {
                 {(s.pass_rows ?? 0) + "/" + s.total_rows}
               </Typography.Text>
             )}
+            {/* D682 ⑤：已认过的失败在导航里就说出口（判断与整句见 StepKnownIssue/knownIssueState）。 */}
+            <StepKnownIssueBadge rows={props.marks} stepKey={s.step_key} />
             <Tag color={m.color} style={{ marginInlineEnd: 0 }}>{m.label}</Tag>
           </div>
         );
@@ -387,6 +395,27 @@ function Detail() {
     return () => { dead = true; if (timerRef.current) clearTimeout(timerRef.current); };
   }, [fetchOnce]);
 
+  // D682 ⑤：这一步被认成已知问题了吗。真相只有服务端那一份（report.known_issues），
+  // 这里那一格是它的镜像 + 本地刚写完的那一次：
+  // · 载荷换了（首次装载 / running 报告的轮询）⇒ 整份跟服务端走，别人的标记也这样进来；
+  // · 人刚标完 / 撤销完 ⇒ 就地改这一行，不重拉报告。
+  // 不重拉的理由是副作用：重拉会换掉 summary_graph 的对象引用，下面 :392 那条
+  // 「引用变了才灌画布」的守卫必然放行 ⇒ setActive(null) ⇒ 人刚标完右栏的选中步就没了。
+  const [marks, setMarks] = useState<StepKnownIssue[]>([]);
+  const marksSrcRef = useRef<StepKnownIssue[] | null>(null);
+  useEffect(() => {
+    const src = report?.known_issues ?? null;
+    if (src === marksSrcRef.current) return; // 同一份载荷（同一轮询/同一次渲染）不覆盖本地那笔
+    marksSrcRef.current = src;
+    setMarks(src ? [...src] : []);
+  }, [report]);
+  const applyMark = useCallback((stepKey: string, rowNo: number, row: StepKnownIssue | null) => {
+    setMarks((prev) => {
+      const next = prev.filter((m) => !(m.step_key === stepKey && (m.row_no ?? 0) === rowNo));
+      return row ? [...next, row] : next;
+    });
+  }, []);
+
   // 只读画布装载：summary_graph 变化才灌（每次轮询都换引用会白白重算布局）
   const sgRef = useRef<unknown>(undefined);
   useEffect(() => {
@@ -486,6 +515,11 @@ function Detail() {
   // 无 defect:defect:create → 整钮**不渲染**（写入口隐藏不是禁用，同 canRerun / canShare）；
   // 有权限但当前选中的步还不可提 → disabled + Tooltip 说原因（禁而不说就是假门）。
   const canCreateDefect = can(perms, "defect:defect:create");
+  // D682 ⑤：「标记为已知问题」的写位。选 `api:run:update` 与两个候选位的账算在后端
+  // `compare_services.py`（:read 会让只读角色改数据；known_issue 这种非词表动词会让 MEMBER
+  // 整个拿不到，而「这一步我们认过了」正是测试工程师天天要做的事）。
+  // 缺位 ⇒ 两颗写钮不渲染，但**已标的那条说明照样画**：读它是排查用的事实，不是写权限的奖品。
+  const canWriteKnownIssue = can(perms, "api:run:update");
   // 传给草稿的步 = 选中步的 row_no=0 汇总行。这不是「挑了一行」而是后端口径：
   // `report_get` 把数据集步**折叠成一个节点**、row_no>0 只贡献 pass_rows/total_rows
   // （backend/app/modules/execution/report_services.py:357-383），所以「这一步没过」
@@ -834,7 +868,7 @@ function Detail() {
         <Card size="small" title="步骤" style={{ width: 300, flex: "0 0 300px" }}
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤清单">
-            <StepTree steps={report.steps} active={active} hints={treeHints}
+            <StepTree steps={report.steps} active={active} hints={treeHints} marks={marks}
               onPick={(k) => { setActive(k); sceneApiStore.getState().select(k); }} />
           </ScrollArea>
         </Card>
@@ -938,6 +972,18 @@ function Detail() {
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤详情">
           <div data-testid="report-step-detail" style={{ padding: 12 }}>
+            {/* D682 ⑤：「标记为已知问题」。摆在**正文最上方、取数状态之前**，两个理由：
+                · 已标的那条说明必须第一眼可见 —— 它最要紧的读者是下一个打开这份报告的人，
+                  不是标它的人（判断与全部取舍见 ./knownIssueState 与 ./StepKnownIssue 文件头）；
+                · 明细**取不到**时这块照样要能出现（标记只写 (run_id,step_key,row_no) + 一句人话，
+                  与明细在不在无关），所以它不能待在下面那个 `{stepData && …}` 分支里。
+                这颗钮与隔壁「提缺陷」的差别在权限层之外还多一层：它按「这一步没过」自我隐藏
+                （通过的步骤挂一颗「标记已知问题」永远点不亮，比少一颗更吵）。 */}
+            <StepKnownIssueToggle projectId={pid} runId={id!} stepKey={active}
+              rowNo={activeStep0?.row_no} selected={activeStep0 ? { status: activeStep0.status } : null}
+              canWrite={canWriteKnownIssue} mark={markAt(marks, active, activeStep0?.row_no)}
+              onApplied={applyMark} />
+            <div style={{ height: 10 }} />
             {step.kind === "loading" && <Spin size="small" data-testid="report-step-loading" />}
             {step.kind === "error" && (
               // 「取不到」不许演成「正在取」：左栏选中态不动，右栏如实报错。

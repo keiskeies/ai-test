@@ -1,7 +1,7 @@
 // 报告中心查询面（§11.4.15/§11.4.16）：列表 + 详情 + 单步明细。
 // 出参手写的原因与 api.ts 相同：后端 report_* 返回类型标注为 BaseModel，
 // OpenAPI 里 200 响应是 unknown（schema.d.ts 提不出行类型），入参 query 仍引生成物。
-import { get } from "./client";
+import { del, get, post } from "./client";
 import type { operations } from "./schema";
 import type { Page } from "./api";
 
@@ -48,6 +48,22 @@ export interface ReportStepSummary {
   total_rows: number | null;
 }
 
+/** D682 ⑤「标记为已知问题」（S-1）：这一步这一次的失败，人已经认过了。
+ *  平铺在报告载荷里、不折进 `steps`：`steps` 是**按节点折叠**的形状（数据集步的
+ *  row_no 恒 0、只贡献 pass_rows/total_rows），而标记是**逐行**事实 —— 逐行的事实
+ *  装进逐节点的形状里就只有两种错法（丢掉 row_no>0 的标记，或给每个节点配一个数组）。
+ *  `marked_by` 是 id、`marked_by_name` 是后端 join 出的姓名：人是可能被删的，那时姓名
+ *  是 null 而不是把一串 uuid 顶到界面上（后端 compare_services._mark_out 同一口径）。 */
+export interface StepKnownIssue {
+  step_key: string;
+  row_no: number;
+  note: string | null;
+  marked_by: string;
+  marked_by_name: string | null;
+  /** 裸串（无偏移），与同载荷的 started_at / finished_at 同形状 —— 渲染一律走 shared/timefmt。 */
+  marked_at: string | null;
+}
+
 /** 详情（ReportGetOut）：summary_graph/steps/artifacts 全部来自执行时快照（§14 自包含）。 */
 export interface ReportDetail {
   id: string;
@@ -73,6 +89,11 @@ export interface ReportDetail {
   pass_rate: number | null;
   summary_graph: Record<string, unknown> | null;
   steps: ReportStepSummary[];
+  /** D682 ⑤：这一步被谁认成已知问题（空数组 = 没人标过，不是「取不到」）。
+   *  后端恒发这个键（report_services.ReportGetOut.known_issues 有 default_factory），
+   *  所以这里不是可选字段 —— 写成 `?` 会让每个读它的地方多一个 `?? []`，
+   *  而那个 `?? []` 从此没人能验证它挡的是哪种真实情况。 */
+  known_issues: StepKnownIssue[];
   artifacts: Array<{
     step_key: string | null;
     kind: string;
@@ -184,4 +205,36 @@ export const reportApi = {
     const { run_id, ...rest } = q;
     return get<RunStepCompare>("/runs/" + enc(run_id) + "/step-compare?" + qs(rest), { silent: true });
   },
+
+  /** D682 ⑤：把这一步的失败认成「已知问题」。**只记操作人与备注**——通过率、运行状态、
+   *  `fake_error` 一律不动（业主 2026-12-15 裁定「新列不改口径」，后端由
+   *  tests/test_d682_step_known_issue.py ① 钉成断言，前端这边因此也不许跟着刷任何统计）。
+   *  再标一次 = 改备注（后端幂等，操作人保持最早那个人），不是叠一条、也不是 409。
+   *  权限位 `api:run:update`：缺位时那颗钮**不渲染**（写入口隐藏不是禁用），所以这里
+   *  不为 403 特判 —— 真拿到 403 就该让人看到后端那句原话（权限刚被收走这种情况）。 */
+  markKnownIssue: (q: { project_id: string; run_id: string; step_key: string; row_no?: number; note?: string | null }) => {
+    const { run_id, ...body } = q;
+    return post<StepKnownIssueResult>("/runs/" + enc(run_id) + "/steps/" + enc(q.step_key) + "/known-issue", body);
+  },
+
+  /** 撤销标记。后端幂等（本来没标也回 200 + marked=false），所以调用方不必先确认标过没标过。
+   *  带体 DELETE 是本仓的入参约定（project_id 从 body 读，见 client.ts:125），不是后端特例。 */
+  clearKnownIssue: (q: { project_id: string; run_id: string; step_key: string; row_no?: number }) => {
+    const { run_id, ...body } = q;
+    return del<StepKnownIssueResult>("/runs/" + enc(run_id) + "/steps/" + enc(q.step_key) + "/known-issue", body);
+  },
 };
+
+/** 标/销两个端点的出参（后端 KnownIssueOut，两个端点同一个模型）。
+ *  `marked` 是**这次调用之后**的状态：标 ⇒ true、销 ⇒ false。留着而不是让调用方自己推断，
+ *  是因为撤销幂等 —— 「我发了撤销」推不出「本来标着吗」，而界面要区分的是现在的状态。 */
+export interface StepKnownIssueResult {
+  ok: boolean;
+  step_key: string;
+  row_no: number;
+  marked: boolean;
+  note: string | null;
+  marked_by: string | null;
+  marked_by_name: string | null;
+  marked_at: string | null;
+}
