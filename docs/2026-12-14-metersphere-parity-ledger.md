@@ -50,15 +50,33 @@ MS 的端点里有大量同一功能的 CRUD 拆分与 xpack 桥接，我们的 
 ## 2. 三个结构性事实（决定"完整复刻"这四个字能承诺到什么程度）
 
 1. **MS 有一整套企业版功能，这份源码里没有实现。** `D:/item/metersphere` 里企业版只剩
-   `framework/sdk-parent/xpack-interface` 这个**桥接**模块（49 个 java，几乎全是纯接口），
-   `x-pack/services/*` 一个都不在。所以「照源码复刻」物理上覆盖不到工作空间治理、
-   企业报表/定时邮件、外部平台同步这些**由桥接接口指向**的能力 ——
-   要做只能是**按产品语义自研**，不是抄实现。台账里凡标 `企业版` 的 G 都是这一类。
+   `framework/sdk-parent/xpack-interface` 这个**桥接**模块，字面的 `x-pack/` 目录 `find`
+   不到（`find . -maxdepth 2 -type d -name "x-pack*"` 零命中）。
+   2026-12-15 重数了这个模块的 49 个 `.java`：**12 个** 是 `interface`/注解、
+   **31 个** 在 `dto/` `request/` 下是数据壳、剩下 **6 个** 带类体：
+   `config/LicenseInterceptor`、`license/controller/LicenseValidateController`、
+   `license/model/License`、`resourcepool/controller/ValidQuotaResourcePoolController`、
+   `resourcepool/engine/provider/ClientCredential`、
+   `resourcepool/service/ValidQuotaResourcePoolService`。
+   ⇒ 所以「照源码复刻」覆盖不到的是**这 6 个类指向而实现缺席**的那些能力（许可校验本体、
+   资源池调度引擎），以及**接口在、无实现子类**的能力（`IssuesPlatform` 只有
+   `LocalAbstractPlatform` 空壳与 `TapdPlatform` 真实现 ⇒ Jira / 禅道 / AzureDevops 三个平台）。
+   旧版这句还列着「企业报表/定时邮件、外部平台同步」两整项 —— 前者经 §6.5 修正④ 已证在
+   社区侧（`report-stat` 整个模块 + 无许可门），后者只剩三个平台成立 ⇒ 别再照抄这句。
+   「台账里凡标 `企业版` 的 G 都是这一类」同样过期：2026-12-15 之后全表只有 G20 的
+   半边（Jira/禅道/AzureDevops）还带这个判级，见 §3 那行。
    **两处已核实的修正（2026-12-14 重量，别照抄旧结论）**：
-   ① **配额不在其列** —— `QuotaController` / `BaseQuotaService`（14 个 public 方法）/
-   `QuotaManagementService` 全在社区侧源码里，走 `@RequiresPermissions(SYSTEM_QUOTA_*)`
-   权限门而不是 license 门，G25 属「可读源码、可对齐语义」而非「覆盖不到」；
-   xpack-interface 里唯一的带实现类 `ValidQuotaResourcePoolService` 也只是拿配额过滤资源池。
+   ① **配额不在其列** —— `framework/sdk-parent/sdk/…/quota/controller/QuotaController.java`
+   / `quota/service/BaseQuotaService.java` / `quota/service/QuotaManagementService.java`
+   全在社区侧源码里，门在 **controller** 上的 `@RequiresPermissions(SYSTEM_QUOTA_*)`
+   （:33/:44/:62 等）而不是 license 门，G25 属「可读源码、可对齐语义」而非「覆盖不到」；
+   配额那侧唯一沾到 xpack 的实现是 `resourcepool/service/ValidQuotaResourcePoolService`，
+   而它也只是拿配额过滤资源池，不是配额管理本体。
+   （旧版这行写「xpack-interface 里**唯一**的带实现类」，2026-12-15 重量为假：那个模块里
+   带类体的 `class` 有一大把，`license/controller/LicenseValidateController` 也算 ——
+   只是绝大多数是 `dto`/`request` 数据壳。收窄成「配额那侧唯一沾到的」才是真话。）
+   （旧版还带过一个「`BaseQuotaService` 14 个 public 方法」的计数，同次重量
+   复现成 13、且换一把 grep 就变 ⇒ 计数删掉，只留路径。理由见 §6.5 修正③④⑤。）
    ② **ui-test 模块不是反编译产物** —— `ui-test/` 有 597 个真 `.java`、零反编译水印
    （`Decompiled by`/`CFR` 全仓零命中）；带编译字节码的是 `ui-test-app/`（721 个 `.class`、
    零 java），那是发行包不是源码缺失。
