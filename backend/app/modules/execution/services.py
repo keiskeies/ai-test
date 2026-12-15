@@ -149,6 +149,12 @@ async def settle_dead_run(db, rec: RunRecord) -> bool:
         return False
     if alive:
         return False
+    # R-1 T3：这一腿也是终态（把 running 判成 error），所以也要通知计划域。
+    # **在 commit 之前把 report_id 取成标量**：`rec` 是调用方 session 上的 ORM 实例，
+    # commit 之后再触它的属性会走一次刷新（本仓 session 是 expire_on_commit=False，
+    # 取值本身不会炸 MissingGreenlet，但一次「藏在通知条件里」的隐式重取会让这条腿的
+    # 读依赖变得看不出来源；先取标量是全仓 commit 边界的既有写法，见 scenario_run 同句）。
+    report_id = rec.report_id
     rec.status = "error"
     rec.error = "执行进程中断"
     # D422：与 status/error 同刻归因——这一腿的定论句就是词表 interrupted 规则的信号
@@ -156,6 +162,15 @@ async def settle_dead_run(db, rec: RunRecord) -> bool:
     rec.failure_kind = classify_failure(status="error", message=rec.error)
     rec.finished_at = datetime.now(UTC).replace(tzinfo=None)
     await db.commit()
+    if report_id:
+        # 只在带容器时通知：非计划 run（直跑/调试）占绝大多数，每次死进程收敛都去桥里
+        # 转一圈会让 warning 日志淹掉真正的问题。判据用 run 行自己那一格，不用 ctx ——
+        # 这一腿**没有 ctx**（读的是 rec 行），而且执行核不许认识计划域：契约 4 禁止
+        # execution import 任何 app.modules，`app.shared.plan_terminal` 是纯 REGISTRY 名字桥
+        # （不 import testplan ⇒ 传递闭包也干净），这是本模块唯一允许的跨域出口。
+        from app.shared.plan_terminal import notify_plan_run_terminal
+
+        await notify_plan_run_terminal(db, rec.id)
     return True
 
 

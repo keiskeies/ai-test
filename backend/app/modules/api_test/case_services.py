@@ -506,6 +506,17 @@ async def _run_case_once(ctx, project_id: str, case_id: str, env_id: str | None)
         report_id=ctx.report_id)
     await ctx.db.commit()
 
+    # R-1 T3：api_case 是**同步**执行的（没有 worker、save_run 之后就是终态），所以它不进
+    # 事件漏斗，直接在 commit 之后通知一次。这是五个调用点里唯一不挂在 `_publish`/`publish`
+    # 上的一个 —— 本域的 run_end 语义就是这一行 commit（save_run 已把终态写进 rec.status）。
+    # 位置在 commit 之后、sync_automation_case_status 之前：那个回填读的是 run 行，与报告
+    # 收尾互不依赖，但两者都必须排在 commit 之后（裁决 10）。非计划的直跑/调试也走到这里
+    # ——接收端按 run 行的 report_id 自行判无关并返回，不在此处加条件（加了就是替接收端
+    # 决定它读得到什么，而 ctx.report_id 与 run 行的值漂移时，这种「优化」正好会漏掉该收尾的）。
+    from app.shared.plan_terminal import notify_plan_run_terminal
+
+    await notify_plan_run_terminal(ctx.db, rec.id)
+
     # D292：接口用例是同步执行的（没有 worker），回填也必须在这里做。
 
     # D325：状态直接取 rec.status（save_run 已定稿），不再从 result 重推一遍——

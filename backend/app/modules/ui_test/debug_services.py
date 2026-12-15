@@ -300,8 +300,21 @@ async def _release_lease(bus: Any, run_id: str, owner: str) -> None:
 
 
 async def _publish(db: Any, bus: Any, run_id: str, type_: str, payload: dict) -> None:
-    """先落 run_event + commit 再广播（R47 顺序）；与 scenario events 同信封形状。"""
+    """先落 run_event + commit 再广播（R47 顺序）；与 scenario events 同信封形状。
+
+    R-1 T3：`run_end` 这一腿在 commit 之后问一次计划域「我这批是否收口了」。三个条件缺一不可：
+
+    - **只在 `run_end`**：run 的终态只随这一条事件落（中间步骤事件也走本函数，
+      每条都通知的话一份报告会重算 N 遍聚合，而中间那些时刻算出来的都是半截数）。
+    - **在函数内部那次 commit 之后**：这次 commit 同时落 run_event **和**调用方刚改的
+      `rec.status`（同一个 session），所以它是「终态已在库里」的证人。收尾读 run 行算七个
+      计数，通知早于 commit 就读到旧状态 —— 算出旧数还把报告标成已收口。
+    - **经 shared 的名字桥**：本模块不许 import testplan（契约 1 零横向 import），而吞点
+      只有桥里那一处（裁决 4/9），这里不加 try/except。
+    """
     from sqlalchemy import func
+
+    from app.shared.plan_terminal import notify_plan_run_terminal
 
     last = await db.scalar(select(func.max(RunEvent.seq)).where(RunEvent.run_id == run_id))
     ts = _now()
@@ -309,6 +322,8 @@ async def _publish(db: Any, bus: Any, run_id: str, type_: str, payload: dict) ->
                    ts=ts)
     db.add(row)
     await db.commit()
+    if type_ == "run_end":
+        await notify_plan_run_terminal(db, run_id)
     await bus.publish("run." + run_id, {"seq": row.seq,
                                         "ts": ts.replace(tzinfo=UTC).isoformat(),
                                         "type": type_, "payload": payload or {}})

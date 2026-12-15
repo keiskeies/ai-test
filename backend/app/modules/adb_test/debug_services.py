@@ -277,8 +277,16 @@ async def _release_lease(bus: Any, run_id: str, owner: str) -> None:
 
 
 async def _publish(db: Any, bus: Any, run_id: str, type_: str, payload: dict) -> None:
-    """先落 run_event + commit 再广播（R47 顺序）；与 scenario events 同信封形状。"""
+    """先落 run_event + commit 再广播（R47 顺序）；与 scenario events 同信封形状。
+
+    R-1 T3：`run_end` 这一腿在 commit 之后经名字桥问一次计划域「我这批是否收口了」。
+    三个条件（只在 run_end / 在 commit 之后 / 吞点只在桥里）与 ui_test 的 `_publish`
+    逐字同口径 —— 那一份的理由写在 `ui_test/debug_services._publish` 的 docstring，
+    两份必须一起改（本函数与它是同一段逻辑的两个域副本，两份各写一份理由就会漂）。
+    """
     from sqlalchemy import func
+
+    from app.shared.plan_terminal import notify_plan_run_terminal
 
     last = await db.scalar(select(func.max(RunEvent.seq)).where(RunEvent.run_id == run_id))
     ts = _now()
@@ -286,6 +294,8 @@ async def _publish(db: Any, bus: Any, run_id: str, type_: str, payload: dict) ->
                    ts=ts)
     db.add(row)
     await db.commit()
+    if type_ == "run_end":
+        await notify_plan_run_terminal(db, run_id)
     await bus.publish("run." + run_id, {"seq": row.seq,
                                         "ts": ts.replace(tzinfo=UTC).isoformat(),
                                         "type": type_, "payload": payload or {}})

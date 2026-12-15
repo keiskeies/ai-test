@@ -46,7 +46,21 @@ def _envelope(row: RunEvent) -> dict[str, Any]:
 
 async def publish(db: Any, run_id: str, type_: str, payload: dict | None = None, *,
                   bus: Any = None) -> dict:
-    """先落 run_event + commit，再广播。返回事件信封（即 SSE 的一帧内容）。"""
+    """先落 run_event + commit，再广播。返回事件信封（即 SSE 的一帧内容）。
+
+    R-1 T3：`run_end` 这一腿在 commit 之后经名字桥问一次计划域「我这批是否收口了」。
+    三个条件（只在 run_end / 在 commit 之后 / 吞点只在桥里）与 ui_test 的 `_publish`
+    逐字同口径，那一份的理由写在 `ui_test/debug_services._publish` 的 docstring。
+
+    挂在这里（本域的**漏斗**）而不是十几处终态写点各挂一次，是裁决 9 的裁定：本域把
+    run 终态写进 run_record 的地方有 `run_graph` 正常腿、`run_graph` 取消腿、
+    `orchestration._run_claimed` 的两条腿、`run_single_step` 的炸穿腿……逐点挂必漏一处，
+    而漏的那一处表现是「某类失败的报告永远转圈」——正是本刀要消灭的东西。反过来挂在
+    漏斗上，任何一条**发了 run_end** 的终态都必然被通知；一条不发 run_end 的终态写点
+    （形状门的那半截 (a)）当场红。
+    """
+    from app.shared.plan_terminal import notify_plan_run_terminal
+
     if bus is None:
         bus = get_bus()
     last = await db.scalar(select(func.max(RunEvent.seq)).where(RunEvent.run_id == run_id))
@@ -54,6 +68,8 @@ async def publish(db: Any, run_id: str, type_: str, payload: dict | None = None,
                    ts=_now())
     db.add(row)
     await db.commit()  # 提交后本行对其他 session 可见，重放与直播看到的是同一真相
+    if type_ == "run_end":
+        await notify_plan_run_terminal(db, run_id)
     env = _envelope(row)
     await bus.publish("run." + run_id, env)
     return env
