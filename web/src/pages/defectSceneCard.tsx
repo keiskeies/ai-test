@@ -1,13 +1,20 @@
 // 缺陷详情的「执行现场」卡（S-1 / D682）。
 //
-// 为什么单独一个文件：defectDetail.tsx 已经 613 行，而这张卡有**五种状态**各自的文案与
-// 三种内容形状（断言表 / 请求响应摘要 / 截图），塞进去会把详情页的读体淹掉；
+// 为什么单独一个文件：defectDetail.tsx 已经六百多行（**刻意不写死行数** —— 这种数字每次
+// 有人动详情页就过期一次，而过期注释比没注释更误导），而这张卡有**五种状态**各自的文案与
+// 四种内容形状（失败原因 / 断言表 / 请求响应摘要 / 截图），塞进去会把详情页的读体淹掉；
 // 独立成文件也才有它自己的单测（五种状态逐条钉，见 defectSceneCard.test.tsx）。
+//
+// 读体之前先记住一件事：`step.detail` 有**两种形状**，只看一种会把另一种画成假空。
+// HTTP/场景步 = `{request, response, assertions}`；UI/ADB 用例的汇总节点 =
+// `{commands[], artifacts[], vars, error}`，那里 assertions 恒空、断言住在各条命令里、
+// 制品（含 reason）住在摘要里。本轮真浏览器走查量到的四个缺陷全部长在「只按第一种写」上
+// （断言表空、截图腿空、制品名切错、失败原因没人说），所以改这张卡时**两种都要量**。
 //
 // 这张卡回答的是「**这一次**、**这一步**、期望什么、实际什么」——
 // 缺陷本身说的是「这个用例有问题」，而人点开缺陷时真正想追回的是前者。
 import { useEffect, useState } from "react";
-import type { HTMLAttributes, ReactNode } from "react";
+import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Space, Table, Tag, Tooltip, Typography } from "antd";
 import { STATUSES, vocabMeta } from "../shared/runVocab";
@@ -16,6 +23,10 @@ import { defectApi, type DefectScene, type DefectSceneArtifact } from "../api/de
 import { ApiErr } from "../api/client";
 import { fmtTime } from "../shared/timefmt";
 import { fetchArtifactBlob } from "../shared/artifactSrc";
+// 断言行与制品 ref 的换算只有一份（ui/debugRows.ts，报告页与调试面板共用）：
+// 现场卡自己另写一遍「怎么从 commands 里收集断言」「怎么把 ref 切成制品名」，
+// 就是给「报告页有、现场卡没有」这类分叉留第二把尺子（本次实测到的两个缺陷都长在这上面）。
+import { artifactName, assertionRows, cmdLabel } from "../ui/debugRows";
 
 /** 断言行。后端 `run_step_result.detail["assertions"]` 的元素形状，唯一真相源是
  *  `backend/app/shared/assertions.py:92` 的 `_row()`：
@@ -31,22 +42,51 @@ type SceneAssert = {
   passed?: unknown; error?: unknown; scope?: unknown;
 };
 
-/** detail 里本页用得上的三样。取未知形状一律「先判是不是对象/数组」，不假设后端一定带 ——
+/** detail 里本页用得上的四样。取未知形状一律「先判是不是对象/数组」，不假设后端一定带 ——
  *  `detail` 是 JSON 列，缺键是常态不是异常（断言步才有 assertions，纯 HTTP 步只有 request/response）。 */
 function detailOf(scene: DefectScene): {
   assertions: SceneAssert[]; request: Record<string, unknown> | null; response: Record<string, unknown> | null;
+  /** 用例类汇总节点（ui_case / adb_case）这一步的失败原因：命令级 message 里的那句话。
+   *  空数组 = 这一步没有「失败却带原因」的命令行，不画这一栏（不编一句原因）。 */
+  stepErrors: string[];
 } {
   const d = scene.step?.detail;
-  if (!d || typeof d !== "object") return { assertions: [], request: null, response: null };
+  if (!d || typeof d !== "object") {
+    return { assertions: [], request: null, response: null, stepErrors: [] };
+  }
   const a = d["assertions"];
   const req = d["request"];
   const res = d["response"];
+  const cmds = Array.isArray(d["commands"]) ? (d["commands"] as Record<string, unknown>[]) : [];
+  // UI/ADB 用例的汇总节点：assertions 那一键恒为空，断言住在 detail.commands 各条里
+  // （实测：一条 4 命令的 UI 用例，节点 detail.assertions 是 []，s2/s3 两条各带 1 行断言）。
+  // 判据与取法都**照报告页抄**：那边给同一个节点画断言表用的就是 `assertionRows(detail.commands)`
+  // （reportDetail.tsx 的 uiAssertRows），提缺陷草稿取断言也走同一个函数（:671）。
+  // 现场卡读另一套判据的结果就是本次实测到的那种假空：报告页有断言表、现场卡一张空表。
+  const isCaseSummary = scene.step?.kind === "ui_case" || scene.step?.kind === "adb_case";
+  const assertions = isCaseSummary
+    ? (assertionRows(cmds) as SceneAssert[])
+    : (Array.isArray(a) ? (a as SceneAssert[]) : []);
+  // 失败原因：命令行的 message（引擎把 `RuntimeError: 定位器…没找到，超时 10s` 这类原文写在这里）。
+  // 不取「最后一条」而是取**全部失败行**，再交给 render 侧收口：一次跑挂两条命令时只说一条
+  // 就是拿半句冒充全貌，而这两句往往讲的是不同的事（一条超时、一条断言不符）。
+  const stepErrors = isCaseSummary
+    ? cmds.filter((c) => c && (c.status === "error" || c.status === "fail")
+        && typeof c.message === "string" && (c.message as string) !== "")
+      .map((c) => String(c.message))
+    : [];
   return {
-    assertions: Array.isArray(a) ? (a as SceneAssert[]) : [],
+    assertions,
     request: req && typeof req === "object" ? (req as Record<string, unknown>) : null,
     response: res && typeof res === "object" ? (res as Record<string, unknown>) : null,
+    stepErrors,
   };
 }
+
+/** 单行截断（全站没有这一条的共享 class，各页各写一份 inline，见 styles.css 里那批同类）。
+ *  这里抽成一个常量只因为「项」那一列要用在**两个** div 上（类型一行、path 一行），
+ *  同一份三行样式抄两遍就是给「改了上面忘了下面」留口子。 */
+const ELLIPSIS_LINE: CSSProperties = { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" };
 
 /** JSON 值 → 一行可读文本。断言的 expected/actual 后端是任意 JSON：字符串要能直接读出来
  *  （不带引号），对象要看得出形状。与报告页同款走 JSON.stringify，但字符串特判一次，
@@ -72,7 +112,10 @@ function SceneShot({ runId, projectId, art }: {
     setUrl(null); setErr(null);
     void (async () => {
       try {
-        const u = await fetchArtifactBlob(runId, art.ref, { projectId, silent: true });
+        // artifactName 不是防御性洁癖：ref 的真实形状是 `{run_id}/{uuid}.png`（实测），而制品端点
+        // 认的是 URL 路径里那一段文件名。整根 ref 当 name 传进去等于要 `.../artifacts/{run}/{run}%2F{uuid}.png`
+        // ⇒ 404，图永远出不来。报告页取同一批字节时切的就是这一刀（debugRows.artifactName）。
+        const u = await fetchArtifactBlob(runId, artifactName(art.ref), { projectId, silent: true });
         obj = u;
         if (alive) setUrl(u);
       } catch (e) {
@@ -86,10 +129,18 @@ function SceneShot({ runId, projectId, art }: {
     return <Typography.Text type="secondary" className="tp-text-sm">{art.ref}：{err}</Typography.Text>;
   }
   if (url === null) return <Typography.Text type="secondary" className="tp-text-sm">截图加载中…</Typography.Text>;
+  // reason 是这张图**为什么**被拍（「命令失败自动截图」/「整案终态截图」，ui_core 的制品摘要带的）。
+  // 必须标出来：同一次失败常留两三张**内容几乎一样**的 PNG（实测这一步就是两张 270469 字节的
+  // 同图不同 ref），不标来源时它们看起来就是同一张图被画了两遍。报告页也是这么标的。
   return (
-    <img src={url} alt={art.ref} data-testid="defect-scene-shot"
-      style={{ maxWidth: "100%", maxHeight: 200, borderRadius: "var(--tp-radius-md)",
-        border: "1px solid var(--tp-split)" }} />
+    <Space direction="vertical" size={2}>
+      <img src={url} alt={art.ref} data-testid="defect-scene-shot"
+        style={{ maxWidth: "100%", maxHeight: 200, borderRadius: "var(--tp-radius-md)",
+          border: "1px solid var(--tp-split)" }} />
+      <Typography.Text type="secondary" className="tp-text-sm" data-testid="defect-scene-shot-reason">
+        {art.reason ?? "截图"}
+      </Typography.Text>
+    </Space>
   );
 }
 
@@ -200,27 +251,58 @@ export default function DefectSceneCard({ projectId, defectId }: { projectId: st
       </Space>
     );
   } else {
-    const { assertions, request, response } = detailOf(scene);
+    const { assertions, request, response, stepErrors } = detailOf(scene);
+    const kind = scene.step?.kind;
+    // 断言类型的中文按**域**取，判据不在本页另立：UI/ADB 汇总节点的断言行 type 是命令类型
+    // （实测 `assert_element`），它只在 ui/commands.ts / adb/commands.ts 那两张表里，
+    // 拿接口域的 ASSERT_TYPES 去认会直出裸码 —— 而同一份数据在报告页的断言卡里写的是
+    // 「断言元素」（那边交的就是 cmdTableFor，reportDetail.tsx:1037）。
+    // cmdLabel 是全仓唯一一处「哪个域用哪张表」，查不到就原样出原码（宁可生码，不可撒谎）。
+    const typeLabel = (kind === "ui_case" || kind === "adb_case")
+      ? (t: string) => cmdLabel(kind, t)
+      : assertTypeLabel;
     const shots = (scene.artifacts ?? []).filter((a) => a.kind === "SCREENSHOT");
     body = (
       <Space direction="vertical" size={10} style={{ width: "100%" }}>
         {head()}
+        {/* 用例类汇总节点的失败原因只住在这里（命令行 message）。不加这一栏，这张卡对
+            实测那条缺陷会画成「两步断言都 ✓ + 两张截图」却从头到尾没说为什么失败 ——
+            失败的命令（s4）本身 assertions 为空，断言表全绿是它的真实内容，不是 bug，
+            但「全绿的表 + 一句都没说」读起来就像系统在装没事。API/场景步没有这一栏
+            （stepErrors 只在用例类汇总节点上非空），它们的失败话在断言行的 error 里。 */}
+        {stepErrors.length > 0 && (
+          <div data-testid="defect-scene-step-error">
+            <Typography.Text type="secondary" className="tp-text-sm">失败原因</Typography.Text>
+            {stepErrors.map((m, i) => (
+              <div key={i}>
+                <Typography.Text type="danger" className={"tp-mono tp-text-sm"}>{m}</Typography.Text>
+              </div>
+            ))}
+          </div>
+        )}
         {assertions.length > 0 && (
           <Table<SceneAssert> size="small" rowKey={(_, i) => String(i)} pagination={false}
             dataSource={assertions}
             columns={[
-              // 「项」= 断言类型 + 它的 path（列名与列序抄报告页 :987，两处读同一份数据
-              // 就该长得一样）。类型出中文走 assertTypeLabel：表外值原样回原码，
-              // 兜底纪律与 runVocab 的 vocabMeta 同一条（宁可生码，不可撒谎）。
-              { title: "项", dataIndex: "type", width: 100,
+              // 「项」= 断言类型 + 它的 path。列宽 110 与列名/列序都逐字抄报告页那张断言表
+              // （reportDetail.tsx:1056 的 `{ title: "项", width: 110 }`）—— 同一个含义的列
+              // 在两个页面用两个宽度，就是「同一份数据长两样」的开始，所以这里不另起数字。
+              // 类型出中文按域取（见上面 typeLabel 的注释），表外值原样回原码。
+              { title: "项", dataIndex: "type", width: 110,
                 render: (v: unknown, r: SceneAssert) => {
                   const p = typeof r.path === "string" && r.path !== "" ? r.path : null;
                   return (
-                    <Tooltip title={typeof v === "string" ? v : undefined}>
-                      <span className="tp-mono" data-testid="defect-scene-assert-type">
-                        {assertTypeLabel(String(v ?? "?"))}
-                        {p ? " · " + p : ""}
-                      </span>
+                    // Tooltip 交的是「类型 + path」整句：类型码可能是表外原码（如 UI 域的
+                    // assert_element 在接口词表里没有），path 才是人能读懂的那半句，两处都得能悬停看到。
+                    <Tooltip title={typeof v === "string" ? (p ? v + " · " + p : v) : (p ?? undefined)}>
+                      <div data-testid="defect-scene-assert-type" className="tp-mono">
+                        <div style={ELLIPSIS_LINE}>{typeLabel(String(v ?? "?"))}</div>
+                        {/* path 单独一行、各自截断：真浏览器量过，把「类型 · 定位器」连成一句
+                            画在同一格，UI 域那种 40 字带引号的定位器（登录页-邮箱输入框[css:input[type="email"]]）
+                            会在 110px 的列里折成 7 行、把一行断言顶成 120px 高。
+                            分两行后每行各截各的，整格最多两行，全文在 Tooltip 里。 */}
+                        {p && <div style={ELLIPSIS_LINE}>{p}</div>}
+                      </div>
                     </Tooltip>);
                 } },
               { title: "预期", dataIndex: "expected", ellipsis: true,

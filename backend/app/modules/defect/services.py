@@ -1520,6 +1520,70 @@ async def _defect_ref_rows(db, project_id: str, case_type: str,
 
 
 # ══════════════════════════ S-1 / D682 执行现场卡 ══════════════════════════
+_CASE_SUMMARY_KINDS = frozenset({"ui_case", "adb_case"})
+
+
+def _scene_artifacts(step_out: schemas.DefectSceneStep | None,
+                     table_rows: list[Any]) -> list[schemas.DefectSceneArtifact]:
+    """现场卡的制品清单 = 这一步的 detail 摘要（用例类汇总节点）**优先** + 表里补剩下的。
+
+    **为什么必须补 detail 摘要这一腿**（真浏览器实测到的缺陷，不是假想）：独立跑一条 UI 用例，
+    报告落 `case` 汇总节点 + 每条命令一行（R102），而截图是**命令失败时**落的，所以
+    `run_artifact.step_key` 是命令 id（实测 `s4`），而缺陷指针指的是画布上那个节点
+    （实测 `case`）。只按 `step_key == 指针` 筛表 ⇒ 这张卡对 UI/ADB 缺陷**永远是一张空图**，
+    而「执行现场」的验收口径明写「详情能看到该步断言差异与截图」。
+
+    **为什么补的是 detail 摘要、而不是放宽表的过滤**：
+    · 摘要本来就是这一步的制品清单的权威口径 —— 报告页给同一个节点画截图读的就是它
+      （`web/src/pages/reportDetail.tsx` 的 `uiShots` 取 `detail.artifacts`），两处同源才
+      不会出现「报告页有图、现场卡没图」这种自相矛盾；
+    · 放宽成「表的 step_key ∈ 该节点的子步集合」要靠 `run_step_result.parent_step_key` 反查
+      一层，而那会把**兄弟命令**的图一起带进来（一次跑 4 条命令就是 4 组截图混成一张卡），
+      恰好是这张卡刻意躲开的形状（同 run 另一步的制品混进来 = 让人在图里猜哪张是这一步）。
+
+    **为什么摘要排在前、同 ref 时丢掉表里那条**：摘要多带一个 `reason`（「命令失败自动截图」
+    / 「整案终态截图」），表里没有这一列。同一份字节两路都有时（实测独立 UI 运行的 ref 两边
+    **逐字相同**，都是 `{run_id}/{uuid}.png`），留下带 reason 的那条才能给人说出这两张长得
+    一模一样的图分别是为什么拍的 —— 实测这一步就有两张内容相同的 PNG，不带 reason 时它们
+    看起来就像同一张图被画了两遍（报告页正是靠 reason 区分这两张的）。
+    ref 去重也因此是**合并**而非「表里有了就不补」：表在前、摘要在后会把 reason 丢掉。
+
+    只认 kind 不认「detail 里有没有 commands」是有依据的：`detail.commands` 这个形状就是
+    `h_ui_case` / `h_adb_case` 写进汇总步 detail 的（`scenario/engine/handlers.py` 的
+    `detail["commands"] = result.commands`），API 步的 detail 里没有这一键；按 kind 分流，
+    API 步即使哪天多出同名键也不会被顺手带进这条腿。
+    摘要形状（`{kind, step_key, ref, bytes, reason}`，`ui_core` 的 artifact 摘要）里缺哪个键
+    就给 None；缺 ref 或缺 kind 的直接跳过 —— 没有 ref 的条目前端取不到字节，画出来是一张坏图。
+    """
+    out: list[schemas.DefectSceneArtifact] = []
+    seen: set[str] = set()
+
+    def add(*, step_key: object, kind: object, ref: object,
+            bytes_: object, reason: object = None) -> None:
+        if not isinstance(ref, str) or ref == "" or ref in seen:
+            return
+        if not isinstance(kind, str) or kind == "":
+            return
+        seen.add(ref)
+        out.append(schemas.DefectSceneArtifact(
+            step_key=step_key if isinstance(step_key, str) else None,
+            kind=kind, ref=ref,
+            bytes=bytes_ if isinstance(bytes_, int) else None,
+            reason=reason if isinstance(reason, str) and reason != "" else None,
+        ))
+
+    detail = step_out.detail if step_out is not None else None
+    if (step_out is not None and step_out.kind in _CASE_SUMMARY_KINDS
+            and isinstance(detail, dict) and isinstance(detail.get("artifacts"), list)):
+        for a in detail["artifacts"]:
+            if isinstance(a, dict):
+                add(step_key=a.get("step_key"), kind=a.get("kind"), ref=a.get("ref"),
+                    bytes_=a.get("bytes"), reason=a.get("reason"))
+    for a in table_rows:
+        add(step_key=a.step_key, kind=a.kind, ref=a.ref, bytes_=a.bytes)
+    return out
+
+
 @service(
     perm="defect:defect:read", effect="read", name="defect_scene",
     description="缺陷的执行现场：按缺陷上的指针取那一次执行的那一步（请求/响应/断言/截图）；"
@@ -1609,6 +1673,7 @@ async def defect_scene(payload: schemas.DefectSceneIn, ctx) -> schemas.DefectSce
     # 列名属性访问，.all() 拿到的正是要的形状。
     # 制品按「这一步 + run 级（step_key 为 NULL）」筛：同 run 另一步的截图混进来，
     # 用户就得在几张图里猜哪张是这一步 —— 省下的功夫挪到了人身上。
+    # （用例类汇总节点的截图不在这一筛里，由 _scene_artifacts 从 detail 摘要补，判据写在那儿。）
     picked = [a for a in arts if a.step_key is None or a.step_key == row.source_step_key]
     run_out = schemas.DefectSceneRun(
         id=run.id, subject_type=run.subject_type, subject_name=run.subject_name,
@@ -1626,6 +1691,4 @@ async def defect_scene(payload: schemas.DefectSceneIn, ctx) -> schemas.DefectSce
         )
     return _scene_out(SCENE_ARCHIVED if archived else SCENE_OK,
                       run=run_out, step=step_out,
-                      artifacts=[schemas.DefectSceneArtifact(
-                          step_key=a.step_key, kind=a.kind, ref=a.ref, bytes=a.bytes
-                      ) for a in picked])
+                      artifacts=_scene_artifacts(step_out, picked))

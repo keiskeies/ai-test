@@ -281,6 +281,7 @@ class DefectSceneArtifact(BaseModel):
     kind: str
     ref: str
     bytes: int | None = None
+    reason: str | None = None
 
 
 class DefectSceneOut(BaseModel):

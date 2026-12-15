@@ -241,7 +241,14 @@ export type DefectSceneStep = {
   detail: Record<string, unknown> | null;
 };
 
-export type DefectSceneArtifact = { step_key: string | null; kind: string; ref: string; bytes: number | null };
+/** 现场卡的一条制品。`reason` 只在用例类汇总节点（ui_case / adb_case）上有值：那份摘要来自
+ *  步骤 detail（`ui_core` 的制品摘要带 reason），`run_artifact` 表里根本没有这一列。
+ *  它是「这张图为什么被拍」唯一的出处，而同一次失败常留几张内容相同的 PNG —— 没有它就只能
+ *  让人自己猜（详见 defectSceneCard.tsx 里 SceneShot 的注释）。 */
+export type DefectSceneArtifact = {
+  step_key: string | null; kind: string; ref: string; bytes: number | null;
+  reason?: string | null;
+};
 
 export type DefectScene = {
   scene_status: DefectSceneStatus;

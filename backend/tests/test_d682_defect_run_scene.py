@@ -401,6 +401,62 @@ async def test_scene_card_artifacts_scoped_to_the_step(client, make_user, sessio
     assert "run.log" in refs, body
 
 
+async def test_scene_artifacts_for_ui_case_summary_node(client, make_user, session) -> None:
+    """UI/ADB 汇总节点的截图住在 detail 摘要里 —— 表按节点 key 筛是空的，必须补这一腿。
+
+    真走查量到的形状（不是假想）：独立跑一条 UI 用例，报告落 `case` 汇总节点 + 每条命令一行，
+    截图是**命令失败时**落的 ⇒ `run_artifact.step_key = 's4'`（命令 id），而缺陷指针指的是
+    画布上那个节点（`case`）。只按 `step_key == 指针` 筛表 ⇒ 这张卡对 UI/ADB 缺陷永远是空图，
+    而 S-1 的验收口径明写「详情能看到该步断言差异与截图」。
+    """
+    _, h = await make_user("d682ui")
+    pid = await _proj(client, h, "D682 UI 现场")
+    run = await _add_run(session, pid, subject_name="未登录访问 /home")
+    session.add(RunStepResult(
+        run_id=run.id, step_key="case", row_no=0, kind="ui_case", status="error",
+        subject_name="未登录访问 /home", elapsed_ms=14055,
+        # 真库那一行的形状（实测）：节点自己的 assertions 恒空，断言在 commands 各条里，
+        # 制品摘要带 ref + reason，且 ref 与 run_artifact.ref 逐字相同。
+        detail={
+            "vars": {}, "error": None, "assertions": [],
+            "commands": [
+                {"id": "s2", "type": "assert_element", "status": "pass", "message": "",
+                 "elapsed_ms": 120, "assertions": [{"type": "assert_element", "passed": True,
+                                                    "expected": "存在", "actual": "可见"}]},
+                {"id": "s4", "type": "assert_text", "status": "error", "elapsed_ms": 10013,
+                 "assertions": [], "message": "RuntimeError: 定位器 忘记密码 没找到，超时 10s"},
+            ],
+            "artifacts": [
+                {"kind": "SCREENSHOT", "step_key": "s4", "ref": "r-s4.png", "bytes": 270469,
+                 "reason": "命令失败自动截图"},
+                {"kind": "DOM", "step_key": "s4", "ref": "r-s4.bin", "bytes": 27029,
+                 "reason": "命令失败自动 DOM 快照"},
+            ],
+        }))
+    await session.commit()
+    # 表里那两条挂在**命令行** key 上（s4），另有兄弟命令 s9 的一条 —— 后者不该进来。
+    session.add_all([
+        RunArtifact(run_id=run.id, step_key="s4", kind="SCREENSHOT", ref="r-s4.png", bytes=270469),
+        RunArtifact(run_id=run.id, step_key="s9", kind="SCREENSHOT", ref="r-s9.png", bytes=1),
+    ])
+    await session.commit()
+    d = await _create(client, h, pid, "UI 用例的现场",
+                      source_run_id=run.id, source_step_key="case", source_row_no=0)
+
+    body = await _scene(client, h, pid, d["id"])
+    assert body["scene_status"] == "ok", body
+    arts = body["artifacts"]
+    refs = [a["ref"] for a in arts]
+    assert "r-s4.png" in refs, f"汇总节点的截图没从 detail 摘要补进来：{refs}"
+    assert "r-s4.bin" in refs, f"DOM 快照也该在场（不是图，但也是这一步的制品）：{refs}"
+    assert "r-s9.png" not in refs, f"兄弟命令的制品混进来了：{refs}"
+    # reason 只有摘要那一路有（表里没这一列）⇒ 它是否带出来，就是「留的是哪一路」的判据。
+    by_ref = {a["ref"]: a for a in arts}
+    assert by_ref["r-s4.png"]["reason"] == "命令失败自动截图", by_ref
+    # 同 ref 只出现一次：两路都有同一份字节时不能画两张一模一样的图。
+    assert len(refs) == len(set(refs)), f"同一份制品重复了：{refs}"
+
+
 async def test_scene_card_when_run_deleted(client, make_user, session) -> None:
     """run 被删 ⇒ scene_status="missing"（字段存在但为空 = 取到过、确认没有了）。"""
     _, h = await make_user("d682h")

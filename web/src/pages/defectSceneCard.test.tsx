@@ -59,19 +59,38 @@ const OK: DefectScene = {
         expected: "0", actual: "500", error: null }],
     } },
   artifacts: [
-    { step_key: "step-a", kind: "SCREENSHOT", ref: "a.png", bytes: 10 },
-    { step_key: "step-a", kind: "LOG", ref: "run.log", bytes: 10 },
+    // ref 的真实形状是 `{run_id}/{uuid}.png`（实测 run_artifact.ref 与 detail.artifacts 摘要都是这个
+    // 形状，见 defectSceneCard.tsx 的 SceneShot 注释）。上一版这里写的是裸 "a.png" —— 正好把
+    // 「整根 ref 当制品名送进 URL」这个 404 bug 遮得严严实实：没有斜杠时切不切都一样。
+    { step_key: "step-a", kind: "SCREENSHOT", ref: "r1/aaa0000000000000000000000000000a.png", bytes: 10 },
+    { step_key: null, kind: "LOG", ref: "r1/run.log", bytes: 10 },
   ],
 };
 
 /** 只 mock scene 这一条腿：卡片是独立组件，别把详情页那套夹具拖进来。
  *  `fail` 是**必填**而非可选：写成 `fail?: number` 时 `"fail" in over` 收窄不出值，
- *  tsc 直接把 `undefined` 喂给 resp 的状态码 —— 假门（运行时才会拿到 undefined 状态）。 */
+ *  tsc 直接把 `undefined` 喂给 resp 的状态码 —— 假门（运行时才会拿到 undefined 状态）。
+ *
+ *  两个分支的**顺序**是有内容的：制品那条腿必须先判。上一版把「非 scene 一律 404」放在第一行，
+ *  `/artifacts/` 那条分支物理上永远走不到 —— 截图那条腿从头到尾没被任何用例跑到过，
+ *  于是组件把整根 ref（`{run_id}/{uuid}.png`）当制品名送进 URL 也照样全绿，
+ *  而真后端对那个形状回 404，真浏览器里一张图都出不来（本轮真走查量到的）。
+ *  `SHOT_OK_NAMES` 就是「这个 ref 该被切成什么才取得到字节」这把尺：送错名字 ⇒ 404 ⇒ 长不出 img。 */
+const SHOT_OK_NAMES = new Set([
+  "aaa0000000000000000000000000000a.png", "run.log",          // OK 夹具那两条
+  "s4-fail.png", "s4-final.png", "case-shot.png", "shot.png",  // 下面 UI 汇总夹具那几条
+]);
+
 function mockScene(over: DefectScene | { fail: number } | null) {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url.includes("/artifacts/")) {
+      // 取 URL 最后一段 = 组件实际送进 {name} 的位置（decode 一次，%2F 要还原成 / 才认得出来）。
+      const seg = decodeURIComponent(url.split("/artifacts/")[1].split("?")[0].split("/").pop() ?? "");
+      return SHOT_OK_NAMES.has(seg) ? resp(200, "bytes")
+        : resp(404, { code: "not_found", message: "artifact name 不对：" + seg });
+    }
     if (!/\/defects\/d1\/scene/.test(url)) return resp(404, { code: "not_found", message: "not mocked" });
-    if (url.includes("/artifacts/")) return resp(200, "bytes");
     if (over === null) return resp(200, null);
     if ("fail" in over) return resp(over.fail, { code: "boom", message: "服务内部错误" });
     return resp(200, over);
@@ -237,5 +256,135 @@ describe("D682 执行现场卡：五种状态各说各的话", () => {
     renderCard();
     await settle();
     expect(screen.getByTestId("defect-scene-run").textContent).not.toContain("第 0 行");
+  });
+});
+
+/** 夹具照**真库那一行**抄，不是照组件抄（本轮实测的真数据：run 24b82c8a… 的 `case` 节点，
+ *  4 条命令，节点 detail.assertions 不存在、断言住在 s2/s3 的 commands 里，
+ *  失败原因在 s4 的 message，截图两条 ref 内容相同、reason 不同）。
+ *  上一版的 OK 只覆盖 API 步形状，于是这张卡对 UI/ADB 缺陷画成「无断言 + 无图 + 没说原因」
+ *  而全部用例照绿 —— 假绿的形状就是「夹具里没有第二种 detail」。 */
+const UI_CASE: DefectScene = {
+  scene_status: "ok", source_run_id: "r1", source_step_key: "case", source_row_no: 0,
+  run: { id: "r1", subject_type: "ui_case", subject_name: "未登录访问 /home", status: "error",
+    trigger: "manual", started_at: "2026-12-02T18:01:04+08:00",
+    finished_at: "2026-12-02T18:01:18+08:00", elapsed_ms: 14055 },
+  step: { step_key: "case", row_no: 0, kind: "ui_case", status: "error",
+    subject_name: "未登录访问 /home", elapsed_ms: 14055,
+    detail: {
+      vars: {}, error: null,
+      // 节点自己的 assertions 恒空 —— 这正是上一版组件读那一键时什么都拿不到的原因。
+      assertions: [],
+      commands: [
+        { id: "s1", type: "open", status: "pass", message: "", elapsed_ms: 800, assertions: [] },
+        { id: "s2", type: "assert_element", status: "pass", message: "1 条通过", elapsed_ms: 120,
+          assertions: [{ type: "assert_element", path: "登录页-密码登录Tab[text:密码登录]",
+            passed: true, expected: "存在", actual: "可见", error: null }] },
+        { id: "s3", type: "assert_element", status: "pass", message: "1 条通过", elapsed_ms: 90,
+          assertions: [{ type: "assert_element", path: "登录页-邮箱输入框[css:input]",
+            passed: true, expected: "存在", actual: "可见", error: null }] },
+        { id: "s4", type: "assert_text", status: "error", elapsed_ms: 10013, assertions: [],
+          message: "RuntimeError: 定位器 登录页-忘记密码[text:忘记密码] 没找到，超时 10s" },
+      ],
+      artifacts: [
+        { kind: "SCREENSHOT", step_key: "s4", ref: "r1/s4-fail.png", bytes: 270469, reason: "命令失败自动截图" },
+        { kind: "DOM", step_key: "s4", ref: "r1/s4.bin", bytes: 27029, reason: "命令失败自动 DOM 快照" },
+        { kind: "SCREENSHOT", step_key: "s4", ref: "r1/s4-final.png", bytes: 270469, reason: "整案终态截图" },
+      ],
+    } },
+  // 后端合并后的形状：detail 摘要在前（带 reason），表里同 ref 的不再重复。
+  artifacts: [
+    { step_key: "s4", kind: "SCREENSHOT", ref: "r1/s4-fail.png", bytes: 270469, reason: "命令失败自动截图" },
+    { step_key: "s4", kind: "SCREENSHOT", ref: "r1/s4-final.png", bytes: 270469, reason: "整案终态截图" },
+  ],
+};
+
+const uiStep = UI_CASE.step as NonNullable<DefectScene["step"]>;
+
+describe("D682 现场卡：UI/ADB 用例汇总节点的形状（真走查量到的四个缺陷）", () => {
+  it("断言住在 detail.commands 里 —— 节点 assertions 为空也要把表画出来", async () => {
+    mockScene(UI_CASE);
+    renderCard();
+    await settle();
+    const rows = screen.getAllByTestId("defect-scene-assert-row");
+    expect(rows).toHaveLength(2);                 // s2 + s3，不是节点那一层的空数组
+    expect(rows[0].textContent).toContain("存在");
+    expect(rows[0].textContent).toContain("可见");
+  });
+
+  it("断言类型的中文按域取（assert_element = 断言元素），不直出裸码", async () => {
+    mockScene(UI_CASE);
+    renderCard();
+    await settle();
+    const cell = screen.getAllByTestId("defect-scene-assert-type")[0];
+    expect(cell.textContent).toContain("断言元素");
+    expect(cell.textContent).toContain("登录页-密码登录Tab");   // path 同列回显
+  });
+
+  it("失败原因说出来：全绿的断言表旁边必须有那句超时", async () => {
+    mockScene(UI_CASE);
+    renderCard();
+    await settle();
+    // 反直觉但真实：这一步的断言行**全是 ✓**（挂的是 s4，它没有断言行），
+    // 所以没有这一栏时整张卡读起来像「什么都没失败」——那就是装没事。
+    expect(screen.getAllByTestId("defect-scene-assert-mark").map((e) => e.textContent)).toEqual(["✓", "✓"]);
+    const box = screen.getByTestId("defect-scene-step-error");
+    expect(box.textContent).toContain("定位器 登录页-忘记密码");
+    expect(box.textContent).toContain("失败原因");
+  });
+
+  it("API 步不画「失败原因」这一栏（原因在断言行的 error 里，两栏不叠）", async () => {
+    mockScene(OK);
+    renderCard();
+    await settle();
+    expect(screen.queryByTestId("defect-scene-step-error")).toBeNull();
+  });
+
+  it("截图取字节送的是制品名，不是整根 ref（送整根 = 真后端 404 = 一张图都没有）", async () => {
+    mockScene(UI_CASE);
+    renderCard();
+    await settle();
+    const shots = screen.getAllByTestId("defect-scene-shot");
+    expect(shots).toHaveLength(2);   // DOM 快照不是图，不进这一栏
+    // 直接看送进 URL 的那一段：夹具的白名单只认 basename，送错就取不到字节、上面就长不出 img。
+    const urls = (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0])).filter((u) => u.includes("/artifacts/"));
+    expect(urls).toHaveLength(2);
+    for (const u of urls) expect(u).not.toContain("%2F");
+    // 比的是路径那一段（URL 后面还挂着 ?project_id=，整串 endsWith 会比到 query 上）。
+    const paths = urls.map((u) => u.split("?")[0]);
+    expect(paths).toContain("/api/v1/artifacts/r1/s4-fail.png");
+    expect(paths).toContain("/api/v1/artifacts/r1/s4-final.png");
+  });
+
+  it("两张内容相同的截图各带自己的 reason，不让人猜哪张是哪张", async () => {
+    mockScene(UI_CASE);
+    renderCard();
+    await settle();
+    const reasons = screen.getAllByTestId("defect-scene-shot-reason").map((e) => e.textContent);
+    expect(reasons).toEqual(["命令失败自动截图", "整案终态截图"]);
+  });
+
+  it("取字节真失败只让那张图变一句话，断言表与另一张图照常在场", async () => {
+    // 白名单之外的 ref：组件送对了 name 也取不到（字节被保留期清了就是这种形状）。
+    mockScene({ ...UI_CASE,
+      artifacts: [{ step_key: "s4", kind: "SCREENSHOT", ref: "r1/gone.png", bytes: 1, reason: "命令失败自动截图" }] });
+    renderCard();
+    await settle();
+    expect(screen.queryByTestId("defect-scene-shot")).toBeNull();
+    expect(screen.getByText(/gone.png/)).toBeTruthy();
+    expect(screen.getAllByTestId("defect-scene-assert-row")).toHaveLength(2);
+  });
+
+  it("ADB 汇总节点同形（域不同、判据同一把尺）", async () => {
+    mockScene({ ...UI_CASE,
+      step: { ...uiStep, kind: "adb_case",
+        detail: { ...uiStep.detail as Record<string, unknown>,
+          commands: [{ id: "d1", type: "assert_element", status: "fail", message: "控件未找到",
+            assertions: [{ type: "assert_element", passed: false, expected: "存在", actual: "未找到" }] }] } } });
+    renderCard();
+    await settle();
+    expect(screen.getAllByTestId("defect-scene-assert-row")).toHaveLength(1);
+    expect(screen.getByTestId("defect-scene-step-error").textContent).toContain("控件未找到");
   });
 });
