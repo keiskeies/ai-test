@@ -189,7 +189,7 @@ G12（全局多页签路由）、G16（功能用例脑图工作视图）、G17�
 | R-1 T4–T8 | 未开始 | — | G03、G21 |
 | R-3 运行记录自刷新 + SSE | 未开始 | — | 纯前端 |
 | R-6 执行配置层（模式/池/队列） | 未开始 | — | 见下方依赖边 |
-| S-1 缺陷带执行现场 | **全条已提交**：①②③④ `026e4d0`+`e6fee0d`，⑤ 对照 `35ec17d`+`8adf975`，⑤ 标记 `3e901ef`（后端）+`03b4150`（前端） | 迁移 `0106`（现场三列）+ `0107`（标记表） | ①②③④ 齐：三列指针 + `defect_scene` 端点 + 报告页提缺陷 + 草稿中转 + 现场卡。⑤ 的**三栏对照**：`GET /runs/{id}/step-compare`（`compare_services.py`，`perm=api:run:read`）+ 报告页「上次成功对照」弹窗（`项/上次成功/这次/差异` 四列）。⑤ 的**标记为已知问题**已按业主裁定「**新列不改口径**」落地：新建独立表 `run_step_known_issue`（0107，主键 `(run_id, step_key, row_no)`，只存 `note` + `marked_by` + `marked_at`）+ `POST`/`DELETE /runs/{id}/steps/{key}/known-issue`（`perm=api:run:update`）+ `report_get` 平铺出 `known_issues` + 报告页那颗钮/说明块/树里徽标。**一个字节都没动 `fake_error` 与 `run_record.status`** —— 原先担心的「改 6 个模块的通过率分母」因此不存在：本仓 `fake_error` 仍是 D325 由误报规则**算出来**的结论（`api_test/services.py:745`），这里只是旁边多了一句给人看的话。为什么不复用旧列、为什么权限选 `update`、为什么标过之后不重拉报告：理由全在 `web/src/pages/knownIssueState.ts` 与 `StepKnownIssue.tsx` 的表头。<br>**开发库对齐：`0106` 已应用（业主 2026-12-15 点头，该脚本一律升到链头，同批落了 `0105`）；`0107` 尚未应用** —— 现查 `testpilot` 库里 `run_step_known_issue` 不存在，跑之前另问业主。**而且这不是「功能暂时不能用」而是「这一页整页打不开」**：`report_get` 的读路径现在就查那张表，实测（重启后端，`openapi.json` 里已有 `/runs/{run_id}/steps/{step_key}/known-issue`，确认跑的是新代码）演示商城 20 份报告的 `GET /reports/{run_id}` **全部 500**，日志里 `asyncmy 1146 Table 'testpilot.run_step_known_issue' doesn't exist`。⇒ 0107 是报告详情页恢复的前提，也是 ⑤ 前端腿能做真浏览器量的前提，已交业主点头。真浏览器端到端此前已点通（0106 那批）：提缺陷 → 三列指针入库 → 现场卡画出断言与截图；⑤ 标记的前端腿待 0107 后量 |
+| S-1 缺陷带执行现场 | **全条已提交**：①②③④ `026e4d0`+`e6fee0d`，⑤ 对照 `35ec17d`+`8adf975`，⑤ 标记 `3e901ef`（后端）+`03b4150`（前端）+`aa6b73b`（前端纠注释） | 迁移 `0106`（现场三列）+ `0107`（标记表） | ①②③④ 齐：三列指针 + `defect_scene` 端点 + 报告页提缺陷 + 草稿中转 + 现场卡。⑤ 的**三栏对照**：`GET /runs/{id}/step-compare`（`compare_services.py`，`perm=api:run:read`）+ 报告页「上次成功对照」弹窗（`项/上次成功/这次/差异` 四列）。⑤ 的**标记为已知问题**已按业主裁定「**新列不改口径**」落地：新建独立表 `run_step_known_issue`（0107，主键 `(run_id, step_key, row_no)`，只存 `note` + `marked_by` + `marked_at`）+ `POST`/`DELETE /runs/{id}/steps/{key}/known-issue`（`perm=api:run:update`）+ `report_get` 平铺出 `known_issues` + 报告页那颗钮/说明块/树里徽标。**一个字节都没动 `fake_error` 与 `run_record.status`** —— 原先担心的「改 6 个模块的通过率分母」因此不存在：本仓 `fake_error` 仍是 D325 由误报规则**算出来**的结论（`api_test/services.py:745`），这里只是旁边多了一句给人看的话。为什么不复用旧列、为什么权限选 `update`、为什么标过之后不重拉报告：理由全在 `web/src/pages/knownIssueState.ts` 与 `StepKnownIssue.tsx` 的表头。<br>**开发库对齐：`0106` 与 `0107` 都已应用**（`0106` 业主 2026-12-15 点头，该脚本一律升到链头，同批落了 `0105`；`0107` 业主 2026-12-16 点头「跑 0107，然后量」）。跑前先重量链头：`0107` 确为链头、开发库停在 `0106` ⇒ 正好一步。**跑完逐样对过，不是只看脚本报 OK**：`alembic_version` `['0106']`→`['0107']`，表数 123→124、新增恰好 `['run_step_known_issue']`、删除 `[]`；列类型逐一对齐声明（`varchar(36)/varchar(64)/int/text(可空)/varchar(36)/datetime`），主键 = `(run_id, step_key, row_no)`，索引只有 `PRIMARY` —— 零多余索引，与迁移里写的一致。<br>**那条「这一页整页打不开」已随之消失**：`report_get` 读路径此前恒查不到 `run_step_known_issue` （`asyncmy 1146`），演示商城 20 份报告的 `GET /reports/{run_id}` 全部 500；0107 落表后同一份报告（`40ddf0bf-…`）**200**、`known_issues=[]`。<br>**真浏览器端到端两批都点通了**：0106 那批 —— 提缺陷 → 三列指针入库 → 现场卡画出断言与截图；0107 这批 —— 四腿全用真后端走一遍（标 → 重读反映 → 改说明保留 `marked_at` → 撤销 → 再撤一次仍 200，出参四个可空字段全 null），**而且口径快照在标前 / 标后 / 撤后逐字节相同**（`status=cancelled`、`stats={fail:0,pass:0,skip:5,error:0,total:6,cancelled:1,elapsed_ms:310,rows_total:0}`、`pass_rate=0.0`）—— 这就是「新列不改口径」的实测证据，不只是代码审查结论。布局在 1680×915 上量的（vite 5173 复用，不是另起一个）：详情卡 408px、那颗钮 136×24 不截字、弹窗 480px（`sm`）内输入框 392px 不溢出视口、83 字中文备注排成 4 行、署名行 172×13@11px，**块内与卡内都没有竖排、都没有横向溢出**；左树那枚「已知」按 Token 出紫色。<br>**量这一趟顺手抓到我自己写进代码的一句假话**：`StepKnownIssue.tsx` 原先用「antd 5.29.3 的 `.ant-alert-title` 是 flex，所以正文进 message 槽会被挤成竖排」来论证备注放 description。实测：这个类**在 antd 5.29.3 里根本不存在**（`grep -rn "alert-title" node_modules/antd/es/` 为空，`Alert.js:202` 发的是 `${prefixCls}-message`），该槽算出来是 `display:block`，把不限长的备注真挪进去是**上下堆叠**、标题仍是 64×20 横排 —— 我警告的那个挤压不存在。结论（备注进 description）仍然成立，但理由换成了真的那个：语义上标题槽不该装正文，且 `ant-alert-with-description` 负责换行与留白。教训与 §6.5 那条同源：**没量过的机制不许当论据写进注释**—— 假论据比没论据更坏，因为它让下一个想动这行的人先去「修」一个不存在的 bug。这次把它钉成了测试：`StepKnownIssue.test.tsx` 里「说明块的槽位」那组断言正文与署名落在 `.ant-alert-description`、标题槽只有那三个词（变异实测能红；版式本身仍归真浏览器，jsdom 量不了）。 |
 | S-2 报告落到具体 run | 未开始 | — | `plan_report_item.run_id`，要迁移 → 号位 **`0108`**（`0107` 已被 S-1 的 ⑤ 用掉） |
 
 **两条依赖边，现在就得记下**：
@@ -413,6 +413,21 @@ test-track 各一份）在开机时 `loadPlugin(pluginId)`。我先前只读到 
 不能从「X 与 Y 在同一张表里」推出来。** 落地形状（0107 / `perm=api:run:update` /
 `report_get.known_issues` 为什么平铺而不塞进 `ReportStepSummary`）写在 §5 的 S-1 行与
 `web/src/pages/knownIssueState.ts` 表头。
+
+⑦ **「antd 5.29.3 的 `.ant-alert-title` 是 flex，正文进 message 槽会被挤成竖排」是我编的机制，已作废。**
+这句写在 `03b4150` 的代码注释**和提交信息**里，用来论证「备注放 description」。
+业主让「跑 0107，然后量」之后在真浏览器里量：这个类在 antd 5.29.3 里**不存在**
+（`grep -rn "alert-title" node_modules/antd/es/` 零命中，`alert/Alert.js:202` 发的是
+`${prefixCls}-message`），`.ant-alert-message` 算出来是 `display:block; align-items:normal`，
+把那条不限长的备注真挪进 message 槽是**上下堆叠**、标题仍是 64×20 横排 —— 我警告的挤压不存在。
+放置结论（备注进 description）不变，理由换成真的那个（标题槽不装正文的语义 + 块级换行占满卡宽），
+并钉成测试（`StepKnownIssue.test.tsx`「说明块的槽位」那组；变异实测能红）。
+提交信息没改 —— `03b4150` 已在共享分支 `main` 上（未 push，但别的会话可能已基于它工作），
+重写历史比留个错更坏，纠偏写在新提交的正文里。
+教训比 ⑥ 更硬一层：**没量过的机制不许当论据写进注释。** ⑥ 是推错了因果，这条是给一个
+不存在的 bug 写了解释；假论据的代价是下一个想动这行的人先去「修」那个不存在的 bug。
+（同一条纪律在 §前端「布局类改动必须在真浏览器里量」里已经写了 —— 我这次是把**别人组件的
+排版行为**当成了不用量的常识，而它照样是排版。）
 
 ## 7. 本次没做的事（如实记）
 
