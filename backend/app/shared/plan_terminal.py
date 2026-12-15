@@ -98,28 +98,47 @@ async def notify_plan_run_terminal(db, run_id: str) -> None:
         # 不是「永不捎带别人」的保证。别把这里当成可以随便提前 commit 的地方。
         # 显式拿句柄（不用 `async with`）是为了分清「炸在 savepoint 里面还是外面」，
         # 那决定了 root rollback 是该做（外面）还是绝不能做（里面）。
-        sp = await db.begin_nested()
+        #
+        # 两条路必须分开处置，不能都落到最外面那个吞点里再一起收拾：handler 抛上来以后
+        # 那个 `raise` 同样会被救场那层接住 —— 若「救 session」无条件挂在那层，「炸在
+        # handler 里」这条腿也会被 root rollback 扫一遍，等于把这里花了整段注释排除掉的
+        # 做法又装了回来（腿 C7b 量的就是这个回归）。反过来，只把 `sp.commit()` /
+        # `db.commit()` 圈进救场也不够：`begin_nested()` 自己那次入口 flush 同样在
+        # savepoint 之外（`core/versioning.py:92-97`），它炸完 session 一样是废的。
+        # 所以用 `disposed` 记下「这次失败 savepoint 那一层已经处置过了」，救场只认这个
+        # 事实、不猜异常是从第几句来的。
+        disposed = False
         try:
-            await spec.handler(spec.model.model_validate({"run_id": run_id}), ctx)
+            sp = await db.begin_nested()
+            try:
+                await spec.handler(spec.model.model_validate({"run_id": run_id}), ctx)
+            except Exception:
+                # 炸在里面：只回滚这次收尾写，调用方的写与对象一律不动，然后交给下面那个
+                # 唯一的吞点（本文件只吞一处，形状门 D2 钉着）。**这里不做 root rollback**，
+                # 理由见上面那段实测。sp.rollback() 自己炸时不置位 ⇒ 照样落到下面救场。
+                await sp.rollback()
+                disposed = True
+                raise
+            await sp.commit()  # RELEASE SAVEPOINT
+            await db.commit()
         except Exception:
-            # 炸在里面：只回滚这次收尾写，调用方的写与对象一律不动，然后交给下面那个
-            # 唯一的吞点（本文件只吞一处，形状门 D2 钉着）。
-            await sp.rollback()
+            # savepoint 护不住的四句：`begin_nested()` 入口那次 flush、handler 之外的一切、
+            # `sp.commit()`、`db.commit()`。它们任一炸完，session 就是「不 rollback 再也没人
+            # 能用」—— 中毒症状实测过（对一条 session 正在用的连接做 KILL 再 commit）：
+            # 调用方之后每次查询抛 InvalidRequestError、每次 commit 抛 PendingRollbackError，
+            # 只有 root rollback 救得回来。腿 C8 在本层造这个形状用的是「入口 flush 撞唯一
+            # 约束」而不是 KILL —— 连接池开了 pool_pre_ping（core/db.py:74），KILL 会被池子
+            # 静默换连接掩盖掉，在桥这一层量不到。
+            # 可达性不用假想：COMMIT 恰好是 MySQL 会给 1205/1213/gone-away 的地方，
+            # 而 `_finalize_report` 正是那种会在同一份报告上并发写多条 UPDATE 的收尾。
+            # 这与上面「handler 抛时绝不 rollback」不矛盾：走到这里已经没有值得保的东西 ——
+            # 调用方那份 pending（若有）本来就不可能再被提交了，留着只会让它变成一条
+            # 离这里很远、看起来像另一个 bug 的 PendingRollbackError。
+            if not disposed:
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001  收拾失败不许把旁路变成抛穿
+                    pass
             raise
-        await sp.commit()  # RELEASE SAVEPOINT
-        await db.commit()
     except Exception:  # noqa: BLE001  裁决 4：旁路吞一切。真相（run 行）已在库里
         log.exception("计划报告收尾异常（已吞，run 终态已落库）：run=%s", run_id)
-        # savepoint 只护得住 handler。剩下三句在它**外面**：`begin_nested()` 入口那次
-        # flush、`sp.commit()`、`db.commit()`。它们任一炸完，session 就是「不 rollback
-        # 再也没人能用」—— 本机实测（把这条连接的 MySQL 线程 KILL 掉，让 COMMIT 真炸）：
-        # 调用方之后每次查询抛 InvalidRequestError、每次 commit 抛 PendingRollbackError，
-        # 只有 root rollback 救得回来。COMMIT 恰好是 MySQL 会给 1205/1213/gone-away 的地方，
-        # 而 `_finalize_report` 正是那种会在同一份报告上并发写多条 UPDATE 的收尾。
-        # 这与上面「handler 抛时绝不 rollback」不矛盾：走到这里已经没有值得保的东西 ——
-        # 调用方那份 pending（若有）本来就不可能再被提交了，留着只会让它变成一条
-        # 离这里很远、看起来像另一个 bug 的 PendingRollbackError。
-        try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001  收拾失败不许把旁路变成抛穿（吞点仍只有这一处）
-            pass

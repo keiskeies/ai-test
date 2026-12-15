@@ -9,7 +9,7 @@ T3 的实现已在工作区（`testplan/services.py` 的 `plan_execute` 段 1 �
 四组（对号验收 1–19）：
 - A 投递侧 1–5   → 腿 A1 / A2 / A2b / A3 / A4 / A5
 - B 收尾侧 6–12  → 腿 B1 / B2 / B3 / B4 / B5 / B6 / B7
-- C 桥 13–22     → 腿 C1 / C2 / C3 / C4 / C5 / C6 / C7 / C7b
+- C 桥 13–23     → 腿 C1 / C2 / C3 / C4 / C5 / C6 / C7 / C7b / C8
 - D 契约边界 18–19 → 腿 D1 / D2
 
 **C 组里的 C6 / C7 不走「直调 handler」**（与 B 组的刻意不同，理由写在各自 docstring）：
@@ -37,7 +37,9 @@ M3 摘掉段 1 的 commit ⇒ A1；M4 四个标记只清不置 ⇒ B4；M5 队�
 M6 `last_status` 改存 _link_result 的结论 ⇒ B6；M7 摘掉桥里的 try/except ⇒ C4；
 M8 未注册改成抛错 ⇒ C5；M9 摘掉桥里那句 `await db.commit()` ⇒ C4 与 C6 与 C7；
 M10 摘掉 `async with db.begin_nested()`（裸跑 handler）⇒ C7b；
-M11 出错时改成 `await db.rollback()` ⇒ C7b；M12 收尾中途炸时不救场 ⇒ C7b 第③句。
+M11 出错时改成 `await db.rollback()` ⇒ C7b；
+M12 摘掉「savepoint 之外炸完」那句救场 `db.rollback()` ⇒ C8；
+M13 把救场改成无条件做（不看 `disposed`）⇒ C7b（里面炸时捎带回滚调用方的写）。
 """
 from __future__ import annotations
 
@@ -1193,6 +1195,96 @@ async def test_c7b_bridge_failure_leaves_caller_session_usable(client, session, 
     msgs = [r.getMessage() for r in caplog.records
             if r.name == "testpilot" and r.levelno >= logging.WARNING]
     assert any("收尾" in m for m in msgs), "吞了没说话：" + str(msgs)
+
+
+async def test_c8_session_poisoned_outside_savepoint_is_recovered(client, session, make_user,
+                                                                  monkeypatch, caplog) -> None:
+    """验收 23：炸在 savepoint **之外**时，root rollback 必须把调用方的 session 救回来。
+
+    C7b 钉反面（「里面炸」时不许 rollback 调用方的）。这条钉的是那四句没有 savepoint 护着的
+    失败（`begin_nested()` 入口 flush / `sp.commit()` / `db.commit()` 及其间一切）：它们炸完
+    之后 session 处于「不 root rollback 就再也没人能用」的状态。中毒后的症状实测过：调用方
+    之后每次查询抛 `InvalidRequestError`、每次 commit 抛 `PendingRollbackError`（那是让
+    COMMIT 真炸的形状 —— 直接 KILL 掉正在用的连接再 commit，上一轮探针对话量到的就是这
+    一对）。真实可达性不用假想：COMMIT 正是 MySQL 会给 1205 lock-wait timeout /
+    1213 deadlock / gone-away 的那一句，而 `_finalize_report` 是会在同一份报告上并发写
+    多条 UPDATE 的收尾。
+
+    **手法**（以及为什么不用 KILL 造）：给调用方留一条 pending 的**违反唯一约束**的 INSERT，
+    桥进门第一句 `begin_nested()` 会先 flush 它（`core/versioning.py:92-97` 量的正是这次
+    入口 flush）⇒ IntegrityError 落在 savepoint **之前**，session 中毒、handler 一次也不跑。
+    这是那四句里唯一能在用例里确定性造出来的中毒点。第一版这里写的是「用另一条连接 KILL
+    掉本 session 的 MySQL 线程」，实测量不到东西：KILL 之后桥里 `begin_nested()` 照样成功、
+    handler 照样被跑到（红法是桩函数那句 `AssertionError`），现象与连接池的
+    `pool_pre_ping`（`core/db.py:74`）静默换掉死连接一致。要造「连接真死」得连 pre-ping
+    一起绕掉，那是测引擎配置而不是测这条腿 —— 所以换上面这把确定性尺子。
+    变异 M12（摘掉那句 `db.rollback()`）就是本腿红的样子：桥自己不抛（吞点对它照常生效），
+    红在**桥返回之后**的那两句调用方动作上。
+    """
+    from sqlalchemy import text
+
+    from app.core.registry import REGISTRY
+    from app.modules.testplan.models import PlanReportItem
+    from app.shared.plan_terminal import notify_plan_run_terminal
+
+    sc = await _scene(client, make_user, session, "c8")
+    rid = "c8-report"
+    await _seed_container(session, pid=sc["pid"], plan_id=sc["plan_id"], report_id=rid)
+    await _seed_run(session, sc["pid"], run_id="c8-run", report_id=rid, plan_id=sc["plan_id"],
+                    subject_id="ap-x", status="passed")
+    # 占位明细行：唯一键 (report_id, link_id) 先被占住（models.PlanReportItem 的
+    # uq_plan_report_item_report_link），下面那条同键的才必然撞约束。走 ORM 而不是裸 SQL：
+    # `subject_name` NOT NULL、`project_id` NOT NULL（ProjectScopedMixin）、id 是 Python 侧
+    # default=new_id，裸 INSERT 会以「少给列」失败 —— 那是造工具的 bug，不是本腿要的中毒
+    # （project_id 的写法同 `test_d202_share.py:104`）。
+    session.add(PlanReportItem(project_id=sc["pid"], report_id=rid, link_id="c8-dup",
+                              subject_type="api_case", subject_id="ap-x", subject_name="占位行"))
+    await session.commit()
+
+    spec = REGISTRY.get("plan_run_terminal")
+    assert spec is not None
+
+    ran = False
+
+    async def never_runs(payload, ctx):  # pragma: no cover - 入口 flush 先炸，跑不到这里
+        nonlocal ran
+        ran = True
+        raise AssertionError("入口 flush 就该炸，handler 不该被跑到")
+
+    monkeypatch.setattr(spec, "handler", never_runs)
+
+    # 调用方手上那条会炸的 pending 写（add 不 flush ⇒ 中毒点留给桥的第一句去撞）
+    session.add(PlanReportItem(project_id=sc["pid"], report_id=rid, link_id="c8-dup",
+                              subject_type="api_case", subject_id="ap-x",
+                              subject_name="撞唯一约束的写"))
+
+    with caplog.at_level(logging.WARNING, logger="testpilot"):
+        got = await notify_plan_run_terminal(session, "c8-run")  # type: ignore[func-returns-value]
+    assert got is None, f"桥还是不许抛（裁决 4），实测 {got!r}"
+    msgs = [r.getMessage() for r in caplog.records
+            if r.name == "testpilot" and r.levelno >= logging.WARNING]
+    assert any("收尾" in m for m in msgs), "吞了没说话：" + str(msgs)
+    # 前提自检：桩没被跑到，才证明炸点确实在 savepoint **之外**（入口 flush）而不是 handler 里。
+    # 看标志位而不是看日志文本 —— 桩抛的那句在 exc_info 里，不在 getMessage() 里。
+    assert not ran, "中毒点没落在入口 flush 上（handler 被跑到了），本腿量的就不是 savepoint 之外"
+
+    # ①② 调用方还能用这个 session：提交不抛、随后查询也不抛。
+    #     摘掉救场那句（变异 M12）⇒ 这两行是 `InvalidRequestError` / `PendingRollbackError`，
+    #     红在桥返回**之后**，看起来像「测试自己把 session 弄坏了」—— 所以注释要写清因果。
+    #
+    #     **别在这里补一句 `await session.rollback()`「收拾一下」**：那条撞约束的 pending 写
+    #     正是桥自己那句 root rollback 该丢掉的东西，补了就是替被验代码把活干了 ——
+    #     M12 摘掉救场也会照样绿（这条腿的量测要求写在 `docs/` 交付报告里：变异必须能红）。
+    #     「不用另外清理」本身就是结论之一：桥救回来的 session 里没有残留。
+    await session.commit()
+    still_there = (await session.execute(text("SELECT id FROM plan_report WHERE id = :r"),
+                                         {"r": rid})).all()
+    assert len(still_there) == 1, "savepoint 之外炸完，调用方的 session 没被救回来"
+    # ③ 收尾确实没写成（报告还是种子的假数 7），且那条撞约束的行没落库
+    assert (await _report_row(rid))["total"] == 7, "中毒却仍有收尾写落库，本腿的前提不成立"
+    assert await _db_count("plan_report_item WHERE report_id = :r", r=rid) == 1, \
+        "占位行应当只有一条（撞约束的那条没落库才算数）"
+
 
 
 # ══════════════════════ D 组：契约边界（静态，零 DB）══════════════════════════
