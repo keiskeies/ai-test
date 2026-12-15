@@ -466,6 +466,24 @@ class ApiDefGetIn(BaseModel):
     definition_id: str
 
 
+class ApiDefCopyIn(BaseModel):
+    """D670 接口定义复制。name 留空=「源名 - 副本」（与 perf_case_copy 同口径）。
+
+    **只复制定义，不带用例**，这不是省事而是语义正确：接口用例是「在定义之上叠一层覆盖」
+    （§7.5：request=null 全继承，否则按键浅覆盖），覆盖层是按源定义当时的字段值写的；
+    把它平搬到一份会被改动的副本上，那层覆盖就成了对着已不存在的旧值写的补丁——
+    「看着带过来了、执行时行为诡异」。MS 的复制同样是定义级（其 COPY_API 权限守的是
+    `/api/definition/update`，界面是「另存为」）。要基于现成接口铺一批新用例，
+    走用例自己的新建/复制，而不是让定义复制偷偷捎带。
+    """
+
+    project_id: str
+    definition_id: str
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    # 目标模块：None=跟随源所在模块；给了值就落到该模块（跨模块复制是 MS 侧真实动作）
+    module_id: str | None = None
+
+
 class ApiDefChangeListIn(BaseModel):
     project_id: str
     definition_id: str

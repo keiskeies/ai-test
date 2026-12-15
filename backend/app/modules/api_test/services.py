@@ -416,6 +416,77 @@ async def api_definition_create(payload: schemas.ApiDefCreateIn, ctx) -> schemas
 
 
 @service(
+    perm="api:def:create",
+    effect="write",
+    name="api_definition_copy",
+    description="复制 API 接口定义（副本进本项目；可指定新名称与目标模块；只复制定义不带用例）",
+    http={"method": "POST", "path": "/api-definitions/{definition_id}/copy", "tags": ["api_test"],
+          "status": 201},
+    tool=False,
+)
+async def api_definition_copy(payload: schemas.ApiDefCopyIn,
+                              ctx) -> schemas.ApiDefOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    # 复制是**造新资产**，所以创建侧的三道门一道都不能少（归档 / 配额 / 重名），
+    # 顺序也照 api_definition_create：先答「这个地方能不能长新资产」，再答「这一条行不行」。
+    # 漏掉 quota_gate 的后果很具体：配额已满的项目里复制会静默长出一行，
+    # 于是「配额拦得住新建、拦不住复制」，而复制在界面上就是更快的那条新建路径。
+    await quota_gate(ctx, payload.project_id, kind="api", module="api")
+    src = await _fetch(ctx.db, payload.project_id, payload.definition_id)
+    assert_row_visible(src, ctx, what="接口定义不存在")
+    if src.status == "recycled":
+        raise ApiError("not_found", "接口定义不存在（在回收站）", 404, {"definition_id": src.id})
+    name = (payload.name or f"{src.name} - 副本").strip()
+    if not name:
+        raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
+    dup = (
+        await ctx.db.execute(select(ApiDefinition).where(ApiDefinition.project_id == payload.project_id,
+                                                          ApiDefinition.name == name))
+    ).scalar_one_or_none()
+    if dup is not None:
+        # 与 create 同一段文案与同一种 409：回收站里占着同名行的情况下，
+        # 只说「已存在」会让人去改一个并不存在冲突的名字。
+        msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
+        raise ApiError("conflict", msg, 409, {"name": name})
+    module_id = src.module_id if payload.module_id is None else payload.module_id
+    if module_id is not None:
+        # 目标模块必须是本项目模块树上的节点（_mod 自带 404/422），否则副本会挂在一个
+        # 模块树画不出来、按模块筛选又筛不到的悬空 id 上。
+        await _mod(ctx.db, payload.project_id, module_id)
+    e = ApiDefinition(
+        project_id=payload.project_id, module_id=module_id, name=name,
+        # protocol/method/path 逐字照搬：method/path 对非 HTTP 是**后端派生投影**（D399），
+        # 源行存的已经是派生结果；这里再跑一遍派生只会让「协议已下线」的老行复制不出来，
+        # 而用户手里的源是真实存在的，那种拒绝没有可解开的动作。
+        protocol=src.protocol, method=src.method, path=src.path,
+        # request 是 JSON 列：不 deepcopy 的话副本与源**共享同一个 dict**，
+        # 之后编辑其一会通过 ORM 的脏检查改动另一行。
+        request=copy.deepcopy(src.request),
+        status=src.status,
+        # version 是**乐观锁整数**、不是发布版本（见 models.py 的类注释）：它是这一行的修订计数，
+        # 副本是全新的第 1 版。照搬源行的 7 等于宣称「这份副本已经改过 7 次」，
+        # 变更记录（api_definition_change_list）里却一条都没有——那是假历史。
+        version=1,
+        owner_id=ctx.user_id,  # 谁复制谁负责，与新建的默认责任人同口径
+        project_public=src.project_public,
+        description=src.description, tags=src.tags,
+        # 版本归属：源有版本就跟着源（同一批资产待在同一版本下是用户预期）；
+        # 源是 NULL（老数据/版本开关关着时建的）才落项目默认版本 —— 与 perf_case_copy 同判据。
+        version_id=src.version_id or await resolve_version_id(ctx.db, payload.project_id, None),
+        sort=0,  # 0 = 从未排过序，列表 ORDER BY 把副本排到最后（不插进用户手工排好的序列里）
+    )
+    ctx.db.add(e)
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {e.owner_id} if e.owner_id else set())
+    vnames = await version_names(ctx.db, e.project_id, {e.version_id})
+    return _out(e, produced=True, owner_name=names.get(e.owner_id or ""),
+                version_name=vnames.get(e.version_id or ""))
+
+
+@service(
     perm="api:def:read",
     effect="read",
     name="api_definition_list",
