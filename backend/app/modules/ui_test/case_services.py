@@ -1477,13 +1477,25 @@ async def _import_plan(ctx, payload: schemas.UiCaseImportIn) -> dict[str, Any]:
         UiSuite.project_id == payload.project_id))).scalars().all())
     env_ids = set((await ctx.db.execute(select(_ENVIRONMENT.c.id).where(
         _ENVIRONMENT.c.project_id == payload.project_id))).scalars().all())
-    # 整批落点（可选）：给了 module_id / suite_id 就先把每条的归属换成它，**再**进上面的
-    # 存在性判定——所以一个不存在的落点会被如实清成未分类并点名，而不是落一个悬空指针。
+    # 整批落点（可选）：换了落点**再**进存在性判定——所以一个不存在的落点会被如实清成
+    # 未分类并点名，而不是落一个悬空指针。
+    #
+    # 为什么判据是「声明位 **或** 给了 id」，而不是像 `UiCaseCopyIn` 那样只判声明位：
+    # `module_id=null` 在本入参里**已经**是默认档「不发这个键 = 按文件里写的落」，于是
+    # 「落到未分类」原先无形状可发 —— 导入弹窗的模块下拉确实摆了「未分类」，那一档发出去的
+    # null 被 `is not None` 读成「没选」，用例照样落在文件里写的模块：界面选了未分类、库里
+    # 不是（假门）。这里**保留**裸 `module_id` 的既有含义，只用声明位**新增**第三档，
+    # 而不是把含义整体搬到声明位上 —— 后者会让「直连 API、只发 module_id 不声明」的老调用方
+    # 静默丢掉落点，而那正是本条在修的那类病（静默 ≠ 报错）。测试 ⑧ 钉老含义、⑧b 钉新档。
+    # 四档因此是：不发（按文件里写的落） / 裸 id（整批落到该处，老含义） /
+    # 声明位 + 真 id（同上） / 声明位 + null（整批落到未分类、未编组）。
+    mod_override = payload.module_set or payload.module_id is not None
+    suite_override = payload.suite_set or payload.suite_id is not None
     rows_in = list(payload.cases)
-    if payload.module_id is not None or payload.suite_id is not None:
+    if mod_override or suite_override:
         rows_in = [e.model_copy(update={
-            "module_id": payload.module_id if payload.module_id is not None else e.module_id,
-            "suite_id": payload.suite_id if payload.suite_id is not None else e.suite_id,
+            "module_id": payload.module_id if mod_override else e.module_id,
+            "suite_id": payload.suite_id if suite_override else e.suite_id,
         }) for e in rows_in]
     # 撞名集合含回收站墓碑：uq_ui_case_project_name 不含 status，墓碑照样占位。
     existing = (await ctx.db.execute(select(UiCase.name, UiCase.status).where(

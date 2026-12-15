@@ -506,6 +506,67 @@ async def test_whole_batch_landing_point_is_applied_then_validated(client, conn,
     assert got["module_id"] is None
 
 
+async def test_whole_batch_landing_point_can_say_unfiled(client, conn, make_user) -> None:
+    """⑧b 契约 6b：整批落点必须能表达「落到未分类 / 未编组」，靠 `module_set` / `suite_set`。
+
+    这条补 ⑧ 漏掉的那一档。`UiCaseImportIn` 里 `None` **本来**就是「不发 = 按文件里写的落」，
+    所以「清空归属」不能也长成 `module_id=null` —— 两句话共用一个形状，界面就只能实现其中一句。
+    而导入弹窗的模块下拉确实摆了「未分类」，于是在补声明位之前它是个**假门**：选了它，发出去的
+    null 被 `is not None` 读成「没选」，用例照样落在文件里写的那个模块，而人以为自己选了未分类。
+    判「假门」的口径见 CLAUDE.md 三态纪律：按钮不许置灰、选项不许发不出去。
+
+    声明位是既有的手法，不是新造的：`UiCaseMoveIn.module_set/suite_set`
+    （schemas.py:394/:405）、`UiCaseCopyIn.module_set`（:707）都是同一对。
+    量法：`grep -rn "^ *module_set: bool" app/modules/*/schemas.py | wc -l` = 13 处声明，
+    分布在 adb_test / api_test / functional / review / scenario / testplan / ui_test 七个模块。
+
+    **刻意不钉的**：`module_cleared` 在「主动选未分类」时为假。那是既有口径（⑧ 里
+    `cleared_modules == []` 就是这么钉的：主动覆盖 ≠ 「你文件里的指针被丢了」），
+    且前端把 `cleared_*` 用来喊「这条被改写了」（`uiCases.tsx:842`）——
+    把主动选择也计进去，每次正常导入都会哭一场狼。
+    """
+    _, h = await make_user("d679i", admin=True)
+    pid = await _proj(client, h, "D679未分类落点")
+    mid = await _mod(client, conn, h, pid, "文件里写的模块")
+    sid = await _suite(client, conn, h, pid, "文件里写的套件")
+    good = [{"id": "open1", "type": "open", "input": "/ui/login"}]
+    cases = [{"name": "声明未分类", "steps": good, "module_id": mid, "suite_id": sid}]
+
+    # 预览与提交共用同一份入参，所以预览必须先跑得通这一档（两段式不许分叉）。
+    pv = await _preview(client, conn, h, pid, cases, module_set=True, suite_set=True)
+    assert pv.status_code == 200, pv.text
+    assert pv.json()["items"][0]["invalid"] is False, "声明位不是文件错误，不许进 invalid"
+
+    ok = await _commit(client, conn, h, pid, cases, module_set=True, suite_set=True)
+    assert ok.status_code == 201, ok.text
+    got = (await client.get(_BASE + f"/ui-cases/{ok.json()['case_ids'][0]}",
+                            params={"project_id": pid}, headers=h)).json()
+    assert got["module_id"] is None, "声明位 + null = 落到未分类，赢过文件里写的模块"
+    assert got["suite_id"] is None, "套件同理：这条正是同级会话判「后端发不出去」的那一档"
+
+    # 反面对照：没有声明位时 null 仍等于「不发」，文件里的归属必须原样保留。
+    # 少了这一条对照，「一律按 null 清空」也能让上面几行变绿，而那会静默改掉老调用方的语义。
+    keep = await _commit(client, conn, h, pid,
+                         [{"name": "不给声明位", "steps": good, "module_id": mid, "suite_id": sid}],
+                         module_id=None, suite_id=None)
+    assert keep.status_code == 201, keep.text
+    kept = (await client.get(_BASE + f"/ui-cases/{keep.json()['case_ids'][0]}",
+                             params={"project_id": pid}, headers=h)).json()
+    assert kept["module_id"] == mid and kept["suite_id"] == sid, \
+        "无声明位的 null 仍是「按文件里写的落」——那是本端点既有的默认档"
+    assert keep.json()["cleared_modules"] == []
+
+    # 只声明模块、不声明套件：两条轴各自独立，不许互相带出来。
+    one = await _commit(client, conn, h, pid,
+                        [{"name": "只声明模块", "steps": good, "module_id": mid, "suite_id": sid}],
+                        module_set=True)
+    assert one.status_code == 201, one.text
+    got_one = (await client.get(_BASE + f"/ui-cases/{one.json()['case_ids'][0]}",
+                                params={"project_id": pid}, headers=h)).json()
+    assert got_one["module_id"] is None and got_one["suite_id"] == sid, \
+        "module_set 单独生效时套件仍按文件里写的落（两轴各判各的）"
+
+
 async def test_export_is_read_perm_but_import_needs_create(client, conn, make_user) -> None:
     """⑨ 契约 9：只读角色导得出、预览与提交都 403，且 `details.perm` 点名缺哪一位。
 

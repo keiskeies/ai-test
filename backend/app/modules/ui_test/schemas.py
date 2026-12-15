@@ -818,9 +818,17 @@ class UiCaseImportIn(BaseModel):
 
     project_id: str
     cases: list[UiCaseImportEntry] = Field(min_length=1, max_length=200)
-    # 整批落点（可选）：给了就把每条的 module_id / suite_id 换成它（不存在则清空并点名）。
+    # 整批落点（可选）：`*_set=True` 才把每条的 module_id / suite_id 换成它（不存在则清空并点名）。
+    # 必须有声明位，不能只靠 `module_id` 本身：`None` 在这一列上**已经**是默认档
+    # 「不发这个键 = 按文件里写的落」，于是「落到未分类」无形状可发 —— 两句话共用一个形状，
+    # 界面就只能实现其中一句。补法沿用本仓既有的一对（`UiCaseMoveIn.module_set` :394/:405、
+    # `UiCaseCopyIn.module_set` :707），不新造第三种约定。
+    # 三态因此是：不发（按文件里写的落） / `*_set` + 真 id（整批落到该处） /
+    # `*_set` + null（整批落到未分类 / 未编组）。
     module_id: str | None = None
+    module_set: bool = False
     suite_id: str | None = None
+    suite_set: bool = False
 
 
 class UiCaseImportPreviewItem(BaseModel):
