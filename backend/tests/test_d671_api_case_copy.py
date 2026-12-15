@@ -191,8 +191,10 @@ async def test_copy_resets_identity_and_carries_content(client, conn, make_user)
 
     # 责任人归操作者（谁复制谁负责），排序位与新建同一条落法（CaseCreateIn.sort 缺省 0）：
     # 复制是创建路径，位置也按创建口径走，不去占源在人工序列里的那一格。
-    # 这里刻意**不**断「0 会排到列表末尾」——接口用例列表今天排的是裸 ORDER BY sort, id，
-    # 没接 shared/reorder.sort_key，0 落在最前。那条说法只对已接 sort_key 的页面成立。
+    # 这里刻意**不**断副本会排在列表哪一头 —— 接口用例列表今天排的是裸
+    # `ORDER BY sort, id`，没接 `shared/reorder.sort_key`（那条说法只对已接 sort_key 的
+    # 页面成立），而这一列今天全表都是 0，平手由 uuid4 主键兜底 → 位置等价于随机。
+    # 断言「排在最前 / 排在最后」都会把 api_case_list 的既有缺口（R159）钉成期望行为。
     assert cp["owner_id"] == peer.id, "谁复制谁负责：副本不许替别人认领新资产"
     assert cp["sort"] == 0, "副本与新建同一条落法，不占源的人工序号位"
     # 随抄的四样

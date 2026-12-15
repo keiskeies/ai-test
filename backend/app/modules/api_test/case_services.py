@@ -944,9 +944,18 @@ async def api_case_copy(payload: schemas.CaseCopyIn, ctx) -> schemas.CaseOut:
                  # 两行挤同一序号，谁在前由 id 决定，用户拖过一次就说不清了）。
                  # **别把「0 = 排到末尾」写进来当依据**：那是接了 `shared/reorder.sort_key`
                  # 的页面（api_definition / defect / adb_case）才有的行为，而接口用例列表
-                 # 今天排的是裸 `ORDER BY sort, id`（本文件 api_case_list 那句），0 是升序
-                 # 里最小的值、落在**最前**。这是 api_case_list 自己的既有缺口（它也没有
-                 # 对应用例的 reorder 端点，只有 api_definition_sort），不归本刀修。
+                 # 今天排的是裸 `ORDER BY sort, id`（本文件 api_case_list 那句）。
+                 # 也不能反过来说「0 升序最小、所以落最前」——那句话同样假设了「别的行 sort
+                 # 非 0」。而这一列今天**没有任何一条路会把它写成非 0**：两个建用例的入口
+                 # （本文件 create 走 `CaseCreateIn.sort` 缺省 0、本处写死 0）之外，只有
+                 # `api_case_update` 能改它，而前端没有任何地方提交过 sort（`web/src/api/CaseList.tsx`
+                 # 的 create/update 两处 body 里都没有这一枚键），`api_case_list` 也不收排序参数。
+                 # 于是 `sort` 这一级恒等于平手，真正的次序由兜底键 `ApiCase.id` 决定 —— 那是
+                 # `String(36)` 的 uuid4 串（`core/db.py::new_id`），按字符串升序排出来的
+                 # 位置**等价于随机**：稳定（uuid 不变，刷十次同一个位置），但既不在最前也不
+                 # 在最后，用户新复制的那条会凭空插在中间某处。这是 api_case_list 自己的既有
+                 # 缺口（它也没有对应用例的 reorder 端点，只有 api_definition_sort），
+                 # 不归本刀修，已记 R159。
                  sort=0,
                  # 谁复制谁负责，与 api_case_create 的默认责任人同口径。
                  # 不随抄源的 owner_id：责任人是一个**认领**字段（「该谁管这条」），

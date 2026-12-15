@@ -180,7 +180,39 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 本台账 §3 在四份分台账落盘后汇总为总表：缺口总数、P0 清单、按文件的改动热力排序、
 以及跨域共用件（脑图、批量菜单、导入导出向导、报告详情壳）的合并任务。
 
-## 4. 开发期验收口径（业主第 4 条）
+## 4. 顺带发现的既有缺陷（非复制刀引入，按发现顺序编号）
+
+### R159 —— 接口用例的「人工排序」整条是死的（P2）
+
+发现于 D671 复验（读 `api_case_copy` 的落位依据时发现依据不成立）。四条事实，全部由源码核对，
+**不含任何实测数据**（没查过库）：
+
+1. `api_case.sort` 这一列**今天没有任何一条路会把它写成非 0**：建用例的两个入口
+   （`case_services.py` 的 `api_case_create` 走 `CaseCreateIn.sort` 缺省 0、`api_case_copy` 写死 0）
+   之外，只有 `api_case_update` 能改它；而前端两处 body（`web/src/api/CaseList.tsx` 的
+   create / update）都没有提交过 `sort` 这枚键，`api_case_list` 也不收排序参数。
+2. `api_case_list` 排的是裸 `ORDER BY sort, id`，**没接** `shared/reorder.sort_key`。
+3. 由 1 + 2：`sort` 这一级恒等于平手，真实次序由兜底键 `ApiCase.id` 决定 —— 那是
+   `String(36)` 的 uuid4 串（`core/db.py::new_id`）。按字符串升序 ≈ **随机位置**：
+   稳定（uuid 不变，刷十次同一个位置），但既不在最前也不在最后。
+4. 全仓 11 个 `*_sort` 端点里，**用例类的三家都有**（`adb_case_sort` / `ui_case_sort` /
+   `functional_case_sort`），且这三家的列表都接了 `sort_key`（`adb_test/case_services.py`、
+   `ui_test/case_services.py`、`functional/services.py` 各一处）；`api_definition_sort` 也在，
+   定义列表同样接了。**只有 `api_case` 有 `sort` 列、按它排序、却没有 reorder 端点** ——
+   它是这一族里的异类。
+
+**修法**（口径来自本仓既有形状，不新造概念）：`api_case_list` 的 order_by 换成
+`*sort_key(ApiCase)` 前缀 + 补 `api_case_sort`（走 `shared/reorder.reorder_subset`，
+作用域 = 项目 + 未回收 + 可见性）+ 前端接拖拽，三件事与 `adb_case` 那一套逐字同形。
+**不要**选「删掉 sort 列」：兄弟实体都有这一列，删了等于把这一族的不一致从「少一个端点」
+变成「少一列」，将来补回来要带迁移。
+
+优先级 P2 的理由：位置稳定（不是每次刷新都跳），所以它不是坏数据，只是「说不清为什么
+在这儿」；但它会让 D671 的复制副本凭空插在列表中间，用户会以为复制出了问题 —— 所以
+不该长期挂着。**本刀不修**（复制刀的判据是不改列表既有行为，改了就没法用「复制前后
+列表一致」来验复制）。
+
+## 5. 开发期验收口径（业主第 4 条）
 
 - 每个步骤做完**只跑该步的单元测试** + 代码 review + 真浏览器看界面；
   **不跑 e2e**，等全部任务开发完再统一精简组合后跑一次。
