@@ -182,9 +182,9 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 
 ## 4. 顺带发现的既有缺陷（非复制刀引入，按发现顺序编号）
 
-### R159 —— 接口用例的「人工排序」整条是死的（P2）
+### R159 —— 接口用例的「人工排序」整条是死的（P2，**不是** MS 对齐缺口）
 
-发现于 D671 复验（读 `api_case_copy` 的落位依据时发现依据不成立）。四条事实，全部由源码核对，
+发现于 D671 复验（读 `api_case_copy` 的落位依据时发现依据不成立）。四条事实由源码核对，
 **不含任何实测数据**（没查过库）：
 
 1. `api_case.sort` 这一列**今天没有任何一条路会把它写成非 0**：建用例的两个入口
@@ -199,18 +199,45 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
    `functional_case_sort`），且这三家的列表都接了 `sort_key`（`adb_test/case_services.py`、
    `ui_test/case_services.py`、`functional/services.py` 各一处）；`api_definition_sort` 也在，
    定义列表同样接了。**只有 `api_case` 有 `sort` 列、按它排序、却没有 reorder 端点** ——
-   它是这一族里的异类。
+   它是本仓这一族里的异类。
 
-**修法**（口径来自本仓既有形状，不新造概念）：`api_case_list` 的 order_by 换成
-`*sort_key(ApiCase)` 前缀 + 补 `api_case_sort`（走 `shared/reorder.reorder_subset`，
-作用域 = 项目 + 未回收 + 可见性）+ 前端接拖拽，三件事与 `adb_case` 那一套逐字同形。
-**不要**选「删掉 sort 列」：兄弟实体都有这一列，删了等于把这一族的不一致从「少一个端点」
-变成「少一列」，将来补回来要带迁移。
+**MS 侧口径（这一条决定它不算对齐缺口，别照抄本仓直觉）**：MeterSphere **v2.10** 源码里
+`pos` 只挂在**模块树**表上 —— `system-setting/backend/src/main/resources/db/migration/V51__api_definition.sql:9`
+的 `api_module.pos`（注释 "Node order"）、`V40__test_case_node_add_pos.sql` 给 `test_case_node`
+加 `pos`。而 `api_definition` / `api_test_case` **两张表从来没有过 pos / sort / order 列**
+（`api_test_case` 的建表列集见同文件 :36–50，全量 `grep` 过所有 `.sql`：给这张表加过的
+只有三个 index）。也就是说 **MS 的接口用例列表没有「人工拖拽排序」这个功能**，它的次序来自
+前端传的 `OrderRequest`（列排序）经 `ServiceUtils.getDefaultSortOrder` 兜底
+（`framework/sdk-parent/sdk/.../ServiceUtils.java:43`）。
+所以本条**不是** MS 有而我们没有的缺口，而是**本仓自己的列语义与兄弟实体不一致**。
+
+**两个修法都要业主拍板，不要顺手挑一个**：
+
+- **A. 补齐成和兄弟一致**（`api_case_sort` + `sort_key` 前缀 + 前端拖拽，逐字照 `adb_case`）：
+  代价是给一个 MS 没有的功能做界面，而且**光加 `sort_key` 修不好现象** —— 全表都是 0 时
+  `sort_key` 只是把「随机」换成「另一种随机」，必须连拖拽一起上才有意义。
+- **B. 删掉 `api_case.sort` 这一列**（连 `CaseCreateIn.sort` / `api_case_update.sort` 一起摘），
+  列表改按 `created_at` 或名字排：**这才是 MS 的真实形状**，也顺手消灭一个永远为 0 的死列。
+  代价是要一条迁移（`0105` 之后），并且要把「副本落在哪」这条注释重写。
+
+我倾向 B：一个恒为 0、无人写入、MS 也没有的列，留着只会让下一个读代码的人再猜一次
+（我自己就在这儿猜错了）。但删列属改数据形状，**没点头之前本刀一行都不动**，
+只在注释里把事实写清楚并指向本条。
 
 优先级 P2 的理由：位置稳定（不是每次刷新都跳），所以它不是坏数据，只是「说不清为什么
 在这儿」；但它会让 D671 的复制副本凭空插在列表中间，用户会以为复制出了问题 —— 所以
 不该长期挂着。**本刀不修**（复制刀的判据是不改列表既有行为，改了就没法用「复制前后
 列表一致」来验复制）。
+
+> **工具教训**（同一轮踩到的两条）：
+> 1. 任务给的 MeterSphere 源码路径写作 `D:\metersphere`，**该路径不存在**。实有两份独立 clone、
+>    同一 commit `9bd1f99`：**`D:\item\metersphere`** 与 **`G:\meterspher`**（计划文档「基线二」写的
+>    就是后者）。`ls /d/*/` 这种一层通配扫不到 `D:\item\metersphere`，差点让我写成「参照源码不存在」。
+>    查 MS 口径前先 `ls -d /d/item/metersphere /g/meterspher`。
+> 2. **别把 MeterSphere 的版本号读成 3.x**：根 `pom.xml` 第一个 `<version>` 是
+>    `<parent>spring-boot-starter-parent</version>` 的 **3.2.9**，MS 自己的版本在下面
+>    `<properties><revision>2.10</revision>`。这份 clone 确认是 **v2.10**，与本项目对齐目标一致
+>    （我一开始读成 3.2.9、差点据此立一条「基线版本对不上」的假警报）。
 
 ## 5. 开发期验收口径（业主第 4 条）
 
