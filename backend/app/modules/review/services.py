@@ -25,6 +25,7 @@ from app.modules.review.models import (
     STATUS_RECYCLED,
     CaseReview,
     CaseReviewCase,
+    CaseReviewComment,
     CaseReviewFollower,
     CaseReviewModule,
     CaseReviewResult,
@@ -662,6 +663,9 @@ async def review_delete(payload: schemas.ReviewDeleteIn, ctx) -> OkOut:
     # 跟着走：留下的行没有任何入口读得到（列表 join 的是活评审），只能占库。
     await ctx.db.execute(sa_delete(CaseReviewFollower).where(
         CaseReviewFollower.review_id == r.id))
+    # D675：评论随评审硬删（同上，无外键 ⇒ 级联必须写出来）。它排在关联行之前之后都行，
+    # 但必须在 `delete(r)` 之前同事务，否则中途报错会留下「评审没了、评论还在」的行。
+    await _purge_comments(ctx.db, review_id=r.id)
     await ctx.db.delete(r)
     await ctx.db.commit()
     return OkOut(ok=True)
@@ -992,6 +996,9 @@ async def review_case_disassociate(payload: schemas.ReviewCaseDisassociateIn,
     await ctx.db.execute(sa_delete(CaseReviewReviewer).where(
         CaseReviewReviewer.review_id == payload.review_id,
         CaseReviewReviewer.case_id == payload.case_id))
+    # D675：连同这条用例在本评审里的评论一起删（MS 同语义，见 `_purge_comments`）。
+    # 只删关联行会留下读不到的评论行，而它们数的还是「这条用例有 3 条评审评论」。
+    await _purge_comments(ctx.db, review_id=payload.review_id, case_id=payload.case_id)
     await ctx.db.delete(link)
     await ctx.db.commit()
     return OkOut(ok=True)
@@ -1019,6 +1026,9 @@ async def review_case_batch_disassociate(payload: schemas.ReviewCaseBatchDisasso
         await ctx.db.execute(sa_delete(CaseReviewCase).where(
             CaseReviewCase.review_id == payload.review_id,
             CaseReviewCase.case_id == cid))
+        # D675：批量腿与单条腿（`review_case_disassociate`）必须同口径删评论，
+        # 否则「单条移除清干净、批量移除留一堆读不到的行」。
+        await _purge_comments(ctx.db, review_id=payload.review_id, case_id=cid)
     await ctx.db.commit()
     return OkOut(ok=True)
 
@@ -1453,3 +1463,196 @@ async def review_case_references(payload: schemas.ReviewCaseReferencesIn,
         items=items, total=total,
         details_hidden=not may_see and total > 0,
     )
+
+
+# ══════════ 评论（D675）══════════
+# 形状金线：`defect/services.py:1014-1151` 与 `functional/services.py:1201-1319`。
+# 两处刻意不同的地方只有「被评论对象怎么定位」（这里要 review_id + case_id 两根）与
+# 级联入口（评审没有回收站，见 `_purge_comments`）。其余口径逐字同源，别再分叉。
+async def _comment_row(db, project_id: str, comment_id: str) -> CaseReviewComment:
+    """按 id 取评论。**按 project_id 收，不按 review_id**——与 defect/functional 同口径：
+    改/删那条面的入参只有 comment_id（REST 上评论自成资源），项目域是它唯一的租户边界；
+    跨项目拿别人的 comment_id 在这里就是 404，不是「找到了但不给你」。"""
+    row = (await db.execute(select(CaseReviewComment).where(
+        CaseReviewComment.id == comment_id,
+        CaseReviewComment.project_id == project_id))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "评论不存在", 404, {"comment_id": comment_id})
+    return row
+
+
+def _comment_out(row: CaseReviewComment, names: dict[str, str]) -> schemas.ReviewCaseCommentOut:
+    return schemas.ReviewCaseCommentOut(
+        id=row.id, review_id=row.review_id, case_id=row.case_id, parent_id=row.parent_id,
+        content=row.content, reply_user_id=row.reply_user_id,
+        reply_user_name=names.get(row.reply_user_id or ""),
+        created_by=row.created_by, created_by_name=names.get(row.created_by),
+        created_at=schemas.iso(row.created_at), updated_at=schemas.iso(row.updated_at),
+    )
+
+
+def _comment_tree(rows: list[CaseReviewComment],
+                  names: dict[str, str]) -> schemas.ReviewCaseCommentListOut:
+    """两层嵌套（父不在本次结果里就升为顶层）——两份金线的这段完全相同，此处不另起口径。"""
+    nodes = {r.id: _comment_out(r, names) for r in rows}
+    roots: list[schemas.ReviewCaseCommentOut] = []
+    for r in rows:
+        node = nodes[r.id]
+        if r.parent_id and r.parent_id in nodes:
+            nodes[r.parent_id].children.append(node)
+        else:
+            roots.append(node)
+    return schemas.ReviewCaseCommentListOut(items=roots, total=len(rows))
+
+
+async def _purge_comments(db, *, review_id: str, case_id: str | None = None) -> None:
+    """评论随被评论对象走。**全库无外键**，所以这三条级联必须写出来（`review_delete` /
+    `review_case_disassociate` / `review_case_batch_disassociate` 各调一次）。
+
+    MS 同语义：移除用例时 `deleteByBelongIdAndCaseId(caseId, reviewId)`
+    （`TestReviewTestCaseService.java:156`），删评审时随评审的关联行一起清。留下的行没有
+    任何入口读得到（列表按 review_id + case_id 取，两个父都在才读得出），只能占库，
+    而且会让「这条用例还剩几条评论」这类计数永远偏大。
+    """
+    cond = [CaseReviewComment.review_id == review_id]
+    if case_id is not None:
+        cond.append(CaseReviewComment.case_id == case_id)
+    await db.execute(sa_delete(CaseReviewComment).where(*cond))
+
+
+@service(
+    perm="review:review:read", effect="read", name="review_case_comment_list",
+    description="评审内某条用例的评论（两层嵌套：顶层带 children）",
+    http={"method": "GET", "path": "/case-reviews/{review_id}/cases/{case_id}/comments",
+          "tags": ["review"]},
+)
+async def review_case_comment_list(payload: schemas.ReviewCaseCommentListIn,
+                                   ctx) -> schemas.ReviewCaseCommentListOut:
+    """权限取**读位** `review:review:read`：与缺陷/功能用例的评论列表同尺（那边是各自的
+    `*:read`），也与本域既有的同类只读面 `review_case_history`（结论历史）逐字同位——
+    「看得到这条用例在评审里、看得到它的结论历史」的人必然也该看得到评论，
+    给同一个读位另开一把钥匙只会让只读角色在自己的页面上少一个页签。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:read")
+    assert ctx.db is not None
+    # 两道门都要走：`_review` 判评审在本项目存在（跨项目/已删 → 404，不许在死对象上留言），
+    # `_link` 判这条用例确实在该评审里（否则 comment_id 随便配一个 review_id 就能读别人
+    # 评审里的评论流）。两份金线各有一根这样的父对象门，这里是两根。
+    await _review(ctx.db, payload.project_id, payload.review_id)
+    await _link(ctx.db, payload.project_id, payload.review_id, payload.case_id)
+    rows = (await ctx.db.execute(select(CaseReviewComment).where(
+        CaseReviewComment.project_id == payload.project_id,
+        CaseReviewComment.review_id == payload.review_id,
+        CaseReviewComment.case_id == payload.case_id)
+        .order_by(CaseReviewComment.created_at, CaseReviewComment.id))).scalars().all()
+    names = await _user_names(ctx.db, {r.created_by for r in rows} | {r.reply_user_id for r in rows})
+    return _comment_tree(rows, names)
+
+
+@service(
+    perm="review:review:comment", effect="write", name="review_case_comment_add",
+    description="新增评审评论（parent_id 指向顶层评论时成为回复）",
+    http={"method": "POST", "path": "/case-reviews/{review_id}/cases/{case_id}/comments",
+          "tags": ["review"], "status": 201},
+    tool=False,
+)
+async def review_case_comment_add(payload: schemas.ReviewCaseCommentAddIn,
+                                  ctx) -> schemas.ReviewCaseCommentOut:
+    """**新开 `review:review:comment` 写位**，不复用 `review:review:update`。三条理由：
+
+    1. 两份金线都用独立的 `:comment` 位（`defect:defect:comment` /
+       `functional:case:comment`），三套评论的权限口径不一致就是债。
+    2. `review:review:update` 在本域守的是**评审本体**（改名/换模块/换评审人/移除用例/
+       重新提审），借给它就等于「能改评审的人自动能在别人评审里的每条用例下发言」，
+       而只想放开讨论的项目只能整包开出评审编辑权。
+    3. 新开位**不需要迁移**：权限位不是库表列，`REGISTRY.perm_points()` 由装饰器投影
+       （`core/registry.py`），角色编辑器的权限树读它（`iam/role_services.role_perm_tree`），
+       启动时 `registry_sync` 落 `perm_point` 表（先例见 `test_d102_full_mode_gate::
+       test_sync_perm_points_lands_full_bit`）。内置角色靠通配吃到它（MEMBER/PROJECT_ADMIN
+       的 `*`），READONLY 的 `*:read` 不吃 ⇒ 只读角色评论 403，正是要的。
+
+    `tool=False`：写操作不进 Pilot 工具箱，与本域 `review_delete` / `review_follow` /
+    `review_case_batch_*` 同口径（`functional_case_comment_add` 是例外，不在这里仿）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:comment")
+    assert ctx.db is not None
+    await _review(ctx.db, payload.project_id, payload.review_id)
+    await _link(ctx.db, payload.project_id, payload.review_id, payload.case_id)
+    reply_user: str | None = None
+    if payload.parent_id:
+        parent = await _comment_row(ctx.db, payload.project_id, payload.parent_id)
+        # 父评论必须挂在**同一个 (评审, 用例)** 上：只校 review_id 会让 A 用例的评论 id
+        # 拼到 B 用例的请求里，落库后两条用例的评论流互相串（读的时候按 case_id 过滤，
+        # 于是那条回复在两个页签里都能看见，父子却分家）。
+        if parent.review_id != payload.review_id or parent.case_id != payload.case_id:
+            raise ApiError("not_found", "父评论不属于该评审的这条用例", 404,
+                           {"parent_id": payload.parent_id})
+        if parent.parent_id:
+            raise ApiError("bad_request", "只支持两级评论：回复不能挂在回复上", 422,
+                           {"parent_id": payload.parent_id})
+        reply_user = parent.created_by
+    row = CaseReviewComment(project_id=payload.project_id, review_id=payload.review_id,
+                            case_id=payload.case_id, parent_id=payload.parent_id,
+                            content=payload.content, reply_user_id=reply_user,
+                            created_by=ctx.user_id)
+    ctx.db.add(row)
+    await ctx.db.commit()
+    # 通知**不发**（本刀不发，与两份金线的差距是有意的、不是漏）：object_event 的订阅词表
+    # 由 notify/models.SUBSCRIPTION_OBJECT_TYPES 校验，而 §125.4 已裁定 CASE_REVIEW 不进那张
+    # 表（`test_d320_subscription_models.py` 逐字钉着）；往评审发 COMMENT 要么改那张词表、
+    # 要么让钩子按对象分叉，两者都不属于「加评论区」这一刀。回复走 inbox_event 那条同理：
+    # 它的 object_type 也得先在 INBOX_ONLY_EVENTS 里有 CASE_REVIEW。留作后续刀的缺口，
+    # 记在这里免得下一轮读成「D675 做完了包含通知」。
+    names = await _user_names(ctx.db, {ctx.user_id, reply_user})
+    return _comment_out(row, names)
+
+
+@service(
+    perm="review:review:comment", effect="write", name="review_case_comment_update",
+    description="编辑评审评论（仅创建人可编辑）",
+    http={"method": "PATCH", "path": "/case-review-comments/{comment_id}", "tags": ["review"]},
+    tool=False,
+)
+async def review_case_comment_update(payload: schemas.ReviewCaseCommentUpdateIn,
+                                     ctx) -> schemas.ReviewCaseCommentOut:
+    """**改别人的评论 = 403 `forbidden`，与 defect/functional 逐字同口径**（两份金线的
+    `if row.created_by != ctx.user_id: ApiError("forbidden", …, 403)`）。
+    不给管理员开后门、也不让持 `:comment` 位的人互改——`test_d331_reply_inbox.py:128`
+    把这条边界写得很白：能不能评论（`:comment` 位）与这条评论是不是我写的（所有权）
+    是两道独立的门，混起来会让「有评论权的人」以为自己能收拾别人的话。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:comment")
+    assert ctx.db is not None
+    row = await _comment_row(ctx.db, payload.project_id, payload.comment_id)
+    if row.created_by != ctx.user_id:
+        raise ApiError("forbidden", "只有评论创建人可以编辑", 403, {"comment_id": row.id})
+    row.content = payload.content
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {row.created_by, row.reply_user_id})
+    return _comment_out(row, names)
+
+
+@service(
+    perm="review:review:comment", effect="destructive", name="review_case_comment_delete",
+    description="删除评审评论（仅创建人；父评论连同子回复一起删）",
+    http={"method": "POST", "path": "/case-review-comments/{comment_id}/delete",
+          "tags": ["review"]},
+    tool=False,
+)
+async def review_case_comment_delete(payload: schemas.ReviewCaseCommentDeleteIn,
+                                     ctx) -> schemas.ReviewCaseCommentBatchOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("review:review:comment")
+    assert ctx.db is not None
+    row = await _comment_row(ctx.db, payload.project_id, payload.comment_id)
+    if row.created_by != ctx.user_id:
+        raise ApiError("forbidden", "只有评论创建人可以删除", 403, {"comment_id": row.id})
+    # 父删连子删（两份金线同语义）：只删父会让子回复变成孤儿，而 `_comment_tree` 的
+    # 「父不在结果里就升为顶层」会把它们画成一堆没有上文的顶层评论。
+    await ctx.db.execute(sa_delete(CaseReviewComment).where(
+        CaseReviewComment.parent_id == row.id))
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return schemas.ReviewCaseCommentBatchOut(ok=True, affected=1)
+

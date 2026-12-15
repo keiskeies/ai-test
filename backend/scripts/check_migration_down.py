@@ -248,6 +248,7 @@ EXPECT: dict[str, list[str]] = {
     # 存量语义（NULL/0/false = 真值）与「模型 ↔ 迁移逐列互对」的真判据在
     # tests/test_r1_execution_report_schema.py（本脚本只看 DDL 脱得干净不干净）。
     "0104": ["plan_execution_queue"],
+    "0105": ["case_review_comment"],
 }
 
 

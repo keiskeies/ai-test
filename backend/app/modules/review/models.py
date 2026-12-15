@@ -126,3 +126,40 @@ class CaseReviewFollower(Base):
     project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         UtcDateTime(), nullable=False, default=lambda: datetime.now(UTC))
+
+
+class CaseReviewComment(TimestampMixin, Base):
+    """评审内某条用例的评论 `case_review_comment`（D675）：两层嵌套（parent_id 为空 = 顶层）。
+
+    **逐字段同形于 `DefectComment`（defect/models.py:244）与 `FunctionalCaseComment`
+    （functional/models.py:107）**：只有「被评论对象怎么定位」这一处必然不同——缺陷是一根
+    `defect_id`、功能用例是一根 `case_id`，评审里的一条评论说的是「**这个评审里的这条用例**」，
+    所以是 `review_id + case_id` 两根。MS 侧同一张表把这件事做成了 `case_id + belong_id +
+    type='REVIEW'` 三列（`TestCaseComment.java:9-25`）：`type` 是把三类评论塞进一张表的判别式，
+    `belong_id` 就是我们的 `review_id`，而我们的评论本来就按域分表，`type` 恒为 REVIEW ⇒ 不建
+    （建了就是给全表加一个只有一个取值的列，读的人还得记住「别处不会出现第二个值」）。
+
+    - `reply_user_id`：回复时冗余记录被回复者（MS 无此列——v2.10 的评论压根没有父子关系，
+      `TestCaseComment` 里没有 parent，做这件事的是 v3）。口径与 defect/functional 逐字同源，
+      服务端从父评论算，不由客户端报。
+    - MS 的 `status`（Pass/UnPass/Again/…）**不建**：那族值是「提交结论时顺带记一笔留痕」的
+      产物（`TestCaseCommentService.java:74-82`），而本仓的结论真相在
+      `case_review_result`（append-only 历史，比评论列得清），留痕没有第二个写入方。
+      没有写入方的列就是债（与 defect 不建 `notifier` 同裁定）。
+    - 删除父评论同事务删子评论；**移除用例 / 删除评审时评论跟着走**（MS 同语义：
+      `TestReviewTestCaseService.java:156` 的 `deleteByBelongIdAndCaseId`）。全库无外键，
+      级联必须写在 services 里。
+    - 项目域：按 `project_id` 显式过滤，与评审本体同一道门。
+    """
+
+    __tablename__ = "case_review_comment"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    review_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    case_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)
+

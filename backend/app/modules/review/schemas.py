@@ -491,3 +491,62 @@ class ReviewCaseReferencesOut(BaseModel):
     # 有引用但说不出是谁（缺 `review:review:read`）→ True。「查不到是哪个评审」要说出口，
     # 不能退化成「没评审覆盖」这种会让人误删的假安慰（`_plan_ref_groups` 原话）。
     details_hidden: bool = False
+
+
+# ══════════ 评论（D675）══════════
+# 字段与 `functional/schemas.py` 的 `CaseComment*` / `defect/schemas.py` 的 `DefectComment*`
+# 逐字同形（含 max_length=5000 与「不 strip」的空白正文口径：三套评论里任何一套都不做
+# strip，单独给评审加一条更严的规则就是让「同样一句空格」在三个页面得到两种答案）。
+# 唯一必然的差别还是被评论对象的定位：这里要 review_id + case_id 两根。
+class ReviewCaseCommentListIn(BaseModel):
+    project_id: str
+    review_id: str
+    case_id: str
+
+
+class ReviewCaseCommentAddIn(BaseModel):
+    project_id: str
+    review_id: str
+    case_id: str
+    content: str = Field(min_length=1, max_length=5000)
+    parent_id: str | None = None
+
+
+class ReviewCaseCommentUpdateIn(BaseModel):
+    project_id: str
+    comment_id: str
+    content: str = Field(min_length=1, max_length=5000)
+
+
+class ReviewCaseCommentDeleteIn(BaseModel):
+    project_id: str
+    comment_id: str
+
+
+class ReviewCaseCommentOut(BaseModel):
+    id: str
+    review_id: str
+    case_id: str
+    parent_id: str | None = None
+    content: str
+    reply_user_id: str | None = None
+    reply_user_name: str | None = None
+    created_by: str
+    created_by_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    children: list[ReviewCaseCommentOut] = []
+
+
+class ReviewCaseCommentListOut(BaseModel):
+    items: list[ReviewCaseCommentOut] = []
+    total: int = 0
+
+
+class ReviewCaseCommentBatchOut(BaseModel):
+    """删除回执：与 `CaseBatchOut` / `DefectBatchOut` 同义。本域没有批量评论面，
+    所以 affected 恒为 1，但形状照两份金线留齐——三套评论的回执形状不同就是债。"""
+
+    ok: bool = True
+    affected: int = 0
+
