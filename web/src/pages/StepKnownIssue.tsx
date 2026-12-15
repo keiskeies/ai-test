@@ -144,11 +144,15 @@ export default function StepKnownIssueToggle({ projectId, runId, stepKey, rowNo,
         // 已标：整块走 warning 色 —— 与运行级报错 Alert（error）、flaky 徽标（orange Tag）
         // 在同一列里可能同时出现，同色就把「这句话是谁说的」抹平了。
         //
-        // 备注**不放 message 槽**：antd 5.29.3 的 `.ant-alert-title` 是
-        // `display:flex; align-items:center`，往里塞第二个子节点会被排成**并排的两块**，
-        // 而那句话是动态且不限长的 —— 420px 卡里它要么把「已知问题」挤成一列竖字，
-        // 要么自己竖排。所以标题槽只留固定三个词，正文与署名/时间一起进 description
-        // （块级、正常换行）。这是布局判断，不是偏好：改回 message 会重现那个竖排。
+        // 备注进 description、不进 message：message 槽只留固定三个词的标题，正文与
+        // 署名/时间一起进 description（块级、正常换行、占满卡宽）。
+        // 理由是在真浏览器里量的（1680×915，408px 详情卡）：把这条不限长的备注挪进
+        // message 槽，它与「已知问题」是**上下堆叠**（该槽 `.ant-alert-message` 算出来
+        // 是 display:block，antd 5.29.3 也压根没有 `.ant-alert-title` 这个类），
+        // 标题本身仍是正常的 64×20 横排 —— 不会竖排。所以这里防的不是挤压，而是
+        // 「标题槽被塞进正文」这个语义错位 + description 自带 ant-alert-with-description
+        // 的换行与留白。注释曾写过「message 是 flex、改回去会竖排」，那是没量就下的结论，
+        // 已按实测改掉；再挪之前请重量，别信任何一侧的推理。
         <Alert type="warning" showIcon data-testid="report-step-known-issue-note"
           message="已知问题"
           description={

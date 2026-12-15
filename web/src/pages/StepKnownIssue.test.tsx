@@ -189,6 +189,32 @@ describe("三种人 / 三种状态看到三种形状", () => {
   });
 });
 
+describe("说明块的槽位（不是版式，是「节点落在哪个槽」）", () => {
+  // 版式量不了（下面第 11 行那段），但「正文进了哪个槽」是纯 DOM 事实，这里能量。
+  // 这条存在的理由是一次实测打脸：本组件的注释曾断言 antd 5.29.3 有个
+  // `.ant-alert-title` 且它是 flex，会把正文挤成竖排 —— 实际上这个类**根本不存在**
+  // （`node_modules/antd/es/alert/Alert.js:202` 发的是 `${prefixCls}-message`），
+  // 该槽算出来是 `display:block`，把不限长的备注挪进去是上下堆叠而不是竖排。
+  // 结论（正文进 description）没变，但结论不能再挂在一个没量过的机制上；
+  // 所以这里钉的是**可证的形状**，竖排与否交给真浏览器。
+  it("标题进 message 槽、正文与署名进 description 槽 —— 两个槽各自只装该装的东西", () => {
+    renderToggle({ mark: mark() });
+    const alert = screen.getByTestId("report-step-known-issue-note");
+    const msg = alert.querySelector(".ant-alert-message");
+    const desc = alert.querySelector(".ant-alert-description");
+    expect(msg?.textContent).toBe("已知问题");
+    expect(desc?.textContent).toContain("第三方网关偶发 500");
+    expect(desc?.textContent).toContain("张三");
+    // 语义错位的那一半：正文不许同时出现在标题槽里
+    expect(msg?.textContent).not.toContain("网关");
+  });
+
+  it("带 description 时 antd 给块加 ant-alert-with-description —— 换行与留白由它负责", () => {
+    renderToggle({ mark: mark() });
+    expect(screen.getByTestId("report-step-known-issue-note").className).toContain("ant-alert-with-description");
+  });
+});
+
 describe("标记与改说明：表单 → 请求 → 交回宿主", () => {
   it("点开关只是开表单，不发请求（提交才是写）", () => {
     renderToggle();
