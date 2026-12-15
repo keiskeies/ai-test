@@ -46,6 +46,10 @@ import Canvas from "../scene/Canvas";
 import { useSceneApi, useSceneStore } from "../scene/store";
 import { labelOf } from "../scene/stepTypes";
 import { decideCanvasMode, defectEntryAvailability, rerunStepAvailability } from "./reportDetailState";
+// D682 ⑤：失败步的「上次成功对照」——取数、四态与版式全在这个自持组件里（判断住在 ./stepCompare）。
+// 放这里而不是页头：对照是「这一步」的属性，页头那两颗钮（重跑这一条 / 重跑本次全部失败）
+// 管的是整场执行，把单步的入口摆到那里会读成"重跑完再对照"的一条流水线。
+import StepCompareModal from "./StepCompareModal";
 import { SkeletonDetail } from "../ui/Skeleton";
 import ScrollArea from "../ui/ScrollArea";
 
@@ -902,27 +906,35 @@ function Detail() {
         )}
         {active && (
         <Card size="small" style={{ width: 420, flex: "0 0 420px" }}
-          // D682 ③：卡头 = 「步骤详情」+（有建单权限时）提缺陷。两样都塞进 title 这一个槽，
-          // 是因为 antd 的 Card 在这一列没给出第二处放动作的位置；title 因此按权限取形状：
-          // 有 create 位 → 标题与钮并排（JSX），无位 → 退回原来那句纯文本「步骤详情」，
-          // 渲染结果与加这颗钮之前逐字相同（写入口隐藏不是禁用）。
-          title={canCreateDefect ? (
+          // D682 ③/⑤：卡头 = 「步骤详情」+（永远有）上次成功对照 +（有建单权限时）提缺陷。
+          // 三样都塞进 title 这一个槽，是因为 antd 的 Card 在这一列没给出第二处放动作的位置。
+          // 两颗钮的**门不同层**，所以不能一起塞进同一个条件里：
+          // · 对照走 api:run:read —— 能读到这一页的步骤详情就已经有它（report_step_detail 同枚位），
+          //   再加一道 can() 就是画一颗本页永远点不亮的钮；
+          //   它因此**无条件渲染**，也就不能被写在 canCreateDefect 的分支里 ——
+          //   没有建单权限的人照样该看得见「这一步上一次通过时长什么样」，那是排查用的读功能。
+          // · 提缺陷走 defect:defect:create，缺位时整钮**不渲染**（写入口隐藏不是禁用）。
+          title={(
             <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
               <span>步骤详情</span>
-              <Tooltip title={defectAvail.disabled
-                ? defectAvail.reason
-                : "把这一步的现场（断言差异 / 请求 / 状态码 / 报错）带进新建缺陷表单，并记下它来自这次执行"}>
-                {/* 外层 span 不是排版：antd 5.29.3 的 disabled <button> 不吃 mouseEnter，
-                    裸 disabled 会让「为什么不可点」永远看不见（同页头重跑钮那条注释）。 */}
-                <span style={{ display: "inline-block" }}>
-                  <Button size="small" icon={<BugOutlined />} data-testid="report-step-file-defect"
-                    disabled={defectAvail.disabled} onClick={fileDefect}>
-                    提缺陷
-                  </Button>
-                </span>
-              </Tooltip>
+              <StepCompareModal projectId={pid} runId={id!} stepKey={active}
+                rowNo={activeStep0?.row_no} isCmdRow={isCmdRow} />
+              {canCreateDefect && (
+                <Tooltip title={defectAvail.disabled
+                  ? defectAvail.reason
+                  : "把这一步的现场（断言差异 / 请求 / 状态码 / 报错）带进新建缺陷表单，并记下它来自这次执行"}>
+                  {/* 外层 span 不是排版：antd 5.29.3 的 disabled <button> 不吃 mouseEnter，
+                      裸 disabled 会让「为什么不可点」永远看不见（同页头重跑钮那条注释）。 */}
+                  <span style={{ display: "inline-block" }}>
+                    <Button size="small" icon={<BugOutlined />} data-testid="report-step-file-defect"
+                      disabled={defectAvail.disabled} onClick={fileDefect}>
+                      提缺陷
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
             </div>
-          ) : "步骤详情"}
+          )}
           styles={{ body: { padding: 0 } }}>
           <ScrollArea maxHeight="min(520px, 50dvh)" label="步骤详情">
           <div data-testid="report-step-detail" style={{ padding: 12 }}>

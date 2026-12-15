@@ -96,6 +96,65 @@ export interface ReportStepDetail {
   detail: Record<string, unknown> | null;
 }
 
+// D682 ⑤：失败步的「上次成功对照」（GET /runs/{run_id}/step-compare，后端
+// execution/compare_services.py）。手写形状的理由与上面 ReportStepDetail 相同：
+// 出参标注是 RunStepCompareOut（不是 BaseModel），但本仓 gen:api 平时不跑，
+// 按既有约定在手写 api 层补形状；字段名与后端逐字一致，下次 gen 合流不漂移。
+
+/** 对照的一侧。`offloaded` 是**逐样**记的（"response" / "response.body" / "logs"），
+ *  不是整侧一个 bool —— 后端按样判可比性，前端若按整侧判会把还在的请求体也说成不可比。 */
+export interface CompareSide {
+  run_id: string;
+  started_at: string | null;
+  trigger: string | null;
+  subject_name: string | null;
+  step_kind: string;
+  run_status: string;
+  step_status: string;
+  elapsed_ms: number | null;
+  /** 这一步"做了什么"的一句话（UI/ADB 步只有这一样 + 断言，没有 HTTP 报文）。 */
+  message: string | null;
+  request: Record<string, unknown> | null;
+  response: Record<string, unknown> | null;
+  assertions: Record<string, unknown>[];
+  offloaded: string[];
+  truncated: boolean;
+}
+
+/** 差异列的一行。`comparable === false` 是「**没法比**」，与 `comparable === true` 且
+ *  `changed === false` 的「比过了、一样」是两句话 —— 界面必须分开画（口径纪律）。
+ *  `changed` 独立成格而不是让界面去数 `diff_keys.length`：耗时这类项没有键可比。 */
+export interface CompareField {
+  key: string;
+  label: string;
+  comparable: boolean;
+  changed: boolean;
+  diff_keys: string[];
+  note: string | null;
+}
+
+/** 取不到基线时的四种状态，各有各的话（后端一律 200，不画假空）：
+ *  ok / no_baseline（往前找完没有「同一步且通过」的）/ no_step（这类执行不产步骤明细，
+ *  或指针指到了不落明细的节点）/ archived（明细已过报告保留期）。 */
+export type CompareStatus = "ok" | "no_baseline" | "no_step" | "archived";
+
+export interface RunStepCompare {
+  compare_status: CompareStatus;
+  reason: string | null;
+  current: CompareSide | null;
+  baseline: CompareSide | null;
+  fields: CompareField[];
+  /** 往前扫了几次执行（后端窗口上限见 COMPARE_SCAN_RUNS）。界面**不**自己拼这句：
+   *  「往前找了 N 次、各卡在哪道门上」由后端的 `reason` 原样发过来（那些数只有后端知道），
+   *  这里留着是给单测与以后可能的「扫得太浅」排查用，画面上不出现第二个数字出处。 */
+  candidates_scanned: number;
+  /** 基线命中在第几次（1 起）；没命中 = null。 */
+  baseline_at: number | null;
+  /** 这次比上次慢了多少毫秒（正 = 更慢）。单位/精度走 `shared/numfmt.fmtDuration`。
+   *  null = 没法算（任一侧没有耗时），与 0（一样快）是两句话 —— 0 要画「持平」不是「—」。 */
+  elapsed_delta_ms: number | null;
+}
+
 // D215：filter（高级搜索条件组 JSON 串）后端已加进 ReportListIn，而 schema.d.ts 要等
 // gen:api 重画（会自起后端抢 8321，与 D47-b 同笔账）。照 scene.ts 的手写镜像约定在派生
 // 类型上显式补键，字段名与后端 `ReportListIn.filter` 逐字一致，下次 gen 合流不漂移。
@@ -115,5 +174,14 @@ export const reportApi = {
   stepDetail: (q: Pick<StepDetailQuery, "project_id" | "step_key"> & { run_id: string; row_no?: number }) => {
     const { run_id, ...rest } = q;
     return get<ReportStepDetail>("/reports/" + enc(run_id) + "/steps?" + qs(rest));
+  },
+
+  /** D682 ⑤：失败步的「上次成功对照」。路径上的 run_id 是**这次**（当前侧），
+   *  基线由后端在同对象的历史执行里往前找（判据见后端 execution/compare_services.py）。
+   *  silent：这是失败详情面板上的一块补充信息，取不到时由面板自己说"没取到"（三态不混用），
+   *  不该再叠一条全局 toast（同 list 的 silent 口径）。 */
+  stepCompare: (q: { project_id: string; run_id: string; step_key: string; row_no?: number }) => {
+    const { run_id, ...rest } = q;
+    return get<RunStepCompare>("/runs/" + enc(run_id) + "/step-compare?" + qs(rest), { silent: true });
   },
 };
