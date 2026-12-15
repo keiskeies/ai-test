@@ -1029,8 +1029,9 @@ async def ui_case_copy(payload: schemas.UiCaseCopyIn, ctx) -> schemas.UiCaseOut:
     - `ensure_project_writable` 是**真门**：归档项目点复制会 403 `project_archived`。
     - `quota_gate(kind="ui", module="ui")`：`module="ui"` 是真档位（QUOTA_MODULES 含 ui），
       硬拦截模式下「UI 测试已停用」的空间里复制 409 `module_disabled`；`kind="ui"` 今天
-      不在 QUOTA_KEYS 五格里（iam/quota_services:41），check_quota 对词表外的 kind 明确放行
-      （同文件 :216），所以数量那一格今天不改行为。这一行是给业主补上 ui 那一格时接好的线：
+      不在 QUOTA_KEYS 里（iam/quota_services 的词表常量），check_quota 对词表外的 kind
+      明确放行（同文件里 `if kind not in QUOTA_KEYS` 那一支，注释写的理由是「不阻断未知
+      键」），所以数量那一格今天不改行为。这一行是给业主补上 ui 那一格时接好的线：
       本模块四个创建入口（create / copy / batch-copy / import-commit）都各带一行，
       补词表那天全线自动生效，不用回头找漏了哪几处。
     漏掉这两道的后果很具体：复制在界面上就是比新建少填三个框的那条路。
