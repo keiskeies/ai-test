@@ -56,6 +56,10 @@ _SERVICE_MODULES = (
     "app.modules.env.services",
     "app.modules.env.group_services",
     "app.modules.execution.artifacts",
+    # D682 ⑤：失败步的「上次成功对照」读面（/runs/{run_id}/step-compare）。
+    # 挂在 execution 而不是 defect：它答的是「这一步上次通过时什么样」，主语是 (run, step)，
+    # 与缺陷无关（缺陷现场卡走 defect_scene）。放执行域也让以后任何"比这一步"的读面有同一处可对表。
+    "app.modules.execution.compare_services",
     # D422：失败可解释性读面（/runs/failure-distribution、/runs/{run_id}/flaky）
     "app.modules.execution.failure_services",
     "app.modules.execution.report_services",
