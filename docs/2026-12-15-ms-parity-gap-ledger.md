@@ -1,0 +1,127 @@
+# MeterSphere 复刻缺口台账（2026-12-15 重做版）
+
+本台账是**唯一现行口径**，全部由本轮重新清点得出，**不引用** `docs/2026-12-08-metersphere-full-parity-plan.md`
+与 `docs/2026-12-14-*` 的旧结论（业主原话：「不要参考之前的文档」）。
+
+## 0. 证据从哪来（全部可复跑）
+
+清点一律靠脚本机械抽取，不靠人眼扫。**五把尺子在 `web/scripts/parity/`（已入版本库）**，
+产物写 `web/.tmp/parity/`（gitignore）—— 尺子进库、**读数不进**：生成物一旦提交就有第二套真相，
+MS 源码升级后旧 JSON 还会假装自己仍是事实。
+
+```powershell
+python web/scripts/parity/ms_endpoint_scan.py   # 需 MS 源码在 D:/item/metersphere（MS_SRC 可覆盖）
+python web/scripts/parity/tp_surface_scan.py    # TP_REPO 可覆盖仓库根
+python web/scripts/parity/tp_pages_scan.py
+python web/scripts/parity/ms_ctrl_rollup.py     # 读上一步的 JSON
+python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-matrix.md
+```
+
+| 产物 | 由谁生成 | 内容 |
+|---|---|---|
+| `ms-endpoints.json` / `.md` | `ms_endpoint_scan.py` | MeterSphere **1340** 个 HTTP 端点 + 权限串解析 + 审计/通知/Owner 标注 + Spring 真实路径拼接 |
+| `ms-controllers.md` | `ms_ctrl_rollup.py` | 156 个控制器分组，含 TestPilot 候选提示 |
+| `ms-live-walkthrough.md` | 实站浏览（192.168.1.5:18000） | 逐页实录：真实路由、页签、列名、按钮、通知数量（**人工实录，不可复跑**） |
+| `tp-surface.json` / `.md` | `tp_surface_scan.py` | TestPilot **643** 个 `@service`、33 条裸路由、236 个权限位、72 条哈希路由、9 组 / 53 个菜单叶子 |
+| `tp-pages.json` / `.md` | `tp_pages_scan.py` | TestPilot **69** 个路由页的页签/按钮/列/testid/权限位/空态变体 |
+| `inv-ms-fe-api-ui.md` | 前端清点子代理 | MS 接口测试 + UI 测试逐页清点（68 KB，工作稿在 `web/.tmp/`） |
+| `ms-ui-track-perf.md` | 前端清点子代理 | MS 测试跟踪 + 性能逐页清点（112 KB），含 `MsTableColumn`/`v-permission` 语义 |
+| `gap-matrix.md` | `gap_matrix.py` | 权限点 ↔ 模块的机械判定：193 项中 **171 有 / 18 缺 / 4 裁定不做** |
+
+> 上表「缺 18」是**机械口径**（模块语料里找不到「实体词 ∩ 动作词」就算缺），比 §2 的
+> 11–12 条多出一截，因为里面还含已复核的假缺口与已裁定的不做项 —— 两个数不是一个东西，
+> 引用时别混。D670 落地后该矩阵自动从 20 缺降到 18（`api_definition_copy` 补上 COPY）。
+
+端点计数与 `grep` 对账：1354 个 `@(Get|Post|Put|Delete|Patch)Mapping` + 16 个多路径注解，
+与脚本 1340 行 + 类级前缀剔除后的残差一致（类级 `@RequestMapping` 是前缀不是端点，曾多算 187 条）。
+
+## 1. 三条业主裁定（贯穿全台账，写死）
+
+1. **第三方的都不做** —— 缺陷双向同步（Jira/禅道/Tapd/azure-devops/飞书项目）、代码库同步（GitLab/SVN）、
+   认证源（LDAP/CAS/OAuth2/网关）、第三方通知渠道（钉钉/企微/飞书机器人）、Jenkins 集成。
+   `v-xpack` 企业版特性同样不做（MS 前端 `removeChild`，社区版本就不显示）。
+   注意区分**自有功能**：`api_sync_source_*`（OpenAPI 在线同步）、`integration_*`（platform_ops）不是第三方集成。
+2. **对齐交互全集** —— 脑图要节点增删移、拖拽排序与改父、右键菜单、键盘流、字段就地编辑、
+   评审判定标记、勾选态入计划。有取树接口 ≠ 交互齐。
+3. **性能报告对齐、脚本用自有格式** —— 报告面（列/指标/图表/对比）对齐 MS；不引入 JMeter/.jmx/JVM。
+
+## 2. 批次 0 —— 后端前置能力（D670 起）
+
+界面层的批量/复制类缺口，有一半根子在后端没有对应服务。先把这批做掉，
+否则批次 1 的界面任务会各自临时拼凑，形状不一致。判定过程见 `web/scripts/parity/gap_matrix.py`
+（跑出来的明细在 `web/.tmp/parity/gap-matrix.md`，可复跑，不入库），
+下表已**逐条去源码复核**，剔除了 9 条假缺口（假缺口及其判据也记在这里，防止后人重踩）：
+
+| D 号 | 缺什么 | MS 侧 | TestPilot 落点 | 优先级 |
+|---|---|---|---|---|
+| D670 | 接口定义复制 | `PROJECT_API_DEFINITION:COPY_API`（4 端点） | `api_test/case_services.py` 新增 `api_definition_copy` | P1 |
+| D671 | 接口用例复制 | `COPY_CASE` | `api_test` 新增 `api_case_copy` | P1 |
+| D672 | 执行报告删除 | `PROJECT_API_REPORT:DELETE`（4 端点） | `execution/services.py` 新增 `report_delete` | P1 |
+| D673 | 自定义脚本复制 | `PROJECT_CUSTOM_CODE:COPY` | `project_settings` 新增 `public_script_copy` | P2 |
+| ~~D674~~ | ~~报表定义复制~~ | `PROJECT_ENTERPRISE_REPORT:COPY`（4 端点） | **裁定不做**，见下方剔除清单 | — |
+| D675 | 评审用例评论 | `PROJECT_TRACK_REVIEW:COMMENT` | `review` 新增 `review_case_comment_*`（需建表 + 迁移 0105） | P1 |
+| D676 | 功能用例批量移动 | `BATCH_MOVE` | `functional` 新增 `functional_case_batch_move`（对齐既有 `api_definition_batch_move` 形状） | P1 |
+| D677 | UI 元素复制 | `PROJECT_UI_ELEMENT:COPY` | `ui_test` 新增 `ui_element_copy` | P2 |
+| D678 | UI 用例复制 + 批量复制 | `PROJECT_UI_SCENARIO:COPY`/`BATCH_COPY`（6 端点） | `ui_test` 新增 `ui_case_copy` / `ui_case_batch_copy` | P1 |
+| D679 | UI 用例导入/导出 | `EXPORT_SCENARIO`/`IMPORT_SCENARIO`（3 端点） | `ui_test/case_services.py` 新增 `ui_case_export` / `ui_case_import_*` | P1 |
+| ~~D680~~ | ~~插件包上传~~ | `SYSTEM_PLUGIN:UPLOAD`（jar） | **裁定不做**，见下方剔除清单 | — |
+| D681 | 文件库批量操作 | `PROJECT_FILE:BATCH`（5 端点） | `filelib` 新增 `file_batch_*` | P2 |
+
+**已剔除的假缺口（判据必须留档）**：
+
+- `SCHEDULE`（场景/计划/压测三处）—— `app/modules/schedule/service.py:87` 的
+  `SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "openapi_sync", "retention_cleanup")`
+  已覆盖，定时能力是**通用调度器**而非每模块一套端点，MS 的分模块端点形状不是缺口。
+- `PROJECT_TRACK_HOME:READ` —— `track` 模块 11 个服务（`track_coverage` / `track_pass_rate` /
+  `track_failed_top` / `track_review_rate` …）就是跟踪首页。
+- `RELEVANCE_OR_CANCEL` —— `review_case_associate` / `review_case_disassociate` /
+  `review_case_batch_disassociate` 已存在。
+- `PROJECT_FILE:MOVE` —— `filelib/schemas.py:123` 的 `FileUpdateIn` 已带
+  `folder_id` + `folder_set`，移动=改名接口的一个分支，缺的是界面入口（归批次 1）。
+- `PROJECT_API_DEFINITION:DEBUG` / `EXPORT_API` / `IMPORT_API` / `MOCK` ——
+  分别由 `api_debug`、`api_export`、`api_import_preview`/`api_import_commit`、`mock` 模块覆盖。
+
+**另两条是「真缺口但裁定不做」（不是漏看，是设计裁定，写清楚免得下期又当成缺口捞回来）**：
+
+- **D674 报表定义复制** —— MS 那 4 个端点挂在 `PROJECT_ENTERPRISE_REPORT` 上，属企业版
+  仪表盘对象；社区版 `v-xpack` 直接摘 DOM，社区用户实际拿不到这条能力（本轮口径：以
+  **社区版实际可用**为对齐基线）。而 TestPilot 的报表定义是「数据集 + 布局」的薄封装
+  （`analysis/report_definition_services.py`），复制一份布局不产生新信息，用户真正要复制的是
+  报表**实例**（已做）。**判：不做。**
+- **D680 插件包上传** —— `platform_ops/models.py:66` 的类注释是本仓的显式裁定：
+  「插件清单只做登记：当前版本没有动态装载点」，`plugin_meta` 的 `note` 字段把这句话原样
+  回吐给界面。做一个 jar 上传口的后果是「文件收下了、没人读」——正是业主第 1 条点名的
+  假功能形状（`填了看着生效、执行时无人读`）。真做插件装载需要一个沙箱装载点，那是独立
+  一期工程，不是补一个端点。**判：不做**；批次 1 只把登记表单的字段补齐（`kind` 词表走
+  `plugin_meta`，不在前端硬编码）。
+
+> **口径教训**（写进台账是因为它错过两次）：判定能力存在与否，不能按「服务名前缀」匹配 ——
+> `api_export` 不带 `api_definition_` 前缀、导入导出/上传类端点走 `routes.py` 而不在 `@service` 里。
+> 正确口径是**模块作用域内的实体词 ∩ 动作词**，见 `gap_matrix.py` 表头注释。
+
+## 3. 批次 1–4 —— 逐页逐按钮的界面缺口
+
+按域四分，各自独立台账，D 号段互不重叠（避免并行时撞号）：
+
+| 批次 | 域 | D 号段 | 台账 | 状态 |
+|---|---|---|---|---|
+| 1 | 接口测试 + UI 测试 | D510–D549 | `docs/2026-12-15-gap-B-api-ui.md` | 未写 |
+| 2 | 测试跟踪（用例/计划/评审/缺陷/首页/报告） | D550–D589 | `docs/2026-12-15-gap-C-track.md` | 工作稿已成（40 号已占满，P0×1 / P1×17 / P2×其余） |
+| 3 | 性能 / 报表 / 工作台 / 各模块首页 / 分享 | D590–D629 | `docs/2026-12-15-gap-E-perf-report.md` | 未写 |
+| 4 | 系统设置 / 工作空间 / 项目设置 / 权限体系 | D630–D669 | `docs/2026-12-15-gap-D-settings.md` | 未写 |
+
+**规矩**：调研过程中的工作稿允许写在 `web/.tmp/`（gitignore，散会即失），但**开工前必须
+提升为 `docs/` 里的正式文件再提交** —— 否则一份提交了的任务卡表指向四个 gitignore 的
+临时文件，等于没有台账（`README` 那批指向已删 docs 的死链就是同一类事故）。
+每条缺口必须带：缺什么 / 为什么算缺口（MS 侧 `文件:行`）/ TestPilot 改哪里 / 优先级。
+
+本台账 §3 在四份分台账落盘后汇总为总表：缺口总数、P0 清单、按文件的改动热力排序、
+以及跨域共用件（脑图、批量菜单、导入导出向导、报告详情壳）的合并任务。
+
+## 4. 开发期验收口径（业主第 4 条）
+
+- 每个步骤做完**只跑该步的单元测试** + 代码 review + 真浏览器看界面；
+  **不跑 e2e**，等全部任务开发完再统一精简组合后跑一次。
+- 布局类结论必须在真浏览器里量（vitest 的 jsdom 没有排版引擎，列挤爆/横向溢出全是绿的）。
+- 不建 worktree、不开 slot；唯一工作区 `D:/item/ai-test`、分支 `main`；改前重读文件、小步提交。
+- 子代理不许跑 git 写命令、不许跑迁移、不许碰端口与数据库、不改 `schema.d.ts`。
