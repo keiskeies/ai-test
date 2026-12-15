@@ -1116,6 +1116,37 @@ function ApiWorkbench() {
     finally { setMoving(false); }
   }
 
+  // D670 接口定义复制（对齐 MS 的 COPY_API，但走我方显式端点：复制是造新资产，
+  // 有自己的审计条目与 api:def:create 判定，不寄在「更新」里）。
+  //
+  // 落点默认「跟随源所在模块」而不是「未分类」：这与批量移动的默认值刻意不同——
+  // 复制的常见意图是「照着这个再来一个」，人在同一个模块里改；把默认值设成未分类
+  // 等于每次都要多选一次模块，而漏选的下场是接口掉出当前模块视图，看着像没复制出来。
+  //
+  // 复制**不带用例**（后端 schema 里写了判据：覆盖层是按源当时的字段值写的，
+  // 平搬到会被改动的副本上就是「看着带过来了、执行时行为诡异」）。这句话必须让用户
+  // 在点确定之前看见——不然他会以为副本连用例一起有了。
+  const COPY_FOLLOW = "__follow__";
+  const [copySrc, setCopySrc] = useState<ApiDef | null>(null);
+  const [copyName, setCopyName] = useState("");
+  const [copyModule, setCopyModule] = useState<string>(COPY_FOLLOW);
+  const [copying, setCopying] = useState(false);
+  async function submitCopy(): Promise<void> {
+    if (!copySrc) return;
+    setCopying(true);
+    try {
+      const body: Record<string, unknown> = { project_id: pid, definition_id: copySrc.id };
+      const nm = copyName.trim();
+      if (nm) body.name = nm;
+      if (copyModule !== COPY_FOLLOW) body.module_id = copyModule;
+      const out = await post<ApiDef>("/api-definitions/" + copySrc.id + "/copy", body);
+      message.success("已复制为「" + out.name + "」");
+      setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW);
+      await reload();
+    } catch { /* client 已 toast（重名 409 / 目标模块 404 原话） */ }
+    finally { setCopying(false); }
+  }
+
   // 批量编辑：三态一律用显式哨兵，绝不用 undefined 兼职「清除」——
   // 「不改动」与「清成空」是两件事，混在一个 undefined 上就会误删 N 行的版本。
   const KEEP = "__keep__";
@@ -1376,6 +1407,14 @@ function ApiWorkbench() {
                 onClick: () => setPurge({ id: r.id, name: r.name }),
               }] : []),
             ] : [
+              // D670 复制走 canCreate 而不是 canUpdate：复制造的是新资产，后端守的位
+              // 就是 api:def:create。按「复制像改东西」挂在 update 上，会出现
+              // 「有更新位的人看得见按钮、点了 403」与「有创建位的人看不见按钮」两种错位。
+              // 回收站里的行不给复制（后端对回收态源直接 404，摆个必失败的按钮是骗人）。
+              ...(canCreate ? [{
+                key: "copy", label: "复制", testId: "api-copy",
+                onClick: () => { setCopyName(""); setCopyModule(COPY_FOLLOW); setCopySrc(r); },
+              }] : []),
               ...(canDelete ? [{
                 key: "del", label: "回收", danger: true, testId: "api-delete",
                 onClick: () => removeDef(r),
@@ -1954,6 +1993,35 @@ function ApiWorkbench() {
         </Typography.Paragraph>
         <Select data-testid="api-move-target" style={{ width: "100%" }}
           value={moveTarget} options={moveOptions} onChange={setMoveTarget} />
+      </Modal>
+
+      {/* D670 复制接口：名称留空由后端定「源名 - 副本」（前端不自己拼「- 副本」——
+          两处各拼一份，改天一侧变了就是两个名字，而重名判定只在后端一处）。
+          模块候选同批量移动：只列正常树 + 未分类，外加「跟随源」作默认。 */}
+      <Modal centered open={copySrc !== null}
+        title={"复制接口「" + (copySrc?.name ?? "") + "」"}
+        okText="复制" cancelText="取消" confirmLoading={copying} destroyOnHidden
+        okButtonProps={{ "data-testid": "api-copy-ok" }}
+        onOk={() => void submitCopy()}
+        onCancel={() => { setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW); }}>
+        <Typography.Paragraph type="secondary" className="tp-text-sm">
+          只复制接口定义本身，不带着它下面的用例：用例是按源接口当前的字段值写的覆盖层，
+          搬到一份会被改动的副本上，执行时行为就对不上了。要铺用例，到副本的用例页签里新建或复制。
+        </Typography.Paragraph>
+        <EditorField label="新名称">
+          <Input data-testid="api-copy-name" allowClear maxLength={200}
+            placeholder={"留空则为「" + (copySrc?.name ?? "") + " - 副本」"}
+            value={copyName} onChange={(e) => setCopyName(e.target.value)}
+            onPressEnter={() => void submitCopy()} />
+        </EditorField>
+        <EditorField label="落到哪个模块">
+          <Select data-testid="api-copy-module" style={{ width: "100%" }}
+            value={copyModule} onChange={setCopyModule}
+            options={[
+              { value: COPY_FOLLOW, label: "跟随源所在模块" },
+              ...moveOptions,
+            ]} />
+        </EditorField>
       </Modal>
 
       {/* D332 批量编辑：四项各自独立三态，「不改动」是显式 KEEP，

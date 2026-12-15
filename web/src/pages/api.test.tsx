@@ -499,6 +499,15 @@ async function openApiRowMenu(scope: ParentNode = document): Promise<void> {
   await waitFor(() => expect(document.querySelector('[data-testid="api-delete"], [data-testid="api-restore"]')).toBeTruthy());
 }
 
+// D670：行菜单里只有「复制」时（有 create 位、没有 delete 位），openApiRowMenu 那句
+// 「等 delete/restore」永远等不到，会误报成「这一行没有菜单」。这条只等复制项。
+async function openApiRowMenuForCopy(scope: ParentNode = document): Promise<void> {
+  const more = scope.querySelector('[data-testid="api-row-actions-more"]') as HTMLElement | null;
+  if (!more) throw new Error("这一行没有 ⋯ 菜单（无权限或身份不对）");
+  fireEvent.click(more);
+  await waitFor(() => expect(document.querySelector('[data-testid="api-copy"]')).toBeTruthy());
+}
+
 describe("接口页角色门控（判据第 3 条 UI 面）", () => {
   function mockRows(items: ApiDef[]) {
     global.fetch = vi.fn(async (input: RequestInfo | URL) => {
@@ -534,7 +543,7 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
   });
 
-  it("内置表 MEMBER：可新建/导出，但 -*:delete 拒掉行内删除", async () => {
+  it("内置表 MEMBER：可新建/导出/复制，但 -*:delete 拒掉行内删除", async () => {
     useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "MEMBER" } });
     mockRows([def()]);
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
@@ -542,12 +551,20 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     expect(screen.getByTestId("api-new")).not.toBeNull();
     await openApiMore();
     expect(screen.getByTestId("api-export")).not.toBeNull();
-    expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
+    // D670 之后「没有 ⋯」不再是「没有删除」的等价说法：MEMBER 有 api:def:create，
+    // 行菜单里合法地多一项「复制」。所以这里直接钉契约本身——回收不在。
+    await openApiRowMenuForCopy();
+    expect(screen.queryByTestId("api-delete")).toBeNull();
+    expect(screen.getByTestId("api-copy")).not.toBeNull();
   });
 
-  it("按钮跟着 my_perms 走不是 role 字符串：READONLY + 显式 api:def:create → 新建回来", async () => {
+  it("内置表 READONLY + 显式 api:def:create：复制回来、回收仍旧不在（D670 权限门口径）", async () => {
     // 服务端 my_perms 优先（perms.ts:45）：显式补一个 create 位，READONLY 角色名下按钮就该出现；
     // 同时不给 delete，行内删除仍旧不在——同一帧里两个方向都钉住。
+    //
+    // D670 把这条从「新建按钮」扩到「行内复制」：复制挂的是 api:def:create（后端守的同一个位），
+    // 所以补位之后两枚按钮必须一起回来。若哪天有人把复制挂到 api:def:update 上，
+    // 这一条会红——那正是「看得见按钮、点了 403」的错位形状。
     useAuth.setState({
       project: { id: "p1", name: "履约", description: null, status: "normal",
         my_role: "READONLY", my_perms: ["*:read", "api:def:create"] },
@@ -556,7 +573,29 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
     render(<MemoryRouter><ApiPage /></MemoryRouter>);
     await screen.findByTestId("api-row");
     expect(screen.getByTestId("api-new")).not.toBeNull();
+    await openApiRowMenuForCopy();
+    expect(screen.getByTestId("api-copy")).not.toBeNull();
+    expect(screen.queryByTestId("api-delete")).toBeNull();
+  });
+
+  it("D670 无 api:def:create 的角色：行菜单里连「复制」都不渲染（不是置灰）", async () => {
+    // 本仓口径：无权限的按钮不渲染。READONLY 既无 create 也无 delete ⇒ 行菜单整个不出现。
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "READONLY" } });
+    mockRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
     expect(screen.queryByTestId("api-row-actions-more")).toBeNull();
+    expect(screen.queryByTestId("api-copy")).toBeNull();
+  });
+
+  it("D670 回收站里的行不给复制：后端对回收态源直接 404，摆个必失败的按钮是骗人", async () => {
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "PROJECT_ADMIN" } });
+    mockRows([def({ status: "recycled" })]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    await openApiRowMenu();
+    expect(screen.getByTestId("api-restore")).not.toBeNull();
+    expect(screen.queryByTestId("api-copy")).toBeNull();
   });
 });
 
