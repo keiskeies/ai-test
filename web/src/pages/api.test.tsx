@@ -599,6 +599,101 @@ describe("接口页角色门控（判据第 3 条 UI 面）", () => {
   });
 });
 
+// D670 复制的请求体契约。上面的权限用例只钉了「按钮在不在」，没钉「点了发什么」——
+// 而这两处最容易在重构里悄悄坏：
+//   · 名称留空必须**整个不带 name 键**。后端是 min_length=1，多发一个 "" 就是当场 422，
+//     而「- 副本」这个名字的裁量权在后端（两处各拼一份迟早分成两个名字）。
+//   · 落点有三态（跟随源 / 未分类 / 指定模块），JSON 里 null 只有一枚，所以「未分类」
+//     必须靠 module_set 表达；发 null 会被后端读成「跟随源」，副本留在原模块，
+//     而把前端哨兵 "__unfiled__" 直接发出去则会被后端当模块 id 查不到 → 404。
+describe("D670 复制接口的请求体契约", () => {
+  // 模块树必须给真节点：候选是 flatten(tree) 出来的，树空着就只能选「未分类」，
+  // 「指定模块」那条用例会红在「选项不存在」上，而不是红在它要钉的契约上。
+  const TREE = [{
+    id: "m-sub", parent_id: null, name: "下单", sort: 1, status: "normal", count: 0, children: [],
+  }];
+  function mockRows(items: ApiDef[]) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/copy")) {
+        return { ok: true, status: 201, json: async () => ({ ...def(), id: "d2", name: "查询订单 - 副本" }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => (url.includes("/api-definitions")
+        ? { items, next_cursor: null }
+        : { items: [], next_cursor: null, tree: TREE, recycled: [], scopes: {} }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+  }
+  const bodyOf = (frag: string) => JSON.parse(
+    ((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .find((c) => String(c[0]).includes(frag))?.[1]?.body as string)) as Record<string, unknown>;
+  async function openCopyModal(): Promise<void> {
+    await openApiRowMenuForCopy();
+    fireEvent.click(document.querySelector('[data-testid="api-copy"]') as HTMLElement);
+    await screen.findByTestId("api-copy-ok");
+  }
+  // 选项必须限定在「当前可见的下拉」里取：模块树面板本身也画「下单」，
+  // 直接 findByText 会撞上「Found multiple elements」（本仓同型写法见 3023 行）。
+  async function pickModule(label: string): Promise<void> {
+    const sel = await screen.findByTestId("api-copy-module");
+    fireEvent.mouseDown(sel.querySelector(".ant-select-selector")!);
+    const contents = ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content";
+    await waitFor(() => expect(Array.from(document.querySelectorAll(contents))
+      .some((n) => (n.textContent ?? "") === label)).toBe(true));
+    fireEvent.click(Array.from(document.querySelectorAll(contents))
+      .find((n) => (n.textContent ?? "") === label) as Element);
+  }
+
+  beforeEach(() => {
+    useAuth.setState({ project: { id: "p1", name: "履约", description: null, status: "normal", my_role: "PROJECT_ADMIN" } });
+  });
+
+  it("名称留空 + 跟随源模块 → 只带 project_id/definition_id，三个可选键一个都不发", async () => {
+    mockRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    await openCopyModal();
+    fireEvent.click(screen.getByTestId("api-copy-ok"));
+    await waitFor(() => expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => String(c[0]).includes("/api-definitions/d1/copy"))).toBe(true));
+    const b = bodyOf("/copy");
+    expect(b).toEqual({ project_id: "p1", definition_id: "d1" });
+    expect("name" in b).toBe(false);
+    expect("module_id" in b).toBe(false);
+    expect("module_set" in b).toBe(false);
+  });
+
+  it("选「未分类」→ module_set=true + module_id=null，且前端哨兵不许上线路", async () => {
+    mockRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    await openCopyModal();
+    await pickModule("未分类");
+    fireEvent.click(screen.getByTestId("api-copy-ok"));
+    await waitFor(() => expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => String(c[0]).includes("/api-definitions/d1/copy"))).toBe(true));
+    const b = bodyOf("/copy");
+    expect(b.module_set).toBe(true);
+    expect(b.module_id).toBeNull();
+    expect(JSON.stringify(b)).not.toContain("__unfiled__");
+  });
+
+  it("填名称 + 指定真实模块 → 三个键都带真值，空白吃掉", async () => {
+    mockRows([def()]);
+    render(<MemoryRouter><ApiPage /></MemoryRouter>);
+    await screen.findByTestId("api-row");
+    await openCopyModal();
+    fireEvent.change(await screen.findByTestId("api-copy-name"), { target: { value: "  查询订单 v2  " } });
+    await pickModule("下单");
+    fireEvent.click(screen.getByTestId("api-copy-ok"));
+    await waitFor(() => expect((global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .some((c) => String(c[0]).includes("/api-definitions/d1/copy"))).toBe(true));
+    const b = bodyOf("/copy");
+    expect(b.name).toBe("查询订单 v2");
+    expect(b.module_set).toBe(true);
+    expect(b.module_id).toBe("m-sub");
+  });
+});
+
 // ── §11.5.1 违例修复一：详情抽屉的 [编辑] 是权限入口，按 api:def:update 隐藏（不是禁用）──
 // 断言的是「不在 DOM」：disabled 的钮点不动但仍在骗人，蓝图明文要的是消失。
 describe("详情抽屉 [编辑] 的写权限门（§11.5.1）", () => {

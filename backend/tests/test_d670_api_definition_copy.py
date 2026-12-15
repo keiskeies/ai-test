@@ -8,7 +8,8 @@
 3. **只复制定义不带用例**：源定义下有用例时，副本的用例数为 0。
    这不是省事——用例的覆盖层是按源定义当时的字段值写的，平搬到会被改动的副本上
    就是「看着带过来了、执行时行为诡异」（见 schemas.ApiDefCopyIn 的类注释）。
-4. **module_id 三态**：缺省=跟随源模块；给了=落到该模块；不存在的模块 404 且零新行。
+4. **落点三态**（`module_set` 声明位，见 schemas 同名字段注释）：不声明=跟随源模块；
+   声明+给 id=落到该模块；声明+给 null=落到「未分类」；不存在的模块 404 且零新行。
 5. **回收站的源复制不出来**：404，不泄露「它在回收站」之外的信息。
 6. **配额门在复制上同样生效**：配额已满的项目里复制 403/409 而非静默长行
    （复制在界面上就是更快的那条新建路径，漏这道门等于给配额开后门）。
@@ -133,19 +134,44 @@ async def test_definition_copy_does_not_carry_cases(client, conn, make_user) -> 
 
 
 async def test_target_module_states(client, conn, make_user) -> None:
+    """落点三态各自有独立的线上表达，所以逐条钉。
+
+    JSON 里 null 只有一枚，「不给」与「给 null」在裸 module_id 上撞车，
+    故第三态靠 module_set 声明（schema 同名字段的注释）：
+      · 不带 module_set          → 跟随源所在模块（界面上的默认选项）
+      · module_set=true + null   → 明确落到「未分类」
+      · module_set=true + id     → 落到该模块；不存在的模块 404 且零新行
+    """
     _, h = await make_user("d670d", admin=True)
     pid = await _proj(client, h, "D670模块")
     m = await client.post(_BASE + "/api-modules", headers=h,
                           json={"project_id": pid, "name": "交易域"})
     assert m.status_code == 201, m.text
     mid = m.json()["id"]
-    src = await _def(client, h, pid, "改模块的接口")
+    # 源放在模块里：否则「跟随源」与「未分类」都是 None，这三态就白测了
+    src = await _def(client, h, pid, "改模块的接口", module_id=mid)
 
-    moved = await _copy(client, h, pid, src["id"], name="搬走的", module_id=mid)
+    # ① 声明跟随源（前端默认那一项就是一个键都不带）
+    followed = await _copy(client, h, pid, src["id"], name="跟随的")
+    assert followed.status_code == 201, followed.text
+    assert followed.json()["module_id"] == mid
+
+    # ② 显式指定 = 该模块
+    moved = await _copy(client, h, pid, src["id"], name="搬走的",
+                        module_id=mid, module_set=True)
     assert moved.status_code == 201, moved.text
     assert moved.json()["module_id"] == mid
 
-    missing = await _copy(client, h, pid, src["id"], name="悬空", module_id="no-such-module")
+    # ③ 显式指定 = 未分类。这一条是补的 bug：旧实现把「module_id 没给」直接读成
+    # 「跟随源」，于是界面上选「未分类」物理上发不出去（发 null 被读成跟随、
+    # 发前端哨兵 "__unfiled__" 会被当模块 id 查不到 → 404）。
+    unfiled = await _copy(client, h, pid, src["id"], name="归零的",
+                          module_id=None, module_set=True)
+    assert unfiled.status_code == 201, unfiled.text
+    assert unfiled.json()["module_id"] is None
+
+    missing = await _copy(client, h, pid, src["id"], name="悬空",
+                          module_id="no-such-module", module_set=True)
     assert missing.status_code == 404, missing.text
     # 目标模块不存在时零新行：不产出「模块树画不出来、按模块筛选又筛不到」的悬空副本
     n = (await conn.execute(text(

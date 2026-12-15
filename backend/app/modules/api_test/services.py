@@ -451,7 +451,11 @@ async def api_definition_copy(payload: schemas.ApiDefCopyIn,
         # 只说「已存在」会让人去改一个并不存在冲突的名字。
         msg = "接口名在回收站占位，请先恢复或改名" if dup.status == "recycled" else "接口名已存在"
         raise ApiError("conflict", msg, 409, {"name": name})
-    module_id = src.module_id if payload.module_id is None else payload.module_id
+    # 三态落点：没声明 module_set 就跟随源所在模块；声明了就用 module_id，**包括 null**
+    # （null 在这里是「未分类」这个真实落点，不是「没填」）。写成
+    # `src.module_id if payload.module_id is None else payload.module_id` 的话，
+    # 「复制到未分类」这条路径物理上发不出去——见 schemas.ApiDefCopyIn 的注释。
+    module_id = payload.module_id if payload.module_set else src.module_id
     if module_id is not None:
         # 目标模块必须是本项目模块树上的节点（_mod 自带 404/422），否则副本会挂在一个
         # 模块树画不出来、按模块筛选又筛不到的悬空 id 上。

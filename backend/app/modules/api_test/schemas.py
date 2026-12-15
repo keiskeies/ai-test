@@ -480,8 +480,15 @@ class ApiDefCopyIn(BaseModel):
     project_id: str
     definition_id: str
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    # 目标模块：None=跟随源所在模块；给了值就落到该模块（跨模块复制是 MS 侧真实动作）
+    # 目标模块。复制比「移动」多一个状态，所以必须有一枚声明位：
+    #   跟随源所在模块 / 落到指定模块 / 落到未分类 —— 三种。
+    # 光靠 `module_id: str | None` 只能表达两种：null 已经被「跟随源」占了，
+    # 于是界面上的「未分类」在物理上发不出去（发 null = 跟随源，副本留在原模块）。
+    # 四套 batch-move 不需要这一位，因为它们的语义里没有第三态——那是「移动」，
+    # null 就是未分类。别把那里的「不要声明位」结论抄到复制上来。
+    # 口径与本仓既有的 `dataset_set` / `version_set` / `owner_set` 同一条线。
     module_id: str | None = None
+    module_set: bool = False  # 显式指定落点（module_id=null 即「未分类」）；False = 跟随源
 
 
 class ApiDefChangeListIn(BaseModel):

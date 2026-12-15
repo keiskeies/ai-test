@@ -1138,7 +1138,13 @@ function ApiWorkbench() {
       const body: Record<string, unknown> = { project_id: pid, definition_id: copySrc.id };
       const nm = copyName.trim();
       if (nm) body.name = nm;
-      if (copyModule !== COPY_FOLLOW) body.module_id = copyModule;
+      // 落点有三态，而 JSON 里 null 只有一枚，所以必须带声明位：
+      //   跟随源 → 两个键都不发；未分类 → module_set=true + module_id=null；指定模块 → 两者都发真值。
+      // 少了 module_set，「未分类」就发不出去（发 null 会被后端读成「跟随源」，副本留在原模块）。
+      if (copyModule !== COPY_FOLLOW) {
+        body.module_set = true;
+        body.module_id = copyModule === "__unfiled__" ? null : copyModule;
+      }
       const out = await post<ApiDef>("/api-definitions/" + copySrc.id + "/copy", body);
       message.success("已复制为「" + out.name + "」");
       setCopySrc(null); setCopyName(""); setCopyModule(COPY_FOLLOW);
