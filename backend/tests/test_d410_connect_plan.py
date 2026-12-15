@@ -912,7 +912,8 @@ def _chain() -> tuple[dict[str, str | None], dict[str, str]]:
 
 
 def test_migration_chain_head_is_0104_and_derived_from_disk() -> None:
-    """0104（R-1 执行报告对象表结构）是链尾；链头按 §14 从迁移目录**算**出来再钉值。
+    """链头按 §14 从迁移目录**算**出来再钉值（本例写下时链尾是 0104，故函数名留着 0104 当台账锚点；
+    现状的链尾以下面 `assert heads == {...}` 的字面值为准，别读函数名当事实）。
 
     §14 那条风险说的是「五处链头 pin 每次迁移都要动，漏一处就是多头假绿」。把链头从
     硬编码字面量改成读目录自证之后，加一条迁移只需改这一处的期望值，判定逻辑本身
@@ -926,16 +927,17 @@ def test_migration_chain_head_is_0104_and_derived_from_disk() -> None:
     # MeterSphere 全量对齐六连（0093 工作空间层 … 0098 项目生命周期）+ 0099（G08 失败策略）
     # + 0100（列表拖拽排序位）+ 0101（接口依赖关系）+ 0102（计划执行完通知）
     # + 0103（默认版本回填）+ 0104（R-1 执行报告对象表结构）
-    # + 0105（D675 评审内用例评论区）+ 0106（S-1/D682 缺陷执行现场指针）：同款先例，改期望值不改判定逻辑。
+    # + 0105（D675 评审内用例评论区）+ 0106（S-1/D682 缺陷执行现场指针）
+    # + 0107（S-1/D682 ⑤ 步骤级已知问题标记表）：同款先例，改期望值不改判定逻辑。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104", "0105", "0106"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0106"}, f"链头应为唯一 0106，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0107"}, f"链头应为唯一 0107，实际 {sorted(heads)}（多头 = 各升各的）"
 
     # 从链头反向走：每一跳的父都必须存在（孤立迁移 = alembic 静默漏跑）
-    seen, cur = set(), "0106"
+    seen, cur = set(), "0107"
     while cur is not None:
         assert cur in revs, f"链上出现未注册的父 {cur}"
         assert cur not in seen, "迁移链出现环"
@@ -946,13 +948,13 @@ def test_migration_chain_head_is_0104_and_derived_from_disk() -> None:
 
 
 def test_check_migration_down_knows_the_new_head() -> None:
-    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0106），否则那个脚本对新迁移是瞎的。"""
+    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0107），否则那个脚本对新迁移是瞎的。"""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
            "check_migration_down.py").read_text(encoding="utf-8")
-    assert '"0106"' in src, "链尾 0106 没进 EXPECT：那个脚本对它睁眼瞎"
+    assert '"0107"' in src, "链尾 0107 没进 EXPECT：那个脚本对它睁眼瞎"
     # 这批一起登记（不止链尾）：漏一条，那条的父子与清单就没人交叉核对过。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104", "0105", "0106"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107"):
         assert f'"{_rev}"' in src, f"{_rev} 没进 EXPECT"

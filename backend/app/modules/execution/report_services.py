@@ -5,9 +5,10 @@
 debug，Review Focus 11）。合在一个文件里会一路涨过计划的 400 行判据。
 
 自包含纪律（§14 / Review Focus 10）：本文件只读 run_record / run_step_result /
-run_artifact，**不 join 也不 import 任何领域模块**（契约 4）。subject_name /
-summary_graph / detail / vars_snapshot 都是执行时落库的快照，场景与用例被彻底删除后
-报告页依然完整可读；created_by_name 走 timefmt.APP_USER 表名 join。
+run_archive / run_artifact / run_step_known_issue，**不 join 也不 import 任何领域模块**
+（契约 4）。subject_name / summary_graph / detail / vars_snapshot 都是执行时落库的快照，
+场景与用例被彻底删除后报告页依然完整可读；created_by_name 与标记人姓名走
+timefmt.APP_USER 表名 join。
 """
 from __future__ import annotations
 
@@ -18,7 +19,13 @@ from sqlalchemy import String, cast, func, select
 
 from app.core.errors import ApiError, Page, paginate_desc, paginate_page
 from app.core.service import ServiceResult, ensure_project_access, service
-from app.modules.execution.models import RunArchive, RunArtifact, RunRecord, RunStepResult
+from app.modules.execution.models import (
+    RunArchive,
+    RunArtifact,
+    RunRecord,
+    RunStepKnownIssue,
+    RunStepResult,
+)
 from app.modules.execution.services import RUN_STATUS_PATTERN, SUBJECT_TYPE_PATTERN, settle_dead_run
 from app.modules.execution.timefmt import APP_USER, iso_dt
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
@@ -132,6 +139,25 @@ class ReportStepSummary(BaseModel):
     total_rows: int | None = None  # 数据集步：总行数
 
 
+class StepKnownIssueOut(BaseModel):
+    """一条步骤级「已知问题」标记（S-1 / D682 ⑤）。
+
+    **为什么平铺在载荷里、不折进 `steps`**：`steps` 是按节点折叠的（§8.6：row_no>0 的展开行
+    只贡献 pass_rows/total_rows，节点自己那一行的 row_no 被写成 0）。把逐行事实塞进逐节点的
+    结构里就是形状撒谎（口径纪律），而且折叠之后 row_no 恒 0，「这一节点的第三行被标了」
+    这种状态根本没地方说。平铺之后 join 键与写腿入参逐字同一把 (step_key, row_no)。
+    `marked_by` 必填而 `marked_by_name` 可空：前者是库里的 NOT NULL 列，后者只在
+    那个人已被删时取不到名字 —— 那时界面说「不知道谁标的」，比顶上一串 uuid 诚实。
+    """
+
+    step_key: str
+    row_no: int
+    note: str | None = None
+    marked_by: str
+    marked_by_name: str | None = None
+    marked_at: str | None = None
+
+
 class ReportGetOut(BaseModel):
     id: str
     subject_name: str
@@ -164,6 +190,9 @@ class ReportGetOut(BaseModel):
     pass_rate: float | None = None
     summary_graph: dict | None = None  # 快照自包含（§14）
     steps: list[ReportStepSummary] = Field(default_factory=list)
+    # S-1 ⑤：这一步的失败被谁认成了已知问题。平铺、只带**有标记的**那些（不是逐步一个
+    # null 的镜像数组）：绝大多数步骤没被标过，逐步给 null 就是把「没有」画成一格内容。
+    known_issues: list[StepKnownIssueOut] = Field(default_factory=list)
     artifacts: list[dict] = Field(default_factory=list)
 
 
@@ -401,10 +430,38 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         pass_rate=_pass_rate(r.stats),
         summary_graph=r.summary_graph,
         steps=steps,
+        known_issues=await _known_issues(ctx.db, payload.run_id),
         artifacts=[{"step_key": a.step_key, "kind": a.kind, "ref": a.ref,
                     "bytes": a.bytes, "created_at": iso_dt(a.created_at)} for a in arts],
     )
     return out
+
+
+async def _known_issues(db, run_id: str) -> list[StepKnownIssueOut]:
+    """这一场执行的所有「已知问题」标记（S-1 ⑤）。一次查表 + 一次名字批量解析，不逐步查。
+
+    读路径就这一条（报告详情），按 `run_id` 过滤 —— 那是复合 PK (run_id, step_key, row_no)
+    的最左前缀，所以这里天然走主键，不需要第二条索引（判据记在迁移 0107）。
+    名字批量解析用 `.in_()` 一次取完，同 defect/services.py:230 与 defect_scene 的写法；
+    逐步查会在一份几十步的报告上打出 N 条 SELECT。
+    """
+    rows = list((await db.execute(
+        select(RunStepKnownIssue).where(RunStepKnownIssue.run_id == run_id)
+        .order_by(RunStepKnownIssue.step_key, RunStepKnownIssue.row_no)
+    )).scalars().all())
+    if not rows:
+        return []
+    ids = {x.marked_by for x in rows if x.marked_by}
+    names: dict[str, str] = {}
+    if ids:
+        names = {i: nm for i, nm in (await db.execute(
+            select(APP_USER.c.id, APP_USER.c.name).where(APP_USER.c.id.in_(sorted(ids)))
+        )).all()}
+    return [StepKnownIssueOut(
+        step_key=x.step_key, row_no=x.row_no, note=x.note,
+        marked_by=x.marked_by, marked_by_name=names.get(x.marked_by),
+        marked_at=iso_dt(x.marked_at),
+    ) for x in rows]
 
 
 @service(

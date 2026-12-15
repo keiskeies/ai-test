@@ -254,6 +254,11 @@ EXPECT: dict[str, list[str]] = {
     # ⚠ 索引不在本脚本判定面（上面 0104 那段理由逐字适用）；0106 **不建索引**，
     # 判据在 tests/test_d682_defect_run_scene.py（真库反射断言这三列无索引）。
     "0106": [],
+    # 0107 S-1 ⑤（D682）：新建 `run_step_known_issue`（步骤级已知问题标记，业主裁定「只记录、
+    # 不改任何通过率口径」）。建表走本脚本的「表」那条腿 ⇒ 点名这一张。
+    # 不建索引（读路径两种都走 (run_id, step_key, row_no) 的 PK，`run_id` 是其最左前缀），
+    # 判据在 tests/test_d682_step_known_issue.py（真库反射断言除 PK 外零索引）。
+    "0107": ["run_step_known_issue"],
 }
 
 

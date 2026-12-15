@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, DateTime, Integer, SmallInteger, String, UniqueConstraint
+from sqlalchemy import JSON, DateTime, Integer, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, ProjectScopedMixin, TimestampMixin, new_id
@@ -152,3 +152,49 @@ class RunArchive(Base):
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     elapsed_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     row_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class RunStepKnownIssue(Base):
+    """步骤级「已知问题」标记（S-1 / D682 ⑤）：这一次、这一步的失败，人已经认过了。
+
+    一行 = 当前处于标记状态，**撤销 = 删行**。不用 `cleared_at` 那种两态列：它把「有没有标」
+    变成每个读腿都要背的一条 `WHERE cleared_at IS NULL`，漏背一处的后果是已撤销的标记在某个
+    界面上悄悄复活 —— 比多写一次删除严重得多（漏删只是少一次刷新，肉眼可见）。
+    谁标的、什么时候、撤销过几次由 `@service` 的审计腿记（`core/service.py` 的 `_audit_writer`），
+    这里不再抄第二份历史。
+
+    **为什么不挂 `run_step_result` 的三列**（业主裁的是「加新列、不改口径」，落成真表而不是
+    热表上的三列，差别只在寿命）：那张表会被保留期清理整批 DELETE
+    （`taskcenter/services.py:472-473`，搬冷只带 `run_archive` 那 10 列镜像列，标记不在其中），
+    标在热表上等于给这句人话配一个到期自动失效的寿命。人标它的动机正是「这事我们知道、
+    别再查了」，而报告页在保留期之后仍然读得到（`run_archive` 回落那条腿）—— 到时候显示
+    「没人标过」，而它其实标过，那是**假阴性**，比不记更坏。所以引用面独立存，与热表行在不在无关。
+
+    **这个列族不改任何通过率**（业主 2026-12-15 裁定「新列不改口径」）：不写 `fake_error`、
+    不动 `run_record.status`、五个模块各自的终态/分母谓词一个字不碰。它只是一句挂在那一步上的
+    人话，读的人自己决定要不要因此少查一层。
+
+    复合 PK (run_id, step_key, row_no) 与 `run_step_result` / `run_archive` 同键同义，
+    同样**不叠同名 UniqueConstraint**（理由见 `RunArchive` 上方那段：会造出 ORM 有、DDL 没有的
+    多余索引漂移面）。`row_no` 沿用「0 = 非数据集展开的那一行，不是 NULL」那条 MySQL 教训。
+    """
+
+    __tablename__ = "run_step_known_issue"
+
+    run_id: Mapped[str] = mapped_column(String(36), nullable=False, primary_key=True)
+    step_key: Mapped[str] = mapped_column(String(64), nullable=False, primary_key=True)
+    row_no: Mapped[int] = mapped_column(Integer, nullable=False, primary_key=True)
+    # 可空的只有这句备注：标记这个动作本身已经说完主事实（「这一步的失败我们认了」），
+    # 备注是补充，不该逼人写一段话才准标记。Text 而非定长 String —— 判据是仓内自由文本的
+    # 既有选型（functional/models.py:74 与 publiccase/models.py:55 的 remark 都是 Text）。
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 这两样 NOT NULL：任务卡原话是「并留操作人」，可空就是允许这个功能把自己最要紧的那半
+    # 丢掉（界面上就会出现「已知问题 · 标记人 —」）。唯一的写腿是那个 @service，它手里恒有
+    # ctx.user_id 与当前时刻，所以 NOT NULL 不是约束使用方，只是把要求写成约束。
+    marked_by: Mapped[str] = mapped_column(String(36), nullable=False)
+    # 裸 DateTime（naive UTC）同 run_event.ts（:115）：读腿走 iso_dt，它与本载荷里同为裸列的
+    # started_at / finished_at 出**同一种形状**（裸串，无偏移）。反过来挂 UtcDateTime 才是那
+    # 个坑 —— 同一个响应里一半带 `+00:00` 一半不带，正是 web/src/shared/timefmt.ts 表头记过
+    # 的 R68 事故源（那一族只挂在 TimestampMixin 的 created_at/updated_at 上）。
+    marked_at: Mapped[datetime] = mapped_column(DateTime, nullable=False,
+                                                default=lambda: datetime.now(UTC))

@@ -38,8 +38,13 @@ from sqlalchemy import select
 
 from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
-from app.modules.execution.models import RunArchive, RunRecord, RunStepResult
-from app.modules.execution.timefmt import iso_dt
+from app.modules.execution.models import (
+    RunArchive,
+    RunRecord,
+    RunStepKnownIssue,
+    RunStepResult,
+)
+from app.modules.execution.timefmt import APP_USER, iso_dt
 
 # 基线扫描窗口：**从这次往前最多看这么多次执行，命中即停**。
 # 依据：这是"环境抖动几轮内会修完"的宽度上限，再往远拿就是拿半个月前的响应体和今天比 ——
@@ -516,3 +521,168 @@ def _elapsed_delta(cur: CompareSide, base: CompareSide) -> int | None:
     if cur.elapsed_ms is None or base.elapsed_ms is None:
         return None
     return cur.elapsed_ms - base.elapsed_ms
+
+
+# —————————————————————————— 「标记为已知问题」腿 ——————————————————————————
+# 计划 ⑤ 原话：「底部三个动作：重跑这一条 / 重跑本次全部失败 / 提缺陷；『标记为已知问题』
+# 写 fake_error 并留操作人」。**业主 2026-12-15 裁定「新列不改口径」**，所以这里的落点是：
+# 只记「谁在什么时候把这一步认成已知问题、说了句什么」，**不写 `fake_error`、不动
+# `run_record.status`、不碰任何通过率**。为什么不写 fake_error：它是 D325 由误报规则**算出来**
+# 的结论（`api_test/services.py:745`），它参与的终态/分母谓词散在五个模块五个常量里
+# （core/automation_sync、api_test/services、scenario/orchestration、taskcenter/schemas、
+# testplan/services），人手一按就把一次真实故障从分子挪进「已执行、不追究」—— 那是产品裁定，
+# 不是这条记录该顺手替业主做的事。标记因此是**给人读的一句人话**，不是给机器算的一个数。
+#
+# 存哪：`run_step_known_issue`（迁移 0107），不是 `run_step_result` 上的列 —— 后者会被保留期
+# 清理整批 DELETE，标记活不过 90 天；理由与列选型逐条写在那张表的建表迁移与模型 docstring 里。
+# 一行 = 当前是标记状态，撤销 = 删行（两态列会让每个读腿多背一条 WHERE，漏一处就复活旧标记）。
+
+# 备注长度上限。**不是设计出来的数**：这个字段是 Text（无库级上限），限长只为挡掉
+# 把整段排查记录灌进标记里（那该写在缺陷单上，缺陷单才有正文与附件）。取 2000 的依据是
+# 本仓既有自由文本字段的同一档（`shared/` 里没有更小的通用常量；缺陷正文走的是 Text 不限长，
+# 而这条不是正文）。422 而不是截断：截断会静默改人写的话。
+NOTE_MAX_CHARS = 2000
+
+
+class KnownIssueIn(BaseModel):
+    project_id: str
+    run_id: str
+    step_key: str
+    row_no: int = 0
+    # 可空：标记这个动作本身已经说完主事实（「这一步的失败我们认了」），逼人写一段话才准标记
+    # 会把「先标掉、回头补说明」这条路堵死，而那条路才是这个功能在告警刷屏里的真实用法。
+    note: str | None = Field(default=None, max_length=NOTE_MAX_CHARS)
+
+
+class KnownIssueOut(BaseModel):
+    ok: bool = True
+    step_key: str
+    row_no: int
+    marked: bool
+    note: str | None = None
+    marked_by: str | None = None
+    marked_by_name: str | None = None
+    marked_at: str | None = None
+
+
+async def _run_in_project(db: Any, project_id: str, run_id: str) -> RunRecord:
+    """取 run 并校项目；跨项目一律 404（与 report_get / run_step_compare 同尺：不泄露存在性）。"""
+    run = (await db.execute(
+        select(RunRecord).where(RunRecord.id == run_id, RunRecord.project_id == project_id)
+    )).scalars().first()
+    if run is None:
+        raise ApiError("not_found", "报告不存在", 404, {"run_id": run_id})
+    return run
+
+
+async def _mark_row(db: Any, run_id: str, step_key: str, row_no: int) -> RunStepKnownIssue | None:
+    return (await db.execute(
+        select(RunStepKnownIssue).where(
+            RunStepKnownIssue.run_id == run_id,
+            RunStepKnownIssue.step_key == step_key,
+            RunStepKnownIssue.row_no == row_no,
+        )
+    )).scalars().first()
+
+
+async def _mark_out(db: Any, row: RunStepKnownIssue | None) -> KnownIssueOut:
+    """出参带**标记人姓名**，所以走一次 app_user 表名 join（同 report_services 的 created_by_name，
+    契约 4 不许 import iam.models）。查不到名字时 marked_by_name 为 None 而不是把 id 顶上去：
+    界面那一格是给人读的，一串 uuid 比「不知道」更难解释。"""
+    if row is None:
+        return KnownIssueOut(ok=True, step_key="", row_no=0, marked=False)
+    name = (await db.execute(
+        select(APP_USER.c.name).where(APP_USER.c.id == row.marked_by)
+    )).scalar_one_or_none()
+    return KnownIssueOut(
+        ok=True, step_key=row.step_key, row_no=row.row_no, marked=True,
+        note=row.note, marked_by=row.marked_by, marked_by_name=name,
+        marked_at=iso_dt(row.marked_at),
+    )
+
+
+async def _assert_step_exists(db: Any, run_id: str, step_key: str, row_no: int) -> None:
+    """这一步得真有那么一行明细，否则标记会挂在一个不存在的坐标上。
+
+    为什么这算错误而不是无害：标记按 (run_id, step_key, row_no) 精确寻址，而报告页那个按钮
+    就在明细行上 —— 能点就说明行在。走到这里行却不在，只有两种可能：入参是别人手搓的
+    （404 比静默成功诚实），或者刚被保留期清理搬走（那时该说「已过保留期」，因为标记还会
+    留下一条**永远不会再被显示**的孤儿行 —— 那种"标上了但谁也看不到"的状态必须当场拒绝）。
+    冷表 `run_archive` 也查：它的行没被删，只是热表行没了，此时报告页仍显示这一步。
+    """
+    hot = (await db.execute(
+        select(RunStepResult.id).where(
+            RunStepResult.run_id == run_id,
+            RunStepResult.step_key == step_key,
+            RunStepResult.row_no == row_no,
+        ).limit(1)
+    )).first()
+    if hot is not None:
+        return
+    cold = (await db.execute(
+        select(RunArchive.run_id).where(
+            RunArchive.run_id == run_id,
+            RunArchive.step_key == step_key,
+            RunArchive.row_no == row_no,
+        ).limit(1)
+    )).first()
+    if cold is not None:
+        raise ApiError("archived", "这一步的明细已过报告保留期，不能再标记为已知问题", 409,
+                       {"run_id": run_id, "step_key": step_key, "row_no": row_no})
+    raise ApiError("not_found", "这一步没有明细行", 404,
+                   {"run_id": run_id, "step_key": step_key, "row_no": row_no})
+
+
+@service(
+    perm="api:run:update", effect="write", name="run_step_known_issue_mark",
+    description="把某次执行的某一步标记为已知问题（只记录操作人与备注，**不改通过率、不写 fake_error、"
+                "不动执行状态**）；再标一次是改备注，不是叠一条",
+    http={"method": "POST", "path": "/runs/{run_id}/steps/{step_key}/known-issue", "tags": ["execution"]},
+    tool=False, resident=False,
+)
+async def run_step_known_issue_mark(payload: KnownIssueIn, ctx) -> KnownIssueOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    await _run_in_project(ctx.db, payload.project_id, payload.run_id)
+    await _assert_step_exists(ctx.db, payload.run_id, payload.step_key, payload.row_no)
+
+    row = await _mark_row(ctx.db, payload.run_id, payload.step_key, payload.row_no)
+    if row is None:
+        ctx.db.add(RunStepKnownIssue(
+            run_id=payload.run_id, step_key=payload.step_key, row_no=payload.row_no,
+            note=payload.note, marked_by=ctx.user_id,
+        ))
+    else:
+        # 重复标记 = 改备注（幂等）。不 409：界面上「又点了一次」与「想补一句话」按点击区分
+        # 不出来，而 409 会让人以为没标上、去重试，重试又撞一次 —— 一个只会让人怀疑界面的错误码。
+        # marked_by/marked_at **不更新**：那两个字段回答的是「谁最早认的这件事、什么时候认的」，
+        # 后一个人补备注不该把结论改成自己的名字。（撤销过再重标会换人，那是新的一次认定，
+        # 语义正确。）
+        row.note = payload.note
+    await ctx.db.flush()
+    return await _mark_out(ctx.db, await _mark_row(ctx.db, payload.run_id, payload.step_key, payload.row_no))
+
+
+@service(
+    perm="api:run:update", effect="destructive", name="run_step_known_issue_clear",
+    description="撤销某一步的已知问题标记（删这一行；通过率与执行状态本来就没被它改过，因此无需回滚）",
+    http={"method": "DELETE", "path": "/runs/{run_id}/steps/{step_key}/known-issue",
+          "tags": ["execution"]},
+    tool=False, resident=False,
+)
+async def run_step_known_issue_clear(payload: KnownIssueIn, ctx) -> KnownIssueOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    await _run_in_project(ctx.db, payload.project_id, payload.run_id)
+    row = await _mark_row(ctx.db, payload.run_id, payload.step_key, payload.row_no)
+    if row is None:
+        # 幂等成功，不 404：撤销的语义是「我要它处于未标记状态」，本来就没标 ⇒ 诉求已满足。
+        # 报 404 会让「两个人同时点撤销」里的后一个人看到一个红色错误，而那件事毫无异常。
+        # 与标记腿不对称是有意的：那边入参指向一个不存在的步骤是**错**，这边"没标过"不是错。
+        # 因此这里也不查 _assert_step_exists：撤销一条孤儿标记同样应当成功（并顺手清掉它）。
+        return KnownIssueOut(ok=True, step_key=payload.step_key, row_no=payload.row_no, marked=False)
+    await ctx.db.delete(row)
+    await ctx.db.flush()
+    return KnownIssueOut(ok=True, step_key=payload.step_key, row_no=payload.row_no, marked=False)

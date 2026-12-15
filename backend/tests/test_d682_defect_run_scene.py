@@ -15,9 +15,11 @@ grep `run_id` 零命中，关联只有 `(case_type, case_id)` 这条「对象轴
    （none / archived / missing / no_perm），**一律 200、都不画假空**；
 ⑥ 制品只带这一步 + run 级，同 run 另一步的截图不混进来。
 
-不钉：三栏对照（上次成功 vs 这次）与「标记为已知问题」—— 前者依赖 R-1 的执行报告对象、
-后者要与 D325 误报规则库对表（那套是项目级规则命中，不是人工判定），两条都在本刀之外；
-「重跑这一条 / 重跑本次全部失败」**已经有服务**（`run_rerun_step` / `run_rerun_failed`，
+不在本刀范围内、后来各自有家的三条（原话写「不钉」时它们确实还没做，别照抄这句去找空气）：
+三栏对照 = `run_step_compare`（execution/compare_services.py，测试
+tests/test_d682_step_compare.py）；「标记为已知问题」= `run_step_known_issue_mark` /
+`_clear`（同一文件，测试 tests/test_d682_step_known_issue.py，业主裁定「只记录、不改口径」）；
+「重跑这一条 / 重跑本次全部失败」**本来就有服务**（`run_rerun_step` / `run_rerun_failed`，
 scenario/services.py:1498,1598），所以本刀不新建，只在前端接上入口。
 """
 from __future__ import annotations
