@@ -239,6 +239,41 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
 >    `<properties><revision>2.10</revision>`。这份 clone 确认是 **v2.10**，与本项目对齐目标一致
 >    （我一开始读成 3.2.9、差点据此立一条「基线版本对不上」的假警报）。
 
+### D672 `report_delete` 开工前必读的三条约束（对着源码复验过，不是照抄 R-1 T3 会话的话）
+
+D672 只剩「删单份执行记录」这一半（R-1 T3 已交计划容器那份 `plan_report_delete`）。
+T3 落地后 `run_record.report_id` 指向一份 `plan_report` 容器，删 run 行因此有了副作用。
+三条都在源码里复核过：
+
+1. **删 run 行会把已收尾容器的七个计数往回改，而且是静默的**。`_link_results` 数 run 的谓词是
+   `project_id` + `trigger != 'debug'` + `(subject_type, subject_id)` 配对
+   （`testplan/services.py:2606–2622`），**不按 `report_id` 过滤**。所以少一行 run 不是「这份报告
+   少一条记录」，而是「这些关联行没跑过」—— 计数能从 7 掉到 0。`_finalize_report` 幂等，
+   但**只在它被再调一次时**成立；删完没人通知，报告就停在一个错的旧数上。
+   ⇒ D672 删完必须重算受影响容器的收尾，而不是只删行。
+2. **`plan_report_item` 不指向 run**（`models.py:490` 明写「不存任何 run 指针」，无 run_id 列），
+   它 `link_id` 指 `plan_case_link`。真正指报告的是 `plan_case_link.last_report_id` / `last_status`
+   （`models.py:201` 起，R-1 T1 / 0104 在这条线上开了「有写入方的例外」），写入点
+   `services.py:3959`。**读侧对这两个键零兜底**：全仓只有 ⑥ 那一处在写，没有任何一处读时
+   join 或校验报告还在 ⇒ 删报告后点「最近报告」会指向不存在的 id，是死链而不是空态。
+   ⇒ 删 run / 删报告都要顺手把指向它的 link 行改口（清 `last_report_id` 还是留旧值标灰，
+   是本刀要定的产品口径，别顺手清空）。
+3. **执行中的容器不许静默删**。判据照抄 `plan_run_terminal` 算 `left` 那一句
+   （`services.py:4035`：`project_id` + `report_id` + `status IN INFLIGHT_STATUSES`，
+   `INFLIGHT_STATUSES = ("queued", "running")` 在 `:2524`）：**有就 409**，别删一半。
+   ⚠ 别拿 `plan_report_delete`（`services.py:3435`）当先例照抄 —— 它**没有**任何执行中判据，
+   直接级联删明细再删头。那一份是「计划容器」语义，本刀是「单条执行记录」，形状不同；
+   执行中这道门是 D672 自己要新写的，不是继承来的。
+
+**为什么今天还没炸**：全仓 `grep` 过，**目前没有任何一处删 `run_record`**（没有 `sa_delete` 打在
+`RUN_RECORD` 上，retention 也不碰它）。上面三条都是**潜伏**的，D672 是第一个能让它们生效的写入口。
+所以这不是「修个已有 bug」，而是「第一个动手的人必须把门带上」。
+
+**还有一条实现陷阱**（T3 会话踩过，理由在 `_finalize_report` docstring 第 1 条）：
+**不许在 `_finalize_report` / `plan_run_terminal` 里自己 `commit`** —— 那条桥用 savepoint 包住收尾
+再 RELEASE + commit，在里面 commit 会让半份聚合变成 savepoint 也撤不回的事实，而异常照样被桥
+吞成一行日志。D672 若要在删除后重算收尾，事务边界要落在**调用方**。
+
 ## 5. 开发期验收口径（业主第 4 条）
 
 - 每个步骤做完**只跑该步的单元测试** + 代码 review + 真浏览器看界面；
