@@ -316,6 +316,21 @@ async def file_folder_update(payload: schemas.FolderUpdateIn, ctx) -> schemas.Fo
     return schemas.FolderNode(id=f.id, parent_id=f.parent_id, name=f.name, sort=f.sort, status=f.status)
 
 
+async def _folder_child_counts(db, folder_id: str) -> tuple[int, int]:
+    """目录的**正常态**子项数 (子目录数, 直属文件数)——「能不能回收」的唯一一处算法。
+
+    只数 STATUS_NORMAL：回收站里的子项不算障碍（它们本来就等着被处理）。
+    D681 把这把尺从单条 `file_folder_delete` 里提出来给批量口共用——两处若各写一份，
+    迟早一份加了条件另一份忘了，届时批量比单条松（或反过来），而两处的 409 文案都还说
+    自己在讲同一条规则。
+    """
+    kids = int((await db.execute(select(func.count()).select_from(FileFolder).where(
+        FileFolder.parent_id == folder_id, FileFolder.status == STATUS_NORMAL))).scalar_one())
+    files = int((await db.execute(select(func.count()).select_from(FileEntry).where(
+        FileEntry.folder_id == folder_id, FileEntry.status == STATUS_NORMAL))).scalar_one())
+    return kids, files
+
+
 @service(
     perm="file:folder:delete", effect="destructive", name="file_folder_delete",
     description="目录放入回收站（有子目录或正常文件 → 409）",
@@ -326,10 +341,7 @@ async def file_folder_delete(payload: schemas.FolderGetIn, ctx) -> OkOut:
     ctx.require("file:folder:delete")
     assert ctx.db is not None
     f = await _folder(ctx.db, payload.project_id, payload.folder_id)
-    kids = int((await ctx.db.execute(select(func.count()).select_from(FileFolder).where(
-        FileFolder.parent_id == f.id, FileFolder.status == STATUS_NORMAL))).scalar_one())
-    files = int((await ctx.db.execute(select(func.count()).select_from(FileEntry).where(
-        FileEntry.folder_id == f.id, FileEntry.status == STATUS_NORMAL))).scalar_one())
+    kids, files = await _folder_child_counts(ctx.db, f.id)
     if kids or files:
         raise ApiError("folder_not_empty",
                        "目录下还有 " + str(kids) + " 个子目录、" + str(files) + " 个文件，不能回收",
@@ -541,6 +553,232 @@ async def file_purge(payload: schemas.FilePurgeIn, ctx) -> OkOut:
     await _gc_blob(ctx.db, b)
     await ctx.db.commit()
     return OkOut(ok=True)
+
+
+# ══════════ 批量动作（D681）══════════
+# 四个口全部**全有或全无**：校验一趟走完、一次 commit 落盘，任何一条不过就整批不动。
+# 每道校验都调单条动作用的同一个 helper（`_entry` / `_folder` / `_name_taken` / `_blob` /
+# `_gc_blob`），不抄第二份——两份校验迟早分叉，而分叉的方向永远是「批量比单条松」。
+# 与 MS 的差别写在本模块 schemas.py 的批量段注释里（它无事务、move 无 project_id 条件）。
+
+
+def _uniq_or_422(ids: list[str], field: str) -> list[str]:
+    """去重保序；有重复就 422 并指出是哪几个（同 `shared/reorder.py:66-69` 的口径）。
+
+    不静默去重：「勾了两次同一条」和「勾了两条不同的」是两件事，去重会把前者演成成功。
+    顺序保留 = 错误里的 id 顺序与用户提交的一致，排查时对得上号。
+    """
+    uniq = list(dict.fromkeys(ids))
+    if len(uniq) != len(ids):
+        dup = sorted({x for x in ids if ids.count(x) > 1})
+        raise ApiError("validation_failed", field + " 里有重复 id", 422, {"duplicated": dup})
+    return uniq
+
+
+async def _entries_for_batch(db, project_id: str, ids: list[str], *,
+                             include_recycled: bool, detail_field: str) -> list[FileEntry]:
+    """按 id 批查**本项目内**的条目；任何一个取不到 → 404 且把所有缺的 id 一起带回。
+
+    这是「全有或全无」的实现点，也是最要紧的那道安全闸：WHERE 里 `project_id` 与 `id IN`
+    是**同一个条件**，所以跨项目的 id 物理上取不到行，和不存在同码。漏掉 project_id
+    就是数据越权（本仓最严重的一类）——批量口最容易被写成「按 id 捞，捞到就动」，
+    那等于给每个拿到 `file:file:*` 位的人开了一个改别项目文件的后门。
+    MS 正是这么写的：move 的 UPDATE 只有 `id in (...)`（BaseFileMetadataMapper.xml:144-150）。
+
+    `detail_field` 只影响 details 的键名（file_ids / folder_ids），让调用方不必猜哪个轴空了。
+    """
+    rows = (await db.execute(select(FileEntry).where(
+        FileEntry.project_id == project_id,
+        FileEntry.id.in_(ids)).order_by(FileEntry.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in ids if i not in found
+               or (found[i].status == STATUS_RECYCLED and not include_recycled)]
+    if missing:
+        raise ApiError("not_found", "文件不存在（或状态不符：正常态与回收态不可混用）", 404,
+                       {detail_field: missing})
+    # 返回顺序 = 调用方给的顺序（错误信息里的 id 顺序与提交顺序一致，排查时对得上号）
+    return [found[i] for i in ids]
+
+
+@service(
+    perm="file:file:update", effect="write", name="file_batch_move",
+    description="批量把仓库文件移动到目录（folder_id=null = 移到未分类，该字段必填；"
+                "全有或全无：任一不存在/已回收/跨项目 → 404 整批不动；落点重名 → 409）",
+    http={"method": "POST", "path": "/files/batch-move", "tags": ["file"]},
+    tool=False,
+)
+async def file_batch_move(payload: schemas.FileBatchMoveIn, ctx) -> schemas.FileBatchOut:
+    """D681：MS `POST /file/metadata/move` 的对应物（其 BATCH+MOVE 位守的那条）。
+
+    与单条 `file_update` 移动那一半同口径：目标目录只验**存在与项目归属**（`_folder`），
+    重名走 `_name_taken`（同目录同名 409）。跨项目的目标目录必须 404——否则「批量移动」
+    成了往别人项目塞文件的后门。MS 的 move 恰好在两处都反着来：目标目录按主键取、
+    取不到就**静默 no-op 返回 200**（FileMetadataService.java:233-248 那个包住整个方法体的
+    `if (fileModule != null ...)`），而 UPDATE 语句没有 project_id 条件。
+
+    `payload.folder_id` 是必填轴（无默认值，见 schemas.FileBatchMoveIn 的理由）：
+    None 只可能来自「显式传了 null」= 移到未分类，于是这里可以直接赋值，
+    不必再背一个 `folder_set` 开关去猜调用方的意思。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:update")
+    assert ctx.db is not None
+    ids = _uniq_or_422(payload.file_ids, "file_ids")
+    folder_id = payload.folder_id
+    # 先验落点再验行：落点不存在时「这 3 个文件都找不到」是假的诊断，真凶是那个目录 id。
+    if folder_id:
+        await _folder(ctx.db, payload.project_id, folder_id)
+    rows = await _entries_for_batch(ctx.db, payload.project_id, ids,
+                                    include_recycled=False, detail_field="file_ids")
+    # 批内互撞：单条动作不可能造出「同一目录两个同名文件」，批量能——两个同名文件一起
+    # 搬进同一个目录时，`_name_taken`（排除自己）对两条都放行，落库就是两行同名，
+    # 而文件库靠「同目录唯一名」定位文件（`_name_taken` 自己就是这条规则的读者）。
+    # 所以除了逐行查库，还得看这批里有没有第二行也要占同一个名字。
+    seen: set[str] = set()
+    clash: list[str] = []
+    for r in rows:
+        if r.folder_id == folder_id:
+            continue  # 原地不动的行不参与本批的落点冲突（它占的名字没人来抢）
+        if r.name in seen:
+            clash.append(r.name)
+            continue
+        seen.add(r.name)
+        if await _name_taken(ctx.db, payload.project_id, folder_id, r.name, exclude=r.id):
+            clash.append(r.name)
+    if clash:
+        raise ApiError("conflict", "目标目录下已有同名文件（或这批里有同名文件）", 409,
+                       {"folder_id": folder_id, "names": sorted(set(clash))})
+    for r in rows:
+        r.folder_id = folder_id
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.FileBatchOut(ok=True, affected=len(rows))
+
+
+@service(
+    perm="file:file:delete", effect="destructive", name="file_batch_delete",
+    description="批量把仓库文件放入回收站（全有或全无；任一不存在/已回收/跨项目 → 404 整批不动）",
+    http={"method": "POST", "path": "/files/batch-delete", "tags": ["file"]},
+    tool=False,
+)
+async def file_batch_delete(payload: schemas.FileBatchDeleteIn, ctx) -> schemas.FileBatchOut:
+    """D681：MS `POST /file/metadata/delete/batch` 的对应物（BATCH+DELETE 位守的那条）。
+
+    语义与单条 `file_delete` 一致 = **放入回收站**（软删），不是 MS 那种一层硬删：
+    MS 的 `deleteBatch` 是个 forEach，逐条走 `deleteFile`（四次物理删 + 删对象存储），
+    而且那条循环**没有事务**（FileMetadataService.java:221-227，类上无 @Transactional），
+    第 k 条炸了前 k-1 条已经没了。我方把批量删除做成可逆的回收，正是为了让
+    「点错了一整批」这件事有解。彻底删除是另一个口（file_batch_purge）。
+
+    已在回收站的文件按 404 处理（`_entry` 的同一条规则）：它对这批操作来说与不存在等价，
+    而且「已经回收了」不该被算成一次成功的回收。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:delete")
+    assert ctx.db is not None
+    ids = _uniq_or_422(payload.file_ids, "file_ids")
+    rows = await _entries_for_batch(ctx.db, payload.project_id, ids,
+                                    include_recycled=False, detail_field="file_ids")
+    for r in rows:
+        r.status = STATUS_RECYCLED
+        r.updated_by = ctx.user_id
+    await ctx.db.commit()
+    return schemas.FileBatchOut(ok=True, affected=len(rows))
+
+
+@service(
+    perm="file:file:delete", effect="destructive", name="file_batch_purge",
+    description="批量彻底删除回收站文件（file_ids 与 confirm_names 逐位对齐；"
+                "全有或全无：状态不对/确认名不符/跨项目 → 409|404 一个都不删；零引用时删盘上字节）",
+    http={"method": "POST", "path": "/files/batch-purge", "tags": ["file"]},
+    tool=False,
+)
+async def file_batch_purge(payload: schemas.FileBatchPurgeIn, ctx) -> schemas.FileBatchOut:
+    """D681：MS 那一档硬删的批量口（MS 的 delete/batch 本身就是硬删，我方拆成两层后的第二层）。
+
+    三道校验全部**先做完再动手**：状态（必须已回收）、确认名（逐位比对）、blob 归属。
+    任何一道不过就抛，此时会话里一条 UPDATE/DELETE 都没发过，所以「一个都没删」是真的。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:file:delete")
+    assert ctx.db is not None
+    if len(payload.confirm_names) != len(payload.file_ids):
+        raise ApiError("validation_failed", "confirm_names 与 file_ids 数量不一致", 422,
+                       {"file_ids": len(payload.file_ids), "confirm_names": len(payload.confirm_names)})
+    ids = _uniq_or_422(payload.file_ids, "file_ids")
+    # 去重之后才能按位配对：重复 id 已在上面 404/422 掉，这里 id→确认名是一对一的。
+    confirm = dict(zip(payload.file_ids, payload.confirm_names, strict=True))
+    rows = await _entries_for_batch(ctx.db, payload.project_id, ids,
+                                    include_recycled=True, detail_field="file_ids")
+    wrong_state = [r.id for r in rows if r.status != STATUS_RECYCLED]
+    if wrong_state:
+        raise ApiError("not_recycled", "只能彻底删除回收站里的文件", 409, {"file_ids": wrong_state})
+    mismatch = [r.id for r in rows if confirm[r.id] != r.name]
+    if mismatch:
+        raise ApiError("name_mismatch", "确认名称与文件名不一致，未删除", 409, {"file_ids": mismatch})
+    blobs: dict[str, FileBlob] = {}
+    for r in rows:
+        # `_blob` 带 project_id 条件：条目在本项目、内容却在别的项目 = 数据坏了，
+        # 这里必须 404 停下来，不能"找不到就跳过"继续删（删一半是最难查的形状）。
+        b = await _blob(ctx.db, payload.project_id, r.blob_id)
+        blobs[b.id] = b
+    for r in rows:
+        await ctx.db.delete(r)
+    # 一次 flush 后再算引用计数：blob 是按 sha256 去重共享的，同批两条条目可能指向同一份
+    # 内容，逐条 flush 会让第一条删完时计数还剩 1（另一条还没删），于是字节留在盘上变孤儿。
+    await ctx.db.flush()
+    for b in blobs.values():
+        await _gc_blob(ctx.db, b)
+    await ctx.db.commit()
+    return schemas.FileBatchOut(ok=True, affected=len(rows))
+
+
+@service(
+    perm="file:folder:delete", effect="destructive", name="file_folder_batch_delete",
+    description="批量把目录放入回收站（每个目录都必须无正常子目录与正常文件；"
+                "全有或全无：任一不满足/不存在/跨项目 → 409|404 整批不动）",
+    http={"method": "POST", "path": "/file-folders/batch-delete", "tags": ["file"]},
+    tool=False,
+)
+async def file_folder_batch_delete(payload: schemas.FileFolderBatchDeleteIn,
+                                   ctx) -> schemas.FileBatchOut:
+    """D681：MS `POST /file/module/delete` 的对应物（与单条删除共用 BATCH+DELETE 位）。
+
+    校验逐字沿用单条 `file_folder_delete`：有正常子目录或正常文件就 409，一个都不回收。
+    于是「父目录和子目录一起勾」必然 409（父还有正常子目录），这条不是我漏了，是口径：
+    全有或全无 + 「空目录才能回收」组合出来的唯一解就是**从叶子往上分批做**，
+    409 的文案正好这么指路。MS 在这里是硬删且连目录里的文件一起硬删
+    （FileModuleService.java:231 `deleteByExample`），我方不跟——那正是它的事故来源。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("file:folder:delete")
+    assert ctx.db is not None
+    ids = _uniq_or_422(payload.folder_ids, "folder_ids")
+    rows = (await ctx.db.execute(select(FileFolder).where(
+        FileFolder.project_id == payload.project_id,
+        FileFolder.id.in_(ids)).order_by(FileFolder.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in ids if i not in found or found[i].status == STATUS_RECYCLED]
+    if missing:
+        raise ApiError("not_found", "目录不存在（或状态不符：已在回收站）", 404,
+                       {"folder_ids": missing})
+    # 逐目录数子项（与单条共用 `_folder_child_counts`，回收站里的子项不算障碍）。
+    # 批内关系也吃这条规则——父在批内、子也在批内时，父的子此刻仍是 normal，所以整批 409：
+    # 全有或全无 + 「空目录才能回收」组合出来的唯一解是从叶子往上分批做，文案这么指路。
+    # （MS 在这里是把目录连同里面的文件一起硬删，FileModuleService.java:231，不跟。）
+    blocked: list[dict[str, object]] = []
+    for f in rows:
+        kids, files = await _folder_child_counts(ctx.db, f.id)
+        if kids or files:
+            blocked.append({"folder_id": f.id, "name": f.name, "children": kids, "files": files})
+    if blocked:
+        raise ApiError("folder_not_empty",
+                       "目录里还有子目录或文件，不能回收（请先从最里层逐层回收）", 409,
+                       {"folders": blocked})
+    for f in rows:
+        f.status = STATUS_RECYCLED
+    await ctx.db.commit()
+    return schemas.FileBatchOut(ok=True, affected=len(rows))
 
 
 # ══════════ 附件链接 ══════════

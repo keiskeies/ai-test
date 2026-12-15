@@ -17,6 +17,7 @@ from app.modules.project_settings.models import (
     PublicScript,
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
+from app.shared.project_gate import ensure_project_writable
 
 # D250：公共脚本高级搜索白名单。只收**表格里看得见**的标量列：
 # 名称 / 语言 / 版本 / 启用 / 说明。
@@ -373,6 +374,71 @@ async def public_script_create(payload: schemas.ScriptCreateIn, ctx) -> schemas.
     ctx.db.add(row)
     await ctx.db.commit()
     return _script_out(row)
+
+
+@service(
+    perm="project:script:create", effect="write", name="public_script_copy",
+    description="复制公共脚本（副本进本项目；正文与语言逐字随行；可指定新名称，默认「源名 - 副本」）",
+    http={"method": "POST", "path": "/public-scripts/{script_id}/copy", "tags": ["project_settings"],
+          "status": 201},
+    tool=False,
+)
+async def public_script_copy(payload: schemas.ScriptCopyIn, ctx) -> schemas.ScriptOut:
+    """D673：公共脚本复制。形状照 api_definition_copy（同一把尺，别另起一套）。
+
+    三道门顺序与创建侧逐字相同，一道不少：`ensure_project_access`（能不能看这个项目）
+    → `ctx.require`（有没有造资产的位）→ `ensure_project_writable`（这个项目还在收资产吗）
+    → 再答「这一条行不行」（源不存在 404 / 名字空白 422 / 重名 409）。
+    漏掉 `ensure_project_writable` 的后果很具体：**归档项目拦得住新建、拦不住复制**，
+    而复制在界面上就是比新建更快的那条造资产路径 —— 归档「只读」这个承诺当场作废。
+    配额门这里确实没有：`quota_services.QUOTA_KEYS` 只有 member/project/api/performance/
+    resource_pool 五格（`app/modules/iam/quota_services.py:41-43`），公共脚本没有配额格。
+    造一个 `"script"` 键传进去是凭空的魔数（`quota_gate` 对不认识的 kind 直接放行，
+    传了等于没传，还留下一条「看起来有配额门」的假线索），所以不调用并写明原因。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:script:create")
+    assert ctx.db is not None
+    await ensure_project_writable(ctx, payload.project_id)
+    row = await _script(ctx.db, payload.project_id, payload.script_id)
+    name = (payload.name if payload.name is not None else f"{row.name} - 副本").strip()
+    if not name:
+        raise ApiError("validation_failed", "副本名称不能为空白", 422, {"name": payload.name})
+    if await _script_name_taken(ctx.db, payload.project_id, name):
+        raise ApiError("conflict", "脚本名已存在", 409, {"name": name})
+    cp = PublicScript(project_id=payload.project_id, name=name,
+                      description=row.description, language=row.language,
+                      # content 是 Text 列，赋的是不可变的 str——同名字段天然不共享可变对象，
+                      # 这里不需要 deepcopy（对照 api_definition_copy 里的 request JSON 列：
+                      # 那里是 dict，不 deepcopy 副本与源会共享同一个对象）。
+                      content=row.content,
+                      # **跟随源的启用位**。业主的倾向与我的核对结论一致，但 MS 侧查不到依据：
+                      # MeterSphere 2.10 没有「公共脚本」这个对象，最接近的是「自定义代码片段」
+                      # （表 `custom_function`），它**连启用位都没有**——
+                      # `framework/sdk-parent/domain/.../base/domain/CustomFunction.java:9-25`
+                      # 的列是 id/name/tags/description/type/createUser/createTime/updateTime/
+                      # projectId，加 BLOB 列 params/script/result，没有任何 status/enabled/version；
+                      # 从 `system-setting/backend/src/main/resources/db/migration/
+                      # V95__v1.13_release.sql:49-63` 建表至今没有一条 alter 加过它。
+                      # 它的 copy（`project-management/backend/.../code/snippet/service/
+                      # CustomFunctionService.java:113-130`）是 BeanUtils 整行照搬 + 换 id/名/
+                      # 创建人/时间，所以「复制出来是启用还是停用」这个问题在 MS 无从回答。
+                      # 我方按自己的语义定：跟随源。理由是**这个位今天根本不参与执行判定**，
+                      # 所以「复制出停用态以防误触发」这个常见顾虑在这里是空的——
+                      # 引用公共脚本的两条链都只按显式 script_id 取正文、不读 enabled：
+                      # `app/modules/env/services.py:654` 解析完直接 `one["enabled"] = True`，
+                      # 场景 script 步骤（`scenario/engine/handlers.py:852-861`）拿 content 就跑。
+                      # 既然停用态与启用态在执行上完全等价，把它压成停用就只剩副作用：
+                      # 用户复制一份启用的脚本，副本在列表里显示成「已停用」，他要手动打开——
+                      # 一个改变了被复制对象语义、且没有任何保护收益的默认值。
+                      # 复制的用途本来就是「拿去改完并行用」，源是启用的就跟着启用。
+                      enabled=row.enabled, version=1,
+                      # version=1：它是「内容改过几次」的计数（public_script_update 里内容变化才
+                      # +1），副本一条变更记录都没有，照搬源的 7 就是假历史。
+                      created_by=ctx.user_id, updated_by=ctx.user_id)
+    ctx.db.add(cp)
+    await ctx.db.commit()
+    return _script_out(cp)
 
 
 @service(

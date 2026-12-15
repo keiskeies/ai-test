@@ -189,6 +189,30 @@ class ScriptDeleteIn(BaseModel):
     script_id: str
 
 
+class ScriptCopyIn(BaseModel):
+    """D673 公共脚本复制。`name` 留空 =「源名 - 副本」（与 api_definition_copy 同口径）。
+
+    **只有 name 一个可调字段**：语言与正文逐字随行，启用位跟随源（理由写在
+    services.public_script_copy，那三条都是有依据的判断，不是省事）。
+
+    - 复制的用途是「拿这份现成的改一改」，而改的就是正文：副本内容缺了或变了，
+      用户面对的是一个空壳，改无可改。
+    - `language` 不开放：它决定正文按哪种语法被沙箱 exec，而沙箱只有 CPython
+      （`app/shared/env_scripts.py:14` 那句「脚本语言只有 Python」+ `:104` 的
+      「环境脚本语言只支持 python」）。一份 python 正文挂上 javascript 的结果是
+      「存进去了、跑的时候报语言不支持」，而那句拒绝用户解不开——他得回来改语言字段。
+      要换语言是新建的活。
+
+    `name` 刻意不用 `min_length=1` 卡：那样纯空白串（`"   "`）能过 Pydantic、只在
+    strip 之后才被判空，同一件「名字是空的」的事会有两种错误形状。这里一律 strip
+    后由服务层报 422，`""` 与 `"   "` 同一个码同一句话。
+    """
+
+    project_id: str
+    script_id: str
+    name: str | None = Field(default=None, max_length=200)
+
+
 class ScriptStatusIn(BaseModel):
     project_id: str
     script_id: str

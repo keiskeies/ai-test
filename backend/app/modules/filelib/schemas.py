@@ -130,6 +130,97 @@ class FilePurgeIn(BaseModel):
     confirm_name: str = Field(min_length=1, max_length=255)
 
 
+# ══════════ 批量动作（D681）══════════
+# 做哪几个动作由 MeterSphere 2.10 实际有什么决定，不按猜测铺：
+# 文件库的批量**变更**端点一共 3 个——`POST /file/metadata/delete/batch`（批量删，
+# FileMetadataController.java:88-92）、`POST /file/metadata/move`（批量移到目录，同文件
+# :99-104）、`POST /file/module/delete`（批量删目录，FileModuleController.java:53-58）；
+# 批量权限位也只有 BATCH+DELETE / BATCH+MOVE / BATCH+DOWNLOAD 三个
+# （project-management/backend/src/main/resources/permission.json 的 124/129/134 行）。
+# 另一个批量端点 `POST /file/metadata/download/zip` 是打包下载（流式返回），按本模块分工
+# 属于 routes.py 的裸路由（services.py 文件头：「上传/下载不是 @service」），本次不碰。
+#
+# **MS 没有、我方这一轮也不提供的**：批量恢复、批量改标签、批量改权限位。MS 的文件库连
+# 回收站都没有——`file_metadata` 没有 status/recycle 列（domain/FileMetadata.java 的字段里
+# 只有 latest/refId，没有删除位），删除是一层硬删，「恢复」在它那里无从存在；
+# `/file/metadata/update` 只吃单条，没有批量改 tags 的口。
+# 我方把删除做成了两层（回收 + 彻底删除），所以 MS 那一个 delete/batch 对应到我方是
+# **两个**口：回收（可逆的那半，必须有，否则「批量删除」直接不可逆）与彻底删除
+# （MS 那一档的语义）。批量恢复是我方独有的缺口，本轮不做，已在交付报告里单独提出。
+#
+# 与 MS 形状不同的三处（都是它的缺陷，逐条见各服务注释）：
+# 1. 批量是**全有或全无**：MS 的 deleteBatch 所在类没有 @Transactional，第 k 条炸了
+#    前 k-1 条已经删掉（FileMetadataService.java:221-227 是个 forEach）。
+# 2. **跨项目/不存在/状态不对的 id 一律 404 并把 id 带进 details**：MS 的 move 那条
+#    UPDATE 连 project_id 条件都没有（BaseFileMetadataMapper.xml:144-150）。
+# 3. 重复 id 直接 422，不静默吞。
+
+# 单次批量上限 200，依据是**同模块已有批量口的同量级上界**：`FileListIn.size` 的 `le=200`
+# （列表一页最多 200 行，批量就是「把这一页勾满」）与下面 `AttachmentLinkIn.blob_ids` 的
+# `max_length=200`。不另起一个凭空的数字。
+_BATCH_MAX = 200
+
+
+class FileBatchMoveIn(BaseModel):
+    """批量移动到目录。`folder_id=null` = 移到未分类。
+
+    **这里刻意不像 `FileUpdateIn` 那样配一个 `folder_set` 开关**，不是疏忽：
+    单条 PATCH 有其他轴可改，所以「这个字段没出现」必须能表示「别动目录」；
+    批量移动只有这一根轴，「没出现」只能表示**调用方忘了说要搬到哪**——那是入参错，
+    不是「搬到未分类」，也不该是一次什么都没搬的 200。
+    所以 `folder_id` 是**必填**（无默认值）：Pydantic 对必填字段天然分得开
+    「缺这个键」（422 field required）与「显式传 null」（合法，含义是未分类）。
+    配了开关反而危险：`folder_set` 漏传时 `folder_id` 取默认 None，
+    一句 `r.folder_id = folder_id` 就把整批文件悄悄搬到未分类——本仓最讨厌的那种静默改动。
+    """
+
+    project_id: str
+    file_ids: list[str] = Field(min_length=1, max_length=_BATCH_MAX)
+    folder_id: str | None
+
+
+class FileBatchDeleteIn(BaseModel):
+    """批量放入回收站的入参（MS 的 delete/batch 只收 id 列表；我方多带一条项目轴做归属判定）。
+
+    重复 id 由服务层 422 拒掉（对齐 `api_definition_batch_move`）：不静默吞重复——
+    「我以为我动了两个」和「其实只有一个」是两件不同的事，得让用户看见。
+    """
+
+    project_id: str
+    file_ids: list[str] = Field(min_length=1, max_length=_BATCH_MAX)
+
+
+class FileBatchPurgeIn(BaseModel):
+    """批量彻底删除：`file_ids` 与 `confirm_names` 长度必须一致且逐位对齐。
+
+    **为什么有确认串**：单条 `file_purge` 要求逐字敲文件名（services.file_purge 的
+    `confirm_name`）。批量口若没这道闸，「彻底删除」就变成勾一下再点一下按钮就没了的
+    操作，比单条更草率，而它一次能删的量比单条大得多——闸只该更硬。
+    一句共同文案删掉 N 个不同名字的文件仍然弱于单条，所以名字逐位传、服务端逐个比对，
+    对不上就 409 并把**是哪几个**对不上带回去。
+    """
+
+    project_id: str
+    file_ids: list[str] = Field(min_length=1, max_length=_BATCH_MAX)
+    confirm_names: list[str] = Field(min_length=1, max_length=_BATCH_MAX)
+
+
+class FileFolderBatchDeleteIn(BaseModel):
+    project_id: str
+    folder_ids: list[str] = Field(min_length=1, max_length=_BATCH_MAX)
+
+
+class FileBatchOut(BaseModel):
+    """批量回执：`affected` = 真正被改动的行数。
+
+    全有或全无的语义下它要么等于去重后的 id 数、要么这一次请求整个失败，
+    所以这个数永远是「一个都没动」或「你说的那些全动了」二者之一。
+    """
+
+    ok: bool = True
+    affected: int = 0
+
+
 # ══════════ 附件链接 ══════════
 class AttachmentLinkIn(BaseModel):
     project_id: str
