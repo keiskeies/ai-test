@@ -1105,6 +1105,57 @@ async def functional_case_batch_copy(payload: schemas.CaseBatchCopyIn,
     return schemas.CaseBatchCopyOut(ok=True, affected=len(created), case_ids=created)
 
 
+@service(
+    perm="functional:case:update", effect="write", name="functional_case_batch_move",
+    description="批量把功能用例移动到模块（module_id=null = 移到未分类；全有或全无："
+                "任一不存在/已回收 → 404 整批不动）",
+    http={"method": "POST", "path": "/functional-cases/batch-move", "tags": ["functional"]},
+    tool=False,
+)
+async def functional_case_batch_move(payload: schemas.CaseBatchMoveIn,
+                                     ctx) -> schemas.CaseBatchMoveOut:
+    """D676：功能用例的模块维度「移动」这一半，形状逐字对标 `api_definition_batch_move`
+    （同入参、同出参、同错误码与 details 字段名）——四套批量移动长得一样，前端才只用一个
+    组件；这里若自创一套（比如加 module_set 声明位），前端就得为功能用例另写一份分支。
+
+    目标模块只验**存在 + 项目归属 + 未回收**（`_module` 自带这三条，404 带 module_id）：
+    与单条 PATCH 的 `module_set` 那一段、批量编辑 D232 是同一个 helper，三处口径不许分叉。
+    跨项目的模块 id 在这里必须 404，否则「批量移动」成了往别人项目塞用例的后门。
+    `module_id=null` = 移到未分类，与单条 PATCH 同口径。
+
+    全有或全无：任一 id 不在**本项目的正常集合**（跨项目、不存在、已回收都算）→ 404 且
+    整批一行不动。用户勾的是「这一批」，半批移走的结果比不动更难收拾；验与写在同一个
+    事务里，抛错时未 commit 的改动由 `get_db` 的 `async with` 一律作废。
+    重复 id → 422：同一批里同一条出现两次是客户端拼错了列表，不是「移两次」
+    （与 api/ui/adb/review 四个 batch-move 以及本页 D232 批量编辑同一把尺）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("functional:case:update")
+    assert ctx.db is not None
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    if payload.module_id is not None:
+        await _module(ctx.db, payload.project_id, payload.module_id)
+    rows = (await ctx.db.execute(select(FunctionalCase).where(
+        FunctionalCase.project_id == payload.project_id,
+        FunctionalCase.id.in_(uniq),
+    ).order_by(FunctionalCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    missing = [i for i in uniq if i not in found or found[i].status != STATUS_NORMAL]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        r.module_id = payload.module_id
+        r.updated_by = ctx.user_id
+    # 变更流水这里刻意不记：与 D232 批量编辑同口径（batch_update 同样改 module_id 而不落
+    # object_change）。单条 PATCH 记流水是因为它是「一次有对象的编辑」，批量一次改 500 条
+    # 会瞬间灌满 N 人的时间线；这条不对称是已知边界，不是漏写。
+    await ctx.db.commit()
+    return schemas.CaseBatchMoveOut(ok=True, moved=len(rows))
+
+
 # ══════════════════════════════ 统计 ══════════════════════════════
 @service(
     perm="functional:case:read", effect="read", name="functional_case_stats",

@@ -304,6 +304,28 @@ class CaseBatchCopyOut(BaseModel):
     case_ids: list[str] = []
 
 
+class CaseBatchMoveIn(BaseModel):
+    """D676：批量移动到模块（形状逐字对齐 `ApiDefBatchMoveIn` / `UiCaseBatchMoveIn`）。
+
+    `module_id=None` = 移到「未分类」。这**不是**「不改」——端点的语义就是移动，
+    前端要「不改」就别调它，所以不需要单条 PATCH / 批量编辑那种 `module_set` 声明位
+    （多一个声明位就多一套前端分支，而四套批量移动长得一样正是它们能共用一个组件的前提）。
+    全有或全无：任一 id 不在本项目的正常集合里 → 404 整批不动。
+    上限 500 与本页 `CaseBatchIn`（批量回收/编辑/复制）同尺，也与前端「选择所有数据」同尺。
+    """
+
+    project_id: str
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+    module_id: str | None = None
+
+
+class CaseBatchMoveOut(BaseModel):
+    """D676：批量移动回执（真实移动条数，便于前端把提示说准；与 api/ui/adb 三版同形）。"""
+
+    ok: bool = True
+    moved: int
+
+
 # ══════════ 统计 ══════════
 class CaseStatsIn(BaseModel):
     """D236：用例统计（对齐 MS `/report/test/case/count/getReport` 的 X 轴子集）。
