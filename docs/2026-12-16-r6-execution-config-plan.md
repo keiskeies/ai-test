@@ -346,7 +346,20 @@ Expected: 全绿。若 `emptyStateActions` 红：读它自己的注释再动，*
 - [ ] **Step 2:** `npx vitest run src/pages/planReportDetail.test.tsx` → FAIL
 - [ ] **Step 3: 实现**，文案仿 `NO_DISPATCH_RUN`（`:88-91`）的结构写一个新常量 `NO_POOL`，旁边注释点名「后端没给区分位 ⇒ 不许挑原因」这条既有口径。
 - [ ] **Step 4:** 同 Step 2 → passed
-- [ ] **Step 5: 真浏览器量这一格**（复用 5173 那个 vite，**不许另起第二个**；开发库不许塞数据 ⇒ 只在 fetch 层给那一个报告 id 造夹具，量完摘掉注入脚本并关掉标签页）。量完在提交信息里写实测数字：新增那一项挤不挤、首屏可见列是否仍 ≤ 8、横向溢出 0。
+- [ ] **Step 5: 真浏览器量这一格 —— 本刀前置不成立，改为「记账」而不是「量」**
+
+  实读两件事叠在一起，使这一步**现在跑不了**：(1) `docs/2026-12-12-agent-rules.md:24` 立着
+  「**不碰数据库**：`testpilot` 是共享 dev 库」；(2) 我用应用自己的连接层只读探针实测该库
+  `plan_report = 0 / plan_record = 0 / resource_pool = 0` ⇒ 报告详情页在真浏览器里**根本没有一行可开**，
+  打开就是空态/错误态，量不到那一格在有值时挤不挤。
+  「只在 fetch 层造夹具」救不了这一步：夹具能骗过取数，骗不过 `plan_report_id` 对应的路由与页面本身要取到报告。
+
+  **所以本步改成三件做得到的事，一条数字都不许编**：
+  1. 复用 5173 上已有的 vite（PID 见台账；**不许起第二个**），只量**空态/无权限态**那一屏，
+     确认这一格的新增没把页头挤坏（首屏可见列 ≤ 8、横向溢出 0）—— 空态是真能量的。
+  2. 有值那一态的版式**明确记为欠账**：写进台账 + 在提交信息里写「有值态未在真浏览器量过，
+     前置是 dev 库无报告行且本仓禁写该库」。**提交信息里不许出现没量过的数字。**
+  3. 要不要为量这一格往 dev 库造一条真报告，属业主裁定（见台账同名裁定），**不要自己动手塞数据**。
 - [ ] **Step 6: 全量静态门**（开发期只跑自己改动相关的文件，别拿全量当结论）
 `cd /d/item/ai-test/web && npx tsc -b && npx eslint . && npx vitest run src/pages/planReportDetail.test.tsx`
 `cd /d/item/ai-test/backend && .venv/Scripts/python.exe -m ruff check app tests migrations scripts && .venv/Scripts/lint-imports.exe`
