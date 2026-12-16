@@ -1,7 +1,7 @@
 // 计划执行配置弹窗（R-6 Task 5）组件测试。
 //
 // 这个弹窗是**纯展示件**：不读全局身份（`perms` 由父级算好传进来，同 ui/PlanPickerModal），
-// 不读路由参数（projectId 由父级传）。测试钉十九条腿（`grep -c "^  it("` = 19，M-5）：
+// 不读路由参数（projectId 由父级传）。测试钉二十条腿（`grep -c "^  it("` = 20，M-5）：
 //   1.  有 resource:pool:read → 选择器渲染且预选 = plan.resource_pool_id；
 //   2.  无该位 → 选择器**不渲染**（不是 disabled），并点名缺的那枚位
 //       （I-5：位名字面量 + `resource:pool:read`，同 PlanPickerModal env 门先例）；
@@ -28,6 +28,7 @@
 //   R-6-C-2.  用户取消后飞行中的 PATCH 不得再回调 onRun（aliveRef）；
 //   R-6-C-3.  弹窗开着、父级换新 plan 引用（同 resource_pool_id）：用户刚选的池不被冲回；
 //   R-6-I2.   绑的池不在列表里但列表非空：那一格仍清得掉，清空真发哨兵 body；
+//   R-6-I2b.  清空后重开下拉，合成项也跟着撤（同 I-3 的第二面：候选集也要读要提交的值）；
 //   R-6-I3.   改绑到列表里的池之后「不在可用池列表」要撤掉（钉要提交的值）；
 //   R-6-C-4.  空池 + 已绑陈旧池：空态交代「这一跑会被拦」，不支使登记这条走不通的路。
 //
@@ -118,6 +119,15 @@ function renderModal(over: Partial<React.ComponentProps<typeof RunConfigModal>> 
 // 放行（假绿）；getByTestId 直接抛「multiple elements」，让重复渲染这件事自己红。
 const textOf = (testId: string): string =>
   screen.getByTestId(testId).textContent ?? "";
+
+/** 当前**可见**下拉里的候选项文本，按渲染顺序。
+ *  必须排掉 `.ant-select-dropdown-hidden`：antd 关掉下拉只是把它隐藏，门户节点连同上一次的
+ *  选项仍留在 DOM 里 —— 直接全局扫 `.ant-select-item-option-content` 会把上一次那枚已经不该
+ *  存在的合成项也算进来，于是「清空后这一项没了」这条断言会红在不该红的地方。 */
+const optionTexts = (): string[] =>
+  Array.from(document.querySelectorAll(
+    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
+  )).map((e) => e.textContent ?? "");
 
 beforeEach(() => {
   cleanup();
@@ -443,6 +453,28 @@ describe("R-6 执行配置弹窗", () => {
       resource_pool_set: true, resource_pool_id: null,
     });
     expect(onRun).toHaveBeenCalledTimes(1);
+  });
+
+  it("R-6-I2b 清空之后再打开下拉：那枚合成项要跟着走（不许留下「点了就把幽灵池绑回去」的一项）", async () => {
+    // 这条钉的是**同一件事的第二面**：I-3 说警告要跟着 `selected` 撤掉，这里说下拉里的合成项
+    // 也要跟着撤。清空之后如果那一枚还留着，用户看到的是一句已经不成立的「不在可用列表」
+    // 还挂在候选里，点一下就又把那个不可用的池绑回去了 —— 与他刚刚做的「清空」正相反。
+    // 先正向证明它**在**（否则下面的「不在」是恒真的空话，这是本仓 M-4 说的那件事）。
+    update.mockResolvedValue(plan());
+    pools.mockResolvedValue({ items: [pool({ id: "pool-a", name: "本地池" })] });
+    renderModal({ plan: plan({ resource_pool_id: "pool-x" }) });
+    await waitForSelector("plan-run-config-pool");
+    const selNode = screen.getByTestId("plan-run-config-pool");
+    fireEvent.mouseDown(selNode.querySelector(".ant-select-selector") as Element);
+    await waitForText("不在可用列表");
+    expect(optionTexts()).toEqual([expect.stringContaining("不在可用列表"), "本地池（本地）"]);
+    // 清空（顺序要紧：先让下拉开着证明有这一项，再清 —— 清完再开一次，量的是重开后的候选集）
+    fireEvent.mouseDown(selNode.querySelector(".ant-select-clear") as Element);
+    fireEvent.mouseDown(screen.getByTestId("plan-run-config-pool").querySelector(".ant-select-selector") as Element);
+    await waitForCondition(() => optionTexts().length > 0, "清空后下拉重新有候选项");
+    expect(optionTexts()).toEqual(["本地池（本地）"]);
+    // 清空后这一格是空的（placeholder），不是「已清掉的那个池的名字」
+    expect(textOf("plan-run-config-pool")).not.toContain("不在可用列表");
   });
 
   it("R-6-I3 改绑到列表里的池之后，「不在可用池列表」这句要撤掉（钉的是要提交的值，不是计划初值）", async () => {
