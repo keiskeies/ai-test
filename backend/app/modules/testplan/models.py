@@ -130,6 +130,16 @@ class PlanRecord(ProjectScopedMixin, TimestampMixin, Base):
     execution_times: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # 2026-12-11：列表拖拽排序位（0 = 从未排过，列表 ORDER BY 把它排到最后）。
     sort: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # R-6（0109）：计划记住的**投递级资源池默认值**，可空可清空。这一格是**配置轴**，
+    # **不是执行结果**（不答「这次跑完在哪个池」，那是投递快照的 run_info 里的活）。
+    # 写方 = `plan_update` 带 `resource_pool_set` 哨兵的分支（无哨兵 = 整单 PATCH 不动这一格，
+    # 「不传」与「传 null 清空」靠哨兵分开，理由同 module_id/module_set，schemas.py:96-99）；
+    # 读方 = `plan_execute` 的 `_verify_pool` 与执行配置弹窗的预填。
+    # 可空不回填不建索引的理由全在迁移 docstring §3；业主 2026-12-16 **推翻**计划 §10.1 第 2 条
+    # 「不做资源池」（原裁定：run_info.resource_pool_id 预留、值恒 null），逐字理由见
+    # `docs/2026-12-16-r6-execution-config-design.md` —— 那两处按旧裁定写的注释由 Task 3/4 一起改。
+    # 列宽 36 = 资源池主键的文本长（UUID 串），全仓 id 列同款（如本表 id 本身）。
+    resource_pool_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

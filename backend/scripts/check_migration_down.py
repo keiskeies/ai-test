@@ -263,6 +263,11 @@ EXPECT: dict[str, list[str]] = {
     # plan_execution_queue.link_id/run_id），零新表 ⇒ 空清单（列那条腿由 alembic
     # 渲染 up 的 DDL 现算，见本脚本对空清单的解释）。
     "0108": [],
+    # 0109 R-6：纯加一列（plan_record.resource_pool_id），零新表 ⇒ 空清单，
+    # 与 0108/0106 同款：列那条腿由 alembic 渲染 up 的 DDL 现算（`_effects`），不靠这里手抄。
+    # 列的存在由那两张列钉（tests/test_d183_plan_crud.py、test_d183_plan_status.py）的
+    # 真库反射断言判；不建索引 / 零外键是这条迁移实写的形状，没有独立判据。
+    "0109": [],
 }
 
 

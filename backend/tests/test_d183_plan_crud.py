@@ -131,6 +131,12 @@ async def test_plan_record_shape_is_exactly_the_migration(conn) -> None:
                                 # （不回答「跑到哪了」，回答「为哪份报告投的 / 投过几次」），
                                 # 写方 = T2 投递点、读方 = T4 进度端点与计划详情。
                                 "current_report_id", "execution_times",
+                                # 0109（R-6）：计划记住的**投递级资源池默认值**（可空 = 没选过池）。
+                                # 配置轴（同 notify_event/sort），写方 = plan_update 的
+                                # resource_pool_set 分支、读方 = plan_execute 的 _verify_pool 与
+                                # 执行配置弹窗预填——不是任何一次执行的展示态，理由见
+                                # docs/2026-12-16-r6-execution-config-design.md §5。
+                                "resource_pool_id",
                                 "created_by", "updated_by", "created_at",
                                 "updated_at"}, \
         "列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["cols"]))
