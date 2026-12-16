@@ -7,7 +7,7 @@
 //   ①    有 resource:pool:read → 选择器渲染且预选 = plan.resource_pool_id（并带 enabled_only=true）；
 //   ②    无该位 → 选择器**不渲染**（不是 disabled），并点名缺的那枚位
 //        （I-5：位名字面量 + `resource:pool:read`，同 PlanPickerModal env 门先例）；
-//   ③    池列表空 + **有**新建位 → EmptyState 带「去资源池新建」把手（design §6.6 正向半）；
+//   ③    池列表空 + **有**新建位 → EmptyState 带「去资源池新建」把手（design §5.6 正向半）；
 //   ③b   池列表空 + **无**新建位 → 把手不渲染（不是置灰）且话术改口不支使人去建；
 //        I-4：已绑池的空池态 desc 不许出现「不带资源池」（后端是 400 拦截）；
 //   ④    池列表取失败 → variant="error" + 重试钮，**与「没有池」是两句不同的话**；
@@ -171,7 +171,7 @@ describe("R-6 执行配置弹窗", () => {
     expect(pools).not.toHaveBeenCalled(); // 不渲染 = 那条请求也不该发
   });
 
-  it("③ 池列表取到但为空 + 有新建位：EmptyState 带「去资源池新建」把手（design §6.6 的正向半）", async () => {
+  it("③ 池列表取到但为空 + 有新建位：EmptyState 带「去资源池新建」把手（design §5.6 的正向半）", async () => {
     pools.mockResolvedValue({ items: [] });
     renderModal({ perms: ["resource:pool:read", "resource:pool:create"],
                   plan: plan({ resource_pool_id: "pool-x" }) });
@@ -181,7 +181,7 @@ describe("R-6 执行配置弹窗", () => {
   });
 
   it("③b 池列表取到但为空 + 无新建位：把手**不渲染**（不是置灰），空态话术改口不支使人去建", async () => {
-    // design §6.6「有 resource:pool:create 才渲染这一句」+ 本仓口径「无权限的按钮不渲染」。
+    // design §5.6「有 resource:pool:create 才渲染这一句」+ 本仓口径「无权限的按钮不渲染」。
     // 反例形状：给没有新建位的人摆一枚点得开、进去又建不了的钮 = 假门；
     // 以及对着他讲「先到资源池页登记一个」= 把他支使到一扇打不开的门。
     pools.mockResolvedValue({ items: [] });
@@ -324,7 +324,7 @@ describe("R-6 执行配置弹窗", () => {
   });
 
   it("⑧b 执行模式 tooltip 上屏的是人话（单进程、一次只跑一条、并行未落地），worker/--pool=solo 不上屏", async () => {
-    // M-7：tooltip 不许删（design §6.6 要带依据 tooltip），但界面文案得是人话——
+    // M-7：tooltip 不许删（design §5.6 要带依据 tooltip），但界面文案得是人话——
     // `worker` 与 `--pool=solo` 属「只泄漏、不交流」的内部实现名（pageCopyVocab 表头判据），
     // 只留在紧邻注释里当依据。pageCopyVocab 扫不到 tooltip title（不在五个 desc 槽），
     // 所以这句只能靠测试钉。手法同 EnvPanel.test.tsx:396-413：hover 后查
@@ -634,7 +634,8 @@ function waitForText(text: string): Promise<HTMLElement> {
   });
 }
 
-function waitForCondition(cond: () => boolean, what = "条件成立"): Promise<void> {  return new Promise((resolve, reject) => {
+function waitForCondition(cond: () => boolean, what = "条件成立"): Promise<void> {
+  return new Promise((resolve, reject) => {
     let n = 0;
     const step = () => {
       if (cond()) { resolve(); return; }

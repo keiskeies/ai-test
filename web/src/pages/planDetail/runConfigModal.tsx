@@ -59,7 +59,7 @@ export function RunConfigModal(props: {
 }): JSX.Element {
   const navigate = useNavigate();
   const canReadPool = can(props.perms, "resource:pool:read");
-  // 空池态那枚「去资源池新建」把手的门（design §6.6）；读权限与新建权限是两位：
+  // 空池态那枚「去资源池新建」把手的门（design §5.6）；读权限与新建权限是两位：
   // MEMBER 有读位也有新建位（裸 `*` 只 deny 了 `*:delete` / `*:manage`，`-*:create`
   // 不在它的 deny 里）；READONLY 有读位、**没有新建位**（`*:read` 后缀通配只给读）⇒
   // 内置角色里正是它走这枚门。缺读位的只有自定义角色（自己有 perms JSON，可以带
@@ -168,7 +168,7 @@ export function RunConfigModal(props: {
     return opts;
   }, [pools, selected]);
 
-  // 空清单那屏的说明话术。措辞由三位决定：有没有新建位（design §6.6 的把手门）、
+  // 空清单那屏的说明话术。措辞由三位决定：有没有新建位（design §5.6 的把手门）、
   // 计划有没有绑着一个不可用的池（C-4）、选择器此刻在不在（boundPoolMissing 读的是
   // 要提交的 selected，见下方 options/boundPoolMissing 注释）。
   //
@@ -321,7 +321,7 @@ export function RunConfigModal(props: {
                   )} />
               ) : options.length === 0 ? (
                 // 取到但为空：真没有可用池，给一条「怎么创建」的说明。把手（跳转
-                // 资源池页）**有 resource:pool:create 才渲染**（design §6.6 + 本仓口径
+                // 资源池页）**有 resource:pool:create 才渲染**（design §5.6 + 本仓口径
                 // 「无权限的按钮不渲染，不是置灰」，同 PlatformOpsTab.tsx:276 的 canCreate
                 // （那一处是 `can(perms, "resource:pool:create")`；同文件另有两处同名 canCreate，
                 // 分别管 integration 与 plugin，别跳错）：
@@ -406,7 +406,7 @@ export function RunConfigModal(props: {
           )}
         </div>
         {/* 执行模式：只读文本 + 依据 tooltip。锁串行是实现事实，这一格不是「可以选」的
-            控件，是「就是如此」的陈述。tooltip 保留（design §6.6 要带依据 tooltip），但
+            控件，是「就是如此」的陈述。tooltip 保留（design §5.6 要带依据 tooltip），但
             `--pool=solo` / `worker` 属「只泄漏、不交流」的内部实现名（pageCopyVocab 表头
             判据），移进注释当依据，界面只说人话。实现事实：worker 是 `--pool=solo`
             （Windows 不支持 prefork，app/worker.py:3），单进程一次一条。 */}
