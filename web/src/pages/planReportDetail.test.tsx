@@ -573,6 +573,7 @@ describe("「资源池」身份格（⑱ R-6：report 跑在哪个池；空态�
   });
 
   it("⑱ 值为 null（没绑池 / 事后快照报告）→ 画「—」，tips 里并无「事后」也不挑「未派发」", async () => {
+    // 「投递时选定的资源池」：故意塞的变异词，只用来证明「不挑机制」这条腿咬得住。
     mockBackend({ poolName: "null" });
     await renderSettled();
     const cell = screen.getByTestId("plan-report-detail-pool-cell");
@@ -580,7 +581,7 @@ describe("「资源池」身份格（⑱ R-6：report 跑在哪个池；空态�
     expect(cell.querySelector("a")).toBeNull();
     // 空态那句话在场：只说这格记的是什么 + 挡掉误读。
     hoverTip(cell.firstElementChild as Element);
-    await waitFor(() => expect(visibleTips()).toContain("选定的资源池"));
+    await waitFor(() => expect(visibleTips()).toContain("生成时快照里的资源池名"));
     expect(visibleTips()).toContain("不代表当时没有资源池");
     // 不许挑原因：null 的两种真话（没绑池 / 事后快照）后端没给判别位，挑哪种都是编。
     // 果实断言 in tips 才测得到 —— 不是页面文本在态，是弹层在态。
@@ -595,6 +596,10 @@ describe("「资源池」身份格（⑱ R-6：report 跑在哪个池；空态�
     // 正对照：这一腿只有资源池一格退化，别的格一个字没变（不是整块塌了）。
     expect(screen.getByTestId("plan-report-detail-plan-link").textContent).toBe("p1");
     expect(screen.getByTestId("plan-report-detail-created").textContent).toBe("2026-11-20 12:00:00");
+    // 老后端整键缺失也要有那句解释 —— 与 null 腿对称，别只画「—」不讲为什么。
+    const cell = screen.getByTestId("plan-report-detail-pool-cell");
+    hoverTip(cell.firstElementChild as Element);
+    await waitFor(() => expect(visibleTips()).toContain("生成时快照里的资源池名"));
   });
 });
 
