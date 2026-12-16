@@ -645,9 +645,14 @@ class PlanExecutionQueue(Base):
       用例数」行的范围内按低基数列再筛，索引选不出什么、只多付一次写代价；T8 的超时扫是全表扫，
       也用不上。真出现「跨报告按 status 的列表读」（目前没有，也不在 T2~T8 的清单里）再补。
     - `run_id`（**0108 / S-2 / D683 加**）：这行投出去的那条 run（run_record.id，无外键）。
-      它与 `status` 同一条腿盖章：投递循环里 `item.run_id = str(out.run_id)` 已经把值拿在手上
-      （`services.py:4281`），今天只进 HTTP 出参、用完就丢 —— 加这列是**留下一个已经存在的事实**，
-      不是新造一份真相（对照 `status` 翻 running 的那条 UPDATE：同一处、同一次写）。
+      值来自投递循环里的 `item.run_id = str(out.run_id)`（`services.py` 那处早已把它拿在手
+      上、今天只进 HTTP 出参、用完就丢）—— 加这列是**留下一个已经存在的事实**，不是新造
+      一份真相。⚠ 但它与 `status` **不是一条 UPDATE**（我最初写成一条，是真链判据
+      `test_g1_real_chain_stamps_the_pointer` 测出来的）：`status` 翻 `running` 要带
+      `status == "queued"` 这个可变态前置，而 inline 下
+      执行服务在 handler 内部就把 run 跑到终态、收尾经桥先把本行归 `done`，那条前置那时早已
+      不成立 ⇒ 挂在它上面的 `run_id` 永远写不进去。观察事实不该挂可变态前置，详见
+      `services.py` 投递循环那一段。
       **可空是这张表的既有分工**，也正是本类头部第 ② 条真理由的形状：功能用例（人工执行）、
       压测（不随计划投）、handler 抛 ApiError 的那几条（无权限 / 回收站 / broker 不可达）在
       `run_record` 上永远不会有行，它们的队列行 `run_id` 永远是 NULL。所以 NULL 在这里

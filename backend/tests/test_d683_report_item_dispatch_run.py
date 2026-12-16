@@ -16,25 +16,52 @@
   E   收尾幂等含新列：两次收尾指针逐字相同（不刷成 NULL、不换成别的 run）
   F   口径没被改动：通过率 / executed / result 与加列前同一份算法（owner 裁定
       「新列不改口径」），以及 `dispatch_run_id` 不在 D183 那张反面清单的射程里
+  G   **真执行链**（不桩任何执行服务）：真 handler + 真终态桥 + 真 run 行 ⇒ 指针是真
+      uuid4 且落库、分页窗口也带这一格 —— A–F 全绿时这条抓到过整列 NULL（见其 docstring）
 
 **手法**（与 `test_r1_t3_plan_report_container.py` 同一套，理由在那份文件头逐字写着，这里
 只重述本文件真用到的一部分）：
 - **投递侧走真 HTTP** `POST /plans/{plan_id}/execute`，四条执行服务按 REGISTRY 上的
   `spec.handler` 换成桩（真投要 worker / 浏览器 / 真机）。桩各回**不同**的 run id，
   且那些 id 在 `run_record` 里**不存在** ⇒ 收尾按 report_id 查不到在跑的 run ⇒ 整批落 done。
+  ⚠ **桩的边界（腿 G 的来历）**：桩不碰终态桥，所以「handler 内部就把 run 跑到终态」这一跳
+  A–F 全都不知道 —— 那正是真链上指针恒 NULL 而 A–F 全绿的原因。凡被验代码的写入条件依赖
+  别人的状态（这里：`status == "queued"`），桩测就不算证据，必须有一条不桩的腿。
 - **库里读回一律另开连接**（`_db_all`）：HTTP 侧在共用连接上留悬挂只读事务，同连接读写
   会把「已 commit」与「还停在事务里」抹成同一个形状。
 - **关联行 / run 行直插 ORM**：它们不是本刀被验代码的写入方，直插才造得出「同一 subject
   挂两次」这类真 HTTP 一时造不出的形状（腿 B 走真 HTTP 建关联，是因为那条腿要证的正是
   「真入口 + 真投递」这条链，见其 docstring）。
 
-变异自检（每条各红各腿）：
-  M1 建队列行时不填 link_id                    ⇒ A（明细整列 NULL）
-  M2 投递循环 values 里去掉 run_id              ⇒ A / B（指针整列 NULL）
-  M3 收尾改成按 run_record 反查（report_id+subject_id） ⇒ B（两条明细指同一条 run）
-  M4 收尾无条件写（`it.dispatch_run_id = run_by_link.get(...)` 不判 None）⇒ E（第二轮刷成 NULL）
-  M5 事后快照那条构造点也填指针                 ⇒ C
-  M6 队列翻 running 的 where 去掉 status 条件    ⇒ D（别人已翻动的行被我盖章）
+变异自检。**每条都是真跑过的**（`.tmp/d683_mut_split.py` 与 `.tmp/d683_mut_rest.py`，
+两轮各带 rc=0 的空跑基线，还原后逐字比对），结果分三类写，不把逃掉的抹进「⇒ 某腿」：
+
+  ① 实测能红（4 条）
+    M1 建队列行时不填 link_id                     ⇒ 红 7 条（A1/A2/B1/D2/E1/F1/G1）
+    M2 盖章那条不写 run_id                        ⇒ 红 7 条（同上）
+    M3 收尾改成按 run_record 反查（report_id+subject_id）⇒ 红 6 条（G1 不红：它不断两行同
+       subject 的取舍，B1 才是那条判据）
+    M5 事后快照那条构造点也填指针                  ⇒ 红 1 条（C1）
+
+  ② 实测**逃掉**（2 条）—— 原因查清了，两条同源：`plan_execution_queue.run_id` 现在
+     **只有一个写入方**（`services.py` 投递循环那条 `values(run_id=item.run_id)`），它从不
+     清空这一格，且全仓没有任何 `delete(PlanExecutionQueue)`（现核：级联只删 `PlanReportItem`）。
+     一行一个写入方 ⇒ 下面这两条「防别人」的守卫在测试里不可观测。**别据此删守卫**：
+     它们防的是尚未存在的那个第二写入方（`PLAN_QUEUE_STATUSES` 上方那句注释明写 T8 的超时
+     收敛要动这张表的残留行，并把三值归零后才标 `abandoned` —— 那就是下一任写入方）。
+    M4 收尾无条件写（`it.dispatch_run_id = run_by_link.get(...)` 不判 None）
+       为什么测不出：A–F 里每条关联都恰好投一次（`plan_execute` 的 links 快照与队列行
+       一号一行），所以永远不存在「这次没投出去、但指针已经有值」那格 ⇒ 判 None 与否同形。
+       E1 测的是「投出去的行第二次收尾不许换指针」，M4 伤不到它。
+    M6 翻 running 的 where 去掉 `status == "queued"`
+       为什么测不出：报告的执行中/完成状态由 `_finalize_report` 第④件按 `run_record` 里
+       还在跑的 run **现算覆盖**、队列残留由第⑤件现算归 done —— 两处都以 run 表为真相，
+       所以「谁先把 status 翻走」这条竞态两边都收敛到同一末态，测试量不到差别。
+
+  ③ 结论：**要钉「指针不许被清空」这条纪律，不能靠上面任何一条** —— 它需要一条
+     「已经有值、这次没盖章」的用例，而那形状在现有种子里造不出来。留作 T8 落地时的活
+     （那时确有第二写入方）。在那之前，`services.py` 里那句「不写 None、只写取到的值」
+     靠的是它的紧邻注释 + M4 这条已记录的逃单，不靠测试。
 """
 from __future__ import annotations
 
@@ -527,3 +554,104 @@ def test_f3_queue_columns_declared_nullable() -> None:
         assert name in cols, f"队列模型缺列 {name}"
         assert cols[name].nullable is True, f"{name} 必须可空：{cols[name]}"
         assert cols[name].type.length == 36, f"{name} 宽度应与其余 id 列同档（36）"
+
+
+# ═══════════════ G 组：真执行链 —— 不桩任何东西 ═══════════════
+
+async def test_g1_real_chain_stamps_the_pointer(client, session, make_user) -> None:
+    """把 `api_case_run` 换成**真**的（不桩），走真 HTTP 投一次计划 ⇒ 指针是真 uuid4 的 run。
+
+    **这条是被 A–F 整组漏掉的那个 bug 逼出来的**（业主验收「验证它真的能用」时现形）：
+    A–F 全把 `api_case_run` 换成桩（各腿的理由在本文件头），桩只回一个串、不碰终态桥，
+    于是 A–F 全绿而真链上指针恒 NULL。真形状里多出来的那一跳：
+
+      inline 下 `api_case_run` 在 handler **内部**就把 run 跑到终态 → 经
+      `app/shared/plan_terminal.py` 的桥在**同一条 session** 上跑过一次 `_finalize_report`
+      → 它第⑤件把本容器的队列行 `status != "done"` 一律归 `done`
+      → 回到投递循环时 `status == "queued"` 早已不成立。
+      旧写法把 `run_id` 挂在那条 UPDATE 的 `status == "queued"` 条件上 ⇒ rowcount=0
+      ⇒ run_id 永远写不进去 ⇒ 明细整列 NULL。取证当时读到的正是
+      `队列行 status='done' run_id=None · 明细 dispatch_run_id=None · 投递回执=一条真 run`。
+
+    所以这条不许换成桩、也不许断言到桩熟悉的形状：它要钉的就是「真 handler + 真桥 +
+    真 run 行」这条 A–F 到不了的路。前置把 `TP_EXEC_MODE` 钉成 inline（本仓 pytest 的默认，
+    见 conftest 的 setdefault 段）—— 这条测的是 inline 那一条；celery 下 handler 只入队
+    就返回、行还停在 queued，旧写法在那条路上本来也是对的，所以它**不能**当这条的替身。
+
+    断言四件互相独立的事：① 指针 == 投递回执那条 run（写入侧）；② 那条 run 真存在、
+    真挂在容器上、是真 uuid4（指针不悬空、不是桩造的假串）；③ **分页窗口**那条读路径也带
+    这一格 —— 页面屏上行来自 `/items` 窗口（`planReportDetail.tsx:159` `setItems(page.items)`）
+    而不是详情内联，只测详情会漏掉页面真正吃的那一份；④ 库里真落了，不是响应里拼的。
+    """
+    import httpx
+    from fastapi import FastAPI
+
+    from app.core.config import get_settings
+
+    assert get_settings().exec_mode == "inline", (
+        "本条测的是 inline 形状（handler 内部落终态 ⇒ 桥抢先把队列行归 done）；"
+        "换成 celery 它就退化成另一条路，测不到这里")
+
+    # 真 handler 要发真 HTTP —— 与 D228 同一手法：把出口换成 ASGITransport，不碰外网。
+    from app.modules.api_test import services as api_svc
+
+    target = FastAPI()
+
+    @target.get("/ping")
+    async def _ping(q: str = ""):  # noqa: ARG001 靶子只要回 200 就够
+        return {"pong": True, "q": q}
+
+    api_svc.set_debug_transport(lambda: httpx.ASGITransport(app=target))
+    try:
+        sc = await _scene(client, make_user, session, "g1")
+        pid, plan_id, h = sc["pid"], sc["plan_id"], sc["h"]
+        did = (await client.post(_BASE + "/api-definitions", json={
+            "project_id": pid, "name": "登录接口", "method": "GET", "path": "/ping",
+            "request": {"method": "GET", "url": "http://target/ping",
+                        "assertions": [{"type": "status_code", "expected": 200}]}},
+            headers=h)).json()["id"]
+        cid = (await client.post(_BASE + "/api-cases",
+                                 json={"project_id": pid, "definition_id": did, "name": "真链用例"},
+                                 headers=h)).json()["id"]
+        l1 = await _link_http(client, h, pid, plan_id, "api_case", cid)
+
+        ex = await _execute(client, h, pid, plan_id)
+        rid = ex["report_id"]
+        handed = ex["items"][0]["run_id"]
+        assert handed, f"前置：真 handler 没回 run_id（{ex['items']}）"
+
+        # ① 写入侧：指针 == 投递回执那条 run。队列行的真状态先读出来放进失败信息里 ——
+        #    它区分「没盖章」（run_id=None）与「盖了没抄进明细」，当年就是靠这两个值定位的。
+        q = await _db_all("SELECT status, run_id FROM plan_execution_queue "
+                          "WHERE report_id = :r AND link_id = :l", r=rid, l=l1)
+        assert q, "队列行根本没建"
+        q_status, q_run = (None if v is None else str(v) for v in q[0])
+        d = await _detail(client, h, pid, rid)
+        ptr = next(i for i in d["items"] if i["link_id"] == l1)["dispatch_run_id"]
+        assert ptr == handed, (f"指针与投递回执不一致：明细={ptr!r} 回执={handed!r} · "
+                               f"队列行 status={q_status!r} run_id={q_run!r}")
+
+        # ② 指针指的是一条真 run（能跳到现场），且真挂在这份容器上。
+        got = await client.get(_BASE + f"/runs/{ptr}", params={"project_id": pid}, headers=h)
+        assert got.status_code == 200, f"指针指向的 run 取不到：{got.status_code} {got.text[:200]}"
+        assert got.json()["subject_id"] == cid, got.json()
+        assert len(ptr) == 36 and ptr.count("-") == 4, f"不像 uuid4：{ptr!r}"
+        # run↔容器这条挂靠是库内事实：run 详情出参**没有** report_id 这一格（现核
+        # openapi.json 连 RunOut 模型都没有），所以只能按库断言，别去响应里找一个不存在的键。
+        rr = await _db_all("SELECT report_id FROM run_record WHERE id = :r", r=ptr)
+        assert rr and str(rr[0][0]) == rid, f"run 没挂到这份容器：{rr}"
+
+        # ③ 页面吃的那一份：分页窗口（查询键 current/size 与页面同源，PlanReportItemListIn
+        #    只有这两格 —— 写成 `page=` 会被静默忽略退回默认第 1 页，那条断言就白写）。
+        page = (await client.get(_BASE + f"/plan-reports/{rid}/items",
+                                 params={"project_id": pid, "current": 1, "size": 20},
+                                 headers=h)).json()
+        prow = next(i for i in page["items"] if i["link_id"] == l1)
+        assert prow["dispatch_run_id"] == ptr, f"分页窗口丢了这一格：{prow}"
+
+        # ④ 库里真落了，且队列盖章与明细逐字相同。
+        m = await _item_map(rid)
+        assert m == {l1: ptr}, f"明细没落库或与出参不符：{m}"
+        assert (await _queue_map(rid))[l1] == ptr, "队列盖章与明细不一致"
+    finally:
+        api_svc.set_debug_transport(None)

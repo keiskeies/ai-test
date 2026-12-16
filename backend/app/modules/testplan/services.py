@@ -4335,16 +4335,39 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                 assert report_id is not None
                 # rowcount==1 才是「这条真归我这个容器」的证据；==0 说明这行不在
                 # （零关联计划没有队列行，或别人已经翻过），不动标记也不报错。
-                # values 里除了翻 running，同时盖上 run_id（0108 / S-2 / D683）：这一刻
-                # `item.run_id` 已经装着「这条 link 投出去的那条 run」，同一条 UPDATE 里写下去
-                # 是最省的一手 —— 它与 status 同生（running 的语义就是「这条 run 已交出去」），
-                # 分两处写就会出现「running 但 run_id 为空」的中间态。
-                # 只在这条真翻动时写：==0 的那条分支属于别人（或根本没有队列行），不该由我盖章。
+                # run_id 与 status **必须分两条 UPDATE 写**（0108 / S-2 / D683；原先写成一条，
+                # 由真执行链判据刀测出是错的，见 `tests/test_d683_report_item_dispatch_run.py`
+                # 腿 G 与下面这段）：
+                # - `status` 是**可变态**，翻它要有前置状态可争（`queued` → `running`），
+                #   争不到就说明别人已经动过这行，点亮标记那格只能跟着 rowcount 走；
+                # - `run_id` 是**观察事实**（这一刻 `item.run_id` 装着这条 link 投出去的那条
+                #   run），它是真话与否与被观察那行的当前状态无关。把它挂在 `status == "queued"`
+                #   上，等于让「我说没说过实话」取决于「别人有没有先动过这行」。
+                # 为什么会真的撞到：inline（pytest 与 e2e 用的那套）下执行服务在 handler **内部**
+                # 就把 run 跑到终态，收尾经 `app/shared/plan_terminal.py` 的桥在同一条 session 上
+                # 跑过一次，它的第⑤件会把本容器的队列行 `status != "done"` 一律归 `done` —— 于是
+                # 回到这里时 `status == "queued"` 永不成立，run_id 永远写不进去。celery 下 handler
+                # 只入队就返回，行还停在 queued，所以这个错**只**在 inline 形状上暴露，而桩测
+                # （不碰桥）两家都看不见。
+                # 按 `id == queue_id` 独占写入方这一格：队列行是本容器为这条 link 自己造的
+                # （`queue_row_ids` 一号一行），所以「只盖自己那份、不改别人的章」由 id 保证，
+                # 不需要状态条件（判据 D2 钉的就是这一条）。
+                # 不检查这条的 rowcount：本仓 MySQL 侧没有 `found_rows`（现核 SQLAlchemy 2.1.8
+                # 的 MySQLDialect 无该属性），rowcount 因此是**改变行数**而不是匹配行数 ——
+                # 重复盖同一个值会回 0。拿它 assert 会把一次正常的重投炸成 500，而这条 UPDATE
+                # 跑在「run 已经投出去之后」，抛穿出去就等于「run 在跑、计划却报错了」；
+                # 真丢了行（`queue_row_ids` 被将来改坏）的后果是明细那一格留 NULL，
+                # 由判据 A / D / G 大声红，不需要在这里用生产事故换提示。
+                await ctx.db.execute(
+                    sa_update(PlanExecutionQueue)
+                    .where(PlanExecutionQueue.id == queue_id)
+                    .values(run_id=item.run_id)
+                )
                 turned = await ctx.db.execute(
                     sa_update(PlanExecutionQueue)
                     .where(PlanExecutionQueue.id == queue_id,
                            PlanExecutionQueue.status == "queued")
-                    .values(status="running", run_id=item.run_id)
+                    .values(status="running")
                 )
                 if turned.rowcount == 1:
                     await ctx.db.execute(_executing_flag_update(report_id, lk.subject_type, True))
