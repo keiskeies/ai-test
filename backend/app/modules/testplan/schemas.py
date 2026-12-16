@@ -1119,11 +1119,13 @@ class PlanReportPreviewOut(BaseModel):
       报告——是「还没有」，不是 0（分页脚式的假 0 正是验收句要杀的形状）。数字是冻结快照。
     - 分类型统计 + 结果分类 + env_ids：**实时**现算（与 /status 同一个 _aggregate_links
       折叠，plan_status/plan_report_create/本预览三处共用一份代码——两套判定 = 两份真相）。
-    - `pool_state`/`pool_note`：资源池/执行器的**诚实占位**。本仓执行面（api_test/ui/adb 的
-      worker、perf 的进程内协程）不落执行器/资源池数据到计划可读的位置（perf 侧的先例见
-      performance/report_services.py 的 `state="not_collected"` 注），MS 那一格在这里
-      只能报「未采集」，不许从 platform_ops 的资源池登记表里编一个名字出来——那些池
-      与本计划的执行没有任何绑定关系，抄过来就是撒谎。
+    - `pool_state`/`pool_note`：资源池/执行器的**诚实占位**，但占的是**一半**的谎外的另一半真话：
+      这一格答的是「本批每条对象各自跑在哪台执行器上」（api_test/ui/adb 的执行进程、perf 的
+      进程内协程都不把落点记到计划可读的位置，perf 侧先例见
+      performance/report_services.py 的 `state="not_collected"` 注）。**它不答、也不许被读成
+      「计划没配资源池」**：计划级池绑定是生效的（计划记着池 → 投递前校验 → 投递那一刻把池名
+      盖进报告快照），从平台资源池登记表编一个名字上屏仍然禁止（那是给「逐条落点」造假证据）。
+      两种「没有」是两句话，`services.py` 的 `_PREVIEW_POOL_NOTE` 旁边记着依据。
 
     率与 not_executed 全部出自 _rates/同一恒等式（`总数 = 通过 + 失败 + 误报 + 未执行`；
     functional 的 blocked/skip 折进 failed 的口径与 _functional_result 一致，前端不重算）。

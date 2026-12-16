@@ -9,6 +9,8 @@
    404 同文案（与详情端点共用 `_report` 的唯一出口）。
 ⑤ **载体形状**：`{filename, media_type, content, item_count}`，media_type 由后端给死，
    item_count = 本次导出的明细行数（≠ 计划当前关联数）。
+⑥ **身份行带资源池名**（M-6）：有池名 ⇒ `.meta` 那行出现「资源池：<名字>」；null ⇒ 连标签
+   都不画（零存量不画，仿 `fake_card`），且「事后/未派发/没有资源池」这类因果句零出现。
 
 手法同 test_d183_plan_reports（HTTP 面 + admin headers；报告靠 POST /plans/{id}/reports 生成）。
 """
@@ -190,3 +192,40 @@ def test_html_renderer_never_leaks_raw_angle_brackets() -> None:
     # 空计划如实写「没有明细行」（不拿空白冒充 0 行）
     empty = out.model_copy(update={"items": []})
     assert "（该报告没有明细行）" in _report_html(empty)
+
+
+def test_export_carries_pool_name_and_omits_the_label_when_null() -> None:
+    """M-6：导出正文的身份行带「资源池：<名字>」，**null 时连标签都不出现**。
+
+    为什么这条要存在：`_report_html` 的 docstring 自称「导出是快照的换壳」，而快照身份字段
+    （计划 ID / 生成时间 / 报告 ID）都在 `.meta` 那一行里 —— 唯独池名不带上屏，那句自称就
+    是假的。null 那一半刻意画成**整段不出现**（仿同函数 `fake_card` 的「零存量不画」）：
+    导出里回答不了「为什么没记下池」（详情页那条口径靠一个页面级 tooltip 承担，导出没有
+    弹层），那就一个字都不说；画成「资源池：—」等于在这里另起一句没人负责的解释。
+    顺带钉住**因果句不许进导出**：「事后」「未派发」「没有资源池」三类猜测一个都不许出现。
+    """
+    from app.modules.testplan import schemas
+    from app.modules.testplan.services import _report_html
+
+    base = schemas.PlanReportOut(
+        id="r1", project_id="p1", plan_id="p2", name="报告", status="done",
+        total=1, passed=1, failed=0, fake_error=0, cancelled=0,
+        executed=1, executing=0, not_executed=0, pass_rate=1.0, execute_rate=1.0,
+        created_by=None, created_at="2026-11-23T00:00:00+00:00", updated_at=None,
+        items=[])
+
+    with_pool = _report_html(base.model_copy(update={"resource_pool_name": "压测专用池"}))
+    assert "资源池：压测专用池" in with_pool, with_pool
+    # 与其余身份字段同一行（`.meta`），不是新起一段——导出里它是「这次是谁跑的」这一问的一部分
+    meta_line = next(x for x in with_pool.splitlines() if 'class="meta"' in x)
+    assert "计划 ID" in meta_line and "资源池：压测专用池" in meta_line
+
+    # null 半：标签本身都不出现（画「资源池：—」就是在这里回答一个答不了的问题）。
+    # 0109 之前那批老快照走的也是这一条：字段默认值就是 None，所以「没这一格」与
+    # 「显式 null」在渲染层同形 —— 不崩，也不画半个标签。
+    without_pool = _report_html(base.model_copy(update={"resource_pool_name": None}))
+    assert "资源池" not in without_pool, without_pool
+
+    # 因果句禁令（与报告页「不给区分位就不许挑原因」同源，导出这一侧只能靠这条腿钉）
+    for html in (with_pool, without_pool):
+        assert "事后" not in html and "未派发" not in html and "没有资源池" not in html, html

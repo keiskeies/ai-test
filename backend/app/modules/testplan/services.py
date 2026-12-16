@@ -1290,7 +1290,16 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
     - **不抄**执行结论（plan_functional_exec/history）与已生成报告：MS 复制时把功能用例
       行重置为 Prepare，等价于「用例挂进去了、还没跑」；把上一轮的通过率搬进新计划 =
       新计划出生即谎称已执行。
-    - 不抄运行配置/执行人分配表：本仓没有 plan 级运行配置，指派执行人已在关联行上随行抄。
+    - 运行配置**只有资源池这一格**，它**随源抄**（原写法「本仓没有 plan 级运行配置」已被
+      R-6 推翻 —— 迁移 0109 之后 `plan_record.resource_pool_id` 就是计划级运行配置）。
+      抄的三条依据：① MS 取证支持抄 —— `TestPlanService.java` 的 copy 带着 `runModeConfig`
+      走，只把里面的 `testPlanId` 换成新 id；② 本函数只能同项目内复制（下面构造里
+      `project_id=src.project_id` 写死），抄池不可能把 id 泄到别的项目；③ 这一格在计划读
+      路径本来就无条件出参（`PlanOut.resource_pool_id`），抄池不新增任何能力。
+      产品理由与 stage/owner_id 同一句：复制的是「同一套计划安排」，「这个计划平时跑哪个池」
+      正是这套安排的一部分 —— 洗掉它等于让用户复制完再重选一遍。
+      （**执行人分配**仍然是「不抄」的：本仓没有 plan 级执行人分配表，指派落在关联行的
+      `executor_id` 上，已经随下面的关联行逐列抄走了。）
 
     落库形状与 plan_delete 的级联反着来：那边按 plan_id 删干净，这边按 plan_id 抄一份；
     **一次 commit**，复制件与关联行要么都在、要么都不在。
@@ -1324,6 +1333,10 @@ async def plan_copy(payload: schemas.PlanCopyIn, ctx) -> schemas.PlanOut:
         # 等于替用户改决定，而且新计划通常正是他接下来要点执行的那一个。
         # 存量源恒为 none ⇒ 复制件也是 none ⇒ 这一行对既有行为零影响。
         notify_event=src.notify_event,
+        # R-6：计划级运行配置只有这一格（池），随源抄，三条依据见本函数 docstring。
+        # 复制件与源同项目（上面 project_id=src.project_id 写死）⇒ 这个 id 在新计划所在项目
+        # 里依然可解析，不存在「把别的项目的池搬过来」这种形状。源没绑时抄过去就是 null。
+        resource_pool_id=src.resource_pool_id,
         created_by=ctx.user_id,
         updated_by=ctx.user_id,
     )
@@ -3375,6 +3388,13 @@ def _report_html(r: schemas.PlanReportOut) -> str:
         '<h2>报告总结</h2><div class="summary">'
         + esc(r.summary).replace("\n", "<br>") + "</div>"
         if r.summary is not None else "")
+    # 资源池（M-6）：身份行带上「跑在哪个池」，与计划 ID / 生成时间 / 报告 ID 同一问
+    # （「这份报告是谁、什么时候、在哪跑的」）。值就是快照那一格，零现算、不 join 池表。
+    # null 时**整段不出现**，仿上面 `fake_card` 的「零存量不画」：导出没有弹层，回答不了
+    # 「为什么没记下池」，画成「资源池：—」等于在这里另起一句没人负责的解释 —— 而报告页
+    # 「不给区分位就不许挑原因」那条口径（`planReportDetail.tsx` 的 NO_POOL）不许在
+    # 导出里被破，所以这里也不许出现「事后」「未派发」「没有资源池」这类因果句。
+    pool_bit = (f" ｜ 资源池：{esc(r.resource_pool_name)}" if r.resource_pool_name else "")
     return """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>计划报告 · {name}</title>
@@ -3396,7 +3416,7 @@ h2{{font-size:15px;margin:20px 0 6px}}
 footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 </style></head><body>
 <h1>计划报告 · {name}</h1>
-<div class="meta">状态：{status} ｜ 计划 ID：{plan_id} ｜ 生成时间：{created_at} ｜ 报告 ID：{id}</div>
+<div class="meta">状态：{status} ｜ 计划 ID：{plan_id} ｜ 生成时间：{created_at} ｜ 报告 ID：{id}{pool_bit}</div>
 <div class="cards">
 <div class="card"><b>{total}</b><span>总数</span></div>
 <div class="card"><b>{passed}</b><span>通过</span></div>
@@ -3416,6 +3436,7 @@ footer{{margin-top:18px;color:#8f959e;font-size:12px}}
 </body></html>
 """.format(name=esc(r.name), status=esc(status), plan_id=esc(r.plan_id),
            created_at=esc(r.created_at or "—"), id=esc(r.id), total=r.total,
+           pool_bit=pool_bit,
            summary_block=summary_block,
            passed=r.passed, failed=r.failed, fake_card=fake_card,
            # D363：取消卡恒画（与上一行 fake_card 的「零存量不画」刻意相反）——这一格是这次口径的交付物，
@@ -3649,15 +3670,23 @@ async def plan_bug_list(payload: schemas.PlanBugListIn, ctx) -> ServiceResult:
 
 # ── Phase 1.2：报告预览（计划详情内的一屏；快照头 + 实时分型 + 三块诚实占位） ──────────
 
-# 资源池/执行器一格的口径常量。本仓执行面（api/ui/adb 的 worker、perf 的进程内协程）
-# 不把执行器/池绑定信息落到计划可读的位置；perf 侧先例 = performance/report_services.py
-# 的 `state="not_collected"` 注（R28 裁决）。platform_ops 的资源池登记表与本计划的执行
-# **没有任何绑定关系**，从那里抄一个名字上屏就是撒谎——所以这一格只报「未采集」与原因。
+# 资源池/执行器一格的口径常量。**两个事实分开，别一句话糊成一团**：
+# ① 「这一批里每一条对象各自落在哪台执行器上」——本仓执行面（api/ui/adb 的执行进程、
+#    perf 的进程内协程）确实没采集到计划读得到的位置，perf 侧先例 =
+#    performance/report_services.py 的 `state="not_collected"` 注（R28 裁决）⇒ 这一格报
+#    「未采集」是真话，`pool_state` 因此保持 `not_collected`。
+# ② 「这个计划跑在哪个资源池上」——**已经采集并且生效**：计划记着一个池（迁移 0109），
+#    投递前按它校验、投递那一刻把池名盖进报告快照。所以本格**不许**再说「登记表与本计划
+#    的执行无绑定关系」：那句话在 R-6 之前是真的，之后是假的，而它是用户判断「池配置到底
+#    生效没有」的唯一依据 —— 说反了就是让一个已经生效的配置看着像没生效。
+# note 因此只写 ①，并明确挡掉「= ② 没生效」这个误读。
 _PREVIEW_POOL_STATE = "not_collected"
 _PREVIEW_POOL_NOTE = (
-    "未采集：本仓执行面（接口/场景/UI/ADB 的 worker、压测的后端进程内协程）没有把"
-    "执行器/资源池绑定落到计划可读的位置；平台「资源池」登记表与本计划的执行无绑定关系，"
-    "不拿它冒充。"
+    "未采集：这一格要回答的是「这批对象各自跑在哪台执行器上」，本仓执行面"
+    "（接口/场景/UI/ADB 的执行进程、压测的后端进程内协程）没有把逐条对象的落点"
+    "记到计划读得到的位置。计划级的资源池绑定本身是生效的：执行时按计划记着的那个池"
+    "校验，并把那一刻的池名盖进报告快照 —— 这里缺的是「精确到每一条对象」那一层，"
+    "不是「池配置没起作用」。"
 )
 
 
@@ -3816,7 +3845,11 @@ def _report_components() -> dict[str, bool]:
 
 def _run_info_snapshot(resource_pool_id: str | None = None,
                        resource_pool_name: str | None = None) -> dict:
-    """投递那一刻的运行配置快照（裁决 6 点名的七格）。每一格的依据写在旁边。
+    """投递那一刻的运行配置快照（裁决 6 点名的那几格，**实测 8 个键**：`mode` /
+    `resource_pool_id` / `resource_pool_name` / `retry_enable` / `retry_num` /
+    `on_sample_error` / `env_map` / `report_type`。原注释写「七格」是 R-6 加进
+    `resource_pool_name` 之后没跟着改的旧账 —— 键集的唯一尺子是本函数的 return 字面量）。
+    每一格的依据写在旁边。
 
     两个入参来自 `plan_execute` 里 Task 3 `_verify_pool` 的返回值（绑了池 → `(pool_id,
     pool_name)`；没绑 / 校验不过 → None）。这两个参**刻意是值不是引用**：快照要的就是

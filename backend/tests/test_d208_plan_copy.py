@@ -18,6 +18,9 @@
 5. **权限**（gates...）：READONLY 403 且 details.perm=testplan:plan:create、拒绝不落库；
    MEMBER（持 `*`、无 delete/manage）可以复制——与新建同一位是本刀的位选择。
 6. **空计划复制**（empty_plan...）：total=0、status=not_started，不报错。
+7. **资源池随源抄**（copy_inherits...）：源计划绑一个池 → 复制件的 `resource_pool_id` 等于源；
+   同一次断言里带一条**反面对照**（没绑池的源复制件也不许凭空长出池），否则「恒抄成某个值」
+   的实现会空转。依据见 `plan_copy` docstring 里那一行（运行配置只有池这一格）。
 """
 from __future__ import annotations
 
@@ -246,3 +249,52 @@ async def test_empty_plan_copy(client, make_user) -> None:
     st = await _status(client, h, pid, r.json()["id"])
     assert (st["total"], st["executed"], st["status"]) == (0, 0, "not_started")
     assert st["links"] == []
+
+
+async def _pool_insert(session, *, pool_id: str, pid: str) -> None:
+    """直插一行资源池（表名反射，不 import platform_ops）。
+
+    为什么不走 HTTP `POST /resource-pools`：那条路径吃配额门与归档门，而这里要的只是
+    「池已在库里」这个起点（同 `test_r6_plan_exec_config.py` 的 `_pool_seed` 的理由）。
+    capacity=1 是 ORM 默认兼 schema 下界（该列 NOT NULL，直插绕过默认值必须写）。
+    """
+    from sqlalchemy import text
+
+    await session.execute(text(
+        "INSERT INTO resource_pool (id, project_id, name, kind, description, capacity, "
+        "enabled, created_by, updated_by, created_at, updated_at) "
+        "VALUES (:id, :pid, :name, 'local', NULL, 1, 1, NULL, NULL, NOW(), NOW())"
+    ), {"id": pool_id, "pid": pid, "name": "甲池-" + pool_id})
+    await session.commit()
+
+
+async def test_copy_inherits_resource_pool(client, session, make_user) -> None:
+    """资源池随源抄：源绑池 → 复制件同池；**反面对照**：源没绑 → 复制件也不许凭空有池。
+
+    这条腿的两半缺一个都空转：只断「抄到了」，那么「恒把某个池写进复制件」的假实现也绿；
+    只断「没池的源复制件也没池」，那么「恒写 null」（= 今天的漏抄形状）反倒绿。
+    """
+    _, h = await make_user("d208p", admin=True)
+    pid = await _proj(client, h, "D208池")
+    await _pool_insert(session, pool_id="d208-pool", pid=pid)
+
+    src = await _plan(client, h, pid, "绑池的计划")
+    r = await client.patch(_BASE + f"/plans/{src['id']}",
+                           json={"project_id": pid, "resource_pool_set": True,
+                                 "resource_pool_id": "d208-pool"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json()["resource_pool_id"] == "d208-pool"
+
+    r = await _copy(client, h, pid, src["id"])
+    assert r.status_code == 201, r.text
+    dst = r.json()
+    assert dst["id"] != src["id"]
+    assert dst["resource_pool_id"] == "d208-pool", \
+        "复制件丢了资源池绑定：复制一个「平时跑甲池」的计划，出来却要重选一遍"
+
+    # 反面对照：没绑池的源，复制件也是 null（不许把池编出来 / 抄别人的）。
+    bare = await _plan(client, h, pid, "没绑池的计划")
+    assert bare["resource_pool_id"] is None
+    r = await _copy(client, h, pid, bare["id"])
+    assert r.status_code == 201, r.text
+    assert r.json()["resource_pool_id"] is None, "源没绑池却给复制件配了池 = 凭空造配置"

@@ -38,6 +38,10 @@
 
 down 在临时库真跑 upgrade → downgrade -1 → upgrade（`scripts/check_migration_down.py 0109`，
 `EXPECT["0109"] = []`：纯加列、零新表 ⇒ 空清单，列那条腿由 alembic 渲染 up 的 DDL 现算）。
+实测凭据（2026-12-16 现跑，同一台机器同一份代码）：upgrade 后版本 `0109`、**124 张表 / 1251 列**；
+downgrade -1 后版本 `0108`、掉表 `[]`、掉列 `['plan_record.resource_pool_id']`；再 upgrade → `0109`、
+124/1251 原样。掉表为空 + 掉列恰好本列，正是「纯加列」这句话的可验形式。同一组数字也记在
+`docs/2026-12-14-metersphere-parity-ledger.md` §5 的 R-6 行。
 
 Revision ID: 0109
 """
