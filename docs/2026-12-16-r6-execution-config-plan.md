@@ -383,6 +383,21 @@ Expected: 全绿（导出那份 HTML 也读报告头，别让它在新键上崩�
   **不新增 testid** —— 「打开弹窗」这个动作就发生在那颗既有钮上，Task 6 的测试直接点 `plan-detail-execute`；
   弹窗内部只有 Task 5 已定义的 `plan-run-config-pool` 一枚（无池读位时它不渲染，那本身就是断言目标）。
 
+  > ⚠ **勘误（2026-12-16 执行时，控制者实测）**：「弹窗内部只有 `plan-run-config-pool` 一枚」是错的 ——
+  > Task 5 落地后实测弹窗一共发 **15 枚** id：13 枚走 `data-testid=`（`-modal -bound -ok -cancel
+  > -mode -mode-value -pool -pool-note -pool-loading -pool-missing -pool-create -pool-retry
+  > -save-error`），另有 `-pool-empty` / `-pool-error` 两枚走 `EmptyState` 的 `testId=` 属性
+  > （只 `grep data-testid=` 会漏掉这两枚，我第一遍就漏了）。
+  > 测试引用数逐枚数过：只有 **`plan-run-config-bound` 是 0 引用**（台账 M-10 那笔债里还剩的这一枚；
+  > M-10 当时点了两枚，另一枚 `-cancel` 已在控制者补写腿 R-6-C-2 时被
+  > `runConfigModal.test.tsx:375` 引用走，别再照 M-10 的旧账重报），其余 14 枚 1–22 处不等。
+  > 若 Task 6 接线仍用不上 `-bound`，按 M-10 的说法那层 `<div>` 的 testid 可以摘。
+  > ⇒ 对 Task 6 的实际影响：**接线测试可以也应该点 `plan-run-config-ok` / `plan-run-config-cancel`**
+  > 走完整链路（PATCH → POST），不必为了「只有那一枚」而绕路去够组件内部。
+  > 但**「不新增 testid」这条约束照旧有效** —— 上面那 15 枚都是 Task 5 已有的，本卡一枚都不许再加。
+  > 另外 `perms` 在 `planDetail.tsx:77` 已经有了（`patternsForProject(project, user?.is_system_admin)`），
+  > 直接传下去，**不要**在弹窗里再算一遍（弹窗是纯展示件，这是 Task 5 的设计前提）。
+
 - [ ] **Step 1: 写失败测试**：点「执行计划」→ 出现弹窗而不是直接发 POST（断 `planApi.execute` 零调用）；弹窗里点「执行」→ PATCH 后 POST，且执行完状态卡与关联表都重取（沿用既有 `bumpRefresh` 断言写法）。
 - [ ] **Step 2:** `npx vitest run src/pages/planDetail.test.tsx` → FAIL
 - [ ] **Step 3: 实现**，并把 `:136-138` 那句「不弹二次确认」的注释改掉：这个框**不是确认框**，是配置入口；「回执会把投了谁/没投谁全列出来」那句对回执仍然成立（别把这段注释删了 —— 它挡的是真的误读）。
