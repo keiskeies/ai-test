@@ -42,7 +42,8 @@
 //    逐字段（POST 仍恰好 {project_id, plan_id}，一个字节都不许多）；取消 ⇒ execute 零调用
 //    （等一拍再断，同 tick 断是恒真）；PATCH 被拒 ⇒ 原话留屏可重试且绝不 POST；池没改
 //    ⇒ 零 PATCH；池走 resource:pool:read（缺位不渲染选择器、零池请求）、执行走
-//    testplan:plan:execute（两位各管各的）；池 PATCH 不抹掉关注两问。
+//    testplan:plan:execute（两位各管各的）；池 PATCH 不抹掉关注两问；存池成功后把刚存的
+//    值 merge 进本地 plan —— 重开弹窗的预选 = 刚存的值（不是旧值），且不发新请求。
 // ㉑ G02 类型页签（本轮）：五个 MS 页签共用一份实现；词表配对与键序走源码抠取门
 //    （后端 PLAN_CASE_TYPE_TABS 是唯一真相，adb_case 故意不在词表）；页签懒挂——进页
 //    /cases 与 /report-preview 零请求；关键词回车提交才发且恰好一条（每敲一发一条必红）；
@@ -90,6 +91,11 @@ function plan(over: Record<string, unknown> = {}) {
     archived: false, created_by: null, updated_by: null,
     created_at: "2026-11-20T10:30:00+08:00", updated_at: null, ...over };
 }
+
+// R-6：模拟真后端「已存的池」——GET /plans/p1? 回这个值、PATCH 池把请求体写回这个值。
+// 有了它，「存池 → 重开弹窗 → 预选 = 刚存的值」这条腿才是非恒真的：桩真的把池记下来了，
+// 页面 merge 进本地 plan 才能在下一次打开时把它读回来（没 merge 就是旧值，⑳i 会红）。
+let poolStore: string | null = null;
 
 /** 关联行夹具。返回类型取**手写镜像** PlanLinkRow（= PlanLinkOut + executor_id/sort_order）：
  *  生成物里没有 executor_id 那列（gen:api 禁跑），而 F-5 的桩要按它筛「指派给我的」。 */
@@ -254,6 +260,7 @@ const MEMBERS = [
 
 function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
   calls.length = 0;
+  poolStore = null; // 每个用例从零开始「已存的池」：不重置的话前一个用例 PATCH 过的池会串进来
   let planFailed = false;
   let statusFailed = false;
   let casesFailed = false; // casesFail 的「已失败过一次」闩：第二次放行，供原地重试腿验证恢复
@@ -405,7 +412,8 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
         planFailed = true;
         return resp(503, { code: "plan_unavailable", message: "计划服务暂不可用：DB 连接超时", details: {} });
       }
-      return resp(200, plan(over.archivedPlan ? { archived: true } : {}));
+      // 返回「已存的池」（默认 null）：存池那条腿 PATCH 之后，重开弹窗的预选靠这一条读回来。
+      return resp(200, plan({ resource_pool_id: poolStore, ...(over.archivedPlan ? { archived: true } : {}) }));
     }
     if (url.startsWith("/api/v1/envs?") && method === "GET") {
       if (over.envsStatus) {
@@ -451,8 +459,9 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
         return resp(422, { code: "resource_pool_sentinel_missing",
           message: "PATCH 缺 resource_pool_set 哨兵：这一列不会被改（200 也不代表写了）", details: {} });
       }
-      return resp(200, plan({ resource_pool_id: (b.resource_pool_id as string | null | undefined) ?? null,
-        updated_at: POOL_PATCHED_AT }));
+      // 把请求体写进「已存的池」：真后端 plan_update 就是这么存的，⑳i 的重开预选靠它读回来。
+      poolStore = (b.resource_pool_id as string | null | undefined) ?? null;
+      return resp(200, plan({ resource_pool_id: poolStore, updated_at: POOL_PATCHED_AT }));
     }
     // D225：执行计划逐条回执（一条投出去 + 两条如实跳过，跳过原因必须是后端给的人话）。
     if (url === "/api/v1/plans/p1/execute" && method === "POST") {
@@ -610,6 +619,9 @@ function pager(): HTMLElement {
 function clickPage(n: number): void {
   fireEvent.click(pager().querySelector(`.ant-pagination-item-${n} a`) as Element);
 }
+/** 元素文本（同 runConfigModal.test.tsx 的 textOf：别用 toHaveTextContent，本仓没装那套匹配器）。 */
+const textOf = (testId: string): string =>
+  screen.getByTestId(testId).textContent ?? "";
 function openSelectByTestId(testid: string): void {
   const trigger = screen.getByTestId(testid).querySelector(".ant-select-selector") as HTMLElement;
   fireEvent.mouseDown(trigger);
@@ -1690,6 +1702,34 @@ describe("D225 执行计划", () => {
     expect(screen.getByTestId("plan-detail-follow").getAttribute("data-followed")).toBe("true");
   });
 
+  it("⑳i 存池成功后把刚存的值 merge 进本地 plan：重开弹窗预选 = 刚存的池，且不发新请求", async () => {
+    // 这条腿钉的是复审那条 finding：runFromConfig 收到弹窗交回的池 id 后必须 merge 进本地
+    // plan —— 否则弹窗第二次打开时预选显示的是**旧池**（计划初值），实际跑的是新池，界面
+    // 没有一句实话；同会话再点保存还会因 selected === initialPool 而静默少发一路 PATCH。
+    // 用「桩真的把池记下来」（poolStore）让这条腿非恒真：页面 merge 了，重开的预选才读得回
+    // 刚存的值；没 merge 就是旧值（或没值），本腿会红。
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");          // 改绑到 pool-2（远端池）
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1));
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    // merge 不是整块覆盖：PATCH 的 PlanOut 不带关注两问，星标/关注数不能被回包抹掉。
+    expect(screen.getByTestId("plan-detail-follow").getAttribute("data-followed")).toBe("false");
+    expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("0 人关注");
+
+    // 重开弹窗。⚠ 不拿「选择器从 DOM 消失」当关窗证据（本文件反复说过 jsdom 的 rc-motion
+    // 不卸载节点）：这里只需要证明「merge 生效」——把刚存的值交出去、页面写进本地 plan，
+    // 下次打开预选读的就是它。重开后选择器（哪怕仍是旧节点）的显示值若是刚存的「远端池（接口）」
+    // 而不是计划初值（空），merge 就成立；若接线只是开窗不 merge，这里显示的是空，本腿红。
+    fireEvent.click(screen.getByTestId("plan-detail-execute"));
+    await waitFor(() => expect(textOf("plan-run-config-pool")).toContain("远端池（接口）"));
+    // 不发新请求：merge 用的是弹窗交回来的值，不是顺手 loadPlan() 重取（⑳h 源码门也钉这条）。
+    expect(gets("/plans/p1?")).toHaveLength(1);
+  });
+
   // ── 源码门：onClose / onRun 必须**同步**把 open 置 false ──────────────────────
   // 「同步」这件事在 jsdom 里没有任何运行时痕迹（React 的 setState 与 .then 里的 setState
   // 渲染出来的 DOM 一模一样），所以只能按源码文本钉 —— 手法同本文件 ㉑ 的 PLAN_TYPE_TABS
@@ -1711,8 +1751,10 @@ describe("D225 执行计划", () => {
     if (!btn) throw new Error("planDetail.tsx 里抠不出 plan-detail-execute 的 onClick——挪走/改名要跟进");
     expect(btn[1]).toContain("setRunCfgOpen(true)");
     expect(btn[1]).not.toContain("executePlan");
-    // 2) onRun 的函数体：关窗必须排在 executePlan 之前，且中间不许有 await / .then
-    const runFn = code(src).match(/function runFromConfig\(\): void \{([\s\S]*?)\n {2}\}/);
+    // 2) onRun 的函数体：关窗必须排在 executePlan 之前，且中间不许有 await / .then。
+    // 签名带 poolId（弹窗把刚存的池 id 交回来，页面 merge 进本地 plan——见 planDetail.tsx 的
+    // runFromConfig 注释与 ⑳i 那条运行时腿）。
+    const runFn = code(src).match(/function runFromConfig\(poolId: string \| null\): void \{([\s\S]*?)\n {2}\}/);
     if (!runFn) throw new Error("抠不出 runFromConfig 的函数体——改名/挪走要跟进");
     const body = runFn[1];
     const iClose = body.indexOf("setRunCfgOpen(false)");

@@ -9,14 +9,15 @@
 //       （design §6.6 + 无权限的按钮不渲染），无该位时把手不渲染且话术改口；
 //       I-4：已绑池的空池态 desc 不许出现「不带资源池」（后端是 400 拦截）；
 //   4.  池列表取失败 → variant="error" + 重试钮，**与「没有池」是两句不同的话**；
-//   5.  清空后保存 → planApi.update body 含 resource_pool_set:true, resource_pool_id:null；
+//   5.  清空后保存 → planApi.update body 含 resource_pool_set:true, resource_pool_id:null，
+//       且 onRun 收到 null（清空是合法值，类型 string | null）；
 //   5b. **池没动就保存 → planApi.update 调用次数为 0**（初值比较，不 PATCH 就不用去撞
 //       services.py 的 `plan_update` 里 `if payload.resource_pool_set:` 之内的
 //       `ctx.require("resource:pool:read")` 那道条件性读位；无读位的人选择器不渲染，
 //       值恒等于初值）。
 //   6.  换池后保存 → update 收到的 body **恰好**是那两个键（project_id + 池 + 哨兵）和
 //       新 id（断内容，不只手次数 —— api/plan.ts 只有一个 update，断方法名抓不到
-//       「把池写到别的键上」）；
+//       「把池写到别的键上」），且 onRun 收到刚存的池 id（页面靠它 merge 进本地 plan）；
 //   6b. PATCH 被拒 → 弹窗留一句后端原话可重试，onRun 不被回调（配置没存上就不交回父级）；
 //   7.  绑着的池不在列表里（已被删/已停用）→ 一句可观察事实 + 可改绑（不猜是哪一种原因）；
 //   8.  「执行模式」一格是**只读文本**「串行」，DOM 里不存在 mode 的 radio/select。
@@ -227,6 +228,9 @@ describe("R-6 执行配置弹窗", () => {
       resource_pool_set: true, resource_pool_id: null,
     });
     expect(onRun).toHaveBeenCalledTimes(1);
+    // onRun 收到的是「这一刻要交出去的池 id」：清空 ⇒ null（不带池跑是合法值，类型是
+    // string | null 而不是 string —— 页面 runFromConfig 靠它 merge 进本地 plan）。
+    expect(onRun).toHaveBeenCalledWith(null);
     // POST 不是这枚弹窗发（Task 6 接线在 onRun 之后自己做），见文件头。
   });
 
@@ -259,6 +263,9 @@ describe("R-6 执行配置弹窗", () => {
     expect(body.resource_pool_set).toBe(true);
     expect(body.resource_pool_id).toBe("pool-2");
     expect(onRun).toHaveBeenCalledTimes(1);
+    // onRun 收到的是刚存的那个池 id（pool-2）—— 页面靠它把刚存的值 merge 进本地 plan，
+    // 重开弹窗的预选才不会撒谎（planDetail.test.tsx ⑳i 钉的就是这半）。
+    expect(onRun).toHaveBeenCalledWith("pool-2");
   });
 
   it("⑥b PATCH 被拒：弹窗留一句原话可重试，且 onRun 不被回调（配置没存上就不交回父级）", async () => {

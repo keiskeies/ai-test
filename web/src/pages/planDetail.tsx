@@ -160,11 +160,20 @@ function Detail() {
   // R-6：那颗钮只开窗，不投递。POST 只在弹窗里点「保存并执行」且池 PATCH 成功之后才发
   // —— 弹窗在 try/finally 之外才回调 onRun（PATCH 失败留原话在原窗可重试；用户在 PATCH
   // 飞行中取消则 aliveRef 拦掉回调），所以接线这一行不需要再判「配置存没存上」。
-  function runFromConfig(): void {
-    // **同步**置 false：不许包在 await 之后、也不许只在 .then 里 —— 弹窗的 aliveRef 认的是
-    // props.open，open 还挂着就等于它永远觉得自己活着（Task 5 的 C-2 变纸面保护）；
-    // 同理，先关窗再投递，回执层不会被配置窗压在底下（两扇窗叠着时「再点执行算哪扇」没有答案）。
+  //
+  // poolId 是弹窗交回来的「刚存的那个池 id」（null = 用户清空 = 不带池跑）。收到后**必须
+  // merge 进本地 plan、绝不整块替换**：PATCH 的 PlanOut 不回答关注两问（不带 followed /
+  // follower_count），整块覆盖会把星标与「N 人关注」抹成未关注/0 人（⑳g2 钉的就是这条）。
+  // 也不重取（loadPlan()）：那是在「保存已成功、执行已投出去」之后再打一发 GET —— 它一旦
+  // 抖动（503）就把整页详情翻成「加载失败」空态，比「预选显示旧值」更坏；用 void 吞掉又
+  // 只是把陈旧悄悄留着。刚存的值只有弹窗知道，直接传过来 merge 才是零请求且不撒谎。
+  function runFromConfig(poolId: string | null): void {
+    // 关窗必须排在 executePlan 之前、且中间不许 await / .then（⑳h 源码门 + Task 5 的 C-2
+    // 生效前提）：弹窗的 aliveRef 认 props.open，open 还挂着就等于它永远觉得自己活着；
+    // 先关窗再投递，回执层也不会被配置窗压在底下。
     setRunCfgOpen(false);
+    // merge 而非替换（见上）：只写这一格，别的一律沿用 prev。
+    setPlan((prev) => (prev ? { ...prev, resource_pool_id: poolId } : prev));
     void executePlan();
   }
 

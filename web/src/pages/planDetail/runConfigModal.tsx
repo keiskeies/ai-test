@@ -49,7 +49,10 @@ export function RunConfigModal(props: {
   projectId: string;
   perms: string[];
   onClose: () => void;
-  onRun: () => void;
+  /** 配置已存、把执行交回父级时，把**这一刻要交出去的那个池 id** 一起带过去。
+   *  清空是合法值：null = 不带池跑，所以类型必须是 string | null 而不是 string。
+   *  页面靠它把刚存的值 merge 进本地 plan（见 planDetail.tsx 的 runFromConfig）。 */
+  onRun: (poolId: string | null) => void;
 }): JSX.Element {
   const navigate = useNavigate();
   const canReadPool = can(props.perms, "resource:pool:read");
@@ -78,10 +81,10 @@ export function RunConfigModal(props: {
   // 重取。只在「打开沿」做这件事 —— C-3：依赖不能是 `openPlan` 对象引用；弹窗开着时
   // 父级 setPlan({...plan, ...})（哪怕 resource_pool_id 一字未变）会让这条 effect 又跑一遍，
   // 把用户刚选的池冲回计划现值，且 initialPool 一起被重置 ⇒ 点保存发 0 次 PATCH 照样开跑、
-  // 跑的仍是旧池，界面上没有一句实话。Task 6 接线「PATCH 成功后 setPlan({...plan,
-  // resource_pool_id: selected}) 让刚存的值立刻可见」正好一发打在这条 effect 上。
-  // 所以依赖只有 `props.open`，取 plan 经 ref 读最新值（填写发生在打开沿，读的一定是
-  // 打开那一 render 的 plan）。
+  // 跑的仍是旧池，界面上没有一句实话。Task 6 的接缝正是打在这条 effect 上：父级
+  // `runFromConfig` 在我 onRun(selected) 时把刚存的值 merge 进本地 plan（同一打开沿重开时，
+  // 预选 = 刚存的值）。所以依赖只有 `props.open`，取 plan 经 ref 读最新值（填写发生在打开沿，
+  // 读的一定是打开那一 render 的 plan）。
   const openPlanRef = useRef<PlanDetail | null>(props.plan);
   openPlanRef.current = props.plan;
   useEffect(() => {
@@ -220,7 +223,10 @@ export function RunConfigModal(props: {
     // 已经成功、池已经改了。这里已经在 try 之外，onRun 抛错不污染 PATCH 的错误信息。
     // C-2：await 期间用户取消（父级把 open 关掉）⇒ aliveRef 已 false，不许再回调 onRun ——
     // 否则 Task 6 接线在 onRun 之后立刻 POST，用户取消了一次执行、执行还是发生了。
-    if (aliveRef.current) props.onRun();
+    // onRun 收到的参数是 selected：这一刻要交出去的那个池 id（null = 清空 = 不带池跑）。
+    // 父级 runFromConfig 拿它把刚存的值 merge 进本地 plan —— 只交这一格，不交整个回包
+    // （页面只要 resource_pool_id，多传就是多一处要维护的形状）。
+    if (aliveRef.current) props.onRun(selected);
   }
 
   return (
