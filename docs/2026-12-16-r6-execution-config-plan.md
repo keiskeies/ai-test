@@ -26,7 +26,15 @@
 - 唯一工作区 `D:/item/ai-test`、分支 `main`、不建 worktree；改前重读文件（并行会话共用同一分支）。
 - 临时文件只写 `backend/.tmp/` 或 `web/.tmp/`。
 - 后端测试一律带**独立 schema**，避免和并行会话撞同一个 `testpilot_pytest`（表现为 alembic 里 `Lost connection`、零条断言跑到）：
-  `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest <文件> -q`
+  `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6<N> .venv/Scripts/python.exe -m pytest <文件> -q`
+  （**每张任务用自己的后缀 `testpilot_r61`…`testpilot_r67`，不许共用 `testpilot_r6`**：
+  `tests/conftest.py` 会话开头对那一个库 DROP + CREATE，两个 pytest 同时用同一个 schema 会假红在 alembic 里、
+  一条断言都到不了。本计划早先各处写的裸 `testpilot_r6` 就是这个坑，已逐张改掉。）
+- **本计划里的行号只当线索，落点一律用 grep 现定**（`:51` 已就一处这么说，这里升成全局规矩）：
+  每张任务都往 `services.py` 插行（Task 2 实测 +57），所以**后一张任务读到的行号必然比本文的旧**。
+  认位置靠**符号名**（`grep -n "def _report_out\|_run_info_snapshot\|if p.archived:"`）而不是靠数字，
+  并且**同名符号可能有多处**（`if p.archived:` 全文件四处），要先确认自己在哪个函数里。
+  同理**「唯一调用点」这类断言每次动手前重跑一遍**（`_run_info_snapshot` 实测全文件只出现 2 次 = 定义 + 1 次调用）。
 - 前端命令一律显式 cd + 仓内解释器：`cd /d/item/ai-test/web && npx vitest run <文件>` / `npx tsc -b` / `npx eslint .`。
 
 ## Review Focus
