@@ -124,6 +124,18 @@ class PlanUpdateIn(BaseModel):
     # 「不通知」是发 `"notify_event": "none"` 得到的，而 None 从此只代表「这次没带这一栏」。
     # 再加一枚哨兵就是给同一个事实立第二把尺（而且它永远只有一个可能的值 true）。
     notify_event: str | None = None
+    # R-6（0109）：计划记住的投递级资源池默认值，可空可清空，用 `resource_pool_set`
+    # 显式哨兵区分「不带」（不动这一格）与「带 null」（清空）——否则「不改」与「清空」
+    # 在 pydantic 里都是同一个 None，只能二选一，而两个选项都是事故：当成「不改」则
+    # 清空永远发不出去（弹窗里点「不指定池」静默失败）；当成「清空」则
+    # web/src/pages/plans.tsx:213-220 那种整单 PATCH（只发自己那几格 + 六个 *_set、
+    # **不发** resource_pool_set）每一次改名字都会把这个计划的池抹掉，200 回执、
+    # 配置已死。带了哨兵则 plans.tsx 一个字节不用改（它不发这个哨兵 ⇒ 不动这一格），
+    # 弹窗清空发 `resource_pool_set: true, resource_pool_id: null`。
+    # 同款先例：`module_set`（本文件 :96-99）；**反例**：`notify_event`（上一条）——
+    # 那一列没有「清空」这个动作，最低档是 "none" 这个真值，None 只代表「这次没带」。
+    resource_pool_set: bool = False
+    resource_pool_id: str | None = None
 
     @field_validator("archived")
     @classmethod
@@ -238,6 +250,9 @@ class PlanOut(BaseModel):
     # S-7：执行完通知（写回显同上一条；缺这一位的话表单重开永远显示「不通知」，
     # 用户以为没保存上——那是把后端已经存对的值说成没存）。
     notify_event: str = "none"
+    # R-6（0109）：计划记住的资源池（投递级默认值）。写回显同 notify_event——缺这一位
+    # 执行配置弹窗重开永远显示「没选池」，用户以为没保存上；可空 = 没选过 / 已清空。
+    resource_pool_id: str | None = None
     created_by: str | None = None
     updated_by: str | None = None
     created_at: str | None = None

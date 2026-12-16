@@ -257,6 +257,20 @@ FUNCTIONAL_CASE_FIELD = table(
 )
 # 环境归属校验（D181 同款，scenario/services.py 的 _env 形状）。
 ENVIRONMENT = table("environment", column("id"), column("project_id"))
+# R-6（0109）：资源池归属/启停校验（同 ENVIRONMENT 的跨域先例——platform_ops 在
+# 契约 1 的 independence 清单之外，跨模块读池只能靠表名反射，**不 import platform_ops**）。
+# 列对 platform_ops/models.py ResourcePool（:47-62）现核：id/project_id/name/enabled 四列
+# 都在、名同。**刻意不带** kind/capacity：本刀只答「这个池在不在、启没启用」，
+# 预测这两列会诱惑后人把「能跑什么」写进计划绑池的口径——那是调度的事，不是这一格。
+RESOURCE_POOL = table("resource_pool", column("id"), column("project_id"),
+                      column("name"), column("enabled"))
+
+# R-6 池校验的三句人话（spec §5.3 要求「不存在 / 跨项目」与「已停用」分开说）。
+# Task 2 写入口（plan_update 绑池）用 _POOL_MISSING_PICK；Task 3 投递侧（_verify_pool，
+# 池是计划记住的，用户此刻不一定正看着池选择器）用 _POOL_MISSING_BOUND 与 _POOL_DISABLED。
+_POOL_MISSING_PICK = "选择的资源池不存在，请重新选择"
+_POOL_MISSING_BOUND = "计划绑定的资源池已被删除，请重新选择"
+_POOL_DISABLED = "资源池「{name}」已被停用，请改用别的池或先到资源池页启用"
 # 步 3 现算的 run 侧：同样**表名反射**不 import execution 的模型（跨域取列的既有先例）。
 # 走反射不是门禁逼的：契约 1 是 independence，清单逐行点名 25 个领域模块但**没有 execution**，
 # 字节镜像实测 testplan→execution 后仍 4 kept / 0 broken ⇒ 这条边 ④ 不拦。走反射是维持本模块
@@ -388,6 +402,9 @@ def _out(p: PlanRecord, owner_name: str | None = None) -> schemas.PlanOut:
         repeat_case=bool(p.repeat_case),
         # S-7：执行完通知回显（库里就是三值串，原样透出；词表由 PLAN_NOTIFY_EVENTS 钉）
         notify_event=p.notify_event,
+        # R-6（0109）：计划记住的池回显（可空 = 没选过 / 已清空）。写回显同 notify_event，
+        # 缺这一位弹窗预填永远读到 null，用户以为没保存上。
+        resource_pool_id=p.resource_pool_id,
         created_by=p.created_by,
         updated_by=p.updated_by,
         created_at=schemas.iso(p.created_at),
@@ -513,6 +530,35 @@ async def _module(db, project_id: str, module_id: str) -> PlanModule:
     if m is None:
         raise ApiError("not_found", "模块不存在", 404, {"module_id": module_id})
     return m
+
+
+async def _pool_ref(db, project_id: str, pool_id: str, *, missing: str) -> tuple[str, str]:
+    """按 (id, project_id, enabled) 校验资源池，返回 (id, name)。
+
+    答的是「你这次提交的配置值合不合法」，与 `_module`/`_env` 答的「我要操作的对象在
+    不在」不是一回事（Task 2 裁定三）：三种不合法分开说人话 ——
+    - 查不到（不存在**或跨项目**）→ 400，message 由 `missing` 给（跨项目与不存在
+      **逐字同文案**，照 `_module` 的家规保留，不泄漏别人的池存在性；腿 D 钉的就是它）；
+    - `enabled` 为假 → 400「已被停用」。
+    用 `select(RESOURCE_POOL)` 一条查询取 id/name/enabled 再自己判 enabled，**不要**
+    `select(...).where(enabled)` 把「不存在」与「已停用」压成同一个答案（spec §5.3）。
+    状态码刻意用 400 不用 404：`_module` 的 404 是「你要操作的那个模块丢了」，这 400 是
+    「你提交的配置值是坏的」——spec §5.3 直接要求「不存在/跨项目/已停用」分开报错。
+    Task 3 的 `_verify_pool` 复用本函数（换 `missing=_POOL_MISSING_BOUND`）。
+    """
+    hit = (
+        await db.execute(
+            select(RESOURCE_POOL.c.id, RESOURCE_POOL.c.name, RESOURCE_POOL.c.enabled)
+            .where(RESOURCE_POOL.c.id == pool_id, RESOURCE_POOL.c.project_id == project_id)
+        )
+    ).first()
+    if hit is None:
+        raise ApiError("invalid", missing, 400, {"resource_pool_id": pool_id})
+    pool_id_, name, enabled = hit
+    if not enabled:
+        raise ApiError("invalid", _POOL_DISABLED.format(name=name), 400,
+                       {"resource_pool_id": pool_id_})
+    return pool_id_, name
 
 
 async def _sibling_name_taken(
@@ -1011,6 +1057,17 @@ async def plan_update(payload: schemas.PlanUpdateIn, ctx) -> schemas.PlanOut:
         if payload.module_id is not None:
             await _module(ctx.db, payload.project_id, payload.module_id)
         p.module_id = payload.module_id
+    # R-6（0109）：资源池是**可清空的**，同样用 `resource_pool_set` 显式哨兵——
+    # 不带 = 本次不动这一格（plans.tsx 那种整单 PATCH 不发这个哨兵，改名字不许把池
+    # 顺手抹掉，腿 F2）；带 true + null = 清空（弹窗里点「不指定池」）。
+    if payload.resource_pool_set:
+        # 只在真动这一格时才要求 resource:pool:read（spec §5.2）——否则一个看不见池的
+        # 人可以把计划绑到任意池上；但**没动这一格的 PATCH** 不该因为缺这个位而 403。
+        ctx.require("resource:pool:read")
+        if payload.resource_pool_id is not None:
+            await _pool_ref(ctx.db, payload.project_id, payload.resource_pool_id,
+                            missing=_POOL_MISSING_PICK)
+        p.resource_pool_id = payload.resource_pool_id
     # D279：五个可清空位同样用显式哨兵（带 null = 清空，不带 = 不动）。
     if payload.stage_set:
         p.stage = payload.stage
