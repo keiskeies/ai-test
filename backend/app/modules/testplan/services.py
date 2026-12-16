@@ -561,6 +561,27 @@ async def _pool_ref(db, project_id: str, pool_id: str, *, missing: str) -> tuple
     return pool_id_, name
 
 
+async def _verify_pool(db, project_id: str, plan: PlanRecord) -> tuple[str, str] | None:
+    """投递前的资源池校验：计划没绑池 → None，绑了 → 复用 `_pool_ref` 返回 `(pool_id, pool_name)`。
+
+    放置顺序（在 `plan_execute` 里，归档门之后、建报告之前，spec §5.3）一次满足三件事：
+    - **一条不投**：坏池 400 抛穿整个函数，投递循环根本走不到；
+    - **一份报告不生**：校验点在 `if links:` 那次建 `plan_report` 容器**之前**，抛穿即容器没建；
+    - **`execution_times` 不加**：本函数那唯一一次 `await ctx.db.commit()` 远在其后，且自
+      `_plan` 到那次 commit 都在**同一条事务**里 —— 中途 raise 什么都留不下。
+    另外两件事由同一次放置钉住：**零关联计划**配了坏池照样 400（否则它 200/`submitted=0`，
+    把一个坏配置说成「跑完了，只是没东西跑」）；**归档永远优先**（归档是终态、不是配置能修的，
+    那条 409 已有裁决钉着 ⇒ 顺序是**设计**不是巧合，腿 J 钉的就是它）。
+
+    `missing` 用 `_POOL_MISSING_BOUND` 而不是 `_POOL_MISSING_PICK`：这条路径的「查不到」是
+    **计划记住的指针悬空**（池被删了不会反向清 `plan_record.resource_pool_id`），不是用户此刻
+    正看着池选择器选错 —— 两种语境两句话，spec §5.3。
+    """
+    if plan.resource_pool_id is None:
+        return None
+    return await _pool_ref(db, project_id, plan.resource_pool_id, missing=_POOL_MISSING_BOUND)
+
+
 async def _sibling_name_taken(
     db, project_id: str, parent_id: str | None, name: str, exclude: str | None = None
 ) -> bool:
@@ -4205,6 +4226,16 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
     if p.archived:
         raise ApiError("conflict", "计划已归档：归档是终态，不再参与执行", 409,
                        {"plan_id": p.id})
+    # R-6（0109）：投递前校验计划记住的资源池 + 执行人要有池读权。落在这里（归档门之后、
+    # 建报告/投递之前）而非 `if links:` 里面，原因是 spec §5.3 的三件事（见 `_verify_pool`
+    # 的 docstring）：一条不投、一份报告不生、`execution_times` 不加；且**零关联计划**配了
+    # 坏池照样 400（把它挪进 `if links:` 会让腿 I 红），归档永远优先于池（挪到归档门前会
+    # 让腿 J 红）。**有池才要求 `resource:pool:read`**：没池的计划一切照旧，一个看不见池的
+    # 人照样能执行一个根本没绑池的计划；有池（含绑了但行已删/停用的）就得先过这道权限门。
+    if p.resource_pool_id is not None:
+        ctx.require("resource:pool:read")
+        # 返回值 Task 4 拿进 `run_info` 快照。
+        await _verify_pool(ctx.db, p.project_id, p)
 
     links = await _plan_links(ctx.db, p.project_id, p.id)
     # 「这一条投不投得出去」在这份代码里只由 `_PLAN_RUN_SERVICES` 一次判定（下面的派发循环

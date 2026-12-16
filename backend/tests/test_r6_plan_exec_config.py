@@ -44,6 +44,8 @@ Task 3/4，那条 `plan_execute` 的 `_verify_pool`）：
 """
 from __future__ import annotations
 
+from sqlalchemy import text
+
 _BASE = "/api/v1"
 
 
@@ -282,3 +284,289 @@ async def test_k_binding_requires_the_pool_read_perm(client, session, make_user)
         f"没动池的 PATCH 却因为缺 resource:pool:read 403 了（条件性 require 没生效）：{ok.text}")
     d = await _detail(client, hw, pid, plan_id)
     assert d["description"] == "只改描述", f"描述没改成：{d!r}"
+
+
+# ═══════════════════ Task 3：plan_execute 投递前的 _verify_pool（B/C/E/I/J）═══════════════════
+#
+# 被验的投递侧：`plan_execute` 在归档门之后、`_plan_links()` 之前插入 `_verify_pool` 调用
+# （`testplan/services.py`）。校验点这个**位置**一次满足 spec §5.3 三件事——一条不投、一份
+# 报告不生、`execution_times` 不加（自 `_plan` 到段 1 那次 commit 在同一条事务里，中途 raise
+# 什么都留不下）——外加两件：**零关联计划**配了坏池照样 400（腿 I），且**归档永远优先于池**
+# （腿 J，顺序是设计不是巧合）。
+#
+# 池行直插用文件头那份 `_pool_seed`（不 import platform_ops 的理由见文件头「手法」）。
+# 建厂全走真 HTTP；执行侧因为本刀要的是「投递前那道门」，不需要任何真实关联/真 run ——
+# 零关联计划正是最干净的形状（腿 I 直接用它）。
+
+async def _execute(client, h, pid: str, plan_id: str) -> object:
+    return await client.post(_BASE + f"/plans/{plan_id}/execute",
+                             json={"project_id": pid, "plan_id": plan_id}, headers=h)
+
+
+async def _pool_state_from_db(session, plan_id: str) -> dict:
+    """计划行三样的**库内**取证（本刀把「报告容器没生出来」钉在库里，而不是 HTTP 回执上）。
+
+    为什么用同一把 session 就能取证：`_verify_pool` 在**任何写入之前**抛穿（校验点先于
+    段 1 那唯一一次 commit），所以「execution_times==0 / 当前报告仍 NULL / 报告 0 行」
+    读出来就是事前事实；若不校验（变异态）则容器行会被那次 commit 落进库、同一把 session
+    commit 后也能读到。相比 d683 的 `_db_all`：那里要在投递**成功后**读终态，而 HTTP 侧在
+    共用连接上留悬挂只读事务时同连接读不出「已 commit」——本刀断的是失败侧，没有那个悬挂。
+    """
+    row = (await session.execute(text(
+        "SELECT current_report_id, execution_times, archived FROM plan_record WHERE id = :pid"
+    ), {"pid": plan_id})).first()
+    report_count = (await session.execute(text(
+        "SELECT COUNT(*) FROM plan_report WHERE plan_id = :pid"
+    ), {"pid": plan_id})).scalar_one()
+    return {
+        "current_report_id": row[0],
+        "execution_times": row[1],
+        "archived": row[2],
+        "report_rows": report_count,
+    }
+
+
+# ═══════════════ B 腿：绑着已删除的池 → 400，且报告容器没生出来 ═══════════════
+
+async def test_b_deleted_pool_blocks_whole_dispatch(client, session, make_user) -> None:
+    """绑着一个已被删除的池（行没了）执行 → 400，且三样「没发生」在库里可证：
+    报告容器 0 行、`current_report_id` 仍 NULL、`execution_times` 仍 0。
+
+    这条是本任务最值钱的一条：它钉的是「**一份报告都不生**」——校验点必须在 `if links:`
+    那次建 `plan_report` 容器**之前**。所以本腿**带了一条关联**（functional_case，人工执行、
+    无 run）：若校验点挪进 `if links:` 里面，这条腿会在「报告行多出 1 行 + current_report_id
+    被盖 + execution_times=1」上红（brief Step 2 原话：B 先红在「报告容器生出来了」，
+    正是本任务要修的东西）。断言先取证三样再断 message，失败信息里带当时的值。
+    """
+    from app.modules.testplan.models import PlanCaseLink
+
+    boss, h = await make_user("r6b", admin=True)
+    pid = await _proj(client, h, "R6B")
+    plan_id = await _plan_create(client, h, pid, "B计划")
+    # functional_case 是计划内人工执行、无 run 行（_PLAN_RUN_SERVICES 查不到 → 跳过分支），
+    # 但段 1 照样给它建队列行、这次投递照样建报告容器 —— 用它让「坏池还是生出了容器」这件
+    # 事变得可观测（零关联时容器本来就该不生，那座桥测丢了）。
+    session.add(PlanCaseLink(id="lk-b-fn", project_id=pid, plan_id=plan_id,
+                             subject_type="functional_case", subject_id="fn-b",
+                             subject_name="功能用例B",
+                             # 这格不参与 `_plan_links` 的排序（排序键是 PlanCaseLink.id 升序，
+                             # services.py 的 `_plan_links`），填 9 只为显式造出一个非默认值；
+                             # 本腿只在乎「关联存在使得容器会被建出来」，不读排序结果。
+                             sort_order=9))
+    await session.commit()
+    # 先直插池再绑，然后把行删掉（模拟 resource_pool_delete 的裸 db.delete：不会回头清
+    # plan_record.resource_pool_id，见 spec §5.3 的「行删不清指针」段）。
+    await _pool_seed(session, pool_id="b-gone-pool", pid=pid, name="将被删的池")
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "b-gone-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+    await session.execute(text("DELETE FROM resource_pool WHERE id = :pid"),
+                          {"pid": "b-gone-pool"})
+    await session.commit()
+
+    # 执行前取证三样。
+    before = await _pool_state_from_db(session, plan_id)
+    r = await _execute(client, h, pid, plan_id)
+
+    # 先断「没发生」三样（brief 原话：B 先红在「报告容器生出来了」），再断 message。
+    after = await _pool_state_from_db(session, plan_id)
+    assert after["current_report_id"] is None, (
+        f"current_report_id 被盖了值（报告容器生出来了）：before={before!r} after={after!r}")
+    assert after["execution_times"] == 0, (
+        f"execution_times 被 +1 了（这一次投递算了执行次数）：before={before!r} after={after!r}")
+    assert after["report_rows"] == 0, (
+        f"plan_report 多了行（坏池还是给了一次投递一份容器）：before={before!r} after={after!r}")
+
+    assert r.status_code == 400, f"绑着已删除的池没被 400 挡下：{r.text}"
+    assert r.json()["message"] == "计划绑定的资源池已被删除，请重新选择", (
+        f"message 与投递侧指针悬空那句不符：{r.json()['message']!r}")
+
+
+# ═══════════════ C 腿：绑着已停用的池 → 400，且话里点名停用并带池名 ═══════════════
+
+async def test_c_disabled_pool_blocks_dispatch_with_disabled_message(
+    client, session, make_user,
+) -> None:
+    """`enabled=false` 的池 → 400，且 message 与 B **不同**——点名是「停用」并带池名。
+
+    先绑上一个**启用中**的池，再把它 `enabled=false`（直插 DB 模拟在资源池页停用——这是
+    「绑了之后被停用」的现实形状）；Task 2 写入口那道 `_pool_ref` 会把「绑一个已停用的池」
+    拦在绑定时，所以本腿**只能**绑了再停，绑已停用的池反而造不出投递侧的形状。
+
+    这句话是 `_pool_ref` 里 `select(RESOURCE_POOL)` 取 enabled 后自己判来的（不把「不存在」
+    与「已停用」压成一个答案）。若 `_verify_pool` 丢了 enabled 半句（变异 3），这条红在
+    message 变成「已被删除」或直接 200 上。
+    """
+    boss, h = await make_user("r6c", admin=True)
+    pid = await _proj(client, h, "R6C")
+    plan_id = await _plan_create(client, h, pid, "C计划")
+    await _pool_seed(session, pool_id="c-pool", pid=pid, name="丙池", enabled=True)
+
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "c-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+    # 绑好之后在资源池页停用它（直插——HTTP 的停用端点不在本刀范围，且走它是别的域的活）。
+    await session.execute(text("UPDATE resource_pool SET enabled = 0 WHERE id = :pid"),
+                          {"pid": "c-pool"})
+    await session.commit()
+
+    r = await _execute(client, h, pid, plan_id)
+    assert r.status_code == 400, f"绑着已停用的池没被 400 挡下：{r.text}"
+    assert "停用" in r.json()["message"] and "丙池" in r.json()["message"], (
+        f"message 没点名停用 + 池名：{r.json()['message']!r}")
+    assert r.json()["message"] != "计划绑定的资源池已被删除，请重新选择", (
+        "「已停用」被答成了「已被删除」= enabled 半句判定丢了")
+
+
+# ═══════════════ E 腿：执行人缺 resource:pool:read → 403 且 details.perm 是那一格 ═══════════════
+
+async def test_e_executor_without_pool_read_gets_403_on_details_perm(
+    client, session, make_user,
+) -> None:
+    """执行人没有 `resource:pool:read` → 403，且 `details.perm` **就是那一格**。
+
+    **为什么只用自定义角色**：内置四档角色永远撞不到这条 —— MEMBER 的位集是
+    `["*", "-*:delete", "-*:manage", "-system:*", "-agent:full:*"]`（`iam/roles.py:14`），
+    那条裸 `*` 天然含 `resource:pool:read`；READONLY 又没有 `testplan:plan:execute`。
+    拿内置角色测出来的「已覆盖」是假的。
+    **为什么只能在 MEMBER 位集后追加 `-resource:pool:read`（deny 优先）**：`match_perm`
+    对 `-` 前缀先判 deny（`core/permissions.py:9`），所以这条 deny 在 `*` 之前把这一格拦下。
+    「从 MEMBER 位集里摘掉 `resource:pool:read`」是空操作 —— 那个字面量根本不在位集里，
+    摘完 `match_perm(..., "resource:pool:read")` 仍为 True（Task 2 腿 K 就是这么红的）。
+    若实现漏了 `ctx.require("resource:pool:read")`，这条红在 400/200 上；若带的是**别的位**
+    （如直接复用 `plan_execute` 的 `testplan:plan:execute`），这条**照实报告那个位是什么**，
+    不往 `perms` 里加东西把它糊到通过。本腿零关联即可（要的是投递前那道门，不是执行链）。
+
+    —— 判据只有 `details.perm` 那一格。若回来的是别的位，改这里就是自欺。
+    """
+    from app.modules.iam.models import CustomRole, ProjectMember
+    from app.modules.iam.project_services import role_by_code
+
+    boss, h = await make_user("r6e-boss", admin=True)
+    worker, hw = await make_user("r6e-worker")
+    pid = await _proj(client, h, "R6E")
+    plan_id = await _plan_create(client, h, pid, "E计划")
+    await _pool_seed(session, pool_id="e-pool", pid=pid, name="戊池")
+
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "e-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+
+    # 自定义角色：MEMBER 位集（含裸 `*`）+ 一条显式 deny `-resource:pool:read`。
+    perms = [*role_by_code("MEMBER")["perms"], "-resource:pool:read"]
+    session.add(CustomRole(code="r6-no-pool-read", project_id=pid, name="R6无池读",
+                           template_code="MEMBER", perms=perms))
+    session.add(ProjectMember(project_id=pid, user_id=worker.id, role_code="r6-no-pool-read"))
+    await session.commit()
+
+    r = await _execute(client, hw, pid, plan_id)
+    assert r.status_code == 403, f"缺 resource:pool:read 却放行了：{r.text}"
+    assert r.json()["details"]["perm"] == "resource:pool:read", (
+        f"缺的位名不是那一格，照实报告：{r.json().get('details')}")
+
+
+# ═══════════════ I 腿：零关联计划 + 坏池 → 仍然 400 ═══════════════
+
+async def test_i_zero_link_plan_with_bad_pool_still_400(client, session, make_user) -> None:
+    """零关联计划 + 坏池 → **仍然 400**，不是 200/`submitted=0`。
+
+    若校验被挪进 `if links:` 里面（变异 1），零关联计划根本不进那个分支，坏池被说成
+    「跑完了，只是没东西跑」—— 200/`submitted=0`。这条钉的就是「坏配置不许悄悄成功」。
+    """
+    boss, h = await make_user("r6i", admin=True)
+    pid = await _proj(client, h, "R6I")
+    plan_id = await _plan_create(client, h, pid, "I计划")  # 零关联
+    await _pool_seed(session, pool_id="i-bad-pool", pid=pid, name="将删的池")
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "i-bad-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+    await session.execute(text("DELETE FROM resource_pool WHERE id = :pid"),
+                          {"pid": "i-bad-pool"})
+    await session.commit()
+
+    r = await _execute(client, h, pid, plan_id)
+    assert r.status_code == 400, f"零关联 + 坏池没被挡：{r.text}"
+    assert r.json()["message"] == "计划绑定的资源池已被删除，请重新选择", (
+        f"message 与投递侧指针悬空那句不符：{r.json()['message']!r}")
+    after = await _pool_state_from_db(session, plan_id)
+    assert after["report_rows"] == 0 and after["execution_times"] == 0, (
+        f"坏池还是留下证据了：{after!r}")
+
+
+# ═══════════════ J 腿：归档 + 坏池 → 409（归档优先于池）═══════════════
+
+async def test_j_archived_plan_409_wins_over_bad_pool(client, session, make_user) -> None:
+    """归档 + 坏池同时成立 → **409**（归档那句赢），不是 400。
+
+    归档是终态、不是配置能修的，那条 409 已有裁决钉着。校验点摆在归档门**之后**正是为此，
+    顺序是设计不是巧合 —— 挪到归档门之前（变异 2）会把坏池的 400 顶到归档的 409 前面，
+    这条红在状态码是 400 上。
+    """
+    boss, h = await make_user("r6j", admin=True)
+    pid = await _proj(client, h, "R6J")
+    plan_id = await _plan_create(client, h, pid, "J计划")
+    await _pool_seed(session, pool_id="j-bad-pool", pid=pid, name="将删的池")
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "j-bad-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+    await session.execute(text("DELETE FROM resource_pool WHERE id = :pid"),
+                          {"pid": "j-bad-pool"})
+    await session.commit()
+
+    arch = await client.post(_BASE + f"/plans/{plan_id}/archive",
+                             json={"project_id": pid, "plan_id": plan_id}, headers=h)
+    assert arch.status_code == 200, f"前置：先归档：{arch.text}"
+
+    r = await _execute(client, h, pid, plan_id)
+    assert r.status_code == 409, f"归档优先没生效（拿到 {r.status_code}）：{r.text}"
+    assert "归档" in r.json()["message"], f"409 的 message 没点名归档：{r.json()['message']!r}"
+
+
+# ═══════════════ K′ 腿（复审补）：缺 pool 读权 + 池已删 → 403 赢，且不泄池删除性 ═══════════════
+
+async def test_k_missing_pool_read_wins_over_deleted_pool_403(
+    client, session, make_user,
+) -> None:
+    """执行人既缺 `resource:pool:read`、池又已被删 → **403**（perm 优先于坏池的 400）。
+
+    **为什么是 403 赢而不是 400**：`ctx.require("resource:pool:read")` 跑在 `_verify_pool`
+    之前（services.py 调用点先权限门后校验）。设计 §5.3 三格并列、没钉叠加胜负；本卡**裁定**
+    取安全侧——一个看不见池的人不该从错误信息里读出「计划绑定的资源池已被删除」这句（那等于
+    把「池被删了」的存在性泄露给无读权的人）。**别写成设计规定的**：这是本卡的选型，不是 Spec。
+
+    由此真正在守的事：制裁的是 **403 的 message 里没有「已被删除」那句**。若实现把顺序倒过来
+    （先 `_verify_pool` 后 `ctx.require`），这条会在 message 泄露上红；若漏了权限门，这条红在
+    status=400 上。`details.perm` 是契约字段，必须是 `resource:pool:read` 那一格。
+    """
+    from app.modules.iam.models import CustomRole, ProjectMember
+    from app.modules.iam.project_services import role_by_code
+
+    boss, h = await make_user("r6k2-boss", admin=True)
+    worker, hw = await make_user("r6k2-worker")
+    pid = await _proj(client, h, "R6K2")
+    plan_id = await _plan_create(client, h, pid, "K2计划")
+    await _pool_seed(session, pool_id="k2-pool", pid=pid, name="将删的池")
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "k2-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+
+    # 自定义角色：MEMBER 位集（含裸 `*`）+ 显式 deny `-resource:pool:read`（同 E 腿的造法，
+    # deny 优先于 `*`；理由逐字写在 E 腿表头）。
+    perms = [*role_by_code("MEMBER")["perms"], "-resource:pool:read"]
+    session.add(CustomRole(code="r6-k2-no-pool-read", project_id=pid, name="R6K2无池读",
+                           template_code="MEMBER", perms=perms))
+    session.add(ProjectMember(project_id=pid, user_id=worker.id, role_code="r6-k2-no-pool-read"))
+    await session.commit()
+
+    # 池在绑上之后被删（与 B/I 同形状：裸 db.delete 不清指针）——叠加态：缺读权 + 坏池。
+    await session.execute(text("DELETE FROM resource_pool WHERE id = :pid"), {"pid": "k2-pool"})
+    await session.commit()
+
+    r = await _execute(client, hw, pid, plan_id)
+    assert r.status_code == 403, f"缺 resource:pool:read + 坏池，先该 403（拿到 {r.status_code}）：{r.text}"
+    assert r.json()["details"]["perm"] == "resource:pool:read", (
+        f"缺的位名不是那一格，照实报告：{r.json().get('details')}")
+    assert "已被删除" not in r.json()["message"], (
+        "403 的 message 把「池被删了」泄给了无读权的人："
+        f"{r.json()['message']!r}")
+
