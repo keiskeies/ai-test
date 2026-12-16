@@ -27,7 +27,7 @@
 - 临时文件只写 `backend/.tmp/` 或 `web/.tmp/`。
 - 后端测试一律带**独立 schema**，避免和并行会话撞同一个 `testpilot_pytest`（表现为 alembic 里 `Lost connection`、零条断言跑到）：
   `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6<N> .venv/Scripts/python.exe -m pytest <文件> -q`
-  （**每张任务用自己的后缀 `testpilot_r61`…`testpilot_r67`，不许共用 `testpilot_r6`**：
+  （**每张任务用自己的后缀 `testpilot_r6t1`…`testpilot_r6t7`，不许共用裸 `testpilot_r6`，也不许多张任务共用一个**：
   `tests/conftest.py` 会话开头对那一个库 DROP + CREATE，两个 pytest 同时用同一个 schema 会假红在 alembic 里、
   一条断言都到不了。本计划早先各处写的裸 `testpilot_r6` 就是这个坑，已逐张改掉。）
 - **本计划里的行号只当线索，落点一律用 grep 现定**（`:51` 已就一处这么说，这里升成全局规矩）：
@@ -69,7 +69,7 @@
 
 - [ ] **Step 1: 先跑一次门，确认「红在预期的地方」**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_ui_models.py tests/test_d183_plan_crud.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t1 .venv/Scripts/python.exe -m pytest tests/test_ui_models.py tests/test_d183_plan_crud.py -q`
 Expected: 全绿（这是基线 —— 改完必须还回这个颜色）
 
 - [ ] **Step 2: 写迁移 `0109_plan_exec_config.py`**
@@ -93,12 +93,12 @@ docstring 里点名**写入方**（`plan_update` 带 `resource_pool_set` 的分�
 
 - [ ] **Step 6: 跑门，回到 Step 1 的颜色**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_ui_models.py tests/test_adb_models.py tests/test_d187_defect_models.py tests/test_role_services.py tests/test_schedule_models.py tests/test_d410_connect_plan.py tests/test_d183_plan_crud.py tests/test_d183_plan_status.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t1 .venv/Scripts/python.exe -m pytest tests/test_ui_models.py tests/test_adb_models.py tests/test_d187_defect_models.py tests/test_role_services.py tests/test_schedule_models.py tests/test_d410_connect_plan.py tests/test_d183_plan_crud.py tests/test_d183_plan_status.py -q`
 Expected: 全绿，失败 0
 
 - [ ] **Step 7: 形状门 + 静态门**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_r1_execution_report_schema.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t1 .venv/Scripts/python.exe -m pytest tests/test_r1_execution_report_schema.py -q`
 Expected: 全绿。**不许**把这条当「顺手跑跑」—— 它有一条 `plan_record` ↔ 迁移的互校，列加漏了会在这里红。
 Run: `.venv/Scripts/python.exe -m ruff check app tests migrations scripts` → `All checks passed!`
 Run: `cd /d/item/ai-test && grep -c $'\ufffd' backend/migrations/versions/0109_plan_exec_config.py backend/app/modules/testplan/models.py` → 两个 0
@@ -156,7 +156,7 @@ async def test_k_binding_requires_the_pool_read_perm(client, session, make_user)
 
 - [ ] **Step 2: 跑，确认五条都红**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t2 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py -q`
 Expected: 5 failed（红在 `KeyError: 'resource_pool_id'` / 422 之类「字段还不存在」的形状，**不许**红在夹具建不起来）
 
 - [ ] **Step 3: 实现**
@@ -179,7 +179,7 @@ Run: 同 Step 2。Expected: 5 passed
 
 - [ ] **Step 5: 相邻门回归（`PlanOut` 多一格会不会碰坏别人，跑过才算结论）**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_d183_plan_crud.py tests/test_d183_plan_status.py tests/test_s7_plan_run_notify.py tests/test_f11_plan_batch_add.py tests/test_d683_report_item_dispatch_run.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t2 .venv/Scripts/python.exe -m pytest tests/test_d183_plan_crud.py tests/test_d183_plan_status.py tests/test_s7_plan_run_notify.py tests/test_f11_plan_batch_add.py tests/test_d683_report_item_dispatch_run.py -q`
 （`repeat_case` 这一列没有专属文件，它散在上面这几个里 —— 本计划早先点名的 `test_d292_repeat_case.py` 经核**不存在**。）
 Expected: 全绿。若有红，只允许是「键集/列集」那类钉 —— 那是**记账**，按 Task 1 Step 5 的同一处补；若红在别处，停下来报告，别改判定逻辑。
 
@@ -211,7 +211,7 @@ Expected: 全绿。若有红，只允许是「键集/列集」那类钉 —— �
 
 - [ ] **Step 2: 跑，确认五条红**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t3 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py -q`
 Expected: 新五腿红（B 会先红在「报告容器生出来了」，这正是本任务要修的东西 —— 把它当时的颜色记进注释）
 
 - [ ] **Step 3: 实现 `_verify_pool` 并插进那个位置**
@@ -225,7 +225,7 @@ Run: 同 Step 2。Expected: 10 passed
 
 - [ ] **Step 5: 执行域相邻门回归**
 
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_r1_t3_plan_report_container.py tests/test_d683_report_item_dispatch_run.py tests/test_d183_plan_reports.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t3 .venv/Scripts/python.exe -m pytest tests/test_r1_t3_plan_report_container.py tests/test_d683_report_item_dispatch_run.py tests/test_d183_plan_reports.py -q`
 Expected: 全绿（`test_d683` 的腿 G1 是真执行链，会真的走一遍投递 —— 它是本任务最好的旁观证人）
 
 - [ ] **Step 6: 变异自检（阳性对照 + 每条都要红）**
@@ -414,7 +414,7 @@ Expected: 全绿。若 `emptyStateActions` 红：读它自己的注释再动，*
 `cd /d/item/ai-test/backend && .venv/Scripts/python.exe -m ruff check app tests migrations scripts && .venv/Scripts/lint-imports.exe`
 `import-linter` 必须 **4 kept / 0 broken**，且 `testplan` 仍在契约 1 清单里（漏登记 = 「4 kept」是漏数撑出来的假绿，台账 R64）。
 - [ ] **Step 7: 后端本卡全量 + 相邻门一次性收口**
-Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py tests/test_d183_plan_crud.py tests/test_d183_plan_status.py tests/test_d183_plan_reports.py tests/test_r1_execution_report_schema.py tests/test_r1_t3_plan_report_container.py tests/test_d683_report_item_dispatch_run.py -q`
+Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t7 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py tests/test_d183_plan_crud.py tests/test_d183_plan_status.py tests/test_d183_plan_reports.py tests/test_r1_execution_report_schema.py tests/test_r1_t3_plan_report_container.py tests/test_d683_report_item_dispatch_run.py -q`
 Expected: 全绿，把数字写进台账。
 - [ ] **Step 8: 代码 review**（业主规矩 4：开发期做 review + 界面查看，**不跑 e2e**）：派一个不带着自己结论的复审读 `git diff`，重点驳 spec §6 那六条我自己拍的决定。
 - [ ] **Step 9: 提交并记账** —— 台账 `docs/2026-12-14-metersphere-parity-ledger.md`：§5 的 R-6 行改成实录（提交号、腿表、变异实测、量到的数字），§5 号位清单加 `0109`=R-6，§6 第二档划掉 R-6，**并把 §7 欠账原样抄进去**（并发受 `capacity` 约束、串行按 num 互斥 = 本刀不交付，要另立调度卡）。
