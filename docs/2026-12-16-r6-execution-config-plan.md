@@ -319,7 +319,9 @@ Expected: 全绿（导出那份 HTML 也读报告头，别让它在新键上崩�
 
 **Interfaces:**
 - Consumes: `RunConfigModal`（Task 5）。
-- Produces: 那颗钮的 `data-testid="plan-detail-execute"` **不变**（e2e 与 `product.contract` 认它）；新增 `plan-run-config-open` 语义由弹窗本身承担，按钮还是那一个。
+- Produces: 那颗钮的 `data-testid="plan-detail-execute"` **不变**（e2e 与 `product.contract` 认它）；
+  **不新增 testid** —— 「打开弹窗」这个动作就发生在那颗既有钮上，Task 6 的测试直接点 `plan-detail-execute`；
+  弹窗内部只有 Task 5 已定义的 `plan-run-config-pool` 一枚（无池读位时它不渲染，那本身就是断言目标）。
 
 - [ ] **Step 1: 写失败测试**：点「执行计划」→ 出现弹窗而不是直接发 POST（断 `planApi.execute` 零调用）；弹窗里点「执行」→ PATCH 后 POST，且执行完状态卡与关联表都重取（沿用既有 `bumpRefresh` 断言写法）。
 - [ ] **Step 2:** `npx vitest run src/pages/planDetail.test.tsx` → FAIL
