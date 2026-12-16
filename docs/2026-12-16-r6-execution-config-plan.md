@@ -194,25 +194,27 @@ Expected: 全绿。若有红，只允许是「键集/列集」那类钉 —— �
 
 **Files:**
 - Modify: `backend/app/modules/testplan/services.py`（`_verify_pool()`；在 `:4148` 归档门之后、`links = await _plan_links(...)` 之前插入调用）
-- Test: `backend/tests/test_r6_plan_exec_config.py`（续写 B/C/E/I/J 五腿）
+- Test: `backend/tests/test_r6_plan_exec_config.py`（续写 B/C/E/I/J/K 六腿）
 
 **Interfaces:**
 - Consumes: `_pool_ref()`（Task 2）、`PlanRecord.resource_pool_id`（Task 1）。
 - Produces: `async def _verify_pool(db, project_id: str, plan: PlanRecord) -> tuple[str, str] | None`
   —— 计划没池返回 `None`，有池返回 `(pool_id, pool_name)`（Task 4 拿这个元组写快照）。
 
-- [ ] **Step 1: 写五条失败测试**
+- [ ] **Step 1: 写六条失败测试**
 
 - **B**（最值钱的一条）绑一个已删除的池 → 400，**且** `plan_report` 没多出行、`plan_record.current_report_id` 仍是 NULL、`execution_times` 仍是 0。断言前先取证这三样再断 message，失败信息里带上当时的值。
 - **C** 绑一个 `enabled=false` 的池 → 400，且 message 与 B **不同**（点名是停用、并带池名）。
+  > **勘误（Task 3 落地后回填，原句按字面造不出这条腿）**：「绑一个 `enabled=false` 的池」这一步会被 **Task 2 的写入口**当场 400 掉 —— `plan_update` 走的 `_pool_ref` 在**绑定时**就校验 `enabled`，所以「绑一个已停用的池」根本绑不上，投递侧的形状永远造不出来。可行形状只有一种：**先绑一个启用中的池，再把 `enabled` 改成 0**（直插 `UPDATE resource_pool SET enabled = 0`，等价于「绑了之后在资源池页停用它」这个现实时序）。这也正是本腿真正的价值：它测的是**存量绑定变陈旧**，不是「新人误选停用池」（那一格 Task 2 已经守住了）。
 - **E** 用 `CustomRole(code="r6nopool", project_id=pid, name="R6无池", perms=["testplan:plan:read","testplan:plan:execute","testplan:link:read","api:case:read","scenario:read"], template_code="MEMBER")` + `ProjectMember(role_code="r6nopool")` 造人 → 执行 → 403 且 `details.perm == "resource:pool:read"`。表头注明：**内置四档角色永远撞不到这条**，拿内置角色测是假覆盖。造法只有这一种可行：**枚举**允许的位（`perms` 是白名单 + `-` 前缀黑名单，见 `app/core/permissions.py:9` 的 `match_perm`）。**不许**写「拿 MEMBER 的位集摘掉 `resource:pool:read`」—— MEMBER 是 `["*", "-*:delete", "-*:manage", "-system:*", "-agent:full:*"]`（`iam/roles.py:14`），那条裸 `*` 让摘字面量摘了个空，实测 `match_perm(...,"resource:pool:read")` 仍为 True，这条腿会静默假绿。若嫌枚举位太长，替代写法是在 MEMBER 位集后追加 `"-resource:pool:read"`（deny 优先），但注释要写清是 deny 在挡、不是没给。
 - **I** 零关联计划 + 坏池 → 仍然 400（不是 200/`submitted=0`）。
 - **J** 归档 + 坏池 → **409**（归档优先于池；钉住校验点的位置）。
+- **K**（Task 3 审查后追加，**本卡裁定、非设计要求**）执行人既缺 `resource:pool:read`、绑的池又已被删 → **403 赢**（权限门跑在 `_verify_pool` 之前）。设计 §5.3 三格并列，没钉这种叠加的胜负，故本卡取安全侧：看不见池的人不该从错误信息里读出「池已被删除」这句存在性事实。断言三条：`status == 403`、`details.perm == "resource:pool:read"`、**message 里不许出现「已被删除」**（第三条才是这条腿真正在守的东西）。造法同 E 腿：在 MEMBER 位集后追加 `"-resource:pool:read"`，注释要写清是 deny 在挡。
 
-- [ ] **Step 2: 跑，确认五条红**
+- [ ] **Step 2: 跑，确认六条红**
 
 Run: `cd /d/item/ai-test/backend && TP_TEST_SCHEMA=testpilot_r6t3 .venv/Scripts/python.exe -m pytest tests/test_r6_plan_exec_config.py -q`
-Expected: 新五腿红（B 会先红在「报告容器生出来了」，这正是本任务要修的东西 —— 把它当时的颜色记进注释）
+Expected: 新六腿红（B 会先红在「报告容器生出来了」，这正是本任务要修的东西 —— 把它当时的颜色记进注释）
 
 - [ ] **Step 3: 实现 `_verify_pool` 并插进那个位置**
 
