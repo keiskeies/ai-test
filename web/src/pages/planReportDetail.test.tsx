@@ -36,6 +36,11 @@
 //    的新页签入口）/ 键缺失（0108 之前的后端，画「—」不崩）/ 键在场为 null（新后端答
 //    「这行没记下派发来的执行」，同样「—」）。空态那句话只许说这列记的是什么，不许挑原因、
 //    也不许说成「这个对象没跑过」（那是把不知道演成结论）。
+// ⑱ R-6「资源池」身份格：报告投递时把选定的资源池盖进 run_info 快照，详情头出
+//    resource_pool_name。三态**只有两态可画**：有值 → 名字直读（快照副本，不 join 实时池表）；
+//    null（没绑池 / 事后快照那一类）与整键缺失（0109 之前的老后端）→ 都画「—」。关键是：
+//    后端 PlanReportOut 没有「报告种类」判别位，null 的两种真话在出参里分不开 ⇒ 空态那句话
+//    只说这格记的是什么 + 挡掉误读，**不许挑原因** —— 断言可见 tips 里既无「事后」也无「未派发」。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -73,6 +78,9 @@ function report(over: Record<string, unknown> = {}) {
     // 4 也不等于任何两格之差（8−6=2、8−2=6…），所以「拿差额冒充取消数」同样会红。
     cancelled: 4,
     not_executed: 2, pass_rate: 0.6, execute_rate: 0.7, created_by: "u1",
+    // R-6：默认给一个真池名（= POOL_HV）；空值腿在 mock 里改成 null 或整键 delete。
+    // 值与「—」不同形、也与别的字段不同值，互换时渲染断言杀得死。
+    resource_pool_name: POOL_HV,
     created_at: "2026-11-20T12:00:00+08:00", updated_at: null,
     // 详情内联 items 故意与 /items 窗口**不同源**（④）：表格喂错必红。
     items: [{ id: "INLINE_ONLY", report_id: "r1", link_id: "lkX", subject_type: "api_case",
@@ -107,6 +115,13 @@ const IT9 = item("it9", { subject_id: "c9", subject_name: "退款用例", env_id
 const IT8 = item("it8", { subject_id: "c8", subject_name: "对账用例", result: "awaiting_review" });
 const ITEMS_TOTAL = 137; // 行数 3 ≠ 总数：total=items.length 在「共 137 条」露馅
 
+/** ⑱ 资源池格用到的**真池名**：两条用到的必须互异、互不等号、也都不等「—」——
+ *  有值腿画成另一个、或空态画成「没有池」这种近义名，都在这句话射程里。
+ *  POOL_HV 是 null 腿的**对照池**：桩按 `poolName` 有没有给值决定回包形状，两腿共用同一份
+ *  fixture —— 这一腿画成 POOL_HV 就说明「形状开关」根本没接上（正对照，repo ⑰ 同款）。 */
+const POOL_HV = "高压集群";
+const POOL_GPU = "GPU 训练池";
+
 const calls: { url: string; method: string; body: unknown }[] = [];
 
 /** 后端原话：独特到不可能被硬编码——前端翻译/硬编码必被 toBe 抓。 */
@@ -136,6 +151,12 @@ interface Opts {
   /** ⑰ 报告明细回包**去掉 dispatch_run_id 这个键**（0108 之前的后端形状：键根本不在，
    *  而不是值为 null —— 后者是新后端答「这行没记下派发来的执行」，两件事）。 */
   dispatchNoKey?: boolean;
+  /** ⑱ 报告头回包的 resource_pool_name 形状（R-6）：
+   *  · 不给 = 默认「有值」（POOL_HV）——正常新后端；
+   *  · "null" = 键在场、值为 null —— 没有池 / 事后快照报告（run_info 整列 NULL），两种真话在后端
+   *    详情头上没判别位，页面上不许挑。
+   *  · "nokey" = 0109 之前的老后端 —— 整个键不存在，照样画「—」不崩。 */
+  poolName?: string | null;
   /** ⑯ PATCH /summary 的状态码覆盖（保存失败腿）。 */
   summaryFailStatus?: number;
 }
@@ -233,6 +254,14 @@ function mockBackend(over: Opts = {}) {
             not_executed: 0, pass_rate: 0, execute_rate: 0, status: "not_started", items: [] }
         : over.displayStatus ? { status: over.displayStatus } : {};
       if ("summary" in over) head.summary = over.summary;
+      // ⑱ 资源池格三形状：有值 / null / 整键缺失。
+      if (over.poolName === "nokey") {
+        const base = report(head);
+        const { resource_pool_name: _drop, ...rest } = base;
+        return resp(200, rest);
+      }
+      if (over.poolName === "null") head.resource_pool_name = null;
+      else if (over.poolName) head.resource_pool_name = over.poolName;
       return resp(200, report(head));
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
@@ -529,6 +558,43 @@ describe("「本次执行」列（⑰ S-2 / D683：有值给入口，没值只�
     const foot = screen.getByTestId("plan-report-detail-items").textContent ?? "";
     expect(foot).toContain("为这条关联派发的那次执行");
     expect(foot).toContain("不是「最近一次」");
+  });
+});
+
+describe("「资源池」身份格（⑱ R-6：report 跑在哪个池；空态不许挑原因）", () => {
+  it("⑱ 有值 → 名字直读上屏（快照副本，不 join 池）", async () => {
+    mockBackend({ poolName: POOL_GPU });
+    await renderSettled();
+    expect(screen.getByTestId("plan-report-detail-pool").textContent).toBe(POOL_GPU);
+    // 有值那一格**不**挂空态说明的可悬停壳（正对照，repo ⑰ 同款）。
+    const cell = screen.getByTestId("plan-report-detail-pool-cell");
+    expect(cell.querySelector("a")).toBeNull();
+    expect(cell.querySelector("button")).toBeNull();
+  });
+
+  it("⑱ 值为 null（没绑池 / 事后快照报告）→ 画「—」，tips 里并无「事后」也不挑「未派发」", async () => {
+    mockBackend({ poolName: "null" });
+    await renderSettled();
+    const cell = screen.getByTestId("plan-report-detail-pool-cell");
+    expect(cell.textContent).toBe("—");
+    expect(cell.querySelector("a")).toBeNull();
+    // 空态那句话在场：只说这格记的是什么 + 挡掉误读。
+    hoverTip(cell.firstElementChild as Element);
+    await waitFor(() => expect(visibleTips()).toContain("选定的资源池"));
+    expect(visibleTips()).toContain("不代表当时没有资源池");
+    // 不许挑原因：null 的两种真话（没绑池 / 事后快照）后端没给判别位，挑哪种都是编。
+    // 果实断言 in tips 才测得到 —— 不是页面文本在态，是弹层在态。
+    expect(visibleTips()).not.toContain("事后");
+    expect(visibleTips()).not.toContain("未派发");
+  });
+
+  it("⑱ 键整个缺失（0109 之前的老后端）→ 同样画「—」，页面照常渲染不崩", async () => {
+    mockBackend({ poolName: "nokey" });
+    await renderSettled(); // renderSettled 自带 D127 绊线：崩在这一步也算红
+    expect(screen.getByTestId("plan-report-detail-pool").textContent).toBe("—");
+    // 正对照：这一腿只有资源池一格退化，别的格一个字没变（不是整块塌了）。
+    expect(screen.getByTestId("plan-report-detail-plan-link").textContent).toBe("p1");
+    expect(screen.getByTestId("plan-report-detail-created").textContent).toBe("2026-11-20 12:00:00");
   });
 });
 

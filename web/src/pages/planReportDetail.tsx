@@ -91,6 +91,14 @@ const ENV_INHERIT = "沿用对象默认";
 const NO_DISPATCH_RUN = "这一格记的是这份报告为这条关联派发的那次执行。"
   + "画「—」只说明这一行没记下派发来的执行，不代表这个对象从没跑过。";
 
+/** R-6「资源池」空态的那句话（设计 §5 第 8 条）。仿 NO_DISPATCH_RUN 的结构：刻意只说
+ *  这格记的是什么 + 明确挡掉那个最容易犯的误读（「—」≠「当时不存在资源池」）。
+ *  **不许挑原因**：`resource_pool_name` 为 null 有两种真话（这份报告没绑池 / 它是
+ *  「事后快照」那一类 —— run_info 整列 NULL），后端 PlanReportOut 在详情头上**没有报告
+ *  种类判别位**，页面猜哪一种都是编（与 NO_DISPATCH_RUN 的「没给区分位就不猜」同源口径）。 */
+const NO_POOL = "这一格记的是这份报告投递时选定的资源池。"
+  + "画「—」只说明这份报告没记下当时选定的池，不代表当时没有资源池。";
+
 // ── 明细结论单元（口径 ③ 的渲染落点） ────────────────────────────────────────
 
 function ItemResultCell({ it }: { it: PlanReportItemOut }) {
@@ -387,6 +395,21 @@ function Detail() {
               <span data-testid="plan-report-detail-created">{fmtTime(report.created_at) ?? "—"}</span>) },
             { key: "ut", label: "更新时间", children: (
               <span data-testid="plan-report-detail-updated">{fmtTime(report.updated_at) ?? "—"}</span>) },
+            { key: "pool", label: "资源池", children: (
+              // R-6：池名是投递那一刻盖进 run_info 的**快照**（报告详情头直读，不 join
+              // 实时池表——口径 ②：快照页不去问「现在哪个池」）。写侧不保证恒有
+              // （resource_pool_name 可空可选），空态只画「—」+ 那句话，不挑两种真话的哪一种。
+              <span data-testid="plan-report-detail-pool-cell">
+                {report.resource_pool_name ? (
+                  <Typography.Text className="tp-text-sm"
+                    data-testid="plan-report-detail-pool">{report.resource_pool_name}</Typography.Text>
+                ) : (
+                  <Tooltip title={NO_POOL}>
+                    <Typography.Text className="tp-text-sm" type="secondary"
+                      data-testid="plan-report-detail-pool">—</Typography.Text>
+                  </Tooltip>
+                )}
+              </span>) },
           ]} />
         {/* 口径 ⑨：总结块（三态 + 缺位不渲染的编辑器）。保存成功用回包写回本地这一份，
             不重走 GET——updated_at 也跟着换成回包的新值，页面不许有第二真相。 */}

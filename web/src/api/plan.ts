@@ -94,7 +94,8 @@ export type PlanReportSummaryBody = { project_id: string } & (
 export type PlanReportOut = components["schemas"]["PlanReportOut"]
   & PlanFakeErrorField
   & PlanCancelledField
-  & PlanSummaryField;
+  & PlanSummaryField
+  & PlanReportPoolField;
 /** S-2 / D683：这条明细所依据的那次执行（后端 plan_report_item.dispatch_run_id，迁移 0108）。
  *  生成物没有这一键（gen:api 本刀禁跑，会自起后端抢业主 :8321），按 D279 同款手写交集补齐。
  *  刻意**给** `?`（与上面三个数字字段相反）：后端出参恒有这一键、值可为 null，但旧的后端
@@ -103,6 +104,16 @@ export type PlanReportOut = components["schemas"]["PlanReportOut"]
  *  抄下来的观察事实，不是「最近一次 run」那种需要选择规则的指针；因此 null 有两种真话
  *  （这份报告没为这条关联派发任何执行 / 这条关联压根没被派发），界面上合成一句不猜原因的话。 */
 export type PlanReportDispatchField = { dispatch_run_id?: string | null };
+/** R-6：这份报告投递时选定的资源池名（后端 `_report_out` 从 `run_info` 快照里取的，
+ *  生成物没有这一键，按 D279 同款手写交集补齐；字段与后端 schemas.PlanReportOut.resource_pool_name
+ *  同名同形，出处见设计 §1 与 Task 4 的勘误）。
+ *  刻意**给** `?`（理由与 PlanReportDispatchField 那一条逐字同源但**内容不同**）：
+ *  后端**恒有**这一键、值可为 null，但**老的后端**（还没上 Task 4 出参）整键不存在 ——
+ *  那一格画「—」是真话，画 `undefined` 或崩了才是假话。null 有两种真话（这份报告没绑池 /
+ *  它是「事后快照」那种 run_info 整列 NULL 的报告），后端 PlanReportOut **没有报告种类判别位**，
+ *  这一格只许说「记的是什么」+ 挡掉误读，不许挑原因（设计 §5 第 8 条 ③；界面那一句见
+ *  `planReportDetail.tsx` 的 `NO_POOL`，与同页 `NO_DISPATCH_RUN` 的「没给区分位就不猜」同源）。 */
+export type PlanReportPoolField = { resource_pool_name?: string | null };
 export type PlanReportItemOut = components["schemas"]["PlanReportItemOut"] & PlanReportDispatchField;
 /** R-6：计划可绑定一个资源池（后端 plan_record.resource_pool_id，迁移 0109）。
  *  生成物没有这一键（gen:api 本刀禁跑，会自起后端抢业主 :8321），按 D279 同款手写交集补齐。
