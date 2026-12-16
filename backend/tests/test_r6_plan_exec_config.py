@@ -6,8 +6,8 @@
   跨项目 / 已停用 → 400，三类分开说人话，跨项目按「不存在」答（不泄漏存在性）；
 - 只有**本次请求真动这一格**时才要求 `resource:pool:read`（条件性第二道 `ctx.require`）。
 
-本任务写五条腿（brief Step 1 点名 A / D / F / F2 / K；B / C / E / G / H / I / J 归
-Task 3/4，那条 `plan_execute` 的 `_verify_pool`）：
+本文件现有 **11** 个 `test_` 函数（Task 2 的 A/D/F/F2/K（写入口）+ Task 3 的 B/C/E/I/J/K（投递侧叠加态）），
+Task 4 再续 G 与 null 两条共 **13** 个：
 
   腿   钉的事
   A    绑池成功且 `PlanOut` 回显 id —— 顺带证明 `_out()` 投影把这格带出了库
@@ -16,8 +16,21 @@ Task 3/4，那条 `plan_execute` 的 `_verify_pool`）：
   F    弹窗式窄 PATCH（`resource_pool_set: true` + `resource_pool_id: null`）清空成功
   F2   `plans.tsx` 那种整单 PATCH **不**带 `resource_pool_set` → 池原样还在
        （这一条就是哨兵存在的全部理由；少了它「改名把池抹掉」会是 200）
-  K    绑池的 PATCH 缺 `resource:pool:read` → 403 且 `details.perm` 是那一格；
+  K（写入口）  绑池的 PATCH 缺 `resource:pool:read` → 403 且 `details.perm` 是那一格；
        不动这一格（只改描述）的 PATCH 缺它 → 200，不因为缺这个位而 403
+  B    投递前校验：绑着已删除的池 → 400，报告容器没生出来、`execution_times` 没加
+  C    投递前校验：绑着已停用的池 → 400，message 点名「停用」并带池名
+  E    投递侧：执行人缺 `resource:pool:read` → 403 且 `details.perm` 是那一格
+  I    零关联计划 + 坏池 → 仍然 400（不是 200/`submitted=0`）
+  J    归档 + 坏池 → 409（归档优先于池）
+  K（投递侧叠加态）  缺池读权 + 池已删 → 403 赢，且 403 message 不泄「已被删除」
+  G    （Task 4）投递成功：`plan_report.run_info` 里 `resource_pool_id` 与
+       `resource_pool_name` 都是**投递那一刻**的值；随后池改名 → 重新读报告 → 名字仍是旧的
+  null （Task 4）没选池的投递 → 出参 `resource_pool_name is None`（键在）；
+       事后快照报告（plan_report_create）→ 同样 None 且键在
+
+两张都用 K 标注（函数名不改，`git log -S` 与既有引用不断线）：Task 2 那一条是**写入口**
+缺读位，Task 3 那一条是**投递侧**缺读位 + 坏池的叠加态 —— 读表头时按 K（写入口）/K（投递侧叠加态）分。
 
 **为什么这样切腿**：写入口这道门是最先被碰的，先把它钉死，Task 3/4 的投递侧
 （`_verify_pool`）才能站在「计划已经能记住一个被验过的池」这个地基上。每个「只在
@@ -569,4 +582,148 @@ async def test_k_missing_pool_read_wins_over_deleted_pool_403(
     assert "已被删除" not in r.json()["message"], (
         "403 的 message 把「池被删了」泄给了无读权的人："
         f"{r.json()['message']!r}")
+
+
+# ═══════════════════ Task 4：run_info 快照带 id + 名字（G / null 两条腿）═══════════════════
+#
+# 被验的写侧：`_run_info_snapshot(resource_pool_id, resource_pool_name)` 两个新参，`plan_execute`
+# 把 Task 3 `_verify_pool` 的返回值传进去（services.py 那格从 `await _verify_pool(...)` 改
+# `pool = await _verify_pool(...)`，再把两格传进 `_run_info_snapshot(pool...)`）。被验的读侧：
+# `_report_out` 从 `r.run_info` 取名字——**不许** join `resource_pool` 现查（那是把快照读成
+# 实时值，违反报告读路径零现算的判据 2，Step 5 变异自检要杀的形状）。
+#
+# G 腿与 null 腿都用 functional_case 关联（同 B 腿）：投递仍建容器 + 队列行，run_info 随容器
+# 落库；投不投 run 与快照内容无关，省去桩 run 的 monkeypatch。名字断言走 HTTP 读详情
+# （`_report_out` 就是详情投影）；快照本体读库（run_info 是 JSON 列，`PlanReportOut` 只出名字
+# 不出 id，id 只能在库里看）。
+
+
+async def _report_detail(client, h, pid: str, report_id: str) -> dict:
+    r = await client.get(_BASE + f"/plan-reports/{report_id}",
+                         params={"project_id": pid}, headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _report_create(client, h, pid: str, plan_id: str) -> dict:
+    r = await client.post(_BASE + f"/plans/{plan_id}/reports",
+                          json={"project_id": pid, "plan_id": plan_id}, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def _run_info(session, report_id: str) -> dict | None:
+    """plan_report 行的 run_info JSON 列（库里重心，不挂 HTTP）。
+
+    asyncmy 直连读 JSON 列回的是**文本串**，这里 `json.loads` 还原成 dict ——
+    不还原的话后续断言拿字符串按下标取键会先炸成 `TypeError`，把「键缺失」的
+    `KeyError` 盖住。这与 ORM JSON 类型的身影无关，本文件其余 helper 都走 raw text()。
+    """
+    import json
+
+    row = (await session.execute(text(
+        "SELECT run_info FROM plan_report WHERE id = :rid"
+    ), {"rid": report_id})).first()
+    return None if row[0] is None else json.loads(row[0])
+
+
+# ═══════════════ G 腿：快照带 id + 名字，改名不回头动历史报告 ═══════════════
+
+async def test_g_snapshot_carries_pool_id_and_name_renaming_does_not_chase(
+    client, session, make_user,
+) -> None:
+    """投递成功 → `plan_report.run_info` 里 `resource_pool_id` / `resource_pool_name`
+    都是**投递那一刻**的值；随后把池改名 → 重新读那份报告 → 名字**仍是旧的那个**。
+
+    这就是 design §5.4「快照必须能脱离原表说话」（design §2 反目标）：报告说「这一批跑在
+    哪个池」用的是当时盖进快照的名字，不是实时 join `resource_pool`。若 `_report_out`
+    为了拿名字去 join 池表现查（变异 M，外显 = Step 5 的变异自检），改名后读详情会带出
+    新名字，本条红在「名字变了」。快照不追名的先例是明细行的 `subject_name`。
+    """
+    from app.modules.testplan.models import PlanCaseLink
+
+    boss, h = await make_user("r6g", admin=True)
+    pid = await _proj(client, h, "R6G")
+    plan_id = await _plan_create(client, h, pid, "G计划")
+    await _pool_seed(session, pool_id="g-pool", pid=pid, name="甲池")
+    bind = await _patch(client, h, pid, plan_id,
+                        {"resource_pool_set": True, "resource_pool_id": "g-pool"})
+    assert bind.status_code == 200, f"前置：先把池绑上：{bind.text}"
+
+    session.add(PlanCaseLink(id="lk-g-fn", project_id=pid, plan_id=plan_id,
+                             subject_type="functional_case", subject_id="fn-g",
+                             subject_name="功能用例G", sort_order=9))
+    await session.commit()
+
+    ex = await _execute(client, h, pid, plan_id)
+    assert ex.status_code == 200, ex.text
+    rid = ex.json()["report_id"]
+    assert rid is not None, f"投递没建容器：{ex.text}"
+
+    # 快照本体（库里 JSON 列）：id 与名字都是投递那一刻的值。
+    snap = await _run_info(session, rid)
+    assert snap is not None, f"容器报告的 run_info 恒 NULL？report_id={rid}"
+    assert snap["resource_pool_name"] == "甲池", f"快照没盖池名字：{snap!r}"
+    assert snap["resource_pool_id"] == "g-pool", f"快照没盖池 id：{snap!r}"
+
+    # 详情出参：`resource_pool_name` 键在、值是投递时那份名字（`_report_out` 的活）。
+    d = await _report_detail(client, h, pid, rid)
+    assert "resource_pool_name" in d, f"详情漏了 resource_pool_name 键：{sorted(d)}"
+    assert d["resource_pool_name"] == "甲池", f"详情出参名字不是投递时的：{d['resource_pool_name']!r}"
+
+    # 改名 → 库里池行已是新名字，报告快照仍是旧的（不追名）。
+    await session.execute(text("UPDATE resource_pool SET name = :n WHERE id = :pid"),
+                          {"n": "改名后的池", "pid": "g-pool"})
+    await session.commit()
+
+    d2 = await _report_detail(client, h, pid, rid)
+    assert d2["resource_pool_name"] == "甲池", (
+        f"改名后报告追了实时池名（快照被读成实时值）：{d2['resource_pool_name']!r}"
+        "（变异 M：`_report_out` join 池表现查 = 快照不脱原表）")
+
+
+# ═══════════════ null 腿：没选池 → 名字 None 且键在（两类报告） ═══════════════
+
+async def test_null_no_pool_and_snapshot_report_name_is_none_with_key_present(
+    client, session, make_user,
+) -> None:
+    """两类报告上 `resource_pool_name` 都是 **None 且键在**，不是键缺失。
+
+    - 没选池的投递（容器类报告）：run_info 两格都 null；
+    - 事后快照报告（`plan_report_create` 建的那类）：`run_info` **整列 NULL**
+      （models.py:450-453 的两类行区分位：只有投递路径会写 run_info），名字读出来同样 None。
+    **为什么不是「键缺失」**：`_dump` 是裸 `model_dump()` 无 `exclude_none`
+    （core/service.py:663），可空字段永远序列化成 null 而不是消失；D683 已把
+    「键在、值为 null」钉成快照报告的正确形状（test_d183_plan_reports.py:259-263）。
+    键缺失 = 前端画 undefined；值非 null = 没选池却谎称跑在某个池上，两种都拦。
+    """
+    from app.modules.testplan.models import PlanCaseLink
+
+    boss, h = await make_user("r6null", admin=True)
+    pid = await _proj(client, h, "R6N")
+    plan_id = await _plan_create(client, h, pid, "N计划")  # 不绑池
+    session.add(PlanCaseLink(id="lk-n-fn", project_id=pid, plan_id=plan_id,
+                             subject_type="functional_case", subject_id="fn-n",
+                             subject_name="功能用例N", sort_order=9))
+    await session.commit()
+
+    # 容器类：没选池的投递 → run_info 两格 null + 出参键在、值 None。
+    ex = await _execute(client, h, pid, plan_id)
+    assert ex.status_code == 200, ex.text
+    rid = ex.json()["report_id"]
+    snap = await _run_info(session, rid)
+    assert snap["resource_pool_id"] is None and snap["resource_pool_name"] is None, (
+        f"没绑池的投递快照不该有真值：{snap!r}")
+    d = await _report_detail(client, h, pid, rid)
+    assert "resource_pool_name" in d and d["resource_pool_name"] is None, (
+        f"没选池的容器报告出参该是『键在、值 None』：{d.get('resource_pool_name')!r}")
+
+    # 事后快照类：`plan_report_create` 的 `PlanReport(...)` 不写 run_info → 整列 NULL → 名字
+    # 照样 None 且键在。读侧必须容 NULL（`(r.run_info or {}).get(...)`，不是对 None 下标）。
+    rep = await _report_create(client, h, pid, plan_id)
+    assert rep["id"], f"快照报告没生成：{rep}"
+    d2 = await _report_detail(client, h, pid, rep["id"])
+    assert "resource_pool_name" in d2 and d2["resource_pool_name"] is None, (
+        f"快照报告的 resource_pool_name 该是『键在、值 None』：{d2.get('resource_pool_name')!r}"
+        "（run_info 整列 NULL，读侧必须容 NULL，不能对 None 下标）")
 

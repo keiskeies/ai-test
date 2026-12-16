@@ -254,9 +254,15 @@ async def test_report_values_written_by_generation_path(client, session, make_us
     b = r.json()
     assert set(b) == {"id", "project_id", "plan_id", "name", "status", "total", "passed",
                       "failed", "fake_error", "cancelled", "executed", "executing",
-                      "not_executed", "pass_rate", "execute_rate", "summary", "created_by",
+                      "not_executed", "pass_rate", "execute_rate", "summary",
+                      "resource_pool_name", "created_by",
                       "created_at", "updated_at", "items"}, \
-        "报告详情键恰好这二十键：" + str(sorted(b))
+        "报告详情键恰好这二十一键：" + str(sorted(b))
+    # resource_pool_name 进键集（R-6 / Task 4）：这一条走的是 plan_report_create = **事后快照**那类
+    # 报告，它不是任何一次投递的容器 ⇒ `run_info` 整列 NULL（models.py:450-453 的两类行区分位），
+    # 该格读出来恒 None —— 而「键在、值为 null」正是要钉的形状（键缺失 = 前端画 undefined；
+    # 值非 null = 快照报告谎称自己跑在某个池上）。容器那一腿（值真有实池名）由
+    # tests/test_r6_plan_exec_config.py 的 G 腿判。
     # dispatch_run_id 进键集（0108 / S-2）：这一条走的是 plan_report_create = **事后快照**那类报告，
     # 它不是任何一次投递的容器 ⇒ 这一格恒为 None，而「键在、值为 null」正是要钉的形状
     # （键缺失 = 前端画 undefined；值非 null = 快照报告谎称自己有一次执行）。
@@ -269,6 +275,10 @@ async def test_report_values_written_by_generation_path(client, session, make_us
     assert all(x["dispatch_run_id"] is None for x in b["items"]), \
         "事后快照报告不该有任何一条明细带着 run 指针（它没投过任何东西）：" \
         + str([(x["link_id"], x["dispatch_run_id"]) for x in b["items"]])
+    # R-6 / Task 4：快照报告的 resource_pool_name 恒为 None（run_info 整列 NULL，没有「投递时
+    # 选了池」这回事）。键的存在已由上面的键集断言钉住；这一句补值。
+    assert b["resource_pool_name"] is None, \
+        f"事后快照报告的 resource_pool_name 不是 None：{b['resource_pool_name']!r}"
     # 头：每列 = 生成路径写的值（默认值全对不上号）
     assert b["plan_id"] == pl["id"] and b["project_id"] == pid and b["created_by"] == boss.id
     assert b["name"] == "四种处境 报告", "没给名字就该抄计划名（写入方 = 生成服务）"

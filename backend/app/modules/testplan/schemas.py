@@ -1040,6 +1040,11 @@ class PlanReportOut(BaseModel):
     # None = 从未写过 ≠ ""（写过又清空）——两态在 models docstring 里就是分开定义的。
     # 不属于上面冻结的那族计数副本（它们有源可抄、这一格没有源），故不进快照语义的判定族。
     summary: str | None = None
+    # R-6（Task 4）：报告详情说得出「这次跑在哪个池」。值来自投递快照 `run_info.resource_pool_name`
+    # （投递那一刻的池名副本，池改名/删除不回头动它）。没选池的投递与事后快照报告（run_info
+    # 整列 NULL）都是 **None 且键在**——`_dump` 是裸 model_dump() 无 exclude_none（core/service.py:663），
+    # 可空字段永远序列化成 null 而不是消失（test_d183_plan_reports.py:259-263 钉的形状）。
+    resource_pool_name: str | None = None
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None

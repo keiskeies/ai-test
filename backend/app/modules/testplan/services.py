@@ -3221,6 +3221,13 @@ async def _report_out(db, r: PlanReport) -> schemas.PlanReportOut:
         # 快照逐字节用例比的是同一份 payload 的两次读（summary 恒定时仍逐字节相等）；
         # 导出的 _report_html 不读这一格之外的东西，正文带不带总结见 plan_report_export。
         summary=r.summary,
+        # R-6（Task 4）：报告详情说得出「这次跑在哪个池」——从投递快照 `run_info` 里取名字，
+        # **不许** join `resource_pool` 现查（那是把快照读成实时值，违反报告读路径零现算的
+        # 判据 2；池改名后旧报告会追名，design §2 反目标）。
+        # `run_info` 整列可以是 NULL，而且事后快照那一类报告**必定**是 NULL ——
+        # `plan_report_create` 那次 `PlanReport(...)` 不写 run_info（models.py:450-453 的
+        # 两类行区分位就是 `run_info IS NOT NULL`）⇒ 这里必须容 NULL，不是防呆，是这条列的语义。
+        resource_pool_name=(r.run_info or {}).get("resource_pool_name"),
         created_by=r.created_by,
         created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at),
@@ -3807,15 +3814,28 @@ def _report_components() -> dict[str, bool]:
     return {k: True for k in PLAN_REPORT_COMPONENTS}
 
 
-def _run_info_snapshot() -> dict:
-    """投递那一刻的运行配置快照（裁决 6 点名的七格）。每一格的依据写在旁边。"""
+def _run_info_snapshot(resource_pool_id: str | None = None,
+                       resource_pool_name: str | None = None) -> dict:
+    """投递那一刻的运行配置快照（裁决 6 点名的七格）。每一格的依据写在旁边。
+
+    两个入参来自 `plan_execute` 里 Task 3 `_verify_pool` 的返回值（绑了池 → `(pool_id,
+    pool_name)`；没绑 / 校验不过 → None）。这两个参**刻意是值不是引用**：快照要的就是
+    「投递那一刻叫什么」——池后来改名/删除不回头动历史报告的说法（design §2 反目标、
+    §5.4）。调用方只可能在 `if links:` 建容器那一次传入。
+    """
     return {
         # mode：本次投递的执行方式。只有 serial —— plan_execute 逐条同步投 worker，
         # 计划级并行开关不存在（与 plan_execution_queue.run_mode 的默认值同一个依据）。
         "mode": "serial",
-        # resource_pool_id：本期恒 null（计划 §10.1 第 2 条裁定「不做资源池」）。
-        # 写 null 而不是省掉这个键：读侧（T4 详情）要按固定键取，缺键与「没有池」分不清。
-        "resource_pool_id": None,
+        # resource_pool_id：投递那一刻计划记着的池。业主 2026-12-16 推翻计划 §10.1 第 2 条
+        # 「不做资源池」（原裁定：本格预留、值恒 null），逐字理由见
+        # `docs/2026-12-16-r6-execution-config-design.md`；Task 4 起由 `_verify_pool` 的
+        # 返回值填。**写 null 而不是省掉这个键**：读侧按固定键取，缺键与「没有池」分不清。
+        "resource_pool_id": resource_pool_id,
+        # resource_pool_name：投递那一刻池的名字，与 id 同源（明细行 `subject_name`
+        # 的同一个先例：快照副本，不追名）。Report 出参从这一格取名字 —— 报告读路径
+        # 零现算，为拿名字去 join `resource_pool` 就是把它读成实时值（判据 2）。
+        "resource_pool_name": resource_pool_name,
         # retry_enable / retry_num：全仓没有任何重试机制（`grep -rn "retry_num\|retry_enable"
         # app/` 只命中 models.py 里本刀要写的这两行注释 ⇒ 零配置入口、零消费方）。
         # False/0 是「一次都不重试」的诚实事实，不是占位的假数据 —— 真做重试时这一格
@@ -4234,8 +4254,11 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
     # 人照样能执行一个根本没绑池的计划；有池（含绑了但行已删/停用的）就得先过这道权限门。
     if p.resource_pool_id is not None:
         ctx.require("resource:pool:read")
-        # 返回值 Task 4 拿进 `run_info` 快照。
-        await _verify_pool(ctx.db, p.project_id, p)
+        # Task 4 把返回值接进 `run_info` 快照（pool_id + pool_name）——投递那一刻「跑在哪个池」
+        # 的说法就此落进报告。没绑池的投递走上面 else 侧，snapshot 两参恒 None。
+        pool = await _verify_pool(ctx.db, p.project_id, p)
+    else:
+        pool = None
 
     links = await _plan_links(ctx.db, p.project_id, p.id)
     # 「这一条投不投得出去」在这份代码里只由 `_PLAN_RUN_SERVICES` 一次判定（下面的派发循环
@@ -4298,7 +4321,8 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                 executed=executed,
                 executing=executing,
                 created_by=ctx.user_id,
-                run_info=_run_info_snapshot(),
+                run_info=_run_info_snapshot(pool[0] if pool else None,
+                                            pool[1] if pool else None),
                 components=_report_components(),
             )
         )
@@ -4315,10 +4339,12 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                     # 写入方**时的理解。这里填 subject_id 是第一个真实写入方的判断，依据有两层：
                     # ① MS 的同位表 `TestPlanExecutionQueue.resourceId` 装的正是被排队的用例 id
                     # （`runMode=SERAIL` 的「同资源串行」就是按它互斥的），列名的本义是「资源
-                    # = 被调度的对象」，不是「资源池」；② 没有资源池时这一格留 NULL 也落得了库，
+                    # = 被调度的对象」，不是「资源池」；② 不绑池的计划这一格留 NULL 也落得了库，
                     # 但那张表就答不出唯一有用的那问之外的第二问 ——「**哪几条**没开始」。
                     # 进度端点（T4）与报告页都得再回 plan_case_link 绕一圈才能说出是哪条。
-                    # 日后真开池时「在哪个池排队」与「跑哪个对象」不冲突（池是执行侧的另一个槽）。
+                    # 池是**投递级**事实，不进这张逐行的资源表：计划级池默认值在
+                    # `plan_record.resource_pool_id`（0109），投递快照在 `run_info`
+                    # （Task 4 起带 id + 名字）——「在哪个池排队」与「跑哪个对象」不冲突。
                     resource_id=lk.subject_id,
                     # 0108（S-2 / D683）：这行的**显式关联身份**。`num` 也表达「第几条关联」，
                     # 但那是「与 `_plan_links` 的 ORDER BY 同序」的位置约定（两侧写法一致才成立），

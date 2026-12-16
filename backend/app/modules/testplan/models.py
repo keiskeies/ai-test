@@ -453,15 +453,19 @@ class PlanReport(ProjectScopedMixin, TimestampMixin, Base):
     # 的一部分（有配置快照 ⇔ 由某次投递而生）。读侧要区分两类行时按 `run_info IS NOT NULL`，
     # 别按 name 后缀或 status 值猜。
     #
-    # - `run_info`：投递那一刻的**运行配置快照** `{mode, resource_pool_id, retry_enable,
-    #   retry_num, on_sample_error, env_map, report_type}`。**写方 = T3**（`plan_execute` 段 1
-    #   建容器时写一次，此后收尾不碰它 —— 它是历史事实）。
+    # - `run_info`：投递那一刻的**运行配置快照** `{mode, resource_pool_id,
+    #   resource_pool_name, retry_enable, retry_num, on_sample_error, env_map,
+    #   report_type}`。**写方 = T3**（`plan_execute` 段 1 建容器时写一次，此后收尾不碰它 ——
+    #   它是历史事实）。
     #   T1 这里原来写「写方 = T2」：那是 T1 当时的规划，而 T2 落地时明确**不建报告行**
     #   （它的提交在 plan_execute 里留了一段「本刀这一格恒 None」的注释，T3 接手时删掉了），
     #   所以按原句读代码会找一个不存在的写入方（裁决 6 点名要改的就是这两处）。
     #   每一格的取值依据写在 `services._run_info_snapshot` 旁边。计划级「上次运行配置」
     #   与它是两回事（前者是下次弹窗的默认值、会随人改，后者是当时用了什么），分开放。
-    #   resource_pool_id / env_map 本期恒为 null（计划 §10.1 第 1、2 条裁定「不做」），列先留形。
+    #   resource_pool_id / resource_pool_name：Task 4 起由 `plan_execute` 的 `_verify_pool`
+    #   返回值写入（业主 2026-12-16 推翻计划 §10.1 第 2 条「不做资源池」，原裁定：本格预留、
+    #   值恒 null；理由见 `docs/2026-12-16-r6-execution-config-design.md`）。env_map 仍恒 null
+    #   （计划 §10.1 第 1 条裁定「不做批量环境映射」），列先留形。
     # - `components`：报告区块开关树。本期**没有配置 UI**（§10.1 第 3 条），写方 = T3 建报告时
     #   写死默认六段（overview/summary/functional/api/ui/perf，见 `services.PLAN_REPORT_COMPONENTS`）；
     #   读方 = 报告页按它隐藏区块。事后快照行不写这一格 ⇒ 恒 NULL，读侧回落同样六段。
@@ -641,10 +645,12 @@ class PlanExecutionQueue(Base):
       T1 写这里的「资源池，本期恒 NULL（§10.1 第 2 条）」是**没有写入方时**的理解；
       留 NULL 确实落得了库（列可空），但那样这张表就答不出上面第 ② 条真理由里的
       「分别是**哪几条**」——进度端点得回 plan_case_link 绕一圈才说出是哪条。
-      日后真开资源池时「在哪个池排队」是执行侧的另一个槽，不与本列冲突（届时补列，
-      与 status 那条索引一起判）。
+      「在哪个池排队」是执行侧的另一个槽，不与本列冲突——那格**已经**有了：
+      `plan_record.resource_pool_id`（0109，投递级配置的默认值）+ 投递快照 `run_info`，
+      无需在本表补列（真做「项目级队列列表」再随 status 那条索引一起判）。
     - `run_mode`：`serial` / `parallel`。默认 serial 是存量与新建共同的诚实默认值——
-      没有资源池时并行也没有意义。
+      且 worker 是 `--pool=solo`（Windows 不支持 prefork，`app/worker.py:3`）⇒ 并行没有
+      执行体来跑，与有没有资源池无关（design §2 / `docs/2026-12-16-r6-execution-config-design.md`）。
     - `num`：同资源内的取号，**没有库级默认**（与迁移逐字对齐）：拿号是 T3 的职责，
       漏填时静默给 0 会让整批取号全等 ⇒ 串行退化成「谁先被扫到谁先跑」。
       先例是 `plan_functional_exec_history.seq`（Integer NOT NULL 无库级默认）。
