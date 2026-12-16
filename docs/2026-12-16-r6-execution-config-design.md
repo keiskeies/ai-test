@@ -6,7 +6,9 @@
 
 计划执行页要能说出「这一批跑在哪个资源池上」，并且说的要是真话。今天物理上没有任何东西读资源池：
 `resource_pool` 表有完整 CRUD（`platform_ops/services.py:240-331`，带 `resource:pool:*` 权限位与配额门），
-但执行路径对它零引用，`_run_info_snapshot()` 里那一格恒 `null`（`testplan/services.py:3738-3740`）——
+但执行路径对它零引用，`_run_info_snapshot()` 里那一格恒 `null`（`testplan/services.py:3738-3740`，
+**设计时（卡面起点 `8e363df`）的读数**：那一格当时写死 `"resource_pool_id": None` 并带「本期不做资源池」的
+注释，R-6 已把它换成真值 ⇒ 这枚指针指向的是**被本文推翻的旧状态**，不要在今天的文件里找它）——
 登记了一堆池，跑的时候一个都不认。
 
 卡面列的三件事里，**排队取号那部分 R-1 已经落地**（`plan_execution_queue.num` 与关联顺序同序、
@@ -41,9 +43,9 @@
 
 - 领域模块零横向 import（`pyproject.toml` 契约 1）：`platform_ops` **不在**已登记清单里（实测 26 个模块名，
   无 `platform_ops`），所以跨模块读池**不许** `import app.modules.platform_ops`，走本模块既有的
-  `sa.table(...)` 表名反射别名（同 `ENVIRONMENT` / `RUN_RECORD`，`services.py:259/274`）。
+  `sa.table(...)` 表名反射别名（同 `ENVIRONMENT` / `RUN_RECORD`，`testplan/services.py:259` 与 `:288`）。
 - `PlanExecuteIn` 的 docstring 明写「只带定位，不带别的条件；混进一个入参会变成两套语义共用一条路径」
-  （`schemas.py:1135-1137`）—— 这条直接决定了池不能当 `plan_execute` 的入参（见 §4 方案对比）。
+  （`testplan/schemas.py` 里 `class PlanExecuteIn` 的 docstring，现 `:1154-1159`）—— 这条直接决定了池不能当 `plan_execute` 的入参（见 §4 方案对比）。
 - 无外键、加列只加可空、不回填（沿 0092/0104/0108 先例）；索引只给点名的读路径。
 - `web/src/api/schema.d.ts` 冻结（禁改禁跑 `gen:api`）→ 新出参字段按 `PlanReportDispatchField` 那套手写交集补形状。
 - 开发期不跑 e2e、不碰共享 dev 库 `testpilot` 的数据。
@@ -62,7 +64,7 @@
 
 **C. 沿用 `plan_execution_queue.resource_id` 装池 id** — 零新列。
 *代价*：毁掉那张表唯一有用的第二问。`resource_id` 现在装的是 `lk.subject_id`（被排队的对象，
-`services.py:4234`，台账 §6.5 修正②），MS 同位表的 `resourceId` 同样是**被排队的用例 id**；
+`services.py:4381`，台账 §6.5 修正②），MS 同位表的 `resourceId` 同样是**被排队的用例 id**；
 池是**投递级**事实（N 行共用一个），塞进逐行的 `resource_id` 会把两个不同层级压成同一格。排除。
 
 **⇒ 走 A。** 落点：池的身份进 `plan_record`（计划级设置）+ 进 `run_info`（投递级快照，键已预留），
@@ -86,9 +88,11 @@
    不存在 / 跨项目 / 已停用 → 400 三种人话分开；跨项目按「不存在」答，不泄漏别人的池存在性。
    **动这一格还要求 `resource:pool:read`**（条件性第二道 `ctx.require`：没动这一格的 PATCH
    不该因为缺这个位而 403）—— 否则一个看不见池的人可以把计划绑到任意池上。
-3. `plan_execute` 的 `_verify_pool` 落在**归档门之后、`_plan_links()` 之前**（现状：`services.py:4147` 取计划、
-   `:4148` 归档 409、`links` 在其后、`if links:` 在 `:4176`）。这个位置一次满足三件事：
-   一条不投、一份报告不生、`execution_times` 不加（`:4265` 那次 commit 之前抛穿即是全未发生，
+3. `plan_execute` 的 `_verify_pool` 落在**归档门之后、`_plan_links()` 之前**（现状锚点：`services.py` 里
+   `plan_execute` 函数体内 —— `p = await _plan(...)` 取计划在 `:4278`、`if p.archived:` 归档 409 在
+   `:4279-4280`、`pool = await _verify_pool(...)` 在 `:4292`、`links = await _plan_links(...)` 在 `:4296`、
+   `if links:` 在 `:4320`）。这个位置一次满足三件事：
+   一条不投、一份报告不生、`execution_times` 不加（`:4412` 那次 commit 之前抛穿即是全未发生，
    已核：`_plan` 到 commit 在同一条事务里）；**零关联计划**配了坏池也照样报错（否则它会 200/`submitted=0`，
    把一个坏配置说成「跑完了，只是没东西跑」）；且**归档永远优先于池**（归档是终态、不是配置能修的，
    那条 409 已有裁决钉着 ⇒ 归档 + 坏池回 409，这条顺序写进测试而不是留给运气）。
