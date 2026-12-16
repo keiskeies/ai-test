@@ -32,6 +32,10 @@
 //    （少哨兵=200 但一列没动，界面信了就是谎）；成功用**回包**写回本地（回包带落库后缀，
 //    画草稿原文=回显变异必红；updated_at 从「—」换成回包新值），**不重走 GET**；
 //    失败旧值留屏 + 原话错误条；「清空」走 summary:null 一支。
+// ⑰ S-2 / D683「本次执行」列：三种形状同时在屏上分得开 —— 有值（画短 id + 跳 #/reports/:id
+//    的新页签入口）/ 键缺失（0108 之前的后端，画「—」不崩）/ 键在场为 null（新后端答
+//    「这行没记下派发来的执行」，同样「—」）。空态那句话只许说这列记的是什么，不许挑原因、
+//    也不许说成「这个对象没跑过」（那是把不知道演成结论）。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -48,9 +52,9 @@ Object.defineProperty(window, "matchMedia", {
 import PlanReportDetailPage from "./planReportDetail";
 import { usePageMeta } from "../layout/pageMeta";
 import { useAuth } from "../auth/store";
-import type { components } from "../api/schema";
-
-type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
+// 明细形状从 api 层导（那是加宽后的唯一真相，含 S-2 / D683 的 dispatch_run_id）；
+// 页面与夹具各起一份 `components["schemas"]` 别名 = 夹具画的字段页面读不到也不红。
+import type { PlanReportItemOut } from "../api/plan";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
   my_role: "PROJECT_ADMIN", my_perms: ["*"] };
@@ -80,14 +84,22 @@ function report(over: Record<string, unknown> = {}) {
 function item(id: string, over: Partial<PlanReportItemOut> = {}): PlanReportItemOut {
   return { id, report_id: "r1", link_id: "lk-" + id, subject_type: "api_case", subject_id: "c1",
     subject_name: "登录用例", env_id: "e1", executed: true, executing: false, result: "passed",
-    created_at: null, updated_at: null, ...over };
+    created_at: null, updated_at: null, dispatch_run_id: null, ...over };
 }
 
+/** ⑰ 三种形状的 fixture（⑰ 里逐条说清各钉哪一句）：
+ *  IT1 / IT2 各带一条**互不相等**的 run id（同值的两行之间互换，渲染断言杀不死 ——
+ *  本文件 ③ 那条变异教训在这里同样成立），IT9 是键在场值为 null（新后端答「没记下」）。
+ *  id 长度刻意 > 8：短 id 与完整 id 两种画法才分得开（href 必须是完整的那一个）。 */
+const RUN_IT1 = "run-it-1-0000000000000000000000";
+const RUN_IT2 = "run-it-2-1111111111111111111111";
+
 // 明细 fixture：it1 正常 passed；it2 {executed:false, executing:true, result:"none"}——
-// 「跑着≠没跑过」那条谎的形状（⑤）；it9 env_id=null（⑬「沿用对象默认」腿）+ failed。
-const IT1 = item("it1", { created_at: "2026-11-20T12:00:00+08:00" });
+// 「跑着≠没跑过」那条谎的形状（⑤）；it9 env_id=null（⑬「沿用对象默认」腿）+ failed，
+// 且 dispatch_run_id 留 null（⑰ 的空态腿：键在场值为 null）。
+const IT1 = item("it1", { created_at: "2026-11-20T12:00:00+08:00", dispatch_run_id: RUN_IT1 });
 const IT2 = item("it2", { subject_id: "c2", subject_name: "下单用例", executed: false,
-  executing: true, result: "none" });
+  executing: true, result: "none", dispatch_run_id: RUN_IT2 });
 const IT9 = item("it9", { subject_id: "c9", subject_name: "退款用例", env_id: null,
   result: "failed" });
 /** 词表外的**结论**值（⑥b）：后端哪天加第五态，或这条明细被别的写入方写了个没见过的串。
@@ -121,6 +133,9 @@ interface Opts {
   /** ⑯ 报告 fixture 的 summary 字段覆盖。**键的在场与否**有意义：不传 = 回包缺键，
    *  传 null = 后端答「没写过」——两种形状前端画成一样是折叠，分开测才杀得死。 */
   summary?: string | null;
+  /** ⑰ 报告明细回包**去掉 dispatch_run_id 这个键**（0108 之前的后端形状：键根本不在，
+   *  而不是值为 null —— 后者是新后端答「这行没记下派发来的执行」，两件事）。 */
+  dispatchNoKey?: boolean;
   /** ⑯ PATCH /summary 的状态码覆盖（保存失败腿）。 */
   summaryFailStatus?: number;
 }
@@ -159,10 +174,17 @@ function mockBackend(over: Opts = {}) {
       if (over.emptyReport) return resp(200, { items: [], next_cursor: null, total: 0 });
       const items = cur === 3 ? [item("itZ", { subject_name: "第三页明细" })]
         : over.weirdResult ? [IT1, IT2, IT9, IT8] : [IT1, IT2, IT9];
+      // ⑰ 旧后端形状：整键不在场。刻意走 delete 而不是 `dispatch_run_id: undefined` ——
+      // 真后端的 JSON 线上本来就不会带 null 之外的「未定义」，桩要像真 fetch 那样说话。
+      const rows = items.map((it) => {
+        if (!over.dispatchNoKey) return it;
+        const { dispatch_run_id: _drop, ...rest } = it;
+        return rest;
+      });
       // ⑨ 的另一半：缺 total 键 → 分页器整块不渲染（正对照是默认腿的「共 137 条」在场）。
       return resp(200, over.itemsNoTotal
-        ? { items, next_cursor: null }
-        : { items, next_cursor: null, total: ITEMS_TOTAL });
+        ? { items: rows, next_cursor: null }
+        : { items: rows, next_cursor: null, total: ITEMS_TOTAL });
     }
     if (url.startsWith("/api/v1/plan-reports/r1/summary") && method === "PATCH") {
       // ⑯ 桩比真接口严格：哨兵不在场直接 422 形状回包——真后端 summary 缺省就是「不碰」，
@@ -262,6 +284,16 @@ function pager(): HTMLElement {
 }
 function clickPage(n: number): void {
   fireEvent.click(pager().querySelector(`.ant-pagination-item-${n} a`) as Element);
+}
+
+/** 可见 Tooltip 的文本（reportDetail.test.tsx:241 / reports.test.tsx:164 同款分工）：
+ *  antd 把弹层挂到 body 门户上，所以只能按「没被 hidden 的那一个」取，不能 getByText。 */
+const visibleTips = () => Array.from(
+  document.querySelectorAll(".ant-tooltip:not(.ant-tooltip-hidden) .ant-tooltip-inner"),
+).map((n) => n.textContent).join("|");
+function hoverTip(target: Element): void {
+  fireEvent.mouseOver(target);
+  fireEvent.mouseEnter(target);
 }
 
 describe("权限门（无 read 零请求；缺 delete 不渲染删除钮）", () => {
@@ -444,6 +476,59 @@ describe("明细诚实（⑤⑬⑪⑫）", () => {
     // 三行明细全钉：it1 有值走 fmtTime 换算，it2/it9 缺值画「—」（不是空串、不是编时刻）
     expect(screen.getAllByTestId("plan-report-item-created").map((n) => n.textContent))
       .toEqual(["2026-11-20 12:00:00", "—", "—"]);
+  });
+});
+
+describe("「本次执行」列（⑰ S-2 / D683：有值给入口，没值只说这列记的是什么）", () => {
+  it("⑰ 有值 → 短 id 上屏 + 入口 href 是完整 run id 的 #/reports/:id（新页签）", async () => {
+    mockBackend();
+    await renderSettled();
+    const link = screen.getByTestId("plan-report-item-dispatch-link-it1");
+    // 画的是短 id（与「对象 id」同一把尺子），但跳的是完整 id —— 截断串跳过去就是 404。
+    expect(link.textContent).toBe(RUN_IT1.slice(0, 8) + "…");
+    expect(link.getAttribute("href")).toBe("#/reports/" + RUN_IT1);
+    // 新页签：人正看着这份报告，链接不许把他从这里带走（StepCompareModal 同款取舍）。
+    expect(link.getAttribute("target")).toBe("_blank");
+    // 各行读各自的字段：把 render 改成恒读第一行，这一条就红（两值刻意不相等）。
+    expect(screen.getByTestId("plan-report-item-dispatch-link-it2").getAttribute("href"))
+      .toBe("#/reports/" + RUN_IT2);
+    // 正对照：有值的行**不该**挂着空态说明的可悬停壳。
+    expect(screen.getByTestId("plan-report-item-dispatch-it1").querySelector("a")).not.toBeNull();
+  });
+
+  it("⑰ 值为 null（新后端答「这行没记下派发来的执行」）→ 只有「—」，绝不编一个入口", async () => {
+    mockBackend();
+    await renderSettled();
+    const cell = screen.getByTestId("plan-report-item-dispatch-it9");
+    expect(cell.textContent).toBe("—");
+    expect(cell.querySelector("a")).toBeNull(); // 没有 id 可跳，编一个占位串就是把不知道演成有个执行
+    // 空态那句话在场，且它挡掉的正是最容易犯的那个误读。
+    hoverTip(cell.firstElementChild as Element);
+    await waitFor(() => expect(visibleTips()).toContain("派发的那次执行"));
+    expect(visibleTips()).toContain("不代表这个对象从没跑过");
+    // 这句话也不许挑原因（后端没给区分位，挑哪种都是编）：既没说「事后生成」，
+    // 也没说「这条关联没派发」。
+    expect(visibleTips()).not.toContain("事后");
+    expect(visibleTips()).not.toContain("未派发");
+  });
+
+  it("⑰ 键整个缺失（0108 之前的后端）→ 同样画「—」，页面照常渲染不崩", async () => {
+    mockBackend({ dispatchNoKey: true });
+    await renderSettled(); // renderSettled 自带 D127 绊线：崩在这一步也算红
+    const cell = screen.getByTestId("plan-report-item-dispatch-it1");
+    expect(cell.textContent).toBe("—");
+    expect(cell.querySelector("a")).toBeNull();
+    // 正对照：这一腿只有「本次执行」退化，别的列一个字没变（不是整列/整表塌了）。
+    expect(screen.getByTestId("plan-report-item-result-it1").textContent).toContain("通过");
+    expect(screen.getByTestId("plan-report-item-env-it1").textContent).toContain("e1");
+  });
+
+  it("⑰ 脚注说清这列记的是派发那天记下的，不是「最近一次」", async () => {
+    mockBackend();
+    await renderSettled();
+    const foot = screen.getByTestId("plan-report-detail-items").textContent ?? "";
+    expect(foot).toContain("为这条关联派发的那次执行");
+    expect(foot).toContain("不是「最近一次」");
   });
 });
 

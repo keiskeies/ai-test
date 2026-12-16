@@ -33,6 +33,12 @@
 //    缺位编辑器不渲染。编辑件与预览页共用 summaryTab 导出的 ReportSummaryBlock——
 //    三态文案与 PATCH 形状只有一份真相。保存成功后用 PATCH 回包写回本地 report
 //    （summary + updated_at），不重走 GET（裁定 5：回包就是新事实，再取一次是第二真相）。
+// ⑩ S-2 / D683「哪一次执行」：明细行的 dispatch_run_id 是后端从**投递当天的队列行**抄下来的
+//    观察事实（这条关联由哪条 run 跑出来的），不是「最近一次 run」那种要先定选择规则才有的
+//    指针——所以这一格有资格被画出来、也有资格被点走。null 有两种真话（这份报告没为这条关联
+//    派发执行 / 这条关联根本没被派发），后端在详情头上没给区分位，页面就**不猜是哪一种**，
+//    统一画「—」并说清这列记的是什么。跳的是报告中心那条 run（#/reports/:id，与 defects.tsx
+//    的现场报告入口同一个 reportHashUrl），新页签：人正看着这份报告，别把人带走。
 // 契约（nav.spec 将来钉）：根节点 data-testid="page-plan-report-detail" + PageHead 标题「计划报告详情」。
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -45,11 +51,11 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
 import PermEmpty from "../components/PermEmpty";
-import { planApi, type PlanReportOut } from "../api/plan";
+import { planApi, type PlanReportItemOut, type PlanReportOut } from "../api/plan";
 import { downloadBlob } from "../api/ImportWizard";
-import type { components } from "../api/schema";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
+import { reportHashUrl } from "../shared/defectDraft";
 import { LINK_RESULTS, SUBJECT_TYPES, vocabMeta } from "../shared/runVocab";
 import { ratePct } from "../shared/passRate"; // 同源理由见 planDetail.tsx 同处注释
 import { planDisplayMeta } from "./plans";
@@ -59,9 +65,9 @@ import ShareButton from "../ui/ShareButton";
 import { tpv } from "../theme";
 import { SkeletonDetail } from "../ui/Skeleton";
 
-// PlanReportOut 用 api/plan 的加宽版（含 D325 的 fake_error 真字段）——本页口径 ① 要求
-// 「每个数与页面上的每个数同源」，类型也同源一份，不在这里手写第二份契约。
-type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
+// PlanReportOut 与 PlanReportItemOut 都用 api/plan 的加宽版（前者含 D325 的 fake_error 真字段，
+// 后者含 S-2 / D683 的 dispatch_run_id）——本页口径 ① 要求「每个数与页面上的每个数同源」，
+// 类型也同源一份，不在这里手写第二份契约（api/plan.ts:92 就是这条规矩的出处）。
 
 /** 名单外的 id 截断显示（宁可生码，不留白、不编名——schedules.tsx / planDetail.tsx 同款）。 */
 function shortId(id: string): string {
@@ -78,6 +84,12 @@ function EchoBlock({ text, testid }: { text: string; testid?: string }) {
 
 /** 「沿用对象默认」的人话：env_id 为空 ≠「无环境」（口径 ④）。 */
 const ENV_INHERIT = "沿用对象默认";
+
+/** 「本次执行」为「—」时的那句话（口径 ⑩）。刻意只说这列记的是什么 + 明确挡掉那个
+ *  最容易犯的误读（「—」≠ 这个对象没跑过），**不挑**是「这份报告没派发」还是
+ *  「这一行记下得比这列更早」——后端在明细上没给区分位，页面猜哪一种都是编。 */
+const NO_DISPATCH_RUN = "这一格记的是这份报告为这条关联派发的那次执行。"
+  + "画「—」只说明这一行没记下派发来的执行，不代表这个对象从没跑过。";
 
 // ── 明细结论单元（口径 ③ 的渲染落点） ────────────────────────────────────────
 
@@ -217,6 +229,32 @@ function Detail() {
             </Tooltip>;
         return <span data-testid={"plan-report-item-env-" + r.id}>{label}</span>;
       } },
+    { title: "本次执行", key: "dispatch_run", width: 120,
+      // 120 不是拍的：与上面「对象 id」同宽 —— 这一格画的是同一类东西（uuid4 截到 8 位 + 省略号），
+      // 同一张表里两个短 id 列给两把尺子，人就得多对一次眼；类名也跟它一致（tp-mono tp-text-xs）。
+      // 真浏览器量过（1792 / 1280 / 1024 三档，夹具让三种形状同时在屏上）：短 id 文字实测 54px，
+      // 列宽 120 下不折行、不被裁；表头「本次执行」四字也不截断。可见列 6 列（≤ 8 的上限），
+      // 三档横向溢出都是 0。新增这 120px 在 1280 及以上全部由唯一没有 width 的「对象」列吸收
+      // （实测 1792 档 856→736、1280 档 344→224）；再窄下去 antd 会连定宽列一起缩
+      // （1024 档这一列实测 96px、「快照时间」117px，文字仍不截断）——那是这张表本来的行为，
+      // 不是我这一列带来的：摘掉本列重量的基线同样缩（对象列 344→127）。
+      render: (_: unknown, r) => (
+        // 口径 ⑩：有值就给出入口（新页签，别把人从这份报告带走），没值只画「—」+ 说明，
+        // 不画短 id —— 没有 id 可画，编一个占位串就是把「不知道」演成「有个执行」。
+        <span data-testid={"plan-report-item-dispatch-" + r.id}>
+          {r.dispatch_run_id ? (
+            <Typography.Link className="tp-mono tp-text-xs" target="_blank" rel="noopener noreferrer"
+              data-testid={"plan-report-item-dispatch-link-" + r.id}
+              href={"#" + reportHashUrl(r.dispatch_run_id)}>
+              {shortId(r.dispatch_run_id)}
+            </Typography.Link>
+          ) : (
+            <Tooltip title={NO_DISPATCH_RUN}>
+              <Typography.Text className="tp-text-sm" type="secondary">—</Typography.Text>
+            </Tooltip>
+          )}
+        </span>
+      ) },
     { title: "快照时间", dataIndex: "created_at", key: "created_at", width: 150,
       render: (v: string | null) => (
         <Typography.Text className="tp-text-sm" data-testid="plan-report-item-created">
@@ -378,6 +416,7 @@ function Detail() {
           <Typography.Text className="tp-cardfoot-note tp-text-sm" type="secondary">
               明细走页码窗口（序 = link_id 升序，与详情内联 items 同源同序）；「生成时结论」来自
               快照副本，不回查实时状态——「执行中」来自 executing 布尔，不混进结论词表。
+              「本次执行」是这份报告为这条关联派发的那次执行（派发当天记下的，不是「最近一次」）。
           </Typography.Text>
           <ListPager current={current} pageSize={pageSize} total={total}
             onPage={setCurrent} onPageSize={setPageSize} />

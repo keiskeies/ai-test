@@ -95,7 +95,15 @@ export type PlanReportOut = components["schemas"]["PlanReportOut"]
   & PlanFakeErrorField
   & PlanCancelledField
   & PlanSummaryField;
-type PlanReportItemOut = components["schemas"]["PlanReportItemOut"];
+/** S-2 / D683：这条明细所依据的那次执行（后端 plan_report_item.dispatch_run_id，迁移 0108）。
+ *  生成物没有这一键（gen:api 本刀禁跑，会自起后端抢业主 :8321），按 D279 同款手写交集补齐。
+ *  刻意**给** `?`（与上面三个数字字段相反）：后端出参恒有这一键、值可为 null，但旧的后端
+ *  还没上 0108 时整个键都不存在 —— 那一格画「—」是真话，画 `undefined` 或崩了才是假话。
+ *  口径（依据写在后端 models.py 的 PlanReportItem.dispatch_run_id 上）：值是从投递当天的队列行
+ *  抄下来的观察事实，不是「最近一次 run」那种需要选择规则的指针；因此 null 有两种真话
+ *  （这份报告没为这条关联派发任何执行 / 这条关联压根没被派发），界面上合成一句不猜原因的话。 */
+export type PlanReportDispatchField = { dispatch_run_id?: string | null };
+export type PlanReportItemOut = components["schemas"]["PlanReportItemOut"] & PlanReportDispatchField;
 /** D230 导出载体（content = 自包含 HTML 文本；由前端 downloadBlob 落地为文件）。 */
 type PlanReportExport = { filename: string; media_type: string; content: string; item_count: number };
 export type PlanStatusOut = components["schemas"]["PlanStatusOut"]
