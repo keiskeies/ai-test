@@ -37,6 +37,12 @@
 // ⑨b 生成报告：POST body 恰好 {project_id}，成功后重拉列表（不本地插行）。
 // ⑲ D225 执行计划：POST body 恰好 {project_id, plan_id}；回执逐条列「已投递/原因」，
 //    跳过原因是后端原话；成功后状态与关联各重取；归档计划与 READONLY 都不摆执行钮。
+// ⑳ R-6 接线（**翻掉 ⑲ 的「点一下就 POST」**）：那颗钮现在开的是**执行配置弹窗**（不是
+//    二次确认框）——钮本身零 POST；「保存并执行」⇒ 先 PATCH 池再 POST，顺序与两条 body
+//    逐字段（POST 仍恰好 {project_id, plan_id}，一个字节都不许多）；取消 ⇒ execute 零调用
+//    （等一拍再断，同 tick 断是恒真）；PATCH 被拒 ⇒ 原话留屏可重试且绝不 POST；池没改
+//    ⇒ 零 PATCH；池走 resource:pool:read（缺位不渲染选择器、零池请求）、执行走
+//    testplan:plan:execute（两位各管各的）；池 PATCH 不抹掉关注两问。
 // ㉑ G02 类型页签（本轮）：五个 MS 页签共用一份实现；词表配对与键序走源码抠取门
 //    （后端 PLAN_CASE_TYPE_TABS 是唯一真相，adb_case 故意不在词表）；页签懒挂——进页
 //    /cases 与 /report-preview 零请求；关键词回车提交才发且恰好一条（每敲一发一条必红）；
@@ -220,7 +226,25 @@ interface Opts {
   summary?: string | null;
   /** ㉓ PATCH /plan-reports/r1/summary 的状态码覆盖（保存失败腿）。 */
   summaryFailStatus?: number;
+  /** R-6：PATCH /plans/p1（执行配置弹窗存池）的状态码覆盖（保存失败腿）。
+   *  池清单本身取失败那一档**不在这里加旋钮** —— 那是弹窗自己的三态，
+   *  已由 runConfigModal.test.tsx 第 4 条腿钉过；接线层重复一遍只会多一把尺子。 */
+  poolPatchStatus?: number;
 }
+
+// R-6：弹窗池清单 fixture（`enabled_only=true` 那一趟的返回；api/platformOps.ts Pool 镜像）。
+const POOLS = [
+  { id: "pool-1", project_id: "p1", name: "本地池", kind: "local", description: null,
+    capacity: 4, enabled: true, created_by: "u1", created_at: null, updated_at: null },
+  { id: "pool-2", project_id: "p1", name: "远端池", kind: "api", description: null,
+    capacity: 8, enabled: true, created_by: "u1", created_at: null, updated_at: null },
+];
+// R-6：PATCH 池配置的回包 updated_at 与 plan() 的 created_at 不同值 —— 「画回包」与
+// 「回显草稿」分得开；同时它必须**不带** followed/follower_count（真后端 plan_update
+// 不回答关注两问，接线处若整块覆盖就会把星标抹掉，那条由 R-6 ④ 钉）。
+const POOL_PATCHED_AT = "2026-12-16T09:30:00+08:00";
+// R-6：PATCH 被拒时的后端原话（独特到不可能被硬编码）。
+const POOL_PATCH_FAIL_RAW = "资源池不存在或已停用（跨项目同码，码 0xr6pool）";
 
 // D206：执行人下拉的成员名单（GET /projects/p1/members）。
 const MEMBERS = [
@@ -228,12 +252,14 @@ const MEMBERS = [
   { user_id: "u2", account: "lisi", name: "李四", role_code: "MEMBER", role_name: "成员" },
 ];
 
-function mockBackend(over: Opts = {}) {
+function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
   calls.length = 0;
   let planFailed = false;
   let statusFailed = false;
   let casesFailed = false; // casesFail 的「已失败过一次」闩：第二次放行，供原地重试腿验证恢复
-  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  // 返回 handler 给「要改写某一条请求」的腿复用（⑳d2 只接管 PATCH，其余原样转发），
+  // 免得那种腿自己抄一份桩 —— 抄一份就等于多一把会和主桩漂移的尺子。
+  const handler = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -406,6 +432,28 @@ function mockBackend(over: Opts = {}) {
     if (url === "/api/v1/plans/p1/functional-cases/execute" && method === "POST") {
       return resp(200, { ok: true });
     }
+    // R-6：执行配置弹窗的池清单（runConfigModal 只按 enabled_only=true 取「可用池」）。
+    if (url.startsWith("/api/v1/resource-pools?") && method === "GET") {
+      return resp(200, { items: POOLS, next_cursor: null });
+    }
+    // R-6：存池（PATCH /plans/p1，来自弹窗的「保存并执行」）。桩比真后端严格：没有
+    // resource_pool_set 哨兵 ⇒ 这一列根本不会被改，真后端是「200 + 一列没动」的静默谎，
+    // 这里让它当场 422（㉓ summary 桩同一条尺子）。
+    // 回包**故意不带 followed / follower_count**：plan_update 回执是 PlanOut，不回答关注
+    // 两问（archive 那条注释点过同一位风险）——接线若整块覆盖 plan，星标会被抹成未关注。
+    if (url.startsWith("/api/v1/plans/p1") && method === "PATCH") {
+      if (over.poolPatchStatus) {
+        return resp(over.poolPatchStatus, { code: "pool_unavailable",
+          message: POOL_PATCH_FAIL_RAW, details: {} });
+      }
+      const b = (body ?? {}) as Record<string, unknown>;
+      if (b.resource_pool_set !== true) {
+        return resp(422, { code: "resource_pool_sentinel_missing",
+          message: "PATCH 缺 resource_pool_set 哨兵：这一列不会被改（200 也不代表写了）", details: {} });
+      }
+      return resp(200, plan({ resource_pool_id: (b.resource_pool_id as string | null | undefined) ?? null,
+        updated_at: POOL_PATCHED_AT }));
+    }
     // D225：执行计划逐条回执（一条投出去 + 两条如实跳过，跳过原因必须是后端给的人话）。
     if (url === "/api/v1/plans/p1/execute" && method === "POST") {
       return resp(200, {
@@ -502,7 +550,9 @@ function mockBackend(over: Opts = {}) {
       });
     }
     throw new Error("未 mock 的请求: " + method + " " + url);
-  }) as unknown as typeof fetch;
+  };
+  global.fetch = vi.fn(handler) as unknown as typeof fetch;
+  return handler;
 }
 
 // vitest 无 globals ⇒ RTL 自动 cleanup 不注册：两头各清一次（plans.test.tsx:129-137 同款）。
@@ -1354,7 +1404,11 @@ describe("D225 执行计划", () => {
     renderPage();
     const statusBefore = calls.filter((c) => c.url.includes("/plans/p1/status")).length;
     const linksBefore = calls.filter((c) => c.url.includes("/case-links")).length;
+    // R-6 翻面：这颗钮不再自己投递，先把配置弹窗打开、在里面点「保存并执行」。
+    // 池没改动过 ⇒ 不 PATCH（下面 ⑳b 专钉 PATCH 那条腿）。
     fireEvent.click(await screen.findByTestId("plan-detail-execute"));
+    await screen.findByTestId("plan-run-config-pool");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
 
     const modal = await screen.findByTestId("plan-execute-modal");
     await waitFor(() => expect(within(modal).getByText("已投递 1 条，2 条未投递")).not.toBeNull());
@@ -1382,6 +1436,299 @@ describe("D225 执行计划", () => {
     await waitFor(() => expect(screen.getByTestId("plan-detail-status-card")).not.toBeNull());
     expect(screen.queryByTestId("plan-detail-execute")).toBeNull();
     expect(screen.queryByTestId("plan-detail-archive")).toBeNull();
+  });
+
+  // ── R-6 Task 6：那颗钮改开**执行配置弹窗**（不是执行确认框）───────────────────
+  // 上面那条「点一下就直接 POST」的形状已经翻面：现在 POST 发生在弹窗里点「保存并执行」
+  // **之后**，而且弹窗会先 PATCH 池。这个弹窗是**配置入口**，不是二次确认框 —— 所以这里
+  // 钉的是「钮不再自己 POST」+「取消真的不投递」+「POST body 一个字节都没变」三件事。
+  // testid 一枚都不新增：打开动作发生在既有的 plan-detail-execute 上，弹窗内部那 15 枚
+  // 全是 Task 5 已有的（runConfigModal.tsx）。
+  //
+  // **这里不拿 DOM 消失当「弹窗已关」的证据**：jsdom 里 rc-motion 的动画永远不结束，
+  // antd 关掉后 `.ant-modal` 一直带着 `ant-zoom-leave` 留在 DOM 里（实测：cancel 后 400ms
+  // `plan-run-config-ok` 仍数得到 1 枚）。所以「关了吗 / 有没有叠两扇窗」这类问题在下面
+  // 全部改钉**行为**（还投不投、再开还能不能走通），而「onClose 是否同步置 false」由
+  // 最后那条源码门钉 —— 手法与本文件 ㉑ 的 PLAN_TYPE_TABS 抠取门同款（读源码文本，不比记忆）。
+
+  /** 点「执行计划」并等配置弹窗渲染完。等**内容**而不是等外壳：expectPool=true 等池选择器
+   *  （隐含池清单已回、已预选）；false 用于无 resource:pool:read 那一腿 —— 那里选择器整块
+   *  不渲染，等它就永远超时，所以等**恒在场**的「执行模式」只读文本。 */
+  async function openRunConfig(expectPool: boolean): Promise<void> {
+    fireEvent.click(await screen.findByTestId("plan-detail-execute"));
+    await screen.findByTestId(expectPool ? "plan-run-config-pool" : "plan-run-config-mode-value");
+  }
+
+  const posts = () => calls.filter((c) => c.url === "/api/v1/plans/p1/execute" && c.method === "POST");
+  const poolPatches = () => calls.filter((c) => c.method === "PATCH" && c.url === "/api/v1/plans/p1");
+
+
+  it("⑳ 点「执行计划」只打开配置弹窗：POST execute 零调用（弹窗开着 ≠ 已投递）", async () => {
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    expect(screen.getByTestId("plan-run-config-modal")).toBeTruthy();
+    // 正对照：弹窗里**确实**有把手能触发执行 —— 缺席断言没有把「弹窗压根没渲染」冒充成功
+    expect(screen.getByTestId("plan-run-config-ok")).toBeTruthy();
+    expect(screen.getByTestId("plan-run-config-cancel")).toBeTruthy();
+    expect(screen.getByTestId("plan-run-config-pool")).toBeTruthy();
+    // 一条 execute 都没有（真红在「按钮还是当场 POST」的旧形状上）。
+    expect(posts()).toHaveLength(0);
+    // 回执层也不该在场：没投递过就没有回执可画
+    expect(screen.queryByTestId("plan-execute-modal")).toBeNull();
+  });
+
+  it("⑳b 弹窗里改绑并点「保存并执行」：PATCH 先于 POST，两条 body 逐字段；回执与重取照常", async () => {
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    // 池选择器预选 = 计划现值（fixture 没绑池 ⇒ 没预选）。改绑到 pool-2 才会真发 PATCH。
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");
+    const statusBefore = calls.filter((c) => c.url.includes("/plans/p1/status")).length;
+    const linksBefore = calls.filter((c) => c.url.includes("/case-links")).length;
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+
+    const modal = await screen.findByTestId("plan-execute-modal");
+    await waitFor(() => expect(within(modal).getByText("已投递 1 条，2 条未投递")).not.toBeNull());
+    // 两条请求各恰好一条（PATCH 多一条 = 接线自己又存了一回；POST 多一条 = 双投）
+    expect(poolPatches()).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
+    // 顺序是本卡的骨架：池没存上就投递 = 拿旧配置跑（Task 5 文件头那条「绝对反面」）
+    expect(calls.indexOf(posts()[0])).toBeGreaterThan(calls.indexOf(poolPatches()[0]));
+    // 线上 body 逐字段：**POST 一个字节都没动**（弹窗只负责先 PATCH 池；夹带池 id 必红）
+    expect(poolPatches()[0].body).toEqual({
+      project_id: "p1", resource_pool_set: true, resource_pool_id: "pool-2" });
+    expect(posts()[0].body).toEqual({ project_id: "p1", plan_id: "p1" });
+    // 回执逐条列结果 / 跳过原因是后端原话（D225 那半口径随接线搬到这里，一处都不许丢）
+    expect(within(modal).getByText(/接口用例尚无独立执行引擎/)).not.toBeNull();
+    expect(within(modal).getByText(/功能用例是人工执行/)).not.toBeNull();
+    expect(within(modal).getByText("结算主链路")).not.toBeNull();
+    // 投递后状态卡与关联表都要重取（不是本地插一行）
+    await waitFor(() => expect(calls.filter((c) => c.url.includes("/plans/p1/status")).length)
+      .toBeGreaterThan(statusBefore));
+    await waitFor(() => expect(calls.filter((c) => c.url.includes("/case-links")).length)
+      .toBeGreaterThan(linksBefore));
+    // 回执层的关闭把手照旧：唯一契约是「存在且点了不炸」（见上面那段「不看 DOM 消失」）
+    fireEvent.click(screen.getByTestId("plan-execute-close"));
+    expect(screen.getByTestId("plan-execute-close")).toBeTruthy();
+  });
+
+  it("⑳c 取消 ⇒ execute 零调用；等一拍再断；取消后重开仍能走完整链路", async () => {
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    fireEvent.click(screen.getByTestId("plan-run-config-cancel"));
+    // **真等一拍**再断零调用：同一 tick 里断是恒真（POST 在 Promise 链后面，取消的 setState
+    // 也还没跑完 effect）。100ms 足够那条 .then 落地——如果接线写错，它一定已经发出去了。
+    await new Promise((r) => setTimeout(r, 100));
+    expect(posts()).toHaveLength(0);
+    // 取消也不该留下一份空回执：回执只由真投递产生
+    expect(screen.queryByTestId("plan-execute-modal")).toBeNull();
+    // 取消没把状态搞坏：再开 → 改绑 → 执行，链路完整（这条同时是上面那条零调用的正对照：
+    // 同一条路能走通 ⇒ 上一句的「没投出去」是取消造成的，不是弹窗坏了/按钮死了）
+    await openRunConfig(true);
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("本地池（本地）");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(poolPatches()[0].body).toEqual({
+      project_id: "p1", resource_pool_set: true, resource_pool_id: "pool-1" });
+    expect(screen.getByTestId("plan-execute-modal")).toBeTruthy();
+  });
+
+  it("⑳d PATCH 被拒 ⇒ 绝不 POST（原话留屏可重试）；取消 ⇒ 既不 POST 也不重取", async () => {
+    mockBackend({ poolPatchStatus: 503 });
+    renderPage();
+    await openRunConfig(true);
+    const statusBefore = calls.filter((c) => c.url.includes("/plans/p1/status")).length;
+    const linksBefore = calls.filter((c) => c.url.includes("/case-links")).length;
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    // 后端原话逐字上屏（翻译/编一句「保存失败」必红），窗口不关、可重试
+    await waitFor(() => expect(screen.getByTestId("plan-run-config-save-error")).not.toBeNull());
+    expect(screen.getByTestId("plan-run-config-save-error").textContent).toContain(POOL_PATCH_FAIL_RAW);
+    // 这条腿的靶心：配置没存上**不许**顺手投出去。POST 只在 onRun 之后发生，而 PATCH 失败
+    // 时 catch 里根本不调 onRun（runConfigModal.tsx:211）——只有接线处钉得到。
+    expect(posts()).toHaveLength(0);
+    expect(screen.queryByTestId("plan-execute-modal")).toBeNull();
+    // 取消：aliveRef 那一侧的「不回调」到这里才变成「不 POST / 不重取」
+    fireEvent.click(screen.getByTestId("plan-run-config-cancel"));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(posts()).toHaveLength(0);
+    expect(calls.filter((c) => c.url.includes("/plans/p1/status")).length).toBe(statusBefore);
+    expect(calls.filter((c) => c.url.includes("/case-links")).length).toBe(linksBefore);
+  });
+
+  it("⑳d2 PATCH 还在飞的时候点取消 ⇒ 回来后既不 POST 也不重取（C-2 在接线这一侧的实体）", async () => {
+    // Task 5 的 aliveRef 只保证弹窗不再回调 onRun；「不回调 ⇒ 不 POST」住在接线处。
+    // 要让这条真能红，PATCH 必须**真的在飞**：接管那一条 fetch、先不给 resolve，在里面
+    // 点取消，再放行 ⇒ 若 onClose 没把 open 同步关掉，弹窗的 aliveRef 仍是 true，
+    // onRun 会被回调、POST 会发出去（这条就红）。其余请求原样转给主桩（不抄第二把尺子）。
+    const handler = mockBackend();
+    let release: (() => void) | null = null;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if ((init?.method ?? "GET").toUpperCase() === "PATCH" && url === "/api/v1/plans/p1") {
+        calls.push({ url, method: "PATCH",
+          body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return await new Promise<Response>((res) => {
+          release = () => res({ ok: true, status: 200,
+            json: async () => plan({ resource_pool_id: "pool-2" }) } as unknown as Response);
+        });
+      }
+      return handler(input, init);
+    }) as unknown as typeof fetch;
+    renderPage();
+    await openRunConfig(true);
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");
+    const statusBefore = calls.filter((c) => c.url.includes("/plans/p1/status")).length;
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1)); // PATCH 已上路且没回
+    fireEvent.click(screen.getByTestId("plan-run-config-cancel"));
+    await new Promise((r) => setTimeout(r, 20)); // 让取消的 setState 走完 effect（aliveRef 置 false）
+    (release as unknown as () => void)(); // 放行：PATCH 现在才成功
+    await new Promise((r) => setTimeout(r, 120));
+    expect(posts()).toHaveLength(0);
+    expect(calls.filter((c) => c.url.includes("/plans/p1/status")).length).toBe(statusBefore);
+  });
+
+  it("⑳e 池没改动过就直接执行 ⇒ 零 PATCH；POST body 仍恰好 {project_id, plan_id}", async () => {
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(posts().length).toBe(1));
+    // 无池读位的人选择器不渲染、值恒等于初值 ⇒ 没改就不 PATCH，否则去撞后端
+    // plan_update 里**条件性**的 resource:pool:read（services.py:1084-1087）
+    expect(poolPatches()).toHaveLength(0);
+    expect(posts().map((c) => c.body)).toEqual([{ project_id: "p1", plan_id: "p1" }]);
+  });
+
+  it("⑳f 池走**读位**、执行走**执行位**：缺 :execute ⇒ 钮不摆且池请求一条不发；缺 :update ⇒ 后端拒了也不 POST", async () => {
+    // 后端两处门是两位：plan_update 里带 resource_pool_set 才 require resource:pool:read
+    // （services.py:1084-1087），plan_execute 要 testplan:plan:execute ⇒ 接线不许拿一个位
+    // 当另一个用（拿 :execute 去门池那一格 = 持执行位的人能改池绑定）。
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["testplan:plan:read", "resource:pool:read", "-system:*"] } });
+    mockBackend();
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("plan-detail-status-card")).not.toBeNull());
+    expect(screen.queryByTestId("plan-detail-execute")).toBeNull(); // 缺 :execute ⇒ 不摆钮
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls.filter((c) => c.url.startsWith("/api/v1/resource-pools"))).toHaveLength(0);
+    // 正对照：同一角色只多一枚 :execute 就能开窗、池清单真发一条 —— 上面那条零请求
+    // 不是「整页没跑」，也不是弹窗自己偷偷读身份（它只吃父级传的 perms）。
+    // cleanup() 是必需的：antd 关窗只是动画，前一棵树的 plan-detail-execute 会留在 DOM 里
+    // 让 findByTestId 报 multiple（同上面「不看 DOM 消失」那段，1224 行排序那条同款手法）。
+    cleanup();
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["testplan:plan:read", "testplan:plan:execute", "resource:pool:read", "-system:*"] } });
+    mockBackend();
+    renderPage();
+    await openRunConfig(true);
+    expect(calls.filter((c) => c.url.startsWith("/api/v1/resource-pools"))).toHaveLength(1);
+    // 再缺一枚 :update（连起来读：池能读、能动、能执行，但改不了计划配置）：钮照摆（执行位齐），
+    // 池那一格照渲染；点执行 ⇒ 由后端拒，前端不自己演「保存失败」，也绝不 POST
+    cleanup();
+    useAuth.setState({ project: { ...PROJECT, my_role: "MEMBER",
+      my_perms: ["testplan:plan:read", "testplan:plan:execute", "resource:pool:read",
+        "-testplan:plan:update", "-system:*"] } });
+    mockBackend({ poolPatchStatus: 403 });
+    renderPage();
+    await openRunConfig(true);
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("plan-run-config-save-error")).not.toBeNull());
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("⑳g 无 resource:pool:read：选择器不渲染、零池请求，执行照常，关注两问不动", async () => {
+    // 只显式拒掉池那一族（matchPerm 的显式拒绝优先于正通配，见 auth/perms.ts）：其余位一个
+    // 都不动 ⇒ 这一腿钉的只有「池的读位」这一件事，不会顺手把 env/link/report 的取数也关掉。
+    useAuth.setState({ project: { ...PROJECT, my_perms: ["*", "-resource:pool:*"] } });
+    mockBackend();
+    await renderSettled();
+    expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("0 人关注");
+    fireEvent.click(screen.getByTestId("plan-detail-follow"));
+    await waitFor(() => expect(screen.getByTestId("plan-detail-follow")
+      .getAttribute("data-followed")).toBe("true"));
+    expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("3 人关注");
+    await openRunConfig(false);
+    expect(screen.queryByTestId("plan-run-config-pool")).toBeNull();
+    expect(screen.getByTestId("plan-run-config-pool-note").textContent)
+      .toContain("resource:pool:read");
+    expect(calls.filter((c) => c.url.startsWith("/api/v1/resource-pools"))).toHaveLength(0);
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(posts().length).toBe(1));
+    // 池没改（也没池可改）⇒ 零 PATCH，所以去撞后端那道条件性 resource:pool:read 的是 0 次
+    expect(poolPatches()).toHaveLength(0);
+    expect(screen.getByTestId("plan-detail-follow").getAttribute("data-followed")).toBe("true");
+    expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("3 人关注");
+  });
+
+  it("⑳g2 真发出去一次池 PATCH ⇒ 回包整块覆盖会把关注两问抹掉（必须 merge，不是替换）", async () => {
+    // 权限用默认 PROJECT（`*`）：这一腿只管「PATCH 回包怎么合进本地 plan」，
+    // 不再顺手改别的位 —— renderSettled 的扇出断言要求 link/report/env 三族读位都在。
+    mockBackend();
+    await renderSettled();
+    fireEvent.click(screen.getByTestId("plan-detail-follow"));
+    await waitFor(() => expect(screen.getByTestId("plan-detail-follow")
+      .getAttribute("data-followed")).toBe("true"));
+    expect(screen.getByTestId("plan-detail-follower-count").textContent).toContain("3 人关注");
+    await openRunConfig(true);
+    openSelectByTestId("plan-run-config-pool");
+    await clickOption("远端池（接口）");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1));
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect((screen.getByTestId("plan-detail-follower-count").textContent ?? "")).toContain("3 人关注");
+    expect(screen.getByTestId("plan-detail-follow").getAttribute("data-followed")).toBe("true");
+  });
+
+  // ── 源码门：onClose / onRun 必须**同步**把 open 置 false ──────────────────────
+  // 「同步」这件事在 jsdom 里没有任何运行时痕迹（React 的 setState 与 .then 里的 setState
+  // 渲染出来的 DOM 一模一样），所以只能按源码文本钉 —— 手法同本文件 ㉑ 的 PLAN_TYPE_TABS
+  // 抠取门（读源码，不比记忆；读不到就抛，静默跳过的契约测试等于没有契约）。
+  // 钉的是**调用点**而不是函数体：只许 `setRunCfgOpen(false); void executePlan();` 这种
+  // 前后相邻的两条语句，`.then(...)` / `await` 之后再关窗一律红。
+  // 为什么值得钉：弹窗的 aliveRef（Task 5 的 C-2）认的是 props.open —— open 还挂着就等于
+  // 它永远觉得自己活着，「PATCH 回来时用户已取消 ⇒ 不再回调 onRun」变成纸面保护；
+  // 双击那颗钮也会两趟都投出去。运行时侧的近似证据在 ⑳d2。
+  it("⑳h 源码门：那颗钮只开窗；onRun 在调 executePlan 之前同步关窗；POST body 两键", () => {
+    const src = readSrc(join(HERE, "planDetail.tsx"), "接线页 planDetail.tsx");
+    // 注释里出现 await / then 是常事（本卡自己就在注释里写这两个词），判定前先把行注释抠掉，
+    // 否则这条门会因为「解释为什么不许 await」而红 —— 那是把门修成了噪音。
+    const code = (s: string): string => s.split("\n")
+      .map((l) => l.replace(/\/\/.*$/, ""))
+      .join("\n");
+    // 1) 那颗钮只开窗，不许直接投（钮本身与 testid 由 ⑳/⑳b 的运行时腿钉，这里只钉 onClick 去哪）
+    const btn = code(src).match(/data-testid="plan-detail-execute"[\s\S]{0,200}?onClick=\{([^}]*)\}/);
+    if (!btn) throw new Error("planDetail.tsx 里抠不出 plan-detail-execute 的 onClick——挪走/改名要跟进");
+    expect(btn[1]).toContain("setRunCfgOpen(true)");
+    expect(btn[1]).not.toContain("executePlan");
+    // 2) onRun 的函数体：关窗必须排在 executePlan 之前，且中间不许有 await / .then
+    const runFn = code(src).match(/function runFromConfig\(\): void \{([\s\S]*?)\n {2}\}/);
+    if (!runFn) throw new Error("抠不出 runFromConfig 的函数体——改名/挪走要跟进");
+    const body = runFn[1];
+    const iClose = body.indexOf("setRunCfgOpen(false)");
+    const iExec = body.indexOf("executePlan");
+    expect(iClose).toBeGreaterThanOrEqual(0);
+    expect(iExec).toBeGreaterThan(iClose);
+    expect(body.slice(0, iExec)).not.toMatch(/\bawait\b|\bthen\s*\(/);
+    // 3) onClose 同样只关窗，不许顺带投递、也不许把关窗挂到 Promise 后面
+    const close = code(src).match(/<RunConfigModal[\s\S]*?onClose=\{([^}]*)\}/);
+    if (!close) throw new Error("抠不出 RunConfigModal 的 onClose——弹窗接线被改形状了");
+    expect(close[1]).toContain("setRunCfgOpen(false)");
+    expect(close[1]).not.toMatch(/\bthen\s*\(|executePlan|runFromConfig/);
+    // 4) POST 的 body 只有接线这一处，且两个键都不许多（附注：一个字节都不许动）
+    const exec = code(src).match(/planApi\.execute\(([\s\S]*?)\)/);
+    if (!exec) throw new Error("抠不出 planApi.execute 的调用——POST 挪走了要跟进");
+    expect(exec[1].replace(/\s+/g, "")).toBe("plan.id,{project_id:projectId,plan_id:plan.id}");
   });
 });
 

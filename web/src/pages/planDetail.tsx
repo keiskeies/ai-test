@@ -63,6 +63,9 @@ import BugsTab from "./planDetail/bugsTab";
 import ReportsTab from "./planDetail/reportsTab";
 import CaseTypeTab, { PLAN_TYPE_TABS } from "./planDetail/caseTabs";
 import SummaryTab from "./planDetail/summaryTab";
+// R-6：执行配置弹窗（执行钮的那一跳改到这里；execModal.tsx 里的 FuncExecModal 是**功能用例**
+// 的执行弹窗，与本卡无关，别混用）。
+import { RunConfigModal } from "./planDetail/runConfigModal";
 import { EchoBlock } from "./planDetail/cells";
 import ModalShell from "../ui/ModalShell";
 import { SkeletonDetail } from "../ui/Skeleton";
@@ -101,6 +104,9 @@ function Detail() {
   // 这里只报「投出去几条、几条没投出去及原因」，跑的结果去报告中心看。
   const [execResult, setExecResult] = useState<PlanExecuteResult | null>(null);
   const [execBusy, setExecBusy] = useState(false);
+  // R-6：执行配置弹窗（./planDetail/runConfigModal）的开合。它是**执行前的配置入口**，
+  // 不是确认框——见下面 executePlan 的注释。
+  const [runCfgOpen, setRunCfgOpen] = useState(false);
 
   // 页签重取信号：页头「刷新」与「执行计划」都只 +1，不去调页签内部的 load*。
   // 这是页签与页体之间唯一的「请重取」通道——传函数就等于把页签的取数又搬回页体。
@@ -133,8 +139,11 @@ function Detail() {
   }, [projectId, id]);
   useEffect(() => { if (mayRead) void loadStatus(); }, [mayRead, loadStatus]);
 
-  // D225：执行计划。不弹二次确认——动作可逆（最多是多跑了几个 run，重跑是常态），
-  // 且回执会把「投了谁/没投谁」全列出来，确认框只会挡住真正的信息。
+  // D225：执行计划。**这条路前面没有二次确认框**：动作可逆（最多是多跑了几个 run，重跑是
+  // 常态），且回执会把「投了谁/没投谁」全列出来，确认框只会挡住真正的信息。
+  // R-6 之后那颗钮开的是**执行配置弹窗**（./planDetail/runConfigModal）——它是改「这次绑哪个
+  // 资源池」的**配置入口**，不是确认框：取消 = 一条请求都不发（runConfigModal 的 aliveRef
+  // 只管「不再回调 onRun」，「不回调 ⇒ 不 POST」这件事住在下面这条接线上）。
   async function executePlan(): Promise<void> {
     if (!plan || execBusy) return;
     setExecBusy(true);
@@ -146,6 +155,17 @@ function Detail() {
       bumpRefresh();
     } catch { /* toast 已在 client 弹（403/404/409 都是后端原话） */ }
     finally { setExecBusy(false); }
+  }
+
+  // R-6：那颗钮只开窗，不投递。POST 只在弹窗里点「保存并执行」且池 PATCH 成功之后才发
+  // —— 弹窗在 try/finally 之外才回调 onRun（PATCH 失败留原话在原窗可重试；用户在 PATCH
+  // 飞行中取消则 aliveRef 拦掉回调），所以接线这一行不需要再判「配置存没存上」。
+  function runFromConfig(): void {
+    // **同步**置 false：不许包在 await 之后、也不许只在 .then 里 —— 弹窗的 aliveRef 认的是
+    // props.open，open 还挂着就等于它永远觉得自己活着（Task 5 的 C-2 变纸面保护）；
+    // 同理，先关窗再投递，回执层不会被配置窗压在底下（两扇窗叠着时「再点执行算哪扇」没有答案）。
+    setRunCfgOpen(false);
+    void executePlan();
   }
 
   // D231：关注/取关。回执里两问都是后端现查的结果（幂等），页面照抄，不在本地 ±1
@@ -245,10 +265,12 @@ function Detail() {
           <Button icon={<ReloadOutlined />} data-testid="plan-detail-reload"
             onClick={() => { void loadPlan(); void loadStatus(); bumpRefresh(); }}>刷新</Button>
           {/* D225：执行钮只对未归档计划渲染（后端对归档 409；摆一个点了必失败的钮是假门），
-              且权限位是独立的 :execute 不是 :update。 */}
+              且权限位是独立的 :execute 不是 :update。
+              R-6：testid 与钮的排布**一字不动**（e2e 与 product.contract 认它）——变的只是
+              点下去去哪：现在开配置弹窗，POST 在那扇窗里点「保存并执行」之后才发。 */}
           {canExecute && !plan.archived && (
             <Button type="primary" loading={execBusy} data-testid="plan-detail-execute"
-              onClick={() => void executePlan()}>执行计划</Button>
+              onClick={() => setRunCfgOpen(true)}>执行计划</Button>
           )}
           {/* 归档钮只对未归档计划渲染（终态无反归档——摆了把手就是引人点必失败的假门），
               且权限位是 :manage 不是 :update。 */}
@@ -332,6 +354,13 @@ function Detail() {
           },
         ]}
       />
+
+      {/* R-6：执行配置弹窗（本体在 ./planDetail/runConfigModal，Task 5）。这里是**接线**：
+          perms 直接传本页上面算好的那份（弹窗是纯展示件，不读全局身份、不读路由参数）；
+          onClose 只关这一扇；onRun 见上面 runFromConfig()——PATCH 已成的前提下才走到这里。
+          testid 一枚都不新增：弹窗内部那 15 枚都是 Task 5 已有的。 */}
+      <RunConfigModal open={runCfgOpen} plan={plan} projectId={projectId} perms={perms}
+        onClose={() => setRunCfgOpen(false)} onRun={runFromConfig} />
 
       {/* D225 执行回执：一条一行，成功与跳过同表（跳过带人话原因）。「投递 ≠ 跑完」
           写在弹层正文里，免得有人等这里出通过率。 */}
