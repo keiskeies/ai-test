@@ -323,11 +323,29 @@ Expected: 全绿（导出那份 HTML 也读报告头，别让它在新键上崩�
 
 1. 有 `resource:pool:read` → 选择器渲染，且预选值 = `plan.resource_pool_id`。
 2. **无**该位 → 选择器 `queryByTestId("plan-run-config-pool")` 为 `null`（**不渲染**，不是 disabled），并有一句说明为什么。
-3. 池列表取到但为空 → `EmptyState` 且**带一个去资源池的把手**（Review Focus + 那条双向棘轮 `NO_PRIMARY_BASELINE = 57`：多挂一个无把手空态就会红）。
+3. 池列表取到但为空 → `EmptyState`；**「去资源池新建」那枚把手只在有 `resource:pool:create` 时渲染**
+   （spec §6.6 第 6 条原话「（有 `resource:pool:create` 才渲染这一句）」+ 本仓口径「无权限的按钮不渲染，
+   不是置灰」，先例 `settings/PlatformOpsTab.tsx:277`），无该位时空态话术改口为「可请管理员先登记一个」，
+   **不许**对着没有新建位的人讲「你先去登记」（把他支使到一扇打不开的门 = 假门）。
+   写法上保持**一处** `EmptyState`、`primary` 走三元：`emptyStateActions` 是**源码文本**扫描
+   （`/(^|\s)primary=/`，该门 `:145`），拆成两处空态就会 +1 撞 `NO_PRIMARY_BASELINE = 57` 那条双向棘轮。
 4. 池列表取失败 → `EmptyState variant="error"` + 重试钮，**与「没有池」是两句不同的话**。
 5. 清空后保存 → `planApi.update` 收到的 body 含 `resource_pool_set: true, resource_pool_id: null`。
-6. PATCH 失败 → `planApi.execute` **零调用**（断 mock 调用次数为 0）。
-7. 绑着的池在列表里找不到（已被删）→ 有一句点名「绑定的资源池已被删除」，且仍能改绑（Review Focus 2 的前端半边）。
+6. PATCH 失败 → **`onRun` 不被回调**（本弹窗的判据）。
+   > 勘误（2026-12-16 实现后）：本条原写「`planApi.execute` 零调用（断 mock 调用次数为 0）」，
+   > 但 `planApi.execute` 的 POST **不在本弹窗里发** —— 组件只 `props.onRun()`，
+   > 真正 POST 的是 Task 6 的接线（`planDetail.tsx:141`）。在本组件断 execute 零调用
+   > 断的是一枚它根本不会碰的 mock = 恒真好绿。改断 `onRun` 未被回调，才是
+   > 「配置没存上就不交回父级去 POST」这条规格在这张卡边界内的真判据；
+   > POST 那条腿（含「PATCH body 恰好 {project_id, plan_id}」）由 Task 6 钉。
+7. 绑着的池在可用列表里找不到 → 说一句**可观察事实**（「计划绑定的资源池不在可用池列表里，请重新选择」）
+   且仍能改绑；**不点名**是「已被删除」还是「已被停用」（Review Focus 2 的前端半边）。
+   > 勘误（2026-12-16 实现后）：本条原写「有一句点名『绑定的资源池已被删除』」，那是我把 spec §5.3
+   > `:97-98`「400 人话点名是哪种」**错挪到前端**了。点名归后端：`_pool_ref` 按 id 查、不吃
+   > `enabled` 过滤，所以它分得清「行没了」与「行还在但停用」，由 Task 3 的腿 **B/C** 钉两条不同的话。
+   > 前端这一格拿的是 `enabled_only=true` 的可用池列表（Task 5 Step 1 自己定的取数口径），
+   > 对界面来说「被删」与「被停用」物理上同形 —— 没有区分位就不许挑原因
+   > （同 `planReportDetail.tsx:86-91` 的口径），硬点名就是编。
 8. 执行模式那一格是**只读文本**「串行」，DOM 里不存在 `radio`/`select` 之类的 mode 把手（钉住「模式锁串行」，防下一个会话顺手加单选钮）。
 
 - [ ] **Step 2:** Run `cd /d/item/ai-test/web && npx vitest run src/pages/planDetail/runConfigModal.test.tsx` → Expected: FAIL（模块不存在）
