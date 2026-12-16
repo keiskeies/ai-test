@@ -271,6 +271,15 @@ Expected: 全绿（`test_d683` 的腿 G1 是真执行链，会真的走一遍投
 
 `_run_info_snapshot` 的 `resource_pool_id` 那格注释里「§10.1 第 2 条裁定不做」整段换成 spec 的推翻记录 + 一句「写 null 而不是省掉这个键」的原由仍然成立（读侧按固定键取，缺键与「没有池」分不清）。`_report_out` 里从 `r.run_info` 取 `resource_pool_name`，**不许**为了拿名字去 join `resource_pool`（那是把快照读成实时值，违反报告读路径零现算的判据 2）。
 
+  > ⚠ **勘误（2026-12-16 执行时，控制者自纠 —— 这句按字面写会 500）**：「从 `r.run_info` 取」漏了一件事：
+  > **`run_info` 整列可以是 `NULL`**，而且事后快照那一类报告**必定**是 `NULL` ——
+  > `plan_report_create` 里那次 `PlanReport(...)` 压根不写 `run_info=`（实测全文件 `run_info=` 只有投递那一条），
+  > 列 `nullable=True`，`models.py:450-453` 明写「只有投递路径会写 `run_info`…事后快照没有配置可抄」，
+  > 两类报告行的区分位就是 `run_info IS NOT NULL`，且已被 `tests/test_r1_t3_plan_report_container.py:353` 钉死。
+  > ⇒ 必须写成 `(r.run_info or {}).get("resource_pool_name")`，并把「为什么要容 NULL」写在旁边注释里
+  > （**不是防呆，是这一列的语义**）。本计划 Step 4 要跑的 `test_d183_plan_reports.py` 走的正是
+  > `plan_report_create` 那条路 —— 按字面实现会当场红/500，那是正确的红，别绕开它去"兼容"。
+
 - [ ] **Step 3b: 改第二处被本卡推翻前提的注释（design §1 明写「两处都要改注释」，此前无任务认领）**
 
 `backend/app/modules/testplan/models.py` 里 `PlanExecutionQueue` 的逐列口径 `run_mode` 那一段（实测 `:646-647`）
