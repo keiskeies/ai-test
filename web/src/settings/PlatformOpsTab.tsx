@@ -11,12 +11,11 @@ import { ApiErr } from "../api/client";
 import { can } from "../auth/perms";
 import RowActions from "../ui/RowActions";
 import ModalShell from "../ui/ModalShell";
+// 资源池 kind 词表在 shared/（跨页共享的后端枚举，runConfigModal 也消费它——见该文件注释）。
+import { POOL_KIND_LABEL } from "../shared/poolVocab";
 
 const INTEGRATION_KIND_LABEL: Record<string, string> = {
   github: "GitHub", gitlab: "GitLab", gitee: "Gitee",
-};
-const POOL_KIND_LABEL: Record<string, string> = {
-  api: "接口", ui: "UI", adb: "ADB", local: "本地",
 };
 const PLUGIN_KIND_LABEL: Record<string, string> = {
   protocol: "协议", assertion: "断言",

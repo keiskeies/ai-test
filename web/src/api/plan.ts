@@ -104,6 +104,11 @@ export type PlanReportOut = components["schemas"]["PlanReportOut"]
  *  （这份报告没为这条关联派发任何执行 / 这条关联压根没被派发），界面上合成一句不猜原因的话。 */
 export type PlanReportDispatchField = { dispatch_run_id?: string | null };
 export type PlanReportItemOut = components["schemas"]["PlanReportItemOut"] & PlanReportDispatchField;
+/** R-6：计划可绑定一个资源池（后端 plan_record.resource_pool_id，迁移 0109）。
+ *  生成物没有这一键（gen:api 本刀禁跑，会自起后端抢业主 :8321），按 D279 同款手写交集补齐。
+ *  刻意**给** `?`（与 PlanReportDispatchField 那一条逐字同源）：后端出参恒有这一键、值可为 null，
+ *  但旧的后端还没上 0109 时整个键都不存在 —— 那一格画「未选池」是真话，画 `undefined` 或崩了才是假话。 */
+export type PlanPoolField = { resource_pool_id?: string | null };
 /** D230 导出载体（content = 自包含 HTML 文本；由前端 downloadBlob 落地为文件）。 */
 type PlanReportExport = { filename: string; media_type: string; content: string; item_count: number };
 export type PlanStatusOut = components["schemas"]["PlanStatusOut"]
@@ -160,7 +165,8 @@ export type PlanNotifyField = { notify_event?: PlanNotifyEvent };
 export type PlanCreateBody = PlanCreateIn & PlanScheduleFields & PlanTagsField & PlanSwitchFields
   & PlanNotifyField & { module_id?: string | null };
 type PlanUpdateBody = components["schemas"]["plan_update_body"]
-  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields & PlanNotifyField;
+  & PlanScheduleFields & PlanScheduleSentinels & PlanTagsField & PlanSwitchFields & PlanNotifyField
+  & PlanPoolField & { resource_pool_set?: boolean };
 type PlanArchiveBody = components["schemas"]["plan_archive_body"];
 // D208：复制入参**手写**——gen:api 本刀禁跑（会自起后端抢业主 :8321 的服务），生成物里
 // 还没有 plan_copy_body；字段与后端 schemas.PlanCopyIn 逐字一致（project_id 必填，
@@ -230,7 +236,7 @@ export type PlanStatusSummary = {
   };
 };
 export type PlanDetail = PlanOut & PlanScheduleFields & PlanTagsField & PlanSwitchFields
-  & PlanNotifyField & {
+  & PlanNotifyField & PlanPoolField & {
   owner_name?: string | null;
   followed?: boolean;
   follower_count?: number;

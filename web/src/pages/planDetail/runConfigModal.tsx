@@ -1,0 +1,334 @@
+// 计划执行配置弹窗（R-6 Task 5）。从 planDetail.tsx 拆出的**执行配置入口**：
+// 改完「绑哪个资源池」→ PATCH 存进计划 → 成功才把执行交回父级（onRun，
+// planDetail.tsx 接到后才 POST planApi.execute —— 见 task-6-brief "POST body 恰好
+// {project_id, plan_id}" 那条断言，投递时后端从 plan_record.resource_pool_id 自己读）。
+//
+// 设计依据：docs/2026-12-16-r6-execution-config-design.md §5.6 / §6。
+//   · 池存计划上（迁移 0109），弹窗只是改绑入口：预填计划存过的池，改了就 PATCH；
+//     清空 = 点选中的池的 clear → `resource_pool_set: true, resource_pool_id: null`。
+//   · 执行模式**锁串行**：worker 是 `--pool=solo`（Windows 不支持 prefork，
+//     app/worker.py:3），单进程一次一条。界面只呈现这个事实（只读文本「串行」
+//     却带依据 tooltip），绝不摆一个 mode 单选钮 —— 写 "parallel" 是给一个不存在的
+//     能力贴标签。真调度落地前不许出现 parallel。
+//   · 三态各就各味：无 resource:pool:read → 选择器**不渲染**（不是置灰）并说清缺什么；
+//     取到但为空 → 带「去资源池新建」把手；取失败 → variant="error" + 重试。
+//     取失败 ≠ 没有池，是两句不同的话。
+//   · PATCH 失败**绝不交回父级去 POST**：目标 1 是「配置没存上却跑了」的绝对反面。
+//   · 掉进泳池的这两句是产品口径，不是我们猜的，见 runConfigModal.test.tsx 文件头。
+// 弹窗不读全局身份、不读路由参数：perms / projectId / plan 全部由父级传（同
+// ui/PlanPickerModal 那套「弹窗不偷偷认识 ../auth/store」的边界）。
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, Select, Space, Spin, Tooltip, Typography } from "antd";
+import { ApiErr } from "../../api/client";
+import { planApi, type PlanDetail } from "../../api/plan";
+import { platformOpsApi, type Pool } from "../../api/platformOps";
+import { can } from "../../auth/perms";
+import { POOL_KIND_LABEL } from "../../shared/poolVocab";
+import EmptyState from "../../ui/EmptyState";
+import ModalShell from "../../ui/ModalShell";
+
+/** 可用池下拉选项图：名字（类型）。不按 kind 过滤 —— 计划混着四类对象、串行下
+ *  MS 只在并行时按 kind 过滤的依据不存在（design §6.1）。label 只是把 kind 亮给
+ *  人看一眼，判断交回给人。 */
+function poolOption(p: Pool): { value: string; label: string } {
+  return { value: p.id, label: `${p.name}（${POOL_KIND_LABEL[p.kind] ?? p.kind}）` };
+}
+
+/** 已绑但不在可用清单里的那个池，在选择器里显示成什么（I-2 的合成选项 label）。
+ *  只写「看得见的事实」：计划里确实记着这一个、而它在可用清单里找不到。不写「已删除」
+ *  也不写「已停用」——可用清单是 `enabled_only=true` 取的，这两种原因在界面上分不出来，
+ *  挑一个就是编（口径同 planReportDetail.tsx:86-91「不给区分位就不许挑原因」，也同
+ *  上面那句警告的措辞）。也不学 uiCases 那样退化成截断 id：这里的 id 对用户没有信息量，
+ *  而这格存在的意义正是「这是你计划里记着的那个、现在不可用」。 */
+const STALE_POOL_LABEL = "计划里记着的那个池（不在可用列表）";
+
+export function RunConfigModal(props: {
+  open: boolean;
+  plan: PlanDetail | null;
+  projectId: string;
+  perms: string[];
+  onClose: () => void;
+  onRun: () => void;
+}): JSX.Element {
+  const navigate = useNavigate();
+  const canReadPool = can(props.perms, "resource:pool:read");
+  // 空池态那枚「去资源池新建」把手的门（design §6.6）；读权限与新建权限是两位：
+  // MEMBER 有读位也有新建位（裸 `*` 只 deny 了 `*:delete` / `*:manage`，`-*:create`
+  // 不在它的 deny 里）；READONLY 有读位、**没有新建位**（`*:read` 后缀通配只给读）⇒
+  // 内置角色里正是它走这枚门。缺读位的只有自定义角色（自己有 perms JSON，可以带
+  // resource:pool:create 却无 resource:pool:read）——真值表实测见 Task 5 修复 B 段报告。
+  const canCreatePool = can(props.perms, "resource:pool:create");
+
+  const [pools, setPools] = useState<Pool[]>([]);
+  const [poolsLoading, setPoolsLoading] = useState(true);
+  const [poolsError, setPoolsError] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  // 打开那一刻计划上的池 id —— 供 submit 与 selected 比较「到底改没改」。
+  // 必须是**初值比较**，不能用 dirty 标志：antd Select 把值选回原值也会触发 onChange，
+  // dirty 会把「打开又没改」误判成改过。
+  const [initialPool, setInitialPool] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+
+  // 打开时重填两格：预选回 `plan.resource_pool_id`（没有 = null = 未选池）；池列表
+  // 重取。只在「打开沿」做这件事 —— C-3：依赖不能是 `openPlan` 对象引用；弹窗开着时
+  // 父级 setPlan({...plan, ...})（哪怕 resource_pool_id 一字未变）会让这条 effect 又跑一遍，
+  // 把用户刚选的池冲回计划现值，且 initialPool 一起被重置 ⇒ 点保存发 0 次 PATCH 照样开跑、
+  // 跑的仍是旧池，界面上没有一句实话。Task 6 接线「PATCH 成功后 setPlan({...plan,
+  // resource_pool_id: selected}) 让刚存的值立刻可见」正好一发打在这条 effect 上。
+  // 所以依赖只有 `props.open`，取 plan 经 ref 读最新值（填写发生在打开沿，读的一定是
+  // 打开那一 render 的 plan）。
+  const openPlanRef = useRef<PlanDetail | null>(props.plan);
+  openPlanRef.current = props.plan;
+  useEffect(() => {
+    if (!props.open) return;
+    const target = openPlanRef.current?.resource_pool_id ?? null;
+    setSelected(target);
+    setInitialPool(target);
+    setSaveErr(null);
+    setPoolsError(false);
+  }, [props.open]);
+
+  // C-2：`aliveRef` 记「弹窗还开着吗」。submit() 在 props.open 时只查一次、await 之后
+  // 无条件 onRun ⇒ 改绑 → 点保存 → PATCH 未回时点取消 → 窗关了父级仍被回调，而 Task 6
+  // 的接线是 onRun() 之后立刻 POST：用户取消了一次执行，执行还是发生了。这与文件头
+  // 「配置没存上却跑了是绝对反面」同形，触发者换成用户取消。await 之后认 aliveRef。
+  const aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = props.open; }, [props.open]);
+
+  // 池列表取数：只在「有读权限且弹窗开着」时发（缺位连请求都不发，同
+  // ui/PlanPickerModal 的 env 门）。C-1：同步段先把 loading 置 true —— pools 初值 []，
+  // 渲染门 options.length===0 会在请求飞行中把「还没有可用资源池」画出来，是替一个还没
+  // 回来的答案下结论（口径同 PlanPickerModal.tsx:265-268「首帧不说『没有』」的 Spin）。
+  useEffect(() => {
+    if (!props.open || !canReadPool) return;
+    let dead = false;
+    setPoolsLoading(true);
+    setPoolsError(false); // 重试 = 再排一回这条 effect 的同步起点
+    void (async () => {
+      try {
+        // enabled_only=true：可用池列表（后端 platform_ops 的 `enabled_only` 过滤）——
+        // 停用的池不出现，选不进去，这格只说「可选池」。
+        const r = await platformOpsApi.pools(props.projectId, undefined, true);
+        if (dead) return;
+        setPools(r.items);
+        setPoolsLoading(false);
+      } catch (e) {
+        if (dead) return;
+        setPools([]);
+        setPoolsError(true);
+        setPoolsLoading(false);
+      }
+    })();
+    return () => { dead = true; };
+  }, [props.open, props.projectId, canReadPool, retryTick]);
+
+  // 绑着的池不在可用列表里：这是「可观察事实」级的话，不猜是被删还是被停用
+  // （清单只列 enabled 池，两种可能 UI 都看不见）。同 planReportDetail.tsx:86-91 的
+  // 「不给区分位就不许挑原因」口径。`!poolsLoading`：请求还没回来说明不了「不在」，那也是
+  // 替没回来的答案下结论（C-1）。
+  // I-3：判据读 **selected**（这一刻要交出去的那个值），不读 `openPlan.resource_pool_id`
+  // （计划初值）。读初值的后果是用户已经改绑到一个正经存在的池、这句还挂在上面，对一个
+  // 已经不成立的事实喊「请重新选择」。
+  const boundPoolMissing = !!selected
+    && !poolsLoading
+    && !poolsError
+    && !pools.some((p) => p.id === selected);
+
+  // 选项 = 可用池 + （I-2）必要时补一枚「计划里记着的那个池」的合成选项。
+  // 合成而不是「列表里没有就把值抹成 undefined」，是本仓 G04 ①-b 的既有口径
+  // （uiCases.tsx:481-490：候选里没有的 id 补一枚合成选项，因为 antd 对没有选项的值要么
+  // 顶一串 UUID、要么这里干脆显示成空的）。抹值的代价是具体的：antd 的 clear 把手只在
+  // **有值**时渲染 ⇒ 那一格看着像「没绑池」，✕ 也不存在，上面那句「请重新选择」指的把手
+  // 恰恰清不掉 —— 用户只能改绑不能清空，而下一次投递照样揣着这个坏 id 去撞后端 400。
+  // `pools.length > 0` 这道闸：清单为空时走的是**另一个分支**（只有 EmptyState、压根没有
+  // 下拉），那里补合成项会把空态整块换成一个只有坏值的选择器，把 A 段已经裁过的「怎么创建 /
+  // 可请管理员先登记」那段说明挤掉。空清单 + 已绑坏池这屏目前没有清空把手，这条我另记
+  // 待办（见 SDD 台账 task-5 的 coverage 表），不在本轮顺手改结构。
+  // label 只写可观察事实，不写「已删除/已停用」——分辨这两种原因是后端 `_verify_pool` 的活
+  // （它拿 id 真去查），UI 只有「不在清单里」这一位信息，编不出来就不编。
+  const options = useMemo(() => {
+    const opts = pools.map(poolOption);
+    if (pools.length > 0 && selected && !opts.some((o) => o.value === selected)) {
+      opts.unshift({ value: selected, label: STALE_POOL_LABEL });
+    }
+    return opts;
+  }, [pools, selected]);
+
+  // 空清单那屏的说明话术。措辞由两位决定：有没有新建位（design §6.6 的把手门）、
+  // 计划有没有绑着一个不可用的池（C-4）。
+  // C-4：清单为空 **且** 计划还绑着不可用的池时，这一屏只有空态 —— 没有下拉，也就没有
+  // 清空/改绑的把手。此时单讲「登记一个再回来选」是条走不通的路：登记一个新池**不会**解开
+  // 计划上那个陈旧绑定，直接执行照样被后端硬拦（design §5.3：陈旧绑定 400，不「照跑但报告
+  // 里说一句」）。所以这一档要说两件真事：这一跑会被拦（可观察后果），以及出路是「等池可用
+  // 之后回来重新绑定」（这一步在选择器回来之后确实存在）。
+  // 反过来不许写的两句：「清空」——这一屏没有清空把手，承诺屏上没有的把手是另一种假话；
+  // 「本次执行不带资源池」——I-4 已裁定后端是硬拦，不是不带。
+  const staleBoundNote = boundPoolMissing
+    ? "计划还绑着一个不可用的池，不重新绑定就执行会被拦下；等池可用之后回到这里重新绑定。"
+    : "";
+  const emptyPoolDesc = `${canCreatePool
+    ? (boundPoolMissing
+        ? "还没有资源池：先到资源池页登记一个能用的池。" // 不缀「再回来选」：光登记解不开绑定，见上
+        : "还没有资源池：先到资源池页登记一个能用的池，再回来选。")
+    : "新建资源池需要单独的权限，可请管理员先登记一个。"}${staleBoundNote}执行模式固定为串行（一次只跑一条）。`;
+
+  /** 保存 = 先 PATCH 存进计划，成功才把执行交回父级（onRun → planDetail.tsx 再 POST）。
+   *  一、池**没改就不 PATCH**：`plan_update` 里那道 `ctx.require("resource:pool:read")`
+   *  是**条件性**的，判据就是请求有没有带 `resource_pool_set`（后端中文锚：
+   *  services.py 的 `plan_update` 里 `if payload.resource_pool_set:` 之内的
+   *  `ctx.require("resource:pool:read")`，就在 `p.module_id = payload.module_id` 之后）。
+   *  没有池读位的人，选择器对他整块不渲染、他那一侧的值恒等于初值 —— 若无条件 PATCH
+   *  就会带上 `resource_pool_set: true` 去撞那道门，把「只改别的格」的保存输成 403。
+   *  所以用**初值比较**（打开时 plan.resource_pool_id vs 提交时 selected），
+   *  只在这格真变了才 PATCH。
+   *  二、「PATCH 成功、POST 失败」的中间态可接受：池绑定是计划的持久配置
+   *  （plan_record.resource_pool_id，MS 同款语义），不是本次投递的临时参数，
+   *  这里不需要回滚。PATCH 失败 → 留一句原话可重试，**绝不**掉到 execute。 */
+  async function submit(): Promise<void> {
+    // M-11：入口那个 `!props.open` 是死码 —— ModalShell 带 destroyOnHidden，弹窗关掉后
+    // footer 不在 DOM，「保存并执行」按钮不存在，submit 走不到。（控制者探针实测：
+    // open=false 且 plan 非空时 `plan-run-config-ok` 与 `plan-run-config-modal` 都查不到。）
+    // `!props.plan` 半截留着：弹窗**开着**而父级传 null plan 时 footer 就在、submit 调得到，
+    // 且下面要解引用 `props.plan.id` —— 那半截是类型收窄，不是死码。
+    if (!props.plan) return;
+    setBusy(true); setSaveErr(null);
+    try {
+      if (selected !== initialPool) {
+        // body 只带 project_id + 池这一格：哨兵 resource_pool_set 必须显式为
+        // true（后端区别「改」与「不改」的判据，同 module_set）；清空时带上
+        // null（清空得出去）。
+        await planApi.update(props.plan.id, {
+          project_id: props.projectId,
+          resource_pool_set: true,
+          resource_pool_id: selected,
+        });
+      }
+    } catch (e: unknown) {
+      setSaveErr(e instanceof ApiErr ? e.message : "执行配置没保存成功");
+      return; // PATCH 失败：绝不掉到 onRun（文件头目标 1：配置没存上却跑了是绝对反面）
+    } finally {
+      setBusy(false);
+    }
+    // M-8：onRun 移出 try（catch/finally 之后再跑）—— 若它同步抛（父级自己的空值守卫、
+    // 装配 bug），catch 会把它当成 PATCH 失败弹「后端拒绝（原话回显）」，而 PATCH 其实
+    // 已经成功、池已经改了。这里已经在 try 之外，onRun 抛错不污染 PATCH 的错误信息。
+    // C-2：await 期间用户取消（父级把 open 关掉）⇒ aliveRef 已 false，不许再回调 onRun ——
+    // 否则 Task 6 接线在 onRun 之后立刻 POST，用户取消了一次执行、执行还是发生了。
+    if (aliveRef.current) props.onRun();
+  }
+
+  return (
+    <ModalShell open={props.open} onCancel={props.onClose} centered size="sm" destroyOnHidden
+      data-testid="plan-run-config-modal"
+      title="执行配置"
+      footer={(
+        <Space>
+          <Button data-testid="plan-run-config-cancel" onClick={props.onClose}>取消</Button>
+          <Button type="primary" data-testid="plan-run-config-ok"
+            loading={busy} onClick={() => void submit()}>
+            保存并执行
+          </Button>
+        </Space>
+      )}>
+      <Space direction="vertical" size={12} style={{ width: "100%" }}>
+        <div data-testid="plan-run-config-bound">
+          <Typography.Text strong>执行资源池</Typography.Text>
+          {canReadPool ? (
+            <>
+              {/* 绑着的池不在可用列表里：可观察事实 + 这枚警告就是**改绑入口**——
+                  上面说清，下面仍给选择器（还能重选/清空）。不点名「被删/被停用」
+                  二选一（清单只列 enabled，两种可能 UI 都看不见，同
+                  planReportDetail.tsx:86-91 的「不给区分位就不许挑原因」）。
+                  删池不会回头清 plan_record.resource_pool_id 的悬空指针（design §5.3），
+                  所以这里得让用户能看见并亲手改绑。 */}
+              {boundPoolMissing && (
+                <Alert type="warning" showIcon data-testid="plan-run-config-pool-missing"
+                  message="计划绑定的资源池不在可用池列表里，请重新选择" />
+              )}
+              {poolsLoading ? (
+                // C-1：首帧不说「没有」。请求还在路上就说「还没有可用资源池」是替一个
+                // 还没回来的答案下结论（口径同 PlanPickerModal.tsx:265-268 首帧 Spin，
+                // 不自创第三态样式）。重试路径同步置 false 错误而后 pools 仍是 []，也必须
+                // 先回到这里而不是闪空态。
+                <Spin data-testid="plan-run-config-pool-loading" />
+              ) : poolsError ? (
+                // 取失败 ≠ 没有池：说「没取到」给重试，绝不冒充「还没有」。
+                <EmptyState variant="error" testId="plan-run-config-pool-error"
+                  title="资源池清单没取到"
+                  desc="没取到可用资源池，请稍后再试；不影响计划本身。"
+                  primary={(
+                    <Button data-testid="plan-run-config-pool-retry"
+                      onClick={() => setRetryTick((n) => n + 1)}>
+                      重试
+                    </Button>
+                  )} />
+              ) : options.length === 0 ? (
+                // 取到但为空：真没有可用池，给一条「怎么创建」的说明。把手（跳转
+                // 资源池页）**有 resource:pool:create 才渲染**（design §6.6 + 本仓口径
+                // 「无权限的按钮不渲染，不是置灰」，同 PlatformOpsTab.tsx:277 的 canCreate）：
+                // 对没有新建位的人摆一枚点得开、进去又建不了的钮，是假门。
+                // 棘轮这边：`emptyStateActions` 是**文本**扫描（`/(^|\s)primary=/`，
+                // emptyStateActions.contract.test.ts:145），`primary=` 写在源码里就在账外，
+                // 与它运行时是否真渲染无关 —— 所以这里刻意保持**一处** EmptyState、
+                // primary 走三元，而不是拆成两处（拆两处等于凭空多一处要计的空态）。
+                // 这不是本站的豁免：`emptyStateActions` 是文本判定，分不出 `primary` 是否
+                // 条件渲染；这一站的把手对「能建池的人」是真的存在，缺位的人本来就
+                // 不该有这一格可点（NO_PRIMARY_BASELINE=57 未动，实测见 Task 5 验收）。
+                // 条件化是把这枚把手藏进尺子的已知盲区，不是把债藏起来。
+                // desc 分两味：能建的人给「怎么建」，不能建的人给「谁去建」——
+                // 对后者说「去登记一个」是把他支使到一个打不开的门（口径同
+                // `emptyStateActions` 规则 A′，它只在无把手空态上咬数字）。
+                // 注意 desc 不说「worker」：pageCopyVocab 把 worker 列作后端实现名。
+                <EmptyState testId="plan-run-config-pool-empty"
+                  title="还没有可用资源池"
+                  desc={emptyPoolDesc}
+                  primary={canCreatePool ? (
+                    <Button data-testid="plan-run-config-pool-create"
+                      onClick={() => navigate("/resource-pools")}>
+                      去资源池新建
+                    </Button>
+                  ) : undefined} />
+              ) : (
+                // I-2：value 直接交出去，不再做「不在 options 里就抹成 undefined」那道 coercing
+                // —— 那道 coercion 正是失效本体（值被抹掉 ⇒ 这格看着像没绑、antd 的 clear
+                // 把手只在有值时渲染 ⇒ ✕ 不存在 ⇒「请重新选择」指的把手清不掉）。
+                // 现在「不在清单里的那个池」由 options 里的合成项接住（见上方 options 注释），
+                // 所以这一支里 options 恒非空、selected 恒有对应选项。
+                <Select<string> data-testid="plan-run-config-pool" allowClear style={{ width: "100%" }}
+                  value={selected ?? undefined}
+                  placeholder="不指定资源池"
+                  onChange={(v) => setSelected(v ?? null)}
+                  options={options} />
+              )}
+            </>
+          ) : (
+            // 缺 resource:pool:read：不摆永远的假下拉，不置灰假门 —— 权限位不上渲染。
+            // 「为什么没有这一格」说成一句人话：能不能看见这个池本身就是权限问题。
+            <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block" }}
+              data-testid="plan-run-config-pool-note">
+              没有 resource:pool:read 权限，这里不提供资源池选择；执行时按计划当前配置进行。
+            </Typography.Text>
+          )}
+        </div>
+        {/* 执行模式：只读文本 + 依据 tooltip。锁串行是实现事实，这一格不是「可以选」的
+            控件，是「就是如此」的陈述。tooltip 保留（design §6.6 要带依据 tooltip），但
+            `--pool=solo` / `worker` 属「只泄漏、不交流」的内部实现名（pageCopyVocab 表头
+            判据），移进注释当依据，界面只说人话。实现事实：worker 是 `--pool=solo`
+            （Windows 不支持 prefork，app/worker.py:3），单进程一次一条。 */}
+        <div data-testid="plan-run-config-mode">
+          <Typography.Text strong>执行模式：</Typography.Text>
+          <Tooltip title="当前执行器单进程运行，一次只跑一条，串行排队；并行能力尚未落地，所以这里不提供选择。">
+            <Typography.Text data-testid="plan-run-config-mode-value">串行</Typography.Text>
+          </Tooltip>
+        </div>
+        {saveErr && (
+          <Alert type="error" showIcon data-testid="plan-run-config-save-error"
+            message="后端拒绝（原话回显）" description={saveErr} />
+        )}
+      </Space>
+    </ModalShell>
+  );
+}
