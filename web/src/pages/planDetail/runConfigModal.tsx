@@ -57,7 +57,9 @@ export function RunConfigModal(props: {
   // MEMBER 有读位也有新建位（裸 `*` 只 deny 了 `*:delete` / `*:manage`，`-*:create`
   // 不在它的 deny 里）；READONLY 有读位、**没有新建位**（`*:read` 后缀通配只给读）⇒
   // 内置角色里正是它走这枚门。缺读位的只有自定义角色（自己有 perms JSON，可以带
-  // resource:pool:create 却无 resource:pool:read）——真值表实测见 Task 5 修复 B 段报告。
+  // resource:pool:create 却无 resource:pool:read）。各位由谁持有以 `app/modules/iam/roles.py`
+  // 的内置角色定义为准（那是唯一尺子，别照抄本注释）；这一门的两侧各有一条腿钉着：
+  // 有新建位 ⇒ 摆把手 = runConfigModal.test.tsx 腿 ③，无新建位 ⇒ 不渲染 = 腿 ③b。
   const canCreatePool = can(props.perms, "resource:pool:create");
 
   const [pools, setPools] = useState<Pool[]>([]);
@@ -277,7 +279,8 @@ export function RunConfigModal(props: {
                 // primary 走三元，而不是拆成两处（拆两处等于凭空多一处要计的空态）。
                 // 这不是本站的豁免：`emptyStateActions` 是文本判定，分不出 `primary` 是否
                 // 条件渲染；这一站的把手对「能建池的人」是真的存在，缺位的人本来就
-                // 不该有这一格可点（NO_PRIMARY_BASELINE=57 未动，实测见 Task 5 验收）。
+                // 不该有这一格可点（NO_PRIMARY_BASELINE=57 未动；这一站的把手两侧各有
+                // 一条腿钉着：有新建位摆把手 = runConfigModal.test.tsx 腿 ③，缺位不渲染 = 腿 ③b）。
                 // 条件化是把这枚把手藏进尺子的已知盲区，不是把债藏起来。
                 // desc 分两味：能建的人给「怎么建」，不能建的人给「谁去建」——
                 // 对后者说「去登记一个」是把他支使到一个打不开的门（口径同
