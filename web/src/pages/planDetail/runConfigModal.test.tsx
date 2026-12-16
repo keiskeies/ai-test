@@ -153,7 +153,7 @@ describe("R-6 执行配置弹窗", () => {
     expect(screen.queryByTestId("plan-run-config-pool")).toBeNull();
     const note = screen.getByTestId("plan-run-config-pool-note");
     // I-5：缺失位必须点名字面量（用户拿去找管理员的那枚位），同
-    // ui/PlanPickerModal.tsx:354 / shared/linkPicker.tsx:259 的 env 门先例
+    // ui/PlanPickerModal.tsx:354 / pages/planDetail/linkPicker.tsx:259 的 env 门先例
     expect(note.textContent).toContain("resource:pool:read");
     expect(pools).not.toHaveBeenCalled(); // 不渲染 = 那条请求也不该发
   });
@@ -468,7 +468,11 @@ describe("R-6 执行配置弹窗", () => {
     fireEvent.mouseDown(selNode.querySelector(".ant-select-selector") as Element);
     await waitForText("不在可用列表");
     expect(optionTexts()).toEqual([expect.stringContaining("不在可用列表"), "本地池（本地）"]);
-    // 清空（顺序要紧：先让下拉开着证明有这一项，再清 —— 清完再开一次，量的是重开后的候选集）
+    // 清空（顺序要紧：先让下拉开着证明有这一项，再清 —— 清完再开一次，量的是重开后的候选集）。
+    // 前提：本腿依赖 antd 的 clear **不关**下面板 —— 若哪天 clear 把面板关了，下面这枚
+    // mouseDown 会变成开面板而不是「保持开着再量一遍」，optionTexts() 量的候选集时机就变了，
+    // 这条的重量就落到「重开后面板里还有没有合成项」上，前提要跟着改。钉法：断言集本身是
+    // 活的（清空后合成项从候选集撤掉），面板开闭细节不改变它的真值 —— 但前提变了要点醒。
     fireEvent.mouseDown(selNode.querySelector(".ant-select-clear") as Element);
     fireEvent.mouseDown(screen.getByTestId("plan-run-config-pool").querySelector(".ant-select-selector") as Element);
     await waitForCondition(() => optionTexts().length > 0, "清空后下拉重新有候选项");

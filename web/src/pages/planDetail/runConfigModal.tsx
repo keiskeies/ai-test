@@ -157,8 +157,10 @@ export function RunConfigModal(props: {
     return opts;
   }, [pools, selected]);
 
-  // 空清单那屏的说明话术。措辞由两位决定：有没有新建位（design §6.6 的把手门）、
-  // 计划有没有绑着一个不可用的池（C-4）。
+  // 空清单那屏的说明话术。措辞由三位决定：有没有新建位（design §6.6 的把手门）、
+  // 计划有没有绑着一个不可用的池（C-4）、选择器此刻在不在（boundPoolMissing 读的是
+  // 要提交的 selected，见下方 options/boundPoolMissing 注释）。
+  //
   // C-4：清单为空 **且** 计划还绑着不可用的池时，这一屏只有空态 —— 没有下拉，也就没有
   // 清空/改绑的把手。此时单讲「登记一个再回来选」是条走不通的路：登记一个新池**不会**解开
   // 计划上那个陈旧绑定，直接执行照样被后端硬拦（design §5.3：陈旧绑定 400，不「照跑但报告
@@ -166,14 +168,13 @@ export function RunConfigModal(props: {
   // 之后回来重新绑定」（这一步在选择器回来之后确实存在）。
   // 反过来不许写的两句：「清空」——这一屏没有清空把手，承诺屏上没有的把手是另一种假话；
   // 「本次执行不带资源池」——I-4 已裁定后端是硬拦，不是不带。
-  const staleBoundNote = boundPoolMissing
-    ? "计划还绑着一个不可用的池，不重新绑定就执行会被拦下；等池可用之后回到这里重新绑定。"
-    : "";
-  const emptyPoolDesc = `${canCreatePool
-    ? (boundPoolMissing
-        ? "还没有资源池：先到资源池页登记一个能用的池。" // 不缀「再回来选」：光登记解不开绑定，见上
-        : "还没有资源池：先到资源池页登记一个能用的池，再回来选。")
-    : "新建资源池需要单独的权限，可请管理员先登记一个。"}${staleBoundNote}执行模式固定为串行（一次只跑一条）。`;
+  // desc 分两味：能建的人给「怎么建」，不能建的人给「谁去建」——对后者说「去登记一个」是
+  // 把他支使到一个打不开的门（口径同 emptyStateActions 规则 A′）。
+  //
+  // ⚠ 这段文案**必须留在 JSX 字面量里**：`pageCopyVocab` 靠读 `desc={…}` 花括号内的原文
+  // 工作（attrText 取 `{` 到 `}` 的原文）。提成常量（`desc={emptyPoolDesc}`）它就读不到了，
+  // 而「不绑旧池也能开跑」这类假话正是那道命要拦的 —— 提常量等于给这道命写豁免。所以下面
+  // `desc=` 里是完整的字面量三元 + `staleBoundNote` 片段，全是**写在 `{}` 里的真字符串**。
 
   /** 保存 = 先 PATCH 存进计划，成功才把执行交回父级（onRun → planDetail.tsx 再 POST）。
    *  一、池**没改就不 PATCH**：`plan_update` 里那道 `ctx.require("resource:pool:read")`
@@ -281,10 +282,21 @@ export function RunConfigModal(props: {
                 // desc 分两味：能建的人给「怎么建」，不能建的人给「谁去建」——
                 // 对后者说「去登记一个」是把他支使到一个打不开的门（口径同
                 // `emptyStateActions` 规则 A′，它只在无把手空态上咬数字）。
-                // 注意 desc 不说「worker」：pageCopyVocab 把 worker 列作后端实现名。
+                // 这三段字面量直接写在 `desc={…}` 里：`pageCopyVocab` 就是读花括号原文工作
+                // 的，提成变量它就读不到（详见上方空态话术注释的 ⚠ 段）。
                 <EmptyState testId="plan-run-config-pool-empty"
                   title="还没有可用资源池"
-                  desc={emptyPoolDesc}
+                  desc={(
+                    (canCreatePool
+                      ? (boundPoolMissing
+                          ? "还没有资源池：先到资源池页登记一个能用的池。" // 不缀「再回来选」：光登记解不开绑定，见上
+                          : "还没有资源池：先到资源池页登记一个能用的池，再回来选。")
+                      : "新建资源池需要单独的权限，可请管理员先登记一个。")
+                    + (boundPoolMissing
+                        ? "计划还绑着一个不可用的池，不重新绑定就执行会被拦下；等池可用之后回到这里重新绑定。"
+                        : "")
+                    + "执行模式固定为串行（一次只跑一条）。"
+                  )}
                   primary={canCreatePool ? (
                     <Button data-testid="plan-run-config-pool-create"
                       onClick={() => navigate("/resource-pools")}>
