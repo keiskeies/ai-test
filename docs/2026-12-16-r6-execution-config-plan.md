@@ -335,7 +335,7 @@ Expected: 全绿（导出那份 HTML 也读报告头，别让它在新键上崩�
 1. 有 `resource:pool:read` → 选择器渲染，且预选值 = `plan.resource_pool_id`。
 2. **无**该位 → 选择器 `queryByTestId("plan-run-config-pool")` 为 `null`（**不渲染**，不是 disabled），并有一句说明为什么。
 3. 池列表取到但为空 → `EmptyState`；**「去资源池新建」那枚把手只在有 `resource:pool:create` 时渲染**
-   （spec §6.6 第 6 条原话「（有 `resource:pool:create` 才渲染这一句）」+ 本仓口径「无权限的按钮不渲染，
+   （spec §5 第 6 条原话「（有 `resource:pool:create` 才渲染这一句）」+ 本仓口径「无权限的按钮不渲染，
    不是置灰」，先例 `settings/PlatformOpsTab.tsx:277`），无该位时空态话术改口为「可请管理员先登记一个」，
    **不许**对着没有新建位的人讲「你先去登记」（把他支使到一扇打不开的门 = 假门）。
    写法上保持**一处** `EmptyState`、`primary` 走三元：`emptyStateActions` 是**源码文本**扫描
