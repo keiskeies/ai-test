@@ -197,7 +197,7 @@ Expected: 全绿。若有红，只允许是「键集/列集」那类钉 —— �
 
 - **B**（最值钱的一条）绑一个已删除的池 → 400，**且** `plan_report` 没多出行、`plan_record.current_report_id` 仍是 NULL、`execution_times` 仍是 0。断言前先取证这三样再断 message，失败信息里带上当时的值。
 - **C** 绑一个 `enabled=false` 的池 → 400，且 message 与 B **不同**（点名是停用、并带池名）。
-- **E** 用 `CustomRole(code="r6nopool", project_id=pid, name="R6无池", perms=["testplan:plan:read","testplan:plan:execute","testplan:link:read","api:case:read","scenario:scenario:read"], template_code="MEMBER")` + `ProjectMember(role_code="r6nopool")` 造人 → 执行 → 403 且 `details.perm == "resource:pool:read"`。表头注明：**内置四档角色永远撞不到这条**（MEMBER 持有 `*:read`），拿内置角色测是假覆盖。
+- **E** 用 `CustomRole(code="r6nopool", project_id=pid, name="R6无池", perms=["testplan:plan:read","testplan:plan:execute","testplan:link:read","api:case:read","scenario:read"], template_code="MEMBER")` + `ProjectMember(role_code="r6nopool")` 造人 → 执行 → 403 且 `details.perm == "resource:pool:read"`。表头注明：**内置四档角色永远撞不到这条**，拿内置角色测是假覆盖。造法只有这一种可行：**枚举**允许的位（`perms` 是白名单 + `-` 前缀黑名单，见 `app/core/permissions.py:9` 的 `match_perm`）。**不许**写「拿 MEMBER 的位集摘掉 `resource:pool:read`」—— MEMBER 是 `["*", "-*:delete", "-*:manage", "-system:*", "-agent:full:*"]`（`iam/roles.py:14`），那条裸 `*` 让摘字面量摘了个空，实测 `match_perm(...,"resource:pool:read")` 仍为 True，这条腿会静默假绿。若嫌枚举位太长，替代写法是在 MEMBER 位集后追加 `"-resource:pool:read"`（deny 优先），但注释要写清是 deny 在挡、不是没给。
 - **I** 零关联计划 + 坏池 → 仍然 400（不是 200/`submitted=0`）。
 - **J** 归档 + 坏池 → **409**（归档优先于池；钉住校验点的位置）。
 
