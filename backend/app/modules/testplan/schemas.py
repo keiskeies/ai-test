@@ -973,9 +973,15 @@ class PlanReportItemOut(BaseModel):
     executed: bool
     executing: bool
     # 词表与步 3 的 LINK_RESULTS 同一份（none/passed/failed/fake_error）：结论由生成路径从 run_record
-    # 现算后**抄进来**（§三 3 那个环在这一刀闭合）——存的是结论与计数，不是 run 指针
-    # （run_record 同秒无全序，「最近一次 run」这条路不承诺，步 3 判断 1 的 (b) 路）。
+    # 现算后**抄进来**（§三 3 那个环在这一刀闭合）——存的是结论与计数，**不是「最近一次 run」那种
+    # 需要选择规则的指针**（run_record 同秒无全序，「最近一次 run」这条路不承诺，步 3 判断 1 的 (b) 路）。
     result: str
+    # S-2（D683 / 0108）：这份报告**作为执行容器**为这条关联投出去的那一条 run。它同样是
+    # 「抄下来的值」（收尾时从 plan_execution_queue 的 (link_id, run_id) 抄），读取路径仍然
+    # 零 join、零重算 —— 加这一列没有破坏本模型那句口径。
+    # 为 None 有两种含义（都是真话，不是缺数据）：这份报告是事后快照（它不是任何一次投递的
+    # 容器）、或这条关联根本没投出去（功能人工执行 / 压测 / handler 抛错）。逐字依据见 0108。
+    dispatch_run_id: str | None = None
     # created_at/updated_at 进 payload 不是为了「显示修改时间」（行不可变，二者恒等），
     # 是为了让**快照逐字节断言**读到它们：任何路径碰过某行明细，updated_at 一跳，
     # 前后两次读报告的 payload 就不相等——时间列成了「谁都没动过这行」的证人（判据 2 的

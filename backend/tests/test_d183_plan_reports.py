@@ -193,15 +193,25 @@ async def test_report_shape_is_exactly_the_migration(conn) -> None:
                            "is_ui_executing", "is_adb_executing",
                            "created_by", "created_at", "updated_at"}, \
         "报告头列集变了 = 有人加了没写方/没读方的列（§六 1）：" + str(sorted(got["head"]))
+    # dispatch_run_id（0108 / S-2 / D683）：这份报告作为执行容器为这条关联投出去的那条 run。
+    # 它**不在**下面的反面清单里，而且这不是命名运气：那条清单挡的是「按某种排序规则从多条
+    # run 里挑一条代表」（需要一条定不出的选择规则），而这一列记的是投递那一刻观察到的事实
+    # （由 plan_execution_queue 的 (link_id, run_id) 抄入，写入方点名 = _finalize_report）。
+    # 正因为刻意不叫 run_id，那条 bad 断言不必放宽一个字就继续挡住被禁的那一种。
     assert got["item"] == {"id", "project_id", "report_id", "link_id", "subject_type", "subject_id",
                            "subject_name", "env_id", "executed", "executing", "result",
+                           "dispatch_run_id",
                            "created_at", "updated_at"}, \
         "报告明细列集变了：" + str(sorted(got["item"]))
     # 反面清单（两族都对应计划里骂过的形状）：
     # - pass_threshold：§四 表格那句「抄阈值」落不了地——plan_record 没有可抄的源列，
     #   凭空造 = 有 schema 没写入方（判据 1）；要阈值先加源列（另一刀）。
-    # - run_id/last_run_id/last_exec_report_id：run 同秒无全序（步 3 判断 1）+ MS 那个
-    #   指针字段在开源仓永远为空（取证 §6.2）——照抄 = 抄一个说谎的指针。
+    # - run_id/last_run_id/last_exec_report_id：run 同秒无全序（步 3 判断 1）——「最近一次 run」
+    #   这条路定不出诚实的选法，所以不建这类指针列。
+    #   （这一条原本还附了一句「MS 那个指针字段在开源仓永远为空」，2026-12-16 重跑 grep 证明
+    #    那句是错的：MS v2.10 没有 lastReportId 这个字段，而它明细上真正的 `reportId` **有写入方**
+    #    （TestPlanExecuteService.java:176/217/261）。取证与教训逐字写在
+    #    models.PlanReportItem 的 MS 对照那一段。挡这类列的理由不依赖那句错话，仍然成立。）
     bad = {"pass_threshold", "run_id", "last_run_id", "last_exec_report_id",
            "last_result", "owner_id", "project_public"}
     assert not (bad & got["head"]) and not (bad & got["item"]), \
@@ -247,10 +257,18 @@ async def test_report_values_written_by_generation_path(client, session, make_us
                       "not_executed", "pass_rate", "execute_rate", "summary", "created_by",
                       "created_at", "updated_at", "items"}, \
         "报告详情键恰好这二十键：" + str(sorted(b))
+    # dispatch_run_id 进键集（0108 / S-2）：这一条走的是 plan_report_create = **事后快照**那类报告，
+    # 它不是任何一次投递的容器 ⇒ 这一格恒为 None，而「键在、值为 null」正是要钉的形状
+    # （键缺失 = 前端画 undefined；值非 null = 快照报告谎称自己有一次执行）。
+    # 容器那一腿（值真有实 run id）由 test_d683_report_item_dispatch_run.py 判。
     assert set(b["items"][0]) == {"id", "report_id", "link_id", "subject_type", "subject_id",
                                   "subject_name", "env_id", "executed", "executing", "result",
+                                  "dispatch_run_id",
                                   "created_at", "updated_at"}, \
-        "明细行键恰好十二键：" + str(sorted(b["items"][0]))
+        "明细行键恰好十三键：" + str(sorted(b["items"][0]))
+    assert all(x["dispatch_run_id"] is None for x in b["items"]), \
+        "事后快照报告不该有任何一条明细带着 run 指针（它没投过任何东西）：" \
+        + str([(x["link_id"], x["dispatch_run_id"]) for x in b["items"]])
     # 头：每列 = 生成路径写的值（默认值全对不上号）
     assert b["plan_id"] == pl["id"] and b["project_id"] == pid and b["created_by"] == boss.id
     assert b["name"] == "四种处境 报告", "没给名字就该抄计划名（写入方 = 生成服务）"

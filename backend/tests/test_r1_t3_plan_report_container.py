@@ -123,14 +123,19 @@ async def _report_row(rid: str) -> dict:
 
 
 async def _item_rows(rid: str) -> list[tuple]:
+    # dispatch_run_id 在列尾（0108 / S-2）：腿 B1 拿本函数的返回值比「两次收尾逐字相同」，
+    # 所以这一格进列清单之后，幂等那条判据就同时覆盖了新指针 —— 不加它的话
+    # 「第二次收尾把指针刷成别的值/刷成 NULL」这种错法在本文件里是绿的。
+    # 追加在尾部而不是插入中间：本文件多处按 q[k] 定值取列，改序会把那些断言改成读错列。
     return await _db_all(
         "SELECT link_id, subject_type, subject_id, subject_name, env_id, executed, executing, "
-        "result FROM plan_report_item WHERE report_id = :r ORDER BY link_id", r=rid)
+        "result, dispatch_run_id FROM plan_report_item WHERE report_id = :r ORDER BY link_id", r=rid)
 
 
 async def _queue_rows(rid: str) -> list[tuple]:
+    # 同上：link_id / run_id 追加在尾部，让 B1 的幂等比对覆盖 0108 那两列。
     return await _db_all(
-        "SELECT plan_id, resource_id, run_mode, num, execute_user, status "
+        "SELECT plan_id, resource_id, run_mode, num, execute_user, status, link_id, run_id "
         "FROM plan_execution_queue WHERE report_id = :r ORDER BY num", r=rid)
 
 

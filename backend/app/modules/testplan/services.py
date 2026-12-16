@@ -2979,6 +2979,10 @@ def _item_out(it: PlanReportItem) -> schemas.PlanReportItemOut:
         executed=it.executed,
         executing=it.executing,
         result=it.result,
+        # S-2：这一格必须显式传 —— `_item_out` 用的是关键字构造，漏传不报错、只是出参永远是
+        # null，而前端把它读成「这条没投出去」。出参有两条读路（详情全量 + 分页端点）共用本函数，
+        # 所以在这里补一次两条一起好（_report_item_stmt 那条「一份语句不分叉」是同一条纪律）。
+        dispatch_run_id=it.dispatch_run_id,
         created_at=schemas.iso(it.created_at),
         updated_at=schemas.iso(it.updated_at),
     )
@@ -3078,6 +3082,10 @@ async def plan_report_create(payload: schemas.PlanReportCreateIn, ctx) -> schema
                 executed=ex,
                 executing=ing,
                 result=result,
+                # dispatch_run_id（0108）这里**不填**，留列默认 NULL —— 事后快照那类报告不是任何
+                # 一次投递的容器，它没有「它那一次执行」，填任何值都是编。它答的是「截至生成这一刻
+                # 这个 subject 的结论」（把历史全折叠），与容器行答的「我这一次投的是哪条 run」
+                # 是两个不同的问题（models.PlanReportItem 逐列口径第 2 条）。
             )
         )
     total = len(agg)
@@ -3836,6 +3844,26 @@ async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) ->
     )
 
     # ── ②：明细按 uq(report_id, link_id) upsert
+    # S-2（D683 / 0108）先把手上这份容器的「link → 那次执行」读出来：队列行是这份报告
+    # 投递那一刻留下的账，`link_id` + `run_id` 两格合起来就是「这条关联投出去的那条 run」，
+    # 一条 link 一组里只有一行（容器行每次投递新建、`queue_row_ids` 按 lk.id 一号一行）。
+    # 为什么不在这里按 `run_record WHERE report_id=R AND subject_id=S` 反查：`plan.repeat_case`
+    # 开着时同一 subject 能在一计划里挂两次（D292），那样两行都满足条件、选不出是哪条 ——
+    # 而队列行按 link 记账，天然精确。逐字依据见 0108 的 docstring §3。
+    # 事后快照那类报告（plan_report_create 建的）一条队列行都没有 ⇒ 这张表空 ⇒ 明细的
+    # dispatch_run_id 永远留 NULL，那是它的真话（它不是任何一次投递的容器）。
+    run_by_link = {
+        str(row.link_id): str(row.run_id)
+        for row in (
+            await db.execute(
+                select(PlanExecutionQueue.link_id, PlanExecutionQueue.run_id).where(
+                    PlanExecutionQueue.report_id == report_id,
+                    PlanExecutionQueue.link_id.is_not(None),
+                    PlanExecutionQueue.run_id.is_not(None),
+                )
+            )
+        ).all()
+    }
     existing = {it.link_id: it for it in await _report_items(db, report_id, project_id)}
     new_items: list[PlanReportItem] = []
     for lk, (ex, ing, result, _cancel) in agg:
@@ -3855,6 +3883,7 @@ async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) ->
                 executed=ex,
                 executing=ing,
                 result=result,
+                dispatch_run_id=run_by_link.get(lk.id),
             )
             new_items.append(it)
         else:
@@ -3866,6 +3895,12 @@ async def _finalize_report(db, project_id: str, plan_id: str, report_id: str) ->
             it.result = result
             it.subject_name = lk.subject_name
             it.env_id = lk.env_id
+            # dispatch_run_id 只在**取到值时**写，取不到就不碰这一格（不是「写 None 清掉」）：
+            # 没投出去的关联（功能人工执行 / 压测 / handler 抛错那几条）本来就该是 NULL，
+            # 而清空一个已有的指针会把「它那一次执行是哪条」这句已经记下的真话擦成谎。
+            rid = run_by_link.get(lk.id)
+            if rid is not None:
+                it.dispatch_run_id = rid
     db.add_all(new_items)
 
     # ── ④：四路 is_*_executing 由 run 行现算（不靠投递时的赋值「记得清回去」）
@@ -4197,6 +4232,12 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                     # 进度端点（T4）与报告页都得再回 plan_case_link 绕一圈才能说出是哪条。
                     # 日后真开池时「在哪个池排队」与「跑哪个对象」不冲突（池是执行侧的另一个槽）。
                     resource_id=lk.subject_id,
+                    # 0108（S-2 / D683）：这行的**显式关联身份**。`num` 也表达「第几条关联」，
+                    # 但那是「与 `_plan_links` 的 ORDER BY 同序」的位置约定（两侧写法一致才成立），
+                    # 而收尾时要把「这条关联 → 那次执行」盖到明细行上，需要的是**数据**而不是约定：
+                    # `plan.repeat_case` 开着时同一 subject 能挂两次（D292），按 subject_id 反查
+                    # 会命中两条 run 而分不出谁是谁。逐字依据见 models.PlanExecutionQueue.link_id。
+                    link_id=lk.id,
                     # run_mode 只有 serial 一个来源：本函数逐条同步投，计划级并行开关不存在
                     # （列的默认值同 serial，见 models.PlanExecutionQueue.run_mode 的列旁依据）。
                     run_mode="serial",
@@ -4294,11 +4335,16 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
                 assert report_id is not None
                 # rowcount==1 才是「这条真归我这个容器」的证据；==0 说明这行不在
                 # （零关联计划没有队列行，或别人已经翻过），不动标记也不报错。
+                # values 里除了翻 running，同时盖上 run_id（0108 / S-2 / D683）：这一刻
+                # `item.run_id` 已经装着「这条 link 投出去的那条 run」，同一条 UPDATE 里写下去
+                # 是最省的一手 —— 它与 status 同生（running 的语义就是「这条 run 已交出去」），
+                # 分两处写就会出现「running 但 run_id 为空」的中间态。
+                # 只在这条真翻动时写：==0 的那条分支属于别人（或根本没有队列行），不该由我盖章。
                 turned = await ctx.db.execute(
                     sa_update(PlanExecutionQueue)
                     .where(PlanExecutionQueue.id == queue_id,
                            PlanExecutionQueue.status == "queued")
-                    .values(status="running")
+                    .values(status="running", run_id=item.run_id)
                 )
                 if turned.rowcount == 1:
                     await ctx.db.execute(_executing_flag_update(report_id, lk.subject_type, True))

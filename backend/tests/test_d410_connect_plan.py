@@ -928,16 +928,16 @@ def test_migration_chain_head_is_0104_and_derived_from_disk() -> None:
     # + 0100（列表拖拽排序位）+ 0101（接口依赖关系）+ 0102（计划执行完通知）
     # + 0103（默认版本回填）+ 0104（R-1 执行报告对象表结构）
     # + 0105（D675 评审内用例评论区）+ 0106（S-1/D682 缺陷执行现场指针）
-    # + 0107（S-1/D682 ⑤ 步骤级已知问题标记表）：同款先例，改期望值不改判定逻辑。
+    # + 0107（S-1/D682 ⑤ 步骤级已知问题标记表）+ 0108（S-2/D683 报告落到具体 run：三列纯加列）：同款先例，改期望值不改判定逻辑。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107", "0108"):
         assert parents[_rev] == f"{int(_rev) - 1:04d}", f"{_rev} 的父不是前一格"
     chain = set(parents.values()) - {None}
     heads = set(revs) - chain
-    assert heads == {"0107"}, f"链头应为唯一 0107，实际 {sorted(heads)}（多头 = 各升各的）"
+    assert heads == {"0108"}, f"链头应为唯一 0108，实际 {sorted(heads)}（多头 = 各升各的）"
 
     # 从链头反向走：每一跳的父都必须存在（孤立迁移 = alembic 静默漏跑）
-    seen, cur = set(), "0107"
+    seen, cur = set(), "0108"
     while cur is not None:
         assert cur in revs, f"链上出现未注册的父 {cur}"
         assert cur not in seen, "迁移链出现环"
@@ -948,13 +948,13 @@ def test_migration_chain_head_is_0104_and_derived_from_disk() -> None:
 
 
 def test_check_migration_down_knows_the_new_head() -> None:
-    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0107），否则那个脚本对新迁移是瞎的。"""
+    """`scripts/check_migration_down.py` 的 EXPECT 必须认得链尾（现 0108），否则那个脚本对新迁移是瞎的。"""
     import pathlib
 
     src = (pathlib.Path(__file__).resolve().parents[1] / "scripts" /
            "check_migration_down.py").read_text(encoding="utf-8")
-    assert '"0107"' in src, "链尾 0107 没进 EXPECT：那个脚本对它睁眼瞎"
+    assert '"0108"' in src, "链尾 0108 没进 EXPECT：那个脚本对它睁眼瞎"
     # 这批一起登记（不止链尾）：漏一条，那条的父子与清单就没人交叉核对过。
     for _rev in ("0093", "0094", "0095", "0096", "0097", "0098", "0099",
-                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107"):
+                 "0100", "0101", "0102", "0103", "0104", "0105", "0106", "0107", "0108"):
         assert f'"{_rev}"' in src, f"{_rev} 没进 EXPECT"

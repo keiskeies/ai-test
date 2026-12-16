@@ -209,9 +209,14 @@ class PlanCaseLink(ProjectScopedMixin, TimestampMixin, Base):
       挂它进计划会匹配到**所有** inline run，是一条永远说不清的关联；`api_definition`
       不是「用例」这一层的东西。**不许**默默收下词表外的值：那条关联行会永远显示
       「未执行」，是判据 1 那一类病的对偶（有写入方、没有真相）。
-    - **uq(plan_id, subject_type, subject_id)**：同一对象在同一计划里只能挂一条——
-      重复挂会让步 3 的执行率分母重复计数（MS 的关联表同尺）。不同计划挂同一对象
-      必须允许：「同一用例挂两个计划可以用不同环境跑」是 §二 3 那条能力的全部意义。
+    - **uq(plan_id, subject_type, subject_id, seq)**：**D292 之前**这一条没有 `seq`，那时
+      「同一对象在同一计划里只能挂一条」成立；D292 对齐 MS「允许关联重复用例」后
+      `seq` 进了唯一键（`plan.repeat_case=true` 时同一对象可挂多次，每次拿 max(seq)+1；
+      false 时 seq 恒 0 = 老约束），那句「只能挂一条」**今天只在 repeat_case=false 时成立**。
+      这条口径差别不只是考证：S-2（0108）之所以要给队列表补 link 身份，正是因为
+      repeat_case 开着时「按 subject 反查这次投递的 run」会命中多条而分不出谁是谁
+      （依据逐字写在 0108 的 docstring §3）。不同计划挂同一对象一直必须允许：
+      「同一用例挂两个计划可以用不同环境跑」是 §二 3 那条能力的全部意义。
     - `executor_id`（D206）：这条关联指派给谁执行，可空（= 未指派）。写入方只有
       plan_link_assign（批量指派/取消指派，先验对方是本项目成员）；读方 = 关联列表与
       功能用例列表的「执行人」列。它只是**指派**，不是「谁真的执行了」——真实执行人
@@ -487,13 +492,35 @@ class PlanReportItem(ProjectScopedMixin, TimestampMixin, Base):
     与 plan_report_create **同刀落地**：生成服务逐行算好再插，不写「以后接」的注释，
     用例证明「明细里的结果确实由生成路径写进去的、不是默认值」。
 
-    - **不存任何 run 指针**（无 run_id/last_run_id 列）：run_record 同秒无确定全序
-      （DATETIME 精度 0 + uuid 主键，步 3 判断 1 实测），「最近一条 run」选不出诚实的
-      定义——不建一个定义不出选哪条的指针列（判据 1）。存的是**与顺序无关的结论与计数**
-      （有无终态 / 终态里有无 failed·error / 生成时刻的通过失败计数），词表与算法复用步 3
-      的 _link_result 与三组词表——两套判定 = 两份会各自漂移的真相。
-    - MS 报告明细那个「最近执行报告 id」指针字段在开源仓**永远为空**（取证 §6 第 2 条），
-      照抄它 = 抄一个说谎的指针。
+    - **不存「最近一次 run」这种指针**（无 run_id/last_run_id/last_exec_report_id 列）：
+      run_record 同秒无确定全序（DATETIME 精度 0 + uuid 主键，步 3 判断 1 实测），
+      「最近一条 run」选不出诚实的定义——不建一个定义不出选哪条的指针列（判据 1）。
+      结论与计数（有无终态 / 终态里有无 failed·error / 生成时刻的通过失败计数）仍
+      **与顺序无关**，词表与算法复用步 3 的 _link_result 与三组词表——两套判定 =
+      两份会各自漂移的真相。
+      **0108（S-2 / D683）另加一列 `dispatch_run_id`，它不是被禁的那一种**：禁的是
+      「按某种排序规则从多条 run 里挑一条代表」，而这一列记的是「**这份报告作为执行容器，
+      为这条关联投出去的那一条 run**」——投递那一刻直接观察到的事实，不需要任何选择规则。
+      两条语义差在名字上，所以这一列刻意不叫 run_id（依据逐字写在 0108 的 docstring；
+      反面清单那条断言因此原样成立，未被放宽）。
+    - **关于 MS 的对照（2026-12-16 重跑取证，改掉本类原先那句错话）**：这里曾写
+      「MS 报告明细那个『最近执行报告 id』指针字段在开源仓**永远为空**，照抄 = 抄一个
+      说谎的指针」。两句都不成立，是我没量就抄下来的：
+      ① MS v2.10 里**没有** `lastReportId`/`last_report_id` 这个字段
+      （`grep -rn -e lastReportId -e last_report_id --include=*.java --include=*.xml --include=*.sql .`
+      → 零命中；两条模式写成两个 `-e` 而不是「反斜杠竖线」的交替写法，因为这段文字住在普通
+      docstring 里，那个反斜杠会让 Python 报 SyntaxWarning —— 别把它改回去），
+      所以「那个字段永远为空」连指代对象都没有；
+      ② MS 明细行上真正的那个指针叫 `reportId`，而且**有写入方**——
+      `TestPlanExecuteService.java:176/217/261` 三处 `dto.setReportId(执行返回的 map.get(id))`，
+      执行那一刻就地盖章，再随明细整体序列化成 blob 冻结进 `test_plan_report_content`。
+      也就是说 MS 的做法与本列**同构**：都是「投递/执行那一刻记下那一条 run 的 id 并冻结」，
+      都不靠排序挑代表。本刀的 `dispatch_run_id` 等于把它那份 blob 摊平成一行一列，
+      并修掉它两个毛病：它的 blob 只覆盖被执行到的用例，其余走
+      `ORDER BY start_time DESC LIMIT 1` 回退（**重看报告时会漂到后来那次执行**），
+      而功能用例那一整类根本没有指针。
+      教训与 §6.5 ⑦ 同一类：**「社区版是空壳/永远为空」这种话必须由一次 `grep`/`find`
+      产出来，不能从台账自己的散文里抄** —— 这次抄来的还是本刀的反对理由。
     - 逐列：`report_id`（指向 plan_report.id，生成时写；读方 = 详情按 report_id 取明细 +
       plan_report_delete 级联删明细）；`link_id`（指向 plan_case_link.id，**证据链**：
       摘挂/删关联都不许断——MS 对「删了关联、报告还要自证当时结论」的同款处理。摘挂是
@@ -524,6 +551,17 @@ class PlanReportItem(ProjectScopedMixin, TimestampMixin, Base):
     # LINK_RESULTS 四值词表（none/passed/failed/fake_error，D325 加第四值），生成路径写入——本表的存在意义就是
     # 这一列有写入方（§三 3）。默认值 False/none 只是库级兜底，生成路径永远显式写值。
     result: Mapped[str] = mapped_column(String(16), nullable=False, default="none", server_default="none")
+    # S-2（D683 / 迁移 0108）：这份报告**作为执行容器**为这条关联投出去的那一条 run。
+    # 名字刻意不叫 run_id —— 那张表上被禁的是「按排序挑一条代表」（类注释第 2 条），
+    # 而这一列不需要选择规则：它是投递那一刻观察到的事实。两条语义差在名字上。
+    # 可空且**不回填**，NULL 读得出两句不同的真话：① 这份报告是事后快照（`plan_report_create`
+    # 建的行，它不是任何一次投递的容器，本来没有「它那一次」）；② 这条关联根本没投出去
+    # （功能人工执行 / 压测不随计划投 / handler 抛错那几条 —— 正是 PlanExecutionQueue
+    # 类注释里「run_record 上永远不会有行」那几条）。回填或填空串都把两句抹平成一句谎。
+    # 不建索引：唯一读路径是拿着已取出的明细行按主键取 run，没有查询按这列筛。
+    # 指针不会悬空的物理前提：run_record 永久保留不删（taskcenter/services.py:472），
+    # 保留期清理只搬 run_step_result / run_artifact 的明细。
+    dispatch_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
 # R-1 T1（0104）：排队状态的词表。**只有这三值**，T3 是唯一的消费方，T8 的超时收敛把残留行
@@ -572,6 +610,21 @@ class PlanExecutionQueue(Base):
       `items[{link_id,…,last_report_id,issues_count}]`），T3 的收尾判定是「**同报告**还有没有
       queued/running」（§R-1 第 3 步），两者都是按 report_id 的范围扫。同族先例就是本文件下方
       `PlanReportItem.report_id`（`index=True`，0026 建、`test_d183_plan_reports.py` 钉着索引名）。
+    - `link_id`（**0108 / S-2 / D683 加**）：这行等的到底是**哪条关联**（plan_case_link.id，无外键）。
+      加它的理由不是「缺一列」，而是这张表今天**只能用位置表达**自己的身份：`num` 的口径是
+      「与 `_plan_links` 的 ORDER BY 同序，第 N 行 = 第 N 条关联」，那是一个**靠两侧写法一致
+      才成立的约定**，不是数据 —— 排序规则一改，队列行与关联行的对应关系就静默错位。
+      S-2 要在收尾时把「这条关联 → 那次执行」盖到报告明细上，正需要一条**显式**的 link 身份：
+      `run_record` 不认识关联行（`grep -c link_id app/modules/execution/models.py` = 0），而
+      `plan.repeat_case` 开着时同一 subject 能在一个计划里挂多次（D292；`_plan_link_plan` 的
+      `if taken_seqs and not plan.repeat_case` 反过来说明开启时重复挂合法），那时
+      「按 report_id + subject_id 反查 run」会命中两条、答不出是哪条。owner 裁定
+      （2026-12-16，三选一）：**把身份补在本来就认识关联行的这张表上**，不在有歧义的一侧猜。
+      **可空**：存量行（开发库现查 0 条）是「没有 link 身份」时代的行，NULL 就是它们的真话；
+      不写 NOT NULL 也避开「表有数据时加 NOT NULL 列 MySQL 给存量行塞空串」这个形状
+      （0092/0104 同款规避；空串比 NULL 更像一条真 link）。新行由 `plan_execute` 段 1 恒填。
+      **不建索引**：读它的路径永远先按 `report_id` 圈定（走已有的 `ix_plan_execution_queue_report_id`），
+      判法与下面 `status` 那条同一条尺子。
     - `resource_id`：**T3 起写关联行的 subject_id**（被排队的那个对象）。列名的本义按 MS 的
       同位表就是这个：`TestPlanExecutionQueue.resourceId` 装被调度的对象 id，`runMode=SERAIL`
       的「同资源串行」正是按它互斥 —— 「资源」= 被调度的对象，不是「资源池」。
@@ -591,6 +644,20 @@ class PlanExecutionQueue(Base):
       （T4 数一组的 queued/running、T3 查同报告是否还有未完成的），在一个已经只有「一次投递 ×
       用例数」行的范围内按低基数列再筛，索引选不出什么、只多付一次写代价；T8 的超时扫是全表扫，
       也用不上。真出现「跨报告按 status 的列表读」（目前没有，也不在 T2~T8 的清单里）再补。
+    - `run_id`（**0108 / S-2 / D683 加**）：这行投出去的那条 run（run_record.id，无外键）。
+      它与 `status` 同一条腿盖章：投递循环里 `item.run_id = str(out.run_id)` 已经把值拿在手上
+      （`services.py:4281`），今天只进 HTTP 出参、用完就丢 —— 加这列是**留下一个已经存在的事实**，
+      不是新造一份真相（对照 `status` 翻 running 的那条 UPDATE：同一处、同一次写）。
+      **可空是这张表的既有分工**，也正是本类头部第 ② 条真理由的形状：功能用例（人工执行）、
+      压测（不随计划投）、handler 抛 ApiError 的那几条（无权限 / 回收站 / broker 不可达）在
+      `run_record` 上永远不会有行，它们的队列行 `run_id` 永远是 NULL。所以 NULL 在这里
+      **读得出话**：「这条没投出去 / 还没投出去」—— 别把它当脏数据填掉。
+      与 `report_id` 的分工：`report_id` 说「这行属于哪次投递」，`run_id` 说「这行的执行体是哪条」；
+      一次投递出一组同 `report_id` 的行、各自指向不同 run，所以两列不能互相推出。
+      **不建索引**：读方是「按 report_id 取这组的 (link_id, run_id)」（走已有索引）与
+      「拿着已取出的明细行按 PK 取 run」，没有任何查询按本列筛（判法同 0085 `run_record.plan_id`、
+      0106 那三列、0107）。指针不悬空的物理前提：`run_record` 永久保留不删
+      （`taskcenter/services.py:472` 明写，保留期只搬明细）。
     - **不带 `project_id`**（全文件另外 8 张表都挂 `ProjectScopedMixin`，只有这张不挂）：
       这行的可达路径只有 `report_id`（→ plan_report 有 project_id）与 `plan_id`（→ plan_record
       有），项目隔离在 T4 的读路径上游就已经兑现（进度端点先验报告属于本项目）；在这张表上再存
@@ -614,6 +681,11 @@ class PlanExecutionQueue(Base):
     # report_id 圈定这组行，与下方 PlanReportItem.report_id（0026 建索引）同一条口径。
     report_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     resource_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # 0108：这行的显式关联身份 + 它投出去的那条 run。两列都可空且语义不同 ——
+    # link_id 的 NULL 只属于存量（加列前入队的）行，新行恒填；run_id 的 NULL 是永久状态
+    # （根本没变成 run 的那几条）。逐字依据见本类逐列口径的 link_id / run_id 两段。
+    link_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     run_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="serial",
                                           server_default="serial")
     num: Mapped[int] = mapped_column(Integer, nullable=False)

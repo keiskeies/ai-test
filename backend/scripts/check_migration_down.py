@@ -259,6 +259,10 @@ EXPECT: dict[str, list[str]] = {
     # 不建索引（读路径两种都走 (run_id, step_key, row_no) 的 PK，`run_id` 是其最左前缀），
     # 判据在 tests/test_d682_step_known_issue.py（真库反射断言除 PK 外零索引）。
     "0107": ["run_step_known_issue"],
+    # 0108 S-2（D683）：纯加列（plan_report_item.dispatch_run_id +
+    # plan_execution_queue.link_id/run_id），零新表 ⇒ 空清单（列那条腿由 alembic
+    # 渲染 up 的 DDL 现算，见本脚本对空清单的解释）。
+    "0108": [],
 }
 
 

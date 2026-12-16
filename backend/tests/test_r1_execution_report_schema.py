@@ -50,17 +50,24 @@ MIGRATION_COLUMNS: dict[str, tuple[str, ...]] = {
     "run_record": ("report_id",),
 }
 NEW_TABLE = "plan_execution_queue"
-NEW_TABLE_COLUMNS = ("id", "plan_id", "report_id", "resource_id", "run_mode", "num",
-                     "execute_user", "status", "created_at")
+# 这份清单钉的是**今天**这张表的列集，不是 0104 那一刻的列集：判定读的是真库
+# （`insp.get_columns`），所以后来加过列就必须把后来加的列登记进来，否则这条会红在
+# 「有人加了列」上而其实那是记了账的加列。0108（S-2 / D683）加的两列逐字理由写在
+# 0108 的 docstring §3/§4 与 models.PlanExecutionQueue 的逐列口径。
+NEW_TABLE_COLUMNS = ("id", "plan_id", "report_id", "resource_id", "link_id", "run_id",
+                     "run_mode", "num", "execute_user", "status", "created_at")
 # 四路执行中标记（与迁移里的 IS_EXECUTING 同序同值，由下面的用例逐字对）
 IS_EXECUTING = ("is_api_executing", "is_scene_executing", "is_ui_executing", "is_adb_executing")
-# 可空的那些（其余新列一律 NOT NULL）—— 两条清单互补，判定各写一遍防止「取反取错」
+# 可空的那些（其余新列一律 NOT NULL）—— 两条清单互补，判定各写一遍防止「取反取错」。
+# 同样按「今天的表形状」登记，含 0108（S-2）那两列（都可空，理由不同：link_id 的 NULL
+# 只属于加列前的存量行、run_id 的 NULL 是「根本没投出去」那几条的永久状态）。
 NULLABLE_NEW = frozenset({
     ("plan_record", "current_report_id"),
     ("plan_report", "run_info"), ("plan_report", "components"),
     ("plan_case_link", "last_report_id"), ("plan_case_link", "last_status"),
     ("run_record", "report_id"),
     (NEW_TABLE, "resource_id"), (NEW_TABLE, "execute_user"),
+    (NEW_TABLE, "link_id"), (NEW_TABLE, "run_id"),
 })
 
 
@@ -459,8 +466,35 @@ async def test_model_and_migration_and_db_agree_on_every_table(conn) -> None:
             block = re.search(r'op\.create_table\(\s*"' + NEW_TABLE + r'".*?\n    \)', up, re.S)
             assert block, "队列表的 create_table 块没匹配到（迁移写法变了，正则要跟着改）"
             in_migration = set(re.findall(r'sa\.Column\(\s*"(\w+)"', block.group(0)))
-            assert in_migration == declared, \
-                f"{NEW_TABLE}: 迁移与模型列集不同 → {sorted(in_migration ^ declared)}"
+            # 0104 之后**任何**迁移给这张表 add_column，都要算进「迁移那一边」，否则本条会红在
+            # 「模型比 0104 多两列」上而其实那是记了账的加列（0108 / S-2 就是第一次发生）。
+            # 这里扫全部迁移而不是硬编码 0108 的列名清单：硬编码等于「下一次加列时记得改这里」，
+            # 而这条判据的价值恰恰在于它不需要人记得 —— 现扫 = 新增的 add_column 自动被算进来，
+            # 而「迁移加了、模型没写」那一半（本函数开头两条 assert 管的那一半）照样红。
+            versions = sorted((BACKEND / "migrations" / "versions").glob("*.py"))
+            added_later: dict[str, list[str]] = {}
+            for vf in versions:
+                if vf == MIGRATION:
+                    continue
+                vsrc = vf.read_text(encoding="utf-8")
+                for cols in re.findall(
+                    r'op\.add_column\(\s*"' + NEW_TABLE + r'",\s*sa\.Column\(\s*"(\w+)"', vsrc
+                ):
+                    added_later.setdefault(vf.name, []).append(cols)
+            for cols in added_later.values():
+                in_migration |= set(cols)
+            assert in_migration == declared, (
+                f"{NEW_TABLE}: 迁移（0104 建表 + 后续加列）与模型列集不同 → "
+                f"{sorted(in_migration ^ declared)}；后续加列来自 {sorted(added_later)}")
+            # 后续加列必须**同时**登记进 NEW_TABLE_COLUMNS，否则第 2 类判据对它瞎：
+            # `test_columns_exist_in_the_migrated_db` 只比那份清单里有的列，漏登记的表现是
+            # 「那条判据安静地不测这一列」而不是红。可空性不用在这里再判一次 ——
+            # 登记进清单后 `test_not_null_columns_and_defaults_are_the_honest_ones` 会按
+            # NULLABLE_NEW 取反判它，那条已经覆盖了。
+            for name in sorted(added_later):
+                for col in added_later[name]:
+                    assert col in set(NEW_TABLE_COLUMNS), \
+                        f"{name} 给 {NEW_TABLE} 加了 {col}，但 NEW_TABLE_COLUMNS 没登记它"
             continue
 
         mine = _added_columns(up, table)
