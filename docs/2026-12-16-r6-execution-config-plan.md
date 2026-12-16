@@ -435,6 +435,15 @@ Expected: 全绿。若 `emptyStateActions` 红：读它自己的注释再动，*
   2. 有值那一态的版式**明确记为欠账**：写进台账 + 在提交信息里写「有值态未在真浏览器量过，
      前置是 dev 库无报告行且本仓禁写该库」。**提交信息里不许出现没量过的数字。**
   3. 要不要为量这一格往 dev 库造一条真报告，属业主裁定（见台账同名裁定），**不要自己动手塞数据**。
+
+  > ⚠ **勘误（2026-12-16 终审修复波补，R-6）：上面第 1 条「空态是真能量的」也过期了 —— 那一格
+  > 有值态与空态都量不到，且是同一个原因。** 上一句把「页面空态」与「那一格的空态」混成了一件：
+  > `planReportDetail.tsx:293` 的 `if (!report)` 早退在身份 `Descriptions`（`:385`，「资源池」格在
+  > `:398-399`）**之前**，dev 库 `plan_report = 0` ⇒ 真浏览器里连那组 `Descriptions` 都不渲染，
+  > 于是「报告取到了、但 `resource_pool_name` 是 `null`」这一态同样没有任何入口。
+  > ⇒ 正确的欠账口径是「**那一格的有值态与空态都量不到**」，判据同一条（dev 库零报告 + 禁写该库），
+  > 不是「空态能量、有值量不到」。业主 2026-12-16 已把这条记为 e2e 欠账（台账 §7 由业主同步，本计划只记此勘误）。
+
 - [ ] **Step 6: 全量静态门**（开发期只跑自己改动相关的文件，别拿全量当结论）
 `cd /d/item/ai-test/web && npx tsc -b && npx eslint . && npx vitest run src/pages/planReportDetail.test.tsx`
 `cd /d/item/ai-test/backend && .venv/Scripts/python.exe -m ruff check app tests migrations scripts && .venv/Scripts/lint-imports.exe`

@@ -122,13 +122,16 @@
    带把手既是对的交互，又不用动别人的门；取失败 → `variant="error"` + 重试。
 7. `planDetail.tsx:136-138` 那条「不弹二次确认」的注释要改：这个框不是确认框，是配置入口；
    「回执会把投了谁/没投谁全列出来」那句对回执仍然成立。
-8. 报告详情页 meta 区（`planReportDetail.tsx:339` 那组 `Descriptions`）加「资源池」一项，读
+8. 报告详情页 meta 区（`planReportDetail.tsx:385` 那组 `Descriptions`，「资源池」一项落在 `:398-399`）
+   加「资源池」一项，读
    `plan_report_get` 新出的 `resource_pool_name: str | None`。**形状照 D683 已经钉死的那一套，
    不是本文初稿写的「键缺失」三态**（三条硬事实：① `_dump` 就是裸 `model_dump()`、无 `exclude_none`
    （`core/service.py:663`），可空字段永远序列化成 `null` 而不是消失；② D683 反过来把
-   「**键在、值为 null**」定为快照报告的正确形状并钉进 `test_d183_plan_reports.py:259-263`；
+   「**键在、值为 null**」定为快照报告的正确形状并钉进 `test_d183_plan_reports.py:255-260`
+   （键集恰好二十一键）与 `:278-281`（快照报告该格恒 `None`）；
    ③ 判别位 `run_info` 不在出参里，而这一页已有明文口径：没给区分位就不许挑原因
-   （`planReportDetail.tsx:86-91`，且 `planReportDetail.test.tsx:509-512` 断言开放 tooltip 里
+   （这一句是对 `planReportDetail.tsx:88-90` 里 `NO_DISPATCH_RUN` 那段注释的**释义**，不是逐字引文；
+   且 `planReportDetail.test.tsx:540-541`（派发执行那一腿）与 `:589-590`（资源池那一腿）断言开放 tooltip 里
    既无「事后」也无「未派发」））。所以只有两态，且空态那句话**只说这格记的是什么 + 挡掉误读**，
    仿 `NO_DISPATCH_RUN` 的写法，例如「这一格记的是这份报告投递时选定的资源池；画「—」只说明这次
    没记下选定的池，不代表这些用例没跑过」，前端类型给 `?: string | null`（同 `PlanReportDispatchField`）。
