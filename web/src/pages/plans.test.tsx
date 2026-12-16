@@ -705,6 +705,21 @@ describe("新建 / 编辑（断 body JSON 本体，不钉「发过请求」）",
     expect(body.owner_set).toBe(true);
     expect(new Date(body.planned_start as string).getTime())
       .toBe(new Date("2026-11-20T10:30:00+08:00").getTime()); // 计划开始按 ISO 回传
+    // M-5：这一页的整单 PATCH **永远不许带上资源池那一格**（前端半截的锁）。
+    // 为什么必须有这一条：`resource_pool_id` 走的是显式哨兵语义 —— 后端只认
+    // `resource_pool_set`（同 `module_id`/`module_set`），而本表单**没有**这一栏，
+    // 于是「不发」= 「这次不改」。这个弹窗一旦顺手把 `resource_pool_id: null` 带上去
+    // （或带上表单里根本没有的 `resource_pool_set: true`），后端就会把那个计划的池**清空**，
+    // 而且回 200 —— 用户只是改了个名字，他的计划就不跑在原来那个池上了。
+    // 后端那半截由 `backend/tests/test_r6_plan_exec_config.py` 的 **F2 腿**钉
+    // （「整单 PATCH 不带 resource_pool_set ⇒ 池原样还在」）；这一条是它的镜像：
+    // 前端确实没发。两边都钉才闭合 —— 只钉后端 = 前端哪天补一个键就静默失效，
+    // 只钉前端 = 后端哨兵退化也没人知道。
+    // 为什么用 `Object.keys(...).not.toContain` 而不是靠上面的比对：本文件上面那条编辑腿
+    // （「编辑：预填原样回传」）用的是全键 `toEqual`，多塞一个键它**会**红，但失败信息是
+    // 「对象不等」而不是「你把池带上了」；这条逐键断言的腿则是**完全挡不住**。
+    expect(Object.keys(body)).not.toContain("resource_pool_set");
+    expect(Object.keys(body)).not.toContain("resource_pool_id");
   });
 
   it("S-7 执行完通知：默认选中「不通知」，选到「每次执行后」后 body 带 notify_event=always", async () => {

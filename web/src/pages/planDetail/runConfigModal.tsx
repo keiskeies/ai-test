@@ -1,7 +1,9 @@
 // 计划执行配置弹窗（R-6 Task 5）。从 planDetail.tsx 拆出的**执行配置入口**：
 // 改完「绑哪个资源池」→ PATCH 存进计划 → 成功才把执行交回父级（onRun，
-// planDetail.tsx 接到后才 POST planApi.execute —— 见 task-6-brief "POST body 恰好
-// {project_id, plan_id}" 那条断言，投递时后端从 plan_record.resource_pool_id 自己读）。
+// planDetail.tsx 接到后才 POST planApi.execute —— 那条「POST body 恰好
+// {project_id, plan_id}」的断言住在 web/src/pages/planDetail.test.tsx 的腿 ⑳h
+// 「POST body 两键」那一节（grep `expect(posts()[0].body).toEqual` 现定行号），
+// 投递时后端从 plan_record.resource_pool_id 自己读）。
 //
 // 设计依据：docs/2026-12-16-r6-execution-config-design.md §5.6 / §6。
 //   · 池存计划上（迁移 0109），弹窗只是改绑入口：预填计划存过的池，改了就 PATCH；
@@ -19,7 +21,7 @@
 // ui/PlanPickerModal 那套「弹窗不偷偷认识 ../auth/store」的边界）。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Select, Space, Spin, Tooltip, Typography } from "antd";
+import { Alert, Button, Select, Space, Spin, Tooltip, Typography, message } from "antd";
 import { ApiErr } from "../../api/client";
 import { planApi, type PlanDetail } from "../../api/plan";
 import { platformOpsApi, type Pool } from "../../api/platformOps";
@@ -38,9 +40,10 @@ function poolOption(p: Pool): { value: string; label: string } {
 /** 已绑但不在可用清单里的那个池，在选择器里显示成什么（I-2 的合成选项 label）。
  *  只写「看得见的事实」：计划里确实记着这一个、而它在可用清单里找不到。不写「已删除」
  *  也不写「已停用」——可用清单是 `enabled_only=true` 取的，这两种原因在界面上分不出来，
- *  挑一个就是编（口径同 planReportDetail.tsx:86-91「不给区分位就不许挑原因」，也同
- *  上面那句警告的措辞）。也不学 uiCases 那样退化成截断 id：这里的 id 对用户没有信息量，
- *  而这格存在的意义正是「这是你计划里记着的那个、现在不可用」。 */
+ *  挑一个就是编。口径**释义自** `planReportDetail.tsx` 里 `NO_DISPATCH_RUN` 那段注释
+ *  （后端没给区分位就不猜哪一种原因 —— 同一族口径的**释义**，不是逐字引文，
+ *  所以这里只指符号不指行号），也同上面那句警告的措辞。也不学 uiCases 那样退化成截断 id：
+ *  这里的 id 对用户没有信息量，而这格存在的意义正是「这是你计划里记着的那个、现在不可用」。 */
 const STALE_POOL_LABEL = "计划里记着的那个池（不在可用列表）";
 
 export function RunConfigModal(props: {
@@ -131,8 +134,9 @@ export function RunConfigModal(props: {
   }, [props.open, props.projectId, canReadPool, retryTick]);
 
   // 绑着的池不在可用列表里：这是「可观察事实」级的话，不猜是被删还是被停用
-  // （清单只列 enabled 池，两种可能 UI 都看不见）。同 planReportDetail.tsx:86-91 的
-  // 「不给区分位就不许挑原因」口径。`!poolsLoading`：请求还没回来说明不了「不在」，那也是
+  // （清单只列 enabled 池，两种可能 UI 都看不见）。口径同 `planReportDetail.tsx` 的
+  // `NO_DISPATCH_RUN` 那段注释（没给区分位就不猜哪一种原因 —— 释义，不是逐字引文）。
+  // `!poolsLoading`：请求还没回来说明不了「不在」，那也是
   // 替没回来的答案下结论（C-1）。
   // I-3：判据读 **selected**（这一刻要交出去的那个值），不读 `openPlan.resource_pool_id`
   // （计划初值）。读初值的后果是用户已经改绑到一个正经存在的池、这句还挂在上面，对一个
@@ -150,8 +154,10 @@ export function RunConfigModal(props: {
   // 恰恰清不掉 —— 用户只能改绑不能清空，而下一次投递照样揣着这个坏 id 去撞后端 400。
   // `pools.length > 0` 这道闸：清单为空时走的是**另一个分支**（只有 EmptyState、压根没有
   // 下拉），那里补合成项会把空态整块换成一个只有坏值的选择器，把 A 段已经裁过的「怎么创建 /
-  // 可请管理员先登记」那段说明挤掉。空清单 + 已绑坏池这屏目前没有清空把手，这条我另记
-  // 待办（见 SDD 台账 task-5 的 coverage 表），不在本轮顺手改结构。
+  // 可请管理员先登记」那段说明挤掉。空清单 + 已绑坏池那一屏的解绑把手住在**空态自己**身上
+  // （`EmptyState` 的 `secondary=`，见下方 `plan-run-config-pool-unbind`）：那里没有下拉，
+  // 就把把手放在用户正在看的那一屏，而不是为了给它腾地方去改分支结构。
+  // 记账见 docs/2026-12-14-metersphere-parity-ledger.md §7（R-6 那一节）。
   // label 只写可观察事实，不写「已删除/已停用」——分辨这两种原因是后端 `_verify_pool` 的活
   // （它拿 id 真去查），UI 只有「不在清单里」这一位信息，编不出来就不编。
   const options = useMemo(() => {
@@ -166,13 +172,18 @@ export function RunConfigModal(props: {
   // 计划有没有绑着一个不可用的池（C-4）、选择器此刻在不在（boundPoolMissing 读的是
   // 要提交的 selected，见下方 options/boundPoolMissing 注释）。
   //
-  // C-4：清单为空 **且** 计划还绑着不可用的池时，这一屏只有空态 —— 没有下拉，也就没有
-  // 清空/改绑的把手。此时单讲「登记一个再回来选」是条走不通的路：登记一个新池**不会**解开
+  // C-4：清单为空 **且** 计划还绑着不可用的池时，这一屏只有空态、没有下拉。此时单讲
+  // 「登记一个再回来选」是条走不通的路：登记一个新池**不会**解开
   // 计划上那个陈旧绑定，直接执行照样被后端硬拦（design §5.3：陈旧绑定 400，不「照跑但报告
   // 里说一句」）。所以这一档要说两件真事：这一跑会被拦（可观察后果），以及出路是「等池可用
   // 之后回来重新绑定」（这一步在选择器回来之后确实存在）。
-  // 反过来不许写的两句：「清空」——这一屏没有清空把手，承诺屏上没有的把手是另一种假话；
-  // 「本次执行不带资源池」——I-4 已裁定后端是硬拦，不是不带。
+  // 解绑这件事现在由**这枚空态自己的第二把把手**承担（`secondary=`，见下方
+  // `plan-run-config-pool-unbind`：走同一条窄 PATCH，只保存、不触发执行）——
+  // 但 desc 里**不许**改写去指它：腿 R-6-C-4 钉的就是「登记 ≠ 解开这一跑」这两句屏上的话，
+  // 而把手自己就在同一屏上看得见，不需要文案再指路一次（指路句式还会去撞 emptyStateActions
+  // 的「指路文字替代主行动」那条）。
+  // desc 里仍然不许写的两句：「本次执行不带资源池」——I-4 已裁定后端是硬拦，不是不带；
+  // 「登记好再回来选」——登记解开不了已经存在的绑定。
   // desc 分两味：能建的人给「怎么建」，不能建的人给「谁去建」——对后者说「去登记一个」是
   // 把他支使到一个打不开的门（口径同 emptyStateActions 规则 A′）。
   //
@@ -229,6 +240,39 @@ export function RunConfigModal(props: {
     if (aliveRef.current) props.onRun(selected);
   }
 
+  /** I-3：空清单那一屏的「清除资源池绑定」= **只保存、不执行**。
+   *  为什么单独一个函数而不复用 submit()：submit 的语义是「存好之后把执行交回父级」，
+   *  而用户在这里点的是「解开这个绑定」。把清除塞进 submit 就是给一个解绑动作配一次真投递
+   *  —— 那一屏存在的前提恰恰是「这次执行会被后端拦下」，替用户投一次必 400 的活儿不是他要的。
+   *  走的是**同一条窄 PATCH**（哨兵 `resource_pool_set: true` + `null`，与 submit 里那一发
+   *  逐字同形）：后端认的只有哨兵，不为这个把手新造通道，也不带别的键
+   *  （腿 I-3/I-3b 钉的就是 body 恰好这三个键、onRun 零调用）。
+   *  成功后把 selected 也置 null：boundPoolMissing 读的是 selected，不置就会留一句
+   *  「不在可用池列表」指着一个已经解开的绑定。initialPool **不动** —— 它记的是「打开那一刻
+   *  计划上的值」，是 submit 判断「这格改过没有」的基准；把它一起改等于把已清除这件事从
+   *  本打开沿的记忆里抹掉，之后用户再选回原值就会被当成「没改过」而漏发 PATCH。 */
+  async function clearBinding(): Promise<void> {
+    if (!props.plan) return;
+    setBusy(true); setSaveErr(null);
+    try {
+      await planApi.update(props.plan.id, {
+        project_id: props.projectId,
+        resource_pool_set: true,
+        resource_pool_id: null,
+      });
+    } catch (e: unknown) {
+      // 失败：后端原话留屏可重试（与 submit 同一张错误条），也不报「已清除」
+      setSaveErr(e instanceof ApiErr ? e.message : "资源池绑定没清除成功");
+      return;
+    } finally {
+      setBusy(false);
+    }
+    setSelected(null);
+    // 反馈必须给：点完一声不吭，用户只知道按钮被按过、不知道绑定解了没有。
+    // 这里不判 aliveRef：清除不触发任何后续动作（不 onRun），窗被关了也没有副作用可拦。
+    message.success("已清除该计划的资源池绑定");
+  }
+
   return (
     <ModalShell open={props.open} onCancel={props.onClose} centered size="sm" destroyOnHidden
       data-testid="plan-run-config-modal"
@@ -250,7 +294,8 @@ export function RunConfigModal(props: {
               {/* 绑着的池不在可用列表里：可观察事实 + 这枚警告就是**改绑入口**——
                   上面说清，下面仍给选择器（还能重选/清空）。不点名「被删/被停用」
                   二选一（清单只列 enabled，两种可能 UI 都看不见，同
-                  planReportDetail.tsx:86-91 的「不给区分位就不许挑原因」）。
+                  planReportDetail.tsx 的 `NO_DISPATCH_RUN` 那段注释 —— 同一族口径的释义，
+                  不是逐字引文）。
                   删池不会回头清 plan_record.resource_pool_id 的悬空指针（design §5.3），
                   所以这里得让用户能看见并亲手改绑。 */}
               {boundPoolMissing && (
@@ -277,7 +322,9 @@ export function RunConfigModal(props: {
               ) : options.length === 0 ? (
                 // 取到但为空：真没有可用池，给一条「怎么创建」的说明。把手（跳转
                 // 资源池页）**有 resource:pool:create 才渲染**（design §6.6 + 本仓口径
-                // 「无权限的按钮不渲染，不是置灰」，同 PlatformOpsTab.tsx:277 的 canCreate）：
+                // 「无权限的按钮不渲染，不是置灰」，同 PlatformOpsTab.tsx:276 的 canCreate
+                // （那一处是 `can(perms, "resource:pool:create")`；同文件另有两处同名 canCreate，
+                // 分别管 integration 与 plugin，别跳错）：
                 // 对没有新建位的人摆一枚点得开、进去又建不了的钮，是假门。
                 // 棘轮这边：`emptyStateActions` 是**文本**扫描（`/(^|\s)primary=/`，
                 // emptyStateActions.contract.test.ts:145），`primary=` 写在源码里就在账外，
@@ -311,6 +358,23 @@ export function RunConfigModal(props: {
                       onClick={() => navigate("/resource-pools")}>
                       去资源池新建
                     </Button>
+                  ) : undefined}
+                  /* I-3：第二把把手 = 解开**已经存在**的那条绑定。这一屏没有下拉，
+                     计划若还绑着一个不可用的池，用户在这一屏既清不掉也改绑不了，下一次投递
+                     照样被后端硬 400（design §5.3 说「报错是让用户看见并去弹窗改绑的唯一出口」，
+                     而这一屏恰恰是那个弹窗）。
+                     渲染门是 `selected`（这一刻真有一个绑定要解），**不是** canCreatePool：
+                     解绑只需要池读位（后端那道条件性 `ctx.require` 要的是
+                     `resource:pool:read`），新建位管的是「能不能建一个新池」，两位合成一把门
+                     就把内置角色里最常见的 READONLY 留在死路上（腿 I-3b 钉这一半）。
+                     它也不进 `emptyStateActions` 那笔账：那把尺子判的是 `(^|\s)primary=`
+                     （:145），本站源码里一直有 `primary=` ⇒ 一直是账外，加 `secondary=`
+                     不改这个数字（NO_PRIMARY_BASELINE=57 未动）。 */
+                  secondary={selected ? (
+                    <Button data-testid="plan-run-config-pool-unbind" loading={busy}
+                      onClick={() => void clearBinding()}>
+                      清除资源池绑定
+                    </Button>
                   ) : undefined} />
               ) : (
                 // I-2：value 直接交出去，不再做「不在 options 里就抹成 undefined」那道 coercing
@@ -328,9 +392,16 @@ export function RunConfigModal(props: {
           ) : (
             // 缺 resource:pool:read：不摆永远的假下拉，不置灰假门 —— 权限位不上渲染。
             // 「为什么没有这一格」说成一句人话：能不能看见这个池本身就是权限问题。
+            // M-1：后半句原来写「执行时按计划当前配置进行」——那恰好是**不会发生**的那件事。
+            // 后端 `plan_execute` 对**绑了池**的计划无条件要这一位（`test_r6_plan_exec_config.py`
+            // 腿 E 钉着 403 + `details.perm`），所以缺位的人执行一个绑过池的计划是硬 400/403，
+            // 不是「照原配置跑」。这里得把这一句说明白：他要不要这一位，取决于计划绑没绑池，
+            // 而这一格对他不渲染 ⇒ 他连绑没绑都看不见 ⇒ 只能告诉他「绑了就得补这一位」。
+            // 字面量 `resource:pool:read` 必须在（腿 ② 与 planDetail.test.tsx 腿 ⑳g 各 toContain 一次）。
             <Typography.Text className="tp-text-sm" type="secondary" style={{ display: "block" }}
               data-testid="plan-run-config-pool-note">
-              没有 resource:pool:read 权限，这里不提供资源池选择；执行时按计划当前配置进行。
+              没有 resource:pool:read 权限，这里不提供资源池选择，也看不到这个计划绑的是哪个池；
+              若该计划绑定了资源池，启动执行还需要这一位，缺它会被拦下。
             </Typography.Text>
           )}
         </div>

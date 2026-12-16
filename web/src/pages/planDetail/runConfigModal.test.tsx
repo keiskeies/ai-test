@@ -1,37 +1,43 @@
 // 计划执行配置弹窗（R-6 Task 5）组件测试。
 //
 // 这个弹窗是**纯展示件**：不读全局身份（`perms` 由父级算好传进来，同 ui/PlanPickerModal），
-// 不读路由参数（projectId 由父级传）。测试钉二十条腿（`grep -c "^  it("` = 20，M-5）：
-//   1.  有 resource:pool:read → 选择器渲染且预选 = plan.resource_pool_id；
-//   2.  无该位 → 选择器**不渲染**（不是 disabled），并点名缺的那枚位
-//       （I-5：位名字面量 + `resource:pool:read`，同 PlanPickerModal env 门先例）；
-//   3.  池列表空 → EmptyState；有 resource:pool:create 才带「去资源池新建」把手
-//       （design §6.6 + 无权限的按钮不渲染），无该位时把手不渲染且话术改口；
-//       I-4：已绑池的空池态 desc 不许出现「不带资源池」（后端是 400 拦截）；
-//   4.  池列表取失败 → variant="error" + 重试钮，**与「没有池」是两句不同的话**；
-//   5.  清空后保存 → planApi.update body 含 resource_pool_set:true, resource_pool_id:null，
-//       且 onRun 收到 null（清空是合法值，类型 string | null）；
-//   5b. **池没动就保存 → planApi.update 调用次数为 0**（初值比较，不 PATCH 就不用去撞
-//       services.py 的 `plan_update` 里 `if payload.resource_pool_set:` 之内的
-//       `ctx.require("resource:pool:read")` 那道条件性读位；无读位的人选择器不渲染，
-//       值恒等于初值）。
-//   6.  换池后保存 → update 收到的 body **恰好**是那两个键（project_id + 池 + 哨兵）和
-//       新 id（断内容，不只手次数 —— api/plan.ts 只有一个 update，断方法名抓不到
-//       「把池写到别的键上」），且 onRun 收到刚存的池 id（页面靠它 merge 进本地 plan）；
-//   6b. PATCH 被拒 → 弹窗留一句后端原话可重试，onRun 不被回调（配置没存上就不交回父级）；
-//   7.  绑着的池不在列表里（已被删/已停用）→ 一句可观察事实 + 可改绑（不猜是哪一种原因）；
-//   8.  「执行模式」一格是**只读文本**「串行」，DOM 里不存在 mode 的 radio/select。
-//   8b. 执行模式 tooltip 上屏的是人话（单进程、一次只跑一条、并行未落地），
-//       `worker` / `--pool=solo` 不上屏（M-7：pageCopyVocab 扫不到 tooltip title，
-//       只能靠这条腿钉）；
-//   R-6-C-1.  首帧（池请求未回）不画「还没有可用资源池」，且 boundPoolMissing 也被 loading 挡；
-//   R-6-C-1b. 重试到请求回来之间仍是 loading 而不是空态；
-//   R-6-C-2.  用户取消后飞行中的 PATCH 不得再回调 onRun（aliveRef）；
-//   R-6-C-3.  弹窗开着、父级换新 plan 引用（同 resource_pool_id）：用户刚选的池不被冲回；
-//   R-6-I2.   绑的池不在列表里但列表非空：那一格仍清得掉，清空真发哨兵 body；
-//   R-6-I2b.  清空后重开下拉，合成项也跟着撤（同 I-3 的第二面：候选集也要读要提交的值）；
-//   R-6-I3.   改绑到列表里的池之后「不在可用池列表」要撤掉（钉要提交的值）；
-//   R-6-C-4.  空池 + 已绑陈旧池：空态交代「这一跑会被拦」，不支使登记这条走不通的路。
+// 不读路由参数（projectId 由父级传）。测试钉 **23 条腿**（尺子：`grep -c "^  it(" = 23`；
+// **下面的编号列表与它逐条一一对应，加腿必须两边一起改** —— 这份列表是本文件的目录，
+// 编号对不上时下一个读者会以为有条腿没写，或者反过来去找一条不存在的腿）：
+//   ①    有 resource:pool:read → 选择器渲染且预选 = plan.resource_pool_id（并带 enabled_only=true）；
+//   ②    无该位 → 选择器**不渲染**（不是 disabled），并点名缺的那枚位
+//        （I-5：位名字面量 + `resource:pool:read`，同 PlanPickerModal env 门先例）；
+//   ③    池列表空 + **有**新建位 → EmptyState 带「去资源池新建」把手（design §6.6 正向半）；
+//   ③b   池列表空 + **无**新建位 → 把手不渲染（不是置灰）且话术改口不支使人去建；
+//        I-4：已绑池的空池态 desc 不许出现「不带资源池」（后端是 400 拦截）；
+//   ④    池列表取失败 → variant="error" + 重试钮，**与「没有池」是两句不同的话**；
+//   ⑤    清空后保存 → planApi.update body 含 resource_pool_set:true, resource_pool_id:null，
+//        且 onRun 收到 null（清空是合法值，类型 string | null）；
+//   5b.  **池没动就保存 → planApi.update 调用次数为 0**（初值比较，不 PATCH 就不用去撞
+//        services.py 的 `plan_update` 里 `if payload.resource_pool_set:` 之内的
+//        `ctx.require("resource:pool:read")` 那道条件性读位；无读位的人选择器不渲染，
+//        值恒等于初值）。
+//   ⑥    换池后保存 → update 收到的 body **恰好**是那两个键（project_id + 池 + 哨兵）和
+//        新 id（断内容，不只手次数 —— api/plan.ts 只有一个 update，断方法名抓不到
+//        「把池写到别的键上」），且 onRun 收到刚存的池 id（页面靠它 merge 进本地 plan）；
+//   ⑥b   PATCH 被拒 → 弹窗留一句后端原话可重试，onRun 不被回调（配置没存上就不交回父级）；
+//   ⑦    绑着的池不在列表里（已被删/已停用）→ 一句可观察事实 + 可改绑（不猜是哪一种原因）；
+//   ⑧    「执行模式」一格是**只读文本**「串行」，DOM 里不存在 mode 的 radio/select。
+//   ⑧b   执行模式 tooltip 上屏的是人话（单进程、一次只跑一条、并行未落地），
+//        `worker` / `--pool=solo` 不上屏（M-7：pageCopyVocab 扫不到 tooltip title，
+//        只能靠这条腿钉）；
+//   R-6-C-1   首帧（池请求未回）不画「还没有可用资源池」，且 boundPoolMissing 也被 loading 挡；
+//   R-6-C-1b  重试到请求回来之间仍是 loading 而不是空态；
+//   R-6-C-2   用户取消后飞行中的 PATCH 不得再回调 onRun（aliveRef）；
+//   R-6-C-3   弹窗开着、父级换新 plan 引用（同 resource_pool_id）：用户刚选的池不被冲回；
+//   R-6-I2    绑的池不在列表里但列表非空：那一格仍清得掉，清空真发哨兵 body；
+//   R-6-I2b   清空后重开下拉，合成项也跟着撤（同 I-3 的第二面：候选集也要读要提交的值）；
+//   R-6-I3    改绑到列表里的池之后「不在可用池列表」要撤掉（钉要提交的值）；
+//   R-6-C-4   空池 + 已绑陈旧池：空态交代「这一跑会被拦」，不支使登记这条走不通的路；
+//   I-3.   空池 + 已绑陈旧池：空态上有「清除资源池绑定」把手，点它发清空 PATCH 且**零执行**；
+//   I-3b.  无 resource:pool:create 时上面那枚把手**仍渲染**（解绑只要读位，不要新建位）；
+//   M-3.   无 resource:pool:read：`plan-run-config-bound` 这一格**存在**、里面有标题没选择器
+//        （「这一格对你不开放」与「这一格不存在」是两句话，M-3 裁定补腿而不是摘 testid）。
 //
 // POST（planApi.execute）不在本弹窗里发：Task 6 的接线（planDetail.tsx）在 onRun()
 // 之后自己去 POST（planDetail.tsx:141）。所以这里 `execute` 恒为零调用没有意义，
@@ -120,6 +126,12 @@ function renderModal(over: Partial<React.ComponentProps<typeof RunConfigModal>> 
 // 放行（假绿）；getByTestId 直接抛「multiple elements」，让重复渲染这件事自己红。
 const textOf = (testId: string): string =>
   screen.getByTestId(testId).textContent ?? "";
+
+/** antd `message` 的门户文本（`.ant-message` 挂在 body 上，不在弹窗子树里）。
+ *  只读这一层，不读 `document.body`：body 里连弹窗自身都在，任何「屏上有某三个字」的断言
+ *  拿 body 量都会恒真。手法同 api/EnvPanel.test.tsx:209。 */
+const toastText = (): string =>
+  Array.from(document.querySelectorAll(".ant-message")).map((n) => n.textContent).join("|");
 
 /** 当前**可见**下拉里的候选项文本，按渲染顺序。
  *  必须排掉 `.ant-select-dropdown-hidden`：antd 关掉下拉只是把它隐藏，门户节点连同上一次的
@@ -516,6 +528,78 @@ describe("R-6 执行配置弹窗", () => {
     expect(words).not.toContain("再回来选");               // 登记 ≠ 解开这一跑，别支使死路
     expect(words).not.toContain("不带资源池");             // I-4 那条禁令在这屏同样成立
   });
+
+  // ── I-3：空清单 + 已绑不可用的池 = 死路，必须有解绑把手 ──────────────────────
+  // 这一族的成因（终审 I-3）：合成选项被 `pools.length > 0` 闸掉，而清单为空走的是**另一个
+  // 分支**（只有 EmptyState、压根没有下拉）⇒ 那一屏既清不掉也改绑不了，下一次投递照样被后端
+  // 硬 400。裁定是**补把手**：在空态上加 `secondary=`「清除资源池绑定」，走**已有的**那条
+  // PATCH 通道（哨兵 `resource_pool_set: true` + `null`），点完**只保存并给一句已清除的反馈，
+  // 不触发执行** —— 用户点的是「清除」，不是「执行」；这一屏那颗主按钮的语义是「保存并执行」，
+  // 把清除塞进它就是给一个「我要解绑」的动作配一次真投递。
+  it("I-3 空清单 + 已绑不可用的池：空态上有「清除资源池绑定」把手，点它发清空 PATCH 且零执行", async () => {
+    // 判据落在**发出去的请求**上，不落「按钮渲染了没有」：把手在不在是实现细节，用户要的结果
+    // 是「这条绑定真的被清掉了」（同 R-6-I2 的钉法——钉结果不钉手势）。
+    // 反例形状有两个，这条一起挡：① 那一屏根本没有把手（= 修复前的死路）；
+    // ② 把手顺手把执行也触发了（清除 ≠ 执行，会多投一批 run）。
+    update.mockResolvedValue(plan());
+    const onRun = vi.fn();
+    pools.mockResolvedValue({ items: [] });   // 清单为空
+    renderModal({ perms: ["resource:pool:read", "resource:pool:create"],
+                  plan: plan({ resource_pool_id: "pool-x" }), onRun });
+    await waitForSelector("plan-run-config-pool-empty");
+    // 把手在场（且与「去资源池新建」并存——两把把手各答一问：怎么建一个能用的 / 怎么解开这一格）
+    const clear = screen.getByTestId("plan-run-config-pool-unbind");
+    expect(clear.textContent).toContain("清除资源池绑定");
+    fireEvent.click(clear);
+    await waitForCondition(() => update.mock.calls.length === 1, "清除绑定发出 PATCH");
+    // body 恰好三键：走的就是弹窗已有的那条窄 PATCH（哨兵 + null），不新造通道
+    expect(update.mock.calls[0][1]).toEqual({
+      project_id: "p1",
+      resource_pool_set: true, resource_pool_id: null,
+    });
+    // **零执行**：清除不触发 onRun（父级接到 onRun 才 POST ⇒ onRun 零调用就等价于零 POST）
+    expect(onRun).not.toHaveBeenCalled();
+    // 给一句「已清除」的反馈：点完什么都不说，用户只知道按钮被按过、不知道绑定解了没有。
+    // 只读 antd 的 message 门户（`.ant-message`），不读 document.body —— body 里连弹窗文案
+    // 都在，任何「屏上某三个字」式的断言都会变成恒真（手法同 api/EnvPanel.test.tsx:209 的 toastText）。
+    await waitForCondition(() => toastText().includes("已清除"), "清除成功的反馈上屏");
+  });
+
+  it("I-3b 没有池新建位（无 resource:pool:create）时清除把手**仍要渲染**：解绑只要读位，不要新建位", async () => {
+    // 两个权限位是两把不同的门，别合成一把：`resource:pool:create` 管「能不能建一个新池」，
+    // 而**清除自己计划的绑定**只需要读位（后端 `plan_update` 里那道条件性 `ctx.require`
+    // 要的就是 `resource:pool:read`）。内置 READONLY 正是「有读位、无新建位」那一档 ——
+    // 它连解绑都点不动的话，I-3 那条死路对内置角色里最常见的一档仍然成立。
+    update.mockResolvedValue(plan());
+    const onRun = vi.fn();
+    pools.mockResolvedValue({ items: [] });
+    renderModal({ perms: ["resource:pool:read"],
+                  plan: plan({ resource_pool_id: "pool-x" }), onRun });
+    await waitForSelector("plan-run-config-pool-empty");
+    expect(screen.getByTestId("plan-run-config-pool-unbind")).not.toBeNull();
+    // 正对照：同一屏「去资源池新建」仍然**不**渲染（腿 ③b 钉的那半没被我这次改动带崩）
+    expect(screen.queryByTestId("plan-run-config-pool-create")).toBeNull();
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitForCondition(() => update.mock.calls.length === 1, "无新建位也能发出清除 PATCH");
+    expect(update.mock.calls[0][1]).toEqual({
+      project_id: "p1",
+      resource_pool_set: true, resource_pool_id: null,
+    });
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it("M-3 无 resource:pool:read：这一格**存在**但里面没有选择器（「对你不开放」≠「这一格不存在」）", async () => {
+    // 补这条的独立产品价值：`plan-run-config-bound` 那层 div 包住读/不读两条分支，
+    // 它一直在场却没有一条腿钉着（全仓零消费者）。这一格存在 = 用户知道「这里本该有池这一项，
+    // 只是我不被允许看」；整块消失 = 用户不知道这个计划有没有配过池。两句话，值得一条腿。
+    renderModal({ perms: ["testplan:plan:read"] });
+    const box = screen.getByTestId("plan-run-config-bound");
+    expect(box.textContent).toContain("执行资源池");          // 标题在场（不是一句权限拒绝）
+    expect(box.querySelector(".ant-select")).toBeNull();      // 选择器不渲染（不是置灰）
+    expect(box.querySelector('button:not([type="hidden"])')).toBeNull(); // 也不给点不动的假钮
+    expect(screen.getByTestId("plan-run-config-pool-note")).not.toBeNull(); // 并说清缺哪一位
+    expect(pools).not.toHaveBeenCalled();
+  });
 });
 
 // 本仓 RTL 别用 waitFor 重试有副作用的点击（antd 门户会把进程冻死），改有次数上限的轮询。
@@ -550,8 +634,7 @@ function waitForText(text: string): Promise<HTMLElement> {
   });
 }
 
-function waitForCondition(cond: () => boolean, what = "条件成立"): Promise<void> {
-  return new Promise((resolve, reject) => {
+function waitForCondition(cond: () => boolean, what = "条件成立"): Promise<void> {  return new Promise((resolve, reject) => {
     let n = 0;
     const step = () => {
       if (cond()) { resolve(); return; }

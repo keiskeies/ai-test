@@ -573,7 +573,8 @@ describe("「资源池」身份格（⑱ R-6：report 跑在哪个池；空态�
   });
 
   it("⑱ 值为 null（没绑池 / 事后快照报告）→ 画「—」，tips 里并无「事后」也不挑「未派发」", async () => {
-    // 「投递时选定的资源池」：故意塞的变异词，只用来证明「不挑机制」这条腿咬得住。
+    // 这一腿咬得住的是下面两条**负向**断言：`not.toContain("事后")` /
+    // `not.toContain("未派发")` —— null 有两种真话，弹层里出现任一种猜测都算挑了原因。
     mockBackend({ poolName: "null" });
     await renderSettled();
     const cell = screen.getByTestId("plan-report-detail-pool-cell");

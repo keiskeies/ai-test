@@ -182,11 +182,16 @@ const calls: { url: string; method: string; body: unknown }[] = [];
 /** 后端原话：独特到不可能被硬编码——前端翻译/硬编码必被 toBe 抓。 */
 const NOT_FOUND_RAW = "计划不存在（跨项目与不存在同码同文，码 0xd183b6）";
 const BACKEND_409_LINK = "该对象已在此计划中";
-// G03：services.py 的 _PREVIEW_POOL_NOTE 逐字（三段相邻字面量拼接后的完整句子）。
-// 页面若从 platform_ops 登记表抄个池名上屏、或把这句翻译/缩写，toBe 必红。
-const POOL_NOTE = "未采集：本仓执行面（接口/场景/UI/ADB 的 worker、压测的后端进程内协程）"
-  + "没有把执行器/资源池绑定落到计划可读的位置；平台「资源池」登记表与本计划的执行无绑定关系，"
-  + "不拿它冒充。";
+// G03：services.py 的 _PREVIEW_POOL_NOTE 逐字（多段相邻字面量拼接后的完整句子）。
+// 这份常量是**桩素材**（塞进 /report-preview 回包的 pool_note），不是断言。真正的锁在文件末尾
+// 那条「pool_note 逐字上屏」腿里：它拿本常量比**渲染出来的文本**，另有一条比**后端源码**——
+// 两半缺一半就都是空话（只比渲染 = 与自己写的常量比，恒真；只比源码 = 页面爱怎么改写都看不见）。
+// 常量本身漂了会红在后端源码那一半，红在「fixture 已不是后端原话」这句话上。
+const POOL_NOTE = "未采集：这一格要回答的是「这批对象各自跑在哪台执行器上」，本仓执行面"
+  + "（接口/场景/UI/ADB 的执行进程、压测的后端进程内协程）没有把逐条对象的落点"
+  + "记到计划读得到的位置。计划级的资源池绑定本身是生效的：执行时按计划记着的那个池"
+  + "校验，并把那一刻的池名盖进报告快照 —— 这里缺的是「精确到每一条对象」那一层，"
+  + "不是「池配置没起作用」。";
 
 // ㉓ 总结 PATCH 的桩素材：回包时刻与 REPORT.updated_at:null 不同值；回包 summary 比草稿
 // 多一个句号——「画回包」还是「回显草稿」，渲染断言就此分得开。
@@ -2388,5 +2393,44 @@ describe("G03 报告总结（预览页）", () => {
       .toEqual({ project_id: "p1", summary: null, summary_set: true });
     await waitFor(() => expect(screen.getByTestId("plan-preview-summary-text")
       .getAttribute("data-state")).toBe("unset"));
+  });
+});
+
+// ── ㉒b G03 占位那格：pool_note 是后端原话，逐字上屏（I-1）────────────────────
+// 这条为什么必须存在：文件头 ㉒ 一直写着「pool_note 后端原话逐字 toBe（抄池名/翻译必红）」，
+// 而那条锁**从来没被写过** —— POOL_NOTE 只有定义 + 塞 fixture 两处引用，零断言。
+// 后果很具体：页面把这句翻译、缩写，或者干脆从资源池登记表抄一个池名上屏，全文件不会红。
+// 两半缺一半都是空话，所以两条一起写：
+//   ① 渲染半：屏上的文本 === fixture 注入的那句（证明页面**没有**改写它）；
+//   ② 后端半：fixture 那句 === 从 services.py 现抠的 `_PREVIEW_POOL_NOTE`（证明 ① 比的
+//      不是自己随手写的一句话）。少了 ②，① 就是「与常量比常量」的恒真式。
+// 手法同本文件 ㉑ 的 PLAN_CASE_TYPE_TABS 门（源码抠取，抠不出就抛，不静默跳过）。
+const BE_POOL_NOTE = (() => {
+  const src = readSrc(join(HERE, "../../../backend/app/modules/testplan/services.py"),
+    "后端 testplan/services.py");
+  const blk = src.match(/_PREVIEW_POOL_NOTE\s*=\s*\(\s+((?:"[^"]*"\s*)+)\)/);
+  if (!blk) throw new Error("后端 services.py 里抠不出 _PREVIEW_POOL_NOTE——改名/挪走这条要跟进");
+  const parts = [...blk[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  if (parts.length < 2) throw new Error(`_PREVIEW_POOL_NOTE 只抠到 ${parts.length} 段，解析器失效了`);
+  return parts.join("");
+})();
+
+describe("㉒b G03 资源池占位那格（I-1：后端原话逐字上屏，且不许说反生效的那半句）", () => {
+  it("pool_note 逐字上屏（不翻译、不缩写、不抄池名），且 fixture 就是后端源码里那句", async () => {
+    mockBackend();
+    renderPage();
+    await openSummaryTab();
+    // ① 渲染半：与 fixture 注入的那句逐字相等。页面上多一个空格、少一个破折号都红。
+    expect(screen.getByTestId("plan-summary-pool-note").textContent).toBe(POOL_NOTE);
+    // ② 后端半：fixture 就是 services.py 的 `_PREVIEW_POOL_NOTE` 拼接结果（否则 ① 恒真）。
+    expect(POOL_NOTE).toBe(BE_POOL_NOTE);
+    // 内容口径（I-1 本体）：这一格缺的是「逐条对象各自落在哪台执行器上」，
+    // 而**计划级池绑定已经生效** —— 旧文案那句「登记表与本计划的执行无绑定关系」在 R-6
+    // 之后是假的，而它是用户判断「我配的池到底起作用没有」的唯一依据。
+    expect(BE_POOL_NOTE).toContain("未采集");
+    expect(BE_POOL_NOTE).toContain("生效");
+    expect(BE_POOL_NOTE).not.toContain("无绑定关系");
+    // 内部代号不许上屏（用户不认识 R-6 / Task N 这类名字）
+    expect(BE_POOL_NOTE).not.toMatch(/R-6|Task \d/);
   });
 });
