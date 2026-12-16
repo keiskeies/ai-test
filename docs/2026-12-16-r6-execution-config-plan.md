@@ -246,6 +246,10 @@ Expected: 全绿（`test_d683` 的腿 G1 是真执行链，会真的走一遍投
 
 **Files:**
 - Modify: `backend/app/modules/testplan/services.py`（`_run_info_snapshot()` 定义在 `:3732`、唯一调用点在 `:4213`（`run_info=_run_info_snapshot()`，位于 `if links:` 里那次建容器）；加两参并把 `plan_execute` 里 Task 3 的返回值传进去；`_report_out()`（`:3119`）出 `resource_pool_name`）
+- Modify: `backend/app/modules/testplan/models.py`（**只改注释，一个字节代码都不动** —— 见下面 Step 3b。
+  `PlanExecutionQueue` 的逐列口径里 `run_mode` 那一段写着「**没有资源池时**并行也没有意义」，
+  而本卡就是引入资源池那一张 ⇒ 这句的前提被本卡推翻，design §1 明写「两处都要改注释，不只是改代码」，
+  另一处（`_run_info_snapshot` 的 `resource_pool_id`）由本任务 Step 3 改，这一处**原本没有任务认领**）
 - Modify: `backend/app/modules/testplan/schemas.py`（`PlanReportOut` 加 `resource_pool_name: str | None`）
 - Modify: `backend/tests/test_d183_plan_reports.py:255-259`（二十键 → 二十一 + 一句快照报告该格恒 null）
 - Test: `backend/tests/test_r6_plan_exec_config.py`（续写 G 腿 + 快照报告 null 腿）
@@ -264,6 +268,25 @@ Expected: 全绿（`test_d683` 的腿 G1 是真执行链，会真的走一遍投
 - [ ] **Step 3: 实现**
 
 `_run_info_snapshot` 的 `resource_pool_id` 那格注释里「§10.1 第 2 条裁定不做」整段换成 spec 的推翻记录 + 一句「写 null 而不是省掉这个键」的原由仍然成立（读侧按固定键取，缺键与「没有池」分不清）。`_report_out` 里从 `r.run_info` 取 `resource_pool_name`，**不许**为了拿名字去 join `resource_pool`（那是把快照读成实时值，违反报告读路径零现算的判据 2）。
+
+- [ ] **Step 3b: 改第二处被本卡推翻前提的注释（design §1 明写「两处都要改注释」，此前无任务认领）**
+
+`backend/app/modules/testplan/models.py` 里 `PlanExecutionQueue` 的逐列口径 `run_mode` 那一段（实测 `:646-647`）
+现写：「默认 serial 是存量与新建共同的诚实默认值——**没有资源池时**并行也没有意义」。
+本卡就是引入资源池那一张 ⇒ 这句的**前提被本卡推翻**了：现在有池了，「没有资源池」不再是理由，
+而结论（默认 serial）**仍然对**，只是理由换成 design §2 那条真理由（单 worker `--pool=solo`，
+`app/worker.py:3` ⇒ 并行没有执行体来跑，与有没有池无关）。
+**只改这一句的理由，不改 `run_mode` 那一列、不改默认值、不动 `resource_id` / `num`**。
+（design 有两句看起来打架，这里说清：**§1 `:18` 要改的是「列旁依据」那段散文**，
+**§4 第 5 条「`run_mode` … 一个字节不动」说的是列、默认值与代码**。
+两者不冲突：**注释改、代码不改**。若你把它读成「所以注释也别动」，那就是把 §1 那条明确要求作废了。）
+旁边那句「日后真开资源池时…」（实测 `:644`，`resource_id` 段内）**也照实更新**：池这一格**已经**有了，
+就是 `plan_record.resource_pool_id`（0109），别让它继续预告「届时补列」而指着一个已存在的列说将来。
+同一段话在 `services.py:4290` 与 `:4299` 各有一份（投递处逐列注释），一并改成与 models 侧一致 ——
+**三处不许各说一套**（本仓的逐列口径就是给人读的唯一真源）。
+这条**不需要新测试**：`run_mode` 恒 `serial` 早已被 `test_r1_execution_report_schema.py:391`
+（「`run_mode` 默认必须是 serial」）与 `test_r1_t3_plan_report_container.py:439` 钉着，
+design 腿表里的 **H** 由这两条既有断言覆盖，另写一条是重复记账。
 
 - [ ] **Step 4: 跑，全绿**（含前面 11 条）→ 再跑 `tests/test_d183_plan_reports.py tests/test_d230_plan_report_export.py tests/test_d229_schedule_plan_report.py -q`
 Expected: 全绿（导出那份 HTML 也读报告头，别让它在新键上崩）
