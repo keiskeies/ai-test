@@ -1,7 +1,7 @@
 // 计划执行配置弹窗（R-6 Task 5）组件测试。
 //
 // 这个弹窗是**纯展示件**：不读全局身份（`perms` 由父级算好传进来，同 ui/PlanPickerModal），
-// 不读路由参数（projectId 由父级传）。测试钉 **23 条腿**（尺子：`grep -c "^  it(" = 23`；
+// 不读路由参数（projectId 由父级传）。测试钉 **29 条腿**（尺子：`grep -c "^  it(" = 29`；
 // **下面的编号列表与它逐条一一对应，加腿必须两边一起改** —— 这份列表是本文件的目录，
 // 编号对不上时下一个读者会以为有条腿没写，或者反过来去找一条不存在的腿）：
 //   ①    有 resource:pool:read → 选择器渲染且预选 = plan.resource_pool_id（并带 enabled_only=true）；
@@ -36,6 +36,13 @@
 //   R-6-C-4   空池 + 已绑陈旧池：空态交代「这一跑会被拦」，不支使登记这条走不通的路；
 //   I-3.   空池 + 已绑陈旧池：空态上有「清除资源池绑定」把手，点它发清空 PATCH 且**零执行**；
 //   I-3b.  无 resource:pool:create 时上面那枚把手**仍渲染**（解绑只要读位，不要新建位）；
+//   F-1.   清除绑定成功 → onPoolStored(null)（页面靠它把本地 plan 改口；只保存不执行）；
+//   F-1b.  清除的 PATCH 被拒 → 错误条留屏，**不**通知父级（没存上的事不许报成功）；
+//   F-1c.  清除的 PATCH 飞行中用户关窗 → 窗关之后**仍**通知父级（库里真解开了；刻意与
+//        C-2 对 onRun 的约束相反 —— onRun 之后有真投递要拦，这条没有副作用可拦）；
+//   F-1d.  清除之后再点「保存并执行」⇒ 基准已跟着改到 null，不把 null 往库里写第二遍；
+//   F-1e.  池没动就保存 ⇒ 连 onPoolStored 也不回调（这条通道只报真写进库的那一趟）；
+//   F-1f.  改池的 PATCH 飞行中用户取消 ⇒ onRun 被 C-2 拦掉，onPoolStored 仍通知（两半各一）；
 //   M-3.   无 resource:pool:read：`plan-run-config-bound` 这一格**存在**、里面有标题没选择器
 //        （「这一格对你不开放」与「这一格不存在」是两句话，M-3 裁定补腿而不是摘 testid）。
 //
@@ -132,6 +139,27 @@ const textOf = (testId: string): string =>
  *  拿 body 量都会恒真。手法同 api/EnvPanel.test.tsx:209。 */
 const toastText = (): string =>
   Array.from(document.querySelectorAll(".ant-message")).map((n) => n.textContent).join("|");
+
+/** 本次动作**新增**的那几声 toast（多重集差集：按出现次数抵掉快照里已有的）。
+ *  为什么需要它，而不是直接用上面的 `toastText()`：antd v5 的 message 门户由自己那棵 root 挂在
+ *  `document.body` 上，RTL 的 `cleanup()` 卸载不到它，而 `src/test.setup.ts` 又把 antd 的
+ *  message 定时器关掉了（否则全绿也退出码 1）⇒ 一声 `已清除` 会留在 DOM 里直到整个文件跑完。
+ *  实测形状：F-1 排在 I-3 之后，I-3 已经喊过一声「已清除该计划的资源池绑定」，
+ *  直接 `waitForCondition(toastText().includes("已清除"))` 会**立刻**因为上一腿那声而放行
+ *  （假绿），而反向断言 `not.toContain("已清除")` 会因为同一声而**恒红**。
+ *  所以：正着等要用差集（`waitForCondition(newToasts(snap).includes…)`），反着钉也要用差集。
+ *  用法固定两拍：动作**之前** `const snap = toastSnap()`，动作之后比差集。 */
+const toastSnap = (): string[] =>
+  Array.from(document.querySelectorAll(".ant-message-notice-content"))
+    .map((n) => n.textContent ?? "");
+const newToasts = (before: string[]): string[] => {
+  const out = toastSnap();
+  for (const b of before) {
+    const i = out.indexOf(b);
+    if (i >= 0) out.splice(i, 1);
+  }
+  return out;
+};
 
 /** 当前**可见**下拉里的候选项文本，按渲染顺序。
  *  必须排掉 `.ant-select-dropdown-hidden`：antd 关掉下拉只是把它隐藏，门户节点连同上一次的
@@ -586,6 +614,150 @@ describe("R-6 执行配置弹窗", () => {
       resource_pool_set: true, resource_pool_id: null,
     });
     expect(onRun).not.toHaveBeenCalled();
+  });
+
+  // ── F-1：清除绑定要**通知父级**（挂账 F-1，业主指定在这里修） ──────────────────
+  // 挂账时的那条链：clearBinding 只改自己的 selected，既不动 initialPool 也不告诉父级，
+  // 而页面刻意不 loadPlan()（保存成功之后一发 503 的 GET 会把整页翻成「加载失败」）⇒
+  // 库里解开了、屏幕上第二遍仍指着那条绑定。修法就是把「刚写进库的那一格」交回父级，
+  // 语义与 onRun 交回池 id 完全同形，只是**不带走一次执行**。
+  it("F-1 清除绑定成功：onPoolStored(null) 被回调（页面靠它改口），但仍零执行", async () => {
+    // 通知与执行是两件事，这条腿把两侧都钉住：少一侧都放行过一版错的
+    // （只通知不执行 = 现在的修法；只执行不通知 = 挂账的 F-1；只通知顺手投一批 = 把「解绑」
+    //  做成了「跑一次」，那是 I-3 裁定明确不要的形状）。
+    update.mockResolvedValue(plan());
+    const onRun = vi.fn();
+    const onPoolStored = vi.fn();
+    pools.mockResolvedValue({ items: [] });
+    renderModal({ perms: ["resource:pool:read"],
+                  plan: plan({ resource_pool_id: "pool-x" }), onRun, onPoolStored });
+    await waitForSelector("plan-run-config-pool-empty");
+    const snap = toastSnap();                 // 抵掉上一腿残留的那声「已清除」（见 newToasts 注释）
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitForCondition(() => update.mock.calls.length === 1, "清除绑定发出 PATCH");
+    await waitForCondition(() => newToasts(snap).some((t) => t.includes("已清除")), "清除成功的反馈上屏");
+    expect(onPoolStored).toHaveBeenCalledTimes(1);
+    expect(onPoolStored).toHaveBeenCalledWith(null);   // 清空是合法值 ⇒ 类型是 string | null
+    expect(onRun).not.toHaveBeenCalled();
+  });
+
+  it("F-1b 清除的 PATCH 被拒：后端原话留屏可重试，且**不**通知父级", async () => {
+    // 反面形状：PATCH 没成功就通知 ⇒ 页面把没解开的绑定改成「没绑」，界面从此与库不一致，
+    // 而且这一句「已清除」的谎还要靠用户自己重进页面才发现。与 ⑥b 对 onRun 的约束同一条。
+    update.mockRejectedValue(new ApiErr("pool_unavailable", "资源池不存在或已停用（跨项目同码）", 400));
+    const onPoolStored = vi.fn();
+    pools.mockResolvedValue({ items: [] });
+    renderModal({ perms: ["resource:pool:read"],
+                  plan: plan({ resource_pool_id: "pool-x" }), onPoolStored });
+    await waitForSelector("plan-run-config-pool-empty");
+    const snap = toastSnap();
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitForSelector("plan-run-config-save-error");
+    expect(textOf("plan-run-config-save-error")).toContain("资源池不存在或已停用");
+    expect(onPoolStored).not.toHaveBeenCalled();
+    expect(newToasts(snap).some((t) => t.includes("已清除"))).toBe(false);
+  });
+
+  it("F-1c 清除的 PATCH 飞行中用户关窗：回来之后**仍**通知父级（库里真解开了）", async () => {
+    // 与 R-6-C-2 对 onRun 的约束**相反**，而且这是有意的，别照着 C-2 把这里也拦掉：
+    // onRun 之后紧跟一次真投递，用户取消了就不能替他投；onPoolStored 之后只是把本地那一格
+    // 改成库里已有的真值，没有任何动作被替他做。这里若学 C-2 用 aliveRef 拦住，
+    // 结果是库里解开了、页面上还指着那条绑定，直到刷新为止 —— F-1 那个谎的另一个入口。
+    let release!: () => void;
+    update.mockImplementation(() => new Promise<void>((res) => { release = res; }));
+    const onPoolStored = vi.fn();
+    const onClose = vi.fn();
+    pools.mockResolvedValue({ items: [] });
+    const modal = (open: boolean) => (
+      <MemoryRouter>
+        <RunConfigModal open={open} plan={plan({ resource_pool_id: "pool-x" })} projectId="p1"
+          perms={["resource:pool:read"]} onClose={onClose} onRun={() => {}}
+          onPoolStored={onPoolStored} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(modal(true));
+    await waitForSelector("plan-run-config-pool-empty");
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitForCondition(() => update.mock.calls.length === 1, "清除绑定发出 PATCH");
+    act(() => { rerender(modal(false)); });     // 用户关窗（真实接线里父级把 open 置 false）
+    await act(async () => {
+      release();                                 // 挂起的 PATCH 这时才成功回来
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(onPoolStored).toHaveBeenCalledWith(null);
+  });
+
+  it("F-1d 清除之后再点「保存并执行」：基准跟着改到 null ⇒ 不把 null 往库里写第二遍", async () => {
+    // 这条钉 clearBinding 里 `setInitialPool(null)` 那一行（不是钉 onPoolStored —— 那一行
+    // 修的是另一处，见 runConfigModal.tsx 里那两条分得很清的注释）。
+    // 为什么可达：这一支没有下拉（`options.length === 0` 分支里只有 EmptyState），所以
+    // 「再选回原值」那种形状在这里根本做不到；能点的只有页脚那枚「保存并执行」。基准若
+    // 仍留在旧池 id，selected(null) ≠ 基准 ⇒ submit 判定「改过」⇒ 再发一发把 null 写第二遍
+    // 的 PATCH，顺带又去撞后端那道条件性 `resource_pool_set` 读位。
+    // 判别式是**请求条数**：修 = 1 发（清除那一发），不修 = 2 发。
+    update.mockResolvedValue(plan());
+    const onRun = vi.fn();
+    pools.mockResolvedValue({ items: [] });
+    renderModal({ perms: ["resource:pool:read"],
+                  plan: plan({ resource_pool_id: "pool-x" }), onRun });
+    await waitForSelector("plan-run-config-pool-empty");
+    const snap = toastSnap();
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    // 等**清除真的落地**（那声「已清除」在 await 之后才喊），不是只等请求发出去：
+    // 请求在飞的时候按钮仍是 loading，antd 的 Button 在 loading 下直接吞掉点击
+    // （实测：只等 `update.mock.calls.length === 1` 就点页脚，onClick 根本没跑到）。
+    await waitForCondition(() => newToasts(snap).some((t) => t.includes("已清除")), "清除落地");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    await waitForCondition(() => onRun.mock.calls.length === 1, "清除后仍能把执行交回父级");
+    expect(update).toHaveBeenCalledTimes(1);          // ★ 不修就是 2
+    expect(onRun).toHaveBeenCalledWith(null);
+  });
+
+  it("F-1e 池没动就保存：连 onPoolStored 也不回调（这条通道只报真写进库的那一趟）", async () => {
+    // 5b 已经把「池没动 ⇒ 零 PATCH」钉住了；这条把同一条初值比较延伸到**新通道**上：
+    // onPoolStored 的字面意思是「这一格刚被写进库里了」，没写就报一声，等于让父级去 merge
+    // 一个根本没发生过的变化（今天看不出坏处，改天父级在这条回调里多做一件事就是事故）。
+    // 判别式：去掉 submit 里 `if (stored)` 的守卫 ⇒ 这里被回调一次 ⇒ 红。
+    pools.mockResolvedValue({ items: [pool({ id: "pool-1" })] });
+    const onPoolStored = vi.fn();
+    renderModal({ plan: plan({ resource_pool_id: "pool-1" }), onPoolStored });
+    await waitForSelector("plan-run-config-pool");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    expect(update).not.toHaveBeenCalled();
+    expect(onPoolStored).not.toHaveBeenCalled();
+  });
+
+  it("F-1f 改池的 PATCH 飞行中用户取消：onRun 被 C-2 拦掉，但 onPoolStored 照样通知", async () => {
+    // 这条与 R-6-C-2 用同一副吊架（挂起的 PATCH + rerender 到 open=false），差别只在
+    // 断的是**第二条通道**：C-2 说「取消过一次执行 ⇒ 不许替他投」，这条说「可是池已经写进
+    // 库里了，这一句实话还是要交回去」。少了它，「改池 → 点保存 → 立刻取消」这条路会把
+    // 旧池留在本地 plan 上：重开弹窗预选显示旧池，库里跑的却是新池 —— 正是 F-1 那一族，
+    // 只是走的是「保存并执行」那一扇门而不是空态那把解绑把手。
+    let release!: () => void;
+    update.mockImplementation(() => new Promise<void>((res) => { release = res; }));
+    const onRun = vi.fn();
+    const onPoolStored = vi.fn();
+    const onClose = vi.fn();
+    pools.mockResolvedValue({ items: [pool({ id: "pool-1" }), pool({ id: "pool-2", name: "压测池", kind: "api" })] });
+    const modal = (open: boolean) => (
+      <MemoryRouter>
+        <RunConfigModal open={open} plan={plan({ resource_pool_id: "pool-1" })} projectId="p1"
+          perms={["resource:pool:read"]} onClose={onClose} onRun={onRun}
+          onPoolStored={onPoolStored} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(modal(true));
+    await waitForSelector("plan-run-config-pool");
+    await pickPoolOption("压测池");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));   // PATCH 挂起
+    act(() => { rerender(modal(false)); });                      // 用户取消
+    await act(async () => {
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(onRun).not.toHaveBeenCalled();                        // C-2 那半没被我改坏
+    expect(onPoolStored).toHaveBeenCalledWith("pool-2");          // 真值仍然如实交回去
   });
 
   it("M-3 无 resource:pool:read：这一格**存在**但里面没有选择器（「对你不开放」≠「这一格不存在」）", async () => {

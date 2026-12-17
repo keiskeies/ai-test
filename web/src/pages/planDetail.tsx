@@ -184,6 +184,16 @@ function Detail() {
     void executePlan();
   }
 
+  // F-1：弹窗把「资源池」这一格**只写进库、不执行**之后（空态那屏的「清除资源池绑定」），
+  // 用它交回来的真值改口本地 plan。merge 的写法与 runFromConfig 逐字同一套（只动这一格，
+  // 关注两问不能被抹掉），也不 loadPlan()：这里同样是「写库已经成功」的时刻，补一发 GET
+  // 一旦抖动就把整页翻成「加载失败」（上面那段代价分析原样适用）。
+  // 与 runFromConfig 的唯一区别是不投递、也不关窗 —— 用户点的是「解开绑定」，窗留着让他
+  // 看见那一屏当场改口（腿 F-1a 钉的就是关窗再重开之后的那一屏）。
+  function poolStored(poolId: string | null): void {
+    setPlan((prev) => (prev ? { ...prev, resource_pool_id: poolId } : prev));
+  }
+
   // D231：关注/取关。回执里两问都是后端现查的结果（幂等），页面照抄，不在本地 ±1
   // ——「别人也在关注」这件事只有后端答得准。
   async function toggleFollow(): Promise<void> {
@@ -373,10 +383,12 @@ function Detail() {
 
       {/* R-6：执行配置弹窗（本体在 ./planDetail/runConfigModal，Task 5）。这里是**接线**：
           perms 直接传本页上面算好的那份（弹窗是纯展示件，不读全局身份、不读路由参数）；
-          onClose 只关这一扇；onRun 见上面 runFromConfig()——PATCH 已成的前提下才走到这里。
+          onClose 只关这一扇；onRun 见上面 runFromConfig()——PATCH 已成的前提下才走到这里；
+          onPoolStored 见上面 poolStored()——只写库不执行的那一趟（清除绑定）也要改口本地 plan，
+          否则界面上「还绑着那条绑定」这句话要一直谎到用户刷新为止（挂账 F-1）。
           testid 一枚都不新增：弹窗内部那 15 枚都是 Task 5 已有的。 */}
       <RunConfigModal open={runCfgOpen} plan={plan} projectId={projectId} perms={perms}
-        onClose={() => setRunCfgOpen(false)} onRun={runFromConfig} />
+        onClose={() => setRunCfgOpen(false)} onRun={runFromConfig} onPoolStored={poolStored} />
 
       {/* D225 执行回执：一条一行，成功与跳过同表（跳过带人话原因）。「投递 ≠ 跑完」
           写在弹层正文里，免得有人等这里出通过率。 */}

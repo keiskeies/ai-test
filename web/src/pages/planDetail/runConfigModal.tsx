@@ -56,6 +56,19 @@ export function RunConfigModal(props: {
    *  清空是合法值：null = 不带池跑，所以类型必须是 string | null 而不是 string。
    *  页面靠它把刚存的值 merge 进本地 plan（见 planDetail.tsx 的 runFromConfig）。 */
   onRun: (poolId: string | null) => void;
+  /** 「这一格刚被写进库里了，值是这一个」—— 与 onRun 同形（null = 已清空），但**不带执行**。
+   *
+   *  为什么需要第二条通道（挂账 F-1，业主裁定在这里修）：页面刻意不 loadPlan()——在「保存
+   *  已成功」之后再打一发 GET，它一抖（503）就把整页详情翻成「加载失败」（planDetail.tsx
+   *  的 runFromConfig 注释把这条账算过）。所以本地 plan 上这一格的唯一真相来源就是弹窗交
+   *  回来的值。而 onRun 只在「保存并执行」那条路上存在：清绑定那一屏点的是「只保存不执行」
+   *  （I-3 的裁定），于是库里解开了、页面还指着旧池，重开弹窗第二遍照样说「计划还绑着一个
+   *  不可用的池」—— 同一个谎说了两遍。这条回调补的就是那一趟。
+   *
+   *  与 onRun 的**唯一**区别是它不受 aliveRef 约束（F-1c 那条腿钉的就是这条）：onRun 之后
+   *  紧跟一次真投递，用户取消了就不许替他投；这里之后只是把本地那一格改成库里已有的真值，
+   *  没有任何动作被替他做，窗关着也要通知，否则谎留到刷新为止。 */
+  onPoolStored?: (poolId: string | null) => void;
 }): JSX.Element {
   const navigate = useNavigate();
   const canReadPool = can(props.perms, "resource:pool:read");
@@ -212,6 +225,10 @@ export function RunConfigModal(props: {
     // 且下面要解引用 `props.plan.id` —— 那半截是类型收窄，不是死码。
     if (!props.plan) return;
     setBusy(true); setSaveErr(null);
+    // F-1：`stored` 记「这一趟 PATCH 真把这一格写进库了」。它必须是个局部量而不是在
+    //  try 之后再比一次 `selected !== initialPool` —— 清除那条路会把 initialPool 一起
+    //  重置成 null（见 clearBinding），之后再比就恒等于 false 了。
+    let stored = false;
     try {
       if (selected !== initialPool) {
         // body 只带 project_id + 池这一格：哨兵 resource_pool_set 必须显式为
@@ -222,6 +239,7 @@ export function RunConfigModal(props: {
           resource_pool_set: true,
           resource_pool_id: selected,
         });
+        stored = true;
       }
     } catch (e: unknown) {
       setSaveErr(e instanceof ApiErr ? e.message : "执行配置没保存成功");
@@ -237,6 +255,15 @@ export function RunConfigModal(props: {
     // onRun 收到的参数是 selected：这一刻要交出去的那个池 id（null = 清空 = 不带池跑）。
     // 父级 runFromConfig 拿它把刚存的值 merge 进本地 plan —— 只交这一格，不交整个回包
     // （页面只要 resource_pool_id，多传就是多一处要维护的形状）。
+    //
+    // F-1：这一趟 PATCH 真把新池写进库了 ⇒ 先通知父级改口本地 plan，**再**交回执行。
+    // 顺序是有意的：onRun 之后页面立刻 POST，而 onPoolStored 只是一次本地 setState，
+    // 先做完它，投递那一发看到的本地状态就已经是新的。
+    // 这条**不判 aliveRef**（与上面那条 C-2 对 onRun 的约束相反，理由见 props 上的注释：
+    // 这里没有副作用可拦，只有真值要如实交回去；F-1c 那条腿钉的就是这个不对称）。
+    // 只在真发过 PATCH 的分支里通知：池没改时（`selected === initialPool`）库里一字未动，
+    // 通知一次纯属多余，也会让「5b 池没动就保存 ⇒ 零请求」那条腿的形状变浑。
+    if (stored) props.onPoolStored?.(selected);
     if (aliveRef.current) props.onRun(selected);
   }
 
@@ -247,10 +274,21 @@ export function RunConfigModal(props: {
    *  走的是**同一条窄 PATCH**（哨兵 `resource_pool_set: true` + `null`，与 submit 里那一发
    *  逐字同形）：后端认的只有哨兵，不为这个把手新造通道，也不带别的键
    *  （腿 I-3/I-3b 钉的就是 body 恰好这三个键、onRun 零调用）。
-   *  成功后把 selected 也置 null：boundPoolMissing 读的是 selected，不置就会留一句
-   *  「不在可用池列表」指着一个已经解开的绑定。initialPool **不动** —— 它记的是「打开那一刻
-   *  计划上的值」，是 submit 判断「这格改过没有」的基准；把它一起改等于把已清除这件事从
-   *  本打开沿的记忆里抹掉，之后用户再选回原值就会被当成「没改过」而漏发 PATCH。 */
+   *  成功后把 selected 与 initialPool **一起**置 null（F-1 改了这条，原裁定作废）：
+   *  · selected：boundPoolMissing 读的是它，不置就留一句「不在可用池列表」指着已经解开的绑定。
+   *  · initialPool：它唯一的用途是 submit 里「这格改过没有」的基准，而基准的语义必须是
+   *    **库里现在的值**，不是「我开窗那一刻的值」。清除成功后库里已经是 null，基准留在旧池
+   *    id 的坏处有一条**可达**的形状（腿 F-1d 钉这一条）：这一屏没有下拉（把手只住在空清单
+   *    那一支里），但页脚的「保存并执行」一直挂着 —— 用户清完再点它，`selected`(null) 与
+   *    留在旧 id 的基准不相等 ⇒ 再发一发把 null 写第二遍的 PATCH（顺带又去撞后端那道条件性
+   *    `resource_pool_set` 读位）。重置之后基准与库一致，这一发就省了。
+   *    原来这段注释说「initialPool 不动」，理由是「之后用户再选回原值就会被当成没改过而漏发
+   *    PATCH」—— 那个方向正好说反了，而且那个场景本身不可达（这一支没有下拉，选不了任何值）；
+   *    不重置真正会多出的是上面那一发重复写。
+   *    注：重开弹窗那一屏的谎（F-1 本体）不是这行造成的，而是父级不知道清除发生过，
+   *    由下面那条 onPoolStored 负责；两行各修一处，别把它们混成一件。
+   *  成功后还要 onPoolStored(null) 通知父级（F-1 的正身，理由见 props 上那段注释）：
+   *  页面靠它把本地 plan 的这一格改成真值，且不 loadPlan()。 */
   async function clearBinding(): Promise<void> {
     if (!props.plan) return;
     setBusy(true); setSaveErr(null);
@@ -261,15 +299,19 @@ export function RunConfigModal(props: {
         resource_pool_id: null,
       });
     } catch (e: unknown) {
-      // 失败：后端原话留屏可重试（与 submit 同一张错误条），也不报「已清除」
+      // 失败：后端原话留屏可重试（与 submit 同一张错误条），也不报「已清除」，
+      // 更不通知父级 —— 库里没变的事不许在界面上先改口（腿 F-1b）。
       setSaveErr(e instanceof ApiErr ? e.message : "资源池绑定没清除成功");
       return;
     } finally {
       setBusy(false);
     }
     setSelected(null);
+    setInitialPool(null);
+    props.onPoolStored?.(null);
     // 反馈必须给：点完一声不吭，用户只知道按钮被按过、不知道绑定解了没有。
-    // 这里不判 aliveRef：清除不触发任何后续动作（不 onRun），窗被关了也没有副作用可拦。
+    // 这里（以及上面那条通知）都不判 aliveRef：清除不触发任何后续动作（不 onRun），
+    // 窗被关了也没有副作用可拦，而「库里已解开」这个真值不因为窗关了就不该交回去（F-1c）。
     message.success("已清除该计划的资源池绑定");
   }
 

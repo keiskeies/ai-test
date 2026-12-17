@@ -241,6 +241,12 @@ interface Opts {
    *  池清单本身取失败那一档**不在这里加旋钮** —— 那是弹窗自己的三态，
    *  已由 runConfigModal.test.tsx 第 4 条腿钉过；接线层重复一遍只会多一把尺子。 */
   poolPatchStatus?: number;
+  /** R-6-F-1：计划**开局就已绑定**着某个池（写进 poolStore ⇒ GET /plans/p1 回它）。
+   *  「清除绑定」那条链需要一个「已绑 + 清单为空」的起点，默认 poolStore=null 造不出来。 */
+  poolBound?: string;
+  /** R-6-F-1：`enabled_only=true` 那一趟返回空清单。空清单 + 已绑陈旧池 = 空态上那把
+   *  「清除资源池绑定」把手唯一的出现条件（runConfigModal.tsx 的 `options.length === 0` 分支）。 */
+  poolsEmpty?: boolean;
 }
 
 // R-6：弹窗池清单 fixture（`enabled_only=true` 那一趟的返回；api/platformOps.ts Pool 镜像）。
@@ -265,7 +271,8 @@ const MEMBERS = [
 
 function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
   calls.length = 0;
-  poolStore = null; // 每个用例从零开始「已存的池」：不重置的话前一个用例 PATCH 过的池会串进来
+  // R-6-F-1：poolBound 让用例从「已绑着某池」开局（清除绑定那条链的起点）。
+  poolStore = over.poolBound ?? null; // 每个用例从零开始「已存的池」：不重置的话前一个用例 PATCH 过的池会串进来
   let planFailed = false;
   let statusFailed = false;
   let casesFailed = false; // casesFail 的「已失败过一次」闩：第二次放行，供原地重试腿验证恢复
@@ -447,7 +454,7 @@ function mockBackend(over: Opts = {}): (input: RequestInfo | URL, init?: Request
     }
     // R-6：执行配置弹窗的池清单（runConfigModal 只按 enabled_only=true 取「可用池」）。
     if (url.startsWith("/api/v1/resource-pools?") && method === "GET") {
-      return resp(200, { items: POOLS, next_cursor: null });
+      return resp(200, { items: over.poolsEmpty ? [] : POOLS, next_cursor: null });
     }
     // R-6：存池（PATCH /plans/p1，来自弹窗的「保存并执行」）。桩比真后端严格：没有
     // resource_pool_set 哨兵 ⇒ 这一列根本不会被改，真后端是「200 + 一列没动」的静默谎，
@@ -1776,6 +1783,75 @@ describe("D225 执行计划", () => {
     const exec = code(src).match(/planApi\.execute\(([\s\S]*?)\)/);
     if (!exec) throw new Error("抠不出 planApi.execute 的调用——POST 挪走了要跟进");
     expect(exec[1].replace(/\s+/g, "")).toBe("plan.id,{project_id:projectId,plan_id:plan.id}");
+  });
+
+  // ── R-6-F-1：清除绑定之后，界面不许再说「还绑着」（挂账 F-1，业主指定在这里修） ────
+  // 挂账时的三节链条（台账 §7）：① clearBinding 只 setSelected(null)，既不动 initialPool
+  // 也不通知父级；② 页面刻意不在执行后 loadPlan()（成功保存之后一发 503 的 GET 会把整页
+  // 翻成「加载失败」——见 planDetail.tsx:167 的注释）；③ 重开时弹窗按 plan.resource_pool_id
+  // 预选。三节各自都对，接起来却是：库里已经解开、屏幕上第二遍仍显示旧池。更坏的那一支
+  // 是「清除 → 重开 → 保存并执行」：selected === initialPool ⇒ 跳过 PATCH，却照旧 onRun(旧池)，
+  // 等于把刚删掉的绑定又交回页面。
+  //
+  // 断言位置由**实测**选定（不靠推断）：探针跑过一次，结论两条 ——
+  //   · `destroyOnHidden` 让关窗后 `[data-testid="plan-run-config-bound"]` 只剩 1 个节点，
+  //     所以重开之后量到的那一屏就是新开的那扇窗（不必担心量到旧窗残留）；
+  //   · 重开的那一屏在修之前确实带着「计划还绑着一个不可用的池」+「清除资源池绑定」把手，
+  //     即这条腿红得下来（不是恒绿）。
+  // 反过来，`calls.length` 当「没顺手重取」的证据是**错的**：重开窗会合法地重取一次池清单
+  // （runConfigModal 的取数 effect 认 props.open），所以只按 ⑳i 的口径钉计划本身的 GET。
+
+  it("F-1a 清除绑定成功后关窗再重开：那一屏不许再说「还绑着一个不可用的池」，也不顺手重取计划", async () => {
+    // pool-9 不在清单里（陈旧绑定）+ poolsEmpty ⇒ 走空态那一屏，那里才有解绑把手。
+    mockBackend({ poolBound: "pool-9", poolsEmpty: true });
+    renderPage();
+    await openRunConfig(false);
+    await screen.findByTestId("plan-run-config-pool-empty");
+    // 前提坐实：这一屏确实指着一条绑定（否则后面的缺席断言是在空场上打赢仗）。
+    expect(textOf("plan-run-config-pool-empty")).toContain("计划还绑着一个不可用的池");
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1));
+    expect(poolPatches()[0].body).toEqual({
+      project_id: "p1", resource_pool_set: true, resource_pool_id: null });
+
+    fireEvent.click(screen.getByTestId("plan-run-config-cancel"));
+    await new Promise((r) => setTimeout(r, 50));
+    fireEvent.click(screen.getByTestId("plan-detail-execute"));
+    await screen.findByTestId("plan-run-config-pool-empty");
+    // ★ 库里已经解开了：这一屏既不该说「还绑着」，也不该摆一枚解绑把手（它解一条不存在的绑定）。
+    expect(textOf("plan-run-config-pool-empty")).not.toContain("计划还绑着一个不可用的池");
+    expect(screen.queryByTestId("plan-run-config-pool-unbind")).toBeNull();
+    // 不许顺手 loadPlan()：清除后靠弹窗交回来的值 merge，与 ⑳i/⑳h 同一族口径。
+    expect(gets("/plans/p1?")).toHaveLength(1);
+  });
+
+  it("F-1b 清除后重开再点「保存并执行」：不复活绑定（POST 两键、PATCH 仍只清除那一发）", async () => {
+    // 更坏的那一支：跳过 PATCH 却仍把旧池交回页面 ⇒ 本地 plan 又写上 pool-9。
+    // ⚠ 请求条数**不是**这条腿的判别式（修与不修都是 PATCH 1 + POST 1）——它只是护栏；
+    // 真判别式是最后重开那一屏：绑定复活了它就改口说「还绑着」。
+    mockBackend({ poolBound: "pool-9", poolsEmpty: true });
+    renderPage();
+    await openRunConfig(false);
+    await screen.findByTestId("plan-run-config-pool-empty");
+    fireEvent.click(screen.getByTestId("plan-run-config-pool-unbind"));
+    await waitFor(() => expect(poolPatches()).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("plan-run-config-cancel"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    fireEvent.click(screen.getByTestId("plan-detail-execute"));
+    await screen.findByTestId("plan-run-config-pool-empty");
+    fireEvent.click(screen.getByTestId("plan-run-config-ok"));
+    const modal = await screen.findByTestId("plan-execute-modal");
+    await waitFor(() => expect(within(modal).getByText("已投递 1 条，2 条未投递")).not.toBeNull());
+    expect(poolPatches()).toHaveLength(1);            // 只有清除那一发
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0].body).toEqual({ project_id: "p1", plan_id: "p1" });  // 一个字节都没夹带
+    fireEvent.click(screen.getByTestId("plan-execute-close"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    fireEvent.click(screen.getByTestId("plan-detail-execute"));
+    await screen.findByTestId("plan-run-config-pool-empty");
+    expect(textOf("plan-run-config-pool-empty")).not.toContain("计划还绑着一个不可用的池");
   });
 });
 
