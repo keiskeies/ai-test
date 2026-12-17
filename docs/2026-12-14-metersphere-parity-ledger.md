@@ -188,7 +188,7 @@ G12（全局多页签路由）、G16（功能用例脑图工作视图）、G17�
 | R-1 T3 报告生命周期 | 已提交 | `98b9076` `89e352f` `05bc6a3` `6d72bdd` | G03 |
 | R-1 T4–T8 | 未开始 | — | G03、G21 |
 | R-3 运行记录自刷新 + SSE | 未开始 | — | 纯前端 |
-| R-6 执行配置层（模式/池/队列） | **全条已提交**：迁移 `6a379a0`（0109）+ 后端 `8edf45e` `5b8b746` `dd45769` `c2e07a4` + 前端 `853682f` `a64fb50` `e2296a8` `68951b7` `c0a8894` `f67750f` `fecba25` `ec71be5` `f2e0050` `53ace48`（终审修复波 = `82b62f4`..`f2e0050`；其后的 `8bb3f96` `36ac5f3` `20d9e0a` `d1e74e0` 是记账与勘误，不含产品码） | 迁移 `0109`（`plan_record.resource_pool_id` 一列，可空、不回填、不建索引） | 吃 T1 预留的三列（`run_mode` / `resource_id` / `num`）而**不重造队列**：`run_mode` 这版**只承认 serial**（并行留给真调度那张卡），`resource_id` 的语义**这版没动**，写的仍是 subject_id（`services.py:4381` 实测；列名的本义是「被调度的对象」，MS 同位表 `TestPlanExecutionQueue.resourceId` 装的也是被排队的用例 id）。**草稿早期版本曾在这一格写过「`resource_id` 这版写的是资源池 id」，那是错的**，池是**投递级**事实，住在 `plan_record.resource_pool_id`（0109）+ 投递快照 `run_info`，不进这张逐行队列表。**要答的问题**：计划说不出「这次跑在哪个池」，于是坏池（已删 / 已停用 / 跨项目）能一路投出去再在执行期炸。**业主裁死的设计岔口 = 「配置层 + 校验，模式锁串行」**（另两条被否：连并行一起做会把没测过的调度器塞进同一张卡；只加列不校验等于把谎往后挪）。落地四件：① `plan_record` 记住池（0109 一列，可空 = 「不指定池」是真话，不回填沿 0092/0104/0108 先例、无索引 = 无点名读路径）；② 写入口用 **`resource_pool_set` 哨兵**区分「没带这键」与「带了且为 null」（否则「清空绑定」与「不碰这格」在 body 里同形，而 Pydantic 的 `exclude_unset` 在中间层会被抹平）；③ **投递前**校验池 —— 校验住在**建报告之前**，坏池一条都不投、报告容器也不留（`_pool_ref` 回 **400 `invalid`** 而不是仿 `_module` 的 404：它答的是「你提交的配置值合不合法」，不是「我要操作的资源在不在」；三种不合法分三种人话，跨项目与不存在**逐字同文案**以免泄漏别的项目里有这个 id）；④ 报告说得出跑在哪个池 —— `run_info` 快照带 `pool_id` + `pool_name`（**快照不是指针**：池改名不许改历史，池删了报告也得说得出当时那个名字），详情出 `resource_pool_name`。<br>**为什么界面不许挑原因**（这条是本页最容易被「顺手补全」破坏的地方）：候选清单是按 `enabled_only=true` 取的 ⇒ 「池不在清单里」同时兼容**已删除**与**已停用**两种真话，前端挑一个就是猜；同理 `PlanReportOut` **没有报告种类判别位** ⇒ `resource_pool_name` 为 null 有两条真原因（事后快照族 `plan_report_create` 从不写 `run_info`；未派发 run 的那条关联本来没有池）⇒ 空态那句只说「这一格记的是什么」+ 挡掉「—」≠「当时没有池」这个误读，**既不写「事后」也不写「未派发」**。仿的是旁边 `NO_DISPATCH_RUN` 的同一条纪律。要分原因得先有判别位，那是后话。<br>**模式那一格为什么是只读**：这版调度器只支持串行，所以弹窗把「串行」画成**读死的只读**并配一句证据 tooltip（指到 worker `--pool=solo` 那句），而不是画一颗能点、点了没用的开关 —— 界面不许承诺后端没做的事。<br>**前端**：`api/plan.ts` 手写交集 `PlanPoolField`（+ 哨兵位）与 `PlanReportPoolField`（`schema.d.ts` 是 gen:api 产物，禁改禁跑）；配置弹窗 `pages/planDetail/runConfigModal.tsx` 池**可空可清**、PATCH **先行**（先存池再执行，存失败就不执行 ⇒ 「执行时顺手带上一个没存成功的池」不可能发生）；⚠ 「可清」这句在**终审前对那一屏是假的**（终审 I-3，`f2e0050` 已修）：池清单取回为空时那一支只渲染 `EmptyState`，而清单里那枚「（已解绑/不可用）」合成选项被 `pools.length > 0` 闸掉 ⇒ **清单为空 + 计划正绑着一个不可用的池**这一屏既清不掉也改绑不了，下一次投递照样被后端硬 400，设计 §5（`:105`，那句「报错是让用户看见并去弹窗改绑的唯一出口」）在这一屏不成立。修法是在同一枚 `EmptyState` 上加 `secondary=` 把手（`plan-run-config-pool-unbind`「清除资源池绑定」），走已有那条窄 PATCH（哨兵 + null），**只保存不触发执行**（这一屏主按钮的语义是「保存并执行」，用户点的是清除），把手的闸是 `selected`（有没有东西可清）而**不是** `canCreatePool` —— 解绑只要池读位，两位不许合成一把门；棘轮复核：该站源码本来就有 `primary=`，加 `secondary=` 不进 `NO_PRIMARY_BASELINE` 那笔账（`f2e0050` 的提交信息把这一条写成「设计 §5.3」，那是我当时抄错的小节号：设计文档只有 1–7 节、无子节，该句在 §5 `:105`，以本行为准。⚠ 顺带把这笔债的**成因**改对：`:101` 在写下它的那一刻（`36ac5f3`）是**准的**（实测该版本「唯一出口」就在 `:101`），把它顶到 `:105` 的是**我下一刀 `20d9e0a` 自己** —— 那一刀的用途正是「把行号指针改回实测值」，而它在 `:105` 之前加了 4 行，于是把本台账同一件事的指针顶掉了。⇒ 教训不是「抄错了数」，而是**在同一批改动里，任何「文档跟着代码走」的修复都会顶掉别处的指针**：改完必须把*所有*指向该文件的指针一起重测，不能只测手里这一枚。）；「保存并执行」的**关窗必须排在 `executePlan()` 之前且中间不许 `await`/`.then`** —— 否则用户在这一个 tick 里能看到旧池还挂着（这条被一枚**源码门**钉住：jsdom 里 rc-motion 的 leave 永不完成 ⇒ 弹窗口关没关在 jsdom 里不可证，只能读函数体文本）。<br>**验证**：后端七文件基线 **101 passed**（每任务一 schema，不共用 `testpilot_r6`）；前端 `planDetail.test.tsx` + `runConfigModal.test.tsx` **104 passed**、报告页 **37 passed**、`tsc -b` 退出 0、`ruff` 全绿、`lint-imports` **4 kept / 0 broken** 且 `app.modules.testplan` 实测在 `pyproject.toml` 契约 1 与契约 3 **两张清单里都在**（台账 R64 那个假绿不成立）。若干条变异实测能红，其中两条**第一次红是因为错误的理由**（`await` 塞进非 async 函数是 esbuild 解析期拒、到不了源码门；桩造的 id 不在真表里 ⇒ 被禁的反查同样得 null），换成语法完整 / 真写行的版本重测才算数。<br>**终审修复波之后重测（2026-12-16，同一台机器同一 venv，一条命令一个私有 schema）**：后端**九文件**（上面那七文件 + `test_d208_plan_copy.py` + `test_d230_plan_report_export.py`，后者是修复波新增腿的两份）**115 passed**（`PYTEST_EXIT=0`，`TP_TEST_SCHEMA=testpilot_r6v4`）；另单跑那两份 = **14 passed** ⇒ 七文件本身 115 − 14 = **仍是 101**，修复波没动那七文件一根毫毛。前端 `planDetail.test.tsx` **85** + `runConfigModal.test.tsx` **23** = **108**（与上面 104 的差恰好是修复波新增的 **4** 条腿，且 `grep -c "^  it("` 两边都对得上：`84→85`（`planDetail.test.tsx` 补 ㉒b 的逐字锁）、`20→23`（`runConfigModal.test.tsx` 补 I-3 / I-3b / M-3）⇒ 没有腿被摘掉），报告页仍 **37**，`plans.test.tsx` + `plans.d424.test.tsx` **48**；三道形状门（`emptyStateActions` / `pageCopyVocab` / `product`）**47 passed** 且 `NO_PRIMARY_BASELINE` 实测仍 **57**（`emptyStateActions.contract.test.ts:279`，该文件 `git diff` 为空 ⇒ I-3 那枚 `secondary=` 把手确实不进这笔账）；`tsc -b` 退出 **0**（日志 0 行）、`eslint` 七个改动文件 **0 输出**、`ruff` All checks passed、`lint-imports` **4 kept / 0 broken**。<br>**两次「假绿」要记账（同一条坑，都是我自己踩的）**：① 把 pytest 接进 `| tail`，`$?` 取到的是 `tail` 的退出码；② 后台任务通知里那句「exit code 0」是**包装脚本最后一条命令**的，那一轮日志里只有进度点、没有 summary 行也没有 `PYTEST_EXIT` ⇒ 那次**什么都没证明**，重跑成前台 + 显式 `echo PYTEST_EXIT=$?` 才算数。<br>**开发库里看不到效果的真原因仍然不是没升库，是没数据**：`plan_record` / `plan_report` / `resource_pool` 现查全 0 行（只读探针，SELECT + rollback）。**`0109` 已升开发库 `testpilot`**（业主 2026-12-16 批准「跑，升 0109」），探针实测 `alembic_version = 0109`；
+| R-6 执行配置层（模式/池/队列） | **全条已提交**：迁移 `6a379a0`（0109）+ 后端 `8edf45e` `5b8b746` `dd45769` `c2e07a4` + 前端 `853682f` `a64fb50` `e2296a8` `68951b7` `c0a8894` `f67750f` `fecba25` `ec71be5` `f2e0050` `53ace48` + **收尾之后单独一刀** `c557e77`（修 F-1「清除绑定后界面谎报」，是产品码，见本节末那条）（终审修复波 = `82b62f4`..`f2e0050`；其后的 `8bb3f96` `36ac5f3` `20d9e0a` `d1e74e0` 是记账与勘误，不含产品码） | 迁移 `0109`（`plan_record.resource_pool_id` 一列，可空、不回填、不建索引） | 吃 T1 预留的三列（`run_mode` / `resource_id` / `num`）而**不重造队列**：`run_mode` 这版**只承认 serial**（并行留给真调度那张卡），`resource_id` 的语义**这版没动**，写的仍是 subject_id（`services.py:4381` 实测；列名的本义是「被调度的对象」，MS 同位表 `TestPlanExecutionQueue.resourceId` 装的也是被排队的用例 id）。**草稿早期版本曾在这一格写过「`resource_id` 这版写的是资源池 id」，那是错的**，池是**投递级**事实，住在 `plan_record.resource_pool_id`（0109）+ 投递快照 `run_info`，不进这张逐行队列表。**要答的问题**：计划说不出「这次跑在哪个池」，于是坏池（已删 / 已停用 / 跨项目）能一路投出去再在执行期炸。**业主裁死的设计岔口 = 「配置层 + 校验，模式锁串行」**（另两条被否：连并行一起做会把没测过的调度器塞进同一张卡；只加列不校验等于把谎往后挪）。落地四件：① `plan_record` 记住池（0109 一列，可空 = 「不指定池」是真话，不回填沿 0092/0104/0108 先例、无索引 = 无点名读路径）；② 写入口用 **`resource_pool_set` 哨兵**区分「没带这键」与「带了且为 null」（否则「清空绑定」与「不碰这格」在 body 里同形，而 Pydantic 的 `exclude_unset` 在中间层会被抹平）；③ **投递前**校验池 —— 校验住在**建报告之前**，坏池一条都不投、报告容器也不留（`_pool_ref` 回 **400 `invalid`** 而不是仿 `_module` 的 404：它答的是「你提交的配置值合不合法」，不是「我要操作的资源在不在」；三种不合法分三种人话，跨项目与不存在**逐字同文案**以免泄漏别的项目里有这个 id）；④ 报告说得出跑在哪个池 —— `run_info` 快照带 `pool_id` + `pool_name`（**快照不是指针**：池改名不许改历史，池删了报告也得说得出当时那个名字），详情出 `resource_pool_name`。<br>**为什么界面不许挑原因**（这条是本页最容易被「顺手补全」破坏的地方）：候选清单是按 `enabled_only=true` 取的 ⇒ 「池不在清单里」同时兼容**已删除**与**已停用**两种真话，前端挑一个就是猜；同理 `PlanReportOut` **没有报告种类判别位** ⇒ `resource_pool_name` 为 null 有两条真原因（事后快照族 `plan_report_create` 从不写 `run_info`；未派发 run 的那条关联本来没有池）⇒ 空态那句只说「这一格记的是什么」+ 挡掉「—」≠「当时没有池」这个误读，**既不写「事后」也不写「未派发」**。仿的是旁边 `NO_DISPATCH_RUN` 的同一条纪律。要分原因得先有判别位，那是后话。<br>**模式那一格为什么是只读**：这版调度器只支持串行，所以弹窗把「串行」画成**读死的只读**并配一句证据 tooltip（指到 worker `--pool=solo` 那句），而不是画一颗能点、点了没用的开关 —— 界面不许承诺后端没做的事。<br>**前端**：`api/plan.ts` 手写交集 `PlanPoolField`（+ 哨兵位）与 `PlanReportPoolField`（`schema.d.ts` 是 gen:api 产物，禁改禁跑）；配置弹窗 `pages/planDetail/runConfigModal.tsx` 池**可空可清**、PATCH **先行**（先存池再执行，存失败就不执行 ⇒ 「执行时顺手带上一个没存成功的池」不可能发生）；⚠ 「可清」这句在**终审前对那一屏是假的**（终审 I-3，`f2e0050` 已修）：池清单取回为空时那一支只渲染 `EmptyState`，而清单里那枚「（已解绑/不可用）」合成选项被 `pools.length > 0` 闸掉 ⇒ **清单为空 + 计划正绑着一个不可用的池**这一屏既清不掉也改绑不了，下一次投递照样被后端硬 400，设计 §5（`:105`，那句「报错是让用户看见并去弹窗改绑的唯一出口」）在这一屏不成立。修法是在同一枚 `EmptyState` 上加 `secondary=` 把手（`plan-run-config-pool-unbind`「清除资源池绑定」），走已有那条窄 PATCH（哨兵 + null），**只保存不触发执行**（这一屏主按钮的语义是「保存并执行」，用户点的是清除），把手的闸是 `selected`（有没有东西可清）而**不是** `canCreatePool` —— 解绑只要池读位，两位不许合成一把门；棘轮复核：该站源码本来就有 `primary=`，加 `secondary=` 不进 `NO_PRIMARY_BASELINE` 那笔账（`f2e0050` 的提交信息把这一条写成「设计 §5.3」，那是我当时抄错的小节号：设计文档只有 1–7 节、无子节，该句在 §5 `:105`，以本行为准。⚠ 顺带把这笔债的**成因**改对：`:101` 在写下它的那一刻（`36ac5f3`）是**准的**（实测该版本「唯一出口」就在 `:101`），把它顶到 `:105` 的是**我下一刀 `20d9e0a` 自己** —— 那一刀的用途正是「把行号指针改回实测值」，而它在 `:105` 之前加了 4 行，于是把本台账同一件事的指针顶掉了。⇒ 教训不是「抄错了数」，而是**在同一批改动里，任何「文档跟着代码走」的修复都会顶掉别处的指针**：改完必须把*所有*指向该文件的指针一起重测，不能只测手里这一枚。）；「保存并执行」的**关窗必须排在 `executePlan()` 之前且中间不许 `await`/`.then`** —— 否则用户在这一个 tick 里能看到旧池还挂着（这条被一枚**源码门**钉住：jsdom 里 rc-motion 的 leave 永不完成 ⇒ 弹窗口关没关在 jsdom 里不可证，只能读函数体文本）。<br>**验证**：后端七文件基线 **101 passed**（每任务一 schema，不共用 `testpilot_r6`）；前端 `planDetail.test.tsx` + `runConfigModal.test.tsx` **104 passed**、报告页 **37 passed**、`tsc -b` 退出 0、`ruff` 全绿、`lint-imports` **4 kept / 0 broken** 且 `app.modules.testplan` 实测在 `pyproject.toml` 契约 1 与契约 3 **两张清单里都在**（台账 R64 那个假绿不成立）。若干条变异实测能红，其中两条**第一次红是因为错误的理由**（`await` 塞进非 async 函数是 esbuild 解析期拒、到不了源码门；桩造的 id 不在真表里 ⇒ 被禁的反查同样得 null），换成语法完整 / 真写行的版本重测才算数。<br>**终审修复波之后重测（2026-12-16，同一台机器同一 venv，一条命令一个私有 schema）**：后端**九文件**（上面那七文件 + `test_d208_plan_copy.py` + `test_d230_plan_report_export.py`，后者是修复波新增腿的两份）**115 passed**（`PYTEST_EXIT=0`，`TP_TEST_SCHEMA=testpilot_r6v4`）；另单跑那两份 = **14 passed** ⇒ 七文件本身 115 − 14 = **仍是 101**，修复波没动那七文件一根毫毛。前端 `planDetail.test.tsx` **85** + `runConfigModal.test.tsx` **23** = **108**（与上面 104 的差恰好是修复波新增的 **4** 条腿，且 `grep -c "^  it("` 两边都对得上：`84→85`（`planDetail.test.tsx` 补 ㉒b 的逐字锁）、`20→23`（`runConfigModal.test.tsx` 补 I-3 / I-3b / M-3）⇒ 没有腿被摘掉），报告页仍 **37**，`plans.test.tsx` + `plans.d424.test.tsx` **48**；三道形状门（`emptyStateActions` / `pageCopyVocab` / `product`）**47 passed** 且 `NO_PRIMARY_BASELINE` 实测仍 **57**（`emptyStateActions.contract.test.ts:279`，该文件 `git diff` 为空 ⇒ I-3 那枚 `secondary=` 把手确实不进这笔账）；`tsc -b` 退出 **0**（日志 0 行）、`eslint` 七个改动文件 **0 输出**、`ruff` All checks passed、`lint-imports` **4 kept / 0 broken**。<br>**两次「假绿」要记账（同一条坑，都是我自己踩的）**：① 把 pytest 接进 `| tail`，`$?` 取到的是 `tail` 的退出码；② 后台任务通知里那句「exit code 0」是**包装脚本最后一条命令**的，那一轮日志里只有进度点、没有 summary 行也没有 `PYTEST_EXIT` ⇒ 那次**什么都没证明**，重跑成前台 + 显式 `echo PYTEST_EXIT=$?` 才算数。<br>**开发库里看不到效果的真原因仍然不是没升库，是没数据**：`plan_record` / `plan_report` / `resource_pool` 现查全 0 行（只读探针，SELECT + rollback）。**`0109` 已升开发库 `testpilot`**（业主 2026-12-16 批准「跑，升 0109」），探针实测 `alembic_version = 0109`；
 **`0109` 的 down 也在临时库真跑过**（`scripts/check_migration_down.py 0109`，它自起自删 `testpilot_downchk`、
 不碰 dev 库）：upgrade → 版本 `0109`、**124 张表 / 1251 列**；downgrade -1 → 版本 `0108`、
 掉表 `[]`、掉列 `['plan_record.resource_pool_id']`（**恰好那一列**）；再 upgrade → `0109`、124/1251 原样。
@@ -492,37 +492,57 @@ test-track 各一份）在开机时 `loadPlugin(pluginId)`。我先前只读到 
   `PlanExecuteIn` docstring、别名 `:259`/`:288`、`resource_id` 那枚）。
   **没做的事**：把这类指针统一换成「函数名 + 一句可 grep 的锚文本」（本仓 `commitClosure` 那类门读的正是
   符号而不是行号），那才是根治；现在只是把读数刷新到本次这一刻。
-- **R-6 终审复评抓到一处真行为缺陷，刻意**没**在收尾补：「清除资源池绑定」成功后，父级本地那份 plan 与弹窗的
-  `initialPool` 仍指向刚被清掉的那个池（`f2e0050` 引入，复评定 Minor）**。机制三环，本回合逐环自己实读复核过
+- **R-6 终审复评抓到的那处真行为缺陷「清除资源池绑定之后界面谎报」已修（`c557e77`，业主指定在收尾之后
+  单独修；挂账期间记为 F-1，`f2e0050` 引入，复评定 Minor）**。机制三环，本回合逐环自己实读复核过
   （不是转述复评）：① `clearBinding()` 成功后只 `setSelected(null)`，**不动** `initialPool`、也不通知父级
-  （`runConfigModal.tsx:254-274`；「不动 `initialPool`」是当时**写明在注释里的有意选择**，理由站得住 ——
+  （旧 `runConfigModal.tsx:254-274`；「不动 `initialPool`」是当时**写明在注释里的有意选择**，理由站得住 ——
   它是 submit 判「这格改过没有」的基准，一起改会把「已清除」从本打开沿的记忆里抹掉）；② 页面在投递之后
-  **故意不重取计划**（`planDetail.tsx:167` 那条注释写的就是这件事：保存已成功、执行已投出去之后再打一发
+  **故意不重取计划**（`planDetail.tsx` 那条注释写的就是这件事：保存已成功、执行已投出去之后再打一发
   GET，一次抖动会把好端端的详情翻成「加载失败」空态）⇒ `plan.resource_pool_id` 还是旧值；③ 重开弹窗时
-  `props.open` 那个 effect 从 `openPlanRef.current?.resource_pool_id` 回填（`runConfigModal.tsx:93-101`）
-  ⇒ **刚清掉的池又预选回来了**，且 `selected === initialPool` 把「已经解绑」这件事盖掉。
+  `props.open` 那个 effect 从 `openPlanRef.current?.resource_pool_id` 回填 ⇒ **刚清掉的池又预选回来了**，
+  且 `selected === initialPool` 把「已经解绑」这件事盖掉。
   更坏的一支：此时按「保存并执行」，`submit()` 因 `selected !== initialPool` 为假而**跳过 PATCH**，
-  直接 `onRun("pool-x")` ⇒ 页面把那条已删除的绑定 merge 回本地 state（`planDetail.tsx:183`），
+  直接 `onRun("pool-x")` ⇒ 页面把那条已删除的绑定 merge 回本地 state，
   于是一句「保存并执行」里屏幕说了两次假话（说还绑着、说保存过了）。
-  **执行本身是安全的**：`plan_execute` 自己重取计划（`services.py:4278`），所以跑不跑在池上只取决于库里的值
+  **执行本身是安全的**：`plan_execute` 自己重取计划，所以跑不跑在池上只取决于库里的值
   （清掉了就是不带池跑，正是用户要的那件事），坏池该 400 仍然 400 ⇒ 缺陷在**界面的谎**，不在数据。
   新那两条腿（I-3 / I-3b）都止于 PATCH，所以抓不到它；简报也没要求这一半 ⇒ 这是**我裁定的缺口**，
   不是实现者的偏离。
-  **为什么不在收尾补**：按 SDD 的流程，一轮修复波 + 一次限定范围复评之后只允许裁定、不再开第二轮修复；
-  而这条要动的是三个文件的接线路径（父级要接一个「绑定变了」的回调或在 `clearBinding` 后显式
-  `setPlan(prev => ({...prev, resource_pool_id: null}))`）+ 补一条「清除 → 关闭 → 重开 ⇒ 不预选」的腿，
-  是一次真的接线改动，不是顺手两行。**修法已定**：走「`clearBinding` 成功后也通知父级」那条，
-  与 `onRun` 用的是同一条 merge 语义（别在清除路径上加 `loadPlan()` —— 那会把 `:167` 刻意避开的那个
-  「保存成功后一发 GET 抖动画成加载失败」重新引进来）。错了的成本：用户多点一次弹窗、或再一次以为
-  绑着其实没绑；不补也不会投出错误的执行。
+  **当时为什么没在收尾补**：按 SDD 的流程，一轮修复波 + 一次限定范围复评之后只允许裁定、不再开第二轮
+  修复；而这条要动的是三个文件的接线路径，是一次真的接线改动，不是顺手两行。
+  **实际怎么修的**（与挂账时定的修法一致，且比它多补了半边）：新增
+  `onPoolStored?: (poolId: string | null) => void` —— 只报「这一格刚写进库里了」、**不带执行**；
+  `clearBinding` 成功后通知 `null`，`submit()` 里**真发过 PATCH** 的那一支通知 `selected`
+  （局部量 `stored`：清除那条路会把 `initialPool` 重置，try 之后再比 `selected !== initialPool` 恒为假）；
+  页面 `poolStored()` 用与 `runFromConfig` 逐字同一套的 merge 改口本地 plan，**仍然不 `loadPlan()`**
+  （挂账时定的那条约束原样保留）。`initialPool` 在清除成功后**一起**置 null，旧注释那条理由作废并重写。
+  两处与 `onRun` 刻意的不对称，别照着 C-2「顺手统一」：① 它**不判 `aliveRef`**（窗关了也得把真值交回去，
+  否则谎留到刷新；`onRun` 之后有真投递要拦，这条没有副作用可拦）；② 它只在真写库的那一支响。
+  **验证**：先写红的腿再实现（cor. 26：红的文件不能给后面的断言作证，所以变异跑在绿基线上）。
+  弹窗 +6 腿（F-1 / F-1b…F-1f）、页面 +2 腿（F-1a / F-1b）。四刀变异各咬到对应的腿：撤 `setInitialPool`
+  → F-1d 红；撤 `stored` 守卫 → F-1e 红；撤清除那一发的通知 → F-1/F-1c + 页级 F-1a/F-1b 全红；
+  把通知塞进 `aliveRef` 守卫 → F-1f 红。门禁（本机实测）：`planDetail` 87 passed、`runConfigModal`
+  29 passed、四文件合跑 198 passed、五道形状门 60 passed、`commitClosure`+`emptyStateActions`（读 HEAD，
+  故提交后重跑）15 passed、`tsc -b` 与 `eslint` 退出码 0。
+  **顺带修掉的一处测试基建坑**（不是 F-1 的一部分，但会让新写的腿假绿/假红）：antd v5 的 `message`
+  门户挂在 `document.body` 上、**活过** RTL 的 `cleanup()`，而 `src/test.setup.ts` 又关掉了它的定时器
+  ⇒ 一声 `已清除` 会留在 DOM 里直到整个文件跑完。于是 `waitForCondition(toastText().includes("已清除"))`
+  会因**上一腿**那声立刻放行（假绿），而 `not.toContain("已清除")` 会因同一声恒红。改法是动作前拍
+  `toastSnap()`、动作后比多重集差集（`newToasts`），正反对称。
 - **修完整枝那一刀之后那次「限定范围复评」没留下可复查的原件**：复审者的报告只到了我的通知里 ——
   收尾时 `ls` 实测，草稿区里只有 `task-5-rereview.md` `task-5-rereview-2.md` `task-6-rereview.md`
   三枚**任务级**复评，**没有波级那一份**；而我当时也没在账本里给它记一行结论。
   ⇒ 现在能查的只有**处置**：`d1e74e0` 正文写着「复评 F-2/F-3 实测后落地」、`53ace48` 正文写着
-  「复评 F-3 / F-4」、上面一条是挂账的 F-1。注意 **`F-3` 同时出现在两枚正文里** —— 要么一条裁定
-  跨两刀落地（docs 一刀 + 前端一刀，形状上确实如此），要么我自己把编号记岔了；**没有原件就分不开
-  这两种读法**，所以这四枚 `F-*` 只能当「复评提过四件事：F-1 挂账、其余三件落地」读，
-  不能当「编号 ↔ 提交」的对应表读。
+  「复评 F-3 / F-4」、上面那条缺陷当时是按波级复评的编号记成 **F-1** 的（现已由 `c557e77` 修掉）。
+  注意两件事：① **`F-3` 同时出现在两枚正文里** —— 要么一条裁定跨两刀落地（docs 一刀 + 前端一刀，
+  形状上确实如此），要么我自己把编号记岔了；② **`F-1` 这个号在本仓至少指过两处**：
+  [`2026-12-16-r6-execution-config-debt.md`:216](2026-12-16-r6-execution-config-debt.md) 那句
+  「F-1 把渲染串和锚点一起换掉」说的是 `planReportDetail.test.tsx` 里的改动（实测由 `f2e0050` 做的），
+  与上面那条「清除绑定谎报」毫无关系（`c557e77` 只动 4 个文件，不含这一枚 —— 现测 `git show --stat`）。
+  **没有原件就分不开这些读法**，所以这四枚 `F-*` 只能当「复评提过四件事，各自有没有落地要按提交正文
+  与代码现测，不能按编号推」读，**绝不能当「编号 ↔ 提交」的对应表读**
+  （`docs/` 里 `2026-12-12-ux-polish-*` 与 `2026-12-13-e2e-consolidation` 还各自另有一套 F-*，
+  跨文档也不通用）。
   而它**逐条判了什么、凭什么判**已经不可重验。
   这道门只剩我口头转述 —— 记在这儿，是为了让下一个人知道这一处证据是缺的，别把「复评过了」当成有原件。
 - **R-6 的两份「删掉工作区之后仍然可查」的记录在版本库里**（SDD 的草稿区 `.superpowers/sdd/<plan>/`
