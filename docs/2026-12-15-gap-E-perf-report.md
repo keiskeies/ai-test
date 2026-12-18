@@ -823,3 +823,35 @@ ff53d89 fix(web): 分享页白屏（lazy 没包 Suspense）+ 契约门钉住这�
   f1 形状的定义行原样插入原样取数。下一个人不会再以为要迁移。
 - D610 打印范围 = 当前 viewData 的**单份** `ReportDataOut`，一行不为 D607 groups 预留。
   D607 落地后改成每组一页，入参从单个 `data` 变 `data[]` 并保留单元素等价路径。
+
+### S.6 dev 库升到 head（0119→0123）与真浏览器数据层复验
+
+业主本轮裁定「剩下的自己一步步做，不用再问」+ 第 3 条要求设计判断自行决定 ⇒ 自行执行迁移。
+执行前先 dry-run 核 DDL：`alembic upgrade 0119:0123 --sql` 打出来的是 4 条
+`ALTER TABLE perf_run ADD COLUMN`（name / started_at / ended_at / trigger_source）
+加 1 条 `CREATE TABLE perf_case_follower` 加 4 条 `UPDATE alembic_version` ——
+**零 DROP / 零 DELETE / 零数据改动**，库是本项目自有的 `testpilot`，而 CLAUDE.md 本来就写了
+「开发库对齐用 `scripts/migrate_dev.py`」—— 三条依据齐了才跑。跑完 `migrate_dev.py` 报
+`0119 -> 0123 (head = 0123)`，`alembic current` 复查也是 0123。
+
+#### 迁移后真浏览器复验（这次验到数据层，不只是看渲染）
+
+| 验的东西 | 怎么验的 | 结果 |
+|---|---|---|
+| D600 筛选真下推 | 同源 fetch 打三次：基准 / `created_by=none` / `updated_after=2020` | 2 条 → **0 条** → 2 条（谓词真生效，不是摆设） |
+| D600 页面从 500 恢复 | 重载 `#/performance-cases` | 2 行数据、版式**溢出 0**、可见列 **7**、创建人/环境/回收站三个筛选器都在 |
+| D616 计数真变 | 建一个 `perf_case` 定时任务后回 `#/api-home` | 「已启用 0 / 共 0」→ **「已启用 1 / 共 1」**、兜底 testid 消失、空态句消失、任务名上屏 |
+| D610 打印件真出件 | 建报表定义 → 取数 200 → ⋮ 菜单点「导出 PDF / 图片」 | message 精确为「已生成 HTML，用浏览器打印（Ctrl+P）另存为 PDF；要图片请截屏」 |
+
+D610 那条的诚实口径值得记：`analysis.tsx:202-224` 的注释写明了「不谎称 PDF：平台不内置
+PDF 生成，落地文件是 .html」，落地走 `downloadBlob`（`<a download>`）**不是** `window.open` ——
+所以装 `window.open` 拦截器看到 `opened: []` 是**对的**，不是没触发。渲染件
+`reportPrintHtml.ts:86-95` 三条诚实纪律全在：空态写「本次取数没有命中任何行（这是测量结果，
+不是导出失败）」、`null → 「—」`、`0 → 「0」`。
+
+**验证数据已全部清理**：定时任务与报表定义都用对应端点删掉，复查 `remain: 0`。
+顺带核到几个端点/入参形状（省得下次再猜）：删除定时任务是
+`POST /schedule-tasks/{id}/delete` 带 `{project_id, task_id}`（本仓破坏性动作一律 POST，
+不是 DELETE）；报表定义是 `POST /analysis/report-definitions/{id}/delete`；创建定义时
+`dimensions` 是 `list[dict]`（`[{field: 'module'}]`）**不是**字符串数组，指标字段名是
+`measures` 不是 `metrics`（`rd_schemas.ReportDefinitionIn:24-35`）。
