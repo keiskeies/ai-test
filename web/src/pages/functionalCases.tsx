@@ -1,4 +1,4 @@
-﻿// 功能用例列表（D193）：第 5 份模块树 + 用例本体 + 回收站 + 动态字段。
+// 功能用例列表（D193）：第 5 份模块树 + 用例本体 + 回收站 + 动态字段。
 // 模块树复用 ModuleTree（apiBase=/functional-modules），但本域模块回收是**非空拒绝**
 // （deleteHint 写明），不承诺「资产转未分类」。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -627,6 +627,8 @@ function CasesList() {
   const [copyModule, setCopyModule] = useState("__same__");
   const [copySuffix, setCopySuffix] = useState("（副本）");
   const [copyBusy, setCopyBusy] = useState(false);
+  // D550：行内「复制」复用批量复制的弹窗与提交，只把目标行换成单条 id；null = 批量态。
+  const [copyOne, setCopyOne] = useState<CaseRow | null>(null);
   // D205：Excel 导入/导出/模板。导入错误按后端 details.errors 原样列行号。
   const [importing, setImporting] = useState(false);
   const [importErrs, setImportErrs] = useState<{ message: string; rows: { row: number; message: string }[] } | null>(null);
@@ -990,14 +992,25 @@ function CasesList() {
 
   // ── D233：批量复制 ───────────────────────────────────────────────────────
   function openCopy(): void {
+    setCopyOne(null);
+    setCopyModule("__same__");
+    setCopySuffix("（副本）");
+    setCopyOpen(true);
+  }
+
+  // D550：行内「复制」——与批量复制共用弹窗/提交，只把目标行设为当前这条。
+  function openCopyOne(r: CaseRow): void {
+    setCopyOne(r);
     setCopyModule("__same__");
     setCopySuffix("（副本）");
     setCopyOpen(true);
   }
 
   async function submitCopy(): Promise<void> {
+    // D550：行内复制把目标行设为 copyOne（单条），批量态则用勾选的 selectedIds。
+    const ids = copyOne ? [copyOne.id] : selectedIds;
     const body: CaseBatchCopyBody = {
-      project_id: pid, case_ids: selectedIds, name_suffix: copySuffix,
+      project_id: pid, case_ids: ids, name_suffix: copySuffix,
     };
     if (copyModule !== "__same__") {
       body.module_set = true;
@@ -1008,6 +1021,7 @@ function CasesList() {
       const r = await functionalApi.batchCopy(body);
       message.success(`已复制 ${r.affected} 条`);
       setCopyOpen(false);
+      setCopyOne(null);
       clearSel();
       await reload();
       await loadTree(); // 模块计数会变（副本落在哪个模块由这里重算）
@@ -1481,6 +1495,7 @@ function CasesList() {
                   // 你没有读权限」。页面侧再加一道门会把「我删得掉吗」对普通成员整项藏掉。
                   { key: "refs", label: "查看引用", testId: "fc-row-refs", onClick: () => setRefsRow(r) },
                   ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "fc-edit", onClick: () => { setEditing(r); setFormOpen(true); } }] : []),
+                  ...(canCreate ? [{ key: "copy", label: "复制", testId: "fc-row-copy", onClick: () => openCopyOne(r) }] : []),
                   ...(canDelete ? [{
                     key: "del", label: "回收", danger: true, separatorBefore: true, testId: "fc-del",
                     onClick: () => {
@@ -1651,9 +1666,10 @@ function CasesList() {
         </ModalShell>
 
         {/* D233：批量复制——副本是新建，评论与前后置关系不跟着走。 */}
-        <ModalShell centered open={copyOpen} size="sm" title={`批量复制 ${selectedIds.length} 条用例`}
+        <ModalShell centered open={copyOpen} size="sm"
+          title={copyOne ? `复制「${copyOne.name}」` : `批量复制 ${selectedIds.length} 条用例`}
           okText="复制" cancelText="取消" confirmLoading={copyBusy}
-          onCancel={() => setCopyOpen(false)} onOk={() => void submitCopy()}>
+          onCancel={() => { setCopyOpen(false); setCopyOne(null); }} onOk={() => void submitCopy()}>
           <Space direction="vertical" size={12} style={{ width: "100%" }}>
             <div>
               <Typography.Text type="secondary" className="tp-text-sm">目标模块</Typography.Text>

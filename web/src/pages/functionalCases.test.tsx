@@ -1,4 +1,4 @@
-﻿// 功能用例页（D193）组件测试：列表/模块树/新建 body/删除/只读门。
+// 功能用例页（D193）组件测试：列表/模块树/新建 body/删除/只读门。
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -893,6 +893,35 @@ describe("D233 批量复制", () => {
     clickRecycled();
     await waitFor(() => expect(calls.some((c) => c.method === "GET" && /recycled=true/.test(c.url))).toBe(true));
     expect(screen.queryByTestId("fc-copy")).toBeNull();
+  });
+});
+
+// ── D550：功能用例行内「复制」──────────────────────────────────────────────
+describe("D550 行内复制", () => {
+  it("行 ⋮ 菜单有「复制」：点它弹出单条复制框，提交 body 只带这一条 id", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await openRowMenu(0);
+    fireEvent.click(screen.getByTestId("fc-row-copy"));
+    await waitFor(() => expect(screen.getByText("复制「登录成功」")).toBeTruthy());
+    const modal = screen.getByText("复制「登录成功」").closest(".ant-modal") as HTMLElement;
+    fireEvent.click(within(modal).getByRole("button", { name: /复\s*制/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-copy$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({ project_id: "p1", case_ids: ["c1"], name_suffix: "（副本）" });
+    });
+    expect(await screen.findByText("已复制 1 条")).toBeTruthy();
+  });
+
+  it("READONLY：行 ⋮ 菜单没有「复制」", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    // READONLY 下没有编辑项，不能用 openRowMenu（它等 fc-edit）；直接点 ⋯ 再查菜单。
+    fireEvent.click(screen.getAllByTestId("fc-row-actions-more")[0]);
+    await waitFor(() => expect(screen.getByTestId("fc-row-refs")).toBeTruthy());
+    expect(screen.queryByTestId("fc-row-copy")).toBeNull();
   });
 });
 
