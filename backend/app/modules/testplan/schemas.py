@@ -379,6 +379,11 @@ class PlanCasesByTypeIn(BaseModel):
     # 「计划负责人」是另一张表的另一个概念——拿它参与 OR 会把「计划是某甲的」
     # 说成「这条由某甲执行」。
     mine_only: bool = False
+    # 缺口①（2026-12-17）：功能用例页签的**模块子树过滤**。只对 type=functional 有意义——
+    # 其余四类（api/scenario/ui/perf）的关联行没有功能模块归属（functional_case.module_id
+    # 才指 functional_module），收到 module_id 时服务层忽略（理由钉在 plan_cases_by_type）。
+    # 前端只在功能页签渲染模块过滤入口，所以用户永远看不到「选了模块却没过滤」的矛盾态。
+    module_id: str | None = Field(default=None)
     # 页码制（plan_list / plan_link_list 同款裁决：只做页码、不挂 cursor）。
     current: int = Field(default=1, ge=1)
     size: int = Field(default=50, ge=1, le=200)
@@ -961,6 +966,76 @@ class PlanReportSummaryUpdateIn(BaseModel):
     summary_set: bool = False
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 缺口②（2026-12-17）：计划评论（plan_comment）schemas。
+# 形状照 review/schemas.py:501 ReviewCaseComment* 同族（仓里第三、第四份评论 schema）。
+# 与 review 的分工：review 评论挂 (review_id, case_id) 二元归属，计划评论只挂 plan_id
+# （评论对象是整个计划，不是计划里的某条用例）。两层嵌套、children 同形递归。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class PlanCommentListIn(BaseModel):
+    """读某计划的评论树（顶层 + 各自 children）。perm testplan:plan:read。"""
+
+    project_id: str
+    plan_id: str
+
+
+class PlanCommentAddIn(BaseModel):
+    """发评论。content 1..5000（与 review/defect/functional 三份评论同尺）。
+    parent_id 非空 = 回复某条顶层评论（**只能挂顶层**，不能回复的再回复——两层封顶，
+    与 MS 同语义；服务层校验父评论存在且同 plan、且本身是顶层）。"""
+
+    project_id: str
+    plan_id: str
+    content: str = Field(min_length=1, max_length=5000)
+    parent_id: str | None = None
+
+
+class PlanCommentUpdateIn(BaseModel):
+    """改评论正文（仅创建人）。content 1..5000。"""
+
+    project_id: str
+    comment_id: str
+    content: str = Field(min_length=1, max_length=5000)
+
+
+class PlanCommentDeleteIn(BaseModel):
+    """删评论（仅创建人；父删连子删，应用层同事务）。"""
+
+    project_id: str
+    comment_id: str
+
+
+class PlanCommentOut(BaseModel):
+    """评论一行（含 children 两层嵌套）。名字列由服务层从 user 表填（_user_names）。"""
+
+    id: str
+    plan_id: str
+    parent_id: str | None = None
+    content: str
+    reply_user_id: str | None = None
+    reply_user_name: str | None = None
+    created_by: str
+    created_by_name: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    children: list[PlanCommentOut] = []
+
+
+class PlanCommentListOut(BaseModel):
+    items: list[PlanCommentOut] = []
+    total: int = 0
+
+
+class PlanCommentBatchOut(BaseModel):
+    """删除回执：与 CaseBatchOut / DefectBatchOut / ReviewCaseCommentBatchOut 同义。
+    本域没有批量评论面，affected 恒为 1，但形状照金线留齐——四套评论回执不同形就是债。"""
+
+    ok: bool = True
+    affected: int = 0
+
+
 class PlanReportSummaryOut(BaseModel):
     """总结写入回包：只回总结本体与报告定位，不整行回报告头。
 
@@ -1076,6 +1151,57 @@ class PlanReportListRowOut(BaseModel):
     # Phase 1.2：与 PlanReportOut.summary 同一列（列表/预览/详情三个读面、一份真相）。
     summary: str | None = None
     created_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class PlanReportCrossListIn(BaseModel):
+    """缺口③：跨计划报告中心（GET /plan-reports）——列**本项目所有计划**的报告，
+    不挂 plan_id（那是 plan_report_list 的归属谓词）。MS /test/plan/report/list/
+    {goPage}/{pageSize} 的同位：项目内跨计划翻报告，筛选项对齐 MS 的 name /
+    testPlanName / creator 三件套（QueryTestPlanReportRequest 的前三个字段）。
+
+    可见性同 plan_report_list：project_id 单谓词（判断 1 的列表侧），归档计划的
+    报告不藏（与 plan_list 含归档同尺）。"""
+
+    project_id: str
+    # 页码制（plan_report_list / plan_list 同款裁决：只做页码、不挂 cursor）。
+    current: int = Field(default=1, ge=1)
+    size: int = Field(default=50, ge=1, le=200)
+    # 三个筛选项全部可空 = 不过滤；关键词走 LIKE（与 plan_link_list 的 keyword 同尺：
+    # 报告名/计划名是展示文本，模糊匹配是对的；标签那种精确集合才用 FIND_IN_SET）。
+    name: str | None = None          # 报告名关键词
+    test_plan_name: str | None = None  # 所属计划名关键词
+    creator: str | None = None       # 创建人姓名关键词（解析后的姓名上打，不是 id）
+
+
+class PlanReportCrossRowOut(BaseModel):
+    """跨计划报告中心行 = 报告头 + 所属计划名 + 创建人姓名。
+
+    与 PlanReportListRowOut 同一份头投影（七个计数 + 两率 + summary），差别只有两列：
+    跨计划视图必须能告诉用户「这条报告是哪个计划的、谁建的」——单计划列表里这两格
+    是上下文（页头已知计划、创建人列可省），跨计划里它们是行的身份，缺了就分不清行。
+    计划名与创建人姓名**一次批量解析**（_user_names + plan_id IN 查询），绝不逐行 join。"""
+
+    id: str
+    project_id: str
+    plan_id: str
+    plan_name: str | None = None      # 所属计划名（计划被删则为 None——报告是快照，孤儿报告仍列得出）
+    name: str
+    status: str
+    total: int
+    passed: int
+    failed: int
+    cancelled: int
+    fake_error: int
+    executed: int
+    executing: int
+    not_executed: int
+    pass_rate: float
+    execute_rate: float
+    summary: str | None = None
+    created_by: str | None = None
+    created_by_name: str | None = None  # 创建人姓名（解析失败则 None，前端画 —）
     created_at: str | None = None
     updated_at: str | None = None
 

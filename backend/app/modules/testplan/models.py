@@ -715,3 +715,30 @@ class PlanExecutionQueue(Base):
                                         server_default="queued")
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False,
                                                  default=lambda: datetime.now(UTC))
+
+
+class PlanComment(ProjectScopedMixin, TimestampMixin, Base):
+    """计划评论 `plan_comment`（缺口②，2026-12-17）：两层嵌套（parent_id 为空 = 顶层）。
+
+    形状照 defect/models.py:256 DefectComment 与 review/models.py:131 CaseReviewComment
+    （仓里第三、第四份同形评论表）。本仓评论**按域分表**（functional_case_comment /
+    case_review_comment / defect_comment / plan_comment），所以**不需要** MS 统一评论表的
+    type 判别式（TestCaseCommentType.java）——表名本身就是类型。
+
+    - `plan_id`：评论挂在哪个计划上（替代 review 的 review_id+case_id 二元归属）。
+    - `reply_user_id`：回复某条评论时冗余记录被回复者（MS 的 reply_user）。不参与级联，
+      只用于详情渲染「回复 @某人」；用户被删后悬空由前端按未知用户渲染（同 defect/review）。
+    - `notifier`（MS 的 @ 提及结果）**不建**：富文本 @ 能力未落地，建了就是有列没写入方。
+    - 删除父评论时应用层同事务删子评论（MS 同语义）；删计划时 `_purge_plan` 同事务按
+      plan_id 删净本表（全仓零 ForeignKey，级联只能在应用层）。
+    - 可见性 = `project_id` 显式过滤（ProjectScopedMixin），与计划本体同一道门。
+    """
+
+    __tablename__ = "plan_comment"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    plan_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    reply_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(36), nullable=False)

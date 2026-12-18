@@ -122,6 +122,7 @@ from app.modules.testplan.models import (
     PLAN_FUNCTIONAL_RESULTS,
     PLAN_NOTIFY_EVENTS,
     PlanCaseLink,
+    PlanComment,
     PlanExecutionQueue,
     PlanFollower,
     PlanFunctionalExec,
@@ -1155,6 +1156,9 @@ async def _purge_plan(db, p: PlanRecord) -> None:
     await db.execute(sa_delete(PlanFunctionalExec).where(PlanFunctionalExec.plan_id == p.id))
     # D231：关注行按 plan_id 删净——计划没了，关注关系没有指向（同事务、同一条 commit）。
     await db.execute(sa_delete(PlanFollower).where(PlanFollower.plan_id == p.id))
+    # 缺口②：计划评论按 plan_id 删净（同事务、同一条 commit）。全库无外键，评论随计划走；
+    # 留下的行没有入口读得到（列表按 plan_id 取），只会占库并让评论计数永远偏大。
+    await db.execute(sa_delete(PlanComment).where(PlanComment.plan_id == p.id))
     await db.execute(sa_delete(PlanCaseLink).where(PlanCaseLink.plan_id == p.id))
     await db.delete(p)
 
@@ -1888,6 +1892,26 @@ async def plan_cases_by_type(payload: schemas.PlanCasesByTypeIn, ctx) -> Service
         # 分页脚就会按筛前的页数发下一跳（D300 在 subject_type 上钉过同一件事）。
         # 身份只认 ctx.user_id（认证层构造的权威身份），入参里没有 user_id 可自报。
         stmt = stmt.where(PlanCaseLink.executor_id == ctx.user_id)
+    if payload.module_id is not None:
+        # 缺口①（2026-12-17）：模块子树过滤**只对功能用例页签有意义**。其余四类型的关联行
+        # 没有功能模块归属（只有 functional_case.module_id 指 functional_module），收到
+        # module_id 时**忽略**——不是静默撒谎，是「这一维对这些类型不存在」。前端只在功能
+        # 页签渲染模块过滤入口，用户永远看不到「选了模块却没过滤」的矛盾态（lead 裁定的诚实口径）。
+        if subject_type == "functional_case":
+            # join 用例本体拿 module_id（subject_type=functional_case 的关联行才 join 得上；
+            # 与 plan_functional_case_list:2317 同一把 join 尺）。子树走 functional_module 的
+            # parent_id 链（_functional_subtree_ids，第一步落好的那把），**不是** _module_subtree_ids。
+            stmt = stmt.join(FUNCTIONAL_CASE, FUNCTIONAL_CASE.c.id == PlanCaseLink.subject_id)
+            mod_rows = (
+                await ctx.db.execute(
+                    select(FUNCTIONAL_MODULE).where(
+                        FUNCTIONAL_MODULE.c.project_id == payload.project_id,
+                        FUNCTIONAL_MODULE.c.status == "normal",
+                    )
+                )
+            ).all()
+            subtree = _functional_subtree_ids(list(mod_rows), payload.module_id)
+            stmt = stmt.where(FUNCTIONAL_CASE.c.module_id.in_(subtree))
     page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
     return Page(items=[_link_out(lk) for lk in page.items], next_cursor=None, total=page.total)
 
@@ -2247,6 +2271,31 @@ async def _functional_case_rows(db, project_id: str, case_ids: list[str]) -> dic
     return {str(r[0]): (r[2], r[1], r[3], r[4], r[5]) for r in rows}
 
 
+def _functional_subtree_ids(mod_rows, root_id: str) -> set[str]:
+    """功能用例模块树里 root 及其整棵子树的 id 集合。
+
+    **与 _module_subtree_ids 是两棵树，不能复用**：那一位 walk 的是 PlanModule（plan_module 表，
+    配 PlanRecord.module_id）；这里过滤的是 FUNCTIONAL_CASE.module_id → 指向 functional_module 表
+    （functional/models.py:34），两表 id 空间完全不相交。把功能模块 id 传进 PlanModule 子树，
+    子树集合恒空 ⇒ 过滤后永远空列表 ⇒ 静默说谎（缺口① 2026-12-17 复核裁定）。
+
+    mod_rows 是本项目 functional_module 的行（table() 声明序 id/project_id/parent_id/name/sort/status，
+    故 parent_id 在 r[2]、id 在 r[0]）——形状照 plan_minder_tree:2369 的反射读法。
+    """
+    kids: dict[str | None, list[str]] = {}
+    for r in mod_rows:
+        kids.setdefault(str(r[2]) if r[2] is not None else None, []).append(str(r[0]))
+    out = {root_id}
+    stack = [root_id]
+    while stack:
+        cur = stack.pop()
+        for child in kids.get(cur, ()):
+            if child not in out:  # 脏数据成环时不死循环
+                out.add(child)
+                stack.append(child)
+    return out
+
+
 async def _functional_exec_map(db, link_ids: list[str]) -> dict[str, PlanFunctionalExec]:
     if not link_ids:
         return {}
@@ -2293,7 +2342,20 @@ async def plan_functional_case_list(payload: schemas.PlanFunctionalListIn, ctx) 
         if payload.keyword:
             stmt = stmt.where(FUNCTIONAL_CASE.c.name.like(f"%{payload.keyword}%"))
         if payload.module_id is not None:
-            stmt = stmt.where(FUNCTIONAL_CASE.c.module_id == payload.module_id)
+            # 缺口①（2026-12-17）：点左树某模块 ⇒ 含该模块**及整棵子树**的用例（MS 左树行为，
+            # FunctionalRelevance.vue 用 moduleIds 复数=子树）。子树走 functional_module 自己的
+            # parent_id 链（_functional_subtree_ids），**不是** _module_subtree_ids——后者 walk 的是
+            # plan_module 表，与 functional_case.module_id 的 id 空间不相交，套上去子树恒空=永远空列表。
+            mod_rows = (
+                await ctx.db.execute(
+                    select(FUNCTIONAL_MODULE).where(
+                        FUNCTIONAL_MODULE.c.project_id == payload.project_id,
+                        FUNCTIONAL_MODULE.c.status == "normal",
+                    )
+                )
+            ).all()
+            subtree = _functional_subtree_ids(list(mod_rows), payload.module_id)
+            stmt = stmt.where(FUNCTIONAL_CASE.c.module_id.in_(subtree))
     if payload.result is not None:
         stmt = stmt.outerjoin(PlanFunctionalExec, PlanFunctionalExec.link_id == PlanCaseLink.id)
         if payload.result == "none":
@@ -3538,6 +3600,97 @@ async def plan_report_list(payload: schemas.PlanReportListIn, ctx) -> ServiceRes
     return Page(items=[_report_row(r) for r in page.items], next_cursor=None, total=page.total)
 
 
+def _cross_row(
+    r: PlanReport, plan_names: dict[str, str], user_names: dict[str, str]
+) -> schemas.PlanReportCrossRowOut:
+    """跨计划报告中心行投影：复用 _report_row 的七个计数 + 两率口径（同一份纯函数，
+    不漂移），再补两列跨计划视图独有的身份格——所属计划名与创建人姓名。
+
+    计划名与姓名都从**批量解析好的 dict** 取（_cross_list 里一次 IN 查询解析完整页），
+    这里零查询。计划被删 → plan_names.get 给 None（报告是快照，孤儿报告仍列得出，
+    与「计划没了报告还在」那笔债的还法同尺：级联删计划时报告同事务删，所以孤儿
+    只可能是历史遗留，不是常态）。"""
+    base = _report_row(r)
+    return schemas.PlanReportCrossRowOut(
+        id=base.id,
+        project_id=base.project_id,
+        plan_id=base.plan_id,
+        plan_name=plan_names.get(r.plan_id),
+        name=base.name,
+        status=base.status,
+        total=base.total,
+        passed=base.passed,
+        failed=base.failed,
+        cancelled=base.cancelled,
+        fake_error=base.fake_error,
+        executed=base.executed,
+        executing=base.executing,
+        not_executed=base.not_executed,
+        pass_rate=base.pass_rate,
+        execute_rate=base.execute_rate,
+        summary=base.summary,
+        created_by=base.created_by,
+        created_by_name=user_names.get(r.created_by) if r.created_by else None,
+        created_at=base.created_at,
+        updated_at=base.updated_at,
+    )
+
+
+@service(
+    perm="testplan:report:read",
+    effect="read",
+    name="plan_report_cross_list",
+    description="跨计划报告中心（GET /plan-reports）：列本项目所有计划的报告，不挂 plan_id。"
+    "筛选项 name/test_plan_name/creator 全可空（= 不过滤）；行带所属计划名与创建人姓名"
+    "（一次批量解析，零逐行 join）。可见性 = project_id 单谓词，归档计划的报告不藏。",
+    http={"method": "GET", "path": "/plan-reports", "tags": ["testplan"], "status": 200},
+)
+async def plan_report_cross_list(payload: schemas.PlanReportCrossListIn, ctx) -> ServiceResult:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:read")
+    assert ctx.db is not None
+    stmt = select(PlanReport).where(PlanReport.project_id == payload.project_id)
+    # 报告名关键词（展示文本，LIKE 模糊；与 plan_link_list 的 keyword 同尺）。
+    if payload.name and payload.name.strip():
+        stmt = stmt.where(PlanReport.name.like("%" + payload.name.strip() + "%"))
+    # 所属计划名关键词：子查询取本项目里名字匹配的计划 id，再 IN（不 join——全仓零外键，
+    # join 会让 paginate_page 的 count 带上 join 的重复行风险；子查询 IN 是纯谓词）。
+    if payload.test_plan_name and payload.test_plan_name.strip():
+        sub = (
+            select(PlanRecord.id)
+            .where(
+                PlanRecord.project_id == payload.project_id,
+                PlanRecord.name.like("%" + payload.test_plan_name.strip() + "%"),
+            )
+        )
+        stmt = stmt.where(PlanReport.plan_id.in_(sub))
+    # 创建人关键词：解析后的姓名上打（MS creator 筛的是人名不是 id）。先按姓名反查
+    # app_user.id 集合，再 IN created_by——姓名解析与 _user_names 同一张表同一把尺。
+    if payload.creator and payload.creator.strip():
+        creator_ids = (
+            await ctx.db.execute(
+                select(APP_USER.c.id).where(APP_USER.c.name.like("%" + payload.creator.strip() + "%"))
+            )
+        ).scalars().all()
+        stmt = stmt.where(PlanReport.created_by.in_(creator_ids))
+    stmt = stmt.order_by(PlanReport.id)  # 绝对期望序 = id 升序（同 plan_report_list 单键）
+    page = await paginate_page(ctx.db, stmt, current=payload.current, size=payload.size)
+    # 计划名 + 创建人姓名各一次批量解析（本页 IN 查询，绝不逐行 join/查询）。
+    plan_ids = {r.plan_id for r in page.items}
+    plan_rows = (
+        await ctx.db.execute(
+            select(PlanRecord.id, PlanRecord.name).where(PlanRecord.id.in_(plan_ids))
+        )
+    ).all() if plan_ids else []
+    plan_names = {row.id: row.name for row in plan_rows}
+    names = await _user_names(ctx.db, {r.created_by for r in page.items})
+    return Page(
+        items=[_cross_row(r, plan_names, names) for r in page.items],
+        next_cursor=None,
+        total=page.total,
+    )
+
+
 @service(
     perm="testplan:report:delete",
     effect="destructive",
@@ -4545,3 +4698,169 @@ async def plan_execute(payload: schemas.PlanExecuteIn, ctx) -> schemas.PlanExecu
     return schemas.PlanExecuteOut(plan_id=p.id, submitted=submitted,
                                   skipped=len(items) - submitted, items=items,
                                   report_id=report_id)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 缺口②（2026-12-17）：计划评论（plan_comment）服务。
+# 形状照 review/services.py:1472 的 CaseReviewComment 一族同构（仓里第三、第四份评论服务）。
+# 与 review 的分工：review 评论挂 (review_id, case_id) 二元归属，计划评论只挂 plan_id
+# （评论对象是整个计划）。权限照三份金线开独立 `testplan:plan:comment` 写位
+# （不复用 testplan:plan:update——那条守的是计划本体改名/归档，借给它等于「能改计划的人
+# 自动能在计划下发言」）。通知**刻意不发**（同 review 的口径，理由见下方注释）。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+async def _comment_row(db, project_id: str, comment_id: str) -> PlanComment:
+    """按 id 取评论。**按 project_id 收，不按 plan_id**——与 defect/functional/review 同口径：
+    改/删那条面的入参只有 comment_id（REST 上评论自成资源），项目域是它唯一的租户边界；
+    跨项目拿别人的 comment_id 在这里就是 404，不是「找到了但不给你」。"""
+    row = (await db.execute(select(PlanComment).where(
+        PlanComment.id == comment_id,
+        PlanComment.project_id == project_id))).scalar_one_or_none()
+    if row is None:
+        raise ApiError("not_found", "评论不存在", 404, {"comment_id": comment_id})
+    return row
+
+
+def _comment_out(row: PlanComment, names: dict[str, str]) -> schemas.PlanCommentOut:
+    return schemas.PlanCommentOut(
+        id=row.id, plan_id=row.plan_id, parent_id=row.parent_id,
+        content=row.content, reply_user_id=row.reply_user_id,
+        reply_user_name=names.get(row.reply_user_id or ""),
+        created_by=row.created_by, created_by_name=names.get(row.created_by),
+        created_at=schemas.iso(row.created_at), updated_at=schemas.iso(row.updated_at),
+    )
+
+
+def _comment_tree(rows: list[PlanComment],
+                  names: dict[str, str]) -> schemas.PlanCommentListOut:
+    """两层嵌套（父不在本次结果里就升为顶层）——与 review/defect/functional 三份金线的
+    这段完全相同，此处不另起口径。"""
+    nodes = {r.id: _comment_out(r, names) for r in rows}
+    roots: list[schemas.PlanCommentOut] = []
+    for r in rows:
+        node = nodes[r.id]
+        if r.parent_id and r.parent_id in nodes:
+            nodes[r.parent_id].children.append(node)
+        else:
+            roots.append(node)
+    return schemas.PlanCommentListOut(items=roots, total=len(rows))
+
+
+@service(
+    perm="testplan:plan:read", effect="read", name="plan_comment_list",
+    description="计划的评论（两层嵌套：顶层带 children）",
+    http={"method": "GET", "path": "/plans/{plan_id}/comments",
+          "tags": ["testplan"], "status": 200},
+)
+async def plan_comment_list(payload: schemas.PlanCommentListIn,
+                            ctx) -> schemas.PlanCommentListOut:
+    """权限取**读位** `testplan:plan:read`：与缺陷/功能用例/评审的评论列表同尺（那边是各自的
+    `*:read`）。「看得到这个计划」的人必然也该看得到它的讨论区，给同一个读位另开一把钥匙
+    只会让只读角色在自己的计划页上少一个评论区。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:plan:read")
+    assert ctx.db is not None
+    # 父对象门：`_plan` 判计划在本项目存在（跨项目/已删 → 404，不许在死对象上留言）。
+    await _plan(ctx.db, payload.project_id, payload.plan_id)
+    rows = (await ctx.db.execute(select(PlanComment).where(
+        PlanComment.project_id == payload.project_id,
+        PlanComment.plan_id == payload.plan_id)
+        .order_by(PlanComment.created_at, PlanComment.id))).scalars().all()
+    names = await _user_names(ctx.db, {r.created_by for r in rows} | {r.reply_user_id for r in rows})
+    return _comment_tree(rows, names)
+
+
+@service(
+    perm="testplan:plan:comment", effect="write", name="plan_comment_add",
+    description="新增计划评论（parent_id 指向顶层评论时成为回复）",
+    http={"method": "POST", "path": "/plans/{plan_id}/comments",
+          "tags": ["testplan"], "status": 201},
+    tool=False,
+)
+async def plan_comment_add(payload: schemas.PlanCommentAddIn,
+                           ctx) -> schemas.PlanCommentOut:
+    """**新开 `testplan:plan:comment` 写位**，不复用 `testplan:plan:update`。理由同
+    review/defect/functional 三份金线：
+    1. 三套评论都用独立的 `:comment` 位（`defect:defect:comment` /
+       `functional:case:comment` / `review:review:comment`），四套评论权限口径不一致就是债。
+    2. `testplan:plan:update` 在本域守的是**计划本体**（改名/归档/换责任人/复制），
+       借给它就等于「能改计划的人自动能在别人计划下发言」，而只想放开讨论的项目
+       只能整包开出计划编辑权。
+    3. 新开位**不需要迁移**：权限位不是库表列，`REGISTRY.perm_points()` 由装饰器投影，
+       内置角色靠通配吃到它（MEMBER/PROJECT_ADMIN 的 `*`），READONLY 的 `*:read` 不吃
+       ⇒ 只读角色评论 403，正是要的。
+
+    `tool=False`：写操作不进 Pilot 工具箱，与本域其它写面同口径。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:plan:comment")
+    assert ctx.db is not None
+    await _plan(ctx.db, payload.project_id, payload.plan_id)
+    reply_user: str | None = None
+    if payload.parent_id:
+        parent = await _comment_row(ctx.db, payload.project_id, payload.parent_id)
+        # 父评论必须挂在**同一个计划**上：只校 project_id 会让 A 计划的评论 id 拼到 B 计划的
+        # 请求里，落库后两条计划的评论流互相串。
+        if parent.plan_id != payload.plan_id:
+            raise ApiError("not_found", "父评论不属于该计划", 404,
+                           {"parent_id": payload.parent_id})
+        if parent.parent_id:
+            raise ApiError("bad_request", "只支持两级评论：回复不能挂在回复上", 422,
+                           {"parent_id": payload.parent_id})
+        reply_user = parent.created_by
+    row = PlanComment(project_id=payload.project_id, plan_id=payload.plan_id,
+                      parent_id=payload.parent_id, content=payload.content,
+                      reply_user_id=reply_user, created_by=ctx.user_id)
+    ctx.db.add(row)
+    await ctx.db.commit()
+    # 通知**不发**（本刀不发，与三份金线的差距是有意的、不是漏）：object_event 的订阅词表
+    # 由 notify/models.SUBSCRIPTION_OBJECT_TYPES 校验，PLAN 是否进那张表、COMMENT 事件是否
+    # 已登记都不属于「加评论区」这一刀。留作后续刀的缺口，记在这里免得读成「做完了包含通知」。
+    names = await _user_names(ctx.db, {ctx.user_id, reply_user})
+    return _comment_out(row, names)
+
+
+@service(
+    perm="testplan:plan:comment", effect="write", name="plan_comment_update",
+    description="编辑计划评论（仅创建人可编辑）",
+    http={"method": "PATCH", "path": "/plan-comments/{comment_id}", "tags": ["testplan"]},
+    tool=False,
+)
+async def plan_comment_update(payload: schemas.PlanCommentUpdateIn,
+                              ctx) -> schemas.PlanCommentOut:
+    """**改别人的评论 = 403 `forbidden`，与 defect/functional/review 逐字同口径**。
+    不给管理员开后门、也不让持 `:comment` 位的人互改——能不能评论（`:comment` 位）
+    与这条评论是不是我写的（所有权）是两道独立的门。"""
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:plan:comment")
+    assert ctx.db is not None
+    row = await _comment_row(ctx.db, payload.project_id, payload.comment_id)
+    if row.created_by != ctx.user_id:
+        raise ApiError("forbidden", "只有评论创建人可以编辑", 403, {"comment_id": row.id})
+    row.content = payload.content
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {row.created_by, row.reply_user_id})
+    return _comment_out(row, names)
+
+
+@service(
+    perm="testplan:plan:comment", effect="destructive", name="plan_comment_delete",
+    description="删除计划评论（仅创建人；父评论连同子回复一起删）",
+    http={"method": "POST", "path": "/plan-comments/{comment_id}/delete", "tags": ["testplan"]},
+    tool=False,
+)
+async def plan_comment_delete(payload: schemas.PlanCommentDeleteIn,
+                              ctx) -> schemas.PlanCommentBatchOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:plan:comment")
+    assert ctx.db is not None
+    row = await _comment_row(ctx.db, payload.project_id, payload.comment_id)
+    if row.created_by != ctx.user_id:
+        raise ApiError("forbidden", "只有评论创建人可以删除", 403, {"comment_id": row.id})
+    # 父删连子删（三份金线同语义）：只删父会让子回复变成孤儿，而 `_comment_tree` 的
+    # 「父不在结果里就升为顶层」会把它们画成一堆没有上文的顶层评论。
+    await ctx.db.execute(sa_delete(PlanComment).where(PlanComment.parent_id == row.id))
+    await ctx.db.delete(row)
+    await ctx.db.commit()
+    return schemas.PlanCommentBatchOut(ok=True, affected=1)
