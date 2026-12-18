@@ -115,6 +115,10 @@ export type PerfRun = {
   // 不拿 created_at 兜底（那是排队时刻）。queued 的行两格都是 null（还没开跑）。
   started_at?: string | null;
   ended_at?: string | null;
+  // D593 前置：触发方式（后端 0122 迁移）。'manual'=界面上点的，'schedule'=定时任务
+  // 到点投的，null = 未知（加列前跑的存量行没记过）。三档里 null 是「没记」不是
+  // 「第三种触发方式」，所以它既不进筛选下拉，也不在渲染时折进前两档任何一档。
+  trigger_source?: "manual" | "schedule" | null;
   samples: PerfSample[];
 };
 

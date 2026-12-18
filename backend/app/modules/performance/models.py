@@ -149,6 +149,14 @@ class PerfRun(ProjectScopedMixin, TimestampMixin, Base):
     # 「加列前跑的，推不出来」，与「算出来是空跑」分开说（同上面 0111 三列的口径）。
     started_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
+    # ── 0122 触发方式（D593 前置）：manual=界面上点的 / schedule=定时任务到点投的。
+    # 两个投递点在建 queued 行时各写自己那一档（performance.services._enqueue_perf_case 写
+    # manual，schedule.service._precreate_perf_run 写 schedule）——来源在那一刻是确定的，
+    # 不让 worker 事后反查 schedule 表（契约 1 禁跨模块 join，且反查也是猜）。
+    # 可空零回填：存量 run 的触发来源当时没记过，给默认 'manual' 就是把「不知道」写成
+    # 「手动跑的」——定时夜跑报告和人手点的报告，出异常时第一反应不一样，两句话不许合并。
+    # 列名不叫 trigger：那是 MySQL 保留字（见 0122 迁移注释）。
+    trigger_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
 
 class PerfRunSample(ProjectScopedMixin, TimestampMixin, Base):

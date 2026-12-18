@@ -350,6 +350,9 @@ class PerfRunOut(BaseModel):
     # 不拿 created_at 兜底（那是排队时刻，含排队时长，与真开跑时刻不是一回事）。
     started_at: str | None = None
     ended_at: str | None = None
+    # D593 前置：触发方式 manual/schedule。NULL = 触发方式未知（0122 加列前跑的），
+    # 前端画哨兵不猜——「定时跑的报告」与「人手点的报告」在排查时是两条路。
+    trigger_source: str | None = None
     samples: list[PerfSampleOut] = []
 
 
@@ -377,6 +380,12 @@ class PerfRunListIn(BaseModel):
     created_by: str | None = None
     since: datetime | None = None
     until: datetime | None = None
+    # D593 前置：触发方式筛选（MS 报告列表六项筛选里的「触发方式」）。只认 manual/schedule
+    # 两个值；别的一律 422 不在服务层静默当没传——「筛了个不存在的值却返回全部」是
+    # 最容易被当成「筛选没生效」的假象。NULL（加列前跑的）不参与这两个值的筛选，
+    # 因为把它们塞进 manual 或 schedule 任何一档都是编造；要单独看未知那一档得另给值，
+    # 本批不做（MS 也没这个档位）。
+    trigger_source: str | None = None
     # D604：排序下推。sort_field 缺省 = 沿用既有默认序（id 升序），前端不传就逐字不变；
     # 给了 field 必须同时给合法 order，非法值由服务层挡 422（白名单见 services.PERF_RUN_SORTS）。
     # **order 不是自由串**：只认 antd sorter 的 ascend/descend 两值，避免再造一套方向词表。

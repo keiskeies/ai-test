@@ -437,11 +437,15 @@ async def _precreate_perf_run(db: AsyncSession, project_id: str, case_id: str,
             "INSERT INTO perf_run (id, project_id, case_id, case_name, status, "
             "total_requests, success, failed, error, avg_ms, min_ms, max_ms, "
             "p50_ms, p90_ms, p95_ms, p99_ms, rps, error_rate, duration_seconds, "
-            "actual_seconds, concurrency, env_id, created_by, "
+            "actual_seconds, concurrency, env_id, created_by, trigger_source, "
             "request_stats, error_log, config_snapshot, created_at, updated_at) "
             "VALUES (:id, :p, :c, :cn, 'queued', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "
-            "0, 0, 0, 0, 0, :env, :by, NULL, NULL, NULL, :now, :now)"
+            "0, 0, 0, 0, 0, :env, :by, 'schedule', NULL, NULL, NULL, :now, :now)"
         ),
+        # trigger_source 写死 'schedule'：本函数**只**被定时任务的 fire 腿调用
+        # （D593 前置）。它是认领锚点的预建点，不是通用建 run 的口——界面上点执行那条腿
+        # 走 performance.services._enqueue_perf_case 写 manual。两边各写自己那一档，
+        # 不做成参数：做成参数就多一条能传错的路，而这里的来源是调用点唯一确定的事实。
         {"id": run_id, "p": project_id, "c": case_id, "cn": case_name,
          "env": None, "by": created_by, "now": now})
     return run_id

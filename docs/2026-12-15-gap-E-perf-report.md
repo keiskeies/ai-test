@@ -57,7 +57,7 @@
 - `PerfRun` 全列（`backend/app/modules/performance/models.py:96-121`）：`status` / `total_requests` /
   `success` / `failed` / `error` / `avg_ms` / `min_ms` / `max_ms` / `p50_ms` / `p90_ms` / `p95_ms` /
   `p99_ms` / `rps` / `error_rate` / `duration_seconds` / `actual_seconds` / `concurrency` / `env_id` /
-  `created_by` / `error_message`。**没有** `trigger_mode`、**没有** per-run 名称、**没有**按请求维度的明细表。
+  `created_by` / `error_message`。**没有** `trigger_mode`、**没有** per-run 名称、**没有**按请求维度的明细表。（**2026-12-18 订正**：这句是勘察时的快照，三项后来都落了——`trigger_source`（0122，注意列名不叫 `trigger`：那是 MySQL 保留字）、`name`（0120）、按请求维度明细 `request_stats`（0111）。）
 - 性能域**没有关注表、没有变更历史**：`grep -rn follow app/modules/performance/` 零命中；
   而关注模型在功能用例 / 计划 / 评审 / 缺陷 / 场景 / 接口都建了（`app/modules/workbench/follow_queries.py:33-61`
   只接了计划 + 功能用例 + 缺陷三桶）。
@@ -126,7 +126,7 @@
 
 | MS 页面/页签 | MS 上的动作（按钮级，逐个列） | TestPilot 对应页 | 现状 | 缺口 | D 号 | 优先级 | 备注 |
 |---|---|---|---|---|---|---|---|
-| **C. 性能报告列表** `#/performance/report/all` | `重置` / `查询` + 条件 6 项（名称 / 测试名 / 创建时间 / 状态 / 创建人 / **触发方式**） | `/performance-reports` 关键词 + 结果 + **创建人 + 时间窗** | 已有 4 档 | 报告列表筛选项：创建人 / 时间窗**已有（commit ab30491）**——`PerfRunListIn` 加 `created_by`/`since`/`until`（[since,until) 半开）下推服务端，前端创建人 Select（成员表名字）+ 时间窗 date 输入，`inWindow` 按 UTC 时间戳比较。**「触发方式」仍缺**：要先有 `trigger_mode` 字段才能筛（D593 前置），本次不做 | D602 | P2 | 「触发方式」要先有 `trigger_mode` 字段才能筛（D593 的前置） |
+| **C. 性能报告列表** `#/performance/report/all` | `重置` / `查询` + 条件 6 项（名称 / 测试名 / 创建时间 / 状态 / 创建人 / **触发方式**） | `/performance-reports` 关键词 + 结果 + **创建人 + 时间窗** | 已有 4 档 | 报告列表筛选项：创建人 / 时间窗**已有（commit ab30491）**——`PerfRunListIn` 加 `created_by`/`since`/`until`（[since,until) 半开）下推服务端，前端创建人 Select（成员表名字）+ 时间窗 date 输入，`inWindow` 按 UTC 时间戳比较。**「触发方式」已补（2026-12-18）**：迁移 0122 加 `trigger_source` 列（可空零回填带 downgrade），两个投递点在建 queued 行时各写自己那一档（`_enqueue_perf_case`→`manual`、schedule `_precreate_perf_run`→`schedule`），`PERF_RUN_TRIGGERS` 白名单 + 筛选 + 排序轴 + 前端下拉与默认收起列 | D602 | P2 | 列名不叫 `trigger`：那是 MySQL 保留字，schedule 侧走 raw SQL 要记得加反引号而 ORM 会自动引，两边必漂 |
 | 同上 | 列名**内联改名**（`report.rename_report` → `MsRenameReportDialog`，≤255） | 无（报告名 = 用例名快照，`PerfRun.case_name`） | 缺 | 性能报告改名（内联 + 独立名称字段） | D593 | P1 | `PerfRun` **没有自己的 name 列**（`models.py:96-121`），一次用例两次跑在列表里同名，改名与对比都无处安放。**已有（commit 6bfe3d2）**：迁移 0120 加 `name` 列（可空零回填）+ `perf_report_rename` 端点 + 列表内联改名（自有名优先，空串恢复用例名）；后端 4 测试 + 前端 3 测试过。迁移已落盘未跑 |
 | 同上 | 列 `并发数` / `响应(s)` / `TPS` / `开始时间` / `结束时间` / `执行时长`（h/m/s 三段）/ `触发方式` / `状态`，多数可排序 | 并发 / 平均耗时 / RPS / 耗时 / 创建时间，**无排序** | 缺开始·结束时刻、缺排序 | 报告列表补开始/结束时刻与列排序 | D604 | P1 | **已补时刻与排序（commit fc701ac）**：迁移 0121 加 `started_at`/`ended_at`（可空零回填带 downgrade）+ 执行链四个写入点 + `PERF_RUN_SORTS` 13 根轴白名单服务端排序（复合键集游标，轴带 id 兜底）+ 前端起止两列（默认收起）与表头 sorter。**未跑 dev 库**：dev 停在 0119，0120/0121 一并等业主点头。**「触发方式」仍缺**（`trigger_mode`，D593 前置），**执行时长 h/m/s 三段已有**（`fmtDuration` 模板列），不重复做 |
 | 同上 | 行内 `对比` → 弹窗只列**同一测试**的 Completed 报告 | 批量菜单「对比选中的 2 份」 | 已有但语境不同 | 对比的候选挑选（按同用例取历史 Completed） | D603 | P2 | TP 现在要自己在列表里勾两条，且勾 >2 条时**静默取前 2 条**（只在消息里解释）→ 口径类问题见 §4 |
@@ -143,7 +143,7 @@
 | 同上 | 页签 `错误日志` 四段（错误分类聚合 + Top5 + #1/#2 明细），并有「样本」形态（存失败样本原文） | 「错误分布」只按两类分桶（断言失败 / 请求异常，`report_services.py:162-166`，`kind` 是 `Literal["failed","error"]`） | **已有**（0111）：`build_error_log`（`executor_map.py:189`）按「kind + 原因/状态」分组计数 + top5 + 头部明细（上限 `ERROR_LOG_DETAIL_MAX = 5`）+ `perf_run.error_log` JSON 列 + 报告页「错误日志」页签（`ErrorLogTab`） | 失败原因聚合 | D592 | P1 | **本行 2026-12-18 按实测订正**：错误明细已落库（不是只有计数），带测试。**与 MS 的差**：本仓是「分组 + Top5 + 明细」三段，MS 是 Top5 之后 #1…#5 五段展开（§5 Q22 记着这个口径差） |
 | 同上 | 页签 `日志详情`（按资源下拉 + 下载日志文件） | 无 | 缺 | 不收（JMeter 执行机日志） | — | 不判 | 裁定 3：无 JMeter 执行机；TP 侧执行日志属「运行记录 `/runs`」域 |
 | 同上 | 页签 `监控详情`（监控序列 + 统计表） | 无 | 缺 | 不收 | — | 不判 | Prometheus 属外部数据源（裁定 1）；见 D599 说明 |
-| 同上 | 页签 `测试配置`（本次执行的压测配置快照） | 详情无「本次跑用的是哪一版脚本」 | 缺 | 报告内「本次执行配置」快照 | D605 | P2 | 后果：改过用例再回看旧报告，对不上当时并发/时长；`PerfRun` 未存脚本快照，需加一列 |
+| 同上 | 页签 `测试配置`（本次执行的压测配置快照） | 详情无「本次跑用的是哪一版脚本」 | **已有**（0111；2026-12-18 订正） | 报告内「本次执行配置」快照 | D605 | P2 | **已有**：`config_snapshot` 列（0111 预留）+ `services._config_snapshot()` 在执行生成时刻存 method/url/concurrency/duration/ramp_up/think_time/timeout/on_sample_error/thread_groups/env_id + 前端报告页「配置」页签（`ConfigTab`）。**这一行原先写的「需加一列」是过期结论**——列与写入口都早在了。剩余差口：快照只存执行参数，不存断言/线程组原文之外的脚本版本 |
 | **E. 报告对比** `#/performance/report/compare/:reportId` | 独立路由，三张卡 = 概览对比 / **负载曲线叠加** / **响应时间曲线叠加**，各卡 `initTable()` + `initCard()` | 列表页弹窗（11 个数字并排 + **两条叠加曲线**） | 曲线已补 | 对比补曲线叠加（负载 RPS + 响应耗时两条时间轴） | D603 | P1 | **已有（commit 17b1bbf）**：`performance/CompareCharts.tsx` 在对比弹窗指标表下 lazy+Suspense 接两条叠加折线（负载 req/s + 响应耗时 avg_ms），两份报告叠同一根 second 轴，色板走 `tokensFor(mode).chart`，空采样诚实空态；数据读 `perfApi.report` 现成 `samples`，零后端改动。独立路由 `/performance-reports/compare` 未做（弹窗已装下曲线），暂不升 |
 | 同上 | 对比入口限定「同一测试的 Completed 报告」 | 任意勾选两条 | 更宽但更易错 | 无 | — | — | TP 允许跨用例对比是自有增强，不判缺口；只需把「跨用例对比」显式标出来（`CompareModal` 现在列头显示用例名，够） |
 | **F. 实时监控**（MS 走 `initReportSocket` websocket 刷新 + 运行态徽标） | 运行中报告页自动刷新 | 无 | 缺 | 运行期可见性（与 D590 同一条） | D590 | P1 | TP 的实时通道已经建好且**不是** websocket：执行进度走 Redis pub/sub + SSE（`app/core/eventbus.py`，seq 真相在库），照这条接即可 |

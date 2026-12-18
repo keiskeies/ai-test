@@ -102,12 +102,14 @@ describe("D426 性能报告列表：首屏列集 ≤8 / 列设置 / 窄档 / CSV
     // 勾选列 + 操作列（title 为空串的这根）：合计 8，硬尺上限。
     expect(document.querySelectorAll(".ant-table-thead th")).toHaveLength(8);
     // 收起列在列设置里勾得回来（藏 ≠ 删）：面板行数 = 数据列数。
-    // 13 → 15 是 D604 加了开始/结束时刻两根（都 defaultHidden，所以 th 仍是 8 根）。
+    // 13 → 15 是 D604 加了开始/结束时刻两根，15 → 16 是 D593 前置加了触发方式一根
+    // （三根都 defaultHidden，所以 th 仍是 8 根）。
     // 这条数不是魔数：它由 performanceReports.tsx 的 PERF_REPORT_COL_CHOICES 条数决定，
-    // 加一根可配列就必须同步这里——不同步就是「面板里少了两根」的假把手。
+    // 加一根可配列就必须同步这里——不同步就是「面板里少了一根」的假把手。
+    // 也就是说本条红了的第一件事是去数 PERF_REPORT_COL_CHOICES，而不是改这里的数字。
     fireEvent.click(await screen.findByTestId("lt-cols"));
     const panel = await screen.findByTestId("lt-col-panel");
-    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(15);
+    expect(panel.querySelectorAll("[data-testid^='lt-colrow-']")).toHaveLength(16);
   });
 
   it("勾回「总请求」：表头出现且表宽差值恰是其声明宽（scroll.x 现算，不写死）", async () => {

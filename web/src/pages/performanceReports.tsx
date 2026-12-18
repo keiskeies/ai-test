@@ -112,6 +112,9 @@ const PERF_REPORT_COL_CHOICES: ColumnChoice[] = [
   // 身份证是本仓踩过的坑（见上面 case_name 那段）。
   { key: "started_at", label: "开始时刻", defaultHidden: true },
   { key: "ended_at", label: "结束时刻", defaultHidden: true },
+  // D593 前置：触发方式。默认收起——首屏 ≤8 列的门不能破，而且这列多数行同值
+  // （一个项目要么手点要么定时），摊在首屏是占宽度。要看的人在列偏好里勾一下就有。
+  { key: "trigger_source", label: "触发方式", defaultHidden: true },
 ];
 const PERF_REPORT_COL_KEYS = PERF_REPORT_COL_CHOICES.map((c) => c.key);
 
@@ -140,7 +143,19 @@ const SORTABLE_KEYS = new Set<string>([
   "case_name", "status", "total_requests", "success", "failed", "error", "rps",
   "error_rate", "avg_ms", "p95_ms", "concurrency", "actual_seconds",
   "created_at", "started_at", "ended_at",
+  // D593 前置：后端白名单加了 trigger_source 轴（services.PERF_RUN_SORTS），
+  // 本页也画这一列，所以表头给 sorter。
+  "trigger_source",
 ]);
+
+/** D593 前置：触发方式的三档取值域。**与后端 services.PERF_RUN_TRIGGERS 对齐**
+ *  （那边只认 manual/schedule 两值做筛选，NULL 是「未知」不是可选筛选值）。
+ *  词表放这里而不散在 JSX 里：筛选下拉与列渲染要用同一份中文，两处各写就是
+ *  「下拉写「定时」、列里写「计划任务」」那种对不上。 */
+const TRIGGER_LABELS: Record<string, string> = {
+  manual: "手动执行",
+  schedule: "定时执行",
+};
 
 /** 挂表头排序。`sorter: true` 是**声明可排**（不给比较函数）——比较在服务端做，
  *  客户端再排一次会把服务端的轴盖掉。方向由 AdminTable 的 onChange 收（见下面 onTableChange）：
@@ -264,6 +279,9 @@ function ReportsWorkbench() {
   // D602：创建人选项要名字不是 id。成员表拉一次（与 adbCases/uiCases 同口径），失败如实标
   // failed——ownerLabel 会说「名字未取到」，不静默把 uuid 当名字摊出去。
   const [members, setMembers] = useState<MemberLookup>(MEMBERS_LOADING);
+  // D593 前置：触发方式筛选。与 status/creator 同走客户端过滤（本页列表是一次拉全量的
+  // 形状，见 load 的注释）；undefined = 不筛。
+  const [trigger, setTrigger] = useState<string | undefined>();
   const [since, setSince] = useState<string>("");   // yyyy-MM-dd（含当天 00:00）
   const [until, setUntil] = useState<string>("");   // yyyy-MM-dd（不含当天，半开）
   // D604：排序轴。null = 没排过（沿用后端默认序 + 本页 created_at 降序的旧观感）。
@@ -322,9 +340,12 @@ function ReportsWorkbench() {
     && (!creator || r.created_by === creator)
     // 时间窗半开：[since 00:00, until 次日 00:00)。until 当天**不含**——「到某日为止」
     // 指那日之前建的，含上界会把当天 00:00 整点那条也圈进来，和日历格直觉差一天。
+    // D593 前置：触发方式。只认 manual/schedule 两个可选值；**null（未知）档筛不到**
+    // —— 它不是第三个选项，是「这一格当时没记」。把它做成选项就等于宣称「未知」可枚举。
+    && (!trigger || r.trigger_source === trigger)
     && inWindow(r.created_at, since, until));
   // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
-  const hasFilter = Boolean(keyword.trim() || status || creator || since || until);
+  const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until);
   // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
   const creatorName = creator
     ? (members.state === "ready" ? members.names[creator] ?? creator.slice(0, 8) : creator.slice(0, 8))
@@ -479,6 +500,11 @@ function ReportsWorkbench() {
       render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
     { title: "结束时刻", dataIndex: "ended_at", key: "ended_at", width: 168, defaultHidden: true,
       render: (v: string | null | undefined) => fmtTime(v) ?? NO_DATA },
+    // D593 前置：触发方式。**null 画哨兵不猜**——0122 加列前跑的存量行没记过来源，
+    // 折成「手动执行」就是把「不知道」说成「有人点了执行」。查表拿不到就原样输出原码
+    // （全站词表纪律：查不到不编中文），未知档走 NO_DATA。
+    { title: "触发方式", dataIndex: "trigger_source", key: "trigger_source", width: 100, defaultHidden: true,
+      render: (v: string | null | undefined) => (v ? TRIGGER_LABELS[v] ?? v : NO_DATA) },
     // 模板的创建时间列（原「执行时间」，裁定 3 改名）。窄档让位的是**列**不是勾选，
     // 条件保持原样（`performanceReports.d426.test.tsx` 的窄档例逐字钉这两根在窄档缺席）。
     ...(narrowCols ? [] : [templateCols[3]]),
@@ -525,6 +551,13 @@ function ReportsWorkbench() {
               options={members.state === "ready"
                 ? Object.entries(members.names).map(([k, v]) => ({ value: k, label: v }))
                 : []} />
+            {/* D593 前置：触发方式（MS 报告列表六项筛选之一）。两个可选值来自
+                TRIGGER_LABELS（与后端 PERF_RUN_TRIGGERS 对齐）；**没有「未知」选项**
+                —— null 那一档是存量行没记过，不是可选值。 */}
+            <Select allowClear placeholder="触发方式" value={trigger} style={{ width: 120 }}
+              data-testid="perf-reports-trigger" listHeight={256}
+              onChange={(v) => setTrigger(v)}
+              options={Object.entries(TRIGGER_LABELS).map(([value, label]) => ({ value, label }))} />
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <Input type="date" value={since} style={{ width: 140 }} aria-label="开始日期"
                 onChange={(e) => setSince(e.target.value)} />

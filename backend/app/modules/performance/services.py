@@ -233,7 +233,12 @@ async def _enqueue_perf_case(db, c: PerfCase, actor: dict, *, transport: Any = N
     run_id = new_id()
     run = PerfRun(id=run_id, project_id=c.project_id, case_id=c.id, case_name=c.name,
                   status="queued", created_by=actor.get("user_id") if actor else None,
-                  env_id=c.env_id)
+                  env_id=c.env_id,
+                  # D593 前置：本函数是**界面上点执行**那条腿，所以这一档恒为 manual。
+                  # 定时腿在 schedule.service._precreate_perf_run 里自己写 schedule——两个
+                  # 投递点各写自己那一档，不在这里靠调用方传参（传参就能传错，而这条腿
+                  # 只有一个调用方，来源是确定的）。
+                  trigger_source="manual")
     db.add(run)
     await db.commit()
     if mode == "celery":
@@ -1346,6 +1351,10 @@ async def amain_perf_case(project_id: str, case_id: str, *,
 # 每根轴都**必须**带 id 兜底：报告列表允许同秒建多条（同一用例连点两次），只按值排
 # 会出现并列——并列行在键集分页里会被反复取到或整段跳过。id 是 CHAR(36) 唯一键，
 # 拼在轴后面当第二排序键，翻页才稳定。
+# D593 前置：触发方式的合法档位。两个投递点各写一档（manual=界面点的，schedule=定时投的），
+# 这份名单是它们的**唯一出处**——筛选校验与前端下拉的取值域都按它对齐。
+PERF_RUN_TRIGGERS: frozenset[str] = frozenset({"manual", "schedule"})
+
 PERF_RUN_SORTS: dict[str, Any] = {
     "created_at": PerfRun.created_at,
     "started_at": PerfRun.started_at,
@@ -1360,6 +1369,10 @@ PERF_RUN_SORTS: dict[str, Any] = {
     "avg_ms": PerfRun.avg_ms,
     "p95_ms": PerfRun.p95_ms,
     "concurrency": PerfRun.concurrency,
+    # D593 前置：触发方式可排序（MS 那一列带 sorter）。可空列排序时 MySQL 把 NULL 排
+    # 在最前（升序）——这与「未知档在最前」的读法一致，不做额外处理：把 NULL 折到末尾
+    # 需要显式 CASE，而这一列的 NULL 只来自加列前的存量，为它们牺牲排序可读性不值。
+    "trigger_source": PerfRun.trigger_source,
 }
 
 
@@ -1474,6 +1487,17 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
         stmt = stmt.where(PerfRun.created_at >= payload.since.replace(tzinfo=UTC))
     if payload.until is not None:
         stmt = stmt.where(PerfRun.created_at < payload.until.replace(tzinfo=UTC))
+    # D593 前置：触发方式筛选。白名单在这里挡（不在 pydantic 用 Literal——这个值前端要
+    # 从后端读得到合法集，写死在 schemas 里会让「有哪些档」散成两处）。
+    # 校验与谓词必须在**同一个 if 里一次做完**：拆成前后两段（先前校验、后加谓词）时，
+    # 中间夹着 order_by 与游标谓词，读的人会以为校验过了却没生效；而这里 raise 之后
+    # 根本不会走到后半段，那种「分两处写」的排版迟早骗到某次改动。
+    if payload.trigger_source:
+        if payload.trigger_source not in PERF_RUN_TRIGGERS:
+            raise ApiError("validation_error",
+                           "触发方式筛选只支持：" + "、".join(sorted(PERF_RUN_TRIGGERS)),
+                           422, {"allowed": sorted(PERF_RUN_TRIGGERS)})
+        stmt = stmt.where(PerfRun.trigger_source == payload.trigger_source)
     # D604：排序轴下推 + 复合键集游标。原实现固定 `order_by(PerfRun.id)` + 单列游标；
     # 换成用户选的轴之后**游标必须跟着换**，否则第二页的谓词还是「id > 上页末位 id」，
     # 而 ORDER BY 已经是别的列——那是「翻页错位」的教科书写法（同页重复行 / 整段跳过）。
@@ -1486,6 +1510,7 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
     if payload.cursor:
         vals = _decode_run_cursor(payload.cursor, key_names)
         stmt = stmt.where(_keyset_conds(axes, vals, desc))
+
     size = max(1, min(int(payload.size or 50), 200))
     stmt = stmt.limit(size + 1)
     res = await ctx.db.execute(stmt)
@@ -1512,6 +1537,8 @@ def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.
         # D604：起止时刻。NULL 原样出 NULL（不填 created_at 兜底）——「推不出来」不许
         # 假装成「排队时刻」，前端据此画哨兵。
         started_at=schemas.iso(r.started_at), ended_at=schemas.iso(r.ended_at),
+        # D593 前置：触发方式原样出（NULL 就是 NULL，不在这里兜成 manual）。
+        trigger_source=r.trigger_source,
         samples=[] if samples is None else [schemas.PerfSampleOut(
             id=s.id, run_id=s.run_id, second=s.second, requests=s.requests,
             success=s.success, failed=s.failed, error=s.error, rps=s.rps, avg_ms=s.avg_ms)
