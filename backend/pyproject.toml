@@ -20,6 +20,10 @@ dependencies = [
   # exceeded`、`resolve_entities` 的 2×2 四配置）全部实测于 lxml 6.1.3 + libxml2 2.11.9，
   # 大版本升级会换 libxml2，那批结论要重测才能沿用。
   "lxml>=6.1,<7",
+  # D205：功能用例 Excel 导入/导出/模板下载（functional/exchange.py）与缺陷 Excel 导入/导出
+  # （defect/exchange.py）真实依赖 openpyxl（模块级 import，非惰性）。它此前只是传递依赖，
+  # 新环境 pip install -e . 缺了它 Excel 导入就崩——按 D355 lxml 的先例收成直接依赖。
+  "openpyxl>=3.1,<4",
   "openai>=1.40",
   "redis>=5.0",
   "celery>=5.4",
