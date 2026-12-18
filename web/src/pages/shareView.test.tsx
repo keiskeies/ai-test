@@ -102,6 +102,87 @@ describe("公开分享页", () => {
     await waitFor(() => expect(screen.getByTestId("share-fail")).toBeTruthy());
     expect(screen.getAllByText("分享已过期").length).toBeGreaterThan(0);
   });
+
+  // ── D621：压测报告分享页（此前 perf_report 分支零测试）──────────────────────────────
+  // 钉四件事：① 分位数真的上屏（P90/P99 是压测报告的主判据）；② 样本不足时不画 0
+  // （占位 0 当「耗时 0 ms」是假测量）；③ RPS 曲线画出来、空采样不画假平线；
+  // ④ api_doc 按 data.type 分支（不按数据形状猜）。
+  const PERF_PAYLOAD = {
+    type: "perf_report", title: "下单压测",
+    report: {
+      id: "pr9", case_id: "c9", case_name: "下单接口压测", status: "failed",
+      total_requests: 1200, success: 1180, failed: 12, error: 8,
+      avg_ms: 42.5, min_ms: 12.0, max_ms: 310.0,
+      p50_ms: 38.0, p90_ms: 76.0, p95_ms: 99.0, p99_ms: 180.0,
+      rps: 100.0, error_rate: 0.0166, duration_seconds: 60, actual_seconds: 12.3,
+      concurrency: 10, env_id: null, error_message: null,
+      created_at: "2026-12-18T10:00:00Z", samples_enough: true,
+      samples: [
+        { second: 1, requests: 100, success: 99, failed: 1, error: 0, rps: 100.0, avg_ms: 40 },
+        { second: 2, requests: 100, success: 98, failed: 1, error: 1, rps: 90.0, avg_ms: 45 },
+      ],
+    },
+  };
+
+  function mockShare(json: unknown): void {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return resp(200, json);
+    }) as unknown as typeof fetch;
+  }
+
+  it("压测报告分享：分位数 P50/P90/P95/P99 逐个上屏（拿到链接的人看得到主判据）", async () => {
+    mockShare(PERF_PAYLOAD);
+    renderShare("perf1");
+    await waitFor(() => expect(screen.getByTestId("share-perf-report-name").textContent)
+      .toBe("下单接口压测"));
+    expect(screen.getByText("38.0 ms")).toBeTruthy();   // P50
+    expect(screen.getByText("76.0 ms")).toBeTruthy();   // P90
+    expect(screen.getByText("99.0 ms")).toBeTruthy();   // P95
+    expect(screen.getByText("180.0 ms")).toBeTruthy();  // P99
+    expect(screen.getByText("12.0 ms / 310.0 ms")).toBeTruthy();  // min/max
+  });
+
+  it("压测报告分享：RPS 曲线按采样画出，峰值标注真值", async () => {
+    mockShare(PERF_PAYLOAD);
+    renderShare("perf2");
+    await waitFor(() => expect(screen.getByTestId("share-rps-chart")).toBeTruthy());
+    expect(screen.getByTestId("share-bar-1")).toBeTruthy();
+    expect(screen.getByTestId("share-bar-2")).toBeTruthy();
+    expect(screen.getByText("峰值 100.0 req/s")).toBeTruthy();
+  });
+
+  it("压测报告分享：样本不足时不画 0（占位 0 不是测出来的耗时）", async () => {
+    mockShare({
+      type: "perf_report", title: "空场次",
+      report: { id: "pr10", case_id: "c10", case_name: "没跑起来的场次", status: "error",
+        total_requests: 0, success: 0, failed: 0, error: 0, avg_ms: 0, min_ms: 0, max_ms: 0,
+        p50_ms: 0, p90_ms: 0, p95_ms: 0, p99_ms: 0, rps: 0, error_rate: 0,
+        duration_seconds: 0, actual_seconds: 0, concurrency: 0, env_id: null,
+        error_message: "线程组没起来", created_at: "2026-12-18T10:00:00Z",
+        samples_enough: false, samples: [] },
+    });
+    renderShare("perf3");
+    await waitFor(() => expect(screen.getByTestId("share-perf-report-name").textContent)
+      .toBe("没跑起来的场次"));
+    // 分位格与平均耗时格都换成诚实话（同一张表不许两种口径），而不是「0.0 ms」
+    const honest = screen.getAllByText(/样本不足/);
+    expect(honest.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("0.0 ms")).toBeNull();
+    // 空采样：画「暂无每秒采样」，不画一条假平线
+    expect(screen.getByTestId("share-rps-empty")).toBeTruthy();
+    expect(screen.queryByTestId("share-rps-chart")).toBeNull();
+  });
+
+  it("接口定义分享：按 data.type 分支渲染（不按数据形状猜）", async () => {
+    mockShare({
+      type: "api_doc", title: "下单接口",
+      definition: { id: "d1", name: "下单", path: "/orders", status: "CHANGE", version: 1,
+        request: { method: "POST", path: "/orders", headers: [] } },
+    });
+    renderShare("doc1");
+    await waitFor(() => expect(screen.getByText("/orders")).toBeTruthy());
+  });
 });
 
 describe("分享按钮", () => {

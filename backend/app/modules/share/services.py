@@ -239,6 +239,10 @@ async def resolve_share(db, token: str, password: str | None) -> dict[str, Any]:
             "duration_seconds": row.duration_seconds, "actual_seconds": row.actual_seconds,
             "concurrency": row.concurrency, "env_id": row.env_id,
             "error_message": row.error_message, "created_at": _iso(row.created_at),
+            # D621：分位 0.0 是引擎占位（空样本 → 0.0），不是测量值。详情腿靠这个字段
+            # 画「样本不足」（report_services.py:206 同源 total > 0）；分享页同样要它，
+            # 否则拿到链接的人会把占位 0 当成「耗时 0 ms」。
+            "samples_enough": row.total_requests > 0,
             "samples": [{
                 "second": x.second, "requests": x.requests, "success": x.success,
                 "failed": x.failed, "error": x.error, "rps": x.rps, "avg_ms": x.avg_ms,

@@ -152,6 +152,9 @@ async def test_perf_report_share_public_and_samples(client, session, make_user) 
     assert rep["case_name"] == "压测首页" and rep["status"] == "passed"
     assert rep["total_requests"] == 100 and rep["rps"] == 20.0
     assert rep["samples"] and rep["samples"][0]["second"] == 0 and rep["samples"][0]["rps"] == 20.0
+    # D621：分位列的 0 是引擎占位，载荷要带 samples_enough 让分享页画「样本不足」。
+    # 这一场 total_requests=100 > 0，所以分位是真测出来的，字段必须为 True。
+    assert rep["samples_enough"] is True
 
 
 async def test_share_permissions_and_cross_project(client, session, make_user) -> None:

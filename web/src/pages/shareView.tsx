@@ -84,6 +84,80 @@ function PlanReportBody({ report }: { report: Record<string, unknown> }) {
   );
 }
 
+/** 毫秒格式化：null 画「—」（没这个字段 ≠ 测出 0）。 */
+function ms1(v: unknown): string {
+  return v == null ? "—" : Number(v).toFixed(1) + " ms";
+}
+
+/**
+ * 耗时分位四项（D621）：P50/P90/P95/P99 + min/max。
+ *
+ * samples_enough=false 时**不画 0**：后端 perf_run 的分位列在空样本场次是引擎占位
+ * （_percentile 空列表 → 0.0），把它当「耗时 0 ms」上屏是假测量。这里换成一句确定的
+ * 答案，口径抄 performanceReport.tsx 的 samples_enough 分支（D10），不另发明一套。
+ * 载荷没带这个字段（存量分享链接）也按不足处理——宁可少说，不可编数。
+ */
+function percentileItems(report: Record<string, unknown>): Array<{ key: string; label: string; children: string }> {
+  const ms = (v: unknown): string => (v == null ? "—" : Number(v).toFixed(1) + " ms");
+  if (report.samples_enough !== true) {
+    return [{ key: "pct", label: "耗时分位",
+      children: "样本不足（总请求为 0，分位的 0 是占位，不是测出来的耗时）" }];
+  }
+  return [
+    { key: "p50", label: "P50", children: ms(report.p50_ms) },
+    { key: "p90", label: "P90", children: ms(report.p90_ms) },
+    { key: "p95", label: "P95", children: ms(report.p95_ms) },
+    { key: "p99", label: "P99", children: ms(report.p99_ms) },
+    { key: "minmax", label: "最小 / 最大", children: ms(report.min_ms) + " / " + ms(report.max_ms) },
+  ];
+}
+
+/**
+ * 纯 SVG 每秒 RPS 柱状图（D621）：与 performanceReport.tsx 的 RpsChart 同一手法，
+ * 但**不 import 那个组件**——分享页是站外独立薄页（不登录、不挂 ProjectGate、不引主题
+ * store），拉一个页面组件进来就把登录态的依赖链带进了匿名页。零依赖重画一份，代价小。
+ *
+ * 空样本画「暂无采样」，不画一条假平线（有分母才有图）。
+ */
+function RpsChart({ samples }: { samples: Array<Record<string, unknown>> }) {
+  if (!samples.length) {
+    return (
+      <div data-testid="share-rps-empty" style={{ padding: 24, textAlign: "center" }}>
+        <Typography.Text type="secondary">暂无每秒采样</Typography.Text>
+      </div>
+    );
+  }
+  const W = 680, H = 180, PAD = 24;
+  const rps = samples.map((s) => Number(s.rps ?? 0));
+  // 全 0 时分母为 0：max 兜到 1，柱高落到最小 1px（画出来是「有数据但都是 0」，不是假平线）。
+  const max = Math.max(1, ...rps);
+  const slot = (W - PAD * 2) / samples.length;
+  const barW = Math.max(2, slot * 0.6);
+  const h = H - PAD * 2;
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label="每秒 RPS 图"
+      data-testid="share-rps-chart">
+      <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#bbb" strokeWidth={1} />
+      {samples.map((s, i) => {
+        const v = rps[i];
+        const bh = Math.max(1, (v / max) * h);
+        const x = PAD + i * slot + (slot - barW) / 2;
+        const y = H - PAD - bh;
+        return (
+          <rect key={i} x={x} y={y} width={barW} height={bh} fill="#1677ff"
+            data-testid={"share-bar-" + String(s.second)}>
+            <title>{`第 ${String(s.second)}s：${v.toFixed(1)} req/s`}</title>
+          </rect>
+        );
+      })}
+      <text x={PAD} y={H - 6} fontSize={11} fill="#888">第 {String(samples[0].second)}s</text>
+      <text x={W - PAD} y={H - 6} fontSize={11} fill="#888" textAnchor="end">
+        第 {String(samples[samples.length - 1].second)}s</text>
+      <text x={PAD} y={PAD - 8} fontSize={11} fill="#888">峰值 {max.toFixed(1)} req/s</text>
+    </svg>
+  );
+}
+
 function PerfReportBody({ report }: { report: Record<string, unknown> }) {
   const samples = (report.samples ?? []) as Array<Record<string, unknown>>;
   const st = PERF_STATUS[String(report.status ?? "")] ?? { color: "default", label: String(report.status ?? "—") };
@@ -102,13 +176,23 @@ function PerfReportBody({ report }: { report: Record<string, unknown> }) {
           { key: "error", label: "错误", children: num(report.error) },
           { key: "rps", label: "RPS", children: num(report.rps) },
           { key: "err", label: "错误率", children: report.error_rate == null ? "—" : (Number(report.error_rate) * 100).toFixed(2) + "%" },
-          { key: "avg", label: "平均耗时", children: report.avg_ms == null ? "—" : Number(report.avg_ms).toFixed(1) + " ms" },
+          // D621：avg_ms 在空样本场次同样是占位 0。它和分位列出自同一次计算，
+          // 分位画「样本不足」而这里画「0.0 ms」，等于同一张表里两种口径打架。
+          { key: "avg", label: "平均耗时", children: report.samples_enough !== true
+            ? "样本不足" : ms1(report.avg_ms) },
+          // D621：分位数是压测报告的**主判据**（拿到链接的人要能看到 P90/P99）。
+          // 0.0 是引擎占位（空样本 → 0.0），不是测量值——按 samples_enough 画「样本不足」，
+          // 与详情页 D10 同一口径，不在分享页另发明一套。
+          ...percentileItems(report),
           { key: "conc", label: "并发 / 持续", children: `${num(report.concurrency)} / ${num(report.duration_seconds)}s` },
           { key: "created", label: "执行时间", children: fmtTime(report.created_at as string | null) ?? "—" },
         ]} />
       {typeof report.error_message === "string" && report.error_message !== "" && (
         <Alert type="warning" showIcon style={{ marginTop: 12 }} message="错误信息" description={report.error_message} />
       )}
+      <div style={{ marginTop: 12 }}>
+        <RpsChart samples={samples} />
+      </div>
       <Table size="small" style={{ marginTop: 12 }} pagination={false}
         rowKey={(r) => String(r.second)}
         dataSource={samples}
@@ -218,7 +302,10 @@ export default function ShareViewPage() {
         {data && report && data.type === "report" && <ReportBody report={report} />}
         {data && report && data.type === "plan_report" && <PlanReportBody report={report} />}
         {data && report && data.type === "perf_report" && <PerfReportBody report={report} />}
-        {data && definition && <ApiDocBody definition={definition} />}
+        {/* D621：按 data.type 分支，与上面三条一致。原先写 data && definition 是**按数据
+            形状**判——今天恰好只有 api_doc 载荷带 definition 所以没出事，但将来任何一条
+            载荷多带一个 definition 键就会多渲染一块，改按 type 判才稳。 */}
+        {data && data.type === "api_doc" && definition && <ApiDocBody definition={definition} />}
       </Card>
     </div>
   );
