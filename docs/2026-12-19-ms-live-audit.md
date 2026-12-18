@@ -143,6 +143,55 @@ MS project-management/router/modules/project.js 共 13 条路由，逐条对我�
 **结论：项目设置 13 条路由全部有我方实现，无真缺口。**
 MS AppManage 是 5 个模块（工作台/测试跟踪/接口/UI/性能）的功能开关容器；我方 ProjectSettingsTab 的「应用开关」区 + projectApps store（7 flag：functional.re_review/api.test/ui.test/testplan.enable/mock.enable/share.enable/minder.enable）覆盖且更细，还多误报库一块。
 
+
+## 七、性能测试 + 报表统计对账（ms-scan-perf 实测 + lead 源码核验，第2轮，2026-12-19）
+
+### 7.1 报表统计：⚠ 纠正上轮误判
+
+上轮 ms-scan-sys 说「报表统计渲染空白」——**本轮 ms-scan-perf 实测可访问**：
+`#/report` 自动重定向到 `#/report/project-statistics`，完整渲染卡片列表 + 详情视图
+（echarts、选项面板、保存/导出）。以本轮为准。
+
+MS 报表统计 = 两张报表卡：**测试用例统计**（柱状/饼图 + 表格：创建人/总计/功能/接口/场景/性能用例）
+与**测试用例趋势**（折线图 + 表格：日期/新增用例/变更用例，带 7 天骨架行）。
+
+我方对账：`pages/analysis.tsx`（D343，明确对位 MS TestAnalysisController + TestCaseCountController）+ `analysisTrendChart.tsx` + `api/analysis.ts`。
+**判定：不是缺口，我方全覆盖且更多。** MS 两张卡 = 我方「用例数交叉表」（module/priority/case_status 三维）+「用例趋势」（created/changed 两序列）。图表类型 line/bar/pie/table 齐（api/analysis.ts:153）。我方另有 MS 没有的：计划通过率跨计划序列、报表存档、邮件订阅、打印件（D610）。MS 的「水平轴系列/纵向轴多选」我方用 dim + 交叉表实现，形态不同能力等价。
+
+### 7.2 性能测试：创建页与压力配置
+
+MS 创建测试是**整页路由** `/performance/test/create`，三 tab：场景配置/压力配置/高级配置。
+压力配置 11 字段：资源池/顺序执行场景/自动停止/并发用户数/取样器错误后/执行方式/Ramp-Up/压测时长/RPS开启/RPS上限/分配策略。
+
+我方对账（`pages/performance/PerfCreateTabs.tsx` + `backend/.../performance/models.py` PerfCase）：
+
+| MS 压力配置字段 | 我方状态 | 说明 |
+|---|---|---|
+| 并发用户数 | ✅ | PerfCase.concurrency |
+| 取样器错误后 | ✅ | on_sample_error（五值词表，jmx.py:201 解析）|
+| Ramp-Up | ✅ | ramp_up_seconds |
+| 压测时长 | ✅ | duration_seconds |
+| 资源池 | ✅ | executor_kind + resource-pools 路由 |
+| 思考时间 | ✅（MS 高级配置里有）| think_time_seconds |
+| 超时 | ✅（MS 高级配置里有）| timeout_ms |
+| **顺序执行场景** | ⚠ **缺** | 多场景串行执行开关 |
+| **自动停止** | ⚠ **缺** | 压测自动停止条件 |
+| **RPS 开启/上限** | ⚠ **缺** | 组级限流（MS rpsLimit/rpsLimitEnable）|
+| **分配策略** | ⚠ **缺** | 自动分配/固定节点/自定义（多节点压测分发）|
+| **执行方式** | ⚠ **缺** | 按持续时间/按迭代次数 |
+
+**判定（深核后修正）**：5 个里 2 个我方已有、3 个是架构差异——
+- **执行方式（按迭代）**：我方 jmx.py:256 已解析 `LoopController.loops`，前端 JmxImport 显示「N 轮/无限循环」。✅ 已有。
+- **顺序执行场景**：MS 是多场景串行开关；我方是单接口/单 JMX 压测，控制器子请求已「并入线程组顺序执行」（jmx.py:64-71）。语义等价。✅
+- **自动停止 / RPS 限流 / 分配策略**：⚠ 这 3 个是 MS **分布式多节点压测**的特性（分配策略=多节点资源池分发，RPS 限流=全局吞吐 shaping，自动停止=跨节点协调）。我方是**单机执行器**（executor_kind），这 3 个字段对单机执行器无意义。
+  **结论：不是缺功能，是执行器架构不同。** 若未来要做分布式压测再立大项；现在硬补 3 个单机用不上的字段是过度设计。登记备查，不派开发。
+
+### 7.3 性能测试列表/报告
+
+- 测试列表 9 列（ID/名称/版本/创建人/创建时间/更新时间/报告/状态/操作）——我方 performanceCases.tsx 对账待核。
+- 报告列表 12 列（名称/创建人/并发数/响应/TPS/开始/结束/执行时长/触发方式/状态/版本/操作）——我方 performance-reports 已有（D590/D593/D602 系列已做过多轮）。
+- 本部署报告 0 条、3 个压测全 Error，报告详情页无法实测（数据缺口非功能缺口）。
+
 ## 二、待三路扫描 agent 回填
 
 - [ ] 接口模块其余页面（用例列表/场景/报告/环境/Mock/文档）
