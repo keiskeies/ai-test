@@ -97,6 +97,14 @@ python web/scripts/parity/gap_matrix.py         # 读上两步的 JSON → gap-m
    `pages/caseReviewDetail.tsx` 的 13 处 `comment` 全部属于那个结论弹窗与「意见」列。
    要接还缺一个可复用的评论组件 —— `web/src/components/` 只有 CodeEditor / CommandPalette /
    PermEmpty / ProjectScopePicker，`ui/` `shared/` 里也扫不到 `CommentList` 之类，得新建。
+   **【已落地 2026-12-18，`1d907e3`】** 新建 `web/src/ui/ReviewCaseComments.tsx` + 请求层
+   `api/review.ts` 四个客户端 + 详情页 ⋯ 里的「评论」入口（`review:review:comment` 位、
+   无权限不渲染）。**裁定不抽公共评论组件**：两套评论出参字段逐个相同（review 只多
+   `review_id`），但后端契约有三处不同（端点父资源 / perm / update-delete 的入参字段名
+   `comment_id` vs `id`），抽出来等于把 import 从文件头搬进 props。抄形态不抄代码：
+   两层嵌套、仅创建人可编删、回复带 @name，排版与 `CaseComments.tsx` 同族。
+   比那两张多的是一条 `locked` 腿：读面 403 时不给重试也不给写区（重试救不回权限事实，
+   写区再出现就是假门）。棘轮 `NO_PRIMARY_BASELINE` 60→61。
 2. **D673 公共脚本：把手已接**（`settings/ScriptsPanel.tsx` 行菜单加「复制」+ `copyScript` 客户端，
    本提交）。接的时候顺带修掉一处**假门**：这个面板与环境组面板原先都收同一枚
    `canEdit={project:application:update ∧ project:fake_error:create}`，而它们实际打的端点守的是
