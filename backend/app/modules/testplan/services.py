@@ -3712,6 +3712,87 @@ async def plan_report_delete(payload: schemas.PlanReportDeleteIn, ctx) -> OkOut:
     return OkOut(ok=True)
 
 
+@service(
+    perm="testplan:report:delete",
+    effect="destructive",
+    name="run_record_delete",
+    description="删除一条执行记录（run_record 的一行）。执行中的记录不许删（409）；删完重算受影响容器的收尾，否则容器计数会停在错的旧数上。",
+    http={"method": "POST", "path": "/run-records/{run_id}/delete", "tags": ["testplan"], "status_code": 200},
+)
+async def run_record_delete(payload: schemas.PlanRunDeleteIn, ctx) -> OkOut:
+    """D672：删一条执行记录。台账 §4 的三条约束逐条落在这里，不是「顺手写个删除」。
+
+    **为什么单条记录要执行中判据、容器不要**：容器那份（`plan_report_delete`）本轮已复验是
+    零执行中判据的，它的语义是「这次投递的容器整个不要了」。单条记录不同——
+    `run_record` 是执行事实的账本，一条正在跑的 run 被删掉，worker 跑完回来写结果时
+    行已没了，那不是「少一条记录」而是一次真实执行**静默消失且没有任何回执**：
+    用户看到的是「我明明跑了，报告里没有」，而系统这边一切正常。所以 409，且
+    **不提供「强制删除」按钮**——那等于把静默消失做成产品功能。真要清场该走可逆的
+    停用/归档，不是删账本行。
+
+    **为什么删完必须重算**：`_link_results` 的谓词是 project_id + (subject_type,
+    subject_id) + trigger != 'debug'，**没有 report_id 过滤**（本轮复验）。所以删一行
+    run 不是「这份报告少一条记录」，而是「这些关联行没跑过」——容器计数能从 7 掉到 0。
+    `_finalize_report` 幂等，但只在它被再调一次时成立；删完不重算，报告就停在一个错的
+    旧数上，而界面上看不出任何异常——这是最危险的一类 bug。
+
+    **为什么不清 `plan_case_link.last_report_id`**：全仓那个键零读侧消费（本轮复验：
+    只有 models 声明 + 一处写入，前端零引用）。清空它换不来任何正确性，只会销毁一份
+    已经发生过的历史事实。等哪天真有读侧了再按那时的需要定口径——现在清是把选择权
+    提前花掉。
+
+    **事务边界在调用方（也就是本函数）**：`_finalize_report` 只 flush 不 commit，它自己
+    的 docstring 第 1 条写明「不要顺手在本函数里 commit」。本函数没有那座 savepoint 桥，
+    所以要自己 commit，但**必须放在所有重算都 flush 完之后**。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("testplan:report:delete")
+    assert ctx.db is not None
+    db = ctx.db
+    # ① 取这条 run。走反射表而不是 import RunRecord：testplan 不许 import execution
+    #    （import-linter 契约 1 的 independence 清单），本文件上方那张 RUN_RECORD 反射表
+    #    就是为这件事存在的。只 select 下面判据与重算真用得着的五列——多取列会让人以为
+    #    本函数在读 run 的业务内容，而它只关心「在不在跑、属于谁」。
+    row = (
+        await db.execute(
+            select(
+                RUN_RECORD.c.id,
+                RUN_RECORD.c.status,
+                RUN_RECORD.c.subject_type,
+                RUN_RECORD.c.subject_id,
+                RUN_RECORD.c.report_id,
+            )
+            .where(RUN_RECORD.c.id == payload.run_id)
+            .limit(1)
+        )
+    ).first()
+    if row is None:
+        # 跨项目与不存在同码同文案：run_id 是 uuid，猜不出别人的，所以不必分两条。
+        raise ApiError("not_found", "执行记录不存在或已删除", 404, {"run_id": payload.run_id})
+    # ② 执行中不许删（口径 A）。词表与判据都和收尾④那句逐字同源
+    #    （INFLIGHT_STATUSES 定义在本文件 :2677，收尾④在 :4191-4199 用同一份），
+    #    不另立一套——两套判据迟早分叉，而分叉的表现是「界面说在执行、删除说可以删」。
+    if row.status in INFLIGHT_STATUSES:
+        raise ApiError(
+            "conflict",
+            "这条记录正在执行中，不能删除；请等它结束后再删",
+            409,
+            {"run_id": payload.run_id, "status": str(row.status)},
+        )
+    # ③ 删行。先记下它原来属于哪个容器——删了之后就问不到了。
+    #    report_id 为 NULL 的 run（未纳入执行容器）**没有容器要重算**，这是正常形状不是
+    #    异常，与 0092「老行不知道自己是哪一等、不回填」同款纪律。
+    report_id = row.report_id
+    await db.execute(sa_delete(RUN_RECORD).where(RUN_RECORD.c.id == payload.run_id))
+    if report_id:
+        rep = await _report(db, payload.project_id, str(report_id))
+        # ④ 重算受影响容器的收尾（口径 B）。无条件调一次：_finalize_report 幂等，
+        #    它的六个触发点都可能落到同一份报告上，幂等就是为这件事写的。
+        #    它只 flush（自己的承诺），commit 留给本函数末尾统一做一次。
+        await _finalize_report(db, payload.project_id, str(rep.plan_id), str(rep.id))
+    await db.commit()
+    return OkOut(ok=True)
+
 # ══════════════════ D207：计划缺陷清单（只读聚合，零落库） ══════════════════
 
 

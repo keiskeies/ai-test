@@ -931,6 +931,25 @@ class PlanReportDeleteIn(BaseModel):
     report_id: str
 
 
+class PlanRunDeleteIn(BaseModel):
+    """D672：删一条**执行记录**（`run_record` 的一行）。
+
+    与 `PlanReportDeleteIn` 是两回事，别混：那份删的是「一次投递生成的执行容器」，
+    本份删的是「容器里的一条记录」。形状不同的一条硬证据是执行中判据：容器可以
+    整份删（`plan_report_delete` 没有任何执行中判据，本轮已复验），单条记录**不行**——
+    正在跑的 run 被删掉，worker 跑完回来写结果时行已没了，那不是「少一条记录」而是
+    一次真实执行静默消失且没有任何回执（用户看到的是「我明明跑了，报告里没有」）。
+    所以本份要 409（见 services.py 的 `run_record_delete`）。
+
+    `run_id` 是 `run_record.id`。它**不是** `plan_case_link` 的行 id：
+    `PlanReportItem` 压根不存 run 指针（models.py 明写「不存任何 run 指针」），
+    所以「删哪条记录」只能由 run 自己的 id 来问，不能从明细行反推。
+    """
+
+    project_id: str
+    run_id: str
+
+
 class PlanReportRenameIn(BaseModel):
     """D210：报告改名（MS `/reName` 的同位）。只改 `name` 一个字段。
 
