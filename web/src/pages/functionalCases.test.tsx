@@ -625,6 +625,16 @@ async function pick(testid: string, label: string): Promise<void> {
   fireEvent.click(visibleOptions().find((o) => (o.textContent ?? "") === label)!);
 }
 
+/** D551：mode="tags" 的标签输入——combobox 角色取 input、change + Enter（带 keyCode/which）
+ *  成签（与 pages/api.test.tsx:2978 的 def-tags 同法；jsdom 里 rc-select 的 tags 模式认这对）。 */
+async function pickTag(testid: string, tag: string): Promise<void> {
+  const sel = screen.getByTestId(testid);
+  const input = within(sel).getByRole("combobox") as HTMLElement;
+  fireEvent.change(input, { target: { value: tag } });
+  fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13, which: 13 });
+  await waitFor(() => expect((sel.textContent ?? "").includes(tag)).toBe(true));
+}
+
 const rowBoxes = (): HTMLInputElement[] =>
   Array.from(document.querySelectorAll(".ant-table-tbody input[type='checkbox']")) as HTMLInputElement[];
 
@@ -759,9 +769,9 @@ describe("D232 批量编辑", () => {
     fireEvent.click(screen.getByTestId("fc-batch-edit"));
     await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
-    // D330 起文案是三个字段：断言必须跟着改，否则这条红在文案上而不是红在「有没有发请求」上。
+    // D551 起文案是四个字段（多了标签）：断言必须跟着改，否则这条红在文案上而不是红在「有没有发请求」上。
     // 后半句才是这条的正主——前端拦住 = 一次请求都不许发。
-    expect(await screen.findByText("至少选择优先级、模块或需求单号")).toBeTruthy();
+    expect(await screen.findByText("至少选择优先级、模块、需求单号或标签")).toBeTruthy();
     expect(calls.some((x) => x.url.includes("/batch-update"))).toBe(false);
   });
 
@@ -816,7 +826,7 @@ describe("D232 批量编辑", () => {
     await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
     fireEvent.change(screen.getByTestId("fc-batch-demand"), { target: { value: "   " } });
     fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
-    expect(await screen.findByText("至少选择优先级、模块或需求单号")).toBeTruthy();
+    expect(await screen.findByText("至少选择优先级、模块、需求单号或标签")).toBeTruthy();
     expect(calls.some((x) => x.url.includes("/batch-update"))).toBe(false);
   });
 
@@ -840,6 +850,100 @@ describe("D232 批量编辑", () => {
     expect(rowBoxes().length).toBe(2);
     expect(screen.queryByTestId("fc-batch-edit")).toBeNull();
     expect(screen.queryByTestId("fc-copy")).toBeNull();
+  });
+});
+
+// ── D551：批量编辑补标签（替换 / 追加 / 删除）────────────────────────────────
+// 标签是批量编辑的第四个字段。钉的是 body 形状：replace 给 tags_replace（空数组=清空），
+// add/remove 给 tags_add / tags_remove；三模式都带 tags_set 哨兵，未选的字段不混进 body。
+describe("D551 批量编辑补标签", () => {
+  it("替换模式：body 带 tags_replace + tags_set，不含 priority/module/demand", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    await pick("fc-batch-tag-mode", "替换为");
+    await pickTag("fc-batch-tags", "冒烟");
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        tags_set: true, tags_replace: ["冒烟"],
+      });
+    });
+    expect(await screen.findByText("已更新 2 条")).toBeTruthy();
+  });
+
+  it("替换为空：tags_replace=[] + tags_set=true（清空语义）", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    await pick("fc-batch-tag-mode", "替换为");
+    // 不输入任何标签 = 替换为空 = 清空
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        tags_set: true, tags_replace: [],
+      });
+    });
+  });
+
+  it("追加模式：body 带 tags_add + tags_set", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    await pick("fc-batch-tag-mode", "追加");
+    await pickTag("fc-batch-tags", "回归");
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        tags_set: true, tags_add: ["回归"],
+      });
+    });
+  });
+
+  it("删除模式：body 带 tags_remove + tags_set", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    await pick("fc-batch-tag-mode", "删除");
+    await pickTag("fc-batch-tags", "性能");
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-update$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toEqual({
+        project_id: "p1", case_ids: ["c1", "c2"],
+        tags_set: true, tags_remove: ["性能"],
+      });
+    });
+  });
+
+  it("标签模式选「不修改」且不选其他：前端拦住，不发请求", async () => {
+    renderPage();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    await selectFirstTwoRows();
+    fireEvent.click(screen.getByTestId("fc-batch-edit"));
+    await waitFor(() => expect(screen.getByText("批量编辑 2 条用例")).toBeTruthy());
+    // 默认就是「不修改标签」，什么都不选直接保存
+    fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+    expect(await screen.findByText("至少选择优先级、模块、需求单号或标签")).toBeTruthy();
+    expect(calls.some((x) => x.url.includes("/batch-update"))).toBe(false);
   });
 });
 

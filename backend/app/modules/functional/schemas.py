@@ -214,6 +214,13 @@ class CaseBatchUpdateIn(BaseModel):
     demand_id_set: bool = False
     module_id: str | None = None
     module_set: bool = False
+    # D551：标签——批量编辑的第四个字段。与 module_set 同款哨兵区分「不改」与「清空」：
+    # tags_set=true + 三个集合全空 = 清空标签；三个集合是「要加 / 要删」的原始标签名。
+    # 替换 = 同时给 tags_add（全部新标签）与 tags_remove（全部旧标签）。
+    tags_set: bool = False
+    tags_add: list[str] = Field(default_factory=list)
+    tags_remove: list[str] = Field(default_factory=list)
+    tags_replace: list[str] | None = None
 
     # D330：与创建/更新同一个校验器。**漏这一行时批量会回 200 并把空串写进 N 行**
     # （实测过一次），所以 tests/test_d330_case_demand.py 里那条「三路都拒空白」是它的门。

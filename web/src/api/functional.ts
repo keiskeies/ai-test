@@ -213,6 +213,12 @@ export type CaseBatchUpdateBody = {
   module_set?: boolean;
   demand_id?: string | null;
   demand_id_set?: boolean;
+  /** D551：标签。tags_set 哨兵区分「不改」与「清空」；replace 给定时是替换，
+   *  否则在每条用例自己的标签上做 add/remove（与单条 PATCH 同口径）。 */
+  tags_set?: boolean;
+  tags_add?: string[];
+  tags_remove?: string[];
+  tags_replace?: string[] | null;
 };
 
 /** D233：批量复制。module_set 同 D232 的哨兵——缺省 = 副本留在源用例自己的模块，

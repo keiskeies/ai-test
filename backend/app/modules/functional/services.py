@@ -1083,10 +1083,11 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
     await ensure_project_access(ctx, payload.project_id)
     ctx.require("functional:case:update")
     assert ctx.db is not None
-    if payload.priority is None and not payload.module_set and not payload.demand_id_set:
+    if (payload.priority is None and not payload.module_set
+            and not payload.demand_id_set and not payload.tags_set):
         # 判据必须把新哨兵算进来：漏掉的话「只点清空需求单号」会得到 422，
         # 而 422 的文案还在说「至少指定优先级或模块」——对用户是假话。
-        raise ApiError("empty_update", "至少指定优先级、模块或需求单号", 422, {})
+        raise ApiError("empty_update", "至少指定优先级、模块、需求单号或标签", 422, {})
     if len(set(payload.case_ids)) != len(payload.case_ids):
         raise ApiError("duplicate_case_ids", "case_ids 有重复项，未修改", 422, {})
     if payload.module_set and payload.module_id is not None:
@@ -1102,6 +1103,18 @@ async def functional_case_batch_update(payload: schemas.CaseBatchUpdateIn,
             c.module_id = payload.module_id
         if payload.demand_id_set:
             c.demand_id = payload.demand_id
+        # D551：标签。tags_replace 给定时是「替换」（结果 = replace 集合，忽略 add/remove）；
+        # 否则在每条用例自己的标签上做加/删（去重保序由 join_tags 统一收口，与单条 PATCH 同尺）。
+        if payload.tags_set:
+            if payload.tags_replace is not None:
+                c.tags = join_tags(payload.tags_replace)
+            else:
+                cur = split_tags(c.tags)
+                if payload.tags_remove:
+                    rem = {(t or "").strip() for t in payload.tags_remove}
+                    cur = [t for t in cur if t not in rem]
+                cur = cur + [t for t in payload.tags_add]
+                c.tags = join_tags(cur)
         c.updated_by = ctx.user_id
     await ctx.db.commit()
     return schemas.CaseBatchOut(ok=True, affected=len(rows))

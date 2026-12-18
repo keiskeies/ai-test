@@ -178,3 +178,68 @@ async def test_readonly_cannot_batch_update(client, conn, make_user) -> None:
         text("SELECT priority FROM functional_case WHERE id=:i"), {"i": c["id"]}
     )
     assert row.scalar_one() == "P0"
+
+# ── D551：批量编辑补标签（替换 / 追加 / 删除 / 清空）──────────────────────────
+# 钉的契约（逐条对应 services.functional_case_batch_update 的 D551 段）：
+# 1. tags_replace 给定时是「替换」：结果 = replace 集合，忽略 add/remove；空数组 = 清空。
+# 2. 否则在每条用例自己的标签上做 add/remove（去重保序由 join_tags 统一收口）。
+# 3. tags_set 进 empty_update 判据：只给标签不再 422。
+# 4. 标签去重保序、空白项被丢（join_tags 口径，与单条 PATCH 同尺）。
+
+
+async def _tags(client, h, pid: str, cid: str) -> list[str]:
+    got = await _get(client, h, pid, cid)
+    return got["tags"]
+
+
+async def test_batch_tags_replace(client, conn, make_user) -> None:
+    _, h = await make_user("d551a", admin=True)
+    pid = await _proj(client, h, "D551替换")
+    c = await _case(client, h, pid, "甲", tags=["回归", "P0必跑"])
+    r = await _batch(client, h, pid, [c["id"]], tags_set=True, tags_replace=["冒烟"])
+    assert r.status_code == 200, r.text
+    assert r.json()["affected"] == 1
+    assert await _tags(client, h, pid, c["id"]) == ["冒烟"]
+
+
+async def test_batch_tags_replace_empty_clears(client, conn, make_user) -> None:
+    _, h = await make_user("d551b", admin=True)
+    pid = await _proj(client, h, "D551清空")
+    c = await _case(client, h, pid, "甲", tags=["回归"])
+    r = await _batch(client, h, pid, [c["id"]], tags_set=True, tags_replace=[])
+    assert r.status_code == 200, r.text
+    assert await _tags(client, h, pid, c["id"]) == []
+
+
+async def test_batch_tags_add_removes_per_case(client, conn, make_user) -> None:
+    _, h = await make_user("d551c", admin=True)
+    pid = await _proj(client, h, "D551增删")
+    c1 = await _case(client, h, pid, "甲", tags=["回归"])
+    c2 = await _case(client, h, pid, "乙", tags=["回归", "性能"])
+    r = await _batch(client, h, pid, [c1["id"], c2["id"]],
+                     tags_set=True, tags_add=["冒烟"], tags_remove=["回归"])
+    assert r.status_code == 200, r.text
+    # 甲：回归被删、冒烟被加；乙：回归被删、性能保留、冒烟被加。
+    assert await _tags(client, h, pid, c1["id"]) == ["冒烟"]
+    assert await _tags(client, h, pid, c2["id"]) == ["性能", "冒烟"]
+
+
+async def test_batch_tags_dedup_and_blank(client, conn, make_user) -> None:
+    _, h = await make_user("d551d", admin=True)
+    pid = await _proj(client, h, "D551去重")
+    c = await _case(client, h, pid, "甲", tags=["回归"])
+    r = await _batch(client, h, pid, [c["id"]],
+                     tags_set=True, tags_add=["回归", "  ", "冒烟", "冒烟"])
+    assert r.status_code == 200, r.text
+    # 已存在的「回归」不重复、空白项被丢、重复的「冒烟」只留一个。
+    assert await _tags(client, h, pid, c["id"]) == ["回归", "冒烟"]
+
+
+async def test_batch_tags_only_not_empty_update(client, conn, make_user) -> None:
+    _, h = await make_user("d551e", admin=True)
+    pid = await _proj(client, h, "D551仅标签")
+    c = await _case(client, h, pid, "甲")
+    r = await _batch(client, h, pid, [c["id"]], tags_set=True, tags_add=["冒烟"])
+    assert r.status_code == 200, r.text
+    assert await _tags(client, h, pid, c["id"]) == ["冒烟"]
+

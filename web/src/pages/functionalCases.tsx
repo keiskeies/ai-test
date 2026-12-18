@@ -623,6 +623,10 @@ function CasesList() {
   // 为什么不能只靠文本框：弹窗打开时它是空的，「用户没填」与「用户要解绑」画出来一模一样。
   const [batchDemand, setBatchDemand] = useState("");
   const [batchDemandClear, setBatchDemandClear] = useState(false);
+  // D551：标签三模式——不改 / 替换（整份覆盖）/ 追加或删除（在每条自己的标签上动）。
+  // 「不改」必须是显式默认：弹窗打开时标签是空的，「用户没填」与「用户要清空」画出来一样。
+  const [batchTagMode, setBatchTagMode] = useState<"keep" | "replace" | "add" | "remove">("keep");
+  const [batchTags, setBatchTags] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   // D233：批量复制。模块默认「保持原模块」；后缀留空 = 副本与源同名（后端上限 255）。
   const [copyOpen, setCopyOpen] = useState(false);
@@ -963,6 +967,8 @@ function CasesList() {
     setBatchModule("__keep__");
     setBatchDemand("");
     setBatchDemandClear(false);
+    setBatchTagMode("keep"); // D551：标签模式与值一并复位，避免上次弹窗的残留
+    setBatchTags([]);
     setBatchOpen(true);
   }
 
@@ -982,9 +988,21 @@ function CasesList() {
       body.demand_id_set = true;
       body.demand_id = batchDemand.trim();
     }
-    if (!body.priority && !body.module_set && !body.demand_id_set) {
+    // D551：标签。replace = 整份覆盖（空数组 = 清空）；add/remove 在每条自己的标签上动。
+    // 三模式都只在非「不改」时发 tags_set，与后端哨兵同口径。
+    if (batchTagMode === "replace") {
+      body.tags_set = true;
+      body.tags_replace = batchTags;
+    } else if (batchTagMode === "add") {
+      body.tags_set = true;
+      body.tags_add = batchTags;
+    } else if (batchTagMode === "remove") {
+      body.tags_set = true;
+      body.tags_remove = batchTags;
+    }
+    if (!body.priority && !body.module_set && !body.demand_id_set && !body.tags_set) {
       // 不发空请求：后端会 422 `empty_update`，前端先拦住（同样的口径，少一次往返）。
-      message.warning("至少选择优先级、模块或需求单号");
+      message.warning("至少选择优先级、模块、需求单号或标签");
       return;
     }
     setBatchBusy(true);
@@ -1701,8 +1719,26 @@ function CasesList() {
                   onChange={(e) => setBatchDemandClear(e.target.checked)}>清空</Checkbox>
               </div>
             </div>
+            {/* D551：标签。三模式——不改 / 替换 / 追加 / 删除；「不改」是显式默认。 */}
+            <div>
+              <Typography.Text type="secondary" className="tp-text-sm">标签</Typography.Text>
+              <Select style={{ width: "100%", marginBottom: 8 }} value={batchTagMode}
+                data-testid="fc-batch-tag-mode"
+                options={[
+                  { value: "keep", label: "不修改标签" },
+                  { value: "replace", label: "替换为" },
+                  { value: "add", label: "追加" },
+                  { value: "remove", label: "删除" },
+                ]}
+                onChange={(v) => { setBatchTagMode(v); if (v === "keep") setBatchTags([]); }} />
+              {batchTagMode !== "keep" && (
+                <Select mode="tags" style={{ width: "100%" }} value={batchTags}
+                  data-testid="fc-batch-tags" placeholder="回车或逗号分隔"
+                  tokenSeparators={[",", "，"]} onChange={(v: string[]) => setBatchTags(v)} />
+              )}
+            </div>
             <Typography.Text type="secondary" className="tp-text-sm">
-              只改优先级、模块与需求单号；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
+              只改优先级、模块、需求单号与标签；名称、描述、模板与自定义字段不动。回收站里的用例不参与。
             </Typography.Text>
           </Space>
         </ModalShell>
