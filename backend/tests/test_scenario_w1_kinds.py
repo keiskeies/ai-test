@@ -101,6 +101,28 @@ def test_customize_requires_request_url() -> None:
     assert validate(ok) == [], ok
 
 
+def test_customize_missing_config_text_matches_frontend() -> None:
+    # d378 生产漂移：customize 的「缺什么」文案此前 PY 只有一句「url 缺失」，
+    # 于是 config.request 根本不是对象时，用户被告知去填 url——照着找半天找不到地方。
+    # 目标侧是 web/src/scene/graphOps.ts:652-660（graphOps.test.ts:524-538 钉着它），
+    # 这里逐字对账，防止两侧再漂开。
+    # 断言的是 validate 的**成品** message（含 graph.py:569 加的「<kind> 缺少必填配置 」
+    # 前缀）——TS 侧 graphOps.ts:723 用同一套信封，所以这句在两边逐字相同。
+    def msgs(cfg: dict) -> list[str]:
+        found = validate(wrap({"key": "c", "kind": "customize", "config": cfg}))
+        return [i["message"] for i in found]
+
+    NOT_OBJ = "customize 缺少必填配置 config.request（请求描述对象）"
+    NO_URL = "customize 缺少必填配置 config.request.url"
+    # request 整块缺失 / 是字符串 / 是列表 → 都是「请求描述对象」这一句
+    assert msgs({}) == [NOT_OBJ], msgs({})
+    assert msgs({"request": "http://x"}) == [NOT_OBJ]
+    assert msgs({"request": [1, 2]}) == [NOT_OBJ]
+    # request 是对象但没 url（空串/空白也算没）→ 换另一句，这才是「缺 url」
+    assert msgs({"request": {"method": "GET"}}) == [NO_URL]
+    assert msgs({"request": {"url": "   "}}) == [NO_URL]
+
+
 # —— ② 注册表齐全 —————————————————————————————————————————
 def test_new_handlers_registered() -> None:
     assert HANDLERS["transaction"].__name__ == "h_transaction"

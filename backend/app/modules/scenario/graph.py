@@ -473,10 +473,17 @@ def _required_config(kind: str, cfg: dict) -> list[str]:
         if not (_text(cfg.get("code")) or _text(cfg.get("script_id"))):
             miss.append("config.code 或 config.script_id（二选一：内联脚本 / 公共脚本引用）")
     elif kind == "customize":
-        # 自定义请求：config.request.url 必填（容器语义由 CONTAINER_KINDS 管，这里只管请求体）。
+        # 自定义请求：config.request 必须是一段带 url 的请求描述（容器语义由 CONTAINER_KINDS
+        # 管，这里只管请求体）。⚠ 两句文案与 web/src/scene/graphOps.ts:652-660 逐字对齐——
+        # 那是目标侧（有 graphOps.test.ts:524-538 钉着），此前 PY 只有「url 缺失」一句，
+        # 「request 根本不是对象」会被误报成「url 缺失」，用户照着改半天找不到地方。
+        # TS 侧那条 `Array.isArray` 判排在 isinstance 之前是有必要的（JS 里数组也是
+        # object）；PY 里 list 过不了 isinstance(dict) 这一关，不必重复判。
         req = cfg.get("request")
-        if not (isinstance(req, dict) and _text(req.get("url"))):
-            miss.append("config.request.url（自定义请求的完整地址）")
+        if not isinstance(req, dict):
+            miss.append("config.request（请求描述对象）")
+        elif not _text(req.get("url")):
+            miss.append("config.request.url")
     return miss
 
 
