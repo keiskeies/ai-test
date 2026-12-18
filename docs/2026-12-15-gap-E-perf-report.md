@@ -754,3 +754,72 @@ D615 已落地：`LINK_BY_OBJECT` 收口成 `api/notifyInbox.ts` 里全仓唯一
 那一条提交把 D600 / D618 / D616 / D612 / D615 / D620 六个号并成一条，跨 workbench / performance /
 share / notifyInbox 四块。AGENTS.md §3 的口径是「按领域分组提交」。**下轮按域拆**：workbench 一族、
 首页一族、分享一族、通知一族各自一条。batch-d 提了这条，它说得对。
+
+## S. P2 批次第二轮的全量验收（2026-12-18）
+
+### S.1 前端全量 vitest：19 红 → 0
+
+首跑 `Test Files 5 failed | 310 passed (315)`、`Tests 19 failed | 4743 passed (4762)`。
+逐条定性后分四条提交清零，**没有一条是「环境问题」**：
+
+| 红 | 真因 | 修在哪 | 提交 |
+|---|---|---|---|
+| apiHome 13 | `ApiHomeOut.schedules` 被我声明成必需，旧夹具/老响应没这个键，页面直读 `.enabled` 抛错打崩整页 | 改可选 + 兜底分支 + 夹具标 `: ApiHomeOut` | b18be88 |
+| shellTabs 2 | D620 把「分享管理」加进 `navMenu` 的 `g-task`，`TASK_TABS` 没跟着加 | 改期望值（栏是对的） | 9d1a4a6 |
+| theme.tokens 2 | 棘轮把 `var(--x, #fallback)` 的**回退值**算成手抄，于是「不许超过 0」与「存量已是 1 请调基线」自相矛盾 | 加 `stripVarFallbacks()`，**BASELINE 不动** | 9d1a4a6 |
+| styleTokens 1 | 真手抄：两处 `borderRadius: 6` | 改 `var(--tp-radius-lg)`（styles.css:125 同值） | 9d1a4a6 |
+
+**教训（写进了三个文件的注释）**：一张新卡片打崩整页，比少一张卡糟得多。加字段时
+必须同时问「老响应缺这一段时页面画什么」，而夹具要标上产品返回类型 —— `okHome()`
+不标类型时返回是推断出来的字面量类型，漏一个键 tsc 一声不吭。
+
+### S.2 真浏览器查看抓到一处白屏（测试一条都没抓到）
+
+业主第 4 条要「代码 review + 界面查看」。真浏览器逐页走时发现 `#/share-manage` 白屏成
+`Something went wrong.`，控制台两条 `ReferenceError`。
+
+`app.tsx:129` 把 `ShareManagePage` 写成 `lazy(() => import(...))`，而 `:230` 是静态挂载
+`<ShareManagePage />`，外面没有 `<Suspense>`。lazy 组件在**同步输入**期间 suspend，
+React 会把整棵树换成报错边界。那一行上面的注释本来就写着「静态挂载同 reports……lazy
+只会多一次往返」——**代码和自己的注释是反的**。
+
+**为什么 18 条 shareManage 测试全绿它照样白屏**：jsdom 里路由不真跑，vitest 只渲染
+组件本身、不走路由表。所以新增 `navRoute.contract.test.ts` 的一条源码文本门。
+
+#### 这条门的判据改了三次，前两版是假绿（变异测试抓的）
+
+1. v1「Suspense 开标签 + 紧跟组件 + 紧跟 `</Suspense>`」：在 `WorkbenchTodoPage` 上**误报**
+   —— 它与组件之间没换行，正则回溯跨过整个文件。
+2. v2 放宽成允许零字符：结果**全都**红，因为路由表大多是跨行 JSX，单行正则一个都对不上。
+3. v3「整个文件里有没有 Suspense 块」：3/3 绿，**但变异两次都存活** —— 把
+   `workbench/todo` 的 Suspense 拆掉只留裸挂载，门照样绿。因为文件里别处还有几十个块，
+   「这个页面没进任何一块」这件事它看不见。这是「门看着像对的、实际什么都没守」的典型。
+4. 定稿：逐条 `element` 表达式判定（该表达式内含 `</Suspense>` 才算被接住）。再变异一次，
+   门红并精确点名 `WorkbenchTodoPage`。
+
+**可复用的口径**：新写契约门之后**必须做一次变异**。绿了不等于守住了 —— 尤其当判据是
+「整个文件里存在某种结构」这种弱存在性断言时，它几乎永远绿。
+
+### S.3 版式实测（AGENTS.md §6：布局类改动必须在真浏览器里量）
+
+`#/api-cases`：`.ant-table-content` 宽 1028，可见列宽合计 1028，**横向溢出 0**，
+可见列 **7**（≤8 的首屏口径）。
+
+### S.4 本轮提交清单（按域拆，兑现 R.4）
+
+```
+d584636 feat(analysis): D606 报表加创建人轴（口径版本 f1→f2）
+22f798a feat(web): D610 报表定义加打印件（⋮ 菜单 + 弹窗 footer）
+b18be88 fix(web): D616 定时任务段缺失时不崩整页
+9d1a4a6 fix(web): 清掉全量 vitest 里剩下的 5 条既有债
+ff53d89 fix(web): 分享页白屏（lazy 没包 Suspense）+ 契约门钉住这类错
+```
+
+### S.5 batch-c 的两条裁定落地
+
+- 「`CALIBER_VERSION` f1→f2 是给读端看的、不是行约束」已钉成测试
+  `test_d606_created_by.py::test_f2_bump_is_reader_facing_not_a_row_constraint`：
+  断言 `ReportDefinition.__table__.columns` 里**没有** `caliber_version` 列，
+  f1 形状的定义行原样插入原样取数。下一个人不会再以为要迁移。
+- D610 打印范围 = 当前 viewData 的**单份** `ReportDataOut`，一行不为 D607 groups 预留。
+  D607 落地后改成每组一页，入参从单个 `data` 变 `data[]` 并保留单元素等价路径。
