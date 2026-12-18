@@ -289,7 +289,13 @@ const POINTER_ALLOW = new Set(["pages/publicCases.tsx", "agent/PilotPanel.tsx"])
 // 分享链接只能由具体对象详情页的 ShareButton 产生，本页是集中读面，空态不另摆「去创建」
 // 的假门（创建入口住在别人的对象页里），与 RelationGraphDrawer 同类同形。理由同步写在
 // shareManage.tsx 该站源码的 D417 注释里。
-const NO_PRIMARY_BASELINE = 60;
+// 60 → 61（2026-12-18，D675 评审用例评论卡）：`ui/ReviewCaseComments.tsx`「还没有评论」——
+// 评论卡**取到但为空**的那一格，与 57→58 的 PlanComments、缺陷评论卡同类同形：评论只能
+// 由卡片底部常驻的「发表评论」TextArea + 按钮产生（canWrite 门控），空态再摆一个「写第一
+// 条评论」的钮就是同一动作的第二个入口（假门）。本卡另两条腿不记账：403 走
+// variant="locked"（needsCta 不数 locked），500 走 variant="error" + 重试。理由同步写在
+// ReviewCaseComments.tsx 空态那一处的 D417/D675 注释里。
+const NO_PRIMARY_BASELINE = 61;
 
 // ── 尺子自己的阳性对照 ────────────────────────────────────────────────
 // 「扫到 0 处违规」在植入正对照打红之前只是对尺子的信仰（台账 §113~§123 反复栽的地方）。

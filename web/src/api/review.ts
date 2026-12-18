@@ -64,6 +64,28 @@ export type ReviewCaseRow = {
 
 export type ReviewCasePage = { items: ReviewCaseRow[]; total: number | null };
 
+/** 评审用例评论（D675）：两层嵌套；仅创建人可编辑/删除。手写镜像后端
+ *  schemas.ReviewCaseCommentOut（review/schemas.py），理由同 functional.ts CaseComment：
+ *  返回标注是 BaseModel 不进 OpenAPI，手写才不会静默漂移。形状与 CaseComment/PlanComment
+ *  同族（仓里第三份评论类型），差别只有父指针：评审评论挂 (review_id, case_id)。 */
+export type ReviewCaseComment = {
+  id: string;
+  review_id: string;
+  case_id: string;
+  parent_id: string | null;
+  content: string;
+  reply_user_id: string | null;
+  reply_user_name: string | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  children: ReviewCaseComment[];
+};
+
+/** 评论列表读面回执：{items, total}（schemas.ReviewCaseCommentListOut）。 */
+export type ReviewCaseCommentList = { items: ReviewCaseComment[]; total: number };
+
 // ── D342：评审脑图（作用域树，只读投影 + 结论字段） ──────────────────────
 // 镜像后端 schemas.ReviewMinderCaseOut / ReviewMinderNodeOut / ReviewMinderTreeOut。
 // 用例叶 `id` = 功能用例本体 id；`result` 三值＝ 该用例在本评审里的当前结论，
@@ -259,6 +281,29 @@ export const reviewApi = {
   distribution: (projectId: string, reviewId: string) =>
     get<ReviewDistribution>("/case-reviews/" + enc(reviewId) + "/distribution"
       + qs({ project_id: projectId })),
+
+  // ── D675：评审用例评论（GET 挂 :read，写挂 review:review:comment 新位）──────────
+  /** 评论列表（schemas.ReviewCaseCommentListOut）。perm review:review:read；后端两根父门
+   *  （_review + _link），拿不到这条用例的评审链接就 404，与评审列表同一道读门。 */
+  caseComments: (projectId: string, reviewId: string, caseId: string) =>
+    get<ReviewCaseCommentList>("/case-reviews/" + enc(reviewId) + "/cases/" + enc(caseId)
+      + "/comments" + qs({ project_id: projectId })),
+  /** 发表评论/回复（parent_id 只挂顶层，回复挂回复后端 422）。perm review:review:comment。 */
+  addCaseComment: (projectId: string, reviewId: string, caseId: string, content: string,
+                   parentId?: string | null) =>
+    post<ReviewCaseComment>("/case-reviews/" + enc(reviewId) + "/cases/" + enc(caseId)
+      + "/comments",
+      { project_id: projectId, review_id: reviewId, case_id: caseId, content,
+        parent_id: parentId ?? null }),
+  /** 编辑评论（仅创建人，改别人的 403——与 defect/functional 逐字同口径）。 */
+  updateCaseComment: (projectId: string, commentId: string, content: string) =>
+    patch<ReviewCaseComment>("/case-review-comments/" + enc(commentId),
+      { project_id: projectId, comment_id: commentId, content }),
+  /** 删除评论（仅创建人；父删连子删）。回执是 BatchOut {ok, affected}——与 functional/plan
+   *  的 {ok} 不同，评审域这份形状是 schemas.py ReviewCaseCommentBatchOut 逐字给出的。 */
+  deleteCaseComment: (projectId: string, commentId: string) =>
+    post<{ ok: boolean; affected: number }>("/case-review-comments/" + enc(commentId) + "/delete",
+      { project_id: projectId, comment_id: commentId }),
 };
 
 export const REVIEW_STATUS_META: Record<string, { label: string; color: string }> = {

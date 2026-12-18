@@ -33,6 +33,7 @@ import { SkeletonDetail } from "../ui/Skeleton";
 // F-6：单条结论改走评审工作台（左看用例、右下结论、可连续评）。小弹窗留给出
 // 批量结论（批量没有「这一条的用例内容」可看，队列也不成立），所以两个都在。
 import ReviewWorkbench from "./caseReview/ReviewWorkbench";
+import ReviewCaseComments from "../ui/ReviewCaseComments";
 
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 type Action = "suggestion" | "pass" | "fail";
@@ -77,6 +78,9 @@ function Detail({ id }: { id: string }) {
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpdate = can(perms, "review:review:update");
   const canSubmit = can(perms, "review:result:create");
+  // D675：评论写位（review:review:comment）。评论入口按这一位渲染——缺位就不渲染，
+  // 不在行内摆点不动的假门（§11 权限口径）。读面由页面已隐含：能进这页即有读位。
+  const canComment = can(perms, "review:review:comment");
 
   // D342：评审脑图（作用域树）——受项目开关 minder.enable 管；只画本评审挂进的功能用例
   // 与用到的模块子树，树上只批评审结论（走 submit / reReview，不新开结构写端点）。
@@ -118,6 +122,8 @@ function Detail({ id }: { id: string }) {
   const [assocOpen, setAssocOpen] = useState(false);
   const [reviewerOpen, setReviewerOpen] = useState(false);
   const [history, setHistory] = useState<{ caseId: string; name: string; rows: ReviewResultRow[] } | null>(null);
+  // D675：评审用例评论弹窗。存整行是为了拿 case_id（喂组件）与 case_name（弹窗标题）。
+  const [commentsRow, setCommentsRow] = useState<ReviewCaseRow | null>(null);
   const [candidates, setCandidates] = useState<CaseRow[]>([]);
   const [assocIds, setAssocIds] = useState<string[]>([]);
   const [reviewerIds, setReviewerIds] = useState<string[]>([]);
@@ -548,6 +554,8 @@ function Detail({ id }: { id: string }) {
                   items={[
                     ...(canReview ? [{ key: "history", label: "历史",
                       testId: "review-case-history", onClick: () => void openHistory(r) }] : []),
+                    ...(canComment ? [{ key: "comment", label: "评论",
+                      testId: "review-case-comment", onClick: () => setCommentsRow(r) }] : []),
                     ...(canUpdate ? [{ key: "rereview", label: "重审",
                       onClick: () => void reReview(r) }] : []),
                     ...(canUpdate ? [{ key: "remove", label: "移除", danger: true, separatorBefore: true,
@@ -651,6 +659,15 @@ function Detail({ id }: { id: string }) {
             { title: "有效", dataIndex: "active", width: 70, render: (v: boolean) => v ? <Tag color="green">有效</Tag> : <Tag>作废</Tag> },
             { title: "时间", key: "t", width: 150, render: (_, x) => fmtTime(x.created_at) ?? "—" },
           ]} />
+      </ModalShell>
+      {/* D675：评审用例评论弹窗。无 review:review:comment 位时行内入口根本不渲染，
+          这个弹窗也就永远不会被打开；canWrite 传同一位，组件底部写区同门控。 */}
+      <ModalShell open={commentsRow !== null} onCancel={() => setCommentsRow(null)} centered size="md"
+        title={"评论：" + (commentsRow?.case_name ?? "")} footer={null}>
+        {commentsRow && (
+          <ReviewCaseComments projectId={pid} reviewId={id} caseId={commentsRow.case_id}
+            meId={user?.id ?? ""} canWrite={canComment} />
+        )}
       </ModalShell>
     </DetailPage>
   );
