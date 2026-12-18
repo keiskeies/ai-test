@@ -146,6 +146,14 @@ export type PerfCaseUpdateBody = Omit<Partial<PerfCaseCreateBody>, "project_id">
   // 传 "continue"，与"不改"（不传）天然可分——schemas.py:121-125 同口径。
 };
 
+/** POST /performance-cases/{id}/run 的**受理回执**（镜像后端 PerfCaseRunOut）。
+ *  异步化后这只表示「已入队」，status 是受理态（queued=已入队 / inline=就地跑完），
+ *  **不是**最终结论；最终指标走轮询 GET /performance-reports/{run_id}（见 pollPerfRun）。 */
+export type PerfCaseRunReceipt = {
+  run_id: string;
+  status: string;                  // queued | inline（受理态，非终态）
+};
+
 export type PerfRunOut = {
   run_id: string;
   status: string;
@@ -156,6 +164,21 @@ export type PerfRunOut = {
   error: number;
   rps: number;
   error_rate: number;
+};
+
+/** D590 运行中停止的模式。语义与 jmx_schemas.OnSampleError 的两个全局停词同源但**不同用途**：
+ *  那组词描述"采样器出错后怎么办"，这组词描述"用户点停止时怎么收场"。
+ *  - stoptest（优雅，缺省）：不再发新请求，已在途的请求跑完并计入报表；
+ *  - stoptestnow（立即）：不再发新请求，已在途的请求跑完但**不进报表**。
+ *  后端镜像：schemas.PerfRunStopIn.mode（Literal["stoptest","stoptestnow"]，缺省 stoptest）。 */
+export type PerfStopMode = "stoptest" | "stoptestnow";
+
+/** POST /performance-runs/{run_id}/stop 的出参（schemas.PerfRunStopOut 镜像）。
+ *  ok 恒 true（能走到这步就是受理了）；run_id/mode 原样回显便于调用方对账。 */
+export type PerfRunStopOut = {
+  ok: boolean;
+  run_id: string;
+  mode: PerfStopMode;
 };
 
 const enc = encodeURIComponent;
@@ -349,8 +372,17 @@ export const perfApi = {
   deleteReport: (runId: string, body: { project_id: string; run_id: string }) =>
     post<{ ok: boolean }>("/performance-reports/" + enc(runId) + "/delete", body),
 
+  // 异步化（W1）：点「运行」只受理（建 queued 行 + 投递），立即回 {run_id, status:"queued"}；
+  // 真压测在 worker/inline 兜底里跑，指标由前端轮询报告读取（perfApi.report / pollPerfRun）。
   run: (caseId: string, body: { project_id: string; case_id: string }) =>
-    post<PerfRunOut>("/performance-cases/" + enc(caseId) + "/run", body),
+    post<PerfCaseRunReceipt>("/performance-cases/" + enc(caseId) + "/run", body),
+
+  // D590 运行中停止：写取消旗标，执行侧下一个轮询点（≤0.5s）优雅收口。
+  // 权限位与 run 相同（performance:case:run）——能发起就能停。run 行不存在也照写旗标
+  // （同步路径的 run 行在请求返回前不存在；异步阶段会预建）。已完成/不存在的 run
+  // 后端 409 already_finished，不假装受理。
+  stop: (runId: string, body: { project_id: string; run_id: string; mode?: PerfStopMode }) =>
+    post<PerfRunStopOut>("/performance-runs/" + enc(runId) + "/stop", body),
 
   runs: (projectId: string, caseId?: string, cursor?: string) =>
     get<Page<PerfRun>>("/performance-runs?" + qs({ project_id: projectId, case_id: caseId, cursor, size: 200 }), { silent: true }),

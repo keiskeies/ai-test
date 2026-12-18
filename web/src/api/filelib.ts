@@ -41,6 +41,30 @@ export type FileEntry = {
 
 export type FilePage = { items: FileEntry[]; total: number | null };
 
+/** D639 ⑥a：版本历史行。对齐 MS FileVersionDTO，但本仓没有 Git 存储，
+ *  可观测事实是「谁在什么时候传了哪份内容」——不编造 commit 字段。 */
+export type FileVersion = {
+  id: string;
+  version: number;
+  is_latest: boolean;
+  name: string;
+  size: number;
+  mime: string;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+};
+
+/** D639 ⑥b：用例反向引用行。case 可能已被回收（status=recycled），如实带出。 */
+export type FileRelevanceCase = {
+  link_id: string;
+  case_id: string;
+  case_num: number | null;
+  case_name: string | null;
+  case_status: string | null;
+  file_version: number;
+};
+
 export type Attachment = {
   id: string;
   target_type: "bug" | "functional_case";
@@ -111,6 +135,26 @@ export const fileApi = {
   purge: (projectId: string, id: string, confirmName: string) =>
     post<{ ok: boolean }>("/files/" + enc(id) + "/purge",
       { project_id: projectId, file_id: id, confirm_name: confirmName }),
+
+  /** D639 ⑥a：版本历史（同根全部版本，按版本号倒序；对齐 MS fileVersion/{refId}）。 */
+  versions: (projectId: string, id: string) =>
+    get<{ items: FileVersion[] }>("/files/" + enc(id) + "/versions"
+      + qs({ project_id: projectId })),
+  /** D639 ⑥b：用例反向引用（反查 file_link；对齐 MS relevance/case/{refId}）。 */
+  relevance: (projectId: string, id: string) =>
+    get<{ items: FileRelevanceCase[] }>("/files/" + enc(id) + "/relevance"
+      + qs({ project_id: projectId })),
+  /** D639 ⑥a：上传新版本（同根插新条目，version+1；后端 file_id 分支）。 */
+  uploadVersion: async (projectId: string, fileId: string, file: File): Promise<FileEntry> => {
+    const fd = new FormData();
+    fd.append("project_id", projectId);
+    fd.append("file_id", fileId);
+    fd.append("file", file, file.name);
+    const res = await rawFetch("/files/upload", { method: "POST", body: fd });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body?.message ?? "上传失败");
+    return body as FileEntry;
+  },
 
   attachments: (projectId: string, targetType: "bug" | "functional_case", targetId: string,
                 role: "attachment" | "richtext" = "attachment") =>

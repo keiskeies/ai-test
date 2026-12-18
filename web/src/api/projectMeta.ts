@@ -111,6 +111,15 @@ export type CustomFieldInput = {
   options?: FieldOption[];
 };
 
+/** D640 P1：编号配置（前缀/起始/步长）。无配置行时后端回默认值。 */
+export type NumConfig = {
+  project_id: string;
+  scene: Scene;
+  prefix: string | null;
+  start_num: number;
+  step: number;
+};
+
 function qs(q: Record<string, unknown>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) {
@@ -161,4 +170,11 @@ export const projectMetaApi = {
   deleteField: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/custom-fields/" + encodeURIComponent(id) + "/delete",
       { project_id: projectId, field_id: id }),
+
+  /** D640 P1：编号配置（前缀/起始/步长）。get 无配置行回默认；set 是 upsert。 */
+  numConfig: (projectId: string, scene: Scene) =>
+    get<NumConfig>("/num-config" + qs({ project_id: projectId, scene })),
+  setNumConfig: (body: { project_id: string; scene: Scene; prefix?: string | null;
+                         start_num?: number; step?: number }) =>
+    post<NumConfig>("/num-config/set", body),
 };

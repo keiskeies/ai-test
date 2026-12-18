@@ -3,6 +3,8 @@
 // 与 req.ts 同层复用；readOnly 供详情只读渲染。
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Select, Space, Spin, Switch, Tabs, Tag, Tooltip, Typography } from "antd";
+import ModalShell from "../ui/ModalShell";
+import { post } from "./client";
 import { BODY_TYPES, METHODS, cleanCount, cleanNonNeg, formDataContent, formDataRows, pairEnabled } from "./req";
 import type {
   Assertion, AuthType, BodyType, ExtractorRow, Pair, ReqSqlOp, RequestObject, ResponseDraft,
@@ -217,7 +219,7 @@ export function fromDraft(d: Draft): RequestObject {
   };
 }
 
-export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false, showScripts = false }: {
+export default function RequestEditor({ value, onChange, readOnly, assertLabel, assertHint, testIdPrefix = "req", fill = false, extractors, onExtractorsChange, extractHint, showResponse = false, showScripts = false, projectId, canGenerateSample = false }: {
   value: Draft;
   onChange?: (d: Draft) => void;
   readOnly?: boolean;
@@ -251,8 +253,32 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
    * 与 `showResponse`、`extractors` 是同一条「存得下才画」的纪律。
    */
   showScripts?: boolean;
+  /** P1⑦：接口定义编辑器传当前项目 id + 读权限位 → Body 区画「生成示例数据」按钮。
+   *  用例覆盖层/只读详情不传 → 不画（与 extractors/showResponse 同一条「存得下才画」纪律）。 */
+  projectId?: string;
+  canGenerateSample?: boolean;
 }) {
   const patch = (p: Partial<Draft>) => onChange?.({ ...value, ...p });
+  // P1⑦：JSON Schema → 示例数据生成（纯工具，填进 body.content；schema 一次性不持久化）。
+  const [sampleOpen, setSampleOpen] = useState(false);
+  const [schemaText, setSchemaText] = useState("");
+  const [sampleResult, setSampleResult] = useState<string | null>(null);
+  const [sampleNotes, setSampleNotes] = useState<string[]>([]);
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  const runGenerate = async () => {
+    if (!projectId) return;
+    setSampleLoading(true); setSampleError(null);
+    try {
+      const out = await post<{ data: Record<string, unknown>; notes: string[] }>(
+        "/api-test-data-generate", { project_id: projectId, json_schema: schemaText });
+      setSampleResult(JSON.stringify(out.data, null, 2));
+      setSampleNotes(out.notes);
+    } catch (e) {
+      setSampleError(e instanceof Error ? e.message : String(e));
+      setSampleResult(null); setSampleNotes([]);
+    } finally { setSampleLoading(false); }
+  };
   // 页签计数只算将执行的行：enabled===false 的行后端不执行也不产结果行
   // （shared/assertions.py evaluate），写总数会把「断言(3)」报给一份只有 1 行结果的报告。
   const enabledCount = value.assertions.filter((a) => a.enabled !== false).length;
@@ -378,6 +404,10 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
                 options={BODY_TYPES.map((t) => ({ value: t.value, label: t.label }))}
                 onChange={(t) => patch({ body: { ...value.body, type: t } })} />
               <span className="tp-body-editor__hint">{bodyHint(value.body.type)}</span>
+              {canGenerateSample && projectId && value.body.type === "json" && (
+                <Button size="small" data-testid={testIdPrefix + "-generate-sample"}
+                  onClick={() => setSampleOpen(true)}>生成示例数据</Button>
+              )}
             </div>
             {value.body.type === "none" ? (
               <div className="tp-body-editor__empty" data-testid={testIdPrefix + "-body-empty"}>
@@ -576,6 +606,43 @@ export default function RequestEditor({ value, onChange, readOnly, assertLabel, 
       {readOnly && value.assertions.length === 0 && (
         <Typography.Text type="secondary"><Tag>无断言</Tag>调试只发请求不校验，建议至少加一条状态码断言</Typography.Text>
       )}
+      <ModalShell title="按 JSON Schema 生成示例数据" open={sampleOpen} size="md"
+        onCancel={() => { setSampleOpen(false); setSampleResult(null); setSampleNotes([]); setSampleError(null); }}
+        data-testid={testIdPrefix + "-generate-sample-modal"}
+        footer={[
+          <Button key="gen" type="primary" loading={sampleLoading} disabled={!schemaText.trim()}
+            data-testid={testIdPrefix + "-generate-sample-run"} onClick={() => void runGenerate()}>生成</Button>,
+          <Button key="fill" disabled={!sampleResult || value.body.type !== "json"}
+            data-testid={testIdPrefix + "-generate-sample-fill"}
+            onClick={() => { if (sampleResult) { patch({ body: { ...value.body, content: sampleResult } }); setSampleOpen(false); } }}>填入请求体</Button>,
+          <Button key="close" onClick={() => setSampleOpen(false)}>关闭</Button>,
+        ]}>
+        <Space direction="vertical" style={{ width: "100%" }} size={12}>
+          <div>
+            <div className="tp-field-label">JSON Schema</div>
+            <div className="tp-field-hint">粘贴一段 JSON Schema（根节点须是对象），生成格式合法的示例数据填入请求体。schema 一次性使用，不随接口保存。</div>
+            <Input.TextArea data-testid={testIdPrefix + "-generate-sample-schema"} rows={6}
+              placeholder='{"type":"object","properties":{"name":{"type":"string"}}}'
+              value={schemaText} onChange={(e) => setSchemaText(e.target.value)} />
+          </div>
+          {sampleError && (
+            <Alert type="error" showIcon data-testid={testIdPrefix + "-generate-sample-error"}
+              message="生成失败" description={sampleError} />
+          )}
+          {sampleResult && (
+            <div>
+              <div className="tp-field-label">生成结果</div>
+              <pre data-testid={testIdPrefix + "-generate-sample-result"}
+                style={{ background: "rgba(0,0,0,0.04)", padding: 8, borderRadius: 4, maxHeight: 200, overflow: "auto", fontSize: 12 }}>{sampleResult}</pre>
+              {sampleNotes.length > 0 && (
+                <Alert type="warning" showIcon data-testid={testIdPrefix + "-generate-sample-notes"}
+                  message={"有 " + sampleNotes.length + " 条降级说明"}
+                  description={<ul style={{ margin: 0, paddingLeft: 16 }}>{sampleNotes.map((n, i) => <li key={i}>{n}</li>)}</ul>} />
+              )}
+            </div>
+          )}
+        </Space>
+      </ModalShell>
     </div>
   );
 }

@@ -11,6 +11,10 @@ export interface UiReportItem {
   id: string;
   subject_id: string;
   subject_name: string;
+  /** P1-5 裁定 A：报告重命名后的标题（run_record.title）。null/缺省 = 从未重命名，
+   *  显示回落 subject_name 快照（§14 自包含：用例删了历史名还在）。存储位由 lead 落（迁移 0113），
+   *  落好前后端才出这个键；缺省时前端按 null 处理，不编造。 */
+  title?: string | null;
   trigger: string;
   env_name: string | null;
   created_by_name: string | null;

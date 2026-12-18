@@ -260,6 +260,39 @@ export type DefectScene = {
   artifacts: DefectSceneArtifact[];
 };
 
+// ══════════════ 缺口⑧：第三方缺陷平台（后端 schemas.py 逐字对齐）══════════════
+// 后端 `defect_platform_list` / `defect_platform_config` / `defect_platform_sync`。
+// token 只进不出：配置响应里只有 configured 布尔，没有 token 字段。
+export type DefectPlatformOut = {
+  name: string;
+  label: string;
+  configured: boolean;
+};
+
+export type DefectPlatformList = { items: DefectPlatformOut[] };
+
+export type DefectPlatformConfigBody = {
+  project_id: string;
+  platform: string;
+  platform_url: string;
+  token: string;
+  project_key: string;
+};
+
+export type DefectPlatformConfigOut = {
+  project_id: string;
+  platform: string;
+  platform_url: string;
+  project_key: string;
+  configured: boolean;
+};
+
+export type DefectPlatformSyncOut = {
+  platform: string;
+  synced: number;
+  stub: boolean;
+};
+
 export type DefectListQuery = {
   project_id: string;
   current: number;
@@ -424,4 +457,15 @@ export const defectApi = {
   /** 导入（multipart，全有或全无；失败 details.errors 带 Excel 行号）。 */
   importDefects: (form: FormData) =>
     postForm<{ created: number; rows: number }>("/defects/import", form),
+
+  // ── 缺口⑧：第三方缺陷平台集成（后端 app/modules/defect/services.py 三服务）──────
+  /** 平台目录：注册表全量 + 本项目是否已配置（configured）。GET /defects/platforms。 */
+  platforms: (projectId: string) =>
+    get<DefectPlatformList>("/defects/platforms" + qs({ project_id: projectId })),
+  /** 配置平台连接（token 写入后不回显，响应只有 configured 布尔）。POST /defects/platforms/config。 */
+  platformConfig: (body: DefectPlatformConfigBody) =>
+    post<DefectPlatformConfigOut>("/defects/platforms/config", body),
+  /** 触发同步（一期 stub：接口完整、不发真 HTTP、synced 恒 0）。POST /defects/platforms/sync。 */
+  platformSync: (body: { project_id: string; platform: string }) =>
+    post<DefectPlatformSyncOut>("/defects/platforms/sync", body),
 };

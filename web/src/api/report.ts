@@ -1,7 +1,7 @@
 // 报告中心查询面（§11.4.15/§11.4.16）：列表 + 详情 + 单步明细。
 // 出参手写的原因与 api.ts 相同：后端 report_* 返回类型标注为 BaseModel，
 // OpenAPI 里 200 响应是 unknown（schema.d.ts 提不出行类型），入参 query 仍引生成物。
-import { del, get, post } from "./client";
+import { del, get, patch, post } from "./client";
 import type { operations } from "./schema";
 import type { Page } from "./api";
 
@@ -22,6 +22,9 @@ function qs(o: Record<string, unknown>): string {
 export interface ReportRow {
   id: string;
   subject_name: string;
+  // P1-5 裁定 A：重命名后的报告名（run_record.title）。null/缺省 = 从未重命名，显示回落
+  // subject_name 快照（§14 自包含）。存储位由 lead 落（迁移 0113），落好前后端才出这个键。
+  title?: string | null;
   subject_type: string;
   report_type: string;
   trigger: string;
@@ -65,9 +68,18 @@ export interface StepKnownIssue {
 }
 
 /** 详情（ReportGetOut）：summary_graph/steps/artifacts 全部来自执行时快照（§14 自包含）。 */
+/** P1-5 写面回执（ReportUpdateOut）：id + 改后的 title/hidden。调用方据此刷新列表。 */
+export interface ReportUpdateResult {
+  id: string;
+  title: string | null;
+  hidden: number;
+}
+
 export interface ReportDetail {
   id: string;
   subject_name: string;
+  // P1-5 裁定 A：重命名后的报告名（run_record.title）。null/缺省 = 从未重命名，回落 subject_name。
+  title?: string | null;
   subject_type: string;
   /** L-1：执行对象的 id，报告页据此把对象名链回用例/场景详情（shared/subjectRoute.ts）。
    *  列表行（ReportRow）**没有**这一格，也刻意不加——理由写在后端 `ReportGetOut` 的注释里：
@@ -78,6 +90,10 @@ export interface ReportDetail {
   env_id: string | null;
   env_name: string | null;
   created_by_name: string | null;
+  /** P1⑨：本次运行用的资源池（③ 落进 request_snapshot 的 id+名，report_services 从快照读）。
+   *  后端恒发这两键；没选池 = null，画「—」不编（诚实口径）。 */
+  resource_pool_id: string | null;
+  resource_pool_name: string | null;
   status: string;
   error: string | null;
   /** D422 归因列（shared/failure_kind.py 词表）。null = 未判定（含存量行）。 */
@@ -190,6 +206,15 @@ export const reportApi = {
   /** 报告详情：概要 + summary_graph 快照 + 步骤摘要 + 制品（资产删了也完整可读）。 */
   get: (projectId: string, runId: string) =>
     get<ReportDetail>("/reports/" + enc(runId) + "?project_id=" + enc(projectId)),
+
+  /** P1-5 裁定 D 写面（后端 execution/report_services.py::report_update，迁移 0113）：
+   *  重命名 = 只加 title（run_record 本体不可变，快照名仍在）；删除 = hidden=1 的隐藏投影，
+   *  **run_record 永不物理删，没有 DELETE 端点**。两个动作合一在一条 PATCH，给哪个改哪个；
+   *  都不给后端 422（不让人「点了个寂寞」还被当成功）。权限位 api:run:update。 */
+  update: (q: { project_id: string; run_id: string; title?: string | null; hidden?: 0 | 1 }) => {
+    const { run_id, ...body } = q;
+    return patch<ReportUpdateResult>("/reports/" + enc(run_id), body);
+  },
 
   /** 单步明细：row_no=0 为节点整体行；数据集步按行取明细传具体 row_no。 */
   stepDetail: (q: Pick<StepDetailQuery, "project_id" | "step_key"> & { run_id: string; row_no?: number }) => {

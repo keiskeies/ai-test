@@ -313,6 +313,45 @@ export function withDays(filters: ReportFilter[], days: number): ReportFilter[] 
   return [...rest, { field: TIME_FILTER_FIELD, op: "days", value: days }];
 }
 
+// ── G30 企业邮件报告（report_email_services.py 为准，W2 dev-report）────────────────
+//
+// 三入口：预览（GET，只读，缺内容位降级 200+note 不 403）/ 测试发送（POST，真发，
+// stub 恒 sent=False）/ 定时发送（http=None，只给 schedule 派发，前端不直连）。
+// 诚实口径：stub 模式每条回执 sent=False + error=「stub 模式未真实发送」，绝不谎称
+// 「发送成功」；率值分母 0 是 None，后端 _fmt_rate 画「算不出」，前端不碰这个字符串。
+// 渠道类型中文名进 shared/reportEmailVocab.ts（词表纪律），这里不各写一份。
+
+/** 预览出参：服务端按已存定义现算现渲染的 Markdown 正文（调用方递不进正文）。 */
+export interface ReportEmailPreviewOut {
+  project_id: string;
+  definition_id: string;
+  markdown: string;          // 渲染好的邮件正文；缺内容位降级时为空串
+  days: number | null;       // 时间窗天数；拿不到 = null（不画 0）
+  scanned: number;           // 服务端扫到的行数；「共 N 行」只认这个
+  caliber_version: string;   // 口径版本（空串 = 没取到，不装知道）
+  note: string;              // 降级说明（缺内容位/未出数）；ok 恒真的诚实口径靠它
+}
+
+/** 单渠道回执（与后端 ChannelSendResult 同形）。sent=真的走了发送动作；stub 下恒 False。 */
+export interface ChannelSendResult {
+  channel_id: string;
+  name: string;
+  type: string;              // WEBHOOK/DINGTALK/WECOM/FEISHU/EMAIL；翻名走 shared 词表
+  sent: boolean;             // stub 恒 false——没发就不许谎称发了
+  ok: boolean;
+  latency_ms: number;
+  error: string | null;      // 失败原因原话；stub 下是「stub 模式未真实发送」
+  raw: string | null;
+}
+
+/** 测试发送出参：逐渠道如实回执；stub=True 时 results 里每条 sent 恒 False。 */
+export interface ReportEmailTestSendOut {
+  project_id: string;
+  definition_id: string;
+  stub: boolean;             // 是否 stub 模式（缺省 true，TP_REPORT_EMAIL_STUB=0 才关）
+  results: ChannelSendResult[];
+}
+
 export const analysisApi = {
   caseTrend: (projectId: string, days = 30) =>
     get<CaseTrendOut>("/analysis/case-trend" + qs({ project_id: projectId, days }), { silent: true }),
@@ -364,4 +403,14 @@ export const analysisApi = {
   snapshotCompare: (projectId: string, leftId: string, rightId: string) =>
     post<SnapshotCompareOut>("/analysis/report-history/compare",
       { project_id: projectId, left_id: leftId, right_id: rightId }),
+  // G30 企业邮件报告两枚 HTTP 腿（定时发送 http=None 只给 schedule，前端不直连）。
+  /** 预览邮件正文：GET，只读；缺内容位后端降级 200+note（不 403），前端画说明条。 */
+  reportEmailPreview: (projectId: string, definitionId: string) =>
+    get<ReportEmailPreviewOut>("/analysis/report-definitions/" + enc(definitionId)
+      + "/email-preview" + qs({ project_id: projectId }), { silent: true }),
+  /** 测试发送：POST，按点名的渠道真发一次带「测试」横幅的正文；stub 下不真发如实回执。 */
+  reportEmailTestSend: (projectId: string, definitionId: string, channelIds: string[]) =>
+    post<ReportEmailTestSendOut>("/analysis/report-definitions/" + enc(definitionId)
+      + "/email-test-send", { project_id: projectId, definition_id: definitionId,
+        channel_ids: channelIds }),
 };

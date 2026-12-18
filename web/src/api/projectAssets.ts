@@ -20,9 +20,20 @@ export type ScriptRow = {
   content: string;
   enabled: boolean;
   version: number;
+  /** D639 P1：标签（无标签 = []）。 */
+  tags: string[];
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
+};
+
+/** D639 P1：公共脚本调试运行结果（受限沙箱 exec 的回包）。 */
+export type ScriptDebugResult = {
+  ok: boolean;
+  vars: Record<string, unknown>;
+  logs: string[];
+  error: string | null;
+  truncated: boolean;
 };
 
 function qs(q: Record<string, unknown>): string {
@@ -55,12 +66,18 @@ export const projectAssetsApi = {
   scripts: (projectId: string, opts: { keyword?: string; filter?: string } = {}) =>
     get<{ items: ScriptRow[] }>("/public-scripts" + qs({ project_id: projectId, ...opts })),
   createScript: (body: { project_id: string; name: string; description?: string | null;
-                         language?: string; content: string; enabled?: boolean }) =>
+                         language?: string; content: string; enabled?: boolean;
+                         tags?: string[] }) =>
     post<ScriptRow>("/public-scripts", body),
   updateScript: (id: string, body: { project_id: string; name?: string;
                                      description?: string | null; language?: string;
-                                     content?: string; enabled?: boolean }) =>
+                                     content?: string; enabled?: boolean;
+                                     tags?: string[] }) =>
     patch<ScriptRow>("/public-scripts/" + enc(id), { ...body, script_id: id }),
+  /** D639 P1：调试运行（喂输入变量 → 看变量增量/日志/错误；不落库）。 */
+  debugScript: (id: string, body: { project_id: string; ctx_vars?: Record<string, unknown> }) =>
+    post<ScriptDebugResult>("/public-scripts/" + enc(id) + "/debug",
+      { ...body, script_id: id }),
   deleteScript: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/public-scripts/" + enc(id) + "/delete",
       { project_id: projectId, script_id: id }),

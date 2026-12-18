@@ -52,6 +52,23 @@ export type ItemPage = { items: ItemRow[]; total: number | null };
 
 export type CopyResult = { ok: boolean; case_id: string; num: number; name: string };
 
+/** 就地编辑入参（缺口④）：全字段可空 = 不改；_set 三态哨兵区分「没传」与「清空」。
+ *  与后端 publiccase.schemas.ItemUpdateIn 逐字段镜像（source_* / added_by 不可编辑，故不在此列）。 */
+export type ItemUpdateBody = {
+  project_id: string;
+  case_name?: string;
+  priority?: string;
+  description?: string | null;
+  description_set?: boolean;
+  precondition?: string | null;
+  precondition_set?: boolean;
+  steps?: PublicCaseStep[];
+  remark?: string | null;
+  remark_set?: boolean;
+  case_status?: string;
+  tags?: string[];
+};
+
 function qs(q: Record<string, unknown>): string {
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(q)) {
@@ -90,6 +107,12 @@ export const publicCaseApi = {
     post<ItemRow>("/public-libraries/" + enc(libraryId) + "/items", body),
   copyItem: (itemId: string, body: { project_id: string; item_id: string }) =>
     post<CopyResult>("/public-cases/" + enc(itemId) + "/copy", body),
+  /** 就地编辑一条库快照（缺口④，仅归属项目成员）。 */
+  updateItem: (itemId: string, body: ItemUpdateBody) =>
+    patch<ItemRow>("/public-cases/" + enc(itemId), { ...body, item_id: itemId }),
+  /** 从库移除一条快照（缺口④，仅归属项目成员；已复制的用例不受影响）。 */
+  deleteItem: (itemId: string, projectId: string) =>
+    del<{ ok: boolean }>("/public-cases/" + enc(itemId), { project_id: projectId, item_id: itemId }),
   projectCases: (projectId: string) =>
     get<{ items: FunctionalCasePick[]; total: number | null }>(
       "/functional-cases" + qs({ project_id: projectId, size: 200 })),

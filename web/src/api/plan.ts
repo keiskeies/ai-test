@@ -357,6 +357,9 @@ export type PlanCasesByTypeQuery = {
    *  省略 = 全量：分页与总数都在服务端算，所以这一维不能由前端在已加载的一页里筛——
    *  那样「共 N 条」说的是全量、表格画的是子集，两套真相同一屏。 */
   mine_only?: boolean;
+  /** 缺口①（2026-12-17）：功能用例页签的模块子树过滤。只对 type=functional 有意义，
+   *  其余类型后端忽略（见 PlanCasesByTypeIn 注释）。前端只在功能页签渲染模块入口。 */
+  module_id?: string;
   current: number;
   size: number;
 };
@@ -556,6 +559,52 @@ export type PlanFunctionalHistoryQuery = {
   project_id: string;
   current: number;
   size: number;
+};
+
+/** 计划评论（缺口②，2026-12-17）：两层嵌套，形状与 functional.ts CaseComment 同族
+ *  （仓里第四份评论类型）。差别只有父指针：计划评论挂 plan_id，不挂 case_id。
+ *  手写镜像后端 schemas.PlanCommentOut（testplan/schemas.py），理由同 CaseComment：
+ *  返回标注是 BaseModel 不进 OpenAPI，手写才不会静默漂移。 */
+export type PlanComment = {
+  id: string;
+  plan_id: string;
+  parent_id: string | null;
+  content: string;
+  reply_user_id: string | null;
+  reply_user_name: string | null;
+  created_by: string;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  children: PlanComment[];
+};
+
+/** 跨计划报告中心行（缺口③，2026-12-17）：报告头 + 所属计划名 + 创建人姓名。
+ *  手写镜像后端 schemas.PlanReportCrossRowOut（testplan/schemas.py），理由同 PlanComment：
+ *  返回标注是 BaseModel 不进 OpenAPI，手写才不会静默漂移。七个计数 + 两率与
+ *  PlanReportListRowOut 同族（同一份 _report_row 纯函数投影）。 */
+export type PlanReportCrossRow = {
+  id: string;
+  project_id: string;
+  plan_id: string;
+  plan_name: string | null;
+  name: string;
+  status: string;
+  total: number;
+  passed: number;
+  failed: number;
+  cancelled: number;
+  fake_error: number;
+  executed: number;
+  executing: number;
+  not_executed: number;
+  pass_rate: number;
+  execute_rate: number;
+  summary: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  created_at: string | null;
+  updated_at: string | null;
 };
 
 export const planApi = {
@@ -820,4 +869,36 @@ export const planApi = {
    *  内容是生成报告时的快照明细，item_count = 实际导出的明细行数（≠ 计划当前关联数）。 */
   exportReport: (reportId: string, projectId: string) =>
     get<PlanReportExport>("/plan-reports/" + enc(reportId) + "/export?project_id=" + enc(projectId)),
+
+  // ── 计划评论（缺口②，2026-12-17）──
+  // 形状照 functional.ts 的 comments/addComment/updateComment/deleteComment 同族
+  // （仓里第四份评论 API）。计划评论只挂 plan_id，不像功能用例评论带 case_id。
+  // perm：读 testplan:plan:read、写 testplan:plan:comment（后端新开位，零迁移生效）。
+  comments: (projectId: string, planId: string) =>
+    get<{ items: PlanComment[]; total: number }>("/plans/" + enc(planId) + "/comments"
+      + qs({ project_id: projectId })),
+  addComment: (projectId: string, planId: string, content: string, parentId?: string | null) =>
+    post<PlanComment>("/plans/" + enc(planId) + "/comments",
+      { project_id: projectId, plan_id: planId, content, parent_id: parentId ?? null }),
+  updateComment: (projectId: string, commentId: string, content: string) =>
+    patch<PlanComment>("/plan-comments/" + enc(commentId),
+      { project_id: projectId, comment_id: commentId, content }),
+  deleteComment: (projectId: string, commentId: string) =>
+    post<{ ok: boolean }>("/plan-comments/" + enc(commentId) + "/delete",
+      { project_id: projectId, comment_id: commentId }),
+
+  // ── 跨计划报告中心（缺口③，2026-12-17）──
+  // GET /plan-reports：列本项目所有计划的报告（不挂 plan_id）。三个筛选项全可空
+  // （= 不过滤）；perm testplan:report:read。行带 plan_name + created_by_name（后端一次批量解析）。
+  reportCrossList: (projectId: string, opts?: {
+    current?: number; size?: number; name?: string; testPlanName?: string; creator?: string;
+  }) =>
+    get<Page<PlanReportCrossRow>>("/plan-reports?" + qs({
+      project_id: projectId,
+      current: opts?.current ?? 1,
+      size: opts?.size ?? 50,
+      name: opts?.name,
+      test_plan_name: opts?.testPlanName,
+      creator: opts?.creator,
+    })),
 };

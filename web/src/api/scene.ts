@@ -79,6 +79,27 @@ export type RerunFailedOut = {
   not_rerun_skipped: number;
 };
 
+// P1④ 场景变量导入导出（生成物未重跑前手写补，与 RerunFailed* 同款约定；字段与后端
+// schemas.ScenarioVariable* 逐字一致）。本仓变量是 variables/var_types 两列 dict，类型特有
+// 配置打包进 value（COUNTER/RANDOM 的 start:end:increment:format），不是 MS 独立字段——
+// 所以导出每项只有 type/name/value/description 四个键。
+export type ScenarioVariableItem = {
+  type: string;   // CONSTANT / LIST / COUNTER / RANDOM（CSV 不导）
+  name: string;
+  value: string;  // 原样（打包串不拆）；敏感键导出为 "***"
+  description: string;  // 本仓无存储位，如实空串
+};
+export type ScenarioVariableExportOut = {
+  variables: ScenarioVariableItem[];
+  exported: number;
+  notes: string[];
+};
+export type ScenarioVariableImportOut = {
+  updated: { id: string; version: number; variables: Record<string, string>; var_types: Record<string, string> };
+  merged: number;
+  notes: string[];
+};
+
 type ListQuery = operations["get_scenario_list_api_v1_scenarios_get"]["parameters"]["query"];
 type ReferencesQuery = operations["get_scenario_references_api_v1_scenario_references_get"]["parameters"]["query"];
 
@@ -139,6 +160,11 @@ export type ScenarioExportOut = {
   exported: number;
   notes: string[];
 };
+
+// P1⑥ 场景 JMX 导出（手写镜像，字段名与后端 schemas.ScenarioJmxExportIn/Out 逐字一致）。
+// jmx = JMeter .jmx 文本（XML 字符串）；只导 HTTP 主干，其余 kind 逐条点名降级在 notes。
+export type ScenarioJmxExportIn = { project_id: string; scenario_ids?: string[] | null };
+export type ScenarioJmxExportOut = { jmx: string; exported: number; notes: string[] };
 
 // D274 场景导入（手写镜像，字段名与后端 schemas.ScenarioImportIn/Out 逐字一致）。
 // 导入只吃本平台导出的 JSON 快照（export 的回灌对手方）；导出文件里的 scenario_id /
@@ -289,19 +315,45 @@ export const sceneApi = {
   batchCopy: (body: ScenarioBatchIn & { module_id?: string | null; target_project_id?: string | null }) =>
     post<{ ok: boolean; created: number; names: string[] }>("/scenario-batch-copy", body),
 
-  /** D258：批量执行（预检全有或全无；投递逐条，failed[] 逐条回报——不能拿勾选数冒充已启动数）。 */
-  batchRun: (body: ScenarioBatchIn & { env_id?: string | null }) =>
+  /** D258：批量执行（预检全有或全无；投递逐条，failed[] 逐条回报——不能拿勾选数冒充已启动数）。
+   *  P1③：fail_fast（失败停止 run 级覆写）+ resource_pool_id（本次运行选资源池）走 request_snapshot 通道。 */
+  batchRun: (body: ScenarioBatchIn & {
+    env_id?: string | null; fail_fast?: boolean | null; resource_pool_id?: string | null;
+  }) =>
     post<{ ok: boolean; run_ids: string[]; failed: { scenario_id: string; code: string; message: string }[] }>(
       "/scenario-batch-run", body),
+
+  /** W2：批量编辑（可见性 / 版本三态 / 标签增删）。标签是增删不是覆盖；空更新后端 422。 */
+  batchUpdate: (body: ScenarioBatchIn & {
+    project_public?: boolean;
+    version_id?: string | null;
+    version_set?: boolean;
+    tags_add?: string[];
+    tags_remove?: string[];
+  }) => post<{ ok: boolean; affected: number }>("/scenario-batch-update", body),
 
   /** 导出备份（D74，§11.4.8 批量条）：ids 传了只导这几条；缺省 = 项目内全部非回收可见场景。
    *  D274 起导出可回灌：用 import 把同一份 JSON 导成本项目的新场景（id 重新生成）。 */
   export: (body: ScenarioExportIn) => post<ScenarioExportOut>("/scenario-export", body),
 
+  /** P1⑥ 场景 JMX 导出：ids 传了只导这几条；缺省 = 全量。产出 JMeter JMX 文本（只导 HTTP 主干，
+   *  其余 kind 逐条点名降级在 notes）。与 export 同口径（勾选/全量、重复 422、缺失 404）。 */
+  exportJmx: (body: ScenarioJmxExportIn) => post<ScenarioJmxExportOut>("/scenario-jmx-export", body),
+
   /** D274：导入本平台导出的场景快照。逐条重新校验（有任何一条不合法整批 422、不写入）；
    *  重名自动加「 (导入)」后缀，模块/环境在目标项目不存在时清空——回包逐项如实报。 */
   import: (body: { project_id: string; scenarios: ScenarioImportEntry[] }) =>
     post<ScenarioImportOut>("/scenario-import", body),
+
+  /** P1④：导出场景变量（场景级 JSON）。每项 {type,name,value,description}；敏感值已降级 ***，
+   *  CSV 变量不导（值在数据集不在变量）。notes 如实报降级/跳过数。 */
+  variableExport: (body: { project_id: string; scenario_id: string }) =>
+    post<ScenarioVariableExportOut>("/scenario-variable-export", body),
+
+  /** P1④：导入场景变量（场景级覆写）。同 name 覆写、新 name 追加；敏感键已存在保留旧值；
+   *  带 version 乐观锁（不匹配 409）。坏输入整批 422 零写入。 */
+  variableImport: (body: { project_id: string; scenario_id: string; version: number; variables: ScenarioVariableItem[] }) =>
+    post<ScenarioVariableImportOut>("/scenario-variable-import", body),
 
   /** 引用检测：某用例/接口定义被哪些未回收场景引用（含命中步骤 key）。 */
   references: (q: ReferencesQuery) =>

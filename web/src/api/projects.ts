@@ -100,7 +100,8 @@ export const projectsApi = {
 
   get: (projectId: string) => get<ProjectRow>("/projects/" + enc(projectId)),
 
-  create: (body: { name: string; description?: string | null }) =>
+  /** organization_id 可选（D269）：未选 = 后端落默认组织；显式选了非成员组织后端 403。 */
+  create: (body: { name: string; description?: string | null; organization_id?: string | null }) =>
     post<ProjectRow>("/projects", body),
 
   update: (projectId: string, body: { name?: string; description?: string | null; archived?: boolean }) =>

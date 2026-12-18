@@ -179,6 +179,56 @@ export interface UiCaseImportCommitOut {
   notes: string[];
 }
 
+// ── P0-1 元素库导入导出（镜像上面 D679 那组，同「手写补形状」约定）────────────────
+/** 导出回执（UiElementExportOut）：elements 是逐条只读快照（定位器逐字）。 */
+export interface UiElementExportOut {
+  elements: Record<string, unknown>[];
+  exported: number;
+  notes: string[];
+}
+/** 一条待导入元素（UiElementImportEntry）= 导出快照里**可写的子集**，逐字对齐。 */
+export interface UiElementImportEntry {
+  name: string;
+  locator_type: string;
+  locator: string;
+  module_id?: string | null;
+  comment?: string | null;
+  project_public?: boolean;
+}
+/** 导入入参（UiElementImportIn）：预览与提交**同一份形状发两次**，两段不可能分叉。 */
+export interface UiElementImportBody {
+  project_id: string;
+  elements: UiElementImportEntry[];
+  module_id?: string | null;
+  module_set?: boolean;
+}
+/** 预览的逐条判定（UiElementImportPreviewItem）。元素没有 invalid/issues（定位器词表
+ *  在入口就挡了），所以比用例那组少 invalid/issues/warnings/unknown_element_ids。 */
+export interface UiElementImportPreviewItem {
+  index: number;
+  name: string;
+  target_name: string;
+  exists: boolean;
+  exists_recycled: boolean;
+  module_cleared: boolean;
+}
+export interface UiElementImportPreviewOut {
+  new_count: number;
+  conflict_count: number;
+  items: UiElementImportPreviewItem[];
+  notes: string[];
+}
+/** 提交回执（UiElementImportCommitOut）。**没有 ok 这个键**：元素导入没有「文件不合法」
+ *  整批拒绝分支（唯一入口是定位器词表，那是 422 不是逐条判定）。 */
+export interface UiElementImportCommitOut {
+  imported: number;
+  element_ids: string[];
+  names: string[];
+  renamed: Record<string, string>[];
+  cleared_modules: string[];
+  notes: string[];
+}
+
 export const uiApi = {
   /** 元素列表（recycled=true 只看回收站；used_by=未回收 UI 用例引用数，与删除拦截同源；
    *  页码模式带 current+size，与 cursor 互斥；
@@ -238,6 +288,30 @@ export const uiApi = {
    */
   copyElement: (elementId: string, body: Record<string, unknown>) =>
     post<UiElementOut>("/ui-elements/" + enc(elementId) + "/copy", body),
+
+  /**
+   * P0-1 导出元素为快照 JSON（读类动作，后端函数体零写库）。
+   * `elementIds` 省略 = 项目内全部非回收**且对调用者可见**的元素，所以这一腿**整键不发**
+   * 而不是发空数组——空数组会被读成「勾了 0 条」，与「没勾 = 全量」是两件事。
+   * 条数只认回执里的 exported（服务端数出来的），界面不许拿本地行数冒充。
+   */
+  exportElements: (projectId: string, elementIds?: string[]) =>
+    post<UiElementExportOut>("/ui-element-export",
+      { project_id: projectId, ...(elementIds ? { element_ids: elementIds } : {}) }),
+
+  /**
+   * P0-1 元素导入第一步（只读预览）：把文件摊开逐条判定，**不合法也照样 200 摊开**。
+   * 权限位是 `ui:element:create` 而不是 `:read`（吃一个导入文件本身就是打算建东西），
+   * 所以这一刀与 commit 同位——否则会出现「能预览但不能导入」。
+   */
+  importElementsPreview: (body: UiElementImportBody) =>
+    post<UiElementImportPreviewOut>("/ui-element-import-preview", body),
+
+  /** P0-1 元素导入第二步（唯一写点，整批一事务）：撞名自动加后缀、模块不在本项目则清空，
+   *  回包逐项点名。 */
+  importElementsCommit: (body: UiElementImportBody) =>
+    post<UiElementImportCommitOut>("/ui-element-import-commit", body),
+
 
   /** UI 用例列表（最近结果读冗余列，不 N+1 查 run_record；updated_by_name 同元素列表）。 */
   listCases: (q: CaseListInput) =>
