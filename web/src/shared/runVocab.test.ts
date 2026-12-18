@@ -180,7 +180,7 @@ describe("计划展示态/关联结果词表与后端 testplan/schemas.py 元组
 
   it("_plan_display 现算的每个返回字面量，PLAN_DISPLAY 都有文案（产出口漂移先红这里）", () => {
     const svcSrc = readFileSync(join(HERE, "../../../backend/app/modules/testplan/services.py"), "utf8");
-    const fn = svcSrc.match(/def _plan_display[\s\S]*?\n(?=\ndef |\n# |$)/);
+    const fn = svcSrc.match(/def _plan_display[\s\S]*?\r?\n(?=\r?\ndef |\r?\n# |$)/);
     if (!fn) throw new Error("后端 services.py 里找不到 _plan_display——产出口改名了，测试要跟进");
     const returned = [...fn[0].matchAll(/return "([a-z_]+)"/g)].map((x) => x[1]);
     expect(returned.length, "没抠到 _plan_display 的返回字面量，测试本身失效了").toBeGreaterThanOrEqual(4);

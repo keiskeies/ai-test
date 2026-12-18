@@ -97,6 +97,8 @@ export const SUBJECT_TYPES: Record<string, { label: string; color: TagProps["col
   api_case: { label: "用例", color: "cyan" },
   scenario: { label: "场景", color: "purple" },
   ui_case: { label: "UI 用例", color: "green" },
+  // MeterSphere 复刻 W1：UI 场景实体（多步骤合一执行一份报告），与 ui_case 两条资产轴。
+  ui_scenario: { label: "UI 场景", color: "geekblue" },
   adb_case: { label: "ADB 用例", color: "volcano" },
 };
 

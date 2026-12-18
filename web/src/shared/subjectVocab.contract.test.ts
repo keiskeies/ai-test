@@ -116,7 +116,8 @@ describe("subject_type 三簇：前端抄本与后端权威集合相等（D364�
     // D340 起 A 簇（计划权威）是六类（加 perf_case 进计划读侧；§173.2 压测只写 perf_run）。
     expect(A_PLAN.length).toBe(6);
     expect(R_REF.length).toBe(3);
-    expect(E_PATTERN.length).toBe(5);
+    // W1（MeterSphere 复刻）：execution SUBJECT_TYPE_PATTERN 加 ui_scenario（UI 场景实体）= 6。
+    expect(E_PATTERN.length).toBe(6);
     // 三簇互不相等＝不许并成一个权威的实证（若哪天真的相等，这条红，说明可以合并了）
     expect(new Set([...A_PLAN].filter((x) => E_PATTERN.includes(x))).size).toBeLessThan(A_PLAN.length);
     expect(new Set([...A_PLAN].filter((x) => R_REF.includes(x))).size).toBeLessThan(A_PLAN.length);
