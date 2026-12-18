@@ -117,6 +117,30 @@ def run_ui_case_task(run_id: str, actor: dict | None = None) -> str:
 
 
 @celery_app.task(name="adb_case.run", acks_late=False)
+@celery_app.task(name="ui_scenario.run", acks_late=False)
+def run_ui_scenario_task(run_id: str, actor: dict | None = None) -> str:
+    """领取并执行一个 UI 场景 run（MeterSphere 复刻 W1）。返回值只是投递回执；真相以库里
+    run 行为准。
+
+    与 ui_case.run 同款纪律：_boot() 先装配 REGISTRY，`asyncio.run` 桥接 async 执行体，
+    ui_test 的 import 在协程体内（模块级 import ui_test 会破 test_worker 的结构钉与
+    「web 进程不加载执行模块」的实测前提）。并发闸同 ui_case.run（debug_services 内按
+    事件循环缓存，solo 池下每任务一个新 loop）。任务名与 debug_services.
+    UI_SCENARIO_RUN_TASK_NAME 逐字相等（跨模块键，test 钉两处同步）。
+    """
+    _boot()
+
+    async def _go() -> None:
+        from app.core.eventbus import init_bus
+        from app.modules.ui_test.debug_services import amain_scenario_run
+
+        init_bus()  # 每循环重 init：连接池绑死首次使用的 loop（同 run_scenario_task 注释）
+        await amain_scenario_run(run_id, actor=actor)
+
+    asyncio.run(_go())
+    return run_id
+
+
 def run_adb_case_task(run_id: str, actor: dict | None = None) -> str:
     """领取并执行一个 ADB 用例 run（1D T7）。返回值只是投递回执；真相以库里 run 行为准。
 
@@ -180,31 +204,33 @@ def run_schedule_fire(task_id: str) -> dict:
 
 
 @celery_app.task(name="perf_case.run", acks_late=False)
-def run_perf_case_task(project_id: str, case_id: str, actor: dict | None = None) -> dict:
-    """领取并执行一个性能用例 run（D366 perf_case 进定时）。返回执行回执 dict。
+def run_perf_case_task(project_id: str, case_id: str, actor: dict | None = None,
+                       run_id: str | None = None) -> dict:
+    """领取并执行一个性能用例 run（D366 perf_case 进定时；W1 异步化改认领预建行）。返回回执 dict。
 
     与 scenario.run / ui_case.run / adb_case.run 同款纪律：_boot() 装配 REGISTRY，
     `asyncio.run` 桥接 async 执行体，performance 的 import 写在协程体内（模块级 import
     会把 httpx/perf runner 整条依赖链拖进 worker 模块加载，破 test_execution_worker 的
     结构钉与「web 进程不加载执行模块」的实测前提）。
 
-    与三个 sibling 的两点差异（都在 amain_perf_case 里）：
-    ① 不领已建的 run_id——perf 没有前置 run 行，PerfRun 在任务体内 new_id() 落，
-       故签名是 (project_id, case_id, actor)；
-    ② 不重 init_bus()——run_load / _persist_run 纯 DB + httpx，不发总线事件，
-       bus 的 redis 连接池绑死首用 loop 的坑与它无关（sibling 都发事件才需要重 init）。
-    执行体自身不抛：用例缺失/回收的静默跳过语义在 amain_perf_case（返回 ok=False 回执），
+    异步化后与 sibling 同款：**run 行由派发方预建成 queued，worker 领 run_id 认领**
+    （amain_perf_case 里 queued→running→终态，非 queued 直接退）。签名多出 run_id；
+    bus 每个循环重 init——取消旗标走 eventbus（perf_stop_signal_factory 读 redis），
+    而 redis 连接池绑死首用 loop，solo 池每任务一个 asyncio.run，复用旧 bus 会炸
+    "attached to a different loop"（同 run_scenario_task 的坑）。
+    执行体自身不抛：认领失败/用例回收的静默跳过语义在 amain_perf_case（返回 ok=False 回执），
     这里 try 只兜装配层炸穿（DB 全断）——solo 池不记红账，真相在 perf_run 与回执里。
     """
     _boot()
 
     async def _go() -> dict:
+        from app.core.eventbus import init_bus
         from app.modules.performance.services import amain_perf_case
 
-        return await amain_perf_case(project_id, case_id, actor=actor)
+        init_bus()  # 每循环重 init：取消旗标走 redis，连接池绑死首用 loop（同 run_scenario_task）
+        return await amain_perf_case(project_id, case_id, actor=actor, run_id=run_id)
 
     try:
         return asyncio.run(_go())
     except Exception as e:
         return {"ok": False, "reason": "执行异常：" + type(e).__name__ + ": " + str(e)[:180]}
-

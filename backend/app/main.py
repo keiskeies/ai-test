@@ -78,6 +78,12 @@ _SERVICE_MODULES = (
     "app.modules.iam.quota_services",
     "app.modules.iam.services",
     "app.modules.iam.user_services",
+    # G24（W2 dev-auth）：认证源配置面（LDAP/CAS/OIDC/OAuth2 提供者 CRUD + 登录入口开关 +
+    # 公开 GET /auth/login-options）。一期适配器是 stub（authenticate 零外呼），见 iam/auth_providers.py。
+    "app.modules.iam.auth_provider_services",
+    # G30（W2 dev-report）：企业邮件报告编排（报表定义/快照数据 → Markdown 摘要 → 预览/测试发送/定时发送）。
+    # 一期 stub（TP_REPORT_EMAIL_STUB 缺省 "1" 不真发），定时发送经 schedule 的 report_email 主体派发。
+    "app.modules.analysis.report_email_services",
     # D37（1G）：自定义角色服务面（§11.4.21 从模板复制 + 权限菜单树裁剪 + 引用检测删除）。
     "app.modules.iam.role_services",
     "app.modules.model_cfg.services",
@@ -88,6 +94,8 @@ _SERVICE_MODULES = (
     # D74（1G）：场景导出备份（scenario_export → 只读快照；HTTP 面照 api_export 的路径风格）。
     "app.modules.scenario.export_services",
     "app.modules.scenario.import_services",
+    # P1④：场景变量导入导出（场景级 JSON；敏感降级 + CSV 不导 + 敏感键不覆写）。
+    "app.modules.scenario.variable_services",
     "app.modules.scenario.module_services",
     "app.modules.scenario.services",
     # composition 层：三路搜索正向读领域模型（契约 1 的正解）

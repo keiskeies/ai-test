@@ -268,6 +268,45 @@ EXPECT: dict[str, list[str]] = {
     # 列的存在由那两张列钉（tests/test_d183_plan_crud.py、test_d183_plan_status.py）的
     # 真库反射断言判；不建索引 / 零外键是这条迁移实写的形状，没有独立判据。
     "0109": [],
+    # 0110 W1 P0-6：新建 `ui_scenario`（UI 场景实体，多步骤组合+环境+变量，一次执行一份报告）。
+    # 建表走本脚本的「表」那条腿 ⇒ 点名这一张。零索引（除主键/唯一键）零外键，读路径都是
+    # 「拿 project_id 取整页再过滤」或「按主键取整行」，唯一键已覆盖 project_id 前缀。
+    "0110": ["ui_scenario"],
+    # 0111：perf 异步化与报告补齐（D590/D592/D605，设计 §48/§54）。纯加四列
+    # （perf_run.request_stats/error_log/config_snapshot + perf_case.executor_kind），
+    # 零新表、零索引、零外键、零回填 ⇒ 空清单，与 0109/0108 同款：列那条腿由 alembic
+    # 渲染 up 的 DDL 现算（`_effects`），不靠这里手抄。列的形状由
+    # tests/performance/test_perf_async_columns.py 的真库反射断言判。
+    "0111": [],
+    # 0112：缺口② 计划评论表 `plan_comment`（设计 §3.2 缺口②）。新建表、三根单列索引
+    # （project_id/plan_id/parent_id）、零外键、零回填 ⇒ 点名这一张表。列那条腿由 alembic
+    # 渲染 up 的 DDL 现算（`_effects`），EXPECT 只当交叉核对。表形状由
+    # tests/test_gap2_plan_comment.py 的真库反射断言判。
+    "0112": ["plan_comment"],
+    # 0113：run_record 加报告中心「重命名/删除=隐藏投影」两列（title/hidden，设计 §29/§38
+    # P1，跨域功能所以落统一 run_record）。纯加列、零新表、零索引、零外键、零回填 ⇒ 空清单，
+    # 与 0111/0109/0108 同款：列那条腿由 alembic 渲染 up 的 DDL 现算（`_effects`），不靠
+    # 这里手抄。列的形状由 web/src/pages/uiReports 的读面接线与后端报告列表 where hidden=0 判。
+    "0113": [],
+    # 0114：defect 表加第三方缺陷平台三列（platform/external_key/platform_status，缺口⑧，
+    # 设计 §4.4）。纯加列、零新表、零索引、零外键、零回填 ⇒ 空清单，与 0111/0113 同款：
+    # 列那条腿由 alembic 渲染 up 的 DDL 现算（`_effects`），不靠这里手抄。列的形状由
+    # tests/test_gap8_defect_platform.py 的真库反射断言判。
+    "0114": [],
+    # 0115：functional_case 加版本链两列（ref_id/is_latest）+ drop num 唯一约束
+    # （缺口⑥，设计 §4.5，对齐 MS：无 num 相关唯一约束）。加列 + 回填 + 删约束：
+    # 列那条腿由 alembic 渲染 up 的 DDL 现算，不靠这里手抄。约束删除与回填的真库
+    # 行为由 tests/test_gap6_case_version.py 判。
+    "0115": [],
+    # 0116：认证源（缺口 G24，设计 §4.3）—— app_user 加四列（source/external_id/phone/
+    # ldap_dn）+ 新建 auth_provider_config 表（系统级认证提供者配置）。加列那条腿由
+    # alembic 渲染 up 的 DDL 现算；建表那条腿点名这一张。列与表的真库反射断言由
+    # tests/test_w2_auth_providers.py 判。
+    "0116": ["auth_provider_config"],
+    # 0117（W2 dev-proj）：public_script 加 tags 列——纯加列，无新表，空清单（与 0111/0113 同款）。
+    "0117": [],
+    # 0118（W2 dev-proj）：项目编号配置表。
+    "0118": ["project_num_config"],
 }
 
 
