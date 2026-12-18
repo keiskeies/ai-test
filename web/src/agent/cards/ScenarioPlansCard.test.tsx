@@ -1,5 +1,7 @@
 // 候选场景卡组件测试。**渲染一律走 renderCard（kind 协议分派）**，不直接 import 组件——
 // 这样把 registry 分派摘掉时本文件必红（计划 T3 变异自证的反向钉：渲染真走协议而非 tool_name 硬编码）。
+// 文件尾另有「默认导出直挂」一组（测试债 debt-e，2026-12-19）：协议分派与组件本体各留一条边——
+// audit ① 只认测试文件对生产文件的**直接 import**，此前本组件没有这条边（在 84 名单里）。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "../cards"; // 内置渲染器注册副作用（每个测试文件独立模块表，注册只跑一次即够）
@@ -7,6 +9,7 @@ import { renderCard } from "./registry";
 import type { CardContext } from "./registry";
 import { PREVIEW_KEY_PREFIX, readPreviewEntry } from "./previewLink";
 import type { CardPayload, ScenarioPlansPayload } from "./types";
+import ScenarioPlansCard from "./ScenarioPlansCard";
 
 // antd 响应式观察器要 matchMedia，jsdom 没有（每个测试文件自己补）
 Object.defineProperty(window, "matchMedia", {
@@ -178,5 +181,44 @@ describe("ScenarioPlansCard · [保存为场景]（D264 接真）", () => {
     await waitFor(() => expect(onSaveScenarioPlan).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId("plan-saved")).toBeNull();
     expect(screen.getByTestId("plan-save-name")).toBeTruthy(); // 弹窗还开着，能改名重试
+  });
+});
+
+describe("ScenarioPlansCard · 默认导出直挂（测试债 debt-e）", () => {
+  // 上面的组走 renderCard 分派；这一组直挂组件本体，两条边各自立着：协议断在注册表，
+  // 组件断在本体。只保留其中一条，另一条的缺陷就没人接。
+  const direct = (payload: unknown, ctx: CardContext) =>
+    render(<ScenarioPlansCard payload={payload as ScenarioPlansPayload} ctx={ctx} />);
+
+  it("plans 不是数组：整卡画成空（不崩、不编一个方案出来）", () => {
+    direct({ kind: "scenario_plans", plans: "不是数组" }, { onUserMessage: () => undefined, busy: false });
+    expect(screen.getByTestId("scenario-plans-card")).toBeTruthy();
+    expect(screen.queryAllByTestId("plan-card")).toHaveLength(0);
+  });
+
+  it("缺 name/intent 的兜底：未命名方案 1/2、覆盖意图 —；缺 risks/env_hint 整段不画", () => {
+    direct({ kind: "scenario_plans", plans: [{}, {}] }, { onUserMessage: () => undefined, busy: false });
+    expect(screen.getByText("未命名方案 1")).toBeTruthy();
+    expect(screen.getByText("未命名方案 2")).toBeTruthy();
+    expect(screen.getAllByText("覆盖意图：—")).toHaveLength(2);
+    expect(screen.queryByText(/风险点：/)).toBeNull();
+    expect(screen.queryByText(/环境建议：/)).toBeNull();
+  });
+
+  it("点[选择]：回写「选择方案：」+ 方案名；busy 时钮 disabled 且有「等本轮结束」", () => {
+    const onUserMessage = vi.fn();
+    direct({ kind: "scenario_plans", plans: PAYLOAD.plans }, { onUserMessage, busy: false });
+    fireEvent.click(screen.getAllByTestId("plan-select")[0]);
+    expect(onUserMessage).toHaveBeenCalledTimes(1);
+    expect(onUserMessage.mock.calls[0][0]).toBe("选择方案：登录正路回归");
+
+    cleanup();
+    direct({ kind: "scenario_plans", plans: PAYLOAD.plans }, { onUserMessage, busy: true });
+    for (const btn of screen.getAllByTestId("plan-select")) {
+      expect((btn as HTMLButtonElement).disabled).toBe(true);
+    }
+    // 每张 plan-card 各有一条 busy 注记（两案并排 → 两条），逐条都该在
+    expect(screen.getAllByTestId("card-busy-note")).toHaveLength(2);
+    expect(screen.getAllByText("等本轮结束").length).toBeGreaterThanOrEqual(1);
   });
 });
