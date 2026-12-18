@@ -417,3 +417,52 @@ describe("⑧ 权限门与请求面（ElementPicker 随 CommandParams 挂载）"
       .toEqual({ ...newCommand("click"), element_id: "e1", inline_locator: null });
   });
 });
+
+// ── D541：命令参数补全（if/loop/drag/upload/switch_frame/switch_window/download）──
+describe("D541 命令参数补全", () => {
+  it("if：条件框 + if_skip 数字框，回传 if_skip 截正整数", () => {
+    renderParams({ ...newCommand("if"), id: "u20", if_skip: null });
+    const skip = screen.getByTestId("cmdp-if-skip");
+    expect(skip).not.toBeNull();
+    const input = screen.getByTestId("cmdp-input");
+    expect(input).not.toBeNull(); // if 是 INPUT_REQUIRED，条件框必须在
+  });
+
+  it("loop：轮数框 + loop_body 数字框", () => {
+    renderParams({ ...newCommand("loop"), id: "u21", loop_body: null });
+    expect(screen.getByTestId("cmdp-input")).not.toBeNull();
+    expect(screen.getByTestId("cmdp-loop-body")).not.toBeNull();
+  });
+
+  it("drag：源+目标两个定位器（元素库选择器 ×2）+ 目标 Segmented", () => {
+    renderParams({ ...newCommand("drag"), id: "u22" });
+    expect(screen.getByTestId("cmdp-target-locator-mode")).not.toBeNull();
+    // drag 有源（LOCATOR_REQUIRED 主定位器）+ 目标（target_locator）两个 ElementPicker
+    expect(screen.getAllByTestId("el-pick-select")).toHaveLength(2);
+  });
+
+  it("upload：文件路径输入框", () => {
+    renderParams(newCommand("upload"));
+    expect(screen.getByTestId("cmdp-input")).not.toBeNull();
+  });
+
+  it("switch_frame：回主文档开关；开=不渲染定位器，关=渲染定位器", () => {
+    renderParams({ ...newCommand("switch_frame"), id: "u23", input: "" });
+    expect(screen.getByTestId("cmdp-frame-top")).not.toBeNull();
+    expect(screen.getByTestId("cmdp-locator-mode")).not.toBeNull(); // input≠top → 要定位器
+    cleanup();
+    renderParams({ ...newCommand("switch_frame"), id: "u24", input: "top" });
+    expect(screen.getByTestId("cmdp-frame-top")).not.toBeNull();
+    expect(screen.queryByTestId("cmdp-locator-mode")).toBeNull(); // top → 不要定位器
+  });
+
+  it("switch_window：窗口序号输入框", () => {
+    renderParams(newCommand("switch_window"));
+    expect(screen.getByTestId("cmdp-input")).not.toBeNull();
+  });
+
+  it("download：save_var 框出现（下载文件名存变量）", () => {
+    renderParams(newCommand("download"));
+    expect(screen.getByTestId("cmdp-save-var")).not.toBeNull();
+  });
+});

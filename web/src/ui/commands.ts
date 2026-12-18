@@ -124,8 +124,8 @@ export const INSERTABLE_UI: readonly string[] = Object.keys(LABELS).filter((t) =
 //  下标非法一律返回等值新数组，绝不抛。签名不变——孪生测试与页面 import 一行不改。）——
 
 /** 新建一条命令底稿：id 留空由调用方用 nextId 分配；需要 input 的类型给空串占位；
- *  G05 扩展字段给 null 占位（if_skip/loop_body 由 CommandParams 的数字框填，
- *  drag 的第二定位器与主定位器同规矩走 null=未给）。 */
+ *  G05 扩展字段给 null 占位（if_skip/loop_body/drag 第二定位器由 CommandParams 的
+ *  对应控件填，D541 起这些控件已落地，null=未给）。 */
 export function newCommand(type: string): UiCommand {
   const cmd: UiCommand = {
     id: "", type, element_id: null, inline_locator: null,

@@ -13,6 +13,7 @@ import { Input, InputNumber, Segmented, Select, Space, Switch, Tooltip, Typograp
 import ElementPicker from "./ElementPicker";
 import {
   BLOCKED_1C, COMMAND_TYPES, ELEMENT_TYPES, INPUT_REQUIRED, LABELS, LOCATOR_REQUIRED,
+  MAX_LOOP_COUNT,
   type UiCommand,
 } from "./commands";
 
@@ -44,7 +45,10 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
   testIdPrefix?: string;
 }) {
   const t = cmd.type;
-  const hasLocatorType = (LOCATOR_REQUIRED as readonly string[]).includes(t);
+  // D541：switch_frame 不在 LOCATOR_REQUIRED，但进 iframe 时要定位器（input=top 回主文档才不要）。
+  // 主定位器区块按这个条件渲染，避免「校验要定位器、界面不渲染」的死锁。
+  const hasLocatorType = (LOCATOR_REQUIRED as readonly string[]).includes(t)
+    || (t === "switch_frame" && !(cmd.input as string | null)?.trim().toLowerCase().startsWith("top"));
   // 未给定位器时默认落在「元素库」一侧（空选择器比空表达式行更符合使用顺序）；
   // 给了 inline_locator（老数据）则如实显示就地定位态。
   const mode = cmd.inline_locator != null ? "inline" : "lib";
@@ -61,12 +65,21 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
           onChange={(nt: string) => {
             // 切类型 = 换一套字段：清掉不兼容的定位器/input 占位，绝不带着旧值装新命令
             const needsInput = (INPUT_REQUIRED as readonly string[]).includes(nt);
+            // D541：定位器/扩展字段按新类型是否消费来决定清不清（switch_frame 条件消费主定位器）。
+            const keepLoc = (LOCATOR_REQUIRED as readonly string[]).includes(nt) || nt === "switch_frame";
+            // 扩展字段只在目标类型消费时才写键（条件展开），不动其它类型的 toEqual 形状。
+            const ext: Partial<UiCommand> =
+              nt === "if" ? { if_skip: cmd.if_skip ?? null }
+                : nt === "loop" ? { loop_body: cmd.loop_body ?? null }
+                  : nt === "drag" ? { target_element_id: cmd.target_element_id ?? null, target_locator: cmd.target_locator ?? null }
+                    : {};
             onChange({
-              ...cmd, type: nt,
-              element_id: (LOCATOR_REQUIRED as readonly string[]).includes(nt) ? cmd.element_id : null,
-              inline_locator: (LOCATOR_REQUIRED as readonly string[]).includes(nt) ? cmd.inline_locator : null,
+              ...cmd, ...ext, type: nt,
+              element_id: keepLoc ? cmd.element_id : null,
+              inline_locator: keepLoc ? cmd.inline_locator : null,
               input: needsInput ? (typeof cmd.input === "string" ? cmd.input : "")
-                : (nt === "sleep" || nt === "scroll" ? cmd.input ?? null : null),
+                : (nt === "sleep" || nt === "scroll" || nt === "switch_window" || nt === "switch_frame"
+                  ? cmd.input ?? null : null),
             });
           }} />
         {cmd.id && (
@@ -159,6 +172,92 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
           截图命令无参数：制品会出现在运行详情的制品区（失败命令另有自动截图）。
         </Typography.Text>
       )}
+      {t === "switch_frame" && (
+        <Space wrap size={12} align="center">
+          <Tooltip title="打开时回主文档（不需要定位器）；关闭时要在上方定位要进入的 iframe 元素">
+            <Space size={6}>
+              <Switch data-testid={testIdPrefix + "-frame-top"} disabled={readOnly} size="small"
+                checked={(cmd.input as string | null)?.trim().toLowerCase() === "top"}
+                onChange={(v) => patch({ input: v ? "top" : "" })} />
+              <span>回主文档</span>
+            </Space>
+          </Tooltip>
+          {!((cmd.input as string | null)?.trim().toLowerCase() === "top") && (
+            <Typography.Text className="tp-text-sm" type="secondary">
+              在上方定位要进入的 iframe 元素；切进去后元素动作都作用在 frame 内。
+            </Typography.Text>
+          )}
+        </Space>
+      )}
+      {t === "switch_window" && (
+        <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+          placeholder="窗口序号（0 起整数）或 last，留空同 last"
+          value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+      )}
+      {t === "if" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Tooltip title="条件成立才执行后续命令；不成立时跳过其后 if_skip 条">
+            <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+              placeholder="条件表达式，如 {count{'}'} == 3"
+              value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+          </Tooltip>
+          <Tooltip title="条件不成立时跳过其后多少条命令（扁平数组上的分支长度）">
+            <InputNumber data-testid={testIdPrefix + "-if-skip"} disabled={readOnly} min={1} step={1}
+              addonBefore="不成立时跳过" addonAfter="条" style={{ width: 240 }}
+              value={cmd.if_skip ?? null}
+              onChange={(v) => patch({ if_skip: v == null ? null : Math.trunc(v) })} />
+          </Tooltip>
+        </Space>
+      )}
+      {t === "loop" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Tooltip title={"循环轮数：1-" + MAX_LOOP_COUNT + " 的整数，防死循环写进库"}>
+            <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+              placeholder={"轮数 1-" + MAX_LOOP_COUNT}
+              value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+          </Tooltip>
+          <Tooltip title="其后多少条命令构成循环体，每轮顺序执行一遍">
+            <InputNumber data-testid={testIdPrefix + "-loop-body"} disabled={readOnly} min={1} step={1}
+              addonBefore="循环体" addonAfter="条" style={{ width: 240 }}
+              value={cmd.loop_body ?? null}
+              onChange={(v) => patch({ loop_body: v == null ? null : Math.trunc(v) })} />
+          </Tooltip>
+        </Space>
+      )}
+      {t === "upload" && (
+        <Input data-testid={testIdPrefix + "-input"} disabled={readOnly}
+          placeholder="执行机本地文件路径（远程 worker 须在 worker 机器上存在）"
+          value={(cmd.input as string) ?? ""} onChange={(e) => patch({ input: e.target.value })} />
+      )}
+      {t === "drag" && (
+        <Space direction="vertical" size={6} style={{ width: "100%" }}>
+          <Typography.Text className="tp-text-sm" type="secondary">拖拽目标（拖到哪）</Typography.Text>
+          <Segmented data-testid={testIdPrefix + "-target-locator-mode"} disabled={readOnly}
+            value={cmd.target_locator != null ? "inline" : "lib"}
+            options={[{ value: "lib", label: "元素库" }, { value: "inline", label: "就地定位" }]}
+            onChange={(v) => {
+              if (v === "lib") patch({ target_element_id: cmd.target_element_id ?? null, target_locator: null });
+              else patch({ target_element_id: null, target_locator: cmd.target_locator ?? { type: "css", value: "" } });
+            }}
+          />
+          {cmd.target_locator != null ? (
+            <Space.Compact style={{ width: "100%" }}>
+              <Select data-testid={testIdPrefix + "-target-inline-type"} style={{ width: 120 }} disabled={readOnly}
+                value={cmd.target_locator.type} options={LOC_TYPE_OPTIONS}
+                onChange={(v: string) => patch({ target_locator: { type: v, value: cmd.target_locator?.value ?? "" },
+                  target_element_id: null })} />
+              <Input data-testid={testIdPrefix + "-target-inline-value"} style={{ width: "calc(100% - 120px)" }}
+                disabled={readOnly} placeholder="目标定位表达式，如 #drop-zone"
+                value={cmd.target_locator.value ?? ""}
+                onChange={(e) => patch({ target_locator: { type: cmd.target_locator?.type ?? "css",
+                  value: e.target.value }, target_element_id: null })} />
+            </Space.Compact>
+          ) : (
+            <ElementPicker value={cmd.target_element_id}
+              onPick={(id, el) => { patch({ target_element_id: id, target_locator: null }); onElementNames?.(el.name, id); }} />
+          )}
+        </Space>
+      )}
 
       <Space wrap size={12} align="center">
         <Tooltip title="本命令超时（毫秒），留空用执行默认">
@@ -167,8 +266,8 @@ export default function CommandParams({ cmd, onChange, onElementNames, readOnly,
             value={cmd.timeout_ms ?? null}
             onChange={(v) => patch({ timeout_ms: v == null ? null : Math.trunc(v) })} />
         </Tooltip>
-        {(["get_text", "get_attr", "js"] as const).includes(t as "get_text" | "get_attr" | "js") && (
-          <Tooltip title="把结果存进变量，后续命令用 ${var} 引用">
+        {(["get_text", "get_attr", "js", "download"] as const).includes(t as "get_text" | "get_attr" | "js" | "download") && (
+          <Tooltip title={t === "download" ? "把下载到的文件名存进变量，后续命令用 ${var} 引用" : "把结果存进变量，后续命令用 ${var} 引用"}>
             <Input data-testid={testIdPrefix + "-save-var"} disabled={readOnly} style={{ width: 200 }}
               placeholder="结果存变量（变量名）" addonBefore="$"
               value={cmd.save_var ?? ""} onChange={(e) => patch({ save_var: e.target.value || null })} />
