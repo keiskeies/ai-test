@@ -2,31 +2,37 @@
 // （路由带 workbench/ 前缀、端点带 - 后缀，两者不同形，写清楚免得找错）。
 //
 // 与工作台「我的关注与创建」卡的关系：卡上 followed_plan / followed_functional_case /
-// followed_defect 来自 /workbench-stats，本页三个 total 来自 /workbench-focus——两端在后端
+// followed_defect 来自 /workbench-stats，本页各桶 total 来自 /workbench-focus——两端在后端
 // 吃同一份 Select（follow_queries.followed_*_src）。「计数与对应列表一致」由这份共享谓词
 // 在结构上保证：本页**不拼任何过滤条件**，也不在前端数行数冒充总数。
 //
 // 回收态口径（后端 follow_queries 模块注的同一条）：计数吃关注表行数、列表对回收对象
 // **不过滤**——回收站里的关注行还挂在计数里，列表若滤掉就成了「计数 5、列表 4」。
 // 所以回收/归档只如实画 Tag，不藏行。
+//
+// D613：补四桶（场景 / 评审 / 接口定义 / 接口用例）+ 行内取消关注。取消关注走各域已
+// 有的 unfollow 端点（POST /<域>/{id}/unfollow，幂等），权限位按各域 update 位判——
+// 缺位不渲染按钮（无权限的按钮不渲染，不是置灰）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Button, Card, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import EmptyState from "../ui/EmptyState";
 import StatBlock from "../ui/StatBlock";
 import { ListPager } from "../shared/listPagination";
 import { useAuth } from "../auth/store";
-import { ApiErr } from "../api/client";
+import { can, patternsForProject } from "../auth/perms";
+import { ApiErr, post } from "../api/client";
 import { workbenchListApi, type WorkbenchFocusPage } from "../api/workbench";
 
-type Tab = "plan" | "case" | "defect";
+type Tab = "plan" | "case" | "defect" | "scenario" | "review" | "api_def" | "api_case";
 
 const NO_DATA = "-";
 
 export default function WorkbenchFocusPage() {
-  const { project } = useAuth();
+  const { project, user } = useAuth();
   const nav = useNavigate();
+  const perms = useMemo(() => patternsForProject(project, user?.is_system_admin), [project, user]);
   const [tab, setTab] = useState<Tab>("plan");
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
@@ -54,23 +60,73 @@ export default function WorkbenchFocusPage() {
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { setPage(1); }, [tab]);
 
-  const total = data
-    ? (tab === "plan" ? data.plan_total : tab === "case" ? data.case_total : data.defect_total)
-    : null;
+  const bucketTotal = (t: Tab): number | null => {
+    if (!data) return null;
+    if (t === "plan") return data.plan_total;
+    if (t === "case") return data.case_total;
+    if (t === "defect") return data.defect_total;
+    if (t === "scenario") return data.scenario_total;
+    if (t === "review") return data.review_total;
+    if (t === "api_def") return data.api_def_total;
+    return data.api_case_total;
+  };
+  const total = bucketTotal(tab);
 
-  // D417 A′：这里原来只写「在详情页点『关注』后会出现」——一句指路话，用户读完还得
-  // 自己去找那个页面。关注动作确实住在详情页，但本页能给的是**直达那一页的钮**，
-  // 所以挂 primary 导航钮；错误态不挂（重试住在卡片头，裁定 L）。
+  // 取消关注：各域已有 unfollow 端点（POST /<域>/{id}/unfollow，幂等）。回执说话，
+  // 成功后重取本页（关注行从计数与列表同时消失，不做乐观翻转）。
+  const unfollow = async (t: Tab, id: string) => {
+    if (!project) return;
+    const pid = project.id;
+    try {
+      if (t === "plan") await post("/plans/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, plan_id: id });
+      else if (t === "case") await post("/functional-cases/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, case_id: id });
+      else if (t === "defect") await post("/defects/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, defect_id: id });
+      else if (t === "scenario") await post("/scenarios/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, scenario_id: id });
+      else if (t === "review") await post("/case-reviews/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, review_id: id });
+      else if (t === "api_def") await post("/api-definitions/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, definition_id: id });
+      else await post("/api-cases/" + encodeURIComponent(id) + "/unfollow", { project_id: pid, case_id: id });
+      message.success("已取消关注");
+      await load();
+    } catch { /* client 已 toast */ }
+  };
+
+  // 各桶的行内取消关注权限位（各域 update 位；缺位不渲染按钮）。
+  const unfollowPerm: Record<Tab, string> = {
+    plan: "testplan:plan:update",
+    case: "functional:case:update",
+    defect: "defect:defect:update",
+    scenario: "scenario:update",
+    review: "review:review:update",
+    api_def: "api:def:update",
+    api_case: "api:case:update",
+  };
+  const canUnfollow = (t: Tab): boolean => can(perms, unfollowPerm[t]);
+
+  const unfollowBtn = (t: Tab, id: string) => (
+    canUnfollow(t) ? (
+      <Button size="small" type="link" data-testid={"focus-unfollow-" + t + "-" + id}
+        onClick={() => void unfollow(t, id)}>取消关注</Button>
+    ) : null
+  );
+
+  // D417 A′：空态挂直达对应列表页的钮（关注动作住在详情页，本页给的是去那一页的入口）。
   const focusTarget: Record<Tab, { to: string; label: string }> = {
     plan: { to: "/plans", label: "去看测试计划" },
     case: { to: "/functional/cases", label: "去看功能用例" },
     defect: { to: "/defects", label: "去看缺陷" },
+    scenario: { to: "/scene", label: "去看场景" },
+    review: { to: "/reviews", label: "去看用例评审" },
+    api_def: { to: "/api", label: "去看接口定义" },
+    api_case: { to: "/api-cases", label: "去看接口用例" },
+  };
+  const bucketName: Record<Tab, string> = {
+    plan: "计划", case: "功能用例", defect: "缺陷", scenario: "场景",
+    review: "用例评审", api_def: "接口定义", api_case: "接口用例",
   };
 
   const emptyFor = (what: Tab) => (
     <EmptyState testId="focus-empty" variant={err ? "error" : "first"}
-      title={err ? "关注列表没取到，以上方提示为准"
-        : what === "plan" ? "还没有关注的计划" : what === "case" ? "还没有关注的用例" : "还没有关注的缺陷"}
+      title={err ? "关注列表没取到，以上方提示为准" : "还没有关注的" + bucketName[what]}
       desc={err ? undefined : "打开一条记录，在详情页点「关注」，它就会出现在这里。"}
       primary={err ? undefined : (
         <Button type="primary" data-testid={"focus-empty-go-" + what}
@@ -78,10 +134,14 @@ export default function WorkbenchFocusPage() {
       )} />
   );
 
+  const statProps = (t: Tab, label: string, testId: string) => ({
+    label, size: "md" as const, testId, value: bucketTotal(t) ?? NO_DATA,
+  });
+
   return (
     <div className="tp-fill-stack" data-testid="page-wb-focus">
       <PageHead title="我的关注"
-        desc="当前项目里我关注的计划、功能用例与缺陷。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
+        desc="当前项目里我关注的计划、功能用例、缺陷、场景、评审、接口定义与接口用例。计数与工作台「我的关注与创建」卡同源；回收对象不藏行，只标状态。" />
       <ProjectGate>
         {err && (
           <Alert type="error" showIcon style={{ marginBottom: 12 }} data-testid="focus-error"
@@ -91,15 +151,16 @@ export default function WorkbenchFocusPage() {
         <div className="tp-fill-body">
           <Card size="small" className="tp-listpanel">
             <div className="tp-statstrip" style={{ padding: "12px 16px 0" }}>
-              <StatBlock label="关注计划" size="md" testId="focus-total-plan"
-                value={data ? data.plan_total : NO_DATA} />
-              <StatBlock label="关注用例" size="md" testId="focus-total-case"
-                value={data ? data.case_total : NO_DATA} />
-              <StatBlock label="关注缺陷" size="md" testId="focus-total-defect"
-                value={data ? data.defect_total : NO_DATA} />
+              <StatBlock {...statProps("plan", "关注计划", "focus-total-plan")} />
+              <StatBlock {...statProps("case", "关注用例", "focus-total-case")} />
+              <StatBlock {...statProps("defect", "关注缺陷", "focus-total-defect")} />
+              <StatBlock {...statProps("scenario", "关注场景", "focus-total-scenario")} />
+              <StatBlock {...statProps("review", "关注评审", "focus-total-review")} />
+              <StatBlock {...statProps("api_def", "关注接口定义", "focus-total-api-def")} />
+              <StatBlock {...statProps("api_case", "关注接口用例", "focus-total-api-case")} />
               <StatBlock label="共关注" size="md" testId="focus-total-all"
                 value={data ? data.followed_total : NO_DATA}
-                hint="三者之和，与分桶同一条查询" />
+                hint="七桶之和，与分桶同一条查询" />
             </div>
             <Tabs data-testid="focus-tabs" activeKey={tab} onChange={(k) => setTab(k as Tab)}
               style={{ padding: "0 16px" }}
@@ -107,6 +168,10 @@ export default function WorkbenchFocusPage() {
                 { key: "plan", label: `计划${data ? " " + data.plan_total : ""}` },
                 { key: "case", label: `功能用例${data ? " " + data.case_total : ""}` },
                 { key: "defect", label: `缺陷${data ? " " + data.defect_total : ""}` },
+                { key: "scenario", label: `场景${data ? " " + data.scenario_total : ""}` },
+                { key: "review", label: `评审${data ? " " + data.review_total : ""}` },
+                { key: "api_def", label: `接口定义${data ? " " + data.api_def_total : ""}` },
+                { key: "api_case", label: `接口用例${data ? " " + data.api_case_total : ""}` },
               ]} />
             {tab === "plan" && (
               <Table data-testid="focus-table" rowKey="plan_id" loading={loading}
@@ -122,6 +187,8 @@ export default function WorkbenchFocusPage() {
                     render: (_, r) => (r.archived == null
                       ? <Tag>已不存在</Tag>
                       : r.archived ? <Tag>已归档</Tag> : <Tag color="green">进行中</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("plan", r.plan_id) },
                 ]} />
             )}
             {tab === "case" && (
@@ -143,6 +210,8 @@ export default function WorkbenchFocusPage() {
                       ? <Tag>已不存在</Tag>
                       : v === "recycled" ? <Tag color="orange">回收站</Tag>
                         : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("case", r.case_id) },
                 ]} />
             )}
             {tab === "defect" && (
@@ -162,6 +231,82 @@ export default function WorkbenchFocusPage() {
                     render: (_, r) => (r.recycled == null
                       ? <Tag>已不存在</Tag>
                       : r.recycled ? <Tag color="orange">回收站</Tag> : <Tag color="green">正常</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("defect", r.defect_id) },
+                ]} />
+            )}
+            {tab === "scenario" && (
+              <Table data-testid="focus-table" rowKey="scenario_id" loading={loading}
+                dataSource={data?.scenarios ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("scenario") }}
+                columns={[
+                  { title: "场景", dataIndex: "scenario_name",
+                    render: (v: string, r) => (
+                      <Typography.Link data-testid={"focus-open-scenario-" + r.scenario_id}
+                        onClick={() => nav("/scene/" + r.scenario_id)} strong>{v}</Typography.Link>
+                    ) },
+                  { title: "状态", dataIndex: "scenario_status", width: 110,
+                    render: (v: string | null) => (v == null
+                      ? <Tag>已不存在</Tag>
+                      : v === "recycled" ? <Tag color="orange">回收站</Tag>
+                        : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("scenario", r.scenario_id) },
+                ]} />
+            )}
+            {tab === "review" && (
+              <Table data-testid="focus-table" rowKey="review_id" loading={loading}
+                dataSource={data?.reviews ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("review") }}
+                columns={[
+                  { title: "评审", dataIndex: "review_name",
+                    render: (v: string, r) => (
+                      <Space size={8} wrap>
+                        <Typography.Link data-testid={"focus-open-review-" + r.review_id}
+                          onClick={() => nav("/reviews/" + r.review_id)} strong>{v}</Typography.Link>
+                        {r.num != null && <Tag>#{r.num}</Tag>}
+                      </Space>
+                    ) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("review", r.review_id) },
+                ]} />
+            )}
+            {tab === "api_def" && (
+              <Table data-testid="focus-table" rowKey="definition_id" loading={loading}
+                dataSource={data?.api_defs ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("api_def") }}
+                columns={[
+                  { title: "接口定义", dataIndex: "definition_name",
+                    render: (v: string, r) => (
+                      <Typography.Link data-testid={"focus-open-api-def-" + r.definition_id}
+                        onClick={() => nav("/api?def=" + encodeURIComponent(r.definition_id))} strong>{v}</Typography.Link>
+                    ) },
+                  { title: "状态", dataIndex: "definition_status", width: 110,
+                    render: (v: string | null) => (v == null
+                      ? <Tag>已不存在</Tag>
+                      : v === "recycled" ? <Tag color="orange">回收站</Tag>
+                        : <Tag color="green">{v === "complete" ? "已完成" : v === "draft" ? "草稿" : v}</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("api_def", r.definition_id) },
+                ]} />
+            )}
+            {tab === "api_case" && (
+              <Table data-testid="focus-table" rowKey="case_id" loading={loading}
+                dataSource={data?.api_cases ?? []} pagination={false}
+                locale={{ emptyText: emptyFor("api_case") }}
+                columns={[
+                  { title: "接口用例", dataIndex: "case_name",
+                    render: (v: string, r) => (
+                      <Typography.Link data-testid={"focus-open-api-case-" + r.case_id}
+                        onClick={() => nav("/api-cases")} strong>{v}</Typography.Link>
+                    ) },
+                  { title: "状态", dataIndex: "case_status", width: 110,
+                    render: (v: string | null) => (v == null
+                      ? <Tag>已不存在</Tag>
+                      : v === "recycled" ? <Tag color="orange">回收站</Tag>
+                        : <Tag color="green">{v === "normal" ? "正常" : v}</Tag>) },
+                  { title: "操作", key: "ops", width: 100,
+                    render: (_, r) => unfollowBtn("api_case", r.case_id) },
                 ]} />
             )}
             <div className="tp-cardfoot">

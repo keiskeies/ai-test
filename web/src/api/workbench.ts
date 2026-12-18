@@ -35,11 +35,32 @@ export type FocusDefectItem = {
   defect_id: string; title: string; num: number | null;
   recycled: boolean | null; followed_at: string | null;
 };
+// D613：补四桶（场景 / 评审 / 接口定义 / 接口用例）——与后端 WorkbenchFocusOut 同尺。
+export type FocusScenarioItem = {
+  scenario_id: string; scenario_name: string;
+  scenario_status: string | null; followed_at: string | null;
+};
+export type FocusReviewItem = {
+  review_id: string; review_name: string; num: number | null;
+  followed_at: string | null;
+};
+export type FocusApiDefItem = {
+  definition_id: string; definition_name: string;
+  definition_status: string | null; followed_at: string | null;
+};
+export type FocusApiCaseItem = {
+  case_id: string; case_name: string;
+  case_status: string | null; followed_at: string | null;
+};
 
 export type WorkbenchFocusPage = {
   plan_total: number; plans: FocusPlanItem[];
   case_total: number; cases: FocusCaseItem[];
   defect_total: number; defects: FocusDefectItem[];
+  scenario_total: number; scenarios: FocusScenarioItem[];
+  review_total: number; reviews: FocusReviewItem[];
+  api_def_total: number; api_defs: FocusApiDefItem[];
+  api_case_total: number; api_cases: FocusApiCaseItem[];
   followed_total: number; page: number; size: number;
 };
 

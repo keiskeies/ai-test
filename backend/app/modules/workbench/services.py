@@ -45,9 +45,13 @@ from app.modules.ui_test.models import UiCase, UiScenario
 from app.modules.workbench.follow_queries import (
     created_case_src,
     created_defect_src,
+    followed_api_case_src,
+    followed_api_definition_src,
     followed_case_src,
     followed_defect_src,
     followed_plan_src,
+    followed_review_src,
+    followed_scenario_src,
 )
 from app.modules.workbench.todo_queries import exec_todo_src, review_todo_src
 from app.shared.daywindow import DEFAULT_WINDOW_DAYS, DISPLAY_TZ, day_local, utc_naive, window_start_utc
@@ -226,10 +230,38 @@ class FocusDefectItem(BaseModel):
     followed_at: str | None = None
 
 
-class WorkbenchFocusOut(BaseModel):
-    """我的关注列表页：三桶各带 total + 当页 items。
+class FocusScenarioItem(BaseModel):
+    scenario_id: str
+    scenario_name: str
+    scenario_status: str | None = None  # normal / recycled / None（场景行已不在）
+    followed_at: str | None = None
 
-    三个 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）。
+
+class FocusReviewItem(BaseModel):
+    review_id: str
+    review_name: str
+    num: int | None = None
+    followed_at: str | None = None
+
+
+class FocusApiDefItem(BaseModel):
+    definition_id: str
+    definition_name: str
+    definition_status: str | None = None  # draft / complete / None
+    followed_at: str | None = None
+
+
+class FocusApiCaseItem(BaseModel):
+    case_id: str
+    case_name: str
+    case_status: str | None = None  # normal / recycled / None
+    followed_at: str | None = None
+
+
+class WorkbenchFocusOut(BaseModel):
+    """我的关注列表页：七桶各带 total + 当页 items（D613 补四桶）。
+
+    各桶 total 与 /workbench-stats 的 contribution.followed_* 同源（follow_queries）。
     计数吃关注表行数、列表对回收态对象**不过滤**（status 如实带出）——回收站里的
     关注行还挂在计数里，列表若滤掉就成了「计数 5、列表 4」。
     """
@@ -239,6 +271,14 @@ class WorkbenchFocusOut(BaseModel):
     cases: list[FocusCaseItem] = Field(default_factory=list)
     defect_total: int = 0
     defects: list[FocusDefectItem] = Field(default_factory=list)
+    scenario_total: int = 0
+    scenarios: list[FocusScenarioItem] = Field(default_factory=list)
+    review_total: int = 0
+    reviews: list[FocusReviewItem] = Field(default_factory=list)
+    api_def_total: int = 0
+    api_defs: list[FocusApiDefItem] = Field(default_factory=list)
+    api_case_total: int = 0
+    api_cases: list[FocusApiCaseItem] = Field(default_factory=list)
     followed_total: int = 0
     page: int = 1
     size: int = 20
@@ -506,6 +546,14 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
     plan_total, plan_rows = await _page(followed_plan_src(payload.project_id, ctx.user_id))
     case_total, case_rows = await _page(followed_case_src(payload.project_id, ctx.user_id))
     defect_total, defect_rows = await _page(followed_defect_src(payload.project_id, ctx.user_id))
+    scenario_total, scenario_rows = await _page(
+        followed_scenario_src(payload.project_id, ctx.user_id))
+    review_total, review_rows = await _page(
+        followed_review_src(payload.project_id, ctx.user_id))
+    api_def_total, api_def_rows = await _page(
+        followed_api_definition_src(payload.project_id, ctx.user_id))
+    api_case_total, api_case_rows = await _page(
+        followed_api_case_src(payload.project_id, ctx.user_id))
 
     return WorkbenchFocusOut(
         plan_total=plan_total,
@@ -517,7 +565,23 @@ async def workbench_focus(payload: WorkbenchFocusIn, ctx) -> BaseModel:
         defect_total=defect_total,
         defects=[FocusDefectItem(defect_id=r[0], title=r[1] or "", num=r[2],
                                  recycled=r[3], followed_at=iso_dt(r[4])) for r in defect_rows],
-        followed_total=plan_total + case_total + defect_total,
+        scenario_total=scenario_total,
+        scenarios=[FocusScenarioItem(scenario_id=r[0], scenario_name=r[1] or "",
+                                     scenario_status=r[2], followed_at=iso_dt(r[3]))
+                   for r in scenario_rows],
+        review_total=review_total,
+        reviews=[FocusReviewItem(review_id=r[0], review_name=r[1] or "", num=r[2],
+                                 followed_at=iso_dt(r[3])) for r in review_rows],
+        api_def_total=api_def_total,
+        api_defs=[FocusApiDefItem(definition_id=r[0], definition_name=r[1] or "",
+                                  definition_status=r[2], followed_at=iso_dt(r[3]))
+                  for r in api_def_rows],
+        api_case_total=api_case_total,
+        api_cases=[FocusApiCaseItem(case_id=r[0], case_name=r[1] or "",
+                                    case_status=r[2], followed_at=iso_dt(r[3]))
+                   for r in api_case_rows],
+        followed_total=(plan_total + case_total + defect_total + scenario_total
+                        + review_total + api_def_total + api_case_total),
         page=payload.page, size=payload.size,
     )
 

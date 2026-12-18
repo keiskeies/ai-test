@@ -22,11 +22,19 @@ from datetime import datetime
 
 from sqlalchemy import Select, select
 
+from app.modules.api_test.models import (
+    ApiCase,
+    ApiCaseFollower,
+    ApiDefinition,
+    ApiDefinitionFollower,
+)
 from app.modules.defect.models import Defect, DefectFollower
 from app.modules.functional.models import (
     STATUS_NORMAL as FUNCTIONAL_STATUS_NORMAL,
 )
 from app.modules.functional.models import FunctionalCase, FunctionalCaseFollower
+from app.modules.review.models import CaseReview, CaseReviewFollower
+from app.modules.scenario.models import Scenario, ScenarioFollower
 from app.modules.testplan.models import PlanFollower, PlanRecord
 
 
@@ -94,4 +102,56 @@ def created_defect_src(project_id: str, user_id: str, *, since: datetime | None 
         select(Defect.id, Defect.title, Defect.num, Defect.status, Defect.created_at)
         .where(*conds)
         .order_by(Defect.created_at.desc(), Defect.id)
+    )
+
+
+def followed_scenario_src(project_id: str, user_id: str) -> Select:
+    """我关注的场景：列 = (scenario_id, name, status, followed_at)。"""
+    return (
+        select(ScenarioFollower.scenario_id, Scenario.name, Scenario.status,
+               ScenarioFollower.created_at)
+        .outerjoin(Scenario, Scenario.id == ScenarioFollower.scenario_id)
+        .where(ScenarioFollower.project_id == project_id,
+               ScenarioFollower.user_id == user_id)
+        .order_by(ScenarioFollower.created_at.desc(), ScenarioFollower.scenario_id)
+    )
+
+
+def followed_review_src(project_id: str, user_id: str) -> Select:
+    """我关注的用例评审：列 = (review_id, name, num, followed_at)。
+
+    评审不存 status（见 review/models.py 注），故无回收态列——与缺陷/用例不同。
+    """
+    return (
+        select(CaseReviewFollower.review_id, CaseReview.name, CaseReview.num,
+               CaseReviewFollower.created_at)
+        .outerjoin(CaseReview, CaseReview.id == CaseReviewFollower.review_id)
+        .where(CaseReviewFollower.project_id == project_id,
+               CaseReviewFollower.user_id == user_id)
+        .order_by(CaseReviewFollower.created_at.desc(), CaseReviewFollower.review_id)
+    )
+
+
+def followed_api_definition_src(project_id: str, user_id: str) -> Select:
+    """我关注的接口定义：列 = (definition_id, name, status, followed_at)。"""
+    return (
+        select(ApiDefinitionFollower.definition_id, ApiDefinition.name,
+               ApiDefinition.status, ApiDefinitionFollower.created_at)
+        .outerjoin(ApiDefinition, ApiDefinition.id == ApiDefinitionFollower.definition_id)
+        .where(ApiDefinitionFollower.project_id == project_id,
+               ApiDefinitionFollower.user_id == user_id)
+        .order_by(ApiDefinitionFollower.created_at.desc(),
+                  ApiDefinitionFollower.definition_id)
+    )
+
+
+def followed_api_case_src(project_id: str, user_id: str) -> Select:
+    """我关注的接口用例：列 = (case_id, name, status, followed_at)。"""
+    return (
+        select(ApiCaseFollower.case_id, ApiCase.name, ApiCase.status,
+               ApiCaseFollower.created_at)
+        .outerjoin(ApiCase, ApiCase.id == ApiCaseFollower.case_id)
+        .where(ApiCaseFollower.project_id == project_id,
+               ApiCaseFollower.user_id == user_id)
+        .order_by(ApiCaseFollower.created_at.desc(), ApiCaseFollower.case_id)
     )
