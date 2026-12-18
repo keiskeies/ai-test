@@ -53,7 +53,16 @@ from app.modules.workbench.follow_queries import (
     followed_review_src,
     followed_scenario_src,
 )
-from app.modules.workbench.todo_queries import exec_todo_src, review_todo_src
+from app.modules.workbench.todo_queries import (
+    exec_todo_src,
+    review_todo_src,
+    todo_api_case_src,
+    todo_api_def_src,
+    todo_case_src,
+    todo_defect_src,
+    todo_plan_src,
+    todo_scenario_src,
+)
 from app.shared.daywindow import DEFAULT_WINDOW_DAYS, DISPLAY_TZ, day_local, utc_naive, window_start_utc
 from app.shared.visibility import visible_clause
 
@@ -127,6 +136,49 @@ class TodoReviewItem(BaseModel):
     num: int
 
 
+class TodoCaseItem(BaseModel):
+    """待我处理的功能用例（D614）：我创建、未完结。"""
+    case_id: str
+    case_name: str
+    num: int | None = None
+    case_status: str | None = None
+
+
+class TodoPlanItem(BaseModel):
+    """待我处理的计划（D614）：我是负责人、未归档。"""
+    plan_id: str
+    plan_name: str
+
+
+class TodoDefectItem(BaseModel):
+    """待我处理的缺陷（D614）：我提的、未关闭。"""
+    defect_id: str
+    title: str
+    num: int | None = None
+    status: str | None = None
+
+
+class TodoApiDefItem(BaseModel):
+    """待我处理的接口定义（D614）：我负责、未完成。"""
+    definition_id: str
+    definition_name: str
+    status: str | None = None
+
+
+class TodoApiCaseItem(BaseModel):
+    """待我处理的接口用例（D614）：我负责、未回收。"""
+    case_id: str
+    case_name: str
+    status: str | None = None
+
+
+class TodoScenarioItem(BaseModel):
+    """待我处理的场景（D614）：我负责、未回收。"""
+    scenario_id: str
+    scenario_name: str
+    status: str | None = None
+
+
 class WorkbenchTodos(BaseModel):
     """工作台「我的待办」（D227）：两桶各自 total + 至多 10 条。
 
@@ -138,6 +190,20 @@ class WorkbenchTodos(BaseModel):
     my_executions: list[TodoExecutionItem] = Field(default_factory=list)
     my_review_total: int = 0
     my_reviews: list[TodoReviewItem] = Field(default_factory=list)
+    # D614：待办补六桶（用例/计划/缺陷/接口定义/接口用例/场景）。各桶 total + 至多 10 条，
+    # 谓词与 /workbench-todos 同源（todo_queries.todo_*_src），计数不是当页长度。
+    todo_case_total: int = 0
+    todo_cases: list[TodoCaseItem] = Field(default_factory=list)
+    todo_plan_total: int = 0
+    todo_plans: list[TodoPlanItem] = Field(default_factory=list)
+    todo_defect_total: int = 0
+    todo_defects: list[TodoDefectItem] = Field(default_factory=list)
+    todo_api_def_total: int = 0
+    todo_api_defs: list[TodoApiDefItem] = Field(default_factory=list)
+    todo_api_case_total: int = 0
+    todo_api_cases: list[TodoApiCaseItem] = Field(default_factory=list)
+    todo_scenario_total: int = 0
+    todo_scenarios: list[TodoScenarioItem] = Field(default_factory=list)
 
 
 class WorkbenchContribution(BaseModel):
@@ -197,6 +263,19 @@ class WorkbenchTodoPageOut(BaseModel):
     my_executions: list[TodoExecutionItem] = Field(default_factory=list)
     my_review_total: int = 0
     my_reviews: list[TodoReviewItem] = Field(default_factory=list)
+    # D614：六桶 total + 当页 items（谓词与 stats 的 todos.* 同源，见 todo_queries）。
+    todo_case_total: int = 0
+    todo_cases: list[TodoCaseItem] = Field(default_factory=list)
+    todo_plan_total: int = 0
+    todo_plans: list[TodoPlanItem] = Field(default_factory=list)
+    todo_defect_total: int = 0
+    todo_defects: list[TodoDefectItem] = Field(default_factory=list)
+    todo_api_def_total: int = 0
+    todo_api_defs: list[TodoApiDefItem] = Field(default_factory=list)
+    todo_api_case_total: int = 0
+    todo_api_cases: list[TodoApiCaseItem] = Field(default_factory=list)
+    todo_scenario_total: int = 0
+    todo_scenarios: list[TodoScenarioItem] = Field(default_factory=list)
     page: int = 1
     size: int = 20
 
@@ -458,6 +537,32 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
     my_reviews = [TodoReviewItem(review_id=i, review_name=n, num=num)
                   for i, n, num in review_rows]
 
+    # D614：六桶计数 + 前 10 条（谓词与 /workbench-todos 同源，todo_queries.todo_*_src）。
+    async def _todo_bucket(src, mk):
+        total = int((await db.execute(
+            select(func.count()).select_from(src.subquery()))).scalar_one())
+        rows = (await db.execute(src.limit(10))).all()
+        return total, [mk(r) for r in rows]
+
+    case_total, todo_cases = await _todo_bucket(
+        todo_case_src(pid, ctx.user_id),
+        lambda r: TodoCaseItem(case_id=r[0], case_name=r[1], num=r[2], case_status=r[3]))
+    plan_total, todo_plans = await _todo_bucket(
+        todo_plan_src(pid, ctx.user_id),
+        lambda r: TodoPlanItem(plan_id=r[0], plan_name=r[1]))
+    defect_total, todo_defects = await _todo_bucket(
+        todo_defect_src(pid, ctx.user_id),
+        lambda r: TodoDefectItem(defect_id=r[0], title=r[1], num=r[2], status=r[3]))
+    api_def_total, todo_api_defs = await _todo_bucket(
+        todo_api_def_src(pid, ctx.user_id),
+        lambda r: TodoApiDefItem(definition_id=r[0], definition_name=r[1], status=r[2]))
+    api_case_total, todo_api_cases = await _todo_bucket(
+        todo_api_case_src(pid, ctx.user_id),
+        lambda r: TodoApiCaseItem(case_id=r[0], case_name=r[1], status=r[2]))
+    scenario_total, todo_scenarios = await _todo_bucket(
+        todo_scenario_src(pid, ctx.user_id),
+        lambda r: TodoScenarioItem(scenario_id=r[0], scenario_name=r[1], status=r[2]))
+
     # D238：我创建（功能用例 / 近 7 天缺陷）+ 我关注（计划/功能用例/缺陷三张表）。
     # 谓词住在 follow_queries（7.1 收口）：/workbench-focus 与 /workbench-created
     # 从这里拿同一份源，计数与列表页逐桶对得上。
@@ -478,7 +583,13 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
         daily=daily, recent_runs=recent_runs, my_recent_edits=edits[:10],
         todos=WorkbenchTodos(
             my_execution_total=exec_total, my_executions=my_executions,
-            my_review_total=review_total, my_reviews=my_reviews),
+            my_review_total=review_total, my_reviews=my_reviews,
+            todo_case_total=case_total, todo_cases=todo_cases,
+            todo_plan_total=plan_total, todo_plans=todo_plans,
+            todo_defect_total=defect_total, todo_defects=todo_defects,
+            todo_api_def_total=api_def_total, todo_api_defs=todo_api_defs,
+            todo_api_case_total=api_case_total, todo_api_cases=todo_api_cases,
+            todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios),
         contribution=WorkbenchContribution(
             functional_case_created=fc_created, defect_created_7d=defect_created,
             followed_plan=followed_plan, followed_functional_case=followed_case,
@@ -511,6 +622,32 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
         select(func.count()).select_from(review_src.subquery()))).scalar_one())
     review_rows = (await db.execute(review_src.offset(offset).limit(payload.size))).all()
 
+    # D614：六桶 total + 当页 items（谓词与 stats 的 todos.* 同源，todo_queries.todo_*_src）。
+    async def _todo_page(src, mk):
+        total = int((await db.execute(
+            select(func.count()).select_from(src.subquery()))).scalar_one())
+        rows = (await db.execute(src.offset(offset).limit(payload.size))).all()
+        return total, [mk(r) for r in rows]
+
+    case_total, todo_cases = await _todo_page(
+        todo_case_src(payload.project_id, ctx.user_id),
+        lambda r: TodoCaseItem(case_id=r[0], case_name=r[1], num=r[2], case_status=r[3]))
+    plan_total, todo_plans = await _todo_page(
+        todo_plan_src(payload.project_id, ctx.user_id),
+        lambda r: TodoPlanItem(plan_id=r[0], plan_name=r[1]))
+    defect_total, todo_defects = await _todo_page(
+        todo_defect_src(payload.project_id, ctx.user_id),
+        lambda r: TodoDefectItem(defect_id=r[0], title=r[1], num=r[2], status=r[3]))
+    api_def_total, todo_api_defs = await _todo_page(
+        todo_api_def_src(payload.project_id, ctx.user_id),
+        lambda r: TodoApiDefItem(definition_id=r[0], definition_name=r[1], status=r[2]))
+    api_case_total, todo_api_cases = await _todo_page(
+        todo_api_case_src(payload.project_id, ctx.user_id),
+        lambda r: TodoApiCaseItem(case_id=r[0], case_name=r[1], status=r[2]))
+    scenario_total, todo_scenarios = await _todo_page(
+        todo_scenario_src(payload.project_id, ctx.user_id),
+        lambda r: TodoScenarioItem(scenario_id=r[0], scenario_name=r[1], status=r[2]))
+
     return WorkbenchTodoPageOut(
         my_execution_total=exec_total,
         my_executions=[TodoExecutionItem(plan_id=r[1], plan_name=r[2], link_id=r[0],
@@ -519,6 +656,12 @@ async def workbench_todos(payload: WorkbenchTodosIn, ctx) -> BaseModel:
         my_review_total=review_total,
         my_reviews=[TodoReviewItem(review_id=i, review_name=n, num=num)
                     for i, n, num in review_rows],
+        todo_case_total=case_total, todo_cases=todo_cases,
+        todo_plan_total=plan_total, todo_plans=todo_plans,
+        todo_defect_total=defect_total, todo_defects=todo_defects,
+        todo_api_def_total=api_def_total, todo_api_defs=todo_api_defs,
+        todo_api_case_total=api_case_total, todo_api_cases=todo_api_cases,
+        todo_scenario_total=scenario_total, todo_scenarios=todo_scenarios,
         page=payload.page, size=payload.size,
     )
 

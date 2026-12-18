@@ -18,9 +18,30 @@ export type TodoExecItem = {
 };
 export type TodoReviewItem = { review_id: string; review_name: string; num: number };
 
+// D614：待办六桶的 Item 形状（对齐 backend services.py 的 Todo*Item）。
+export type TodoCaseItem = {
+  case_id: string; case_name: string; num: number | null; case_status: string | null;
+};
+export type TodoPlanItem = { plan_id: string; plan_name: string };
+export type TodoDefectItem = {
+  defect_id: string; title: string; num: number | null; status: string | null;
+};
+export type TodoApiDefItem = {
+  definition_id: string; definition_name: string; status: string | null;
+};
+export type TodoApiCaseItem = { case_id: string; case_name: string; status: string | null };
+export type TodoScenarioItem = { scenario_id: string; scenario_name: string; status: string | null };
+
 export type WorkbenchTodoPage = {
   my_execution_total: number; my_executions: TodoExecItem[];
   my_review_total: number; my_reviews: TodoReviewItem[];
+  // D614：六桶 total + 当页 items（谓词与 /workbench-stats 的 todos.* 同源）。
+  todo_case_total: number; todo_cases: TodoCaseItem[];
+  todo_plan_total: number; todo_plans: TodoPlanItem[];
+  todo_defect_total: number; todo_defects: TodoDefectItem[];
+  todo_api_def_total: number; todo_api_defs: TodoApiDefItem[];
+  todo_api_case_total: number; todo_api_cases: TodoApiCaseItem[];
+  todo_scenario_total: number; todo_scenarios: TodoScenarioItem[];
   page: number; size: number;
 };
 
