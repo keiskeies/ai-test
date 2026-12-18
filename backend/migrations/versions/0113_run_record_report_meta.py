@@ -33,9 +33,8 @@
 逆序 drop 两列。title / hidden 是展示层叠加，drop 后 run_record 回到加列前形状，
 执行真相（subject_name / stats / 明细三表）一行不动。
 """
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision: str = "0113"
 down_revision: str | None = "0112"
