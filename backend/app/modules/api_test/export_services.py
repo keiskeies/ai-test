@@ -25,13 +25,15 @@ import re
 from collections import Counter
 from typing import Any
 
+from lxml import etree
 from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.errors import ApiError
 from app.core.service import ensure_project_access, service
-from app.modules.api_test import importers, schemas
+from app.modules.api_test import importers, schemas, test_data_generator
 from app.modules.api_test.models import ApiDefinition
+from app.shared import jmx
 from app.shared.visibility import visible_clause
 
 _PATH_PARAM_RE = re.compile(r"\{([^}/{}]+)\}")
@@ -423,3 +425,116 @@ async def api_export(payload: schemas.ApiExportIn, ctx) -> schemas.ApiExportOut:
         entries.append((r.name, r.method, r.path, r.request))
     doc, doc_notes = build_openapi_doc(entries)
     return schemas.ApiExportOut(openapi=doc, exported=len(entries), notes=notes + doc_notes)
+
+# —————————————————————— 接口 JMX 导出（P1⑤，2026-12-17）——————————————————————
+# 反方向：接口定义 → JMeter JMX 文本。与 importer_jmeter.parse 严格互逆（往返自证，
+# 同 api_export 对 OpenAPI 的做法）：导出的 JMX 必须能被 importer_jmeter 原样吃回，
+# 吃不回的形状 = 假功能。逆映射严格对齐 importer 的读取口径：
+# - url → protocol/domain/port/path 四元（importer _sampler_url 用 protocol://domain:port/path 拼回）；
+# - headers → HeaderManager>Headers.headers；params/表单 → sampler 的 Arguments（importer _args_of 认）；
+# - body：json/text/xml → postBodyRaw 无名 Argument；form → named Arguments；form-data 无对应位如实降级；
+# - timeout_ms → responseTimeout；assertions → Response/JSONPath/Duration 断言；auth basic → AuthManager。
+# 不引 JMeter 运行时、不跑 JMeter：只用 lxml 构造 XML 文本（与 importer 的安全口径同源）。
+
+
+
+
+def build_jmx_doc(entries: list[tuple[str, str, str, dict[str, Any]]]) -> tuple[str, list[str]]:
+    """接口定义列表 → JMeter JMX 文本。entries = (name, method, path, request)，与 api_export 同形。
+
+    文档骨架：jmeterTestPlan > hashTree > TestPlan + hashTree > ThreadGroup + hashTree >
+    （HTTPSamplerProxy + 伴生 hashTree）*。线程组只是容器（importer 矩阵「ThreadGroup 支持」行：
+    线程数/ramp-up 是执行参数不是定义），固定 1 线程/1 秒 ramp，不承载任何接口语义。
+    """
+    notes: list[str] = []
+    root = etree.Element("jmeterTestPlan", version="1.2", properties="5.0", jmeter="5.6.3")
+    top_ht = etree.SubElement(root, "hashTree")
+    tp = jmx.jmx_el(top_ht, "TestPlan", None, testclass="TestPlan", testname="TestPilot 接口导出", enabled="true")
+    jmx.jmx_str_prop(tp, "TestPlan.comments", "")
+    jmx.jmx_bool_prop(tp, "TestPlan.functional_mode", False)
+    jmx.jmx_bool_prop(tp, "TestPlan.serialize_threadgroups", False)
+    tp_ht = etree.SubElement(top_ht, "hashTree")
+    tg = jmx.jmx_el(tp_ht, "ThreadGroup", None, testclass="ThreadGroup",
+                 testname="接口导出线程组", enabled="true")
+    jmx.jmx_str_prop(tg, "ThreadGroup.num_threads", "1")
+    jmx.jmx_str_prop(tg, "ThreadGroup.ramp_time", "1")
+    jmx.jmx_bool_prop(tg, "ThreadGroup.scheduler", False)
+    jmx.jmx_str_prop(tg, "ThreadGroup.duration", "")
+    jmx.jmx_str_prop(tg, "ThreadGroup.on_sample_error", "continue")
+    tg_ht = etree.SubElement(tp_ht, "hashTree")
+    for name, method, _path, req in entries:
+        sampler, sht = jmx.build_sampler(name, method, str(req.get("url") or ""), req, notes, name)
+        tg_ht.append(sampler)
+        tg_ht.append(sht)
+    return jmx.serialize(root), notes
+
+
+async def _select_export_rows(ctx, project_id: str, definition_ids: list[str] | None) -> list[ApiDefinition]:
+    """导出选取查询：项目可见 + 非回收 + 可选勾选（重复 id 422 / 缺失 404，两个导出服务同口径）。"""
+    assert ctx.db is not None
+    stmt = select(ApiDefinition).where(
+        ApiDefinition.project_id == project_id,
+        visible_clause(ApiDefinition, ctx),
+        ApiDefinition.status != "recycled",
+    )
+    if definition_ids is not None:
+        if len(set(definition_ids)) != len(definition_ids):
+            raise ApiError("validation_failed", "definition_ids 含重复 id", 422)
+        stmt = stmt.where(ApiDefinition.id.in_(definition_ids))
+    rows = (await ctx.db.execute(stmt.order_by(ApiDefinition.id))).scalars().all()
+    if definition_ids is not None:
+        missing = sorted(set(definition_ids) - {r.id for r in rows})
+        if missing:
+            raise ApiError("not_found", "接口不存在、已回收或不可见：" + ", ".join(missing), 404,
+                           {"definition_ids": missing})
+    return list(rows)
+
+
+@service(
+    perm="api:def:read",
+    effect="read",
+    name="api_jmx_export",
+    description="接口 JMX 导出（P1⑤）：勾选/全量 HTTP 接口 → JMeter JMX 文本（与 importer_jmeter 互逆，"
+                "往返自证）；非 HTTP 接口如实报未导出；读类动作故 perm 以 :read 结尾",
+    http={"method": "POST", "path": "/api-jmx-export", "tags": ["api_test"], "status": 200},
+    tool=False,
+)
+async def api_jmx_export(payload: schemas.ApiJmxExportIn, ctx) -> schemas.ApiJmxExportOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:read")
+    rows = await _select_export_rows(ctx, payload.project_id, payload.definition_ids)
+    entries: list[tuple[str, str, str, dict[str, Any]]] = []
+    notes: list[str] = []
+    for r in rows:
+        # JMX 只有 HTTP 取样器语义；非 HTTP 接口如实报「未导出」，不硬塞（与 api_export 同口径）
+        protocol = getattr(r, "protocol", "http") or "http"
+        if protocol != "http":
+            notes.append("「" + r.name + "」是 " + protocol.upper() + " 协议，JMX 导出只支持 HTTP，未导出")
+            continue
+        if not isinstance(r.request, dict):
+            notes.append("「" + r.name + "」没有请求（草稿），未导出（如实报）")
+            continue
+        entries.append((r.name, r.method, r.path, r.request))
+    jmx, jmx_notes = build_jmx_doc(entries)
+    return schemas.ApiJmxExportOut(jmx=jmx, exported=len(entries), notes=notes + jmx_notes)
+
+
+@service(
+    perm="api:def:read",
+    effect="read",
+    name="api_test_data_generate",
+    description="测试数据生成（P1⑦）：JSON Schema 文本 → 按 schema 生成的测试数据（对齐 MS "
+                "POST /api/test/data/generator）；stdlib 实现不引 faker；生成不了的字段逐条点名降级；"
+                "纯工具服务无项目上下文，读类动作故 perm 以 :read 结尾",
+    http={"method": "POST", "path": "/api-test-data-generate", "tags": ["api_test"], "status": 200},
+    tool=False,
+)
+async def api_test_data_generate(payload: schemas.ApiTestDataGenerateIn, ctx) -> schemas.ApiTestDataGenerateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:def:read")
+    try:
+        data, notes = test_data_generator.generate_test_data(payload.json_schema)
+    except ValueError as exc:
+        # 非法 JSON / 非对象根 → 422（不吞，调用方要看见原话）
+        raise ApiError("invalid_json_schema", str(exc), http_status=422) from exc
+    return schemas.ApiTestDataGenerateOut(data=data, notes=notes)

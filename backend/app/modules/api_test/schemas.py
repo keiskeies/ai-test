@@ -912,6 +912,50 @@ class ApiDefBatchMoveOut(BaseModel):
 
     moved: int
 
+class ApiCaseBatchUpdateIn(BaseModel):
+
+    """W2：接口用例批量编辑（P1②，MS ApiTestCaseService.editApiBathByParam 的等价面）。
+
+    字段集对齐 MS 批量编辑真实可改的列：priority（MS 有）+ 本仓批量编辑既有口径
+    （project_public / 版本三态，镜像 ApiDefBatchUpdateIn）。刻意排除的：
+
+    - `tags`：ApiCase 没有 tags 列（models.py:87-103 实测），不编造字段；
+    - `request` / `assertions` / `extractors`：内容字段，批量覆盖是「覆盖」不是「编辑」
+      （同 functional_case_batch_update 拒绝批量覆盖内容的口径）；
+    - `dataset_id`：改绑数据集影响执行数据源，逐条改才可控（批量绑同一数据集的需求
+      出现时再开 dataset_set 哨兵，与单条 CaseUpdateIn 同形）。
+
+    """
+
+    project_id: str
+
+    # W2：上限 500 与接口定义批量同尺（D398 的「选择所有数据」口径）；批量执行是 100
+    # （ApiCaseBatchRunIn），编辑没有执行那种投递成本，取更宽的 500。
+    case_ids: list[str] = Field(min_length=1, max_length=500)
+
+    # 优先级：None = 不改；给值必在 PRIORITIES（P0-P3，同 CaseUpdateIn 的校验）
+    priority: str | None = None
+
+    # 可见性：None = 不动（bool 没有「空值」可当哨兵，故用 None 本身）
+    project_public: bool | None = None
+
+    # 版本三态：与 CaseUpdateIn 同形（不带 = 不改、带 null = 解绑、带值 = 改）
+    version_id: str | None = None
+    version_set: bool = False
+
+    @field_validator("priority")
+    @classmethod
+    def _p(cls, v: str | None) -> str | None:
+        if v is not None and v not in PRIORITIES:
+            raise ValueError("优先级必须是 P0-P3")
+        return v
+
+class ApiCaseBatchUpdateOut(BaseModel):
+
+    ok: bool
+
+    affected: int
+
 class ApiCaseBatchRunIn(BaseModel):
 
     """批量执行接口用例（MS `/api/case/run` 批量入口的等价面）。
@@ -1538,4 +1582,38 @@ class ApiExportOut(BaseModel):
 
     openapi: dict[str, Any]
     exported: int = 0
+    notes: list[str] = []
+
+
+# —— 接口 JMX 导出（P1⑤，2026-12-17）——
+class ApiJmxExportIn(BaseModel):
+    """勾选（definition_ids）或全量（缺省 = 项目内全部非回收 HTTP 接口）。与 ApiExportIn 同口径。"""
+
+    project_id: str
+    definition_ids: list[str] | None = Field(default=None, max_length=500)
+
+
+class ApiJmxExportOut(BaseModel):
+    """jmx 是完整 JMeter JMX 文档**文本**（XML 串，前端直接 blob 下载成 .jmx）；
+    notes = 未导出/降级的人话如实报。往返自证：这份 JMX 能被 importer_jmeter.parse 原样吃回。"""
+
+    jmx: str
+    exported: int = 0
+    notes: list[str] = []
+
+
+class ApiTestDataGenerateIn(BaseModel):
+    """P1⑦ 测试数据生成：入参一段 JSON Schema 文本（对齐 MS POST /api/test/data/generator）。
+    生成是纯函数不碰库，但本平台权限是项目级的（api:def:read 是项目内权限位），故带 project_id
+    做归属校验——与 ⑤ 同口径，前端调用时本来就有当前项目上下文。"""
+
+    project_id: str
+    json_schema: str = Field(min_length=1, description="JSON Schema 文本（根节点必须是对象）")
+
+
+class ApiTestDataGenerateOut(BaseModel):
+    """data = 按 schema 生成的测试数据（dict，前端直接展示/下载）；
+    notes = 生成不了的字段逐条点名（oneOf/anyOf/非法 pattern/不支持 type 等），不谎称全部生成。"""
+
+    data: dict = {}
     notes: list[str] = []

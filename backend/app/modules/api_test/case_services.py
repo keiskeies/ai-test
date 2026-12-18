@@ -677,6 +677,70 @@ async def api_case_batch_run(payload: schemas.ApiCaseBatchRunIn,
 
 
 @service(
+    perm="api:case:update", effect="write", name="api_case_batch_update",
+    description="批量编辑接口用例（优先级 / 可见性 / 版本；只影响本项目正常且可见的用例，"
+                "改请求内容不算批量编辑）",
+    http={"method": "POST", "path": "/api-cases/batch-update", "tags": ["api_test"]},
+    tool=False,
+)
+async def api_case_batch_update(payload: schemas.ApiCaseBatchUpdateIn,
+                                ctx) -> schemas.ApiCaseBatchUpdateOut:
+    """W2（P1②）：一条循环覆盖选中的正常用例（MS ApiTestCaseService.editApiBathByParam 的等价面）。
+
+    口径逐条镜像 api_definition_batch_update（D332，api_test/services.py:1307）：
+    - **至少给一个字段**：priority / project_public / version_set 全缺 → 422（空更新回
+      affected=N 是说假话）。
+    - **重复 id → 422 整批不动**（同 D251/D332）。
+    - **缺行/已回收 → 404 且列出缺的 ids**：分母用「用户勾的那批」。可见性逐行走
+      assert_row_visible——批量口不是私有用例的后门。
+    - **可达性跟着定义走**：定义在回收站里的用例与不存在同码 404（_visible_case 里的
+      assert_def_alive 同口径，批量不许另开一种，见 api_case_batch_delete 的同款理由）。
+    - **一次循环一次 commit**：批量编辑是纯改列，没有「前一半成功也有意义」的中间态。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:case:update")
+    assert ctx.db is not None
+    if payload.priority is None and payload.project_public is None and not payload.version_set:
+        raise ApiError("empty_update", "至少指定优先级、可见性或所属版本", 422, {})
+    uniq = list(dict.fromkeys(payload.case_ids))
+    if len(uniq) != len(payload.case_ids):
+        raise ApiError("validation_failed", "case_ids 不能重复", 422,
+                       {"case_ids": payload.case_ids})
+    # 版本只验「给的那个」：null 是解绑，不需要一个存在的版本（同单条 D296 那句）
+    if payload.version_set and payload.version_id:
+        await assert_version(ctx.db, payload.project_id, payload.version_id)
+    rows = (await ctx.db.execute(select(ApiCase).where(
+        ApiCase.project_id == payload.project_id,
+        ApiCase.id.in_(uniq),
+    ).order_by(ApiCase.id))).scalars().all()
+    found = {r.id: r for r in rows}
+    # 定义回收中的用例视同不可达（assert_def_alive 同口径）：先收集定义状态再判缺
+    def_ids = list({r.definition_id for r in rows})
+    alive_defs = set()
+    if def_ids:
+        alive_defs = set((await ctx.db.execute(select(ApiDefinition.id).where(
+            ApiDefinition.project_id == payload.project_id,
+            ApiDefinition.id.in_(def_ids),
+            ApiDefinition.status != "recycled"),
+        )).scalars().all())
+    missing = [i for i in uniq if i not in found or found[i].status == "recycled"
+               or found[i].definition_id not in alive_defs]
+    if missing:
+        raise ApiError("not_found", "用例不存在", 404, {"case_ids": missing})
+    for r in rows:
+        # 可见性在写入之前逐行走：批量口不是私有条目的后门
+        assert_row_visible(r, ctx, what="用例不存在")
+        if payload.priority is not None:
+            r.priority = payload.priority
+        if payload.project_public is not None:
+            r.project_public = payload.project_public
+        if payload.version_set:
+            r.version_id = payload.version_id
+    await ctx.db.commit()
+    return schemas.ApiCaseBatchUpdateOut(ok=True, affected=len(rows))
+
+
+@service(
     perm="api:case:update", effect="write", name="api_case_update",
     description="更新用例（request 覆盖层按键合并进已存覆盖；assertions 整体替换；dataset_set=true 才动数据集，可解绑传 null）",
     http={"method": "PATCH", "path": "/api-cases/{case_id}", "tags": ["api_test"]},
