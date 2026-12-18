@@ -79,8 +79,15 @@ const REPORT = {
 
 function mockReport(over: Record<string, unknown> = {}, status = 200) {
   const calls: string[] = [];
-  global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+  // D594「再次执行」走 POST /performance-cases/{id}/run（与用例列表 runOne 同一端点）。
+  const runCalls: string[] = [];
+  global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (/\/performance-cases\/[^/]+\/run$/.test(url)) {
+      runCalls.push(url);
+      return { ok: true, status: 200,
+        json: async () => ({ run_id: "r2", status: "queued" }) } as unknown as Response;
+    }
     if (url.includes("/performance-reports/")) {
       calls.push(url);
       return {
@@ -91,9 +98,9 @@ function mockReport(over: Record<string, unknown> = {}, status = 200) {
             message: status === 404 ? "报告不存在" : "库挂了", details: null }),
       } as unknown as Response;
     }
-    throw new Error("未 mock 的请求: " + url);
+    throw new Error("未 mock 的请求: " + url + (init?.method ? " " + init.method : ""));
   }) as unknown as typeof fetch;
-  return calls;
+  return { calls, runCalls };
 }
 
 /** 异步化轮询 + 停止的腿：detail 先回非终态（queued/running）再回终态，stop 回受理回执。
@@ -142,7 +149,7 @@ beforeEach(() => {
 
 describe("性能报告详情：数字直读、不编造", () => {
   it("走 detail 腿；汇总卡每个数来自出参；实际耗时与计划持续分别上屏（D309）", async () => {
-    const calls = mockReport();
+    const { calls } = mockReport();
     renderPage();
     await screen.findByTestId("perf-report-summary");
     expect(calls[0]).toContain("/performance-reports/r1/detail");
@@ -553,5 +560,45 @@ describe("L-4 返回按来源", () => {
     expect(found.length, "全站跳向性能报告详情的 nav 字面量条数（每条都必须带 ?from=）").toBeGreaterThanOrEqual(3);
     expect(found.sort(), "入口应当落在性能那两个文件里").toEqual(
       expect.arrayContaining(["pages/performanceReports.tsx", "pages/performanceCases.tsx"]));
+  });
+});
+
+// ── D594：报告详情「再次执行」（终态报告一键重跑同一用例，跳新报告详情）──────────
+describe("D594 报告详情再次执行", () => {
+  it("终态报告给「再次执行」：点了走 POST run（同一用例），跳新报告详情", async () => {
+    const { runCalls } = mockReport();
+    const seen: string[] = [];
+    render(
+      <MemoryRouter initialEntries={["/performance/reports/r1"]}>
+        <Routes>
+          <Route path="/performance/reports/:runId" element={<PerformanceReportPage />} />
+          <Route path="/performance-reports/:runId" element={<Landed at="/performance-reports" seen={seen} />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const btn = await screen.findByTestId("perf-report-rerun");
+    fireEvent.click(btn);
+    await waitFor(() => expect(runCalls.length).toBe(1), { timeout: 5000 });
+    // 受理的是**这份报告所属的用例**（c1），不是别的 id。
+    expect(runCalls[0]).toContain("/performance-cases/c1/run");
+    // 受理后跳新报告详情（r2），且声明来源 ?from=performance-reports（L-4 对账门）。
+    await waitFor(() => expect(seen).toContain("/performance-reports"), { timeout: 5000 });
+  });
+
+  it("运行中不给「再次执行」（本页正在轮询，同用例再受理没有意义）", async () => {
+    mockPolling(["running"]);
+    renderPage();
+    await screen.findByTestId("perf-report-running");
+    expect(screen.queryByTestId("perf-report-rerun")).toBeNull();
+    // 运行中给的是「停止」。
+    expect(screen.getByTestId("perf-report-stop")).toBeTruthy();
+  });
+
+  it("无 run 位（READONLY）：不渲染「再次执行」（口径纪律：不置灰）", async () => {
+    useAuth.setState({ project: { ...PROJECT, my_perms: ["*:read", "-system:*"] } });
+    mockReport();
+    renderPage();
+    await screen.findByTestId("perf-report-summary");
+    expect(screen.queryByTestId("perf-report-rerun")).toBeNull();
   });
 });

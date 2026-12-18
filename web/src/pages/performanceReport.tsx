@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Card, Modal, Space, Spin, Statistic, Table, Tabs, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ArrowLeftOutlined, ReloadOutlined } from "../ui/icons";
+import { ArrowLeftOutlined, PlayCircleOutlined, ReloadOutlined } from "../ui/icons";
 import ShareButton from "../ui/ShareButton";
 import ProjectGate from "../layout/ProjectGate";
 import DetailPage from "../ui/DetailPage";
@@ -299,6 +299,8 @@ function Detail() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [stopping, setStopping] = useState(false);
+  // D594「再次执行」：复用 perfApi.run（与列表页 runOne 同一受理口径），进行中禁用防连点。
+  const [rerunning, setRerunning] = useState(false);
   // 页签态（W1 四页签）：概览在前，四个新维度依次排；不持久化（切页签是浏览动作，不是状态）。
   const [activeTab, setActiveTab] = useState("overview");
   // 轮询定时器句柄：异步化后 queued/running 期间反复拉 detail，必须能在收口/卸载时清干净，
@@ -356,6 +358,19 @@ function Detail() {
     });
   }
 
+  // D594「再次执行」：用**这份报告所属的用例**再受理一次（后端 perf_case_run 同一端点，
+  // 与用例列表的 runOne 同口径：只受理、立即跳新报告详情，那页轮询到终态）。
+  // 不复制脚本快照：跑的就是用例当前配置（与「运行」一致）；旧报告原样留在报告列表。
+  async function rerun(): Promise<void> {
+    if (!report || rerunning) return;
+    setRerunning(true);
+    try {
+      const out = await perfApi.run(report.case_id, { project_id: pid, case_id: report.case_id });
+      message.success("压测已受理，正在执行…");
+      nav("/performance-reports/" + out.run_id + "?from=performance-reports");
+    } catch { /* client 已 toast */ } finally { setRerunning(false); }
+  }
+
   if (!canRead || denied) {
     const err = denied ?? new ApiErr("insufficient_permission", "缺少权限：performance:report:read", 403,
       { perm: "performance:report:read" });
@@ -404,6 +419,12 @@ function Detail() {
           {canStop && isRunning && (
             <Button danger data-testid="perf-report-stop" loading={stopping}
               onClick={confirmStop}>停止</Button>
+          )}
+          {/* D594「再次执行」：终态报告可一键重跑同一用例（跳新报告详情）；运行中不给——
+              同一用例再受理一次没有意义，且本页正在轮询。无 run 位不渲染（口径纪律）。 */}
+          {canStop && !isRunning && (
+            <Button type="primary" icon={<PlayCircleOutlined />} data-testid="perf-report-rerun"
+              loading={rerunning} onClick={() => void rerun()}>再次执行</Button>
           )}
           <Button icon={<ReloadOutlined />} data-testid="perf-report-reload" onClick={() => void load()}>刷新</Button>
         </Space>
