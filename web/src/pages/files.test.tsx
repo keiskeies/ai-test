@@ -50,6 +50,9 @@ let normalItems: unknown[] = [FILE];
 let recycledItems: unknown[] = [];
 /** PATCH 这些文件时回 409「同目录下文件重名」（后端 file_update 的重名分支原话）。 */
 let patchConflict: string[] = [];
+/** D639 ⑥：版本历史与用例引用的桩数据（用例里按需改）。 */
+let versionsItems: unknown[] = [];
+let relevanceItems: unknown[] = [];
 
 // D222：文件页工具栏要的 /filter-meta（形状与后端 filter_registry 一致）。
 // supported_view_types 必须含 file，否则工具栏按「本页不支持」画——
@@ -74,6 +77,7 @@ function resp(status: number, json: unknown): Response {
 beforeEach(() => {
   calls.length = 0;
   normalItems = [FILE]; recycledItems = []; patchConflict = [];
+  versionsItems = []; relevanceItems = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = (init?.method ?? "GET").toUpperCase();
@@ -92,6 +96,13 @@ beforeEach(() => {
       return resp(200, { items, next_cursor: null, total: items.length });
     }
     if (url.includes("/files/upload") && method === "POST") return resp(200, FILE);
+    // D639 ⑥：版本历史与用例引用的桩。versions/relevanceItems 可在用例里改。
+    if (/\/files\/([^?]+)\/versions/.test(url) && method === "GET") {
+      return resp(200, { items: versionsItems });
+    }
+    if (/\/files\/([^?]+)\/relevance/.test(url) && method === "GET") {
+      return resp(200, { items: relevanceItems });
+    }
     // 单行 PATCH = 移动目录的唯一后端入口（F-23a 批量 = 串行发这几条）
     const patchMatch = /\/files\/([^?]+)$/.exec(url);
     if (patchMatch && method === "PATCH") {
@@ -366,12 +377,19 @@ describe("文件管理", () => {
     expect(await screen.findByTestId("file-save")).toBeTruthy();
   });
 
-  it("READONLY：行操作只剩下载，不再画 ⋯", async () => {
+  it("READONLY：行操作有下载 + ⋯（版本历史/用例引用是只读入口），但无编辑/删除/上传新版本", async () => {
     useAuth.setState({ project: READONLY });
     renderPage();
     await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
     expect(screen.getByTestId("files-download")).toBeTruthy();
-    expect(screen.queryByTestId("files-row-actions-more")).toBeNull();
+    // D639：版本历史/用例引用是只读入口，READONLY 也看得见（⋯ 菜单因此存在）；
+    // 但写入口（编辑/删除/上传新版本）一枚都不渲染。
+    expect(screen.getByTestId("files-row-actions-more")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("files-row-actions-more"));
+    expect(await screen.findByTestId("files-versions")).toBeTruthy();
+    expect(screen.queryByTestId("files-edit")).toBeNull();
+    expect(screen.queryByTestId("files-delete")).toBeNull();
+    expect(screen.queryByTestId("files-upload-version")).toBeNull();
   });
 });
 
@@ -420,5 +438,51 @@ describe("文件管理 D222 高级搜索与列设置", () => {
     fireEvent.click(tags);
     await waitFor(() => expect(thead()).not.toContain("标签"));
     expect(thead()).toContain("目录");
+  });
+});
+
+// ── D639 ⑥：版本历史 + 用例反向引用（列宽预算顶格，两个入口都走抽屉）──────────────
+describe("文件版本历史与用例引用（D639）", () => {
+  it("版本历史抽屉：拉 /versions 并画出版本行（最新带标）", async () => {
+    versionsItems = [
+      { id: "e1v2", version: 2, is_latest: true, name: "设计稿.png", size: 3000,
+        mime: "image/png", created_by: "u1", created_by_name: "张三", created_at: "2026-11-24T10:00:00+08:00" },
+      { id: "e1v1", version: 1, is_latest: false, name: "设计稿.png", size: 2048,
+        mime: "image/png", created_by: "u1", created_by_name: "张三", created_at: "2026-11-23T10:00:00+08:00" },
+    ];
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    fireEvent.click(screen.getAllByTestId("files-row-actions-more")[0]);
+    fireEvent.click(await screen.findByTestId("files-versions"));
+    const drawer = await screen.findByTestId("file-version-drawer");
+    await waitFor(() => expect(within(drawer).queryAllByTestId(/^file-version-\d+$/).length).toBe(2));
+    expect(within(drawer).getByTestId("file-version-2").textContent).toContain("最新");
+    expect(calls.some((c) => c.method === "GET" && /\/files\/e1\/versions/.test(c.url))).toBe(true);
+  });
+
+  it("用例引用抽屉：拉 /relevance 并画出用例行，点行跳功能用例详情", async () => {
+    relevanceItems = [
+      { link_id: "l1", case_id: "c1", case_num: 100001, case_name: "登录用例",
+        case_status: "normal", file_version: 1 },
+    ];
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    fireEvent.click(screen.getAllByTestId("files-row-actions-more")[0]);
+    fireEvent.click(await screen.findByTestId("files-relevance"));
+    const drawer = await screen.findByTestId("file-relevance-drawer");
+    const row = await within(drawer).findByTestId("file-relevance-c1");
+    expect(row.textContent).toContain("登录用例");
+    expect(row.textContent).toContain("#100001");
+    expect(calls.some((c) => c.method === "GET" && /\/files\/e1\/relevance/.test(c.url))).toBe(true);
+  });
+
+  it("READONLY：版本历史/用例引用仍可见（只读），但没有「上传新版本」", async () => {
+    useAuth.setState({ project: READONLY });
+    renderPage();
+    await waitFor(() => expect(screen.getByText("设计稿.png")).toBeTruthy());
+    fireEvent.click(screen.getAllByTestId("files-row-actions-more")[0]);
+    expect(await screen.findByTestId("files-versions")).toBeTruthy();
+    expect(screen.getByTestId("files-relevance")).toBeTruthy();
+    expect(screen.queryByTestId("files-upload-version")).toBeNull();
   });
 });

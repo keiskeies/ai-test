@@ -37,6 +37,9 @@ const LIBS = [
     can_write: false, can_grant: false,
   },
 ];
+// 缺口④：public 库对「非归属项目」成员可读但不可写。详情接口按此标志改返回 can_write=false，
+// 模拟「读得到别人的 public 库、却写不了」的读侧门（不新增列表行，列表冻结口径「共 2 条」不动）。
+let detailCanWrite = true;
 const ITEM = {
   id: "i1", library_id: "lib1", case_name: "登录成功", priority: "P0",
   description: "原始描述", precondition: null, steps: [], remark: null,
@@ -57,6 +60,7 @@ function mockBackend(): void {
   calls.length = 0;
   addStatus = 201;
   granted = ["p2"];
+  detailCanWrite = true;
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input).replace("/api/v1", "");
     const method = (init?.method ?? "GET").toUpperCase();
@@ -66,10 +70,11 @@ function mockBackend(): void {
     if (method === "GET" && /^\/public-libraries\/[^/?]+\/items/.test(url)) {
       return resp(200, { items: [ITEM], total: 1 });
     }
+    // lib3 是他人 public 库：可读条目但 can_write=false（缺口④读侧门）。
     if (method === "GET" && /^\/public-libraries\/[^/?]+(\?|$)/.test(url)) {
       const id = url.split("?")[0].split("/")[2];
       const lib = LIBS.find((l) => l.id === id) ?? LIBS[0];
-      return resp(200, { ...lib, granted_project_ids: granted });
+      return resp(200, { ...lib, can_write: detailCanWrite, granted_project_ids: granted });
     }
     if (method === "GET" && url.startsWith("/public-libraries")) {
       return resp(200, { items: LIBS, total: LIBS.length });
@@ -89,6 +94,14 @@ function mockBackend(): void {
     }
     if (method === "POST" && /^\/public-cases\/[^/?]+\/copy$/.test(url)) {
       return resp(201, { ok: true, case_id: "c9", num: 100001, name: "登录成功" });
+    }
+    if (method === "PATCH" && /^\/public-cases\/[^/?]+$/.test(url)) {
+      const b = body as { case_name?: string; priority?: string; description?: string | null };
+      return resp(200, { ...ITEM, case_name: b.case_name ?? ITEM.case_name, priority: b.priority ?? ITEM.priority,
+        description: b.description === undefined ? ITEM.description : b.description });
+    }
+    if (method === "DELETE" && /^\/public-cases\/[^/?]+$/.test(url)) {
+      return resp(200, { ok: true });
     }
     if (method === "DELETE" && /^\/public-libraries\/[^/?]+(\?|$)/.test(url)) {
       return resp(200, { ok: true });
@@ -340,5 +353,88 @@ describe("库详情：加入 / 授权 / 复制", () => {
     expect(screen.queryByTestId("pc-add")).toBeNull();
     expect(screen.queryByTestId("pc-grant-select")).toBeNull();
     expect(screen.queryByTestId("pc-copy-i1")).toBeNull();
+    // 缺口④：只读用户对库快照也没有编辑 / 移除入口。
+    expect(screen.queryByTestId("pc-edit-i1")).toBeNull();
+    expect(screen.queryByTestId("pc-remove-i1")).toBeNull();
+  });
+});
+
+// ── 缺口④：库快照就地编辑 / 从库移除 ─────────────────────────────────────────
+describe("库快照就地编辑与移除（缺口④）", () => {
+  const editCalls = () => calls.filter((c) => c.method === "PATCH" && /^\/public-cases\//.test(c.url));
+  const removeCalls = () => calls.filter((c) => c.method === "DELETE" && /^\/public-cases\//.test(c.url));
+
+  /** 打开 lib1 抽屉（条目表已渲染）。 */
+  async function openLib1(): Promise<void> {
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("pc-open-lib1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-open-lib1"));
+    await waitFor(() => expect(screen.getByTestId("pc-drawer")).toBeTruthy());
+  }
+
+  it("行操作合并：复制是主操作，编辑/移除收进 ⋯，危险置底", async () => {
+    await openLib1();
+    await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
+    // ⋯ 里才有编辑 / 移除（不常驻行内）。
+    expect(screen.queryByTestId("pc-edit-i1")).toBeNull();
+    expect(screen.queryByTestId("pc-remove-i1")).toBeNull();
+    fireEvent.click(screen.getByTestId("pc-item-ops-i1-more"));
+    await waitFor(() => expect(screen.getByTestId("pc-edit-i1")).toBeTruthy());
+    expect(screen.getByTestId("pc-remove-i1")).toBeTruthy();
+  });
+
+  it("点编辑打开弹窗并预填当前行；保存发 PATCH，body 带 item_id 与全部字段", async () => {
+    await openLib1();
+    await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-item-ops-i1-more"));
+    await waitFor(() => expect(screen.getByTestId("pc-edit-i1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-edit-i1"));
+    await waitFor(() => expect(screen.getByTestId("pc-edit-name")).toBeTruthy());
+    // 预填：名称来自被编辑行。
+    expect((screen.getByTestId("pc-edit-name") as HTMLInputElement).value).toBe("登录成功");
+    fireEvent.click(screen.getByTestId("pc-edit-save"));
+    await waitFor(() => expect(editCalls()).toHaveLength(1));
+    const c = editCalls()[0];
+    const b = c.body as { project_id: string; item_id: string; case_name: string; description_set: boolean };
+    expect(b.project_id).toBe("p1");
+    expect(b.item_id).toBe("i1");
+    expect(b.case_name).toBe("登录成功");
+    expect(b.description_set).toBe(true);
+  });
+
+  it("从库移除：先弹确认（未确认零 DELETE），确认后发 DELETE /public-cases/i1", async () => {
+    await openLib1();
+    await waitFor(() => expect(screen.getByTestId("pc-copy-i1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-item-ops-i1-more"));
+    await waitFor(() => expect(screen.getByTestId("pc-remove-i1")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("pc-remove-i1"));
+    await waitFor(() => expect(document.querySelector(".ant-modal-confirm")).not.toBeNull());
+    // 口径钉子：确认窗已出现，但请求一条都没发（弹窗在≠没删除，只有 fetch 计数作数）。
+    expect(removeCalls()).toHaveLength(0);
+    // 点确认键。
+    const okBtn = Array.from(document.querySelectorAll(".ant-modal-confirm .ant-btn"))
+      .find((b) => b.textContent?.includes("移")) as HTMLElement;
+    fireEvent.click(okBtn);
+    await waitFor(() => expect(removeCalls()).toHaveLength(1));
+    const c = removeCalls()[0];
+    expect((c.body as { project_id: string; item_id: string }).project_id).toBe("p1");
+    expect((c.body as { project_id: string; item_id: string }).item_id).toBe("i1");
+  });
+
+  it("READONLY：抽屉里行操作只剩「—」，没有任何写入口", async () => {
+    useAuth.setState({ project: READONLY });
+    await openLib1();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    expect(screen.queryByTestId("pc-copy-i1")).toBeNull();
+    expect(screen.queryByTestId("pc-item-ops-i1-more")).toBeNull();
+  });
+
+  it("缺口④：非归属项目成员（can_write=false）读得到条目，但没有编辑/移除入口", async () => {
+    detailCanWrite = false;
+    await openLib1();
+    await waitFor(() => expect(screen.getByText("登录成功")).toBeTruthy());
+    // 读得到（复制是读侧动作，仍画）；但编辑/移除（写侧）不画——归属门在。
+    expect(screen.getByTestId("pc-copy-i1")).toBeTruthy();
+    expect(screen.queryByTestId("pc-item-ops-i1-more")).toBeNull();
   });
 });

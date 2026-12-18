@@ -75,6 +75,8 @@ const calls: { url: string; method: string; body: unknown; form?: FormData }[] =
 // 开开关；「用户权限」变的那类不开——直接换 my_perms（见 COPY_NO_LINK_PERMS），
 // 因为「按钮消失」「文案换成没权限」正是权限表本身的后果，用开关会把它测成死代码。
 let importFails = false;
+// 缺口⑧：平台已配置开关（mockBackend 每次重置为 false；保存配置后置 true）。
+let platformConfigured = false;
 /** 源缺陷「没有关联用例」这一支：置 true 后 case-links 回空表。 */
 let linkListEmpty = false;
 /** 覆盖 case-links 的返回（分组用例要给 2×api_case + 1×scenario 这种形状）。 */
@@ -110,6 +112,7 @@ const DEFAULT_FLOW = {
 function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = DEFAULT_FLOW) {
   calls.length = 0;
   importFails = false;
+  platformConfigured = false;
   linkListEmpty = false;
   linkListItems = null;
   linkAddResult = null;
@@ -121,6 +124,23 @@ function mockBackend(rows: DefectRow[] = ROWS, flow: Record<string, unknown> = D
     const body = form ? undefined : (init?.body ? JSON.parse(String(init.body)) : undefined);
     calls.push({ url, method, body, ...(form ? { form } : {}) });
     if (url.includes("/defect-statuses")) return resp(200, flow);
+    // 缺口⑧：平台三端点（目录 / 配置 / 同步）。platformConfigured 开关切 configured 状态。
+    if (url.includes("/defects/platforms") && method === "GET") {
+      return resp(200, { items: [
+        { name: "jira", label: "Jira", configured: platformConfigured },
+        { name: "tapd", label: "Tapd", configured: false },
+        { name: "zentao", label: "ZenTao", configured: false },
+        { name: "azure_devops", label: "Azure DevOps", configured: false },
+      ] });
+    }
+    if (url.includes("/defects/platforms/config") && method === "POST") {
+      platformConfigured = true;
+      return resp(200, { project_id: body.project_id, platform: body.platform,
+        platform_url: body.platform_url, project_key: body.project_key, configured: true });
+    }
+    if (url.includes("/defects/platforms/sync") && method === "POST") {
+      return resp(200, { platform: body.platform, synced: 0, stub: true });
+    }
     // D327（审计 A8）：模板与 xlsx 导出走 getBlob，成功要 blob()、失败要 json 信封。
     if (url.includes("/defects/import-template") && method === "GET") {
       return { ok: true, status: 200, blob: async () => new Blob(["tpl"]),
@@ -265,6 +285,14 @@ async function openDefectMenu(index = 0, expectId = "defect-edit"): Promise<void
 async function openDefectBatchMenu(): Promise<HTMLElement> {
   fireEvent.click(screen.getAllByTestId("batch-menu-trigger")[0]);
   return screen.findByTestId("defect-batchbar");
+}
+
+// 缺口⑧：平台同步入口在「更多」菜单里（工具栏可见控件 ≤8）。
+async function openPlatformMenu(): Promise<void> {
+  fireEvent.click(screen.getByTestId("defect-more"));
+  await screen.findByTestId("defect-platform-sync");
+  fireEvent.click(screen.getByTestId("defect-platform-sync"));
+  await screen.findByTestId("defect-platform-modal");
 }
 
 describe("缺陷列表", () => {
@@ -1066,5 +1094,46 @@ describe("D682 ③：消费报告页带来的执行现场草稿", () => {
     expect(screen.queryByTestId("defect-form-side")).toBeNull();
     // 也没顺手把别人的草稿吃掉
     expect(sessionStorage.getItem("tp-defect-draft:r1")).not.toBeNull();
+  });
+});
+
+// 缺口⑧：第三方平台同步入口。钉四条：
+// ① 菜单里有「平台同步」（写位 canUpdate 门控）；
+// ② 弹窗打开即拉平台目录（四平台 + configured 状态）；
+// ③ 一期 stub 的实话：「不会真的拉取外部缺陷」文案必须在；
+// ④ 未配置时「立即同步」禁用（disabled 不是隐藏——配置是同步的前置）。
+describe("缺口⑧：第三方平台同步", () => {
+  it("「更多」菜单有平台同步；弹窗拉目录并说实话；未配置时同步钮禁用", async () => {
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    await openPlatformMenu();
+    // ② 目录：四平台都在（弹窗打开即拉）
+    const platformCalls = calls.filter((c) => c.url.includes("/defects/platforms")
+      && c.method === "GET");
+    expect(platformCalls.length).toBeGreaterThan(0);
+    // ③ 一期 stub 的实话
+    expect(screen.getByText(/一期为占位实现/)).toBeTruthy();
+    // ④ 未配置：同步钮在 DOM 但禁用（配置是前置，不是藏起来）
+    const runBtn = screen.getByTestId("defect-platform-run") as HTMLButtonElement;
+    expect(runBtn.disabled).toBe(true);
+    // 保存配置后可同步
+    fireEvent.change(screen.getByTestId("defect-platform-url"),
+      { target: { value: "https://jira.example.com" } });
+    fireEvent.change(screen.getByTestId("defect-platform-token"),
+      { target: { value: "tok" } });
+    fireEvent.change(screen.getByTestId("defect-platform-key"),
+      { target: { value: "PROJ" } });
+    fireEvent.click(screen.getByTestId("defect-platform-save"));
+    await waitFor(() => expect(screen.getByText("平台配置已保存")).toBeTruthy());
+    await waitFor(() => expect((screen.getByTestId("defect-platform-run") as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it("READONLY：平台同步入口不在 DOM（写位隐藏不是禁用）", async () => {
+    useAuth.setState({ project: READONLY });
+    renderList();
+    await waitFor(() => expect(screen.getByText("登录失败")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("defect-more"));
+    await screen.findByTestId("defect-template");
+    expect(screen.queryByTestId("defect-platform-sync")).toBeNull();
   });
 });

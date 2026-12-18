@@ -1,11 +1,14 @@
-﻿// 跨项目公共用例库（D294）：库列表 + 详情抽屉（快照条目 / 加入 / 授权 / 复制）。
+// 跨项目公共用例库（D294）：库列表 + 详情抽屉（快照条目 / 加入 / 授权 / 复制）。
 // 只读不是「按钮灰掉」，而是压根不画写入口；后端仍以 perm + 归属项目双重把关。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Card, Checkbox, Input, Modal, Popover, Select, Space,
   Tag, Tooltip, Typography, message,
 } from "antd";
-import { CopyOutlined, PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
+import { PlusOutlined, ReloadOutlined, SettingOutlined } from "../ui/icons";
+import ModalShell from "../ui/ModalShell";
+import EditorField from "../ui/EditorField";
+import { CASE_STATUS_OPTIONS } from "../api/functional";
 import type { ColumnsType } from "antd/es/table";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import DrawerShell from "../ui/DrawerShell";
@@ -23,7 +26,8 @@ import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import {
   VISIBILITY_LABELS, publicCaseApi,
-  type FunctionalCasePick, type ItemRow, type LibraryDetail, type LibraryRow,
+  type FunctionalCasePick, type ItemRow, type ItemUpdateBody, type LibraryDetail, type LibraryRow,
+  type PublicCaseStep,
 } from "../api/publiccase";
 import { fmtTime } from "../shared/timefmt";
 import { ListPager } from "../shared/listPagination";
@@ -64,9 +68,25 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
   const [grantIds, setGrantIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 就地编辑弹窗（缺口④）：editing 非 null 时打开，表单字段从被编辑行预填。
+  const [editing, setEditing] = useState<ItemRow | null>(null);
+  const [edName, setEdName] = useState("");
+  const [edPriority, setEdPriority] = useState("P2");
+  const [edStatus, setEdStatus] = useState("prepare");
+  const [edDesc, setEdDesc] = useState("");
+  const [edPre, setEdPre] = useState("");
+  const [edSteps, setEdSteps] = useState<PublicCaseStep[]>([]);
+  const [edRemark, setEdRemark] = useState("");
+  const [edTags, setEdTags] = useState<string[]>([]);
+  const [edBusy, setEdBusy] = useState(false);
+  const [edErr, setEdErr] = useState<string | null>(null);
   const canAdd = can(perms, "publiccase:item:add");
   const canGrant = can(perms, "publiccase:library:grant");
   const canCopy = can(perms, "publiccase:item:copy");
+  const canUpdate = can(perms, "publiccase:item:update");
+  const canDeleteItem = can(perms, "publiccase:item:delete");
+  // 就地编辑 / 从库移除只对库归属项目成员开放（detail.can_write）；public 库对别人也只读。
+  const canWrite = detail?.can_write === true;
 
   const reload = useCallback(async () => {
     setError(null);
@@ -126,6 +146,63 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   }
 
+  /** 打开就地编辑弹窗：从被编辑行预填全部字段（缺口④）。 */
+  function openEdit(item: ItemRow): void {
+    setEditing(item);
+    setEdName(item.case_name);
+    setEdPriority(item.priority);
+    setEdStatus(item.case_status);
+    setEdDesc(item.description ?? "");
+    setEdPre(item.precondition ?? "");
+    setEdSteps(item.steps);
+    setEdRemark(item.remark ?? "");
+    setEdTags(item.tags);
+    setEdErr(null);
+  }
+
+  /** 保存就地编辑：全字段提交（快照可改内容列；来源追踪列后端拒改）。
+   *  三态哨兵：描述/前置/备注用 *_set 区分「没传」与「清空」；steps/tags 给空数组 = 清空。 */
+  async function saveEdit(): Promise<void> {
+    if (!editing) return;
+    if (!edName.trim()) { message.warning("用例名称必填"); return; }
+    setEdBusy(true); setEdErr(null);
+    const body: ItemUpdateBody = {
+      project_id: projectId,
+      case_name: edName.trim(),
+      priority: edPriority,
+      case_status: edStatus,
+      description: edDesc, description_set: true,
+      precondition: edPre, precondition_set: true,
+      steps: edSteps,
+      remark: edRemark, remark_set: true,
+      tags: edTags,
+    };
+    try {
+      await publicCaseApi.updateItem(editing.id, body);
+      message.success("条目已更新");
+      setEditing(null);
+      await reload();
+      onChanged();
+    } catch (e) { setEdErr(errText(e)); } finally { setEdBusy(false); }
+  }
+
+  /** 从库移除一条快照（缺口④）：危险动作，先确认；已复制到项目的用例不受影响。 */
+  function removeItem(item: ItemRow): void {
+    Modal.confirm({
+      title: `从库移除「${item.case_name}」？`,
+      content: "只删这条库快照，不可恢复；已复制到各项目的用例不受影响。",
+      okText: "移除", cancelText: "取消", okButtonProps: { danger: true },
+      async onOk() {
+        try {
+          await publicCaseApi.deleteItem(item.id, projectId);
+          message.success("已从库移除");
+          await reload();
+          onChanged();
+        } catch (e) { setError(errText(e)); }
+      },
+    });
+  }
+
   // 抽屉里这张表也带勾选列（与列表页同一个 hook）。勾选范围是「库内快照」，
   // 换库（libraryId 变）就清空——跨库残留的勾选会让批量条上的条数对不上眼前这张表。
   const selItems = useRowSelect<ItemRow>({
@@ -150,6 +227,29 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     } finally { setBatchBusy(false); }
   }
 
+  /** 批量从库移除（缺口④）：逐条串行调用并逐条记账（同 batchCopy 口径）。
+   *  危险动作先过确认；已复制到各项目的用例不受影响。 */
+  function batchRemove(): void {
+    const targets = items.filter((r) => selItems.selected.includes(r.id));
+    if (!targets.length) return;
+    Modal.confirm({
+      title: `从库移除所选 ${targets.length} 条快照？`,
+      content: "只删这些库快照，不可恢复；已复制到各项目的用例不受影响。",
+      okText: "移除", cancelText: "取消", okButtonProps: { danger: true },
+      onOk: async () => {
+        setBatchBusy(true);
+        try {
+          const res = await runEach(targets,
+            (r) => publicCaseApi.deleteItem(r.id, projectId).then(() => undefined),
+            (r) => r.id, (r) => r.case_name);
+          announceBatch(res, "已从库移除");
+          selItems.clear();
+          onChanged();
+        } finally { setBatchBusy(false); }
+      },
+    });
+  }
+
   // 列提到变量：批量条「导出所选」要用同一套列（表头文案与导出内容同源）。
   const itemCols: ColumnsType<ItemRow> = [
     { title: "用例名称", dataIndex: "case_name", key: "case_name", width: 200 },
@@ -165,16 +265,30 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
     { title: "加入时间", dataIndex: "created_at", key: "created_at", width: 160,
       render: (v: string | null) => fmtTime(v, { seconds: false }) ?? "—" },
     {
-      title: "操作", key: "op", width: 140,
-      render: (_, r) => canCopy ? (
-        <Button
-          size="small"
-          icon={<CopyOutlined />}
-          data-testid={"pc-copy-" + r.id}
-          loading={busy}
-          onClick={() => void copyItem(r)}
-        >复制到当前项目</Button>
-      ) : <Typography.Text type="secondary">—</Typography.Text>,
+      title: "操作", key: "op", width: 120,
+      // 行操作统一走 RowActions（1 主 + ⋯，危险置底）：主操作是「复制到当前项目」
+      // （有 copy 位才画），⋯ 里是「编辑 / 移除」（缺口④，仅归属项目成员 canWrite）。
+      // 一个动作都没有的行画「—」，不摆禁用按钮（无权限入口不渲染，不置灰）。
+      render: (_, r) => {
+        const writeable = canWrite && (canUpdate || canDeleteItem);
+        if (!canCopy && !writeable) return <Typography.Text type="secondary">—</Typography.Text>;
+        const menu = [] as import("../ui/RowActions").RowActionItem[];
+        if (canUpdate && canWrite) {
+          menu.push({ key: "edit", label: "编辑", testId: "pc-edit-" + r.id,
+            onClick: () => openEdit(r) });
+        }
+        if (canDeleteItem && canWrite) {
+          menu.push({ key: "remove", label: "从库移除", danger: true, separatorBefore: menu.length > 0,
+            testId: "pc-remove-" + r.id, onClick: () => removeItem(r) });
+        }
+        return (
+          <RowActions
+            testId={"pc-item-ops-" + r.id}
+            primary={canCopy ? { label: "复制", testId: "pc-copy-" + r.id, onClick: () => void copyItem(r) } : undefined}
+            items={menu}
+          />
+        );
+      },
     },
   ];
 
@@ -242,19 +356,24 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
               </Space>
             </Card>
           )}
-          {/* 抽屉内表的批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：行级动作只有「复制到当前项目」
-              （publiccase:item:copy），没有删除条目接口；没复制位的人只看到「导出所选」。 */}
+          {/* 抽屉内表的批量入口（2026-12-11 收进行首竖排 ⋮ 的菜单）：有复制位时菜单是
+              「复制到当前项目」；缺口④后又给归属项目成员（canWrite && canDeleteItem）加了
+              「从库移除」（danger 置底）。两者都没有的人只看到「导出所选」。 */}
           <AdminTable<ItemRow>
             rowKey="id"
             loading={busy}
             dataSource={items}
             pagination={false}
-            batchMenu={rowSelBatch(selItems.bulk, canCopy
-              ? [{ key: "copy", label: "复制到当前项目", testId: "public-case-item-batch-copy", onClick: () => void batchCopy() }]
-              : [{
+            batchMenu={rowSelBatch(selItems.bulk, (() => {
+              const opts = [] as { key: string; label: string; testId: string; onClick: () => void; danger?: boolean }[];
+              if (canCopy) opts.push({ key: "copy", label: "复制到当前项目", testId: "public-case-item-batch-copy", onClick: () => void batchCopy() });
+              if (canWrite && canDeleteItem) opts.push({ key: "remove", label: "从库移除", testId: "public-case-item-batch-remove", danger: true, onClick: batchRemove });
+              if (opts.length > 0) return opts;
+              return [{
                 key: "export", label: "导出所选", testId: "public-case-item-batch-export",
                 onClick: () => exportRowsCsv(items.filter((r) => selItems.selected.includes(r.id)), itemCols, "公共库条目"),
-              }], "public-case-item-batch-bar", batchBusy)}
+              }];
+            })(), "public-case-item-batch-bar", batchBusy)}
             rowSelection={selItems.rowSelection}
             locale={{ emptyText: (
               <EmptyState title={detail?.can_write && canAdd
@@ -263,6 +382,84 @@ function LibraryDrawer({ libraryId, projectId, perms, onClose, onChanged }: {
             ) }}
             columns={itemCols}
           />
+          {/* 就地编辑弹窗（缺口④）：改的是库快照，来源追踪列（source_project_id /
+              source_case_id / added_by）只读展示——快照的出处是事实，不给改。 */}
+          <ModalShell
+            open={editing !== null}
+            title={editing ? "编辑库快照：" + editing.case_name : "编辑库快照"}
+            size="lg"
+            onCancel={() => setEditing(null)}
+            footer={(
+              <Space>
+                <Button onClick={() => setEditing(null)}>取消</Button>
+                <Button type="primary" data-testid="pc-edit-save" loading={edBusy} onClick={() => void saveEdit()}>
+                  保存
+                </Button>
+              </Space>
+            )}
+          >
+            {editing && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                {edErr && <Alert type="error" showIcon data-testid="pc-edit-error" message={edErr} />}
+                <EditorField label="用例名称" required>
+                  <Input data-testid="pc-edit-name" maxLength={255} value={edName}
+                    placeholder="一句话说清要验证什么" onChange={(e) => setEdName(e.target.value)} />
+                </EditorField>
+                <Space size={12} wrap style={{ gap: 12 }}>
+                  <EditorField label="优先级" required>
+                    <Select data-testid="pc-edit-priority" style={{ width: 160 }} value={edPriority}
+                      onChange={setEdPriority}
+                      options={["P0", "P1", "P2", "P3"].map((v) => ({ value: v, label: v }))} />
+                  </EditorField>
+                  <EditorField label="用例状态" required>
+                    <Select data-testid="pc-edit-status" style={{ width: 160 }} value={edStatus}
+                      onChange={setEdStatus} options={CASE_STATUS_OPTIONS} />
+                  </EditorField>
+                </Space>
+                <EditorField label="描述" hint="留空并保存 = 清空描述">
+                  <Input.TextArea data-testid="pc-edit-desc" rows={3} value={edDesc}
+                    onChange={(e) => setEdDesc(e.target.value)} />
+                </EditorField>
+                <EditorField label="前置条件">
+                  <Input.TextArea data-testid="pc-edit-pre" rows={2} value={edPre}
+                    onChange={(e) => setEdPre(e.target.value)} />
+                </EditorField>
+                <EditorField label="步骤" hint="每行一步；两列都空的行保存时会被跳过">
+                  {edSteps.map((s, i) => (
+                    <Space key={i} align="start" style={{ display: "flex", marginBottom: 6 }}>
+                      <Input data-testid={"pc-edit-step-desc-" + i} style={{ width: 300 }} value={s.desc}
+                        placeholder="这一步做了什么"
+                        onChange={(e) => setEdSteps((xs) => xs.map((x, j) => (j === i ? { ...x, desc: e.target.value } : x)))} />
+                      <Input data-testid={"pc-edit-step-exp-" + i} style={{ width: 300 }} value={s.expected}
+                        placeholder="应该看到什么"
+                        onChange={(e) => setEdSteps((xs) => xs.map((x, j) => (j === i ? { ...x, expected: e.target.value } : x)))} />
+                      <Button type="text" danger data-testid={"pc-edit-step-del-" + i}
+                        onClick={() => setEdSteps((xs) => xs.filter((_, j) => j !== i))}>删</Button>
+                    </Space>
+                  ))}
+                  <Button type="dashed" block data-testid="pc-edit-step-add"
+                    onClick={() => setEdSteps((xs) => [...xs, { desc: "", expected: "" }])}>
+                    添加步骤
+                  </Button>
+                </EditorField>
+                <EditorField label="备注" hint="只给组内看，不影响执行判定">
+                  <Input.TextArea data-testid="pc-edit-remark" rows={2} value={edRemark}
+                    onChange={(e) => setEdRemark(e.target.value)} />
+                </EditorField>
+                <EditorField label="标签">
+                  <Select mode="tags" data-testid="pc-edit-tags" style={{ width: "100%" }} value={edTags}
+                    placeholder="回车或逗号分隔" tokenSeparators={[",", "，"]}
+                    onChange={(v: string[]) => setEdTags(v)} />
+                </EditorField>
+                <EditorField label="来源追踪（只读）" hint="快照从哪来是事实，不在这里改">
+                  <Typography.Text type="secondary" data-testid="pc-edit-source">
+                    {editing.source_project_id} / {editing.source_case_id.slice(0, 8)}
+                    {editing.added_by_name ? " · 加入人 " + editing.added_by_name : ""}
+                  </Typography.Text>
+                </EditorField>
+              </div>
+            )}
+          </ModalShell>
         </>
       )}
     </DrawerShell>

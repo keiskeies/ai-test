@@ -1,4 +1,4 @@
-﻿// 缺陷管理列表（D191，补 MeterSphere 测试跟踪主链路里我们一直缺的那一格）。
+// 缺陷管理列表（D191，补 MeterSphere 测试跟踪主链路里我们一直缺的那一格）。
 //
 // 后端契约：app/modules/defect/services.py（24 个 @service）+ D190 对账文档。
 // 口径三条，写错就是假门：
@@ -39,7 +39,8 @@ import { downloadBlob } from "../api/ImportWizard";
 import { toneOfTagColor, default as StatusDot } from "../ui/StatusDot";
 import { defectApi, defectFlowApi, flowAllowed, flowLabel, isDefectFlow, nextCopyTitle, severityMeta, statusMeta,
   DEFECT_STATUSES, SEVERITY_OPTIONS,
-  type DefectFlow, type DefectLink, type DefectRow } from "../api/defect";
+  type DefectFlow, type DefectLink, type DefectRow,
+  type DefectPlatformOut } from "../api/defect";
 import { projectMetaApi, type TemplateDetail, type TemplateField, type TemplateItem } from "../api/projectMeta";
 import CustomFieldForm from "../ui/CustomFields";
 import { fmtTime } from "../shared/timefmt";
@@ -401,6 +402,17 @@ function DefectsList() {
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [fieldMeta, setFieldMeta] = useState<Record<string, TemplateField>>({});
   const [inRecycled, setInRecycled] = useState(false);
+  // 缺口⑧：第三方平台同步弹窗（平台目录 + 配置表单 + 同步触发）。一期 stub：
+  // 同步按钮点了会调后端，后端 stub 返回 synced=0 —— 弹窗里要说实话（「一期为占位」）。
+  const [platformOpen, setPlatformOpen] = useState(false);
+  const [platforms, setPlatforms] = useState<DefectPlatformOut[]>([]);
+  const [platformBusy, setPlatformBusy] = useState(false);
+  const [platformErr, setPlatformErr] = useState<string | null>(null);
+  const [platformSel, setPlatformSel] = useState("jira");
+  const [platformUrl, setPlatformUrl] = useState("");
+  const [platformToken, setPlatformToken] = useState("");
+  const [platformKey, setPlatformKey] = useState("");
+  const [platformSynced, setPlatformSynced] = useState<number | null>(null);
   /** B7：批量回收 8 秒撤销（真实 batch-restore）。 */
   async function undoBatchDelete(ids: string[]): Promise<void> {
     try {
@@ -868,6 +880,54 @@ function DefectsList() {
         !inRecycled && selected.length ? { ids: selected.join(",") } : undefined), "缺陷.xlsx");
     } catch { /* client 已 toast */ }
   }
+
+  // ── 缺口⑧：第三方平台同步 ──────────────────────────────────────────────
+  /** 打开平台弹窗：拉平台目录（含本项目 configured 状态），回填已配置平台的连接信息。 */
+  async function openPlatform(): Promise<void> {
+    setPlatformOpen(true);
+    setPlatformErr(null);
+    setPlatformSynced(null);
+    try {
+      const out = await defectApi.platforms(pid);
+      setPlatforms(out.items);
+      const hit = out.items.find((p) => p.configured);
+      if (hit) setPlatformSel(hit.name);
+    } catch (e) {
+      setPlatformErr(e instanceof ApiErr ? e.message : String(e));
+    }
+  }
+  /** 保存配置（token 只进不出；保存成功后刷新目录的 configured 状态）。 */
+  async function savePlatformConfig(): Promise<void> {
+    setPlatformBusy(true);
+    setPlatformErr(null);
+    try {
+      await defectApi.platformConfig({
+        project_id: pid, platform: platformSel,
+        platform_url: platformUrl, token: platformToken, project_key: platformKey,
+      });
+      message.success("平台配置已保存");
+      const out = await defectApi.platforms(pid);
+      setPlatforms(out.items);
+    } catch (e) {
+      setPlatformErr(e instanceof ApiErr ? e.message : String(e));
+    } finally {
+      setPlatformBusy(false);
+    }
+  }
+  /** 触发同步（一期 stub：后端恒返回 synced=0、stub=true；弹窗里如实说明）。 */
+  async function runPlatformSync(): Promise<void> {
+    setPlatformBusy(true);
+    setPlatformErr(null);
+    try {
+      const out = await defectApi.platformSync({ project_id: pid, platform: platformSel });
+      setPlatformSynced(out.synced);
+      message.success("同步完成（一期占位：同步 " + out.synced + " 条）");
+    } catch (e) {
+      setPlatformErr(e instanceof ApiErr ? e.message : String(e));
+    } finally {
+      setPlatformBusy(false);
+    }
+  }
   async function pickImport(e: ChangeEvent<HTMLInputElement>): Promise<void> {
     const f = e.target.files?.[0];
     e.target.value = ""; // 同一文件连选两次也要触发 change
@@ -988,12 +1048,17 @@ function DefectsList() {
                 ...(!inRecycled && canCreate
                   ? [{ key: "import", label: <span data-testid="defect-import">按模板导入</span> }]
                   : []),
+                // 缺口⑧：平台同步收进「更多」（工具栏可见控件 ≤8）；写位与「新建缺陷」同门。
+                ...(canUpdate && !inRecycled
+                  ? [{ key: "platform", label: <span data-testid="defect-platform-sync">平台同步</span> }]
+                  : []),
               ],
               onClick: ({ key }) => {
                 if (key === "csv") void exportCsv();
                 if (key === "xlsx") void exportXlsx();
                 if (key === "template") void downloadTemplate();
                 if (key === "import") fileRef.current?.click();
+                if (key === "platform") void openPlatform();
               },
             }}>
               <Tooltip title="更多"><Button icon={<MoreOutlined />} aria-label="更多"
@@ -1253,6 +1318,51 @@ function DefectsList() {
             )}
           </ul>
         )}
+      </ModalShell>
+
+      {/* 缺口⑧：第三方平台同步。一期是占位实现——同步按钮会调后端，后端 stub 恒返回
+          synced=0；弹窗里必须说实话（「一期为占位，同步不会真的拉取外部缺陷」），
+          不许让人以为已经能连 Jira/Tapd。token 只进不出：表单里输完保存，界面永不回显。 */}
+      <ModalShell centered open={platformOpen} onCancel={() => setPlatformOpen(false)}
+        size="md" title="第三方平台同步" data-testid="defect-platform-modal"
+        footer={<Space>
+          <Button onClick={() => setPlatformOpen(false)}>关闭</Button>
+          <Button data-testid="defect-platform-save" loading={platformBusy}
+            onClick={() => void savePlatformConfig()}>保存配置</Button>
+          <Button type="primary" data-testid="defect-platform-run" loading={platformBusy}
+            disabled={!platforms.find((p) => p.name === platformSel)?.configured}
+            onClick={() => void runPlatformSync()}>立即同步</Button>
+        </Space>}>
+        <Space direction="vertical" size={12} style={{ width: "100%" }}>
+          <Alert type="info" showIcon
+            message="一期为占位实现：同步不会真的拉取外部缺陷（后端 stub 恒返回 0 条）。" />
+          {platformErr && <Alert type="error" showIcon message={platformErr} />}
+          <div>
+            <Typography.Text type="secondary">平台</Typography.Text>
+            <Select data-testid="defect-platform-select" value={platformSel} style={{ width: "100%" }}
+              onChange={setPlatformSel}
+              options={platforms.map((p) => ({ value: p.name, label: p.label + (p.configured ? "（已配置）" : "") }))} />
+          </div>
+          <div>
+            <Typography.Text type="secondary">平台地址</Typography.Text>
+            <Input data-testid="defect-platform-url" value={platformUrl} style={{ width: "100%" }}
+              placeholder="https://your-platform.example.com" onChange={(e) => setPlatformUrl(e.target.value)} />
+          </div>
+          <div>
+            <Typography.Text type="secondary">令牌（保存后不再回显）</Typography.Text>
+            <Input.Password data-testid="defect-platform-token" value={platformToken} style={{ width: "100%" }}
+              placeholder="API Token / 私人令牌" onChange={(e) => setPlatformToken(e.target.value)} />
+          </div>
+          <div>
+            <Typography.Text type="secondary">项目键</Typography.Text>
+            <Input data-testid="defect-platform-key" value={platformKey} style={{ width: "100%" }}
+              placeholder="如 PROJ / 项目 ID" onChange={(e) => setPlatformKey(e.target.value)} />
+          </div>
+          {platformSynced !== null && (
+            <Alert type="success" showIcon
+              message={"同步完成：写入 " + platformSynced + " 条（一期占位，恒为 0）"} />
+          )}
+        </Space>
       </ModalShell>
     </div>
   );

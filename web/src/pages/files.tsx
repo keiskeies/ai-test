@@ -1,8 +1,10 @@
-﻿// 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
+// 文件管理（D195）：项目文件库。目录树复用 ModuleTree；文件上传/下载走 /files/* 独立路由。
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Button, Card, Col, Input, Modal, Row, Select, Space, Tag, Tooltip, Typography,
+  message,
 } from "antd";
+import DrawerShell from "../ui/DrawerShell";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
 import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import AdminTable from "../ui/AdminTable";
@@ -16,9 +18,12 @@ import { useRowSelect } from "../ui/useRowSelect";
 import { announceBatch, exportRowsCsv, runEach } from "../shared/batchRun";
 import ModuleTree, { type ModNode } from "../api/ModuleTree";
 import { useAuth } from "../auth/store";
+import { useNavigate } from "react-router-dom";
 import { can, patternsForProject } from "../auth/perms";
 import { ApiErr } from "../api/client";
-import { fileApi, fmtSize, type FileEntry, type FolderNode } from "../api/filelib";
+import {
+  fileApi, fmtSize, type FileEntry, type FileRelevanceCase, type FileVersion, type FolderNode,
+} from "../api/filelib";
 import { fmtTime } from "../shared/timefmt";
 import { useNarrowColumns } from "../shared/useNarrowColumns";
 import { ListPager } from "../shared/listPagination";
@@ -137,6 +142,7 @@ function EditModal({ open, projectId, row, folders, onClose, onSaved }: {
 
 function FilesList() {
   const { project, user } = useAuth();
+  const nav = useNavigate();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canUpload = can(perms, "file:file:create");
@@ -184,6 +190,46 @@ function FilesList() {
   const [purging, setPurging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // D639 ⑥：版本历史 + 用例反向引用。列宽预算已顶格（892≤894），两个入口都走抽屉，
+  // 不加列。versionTarget/relevanceTarget 同一时间只开一个（都从行操作进）。
+  const [versionTarget, setVersionTarget] = useState<FileEntry | null>(null);
+  const [versions, setVersions] = useState<FileVersion[] | null>(null);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [relevanceTarget, setRelevanceTarget] = useState<FileEntry | null>(null);
+  const [relevance, setRelevance] = useState<FileRelevanceCase[] | null>(null);
+  const [relevanceLoading, setRelevanceLoading] = useState(false);
+  const [relevanceError, setRelevanceError] = useState<string | null>(null);
+  const versionInputRef = useRef<HTMLInputElement>(null);
+
+  const openVersions = useCallback(async (row: FileEntry) => {
+    setVersionTarget(row); setVersions(null); setVersionsError(null); setVersionsLoading(true);
+    try { setVersions((await fileApi.versions(pid, row.id)).items); }
+    catch (e) { setVersionsError(e instanceof ApiErr ? e.message : "版本历史加载失败"); }
+    finally { setVersionsLoading(false); }
+  }, [pid]);
+
+  const openRelevance = useCallback(async (row: FileEntry) => {
+    setRelevanceTarget(row); setRelevance(null); setRelevanceError(null); setRelevanceLoading(true);
+    try { setRelevance((await fileApi.relevance(pid, row.id)).items); }
+    catch (e) { setRelevanceError(e instanceof ApiErr ? e.message : "用例引用加载失败"); }
+    finally { setRelevanceLoading(false); }
+  }, [pid]);
+
+  // 上传新版本：同根插新条目（version+1），成功后刷新列表并重开版本抽屉看新链。
+  async function onPickVersion(e: React.ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !versionTarget) return;
+    try {
+      await fileApi.uploadVersion(pid, versionTarget.id, file);
+      message.success("已上传新版本");
+      await load();
+      void openVersions(versionTarget);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "上传新版本失败");
+    }
+  }
 
   const loadTree = useCallback(async () => {
     setTreeError(null);
@@ -433,6 +479,13 @@ function FilesList() {
           primary={{ label: "下载", testId: "files-download", onClick: () => void download(r) }}
           items={[
             ...(canUpdate ? [{ key: "edit", label: "编辑", testId: "files-edit", onClick: () => setEdit(r) }] : []),
+            // D639 ⑥：版本历史 / 用例引用两个只读抽屉入口（列宽预算顶格，不加列）。
+            { key: "versions", label: "版本历史", testId: "files-versions", onClick: () => void openVersions(r) },
+            { key: "relevance", label: "用例引用", testId: "files-relevance", onClick: () => void openRelevance(r) },
+            ...(canUpload ? [{
+              key: "newver", label: "上传新版本", testId: "files-upload-version",
+              onClick: () => { setVersionTarget(r); versionInputRef.current?.click(); },
+            }] : []),
             ...(canDelete ? [{
               key: "del", label: "删除", danger: true, separatorBefore: true, testId: "files-delete",
               onClick: () => void removeOne(r),
@@ -498,6 +551,8 @@ function FilesList() {
                 </Button>
               )}
               <input ref={inputRef} type="file" data-testid="file-input" style={{ display: "none" }} onChange={(e) => void onPick(e)} />
+              {/* D639 ⑥a：上传新版本的隐藏 input（行操作「上传新版本」触发，同一个文件选择器） */}
+              <input ref={versionInputRef} type="file" data-testid="file-version-input" style={{ display: "none" }} onChange={(e) => void onPickVersion(e)} />
             </>)}
           />
           {/* 批量条（接口页口径）：选中才出现，另起一行，不挤工具栏。回收站视图里勾选
@@ -595,6 +650,77 @@ function FilesList() {
             </Typography.Text>
           </Space>
         </ModalShell>
+
+        {/* D639 ⑥a：版本历史抽屉。列宽预算顶格不加列，入口在行操作「版本历史」。
+            三态如实：加载中 / 失败（给重试）/ 取到但只有一版（说明还没传过新版本）。 */}
+        <DrawerShell title={"版本历史" + (versionTarget ? "：" + versionTarget.name : "")}
+          placement="right" open={versionTarget != null}
+          onClose={() => { setVersionTarget(null); setVersions(null); }}
+          destroyOnHidden data-testid="file-version-drawer">
+          {versionsLoading ? <Typography.Text type="secondary">正在加载…</Typography.Text>
+            : versionsError ? (
+              <EmptyState variant="error" title="版本历史没取到" desc={versionsError}
+                primary={<Button onClick={() => versionTarget && void openVersions(versionTarget)}>重试</Button>} />
+            ) : !versions || versions.length === 0 ? (
+              /* 单版本文件也有版本行（首版 version=1），走到这里说明取数异常；
+                 给「上传新版本」把手而不是干巴巴一句「没有」。 */
+              <EmptyState variant="first" title="没有版本记录" desc="这个文件还没有任何版本。"
+                primary={canUpload && versionTarget ? (
+                  <Button onClick={() => versionInputRef.current?.click()}>上传新版本</Button>
+                ) : undefined} />
+            ) : (
+              <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                {versions.map((v) => (
+                  <Card key={v.id} size="small" data-testid={"file-version-" + v.version}>
+                    <Space style={{ width: "100%", justifyContent: "space-between" }}>
+                      <Space>
+                        <Typography.Text strong>版本 {v.version}</Typography.Text>
+                        {v.is_latest && <Tag color="green">最新</Tag>}
+                      </Space>
+                      <Typography.Text type="secondary" className="tp-text-sm">
+                        {fmtSize(v.size)} · {v.created_by_name ?? "—"} · {fmtTime(v.created_at, { seconds: false }) ?? "—"}
+                      </Typography.Text>
+                    </Space>
+                  </Card>
+                ))}
+              </Space>
+            )}
+        </DrawerShell>
+
+        {/* D639 ⑥b：用例反向引用抽屉。行操作「用例引用」进入；点行跳功能用例详情页。 */}
+        <DrawerShell title={"用例引用" + (relevanceTarget ? "：" + relevanceTarget.name : "")}
+          placement="right" open={relevanceTarget != null}
+          onClose={() => { setRelevanceTarget(null); setRelevance(null); }}
+          destroyOnHidden data-testid="file-relevance-drawer">
+          {relevanceLoading ? <Typography.Text type="secondary">正在加载…</Typography.Text>
+            : relevanceError ? (
+              <EmptyState variant="error" title="用例引用没取到" desc={relevanceError}
+                primary={<Button onClick={() => relevanceTarget && void openRelevance(relevanceTarget)}>重试</Button>} />
+            ) : !relevance || relevance.length === 0 ? (
+              /* 「没被引用」是真实状态不是欠账：指路去功能用例页挂附件，
+                 所以给一个次行动把手（不是 primary——这不是「去创建」的主路径）。 */
+              <EmptyState variant="first" title="没有用例引用这个文件"
+                desc="在功能用例里把这个文件设为附件后，这里会列出引用它的用例。"
+                secondary={<Button onClick={() => nav("/functional/cases")}>去功能用例</Button>} />
+            ) : (
+              <Space direction="vertical" size={10} style={{ width: "100%" }}>
+                {relevance.map((c) => (
+                  <Card key={c.link_id} size="small" hoverable data-testid={"file-relevance-" + c.case_id}
+                    onClick={() => nav("/functional/cases/" + c.case_id)}>
+                    <Space style={{ width: "100%", justifyContent: "space-between" }}>
+                      <Typography.Link onClick={(e) => { e.stopPropagation(); nav("/functional/cases/" + c.case_id); }}>
+                        {c.case_num != null ? "#" + c.case_num + " " : ""}{c.case_name ?? c.case_id}
+                      </Typography.Link>
+                      <Space>
+                        {c.case_status === "recycled" && <Tag>已回收</Tag>}
+                        <Typography.Text type="secondary" className="tp-text-sm">引用版本 {c.file_version}</Typography.Text>
+                      </Space>
+                    </Space>
+                  </Card>
+                ))}
+              </Space>
+            )}
+        </DrawerShell>
     </div>
   );
 }

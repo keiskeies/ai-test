@@ -46,8 +46,12 @@ function setUser(isSysAdmin: boolean) {
 
 interface Call { url: string; method: string; body: string | null }
 
+/** D269 组织下拉的测试行（只取弹窗要用的字段，与后端 OrgItem 出参同形）。 */
+const ORG_A = { id: "org1", name: "履约事业部", code: "LY", description: null, status: "normal",
+  member_count: 3, project_count: 1, my_role: "ORG_ADMIN", my_perms: [], created_at: null };
+
 /** fetch 全 mock。注意 /projects? 带问号才认列表——详情 GET /projects/p1 走兜底分支。 */
-function mockBackend(opts: { failProjects?: boolean } = {}) {
+function mockBackend(opts: { failProjects?: boolean; failOrgs?: boolean; orgs?: unknown[] } = {}) {
   const calls: Call[] = [];
   global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -60,6 +64,10 @@ function mockBackend(opts: { failProjects?: boolean } = {}) {
     }
     if (url.includes("/project-recycle")) {
       return { ok: true, status: 200, json: async () => ({ items: [RECYCLED], next_cursor: null, total: 1 }) } as unknown as Response;
+    }
+    if (url.includes("/system/orgs/query")) {
+      if (opts.failOrgs) return { ok: false, status: 500, json: async () => ({ code: "boom", message: "炸了" }) } as unknown as Response;
+      return { ok: true, status: 200, json: async () => ({ items: opts.orgs ?? [ORG_A] }) } as unknown as Response;
     }
     return { ok: true, status: 200, json: async () => ({ ok: true }) } as unknown as Response;
   }) as unknown as typeof fetch;
@@ -274,5 +282,50 @@ describe("?create=1 直达新建弹窗", () => {
     render(<MemoryRouter initialEntries={["/projects"]}><ProjectsPage /></MemoryRouter>);
     await screen.findByTestId("proj-home-p1");
     expect(screen.queryByTestId("create-project-modal")).toBeNull();
+  });
+});
+
+// D269：新建项目可选归属组织（后端 ProjectIn 已收 organization_id，这里钉前端接上）。
+describe("新建项目的组织归属（D269）", () => {
+  it("打开弹窗取组织列表；选中组织后 create 带 organization_id", async () => {
+    const calls = mockBackend();
+    render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
+    await screen.findByTestId("proj-home-p1");
+    fireEvent.click(screen.getByTestId("projects-create-btn"));
+    const modal = await screen.findByTestId("create-project-modal");
+    // 弹窗打开才取组织（低频动作不常挂请求）；下拉出现且带测试组织名
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/system/orgs/query"))).toBe(true));
+    const select = await within(modal).findByTestId("create-org-select");
+    expect(select).not.toBeNull();
+    fireEvent.change(within(modal).getByTestId("create-name-input"), { target: { value: "新项目" } });
+    // rc-select 的下拉由 mouseDown 打开（click 不触发），选项在 document 级门户里
+    fireEvent.mouseDown(select.closest(".ant-select")!.querySelector(".ant-select-selector")!);
+    const option = (Array.from(document.querySelectorAll(".ant-select-item-option")) as HTMLElement[])
+      .find((o) => (o.textContent ?? "").includes("履约事业部"));
+    expect(option).not.toBeUndefined();
+    fireEvent.click(option!);
+    fireEvent.click(within(modal).getByTestId("create-project-ok"));
+    await waitFor(() => {
+      const post = findCall(calls, "POST", "/projects");
+      expect(post).toBeTruthy();
+      expect(JSON.parse(post!.body!)).toMatchObject({ name: "新项目", organization_id: "org1" });
+    });
+  });
+
+  it("组织列表取失败：不摆假下拉，创建仍可进行（organization_id 为 null）", async () => {
+    const calls = mockBackend({ failOrgs: true });
+    render(<MemoryRouter><ProjectsPage /></MemoryRouter>);
+    await screen.findByTestId("proj-home-p1");
+    fireEvent.click(screen.getByTestId("projects-create-btn"));
+    const modal = await screen.findByTestId("create-project-modal");
+    await waitFor(() => expect(calls.some((c) => c.url.includes("/system/orgs/query"))).toBe(true));
+    expect(within(modal).queryByTestId("create-org-select")).toBeNull();
+    fireEvent.change(within(modal).getByTestId("create-name-input"), { target: { value: "新项目" } });
+    fireEvent.click(within(modal).getByTestId("create-project-ok"));
+    await waitFor(() => {
+      const post = findCall(calls, "POST", "/projects");
+      expect(post).toBeTruthy();
+      expect(JSON.parse(post!.body!)).toMatchObject({ name: "新项目", organization_id: null });
+    });
   });
 });

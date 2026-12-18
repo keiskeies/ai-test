@@ -106,6 +106,27 @@ const COMPARE_OUT = { left: SNAP_A_OUT, right: SNAP_B_OUT,
   diff: { "2026-12-01": { exec_pass_rate: null }, "2026-12-02": { exec_pass_rate: 0.15 } },
   notes: ["两份快照口径版本不同（f1 vs f0），差值仅示趋势"] };
 
+// ── G30 企业邮件报告夹具（形状 = api/analysis.ts 的类型）──────────────────────────
+// 渠道候选：平台级配置，与 schedules.tsx:492 同款（无 project_id，size=200）。
+const CHANNELS = [
+  { id: "ch1", name: "履约群机器人", type: "DINGTALK" },
+  { id: "ch2", name: "质量邮件组", type: "EMAIL" },
+];
+// 预览正常态：markdown 是服务端 render_email_digest 的产物（含「算不出」——分母 0 不画 0%）。
+const EMAIL_PREVIEW_OK = { project_id: "p1", definition_id: "d1",
+  markdown: "### TestPilot 报表 · 通过率周报\n- 统计窗口：近 30 天\n- 共 12 行\n- 执行通过率：算不出（分母口径：有结果执行）",
+  days: 30, scanned: 12, caliber_version: "f1", note: "" };
+// 降级态：缺内容位 → 200 + note，markdown 留空（诚实口径：不出数 ≠ 0）。
+const EMAIL_PREVIEW_DEGRADED = { project_id: "p1", definition_id: "d1", markdown: "",
+  days: 30, scanned: 0, caliber_version: "", note: "缺 case:read，该报表未出数（非 0）" };
+// 测试发送 stub 回执：sent 恒 false + error=「stub 模式未真实发送」，绝不谎称发了。
+const EMAIL_TEST_STUB = { project_id: "p1", definition_id: "d1", stub: true, results: [
+  { channel_id: "ch1", name: "履约群机器人", type: "DINGTALK", sent: false, ok: false, latency_ms: 0,
+    error: "stub 模式未真实发送", raw: null },
+  { channel_id: "ch2", name: "质量邮件组", type: "EMAIL", sent: false, ok: false, latency_ms: 0,
+    error: "stub 模式未真实发送", raw: null },
+] };
+
 beforeEach(() => {
   calls.length = 0;
   localStorage.clear();
@@ -135,6 +156,12 @@ beforeEach(() => {
     // 注意顺序：/report-definitions 前缀包含 preview/export/data/delete 子路径，先分支子路径。
     if (url.includes("/analysis/report-catalog")) return resp(200, CATALOG);
     if (url.includes("/analysis/report-definitions/preview")) return resp(200, DATA1);
+    // G30 邮件报告：email-preview（GET）/ email-test-send（POST）。顺序要紧——
+    // email-preview 子路径必须排在 /report-definitions 前缀分支之前（下面同理）。
+    if (/\/analysis\/report-definitions\/[^/]+\/email-preview(\?|$)/.test(url)) return resp(200, EMAIL_PREVIEW_OK);
+    if (url.includes("/analysis/report-definitions") && url.includes("/email-test-send")) return resp(200, EMAIL_TEST_STUB);
+    // 渠道候选（平台级，无 project_id）：notifyChannels 同款 size=200 一页。
+    if (url.includes("/notify-channels")) return resp(200, { items: CHANNELS, next_cursor: null, total: CHANNELS.length });
     if (url.includes("/analysis/report-definitions/export")) return resp(200, EXPORT_OUT);
     if (/\/analysis\/report-definitions\/[^/]+\/data(\?|$)/.test(url)) return resp(200, DATA1);
     if (/\/analysis\/report-definitions\/[^/]+\/delete(\?|$)/.test(url)) return resp(200, { items: [] });
@@ -470,5 +497,137 @@ describe("G09 历史快照", () => {
     expect(calls.length).toBeGreaterThan(0); // 防假绿：确实发过且只发过账本请求
     expect(calls.every((c) => c.url.includes("/report-history/s1"))).toBe(true);
     expect(calls.some((c) => c.url.includes("/data") || c.url.includes("report-definitions"))).toBe(false);
+  });
+});
+
+// ── G30 企业邮件报告（消费链 DOM 腿）─────────────────────────────────────────────
+// 钉的是「三入口被前端如实派发 + 诚实口径上屏」：预览降级条不装 0、测试发送 stub
+// 回执 sent 恒「未发送」+ stub 横幅、缺内容位 403 走 PermEmpty、无渠道回执原话上屏。
+async function openDefsRowMore(): Promise<void> {
+  renderPage();
+  await waitFor(() => expect(screen.getByTestId("an-defs-table")).toBeTruthy());
+  fireEvent.click(screen.getByTestId("an-defs-ops-d1-more"));
+}
+
+describe("G30 企业邮件报告", () => {
+  // 定义列表只回 d1 一条；其余全部委托 beforeEach 默认桩（先留住再包一层）。
+  function wrapDefs(list: unknown[]): void {
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: list });
+      return def(input, init);
+    });
+  }
+
+  it("行操作里有「邮件预览」与「测试发送」两个入口（读位给预览、写位给发送）", async () => {
+    wrapDefs(DEFS1);
+    await openDefsRowMore();
+    expect(await screen.findByTestId("report-email-preview-d1")).toBeTruthy();
+    expect(screen.getByTestId("report-email-test-d1")).toBeTruthy();
+  });
+
+  it("邮件预览：GET email-preview 带 project_id；markdown 经 ReactMarkdown 渲染，率值「算不出」原样", async () => {
+    wrapDefs(DEFS1);
+    await openDefsRowMore();
+    fireEvent.click(await screen.findByTestId("report-email-preview-d1"));
+    await waitFor(() => expect(screen.getByTestId("report-email-preview-md")).toBeTruthy());
+    // 请求形状：路径带定义 id、query 带 project_id。
+    const pv = calls.find((c) => c.method === "GET" && c.url.includes("/email-preview"));
+    expect(pv).toBeTruthy();
+    expect(pv!.url).toContain("/analysis/report-definitions/d1/email-preview");
+    expect(pv!.url).toContain("project_id=p1");
+    // 诚实口径：markdown 里的「算不出」渲染上屏（分母 0 不画 0%），不是把 ### 原样糊出来。
+    expect(screen.getByTestId("report-email-preview-md").textContent).toContain("算不出");
+    expect(screen.getByTestId("report-email-preview-md").querySelector("h3")).toBeTruthy();
+    // 正常态无降级说明条。
+    expect(screen.queryByTestId("report-email-preview-note")).toBeNull();
+  });
+
+  it("邮件预览降级：缺内容位 200+note → 画说明条，正文留空不画 0", async () => {
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (/\/analysis\/report-definitions\/[^/]+\/email-preview(\?|$)/.test(url)) return resp(200, EMAIL_PREVIEW_DEGRADED);
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: DEFS1 });
+      return def(input, init);
+    });
+    await openDefsRowMore();
+    fireEvent.click(await screen.findByTestId("report-email-preview-d1"));
+    await waitFor(() => expect(screen.getByTestId("report-email-preview-note")).toBeTruthy());
+    // 降级原话上屏：「未出数（非 0）」，不装成功也不画 0。
+    expect(screen.getByTestId("report-email-preview-note").textContent).toContain("未出数");
+    expect(screen.getByTestId("report-email-preview-note").textContent).toContain("非 0");
+    // 正文为空 → 占位说明（不是把空串当 0 渲染）。
+    expect(screen.getByTestId("report-email-preview-md").textContent).toContain("正文为空");
+  });
+
+  it("测试发送：stub 回执逐条 sent=未发送 + stub 横幅，绝不谎称已发送", async () => {
+    wrapDefs(DEFS1);
+    await openDefsRowMore();
+    fireEvent.click(await screen.findByTestId("report-email-test-d1"));
+    // 渠道候选拉取（平台级）+ 多选可选。
+    await waitFor(() => expect(screen.getByTestId("report-email-channels")).toBeTruthy());
+    await pickOption("report-email-channels", "履约群机器人");
+    fireEvent.click(screen.getByTestId("report-email-test-send-go"));
+    await waitFor(() => expect(screen.getByTestId("report-email-test-results")).toBeTruthy());
+    // 请求形状：POST email-test-send，body 带 channel_ids。
+    const se = calls.find((c) => c.method === "POST" && c.url.includes("/email-test-send"));
+    expect(se).toBeTruthy();
+    expect((se!.body as Record<string, unknown>).channel_ids).toEqual(["ch1"]);
+    // stub 横幅上屏（stub=True → 明示未真实发送）。
+    expect(screen.getByTestId("report-email-stub-banner").textContent).toContain("未真实发送");
+    // 每条回执 sent=未发送（stub 恒 false，绝不显示「已发送」）。
+    expect(screen.getByTestId("report-email-result-sent-ch1").textContent).toBe("未发送");
+    expect(screen.getByTestId("report-email-result-error-ch1").textContent).toBe("stub 模式未真实发送");
+    // 渠道类型翻成人话（词表纪律）。
+    expect(screen.getByTestId("report-email-test-results").textContent).toContain("钉钉");
+  });
+
+  it("测试发送缺内容位 403 → PermEmpty 落权限位原话，不前端猜位名", async () => {
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions") && url.includes("/email-test-send")) {
+        return resp(403, { code: "insufficient_permission", message: "缺少权限：case:read",
+          details: { perm: "case:read" } });
+      }
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: DEFS1 });
+      return def(input, init);
+    });
+    await openDefsRowMore();
+    fireEvent.click(await screen.findByTestId("report-email-test-d1"));
+    await waitFor(() => expect(screen.getByTestId("report-email-channels")).toBeTruthy());
+    await pickOption("report-email-channels", "履约群机器人");
+    fireEvent.click(screen.getByTestId("report-email-test-send-go"));
+    // PermEmpty 的锁形插画 + 权限位原名（只认后端原话）。
+    await waitFor(() => expect(screen.getByTestId("perm-empty-lock")).toBeTruthy());
+    expect(document.body.textContent).toContain("case:read");
+    // 不画「已发送」也不画重试假门。
+    expect(screen.queryByTestId("report-email-test-results")).toBeNull();
+    expect(screen.queryByTestId("report-email-test-error")).toBeNull();
+  });
+
+  it("未点名任何渠道：后端回一条空 channel_id 回执，前端如实显示「未点名渠道」", async () => {
+    const def = global.fetch as unknown as ReturnType<typeof vi.fn>;
+    global.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/analysis/report-definitions") && url.includes("/email-test-send")) {
+        return resp(200, { project_id: "p1", definition_id: "d1", stub: true, results: [
+          { channel_id: "", name: "", type: "", sent: false, ok: false, latency_ms: 0,
+            error: "未点名任何渠道，未发送", raw: null },
+        ] });
+      }
+      if (url.includes("/analysis/report-definitions?")) return resp(200, { items: DEFS1 });
+      return def(input, init);
+    });
+    await openDefsRowMore();
+    fireEvent.click(await screen.findByTestId("report-email-test-d1"));
+    await waitFor(() => expect(screen.getByTestId("report-email-channels")).toBeTruthy());
+    // 不选渠道直接点发送（channel_ids 为空 → 后端回未点名回执）。
+    fireEvent.click(screen.getByTestId("report-email-test-send-go"));
+    await waitFor(() => expect(screen.getByTestId("report-email-result-error-none")).toBeTruthy());
+    expect(screen.getByTestId("report-email-result-error-none").textContent).toContain("未点名任何渠道");
+    expect(screen.getByTestId("report-email-result-sent-none").textContent).toBe("未发送");
   });
 });

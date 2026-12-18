@@ -10,8 +10,10 @@
 // 不 403（一块卡降级不拖垮整页）——取不到数就画说明条，不拿 0 冒充实测零值；
 // 通过率 null（无有效分母）画「—」不画 0%（「没数据」≠「全挂」）。
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
+import { useNavigate } from "react-router-dom";
+import { Alert, Button, Card, Col, Input, InputNumber, List, Modal, Popconfirm, Row, Segmented, Select, Space, Spin, Table, Tag, Typography, message } from "antd";
 import { PlusOutlined, ReloadOutlined } from "../ui/icons";
+import PermEmpty from "../components/PermEmpty";
 import EmptyState from "../ui/EmptyState";
 import ModalShell from "../ui/ModalShell";
 import RowActions from "../ui/RowActions";
@@ -20,12 +22,16 @@ import ProjectGate, { PageHead } from "../layout/ProjectGate";
 import { useAuth } from "../auth/store";
 import { can, patternsForProject } from "../auth/perms";
 import { downloadBlob } from "../api/ImportWizard";
+import { ApiErr, get } from "../api/client";
 import {
   analysisApi, pickDays, type CaseCountDim, type CaseTrendOut, type PlanTrendOut,
   type AnalysisReportItem, type PlanTrendPoint,
   type ReportChartType, type ReportDefinitionItem, type ReportDataOut,
+  type ReportEmailPreviewOut, type ReportEmailTestSendOut,
 } from "../api/analysis";
 import { fmtTime } from "../shared/timefmt";
+import { channelTypeLabel } from "../shared/reportEmailVocab";
+import ReactMarkdown from "react-markdown";
 import HistoryTab from "./analysis/HistoryTab";
 
 // ECharts 走 lazy（同 workbenchTrend 的理由）：静态引着 echarts 会让每个页面首屏
@@ -46,9 +52,12 @@ const CHART_LABELS: Record<ReportChartType, string> = {
 
 function AnalysisWorkbench() {
   const { project, user } = useAuth();
+  const nav = useNavigate();
   const pid = project!.id;
   const perms = patternsForProject(project, user?.is_system_admin);
   const canSave = can(perms, "analysis:update");
+  // G30：预览是只读动作，按读位（analysis:read）给把手；外发（测试发送）按写位。
+  const canRead = can(perms, "analysis:read");
 
   const [days, setDays] = useState(30);
   const [limit, setLimit] = useState(20);
@@ -78,6 +87,20 @@ function AnalysisWorkbench() {
   const [drawerInitial, setDrawerInitial] = useState<ReportDefinitionItem | null>(null);
   const [dataView, setDataView] = useState<{ def: ReportDefinitionItem; data: ReportDataOut } | null>(null);
   const [dataLoadingId, setDataLoadingId] = useState<string | null>(null);
+
+  // G30 企业邮件报告：预览弹窗 / 测试发送弹窗各自的开关与回执。
+  // preview=「看将来会发的那份正文」（只读，缺内容位后端降级 200+note 不 403）；
+  // testSend=「按点名渠道真发一次」（stub 恒 sent=False，绝不谎称发了）。两者都按定义现算。
+  const [previewState, setPreviewState] = useState<{
+    def: ReportDefinitionItem; status: "loading" | "ok" | "error" | "locked";
+    data: ReportEmailPreviewOut | null; err: ApiErr | null;
+  } | null>(null);
+  const [testSend, setTestSend] = useState<{
+    def: ReportDefinitionItem; channelIds: string[]; busy: boolean;
+    out: ReportEmailTestSendOut | null; err: ApiErr | null; errKind: "forbidden" | "other";
+  } | null>(null);
+  // 渠道候选（平台级配置，不带 project_id，notifyChannels.tsx 同款口径）：抽屉打开才拉。
+  const [channels, setChannels] = useState<{ options: { value: string; label: string }[]; error: string | null } | null>(null);
 
   // 抽屉入口：initial=null 新建；给定义 = 编辑（后端再按 owner 把关，is_mine 只是少画按钮）。
   const openCreate = () => { setDrawerInitial(null); setDrawerOpen(true); };
@@ -193,6 +216,47 @@ function AnalysisWorkbench() {
         message.success("报表定义已删除（历史快照不受影响）");
       },
     });
+  }
+
+  // ── G30 企业邮件报告的行动作 ──
+  // 预览 = GET（只读，缺内容位后端降级 200+note，这里把 note 画成说明条、不 403）；
+  // 测试发送 = POST（真发，stub 恒 sent=False）；两者都缺内容位时后端对发送腿 403，
+  // 前端用 PermEmpty 落「需要哪个权限位」的原话，不前端猜位名。定时发送不在这里——
+  // 它 http=None，只在 schedules.tsx 挂 report_email 主体到点派发（词表 lead 已同步）。
+  async function openPreview(d: ReportDefinitionItem) {
+    setPreviewState({ def: d, status: "loading", data: null, err: null });
+    try {
+      const out = await analysisApi.reportEmailPreview(pid, d.id);
+      setPreviewState({ def: d, status: "ok", data: out, err: null });
+    } catch (e) {
+      // 预览是只读降级口径（200+note），真 403 只会是成员门/服务坏——画 PermEmpty 或重试。
+      setPreviewState({ def: d, status: e instanceof ApiErr && e.status === 403 ? "locked" : "error",
+        data: null, err: e instanceof ApiErr ? e : null });
+    }
+  }
+
+  async function openTestSend(d: ReportDefinitionItem) {
+    setTestSend({ def: d, channelIds: [], busy: false, out: null, err: null, errKind: "other" });
+    if (channels !== null) return; // 已拉过就不再拉（渠道是平台级配置，项目间同一份）
+    try {
+      const r = await get<{ items: { id: string; name: string }[] }>("/notify-channels?size=200", { silent: true });
+      setChannels({ options: r.items.map((c) => ({ value: c.id, label: c.name })), error: null });
+    } catch (e) {
+      setChannels({ options: [], error: e instanceof ApiErr ? e.message : "渠道列表加载失败" });
+    }
+  }
+
+  async function doTestSend() {
+    if (!testSend || testSend.busy) return;
+    setTestSend({ ...testSend, busy: true, err: null, out: null });
+    try {
+      const out = await analysisApi.reportEmailTestSend(pid, testSend.def.id, testSend.channelIds);
+      setTestSend((s) => (s ? { ...s, busy: false, out, err: null } : s));
+    } catch (e) {
+      // 缺内容位是 403（外发腿不降级）：PermEmpty 落原话；其余失败画重试。
+      setTestSend((s) => (s ? { ...s, busy: false, err: e instanceof ApiErr ? e : null,
+        errKind: e instanceof ApiErr && e.status === 403 ? "forbidden" : "other" } : s));
+    }
   }
 
   return (
@@ -366,6 +430,12 @@ function AnalysisWorkbench() {
                           onClick: () => void snapshotDef(r) }] : []),
                         { key: "exp", label: "导出 CSV", testId: "an-defs-exp-" + r.id,
                           onClick: () => void exportDef(r) },
+                        // G30 企业邮件报告：预览（只读）+ 测试发送（写）。定时发送不在行操作里——
+                        // 它挂到 schedules.tsx 的 report_email 主体到点派发，行内再摆一枚是第二扇门。
+                        ...(canRead ? [{ key: "email-preview", label: "邮件预览", testId: "report-email-preview-" + r.id,
+                          onClick: () => void openPreview(r) }] : []),
+                        ...(canSave ? [{ key: "email-test", label: "测试发送", testId: "report-email-test-" + r.id,
+                          onClick: () => void openTestSend(r) }] : []),
                         ...(r.is_mine && canSave ? [{ key: "del", label: "删除", danger: true,
                           separatorBefore: true, testId: "an-defs-del-" + r.id,
                           onClick: () => confirmDelDef(r) }] : []),
@@ -448,6 +518,141 @@ function AnalysisWorkbench() {
               testId="an-defs-dataview"
               emptyPrimary={<Button onClick={() => setDataView(null)}>关闭</Button>} />
           </Suspense>
+        ) : null}
+      </ModalShell>
+
+      {/* G30 邮件预览：只读，缺内容位后端降级 200+note（画说明条），真 403 才画 PermEmpty。 */}
+      <ModalShell size="lg" open={previewState != null}
+        title={previewState ? "邮件预览 · " + previewState.def.name : ""}
+        desc="按报表定义现算现渲染的正文，这里只看不发；真发走「测试发送」或定时任务。"
+        onCancel={() => setPreviewState(null)}
+        footer={<Button onClick={() => setPreviewState(null)}>关闭</Button>}>
+        {previewState?.status === "loading" ? (
+          <Spin style={{ display: "block", margin: "40px auto" }} data-testid="report-email-preview-loading" />
+        ) : previewState?.status === "locked" ? (
+          <PermEmpty error={previewState.err} projectName={project?.name ?? ""}
+            context="预览报表邮件正文" />
+        ) : previewState?.status === "error" ? (
+          <EmptyState variant="error" testId="report-email-preview-error"
+            title="邮件预览没取到（本次请求失败）"
+            primary={<Button icon={<ReloadOutlined />} onClick={() => void openPreview(previewState.def)}>重试</Button>} />
+        ) : previewState?.data ? (
+          <div>
+            {/* 降级口径上屏：缺内容位/未出数时 markdown 为空，note 说明「不是 0」。 */}
+            {previewState.data.note ? (
+              <Alert type="warning" showIcon data-testid="report-email-preview-note"
+                message={previewState.data.note} style={{ marginBottom: 12 }} />
+            ) : null}
+            <Space size={12} wrap style={{ marginBottom: 8 }}>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                统计窗口：近 {previewState.data.days ?? "—"} 天
+              </Typography.Text>
+              <Typography.Text type="secondary" className="tp-text-sm">
+                共 {previewState.data.scanned} 行
+              </Typography.Text>
+              {previewState.data.caliber_version ? (
+                <Typography.Text type="secondary" className="tp-text-sm">
+                  口径 {previewState.data.caliber_version}
+                </Typography.Text>
+              ) : null}
+            </Space>
+            {/* 正文是服务端按定义算好的 Markdown（report_email_services.render_email_digest）：
+                用 ReactMarkdown 渲染成人话（EventCard/SkillTab 同款），不是把 ###/- 原样糊给用户。 */}
+            {previewState.data.markdown ? (
+              <div data-testid="report-email-preview-md" className="tp-text-sm"
+                style={{ background: "var(--tp-bg-subtle, rgba(0,0,0,0.04))", padding: 12,
+                  borderRadius: "var(--tp-radius-lg)", maxHeight: 420, overflowY: "auto" }}>
+                <ReactMarkdown>{previewState.data.markdown}</ReactMarkdown>
+              </div>
+            ) : (
+              <Typography.Text type="secondary" data-testid="report-email-preview-md">
+                （正文为空：该报表未出数，见上方说明——不画 0。）
+              </Typography.Text>
+            )}
+          </div>
+        ) : null}
+      </ModalShell>
+
+      {/* G30 测试发送：按点名渠道真发一次；stub 恒 sent=False，回执逐条如实，绝不谎称发了。 */}
+      <ModalShell size="md" open={testSend != null}
+        title={testSend ? "测试发送 · " + testSend.def.name : ""}
+        desc="只发显式点名的渠道；stub 模式（缺省）不真发，回执会如实标注。"
+        onCancel={() => setTestSend(null)}
+        footer={(<Space>
+          <Button onClick={() => setTestSend(null)}>取消</Button>
+          {/* 不置灰「未选渠道」：后端对空 channel_ids 回一条「未点名任何渠道，未发送」的诚实
+              回执（不是静默 no-op）。让它可点 = 让那条诚实回执有入口，前端不替后端编造行为。 */}
+          <Button type="primary" loading={testSend?.busy}
+            data-testid="report-email-test-send-go" onClick={() => void doTestSend()}>发送</Button>
+        </Space>)}>
+        {testSend ? (
+          <Space direction="vertical" size={12} style={{ width: "100%" }}>
+            {/* 定时发送入口：不在这里直发（后端 report_email_send 是 http=None，只给
+                schedule 派发）。指到定时任务页选「企业邮件报告」主体，到点自动发。 */}
+            <Alert type="info" showIcon data-testid="report-email-schedule-hint"
+              message={(<Space size={6} wrap>
+                <span>要按周期自动发？去定时任务建一条「企业邮件报告」，到点自动把这份报表发到所选渠道。</span>
+                <Button type="link" size="small" data-testid="report-email-goto-schedules"
+                  onClick={() => nav("/schedules")}>去定时任务</Button>
+              </Space>)} style={{ marginBottom: 8 }} />
+            <div>
+              <Typography.Text strong>选择渠道</Typography.Text>
+              {channels?.error ? (
+                <Alert type="warning" showIcon data-testid="report-email-channels-error"
+                  message={"渠道列表加载失败：" + channels.error} style={{ marginTop: 6 }} />
+              ) : (
+                <Select mode="multiple" style={{ width: "100%", marginTop: 6 }}
+                  placeholder={channels === null ? "渠道加载中…" : "选择要发送的渠道（可多选）"}
+                  loading={channels === null} value={testSend.channelIds}
+                  options={channels?.options ?? []} data-testid="report-email-channels"
+                  onChange={(v) => setTestSend((s) => (s ? { ...s, channelIds: v } : s))} />
+              )}
+            </div>
+            {/* 回执区：有 403 画 PermEmpty（外发腿不降级）；其余失败画重试；成功逐渠道如实。 */}
+            {testSend.err ? (
+              testSend.errKind === "forbidden" ? (
+                <PermEmpty error={testSend.err} projectName={project?.name ?? ""}
+                  context="测试发送报表邮件" />
+              ) : (
+                <EmptyState variant="error" testId="report-email-test-error"
+                  title="测试发送失败（本次请求失败）"
+                  primary={<Button icon={<ReloadOutlined />} onClick={() => void doTestSend()}>重试</Button>} />
+              )
+            ) : testSend.out ? (
+              <div>
+                {testSend.out.stub ? (
+                  <Alert type="info" showIcon data-testid="report-email-stub-banner"
+                    message="stub 模式：以下渠道未真实发送，回执 sent 均为「否」。" style={{ marginBottom: 8 }} />
+                ) : null}
+                // rowKey：点名渠道时 channel_id 唯一；未点名渠道后端只回一条 channel_id 空串，
+                // 落固定键 "none"（同一种回执最多一条，不会撞键）。
+                <List size="small" data-testid="report-email-test-results"
+                  dataSource={testSend.out.results} rowKey={(c) => c.channel_id || "none"}
+                  renderItem={(c) => (
+                    <List.Item>
+                      <Space direction="vertical" size={0}>
+                        <Space size={6}>
+                          <Typography.Text strong>{c.name || c.channel_id || "（未点名渠道）"}</Typography.Text>
+                          {c.type ? (
+                            <Tag>{channelTypeLabel(c.type)}</Tag>
+                          ) : null}
+                          <Tag color={c.sent && c.ok ? "green" : c.sent ? "orange" : "default"}
+                            data-testid={"report-email-result-sent-" + (c.channel_id || "none")}>
+                            {c.sent ? (c.ok ? "已发送" : "发送但失败") : "未发送"}
+                          </Tag>
+                        </Space>
+                        {c.error ? (
+                          <Typography.Text type="secondary" className="tp-text-sm"
+                            data-testid={"report-email-result-error-" + (c.channel_id || "none")}>
+                            {c.error}
+                          </Typography.Text>
+                        ) : null}
+                      </Space>
+                    </List.Item>
+                  )} />
+              </div>
+            ) : null}
+          </Space>
         ) : null}
       </ModalShell>
     </div>

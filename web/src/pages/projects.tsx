@@ -1,4 +1,4 @@
-﻿// 项目列表页（G10）：跨项目页，不套 ProjectGate（形状照 workspaces.tsx——本页本身就是
+// 项目列表页（G10）：跨项目页，不套 ProjectGate（形状照 workspaces.tsx——本页本身就是
 // 「换项目/管项目」的地方，套一个要求先有当前项目的壳是循环依赖）。
 //
 // 取数口径（诚实三件事，全部写死在源码里）：
@@ -14,7 +14,7 @@
 // 移入回收站 / 彻底删除 = project:delete 位（MEMBER 被 -*:delete 拒掉），逐字确认名称，
 // 与后端 confirm_name 全等校验同形——门禁在后端，前端的禁用只是把 409 提前。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Checkbox, Input, Modal, Tag, Typography, message } from "antd";
+import { Button, Checkbox, Input, Modal, Select, Tag, Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { PageHead } from "../layout/ProjectGate";
@@ -38,6 +38,7 @@ import {
   PROJECT_FETCH_MAX_PAGES, PROJECT_PAGE_SIZE, projectsApi,
   type ProjectRow, type RecycleProjectRow,
 } from "../api/projects";
+import { orgApi, type OrgItem } from "../api/org";
 
 // 呈现用的角色人话名：镜像 backend/app/modules/iam/roles.py 的 ROLE_NAMES（内置角色表可被
 // 编辑，这里只是 my_role 列的展示兜底——权限判定永远走 my_perms，不从这里推）。
@@ -107,6 +108,11 @@ export default function ProjectsPage() {
   }, []);
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  // D269：新建项目可选归属组织。org_list 是 dynamic_perm（系统管理员看全部、成员看自己
+  // 所在的），所以这里不猜「有没有组织」——取到就画下拉，取不到/为空就如实收起。
+  const [orgs, setOrgs] = useState<OrgItem[]>([]);
+  const [orgsFailed, setOrgsFailed] = useState(false);
+  const [newOrg, setNewOrg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [renameTarget, setRenameTarget] = useState<ProjectRow | null>(null);
   const [renameName, setRenameName] = useState("");
@@ -142,6 +148,21 @@ export default function ProjectsPage() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  // 组织列表只在弹窗打开时取（新建是低频动作，不为它常挂一次请求）；失败不摆假下拉，
+  // 如实收掉选择器——空下拉和「取失败」对用户是同一件事：这里选不了。
+  const loadOrgs = useCallback(async () => {
+    setOrgsFailed(false);
+    try {
+      const r = await orgApi.list();
+      setOrgs(r.items);
+    } catch {
+      setOrgs([]); setOrgsFailed(true);
+    }
+  }, []);
+  useEffect(() => {
+    if (createOpen) void loadOrgs();
+  }, [createOpen, loadOrgs]);
 
   const shown = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -193,8 +214,10 @@ export default function ProjectsPage() {
     if (!newName.trim()) return;
     setBusy(true);
     try {
-      await projectsApi.create({ name: newName.trim(), description: newDesc || null });
-      message.success("项目已创建"); setCreateOpen(false); setNewName(""); setNewDesc(""); void load();
+      await projectsApi.create({ name: newName.trim(), description: newDesc || null,
+        organization_id: newOrg });
+      message.success("项目已创建"); setCreateOpen(false); setNewName(""); setNewDesc("");
+      setNewOrg(null); void load();
     } catch { /* 重名 409 的文案由信封 message 弹出，弹窗留着改名字 */ } finally { setBusy(false); }
   };
   const softDelete = async (name: string) => {
@@ -405,6 +428,23 @@ export default function ProjectsPage() {
         <Input.TextArea data-testid="create-desc-input" style={{ marginTop: "var(--tp-gap-sm)" }} rows={2}
           value={newDesc} onChange={(e) => setNewDesc(e.target.value)} maxLength={1000}
           placeholder="描述（可选）" />
+        {/* D269：组织归属。空列表/取失败都不摆假下拉（与列表页「取不到就不画」同口径）；
+            不选 = 后端落默认组织，这条选择器只是把「落哪」显式化。 */}
+        {orgsFailed || orgs.length === 0 ? null : (
+          <div style={{ marginTop: "var(--tp-gap-sm)" }}>
+            <Typography.Text className="tp-text-sm" type="secondary">归属组织（可选，不选则落默认组织）</Typography.Text>
+            <Select data-testid="create-org-select" style={{ width: "100%", marginTop: 4 }}
+              allowClear value={newOrg} onChange={(v) => setNewOrg(v ?? null)}
+              placeholder="选择组织" options={orgs.map((o) => ({ value: o.id, label: o.name }))} />
+          </div>
+        )}
+        {/* 模板是懒创建的（首次在某场景解析模板时才出现「系统默认」），新建项目那一刻没有
+            模板可选——所以这里不放模板下拉（会是死选项），只给一句指引：建完后进项目设置
+            给场景模板设默认。 */}
+        <Typography.Paragraph type="secondary" className="tp-text-sm"
+          style={{ marginTop: "var(--tp-gap-sm)", marginBottom: 0 }}>
+          用例编号模板在项目内按需生成：创建后进入项目的「设置 → 模板」为各场景设置默认模板即可。
+        </Typography.Paragraph>
       </ModalShell>
 
       <ModalShell size="sm" open={renameTarget != null} title={`重命名「${renameTarget?.name ?? ""}」`}
