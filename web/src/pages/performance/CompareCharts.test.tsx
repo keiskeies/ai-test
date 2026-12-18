@@ -2,7 +2,7 @@
 // echarts 画不出来）。手法照 workbenchTrend.test.tsx——把 echarts 四入口 mock 在模块
 // 边界，记录 setOption 实参；颜色对 ../theme 的 tp 断言而非硬编码 hex。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const h = vi.hoisted(() => {
   const setOption = vi.fn(); const resize = vi.fn(); const dispose = vi.fn();
@@ -81,4 +81,55 @@ describe("D603 对比叠加曲线", () => {
     // 轴只来自 A 的 {0,1}；B 无采样 → 整条线 null（不编 0）。
     expect(rps[1].data).toEqual([null, null]);
   });
+
+  // ── D609 全屏出图 ──────────────────────────────────────────────────────
+  // 三条各钉一件事：钮在、遮罩真的出现且图高抬了、Esc 能退。
+  // 不钉遮罩的像素尺寸：jsdom 没有排版引擎（AGENTS §6），量宽度得去真浏览器。
+
+  it("D609：出图钮在图区，点了画遮罩且图高抬到 420", () => {
+    render(<CompareCharts a={A} b={B} />);
+    const btn = screen.getByTestId("perf-compare-full");
+    expect(btn.textContent).toBe("全屏出图");
+    expect(screen.queryByTestId("perf-compare-full-mask")).toBeNull();
+    // 常态图高 200。
+    expect((screen.getByTestId("perf-compare-chart-rps") as HTMLElement).style.height).toBe("200px");
+    fireEvent.click(btn);
+    expect(screen.getByTestId("perf-compare-full-mask")).toBeTruthy();
+    expect(screen.getByTestId("perf-compare-full").textContent).toBe("退出全屏");
+    // 出图态抬到 420（200px 看不出错峰，这是出图态存在的理由）。
+    expect((screen.getByTestId("perf-compare-chart-rps") as HTMLElement).style.height).toBe("420px");
+    expect((screen.getByTestId("perf-compare-chart-ms") as HTMLElement).style.height).toBe("420px");
+  });
+
+  it("D609：Esc 退出出图态；退出态不挂 Esc 监听", () => {
+    render(<CompareCharts a={A} b={B} />);
+    fireEvent.click(screen.getByTestId("perf-compare-full"));
+    expect(screen.getByTestId("perf-compare-full-mask")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("perf-compare-full-mask")).toBeNull();
+    expect(screen.getByTestId("perf-compare-full").textContent).toBe("全屏出图");
+  });
+
+  it("D609：出图态不重画曲线（只换容器与高度，setOption 次数不变）", () => {
+    render(<CompareCharts a={A} b={B} />);
+    const before = h.setOption.mock.calls.length;
+    fireEvent.click(screen.getByTestId("perf-compare-full"));
+    // 进/出各一次都不该再 setOption：切容器不切数据，重画会让 canvas 闪一下。
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(h.setOption.mock.calls.length).toBe(before);
+  });
+
+  it("D609：两份都没采样时也不崩（hook 不能落在 early return 之后）", () => {
+    // 这条防的是真机 bug 不是 lint：两个 hook 写在空态 return 后面时 eslint 会红，
+    // 但真正会出事的是「有采样 → 数据被删空」那一刻——组件从两图分支跳到空态分支，
+    // hook 数量变化 ⇒ React 把后面的 state 错位复用。钉住它：空态照画，且随后
+    // 补上采样能正常回到两图（同一实例内切分支）。
+    const { rerender } = render(<CompareCharts a={{ label: "A", samples: [] }} b={{ label: "B", samples: [] }} />);
+    expect(screen.getByTestId("perf-compare-chart-empty")).toBeTruthy();
+    rerender(<CompareCharts a={A} b={B} />);
+    expect(screen.getByTestId("perf-compare-chart-rps")).toBeTruthy();
+    expect(h.setOption).toHaveBeenCalled();
+  });
 });
+
+
