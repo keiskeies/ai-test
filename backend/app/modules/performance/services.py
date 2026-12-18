@@ -33,6 +33,9 @@ from app.core.db import new_id
 from app.core.errors import (
     ApiError,
     Page,
+    # count_of：D602b 键集路径要回 total（with_total=True 时），与页码路径同一个计数实现，
+    # 不在这里另写一条 COUNT —— 两处各数一次就是「页脚数字和翻页对不上」的温床。
+    count_of,
     decode_cursor,
     encode_cursor,
     paginate,
@@ -1505,6 +1508,16 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
     # 谓词按方向生成：升序 (a > v) 或 (a = v 且 b > w)；倒序把两处 > 换成 <。
     # 与 core/errors.py:_desc_conds 同形，但那份**只支持全列降序**，这里的轴可升可降，
     # 所以不复用也不改它（改 core 会影响别的列表页，超出本条范围）。
+    # D602b：total 数的是「当前**筛选条件**下有多少条」，所以它必须在 order_by 与
+    # 游标谓词**之前**取。放后面就是数「这一页往后还剩多少条」——第一页时两者恰好
+    # 相等（于是测试很容易假绿），翻到第二页就变成「总共 2 条」这种假数字。
+    # 用一份**独立的** stmt 副本，不动下面要继续加 LIMIT 的那条：同一条 stmt 先数
+    # 再 limit 会让 count 的子查询也带上 limit（SQLAlchemy 的 stmt.limit() 是原地
+    # 改属性，不是返回副本），那就是「数了当页那几行」。
+    total: int | None = None
+    if payload.with_total:
+        total = await count_of(ctx.db, stmt)
+
     axes, key_names, desc = _sort_axes(payload.sort_field, payload.sort_order)
     stmt = stmt.order_by(*(a.desc() if desc else a.asc() for a in axes))
     if payload.cursor:
@@ -1519,7 +1532,7 @@ async def perf_run_list(payload: schemas.PerfRunListIn, ctx) -> ServiceResult:
     rows = rows[:size]
     nxt = (encode_cursor(json.dumps(_run_cursor_key(rows[-1], key_names), ensure_ascii=False))
            if has_more and rows else None)
-    return Page(items=[_run_out(r) for r in rows], next_cursor=nxt)
+    return Page(items=[_run_out(r) for r in rows], next_cursor=nxt, total=total)
 
 
 def _run_out(r: PerfRun, samples: list[PerfRunSample] | None = None) -> schemas.PerfRunOut:

@@ -1,5 +1,5 @@
 // 性能报告列表：独立入口、筛选、CSV 导出、删除与双报告对比。
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Alert, Button, Input, Select, Spin, Table, Tooltip, Typography, message, Modal } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -22,7 +22,8 @@ import { MEMBERS_FAILED, MEMBERS_LOADING, membersReady, type MemberLookup } from
 import { perfApi } from "../api/performance";
 import type { PerfRunSort } from "../api/performance";
 import type { PerfRun } from "../api/performance";
-import { fmtTime, parseUtc } from "../shared/timefmt";
+// parseUtc 随 D602 的 inWindow 一起删了：时间窗判断已搬进 SQL，本页不再自己比时间戳。
+import { fmtTime } from "../shared/timefmt";
 import { NO_DATA } from "../shared/numfmt";
 import ModalShell from "../ui/ModalShell";
 import { ColumnSettingsPopover, useColumnPrefs } from "../shared/listToolbar/ListToolbar";
@@ -62,23 +63,32 @@ const STATUS: Record<string, { color: string; label: string }> = {
  * 没有字段的「高级搜索」= 假门。列设置不依赖后端 meta，单独可拆——见该组件注释头。
  */
 /**
- * D602 时间窗过滤：[since 00:00, until 次日 00:00) 半开区间，按 **UTC 时间戳**比较。
+ * D602 时间窗语义（原 inWindow 的说明留在这里，因为**判断已搬进 SQL**）：
+ * [since 00:00, until 次日 00:00) 半开区间，按 **UTC 时间戳**比较。
  *
  * 为什么不用字符串比：created_at 是带 Z 的 UTC ISO 串，而用户填的 since/until 是本地日期
  * （yyyy-MM-dd）。直接拼串比较会把「本地日期」当成「UTC 日期」，在东八区差 8 小时——
  * 用户点「12-18」会漏掉 12-18 00:00~08:00（UTC）建的那批。转成时间戳后，边界按本地日历
  * 日算，与后端 SQL 的 [since, until) 语义对齐（后端那两个参数由前端传本地日起点的 UTC 值）。
  * until 当天**不含**：「到某日为止」指那日之前建的，含上界会把当天 00:00 整点那条圈进来。
+ *
+ * D602b：前端那个 inWindow() 已删——它和 SQL 的谓词是两套实现，东八区边界上必然差几条，
+ * 留着就是拿两套真相互相擦。换算逻辑收在 windowUtc() 一处，判断只在 services.py 的
+ * `created_at >= since AND created_at < until` 里。
  */
 type MemberRow = { user_id: string; account: string | null; name: string | null };
 
-function inWindow(iso: string | null | undefined, since: string, until: string): boolean {
-  if (!since && !until) return true;
-  const t = iso ? parseUtc(iso)?.getTime() : null;
-  if (t == null) return false;   // 没时间的行不满足任何窗口（不猜）
-  if (since && t < new Date(since + "T00:00:00").getTime()) return false;
-  if (until && t >= new Date(until + "T00:00:00").getTime() + 86400000) return false;
-  return true;
+/**
+ * D602b：本地日期（yyyy-MM-dd）→ 该日边界的 UTC ISO 串，供**服务端**比较 created_at。
+ * 与 inWindow 同一把尺：since 取当日 00:00（含），until 取**次日** 00:00（不含，半开）。
+ * 为什么转 UTC：created_at 是带 Z 的 UTC 串，直接拼本地日期串会让东八区差 8 小时
+ * （同 inWindow 顶部那段）。这里只做换算不做判断，判断留在 SQL 的 [since, until) 里。
+ */
+function windowUtc(day: string, kind: "since" | "until"): string {
+  const base = new Date(day + "T00:00:00");
+  // until 是「到某日为止」= 不含当天，所以传次日 00:00 作上界（半开区间的闭端）。
+  if (kind === "until") base.setDate(base.getDate() + 1);
+  return base.toISOString();
 }
 
 // F-7 接线：name / status / elapsed / time 四列改由 `ui/reportColumns.tsx`（kind="performance"）
@@ -268,6 +278,9 @@ function ReportsWorkbench() {
   // D593：改名是写动作，门与 delete 同档（performance:report:update）。无位不渲染入口。
   const canUpdate = can(perms, "performance:report:update");
   const [rows, setRows] = useState<PerfRun[]>([]);
+  // D602b：服务端给的 total（当前筛选条件下的全量条数）。null = 没要到（旧后端 /
+  // 翻页中途），此时页脚**不画数字**而不是拿手里这几条顶上——那是当页条数冒充总数。
+  const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [keyword, setKeyword] = useState("");
@@ -297,6 +310,19 @@ function ReportsWorkbench() {
   const [colPref, setColPref] = useColumnPrefs("perf_report", PERF_REPORT_COL_KEYS);
   const narrowCols = useNarrowColumns();
 
+  // D602b：筛选下推后的查询条件。keyword/status/creator/trigger/since/until 六项全部
+  // 交给 SQL——原来这里是「拉全量再客户端 filter」，报告一多就是先全搬回来再筛，而且
+  // 页脚只能拿手里这几条数「共 N 条」（那是当页条数冒充总数）。
+  // 空串归一成 undefined：qs 会跳过空串，但 created_by 的空串会变成 where created_by=''。
+  const query = useMemo(() => ({
+    keyword: keyword.trim() || undefined,
+    status: status || undefined,
+    created_by: creator || undefined,
+    trigger_source: trigger || undefined,
+    since: since ? windowUtc(since, "since") : undefined,
+    until: until ? windowUtc(until, "until") : undefined,
+  }), [keyword, status, creator, trigger, since, until]);
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true); setFailed(false);
     try {
@@ -306,8 +332,12 @@ function ReportsWorkbench() {
         // D604：排序轴交给后端（服务端 ORDER BY + 复合键集游标）。原来这里是
         // 「拉全量再 sort(created_at desc)」——报告一多就是先全搬回来再排，而且
         // 排序轴写死创建时间，用户点表头换不了轴。
-        const page = await perfApi.runs(pid, undefined, cursor, sort ?? undefined);
+        // D602b：筛选同样下推；with_total **只在第一页**要（total 在当前筛选下是
+        // 不变量，每页都数就是每页多一条 COUNT 换同一个数字）。
+        const page = await perfApi.runs(pid, undefined, cursor, sort ?? undefined,
+          { ...query, with_total: i === 0 });
         all.push(...page.items);
+        if (i === 0 && page.total != null) setTotal(page.total);
         if (!page.next_cursor) break;
         cursor = page.next_cursor;
       }
@@ -319,7 +349,9 @@ function ReportsWorkbench() {
     } catch {
       setRows([]); setFailed(true);
     } finally { setLoading(false); }
-  }, [pid, sort]);
+  }, [pid, sort, query]);
+  // 筛选变了要重查（原来是客户端 filter，改筛选不重拉）。query 是 useMemo 出来的
+  // 稳定引用，所以不会每次渲染都重拉。
   useEffect(() => { if (canRead) void load(); }, [canRead, load]);
   // D602：成员表拉一次（创建人选项要名字）。与 load 同挂 canRead——没读位连成员都不该拉。
   useEffect(() => {
@@ -335,15 +367,14 @@ function ReportsWorkbench() {
     })();
   }, [canRead, pid]);
 
-  const filtered = rows.filter((r) => (!status || r.status === status)
-    && (!keyword.trim() || r.case_name.toLowerCase().includes(keyword.trim().toLowerCase()))
-    && (!creator || r.created_by === creator)
-    // 时间窗半开：[since 00:00, until 次日 00:00)。until 当天**不含**——「到某日为止」
-    // 指那日之前建的，含上界会把当天 00:00 整点那条也圈进来，和日历格直觉差一天。
-    // D593 前置：触发方式。只认 manual/schedule 两个可选值；**null（未知）档筛不到**
-    // —— 它不是第三个选项，是「这一格当时没记」。把它做成选项就等于宣称「未知」可枚举。
-    && (!trigger || r.trigger_source === trigger)
-    && inWindow(r.created_at, since, until));
+  // D602b：**客户端过滤已删**，六项筛选全部下推给 SQL（见上面的 query 与 load）。
+  // 为什么必须删而不是「留着兜一层」：两层各判一次会出现「服务端说筛中了、前端
+  // 又筛掉了」的行——keyword 在服务端是 LIKE %x%，两边口径本就不必一致；更隐蔽的是
+  // 时间窗，服务端按 UTC 秒比、inWindow 按本地日历日比，边界上必然差几条。留着就是
+  // 拿两套真相互相擦。
+  // filtered 这个名字留着不动：下游二十来处（CSV 导出、表头全选、空态、visibleCount）
+  // 都引它，改名会牵一整片，而它现在恒等于 rows。
+  const filtered = rows;
   // D602：是否处于「被筛选」态（决定空态画 filtered 还是 first，以及给不给清除按钮）。
   const hasFilter = Boolean(keyword.trim() || status || creator || trigger || since || until);
   // 空态文案要念创建人的名字不是 id；成员表没就绪时退回短 id（不编名字）。
@@ -602,7 +633,10 @@ function ReportsWorkbench() {
                 allSelected={false}
                 pageAll={filtered.length > 0 && filtered.every((r) => selected.includes(r.id))}
                 pageSome={filtered.some((r) => selected.includes(r.id))}
-                visibleCount={filtered.length} totalCount={filtered.length}
+                // total 没到就传 null，**不拿 filtered.length 顶上**：BulkBar 的 props 本来就是
+      // `totalCount?: number | null`，null 时它自己会收起那句「选择全部 N 条」。
+      // 兜一个当页条数过去，等于在「共 200 条」这个位置说「共 10 条」——比不画更坏。
+      visibleCount={filtered.length} totalCount={total}
                 scope={false}
                 onToggle={(on) => {
                   // 对比只接受 2 份：全选在这里没有语义，勾上就取前两条并说明原因，

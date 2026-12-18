@@ -45,12 +45,38 @@ const ROWS: PerfRun[] = [
   run("r4", { trigger_source: null, case_name: "下单压测D" }),
 ];
 
+/**
+ * D602b：mock 按 query 参数筛——筛选已下推到服务端，夹具再无条件回全部就等于
+ * 「服务端没筛」。谓词照 services.perf_run_list 复现（本文件只用到 trigger_source，
+ * 其余几项一并写上，与 d602 那份同形：两份各自独立 mock，共用要新建文件，不值）。
+ */
+function applyQuery(items: PerfRun[], url: string): PerfRun[] {
+  const q = new URL(url, "http://x").searchParams;
+  return items.filter((r) => {
+    const kw = q.get("keyword");
+    if (kw && !r.case_name.toLowerCase().includes(kw.toLowerCase())) return false;
+    const st = q.get("status");
+    if (st && r.status !== st) return false;
+    const cb = q.get("created_by");
+    if (cb && r.created_by !== cb) return false;
+    const ts = q.get("trigger_source");
+    if (ts && r.trigger_source !== ts) return false;
+    const since = q.get("since");
+    if (since && (r.created_at ?? "") < since) return false;
+    const until = q.get("until");
+    if (until && (r.created_at ?? "") >= until) return false;
+    return true;
+  });
+}
+
 function mockBackend(): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/performance-runs?")) {
       return { ok: true, status: 200,
-        json: async () => JSON.parse(JSON.stringify({ items: ROWS, next_cursor: null })),
+        json: async () => JSON.parse(JSON.stringify({
+          items: applyQuery(ROWS, url), next_cursor: null, total: applyQuery(ROWS, url).length,
+        })),
       } as unknown as Response;
     }
     if (url.includes("/members")) {
@@ -165,6 +191,22 @@ describe("D593 前置 报告列表触发方式", () => {
     // 这里只钉「不能把未知折成手动」这一件事，不钉哨兵字形本身（那是 numfmt 的门）。
     const manualCount = (text.match(/手动执行/g) ?? []).length;
     expect(manualCount).toBe(2);
+  });
+
+  // ⑥ 这条钉的是「下推」本身：筛选值必须**出现在请求 URL 上**。上面五条测的是页面
+  // 行为，而页面行为在服务端筛与客户端筛两种实现下**看起来一样**——没有这条，把 load
+  // 改回「拉全量再 filter」测试照样全绿，下推就悄悄退回了。
+  it("⑥筛选值真的进了请求参数（不是客户端筛）", async () => {
+    await renderPage();
+    await pickTrigger("定时执行");
+    await waitFor(() => expect(rowCount()).toBe(1));
+    const calls = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.includes("/performance-runs?"));
+    expect(calls.length, "一次都没发请求？").toBeGreaterThan(0);
+    // 最后那次查询必须带 trigger_source=schedule。只看最后一次：前面的调用是
+    // 「还没选」时的首屏，本就不该带。
+    expect(calls[calls.length - 1]).toContain("trigger_source=schedule");
   });
 
   it("⑤表头可排序：触发方式这根轴挂了 sorter", async () => {

@@ -42,12 +42,44 @@ const ROWS: PerfRun[] = [
   run("r3", { created_by: "u-alice", created_at: "2026-12-10T10:00:00Z" }),
 ];
 
+/**
+ * D602b：mock 现在**按 query 参数筛**，因为筛选已经下推到服务端。
+ *
+ * 为什么必须改夹具：原来这里无条件回全部 ROWS，靠页面自己客户端 filter。下推之后
+ * 页面把筛选交给 SQL，夹具再回全部就等于「服务端没筛」——测试会红，而红了不代表
+ * 代码错了，代表夹具还在演旧世界。所以这份 mock 要照 services.perf_run_list 的谓词
+ * 复现同一批条件，它才是「后端会怎么回」的可信替身。
+ *
+ * 刻意不做的：不复现时间窗的本地日历换算（那是 windowUtc 的职责，另有一条钉它）；
+ * 这里只按传上来的 UTC ISO 串直接比，验的是「参数到了、谓词生效了」。
+ */
+function applyQuery(items: PerfRun[], url: string): PerfRun[] {
+  const q = new URL(url, "http://x").searchParams;
+  const like = (hay: string, needle: string) => hay.toLowerCase().includes(needle.toLowerCase());
+  return items.filter((r) => {
+    const kw = q.get("keyword");
+    if (kw && !like(r.case_name, kw)) return false;
+    const st = q.get("status");
+    if (st && r.status !== st) return false;
+    const cb = q.get("created_by");
+    if (cb && r.created_by !== cb) return false;
+    const ts = q.get("trigger_source");
+    if (ts && r.trigger_source !== ts) return false;
+    const since = q.get("since");
+    if (since && (r.created_at ?? "") < since) return false;
+    const until = q.get("until");
+    if (until && (r.created_at ?? "") >= until) return false;
+    return true;
+  });
+}
 function mockBackend(): void {
   global.fetch = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/performance-runs?")) {
       return { ok: true, status: 200,
-        json: async () => JSON.parse(JSON.stringify({ items: ROWS, next_cursor: null })),
+        json: async () => JSON.parse(JSON.stringify({
+          items: applyQuery(ROWS, url), next_cursor: null, total: applyQuery(ROWS, url).length,
+        })),
       } as unknown as Response;
     }
     if (url.includes("/members")) {

@@ -408,9 +408,22 @@ export const perfApi = {
   // D604：排序下推。sort 缺省 = 后端默认序（id 升序），不传就逐字是既有行为。
   // 换轴时调用方必须**丢掉旧游标**重查：游标是按上一轴的键集编码的，拿旧游标翻新轴
   // 会被后端挡成 400 bad_cursor（见 services._decode_run_cursor），不在这里兜。
-  runs: (projectId: string, caseId?: string, cursor?: string, sort?: PerfRunSort) =>
+  //
+  // D602b：筛选与 total 也下推。opts 缺省时逐字是既有行为（不发多余的键）。
+  // **with_total 只在第一页要**：游标翻页时后端每次都数一遍全量，而 total 在
+  // 「当前筛选条件下」是不变量——每页都数就是每页多一条 COUNT(*) 换同一个数字。
+  runs: (projectId: string, caseId?: string, cursor?: string, sort?: PerfRunSort,
+         opts: { status?: string; created_by?: string; trigger_source?: string;
+                 since?: string; until?: string; keyword?: string; with_total?: boolean } = {}) =>
+    // with_total 只在要的时候才发这个键：qs 会把 false 转成字符串 "false"，而
+    // Pydantic 的 bool 认 "false" 为**真**（非空字符串 → True），于是「不要 total」
+    // 反而变成「要 total」，每页白多一条 COUNT(*)。发不发这个键就是唯一说得清的写法。
     get<Page<PerfRun>>("/performance-runs?" + qs({ project_id: projectId, case_id: caseId,
-      cursor, size: 200, sort_field: sort?.field, sort_order: sort?.order }), { silent: true }),
+      cursor, size: 200, sort_field: sort?.field, sort_order: sort?.order,
+      ...(opts.with_total ? { with_total: true } : {}),
+      status: opts.status, created_by: opts.created_by,
+      trigger_source: opts.trigger_source, since: opts.since, until: opts.until,
+      keyword: opts.keyword }), { silent: true }),
 
   report: (runId: string, projectId: string) =>
     get<PerfRun>("/performance-reports/" + enc(runId) + "?project_id=" + enc(projectId)),

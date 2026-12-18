@@ -386,6 +386,12 @@ class PerfRunListIn(BaseModel):
     # 因为把它们塞进 manual 或 schedule 任何一档都是编造；要单独看未知那一档得另给值，
     # 本批不做（MS 也没这个档位）。
     trigger_source: str | None = None
+    # D602b：要不要在键集分页里一并回 total。默认 False —— 键集路径原本刻意不数
+    # （core/errors.paginate_page:217「键集路径维持不数」），因为数一次就多一条
+    # COUNT(*)；但本页要在页脚说「共 N 条」，而筛选改成服务端做之后前端手里
+    # 只剩当页的行，自己数出来的「共 N 条」就是**当页条数**冒充总数——那是假数字。
+    # 所以由调用方显式要，不默认给：不需要的列表页维持零 COUNT。
+    with_total: bool = False
     # D604：排序下推。sort_field 缺省 = 沿用既有默认序（id 升序），前端不传就逐字不变；
     # 给了 field 必须同时给合法 order，非法值由服务层挡 422（白名单见 services.PERF_RUN_SORTS）。
     # **order 不是自由串**：只认 antd sorter 的 ascend/descend 两值，避免再造一套方向词表。
