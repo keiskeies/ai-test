@@ -71,8 +71,18 @@ export interface ApiHomeOut {
   definitions_note: string;
   scenarios_note: string;
   recent: HomeRecentBlock;
-  /** D616：定时任务段。 */
-  schedules: HomeScheduleBlock;
+  /**
+   * D616：定时任务段。
+   *
+   * 【可选是刻意的】这一段是 D616 后加的，而 ApiHomeOut 是**手写**形状（api/schema.d.ts 是
+   * gen:api 产物、禁跑），所以它可能与真实响应不同步。实测代价：apiHome.test.tsx 的旧夹具
+   * 没有这个键，13 条用例全在 ApiHomeBody 里抛 "Cannot read properties of undefined
+   * (reading 'enabled')" —— **一张新卡片能把整页打崩，这比少一张卡糟得多**。
+   *
+   * 标可选 + 页面兜底（apiHome.tsx 的「这段没有取到」分支）之后：缺这段只是少一张卡，
+   * 其余五段照画。不要为了「让 tsc 闭嘴」把兜底删掉。
+   */
+  schedules?: HomeScheduleBlock;   // 可选是刻意的，理由见下方注释
   fail_rate: HomeFailRateBlock;
 }
 

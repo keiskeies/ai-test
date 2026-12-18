@@ -233,6 +233,16 @@ function ApiHomeBody() {
 
           {/* ── D616 定时任务：计数 + 已启用清单。放在失败率之前：它是「资产在不在跑」,
               比「跑得准不准」先该被看到。 ── */}
+          {!data.schedules ? (
+            /* 老响应 / 老缓存里没有这一段：**画「没取到」，不崩整页**。见 api/apiHome.ts 的
+               schedules 注释 —— 一张新卡片打崩整页，比少一张卡糟得多。 */
+            <Card size="small" title="定时任务" data-testid="apihome-schedules">
+              <Typography.Text type="secondary" className="tp-text-sm"
+                data-testid="apihome-schedules-missing">
+                这一段没有取到
+              </Typography.Text>
+            </Card>
+          ) : (
           <Card size="small" title="定时任务" data-testid="apihome-schedules"
             extra={<Typography.Text type="secondary" className="tp-text-sm">
               {/* 「已启用」不是「运行中」：Beat 每轮读 enabled 行现算 crontab，
@@ -285,6 +295,7 @@ function ApiHomeBody() {
               );
             })()}
           </Card>
+          )}
         </>
       )}
 

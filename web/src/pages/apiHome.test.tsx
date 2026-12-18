@@ -18,6 +18,7 @@ Object.defineProperty(window, "matchMedia", {
 window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
 import ApiHomePage from "./apiHome";
+import type { ApiHomeOut } from "../api/apiHome";
 import { useAuth } from "../auth/store";
 
 const PROJECT = { id: "p1", name: "履约", description: null, status: "normal",
@@ -30,7 +31,12 @@ function resp(status: number, json: unknown): Response {
 }
 
 // 默认桩：三段全 ok。note 文案故意写成只有后端才会给的口径句——断言上屏即证明"原文投影"而非前端重抄。
-function okHome() {
+//
+// 【标 ApiHomeOut 是刻意的】夹具必须与产品读的**同一个**形状。不标类型时 okHome() 的返回是
+// 推断出来的字面量类型，它漏一个键 tsc 一声不吭 —— 而 schedules 这个键就是这么漏掉的
+// （见下面那条「schedules 整段缺失」用例）。标上之后，将来 ApiHomeOut 加必需字段时
+// 夹具会**立刻**红在编译期，而不是等到页面在用户面前崩。
+function okHome(): ApiHomeOut {
   return {
     state: { ok: true },
     definitions: 42, cases: 128, scenarios: 9,
@@ -223,6 +229,24 @@ describe("接口测试首页聚合消费链", () => {
     await waitFor(() => expect(screen.getByTestId("apihome-failrate-degrade")).toBeTruthy());
     expect(screen.getByTestId("apihome-failrate-degrade").textContent).toContain("api:run:read");
     await waitFor(() => expect(screen.getByTestId("apihome-def-count")).toBeTruthy());
+  });
+
+  it("schedules 整段缺失（老响应/老缓存）：只这张卡说没取到，其余五段照画，不崩整页", async () => {
+    // 【钉的是 D616 踩过的真事故】ApiHomeOut.schedules 是后加的，而 api/apiHome.ts 是手写形状。
+    // 夹具（与任何真实老响应一样）没这个键时，页面直接读 data.schedules.enabled 会抛
+    // "Cannot read properties of undefined (reading 'enabled')"，**整页 13 条用例一起红** ——
+    // 一张新卡片打崩整页，比少一张卡糟得多。所以那个字段是可选的，这里有兜底分支。
+    const { schedules: _drop, ...rest } = okHome();
+    stubFetch(rest);
+    renderPage();
+    // ① 这张卡说「没取到」——不画 0/共 0 冒充「一个定时任务都没有」。
+    await waitFor(() => expect(screen.getByTestId("apihome-schedules-missing")).toBeTruthy());
+    expect(screen.getByTestId("apihome-schedules-missing").textContent).toContain("没有取到");
+    // ② 不许画成「已启用 0 / 共 0」（那是把算不出来谎报成一个都没有）。
+    expect(screen.queryByText(/已启用/)).toBeNull();
+    // ③ 其余五段照画 —— 缺一段不拖垮整页。
+    await waitFor(() => expect(screen.getByTestId("apihome-def-count")).toBeTruthy());
+    expect(screen.getByTestId("apihome-recent")).toBeTruthy();
   });
 
   it("recent 段缺位：画 detail 点名，不画空表冒充「没有更新」", async () => {
