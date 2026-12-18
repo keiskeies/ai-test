@@ -271,7 +271,7 @@
 | 同上 | 关注页性能桶：`PerformanceTableList.vue` `:16` `:disable-header-config="true"` 连列配置都关掉；`:14` `:enable-selection="false"` | 无（性能没有关注表：`grep -rn follow app/modules/performance/` 零命中，`workbench/follow_queries.py:10-17` 的 docstring 也自陈没接） | 缺表 | 压测用例的关注（建表 + 行内星子 + 工作台桶） | D601 | P2 | 号沿用 §1.A 已发的 D601，**不另发新号**（§1.A:72 已预告「关注缺一条桶会让工作台·我关注的永远看不到压测（见 D613 的同源要求）」）—— 两条是同一件事的两半，号在这里、活在那边 |
 | 同上 | 项目树侧栏（`component/ProjectMenu.vue:16-40`）：按项目筛待办 + 协议下拉（`:3-14`，选项 DUBBO/HTTP/SQL/TCP `:84-88`）；卡里的「创建项目」入口判为**死代码**（`:79-83` 声明了 `operators`，但回调在 `:81` 被注释掉） | 无（TP 是单项目上下文，全局项目切换在顶栏壳上） | 形状不同 | 无 | — | — | 单项目模型不需要这棵树；MS 的「创建项目」死链不是要对齐的东西 |
 | **J. 我创建的** `#/workstation/creation` | 8 桶复用同一批表，条件换成创建人 = 我（用例 `CaseTableList.vue:404-409`、计划 `PlanTableList.vue:307-314`、评审 `ReviewTableList.vue:204-211`、缺陷 `IssueTableList.vue:405-454` 内、接口用例 `ApiCaseTableList.vue:690-697`、接口定义 `ApiDefinitionTableList.vue:614-620`、场景 `AutomationTableList.vue` 内、性能 `PerformanceTableList.vue` 内）；页头**不解释为什么某些桶可能为空** | 2 桶（功能用例 / 缺陷，`web/src/pages/workbenchCreation.tsx:101-106`；谓词 `follow_queries.py:71-80` / `:83-97`；服务 `services.py:521-558`）；**页头明说只有功能用例与缺陷记创建人**（`workbenchCreation.tsx:80-81`） | 2 桶 vs 8 桶 | 「我创建的」补 场景 + 性能用例 两桶（有列可查），接口定义 / UI 用例 / ADB 用例 三桶**先补创建人列**再谈 | D612 | P2 | 与上一行「我创建的用例」饼卡同源。**关键事实**：`follow_queries.py:14-15` 的 docstring 写的是「接口/场景/UI/ADB 没有创建者列」，而本轮实测 **场景有** `created_by`（`scenario/models.py:69`，且 `services.py:442` 在建场景时确实写入）、**性能用例也有**（`performance/models.py:49`）；**接口定义 / 接口用例 / UI 用例 / ADB 用例确实没有**（`api_test/models.py` 与 `adb_test/models.py` 全文零命中 `created_by`，`ui_test/models.py:96-128` 的 `UiCase` 也没有）。⇒ 这条 P2 的第一件活是**订正那段 docstring**，第二件才是补桶。docstring 与现实不一致比少两个桶更坏（下一个人会照着它继续拒绝实现） |
-| **K. 顶栏消息 / 任务中心** | `<ms-task-center/>` + `<ms-notification/>`（`framework/sdk-parent/frontend/src/components/layout/HeaderRightMenus.vue:6-7`），badge 是**红点不显条数**（`components/notice/Notification.vue:9`） | 铃铛显条数 + `/messages` 收件箱（`web/src/layout/InboxBell.tsx:26`、`pages/notifyInbox.tsx` 348 行）；深链表 `api/notifyInbox.ts:76-80` | 已有且 TP 更强 | **消息深链覆盖面**（只有 `DEFECT` / `FUNCTIONAL_CASE` / `TEST_PLAN` 三类对象能跳，其余消息点了只提示「这条消息没有可跳转的对象」`pages/notifyInbox.tsx:134-143`） | D615 | P2 | 要补的是 `PERF_RUN` / `API_REPORT` / `SCENARIO` 三类的 `deepLinkFor` 分支 —— 路由都已存在（`app.tsx` 的 `/performance-reports/:id`、`/reports/:id`、`/scene/:id`），纯粹是映射表没写全。这条与 D611 是同一族「有零件没接线」 |
+| **K. 顶栏消息 / 任务中心** | `<ms-task-center/>` + `<ms-notification/>`（`framework/sdk-parent/frontend/src/components/layout/HeaderRightMenus.vue:6-7`），badge 是**红点不显条数**（`components/notice/Notification.vue:9`） | 铃铛显条数 + `/messages` 收件箱（`web/src/layout/InboxBell.tsx:26`、`pages/notifyInbox.tsx` 348 行）；深链表 `api/notifyInbox.ts:76-80` | 已有且 TP 更强 | **消息深链覆盖面**（只有 `DEFECT` / `FUNCTIONAL_CASE` / `TEST_PLAN` 三类对象能跳，其余消息点了只提示「这条消息没有可跳转的对象」`pages/notifyInbox.tsx:134-143`） | D615 | P2 | 要补的是 `PERF_RUN` / `API_REPORT` / `SCENARIO` 三类的 `deepLinkFor` 分支 —— 路由都已存在（`app.tsx` 的 `/performance-reports/:runId`（**参数名是 `runId` 不是 `id`**，见 `app.tsx:290` 与 `performanceReport.tsx:289` 的 `useParams().runId`；本行 2026-12-18 前误写成 `:id`，照它拼链接会拼出跳不过去的串）、`/reports/:id`、`/scene/:id`），纯粹是映射表没写全。这条与 D611 是同一族「有零件没接线」。\n    \n    **D615 已落地（2026-12-18，723f294）**：`api/notifyInbox.ts` 的 `LINK_BY_OBJECT` 收口成\n    全仓唯一一张表，新增 `SCENARIO` / `API_REPORT` / `PERF_RUN`；`API_CASE` 刻意落**真 null**\n    而非注释占位 —— 让 `deepLinkMissReason` 的 `no_route` 分支有真实触发者，页面那句\n    「这类消息还没有对应的详情页面」才不是空转。落空文案按因分三句实话\n    （`no_object` 压根取不到对象 / `no_route` 取到对象但没页面 / `unknown_type` 认不出，\n    前向兼容）。表的键用 `string` 不用 `NotifyObjectType`：后端 `object_type` 是自由\n    `String(24)`，而那个闭枚举被 `tests/test_d322_object_axis.py:171,197` 钉死恰好 3 类，\n    widening 会撞冻结门 —— **将来发射方真落地时，该改的是那道门**，不是现在提前松。 |
 | **L. 待办同步设置** | `component/SyncSettings.vue`（48 行）—— 名字容易误读成工作台设置，实为**接口同步设置弹窗体**：勾「请求参数」的 Header / QUERY / REST / Body（`:4-9`）+「其他设置」的 `delNotSame`「删除用例中无法与API文档对应的参数」（`:13`、`:15`，文案 `workstation.delNotSame` 见 `framework/sdk-parent/frontend/src/i18n/lang/zh-CN.js:573`）；消费方 `ApiCaseTableList.vue:217,239` 与 `ApiDefinitionTableList.vue:252,289` | 无 | 缺 | **不收** | — | 不判 | 它服务的对象（接口定义变更 → 回灌用例的同步/忽略）**整体在 `hasLicense()` 门后**（上一段各桶行号已给）⇒ 落入裁定 1「一切 `v-xpack` 企业版功能不做」。且「接口变了自己去改用例」在本仓是两条独立资产，没有同步链路 |
 | 工作台全域 | **企业版门后清单**（`grep -rn "v-xpack\|hasLicense" workstation/frontend/src/business/` 全量）：`v-xpack` 只 3 处，全在 `detail/WorkstationDetail.vue:35,52,99`，包的都是同一个 `mx-version-select`（项目版本选择器）；`hasLicense()` 共 17 处，其中**只有 2 处把功能整体关进 license** —— `ApiCaseTableList.vue:539-541` 与 `ApiDefinitionTableList.vue:600-602`（撑起 执行/编辑/同步/忽略 + 批量同步/批量忽略），其余 15 处是版本下拉（`ApiCaseTableList.vue:875`、`ApiDefinitionTableList.vue:872`、`AutomationTableList.vue:671`、`CaseTableList.vue:777`、`PerformanceTableList.vue:322,340`）与批量调用前的守卫（`ApiCaseTableList.vue:981,1011,1027,1039`、`ApiDefinitionTableList.vue:949,962,1007,1022,1034`）；批量算子里的 `isXPack: true`：`ApiCaseTableList.vue:364,370`、`ApiDefinitionTableList.vue:462,468` | — | — | **不收** | — | 不判 | 裁定 1。写全清单的作用：上面几行凡是把 MS 行按钮判成「不做」的，判据就是这里第 1 组的两处 `showColum = hasLicense()`，**不是我没找到按钮** |
 
@@ -703,3 +703,54 @@ Q24 / Q26 这类没被任何 §1 行点名的，是本轮走源码时新冒出�
 | **Q27** | `emptyStateActions` 的双向棘轮基线与 `CLAUDE.md` 不一致（**跨文件，不在本域**） | `web/src/emptyStateActions.contract.test.ts:279` 是 `57`，`CLAUDE.md` 写的是 `≤ 55 且 ≥ 55`。断言形状（`:434-441` 双向）与文档描述一致，只有数字错。⇒ **交 leader 改 `CLAUDE.md`**（见 §4 K14）；本台账不动别的文件 |
 | **Q28** | 跨台账的三条重叠，需要 leader 在主台账**记一次归属** | ①跟踪首页下钻 = 台账 C 的 **D582**（`gap-C-track.md:98,234`），本域的 **D617** 是同一枚零件的共享实现 → 两边实现必须合成一份 `shared/` 约定；②首页定时开关把手 = 台账 C 的 **D583**，本域不重复计；③按协议拆覆盖率下钻 = 台账 B 的 **D511**，本域 §2.2 明确「不提前做」。**另外要修正台账 C 的一处建议**：`gap-C-track.md:98` 建议把枚举落进 `web/src/shared/listFilters.ts`，但该文件对浏览器地址**零感知**（`useSearchParams`/`window.location`/`history.push` 三项零命中，它的 `filterQuery():120-123` 是 HTTP 查询串）⇒ 应按本台账 §2.2 实现要求第 1 条另立位置 |
 | **Q29** | 「本仓严于 MS」的四条，写死以免被当缺口回收 | ①工作台 count 与列表共用同一个 `Select`（`services.py:446-479`），MS 是两套真相；②首页逐段降级 + 点名缺哪位（`performanceHome.tsx` 4 段、`track.tsx` 11 段），MS 首页整页 `v-loading` 且**无失败态无空态**；③分享独立薄页 ⇒ 物理上无按钮可漏，MS 靠 140+ 处 `isShare` 且分享路径上 `runAsUser("admin")` 整体绕过权限；④`samples_enough=false` 时画「样本不足」而不是数字（`performanceReport.tsx:263-268`），MS 在非完成态把 6 个数字**强制成 `'0'`**（`TestOverview.vue:535-545`）。⇒ 这四条在任何「对齐 MS」的重构里都属于**不要为了对齐而回退** |
+
+## R. P2 批次第二轮的三处订正（2026-12-18，723f294）
+
+本节不改上面任何原文，只记本轮实现推翻的三条判断。原文保留是因为「当时为什么这么判」本身有用。
+
+### R.1 §1.V 那句「后端零改动」错了（D620）
+
+当时只核了「`share_link_list` 能不能查出全项目列表」（能，`services.py:139-156` 的 `target_type` /
+`target_id` 都可选），没核「查出来的行里有没有做那个视角所需的字段」。
+
+事实：`created_by` 建链时一直在写（`share/services.py:145`），但 `ShareOut` 此前**不下发**它 ——
+所以「我发出的」这个视角当时根本画不出来，不是「后端做完了只差把手」。
+
+本轮补 `ShareOut.created_by: str | None`（`schemas.py`）与 `_out()` 的下发（`services.py`），
+**加性**改动，不动现有字段 / 路由 / 权限位。历史行 `created_by` 可能为 NULL（列可空）⇒ 这类行
+只进「全部」视图，**不假装归属**。`schema.d.ts` 因此过期（未跑 `gen:api`，禁），按本仓约定在
+手写 api 层补形状。
+
+**下次判「后端零改动」要连出参字段一起核**，不能只看查询能力。
+
+### R.2 §1.K 的 `PERF_RUN` 路由参数名笔误（D615）
+
+§1.K:274 原写 `/performance-reports/:id`，**实际参数名是 `:runId`**（`app.tsx:290`、
+`performanceReport.tsx:289` 的 `useParams().runId`）。照 `:id` 拼链接会拼出跳不过去的串。
+该行已就地订正。
+
+D615 已落地：`LINK_BY_OBJECT` 收口成 `api/notifyInbox.ts` 里全仓唯一一张表，新增 `SCENARIO` /
+`API_REPORT` / `PERF_RUN`；`API_CASE` 刻意落**真 null** 而非注释占位，让 `deepLinkMissReason` 的
+`no_route` 分支有真实触发者（页面那句「这类消息还没有对应的详情页面」才不是空转）。落空文案按因
+分三句实话（`no_object` / `no_route` / `unknown_type`）。表的键用 `string` 不用 `NotifyObjectType`：
+后端 `object_type` 是自由 `String(24)`，而那个闭枚举被 `tests/test_d322_object_axis.py:171,197`
+钉死恰好 3 类，widening 会撞冻结门 —— **将来发射方真落地时该改的是那道门**，不是现在提前松。
+
+### R.3 §1.J 的 D612「补创建人列」比预估的便宜（部分）
+
+§1.J:272 那条把「先补创建人列再谈」当作 D612 的第一件活。本轮实测：**场景与性能用例两列本来就
+有**（`scenario/models.py:69`、`performance/models.py:49`），所以两桶直接做了，不需要迁移。
+真正缺列的四类（接口定义 / 接口用例 / UI 用例 / ADB 用例）仍然缺，仍需要迁移 + 回填历史数据。
+
+后端对这四类**不给键**而不是给恒 0 的键：恒 0 等于把「算不出来」谎报成「一个都没建」。
+`tests/test_d612_workbench_contribution.py` 断言的是那四个键**不存在**。
+
+另记一条坑（batch-d 发现，已写进它的模块注）：`ui_test/models.py:92` 那个 `created_by` 属于
+`UiSuite`（class 在 :70）**不是** `UiCase`（:96，只有 `owner_id`/`updated_by`）。照 grep 第一命中
+去用会拿到别人的列。将来真要给那四类补列时，这条是第一手材料。
+
+### R.4 提交粒度：723f294 合得偏多
+
+那一条提交把 D600 / D618 / D616 / D612 / D615 / D620 六个号并成一条，跨 workbench / performance /
+share / notifyInbox 四块。AGENTS.md §3 的口径是「按领域分组提交」。**下轮按域拆**：workbench 一族、
+首页一族、分享一族、通知一族各自一条。batch-d 提了这条，它说得对。
