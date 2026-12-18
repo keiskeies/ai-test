@@ -18,6 +18,13 @@ Object.defineProperty(window, "matchMedia", {
 });
 window.scrollTo = (() => undefined) as unknown as typeof window.scrollTo;
 
+// D556：react-router 导航时 `new Request(url, {signal})` 会落 undici 的 AbortSignal
+// instanceof 校验（跨 realm 的 signal 不是原生实例），炸导航、只漏 unhandled rejection。
+// 与 SceneEditor.test 同款垫片：把全局 Request 换成不校验 signal 的桩（路由表零 loader，
+// 无消费者，换掉无副作用）。
+class ShimRequest { url: string; constructor(url: string) { this.url = url; } }
+vi.stubGlobal("Request", ShimRequest);
+
 import FunctionalCaseDetailPage from "./functionalCaseDetail";
 import { useAuth } from "../auth/store";
 import type { CaseChangeRow, CaseDefectLink, CaseDetail, CaseRelations } from "../api/functional";
@@ -119,13 +126,21 @@ function mockBackend(over: {
     if (/\/defect-links\/l1\/delete$/.test(url) && method === "POST") {
       return resp(200, { ok: true, affected: 1 });
     }
+    // D556：页内复制（batch-copy 单条）与页内删除（回收）。复制回执给新 id c2 便于断言跳转。
+    if (/\/functional-cases\/batch-copy$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, affected: (body.case_ids as string[]).length, case_ids: ["c2"] });
+    }
+    if (/\/functional-cases\/c1\/delete$/.test(url) && method === "POST") {
+      return resp(200, { ok: true, affected: 1 });
+    }
     if (/\/templates\/tpl1(\?|$)/.test(url)) {
       return resp(200, { id: "tpl1", project_id: "p1", scene: "functional",
         name: "系统默认（功能用例）", description: null, internal: true, is_default: true,
         sort: 0, field_count: 0, created_at: null, updated_at: null, fields: [] });
     }
     // 详情本体：带 project_id 的精确匹配，别把 /reviews、/comments 也吞进来
-    if (/\/functional-cases\/c1\?project_id=p1$/.test(url) && method === "GET") {
+    // D556：复制成功会跳到新用例（c2），所以详情分支匹配任意 id 而不只是 c1。
+    if (/\/functional-cases\/[^/?]+\?project_id=p1$/.test(url) && method === "GET") {
       if (over.caseFail) return resp(404, { code: "not_found", message: over.caseFail });
       // D330：demandId 用「键在不在」区分两种态——`undefined` 表示「本用例不关心这一列」，
       // `null` 表示后端明确回了「没绑需求」。两者混用的话，「未关联需求」那句文案就测不到
@@ -169,9 +184,18 @@ function mockBackend(over: {
  * （app.tsx 真机就是 createHashRouter）。测试因此也走 data router——否则整页在
  * useBlocker 那行直接抛错，20 条用例全红。initialEntries 给详情页地址。
  */
+/** D556：删除成功会跳列表页，复制成功会跳新用例详情。列表页在这套测试路由里不存在，
+ *  跳转就会撞「No route matches」——挂一个占位接住它（本页只断言「跳了」，不渲染列表）。 */
+function ListStub(): JSX.Element {
+  return <div data-testid="fc-list-stub">列表占位</div>;
+}
+
 function renderPage(): void {
   const router = createMemoryRouter(
-    [{ path: "/functional/cases/:id", element: <FunctionalCaseDetailPage /> }],
+    [
+      { path: "/functional/cases", element: <ListStub /> },
+      { path: "/functional/cases/:id", element: <FunctionalCaseDetailPage /> },
+    ],
     { initialEntries: ["/functional/cases/c1"] },
   );
   render(<RouterProvider router={router} />);
@@ -402,6 +426,34 @@ describe("1.4 关联缺陷卡", () => {
     fireEvent.click(screen.getByTestId("fcd-defect-create-ok"));
     expect(await screen.findByText("请填写缺陷标题")).toBeTruthy();
     expect(calls.some((c) => c.method === "POST" && /\/defects$/.test(c.url))).toBe(false);
+  });
+});
+
+// ── D556：详情页页内复制 / 页内删除 ─────────────────────────────────────────
+describe("D556 详情页复制删除", () => {
+  it("复制：batchCopy 单条带「（副本）」后缀，成功跳新用例", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fc-detail-copy"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/batch-copy$/.test(x.url));
+      expect(c).toBeTruthy();
+      expect(c!.body).toMatchObject({ project_id: "p1", case_ids: ["c1"], name_suffix: "（副本）" });
+    });
+    expect(await screen.findByText("已复制 1 条")).toBeTruthy();
+  });
+
+  it("删除：弹确认 → deleteCase 回收，成功跳列表", async () => {
+    renderPage();
+    await settle();
+    fireEvent.click(screen.getByTestId("fc-detail-delete"));
+    await waitFor(() => expect(screen.getByTestId("fcd-delete-modal")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("fcd-delete-ok"));
+    await waitFor(() => {
+      const c = calls.find((x) => x.method === "POST" && /\/functional-cases\/c1\/delete$/.test(x.url));
+      expect(c).toBeTruthy();
+    });
+    expect(await screen.findByText("已放入回收站")).toBeTruthy();
   });
 });
 

@@ -426,6 +426,8 @@ function Detail({ id }: { id: string }) {
   const canComment = can(perms, "functional:case:comment");
   // F-2：加入公共库写的是公共用例库那个域（publiccase:item:add），不是 functional:*。
   const canAddPublicCase = can(perms, "publiccase:item:add");
+  // D556：页内删除挂功能用例删除位（与列表页行内「回收」同一位）。
+  const canDelete = can(perms, "functional:case:delete");
 
   const [row, setRow] = useState<CaseDetail | null>(null);
   const [tpl, setTpl] = useState<TemplateDetail | null>(null);
@@ -453,6 +455,12 @@ function Detail({ id }: { id: string }) {
   // F-2：页头那枚「添加到公共用例库」的开合。这里不需要像列表页那样存「哪一条」——
   // 详情页永远只有当前这一条用例（row.id），而列表页要存是因为它在一张表前挑行。
   const [pickLibraryOpen, setPickLibraryOpen] = useState(false);
+  // D556：页头「复制」「删除」。复制走 batchCopy 单条（名称加「（副本）」后缀，与列表页
+  // 批量复制同口径）；删除走 deleteCase（回收，不抹掉——回收站可恢复）。两个 busy 态
+  // 分开：复制成功要跳新用例，删除成功要跳列表，互不干扰。
+  const [copying, setCopying] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [delOpen, setDelOpen] = useState(false);
   // 1.4：保存成功后 bump 一下，变更历史卡据此重拉服务端流水（不在前端拼假行）。
   const [historyKey, setHistoryKey] = useState(0);
 
@@ -590,6 +598,33 @@ function Detail({ id }: { id: string }) {
     } catch { /* toast */ } finally { setFollowBusy(false); }
   }
 
+  // D556：复制本条。batchCopy 单条（case_ids=[row.id]），名称加「（副本）」后缀——
+  // 与列表页批量复制同口径。副本落在同模块（不传 module_id = 保持原模块）。成功跳新用例。
+  async function doCopy(): Promise<void> {
+    if (!row) return;
+    setCopying(true);
+    try {
+      const r = await functionalApi.batchCopy({
+        project_id: pid, case_ids: [row.id], name_suffix: "（副本）",
+      });
+      message.success("已复制 1 条");
+      const newId = r.case_ids[0];
+      if (newId) nav("/functional/cases/" + newId);
+    } catch { /* toast */ } finally { setCopying(false); }
+  }
+
+  // D556：删除本条（回收，不抹掉）。成功跳列表——详情对着一条已回收的用例没有意义。
+  async function doDelete(): Promise<void> {
+    if (!row) return;
+    setDeleting(true);
+    try {
+      await functionalApi.deleteCase(pid, row.id);
+      message.success("已放入回收站");
+      setDelOpen(false);
+      nav("/functional/cases");
+    } catch { /* toast */ } finally { setDeleting(false); }
+  }
+
   function patchStep(key: number, patch: Partial<CaseStep>): void {
     setSteps((xs) => xs.map((x) => (x.key === key ? { ...x, ...patch } : x)));
   }
@@ -651,6 +686,18 @@ function Detail({ id }: { id: string }) {
             icon={<StarOutlined
               style={row.followed ? { color: "#faad14" } : { color: "#bfbfbf" }} />}>
             {row.followed ? "已关注" : "关注"}
+          </Button>
+        )}
+        {/* D556：页内复制 / 页内删除（MS「更多」组的两件）。复制走 batchCopy 单条、
+            删除走 deleteCase（回收）。都挂 functional:case:update / functional:case:delete。 */}
+        {canUpdate && (
+          <Button data-testid="fc-detail-copy" loading={copying} onClick={() => void doCopy()}>
+            复制
+          </Button>
+        )}
+        {canDelete && (
+          <Button danger data-testid="fc-detail-delete" onClick={() => setDelOpen(true)}>
+            删除
           </Button>
         )}
         <Typography.Text type="secondary" className="tp-text-sm">
@@ -873,6 +920,14 @@ function Detail({ id }: { id: string }) {
 
       <PublicLibraryPicker open={pickLibraryOpen} projectId={pid} caseId={row.id}
         caseName={row.name} onClose={() => setPickLibraryOpen(false)} />
+
+      {/* D556：删除确认。删除=回收（不抹掉，回收站可恢复），所以话说清「可恢复」。 */}
+      <Modal centered open={delOpen} destroyOnHidden data-testid="fcd-delete-modal" title="删除这条用例？"
+        okText="删除" okButtonProps={{ danger: true, loading: deleting, "data-testid": "fcd-delete-ok" }}
+        cancelText="取消" onCancel={() => setDelOpen(false)} onOk={() => void doDelete()}>
+        <Alert type="warning" showIcon
+          message="删除后放入回收站，可在回收站恢复；彻底删除请到回收站操作。" />
+      </Modal>
 
       {/* D557：未保存离开确认。useBlocker 拦下跳转后弹这句；放弃=proceed，留下=reset。 */}
       <Modal centered open={leaveOpen} destroyOnHidden data-testid="fcd-leave-guard-modal" title="有未保存的修改"
