@@ -9,7 +9,7 @@ import {
   ClockCircleOutlined, CodeOutlined, DashboardOutlined, DatabaseOutlined, DesktopOutlined,
   ExperimentOutlined, FileTextOutlined, FolderOutlined, GaugeOutlined, HddOutlined, ImportOutlined, LayersOutlined,
   NodeIndexOutlined, OrderedListOutlined, ProfileOutlined, ProjectOutlined, SafetyOutlined,
-  ScheduleOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
+  ScheduleOutlined, SendOutlined, SettingOutlined, SparklesOutlined, TableOutlined, TeamOutlined,
   TerminalOutlined, ToolOutlined, UsergroupOutlined,
 } from "../ui/icons";
 // D318：叶子与项目应用开关的对应关系用到开关键的类型（只取类型，状态在 store 里）。
@@ -141,6 +141,9 @@ export const MENU: Group[] = [
       // 只读聚合 + 存查询配置，非 MS 复刻项（plan-trend 是我方扩展），不挂项目应用开关。
       { key: "analysis", label: "分析", testid: "nav-analysis", to: "/analysis", icon: <ExperimentOutlined /> },
       { key: "cron", label: "定时任务", testid: "nav-cron", to: "/schedules", icon: <ScheduleOutlined /> },
+      // D620（§1.F）：分享链接管理页。跨对象（报告/计划报告/接口文档/压测报告）的产物分发面，
+      // 属执行域；与 share.enable 同生共死（关掉分享后还留着入口 = 假入口，LEAF_APP 同口径）。
+      { key: "share-manage", label: "分享管理", testid: "nav-share-manage", to: "/share-manage", icon: <SendOutlined /> },
     ],
   },
   {
@@ -297,6 +300,8 @@ export const LEAF_APP: Record<string, AppFlagKey> = {
   // 点进去是一页恒为空的列表）。
   "ui-reports": "ui.test",
   plans: "testplan.enable",
+  // D620：分享管理页与分享功能同生共死——关掉 share.enable 后还留着入口就是假入口。
+  "share-manage": "share.enable",
 };
 
 /**

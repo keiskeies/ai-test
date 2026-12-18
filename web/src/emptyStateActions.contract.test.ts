@@ -285,7 +285,11 @@ const POINTER_ALLOW = new Set(["pages/publicCases.tsx", "agent/PilotPanel.tsx"])
 // 58 → 59（2026-12-18，D553 依赖图谱抽屉）：`pages/functionalCases/RelationGraphDrawer.tsx`
 // 「当前没有前后置关系」——图谱是「前后置用例」卡那份关系的另一种画法，空态不另摆
 // 「去加关系」的假门（加关系的真入口在同一详情页的前后置卡里），与只读摘要卡同类。
-const NO_PRIMARY_BASELINE = 59;
+// 59 → 60（2026-12-18，D620 分享管理页）：`pages/shareManage.tsx`「还没有分享链接」——
+// 分享链接只能由具体对象详情页的 ShareButton 产生，本页是集中读面，空态不另摆「去创建」
+// 的假门（创建入口住在别人的对象页里），与 RelationGraphDrawer 同类同形。理由同步写在
+// shareManage.tsx 该站源码的 D417 注释里。
+const NO_PRIMARY_BASELINE = 60;
 
 // ── 尺子自己的阳性对照 ────────────────────────────────────────────────
 // 「扫到 0 处违规」在植入正对照打红之前只是对尺子的信仰（台账 §113~§123 反复栽的地方）。

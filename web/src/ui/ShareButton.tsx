@@ -10,6 +10,7 @@ import {
 import { shareApi, shareUrl, type ShareLink } from "../api/share";
 import { ApiErr } from "../api/client";
 import { useAppEnabled } from "../shared/projectApps";
+import EmptyState from "./EmptyState";
 import ModalShell from "./ModalShell";
 
 export default function ShareButton({ projectId, targetType, targetId, title }: {
@@ -19,15 +20,23 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
   title: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [links, setLinks] = useState<ShareLink[]>([]);
+  const [links, setLinks] = useState<ShareLink[] | null>(null);
+  // D620（随号）：读失败要说出来，不许吞成「还没有分享链接」——「加载失败」和「没权限/没建过」
+  // 是两句不同的话（台账 E §4 K2）。null=没取到，[]=真没有。
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [expires, setExpires] = useState("");
   const [busy, setBusy] = useState(false);
   const enabled = useAppEnabled(projectId, "share.enable");
 
   const load = useCallback(async () => {
-    try { setLinks((await shareApi.list(projectId, targetType, targetId)).items); }
-    catch { setLinks([]); }
+    try {
+      const r = await shareApi.list(projectId, targetType, targetId);
+      setLinks(r.items); setLoadErr(null);
+    } catch (e) {
+      setLinks(null);
+      setLoadErr(e instanceof ApiErr ? e.message : "分享链接读取失败");
+    }
   }, [projectId, targetType, targetId]);
 
   async function create(): Promise<void> {
@@ -68,7 +77,12 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
               创建链接
             </Button>
           </Space>
-          <Table rowKey="id" size="small" pagination={false} dataSource={links}
+          {loadErr ? (
+            <EmptyState compact variant="error" title="分享链接读取失败" desc={loadErr}
+              primary={<Button size="small" data-testid="share-retry" onClick={() => void load()}>重试</Button>}
+              testId="share-load-error" />
+          ) : (
+          <Table rowKey="id" size="small" pagination={false} dataSource={links ?? []}
             locale={{ emptyText: "还没有分享链接" }}
             columns={[
               { title: "链接", key: "url", render: (_, r) => (
@@ -87,6 +101,7 @@ export default function ShareButton({ projectId, targetType, targetId, title }: 
                   await load();
                 }}>吊销</Button>) },
             ]} />
+          )}
         </Space>
       </ModalShell>
     </>

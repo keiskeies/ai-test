@@ -31,6 +31,10 @@ export const shareApi = {
   list: (projectId: string, targetType: string, targetId: string) =>
     get<{ items: ShareLink[] }>("/share-links?project_id=" + encodeURIComponent(projectId)
       + "&target_type=" + encodeURIComponent(targetType) + "&target_id=" + encodeURIComponent(targetId)),
+  // D620：全项目分享链接列表（分享管理页用）。后端 share_link_list 的 target_type/target_id
+  // 都可空（schemas.py:28-29），不填就回全项目——ShareButton 的逐对象 list 是它的特例。
+  listAll: (projectId: string) =>
+    get<{ items: ShareLink[] }>("/share-links?project_id=" + encodeURIComponent(projectId)),
   revoke: (projectId: string, id: string) =>
     post<{ ok: boolean }>("/share-links/" + encodeURIComponent(id) + "/revoke",
       { project_id: projectId, share_id: id }),

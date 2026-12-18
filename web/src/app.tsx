@@ -126,6 +126,7 @@ const FunctionalCaseDetailPage = lazy(() => import("./pages/functionalCaseDetail
 const CaseReviewDetailPage = lazy(() => import("./pages/caseReviewDetail"));
 // D202：公开分享页（不登录），独立于 RequireAuth/Shell。
 const ShareViewPage = lazy(() => import("./pages/shareView"));
+const ShareManagePage = lazy(() => import("./pages/shareManage"));
 // D293：性能压测报告详情（/performance-reports/:runId）。同族懒载，保持首屏不背详情组件。
 const PerformanceReportPage = lazy(() => import("./pages/performanceReport"));
 
@@ -224,6 +225,9 @@ export const shellRoutes: RouteObject[] = [
         </Suspense>
       ) },
       { path: "reports", element: <ReportsPage /> },
+      // D620（§1.F）：分享链接管理页——全项目分享链接的集中读面 + 吊销把手。
+      // 静态挂载同 reports（本页无 Monaco/图表分片，lazy 只会多一次往返）。
+      { path: "share-manage", element: <ShareManagePage /> },
       // D343（审计 A2）：分析域（用例趋势 / 交叉分析 / 计划通过率 / 报表存档）。
       { path: "analysis", element: <AnalysisPage /> },
       // D388（§210.58）：测试管理首页统计（缺陷/四类关联/失败态用例三条只读 slice）。
