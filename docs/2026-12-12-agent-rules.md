@@ -72,6 +72,22 @@
   报告里写清变异点与红的具体断言，并把产品文件恢复。
 - RTL 里**别用 `waitFor` 重试有副作用的点击**（点开会挂 antd 门户的按钮）——会把 vitest 进程冻死。
   改成有界轮询：固定次数上限 + 每轮 `query*`，到点 `throw` 并把缺失 testid 写进失败信息。
+- **两个汉字的按钮文案不要用 `getByText` 精确匹配。** antd `<Button>` 会在两个汉字之间
+  插一个空格（`<span>重 试</span>`），`getByText("重试")` 找不到。2026-12-19 在
+  `functionalCases/RelationGraphDrawer.test.tsx` 上踩过一次，三条断言连带红。
+  优先用生产代码自带的 `data-testid`；没有 testid 时退而用 `getByText(/重\s*试/)`，
+  正则把「antd 会插空格」这个事实显式写进断言，比裸文案耐读。
+- **变异体没还原是本仓最高频的事故**（2026-12-19 一天抓到三次：`ui/statusCard.tsx`、
+  `settings/QuotaTab.tsx`、`api/AssertionEditor.tsx`）。单工作区没有 worktree，你留下的变异体会让
+  别人的 `tsc -b` 与 lead 的复验读到假世界。**变异必须当场做完四步：改 → 跑红 → 还原 →
+  复跑确认绿**，绝不许攒到交付时统一还原。还原路径要**从仓库根写**（`git checkout --
+  web/src/...`），用相对 `web/` 的路径会静默失效。
+- **变异没打红 ⇒ 断言不够硬，要加强断言而不是换一个更容易打红的变异。** 一天里抓到三次这种
+  「假绿」：`execModal` 的 `if (!row) return` 摘掉后仍然零 fetch（TypeError 被 catch 成 err），
+  断言看不见差别；`orgs` 的 `Boolean()` 去掉后 `undefined` 与 `false` 同行为；
+  `StepGroup` 的模板字面量用双引号匹配找不到变异目标。**标题里写了不等于断言查了。**
+- **vitest 多文件合跑有已知的相互干扰。** 2026-12-19 抓到三次：各 1 条在多文件合跑时红、
+  **单跑复验全绿**。判红之前必须先单跑那个文件，别拿合跑读数当结论。
 
 ## 7. 中文文件写入后必须自检
 
