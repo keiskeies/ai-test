@@ -307,6 +307,24 @@ EXPECT: dict[str, list[str]] = {
     "0117": [],
     # 0118（W2 dev-proj）：项目编号配置表。
     "0118": ["project_num_config"],
+    # 0119：建 asset_version_snapshot 一张表（资产版本历史快照，可回放 / 可 Diff 的旁路数据源，
+    # 对齐 MS 版本历史但走旁路快照，不动 0115 版本链、不动乐观锁）。建表走本脚本的「表」那条腿
+    # ⇒ 点名这一张；新表零行零回填，down 之后这张表必须消失（纯新表无存量回填）。
+    "0119": ["asset_version_snapshot"],
+    # 0120：perf_run 加 name 一列（D593 报告改名，String(255) 可空，NULL=未改名显示 case_name）。
+    # 纯加列、零新表 ⇒ 空清单（与 0113/0114/0117 同款）：列那条腿由 alembic 渲染 up 的 DDL 现算
+    # （`_effects`），不靠这里手抄；整库快照差集查这一列脱没脱。
+    "0120": [],
+    # 0121：perf_run 加 started_at / ended_at 两列（D604 起止时刻，DATETIME 可空，零回填）。
+    # 纯加列、零新表 ⇒ 空清单（与 0120/0113 同款）：列那条腿由 `_effects` 现算，不靠这里手抄；
+    # 整库快照差集查这两列脱没脱。
+    "0121": [],
+    # 0122：perf_run 加 trigger_source 一列（D593 前置，VARCHAR(16) 可空，NULL=触发方式未知）。
+    # 纯加列、零新表 ⇒ 空清单（与 0120/0121 同款）：列那条腿由 `_effects` 现算，不靠这里手抄。
+    "0122": [],
+    # 0123：建 perf_case_follower 一张表（D601 性能用例关注人，复合主键 (case_id, user_id)，
+    # project_id 冗余带索引，零外键）。建表走本脚本的「表」那条腿 ⇒ 点名这一张，down 之后必须消失。
+    "0123": ["perf_case_follower"],
 }
 
 
