@@ -23,6 +23,7 @@ from app.modules.project_meta import schemas
 from app.modules.project_meta.models import (
     ProjectCustomField,
     ProjectCustomFieldOption,
+    ProjectNumConfig,
     ProjectTemplate,
     ProjectTemplateField,
 )
@@ -106,6 +107,55 @@ async def project_num_next(payload: schemas.NumNextIn, ctx) -> schemas.NumNextOu
         return schemas.NumNextOut(num=NUM_INIT)
     last = (await ctx.db.execute(text("SELECT LAST_INSERT_ID()"))).scalar_one()
     return schemas.NumNextOut(num=int(last) - 1)
+
+
+# ══════════════════════════════ 编号配置（D640 P1）══════════════════════════════
+@service(
+    perm="project:template:read", effect="read", name="project_num_config_get",
+    description="读项目内编号配置（前缀/起始/步长；无配置行 = 回默认值）",
+    http={"method": "GET", "path": "/num-config", "tags": ["project_meta"]},
+)
+async def project_num_config_get(payload: schemas.NumConfigGetIn,
+                                 ctx) -> schemas.NumConfigOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:read")
+    assert ctx.db is not None
+    row = (await ctx.db.execute(select(ProjectNumConfig).where(
+        ProjectNumConfig.project_id == payload.project_id,
+        ProjectNumConfig.scene == payload.scene))).scalar_one_or_none()
+    if row is None:
+        # 无配置行 = 默认规则（与加表前事实一致）。
+        return schemas.NumConfigOut(project_id=payload.project_id, scene=payload.scene,
+                                    prefix=None, start_num=NUM_INIT, step=1)
+    return schemas.NumConfigOut(project_id=row.project_id, scene=row.scene,
+                                prefix=row.prefix, start_num=row.start_num, step=row.step)
+
+
+@service(
+    perm="project:template:create", effect="write", name="project_num_config_set",
+    description="写项目内编号配置（upsert；前缀空 = 无前缀）",
+    http={"method": "POST", "path": "/num-config/set", "tags": ["project_meta"]},
+)
+async def project_num_config_set(payload: schemas.NumConfigSetIn,
+                                 ctx) -> schemas.NumConfigOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:template:create")
+    assert ctx.db is not None
+    prefix = (payload.prefix or "").strip() or None
+    row = (await ctx.db.execute(select(ProjectNumConfig).where(
+        ProjectNumConfig.project_id == payload.project_id,
+        ProjectNumConfig.scene == payload.scene))).scalar_one_or_none()
+    if row is None:
+        row = ProjectNumConfig(project_id=payload.project_id, scene=payload.scene,
+                               prefix=prefix, start_num=payload.start_num, step=payload.step)
+        ctx.db.add(row)
+    else:
+        row.prefix = prefix
+        row.start_num = payload.start_num
+        row.step = payload.step
+    await ctx.db.commit()
+    return schemas.NumConfigOut(project_id=payload.project_id, scene=payload.scene,
+                                prefix=prefix, start_num=payload.start_num, step=payload.step)
 
 
 # ══════════════════════════════ 模板 ══════════════════════════════

@@ -243,3 +243,26 @@ class NumNextIn(BaseModel):
 
 class NumNextOut(BaseModel):
     num: int
+
+
+class NumConfigGetIn(BaseModel):
+    """D640 P1：读某项目某场景的编号配置（无配置行 = 回默认值）。"""
+    project_id: str
+    scene: str = Field(pattern=_SCENE_PATTERN)
+
+
+class NumConfigOut(BaseModel):
+    project_id: str
+    scene: str
+    prefix: str | None = None
+    start_num: int = 100001
+    step: int = 1
+
+
+class NumConfigSetIn(BaseModel):
+    """D640 P1：写编号配置（upsert）。前缀空串 = 无前缀。"""
+    project_id: str
+    scene: str = Field(pattern=_SCENE_PATTERN)
+    prefix: str | None = Field(default=None, max_length=32)
+    start_num: int = Field(default=100001, ge=1)
+    step: int = Field(default=1, ge=1)

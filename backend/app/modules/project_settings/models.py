@@ -93,5 +93,7 @@ class PublicScript(ProjectScopedMixin, TimestampMixin, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # D639 P1：标签（逗号串，口径见 app/shared/tags.py；列宽 500 对齐 filelib）。
+    tags: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

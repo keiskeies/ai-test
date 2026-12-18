@@ -6,7 +6,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.modules.publiccase.models import CASE_STATUS_DEFAULT
+from app.modules.publiccase.models import (
+    CASE_STATUS_DEFAULT,
+    CASE_STATUSES,
+    PRIORITIES,
+)
+
+# 与 functional.schemas 同尺：优先级 / 用例状态走正则白名单（词表见 models.PRIORITIES/CASE_STATUSES）。
+_PRIORITY_PATTERN = "^(" + "|".join(PRIORITIES) + ")$"
+_CASE_STATUS_PATTERN = "^(" + "|".join(CASE_STATUSES) + ")$"
 
 
 def iso(dt: datetime | None) -> str | None:
@@ -136,3 +144,32 @@ class ItemCopyOut(BaseModel):
     case_id: str
     num: int
     name: str
+
+
+class ItemUpdateIn(BaseModel):
+    """就地编辑一条库快照（缺口④，仅归属项目成员）。project_id = 库归属项目。
+
+    全字段可空 = 不改；steps 给 [] 表示清空步骤（与 description_set 同理，
+    空列表是「明确清空」不是「没传」）。source_project_id/source_case_id/added_by
+    是快照的来源追踪列，**不可编辑**（改了就谎报来源）。"""
+
+    project_id: str
+    item_id: str
+    case_name: str | None = Field(default=None, min_length=1, max_length=255)
+    priority: str | None = Field(default=None, pattern=_PRIORITY_PATTERN)
+    description: str | None = None
+    description_set: bool = False
+    precondition: str | None = None
+    precondition_set: bool = False
+    steps: list[CaseStep] | None = None
+    remark: str | None = None
+    remark_set: bool = False
+    case_status: str | None = Field(default=None, pattern=_CASE_STATUS_PATTERN)
+    tags: list[str] | None = None
+
+
+class ItemDeleteIn(BaseModel):
+    """从库移除一条快照（缺口④，仅归属项目成员）。project_id = 库归属项目。"""
+
+    project_id: str
+    item_id: str

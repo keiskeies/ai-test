@@ -22,6 +22,12 @@ VISIBILITIES: tuple[str, ...] = (VISIBILITY_PUBLIC, VISIBILITY_RESTRICTED)
 
 CASE_STATUS_DEFAULT = "prepare"
 
+# 优先级 / 用例状态词表与 functional.models 同值（P0/P1/P2/P3；prepare/underway/completed）。
+# 本模块不横向 import functional（模块边界），就地留一份同值常量供 schema 校验；
+# 改动必须两侧同步（functional.models.PRIORITIES / CASE_STATUSES 是那边真相）。
+PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
+CASE_STATUSES: tuple[str, ...] = ("prepare", "underway", "completed")
+
 
 class PublicCaseLibrary(ProjectScopedMixin, Base):
     """库本体。`project_id` = 归属项目；created_at/updated_at 来自 ProjectScopedMixin。"""

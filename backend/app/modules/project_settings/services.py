@@ -1,6 +1,7 @@
 """项目设置 @service（D199）：应用开关 + 误报库。"""
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 
@@ -18,6 +19,8 @@ from app.modules.project_settings.models import (
 )
 from app.shared.filter_registry import FieldDecl, ListViewFilter, register
 from app.shared.project_gate import ensure_project_writable
+from app.shared.sandbox import run_script
+from app.shared.tags import join_tags, split_tags
 
 # D250：公共脚本高级搜索白名单。只收**表格里看得见**的标量列：
 # 名称 / 语言 / 版本 / 启用 / 说明。
@@ -279,6 +282,7 @@ def _script_out(r: PublicScript) -> schemas.ScriptOut:
     return schemas.ScriptOut(
         id=r.id, project_id=r.project_id, name=r.name, description=r.description,
         language=r.language, content=r.content, enabled=r.enabled, version=r.version,
+        tags=split_tags(r.tags),
         created_by=r.created_by, created_at=schemas.iso(r.created_at),
         updated_at=schemas.iso(r.updated_at))
 
@@ -370,6 +374,7 @@ async def public_script_create(payload: schemas.ScriptCreateIn, ctx) -> schemas.
     row = PublicScript(project_id=payload.project_id, name=payload.name,
                        description=payload.description, language=payload.language,
                        content=payload.content, enabled=payload.enabled, version=1,
+                       tags=join_tags(payload.tags, label="脚本标签", max_len=500),
                        created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(row)
     await ctx.db.commit()
@@ -435,6 +440,9 @@ async def public_script_copy(payload: schemas.ScriptCopyIn, ctx) -> schemas.Scri
                       enabled=row.enabled, version=1,
                       # version=1：它是「内容改过几次」的计数（public_script_update 里内容变化才
                       # +1），副本一条变更记录都没有，照搬源的 7 就是假历史。
+                      # D639 P1：标签跟随源（与 description/language 同口径——副本是「拿去改完
+                      # 并行用」，标签是分拣维度，副本没理由一出生就没标签）。
+                      tags=row.tags,
                       created_by=ctx.user_id, updated_by=ctx.user_id)
     ctx.db.add(cp)
     await ctx.db.commit()
@@ -464,6 +472,8 @@ async def public_script_update(payload: schemas.ScriptUpdateIn, ctx) -> schemas.
     if payload.content is not None and payload.content != row.content:
         row.content = payload.content
         row.version += 1
+    if payload.tags is not None:
+        row.tags = join_tags(payload.tags, label="脚本标签", max_len=500)
     row.updated_by = ctx.user_id
     await ctx.db.commit()
     return _script_out(row)
@@ -498,3 +508,28 @@ async def public_script_status(payload: schemas.ScriptStatusIn, ctx) -> schemas.
     row.updated_by = ctx.user_id
     await ctx.db.commit()
     return _script_out(row)
+
+
+@service(
+    perm="project:script:read", effect="read", name="public_script_debug",
+    description="调试运行公共脚本（受限沙箱 exec；返回变量增量/日志/错误，不落库）",
+    http={"method": "POST", "path": "/public-scripts/{script_id}/debug",
+          "tags": ["project_settings"]},
+)
+async def public_script_debug(payload: schemas.ScriptDebugIn,
+                              ctx) -> schemas.ScriptDebugOut:
+    """D639 P1：公共脚本调试。对齐 MS 脚本调试的「喂输入→看输出」语义。
+
+    跑的是 `app/shared/sandbox.run_script`（与场景 script 步骤同一个受限沙箱：AST 预检、
+    超时、输出截断、禁网络/禁文件系统），**不落库**——调试是只读观察，脚本内容一字不改。
+    perm 用 read 位：能看脚本就能调试它（调试不产生持久副作用）。
+    """
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("project:script:read")
+    assert ctx.db is not None
+    row = await _script(ctx.db, payload.project_id, payload.script_id)
+    # run_script 是同步阻塞的受限 exec（内部线程 + 超时），放线程池跑避免堵事件循环。
+    res = await asyncio.to_thread(
+        run_script, row.content, ctx_vars=payload.ctx_vars, mode="script")
+    return schemas.ScriptDebugOut(
+        ok=res.ok, vars=res.vars, logs=res.logs, error=res.error, truncated=res.truncated)

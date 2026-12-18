@@ -102,3 +102,19 @@ class NumSequence(TimestampMixin, Base):
     project_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     scene: Mapped[str] = mapped_column(String(24), primary_key=True)
     next_num: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ProjectNumConfig(TimestampMixin, Base):
+    """D640 P1：项目内编号配置（每项目每场景一行）。
+
+    与 `num_sequence`（取号计数器）分表：配置是用户设定的规则（低频读写），计数器是热路径。
+    无行 = 用默认（start_num=100001, step=1, 无前缀），与加表前事实一致。
+    """
+
+    __tablename__ = "project_num_config"
+
+    project_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    scene: Mapped[str] = mapped_column(String(24), primary_key=True)
+    prefix: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    start_num: Mapped[int] = mapped_column(Integer, nullable=False, default=100001)
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)

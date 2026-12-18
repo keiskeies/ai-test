@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -147,6 +148,8 @@ class ScriptCreateIn(BaseModel):
     language: str = Field(default="python", pattern="^(python|javascript|groovy|shell)$")
     content: str = Field(min_length=1, max_length=200_000)
     enabled: bool = True
+    # D639 P1：标签（去重保序，空列表 = 无标签；口径见 app/shared/tags.py）
+    tags: list[str] = Field(default_factory=list)
 
 
 class ScriptUpdateIn(BaseModel):
@@ -157,6 +160,8 @@ class ScriptUpdateIn(BaseModel):
     language: str | None = Field(default=None, pattern="^(python|javascript|groovy|shell)$")
     content: str | None = Field(default=None, min_length=1, max_length=200_000)
     enabled: bool | None = None
+    # D639 P1：标签（None = 不改；空列表 = 清空）
+    tags: list[str] | None = None
 
 
 class ScriptResolveIn(BaseModel):
@@ -228,6 +233,8 @@ class ScriptOut(BaseModel):
     content: str
     enabled: bool = True
     version: int = 1
+    # D639 P1：标签（split 后的列表；无标签 = []）
+    tags: list[str] = Field(default_factory=list)
     created_by: str | None = None
     created_at: str | None = None
     updated_at: str | None = None
@@ -235,3 +242,20 @@ class ScriptOut(BaseModel):
 
 class ScriptListOut(BaseModel):
     items: list[ScriptOut] = []
+
+
+class ScriptDebugIn(BaseModel):
+    """D639 P1：公共脚本调试运行。喂一组输入变量，跑脚本正文，看变量增量/日志/错误。"""
+    project_id: str
+    script_id: str
+    # 输入变量（脚本里可引用的 ctx 变量）。空字典 = 不带输入跑。
+    ctx_vars: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScriptDebugOut(BaseModel):
+    ok: bool
+    # 跑完后的变量表（含脚本写回的增量）。
+    vars: dict[str, Any] = Field(default_factory=dict)
+    logs: list[str] = Field(default_factory=list)
+    error: str | None = None
+    truncated: bool = False

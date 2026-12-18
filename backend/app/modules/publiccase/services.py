@@ -27,7 +27,7 @@ from app.modules.publiccase.models import (
     PublicCaseItem,
     PublicCaseLibrary,
 )
-from app.shared.tags import split_tags
+from app.shared.tags import join_tags, split_tags
 
 APP_USER = table("app_user", column("id"), column("name"))
 PROJECT = table("project", column("id"), column("name"))
@@ -93,6 +93,18 @@ def _steps(raw: str | None) -> list[dict]:
     except (TypeError, ValueError):
         return []
     return rows if isinstance(rows, list) else []
+
+
+def _dump_steps(steps: list[schemas.CaseStep] | None) -> str | None:
+    """编辑入参的 steps 落库形态：与 functional.services._dump_steps 同尺
+    （只存真填过的行，两列全空不落库；空集 = None 不存 "[]"）。
+
+    None = 没传（不改）；[] / 全空行 = 明确清空（落 None，回显 _steps 给 []）。
+    """
+    if steps is None:
+        return None
+    rows = [s.model_dump() for s in steps if s.desc.strip() or s.expected.strip()]
+    return json.dumps(rows, ensure_ascii=False) if rows else None
 
 
 def _item_out(i: PublicCaseItem, names: dict[str, str] | None = None) -> schemas.ItemOut:
@@ -373,3 +385,65 @@ async def public_case_copy(payload: schemas.ItemCopyIn, ctx) -> schemas.ItemCopy
     ))
     await ctx.db.commit()
     return schemas.ItemCopyOut(case_id=new_id_, num=num, name=item.case_name)
+
+# ══════════ 条目就地编辑 / 从库移除（缺口④，仅归属项目成员）══════════
+# 口径与 public_library_item_add / public_case_copy 同款：写门 = _assert_owner（库归属项目），
+# public 库也只是可读；MEMBER 角色带 *:delete deny，所以 delete 位的真边界是归属判定，
+# 不是角色位（与 public_library_delete 同构）。
+@service(
+    perm="publiccase:item:update", effect="write", name="public_case_item_update",
+    description="就地编辑一条库快照（仅归属项目成员；来源追踪列不可改）",
+    http={"method": "PATCH", "path": "/public-cases/{item_id}", "tags": ["publiccase"]},
+)
+async def public_case_item_update(payload: schemas.ItemUpdateIn, ctx) -> schemas.ItemOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("publiccase:item:update")
+    assert ctx.db is not None
+    item = (await ctx.db.execute(select(PublicCaseItem).where(
+        PublicCaseItem.id == payload.item_id))).scalar_one_or_none()
+    if item is None:
+        raise ApiError("not_found", "库条目不存在", 404, {"item_id": payload.item_id})
+    lib = await _library(ctx.db, item.library_id)
+    _assert_owner(lib, payload.project_id)
+    # 三态哨兵（不带 = 不改、带值 = 改、带 null/[] = 清空）与 functional 同步口径：
+    # _set 列用 description_set/precondition_set/remark_set 区分「没传」与「清空」。
+    if payload.case_name is not None:
+        item.case_name = payload.case_name
+    if payload.priority is not None:
+        item.priority = payload.priority
+    if payload.description_set:
+        item.description = payload.description
+    if payload.precondition_set:
+        item.precondition = payload.precondition
+    if payload.steps is not None:
+        # 空列表 = 明确清空：_dump_steps 给 None，直接赋值把旧步骤抹掉。
+        item.steps = _dump_steps(payload.steps)
+    if payload.remark_set:
+        item.remark = payload.remark
+    if payload.case_status is not None:
+        item.case_status = payload.case_status
+    if payload.tags is not None:
+        item.tags = join_tags(payload.tags)
+    await ctx.db.commit()
+    names = await _user_names(ctx.db, {item.added_by})
+    return _item_out(item, names)
+
+
+@service(
+    perm="publiccase:item:delete", effect="destructive", name="public_case_item_delete",
+    description="从库移除一条快照（仅归属项目成员；已复制到各项目的用例不受影响）",
+    http={"method": "DELETE", "path": "/public-cases/{item_id}", "tags": ["publiccase"]},
+)
+async def public_case_item_delete(payload: schemas.ItemDeleteIn, ctx) -> OkOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("publiccase:item:delete")
+    assert ctx.db is not None
+    item = (await ctx.db.execute(select(PublicCaseItem).where(
+        PublicCaseItem.id == payload.item_id))).scalar_one_or_none()
+    if item is None:
+        raise ApiError("not_found", "库条目不存在", 404, {"item_id": payload.item_id})
+    lib = await _library(ctx.db, item.library_id)
+    _assert_owner(lib, payload.project_id)
+    await ctx.db.delete(item)
+    await ctx.db.commit()
+    return OkOut()
