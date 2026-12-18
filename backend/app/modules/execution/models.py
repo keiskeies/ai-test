@@ -67,6 +67,14 @@ class RunRecord(ProjectScopedMixin, TimestampMixin, Base):
     lease_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)  # 领取该 run 的 worker
     cancel_requested: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")
     max_runtime_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # §8.2；空=用全局默认
+    # ---- W1（MeterSphere 复刻，迁移 0113）：报告中心的「重命名 / 删除=隐藏投影」存储位 ----
+    # 设计 §29/§38 的 P1「报告重命名/删除」是**跨域**功能（接口/场景/UI/ADB/性能报告统一
+    # 报告中心），所以存储位落在统一的 run_record 上，而不是某个域的私有表。
+    # title：用户给这次执行起的报告名（MS 报告中心的重命名语义）。可空——空=用 subject_name
+    #   快照名兜底（run 记录本体不可变，title 是叠在上面的展示层）。
+    # hidden：删除=从报告列表隐藏的投影，run_record 永不物理删（裁定 D）。0=可见，1=隐藏。
+    title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    hidden: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")
 # ---- 1B T2：一次执行的三张明细表（§4.6 + 计划 R47）----
 
 

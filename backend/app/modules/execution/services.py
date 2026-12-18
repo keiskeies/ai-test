@@ -30,7 +30,9 @@ RUN_STATUS_PATTERN = "^(queued|running|passed|failed|error|cancelled|fake_error)
 # 1B 只写过前三类，1C 起 ui_case 真会出现——列表不给这个条件，UI 运行就会
 # 「出现在列表里却筛不出来」。词表与前端 shared/runVocab 的 SUBJECT_TYPES 同源
 # （runVocab.test.ts 从本文件抠 pattern 对表）。1D T7：adb_case 加入（同一课重演一次）。
-SUBJECT_TYPE_PATTERN = "^(api_definition|api_case|scenario|ui_case|adb_case)$"
+# MeterSphere 复刻 W1：ui_scenario 加入——UI 场景实体（多步骤合一执行一份报告），
+# 与 ui_case（单命令）是两条资产轴；执行写 run_record，故必须进这张对表词表。
+SUBJECT_TYPE_PATTERN = "^(api_definition|api_case|scenario|ui_case|ui_scenario|adb_case)$"
 
 # D242：运行记录页高级搜索（D47-a 三件套铺到本页）。白名单只收 run_record 上
 # **页面上看得见 / 用户说得清**的标量列：

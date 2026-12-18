@@ -108,6 +108,10 @@ class ReportListIn(BaseModel):
 class ReportListItemOut(BaseModel):
     id: str
     subject_name: str
+    # W1（迁移 0113）：报告中心「重命名」的展示名。空 = 回落 subject_name 快照名
+    # （前端 name: r.title ?? r.subject_name），不编造。run_record 本体不可变，
+    # title 是叠在上面的展示层。
+    title: str | None = None
     subject_type: str
     # D295：MS「报告类型」列（从 subject_type 派生，无冗余列）。
     report_type: str = ""
@@ -124,6 +128,29 @@ class ReportListItemOut(BaseModel):
 class ReportGetIn(BaseModel):
     project_id: str
     run_id: str
+
+
+class ReportUpdateIn(BaseModel):
+    """报告中心「重命名 / 删除=隐藏」的写面（W1，迁移 0113，设计 §29/§38 P1）。
+
+    裁定 D：rename = 只加 title（run_record 本体不可变）；delete = 从报告列表隐藏的
+    投影（hidden=1），**run_record 永不物理删**——没有 DELETE 端点，「删除」就是
+    PATCH hidden=1。两个动作合一在一条 PATCH：body 里给哪个改哪个，都不给 = 422
+    （避免「点了个寂寞」还被当成功）。
+    """
+    project_id: str
+    run_id: str
+    # title：空串 = 清空（回落快照名）；None = 本次不改。>200 字 422（与 plan-reports
+    # 改名同尺，test_d210 钉过这个形状）。
+    title: str | None = Field(default=None, max_length=200)
+    # hidden：0=可见，1=隐藏。None = 本次不改。
+    hidden: int | None = Field(default=None, ge=0, le=1)
+
+
+class ReportUpdateOut(BaseModel):
+    id: str
+    title: str | None = None
+    hidden: int
 
 
 class ReportStepSummary(BaseModel):
@@ -161,6 +188,8 @@ class StepKnownIssueOut(BaseModel):
 class ReportGetOut(BaseModel):
     id: str
     subject_name: str
+    # W1（迁移 0113）：重命名展示名，空 = 回落 subject_name 快照名（前端 ?? 回落）。
+    title: str | None = None
     subject_type: str
     # L-1：报告详情要把「执行对象」这一格链回用例/场景详情，而 href 只能由 id 拼出
     # （web/src/shared/subjectRoute.ts）。此前详情只发 name，前端唯一的退路是拿名字去
@@ -177,6 +206,9 @@ class ReportGetOut(BaseModel):
     env_id: str | None = None
     env_name: str | None = None
     created_by_name: str | None = None
+    # P1⑨：报告露出「本次运行用的资源池」——③ 落进 request_snapshot 的 id+名（不加列）。
+    resource_pool_id: str | None = None
+    resource_pool_name: str | None = None
     status: str
     error: str | None = None
     # D422：与 error 同刻写入的归因列（shared/failure_kind.py 词表）。报告页的
@@ -284,6 +316,9 @@ async def report_list(payload: ReportListIn, ctx) -> ServiceResult:
     if not payload.include_debug:
         # Review Focus 11：报告中心默认过滤 debug（调试过程去运行记录页看，不污染结论）
         stmt = stmt.where(RunRecord.trigger != "debug")
+    # W1（迁移 0113，裁定 D）：报告中心只列可见报告。「删除」= hidden=1 的隐藏投影，
+    # 行还在 run_record（执行真相永不物理删），但不出现在报告中心列表。
+    stmt = stmt.where(RunRecord.hidden == 0)
     if payload.subject_id:
         stmt = stmt.where(RunRecord.subject_id == payload.subject_id)
     if payload.subject_type:
@@ -336,7 +371,7 @@ async def report_list(payload: ReportListIn, ctx) -> ServiceResult:
     items = []
     for r, n in page.items:
         items.append(ReportListItemOut(
-            id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
+            id=r.id, subject_name=r.subject_name, title=r.title, subject_type=r.subject_type,
             report_type=report_type(r.subject_type),
             trigger=r.trigger, env_name=r.env_name, created_by_name=n, status=r.status,
             stats=r.stats, pass_rate=_pass_rate(r.stats),
@@ -360,7 +395,9 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
     row = (await ctx.db.execute(
         select(RunRecord, APP_USER.c.name)
         .outerjoin(APP_USER, RunRecord.created_by == cast(APP_USER.c.id, String(36)))
-        .where(RunRecord.id == payload.run_id, RunRecord.project_id == payload.project_id)
+        # W1（迁移 0113，裁定 D）：已隐藏的报告与不存在同 404——不泄露「这条被删过」。
+        .where(RunRecord.id == payload.run_id, RunRecord.project_id == payload.project_id,
+               RunRecord.hidden == 0)
     )).first()
     if row is None:
         raise ApiError("not_found", "报告不存在", 404, {"run_id": payload.run_id})
@@ -419,11 +456,15 @@ async def report_get(payload: ReportGetIn, ctx) -> BaseModel:
         select(RunArtifact).where(RunArtifact.run_id == payload.run_id)
         .order_by(RunArtifact.created_at)
     )).scalars().all()
+    # P1⑨：报告露出「本次运行用的资源池」——从 request_snapshot 读 ③ 落的 id+名（不加列）。
+    _snap = r.request_snapshot if isinstance(r.request_snapshot, dict) else {}
     out = ReportGetOut(
-        id=r.id, subject_name=r.subject_name, subject_type=r.subject_type,
+        id=r.id, subject_name=r.subject_name, title=r.title, subject_type=r.subject_type,
         subject_id=r.subject_id,
         report_type=report_type(r.subject_type),
         trigger=r.trigger, env_id=r.env_id, env_name=r.env_name, created_by_name=n,
+        resource_pool_id=_snap.get("resource_pool_id"),
+        resource_pool_name=_snap.get("resource_pool_name"),
         status=r.status, error=r.error, failure_kind=r.failure_kind,
         started_at=iso_dt(r.started_at),
         finished_at=iso_dt(r.finished_at), elapsed_ms=r.elapsed_ms, stats=r.stats,
@@ -515,3 +556,37 @@ async def report_step_detail(payload: ReportStepDetailIn, ctx) -> BaseModel:
         elapsed_ms=sr.elapsed_ms, attempts=sr.attempts,
         vars_snapshot=sr.vars_snapshot, detail=sr.detail,
     )
+
+
+@service(
+    perm="api:run:update", effect="write", name="report_update",
+    description="报告中心「重命名 / 删除=隐藏」写面（W1，迁移 0113，裁定 D）："
+                "rename 只加 title（run_record 本体不可变）；delete=hidden=1 的隐藏投影，"
+                "run_record 永不物理删，没有 DELETE 端点。两个动作合一在一条 PATCH，"
+                "body 给哪个改哪个，都不给 = 422（不让人「点了个寂寞」还被当成功）。",
+    http={"method": "PATCH", "path": "/reports/{run_id}", "tags": ["execution"]},
+    tool=False, resident=False,
+)
+async def report_update(payload: ReportUpdateIn, ctx) -> ReportUpdateOut:
+    await ensure_project_access(ctx, payload.project_id)
+    ctx.require("api:run:update")
+    assert ctx.db is not None
+    # 都不给 = 422：PATCH 一个空 body 是调用方 bug，静默当成功会把「没改」说成「改了」。
+    if payload.title is None and payload.hidden is None:
+        raise ApiError("validation_error", "重命名要给 title、删除要给 hidden，至少给一个", 422,
+                       {"run_id": payload.run_id})
+    # 跨项目 / 不存在同 404（与 report_get 同码，不泄露「这条存在但你没权限」）。
+    r = (await ctx.db.execute(
+        select(RunRecord).where(RunRecord.id == payload.run_id,
+                               RunRecord.project_id == payload.project_id)
+    )).scalars().first()
+    if r is None:
+        raise ApiError("not_found", "报告不存在", 404, {"run_id": payload.run_id})
+    if payload.title is not None:
+        # 空串 = 清空（回落 subject_name 快照名）；None 已在上面拦掉。run_record 本体
+        # 不可变——只动 title 这个展示层叠加列，subject_name 快照逐字节不动（test_d210 同尺）。
+        r.title = payload.title.strip() or None
+    if payload.hidden is not None:
+        r.hidden = payload.hidden
+    await ctx.db.flush()
+    return ReportUpdateOut(id=r.id, title=r.title, hidden=r.hidden)

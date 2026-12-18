@@ -41,7 +41,7 @@ from app.modules.api_test.models import ApiCase, ApiDefinition
 from app.modules.execution.models import RunRecord
 from app.modules.execution.timefmt import APP_USER, iso_dt
 from app.modules.scenario.models import Scenario
-from app.modules.ui_test.models import UiCase
+from app.modules.ui_test.models import UiCase, UiScenario
 from app.modules.workbench.follow_queries import (
     created_case_src,
     created_defect_src,
@@ -66,6 +66,9 @@ class AssetCounts(BaseModel):
     api_case: int = 0
     scenario: int = 0
     ui_case: int = 0
+    # MeterSphere 复刻 W1：UI 场景实体（多步骤合一执行一份报告）是第 6 类可运行资产，
+    # 与 execution SUBJECT_TYPE_PATTERN 的 ui_scenario 同尺——工作台统计卡/分节都不许漏。
+    ui_scenario: int = 0
     adb_case: int = 0
 
 
@@ -314,6 +317,7 @@ async def workbench_stats(payload: WorkbenchStatsIn, ctx) -> BaseModel:
         api_case=await _asset_count(ApiCase, ApiCase.status != "recycled"),
         scenario=await _asset_count(Scenario, Scenario.status != "recycled"),
         ui_case=await _asset_count(UiCase, UiCase.status != "recycled"),
+        ui_scenario=await _asset_count(UiScenario, UiScenario.status != "recycled"),
         adb_case=await _asset_count(AdbCase, AdbCase.status != "recycled"),
     )
 

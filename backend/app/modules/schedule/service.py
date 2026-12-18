@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
+from app.core.db import new_id
 from app.core.errors import ApiError, OkOut, Page, paginate, paginate_page
 from app.core.service import (
     ServiceResult,
@@ -84,10 +85,11 @@ register(SCHEDULE_LIST_FILTER)
 # D345 增 openapi_sync（OpenAPI 在线同步源到点拉取：走 api_test 的 openapi_sync_run 引擎，
 # 经 REGISTRY 按名调，schedule 不反向 import api_test——契约 1，见 §145）。
 # 表列是复数语义，服务面收窄。
-SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "openapi_sync", "retention_cleanup")
+SUBJECT_TYPES = ("scenario", "plan", "plan_report", "perf_case", "ui_case", "openapi_sync", "retention_cleanup", "report_email")
 # 主体类型 → 展示名（422 文案与回执共用；与 SUBJECT_TYPES 同步由下面的 assert 钉住）。
 SUBJECT_LABELS = {"scenario": "场景", "plan": "测试计划", "plan_report": "计划报告",
-                  "perf_case": "性能", "openapi_sync": "OpenAPI同步", "retention_cleanup": "保留期清理"}
+                  "perf_case": "性能", "ui_case": "UI 用例", "openapi_sync": "OpenAPI同步", "retention_cleanup": "保留期清理",
+                  "report_email": "企业邮件报告"}
 assert frozenset(SUBJECT_LABELS) == frozenset(SUBJECT_TYPES)
 
 
@@ -118,7 +120,8 @@ def _check_env_binding(subject_type: str, env_id: str | None) -> None:
     # 塞进这元组——它们不是「计划类」，只是同样不读任务级 env，一律用裸 `==`（S2 只收 In 比较，
     # 裸 == 对它不可见，与 openapi_sync 同法）。
     if (subject_type in ("plan", "plan_report") or subject_type == "openapi_sync"
-            or subject_type == "retention_cleanup") and env_id:
+            or subject_type == "retention_cleanup"
+            or subject_type == "report_email") and env_id:
         raise ApiError("validation_failed",
                        "测试计划任务不绑定环境（计划内每条关联各自带环境），请清空 env_id",
                        422, {"subject_type": subject_type, "env_id": env_id})
@@ -365,6 +368,8 @@ SCENARIO_RUN_TASK_NAME = "scenario.run"
 # 在任务体内领 project_id + case_id 真压测落 perf_run）。与 scenario.run 同为「按名字投」
 # （R42：不 import 任务对象），区别是它不领已建 run 行，perf 的 run 行在 worker 体内才落。
 PERF_CASE_RUN_TASK_NAME = "perf_case.run"
+# MeterSphere 复刻 W1：UI 用例定时执行（worker 侧 ui_case.run 任务，见 app/worker.py）。
+UI_CASE_RUN_TASK_NAME = "ui_case.run"
 
 
 def _celery_client():
@@ -411,6 +416,46 @@ async def _perf_case_brief(db: AsyncSession, project_id: str,
     """
     row = (await db.execute(
         text("SELECT name, status FROM perf_case WHERE id=:c AND project_id=:p"),
+        {"c": case_id, "p": project_id})).first()
+    return (str(row[0]), str(row[1])) if row is not None else None
+
+
+async def _precreate_perf_run(db: AsyncSession, project_id: str, case_id: str,
+                              case_name: str, created_by: str | None) -> str:
+    """预建一条 status="queued" 的 perf_run 行，返回 run_id（raw SQL，R28 表名先例）。
+
+    为什么 raw SQL 而不是 import PerfRun：契约 1——schedule 不许横向 import performance。
+    这条行是 fire 腿投递前的「认领锚点」：worker 的 amain_perf_case 按 run_id 认领它
+    （queued→running→终态），与 perf_case_run HTTP 入口预建同款（services._enqueue_perf_case）。
+    列与 PerfRun 模型逐一对齐：所有 NOT NULL 列给值（指标列 0 占位，终态由 worker 回写），
+    时间戳存 UTC naive（UtcDateTime.process_bind_param 的口径，不用 NOW()——它跟会话时区走）。
+    """
+    run_id = new_id()
+    now = datetime.now(UTC).replace(tzinfo=None)  # UTC naive：对齐 UtcDateTime 的存储口径
+    await db.execute(
+        text(
+            "INSERT INTO perf_run (id, project_id, case_id, case_name, status, "
+            "total_requests, success, failed, error, avg_ms, min_ms, max_ms, "
+            "p50_ms, p90_ms, p95_ms, p99_ms, rps, error_rate, duration_seconds, "
+            "actual_seconds, concurrency, env_id, created_by, "
+            "request_stats, error_log, config_snapshot, created_at, updated_at) "
+            "VALUES (:id, :p, :c, :cn, 'queued', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "
+            "0, 0, 0, 0, 0, :env, :by, NULL, NULL, NULL, :now, :now)"
+        ),
+        {"id": run_id, "p": project_id, "c": case_id, "cn": case_name,
+         "env": None, "by": created_by, "now": now})
+    return run_id
+
+
+async def _ui_case_brief(db: AsyncSession, project_id: str,
+                         case_id: str) -> tuple[str, str] | None:
+    """UI 用例名 + status（表名 SQL，不 import ui_test，R28 先例同 _scenario_brief）。
+
+    status 只有 normal/recycled 两态（ui_case/models.py）：回收态「既存在也没删」，
+    与「不存在」是两件真事各说各的（fire 腿据此把两态分开口径，同 scenario 腿）。
+    """
+    row = (await db.execute(
+        text("SELECT name, status FROM ui_case WHERE id=:c AND project_id=:p"),
         {"c": case_id, "p": project_id})).first()
     return (str(row[0]), str(row[1])) if row is not None else None
 
@@ -546,6 +591,8 @@ async def _fire_plan(db: AsyncSession, *, task_id: str, project_id: str,
 #     channels/notified 上，不会把「报告没生成」这种假话写进 last_run。
 
 PLAN_REPORT_SERVICE = "plan_report_create"
+# G30（W2 dev-report）：企业邮件报告定时发送服务（analysis 域，http=None 只给 schedule 派发）。
+REPORT_EMAIL_SEND_SERVICE = "analysis_report_email_send"
 
 
 async def _fire_report(db: AsyncSession, *, task_id: str, project_id: str, plan_id: str,
@@ -607,6 +654,64 @@ async def _fire_report(db: AsyncSession, *, task_id: str, project_id: str, plan_
         diff = {"task_id": task_id, "subject_type": "plan_report", "plan_id": plan_id,
                 "report_id": out.id, "total": out.total, "passed": out.passed,
                 "notified": notified}
+    row = await db.get(ScheduleTask, task_id)
+    await update_last_run(db, row, receipt)
+    await write_audit(db, user_id=None, action="schedule_task.run", target=project_id,
+                      ok=bool(receipt["ok"]), diff=diff, entry="schedule")
+    await db.commit()
+    return receipt
+
+
+async def _fire_report_email(db: AsyncSession, *, task_id: str, project_id: str,
+                             definition_id: str,
+                             created_by: str | None,
+                             channel_ids: list[str]) -> dict[str, Any]:
+    """G30（W2 dev-report）：企业邮件报告任务到点触发：以创建者身份把某报表定义发成邮件 → 回执落 last_run。
+
+    与 _fire_report 同族口径：定义算出来了就说算出来了；渠道发没发如实逐条报；
+    stub 下 sent 恒 False（回执带 stub=True，绝不谎称发了）；缺内容位/轴坏抛 ApiError 由这里
+    的 try/except 收成 reason（「大声失败」不吞）。subject_id 即报表定义 id（definition_id）。
+    """
+    fresh = datetime.now(UTC).isoformat()
+    reason: str | None = None
+    actor = None
+    out = None
+    actor = await _creator_actor(db, created_by)
+    if actor is None:
+        reason = "任务创建者已删除，无法以创建者身份发送邮件报告"
+    if reason is None:
+        from app.core.registry import REGISTRY
+
+        spec = REGISTRY.get(REPORT_EMAIL_SEND_SERVICE)
+        if spec is None:  # pragma: no cover - create_app 后必然在册
+            reason = REPORT_EMAIL_SEND_SERVICE + " 未注册（服务尚未初始化完成）"
+        else:
+            ctx = ctx_from_actor(actor, db)
+            try:
+                out = await spec.handler(
+                    spec.model.model_validate(
+                        {"project_id": project_id, "definition_id": definition_id,
+                         "channel_ids": channel_ids}), ctx)
+            except ApiError as e:
+                reason = e.message
+            except Exception as e:  # noqa: BLE001 - 回执必须说得出话，worker 不许炸红
+                reason = "邮件报告发送失败：" + str(e)[:180]
+    if out is None:
+        receipt: dict[str, Any] = {"ok": False, "reason": reason, "fired_at": fresh}
+        diff: dict[str, Any] = {"task_id": task_id, "subject_type": "report_email",
+                                "definition_id": definition_id, "error": reason}
+    else:
+        # 发送服务已回执（stub 下 sent 恒 False）：从这里往下，回执如实带渠道逐条结果。
+        results = [r.model_dump() for r in (getattr(out, "results", None) or [])]
+        sent = any(bool(r.get("sent")) for r in results)
+        receipt = {"ok": True, "definition_id": definition_id,
+                   "definition_name": getattr(out, "definition_name", None),
+                   "stub": bool(getattr(out, "stub", False)),
+                   "sent": sent, "results": results, "fired_at": fresh}
+        if not channel_ids:
+            receipt["reason"] = "未绑定通知渠道"
+        diff = {"task_id": task_id, "subject_type": "report_email",
+                "definition_id": definition_id, "sent": sent, "stub": receipt["stub"]}
     row = await db.get(ScheduleTask, task_id)
     await update_last_run(db, row, receipt)
     await write_audit(db, user_id=None, action="schedule_task.run", target=project_id,
@@ -753,12 +858,17 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                 return await _fire_report(db, task_id=task_id, project_id=project_id,
                                           plan_id=row.subject_id, created_by=row.created_by,
                                           channel_ids=list(row.notify_channel_ids or []))
+            if row.subject_type == "report_email":
+                # G30（W2 dev-report）：企业邮件报告定时发送。subject_id 即报表定义 id。
+                return await _fire_report_email(db, task_id=task_id, project_id=project_id,
+                                                definition_id=row.subject_id, created_by=row.created_by,
+                                                channel_ids=list(row.notify_channel_ids or []))
             if row.subject_type == "perf_case":
-                # D366：性能用例定时执行。与 scenario 腿相反——**不预建 run 行**（perf 的
-                # PerfRun 在 worker 体内 amain_perf_case 才 new_id() 落），故回执带 case_id
-                # 而非 run_id。brief 检 name/status 把「不存在」与「在回收站」分开口径（两态，
-                # 同 scenario 腿 :615）。perf 引擎不读任务级 env（_build_request_kwargs 从不
-                # 用 c.env_id），所以这里不走 _env_name，也不建 run 行的 env 列。
+                # D366/W1：性能用例定时执行。异步化后与 scenario/ui_case 腿同款——**预建
+                # queued run 行**（worker 的 amain_perf_case 按 run_id 认领，不再自己落行），
+                # 回执带 run_id。brief 检 name/status 把「不存在」与「在回收站」分开口径（两态，
+                # 同 scenario 腿）。perf 引擎不读任务级 env（_build_request_kwargs 从不
+                # 用 c.env_id），所以这里不走 _env_name，run 行的 env_id 留 NULL。
                 brief = await _perf_case_brief(db, project_id, row.subject_id)
                 case_id = row.subject_id
                 if brief is None or brief[1] != "normal":
@@ -775,12 +885,19 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                     await db.commit()
                     return receipt
                 actor = await _creator_actor(db, row.created_by)
+                run_id = await _precreate_perf_run(db, project_id, case_id, brief[0],
+                                                   row.created_by)
+                await db.commit()
                 try:
                     _celery_client().send_task(PERF_CASE_RUN_TASK_NAME,
-                                               args=[project_id, case_id, actor],
+                                               args=[project_id, case_id, actor, run_id],
                                                queue=get_settings().task_queue)
                 except Exception as e:
-                    # 没有预建 run 行 ⇒ 投递失败无孤儿可删（scenario 腿 :646 的删除分支在这没有对象）
+                    # 预建了 run 行 ⇒ 投递失败要删孤儿（同 ui_case 腿 :855 的删除分支），
+                    # 不留一条永远 queued 的报告行。只删仍 queued 的（worker 已认领则不碰）。
+                    await db.execute(
+                        text("DELETE FROM perf_run WHERE id=:r AND status='queued'"),
+                        {"r": run_id})
                     receipt = {"ok": False, "reason": "投递失败：" + str(e)[:180],
                                "fired_at": datetime.now(UTC).isoformat()}
                     fresh = await db.get(ScheduleTask, task_id)
@@ -791,13 +908,72 @@ async def fire_task(task_id: str) -> dict[str, Any]:
                                       entry="schedule")
                     await db.commit()
                     return receipt
-                receipt = {"ok": True, "case_id": case_id,
+                receipt = {"ok": True, "run_id": run_id, "case_id": case_id,
                            "fired_at": datetime.now(UTC).isoformat()}
                 fresh = await db.get(ScheduleTask, task_id)
                 await update_last_run(db, fresh, receipt)
                 await write_audit(db, user_id=None, action="schedule_task.run",
                                   target=project_id, ok=True,
-                                  diff={"task_id": task_id, "case_id": case_id, "cron": cron},
+                                  diff={"task_id": task_id, "run_id": run_id, "cron": cron},
+                                  entry="schedule")
+                await db.commit()
+                return receipt
+            if row.subject_type == "ui_case":
+                # MeterSphere 复刻 W1：UI 用例定时执行。与 scenario 腿同款——预建 run 行
+                # （trigger="schedule"）→ 投 ui_case.run → 回执带 run_id。UI 用例的 status
+                # 同样只有 normal/recycled 两态，两态分开口径（同 scenario 腿）。
+                brief = await _ui_case_brief(db, project_id, row.subject_id)
+                case_id = row.subject_id
+                if brief is None or brief[1] != "normal":
+                    reason = ("UI 用例不存在，未投递" if brief is None
+                              else "UI 用例在回收站，未投递——恢复用例或改绑别的用例")
+                    receipt = {"ok": False, "reason": reason,
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                env_name = None
+                if row.env_id:
+                    env_name = await _env_name(db, project_id, row.env_id)
+                actor = await _creator_actor(db, row.created_by)
+                rec = await new_run(db, project_id=project_id, subject_type="ui_case",
+                                    subject_id=row.subject_id, subject_name=brief[0],
+                                    env_id=row.env_id, env_name=env_name,
+                                    trigger="schedule", created_by=row.created_by,
+                                    request_snapshot={"schedule_task_id": task_id},
+                                    request_snapshot_grade="metadata",
+                                    report_id=None)
+                rid = rec.id
+                await db.commit()
+                try:
+                    _celery_client().send_task(UI_CASE_RUN_TASK_NAME, args=[rid, actor],
+                                               queue=get_settings().task_queue)
+                except Exception as e:
+                    orphan = await db.get(type(rec), rid)
+                    if orphan is not None:
+                        await db.delete(orphan)
+                    receipt = {"ok": False, "reason": "投递失败：" + str(e)[:180],
+                               "fired_at": datetime.now(UTC).isoformat()}
+                    fresh = await db.get(ScheduleTask, task_id)
+                    await update_last_run(db, fresh, receipt)
+                    await write_audit(db, user_id=None, action="schedule_task.run",
+                                      target=project_id, ok=False,
+                                      diff={"task_id": task_id, "error": receipt["reason"]},
+                                      entry="schedule")
+                    await db.commit()
+                    return receipt
+                receipt = {"ok": True, "run_id": rid,
+                           "fired_at": datetime.now(UTC).isoformat()}
+                fresh = await db.get(ScheduleTask, task_id)
+                await update_last_run(db, fresh, receipt)
+                await write_audit(db, user_id=None, action="schedule_task.run",
+                                  target=project_id, ok=True,
+                                  diff={"task_id": task_id, "run_id": rid, "cron": cron},
                                   entry="schedule")
                 await db.commit()
                 return receipt
