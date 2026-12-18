@@ -904,7 +904,44 @@ PDF 生成，落地文件是 .html」，落地走 `downloadBlob`（`<a download>
 `testpilot_e2e` 停在 **0119**（e2e 的 webServer 每轮会自己 upgrade，所以不影响 e2e）；
 `testpilot_g2` 与 `testpilot_pytest_lead` 是**子 agent 留下的私有库**，不在本项目三库清单里，
 按口径不自行删（删库属破坏性动作），记在这里等业主处置。
-`POST /schedule-tasks/{id}/delete` 带 `{project_id, task_id}`（本仓破坏性动作一律 POST，
-不是 DELETE）；报表定义是 `POST /analysis/report-definitions/{id}/delete`；创建定义时
-`dimensions` 是 `list[dict]`（`[{field: 'module'}]`）**不是**字符串数组，指标字段名是
-`measures` 不是 `metrics`（`rd_schemas.ReportDefinitionIn:24-35`）。
+#### S.7 订正（同日深夜，第二、三轮复跑把定性做完整）
+
+上面那轮复跑我**只换了库名、没保证独占**，于是又撞了一次自己：两个 probe 用同一个
+`testpilot_pytest_lead2`，第二个的 `DROP+CREATE` 把第一个正在用的库拆了 ⇒ 11 errors
+`alembic CommandError`。**这个错误形状（Online migration expected to match one row）
+就是「库被人从脚下抽走」的指纹**，认得它以后不必再查。
+
+换全新独占库名 `testpilot_pytest_zz` 重跑 `tests/test_permission_matrix.py` 整份：
+
+| 跑法 | 结果 |
+|---|---|
+| 全量 pytest（共享库，中途我自己插了并发跑） | **341 failed** |
+| 私有库但与其他 probe 并发 | **79 failed / 262 passed**（同一句 1054） |
+| **独占 + 全新库名** | **343 passed / 0 failed**（25:03） |
+
+⇒ 争库定性彻底坐实，而且**同一份文件的三种结果只差在「有没有并发」这一个变量上**。
+
+「私有库上仍见 1054 是不是还藏着第二个独立 bug」这条疑虑也排除了：直接查库实况，
+`testpilot_pytest_lead` 与 `testpilot_g2` 两枚残留库的 `alembic_version` **是空表**、
+`app_user` **没有 source 列** —— 它们是上一场 upgrade 没跑完就被中断留下的**半成品库**，
+不是 head。这正好解释为什么在那两枚库上复跑会撞 1054：**复跑要用全新库名**，
+不能捡上一场留下的同名库。
+
+**给下一个人的硬口径**：
+
+1. 全量 pytest **独占**跑，跑时不要并行起单文件（AGENTS.md §2 把 `testpilot_pytest`
+   划给 pytest 独占，这条是它的执行细则）。
+2. 单文件复跑用 `TP_TEST_SCHEMA=testpilot_pytest_<自己的名字>`，且**名字不要复用**——
+   残留库可能是半成品（无 alembic_version、缺列），捡来就是满屏 1054。
+3. 看到 `1054 Unknown column` 或 `Online migration expected to match one row`，
+   先怀疑库、不要先怀疑代码。
+4. 残留库清单（等业主处置，不自行删）：`testpilot_g2`、`testpilot_pytest_lead`、
+   `testpilot_pytest_zz`（后两枚是本轮复跑造的）。
+
+#### 端点与入参形状备忘（省得下次再猜）
+
+删除定时任务是 `POST /schedule-tasks/{id}/delete` 带 `{project_id, task_id}`
+（本仓破坏性动作一律 POST，不是 DELETE）；报表定义是
+`POST /analysis/report-definitions/{id}/delete`；创建定义时 `dimensions` 是
+`list[dict]`（`[{field: 'module'}]`）**不是**字符串数组，指标字段名是 `measures`
+不是 `metrics`（`rd_schemas.ReportDefinitionIn:24-35`）。
